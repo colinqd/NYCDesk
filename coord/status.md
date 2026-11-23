@@ -244,3 +244,4 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | A4 LAN（E1–E5） | ✅ `.92` 本地自环：E1/E2 1000/1000 ordered、E3 SSIM 0.9985、E4 15/15 echo、E5 dxgi degraded=1 + 强制 GDI 28.1fps + BMP | `reports/evidence/p1-lan-a4/20261123-161500-lan/*`（lead 已逐文件复核） |
 | E6 复跑 | 🟡 **进行中**：`loopback-30min-b` 16:09:30 启动，预计 16:39 结束；已追认锁 + D-017 豁免条件 | `coord/locks/E6-DHL.lock` |
 | E8 残留 | 🟡 contract GBK 崩溃（D-014）；`--selftest` 待重跑；dup 余量薄（318），新增重复需随手消 | 同上 |
+| A4（LAN 双机同项） | 🟡 **部分**：13:30 跨机回声/信令 ✅；16:15 `.92` 自环（目标机能力）✅；**跨机媒体/输入/长稳 ❌**——`.92` 自环不构成 A4 | `audit F-24`；`reports/evidence/p1-lan-a4/20261123-161500-lan/summary.txt:3` |

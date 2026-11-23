@@ -136,3 +136,13 @@ lead 已追认登记 coord/locks/E6-DHL.lock。**16:45 之前请勿启动其它 
 避免互杀或抢 CPU。该轮结束后按 D-017 的一次性豁免条件验收（需要把控制台判定粘贴成 run.log）；
 下一轮 LAN .92 的 30min 必须完整按 coord/e6-protocol.md（锁 + run.log + diagnose before/after）。
 ```
+## 【16:20 A4 定性纠偏 · 两个执行体】
+
+```
+A4「LAN 双机同项复跑」还没完成，请注意两批证据的区别：
+- 13:30 的 lan-test（A=.92-host/local-client、B=local-host/.92-client、C=信令 TLS）是**真跨机**，覆盖 E1/E2/E7；
+- 16:15 的 p1-lan-a4/20261123-161500-lan 是 **.92 本机自环**（summary.txt 第 3 行写明 host/client 均 127.0.0.1），
+  它证明的是**目标机能力**（DXGI 可用、SSIM 0.9985、15/15 输入、90 帧），**不能**算 A4——没有跨机流量，暴露不了 MTU/防火墙/时钟差异。
+请：① 把该目录/标题改为「目标机(.92) 自环复跑」；② 真正 A4 轮另起 `p1-lan-a4/cross-<hhmm>/`，两端 host/client 分处 DHL 与 .92，
+覆盖 E3/E5（视频跨网络）、E4（输入跨网络）、E6（30min 跨网络）；③ 报告里必须写明两端各在哪台机器。
+```
