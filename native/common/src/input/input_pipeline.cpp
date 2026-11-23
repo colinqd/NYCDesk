@@ -1,0 +1,224 @@
+// InputPipeline 实现：纯策略，不碰 OS。
+//
+// 「同一 Flush 周期」的判定：以 `Clock::NowUs()` 的**同一读数**为一个周期。
+// 生产侧每帧调用一次 Flush()，两条移动之间时钟通常不同；测试里不推进 FakeClock
+// 就等价于「同一 tick」，正好覆盖「3 条移动只下发 1 条」的契约。
+
+#include "nycdesk/input/input_pipeline.hpp"
+
+#include <cstddef>
+
+#include "nycdesk/media/scancode.hpp"
+
+namespace nycdesk {
+namespace input {
+namespace {
+
+constexpr std::size_t kSeqWords = kSeqWindowSize / 64u;
+
+// 把 256 位窗口左移 count 位（bit k ↔ seq_max - k，seq_max 增大 count 后旧 bit k 落到 k+count）。
+void ShiftBitsLeft(std::array<std::uint64_t, kSeqWords>* bits, std::uint32_t count) noexcept {
+  if (count == 0) {
+    return;
+  }
+  const std::uint32_t word_shift = count / 64u;
+  const std::uint32_t bit_shift = count % 64u;
+  std::array<std::uint64_t, kSeqWords> shifted{};
+  for (std::size_t index = kSeqWords; index-- > 0;) {
+    if (index < static_cast<std::size_t>(word_shift)) {
+      continue;
+    }
+    const std::size_t source = index - static_cast<std::size_t>(word_shift);
+    std::uint64_t value = (*bits)[source] << bit_shift;
+    if (bit_shift != 0 && source > 0) {
+      value |= (*bits)[source - 1] >> (64u - bit_shift);
+    }
+    shifted[index] = value;
+  }
+  *bits = shifted;
+}
+
+// wire 的 x/y（0..kAbsoluteNormScale）→ [0,1]；越界/负数夹到边界（对端输入必须防御）。
+float NormalizedCoordinate(std::int32_t value) noexcept {
+  return Clamp01(static_cast<float>(value) / static_cast<float>(kAbsoluteNormScale));
+}
+
+Modifiers ToModifiers(std::uint16_t bits) noexcept {
+  Modifiers modifiers;
+  modifiers.ctrl = (bits & kInputModifierCtrl) != 0;
+  modifiers.alt = (bits & kInputModifierAlt) != 0;
+  modifiers.shift = (bits & kInputModifierShift) != 0;
+  modifiers.meta = (bits & kInputModifierMeta) != 0;
+  return modifiers;
+}
+
+}  // namespace
+
+InputPipeline::InputPipeline(media::InputBackend& backend, Clock& clock) : backend_(backend), clock_(clock) {}
+
+bool InputPipeline::AcceptSequence(std::uint32_t seq) {
+  if (!seq_seen_) {
+    seq_seen_ = true;
+    seq_max_ = seq;
+    seq_bits_.fill(0);
+    seq_bits_[0] = 1;  // 当前最大的 seq 本身
+    return true;
+  }
+
+  if (seq > seq_max_) {
+    const std::uint32_t advance = seq - seq_max_;
+    if (advance >= kSeqWindowSize) {
+      seq_bits_.fill(0);  // 跨度超过整个窗口：旧记录全部过期
+    } else {
+      ShiftBitsLeft(&seq_bits_, advance);
+    }
+    seq_max_ = seq;
+    seq_bits_[0] |= 1;
+    return true;
+  }
+
+  // seq <= seq_max_：回退或重复，一律丢弃。
+  // 传输层是 TCP（有序、无重复），Input.seq 在同一会话内必须单调递增（P1-4 的决定）；
+  // 回退通常意味着对端异常重启了序号，此时放行反而会把旧操作重放一遍。
+  const std::uint32_t behind = seq_max_ - seq;
+  if (behind < kSeqWindowSize) {
+    const std::size_t word = static_cast<std::size_t>(behind / 64u);
+    if ((seq_bits_[word] & (1ull << (behind % 64u))) != 0) {
+      return false;  // 重复（窗口内已见）
+    }
+  }
+  // 窗口内未见但小于 max：仍按「回退」丢弃（上面的分支只用于区分重复/丢旧，两种都计数）。
+  return false;
+}
+
+void InputPipeline::ResetSequenceWindow() noexcept {
+  seq_seen_ = false;
+  seq_max_ = 0;
+  seq_bits_.fill(0);
+}
+
+Status InputPipeline::Apply(const protocol::Input& in) {
+  last_event_us_ = clock_.NowUs();
+
+  // seq 过滤先于一切副作用：旧包/重包连 pending 都不能碰。
+  if (!AcceptSequence(in.seq)) {
+    ++stats_.dropped_stale;
+    return Status::Ok;
+  }
+
+  switch (in.kind) {
+    case protocol::InputKind::MouseMove:
+      return ApplyMove(in);
+
+    case protocol::InputKind::MouseButton: {
+      Flush();  // 先落地挂起的移动，保证「移到目标点再点击」的顺序
+      if (in.button == protocol::MouseButton::None) {
+        ++stats_.rejected;
+        return Status::InvalidArgument;
+      }
+      const Status status = backend_.MouseButton(in.button, in.down);
+      if (IsOk(status)) {
+        ++stats_.applied;
+      }
+      return status;
+    }
+
+    case protocol::InputKind::MouseWheel: {
+      Flush();
+      const Status status = backend_.MouseWheel(in.wheel);
+      if (IsOk(status)) {
+        ++stats_.applied;
+      }
+      return status;
+    }
+
+    case protocol::InputKind::Key: {
+      // 扫描码非法必须在注入之前挡掉（0xE04B / 0x1E00 之类）。
+      if (!IsValidScanCode(in.scan_code)) {
+        ++stats_.rejected;
+        return Status::InvalidArgument;
+      }
+      Flush();
+      const Status status = backend_.Key(in.scan_code, in.down, ToModifiers(in.modifiers));
+      if (IsOk(status)) {
+        ++stats_.applied;
+      }
+      return status;
+    }
+
+    case protocol::InputKind::ReleaseAll: {
+      Flush();
+      const Status status = backend_.ReleaseAll();
+      if (IsOk(status)) {
+        ++stats_.applied;
+        ++stats_.release_all_count;
+      }
+      return status;
+    }
+  }
+
+  // 未知 kind（协议升级/畸形包）：不猜语义，拒收并计数。
+  ++stats_.rejected;
+  return Status::InvalidArgument;
+}
+
+Status InputPipeline::ApplyMove(const protocol::Input& in) {
+  const std::uint64_t now_us = last_event_us_;
+
+  if (has_pending_move_ && pending_tick_us_ == now_us) {
+    // 同一周期：只留最后一条，前一条计入合并数（3 条 → merged_moves=2）。
+    pending_move_ = in;
+    ++stats_.merged_moves;
+    return Status::Ok;
+  }
+  if (has_pending_move_) {
+    const Status status = DeliverPendingMove();
+    if (!IsOk(status)) {
+      return status;
+    }
+  }
+  pending_move_ = in;
+  pending_tick_us_ = now_us;
+  has_pending_move_ = true;
+  return Status::Ok;
+}
+
+Status InputPipeline::DeliverPendingMove() {
+  if (!has_pending_move_) {
+    return Status::Ok;
+  }
+  const protocol::Input move = pending_move_;
+  has_pending_move_ = false;
+
+  Status status = Status::Ok;
+  if (move.dx != 0 || move.dy != 0) {
+    status = backend_.MouseRelative(RelDelta{move.dx, move.dy});
+  } else {
+    status = backend_.MouseAbsolute(NormPoint{NormalizedCoordinate(move.x), NormalizedCoordinate(move.y)});
+  }
+  if (IsOk(status)) {
+    ++stats_.applied;
+  }
+  return status;
+}
+
+void InputPipeline::Flush() { (void)DeliverPendingMove(); }
+
+Status InputPipeline::ReleaseAll(ReleaseReason why) {
+  // 释放语义 = 结束输入：挂起的移动直接丢弃，避免「焦点已丢失还把光标挪走」。
+  has_pending_move_ = false;
+
+  const Status status = backend_.ReleaseAll();
+  if (IsOk(status)) {
+    ++stats_.applied;
+    ++stats_.release_all_count;
+  }
+  // 会话/通道结束意味着下一条流可能从 seq=0 重新开始；重置窗口才不会全判 stale。
+  if (why == ReleaseReason::SessionClosed || why == ReleaseReason::ChannelLost) {
+    ResetSequenceWindow();
+  }
+  return status;
+}
+
+}  // namespace input
+}  // namespace nycdesk

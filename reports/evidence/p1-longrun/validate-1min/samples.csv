@@ -1,0 +1,8 @@
+﻿elapsed_s,host_ws_mb,client_ws_mb,frames_total,interval_fps,dropped,decode_errors,assemble_errors,reconnects
+0,12.3,6.1,,,,,,
+10,130.4,37.5,,,,,,
+20,130.4,37.4,,,,,,
+30,137.9,37.2,595,29.7,0,0,0,0
+40,130.2,37.4,595,29.7,0,0,0,0
+50,130.2,37.5,1195,30,0,0,0,0
+60,130.2,37.5,1195,30,0,0,0,0

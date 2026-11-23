@@ -1,0 +1,192 @@
+// video_wire 单测：包判别、分片头、发送 → 组帧的回环。
+//
+// 不引入 socket：用一个记录型 Channel 把 SendEncodedFrame 的输出原样收集，
+// 再喂给 VideoReceiver —— 这正好覆盖「发出去的字节能被自己收回来」这一层。
+
+#include <vector>
+#include <cstring>
+#include <cstdint>
+
+#include "mini_test.hpp"
+#include "nycdesk/common/bytes.hpp"
+#include "nycdesk/media/encoder.hpp"
+#include "nycdesk/media/video_wire.hpp"
+
+namespace {
+
+using nycdesk::ByteSpan;
+using nycdesk::MakeSpan;
+using nycdesk::Status;
+using nycdesk::media::EncodedPacket;
+using nycdesk::media::LooksLikeMediaPacket;
+using nycdesk::media::SendEncodedFrame;
+using nycdesk::media::VideoReceiver;
+using nycdesk::protocol::kMediaHeaderSize;
+using nycdesk::protocol::MediaFlags;
+using nycdesk::protocol::MediaHeader;
+using nycdesk::protocol::MediaKind;
+using nycdesk::protocol::PackMediaHeader;
+using nycdesk::protocol::UnpackMediaHeader;
+
+class RecordingChannel final : public nycdesk::transport::Channel {
+ public:
+  Status SendMessage(ByteSpan payload) override {
+    if (closed_) {
+      return Status::InvalidArgument;
+    }
+    messages.emplace_back(payload.data, payload.data + payload.size);
+    return Status::Ok;
+  }
+  Status PollMessage(std::vector<std::uint8_t>* out) override {
+    (void)out;
+    return Status::NotFound;
+  }
+  Status Tick(std::uint64_t /*now_ms*/) override { return Status::Ok; }
+  nycdesk::transport::ChannelState state() const override {
+    return closed_ ? nycdesk::transport::ChannelState::Closed
+                   : nycdesk::transport::ChannelState::Open;
+  }
+  nycdesk::transport::ChannelStats stats() const override { return nycdesk::transport::ChannelStats{}; }
+  void Close() override { closed_ = true; }
+
+  std::vector<std::vector<std::uint8_t>> messages;
+
+ private:
+  bool closed_{false};
+};
+
+std::uint16_t FlagBit(MediaFlags flag) {
+  return static_cast<std::uint16_t>(1u << static_cast<unsigned>(flag));
+}
+
+}  // namespace
+
+TEST(video_wire_packet_detection) {
+  // JSON 控制面（首字节 '{'）绝不能进媒体路径。
+  const char json[] = "{\"code\":\"bye\"}";
+  CHECK(!LooksLikeMediaPacket(MakeSpan(reinterpret_cast<const std::uint8_t*>(json), sizeof(json) - 1)));
+
+  // 恰好 16 字节且首字节 = 1：是媒体包。
+  std::vector<std::uint8_t> header_only(kMediaHeaderSize, 0);
+  header_only[0] = 1;
+  CHECK(LooksLikeMediaPacket(MakeSpan(header_only.data(), header_only.size())));
+
+  // 少一字节就不足以容纳 MediaHeader。
+  CHECK(!LooksLikeMediaPacket(MakeSpan(header_only.data(), header_only.size() - 1)));
+
+  // 首字节不是 1（版本不符）也不算。
+  header_only[0] = 2;
+  CHECK(!LooksLikeMediaPacket(MakeSpan(header_only.data(), header_only.size())));
+}
+
+TEST(video_wire_send_fragments_carry_header_fields) {
+  RecordingChannel channel;
+  std::vector<std::uint8_t> payload(2500, 0x5A);
+  EncodedPacket packet{};
+  packet.data = payload.data();
+  packet.size = payload.size();
+  packet.keyframe = true;
+  packet.frame_id = 7;
+  packet.pts_us = 66000;
+
+  const Status sent = SendEncodedFrame(channel, packet, 7, 66, 0);
+  CHECK_EQ(sent, Status::Ok);
+  CHECK_EQ(channel.messages.size(), static_cast<std::size_t>(3));
+
+  const std::size_t expected_sizes[3] = {kMediaHeaderSize + 1200, kMediaHeaderSize + 1200,
+                                         kMediaHeaderSize + 100};
+  for (std::size_t index = 0; index < channel.messages.size(); ++index) {
+    CHECK_EQ(channel.messages[index].size(), expected_sizes[index]);
+    MediaHeader header{};
+    CHECK(UnpackMediaHeader(channel.messages[index].data(), channel.messages[index].size(), &header));
+    CHECK_EQ(static_cast<int>(header.version), 1);
+    CHECK_EQ(header.kind, static_cast<std::uint8_t>(MediaKind::Video));
+    CHECK_EQ(header.frame_id, static_cast<std::uint32_t>(7));
+    CHECK_EQ(header.timestamp_ms, static_cast<std::uint32_t>(66));
+    CHECK_EQ(header.frag_index, static_cast<std::uint16_t>(index));
+    CHECK_EQ(header.frag_total, static_cast<std::uint16_t>(3));
+    // 关键帧标记每个分片都带；EndOfFrame 只在末片。
+    CHECK_EQ(static_cast<int>(header.flags & FlagBit(MediaFlags::Keyframe)),
+             static_cast<int>(FlagBit(MediaFlags::Keyframe)));
+    const bool last = index + 1 == channel.messages.size();
+    CHECK_EQ(static_cast<int>(header.flags & FlagBit(MediaFlags::EndOfFrame)),
+             last ? static_cast<int>(FlagBit(MediaFlags::EndOfFrame)) : 0);
+  }
+}
+
+TEST(video_wire_send_rejects_empty_packet) {
+  RecordingChannel channel;
+  EncodedPacket packet{};
+  CHECK_EQ(SendEncodedFrame(channel, packet, 0, 0, 0), Status::InvalidArgument);
+  CHECK(channel.messages.empty());
+}
+
+TEST(video_wire_receiver_roundtrip) {
+  RecordingChannel channel;
+  std::vector<std::uint8_t> payload(2500);
+  for (std::size_t index = 0; index < payload.size(); ++index) {
+    payload[index] = static_cast<std::uint8_t>(index % 251u);
+  }
+  EncodedPacket packet{};
+  packet.data = payload.data();
+  packet.size = payload.size();
+  packet.keyframe = true;
+  CHECK_EQ(SendEncodedFrame(channel, packet, 3, 99, 0), Status::Ok);
+
+  VideoReceiver receiver;
+  for (const std::vector<std::uint8_t>& message : channel.messages) {
+    CHECK_EQ(receiver.Push(MakeSpan(message.data(), message.size())), Status::Ok);
+  }
+  std::vector<std::uint8_t> assembled;
+  MediaHeader header{};
+  CHECK(receiver.TakeFrame(&assembled, &header));
+  CHECK_EQ(assembled.size(), payload.size());
+  CHECK(std::memcmp(assembled.data(), payload.data(), payload.size()) == 0);
+  CHECK_EQ(header.frame_id, static_cast<std::uint32_t>(3));
+  CHECK_EQ(header.timestamp_ms, static_cast<std::uint32_t>(99));
+  CHECK_EQ(receiver.stats().frames, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stats().keyframes, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stats().dropped, static_cast<std::uint64_t>(0));
+  CHECK(!receiver.TakeFrame(&assembled, &header));
+}
+
+TEST(video_wire_receiver_assembles_large_keyframe) {
+  // 回归：真实桌面 1080p 的 IDR 常超过 FrameAssembler 默认 64 片上限（76.8KB）。
+  // 媒体路径必须按最大帧配置组帧上限，否则关键帧整帧判 Overflow 丢弃，
+  // 后续 P 帧失去参考 → 解码器一帧也出不来（E5 真实捕获时踩到过）。
+  RecordingChannel channel;
+  std::vector<std::uint8_t> payload(120000, 0x3C);  // 100 片 × 1200B
+  EncodedPacket packet{};
+  packet.data = payload.data();
+  packet.size = payload.size();
+  packet.keyframe = true;
+  CHECK_EQ(SendEncodedFrame(channel, packet, 11, 5, 0), Status::Ok);
+  CHECK_EQ(channel.messages.size(), static_cast<std::size_t>(100));
+
+  VideoReceiver receiver;
+  for (const std::vector<std::uint8_t>& message : channel.messages) {
+    CHECK_EQ(receiver.Push(MakeSpan(message.data(), message.size())), Status::Ok);
+  }
+  std::vector<std::uint8_t> assembled;
+  MediaHeader header{};
+  CHECK(receiver.TakeFrame(&assembled, &header));
+  CHECK_EQ(assembled.size(), payload.size());
+  CHECK_EQ(header.frame_id, static_cast<std::uint32_t>(11));
+  CHECK_EQ(receiver.stats().dropped, static_cast<std::uint64_t>(0));
+  CHECK_EQ(receiver.stats().assemble_errors, static_cast<std::uint64_t>(0));
+}
+
+TEST(video_wire_receiver_rejects_non_media) {
+  VideoReceiver receiver;
+  const char json[] = "{}";
+  CHECK_EQ(receiver.Push(MakeSpan(reinterpret_cast<const std::uint8_t*>(json), sizeof(json) - 1)),
+           Status::InvalidArgument);
+
+  // 首字节像媒体包但没有完整头：Unpack 失败，计入 assemble_errors 而不是崩溃。
+  std::vector<std::uint8_t> truncated(kMediaHeaderSize, 0);
+  truncated[0] = 1;
+  truncated[1] = static_cast<std::uint8_t>(MediaKind::Video);
+  truncated[10] = 1;  // frag_total = 1（frag_index 默认 0），但载荷为空 → NoData
+  CHECK_EQ(receiver.Push(MakeSpan(truncated.data(), truncated.size())), Status::Ok);
+  CHECK_EQ(receiver.stats().assemble_errors, static_cast<std::uint64_t>(1));
+}

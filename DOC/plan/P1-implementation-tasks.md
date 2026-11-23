@@ -4,8 +4,10 @@
 > 　　+ `DOC/v3-cad-ai/{spec,tasks,checklist}.md`（B/B2/C 节）+ `DOC/plan/P0-implementation-tasks.md`（体例）
 > 　　+ `reports/P0-summary.md`、`reports/stage-b-qa.md`、`reports/stage-b-qa-fix.md`、`reports/stage-c-gcad0-local.md`（真实状态）
 > 　　+ `docs/contracts.md`、`native/common/include/nycdesk/media/interfaces.hpp`（契约 v1 冻结面）、`protocol/schema/protocol.toml`（22 消息）
-> 仓库根 = `D:/MyProg/NYCDesk`（无 git；`git init` 仍不阻塞，但 P1 建议入 git 以便按任务出 diff）。
+> 仓库根 = `D:/MyProg/NYCDesk`（已入 git，基线 `b4465df`）。
 > **本文只写 P1 计划，不含 P2/P3**；与旧文档冲突处以本文 §0/§1 的显式裁决为准，并由本文明列差异。
+>
+> **修订提示（2026-11-23）**：环境与进度结论以 `DOC/NYCDesk-进度复核与计划修订-2026-11-23.md` 为准；本文 §0.1/§0.3 已按该文更新（双机可用、Flutter/Android 可用、Win10 1809 的 WGC 限制）。
 
 ---
 
@@ -17,10 +19,11 @@
 |---|---|---|
 | MSVC + Windows SDK | **可用**：MSVC 14.44.35207 / SDK 10.0.26100.0；vcvars 不可用，`tools/build/build_win_media.sh` 手工拼 `INCLUDE/LIB/PATH` 已跑通 | `reports/stage-c-gcad0-local.md` §4 |
 | `native/win_media` | **已实现 1687 行（平台 LOC 口径）**，`/W4 /WX` 零告警；WGC 显示器/窗口、DXGI、GDI、`SendInput`、显示器枚举 | 同上 §5 |
-| 整屏真桌面验收 | **未完成**：工作站锁屏；`wgc-window` 已用自建 stimulus 窗达标（30 帧/28.60fps/非黑 1.0）；DXGI `0x887A0004` 待解锁定性 | 同上 §6、§7、§9 |
-| Flutter / Dart / Android SDK | **全无**：`apps/desktop_ui`、`apps/android` 只有 README + 协议生成物 | `apps/*/README.md` |
-| Go 信令 | NDJSON + RFC6455 双承载可用；registry 覆盖率 90.4%，wire 84.6%；**无 TLS/PAKE**，承载仍是明文 TCP | `reports/P0-summary.md` §2 |
-| 门禁 | dup **2.24%**、boundary 0、contract **18 项**、reuse **0.8232**、platform_loc 1743 | `reports/stage-c-gcad0-local.md` §8 |
+| 整屏真桌面验收 | **已具备**：`.92`（Win10 1809）已解锁、`desktop_is_input=true`，整屏 1920×1080；DXGI 37.71fps、GDI 30.47fps，BMP 经人工确认是真实桌面。**WGC 显示器 `NotSupported`（1809 限制）** | `build/lan-test/logs/summary-20261123-133002.json` |
+| Flutter / Dart / Android SDK | **可用**：Flutter 3.29.3 / Dart 3.7.2 在 `D:\flutter`（未加 PATH）；Android SDK + Redmi K40 真机可用。**离线 `pub get` 未验证** | `D:\flutter\version`、真机装包日志 |
+| Go 信令 | NDJSON + RFC6455 双承载可用；**TLS 1.3 已可用**：跨机 `register→lookup→connect→candidate→ping→bye` 全通（配对码 572963） | `reports/p1-1-tls.md`、summary C 组 |
+| 双机 LAN 链路 | **可用**：SMB `C$` + `schtasks` 交互任务 + WMI DCOM；跨机回声双向 1000/1000 `ordered`，p95 ≤ 9.8ms | 同上 A/B 组 |
+| 门禁 | `runall` **4 PASS**、`ctest` **14/14**、`interop` **6/6**；dup 2.24%、boundary 0、contract 18 项、reuse 0.8232、platform_loc 1743 | lead 复跑 + `reports/qa-p1-delta-fix2.md` |
 | 已知遗留 | `retry_after_ms:0` 语义、`relay(105)` 无正面用例、结构体字段 `required` 无语义门禁、dup 比值型被分母稀释 | `reports/P0-summary.md` §3、§6.4 |
 
 ### 0.2 P1 十条裁决（先读，决定每个文件的归属层）
@@ -34,7 +37,7 @@
 | **D5** | **编码器接口在 common，实现在平台，策略在 common**：`media/encoder.hpp`（additive v2）→ `native/win_media/encoder_mf.cpp`（Media Foundation 软件 MFT）；码率自适应 / 关键帧策略 / 打包 在 `native/common/src/media/` | 平台层禁止 include 逻辑头（`boundary_check` 零容忍），但 `media/interfaces.hpp` 是允许的契约面；`encoder.hpp` 放同目录即天然合规 |
 | **D6** | **P1 只做软件编码**：硬件编码（NVENC/AMF/QSV/VAAPI）属 **P2**（v1.1 §4 P2 行明写）；P1 交付 = 软编可用 + **能力探测**（`QueryCaps` 报真值）+ 双路径**选择器**（策略在 common，P2 只需加一个后端） | ⚠ **与本次任务指示的差异**：指示要求 P1 覆盖「硬件/软件双路径」。按 v1.1 §4，硬编是 P2 交付；P1 若真做硬编，会把 3 个厂商 SDK 的构建/许可问题拉进关键路径。本任务书的处理：**接口与降级决策在 P1 做全，硬编实现在 P2**。若 Product Owner 要求提前，需显式改 v1.1 §4 而不是在本文件里偷偷加班 |
 | **D7** | **任何帧不得经过 Flutter 图像管线**：视频由平台层创建子窗口/native surface 呈现，Dart 只拿 `HWND/句柄 + 尺寸` 画空容器；控制面走 `dart:ffi`（C ABI，`native/ffi/`） | v1.1 §2 决策 9 的硬约束。走 MethodChannel 传帧会在 Dart 侧多一次拷贝且违反该条 |
-| **D8** | **TLS 只允许一份实现（vendored）**：优先 `native/third_party/mbedtls`（CMake、无 perl、MSVC 友好），2 天 spike 验证「TLS 1.3 + 外部 PSK」；不成立则退 OpenSSL 3.x；**两者都只允许一份**。禁止自研密码学原语；协议层（SRP-6a）必须有 RFC 测试向量用例 | 平台原生 TLS 会变成 SChannel + OpenSSL 两套（违反 §3.1）。自研原语是安全评审必然打回的点 |
+| **D8** | ~~TLS 只允许一份 vendored 实现~~ **（2026-11-23 A1 修订）TLS 单平台单份**：Windows 用系统 **Schannel（TLS 1.3）**，Linux P2 用 vendored `mbedtls`；同一平台禁止两套并存。SRP-6a 在应用层；vendored 库只提供 bignum/hash 等原语。禁止自研密码学原语；协议层（SRP-6a）必须有 RFC 5054 测试向量用例 | 原「全仓只能一份 vendored」与已批 **D-002（Schannel + SRP 应用层）** 直接冲突，A1 改为「单平台单份」以消除两套口径；自研原语仍是安全评审必然打回的点 |
 | **D9** | **P1 不做 APK 打包**：Android 只交付 Flutter 壳骨架 + 信令 Dart 复用 + Kotlin 插件占位，视频后置；APK/gomobile AAR 属 **P2**（v1.1 C1 裁决） | 防止 P1 变成「三端全做」而稀释焦点（P0 死因复盘） |
 | **D10** | **契约 v2 分两档冻结**：`v2-P1` 在 **G1-A**（P1 中期门）冻结；`v2-P2`（`target_window`）延到 **G2** 前。冻结前一律以「proposal」存在，**不进 codegen** | 一旦进 codegen，三端生成物 + 18 项契约断言 + 平台实现全要改；先冻「P1 真要用」的，剩下等交互设计定了再冻（详见 §4） |
 
@@ -42,11 +45,12 @@
 
 | 前置 | 影响任务 | 现状 | 解锁动作 |
 |---|---|---|---|
-| 工作站**解锁**（非锁屏、`desktop_is_input=true`） | P1-5、P1-10 | ❌ 锁屏 | 解锁后跑 `bash tools/hil/gcad0_local_accept.sh`，DXGI `0x887A0004` 定性 |
-| Flutter 3.x + Dart SDK | P1-7、P1-8 | ❌ 无 | 装 Flutter 3.24+ / Dart 3.4+；`flutter doctor` 全绿 |
-| Android SDK + 真机 | P1-8 | ❌ 无 | 装 SDK 35 + 一台 Android 11+ 真机 |
+| 工作站**解锁**（非锁屏、`desktop_is_input=true`） | P1-5、P1-10 | ✅ 已解锁（`.92` 实测 session 5） | 已跑通 DXGI/GDI 整屏采集；WGC 在 1809 不可用，建议按修订文档 A3（先探测后降级，待批）处理 |
+| Flutter 3.x + Dart SDK | P1-7、P1-8 | ✅ 有 SDK（`D:\flutter` 3.29.3） | 仍需验证离线 `pub get`（出网不可达）；D1 保证联调不依赖它 |
+| Android SDK + 真机 | P1-8 | ✅ SDK + Redmi K40 真机 | 产品级 APK 仍属 P2（D9） |
 | 外部安全评审方签约（排期，不是签字） | P1-4 出口、G1 | ❌ 未启动 | v1.1 §4 P1 行要求「锁定并启动」；评审方名单与排期是 G1 的一部分 |
-| 第二个可运行 Windows 端（或同机双进程 + loopback） | P1-10 | ✅ 可 loopback | — |
+| 第二个可运行 Windows 端（或同机双进程 + loopback） | P1-10 | ✅ loopback + **LAN 双机均可用**（`.92`） | — |
+| 目标机 OS 下限（若含 Win10 1809） | P1-5、E5 | ⚠ WGC 显示器捕获不可用 | 捕获阶梯先探测后降级，置 `capture_degraded=true`；E5 必须给出该证据 |
 
 ---
 
@@ -54,21 +58,21 @@
 
 ### 1.1 Demo 定义（G1 判定表，逐条可命令化）
 
-> 场景：**同一台 Windows 机器两个进程（loopback）**必须全绿；**两台机器 LAN**为 G1 的加严项，允许因缺第二台机而挂起（挂起需在报告中写明）。
+> 场景：**同一台 Windows 机器两个进程（loopback）**必须全绿；**两台机器 LAN** 已具备（`192.168.110.92`，Win10 1809），按 A4 **必须同项复跑一轮**，不再允许以「缺第二台机」挂起。
 
 | # | 判据 | 验收命令（本机可跑） | 通过标准 |
 |---|---|---|---|
 | E1 | 宿主进程能起、能报状态、能干净退出 | `bash tools/build/build_win_media.sh && ./build/win_media/nycdesk_host.exe --listen 127.0.0.1:0 --print-port` | exit 0，打印 `port=`，Ctrl+C 后退出码 0，无残留端口 |
 | E2 | 主控 CLI 能连上并完成 **SRP 配对** | `./build/win_media/nycdesk_client.exe --host 127.0.0.1 --port <p> --code <注册返回的 6 位码>` | 日志含 `srp_ok`，错误码 `AUTH_FAILED` 可用错码复现 |
-| E3 | 能看到画面（1080p30 H.264） | `./build/win_media/nycdesk_client.exe ... --save-frame out.bmp --frames 60` | 帧数 ≥ 55/60s，`non_black_ratio > 0.5`（用 `tests/hil/gcad0/ssim_compare.py` 交叉核对 BMP） |
+| E3 | 能看到画面（1080p30 H.264） | `./build/win_media/nycdesk_client.exe ... --save-frame out.bmp --frames 60` | 帧数 ≥ 55/60s，且**注入已知图案后 SSIM ≥ 0.9 或奇偶帧差异达标**；`non_black_ratio` 仅作辅助（黑壁纸桌面会低至 0.06，不能单独判黑，A2） |
 | E4 | 键鼠可控，无错位 | `--echo-input`（宿主把收到的 `Input` 打 NDJSON）+ `--input-selftest` | 绝对坐标 `u∈{0,0.5,1}` 命中 `[0,w-1]`；`scan_code` 与 `contracts.md` §4 例子逐条相符 |
-| E5 | 锁屏/无头/降级可展示（不是黑屏） | 宿主 `--report-flags` + 主控 `--print-state` | 状态行含 `peer_locked=true` 或 `capture_degraded=true` 或 `ladder_level=gdi_desktop`，与 `session_state` 标志一致 |
+| E5 | 锁屏/无头/降级可展示（不是黑屏） | 宿主 `--report-flags` + 主控 `--print-state` | 状态行含 `peer_locked=true` 或 `capture_degraded=true` 或 `ladder_level=gdi_desktop`，与 `session_state` 标志一致；**Win10 1809 上 WGC 失败必须置 `capture_degraded=true` 且画面仍可见（A3）** |
 | E6 | 30 分钟长稳 | `bash tools/test/longrun-loopback.sh --minutes 30` | 无崩溃/无重连风暴；RSS 漂移 < 5%；`fps` p05 ≥ 20；见 §7 长稳口径 |
 | E7 | 信令路径可建会话（Win↔Win） | `bash tools/test/smoke-signaling-tls.sh` + 两端 `--via-signaling` | `register → lookup → connect → candidate → session` 全链路 PASS，**TLS 1.3 强制**（明文被拒） |
 | E8 | 门禁全绿（含新增 3 项） | `python tools/ci/runall.py && python tools/ci/runall.py --selftest` | 7 项 PASS + 自测 ≥ 10/10 `DETECTED` |
 | E9 | 外部安全评审排期锁定 + IPC 预研文档过审 | 文档 + 会议记录 | 评审方、窗口期、评审范围三项齐备 |
 
-**P1 的「可联调」= E1–E6 全绿**（loopback 单机即可证明「捕获→编码→传输→解码→呈现→输入」整条主链路存在且不退化为黑屏）；E7–E9 为 **G1 出口条件**。
+**P1 的「可联调」= E1–E6 全绿**（loopback 单机即可证明「捕获→编码→传输→解码→呈现→输入」整条主链路存在且不退化为黑屏）；E7–E9 为 **G1 出口条件**。**A4（2026-11-23 批准）**：G1 证据 = loopback 全项 + LAN 双机同项复跑一轮（判据不扩）。
 
 **G1 范围裁决（2026-11-22 降级，用户签字）**
 
@@ -303,17 +307,16 @@ UDP/FEC/NACK 重传、硬件编码、1440p60/4K/HDR、音频、剪贴板/文件�
 ### P1-4 传输安全层（TLS 1.3 + SRP-6a + 证书固定 + 反重放）
 
 - **目标**：把 P1-3 的明文 `Channel` 包成 `SecureChannel`：TLS 1.3 提供机密性/完整性，**SRP-6a**（配对码即口令）提供双向身份认证，握手成功后固定对端 SPKI；重连必须重新 SRP（不复用密钥）；消息层用 `session_id + seq` 单调计数抵御跨连接重放。
-- **层归属**：协议与 KDF 在 `native/common/{include/nycdesk/crypto,src/crypto}`；vendored TLS 在 `native/third_party/`；**平台目录不出现任何 crypto 代码**。
-- **前置 spike（2 天，硬门）**：验证 `mbedtls` 3.6 能否在 MSVC + `/W4 /WX` 下构建并跑通 **TLS 1.3 外部 PSK**。
-  - 成立 → 采用 mbedTLS（`native/third_party/mbedtls/`，CMake，无 perl 依赖）。
-  - 不成立 → 退 OpenSSL 3.x（vendored 静态库；代价：MSVC 构建需 perl/NASM，构建脚本 +1 人日，且需 SBOM 条目）。
-  - **不允许**两套并存、也不允许退回 SChannel（Win-only，会分裂 Linux 实现）。
-  - spike 结论必须落在 `reports/stage-p1-tls-spike.md`（构建命令、版本、PSK 握手日志、失败原因），**未出结论不得开工 P1-4 主体**。
+- **层归属**：SRP/KDF/replay 在 `native/common/{include/nycdesk/crypto,src/crypto}`；TLS 传输实现在平台层（Windows `native/win_media/tls_schannel.cpp`，只调 OS API）；**平台目录不出现任何手写 crypto 逻辑**。
+- **TLS 选型（2026-11-23 A1 修订，替换旧「vendored 单份」口径）**：Windows 端用系统 **Schannel（TLS 1.3）**；Linux 端 P2 用 vendored mbedTLS；同一平台只允许一份。SRP-6a 走应用层认证，**不使用 TLS external PSK**。
+  - 前置 spike 已完成：`reports/p1-4-spike.md`（待正名为 `stage-p1-tls-spike.md`）；Schannel TLS 1.3 双机信令实测通过，pin 前缀 `25f145a4`。
+  - D-002 四条必须落地：SRP 在应用层、不做 external PSK、产品侧双校验（pin + SRP）、Linux 记未验证。
+  - 仍禁止自研密码学原语；SRP 必须有 RFC 5054 测试向量。
 - **涉及文件**：
   | 文件 | 动作 | 内容 |
   |---|---|---|
-  | `native/third_party/mbedtls/` | 新增 | vendored 源码 + `CMakeLists.txt` + `README.md`（版本、来源、许可证、如何升级、SBOM 条目） |
-  | `native/common/include/nycdesk/crypto/bignum.hpp` + `src/crypto/bignum_vendor.cpp` | 新增 | **唯一**包含 vendor 头的文件（门面模式，换库只改这一处） |
+  | `native/win_media/tls_schannel.cpp` | 新增 | Windows TLS 1.3 传输实现（只调 SChannel API，不做认证决策） |
+  | `native/common/include/nycdesk/crypto/bignum.hpp` + `src/crypto/bignum_vendor.cpp` | 新增 | **唯一**包含 vendor 头的文件（只 vendor bignum/SHA-256 原语，不含 TLS 栈；换库只改这一处） |
   | `native/common/include/nycdesk/crypto/srp6a.hpp` + `src/crypto/srp6a.cpp` | 新增 | SRP-6a（RFC 5054，2048 位组）：`ClientStart/ClientFinish/ServerStart/ServerFinish` |
   | `native/common/include/nycdesk/crypto/kdf.hpp` + `src/crypto/kdf.cpp` | 新增 | `HkdfSha256`（RFC 5869）+ `ConstantTimeEqual` |
   | `native/common/include/nycdesk/crypto/replay_window.hpp` + `src/crypto/replay_window.cpp` | 新增 | 64 位滑动窗口（P1 用于控制消息，P2 直接给 UDP 媒体复用） |
@@ -342,7 +345,7 @@ UDP/FEC/NACK 重传、硬件编码、1440p60/4K/HDR、音频、剪贴板/文件�
   // transport/secure_channel.hpp
   struct SecureConfig {
     bool require_tls{true};                 // false 仅在 loopback 允许（由 host_runner 强制校验）
-    char psk_fingerprint_hex[65];           // TLS 1.3 external PSK = HKDF(SRP 会话密钥)
+    char peer_pin_sha256_hex[65];           // 对端证书 SPKI/指纹（TOFU 固定）
     PinStore* pins;                         // 首连 TOFU 写入；之后必须匹配
     std::uint32_t handshake_timeout_ms{5000};
   };
@@ -769,7 +772,7 @@ graph LR
   P1_9 --> P1_11
 ```
 
-- **关键路径（决定 Demo 能否联调的三条）**：`P1-2 → P1-3 → P1-5`（协议编解码 → 通道 → 媒体管线）。这三条上任何一条延期，E1–E6 全部不可达。
+- **关键路径（2026-11-23 复核修订）**：`P1-2 收口 → P1-5 媒体管线`（E3）与 `P1-4 SRP`（E2）并行；其后 `P1-6 会话注入`（E4）→ `P1-10 30min 长稳`（E6）→ G1。P1-2/P1-3 代码已收口，只剩报告与证据，不再占关键路径。
 - **可全并行起手**：P1-1（Go，独立栈）、P1-2（纯算法/生成器）、P1-9（可先落日志骨架，用假源）。
 - **P1-4 与 P1-5 必须两个人**：安全层在 `crypto/transport`，媒体在 `media/win_media`，文件不重叠；若同一人串行，E2（配对）会把 E3（看画面）一起拖住。
 - **P1-7/P1-8 是唯一受 SDK 制约的**：建议在 P1 前半段并行做「Dart 源码 + `native/ffi` 头」的**离线部分**（可 `dart format` 与人工评审，`analyze` 挂起），SDK 到位后第 1 天即跑 `flutter analyze` 收口，避免最后一周围攻。
@@ -824,7 +827,10 @@ graph LR
 | R7 | 复用率随平台代码增长下滑 | P1-5 完成后 | 若跌破 0.60 会触发"改阈值"的诱惑 | 阈值不降；把编码**策略**留在 common（只把 OS 调用放平台）;必要时把 MF 胶水抽成 `media/mf_common.hpp` 给 P2 的 Linux 类似物参考（同构而非复制） | 架构 |
 | R8 | 双端时钟/序号漂移导致输入抖动 | 长稳 30min | 表现为"偶发连点/漏键"，难复现 | 输入用 `seq` 单调 + 合并窗口（≤8ms）；时间戳只在被控端取本机 `MonotonicUs`，不信任对端时钟；长稳日志记录 `input_gap_p95` | 工程师 |
 | R9 | 外部安全评审排期 | G1 | 评审排队 2–4 周是 v1.1 已含的缓冲，但**排期没锁 = 缓冲不存在** | P1 第 1 周就把评审方/范围/窗口期三项落纸（E9）；评审范围先给 `crypto/` + `transport/`，服务/凭据 P2 再评 | 主理人 |
-| R10 | 单一 vendored TLS 库的 CVE 响应 | 全周期 | 无运维流程时，库版本会长期滞留 | `native/third_party/mbedtls/README.md` 写死"升级流程 + 谁负责 + 如何验证"；SBOM 纳入 CI（P1-11 顺带） | 架构 |
+| R10 | 单一 vendored TLS 库的 CVE 响应 | 全周期 | 无运维流程时，库版本会长期滞留 | `native/third_party/mbedtls/README.md` 写死"升级流程 + 谁负责 + 如何验证"；SBOM 纳入 CI（P1-11 顺带）；Windows 走 Schannel 时由其随 OS 更新承担 |
+| R11 | **目标机 Win10 1809 的 WGC 显示器捕获不可用** | P1-5/E5 在 `.92` 首次跑 | 默认捕获首级失败会让 E3/E5 误判为全红 | A3：阶梯入口先探测后降级，置 `capture_degraded=true`；评估目标 OS 下限（WGC 显示器需 1903+）；报告显式写「1809 未验证 WGC」 |
+| R12 | **host 达 `--max-messages` 上限后直接关连接，对端在途回包被 RST** | 跨机 B 向首次失败（`IoError`） | 长稳/联调偶发假红，易误判为传输层缺陷 | A5：host 达上限后先 drain 再关；测试侧 `--max-messages 0` 仅临时规避，不作为验收手段 |
+| R13 | 文档漂移（README/§0.1/§0.3 曾写 BLOCKED/锁屏） | 每次环境变化 | 新执行体按旧结论派错方向 | 2026-11-23 已回写；此后环境变化由 lead 在同一检查点更新 README + §0.1/§0.3 | 架构 |
 
 ---
 
@@ -832,13 +838,13 @@ graph LR
 
 | # | 条件 | 判据 | 谁签 |
 |---|---|---|---|
-| 1 | E1–E6 全绿（loopback） | §1.1 命令退出码 + 报告附件 | QA |
+| 1 | E1–E6 全绿（loopback + LAN 各一轮） | §1.1 命令退出码 + 报告附件（A4） | QA |
 | 2 | E7 信令路径 TLS 1.3 可建会话 | `smoke-signaling-tls.sh` + e2e | QA |
 | 3 | 门禁 7 道 + 自测 ≥10/10 | `runall.py` / `--selftest` | QA |
 | 4 | 契约 v2-P1 已冻结、三端生成物一致 | `gen --check` + fixture 三方 | 架构 |
 | 5 | 30 分钟长稳达判据 | `longrun_summary.py` 表 | QA |
 | 6 | 安全设计文档过外部评审（**排期已锁**） | 评审纪要 | 人类 / 外部评审 |
 | 7 | 平台层 LOC 与复用率在预算内 | `metrics.py` | 架构 |
-| 8 | 明确写出「P1 未验证项」（Flutter 未跑 / DXGI 未定性 / Android 无视频 / 硬编未做） | 报告 §未验证 | 架构 + QA |
+| 8 | 明确写出「P1 未验证项」（Flutter 未跑 / WGC 在 Win10 1809 不可用 / Linux 未验证 / Android 无视频 / 硬编未做） | 报告 §未验证 | 架构 + QA |
 
 > **G1 不等于 v1.0 可用**：P1 只证明「主链路存在且可诊断」。P2 才补 UDP/FEC、硬编、画质、Android 信令 APK、G-Service 最小链路；P3 才硬化解锁并过外部安全评审（v1.1 §4）。

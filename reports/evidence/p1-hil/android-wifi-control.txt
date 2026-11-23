@@ -1,0 +1,140 @@
+Android WiFi ADB 全面操控测试
+设备: 192.168.110.7:5555
+时间: 2026-11-23 14:00:39 +0800
+adb: Android Debug Bridge version 1.0.41
+
+===== 1. 连接与身份 =====
+  >>> PASS: WiFi 传输在线
+  $ adb -s 192.168.110.7:5555 shell getprop ro.product.model
+M2012K10C
+  [rc=0] 型号
+  >>> PASS: 读取型号
+  $ adb -s 192.168.110.7:5555 shell getprop ro.serialno
+fujnai5ltwequsba
+  [rc=0] 序列号
+  >>> PASS: 读取序列号
+  $ adb -s 192.168.110.7:5555 shell getprop ro.build.version.release
+13
+  [rc=0] Android 版本
+  >>> PASS: 读取系统版本
+  $ adb -s 192.168.110.7:5555 shell getprop ro.product.cpu.abilist
+arm64-v8a,armeabi-v7a,armeabi
+  [rc=0] ABI
+  >>> PASS: 读取 ABI
+  $ adb -s 192.168.110.7:5555 shell ip -4 addr show wlan0 | grep inet
+    inet 192.168.110.7/24 brd 192.168.110.255 scope global wlan0
+  [rc=0] WiFi IP
+  >>> PASS: 读取 WiFi IP
+
+===== 2. 屏幕与电源状态 =====
+  $ adb -s 192.168.110.7:5555 shell input keyevent KEYCODE_WAKEUP
+  [rc=0] 唤醒
+  >>> PASS: 唤醒设备
+  $ adb -s 192.168.110.7:5555 shell wm dismiss-keyguard
+  [rc=0] 关键盘锁
+  >>> PASS: 关闭键盘锁
+  $ adb -s 192.168.110.7:5555 shell wm size
+Physical size: 1080x2400
+  [rc=0] 屏幕尺寸
+  >>> PASS: 读取屏幕尺寸
+  $ adb -s 192.168.110.7:5555 shell wm density
+Physical density: 440
+  [rc=0] 屏幕密度
+  >>> PASS: 读取屏幕密度
+  $ adb -s 192.168.110.7:5555 shell dumpsys battery
+Current Battery Service state:
+  AC powered: false
+  USB powered: false
+  Wireless powered: false
+  Max charging current: 0
+  Max charging voltage: 0
+  Charge counter: 3529000
+  status: 3
+  health: 2
+  present: true
+  level: 87
+  scale: 100
+  voltage: 4155
+  temperature: 333
+  technology: Li-poly
+  [rc=0] 电池状态
+  >>> PASS: 读取电池状态
+  $ adb -s 192.168.110.7:5555 shell settings put system screen_off_timeout 1800000
+  [rc=0] 常亮设置
+  >>> PASS: 设置 30 分钟常亮
+
+===== 3. 输入注入（按键 / 触摸 / 文本） =====
+  $ adb -s 192.168.110.7:5555 shell input keyevent KEYCODE_HOME
+  [rc=0] HOME 键
+  >>> PASS: 注入 HOME 键
+  $ adb -s 192.168.110.7:5555 shell input keyevent KEYCODE_VOLUME_UP
+  [rc=0] 音量+
+  >>> PASS: 注入音量+
+  $ adb -s 192.168.110.7:5555 shell input keyevent KEYCODE_VOLUME_DOWN
+  [rc=0] 音量-
+  >>> PASS: 注入音量-
+  $ adb -s 192.168.110.7:5555 shell input tap 540 1200
+  [rc=0] 点击 (540,1200)
+  >>> PASS: 注入触摸点击
+  $ adb -s 192.168.110.7:5555 shell input swipe 540 1600 540 600 300
+  [rc=0] 滑动 540,1600->540,600
+  >>> PASS: 注入滑动
+  $ adb -s 192.168.110.7:5555 shell input text WiFi_ADB_Test_123
+  [rc=0] 文本输入
+  >>> PASS: 注入文本
+  $ adb -s 192.168.110.7:5555 shell input keyevent KEYCODE_BACK
+  [rc=0] BACK 键
+  >>> PASS: 注入 BACK 键
+
+===== 4. 截图（验证屏幕内容可读回） =====
+  截图字节数: 1059353
+  >>> PASS: WiFi 截图落盘且非空
+
+===== 5. 应用管理（探针 APK 已在基线安装） =====
+  $ adb -s 192.168.110.7:5555 shell pm list packages | grep -i nycdesk
+package:com.nycdesk.probe
+  [rc=0] 列包
+  >>> PASS: 查询已安装包
+  $ adb -s 192.168.110.7:5555 shell am force-stop com.nycdesk.probe
+  [rc=0] 强制停止探针
+  >>> PASS: force-stop 探针
+  $ adb -s 192.168.110.7:5555 shell am start -W -n com.nycdesk.probe/.MainActivity --es host 192.168.110.228 --ei port 39000
+Starting: Intent { cmp=com.nycdesk.probe/.MainActivity (has extras) }
+Status: ok
+LaunchState: COLD
+Activity: com.nycdesk.probe/.MainActivity
+TotalTime: 193
+WaitTime: 196
+Complete
+  [rc=0] 启动探针
+  >>> PASS: 启动探针 Activity
+
+===== 6. logcat 读取 =====
+  logcat 摘要已写入证据
+
+===== 7. 文件传输（push / pull） =====
+D:/MyProg/NYCDesk/reports/evidence/p1-hil/SCREEN/wifi-push-test.txt: 1 file pushed, 0 skipped. 0.1 MB/s (21 bytes in 0.000s)
+  远端读回: nycdesk-wifi-adb-261
+  >>> PASS: WiFi push + 远端读取
+/data/local/tmp/nycdesk_wifi_test.txt: 1 file pulled, 0 skipped. 0.0 MB/s (21 bytes in 0.006s)
+  >>> PASS: WiFi pull
+
+===== 8. 网络连通（手机侧 TCP 到主机，而非 ICMP） =====
+  $ adb -s 192.168.110.7:5555 shell echo NYCDESK_WIFI_TCP_OK | toybox nc -w 4 192.168.110.228 39123
+  返回: ACK:NYCDESK_WIFI_TCP_OK
+  主机收到回传: NYCDESK_WIFI_TCP_OK
+  >>> PASS: 手机→主机 TCP 可达且数据往返
+  $ adb -s 192.168.110.7:5555 shell ping -c 2 192.168.110.228
+PING 192.168.110.228 (192.168.110.228) 56(84) bytes of data.
+
+--- 192.168.110.228 ping statistics ---
+2 packets transmitted, 0 received, 100% packet loss, time 1002ms
+
+  [rc=1] ICMP 参考（防火墙可能丢，非判据）
+
+===== 9. 汇总 =====
+PASS=27 FAIL=0
+总体：PASS
+
+证据文件: /d/MyProg/NYCDesk/reports/evidence/p1-hil/android-wifi-control.txt
+截图: /d/MyProg/NYCDesk/reports/evidence/p1-hil/SCREEN/wifi-screencap.png

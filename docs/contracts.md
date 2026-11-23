@@ -99,3 +99,74 @@ Stage C 真机实现暴露了两个缺口。两者都**不阻塞 P0**（有可�
 同类待办（已知但优先级更低）：`MediaEngine` 没有「编码器能力/关键帧」的真正实现前，
 `QueryCaps()` 与 `RequestKeyframe()` 只能如实返回 `false` / `NotSupported`（见
 `native/win_media/README.md` 的「诚实边界」）。
+
+## 6. 门禁判据（含绝对值）
+
+`python tools/ci/runall.py` 编排五道门禁：`dup` / `boundary` / `contract` / `secret` / `metrics`。
+前四道是**阻断门禁**（任一 FAIL → exit 1），`metrics` 出指标并在复用率不足时 FAIL。
+下表的阈值都在 `tools/ci/rules.toml`，改阈值必须同时改本节并说明理由。
+
+| # | 判据 | 可执行实现 | 现状值 | 阈值 / 上限 | 判红条件 | 反向夹具（`--selftest`） |
+|---|---|---|---|---|---|---|
+| 1 | **required 结构体字段**必须真实存在 | `contract_check.py::check_required_struct_fields` | 1 个（`signaling.lookup_reply.device`） | 生成物校验路径 ≥1 端引用 **且** `tests/contract/fixtures/<msg>.json` 含该 wire 名 | 生成物三端都不引用，或 fixture 缺该键 | `required_missing.json` |
+| 2 | **绝对重复 token**（防「加代码稀释分母」） | `dupcheck.py`（`[dup].abs_max_tokens`） | 4760（ratio 2.49%） | `abs_max_tokens = 4000` | `dup_tokens > 4000` | `dup_block_a/b.cpp` |
+| 3 | **日志泄漏**（敏感标识符不得进日志） | `secret_leak_check.py`（`[secret]`） | 154 文件 / 0 泄漏 | 0 泄漏 | 同一日志语句出现 `pairing/proof/psk/password/token/secret/pin` 标识符 | `secret_in_log.cpp` |
+| 4 | **schema_rev 上限** | `contract_check.py::check_schema_rev_cap`（`[contract].schema_rev_max`） | `schema_rev = 2` | `schema_rev_max = 2` | `schema_rev > 2`（或 `--schema-rev` 传入超限值） | `--schema-rev 3` 直接判红 |
+| 5 | **v2 字段防偷跑** | `contract_check.py::check_v2_guard`（`V2_FIELD_MIN_SCHEMA_REV`） | 仅 `scancode_extended_bit`（rev≥2 已冻结） | 登记字段的最低 rev | 字段出现但 `schema_rev` 低于登记值 | `v2_field_early.hpp` |
+
+### 6.1 required 的语义边界（为什么只断言「≥1 端 + fixture」）
+
+`FieldSpec.required` 此前**只解析不断言**。P1-11 起改为可证伪断言，但如实说明当前能力：
+
+- 标量 / `list` / `enum` 的必填由生成物的 `Validate`/`ToJson`/`Decode` 覆盖（既有行为）；
+- **结构体**必填目前只有 C++ `Decode<Msg>Ex` 生成了 null 校验；Go / Dart 生成器尚未生成
+  「结构体字段不能为空」的运行时校验，运行时兜底在 fixture + e2e。
+  因此门禁要求「三端中至少一端引用该字段」**且**「fixture 真的带这个键」，
+  详情里逐语言打印 `cpp=✓ go=✗ dart=✗`，不假装三端都校验了。
+- 要升级成「三端都必须引用」，先让生成器补齐结构体必填校验，再把 `check_required_struct_fields`
+  的 `any(langs.values())` 收紧为 `all(...)`——这是**生成器变更**，必须先升 `schema_rev`。
+
+### 6.2 绝对值的由来
+
+- 比值型门禁（`ratio > 3%`）可以被「往仓库里加不重复代码」稀释，所以必须叠加绝对上限；
+- `abs_max_tokens = 4000` 来自 P1-1 收口基线 2714（约 ×1.47），P1-3 实测 3307、余量 693；
+- P1-11 复核实测 **4760**（ratio 2.49% 仍低于 3%，但绝对值已超 4000 → 本门禁如实判红）。
+  按纪律**不为变绿而抬阈值**；重复块真正消除后自然回落。抬阈值必须附当期基线与理由。
+
+### 6.3 日志泄漏的判定口径
+
+- 扫描 `*.cpp / *.hpp / *.go / *.dart`（`[secret].scan_roots`），先抹掉注释与字符串内容，
+  行号保持不变；
+- 日志调用形态：`log/LOG…(`、`print/printf/Printf(`、`fmt.Print…`、`std::cout|std::cerr`、
+  `OutputDebugString…`；跨行 `<<` 链与 `printf` 参数列表按**同一条语句**判定；
+- 函数定义头（`void LogProof(const std::string& proof) {`）不算日志调用，避免把
+  「函数名带 Log、参数名带 proof」误报成泄漏；
+- 排除规则刻意收窄：只排除 `tests/fixtures/**`（故意违规的夹具）与 `**/README*`。
+
+## 7. v2 状态（proposal / 冻结）
+
+### 7.1 已冻结（v1，schema_rev = 2）
+
+| 项 | 落地版本 | 说明 |
+|---|---|---|
+| 会话 10 条 + 信令 12 条消息（共 22 条）/ 94 字段 | rev 1 | 事实源 `protocol/schema/protocol.toml` |
+| `scancode_extended_bit`（`0x0100`） | rev 2（P1-2） | 见 §4：E0 折叠为 bit8，`0xE04B` 必须拒收；三端生成物与 `media/interfaces.hpp` 已同步 |
+| 13 条错误码、常量、枚举 | rev 1–2 | `errors.toml` / `protocol.toml [constants]` |
+
+冻结的含义：生成物里的名字、字段顺序、类型、`MsgID` 数值不得手改；任何变更必须
+改 schema → `python protocol/codegen/gen.py` → 跑 `contract_check.py`。手工改生成物会让
+`contract` 门禁判红（夹具 `contract_tampered.hpp` 即此场景）。
+
+### 7.2 提案（v2-P2，未立项，**禁止偷跑**）
+
+| 候选 | 登记最低 rev | 现状 | 为什么还是 proposal |
+|---|---|---|---|
+| `CaptureRequest.target_window` | 3 | 无字段；窗口目标仅探针钩子 `SetWgcWindowTarget*` | 跨平台 id 形态（HWND？句柄表？）未定，需要联动 Dart FFI 与 Linux/Android |
+| `CaptureBackend::last_status_detail()` | 3 | 无方法；错误详情靠 `LastCaptureStage()/LastCaptureHresult()` 探针 | 字符串/结构体形态未定，且热路径不允许字符串分配 |
+| 结构体必填的三端运行时校验 | 3 | 仅 C++ 生成；Go/Dart 靠 fixture + e2e | 属于生成器行为变更，必须先升 `schema_rev` 再改生成物 |
+
+`target_window` / `last_status_detail` 在 `schema_rev=2` 下**不允许出现在 `protocol.toml`
+或任何生成物里**。`contract_check.py::check_v2_guard` 的登记表
+`V2_FIELD_MIN_SCHEMA_REV` 会在「字段出现但版本不足」时判红（夹具 `v2_field_early.hpp`）。
+要正式落地 v2 字段，顺序是：评审通过 → 升 `schema_rev` 与 `[contract].schema_rev_max`
+→ 改生成器 → 重新生成 → 更新本节。跳过任何一步都会被门禁拦下。

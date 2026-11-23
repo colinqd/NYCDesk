@@ -1,0 +1,108 @@
+// 视频编码器接口（P1 契约 v2-P1，additive：不动 interfaces.hpp 的 v1 三件套）。
+//
+// 分层纪律（决策 D5/D6）：
+//   * **接口在 common**，平台实现各一份（P1 只有 Windows 的 MF 软件 MFT）；
+//   * 码率/关键帧策略、丢帧与重发由上层决定，本接口只做「喂 BGRA、取 Annex-B 包」；
+//   * 本接口不暴露任何 COM/MFT/DXGI 句柄，上层只能看到 POD 与本类。
+//
+// 线程与生命周期语义（实现必须逐条满足，否则上层队列会出悬垂/静默丢帧）：
+//   * 一个 VideoEncoder 实例**不是线程安全的**：Encode / TakePacket / Configure 必须由同一线程串行调用。
+//   * Encode 与 TakePacket 都是**非阻塞**的：
+//       - Encode 在 MFT 输入队列满时返回 Status::Busy，调用方应先 TakePacket 排空再重试同一帧；
+//       - TakePacket 在暂无输出时返回 Status::NotFound（「现在没有」不是错误）。
+//   * TakePacket 返回的 EncodedPacket.data 指向**编码器内部缓冲**，只保证在**下一次 Encode 调用之前**
+//     有效（下一次 Encode 可能复用该缓冲）。需要跨帧保留时必须自行拷贝。
+//   * Configure 是**幂等**的：相同参数重复调用返回 Ok 且不重配 MFT；参数变化会重配（可能丢弃
+//     尚未取出的输出）。Configure 之前调用 Encode/TakePacket 返回 Status::Internal。
+//   * 关键帧**必须**携带 SPS/PPS（Annex-B 前置）：has_sps_pps 如实反映最终包内容，不允许「猜测 true」。
+//     对 MF 输出类型的 `MF_MT_MPEG_SEQUENCE_HEADER` 的读取与前置规则见 encoder_mf.cpp 的注释。
+//   * Shutdown 幂等；Shutdown 后除 Shutdown 外所有方法返回 Status::Internal，可安全重复 Shutdown。
+//
+// 输入约定：BGRA8（字节序 B,G,R,A），stride 为**字节数**且 >= width*4；实现只读，不持有调用方缓冲。
+// 输出约定：Annex-B（00 00 01 / 00 00 00 01 起始码），每包可能含多个 NAL；VCL 类型为 1 或 5（IDR）。
+
+#ifndef NYCDESK_MEDIA_ENCODER_HPP_
+#define NYCDESK_MEDIA_ENCODER_HPP_
+
+#include <cstddef>
+#include <cstdint>
+
+#include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/protocol_gen.hpp"
+
+namespace nycdesk {
+namespace media {
+
+// 编码器实现种类。P1 只产出 MfSoftware；其余枚举先占位，方便上层按能力选择而不改签名。
+enum class EncoderKind : std::uint8_t { None, MfSoftware, Nvenc, Amf, Qsv, Vaapi };
+
+struct EncoderConfig {
+  std::uint16_t width{1920}, height{1080}, fps{30};
+  std::uint32_t target_bitrate_kbps{8000}, max_bitrate_kbps{12000};
+  std::uint8_t keyframe_interval{60};
+  protocol::Chroma chroma{protocol::Chroma::Yuv420};
+  protocol::Codec codec{protocol::Codec::H264};
+  bool prefer_hardware{false};
+};
+
+// 配置合法性（P1 只交付 H.264 + 4:2:0）。放在 common 的策略层，
+// 平台实现直接调用它，避免平台文件里出现 profile 派生字面量（boundary 规则 5）。
+inline Status ValidateEncoderConfig(const EncoderConfig& config) {
+  if (config.width < 2 || config.height < 2 || config.fps == 0 ||
+      config.keyframe_interval == 0 || config.target_bitrate_kbps == 0) {
+    return Status::InvalidArgument;
+  }
+  if (config.codec != protocol::Codec::H264 || config.chroma != protocol::Chroma::Yuv420) {
+    return Status::NotSupported;
+  }
+  return Status::Ok;
+}
+
+// 一个 Annex-B 编码包（可能聚合多个 NAL）。
+// 指针借用语义见文件头的 TakePacket 说明。
+struct EncodedPacket {
+  const std::uint8_t* data{nullptr};  // 编码器内部缓冲，下一次 Encode 前有效
+  std::size_t size{0};
+  bool keyframe{false};         // 含 IDR（NAL type 5）或 MFT 标记 CleanPoint
+  std::uint64_t pts_us{0};      // 与送入 Encode 的时间戳一致
+  std::uint32_t frame_id{0};    // 自增序号（0 起），用于对账「喂进去的帧都出来了」
+  std::uint8_t nals{0};         // 本包内 Annex-B 起始码个数
+  bool has_sps_pps{false};      // 关键帧必须 true
+};
+
+class VideoEncoder {
+ public:
+  virtual ~VideoEncoder() = default;
+
+  // 配置（可重入、幂等）。宽度/高度为奇数时实现向下取偶（与 color_convert 同规则），
+  // 有效尺寸以 caps() / 实际输出为准。
+  virtual Status Configure(const EncoderConfig& config) = 0;
+
+  // 送入一帧 BGRA8。非阻塞；输入队列满返回 Status::Busy，参数非法返回 InvalidArgument。
+  virtual Status Encode(ByteSpan bgra, std::uint32_t stride, std::uint64_t pts_us) = 0;
+
+  // 取一个已编码包。非阻塞；暂无输出返回 Status::NotFound。
+  virtual Status TakePacket(EncodedPacket* out) = 0;
+
+  // 运行中改目标码率。MF H.264 只能通过**重设输出类型**改码率，因此本调用可能触发
+  // 一次微重配并请求关键帧（实现注释里说明）。失败返回具体 Status，不静默忽略。
+  virtual Status SetTargetBitrate(std::uint32_t kbps) = 0;
+
+  // 请求下一帧为关键帧。实现不支持时返回 Status::NotFound（caps() 不谎报能力）。
+  virtual Status RequestKeyframe() = 0;
+
+  virtual EncoderCaps caps() const = 0;
+
+  // 幂等释放。调用后实例仍可析构。
+  virtual void Shutdown() = 0;
+};
+
+// 平台实现入口（P1：native/win_media/encoder_mf.cpp）。失败时 *out 保持 nullptr。
+Status CreateVideoEncoder(const EncoderConfig& config, VideoEncoder** out);
+
+}  // namespace media
+}  // namespace nycdesk
+
+#endif  // NYCDESK_MEDIA_ENCODER_HPP_

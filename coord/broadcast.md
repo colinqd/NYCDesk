@@ -76,3 +76,34 @@
 6) git 规则（13:30 起）：仓库已有基线 b4465df，提交权归 lead；不得 git reset / checkout / clean / stash，不得改 .gitignore。
    你的 reports/evidence/p1-hil/capture/*.bmp 已按「与 gcad0-local 同源」排除入库，引用图片时改指 gcad0-local 对应文件或注明"仅本机留存"。
 ```
+
+---
+
+## 【16:20 检查点更新 · 给 workbuddy】
+
+```
+1) 红项优先级（按 G1 阻塞度）：
+   a) E6 长稳：loopback-30min 实际只跑 10.5min，~422s 后 video 无帧、host 没有 video_tx 收尾、RSS 采样从 390s 起为空；
+      1min 复跑有 60+ 行「捕获失败（IoError），视频降级」。请与 trae 分工：trae 负责 1min 级复现与监控脚本正确性，
+      你负责 host/捕获侧根因（生命周期、GDI 句柄、降级策略）与修复。修好前 E6 记未通过。
+   b) dup 绝对上限：现在 4846/4000（ratio 2.09% 未超 3%）。优先把 tests/spike/** 与 probe 的非产品重复排除或消重；
+      **不得上调 abs_max_tokens**（要调须用户批准）。
+   c) contract 门禁在 GBK 控制台崩：`✓` → UnicodeEncodeError。请改成 ASCII `[ok]` 或显式 UTF-8 输出，
+      并在默认控制台（不设 PYTHONIOENCODING）复跑一次贴输出。
+2) 清理：lead 沙箱在 build/coord-tmp/ 留下两个删不掉的临时目录（nycdesk-rename-*、probe-*），请用你的环境 `rm -rf build/coord-tmp`。
+3) 边界：coord/** 只有 lead 能写。你要同步状态，请写 reports/ 并通知我合并。
+4) 继续按修订计划：E2 SecureChannel/SRP 接线、E5 的 .92 降级证据；P1-2/P1-4 报告正名收尾。
+```
+
+## 【16:20 检查点更新 · 给 trae】
+
+```
+1) E6 长稳归你牵头诊断：用 1min 级复跑，把「视频停摆」与「host 进程退出」分开证伪：
+   - 监控脚本本身是否有 bug（samples.csv 里 host_ws_mb 从 390s 起为空，是进程没了还是脚本读不到？）
+   - host 是否收到/处理了退出信号（检查 host.out 是否有 video_tx、是否有异常退出码）
+   - 捕获 IoError 的触发条件（桌面状态变化？1809? GDI 句柄？）
+   产出：reports/evidence/p1-longrun/diag-1min-*/ 原始日志 + 一页归因；不要只贴结论。
+2) A4 的 LAN 同项复跑（E1–E5）请你按计划推进，但只在 E6 定性之后跑 30min，避免浪费机器时间窗。
+3) 你写入 coord/status.md 的 §8 已接受并保留；后续同步内容请写 reports/ 并通知 lead 合并（coord/** 归 lead）。
+4) P1-8 的 Android 输入 e2e 证据（p1-android-input）如果已成形，补一页结论到 reports/ 并标明「未计 G1」。
+```

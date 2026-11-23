@@ -1,0 +1,51 @@
+﻿Test project D:/MyProg/NYCDesk/build/native
+      Start  1: types
+ 1/23 Test  #1: types ............................   Passed    0.01 sec
+      Start  2: black_frame
+ 2/23 Test  #2: black_frame ......................   Passed    0.75 sec
+      Start  3: capture_ladder
+ 3/23 Test  #3: capture_ladder ...................   Passed    0.01 sec
+      Start  4: display_map
+ 4/23 Test  #4: display_map ......................   Passed    0.01 sec
+      Start  5: frame_assembler
+ 5/23 Test  #5: frame_assembler ..................   Passed    0.01 sec
+      Start  6: session_state
+ 6/23 Test  #6: session_state ....................   Passed    0.01 sec
+      Start  7: profile_config
+ 7/23 Test  #7: profile_config ...................   Passed    0.01 sec
+      Start  8: protocol_header
+ 8/23 Test  #8: protocol_header ..................   Passed    0.01 sec
+      Start  9: json
+ 9/23 Test  #9: json .............................   Passed    0.02 sec
+      Start 10: protocol_codec
+10/23 Test #10: protocol_codec ...................   Passed    0.01 sec
+      Start 11: scancode
+11/23 Test #11: scancode .........................   Passed    0.01 sec
+      Start 12: framing
+12/23 Test #12: framing ..........................   Passed    0.01 sec
+      Start 13: channel
+13/23 Test #13: channel ..........................   Passed    0.01 sec
+      Start 14: color_convert
+14/23 Test #14: color_convert ....................   Passed    0.01 sec
+      Start 15: srp6a
+15/23 Test #15: srp6a ............................   Passed    1.70 sec
+      Start 16: crypto_kdf
+16/23 Test #16: crypto_kdf .......................   Passed    0.03 sec
+      Start 17: replay_window
+17/23 Test #17: replay_window ....................   Passed    0.01 sec
+      Start 18: pin_store
+18/23 Test #18: pin_store ........................   Passed    0.03 sec
+      Start 19: input_pipeline
+19/23 Test #19: input_pipeline ...................   Passed    0.01 sec
+      Start 20: keymap
+20/23 Test #20: keymap ...........................   Passed    0.01 sec
+      Start 21: video_wire
+21/23 Test #21: video_wire .......................   Passed    0.02 sec
+      Start 22: quality
+22/23 Test #22: quality ..........................   Passed    0.01 sec
+      Start 23: all_suites
+23/23 Test #23: all_suites .......................   Passed    2.64 sec
+
+100% tests passed, 0 tests failed out of 23
+
+Total Test time (real) =   5.38 sec

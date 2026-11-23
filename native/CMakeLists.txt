@@ -49,6 +49,15 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/scancode_test.cpp
   ${NYCDESK_TEST_DIR}/framing_test.cpp
   ${NYCDESK_TEST_DIR}/channel_test.cpp
+  ${NYCDESK_TEST_DIR}/color_convert_test.cpp
+  ${NYCDESK_TEST_DIR}/srp6a_test.cpp
+  ${NYCDESK_TEST_DIR}/crypto_kdf_test.cpp
+  ${NYCDESK_TEST_DIR}/replay_window_test.cpp
+  ${NYCDESK_TEST_DIR}/pin_store_test.cpp
+  ${NYCDESK_TEST_DIR}/input_pipeline_test.cpp
+  ${NYCDESK_TEST_DIR}/keymap_test.cpp
+  ${NYCDESK_TEST_DIR}/video_wire_test.cpp
+  ${NYCDESK_TEST_DIR}/quality_test.cpp
   # 只含 static_assert + 取函数地址的编译门禁 TU（MSVC 侧由 win_media 的 CMake 编同一份文件）
   ${NYCDESK_TEST_DIR}/codec_compile_check.cpp
 )
@@ -82,6 +91,15 @@ foreach(suite
     scancode
     framing
     channel
+    color_convert
+    srp6a
+    crypto_kdf
+    replay_window
+    pin_store
+    input_pipeline
+    keymap
+    video_wire
+    quality
   )
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
 endforeach()

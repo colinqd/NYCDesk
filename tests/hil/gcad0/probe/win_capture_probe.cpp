@@ -43,6 +43,7 @@
 #include <string>
 #include <vector>
 
+#include "bmp_io.hpp"
 #include "nycdesk/common/black_frame.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "win_probe_hooks.hpp"
@@ -209,63 +210,11 @@ class Stimulus {
 // BMP 落盘（32 位、BI_RGB、top-down）
 // ---------------------------------------------------------------------------
 bool WriteBmp32(const std::string& path, const std::vector<std::uint8_t>& bgra, int width, int height) {
-  if (bgra.empty() || width <= 0 || height <= 0) {
+  std::wstring wide_path;
+  if (!BmpUtf8ToWide(path.c_str(), &wide_path)) {
     return false;
   }
-  const std::uint32_t row_bytes = static_cast<std::uint32_t>(width) * 4u;
-  const std::uint32_t image_bytes = row_bytes * static_cast<std::uint32_t>(height);
-  const std::uint32_t header_bytes = 14u + 40u;
-  std::uint8_t header[header_bytes];
-  std::memset(header, 0, sizeof(header));
-
-  header[0] = 'B';
-  header[1] = 'M';
-  const std::uint32_t file_bytes = header_bytes + image_bytes;
-  std::memcpy(header + 2, &file_bytes, 4);
-  const std::uint32_t pixel_offset = header_bytes;
-  std::memcpy(header + 10, &pixel_offset, 4);
-
-  const std::uint32_t info_size = 40;
-  std::memcpy(header + 14, &info_size, 4);
-  const std::int32_t bmp_width = width;
-  // 负高度 = top-down：BMP 默认 bottom-up，写成负数就省掉一次整图翻转。
-  const std::int32_t bmp_height = -height;
-  std::memcpy(header + 18, &bmp_width, 4);
-  std::memcpy(header + 22, &bmp_height, 4);
-  const std::uint16_t planes = 1;
-  const std::uint16_t bit_count = 32;
-  std::memcpy(header + 26, &planes, 2);
-  std::memcpy(header + 28, &bit_count, 2);
-  const std::uint32_t compression = 0;  // BI_RGB
-  std::memcpy(header + 30, &compression, 4);
-  std::memcpy(header + 34, &image_bytes, 4);
-
-  // 用 CreateFileW + WriteFile 而不是 fopen：MSVC 的 CRT 会把 fopen 标成 C4996（"不安全"），
-  // 在 /WX 下直接编译失败；引入 _CRT_SECURE_NO_WARNINGS 关掉告警是本末倒置
-  // （为了让告警消失而关告警）。反正是 Windows 探针，直接用 Win32 更直白。
-  const int wide_needed = ::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-  if (wide_needed <= 1) {
-    return false;
-  }
-  std::wstring wide_path(static_cast<std::size_t>(wide_needed), L'\0');
-  if (::MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wide_path.data(), wide_needed) <= 0) {
-    return false;
-  }
-
-  HANDLE handle = ::CreateFileW(wide_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (handle == INVALID_HANDLE_VALUE) {
-    return false;
-  }
-  DWORD written = 0;
-  bool ok = ::WriteFile(handle, header, static_cast<DWORD>(sizeof(header)), &written, nullptr) != FALSE &&
-            written == static_cast<DWORD>(sizeof(header));
-  if (ok) {
-    ok = ::WriteFile(handle, bgra.data(), static_cast<DWORD>(bgra.size()), &written, nullptr) != FALSE &&
-         written == static_cast<DWORD>(bgra.size());
-  }
-  ::CloseHandle(handle);
-  return ok;
+  return BmpWriteBgra32(wide_path.c_str(), bgra.data(), bgra.size(), width, height);
 }
 // ---------------------------------------------------------------------------
 // 参数

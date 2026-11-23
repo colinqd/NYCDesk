@@ -1,0 +1,11 @@
+﻿SELFTEST dup_block_a.cpp DETECTED (dup) 与 dup_block_b.cpp 重复 591 token（本文件第 9 行起）
+SELFTEST dup_block_b.cpp DETECTED (dup) 与 dup_block_a.cpp 重复 591 token（本文件第 9 行起）
+SELFTEST boundary_cross.cpp DETECTED (boundary) 2 处违规，首条 rule1: 第 8 行 平台目录互引：include/import 了 ../../win_media/wgc_capture.hpp（另一平台目录 win_media）
+SELFTEST boundary_logic.cpp DETECTED (boundary) 6 处违规，首条 rule2: 第 9 行 业务逻辑下沉：平台层 include 了 black_frame.hpp（必须在 native/common 复用）
+SELFTEST boundary_profile_derived.cpp DETECTED (boundary) 5 处违规，首条 rule5: 第 10 行 profile 参数表下沉：平台层 include 了 profiles_gen.hpp（参数只能由 Session 注入）
+SELFTEST contract_tampered.hpp DETECTED (contract) 内容手改被捕获：首个差异在第 55 字节：4e != 73；头部标记仍在（说明不是靠缺头命中）；schema_rev=2
+SELFTEST contract_renamed_error DETECTED (contract) C++：声明顺序 第 3 项 '<未知 BusyRenamed>' != schema 'BUSY'；BUSY id=None != 3 / Go：id=1 字段名 第 1 项 'version_x' != schema 'version'；id=3 字段名 第 3 项 'version
+SELFTEST required_missing.json DETECTED (contract) fixture 缺 device + 校验路径缺失被捕获：signaling.lookup_reply.device 的 fixture required_missing.json 未包含必填 wire 名 'device'；signaling.lookup_reply.device 三端生成物的校验路径都未引用该字段（{'cpp': 
+SELFTEST v2_field_early.hpp DETECTED (contract) target_window 被拦截：target_window 出现在 tests/fixtures/violations/v2_field_early.hpp，但 schema_rev=2 < 登记值 3（v2 字段偷跑）
+SELFTEST secret_in_log.cpp DETECTED (secret) 3 处泄漏，首条第 11 行 日志语句出现敏感标识符 'pairing_code'：std::cout << << pairing_code << std::endl;
+SELFTEST 10/10 DETECTED -> OK

@@ -1,0 +1,23 @@
+-rw-r--r-- 1 DHL 197121 241 Nov 23 12:58 build/p1-hil/tls-android/server.key
+-rw-r--r-- 1 DHL 197121 688 Nov 23 12:58 build/p1-hil/tls-android/server.pem
+=== 启动 TLS 信令服务 0.0.0.0:39000 ===
+--- 服务日志 ---
+signaling 2026/11/23 14:02:22 listen=[::]:39000 transport=ndjson hook="" level="info" tls=on min=1.3 pin=ef6e32d4
+2026/11/23 14:02:22 ready=[::]:39000
+=== 通过 WiFi 链路启动探针 APK ===
+$ adb -s 192.168.110.7:5555 shell am start ... --es host 192.168.110.228 --ei port 39000
+Starting: Intent { cmp=com.nycdesk.probe/.MainActivity (has extras) }
+Status: ok
+LaunchState: COLD
+Activity: com.nycdesk.probe/.MainActivity
+TotalTime: 301
+WaitTime: 306
+Complete
+=== 探针 logcat 结果 ===
+11-23 14:02:29.973  9635  9635 I NYCDESK_PROBE: START NYCDesk Android Probe;model=M2012K10C;android=13 (sdk 33);abi=arm64-v8a;target=192.168.110.228:39000;;
+11-23 14:02:30.141  9635  9672 I NYCDESK_PROBE: RESULT=OK host=192.168.110.228:39000 proto=TLSv1.3 cipher=TLS_AES_128_GCM_SHA256
+=== 服务端连接日志 ===
+signaling 2026/11/23 14:02:22 listen=[::]:39000 transport=ndjson hook="" level="info" tls=on min=1.3 pin=ef6e32d4
+2026/11/23 14:02:22 ready=[::]:39000
+signaling 2026/11/23 14:02:28 tls_session remote=192.168.110.7:53112 ver=1.3
+=== 停服务 ===

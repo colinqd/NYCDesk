@@ -1,0 +1,399 @@
+// input_pipeline 套件：策略层契约（seq 窗口、移动合并、扫描码/kind 拒收、ReleaseAll）。
+//
+// 全部用 FakeInputBackend + FakeClock：不 sleep、不碰 SendInput，CI 上确定性可跑。
+
+#include <cstdint>
+#include <cstddef>
+#include <vector>
+
+#include "mini_test.hpp"
+#include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/common/types.hpp"
+#include "nycdesk/input/input_pipeline.hpp"
+#include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/protocol_gen.hpp"
+
+namespace {
+
+using nycdesk::FakeClock;
+using nycdesk::Modifiers;
+using nycdesk::NormPoint;
+using nycdesk::RelDelta;
+using nycdesk::ScanCode;
+using nycdesk::Status;
+using nycdesk::input::InputPipeline;
+using nycdesk::input::ReleaseReason;
+using nycdesk::media::InputBackend;
+using nycdesk::protocol::Input;
+using nycdesk::protocol::InputKind;
+using nycdesk::protocol::MouseButton;
+
+// 类成员名 MouseButton 会遮蔽同名类型，类内用这个别名。
+using ProtocolMouseButton = nycdesk::protocol::MouseButton;
+
+// 按调用顺序记录，用于验证「移动合并后仍保持 Button 顺序」这类时序契约。
+struct Call {
+  enum class Kind { Absolute, Relative, Button, Wheel, Key, ReleaseAll };
+  Kind kind{Kind::Absolute};
+  float u{0.0f};
+  float v{0.0f};
+  std::int32_t dx{0};
+  std::int32_t dy{0};
+  MouseButton button{MouseButton::None};
+  bool down{false};
+  std::int16_t wheel{0};
+  ScanCode scan{0};
+  bool key_down{false};
+  bool ctrl{false};
+  bool shift{false};
+  bool alt{false};
+  bool meta{false};
+};
+
+class FakeInputBackend final : public InputBackend {
+ public:
+  Status MouseAbsolute(NormPoint point) override {
+    Call call;
+    call.kind = Call::Kind::Absolute;
+    call.u = point.u;
+    call.v = point.v;
+    calls.push_back(call);
+    return Status::Ok;
+  }
+
+  Status MouseRelative(RelDelta delta) override {
+    Call call;
+    call.kind = Call::Kind::Relative;
+    call.dx = delta.dx;
+    call.dy = delta.dy;
+    calls.push_back(call);
+    return Status::Ok;
+  }
+
+  Status MouseButton(ProtocolMouseButton button, bool down) override {
+    Call call;
+    call.kind = Call::Kind::Button;
+    call.button = button;
+    call.down = down;
+    calls.push_back(call);
+    return Status::Ok;
+  }
+
+  Status MouseWheel(std::int16_t delta) override {
+    Call call;
+    call.kind = Call::Kind::Wheel;
+    call.wheel = delta;
+    calls.push_back(call);
+    return Status::Ok;
+  }
+
+  Status Key(ScanCode code, bool down, Modifiers modifiers) override {
+    Call call;
+    call.kind = Call::Kind::Key;
+    call.scan = code;
+    call.key_down = down;
+    call.ctrl = modifiers.ctrl;
+    call.shift = modifiers.shift;
+    call.alt = modifiers.alt;
+    call.meta = modifiers.meta;
+    calls.push_back(call);
+    return Status::Ok;
+  }
+
+  Status ReleaseAll() override {
+    Call call;
+    call.kind = Call::Kind::ReleaseAll;
+    calls.push_back(call);
+    return Status::Ok;
+  }
+
+  std::vector<Call> calls;
+};
+
+Input MakeMove(std::uint32_t seq, std::int32_t x, std::int32_t y) {
+  Input in;
+  in.kind = InputKind::MouseMove;
+  in.seq = seq;
+  in.x = x;
+  in.y = y;
+  return in;
+}
+
+Input MakeRelativeMove(std::uint32_t seq, std::int32_t dx, std::int32_t dy) {
+  Input in;
+  in.kind = InputKind::MouseMove;
+  in.seq = seq;
+  in.dx = dx;
+  in.dy = dy;
+  return in;
+}
+
+Input MakeKey(std::uint32_t seq, ScanCode code, bool down, std::uint16_t modifiers = 0) {
+  Input in;
+  in.kind = InputKind::Key;
+  in.seq = seq;
+  in.scan_code = code;
+  in.down = down;
+  in.modifiers = modifiers;
+  return in;
+}
+
+Input MakeButton(std::uint32_t seq, MouseButton button, bool down) {
+  Input in;
+  in.kind = InputKind::MouseButton;
+  in.seq = seq;
+  in.button = button;
+  in.down = down;
+  return in;
+}
+
+Input MakeWheel(std::uint32_t seq, std::int16_t delta) {
+  Input in;
+  in.kind = InputKind::MouseWheel;
+  in.seq = seq;
+  in.wheel = delta;
+  return in;
+}
+
+Input MakeReleaseAll(std::uint32_t seq) {
+  Input in;
+  in.kind = InputKind::ReleaseAll;
+  in.seq = seq;
+  return in;
+}
+
+}  // namespace
+
+// contracts.md §4 的三个逐字样例必须原样到达后端。
+TEST(input_pipeline_contract_scancodes) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, true)), Status::Ok);   // A
+  CHECK_EQ(pipeline.Apply(MakeKey(2, 0x014B, true)), Status::Ok);   // 左方向键 E0 0x4B
+  CHECK_EQ(pipeline.Apply(MakeKey(3, 0x011C, true)), Status::Ok);   // 小键盘回车 E0 0x1C
+
+  CHECK_EQ(backend.calls.size(), std::size_t{3});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Key);
+  CHECK_EQ(backend.calls[0].scan, static_cast<ScanCode>(0x001E));
+  CHECK_EQ(backend.calls[1].scan, static_cast<ScanCode>(0x014B));
+  CHECK_EQ(backend.calls[2].scan, static_cast<ScanCode>(0x011C));
+  CHECK_EQ(pipeline.stats().applied, std::uint64_t{3});
+  CHECK_EQ(pipeline.stats().rejected, std::uint64_t{0});
+}
+
+// 「扩展位放高字节」是 docs/contracts.md §4 明确禁止的写法，必须拒收。
+TEST(input_pipeline_rejects_high_byte_extended) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x1E00, true)), Status::InvalidArgument);  // A 的错位写法
+  CHECK_EQ(pipeline.Apply(MakeKey(2, 0xE04B, true)), Status::InvalidArgument);  // 把 E0 前缀当高字节
+  CHECK_EQ(backend.calls.size(), std::size_t{0});
+  CHECK_EQ(pipeline.stats().rejected, std::uint64_t{2});
+  CHECK_EQ(pipeline.stats().applied, std::uint64_t{0});
+}
+
+// seq 回退/重复必须丢弃；回退到「窗口内但未见过」的 seq 也按回退处理（TCP 有序流）。
+TEST(input_pipeline_drops_stale_sequences) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  for (std::uint32_t seq = 100; seq < 110; ++seq) {
+    CHECK_EQ(pipeline.Apply(MakeKey(seq, 0x001E, true)), Status::Ok);
+  }
+  CHECK_EQ(backend.calls.size(), std::size_t{10});
+
+  // 回退 3 个：109 / 108 / 107 都是已见 seq（重复）。
+  CHECK_EQ(pipeline.Apply(MakeKey(109, 0x001E, true)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeKey(108, 0x001E, true)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeKey(107, 0x001E, true)), Status::Ok);
+  CHECK_EQ(pipeline.stats().dropped_stale, std::uint64_t{3});
+  CHECK_EQ(backend.calls.size(), std::size_t{10});
+
+  // 未见过但小于 max 的 seq 同样不允许插队。
+  CHECK_EQ(pipeline.Apply(MakeKey(50, 0x001E, true)), Status::Ok);
+  CHECK_EQ(pipeline.stats().dropped_stale, std::uint64_t{4});
+  CHECK_EQ(backend.calls.size(), std::size_t{10});
+}
+
+// 同一 tick 的 3 条 MouseMove 只下发最后一条：merged_moves = 2，applied = 1。
+TEST(input_pipeline_merges_moves_within_tick) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeMove(1, 1000, 2000)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeMove(2, 3000, 4000)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeMove(3, 10000, 5000)), Status::Ok);
+  CHECK_EQ(pipeline.stats().merged_moves, std::uint64_t{2});
+  CHECK_EQ(backend.calls.size(), std::size_t{0});  // 尚未 Flush
+
+  pipeline.Flush();
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Absolute);
+  CHECK_NEAR(backend.calls[0].u, 1.0, 1e-6);
+  CHECK_NEAR(backend.calls[0].v, 0.5, 1e-6);
+  CHECK_EQ(pipeline.stats().applied, std::uint64_t{1});
+
+  // 时钟推进 = 新周期：上一条先落地，新的单独下发。
+  clock.AdvanceUs(1000);
+  CHECK_EQ(pipeline.Apply(MakeMove(4, 0, 10000)), Status::Ok);
+  pipeline.Flush();
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  CHECK_EQ(pipeline.stats().merged_moves, std::uint64_t{2});
+  CHECK_EQ(pipeline.stats().applied, std::uint64_t{2});
+}
+
+// 相对位移同样走合并，但方向字段不能被丢掉。
+TEST(input_pipeline_merges_relative_moves) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeRelativeMove(1, 3, 4)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeRelativeMove(2, -7, 9)), Status::Ok);
+  pipeline.Flush();
+
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Relative);
+  CHECK_EQ(backend.calls[0].dx, std::int32_t{-7});
+  CHECK_EQ(backend.calls[0].dy, std::int32_t{9});
+  CHECK_EQ(pipeline.stats().merged_moves, std::uint64_t{1});
+}
+
+// Button 绝不合并：连点 3 次必须 3 个事件且顺序不变（down/up/down）。
+TEST(input_pipeline_buttons_never_merge) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeButton(1, MouseButton::Left, true)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeButton(2, MouseButton::Left, false)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeButton(3, MouseButton::Left, true)), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{3});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Button);
+  CHECK(backend.calls[0].down);
+  CHECK(!backend.calls[1].down);
+  CHECK(backend.calls[2].down);
+  CHECK_EQ(pipeline.stats().merged_moves, std::uint64_t{0});
+  CHECK_EQ(pipeline.stats().applied, std::uint64_t{3});
+}
+
+// 挂起的移动遇到 Button 必须先落地，否则点击会发生在旧光标位置。
+TEST(input_pipeline_flushes_move_before_button) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeMove(1, 5000, 5000)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeButton(2, MouseButton::Right, true)), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Absolute);
+  CHECK_EQ(backend.calls[1].kind, Call::Kind::Button);
+}
+
+// 未知 kind 不能猜语义：拒收 + rejected++。
+TEST(input_pipeline_rejects_unknown_kind) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  Input unknown;
+  unknown.kind = static_cast<InputKind>(0x7F);
+  unknown.seq = 1;
+  CHECK_EQ(pipeline.Apply(unknown), Status::InvalidArgument);
+  CHECK_EQ(pipeline.stats().rejected, std::uint64_t{1});
+  CHECK_EQ(backend.calls.size(), std::size_t{0});
+}
+
+// MouseButton::None 没有可注入的键：拒收。
+TEST(input_pipeline_rejects_none_button) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeButton(1, MouseButton::None, true)), Status::InvalidArgument);
+  CHECK_EQ(pipeline.stats().rejected, std::uint64_t{1});
+  CHECK_EQ(backend.calls.size(), std::size_t{0});
+}
+
+// modifiers 位定义：bit0 Ctrl / bit1 Alt / bit2 Shift / bit3 Meta。
+TEST(input_pipeline_decodes_modifier_bits) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, true, 0x0005)), Status::Ok);  // Ctrl + Shift
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+  CHECK(backend.calls[0].ctrl);
+  CHECK(backend.calls[0].shift);
+  CHECK(!backend.calls[0].alt);
+  CHECK(!backend.calls[0].meta);
+}
+
+// 收到的 ReleaseAll 消息：先落地挂起的移动，再释放，计数 release_all_count。
+TEST(input_pipeline_handles_release_all_message) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeMove(1, 1000, 1000)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeReleaseAll(2)), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Absolute);
+  CHECK_EQ(backend.calls[1].kind, Call::Kind::ReleaseAll);
+  CHECK_EQ(pipeline.stats().release_all_count, std::uint64_t{1});
+}
+
+// 本地 ReleaseAll(SessionClosed) 会丢弃挂起移动并重置 seq 窗口（新会话可从 0 开始）。
+TEST(input_pipeline_release_all_resets_sequence_window) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeMove(1, 1000, 1000)), Status::Ok);
+  CHECK_EQ(pipeline.ReleaseAll(ReleaseReason::SessionClosed), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::ReleaseAll);
+  CHECK_EQ(pipeline.stats().release_all_count, std::uint64_t{1});
+
+  CHECK_EQ(pipeline.Apply(MakeKey(0, 0x001E, true)), Status::Ok);
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  CHECK_EQ(backend.calls[1].scan, static_cast<ScanCode>(0x001E));
+}
+
+// FocusLost 只释放，不重置 seq（同一条流还会继续）。
+TEST(input_pipeline_focus_lost_keeps_sequence_window) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(7, 0x001E, true)), Status::Ok);
+  CHECK_EQ(pipeline.ReleaseAll(ReleaseReason::FocusLost), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeKey(3, 0x001E, true)), Status::Ok);  // 回退：丢弃
+
+  CHECK_EQ(pipeline.stats().dropped_stale, std::uint64_t{1});
+  CHECK_EQ(pipeline.stats().release_all_count, std::uint64_t{1});
+}
+
+// Wheel 不参与合并，原样透传。
+TEST(input_pipeline_wheel_passthrough) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeWheel(1, -120)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeWheel(2, 120)), Status::Ok);
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  CHECK_EQ(backend.calls[0].wheel, std::int16_t{-120});
+  CHECK_EQ(backend.calls[1].wheel, std::int16_t{120});
+}

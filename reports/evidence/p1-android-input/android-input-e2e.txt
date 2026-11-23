@@ -1,0 +1,146 @@
+﻿
+### Android -> Windows Input E2E — 2026-11-23 15:50:08
+device=192.168.110.7:5555 model=M2012K10C
+apk=D:\MyProg\NYCDesk\build\android-probe\nycdesk-probe.apk size=16853 sha256=AF56C81DB34FB559B71FF9064B69E6DA4693BF4B0EA8155DB39F0F86612B64B3
+host_lan_ip=192.168.110.228 port=64752 inject=False
+host_cmd=D:\MyProg\NYCDesk\build\win_media\nycdesk_host.exe --listen 0.0.0.0:0 --print-port --echo-input --echo-only
+--- adb install/start ---
+adb -s 192.168.110.7:5555 install -r -t D:\MyProg\NYCDesk\build\android-probe\nycdesk-probe.apk
+Serving...
+Performing Incremental Install
+Success
+Install command complete in 337 ms
+
+
+model=M2012K10C
+Starting: Intent { cmp=com.nycdesk.probe/.MainActivity (has extras) }
+Status: ok
+LaunchState: COLD
+Activity: com.nycdesk.probe/.MainActivity
+TotalTime: 164
+WaitTime: 169
+Complete
+--- host stdout ---
+port=64752
+--- logcat ---
+11-23 15:49:53.354 12669 12669 I NYCDESK_PROBE: START NYCDesk Android Probe;model=M2012K10C;android=13 (sdk 33);abi=arm64-v8a;mode=input;target=192.168.110.228:64752;;
+11-23 15:49:59.363 12669 12702 I NYCDESK_PROBE: INPUT_RESULT=FAIL sent=0 SocketTimeoutException: failed to connect to /192.168.110.228 (port 64752) from /192.168.110.7 (port 46260) after 6000ms
+--- checks ---
+[FAIL] probe_input_result_ok: 11-23 15:49:59.363 12669 12702 I NYCDESK_PROBE: INPUT_RESULT=FAIL sent=0 SocketTimeoutException: failed to connect to /192.168.110.228 (port 64752) from /192.168.110.7 (port 46260) after 6000ms
+[FAIL] host_input_rx_count_5: input_rx 行数=0
+[FAIL] mouse_move_absolute: MouseMove 行数=0
+[FAIL] key_A_scan_code_30_down_up: scan_code=30 行数=0
+[FAIL] release_all: ReleaseAll 行数=0
+[FAIL] host_echo_roundtrip: 
+
+### Android -> Windows Input E2E — 2026-11-23 15:51:40
+device=192.168.110.7:5555 model=M2012K10C
+apk=D:\MyProg\NYCDesk\build\android-probe\nycdesk-probe.apk size=16853 sha256=AF56C81DB34FB559B71FF9064B69E6DA4693BF4B0EA8155DB39F0F86612B64B3
+host_lan_ip=192.168.110.228 port=47777 inject=False
+host_cmd=D:\MyProg\NYCDesk\build\win_media\nycdesk_host.exe --listen 0.0.0.0:47777 --print-port --echo-input --echo-only
+--- adb install/start ---
+adb -s 192.168.110.7:5555 install -r -t D:\MyProg\NYCDesk\build\android-probe\nycdesk-probe.apk
+Serving...
+Performing Incremental Install
+Success
+Install command complete in 331 ms
+
+
+
+
+model=M2012K10C
+Starting: Intent { cmp=com.nycdesk.probe/.MainActivity (has extras) }
+Status: ok
+LaunchState: COLD
+Activity: com.nycdesk.probe/.MainActivity
+TotalTime: 175
+WaitTime: 181
+Complete
+--- host stdout ---
+port=47777
+input_rx {"kind":"MouseMove","seq":1,"x":2000,"y":3000}
+input_rx {"kind":"MouseMove","seq":2,"x":8000,"y":6000}
+input_rx {"kind":"Key","seq":3,"scan_code":30,"down":true,"modifiers":0}
+input_rx {"kind":"Key","seq":4,"scan_code":30,"down":false,"modifiers":0}
+input_rx {"kind":"ReleaseAll","seq":5}
+input_stats applied=6 dropped_stale=0 merged_moves=0 rejected=0 release_all=2
+--- host stderr ---
+host: 接收失败（IoError）
+host: 已释放全部注入键（接收失败）
+--- logcat ---
+11-23 15:51:39.664 12969 12969 I NYCDESK_PROBE: START NYCDesk Android Probe;model=M2012K10C;android=13 (sdk 33);abi=arm64-v8a;mode=input;target=192.168.110.228:47777;;
+11-23 15:51:39.671 12969 12996 I NYCDESK_PROBE: SENT {"kind":"MouseMove","seq":1,"x":2000,"y":3000} payload=46 frame=50 total_bytes=50
+11-23 15:51:39.771 12969 12996 I NYCDESK_PROBE: SENT {"kind":"MouseMove","seq":2,"x":8000,"y":6000} payload=46 frame=50 total_bytes=100
+11-23 15:51:39.872 12969 12996 I NYCDESK_PROBE: SENT {"kind":"Key","seq":3,"scan_code":30,"down":true,"modifiers":0} payload=63 frame=67 total_bytes=167
+11-23 15:51:39.972 12969 12996 I NYCDESK_PROBE: SENT {"kind":"Key","seq":4,"scan_code":30,"down":false,"modifiers":0} payload=64 frame=68 total_bytes=235
+11-23 15:51:40.072 12969 12996 I NYCDESK_PROBE: SENT {"kind":"ReleaseAll","seq":5} payload=29 frame=33 total_bytes=268
+11-23 15:51:40.172 12969 12996 I NYCDESK_PROBE: SEND_DONE sent=5 bytes=268
+11-23 15:51:40.172 12969 12996 I NYCDESK_PROBE: ECHO {"kind":"MouseMove","seq":1,"x":2000,"y":3000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+11-23 15:51:40.172 12969 12996 I NYCDESK_PROBE: ECHO {"kind":"MouseMove","seq":2,"x":8000,"y":6000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+11-23 15:51:40.172 12969 12996 I NYCDESK_PROBE: ECHO {"kind":"Key","seq":3,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+11-23 15:51:40.173 12969 12996 I NYCDESK_PROBE: ECHO {"kind":"Key","seq":4,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+11-23 15:51:40.173 12969 12996 I NYCDESK_PROBE: ECHO {"kind":"ReleaseAll","seq":5,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+11-23 15:51:41.676 12969 12996 I NYCDESK_PROBE: INPUT_RESULT=OK host=192.168.110.228:47777 sent=5 echoes=5
+--- checks ---
+[PASS] probe_input_result_ok: 11-23 15:51:41.676 12969 12996 I NYCDESK_PROBE: INPUT_RESULT=OK host=192.168.110.228:47777 sent=5 echoes=5
+[PASS] host_input_rx_count_5: input_rx 行数=5
+[PASS] mouse_move_absolute: MouseMove 行数=2
+[PASS] key_A_scan_code_30_down_up: scan_code=30 行数=2
+[PASS] release_all: ReleaseAll 行数=1
+[PASS] host_echo_roundtrip: 11-23 15:51:40.172 12969 12996 I NYCDESK_PROBE: ECHO {"kind":"MouseMove","seq":1,"x":2000,"y":3000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0};11-23 15:51:40.172 12969 12996 I NYCDESK_PROBE: ECHO {"kind":"MouseMove","seq":2,"x":8000,"y":6000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0};11-23 15:51:40.172 12969 12996 I NYCDESK_PROBE: ECHO {"kind":"Key","seq":3,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0};11-23 15:51:40.173 12969 12996 I NYCDESK_PROBE: ECHO {"kind":"Key","seq":4,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0};11-23 15:51:40.173 12969 12996 I NYCDESK_PROBE: ECHO {"kind":"ReleaseAll","seq":5,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+
+### Android -> Windows Input E2E — 2026-11-23 15:52:05
+device=192.168.110.7:5555 model=M2012K10C serial=fujnai5ltwequsba android=13
+apk=D:\MyProg\NYCDesk\build\android-probe\nycdesk-probe.apk versionName=0.1.0 versionCode=1 size=16853 sha256=AF56C81DB34FB559B71FF9064B69E6DA4693BF4B0EA8155DB39F0F86612B64B3
+host_lan_ip=192.168.110.228 port=47777 inject=False
+host_cmd=D:\MyProg\NYCDesk\build\win_media\nycdesk_host.exe --listen 0.0.0.0:47777 --print-port --echo-input --echo-only
+manual_inject_cmd=powershell -File tools\hil\android_input_probe.ps1 -Inject -InjectHumanConfirmed  【待人工执行，必须由人在场】
+--- adb install/start ---
+adb -s 192.168.110.7:5555 install -r -t D:\MyProg\NYCDesk\build\android-probe\nycdesk-probe.apk
+Serving...
+Performing Incremental Install
+Success
+Install command complete in 291 ms
+
+
+
+
+model=M2012K10C serial=fujnai5ltwequsba android=13
+Starting: Intent { cmp=com.nycdesk.probe/.MainActivity (has extras) }
+Status: ok
+LaunchState: COLD
+Activity: com.nycdesk.probe/.MainActivity
+TotalTime: 167
+WaitTime: 171
+Complete
+--- host stdout ---
+port=47777
+input_rx {"kind":"MouseMove","seq":1,"x":2000,"y":3000}
+input_rx {"kind":"MouseMove","seq":2,"x":8000,"y":6000}
+input_rx {"kind":"Key","seq":3,"scan_code":30,"down":true,"modifiers":0}
+input_rx {"kind":"Key","seq":4,"scan_code":30,"down":false,"modifiers":0}
+input_rx {"kind":"ReleaseAll","seq":5}
+input_stats applied=6 dropped_stale=0 merged_moves=0 rejected=0 release_all=2
+--- host stderr ---
+host: 已释放全部注入键（通道关闭）
+--- logcat ---
+11-23 15:52:05.108 13176 13176 I NYCDESK_PROBE: START NYCDesk Android Probe;model=M2012K10C;android=13 (sdk 33);abi=arm64-v8a;mode=input;target=192.168.110.228:47777;;
+11-23 15:52:05.114 13176 13204 I NYCDESK_PROBE: SENT {"kind":"MouseMove","seq":1,"x":2000,"y":3000} payload=46 frame=50 total_bytes=50
+11-23 15:52:05.214 13176 13204 I NYCDESK_PROBE: SENT {"kind":"MouseMove","seq":2,"x":8000,"y":6000} payload=46 frame=50 total_bytes=100
+11-23 15:52:05.315 13176 13204 I NYCDESK_PROBE: SENT {"kind":"Key","seq":3,"scan_code":30,"down":true,"modifiers":0} payload=63 frame=67 total_bytes=167
+11-23 15:52:05.415 13176 13204 I NYCDESK_PROBE: SENT {"kind":"Key","seq":4,"scan_code":30,"down":false,"modifiers":0} payload=64 frame=68 total_bytes=235
+11-23 15:52:05.515 13176 13204 I NYCDESK_PROBE: SENT {"kind":"ReleaseAll","seq":5} payload=29 frame=33 total_bytes=268
+11-23 15:52:05.615 13176 13204 I NYCDESK_PROBE: SEND_DONE sent=5 bytes=268
+11-23 15:52:05.615 13176 13204 I NYCDESK_PROBE: ECHO {"kind":"MouseMove","seq":1,"x":2000,"y":3000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+11-23 15:52:05.615 13176 13204 I NYCDESK_PROBE: ECHO {"kind":"MouseMove","seq":2,"x":8000,"y":6000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+11-23 15:52:05.615 13176 13204 I NYCDESK_PROBE: ECHO {"kind":"Key","seq":3,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+11-23 15:52:05.615 13176 13204 I NYCDESK_PROBE: ECHO {"kind":"Key","seq":4,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+11-23 15:52:05.615 13176 13204 I NYCDESK_PROBE: ECHO {"kind":"ReleaseAll","seq":5,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+11-23 15:52:07.119 13176 13204 I NYCDESK_PROBE: INPUT_RESULT=OK host=192.168.110.228:47777 sent=5 echoes=5
+--- checks ---
+[PASS] probe_input_result_ok: 11-23 15:52:07.119 13176 13204 I NYCDESK_PROBE: INPUT_RESULT=OK host=192.168.110.228:47777 sent=5 echoes=5
+[PASS] host_input_rx_count_5: input_rx 行数=5
+[PASS] mouse_move_absolute: MouseMove 行数=2
+[PASS] key_A_scan_code_30_down_up: scan_code=30 行数=2
+[PASS] release_all: ReleaseAll 行数=1
+[PASS] host_echo_roundtrip: 11-23 15:52:05.615 13176 13204 I NYCDESK_PROBE: ECHO {"kind":"MouseMove","seq":1,"x":2000,"y":3000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0};11-23 15:52:05.615 13176 13204 I NYCDESK_PROBE: ECHO {"kind":"MouseMove","seq":2,"x":8000,"y":6000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0};11-23 15:52:05.615 13176 13204 I NYCDESK_PROBE: ECHO {"kind":"Key","seq":3,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0};11-23 15:52:05.615 13176 13204 I NYCDESK_PROBE: ECHO {"kind":"Key","seq":4,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0};11-23 15:52:05.615 13176 13204 I NYCDESK_PROBE: ECHO {"kind":"ReleaseAll","seq":5,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}

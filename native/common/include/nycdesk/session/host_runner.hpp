@@ -12,8 +12,10 @@
 #define NYCDESK_SESSION_HOST_RUNNER_HPP_
 
 #include <cstdint>
+#include <string>
 
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/transport/channel.hpp"
 
 namespace nycdesk {
@@ -26,9 +28,39 @@ struct HostConfig {
   // 回声模式（P1-3 联调专用）：把收到的 Input 解出来再编回去发回对端。
   // P1-5 起由真实媒体/输入路径取代，届时本开关应删除而不是留着"备用"。
   bool echo{false};
+  // 每收到一条合法 Input，就把 wire JSON 以 `input_rx <json>` 一行打到 stdout。
+  // 供 E2E 脚本断言（只含 Input 字段，没有敏感信息）。
+  bool echo_input{false};
+  // 只回声、不注入：即使有可用 InputBackend 也不碰 SendInput。
+  // 自动化测试必须用它，避免劫持主控鼠标键盘；真实注入只手工执行。
+  bool echo_only{false};
   // 收到并处理这么多条之后退出（0 = 不限）。联调脚本靠它让 host 自然结束。
   std::uint32_t max_messages{0};
   bool print_port{true};
+  // 注入后端（可空）。非空且 `echo_only == false` 时，收到的 Input 会经 InputPipeline 真正注入；
+  // 以下三种情况调用 ReleaseAll()，避免远端断开后本地卡键：
+  //   * 收到 Bye（立即）；
+  //   * 通道进入 Closed / 接收出错；
+  //   * 连续 3 秒一个字节都没收到（心跳间隔 3s，说明链路已断，不等 channel 判死）。
+  // 只有宿主角色会跑 RunHost；client 端不经过这里，因此不会误触发注入。
+  media::InputBackend* input{nullptr};
+
+  // ---- P1-5 会话端到端：视频发送 ----
+  // video 为 true 时，Tick 循环按 fps 取帧 → 编码 → 分片发送。
+  bool video{false};
+  std::uint16_t video_fps{30};
+  std::uint32_t video_bitrate_kbps{8000};
+  // >0 时发满这么多帧即停发并打印 `video_tx ...`（0 = 不限，直到会话结束）。
+  std::uint32_t video_frames{0};
+  // 激励图：非空时每帧重复使用这张 BMP（不需要真实桌面捕获，用于离线/CI）。
+  std::string stimulus_bmp;
+  std::uint16_t display_id{0};
+  // 捕获后端（可空）。非空且 stimulus_bmp 为空时走真实捕获；由平台层注入。
+  media::CaptureBackend* capture{nullptr};
+  CaptureLevel capture_preferred{CaptureLevel::WgcDisplay};
+  // --capture 显式指定后端时为 true：强制使用该级别，初始化失败不降级（脚本要验证单一级别）。
+  // 默认 false = A3「先探测后降级」。
+  bool capture_forced{false};
 };
 
 // 返回 Ok = 正常跑完（或对端正常关闭）；其余为致命错误。

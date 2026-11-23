@@ -2,13 +2,21 @@
 
 #include "nycdesk/session/host_runner.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "nycdesk/common/clock.hpp"
+#include "nycdesk/input/input_pipeline.hpp"
+#include "nycdesk/json/json.hpp"
+#include "nycdesk/media/bmp.hpp"
+#include "nycdesk/media/encoder.hpp"
+#include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/transport/socket.hpp"
 
@@ -21,6 +29,63 @@ using transport::Listener;
 using transport::Socket;
 
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
+
+// 通道静默多久算断线：心跳 3s 一次，连续 3s 一个字节都没收到就不再等 channel 的
+// 3×miss 判死（那是 9s，对「卡键」来说太久了）。
+constexpr std::uint64_t kSilentReleaseMs = 3000;
+
+enum class WireKind { Unknown, Input, Bye };
+
+// 协议 payload 是裸 JSON 对象（没有消息 ID 包装），只能按字段判别：
+//   Input 必填 kind/seq；Bye 至少带 code 或 reason 之一。别用 DecodeBye 判别 ——
+//   它的字段全可选，任何 JSON 对象都会「解码成功」。
+WireKind ClassifyMessage(std::string_view body) {
+  json::Value root;
+  if (!IsOk(json::Parse(body, &root)) || !root.IsObject()) {
+    return WireKind::Unknown;
+  }
+  if (root.Find("kind") != nullptr) {
+    return WireKind::Input;
+  }
+  if (root.Find("code") != nullptr || root.Find("reason") != nullptr) {
+    return WireKind::Bye;
+  }
+  return WireKind::Unknown;
+}
+
+// echo-only（或宿主没拿到平台后端）时的占位实现：只吞事件、不碰 OS。
+// 有了它，InputPipeline 的统计仍然可观测，E2E 脚本也能断言策略层确实跑了。
+class NullInputBackend final : public media::InputBackend {
+ public:
+  Status MouseAbsolute(NormPoint /*point*/) override { return Status::Ok; }
+  Status MouseRelative(RelDelta /*delta*/) override { return Status::Ok; }
+  Status MouseButton(protocol::MouseButton /*button*/, bool /*down*/) override { return Status::Ok; }
+  Status MouseWheel(std::int16_t /*delta*/) override { return Status::Ok; }
+  Status Key(ScanCode /*code*/, bool /*down*/, Modifiers /*modifiers*/) override { return Status::Ok; }
+  Status ReleaseAll() override { return Status::Ok; }
+};
+
+// 启动行只打印级别名：common 的 CaptureLevelName 在 capture_ladder.cpp，
+// 而 win_media 的 nycdesk_common 只挑需要的典型源文件，这里用局部映射避免多引一个 TU。
+const char* CaptureLevelLabel(CaptureLevel level) noexcept {
+  static const char* const kNames[] = {"wgc", "dxgi", "wgc_window", "gdi"};
+  const std::uint32_t index = static_cast<std::uint32_t>(level);
+  return index < (sizeof(kNames) / sizeof(kNames[0])) ? kNames[index] : "unknown";
+}
+
+// 编码器生命周期：Shutdown 必须显式调用（MF 的 MFT 要释放），而 unique_ptr 只析构。
+struct VideoEncoderOwner {
+  media::VideoEncoder* encoder{nullptr};
+  VideoEncoderOwner() = default;
+  VideoEncoderOwner(const VideoEncoderOwner&) = delete;
+  VideoEncoderOwner& operator=(const VideoEncoderOwner&) = delete;
+  ~VideoEncoderOwner() {
+    if (encoder != nullptr) {
+      encoder->Shutdown();
+      delete encoder;
+    }
+  }
+};
 
 }  // namespace
 
@@ -40,6 +105,139 @@ Status RunHost(const HostConfig& config) {
   }
 
   SteadyClock clock;
+  // echo-only（自动化）或宿主没拿到平台后端时用 NullInputBackend：策略层照常跑、
+  // 统计照常记，但绝不碰 SendInput。自动化测试必须走这条路，避免劫持本机键鼠。
+  NullInputBackend null_backend;
+  media::InputBackend* const input_backend =
+      (config.echo_only || config.input == nullptr) ? &null_backend : config.input;
+  input::InputPipeline pipeline(*input_backend, clock);
+
+  // 防卡键兜底：只释放一次。不依赖 config.input 是否为空 —— pipeline 的 release_all
+  // 计数也要能对上；echo-only 时后端是 NullInputBackend，同样安全。
+  bool released = false;
+  const auto release_all = [&pipeline, &released](const char* reason_text, input::ReleaseReason why) {
+    if (released) {
+      return;
+    }
+    released = true;
+    const Status release_status = pipeline.ReleaseAll(why);
+    if (IsOk(release_status)) {
+      std::fprintf(stderr, "host: 已释放全部注入键（%s）\n", reason_text);
+    } else {
+      std::fprintf(stderr, "host: ReleaseAll 失败（%s，%s）\n", reason_text, StatusName(release_status));
+    }
+  };
+  const auto print_input_stats = [&pipeline]() {
+    const input::InputStats& stats = pipeline.stats();
+    std::printf(
+        "input_stats applied=%llu dropped_stale=%llu merged_moves=%llu rejected=%llu release_all=%llu\n",
+        static_cast<unsigned long long>(stats.applied),
+        static_cast<unsigned long long>(stats.dropped_stale),
+        static_cast<unsigned long long>(stats.merged_moves),
+        static_cast<unsigned long long>(stats.rejected),
+        static_cast<unsigned long long>(stats.release_all_count));
+    std::fflush(stdout);
+  };
+
+  // ---- 视频发送准备（P1-5 会话端到端）----
+  // 有 --stimulus-bmp 时不需要 MediaEngine：每帧重复那张图，仍走「编码 → 分片 → 发送」真实链路。
+  // 捕获失败或编码器创建失败只降级，不让宿主进程崩：联调脚本会从 host_state 看到 degraded=1。
+  VideoEncoderOwner video_encoder;
+  media::EncoderConfig encoder_config;
+  media::CaptureBackend* capture = nullptr;
+  std::vector<std::uint8_t> stimulus;
+  int source_width = 0;
+  int source_height = 0;
+  bool capture_degraded = false;
+  bool capture_failing = false;
+  bool video_done = false;
+  std::uint64_t video_tx_frames = 0;
+  std::uint64_t video_tx_bytes = 0;
+  std::uint64_t video_tx_keyframes = 0;
+  std::uint32_t encoder_width = 0;
+  std::uint32_t encoder_height = 0;
+  std::uint64_t video_frame_index = 0;
+
+  if (config.video) {
+    if (!config.stimulus_bmp.empty()) {
+      const Status loaded =
+          media::ReadBmpBgra32(config.stimulus_bmp, &stimulus, &source_width, &source_height);
+      if (!IsOk(loaded)) {
+        std::fprintf(stderr, "host: 读取激励图 %s 失败（%s），视频降级\n",
+                     config.stimulus_bmp.c_str(), StatusName(loaded));
+        capture_degraded = true;
+      }
+    } else if (config.capture != nullptr) {
+      // A3：先探测后降级。按阶梯顺序逐级 Init，首个成功即采用；成功级别低于首选
+      // 时置 capture_degraded（E5 证据：capture_level=gdi capture_degraded=1）。
+      // --capture 显式指定时为强制：只试该级别，失败就整体降级（不偷偷换后端）。
+      static constexpr CaptureLevel kLadder[] = {CaptureLevel::WgcDisplay, CaptureLevel::DxgiDuplication,
+                                                 CaptureLevel::WgcWindow, CaptureLevel::GdiDesktop};
+      constexpr std::size_t kLadderSize = sizeof(kLadder) / sizeof(kLadder[0]);
+      std::size_t start_index = 0;
+      for (std::size_t i = 0; i < kLadderSize; ++i) {
+        if (kLadder[i] == config.capture_preferred) {
+          start_index = i;
+          break;
+        }
+      }
+      const std::size_t end_index = config.capture_forced ? start_index + 1 : kLadderSize;
+      media::CaptureRequest request;
+      request.display_id = config.display_id;
+      request.max_fps = config.video_fps;
+      for (std::size_t i = start_index; i < end_index; ++i) {
+        request.preferred = kLadder[i];
+        const Status capture_status = config.capture->Init(request);
+        if (IsOk(capture_status)) {
+          capture = config.capture;
+          capture_degraded = !config.capture_forced && kLadder[i] != config.capture_preferred;
+          if (capture_degraded) {
+            std::fprintf(stderr, "host: 捕获降级 %s → %s\n", CaptureLevelLabel(config.capture_preferred),
+                         CaptureLevelLabel(kLadder[i]));
+          }
+          break;
+        }
+        std::fprintf(stderr, "host: 捕获级别 %s 初始化失败（%s）\n", CaptureLevelLabel(kLadder[i]),
+                     StatusName(capture_status));
+      }
+      if (capture == nullptr) {
+        std::fprintf(stderr, "host: 捕获全部尝试级别均失败，视频降级\n");
+        capture_degraded = true;
+      }
+    } else {
+      std::fprintf(stderr, "host: --video 缺少捕获后端或 --stimulus-bmp，视频降级\n");
+      capture_degraded = true;
+    }
+
+    // 真实捕获的首帧尺寸未知：先用 MediaConfig 口径的 1920x1080 建编码器，
+    // 首帧到达后按实际宽高重配（Configure 是幂等的）。
+    const int initial_width = source_width > 0 ? source_width : 1920;
+    const int initial_height = source_height > 0 ? source_height : 1080;
+    encoder_config.width = static_cast<std::uint16_t>(initial_width);
+    encoder_config.height = static_cast<std::uint16_t>(initial_height);
+    encoder_config.fps = config.video_fps;
+    encoder_config.target_bitrate_kbps = config.video_bitrate_kbps;
+    encoder_config.max_bitrate_kbps = config.video_bitrate_kbps * 3u / 2u;
+    encoder_config.keyframe_interval = 60;
+    media::VideoEncoder* raw_encoder = nullptr;
+    const Status created = media::CreateVideoEncoder(encoder_config, &raw_encoder);
+    if (IsOk(created) && raw_encoder != nullptr) {
+      video_encoder.encoder = raw_encoder;
+      encoder_width = static_cast<std::uint32_t>(initial_width);
+      encoder_height = static_cast<std::uint32_t>(initial_height);
+    } else {
+      std::fprintf(stderr, "host: 创建编码器失败（%s），视频降级\n", StatusName(created));
+      capture_degraded = true;
+    }
+
+    // 启动行：脚本据此判断「到底有没有在捕获、有没有在编码」，而不是靠猜。
+    const char* level_name = capture != nullptr ? CaptureLevelLabel(capture->level()) : "none";
+    std::printf("host_state capture_level=%s capture_degraded=%d encoder=%s\n", level_name,
+                capture_degraded ? 1 : 0,
+                video_encoder.encoder != nullptr ? "mf_software" : "none");
+    std::fflush(stdout);
+  }
+
   Socket* raw_socket = nullptr;
   // 接受一条连接。超时只是"还没人来"，继续等；联调脚本会在超时后判定失败并杀进程。
   while (true) {
@@ -55,32 +253,227 @@ Status RunHost(const HostConfig& config) {
   std::unique_ptr<Channel> channel = transport::MakeConnectedChannel(
       std::unique_ptr<Socket>(raw_socket), config.channel, clock);
 
+  // 会话结束时把发送总量打出来：E6 长稳脚本靠这一行核对「host 侧确实发了这么多帧」。
+  // 帧数上限触发时也会调用（与原来那行输出保持同一格式，原有断言不受影响）。
+  const auto print_video_stats = [&]() {
+    if (!config.video) {
+      return;
+    }
+    std::printf("video_tx frames=%llu bytes=%llu keyframes=%llu\n",
+                static_cast<unsigned long long>(video_tx_frames),
+                static_cast<unsigned long long>(video_tx_bytes),
+                static_cast<unsigned long long>(video_tx_keyframes));
+    std::fflush(stdout);
+  };
+
+  // 取编码器已产出的包并发走。video_done 后仍继续 TakePacket：编码器内部有队列，
+  // 不排空会让下一次 Encode 返回 Busy，看起来像链路问题。
+  const auto drain_encoded = [&]() {
+    if (video_encoder.encoder == nullptr) {
+      return;
+    }
+    for (;;) {
+      media::EncodedPacket packet{};
+      const Status taken = video_encoder.encoder->TakePacket(&packet);
+      if (taken == Status::NotFound) {
+        break;
+      }
+      if (!IsOk(taken)) {
+        std::fprintf(stderr, "host: 取编码包失败（%s），视频降级\n", StatusName(taken));
+        capture_degraded = true;
+        video_done = true;
+        break;
+      }
+      if (video_done) {
+        continue;
+      }
+      const Status sent = media::SendEncodedFrame(
+          *channel, packet, packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
+          config.display_id);
+      if (!IsOk(sent)) {
+        std::fprintf(stderr, "host: 视频发送失败（%s），丢弃 frame_id=%u\n", StatusName(sent),
+                     packet.frame_id);
+        continue;
+      }
+      ++video_tx_frames;
+      video_tx_bytes += packet.size;
+      if (packet.keyframe) {
+        ++video_tx_keyframes;
+      }
+      if (config.video_frames > 0 && video_tx_frames >= config.video_frames) {
+        video_done = true;
+        print_video_stats();
+      }
+    }
+  };
+
+  const std::uint64_t frame_interval_us =
+      config.video_fps > 0 ? 1000000ull / static_cast<std::uint64_t>(config.video_fps) : 33333ull;
+  std::uint64_t next_frame_us = clock.NowUs();
+
+  const auto pump_video = [&]() {
+    if (video_encoder.encoder == nullptr || video_done) {
+      return;
+    }
+    const std::uint64_t now_us = clock.NowUs();
+    if (now_us < next_frame_us) {
+      return;
+    }
+    next_frame_us += frame_interval_us;
+    if (next_frame_us <= now_us) {
+      next_frame_us = now_us + frame_interval_us;  // 不追帧：慢下来就按当前时刻重新起算
+    }
+
+    const std::uint8_t* pixels = nullptr;
+    std::uint32_t stride = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    bool from_capture = false;
+    media::FrameBuffer frame{};
+    if (!stimulus.empty()) {
+      pixels = stimulus.data();
+      width = static_cast<std::uint32_t>(source_width);
+      height = static_cast<std::uint32_t>(source_height);
+      stride = width * 4u;
+    } else if (capture != nullptr) {
+      const Status acquired = capture->Acquire(&frame);
+      if (IsOk(acquired) && frame.data != nullptr && frame.width > 0 && frame.height > 0) {
+        if (capture_failing) {
+          capture_failing = false;
+          std::fprintf(stderr, "host: 捕获已恢复\n");
+        }
+        pixels = frame.data;
+        stride = frame.stride;
+        width = frame.width;
+        height = frame.height;
+        from_capture = true;
+      } else if (acquired != Status::Timeout && acquired != Status::NotFound) {
+        // 只在进入故障时打一行：锁屏/UAC 安全桌面会让 GDI 连续失败几十次，
+        // 逐帧打印会灌满 30min 长稳的 stderr，也会掩盖真正的首因。
+        if (!capture_failing) {
+          capture_failing = true;
+          std::fprintf(stderr, "host: 捕获失败（%s），视频降级\n", StatusName(acquired));
+          capture_degraded = true;
+        }
+      }
+    }
+    if (pixels == nullptr || width == 0 || height == 0) {
+      return;
+    }
+
+    if (width != encoder_width || height != encoder_height) {
+      media::EncoderConfig adjusted = encoder_config;
+      adjusted.width = static_cast<std::uint16_t>(width);
+      adjusted.height = static_cast<std::uint16_t>(height);
+      const Status configured = video_encoder.encoder->Configure(adjusted);
+      if (!IsOk(configured)) {
+        std::fprintf(stderr, "host: 编码器重配 %ux%u 失败（%s），视频降级\n",
+                     static_cast<unsigned>(width), static_cast<unsigned>(height),
+                     StatusName(configured));
+        capture_degraded = true;
+        video_done = true;
+        if (from_capture) {
+          (void)capture->Release(&frame);
+        }
+        return;
+      }
+      encoder_config = adjusted;
+      encoder_width = width;
+      encoder_height = height;
+    }
+
+    const std::size_t bytes = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
+    const std::uint64_t pts_us = video_frame_index * frame_interval_us;
+    Status encoded = video_encoder.encoder->Encode(MakeSpan(pixels, bytes), stride, pts_us);
+    for (int retry = 0; encoded == Status::Busy && retry < 5; ++retry) {
+      drain_encoded();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      encoded = video_encoder.encoder->Encode(MakeSpan(pixels, bytes), stride, pts_us);
+    }
+    if (from_capture) {
+      (void)capture->Release(&frame);
+    }
+    if (!IsOk(encoded)) {
+      std::fprintf(stderr, "host: 编码失败（%s），视频降级\n", StatusName(encoded));
+      capture_degraded = true;
+      video_done = true;
+      return;
+    }
+    ++video_frame_index;
+    drain_encoded();
+  };
+
   std::uint32_t handled = 0;
   std::vector<std::uint8_t> incoming;
+
+  // 3s 静默看门狗：心跳本身也会更新 bytes_received，因此「3s 一个字节都没有」等价于链路已断。
+  std::uint64_t last_rx_bytes = channel->stats().bytes_received;
+  std::uint64_t last_rx_change_ms = NowMs(clock);
   while (config.max_messages == 0 || handled < config.max_messages) {
     const std::uint64_t now_ms = NowMs(clock);
     (void)channel->Tick(now_ms);
+    pump_video();
+
+    const transport::ChannelStats rx_stats = channel->stats();
+    if (rx_stats.bytes_received != last_rx_bytes) {
+      last_rx_bytes = rx_stats.bytes_received;
+      last_rx_change_ms = now_ms;
+    } else if (now_ms - last_rx_change_ms >= kSilentReleaseMs) {
+      release_all("通道静默 3s", input::ReleaseReason::ChannelLost);
+    }
 
     const Status polled = channel->PollMessage(&incoming);
     if (polled == Status::NotFound) {
       if (channel->state() == transport::ChannelState::Closed) {
         // 对端正常关闭：按"跑完"处理（不是错误 —— 联调脚本发完就退）。
+        release_all("通道关闭", input::ReleaseReason::ChannelLost);
+        print_input_stats();
+        print_video_stats();
         return Status::Ok;
       }
       continue;
     }
     if (!IsOk(polled)) {
       std::fprintf(stderr, "host: 接收失败（%s）\n", StatusName(polled));
-      return polled;
+      release_all("接收失败", input::ReleaseReason::ChannelLost);
+      print_input_stats();
+      print_video_stats();
+      // 对端已经不在（close/RST）：这是会话结束，不是宿主故障。E6 长稳里客户端收满
+      // 时长后主动退出，若被记成 IoError，宿主非 0 退出会污染「自然退出」判据。
+      return channel->state() == transport::ChannelState::Closed ? Status::Ok : polled;
     }
 
     // 解码：坏消息**不能**让宿主退出（一个畸形包就打掉被控端 = 拒绝服务），只丢弃并计数。
     const std::string_view body(reinterpret_cast<const char*>(incoming.data()), incoming.size());
+    const WireKind kind = ClassifyMessage(body);
+    if (kind == WireKind::Bye) {
+      // Bye 表示对端主动结束：立即释放，不等通道关闭。
+      release_all("收到 Bye", input::ReleaseReason::SessionClosed);
+      print_input_stats();
+      print_video_stats();
+      return Status::Ok;
+    }
+    if (kind != WireKind::Input) {
+      std::fprintf(stderr, "host: 丢弃一条非 Input 消息（%zu 字节）\n", incoming.size());
+      continue;
+    }
     protocol::Input input{};
     if (!protocol::DecodeInput(body, &input)) {
       std::fprintf(stderr, "host: 丢弃一条无法解码的消息（%zu 字节）\n", incoming.size());
       continue;
     }
+    if (config.echo_input) {
+      // 原样打印 wire JSON（一行一条），供 E2E 脚本断言字段值。body 里只有 Input
+      // 字段，没有配对码/密钥等敏感信息。
+      std::printf("input_rx %.*s\n", static_cast<int>(body.size()), body.data());
+    }
+    const Status applied = pipeline.Apply(input);
+    if (!IsOk(applied)) {
+      std::fprintf(stderr, "host: 输入被策略层拒绝（%s）\n", StatusName(applied));
+    }
+    // 宿主没有渲染帧循环，按消息处理节奏 Flush 最接近「每条输入尽快生效」；
+    // 同一 tick 内的多条移动仍由 pipeline 合并（合并逻辑不在本层）。
+    pipeline.Flush();
     if (config.echo) {
       // 解码后再编码：这一来一回就是 P1-3 要验的"协议闭环"。
       const std::string encoded = protocol::EncodeInput(input);
@@ -88,11 +481,17 @@ Status RunHost(const HostConfig& config) {
                                                          encoded.size()));
       if (!IsOk(sent)) {
         std::fprintf(stderr, "host: 回声失败（%s）\n", StatusName(sent));
+        release_all("回声失败", input::ReleaseReason::ChannelLost);
+        print_input_stats();
         return sent;
       }
     }
     ++handled;
   }
+  // 达到 max_messages 主动结束也算会话结束：先把键放掉再关通道。
+  release_all("会话结束", input::ReleaseReason::SessionClosed);
+  print_input_stats();
+  print_video_stats();
   // 退出前把最后一条回声刷出去：SendMessage 只是入队，真正写 socket 在 Tick 里。
   // 一次 Tick 就够（FlushLocked 会把整个发送缓冲一次写完），关连接时内核会把已写数据发完再 FIN。
   (void)channel->Tick(NowMs(clock));

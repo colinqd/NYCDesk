@@ -8,12 +8,22 @@
 #include "nycdesk/session/client_runner.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
+#include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/clock.hpp"
+#include "nycdesk/media/bmp.hpp"
+#include "nycdesk/media/color_convert.hpp"
+#include "nycdesk/media/decoder.hpp"
+#include "nycdesk/media/quality.hpp"
+#include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 
 namespace nycdesk {
@@ -52,6 +62,393 @@ struct RttSamples {
   }
 };
 
+// 解码器生命周期：Shutdown 必须显式调用（MF 的 MFT 要释放），unique_ptr 只析构。
+struct VideoDecoderOwner {
+  media::VideoDecoder* decoder{nullptr};
+  VideoDecoderOwner() = default;
+  VideoDecoderOwner(const VideoDecoderOwner&) = delete;
+  VideoDecoderOwner& operator=(const VideoDecoderOwner&) = delete;
+  ~VideoDecoderOwner() {
+    if (decoder != nullptr) {
+      decoder->Shutdown();
+      delete decoder;
+    }
+  }
+};
+
+std::uint8_t ClampByte(int value) noexcept {
+  if (value < 0) {
+    return 0;
+  }
+  if (value > 255) {
+    return 255;
+  }
+  return static_cast<std::uint8_t>(value);
+}
+
+// NV12 → BGRA8（BT.601 limited）。只为落盘 BMP：常量与 BgraToNv12 互逆。
+Status FrameToBgra(const media::DecodedFrame& frame, std::vector<std::uint8_t>* bgra) {
+  if (frame.data == nullptr || frame.width == 0 || frame.height == 0 || bgra == nullptr) {
+    return Status::InvalidArgument;
+  }
+  const std::uint32_t width = frame.width;
+  const std::uint32_t height = frame.height;
+  const std::size_t row_bytes = static_cast<std::size_t>(width) * 4u;
+  bgra->resize(row_bytes * static_cast<std::size_t>(height));
+  if (frame.format == PixelFmt::BGRA8) {
+    for (std::uint32_t row = 0; row < height; ++row) {
+      std::memcpy(bgra->data() + static_cast<std::size_t>(row) * row_bytes,
+                  frame.data + static_cast<std::size_t>(row) * frame.stride, row_bytes);
+    }
+    return Status::Ok;
+  }
+  if (frame.format != PixelFmt::NV12) {
+    return Status::NotSupported;
+  }
+  const std::uint8_t* uv_plane = frame.data + static_cast<std::size_t>(frame.stride) * height;
+  for (std::uint32_t row = 0; row < height; ++row) {
+    const std::uint8_t* y_row = frame.data + static_cast<std::size_t>(row) * frame.stride;
+    const std::uint8_t* uv_row = uv_plane + static_cast<std::size_t>(row / 2u) * frame.stride;
+    std::uint8_t* target = bgra->data() + static_cast<std::size_t>(row) * row_bytes;
+    for (std::uint32_t col = 0; col < width; ++col) {
+      const std::uint32_t chroma = (col / 2u) * 2u;
+      // 浮点公式只服务于落盘，不要求与 BgraToNv12 逐位互逆。
+      const double luma = 1.164 * (static_cast<double>(y_row[col]) - 16.0);
+      const double pb = static_cast<double>(uv_row[chroma]) - 128.0;
+      const double pr = static_cast<double>(uv_row[chroma + 1u]) - 128.0;
+      target[static_cast<std::size_t>(col) * 4u + 2u] =
+          ClampByte(static_cast<int>(luma + 1.596 * pr));
+      target[static_cast<std::size_t>(col) * 4u + 1u] =
+          ClampByte(static_cast<int>(luma - 0.391 * pb - 0.813 * pr));
+      target[static_cast<std::size_t>(col) * 4u + 0u] =
+          ClampByte(static_cast<int>(luma + 2.018 * pb));
+      target[static_cast<std::size_t>(col) * 4u + 3u] = 0xFF;
+    }
+  }
+  return Status::Ok;
+}
+
+// 收满 N 帧的端到端接收路径：媒体包 → VideoReceiver 组帧 → 解码 → 落盘/比较。
+Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, Clock& clock) {
+  const std::uint64_t wait_start_ms = NowMs(clock);
+  while (channel.state() != transport::ChannelState::Open) {
+    (void)channel.Tick(NowMs(clock));
+    if (channel.state() == transport::ChannelState::Closed) {
+      std::fprintf(stderr, "client: 通道已关闭，无法接收视频\n");
+      return Status::IoError;
+    }
+    if (NowMs(clock) - wait_start_ms > config.timeout_ms) {
+      std::fprintf(stderr, "client: 等待连接超时\n");
+      return Status::Timeout;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  media::DecoderConfig decoder_config;
+  decoder_config.prefer_hardware = false;
+  media::VideoDecoder* raw_decoder = nullptr;
+  const Status created = media::CreateVideoDecoder(decoder_config, &raw_decoder);
+  if (!IsOk(created) || raw_decoder == nullptr) {
+    std::fprintf(stderr, "client: 创建解码器失败（%s）\n", StatusName(created));
+    return Status::Internal;
+  }
+  VideoDecoderOwner decoder_owner;
+  decoder_owner.decoder = raw_decoder;
+  media::VideoDecoder& decoder = *raw_decoder;
+
+  std::vector<std::uint8_t> reference_bgra;
+  std::vector<std::uint8_t> reference_nv12;
+  media::Nv12Layout reference_layout{};
+  int reference_width = 0;
+  int reference_height = 0;
+  if (!config.reference_bmp.empty()) {
+    const Status read =
+        media::ReadBmpBgra32(config.reference_bmp, &reference_bgra, &reference_width, &reference_height);
+    if (!IsOk(read)) {
+      std::fprintf(stderr, "client: 读取参考图 %s 失败（%s）\n", config.reference_bmp.c_str(),
+                   StatusName(read));
+      return read;
+    }
+    if (!media::ComputeNv12Layout(static_cast<std::uint32_t>(reference_width),
+                                  static_cast<std::uint32_t>(reference_height), &reference_layout)) {
+      std::fprintf(stderr, "client: 参考图尺寸非法（%dx%d）\n", reference_width, reference_height);
+      return Status::InvalidArgument;
+    }
+    reference_nv12.resize(reference_layout.size);
+    const Status converted = media::BgraToNv12(
+        MakeSpan(reference_bgra.data(), reference_bgra.size()),
+        static_cast<std::uint32_t>(reference_width) * 4u,
+        static_cast<std::uint32_t>(reference_width),
+        static_cast<std::uint32_t>(reference_height), reference_nv12.data(), reference_nv12.size());
+    if (!IsOk(converted)) {
+      std::fprintf(stderr, "client: 参考图转 NV12 失败（%s）\n", StatusName(converted));
+      return converted;
+    }
+  }
+
+  media::VideoReceiver receiver;
+  media::YPlaneQuality quality;
+  std::vector<std::uint8_t> incoming;
+  std::vector<std::uint8_t> last_frame;
+  std::uint32_t last_stride = 0;
+  std::uint16_t last_width = 0;
+  std::uint16_t last_height = 0;
+  PixelFmt last_format{PixelFmt::NV12};
+  std::uint64_t frames_done = 0;
+  std::uint64_t decode_errors = 0;
+  bool size_mismatch = false;
+  bool quality_unsupported = false;
+  bool save_error = false;
+  bool first_saved = false;
+
+  const auto write_frame = [&](const media::DecodedFrame& frame, const std::string& path) -> Status {
+    std::vector<std::uint8_t> bgra;
+    const Status converted = FrameToBgra(frame, &bgra);
+    if (!IsOk(converted)) {
+      return converted;
+    }
+    return media::WriteBmpBgra32(path, bgra, static_cast<int>(frame.width),
+                                 static_cast<int>(frame.height));
+  };
+
+  // frames > 0 时按帧数收满即停；只有 receive_sec > 0 时按时长收（E6 长稳）。
+  const bool has_frame_target = config.frames > 0;
+  const auto drain_decoded = [&]() {
+    for (;;) {
+      media::DecodedFrame frame{};
+      const Status taken = decoder.TakeFrame(&frame);
+      if (taken == Status::NotFound) {
+        break;
+      }
+      if (!IsOk(taken)) {
+        ++decode_errors;
+        break;
+      }
+      if (has_frame_target && frames_done >= config.frames) {
+        continue;  // 已够目标帧数：只排空解码器，不再落盘/比较
+      }
+      if (!config.reference_bmp.empty()) {
+        if (frame.format != PixelFmt::NV12) {
+          std::fprintf(stderr, "client: 解码帧格式不是 NV12，无法比较质量\n");
+          quality_unsupported = true;
+          break;
+        }
+        if (frame.width != reference_layout.width || frame.height != reference_layout.height) {
+          std::fprintf(stderr, "client: 参考图 %dx%d 与解码帧 %ux%u 尺寸不一致\n", reference_width,
+                       reference_height, static_cast<unsigned>(frame.width),
+                       static_cast<unsigned>(frame.height));
+          size_mismatch = true;
+          break;
+        }
+        media::AccumulateYPlane(frame.data, frame.stride, reference_nv12.data(),
+                                reference_layout.y_stride, frame.width, frame.height, &quality);
+      }
+      if (!config.save_frame.empty() && !config.save_frame_last && !first_saved) {
+        const Status written = write_frame(frame, config.save_frame);
+        if (!IsOk(written)) {
+          std::fprintf(stderr, "client: 写 BMP %s 失败（%s）\n", config.save_frame.c_str(),
+                       StatusName(written));
+          save_error = true;
+        }
+        first_saved = true;
+      }
+      if (!config.save_frame.empty() && config.save_frame_last) {
+        last_frame.assign(frame.data, frame.data + frame.size);
+        last_stride = frame.stride;
+        last_width = frame.width;
+        last_height = frame.height;
+        last_format = frame.format;
+      }
+      ++frames_done;
+    }
+  };
+
+  const std::uint64_t run_budget_ms =
+      config.receive_sec > 0 ? static_cast<std::uint64_t>(config.receive_sec) * 1000ull
+                             : static_cast<std::uint64_t>(config.timeout_ms);
+  const std::uint64_t interval_ms =
+      config.stats_interval_sec > 0 ? static_cast<std::uint64_t>(config.stats_interval_sec) * 1000ull : 0ull;
+  std::uint64_t last_report_ms = 0;
+  std::uint64_t last_report_frames = 0;
+
+  const std::uint64_t start_ms = NowMs(clock);
+  while (!has_frame_target || frames_done < config.frames) {
+    const std::uint64_t now_ms = NowMs(clock);
+    if (now_ms - start_ms > run_budget_ms) {
+      std::fprintf(stderr, "client: 到达接收时长上限（已收 %llu 帧）\n",
+                   static_cast<unsigned long long>(frames_done));
+      break;
+    }
+    if (interval_ms > 0 && now_ms - start_ms >= last_report_ms + interval_ms) {
+      // 长稳进度行：区间帧率与累计错误一次给全，harness 不需要自己估。
+      const std::uint64_t elapsed_ms = now_ms - start_ms;
+      const std::uint64_t interval_elapsed_ms = elapsed_ms - last_report_ms;
+      const std::uint64_t interval_frames = frames_done - last_report_frames;
+      const double interval_fps =
+          interval_elapsed_ms > 0 ? static_cast<double>(interval_frames) * 1000.0 /
+                                        static_cast<double>(interval_elapsed_ms)
+                                  : 0.0;
+      const media::VideoRecvStats& live = receiver.stats();
+      const transport::ChannelStats live_channel = channel.stats();
+      std::printf(
+          "video_progress elapsed_s=%.1f interval_frames=%llu interval_fps=%.1f frames_total=%llu "
+          "dropped=%llu decode_errors=%llu assemble_errors=%llu reconnects=%llu\n",
+          static_cast<double>(elapsed_ms) / 1000.0,
+          static_cast<unsigned long long>(interval_frames), interval_fps,
+          static_cast<unsigned long long>(frames_done),
+          static_cast<unsigned long long>(live.dropped),
+          static_cast<unsigned long long>(decode_errors),
+          static_cast<unsigned long long>(live.assemble_errors),
+          static_cast<unsigned long long>(live_channel.reconnects));
+      std::fflush(stdout);
+      last_report_ms = elapsed_ms;
+      last_report_frames = frames_done;
+    }
+    (void)channel.Tick(now_ms);
+    while (true) {
+      const Status polled = channel.PollMessage(&incoming);
+      if (polled == Status::NotFound) {
+        break;
+      }
+      if (!IsOk(polled)) {
+        std::fprintf(stderr, "client: 接收失败（%s）\n", StatusName(polled));
+        return polled;
+      }
+      const ByteSpan packet = MakeSpan(incoming.data(), incoming.size());
+      if (!media::LooksLikeMediaPacket(packet)) {
+        continue;  // 控制面 JSON：视频模式目前不会收到，但别把未知消息当媒体包
+      }
+      (void)receiver.Push(packet);
+      std::vector<std::uint8_t> assembled;
+      protocol::MediaHeader header{};
+      while (receiver.TakeFrame(&assembled, &header)) {
+        const ByteSpan annexb = MakeSpan(assembled.data(), assembled.size());
+        const std::uint64_t pts_us = static_cast<std::uint64_t>(header.timestamp_ms) * 1000ull;
+        Status decoded_status = decoder.Decode(annexb, pts_us);
+        for (int retry = 0; decoded_status == Status::Busy && retry < 100; ++retry) {
+          drain_decoded();
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          decoded_status = decoder.Decode(annexb, pts_us);
+        }
+        if (!IsOk(decoded_status)) {
+          if (decode_errors == 0) {
+            std::fprintf(stderr, "client: 首次解码失败（%s），frame_id=%u size=%zu\n",
+                         StatusName(decoded_status), header.frame_id, annexb.size);
+          }
+          ++decode_errors;
+          continue;
+        }
+        drain_decoded();
+        if ((has_frame_target && frames_done >= config.frames) || size_mismatch || quality_unsupported) {
+          break;
+        }
+      }
+      if ((has_frame_target && frames_done >= config.frames) || size_mismatch || quality_unsupported) {
+        break;
+      }
+    }
+    if (size_mismatch || quality_unsupported) {
+      break;
+    }
+    if (channel.state() == transport::ChannelState::Closed && !has_frame_target) {
+      // 计时模式下对端主动结束会话（例如 host 崩溃/被杀）没有继续等下去的意义。
+      std::fprintf(stderr, "client: 通道已关闭（已收 %llu 帧）\n",
+                   static_cast<unsigned long long>(frames_done));
+      break;
+    }
+    if (channel.state() == transport::ChannelState::Closed && frames_done < config.frames) {
+      std::fprintf(stderr, "client: 通道在收满前已关闭（已收 %llu/%u 帧）\n",
+                   static_cast<unsigned long long>(frames_done), config.frames);
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  // Flush 可能再吐出一帧（MF 的 1 帧延迟），别把它丢掉。
+  if (IsOk(decoder.Flush())) {
+    drain_decoded();
+  }
+
+  const std::uint64_t elapsed_ms = NowMs(clock) - start_ms;
+  const double fps = elapsed_ms > 0 ? static_cast<double>(frames_done) * 1000.0 /
+                                          static_cast<double>(elapsed_ms)
+                                    : 0.0;
+  const media::VideoRecvStats& rx = receiver.stats();
+  const transport::ChannelStats rx_channel = channel.stats();
+  std::printf(
+      "video_rx frames=%llu bytes=%llu fps=%.1f keyframes=%llu dropped=%llu decode_errors=%llu "
+      "assemble_errors=%llu reconnects=%llu\n",
+      static_cast<unsigned long long>(frames_done), static_cast<unsigned long long>(rx.bytes), fps,
+      static_cast<unsigned long long>(rx.keyframes), static_cast<unsigned long long>(rx.dropped),
+      static_cast<unsigned long long>(decode_errors),
+      static_cast<unsigned long long>(rx.assemble_errors),
+      static_cast<unsigned long long>(rx_channel.reconnects));
+  std::fflush(stdout);
+
+  if (!config.reference_bmp.empty() && frames_done > 0 && !size_mismatch &&
+      !quality_unsupported) {
+    std::printf("video_quality psnr_y_db=%.2f ssim_y=%.4f non_black_ratio=%.4f\n",
+                media::PsnrY(quality), media::SsimY(quality), media::NonBlackRatioY(quality));
+    std::fflush(stdout);
+  }
+
+  if (!config.save_frame.empty() && config.save_frame_last && !last_frame.empty()) {
+    media::DecodedFrame frame{};
+    frame.data = last_frame.data();
+    frame.size = last_frame.size();
+    frame.stride = last_stride;
+    frame.width = last_width;
+    frame.height = last_height;
+    frame.format = last_format;
+    const Status written = write_frame(frame, config.save_frame);
+    if (!IsOk(written)) {
+      std::fprintf(stderr, "client: 写最后一帧 BMP %s 失败（%s）\n", config.save_frame.c_str(),
+                   StatusName(written));
+      save_error = true;
+    }
+  }
+
+  protocol::Bye bye;
+  bye.code = "video_done";
+  const std::string encoded = protocol::EncodeBye(bye);
+  const ByteSpan bye_span =
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size());
+  Status sent = channel.SendMessage(bye_span);
+  for (int retry = 0; sent == Status::Busy && retry < 50; ++retry) {
+    (void)channel.Tick(NowMs(clock));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    sent = channel.SendMessage(bye_span);
+  }
+  // Bye 发出后先排空接收侧再关：TCP 在「接收缓冲还有未读数据时 close」会发 RST，
+  // 连同在途的 Bye 一起丢掉，host 侧会记成 IoError（长稳里表现为 host 非 0 退出）。
+  // 视频模式下接收缓冲里必然还有在途帧，所以这里不能只 Tick 一次。
+  const std::uint64_t bye_ms = NowMs(clock);
+  while (NowMs(clock) - bye_ms < 300) {
+    (void)channel.Tick(NowMs(clock));
+    while (channel.PollMessage(&incoming) == Status::Ok) {
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  channel.Close();
+
+  if (size_mismatch) {
+    return Status::InvalidArgument;
+  }
+  if (quality_unsupported) {
+    return Status::NotSupported;
+  }
+  if (save_error) {
+    return Status::IoError;
+  }
+  if (has_frame_target && frames_done < config.frames) {
+    return Status::Timeout;
+  }
+  if (frames_done == 0 && decode_errors > 0) {
+    return Status::Internal;
+  }
+  return Status::Ok;
+}
+
 }  // namespace
 
 Status RunClient(const ClientConfig& config) {
@@ -81,6 +478,11 @@ Status RunClient(const ClientConfig& config) {
     std::fflush(stdout);
     channel->Close();
     return Status::Ok;
+  }
+
+  // P1-5 会话端到端：收帧模式与 Input 回声模式互斥（--frames / --receive-sec 明确要求视频接收）。
+  if (config.frames > 0 || config.receive_sec > 0) {
+    return RunVideoClient(config, *channel, clock);
   }
 
   const std::uint64_t start_ms = NowMs(clock);

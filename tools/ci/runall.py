@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""CI 门禁编排：一条命令跑完四道门禁（复制检测 / 模块边界 / 契约一致 / 规模复用率）。
+"""CI 门禁编排：一条命令跑完五道门禁（复制检测 / 模块边界 / 契约一致 / 日志泄漏 / 规模复用率）。
 
-正常模式：四行 PASS，任一 FAIL -> exit 1。
-自测模式（--selftest）：对 7 个违规夹具/场景反向断言，每个必须打印 DETECTED，全中才 exit 0。
+正常模式：五行 PASS，任一 FAIL -> exit 1。
+自测模式（--selftest）：对 10 个违规夹具/场景反向断言，每个必须打印 DETECTED，全中才 exit 0。
 
 用法：
-    python tools/ci/runall.py                     # 四道门禁（人读，4 行 PASS/FAIL）
+    python tools/ci/runall.py                     # 五道门禁（人读，5 行 PASS/FAIL）
     python tools/ci/runall.py --json              # 机读结果（供上层流水线）
     python tools/ci/runall.py --only dup,boundary # 只跑指定门禁
-    python tools/ci/runall.py --selftest          # 违规夹具反向断言（7/7 DETECTED）
+    python tools/ci/runall.py --selftest          # 违规夹具反向断言（10/10 DETECTED）
 """
 
 from __future__ import annotations
@@ -22,17 +22,18 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 REPO_ROOT_DEFAULT = _HERE.parents[1]
 
-# 门禁顺序固定：先卡「有没有抄」，再卡「放错层」，再卡「协议漂移」，最后出指标。
+# 门禁顺序固定：先卡「有没有抄」，再卡「放错层」，再卡「协议漂移」/「日志泄漏」，最后出指标。
 GATES: tuple[tuple[str, str], ...] = (
     ("dup", "dupcheck.py"),
     ("boundary", "boundary_check.py"),
     ("contract", "contract_check.py"),
+    ("secret", "secret_leak_check.py"),
     ("metrics", "metrics.py"),
 )
 
-# --selftest 必须命中的 7 个夹具/场景（3 个门禁反向断言汇总）
-# 前 5 个是 Stage A 的违规文件；后 2 个来自 QA 复现（P2-② profile 派生值下沉、
-# P2-③ 改名漂移），已固化成永久夹具，防止门禁退回「只比数量」。
+# --selftest 必须命中的 10 个夹具/场景（4 个门禁反向断言汇总）
+# 前 5 个是 Stage A 的违规文件；中间 2 个来自 QA 复现（P2-② profile 派生值下沉、
+# P2-③ 改名漂移）；后 3 个是 P1-11 新增（required 缺字段、v2 字段偷跑、日志泄漏）。
 EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("dup", "dup_block_a.cpp"),
     ("dup", "dup_block_b.cpp"),
@@ -41,9 +42,12 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("boundary", "boundary_profile_derived.cpp"),
     ("contract", "contract_tampered.hpp"),
     ("contract", "contract_renamed_error"),
+    ("contract", "required_missing.json"),
+    ("contract", "v2_field_early.hpp"),
+    ("secret", "secret_in_log.cpp"),
 )
 
-SELFTEST_GATES: tuple[str, ...] = ("dup", "boundary", "contract")
+SELFTEST_GATES: tuple[str, ...] = ("dup", "boundary", "contract", "secret")
 
 
 def _run_gate(name: str, script: str, root: Path, extra: list[str]) -> tuple[int, dict | None, str, str]:
@@ -83,6 +87,8 @@ def _summarise(name: str, payload: dict | None, stdout: str) -> str:
             f"checks={len(payload.get('checks', []))} files={payload.get('files')} "
             f"schema_rev={payload.get('schema_rev')}"
         )
+    if name == "secret":
+        return f"files={payload.get('files')} leaks={payload.get('leaks', 0)}"
     if name == "metrics":
         reuse = payload.get("reuse_ratio")
         # 平台层 LOC = 0 时 metrics.py 回 null（不可度量）：这里如实显示 n/a，而不是 "None" 或 100%。
@@ -103,9 +109,11 @@ def run_all(root: Path, only: list[str] | None, as_json: bool) -> int:
         return 2
 
     results: list[dict] = []
+    payloads: dict[str, dict | None] = {}
     failed = False
     for name, script in selected:
         code, payload, stdout, stderr = _run_gate(name, script, root, ["--json"])
+        payloads[name] = payload
         ok = code == 0 and payload is not None and payload.get("status") == "pass"
         failed = failed or not ok
         results.append(
@@ -124,7 +132,21 @@ def run_all(root: Path, only: list[str] | None, as_json: bool) -> int:
                     print(f"     {line}")
 
     if as_json:
-        print(json.dumps({"gates": results, "ok": not failed}, ensure_ascii=False))
+        dup_payload = payloads.get("dup") or {}
+        secret_payload = payloads.get("secret") or {}
+        print(
+            json.dumps(
+                {
+                    "gates": results,
+                    "ok": not failed,
+                    # P1-11 汇总：绝对重复 token 与日志泄漏数（供流水线做趋势图/阈值看板）
+                    "abs_dup_tokens": dup_payload.get("dup_tokens"),
+                    "abs_dup_max_tokens": dup_payload.get("abs_max_tokens"),
+                    "secret_leaks": secret_payload.get("leaks"),
+                },
+                ensure_ascii=False,
+            )
+        )
     return 0 if not failed else 1
 
 
@@ -172,11 +194,11 @@ def run_selftest(root: Path, as_json: bool) -> int:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="runall.py", description="NYCDesk CI 四道门禁编排")
+    parser = argparse.ArgumentParser(prog="runall.py", description="NYCDesk CI 五道门禁编排")
     parser.add_argument("--root", default=str(REPO_ROOT_DEFAULT), help="仓库根目录（默认自动定位）")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
-    parser.add_argument("--only", default="", help="只跑逗号分隔的门禁（dup,boundary,contract,metrics）")
-    parser.add_argument("--selftest", action="store_true", help="违规夹具反向断言（7/7 DETECTED）")
+    parser.add_argument("--only", default="", help="只跑逗号分隔的门禁（dup,boundary,contract,secret,metrics）")
+    parser.add_argument("--selftest", action="store_true", help="违规夹具反向断言（10/10 DETECTED）")
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()

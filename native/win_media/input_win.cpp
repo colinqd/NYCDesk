@@ -42,6 +42,26 @@ std::int32_t ClampDelta(std::int32_t value) noexcept {
   return value;
 }
 
+// 只读核对（GetAsyncKeyState 不改变任何状态）：这个虚拟键现在是否仍处于按下状态。
+// virtual_key == 0 表示无法核对，保守地当作「仍按下」，保证 ReleaseAll 不会漏放。
+bool IsVirtualKeyStillDown(WORD virtual_key) noexcept {
+  if (virtual_key == 0) {
+    return true;
+  }
+  return (::GetAsyncKeyState(static_cast<int>(virtual_key)) & 0x8000) != 0;
+}
+
+// 扫描码 → VK 的翻译交给 MapVirtualKey：0xE000 是 MapVirtualKey 对扩展键的参数约定，
+// 与协议里「bit8 = E0」是两套体系，不能混用；位规则仍只走 scancode.hpp。
+bool IsScanCodeStillDown(ScanCode code) noexcept {
+  UINT virtual_scancode = ScanCodeByte(code);
+  if (IsExtendedScanCode(code)) {
+    virtual_scancode |= 0xE000u;
+  }
+  const UINT virtual_key = ::MapVirtualKeyW(virtual_scancode, MAPVK_VSC_TO_VK_EX);
+  return IsVirtualKeyStillDown(static_cast<WORD>(virtual_key));
+}
+
 }  // namespace
 
 WinInput::WinInput() noexcept = default;
@@ -69,6 +89,12 @@ Status WinInput::SyncModifier(bool want, bool* held, WORD virtual_key) noexcept 
     return Status::InvalidArgument;
   }
   if (want == *held) {
+    return Status::Ok;
+  }
+  if (!want && !IsVirtualKeyStillDown(virtual_key)) {
+    // 只读核对：系统已经认为这个修饰键不在按下（注入被 UIPI 丢弃，或已被别的路径释放），
+    // 就不再补一个多余的 KEYUP；本地记录照样清掉。这里绝不碰「用户自己按着、我们没按过」的键。
+    *held = false;
     return Status::Ok;
   }
   INPUT input{};
@@ -255,6 +281,11 @@ Status WinInput::ReleaseAll() {
   // 1) 松开所有按键（倒序：后按的先松，避免「同时按下 A、Shift 再松 Shift」这类顺序问题）
   for (auto it = pressed_keys_.rbegin(); it != pressed_keys_.rend(); ++it) {
     const ScanCode code = *it;
+    // 只读核对：按下状态已不存在（注入没生效 / 已被释放）就不再补 KEYUP。
+    // 队列里只有「本实例按下过」的键，用户自己按着而我们从没按过的键不会被释放。
+    if (!IsScanCodeStillDown(code)) {
+      continue;
+    }
     INPUT input{};
     input.type = INPUT_KEYBOARD;
     input.ki.wVk = 0;
@@ -272,13 +303,18 @@ Status WinInput::ReleaseAll() {
   }
   pressed_keys_.clear();
 
-  // 2) 松开鼠标按键
+  // 2) 松开鼠标按键（同上：只释放本实例按下过的，注入状态已抬起的跳过）
   const protocol::MouseButton buttons[] = {protocol::MouseButton::Left, protocol::MouseButton::Right,
                                           protocol::MouseButton::Middle, protocol::MouseButton::X1,
                                           protocol::MouseButton::X2};
-  const bool* states[] = {&left_down_, &right_down_, &middle_down_, &x1_down_, &x2_down_};
+  const WORD button_keys[] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};
+  bool* states[] = {&left_down_, &right_down_, &middle_down_, &x1_down_, &x2_down_};
   for (std::size_t index = 0; index < std::size(buttons); ++index) {
     if (states[index] != nullptr && *states[index]) {
+      if (!IsVirtualKeyStillDown(button_keys[index])) {
+        *states[index] = false;  // 系统已认为抬起：同步记录，不发多余事件
+        continue;
+      }
       const Status status = MouseButton(buttons[index], false);
       if (!IsOk(status) && IsOk(result)) {
         result = status;

@@ -20,6 +20,7 @@ import javax.net.ssl.TrustManagerFactory;
 
 /**
  * 测试用最小探针：展示设备信息，并用内置开发 CA 对 Win 主机做一次 TLS 1.3 握手。
+ * mode=input 时改为向 nycdesk_host 的明文 TCP 通道发送 Input 消息（P1-8 G1）。
  * 不是产品客户端，不实现信令业务。
  */
 public class MainActivity extends Activity {
@@ -38,17 +39,24 @@ public class MainActivity extends Activity {
         String h = it.getStringExtra("host");
         final String host = (h == null || h.length() == 0) ? "192.168.110.228" : h;
         final int port = it.getIntExtra("port", 39000);
+        String m = it.getStringExtra("mode");
+        final boolean inputMode = m != null && m.equals("input");
         final String head = "NYCDesk Android Probe\n"
                 + "model=" + Build.MODEL + "\n"
                 + "android=" + Build.VERSION.RELEASE + " (sdk " + Build.VERSION.SDK_INT + ")\n"
                 + "abi=" + abi() + "\n"
+                + "mode=" + (inputMode ? "input" : "tls") + "\n"
                 + "target=" + host + ":" + port + "\n\n";
-        view.setText(head + "TLS 1.3 handshake ...");
+        if (inputMode) {
+            // 联调期间保持亮屏，避免 Activity 被息屏流程挂起
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+        view.setText(head + (inputMode ? "input send ..." : "TLS 1.3 handshake ..."));
         Log.i(TAG, "START " + head.replace('\n', ';'));
         new Thread(new Runnable() {
             @Override
             public void run() {
-                final String result = probe(host, port);
+                final String result = inputMode ? InputProbe.run(host, port) : probe(host, port);
                 Log.i(TAG, result);
                 runOnUiThread(new Runnable() {
                     @Override
@@ -57,7 +65,7 @@ public class MainActivity extends Activity {
                     }
                 });
             }
-        }, "tls-probe").start();
+        }, inputMode ? "input-probe" : "tls-probe").start();
     }
 
     private static String abi() {

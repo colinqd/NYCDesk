@@ -79,6 +79,23 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/transport/channel.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp
+  # P1-4/P1-5/P1-6 起加入：密码学原语、媒体转换、输入策略都是**产品代码**，
+  # 同样必须在 MSVC /W4 /WX 下编过（MinGW 绿不等于发布构建绿）。
+  ${NYCDESK_COMMON_DIR}/src/media/bgra_to_nv12.cpp
+  ${NYCDESK_COMMON_DIR}/src/input/input_pipeline.cpp
+  ${NYCDESK_COMMON_DIR}/src/input/keymap.cpp
+  ${NYCDESK_COMMON_DIR}/src/crypto/bignum_vendor.cpp
+  ${NYCDESK_COMMON_DIR}/src/crypto/sha2.cpp
+  ${NYCDESK_COMMON_DIR}/src/crypto/kdf.cpp
+  ${NYCDESK_COMMON_DIR}/src/crypto/srp6a.cpp
+  ${NYCDESK_COMMON_DIR}/src/crypto/replay_window.cpp
+  ${NYCDESK_COMMON_DIR}/src/crypto/pin_store.cpp
+  # P1-5 会话端到端：媒体线上格式/BMP/画质指标；VideoReceiver 复用 FrameAssembler，
+  # 因此这里必须一并编入 frame_assembler.cpp（否则 host/client 链接缺符号）。
+  ${NYCDESK_COMMON_DIR}/src/frame_assembler.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/video_wire.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/bmp.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/quality.cpp
 )
 target_include_directories(nycdesk_common PUBLIC ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(nycdesk_common PRIVATE ${NYCDESK_MSVC_FLAGS})
@@ -94,6 +111,8 @@ add_library(nycdesk_win_media STATIC
   capture_dxgi.cpp
   capture_gdi.cpp
   input_win.cpp
+  encoder_mf.cpp
+  decoder_mf.cpp
 )
 target_include_directories(nycdesk_win_media
   PUBLIC ${NYCDESK_COMMON_INCLUDE}
@@ -111,6 +130,9 @@ target_link_libraries(nycdesk_win_media
   PUBLIC
     nycdesk_common
     d3d11 dxgi windowsapp user32 gdi32 shcore ole32 ws2_32
+    # Media Foundation（P1-5 软编）：mfplat 提供 MFStartup/MFTEnumEx，mfuuid 是 CLSID/GUID，
+    # oleaut32 供 ICodecAPI 的 VARIANT 使用。
+    mfplat mfuuid oleaut32
 )
 
 # ---------------------------------------------------------------------------
@@ -132,6 +154,19 @@ add_executable(win_capture_probe ${NYCDESK_PROBE_DIR}/win_capture_probe.cpp)
 target_include_directories(win_capture_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(win_capture_probe PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(win_capture_probe PRIVATE nycdesk_win_media)
+
+# P1-5 离线编码验收探针：BMP 图案 → 60 帧 → Annex-B 落盘 + JSON 统计。
+# 与 win_capture_probe 同一目录、同一 /W4 /WX 口径；不复用捕获探针的 main。
+add_executable(mf_encode_probe ${NYCDESK_PROBE_DIR}/mf_encode_probe.cpp)
+target_include_directories(mf_encode_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(mf_encode_probe PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(mf_encode_probe PRIVATE nycdesk_win_media)
+
+# P1-5 解码回环验收探针：Annex-B → MF 解码 → PSNR/SSIM 对参考图案。
+add_executable(mf_decode_probe ${NYCDESK_PROBE_DIR}/mf_decode_probe.cpp)
+target_include_directories(mf_decode_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(mf_decode_probe PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(mf_decode_probe PRIVATE nycdesk_win_media)
 
 # 不打印 SDK 版本：CMAKE_SYSTEM_VERSION 是生成器给的默认值（本机 10.0.26200），
 # 而真正被用的是 INCLUDE 里的那个（10.0.26100）—— 打印错的那个比不打印更糟。

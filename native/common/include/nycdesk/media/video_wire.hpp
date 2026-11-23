@@ -1,0 +1,80 @@
+// 视频媒体包的线上格式：判别、分片发送、收包重组。
+//
+// 为什么单独一层：分片与 MediaHeader 是**协议事实**（protocol.toml / protocol_gen.hpp），
+// 发送节奏与丢帧统计是**会话策略**。两者混在 runner 里会让「改一个字段要动两处」，
+// 也会诱使第二次实现一套组帧。这里只做「编码包 ↔ 线上字节」的搬运：
+//   * 组帧一律交给 common 的 FrameAssembler（本文件不重写乱序/超时/丢帧判定）；
+//   * 发送只按 kMaxFragmentPayload 切片并逐片写包头，不做重传与拥塞控制。
+
+#ifndef NYCDESK_MEDIA_VIDEO_WIRE_HPP_
+#define NYCDESK_MEDIA_VIDEO_WIRE_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/frame_assembler.hpp"
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/media/encoder.hpp"
+#include "nycdesk/protocol_gen.hpp"
+#include "nycdesk/transport/channel.hpp"
+
+namespace nycdesk {
+namespace media {
+
+// 判别媒体包**只看首字节，不看端口、不看长度**：
+//   * 控制面 JSON 对象必然以 '{' 开头（本仓库所有编码器都这样输出）；
+//   * MediaHeader.version 来自 protocol 常量（当前为 1），所以媒体包首字节恒为 1。
+// 两者互斥且无需试解析：把一条 JSON 误判成媒体包会让组帧器吃进垃圾，
+// 把媒体包误判成 JSON 会触发一次昂贵的 JSON 解析。首字节判别的成本是 O(1)。
+bool LooksLikeMediaPacket(ByteSpan /*bytes*/) noexcept;
+
+// 把一包 Annex-B 编码数据按 kMaxFragmentPayload 切片，逐片写 MediaHeader 后发送。
+//   * flags：关键帧位按 protocol.toml 的 MediaFlags::Keyframe，末片置 EndOfFrame；
+//   * Busy（发送队列满）做 ≤5 次、间隔 1ms 的有限重试；仍失败则**原样返回 Busy**，
+//     由调用方决定丢弃并计入丢帧统计（本函数不吞错误，也不无限阻塞）。
+// display_id 在 MediaHeader v1 里没有对应字段，保留参数是为了上层调用口径一致。
+Status SendEncodedFrame(transport::Channel& /*channel*/, const EncodedPacket& /*packet*/,
+                        std::uint32_t /*frame_id*/, std::uint32_t /*timestamp_ms*/,
+                        std::uint16_t /*display_id*/);
+
+struct VideoRecvStats {
+  std::uint64_t frames{0};          // 成功取出并交给解码器的整帧数
+  std::uint64_t bytes{0};           // 上述整帧的 Annex-B 字节数
+  std::uint64_t dropped{0};         // 组帧器判定丢弃的次数（丢片/超时/串帧）
+  std::uint64_t keyframes{0};       // 整帧中标记为关键帧的数量
+  std::uint64_t assemble_errors{0}; // 包头非法或分片自相矛盾的次数
+};
+
+// 收包 → 组帧的薄封装：内部就是 FrameAssembler + 计数，**不重写组帧**。
+class VideoReceiver {
+ public:
+  VideoReceiver();
+
+  VideoReceiver(const VideoReceiver&) = delete;
+  VideoReceiver& operator=(const VideoReceiver&) = delete;
+
+  // 送入一条线上消息。不是媒体包返回 InvalidArgument（调用方应先做 LooksLikeMediaPacket）。
+  // 包头非法或分片被组帧器判丢时返回 InvalidArgument / Ok 并计入对应统计：
+  // 丢一条媒体包**不能**中断会话，所以只有「不是媒体包」算调用错误。
+  Status Push(ByteSpan /*packet*/);
+
+  // 取一帧已拼好的 Annex-B；没有返回 false。
+  // header 回填该帧的包头（timestamp_ms 供解码器 pts 使用，frame_id/keyframe 供对账）。
+  bool TakeFrame(std::vector<std::uint8_t>* /*assembled*/, protocol::MediaHeader* /*header*/);
+
+  const VideoRecvStats& stats() const noexcept { return stats_; }
+
+ private:
+  SteadyClock clock_;
+  FrameAssembler assembler_;
+  VideoRecvStats stats_;
+  protocol::MediaHeader completed_header_{};
+};
+
+}  // namespace media
+}  // namespace nycdesk
+
+#endif  // NYCDESK_MEDIA_VIDEO_WIRE_HPP_

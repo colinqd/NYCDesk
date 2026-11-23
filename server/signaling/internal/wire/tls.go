@@ -94,6 +94,12 @@ func BuildServerTLSConfig(cfg TLSConfig) (*tls.Config, error) {
 	out := &tls.Config{
 		Certificates: []tls.Certificate{pair},
 		MinVersion:   minVersion,
+		// 关闭 TLS 1.3 session ticket：Windows Schannel 客户端把握手后立即到达的
+		// NewSessionTicket 当成 renegotiation，DecryptMessage 返回
+		// SEC_E_DECRYPT_FAILURE / SEC_E_CONTEXT_EXPIRED，导致原生 host/client
+		// （E7 --via-signaling）读不到 register/lookup 的回复。信令是一条长连接的
+		// 一次建立，会话恢复没有收益；关闭 ticket 不降低任何安全性。
+		SessionTicketsDisabled: true,
 	}
 	if cfg.RequireClientCert {
 		// RequireAnyClientCert：只校验「出示了证书」，不校验签发者。

@@ -1,6 +1,6 @@
 # P1 状态板（workbuddy × trae）
 
-> 快照：**2026-11-23 13:28（初版）/ 13:33（用户批复后更新）**｜编制：lead（独立观测，不采信单一报告）
+> 快照：**2026-11-23 13:28（初版）/ 13:33（用户批复后更新）/ 2026-11-23（双机复核同步，见 §8）**｜编制：lead（独立观测，不采信单一报告）
 > 观测方式：文件 mtime + 进程会话日志（workbuddy `~/.workbuddy/logs/2026-11-23/NYCDesk__*.log`；trae `%APPDATA%/Trae CN/ModularData/ai-agent/command-execution/**`）+ 本机复跑。
 > 上一快照：无（本板为第一版）。
 
@@ -21,10 +21,12 @@
 |---|---|---|
 | MSVC 14.44 + Win SDK 10.0.26100 | ✅ | p1-hil 构建日志；本机 `ctest` 复跑通过 |
 | Go 1.26.3 / Python 3.13 / CMake 4.3.1 / Ninja 1.13.2 | ✅ | `go version` 等 |
-| **Flutter 3.29.3 + Dart 3.7.2** | ✅ 存在于 `D:\flutter`（未加 PATH；`flutter --version` 首次运行 >120s 未返回，疑联网检查） | `D:\flutter\version`、`bin/cache/dart-sdk/version` |
+| **Flutter 3.29.3 + Dart 3.7.2** | ✅ 存在于 `D:\flutter`（未加 PATH；离线 `pub get` 未验证，出网不可达） | `D:\flutter\version`、`bin/cache/dart-sdk/version` |
+| **第二台 Windows 端 `192.168.110.92`** | ✅ 可用：Win10 Enterprise LTSC **1809（17763）**，Lenovo 20BX001LUS，Intel HD 5500；`chome` 已登录未锁屏；SMB + 交互式任务 + WMI 可自动化 | 双机 A–D 组实测（§8） |
+| 捕获能力（`.92`） | **WGC 显示器 `NotSupported`（1809 限制）**；DXGI 37.71fps / GDI 30.47fps（1920×1080） | `build/lan-test/logs/summary-20261123-133002.json` |
 | **Android SDK + NDK + adb + 真机** | ✅ `C:\Users\DHL\AppData\Local\Android\Sdk`；`D:\Program Files\Android\SDK\platform-tools\adb.exe`；Redmi K40（M2012K10C, Android 13）已授权 | 目录 + trae 装包日志 |
 | 出网（github/pypi） | ⛔ 不可达（TLS 连接被关闭） | `Invoke-WebRequest` 失败 |
-| 版本控制 | ✅ **git 基线 `b4465df`**（13:30，工作树 clean，pack 2.17MiB）；提交权归 lead | `git log` |
+| 版本控制 | ✅ 基线 `b4465df`（13:30）→ 16:20 检查点已提交（`git log` 首条）；提交权归 lead，执行体禁 `reset/checkout/clean/stash` | `git log` |
 
 > 结论：计划 §0.3 的「Flutter/Android 全无」「P1-7/P1-8 不可做」已失效；用户 13:32 裁决 **P1 范围不变**（D-005），Flutter/Android 产品壳仍属 P2。
 
@@ -34,17 +36,17 @@
 
 | ID | 任务 | 状态 | 主证据 | 缺口 / 备注 |
 |---|---|---|---|---|
-| P1-1 | 信令 TLS 1.3 + 配对码硬化 | ✅ 完成 | `reports/p1-1-tls.md`；`stage-p1-hil.md` §7 | — |
-| P1-2 | C++ 协议编解码 + JSON | 🟡 收口 | `protocol_codec_gen.hpp`(75KB)、`tests/native/protocol_codec_test.cpp`、`server/signaling/cmd/protocol-interop`；`gen --check` 12 文件一致（lead 13:20）；`ctest -R 'json\|protocol_codec'` **PASS**（lead 13:25） | 缺 `reports/p1-2-*.md`；Go↔C++ 互操作脚本未在报告里给原始输出 |
-| P1-3 | 传输通道骨架（framing/心跳/重连 + 双薄壳） | ✅ 可收口 | `reports/p1-3-transport.md`；1000/1000 ordered、p50 903–983µs；超限反证 | Linux socket 按裁决推迟 P2（报告已声明） |
-| P1-4 | TLS + SRP-6a + pin + 反重放 | 🟡 **spike 完 / 选型已批 / SRP 未开工** | `reports/p1-4-spike.md`（13:17） | D-002 已批 A：Schannel + SRP 应用层；待办：报告正名 `stage-p1-tls-spike.md`、补「加密往返」判据、产品侧双校验；主体排 P1-5 之后 |
-| P1-5 | 媒体管线（编码/解码/呈现） | ⛔ 未开始 | — | 无 H.264 编码器；`client --save-frame` 在源码里仍是「尚未实现」 |
-| P1-6 | 输入通道 | 🟡 平台层完成 | `tests/native/scancode_test.cpp`；`p1-hil` §6 输入自检 3 点误差 0 | 会话内注入未接（host/client 无 `--input-selftest` 入口） |
+| P1-1 | 信令 TLS 1.3 + 配对码硬化 | ✅ 完成 | `reports/p1-1-tls.md`；`stage-p1-hil.md` §7；**跨机** `register→lookup→connect→candidate→ping→bye` 全通（配对码 572963） | — |
+| P1-2 | C++ 协议编解码 + JSON | ✅ 收口（13:54） | `reports/p1-2-protocol-codec.md`（22 消息 round-trip、Go↔C++ 6/6 fixpoint、`gen --check` 零漂移、`--selftest 7/7`） | 报告由 trae 出（verify 口径）；lead 已复核 gen 漂移与 ctest 子集 |
+| P1-3 | 传输通道骨架（framing/心跳/重连 + 双薄壳） | ✅ 可收口 | `reports/p1-3-transport.md`；loopback 1000/1000 p50 903–983µs；**跨机 A/B 双向 1000/1000 `ordered`，p50 6.5ms/5.5ms、p95 9.8ms/6.6ms** | Linux socket 按裁决推迟 P2；host 达 `--max-messages` 上限直接关连接导致对端 RST（A5 待修） |
+| P1-4 | TLS + SRP-6a + pin + 反重放 | 🟡 **SRP 纯算法已完成，通道未接** | `reports/stage-p1-security-srp.md`（14:12）：22 用例全绿，RFC 5054 附录 B 的 k/x/v/A/B/u/premaster **逐位相等** | SecureChannel/E2 `srp_ok` 未验；spike 报告正名与加密往返判据仍缺 |
+| P1-5 | 媒体管线（编码/解码/呈现） | 🟡 **E3 loopback PASS** | `reports/stage-p1-media-e2e.md`（15:39）：60 帧、SSIM 0.9986、`rx.bmp` 8,294,454B；`stage-p1-media-encoder.md`/`-decode.md`/`mf-spike.md` | **真实捕获 30min 不稳定**（E6 失败）；软编 MF 已跑通 |
+| P1-6 | 输入通道 | 🟡 **E4 loopback e2e 完成** | `reports/stage-p1-input-e2e.md`（14:39）：15 条确定性事件、`--echo-only` 不劫持键鼠、`input_stats` 断言 | 真实注入（非 echo）与 .92 上会话注入未验 |
 | P1-7 | Flutter 桌面壳 | ⛔ 未开始 | — | Flutter 本地有 SDK，但未验证 `pub get`（出网受限） |
 | P1-8 | Android 主控壳（无视频） | 🟡 基线完成 | `reports/stage-p1-android-baseline.md`；真机 TLS 1.3 双路径；probe APK 已装 | `apps/android` 仍只有 README；产品级 APK 属 P2 |
 | P1-9 | 观测（日志/指标/脱敏） | ⛔ 未开始 | — | `native/common` 无日志/指标模块 |
-| P1-10 | 测试扩项（契约 fixture / loopback / 长稳） | 🟡 部分 | p1-hil loopback/capture/input/TLS；`tests/contract/fixtures/*` | **30min 长稳未跑**；「对端不读」注入未做；E6 缺口 |
-| P1-11 | 门禁演进 | 🟡 进行中 | `rules.toml` `abs_max_tokens=4000`；`dupcheck.py` 13:16 | `contract_check.py` 的 `required` **仍只解析不断言**；`secret_leak_check.py` 未建；需复跑 `runall + --selftest` |
+| P1-10 | 测试扩项（契约 fixture / loopback / 长稳） | 🟡 **长稳未过** | p1-hil/loopback/输入/视频 e2e；`reports/evidence/p1-longrun/**` | **30min 未达成**：本轮 10.5min 且视频 ~7min 停摆（详见 §10 / audit F-12） |
+| P1-11 | 门禁演进 | 🟡 **7 判据已落地但 dup 红** | `reports/stage-p1-gates.md`（15:48）：判据 5→7、脚本 4→5、自测 7→10；contract 21 项、secret 154 文件 0 泄漏、metrics PASS | **dup 绝对上限 FAIL**（4846 > 4000）；contract 在 GBK 控制台因 `✓` 崩溃（F-13） |
 
 ---
 
@@ -74,16 +76,16 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | # | 判据 | 状态 | 依据 / 缺口 |
 |---|---|---|---|
 | E1 | 宿主起停 | ✅ | p1-hil §5：host 打印 port、自然退出 exit 0 |
-| E2 | SRP 配对 | ⛔ | 无 SRP 代码（`grep srp native` 仅注释） |
-| E3 | 1080p30 H.264 落帧 | ⛔ | 无编码器；`--save-frame` 未实现 |
-| E4 | 键鼠可控无错位 | 🟡 | 平台 `SendInput` 自检通过；会话内注入链路未验 |
-| E5 | 锁屏/降级可展示 | 🟡 | 阶梯与状态标志有；`--report-flags/--print-state` 未验 |
-| E6 | 30 分钟长稳 | ⛔ | 未跑 |
-| E7 | 信令建会话（TLS 1.3） | 🟡 | `signtool` 全链 12 项通过；`host/client --via-signaling` 未验 |
-| E8 | 门禁全绿 + 自测 | 🟡 | lead 13:34：`runall` **4 PASS**；`--selftest` 需 workbuddy 在自己环境贴 7/7（lead 沙箱跑不了 tempfile 清理，属环境限制） |
-| E9 | 外部安全评审排期 + IPC 预研 | ⛔ | 未启动 |
+| E2 | SRP 配对 | 🟡 | SRP-6a 算法层完成（22 用例 / RFC 5054 逐位）；`SecureChannel` 与 `srp_ok` 未接 |
+| E3 | 1080p30 H.264 落帧 | ✅ | `stage-p1-media-e2e.md`：60 帧 / SSIM 0.9986 / rx.bmp 8.29MB（loopback 真进程） |
+| E4 | 键鼠可控无错位 | 🟡 | `stage-p1-input-e2e.md`：15 事件 loopback e2e 通过（echo-only，不劫持）；真实注入未验 |
+| E5 | 锁屏/降级可展示 | 🟡 | 本机 `host_state capture_level=gdi capture_degraded=1` 有证据；`.92`（1809）上的降级展示未验 |
+| E6 | 30 分钟长稳 | ⛔ **证据不成立** | 30min 轮实跑 10.5min、视频 ~7min 停摆、host 未打印 `video_tx`（F-12） |
+| E7 | 信令建会话（TLS 1.3） | ✅ | `reports/evidence/p1-e7/e2e.txt`：原生 `--via-signaling` 1000/1000 ordered、错码反证、TLS1.2 拒绝 |
+| E8 | 门禁全绿 + 自测 | ⛔ | dup 绝对上限 FAIL（4846/4000）；contract 在 GBK 控制台崩溃；contract/secret/metrics 在 UTF-8 下 PASS |
+| E9 | 外部安全评审排期 + IPC 预研 | ⛔ | 未启动（人类项，需主理人） |
 
-**P1 可联调（E1–E6）当前达成 1/6 全绿；关键路径：P1-2（收口中）→ P1-4 SRP / P1-5 编码器 → E2/E3/E6。**
+**P1 可联调（E1–E6）：E1/E3 全绿，E2/E4/E5 部分，E6 未过 → 3/6。当前唯一硬阻塞是「真实捕获长稳」（E6）与「SRP 接线」（E2）。**
 
 ---
 
@@ -100,6 +102,12 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | R7 | 计划环境表过时，范围可能被乐观扩张 | §0.3 vs 实测 | D-005 由用户签字 |
 | R8 | **契约假关闭**：F-5 使「D-6 已修」只对 5 个用例成立，910p 档一进用例即红（**13:27 已修**，待 ctest 复跑背书） | `black_frame_test.cpp`（修复前 :535）vs 注释 :501-502 | workbuddy 修 + 补 910p（D-010） |
 | R9 | 证据 README 与当前证据矛盾，审阅者会被误导为「锁屏截图」 | `gcad0-local/README.md:8-9` vs `accept.log:1,3,7` | workbuddy 改 README（D-010） |
+| R10 | **目标机 Win10 1809 的 WGC 显示器捕获 `NotSupported`**，默认阶梯首级会在目标机失败 | `.92` D 组实测 | A3：捕获入口先探测后降级并置 `capture_degraded=true`；评估目标 OS 下限（WGC 显示器需 1903+） |
+| R11 | **host 达 `--max-messages` 上限直接关连接，对端在途回包被 RST** | 跨机 B 向首次失败（`IoError`） | A5：host 先 drain 再关；测试侧 `--max-messages 0` 仅临时规避 |
+| R12 | 文档漂移（README/§0.1/§0.3 曾写 BLOCKED/锁屏） | 与实测矛盾 | 2026-11-23 已回写 README、任务书 §0.1/§0.3；后续由 lead 每检查点同步 |
+| R13 | **E6 长稳不成立**：30min 轮实跑 10.5min、视频 ~7min 停摆、host 无 `video_tx` 收尾；1min 复跑出现大量「捕获失败（IoError），视频降级」 | `reports/evidence/p1-longrun/loopback-30min/*`、`validate-1min-d/host.out` | D-012：先在 1min 级复现并定性（捕获 IoError / host 退出 / 监控脚本误杀），再谈 30min；**禁止把 10.5min 记作 E6 通过** |
+| R14 | **dup 绝对上限 FAIL**（4846/4000）；最大重复块 `display_win.cpp ↔ win_capture_probe.cpp`（156 token）、`tls_schannel.cpp ↔ tests/spike/...`（65） | `python tools/ci/dupcheck.py` | D-013：先消重/排除 spike 与 probe（非产品代码），**不得未经批准上调 `abs_max_tokens`** |
+| R15 | **合同门禁在 GBK 控制台崩溃**：`contract_check.py` 打印 `✓` → `UnicodeEncodeError`，gate FAIL | `PYTHONIOENCODING=utf-8` 下 PASS；默认 GBK 下 Traceback | D-014：gate 脚本输出改为 ASCII 或 `sys.stdout.reconfigure(encoding='utf-8')`；CI 建议统一 UTF-8 |
 
 ---
 
@@ -122,3 +130,101 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 3. **workbuddy**：P1-2 收口后按 D-007 开 P1-5 编码器（E3），不要再插队。
 4. **trae**：把 `stage-p1-hil.md` 改为整机链路验证并标轮次；启动 P1-10 的 30min 长稳 + 「对端不读」注入（E6）。
 5. **lead**（每 30 分钟，首次 14:00）：`coord/check.ps1 -Hours 1 -Evidence` + `git status`；检查点只做只读复核（沙箱限制见 `audit/2026-11-23.md` §4）。
+
+---
+
+## 8. 双机复核同步（2026-11-23，trae 执行 / 用户批准）
+
+> 修订主文档：`DOC/NYCDesk-进度复核与计划修订-2026-11-23.md`。
+> 环境结论以本节为准，覆盖 §2 的「无第二台机 / 工作站锁屏」旧口径。
+
+### 8.1 双机实测（`.92` 与本机，全 PASS）
+
+| 组 | 内容 | 结果 |
+|---|---|---|
+| A | `.92` host → 本机 client | 1000/1000，`ordered=true`，p50 6.5ms / p95 9.8ms |
+| B | 本机 host → `.92` client | 1000/1000，`ordered=true`，p50 5.5ms / p95 6.6ms（首轮因 host 上限关连接 RST，已用 `--max-messages 0` 复跑通过） |
+| C | 信令 TLS 1.3（本机 39000） | `register→lookup→connect→candidate→ping→bye` 全通（配对码 572963） |
+| D | `.92` 采集/输入探针 | `session_id=5`、`desktop_is_input=true`、1920×1080；`selftest`/`handle` `failures=0`；WGC display `NotSupported`；DXGI 37.71fps、GDI 30.47fps |
+
+证据：`build/lan-test/logs/summary-20261123-133002.json` 及同期 `remote-20261123-133002/`。
+
+### 8.2 A1–A5 修订裁决（用户已批准，已写回任务书）
+
+| ID | 内容 | 写回位置 |
+|---|---|---|
+| A1 | D8 改为「TLS 单平台单份」：Windows Schannel / Linux P2 vendored mbedTLS；SRP 应用层 | 任务书 §0.2 D8、P1-4 节 |
+| A2 | E3 判据改为「注入图案后 SSIM ≥ 0.9 或奇偶帧差异达标」，`non_black_ratio` 仅辅助 | 任务书 §1.1 E3 |
+| A3 | 捕获阶梯先探测后降级，1809 WGC 失败必须置 `capture_degraded=true` | 任务书 §0.3、§1.1 E5、§9 R11 |
+| A4 | G1 证据 = loopback + LAN 各一轮 | 任务书 §1.1、§10 第 1 条 |
+| A5 | host 达上限后先 drain 再关，禁止直接 close | 任务书 §9 R12 |
+
+### 8.3 对 §7 检查点的修订
+
+- **trae** 新增：① `.92` 上补跑 `host/client --via-signaling`（E7 最后一格）；② 按 A4 在 `.92` 复跑 E1–E5；③ 30min 长稳优先 loopback，其次 LAN。
+- **workbuddy** 不变，仍以 P1-2 报告 + `--selftest` 7/7 + P1-5 编码器为序。
+- **lead**：同步 §2/§4/§5 后，D8 冲突（A1）按新口径记录，E9 接洽启动。
+
+---
+
+## 9. trae 批次 1–2 证据（2026-11-23，覆盖 §3/§4 的旧口径）
+
+> 本节是执行侧最新基线；§3/§4 的「未开始/⛔」只在有本节反证时以本节为准。
+> 报告：`reports/stage-p1-media-encoder.md`、`stage-p1-security-srp.md`、`stage-p1-input.md`、
+> `stage-p1-media-decode.md`、`stage-p1-input-e2e.md`、`stage-p1-media-e2e.md`（含 §7）。
+
+| 任务 | 现状 | 关键原始证据 |
+|---|---|---|
+| P1-5 编码 | ✅ MF 软件 H.264 | 离线 60 帧 Annex-B，SHA256 `D786ACE3…B3A2C`，274471 字节 |
+| P1-5 解码 | ✅ | 60/60、PSNR 56.35、SSIM 0.9987；`MF_E_TRANSFORM_STREAM_CHANGE` 已处理 |
+| P1-4 SRP-6a | ✅ 算法层 KAT | RFC 5054 附录 B 逐位相等（k/x/v/A/B/u/S）+ 6 用例；生产随机数待换 BCryptGenRandom |
+| P1-6 输入 | ✅ 策略 + 注入 | `--input-selftest` 15/15；E4 loopback `received=15 expected=15`、`applied=16 release_all=1` |
+| E3 | ✅ loopback | `video_tx frames=60`、`video_rx frames=60`、SSIM 0.9986、PSNR 56.11 |
+| E4 | ✅ loopback | `input_echo ok:true received=15 expected=15`；scan_code 30/331/284 与 contracts §4 一致 |
+| E5 | 🟡 本机已闭环，`.92` 未跑 | 真实捕获 `capture_level=gdi capture_degraded=1`；`video_rx frames=90 dropped=0`（详见 media-e2e §7） |
+| 门禁 | ✅ | `runall.py` 5 道 PASS；`ctest` 23/23；dup 3400/4000；boundary 0；secret 0 |
+
+**本轮修掉的两个真实缺陷**：
+
+1. 捕获无阶梯降级（A3）→ `host_runner` 改为 WGC→DXGI→WGCWindow→GDI 先探测后降级，
+   `--capture` 为强制模式。
+2. 媒体组帧上限 64 片（76.8KB）小于 1080p 首帧 IDR → 关键帧整帧 Overflow，后续 P 帧无参考、
+   解码 0 帧。媒体路径改为 2048 片并补回归用例。
+
+**仍未验证（不得记绿）**：E2 端到端（SRP 尚未接进 host/client 握手）、E6 30min、E7
+`--via-signaling`、A4 `.92` LAN 轮、P1-8 Android→Win 会话内控制、E9 人类项、Linux（推迟 P2）。
+
+---
+
+## 10. 16:20 检查点（lead，覆盖 13:35→16:10 的变更）
+
+> 本节是对 §1–§7 的增量修订：§3/§4 的状态已按本节更新；§6 决策表与 §7 清单保持有效，但新增 D-011～D-014。
+> **边界说明**：§8 由 trae 追加（用户批准的「双机复核同步」）。本轮接受其内容，但重申 `coord/**` 写者归 lead；执行体如需同步，请把内容写到 `reports/` 并通知 lead 合并。
+
+### 10.1 这 2.5 小时发生了什么（有证据）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| P1-2 协议编解码 | ✅ 收口（22 消息 round-trip、Go↔C++ 6/6 fixpoint、selftest 7/7） | `reports/p1-2-protocol-codec.md`（trae 执行） |
+| P1-4 SRP-6a | ✅ 算法层完成（22 用例；RFC 5054 附录 B 逐位；KAT 抓到过 `u` 误用 `g`） | `reports/stage-p1-security-srp.md` |
+| P1-5 媒体管线 | ✅ E3 loopback：60 帧 / SSIM 0.9986 / rx.bmp 8.29MB；MF 软编 spike 通过 | `reports/stage-p1-media-{encoder,decode,e2e}.md`、`stage-p1-mf-spike.md` |
+| P1-6 输入 | ✅ E4 loopback e2e（15 事件、echo-only 不劫持） | `reports/stage-p1-input-e2e.md` |
+| E7 信令建会话 | ✅ 原生 `--via-signaling` 1000/1000 ordered、错码与 TLS1.2 反证 | `reports/evidence/p1-e7/e2e.txt` |
+| 双机 LAN | ✅ `.92`（Win10 1809）双向 1000/1000、TLS1.3 全链；WGC 在 1809 `NotSupported` | `build/lan-test/logs/summary-20261123-133002.json`、§8 |
+| 计划修订 | ✅ A1–A5 写回任务书/README（D8 改「单平台单份」、E3/E5 判据、捕获探测、G1 加严 LAN、A5 缺陷登记） | `DOC/NYCDesk-进度复核与计划修订-2026-11-23.md` |
+| P1-11 门禁 | 🟡 判据 5→7、脚本 4→5、自测 7→10；contract 21 项 / secret 175 文件 0 泄漏 / metrics PASS | `reports/stage-p1-gates.md` |
+
+### 10.2 红项（本轮必须处理）
+
+1. **E6 长稳不成立（最高优先）**：`loopback-30min` 实跑 630s（10.5min，非 30min），视频在 ~422s 后 `interval_fps=0` 直到结束；host 侧只有 `port=` 与 `host_state` 两行，**没有 `video_tx` 收尾**，`samples.csv` 中 host RSS 从 390s 起为空 → host 进程已不在。1min 复跑（`validate-1min-d`）出现 60+ 行「捕获失败（IoError），视频降级」。→ 需先在 1min 级定性：捕获源失效 / host 退出 / 监控脚本误杀；修好后再跑 30min（loopback + LAN 各一轮）。
+2. **E8 dup 绝对上限红**：`4846/4000`（ratio 2.09% 未超 3%）。最大重复块 `display_win.cpp ↔ win_capture_probe.cpp`（156 token）、`tls_schannel.cpp ↔ tests/spike/...`（65）。→ 先消重/排除 spike 与 probe，不许直接上调阈值。
+3. **合同门禁 GBK 崩溃**：`contract_check.py` 打印 `✓` → GBK 控制台 `UnicodeEncodeError`；UTF-8 下 21 项 PASS。→ gate 输出改 ASCII 或强制 UTF-8。
+4. **lead 沙箱残留在 `build/coord-tmp/` 的临时目录删不掉**（权限拒绝）：请 workbuddy 用其环境 `rm -rf build/coord-tmp`，避免污染全仓库扫描。
+
+### 10.3 本轮 lead 独立复核
+
+- `gen.py --check`：12 文件一致（schema_rev=2 / 22 消息 / 13 错误码）。
+- `dupcheck.py`：FAIL，`4846/4000`（复现）。
+- `contract_check.py`：GBK 下 Traceback；`PYTHONIOENCODING=utf-8` 下 21 项全 `[ok]`。
+- `metrics.py`：PASS（reuse 81.9%、dup 2.09%、platform 4100 LOC）。
+- `runall.py`：在我沙箱内两次异常（`result.stdout is None`），单门禁独立运行正常 → 记为沙箱/编排敏感项，待 workbuddy 在其环境给权威输出。

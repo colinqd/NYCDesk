@@ -1,0 +1,103 @@
+// 输入策略层（P1-6，平台无关）：seq 去重/丢旧、鼠标移动合并、ReleaseAll。
+//
+// 这一层**不做**任何 OS 调用，只依赖 `InputBackend` 接口与 `Clock`，所以能在没有
+// SendInput 的机器上（MinGW / CI）用 FakeInputBackend 单测。
+//
+// 三条纪律（每条都对应一种真实故障）：
+//   1. seq 窗口 256：乱序/重复/回退的旧消息必须丢弃（`dropped_stale++`），
+//      否则重连后旧包会把光标拉回几秒前的位置。注意这是**消息窗口**，
+//      与 crypto 的 anti-replay 窗口（密文层）是两件事，故意不复用。
+//   2. 同一 Flush 周期内只下发最后一条 MouseMove（`merged_moves` 计被合并掉的条数）。
+//      Button / Wheel / Key / ReleaseAll **绝不合并**：连点两下必须注入两次，
+//      合并会丢点击或改变顺序。
+//   3. 扫描码非法（`IsValidScanCode` false）→ `rejected++` + InvalidArgument；
+//      未知 kind 同样计入 rejected。宁可拒收，也不要静默注入一个错键。
+//
+// P1 的 wire 口径（schema 尚未冻结这两个字段的语义，见报告「缺口」）：
+//   * `Input.x / Input.y`：归一化绝对坐标，取值 0..kAbsoluteNormScale 线性映射到 [0,1]；
+//   * `Input.dx / Input.dy` 任一非 0 → 按相对位移处理，否则按绝对坐标处理；
+//   * `Input.modifiers`：bit0 Ctrl / bit1 Alt / bit2 Shift / bit3 Meta（schema 的字段注释顺序）。
+
+#ifndef NYCDESK_INPUT_INPUT_PIPELINE_HPP_
+#define NYCDESK_INPUT_INPUT_PIPELINE_HPP_
+
+#include <array>
+#include <cstdint>
+
+#include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/protocol_gen.hpp"
+
+namespace nycdesk {
+namespace input {
+
+// seq 窗口：记住最近 256 条消息的 seq（含当前最大 seq）。
+inline constexpr std::uint32_t kSeqWindowSize = 256;
+// `Input.x / Input.y` 的归一化满量程：0 → 0.0，kAbsoluteNormScale → 1.0。
+inline constexpr std::int32_t kAbsoluteNormScale = 10000;
+// `Input.modifiers` 的位定义（与 schema 字段注释 Ctrl/Alt/Shift/Meta 的顺序一致）。
+inline constexpr std::uint16_t kInputModifierCtrl = 0x0001;
+inline constexpr std::uint16_t kInputModifierAlt = 0x0002;
+inline constexpr std::uint16_t kInputModifierShift = 0x0004;
+inline constexpr std::uint16_t kInputModifierMeta = 0x0008;
+
+struct InputStats {
+  std::uint64_t applied{};
+  std::uint64_t dropped_stale{};
+  std::uint64_t merged_moves{};
+  std::uint64_t rejected{};
+  std::uint64_t release_all_count{};
+};
+
+enum class ReleaseReason : std::uint8_t {
+  SessionClosed,
+  ChannelLost,
+  FocusLost,
+  UserRequest,
+};
+
+class InputPipeline {
+ public:
+  InputPipeline(media::InputBackend& backend, Clock& clock);
+
+  InputPipeline(const InputPipeline&) = delete;
+  InputPipeline& operator=(const InputPipeline&) = delete;
+
+  // 收一条 Input：先做 seq 过滤，再按 kind 分发；MouseMove 可能只入 pending、暂不下发。
+  Status Apply(const protocol::Input& in);
+  // 把被合并的 MouseMove 立即下发（周期结束 / 调用方要求实时性时调用）。
+  void Flush();
+  // 释放全部由本管道注入的键与鼠标键；SessionClosed / ChannelLost 会顺带重置 seq 窗口
+  // （新会话从 seq=0 重新开始时不会被旧窗口判成 stale）。
+  Status ReleaseAll(ReleaseReason why);
+
+  const InputStats& stats() const noexcept { return stats_; }
+
+ private:
+  Status ApplyMove(const protocol::Input& in);
+  Status DeliverPendingMove();
+  bool AcceptSequence(std::uint32_t seq);
+  void ResetSequenceWindow() noexcept;
+
+  media::InputBackend& backend_;
+  Clock& clock_;
+  InputStats stats_{};
+
+  // seq 窗口：bit k 置位 =「seq_max - k」这条消息已经收到过。
+  bool seq_seen_{false};
+  std::uint32_t seq_max_{0};
+  std::array<std::uint64_t, kSeqWindowSize / 64u> seq_bits_{};
+
+  // 待下发的移动（同 tick 只保留最后一条）。
+  bool has_pending_move_{false};
+  std::uint64_t pending_tick_us_{0};
+  protocol::Input pending_move_{};
+
+  std::uint64_t last_event_us_{0};
+};
+
+}  // namespace input
+}  // namespace nycdesk
+
+#endif  // NYCDESK_INPUT_INPUT_PIPELINE_HPP_

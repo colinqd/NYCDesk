@@ -1,0 +1,593 @@
+// TLS 1.3 客户端传输实现（Windows Schannel/SSPI）。
+//
+// 只实现 transport/tls.hpp 的一个符号：把 TCP 上的 TLS 记录层变成与 WinSocket
+// 同语义的 Socket（Send 全量/Recv 可能 1 字节/Timeout 是正常空轮询）。
+//
+// 与 tests/spike/tls_lib/schannel_client_tls13.cpp 的关系：本文件是它的产品化版本，
+// 但**不接受**"跳过证书校验"：spike 用 SCH_CRED_MANUAL_CRED_VALIDATION 只是为了跑通，
+// 这里保留 MANUAL_CRED_VALIDATION 以支持自签开发证书，同时**必须**在握手后自己做
+// SPKI SHA-256 pin 校验（没有 pin 就拒绝连接）。这样自签场景不必关校验，
+// 生产场景仍可把叶子公钥固定住。
+//
+// TLS 1.3 强制的两个落点（缺一不可，报告里引用这两处行号）：
+//   1. 凭据构造：SCH_CREDENTIALS(v5) + grbitDisabledProtocols 禁掉 1.2 及以下；
+//   2. 握手后复核：QueryContextAttributes(CONNECTION_INFO) 的 dwProtocol 必须是
+//      SP_PROT_TLS1_3_CLIENT（0x2000），否则断开。
+
+#define WIN32_LEAN_AND_MEAN
+#define SECURITY_WIN32
+#define SCHANNEL_USE_BLACKLISTS  // 见 spike：开关打开后 SCH_CREDENTIALS/TLS_PARAMETERS 才可见
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+// SCHANNEL_USE_BLACKLISTS 要求 UNICODE_STRING 先可见，所以 winternl.h 必须在 schannel.h 之前。
+#include <winternl.h>
+
+#include <schannel.h>
+#include <security.h>
+#include <sspi.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "nycdesk/crypto/sha2.hpp"
+#include "nycdesk/transport/tls.hpp"
+
+namespace nycdesk {
+namespace transport {
+namespace {
+
+constexpr DWORD kDisabledProtocols =
+    static_cast<DWORD>(SP_PROT_PCT1 | SP_PROT_SSL2 | SP_PROT_SSL3 | SP_PROT_TLS1_0 | SP_PROT_TLS1_1 |
+                       SP_PROT_TLS1_2 | SP_PROT_DTLS1_0 | SP_PROT_DTLS1_2);
+
+Status EnsureWinsock() {
+  static std::once_flag once;
+  static Status result = Status::Internal;
+  std::call_once(once, [] {
+    WSADATA data{};
+    result = (WSAStartup(MAKEWORD(2, 2), &data) == 0) ? Status::Ok : Status::IoError;
+  });
+  return result;
+}
+
+bool WaitReadable(SOCKET handle, std::uint32_t timeout_ms) {
+  fd_set set;
+  FD_ZERO(&set);
+  FD_SET(handle, &set);
+  timeval timeout{};
+  timeout.tv_sec = static_cast<long>(timeout_ms / 1000u);
+  timeout.tv_usec = static_cast<long>((timeout_ms % 1000u) * 1000u);
+  return ::select(0, &set, nullptr, nullptr, &timeout) > 0;
+}
+
+bool WaitWritable(SOCKET handle, std::uint32_t timeout_ms) {
+  fd_set set;
+  FD_ZERO(&set);
+  FD_SET(handle, &set);
+  timeval timeout{};
+  timeout.tv_sec = static_cast<long>(timeout_ms / 1000u);
+  timeout.tv_usec = static_cast<long>((timeout_ms % 1000u) * 1000u);
+  return ::select(0, nullptr, &set, nullptr, &timeout) > 0;
+}
+
+bool ReadExact(SOCKET handle, char* dest, std::size_t need, std::uint32_t timeout_ms) {
+  std::size_t got = 0;
+  while (got < need) {
+    if (!WaitReadable(handle, timeout_ms)) {
+      return false;
+    }
+    const int chunk = ::recv(handle, dest + got, static_cast<int>(need - got), 0);
+    if (chunk <= 0) {
+      return false;
+    }
+    got += static_cast<std::size_t>(chunk);
+  }
+  return true;
+}
+
+// 握手期间必须**一次只读一条完整的 TLS 记录**。
+// 原因：InitializeSecurityContext 成功时不会告诉我们它消费了多少字节；如果一次
+// recv 把 Finished 与紧随其后的 post-handshake NewSessionTicket（Go 服务端默认会发）
+// 读进同一个缓冲区，那么"清空/保留"两种做法都会破坏记录边界 ——
+// 保留会把已消费的字节再喂给 DecryptMessage（SEC_E_DECRYPT_FAILURE），
+// 清空则可能丢掉一条记录的前半截。按 5 字节记录头 + 声明长度精确读取即可绕开。
+bool ReadRecord(SOCKET handle, std::vector<char>* pending, std::uint32_t timeout_ms) {
+  char header[5] = {0};
+  if (!ReadExact(handle, header, sizeof(header), timeout_ms)) {
+    return false;
+  }
+  const std::size_t payload =
+      (static_cast<std::size_t>(static_cast<unsigned char>(header[3])) << 8) |
+      static_cast<std::size_t>(static_cast<unsigned char>(header[4]));
+  std::vector<char> record(5 + payload);
+  std::memcpy(record.data(), header, sizeof(header));
+  if (payload != 0 && !ReadExact(handle, record.data() + 5, payload, timeout_ms)) {
+    return false;
+  }
+  pending->swap(record);
+  return true;
+}
+
+bool SendAll(SOCKET handle, const char* data, std::size_t size, std::uint32_t timeout_ms) {
+  std::size_t sent = 0;
+  while (sent < size) {
+    const int chunk = ::send(handle, data + sent, static_cast<int>(size - sent), 0);
+    if (chunk > 0) {
+      sent += static_cast<std::size_t>(chunk);
+      continue;
+    }
+    if (chunk < 0 && WSAGetLastError() == WSAEWOULDBLOCK) {
+      if (!WaitWritable(handle, timeout_ms)) {
+        return false;
+      }
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+bool ReadRaw(SOCKET handle, std::vector<char>* buffer, std::uint32_t timeout_ms) {
+  if (!WaitReadable(handle, timeout_ms)) {
+    return false;
+  }
+  char chunk[16384];
+  const int got = ::recv(handle, chunk, static_cast<int>(sizeof(chunk)), 0);
+  if (got <= 0) {
+    return false;
+  }
+  buffer->insert(buffer->end(), chunk, chunk + got);
+  return true;
+}
+
+// 64 位 hex → 32 字节。只接受十六进制，长度必须 64；任何偏差都返回 false。
+bool ParsePinHex(std::string_view text, std::vector<std::uint8_t>* out) {
+  if (text.size() != 64) {
+    return false;
+  }
+  out->clear();
+  out->reserve(32);
+  for (std::size_t index = 0; index < text.size(); index += 2) {
+    auto nibble = [](char c) -> int {
+      if (c >= '0' && c <= '9') return c - '0';
+      if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+      if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+      return -1;
+    };
+    const int high = nibble(text[index]);
+    const int low = nibble(text[index + 1]);
+    if (high < 0 || low < 0) {
+      return false;
+    }
+    out->push_back(static_cast<std::uint8_t>((high << 4) | low));
+  }
+  return true;
+}
+
+// 对端叶子证书的 SubjectPublicKeyInfo DER 做 SHA-256（与 Go secure.FingerprintSPKI 同口径）。
+bool SpkiSha256(PCCERT_CONTEXT cert, std::vector<std::uint8_t>* digest) {
+  if (cert == nullptr || digest == nullptr) {
+    return false;
+  }
+  DWORD size = 0;
+  if (!CryptEncodeObjectEx(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, X509_PUBLIC_KEY_INFO,
+                           &cert->pCertInfo->SubjectPublicKeyInfo, 0, nullptr, nullptr, &size)) {
+    return false;
+  }
+  std::vector<std::uint8_t> der(size);
+  if (!CryptEncodeObjectEx(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, X509_PUBLIC_KEY_INFO,
+                           &cert->pCertInfo->SubjectPublicKeyInfo, 0, nullptr, der.data(), &size)) {
+    return false;
+  }
+  const crypto::Sha256Digest hashed = crypto::Sha256(MakeSpan(der.data(), der.size()));
+  digest->assign(hashed.begin(), hashed.end());
+  return true;
+}
+
+class SchannelSocket final : public Socket {
+ public:
+  SchannelSocket(SOCKET handle, CredHandle cred, CtxtHandle ctx, SecPkgContext_StreamSizes sizes,
+                 std::vector<char> pending)
+      : handle_(handle), cred_(cred), ctx_(ctx), sizes_(sizes), pending_(std::move(pending)) {}
+
+  ~SchannelSocket() override { Close(); }
+
+  Status Send(ByteSpan data) override {
+    std::lock_guard<std::mutex> guard(mu_);
+    if (handle_ == INVALID_SOCKET) {
+      return Status::IoError;
+    }
+    std::size_t offset = 0;
+    while (offset < data.size) {
+      const std::size_t chunk = std::min<std::size_t>(data.size - offset, sizes_.cbMaximumMessage);
+      if (!SendChunkLocked(data.data + offset, chunk)) {
+        return Status::IoError;
+      }
+      offset += chunk;
+    }
+    return Status::Ok;
+  }
+
+  Status Recv(void* out, std::size_t cap, std::size_t* got) override {
+    if (out == nullptr || got == nullptr) {
+      return Status::InvalidArgument;
+    }
+    *got = 0;
+    std::lock_guard<std::mutex> guard(mu_);
+    if (handle_ == INVALID_SOCKET) {
+      return Status::IoError;
+    }
+    if (cap == 0) {
+      return Status::Ok;
+    }
+    if (!plain_.empty()) {
+      const std::size_t take = std::min<std::size_t>(cap, plain_.size());
+      std::memcpy(out, plain_.data(), take);
+      plain_.erase(plain_.begin(), plain_.begin() + static_cast<std::ptrdiff_t>(take));
+      *got = take;
+      return Status::Ok;
+    }
+    return DecryptLocked(out, cap, got);
+  }
+
+  Status SetTimeout(std::uint32_t recv_ms, std::uint32_t send_ms) override {
+    std::lock_guard<std::mutex> guard(mu_);
+    recv_timeout_ms_ = recv_ms;
+    send_timeout_ms_ = send_ms == 0 ? 30000u : send_ms;
+    return Status::Ok;
+  }
+
+  void Close() override {
+    std::lock_guard<std::mutex> guard(mu_);
+    if (context_started_) {
+      (void)::DeleteSecurityContext(&ctx_);
+      context_started_ = false;
+    }
+    if (have_cred_) {
+      (void)::FreeCredentialsHandle(&cred_);
+      have_cred_ = false;
+    }
+    if (handle_ != INVALID_SOCKET) {
+      ::closesocket(handle_);
+      handle_ = INVALID_SOCKET;
+    }
+  }
+
+ private:
+  bool SendChunkLocked(const std::uint8_t* data, std::size_t size) {
+    const std::size_t header = sizes_.cbHeader;
+    const std::size_t trailer = sizes_.cbTrailer;
+    std::vector<char> buffer(header + size + trailer, 0);
+    std::memcpy(buffer.data() + header, data, size);
+
+    SecBuffer buffers[4]{};
+    buffers[0].BufferType = SECBUFFER_STREAM_HEADER;
+    buffers[0].pvBuffer = buffer.data();
+    buffers[0].cbBuffer = static_cast<unsigned long>(header);
+    buffers[1].BufferType = SECBUFFER_DATA;
+    buffers[1].pvBuffer = buffer.data() + header;
+    buffers[1].cbBuffer = static_cast<unsigned long>(size);
+    buffers[2].BufferType = SECBUFFER_STREAM_TRAILER;
+    buffers[2].pvBuffer = buffer.data() + header + size;
+    buffers[2].cbBuffer = static_cast<unsigned long>(trailer);
+    buffers[3].BufferType = SECBUFFER_EMPTY;
+    SecBufferDesc desc{SECBUFFER_VERSION, 4, buffers};
+
+    if (::EncryptMessage(&ctx_, 0, &desc, 0) != SEC_E_OK) {
+      return false;
+    }
+    const std::size_t total = static_cast<std::size_t>(buffers[0].cbBuffer) +
+                              static_cast<std::size_t>(buffers[1].cbBuffer) +
+                              static_cast<std::size_t>(buffers[2].cbBuffer);
+    return SendAll(handle_, buffer.data(), total, send_timeout_ms_);
+  }
+
+  Status DecryptLocked(void* out, std::size_t cap, std::size_t* got) {
+    for (int attempt = 0; attempt < 64; ++attempt) {
+      if (pending_.empty()) {
+        if (!ReadRecord(handle_, &pending_, recv_timeout_ms_)) {
+          std::fprintf(stderr, "tls: 读记录超时/失败\n");
+          return Status::Timeout;
+        }
+      }
+      if (!pending_.empty()) {
+        SecBuffer buffers[4]{};
+        buffers[0].BufferType = SECBUFFER_DATA;
+        buffers[0].pvBuffer = pending_.data();
+        buffers[0].cbBuffer = static_cast<unsigned long>(pending_.size());
+        buffers[1].BufferType = SECBUFFER_EMPTY;
+        buffers[2].BufferType = SECBUFFER_EMPTY;
+        buffers[3].BufferType = SECBUFFER_EMPTY;
+        SecBufferDesc desc{SECBUFFER_VERSION, 4, buffers};
+
+        const SECURITY_STATUS status = ::DecryptMessage(&ctx_, &desc, 0, nullptr);
+        if (status == SEC_E_OK || status == SEC_I_RENEGOTIATE) {
+          std::vector<char> extra;
+          const char* data_ptr = nullptr;
+          std::size_t data_size = 0;
+          for (int index = 0; index < 4; ++index) {
+            if (buffers[index].BufferType == SECBUFFER_DATA && buffers[index].pvBuffer != nullptr) {
+              data_ptr = static_cast<const char*>(buffers[index].pvBuffer);
+              data_size = buffers[index].cbBuffer;
+            } else if (buffers[index].BufferType == SECBUFFER_EXTRA && buffers[index].pvBuffer != nullptr) {
+              const char* begin = static_cast<const char*>(buffers[index].pvBuffer);
+              extra.assign(begin, begin + buffers[index].cbBuffer);
+            }
+          }
+          plain_.assign(data_ptr == nullptr ? pending_.data() : data_ptr,
+                        (data_ptr == nullptr ? pending_.data() : data_ptr) + data_size);
+          pending_.swap(extra);
+          if (!plain_.empty()) {
+            const std::size_t take = std::min<std::size_t>(cap, plain_.size());
+            std::memcpy(out, plain_.data(), take);
+            plain_.erase(plain_.begin(), plain_.begin() + static_cast<std::ptrdiff_t>(take));
+            *got = take;
+            return Status::Ok;
+          }
+          continue;
+        }
+        if (status == SEC_I_CONTEXT_EXPIRED) {
+          return Status::IoError;
+        }
+        // Windows Schannel 客户端处理不了 TLS 1.3 的 post-handshake NewSessionTicket
+        // （Go 服务端默认会发），表现为下面两个错误。信令服务已关闭 session ticket；
+        // 这里保留可诊断的错误，而不是静默丢弃记录——丢掉会让后续记录错位。
+        if (status == static_cast<SECURITY_STATUS>(0x80090330) ||
+            status == static_cast<SECURITY_STATUS>(0x80090317)) {
+          std::fprintf(stderr,
+                       "tls: 对端发来 TLS 1.3 NewSessionTicket（0x%08lX），Windows Schannel 无法处理；"
+                       "请在服务端关闭 session ticket\n",
+                       static_cast<unsigned long>(status));
+          return Status::IoError;
+        }
+        if (status != SEC_E_INCOMPLETE_MESSAGE) {
+          std::fprintf(stderr, "tls: DecryptMessage 失败 0x%08lX（pending=%zu）\n",
+                       static_cast<unsigned long>(status), pending_.size());
+          return Status::IoError;
+        }
+      }
+      if (!ReadRaw(handle_, &pending_, recv_timeout_ms_)) {
+        return Status::Timeout;
+      }
+    }
+    return Status::Internal;
+  }
+  SOCKET handle_{INVALID_SOCKET};
+  CredHandle cred_{};
+  CtxtHandle ctx_{};
+  bool have_cred_{true};
+  bool context_started_{true};
+  SecPkgContext_StreamSizes sizes_{};
+  std::vector<char> pending_;
+  std::vector<char> plain_;
+  std::mutex mu_;
+  std::uint32_t recv_timeout_ms_{5000};
+  std::uint32_t send_timeout_ms_{30000};
+};
+
+// 握手循环。与 spike 相同，但错误只返回 Status（错误码由调用方打印）。
+bool Handshake(SOCKET handle, CredHandle* cred, CtxtHandle* ctx, std::vector<char>* pending,
+               const wchar_t* target_name) {
+  const DWORD request_flags = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY |
+                              ISC_REQ_EXTENDED_ERROR | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM |
+                              ISC_REQ_MANUAL_CRED_VALIDATION;
+  bool first_call = true;
+  for (int iteration = 0; iteration < 64; ++iteration) {
+    if (!first_call && pending->empty()) {
+      if (!ReadRecord(handle, pending, 5000)) {
+        return false;
+      }
+    }
+    SecBuffer in_buffer{};
+    in_buffer.BufferType = SECBUFFER_TOKEN;
+    if (!pending->empty()) {
+      in_buffer.pvBuffer = pending->data();
+      in_buffer.cbBuffer = static_cast<unsigned long>(pending->size());
+    }
+    SecBufferDesc in_desc{SECBUFFER_VERSION, 1, &in_buffer};
+
+    SecBuffer out_buffer{};
+    out_buffer.BufferType = SECBUFFER_TOKEN;
+    SecBufferDesc out_desc{SECBUFFER_VERSION, 1, &out_buffer};
+
+    DWORD out_flags = 0;
+    TimeStamp expiry{};
+    const SECURITY_STATUS status =
+        ::InitializeSecurityContextW(cred, first_call ? nullptr : ctx, const_cast<LPWSTR>(target_name),
+                                     request_flags, 0, SECURITY_NATIVE_DREP, first_call ? nullptr : &in_desc,
+                                     0, first_call ? ctx : nullptr, &out_desc, &out_flags, &expiry);
+    first_call = false;
+
+    if (out_buffer.pvBuffer != nullptr) {
+      const bool sent = SendAll(handle, static_cast<const char*>(out_buffer.pvBuffer), out_buffer.cbBuffer, 5000);
+      ::FreeContextBuffer(out_buffer.pvBuffer);
+      if (!sent) {
+        return false;
+      }
+    }
+    if (status == SEC_E_OK) {
+      pending->clear();
+      return true;
+    }
+    if (status == SEC_E_INCOMPLETE_MESSAGE) {
+      // 精确读取下极少出现；真出现就再追加一条完整记录。
+      std::vector<char> more;
+      if (!ReadRecord(handle, &more, 5000)) {
+        return false;
+      }
+      pending->insert(pending->end(), more.begin(), more.end());
+      continue;
+    }
+    if (status == SEC_I_CONTINUE_NEEDED) {
+      pending->clear();
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+SOCKET ConnectTcp(const Endpoint& endpoint, std::uint32_t timeout_ms) {
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+  addrinfo* found = nullptr;
+  char service[8] = {0};
+  std::snprintf(service, sizeof(service), "%u", static_cast<unsigned>(endpoint.port));
+  if (::getaddrinfo(endpoint.host, service, &hints, &found) != 0 || found == nullptr) {
+    return INVALID_SOCKET;
+  }
+  SOCKET handle = INVALID_SOCKET;
+  for (addrinfo* cursor = found; cursor != nullptr && handle == INVALID_SOCKET; cursor = cursor->ai_next) {
+    SOCKET candidate = ::socket(cursor->ai_family, cursor->ai_socktype, cursor->ai_protocol);
+    if (candidate == INVALID_SOCKET) {
+      continue;
+    }
+    u_long nonblocking = 1;
+    ::ioctlsocket(candidate, FIONBIO, &nonblocking);
+    const int rc = ::connect(candidate, cursor->ai_addr, static_cast<int>(cursor->ai_addrlen));
+    if (rc != 0) {
+      const int code = WSAGetLastError();
+      if (code != WSAEWOULDBLOCK || !WaitWritable(candidate, timeout_ms)) {
+        ::closesocket(candidate);
+        continue;
+      }
+      int error = 0;
+      int length = static_cast<int>(sizeof(error));
+      if (::getsockopt(candidate, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) != 0 ||
+          error != 0) {
+        ::closesocket(candidate);
+        continue;
+      }
+    }
+    u_long blocking = 0;
+    ::ioctlsocket(candidate, FIONBIO, &blocking);
+    int nodelay = 1;
+    (void)::setsockopt(candidate, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay),
+                       sizeof(nodelay));
+    handle = candidate;
+  }
+  ::freeaddrinfo(found);
+  return handle;
+}
+
+}  // namespace
+
+Status DialTls13(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
+                 Socket** out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  *out = nullptr;
+  if (endpoint.host[0] == '\0' || endpoint.port == 0) {
+    return Status::InvalidArgument;
+  }
+  std::vector<std::uint8_t> expected_pin;
+  if (!ParsePinHex(spki_pin_sha256_hex, &expected_pin)) {
+    std::fprintf(stderr, "tls: --tls-pin 必须是 64 位 hex（SPKI SHA-256），收到 %zu 字符\n",
+                 spki_pin_sha256_hex.size());
+    return Status::InvalidArgument;
+  }
+  if (!IsOk(EnsureWinsock())) {
+    return Status::IoError;
+  }
+  const std::uint32_t total_ms = timeout_ms == 0 ? 5000u : timeout_ms;
+  const SOCKET handle = ConnectTcp(endpoint, total_ms);
+  if (handle == INVALID_SOCKET) {
+    std::fprintf(stderr, "tls: 连接 %s:%u 失败\n", endpoint.host, static_cast<unsigned>(endpoint.port));
+    return Status::IoError;
+  }
+
+  // TLS 1.3 强制落点 1：黑名单禁掉 1.2 及以下（SCH_CREDENTIALS v5 路径）。
+  SCH_CREDENTIALS modern{};
+  TLS_PARAMETERS tls_parameters{};
+  modern.dwVersion = SCH_CREDENTIALS_VERSION;
+  modern.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_SERVERNAME_CHECK;
+  tls_parameters.grbitDisabledProtocols = kDisabledProtocols;
+  modern.cTlsParameters = 1;
+  modern.pTlsParameters = &tls_parameters;
+
+  CredHandle cred{};
+  TimeStamp expiry{};
+  SECURITY_STATUS status = ::AcquireCredentialsHandleW(
+      nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND, nullptr, &modern, nullptr, nullptr, &cred,
+      &expiry);
+  if (status != SEC_E_OK) {
+    std::fprintf(stderr, "tls: AcquireCredentialsHandle(SCH_CREDENTIALS) 失败 0x%08lX\n",
+                 static_cast<unsigned long>(status));
+    ::closesocket(handle);
+    return Status::IoError;
+  }
+
+  CtxtHandle ctx{};
+  std::vector<char> pending;
+  wchar_t target_name[128] = {0};
+  if (::MultiByteToWideChar(CP_UTF8, 0, endpoint.host, -1, target_name,
+                            static_cast<int>(sizeof(target_name) / sizeof(target_name[0]))) <= 0) {
+    target_name[0] = L'\0';
+  }
+  if (!Handshake(handle, &cred, &ctx, &pending, target_name)) {
+    std::fprintf(stderr, "tls: TLS 1.3 握手失败\n");
+    (void)::DeleteSecurityContext(&ctx);
+    (void)::FreeCredentialsHandle(&cred);
+    ::closesocket(handle);
+    return Status::IoError;
+  }
+
+  // TLS 1.3 强制落点 2：协商结果复核。配置被误读、或对端在 ClientHello 后改走低版本时，
+  // 这里是唯一能阻止连接继续的地方。
+  SecPkgContext_ConnectionInfo info{};
+  if (::QueryContextAttributesW(&ctx, SECPKG_ATTR_CONNECTION_INFO, &info) != SEC_E_OK ||
+      info.dwProtocol != SP_PROT_TLS1_3_CLIENT) {
+    std::fprintf(stderr, "tls: 协商版本不是 TLS 1.3（0x%08lX），拒绝降级\n",
+                 static_cast<unsigned long>(info.dwProtocol));
+    (void)::DeleteSecurityContext(&ctx);
+    (void)::FreeCredentialsHandle(&cred);
+    ::closesocket(handle);
+    return Status::IoError;
+  }
+
+  // 身份：叶子证书 SPKI SHA-256 必须与 pin 一致。
+  PCCERT_CONTEXT peer = nullptr;
+  if (::QueryContextAttributesW(&ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &peer) != SEC_E_OK || peer == nullptr) {
+    std::fprintf(stderr, "tls: 取不到对端证书\n");
+    (void)::DeleteSecurityContext(&ctx);
+    (void)::FreeCredentialsHandle(&cred);
+    ::closesocket(handle);
+    return Status::IoError;
+  }
+  std::vector<std::uint8_t> actual_pin;
+  const bool hashed = SpkiSha256(peer, &actual_pin);
+  (void)::CertFreeCertificateContext(peer);
+  if (!hashed || !crypto::ConstantTimeEqual(MakeSpan(actual_pin.data(), actual_pin.size()),
+                                            MakeSpan(expected_pin.data(), expected_pin.size()))) {
+    std::fprintf(stderr, "tls: SPKI pin 不匹配（TLS_PIN_MISMATCH）\n");
+    (void)::DeleteSecurityContext(&ctx);
+    (void)::FreeCredentialsHandle(&cred);
+    ::closesocket(handle);
+    return Status::IoError;
+  }
+
+  SecPkgContext_StreamSizes sizes{};
+  if (::QueryContextAttributesW(&ctx, SECPKG_ATTR_STREAM_SIZES, &sizes) != SEC_E_OK) {
+    (void)::DeleteSecurityContext(&ctx);
+    (void)::FreeCredentialsHandle(&cred);
+    ::closesocket(handle);
+    return Status::IoError;
+  }
+
+  *out = new SchannelSocket(handle, cred, ctx, sizes, std::move(pending));
+  return Status::Ok;
+}
+
+}  // namespace transport
+}  // namespace nycdesk

@@ -1,0 +1,8 @@
+﻿nycdesk_client.exe : tls: TLS 1.3 握手失败
+所在位置 行:15 字符: 2178
++ ... econds 700; & .\build\e7\out\nycdesk_client.exe --via-signaling 127.0 ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (tls: TLS 1.3 握手失败:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+client: 连接信令服务失败（IoError）

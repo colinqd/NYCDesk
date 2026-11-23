@@ -4,23 +4,67 @@
 // 会话/传输的全部行为都在 common 的 runner + channel 里（那些有单测），
 // 这里只做「命令行 → 配置结构体」的翻译，坏了也只是参数错。
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <string>
+#include <thread>
 
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/host_runner.hpp"
+#include "nycdesk/signaling/signaling_client.hpp"
+#include "nycdesk/transport/socket.hpp"
 
 namespace {
+
+constexpr const char* kSignalingHelp =
+    "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
+    "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n";
+
+// 通用 addr:port 解析（--via-signaling 用；--listen 已有自己的 ParseListen）。
+bool ParseEndpoint(const char* text, char* host, std::size_t host_capacity, std::uint16_t* port) {
+  const char* colon = std::strrchr(text, ':');
+  if (colon == nullptr || colon == text || host_capacity == 0) {
+    return false;
+  }
+  const std::size_t length = static_cast<std::size_t>(colon - text);
+  if (length >= host_capacity) {
+    return false;
+  }
+  std::memcpy(host, text, length);
+  host[length] = '\0';
+  const long value = std::strtol(colon + 1, nullptr, 10);
+  if (value <= 0 || value > 65535) {
+    return false;
+  }
+  *port = static_cast<std::uint16_t>(value);
+  return true;
+}
 
 void PrintUsage() {
   std::printf(
       "用法: nycdesk_host [选项]\n"
       "  --listen <addr:port>   监听地址（默认 127.0.0.1:0，0 = 内核分配端口）\n"
       "  --print-port           启动后打印真实端口（联调脚本读这一行）\n"
-      "  --echo-input           P1-3 联调：收到 Input 解码后再编码回发\n"
+      "  --echo-input           收到 Input 解码后再编码回发，并向 stdout 打印 input_rx <json>\n"
+      "  --echo-only            只回声/只统计，不创建注入后端（自动化测试必用）\n"
       "  --max-messages <N>     处理 N 条后退出（0 = 不限，默认 0）\n"
       "  --print-state          每轮打印通道状态（诊断用）\n"
+      "  --video                开启视频发送（捕获或激励图 → 编码 → 分片发送）\n"
+      "  --fps <N>              视频帧率（默认 30）\n"
+      "  --bitrate <kbps>       目标码率（默认 8000）\n"
+      "  --frames <N>           发满 N 帧停发并打印 video_tx（0 = 不限，默认 0）\n"
+      "  --stimulus-bmp <path>  用一张 BMP 作为每帧内容（不需要真实桌面捕获）\n"
+      "  --display <id>         捕获显示器编号（默认 0）\n"
+      "  --capture <wgc|dxgi|gdi> 强制捕获后端（默认按阶梯选 wgc）\n"
+      "  --advertise <addr>     登记到信令服务的候选地址（--listen 用 0.0.0.0 时必填）\n"
+      "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
+      "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
       "  --help                 显示本帮助\n");
 }
 
@@ -43,43 +87,245 @@ bool ParseListen(const char* text, nycdesk::session::HostConfig* config) {
   return true;
 }
 
+bool ParseCapture(const char* text, nycdesk::CaptureLevel* level) {
+  if (std::strcmp(text, "wgc") == 0) {
+    *level = nycdesk::CaptureLevel::WgcDisplay;
+    return true;
+  }
+  if (std::strcmp(text, "dxgi") == 0) {
+    *level = nycdesk::CaptureLevel::DxgiDuplication;
+    return true;
+  }
+  if (std::strcmp(text, "gdi") == 0) {
+    *level = nycdesk::CaptureLevel::GdiDesktop;
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   nycdesk::session::HostConfig config;
+  char signaling_host[64] = {0};
+  std::uint16_t signaling_port = 0;
+  std::string tls_pin;
+  char advertise_addr[64] = {0};
   for (int index = 1; index < argc; ++index) {
     const char* flag = argv[index];
-    if (std::strcmp(flag, "--help") == 0) {
+    const auto is = [flag](const char* name) { return std::strcmp(flag, name) == 0; };
+    const bool has_value = index + 1 < argc;
+    if (is("--help")) {
       PrintUsage();
       return 0;
     }
-    if (std::strcmp(flag, "--listen") == 0 && index + 1 < argc) {
+    if (is("--listen") && has_value) {
       if (!ParseListen(argv[++index], &config)) {
         std::fprintf(stderr, "--listen 需要 <addr:port>，收到: %s\n", argv[index]);
         return 2;
       }
       continue;
     }
-    if (std::strcmp(flag, "--print-port") == 0) {
+    if (is("--print-port")) {
       config.print_port = true;
       continue;
     }
-    if (std::strcmp(flag, "--echo-input") == 0) {
+    if (is("--echo-input")) {
       config.echo = true;
+      config.echo_input = true;
       continue;
     }
-    if (std::strcmp(flag, "--max-messages") == 0 && index + 1 < argc) {
+    if (is("--echo-only")) {
+      config.echo_only = true;
+      continue;
+    }
+    if (is("--max-messages") && has_value) {
       config.max_messages = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;
     }
-    if (std::strcmp(flag, "--print-state") == 0) {
+    if (is("--print-state")) {
       continue;  // 状态行由 runner 的统计输出覆盖（P1-9 接结构化日志）
+    }
+    if (is("--video")) {
+      config.video = true;
+      continue;
+    }
+    if (is("--fps") && has_value) {
+      config.video_fps = static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (is("--bitrate") && has_value) {
+      config.video_bitrate_kbps = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (is("--frames") && has_value) {
+      config.video_frames = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (is("--stimulus-bmp") && has_value) {
+      config.stimulus_bmp = argv[++index];
+      continue;
+    }
+    if (is("--display") && has_value) {
+      config.display_id = static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (is("--capture") && has_value) {
+      if (!ParseCapture(argv[++index], &config.capture_preferred)) {
+        std::fprintf(stderr, "--capture 只接受 wgc|dxgi|gdi，收到: %s\n", argv[index]);
+        return 2;
+      }
+      config.capture_forced = true;
+      continue;
+    }
+    if (is("--via-signaling") && has_value) {
+      if (!ParseEndpoint(argv[++index], signaling_host, sizeof(signaling_host), &signaling_port)) {
+        std::fprintf(stderr, "--via-signaling 需要 <addr:port>，收到: %s\n", argv[index]);
+        return 2;
+      }
+      continue;
+    }
+    if (is("--tls-pin") && has_value) {
+      tls_pin = argv[++index];
+      continue;
+    }
+    if (is("--advertise") && has_value) {
+      std::snprintf(advertise_addr, sizeof(advertise_addr), "%s", argv[++index]);
+      continue;
     }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);
     return 2;
   }
 
+  // 注入后端只能从平台层拿：common 没有「通用实现」，也没有 CreateInputBackend。
+  // --echo-only 时**不创建**引擎，从进程层面就保证不会注入。
+  // 例外：--video 且没有 --stimulus-bmp 时必须捕获，即使 echo-only 也要建引擎。
+  const bool need_capture = config.video && config.stimulus_bmp.empty();
+  const bool need_engine = !config.echo_only || need_capture;
+  std::unique_ptr<nycdesk::media::MediaEngine> engine;
+  if (need_engine) {
+    nycdesk::media::MediaEngine* raw_engine = nullptr;
+    const nycdesk::Status created = nycdesk::media::CreateMediaEngine(&raw_engine);
+    if (!nycdesk::IsOk(created) || raw_engine == nullptr) {
+      std::fprintf(stderr, "host: 创建媒体引擎失败（%s）\n", nycdesk::StatusName(created));
+      return 1;
+    }
+    engine.reset(raw_engine);
+    nycdesk::media::MediaConfig media_config;
+    media_config.max_fps = config.video_fps;
+    media_config.max_bitrate_kbps = config.video_bitrate_kbps;
+    // input() 只在 Init 之后有效；Start() 是捕获生命周期，输入不需要。
+    const nycdesk::Status initialized = engine->Init(media_config);
+    if (!nycdesk::IsOk(initialized)) {
+      std::fprintf(stderr, "host: 媒体引擎初始化失败（%s）\n", nycdesk::StatusName(initialized));
+      return 1;
+    }
+    if (!config.echo_only) {
+      config.input = &engine->input();
+    }
+    if (need_capture) {
+      config.capture = &engine->capture();
+    }
+  }
+
+  // E7：走信令服务时，先把「我在这里监听」登记到信令服务，再启动原有监听循环。
+  // 信令连接只负责 register/heartbeat；会话本身仍是 RunHost 建立的那**同一条** TCP。
+  std::unique_ptr<nycdesk::signaling::Client> signaling;
+  std::atomic<bool> heartbeat_stop{false};
+  std::thread heartbeat;
+  if (signaling_host[0] != '\0') {
+    if (tls_pin.empty()) {
+      std::fprintf(stderr, "host: --via-signaling 必须同时给 --tls-pin（TLS 1.3 SPKI pin）\n");
+      return 2;
+    }
+    // 端口 0 时先借一次 bind 拿内核分配的端口：登记给客户端候选地址必须是真实端口。
+    if (config.port == 0) {
+      nycdesk::transport::Listener* probe = nullptr;
+      const nycdesk::Status opened = nycdesk::transport::OpenListener(config.bind_addr, 0, &probe);
+      if (!nycdesk::IsOk(opened) || probe == nullptr) {
+        std::fprintf(stderr, "host: 为信令登记分配端口失败（%s）\n", nycdesk::StatusName(opened));
+        return 1;
+      }
+      config.port = probe->bound_port();
+      probe->Close();
+      delete probe;
+    }
+
+    signaling = std::make_unique<nycdesk::signaling::Client>();
+    nycdesk::signaling::DialOptions options{};
+    options.host = signaling_host;
+    options.port = signaling_port;
+    options.spki_pin_sha256_hex = tls_pin;
+    options.timeout_ms = 5000;
+    const nycdesk::Status dialed = signaling->Dial(options);
+    if (!nycdesk::IsOk(dialed)) {
+      std::fprintf(stderr, "host: 连接信令服务失败（%s）\n", nycdesk::StatusName(dialed));
+      return 1;
+    }
+
+    nycdesk::protocol::SignalingRegister request{};
+    request.device_id =
+        "nycdesk-host-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const char kPublicKey[] = "nycdesk-dev";
+    request.pub_key.assign(kPublicKey, kPublicKey + sizeof(kPublicKey) - 1);
+    nycdesk::protocol::Candidate candidate{};
+    // 候选地址必须是客户端可达的地址：--listen 0.0.0.0 时把 0.0.0.0 登记出去，
+    // 客户端会连到它自己的 0.0.0.0（A4 LAN 轮的典型坑）。
+    const char* candidate_addr = config.bind_addr;
+    if (advertise_addr[0] != '\0') {
+      candidate_addr = advertise_addr;
+    } else if (std::strcmp(config.bind_addr, "0.0.0.0") == 0 ||
+               std::strcmp(config.bind_addr, "::") == 0) {
+      std::fprintf(stderr, "host: --listen 为通配地址时必须给 --advertise <本机可达 IP>\n");
+      return 2;
+    }
+    candidate.addr = candidate_addr;
+    candidate.port = config.port;
+    candidate.proto = "tcp";
+    candidate.kind = "host";
+    candidate.priority = 100;
+    request.candidates.push_back(candidate);
+    request.capabilities = {"input", "video"};
+    request.profile = "office";
+
+    nycdesk::protocol::SignalingRegisterReply reply{};
+    const nycdesk::Status registered = signaling->Register(request, &reply);
+    if (!nycdesk::IsOk(registered)) {
+      std::fprintf(stderr, "host: 注册信令失败（%s code=%s）\n", nycdesk::StatusName(registered),
+                   signaling->last_error().code.c_str());
+      return 1;
+    }
+    std::printf("pair_code=%s device_id=%s candidate=%s:%u signaling=%s:%u tls=1.3\n",
+                reply.pair_code.c_str(), reply.device_id.c_str(), candidate_addr,
+                static_cast<unsigned>(config.port), signaling_host, static_cast<unsigned>(signaling_port));
+    std::fflush(stdout);
+
+    // 注册记录的 TTL 很短（服务器 ~9s 无心跳即清除）。心跳跑在独立线程，
+    // 与 RunHost 的阻塞循环并行；一旦 RPC 失败就停，不假装还在线。
+    heartbeat = std::thread([&signaling, &heartbeat_stop] {
+      std::uint64_t nonce = 1;
+      while (!heartbeat_stop.load()) {
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+        if (heartbeat_stop.load()) {
+          break;
+        }
+        nycdesk::protocol::SignalingPingReply ping_reply{};
+        if (!nycdesk::IsOk(signaling->Ping(nonce++, &ping_reply))) {
+          std::fprintf(stderr, "host: 信令心跳失败，停止心跳\n");
+          break;
+        }
+      }
+    });
+  }
+
   const nycdesk::Status status = nycdesk::session::RunHost(config);
+  heartbeat_stop.store(true);
+  if (heartbeat.joinable()) {
+    heartbeat.join();
+  }
+  if (signaling != nullptr) {
+    signaling->Close();
+  }
   if (!nycdesk::IsOk(status)) {
     std::fprintf(stderr, "host: 退出（%s）\n", nycdesk::StatusName(status));
     return 1;

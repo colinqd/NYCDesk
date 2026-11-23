@@ -1,0 +1,8 @@
+﻿nycdesk_client.exe : signaling: server error code=PAIR_CODE_INVALID message=配对码无效或不可用
+所在位置 行:15 字符: 2147
++ ... M = 'dumb'; & .\build\e7\out\nycdesk_client.exe --via-signaling 127.0 ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (signaling: serv...ssage=配对码无效或不可用:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+pairing_failed code=PAIR_CODE_INVALID message=配对码无效或不可用 status=Internal

@@ -1,16 +1,62 @@
-// 主控端薄壳（P1-3）。**只解析 flag 并调用 RunClient**。
+// 主控端薄壳（P1-3 + P1-6 输入联调入口）。**只解析 flag 并调用 runner/传输层**。
 //
 // `--code/--save-frame/--frames` 是 P1-4/P1-5 的入口（SRP 配对、落盘一帧 BMP、跑满 N 帧），
 // 这里先接受参数并**明确拒绝**尚未实现的功能：静默忽略会让联调脚本以为功能已经生效。
+//
+// P1-6 的 `--input-selftest / --input-script / --on-focus-lost` 需要「连上就发」，
+// 而 RunClient 的节奏是「发 N 条 Key 并校验回声」；两者用途不同，所以这三条走本文件里的
+// 小循环（仍复用 transport::Channel 与协议编解码，不另开一套链路）。
+// ⚠ P1 的 CLI client 没有窗口，因此没有「真实失焦事件」；`--on-focus-lost` 是手动触发路径，
+//   只发送一条 ReleaseAll 消息（注入只发生在宿主侧）。
 
+#include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
 
+#include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/signaling/signaling_client.hpp"
+#include "nycdesk/transport/channel.hpp"
+#include "nycdesk/transport/socket.hpp"
 
 namespace {
+
+using nycdesk::Clock;
+using nycdesk::MakeSpan;
+using nycdesk::Status;
+using nycdesk::transport::Channel;
+using nycdesk::transport::ChannelState;
+
+// 自检/回放结束后等回声的时间：宿主没开 --echo-input 时也只会多等 1s。
+constexpr std::uint32_t kEchoWaitMs = 1000;
+// 与 InputPipeline 保持同一口径（common/input/input_pipeline.hpp 的 kAbsoluteNormScale）。
+constexpr std::int32_t kAbsoluteNormScale = 10000;
+
+struct InputMode {
+  bool selftest{false};
+  bool on_focus_lost{false};
+  // 自检后等宿主回声的时长；显式给了 --input-echo-wait 才把「没收到回声」判成失败。
+  std::uint32_t echo_wait_ms{300};
+  bool echo_wait_set{false};
+  std::string script_path;
+};
+
+struct EchoTally {
+  std::uint32_t received{};
+  std::uint32_t undecodable{};
+};
 
 void PrintUsage() {
   std::printf(
@@ -21,9 +67,19 @@ void PrintUsage() {
       "  --timeout-ms <ms>      整轮超时（默认 15000）\n"
       "  --oversize             反证：发一条超上限消息，必须被本地拒收\n"
       "  --print-state          打印通道统计\n"
-      "  --code <6 位配对码>    P1-4 起可用（当前 SRP 未接入）\n"
-      "  --save-frame <path>    P1-5 起可用（当前无媒体管线）\n"
-      "  --frames <N>           P1-5 起可用（当前无媒体管线）\n"
+      "  --input-selftest       发送 9 组绝对 MouseMove + A/左方向/小键盘回车，打印回声\n"
+      "  --input-echo-wait <ms> 自检后等待宿主回声的时长（默认 300，配合 host --echo-input）\n"
+      "  --input-script <path>  按行回放 Input JSON（NDJSON，一行一条）\n"
+      "  --on-focus-lost        P1 CLI 无窗口：手动发送一条 ReleaseAll 消息\n"
+      "  --code <6 位配对码>    配合 --via-signaling：向信令服务 lookup 并解析出宿主地址\n"
+      "  --via-signaling <addr:port> 先向信令服务查找（TLS 1.3 + SPKI pin）再连宿主\n"
+      "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
+      "  --frames <N>           收满 N 帧视频后打印 video_rx 并发 Bye 退出\n"
+      "  --receive-sec <N>      按时长收视频（长稳用；0 = 不限，默认 0），到点打印 video_rx 退出\n"
+      "  --stats-interval <sec> 每 N 秒打印一行 video_progress（长稳采样用；0 = 不打，默认 0）\n"
+      "  --save-frame <path>    把收到的第一帧写成 BMP\n"
+      "  --save-frame-last      改为保存最后一帧（配合 --save-frame）\n"
+      "  --reference-bmp <path> 与解码帧比较并打印 video_quality\n"
       "  --help                 显示本帮助\n");
 }
 
@@ -41,12 +97,322 @@ void CopyHost(char* dest, std::size_t capacity, const char* source) {
   dest[length] = '\0';
 }
 
+std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
+
+std::unique_ptr<Channel> DialChannel(const nycdesk::session::ClientConfig& config, Clock& clock) {
+  const nycdesk::transport::Endpoint endpoint = config.endpoint;
+  const std::uint32_t connect_timeout_ms = config.channel.connect_timeout_ms;
+  auto dial = [endpoint, connect_timeout_ms](nycdesk::transport::Socket** out) -> Status {
+    return nycdesk::transport::DialTcp(endpoint, connect_timeout_ms, out);
+  };
+  return nycdesk::transport::MakeMessageChannel(dial, config.channel, clock);
+}
+
+bool WaitOpen(Channel& channel, Clock& clock, std::uint32_t timeout_ms) {
+  const std::uint64_t start_ms = NowMs(clock);
+  while (NowMs(clock) - start_ms <= timeout_ms) {
+    (void)channel.Tick(NowMs(clock));
+    if (channel.state() == ChannelState::Open) {
+      return true;
+    }
+    if (channel.state() == ChannelState::Closed) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return false;
+}
+
+// Busy（发送队列满）是正常中间态：Tick 一拍再重试，与 RunClient 的处理一致。
+bool SendEncoded(Channel& channel, Clock& clock, const std::string& encoded, std::uint32_t timeout_ms) {
+  const std::uint64_t deadline_ms = NowMs(clock) + timeout_ms;
+  while (NowMs(clock) <= deadline_ms) {
+    const Status sent = channel.SendMessage(
+        MakeSpan(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size()));
+    if (sent == Status::Busy) {
+      (void)channel.Tick(NowMs(clock));
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      continue;
+    }
+    return IsOk(sent);
+  }
+  return false;
+}
+
+// 收完当前所有回声；print_echo 时逐条打印规范 JSON（这就是「实测回读」）。
+EchoTally DrainInputs(Channel& channel, bool print_echo, std::vector<nycdesk::protocol::Input>* collected) {
+  EchoTally tally;
+  std::vector<std::uint8_t> incoming;
+  while (true) {
+    const Status polled = channel.PollMessage(&incoming);
+    if (!IsOk(polled)) {
+      break;  // NotFound = 队列空；其他错误交给外层超时/关闭路径处理
+    }
+    const std::string_view body(reinterpret_cast<const char*>(incoming.data()), incoming.size());
+    nycdesk::protocol::Input echo{};
+    if (!nycdesk::protocol::DecodeInput(body, &echo)) {
+      ++tally.undecodable;
+      continue;
+    }
+    ++tally.received;
+    if (print_echo) {
+      const std::string encoded = nycdesk::protocol::EncodeInput(echo);
+      std::printf("{\"echo\":%s}\n", encoded.c_str());
+    }
+    if (collected != nullptr) {
+      collected->push_back(echo);
+    }
+  }
+  return tally;
+}
+
+void DrainFor(Channel& channel, Clock& clock, std::uint32_t duration_ms, bool print_echo,
+              std::vector<nycdesk::protocol::Input>* collected, std::uint32_t* received) {
+  const std::uint64_t start_ms = NowMs(clock);
+  while (NowMs(clock) - start_ms < duration_ms) {
+    (void)channel.Tick(NowMs(clock));
+    const EchoTally tally = DrainInputs(channel, print_echo, collected);
+    *received += tally.received;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
+// selftest 的按键事件：A、左方向键、小键盘回车（扫描码见 contracts.md §4）。
+struct SelftestKey {
+  std::uint16_t scan_code;
+  bool down;
+};
+
+// 9 组绝对坐标（x/y 各取 0 / 0.5kAbsoluteNormScale / kAbsoluteNormScale）+ 6 条按键事件。
+Status SendSelftest(Channel& channel, Clock& clock, const nycdesk::session::ClientConfig& config,
+                    std::uint32_t echo_wait_ms, bool require_echo, std::uint32_t* next_seq) {
+  const std::int32_t points[3] = {0, kAbsoluteNormScale / 2, kAbsoluteNormScale};
+  std::vector<nycdesk::protocol::Input> sent_messages;
+
+  const auto send = [&](const nycdesk::protocol::Input& message) -> Status {
+    const std::string encoded = nycdesk::protocol::EncodeInput(message);
+    if (!SendEncoded(channel, clock, encoded, config.timeout_ms)) {
+      std::fprintf(stderr, "input-selftest: 发送 seq=%u 失败\n", message.seq);
+      return Status::IoError;
+    }
+    sent_messages.push_back(message);
+    (void)channel.Tick(NowMs(clock));
+    // 5ms 间隔让宿主侧每条消息落在不同时钟读数上：移动不会被合并，
+    // input_stats.applied 才能对上发送条数（同 tick 合并另有单测覆盖）。
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return Status::Ok;
+  };
+
+  for (int x_index = 0; x_index < 3; ++x_index) {
+    for (int y_index = 0; y_index < 3; ++y_index) {
+      nycdesk::protocol::Input message{};
+      message.kind = nycdesk::protocol::InputKind::MouseMove;
+      message.seq = (*next_seq)++;
+      message.x = points[x_index];
+      message.y = points[y_index];
+      message.display_id = 0;
+      const Status status = send(message);
+      if (!IsOk(status)) {
+        return status;
+      }
+    }
+  }
+
+  const SelftestKey keys[6] = {
+      {0x001E, true},   // A down
+      {0x001E, false},  // A up
+      {0x014B, true},   // ← down（E0 扩展）
+      {0x014B, false},  // ← up
+      {0x011C, true},   // 小键盘回车 down（E0 扩展）
+      {0x011C, false},  // 小键盘回车 up
+  };
+  for (const SelftestKey& key : keys) {
+    nycdesk::protocol::Input message{};
+    message.kind = nycdesk::protocol::InputKind::Key;
+    message.seq = (*next_seq)++;
+    message.scan_code = key.scan_code;
+    message.down = key.down;
+    message.modifiers = 0;
+    const Status status = send(message);
+    if (!IsOk(status)) {
+      return status;
+    }
+  }
+
+  std::vector<nycdesk::protocol::Input> echoes;
+  std::uint32_t echoed = 0;
+  DrainFor(channel, clock, echo_wait_ms, true, &echoes, &echoed);
+
+  std::uint32_t mismatches = 0;
+  for (const nycdesk::protocol::Input& echo : echoes) {
+    if (echo.seq >= sent_messages.size()) {
+      ++mismatches;
+      continue;
+    }
+    const nycdesk::protocol::Input& want = sent_messages[echo.seq];
+    if (echo.kind != want.kind || echo.x != want.x || echo.y != want.y ||
+        echo.scan_code != want.scan_code || echo.down != want.down) {
+      ++mismatches;
+    }
+  }
+
+  const std::uint32_t expected = static_cast<std::uint32_t>(sent_messages.size());
+  const bool ok = echoed == expected && mismatches == 0;
+  if (echoed == 0) {
+    std::fprintf(stderr, "input-selftest: 没有收到回声（宿主需加 --echo-input 才能验证回读）\n");
+  }
+  std::printf(
+      "{\"input_selftest\":{\"sent\":%u,\"echoed\":%u,\"mismatches\":%u,\"scale\":%d,\"ok\":%s}}\n",
+      static_cast<unsigned>(expected), echoed, mismatches, static_cast<int>(kAbsoluteNormScale),
+      ok ? "true" : "false");
+  // E2E 脚本按这一行汇总（ok:<bool> 是要求的口径）。
+  std::printf("input_echo ok:%s received=%u expected=%u mismatches=%u\n", ok ? "true" : "false", echoed,
+              expected, mismatches);
+  std::fflush(stdout);
+  if (mismatches != 0) {
+    return Status::Internal;
+  }
+  if (require_echo && echoed != expected) {
+    return Status::Internal;
+  }
+  return Status::Ok;
+}
+
+Status ReplayScript(Channel& channel, Clock& clock, const nycdesk::session::ClientConfig& config,
+                    const std::string& path, std::uint32_t* next_seq) {
+  // 用 std::ifstream 而不是 fopen：MSVC 在 /W4 /WX 下把 fopen 报成 C4996。
+  std::ifstream file(path);
+  if (!file) {
+    std::fprintf(stderr, "input-script: 打不开 %s\n", path.c_str());
+    return Status::NotFound;
+  }
+
+  std::uint32_t lines = 0;
+  std::uint32_t sent = 0;
+  std::uint32_t failed = 0;
+  std::uint32_t echoed = 0;
+  std::string line;
+  while (std::getline(file, line)) {
+    ++lines;
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    std::size_t start = 0;
+    while (start < line.size() && (line[start] == ' ' || line[start] == '\t')) {
+      ++start;
+    }
+    if (start == line.size() || line[start] == '#') {
+      continue;  // 空行/注释行（夹具里允许写人读的注释）
+    }
+
+    nycdesk::protocol::Input message{};
+    const Status decoded = nycdesk::protocol::DecodeInputEx(std::string_view(line).substr(start), &message);
+    if (!IsOk(decoded)) {
+      ++failed;
+      std::fprintf(stderr, "input-script: 第 %u 行解码失败（%s）\n", lines, nycdesk::StatusName(decoded));
+      continue;
+    }
+    const std::string encoded = nycdesk::protocol::EncodeInput(message);
+    if (!SendEncoded(channel, clock, encoded, config.timeout_ms)) {
+      ++failed;
+      std::fprintf(stderr, "input-script: 第 %u 行发送失败\n", lines);
+      break;
+    }
+    ++sent;
+    *next_seq = message.seq + 1;
+    (void)channel.Tick(NowMs(clock));
+    echoed += DrainInputs(channel, true, nullptr).received;
+  }
+  file.close();
+
+  std::uint32_t drained = 0;
+  DrainFor(channel, clock, kEchoWaitMs, true, nullptr, &drained);
+  echoed += drained;
+
+  std::printf("{\"input_script\":{\"lines\":%u,\"sent\":%u,\"failed\":%u,\"echoed\":%u}}\n",
+              lines, sent, failed, echoed);
+  std::fflush(stdout);
+  return failed == 0 ? Status::Ok : Status::InvalidArgument;
+}
+
+Status SendReleaseAll(Channel& channel, Clock& clock, const nycdesk::session::ClientConfig& config,
+                      std::uint32_t seq) {
+  nycdesk::protocol::Input message{};
+  message.kind = nycdesk::protocol::InputKind::ReleaseAll;
+  message.seq = seq;
+  const std::string encoded = nycdesk::protocol::EncodeInput(message);
+  if (!SendEncoded(channel, clock, encoded, config.timeout_ms)) {
+    std::fprintf(stderr, "on-focus-lost: 发送 ReleaseAll 失败\n");
+    return Status::IoError;
+  }
+  (void)channel.Tick(NowMs(clock));
+  std::printf("{\"on_focus_lost\":\"sent\",\"seq\":%u}\n", seq);
+  std::fflush(stdout);
+  return Status::Ok;
+}
+
+// 会话收尾：Bye 必须带非空 code —— host 用「有 code/reason 字段」判别消息类型，
+// `EncodeBye(Bye{})` 输出 `{}`，那种空对象 host 认不出来。
+Status SendBye(Channel& channel, Clock& clock, const nycdesk::session::ClientConfig& config,
+               const char* code) {
+  nycdesk::protocol::Bye bye;
+  bye.code = code;
+  const std::string encoded = nycdesk::protocol::EncodeBye(bye);
+  if (!SendEncoded(channel, clock, encoded, config.timeout_ms)) {
+    std::fprintf(stderr, "client: 发送 Bye 失败\n");
+    return Status::IoError;
+  }
+  // SendMessage 只是入队；Close 不会替你刷，必须一次 Tick 把发送缓冲写出去。
+  (void)channel.Tick(NowMs(clock));
+  return Status::Ok;
+}
+
+Status RunInputMode(const nycdesk::session::ClientConfig& config, const InputMode& mode) {
+  nycdesk::SteadyClock clock;
+  std::unique_ptr<Channel> channel = DialChannel(config, clock);
+  if (channel == nullptr) {
+    std::fprintf(stderr, "client: 创建通道失败\n");
+    return Status::Internal;
+  }
+  if (!WaitOpen(*channel, clock, config.timeout_ms)) {
+    std::fprintf(stderr, "client: 连接超时或失败（%s:%u）\n", config.endpoint.host,
+                 static_cast<unsigned>(config.endpoint.port));
+    channel->Close();
+    return Status::Timeout;
+  }
+
+  std::uint32_t next_seq = 0;
+  Status result = Status::Ok;
+  if (mode.selftest) {
+    result = SendSelftest(*channel, clock, config, mode.echo_wait_ms, mode.echo_wait_set, &next_seq);
+  }
+  if (IsOk(result) && !mode.script_path.empty()) {
+    result = ReplayScript(*channel, clock, config, mode.script_path, &next_seq);
+  }
+  if (IsOk(result) && mode.on_focus_lost) {
+    std::fprintf(stderr, "client: P1 CLI 无窗口，按 --on-focus-lost 手动发送 ReleaseAll\n");
+    result = SendReleaseAll(*channel, clock, config, next_seq);
+  }
+  // 无论自检是否通过都发 Bye：让宿主立刻释放注入键并自然退出，而不是等 3s 看门狗。
+  const Status bye_status = SendBye(*channel, clock, config, "input_done");
+  channel->Close();
+  if (!IsOk(result)) {
+    return result;
+  }
+  return bye_status;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   nycdesk::session::ClientConfig config;
   CopyHost(config.endpoint.host, sizeof(config.endpoint.host), "127.0.0.1");
   config.endpoint.port = 0;
+  InputMode input_mode;
+  char signaling_host[64] = {0};
+  std::uint16_t signaling_port = 0;
+  std::string tls_pin;
+  std::string pair_code;
 
   for (int index = 1; index < argc; ++index) {
     const char* flag = argv[index];
@@ -78,20 +444,161 @@ int main(int argc, char** argv) {
       config.print_state = true;
       continue;
     }
-    // 未实现的功能必须显式拒绝：静默忽略会让联调脚本误以为它生效了。
-    if (std::strcmp(flag, "--code") == 0 || std::strcmp(flag, "--save-frame") == 0 ||
-        std::strcmp(flag, "--frames") == 0) {
-      std::fprintf(stderr, "%s 尚未实现（SRP 配对属 P1-4、媒体落盘属 P1-5）\n", flag);
-      return 2;
+    if (std::strcmp(flag, "--input-selftest") == 0) {
+      input_mode.selftest = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--input-echo-wait") == 0 && index + 1 < argc) {
+      input_mode.echo_wait_set = true;
+      input_mode.echo_wait_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--input-script") == 0 && index + 1 < argc) {
+      input_mode.script_path = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--on-focus-lost") == 0) {
+      input_mode.on_focus_lost = true;
+      continue;
+    }
+    // --code 现在只作为信令 lookup 的输入；没有 --via-signaling 时仍显式拒绝，
+    // 避免脚本以为"给了配对码就等于配对了"。
+    if (std::strcmp(flag, "--code") == 0 && index + 1 < argc) {
+      pair_code = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--via-signaling") == 0 && index + 1 < argc) {
+      const char* text = argv[++index];
+      const char* colon = std::strrchr(text, ':');
+      if (colon == nullptr || colon == text ||
+          static_cast<std::size_t>(colon - text) >= sizeof(signaling_host)) {
+        std::fprintf(stderr, "--via-signaling 需要 <addr:port>，收到: %s\n", text);
+        return 2;
+      }
+      CopyHost(signaling_host, sizeof(signaling_host), std::string(text, colon - text).c_str());
+      const long value = std::strtol(colon + 1, nullptr, 10);
+      if (value <= 0 || value > 65535) {
+        std::fprintf(stderr, "--via-signaling 端口非法: %s\n", text);
+        return 2;
+      }
+      signaling_port = static_cast<std::uint16_t>(value);
+      continue;
+    }
+    if (std::strcmp(flag, "--tls-pin") == 0 && index + 1 < argc) {
+      tls_pin = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--frames") == 0 && index + 1 < argc) {
+      config.frames = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--receive-sec") == 0 && index + 1 < argc) {
+      config.receive_sec = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--stats-interval") == 0 && index + 1 < argc) {
+      config.stats_interval_sec = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--save-frame") == 0 && index + 1 < argc) {
+      config.save_frame = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--save-frame-last") == 0) {
+      config.save_frame_last = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--reference-bmp") == 0 && index + 1 < argc) {
+      config.reference_bmp = argv[++index];
+      continue;
     }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);
     return 2;
+  }
+
+  if (!pair_code.empty() && signaling_host[0] == '\0') {
+    std::fprintf(stderr, "--code 需要配合 --via-signaling（SRP 直连配对尚未接入）\n");
+    return 2;
+  }
+  if (signaling_host[0] != '\0') {
+    if (tls_pin.empty()) {
+      std::fprintf(stderr, "client: --via-signaling 必须同时给 --tls-pin（TLS 1.3 SPKI pin）\n");
+      return 2;
+    }
+    if (pair_code.empty()) {
+      std::fprintf(stderr, "client: --via-signaling 需要 --code <6 位配对码>\n");
+      return 2;
+    }
+    nycdesk::signaling::Client client;
+    nycdesk::signaling::DialOptions options{};
+    options.host = signaling_host;
+    options.port = signaling_port;
+    options.spki_pin_sha256_hex = tls_pin;
+    options.timeout_ms = 5000;
+    const nycdesk::Status dialed = client.Dial(options);
+    if (!nycdesk::IsOk(dialed)) {
+      std::fprintf(stderr, "client: 连接信令服务失败（%s）\n", nycdesk::StatusName(dialed));
+      return 1;
+    }
+
+    nycdesk::protocol::SignalingLookup lookup{};
+    lookup.code = pair_code;
+    nycdesk::protocol::SignalingLookupReply reply{};
+    const nycdesk::Status looked_up = client.Lookup(lookup, &reply);
+    if (!nycdesk::IsOk(looked_up)) {
+      // 反证路径：错误配对码在服务器侧就是 signaling.error/code=PAIR_CODE_INVALID。
+      std::fprintf(stderr, "pairing_failed code=%s message=%s status=%s\n", client.last_error().code.c_str(),
+                   client.last_error().message.c_str(), nycdesk::StatusName(looked_up));
+      return 1;
+    }
+
+    // 候选按 priority 取最大；同优先级保持服务器给出的顺序。
+    const nycdesk::protocol::Candidate* best = nullptr;
+    for (const nycdesk::protocol::Candidate& candidate : reply.candidates) {
+      if (candidate.addr.empty() || candidate.port == 0) {
+        continue;
+      }
+      if (best == nullptr || candidate.priority > best->priority) {
+        best = &candidate;
+      }
+    }
+    if (best == nullptr) {
+      std::fprintf(stderr, "pairing_failed code=NO_CANDIDATE device=%s\n", reply.device.device_id.c_str());
+      return 1;
+    }
+    CopyHost(config.endpoint.host, sizeof(config.endpoint.host), best->addr.c_str());
+    config.endpoint.port = best->port;
+    std::printf("pairing_ok pair_code=%s device_id=%s candidate=%s:%u tls=1.3\n", pair_code.c_str(),
+                reply.device.device_id.c_str(), config.endpoint.host,
+                static_cast<unsigned>(config.endpoint.port));
+    std::fflush(stdout);
+
+    // connect 只是把「这次会话选择了哪个设备」记到服务器；真正的会话仍是下面直连的那条 TCP。
+    nycdesk::protocol::SignalingConnect connect{};
+    connect.session_id = "nycdesk-sess-" +
+                         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    connect.device_id = reply.device.device_id;
+    nycdesk::protocol::SignalingConnectReply connect_reply{};
+    if (!nycdesk::IsOk(client.Connect(connect, &connect_reply))) {
+      std::fprintf(stderr, "client: signaling.connect 失败（code=%s），继续直连\n",
+                   client.last_error().code.c_str());
+    } else {
+      std::printf("signaling_connect session=%s\n", connect_reply.session_id.c_str());
+      std::fflush(stdout);
+    }
+    client.Close();
   }
 
   if (config.endpoint.port == 0) {
     std::fprintf(stderr, "--port 必填（宿主启动时打印 port=<N>）\n");
     return 2;
   }
-  const nycdesk::Status status = nycdesk::session::RunClient(config);
+  if (input_mode.selftest && !input_mode.script_path.empty()) {
+    std::fprintf(stderr, "--input-selftest 与 --input-script 不能同时使用\n");
+    return 2;
+  }
+
+  const bool input_requested = input_mode.selftest || !input_mode.script_path.empty() || input_mode.on_focus_lost;
+  const Status status = input_requested ? RunInputMode(config, input_mode) : nycdesk::session::RunClient(config);
   return nycdesk::IsOk(status) ? 0 : 1;
 }

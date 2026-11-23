@@ -1,0 +1,669 @@
+// Windows Media Foundation 软件 H.264 编码器实现（P1 决策 D6：软件 MFT，不做硬件编码）。
+//
+// 实现要点与「为什么这样做」：
+//   * 枚举：优先 `MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER`，个别系统返回 0 个时
+//     回退 `MFT_ENUM_FLAG_ALL`。同步 MFT 的 ProcessInput/ProcessOutput 不需要事件循环。
+//     选型/激活/异步解锁的共用部分在 mf_common.hpp（与解码器同一份，避免两份副本漂移）。
+//   * 输入是 NV12（捕获层给 BGRA，转换在 common 的 bgra_to_nv12.cpp），输出是 Annex-B H.264。
+//   * 关键帧与 SPS/PPS：SetOutputType 之后读输出类型的 `MF_MT_MPEG_SEQUENCE_HEADER` 并缓存；
+//     有些 MFT 在第一次 ProcessOutput 之后才填这个属性，所以每次输出时若尚未缓存会再读一次。
+//     输出样本若是 IDR 但自身不含 SPS(7)/PPS(8)，就把缓存的序列头**前置**到包首（Annex-B）；
+//     若 MFT 已经带内输出 SPS/PPS（Windows 的 H.264 编码器默认如此），则不重复前置 ——
+//     重复 SPS/PPS 虽合法，但会让包变大且干扰上层「关键帧包头部长度」统计。
+//     `has_sps_pps` 只根据**最终包内容**扫描得出，不靠猜测。
+//   * 动态码率：MF H.264 编码器只在**输出类型**上认 `MF_MT_AVG_BITRATE`，没有可用的
+//     「运行中改码率」属性（ICodecAPI 的 CommonMeanBitRate 在该 MFT 上不保证支持），
+//     所以 SetTargetBitrate 走「FLUSH → 重设输出类型 → 重新 BEGIN_STREAMING → 请求关键帧」。
+//     FLUSH 会丢弃尚未取出的输出，这是改码率的固有代价，调用方应在码率切换点主动取空。
+//   * 错误码：所有 HRESULT 都经 FromHr 翻成唯一的 Status 枚举；原始值保存在 last_hresult_，
+//     失败时同时写 OutputDebugString，便于用 DbgView 定位（公共 Status 只有 8 个值，
+//     不能为了保留 HRESULT 而新造一套错误码）。
+
+#include "mf_common.hpp"
+
+#include <icodecapi.h>
+#include <codecapi.h>
+
+#include <deque>
+#include <utility>
+#include <vector>
+
+#include "nycdesk/media/annexb.hpp"
+#include "nycdesk/media/color_convert.hpp"
+
+namespace nycdesk {
+namespace media {
+namespace {
+
+using Microsoft::WRL::ComPtr;
+
+// 26100 SDK 把 CODECAPI_* 宏展开成 __uuidof(struct ...)（右值 GUID），不能取地址；
+// 先按值拷贝到 const GUID，再传给 ICodecAPI 的 `const GUID*` 参数。
+const GUID kCodecApiForceKeyFrame = CODECAPI_AVEncVideoForceKeyFrame;
+const GUID kCodecApiLowLatency = CODECAPI_AVEncCommonLowLatency;
+const GUID kCodecApiBPictureCount = CODECAPI_AVEncMPVDefaultBPictureCount;
+const GUID kCodecApiRealTime = CODECAPI_AVEncCommonRealTime;
+
+// ---------------------------------------------------------------------------
+// 编码器实现
+// ---------------------------------------------------------------------------
+struct PacketStorage {
+  std::vector<std::uint8_t> bytes;
+  std::uint64_t pts_us{0};
+  std::uint32_t frame_id{0};
+  bool keyframe{false};
+  std::uint8_t nals{0};
+  bool has_sps_pps{false};
+};
+
+class MfH264Encoder final : public VideoEncoder {
+ public:
+  MfH264Encoder() = default;
+  ~MfH264Encoder() override { Shutdown(); }
+
+  MfH264Encoder(const MfH264Encoder&) = delete;
+  MfH264Encoder& operator=(const MfH264Encoder&) = delete;
+
+  Status Configure(const EncoderConfig& config) override;
+  Status Encode(ByteSpan bgra, std::uint32_t stride, std::uint64_t pts_us) override;
+  Status TakePacket(EncodedPacket* out) override;
+  Status SetTargetBitrate(std::uint32_t kbps) override;
+  Status RequestKeyframe() override;
+  EncoderCaps caps() const override;
+  void Shutdown() override;
+
+ private:
+  Status Open();
+  Status ApplyTypes();
+  Status EnsureInputSample();
+  Status ReadSequenceHeader();
+  Status ConfigureOutputType(std::uint32_t bitrate_kbps);
+  Status PumpOutput();
+  Status AppendPacket(const std::uint8_t* data, std::size_t size, IMFSample* sample);
+  void ApplyCodecSettings();
+  void SetCodecApiBool(const GUID& api, bool value);
+  void SetCodecApiUInt32(const GUID& api, std::uint32_t value);
+  void DrainOutputs();
+  void NoteHr(const char* stage, long hr);
+
+  ComPtr<IMFTransform> transform_;
+  ComPtr<ICodecAPI> codec_api_;
+  ComPtr<IMFSample> input_sample_;
+  ComPtr<IMFMediaBuffer> input_buffer_;
+  ComPtr<IMFSample> output_sample_;
+
+  EncoderConfig config_{};
+  std::uint32_t width_{0};
+  std::uint32_t height_{0};
+  std::size_t nv12_size_{0};
+
+  std::vector<std::uint8_t> sequence_header_;
+  std::deque<PacketStorage> packets_;   // 尚未被 TakePacket 取走
+  std::deque<PacketStorage> delivered_;  // 已交付，保活到下一次 Encode
+  std::deque<std::uint32_t> pending_ids_;
+
+  bool configured_{false};
+  bool shutdown_{false};
+  std::uint32_t next_frame_id_{0};
+  std::uint64_t last_pts_us_{0};
+  long last_hresult_{0};
+};
+
+void MfH264Encoder::NoteHr(const char* stage, long hr) {
+  mf_detail::NoteHr("encoder_mf", stage, hr, &last_hresult_);
+}
+
+Status MfH264Encoder::Open() {
+  Status status = mf_detail::ActivateSyncTransform(MFT_CATEGORY_VIDEO_ENCODER, MFVideoFormat_NV12,
+                                                   MFVideoFormat_H264, &transform_);
+  if (!IsOk(status)) {
+    return status;
+  }
+  status = mf_detail::ConfigureSyncTransform(transform_.Get());
+  if (!IsOk(status)) {
+    // 解锁失败就不能当同步用，直接判不可用，避免后续 ProcessOutput 永久 NEED_MORE_INPUT。
+    transform_.Reset();
+    return status;
+  }
+
+  ComPtr<ICodecAPI> codec_api;
+  if (SUCCEEDED(transform_.As(&codec_api)) && codec_api) {
+    codec_api_ = codec_api;
+  }
+  // codec_api_ 为空不是错误：RequestKeyframe 会返回 NotFound，caps() 不谎报。
+  // 这里先下一次低延迟/无 B 帧设置：部分 MFT 在 SetOutputType 前就读取这些 CodecAPI 属性。
+  ApplyCodecSettings();
+  return Status::Ok;
+}
+
+void MfH264Encoder::SetCodecApiBool(const GUID& api, bool value) {
+  if (codec_api_ == nullptr) {
+    return;
+  }
+  if (FAILED(codec_api_->IsSupported(&api))) {
+    return;
+  }
+  VARIANT variant;
+  ::VariantInit(&variant);
+  variant.vt = VT_BOOL;
+  variant.boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
+  codec_api_->SetValue(&api, &variant);
+  ::VariantClear(&variant);
+}
+
+void MfH264Encoder::SetCodecApiUInt32(const GUID& api, std::uint32_t value) {
+  if (codec_api_ == nullptr) {
+    return;
+  }
+  if (FAILED(codec_api_->IsSupported(&api))) {
+    return;
+  }
+  VARIANT variant;
+  ::VariantInit(&variant);
+  variant.vt = VT_UI4;
+  variant.ulVal = value;
+  codec_api_->SetValue(&api, &variant);
+  ::VariantClear(&variant);
+}
+
+void MfH264Encoder::ApplyCodecSettings() {
+  // 低延迟 + 无 B 帧 + 实时模式：远程桌面的端到端延迟目标要求「进一帧、出一帧」。
+  // 这些属性不是所有 MFT 都支持，逐个 IsSupported 后再设，失败不阻断（低延迟属性已在
+  // MF_LOW_LATENCY 里设过一次）。
+  SetCodecApiBool(kCodecApiLowLatency, true);
+  SetCodecApiUInt32(kCodecApiBPictureCount, 0);
+  SetCodecApiBool(kCodecApiRealTime, true);
+}
+
+Status MfH264Encoder::ConfigureOutputType(std::uint32_t bitrate_kbps) {
+  ComPtr<IMFMediaType> output_type;
+  HRESULT hr = ::MFCreateMediaType(output_type.GetAddressOf());
+  if (FAILED(hr)) {
+    NoteHr("MFCreateMediaType(output)", hr);
+    return FromHr(hr);
+  }
+  hr = output_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+  if (SUCCEEDED(hr)) {
+    hr = output_type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = output_type->SetUINT32(MF_MT_AVG_BITRATE, bitrate_kbps * 1000u);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = output_type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = MFSetAttributeSize(output_type.Get(), MF_MT_FRAME_SIZE, width_, height_);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = MFSetAttributeRatio(output_type.Get(), MF_MT_FRAME_RATE, config_.fps, 1);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = MFSetAttributeRatio(output_type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+  }
+  if (SUCCEEDED(hr)) {
+    // 把 EncoderConfig.keyframe_interval 映射成最大关键帧间隔（帧数）。
+    // 不设时由 MFT 自己选 GOP，实测与配置不符（60 帧里出现 2 个 IDR）。
+    hr = output_type->SetUINT32(MF_MT_MAX_KEYFRAME_SPACING, config_.keyframe_interval);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = transform_->SetOutputType(0, output_type.Get(), 0);
+  }
+  if (FAILED(hr)) {
+    NoteHr("SetOutputType(H264)", hr);
+    return FromHr(hr);
+  }
+  return Status::Ok;
+}
+
+Status MfH264Encoder::ApplyTypes() {
+  Status status = ConfigureOutputType(config_.target_bitrate_kbps);
+  if (!IsOk(status)) {
+    return status;
+  }
+
+  ComPtr<IMFMediaType> input_type;
+  status = mf_detail::MakeVideoType(MFVideoFormat_NV12, width_, height_, config_.fps, &input_type);
+  if (!IsOk(status)) {
+    NoteHr("MFCreateMediaType(input)", E_FAIL);
+    return status;
+  }
+  status = mf_detail::SetInputTypeVerified(transform_.Get(), input_type.Get(), "encoder_mf",
+                                           "SetInputType(NV12)", &last_hresult_);
+  if (!IsOk(status)) {
+    return status;
+  }
+
+  status = EnsureInputSample();
+  if (!IsOk(status)) {
+    return status;
+  }
+
+  MFT_OUTPUT_STREAM_INFO stream_info{};
+  const HRESULT hr = transform_->GetOutputStreamInfo(0, &stream_info);
+  if (FAILED(hr)) {
+    NoteHr("GetOutputStreamInfo", hr);
+    return FromHr(hr);
+  }
+  // 输出类型可能变了，旧缓冲尺寸不再可靠；PumpOutput 会按新的 cbSize 重建。
+  output_sample_.Reset();
+  // 有些 MFT 报的 cbSize 偏小，PumpOutput 分配时取 max(cbSize, 一帧 NV12)。
+
+  status = ReadSequenceHeader();
+  if (!IsOk(status) && status != Status::NotFound) {
+    return status;
+  }
+
+  // 类型协商完成后再次确认低延迟属性（MFT 可能在这时才接受）。
+  ApplyCodecSettings();
+
+  status = mf_detail::StartStreamingLogged(transform_.Get(), "encoder_mf", "ProcessMessage(START)",
+                                           &last_hresult_);
+  return status;
+}
+
+Status MfH264Encoder::EnsureInputSample() {
+  Nv12Layout layout{};
+  if (!ComputeNv12Layout(config_.width, config_.height, &layout)) {
+    return Status::InvalidArgument;
+  }
+  if (layout.size > MAXDWORD) {
+    return Status::NotSupported;
+  }
+  if (input_sample_ && input_buffer_ && nv12_size_ == layout.size) {
+    return Status::Ok;
+  }
+  input_sample_.Reset();
+  input_buffer_.Reset();
+
+  const Status created = mf_detail::CreateMemorySample(layout.size, &input_sample_, &input_buffer_);
+  if (!IsOk(created)) {
+    return created;
+  }
+  const HRESULT hr = input_buffer_->SetCurrentLength(static_cast<DWORD>(layout.size));
+  if (FAILED(hr)) {
+    NoteHr("input sample 初始化", hr);
+    input_sample_.Reset();
+    input_buffer_.Reset();
+    return FromHr(hr);
+  }
+  nv12_size_ = layout.size;
+  return Status::Ok;
+}
+
+Status MfH264Encoder::ReadSequenceHeader() {
+  if (transform_ == nullptr) {
+    return Status::Internal;
+  }
+  // IMFTransform 没有 GetOutputType；读取「编码器实际采用的输出类型」要用
+  // GetOutputAvailableType（MF 官方编码教程同样这样做）。
+  ComPtr<IMFMediaType> negotiated;
+  HRESULT hr = transform_->GetOutputAvailableType(0, 0, negotiated.GetAddressOf());
+  if (FAILED(hr)) {
+    NoteHr("GetOutputAvailableType", hr);
+    return FromHr(hr);
+  }
+  std::vector<std::uint8_t> header;
+  const Status read = mf_detail::ReadSequencedBlob(negotiated.Get(), &header);
+  if (!IsOk(read) || read == Status::NotFound) {
+    return read;
+  }
+  if (!StartsWithStartCode(header.data(), header.size())) {
+    // 理论上不会发生；若 MFT 给的是 AVCC 长度前缀，前置起始码会得到错误的包。
+    // P1 只按键 Annex-B 处理，宁可报 NotSupported 也不输出坏流。
+    return Status::NotSupported;
+  }
+  sequence_header_ = std::move(header);
+  return Status::Ok;
+}
+
+Status MfH264Encoder::Configure(const EncoderConfig& config) {
+  if (shutdown_) {
+    return Status::Internal;
+  }
+  const Status valid = ValidateEncoderConfig(config);
+  if (valid != Status::Ok) {
+    // 尺寸/码率/编码组合的合法性由 common 策略层定义；平台层只执行，不重复判 profile。
+    return valid;
+  }
+
+  // NV12 要求偶数尺寸：与 color_convert 同规则，向下取偶并写回配置。
+  EncoderConfig normalized = config;
+  normalized.width = static_cast<std::uint16_t>(config.width & ~1u);
+  normalized.height = static_cast<std::uint16_t>(config.height & ~1u);
+  if (normalized.width < 2 || normalized.height < 2) {
+    return Status::InvalidArgument;
+  }
+
+  if (configured_ && normalized.width == config_.width && normalized.height == config_.height &&
+      normalized.fps == config_.fps && normalized.target_bitrate_kbps == config_.target_bitrate_kbps &&
+      normalized.max_bitrate_kbps == config_.max_bitrate_kbps &&
+      normalized.keyframe_interval == config_.keyframe_interval) {
+    return Status::Ok;  // 幂等
+  }
+
+  if (transform_ == nullptr) {
+    const Status opened = Open();
+    if (!IsOk(opened)) {
+      return opened;
+    }
+  } else {
+    // 重配前必须退出流式状态，否则 SetOutputType/SetInputType 会返回 MF_E_..。
+    transform_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+    packets_.clear();
+    delivered_.clear();
+    pending_ids_.clear();
+  }
+
+  config_ = normalized;
+  width_ = normalized.width;
+  height_ = normalized.height;
+
+  const Status status = ApplyTypes();
+  if (!IsOk(status)) {
+    configured_ = false;
+    return status;
+  }
+  configured_ = true;
+  return Status::Ok;
+}
+
+Status MfH264Encoder::Encode(ByteSpan bgra, std::uint32_t stride, std::uint64_t pts_us) {
+  if (shutdown_) {
+    return Status::Internal;
+  }
+  if (!configured_ || transform_ == nullptr || input_buffer_ == nullptr) {
+    return Status::Internal;
+  }
+  if (bgra.data == nullptr || stride == 0) {
+    return Status::InvalidArgument;
+  }
+  // 契约：上一次 TakePacket 返回的指针只保证到本次调用为止。
+  delivered_.clear();
+
+  BYTE* destination = nullptr;
+  DWORD capacity = 0;
+  DWORD current = 0;
+  HRESULT hr = input_buffer_->Lock(&destination, &capacity, &current);
+  if (FAILED(hr)) {
+    NoteHr("input Lock", hr);
+    return FromHr(hr);
+  }
+  const Status converted = BgraToNv12(bgra, stride, config_.width, config_.height, destination, capacity);
+  if (!IsOk(converted)) {
+    input_buffer_->Unlock();
+    return converted;
+  }
+  hr = input_buffer_->Unlock();
+  if (FAILED(hr)) {
+    NoteHr("input Unlock", hr);
+    return FromHr(hr);
+  }
+  hr = input_buffer_->SetCurrentLength(static_cast<DWORD>(nv12_size_));
+  if (SUCCEEDED(hr)) {
+    hr = input_sample_->SetSampleTime(static_cast<LONGLONG>(pts_us) * 10);  // 100ns
+  }
+  if (SUCCEEDED(hr)) {
+    hr = input_sample_->SetSampleDuration(static_cast<LONGLONG>(10'000'000u / config_.fps));
+  }
+  if (FAILED(hr)) {
+    NoteHr("input sample 时间戳", hr);
+    return FromHr(hr);
+  }
+
+  const Status submitted = mf_detail::SubmitFrame(transform_.Get(), input_sample_.Get(), "encoder_mf",
+                                                  &last_hresult_, [this]() { DrainOutputs(); });
+  if (!IsOk(submitted)) {
+    return submitted;
+  }
+
+  pending_ids_.push_back(next_frame_id_);
+  ++next_frame_id_;
+  last_pts_us_ = pts_us;
+
+  // 非阻塞：把当前能立即取到的输出搬进包队列（不为了等输出而空转）。
+  DrainOutputs();
+  return Status::Ok;
+}
+
+Status MfH264Encoder::PumpOutput() {
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const mf_detail::OutputFetch fetched = mf_detail::FetchOutput(
+        transform_.Get(), "encoder_mf", [this](DWORD cb_size, IMFSample** sample) -> Status {
+          // 路径 A：MFT 不自带 sample，必须由我们提供（否则部分 MFT 直接 E_INVALIDARG）。
+          if (output_sample_) {
+            *sample = output_sample_.Get();
+            return Status::Ok;
+          }
+          const DWORD requested = (cb_size >= nv12_size_) ? cb_size : static_cast<DWORD>(nv12_size_);
+          const Status created = mf_detail::CreateMemorySample(requested, &output_sample_, nullptr);
+          if (!IsOk(created)) {
+            NoteHr("output sample 初始化", E_OUTOFMEMORY);
+            return created;
+          }
+          *sample = output_sample_.Get();
+          return Status::Ok;
+        });
+    if (fetched.kind == mf_detail::OutputKind::kStreamChange) {
+      // 输出格式在流中变化：按 MF 文档重新取一次协商类型再重设，然后重试。
+      ComPtr<IMFMediaType> new_type;
+      if (SUCCEEDED(transform_->GetOutputAvailableType(0, 0, new_type.GetAddressOf())) && new_type) {
+        transform_->SetOutputType(0, new_type.Get(), 0);
+      }
+      ReadSequenceHeader();
+      continue;
+    }
+    IMFSample* sample = nullptr;
+    const Status taken = mf_detail::TakeFrameSample(&fetched, &sample);
+    if (!IsOk(taken)) {
+      return taken;
+    }
+
+    // 路径 B：MFT 自己分配 sample 时 fetched 已接管所有权（fetched 保活到本帧处理完）。
+    ComPtr<IMFMediaBuffer> buffer;
+    HRESULT hr = sample->ConvertToContiguousBuffer(buffer.GetAddressOf());
+    if (FAILED(hr)) {
+      NoteHr("ConvertToContiguousBuffer", hr);
+      return FromHr(hr);
+    }
+    BYTE* data = nullptr;
+    DWORD max_length = 0;
+    DWORD current_length = 0;
+    hr = buffer->Lock(&data, &max_length, &current_length);
+    if (FAILED(hr)) {
+      NoteHr("output Lock", hr);
+      return FromHr(hr);
+    }
+    const Status appended = AppendPacket(data, current_length, sample);
+    buffer->Unlock();
+    return appended;
+  }
+  return Status::NotFound;
+}
+
+Status MfH264Encoder::AppendPacket(const std::uint8_t* data, std::size_t size, IMFSample* sample) {
+  if (data == nullptr || size == 0) {
+    return Status::NotFound;
+  }
+  AnnexBNalStats raw = ScanAnnexB(data, size);
+  if (!raw.sps || !raw.pps) {
+    // 序列头可能直到首个输出才出现；再读一次（失败不影响本包）。
+    if (sequence_header_.empty()) {
+      ReadSequenceHeader();
+    }
+  }
+
+  const bool needs_header = raw.idr && !(raw.sps && raw.pps) && !sequence_header_.empty();
+  PacketStorage storage;
+  if (needs_header) {
+    storage.bytes.reserve(sequence_header_.size() + size);
+    storage.bytes.insert(storage.bytes.end(), sequence_header_.begin(), sequence_header_.end());
+  }
+  storage.bytes.insert(storage.bytes.end(), data, data + size);
+
+  const AnnexBNalStats final_stats = ScanAnnexB(storage.bytes.data(), storage.bytes.size());
+
+  bool clean_point = false;
+  if (sample != nullptr) {
+    UINT32 value = 0;
+    if (SUCCEEDED(sample->GetUINT32(MFSampleExtension_CleanPoint, &value))) {
+      clean_point = value != 0;
+    }
+  }
+
+  LONGLONG sample_time = 0;
+  std::uint64_t pts_us = last_pts_us_;
+  if (sample != nullptr && SUCCEEDED(sample->GetSampleTime(&sample_time)) && sample_time >= 0) {
+    pts_us = static_cast<std::uint64_t>(sample_time / 10);
+  }
+
+  storage.keyframe = final_stats.idr || clean_point;
+  storage.pts_us = pts_us;
+  storage.frame_id = pending_ids_.empty() ? next_frame_id_ : pending_ids_.front();
+  if (!pending_ids_.empty()) {
+    pending_ids_.pop_front();
+  }
+  storage.nals = static_cast<std::uint8_t>(final_stats.start_codes > 255 ? 255 : final_stats.start_codes);
+  storage.has_sps_pps = final_stats.sps && final_stats.pps;
+
+  packets_.push_back(std::move(storage));
+  return Status::Ok;
+}
+
+void MfH264Encoder::DrainOutputs() {
+  mf_detail::DrainPending(16, [this]() { return PumpOutput(); });
+}
+
+Status MfH264Encoder::TakePacket(EncodedPacket* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  if (shutdown_) {
+    return Status::Internal;
+  }
+  if (packets_.empty()) {
+    return Status::NotFound;
+  }
+  delivered_.push_back(std::move(packets_.front()));
+  packets_.pop_front();
+  const PacketStorage& packet = delivered_.back();
+  out->data = packet.bytes.data();
+  out->size = packet.bytes.size();
+  out->keyframe = packet.keyframe;
+  out->pts_us = packet.pts_us;
+  out->frame_id = packet.frame_id;
+  out->nals = packet.nals;
+  out->has_sps_pps = packet.has_sps_pps;
+  return Status::Ok;
+}
+
+Status MfH264Encoder::SetTargetBitrate(std::uint32_t kbps) {
+  if (shutdown_) {
+    return Status::Internal;
+  }
+  if (kbps == 0) {
+    return Status::InvalidArgument;
+  }
+  if (!configured_ || transform_ == nullptr) {
+    config_.target_bitrate_kbps = kbps;
+    return Status::Ok;
+  }
+  if (kbps == config_.target_bitrate_kbps) {
+    return Status::Ok;
+  }
+
+  // MF H.264 编码器只认输出类型上的 MF_MT_AVG_BITRATE；改它必须退出流式状态。
+  // 代价：FLUSH 丢掉尚未取出的输出，调用方应在切码率前把包取空。
+  const std::uint32_t previous = config_.target_bitrate_kbps;
+  const Status flushed = mf_detail::FlushLogged(transform_.Get(), "encoder_mf", "FLUSH(bitrate)",
+                                                &last_hresult_);
+  if (!IsOk(flushed)) {
+    return flushed;
+  }
+  packets_.clear();
+  delivered_.clear();
+  pending_ids_.clear();
+
+  const Status reconfigured = ConfigureOutputType(kbps);
+  if (!IsOk(reconfigured)) {
+    // 回滚：把旧码率重新设回去，尽量让编码器回到可工作状态。
+    config_.target_bitrate_kbps = previous;
+    ConfigureOutputType(previous);
+    mf_detail::StartStreaming(transform_.Get(), nullptr);
+    return reconfigured;
+  }
+  config_.target_bitrate_kbps = kbps;
+
+  ReadSequenceHeader();
+  const Status restarted = mf_detail::StartStreamingLogged(transform_.Get(), "encoder_mf",
+                                                           "ProcessMessage(restart after bitrate)",
+                                                           &last_hresult_);
+  if (!IsOk(restarted)) {
+    return restarted;
+  }
+
+  // 重配后解码器需要重新同步：能强制就强制，不能只当作「关键帧能力不足」，不影响码率已生效。
+  RequestKeyframe();
+  return Status::Ok;
+}
+
+Status MfH264Encoder::RequestKeyframe() {
+  if (shutdown_) {
+    return Status::Internal;
+  }
+  if (!configured_ || codec_api_ == nullptr) {
+    return Status::NotFound;
+  }
+  // ICodecAPI::IsSupported 只有一个参数（S_OK = 支持，E_NOTIMPL = 不支持）。
+  HRESULT hr = codec_api_->IsSupported(&kCodecApiForceKeyFrame);
+  if (FAILED(hr)) {
+    return Status::NotFound;
+  }
+  VARIANT value;
+  ::VariantInit(&value);
+  value.vt = VT_UI4;
+  value.ulVal = 1;
+  hr = codec_api_->SetValue(&kCodecApiForceKeyFrame, &value);
+  ::VariantClear(&value);
+  if (FAILED(hr)) {
+    NoteHr("ICodecAPI::SetValue(ForceKeyFrame)", hr);
+    return FromHr(hr);
+  }
+  return Status::Ok;
+}
+
+EncoderCaps MfH264Encoder::caps() const {
+  if (shutdown_ || !configured_) {
+    return EncoderCaps{};
+  }
+  return mf_detail::SoftwareCaps(width_, height_);  // P1 明确只用软件 MFT，不谎报硬编
+}
+
+void MfH264Encoder::Shutdown() {
+  if (shutdown_) {
+    return;
+  }
+  shutdown_ = true;
+  if (transform_ != nullptr) {
+    transform_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+  }
+  packets_.clear();
+  delivered_.clear();
+  pending_ids_.clear();
+  sequence_header_.clear();
+  output_sample_.Reset();
+  input_sample_.Reset();
+  input_buffer_.Reset();
+  codec_api_.Reset();
+  transform_.Reset();
+  mf_detail::ReleaseMf();
+}
+
+}  // namespace
+
+Status CreateVideoEncoder(const EncoderConfig& config, VideoEncoder** out) {
+  return mf_detail::CreatePlatformInstance<VideoEncoder, MfH264Encoder>(config, out);
+}
+
+}  // namespace media
+}  // namespace nycdesk

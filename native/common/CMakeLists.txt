@@ -17,6 +17,18 @@ add_library(nycdesk_common STATIC
   src/transport/channel.cpp
   src/session/host_runner.cpp
   src/session/client_runner.cpp
+  src/media/bgra_to_nv12.cpp
+  src/media/video_wire.cpp
+  src/media/bmp.cpp
+  src/media/quality.cpp
+  src/input/input_pipeline.cpp
+  src/input/keymap.cpp
+  src/crypto/bignum_vendor.cpp
+  src/crypto/sha2.cpp
+  src/crypto/kdf.cpp
+  src/crypto/srp6a.cpp
+  src/crypto/replay_window.cpp
+  src/crypto/pin_store.cpp
 )
 
 target_include_directories(nycdesk_common PUBLIC

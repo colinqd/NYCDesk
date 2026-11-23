@@ -7,6 +7,7 @@
 #define NYCDESK_SESSION_CLIENT_RUNNER_HPP_
 
 #include <cstdint>
+#include <string>
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/transport/channel.hpp"
@@ -24,6 +25,20 @@ struct ClientConfig {
   // 反证模式：发一条 **max_message_bytes + 1** 的消息，断言被本地拒收（InvalidArgument）。
   // 用来证明"上限真的生效"，而不是"上限写在头文件里没人用"。
   bool oversize_probe{false};
+
+  // ---- P1-5 会话端到端：视频接收 ----
+  // >0 时走收帧模式：收满 N 帧后打印 video_rx 并发 Bye 退出（不再跑 Input 回声逻辑）。
+  std::uint32_t frames{0};
+  // >0 时改按时长收（E6 长稳）：与 frames 同时给时以「先到者」为准。
+  // 长稳期间客户端不进注入路径，只收帧、只打进度行。
+  std::uint32_t receive_sec{0};
+  // 长稳进度行 `video_progress ...` 的间隔（秒）。0 = 不打进度行（普通冒烟保持安静）。
+  std::uint32_t stats_interval_sec{0};
+  // 非空时把第一帧（save_frame_last 时最后一帧）写成 BMP。
+  std::string save_frame;
+  bool save_frame_last{false};
+  // 非空时与解码帧逐帧比较，打印 video_quality。
+  std::string reference_bmp;
 };
 
 // 返回 Ok = N 条全部按序收回；Timeout = 整轮超时；其余为致命错误。
