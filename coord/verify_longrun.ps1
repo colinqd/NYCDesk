@@ -9,8 +9,8 @@
 
   Conditions (E6 protocol):
     1 evidence files exist
-    2 observed elapsed >= -MinElapsed (default 1800 s)
-    3 received frames >= -MinFrames (default 48600)
+    2 observed elapsed >= -MinElapsed (default 300 s for P1; 1800 for P2)
+    3 received frames >= -MinFrames (default 8100 for P1; pass 48600 for P2)
     4 last 5 announced interval_fps >= -MinFps (default 20)
     5 host.out contains "video_tx frames=" (host left the session naturally)
     6 host RSS samples present in >= -MinRssCoverage of rows (default 0.95)
