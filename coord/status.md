@@ -453,3 +453,19 @@ Trae 于 21:45 恢复（WorkBuddy 仍停），21:38–21:45 完成一批关键�
 
 完整清单与解锁条件见 [`p1-closeout-conditional.md`](p1-closeout-conditional.md)。
 **执行体状态**：WorkBuddy 16:48 后无活动（停），Trae 21:45 后无活动（停）；恢复后的优先事项见 `broadcast.md` 最新段。
+
+## 22. 2026-11-24 开工（07:35）
+
+**工具状态（lead 观测）**：Trae 进程在跑（07:34:34 有命令）；WorkBuddy 主线程日志 07:34:52 在写、daemon/diag 07:34:18 → **进程已起**；
+但 `~/.workbuddy/logs/2026-11-24/` 下**尚无 `NYCDesk__*.log`**，说明它还没打开/接手 NYCDesk 工作区。
+仓库：clean，HEAD `a2dbfc0`；昨夜认证结果不变（dup 3960/4000、ctest 24/24、gen 零漂移）。
+
+### 22.1 今日 5 项（按序，A4 不占位）
+1. **dup 消重**：余量 40 → 目标 ≥150；不许调阈值（D-030）。
+2. **A5**：host 达 `--max-messages` 上限先 drain 再关，补一次本机「不产生 RST」复跑，贴原始日志。
+3. **E5**：`host_state`（capture_level/capture_degraded）+ 双方 `--print-state` 原始输出；锁屏 `peer_locked` 标 PENDING。
+4. **E7 脚本竞态**：断言前等日志刷盘；首轮 FAIL 与次轮 PASS 两段都留证。
+5. **G1 报告定稿**：A4/E7-1809/E9/P1-8 真实注入 = BLOCKED-EXTERNAL；30min/Linux/Flutter/硬编 = P2 未验证。
+
+### 22.2 后延（不占关键路径）
+A4 跨机 + E7-1809：`.92` 关机（用户 22:58），解锁 = 开机 + 登录 + 凭据；E9 = 人类排期；P1-8 真实注入 = 需人在场。

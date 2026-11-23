@@ -271,3 +271,15 @@ G1 报告把 E2/E6 记 ✅ 与签收口径不符，请按下列降级为 🟡 �
 5) G1 报告定稿：A4/E7-1809/E9/P1-8 真实注入写 BLOCKED-EXTERNAL，30min/Linux/Flutter/硬编写 P2 未验证。
 每项收口贴原始输出；coord/** 仍只有 lead 能写。
 ```
+## 【11-24 07:35 开工 · 5 项任务（验收写死）】
+
+```
+仓库已 clean、HEAD a2dbfc0；昨夜认证：5 门禁 PASS（dup 3960/4000）、ctest 24/24、gen 零漂移。
+今天只做这 5 项，每项收口必须贴原始输出：
+1) dup 消重：抽公共实现，把 3960 降到 ≤3850（余量 ≥150）；**不许改 abs_max_tokens**。验收：`python tools/ci/dupcheck.py` 首行 + 改动 diff。
+2) A5 drain：host 达 --max-messages 后先 drain 再 Close；补「client 在途回包不被 RST」本机复跑。验收：host/client 原始日志 + 0 RST。
+3) E5 状态行：host_state（capture_level/capture_degraded）与双方 --print-state 原始输出；锁屏 peer_locked 标 PENDING（需人工场景）。
+4) E7 竞态：断言前等 signaling 日志刷盘；证据里保留首轮 FAIL + 次轮 PASS 两段。
+5) G1 定稿：A4/E7-1809/E9/P1-8 真实注入 → BLOCKED-EXTERNAL；30min/Linux/Flutter/硬编 → P2 未验证；不得把后延项写成通过。
+A4 在 .92 关机期间不尝试。coord/** 仍只有 lead 能写。
+```
