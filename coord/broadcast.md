@@ -18,9 +18,13 @@
 2) P1-2 收口：请落 reports/p1-2-codec.md，必须含 ①22 条消息 round-trip 原始输出 ②Go↔C++ 互操作（protocol-interop）原始输出
    ③gen.py --check 零漂移输出。收口后更新 coord/status.md 的 P1-2 行。
 
-3) P1-4：不要按 Schannel 直接开工主体。计划 DOC/plan/P1-implementation-tasks.md:310 明文禁止退回 SChannel，:311 要求
-   spike 结论落在 reports/stage-p1-tls-spike.md。你的 p1-4-spike.md 技术结论我认，但属越权选型，已在 coord/decisions.md D-002 上报用户裁决。
-   在裁决前：只做 SRP-6a 纯算法（RFC 5054 附录 B 向量，不依赖 TLS 库），并对 reports/p1-4-spike.md 补/改名为 reports/stage-p1-tls-spike.md。
+3) P1-4（用户 13:32 已批，选项 A）：Windows 客户端用 Schannel（OS API），SRP-6a 在应用层（TLS 通道内）做，**不做 TLS external PSK**；
+   Linux TLS 随 P2 另选；证书链校验 + SPKI pin 两道都必须在产品侧做（不得沿用 spike 的 SCH_CRED_MANUAL_CRED_VALIDATION）；
+   把 reports/p1-4-spike.md 正名为 reports/stage-p1-tls-spike.md，并按任务书补「应用层 NDJSON 加密往返」判据。
+   P1-4 主体排在 P1-5 之后（D-007）；裁决前可先做 SRP-6a 纯算法（RFC 5054 附录 B 向量）。
+
+3b) git 规则（13:30 起）：仓库已有基线 b4465df，**提交权归 lead**。你不得执行 git reset / checkout / clean / stash，
+    不得改 .gitignore；需要回滚先告知 lead。日常可用 git status / git diff 自查。
 
 4) 口径澄清（不是缺陷指控）：reports/evidence/gcad0-local/accept.log 的 selftest switch 第 4/5 步 init=Ok、frames=20，
    却带 fail_stage=DuplicateOutput。请在 G-CAD-0 报告里写明该字段是「本级最近失败」还是「当前路径失败」；
@@ -63,4 +67,7 @@
    ③ 复核 workbuddy 的 P1-2 收口（22 消息 round-trip、Go↔C++ 互操作），写复核意见而不是重做实现。
 
 5) 证据目录追加前先确认归属；同一文件不要与 workbuddy 交叉 append。
+
+6) git 规则（13:30 起）：仓库已有基线 b4465df，提交权归 lead；不得 git reset / checkout / clean / stash，不得改 .gitignore。
+   你的 reports/evidence/p1-hil/capture/*.bmp 已按「与 gcad0-local 同源」排除入库，引用图片时改指 gcad0-local 对应文件或注明"仅本机留存"。
 ```

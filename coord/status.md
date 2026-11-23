@@ -1,6 +1,6 @@
 # P1 状态板（workbuddy × trae）
 
-> 快照：**2026-11-23 13:28 (+08:00)**｜编制：lead（独立观测，不采信单一报告）
+> 快照：**2026-11-23 13:28（初版）/ 13:33（用户批复后更新）**｜编制：lead（独立观测，不采信单一报告）
 > 观测方式：文件 mtime + 进程会话日志（workbuddy `~/.workbuddy/logs/2026-11-23/NYCDesk__*.log`；trae `%APPDATA%/Trae CN/ModularData/ai-agent/command-execution/**`）+ 本机复跑。
 > 上一快照：无（本板为第一版）。
 
@@ -24,9 +24,9 @@
 | **Flutter 3.29.3 + Dart 3.7.2** | ✅ 存在于 `D:\flutter`（未加 PATH；`flutter --version` 首次运行 >120s 未返回，疑联网检查） | `D:\flutter\version`、`bin/cache/dart-sdk/version` |
 | **Android SDK + NDK + adb + 真机** | ✅ `C:\Users\DHL\AppData\Local\Android\Sdk`；`D:\Program Files\Android\SDK\platform-tools\adb.exe`；Redmi K40（M2012K10C, Android 13）已授权 | 目录 + trae 装包日志 |
 | 出网（github/pypi） | ⛔ 不可达（TLS 连接被关闭） | `Invoke-WebRequest` 失败 |
-| git 仓库 | ⛔ 无（`git status` → fatal） | 本机 |
+| 版本控制 | ✅ **git 基线 `b4465df`**（13:30，工作树 clean，pack 2.17MiB）；提交权归 lead | `git log` |
 
-> 结论：计划 §0.3 的「Flutter/Android 全无」「P1-7/P1-8 不可做」已失效；但**范围是否扩张要用户签字**，见 D-005。
+> 结论：计划 §0.3 的「Flutter/Android 全无」「P1-7/P1-8 不可做」已失效；用户 13:32 裁决 **P1 范围不变**（D-005），Flutter/Android 产品壳仍属 P2。
 
 ---
 
@@ -37,7 +37,7 @@
 | P1-1 | 信令 TLS 1.3 + 配对码硬化 | ✅ 完成 | `reports/p1-1-tls.md`；`stage-p1-hil.md` §7 | — |
 | P1-2 | C++ 协议编解码 + JSON | 🟡 收口 | `protocol_codec_gen.hpp`(75KB)、`tests/native/protocol_codec_test.cpp`、`server/signaling/cmd/protocol-interop`；`gen --check` 12 文件一致（lead 13:20）；`ctest -R 'json\|protocol_codec'` **PASS**（lead 13:25） | 缺 `reports/p1-2-*.md`；Go↔C++ 互操作脚本未在报告里给原始输出 |
 | P1-3 | 传输通道骨架（framing/心跳/重连 + 双薄壳） | ✅ 可收口 | `reports/p1-3-transport.md`；1000/1000 ordered、p50 903–983µs；超限反证 | Linux socket 按裁决推迟 P2（报告已声明） |
-| P1-4 | TLS + SRP-6a + pin + 反重放 | 🟡 **spike 完 / 选型违规 / SRP 未开始** | `reports/p1-4-spike.md`（13:17） | 选 Schannel 与计划 §P1-4「不允许退回 SChannel」冲突 → D-002；报告文件名不符（要求 `stage-p1-tls-spike.md`）→ D-006 |
+| P1-4 | TLS + SRP-6a + pin + 反重放 | 🟡 **spike 完 / 选型已批 / SRP 未开工** | `reports/p1-4-spike.md`（13:17） | D-002 已批 A：Schannel + SRP 应用层；待办：报告正名 `stage-p1-tls-spike.md`、补「加密往返」判据、产品侧双校验；主体排 P1-5 之后 |
 | P1-5 | 媒体管线（编码/解码/呈现） | ⛔ 未开始 | — | 无 H.264 编码器；`client --save-frame` 在源码里仍是「尚未实现」 |
 | P1-6 | 输入通道 | 🟡 平台层完成 | `tests/native/scancode_test.cpp`；`p1-hil` §6 输入自检 3 点误差 0 | 会话内注入未接（host/client 无 `--input-selftest` 入口） |
 | P1-7 | Flutter 桌面壳 | ⛔ 未开始 | — | Flutter 本地有 SDK，但未验证 `pub get`（出网受限） |
@@ -54,13 +54,15 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 
 | ID | 级别 | 位置 | 内容 | lead 复核 | 处置 |
 |---|---|---|---|---|---|
-| **F-5** | **P1** | `tests/native/black_frame_test.cpp:535` | D-6 只改了逐案地板：循环内 `:525` 已用 `grid_floor=0.03-0.01=0.02`，但汇总处仍 `CHECK(lowest >= 0.025f)`；且 `:501-502` 注释声称「逐案与汇总复用同一个界」，代码却重新声明了一个 `grid_floor`。补入 910p（读数 0.0213）必红 | ✅ **确认**（`read` 原文；且 `:502` 外层 `grid_floor` 被 `:525` 遮蔽，属半成品改动） | workbuddy 立即修；修后必须把 910p 加入 `cases[]` 让契约真正生效，**不得改成更低阈值** |
+| **F-5** | **P1** | `tests/native/black_frame_test.cpp`（修复前 `:535`，修后 `:536`） | D-6 只改了逐案地板：循环内已用 `grid_floor=0.03-0.01=0.02`，但汇总处仍 `CHECK(lowest >= 0.025f)`；且注释声称「逐案与汇总复用同一个界」，代码却重新声明了一个 `grid_floor`。补入 910p（读数 0.0213）必红 | ✅ **确认**（`read` 原文；且外层 `grid_floor` 被内层遮蔽，属半成品改动） | workbuddy 立即修；修后必须把 910p 加入 `cases[]` 让契约真正生效，**不得改成更低阈值** |
 | F-3 | P2 | `reports/evidence/gcad0-local/README.md:8-9,33-35,43` | 证据 README 仍写「采集时锁屏 / 两张 BMP 是锁屏界面 / `pattern_mismatch=0/43200`」；实际 BMP 是 13:09 解锁后重抓、`accept.log` 为 `236/43200`；文件清单缺 chrome/stimulus 两张 | ✅ **确认**（README 与 `accept.log` 直接矛盾） | workbuddy 改 README 文件清单与状态；解释 236 由光标合成造成 |
 | F-2 | P2 | `reports/stage-c-gcad0-realtime.md:88-100` | 判定表无「Linux 未验证」行；G1 报告口径要求显式缺席 | 未复跑（采信） | 在 G1/阶段报告补「Linux 未验证，推迟 P2」显式行 |
 | F-4 | P3 | `stage-c-gcad0-realtime.md:56-57,67-69` | §2.1/§2.2 的 Chrome 14/30、1.73fps、关光标 30.32/27.35 只在报告代码块，证据目录无对应落盘日志 | 未复跑 | 补存 probe 原始输出到 `reports/evidence/gcad0-local/` |
 | F-1 | P2 | `tools/test/interop-codec.sh:39` | 裸 `mktemp -d` 在本机 Git Bash 产出 `%TEMP%` 路径，原生 C++ 写入 `Permission denied`，默认调用 exit 1 | 未复跑 | 工作目录固定到 `build/interop/`，避免 CI 假红 |
 
 > 判断：qa-delta 的结论**可信**（它自己只读、变异测试后还原并校验 SHA-256；其 D1 组与 lead 的 BMP 复算结论一致）。F-5 是当前唯一 P1，必须在 P1-2 报告前修掉，否则「D-6 已关闭」是假关闭。
+>
+> **修复进展（13:27，lead 已读源码确认）**：workbuddy 在 2 分钟内已改 `black_frame_test.cpp`（:499 补 1618x910、:536 汇总改用 `grid_floor`、删掉重复声明）与 `gcad0-local/README.md`（区分 13:09 解锁轮 / 11-22 锁屏旧日志、写明 `236/43200` 由光标合成造成）、`tools/test/interop-codec.sh`（F-1）。**尚缺**：F-5 的 `ctest -R '^black_frame$'` 复跑输出、F-2 Linux 行、F-4 原始日志补存。
 
 ---
 
@@ -86,33 +88,33 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 
 | # | 风险 | 证据 | 处置 |
 |---|---|---|---|
-| R1 | **P1-4 选型越权**：spike 自定 Schannel，计划 §P1-4 明文禁止 | 计划 :310；`p1-4-spike.md` :16 | D-002 待批；批前不得开工主体 |
-| R2 | **无 git + 双写者**：覆盖不可恢复 | `git status` fatal；13:10 起两流交叉写 `reports/`、`build/`、`tools/hil/` | D-001 建议 `git init` 基线 |
+| R1 | P1-4 选型越权（**已批，风险转为条件执行**）：按 D-002 A 推进，但「SRP 应用层、不做 external PSK、产品侧双校验、Linux 记未验证」四条必须落地 | 计划 :310；`p1-4-spike.md` :16；`decisions.md` D-002 | 四条件任一不落地 → 回到待批并停工 |
+| R2 | 双写者覆盖不可恢复（**已缓解**：13:30 建 git 基线 `b4465df`） | 交叉写 `reports/`、`build/`、`tools/hil/` | 提交权归 lead；执行体禁 `reset/checkout/clean/stash`；`status.md` 每个检查点比对 `git status` |
 | R3 | **重复验收/两套结论**：G-CAD-0 有两份报告，数字不同（50.06/71.00/28.20 vs 48.44/70.71/39.32，属不同轮次但未标注） | `stage-p1-hil.md` §6 vs `stage-c-gcad0-realtime.md` §1 | D-004 指定唯一结论报告 |
 | R4 | 共享资源冲突：`build/p1-hil`、端口 39000、真机 | 两流都在用 | 已按 `README.md` §4 分配 3100–3199 / 39000–39099 |
 | R5 | workbuddy 429 后单点串行（13:21 恢复 1 个 QA teammate，部分缓解） | `stage-c-gcad0-realtime.md` :5；13:21:57 日志 | 并行只读验证转 trae；qa-delta 优先做证伪，不再派开发 |
-| R6 | 证据体积 39.7MB（占仓库 92.7%） | 实测 | git 化时决定是否忽略重复 BMP |
+| R6 | 证据体积 39.7MB（占仓库 92.7%）；已按 D-001 将 `p1-hil/capture/*.bmp` 排除入库，git pack 仅 2.17MiB | 实测 | 远端化时改用 LFS |
 | R7 | 计划环境表过时，范围可能被乐观扩张 | §0.3 vs 实测 | D-005 由用户签字 |
-| R8 | **契约假关闭**：F-5 使「D-6 已修」只对 5 个用例成立，910p 档一进用例即红 | `black_frame_test.cpp:535` vs `:501-502` 注释 | workbuddy 修 + 补 910p（D-010） |
+| R8 | **契约假关闭**：F-5 使「D-6 已修」只对 5 个用例成立，910p 档一进用例即红（**13:27 已修**，待 ctest 复跑背书） | `black_frame_test.cpp`（修复前 :535）vs 注释 :501-502 | workbuddy 修 + 补 910p（D-010） |
 | R9 | 证据 README 与当前证据矛盾，审阅者会被误导为「锁屏截图」 | `gcad0-local/README.md:8-9` vs `accept.log:1,3,7` | workbuddy 改 README（D-010） |
 
 ---
 
-## 6. 待决（详见 `decisions.md`）
+## 6. 决策状态（13:32 已全部落定）
 
-- **D-001** 是否 `git init` 并建基线（推荐：是）
-- **D-002** P1-4 TLS 选型（推荐：条件接受 Schannel + SRP 走应用层，修订 D8）
-- **D-005** 是否把 Flutter/Android 纳入 P1 增量（按 v1.1 应仍为 P2）
-- **D-009** 监督节奏
-- D-003 写者边界、D-004 唯一结论报告、D-006 报告命名、D-010 缺陷处置 —— lead 已定，等用户否决
+| # | 结论 |
+|---|---|
+| D-001 | ✅ 已建 git 基线 `b4465df`（lead 独占提交） |
+| D-002 | ✅ 条件接受 Schannel + SRP 走应用层（修订文本见 `decisions.md` 附录） |
+| D-005 | ✅ P1 范围不变（Flutter/Android 仍 P2） |
+| D-009 | ✅ 每 30 分钟自动快照（工作时段）；任务 id `schedule-0c438994`，首次 14:00 |
+| D-003/D-004/D-006/D-007/D-008/D-010 | lead 已执行 |
 
 ---
 
 ## 7. 下一检查点
 
-1. **F-5 修复**（workbuddy）：`black_frame_test.cpp:535` 改为可推导地板；`cases[]` 补 910p；修后贴 `ctest -R '^black_frame$'` 原始输出。
-2. **F-3 修复**（workbuddy）：`reports/evidence/gcad0-local/README.md` 文件清单与锁屏表述改为 13:09 解锁轮，解释 `pattern_mismatch=236`。
-3. `reports/p1-2-*.md` 落盘 → lead 复核三件事：22 条消息 round-trip、Go↔C++ 互操作原始输出、`gen --check` 零漂移。
-4. 复跑 `python tools/ci/runall.py && python tools/ci/runall.py --selftest`（E8 口径）。
-5. 复核 `stage-c-gcad0-realtime.md` §1 与 `accept.log` 的 `selftest switch` 第 4/5 步 `init=Ok` 但 `fail_stage=DuplicateOutput` 的口径（见 `audit/2026-11-23.md` F-04）。
-6. P1-4/P1-5 排期随 D-002 结论重排。
+1. **workbuddy**：贴 F-5 修复后的 `ctest -R '^black_frame$'` 原始输出；补 F-2（Linux 未验证行）、F-4（§2.1/§2.2 原始日志）；`p1-4-spike.md` 正名。
+2. **workbuddy**：`reports/p1-2-*.md` 落盘 → lead 复核：22 条消息 round-trip、Go↔C++ 互操作原始输出、`gen --check` 零漂移。
+3. **trae**：按广播口径把 `stage-p1-hil.md` 改为整机链路验证并标轮次；启动 P1-10 的 30min 长稳 + 「对端不读」注入（E6）。
+4. **lead**（每 30 分钟）：`coord/check.ps1 -Hours 1` + `git status`；复跑 `runall + --selftest`（E8）；核 P1-5 是否已开工（D-007）。
