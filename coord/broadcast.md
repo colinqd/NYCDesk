@@ -216,3 +216,14 @@ loopback-30min-b 跑完（1800s / 53920 帧 / 0 丢弃 / 0 重连 / host RSS 3.9
 3) dup 余量只剩 40（3960/4000）：新增代码前先跑 dupcheck，重复块先抽公共实现；**不许上调阈值**。E2 收口时至少消掉一部分新重复。
 4) 30 分钟轮仍不启动；E7 LAN 的 TLS1.2 回退（D-026）实现后重跑，预期 ver=1.2。
 ```
+## 【18:00 检查点 · 两个执行体，四项待办】
+
+```
+G1 报告把 E2/E6 记 ✅ 与签收口径不符，请按下列降级为 🟡 后保留：
+1) E6：`p1-5min-a`(300s/8908帧) 与 `p1-6min-a`(360s/10795帧) 数据都达标，但都没有 run.log。
+   请跑一轮 5 分钟并**必须 Tee 落盘**：-Minutes 5 -Tag p1-5min-b 2>&1 | Tee-Object .../run.log，跑完用 verify_longrun.ps1 自检 8 项。
+2) E2：srp6a.cpp 仍是 random_device+mt19937_64（D-018 未满足）；请换 BCryptGenRandom + RandomBytes 门面（KAT 固定值注入），重跑 srp6a 与 smoke-e2e-srp。
+3) schema 变更记录（hello.srp_client_A/.srp_nonce、auth_challenge.server_B/.group；rev=2、可选字段、兼容性）写进 E2 报告。
+4) TLS1.2 回退（D-026）实现后重跑 E7 LAN，报告写 ver=1.2 与原因。
+（`video_wire.cpp:32` 的 max_fragments=2048 修复我已核实，可在报告里保留。）
+```
