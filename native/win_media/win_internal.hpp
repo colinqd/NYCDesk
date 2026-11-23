@@ -1,0 +1,335 @@
+// native/win_media 内部头：平台层私有声明，只被本目录的 .cpp 与 tests/ 下的探针使用。
+//
+// 边界纪律（tools/ci/boundary_check.py 规则 ①②③⑤ 零容忍）：
+//   * 这里只允许 OS API 与 D3D/DXGI/WGC 句柄，不允许出现业务逻辑（黑帧判定、阶梯决策、
+//     坐标数学一律在 native/common，本目录只执行）；
+//   * 不允许 include black_frame.hpp / capture_ladder.hpp / session_state.hpp /
+//     frame_assembler.hpp / display_map.hpp —— 但 media/interfaces.hpp 会**间接**带进来
+//     （CaptureLevel / DisplayInfo / PixelFmt 都是公共类型），所以这里只经它取类型；
+//   * 不允许出现 profile 类型限定名与派生字面量（Yuv444 / 1440 / 12000 …），
+//     参数一律来自注入的 MediaConfig / CaptureRequest。
+//
+// 为什么要一个内部头：WGC 与 DXGI 两条路径的「GPU 纹理 → CPU 缓冲」读回逻辑必须**只有一份**
+// （否则两份 CopyResource/Map 会各自演化出不同的 stride 假设，正是 QA 抓过的复制工程问题）。
+
+#ifndef NYCDESK_WIN_MEDIA_WIN_INTERNAL_HPP_
+#define NYCDESK_WIN_MEDIA_WIN_INTERNAL_HPP_
+
+#if !defined(_WIN32)
+#error "native/win_media 只能在 Windows 上编译"
+#endif
+
+// 必须在 windows.h 之前：WIN32_LEAN_AND_MEAN 省掉 winsock1/wincrypt 等会与 C++ 标准库抢名的头，
+// NOMINMAX 关掉 min/max 宏（否则 <algorithm> 里的 std::min 会被宏替换成语法错误）。
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <windows.h>
+
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <hstring.h>
+#include <inspectable.h>
+#include <roapi.h>
+#include <shellscalingapi.h>
+#include <winstring.h>
+
+#include <windows.foundation.h>
+#include <windows.graphics.capture.h>
+#include <windows.graphics.directx.direct3d11.h>
+
+#include <windows.graphics.capture.interop.h>
+#include <windows.graphics.directx.direct3d11.interop.h>
+
+#include <wrl/client.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <cwctype>
+#include <iterator>
+#include <utility>
+#include <vector>
+
+#include "nycdesk/media/interfaces.hpp"
+
+namespace nycdesk {
+namespace media {
+namespace win {
+
+using Microsoft::WRL::ComPtr;
+
+// C++/WinRT 的 interop 头把这个类声明在 Windows::Graphics::DirectX::Direct3D11 里
+// （既不在全局命名空间，也不在 ABI:: 下）；给个短别名，免得每处都写四层。
+// 顺带提醒：同一份 interop 头里的 IGraphicsCaptureItemInterop 反而是**全局**的
+// （它用 DECLARE_INTERFACE_IID_ 宏），两者前缀不一致是 SDK 的历史包袱。
+using DxgiInterfaceAccess = Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess;
+
+// ---------------------------------------------------------------------------
+// HRESULT → Status
+// ---------------------------------------------------------------------------
+// 全平台层只有这一处把 COM/DXGI 错误码翻成 Status。分散翻译的结果是同一个
+// DXGI_ERROR_ACCESS_LOST 在三个文件里分别变成 Internal / IoError / NotSupported，
+// 上层阶梯就分不清「换一级」和「整体放弃」。
+Status StatusFromHr(long hr) noexcept;
+
+// 把 HRESULT 写成可读文本（形如 "0x887A0026"），只用于日志与探针输出。
+const char* HrText(long hr, char* buffer, std::size_t capacity) noexcept;
+
+// 记录「哪一步失败了、原始 HRESULT 是多少」。写进进程级单槽，由 win_probe_hooks.hpp 读出。
+// 为什么要保留原始错误码：Status 只有 7 个值，DXGI 的 UNSUPPORTED（跨适配器）
+// 与 E_ACCESSDENIED（锁定会话/安全桌面）都会被翻成 NotSupported，但**处理方式完全不同**
+// —— 前者只能换路径，后者解锁屏幕就好。报告里必须能区分这两件事。
+void NoteCaptureError(const wchar_t* stage, long hr) noexcept;
+
+// ---------------------------------------------------------------------------
+// 进程级初始化
+// ---------------------------------------------------------------------------
+// 一次性调用 SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)。
+// 为什么必须在任何 HWND / 显示器查询之前：不声明 DPI 感知时，GDI 的 BitBlt 与
+// GetMonitorInfo 返回的是**被系统缩放后**的逻辑值，4K + 150% 下会少抓 1/3 的像素，
+// 而 WGC 的 item.Size() 仍是物理像素 —— 两条路径的帧尺寸从此对不上。
+void EnsureDpiAwareness() noexcept;
+
+// ---------------------------------------------------------------------------
+// 设备
+// ---------------------------------------------------------------------------
+struct DeviceBundle {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  ComPtr<IDXGIAdapter1> adapter;
+  D3D_FEATURE_LEVEL feature_level{D3D_FEATURE_LEVEL_11_0};
+
+  bool ready() const noexcept { return device != nullptr && context != nullptr; }
+  void Reset() noexcept;
+};
+
+// 创建带 BGRA 支持的 D3D11 设备。
+// adapter_index < 0 表示默认适配器（系统选）；>= 0 时指定枚举序（DXGI 复制必须用目标输出
+// 所属的那块适配器，跨适配器复制会返回 DXGI_ERROR_UNSUPPORTED）。
+Status CreateDeviceBundle(int adapter_index, DeviceBundle* out);
+
+// ---------------------------------------------------------------------------
+// 显示器
+// ---------------------------------------------------------------------------
+struct MonitorRecord {
+  HMONITOR monitor{nullptr};
+  RECT rect{};         // 虚拟桌面坐标，可为负（副屏在主屏左侧/上方）
+  DisplayInfo info{};  // 交给上层的纯数据（id/name/rect/dpi/scale/primary）
+};
+
+// 枚举所有显示器，结果按「主屏优先，然后按 x、y 升序」排序后分配 id（1..N）。
+// 排序是为了 id 在同一布局下**稳定**：EnumDisplayMonitors 的原始顺序不保证跨启动一致。
+std::vector<MonitorRecord> EnumerateMonitors();
+
+// display_id == 0 表示主屏；找不到返回 nullptr。
+const MonitorRecord* FindMonitor(const std::vector<MonitorRecord>& monitors, std::uint32_t display_id) noexcept;
+
+// 只取纯数据视图（CaptureBackend::EnumerateDisplays 的返回值）。
+std::vector<DisplayInfo> ToDisplayInfos(const std::vector<MonitorRecord>& monitors);
+
+// ---------------------------------------------------------------------------
+// GPU 纹理 → CPU 缓冲读回（WGC 与 DXGI 共用，只有一份实现）
+// ---------------------------------------------------------------------------
+struct FrameLayout {
+  std::uint16_t width{0};
+  std::uint16_t height{0};
+  std::uint32_t stride{0};
+  std::size_t size{0};
+  PixelFmt format{PixelFmt::BGRA8};
+};
+
+class StagingReader {
+ public:
+  // 把 source 拷贝到 CPU 缓冲。buffer 会被 resize 并保持分配（后端复用它，不每帧 new）。
+  // 只支持 BGRA8：非 BGRA 的桌面格式（HDR 的 R10G10B10A2 / R16G16B16A16_FLOAT）返回
+  // NotSupported 而不是偷偷截断通道 —— 通道位宽错位出的画面「看起来有内容」，最难查。
+  Status Read(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* source,
+              std::vector<std::uint8_t>* buffer, FrameLayout* layout);
+
+  void Reset() noexcept;
+
+ private:
+  Status EnsureStaging(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& source_desc);
+
+  ComPtr<ID3D11Texture2D> staging_;
+  UINT staging_width_{0};
+  UINT staging_height_{0};
+  DXGI_FORMAT staging_format_{DXGI_FORMAT_UNKNOWN};
+};
+
+// ---------------------------------------------------------------------------
+// 帧时间戳
+// ---------------------------------------------------------------------------
+// 单调时钟（QPC），单位微秒。不用 GetTickCount64：它的 15.6ms 精度会把 30fps 的
+// 帧间隔量成 15/31ms 两档，fps 统计直接失真。
+std::uint64_t NowMicros() noexcept;
+
+// ---------------------------------------------------------------------------
+// 捕获后端
+// ---------------------------------------------------------------------------
+// WGC 显示器 / WGC 窗口共用一套实现（两者只有「建 item 的那一步」不同），
+// 拆成两个类就会有两份帧池/会话/读回代码。
+class WgcCapture final : public CaptureBackend {
+ public:
+  explicit WgcCapture(bool window_mode) noexcept;
+  ~WgcCapture() override;
+
+  WgcCapture(const WgcCapture&) = delete;
+  WgcCapture& operator=(const WgcCapture&) = delete;
+
+  CaptureLevel level() const noexcept override;
+  Status Init(const CaptureRequest& request) override;
+  Status Acquire(FrameBuffer* out) override;
+  void Release(FrameBuffer* frame) override;
+  std::vector<DisplayInfo> EnumerateDisplays() const override;
+  void Shutdown() override;
+
+  // 光标是否真的被合进了画面（WGC 的 IsCursorCaptureEnabled 生效才算 true）。
+  // 上层据此决定本地是否要再叠一个光标，报告里也必须如实写 —— 猜 true 会导致双光标。
+  bool cursor_baked() const noexcept { return cursor_baked_; }
+  // 捕获是否被要求带黄色边框（Win11 上取消边框需要用户授权，失败时如实降级）。
+  bool border_required() const noexcept { return border_required_; }
+
+ private:
+  Status CreateItem(HMONITOR monitor, HWND window);
+  // 当前 item 是否可复用（目标一致且系统没把它关掉）。
+  bool ItemReusable(HMONITOR monitor, HWND window);
+  void ReleaseItem() noexcept;
+  Status CreateSession(std::uint32_t max_fps, bool allow_cursor);
+  Status RecreatePool(SIZE size);
+
+  bool window_mode_{false};
+  DeviceBundle bundle_;
+  ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureItem> item_;
+  ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool> pool_;
+  ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession> session_;
+  ComPtr<IInspectable> dxgi_device_;  // WinRT 侧 IDirect3DDevice 包装
+
+  // 目标 item 的「身份」：每个 GraphicsCaptureItem 占一个内核句柄，且 **Close() 也不归还**
+  // （Win11 26200 实测：40 次 CreateForMonitor → GetProcessHandleCount +40，Close+Release 之后仍 +40）。
+  // 阶梯每次换级都会重 Init，若每次重建 item 就是线性泄漏（QA 实测 +2/轮），所以：
+  // item 只在「目标变了 / 失效了」时重建，稳态切级句柄数不动。
+  HMONITOR item_monitor_{nullptr};
+  HWND item_window_{nullptr};
+
+  SIZE pool_size_{0, 0};
+  std::uint32_t display_id_{0};
+  // 单帧等待预算（微秒）：由 CaptureRequest.max_fps 推出 3 个帧间隔，夹在 [50ms, 500ms]。
+  std::uint64_t acquire_budget_us_{100'000};
+  bool started_{false};
+  bool cursor_baked_{false};
+  bool border_required_{false};
+  bool access_lost_{false};  // item 被关闭 / 会话失效 → 上层需要重新 Init
+
+  StagingReader reader_;
+  std::vector<std::uint8_t> buffer_;
+  FrameLayout layout_{};
+  std::uint64_t last_timestamp_us_{0};
+};
+
+class DxgiCapture final : public CaptureBackend {
+ public:
+  DxgiCapture() noexcept;
+  ~DxgiCapture() override;
+
+  DxgiCapture(const DxgiCapture&) = delete;
+  DxgiCapture& operator=(const DxgiCapture&) = delete;
+
+  CaptureLevel level() const noexcept override;
+  Status Init(const CaptureRequest& request) override;
+  Status Acquire(FrameBuffer* out) override;
+  void Release(FrameBuffer* frame) override;
+  std::vector<DisplayInfo> EnumerateDisplays() const override;
+  void Shutdown() override;
+
+  // 复制会话是否已失效（DXGI_ERROR_ACCESS_LOST）：上层必须重新 Init 才能继续。
+  bool access_lost() const noexcept { return access_lost_; }
+
+ private:
+  DeviceBundle bundle_;
+  ComPtr<IDXGIOutputDuplication> duplication_;
+  std::uint32_t display_id_{0};
+  bool access_lost_{false};
+  bool pending_release_{false};
+
+  StagingReader reader_;
+  std::vector<std::uint8_t> buffer_;
+  FrameLayout layout_{};
+  std::uint64_t last_timestamp_us_{0};
+  bool allow_cursor_{true};
+};
+
+class GdiCapture final : public CaptureBackend {
+ public:
+  GdiCapture() noexcept;
+  ~GdiCapture() override;
+
+  GdiCapture(const GdiCapture&) = delete;
+  GdiCapture& operator=(const GdiCapture&) = delete;
+
+  CaptureLevel level() const noexcept override;
+  Status Init(const CaptureRequest& request) override;
+  Status Acquire(FrameBuffer* out) override;
+  void Release(FrameBuffer* frame) override;
+  std::vector<DisplayInfo> EnumerateDisplays() const override;
+  void Shutdown() override;
+
+ private:
+  Status RecreateSurface(std::uint32_t width, std::uint32_t height);
+
+  HDC screen_dc_{nullptr};
+  HDC memory_dc_{nullptr};
+  HBITMAP bitmap_{nullptr};
+  HGDIOBJ previous_object_{nullptr};
+  void* bits_{nullptr};
+  std::uint32_t width_{0};
+  std::uint32_t height_{0};
+  std::int32_t origin_x_{0};
+  std::int32_t origin_y_{0};
+  std::uint32_t display_id_{0};
+};
+
+class WinInput final : public InputBackend {
+ public:
+  WinInput() noexcept;
+  ~WinInput() override;
+
+  WinInput(const WinInput&) = delete;
+  WinInput& operator=(const WinInput&) = delete;
+
+  Status MouseAbsolute(NormPoint point) override;
+  Status MouseRelative(RelDelta delta) override;
+  // ⚠ 参数类型必须写成 protocol::MouseButton：成员函数名本身就叫 MouseButton，
+  // 类作用域里的名字会**遮蔽**外层的同名类型，不限定就会得到 C2061「标识符未定义」。
+  Status MouseButton(protocol::MouseButton button, bool down) override;
+  Status MouseWheel(std::int16_t delta) override;
+  Status Key(ScanCode code, bool down, Modifiers modifiers) override;
+  Status ReleaseAll() override;
+
+ private:
+  Status Send(const INPUT* inputs, UINT count) noexcept;
+  Status SyncModifier(bool want, bool* held, WORD virtual_key) noexcept;
+
+  // 只记录**我们自己按下去**的键：用户手按着的 Ctrl 不能被我们抬起。
+  bool ctrl_held_{false};
+  bool shift_held_{false};
+  bool alt_held_{false};
+  bool meta_held_{false};
+  std::vector<ScanCode> pressed_keys_;
+  bool left_down_{false};
+  bool right_down_{false};
+  bool middle_down_{false};
+  bool x1_down_{false};
+  bool x2_down_{false};
+};
+
+}  // namespace win
+}  // namespace media
+}  // namespace nycdesk
+
+#endif  // NYCDESK_WIN_MEDIA_WIN_INTERNAL_HPP_

@@ -1,0 +1,5 @@
+{"case":"loopback-1000","client_rc":0,"host_exited":true,"elapsed_ms":1020}
+{"client":"done","sent":1000,"received":1000,"ordered":true,"rtt_us":{"p50":903,"p95":1064,"max":1158},"reconnects":0,"timeouts":0}
+{"host":"done","handled":1000,"received":1000,"sent":1000,"reconnects":0}
+{"case":"oversize-1048577","client_rc":0,"host_exited":true}
+{"oversize":"rejected","limit":1048576,"probe":1048577}

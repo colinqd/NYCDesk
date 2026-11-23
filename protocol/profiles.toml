@@ -1,0 +1,43 @@
+# NYCDesk 单客户端双 profile 参数表（唯一事实源）
+#
+# 纪律：CAD / Office 的差异是**配置数据**，不是代码分支。
+#   - 只允许 Session 启动时（或用户手动切换时）读一次参数表，注入 MediaConfig；
+#   - 禁止 `if (cadMode)` / `if office` 散落到各模块（tools/ci/boundary_check.py 规则 ③ 拦截平台层）；
+#   - 禁止应用自动识别（不检测 SolidWorks 进程），只允许用户手动开关。
+#
+# 11 个字段（缺一即 schema 校验失败，顺序无意义，生成器按类型表固定映射）：
+#   max_width / max_height / fps / bitrate_kbps / codec_pref[] / chroma /
+#   input_mode / capture_default / use_udp / keyframe_interval / req_keyframe_on_gap
+#
+# P0 口径：两 profile 都是 1080p30「可读可用」；CAD 的 1440p60 / 4K / 4:4:4 属 P2 优化目标，
+# 这里先把 4:4:4 与相对鼠标作为 CAD 的**默认请求值**，硬件不足时按降级链回落（不报错退出）。
+
+[meta]
+schema_rev = "2"
+generator_version = "1"
+
+[profile.office]
+max_width = 1920
+max_height = 1080
+fps = 30
+bitrate_kbps = 8000
+codec_pref = ["h264", "h265"]
+chroma = "Yuv420"
+input_mode = "Absolute"
+capture_default = "wgc_display"
+use_udp = true
+keyframe_interval = 60
+req_keyframe_on_gap = true
+
+[profile.cad]
+max_width = 1920
+max_height = 1080
+fps = 30
+bitrate_kbps = 12000
+codec_pref = ["h265", "h264"]
+chroma = "Yuv444"
+input_mode = "Relative"
+capture_default = "wgc_display"
+use_udp = true
+keyframe_interval = 30
+req_keyframe_on_gap = true

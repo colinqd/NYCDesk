@@ -1,0 +1,91 @@
+# NYCDesk 错误码单一事实源
+#
+# 前 9 条来自开发文档第 9–12 章错误码表（P0 冻结）；
+# 后 4 条（VERSION_UNSUPPORTED / PAIR_CODE_INVALID / PAIR_CODE_EXPIRED / RATE_LIMITED）
+# 是**新增**（added = true）：信令服务器的版本协商、一次性配对码与限流路径必须用到，
+# 原错误码表未覆盖，已在本文件与 reports/stage-a-gates.md 中标注为「新增」。
+#
+# 生成物：Go ErrorCode / C++ ErrorCode / Dart ProtocolErrorCode（三语言同名同值）。
+# 禁止手写错误码常量（tools/ci/contract_check.py 校验条目数 = 本文件条目数）。
+
+[meta]
+schema_rev = "2"
+generator_version = "1"
+
+[error.AUTH_FAILED]
+id = 1
+retryable = false
+added = false
+doc = "认证失败：密码/PAKE 校验不通过，禁止重试同一凭据"
+
+[error.DEVICE_OFFLINE]
+id = 2
+retryable = true
+added = false
+doc = "设备离线：注册设备心跳超时被 Sweep 清理"
+
+[error.BUSY]
+id = 3
+retryable = true
+added = false
+doc = "被控端忙：已有活动会话或资源不足"
+
+[error.TIMEOUT]
+id = 4
+retryable = true
+added = false
+doc = "超时：握手/心跳/IO 未在约定时间完成"
+
+[error.CAPTURE_FAILED]
+id = 5
+retryable = true
+added = false
+doc = "捕获失败：当前捕获级别初始化失败，应回退下一级"
+
+[error.CODEC_UNSUPPORTED]
+id = 6
+retryable = false
+added = false
+doc = "编码器不支持：无可用硬件/软件编码器，需降级 profile"
+
+[error.NETWORK_UNREACHABLE]
+id = 7
+retryable = true
+added = false
+doc = "网络不可达：候选均不通，需中继"
+
+[error.RELAY_REQUIRED]
+id = 8
+retryable = true
+added = false
+doc = "需要中继：打洞失败，等待 RELAY 授权"
+
+[error.INTERNAL]
+id = 9
+retryable = false
+added = false
+doc = "内部错误：不变量被破坏，需带日志上报"
+
+[error.VERSION_UNSUPPORTED]
+id = 10
+retryable = false
+added = true
+doc = "新增：协议版本不受支持（HELLO/AUTH_RESPONSE 的 version 超出服务端范围）"
+
+[error.PAIR_CODE_INVALID]
+id = 11
+retryable = false
+added = true
+doc = "新增：配对码无效（不存在或已被使用，配对码一次性）"
+
+[error.PAIR_CODE_EXPIRED]
+id = 12
+retryable = true
+added = true
+doc = "新增：配对码已过期（默认 TTL 10 分钟）"
+
+[error.RATE_LIMITED]
+id = 13
+retryable = true
+added = true
+doc = "新增：请求频率超限（按 IP 失败次数窗口限流），需按 retry_after_ms 重试"

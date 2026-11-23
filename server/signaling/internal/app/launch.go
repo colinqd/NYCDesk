@@ -1,0 +1,157 @@
+package app
+
+import (
+	"context"
+	"crypto/tls"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"nycdesk/signaling/internal/registry"
+	"nycdesk/signaling/internal/wire"
+)
+
+// Main 是一个信令进程的完整生命周期：解析 flag → 组 Config → Run → 处理退出信号。
+//
+// 为什么放在 app 而不是各 cmd 里重写一遍：Windows / Linux 两个入口的 flag 集合、默认值、
+// 信号处理逐行相同，各写一份就是结构级复制（§3.5 复制门禁 >3% 会失败，而且真出问题要改两处）。
+// 抽到这里之后 cmd/signaling-* 各自只剩 10 行，平台差异只体现在「进程名 / 日志前缀」。
+//
+// 返回值即进程退出码：0 正常（含 ctx 取消），1 运行期错误，2 参数错误。
+func Main(program string, argv []string) int {
+	flags := flag.NewFlagSet(program, flag.ContinueOnError)
+	listen := flags.String("listen", "127.0.0.1:3000", "监听地址（端口 0 = 随机）")
+	hook := flags.String("hook-addr", "", "健康/钩子地址（P0 仅回显到日志）")
+	level := flags.String("log-level", "info", "日志级别")
+	transport := flags.String("transport", TransportNDJSON, "承载：ndjson | ws（WebSocket RFC6455）")
+	heartbeat := flags.Duration("heartbeat-timeout", 0, "心跳超时（0 = 协议默认 3s×3）")
+	sweep := flags.Duration("sweep-interval", 0, "Sweep 周期（0 = 默认 200ms）")
+
+	// --- P1-1 传输安全（TLS 1.3 only） ---
+	tlsCert := flags.String("tls-cert", "", "服务端证书 PEM（与 --tls-key 同时提供则开启 TLS 1.3）")
+	tlsKey := flags.String("tls-key", "", "服务端私钥 PEM")
+	tlsMin := flags.String("tls-min", "1.3", "最低 TLS 版本（只接受 1.3；1.0/1.1/1.2 一律拒绝启动）")
+	requireTLS := flags.Bool("require-tls", false, "强制要求 TLS：未提供证书时启动失败（生产应打开）")
+	insecurePlaintext := flags.Bool("insecure-plaintext", false,
+		"允许在非 loopback 地址上以明文监听（仅限受控内网调试，会打印 WARN）")
+	tlsHandshakeTimeout := flags.Duration("tls-handshake-timeout", wire.DefaultHandshakeTimeout,
+		"TLS 握手/首字节探测超时")
+	// --- P1-1 配对码硬化（参数推导见 reports/p1-1-tls.md §3） ---
+	maxFailPerIP := flags.Int("max-fail-per-ip", 0, "单 IP 失败次数上限（0 = 默认 10 次/分钟）")
+	failWindow := flags.Duration("fail-window", 0, "单 IP 失败计数窗口（0 = 默认 1 分钟）")
+	maxAttemptsPerCode := flags.Int("max-attempts-per-code", 0, "单个配对码失败尝试上限（0 = 默认 5 次）")
+	codeLock := flags.Duration("code-lock", 0, "配对码失败达上限后的锁定时长（0 = 默认 10 分钟）")
+
+	if err := flags.Parse(argv); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+
+	// 参数校验集中在这里：允许 flag 写错就"半启动"会让运维以为服务是好的。
+	minVersion, err := parseTLSMinVersion(*tlsMin)
+	if err != nil {
+		log.Printf("%s 参数错误：%v", program, err)
+		return 2
+	}
+	// 证书/私钥必须成对：只给一半必然在第一次握手时炸，那时已经"启动成功"了。
+	if (*tlsCert == "") != (*tlsKey == "") {
+		log.Printf("%s 参数错误：--tls-cert 与 --tls-key 必须同时提供（cert=%q key=%q）",
+			program, *tlsCert, *tlsKey)
+		return 2
+	}
+	if *requireTLS && *tlsCert == "" {
+		log.Printf("%s 参数错误：--require-tls 要求提供 --tls-cert / --tls-key", program)
+		return 2
+	}
+	if *tlsCert == "" && !*requireTLS {
+		// 明文模式的护栏：非 loopback 地址上必须显式 --insecure-plaintext。
+		// 这不是"洁癖"——信令服务器一旦监听 0.0.0.0，配对码就是明文的，
+		// 同网段任何人都能读到并抢先配对。
+		if !isLoopbackListen(*listen) && !*insecurePlaintext {
+			log.Printf("%s 参数错误：--listen %q 不是 loopback 地址，明文监听必须显式 --insecure-plaintext",
+				program, *listen)
+			return 2
+		}
+		if *insecurePlaintext {
+			log.Printf("WARN: %s 以**明文**监听 %s（--insecure-plaintext 已生效，仅限受控内网调试）",
+				program, *listen)
+		}
+	}
+
+	// SIGINT/SIGTERM 都走 ctx 取消：app.Run 收到取消后关监听、等在飞连接处理完再返回。
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg := Config{
+		Listen:        *listen,
+		HookAddr:      *hook,
+		LogLevel:      *level,
+		Transport:     *transport,
+		SweepInterval: *sweep,
+		RequireTLS:    *requireTLS,
+		Options: registry.Options{
+			HeartbeatTimeout:   *heartbeat,
+			MaxFailPerIP:       *maxFailPerIP,
+			FailWindow:         *failWindow,
+			MaxAttemptsPerCode: *maxAttemptsPerCode,
+			CodeLock:           *codeLock,
+		},
+		Ready: func(addr net.Addr) { log.Printf("ready=%s", addr.String()) },
+	}
+	if *tlsCert != "" {
+		cfg.TLS = &wire.TLSConfig{
+			CertFile:         *tlsCert,
+			KeyFile:          *tlsKey,
+			MinVersion:       minVersion,
+			HandshakeTimeout: *tlsHandshakeTimeout,
+		}
+	}
+	if err := Run(ctx, cfg); err != nil {
+		log.Printf("%s 退出：%v", program, err)
+		return 1
+	}
+	return 0
+}
+
+// parseTLSMinVersion 把 `--tls-min` 解析成 tls 常量。
+//
+// **只接受 1.3**：这个 flag 存在的目的不是"让用户选版本"，而是让
+// 「把 --tls-min 改成 1.2」这条反证能**在启动时立刻报错**。
+// 若允许 1.2，整个 P1-1 的 TLS 1.3 强制就退化成一个默认值而不是约束。
+func parseTLSMinVersion(text string) (uint16, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(text))
+	switch trimmed {
+	case "", "1.3", "tls1.3", "tlsv1.3", "13":
+		return tls.VersionTLS13, nil
+	default:
+		return 0, fmt.Errorf("--tls-min=%q 被拒绝：只允许 TLS 1.3（不支持降级到 1.0/1.1/1.2）", text)
+	}
+}
+
+// isLoopbackListen 判断监听地址是否只绑定本机。
+//
+// ":3000" / "0.0.0.0:3000" / "[::]:3000" 都算非 loopback（它们监听全部接口）。
+func isLoopbackListen(listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return false // 解析不了就不放行：宁可要求 --insecure-plaintext
+	}
+	if host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback()
+}

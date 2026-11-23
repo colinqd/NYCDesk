@@ -1,0 +1,83 @@
+package app
+
+import (
+	"crypto/tls"
+	"testing"
+)
+
+// launch 内部用例（package app，白盒）：flag 解析与"明文护栏"是本任务新增的
+// **决策点**，它们的边界不能只靠 e2e 子进程用例间接覆盖（那样要起进程、还慢）。
+
+func TestParseTLSMinVersionAcceptsOnly13(t *testing.T) {
+	accepted := []string{"", " ", "1.3", "TLS1.3", "tlsv1.3", "13"}
+	for _, text := range accepted {
+		version, err := parseTLSMinVersion(text)
+		if err != nil {
+			t.Fatalf("--tls-min=%q 应被接受：%v", text, err)
+		}
+		if version != tls.VersionTLS13 {
+			t.Fatalf("--tls-min=%q 解析成 0x%04x，期望 TLS 1.3", text, version)
+		}
+	}
+	rejected := []string{"1.0", "1.1", "1.2", "tls1.2", "12", "ssl3", "garbage", "1.4"}
+	for _, text := range rejected {
+		if _, err := parseTLSMinVersion(text); err == nil {
+			t.Fatalf("--tls-min=%q 必须被拒绝（不允许降级）", text)
+		}
+	}
+}
+
+func TestIsLoopbackListenClassifiesAddresses(t *testing.T) {
+	loopback := []string{"127.0.0.1:3000", "127.0.0.1:0", "[::1]:3000", "localhost:3000", "LOCALHOST:1"}
+	for _, addr := range loopback {
+		if !isLoopbackListen(addr) {
+			t.Fatalf("%q 应判定为 loopback", addr)
+		}
+	}
+	public := []string{"0.0.0.0:3000", ":3000", "[::]:3000", "192.168.1.5:3000", "not-an-address", ""}
+	for _, addr := range public {
+		if isLoopbackListen(addr) {
+			t.Fatalf("%q 不应判定为 loopback（会放过明文监听）", addr)
+		}
+	}
+}
+
+// TestMainRejectsInvalidSecurityFlags 断言"参数错 → 退出码 2"，且**不会**启动监听。
+func TestMainRejectsInvalidSecurityFlags(t *testing.T) {
+	cases := []struct {
+		name string
+		argv []string
+	}{
+		{name: "只给证书不给私钥", argv: []string{"-tls-cert", "cert.pem"}},
+		{name: "只给私钥不给证书", argv: []string{"-tls-key", "key.pem"}},
+		{name: "要求 TLS 但无证书", argv: []string{"-require-tls"}},
+		{name: "TLS 版本 1.2", argv: []string{"-tls-cert", "c", "-tls-key", "k", "-tls-min", "1.2"}},
+		{name: "公网地址明文监听", argv: []string{"-listen", "0.0.0.0:0"}},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			if code := Main("signaling-test", tc.argv); code != 2 {
+				t.Fatalf("%s：退出码 = %d，期望 2（参数错误必须在监听之前返回）", tc.name, code)
+			}
+		})
+	}
+}
+
+func TestMainHelpExitsZero(t *testing.T) {
+	if code := Main("signaling-test", []string{"-h"}); code != 0 {
+		t.Fatalf("-h 应返回 0，实际 %d", code)
+	}
+}
+
+// TestMainFailsWhenCertificateUnreadable：参数合法但证书读不到 → 退出码 1（运行期错误）。
+func TestMainFailsWhenCertificateUnreadable(t *testing.T) {
+	code := Main("signaling-test", []string{
+		"-listen", "127.0.0.1:0",
+		"-tls-cert", "definitely-missing-cert.pem",
+		"-tls-key", "definitely-missing-key.pem",
+	})
+	if code != 1 {
+		t.Fatalf("证书不可读时退出码 = %d，期望 1", code)
+	}
+}

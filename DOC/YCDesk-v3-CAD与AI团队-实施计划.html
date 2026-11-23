@@ -1,0 +1,553 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>YCDesk v3：CAD 实时操控、全平台信令与 AI 团队实施计划</title>
+<style>
+  :root {
+    --bg: #f4f7fb; --card: #fff; --ink: #142033; --muted: #5c6a7e; --line: #e1e8f0;
+    --brand: #1d4ed8; --brand-2: #1e3a8a; --brand-soft: #e8efff;
+    --accent: #0f766e; --accent-soft: #e6f4f1;
+    --ok: #087443; --ok-soft: #e7f6ee; --warn: #9a5b00; --warn-soft: #fff4de;
+    --danger: #b42318; --danger-soft: #fdecea;
+    --code: #0f172a; --code-ink: #e8eef8;
+    --radius: 14px; --shadow: 0 1px 2px rgba(15,23,42,.05), 0 10px 30px rgba(15,23,42,.06);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; padding: 32px 20px 80px; background: var(--bg); color: var(--ink);
+    font: 15px/1.75 "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  .page { max-width: 1120px; margin: 0 auto; }
+  header.hero { background: linear-gradient(135deg, #071a3d 0%, #153e9e 52%, #2563eb 100%);
+    color: #fff; border-radius: 20px; padding: 38px 42px 32px; box-shadow: var(--shadow); }
+  .eyebrow { display: inline-block; font-size: 12px; letter-spacing: .16em; text-transform: uppercase;
+    border: 1px solid rgba(255,255,255,.38); border-radius: 999px; padding: 3px 12px; margin-bottom: 14px; opacity: .9; }
+  header.hero h1 { margin: 0 0 10px; font-size: 31px; line-height: 1.3; }
+  header.hero p { margin: 0; max-width: 880px; color: rgba(255,255,255,.92); font-size: 14.5px; }
+  .hero-meta { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 12.5px; color: rgba(255,255,255,.82); }
+  .hero-tldr { margin-top: 22px; padding: 16px 18px; border-radius: 12px; background: rgba(255,255,255,.13);
+    border: 1px solid rgba(255,255,255,.22); font-size: 14px; line-height: 1.7; }
+  .hero-tldr strong { color: #fff; }
+  main { margin-top: 24px; display: grid; gap: 20px; }
+  section.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 28px 32px; box-shadow: var(--shadow); }
+  h2 { margin: 0 0 14px; font-size: 22px; line-height: 1.35; }
+  h3 { margin: 26px 0 10px; font-size: 17px; color: #102a56; }
+  h4 { margin: 18px 0 8px; font-size: 14.5px; color: #24445f; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0 8px 22px; padding: 0; }
+  li { margin: 5px 0; }
+  a { color: var(--brand); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .muted { color: var(--muted); } .small { font-size: 13px; }
+  .toc { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 4px 24px; margin: 0; padding: 0; list-style: none; }
+  .toc a { display: block; padding: 3px 0; color: #24425f; border-bottom: 1px dashed transparent; }
+  .toc a:hover { border-bottom-color: #c9d6e6; text-decoration: none; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0 8px; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 9px 11px; text-align: left; vertical-align: top; }
+  th { background: #f1f5fd; color: #102a56; font-weight: 600; }
+  tr:nth-child(even) td { background: #fbfcff; }
+  code, kbd { font-family: "Cascadia Code", Consolas, "SFMono-Regular", monospace; font-size: 12.5px;
+    background: #edf2f9; border: 1px solid #dbe5f0; border-radius: 5px; padding: 1px 5px; color: #1f354d; }
+  pre { background: var(--code); color: var(--code-ink); border-radius: 10px; padding: 14px 16px; overflow: auto;
+    font-size: 12.5px; line-height: 1.6; margin: 12px 0; }
+  pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; }
+  .badge { display: inline-block; border-radius: 999px; padding: 2px 9px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .badge.ok { color: var(--ok); background: var(--ok-soft); }
+  .badge.warn { color: var(--warn); background: var(--warn-soft); }
+  .badge.danger { color: var(--danger); background: var(--danger-soft); }
+  .badge.info { color: #0b5f8a; background: #e3f2fb; }
+  .badge.brand { color: #1e3a8a; background: var(--brand-soft); }
+  .callout { border-left: 4px solid var(--brand); background: #f3f7ff; border-radius: 0 10px 10px 0; padding: 12px 16px; margin: 14px 0; }
+  .callout.warn { border-left-color: #e09a2d; background: var(--warn-soft); }
+  .callout.danger { border-left-color: #d92d20; background: var(--danger-soft); }
+  .callout.ok { border-left-color: #12b76a; background: var(--ok-soft); }
+  .callout strong { color: #102a56; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  @media (max-width: 840px) { .grid2, .grid3 { grid-template-columns: 1fr; } section.card { padding: 20px 16px; } header.hero { padding: 26px 20px; } }
+  .option { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: #fbfcff; }
+  .option h4 { margin-top: 0; }
+  .option .tag { font-size: 11.5px; font-weight: 700; color: var(--brand); letter-spacing: .02em; }
+  .option.recommended { border-color: #8fb4ff; background: #f2f7ff; }
+  .arch { display: grid; gap: 10px; margin: 16px 0; }
+  .arch-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .arch-box { border: 1px solid #c9d8ef; border-radius: 12px; padding: 14px 16px; background: #f7faff; }
+  .arch-box h4 { margin: 0 0 4px; color: #102a56; font-size: 14.5px; }
+  .arch-box p { margin: 2px 0; font-size: 12.8px; color: var(--muted); }
+  .arch-box.server { border-color: #b7d6cf; background: #f2fbf8; }
+  .arch-box.service { border-color: #e6b8a8; background: #fff7f3; }
+  .arch-box.android { border-color: #c7b6e8; background: #f8f5ff; }
+  .arch-arrow { text-align: center; font-size: 12.5px; color: #1e3a8a; font-weight: 600; }
+  .arch-arrow::before, .arch-arrow::after { content: "↓"; margin: 0 8px; color: #1d4ed8; }
+  .timeline { display: grid; gap: 10px; margin: 16px 0; }
+  .phase { display: grid; grid-template-columns: 125px 1fr; gap: 14px; border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; background: #fbfcff; }
+  .phase .pname { font-weight: 700; color: #102a56; }
+  .phase .pmeta { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+  .phase.gate { border-style: dashed; border-color: #e0b45c; background: #fffaf0; }
+  footer.foot { text-align: center; color: var(--muted); font-size: 12.5px; padding: 30px 0 0; }
+  @media print { body { background: #fff; padding: 0; } section.card, header.hero { box-shadow: none; break-inside: avoid; } header.hero { border-radius: 0; } .toc { display: none; } }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="hero">
+  <div class="eyebrow">YCDesk v3.1 · CAD / 全平台信令 / AI 团队 · 决策冻结</div>
+  <h1>SolidWorks 实时操控、Linux/Windows/Android 信令、AI 团队实施计划</h1>
+  <p>在 Rev.2.1 确认的角色与边界之上，补充两项硬需求：<strong>实时显示/操控 SolidWorks 等 3D 绘图软件</strong>，以及<strong>信令服务器可运行在 Linux / Windows / Android</strong>；团队与预算全部由 AI 承担。本文给出架构、PoC、工期与风险。</p>
+  <div class="hero-meta">
+    <span>版本：Rev.3.1（决策冻结，取代 Rev.2.1 的范围假设）</span>
+    <span>日期：2026-11-21</span>
+    <span>角色：Win/Linux 主控+被控；Android 仅主控</span>
+    <span>团队：AI agents + 人类产品/安全签收</span>
+  </div>
+  <div class="hero-tldr">
+    <strong>优先级调整：</strong>第一目标是 <strong>SolidWorks、微信等应用正常显示</strong>，以及<strong>黑屏/锁屏后仍能恢复桌面操作</strong>；1080p30 可读、可用即可，4K/60fps/4:4:4 等画质指标后置到优化阶段。Windows 被控端规划使用<strong>原生 GPU 媒体引擎</strong>（P0 先用 WGC/DXGI 验证可见性，硬件编码/低延迟后置优化）；信令服务器仍是一份 Go 核心（Linux/Windows 二进制 + Android gomobile 独立 APK）。团队全部 AI 可以并行写代码，但<strong>可见性/锁屏验证、Windows 服务/凭据安全、代码签名与安全评审仍是瓶颈</strong>；现实工期 <strong>5–7 个月</strong>，不是 4–6 周。第一个月先做 <strong>G-CAD-0 可见性 + G-Screen-0 黑屏/锁屏 + G-Server-Android + G-Service</strong>，不通过不进入 P1。
+  </div>
+</header>
+
+<main>
+
+<section class="card" id="toc">
+  <h2>目录</h2>
+  <ul class="toc">
+    <li><a href="#inputs">1. 已确认输入与新增需求</a></li>
+    <li><a href="#changes">2. 对 Rev.2.1 的关键修改</a></li>
+    <li><a href="#arch">3. 目标架构</a></li>
+    <li><a href="#cad">4. SolidWorks/3D 实时操控设计</a></li>
+    <li><a href="#server">5. 全平台信令服务器</a></li>
+    <li><a href="#ai">6. AI-only 团队执行模型</a></li>
+    <li><a href="#plan">7. 里程碑与 AI 工作流</a></li>
+    <li><a href="#budget">8. 预算与基础设施</a></li>
+    <li><a href="#risk">9. 风险与 Go/No-Go</a></li>
+    <li><a href="#accept">10. 验收矩阵</a></li>
+    <li><a href="#decisions">11. 决策冻结与测试条件</a></li>
+    <li><a href="#appendix">12. 附录：与 Rev.2.1 差异 / 参考</a></li>
+  </ul>
+</section>
+
+<section class="card" id="inputs">
+  <h2>1. 已确认输入与新增需求</h2>
+  <table>
+    <thead><tr><th style="width:24%">输入</th><th>确认内容</th></tr></thead>
+    <tbody>
+      <tr><td>角色</td><td>Windows/Linux 同时支持主控 + 被控；Android v1 仅主控</td></tr>
+      <tr><td>锁屏</td><td>v1 远程解锁后继续控制（不实时看/控安全桌面）</td></tr>
+      <tr><td>多屏</td><td>v1 选择/切换显示器（不同时多路）</td></tr>
+      <tr><td>音频</td><td>系统音单向（被控 → 主控）</td></tr>
+      <tr><td>Linux 无人值守</td><td>登录后/自动启动（不做登录前采集）</td></tr>
+      <tr><td>团队/预算</td><td><strong>全部 AI</strong>（无人类开发团队；需人类产品/安全签收）</td></tr>
+      <tr><td><strong>新增要求 1</strong></td><td><strong>实时显示/操控 SolidWorks 等 3D 绘图软件</strong></td></tr>
+      <tr><td><strong>新增要求 2</strong></td><td><strong>信令服务器可运行在 Linux、Windows、Android</strong></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card" id="changes">
+  <h2>2. 对 Rev.2.1 的关键修改</h2>
+  <table>
+    <thead><tr><th style="width:22%">项目</th><th style="width:38%">Rev.2.1</th><th>Rev.3（本文）</th></tr></thead>
+    <tbody>
+      <tr><td>Windows 被控媒体</td><td>Flutter + flutter_webrtc + 原生媒体插件（必要时升级）</td><td><strong>从一开始就是原生 GPU 媒体引擎</strong>；Flutter 只做 UI；CAD 指标决定传输层</td></tr>
+      <tr><td>传输层</td><td>默认 WebRTC</td><td>WebRTC（GStreamer/libwebrtc）或低延迟 QUIC/UDP 自定义，由 <strong>G-CAD PoC</strong> 决定；不提前锁死</td></tr>
+      <tr><td>信令服务器</td><td>Go 单二进制（Linux/Windows）</td><td>同一 Go 核心 + <strong>Android gomobile 前台服务</strong>；Android 只做信令/STUN，TURN 外置</td></tr>
+      <tr><td>团队</td><td>5 人 10–12 个月</td><td><strong>AI agents 并行 + 人类 gates</strong>；5–7 个月（CAD/安全充分则 6–8）</td></tr>
+      <tr><td>预算</td><td>人力为主</td><td>AI 推理/算力 + 测试硬件/GPU + SolidWorks 许可 + 签名/安全审计 + TURN/VPS；无薪资</td></tr>
+    </tbody>
+  </table>
+  <div class="callout warn">
+    <strong>CAD 是最终体验目标，不是 P0 门槛：</strong>P0 先解决 SolidWorks/微信可见、黑屏/锁屏可恢复、1080p30 可操作；60fps/4K/低延迟/4:4:4 后置优化。为保证后续优化空间，Windows 被控端仍规划原生媒体引擎；Flutter 负责 UI/连接/手势/文件/剪贴板。
+  </div>
+</section>
+
+<section class="card" id="arch">
+  <h2>3. 目标架构</h2>
+  <div class="arch">
+    <div class="arch-row">
+      <div class="arch-box">
+        <h4>Windows / Linux（主控 + 被控）</h4>
+        <p>Flutter UI / 会话 / 信令 / 文件 / 剪贴板 / 托盘 / 角色切换</p>
+        <p><strong>原生媒体引擎：</strong>DXGI/WGC/WGC-free-threaded / X11/PipeWire 采集；NVENC/AMF/QSV/VAAPI/MF 硬件编码；低延迟传输</p>
+        <p>原生输入：SendInput / XTest；3D 相对鼠标；多屏切换</p>
+        <p>Windows 服务/凭据提供程序；Linux systemd 用户服务</p>
+      </div>
+      <div class="arch-box android">
+        <h4>Android（仅主控，v1）</h4>
+        <p>Flutter UI；WebRTC 接收（或自定义传输的原生解码插件）</p>
+        <p>触摸/相对鼠标/软键盘/文件/剪贴板/音频播放</p>
+        <p>不做被控；v2 再扩展 MediaProjection/Accessibility</p>
+      </div>
+    </div>
+    <div class="arch-arrow">媒体/控制通道：视频 + 音频 + control/file/clipboard</div>
+    <div class="arch-row">
+      <div class="arch-box server">
+        <h4>Go 信令核心（一份代码）</h4>
+        <p>Linux/Windows：独立二进制 / Docker / systemd / Windows 服务</p>
+        <p>Android：gomobile AAR + 前台服务 APK（启动/停止/端口/二维码）</p>
+        <p>仅信令 + STUN；TURN 外置（Linux/Windows coturn）</p>
+      </div>
+      <div class="arch-box service">
+        <h4>Windows 服务 / 凭据提供程序</h4>
+        <p>开机自启、登录前、远程解锁、锁屏状态</p>
+        <p>命名管道 IPC：签名/PID/命令白名单/审计</p>
+        <p>与媒体引擎解耦：服务只做特权操作，不搬运视频</p>
+      </div>
+    </div>
+  </div>
+
+  <h3>3.1 为什么媒体引擎必须原生</h3>
+  <ul>
+    <li><strong>零拷贝：</strong>GPU 纹理直接从捕获传到编码器，避免 CPU 读回/再上传；CAD 60fps/4K 下这是硬要求。</li>
+    <li><strong>硬件编码：</strong>NVENC/AMF/QSV/VAAPI/Media Foundation，低延迟 CBR、无 B 帧、intra-refresh；编码器占用独立引擎，尽量不抢 SolidWorks 的 3D 资源。</li>
+    <li><strong>画质：</strong>CAD 的细线/文本需要高码率、尽量 4:4:4（硬件支持时）或高质量 4:2:0；Flutter/浏览器编码参数不可控。</li>
+    <li><strong>低延迟：</strong>可控制队列/帧丢弃/关键帧/码控；WebRTC 默认的抖动缓冲/码控不一定适合 CAD。</li>
+    <li><strong>多屏/DPI/窗口：</strong>原生枚举显示器、DPI、窗口/全屏；切换显示器无需重建整个 UI。</li>
+  </ul>
+</section>
+
+<section class="card" id="cad">
+  <h2>4. SolidWorks / 3D 实时操控设计</h2>
+  <h3>4.1 媒体管线</h3>
+  <table>
+    <thead><tr><th style="width:16%">阶段</th><th>推荐实现</th><th style="width:30%">关键参数/风险</th></tr></thead>
+    <tbody>
+      <tr><td>捕获</td><td>Windows：Windows.Graphics.Capture（WGC）或 DXGI Desktop Duplication；D3D11 纹理；Linux：X11 XShm/XComposite 或 PipeWire</td><td>60fps；GPU 零拷贝；光标/窗口/多屏；SolidWorks OpenGL 合成后画面</td></tr>
+      <tr><td>预处理</td><td>GPU 色彩转换/缩放（NV12/P010/4:4:4）；保持文本锐度</td><td>不要在 CPU 做逐帧转换；HDR→SDR 可选</td></tr>
+      <tr><td>编码</td><td>NVENC/AMF/QSV/VAAPI/Media Foundation H.264（HEVC/AV1 可选）</td><td>CBR、无 B 帧、1-frame VBV、intra-refresh、低延迟；4:4:4 视硬件</td></tr>
+      <tr><td>传输</td><td>A) WebRTC（GStreamer webrtcbin / libwebrtc）；B) 自定义 QUIC/UDP；C) 混合：LAN 自定义、WAN WebRTC</td><td>G-CAD PoC 三选一；目标是 LAN 端到端 &lt;80ms、输入到画面 &lt;100ms</td></tr>
+      <tr><td>输入</td><td>原生 SendInput；3D 相对鼠标模式；中键平移/旋转、滚轮缩放、键盘快捷键</td><td>相对模式避免光标到边；高精度/高刷新；可切换绝对/相对</td></tr>
+      <tr><td>音频</td><td>WASAPI loopback / Pulse monitor → Opus → 独立音频通道</td><td>系统音单向；音画同步；不抢 CAD GPU</td></tr>
+      <tr><td>多屏</td><td>枚举/选择/切换；输入坐标映射到当前屏；DPI 适配</td><td>SolidWorks 常在 4K/高 DPI；切换不重建会话</td></tr>
+    </tbody>
+  </table>
+
+  <h3>4.2 传输方案：G-CAD PoC 决定，不提前锁死</h3>
+  <div class="grid3">
+    <div class="option">
+      <div class="tag">A · 标准 WebRTC</div>
+      <h4>GStreamer webrtcbin / libwebrtc</h4>
+      <p>原生管线硬件编码，标准 SDP/ICE/DTLS；Android 用 flutter_webrtc 接收；NAT/TURN 现成。</p>
+      <p class="small muted">风险：GStreamer 运行时打包/延迟调优；libwebrtc 构建重。</p>
+    </div>
+    <div class="option">
+      <div class="tag">B · 低延迟自定义</div>
+      <h4>QUIC/UDP + 硬件编码 + 中继</h4>
+      <p>对 CAD 可做到更低延迟/更可控的码控；直连/中继简单；但 NAT/拥塞/Android 解码要自研。</p>
+      <p class="small muted">风险：工程量最大，但可控性最好。</p>
+    </div>
+    <div class="option">
+      <div class="tag">C · 混合</div>
+      <h4>LAN 自定义 + WAN WebRTC</h4>
+      <p>局域网/直连走低延迟 UDP；公网/信令走 WebRTC/TURN；两套传输增加复杂度。</p>
+      <p class="small muted">适合：CAD 主要在 LAN，远程办公用 WebRTC。</p>
+    </div>
+  </div>
+
+  <h3>4.3 验收分两级：P0 先可见/可用，画质后置</h3>
+  <p><strong>优先级已调整：</strong>第一目标是 SolidWorks、微信等应用能正常显示，黑屏/锁屏后仍能恢复桌面操作；分辨率/帧率/延迟/4:4:4 属于后续优化，不作为 P0 阻塞条件。</p>
+  <h4>P0 门槛（必须通过）</h4>
+  <ul>
+    <li><strong>可见：</strong>SolidWorks 3D 视口非黑，模型/边线/RealView 可见；微信窗口/聊天/图片正常；Chrome/Electron/Office/视频等常见应用可见。</li>
+    <li><strong>可用：</strong>鼠标/键盘/滚轮/中键/快捷键可操作；1080p 原生分辨率、30fps 基线即可，不要求 60fps/4K。</li>
+    <li><strong>黑屏/锁屏可恢复：</strong>显示器关闭/息屏、Windows 锁屏后，会话不断开；能唤醒/远程解锁，恢复桌面并继续操作。</li>
+    <li><strong>黑屏不拖垮会话：</strong>某应用/某捕获路径黑屏时，自动回退到桌面捕获；会话保持可用，不出现整屏黑死。</li>
+    <li><strong>稳定：</strong>30 分钟连续操作；窗口/全屏/切换应用/断网重连后恢复。</li>
+  </ul>
+  <h4>优化项（P2+，不作为 P0 阻塞）</h4>
+  <ul>
+    <li>1440p60 / 4K 30–60；LAN ≤80ms、输入到画面 ≤100ms；4:4:4 或高质量 4:2:0；硬件编码（NVENC/AMF/QSV/MF）；音画同步；多屏 4K/DPI。</li>
+  </ul>
+  <div class="callout warn">
+    <strong>P0 的“过”不是“画质达标”，而是“看得见、能操作、黑屏/锁屏能恢复”。</strong>先把兼容性和可用性跑通，再在 P2/P3 做 60fps/4K/低延迟/硬件编码优化；不要因为 4K/60fps 未达标而阻塞 P0。
+  </div>
+
+  <h3 id="cad-profile">4.4 CAD 模式与普通远程操控：一套程序，两种 profile</h3>
+  <p><strong>不是两套程序。</strong>普通远程操控与 CAD 模式共用同一个 Flutter 客户端、同一个会话状态机、同一套信令/角色/文件/剪贴板/音频/服务；差异只在媒体参数、输入模式和传输调优。CAD 是“高性能 profile”，不是独立安装包。</p>
+  <table>
+    <thead><tr><th style="width:18%">维度</th><th style="width:38%">普通远程操控</th><th>CAD / 3D 模式</th></tr></thead>
+    <tbody>
+      <tr><td>目标场景</td><td>办公、运维、远程支持、演示</td><td>SolidWorks、CAD、3D 建模/装配/审阅</td></tr>
+      <tr><td>分辨率/帧率</td><td>1080p30（可到 1440p30）</td><td>1440p60；4K 30–60 自适应</td></tr>
+      <tr><td>码率</td><td>2–6 Mbps，优先省带宽</td><td>10–30 Mbps（LAN），优先画质/流畅</td></tr>
+      <tr><td>编码</td><td>硬件优先，软件回退</td><td>硬件编码必需（NVENC/AMF/QSV/MF）；4:4:4 或高质量 4:2:0</td></tr>
+      <tr><td>传输</td><td>同一主传输，普通码控</td><td>同一主传输的低延迟/高码率调优（或同一接口下的自定义传输）</td></tr>
+      <tr><td>输入</td><td>绝对鼠标、常规键盘</td><td>3D 相对鼠标、高精度、中键旋转/平移、滚轮缩放</td></tr>
+      <tr><td>多屏</td><td>选择/切换</td><td>选择/切换 + 4K/DPI 适配</td></tr>
+      <tr><td>音频</td><td>系统音单向（可选）</td><td>同左；CAD 用户可静音</td></tr>
+      <tr><td>部署</td><td>同一安装包</td><td>同一安装包，<strong>手动性能模式开关</strong>（不做应用自动识别）</td></tr>
+      <tr><td>测试</td><td>标准连接/功能矩阵</td><td>CAD 矩阵 + 标准矩阵回归</td></tr>
+    </tbody>
+  </table>
+  <div class="callout">
+    <strong>传输层也只有一套主方案：</strong>G-CAD 后在 WebRTC / 自定义之间选一个作为主传输；如果自定义胜出，普通模式也走它；如果 WebRTC 满足 CAD，普通模式也用 WebRTC。另一种只作为可选回退/兼容开关，不构成第二个产品。若采用“LAN 自定义 + WAN WebRTC”的混合，也是在同一个 <code>Transport</code> 接口下的两个 backend，UI/会话/文件/剪贴板仍是同一套。
+  </div>
+  <div class="callout info">
+    <strong>硬件能力检测：</strong>CAD 模式要求硬件编码与足够 GPU；不满足的机器自动降级到普通模式/软件编码并提示，不能出现“CAD 版/普通版”两个安装包。唯一独立的程序是 Android 信令服务器 APK（服务端），不是客户端。
+  </div>
+
+  <h3 id="solidworks-black">4.5 为什么普通远程桌面会看不到 SolidWorks 图形，以及如何避免</h3>
+  <p>这通常不是 SolidWorks 的 bug，而是<strong>捕获路径</strong>问题：SolidWorks 视口由 GPU/OpenGL 渲染，若远程桌面用 GDI/BitBlt、旧镜像驱动或 RDP 会话捕获，读不到 DWM 合成后的 GPU 画面，就会黑屏/空白/只剩菜单栏。RDP 还会改变显示驱动与 OpenGL 能力，SolidWorks 可能直接禁用加速或报错。</p>
+  <table>
+    <thead><tr><th style="width:24%">现象</th><th style="width:34%">常见原因</th><th>本方案对策</th></tr></thead>
+    <tbody>
+      <tr><td>菜单/工具栏正常，3D 视口黑或空白</td><td>GDI/BitBlt/旧捕获读不到 GPU/OpenGL 表面</td><td><strong>WGC（Windows.Graphics.Capture）或 DXGI Desktop Duplication</strong> 抓 DWM 合成后的窗口/桌面；不用 BitBlt</td></tr>
+      <tr><td>通过 RDP 连上后被控端黑屏/报错</td><td>RDP 显示驱动/OpenGL 能力变化，SolidWorks 可能禁用硬件加速</td><td>采集<strong>物理控制台会话</strong>；不要在被控端 RDP 会话里跑本产品；远程访问用本产品，不用 RDP</td></tr>
+      <tr><td>服务/后台运行黑屏</td><td>Session 0 隔离，服务看不到交互桌面</td><td>服务只做特权操作；<strong>媒体引擎跑用户会话</strong>；登录前用 session helper/agent</td></tr>
+      <tr><td>双显卡笔记本黑屏/花屏</td><td>渲染在独显、合成在集显，抓错 adapter</td><td>WGC 优先；窗口捕获 + 显示器捕获 fallback；双显卡矩阵测试</td></tr>
+      <tr><td>全屏/RealView/覆盖层异常</td><td>独立 flip/overlay、窗口捕获排除</td><td>窗口捕获 + 显示器捕获两条路径；检查 <code>WDA_EXCLUDEFROMCAPTURE</code></td></tr>
+      <tr><td>无显示器/headless 黑屏</td><td>没有活动显示/桌面合成</td><td>虚拟显示驱动/HDMI dongle；保留一个活动桌面</td></tr>
+      <tr><td>受保护内容黑屏</td><td>HDCP/SetWindowDisplayAffinity</td><td>SolidWorks 通常不启用；若启用需关闭保护或改用合规采集，不能绕过</td></tr>
+    </tbody>
+  </table>
+  <div class="callout danger">
+    <strong>G-CAD-0（1–2 天，先于性能）：</strong>在真实 SolidWorks 上分别用 WGC 窗口、WGC 显示器、DXGI Desktop Duplication 抓帧；覆盖旋转/装配/工程图/RealView/全屏/4K/双显卡。统计非黑像素比例、颜色方差、与本地截图的 SSIM。<strong>先证明“看得见”，再调编码/传输。</strong>
+  </div>
+  <div class="callout warn">
+    <strong>如果 WGC/DXGI 仍黑（极少见）：</strong>依次检查 GPU 驱动/SolidWorks 认证驱动、是否误开“软件 OpenGL”、是否运行在 RDP/会话 0、是否抓错 adapter、是否需要虚拟显示；最后才考虑采集卡等外置方案。不要退回 GDI/BitBlt/镜像驱动——那正是普通远程桌面黑屏的根源。
+  </div>
+
+  <h3 id="black-lock">4.6 黑屏/锁屏下也像桌面一样工作</h3>
+  <p>“黑屏”分两种：<strong>显示器关闭/息屏/睡眠</strong>，和 <strong>Windows 锁屏（LogonUI 安全桌面）</strong>。两者处理方式不同，但目标一致：会话不断、用户知道当前状态、恢复后能看到完整桌面并继续操作。</p>
+  <table>
+    <thead><tr><th style="width:22%">场景</th><th style="width:34%">期望行为</th><th>实现</th></tr></thead>
+    <tbody>
+      <tr><td>显示器关闭/息屏</td><td>会话保持；唤醒显示器后画面恢复；不要求本地按键</td><td>会话期间 <code>SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_CONTINUOUS)</code>/Power Request 保持显示；必要时注入一次鼠标移动唤醒；headless 用虚拟显示/HDMI dongle</td></tr>
+      <tr><td>Windows 锁屏</td><td>显示“已锁屏”状态而不是黑屏；远程解锁后恢复完整桌面</td><td>服务/凭据提供程序校验密码并解锁；不实时抓安全桌面、不注入 LogonUI；解锁后媒体引擎重新采集</td></tr>
+      <tr><td>某应用/某捕获路径黑屏</td><td>会话不断；自动回退到桌面捕获；用户可继续操作</td><td>黑帧检测 → 捕获回退阶梯 → 通知/日志；不把整屏黑死</td></tr>
+      <tr><td>全屏/覆盖层/受保护窗口</td><td>该窗口可黑，但桌面/其它窗口仍可用</td><td>显示器捕获优先；受保护窗口显示占位说明；不尝试绕过 HDCP/捕获保护</td></tr>
+      <tr><td>RDP/服务会话</td><td>能抓到真实桌面，而不是 Session 0/断开的 RDP 桌面</td><td>媒体引擎跑交互用户会话；服务只做解锁/特权；保持物理控制台或虚拟显示</td></tr>
+      <tr><td>睡眠/休眠</td><td>会话期间不睡眠；不要求 WoL</td><td><code>ES_SYSTEM_REQUIRED</code>/Power Request 阻止睡眠；v1 不做网络唤醒</td></tr>
+    </tbody>
+  </table>
+
+  <h4>捕获回退阶梯（默认全桌面）</h4>
+  <ol>
+    <li><strong>WGC 显示器</strong>：抓整个桌面，SolidWorks/微信/弹窗/任务栏都像本地桌面；默认路径。</li>
+    <li><strong>DXGI Desktop Duplication</strong>：WGC 不可用/黑屏时抓合成桌面。</li>
+    <li><strong>WGC 窗口</strong>：只抓某个应用窗口；CAD 可选，不作为默认。</li>
+    <li><strong>GDI 桌面</strong>：最后兜底，保证桌面/普通窗口仍可操作；GPU 应用可能仍黑，但不能让会话黑死。</li>
+  </ol>
+  <p>黑帧检测：连续 N 帧非黑像素比例/方差过低 → 自动切下一级；切换时通知用户并记录；输入/文件/剪贴板/音频不中断。<strong>默认抓“整个桌面”，而不是只抓单个应用窗口</strong>——这才是“像桌面一样工作”的关键；单窗口捕获只是 CAD 可选优化。</p>
+  <div class="callout ok">
+    <strong>P0 的黑屏/锁屏验收：</strong>关闭显示器 → 远程唤醒并恢复；Win+L 锁屏 → 远程解锁并恢复完整桌面；SolidWorks/微信可见；任一捕获路径黑屏时自动回退且会话可用；30 分钟稳定。锁屏只做“解锁后恢复”，不承诺实时看/控安全桌面。
+  </div>
+</section>
+
+<section class="card" id="server">
+  <h2>5. 全平台信令服务器</h2>
+  <p>目标：同一份 Go 信令核心运行在 Linux、Windows、Android。Linux/Windows 是独立进程/服务；Android 作为前台服务嵌入 APK。</p>
+  <table>
+    <thead><tr><th style="width:16%">平台</th><th>形态</th><th>能力/限制</th></tr></thead>
+    <tbody>
+      <tr><td>Linux</td><td>静态二进制 / Docker / systemd</td><td>信令 + STUN + 可选 TURN（coturn 外置或同机）；TLS 证书；日志/监控</td></tr>
+      <tr><td>Windows</td><td>单 exe / Windows 服务 / Docker</td><td>同上；防火墙规则；自签/正式证书</td></tr>
+      <tr><td>Android</td><td><strong>独立 APK“YCDesk Signaling”</strong>：Go 核心 AAR（gomobile）+ Kotlin 前台服务</td><td><strong>仅信令 + STUN</strong>；不做 TURN；前台通知/唤醒锁/省电白名单；端口/二维码/启停/状态</td></tr>
+    </tbody>
+  </table>
+
+  <h3>5.1 Android 服务器实现要点</h3>
+  <ul>
+    <li><strong>不要直接执行 Go 二进制：</strong>Android 10+ 对 App 数据目录执行二进制有限制；用 <code>gomobile bind</code> 把 Go 信令核心编成 AAR，Kotlin 前台服务调用。</li>
+    <li><strong>前台服务：</strong>常驻通知（“YCDesk 信令运行中”）、<code>POST_NOTIFICATIONS</code>、<code>FOREGROUND_SERVICE</code>、<code>INTERNET</code>；Android 14+ 选择合适 FGS 类型；引导用户关闭电池优化。</li>
+    <li><strong>网络：</strong>监听 Wi-Fi/热点端口；显示本机 IP + 端口 + 二维码；处理 Wi-Fi 休眠/切换；可选仅局域网。</li>
+    <li><strong>安全：</strong>WSS/TLS（自签/用户证书）、可选的连接 token、连接日志；不存储屏幕/密码；只做信令转发。</li>
+    <li><strong>TURN：</strong>Android 端不做 TURN；需要中继时使用 Linux/Windows 上的 coturn；App 内说明。</li>
+    <li><strong>形态（已确认）：</strong>独立 APK“YCDesk Signaling”，避免主客户端权限/耗电耦合；不内嵌。</li>
+  </ul>
+
+  <h3>5.2 构建与测试</h3>
+  <ul>
+    <li>Go 核心包 + 三个 main：<code>cmd/server-linux</code>、<code>cmd/server-windows</code>、<code>mobile/signaling</code>（gomobile AAR）。</li>
+    <li>CI 矩阵：linux/amd64、linux/arm64、windows/amd64、android AAR（arm64-v8a/armeabi-v7a/x86_64）。</li>
+    <li>测试：Linux/Windows 各起一个实例，两端注册/连接/offer/answer/ICE；Android 前台服务 + 两台客户端；Wi-Fi 切换/锁屏/24h 长稳/耗电。</li>
+  </ul>
+</section>
+
+<section class="card" id="ai">
+  <h2>6. AI-only 团队执行模型</h2>
+  <p>“全部 AI”意味着实现、测试、文档、重构可以由 AI agents 并行完成，但<strong>不意味着没有人类责任</strong>：产品范围、硬件/CAD 质量、代码签名、安全评审仍需要人类签收。建议采用“AI agents + 人类 Product Owner / Security Reviewer”的最小结构。</p>
+
+  <h3>6.1 角色分工</h3>
+  <table>
+    <thead><tr><th style="width:22%">角色</th><th>职责</th><th style="width:22%">产出/门槛</th></tr></thead>
+    <tbody>
+      <tr><td>Orchestrator / 架构 Agent</td><td>维护 spec、接口契约、ADR、模块边界；拆任务；集成</td><td>接口冻结、每日构建、冲突裁决</td></tr>
+      <tr><td>Flutter Agent</td><td>UI、会话、信令、文件/剪贴板、手势、角色切换</td><td>Dart 单测/组件测试；与原生接口契约</td></tr>
+      <tr><td>Windows Media Agent</td><td>DXGI/WGC 采集、硬件编码、低延迟管线、多屏、音频</td><td>G-CAD 指标；GPU/驱动矩阵</td></tr>
+      <tr><td>Windows Service/Security Agent</td><td>服务、凭据提供程序、远程解锁、IPC 鉴权</td><td>安全评审清单；人类/外部审计签收</td></tr>
+      <tr><td>Linux Agent</td><td>X11 采集/输入/音频、systemd、AppImage/deb</td><td>X11 矩阵；Wayland 明确不支持</td></tr>
+      <tr><td>Android Agent</td><td>主控 UI/WebRTC/手势/文件/音频；信令服务器前台服务 APK</td><td>真机矩阵；后台/耗电测试</td></tr>
+      <tr><td>Server Agent</td><td>Go 信令核心、Linux/Windows 二进制、gomobile AAR、独立 Android APK；TURN 配置（仅 Linux/Windows）</td><td>跨平台构建；双端注册/连接测试</td></tr>
+      <tr><td>QA / Automation Agent</td><td>CI、端到端、性能/长稳、截图/日志、回归矩阵</td><td>每夜构建；失败即阻断</td></tr>
+      <tr><td>Security Reviewer（AI + 人类签收）</td><td>威胁建模、IPC/凭据/解锁评审、依赖/许可</td><td>高危清零；人类/外部审计签字</td></tr>
+      <tr><td>人类 Product Owner</td><td>范围、优先级、CAD 视觉验收、硬件/证书/法务</td><td>Gate 签收；不可由 AI 代替</td></tr>
+    </tbody>
+  </table>
+
+  <h3>6.2 AI 协作规则</h3>
+  <ul>
+    <li><strong>Spec-first：</strong>每个模块先有接口/协议/验收标准，再让 agent 写代码；禁止跨模块“顺手重构”。</li>
+    <li><strong>小 PR + 契约测试：</strong>AI 生成代码按模块小步提交；CI 必须有单测/集成/性能门禁；集成 agent 只合并通过门禁的分支。</li>
+    <li><strong>硬件在环：</strong>Windows GPU + SolidWorks、Linux X11、Android 真机、两台路由/网络。Agent 通过 RDP/SSH/ADB 驱动测试；不能只看截图判断 CAD 流畅度。</li>
+    <li><strong>安全有人签收：</strong>服务/凭据提供程序/解锁的代码与 IPC 设计必须由人类或外部审计复核；AI 自审不能作为发布依据。</li>
+    <li><strong>范围冻结：</strong>CAD/服务/信令服务器 PoC 未过，不并行铺 UI/文件/音频的大规模代码，避免返工。</li>
+    <li><strong>可观测：</strong>每个 agent 的产物带日志/基准/失败用例；Orchestrator 每日汇总，不让“看起来完成了”进入集成。</li>
+  </ul>
+
+  <h3>6.3 工期（AI 并行，但验证是瓶颈）</h3>
+  <table>
+    <thead><tr><th style="width:28%">场景</th><th>日历周期</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>AI agents 6–8 路并行，硬件/CAD 就绪，G-CAD 一次通过</td><td><strong>5–6 个月</strong></td><td>编码快；集成/真机/性能调优占大头</td></tr>
+      <tr><td>CAD 4K/60fps 调优 + 服务/凭据安全评审 + Android 服务器</td><td><strong>6–8 个月</strong></td><td>推荐按此做计划；含 2–3 轮返工</td></tr>
+      <tr><td>硬件/ SolidWorks/真机不可用，或安全评审排队</td><td>8–12 个月</td><td>AI 无法替代硬件与签收；这是常见延期源</td></tr>
+      <tr><td>声称 1–2 个月完成全功能</td><td><span class="badge danger">不现实</span></td><td>CAD 实时 + 服务/解锁 + 三端信令 + 安全，不是代码量问题</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card" id="plan">
+  <h2>7. 里程碑与 AI 工作流</h2>
+  <div class="timeline">
+    <div class="phase">
+      <div><div class="pname">P0 · 第 0–3 周</div><div class="pmeta">三 PoC / 接口冻结</div></div>
+      <div><strong>G-CAD-0 可见性：</strong>WGC 显示器/WGC 窗口/DXGI 三路径 + SolidWorks/微信/Chrome/Office/视频矩阵 + 黑帧回退；1080p30 可读可用即可，不要求 4K/60fps。<strong>G-Screen-0 黑屏/锁屏：</strong>显示器关闭/息屏、Win+L 锁屏、远程解锁、恢复完整桌面。<strong>G-Server-Android：</strong>Go 核心 + gomobile AAR + 独立前台服务 APK，双端注册/连接；<strong>G-Service：</strong>Windows 服务/凭据提供程序/远程解锁最小验证。<br><span class="small muted">产出：可见性/锁屏报告、传输接口、接口契约 v1；任一不达标不进入 P1。</span></div>
+    </div>
+    <div class="phase gate">
+      <div><div class="pname">G0 门槛</div><div class="pmeta">决策点</div></div>
+      <div>SolidWorks/微信可见；黑屏/锁屏能恢复完整桌面；1080p30 可操作；Android 信令可用；Windows 解锁链路可演示。4K/60fps/低延迟不作为 P0 阻塞，放到 P2/P3 优化。否则调整方案/加 AI 路数但不硬推。</div>
+    </div>
+    <div class="phase">
+      <div><div class="pname">P1 · 第 4–10 周</div><div class="pmeta">v1.0 核心</div></div>
+      <div>Flutter UI/会话/信令/直连；Win/Linux/Android 主控+被控（Win/Linux）；输入/相对鼠标；托盘；文件/剪贴板基础；Linux X11；Early Access。</div>
+    </div>
+    <div class="phase">
+      <div><div class="pname">P2 · 第 11–16 周</div><div class="pmeta">v1.1 功能</div></div>
+      <div>文件/文件夹/续传/校验、剪贴板文本+图片、多屏切换、系统音频单向、Windows 服务/自启动、Linux systemd、Android 信令服务器 APK。</div>
+    </div>
+    <div class="phase">
+      <div><div class="pname">P3 · 第 17–22 周</div><div class="pmeta">v1.2 无人值守/锁屏</div></div>
+      <div>Windows 登录前/凭据提供程序/远程解锁；锁屏→解锁→恢复；服务 IPC 安全；Linux 会话解锁；CAD 4K/高画质调优。</div>
+    </div>
+    <div class="phase">
+      <div><div class="pname">P4 · 第 23–30 周</div><div class="pmeta">v1 完整版</div></div>
+      <div>安全评审/渗透测试、连接矩阵、长稳/性能、签名/安装/升级、文档；功能完整 v1 发布。<br><span class="small muted">按 5–7 个月排；CAD/安全返工则顺延到 6–8 个月。</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="card" id="budget">
+  <h2>8. 预算与基础设施（AI-only）</h2>
+  <p>“全部 AI”省掉的是人力薪资，不是全部成本。以下为必须预算项：</p>
+  <table>
+    <thead><tr><th style="width:26%">类别</th><th>内容</th><th style="width:22%">说明</th></tr></thead>
+    <tbody>
+      <tr><td>AI 推理/算力</td><td>Orchestrator/开发者/QA/Security agents 的 token/并发；夜间构建</td><td>主要变动成本；按阶段扩容</td></tr>
+      <tr><td>Windows GPU 工作站</td><td>Win11 + NVIDIA/AMD（SolidWorks 认证）+ 4K 显示器 + SolidWorks 许可</td><td>CAD PoC/验收必需；没有就做不了 G-CAD</td></tr>
+      <tr><td>Linux 测试机</td><td>Ubuntu X11、NVIDIA/AMD/Intel、Wayland 仅记录</td><td>采集/输入/音频矩阵</td></tr>
+      <tr><td>Android 真机</td><td>至少 2 台不同厂商/Android 版本；Wi-Fi/热点</td><td>主控 + 信令服务器前台服务</td></tr>
+      <tr><td>网络/中继</td><td>STUN/TURN VPS、带宽、防火墙/端口</td><td>CAD WAN 回退；Android TURN 外置</td></tr>
+      <tr><td>签名/合规</td><td>Windows 代码签名证书、Android 签名、隐私/许可评审</td><td>AI 不能代替签名/法务</td></tr>
+      <tr><td>安全审计</td><td>Windows 服务/凭据提供程序/解锁的外部/人工评审</td><td>发布门槛；建议预留</td></tr>
+      <tr><td>应用分发</td><td>官网/CDN、崩溃上报、更新通道</td><td>可选</td></tr>
+    </tbody>
+  </table>
+  <div class="callout warn">
+    <strong>如果“全部 AI”意味着也没有人类安全签收：</strong>请把 Windows 服务/凭据提供程序/远程解锁从 v1 移除，或接受外部审计。AI 可以写这些代码，但不能为高权限凭据处理承担发布责任。
+  </div>
+</section>
+
+<section class="card" id="risk">
+  <h2>9. 风险与 Go/No-Go</h2>
+  <table>
+    <thead><tr><th style="width:26%">风险</th><th style="width:10%">概率/影响</th><th>缓解 / 门槛</th></tr></thead>
+    <tbody>
+      <tr><td>CAD 实时指标不达标（延迟/画质/60fps）</td><td>中 / 高</td><td>G-CAD 先做；WebRTC/自定义/混合三选一；硬件编码/零拷贝；不达标不铺功能。</td></tr>
+      <tr><td>Windows 服务/凭据提供程序/解锁安全漏洞</td><td>高 / 高</td><td>人类/外部安全评审；最小权限；IPC 签名/PID/白名单；隔离机器测试。</td></tr>
+      <tr><td>Android 前台服务被系统杀/耗电/端口不可达</td><td>中 / 中</td><td>前台通知/唤醒锁/省电白名单；Wi-Fi/热点矩阵；24h 长稳；独立 APK。</td></tr>
+      <tr><td>AI agents 集成冲突/上下文漂移</td><td>高 / 中</td><td>接口契约、小 PR、契约测试、每日集成、Orchestrator 裁决；禁止跨模块重构。</td></tr>
+      <tr><td>硬件/SolidWorks/真机不可用</td><td>中 / 高</td><td>提前准备测试 lab；远程 RDP/SSH/ADB；人类 CAD 视觉验收。</td></tr>
+      <tr><td>传输方案选错导致返工</td><td>中 / 高</td><td>G-CAD 对比 A/B/C；模块化传输层；接口隔离。</td></tr>
+      <tr><td>范围蔓延（实时安全桌面/多路/双向）</td><td>高 / 中</td><td>v1 明确后置；变更走 v1.1；人类 PO 签收。</td></tr>
+      <tr><td>AI 生成代码质量/安全</td><td>中 / 高</td><td>静态分析、sanitizer、fuzzing、依赖许可、双 agent 评审 + 人类安全签收。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card" id="accept">
+  <h2>10. 验收矩阵</h2>
+  <table>
+    <thead><tr><th style="width:22%">类别</th><th>验收项</th></tr></thead>
+    <tbody>
+      <tr><td>角色/连接</td><td>Win/Linux 互为主控/被控（Win→Win、Win→Linux、Linux→Win、Linux→Linux）；Android→Win/Linux；直连 + 信令；角色切换</td></tr>
+      <tr><td>CAD</td><td>SolidWorks 1440p60（4K 30–60）、LAN ≤80ms、输入到画面 ≤100ms、文本/边线清晰、旋转/缩放/平移/快捷键、30 分钟稳定</td></tr>
+      <tr><td>文件/剪贴板</td><td>文件/文件夹、续传、CRC/SHA、进度/取消；文本+图片、去重/防回环</td></tr>
+      <tr><td>音频/多屏</td><td>系统音单向、音画同步；显示器枚举/切换、DPI/坐标</td></tr>
+      <tr><td>无人值守</td><td>Windows 服务/登录前/远程解锁；Linux 登录后/自启动/会话解锁</td></tr>
+      <tr><td>信令服务器</td><td>Linux/Windows 二进制；独立 Android 前台服务 APK；双端注册/连接/offer/answer/ICE；TURN 外置</td></tr>
+      <tr><td>安全</td><td>WSS/TLS、媒体 DTLS-SRTP、密码证明/限速、服务 IPC 鉴权、签名/审计</td></tr>
+      <tr><td>部署</td><td>Win 安装包、Linux AppImage/deb、Android APK、Go 服务器二进制/APK；安装/卸载/升级/回滚</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="card" id="decisions">
+  <h2>11. 决策冻结与测试条件</h2>
+  <div class="callout ok">
+    <strong>以下 5 项已确认，作为 v1 基线冻结；</strong>后续变更走 v1.1，不再影响 P0/P1 排期。
+  </div>
+  <table>
+    <thead><tr><th style="width:28%">决策</th><th style="width:34%">确认结果</th><th>对实施的影响</th></tr></thead>
+    <tbody>
+      <tr><td>Android 信令服务器形态</td><td><strong>独立 APK“YCDesk Signaling”</strong></td><td>Server Agent 单独构建 AAR + 前台服务 APK；不嵌入主客户端；权限/耗电隔离</td></tr>
+      <tr><td>Android TURN/中继</td><td><strong>不需要</strong>；仅信令 + STUN；TURN 外置 Linux/Windows</td><td>Android 端不实现 TURN；WAN 中继需另起 coturn；App 内说明</td></tr>
+      <tr><td>CAD 传输层</td><td><strong>G-CAD PoC 后决定</strong>；先做 WebRTC 与自定义各一条最小链路，混合作为对比/回退</td><td>先冻结传输接口（帧/音频/控制），不提前绑定实现；PoC 用同一套指标对比</td></tr>
+      <tr><td>Windows 服务/凭据/解锁安全</td><td><strong>有人类/外部安全评审签收</strong></td><td>P3 完成后进安全评审；未签收不得发布；AI 自审不作为依据</td></tr>
+      <tr><td>测试条件</td><td><strong>具备</strong>：Windows GPU + SolidWorks、Linux X11、Android 真机、可控网络</td><td>G-CAD 可立即启动；Agent 通过 RDP/SSH/ADB 驱动测试；人类做 CAD 视觉验收</td></tr>
+    </tbody>
+  </table>
+
+  <h3>11.1 冻结后的下一步（P0）</h3>
+  <ol>
+    <li><strong>G-CAD-0 可见性：</strong>WGC 显示器/WGC 窗口/DXGI 三路径 + SolidWorks/微信/Chrome/Office/视频矩阵 + 黑帧自动回退；1080p30 可读可用即可。</li>
+    <li><strong>G-Screen-0 黑屏/锁屏：</strong>显示器关闭/息屏 → 唤醒恢复；Win+L → 远程解锁 → 完整桌面；会话不断开。</li>
+    <li><strong>G-Server-Android：</strong>Go 核心 + gomobile AAR + 独立前台服务 APK；两台客户端经手机信令建立连接。</li>
+    <li><strong>G-Service：</strong>Windows 服务/凭据提供程序/远程解锁最小链路；同步准备人类/外部安全评审清单。</li>
+    <li><strong>G-CAD-1 性能（后置）：</strong>P2/P3 再做硬件编码、1440p60/4K、≤80ms、4:4:4；不作为 P0 阻塞。</li>
+  </ol>
+</section>
+
+<section class="card" id="appendix">
+  <h2>12. 附录：与 Rev.2.1 差异 / 参考</h2>
+  <table>
+    <thead><tr><th style="width:22%">项目</th><th>Rev.2.1</th><th>Rev.3</th></tr></thead>
+    <tbody>
+      <tr><td>Windows 被控媒体</td><td>Flutter 插件优先</td><td>原生 GPU 媒体引擎（必须）</td></tr>
+      <tr><td>CAD</td><td>未单列</td><td>G-CAD 第一优先级；60fps/低延迟/画质验收</td></tr>
+      <tr><td>信令服务器</td><td>Linux/Windows</td><td>Linux/Windows/Android（Go + gomobile 前台服务）</td></tr>
+      <tr><td>团队</td><td>5 人 10–12 个月</td><td>AI agents 5–7 个月（CAD/安全 6–8）</td></tr>
+      <tr><td>预算</td><td>人力</td><td>AI 推理 + 硬件/许可/签名/审计/TURN</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><a href="file:///D:/MyProg/YCDesk/docs/YCDesk-v2-全功能v1-修订计划.html">Rev.2.1 报告</a> — 角色/边界/文件/剪贴板/多屏/服务基础仍适用；本文替换其媒体与团队假设。</li>
+    <li><a href="https://pub.dev/packages/flutter_webrtc">flutter_webrtc</a> — Android 主控接收/UI 媒体；Windows 被控不再依赖它做采集编码。</li>
+    <li><a href="https://github.com/rustdesk/rustdesk">RustDesk</a> — Flutter UI + 原生核心 + 自建信令/中继的参考；CAD 实时场景的架构参照。</li>
+  </ul>
+  <div class="callout info">
+    <strong>配套 spec：</strong>
+    <a href="v3-cad-ai/spec.md">spec.md</a> ·
+    <a href="v3-cad-ai/tasks.md">tasks.md</a> ·
+    <a href="v3-cad-ai/checklist.md">checklist.md</a>
+  </div>
+</section>
+
+<footer class="foot">
+  YCDesk · Rev.3.1 · CAD / 全平台信令 / AI 团队 · 2026-11-21 · 本报告为 HTML 单文件，可直接用浏览器打开
+</footer>
+
+</main>
+</div>
+</body>
+</html>

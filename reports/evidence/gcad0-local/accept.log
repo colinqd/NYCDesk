@@ -1,0 +1,20 @@
+{"diagnose":true,"pid":26284,"session_id":1,"window_station":"WinSta0","desktop":"Default","input_desktop":"Default","input_desktop_open":true,"input_desktop_error":0,"desktop_is_input":true,"remote_session":false,"system_dpi":96,"monitors":1,"virtual_width":1920,"virtual_height":1080}
+---- wgc-display ----
+{"level":"wgc-display","width":1920,"height":1080,"frames":30,"fps":48.44,"non_black_ratio":0.9993,"mean_luma":244.05,"errors":0,"timeouts":0,"display_id":1,"cursor_baked":true,"border_required":false,"fail_stage":"","fail_hr":"0x00000000","bmp":"D:/MyProg/NYCDesk/reports/evidence/gcad0-local/wgc-display.bmp","detail":"","pattern_mismatch":-1,"pattern_checked":0}
+---- dxgi ----
+{"level":"dxgi","width":0,"height":0,"frames":0,"fps":0.00,"non_black_ratio":0.0000,"mean_luma":0.00,"errors":1,"timeouts":0,"display_id":0,"cursor_baked":false,"border_required":false,"fail_stage":"DuplicateOutput","fail_hr":"0x887A0004","bmp":"","detail":"CaptureInit=NotSupported","pattern_mismatch":-1,"pattern_checked":0}
+---- gdi ----
+{"level":"gdi","width":1920,"height":1080,"frames":30,"fps":70.71,"non_black_ratio":0.9994,"mean_luma":244.47,"errors":0,"timeouts":0,"display_id":1,"cursor_baked":false,"border_required":false,"fail_stage":"","fail_hr":"0x00000000","bmp":"D:/MyProg/NYCDesk/reports/evidence/gcad0-local/gdi.bmp","detail":"","pattern_mismatch":-1,"pattern_checked":0}
+---- wgc-window(nycdesk-stimulus) ----
+{"level":"wgc-window","width":240,"height":180,"frames":30,"fps":39.32,"non_black_ratio":0.9980,"mean_luma":100.33,"errors":0,"timeouts":0,"display_id":0,"cursor_baked":true,"border_required":false,"fail_stage":"","fail_hr":"0x00000000","bmp":"D:/MyProg/NYCDesk/reports/evidence/gcad0-local/wgc-window.bmp","detail":"","pattern_mismatch":236,"pattern_checked":43200}
+---- selftest ----
+{"selftest":"switch","step":0,"level":"wgc-display","init":"Ok","frames":20,"last_acquire":"Ok","fail_stage":"","fail_hr":"0x00000000"}
+{"selftest":"switch","step":1,"level":"gdi","init":"Ok","frames":20,"last_acquire":"Ok","fail_stage":"","fail_hr":"0x00000000"}
+{"selftest":"switch","step":2,"level":"dxgi","init":"NotSupported","frames":0,"last_acquire":"-","fail_stage":"DuplicateOutput","fail_hr":"0x887A0004"}
+{"selftest":"switch","step":3,"level":"gdi","init":"Ok","frames":20,"last_acquire":"Ok","fail_stage":"DuplicateOutput","fail_hr":"0x887A0004"}
+{"selftest":"switch","step":4,"level":"wgc-display","init":"Ok","frames":20,"last_acquire":"Ok","fail_stage":"DuplicateOutput","fail_hr":"0x887A0004"}
+{"selftest":"input_absolute","u":0.00,"v":0.00,"expect":[0,0],"actual":[0,0],"delta":[0,0],"move":"Ok","ok":true}
+{"selftest":"input_absolute","u":0.50,"v":0.50,"expect":[960,540],"actual":[960,540],"delta":[0,0],"move":"Ok","ok":true}
+{"selftest":"input_absolute","u":1.00,"v":1.00,"expect":[1919,1079],"actual":[1919,1079],"delta":[0,0],"move":"Ok","ok":true}
+{"selftest":"input_relative","before_x":960,"after_plus40_x":1014,"after_minus40_x":928,"forward_delta":54,"backward_delta":-86,"note":"系统指针加速度未关闭，幅度不必等于 40","ok":true}
+{"selftest":"summary","failures":0}

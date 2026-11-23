@@ -1,0 +1,122 @@
+// 消息通道：把「一条不可靠的字节流 socket」变成「可发可收消息 + 自动心跳 + 自动重连」的对象。
+//
+// 职责边界（这一层**只**做传输，不做协议）：
+//   * 上行：SendMessage(载荷) → 入队 → Tick 里真正写 socket（单写者，避免两线程交错写坏帧）；
+//   * 下行：PollMessage 非阻塞取一条完整消息（半包/粘包由 framing 层处理）；
+//   * 心跳：`heartbeat_ms` 内没发过东西就补一个**空载荷帧**；`heartbeat_ms × heartbeat_miss`
+//     内没收到任何字节就判链路死亡并重连；
+//   * 重连：指数退避（序列由协议常量推导，不另写一张表）；重连是**本层**的职责，
+//     会话状态机只观察 state() 变化 —— 否则「重试循环」会在会话里再写一遍（两份必然分歧）。
+//
+// 心跳为什么用空载荷帧：它必须是**流内**的、可被 framing 识别的字节，否则重连/超时判定
+// 要么依赖 OS 层 keepalive（默认 2 小时，没法用），要么在传输层发明第二种帧格式（两套解析器）。
+// 任何真实消息的 JSON 至少是 `{}`（2 字节），所以 `长度 == 0` 不会与消息混淆。
+//
+// 线程模型（写清楚，因为这里最容易出「偶尔丢帧」）：
+//   * `SendMessage` 可从任意线程调用（内部一把互斥锁保护队列）；
+//   * `Tick` / `PollMessage` / `Close` 只能由**同一个**所有者线程调用；
+//   * socket 的写只发生在 `Tick` 里 ⇒ 不会出现两条消息的字节交错。
+//
+// 时间单位：`Tick(uint64_t now_ms)` 是**毫秒**（与 protocol.toml 的心跳常量同单位）。
+// 生产调用方传 `clock.NowUs() / 1000`；测试直接用 FakeClock 推进，**不 sleep**。
+
+#ifndef NYCDESK_TRANSPORT_CHANNEL_HPP_
+#define NYCDESK_TRANSPORT_CHANNEL_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/protocol_gen.hpp"
+#include "nycdesk/transport/framing.hpp"
+#include "nycdesk/transport/socket.hpp"
+
+namespace nycdesk {
+namespace transport {
+
+enum class ChannelState : std::uint8_t {
+  Idle = 0,        // 还没拨过（或刚构造完）
+  Connecting = 1,  // 正在拨 / 等待退避
+  Open = 2,        // 链路可用
+  Closed = 3,      // 被 Close() 显式关闭（终态，不可复活）
+};
+
+const char* ChannelStateName(ChannelState state) noexcept;
+
+struct ChannelConfig {
+  std::uint32_t connect_timeout_ms{3000};
+  std::uint32_t io_timeout_ms{5000};
+  // 心跳周期与丢失次数来自**协议常量**（Go 的 registry.HeartbeatTimeout 用的是同一对数字）。
+  std::uint32_t heartbeat_ms{protocol::kHeartbeatMs};
+  std::uint8_t heartbeat_miss{protocol::kHeartbeatMiss};
+  // 重连退避序列（毫秒）。**留空 = 由 protocol 常量推导**（首个 = kReconnectBackoffMs[0]，
+  // 逐次×2，封顶 kReconnectBackoffMs[1]）。留空是默认路径：另写一张 {500,1000,2000,5000}
+  // 就是第二份事实源，改协议常量时它不会跟着变。
+  std::vector<std::uint32_t> backoff_ms{};
+  std::uint32_t max_message_bytes{kMaxMessageBytes};
+  // 发送队列上限（字节）。超了 SendMessage 返回 Busy —— 宁可让调用方知道"发不出去"，
+  // 也不要无界增长把进程撑死（慢链路 + 大消息时这是真实场景）。
+  std::size_t send_queue_limit_bytes{static_cast<std::size_t>(kMaxMessageBytes) * 4u};
+  // 接收队列消息条数上限。到上限就**停止读取 socket**（而不是丢消息）：
+  // 停止读取会让 TCP 窗口关闭，对端自己就慢下来 —— 这是唯一的无损背压手段。
+  // 丢消息会破坏会话层对"顺序 + 不丢"的假设，而丢链路至少是可诊断的。
+  std::size_t rx_queue_limit_messages{1024};
+};
+
+struct ChannelStats {
+  std::uint64_t messages_sent{0};
+  std::uint64_t messages_received{0};
+  std::uint64_t bytes_sent{0};
+  std::uint64_t bytes_received{0};
+  std::uint64_t heartbeats_sent{0};
+  std::uint64_t heartbeats_received{0};
+  std::uint64_t opens{0};            // 成功建链次数（首次 + 每次重连）
+  std::uint64_t reconnects{0};       // 建链次数 - 1
+  std::uint64_t timeouts{0};         // 心跳超时判死的次数
+  std::uint64_t send_rejected{0};    // 队列满被拒的次数（Busy）
+  std::uint64_t receive_errors{0};   // 解析/IO 错误次数（每次都会导致重连）
+};
+
+// 拨号函数：成功时把新建的 socket 交给 out（所有权转移给 Channel）。
+using DialFn = std::function<Status(Socket**)>;
+
+class Channel {
+ public:
+  virtual ~Channel() = default;
+
+  // 入队一条消息（线程安全）。载荷会被包成帧。
+  // 返回 Busy = 队列满（调用方可稍后重试）；InvalidArgument = 载荷超限或已关闭。
+  virtual Status SendMessage(ByteSpan payload) = 0;
+
+  // 非阻塞取一条完整消息。无消息返回 NotFound。
+  // 空载荷帧（心跳）在这里被吞掉，不会作为消息返回。
+  virtual Status PollMessage(std::vector<std::uint8_t>* out) = 0;
+
+  // 推进内部状态：拨号/重连/发送队列落盘/心跳/超时判定。单线程调用。
+  virtual Status Tick(std::uint64_t now_ms) = 0;
+
+  virtual ChannelState state() const = 0;
+  virtual ChannelStats stats() const = 0;
+  // 显式关闭（终态）。幂等。关闭后 SendMessage 返回 InvalidArgument、PollMessage 返回 NotFound。
+  virtual void Close() = 0;
+};
+
+// 拨号建链（客户端侧）：第一次 Tick 才开始拨，失败按退避序列重试。
+std::unique_ptr<Channel> MakeMessageChannel(DialFn dial, const ChannelConfig& config, Clock& clock);
+
+// 已建链（服务端侧）：Accept 之后把 socket 交进来，初始状态即 Open。
+// 为什么需要这个入口：服务端没有"拨号"动作，把 Accept 硬塞成 DialFn 会让重连语义错位
+// （服务端重连 = 等下一个连接，而不是去拨对端）。
+std::unique_ptr<Channel> MakeConnectedChannel(std::unique_ptr<Socket> socket, const ChannelConfig& config,
+                                              Clock& clock);
+
+}  // namespace transport
+}  // namespace nycdesk
+
+#endif  // NYCDESK_TRANSPORT_CHANNEL_HPP_

@@ -1,0 +1,65 @@
+### go version
+go version go1.26.3 windows/amd64
+
+### 1) gofmt -l .
+gofmt_exit=0（无输出即全部已格式化）
+
+### 2) go vet ./...
+vet_exit=0
+
+### 3) go test ./... -count=1 -race（无 cover）
+?   	nycdesk/signaling/cmd/signaling-linux	[no test files]
+?   	nycdesk/signaling/cmd/signaling-windows	[no test files]
+?   	nycdesk/signaling/cmd/signtool	[no test files]
+ok  	nycdesk/signaling/internal/app	1.759s
+?   	nycdesk/signaling/internal/protocol	[no test files]
+ok  	nycdesk/signaling/internal/registry	1.384s
+ok  	nycdesk/signaling/internal/wire	1.545s
+ok  	nycdesk/signaling/test/e2e	1.759s
+?   	nycdesk/signaling/test/harness	[no test files]
+race_exit=0
+
+### 4) go test ./internal/... ./test/... -count=1 -race -cover（race + 覆盖率）
+ok  	nycdesk/signaling/internal/app	1.827s	coverage: 81.0% of statements
+	nycdesk/signaling/internal/protocol		coverage: 0.0% of statements
+ok  	nycdesk/signaling/internal/registry	1.351s	coverage: 90.4% of statements
+ok  	nycdesk/signaling/internal/wire	1.333s	coverage: 83.2% of statements
+ok  	nycdesk/signaling/test/e2e	1.656s	coverage: [no statements]
+	nycdesk/signaling/test/harness		coverage: 0.0% of statements
+race_cover_exit=0
+
+### 5) go test ./... -count=1 -cover（不含 race，全仓含 cmd）
+	nycdesk/signaling/cmd/signaling-linux		coverage: 0.0% of statements
+	nycdesk/signaling/cmd/signaling-windows		coverage: 0.0% of statements
+	nycdesk/signaling/cmd/signtool		coverage: 0.0% of statements
+ok  	nycdesk/signaling/internal/app	0.983s	coverage: 81.0% of statements
+	nycdesk/signaling/internal/protocol		coverage: 0.0% of statements
+ok  	nycdesk/signaling/internal/registry	0.537s	coverage: 90.4% of statements
+ok  	nycdesk/signaling/internal/wire	0.528s	coverage: 83.2% of statements
+ok  	nycdesk/signaling/test/e2e	0.885s	coverage: [no statements]
+	nycdesk/signaling/test/harness		coverage: 0.0% of statements
+cover_exit=0
+
+### 6) 反例记录：go test ./... -count=1 -race -cover（含 cmd 包）的真实报错
+	nycdesk/signaling/cmd/signaling-linux		coverage: 0.0% of statements
+	nycdesk/signaling/cmd/signaling-windows		coverage: 0.0% of statements
+	nycdesk/signaling/cmd/signtool		coverage: 0.0% of statements
+ok  	nycdesk/signaling/internal/app	1.830s	coverage: 81.0% of statements
+	nycdesk/signaling/internal/protocol		coverage: 0.0% of statements
+ok  	nycdesk/signaling/internal/registry	1.545s	coverage: 90.4% of statements
+ok  	nycdesk/signaling/internal/wire	1.436s	coverage: 83.2% of statements
+ok  	nycdesk/signaling/test/e2e	1.719s	coverage: [no statements]
+	nycdesk/signaling/test/harness		coverage: 0.0% of statements
+race_cover_all_exit=0
+
+### 7) 交叉编译 Linux/amd64 并验证 ELF
+xbuild_exit=0
+C:\Users\DHL\.workbuddy\binaries\PortableGit\versions\1.3.0\bin\bash.exe: line 16: file: command not found
+-rw-r--r-- 1 DHL 197121 4431345 Nov 21 16:58 ../../build/signaling-linux-amd64
+ 7f 45 4c 46
+ELF 魔数: 7f454c46 (7f 45 4c 46 = \x7fELF) => ELF
+EI_CLASS: 2 (2 = 64 位)
+EI_DATA: 1 (1 = 小端)
+e_type: 2 (2 = ET_EXEC, 3 = ET_DYN/PIE)
+e_machine: 62 (62 = EM_X86_64)
+=> 判定: Linux/amd64 ELF 可执行文件

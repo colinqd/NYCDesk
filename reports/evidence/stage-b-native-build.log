@@ -1,0 +1,94 @@
+### 1) 全新 configure（Debug，Ninja）
+-- The CXX compiler identification is GNU 16.1.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: C:/Users/DHL/AppData/Local/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe/mingw64/bin/c++.exe - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (1.5s)
+-- Generating done (0.1s)
+-- Build files have been written to: D:/MyProg/NYCDesk/build/native-verify
+configure_exit=0
+
+### 2) 构建
+[1/17] Building CXX object common/CMakeFiles/nycdesk_common.dir/src/clock.cpp.obj
+[2/17] Building CXX object common/CMakeFiles/nycdesk_common.dir/src/capture_ladder.cpp.obj
+[3/17] Building CXX object common/CMakeFiles/nycdesk_common.dir/src/black_frame.cpp.obj
+[4/17] Building CXX object common/CMakeFiles/nycdesk_common.dir/src/profile_config.cpp.obj
+[5/17] Building CXX object common/CMakeFiles/nycdesk_common.dir/src/session_state.cpp.obj
+[6/17] Building CXX object common/CMakeFiles/nycdesk_common.dir/src/display_map.cpp.obj
+[7/17] Building CXX object CMakeFiles/nycdesk_tests.dir/D_/MyProg/NYCDesk/tests/native/run_tests.cpp.obj
+[8/17] Building CXX object CMakeFiles/nycdesk_tests.dir/D_/MyProg/NYCDesk/tests/native/black_frame_test.cpp.obj
+[9/17] Building CXX object CMakeFiles/nycdesk_tests.dir/D_/MyProg/NYCDesk/tests/native/types_test.cpp.obj
+[10/17] Building CXX object CMakeFiles/nycdesk_tests.dir/D_/MyProg/NYCDesk/tests/native/profile_config_test.cpp.obj
+[11/17] Building CXX object common/CMakeFiles/nycdesk_common.dir/src/frame_assembler.cpp.obj
+[12/17] Building CXX object CMakeFiles/nycdesk_tests.dir/D_/MyProg/NYCDesk/tests/native/frame_assembler_test.cpp.obj
+[13/17] Building CXX object CMakeFiles/nycdesk_tests.dir/D_/MyProg/NYCDesk/tests/native/session_state_test.cpp.obj
+[14/17] Building CXX object CMakeFiles/nycdesk_tests.dir/D_/MyProg/NYCDesk/tests/native/capture_ladder_test.cpp.obj
+[15/17] Linking CXX static library common\libnycdesk_common.a
+[16/17] Building CXX object CMakeFiles/nycdesk_tests.dir/D_/MyProg/NYCDesk/tests/native/display_map_test.cpp.obj
+[17/17] Linking CXX executable nycdesk_tests.exe
+build_exit=0
+
+### 3) ctest
+Test project D:/MyProg/NYCDesk/build/native-verify
+    Start 1: types
+1/8 Test #1: types ............................   Passed    0.12 sec
+    Start 2: black_frame
+2/8 Test #2: black_frame ......................   Passed    0.02 sec
+    Start 3: capture_ladder
+3/8 Test #3: capture_ladder ...................   Passed    0.02 sec
+    Start 4: display_map
+4/8 Test #4: display_map ......................   Passed    0.02 sec
+    Start 5: frame_assembler
+5/8 Test #5: frame_assembler ..................   Passed    0.02 sec
+    Start 6: session_state
+6/8 Test #6: session_state ....................   Passed    0.02 sec
+    Start 7: profile_config
+7/8 Test #7: profile_config ...................   Passed    0.02 sec
+    Start 8: all_suites
+8/8 Test #8: all_suites .......................   Passed    0.02 sec
+
+100% tests passed, 0 tests failed out of 8
+
+Total Test time (real) =   0.30 sec
+
+### 4) 全新 configure + 构建（-DNYCDESK_WERROR=ON，Debug）
+-- The CXX compiler identification is GNU 16.1.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: C:/Users/DHL/AppData/Local/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe/mingw64/bin/c++.exe - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (1.4s)
+-- Generating done (0.1s)
+-- Build files have been written to: D:/MyProg/NYCDesk/build/native-werror-verify
+configure_exit=0
+
+### 5) WERROR 构建日志：告警/错误计数
+warning_count=0
+error_count=0
+
+### 6) 编译命令确认 -Werror 生效（build.ninja 里的 FLAGS）
+-Wall -Wextra -Wpedantic -Werror
+-Wall -Wextra -Wpedantic -Werror
+-Wall -Wextra -Wpedantic -Werror
+count_in_ninja=15
+
+100% tests passed, 0 tests failed out of 8
+
+Total Test time (real) =   0.29 sec
+
+### 7) 逐套件用例数与总数
+types            用例 9 个，失败 0 个，断言失败 0 处
+black_frame      用例 15 个，失败 0 个，断言失败 0 处
+capture_ladder   用例 13 个，失败 0 个，断言失败 0 处
+display_map      用例 14 个，失败 0 个，断言失败 0 处
+frame_assembler  用例 15 个，失败 0 个，断言失败 0 处
+session_state    用例 14 个，失败 0 个，断言失败 0 处
+profile_config   用例 8 个，失败 0 个，断言失败 0 处
+--- 全量 ---
+
+用例 86 个，失败 0 个，断言失败 0 处
+--- --list 计数 ---
+86

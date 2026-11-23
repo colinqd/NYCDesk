@@ -1,0 +1,167 @@
+# native/win_media —— Windows 平台媒体层（WGC / DXGI / GDI 捕获 + SendInput 注入）
+#
+# 为什么是一个**独立工程**，而不是 native/CMakeLists.txt 的子目录：
+#   native/ 顶层工程用 GCC/MinGW 口径（-Wall -Wextra -Wpedantic [-Werror]）构建 common 与单测，
+#   而这里必须是 MSVC（WGC 要 Windows SDK 的 ABI 头 + windowsapp.lib）。两者混在一个工程里，
+#   任何一方改编译选项都会打到另一方 —— 典型事故：cl 把 `-Wall` 解释成 `/Wall`（全量告警），
+#   一旦再叠 `/WX`，common 里 GCC 认为完全正常的代码会全变成错误。
+#   所以本工程独立，由 tools/build/build_win_media.sh 构建，且**默认 OFF**：
+#   谁都不会因为敲了一次 `cmake -S native` 就把 MSVC 依赖拖进 MinGW 构建。
+#
+# 用法（仓库根执行）：
+#   bash tools/build/build_win_media.sh
+# 或手动：
+#   cmake -S native/win_media -B build/win_media -G Ninja \
+#         -DNYCDESK_WIN_MEDIA=ON -DCMAKE_BUILD_TYPE=Release
+#   cmake --build build/win_media
+
+cmake_minimum_required(VERSION 3.20)
+
+# 作为独立工程时自己声明 project()；被别的工程 add_subdirectory 时沿用上层。
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  project(nycdesk_win_media LANGUAGES CXX)
+endif()
+
+option(NYCDESK_WIN_MEDIA "构建 Windows 平台媒体层（仅 MSVC + Windows SDK 10）" OFF)
+if(NOT NYCDESK_WIN_MEDIA)
+  message(STATUS "NYCDESK_WIN_MEDIA=OFF → 跳过 native/win_media（默认不构建，避免污染 MinGW 工程）")
+  return()
+endif()
+
+if(NOT MSVC)
+  message(FATAL_ERROR
+    "native/win_media 只能用 MSVC 构建：WGC 需要 Windows SDK 10 的 ABI 头"
+    "（windows.graphics.capture.h / *.interop.h）与 windowsapp.lib。"
+    "MinGW 没有这些头，也不该有 —— 平台层的捕获实现按平台选编译器是正常做法。")
+endif()
+
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "native/win_media 只支持 x64（WGC 的帧池与 DXGI 复制在 32 位下行为不同，本交付不覆盖）")
+endif()
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "构建类型（默认 Release）" FORCE)
+endif()
+
+set(NYCDESK_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+set(NYCDESK_PROBE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/hil/gcad0/probe")
+set(NYCDESK_TEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/native")
+set(NYCDESK_COMMON_INCLUDE "${NYCDESK_COMMON_DIR}/include")
+
+# 平台代码与探针统一的口径：
+#   /W4        四级告警（MSVC 的「认真」档）
+#   /WX        告警即错误（零告警是硬要求，不能靠人肉看日志）
+#   /permissive- 严格标准一致性（避免 MSVC 私有扩展悄悄通过）
+#   /utf-8     源文件是 UTF-8 无 BOM；中文注释在 GBK 代码页(936)下会报 C4819 并直接 /WX 失败
+#   /EHsc      WRL 的 ComPtr 与 std::vector 需要标准异常模型
+set(NYCDESK_MSVC_FLAGS /W4 /WX /permissive- /utf-8 /EHsc)
+
+# ---------------------------------------------------------------------------
+# 公共逻辑库（只编 black_frame.cpp + json/json.cpp）
+# ---------------------------------------------------------------------------
+# 探针需要「非黑像素比 / 平均 luma」，这是 native/common 的既有实现
+# （native/common/src/black_frame.cpp，带单测）。黑帧判定**绝不能**在平台层或探针里重写：
+# 两份阈值口径必然漂移，而「远程画面是不是黑的」正是 G0 的判据本身。
+# json.cpp 也要编进来：它是**产品代码**（P1-2 的协议编解码依赖它），而发布构建走 MSVC，
+# 只在 MinGW 上验过等于没验——/W4 /WX 下的告警口径和 g++ 不是一套。
+# 其余 common 文件（阶梯/会话/装配）与平台层无关，平台层只用头文件里的类型，故不编进来。
+add_library(nycdesk_common STATIC
+  ${NYCDESK_COMMON_DIR}/src/black_frame.cpp
+  ${NYCDESK_COMMON_DIR}/src/json/json.cpp
+  # P1-3 起加入：传输层与两个 runner 是**产品代码**，发布构建走 MSVC，
+  # 只在 MinGW 上验过等于没验（/W4 与 -Wall 不是一套告警）。
+  ${NYCDESK_COMMON_DIR}/src/clock.cpp
+  ${NYCDESK_COMMON_DIR}/src/transport/framing.cpp
+  ${NYCDESK_COMMON_DIR}/src/transport/channel.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp
+)
+target_include_directories(nycdesk_common PUBLIC ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(nycdesk_common PRIVATE ${NYCDESK_MSVC_FLAGS})
+
+# ---------------------------------------------------------------------------
+# 平台层（唯一导出符号 CreateMediaEngine）
+# ---------------------------------------------------------------------------
+add_library(nycdesk_win_media STATIC
+  socket_win.cpp
+  display_win.cpp
+  media_engine.cpp
+  capture_wgc.cpp
+  capture_dxgi.cpp
+  capture_gdi.cpp
+  input_win.cpp
+)
+target_include_directories(nycdesk_win_media
+  PUBLIC ${NYCDESK_COMMON_INCLUDE}
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_compile_options(nycdesk_win_media PRIVATE ${NYCDESK_MSVC_FLAGS})
+
+# 链接的系统库逐个对应一个能力，缺一个就是链接期未解析符号：
+#   d3d11 / dxgi      —— 设备、纹理、桌面复制
+#   windowsapp        —— WinRT 激活工厂与 WindowsCreateString（WGC 走 ABI 调用）
+#   user32 / gdi32    —— 显示器枚举、BitBlt、SendInput
+#   shcore            —— GetDpiForMonitor
+#   ole32             —— RoInitialize 相关的 COM 基础设施
+target_link_libraries(nycdesk_win_media
+  PUBLIC
+    nycdesk_common
+    d3d11 dxgi windowsapp user32 gdi32 shcore ole32 ws2_32
+)
+
+# ---------------------------------------------------------------------------
+# 生成物 / JSON 的 MSVC 编译门禁（只编不链，源码在 tests/ 下）
+# ---------------------------------------------------------------------------
+# P1-2 的生成物（protocol_codec_gen.hpp）在 MinGW 下验过，但发布构建是 MSVC，
+# /W4 与 -Wall 的判定不是一套。这个 target 只为了让它们在 /W4 /WX 下真正编一遍
+# （只 include 不调用，编译器不会编 inline 函数体，所以那个 TU 里取了函数地址）。
+add_library(nycdesk_codec_compile_check OBJECT ${NYCDESK_TEST_DIR}/codec_compile_check.cpp)
+target_include_directories(nycdesk_codec_compile_check PRIVATE ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(nycdesk_codec_compile_check PRIVATE ${NYCDESK_MSVC_FLAGS})
+
+# ---------------------------------------------------------------------------
+# 捕获探针（源码在 tests/ 下，不在平台目录里）
+# ---------------------------------------------------------------------------
+# 为什么探针不进平台目录：它是**测量工具**，会打印 JSON、写 BMP、造激励窗口，
+# 这些都是测试代码，放进平台目录会直接违反「平台层只允许 OS API」的边界规则。
+add_executable(win_capture_probe ${NYCDESK_PROBE_DIR}/win_capture_probe.cpp)
+target_include_directories(win_capture_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(win_capture_probe PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(win_capture_probe PRIVATE nycdesk_win_media)
+
+# 不打印 SDK 版本：CMAKE_SYSTEM_VERSION 是生成器给的默认值（本机 10.0.26200），
+# 而真正被用的是 INCLUDE 里的那个（10.0.26100）—— 打印错的那个比不打印更糟。
+# 真实 SDK 由 tools/build/build_win_media.sh 扫目录得到并打印。
+message(STATUS "win_media: MSVC toolset ${MSVC_TOOLSET_VERSION} / ${CMAKE_BUILD_TYPE} / x64")
+# ---------------------------------------------------------------------------
+# 双薄壳（P1-3）：nycdesk_host / nycdesk_client
+# ---------------------------------------------------------------------------
+# 为什么编在这一个工程里、而不是 native/host、native/client 各建一个 CMake 工程：
+#   三个工程就要各抄一遍 /W4 /WX /permissive- /utf-8 /EHsc 与 INCLUDE/LIB 拼装，
+#   而这三份一定会漂移（典型症状：某个 shell 报了告警但没人看，因为它的工程没人跑）。
+#   源码仍然分目录（native/host/main.cpp、native/client/main.cpp），main() 各自 ≤150 行。
+#   产物统一落在 build/win_media/ —— 验收命令与联调脚本都依赖这个路径。
+set(NYCDESK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+add_executable(nycdesk_host ${NYCDESK_ROOT}/native/host/main.cpp)
+add_executable(nycdesk_client ${NYCDESK_ROOT}/native/client/main.cpp)
+foreach(shell nycdesk_host nycdesk_client)
+  target_include_directories(${shell} PRIVATE ${NYCDESK_COMMON_INCLUDE})
+  target_compile_options(${shell} PRIVATE ${NYCDESK_MSVC_FLAGS})
+  # socket_win.cpp 在 nycdesk_win_media 里，ws2_32 由它的 PUBLIC 链接带下来；
+  # 这里显式写一遍，避免以后有人把 platform lib 拆开时静默失去链接依赖。
+  target_link_libraries(${shell} PRIVATE nycdesk_win_media nycdesk_common ws2_32)
+endforeach()
+
+# ---------------------------------------------------------------------------
+# Windows 侧的传输层一致性检查（编译期）
+# ---------------------------------------------------------------------------
+# tests/native/transport_smoke_check.cpp 只做 static_assert 与取函数地址，
+# 目的是让「common 的声明」与「平台的实现」在 /W4 /WX 下必须**同时**成立
+# （比如 OpenListener 的签名一旦改了，这个 TU 立刻编不过，而不是等到链接期）。
+add_library(nycdesk_transport_compile_check OBJECT ${NYCDESK_TEST_DIR}/transport_smoke_check.cpp)
+target_include_directories(nycdesk_transport_compile_check PRIVATE ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(nycdesk_transport_compile_check PRIVATE ${NYCDESK_MSVC_FLAGS})

@@ -1,0 +1,23 @@
+Test project D:/MyProg/NYCDesk/build/native-qa
+    Start 1: types
+1/9 Test #1: types ............................   Passed    0.02 sec
+    Start 2: black_frame
+2/9 Test #2: black_frame ......................   Passed    0.02 sec
+    Start 3: capture_ladder
+3/9 Test #3: capture_ladder ...................   Passed    0.02 sec
+    Start 4: display_map
+4/9 Test #4: display_map ......................   Passed    0.02 sec
+    Start 5: frame_assembler
+5/9 Test #5: frame_assembler ..................   Passed    0.02 sec
+    Start 6: session_state
+6/9 Test #6: session_state ....................   Passed    0.02 sec
+    Start 7: profile_config
+7/9 Test #7: profile_config ...................   Passed    0.02 sec
+    Start 8: protocol_header
+8/9 Test #8: protocol_header ..................   Passed    0.02 sec
+    Start 9: all_suites
+9/9 Test #9: all_suites .......................   Passed    0.02 sec
+
+100% tests passed, 0 tests failed out of 9
+
+Total Test time (real) =   0.20 sec

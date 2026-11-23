@@ -1,0 +1,407 @@
+# NYCDesk 协议单一事实源 —— 会话消息 + 信令消息 + 媒体包头 + 枚举 + 常量
+#
+# ★ 本文件是协议的唯一可机读定义。改协议只改这里，然后：
+#     python protocol/codegen/gen.py && python protocol/codegen/gen.py --check
+#   禁止在任何语言里手写第二份消息结构体 / 枚举 / 常量（tools/ci/contract_check.py 拦截）。
+#
+# 生成器依赖的键路径（不得改名）：
+#   [meta] protocol_version / schema_rev / generator_version
+#   [constants] 端口、心跳、媒体包头大小、最大分片载荷
+#   [enums] <EnumName> = ["Value0", "Value1", ...]
+#   [struct.<Name>] + [struct.<Name>.fields] 内联表 { type=..., required=..., doc=... }
+#   [session.<name>] / [signaling.<name>]  + .fields
+#   [media.header] size + .fields（offset 相邻、无洞、无重叠）
+#
+# 类型词汇表（三语言生成器共用）：
+#   u8 u16 u32 u64 i16 i32 f32 bool string bytes
+#   enum:<EnumName>      生成语言原生枚举（wire 值为枚举名）
+#   list<<ElemType>>     元素可为标量 / enum:X / struct:X
+
+[meta]
+protocol_version = 1
+schema_rev = "2"
+generator_version = "1"
+
+[constants]
+control_port_tcp = 24800
+media_port_udp = 24801
+signaling_port = 3000
+heartbeat_ms = 3000
+heartbeat_miss = 3
+reconnect_backoff_ms = [500, 5000]
+media_header_size = 16
+max_fragment_payload = 1200
+# P1-2 起追加（P1-6 输入通道消费）：Set 1 扫描码的 E0 前缀标志位。
+# 编码约定见 docs/contracts.md §4：scan_code 低字节是 Set 1 扫描码，
+# bit8（= 本常量）置位表示 E0 前缀（如 Left = 0x014B、小键盘 Enter = 0x011C）。
+# ⚠ 不是 0xE04B：E0 是前缀**字节**，这里折叠成一位标志，所以 0x4B | 0x0100 = 0x014B。
+# 平台层禁止写这个字面量（boundary 规则），必须用本常量。
+scancode_extended_bit = 256
+
+# P1-3 起追加（TCP framing 消费）：单条消息载荷的**硬上限**（字节，不含 4 字节长度前缀）。
+#
+# 为什么必须放进 protocol.toml 而不是各端各写一个 1<<20：
+#   超长消息在一端被拒、另一端被接受时，故障表现是「只在发大消息时偶发断链」，
+#   而且断在接收方的解析层、报错点离原因很远。三端（Go 信令 / C++ host / C++ client）
+#   必须用**同一个数字**，所以它和心跳一样是协议常量。
+# 取 1 MiB 的依据：P1 最大消息是 Video 帧头 + 关键帧分片元数据，远小于 1 MiB；
+# 上限的作用是让「长度字段被污染」立刻变成可诊断的拒收，而不是让进程去申请 2 GB。
+max_message_bytes = 1048576
+
+[enums]
+Platform = ["Windows", "Linux", "Android"]
+Role = ["Host", "Client"]
+ProfileId = ["Office", "Cad"]
+Codec = ["H264", "H265", "Av1", "Raw"]
+Chroma = ["Yuv420", "Yuv444"]
+InputMode = ["Absolute", "Relative"]
+InputKind = ["MouseMove", "MouseButton", "MouseWheel", "Key", "ReleaseAll"]
+# None 是哨兵零值：kind != MouseButton 的事件（如 Key/Wheel）不该带一个假的按钮语义。
+# 规则：只有「零值在语义上确实是'无'」的枚举才加哨兵；Codec/Chroma/InputMode 的首个成员
+# 本身就是合理默认值，不加 Auto（见 protocol/README.md「枚举零值」）。
+MouseButton = ["None", "Left", "Right", "Middle", "X1", "X2"]
+MediaKind = ["Video", "Audio", "Control"]
+MediaFlags = ["Keyframe", "EndOfFrame", "Fec", "Encrypted"]
+KeyframeReason = ["Start", "Gap", "Nack", "UserRequest", "Recovery"]
+
+# ---------------------------------------------------------------------------
+# 公共结构体（消息字段里以 list<Candidate> 引用）
+# ---------------------------------------------------------------------------
+
+[struct.Candidate]
+doc = "候选地址（ICE-like）：信令交换的直连候选，主控端按 priority 降序尝试"
+
+[struct.Candidate.fields]
+addr = { type = "string", required = true, doc = "IPv4/IPv6 字面量或域名" }
+port = { type = "u16", required = true, doc = "UDP/TCP 端口" }
+priority = { type = "u32", doc = "候选优先级，数值越大越优先" }
+proto = { type = "string", doc = "传输协议：udp / tcp" }
+kind = { type = "string", doc = "候选类型：host / srflx / relay" }
+
+[struct.DeviceInfo]
+doc = "设备公开信息：**只含对端建连必需的字段**（禁止 addr / last_seen 等服务器内部状态）"
+
+[struct.DeviceInfo.fields]
+device_id = { type = "string", required = true, doc = "设备稳定标识" }
+pub_key = { type = "bytes", doc = "设备公钥（P1 起用于 PAKE 绑定）" }
+profile = { type = "string", doc = "当前 profile 名（office / cad）" }
+capabilities = { type = "list<string>", doc = "设备能力位" }
+
+# ---------------------------------------------------------------------------
+# 会话消息（控制协议 v1）：id 1..10
+# ---------------------------------------------------------------------------
+
+[session.hello]
+id = 1
+direction = "both"
+encoding = "json"
+doc = "HELLO：会话握手，双向交换协议版本、平台与能力位"
+
+[session.hello.fields]
+version = { type = "u16", required = true, doc = "协议版本，当前为 protocol_version" }
+platform = { type = "enum:Platform", required = true, doc = "对端平台" }
+capabilities = { type = "list<string>", doc = "能力位字符串列表，如 h264 / clipboard / file" }
+device_name = { type = "string", doc = "对端显示的设备名（人类可读）" }
+device_id = { type = "string", doc = "稳定设备标识（与信令 register 同一 ID）" }
+
+[session.auth_challenge]
+id = 2
+direction = "server_to_client"
+encoding = "json"
+doc = "AUTH_CHALLENGE：被控端下发认证挑战（salt/nonce/迭代次数）"
+
+[session.auth_challenge.fields]
+method = { type = "string", required = true, doc = "认证方法：pake / password" }
+salt = { type = "bytes", required = true, doc = "KDF 盐（base64 编码后进入 JSON）" }
+iterations = { type = "u32", required = true, doc = "KDF 迭代次数" }
+nonce = { type = "bytes", doc = "一次性挑战随机数" }
+
+[session.auth_response]
+id = 3
+direction = "client_to_server"
+encoding = "json"
+doc = "AUTH_RESPONSE：主控端回送认证证明"
+
+[session.auth_response.fields]
+device_id = { type = "string", required = true, doc = "主控端设备标识" }
+proof = { type = "bytes", required = true, doc = "PAKE/密码派生证明" }
+version = { type = "u16", required = true, doc = "主控端协议版本，用于 VERSION_UNSUPPORTED 判定" }
+
+[session.start]
+id = 4
+direction = "both"
+encoding = "json"
+doc = "START：认证通过后请求开始会话，携带角色、profile 与目标显示器"
+
+[session.start.fields]
+session_id = { type = "string", required = true, doc = "会话标识（信令侧 connect 分配）" }
+role = { type = "enum:Role", required = true, doc = "本端角色：Host 被控 / Client 主控" }
+profile = { type = "enum:ProfileId", required = true, doc = "性能 profile，仅此一处读取参数表" }
+display_id = { type = "u32", doc = "目标显示器 ID，0 表示主屏" }
+width = { type = "u16", doc = "期望画面宽（像素）" }
+height = { type = "u16", doc = "期望画面高（像素）" }
+
+[session.config]
+id = 5
+direction = "both"
+encoding = "json"
+doc = "CONFIG：profile 参数表下发（分辨率/码率/编码器/输入模式），运行中可重协商"
+
+[session.config.fields]
+profile = { type = "enum:ProfileId", required = true, doc = "本配置来自哪个 profile" }
+max_width = { type = "u16", doc = "最大编码宽度" }
+max_height = { type = "u16", doc = "最大编码高度" }
+fps = { type = "u16", doc = "目标帧率" }
+bitrate_kbps = { type = "u32", doc = "目标码率（kbps，CBR）" }
+codec = { type = "enum:Codec", doc = "首选编码器" }
+chroma = { type = "enum:Chroma", doc = "色度采样（CAD 可选 4:4:4）" }
+input_mode = { type = "enum:InputMode", doc = "输入模式：绝对坐标 / 相对鼠标" }
+use_udp = { type = "bool", doc = "媒体是否走 UDP（false 表示 TCP 承载）" }
+keyframe_interval = { type = "u16", doc = "关键帧间隔（帧数）" }
+
+[session.input]
+id = 6
+direction = "client_to_server"
+encoding = "json"
+doc = "INPUT：输入事件（鼠标绝对/相对、按键、滚轮、修饰键）"
+
+[session.input.fields]
+kind = { type = "enum:InputKind", required = true, doc = "输入事件类型" }
+seq = { type = "u32", required = true, doc = "单调递增序号，用于乱序丢弃" }
+x = { type = "i32", doc = "绝对坐标 X（物理像素，允许负值：左副屏）" }
+y = { type = "i32", doc = "绝对坐标 Y（物理像素，允许负值：上副屏）" }
+dx = { type = "i32", doc = "相对位移 X" }
+dy = { type = "i32", doc = "相对位移 Y" }
+button = { type = "enum:MouseButton", doc = "鼠标键（kind=MouseButton 时有效）" }
+down = { type = "bool", doc = "按下为 true，抬起为 false" }
+wheel = { type = "i16", doc = "滚轮增量（120 的倍数）" }
+scan_code = { type = "u16", doc = "键盘扫描码（kind=Key 时有效）" }
+modifiers = { type = "u16", doc = "修饰键位掩码：Ctrl/Alt/Shift/Meta" }
+display_id = { type = "u32", doc = "坐标所属显示器 ID" }
+
+[session.keyframe_request]
+id = 7
+direction = "client_to_server"
+encoding = "json"
+doc = "KEYFRAME_REQUEST：请求立即关键帧（丢包/回退/重连后）"
+
+[session.keyframe_request.fields]
+reason = { type = "enum:KeyframeReason", required = true, doc = "请求原因" }
+frame_id = { type = "u32", doc = "触发请求的帧号，0 表示未知" }
+
+[session.stats]
+id = 8
+direction = "both"
+encoding = "json"
+doc = "STATS：会话统计，用于长稳日志与门禁指标（fps/rtt/frame_gap_p95/ladder_level/misses）"
+
+[session.stats.fields]
+fps = { type = "u16", doc = "实测帧率" }
+bitrate_kbps = { type = "u32", doc = "实测码率" }
+rtt_ms = { type = "u16", doc = "往返时延" }
+frame_gap_p95_ms = { type = "u16", doc = "帧间隔 p95" }
+dropped_frames = { type = "u32", doc = "累计丢帧数" }
+ladder_level = { type = "u8", doc = "当前捕获阶梯级别（0=WGC 显示器 … 3=GDI）" }
+black_frames = { type = "u32", doc = "累计判定黑帧数" }
+misses = { type = "u8", doc = "连续未收到心跳次数" }
+
+[session.bye]
+id = 9
+direction = "both"
+encoding = "json"
+doc = "BYE：正常结束会话（对端应释放资源且不再重连）"
+
+[session.bye.fields]
+code = { type = "string", doc = "结束原因码，取值见 errors.toml 的 ErrorCode" }
+reason = { type = "string", doc = "人类可读原因" }
+
+[session.error]
+id = 10
+direction = "both"
+encoding = "json"
+doc = "ERROR：会话内错误回报（fatal=true 表示会话不可继续）"
+
+[session.error.fields]
+code = { type = "string", required = true, doc = "ErrorCode 字符串，取值见 errors.toml" }
+message = { type = "string", doc = "人类可读补充说明" }
+retry_after_ms = { type = "u32", doc = "建议重试间隔（RATE_LIMITED 必填）" }
+fatal = { type = "bool", doc = "是否终止会话" }
+
+# ---------------------------------------------------------------------------
+# 信令消息：id 101..112（与 session 共用同一 MsgID 空间）
+#
+# 请求/应答成对约定（QA F1）：凡是服务器要回一条 body 的消息，都必须有**自己的** reply 消息，
+# 禁止「借用请求 id + 另一套结构体」回包——那等于在 schema 之外存在第二份协议。
+#   register  -> register_reply
+#   lookup    -> lookup_reply
+#   connect   -> connect_reply
+#   candidate -> candidate_reply
+#   ping      -> ping_reply
+#   relay     -> 无 reply：RELAY 本身就是 server→client 的授权推送（不是请求），
+#                它的字段（addr/port/token/expires_at_ms）已经完整定义在 [signaling.relay] 里。
+#
+# 回包字段纪律：只暴露对端**建立会话所必需**的信息。
+#   * 禁止 last_seen / addr（服务器内部状态与对端观测地址，泄漏即隐私与安全风险）；
+#   * 字段名一律 snake_case（wire 上不得出现 PascalCase 键）；
+#   * device 的公开字段收敛到 [struct.DeviceInfo]，与 registry 的内部 Device 结构隔离。
+# ---------------------------------------------------------------------------
+
+[signaling.register]
+id = 101
+direction = "client_to_server"
+encoding = "json"
+doc = "REGISTER：设备向信令服务器注册，返回一次性配对码"
+
+[signaling.register.fields]
+device_id = { type = "string", required = true, doc = "设备稳定标识" }
+pub_key = { type = "bytes", required = true, doc = "设备公钥（P1 起用于 PAKE 绑定）" }
+candidates = { type = "list<Candidate>", doc = "本机候选地址列表" }
+capabilities = { type = "list<string>", doc = "设备能力位" }
+profile = { type = "string", doc = "当前 profile 名（office / cad）" }
+
+[signaling.lookup]
+id = 102
+direction = "client_to_server"
+encoding = "json"
+doc = "LOOKUP：凭配对码查询被控设备（配对码一次性，10 分钟后过期）"
+
+[signaling.lookup.fields]
+code = { type = "string", required = true, doc = "6 位数字配对码" }
+requester_addr = { type = "string", doc = "请求方地址，用于限流与审计" }
+
+[signaling.connect]
+id = 103
+direction = "both"
+encoding = "json"
+doc = "CONNECT：请求在两端之间建立会话（服务器分配 session_id）"
+
+[signaling.connect.fields]
+session_id = { type = "string", required = true, doc = "会话标识" }
+device_id = { type = "string", doc = "目标设备标识" }
+remote_addr = { type = "string", doc = "对端观测到的公网地址" }
+
+[signaling.candidate]
+id = 104
+direction = "both"
+encoding = "json"
+doc = "CANDIDATE：双向交换候选（打洞阶段）"
+
+[signaling.candidate.fields]
+session_id = { type = "string", required = true, doc = "会话标识" }
+addr = { type = "string", required = true, doc = "候选地址" }
+port = { type = "u16", required = true, doc = "候选端口" }
+proto = { type = "string", doc = "udp / tcp" }
+kind = { type = "string", doc = "host / srflx / relay" }
+priority = { type = "u32", doc = "候选优先级" }
+
+[signaling.relay]
+id = 105
+direction = "server_to_client"
+encoding = "json"
+doc = "RELAY：打洞失败时下发中继授权（TURN 外置，P2 起启用）"
+
+[signaling.relay.fields]
+session_id = { type = "string", required = true, doc = "会话标识" }
+addr = { type = "string", required = true, doc = "中继地址" }
+port = { type = "u16", required = true, doc = "中继端口" }
+token = { type = "string", required = true, doc = "中继鉴权令牌，短时有效" }
+expires_at_ms = { type = "u64", doc = "过期时间（Unix 毫秒）" }
+
+[signaling.ping]
+id = 106
+direction = "both"
+encoding = "json"
+doc = "PING：心跳（3s 间隔，连续 3 次缺失判超时，由 Sweep 清理）"
+
+[signaling.ping.fields]
+nonce = { type = "u64", required = true, doc = "回显用随机数" }
+sent_at_ms = { type = "u64", doc = "发送时间（Unix 毫秒），用于 RTT 估算" }
+
+[signaling.error]
+id = 107
+direction = "server_to_client"
+encoding = "json"
+doc = "ERROR：信令错误回报（含 RATE_LIMITED 的 retry_after_ms）"
+
+[signaling.error.fields]
+code = { type = "string", required = true, doc = "ErrorCode 字符串，取值见 errors.toml" }
+message = { type = "string", doc = "人类可读补充说明" }
+retry_after_ms = { type = "u32", doc = "建议重试间隔（RATE_LIMITED 必填）" }
+
+# ---------------------------------------------------------------------------
+# 信令应答：id 108..112（与请求成对，见上方的「请求/应答成对约定」）
+# ---------------------------------------------------------------------------
+
+[signaling.register_reply]
+id = 108
+direction = "server_to_client"
+encoding = "json"
+doc = "REGISTER_REPLY：注册成功，下发一次性配对码与过期时间"
+
+[signaling.register_reply.fields]
+device_id = { type = "string", required = true, doc = "服务器确认的设备标识（与请求一致）" }
+pair_code = { type = "string", required = true, doc = "一次性 6 位数字配对码" }
+expires_at_ms = { type = "u64", doc = "配对码过期时间（Unix 毫秒）" }
+
+[signaling.lookup_reply]
+id = 109
+direction = "server_to_client"
+encoding = "json"
+doc = "LOOKUP_REPLY：配对码查询成功，返回被控设备的公开信息与候选"
+
+[signaling.lookup_reply.fields]
+# ⚠ generator TODO：device 是**结构体**字段，`required = true` 目前只被解析、不参与生成
+#   （model.required_fields 只覆盖 string / bytes / list / enum，标量 0/false 才是合法值那种）。
+#   这里先把元数据立起来：等生成器支持「结构体字段非空」校验后，这一行会自动生效。
+#   在那之前由 e2e 兜底（断言 lookup_reply 一定带 device 且键集合等于 DeviceInfo），
+#   兜底位置见 protocol/README.md 第 7 节「已知缺口」。
+device = { type = "DeviceInfo", required = true, doc = "被控设备公开信息（不含 addr / last_seen）" }
+candidates = { type = "list<Candidate>", doc = "被控设备候选地址列表" }
+expires_at_ms = { type = "u64", doc = "配对码/绑定过期时间（Unix 毫秒）" }
+
+[signaling.connect_reply]
+id = 110
+direction = "server_to_client"
+encoding = "json"
+doc = "CONNECT_REPLY：会话建立成功，回显服务器分配的会话标识"
+
+[signaling.connect_reply.fields]
+session_id = { type = "string", required = true, doc = "服务器确认的会话标识" }
+device_id = { type = "string", doc = "会话绑定的被控设备标识" }
+
+[signaling.candidate_reply]
+id = 111
+direction = "server_to_client"
+encoding = "json"
+doc = "CANDIDATE_REPLY：候选登记成功回执（候选本身的投递走对面的 CANDIDATE 推送）"
+
+[signaling.candidate_reply.fields]
+session_id = { type = "string", required = true, doc = "会话标识" }
+
+[signaling.ping_reply]
+id = 112
+direction = "server_to_client"
+encoding = "json"
+doc = "PING_REPLY：心跳应答，回显 nonce / sent_at_ms 供 RTT 估算"
+
+[signaling.ping_reply.fields]
+nonce = { type = "u64", required = true, doc = "回显请求的 nonce（必须逐字节相同）" }
+sent_at_ms = { type = "u64", doc = "回显请求的发送时间（Unix 毫秒）" }
+server_at_ms = { type = "u64", doc = "服务器处理时间（Unix 毫秒），用于单向延迟估算" }
+
+# ---------------------------------------------------------------------------
+# 媒体包头：固定 16 字节，小端序，offset 连续（0/1/2/4/8/10/12）
+# ---------------------------------------------------------------------------
+
+[media.header]
+size = 16
+doc = "媒体包头：所有 UDP/TCP 媒体分片的前 16 字节，小端序"
+
+[media.header.fields]
+version = { offset = 0, type = "u8", doc = "包头版本，当前 1" }
+kind = { offset = 1, type = "u8", doc = "媒体类型：0=Video 1=Audio 2=Control（见 MediaKind）" }
+flags = { offset = 2, type = "u16", doc = "标志位：bit0 Keyframe bit1 EndOfFrame bit2 Fec bit3 Encrypted（见 MediaFlags）" }
+frame_id = { offset = 4, type = "u32", doc = "帧序号，单调递增" }
+frag_index = { offset = 8, type = "u16", doc = "分片下标，从 0 开始" }
+frag_total = { offset = 10, type = "u16", doc = "该帧分片总数" }
+timestamp_ms = { offset = 12, type = "u32", doc = "采集时间戳（毫秒，单调时钟）" }

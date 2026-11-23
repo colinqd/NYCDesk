@@ -1,0 +1,55 @@
+// NYCDesk common 状态码：整个 native 层唯一的错误枚举。
+//
+// 纪律：不抛异常表达「可预期的失败」（初始化失败、超时、找不到），异常只留给不变量破坏。
+// 这样平台层、测试、状态机对失败路径的写法完全一致。
+
+#ifndef NYCDESK_COMMON_STATUS_HPP_
+#define NYCDESK_COMMON_STATUS_HPP_
+
+#include <cstdint>
+
+namespace nycdesk {
+
+enum class Status : std::uint8_t {
+  Ok = 0,
+  InvalidArgument = 1,
+  NotSupported = 2,
+  NotFound = 3,
+  Timeout = 4,
+  IoError = 5,
+  Internal = 6,
+  // 资源暂时不可用，**稍后重试可能成功**（例如发送队列满）。
+  // 与 IoError 的区别是语义，不是严重程度：IoError = 链路坏了，Busy = 链路好但这一侧没缓冲了。
+  // 调用方对 Busy 的正确反应是"稍后重发/丢弃低优先级消息"，对 IoError 是"断开重连"。
+  // 放在末尾（= 7）是为了不动既有的 0..6，序列化/日志里旧值语义不变。
+  Busy = 7,
+};
+
+// 稳定的可读名（日志/报告用；不要拿它做逻辑判断）。
+inline const char* StatusName(Status status) noexcept {
+  switch (status) {
+    case Status::Ok:
+      return "Ok";
+    case Status::InvalidArgument:
+      return "InvalidArgument";
+    case Status::NotSupported:
+      return "NotSupported";
+    case Status::NotFound:
+      return "NotFound";
+    case Status::Timeout:
+      return "Timeout";
+    case Status::IoError:
+      return "IoError";
+    case Status::Internal:
+      return "Internal";
+    case Status::Busy:
+      return "Busy";
+  }
+  return "Unknown";
+}
+
+inline constexpr bool IsOk(Status status) noexcept { return status == Status::Ok; }
+
+}  // namespace nycdesk
+
+#endif  // NYCDESK_COMMON_STATUS_HPP_

@@ -1,0 +1,63 @@
+# --- OS / editors ---
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
+.vscode/
+.idea/
+
+# --- Python（codegen / CI 门禁，仅 stdlib，不生成虚拟环境） ---
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- 构建产物 ---
+build/
+out/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+*.o
+*.obj
+*.a
+*.lib
+*.exe
+*.dll
+*.so
+*.dylib
+*.pdb
+*.ilk
+compile_commands.json
+
+# --- Go（信令服务器） ---
+server/signaling/**/*.test
+server/signaling/*.out
+server/signaling/coverage.txt
+
+# --- Dart / Flutter（本机不构建，仅忽略缓存目录） ---
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/flutter/
+*.iml
+
+# --- 生成物保护：可生成，但不得手改（改源 TOML 后重新生成） ---
+# 说明：生成物必须入库（三端消费），因此这里不忽略，只在此声明纪律。
+# protocol/gen/manifest.json
+# server/signaling/internal/protocol/*_gen.go
+# native/common/include/nycdesk/*_gen.hpp
+# apps/desktop_ui/lib/protocol/gen/*_gen.dart
+
+# --- 报告与临时文件 ---
+reports/*.tmp
+reports/*.log
+*.bak
+
+# --- Э�����ظ�֤�ݲ���⣨�� reports/evidence/gcad0-local ͬԴͬ���棬����� coord/verify_evidence.py��---
+reports/evidence/p1-hil/capture/*.bmp
+.screenshots/
+

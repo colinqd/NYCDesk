@@ -1,0 +1,180 @@
+// GDI 后端（CaptureLevel::GdiDesktop，最后的兜底）。
+//
+// 为什么兜底要留着：WGC 被策略禁用、DXGI 复制会话被占满（最多 4 个）、驱动不支持时，
+// 只有 BitBlt 几乎一定能把屏幕读出来。代价是全量重画 + 不含光标 + 不能抓受保护内容。
+//
+// 三条 GDI 特有的坑：
+//   1. 必须用 32bpp DIB section（BI_RGB）并且 biHeight 取**负数**（top-down）。
+//      正数会让 DIB 是 bottom-up，行序翻转，画面上下颠倒且 stride 方向相反；
+//   2. 进程未声明 DPI 感知时 BitBlt 抓的是缩放后的逻辑桌面（4K+150% 只抓到 2560 宽），
+//      所以 Init 里先 EnsureDpiAwareness；
+//   3. 屏幕 DC 覆盖的是**整个虚拟桌面**（含负坐标），源坐标必须用显示器的虚拟桌面原点，
+//      不能直接用 (0,0) —— 否则副屏在主屏左侧时抓的是主屏内容。
+//
+// 与 WGC 的语义差异：不含光标（cursor_baked 恒为 false），且每次 BitBlt 都产生一帧
+// （没有「内容变化才出帧」的概念）—— 上层不能靠 GDI 的帧率判断画面是否在变化。
+
+#include "win_internal.hpp"
+
+#include <algorithm>
+#include <vector>
+
+namespace nycdesk {
+namespace media {
+namespace win {
+
+GdiCapture::GdiCapture() noexcept = default;
+
+GdiCapture::~GdiCapture() { Shutdown(); }
+
+CaptureLevel GdiCapture::level() const noexcept { return CaptureLevel::GdiDesktop; }
+
+Status GdiCapture::Init(const CaptureRequest& request) {
+  Shutdown();
+  EnsureDpiAwareness();
+
+  const std::vector<MonitorRecord> monitors = EnumerateMonitors();
+  const MonitorRecord* target = FindMonitor(monitors, request.display_id);
+  if (target == nullptr) {
+    return Status::NotFound;
+  }
+  display_id_ = target->info.id;
+  origin_x_ = target->rect.left;
+  origin_y_ = target->rect.top;
+
+  const Status status = RecreateSurface(target->info.width, target->info.height);
+  if (!IsOk(status)) {
+    Shutdown();
+    return status;
+  }
+  return Status::Ok;
+}
+
+Status GdiCapture::RecreateSurface(std::uint32_t width, std::uint32_t height) {
+  if (width == 0 || height == 0) {
+    return Status::InvalidArgument;
+  }
+  if (width > 0x7FFF || height > 0x7FFF) {
+    // DIB 的宽高是 LONG，超过 32767 的虚拟屏（拼接墙）不在本层支持范围内，
+    // 与其截断出一个错位画面，不如显式拒绝。
+    return Status::NotSupported;
+  }
+
+  if (bits_ != nullptr && width_ == width && height_ == height) {
+    return Status::Ok;  // 尺寸没变，复用已有表面
+  }
+
+  if (screen_dc_ == nullptr) {
+    screen_dc_ = ::GetDC(nullptr);
+    if (screen_dc_ == nullptr) {
+      return Status::Internal;
+    }
+  }
+
+  if (memory_dc_ == nullptr) {
+    memory_dc_ = ::CreateCompatibleDC(screen_dc_);
+    if (memory_dc_ == nullptr) {
+      return Status::Internal;
+    }
+  }
+
+  if (bitmap_ != nullptr) {
+    if (previous_object_ != nullptr) {
+      ::SelectObject(memory_dc_, previous_object_);
+      previous_object_ = nullptr;
+    }
+    ::DeleteObject(bitmap_);
+    bitmap_ = nullptr;
+    bits_ = nullptr;
+  }
+
+  BITMAPINFO info{};
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = static_cast<LONG>(width);
+  // 负数 = top-down：行 0 就是屏幕最上面一行，直接和 FrameBuffer 的行主序对齐。
+  info.bmiHeader.biHeight = -static_cast<LONG>(height);
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  info.bmiHeader.biCompression = BI_RGB;
+
+  void* bits = nullptr;
+  HBITMAP bitmap = ::CreateDIBSection(screen_dc_, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (bitmap == nullptr || bits == nullptr) {
+    return Status::Internal;
+  }
+
+  previous_object_ = ::SelectObject(memory_dc_, bitmap);
+  bitmap_ = bitmap;
+  bits_ = bits;
+  width_ = width;
+  height_ = height;
+  return Status::Ok;
+}
+
+Status GdiCapture::Acquire(FrameBuffer* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  if (memory_dc_ == nullptr || bits_ == nullptr || bitmap_ == nullptr) {
+    return Status::NotFound;
+  }
+
+  // CAPTUREBLT：把分层窗口（部分游戏/叠加层）也画进来；少了它会漏抓这些内容。
+  const BOOL copied = ::BitBlt(memory_dc_, 0, 0, static_cast<int>(width_), static_cast<int>(height_), screen_dc_,
+                               origin_x_, origin_y_, SRCCOPY | CAPTUREBLT);
+  if (copied == FALSE) {
+    // BitBlt 失败只给 GetLastError（Win32 错误码，不是 HRESULT，不能拿 StatusFromHr 翻）。
+    // 常见原因：目标 DIB 被 GDI 回收、源坐标超出虚拟桌面、会话正被锁屏切换。
+    return Status::IoError;
+  }
+
+  const std::uint64_t now = NowMicros();
+  out->data = static_cast<std::uint8_t*>(bits_);
+  out->capacity = static_cast<std::size_t>(width_) * 4u * height_;
+  out->size = out->capacity;
+  out->width = static_cast<std::uint16_t>(std::min<std::uint32_t>(width_, 0xFFFFu));
+  out->height = static_cast<std::uint16_t>(std::min<std::uint32_t>(height_, 0xFFFFu));
+  out->stride = width_ * 4u;
+  out->format = PixelFmt::BGRA8;
+  out->display_id = display_id_;
+  out->timestamp_us = now;
+  out->cursor_baked = false;
+  return Status::Ok;
+}
+
+void GdiCapture::Release(FrameBuffer* frame) {
+  // DIB 的像素内存归 GDI 所有，Release 只清「有效字节数」，不动指针。
+  if (frame != nullptr) {
+    frame->size = 0;
+  }
+}
+
+std::vector<DisplayInfo> GdiCapture::EnumerateDisplays() const { return ToDisplayInfos(EnumerateMonitors()); }
+
+void GdiCapture::Shutdown() {
+  if (memory_dc_ != nullptr) {
+    if (previous_object_ != nullptr) {
+      ::SelectObject(memory_dc_, previous_object_);
+      previous_object_ = nullptr;
+    }
+    ::DeleteDC(memory_dc_);
+    memory_dc_ = nullptr;
+  }
+  if (bitmap_ != nullptr) {
+    ::DeleteObject(bitmap_);
+    bitmap_ = nullptr;
+  }
+  if (screen_dc_ != nullptr) {
+    ::ReleaseDC(nullptr, screen_dc_);
+    screen_dc_ = nullptr;
+  }
+  bits_ = nullptr;
+  width_ = 0;
+  height_ = 0;
+  origin_x_ = 0;
+  origin_y_ = 0;
+}
+
+}  // namespace win
+}  // namespace media
+}  // namespace nycdesk

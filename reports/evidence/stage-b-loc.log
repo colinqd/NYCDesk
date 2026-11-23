@@ -1,0 +1,16 @@
+| 分区 | 文件 | 代码行 |
+|---|---|---|
+| `native/common` 手写（src/*.cpp + include/**/*.hpp + CMakeLists） | 19 | 1425 |
+| `native/common` 生成物（*_gen.hpp） | 3 | 947 |
+| `tests/native` 自测（7 套件 + mini_test.hpp） | 9 | 1337 |
+| `server/signaling/internal` 手写（app/wire/registry） | 9 | 1197 |
+| `server/signaling/internal/protocol` 生成物（*_gen.go） | 4 | 828 |
+| `server/signaling/internal` 单测（*_test.go） | 7 | 1293 |
+| `server/signaling/cmd`（3 个入口） | 3 | 106 |
+| `server/signaling/test/e2e`（端到端） | 1 | 99 |
+| `server/signaling/test/harness`（共用夹具） | 1 | 106 |
+
+手写源码 = 1425+1197+106+106 = 2834
+生成物   = 947+828 = 1775
+测试代码 = 1337+1293+99 = 2729
+测试/手写源码 = 2729/2834 = 0.96

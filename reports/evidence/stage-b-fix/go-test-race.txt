@@ -1,0 +1,10 @@
+?   	nycdesk/signaling/cmd/signaling-linux	[no test files]
+?   	nycdesk/signaling/cmd/signaling-windows	[no test files]
+?   	nycdesk/signaling/cmd/signtool	[no test files]
+ok  	nycdesk/signaling/internal/app	1.654s
+?   	nycdesk/signaling/internal/protocol	[no test files]
+ok  	nycdesk/signaling/internal/registry	1.410s
+ok  	nycdesk/signaling/internal/wire	1.532s
+ok  	nycdesk/signaling/test/e2e	4.178s
+?   	nycdesk/signaling/test/harness	[no test files]
+ok  	nycdesk/signaling/test/qa	24.610s

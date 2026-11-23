@@ -1,0 +1,10 @@
+{"selftest":"switch","step":0,"level":"wgc-display","init":"Ok","frames":1,"last_acquire":"Timeout","fail_stage":"","fail_hr":"0x00000000"}
+{"selftest":"switch","step":1,"level":"gdi","init":"Ok","frames":20,"last_acquire":"Ok","fail_stage":"","fail_hr":"0x00000000"}
+{"selftest":"switch","step":2,"level":"dxgi","init":"NotSupported","frames":0,"last_acquire":"-","fail_stage":"DuplicateOutput","fail_hr":"0x887A0004"}
+{"selftest":"switch","step":3,"level":"gdi","init":"Ok","frames":20,"last_acquire":"Ok","fail_stage":"DuplicateOutput","fail_hr":"0x887A0004"}
+{"selftest":"switch","step":4,"level":"wgc-display","init":"Ok","frames":1,"last_acquire":"Timeout","fail_stage":"DuplicateOutput","fail_hr":"0x887A0004"}
+{"selftest":"input_absolute","u":0.00,"v":0.00,"expect":[0,0],"actual":[0,0],"delta":[0,0],"move":"Ok","ok":true}
+{"selftest":"input_absolute","u":0.50,"v":0.50,"expect":[960,540],"actual":[960,540],"delta":[0,0],"move":"Ok","ok":true}
+{"selftest":"input_absolute","u":1.00,"v":1.00,"expect":[1919,1079],"actual":[1919,1079],"delta":[0,0],"move":"Ok","ok":true}
+{"selftest":"input_relative","before_x":960,"after_plus40_x":1013,"after_minus40_x":928,"forward_delta":53,"backward_delta":-85,"note":"系统指针加速度未关闭，幅度不必等于 40","ok":true}
+{"selftest":"summary","failures":0}

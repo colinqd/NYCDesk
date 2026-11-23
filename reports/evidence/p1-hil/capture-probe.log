@@ -1,0 +1,41 @@
+﻿
+### diagnose
+{"diagnose":true,"pid":17580,"session_id":1,"window_station":"WinSta0","desktop":"Default","input_desktop":"Default","input_desktop_open":true,"input_desktop_error":0,"desktop_is_input":true,"remote_session":false,"system_dpi":96,"monitors":1,"virtual_width":1920,"virtual_height":1080}
+
+
+### level=wgc-display
+{"level":"wgc-display","width":1920,"height":1080,"frames":30,"fps":50.06,"non_black_ratio":0.9998,"mean_luma":231.01,"errors":0,"timeouts":0,"display_id":1,"cursor_baked":true,"border_required":false,"fail_stage":"","fail_hr":"0x00000000","bmp":"d:/MyProg/NYCDesk/reports/evidence/p1-hil/capture/wgc-display.bmp","detail":"","pattern_mismatch":-1,"pattern_checked":0}
+
+
+### level=gdi
+{"level":"gdi","width":1920,"height":1080,"frames":30,"fps":71.00,"non_black_ratio":0.9999,"mean_luma":231.30,"errors":0,"timeouts":0,"display_id":1,"cursor_baked":false,"border_required":false,"fail_stage":"","fail_hr":"0x00000000","bmp":"d:/MyProg/NYCDesk/reports/evidence/p1-hil/capture/gdi.bmp","detail":"","pattern_mismatch":-1,"pattern_checked":0}
+
+
+### level=dxgi
+{"level":"dxgi","width":0,"height":0,"frames":0,"fps":0.00,"non_black_ratio":0.0000,"mean_luma":0.00,"errors":1,"timeouts":0,"display_id":0,"cursor_baked":false,"border_required":false,"fail_stage":"DuplicateOutput","fail_hr":"0x887A0004","bmp":"","detail":"CaptureInit=NotSupported","pattern_mismatch":-1,"pattern_checked":0}
+
+
+### level=wgc-window(stimulus)
+{"level":"wgc-window","width":240,"height":180,"frames":30,"fps":28.20,"non_black_ratio":0.9998,"mean_luma":104.36,"errors":0,"timeouts":2,"display_id":0,"cursor_baked":true,"border_required":false,"fail_stage":"","fail_hr":"0x00000000","bmp":"d:/MyProg/NYCDesk/reports/evidence/p1-hil/capture/wgc-window.bmp","detail":"","pattern_mismatch":0,"pattern_checked":43200}
+
+
+### selftest
+{"selftest":"switch","step":0,"level":"wgc-display","init":"Ok","frames":20,"last_acquire":"Ok","fail_stage":"","fail_hr":"0x00000000"}
+{"selftest":"switch","step":1,"level":"gdi","init":"Ok","frames":20,"last_acquire":"Ok","fail_stage":"","fail_hr":"0x00000000"}
+{"selftest":"switch","step":2,"level":"dxgi","init":"NotSupported","frames":0,"last_acquire":"-","fail_stage":"DuplicateOutput","fail_hr":"0x887A0004"}
+{"selftest":"switch","step":3,"level":"gdi","init":"Ok","frames":20,"last_acquire":"Ok","fail_stage":"DuplicateOutput","fail_hr":"0x887A0004"}
+{"selftest":"switch","step":4,"level":"wgc-display","init":"Ok","frames":19,"last_acquire":"Ok","fail_stage":"DuplicateOutput","fail_hr":"0x887A0004"}
+{"selftest":"input_absolute","u":0.00,"v":0.00,"expect":[0,0],"actual":[0,0],"delta":[0,0],"move":"Ok","ok":true}
+{"selftest":"input_absolute","u":0.50,"v":0.50,"expect":[960,540],"actual":[960,540],"delta":[0,0],"move":"Ok","ok":true}
+{"selftest":"input_absolute","u":1.00,"v":1.00,"expect":[1919,1079],"actual":[1919,1079],"delta":[0,0],"move":"Ok","ok":true}
+{"selftest":"input_relative","before_x":960,"after_plus40_x":1014,"after_minus40_x":929,"forward_delta":54,"backward_delta":-85,"note":"系统指针加速度未关闭，幅度不必等于 40","ok":true}
+{"selftest":"summary","failures":0}
+
+
+### handle-test
+{"handles":"leg","name":"wgc-display/init-shutdown","rounds":100,"blocks":5,"ok_rounds":110,"frames":0,"warmup_min":395,"warmup_max":410,"block_mins":[395,395,391,395,395],"drift":+0,"monotonic":false,"ok":true}
+{"handles":"leg","name":"wgc-display/init-acquire-shutdown","rounds":100,"blocks":5,"ok_rounds":110,"frames":110,"warmup_min":385,"warmup_max":385,"block_mins":[385,385,385,385,385],"drift":+0,"monotonic":false,"ok":true}
+{"handles":"leg","name":"wgc-window/init-acquire-shutdown","rounds":100,"blocks":5,"ok_rounds":110,"frames":110,"warmup_min":386,"warmup_max":386,"block_mins":[386,386,386,386,386],"drift":+0,"monotonic":false,"ok":true}
+{"handles":"leg","name":"gdi/init-acquire-shutdown","rounds":100,"blocks":5,"ok_rounds":110,"frames":110,"warmup_min":267,"warmup_max":267,"block_mins":[267,267,267,267,267],"drift":+0,"monotonic":false,"ok":true}
+{"handles":"summary","failures":0}
+

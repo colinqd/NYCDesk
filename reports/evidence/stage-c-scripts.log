@@ -1,0 +1,93 @@
+############ 1) ssim_compare.py --selftest ############
+[ok] bmp_roundtrip: 64x48 pixels=3072 全 255
+[ok] black_self_ssim_is_1: ssim_mean=1.0
+[ok] black_non_black_ratio_is_0: ratio=0.0
+[ok] black_screen_is_rejected: ['本机截图自身非黑比 0.0000 < 0.0500：参考图无效（可能本机就是黑屏）', '远程画面非黑比 0.0000 < 0.0500：疑似黑屏/空画面']
+[ok] white_is_fully_non_black: ratio=1.0 ssim=1.0
+[ok] white_screen_passes: reasons=[]
+[ok] black_vs_white_ssim_near_0: ssim_mean=0.0001
+[ok] noise_ssim_is_between: ssim_mean=0.038208（应严格介于 0.01 与 0.99 之间）
+[ok] noise_self_ssim_is_1: ssim_mean=1.0
+[ok] local_black_patch_lowers_min: mean=0.916675 min=0.0001
+[ok] gradient_self_ssim_is_1: ssim_mean=1.0
+[ok] gradient_non_black_tracks_threshold: 阈值16=0.9219 阈值128=0.5000
+[ok] size_mismatch_raises: 尺寸不一致：ref 64x48 vs shot 8x8（必须同分辨率才能比 SSIM）
+[ok] non_bmp_raises: C:\Users\DHL\AppData\Local\Temp\ssim-selftest-xry8mqj5\not_bmp.bmp: 缺少 BM 魔数（可能不是 BMP）
+[ok] tiny_image_ssim_is_1: ssim_mean=1.0
+
+ssim_compare selftest: 15/15 通过 -> OK
+EXIT=0
+
+############ 2) longrun_summary.py sample ############
+## 长稳汇总（tests/hil/longrun/sample.log.sample）
+
+**判定：PASS**（时长 212.0s ≈ 3.53min，采样 208 条）
+
+### 1. 总体指标
+
+| 指标 | 实测 | 说明 |
+|---|---|---|
+| 总帧数 | 6093 | Σ`frames` |
+| 平均 fps（有效口径） | 28.74 | 总帧数 / 时长 |
+| fps 采样均值 | 29.26 | 各秒 fps 算术平均（仅供参考） |
+| fps 最低 / 最高 | 24.34 / 30.00 | 单秒极值 |
+| p95 frame gap（近似） | 40.28 ms | 各秒 p95 的 95 分位 |
+| 最差单秒 p95 gap | 68.58 ms | |
+| RTT 均值 / 最大 | 11.87 / 16.50 ms | |
+| 丢分片累计 | 16 | Σ`misses` |
+| 采样缺口 | 0 次 | 相邻采样间隔 > 2.5× 中位数 |
+
+### 2. 捕获等级停留
+
+| 等级 | 停留 | 占比 | 采样数 |
+|---|---|---|---|
+| `dxgi_duplication` | 119.0s | 56.9% | 119 |
+| `wgc_display` | 90.0s | 43.1% | 89 |
+
+### 3. 回退（ladder_switch）
+
+| 时刻 | 从 | 到 | 原因 | 连续黑帧 | 切换前停留 |
+|---|---|---|---|---|---|
+| 2026-03-01T10:01:30.000Z | `wgc_display` | `dxgi_duplication` | uniform_black | 8 | 89250ms |
+
+### 4. 重连
+
+| 时刻 | 第几次 | 原因 | 中断时长 | 成功 |
+|---|---|---|---|---|
+| 2026-03-01T10:02:00.000Z | 1 | heartbeat_timeout | 1240ms | 是 |
+
+中断总时长：**1.24s**。
+
+### 5. 标志位（正交语义：锁屏 / 无头 / 采集退化）
+
+变化次数：**2**
+
+| 时刻 | peer_locked | peer_headless | capture_degraded |
+|---|---|---|---|
+| 2026-03-01T10:02:30.000Z | 是 | 否 | 否 |
+| 2026-03-01T10:02:50.000Z | 否 | 否 | 否 |
+
+| 标志 | 为真累计时长 |
+|---|---|
+| peer_locked | 20.0s |
+| peer_headless | 0.0s |
+| capture_degraded | 119.0s |
+
+### 6. 错误与异常
+
+| 错误码 | 次数 |
+|---|---|
+| `FRAME_GAP` | 1 |
+
+### 7. 判定依据
+
+- 平均 fps / p95 frame gap / 重连次数 / 采样缺口 全部达标。
+
+EXIT=0
+
+############ 3) probe_skeleton stub（MinGW） ############
+path=wgc_display ok=0 attempted=0 detail=BLOCKED: 无 C++/WinRT 头（需要 MSVC + Windows SDK 10）
+path=dxgi_duplication ok=0 attempted=0 detail=BLOCKED: 无 DXGI 头（需要 Windows SDK 10）
+path=wgc_window ok=0 attempted=0 detail=BLOCKED: 无 C++/WinRT 头（需要 MSVC + Windows SDK 10）
+summary: 0/3 路径成功（不足两条，G0 不通过）
+EXIT=1

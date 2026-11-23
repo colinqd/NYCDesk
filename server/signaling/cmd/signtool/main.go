@@ -1,0 +1,293 @@
+// 命令 signtool：信令调试客户端，把每次请求的回包原样打印成单行 JSON，供 shell 脚本断言。
+//
+// 子命令：register | lookup | connect | candidate | ping | bye
+// 设计要点：
+//   - 每条子命令一条连接（服务端无状态，设备身份由 device_id 显式携带）；
+//   - 不做任何「美化输出」——脚本要 grep，人能读的版本交给 jq；
+//   - 失败也用同一格式打印（服务端会回 ERROR 消息），退出码只反映「连不上/读写失败」；
+//   - bye 是唯一有状态的子命令：它要证明「服务端真的把连接关掉了」（QA F9）。
+//
+// P1-1 增补：TLS 1.3 客户端能力（`--tls-ca` / `--tls-pin` / `--tls-server-name`）。
+//   - **没有 `--tls-insecure`**：那等于给生产留一个「跳过证书校验」的开关，
+//     总有一天会出现在某个运维脚本里。要连自签服务端，就 `--tls-ca` 把它的
+//     CA 交给客户端（链校验 + SPKI 固定两道都过），这比"跳过校验只比对 pin"更强。
+//   - pin 不匹配时打印 `TLS_PIN_MISMATCH` 且 **映射到协议错误码 AUTH_FAILED**，
+//     退出码 3（与"连不上"的 1 区分）：脚本据此可以断言"是被安全策略拒掉，
+//     不是网络问题"。
+package main
+
+import (
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"time"
+
+	"nycdesk/signaling/internal/app"
+	"nycdesk/signaling/internal/protocol"
+	"nycdesk/signaling/internal/secure"
+	"nycdesk/signaling/internal/wire"
+)
+
+// 退出码。脚本用这三档区分「业务成功」「连不上/读写失败」「被 TLS 策略拒绝」。
+const (
+	exitOK           = 0
+	exitTransport    = 1
+	exitUsage        = 2
+	exitTLSRejection = 3
+)
+
+// dialTimeout 单次建连+握手超时。
+const dialTimeout = 5 * time.Second
+
+// closeWriter 支持半关闭（只关写方向）的连接。
+//
+// 为什么不用类型断言到 *net.TCPConn：TLS 连接是 *tls.Conn，它同样有 CloseWrite
+// （发 close_notify）。用一个接口把两种承载统一起来，bye 的编排代码就只有一份。
+type closeWriter interface {
+	CloseWrite() error
+}
+
+// dial 建一条就绪的连接：建连（可选 TLS 1.3 握手）+ 按承载完成握手（NDJSON 无握手，WS 要 101）。
+//
+// 为什么两个返回值：bye 需要底层连接做半关闭，而业务只需要 wire.Conn。
+// 承载名直接用 app 里的常量，避免「脚本传 ws、工具认 websocket」这种拼写漂移。
+func dial(addr, transport string, clientTLS *tls.Config) (net.Conn, wire.Conn, error) {
+	conn, err := openConn(addr, clientTLS)
+	if err != nil {
+		return nil, nil, err
+	}
+	switch transport {
+	case app.TransportNDJSON:
+		return conn, wire.NewNDJSON(conn), nil
+	case app.TransportWS:
+		client, wsErr := wire.NewWebSocketClient(conn, wire.WSClientOptions{Host: addr})
+		if wsErr != nil {
+			return nil, nil, errors.Join(wsErr, conn.Close())
+		}
+		return conn, client, nil
+	default:
+		return nil, nil, errors.Join(fmt.Errorf("signtool: 未知承载 %q（支持 %s | %s）",
+			transport, app.TransportNDJSON, app.TransportWS), conn.Close())
+	}
+}
+
+// openConn 建立裸连接：clientTLS 为 nil 走明文，否则走 TLS 1.3 + pin 校验。
+func openConn(addr string, clientTLS *tls.Config) (net.Conn, error) {
+	if clientTLS == nil {
+		conn, err := net.DialTimeout("tcp", addr, dialTimeout)
+		if err != nil {
+			return nil, err
+		}
+		return conn, nil
+	}
+	return wire.DialTLS(addr, clientTLS, dialTimeout)
+}
+
+func roundTrip(addr, transport string, clientTLS *tls.Config, id protocol.MsgID, body any) ([]byte, error) {
+	conn, client, err := dial(addr, transport, clientTLS)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	envelope, err := app.NewEnvelope(id, body)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, err
+	}
+	if err := client.WriteMessage(raw); err != nil {
+		return nil, err
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	return client.ReadMessage()
+}
+
+// bye 执行一次「真的再见」：连上 → 发一条 ping 确认链路活着 → 半关闭（发 FIN/close_notify）
+// → 服务端读到 EOF 后关闭自己那一侧 → 我们读到 EOF/重置才算成功。
+//
+// 为什么不能只 print 一行 JSON（第一版就是这样）：那条路径什么都没验证——
+// 服务端有没有收到 FIN、有没有主动关连接，全部靠「进程退出时 OS 顺手关掉」蒙混过去。
+// 返回进程退出码：0 成功，1 失败（脚本据此断言）。
+func bye(addr, transport string, clientTLS *tls.Config) int {
+	conn, client, err := dial(addr, transport, clientTLS)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "signtool bye 连接 %s 失败：%v\n", addr, err)
+		return exitTLSFailure(err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	envelope, err := app.NewEnvelope(protocol.MsgSignalingPing, protocol.SignalingPing{
+		Nonce: 1, SentAtMs: uint64(time.Now().UnixMilli()),
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "signtool bye 打包失败：%v\n", err)
+		return exitTransport
+	}
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "signtool bye 序列化失败：%v\n", err)
+		return exitTransport
+	}
+	if err := client.WriteMessage(raw); err != nil {
+		fmt.Fprintf(os.Stderr, "signtool bye 发送失败：%v\n", err)
+		return exitTransport
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := client.ReadMessage(); err != nil {
+		fmt.Fprintf(os.Stderr, "signtool bye 没等到 ping_reply：%v\n", err)
+		return exitTransport
+	}
+
+	half, ok := conn.(closeWriter)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "signtool bye 需要支持半关闭的连接（*net.TCPConn / *tls.Conn），实际 %T\n", conn)
+		return exitTransport
+	}
+	started := time.Now()
+	if err := half.CloseWrite(); err != nil {
+		fmt.Fprintf(os.Stderr, "signtool bye 半关闭失败：%v\n", err)
+		return exitTransport
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, readErr := client.ReadMessage()
+	if readErr == nil {
+		fmt.Fprintln(os.Stderr, "signtool bye 失败：半关闭后服务端仍能发消息（没有收尾）")
+		return exitTransport
+	}
+	var netErr net.Error
+	if errors.As(readErr, &netErr) && netErr.Timeout() {
+		fmt.Fprintf(os.Stderr, "signtool bye 失败：5s 内服务端没有关闭连接（%v）\n", readErr)
+		return exitTransport
+	}
+	fmt.Printf("{\"bye\":true,\"server_closed\":true,\"elapsed_ms\":%d}\n", time.Since(started).Milliseconds())
+	return exitOK
+}
+
+// exitTLSFailure 把建连/握手错误映射成退出码，并在 pin 不匹配时输出可 grep 的 JSON。
+//
+// 输出的 `code` 是**协议错误码** AUTH_FAILED（语义：对端身份不被接受），
+// `detail` 才是传输层分类 TLS_PIN_MISMATCH。这样脚本不必理解 TLS 细节，
+// 也能与业务层的 AUTH_FAILED 处理路径合并。
+func exitTLSFailure(err error) int {
+	failure := wire.StatusFromTLSError(err)
+	if failure.Code == "" {
+		return exitTransport
+	}
+	fmt.Fprintf(os.Stderr, "signtool tls_failure code=%s detail=%s\n", failure.Code, failure.Detail)
+	if failure.Code == wire.FailurePinMismatch {
+		payload := map[string]any{
+			"id":      int(protocol.MsgSignalingError),
+			"code":    string(protocol.ErrorAuthFailed),
+			"detail":  failure.Code,
+			"message": failure.Detail,
+		}
+		if encoded, marshalErr := json.Marshal(payload); marshalErr == nil {
+			fmt.Println(string(encoded))
+		}
+		return exitTLSRejection
+	}
+	return exitTransport
+}
+
+// clientTLSFromFlags 用 flag 值构造客户端 tls.Config；未配置则返回 (nil, nil) 表示明文。
+func clientTLSFromFlags(caFile, pinCSV, serverName string) (*tls.Config, error) {
+	if caFile == "" && pinCSV == "" {
+		return nil, nil // 明文模式：与 P0 行为完全一致（回归路径）
+	}
+	pins, err := secure.ParsePins(pinCSV)
+	if err != nil {
+		return nil, err
+	}
+	var caPEM []byte
+	if caFile != "" {
+		caPEM, err = os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("读取 --tls-ca 失败：%w", err)
+		}
+	}
+	return secure.NewClientConfig(secure.ClientConfig{
+		Pins:       pins,
+		RootCAPEM:  caPEM,
+		ServerName: serverName,
+	})
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "用法: signtool <register|lookup|connect|candidate|ping|bye> [flags]")
+		os.Exit(exitUsage)
+	}
+	command := os.Args[1]
+	flags := flag.NewFlagSet(command, flag.ExitOnError)
+	addr := flags.String("addr", "127.0.0.1:3000", "信令服务器地址")
+	deviceID := flags.String("device-id", "signtool-device", "设备标识")
+	code := flags.String("code", "", "配对码")
+	sessionID := flags.String("session-id", "sess-signtool", "会话标识")
+	port := flags.Int("port", 5000, "候选端口")
+	proto := flags.String("proto", "udp", "候选传输协议")
+	priority := flags.Uint("priority", 1, "候选优先级")
+	nonce := flags.Uint64("nonce", 1, "ping 随机数")
+	transport := flags.String("transport", app.TransportNDJSON, "承载：ndjson | ws")
+	tlsCA := flags.String("tls-ca", "", "信任的 CA/自签证书 PEM（配合 --tls-pin 使用；不给则明文）")
+	tlsPin := flags.String("tls-pin", "",
+		"服务端 SPKI SHA-256 固定值，逗号分隔支持轮换；格式：64 位 hex（推荐）或 b64:<base64>")
+	tlsServerName := flags.String("tls-server-name", "", "TLS 校验用的主机名（默认取 --addr 的 host）")
+	_ = flags.Parse(os.Args[2:])
+
+	clientTLS, tlsErr := clientTLSFromFlags(*tlsCA, *tlsPin, *tlsServerName)
+	if tlsErr != nil {
+		fmt.Fprintf(os.Stderr, "signtool TLS 参数错误：%v\n", tlsErr)
+		os.Exit(exitUsage)
+	}
+
+	// bye 有自己的连接编排（要观察服务端是否回关），不参与下面的「一请求一连接」流程。
+	if command == "bye" {
+		os.Exit(bye(*addr, *transport, clientTLS))
+	}
+
+	var messageID protocol.MsgID
+	var body any
+	switch command {
+	case "register":
+		messageID = protocol.MsgSignalingRegister
+		body = protocol.SignalingRegister{
+			DeviceID:     *deviceID,
+			PubKey:       []byte("signtool-pubkey"),
+			Candidates:   []protocol.Candidate{{Addr: "127.0.0.1", Port: uint16(*port), Proto: *proto, Kind: "host", Priority: uint32(*priority)}},
+			Capabilities: []string{"h264"},
+			Profile:      "office",
+		}
+	case "lookup":
+		messageID = protocol.MsgSignalingLookup
+		body = protocol.SignalingLookup{Code: *code, RequesterAddr: "127.0.0.1"}
+	case "connect":
+		messageID = protocol.MsgSignalingConnect
+		body = protocol.SignalingConnect{SessionID: *sessionID, DeviceID: *deviceID, RemoteAddr: "127.0.0.1"}
+	case "candidate":
+		messageID = protocol.MsgSignalingCandidate
+		body = protocol.SignalingCandidate{
+			SessionID: *sessionID, Addr: "127.0.0.1", Port: uint16(*port),
+			Proto: *proto, Kind: "host", Priority: uint32(*priority),
+		}
+	case "ping":
+		messageID = protocol.MsgSignalingPing
+		body = protocol.SignalingPing{Nonce: *nonce, SentAtMs: uint64(time.Now().UnixMilli())}
+	default:
+		fmt.Fprintf(os.Stderr, "未知子命令：%s\n", command)
+		os.Exit(exitUsage)
+	}
+
+	reply, err := roundTrip(*addr, *transport, clientTLS, messageID, body)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "signtool %s 失败：%v\n", command, err)
+		os.Exit(exitTLSFailure(err))
+	}
+	fmt.Println(string(reply))
+}

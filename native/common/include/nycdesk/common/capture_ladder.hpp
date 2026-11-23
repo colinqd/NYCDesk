@@ -1,0 +1,111 @@
+// 捕获回退阶梯：WGC 显示器 → DXGI 复制 → WGC 窗口 → GDI 兜底。
+//
+// 纯决策器：**不自己调平台 API**。真正的切源动作由平台层注入的 SwitchFn 完成，
+// 这样「连续 8 帧黑是否切、1.5s 内是否重复切、GDI 再失败是否放弃」全部可以用 FakeClock
+// 确定性验证，不需要一台 Windows 机器（本机也没有）。
+
+#ifndef NYCDESK_COMMON_CAPTURE_LADDER_HPP_
+#define NYCDESK_COMMON_CAPTURE_LADDER_HPP_
+
+#include <cstdint>
+#include <functional>
+
+#include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/status.hpp"
+
+namespace nycdesk {
+
+enum class CaptureLevel : std::uint8_t {
+  WgcDisplay = 0,     // 首选：WGC 显示器捕获（CAD/硬件加速窗口的可见性最好）
+  DxgiDuplication = 1,
+  WgcWindow = 2,
+  GdiDesktop = 3,     // 兜底：一定能出图，但可能全黑（Session 0 / 全屏独占）
+};
+
+const char* CaptureLevelName(CaptureLevel level) noexcept;
+
+enum class CaptureVerdict : std::uint8_t {
+  Content = 0,
+  Black = 1,
+  NoFrame = 2,
+  InitFailed = 3,
+};
+
+enum class LadderAction : std::uint8_t {
+  Keep = 0,        // 保持当前级别
+  SwitchLevel = 1, // 已切到下一级（成功）
+  RetrySameLevel = 2,
+  GiveUp = 3,      // 已无级别可退
+};
+
+struct LadderPolicy {
+  std::uint8_t black_frames_to_fallback{8};
+  std::uint16_t min_ms_between_switches{1500};
+  std::uint8_t max_init_failures_per_level{2};
+  // 切源失败后的重试冷却（QA F5）。
+  //
+  // min_ms_between_switches 只覆盖「成功后多久才能再切」，而切源失败既不更新
+  // last_switch_us_ 也不改级别，于是每来一帧都会重新调一次 switch_fn ——
+  // 目标级别起不来时，30fps 就变成每秒 30 次 WGC/DXGI Initialize（真的会拖垮 GPU 驱动）。
+  // 这个窗口只约束「尝试」频率，不影响「成功切换」的防抖。
+  std::uint16_t min_ms_between_init_attempts{500};
+  bool allow_gdi_final{true};
+};
+
+struct LadderEvent {
+  CaptureLevel from{};
+  CaptureLevel to{};
+  std::uint32_t streak{0};  // 触发本次切换的连续计数（黑帧数或初始化失败数）
+};
+
+class CaptureLadder {
+ public:
+  using SwitchFn = std::function<Status(CaptureLevel)>;
+  using EventFn = std::function<void(const LadderEvent&)>;
+
+  CaptureLadder(LadderPolicy policy, SwitchFn switch_fn, EventFn event_fn, Clock& clock);
+
+  // 纯决策入口：返回该做什么，不做任何平台调用。
+  LadderAction Report(CaptureVerdict verdict);
+
+  // SetPeerLocked 同步「对端已锁屏」（SessionFlags.peer_locked，QA F8）。
+  //
+  // 锁屏后的黑屏是**预期行为**：把它算成黑帧会让阶梯一路降级到 GDI，解锁后画面回来了
+  // 也回不到 WGC（阶梯只降不升）。所以锁定期间 Report(Black) 不计 streak、不切换；
+  // 解锁时清零 streak，避免锁屏期间攒下的计数在解锁瞬间触发降级。
+  //
+  // 注意：NoFrame **不**豁免。锁屏通常还是会给帧（黑帧），而「一帧都没有」是采集链路
+  // 真的挂了，跟锁屏无关 —— 两者混在一起就等于把最严重的故障一起豁免掉。
+  void SetPeerLocked(bool locked) noexcept;
+  bool peer_locked() const noexcept { return peer_locked_; }
+
+  CaptureLevel current() const noexcept { return level_; }
+  bool exhausted() const noexcept { return exhausted_; }
+  std::uint32_t switches() const noexcept { return switches_; }
+  void Reset() noexcept;
+
+ private:
+  // 尝试降级到下一级；debounce / 重试冷却不通过时返回 Keep 或 RetrySameLevel（不清零 streak）。
+  LadderAction TryAdvance(std::uint64_t now_us, std::uint32_t streak);
+
+  LadderPolicy policy_;
+  SwitchFn switch_fn_;
+  EventFn event_fn_;
+  Clock& clock_;
+  CaptureLevel level_{CaptureLevel::WgcDisplay};
+  std::uint8_t black_streak_{0};
+  std::uint8_t init_fail_streak_{0};
+  std::uint32_t switches_{0};
+  std::uint64_t last_switch_us_{0};
+  bool has_switched_{false};
+  bool exhausted_{false};
+  // 上一次「尝试切源」的时间（含失败）。与 last_switch_us_ 分开：成功切换要防抖 1.5s，
+  // 失败重试只要冷却 500ms，两者的语义和数值都不同。
+  std::uint64_t last_init_attempt_us_{0};
+  bool has_init_attempt_{false};
+  bool peer_locked_{false};
+};
+
+}  // namespace nycdesk
+
+#endif  // NYCDESK_COMMON_CAPTURE_LADDER_HPP_

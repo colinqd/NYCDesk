@@ -1,0 +1,15 @@
+smoke-signaling: 构建二进制
+smoke-signaling: 第一段 · 主链路（心跳超时 30s，排除 Sweep 干扰）
+  - 服务器监听 127.0.0.1:56182（pid=1034，日志 main.log）
+  - register 成功，pair_code=705937
+lookup_ok device=smoke-host candidates=1
+  - 配对码一次性生效（第二次 PAIR_CODE_INVALID）
+  - connect 成功（回包 id=103）
+  - candidate 交换成功
+  - ping nonce 回显正确
+  - 第一段：进程已退出（Windows/Msys exit=143，TerminateProcess，不计为优雅退出）
+smoke-signaling: 第二段 · 心跳超时清理（心跳 400ms / Sweep 30ms）
+  - 服务器监听 127.0.0.1:56189（pid=1075，日志 ghost.log）
+heartbeat_timeout_cleaned device=smoke-ghost code=DEVICE_OFFLINE
+  - 第二段：进程已退出（Windows/Msys exit=143，TerminateProcess，不计为优雅退出）
+smoke-signaling: PASS（主链路 6 步 + 心跳超时清理 1 步）

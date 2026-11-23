@@ -1,0 +1,5 @@
+{"handles":"leg","name":"wgc-display/init-shutdown","rounds":100,"blocks":5,"ok_rounds":110,"frames":0,"warmup_min":409,"warmup_max":424,"block_mins":[409,409,409,409,409],"drift":+0,"monotonic":false,"ok":true}
+{"handles":"leg","name":"wgc-display/init-acquire-shutdown","rounds":100,"blocks":5,"ok_rounds":110,"frames":110,"warmup_min":399,"warmup_max":399,"block_mins":[399,399,399,399,399],"drift":+0,"monotonic":false,"ok":true}
+{"handles":"leg","name":"wgc-window/init-acquire-shutdown","rounds":100,"blocks":5,"ok_rounds":110,"frames":110,"warmup_min":400,"warmup_max":400,"block_mins":[400,400,400,400,400],"drift":+0,"monotonic":false,"ok":true}
+{"handles":"leg","name":"gdi/init-acquire-shutdown","rounds":100,"blocks":5,"ok_rounds":110,"frames":110,"warmup_min":281,"warmup_max":281,"block_mins":[281,281,281,281,281],"drift":+0,"monotonic":false,"ok":true}
+{"handles":"summary","failures":0}

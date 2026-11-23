@@ -1,0 +1,169 @@
+﻿
+### server(ndjson,tls1.3)
+addr=127.0.0.1:57163
+
+
+### register exit=0
+{"id":108,"body":{"device_id":"hil-host","pair_code":"753869","expires_at_ms":1795396019956}}
+
+
+### lookup valid (code=753869)
+{"id":109,"body":{"device":{"device_id":"hil-host","pub_key":"c2lnbnRvb2wtcHVia2V5","profile":"office","capabilities":["h264"]},"candidates":[{"addr":"127.0.0.1","port":24801,"priority":1,"proto":"udp","kind":"host"}],"expires_at_ms":1795396019956}}
+
+
+### lookup exit=0
+
+
+
+### lookup reuse
+{"id":107,"body":{"code":"PAIR_CODE_INVALID","message":"配对码无效或不可用","retry_after_ms":0}}
+
+
+### lookup_reuse_exit=0
+
+
+
+### lookup bogus
+{"id":107,"body":{"code":"PAIR_CODE_INVALID","message":"配对码无效或不可用","retry_after_ms":0}}
+
+
+### lookup_bogus_exit=0
+
+
+
+### connect
+{"id":110,"body":{"session_id":"sess-hil","device_id":"hil-host"}}
+
+
+### connect_exit=0
+
+
+
+### candidate
+{"id":111,"body":{"session_id":"sess-hil"}}
+
+
+### candidate_exit=0
+
+
+
+### ping
+{"id":112,"body":{"nonce":57005,"sent_at_ms":1795395420102,"server_at_ms":1795395420104}}
+
+
+### ping_exit=0
+
+
+
+### wrong pin
+signtool.exe : signtool ping 失败：TLS_PIN_MISMATCH: secure: TLS SPKI pin 不匹配: 对端 spki=61e807d2…（已固定 1 条，均不匹配）
+所在位置 行:32 字符: 18
++ ... wrong pin' (& "$dir\signtool.exe" ping -addr $addr -tls-ca $ca -tls-p ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (signtool ping 失...…（已固定 1 条，均不匹配）:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+signtool tls_failure code=TLS_PIN_MISMATCH detail=TLS_PIN_MISMATCH: secure: TLS SPKI pin 不匹配: 对端 spki=61e807d2…（已固定 1 条
+，均不匹配）
+{"code":"AUTH_FAILED","detail":"TLS_PIN_MISMATCH","id":107,"message":"TLS_PIN_MISMATCH: secure: TLS SPKI pin 不匹配: 对端 spki=61e807d2…（已固定 1 条，均不匹配）"}
+
+
+### wrong_pin_exit=3
+
+
+
+### plaintext
+signtool.exe : signtool ping 失败：EOF
+所在位置 行:33 字符: 18
++ Cap 'plaintext' (& "$dir\signtool.exe" ping -addr $addr 2>&1); Cap "p ...
++                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (signtool ping 失败：EOF:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+signtool tls_failure code=TLS_HANDSHAKE_FAILED detail=EOF
+
+
+### plaintext_exit=1
+
+
+
+### bye
+{"bye":true,"server_closed":true,"elapsed_ms":0}
+
+
+### bye_exit=0
+
+
+
+### server stdout
+signaling 2026/11/23 08:56:59 listen=127.0.0.1:57163 transport=ndjson hook="" level="info" tls=on min=1.3 pin=61e807d2
+signaling 2026/11/23 08:56:59 tls_session remote=127.0.0.1:57164 ver=1.3
+signaling 2026/11/23 08:56:59 register device=hil-host
+signaling 2026/11/23 08:56:59 tls_session remote=127.0.0.1:57165 ver=1.3
+signaling 2026/11/23 08:56:59 register device=hil-host2
+signaling 2026/11/23 08:57:00 tls_session remote=127.0.0.1:57166 ver=1.3
+signaling 2026/11/23 08:57:00 lookup device=hil-host
+signaling 2026/11/23 08:57:00 tls_session remote=127.0.0.1:57167 ver=1.3
+signaling 2026/11/23 08:57:00 tls_session remote=127.0.0.1:57168 ver=1.3
+signaling 2026/11/23 08:57:00 tls_session remote=127.0.0.1:57169 ver=1.3
+signaling 2026/11/23 08:57:00 connect session=sess-hil device=hil-host
+signaling 2026/11/23 08:57:00 tls_session remote=127.0.0.1:57170 ver=1.3
+signaling 2026/11/23 08:57:00 tls_session remote=127.0.0.1:57171 ver=1.3
+signaling 2026/11/23 08:57:00 tls_handshake remote=127.0.0.1:57172 code=TLS_HANDSHAKE_FAILED detail="remote error: tls: bad certificate"
+signaling 2026/11/23 08:57:00 tls_handshake remote=127.0.0.1:57173 code=TLS_PLAINTEXT_REJECTED detail="wire: 明文连接被拒绝（该端口要求 TLS）：首字节 0x7b"
+signaling 2026/11/23 08:57:00 tls_session remote=127.0.0.1:57174 ver=1.3
+
+
+
+### server stderr
+2026/11/23 08:56:59 ready=127.0.0.1:57163
+
+
+
+### server(ws,tls1.3)
+addr=127.0.0.1:53509
+
+
+### ws register exit=0
+{"id":108,"body":{"device_id":"hil-ws","pair_code":"510098","expires_at_ms":1795396026983}}
+
+
+### ws lookup
+{"id":109,"body":{"device":{"device_id":"hil-ws","pub_key":"c2lnbnRvb2wtcHVia2V5","profile":"office","capabilities":["h264"]},"candidates":[{"addr":"127.0.0.1","port":24803,"priority":1,"proto":"udp","kind":"host"}],"expires_at_ms":1795396026983}}
+
+
+### ws_lookup_exit=0
+
+
+
+### ws ping
+{"id":112,"body":{"nonce":42,"sent_at_ms":1795395427030,"server_at_ms":1795395427032}}
+
+
+### ws_ping_exit=0
+
+
+
+### ws bye
+{"bye":true,"server_closed":true,"elapsed_ms":0}
+
+
+### ws_bye_exit=0
+
+
+
+### ws server log
+signaling 2026/11/23 08:57:06 listen=127.0.0.1:53509 transport=ws hook="" level="info" tls=on min=1.3 pin=61e807d2
+signaling 2026/11/23 08:57:06 tls_session remote=127.0.0.1:53510 ver=1.3
+signaling 2026/11/23 08:57:06 register device=hil-ws
+signaling 2026/11/23 08:57:07 tls_session remote=127.0.0.1:53512 ver=1.3
+signaling 2026/11/23 08:57:07 lookup device=hil-ws
+signaling 2026/11/23 08:57:07 tls_session remote=127.0.0.1:53513 ver=1.3
+signaling 2026/11/23 08:57:07 tls_session remote=127.0.0.1:53514 ver=1.3
+
+
+
+### tls-min=1.2 exit=2
+2026/11/23 08:57:07 signaling-windows 参数错误：--tls-min="1.2" 被拒绝：只允许 TLS 1.3（不支持降级到 1.0/1.1/1.2）
+
+

@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""CI 门禁编排：一条命令跑完四道门禁（复制检测 / 模块边界 / 契约一致 / 规模复用率）。
+
+正常模式：四行 PASS，任一 FAIL -> exit 1。
+自测模式（--selftest）：对 7 个违规夹具/场景反向断言，每个必须打印 DETECTED，全中才 exit 0。
+
+用法：
+    python tools/ci/runall.py                     # 四道门禁（人读，4 行 PASS/FAIL）
+    python tools/ci/runall.py --json              # 机读结果（供上层流水线）
+    python tools/ci/runall.py --only dup,boundary # 只跑指定门禁
+    python tools/ci/runall.py --selftest          # 违规夹具反向断言（7/7 DETECTED）
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+REPO_ROOT_DEFAULT = _HERE.parents[1]
+
+# 门禁顺序固定：先卡「有没有抄」，再卡「放错层」，再卡「协议漂移」，最后出指标。
+GATES: tuple[tuple[str, str], ...] = (
+    ("dup", "dupcheck.py"),
+    ("boundary", "boundary_check.py"),
+    ("contract", "contract_check.py"),
+    ("metrics", "metrics.py"),
+)
+
+# --selftest 必须命中的 7 个夹具/场景（3 个门禁反向断言汇总）
+# 前 5 个是 Stage A 的违规文件；后 2 个来自 QA 复现（P2-② profile 派生值下沉、
+# P2-③ 改名漂移），已固化成永久夹具，防止门禁退回「只比数量」。
+EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
+    ("dup", "dup_block_a.cpp"),
+    ("dup", "dup_block_b.cpp"),
+    ("boundary", "boundary_cross.cpp"),
+    ("boundary", "boundary_logic.cpp"),
+    ("boundary", "boundary_profile_derived.cpp"),
+    ("contract", "contract_tampered.hpp"),
+    ("contract", "contract_renamed_error"),
+)
+
+SELFTEST_GATES: tuple[str, ...] = ("dup", "boundary", "contract")
+
+
+def _run_gate(name: str, script: str, root: Path, extra: list[str]) -> tuple[int, dict | None, str, str]:
+    """执行一个门禁脚本，返回 (exit_code, json_payload, stdout, stderr)。"""
+    command = [sys.executable, str(_HERE / script), "--root", str(root), *extra]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    payload: dict | None = None
+    if "--json" in extra:
+        for line in reversed(result.stdout.strip().splitlines()):
+            line = line.strip()
+            if line.startswith("{") and line.endswith("}"):
+                try:
+                    payload = json.loads(line)
+                except ValueError:
+                    payload = None
+                break
+    return result.returncode, payload, result.stdout, result.stderr
+
+
+def _summarise(name: str, payload: dict | None, stdout: str) -> str:
+    """把门禁 JSON 压成一行摘要。"""
+    if payload is None:
+        return (stdout.strip().splitlines() or ["(无输出)"])[0][:200]
+    if name == "dup":
+        return (
+            f"ratio={payload.get('ratio')} threshold={payload.get('threshold')} "
+            f"files={payload.get('files')} tokens={payload.get('dup_tokens')}/{payload.get('total_tokens')} "
+            f"blocks={len(payload.get('matches', []))}"
+        )
+    if name == "boundary":
+        return (
+            f"files={payload.get('files')} violations={len(payload.get('violations', []))} "
+            f"platform_loc={payload.get('platform_loc')}"
+        )
+    if name == "contract":
+        return (
+            f"checks={len(payload.get('checks', []))} files={payload.get('files')} "
+            f"schema_rev={payload.get('schema_rev')}"
+        )
+    if name == "metrics":
+        reuse = payload.get("reuse_ratio")
+        # 平台层 LOC = 0 时 metrics.py 回 null（不可度量）：这里如实显示 n/a，而不是 "None" 或 100%。
+        reuse_text = "n/a(平台层 0 行,不可度量)" if reuse is None else reuse
+        return (
+            f"reuse={reuse_text} (min {payload.get('reuse_min')}) "
+            f"dup={payload.get('dup_ratio')} platform_loc={payload.get('platform_loc')} "
+            f"report={payload.get('report')}"
+        )
+    return "(unknown gate)"
+
+
+def run_all(root: Path, only: list[str] | None, as_json: bool) -> int:
+    """跑全部门禁，返回退出码。"""
+    selected = [(name, script) for name, script in GATES if not only or name in only]
+    if not selected:
+        print(f"runall: --only 未匹配任何门禁（可选 {[name for name, _ in GATES]}）", file=sys.stderr)
+        return 2
+
+    results: list[dict] = []
+    failed = False
+    for name, script in selected:
+        code, payload, stdout, stderr = _run_gate(name, script, root, ["--json"])
+        ok = code == 0 and payload is not None and payload.get("status") == "pass"
+        failed = failed or not ok
+        results.append(
+            {
+                "gate": name,
+                "ok": ok,
+                "exit": code,
+                "summary": _summarise(name, payload, stdout),
+                "stderr": stderr.strip()[:400],
+            }
+        )
+        if not as_json:
+            print(f"{'PASS' if ok else 'FAIL'} {name} {_summarise(name, payload, stdout)}")
+            if not ok:
+                for line in stderr.strip().splitlines()[:6]:
+                    print(f"     {line}")
+
+    if as_json:
+        print(json.dumps({"gates": results, "ok": not failed}, ensure_ascii=False))
+    return 0 if not failed else 1
+
+
+def run_selftest(root: Path, as_json: bool) -> int:
+    """对违规夹具做反向断言，返回退出码。"""
+    detected: dict[tuple[str, str], str] = {}
+    gate_output: dict[str, str] = {}
+    for name, script in GATES:
+        if name not in SELFTEST_GATES:
+            continue
+        code, payload, stdout, stderr = _run_gate(name, script, root, ["--selftest", "--json"])
+        gate_output[name] = stderr.strip()
+        if payload is None:
+            continue
+        for item in payload.get("detected", []):
+            detected[(name, str(item.get("fixture", "")))] = str(item.get("detail", ""))
+        del code  # 夹具漏检由下面的逐项断言决定最终退出码
+
+    rows: list[dict] = []
+    for gate, fixture in EXPECTED_FIXTURES:
+        detail = detected.get((gate, fixture), "")
+        rows.append({"gate": gate, "fixture": fixture, "detected": bool(detail), "detail": detail})
+
+    all_detected = all(row["detected"] for row in rows)
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "gate": "selftest",
+                    "rows": rows,
+                    "detected": sum(1 for row in rows if row["detected"]),
+                    "expected": len(EXPECTED_FIXTURES),
+                    "ok": all_detected,
+                },
+                ensure_ascii=False,
+            )
+        )
+    else:
+        for row in rows:
+            status = "DETECTED" if row["detected"] else "MISS"
+            print(f"SELFTEST {row['fixture']} {status} ({row['gate']}) {row['detail']}")
+        total = sum(1 for row in rows if row["detected"])
+        print(f"SELFTEST {total}/{len(EXPECTED_FIXTURES)} DETECTED -> {'OK' if all_detected else 'FAIL'}")
+    return 0 if all_detected else 1
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="runall.py", description="NYCDesk CI 四道门禁编排")
+    parser.add_argument("--root", default=str(REPO_ROOT_DEFAULT), help="仓库根目录（默认自动定位）")
+    parser.add_argument("--json", action="store_true", help="输出 JSON")
+    parser.add_argument("--only", default="", help="只跑逗号分隔的门禁（dup,boundary,contract,metrics）")
+    parser.add_argument("--selftest", action="store_true", help="违规夹具反向断言（7/7 DETECTED）")
+    args = parser.parse_args(argv)
+
+    root = Path(args.root).resolve()
+    only = [item.strip() for item in args.only.split(",") if item.strip()]
+    if args.selftest:
+        return run_selftest(root, args.json)
+    return run_all(root, only, args.json)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

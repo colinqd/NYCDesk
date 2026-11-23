@@ -1,0 +1,457 @@
+// Package app 是信令服务器的进程外壳：监听、连接循环、消息分发、Sweep 定时器。
+//
+// 纪律：业务判断一律在 internal/registry，这里只做「解析 → 调 registry → **显式映射** → 回包」，
+// 所以两个平台薄壳（cmd/signaling-{windows,linux}）各自只有 10 行左右。
+//
+// 传输封装（Envelope）与回包纪律：
+//   - 请求 body 一律是 protocol 生成物里的消息结构（SignalingRegister/Lookup/Connect/Candidate/Ping）；
+//   - 回包 body **必须**是 schema 里成对的 reply 消息（register_reply=108 … ping_reply=112），
+//     并且由本包把 registry 的内部类型逐字段映射成生成类型之后再序列化。
+//
+// 为什么必须显式映射（QA F1 的根因）：
+//
+//	registry.Device 含 Addr / LastSeen 这类**服务器内部状态**。第一版直接 json.Marshal 了
+//	registry.RegisterReply / LookupReply，结果 wire 上是 PascalCase 键（PairCode/ID/Profile），
+//	既不在 schema 里，又把「对端观测到的地址」泄漏给了对端。现在的规则：
+//	  1. 回包消息本身进 protocol.toml（三端生成物一致）；
+//	  2. registry 类型只在 process 内流转，转换点只有 deviceInfo() / unixMilli() 两处；
+//	  3. 少映射一个字段 = 回包里少一个键，e2e 的「键集合 == schema」断言会立刻失败。
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"os"
+	"time"
+
+	"nycdesk/signaling/internal/protocol"
+	"nycdesk/signaling/internal/registry"
+	"nycdesk/signaling/internal/secure"
+	"nycdesk/signaling/internal/wire"
+)
+
+// Envelope 传输封装：id 决定 body 该解成哪条消息。
+type Envelope struct {
+	ID   protocol.MsgID  `json:"id"`
+	Body json.RawMessage `json:"body,omitempty"`
+}
+
+// NewEnvelope 把任意值打包成 Envelope。
+func NewEnvelope(id protocol.MsgID, value any) (Envelope, error) {
+	if value == nil {
+		return Envelope{ID: id}, nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return Envelope{}, err
+	}
+	return Envelope{ID: id, Body: raw}, nil
+}
+
+// 承载名。只允许这两个值：再多一个就等于多一份「连接怎么分帧」的实现。
+const (
+	TransportNDJSON = "ndjson"
+	TransportWS     = "ws"
+)
+
+// Config 运行参数。零值都有安全默认。
+type Config struct {
+	Listen        string // "127.0.0.1:0" 表示随机端口
+	HookAddr      string // 健康/钩子地址（P0 只回显到日志，P1 再接）
+	LogLevel      string // "debug" / "info"
+	Transport     string // TransportNDJSON（默认）/ TransportWS
+	Options       registry.Options
+	SweepInterval time.Duration
+	// TLS 非 nil 时**只**开 TLS（TLS 1.3）：明文入口不存在，也不做回落。
+	// nil = 明文（开发兼容），启动日志会显式打印 `tls=off`。
+	TLS *wire.TLSConfig
+	// RequireTLS 强制要求 TLS：为 true 且 TLS 为 nil 时 Run 直接失败。
+	// 生产部署应当打开（本机联调/冒烟脚本保持 false 以覆盖明文回归路径）。
+	RequireTLS bool
+	Ready      func(net.Addr) // 监听成功回调（测试/脚本取真实端口）
+	Logger     *log.Logger
+}
+
+const defaultSweepInterval = 200 * time.Millisecond
+
+// ErrRequireTLSWithoutCert 配置矛盾：--require-tls 但没有证书。
+//
+// 导出成哨兵错误（而不是就地 errors.New）：启动失败的四种原因里，
+// "忘了配证书"是唯一一个**必须拒绝启动**的（其余可以带日志继续）。
+// 脚本与测试用它区分"参数错"与"端口被占"。
+var ErrRequireTLSWithoutCert = errors.New("app: --require-tls 要求同时提供 --tls-cert / --tls-key（拒绝退回明文）")
+
+// normaliseTransport 校验并归一承载名（空 = ndjson）。未知值直接拒绝：
+// 静默回落到 ndjson 会让「以为开了 ws 其实是明文行」这种事故查不出来。
+func normaliseTransport(name string) (string, error) {
+	switch name {
+	case "", TransportNDJSON:
+		return TransportNDJSON, nil
+	case TransportWS:
+		return TransportWS, nil
+	default:
+		return "", errors.New("未知传输承载 " + name + "（只支持 ndjson / ws）")
+	}
+}
+
+// Run 阻塞运行直到 ctx 取消或监听失败。
+func Run(ctx context.Context, cfg Config) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cfg.Listen == "" {
+		cfg.Listen = "127.0.0.1:0"
+	}
+	if cfg.SweepInterval <= 0 {
+		cfg.SweepInterval = defaultSweepInterval
+	}
+	transport, err := normaliseTransport(cfg.Transport)
+	if err != nil {
+		return err
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = log.New(os.Stdout, "signaling ", log.LstdFlags)
+	}
+
+	reg, err := registry.New(cfg.Options)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = reg.Close() }()
+
+	// RequireTLS 与 TLS==nil 的矛盾在**监听之前**拒绝：先绑端口再报错会留下
+	// 一个"看起来启动了"的进程窗口，健康检查会误判为可用。
+	if cfg.RequireTLS && cfg.TLS == nil {
+		return ErrRequireTLSWithoutCert
+	}
+
+	rawListener, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rawListener.Close() }()
+
+	// TLS 装饰器：包一层之后**没有第二条入口**，因此"拒绝回落到明文"是结构性的
+	// （不是靠某个 if 判断），任何后续改动都不可能悄悄开出一个明文端口。
+	listener := rawListener
+	tlsField := "tls=off"
+	handshakeTimeout := wire.DefaultHandshakeTimeout
+	if cfg.TLS != nil {
+		tlsCfg := *cfg.TLS
+		wrapped, wrapErr := wire.NewTLSListener(rawListener, tlsCfg)
+		if wrapErr != nil {
+			return wrapErr
+		}
+		listener = wrapped
+		handshakeTimeout = tlsCfg.HandshakeTimeoutOrDefault()
+		// 日志里的 pin 是**本端**叶子证书的前 8 个 hex，方便与客户端 --tls-pin 人工比对。
+		tlsField = "tls=on min=1.3"
+		if pin, pinErr := wire.ServerCertPin(tlsCfg.CertFile); pinErr == nil {
+			tlsField += " pin=" + secure.ShortFingerprint(pin)
+		}
+	}
+
+	// 这一行是本机联调/冒烟脚本定位端口与校验 TLS 状态的唯一约定
+	// （脚本按 "listen=" 提取端口、按 "tls=on"/"tls=off" 断言模式）。
+	logger.Printf("listen=%s transport=%s hook=%q level=%q %s",
+		listener.Addr().String(), transport, cfg.HookAddr, cfg.LogLevel, tlsField)
+	if cfg.Ready != nil {
+		cfg.Ready(listener.Addr())
+	}
+
+	sweepCtx, stopSweep := context.WithCancel(ctx)
+	defer stopSweep()
+	go sweepLoop(sweepCtx, reg, cfg.SweepInterval, logger)
+
+	// ctx 取消时把监听关掉，让 Accept 返回。
+	go func() {
+		<-ctx.Done()
+		_ = listener.Close()
+	}()
+
+	for {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			if ctx.Err() != nil || errors.Is(acceptErr, net.ErrClosed) {
+				return nil
+			}
+			return acceptErr
+		}
+		go func(c net.Conn) {
+			defer func() { _ = c.Close() }()
+			// 握手必须在 per-connection goroutine 里带超时完成：
+			// 放进 Accept 会让一条挂起连接堵住整个 accept 循环（slowloris）。
+			if handshakeErr := wire.Handshake(c, handshakeTimeout); handshakeErr != nil {
+				failure := wire.StatusFromTLSError(handshakeErr)
+				logger.Printf("tls_handshake remote=%s code=%s detail=%q",
+					remoteText(c.RemoteAddr()), failure.Code, failure.Detail)
+				return
+			}
+			if version := wire.ConnectionVersionName(c); version != "" {
+				// 每条连接一行：这是"每次会话都真的跑了 TLS 1.3"的直接证据，
+				// 冒烟脚本与 e2e 都按这一行断言，不靠"配置里有证书"这种间接推断。
+				logger.Printf("tls_session remote=%s ver=%s", remoteText(c.RemoteAddr()), version)
+			}
+			wrapped, wrapErr := wrapConn(c, transport, logger)
+			if wrapErr != nil {
+				return
+			}
+			Serve(ctx, wrapped, reg, logger)
+		}(conn)
+	}
+}
+
+// remoteText 安全地取地址文本（nil Addr 在内存 Conn 与半关闭连接上会出现）。
+func remoteText(addr net.Addr) string {
+	if addr == nil {
+		return "unknown"
+	}
+	return addr.String()
+}
+
+// wrapConn 按承载把 TCP 连接包成 wire.Conn。
+//
+// WebSocket 握手失败只影响这一条连接（半开扫描、用错端口的客户端都会走到这里），
+// 记一行日志后丢弃：不能让 Accept 循环因为一个坏客户端退出。
+func wrapConn(c net.Conn, transport string, logger *log.Logger) (wire.Conn, error) {
+	if transport == TransportWS {
+		conn, err := wire.NewWebSocketServer(c, wire.WSOptions{})
+		if err != nil {
+			logger.Printf("ws handshake rejected remote=%s err=%v", c.RemoteAddr(), err)
+			return nil, err
+		}
+		return conn, nil
+	}
+	return wire.NewNDJSON(c), nil
+}
+
+func sweepLoop(ctx context.Context, reg registry.Registry, interval time.Duration, logger *log.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if removed := reg.Sweep(ctx); removed > 0 {
+				logger.Printf("sweep removed=%d", removed)
+			}
+		}
+	}
+}
+
+// Serve 处理一条连接的完整生命周期（导出是为了单测能直接喂一个内存 Conn）。
+func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger *log.Logger) {
+	if logger == nil {
+		logger = log.New(io.Discard, "", 0)
+	}
+	deviceID := registry.DeviceID("")
+	out := func(id protocol.MsgID, value any) { send(conn, id, value, logger) }
+
+	for {
+		raw, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var envelope Envelope
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			replyError(conn, protocol.ErrorInternal, "非法 JSON 封装", 0, logger)
+			continue
+		}
+
+		switch envelope.ID {
+		case protocol.MsgSignalingRegister:
+			var message protocol.SignalingRegister
+			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+				continue
+			}
+			reply, regErr := reg.Register(ctx, registry.RegisterRequest{
+				DeviceID:     registry.DeviceID(message.DeviceID),
+				PubKey:       message.PubKey,
+				Candidates:   message.Candidates,
+				Capabilities: message.Capabilities,
+				Profile:      message.Profile,
+			})
+			if regErr != nil {
+				replyRegistryError(conn, regErr, logger)
+				continue
+			}
+			deviceID = reply.DeviceID
+			logger.Printf("register device=%s", reply.DeviceID)
+			out(protocol.MsgSignalingRegisterReply, protocol.SignalingRegisterReply{
+				DeviceID:    string(reply.DeviceID),
+				PairCode:    string(reply.PairCode),
+				ExpiresAtMs: unixMilli(reply.ExpiresAt),
+			})
+
+		case protocol.MsgSignalingLookup:
+			var message protocol.SignalingLookup
+			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+				continue
+			}
+			reply, regErr := reg.Lookup(ctx, registry.LookupRequest{
+				Code:          registry.PairCode(message.Code),
+				RequesterAddr: message.RequesterAddr,
+			})
+			if regErr != nil {
+				replyRegistryError(conn, regErr, logger)
+				continue
+			}
+			logger.Printf("lookup device=%s", reply.Device.ID)
+			out(protocol.MsgSignalingLookupReply, protocol.SignalingLookupReply{
+				Device:      deviceInfo(reply.Device),
+				Candidates:  reply.Candidates,
+				ExpiresAtMs: unixMilli(reply.ExpiresAt),
+			})
+
+		case protocol.MsgSignalingConnect:
+			var message protocol.SignalingConnect
+			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+				continue
+			}
+			regErr := reg.Connect(ctx, registry.SessionID(message.SessionID),
+				registry.DeviceID(message.DeviceID), message.RemoteAddr)
+			if regErr != nil {
+				replyRegistryError(conn, regErr, logger)
+				continue
+			}
+			logger.Printf("connect session=%s device=%s", message.SessionID, message.DeviceID)
+			out(protocol.MsgSignalingConnectReply, protocol.SignalingConnectReply{
+				SessionID: message.SessionID,
+				DeviceID:  message.DeviceID,
+			})
+
+		case protocol.MsgSignalingCandidate:
+			var message protocol.SignalingCandidate
+			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+				continue
+			}
+			candidate := registry.Candidate{
+				Addr:     message.Addr,
+				Port:     message.Port,
+				Proto:    message.Proto,
+				Kind:     message.Kind,
+				Priority: message.Priority,
+			}
+			if regErr := reg.ExchangeCandidate(ctx, registry.SessionID(message.SessionID), candidate); regErr != nil {
+				replyRegistryError(conn, regErr, logger)
+				continue
+			}
+			out(protocol.MsgSignalingCandidateReply, protocol.SignalingCandidateReply{SessionID: message.SessionID})
+
+		case protocol.MsgSignalingPing:
+			var message protocol.SignalingPing
+			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+				continue
+			}
+			// 已注册的连接把 ping 当心跳：设备被 Sweep 清掉后这里会回 DEVICE_OFFLINE。
+			if deviceID != "" {
+				if regErr := reg.Heartbeat(ctx, deviceID); regErr != nil {
+					replyRegistryError(conn, regErr, logger)
+					continue
+				}
+			}
+			out(protocol.MsgSignalingPingReply, protocol.SignalingPingReply{
+				Nonce:      message.Nonce,
+				SentAtMs:   message.SentAtMs,
+				ServerAtMs: unixMilli(time.Now()),
+			})
+
+		default:
+			replyError(conn, protocol.ErrorVersionUnsupported, "未知消息 id", 0, logger)
+		}
+	}
+}
+
+// deviceInfo 是 registry.Device -> protocol.DeviceInfo 的**唯一**转换点。
+//
+// 逐字段写而不是 struct 转换：Device 里有 Addr / LastSeen，而 DeviceInfo 里没有这两个字段，
+// 所以它们不可能被带到 wire 上（这是 F1 要求的「禁止 last_seen/addr」的编译期保证）。
+// 切片做深拷贝：回包序列化与 registry 内部状态解耦，避免并发下读到半改的候选列表。
+func deviceInfo(device registry.Device) protocol.DeviceInfo {
+	return protocol.DeviceInfo{
+		DeviceID:     string(device.ID),
+		PubKey:       append([]byte(nil), device.PubKey...),
+		Profile:      device.Profile,
+		Capabilities: append([]string(nil), device.Capabilities...),
+	}
+}
+
+// unixMilli 把 time.Time 转成协议里的 Unix 毫秒（零值 → 0，避免出现 -6.2e12 这种脏数字）。
+func unixMilli(moment time.Time) uint64 {
+	if moment.IsZero() {
+		return 0
+	}
+	millis := moment.UnixMilli()
+	if millis < 0 {
+		return 0
+	}
+	return uint64(millis)
+}
+
+func decode(conn wire.Conn, body json.RawMessage, target any, logger *log.Logger) bool {
+	if len(body) == 0 {
+		replyError(conn, protocol.ErrorInternal, "缺少 body", 0, logger)
+		return false
+	}
+	if err := json.Unmarshal(body, target); err != nil {
+		replyError(conn, protocol.ErrorInternal, "body 解析失败", 0, logger)
+		return false
+	}
+	return true
+}
+
+// validator 覆盖生成物里的 Validate()（必填字段/枚举合法性），避免在 app 里再写一遍校验。
+type validator interface{ Validate() error }
+
+func validate(conn wire.Conn, message validator, logger *log.Logger) bool {
+	if err := message.Validate(); err != nil {
+		replyError(conn, protocol.ErrorInternal, err.Error(), 0, logger)
+		return false
+	}
+	return true
+}
+
+func replyRegistryError(conn wire.Conn, err error, logger *log.Logger) {
+	var registryErr *registry.Error
+	if errors.As(err, &registryErr) {
+		retryMs := uint32(0)
+		if registryErr.RetryAfter > 0 {
+			retryMs = uint32(registryErr.RetryAfter / time.Millisecond)
+		}
+		replyError(conn, registryErr.Code, registryErr.Msg, retryMs, logger)
+		return
+	}
+	replyError(conn, protocol.ErrorInternal, err.Error(), 0, logger)
+}
+
+func replyError(conn wire.Conn, code protocol.ErrorCode, message string, retryAfterMs uint32, logger *log.Logger) {
+	send(conn, protocol.MsgSignalingError, protocol.SignalingError{
+		Code:         string(code),
+		Message:      message,
+		RetryAfterMs: retryAfterMs,
+	}, logger)
+}
+
+// send 序列化并写出一条消息。写失败必须留痕（QA F3）：连接已断时上层靠这条日志定位，
+// 吞掉错误会让「服务器以为回了、客户端永远等」变成无法排查的静默故障。
+func send(conn wire.Conn, id protocol.MsgID, value any, logger *log.Logger) {
+	envelope, err := NewEnvelope(id, value)
+	if err != nil {
+		logger.Printf("encode id=%d failed: %v", id, err)
+		return
+	}
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		logger.Printf("encode envelope id=%d failed: %v", id, err)
+		return
+	}
+	if err := conn.WriteMessage(raw); err != nil {
+		logger.Printf("send id=%d failed: %v", id, err)
+	}
+}

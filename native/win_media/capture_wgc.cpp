@@ -1,0 +1,582 @@
+// Windows.Graphics.Capture（WGC）后端：显示器捕获（CaptureLevel::WgcDisplay）与
+// 窗口捕获（CaptureLevel::WgcWindow）共用一套实现 —— 两者只差「建 item 的那一步」。
+//
+// 为什么用 ABI 而不是 C++/WinRT：本机 Windows SDK 只带 ABI 头（winrt/windows.graphics.capture.h）
+// 与 interop 头，没有 C++/WinRT 投影（winrt/Windows.Graphics.Capture.h）；ABI 调用同时也是
+// 平台层该有的样子 —— 不引入 cppwinrt NuGet 依赖，只链 windowsapp.lib。
+//
+// 关键调用顺序（与 MS 文档一致，顺序错了会拿到全黑或 E_ILLEGAL_METHOD_CALL）：
+//   1. RoInitialize(MULTITHREADED)         —— 一次，进程级
+//   2. GraphicsCaptureSession::IsSupported —— 不支持直接 NotSupported，不要硬试
+//   3. D3D11CreateDevice(BGRA_SUPPORT)     —— WGC 只吃 BGRA 表面，缺这个 flag 会在建池时失败
+//   4. GraphicsCaptureItem 的 interop 工厂  —— CreateForMonitor / CreateForWindow
+//   5. Direct3D11CaptureFramePool::CreateFreeThreaded + CreateCaptureSession
+//   6. session->StartCapture()             —— 之后帧才会进池
+//   7. TryGetNextFrame → surface → ID3D11Texture2D → CopyResource → Map（逐行按 stride 拷）
+//
+// 三个已知坑（都写进报告的失败原因栏）：
+//   * 帧对象必须 Close，只 Release 不 Close 会让帧池一直满着，几帧之后再也拿不到新帧；
+//   * 取消黄色边框（IsBorderRequired=false）在 Win11 上可能需要用户授权，失败要如实降级；
+//   * 光标合成（IsCursorCaptureEnabled）就是「光标已在画面里」，上层不能再叠一个本地光标。
+
+#include "win_internal.hpp"
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+#include "win_probe_hooks.hpp"
+
+namespace nycdesk {
+namespace media {
+namespace win {
+namespace {
+
+// WGC 帧池缓冲个数：3 是文档建议值（1 易丢帧，多了会积压 GPU 内存）。
+constexpr INT32 kFramePoolBuffers = 3;
+// 单帧预算下限/上限（微秒）：budget = 3 个帧间隔，夹在 [50ms, 500ms]。
+// 下限保证 30fps 以下也能等到帧，上限保证「捕获真的挂了」不会把调用方卡死。
+constexpr std::uint64_t kMinAcquireBudgetUs = 50'000;
+constexpr std::uint64_t kMaxAcquireBudgetUs = 500'000;
+
+// WGC 窗口捕获目标（契约缺口的临时口子，见 win_capture_target.hpp）。
+HWND g_target_window = nullptr;
+// 最近一次会话的边框状态（探针/报告用；见 win_capture_target.hpp 的说明）。
+bool g_border_required = false;
+
+// HSTRING 的 RAII 包装：WindowsCreateString 的长度参数写错（多一位/少一位）会让
+// RoGetActivationFactory 返回 REGDB_E_CLASSNOTREG —— 报错看起来像「系统没装 WGC」，
+// 实际是自己把类名字符串截断了。这里一律用 wcslen 算长度。
+class HStringRef {
+ public:
+  explicit HStringRef(const wchar_t* text) noexcept {
+    if (text == nullptr) {
+      return;
+    }
+    const std::size_t length = ::wcslen(text);
+    if (length == 0) {
+      return;
+    }
+    ok_ = SUCCEEDED(::WindowsCreateString(text, static_cast<UINT32>(length), &value_));
+  }
+
+  ~HStringRef() {
+    if (value_ != nullptr) {
+      ::WindowsDeleteString(value_);
+    }
+  }
+
+  HStringRef(const HStringRef&) = delete;
+  HStringRef& operator=(const HStringRef&) = delete;
+
+  HSTRING get() const noexcept { return value_; }
+  bool ok() const noexcept { return ok_; }
+
+ private:
+  HSTRING value_{nullptr};
+  bool ok_{false};
+};
+
+// RoInitialize 只做一次；容错 RPC_E_CHANGED_MODE（宿主已按 STA 初始化过）。
+void EnsureWinrtInitialized() noexcept {
+  static const bool initialized = []() noexcept {
+    const HRESULT hr = ::RoInitialize(RO_INIT_MULTITHREADED);
+    return SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE;
+  }();
+  (void)initialized;
+}
+
+template <typename Interface>
+Status ActivationFactory(const wchar_t* class_name, ComPtr<Interface>& out) {
+  EnsureWinrtInitialized();
+  HStringRef name(class_name);
+  if (!name.ok()) {
+    return Status::Internal;
+  }
+  Interface* raw = nullptr;
+  const HRESULT hr = ::RoGetActivationFactory(name.get(), __uuidof(Interface), reinterpret_cast<void**>(&raw));
+  if (FAILED(hr)) {
+    return StatusFromHr(hr);
+  }
+  out.Attach(raw);
+  return Status::Ok;
+}
+
+// `IGraphicsCaptureSessionStatics::IsSupported()` 每调一次漏 1 个内核句柄。
+// 实测（Win11 26200 + SDK 10.0.26100，同进程 40 次调用）：GetProcessHandleCount 286 → 326，严格 +1/次；
+// 而「只取工厂不调 IsSupported」是 Δ0 —— 泄漏就在这次查询里，且拿不到可关闭的句柄。
+// 它是「本机是否支持屏幕捕获」的常量查询，运行期不会变，所以整个进程只查一次：
+// 代价是首次那 1 个句柄（无法避免），换来稳态 Δ0。
+bool QueryIsSupported() {
+  static const bool supported = []() noexcept {
+    ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSessionStatics> statics;
+    if (!IsOk(ActivationFactory(L"Windows.Graphics.Capture.GraphicsCaptureSession", statics))) {
+      return false;
+    }
+    boolean value = 0;
+    if (FAILED(statics->IsSupported(&value))) {
+      return false;
+    }
+    return value != 0;
+  }();
+  return supported;
+}
+
+// WinRT 对象用的是 IClosable 而不是析构：会话/帧池/帧不 Close 就一直占着 GPU 资源。
+void CloseObject(IUnknown* object) noexcept {
+  if (object == nullptr) {
+    return;
+  }
+  ComPtr<ABI::Windows::Foundation::IClosable> closable;
+  if (SUCCEEDED(object->QueryInterface(IID_PPV_ARGS(closable.ReleaseAndGetAddressOf()))) && closable != nullptr) {
+    const HRESULT hr = closable->Close();
+    (void)hr;  // 已经关掉的对象再 Close 会返回错误，这里不需要区分
+  }
+}
+
+std::wstring Lowercase(const std::wstring& text) {
+  std::wstring result = text;
+  for (auto& character : result) {
+    character = static_cast<wchar_t>(::towlower(character));
+  }
+  return result;
+}
+
+struct TitleSearch {
+  std::wstring needle;   // 已小写
+  HWND exact{nullptr};
+  HWND partial{nullptr};
+};
+
+BOOL CALLBACK FindByTitleProc(HWND window, LPARAM param) {
+  auto* search = reinterpret_cast<TitleSearch*>(param);
+  if (search == nullptr || ::IsWindowVisible(window) == FALSE) {
+    return TRUE;
+  }
+  // 只要有 owner 的窗口基本是对话框/工具窗（Alt+Tab 里看不到），当成目标会抓到一个空壳。
+  if (::GetWindow(window, GW_OWNER) != nullptr) {
+    return TRUE;
+  }
+  wchar_t title[512] = {0};
+  const int length = ::GetWindowTextW(window, title, static_cast<int>(std::size(title)));
+  if (length <= 0) {
+    return TRUE;
+  }
+  const std::wstring lowered = Lowercase(std::wstring(title, static_cast<std::size_t>(length)));
+  if (lowered == search->needle) {
+    search->exact = window;
+    return FALSE;  // 精确命中，停止枚举
+  }
+  if (search->partial == nullptr && lowered.find(search->needle) != std::wstring::npos) {
+    search->partial = window;
+  }
+  return TRUE;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// 目标窗口注入
+// ---------------------------------------------------------------------------
+Status SetWgcWindowTarget(HWND window) noexcept {
+  if (window == nullptr || ::IsWindow(window) == FALSE) {
+    return Status::InvalidArgument;
+  }
+  g_target_window = window;
+  return Status::Ok;
+}
+
+Status SetWgcWindowTargetByTitle(const wchar_t* title) noexcept {
+  if (title == nullptr || title[0] == L'\0') {
+    return Status::InvalidArgument;
+  }
+  TitleSearch search;
+  search.needle = Lowercase(std::wstring(title));
+  ::EnumWindows(&FindByTitleProc, reinterpret_cast<LPARAM>(&search));
+  HWND found = (search.exact != nullptr) ? search.exact : search.partial;
+  if (found == nullptr) {
+    return Status::NotFound;
+  }
+  g_target_window = found;
+  return Status::Ok;
+}
+
+void ClearWgcWindowTarget() noexcept { g_target_window = nullptr; }
+
+HWND GetWgcWindowTarget() noexcept { return g_target_window; }
+
+bool LastWgcSessionBorderRequired() noexcept { return g_border_required; }
+
+// ---------------------------------------------------------------------------
+// WgcCapture
+// ---------------------------------------------------------------------------
+WgcCapture::WgcCapture(bool window_mode) noexcept : window_mode_(window_mode) {}
+
+WgcCapture::~WgcCapture() {
+  Shutdown();
+  ReleaseItem();
+}
+
+CaptureLevel WgcCapture::level() const noexcept {
+  return window_mode_ ? CaptureLevel::WgcWindow : CaptureLevel::WgcDisplay;
+}
+
+Status WgcCapture::Init(const CaptureRequest& request) {
+  // 重复 Init = 换目标/换分辨率，必须先把上一套会话彻底关掉，否则旧会话还在往旧帧池里推帧，
+  // 新帧池永远等不到帧（表现为 Acquire 一直 Timeout）。
+  Shutdown();
+
+  display_id_ = request.display_id;
+
+  // 1) GPU 设备（WGC 自己不做编码，只要求一块带 BGRA 支持的 D3D11 设备）
+  const Status device_status = CreateDeviceBundle(-1, &bundle_);
+  if (!IsOk(device_status)) {
+    return device_status;
+  }
+
+  // 2) 系统是否支持 WGC（企业策略/精简版系统上可能是 false —— 这时不要硬撑，直接换级）。
+  //    走进程级缓存：IsSupported 每调一次漏一个句柄，见 QueryIsSupported。
+  if (!QueryIsSupported()) {
+    NoteCaptureError(L"IsSupported", E_NOTIMPL);
+    return Status::NotSupported;
+  }
+  Status status = Status::Ok;
+
+  // 3) 目标 item
+  HWND window = nullptr;
+  HMONITOR monitor = nullptr;
+  if (window_mode_) {
+    window = g_target_window;
+    if (window == nullptr || ::IsWindow(window) == FALSE) {
+      // 没有目标窗口就抓「自动挑一个」等于抓错东西，必须显式失败（契约缺口见头文件说明）。
+      return Status::InvalidArgument;
+    }
+  } else {
+    const std::vector<MonitorRecord> monitors = EnumerateMonitors();
+    const MonitorRecord* target = FindMonitor(monitors, request.display_id);
+    if (target == nullptr) {
+      return Status::NotFound;
+    }
+    monitor = target->monitor;
+    // display_id 归一成实际 id：上层传 0（主屏）时，帧上要报真实 id，否则回传/坐标全乱。
+    display_id_ = target->info.id;
+  }
+
+  // item 复用（句柄泄漏 + 重建开销）：目标没变且系统没关掉它，就接着用同一个 item，
+  // 只重建帧池与会话。切级（eg. WGC → GDI → WGC）因此不产生新的内核句柄。
+  if (!ItemReusable(monitor, window)) {
+    ReleaseItem();
+    status = CreateItem(monitor, window);
+    if (!IsOk(status)) {
+      return status;
+    }
+  }
+
+  // 4) 帧池 + 会话
+  status = CreateSession(request.max_fps, request.allow_cursor);
+  if (!IsOk(status)) {
+    Shutdown();
+    return status;
+  }
+  return Status::Ok;
+}
+
+bool WgcCapture::ItemReusable(HMONITOR monitor, HWND window) {
+  if (item_ == nullptr) {
+    return false;
+  }
+  // 目标必须一致：窗口级看 HWND，显示器级看 HMONITOR。
+  if (window_mode_) {
+    if (item_window_ != window || window == nullptr || ::IsWindow(window) == FALSE) {
+      return false;
+    }
+  } else if (item_monitor_ != monitor || monitor == nullptr) {
+    return false;
+  }
+  // 系统可能已经把 item 关掉（窗口销毁、显示器热插拔、受保护内容切换）：
+  // 用 get_Size 探活，拿不到有效尺寸就当失效，重建。
+  ABI::Windows::Graphics::SizeInt32 size{};
+  if (FAILED(item_->get_Size(&size)) || size.Width <= 0 || size.Height <= 0) {
+    return false;
+  }
+  return true;
+}
+
+void WgcCapture::ReleaseItem() noexcept {
+  CloseObject(item_.Get());
+  item_.Reset();
+  item_monitor_ = nullptr;
+  item_window_ = nullptr;
+}
+
+Status WgcCapture::CreateItem(HMONITOR monitor, HWND window) {
+  using ABI::Windows::Graphics::Capture::IGraphicsCaptureItem;
+  ComPtr<::IGraphicsCaptureItemInterop> interop;
+  Status status = ActivationFactory(L"Windows.Graphics.Capture.GraphicsCaptureItem", interop);
+  if (!IsOk(status)) {
+    return status;
+  }
+
+  IGraphicsCaptureItem* raw = nullptr;
+  HRESULT hr = E_FAIL;
+  if (window != nullptr) {
+    hr = interop->CreateForWindow(window, __uuidof(IGraphicsCaptureItem), reinterpret_cast<void**>(&raw));
+  } else {
+    hr = interop->CreateForMonitor(monitor, __uuidof(IGraphicsCaptureItem), reinterpret_cast<void**>(&raw));
+  }
+  if (FAILED(hr)) {
+    NoteCaptureError(window != nullptr ? L"CreateForWindow" : L"CreateForMonitor", hr);
+    return StatusFromHr(hr);
+  }
+  item_.Attach(raw);
+
+  ABI::Windows::Graphics::SizeInt32 size{};
+  if (FAILED(item_->get_Size(&size)) || size.Width <= 0 || size.Height <= 0) {
+    return Status::NotSupported;
+  }
+  item_monitor_ = (window == nullptr) ? monitor : nullptr;
+  item_window_ = window;
+  return Status::Ok;
+}
+
+Status WgcCapture::CreateSession(std::uint32_t max_fps, bool allow_cursor) {
+  using ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool;
+  using ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePoolStatics2;
+  using ABI::Windows::Graphics::Capture::IGraphicsCaptureSession;
+  using ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+
+  ABI::Windows::Graphics::SizeInt32 size{};
+  if (FAILED(item_->get_Size(&size))) {
+    return Status::Internal;
+  }
+
+  // WinRT 侧的 IDirect3DDevice 只是 DXGI 设备的包装，帧池必须拿它而不是裸 ID3D11Device。
+  ComPtr<IDXGIDevice> dxgi_device;
+  HRESULT hr = bundle_.device.As(&dxgi_device);
+  if (FAILED(hr)) {
+    return StatusFromHr(hr);
+  }
+  hr = ::CreateDirect3D11DeviceFromDXGIDevice(dxgi_device.Get(), dxgi_device_.ReleaseAndGetAddressOf());
+  if (FAILED(hr)) {
+    return StatusFromHr(hr);
+  }
+  ComPtr<IDirect3DDevice> device_wrapper;
+  hr = dxgi_device_.As(&device_wrapper);
+  if (FAILED(hr)) {
+    return StatusFromHr(hr);
+  }
+
+  ComPtr<IDirect3D11CaptureFramePoolStatics2> pool_statics;
+  Status status = ActivationFactory(L"Windows.Graphics.Capture.Direct3D11CaptureFramePool", pool_statics);
+  if (!IsOk(status)) {
+    return status;
+  }
+
+  IDirect3D11CaptureFramePool* pool = nullptr;
+  hr = pool_statics->CreateFreeThreaded(
+      device_wrapper.Get(), ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized,
+      kFramePoolBuffers, size, &pool);
+  if (FAILED(hr)) {
+    NoteCaptureError(L"CreateFreeThreaded", hr);
+    return StatusFromHr(hr);
+  }
+  pool_.Attach(pool);
+  pool_size_ = SIZE{size.Width, size.Height};
+
+  IGraphicsCaptureSession* session = nullptr;
+  hr = pool_->CreateCaptureSession(item_.Get(), &session);
+  if (FAILED(hr)) {
+    NoteCaptureError(L"CreateCaptureSession", hr);
+    pool_.Reset();
+    return StatusFromHr(hr);
+  }
+  session_.Attach(session);
+
+  // 光标：只有 IsCursorCaptureEnabled 真的设成 TRUE，帧里才有光标。
+  // 拿不到 session2（老系统）就**降级**并且如实把 cursor_baked 报成 false，
+  // 让上层去叠本地光标 —— 猜 true 的后果是远端看到两个光标。
+  cursor_baked_ = false;
+  if (allow_cursor) {
+    ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2> session2;
+    if (SUCCEEDED(session_.As(&session2)) && session2 != nullptr) {
+      if (SUCCEEDED(session2->put_IsCursorCaptureEnabled(1))) {
+        cursor_baked_ = true;
+      }
+    }
+  } else {
+    ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2> session2;
+    if (SUCCEEDED(session_.As(&session2)) && session2 != nullptr) {
+      const HRESULT cursor_hr = session2->put_IsCursorCaptureEnabled(0);
+      (void)cursor_hr;
+    }
+  }
+
+  // 黄色边框：Win11 22H2 起可以关，但需要 GraphicsCaptureAccess 授权，失败不算错误。
+  border_required_ = true;
+  ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession3> session3;
+  if (SUCCEEDED(session_.As(&session3)) && session3 != nullptr) {
+    if (SUCCEEDED(session3->put_IsBorderRequired(0))) {
+      border_required_ = false;
+    }
+  }
+  g_border_required = border_required_;
+
+  const HRESULT start_hr = session_->StartCapture();
+  if (FAILED(start_hr)) {
+    NoteCaptureError(L"StartCapture", start_hr);
+    Shutdown();
+    return StatusFromHr(start_hr);
+  }
+  started_ = true;
+
+  // max_fps 在捕获层无法限速（WGC 由 DWM 合成节奏驱动，最多 60fps）；
+  // 真正的限帧在采集循环/编码器。这里只用它决定单帧等待预算。
+  const std::uint32_t fps = (max_fps == 0) ? 30u : max_fps;
+  acquire_budget_us_ = (std::uint64_t{3'000'000} / fps);
+  acquire_budget_us_ = std::max(kMinAcquireBudgetUs, std::min(kMaxAcquireBudgetUs, acquire_budget_us_));
+  return Status::Ok;
+}
+
+Status WgcCapture::RecreatePool(SIZE size) {
+  using ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+  if (pool_ == nullptr || size.cx <= 0 || size.cy <= 0) {
+    return Status::InvalidArgument;
+  }
+  ComPtr<IDirect3DDevice> device_wrapper;
+  if (FAILED(dxgi_device_.As(&device_wrapper))) {
+    return Status::Internal;
+  }
+  // 分辨率/窗口尺寸变了必须重建帧池，否则帧池还是旧尺寸，取到的帧会带着旧边界。
+  const HRESULT hr = pool_->Recreate(
+      device_wrapper.Get(), ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized,
+      kFramePoolBuffers, ABI::Windows::Graphics::SizeInt32{size.cx, size.cy});
+  if (FAILED(hr)) {
+    access_lost_ = true;
+    return StatusFromHr(hr);
+  }
+  pool_size_ = size;
+  reader_.Reset();
+  return Status::Ok;
+}
+
+Status WgcCapture::Acquire(FrameBuffer* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  if (!started_ || pool_ == nullptr) {
+    return Status::NotFound;
+  }
+  if (access_lost_) {
+    return Status::IoError;
+  }
+
+  const std::uint64_t deadline = NowMicros() + acquire_budget_us_;
+  for (;;) {
+    ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> frame;
+    const HRESULT hr = pool_->TryGetNextFrame(frame.ReleaseAndGetAddressOf());
+    if (FAILED(hr)) {
+      NoteCaptureError(L"TryGetNextFrame", hr);
+      access_lost_ = true;
+      return StatusFromHr(hr);
+    }
+
+    if (frame != nullptr) {
+      // 尺寸变化：重建帧池，丢弃这一帧（它的内容是旧尺寸的），继续在预算内等新帧。
+      ABI::Windows::Graphics::SizeInt32 content{};
+      if (SUCCEEDED(frame->get_ContentSize(&content)) && content.Width > 0 && content.Height > 0 &&
+          (content.Width != pool_size_.cx || content.Height != pool_size_.cy)) {
+        CloseObject(frame.Get());
+        const Status recreate = RecreatePool(SIZE{content.Width, content.Height});
+        if (!IsOk(recreate)) {
+          return recreate;
+        }
+        if (NowMicros() > deadline) {
+          return Status::Timeout;
+        }
+        continue;
+      }
+
+      Status status = Status::Internal;
+      do {
+        ComPtr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface> surface;
+        HRESULT surface_hr = frame->get_Surface(surface.ReleaseAndGetAddressOf());
+        if (FAILED(surface_hr)) {
+          status = StatusFromHr(surface_hr);
+          break;
+        }
+        ComPtr<DxgiInterfaceAccess> access;
+        surface_hr = surface.As(&access);
+        if (FAILED(surface_hr) || access == nullptr) {
+          status = (FAILED(surface_hr)) ? StatusFromHr(surface_hr) : Status::NotSupported;
+          break;
+        }
+        ComPtr<ID3D11Texture2D> texture;
+        surface_hr = access->GetInterface(IID_PPV_ARGS(texture.ReleaseAndGetAddressOf()));
+        if (FAILED(surface_hr) || texture == nullptr) {
+          status = (FAILED(surface_hr)) ? StatusFromHr(surface_hr) : Status::NotSupported;
+          break;
+        }
+        status = reader_.Read(bundle_.device.Get(), bundle_.context.Get(), texture.Get(), &buffer_, &layout_);
+      } while (false);
+
+      // 无论成败都必须 Close 这一帧：WGC 的帧池只有 3 个槽位，漏关 3 帧就永久收不到新帧。
+      CloseObject(frame.Get());
+      if (!IsOk(status)) {
+        return status;
+      }
+
+      last_timestamp_us_ = NowMicros();
+      out->data = buffer_.data();
+      out->capacity = buffer_.size();
+      out->size = layout_.size;
+      out->width = layout_.width;
+      out->height = layout_.height;
+      out->stride = layout_.stride;
+      out->format = layout_.format;
+      out->display_id = display_id_;
+      out->timestamp_us = last_timestamp_us_;
+      out->cursor_baked = cursor_baked_;
+      return Status::Ok;
+    }
+
+    if (NowMicros() >= deadline) {
+      // 没有新帧：这是 NoFrame，不是错误（静态桌面 / 最小化窗口都会这样）。
+      return Status::Timeout;
+    }
+    ::Sleep(1);
+  }
+}
+
+void WgcCapture::Release(FrameBuffer* frame) {
+  // 帧缓冲是后端自己的 vector，Release 只表示「上层用完了」，不释放内存（复用以避免每帧分配）。
+  if (frame != nullptr) {
+    frame->size = 0;
+  }
+}
+
+std::vector<DisplayInfo> WgcCapture::EnumerateDisplays() const { return ToDisplayInfos(EnumerateMonitors()); }
+
+void WgcCapture::Shutdown() {
+  // 顺序：会话 → 帧池 → 设备。**item 故意保留**：它每建一次就漏 1 个内核句柄且 Close 不归还，
+  // 而 Shutdown/Init 会被阶梯反复调用。item 的释放放在 ReleaseItem()（换目标时与析构时），
+  // 句柄数因此在稳态下不再增长（回归：win_capture_probe --handle-test）。
+  CloseObject(session_.Get());
+  CloseObject(pool_.Get());
+  session_.Reset();
+  pool_.Reset();
+  dxgi_device_.Reset();
+  bundle_.Reset();
+  reader_.Reset();
+  buffer_.clear();
+  buffer_.shrink_to_fit();
+  layout_ = FrameLayout{};
+  pool_size_ = SIZE{0, 0};
+  started_ = false;
+  cursor_baked_ = false;
+  border_required_ = false;
+  access_lost_ = false;
+}
+
+}  // namespace win
+}  // namespace media
+}  // namespace nycdesk

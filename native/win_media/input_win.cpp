@@ -1,0 +1,310 @@
+// 输入注入后端（SendInput）。纯执行层：不认识的按键组合一律拒绝，不做「猜意图」。
+//
+// 四个必须踩准的点（每一个都对应一种「远端鼠标乱跑/键盘卡键」的真实故障）：
+//   1. 绝对坐标必须走 **虚拟桌面** 归一化：SendInput 的 0..65535 是「整块虚拟桌面」的比例，
+//      不是主屏比例。副屏在主屏左侧时虚拟原点 x 为负 —— 忽略这一点，副屏上点击会整体偏移一个屏宽；
+//      所以 dx = round((px - virtual_left) * 65535 / (virtual_width - 1))，并且必须带
+//      MOUSEEVENTF_VIRTUALDESK，否则系统只按主屏解释 0..65535；
+//   2. 相对位移不能归一化：那是「移动了多少」而不是「移到哪里」，带上 ABSOLUTE 就等于
+//      把鼠标瞬移到屏幕左上角再偏移几个像素；
+//   3. 键盘用扫描码（KEYEVENTF_SCANCODE）而不是虚拟键码：VK 在 AltGr/IME/键盘布局切换时
+//      语义会变，扫描码是物理键位，远端看到的字符才和本地一致。扩展键（方向键/右 Ctrl/
+//      Insert 等 E0 前缀键）必须加 KEYEVENTF_EXTENDEDKEY，否则方向键会被识别成小键盘数字；
+//   4. 只抬自己按下的键：用户手按着 Ctrl 时，远端一个「无修饰键的字符」事件不能把本地 Ctrl
+//      强制抬起 —— 所以修饰键状态只跟踪「我们自己按下的」，ReleaseAll 也只释放这批。
+//
+// 已知限制：UIPI。前台窗口以更高完整性级别运行时 SendInput 会被静默丢弃（返回 0，
+// GetLastError 可能为 ERROR_SUCCESS）。本层把它翻成 IoError，不重试不伪装成功。
+
+#include "win_internal.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "nycdesk/media/scancode.hpp"
+
+namespace nycdesk {
+namespace media {
+namespace win {
+namespace {
+
+// 相对位移的边界：LONG 范围内都能塞下，但超过 ±32767 的「一帧位移」一定是上层算错了
+// （正常鼠标一帧最多几十像素），夹住而不是原样注入，避免光标瞬间飞出屏幕。
+constexpr std::int32_t kMaxRelativeDelta = 32767;
+
+std::int32_t ClampDelta(std::int32_t value) noexcept {
+  if (value > kMaxRelativeDelta) {
+    return kMaxRelativeDelta;
+  }
+  if (value < -kMaxRelativeDelta) {
+    return -kMaxRelativeDelta;
+  }
+  return value;
+}
+
+}  // namespace
+
+WinInput::WinInput() noexcept = default;
+
+WinInput::~WinInput() {
+  // 析构必须兜底：会话异常结束时若还有按下的键，本地会一直「粘住」某个键
+  // （用户表现为键盘失灵，只能重新插拔）。这里静默释放，错误已经无法上报。
+  const Status status = ReleaseAll();
+  (void)status;
+}
+
+Status WinInput::Send(const INPUT* inputs, UINT count) noexcept {
+  if (inputs == nullptr || count == 0) {
+    return Status::InvalidArgument;
+  }
+  const UINT sent = ::SendInput(count, const_cast<INPUT*>(inputs), sizeof(INPUT));
+  if (sent != count) {
+    return Status::IoError;
+  }
+  return Status::Ok;
+}
+
+Status WinInput::SyncModifier(bool want, bool* held, WORD virtual_key) noexcept {
+  if (held == nullptr) {
+    return Status::InvalidArgument;
+  }
+  if (want == *held) {
+    return Status::Ok;
+  }
+  INPUT input{};
+  input.type = INPUT_KEYBOARD;
+  input.ki.wVk = virtual_key;
+  input.ki.wScan = 0;
+  input.ki.dwFlags = want ? 0 : KEYEVENTF_KEYUP;
+  const Status status = Send(&input, 1);
+  if (IsOk(status)) {
+    *held = want;
+  }
+  return status;
+}
+
+Status WinInput::MouseAbsolute(NormPoint point) {
+  const int virtual_x = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+  const int virtual_y = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+  const int virtual_w = ::GetSystemMetrics(SM_CXVIRTUALSCREEN);
+  const int virtual_h = ::GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  if (virtual_w <= 0 || virtual_h <= 0) {
+    return Status::Internal;
+  }
+
+  // 输入来自对端，必须防御：NaN / 越界都夹到 [0,1]（Clamp01 同时拦住 NaN）。
+  const float u = Clamp01(point.u);
+  const float v = Clamp01(point.v);
+
+  // 像素用 (w-1) 而不是 w：u=1.0 要落在最后一个像素上，用 w 会点到屏外（多屏时跑到隔壁屏）。
+  const int pixel_x = virtual_x + static_cast<int>(std::lround(static_cast<double>(u) * (virtual_w - 1)));
+  const int pixel_y = virtual_y + static_cast<int>(std::lround(static_cast<double>(v) * (virtual_h - 1)));
+
+  LONG absolute_x = 0;
+  LONG absolute_y = 0;
+  if (virtual_w > 1) {
+    absolute_x = static_cast<LONG>(
+        std::lround(static_cast<double>(pixel_x - virtual_x) * kSendInputMax / (virtual_w - 1)));
+  }
+  if (virtual_h > 1) {
+    absolute_y = static_cast<LONG>(
+        std::lround(static_cast<double>(pixel_y - virtual_y) * kSendInputMax / (virtual_h - 1)));
+  }
+
+  INPUT input{};
+  input.type = INPUT_MOUSE;
+  input.mi.dx = absolute_x;
+  input.mi.dy = absolute_y;
+  // 三个 flag 缺一不可：MOVE 是动作，ABSOLUTE 表示坐标是比例值，VIRTUALDESK 表示
+  // 这块 0..65535 的坐标系是**整个虚拟桌面**（含负坐标副屏）。
+  input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+  input.mi.mouseData = 0;
+  return Send(&input, 1);
+}
+
+Status WinInput::MouseRelative(RelDelta delta) {
+  INPUT input{};
+  input.type = INPUT_MOUSE;
+  input.mi.dx = static_cast<LONG>(ClampDelta(delta.dx));
+  input.mi.dy = static_cast<LONG>(ClampDelta(delta.dy));
+  // 只用 MOUSEEVENTF_MOVE：相对模式绝不能带 ABSOLUTE/VIRTUALDESK（见文件头第 2 条）。
+  // ⚠ 此处不做 DPI 换算：物理像素增量 → 96dpi 逻辑增量的换算在
+  //   native/common/display_map.cpp 的 ScaleRelative（带误差扩散），本层只负责注入。
+  input.mi.dwFlags = MOUSEEVENTF_MOVE;
+  input.mi.mouseData = 0;
+  return Send(&input, 1);
+}
+
+Status WinInput::MouseButton(protocol::MouseButton button, bool down) {
+  DWORD flag = 0;
+  DWORD extra = 0;
+  bool* state = nullptr;
+
+  switch (button) {
+    case MouseButton::Left:
+      flag = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
+      state = &left_down_;
+      break;
+    case MouseButton::Right:
+      flag = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
+      state = &right_down_;
+      break;
+    case MouseButton::Middle:
+      flag = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
+      state = &middle_down_;
+      break;
+    case MouseButton::X1:
+      flag = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+      extra = XBUTTON1;
+      state = &x1_down_;
+      break;
+    case MouseButton::X2:
+      flag = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+      extra = XBUTTON2;
+      state = &x2_down_;
+      break;
+    default:
+      return Status::InvalidArgument;
+  }
+
+  INPUT input{};
+  input.type = INPUT_MOUSE;
+  input.mi.dwFlags = flag;
+  input.mi.mouseData = extra;
+  const Status status = Send(&input, 1);
+  if (IsOk(status) && state != nullptr) {
+    *state = down;
+  }
+  return status;
+}
+
+Status WinInput::MouseWheel(std::int16_t delta) {
+  if (delta == 0) {
+    return Status::InvalidArgument;  // 0 滚动等于没滚，但会白占一次注入，直接拒绝
+  }
+  INPUT input{};
+  input.type = INPUT_MOUSE;
+  input.mi.dwFlags = MOUSEEVENTF_WHEEL;
+  // mouseData 是 DWORD 但语义是 **有符号** 的 WHEEL_DELTA 倍数：
+  // 负数必须先符号扩展到 LONG 再转 DWORD，否则向上滚动会被当成 +65280。
+  input.mi.mouseData = static_cast<DWORD>(static_cast<LONG>(delta));
+  return Send(&input, 1);
+}
+
+Status WinInput::Key(ScanCode code, bool down, Modifiers modifiers) {
+  // 约定见 docs/contracts.md §4，规则的唯一实现在 nycdesk/media/scancode.hpp：
+  //   低字节 = PC 扫描码（set 1），bit8 = E0 前缀标志，其余位必须为 0。
+  //   Left = 0x4B | kScancodeExtendedBit = 0x014B（**不是** 0xE04B：E0 是前缀字节，这里折叠成一位）。
+  // 收下 0xE04B / 0xE11C / 0x024B 这类「按 E0 前缀字节编码」或高位乱填的值，会把它们静默注入成
+  // 小键盘 4 / 小键盘回车 / 另一个键 —— 宁可拒收（裁决 C：宁可拒收也不要静默注入）。
+  if (!IsValidScanCode(code)) {
+    return Status::InvalidArgument;
+  }
+  const WORD scan = static_cast<WORD>(ScanCodeByte(code));
+  const bool extended = IsExtendedScanCode(code);
+
+  // 先把修饰键状态同步成对端声明的样子，再发键本身：
+  // 顺序反了会出一帧「大写字母没有 Shift」的抖动（远端看到小写，随后才变大写）。
+  Status status = SyncModifier(modifiers.ctrl, &ctrl_held_, VK_LCONTROL);
+  if (!IsOk(status)) {
+    return status;
+  }
+  status = SyncModifier(modifiers.shift, &shift_held_, VK_LSHIFT);
+  if (!IsOk(status)) {
+    return status;
+  }
+  status = SyncModifier(modifiers.alt, &alt_held_, VK_LMENU);
+  if (!IsOk(status)) {
+    return status;
+  }
+  status = SyncModifier(modifiers.meta, &meta_held_, VK_LWIN);
+  if (!IsOk(status)) {
+    return status;
+  }
+
+  INPUT input{};
+  input.type = INPUT_KEYBOARD;
+  input.ki.wVk = 0;  // 用扫描码注入时 wVk 必须留空，否则系统优先按虚拟键解释
+  input.ki.wScan = scan;
+  input.ki.dwFlags = KEYEVENTF_SCANCODE;
+  if (extended) {
+    input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+  }
+  if (!down) {
+    input.ki.dwFlags |= KEYEVENTF_KEYUP;
+  }
+
+  status = Send(&input, 1);
+  if (!IsOk(status)) {
+    return status;
+  }
+
+  if (down) {
+    if (std::find(pressed_keys_.begin(), pressed_keys_.end(), code) == pressed_keys_.end()) {
+      pressed_keys_.push_back(code);
+    }
+  } else {
+    pressed_keys_.erase(std::remove(pressed_keys_.begin(), pressed_keys_.end(), code), pressed_keys_.end());
+  }
+  return Status::Ok;
+}
+
+Status WinInput::ReleaseAll() {
+  Status result = Status::Ok;
+
+  // 1) 松开所有按键（倒序：后按的先松，避免「同时按下 A、Shift 再松 Shift」这类顺序问题）
+  for (auto it = pressed_keys_.rbegin(); it != pressed_keys_.rend(); ++it) {
+    const ScanCode code = *it;
+    INPUT input{};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = 0;
+    // 这里不再自己做位运算：用 scancode.hpp 的同一个取字节/判扩展函数，
+    // 免得「Key 与 ReleaseAll 的位规则各写一遍」——松键时用错位规则会留下卡键。
+    input.ki.wScan = static_cast<WORD>(ScanCodeByte(code));
+    input.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+    if (IsExtendedScanCode(code)) {
+      input.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    const Status status = Send(&input, 1);
+    if (!IsOk(status) && IsOk(result)) {
+      result = status;
+    }
+  }
+  pressed_keys_.clear();
+
+  // 2) 松开鼠标按键
+  const protocol::MouseButton buttons[] = {protocol::MouseButton::Left, protocol::MouseButton::Right,
+                                          protocol::MouseButton::Middle, protocol::MouseButton::X1,
+                                          protocol::MouseButton::X2};
+  const bool* states[] = {&left_down_, &right_down_, &middle_down_, &x1_down_, &x2_down_};
+  for (std::size_t index = 0; index < std::size(buttons); ++index) {
+    if (states[index] != nullptr && *states[index]) {
+      const Status status = MouseButton(buttons[index], false);
+      if (!IsOk(status) && IsOk(result)) {
+        result = status;
+      }
+    }
+  }
+
+  // 3) 松开我们自己按下的修饰键
+  const Status ctrl = SyncModifier(false, &ctrl_held_, VK_LCONTROL);
+  const Status shift = SyncModifier(false, &shift_held_, VK_LSHIFT);
+  const Status alt = SyncModifier(false, &alt_held_, VK_LMENU);
+  const Status meta = SyncModifier(false, &meta_held_, VK_LWIN);
+  if (IsOk(result)) {
+    if (!IsOk(ctrl)) {
+      result = ctrl;
+    } else if (!IsOk(shift)) {
+      result = shift;
+    } else if (!IsOk(alt)) {
+      result = alt;
+    } else if (!IsOk(meta)) {
+      result = meta;
+    }
+  }
+  return result;
+}
+
+}  // namespace win
+}  // namespace media
+}  // namespace nycdesk

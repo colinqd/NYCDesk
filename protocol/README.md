@@ -1,0 +1,130 @@
+# protocol/ — 协议单一事实源
+
+本目录是 NYCDesk **唯一的协议定义**。会话消息、信令消息、媒体包头、错误码、两套 profile 参数表都在这里，
+Go / C++ / Dart 三语言代码由 `codegen/` 生成。**任何语言里手写的消息结构体、错误码常量、profile 分支都算违规**
+（`tools/ci/contract_check.py` 与 `tools/ci/boundary_check.py` 拦截）。
+
+```
+protocol/
+├─ schema/protocol.toml    # 17 条消息（10 会话 + 7 信令）+ 媒体包头 + 枚举 + 常量
+├─ schema/errors.toml      # 13 条错误码（9 原有 + 4 新增）
+├─ profiles.toml           # office / cad 各 11 个字段
+├─ codegen/                # 生成器（Python 3.13 仅 stdlib）——见 codegen/README.md
+└─ gen/manifest.json       # 生成物清单：每文件 sha256 + schema_rev（生成物，勿手改）
+```
+
+## 1. 三份事实源的职责
+
+| 文件 | 内容 | 生成物 |
+|---|---|---|
+| `schema/protocol.toml` | `[meta]`（protocol_version / schema_rev / generator_version）、`[constants]`、`[enums]`、`[struct.*]`、`[session.*]`（id 1–10）、`[signaling.*]`（id 101–107）、`[media.header]` | Go `messages/enums/consts_gen.go`、C++ `protocol_gen.hpp`（纯数据）+ `protocol_codec_gen.hpp`（JSON 编解码，P1-2 起）、Dart `messages_gen.dart` |
+| `schema/errors.toml` | `[error.<NAME>]`：id / retryable / added / doc | Go `errors_gen.go`、C++ `errors_gen.hpp`、Dart `errors_gen.dart` |
+| `profiles.toml` | `[profile.office]`、`[profile.cad]` 各 11 字段 | C++ `profiles_gen.hpp`、Dart `profiles_gen.dart`、Go `consts_gen.go` 内的 `ProfileParams` 表 |
+
+## 2. 消息清单（17 条，MsgID 全局唯一）
+
+| ns | 消息 | id | direction | 用途 |
+|---|---|---|---|---|
+| session | `hello` | 1 | both | 握手：版本 / 平台 / 能力位 |
+| session | `auth_challenge` | 2 | server→client | 下发 salt / nonce / 迭代次数 |
+| session | `auth_response` | 3 | client→server | 回送 PAKE 证明 + 版本 |
+| session | `start` | 4 | both | 开始会话：角色 / profile / 目标显示器 |
+| session | `config` | 5 | both | profile 参数下发（分辨率/码率/编码器/输入模式） |
+| session | `input` | 6 | client→server | 鼠标绝对/相对、按键、滚轮、修饰键、显示器 |
+| session | `keyframe_request` | 7 | client→server | 请求关键帧（丢包/回退/重连） |
+| session | `stats` | 8 | both | fps/rtt/frame_gap_p95/ladder_level/misses |
+| session | `bye` | 9 | both | 正常结束 |
+| session | `error` | 10 | both | 会话内错误（fatal 标记） |
+| signaling | `register` | 101 | client→server | 注册设备 + 公钥 + 候选，返回一次性配对码 |
+| signaling | `lookup` | 102 | client→server | 凭 6 位配对码查设备（一次性，10 分钟过期） |
+| signaling | `connect` | 103 | both | 建会话（分配 session_id） |
+| signaling | `candidate` | 104 | both | 双向候选交换 |
+| signaling | `relay` | 105 | server→client | 中继授权（TURN 外置，P2 启用） |
+| signaling | `ping` | 106 | both | 心跳（3s × 3 缺失判超时） |
+| signaling | `error` | 107 | server→client | 信令错误（含 RATE_LIMITED 的 retry_after_ms） |
+
+**命名规则**：`session.error` → `Error`（Dart 为避开 `dart:core.Error` 用 `ProtocolError`），
+`signaling.error` → `SignalingError`；常量名 `MsgHello` / `MsgSignalingError`。两个命名空间共享同一 `MsgID` 空间，
+必须靠前缀区分。
+
+## 3. 媒体包头（16 字节，小端序，offset 连续无洞）
+
+| offset | 字段 | 类型 | 说明 |
+|---|---|---|---|
+| 0 | `version` | u8 | 包头版本（1） |
+| 1 | `kind` | u8 | 0=Video 1=Audio 2=Control（`MediaKind`） |
+| 2 | `flags` | u16 | bit0 Keyframe / bit1 EndOfFrame / bit2 Fec / bit3 Encrypted（`MediaFlags`） |
+| 4 | `frame_id` | u32 | 帧序号（单调递增） |
+| 8 | `frag_index` | u16 | 分片下标（从 0 开始） |
+| 10 | `frag_total` | u16 | 该帧分片总数 |
+| 12 | `timestamp_ms` | u32 | 采集时间戳（单调时钟毫秒） |
+
+校验：`validate()` 强制 offset 从 0 连续、无重叠、累计字节数 = `[media.header].size` = `constants.media_header_size`。
+C++ 侧另有编译期兜底 `static_assert(sizeof(MediaHeader) == kMediaHeaderSize)`；Go/C++/Dart 都提供显式小端的
+`Pack/Unpack`（越界返回 false / null，不 panic）。
+
+## 4. 错误码（13 条）
+
+原有 9 条：`AUTH_FAILED` `DEVICE_OFFLINE` `BUSY` `TIMEOUT` `CAPTURE_FAILED` `CODEC_UNSUPPORTED`
+`NETWORK_UNREACHABLE` `RELAY_REQUIRED` `INTERNAL`。
+
+**新增 4 条**（`added = true`，开发文档错误码表未覆盖、信令必用）：
+`VERSION_UNSUPPORTED`（版本协商）、`PAIR_CODE_INVALID`（配对码无效/已用）、`PAIR_CODE_EXPIRED`（配对码过期）、
+`RATE_LIMITED`（按 IP 失败次数限流）。
+
+## 5. profile 参数表（单客户端双 profile）
+
+| 字段 | office | cad | 说明 |
+|---|---|---|---|
+| `max_width` / `max_height` | 1920 / 1080 | 1920 / 1080 | P0 口径两 profile 都是 1080p |
+| `fps` | 30 | 30 | |
+| `bitrate_kbps` | 8000 | 12000 | |
+| `codec_pref[]` | `["h264","h265"]` | `["h265","h264"]` | |
+| `chroma` | `Yuv420` | `Yuv444` | CAD 4:4:4 为**请求值**，硬件不足按降级链回落 |
+| `input_mode` | `Absolute` | `Relative` | CAD 用相对鼠标（SolidWorks 旋转/缩放） |
+| `capture_default` | `wgc_display` | `wgc_display` | 默认全桌面捕获 |
+| `use_udp` | true | true | |
+| `keyframe_interval` | 60 | 30 | |
+| `req_keyframe_on_gap` | true | true | 帧间隔超阈值立即请求关键帧 |
+
+**纪律**：这是配置数据，不是代码分支。Session 启动时（或用户手动切换 profile 时）读**一次**参数表注入
+`MediaConfig`；禁止 `if (cadMode)`，禁止按进程名自动识别 SolidWorks。
+
+## 6. 改协议的流程（唯一合法路径）
+
+```bash
+# 1) 改 TOML（唯一改动点）
+vim protocol/schema/protocol.toml
+# 2) 生成 + 自检（幂等，二次执行零 diff）
+python protocol/codegen/gen.py
+python protocol/codegen/gen.py --check
+# 3) 契约 + 边界 + 复制 + 指标四道门禁
+python tools/ci/runall.py
+```
+
+任何一步红都不得进入下一阶段（门禁铁律）。改生成物 = 违约，`gen.py --check` 会直接判红并列出文件名。
+
+## 7. 已知缺口（立了元数据、暂未自动生效）
+
+| 缺口 | 现状 | 兜底位置 |
+|---|---|---|
+| `signaling.lookup_reply.device` 的结构体级 `required = true` | **文档属性，没有任何门禁约束**：schema 里已标（`protocol.toml` 该字段上方有 `generator TODO` 注释），但 `model.required_fields` 只覆盖 `string / bytes / list / enum`（结构体字段不参与生成校验），`tools/ci/contract_check.py` 也只是把 `required` 读进模型、**不做任何断言**（见该文件 `FieldSpec` 的注释） | `server/signaling/test/e2e/e2e_test.go` 的 `TestSignalingMainPath`：断言 `lookup_reply` 一定带 `device` 键，并用 `harness.AssertWireKeys` 校验 `device` 的键集合严格等于 `DeviceInfo` 的字段表 |
+| `relay` 没有 `relay_reply` | 有意为之，**不是缺口**：RELAY 是 server→client 的授权推送（不是请求），不存在请求-应答语义；字段已完整定义在 `[signaling.relay]` | —（若要新增 reply，等于为一个没有生产者的消息造死条目） |
+
+**纪律**：上表第一行是「元数据先行」的临时状态——生成器补上结构体非空校验后必须删掉这行说明，
+并让 `gen.py --check` 重新变成唯一判据；在那之前，删掉 e2e 兜底就等于这条约束无人执行。
+
+## 8. 枚举零值规则（schema_rev 2 起）
+
+**规则**：只有当一个枚举的零值在语义上确实是「无」时，才在首位加哨兵成员（如 `MouseButton.None`）；
+否则保持首个声明成员为零值，它就是该字段的合理默认值（如 `Codec.H264`、`Chroma.Yuv420`、
+`InputMode.Absolute`）。判别式/值列表枚举（`Role`、`InputKind`、`Platform` 等）不加哨兵。
+
+**为什么**：Go 零值字符串枚举会被 `encoding/json` 写成 `""`，而 `Valid()` 声明 `""` 非法；
+C++ 枚举 0 天然是首个成员。生成器给每个字符串枚举加 `MarshalJSON`，**零值写首个声明成员**，
+两端规则一致（不用 `omitempty`，否则「真的按了 Left」与「未填」在 wire 上无法区分）。
+`MouseButton` 加 `None` 是因为键盘/滚轮事件不该携带一个假的「左键」语义；其余三个可选枚举不加
+`Auto`，避免迫使所有消费者新增「待解析」状态而没有换来回正确性。
+
+**三端约束**：C++/Go/Dart 的枚举 0 必须都是首个声明成员；同一批 `tests/contract/fixtures/*.json`
+必须能在 Go→C++→Go 与 Dart（SDK 到位后）两侧逐字节 fixpoint。

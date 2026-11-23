@@ -1,0 +1,15 @@
+=== RUN   TestWSCloseSendsCloseFrame
+--- PASS: TestWSCloseSendsCloseFrame (0.00s)
+=== RUN   TestWSCloseExactlyOneFrame
+--- PASS: TestWSCloseExactlyOneFrame (0.00s)
+=== RUN   TestWSCloseAfterPeerGoneReportsError
+--- PASS: TestWSCloseAfterPeerGoneReportsError (0.05s)
+=== RUN   TestWSCloseIsLastFrameUnderConcurrency
+    ws_rules_test.go:252: 300 轮 × 1MiB：close 恒为最后一帧且恰好 1 个（统计性，非确定性证明）
+--- PASS: TestWSCloseIsLastFrameUnderConcurrency (0.00s)
+=== RUN   TestWSWriteAfterCloseRejected
+--- PASS: TestWSWriteAfterCloseRejected (0.00s)
+=== RUN   TestWSCloseWaitsForInFlightWrite
+--- PASS: TestWSCloseWaitsForInFlightWrite (0.30s)
+PASS
+ok  	nycdesk/signaling/test/qa	0.915s

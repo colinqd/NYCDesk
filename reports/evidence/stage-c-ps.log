@@ -1,0 +1,22 @@
+﻿### power_request_check.ps1 -SelfTest
+[ok] parse_display_section: DISPLAY 行数=2
+[ok] extract_process_name: DISPLAY 进程=nycdesk-host.exe
+[ok] system_section_parsed: SYSTEM 进程=nycdesk-host.exe
+[ok] pass_case_is_pass: reasons=
+[ok] fail_case_is_fail: reasons=DISPLAY 段没有目标进程（当前持有者：svchost.exe）; SYSTEM 段没有目标进程（当前持有者：无）
+[ok] fail_case_mentions_display: DISPLAY 段没有目标进程（当前持有者：svchost.exe） | SYSTEM 段没有目标进程（当前持有者：无）
+
+power_request_check selftest: 6/6 通过 -> OK
+
+selftest_exit=0
+
+### power_request_check.ps1 非管理员真实调用
+BLOCKED_NEEDS_ADMIN：powercfg /requests 需要管理员权限（当前 is_admin=false）
+请用管理员 PowerShell 重跑：powershell -ExecutionPolicy Bypass -File tools/hil/power_request_check.ps1 -ProcessName <被控端进程名>
+
+real_exit=3
+
+### collect_env.ps1
+written: build/hil/env-dev.json
+
+env_exit=0

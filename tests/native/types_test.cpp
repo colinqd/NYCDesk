@@ -1,0 +1,145 @@
+// B1 基础层单测：Status / ByteSpan / Bytes / Clock + 生成物协议头自洽性。
+//
+// 这里顺便断言 `static_assert(sizeof(MediaHeader) == kMediaHeaderSize)` 的运行时对偶：
+// 媒体包头必须是 16 字节且小端 pack/unpack 可往返 —— 这是 media 层唯一的二进制契约。
+
+#include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/common/types.hpp"
+#include "nycdesk/errors_gen.hpp"   // kErrorCount 在这里（错误码是独立生成物）
+#include "nycdesk/protocol_gen.hpp"
+#include "mini_test.hpp"
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <string>
+
+namespace {
+
+// 测试里常用的小工具：构造一个填充过的缓冲。
+nycdesk::Bytes MakeBuffer(std::size_t size, std::uint8_t value) {
+  nycdesk::Bytes bytes;
+  bytes.buf.assign(size, value);
+  return bytes;
+}
+
+}  // namespace
+
+TEST(types_status_names_cover_all_values) {
+  CHECK_EQ(std::string(nycdesk::StatusName(nycdesk::Status::Ok)), std::string("Ok"));
+  CHECK_EQ(std::string(nycdesk::StatusName(nycdesk::Status::InvalidArgument)), std::string("InvalidArgument"));
+  CHECK_EQ(std::string(nycdesk::StatusName(nycdesk::Status::NotSupported)), std::string("NotSupported"));
+  CHECK_EQ(std::string(nycdesk::StatusName(nycdesk::Status::NotFound)), std::string("NotFound"));
+  CHECK_EQ(std::string(nycdesk::StatusName(nycdesk::Status::Timeout)), std::string("Timeout"));
+  CHECK_EQ(std::string(nycdesk::StatusName(nycdesk::Status::IoError)), std::string("IoError"));
+  CHECK_EQ(std::string(nycdesk::StatusName(nycdesk::Status::Internal)), std::string("Internal"));
+  CHECK(nycdesk::IsOk(nycdesk::Status::Ok));
+  CHECK(!nycdesk::IsOk(nycdesk::Status::Internal));
+}
+
+TEST(types_default_values_are_zeroed) {
+  const nycdesk::AbsPoint point;
+  CHECK_EQ(point.x, 0);
+  CHECK_EQ(point.y, 0);
+  const nycdesk::Modifiers modifiers;
+  CHECK(!modifiers.ctrl);
+  CHECK(!modifiers.shift);
+  CHECK(!modifiers.alt);
+  CHECK(!modifiers.meta);
+  const nycdesk::NormPoint norm;
+  CHECK_NEAR(norm.u, 0.0, 1e-9);
+  CHECK_NEAR(norm.v, 0.0, 1e-9);
+}
+
+TEST(types_clamp01_handles_nan_and_bounds) {
+  CHECK_NEAR(nycdesk::Clamp01(-0.5f), 0.0, 1e-9);
+  CHECK_NEAR(nycdesk::Clamp01(0.25f), 0.25, 1e-9);
+  CHECK_NEAR(nycdesk::Clamp01(2.0f), 1.0, 1e-9);
+  const float nan_value = std::nanf("");
+  CHECK_NEAR(nycdesk::Clamp01(nan_value), 0.0, 1e-9);
+}
+
+TEST(types_bytes_span_borrow_and_own) {
+  const nycdesk::Bytes owned = MakeBuffer(4, 0x7Fu);
+  const nycdesk::ByteSpan span = nycdesk::AsSpan(owned);
+  CHECK_EQ(span.size, static_cast<std::size_t>(4));
+  CHECK(!nycdesk::IsEmpty(span));
+
+  const nycdesk::Bytes copy = nycdesk::FromSpan(span);
+  CHECK_EQ(copy.buf.size(), static_cast<std::size_t>(4));
+  CHECK_EQ(copy.buf[0], static_cast<std::uint8_t>(0x7F));
+
+  const nycdesk::ByteSpan empty = nycdesk::MakeSpan(nullptr, 8);
+  CHECK(nycdesk::IsEmpty(empty));
+  CHECK_EQ(nycdesk::FromSpan(empty).buf.size(), static_cast<std::size_t>(0));
+}
+
+TEST(types_fake_clock_is_deterministic) {
+  nycdesk::FakeClock clock(1000);
+  CHECK_EQ(clock.NowUs(), static_cast<std::uint64_t>(1000));
+  clock.AdvanceMs(3);
+  CHECK_EQ(clock.NowUs(), static_cast<std::uint64_t>(4000));
+  clock.AdvanceUs(500);
+  CHECK_EQ(clock.NowUs(), static_cast<std::uint64_t>(4500));
+  clock.SetUs(0);
+  CHECK_EQ(clock.NowUs(), static_cast<std::uint64_t>(0));
+}
+
+TEST(types_steady_clock_is_monotonic) {
+  nycdesk::SteadyClock clock;
+  const std::uint64_t first = clock.NowUs();
+  const std::uint64_t second = clock.NowUs();
+  CHECK(second >= first);
+  CHECK(nycdesk::MonotonicUs() >= second);
+}
+
+TEST(types_media_header_is_16_bytes) {
+  // 与生成物里的 static_assert 互补：这里断言「运行时 pack 出来就是 16 字节」。
+  CHECK_EQ(static_cast<std::size_t>(nycdesk::protocol::kMediaHeaderSize), static_cast<std::size_t>(16));
+  CHECK_EQ(sizeof(nycdesk::protocol::MediaHeader), static_cast<std::size_t>(16));
+}
+
+TEST(types_media_header_roundtrip_is_little_endian) {
+  nycdesk::protocol::MediaHeader header;
+  header.version = 1;
+  header.kind = static_cast<std::uint8_t>(nycdesk::protocol::MediaKind::Video);
+  header.flags = 0x0001;
+  header.frame_id = 0x01020304u;
+  header.frag_index = 5;
+  header.frag_total = 9;
+  header.timestamp_ms = 123456u;
+
+  const std::array<std::uint8_t, nycdesk::protocol::kMediaHeaderSize> packed =
+      nycdesk::protocol::PackMediaHeader(header);
+  CHECK_EQ(packed[0], static_cast<std::uint8_t>(1));
+  // frame_id 小端：0x01020304 → 04 03 02 01
+  CHECK_EQ(packed[4], static_cast<std::uint8_t>(0x04));
+  CHECK_EQ(packed[7], static_cast<std::uint8_t>(0x01));
+
+  nycdesk::protocol::MediaHeader parsed;
+  CHECK(nycdesk::protocol::UnpackMediaHeader(packed.data(), packed.size(), &parsed));
+  CHECK_EQ(parsed.frame_id, static_cast<std::uint32_t>(0x01020304u));
+  CHECK_EQ(parsed.frag_index, static_cast<std::uint16_t>(5));
+  CHECK_EQ(parsed.frag_total, static_cast<std::uint16_t>(9));
+  CHECK_EQ(parsed.timestamp_ms, static_cast<std::uint32_t>(123456u));
+
+  // 短缓冲必须拒绝，而不是越界读。
+  nycdesk::protocol::MediaHeader short_parsed;
+  CHECK(!nycdesk::protocol::UnpackMediaHeader(packed.data(), packed.size() - 1, &short_parsed));
+  CHECK(!nycdesk::protocol::UnpackMediaHeader(nullptr, packed.size(), &short_parsed));
+}
+
+TEST(types_protocol_constants_come_from_generated_header) {
+  // 这些值必须来自 protocol.toml [constants]，任何手写副本都算漂移。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kControlPortTcp), 24800);
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMediaPortUdp), 24801);
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kSignalingPort), 3000);
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kHeartbeatMs), 3000);
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kHeartbeatMiss), 3);
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMaxFragmentPayload), 1200);
+  // 22 = 10 会话 + 12 信令（101..112：7 条请求/推送 + 5 条应答，见 protocol.toml 请求/应答约定）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 22);
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 13);
+}

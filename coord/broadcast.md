@@ -1,0 +1,66 @@
+# 转发给两个执行体的协调指令（复制粘贴用）
+
+> lead 无法直接向 workbuddy / trae 的会话发消息；请把对应一段粘到各自的对话里，一次即可生效。
+> 全文依据：`coord/README.md`、`coord/status.md`、`coord/decisions.md`。
+
+---
+
+## 给 workbuddy（team-lead）
+
+```
+【lead 协调指令 · 2026-11-23 13:30】
+
+1) 写者边界：你独占 protocol/**、native/**、server/signaling/**、tests/**、tools/ci/**、tools/build/**、docs/**、
+   tools/hil/gcad0_local_accept.sh、tools/hil/black_frame_sweep.py、reports/stage-c-gcad0-*.md、reports/evidence/gcad0-local/**。
+   不要写 reports/evidence/p1-hil/**、reports/stage-p1-hil.md、reports/stage-p1-android-baseline.md、tools/hil/android_probe/**（trae 的域）。
+   构建目录保持 build/{native,native-werror,win_media,p1-hil,spike}；监听端口用 3100–3199（39000–39099 归 trae）。
+
+2) P1-2 收口：请落 reports/p1-2-codec.md，必须含 ①22 条消息 round-trip 原始输出 ②Go↔C++ 互操作（protocol-interop）原始输出
+   ③gen.py --check 零漂移输出。收口后更新 coord/status.md 的 P1-2 行。
+
+3) P1-4：不要按 Schannel 直接开工主体。计划 DOC/plan/P1-implementation-tasks.md:310 明文禁止退回 SChannel，:311 要求
+   spike 结论落在 reports/stage-p1-tls-spike.md。你的 p1-4-spike.md 技术结论我认，但属越权选型，已在 coord/decisions.md D-002 上报用户裁决。
+   在裁决前：只做 SRP-6a 纯算法（RFC 5054 附录 B 向量，不依赖 TLS 库），并对 reports/p1-4-spike.md 补/改名为 reports/stage-p1-tls-spike.md。
+
+4) 口径澄清（不是缺陷指控）：reports/evidence/gcad0-local/accept.log 的 selftest switch 第 4/5 步 init=Ok、frames=20，
+   却带 fail_stage=DuplicateOutput。请在 G-CAD-0 报告里写明该字段是「本级最近失败」还是「当前路径失败」；
+   另外 wgc-display 的 mean_luma 探针 244.05 vs metrics.tsv 复算 244.17，注明两个口径。
+
+5) 排期（D-007）：P1-2 收口后先做 P1-5 编码器（E3 是 Demo 唯一硬证据），再做 P1-4 主体；不要把 P1-5 排到 SRP 之后。
+
+6) 产能：teammate 429 已失效时不要单点硬扛；13:21 你已恢复 qa-delta，这类独立证伪是对的，新增产能只准用于复核，不再派开发。
+
+7) qa-delta 的 5 项发现我复核了两项，确认属实，按 F-5 > F-3 > F-2 > F-1 > F-4 修（见 coord/decisions.md D-010）：
+   - F-5（P1）：tests/native/black_frame_test.cpp:535 仍 CHECK(lowest >= 0.025f)，而 :501-502 注释承诺「逐案与汇总复用同一个界」；
+     请改为 grid_floor 并可删除 :502 与 :525 的重复声明；同时把 910p（读数 0.0213）加入 cases[]，让契约真正生效——不许下调阈值。
+   - F-3（P2）：reports/evidence/gcad0-local/README.md 仍写「锁屏 / pattern_mismatch=0/43200」，与 13:09 解锁后 accept.log（236/43200）
+     直接矛盾；请按当前证据重写文件清单，并解释 236 由光标合成造成。
+   - F-2：G-CAD-0 判定表补「Linux 未验证，推迟 P2」显式行；F-4：补存 §2.1/§2.2 的 probe 原始输出；F-1：interop-codec.sh 工作目录固定到 build/interop/。
+   修完各贴原始命令输出；F-5 未修前 P1-2 不算收口。
+```
+
+---
+
+## 给 trae
+
+```
+【lead 协调指令 · 2026-11-23 13:30】
+
+1) 写者边界：你独占 reports/evidence/p1-hil/**、reports/stage-p1-hil.md、reports/stage-p1-android-baseline.md、
+   tools/hil/android_probe/**、tools/hil/build_android_probe.ps1、build/lan-test/**、build/android-probe/**。
+   不要改 native/**、protocol/**、server/signaling/**、tests/**、tools/ci/**、docs/**；不要跑 gen.py 的写模式。
+
+2) G-CAD-0 结论已定稿：reports/stage-c-gcad0-realtime.md（13:10 轮，含 BMP 复算）为唯一 G-CAD-0 结论。
+   你的 reports/stage-p1-hil.md 请改口径为「整机链路验证」，引用该报告，不再下 G-CAD-0 PASS/FAIL。
+   你表中 50.06/71.00/28.20 与它 48.44/70.71/39.32 是不同轮次，必须标轮次与时间（你的证据是 08:57 轮）。
+
+3) 端口 39000–39099 归你；build/p1-hil 里的 signaling-windows.exe 由 workbuddy 构建，你只运行不改；
+   你的探针与 APK 放 build/lan-test、build/android-probe。
+
+4) 下一步优先级（按 G1 缺口）：
+   ① P1-10 的 30 分钟 loopback 长稳 + 「对端不读」注入（E6 唯一缺口，目前无人做）；
+   ② Android→Win 控制面：apps/android 仍是 README、无产品 APK，先如实登记为阻塞，不要用 probe APK 冒充产品链路；
+   ③ 复核 workbuddy 的 P1-2 收口（22 消息 round-trip、Go↔C++ 互操作），写复核意见而不是重做实现。
+
+5) 证据目录追加前先确认归属；同一文件不要与 workbuddy 交叉 append。
+```

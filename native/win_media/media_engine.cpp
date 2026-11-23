@@ -1,0 +1,550 @@
+// 平台层唯一导出符号 CreateMediaEngine 的实现，以及它依赖的 GPU/时间基础设施。
+//
+// 分层约定（别把决策搬进来）：
+//   * 「该用哪一级捕获」由 native/common/capture_ladder.cpp 决定，本层只执行
+//     `capture().Init(request{preferred=…})` 这个动作，并把失败原因如实返回；
+//   * 「这一帧是不是黑」由 native/common/black_frame.cpp 判定，本层只交原始像素；
+//   * 「多屏坐标怎么换算」由 native/common/display_map.cpp 负责，本层只报显示器数据。
+// 本文件里出现任何一条上述逻辑，都是边界违规（tools/ci/boundary_check.py 零容忍）。
+//
+// 为什么 SwitchableCapture 用「重复 Init」而不是「NextLevel()」：冻结契约的
+// CaptureBackend 没有 next/switch 方法，只有 Init(CaptureRequest)。所以切级 = 用新的
+// preferred 再 Init 一次。这样阶梯的决策（8 帧黑/1.5s 防抖/500ms 失败冷却）全部留在
+// common，平台层没有任何状态机 —— 也不会出现「平台自己降级、上层不知道」的静默行为。
+
+#include "win_internal.hpp"
+
+#include <array>
+#include <cstdio>
+#include <new>
+
+namespace nycdesk {
+namespace media {
+namespace win {
+namespace {
+
+// fps 统计窗口：最近 1 秒内成功取帧的次数。
+constexpr std::uint64_t kFpsWindowUs = 1'000'000;
+constexpr std::size_t kFpsRingSize = 120;  // 120 帧 > 1s@60fps，够覆盖窗口
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// 错误码翻译
+// ---------------------------------------------------------------------------
+Status StatusFromHr(long hr) noexcept {
+  if (hr >= 0) {
+    return Status::Ok;
+  }
+  if (hr == E_INVALIDARG || hr == E_POINTER || hr == E_HANDLE) {
+    return Status::InvalidArgument;
+  }
+  if (hr == DXGI_ERROR_WAIT_TIMEOUT || hr == HRESULT_FROM_WIN32(ERROR_TIMEOUT) || hr == static_cast<long>(WAIT_TIMEOUT)) {
+    return Status::Timeout;
+  }
+  if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
+    // ACCESS_LOST：复制会话失效（切分辨率/全屏/插拔/安全桌面），INVALID_CALL：状态机用错
+    // （漏 ReleaseFrame）。两者都不是「配置错」，重试同一级不会好 → IoError。
+    return Status::IoError;
+  }
+  if (hr == DXGI_ERROR_NOT_FOUND || hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
+    return Status::NotFound;
+  }
+  if (hr == E_NOTIMPL || hr == E_NOINTERFACE || hr == REGDB_E_CLASSNOTREG ||
+      hr == CLASS_E_CLASSNOTAVAILABLE || hr == DXGI_ERROR_UNSUPPORTED ||
+      hr == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE || hr == E_ACCESSDENIED) {
+    // E_ACCESSDENIED 归到 NotSupported 是有意的：DXGI 复制被「4 个会话上限」或
+    // Session 0 挡住时，唯一有意义的动作是换一条捕获路径，而不是当成内部 bug 重试。
+    return Status::NotSupported;
+  }
+  if (hr == E_OUTOFMEMORY || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+    return Status::Internal;
+  }
+  return Status::Internal;
+}
+
+namespace {
+// 进程级单槽：只保留**最近一次**失败。多线程覆盖是可以接受的语义（诊断用），
+// 要的是「这台机器上这一步为什么失败」，不是可追溯的错误日志。
+const wchar_t* g_last_stage = L"";
+long g_last_hresult = 0;
+}  // namespace
+
+void NoteCaptureError(const wchar_t* stage, long hr) noexcept {
+  g_last_stage = (stage != nullptr) ? stage : L"";
+  g_last_hresult = hr;
+}
+
+const wchar_t* LastCaptureStage() noexcept { return g_last_stage; }
+
+long LastCaptureHresult() noexcept { return g_last_hresult; }
+
+const char* HrText(long hr, char* buffer, std::size_t capacity) noexcept {
+  if (buffer == nullptr || capacity == 0) {
+    return "";
+  }
+  std::snprintf(buffer, capacity, "0x%08lX", static_cast<unsigned long>(hr));
+  return buffer;
+}
+
+std::uint64_t NowMicros() noexcept {
+  static const double ticks_per_micro = []() noexcept {
+    LARGE_INTEGER frequency{};
+    if (::QueryPerformanceFrequency(&frequency) == FALSE || frequency.QuadPart <= 0) {
+      return 1.0;  // 理论上不会发生；退化成「计数当微秒」，只影响精度不影响正确性
+    }
+    return static_cast<double>(frequency.QuadPart) / 1'000'000.0;
+  }();
+
+  LARGE_INTEGER counter{};
+  if (::QueryPerformanceCounter(&counter) == FALSE) {
+    return 0;
+  }
+  return static_cast<std::uint64_t>(static_cast<double>(counter.QuadPart) / ticks_per_micro);
+}
+
+// ---------------------------------------------------------------------------
+// 设备
+// ---------------------------------------------------------------------------
+void DeviceBundle::Reset() noexcept {
+  adapter.Reset();
+  context.Reset();
+  device.Reset();
+  feature_level = D3D_FEATURE_LEVEL_11_0;
+}
+
+Status CreateDeviceBundle(int adapter_index, DeviceBundle* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  out->Reset();
+
+  // BGRA_SUPPORT 不是可选项：WGC 的帧池只接受 B8G8R8A8UIntNormalized 表面，
+  // 少了这个 flag 会在 CreateFreeThreaded 时失败（错误码还停在 E_INVALIDARG 上）。
+  const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+  const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1};
+
+  ComPtr<IDXGIAdapter1> adapter;
+  if (adapter_index >= 0) {
+    ComPtr<IDXGIFactory1> factory;
+    HRESULT hr = ::CreateDXGIFactory1(IID_PPV_ARGS(factory.ReleaseAndGetAddressOf()));
+    if (FAILED(hr)) {
+      return StatusFromHr(hr);
+    }
+    hr = factory->EnumAdapters1(static_cast<UINT>(adapter_index), adapter.ReleaseAndGetAddressOf());
+    if (FAILED(hr)) {
+      return StatusFromHr(hr);
+    }
+  }
+
+  // 指定了适配器时 driver_type 必须是 UNKNOWN：传 HARDWARE 再带 adapter 会返回
+  // E_INVALIDARG（文档里有写，但错误信息完全不提这个原因）。
+  const D3D_DRIVER_TYPE driver = (adapter != nullptr) ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE;
+
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_11_0;
+  HRESULT hr = ::D3D11CreateDevice(adapter.Get(), driver, nullptr, flags, levels,
+                                   static_cast<UINT>(std::size(levels)), D3D11_SDK_VERSION,
+                                   device.ReleaseAndGetAddressOf(), &feature_level,
+                                   context.ReleaseAndGetAddressOf());
+  if (FAILED(hr) && adapter == nullptr) {
+    // 无 GPU / 驱动异常时退 WARP：软件光栅化能出图，只是慢。
+    // 这是「有画面」与「完全没画面」的差别，对兜底路径有意义。
+    hr = ::D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels,
+                             static_cast<UINT>(std::size(levels)), D3D11_SDK_VERSION,
+                             device.ReleaseAndGetAddressOf(), &feature_level,
+                             context.ReleaseAndGetAddressOf());
+  }
+  if (FAILED(hr) || device == nullptr || context == nullptr) {
+    return (FAILED(hr)) ? StatusFromHr(hr) : Status::Internal;
+  }
+
+  if (adapter == nullptr) {
+    // 没指定适配器时把设备实际用的那块取回来：DXGI 复制与显示器配额都按适配器分。
+    ComPtr<IDXGIDevice> dxgi_device;
+    ComPtr<IDXGIAdapter> parent;
+    if (SUCCEEDED(device.As(&dxgi_device)) && SUCCEEDED(dxgi_device->GetAdapter(parent.ReleaseAndGetAddressOf()))) {
+      parent.As(&adapter);
+    }
+  }
+
+  out->device = std::move(device);
+  out->context = std::move(context);
+  out->adapter = std::move(adapter);
+  out->feature_level = feature_level;
+  return Status::Ok;
+}
+
+// ---------------------------------------------------------------------------
+// GPU 纹理 → CPU 缓冲
+// ---------------------------------------------------------------------------
+void StagingReader::Reset() noexcept {
+  staging_.Reset();
+  staging_width_ = 0;
+  staging_height_ = 0;
+  staging_format_ = DXGI_FORMAT_UNKNOWN;
+}
+
+Status StagingReader::EnsureStaging(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& source_desc) {
+  if (device == nullptr) {
+    return Status::InvalidArgument;
+  }
+  if (staging_ != nullptr && staging_width_ == source_desc.Width && staging_height_ == source_desc.Height &&
+      staging_format_ == source_desc.Format) {
+    return Status::Ok;  // 复用：每帧重建 staging 会持续吃掉 GPU 内存并引入分配抖动
+  }
+
+  D3D11_TEXTURE2D_DESC desc{};
+  desc.Width = source_desc.Width;
+  desc.Height = source_desc.Height;
+  desc.MipLevels = 1;
+  desc.ArraySize = 1;
+  desc.Format = source_desc.Format;
+  desc.SampleDesc.Count = 1;
+  desc.SampleDesc.Quality = 0;
+  desc.Usage = D3D11_USAGE_STAGING;  // 只有 STAGING 允许 CPU 读
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  desc.MiscFlags = 0;
+
+  ComPtr<ID3D11Texture2D> staging;
+  const HRESULT hr = device->CreateTexture2D(&desc, nullptr, staging.ReleaseAndGetAddressOf());
+  if (FAILED(hr) || staging == nullptr) {
+    return (FAILED(hr)) ? StatusFromHr(hr) : Status::Internal;
+  }
+
+  staging_ = std::move(staging);
+  staging_width_ = source_desc.Width;
+  staging_height_ = source_desc.Height;
+  staging_format_ = source_desc.Format;
+  return Status::Ok;
+}
+
+Status StagingReader::Read(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* source,
+                           std::vector<std::uint8_t>* buffer, FrameLayout* layout) {
+  if (device == nullptr || context == nullptr || source == nullptr || buffer == nullptr || layout == nullptr) {
+    return Status::InvalidArgument;
+  }
+
+  D3D11_TEXTURE2D_DESC desc{};
+  source->GetDesc(&desc);
+  if (desc.Width == 0 || desc.Height == 0) {
+    return Status::InvalidArgument;
+  }
+  if (desc.Width > 0xFFFFu || desc.Height > 0xFFFFu) {
+    // FrameBuffer 的宽高是 uint16；超了不截断（截断会得到一个「看起来正常」的错画面）。
+    return Status::NotSupported;
+  }
+  if (desc.SampleDesc.Count != 1) {
+    return Status::NotSupported;  // 多重采样的表面不能 CopyResource 到 STAGING
+  }
+
+  PixelFmt format = PixelFmt::BGRA8;
+  switch (desc.Format) {
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+      format = PixelFmt::BGRA8;
+      break;
+    default:
+      // HDR 桌面（R10G10B10A2 / R16G16B16A16_FLOAT）走到这里。返回 NotSupported 并让上层
+      // 换路径，比按 8 位截断通道强 —— 后者出来的画面「有内容、颜色也差不多」，
+      // 只会让「颜色发暗」这种问题永远挂在那儿没人认领。
+      return Status::NotSupported;
+  }
+
+  const Status staging_status = EnsureStaging(device, desc);
+  if (!IsOk(staging_status)) {
+    return staging_status;
+  }
+
+  context->CopyResource(staging_.Get(), source);
+
+  D3D11_MAPPED_SUBRESOURCE mapped{};
+  const HRESULT map_hr = context->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  if (FAILED(map_hr)) {
+    return StatusFromHr(map_hr);
+  }
+
+  // 逐行拷贝：GPU 的 RowPitch 通常大于「宽×4」（对齐到 256 字节），整块 memcpy 会把
+  // 行尾填充当像素，画面表现为每行尾部在下一行开头「斜切」。
+  const std::size_t row_bytes = static_cast<std::size_t>(desc.Width) * 4u;
+  const std::size_t total_bytes = row_bytes * static_cast<std::size_t>(desc.Height);
+  buffer->resize(total_bytes);
+
+  const auto* source_bytes = static_cast<const std::uint8_t*>(mapped.pData);
+  for (UINT row = 0; row < desc.Height; ++row) {
+    std::memcpy(buffer->data() + (static_cast<std::size_t>(row) * row_bytes),
+                source_bytes + (static_cast<std::size_t>(row) * mapped.RowPitch), row_bytes);
+  }
+  context->Unmap(staging_.Get(), 0);
+
+  layout->width = static_cast<std::uint16_t>(desc.Width);
+  layout->height = static_cast<std::uint16_t>(desc.Height);
+  layout->stride = static_cast<std::uint32_t>(row_bytes);
+  layout->size = total_bytes;
+  layout->format = format;
+  return Status::Ok;
+}
+
+// ---------------------------------------------------------------------------
+// 可切级的捕获门面
+// ---------------------------------------------------------------------------
+namespace {
+
+class SwitchableCapture final : public CaptureBackend {
+ public:
+  SwitchableCapture() = default;
+  ~SwitchableCapture() override { Shutdown(); }
+
+  SwitchableCapture(const SwitchableCapture&) = delete;
+  SwitchableCapture& operator=(const SwitchableCapture&) = delete;
+
+  CaptureLevel level() const noexcept override {
+    if (active_ != nullptr) {
+      return active_->level();
+    }
+    // 还没成功切过去时，报「正在尝试的级别」而不是含糊的默认值：
+    // Stats().level 是回退阶梯的观测点，报错一级会让报告里的切换记录对不上。
+    return requested_;
+  }
+
+  Status Init(const CaptureRequest& request) override {
+    CaptureBackend* backend = BackendFor(request.preferred);
+    if (backend == nullptr) {
+      return Status::InvalidArgument;
+    }
+    CaptureBackend* previous = active_;
+    requested_ = request.preferred;
+
+    const Status status = backend->Init(request);
+    // 切到别的级别时，旧后端必须关掉：两条捕获同时跑会让 GPU 上出现两份复制会话，
+    // 而 DXGI 的会话上限是 4 个 —— 多切几次就把自己锁死在「ACCESS_LOST」里。
+    if (previous != nullptr && previous != backend) {
+      previous->Shutdown();
+    }
+    if (IsOk(status)) {
+      active_ = backend;
+    } else {
+      active_ = nullptr;
+    }
+    return status;
+  }
+
+  Status Acquire(FrameBuffer* out) override {
+    if (active_ == nullptr) {
+      return Status::NotFound;  // 没有任何后端 Init 成功过
+    }
+    return active_->Acquire(out);
+  }
+
+  void Release(FrameBuffer* frame) override {
+    if (active_ != nullptr) {
+      active_->Release(frame);
+    }
+  }
+
+  std::vector<DisplayInfo> EnumerateDisplays() const override { return wgc_display_.EnumerateDisplays(); }
+
+  void Shutdown() override {
+    wgc_display_.Shutdown();
+    dxgi_.Shutdown();
+    wgc_window_.Shutdown();
+    gdi_.Shutdown();
+    active_ = nullptr;
+  }
+
+ private:
+  CaptureBackend* BackendFor(CaptureLevel level) noexcept {
+    switch (level) {
+      case CaptureLevel::WgcDisplay:
+        return &wgc_display_;
+      case CaptureLevel::DxgiDuplication:
+        return &dxgi_;
+      case CaptureLevel::WgcWindow:
+        return &wgc_window_;
+      case CaptureLevel::GdiDesktop:
+        return &gdi_;
+    }
+    return nullptr;
+  }
+
+  WgcCapture wgc_display_{false};
+  DxgiCapture dxgi_;
+  WgcCapture wgc_window_{true};
+  GdiCapture gdi_;
+  CaptureBackend* active_{nullptr};
+  CaptureLevel requested_{CaptureLevel::WgcDisplay};
+};
+
+// ---------------------------------------------------------------------------
+// MediaEngine 实现
+// ---------------------------------------------------------------------------
+// 一个类同时实现 MediaEngine 与 CaptureBackend：`capture()` 必须返回「会记账的后端」，
+// 而帧计数只有引擎知道。用「引擎 + 计数包装」两个对象，会引入「上层手里拿的是包装还是门面」
+// 这个到处要传参的问题；自己实现一层转发最简单，也最不容易出现两份计数。
+class WinMediaEngine final : public MediaEngine, public CaptureBackend {
+ public:
+  // ---- MediaEngine ----
+  Status Init(const MediaConfig& config) override {
+    EnsureDpiAwareness();
+    // 只读数值字段；MediaConfig.profile 刻意**不读**：平台层不得感知 profile
+    // （边界规则③⑤）。这里的检查是参数合法性校验，不是能力裁剪 ——
+    // 真正生效的捕获参数是调用方随后构造的 CaptureRequest。
+    if (config.max_width > 32767 || config.max_height > 32767) {
+      return Status::InvalidArgument;  // 超过 D3D11 常规纹理边长，一定是上层算错了
+    }
+    if (config.max_fps > 240) {
+      return Status::InvalidArgument;
+    }
+    // max_bitrate_kbps / prefer_hardware / use_udp 属于编码与传输，本交付不涉及，故不应用。
+    initialized_ = true;
+    running_ = false;
+    return Status::Ok;
+  }
+
+  Status Start() override {
+    if (!initialized_) {
+      return Status::InvalidArgument;
+    }
+    // 捕获会话是在 capture().Init(request) 里启动的（契约如此），Start 只翻转运行标志。
+    running_ = true;
+    return Status::Ok;
+  }
+
+  Status Stop() override {
+    running_ = false;
+    capture_.Shutdown();
+    // Stop 之后必须保证「本地没有残留按键」：错误要上报，不能吞
+    // （吞掉的表现是用户键盘一直粘着某个键，几乎无从排查）。
+    return input_.ReleaseAll();
+  }
+
+  CaptureBackend& capture() override { return *this; }
+  InputBackend& input() override { return input_; }
+
+  EncoderCaps QueryCaps() const override {
+    // 本交付只做捕获，没有接编码器（NVENC/AMF/QSV/Media Foundation 属于下一阶段）。
+    // 全报 false 而不是猜 true：上层拿 caps 决定码率与 profile，猜 true 的结果是
+    // profile 永远落在一个不存在的编码器上。
+    EncoderCaps caps;
+    caps.h264 = false;
+    caps.h265 = false;
+    caps.av1 = false;
+    caps.hardware = false;
+    caps.max_width = 0;
+    caps.max_height = 0;
+    return caps;
+  }
+
+  Status RequestKeyframe(KeyframeReason reason) override {
+    // 没有编码器就没有关键帧可请求。返回 NotSupported 而不是假 Ok：假 Ok 会让上层
+    // 「花屏 → 请求关键帧」的逻辑永远得不到响应，表现为偶发花屏永不恢复，而日志全是成功。
+    last_keyframe_reason_ = reason;
+    return Status::NotSupported;
+  }
+
+  MediaStats Stats() const override {
+    MediaStats stats;
+    stats.level = capture_.level();
+    stats.frames_captured = frames_captured_;
+    stats.frames_encoded = 0;  // 没有编码器
+    stats.dropped_frames = static_cast<std::uint32_t>(dropped_frames_);
+    stats.fps = CurrentFps();
+    // bitrate_kbps / rtt_ms 需要编码器与传输层数据，本层拿不到，保持 0 而不是估一个数。
+    stats.bitrate_kbps = 0;
+    stats.rtt_ms = 0;
+    return stats;
+  }
+
+  // ---- CaptureBackend（转发给内部门面，并在 Acquire 里记账）----
+  CaptureLevel level() const noexcept override { return capture_.level(); }
+
+  Status Init(const CaptureRequest& request) override { return capture_.Init(request); }
+
+  Status Acquire(FrameBuffer* out) override {
+    const Status status = capture_.Acquire(out);
+    NoteCapture(status);
+    return status;
+  }
+
+  void Release(FrameBuffer* frame) override { capture_.Release(frame); }
+
+  std::vector<DisplayInfo> EnumerateDisplays() const override { return capture_.EnumerateDisplays(); }
+
+  void Shutdown() override { capture_.Shutdown(); }
+
+  bool running() const noexcept { return running_; }
+  KeyframeReason last_keyframe_reason() const noexcept { return last_keyframe_reason_; }
+
+ private:
+  void NoteCapture(Status status) {
+    if (IsOk(status)) {
+      ++frames_captured_;
+      marks_[mark_head_] = NowMicros();
+      mark_head_ = (mark_head_ + 1) % kFpsRingSize;
+      if (mark_count_ < kFpsRingSize) {
+        ++mark_count_;
+      }
+    } else if (status != Status::Timeout) {
+      // Timeout 是 NoFrame（静态桌面 / 最小化窗口），不算丢弃；其余都是真的丢了一帧。
+      ++dropped_frames_;
+    }
+  }
+
+  std::uint32_t CurrentFps() const {
+    if (mark_count_ == 0) {
+      return 0;
+    }
+    const std::uint64_t now = NowMicros();
+    std::uint32_t count = 0;
+    for (std::size_t index = 0; index < mark_count_; ++index) {
+      const std::uint64_t mark = marks_[index];
+      if (mark != 0 && now >= mark && (now - mark) <= kFpsWindowUs) {
+        ++count;
+      }
+    }
+    return count;
+  }
+
+  SwitchableCapture capture_;
+  WinInput input_;
+  bool initialized_{false};
+  bool running_{false};
+  KeyframeReason last_keyframe_reason_{KeyframeReason::Start};
+
+  std::uint64_t frames_captured_{0};
+  std::uint64_t dropped_frames_{0};
+  // 环形缓冲而不是 deque：采集线程每秒上千次 Stats() 时不该有任何分配。
+  std::array<std::uint64_t, kFpsRingSize> marks_{};
+  std::size_t mark_count_{0};
+  std::size_t mark_head_{0};
+};
+
+}  // namespace
+
+}  // namespace win
+
+// ---------------------------------------------------------------------------
+// 唯一导出符号
+// ---------------------------------------------------------------------------
+// ⚠ 必须在 nycdesk::media 里定义（**不在** nycdesk::media::win 里）：
+// 冻结契约声明的是 `nycdesk::media::CreateMediaEngine`，放错命名空间链接期会报
+// LNK2019「无法解析的外部符号 CreateMediaEngine@media@nycdesk」—— 而库本身链接成功，
+// 看起来像「忘了把 .cpp 加进目标」，其实只是多套了一层 namespace。
+Status CreateMediaEngine(MediaEngine** out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  *out = nullptr;
+  // 不抛异常：new(nothrow) + 判空。异常只留给不变量破坏，初始化失败是**可预期**的。
+  auto* engine = new (std::nothrow) win::WinMediaEngine();
+  if (engine == nullptr) {
+    return Status::Internal;
+  }
+  *out = engine;
+  return Status::Ok;
+}
+
+}  // namespace media
+}  // namespace nycdesk

@@ -1,0 +1,536 @@
+// 协议编解码单测：22 条消息 round-trip + 反例（缺必填、未知枚举、数值越界、未知键）。
+//
+// 编解码代码本身由 protocol/codegen 生成（protocol_codec_gen.hpp），这个文件只验证**行为**。
+// 关键纪律：这里绝不手写第二份消息结构 —— 断言里出现的字段名都来自生成物的结构体成员。
+
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include "mini_test.hpp"
+#include "nycdesk/protocol_codec_gen.hpp"
+
+#ifndef NYCDESK_FIXTURE_DIR
+#error "NYCDESK_FIXTURE_DIR 未定义：native/CMakeLists.txt 必须把 tests/contract/fixtures 传进来"
+#endif
+
+namespace {
+
+using nycdesk::Status;
+using nycdesk::protocol::DecodeMessage;
+using nycdesk::protocol::EncodeMessage;
+using nycdesk::protocol::Message;
+using nycdesk::protocol::MsgID;
+
+void CheckText(const std::string& actual, const std::string& expected, const char* what) {
+  if (actual != expected) {
+    std::fprintf(stdout, "  (%s:\n    实际 [%s]\n    期望 [%s])\n", what, actual.c_str(), expected.c_str());
+  }
+  CHECK(actual == expected);
+}
+
+// 编码 -> 解码 -> 再编码，两次编码必须字节相同（幂等），且解出来的类型必须是 T。
+template <typename T>
+void CheckRoundTrip(MsgID id, const T& value, const char* label) {
+  CHECK_EQ(static_cast<int>(T::kMessageId), static_cast<int>(id));
+  const std::string first = EncodeMessage(Message{value});
+  Message parsed;
+  const Status status = DecodeMessage(id, first, &parsed);
+  if (!nycdesk::IsOk(status)) {
+    std::fprintf(stdout, "  (%s: 解码失败 status=%s，JSON=%s)\n", label,
+                 nycdesk::StatusName(status), first.c_str());
+  }
+  CHECK(nycdesk::IsOk(status));
+  if (!nycdesk::IsOk(status)) {
+    return;
+  }
+  CHECK(std::get_if<T>(&parsed) != nullptr);
+  CheckText(EncodeMessage(parsed), first, label);
+}
+
+std::string ReadFixture(const char* name) {
+  const std::string path = std::string(NYCDESK_FIXTURE_DIR) + "/" + name;
+  std::ifstream stream(path, std::ios::binary);
+  if (!stream) {
+    std::fprintf(stdout, "  (读不到 fixture: %s)\n", path.c_str());
+    return std::string();
+  }
+  std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+  return text;
+}
+
+}  // namespace
+
+TEST(protocol_codec_roundtrip_all_22_messages) {
+  using namespace nycdesk::protocol;
+
+  Hello hello;
+  hello.version = 1;
+  hello.platform = Platform::Windows;
+  hello.capabilities = {"h264", "clipboard"};
+  hello.device_name = "desk-a";
+  hello.device_id = "dev-1";
+  CheckRoundTrip(MsgID::Hello, hello, "Hello");
+
+  AuthChallenge challenge;
+  challenge.method = "pake";
+  challenge.salt = {0x01, 0x02, 0xFF};
+  challenge.iterations = 100000;
+  challenge.nonce = {0xDE, 0xAD};
+  CheckRoundTrip(MsgID::AuthChallenge, challenge, "AuthChallenge");
+
+  AuthResponse response;
+  response.device_id = "dev-1";
+  response.proof = {0xAB, 0xCD};
+  response.version = 1;
+  CheckRoundTrip(MsgID::AuthResponse, response, "AuthResponse");
+
+  Start start;
+  start.session_id = "s-1";
+  start.role = Role::Client;
+  start.profile = ProfileId::Cad;
+  start.display_id = 2;
+  start.width = 1920;
+  start.height = 1080;
+  CheckRoundTrip(MsgID::Start, start, "Start");
+
+  Config config;
+  config.profile = ProfileId::Office;
+  config.max_width = 1920;
+  config.max_height = 1080;
+  config.fps = 30;
+  config.bitrate_kbps = 12000;
+  config.codec = Codec::H264;
+  config.chroma = Chroma::Yuv444;
+  config.input_mode = InputMode::Absolute;
+  config.use_udp = true;
+  config.keyframe_interval = 60;
+  CheckRoundTrip(MsgID::Config, config, "Config");
+
+  Input input;
+  input.kind = InputKind::MouseButton;
+  input.seq = 7;
+  input.x = -100;
+  input.y = 200;
+  input.dx = -3;
+  input.dy = 4;
+  input.button = MouseButton::Right;
+  input.down = true;
+  input.wheel = -120;
+  input.scan_code = 0x014B;
+  input.modifiers = 0x0002;
+  input.display_id = 1;
+  CheckRoundTrip(MsgID::Input, input, "Input");
+
+  KeyframeRequest keyframe;
+  keyframe.reason = KeyframeReason::Nack;
+  keyframe.frame_id = 12345;
+  CheckRoundTrip(MsgID::KeyframeRequest, keyframe, "KeyframeRequest");
+
+  Stats stats;
+  stats.fps = 30;
+  stats.bitrate_kbps = 8000;
+  stats.rtt_ms = 12;
+  stats.frame_gap_p95_ms = 45;
+  stats.dropped_frames = 2;
+  stats.ladder_level = 3;
+  stats.black_frames = 1;
+  stats.misses = 0;
+  CheckRoundTrip(MsgID::Stats, stats, "Stats");
+
+  Bye bye;
+  bye.code = "NORMAL";
+  bye.reason = "user closed";
+  CheckRoundTrip(MsgID::Bye, bye, "Bye");
+
+  Error error_message;
+  error_message.code = "AUTH_FAILED";
+  error_message.message = "bad code";
+  error_message.retry_after_ms = 0;
+  error_message.fatal = true;
+  CheckRoundTrip(MsgID::Error, error_message, "Error");
+
+  SignalingRegister register_message;
+  register_message.device_id = "dev-1";
+  register_message.pub_key = {0x10, 0x20, 0x30};
+  Candidate candidate;
+  candidate.addr = "192.168.1.10";
+  candidate.port = 24800;
+  candidate.priority = 100;
+  candidate.proto = "udp";
+  candidate.kind = "host";
+  register_message.candidates = {candidate};
+  register_message.capabilities = {"h264"};
+  register_message.profile = "office";
+  CheckRoundTrip(MsgID::SignalingRegister, register_message, "SignalingRegister");
+
+  SignalingLookup lookup;
+  lookup.code = "123456";
+  lookup.requester_addr = "10.0.0.2";
+  CheckRoundTrip(MsgID::SignalingLookup, lookup, "SignalingLookup");
+
+  SignalingConnect connect;
+  connect.session_id = "s-1";
+  connect.device_id = "dev-1";
+  connect.remote_addr = "10.0.0.2:5000";
+  CheckRoundTrip(MsgID::SignalingConnect, connect, "SignalingConnect");
+
+  SignalingCandidate signaling_candidate;
+  signaling_candidate.session_id = "s-1";
+  signaling_candidate.addr = "192.168.1.10";
+  signaling_candidate.port = 24800;
+  signaling_candidate.proto = "tcp";
+  signaling_candidate.kind = "srflx";
+  signaling_candidate.priority = 7;
+  CheckRoundTrip(MsgID::SignalingCandidate, signaling_candidate, "SignalingCandidate");
+
+  SignalingRelay relay;
+  relay.session_id = "s-1";
+  relay.addr = "relay.example.com";
+  relay.port = 3478;
+  relay.token = "t-abc";
+  relay.expires_at_ms = 1700000000000ULL;
+  CheckRoundTrip(MsgID::SignalingRelay, relay, "SignalingRelay");
+
+  SignalingPing ping;
+  ping.nonce = 18446744073709551615ULL;
+  ping.sent_at_ms = 1700000000000ULL;
+  CheckRoundTrip(MsgID::SignalingPing, ping, "SignalingPing");
+
+  SignalingError signaling_error;
+  signaling_error.code = "RATE_LIMITED";
+  signaling_error.message = "slow down";
+  signaling_error.retry_after_ms = 500;
+  CheckRoundTrip(MsgID::SignalingError, signaling_error, "SignalingError");
+
+  SignalingRegisterReply register_reply;
+  register_reply.device_id = "dev-1";
+  register_reply.pair_code = "123456";
+  register_reply.expires_at_ms = 1700000600000ULL;
+  CheckRoundTrip(MsgID::SignalingRegisterReply, register_reply, "SignalingRegisterReply");
+
+  SignalingLookupReply lookup_reply;
+  lookup_reply.device.device_id = "dev-1";
+  lookup_reply.device.pub_key = {0x01};
+  lookup_reply.device.profile = "cad";
+  lookup_reply.device.capabilities = {"h264", "clipboard"};
+  lookup_reply.candidates = {candidate};
+  lookup_reply.expires_at_ms = 1700000600000ULL;
+  CheckRoundTrip(MsgID::SignalingLookupReply, lookup_reply, "SignalingLookupReply");
+
+  SignalingConnectReply connect_reply;
+  connect_reply.session_id = "s-1";
+  connect_reply.device_id = "dev-1";
+  CheckRoundTrip(MsgID::SignalingConnectReply, connect_reply, "SignalingConnectReply");
+
+  SignalingCandidateReply candidate_reply;
+  candidate_reply.session_id = "s-1";
+  CheckRoundTrip(MsgID::SignalingCandidateReply, candidate_reply, "SignalingCandidateReply");
+
+  SignalingPingReply ping_reply;
+  ping_reply.nonce = 42424242ULL;
+  ping_reply.sent_at_ms = 1700000000000ULL;
+  ping_reply.server_at_ms = 1700000000005ULL;
+  CheckRoundTrip(MsgID::SignalingPingReply, ping_reply, "SignalingPingReply");
+}
+
+TEST(protocol_codec_input_field_by_field) {
+  // round-trip 幂等只能证明「编解码互逆」，不能证明「每个字段都真的传了」：
+  // 编码器若整个丢掉 x，两次编码照样相同。所以这里逐字段对拍。
+  nycdesk::protocol::Input source;
+  source.kind = nycdesk::protocol::InputKind::Key;
+  source.seq = 4294967295U;
+  source.x = -1920;
+  source.y = 1080;
+  source.dx = -1;
+  source.dy = 1;
+  source.button = nycdesk::protocol::MouseButton::X2;
+  source.down = true;
+  source.wheel = 240;
+  source.scan_code = 0x014B;
+  source.modifiers = 0x000F;
+  source.display_id = 7;
+
+  const std::string text = nycdesk::protocol::EncodeInput(source);
+  nycdesk::protocol::Input parsed;
+  CHECK(nycdesk::protocol::DecodeInput(text, &parsed));
+  CHECK_EQ(static_cast<int>(parsed.kind), static_cast<int>(source.kind));
+  CHECK_EQ(parsed.seq, source.seq);
+  CHECK_EQ(parsed.x, source.x);
+  CHECK_EQ(parsed.y, source.y);
+  CHECK_EQ(parsed.dx, source.dx);
+  CHECK_EQ(parsed.dy, source.dy);
+  CHECK_EQ(static_cast<int>(parsed.button), static_cast<int>(source.button));
+  CHECK_EQ(parsed.down, source.down);
+  CHECK_EQ(parsed.wheel, source.wheel);
+  CHECK_EQ(parsed.scan_code, source.scan_code);
+  CHECK_EQ(parsed.modifiers, source.modifiers);
+  CHECK_EQ(parsed.display_id, source.display_id);
+  std::fprintf(stdout, "  (input JSON=%s)\n", text.c_str());
+}
+
+TEST(protocol_codec_input_scan_code_extended_is_exact) {
+  // docs/contracts.md §4：scan_code 低字节是 Set 1 扫描码，bit8（kScancodeExtendedBit）= E0 前缀。
+  // Left = 0x4B | 0x0100 = 0x014B，**不是** 0xE04B（E0 是前缀字节，契约里折叠成一位标志）。
+  // u16 不能当 char 用：0x014B 与 0x004B 是**两个不同**的键。
+  nycdesk::protocol::Input left;
+  left.kind = nycdesk::protocol::InputKind::Key;
+  left.seq = 1;
+  left.scan_code = 0x014B;
+  const std::string text = nycdesk::protocol::EncodeInput(left);
+  const std::string expected = "{\"kind\":\"Key\",\"seq\":1,\"x\":0,\"y\":0,\"dx\":0,\"dy\":0,\"button\":\"None\","
+                               "\"down\":false,\"wheel\":0,\"scan_code\":331,\"modifiers\":0,\"display_id\":0}";
+  CheckText(text, expected, "scan_code=0x014B 编码为 331");
+
+  nycdesk::protocol::Input parsed;
+  CHECK(nycdesk::protocol::DecodeInput(text, &parsed));
+  CHECK_EQ(parsed.scan_code, static_cast<std::uint16_t>(0x014B));
+  CHECK((parsed.scan_code & nycdesk::protocol::kScancodeExtendedBit) != 0);
+  CHECK_EQ(static_cast<std::uint8_t>(parsed.scan_code & 0xFFU), static_cast<std::uint8_t>(0x4B));
+
+  // 同一个低字节、不同扩展位 -> 两个不同的键，不能混
+  nycdesk::protocol::Input plain;
+  plain.kind = nycdesk::protocol::InputKind::Key;
+  plain.seq = 1;
+  plain.scan_code = 0x004B;
+  CHECK(nycdesk::protocol::EncodeInput(plain) != text);
+
+  // u16 保真（P1-2 必测项）：0xE04B 这类"高位很满"的值也必须原样往返，
+  // 不能被当成 char 截断。注意它在**当前约定下不是有效的 Left**（见上），
+  // 这里只验证编解码不丢位，不代表语义合法（合法性由 P1-6 的 input_pipeline 校验）。
+  nycdesk::protocol::Input wide;
+  wide.kind = nycdesk::protocol::InputKind::Key;
+  wide.seq = 2;
+  wide.scan_code = 0xE04B;
+  nycdesk::protocol::Input wide_parsed;
+  CHECK(nycdesk::protocol::DecodeInput(nycdesk::protocol::EncodeInput(wide), &wide_parsed));
+  CHECK_EQ(wide_parsed.scan_code, static_cast<std::uint16_t>(0xE04B));
+}
+
+TEST(protocol_codec_input_required_missing_fails) {
+  nycdesk::protocol::Input parsed;
+  Message message;
+  // 空对象：缺 kind / seq
+  CHECK_EQ(DecodeMessage(MsgID::Input, "{}", &message), Status::InvalidArgument);
+  // 只缺 seq
+  CHECK_EQ(DecodeMessage(MsgID::Input, R"({"kind":"Key"})", &message), Status::InvalidArgument);
+  // 只缺 kind
+  CHECK_EQ(DecodeMessage(MsgID::Input, R"({"seq":1})", &message), Status::InvalidArgument);
+  // 两个都有 -> 通过（其余字段可选）
+  CHECK(nycdesk::IsOk(DecodeMessage(MsgID::Input, R"({"kind":"Key","seq":1})", &message)));
+  // 必填字段为 null -> 失败
+  CHECK_EQ(DecodeMessage(MsgID::Input, R"({"kind":null,"seq":1})", &message), Status::InvalidArgument);
+  // 必填字段类型错
+  CHECK_EQ(DecodeMessage(MsgID::Input, R"({"kind":5,"seq":1})", &message), Status::InvalidArgument);
+  (void)parsed;
+}
+
+TEST(protocol_codec_input_unknown_enum_fails) {
+  // 未知枚举值必须拒收，不能静默取 0（0 = MouseMove，会让「按了个不认识的键」变成「鼠标移动」）。
+  Message message;
+  CHECK_EQ(DecodeMessage(MsgID::Input, R"({"kind":"Bogus","seq":1})", &message), Status::InvalidArgument);
+  CHECK_EQ(DecodeMessage(MsgID::Input, R"({"kind":"key","seq":1})", &message), Status::InvalidArgument);
+  CHECK_EQ(DecodeMessage(MsgID::Input, R"({"kind":"Key","seq":1,"button":"Thumb"})", &message),
+           Status::InvalidArgument);
+  CHECK(nycdesk::IsOk(DecodeMessage(MsgID::Input, R"({"kind":"Key","seq":1,"button":"X1"})", &message)));
+}
+
+TEST(protocol_codec_input_unknown_key_is_ignored) {
+  // 向前兼容：对端加了新字段不能让老端拒收。
+  Message message;
+  CHECK(nycdesk::IsOk(
+      DecodeMessage(MsgID::Input, R"({"kind":"Key","seq":1,"future_field":{"a":[1,2]}})", &message)));
+  const auto* parsed = std::get_if<nycdesk::protocol::Input>(&message);
+  CHECK(parsed != nullptr);
+  CHECK(parsed != nullptr && parsed->seq == 1);
+}
+
+TEST(protocol_codec_input_number_overflow_fails) {
+  Message message;
+  // seq 是 u32：2147483648 可以，4294967296 越界
+  CHECK(nycdesk::IsOk(DecodeMessage(MsgID::Input, R"({"kind":"Key","seq":4294967295})", &message)));
+  CHECK_EQ(DecodeMessage(MsgID::Input, R"({"kind":"Key","seq":4294967296})", &message), Status::InvalidArgument);
+  // 负数不能进 u32
+  CHECK_EQ(DecodeMessage(MsgID::Input, R"({"kind":"Key","seq":-1})", &message), Status::InvalidArgument);
+  // wheel 是 i16：32767 可以，32768 越界
+  CHECK(nycdesk::IsOk(DecodeMessage(MsgID::Input, R"({"kind":"Key","seq":1,"wheel":32767})", &message)));
+  CHECK_EQ(DecodeMessage(MsgID::Input, R"({"kind":"Key","seq":1,"wheel":32768})", &message),
+           Status::InvalidArgument);
+  // 小数不能进整数字段
+  CHECK_EQ(DecodeMessage(MsgID::Input, R"({"kind":"Key","seq":1.5})", &message), Status::InvalidArgument);
+  // 布尔不能进数字
+  CHECK_EQ(DecodeMessage(MsgID::Input, R"({"kind":"Key","seq":true})", &message), Status::InvalidArgument);
+}
+
+TEST(protocol_codec_optional_empty_string_is_omitted) {
+  // 与 Go 的 `json:",omitempty"` 同口径：可选空字符串不出键（省带宽），缺键解码回默认值。
+  nycdesk::protocol::Hello hello;
+  hello.version = 1;
+  hello.platform = nycdesk::protocol::Platform::Linux;
+  const std::string text = nycdesk::protocol::EncodeHello(hello);
+  CheckText(text, R"({"version":1,"platform":"Linux","capabilities":[]})", "可选空串不输出");
+
+  nycdesk::protocol::Hello parsed;
+  CHECK(nycdesk::protocol::DecodeHello(text, &parsed));
+  CHECK(parsed.device_name.empty());
+  CHECK(parsed.device_id.empty());
+
+  // 非空则必须输出
+  hello.device_name = "pc";
+  CheckText(nycdesk::protocol::EncodeHello(hello), R"({"version":1,"platform":"Linux","capabilities":[],"device_name":"pc"})",
+            "可选非空串必须输出");
+
+  // 标量 0/false 不得被省略（x = 0 是合法坐标，不能和「没这个键」混为一谈）
+  nycdesk::protocol::Input input;
+  input.kind = nycdesk::protocol::InputKind::MouseMove;
+  CHECK(nycdesk::protocol::EncodeInput(input).find("\"x\":0") != std::string::npos);
+  CHECK(nycdesk::protocol::EncodeInput(input).find("\"down\":false") != std::string::npos);
+}
+
+TEST(protocol_codec_required_empty_string_fails) {
+  // model.required_fields 的判据：required 的 string / bytes / list 不得为空。
+  Message message;
+  CHECK_EQ(DecodeMessage(MsgID::SignalingRegister, R"({"device_id":"","pub_key":"AA=="})", &message),
+           Status::InvalidArgument);
+  CHECK(nycdesk::IsOk(DecodeMessage(MsgID::SignalingRegister, R"({"device_id":"d","pub_key":"AA=="})", &message)));
+  // pub_key 是必填 bytes：空 base64（""）解出 0 字节 -> 必须失败
+  CHECK_EQ(DecodeMessage(MsgID::SignalingRegister, R"({"device_id":"d","pub_key":""})", &message),
+           Status::InvalidArgument);
+  // 必填 list 不得为空
+  CHECK_EQ(DecodeMessage(MsgID::SignalingRegisterReply, R"({"device_id":"d","pair_code":""})", &message),
+           Status::InvalidArgument);
+}
+
+TEST(protocol_codec_bytes_are_base64) {
+  nycdesk::protocol::AuthChallenge challenge;
+  challenge.method = "pake";
+  challenge.iterations = 4096;
+  challenge.salt = {0x00, 0x01, 0x02, 0xFB};
+  challenge.nonce = {0xFF};
+  const std::string text = nycdesk::protocol::EncodeAuthChallenge(challenge);
+  std::fprintf(stdout, "  (auth_challenge JSON=%s)\n", text.c_str());
+  CHECK(text.find("\"salt\":\"AAEC+w==\"") != std::string::npos);
+  CHECK(text.find("\"nonce\":\"/w==\"") != std::string::npos);
+
+  nycdesk::protocol::AuthChallenge parsed;
+  CHECK(nycdesk::protocol::DecodeAuthChallenge(text, &parsed));
+  CHECK(parsed.salt == challenge.salt);
+  CHECK(parsed.nonce == challenge.nonce);
+
+  // 非法 base64 必须拒收
+  Message message;
+  CHECK_EQ(DecodeMessage(MsgID::AuthChallenge, R"({"method":"pake","salt":"!!!","iterations":4096})", &message),
+           Status::InvalidArgument);
+  // 参数顺序无关（JSON 对象无序）
+  CHECK(nycdesk::IsOk(
+      DecodeMessage(MsgID::AuthChallenge, R"({"iterations":4096,"salt":"AA==","method":"pake"})", &message)));
+}
+
+TEST(protocol_codec_nested_struct_and_list) {
+  // lookup_reply 含结构体字段 + 结构体数组，是嵌套最深的一条。
+  const std::string text =
+      R"({"device":{"device_id":"dev-1","pub_key":"AQ==","profile":"cad","capabilities":["h264"]},)"
+      R"("candidates":[{"addr":"10.0.0.1","port":24800,"priority":9,"proto":"udp","kind":"host"},)"
+      R"({"addr":"10.0.0.2","port":24801}],"expires_at_ms":1700000600000})";
+  Message message;
+  const Status status = DecodeMessage(MsgID::SignalingLookupReply, text, &message);
+  if (!nycdesk::IsOk(status)) {
+    std::fprintf(stdout, "  (lookup_reply 解码失败)\n");
+  }
+  CHECK(nycdesk::IsOk(status));
+  const auto* parsed = std::get_if<nycdesk::protocol::SignalingLookupReply>(&message);
+  CHECK(parsed != nullptr);
+  if (parsed == nullptr) {
+    return;
+  }
+  CHECK_EQ(parsed->device.device_id, std::string("dev-1"));
+  CHECK_EQ(parsed->device.pub_key.size(), static_cast<std::size_t>(1));
+  CHECK_EQ(parsed->device.capabilities.size(), static_cast<std::size_t>(1));
+  CHECK_EQ(parsed->candidates.size(), static_cast<std::size_t>(2));
+  CHECK_EQ(parsed->candidates[1].addr, std::string("10.0.0.2"));
+  CHECK_EQ(parsed->candidates[1].port, static_cast<std::uint16_t>(24801));
+  CHECK_EQ(parsed->expires_at_ms, static_cast<std::uint64_t>(1700000600000ULL));
+
+  // 结构体字段类型不符（给字符串）必须拒收
+  CHECK_EQ(DecodeMessage(MsgID::SignalingLookupReply, R"({"device":"dev-1"})", &message), Status::InvalidArgument);
+  // 数组元素不是对象
+  CHECK_EQ(DecodeMessage(MsgID::SignalingLookupReply, R"({"candidates":[1]})", &message), Status::InvalidArgument);
+  // 数组元素缺必填 addr
+  CHECK_EQ(DecodeMessage(MsgID::SignalingLookupReply, R"({"candidates":[{"port":1}]})", &message),
+           Status::InvalidArgument);
+  // `device` 是 required 结构体：null 不是合法 DeviceInfo，必须拒收
+  // （"optional 字段为 null 按缺省处理" 只适用于 optional 字段；这里没有 optional 结构体字段）
+  CHECK_EQ(DecodeMessage(MsgID::SignalingLookupReply, R"({"device":null})", &message), Status::InvalidArgument);
+}
+
+TEST(protocol_codec_rejects_bad_envelope) {
+  Message message;
+  // 未知 MsgID
+  CHECK_EQ(DecodeMessage(static_cast<MsgID>(999), "{}", &message), Status::InvalidArgument);
+  // 消息体不是对象
+  CHECK_EQ(DecodeMessage(MsgID::Hello, "[]", &message), Status::InvalidArgument);
+  CHECK_EQ(DecodeMessage(MsgID::Hello, "\"str\"", &message), Status::InvalidArgument);
+  // 语法错误
+  CHECK_EQ(DecodeMessage(MsgID::Hello, "{\"version\":", &message), Status::InvalidArgument);
+  // out 为空
+  CHECK_EQ(DecodeMessage(MsgID::Hello, "{}", nullptr), Status::InvalidArgument);
+  // 无必填字段的消息，空对象是合法的
+  CHECK(nycdesk::IsOk(DecodeMessage(MsgID::Stats, "{}", &message)));
+  CHECK(nycdesk::IsOk(DecodeMessage(MsgID::Bye, "{}", &message)));
+}
+
+TEST(protocol_codec_fixture_files_match) {
+  // tests/contract/fixtures 是**三端共用**的样本（P1-10 会把同一批文件喂给 Go / Dart）。
+  // 这里只保证 C++ 侧能按同一份样本解出预期字段，且再编码后仍能解回来。
+  struct FixtureCase {
+    const char* file;
+    MsgID id;
+    const char* label;
+  };
+  const FixtureCase cases[] = {
+      {"hello.json", MsgID::Hello, "hello"},
+      {"input_scan_code_left.json", MsgID::Input, "input_scan_code_left"},
+      {"register.json", MsgID::SignalingRegister, "register"},
+      {"lookup_reply.json", MsgID::SignalingLookupReply, "lookup_reply"},
+      {"ping_reply.json", MsgID::SignalingPingReply, "ping_reply"},
+  };
+  for (const FixtureCase& item : cases) {
+    const std::string text = ReadFixture(item.file);
+    if (text.empty()) {
+      std::fprintf(stdout, "  (fixture 为空或读不到: %s)\n", item.file);
+    }
+    CHECK(!text.empty());
+    if (text.empty()) {
+      continue;
+    }
+    Message message;
+    const Status status = DecodeMessage(item.id, text, &message);
+    if (!nycdesk::IsOk(status)) {
+      std::fprintf(stdout, "  (fixture %s 解码失败)\n", item.label);
+    }
+    CHECK(nycdesk::IsOk(status));
+    if (!nycdesk::IsOk(status)) {
+      continue;
+    }
+    // 再编码 -> 再解码，字段必须仍然成立（样板文件不许出现"能读不能写"的形态）
+    const std::string reencoded = EncodeMessage(message);
+    Message again;
+    CHECK(nycdesk::IsOk(DecodeMessage(item.id, reencoded, &again)));
+  }
+
+  // 逐条断言关键字段（样板文件的内容是契约的一部分）
+  const std::string scan = ReadFixture("input_scan_code_left.json");
+  Message message;
+  if (nycdesk::IsOk(DecodeMessage(MsgID::Input, scan, &message))) {
+    const auto* parsed = std::get_if<nycdesk::protocol::Input>(&message);
+    CHECK(parsed != nullptr && parsed->kind == nycdesk::protocol::InputKind::Key);
+    CHECK(parsed != nullptr && parsed->scan_code == static_cast<std::uint16_t>(0x014B));
+    CHECK(parsed != nullptr && parsed->down);
+  } else {
+    CHECK(false);
+  }
+}

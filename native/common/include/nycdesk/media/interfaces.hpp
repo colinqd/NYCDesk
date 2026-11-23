@@ -1,0 +1,137 @@
+// 冻结接口：平台媒体层（Windows / Linux 各一份实现）。
+//
+// 纪律（P0 契约 v1）：
+//   * 平台层**只能**通过这三个接口暴露能力，不许让上层碰图形 API 句柄（Direct3D / Xlib）；
+//   * 每平台只允许导出 `CreateMediaEngine` 一个符号，其余全部是内部实现；
+//   * 本文件只有接口与 POD 结构，没有 .cpp —— common 库不提供实现，
+//     谁提供实现谁就是平台层（本机 BLOCKED：无 MSVC/Windows SDK、无 Linux 图形栈）。
+//   * Dart↔原生 IPC（P1）不得读 MediaEngine 内部状态，只能走这几个方法。
+//
+// 改动成本提示：这是五份「冻结契约」之一，改签名要同步 Dart FFI 与两个平台实现。
+
+#ifndef NYCDESK_MEDIA_INTERFACES_HPP_
+#define NYCDESK_MEDIA_INTERFACES_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+#include <vector>
+
+#include "nycdesk/common/black_frame.hpp"
+#include "nycdesk/common/capture_ladder.hpp"
+#include "nycdesk/common/display_map.hpp"
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/common/types.hpp"
+#include "nycdesk/protocol_gen.hpp"
+
+namespace nycdesk {
+namespace media {
+
+// 协议枚举直接复用生成物，禁止在媒体层再造一套（否则就是第二份协议定义）。
+using protocol::KeyframeReason;
+using protocol::MouseButton;
+
+// 一次捕获请求。preferred 只是「建议级别」，实际级别由 CaptureLadder 决定。
+struct CaptureRequest {
+  CaptureLevel preferred{CaptureLevel::WgcDisplay};
+  std::uint32_t display_id{0};  // 0 = 当前主屏
+  std::uint32_t max_width{0};   // 0 = 不限制
+  std::uint32_t max_height{0};
+  std::uint16_t max_fps{30};
+  bool allow_cursor{true};
+};
+
+// 平台层持有的帧缓冲（引用语义）。data/capacity 由后端分配并复用，Release 后仍归后端所有。
+struct FrameBuffer {
+  std::uint8_t* data{nullptr};
+  std::size_t capacity{0};
+  std::size_t size{0};
+  std::uint16_t width{0};
+  std::uint16_t height{0};
+  std::uint32_t stride{0};
+  PixelFmt format{PixelFmt::BGRA8};
+  std::uint32_t display_id{0};
+  std::uint64_t timestamp_us{0};
+  bool cursor_baked{false};
+};
+
+struct MediaConfig {
+  std::string_view profile{"office"};
+  std::uint16_t max_width{1920};
+  std::uint16_t max_height{1080};
+  std::uint16_t max_fps{30};
+  std::uint32_t max_bitrate_kbps{8000};
+  bool prefer_hardware{true};
+  bool use_udp{true};
+};
+
+struct EncoderCaps {
+  bool h264{false};
+  bool h265{false};
+  bool av1{false};
+  bool hardware{false};
+  std::uint32_t max_width{0};
+  std::uint32_t max_height{0};
+};
+
+struct MediaStats {
+  std::uint32_t fps{0};
+  std::uint32_t bitrate_kbps{0};
+  std::uint32_t rtt_ms{0};
+  std::uint32_t dropped_frames{0};
+  CaptureLevel level{CaptureLevel::WgcDisplay};
+  std::uint64_t frames_captured{0};
+  std::uint64_t frames_encoded{0};
+};
+
+class CaptureBackend {
+ public:
+  virtual ~CaptureBackend() = default;
+  virtual CaptureLevel level() const = 0;
+  virtual Status Init(const CaptureRequest& request) = 0;
+  // 取一帧：成功后 *out 指向后端内部缓冲，调用方必须成对调用 Release。
+  virtual Status Acquire(FrameBuffer* out) = 0;
+  virtual void Release(FrameBuffer* frame) = 0;
+  virtual std::vector<DisplayInfo> EnumerateDisplays() const = 0;
+  virtual void Shutdown() = 0;
+};
+
+class InputBackend {
+ public:
+  virtual ~InputBackend() = default;
+  virtual Status MouseAbsolute(NormPoint point) = 0;
+  virtual Status MouseRelative(RelDelta delta) = 0;
+  virtual Status MouseButton(MouseButton button, bool down) = 0;
+  virtual Status MouseWheel(std::int16_t delta) = 0;
+  // code 是平台无关的 **PC 扫描码（set 1）**，低字节为扫描码、bit 0x0100 为 E0 扩展位
+  // （例：A=0x001E、左方向键=0x014B、小键盘回车=0x011C）。编码约定与理由见
+  // `docs/contracts.md` §4「输入编码约定」—— 那是唯一权威，本处只做指针。
+  // 校验/拆位请用 `nycdesk/media/scancode.hpp` 的 IsValidScanCode / IsExtendedScanCode /
+  // ScanCodeByte，**不要**再写 `code & 0xFF` 或 `code & 0xE000` 这类位运算：
+  // 0xE04B 是错误写法（把 E0 前缀当高字节），实现必须拒收，不能静默注入成小键盘 4。
+  // modifiers 描述**事件发生时**的修饰键状态，平台层只能抬起自己按下的修饰键。
+  virtual Status Key(ScanCode code, bool down, Modifiers modifiers) = 0;
+  virtual Status ReleaseAll() = 0;
+};
+
+class MediaEngine {
+ public:
+  virtual ~MediaEngine() = default;
+  virtual Status Init(const MediaConfig& config) = 0;
+  virtual Status Start() = 0;
+  virtual Status Stop() = 0;
+  virtual CaptureBackend& capture() = 0;
+  virtual InputBackend& input() = 0;
+  virtual EncoderCaps QueryCaps() const = 0;
+  virtual Status RequestKeyframe(KeyframeReason reason) = 0;
+  virtual MediaStats Stats() const = 0;
+};
+
+// 平台层唯一导出符号。实现分别在 native/win_media 与 native/linux_media（本机 BLOCKED）。
+// common 库**不提供**定义：有意如此，避免有人误以为 common 里已经有一个「通用实现」。
+Status CreateMediaEngine(MediaEngine** out);
+
+}  // namespace media
+}  // namespace nycdesk
+
+#endif  // NYCDESK_MEDIA_INTERFACES_HPP_

@@ -1,0 +1,177 @@
+// 内存管道 Socket 对：单测不碰网络、不 sleep、可确定性制造半包/断链。
+//
+// 为什么不用真实 loopback socket 做单测：
+//   1. 真实 socket 的到达切分是**不可控**的 —— 想测"半包"只能靠运气或 sleep；
+//   2. 端口抢占会让测试在 CI 上随机红（本机跑 100 次绿 ≠ CI 上稳定）；
+//   3. 心跳/重连必须用 FakeClock 推进，真实 socket 会把测试变成"等 9 秒"。
+//   真链路由 tools/test/smoke-transport.sh 覆盖（那是另一类证据，不替代这一类）。
+//
+// 能力：
+//   * `Send` 把字节追加到**对端**的接收缓冲（模拟线缆）；
+//   * `SetDeliverChunk(k)` 让 Recv 每次最多给 k 字节 —— 这就是**半包**；
+//   * `Close` 后对端 Recv 返回 IoError（模拟对端进程被杀/RST）；
+//   * `FailNextSend()` 让下一次 Send 返回 IoError（模拟本地写失败）。
+
+#ifndef NYCDESK_TESTS_FAKE_SOCKET_HPP_
+#define NYCDESK_TESTS_FAKE_SOCKET_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <vector>
+
+#include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/transport/socket.hpp"
+
+namespace nycdesk {
+namespace test {
+
+class FakeSocket;
+
+// 一对互相连通的 socket 的共享状态（删掉任一端后，另一端进入"对端已关闭"）。
+struct FakeLink {
+  std::deque<std::uint8_t> a_to_b;
+  std::deque<std::uint8_t> b_to_a;
+  bool a_open{true};
+  bool b_open{true};
+  // 每次 Recv 最多交付多少字节（0 = 不限制）。用它制造半包。
+  std::size_t deliver_chunk{0};
+};
+
+class FakeSocket final : public transport::Socket {
+ public:
+  FakeSocket(FakeLink* link, bool is_a) : link_(link), is_a_(is_a) {}
+
+  Status Send(ByteSpan data) override {
+    if (!open_) {
+      return Status::IoError;
+    }
+    if (fail_next_send_) {
+      fail_next_send_ = false;
+      return Status::IoError;
+    }
+    if (!PeerOpen()) {
+      return Status::IoError;  // 对端已关：写不出去（真实 socket 上是 EPIPE/RST）
+    }
+    std::deque<std::uint8_t>* out = is_a_ ? &link_->a_to_b : &link_->b_to_a;
+    for (std::size_t index = 0; index < data.size; ++index) {
+      out->push_back(data.data[index]);
+    }
+    ++send_calls_;
+    return Status::Ok;
+  }
+
+  Status Recv(void* out, std::size_t cap, std::size_t* got) override {
+    if (got == nullptr || out == nullptr) {
+      return Status::InvalidArgument;
+    }
+    *got = 0;
+    if (!open_) {
+      return Status::IoError;
+    }
+    if (!PeerOpen()) {
+      return Status::IoError;  // 对端关闭 = 连接断开（不是"暂时没数据"）
+    }
+    std::deque<std::uint8_t>* in = is_a_ ? &link_->b_to_a : &link_->a_to_b;
+    if (in->empty()) {
+      return Status::Timeout;  // 空轮询：非阻塞语义
+    }
+    std::size_t limit = cap;
+    if (link_->deliver_chunk != 0 && link_->deliver_chunk < limit) {
+      limit = link_->deliver_chunk;
+    }
+    auto* bytes = static_cast<std::uint8_t*>(out);
+    std::size_t count = 0;
+    while (count < limit && !in->empty()) {
+      bytes[count] = in->front();
+      in->pop_front();
+      ++count;
+    }
+    *got = count;
+    return Status::Ok;
+  }
+
+  Status SetTimeout(std::uint32_t recv_ms, std::uint32_t send_ms) override {
+    recv_timeout_ms_ = recv_ms;
+    send_timeout_ms_ = send_ms;
+    return Status::Ok;
+  }
+
+  void Close() override {
+    open_ = false;
+    // 关闭必须反映到**共享链路**上：否则对端永远看不到断开，
+    // 重连/心跳超时这两条路径就一条都测不到。
+    if (is_a_) {
+      link_->a_open = false;
+    } else {
+      link_->b_open = false;
+    }
+  }
+
+  // ---- 测试控制面（不属于 Socket 接口）----
+  void FailNextSend() { fail_next_send_ = true; }
+  std::uint32_t recv_timeout_ms() const { return recv_timeout_ms_; }
+  std::uint32_t send_timeout_ms() const { return send_timeout_ms_; }
+  std::uint64_t send_calls() const { return send_calls_; }
+  bool open() const { return open_; }
+  // 对端视角的"进程被杀"：等价于 Close，但语义上强调不是优雅关闭。
+  void Kill() { Close(); }
+  // 链路搬移后重新指向新的共享状态（见 FakeSocketPair 的移动构造）。
+  void Rebind(FakeLink* link) { link_ = link; }
+
+ private:
+  bool PeerOpen() const { return is_a_ ? link_->b_open : link_->a_open; }
+
+  FakeLink* link_;
+  bool is_a_;
+  bool open_{true};
+  bool fail_next_send_{false};
+  std::uint32_t recv_timeout_ms_{0};
+  std::uint32_t send_timeout_ms_{0};
+  std::uint64_t send_calls_{0};
+};
+
+// 一条链路的两端。调用方用 TakeA()/TakeB() 取走所有权（交给 Channel）。
+class FakeSocketPair {
+ public:
+  FakeSocketPair() = default;
+  FakeSocketPair(const FakeSocketPair&) = delete;
+  FakeSocketPair& operator=(const FakeSocketPair&) = delete;
+  // 可移动：测试里常把「一对链路 + 两个通道」整体返回（链路状态按值搬走，两端指针一起搬）。
+  FakeSocketPair(FakeSocketPair&& other) noexcept
+      : link_(std::move(other.link_)), a_(other.a_), b_(other.b_) {
+    other.a_ = nullptr;
+    other.b_ = nullptr;
+    if (a_ != nullptr) {
+      a_->Rebind(&link_);
+    }
+    if (b_ != nullptr) {
+      b_->Rebind(&link_);
+    }
+  }
+  FakeSocketPair& operator=(FakeSocketPair&&) = delete;
+
+  FakeSocket* TakeA() {
+    a_ = new FakeSocket(&link_, true);
+    return a_;
+  }
+  FakeSocket* TakeB() {
+    b_ = new FakeSocket(&link_, false);
+    return b_;
+  }
+  FakeLink* link() { return &link_; }
+  FakeSocket* a() { return a_; }
+  FakeSocket* b() { return b_; }
+
+ private:
+  FakeLink link_;
+  FakeSocket* a_{nullptr};
+  FakeSocket* b_{nullptr};
+};
+
+}  // namespace test
+}  // namespace nycdesk
+
+#endif  // NYCDESK_TESTS_FAKE_SOCKET_HPP_

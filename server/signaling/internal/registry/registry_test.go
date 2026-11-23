@@ -1,0 +1,484 @@
+package registry
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"sync"
+	"testing"
+	"time"
+
+	"nycdesk/signaling/internal/protocol"
+)
+
+// ---------------------------------------------------------------------------
+// 测试夹具：可控时钟 + 确定性随机源（否则配对码过期/心跳超时只能靠 sleep）
+// ---------------------------------------------------------------------------
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newFakeClock() *fakeClock {
+	return &fakeClock{now: time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(delta time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(delta)
+}
+
+func newTestRegistry(t *testing.T, mutate func(*Options)) (Registry, *fakeClock) {
+	t.Helper()
+	clock := newFakeClock()
+	options := Options{
+		Now:  clock.Now,
+		Rand: rand.New(rand.NewSource(20260101)),
+	}
+	if mutate != nil {
+		mutate(&options)
+	}
+	reg, err := New(options)
+	if err != nil {
+		t.Fatalf("New 失败：%v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	return reg, clock
+}
+
+func registerDevice(t *testing.T, reg Registry, id DeviceID) RegisterReply {
+	t.Helper()
+	reply, err := reg.Register(context.Background(), RegisterRequest{
+		DeviceID:     id,
+		PubKey:       []byte{0x01, 0x02},
+		Candidates:   []Candidate{{Addr: "192.168.1.10", Port: 24801, Proto: "udp", Kind: "host", Priority: 10}},
+		Capabilities: []string{"h264", "clipboard"},
+		Profile:      "office",
+	})
+	if err != nil {
+		t.Fatalf("Register(%s) 失败：%v", id, err)
+	}
+	return reply
+}
+
+// assertPairCodeInvalid 断言配对码已失效（三个出口共用：被消费 / 被 Sweep 清理 / 自然过期）。
+//
+// 为什么要抽：这三条路径是配对码生命周期的三个出口，行为必须完全一致；
+// 各写一份断言，改了其中一处就会出现「过期后失效、清理后还能用」这类不对称 bug。
+func assertPairCodeInvalid(t *testing.T, reg Registry, code PairCode, why string) {
+	t.Helper()
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: code}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+		t.Fatalf("%s：应返回 PAIR_CODE_INVALID，实际 %v", why, err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 注册
+// ---------------------------------------------------------------------------
+
+func TestRegisterReturnsSixDigitPairCode(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	reply := registerDevice(t, reg, "dev-a")
+
+	if !ValidPairCode(reply.PairCode) {
+		t.Fatalf("配对码不是 6 位数字：%q", reply.PairCode)
+	}
+	if reply.DeviceID != "dev-a" {
+		t.Fatalf("DeviceID 不一致：%q", reply.DeviceID)
+	}
+	if !reply.ExpiresAt.After(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("过期时间必须晚于当前时间：%v", reply.ExpiresAt)
+	}
+}
+
+func TestRegisterEmptyDeviceIDIsRejected(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	_, err := reg.Register(context.Background(), RegisterRequest{})
+	if err == nil {
+		t.Fatal("空 device_id 必须被拒绝")
+	}
+	if !errors.Is(err, protocol.ErrorAuthFailed) {
+		t.Fatalf("错误码应为 AUTH_FAILED，实际 %v", err)
+	}
+}
+
+func TestRegisterAgainRotatesPairCodeAndKeepsSession(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	first := registerDevice(t, reg, "dev-a")
+
+	if err := reg.Connect(context.Background(), "sess-1", "dev-a", "10.0.0.1"); err != nil {
+		t.Fatalf("Connect 失败：%v", err)
+	}
+
+	second := registerDevice(t, reg, "dev-a")
+	if second.PairCode == first.PairCode {
+		t.Fatalf("重复注册必须换新码，仍然是 %q", first.PairCode)
+	}
+
+	// 旧码立即失效
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: first.PairCode}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+		t.Fatalf("旧码应失效（PAIR_CODE_INVALID），实际 %v", err)
+	}
+
+	// 会话不能被「重新注册」解绑
+	if err := reg.ExchangeCandidate(context.Background(), "sess-1", Candidate{Addr: "1.2.3.4", Port: 9, Proto: "udp"}); err != nil {
+		t.Fatalf("重复注册不该解绑会话：%v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 配对码查询
+// ---------------------------------------------------------------------------
+
+func TestLookupIsOneShot(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	reply := registerDevice(t, reg, "dev-a")
+
+	lookup, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RequesterAddr: "10.0.0.9"})
+	if err != nil {
+		t.Fatalf("首次 Lookup 失败：%v", err)
+	}
+	if lookup.Device.ID != "dev-a" {
+		t.Fatalf("查询到的设备不对：%q", lookup.Device.ID)
+	}
+	if len(lookup.Candidates) != 1 {
+		t.Fatalf("应带回注册时的候选，实际 %d 个", len(lookup.Candidates))
+	}
+
+	// 一次性：第二次必须 PAIR_CODE_INVALID
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RequesterAddr: "10.0.0.9"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+		t.Fatalf("第二次 Lookup 应返回 PAIR_CODE_INVALID，实际 %v", err)
+	}
+}
+
+func TestLookupRejectsUnknownAndEmptyCode(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "000000"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+		t.Fatalf("未知码应返回 PAIR_CODE_INVALID，实际 %v", err)
+	}
+	if _, err := reg.Lookup(context.Background(), LookupRequest{}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+		t.Fatalf("空码应返回 PAIR_CODE_INVALID，实际 %v", err)
+	}
+}
+
+func TestLookupExpiresAfterTTL(t *testing.T) {
+	reg, clock := newTestRegistry(t, func(options *Options) {
+		options.PairCodeTTL = 2 * time.Minute
+	})
+	reply := registerDevice(t, reg, "dev-a")
+
+	clock.Advance(90 * time.Second)
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode}); err != nil {
+		t.Fatalf("TTL 内应可查询：%v", err)
+	}
+
+	second := registerDevice(t, reg, "dev-b")
+	clock.Advance(3 * time.Minute)
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: second.PairCode}); !errors.Is(err, protocol.ErrorPairCodeExpired) {
+		t.Fatalf("超时后应返回 PAIR_CODE_EXPIRED，实际 %v", err)
+	}
+}
+
+func TestLookupRateLimitedAfterRepeatedFailures(t *testing.T) {
+	reg, clock := newTestRegistry(t, func(options *Options) {
+		options.MaxFailPerIP = 2
+		options.FailWindow = time.Minute
+	})
+	const requester = "203.0.113.7"
+
+	for attempt := 0; attempt < 2; attempt++ {
+		if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "111111", RequesterAddr: requester}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+			t.Fatalf("第 %d 次应为 PAIR_CODE_INVALID，实际 %v", attempt+1, err)
+		}
+	}
+
+	_, err := reg.Lookup(context.Background(), LookupRequest{Code: "111111", RequesterAddr: requester})
+	if !errors.Is(err, protocol.ErrorRateLimited) {
+		t.Fatalf("超过失败上限应返回 RATE_LIMITED，实际 %v", err)
+	}
+	var rateErr *Error
+	if !errors.As(err, &rateErr) {
+		t.Fatalf("应能取出 *Error，实际 %T", err)
+	}
+	if rateErr.RetryAfter <= 0 || rateErr.RetryAfter > time.Minute {
+		t.Fatalf("RetryAfter 不合理：%v", rateErr.RetryAfter)
+	}
+
+	// 窗口过后重新允许
+	clock.Advance(61 * time.Second)
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "111111", RequesterAddr: requester}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+		t.Fatalf("窗口过后应恢复为 PAIR_CODE_INVALID，实际 %v", err)
+	}
+}
+
+func TestLookupSuccessResetsFailureCounter(t *testing.T) {
+	reg, _ := newTestRegistry(t, func(options *Options) {
+		options.MaxFailPerIP = 2
+	})
+	const requester = "203.0.113.8"
+	reply := registerDevice(t, reg, "dev-a")
+
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "999999", RequesterAddr: requester}); err == nil {
+		t.Fatal("错误码应失败")
+	}
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RequesterAddr: requester}); err != nil {
+		t.Fatalf("成功查询应被允许（并把失败计数清零）：%v", err)
+	}
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "999999", RequesterAddr: requester}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+		t.Fatalf("成功后计数应清零，不该立刻限流：%v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 会话 / 候选 / 中继
+// ---------------------------------------------------------------------------
+
+func TestConnectRequiresRegisteredDevice(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	if err := reg.Connect(context.Background(), "sess-x", "ghost", ""); !errors.Is(err, protocol.ErrorDeviceOffline) {
+		t.Fatalf("未注册设备应返回 DEVICE_OFFLINE，实际 %v", err)
+	}
+	if err := reg.Connect(context.Background(), "", "dev-a", ""); err == nil {
+		t.Fatal("空 session_id 必须被拒绝")
+	}
+}
+
+func TestConnectRejectsSecondDeviceOnSameSession(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	registerDevice(t, reg, "dev-a")
+	registerDevice(t, reg, "dev-b")
+
+	if err := reg.Connect(context.Background(), "sess-1", "dev-a", "10.0.0.1"); err != nil {
+		t.Fatalf("首次 Connect 失败：%v", err)
+	}
+	if err := reg.Connect(context.Background(), "sess-1", "dev-b", "10.0.0.2"); !errors.Is(err, protocol.ErrorBusy) {
+		t.Fatalf("同一会话换设备应返回 BUSY，实际 %v", err)
+	}
+}
+
+func TestExchangeCandidateDeduplicates(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	registerDevice(t, reg, "dev-a")
+	if err := reg.Connect(context.Background(), "sess-1", "dev-a", ""); err != nil {
+		t.Fatalf("Connect 失败：%v", err)
+	}
+
+	ctx := context.Background()
+	first := Candidate{Addr: "10.0.0.1", Port: 5000, Proto: "udp", Kind: "host", Priority: 100}
+	second := Candidate{Addr: "10.0.0.2", Port: 5001, Proto: "tcp", Kind: "srflx", Priority: 50}
+	for _, candidate := range []Candidate{first, first, second} {
+		if err := reg.ExchangeCandidate(ctx, "sess-1", candidate); err != nil {
+			t.Fatalf("ExchangeCandidate 失败：%v", err)
+		}
+	}
+
+	if err := reg.ExchangeCandidate(ctx, "sess-1", Candidate{Addr: "10.0.0.3"}); !errors.Is(err, protocol.ErrorNetworkUnreachable) {
+		t.Fatalf("缺端口的候选应被拒绝，实际 %v", err)
+	}
+	if err := reg.ExchangeCandidate(ctx, "sess-x", second); !errors.Is(err, protocol.ErrorDeviceOffline) {
+		t.Fatalf("不存在的会话应返回 DEVICE_OFFLINE，实际 %v", err)
+	}
+}
+
+func TestRelayGrantIsIssuedPerSession(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	registerDevice(t, reg, "dev-a")
+	if err := reg.Connect(context.Background(), "sess-1", "dev-a", ""); err != nil {
+		t.Fatalf("Connect 失败：%v", err)
+	}
+
+	grant, err := reg.Relay(context.Background(), "sess-1")
+	if err != nil {
+		t.Fatalf("Relay 失败：%v", err)
+	}
+	if len(grant.Token) != 32 {
+		t.Fatalf("令牌应是 32 位十六进制，实际 %q", grant.Token)
+	}
+	if grant.ExpiresAt.IsZero() {
+		t.Fatal("中继授权必须有过期时间")
+	}
+
+	if _, err := reg.Relay(context.Background(), "sess-missing"); !errors.Is(err, protocol.ErrorDeviceOffline) {
+		t.Fatalf("不存在的会话应返回 DEVICE_OFFLINE，实际 %v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 心跳 / 清理 / 限额 / 并发 / 关闭
+// ---------------------------------------------------------------------------
+
+func TestHeartbeatRefreshesLastSeen(t *testing.T) {
+	reg, clock := newTestRegistry(t, nil)
+	registerDevice(t, reg, "dev-a")
+
+	clock.Advance(6 * time.Second)
+	if err := reg.Heartbeat(context.Background(), "dev-a"); err != nil {
+		t.Fatalf("Heartbeat 失败：%v", err)
+	}
+	if removed := reg.Sweep(context.Background()); removed != 0 {
+		t.Fatalf("心跳后不该被清理，实际清理 %d 个", removed)
+	}
+	if err := reg.Heartbeat(context.Background(), "ghost"); !errors.Is(err, protocol.ErrorDeviceOffline) {
+		t.Fatalf("未知设备心跳应返回 DEVICE_OFFLINE，实际 %v", err)
+	}
+}
+
+func TestSweepRemovesTimedOutDeviceAndItsSession(t *testing.T) {
+	reg, clock := newTestRegistry(t, nil)
+	reply := registerDevice(t, reg, "dev-a")
+	if err := reg.Connect(context.Background(), "sess-1", "dev-a", ""); err != nil {
+		t.Fatalf("Connect 失败：%v", err)
+	}
+
+	clock.Advance(5 * time.Second)
+	if removed := reg.Sweep(context.Background()); removed != 0 {
+		t.Fatalf("未超时不该清理，实际 %d", removed)
+	}
+
+	clock.Advance(5 * time.Second) // 累计 10s > 9s 默认超时
+	if removed := reg.Sweep(context.Background()); removed != 1 {
+		t.Fatalf("超时后应清理 1 个设备，实际 %d", removed)
+	}
+
+	if err := reg.Connect(context.Background(), "sess-2", "dev-a", ""); !errors.Is(err, protocol.ErrorDeviceOffline) {
+		t.Fatalf("被清理后应返回 DEVICE_OFFLINE，实际 %v", err)
+	}
+	assertPairCodeInvalid(t, reg, reply.PairCode, "设备被清理后")
+}
+
+func TestDeviceLimitIsEnforced(t *testing.T) {
+	reg, _ := newTestRegistry(t, func(options *Options) {
+		options.MaxDevices = 2
+	})
+	registerDevice(t, reg, "dev-a")
+	registerDevice(t, reg, "dev-b")
+	if _, err := reg.Register(context.Background(), RegisterRequest{DeviceID: "dev-c"}); err == nil {
+		t.Fatal("超过设备上限必须被拒绝")
+	}
+	// 已存在设备重新注册不受上限影响
+	if _, err := reg.Register(context.Background(), RegisterRequest{DeviceID: "dev-a"}); err != nil {
+		t.Fatalf("已存在设备重新注册不该被上限拦住：%v", err)
+	}
+}
+
+func TestConcurrentRegistrationsAreRaceFree(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	const workers = 100
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	errs := make(chan error, workers)
+	codes := make(chan PairCode, workers)
+	for index := 0; index < workers; index++ {
+		go func(id int) {
+			defer wg.Done()
+			reply, err := reg.Register(context.Background(), RegisterRequest{
+				DeviceID: DeviceID(fmt.Sprintf("dev-%03d", id)),
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			codes <- reply.PairCode
+		}(index)
+	}
+	wg.Wait()
+	close(errs)
+	close(codes)
+
+	for err := range errs {
+		t.Fatalf("并发注册失败：%v", err)
+	}
+	seen := make(map[PairCode]bool)
+	for code := range codes {
+		if seen[code] {
+			t.Fatalf("配对码重复发放：%q", code)
+		}
+		seen[code] = true
+	}
+	if len(seen) != workers {
+		t.Fatalf("期望 %d 个不同配对码，实际 %d", workers, len(seen))
+	}
+}
+
+func TestClosedRegistryRejectsOperations(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	registerDevice(t, reg, "dev-a")
+	if err := reg.Close(); err != nil {
+		t.Fatalf("Close 失败：%v", err)
+	}
+
+	ctx := context.Background()
+	if _, err := reg.Register(ctx, RegisterRequest{DeviceID: "dev-b"}); err == nil {
+		t.Fatal("关闭后 Register 必须失败")
+	}
+	if _, err := reg.Lookup(ctx, LookupRequest{Code: "123456"}); err == nil {
+		t.Fatal("关闭后 Lookup 必须失败")
+	}
+	if err := reg.Connect(ctx, "s", "dev-a", ""); err == nil {
+		t.Fatal("关闭后 Connect 必须失败")
+	}
+	if err := reg.Heartbeat(ctx, "dev-a"); err == nil {
+		t.Fatal("关闭后 Heartbeat 必须失败")
+	}
+	if removed := reg.Sweep(ctx); removed != 0 {
+		t.Fatalf("关闭后 Sweep 应返回 0，实际 %d", removed)
+	}
+}
+
+func TestContextCancellationIsReported(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := reg.Register(ctx, RegisterRequest{DeviceID: "dev-a"}); !errors.Is(err, protocol.ErrorTimeout) {
+		t.Fatalf("已取消的 ctx 应返回 TIMEOUT，实际 %v", err)
+	}
+}
+
+func TestErrorsIsMatchesErrorCode(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	_, err := reg.Lookup(context.Background(), LookupRequest{Code: "123456"})
+
+	if !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+		t.Fatalf("errors.Is(err, protocol.ErrorPairCodeInvalid) 应为真，实际 err=%v", err)
+	}
+	if errors.Is(err, protocol.ErrorBusy) {
+		t.Fatal("不该匹配到别的错误码")
+	}
+	if !errors.Is(err, &Error{Code: protocol.ErrorPairCodeInvalid}) {
+		t.Fatal("errors.Is 应支持 *Error 目标")
+	}
+	// 指针为 nil 时 Is 不应 panic
+	var nilErr *Error
+	if nilErr.Is(nil) {
+		t.Fatal("nil *Error 的 Is 应返回 false")
+	}
+	if nilErr.Error() != "<nil>" {
+		t.Fatalf("nil *Error 的 Error() 应安全，实际 %q", nilErr.Error())
+	}
+}
+
+func TestNewAppliesProtocolHeartbeatDefault(t *testing.T) {
+	reg, clock := newTestRegistry(t, nil)
+	registerDevice(t, reg, "dev-a")
+
+	// 默认超时必须等于协议里的 3s × 3
+	expected := time.Duration(protocol.HeartbeatMs) * time.Millisecond * time.Duration(protocol.HeartbeatMiss)
+	clock.Advance(expected)
+	if removed := reg.Sweep(context.Background()); removed != 0 {
+		t.Fatalf("恰好等于超时阈值时不应清理，实际 %d", removed)
+	}
+	clock.Advance(time.Millisecond)
+	if removed := reg.Sweep(context.Background()); removed != 1 {
+		t.Fatalf("超过阈值 1ms 应清理，实际 %d", removed)
+	}
+}

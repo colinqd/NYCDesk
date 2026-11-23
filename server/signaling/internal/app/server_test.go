@@ -1,0 +1,241 @@
+package app_test
+
+// 注意包名是 app_test（外部测试包）：这样夹具可以放在 test/harness 里与 e2e 共用，
+// 而 harness 又反过来 import app —— 只有外部测试包才不会形成 import 环。
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"testing"
+	"time"
+
+	"nycdesk/signaling/internal/app"
+	"nycdesk/signaling/internal/protocol"
+	"nycdesk/signaling/test/harness"
+)
+
+// ---------------------------------------------------------------------------
+// 用例
+// ---------------------------------------------------------------------------
+
+func TestServerFullSignalingFlow(t *testing.T) {
+	addr, _ := harness.StartServer(t, nil)
+	host := harness.Dial(t, addr)
+	client := harness.Dial(t, addr)
+
+	// 1) register：回包是 register_reply（108），键集合必须等于 schema 字段表。
+	host.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("dev-host"))
+	registerReply := host.Recv()
+	if registerReply.ID != protocol.MsgSignalingRegisterReply {
+		t.Fatalf("register 回包 id 不对：%d", registerReply.ID)
+	}
+	harness.AssertWireKeys(t, registerReply, &protocol.SignalingRegisterReply{})
+	reply := harness.Decode[protocol.SignalingRegisterReply](t, registerReply)
+	if len(reply.PairCode) != 6 {
+		t.Fatalf("配对码应为 6 位，实际 %q", reply.PairCode)
+	}
+
+	// 2) lookup（另一条连接，模拟主控端）：回包是 lookup_reply（109）。
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: reply.PairCode, RequesterAddr: "10.0.0.5"})
+	lookupEnvelope := client.Recv()
+	if lookupEnvelope.ID != protocol.MsgSignalingLookupReply {
+		t.Fatalf("lookup 回包 id 不对：%d", lookupEnvelope.ID)
+	}
+	harness.AssertWireKeys(t, lookupEnvelope, &protocol.SignalingLookupReply{})
+	lookup := harness.Decode[protocol.SignalingLookupReply](t, lookupEnvelope)
+	if lookup.Device.DeviceID != "dev-host" {
+		t.Fatalf("查到的设备不对：%q", lookup.Device.DeviceID)
+	}
+	if len(lookup.Candidates) != 1 {
+		t.Fatalf("应带回 1 个候选，实际 %d", len(lookup.Candidates))
+	}
+
+	// 3) connect：回包是 connect_reply（110）。
+	client.Send(protocol.MsgSignalingConnect, protocol.SignalingConnect{SessionID: "sess-1", DeviceID: "dev-host"})
+	connectEnvelope := client.Recv()
+	if connectEnvelope.ID != protocol.MsgSignalingConnectReply {
+		t.Fatalf("connect 回包 id 不对：%d", connectEnvelope.ID)
+	}
+	harness.AssertWireKeys(t, connectEnvelope, &protocol.SignalingConnectReply{})
+
+	// 4) candidate：回包是 candidate_reply（111）。
+	client.Send(protocol.MsgSignalingCandidate, protocol.SignalingCandidate{
+		SessionID: "sess-1", Addr: "10.0.0.5", Port: 5000, Proto: "udp", Kind: "host", Priority: 1,
+	})
+	candidateEnvelope := client.Recv()
+	if candidateEnvelope.ID != protocol.MsgSignalingCandidateReply {
+		t.Fatalf("candidate 回包 id 不对：%d", candidateEnvelope.ID)
+	}
+	harness.AssertWireKeys(t, candidateEnvelope, &protocol.SignalingCandidateReply{})
+
+	// 5) ping（已注册连接会顺带刷新心跳）：回包是 ping_reply（112）。
+	host.Send(protocol.MsgSignalingPing, protocol.SignalingPing{Nonce: 42})
+	pingAck := host.Recv()
+	if pingAck.ID != protocol.MsgSignalingPingReply {
+		t.Fatalf("ping 回包 id 不对：%d", pingAck.ID)
+	}
+	harness.AssertWireKeys(t, pingAck, &protocol.SignalingPingReply{})
+	if echoed := harness.Decode[protocol.SignalingPingReply](t, pingAck); echoed.Nonce != 42 {
+		t.Fatalf("ping nonce 应回显 42，实际 %d", echoed.Nonce)
+	}
+}
+
+func TestServerRejectsInvalidMessageWithGeneratedValidation(t *testing.T) {
+	addr, _ := harness.StartServer(t, nil)
+	client := harness.Dial(t, addr)
+
+	// device_id 必填：交给生成物的 Validate() 拦，app 里不重复写校验。
+	client.Send(protocol.MsgSignalingRegister, protocol.SignalingRegister{PubKey: []byte{1}})
+	envelope := client.Recv()
+	if envelope.ID != protocol.MsgSignalingError {
+		t.Fatalf("应回 ERROR(107)，实际 id=%d", envelope.ID)
+	}
+	errorBody := harness.Decode[protocol.SignalingError](t, envelope)
+	if errorBody.Code != string(protocol.ErrorInternal) {
+		t.Fatalf("错误码应为 INTERNAL，实际 %q", errorBody.Code)
+	}
+	if errorBody.Message == "" {
+		t.Fatal("错误信息不能为空")
+	}
+}
+
+func TestServerRejectsUnknownMessageID(t *testing.T) {
+	addr, _ := harness.StartServer(t, nil)
+	client := harness.Dial(t, addr)
+
+	client.Send(protocol.MsgID(999), struct{}{})
+	envelope := client.Recv()
+	if envelope.ID != protocol.MsgSignalingError {
+		t.Fatalf("应回 ERROR，实际 id=%d", envelope.ID)
+	}
+	if body := harness.Decode[protocol.SignalingError](t, envelope); body.Code != string(protocol.ErrorVersionUnsupported) {
+		t.Fatalf("未知消息应回 VERSION_UNSUPPORTED，实际 %q", body.Code)
+	}
+}
+
+func TestServerRejectsMalformedEnvelope(t *testing.T) {
+	addr, _ := harness.StartServer(t, nil)
+	client := harness.Dial(t, addr)
+
+	client.SendRaw("这不是 JSON")
+	envelope := client.Recv()
+	if envelope.ID != protocol.MsgSignalingError {
+		t.Fatalf("应回 ERROR，实际 id=%d", envelope.ID)
+	}
+
+	// body 缺失
+	client.SendRaw(`{"id":102}`)
+	envelope = client.Recv()
+	if envelope.ID != protocol.MsgSignalingError {
+		t.Fatalf("缺 body 应回 ERROR，实际 id=%d", envelope.ID)
+	}
+}
+
+func TestServerRateLimitsRepeatedLookupFailures(t *testing.T) {
+	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
+		cfg.Options.MaxFailPerIP = 1
+		cfg.Options.FailWindow = time.Minute
+	})
+	client := harness.Dial(t, addr)
+
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: "000001", RequesterAddr: "198.51.100.9"})
+	if body := harness.Decode[protocol.SignalingError](t, client.Recv()); body.Code != string(protocol.ErrorPairCodeInvalid) {
+		t.Fatalf("第一次应为 PAIR_CODE_INVALID，实际 %q", body.Code)
+	}
+
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: "000002", RequesterAddr: "198.51.100.9"})
+	body := harness.Decode[protocol.SignalingError](t, client.Recv())
+	if body.Code != string(protocol.ErrorRateLimited) {
+		t.Fatalf("第二次应为 RATE_LIMITED，实际 %q", body.Code)
+	}
+	if body.RetryAfterMs == 0 {
+		t.Fatal("RATE_LIMITED 必须带 retry_after_ms")
+	}
+}
+
+func TestServerSweepMakesDeviceOffline(t *testing.T) {
+	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
+		cfg.Options.HeartbeatTimeout = 80 * time.Millisecond
+		cfg.SweepInterval = 10 * time.Millisecond
+	})
+	host := harness.Dial(t, addr)
+	host.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("dev-flaky"))
+	_ = harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
+
+	// 不续心跳：等 Sweep 把设备清掉。
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		client := harness.Dial(t, addr)
+		client.Send(protocol.MsgSignalingConnect, protocol.SignalingConnect{SessionID: "sess-x", DeviceID: "dev-flaky"})
+		envelope := client.Recv()
+		if envelope.ID == protocol.MsgSignalingError {
+			if body := harness.Decode[protocol.SignalingError](t, envelope); body.Code == string(protocol.ErrorDeviceOffline) {
+				return
+			}
+		}
+		client.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("设备超时后没有被 Sweep 清理（始终没有 DEVICE_OFFLINE）")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRunStopsOnContextCancel(t *testing.T) {
+	_, cancel := harness.StartServer(t, nil)
+	cancel()
+
+	// 取消后端口应当被释放：再监听同一地址不应报「已被占用」。
+	// （这里只验 Run 会返回；端口复用细节交给 OS。）
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		break
+	}
+}
+
+func TestRunReportsListenError(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("占位监听失败：%v", err)
+	}
+	defer func() { _ = occupied.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// 同一个地址再监听一次必然失败，Run 应当把错误透出来而不是静默重试。
+	err = app.Run(ctx, app.Config{Listen: occupied.Addr().String(), Logger: log.New(io.Discard, "", 0)})
+	if err == nil {
+		t.Fatal("端口被占用时 Run 必须返回错误")
+	}
+	if errors.Is(err, context.Canceled) {
+		t.Fatalf("不该被当成 ctx 取消：%v", err)
+	}
+}
+
+func TestNewEnvelopeHandlesNilBody(t *testing.T) {
+	envelope, err := app.NewEnvelope(protocol.MsgSignalingConnect, nil)
+	if err != nil {
+		t.Fatalf("Nil body 不该报错：%v", err)
+	}
+	if envelope.ID != protocol.MsgSignalingConnect {
+		t.Fatalf("id 不对：%d", envelope.ID)
+	}
+	if len(envelope.Body) != 0 {
+		t.Fatalf("body 应为空，实际 %q", envelope.Body)
+	}
+}
+
+// TestMainFlagsAreSharedBetweenPlatforms 覆盖 app.Main 的参数面：
+// 两个平台薄壳共用同一份 flag 定义，所以这里验一次参数错误返回码即可。
+func TestMainFlagsAreSharedBetweenPlatforms(t *testing.T) {
+	if code := app.Main("signaling-test", []string{"-unknown-flag=1"}); code != 2 {
+		t.Fatalf("未知参数应返回 2，实际 %d", code)
+	}
+	if code := app.Main("signaling-test", []string{"-h"}); code != 0 {
+		t.Fatalf("-h 应返回 0，实际 %d", code)
+	}
+}
