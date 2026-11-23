@@ -63,6 +63,9 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 > 判断：qa-delta 的结论**可信**（它自己只读、变异测试后还原并校验 SHA-256；其 D1 组与 lead 的 BMP 复算结论一致）。F-5 是当前唯一 P1，必须在 P1-2 报告前修掉，否则「D-6 已关闭」是假关闭。
 >
 > **修复进展（13:27，lead 已读源码确认）**：workbuddy 在 2 分钟内已改 `black_frame_test.cpp`（:499 补 1618x910、:536 汇总改用 `grid_floor`、删掉重复声明）与 `gcad0-local/README.md`（区分 13:09 解锁轮 / 11-22 锁屏旧日志、写明 `236/43200` 由光标合成造成）、`tools/test/interop-codec.sh`（F-1）。**尚缺**：F-5 的 `ctest -R '^black_frame$'` 复跑输出、F-2 Linux 行、F-4 原始日志补存。
+>
+> **闭环（13:32，qa-delta 第三轮 `reports/qa-p1-delta-fix2.md`：PASS）**：F-1～F-6 **全部闭合**，未发现新问题；F-5 经反向变异证明地板真在守护契约（写死 0.025 → 红，还原 → 绿，源码 SHA-256 一致）；README 漂移正则零命中、`gcad0_metrics.sh` 默认参数 RC=0、`metrics.tsv` 重算前后逐字节相同。回归：runall 4 PASS、ctest 14/14、interop 6/6。
+> **lead 独立复核（13:34）**：`runall.py` 四门禁 4 PASS 已亲自复跑；源码/README 改动与 qa-delta 结论一致。`runall.py --selftest` 在本沙箱内为 5/7，经最小复现确认是**沙箱禁止删除临时文件**（`tempfile`+`rmtree` 均 PermissionError），非仓库缺陷——需 workbuddy 在自己环境跑并贴 7/7 原始输出作为 E8 证据。
 
 ---
 
@@ -77,7 +80,7 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | E5 | 锁屏/降级可展示 | 🟡 | 阶梯与状态标志有；`--report-flags/--print-state` 未验 |
 | E6 | 30 分钟长稳 | ⛔ | 未跑 |
 | E7 | 信令建会话（TLS 1.3） | 🟡 | `signtool` 全链 12 项通过；`host/client --via-signaling` 未验 |
-| E8 | 门禁全绿 + 自测 | 🟡 | 需复跑 `runall`（P1-11 后口径变了） |
+| E8 | 门禁全绿 + 自测 | 🟡 | lead 13:34：`runall` **4 PASS**；`--selftest` 需 workbuddy 在自己环境贴 7/7（lead 沙箱跑不了 tempfile 清理，属环境限制） |
 | E9 | 外部安全评审排期 + IPC 预研 | ⛔ | 未启动 |
 
 **P1 可联调（E1–E6）当前达成 1/6 全绿；关键路径：P1-2（收口中）→ P1-4 SRP / P1-5 编码器 → E2/E3/E6。**
@@ -114,7 +117,8 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 
 ## 7. 下一检查点
 
-1. **workbuddy**：贴 F-5 修复后的 `ctest -R '^black_frame$'` 原始输出；补 F-2（Linux 未验证行）、F-4（§2.1/§2.2 原始日志）；`p1-4-spike.md` 正名。
-2. **workbuddy**：`reports/p1-2-*.md` 落盘 → lead 复核：22 条消息 round-trip、Go↔C++ 互操作原始输出、`gen --check` 零漂移。
-3. **trae**：按广播口径把 `stage-p1-hil.md` 改为整机链路验证并标轮次；启动 P1-10 的 30min 长稳 + 「对端不读」注入（E6）。
-4. **lead**（每 30 分钟）：`coord/check.ps1 -Hours 1` + `git status`；复跑 `runall + --selftest`（E8）；核 P1-5 是否已开工（D-007）。
+1. **workbuddy**：贴 `python tools/ci/runall.py --selftest` 的 **7/7 DETECTED** 原始输出（E8 唯一缺口）；把 `reports/p1-4-spike.md` 正名为 `stage-p1-tls-spike.md`。
+2. **workbuddy**：`reports/p1-2-*.md` 落盘 → lead 复核：22 条消息 round-trip、Go↔C++ 互操作原始输出（qa-delta 已验 6/6 fixpoint）、`gen --check` 零漂移。
+3. **workbuddy**：P1-2 收口后按 D-007 开 P1-5 编码器（E3），不要再插队。
+4. **trae**：把 `stage-p1-hil.md` 改为整机链路验证并标轮次；启动 P1-10 的 30min 长稳 + 「对端不读」注入（E6）。
+5. **lead**（每 30 分钟，首次 14:00）：`coord/check.ps1 -Hours 1 -Evidence` + `git status`；检查点只做只读复核（沙箱限制见 `audit/2026-11-23.md` §4）。
