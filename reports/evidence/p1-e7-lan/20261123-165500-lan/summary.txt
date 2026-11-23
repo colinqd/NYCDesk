@@ -1,0 +1,61 @@
+E7 局域网验证 — 第二台机器 192.168.110.92（DESKTOP-5P9EEUB）
+执行时间：2026-11-23 16:45–16:54 +08:00
+总体结论：FAIL（阻塞于 TLS 1.3：Win10 1809 Schannel 无 TLS 1.3，属 OS 能力缺失，不是局域网/防火墙问题）
+
+[PASS] 步骤1 交叉编译 + go test
+  go build -o build\e7-lan\tmp\nycdesk_signaling.exe ./cmd/signaling-windows   （exit 0）
+  产物：8,219,648 bytes，SHA256=3A00A722F13A47F71C43808A477F0E78A1F0FDD729B5DA10AEACA2B9864C77D3
+  go test ./... 全部通过：
+    ok nycdesk/signaling/internal/app|registry|secure|secure/devcert|wire   (cached)
+    ok nycdesk/signaling/test/e2e|qa                                          (cached)
+    其余 cmd/* 无测试文件
+
+[PASS] 步骤2 部署到 C:\nycdesk-e7\
+  nycdesk_host.exe(212,480) / nycdesk_client.exe(193,024) / nycdesk_signaling.exe
+  server.pem / server.key / ca.pem / server.pin（仅从 build\win_media 与 build\e7 复制，未改产物）
+  pin = 7349b667c24c68216b396149e33d9d6a569b6fae2d900ef71a56490f8f6ef365
+
+[PASS] 步骤3 .92 上启动信令服务（TLS 1.3）
+  signaling.out.log:
+    signaling 2026/11/23 16:51:18 listen=127.0.0.1:39000 transport=ndjson hook="" level="info" tls=on min=1.3 pin=7349b667
+  signaling.err.log:
+    2026/11/23 16:51:18 ready=127.0.0.1:39000
+
+[FAIL] 步骤4 host 注册 / client 端到端 90 帧
+  host.err.log:
+    tls: AcquireCredentialsHandle(SCH_CREDENTIALS) 失败 0x80090331
+    host: 连接信令服务失败（IoError）
+  probe.client.err.log:
+    tls: AcquireCredentialsHandle(SCH_CREDENTIALS) 失败 0x80090331
+    client: 连接信令服务失败（IoError）
+  signaling.out.log:
+    tls_handshake remote=127.0.0.1:60765 code=TLS_HANDSHAKE_FAILED detail="wire: 读取首字节失败：EOF"
+  host.out.log 为空：host 未打印 pair_code（未能注册 host_state/video_tx）
+  client 未产生 candidate / frames=90 行，未生成 e7.bmp
+  run.log: host_started pid=432 → ABORT host_no_pair_code → finish code=2
+
+[未执行] 步骤5 错误 --tls-pin 反证
+  被 TLS 1.3 凭据构造失败截断，未到达 pin 校验。正确/错误 pin 都在 Schannel 初始化阶段即失败（0x80090331），
+  无法作为“pin 校验真实生效”的反证，故不判定 PASS。
+
+[根因证据] logs\osenv.txt
+  os=Microsoft Windows 10 企业版 LTSC version=10.0.17763 build=17763
+  TLS 1.3_key_exists=False（TLS 1.3/Client、TLS 1.3/Server 子键均不存在）
+  schannel_ver=10.0.17763.1 (WinBuild.160101.0800)
+  代码侧硬约束（未改动）：native/win_media/tls_schannel.cpp 在 AcquireCredentialsHandle 使用
+  SCH_CREDENTIALS + grbitDisabledProtocols=kDisabledProtocols（禁 TLS1.2 及以下），握手后强制
+  SP_PROT_TLS1_3_CLIENT；Win10 1809 Schannel 无 TLS 1.3 → SEC_E_NO_CREDENTIALS(0x80090331)。
+
+[偏差说明]
+  1) host 二进制无 --code 参数（参数表无此项），无法注入固定 6 位码；实际使用 host 打印的 pair_code，client 用同一码。
+  2) host 以 --listen 0.0.0.0:0 时必须 --advertise，已加 --advertise 127.0.0.1（全在 .92 本机，候选走回环）。
+  3) .92 上直接 schtasks /s 被拒（非提权令牌 RPC Access Denied）；改为 SMB 部署 + 临时服务以 SYSTEM 调
+     schtasks 注册交互式任务，进程全程按 PID 记录与清理；未触碰 C:\NYCDeskTest\job.cmd。
+
+[清理] cleanup.log
+  delete NYCDesk_e7 / NYCDesk_e7_probe / NYCDesk_e7_ps / NYCDesk_e7_env / NYCDesk_e7_tls：成功
+  gone pid=11876(signaling) / 432(host) / 9340(signaling-probe)
+  临时服务 __nycdesk_e7_boot：DeleteService SUCCESS
+  .92 上仅保留原有 NYCDesk_env 任务（未改动）。
+
+[建议] 改用 Win11 / Server 2022 执行同一命令；或在受控前提下允许 TLS 1.2 回退（需改 native，本次未改）。

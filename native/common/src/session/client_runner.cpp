@@ -25,6 +25,7 @@
 #include "nycdesk/media/quality.hpp"
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/session/srp_handshake.hpp"
 
 namespace nycdesk {
 namespace session {
@@ -478,6 +479,21 @@ Status RunClient(const ClientConfig& config) {
     std::fflush(stdout);
     channel->Close();
     return Status::Ok;
+  }
+
+  // E2：配对先于一切业务消息（含视频与 Input）。只有验过 M2 才打印 srp_ok，
+  // 否则直接退出，避免「以为连上了」的脚本把未认证会话当成成功。
+  if (!config.srp_code.empty()) {
+    const SrpOutcome outcome = RunClientHandshake(*channel, clock, config.srp_code, kSrpTimeoutMs);
+    if (outcome != SrpOutcome::Ok) {
+      const char* code = outcome == SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
+      std::printf("srp_failed code=%s reason=%s\n", code, SrpOutcomeName(outcome));
+      std::fflush(stdout);
+      channel->Close();
+      return outcome == SrpOutcome::Timeout ? Status::Timeout : Status::Internal;
+    }
+    std::printf("srp_ok method=%s group=%s role=client\n", kSrpMethod, kSrpGroup);
+    std::fflush(stdout);
   }
 
   // P1-5 会话端到端：收帧模式与 Input 回声模式互斥（--frames / --receive-sec 明确要求视频接收）。

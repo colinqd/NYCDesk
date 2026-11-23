@@ -1,0 +1,32 @@
+﻿video_progress elapsed_s=60.0 interval_frames=1793 interval_fps=29.9 frames_total=1793 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=120.0 interval_frames=1800 interval_fps=30.0 frames_total=3593 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=180.0 interval_frames=1800 interval_fps=30.0 frames_total=5393 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=240.0 interval_frames=1801 interval_fps=30.0 frames_total=7194 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=300.0 interval_frames=1796 interval_fps=29.9 frames_total=8990 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=360.1 interval_frames=1800 interval_fps=30.0 frames_total=10790 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=420.1 interval_frames=1797 interval_fps=29.9 frames_total=12587 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=480.1 interval_frames=1800 interval_fps=30.0 frames_total=14387 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=540.1 interval_frames=1800 interval_fps=30.0 frames_total=16187 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=600.1 interval_frames=1800 interval_fps=30.0 frames_total=17987 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=660.1 interval_frames=1800 interval_fps=30.0 frames_total=19787 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=720.1 interval_frames=1800 interval_fps=30.0 frames_total=21587 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=780.1 interval_frames=1799 interval_fps=30.0 frames_total=23386 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=840.1 interval_frames=1801 interval_fps=30.0 frames_total=25187 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=900.1 interval_frames=1800 interval_fps=30.0 frames_total=26987 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=960.1 interval_frames=1800 interval_fps=30.0 frames_total=28787 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1020.2 interval_frames=1801 interval_fps=30.0 frames_total=30588 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1080.2 interval_frames=1800 interval_fps=30.0 frames_total=32388 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1140.2 interval_frames=1800 interval_fps=30.0 frames_total=34188 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1200.2 interval_frames=1800 interval_fps=30.0 frames_total=35988 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1260.2 interval_frames=1801 interval_fps=30.0 frames_total=37789 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1320.2 interval_frames=1799 interval_fps=30.0 frames_total=39588 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1380.2 interval_frames=1801 interval_fps=30.0 frames_total=41389 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1440.2 interval_frames=1736 interval_fps=28.9 frames_total=43125 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1500.2 interval_frames=1800 interval_fps=30.0 frames_total=44925 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1560.2 interval_frames=1800 interval_fps=30.0 frames_total=46725 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1620.2 interval_frames=1800 interval_fps=30.0 frames_total=48525 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1680.2 interval_frames=1800 interval_fps=30.0 frames_total=50325 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=1740.2 interval_frames=1800 interval_fps=30.0 frames_total=52125 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_rx frames=53920 bytes=422806839 fps=30.0 keyframes=1798 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+---- stderr ----
+client: 到达接收时长上限（已收 53920 帧）

@@ -79,6 +79,7 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/transport/channel.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/srp_handshake.cpp
   # P1-4/P1-5/P1-6 起加入：密码学原语、媒体转换、输入策略都是**产品代码**，
   # 同样必须在 MSVC /W4 /WX 下编过（MinGW 绿不等于发布构建绿）。
   ${NYCDESK_COMMON_DIR}/src/media/bgra_to_nv12.cpp
@@ -96,6 +97,9 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/media/video_wire.cpp
   ${NYCDESK_COMMON_DIR}/src/media/bmp.cpp
   ${NYCDESK_COMMON_DIR}/src/media/quality.cpp
+  # E7：信令客户端只被 host/client 两个薄壳使用（平台中立，但依赖 tls.hpp 的
+  # DialTls13），因此只进 win_media 这份列表，不进 native/common（MinGW 测试不链接它）。
+  ${NYCDESK_COMMON_DIR}/src/signaling/signaling_client.cpp
 )
 target_include_directories(nycdesk_common PUBLIC ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(nycdesk_common PRIVATE ${NYCDESK_MSVC_FLAGS})
@@ -113,6 +117,7 @@ add_library(nycdesk_win_media STATIC
   input_win.cpp
   encoder_mf.cpp
   decoder_mf.cpp
+  tls_schannel.cpp
 )
 target_include_directories(nycdesk_win_media
   PUBLIC ${NYCDESK_COMMON_INCLUDE}
@@ -133,6 +138,9 @@ target_link_libraries(nycdesk_win_media
     # Media Foundation（P1-5 软编）：mfplat 提供 MFStartup/MFTEnumEx，mfuuid 是 CLSID/GUID，
     # oleaut32 供 ICodecAPI 的 VARIANT 使用。
     mfplat mfuuid oleaut32
+    # E7 TLS 1.3：secur32 是 SSPI/Schannel 的入口（AcquireCredentialsHandleW 等），
+    # crypt32 提供 X509_PUBLIC_KEY_INFO 的 DER 编码（SPKI pin 计算）。
+    secur32 crypt32
 )
 
 # ---------------------------------------------------------------------------

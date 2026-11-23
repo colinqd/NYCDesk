@@ -244,6 +244,26 @@ inline Status DecodeHelloEx(std::string_view text, Hello* out) {
     }
     value.device_id.assign(text4);
   }
+  const json::Value* node6 = root.Find("srp_client_A");
+  if (node6 != nullptr && !node6->IsNull()) {
+    std::string_view text5;
+    if (!node6->AsString(&text5)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    if (!json::Base64Decode(text5, &value.srp_client_A)) {
+      return Status::InvalidArgument;  // bytes 不是规范 base64
+    }
+  }
+  const json::Value* node7 = root.Find("srp_nonce");
+  if (node7 != nullptr && !node7->IsNull()) {
+    std::string_view text6;
+    if (!node7->AsString(&text6)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    if (!json::Base64Decode(text6, &value.srp_nonce)) {
+      return Status::InvalidArgument;  // bytes 不是规范 base64
+    }
+  }
   *out = std::move(value);
   return Status::Ok;
 }
@@ -268,6 +288,12 @@ inline std::string EncodeHello(const Hello& value) {
   }
   if (!value.device_id.empty()) {
     root.Set("device_id", json::Value::MakeString(value.device_id));
+  }
+  if (!value.srp_client_A.empty()) {
+    root.Set("srp_client_A", json::Value::MakeString(json::Base64Encode(MakeSpan(value.srp_client_A.data(), value.srp_client_A.size()))));
+  }
+  if (!value.srp_nonce.empty()) {
+    root.Set("srp_nonce", json::Value::MakeString(json::Base64Encode(MakeSpan(value.srp_nonce.data(), value.srp_nonce.size()))));
   }
   return json::Write(root);
 }
@@ -328,6 +354,24 @@ inline Status DecodeAuthChallengeEx(std::string_view text, AuthChallenge* out) {
       return Status::InvalidArgument;  // bytes 不是规范 base64
     }
   }
+  const json::Value* node5 = root.Find("server_B");
+  if (node5 != nullptr && !node5->IsNull()) {
+    std::string_view text4;
+    if (!node5->AsString(&text4)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    if (!json::Base64Decode(text4, &value.server_B)) {
+      return Status::InvalidArgument;  // bytes 不是规范 base64
+    }
+  }
+  const json::Value* node6 = root.Find("group");
+  if (node6 != nullptr && !node6->IsNull()) {
+    std::string_view text5;
+    if (!node6->AsString(&text5)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    value.group.assign(text5);
+  }
   *out = std::move(value);
   return Status::Ok;
 }
@@ -345,6 +389,12 @@ inline std::string EncodeAuthChallenge(const AuthChallenge& value) {
   root.Set("iterations", json::Value::MakeU64(static_cast<std::uint64_t>(value.iterations)));
   if (!value.nonce.empty()) {
     root.Set("nonce", json::Value::MakeString(json::Base64Encode(MakeSpan(value.nonce.data(), value.nonce.size()))));
+  }
+  if (!value.server_B.empty()) {
+    root.Set("server_B", json::Value::MakeString(json::Base64Encode(MakeSpan(value.server_B.data(), value.server_B.size()))));
+  }
+  if (!value.group.empty()) {
+    root.Set("group", json::Value::MakeString(value.group));
   }
   return json::Write(root);
 }
@@ -395,6 +445,16 @@ inline Status DecodeAuthResponseEx(std::string_view text, AuthResponse* out) {
   if (!node3->AsU16(&value.version)) {
     return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
   }
+  const json::Value* node4 = root.Find("srp_nonce");
+  if (node4 != nullptr && !node4->IsNull()) {
+    std::string_view text3;
+    if (!node4->AsString(&text3)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    if (!json::Base64Decode(text3, &value.srp_nonce)) {
+      return Status::InvalidArgument;  // bytes 不是规范 base64
+    }
+  }
   *out = std::move(value);
   return Status::Ok;
 }
@@ -410,6 +470,9 @@ inline std::string EncodeAuthResponse(const AuthResponse& value) {
   root.Set("device_id", json::Value::MakeString(value.device_id));
   root.Set("proof", json::Value::MakeString(json::Base64Encode(MakeSpan(value.proof.data(), value.proof.size()))));
   root.Set("version", json::Value::MakeU64(static_cast<std::uint64_t>(value.version)));
+  if (!value.srp_nonce.empty()) {
+    root.Set("srp_nonce", json::Value::MakeString(json::Base64Encode(MakeSpan(value.srp_nonce.data(), value.srp_nonce.size()))));
+  }
   return json::Write(root);
 }
 
@@ -478,6 +541,16 @@ inline Status DecodeStartEx(std::string_view text, Start* out) {
       return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
     }
   }
+  const json::Value* node7 = root.Find("proof_m2");
+  if (node7 != nullptr && !node7->IsNull()) {
+    std::string_view text4;
+    if (!node7->AsString(&text4)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    if (!json::Base64Decode(text4, &value.proof_m2)) {
+      return Status::InvalidArgument;  // bytes 不是规范 base64
+    }
+  }
   *out = std::move(value);
   return Status::Ok;
 }
@@ -496,6 +569,9 @@ inline std::string EncodeStart(const Start& value) {
   root.Set("display_id", json::Value::MakeU64(static_cast<std::uint64_t>(value.display_id)));
   root.Set("width", json::Value::MakeU64(static_cast<std::uint64_t>(value.width)));
   root.Set("height", json::Value::MakeU64(static_cast<std::uint64_t>(value.height)));
+  if (!value.proof_m2.empty()) {
+    root.Set("proof_m2", json::Value::MakeString(json::Base64Encode(MakeSpan(value.proof_m2.data(), value.proof_m2.size()))));
+  }
   return json::Write(root);
 }
 

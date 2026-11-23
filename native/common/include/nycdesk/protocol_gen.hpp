@@ -731,6 +731,8 @@ struct Hello {
   std::vector<std::string> capabilities{};
   std::string device_name{};
   std::string device_id{};
+  std::vector<std::uint8_t> srp_client_A{};
+  std::vector<std::uint8_t> srp_nonce{};
   static constexpr MsgID kMessageId = MsgID::Hello;
 };
 
@@ -740,6 +742,8 @@ struct AuthChallenge {
   std::vector<std::uint8_t> salt{};  // required
   std::uint32_t iterations{};  // required
   std::vector<std::uint8_t> nonce{};
+  std::vector<std::uint8_t> server_B{};
+  std::string group{};
   static constexpr MsgID kMessageId = MsgID::AuthChallenge;
 };
 
@@ -748,6 +752,7 @@ struct AuthResponse {
   std::string device_id{};  // required
   std::vector<std::uint8_t> proof{};  // required
   std::uint16_t version{};  // required
+  std::vector<std::uint8_t> srp_nonce{};
   static constexpr MsgID kMessageId = MsgID::AuthResponse;
 };
 
@@ -759,6 +764,7 @@ struct Start {
   std::uint32_t display_id{};
   std::uint16_t width{};
   std::uint16_t height{};
+  std::vector<std::uint8_t> proof_m2{};
   static constexpr MsgID kMessageId = MsgID::Start;
 };
 

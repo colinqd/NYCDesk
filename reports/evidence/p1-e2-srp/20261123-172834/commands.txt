@@ -1,0 +1,49 @@
+E2 SRP-6a 会话配对证据
+时间：2026-11-23 17:28 (Asia/Shanghai)
+范围：仅 P1 E2 SRP 接线；未改门禁阈值、未跑 30 分钟长稳、未触碰媒体编码/捕获。
+
+一、构建
+  MSVC:  bash tools/build/build_win_media.sh          -> PASS，0 告警（/W4 /WX）
+  MinGW: cmake --build build/native --clean-first     -> exit 0，56 行日志
+  生成物: python protocol/codegen/gen.py --check      -> 12 files up to date (messages=22, errors=13)
+
+二、ctest（build/native）
+  ctest --test-dir build/native --output-on-failure
+  -> 100% tests passed, 0 tests failed out of 24
+  新增套件: srp_handshake（6 个用例：正确配对、错码、同 nonce 重放、篡改 M1、nonce 不匹配、篡改 M2）
+
+三、E2 真进程 E2E
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools/test/smoke-e2e-srp.ps1 -EvidenceDir <here>
+  -> smoke-e2e-srp: PASS (13/13)
+
+  good-client.out 原始关键行：
+    srp_ok method=srp6a group=rfc5054-2048 role=client
+    {"client":"done","sent":5,"received":5,"ordered":true,...}
+
+  good-host.out 原始关键行：
+    srp_ok method=srp6a group=rfc5054-2048 role=host peer=nycdesk-client
+    input_rx 行数=5（脚本断言）
+
+  bad-client.out 原始关键行：
+    srp_failed code=AUTH_FAILED reason=AuthFailed
+
+  bad-host.out 原始关键行：
+    srp_failed code=AUTH_FAILED reason=AuthFailed
+    （host 侧 input_rx 行数=0：认证失败挡在业务路径之前）
+
+四、门禁
+  python tools/ci/runall.py
+  -> 5/5 PASS：dup / boundary / contract / secret / metrics
+
+  bash tools/test/ci_selftest.sh
+  -> SELFTEST 10/10 DETECTED，gates 5/5 PASS，结果 PASS
+
+五、Go 回归（schema 重生成波及 Go）
+  cd server/signaling && go test ./...
+  -> ok：internal/app、internal/registry、internal/secure、internal/wire、test/e2e、test/qa 全部通过
+
+六、备注
+  - Dart 工具链本机不存在（dart 命令未找到），未执行 Dart 测试；本次 schema 只新增可选字段，
+    生成物由同一 gen.py 产出，契约门禁已覆盖三端一致性。
+  - 反重放的跨进程演示不适用（nonce 每进程随机）；同 nonce 重放由 srp_handshake 单测直接断言。
+  - 所有临时进程均按 PID 清理，未按镜像名杀进程。

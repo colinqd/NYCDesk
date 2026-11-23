@@ -37,6 +37,9 @@ struct HostConfig {
   // 收到并处理这么多条之后退出（0 = 不限）。联调脚本靠它让 host 自然结束。
   std::uint32_t max_messages{0};
   bool print_port{true};
+  // E2：非空时在会话主循环前强制 SRP-6a 配对，客户端必须持有同一 6 位配对码。
+  // 空 = 保持原有「无认证」行为，旧脚本/长稳不受影响。
+  std::string require_code;
   // 注入后端（可空）。非空且 `echo_only == false` 时，收到的 Input 会经 InputPipeline 真正注入；
   // 以下三种情况调用 ReleaseAll()，避免远端断开后本地卡键：
   //   * 收到 Bye（立即）；

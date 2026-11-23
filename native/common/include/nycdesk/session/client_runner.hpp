@@ -25,6 +25,8 @@ struct ClientConfig {
   // 反证模式：发一条 **max_message_bytes + 1** 的消息，断言被本地拒收（InvalidArgument）。
   // 用来证明"上限真的生效"，而不是"上限写在头文件里没人用"。
   bool oversize_probe{false};
+  // E2：非空时在业务消息前与宿主做 SRP-6a 配对（直连场景；走信令时由 --via-signaling 单独处理）。
+  std::string srp_code;
 
   // ---- P1-5 会话端到端：视频接收 ----
   // >0 时走收帧模式：收满 N 帧后打印 video_rx 并发 Bye 退出（不再跑 Input 回声逻辑）。

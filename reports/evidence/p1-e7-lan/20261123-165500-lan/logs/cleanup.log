@@ -1,0 +1,16 @@
+﻿cleanup_start 2026-11-23 16:53:42 +08:00
+delete NYCDesk_e7: 成功: 计划的任务 "NYCDesk_e7" 被成功删除。
+delete NYCDesk_e7_probe: 成功: 计划的任务 "NYCDesk_e7_probe" 被成功删除。
+delete NYCDesk_e7_ps: 成功: 计划的任务 "NYCDesk_e7_ps" 被成功删除。
+delete NYCDesk_e7_env: 成功: 计划的任务 "NYCDesk_e7_env" 被成功删除。
+delete NYCDesk_e7_tls: 成功: 计划的任务 "NYCDesk_e7_tls" 被成功删除。
+delete NYCDesk_e7_boot: schtasks.exe : 错误: 系统找不到指定的文件。
+所在位置 C:\nycdesk-e7\cleanup.ps1:9 字符: 8
++   $r = & schtasks.exe /delete /tn $t /f 2>&1 | Out-String
++        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (错误: 系统找不到指定的文件。:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+gone pid=11876
+gone pid=432
+gone pid=9340
+cleanup_done 2026-11-23 16:53:42 +08:00

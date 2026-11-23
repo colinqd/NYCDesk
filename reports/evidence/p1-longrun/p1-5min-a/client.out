@@ -1,0 +1,7 @@
+﻿video_progress elapsed_s=60.0 interval_frames=1708 interval_fps=28.5 frames_total=1708 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=120.0 interval_frames=1801 interval_fps=30.0 frames_total=3509 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=180.0 interval_frames=1800 interval_fps=30.0 frames_total=5309 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=240.0 interval_frames=1800 interval_fps=30.0 frames_total=7109 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_rx frames=8908 bytes=66794409 fps=29.7 keyframes=297 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+---- stderr ----
+client: 到达接收时长上限（已收 8908 帧）

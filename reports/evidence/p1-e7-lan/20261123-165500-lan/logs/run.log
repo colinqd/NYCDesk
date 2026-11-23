@@ -1,0 +1,8 @@
+﻿start 2026-11-23 16:51:16 +08:00 host=DESKTOP-5P9EEUB user=chome
+16:51:18.551 signaling_started pid=11876
+16:51:18.822 signaling_ready
+16:51:18.859 host_started pid=432
+16:51:19.124 ABORT host_no_pair_code
+16:51:19.131 finish code=2
+16:51:19.152 host already_exited pid=432 exit=
+16:51:19.162 stopped signaling pid=11876

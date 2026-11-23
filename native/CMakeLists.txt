@@ -51,6 +51,7 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/channel_test.cpp
   ${NYCDESK_TEST_DIR}/color_convert_test.cpp
   ${NYCDESK_TEST_DIR}/srp6a_test.cpp
+  ${NYCDESK_TEST_DIR}/srp_handshake_test.cpp
   ${NYCDESK_TEST_DIR}/crypto_kdf_test.cpp
   ${NYCDESK_TEST_DIR}/replay_window_test.cpp
   ${NYCDESK_TEST_DIR}/pin_store_test.cpp
@@ -93,6 +94,7 @@ foreach(suite
     channel
     color_convert
     srp6a
+    srp_handshake
     crypto_kdf
     replay_window
     pin_store

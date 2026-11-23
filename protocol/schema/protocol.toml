@@ -103,6 +103,10 @@ platform = { type = "enum:Platform", required = true, doc = "对端平台" }
 capabilities = { type = "list<string>", doc = "能力位字符串列表，如 h264 / clipboard / file" }
 device_name = { type = "string", doc = "对端显示的设备名（人类可读）" }
 device_id = { type = "string", doc = "稳定设备标识（与信令 register 同一 ID）" }
+# SRP-6a（E2）：客户端必须先提交 A，服务端才能算 B，因此 A 搭在 hello 上，
+# 而不是硬塞进方向相反的 auth_challenge。字段可选：不做配对码的会话仍可只发版本段。
+srp_client_A = { type = "bytes", doc = "SRP 客户端公钥 A（RFC 5054 2048 位组，定长 256B）；有 --code 时必填" }
+srp_nonce = { type = "bytes", doc = "客户端一次性序号（8B 大端）：宿主用 64 位滑动窗口拒绝重放；有 --code 时必填" }
 
 [session.auth_challenge]
 id = 2
@@ -111,10 +115,13 @@ encoding = "json"
 doc = "AUTH_CHALLENGE：被控端下发认证挑战（salt/nonce/迭代次数）"
 
 [session.auth_challenge.fields]
-method = { type = "string", required = true, doc = "认证方法：pake / password" }
-salt = { type = "bytes", required = true, doc = "KDF 盐（base64 编码后进入 JSON）" }
-iterations = { type = "u32", required = true, doc = "KDF 迭代次数" }
+method = { type = "string", required = true, doc = "认证方法：srp6a / pake / password" }
+salt = { type = "bytes", required = true, doc = "KDF 盐（base64 编码后进入 JSON）；SRP 固定 16B" }
+iterations = { type = "u32", required = true, doc = "KDF 迭代次数（SRP 为 0：口令不经慢哈希）" }
 nonce = { type = "bytes", doc = "一次性挑战随机数" }
+# SRP-6a（E2）：服务端公钥 B 与组名。口令 = 6 位配对码，用户名固定 nycdesk。
+server_B = { type = "bytes", doc = "SRP 服务端公钥 B（定长 256B）；method=srp6a 时必填" }
+group = { type = "string", doc = "SRP 组名，当前仅 rfc5054-2048" }
 
 [session.auth_response]
 id = 3
@@ -124,8 +131,10 @@ doc = "AUTH_RESPONSE：主控端回送认证证明"
 
 [session.auth_response.fields]
 device_id = { type = "string", required = true, doc = "主控端设备标识" }
-proof = { type = "bytes", required = true, doc = "PAKE/密码派生证明" }
+proof = { type = "bytes", required = true, doc = "PAKE/密码派生证明；SRP 时为 M1" }
 version = { type = "u16", required = true, doc = "主控端协议版本，用于 VERSION_UNSUPPORTED 判定" }
+# SRP-6a（E2）：回显 hello 里的 nonce，服务端据此把 M1 绑定到同一次握手，拒绝拼接重放。
+srp_nonce = { type = "bytes", doc = "与 hello.srp_nonce 逐字节一致（8B 大端）；method=srp6a 时必填" }
 
 [session.start]
 id = 4
@@ -140,6 +149,8 @@ profile = { type = "enum:ProfileId", required = true, doc = "性能 profile，�
 display_id = { type = "u32", doc = "目标显示器 ID，0 表示主屏" }
 width = { type = "u16", doc = "期望画面宽（像素）" }
 height = { type = "u16", doc = "期望画面高（像素）" }
+# SRP-6a（E2）：服务端证明 M2。客户端只有验过 M2 才打印 srp_ok，避免「假宿主收下 A/M1」。
+proof_m2 = { type = "bytes", doc = "SRP 服务端证明 M2 = H(A | M1 | K)；配对码会话必填" }
 
 [session.config]
 id = 5

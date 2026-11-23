@@ -54,6 +54,7 @@ void PrintUsage() {
       "  --echo-input           收到 Input 解码后再编码回发，并向 stdout 打印 input_rx <json>\n"
       "  --echo-only            只回声/只统计，不创建注入后端（自动化测试必用）\n"
       "  --max-messages <N>     处理 N 条后退出（0 = 不限，默认 0）\n"
+      "  --require-code <6 位配对码> 会话前强制 SRP-6a 配对（客户端须给 --code）\n"
       "  --print-state          每轮打印通道状态（诊断用）\n"
       "  --video                开启视频发送（捕获或激励图 → 编码 → 分片发送）\n"
       "  --fps <N>              视频帧率（默认 30）\n"
@@ -141,6 +142,14 @@ int main(int argc, char** argv) {
     }
     if (is("--max-messages") && has_value) {
       config.max_messages = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (is("--require-code") && has_value) {
+      config.require_code = argv[++index];
+      if (config.require_code.empty()) {
+        std::fprintf(stderr, "--require-code 不能为空\n");
+        return 2;
+      }
       continue;
     }
     if (is("--print-state")) {

@@ -412,6 +412,8 @@ class Hello {
     this.capabilities = const <String>[],
     this.deviceName = '',
     this.deviceId = '',
+    this.srpClientA = const <int>[],
+    this.srpNonce = const <int>[],
   });
 
   /// 消息 ID（schema 中该消息的 id）。
@@ -432,6 +434,12 @@ class Hello {
   /// device_id（string）：可选。稳定设备标识（与信令 register 同一 ID）
   final String deviceId;
 
+  /// srp_client_A（bytes）：可选。SRP 客户端公钥 A（RFC 5054 2048 位组，定长 256B）；有 --code 时必填
+  final List<int> srpClientA;
+
+  /// srp_nonce（bytes）：可选。客户端一次性序号（8B 大端）：宿主用 64 位滑动窗口拒绝重放；有 --code 时必填
+  final List<int> srpNonce;
+
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
   factory Hello.fromJson(Map<String, dynamic> json) => Hello(
         version: (json['version'] as num?)?.toInt() ?? 0,
@@ -439,6 +447,8 @@ class Hello {
         capabilities: (json['capabilities'] as List<dynamic>?)?.map((dynamic e) => e as String).toList() ?? const <String>[],
         deviceName: json['device_name'] as String? ?? '',
         deviceId: json['device_id'] as String? ?? '',
+        srpClientA: json['srp_client_A'] == null ? const <int>[] : base64Decode(json['srp_client_A'] as String),
+        srpNonce: json['srp_nonce'] == null ? const <int>[] : base64Decode(json['srp_nonce'] as String),
       );
 
   /// toJson 转 wire JSON（字段名与 schema 一致）。
@@ -448,6 +458,8 @@ class Hello {
         'capabilities': capabilities,
         'device_name': deviceName,
         'device_id': deviceId,
+        'srp_client_A': base64Encode(srpClientA),
+        'srp_nonce': base64Encode(srpNonce),
       };
 
   /// validate 校验必填字段；返回错误说明，null 表示通过。
@@ -463,22 +475,30 @@ class AuthChallenge {
     this.salt = const <int>[],
     this.iterations = 0,
     this.nonce = const <int>[],
+    this.serverB = const <int>[],
+    this.group = '',
   });
 
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 2;
 
-  /// method（string）：必填。认证方法：pake / password
+  /// method（string）：必填。认证方法：srp6a / pake / password
   final String method;
 
-  /// salt（bytes）：必填。KDF 盐（base64 编码后进入 JSON）
+  /// salt（bytes）：必填。KDF 盐（base64 编码后进入 JSON）；SRP 固定 16B
   final List<int> salt;
 
-  /// iterations（u32）：必填。KDF 迭代次数
+  /// iterations（u32）：必填。KDF 迭代次数（SRP 为 0：口令不经慢哈希）
   final int iterations;
 
   /// nonce（bytes）：可选。一次性挑战随机数
   final List<int> nonce;
+
+  /// server_B（bytes）：可选。SRP 服务端公钥 B（定长 256B）；method=srp6a 时必填
+  final List<int> serverB;
+
+  /// group（string）：可选。SRP 组名，当前仅 rfc5054-2048
+  final String group;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
   factory AuthChallenge.fromJson(Map<String, dynamic> json) => AuthChallenge(
@@ -486,6 +506,8 @@ class AuthChallenge {
         salt: json['salt'] == null ? const <int>[] : base64Decode(json['salt'] as String),
         iterations: (json['iterations'] as num?)?.toInt() ?? 0,
         nonce: json['nonce'] == null ? const <int>[] : base64Decode(json['nonce'] as String),
+        serverB: json['server_B'] == null ? const <int>[] : base64Decode(json['server_B'] as String),
+        group: json['group'] as String? ?? '',
       );
 
   /// toJson 转 wire JSON（字段名与 schema 一致）。
@@ -494,6 +516,8 @@ class AuthChallenge {
         'salt': base64Encode(salt),
         'iterations': iterations,
         'nonce': base64Encode(nonce),
+        'server_B': base64Encode(serverB),
+        'group': group,
       };
 
   /// validate 校验必填字段；返回错误说明，null 表示通过。
@@ -514,6 +538,7 @@ class AuthResponse {
     this.deviceId = '',
     this.proof = const <int>[],
     this.version = 0,
+    this.srpNonce = const <int>[],
   });
 
   /// 消息 ID（schema 中该消息的 id）。
@@ -522,17 +547,21 @@ class AuthResponse {
   /// device_id（string）：必填。主控端设备标识
   final String deviceId;
 
-  /// proof（bytes）：必填。PAKE/密码派生证明
+  /// proof（bytes）：必填。PAKE/密码派生证明；SRP 时为 M1
   final List<int> proof;
 
   /// version（u16）：必填。主控端协议版本，用于 VERSION_UNSUPPORTED 判定
   final int version;
+
+  /// srp_nonce（bytes）：可选。与 hello.srp_nonce 逐字节一致（8B 大端）；method=srp6a 时必填
+  final List<int> srpNonce;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
   factory AuthResponse.fromJson(Map<String, dynamic> json) => AuthResponse(
         deviceId: json['device_id'] as String? ?? '',
         proof: json['proof'] == null ? const <int>[] : base64Decode(json['proof'] as String),
         version: (json['version'] as num?)?.toInt() ?? 0,
+        srpNonce: json['srp_nonce'] == null ? const <int>[] : base64Decode(json['srp_nonce'] as String),
       );
 
   /// toJson 转 wire JSON（字段名与 schema 一致）。
@@ -540,6 +569,7 @@ class AuthResponse {
         'device_id': deviceId,
         'proof': base64Encode(proof),
         'version': version,
+        'srp_nonce': base64Encode(srpNonce),
       };
 
   /// validate 校验必填字段；返回错误说明，null 表示通过。
@@ -563,6 +593,7 @@ class Start {
     this.displayId = 0,
     this.width = 0,
     this.height = 0,
+    this.proofM2 = const <int>[],
   });
 
   /// 消息 ID（schema 中该消息的 id）。
@@ -586,6 +617,9 @@ class Start {
   /// height（u16）：可选。期望画面高（像素）
   final int height;
 
+  /// proof_m2（bytes）：可选。SRP 服务端证明 M2 = H(A | M1 | K)；配对码会话必填
+  final List<int> proofM2;
+
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
   factory Start.fromJson(Map<String, dynamic> json) => Start(
         sessionId: json['session_id'] as String? ?? '',
@@ -594,6 +628,7 @@ class Start {
         displayId: (json['display_id'] as num?)?.toInt() ?? 0,
         width: (json['width'] as num?)?.toInt() ?? 0,
         height: (json['height'] as num?)?.toInt() ?? 0,
+        proofM2: json['proof_m2'] == null ? const <int>[] : base64Decode(json['proof_m2'] as String),
       );
 
   /// toJson 转 wire JSON（字段名与 schema 一致）。
@@ -604,6 +639,7 @@ class Start {
         'display_id': displayId,
         'width': width,
         'height': height,
+        'proof_m2': base64Encode(proofM2),
       };
 
   /// validate 校验必填字段；返回错误说明，null 表示通过。

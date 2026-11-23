@@ -1,0 +1,10 @@
+﻿port=58073
+host_state capture_level=gdi capture_degraded=1 encoder=mf_software
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=10796 bytes=87154901 keyframes=360
+---- stderr ----
+host: 捕获级别 wgc 初始化失败（NotSupported）
+host: 捕获级别 dxgi 初始化失败（NotSupported）
+host: 捕获级别 wgc_window 初始化失败（InvalidArgument）
+host: 捕获降级 wgc → gdi
+host: 已释放全部注入键（通道静默 3s）

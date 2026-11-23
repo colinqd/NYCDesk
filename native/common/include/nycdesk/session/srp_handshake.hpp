@@ -1,0 +1,114 @@
+// E2：会话层 SRP-6a 配对（6 位配对码 → 口令），含 64 位 nonce 反重放。
+//
+// 分工：本文件只做「协议消息 ↔ crypto::srp6a 状态机」的翻译与线序编排。
+//   * SrpHostHandshake / SrpClientHandshake：纯状态机，不碰 socket，单测直接驱动；
+//   * RunHostHandshake / RunClientHandshake：在 Channel 上跑四次单程消息（hello →
+//     auth_challenge → auth_response → start），超时用注入的 Clock，不 sleep 死等。
+//
+// 线序为什么把 A 放在 hello 里：SRP-6a 必须客户端先交 A，服务端才算得出 B；
+// 而 auth_challenge 的方向是 server_to_client，把 A 硬塞进去等于再定义一套语义。
+// 口令/验证子永远不出本进程；线上只走 A/B/M1/M2 与 salt。
+//
+// 反重放：客户端 nonce 是 u64 一次性序号，宿主用 crypto::ReplayWindow 记录；
+// 同一 nonce 再次进入握手直接判 AUTH_FAILED，连 SRP 运算都不做。
+
+#ifndef NYCDESK_SESSION_SRP_HANDSHAKE_HPP_
+#define NYCDESK_SESSION_SRP_HANDSHAKE_HPP_
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "nycdesk/common/clock.hpp"
+#include "nycdesk/crypto/replay_window.hpp"
+#include "nycdesk/crypto/srp6a.hpp"
+#include "nycdesk/protocol_gen.hpp"
+#include "nycdesk/transport/channel.hpp"
+
+namespace nycdesk {
+namespace session {
+
+// 线上常量：三端（C++ host/client、未来的其他实现）必须用同一组字符串。
+inline constexpr const char* kSrpMethod = "srp6a";
+inline constexpr const char* kSrpGroup = "rfc5054-2048";
+// SRP 的 I:P 只做域分离，不是账号体系；口令才是 6 位配对码。
+inline constexpr const char* kSrpUsername = "nycdesk";
+// 单次握手的总预算。正常本地/局域网往返在毫秒级，10s 只用来兜住死链。
+inline constexpr std::uint32_t kSrpTimeoutMs = 10000;
+
+enum class SrpOutcome : std::uint8_t {
+  Ok = 0,
+  AuthFailed = 1,      // M1/M2 不匹配：配对码错
+  ReplayRejected = 2,  // nonce 重复/过旧
+  ProtocolError = 3,   // 缺字段、方法/组不符
+  Timeout = 4,
+  ChannelClosed = 5,
+};
+
+const char* SrpOutcomeName(SrpOutcome outcome) noexcept;
+
+// 被控端（服务端）状态机：Begin 生成 salt/b/B；OnClientHello 校验并出挑战；
+// OnAuthResponse 校验 M1 并出 M2。所有失败都通过返回值表达，不抛异常。
+class SrpHostHandshake {
+ public:
+  SrpHostHandshake() = default;
+  SrpHostHandshake(const SrpHostHandshake&) = delete;
+  SrpHostHandshake& operator=(const SrpHostHandshake&) = delete;
+  ~SrpHostHandshake();
+
+  Status Begin(std::string_view code);
+  // 成功时填充挑战（method/salt/iterations/group/server_B）。replayed=true 表示 nonce 重复。
+  Status OnClientHello(const protocol::Hello& hello, protocol::AuthChallenge* challenge, bool* replayed);
+  // 成功且 auth_ok=true 时填充 start（含 proof_m2）；auth_ok=false 表示配对码不匹配。
+  Status OnAuthResponse(const protocol::AuthResponse& response, protocol::Start* start, bool* auth_ok);
+
+ private:
+  std::string code_;
+  crypto::SrpConfig config_{};
+  crypto::SrpServerHello server_hello_{};
+  crypto::ReplayWindow replay_{};
+  void* state_{nullptr};
+  std::uint8_t client_A_[256]{};
+  std::uint16_t client_A_len_{0};
+  std::uint64_t client_nonce_{0};
+  std::vector<std::uint8_t> client_nonce_bytes_;
+  bool hello_seen_{false};
+};
+
+// 主控端（客户端）状态机：Begin 出 hello（含 A/nonce）；OnAuthChallenge 校验 B 并算 M1；
+// OnStart 校验 M2。只有验过 M2 才算配对成功（防止假宿主只收不证）。
+class SrpClientHandshake {
+ public:
+  explicit SrpClientHandshake(std::string_view code);
+  SrpClientHandshake(const SrpClientHandshake&) = delete;
+  SrpClientHandshake& operator=(const SrpClientHandshake&) = delete;
+  ~SrpClientHandshake();
+
+  Status Begin(protocol::Hello* hello);
+  Status OnAuthChallenge(const protocol::AuthChallenge& challenge, protocol::AuthResponse* response);
+  Status OnStart(const protocol::Start& start, bool* auth_ok);
+
+  std::uint64_t nonce() const noexcept { return nonce_; }
+
+ private:
+  std::string code_;
+  crypto::SrpConfig config_{};
+  crypto::SrpClientHello client_hello_{};
+  void* state_{nullptr};
+  std::uint64_t nonce_{0};
+};
+
+// 在已建立的通道上跑一遍四次握手；成功时输出对端 device_id（可空）。
+// 失败时（AuthFailed 等）由调用方打印 srp_failed/AUTH_FAILED，不在本层打日志。
+SrpOutcome RunHostHandshake(transport::Channel& channel, Clock& clock, std::string_view code,
+                            std::uint32_t timeout_ms, std::string* client_device_id);
+
+// 主控端：等通道 Open → hello → 挑战 → M1 → 验 M2。成功后通道可直接进入业务消息。
+SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::string_view code,
+                              std::uint32_t timeout_ms);
+
+}  // namespace session
+}  // namespace nycdesk
+
+#endif  // NYCDESK_SESSION_SRP_HANDSHAKE_HPP_

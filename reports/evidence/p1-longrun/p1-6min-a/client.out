@@ -1,0 +1,8 @@
+﻿video_progress elapsed_s=60.0 interval_frames=1795 interval_fps=29.9 frames_total=1795 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=120.0 interval_frames=1800 interval_fps=30.0 frames_total=3595 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=180.0 interval_frames=1800 interval_fps=30.0 frames_total=5395 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=240.0 interval_frames=1801 interval_fps=30.0 frames_total=7196 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_progress elapsed_s=300.1 interval_frames=1800 interval_fps=30.0 frames_total=8996 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_rx frames=10795 bytes=87153715 fps=30.0 keyframes=360 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+---- stderr ----
+client: 到达接收时长上限（已收 10795 帧）

@@ -18,6 +18,7 @@
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/transport/socket.hpp"
 
 namespace nycdesk {
@@ -252,6 +253,24 @@ Status RunHost(const HostConfig& config) {
   }
   std::unique_ptr<Channel> channel = transport::MakeConnectedChannel(
       std::unique_ptr<Socket>(raw_socket), config.channel, clock);
+
+  // E2：配对必须在任何业务消息之前完成。失败就立刻关链路，不进入输入/视频路径，
+  // 免得「认证没过但键鼠已经能动」这种最坏情况出现。
+  if (!config.require_code.empty()) {
+    std::string peer_device;
+    const SrpOutcome outcome =
+        RunHostHandshake(*channel, clock, config.require_code, kSrpTimeoutMs, &peer_device);
+    if (outcome != SrpOutcome::Ok) {
+      const char* code = outcome == SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
+      std::printf("srp_failed code=%s reason=%s\n", code, SrpOutcomeName(outcome));
+      std::fflush(stdout);
+      channel->Close();
+      return outcome == SrpOutcome::Timeout ? Status::Timeout : Status::Internal;
+    }
+    std::printf("srp_ok method=%s group=%s role=host peer=%s\n", kSrpMethod, kSrpGroup,
+                peer_device.c_str());
+    std::fflush(stdout);
+  }
 
   // 会话结束时把发送总量打出来：E6 长稳脚本靠这一行核对「host 侧确实发了这么多帧」。
   // 帧数上限触发时也会调用（与原来那行输出保持同一格式，原有断言不受影响）。

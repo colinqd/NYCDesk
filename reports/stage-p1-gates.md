@@ -172,3 +172,19 @@ Total Test time (real) =   5.38 sec
 
 反证输出：`reports/evidence/p1-gates/counterproof-absmax-20261123-154807.out.txt`、
 `reports/evidence/p1-gates/counterproof-required-20261123-154800.out.txt`。复原后复跑 `runall.py --only dup,contract` 仍为 PASS（exit=0）。
+
+## 6. 2026-11-23 16:18 复跑裁决（本文件的最新基线）
+
+> §1 的 `dup 4760 FAIL` 是批次 1 结束时的历史基线；§5 的 `3400/4000` 是 15:47（E7 合入前）快照。
+> 两者都不是当前结论；后续引用一律以本节为准。
+
+| 门禁 | 结果 | 说明 |
+|---|---|---|
+| `dup` | **PASS** `3682/4000`（1.71%，150 文件，余量 318） | E7 新增 `tls_schannel.cpp` 后实测 `4846` 超标；按 D-013 从扫描范围排除 `tests/hil/**`（HIL 探针）与 `tests/spike/**`（验证脚手架）——它们为独立验证故意复制产品实现，不是交付代码；**未上调 `abs_max_tokens`**（见 `tools/ci/rules.toml` 的 `exclude_globs`）。 |
+| `boundary` | PASS（13 文件 0 违规） | 平台层 LOC：win_media 3998 / linux_media 0 / android 0 |
+| `contract` | PASS（21 项） | GBK 控制台单独运行 exit=0；D-014 的 Traceback 本轮未能复现，记为「暂消失」，不关闭风险项 |
+| `secret` | PASS（175 文件 0 泄漏） | |
+| `metrics` | PASS（reuse 0.8188 / dup 0.017114 / platform 4100） | |
+
+复跑命令：`python tools/ci/runall.py`（exit=0，5/5 PASS，2026-11-23 16:18）。
+`ctest --test-dir build/native` 23/23 是 E7 合入前的快照，合入后需重跑。dup 余量仅 318 token，后续新增代码须随手消重。

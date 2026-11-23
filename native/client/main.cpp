@@ -27,6 +27,7 @@
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/socket.hpp"
@@ -71,7 +72,8 @@ void PrintUsage() {
       "  --input-echo-wait <ms> 自检后等待宿主回声的时长（默认 300，配合 host --echo-input）\n"
       "  --input-script <path>  按行回放 Input JSON（NDJSON，一行一条）\n"
       "  --on-focus-lost        P1 CLI 无窗口：手动发送一条 ReleaseAll 消息\n"
-      "  --code <6 位配对码>    配合 --via-signaling：向信令服务 lookup 并解析出宿主地址\n"
+      "  --code <6 位配对码>    直连时与 host --require-code 做 SRP-6a 配对；\n"
+      "                         配合 --via-signaling 时改为向信令服务 lookup\n"
       "  --via-signaling <addr:port> 先向信令服务查找（TLS 1.3 + SPKI pin）再连宿主\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
       "  --frames <N>           收满 N 帧视频后打印 video_rx 并发 Bye 退出\n"
@@ -383,6 +385,20 @@ Status RunInputMode(const nycdesk::session::ClientConfig& config, const InputMod
 
   std::uint32_t next_seq = 0;
   Status result = Status::Ok;
+  if (!config.srp_code.empty()) {
+    const nycdesk::session::SrpOutcome outcome = nycdesk::session::RunClientHandshake(
+        *channel, clock, config.srp_code, nycdesk::session::kSrpTimeoutMs);
+    if (outcome != nycdesk::session::SrpOutcome::Ok) {
+      const char* code = outcome == nycdesk::session::SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
+      std::printf("srp_failed code=%s reason=%s\n", code, nycdesk::session::SrpOutcomeName(outcome));
+      std::fflush(stdout);
+      channel->Close();
+      return outcome == nycdesk::session::SrpOutcome::Timeout ? Status::Timeout : Status::Internal;
+    }
+    std::printf("srp_ok method=%s group=%s role=client\n", nycdesk::session::kSrpMethod,
+                nycdesk::session::kSrpGroup);
+    std::fflush(stdout);
+  }
   if (mode.selftest) {
     result = SendSelftest(*channel, clock, config, mode.echo_wait_ms, mode.echo_wait_set, &next_seq);
   }
@@ -461,8 +477,7 @@ int main(int argc, char** argv) {
       input_mode.on_focus_lost = true;
       continue;
     }
-    // --code 现在只作为信令 lookup 的输入；没有 --via-signaling 时仍显式拒绝，
-    // 避免脚本以为"给了配对码就等于配对了"。
+    // --code 有两种用法：直连时是 SRP 配对码；配合 --via-signaling 时是 lookup 的输入。
     if (std::strcmp(flag, "--code") == 0 && index + 1 < argc) {
       pair_code = argv[++index];
       continue;
@@ -516,9 +531,10 @@ int main(int argc, char** argv) {
     return 2;
   }
 
+  // 直连 + --code：本进程就是 SRP 客户端。走信令时配对码归 lookup 用，
+  // 原有 E7 路径（宿主未开 --require-code）保持不动。
   if (!pair_code.empty() && signaling_host[0] == '\0') {
-    std::fprintf(stderr, "--code 需要配合 --via-signaling（SRP 直连配对尚未接入）\n");
-    return 2;
+    config.srp_code = pair_code;
   }
   if (signaling_host[0] != '\0') {
     if (tls_pin.empty()) {

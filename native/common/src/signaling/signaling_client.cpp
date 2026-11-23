@@ -35,7 +35,11 @@ Status Client::Dial(const DialOptions& options) {
     return Status::InvalidArgument;
   }
   transport::Endpoint endpoint{};
-  std::strncpy(endpoint.host, options.host, sizeof(endpoint.host) - 1);
+  // 不用 strncpy：MSVC /WX 把 C4996 当错误，strncpy_s 又是 MSVC 私有扩展（MinGW 没有）。
+  const std::size_t host_length = std::strlen(options.host);
+  const std::size_t copy_length = host_length < sizeof(endpoint.host) - 1 ? host_length : sizeof(endpoint.host) - 1;
+  std::memcpy(endpoint.host, options.host, copy_length);
+  endpoint.host[copy_length] = '\0';
   endpoint.port = options.port;
   transport::Socket* socket = nullptr;
   const Status status =

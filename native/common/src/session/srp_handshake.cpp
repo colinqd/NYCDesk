@@ -1,0 +1,471 @@
+// E2：会话层 SRP-6a 配对的实现。
+//
+// 具体线序与时序见头文件注释；这里只补两处容易踩的细节：
+//   1) 失败分支（AUTH_FAILED）必须**刷出去**再退出：SendMessage 只是入队，
+//      进程直接 return 会让 TCP 关连接时丢掉错误消息，主控只能看到「通道关闭」。
+//   2) 宿主收到非 SRP 消息时不能当协议错误：主控的业务消息（Input）可能与握手
+//      的最后一拍同 tick 到达，按「丢弃未知、继续等」处理，避免把正常会话打掉。
+
+#include "nycdesk/session/srp_handshake.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <random>
+#include <thread>
+#include <vector>
+
+#include "nycdesk/common/bytes.hpp"
+#include "nycdesk/json/json.hpp"
+#include "nycdesk/protocol_codec_gen.hpp"
+
+namespace nycdesk {
+namespace session {
+namespace {
+
+std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
+
+std::uint64_t RandomNonce() {
+  std::random_device device;
+  std::uint64_t value = (static_cast<std::uint64_t>(device()) << 32) ^ static_cast<std::uint64_t>(device());
+  return value == 0 ? 1 : value;
+}
+
+bool HasField(std::string_view body, const char* name) {
+  json::Value root;
+  if (!IsOk(json::Parse(body, &root)) || !root.IsObject()) {
+    return false;
+  }
+  return root.Find(name) != nullptr;
+}
+
+Status SendBody(transport::Channel& channel, Clock& clock, const std::string& text,
+                std::uint64_t deadline_ms) {
+  const ByteSpan span = MakeSpan(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+  for (;;) {
+    const Status sent = channel.SendMessage(span);
+    if (sent != Status::Busy) {
+      return sent;
+    }
+    if (NowMs(clock) > deadline_ms) {
+      return Status::Timeout;
+    }
+    (void)channel.Tick(NowMs(clock));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
+// 把已入队的最后一拍尽量写出去（用 Tick 驱动发送，最多 budget_ms），供错误分支使用。
+void FlushBriefly(transport::Channel& channel, Clock& clock, std::uint32_t budget_ms) {
+  const std::uint64_t start_ms = NowMs(clock);
+  std::vector<std::uint8_t> sink;
+  while (NowMs(clock) - start_ms < budget_ms) {
+    (void)channel.Tick(NowMs(clock));
+    while (channel.PollMessage(&sink) == Status::Ok) {
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
+void StoreBigEndian64(std::uint64_t value, std::vector<std::uint8_t>* out) {
+  out->resize(8);
+  for (int index = 0; index < 8; ++index) {
+    (*out)[static_cast<std::size_t>(index)] =
+        static_cast<std::uint8_t>((value >> (56 - 8 * index)) & 0xFFu);
+  }
+}
+
+std::uint64_t LoadBigEndian64(const std::vector<std::uint8_t>& bytes) {
+  std::uint64_t value = 0;
+  for (const std::uint8_t byte : bytes) {
+    value = (value << 8) | byte;
+  }
+  return value;
+}
+
+SrpOutcome OutcomeFromSend(Status status) {
+  return status == Status::Timeout ? SrpOutcome::Timeout : SrpOutcome::ChannelClosed;
+}
+
+}  // namespace
+
+const char* SrpOutcomeName(SrpOutcome outcome) noexcept {
+  switch (outcome) {
+    case SrpOutcome::Ok:
+      return "Ok";
+    case SrpOutcome::AuthFailed:
+      return "AuthFailed";
+    case SrpOutcome::ReplayRejected:
+      return "ReplayRejected";
+    case SrpOutcome::ProtocolError:
+      return "ProtocolError";
+    case SrpOutcome::Timeout:
+      return "Timeout";
+    case SrpOutcome::ChannelClosed:
+      return "ChannelClosed";
+  }
+  return "Unknown";
+}
+
+// ---------------------------------------------------------------------------
+// 服务端（宿主）
+// ---------------------------------------------------------------------------
+
+SrpHostHandshake::~SrpHostHandshake() { crypto::SrpFree(state_); }
+
+Status SrpHostHandshake::Begin(std::string_view code) {
+  if (code.empty() || state_ != nullptr || hello_seen_) {
+    return Status::InvalidArgument;
+  }
+  code_.assign(code);
+  config_.username = kSrpUsername;
+  config_.password = code_;
+  config_.group = crypto::SrpGroup::Rfc5054_2048;
+  config_.hash = crypto::SrpHash::Sha256;
+  return crypto::SrpServerStart(config_, &server_hello_, &state_);
+}
+
+Status SrpHostHandshake::OnClientHello(const protocol::Hello& hello,
+                                       protocol::AuthChallenge* challenge, bool* replayed) {
+  if (replayed != nullptr) {
+    *replayed = false;
+  }
+  if (challenge == nullptr || state_ == nullptr) {
+    return Status::InvalidArgument;
+  }
+  if (hello.srp_client_A.empty() || hello.srp_client_A.size() > sizeof(client_A_)) {
+    return Status::InvalidArgument;
+  }
+  if (hello.srp_nonce.size() != 8) {
+    return Status::InvalidArgument;
+  }
+  const std::uint64_t nonce = LoadBigEndian64(hello.srp_nonce);
+  if (nonce == 0) {
+    return Status::InvalidArgument;
+  }
+  // 反重放闸门放在 SRP 运算之前：重复 nonce 不消耗盐/指数，也不泄露任何可用信息。
+  // 先于 hello_seen_ 判定，才能把「同一次握手重放」与「第二次不同 nonce 的 hello」区分开。
+  if (!replay_.Accept(nonce)) {
+    if (replayed != nullptr) {
+      *replayed = true;
+    }
+    return Status::InvalidArgument;
+  }
+  if (hello_seen_) {
+    return Status::InvalidArgument;
+  }
+  std::memcpy(client_A_, hello.srp_client_A.data(), hello.srp_client_A.size());
+  client_A_len_ = static_cast<std::uint16_t>(hello.srp_client_A.size());
+  client_nonce_ = nonce;
+  client_nonce_bytes_ = hello.srp_nonce;
+  hello_seen_ = true;
+
+  challenge->method = kSrpMethod;
+  challenge->group = kSrpGroup;
+  challenge->iterations = 0;
+  challenge->salt.assign(server_hello_.salt, server_hello_.salt + sizeof(server_hello_.salt));
+  challenge->server_B.assign(server_hello_.B, server_hello_.B + server_hello_.B_len);
+  StoreBigEndian64(RandomNonce(), &challenge->nonce);
+  return Status::Ok;
+}
+
+Status SrpHostHandshake::OnAuthResponse(const protocol::AuthResponse& response, protocol::Start* start,
+                                        bool* auth_ok) {
+  if (auth_ok != nullptr) {
+    *auth_ok = false;
+  }
+  if (start == nullptr || !hello_seen_ || state_ == nullptr) {
+    return Status::InvalidArgument;
+  }
+  // M1 必须与同一次 hello 绑定，否则攻击者可以拿旧挑战里的证明来拼接。
+  if (response.srp_nonce != client_nonce_bytes_) {
+    return Status::InvalidArgument;
+  }
+  if (response.proof.size() != 32) {
+    return Status::InvalidArgument;
+  }
+
+  std::uint8_t session_key[32] = {0};
+  std::uint8_t proof_m2[32] = {0};
+  bool matched = false;
+  const ByteSpan client_A = MakeSpan(client_A_, client_A_len_);
+  const Status status = crypto::SrpServerFinish(state_, client_A,
+                                                MakeSpan(response.proof.data(), response.proof.size()),
+                                                session_key, proof_m2, &matched);
+  crypto::SrpFree(state_);
+  state_ = nullptr;
+  if (!IsOk(status)) {
+    return status;
+  }
+  if (auth_ok != nullptr) {
+    *auth_ok = matched;
+  }
+  if (!matched) {
+    return Status::Ok;
+  }
+
+  start->session_id = "srp-" + std::to_string(client_nonce_);
+  start->role = protocol::Role::Host;
+  start->profile = protocol::ProfileId::Office;
+  start->proof_m2.assign(proof_m2, proof_m2 + sizeof(proof_m2));
+  return Status::Ok;
+}
+
+// ---------------------------------------------------------------------------
+// 客户端（主控）
+// ---------------------------------------------------------------------------
+
+SrpClientHandshake::SrpClientHandshake(std::string_view code) : code_(code) {
+  config_.username = kSrpUsername;
+  config_.password = code_;
+  config_.group = crypto::SrpGroup::Rfc5054_2048;
+  config_.hash = crypto::SrpHash::Sha256;
+}
+
+SrpClientHandshake::~SrpClientHandshake() { crypto::SrpFree(state_); }
+
+Status SrpClientHandshake::Begin(protocol::Hello* hello) {
+  if (code_.empty() || hello == nullptr || state_ != nullptr) {
+    return Status::InvalidArgument;
+  }
+  nonce_ = RandomNonce();
+  const Status status = crypto::SrpClientStart(config_, &client_hello_, &state_);
+  if (!IsOk(status)) {
+    state_ = nullptr;
+    return status;
+  }
+  hello->version = protocol::kProtocolVersion;
+  hello->platform = protocol::Platform::Windows;
+  hello->device_id = "nycdesk-client";
+  StoreBigEndian64(nonce_, &hello->srp_nonce);
+  hello->srp_client_A.assign(client_hello_.A, client_hello_.A + client_hello_.A_len);
+  return Status::Ok;
+}
+
+Status SrpClientHandshake::OnAuthChallenge(const protocol::AuthChallenge& challenge,
+                                           protocol::AuthResponse* response) {
+  if (response == nullptr || state_ == nullptr) {
+    return Status::InvalidArgument;
+  }
+  if (challenge.method != kSrpMethod) {
+    return Status::NotSupported;
+  }
+  if (!challenge.group.empty() && challenge.group != kSrpGroup) {
+    return Status::NotSupported;
+  }
+  if (challenge.server_B.empty() || challenge.salt.empty()) {
+    return Status::InvalidArgument;
+  }
+
+  std::uint8_t session_key[32] = {0};
+  std::uint8_t proof_m1[32] = {0};
+  void* kept = nullptr;
+  const Status status =
+      crypto::SrpClientFinish(state_, MakeSpan(challenge.server_B.data(), challenge.server_B.size()),
+                              MakeSpan(challenge.salt.data(), challenge.salt.size()), session_key, proof_m1,
+                              &kept);
+  state_ = kept;
+  if (!IsOk(status)) {
+    return status;
+  }
+  response->device_id = "nycdesk-client";
+  response->version = protocol::kProtocolVersion;
+  response->proof.assign(proof_m1, proof_m1 + sizeof(proof_m1));
+  StoreBigEndian64(nonce_, &response->srp_nonce);
+  return Status::Ok;
+}
+
+Status SrpClientHandshake::OnStart(const protocol::Start& start, bool* auth_ok) {
+  if (auth_ok != nullptr) {
+    *auth_ok = false;
+  }
+  if (state_ == nullptr || start.proof_m2.size() != 32) {
+    return Status::InvalidArgument;
+  }
+  bool matched = false;
+  const Status status =
+      crypto::SrpClientVerifyServer(state_, MakeSpan(start.proof_m2.data(), start.proof_m2.size()), &matched);
+  crypto::SrpFree(state_);
+  state_ = nullptr;
+  if (!IsOk(status)) {
+    return status;
+  }
+  if (auth_ok != nullptr) {
+    *auth_ok = matched;
+  }
+  return Status::Ok;
+}
+
+// ---------------------------------------------------------------------------
+// 通道编排
+// ---------------------------------------------------------------------------
+
+SrpOutcome RunHostHandshake(transport::Channel& channel, Clock& clock, std::string_view code,
+                            std::uint32_t timeout_ms, std::string* client_device_id) {
+  const std::uint64_t deadline_ms = NowMs(clock) + timeout_ms;
+  SrpHostHandshake handshake;
+  if (!IsOk(handshake.Begin(code))) {
+    return SrpOutcome::ProtocolError;
+  }
+
+  bool challenge_sent = false;
+  std::vector<std::uint8_t> incoming;
+  protocol::Hello hello{};
+  while (NowMs(clock) <= deadline_ms) {
+    (void)channel.Tick(NowMs(clock));
+    const Status polled = channel.PollMessage(&incoming);
+    if (polled == Status::NotFound) {
+      if (channel.state() == transport::ChannelState::Closed) {
+        return SrpOutcome::ChannelClosed;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      continue;
+    }
+    if (!IsOk(polled)) {
+      return SrpOutcome::ChannelClosed;
+    }
+    const std::string_view body(reinterpret_cast<const char*>(incoming.data()), incoming.size());
+
+    if (!challenge_sent) {
+      if (!HasField(body, "srp_client_A")) {
+        continue;  // 非 SRP 消息：丢弃，继续等握手
+      }
+      if (!protocol::DecodeHello(body, &hello)) {
+        return SrpOutcome::ProtocolError;
+      }
+      bool replayed = false;
+      protocol::AuthChallenge challenge{};
+      const Status status = handshake.OnClientHello(hello, &challenge, &replayed);
+      if (replayed) {
+        return SrpOutcome::ReplayRejected;
+      }
+      if (!IsOk(status)) {
+        return SrpOutcome::ProtocolError;
+      }
+      const Status sent = SendBody(channel, clock, protocol::EncodeAuthChallenge(challenge), deadline_ms);
+      if (!IsOk(sent)) {
+        return OutcomeFromSend(sent);
+      }
+      challenge_sent = true;
+      continue;
+    }
+
+    if (!HasField(body, "proof")) {
+      continue;
+    }
+    protocol::AuthResponse response{};
+    if (!protocol::DecodeAuthResponse(body, &response)) {
+      return SrpOutcome::ProtocolError;
+    }
+    bool auth_ok = false;
+    protocol::Start start{};
+    const Status status = handshake.OnAuthResponse(response, &start, &auth_ok);
+    if (!IsOk(status)) {
+      return SrpOutcome::ProtocolError;
+    }
+    if (!auth_ok) {
+      protocol::Error error{};
+      error.code = "AUTH_FAILED";
+      error.message = "配对码不匹配";
+      error.fatal = true;
+      (void)SendBody(channel, clock, protocol::EncodeError(error), deadline_ms);
+      FlushBriefly(channel, clock, 100);
+      return SrpOutcome::AuthFailed;
+    }
+    const Status sent = SendBody(channel, clock, protocol::EncodeStart(start), deadline_ms);
+    if (!IsOk(sent)) {
+      return OutcomeFromSend(sent);
+    }
+    if (client_device_id != nullptr) {
+      *client_device_id = hello.device_id;
+    }
+    return SrpOutcome::Ok;
+  }
+  return SrpOutcome::Timeout;
+}
+
+SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::string_view code,
+                              std::uint32_t timeout_ms) {
+  const std::uint64_t deadline_ms = NowMs(clock) + timeout_ms;
+  while (channel.state() != transport::ChannelState::Open) {
+    (void)channel.Tick(NowMs(clock));
+    if (channel.state() == transport::ChannelState::Closed) {
+      return SrpOutcome::ChannelClosed;
+    }
+    if (NowMs(clock) > deadline_ms) {
+      return SrpOutcome::Timeout;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  SrpClientHandshake handshake(code);
+  protocol::Hello hello{};
+  if (!IsOk(handshake.Begin(&hello))) {
+    return SrpOutcome::ProtocolError;
+  }
+  const Status hello_sent = SendBody(channel, clock, protocol::EncodeHello(hello), deadline_ms);
+  if (!IsOk(hello_sent)) {
+    return OutcomeFromSend(hello_sent);
+  }
+
+  bool proof_sent = false;
+  std::vector<std::uint8_t> incoming;
+  while (NowMs(clock) <= deadline_ms) {
+    (void)channel.Tick(NowMs(clock));
+    const Status polled = channel.PollMessage(&incoming);
+    if (polled == Status::NotFound) {
+      if (channel.state() == transport::ChannelState::Closed) {
+        return SrpOutcome::ChannelClosed;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      continue;
+    }
+    if (!IsOk(polled)) {
+      return SrpOutcome::ChannelClosed;
+    }
+    const std::string_view body(reinterpret_cast<const char*>(incoming.data()), incoming.size());
+
+    if (!proof_sent) {
+      if (!HasField(body, "server_B")) {
+        continue;
+      }
+      protocol::AuthChallenge challenge{};
+      if (!protocol::DecodeAuthChallenge(body, &challenge)) {
+        return SrpOutcome::ProtocolError;
+      }
+      protocol::AuthResponse response{};
+      if (!IsOk(handshake.OnAuthChallenge(challenge, &response))) {
+        return SrpOutcome::ProtocolError;
+      }
+      const Status sent = SendBody(channel, clock, protocol::EncodeAuthResponse(response), deadline_ms);
+      if (!IsOk(sent)) {
+        return OutcomeFromSend(sent);
+      }
+      proof_sent = true;
+      continue;
+    }
+
+    if (HasField(body, "proof_m2")) {
+      protocol::Start start{};
+      if (!protocol::DecodeStart(body, &start)) {
+        return SrpOutcome::ProtocolError;
+      }
+      bool auth_ok = false;
+      if (!IsOk(handshake.OnStart(start, &auth_ok))) {
+        return SrpOutcome::ProtocolError;
+      }
+      return auth_ok ? SrpOutcome::Ok : SrpOutcome::AuthFailed;
+    }
+    if (HasField(body, "code")) {
+      protocol::Error error{};
+      if (protocol::DecodeError(body, &error) && error.code == "AUTH_FAILED") {
+        return SrpOutcome::AuthFailed;
+      }
+      return SrpOutcome::ProtocolError;
+    }
+  }
+  return SrpOutcome::Timeout;
+}
+
+}  // namespace session
+}  // namespace nycdesk

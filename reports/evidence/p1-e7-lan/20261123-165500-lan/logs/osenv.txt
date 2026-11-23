@@ -1,0 +1,9 @@
+﻿os=Microsoft Windows 10 企业版 LTSC version=10.0.17763 build=17763
+computer=DESKTOP-5P9EEUB user=chome
+TLS 1.3_key_exists=False
+TLS 1.3/Client_exists=False
+TLS 1.3/Server_exists=False
+TLS 1.2_key_exists=False
+TLS 1.2/Client_exists=False
+TLS 1.2/Server_exists=False
+schannel_ver=10.0.17763.1 (WinBuild.160101.0800)

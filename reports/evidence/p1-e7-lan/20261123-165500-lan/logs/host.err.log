@@ -1,0 +1,2 @@
+tls: AcquireCredentialsHandle(SCH_CREDENTIALS) 失败 0x80090331
+host: 连接信令服务失败（IoError）

@@ -187,6 +187,8 @@ type Hello struct {
 	Capabilities []string `json:"capabilities"`
 	DeviceName   string   `json:"device_name,omitempty"`
 	DeviceID     string   `json:"device_id,omitempty"`
+	SrpClientA   []byte   `json:"srp_client_A,omitempty"`
+	SrpNonce     []byte   `json:"srp_nonce,omitempty"`
 }
 
 // MessageID 实现 Message 接口。
@@ -209,6 +211,8 @@ type AuthChallenge struct {
 	Salt       []byte `json:"salt"`
 	Iterations uint32 `json:"iterations"`
 	Nonce      []byte `json:"nonce,omitempty"`
+	ServerB    []byte `json:"server_B,omitempty"`
+	Group      string `json:"group,omitempty"`
 }
 
 // MessageID 实现 Message 接口。
@@ -233,6 +237,7 @@ type AuthResponse struct {
 	DeviceID string `json:"device_id"`
 	Proof    []byte `json:"proof"`
 	Version  uint16 `json:"version"`
+	SrpNonce []byte `json:"srp_nonce,omitempty"`
 }
 
 // MessageID 实现 Message 接口。
@@ -260,6 +265,7 @@ type Start struct {
 	DisplayID uint32    `json:"display_id"`
 	Width     uint16    `json:"width"`
 	Height    uint16    `json:"height"`
+	ProofM2   []byte    `json:"proof_m2,omitempty"`
 }
 
 // MessageID 实现 Message 接口。
