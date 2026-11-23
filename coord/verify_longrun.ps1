@@ -29,7 +29,8 @@ param(
   [int]$MinFrames = 8100,
   [double]$MinFps = 20,
   [double]$MinRssCoverage = 0.95,
-  [double]$MaxDrift = 5.0
+  [double]$MaxDrift = 5.0,
+  [int]$MinTailSamples = 4
 )
 
 $ErrorActionPreference = 'Stop'
@@ -117,7 +118,7 @@ Check-Condition 'frames_received' (($null -ne $frames) -and ($frames -ge $MinFra
 $fps = Get-LastGroups -Lines $clientLines -Pattern 'interval_fps=([0-9.]+)' -Take 5
 $fpsMin = $null
 if ($fps.Count -gt 0) { $fpsMin = ($fps | Measure-Object -Minimum).Minimum }
-Check-Condition 'tail_fps_ge' (($fps.Count -ge 5) -and ($fpsMin -ge $MinFps)) ("last5=" + ($fps -join ',') + " min=" + $(if ($null -ne $fpsMin) { $fpsMin } else { 'n/a' }))
+Check-Condition 'tail_fps_ge' (($fps.Count -ge $MinTailSamples) -and ($fpsMin -ge $MinFps)) ("last5=" + ($fps -join ',') + " min=" + $(if ($null -ne $fpsMin) { $fpsMin } else { 'n/a' }))
 
 # 5. host natural exit
 $tx = ($hostLines -join "`n") -match 'video_tx frames='

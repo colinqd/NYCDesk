@@ -205,3 +205,14 @@ loopback-30min-b 跑完（1800s / 53920 帧 / 0 丢弃 / 0 重连 / host RSS 3.9
 - E9 安全评审范围追加 TLS1.2 回退路径（D-027）。
 - 5 分钟长稳 p1-5min-a 已于 17:00:27 开跑，结束用 coord/verify_longrun.ps1 核验，补 run.log。
 ```
+## 【17:30 检查点 · 两个执行体】
+
+```
+1) E2 证据达标（双端 srp_ok + 错码 AUTH_FAILED + ctest 24/24 + 五门禁 PASS）。签收还差两件：
+   a) D-018 CSPRNG（BCryptGenRandom + RandomBytes 门面，mt19937 只能测试用）；
+   b) schema 变更记录（hello.srp_client_A/.srp_nonce、auth_challenge.server_B/.group；rev 保持 2 的兼容性说明）写进 E2 报告。
+2) E6 差最后一项：把 p1-5min-a 的控制台判定补存为 reports/evidence/p1-longrun/p1-5min-a/run.log
+   （命令：powershell -File tools/test/longrun-video.ps1 -Minutes 5 -Tag p1-5min-a 2>&1 | Tee-Object ...run.log），补上即 PASS。
+3) dup 余量只剩 40（3960/4000）：新增代码前先跑 dupcheck，重复块先抽公共实现；**不许上调阈值**。E2 收口时至少消掉一部分新重复。
+4) 30 分钟轮仍不启动；E7 LAN 的 TLS1.2 回退（D-026）实现后重跑，预期 ver=1.2。
+```

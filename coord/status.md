@@ -76,11 +76,11 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | # | 判据 | 状态 | 依据 / 缺口 |
 |---|---|---|---|
 | E1 | 宿主起停 | ✅ | p1-hil §5：host 打印 port、自然退出 exit 0 |
-| E2 | SRP 配对 | 🟡 | SRP-6a 算法层完成（22 用例 / RFC 5054 逐位）；`SecureChannel` 与 `srp_ok` 未接 |
+| E2 | SRP 配对 | ✅ **证据达标（签收仍卡 CSPRNG）** | `reports/evidence/p1-e2-srp/20261123-172834/`：host/client 双端 `srp_ok method=srp6a group=rfc5054-2048`、5/5 消息；错码 `srp_failed code=AUTH_FAILED`；ctest 24/24、五门禁 PASS。待：D-018 CSPRNG、schema 变更记录、E9 |
 | E3 | 1080p30 H.264 落帧 | ✅ | `stage-p1-media-e2e.md`：60 帧 / SSIM 0.9986 / rx.bmp 8.29MB（loopback 真进程） |
 | E4 | 键鼠可控无错位 | 🟡 | `stage-p1-input-e2e.md`：15 事件 loopback e2e 通过（echo-only，不劫持）；真实注入未验 |
 | E5 | 锁屏/降级可展示 | 🟡 | 本机与 `.92` 均有 `capture_level=dxgi/gdi + capture_degraded=1 + 90 帧 + BMP`（A4 轮）；缺 `--report-flags/--print-state` 原始输出与锁屏场景 |
-| E6 | 长稳 | 🟡 **P1 口径改为 5 分钟（16:56 用户裁决）** | P1：300s / ≥8100 帧 / 同 8 项判据（待跑）；30 分钟推迟 P2，G1 报告须写「30min 未验证」。参考 30min-b：1800s、53920 帧、0 丢弃/0 重连、host 3.96%，client 5.54%@60s 未过（P2 风险项） |
+| E6 | 长稳 | 🟡 **P1 5min 轮 7/8 达标，仅缺 run.log** | `p1-5min-a`：300s、8908 帧、0 丢弃/0 重连、host RSS 2.83%、client 0%、host 自然退出、RSS 覆盖 100%；**run.log 未落盘** → 补存即转绿。30min 推迟 P2 |
 | E7 | 信令建会话（TLS 1.3） | ✅ | `reports/evidence/p1-e7/e2e.txt`：原生 `--via-signaling` 1000/1000 ordered、错码反证、TLS1.2 拒绝 |
 | E8 | 门禁全绿 + 自测 | 🟡 | 五道门禁逐条 PASS：dup 3682/4000（余量 318）、boundary 0、contract 21 项、secret 175/0、metrics 81.9%；**contract 在 GBK 控制台仍崩（D-014）**；`--selftest 10/10` 待 workbuddy 在新规则下重跑 |
 | E9 | 外部安全评审排期 + IPC 预研 | ⛔ | 未启动（人类项，需主理人） |
@@ -339,3 +339,27 @@ powershell -NoProfile -File coord/verify_longrun.ps1 -Dir reports/evidence/p1-lo
 | E7 LAN（.92/1809） | 由「不适用」变为**可验证**：预期 `ver=1.2` | 回退实现后重跑 `p1-e7-lan`，报告写明 1.2 与原因 |
 | E9 评审范围 | 追加 TLS 1.2 回退路径 | 写入安全评审清单 |
 | E6 | P1 仍 5 分钟（17:00:27 已开跑 `p1-5min-a`） | 结束即用 verify_longrun 核验 |
+
+## 16. 17:30 检查点（E2 打通 / E6 差 run.log / dup 余量告急）
+
+### 16.1 E2 SRP 端到端：**证据达标**（lead 已核原始日志）
+`reports/evidence/p1-e2-srp/20261123-172834/`：
+- 正常路径 `good-host.out`：`srp_ok method=srp6a group=rfc5054-2048 role=host peer=nycdesk-client`，随后收到 5 条 Input；
+  `good-client.out`：`srp_ok ... role=client` + 5/5 ordered；**双端都打出 srp_ok**。
+- 错误路径 `bad-host.out` / `bad-client.out`：`srp_failed code=AUTH_FAILED reason=AuthFailed`。
+- 回归：ctest **24/24**（新增 srp_handshake 套件）、五门禁 PASS、`gen --check` 12 文件一致。
+- 结论：E2 的计划判据（`srp_ok` + 错码 `AUTH_FAILED`）**已满足**；**签收仍受 D-018（CSPRNG）与 schema 变更记录约束**。
+
+### 16.2 schema 变更（v2-P1 窗口内）
+`protocol/schema/protocol.toml` 新增 4 个可选字段：`hello.srp_client_A/.srp_nonce`、`auth_challenge.server_B/.group`；
+`schema_rev` 保持 `2`（v2-P1 冻结窗口）；契约门禁仍 21 项 PASS、消息数 22。**要求**：E2 报告补「字段/兼容性/为何不升 rev」记录，
+并确认没有 `required=true` 的破坏性变更（目前是可选字段，兼容）。
+
+### 16.3 E6（P1 5min）
+`p1-5min-a`（17:00:27–17:05:28）：300s、`video_rx frames=8908`、0 丢弃/0 解码错/0 重连、host RSS **2.83%**、client RSS **0%**、
+host 自然退出、RSS 采样覆盖 100%；**仅缺 `run.log`**（第 8 项）。补存即满足 D-020 的 8 项判据。
+另：`loopback-30min-d`（16:58 起、30 秒内停）与 `p1-6min-a` 均为临时轮，不作证据。
+
+### 16.4 dup 余量告急（P2 风险）
+五门禁当前 **PASS**，但 `dup_tokens=3960/4000`，**余量仅 40**；新增任何重复块都会立刻红。→ D-030：后续提交前先跑 `dupcheck`，
+重复块优先抽公共实现；**不得上调阈值**。这个数字本身说明「SRP/E2 接线引入了新的重复」，应在本轮收口时消掉一部分。
