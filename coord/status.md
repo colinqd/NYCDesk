@@ -230,3 +230,6 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 - `contract_check.py`：GBK 下 Traceback；`PYTHONIOENCODING=utf-8` 下 21 项全 `[ok]`。
 - `metrics.py`：PASS（reuse 81.9%、dup 2.09%、platform 4100 LOC）。
 - `runall.py`：在我沙箱内两次异常（`result.stdout is None`），单门禁独立运行正常 → 记为沙箱/编排敏感项，待 workbuddy 在其环境给权威输出。
+- **E3 独立复算**：`ssim_compare.py`（独立实现）对 `pattern.bmp` vs `rx.bmp` 得 `ssim_mean=0.9972 / min=0.9784 / 非黑 1.0`，与报告 `ssim_y=0.9986` 一致（口径差 0.0014）→ E3 可信。
+- **E7 原始日志**：`client-1000.log` 尾部 `sent=1000 received=1000 ordered=true p50=1352µs reconnects=0`，与 `e2e.txt` 一致 → E7 可信。
+- **清理**：`build/coord-tmp/` 两种删除方式均被拒绝（Access denied），仍待 workbuddy 用其环境清除；该目录在 build/ 内，不影响门禁口径。
