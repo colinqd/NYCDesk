@@ -247,3 +247,15 @@ G1 报告把 E2/E6 记 ✅ 与签收口径不符，请按下列降级为 🟡 �
 3) A4 与 .92(1809) 的 E7 真机被凭据卡住：需要用户给 NYCDESK_LAN_PASSWORD 或授权使用保存凭据。拿到前记 BLOCKED。
 4) dup 仍 3960/4000；下次提交前先 dupcheck。5 分钟长稳已 PASS（p1-5min-b），不要再跑 30 分钟。
 ```
+## 【22:55 恢复后的 5 项优先任务 · 两个执行体】
+
+```
+当前树已由 lead 认证：5 门禁 PASS（dup 3960/4000，余量 40）、ctest 24/24、gen 零漂移。
+恢复后按此顺序做（其余项已按用户指令后延，见 coord/p1-closeout-conditional.md）：
+1) dup 消重：把新引入的重复块抽公共实现，余量回到 ≥150；不许调阈值。
+2) A5：host 达 --max-messages 上限先 drain 再关，补一次本机「不产生 RST」复跑。
+3) E5：用 host_state（capture_level/capture_degraded）+ 双方 --print-state 出原始输出；锁屏 peer_locked 需人工场景，先标 PENDING。
+4) E7 脚本竞态：断言前等日志刷盘（首轮 FAIL 是竞态，不是链路失败）。
+5) G1 报告定稿：把 A4/E7-1809/E9/P1-8 真实注入写成 BLOCKED-EXTERNAL，30min/Linux/Flutter/硬编写成 P2 未验证。
+后延项解锁只等两个外部条件：① .92 凭据（A4/E7-1809）；② E9 评审方排期（人类）。
+```

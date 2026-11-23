@@ -439,3 +439,17 @@ Trae 于 21:45 恢复（WorkBuddy 仍停），21:38–21:45 完成一批关键�
 | **A4 / 1809 E7** | ⛔ **阻塞：缺 `.92` 凭据**（`NYCDESK_LAN_PASSWORD` 未设、本机无保存凭据） | **需要用户提供凭据或代为执行**（D-035） |
 
 其余：G1 报告已更新（E2/E6/E7 证据重取，1.3 优先 + 1809 1.2 回退）；`runall` 5/5、selftest 10/10、ctest 24/24；dup 仍 **3960/4000**（余量 40）。
+
+## 21. 22:55 收口视图：条件性收口 + 后延清单（按用户「不能测试/执行的后延」）
+
+**认证（lead 22:54 亲跑）**：`gen --check` 零漂移；dup **3960/4000 PASS**（1.79%，余量 40）；boundary 0；contract 21；secret 180/0；metrics 82.4%；**ctest 24/24**。
+
+| 分类 | 内容 |
+|---|---|
+| **已达成** | E1、E2（签收）、E3、E6（5min）、E7 loopback（1.3）、E8 代码侧；P1-1/2/3/5/6/11 |
+| **部分** | E4（真实注入后延）、E5（缺 `peer_locked` 锁屏证据；`--report-flags` 不存在，用 `host_state`+`--print-state` 替代） |
+| **后延（BLOCKED-EXTERNAL）** | A4 跨机（缺 `.92` 凭据）、E7-1809 真机（同）、E9 评审排期（人类）、P1-8 真实注入（需人在场） |
+| **后延（P2）** | 30min 长稳、Linux、P1-7 Flutter 编译、硬编 |
+
+完整清单与解锁条件见 [`p1-closeout-conditional.md`](p1-closeout-conditional.md)。
+**执行体状态**：WorkBuddy 16:48 后无活动（停），Trae 21:45 后无活动（停）；恢复后的优先事项见 `broadcast.md` 最新段。
