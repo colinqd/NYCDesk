@@ -163,3 +163,12 @@ A4 真正的 LAN 轮怎么跑，已写成 coord/lan-protocol.md，请按它执�
 建议把 metrics 的 dir_stat 改用 rules.boundary.source_suffixes（或抽公共 LOC 后缀表），让两处一致；修后贴 boundary vs metrics 的对比输出。
 G1 出口第 8 条同时引用这两个数，统一口径后再签收。定级 P3，不阻塞 E6/E2。
 ```
+## 【16:41 E6 判定 · 两个执行体】
+
+```
+loopback-30min-b 跑完（1800s / 53920 帧 / 0 丢弃 / 0 重连 / host RSS 3.96%），但判 FAIL：**client RSS 漂移 5.54% > 5%**。
+- client 内存 36.1→38.1MB，主要涨幅在前 ~870s，之后到 1800s 持平 → 先查是分配器 warm-up 还是泄漏（5 分钟粒度采样 + 解码器/assembler 持有量）。
+- host stderr 有 64 行「捕获失败（IoError），视频降级」；请在报告里登记捕获连续性事实（不影响帧流判据）。
+- **缺 run.log**：请把本轮控制台判定补存为 reports/evidence/p1-longrun/loopback-30min-b/run.log（D-017 ⑤）。
+- 修复/定性后按 coord/e6-protocol.md 重跑；不许放宽 5% 判据（要改需用户批准）。核验用 coord/verify_longrun.ps1（现 8 项 1 FAIL）。
+```

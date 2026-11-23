@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   coord/verify_longrun.ps1 - verifies a longrun-video evidence directory against
   coord/e6-protocol.md (D-017 waiver conditions included).
@@ -28,7 +28,8 @@ param(
   [int]$MinElapsed = 1800,
   [int]$MinFrames = 48600,
   [double]$MinFps = 20,
-  [double]$MinRssCoverage = 0.95
+  [double]$MinRssCoverage = 0.95,
+  [double]$MaxDrift = 5.0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,6 +57,16 @@ function Get-LastGroups {
     return @($values[$start..($values.Count - 1)])
   }
   return @($values)
+}
+
+function Get-RssDrift {
+  param([double[]]$Values)
+  $clean = @($Values | Where-Object { $null -ne $_ -and $_ -gt 0 })
+  if ($clean.Count -lt 2) { return $null }
+  $first = $clean[0]
+  $peak = ($clean | Measure-Object -Maximum).Maximum
+  if ($first -le 0) { return $null }
+  return [math]::Round((($peak - $first) / $first) * 100.0, 2)
 }
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -120,7 +131,22 @@ if ($samples.Count -gt 0) {
 }
 Check-Condition 'host_rss_coverage' ($coverage -ge $MinRssCoverage) ("{0} (min {1})" -f $coverage, $MinRssCoverage)
 
-# 7. optional run.log
+# 7. RSS drift (< -MaxDrift percent), same formula as longrun-video.ps1: steady = elapsed >= 60
+$steady = @($samples | Where-Object { [double]$_.elapsed_s -ge 60 })
+$hostDrift = $null
+$clientDrift = $null
+if ($steady.Count -ge 2) {
+  $hostDrift = Get-RssDrift -Values @($steady | ForEach-Object { if ($_.host_ws_mb -ne '' -and $null -ne $_.host_ws_mb) { [double]$_.host_ws_mb } })
+  $clientDrift = Get-RssDrift -Values @($steady | ForEach-Object { if ($_.client_ws_mb -ne '' -and $null -ne $_.client_ws_mb) { [double]$_.client_ws_mb } })
+}
+Check-Condition 'host_rss_drift' (($null -ne $hostDrift) -and ($hostDrift -lt $MaxDrift)) ("{0}% (max {1}%)" -f $(if ($null -ne $hostDrift) { $hostDrift } else { 'n/a' }), $MaxDrift)
+Check-Condition 'client_rss_drift' (($null -ne $clientDrift) -and ($clientDrift -lt $MaxDrift)) ("{0}% (max {1}%)" -f $(if ($null -ne $clientDrift) { $clientDrift } else { 'n/a' }), $MaxDrift)
+
+# informational: capture failures reported by host stderr
+$captureFailures = @($hostLines | Where-Object { $_ -match 'IoError|capture.*fail' }).Count
+Write-Output ("INFO  capture_failures     {0} line(s) in host stderr (does not by itself fail E6; report it)" -f $captureFailures)
+
+# 8. optional run.log
 if ($RunLog -ne '') {
   $logPath = if ([System.IO.Path]::IsPathRooted($RunLog)) { $RunLog } else { Join-Path $root $RunLog }
   $ok = $false

@@ -80,12 +80,12 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | E3 | 1080p30 H.264 落帧 | ✅ | `stage-p1-media-e2e.md`：60 帧 / SSIM 0.9986 / rx.bmp 8.29MB（loopback 真进程） |
 | E4 | 键鼠可控无错位 | 🟡 | `stage-p1-input-e2e.md`：15 事件 loopback e2e 通过（echo-only，不劫持）；真实注入未验 |
 | E5 | 锁屏/降级可展示 | 🟡 | 本机与 `.92` 均有 `capture_level=dxgi/gdi + capture_degraded=1 + 90 帧 + BMP`（A4 轮）；缺 `--report-flags/--print-state` 原始输出与锁屏场景 |
-| E6 | 30 分钟长稳 | ⛔ **证据不成立** | 30min 轮实跑 10.5min、视频 ~7min 停摆、host 未打印 `video_tx`（F-12） |
+| E6 | 30 分钟长稳 | 🟡 **近失手（1/8 项 FAIL）** | `loopback-30min-b`：1800s、53920 帧、fps 28.9–30、0 丢弃/0 重连、host RSS 3.96%、**client RSS 5.54% FAIL**、64 行捕获 IoError、缺 run.log |
 | E7 | 信令建会话（TLS 1.3） | ✅ | `reports/evidence/p1-e7/e2e.txt`：原生 `--via-signaling` 1000/1000 ordered、错码反证、TLS1.2 拒绝 |
 | E8 | 门禁全绿 + 自测 | 🟡 | 五道门禁逐条 PASS：dup 3682/4000（余量 318）、boundary 0、contract 21 项、secret 175/0、metrics 81.9%；**contract 在 GBK 控制台仍崩（D-014）**；`--selftest 10/10` 待 workbuddy 在新规则下重跑 |
 | E9 | 外部安全评审排期 + IPC 预研 | ⛔ | 未启动（人类项，需主理人） |
 
-**P1 可联调（E1–E6）：E1/E3 全绿，E2/E4/E5 部分，E6 未过 → 3/6。当前唯一硬阻塞是「真实捕获长稳」（E6）与「SRP 接线」（E2）。**
+**P1 可联调（E1–E6，16:41）：E1/E3 全绿；E2/E4/E5 部分；E6 30min 轮 8 项中 1 项 FAIL（client RSS 5.54%）→ 2/6 全绿、3 部分、1 近失手。G1 硬缺口：client 内存定性 + E6 重跑、SRP 接线（E2）、A4 跨机、E9 排期。**
 
 ---
 
@@ -216,9 +216,13 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 
 ### 10.2 红项（本轮必须处理）
 
-1. **E6 长稳不成立（最高优先）**：`loopback-30min` 实跑 630s（10.5min，非 30min），视频在 ~422s 后 `interval_fps=0` 直到结束；host 侧只有 `port=` 与 `host_state` 两行，**没有 `video_tx` 收尾**，`samples.csv` 中 host RSS 从 390s 起为空 → host 进程已不在。1min 复跑（`validate-1min-d`）出现 60+ 行「捕获失败（IoError），视频降级」。→ 需先在 1min 级定性：捕获源失效 / host 退出 / 监控脚本误杀；修好后再跑 30min（loopback + LAN 各一轮）。
-   **16:20 补充**：`tools/test/longrun-video.ps1` 自述「并发测试的 `taskkill /IM nycdesk_host.exe` 会互杀」，而本轮判定只打印到控制台、**未落盘** → 证据先天不足。另已确认 host 在捕获失败时代码只降级不退出（`host_runner.cpp:355`），故「host 为何消失」仍归因未定。
-   → 已制定 [`e6-protocol.md`](e6-protocol.md)：独占锁 + `run.log` + before/after `diagnose` + 时长/帧数/末段 fps/RSS 采样完整性四项额外判据；**未按协议跑的轮次一律不接受**（D-016）。
+1. **E6 长稳：30min 轮已跑完，判 FAIL（仅差 client RSS 一项，近失手）**：
+   `loopback-30min-b`（16:09:30–16:39:30）实跑 **1800s**、`video_rx frames=53920`（99.85%）、fps min 28.9 / median 30.0、
+   `dropped=0 / decode_errors=0 / assemble_errors=0 / reconnects=0`、`host video_tx frames=53921`（自然退出）、host RSS 漂移 **3.96%**（PASS）；
+   **client RSS 漂移 5.54%（>5% 判据，FAIL）**：36.1MB→38.0MB，主要涨幅在前 ~870s，之后平台化。
+   另：host stderr 有 **64 行「捕获失败（IoError），视频降级」**（须写进报告）；**缺 `run.log`**（D-017 ⑤ 未满足）。
+   → **E6 不签收**；先查 client 内存增长（泄漏 or 分配器 warm-up），再按 `e6-protocol.md` 重跑；**不得放宽 5% 判据**（要改须用户批）。
+   核验命令：`powershell -NoProfile -File coord/verify_longrun.ps1 -Dir reports/evidence/p1-longrun/loopback-30min-b`（当前 8 项中 1 项 FAIL）。
 2. **E8 dup 绝对上限（16:16 已解除，5/5 门禁 PASS）**：15:47 的 PASS 是 **153 文件 / 3400 tokens** 旧树；16:10 新树曾 **157 文件 / 4846 tokens** FAIL。16:16 workbuddy 按 D-013 把 `tests/hil/**`、`tests/spike/**` 排除后，lead 复跑：**dup 3682/4000（ratio 1.71%，150 文件，余量 318）PASS**；boundary 0 违规、contract 21 项、secret 175 文件 0 泄漏、metrics 81.9% —— **五道门禁逐条 PASS**。
    残留：① `contract_check.py` 在 **GBK 默认控制台**仍因 `✓` 崩溃（必须修，D-014）；② `--selftest 10/10` 需 workbuddy 在新规则下重跑原始输出；③ `runall.py` 编排器在我沙箱偶发 `stdout is None`（建议加防御，P3）。
 3. **合同门禁 GBK 崩溃**：`contract_check.py` 打印 `✓` → GBK 控制台 `UnicodeEncodeError`；UTF-8 下 21 项 PASS。→ gate 输出改 ASCII 或强制 UTF-8。
