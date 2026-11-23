@@ -304,9 +304,10 @@ int main(int argc, char** argv) {
                    signaling->last_error().code.c_str());
       return 1;
     }
-    std::printf("pair_code=%s device_id=%s candidate=%s:%u signaling=%s:%u tls=1.3\n",
+    std::printf("pair_code=%s device_id=%s candidate=%s:%u signaling=%s:%u tls=%s\n",
                 reply.pair_code.c_str(), reply.device_id.c_str(), candidate_addr,
-                static_cast<unsigned>(config.port), signaling_host, static_cast<unsigned>(signaling_port));
+                static_cast<unsigned>(config.port), signaling_host, static_cast<unsigned>(signaling_port),
+                signaling->tls_version().c_str());
     std::fflush(stdout);
 
     // 注册记录的 TTL 很短（服务器 ~9s 无心跳即清除）。心跳跑在独立线程，

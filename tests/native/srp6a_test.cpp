@@ -5,6 +5,7 @@
 //   * 错口令必须 ok=false；篡改 B 必须被拒或 M1 不匹配；A=0/B=0 必须拒绝；
 //   * 固定 ephemeral 时同一输入必须可重复。
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include "mini_test.hpp"
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/crypto/bignum.hpp"
+#include "nycdesk/crypto/random.hpp"
 #include "nycdesk/crypto/srp6a.hpp"
 
 namespace {
@@ -23,6 +25,7 @@ using nycdesk::IsOk;
 using nycdesk::MakeSpan;
 using nycdesk::Status;
 using nycdesk::crypto::BigUint;
+using nycdesk::crypto::RandomBytes;
 using nycdesk::crypto::SrpClientFinish;
 using nycdesk::crypto::SrpClientHello;
 using nycdesk::crypto::SrpClientStart;
@@ -461,6 +464,31 @@ TEST(srp6a_rejects_zero_and_oversized_peers) {
     CHECK(!ok);
     SrpFree(state);
   }
+}
+
+// D-018：SRP 的随机源必须走平台 CSPRNG（crypto::RandomBytes），不得用 mt19937_64。
+// 这里从产品路径取证：连续取样不同、非全零；未注入固定值时两次 SrpServerStart 的
+// salt/B 都不同（如果某条分支漏改回常量，这条会立刻红）。
+TEST(srp6a_random_source_is_csprng) {
+  std::array<std::uint8_t, 32> first{};
+  std::array<std::uint8_t, 32> second{};
+  CHECK_EQ(RandomBytes(first.data(), first.size()), Status::Ok);
+  CHECK_EQ(RandomBytes(second.data(), second.size()), Status::Ok);
+  CHECK(std::memcmp(first.data(), second.data(), first.size()) != 0);
+  CHECK(std::any_of(first.begin(), first.end(), [](std::uint8_t value) { return value != 0; }));
+
+  const SrpConfig config =
+      MakeConfig("alice", "password123", SrpGroup::Rfc5054_2048, SrpHash::Sha256);
+  SrpServerHello hello_a{};
+  SrpServerHello hello_b{};
+  void* state_a = nullptr;
+  void* state_b = nullptr;
+  CHECK_EQ(SrpServerStart(config, &hello_a, &state_a), Status::Ok);
+  CHECK_EQ(SrpServerStart(config, &hello_b, &state_b), Status::Ok);
+  CHECK(std::memcmp(hello_a.salt, hello_b.salt, sizeof(hello_a.salt)) != 0);
+  CHECK(std::memcmp(hello_a.B, hello_b.B, hello_a.B_len) != 0);
+  SrpFree(state_a);
+  SrpFree(state_b);
 }
 
 TEST(srp6a_fixed_ephemeral_is_reproducible) {

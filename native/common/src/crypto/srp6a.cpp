@@ -1,17 +1,17 @@
 // SRP-6a 状态机实现（RFC 5054）。
 //
 // 事实来源：tests/hil/srp/rfc5054-reference.txt（组参数与附录 B 向量均从该文件逐字拷贝）。
-// K 的定义与 RFC 5054 §2.6 的差异、SHA-1 仅用于 KAT、随机数短板，均写在 srp6a.hpp 头注释。
+// K 的定义与 RFC 5054 §2.6 的差异、SHA-1 仅用于 KAT、CSPRNG 来源，均写在 srp6a.hpp 头注释。
 
 #include "nycdesk/crypto/srp6a.hpp"
 
 #include <algorithm>
 #include <cstring>
 #include <memory>
-#include <random>
 #include <string>
 #include <vector>
 
+#include "nycdesk/crypto/random.hpp"
 #include "nycdesk/crypto/sha2.hpp"
 
 namespace nycdesk {
@@ -168,28 +168,19 @@ Status ParsePeerValue(ByteSpan bytes, const GroupParams& params, BigUint* out) {
   return Status::Ok;
 }
 
-std::uint64_t SeedFromRandomDevice() {
-  std::random_device device;
-  return (static_cast<std::uint64_t>(device()) << 32) ^ static_cast<std::uint64_t>(device());
-}
-
-// ⚠ 非 CSPRNG：仅保证测试可运行。生产必须换成平台 CSPRNG（见头注释与报告）。
-void FillRandomBytes(std::uint8_t* out, std::size_t size) {
-  static thread_local std::mt19937_64 engine(SeedFromRandomDevice());
-  for (std::size_t offset = 0; offset < size; offset += 8) {
-    const std::uint64_t word = engine();
-    const std::size_t take = std::min<std::size_t>(8, size - offset);
-    std::memcpy(out + offset, &word, take);
-  }
-}
-
+// a/b 与 salt 一律取平台 CSPRNG（D-018）；固定值只用于 KAT 复现。
 Status FillEphemeral(const SrpConfig& config, BigUint* out) {
   std::array<std::uint8_t, kEphemeralBytes> raw{};
   if (config.use_fixed_ephemeral) {
     raw = config.ephemeral_secret;
   } else {
+    Status status = Status::Ok;
     do {
-      FillRandomBytes(raw.data(), raw.size());
+      status = RandomBytes(raw.data(), raw.size());
+      if (!IsOk(status)) {
+        SecureZero(raw.data(), raw.size());
+        return status;
+      }
     } while (std::all_of(raw.begin(), raw.end(), [](std::uint8_t value) { return value == 0; }));
   }
   const Status status = BigUint::FromBytes(MakeSpan(raw.data(), raw.size()), out);
@@ -197,12 +188,12 @@ Status FillEphemeral(const SrpConfig& config, BigUint* out) {
   return status;
 }
 
-void FillSalt(const SrpConfig& config, std::array<std::uint8_t, 16>* out) {
+Status FillSalt(const SrpConfig& config, std::array<std::uint8_t, 16>* out) {
   if (config.use_fixed_salt) {
     *out = config.fixed_salt;
-  } else {
-    FillRandomBytes(out->data(), out->size());
+    return Status::Ok;
   }
+  return RandomBytes(out->data(), out->size());
 }
 
 void StoreHash(const HashOutput& hash, std::uint8_t out[32]) {
@@ -734,7 +725,10 @@ Status SrpServerStart(const SrpConfig& config, SrpServerHello* out, void** state
   if (!IsOk(status)) {
     return status;
   }
-  FillSalt(config, &server->salt);
+  status = FillSalt(config, &server->salt);
+  if (!IsOk(status)) {
+    return status;
+  }
 
   const SrpConfig view = ConfigOf(*server);
   status = srp_detail::ComputeV(view, MakeSpan(server->salt.data(), server->salt.size()),

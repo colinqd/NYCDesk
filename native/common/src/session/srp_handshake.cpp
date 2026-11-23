@@ -11,11 +11,11 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <random>
 #include <thread>
 #include <vector>
 
 #include "nycdesk/common/bytes.hpp"
+#include "nycdesk/crypto/random.hpp"
 #include "nycdesk/json/json.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 
@@ -25,10 +25,19 @@ namespace {
 
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
 
-std::uint64_t RandomNonce() {
-  std::random_device device;
-  std::uint64_t value = (static_cast<std::uint64_t>(device()) << 32) ^ static_cast<std::uint64_t>(device());
-  return value == 0 ? 1 : value;
+// 防重放 nonce 也必须来自 CSPRNG（D-018）；失败即中止握手，不回退弱随机。
+Status RandomNonce(std::uint64_t* out) {
+  std::uint8_t raw[8] = {0};
+  const Status status = crypto::RandomBytes(raw, sizeof(raw));
+  if (!IsOk(status)) {
+    return status;
+  }
+  std::uint64_t value = 0;
+  for (std::uint8_t byte : raw) {
+    value = (value << 8) | byte;
+  }
+  *out = value == 0 ? 1 : value;
+  return Status::Ok;
 }
 
 bool HasField(std::string_view body, const char* name) {
@@ -165,7 +174,12 @@ Status SrpHostHandshake::OnClientHello(const protocol::Hello& hello,
   challenge->iterations = 0;
   challenge->salt.assign(server_hello_.salt, server_hello_.salt + sizeof(server_hello_.salt));
   challenge->server_B.assign(server_hello_.B, server_hello_.B + server_hello_.B_len);
-  StoreBigEndian64(RandomNonce(), &challenge->nonce);
+  std::uint64_t challenge_nonce = 0;
+  const Status nonce_status = RandomNonce(&challenge_nonce);
+  if (!IsOk(nonce_status)) {
+    return nonce_status;
+  }
+  StoreBigEndian64(challenge_nonce, &challenge->nonce);
   return Status::Ok;
 }
 
@@ -228,8 +242,11 @@ Status SrpClientHandshake::Begin(protocol::Hello* hello) {
   if (code_.empty() || hello == nullptr || state_ != nullptr) {
     return Status::InvalidArgument;
   }
-  nonce_ = RandomNonce();
-  const Status status = crypto::SrpClientStart(config_, &client_hello_, &state_);
+  Status status = RandomNonce(&nonce_);
+  if (!IsOk(status)) {
+    return status;
+  }
+  status = crypto::SrpClientStart(config_, &client_hello_, &state_);
   if (!IsOk(status)) {
     state_ = nullptr;
     return status;

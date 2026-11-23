@@ -1,0 +1,16 @@
+﻿D-018 CSPRNG 取证 2026-11-23 21:41:48
+impl: native/common/src/crypto/random.cpp (Windows=BCryptGenRandom, Linux=getrandom)
+sha256:
+  random.cpp  844B62F979063D57E993968B7A5168B3F1489CD46DA54CBBFFEF99C38489D6E2
+  random.hpp  E8CD14B88240FDB995A91BE2EA387A29FE249E11C243CA758C7E8FA748251DF3
+grep mt19937|random_device in native/common/src:
+  (no matches)
+unit test:
+  [ RUN      ] srp6a_random_source_is_csprng
+  [       OK ] srp6a_random_source_is_csprng
+  
+  用例 1 个，失败 0 个，断言失败 0 处
+probe:
+  sample0=ddf9264e64704bb9adff0d6823f5dc109040d38a59905e8db79df6e4ba4e1932
+  sample1=77bc3621417ffbdec7897919ea457f823603524ce844dc5e92dde4391df27e62
+  distinct=1 nonzero=1

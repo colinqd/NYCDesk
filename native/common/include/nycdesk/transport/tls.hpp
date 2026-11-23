@@ -1,21 +1,26 @@
-// TLS 1.3 客户端传输的**纯声明**（平台实现：native/win_media/tls_schannel.cpp）。
+// TLS 客户端传输的**纯声明**（平台实现：native/win_media/tls_schannel.cpp）。
 //
 // 与 socket.hpp 同一条分层纪律：接口在 common、实现在平台，common 里不出现任何
 // Windows/Linux 头。返回的 Socket 是"已握手完成、只搬运明文字节"的流——
 // 上层（信令客户端）完全不知道底下是 TLS，也不需要知道。
 //
-// 三条硬约束（E7）：
-//   1. **只允许 TLS 1.3**：实现必须在握手后复核协商版本，不等于 1.3 即失败。
-//      仅仅"配置里禁用 1.2"不够——配置被误读时没有任何运行时证据。
-//   2. **必须提供 SPKI pin**：空 pin 直接拒绝连接。没有 pin 的 TLS 等价于
+// 版本策略（D-026/D-027）：
+//   1. **TLS 1.3 优先**：Win10 1903+ / Server 2022 的 Schannel 直接协商 1.3。
+//   2. **1.2-legacy 回退**：仅当本机 Schannel 没有 TLS 1.3（Win10 1809/Server 2019，
+//      AcquireCredentialsHandle 返回 0x80090331/0x8009030E）时，用 SCHANNEL_CRED +
+//      SP_PROT_TLS1_2_CLIENT + SCH_USE_STRONG_CRYPTO 建 1.2 连接。
+//      握手后按模式复核协商版本，`negotiated_version` 返回 "1.3" 或 "1.2-legacy"。
+//   3. **禁止明文**：没有可用的 TLS 版本就失败；不存在回落到明文的开关。
+//   4. **必须提供 SPKI pin**：空 pin 直接拒绝连接。没有 pin 的 TLS 等价于
 //      "信任任何能出示自签证书的对端"，对信令这种会泄漏配对码与候选地址的链路不可接受。
-//   3. 不提供 `insecure` 开关：需要自签证书时把叶子证书公钥的 SHA-256 交给 --tls-pin，
-//      而不是关掉校验。
+//
+// pin 在 1.3 与 1.2 两条路径上共用同一套校验：证书只用于认证，不能因为版本回退就放松。
 
 #ifndef NYCDESK_TRANSPORT_TLS_HPP_
 #define NYCDESK_TRANSPORT_TLS_HPP_
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 #include "nycdesk/common/status.hpp"
@@ -24,14 +29,15 @@
 namespace nycdesk {
 namespace transport {
 
-// 建立一条 TLS 1.3 客户端连接。
+// 建立一条 TLS 客户端连接（1.3 优先，旧 Schannel 回退 1.2-legacy）。
 //
 // spki_pin_sha256_hex：对端叶子证书 **SubjectPublicKeyInfo DER** 的 SHA-256，
 //   64 位十六进制（大小写不敏感）。必须非空。
 // timeout_ms：TCP 建连 + TLS 握手的**总计**超时。
+// negotiated_version：非空时写入实际协商结果（"1.3" / "1.2-legacy"），供日志留证。
 // 成功时 *out 由调用方 delete；失败时 *out 保持 nullptr。
-Status DialTls13(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
-                 Socket** out);
+Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
+               Socket** out, std::string* negotiated_version = nullptr);
 
 }  // namespace transport
 }  // namespace nycdesk

@@ -218,9 +218,10 @@ elapsed_ms=1587
 
 1. **bignum / SHA 是本地未审计实现**（本次交付的交换条件）。上线安全评审前必须替换为
    mbedTLS bignum 等审计库；替换范围限定在 `bignum_vendor.cpp` / `sha2.cpp`，对外 API 不变。
-2. **随机数不是 CSPRNG**。`a/b/salt` 当前来自 `std::random_device` 播种的 `std::mt19937_64`。
-   只能满足单测可运行；P1-4 接 TLS 时必须改为平台 CSPRNG（Windows：`BCryptGenRandom`，
-   或直接复用 Schannel 的密钥材料）。`SrpConfig::ephemeral_secret` / `fixed_salt` 仅测试用。
+2. **随机数（已修复，D-018）**。初版 `a/b/salt` 来自 `std::random_device` 播种的 `std::mt19937_64`；
+   现已统一改走 `crypto::RandomBytes`（Windows `BCryptGenRandom` / Linux `getrandom`），
+   防重放 nonce 同步切换。`mt19937_64` / `random_device` 在 `native/common/src` 已零命中。
+   `SrpConfig::ephemeral_secret` / `fixed_salt` 仅测试用。取证见 §11。
 3. **无 PFS（前向保密）**。SRP 的会话密钥由口令 verifier + 本次 ephemeral 导出；
    verifier 泄露后攻击者可离线字典攻击，历史会话也不具备 TLS 1.3 那种 PFS。
    这是 SRP 协议属性，不是实现 bug；需要 PFS 的流量仍应走 TLS 1.3。
@@ -240,7 +241,7 @@ elapsed_ms=1587
 * TLS Schannel 封装、SecureChannel、IPC 接入（本任务明确排除）。
 * SRP 消息的线上编码/解码（`protocol/` 未改动，由主控统一注册）。
 * 从 verifier 存储加载用户名口令（服务端目前用 `SrpConfig` 明文口令现算 `v`）。
-* 平台 CSPRNG、pin 文件 ACL、并发文件锁。
+* pin 文件 ACL、并发文件锁（平台 CSPRNG 已完成，见 §11）。
 * 恒定时间 bignum / 侧信道加固（计划随换库一并解决）。
 
 ## 10. 评审清单（建议逐条确认）
@@ -248,7 +249,43 @@ elapsed_ms=1587
 - [ ] 接受「本阶段 vendored bignum/SHA 未审计、换库只改实现文件」的交换条件。
 - [ ] 接受 K 的定义与 RFC 5054 §2.6 的差异（K = H(PAD(S))），并确认上层按 32 字节使用。
 - [ ] 确认 SHA-1 仅用于 KAT，生产路径为 SHA-256 + 2048 位组。
-- [ ] 确认随机数短板与 P1-4 接 TLS 时改 CSPRNG 的必做项。
+- [x] 确认随机数已改为平台 CSPRNG（D-018；`crypto/random.hpp` + `random.cpp`，见 §11）。
 - [ ] 确认 SRP 无 PFS 的协议属性已被产品/威胁模型接受。
 - [ ] 确认 `A/B` 的 `%N==0`、长度超限等拒绝路径以 `InvalidArgument` 上报。
 - [ ] 确认 `SrpFree` 只调用一次（`keep_alive` 与 `state` 同址）。
+
+## 11. D-018 落地记录：平台 CSPRNG（2026-11-23 21:41）
+
+**实现文件**
+- `native/common/include/nycdesk/crypto/random.hpp` —— `Status crypto::RandomBytes(uint8_t*, size_t)` 门面；
+- `native/common/src/crypto/random.cpp` —— Windows `BCryptGenRandom(BCRYPT_USE_SYSTEM_PREFERRED_RNG)`，
+  Linux `getrandom(2)`；失败返回非 Ok，调用方必须当致命错误（不回退弱随机）；
+- `native/common/src/crypto/srp6a.cpp` —— `a` / `b` / `salt` 移除 `mt19937_64`，改调用 `RandomBytes`；
+- `native/common/src/session/srp_handshake.cpp` —— 防重放 nonce 同步改为 `RandomBytes`。
+
+**实测随机性输出**（`reports/evidence/p1-d018-rng/run.log`，MinGW 构建的 `nycdesk_common` 链接探针）
+
+```
+sample0=ddf9264e64704bb9adff0d6823f5dc109040d38a59905e8db79df6e4ba4e1932
+sample1=77bc3621417ffbdec7897919ea457f823603524ce844dc5e92dde4391df27e62
+distinct=1 nonzero=1
+```
+
+- 单测 `srp6a_random_source_is_csprng`：连续取样不同/非全零；未注入固定值时两次
+  `SrpServerStart` 的 `salt` 与 `B` 均不同（防止某分支漏改回常量）。
+- `grep -r "mt19937|random_device" native/common/src` → 0 命中。
+- 换源后重跑 `tools/test/smoke-e2e-srp.ps1`：**13/13 PASS**（`reports/evidence/p1-e2-srp/20261123-2141/`），
+  `ctest` 24/24，双工具链构建均通过。
+
+## 12. E2 签收补充：schema 变更记录（D-028 第②项）
+
+| 字段 | 消息 | 必填 | 兼容性 |
+|---|---|---|---|
+| `srp_client_A` | `hello` | 否 | 新增可选字段；旧端不发时服务端按「未开启 SRP」处理，不破坏旧 fixture |
+| `srp_nonce` | `hello` | 否 | 同上；用于反重放，旧端缺省为空 |
+| `server_B` | `auth_challenge` | 否 | 新增可选字段；仅 SRP 握手路径填充 |
+| `group` | `auth_challenge` | 否 | 仅 SRP 路径填充，取值 `rfc5054-2048` |
+
+- `schema_rev` **保持 2**（v2-P1 冻结窗口内只加可选字段，无 `required=true` 破坏性变更）；
+  契约门禁仍 **21 项 PASS**、消息数 22，三端生成物零漂移。
+- 结论：按「新增可选字段不升 rev」的窗口约定处理；P2 若调整必填性或删除字段，必须升 rev 并附迁移说明。

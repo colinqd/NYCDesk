@@ -1,0 +1,28 @@
+﻿21:43:07.421 devcert: ca=d:\MyProg\NYCDesk\build\e7\tls-rerun\ca.pem
+21:43:07.424 devcert: cert=d:\MyProg\NYCDesk\build\e7\tls-rerun\server.pem
+21:43:07.425 devcert: key=d:\MyProg\NYCDesk\build\e7\tls-rerun\server.key
+21:43:07.426 devcert: pin=c565524c307d2d627e3505d4b97b37e594ebe4a21444d764e97aa0b75fdf391d
+21:43:07.427 devcert: hosts=127.0.0.1,localhost
+21:43:08.694 pin=c565524c307d2d627e3505d4b97b37e594ebe4a21444d764e97aa0b75fdf391d
+21:43:09.451 signaling_ready pid=35780
+21:43:09.778 host: pair_code=660194 device_id=nycdesk-host-624371623440100 candidate=127.0.0.1:50371 signaling=127.0.0.1:39100 tls=1.3
+21:43:09.886 client: pairing_ok pair_code=660194 device_id=nycdesk-host-624371623440100 candidate=127.0.0.1:50371 tls=1.3
+21:43:09.888 client: signaling_connect session=nycdesk-sess-624371907039700
+21:43:09.889 client: {"client":"done","sent":200,"received":200,"ordered":true,"rtt_us":{"p50":1490,"p95":2038,"max":2275},"reconnects":0,"timeouts":0}
+21:43:09.889 client_exit=0
+21:43:09.914 signaling: 
+21:43:09.917 RESULT: FAIL
+21:43:20.754 devcert: ca=d:\MyProg\NYCDesk\build\e7\tls-rerun\ca.pem
+21:43:20.758 devcert: cert=d:\MyProg\NYCDesk\build\e7\tls-rerun\server.pem
+21:43:20.758 devcert: key=d:\MyProg\NYCDesk\build\e7\tls-rerun\server.key
+21:43:20.759 devcert: pin=13b830e3148c1e52f12c143953633c56534352046f190b32e758ebe0052489b5
+21:43:20.759 devcert: hosts=127.0.0.1,localhost
+21:43:21.015 pin=13b830e3148c1e52f12c143953633c56534352046f190b32e758ebe0052489b5
+21:43:21.291 signaling_ready pid=26536
+21:43:21.559 host: pair_code=110509 device_id=nycdesk-host-624383416186500 candidate=127.0.0.1:50379 signaling=127.0.0.1:39100 tls=1.3
+21:43:21.607 client: pairing_ok pair_code=110509 device_id=nycdesk-host-624383416186500 candidate=127.0.0.1:50379 tls=1.3
+21:43:21.608 client: signaling_connect session=nycdesk-sess-624383638087300
+21:43:21.608 client: {"client":"done","sent":200,"received":200,"ordered":true,"rtt_us":{"p50":1234,"p95":1535,"max":1620},"reconnects":0,"timeouts":0}
+21:43:21.610 client_exit=0
+21:43:21.623 signaling: signaling 2026/11/23 21:43:21 tls_session remote=127.0.0.1:50381 ver=1.3
+21:43:21.624 RESULT: PASS tls=1.3 native signaling end-to-end

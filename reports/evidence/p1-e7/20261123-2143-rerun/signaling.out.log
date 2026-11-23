@@ -1,0 +1,6 @@
+signaling 2026/11/23 21:43:21 listen=127.0.0.1:39100 transport=ndjson hook="" level="info" tls=on min=1.3 pin=13b830e3
+signaling 2026/11/23 21:43:21 tls_session remote=127.0.0.1:50380 ver=1.3
+signaling 2026/11/23 21:43:21 register device=nycdesk-host-624383416186500
+signaling 2026/11/23 21:43:21 tls_session remote=127.0.0.1:50381 ver=1.3
+signaling 2026/11/23 21:43:21 lookup device=nycdesk-host-624383416186500
+signaling 2026/11/23 21:43:21 connect session=nycdesk-sess-624383638087300 device=nycdesk-host-624383416186500

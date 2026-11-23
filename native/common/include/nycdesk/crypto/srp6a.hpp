@@ -14,11 +14,12 @@
 //    其中 H(N) 与 H(g) 的输入都按 N 的字节长度左侧补零；H(I) 是用户名本身的哈希（不含 ':'）。
 // 3) SHA-1 只用于复现 RFC 5054 附录 B 的 KAT（那批向量基于 SHA-1）。
 //    **生产默认 SHA-256 + RFC 5054 2048 位组**；不要把 SrpHash::Sha1 用于新部署。
-// 4) 随机数（本次交付的已知短板）：
-//    a/b 与 salt 在未注入固定值时来自 std::random_device + std::mt19937_64。
-//    这只保证「测得出、跑得动」，**不是 CSPRNG**。P1-4 接 TLS 时必须改为平台 CSPRNG
-//    （Windows: BCryptGenRandom / Schannel 侧密钥材料），见 reports/stage-p1-security-srp.md。
-//    SrpConfig::ephemeral_secret / fixed_salt 仅用于单测的确定性复现，生产不要设置。
+// 4) 随机数（D-018）：
+//    a/b 与 salt 在未注入固定值时一律来自平台 CSPRNG（crypto::RandomBytes，
+//    Windows: BCryptGenRandom / Linux: getrandom；见 crypto/random.hpp）。
+//    mt19937_64 / random_device **不得**出现在安全路径。
+//    SrpConfig::ephemeral_secret / fixed_salt 仅用于单测（RFC 5054 KAT）的确定性复现，
+//    生产不要设置。
 // ======================================================================================
 
 #ifndef NYCDESK_CRYPTO_SRP6A_HPP_

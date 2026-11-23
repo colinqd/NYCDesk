@@ -1,4 +1,4 @@
-// TLS 1.3 客户端传输实现（Windows Schannel/SSPI）。
+// TLS 客户端传输实现（Windows Schannel/SSPI）：1.3 优先，旧 Schannel 回退 1.2-legacy。
 //
 // 只实现 transport/tls.hpp 的一个符号：把 TCP 上的 TLS 记录层变成与 WinSocket
 // 同语义的 Socket（Send 全量/Recv 可能 1 字节/Timeout 是正常空轮询）。
@@ -9,10 +9,15 @@
 // SPKI SHA-256 pin 校验（没有 pin 就拒绝连接）。这样自签场景不必关校验，
 // 生产场景仍可把叶子公钥固定住。
 //
-// TLS 1.3 强制的两个落点（缺一不可，报告里引用这两处行号）：
-//   1. 凭据构造：SCH_CREDENTIALS(v5) + grbitDisabledProtocols 禁掉 1.2 及以下；
-//   2. 握手后复核：QueryContextAttributes(CONNECTION_INFO) 的 dwProtocol 必须是
-//      SP_PROT_TLS1_3_CLIENT（0x2000），否则断开。
+// 版本强制的两个落点（两条路径都必须走，报告里引用这两处）：
+//   1. 凭据构造：
+//      首选 SCH_CREDENTIALS(v5) + grbitDisabledProtocols 禁掉 1.2 及以下（= 只许 1.3）；
+//      仅当 AcquireCredentialsHandle 返回 0x80090331/0x8009030E（本机 Schannel 无 1.3，
+//      Win10 1809/Server 2019）时，才用 SCHANNEL_CRED + SP_PROT_TLS1_2_CLIENT +
+//      SCH_USE_STRONG_CRYPTO 重试（D-026）。
+//   2. 握手后复核：QueryContextAttributes(CONNECTION_INFO) 的 dwProtocol 必须等于
+//      该路径的预期版本（1.3 → SP_PROT_TLS1_3_CLIENT；legacy → SP_PROT_TLS1_2_CLIENT），
+//      否则断开。
 
 #define WIN32_LEAN_AND_MEAN
 #define SECURITY_WIN32
@@ -480,10 +485,39 @@ SOCKET ConnectTcp(const Endpoint& endpoint, std::uint32_t timeout_ms) {
   return handle;
 }
 
+// 首选凭据：SCH_CREDENTIALS(v5) 只启用 TLS 1.3（1.2 及以下全在黑名单里）。
+SECURITY_STATUS AcquireModernCredential(CredHandle* cred) {
+  SCH_CREDENTIALS modern{};
+  TLS_PARAMETERS tls_parameters{};
+  modern.dwVersion = SCH_CREDENTIALS_VERSION;
+  modern.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_SERVERNAME_CHECK;
+  tls_parameters.grbitDisabledProtocols = kDisabledProtocols;
+  modern.cTlsParameters = 1;
+  modern.pTlsParameters = &tls_parameters;
+
+  TimeStamp expiry{};
+  return ::AcquireCredentialsHandleW(nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND, nullptr,
+                                     &modern, nullptr, nullptr, cred, &expiry);
+}
+
+// 回退凭据（D-026）：本机 Schannel 无 1.3 时只放开 TLS 1.2 客户端协议 + 强套件。
+// 不开 1.0/1.1/SSL3，也不提供"任意版本"选项。
+SECURITY_STATUS AcquireLegacyCredential(CredHandle* cred) {
+  SCHANNEL_CRED legacy{};
+  legacy.dwVersion = SCHANNEL_CRED_VERSION;
+  legacy.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT;
+  legacy.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_SERVERNAME_CHECK |
+                   SCH_USE_STRONG_CRYPTO;
+
+  TimeStamp expiry{};
+  return ::AcquireCredentialsHandleW(nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND, nullptr,
+                                     &legacy, nullptr, nullptr, cred, &expiry);
+}
+
 }  // namespace
 
-Status DialTls13(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
-                 Socket** out) {
+Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
+               Socket** out, std::string* negotiated_version) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
@@ -507,35 +541,36 @@ Status DialTls13(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex,
     return Status::IoError;
   }
 
-  // TLS 1.3 强制落点 1：黑名单禁掉 1.2 及以下（SCH_CREDENTIALS v5 路径）。
-  SCH_CREDENTIALS modern{};
-  TLS_PARAMETERS tls_parameters{};
-  modern.dwVersion = SCH_CREDENTIALS_VERSION;
-  modern.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_SERVERNAME_CHECK;
-  tls_parameters.grbitDisabledProtocols = kDisabledProtocols;
-  modern.cTlsParameters = 1;
-  modern.pTlsParameters = &tls_parameters;
-
+  // 版本落点 1：先要 1.3-only 凭据；仅当本机 Schannel 无 1.3 时回退 1.2-legacy（D-026）。
   CredHandle cred{};
-  TimeStamp expiry{};
-  SECURITY_STATUS status = ::AcquireCredentialsHandleW(
-      nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND, nullptr, &modern, nullptr, nullptr, &cred,
-      &expiry);
-  if (status != SEC_E_OK) {
-    std::fprintf(stderr, "tls: AcquireCredentialsHandle(SCH_CREDENTIALS) 失败 0x%08lX\n",
+  bool legacy_tls12 = false;
+  SECURITY_STATUS status = AcquireModernCredential(&cred);
+  if (status == SEC_E_ALGORITHM_MISMATCH || status == SEC_E_NO_CREDENTIALS) {
+    std::fprintf(stderr,
+                 "tls: 本机 Schannel 无 TLS 1.3（0x%08lX，Win10 1903 之前 / Server 2019）；"
+                 "回退 TLS 1.2 强加密，仍强制 SPKI pin\n",
                  static_cast<unsigned long>(status));
-    // 1809/Server 2019 的 Schannel 没有 TLS 1.3：只给 1.3 就会报算法不匹配，
-    // 用户只看到 0x80090331 无从判断。这里给出可执行的结论，而不是让他去查错误码。
-    if (status == SEC_E_ALGORITHM_MISMATCH || status == SEC_E_NO_CREDENTIALS) {
-      std::fprintf(stderr,
-                   "tls: 该系统不支持 TLS 1.3（Win10 1903 之前 / Server 2019 及更早的 Schannel 无此算法）；"
-                   "信令路径不适用于本机，媒体/输入仍可走明文 TCP\n");
-    }
+    legacy_tls12 = true;
+    status = AcquireLegacyCredential(&cred);
+  }
+  if (status != SEC_E_OK) {
+    std::fprintf(stderr, "tls: AcquireCredentialsHandle 失败 0x%08lX\n", static_cast<unsigned long>(status));
     ::closesocket(handle);
     return Status::IoError;
   }
 
+  const char* const mode = legacy_tls12 ? "1.2-legacy" : "1.3";
   CtxtHandle ctx{};
+  auto abort_connection = [&](const char* reason) -> Status {
+    if (reason != nullptr) {
+      std::fprintf(stderr, "tls: %s（mode=%s）\n", reason, mode);
+    }
+    (void)::DeleteSecurityContext(&ctx);
+    (void)::FreeCredentialsHandle(&cred);
+    ::closesocket(handle);
+    return Status::IoError;
+  };
+
   std::vector<char> pending;
   wchar_t target_name[128] = {0};
   if (::MultiByteToWideChar(CP_UTF8, 0, endpoint.host, -1, target_name,
@@ -543,55 +578,41 @@ Status DialTls13(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex,
     target_name[0] = L'\0';
   }
   if (!Handshake(handle, &cred, &ctx, &pending, target_name)) {
-    std::fprintf(stderr, "tls: TLS 1.3 握手失败\n");
-    (void)::DeleteSecurityContext(&ctx);
-    (void)::FreeCredentialsHandle(&cred);
-    ::closesocket(handle);
-    return Status::IoError;
+    return abort_connection("握手失败");
   }
 
-  // TLS 1.3 强制落点 2：协商结果复核。配置被误读、或对端在 ClientHello 后改走低版本时，
-  // 这里是唯一能阻止连接继续的地方。
+  // 版本落点 2：协商结果复核。1.3 路径拒绝任何降级；1.2-legacy 路径只接受 1.2。
+  // 配置被误读、或对端改走别的版本时，这里是唯一能阻止连接继续的地方。
+  const DWORD expected_protocol = legacy_tls12 ? SP_PROT_TLS1_2_CLIENT : SP_PROT_TLS1_3_CLIENT;
   SecPkgContext_ConnectionInfo info{};
   if (::QueryContextAttributesW(&ctx, SECPKG_ATTR_CONNECTION_INFO, &info) != SEC_E_OK ||
-      info.dwProtocol != SP_PROT_TLS1_3_CLIENT) {
-    std::fprintf(stderr, "tls: 协商版本不是 TLS 1.3（0x%08lX），拒绝降级\n",
-                 static_cast<unsigned long>(info.dwProtocol));
-    (void)::DeleteSecurityContext(&ctx);
-    (void)::FreeCredentialsHandle(&cred);
-    ::closesocket(handle);
-    return Status::IoError;
+      info.dwProtocol != expected_protocol) {
+    std::fprintf(stderr, "tls: 协商版本 0x%08lX 与预期（%s）不符，拒绝\n",
+                 static_cast<unsigned long>(info.dwProtocol), legacy_tls12 ? "TLS 1.2" : "TLS 1.3");
+    return abort_connection(nullptr);
   }
 
-  // 身份：叶子证书 SPKI SHA-256 必须与 pin 一致。
+  // 身份：两条路径共用同一套 SPKI pin 校验（证书认证不因版本回退而放松）。
   PCCERT_CONTEXT peer = nullptr;
   if (::QueryContextAttributesW(&ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &peer) != SEC_E_OK || peer == nullptr) {
-    std::fprintf(stderr, "tls: 取不到对端证书\n");
-    (void)::DeleteSecurityContext(&ctx);
-    (void)::FreeCredentialsHandle(&cred);
-    ::closesocket(handle);
-    return Status::IoError;
+    return abort_connection("取不到对端证书");
   }
   std::vector<std::uint8_t> actual_pin;
   const bool hashed = SpkiSha256(peer, &actual_pin);
   (void)::CertFreeCertificateContext(peer);
   if (!hashed || !crypto::ConstantTimeEqual(MakeSpan(actual_pin.data(), actual_pin.size()),
                                             MakeSpan(expected_pin.data(), expected_pin.size()))) {
-    std::fprintf(stderr, "tls: SPKI pin 不匹配（TLS_PIN_MISMATCH）\n");
-    (void)::DeleteSecurityContext(&ctx);
-    (void)::FreeCredentialsHandle(&cred);
-    ::closesocket(handle);
-    return Status::IoError;
+    return abort_connection("SPKI pin 不匹配（TLS_PIN_MISMATCH）");
   }
 
   SecPkgContext_StreamSizes sizes{};
   if (::QueryContextAttributesW(&ctx, SECPKG_ATTR_STREAM_SIZES, &sizes) != SEC_E_OK) {
-    (void)::DeleteSecurityContext(&ctx);
-    (void)::FreeCredentialsHandle(&cred);
-    ::closesocket(handle);
-    return Status::IoError;
+    return abort_connection("取不到流参数");
   }
 
+  if (negotiated_version != nullptr) {
+    *negotiated_version = mode;
+  }
   *out = new SchannelSocket(handle, cred, ctx, sizes, std::move(pending));
   return Status::Ok;
 }

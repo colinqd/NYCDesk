@@ -76,12 +76,12 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | # | 判据 | 状态 | 依据 / 缺口 |
 |---|---|---|---|
 | E1 | 宿主起停 | ✅ | p1-hil §5：host 打印 port、自然退出 exit 0 |
-| E2 | SRP 配对 | ✅ **证据达标（签收仍卡 CSPRNG）** | `reports/evidence/p1-e2-srp/20261123-172834/`：host/client 双端 `srp_ok method=srp6a group=rfc5054-2048`、5/5 消息；错码 `srp_failed code=AUTH_FAILED`；ctest 24/24、五门禁 PASS。待：D-018 CSPRNG、schema 变更记录、E9 |
+| E2 | SRP 配对 | ✅ **已签收（22:00）** | `reports/evidence/p1-e2-srp/20261123-172834/`：host/client 双端 `srp_ok method=srp6a group=rfc5054-2048`、5/5 消息；错码 `srp_failed code=AUTH_FAILED`；ctest 24/24、五门禁 PASS。D-018 CSPRNG 已落（`random.cpp` BCryptGenRandom，`mt19937` 零命中，单测 `srp6a_random_source_is_csprng`）；schema 记录已补（security-srp §12） |
 | E3 | 1080p30 H.264 落帧 | ✅ | `stage-p1-media-e2e.md`：60 帧 / SSIM 0.9986 / rx.bmp 8.29MB（loopback 真进程） |
 | E4 | 键鼠可控无错位 | 🟡 | `stage-p1-input-e2e.md`：15 事件 loopback e2e 通过（echo-only，不劫持）；真实注入未验 |
 | E5 | 锁屏/降级可展示 | 🟡 | 本机与 `.92` 均有 `capture_level=dxgi/gdi + capture_degraded=1 + 90 帧 + BMP`（A4 轮）；缺 `--report-flags/--print-state` 原始输出与锁屏场景 |
 | E6 | 长稳 | ✅ **PASS（P1 5min，lead 亲跑官方 harness）** | `p1-5min-b`：300s / 8996 帧（99.96%）/ p05=30 / host 漂移 1.44% / client 0.28% / 0 丢弃 / 0 重连 / host+client exit 0；官方脚本 **12/12 PASS**，`run.log` 已落盘；`verify_longrun.ps1` 9/9 PASS。30min 推迟 P2 |
-| E7 | 信令建会话（TLS 1.3） | ✅ | `reports/evidence/p1-e7/e2e.txt`：原生 `--via-signaling` 1000/1000 ordered、错码反证、TLS1.2 拒绝 |
+| E7 | 信令建会话（1.3 优先 / 1809 回退 1.2） | ✅ loopback；🟡 1809 真机 | `p1-e7/20261123-2143-rerun`：`tls=1.3`、200/200、信令 `ver=1.3`；1.2 回退代码 + Go `-tls-min 1.2` e2e 已验证；**1809 真机未复跑（缺 `.92` 凭据）** |
 | E8 | 门禁全绿 + 自测 | 🟡 | 五道门禁逐条 PASS：dup 3682/4000（余量 318）、boundary 0、contract 21 项、secret 175/0、metrics 81.9%；**contract 在 GBK 控制台仍崩（D-014）**；`--selftest 10/10` 待 workbuddy 在新规则下重跑 |
 | E9 | 外部安全评审排期 + IPC 预研 | ⛔ | 未启动（人类项，需主理人） |
 
@@ -388,3 +388,54 @@ host 自然退出、RSS 采样覆盖 100%；**仅缺 `run.log`**（第 8 项）�
 - **双重核验**：`coord/verify_longrun.ps1 -Dir ... -RunLog ...` 9/9 PASS（含 run.log 的 `RESULT: ALL PASS` 与 12 条 PASS 行）。
 - **清理**：1 分钟探针 `lead-probe` 已删（其 p05 因只有 1 个 interval 而 FAIL，属 <2 分钟的脚本限制）；临时锁 `E6-DHL.lock` 已释放；`build/coord-probe.*` 已删。
 - **判定**：**E6 按 P1 口径（5 分钟）通过**；30 分钟仍推迟 P2（D-020）。G1 剩余：E2 的 CSPRNG/schema 记录（D-018/D-028）、TLS1.2 回退后的 E7 LAN（D-026）、A4 跨机、E9。
+
+## 19. 22:10 D-018 / D-026 落地，E2+E6+E7 证据重取
+
+### 19.1 代码
+- **D-018 CSPRNG**：新增 `native/common/include/nycdesk/crypto/random.hpp` + `src/crypto/random.cpp`
+  （Windows `BCryptGenRandom(BCRYPT_USE_SYSTEM_PREFERRED_RNG)`；Linux `getrandom`）；
+  `srp6a.cpp` 的 `a/b/salt` 与 `srp_handshake.cpp` 的防重放 nonce 全部改走该门面；
+  `grep -r "mt19937|random_device" native/common/src` → 0 命中；KAT 固定值注入保留。
+- **D-026 TLS 版本**：`transport::DialTls13` → `DialTls`。首选 1.3-only `SCH_CREDENTIALS`；
+  仅当 `AcquireCredentialsHandle` 返回 `0x80090331/0x8009030E` 时用
+  `SCHANNEL_CRED + SP_PROT_TLS1_2_CLIENT + SCH_USE_STRONG_CRYPTO` 回退；
+  两条路径握手后都复核协议版本、共用 SPKI pin，并向调用方返回 `"1.3"` / `"1.2-legacy"`；
+  host/client 启动行打印实际 `tls=`。
+- **Go 服务端**：`--tls-min` 默认仍 1.3，新增显式 1.2（1.0/1.1 拒绝）；启动日志 `min=` 打实际生效版本；
+  `wire.BuildServerTLSConfig` 下限降到 1.2（拒绝 <1.2）；e2e 改为
+  `TestRealProcessTLS12MinVersionIsExplicitFallback`（1.2 可启动且 TLS1.2 客户端可握手并留 `ver=1.2`；1.1 启动失败）。
+
+### 19.2 证据
+- E2（换源后重跑）：`reports/evidence/p1-e2-srp/20261123-2141/`，`tools/test/smoke-e2e-srp.ps1` **13/13 PASS**。
+- D-018：`reports/evidence/p1-d018-rng/run.log`（实现哈希、零命中、单测、两次 32B 取样 `distinct=1 nonzero=1`）。
+- E7 原生复跑：`reports/evidence/p1-e7/20261123-2143-rerun/`——host/client `tls=1.3`、信令 `ver=1.3`、200/200 有序。
+- E7 Go TLS smoke：`reports/evidence/p1-e7-tls/20261123-2142/`。
+- E6：`p1-5min-b` 的 `verify_longrun.ps1 -RunLog` → **VERDICT PASS**（12 条 PASS 行、`RESULT: ALL PASS`）。
+
+### 19.3 回归
+- MinGW `build/native`：ctest **24/24**；MSVC `build/win_media`：构建通过（产品构建无 ctest 项）。
+- `python tools/ci/runall.py`：**5/5 PASS**（dup **3960**/4000 = 1.79%、contract 21、secret 0、metrics reuse 0.8237）；`--selftest` **10/10**。
+- Go：`go build ./...` + `go test ./...` 全绿。
+
+### 19.4 文档
+- `reports/stage-p1-security-srp.md` §11（D-018 取证）、§12（schema 变更记录：4 可选字段、rev 保持 2）。
+- `reports/stage-p1-g1-exit.md` 更新到 22:10 版：E2/E6/E7 重取证据，E7/A1 写「1.3 优先 + 1809 1.2 回退」，E9 范围含 1.2。
+
+### 19.5 仍未闭环（人类项）
+- **A4 跨机轮**：缺 `.92` 凭据（`NYCDESK_LAN_PASSWORD` 未设、本机无保存凭据）→ 1809 实机 E7 也因此未复跑。
+- **E9** 外部安全评审、**P1-8** 真实注入、**A5** RST 复跑。
+- **dup 余量**：3960/4000（40 tokens），D-030 禁止上调；下次改动前先跑 dupcheck。
+
+## 20. 22:02 检查点：执行体恢复，D-018/D-026 落地，E2 签收
+
+Trae 于 21:45 恢复（WorkBuddy 仍停），21:38–21:45 完成一批关键交付：
+
+| 项 | 结果 | lead 核验 |
+|---|---|---|
+| **D-018 CSPRNG** | ✅ `native/common/src/crypto/random.cpp`：Windows `BCryptGenRandom`（分块防截断）、Linux `getrandom`；`native/common/src` 内 `mt19937/random_device` **零命中**；单测 `srp6a_random_source_is_csprng` 通过；`p1-d018-rng/run.log` 含实现哈希与两次 32B 取样 | 已读代码与证据，**关闭 D-018** |
+| **E2 签收** | ✅ 换源后重跑 `p1-e2-srp/20261123-2141`：双端 `srp_ok`、错码 `AUTH_FAILED`；`smoke-e2e-srp` 13/13 | 判据 + D-018 + schema 记录齐 → **E2 签收**（D-034） |
+| **D-026 TLS1.2 回退** | ✅ `DialTls13`→`DialTls`：1.3-only 失败（0x80090331/0x8009030E）才用 `SCHANNEL_CRED+SP_PROT_TLS1_2_CLIENT+SCH_USE_STRONG_CRYPTO`，共用 pin，返回 `"1.2-legacy"`；Go 服务端新增显式 `-tls-min 1.2`（默认仍 1.3），e2e 验证 1.2 可握手、1.1 拒绝 | 已核代码；**关闭 D-026 的代码半边**，1809 真机未验（缺凭据） |
+| **E7 复跑** | ✅ 第二次尝试 `RESULT: PASS tls=1.3`（host/client 200/200、信令 `ver=1.3`）；**第一次尝试 FAIL**（signaling 日志未 flush 即断言，属脚本竞态，见 F-37） | 采信 PASS；要求脚本加 flush/重试说明 |
+| **A4 / 1809 E7** | ⛔ **阻塞：缺 `.92` 凭据**（`NYCDESK_LAN_PASSWORD` 未设、本机无保存凭据） | **需要用户提供凭据或代为执行**（D-035） |
+
+其余：G1 报告已更新（E2/E6/E7 证据重取，1.3 优先 + 1809 1.2 回退）；`runall` 5/5、selftest 10/10、ctest 24/24；dup 仍 **3960/4000**（余量 40）。

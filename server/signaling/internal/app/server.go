@@ -20,6 +20,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -150,7 +151,12 @@ func Run(ctx context.Context, cfg Config) error {
 		listener = wrapped
 		handshakeTimeout = tlsCfg.HandshakeTimeoutOrDefault()
 		// 日志里的 pin 是**本端**叶子证书的前 8 个 hex，方便与客户端 --tls-pin 人工比对。
-		tlsField = "tls=on min=1.3"
+		// min 打**实际生效**版本：显式 --tls-min 1.2 的 1809 回退部署必须一眼可辨。
+		effectiveMin := tlsCfg.MinVersion
+		if effectiveMin == 0 {
+			effectiveMin = tls.VersionTLS13
+		}
+		tlsField = "tls=on min=" + wire.VersionName(effectiveMin)
 		if pin, pinErr := wire.ServerCertPin(tlsCfg.CertFile); pinErr == nil {
 			tlsField += " pin=" + secure.ShortFingerprint(pin)
 		}
@@ -193,8 +199,8 @@ func Run(ctx context.Context, cfg Config) error {
 				return
 			}
 			if version := wire.ConnectionVersionName(c); version != "" {
-				// 每条连接一行：这是"每次会话都真的跑了 TLS 1.3"的直接证据，
-				// 冒烟脚本与 e2e 都按这一行断言，不靠"配置里有证书"这种间接推断。
+				// 每条连接一行：这是"每次会话都真的跑了 TLS（1.3，或显式 1.2 回退）"
+				// 的直接证据，冒烟脚本与 e2e 都按这一行断言，不靠"配置里有证书"这种间接推断。
 				logger.Printf("tls_session remote=%s ver=%s", remoteText(c.RemoteAddr()), version)
 			}
 			wrapped, wrapErr := wrapConn(c, transport, logger)

@@ -25,6 +25,7 @@ add_library(nycdesk_common STATIC
   src/input/input_pipeline.cpp
   src/input/keymap.cpp
   src/crypto/bignum_vendor.cpp
+  src/crypto/random.cpp
   src/crypto/sha2.cpp
   src/crypto/kdf.cpp
   src/crypto/srp6a.cpp
@@ -35,6 +36,11 @@ add_library(nycdesk_common STATIC
 target_include_directories(nycdesk_common PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+
+# random.cpp 走 BCryptGenRandom（D-018）；bcrypt.lib 由静态库消费者继承。
+if(WIN32)
+  target_link_libraries(nycdesk_common PUBLIC bcrypt)
+endif()
 
 target_compile_options(nycdesk_common PRIVATE -Wall -Wextra -Wpedantic)
 if(NYCDESK_WERROR)

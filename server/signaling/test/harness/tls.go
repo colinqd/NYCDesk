@@ -6,8 +6,9 @@
 //	证书生成若各写一份，两处必然漂移（一份用 1.3、一份忘了配 CA，结论就不一致）；
 //	而且 devcert.Generate 每次都要生成 RSA/ECDSA 密钥，重复代码还会放大测试耗时。
 //
-// 纪律：本包只被 _test.go 引用。这里的 `LegacyClientTLSConfig12` 是**反证测试专用**
-// （用来证明服务端真的拒绝 TLS 1.2），生产客户端只走 internal/secure.NewClientConfig。
+// 纪律：本包只被 _test.go 引用。这里的 `LegacyClientTLSConfig12` 是**反证/回退测试专用**
+// （默认 1.3 服务端拒绝它；显式 `--tls-min 1.2` 的 1809 回退服务端接受它），
+// 生产客户端只走 internal/secure.NewClientConfig。
 package harness
 
 import (
@@ -85,10 +86,11 @@ func (f *TLSFixture) ClientTLSConfigWithPin(t *testing.T, pinCSV string) *tls.Co
 	return cfg
 }
 
-// LegacyClientTLSConfig12 只支持到 TLS 1.2 的客户端配置（**反证测试专用**）。
+// LegacyClientTLSConfig12 只支持到 TLS 1.2 的客户端配置（**反证/回退测试专用**）。
 //
 // 它绕过 secure.NewClientConfig（后者拒绝 MinVersion<1.3），因为这里要复现的正是
-// 「一个老客户端」——它的存在就是为了让服务端的 1.3 强制被证明为有效。
+// 「一个老客户端」：默认配置下它必须被拒（证明 1.3 强制有效），
+// 显式 `--tls-min 1.2` 下它必须能握手（证明 1809 回退路径可用，D-026）。
 func (f *TLSFixture) LegacyClientTLSConfig12(t *testing.T) *tls.Config {
 	t.Helper()
 	pool, err := f.Bundle.RootPool()

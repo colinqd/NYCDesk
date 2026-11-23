@@ -189,7 +189,7 @@ func TestTLSListenerRejectsPlaintextClient(t *testing.T) {
 	}
 }
 
-func TestBuildServerTLSConfigRefusesDowngrade(t *testing.T) {
+func TestBuildServerTLSConfigRefusesBelowTLS12(t *testing.T) {
 	fixture := harness.NewTLSFixture(t)
 	cases := []struct {
 		name string
@@ -197,7 +197,6 @@ func TestBuildServerTLSConfigRefusesDowngrade(t *testing.T) {
 	}{
 		{name: "TLS 1.0", cfg: wire.TLSConfig{CertFile: fixture.CertFile, KeyFile: fixture.KeyFile, MinVersion: tls.VersionTLS10}},
 		{name: "TLS 1.1", cfg: wire.TLSConfig{CertFile: fixture.CertFile, KeyFile: fixture.KeyFile, MinVersion: tls.VersionTLS11}},
-		{name: "TLS 1.2", cfg: wire.TLSConfig{CertFile: fixture.CertFile, KeyFile: fixture.KeyFile, MinVersion: tls.VersionTLS12}},
 		{name: "缺证书", cfg: wire.TLSConfig{KeyFile: fixture.KeyFile}},
 		{name: "缺私钥", cfg: wire.TLSConfig{CertFile: fixture.CertFile}},
 		{name: "证书不存在", cfg: wire.TLSConfig{CertFile: "no-such-cert.pem", KeyFile: fixture.KeyFile}},
@@ -216,6 +215,16 @@ func TestBuildServerTLSConfigRefusesDowngrade(t *testing.T) {
 	}
 	if ok.MinVersion != tls.VersionTLS13 {
 		t.Fatalf("零值 MinVersion 应默认为 TLS 1.3，实际 0x%04x", ok.MinVersion)
+	}
+	// D-026：显式 1.2 合法（Win10 1809 / Server 2019 回退），但不是默认值。
+	legacy, err := wire.BuildServerTLSConfig(wire.TLSConfig{
+		CertFile: fixture.CertFile, KeyFile: fixture.KeyFile, MinVersion: tls.VersionTLS12,
+	})
+	if err != nil {
+		t.Fatalf("显式 MinVersion=1.2 应被接受（1809 回退）：%v", err)
+	}
+	if legacy.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("显式 1.2 应原样生效，实际 0x%04x", legacy.MinVersion)
 	}
 }
 

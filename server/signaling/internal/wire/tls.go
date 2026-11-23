@@ -23,9 +23,10 @@ import (
 // 当"装饰器"来验收的前提（v1.1 D2）。
 //
 // 三条硬约束：
-//  1. **只允许 TLS 1.3**：`MinVersion < VersionTLS13` 在构造期就报错，
-//     不做「自动降级」。降级放行是最危险的默认值：一旦允许 1.2，
-//     攻击者可以通过降级探测把连接压到有已知弱点的套件上。
+//  1. **默认只允许 TLS 1.3**：`MinVersion` 的零值即 1.3；显式 1.2 仅供
+//     Win10 1809 / Server 2019 这类没有 TLS 1.3 的部署（D-026）。
+//     `< 1.2`（1.0/1.1）在构造期就报错；服务端从不"自动降级"——
+//     只有显式配置 1.2 时才放开 1.2。
 //  2. **默认拒绝明文**：开启 TLS 后，Accept 出来的连接首字节不是 TLS handshake
 //     record 时立刻关闭（`ErrPlaintext`）。不做这一步的话，「明文客户端连上 TLS 端口」
 //     的失败会表现为握手阶段的一堆 SSL 错误，运维看到的日志是
@@ -50,12 +51,13 @@ const tlsRecordHandshake byte = 0x16
 // 「握手失败」——前者要人去看是不是有个旧客户端没升级，后者才是证书/套件问题。
 var ErrPlaintext = errors.New("wire: 明文连接被拒绝（该端口要求 TLS）")
 
-// TLSConfig 服务端 TLS 参数（P1-1 冻结签名：CertFile/KeyFile/MinVersion/RequireClientCert）。
+// TLSConfig 服务端 TLS 参数（CertFile/KeyFile/MinVersion/RequireClientCert）。
 type TLSConfig struct {
 	// CertFile / KeyFile 服务端证书与私钥（PEM）。两者必须同时提供。
 	CertFile string
 	KeyFile  string
-	// MinVersion 最低 TLS 版本，0 = tls.VersionTLS13；小于 1.3 一律拒绝。
+	// MinVersion 最低 TLS 版本，0 = tls.VersionTLS13；低于 1.2 一律拒绝
+	// （1.2 仅在 1809 回退部署里显式设置）。
 	MinVersion uint16
 	// RequireClientCert 要求客户端出示证书（**只要求出示，不做链校验**）。
 	// P1 恒为 false，除非未来引入设备证书才有意义。
@@ -84,8 +86,8 @@ func BuildServerTLSConfig(cfg TLSConfig) (*tls.Config, error) {
 	if minVersion == 0 {
 		minVersion = tls.VersionTLS13
 	}
-	if minVersion < tls.VersionTLS13 {
-		return nil, fmt.Errorf("wire: 只允许 TLS 1.3，拒绝 MinVersion=%s（不得降级到 1.0/1.1/1.2）", VersionName(minVersion))
+	if minVersion < tls.VersionTLS12 {
+		return nil, fmt.Errorf("wire: 最低 TLS 版本不得低于 1.2，拒绝 MinVersion=%s（1.0/1.1 不支持）", VersionName(minVersion))
 	}
 	pair, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
 	if err != nil {
@@ -144,7 +146,7 @@ func firstPEMCertificate(raw []byte) ([]byte, error) {
 //   - 每条新连接的**首字节**做 TLS record 检查（见 firstByteGuard），明文直接关闭；
 //   - 拒绝不影响 Accept 循环：一个扫描器连上来不会把服务打停（只记 OnReject）。
 //
-// 失败（证书缺失/MinVersion<1.3）在构造期返回错误：让 `--tls-min 1.2` 这类
+// 失败（证书缺失/MinVersion<1.2）在构造期返回错误：让 `--tls-min 1.1` 这类
 // 误配置**在启动时**失败，而不是等到第一个客户端连进来才发现。
 func NewTLSListener(inner net.Listener, cfg TLSConfig) (net.Listener, error) {
 	if inner == nil {

@@ -1,5 +1,6 @@
 // 原生信令客户端：把 Go 信令服务（server/signaling）的 register/lookup/connect/
-// candidate/ping 五条消息用**同一条 TLS 1.3 NDJSON 连接**讲完。
+// candidate/ping 五条消息用**同一条 TLS NDJSON 连接**讲完（1.3 优先，旧 Schannel
+// 回退 1.2-legacy，见 transport/tls.hpp 与 D-026）。
 //
 // 分层：
 //   - 传输是 transport::Socket（TLS 是平台实现，见 transport/tls.hpp）；
@@ -39,7 +40,7 @@ class Client {
   Client(const Client&) = delete;
   Client& operator=(const Client&) = delete;
 
-  // TLS 1.3 + SPKI pin 建连；失败时不会留下半开 socket。
+  // TLS（1.3 优先 / 1.2-legacy 回退）+ SPKI pin 建连；失败时不会留下半开 socket。
   Status Dial(const DialOptions& options);
 
   Status Register(const protocol::SignalingRegister& request, protocol::SignalingRegisterReply* reply);
@@ -55,6 +56,9 @@ class Client {
   void Close();
   bool connected() const noexcept { return socket_ != nullptr; }
 
+  // 最近一次 Dial 的协商版本："1.3" / "1.2-legacy"（未连上时为空）；供启动日志留证。
+  const std::string& tls_version() const noexcept { return tls_version_; }
+
  private:
   // body 为已编码的 JSON 对象文本；reply_id 是调用方期望的回复 id，
   // 收到 SignalingError 时填 last_error_ 并返回 Status::Internal（错误码在 last_error().code）。
@@ -65,6 +69,7 @@ class Client {
 
   std::unique_ptr<transport::Socket> socket_;
   std::string rx_;
+  std::string tls_version_;
   protocol::SignalingError last_error_{};
   std::mutex mu_;
 };

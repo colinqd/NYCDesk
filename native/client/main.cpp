@@ -584,9 +584,9 @@ int main(int argc, char** argv) {
     }
     CopyHost(config.endpoint.host, sizeof(config.endpoint.host), best->addr.c_str());
     config.endpoint.port = best->port;
-    std::printf("pairing_ok pair_code=%s device_id=%s candidate=%s:%u tls=1.3\n", pair_code.c_str(),
+    std::printf("pairing_ok pair_code=%s device_id=%s candidate=%s:%u tls=%s\n", pair_code.c_str(),
                 reply.device.device_id.c_str(), config.endpoint.host,
-                static_cast<unsigned>(config.endpoint.port));
+                static_cast<unsigned>(config.endpoint.port), client.tls_version().c_str());
     std::fflush(stdout);
 
     // connect 只是把「这次会话选择了哪个设备」记到服务器；真正的会话仍是下面直连的那条 TCP。

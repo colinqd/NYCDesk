@@ -32,10 +32,10 @@ func Main(program string, argv []string) int {
 	heartbeat := flags.Duration("heartbeat-timeout", 0, "心跳超时（0 = 协议默认 3s×3）")
 	sweep := flags.Duration("sweep-interval", 0, "Sweep 周期（0 = 默认 200ms）")
 
-	// --- P1-1 传输安全（TLS 1.3 only） ---
-	tlsCert := flags.String("tls-cert", "", "服务端证书 PEM（与 --tls-key 同时提供则开启 TLS 1.3）")
+	// --- P1-1 传输安全（TLS 1.3 优先；1.2 仅 1809 回退，D-026） ---
+	tlsCert := flags.String("tls-cert", "", "服务端证书 PEM（与 --tls-key 同时提供则开启 TLS）")
 	tlsKey := flags.String("tls-key", "", "服务端私钥 PEM")
-	tlsMin := flags.String("tls-min", "1.3", "最低 TLS 版本（只接受 1.3；1.0/1.1/1.2 一律拒绝启动）")
+	tlsMin := flags.String("tls-min", "1.3", "最低 TLS 版本（默认 1.3；仅 Win10 1809 部署可显式设 1.2；1.0/1.1 一律拒绝）")
 	requireTLS := flags.Bool("require-tls", false, "强制要求 TLS：未提供证书时启动失败（生产应打开）")
 	insecurePlaintext := flags.Bool("insecure-plaintext", false,
 		"允许在非 loopback 地址上以明文监听（仅限受控内网调试，会打印 WARN）")
@@ -122,16 +122,17 @@ func Main(program string, argv []string) int {
 
 // parseTLSMinVersion 把 `--tls-min` 解析成 tls 常量。
 //
-// **只接受 1.3**：这个 flag 存在的目的不是"让用户选版本"，而是让
-// 「把 --tls-min 改成 1.2」这条反证能**在启动时立刻报错**。
-// 若允许 1.2，整个 P1-1 的 TLS 1.3 强制就退化成一个默认值而不是约束。
+// 默认 1.3（D-026）。显式 1.2 只用于 Win10 1809 / Server 2019 这类 Schannel 没有
+// TLS 1.3 的部署；1.0/1.1/SSL 一律拒绝——1.2 是"旧 OS 的回退下限"，不是可自由下调的默认值。
 func parseTLSMinVersion(text string) (uint16, error) {
 	trimmed := strings.ToLower(strings.TrimSpace(text))
 	switch trimmed {
 	case "", "1.3", "tls1.3", "tlsv1.3", "13":
 		return tls.VersionTLS13, nil
+	case "1.2", "tls1.2", "tlsv1.2", "12":
+		return tls.VersionTLS12, nil
 	default:
-		return 0, fmt.Errorf("--tls-min=%q 被拒绝：只允许 TLS 1.3（不支持降级到 1.0/1.1/1.2）", text)
+		return 0, fmt.Errorf("--tls-min=%q 被拒绝：只允许 1.3（默认）或 1.2（Win10 1809 回退）；1.0/1.1 不支持", text)
 	}
 }
 

@@ -42,8 +42,9 @@ Status Client::Dial(const DialOptions& options) {
   endpoint.host[copy_length] = '\0';
   endpoint.port = options.port;
   transport::Socket* socket = nullptr;
-  const Status status =
-      transport::DialTls13(endpoint, options.spki_pin_sha256_hex, options.timeout_ms, &socket);
+  tls_version_.clear();
+  const Status status = transport::DialTls(endpoint, options.spki_pin_sha256_hex, options.timeout_ms, &socket,
+                                           &tls_version_);
   if (!IsOk(status) || socket == nullptr) {
     return IsOk(status) ? Status::IoError : status;
   }

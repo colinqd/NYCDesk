@@ -1,0 +1,9 @@
+port=58150
+srp_ok method=srp6a group=rfc5054-2048 role=host peer=nycdesk-client
+input_rx {"kind":"Key","seq":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":1,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":2,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":3,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":4,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_stats applied=6 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"host":"done","handled":5,"received":7,"sent":7,"reconnects":0}

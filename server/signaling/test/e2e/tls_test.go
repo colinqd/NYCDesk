@@ -136,25 +136,52 @@ func TestRealProcessTLSMode(t *testing.T) {
 	}
 }
 
-// TestRealProcessRefusesTLS12MinVersion 是反证：把 --tls-min 改成 1.2 必须**启动即失败**。
-//
-// 这条是 P1-1 验收里明确要求"必须能修红"的检查项：只要有人把 MinVersion 的
-// 校验放开成"警告并降级"，本用例立刻失败。
-func TestRealProcessRefusesTLS12MinVersion(t *testing.T) {
+// TestRealProcessTLS12MinVersionIsExplicitFallback 覆盖 D-026 的两半：
+//   - `--tls-min 1.2` 必须**能启动**，且真进程里 TLS 1.2 客户端能完成握手，
+//     日志同时留下 min=1.2 与 ver=1.2（1809 回退路径确实可用）；
+//   - `--tls-min 1.1` 仍必须启动即失败：1.2 是下限，不是可随意下调的默认值。
+func TestRealProcessTLS12MinVersionIsExplicitFallback(t *testing.T) {
 	fixture := harness.NewTLSFixture(t)
+	server := startRealServer(t,
+		"-tls-cert", fixture.CertFile,
+		"-tls-key", fixture.KeyFile,
+		"-tls-min", "1.2",
+		"-require-tls",
+		"-heartbeat-timeout", "30s",
+		"-sweep-interval", "200ms",
+	)
+	logText := server.logText(t)
+	for _, needle := range []string{"tls=on", "min=1.2"} {
+		if !strings.Contains(logText, needle) {
+			t.Fatalf("启动日志缺少 %q，实际：\n%s", needle, logText)
+		}
+	}
+	conn, err := wire.DialTLS(server.addr, fixture.LegacyClientTLSConfig12(t), 5*time.Second)
+	if err != nil {
+		t.Fatalf("--tls-min 1.2 下 TLS 1.2 客户端应能握手：%v", err)
+	}
+	_ = conn.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !strings.Contains(server.logText(t), "ver=1.2") {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(server.logText(t), "ver=1.2") {
+		t.Fatalf("日志应留下 ver=1.2 的会话证据，实际：\n%s", server.logText(t))
+	}
+
 	output, exitErr := runServerExpectFailure(t,
 		"-listen", "127.0.0.1:0",
 		"-tls-cert", fixture.CertFile,
 		"-tls-key", fixture.KeyFile,
-		"-tls-min", "1.2",
+		"-tls-min", "1.1",
 	)
 	if exitErr == nil {
-		t.Fatalf("--tls-min 1.2 必须启动失败，实际进程正常退出；输出：\n%s", output)
+		t.Fatalf("--tls-min 1.1 必须启动失败，实际进程正常退出；输出：\n%s", output)
 	}
-	if !strings.Contains(output, "只允许 TLS 1.3") {
-		t.Fatalf("失败原因应是拒绝降级，实际输出：\n%s", output)
+	if !strings.Contains(output, "1.0/1.1 不支持") {
+		t.Fatalf("失败原因应指出 1.0/1.1 不支持，实际输出：\n%s", output)
 	}
-	t.Logf("tls_min_1.2_refused exit=%v", exitErr)
+	t.Logf("tls_min_1.2_started tls_min_1.1_refused exit=%v", exitErr)
 }
 
 // TestRealProcessRequireTLSWithoutCertFails 覆盖"要求 TLS 但没给证书"。

@@ -86,6 +86,7 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/input/input_pipeline.cpp
   ${NYCDESK_COMMON_DIR}/src/input/keymap.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/bignum_vendor.cpp
+  ${NYCDESK_COMMON_DIR}/src/crypto/random.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/sha2.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/kdf.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/srp6a.cpp
@@ -98,7 +99,7 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/media/bmp.cpp
   ${NYCDESK_COMMON_DIR}/src/media/quality.cpp
   # E7：信令客户端只被 host/client 两个薄壳使用（平台中立，但依赖 tls.hpp 的
-  # DialTls13），因此只进 win_media 这份列表，不进 native/common（MinGW 测试不链接它）。
+  # DialTls），因此只进 win_media 这份列表，不进 native/common（MinGW 测试不链接它）。
   ${NYCDESK_COMMON_DIR}/src/signaling/signaling_client.cpp
 )
 target_include_directories(nycdesk_common PUBLIC ${NYCDESK_COMMON_INCLUDE})
@@ -141,6 +142,8 @@ target_link_libraries(nycdesk_win_media
     # E7 TLS 1.3：secur32 是 SSPI/Schannel 的入口（AcquireCredentialsHandleW 等），
     # crypt32 提供 X509_PUBLIC_KEY_INFO 的 DER 编码（SPKI pin 计算）。
     secur32 crypt32
+    # bcrypt：SRP 的 a/b/salt 走 BCryptGenRandom（D-018，common/src/crypto/random.cpp）。
+    bcrypt
 )
 
 # ---------------------------------------------------------------------------

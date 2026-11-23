@@ -8,9 +8,9 @@ import (
 // launch 内部用例（package app，白盒）：flag 解析与"明文护栏"是本任务新增的
 // **决策点**，它们的边界不能只靠 e2e 子进程用例间接覆盖（那样要起进程、还慢）。
 
-func TestParseTLSMinVersionAcceptsOnly13(t *testing.T) {
-	accepted := []string{"", " ", "1.3", "TLS1.3", "tlsv1.3", "13"}
-	for _, text := range accepted {
+func TestParseTLSMinVersionAccepts13AndExplicit12(t *testing.T) {
+	accepted13 := []string{"", " ", "1.3", "TLS1.3", "tlsv1.3", "13"}
+	for _, text := range accepted13 {
 		version, err := parseTLSMinVersion(text)
 		if err != nil {
 			t.Fatalf("--tls-min=%q 应被接受：%v", text, err)
@@ -19,10 +19,21 @@ func TestParseTLSMinVersionAcceptsOnly13(t *testing.T) {
 			t.Fatalf("--tls-min=%q 解析成 0x%04x，期望 TLS 1.3", text, version)
 		}
 	}
-	rejected := []string{"1.0", "1.1", "1.2", "tls1.2", "12", "ssl3", "garbage", "1.4"}
+	// D-026：显式 1.2 供 Win10 1809 部署使用（Schannel 无 1.3）。
+	accepted12 := []string{"1.2", "TLS1.2", "tlsv1.2", "12"}
+	for _, text := range accepted12 {
+		version, err := parseTLSMinVersion(text)
+		if err != nil {
+			t.Fatalf("--tls-min=%q 应被接受（1809 回退）：%v", text, err)
+		}
+		if version != tls.VersionTLS12 {
+			t.Fatalf("--tls-min=%q 解析成 0x%04x，期望 TLS 1.2", text, version)
+		}
+	}
+	rejected := []string{"1.0", "1.1", "tls1.1", "11", "ssl3", "garbage", "1.4"}
 	for _, text := range rejected {
 		if _, err := parseTLSMinVersion(text); err == nil {
-			t.Fatalf("--tls-min=%q 必须被拒绝（不允许降级）", text)
+			t.Fatalf("--tls-min=%q 必须被拒绝（不允许降到 1.2 以下）", text)
 		}
 	}
 }
@@ -51,7 +62,7 @@ func TestMainRejectsInvalidSecurityFlags(t *testing.T) {
 		{name: "只给证书不给私钥", argv: []string{"-tls-cert", "cert.pem"}},
 		{name: "只给私钥不给证书", argv: []string{"-tls-key", "key.pem"}},
 		{name: "要求 TLS 但无证书", argv: []string{"-require-tls"}},
-		{name: "TLS 版本 1.2", argv: []string{"-tls-cert", "c", "-tls-key", "k", "-tls-min", "1.2"}},
+		{name: "TLS 版本 1.1", argv: []string{"-tls-cert", "c", "-tls-key", "k", "-tls-min", "1.1"}},
 		{name: "公网地址明文监听", argv: []string{"-listen", "0.0.0.0:0"}},
 	}
 	for _, tc := range cases {
