@@ -524,6 +524,13 @@ Status DialTls13(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex,
   if (status != SEC_E_OK) {
     std::fprintf(stderr, "tls: AcquireCredentialsHandle(SCH_CREDENTIALS) 失败 0x%08lX\n",
                  static_cast<unsigned long>(status));
+    // 1809/Server 2019 的 Schannel 没有 TLS 1.3：只给 1.3 就会报算法不匹配，
+    // 用户只看到 0x80090331 无从判断。这里给出可执行的结论，而不是让他去查错误码。
+    if (status == SEC_E_ALGORITHM_MISMATCH || status == SEC_E_NO_CREDENTIALS) {
+      std::fprintf(stderr,
+                   "tls: 该系统不支持 TLS 1.3（Win10 1903 之前 / Server 2019 及更早的 Schannel 无此算法）；"
+                   "信令路径不适用于本机，媒体/输入仍可走明文 TCP\n");
+    }
     ::closesocket(handle);
     return Status::IoError;
   }
