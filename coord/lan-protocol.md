@@ -64,3 +64,6 @@
 
 A4 完成后，G1 第 1 条只剩：`E1–E6` 在 **LAN-1/LAN-2** 的结论 + 未验证项（Linux / 硬编 / Flutter）显式缺席。
 本文不改变 E1–E6 的判据，只规定「在哪里跑、证据怎么留」。
+> **注意（16:30 检查点）**：`tools/lan-test/a4-cross-runner.ps1` 的 longrun 轮默认 `LongrunSeconds=300`（5 分钟）。
+> 那只是**跨机连通性 smoke**，**不能**作为 A4-E6 证据；A4-E6 必须是 `-Minutes 30`（≥1800s）并按 `e6-protocol.md` 落 `run.log`。
+> 若先用 5 分钟验证跨机媒体链路，请在报告中明确写「smoke，不计 E6」。

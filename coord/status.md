@@ -245,3 +245,8 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | E6 复跑 | 🟡 **进行中**：`loopback-30min-b` 16:09:30 启动，预计 16:39 结束；已追认锁 + D-017 豁免条件 | `coord/locks/E6-DHL.lock` |
 | E8 残留 | 🟡 contract GBK 崩溃（D-014）；`--selftest` 待重跑；dup 余量薄（318），新增重复需随手消 | 同上 |
 | A4（LAN 双机同项） | 🟡 **部分**：13:30 跨机回声/信令 ✅；16:15 `.92` 自环（目标机能力）✅；**跨机媒体/输入/长稳 ❌**——`.92` 自环不构成 A4 | `audit F-24`；`reports/evidence/p1-lan-a4/20261123-161500-lan/summary.txt:3` |
+
+### 10.5 16:30 检查点
+- `tools/lan-test/a4-cross-runner.ps1` 已起草（16:29，默认 `-DryRun:$true`）：media（.92 host→本机 client，300 帧）、input（本机 host echo-only←.92 client）、longrun（默认 300s）。**300s 只是跨机 smoke，不等于 A4-E6（需 1800s）**，已写入 `lan-protocol.md` 脚注。
+- E6 本机 `loopback-30min-b` 仍在跑（16:09:30 起，约 20.5/30 分钟）；后台核验任务 `pwsh-a4c30d12416e49cc` 等待中。
+- `reports/stage-p1-gates.md` 有增量修改（未提交），门禁口径 P3 待修。
