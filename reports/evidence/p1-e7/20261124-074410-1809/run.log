@@ -1,0 +1,19 @@
+﻿07:44:10.354 job.cmd backed up -> d:\MyProg\NYCDesk\reports\evidence\p1-e7\20261124-074410-1809\job.cmd.before.cmd
+07:44:10.364 pin=13b830e3148c1e52f12c143953633c56534352046f190b32e758ebe0052489b5
+07:44:10.643 signaling_ready pid=32616
+07:44:10.937 host: pair_code=805594 device_id=nycdesk-host-660429766544700 candidate=192.168.110.228:47777 signaling=192.168.110.228:39000 tls=1.3
+07:44:11.195 schtasks: SUCCESS: Attempted to run the scheduled task "NYCDesk_env".
+07:44:11.810 client: tls: 本机 Schannel 无 TLS 1.3（0x80090331，Win10 1903 之前 / Server 2019）；回退 TLS 1.2 强加密，仍强制 SPKI pin
+07:44:11.812 client: pairing_ok pair_code=805594 device_id=nycdesk-host-660429766544700 candidate=192.168.110.228:47777 tls=1.2-legacy
+07:44:11.813 client: signaling_connect session=nycdesk-sess-742244898065200
+07:44:11.815 client: {"client":"done","sent":50,"received":50,"ordered":true,"rtt_us":{"p50":4924,"p95":5823,"max":5823},"reconnects":0,"timeouts":0}
+07:44:11.815 client: exit=0
+07:44:11.817 client: exit=0 
+07:44:11.839 signaling: signaling 2026/11/24 07:44:10 tls_session remote=192.168.110.228:62181 ver=1.3
+07:44:11.841 signaling: signaling 2026/11/24 07:44:11 tls_session remote=192.168.110.91:57452 ver=1.2
+07:44:11.846 [PASS] client_tls_1_2_legacy
+07:44:11.848 [PASS] client_received_50
+07:44:11.849 [PASS] host_tls_1_3
+07:44:11.850 [PASS] signaling_saw_1_2
+07:44:11.851 RESULT: PASS D-026 1.2-legacy on Win10 1809 real machine
+07:44:12.230 job.cmd restored

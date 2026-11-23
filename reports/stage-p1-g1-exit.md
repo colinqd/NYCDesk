@@ -1,12 +1,12 @@
 # Stage P1 · G1 出口清单（lead 复核版）
 
-> **结论：E1–E8 的代码与可复算证据项全部达成；G1 仍差 3 项外部/人工闭环。**
-> 已闭环：E1–E8 判据、D-018（SRP 走平台 CSPRNG）、D-026（TLS 1.3 优先 + 1809 的 1.2-legacy 回退）、
+> **结论：E1–E8 的代码与可复算证据项全部达成；A4 跨机轮已闭环（2026-11-24）；G1 仍差 2 项外部/人工闭环。**
+> 已闭环：E1–E8 判据、A4 跨机 media/input/SRP、**1809 实机 1.2-legacy**、D-018（SRP 走平台 CSPRNG）、D-026（TLS 1.3 优先 + 1809 的 1.2-legacy 回退）、
 > 双工具链构建、24 项单测、5 道门禁、E2/E6/E7 本轮复跑。
-> 未闭环：**A4 跨机轮（缺 `.92` 凭据）**、**E9 外部安全评审排期**、**P1-8 真实注入人工确认**。
+> 未闭环：**E9 外部安全评审排期**、**P1-8 真实注入人工确认**；另 A5「不产生 RST」复跑缺证。
 > 按裁决推迟 P2：Linux、30 分钟长稳、Flutter 壳/产品 APK、P1-9 结构化观测。
 >
-> 生成：2026-11-23 22:10（Asia/Shanghai）；基线：`coord/status.md` §16–§19 + 本轮原始证据。
+> 生成：2026-11-23 22:10（Asia/Shanghai）；**2026-11-24 08:10 更新 A4**；基线：`coord/status.md` §16–§23 + 本轮原始证据。
 > 读法：✅ = 有原始证据且满足判据；🟡 = 部分/受阻；⛔ = 未做。
 
 ---
@@ -21,7 +21,7 @@
 | **E4** | 键鼠可控无错位 | 本机 `--input-selftest` 15/15；`.92` 同项 15/15；Android 5 条 Input 6 项断言 | ✅ | 真实注入见 P1-8 |
 | **E5** | 降级可见；1809 WGC 失败须 `capture_degraded=true` 且画面可见 | `.92` host：WGC `NotSupported` → **dxgi**，`capture_degraded=1`，`frames=90 dropped=0`，BMP 1920×1080；强制 `--capture gdi` 补轮 28.1fps | ✅ | 降级链与状态行同轮可见 |
 | **E6** | 5min、无重连风暴、RSS 漂移 <5%、fps p05 ≥20 | `reports/evidence/p1-longrun/p1-5min-b/`：300s / 8997 tx / 8996 rx / p05 30 / 捕获失败 0 / host 漂移 **1.44%**、client **0.28%** / reconnects 0；`run.log` 含 `RESULT: ALL PASS` + 12 条 PASS；`coord/verify_longrun.ps1 -RunLog` → **VERDICT PASS** | ✅ | 30min 按 §12 推迟 P2 |
-| **E7** | 信令建会话；1.3 优先，1809 回退 1.2-legacy（D-026） | 原生复跑 `reports/evidence/p1-e7/20261123-2143-rerun/`：host/client `tls=1.3`、信令 `ver=1.3`、200/200 有序；Go TLS smoke `reports/evidence/p1-e7-tls/20261123-2142/`；错 pin/明文反证沿用 `p1-e7` 旧证据 | ✅ | 1.2-legacy 代码路径 + e2e（`TestRealProcessTLS12MinVersionIsExplicitFallback`）已验；**1809 实机未复跑**（A4 缺凭据） |
+| **E7** | 信令建会话；1.3 优先，1809 回退 1.2-legacy（D-026） | 原生复跑 `reports/evidence/p1-e7/20261123-2143-rerun/`：host/client `tls=1.3`、信令 `ver=1.3`、200/200 有序；Go TLS smoke `reports/evidence/p1-e7-tls/20261123-2142/`；错 pin/明文反证沿用 `p1-e7` 旧证据 | ✅ | 1.2-legacy 代码路径 + e2e（`TestRealProcessTLS12MinVersionIsExplicitFallback`）已验；**1809 实机 ✅**（2026-11-24：`.91` client 回退 `tls=1.2-legacy`、50/50 有序；服务端 `-tls-min 1.2` 日志 `ver=1.2`，本机 host 仍 `1.3`） |
 | **E8** | `runall` 全 PASS + `--selftest` ≥10/10 | 本轮：5/5 PASS（dup **3960**/4000 = 1.79%、contract 21、secret 0、metrics reuse 0.8237）；selftest 10/10；ctest **24/24**（MinGW；MSVC 产品构建 0 测试项） | ✅ | dup 旧冲突已裁决（D-013 排除 hil/spike 脚手架） |
 | **E9** | 外部安全评审排期 + IPC 预研过审 | 只有评审清单，无评审方/窗口/范围签字 | ⛔ | 人类项；范围含 TLS 1.2 回退路径 |
 
@@ -45,7 +45,7 @@
 | **A1** | Windows Schannel / Linux P2 / SRP 应用层 / 禁自研 | D8 文本；1.3 优先 + 1809 回退 1.2（D-026）；SRP 复用 crypto 原语 | ✅ | 自研 bignum/SHA 待 E9 评审 |
 | **A2** | E3 以 SSIM 为主判据 | 0.9985/0.9986 | ✅ | |
 | **A3** | 捕获先探测后降级 | 本机 WGC/DXGI→GDI；`.92` WGC→dxgi | ✅ | |
-| **A4** | loopback + LAN 双机同项各一轮 | loopback 全项 ✅；`.92` 自环 E1–E5 ✅；**跨机轮未跑** | 🟡 | 缺 `.92` 登录凭据（本机无保存凭据、`NYCDESK_LAN_PASSWORD` 未设）；自环不构成 A4（F-24） |
+| **A4** | loopback + LAN 双机同项各一轮 | loopback 全项 ✅；`.92` 自环 E1–E5 ✅；**跨机轮 ✅**：media 300 帧/`dropped=0`/`decode_errors=0`/BMP 1920×1080、input 15/15 `mismatches=0`、SRP good `srp_ok`+90 帧 / bad `AUTH_FAILED` | ✅ | `.92` 现 IP **192.168.110.91**（Win10 **1809** build 17763）；证据 `reports/evidence/p1-lan-a4-cross/20261124-*`；input 首轮失败为计划任务实例竞态，单跑重试通过 |
 | **A5** | 达上限先 drain 再关，无 RST | `host_runner.cpp` 释放键后一次 Tick 再 Close | 🟡 | 无「不产生 RST」复跑证据 |
 
 ---
@@ -57,17 +57,17 @@
 | **E9 外部安全评审** | 评审方/窗口/范围落纸，范围 `crypto/`+`transport/`（含 1.2-legacy 路径） | ⛔ 未启动 |
 | **E9 IPC 预研文档** | 服务/凭据 IPC 预研过审 | ⛔ 未见落盘 |
 | **P1-8 真实注入** | 去 `--echo-only` 真实 `SendInput`，须无人使用且在人在场时执行 | ⛔ 待人工 |
-| **A4 `.92` 跨机轮** | `.92` host ↔ 本机 client（media/input/5min）；runner 已就绪 `tools/lan-test/a4-cross-runner.ps1`（默认本机 host 47777 ← `.92` client，避开 `.92` 入站） | ⛔ 缺凭据 |
+| **A4 `.92` 跨机轮** | 本机 host 47777 ← `.92` client（避开 `.92` 入站）；media/input 由 `tools/lan-test/a4-cross-runner.ps1` 跑，SRP good/bad 为直连取证 | ✅ 2026-11-24 完成 |
 | **Linux** | **Linux 未验证，推迟 P2** | 不计入 |
-| **Win10 1809 下限** | WGC 需 1903+；1809 用 DXGI/GDI 降级；信令 1809 走 1.2-legacy，服务端需显式 `--tls-min 1.2`（D-026） | 已实现，实机未复跑 |
+| **Win10 1809 下限** | WGC 需 1903+；1809 用 DXGI/GDI 降级；信令 1809 走 1.2-legacy，服务端需显式 `--tls-min 1.2`（D-026） | 已实现；**1809 实机已验证 1.2-legacy**（2026-11-24） |
 | **Flutter/产品 APK** | P2 | 不计入 |
 
 ---
 
-## 不得记绿清单（截至 22:10）
+## 不得记绿清单（截至 2026-11-24 08:10）
 
-1. **A4 跨机轮**：`.92` 自环 ≠ 跨机；缺凭据，未执行。
-2. **1809 实机 E7**：1.2-legacy 代码路径与 e2e 已验，但 `.92` 上的真机信令未复跑（同一凭据阻塞）。
+1. ~~**A4 跨机轮**：`.92` 自环 ≠ 跨机；缺凭据，未执行。~~ → **已闭环**：跨机 media/input/SRP 三组原始证据见 `p1-lan-a4-cross/20261124-*`。跨机轮**未跑** 5min 长稳，长稳仍只认 loopback `p1-5min-b`。
+2. ~~**1809 实机 E7**：1.2-legacy 代码路径与 e2e 已验，但 `.92` 上的真机信令未复跑。~~ → **已闭环 2026-11-24**：`p1-e7/20261124-074410-1809/`，`.91` client `tls=1.2-legacy` + 50/50；服务端 `ver=1.2`、本机 host `1.3`。
 3. **A5**：无「达上限不产生 RST」的复跑证据。
 4. **E9 / IPC**：评审未排期。
 5. **P1-8 真实注入**：现有一律 `--echo-only`。
@@ -90,6 +90,50 @@
 | 启动日志 | `native/client/main.cpp`、`native/host/main.cpp` | `tls=1.3` 改为实际版本（可为 `tls=1.2-legacy`） |
 | Go 服务端 | `server/signaling/internal/app/launch.go`、`internal/wire/tls.go`、`internal/app/server.go` | `-tls-min` 接受 1.3（默认）/1.2，拒绝 1.0/1.1；日志打实际 `min=` |
 | Go 测试 | `internal/app/launch_internal_test.go`、`internal/wire/tls_test.go`、`test/e2e/tls_test.go` | 1.2 可启动且能握手；1.1 拒绝；默认 1.3 拒 1.2 客户端反证保留 |
+
+---
+
+## A4 跨机轮记录（2026-11-24）
+
+机器：`.92` 笔记本当前 IP **192.168.110.91**（`ntoskrnl` FileVersion `10.0.17763.9479` = Win10 1809，无 WGC）；本机 `192.168.110.228`。
+方向：`local-host`（本机 host 监听 `0.0.0.0:47777`，`.92` client 回连），因而无需在 `.92` 新增入站放行。
+
+| 轮 | 证据目录 | 关键原始断言 |
+|---|---|---|
+| media | `reports/evidence/p1-lan-a4-cross/20261124-a4cross/` | `.92 -> 192.168.110.228:47777 reachable=True`；host `capture_level=gdi capture_degraded=1`；`video_tx frames=300`；client `video_rx frames=300 fps=30.0 dropped=0 decode_errors=0`；`media-frame.bmp` 1920×1080（8294454 B） |
+| input（首跑） | 同上 `summary.txt` | `RESULT: 2 FAILED`（`input_stats applied=1`、client 无输出）→ 判为 `NYCDesk_env` 单实例与 precheck 同时触发的竞态，非产品缺陷 |
+| input（单跑） | `reports/evidence/p1-lan-a4-cross/20261124-a4cross-input/` | client `input_echo ok:true received=15 expected=15 mismatches=0`；host `input_stats applied=16 rejected=0 release_all=1` → `RESULT: ALL PASS` |
+| SRP good | `reports/evidence/p1-lan-a4-cross/20261124-074046-srp/` | client `srp_ok method=srp6a group=rfc5054-2048 role=client` + `video_rx frames=90 dropped=0` |
+| SRP bad | 同上 | client `srp_failed code=AUTH_FAILED reason=AuthFailed` |
+
+**Harness 限制（记录，不据此判失败）**：
+1. `summary.txt` 的「判据」小节打印了未格式化的 `[%s] %s :: %s  %s` 模板（`Add-Check` 输出到 summary 时模板未被替换），实际判据行在「原始关键行」里，本轮以原始行为准。
+2. 远端 `Start-Process -PassThru` 的 `ExitCode` 在 PS 5.1 + `-RedirectStandardOutput` 下恒为 `$null`，`exit=` 无法取证；SRP 两轮改用内容断言（`srp_ok`/`AUTH_FAILED`）判定。
+3. 计划任务 `NYCDesk_env` 的 `Task To Run` 指向 `C:\NYCDeskTest\job.cmd`，与本 runner 默认 `C:\nycdesk-lan` 不同，本轮显式传 `-RemoteRoot 'C:\NYCDeskTest'`；跑完已把 `job.cmd` 还原为 P1-8 的 `agent.ps1 -Action probe -Mode capture -Level gdi -Frames 10`。
+
+---
+
+## E7 · Win10 1809 真机 1.2-legacy 记录（2026-11-24）
+
+拓扑：信令服务在**本机** `0.0.0.0:39000`（`-tls-min 1.2 -require-tls`，自签证书 + SPKI pin）；本机 host（`192.168.110.228:47777`，`--advertise 192.168.110.228`）经信令注册；`.91`（1809）client 经信令 lookup 后回连本机 host。
+证据：`reports/evidence/p1-e7/20261124-074410-1809/`（`run.log`、`client.console.log`、`host.out.log`、`signaling.out.log`）。
+
+```
+host   : pair_code=805594 ... candidate=192.168.110.228:47777 signaling=192.168.110.228:39000 tls=1.3
+client : tls: 本机 Schannel 无 TLS 1.3（0x80090331，Win10 1903 之前 / Server 2019）；回退 TLS 1.2 强加密，仍强制 SPKI pin
+client : pairing_ok pair_code=805594 ... tls=1.2-legacy
+client : {"client":"done","sent":50,"received":50,"ordered":true,...,"reconnects":0,"timeouts":0}
+client : exit=0
+signaling : tls_session remote=192.168.110.228:62181 ver=1.3
+signaling : tls_session remote=192.168.110.91:57452 ver=1.2
+RESULT: PASS D-026 1.2-legacy on Win10 1809 real machine
+```
+
+要点：
+- `.91` 的 1.3 尝试**确实失败**（0x80090331），走 D-026 的 `1.2-legacy` 分支；SPKI pin 在两条路径共用，未放宽校验。
+- 服务端默认仍是 `-tls-min 1.3`；本次仅为 1809 真机验证显式设 `1.2`，日志 `min=1.2` 可见。
+- 这是**信令**路径的真机验证；A4 的 SRP good/bad 为直连，两者互补。
+- 远端 `job.cmd` 已按备份还原（`job.cmd.before.cmd`），任务定义未改。
 
 ---
 

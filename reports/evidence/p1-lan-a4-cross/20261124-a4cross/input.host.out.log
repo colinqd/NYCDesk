@@ -1,0 +1,3 @@
+﻿port=47777
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+

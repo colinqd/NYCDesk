@@ -469,3 +469,46 @@ Trae 于 21:45 恢复（WorkBuddy 仍停），21:38–21:45 完成一批关键�
 
 ### 22.2 后延（不占关键路径）
 A4 跨机 + E7-1809：`.92` 关机（用户 22:58），解锁 = 开机 + 登录 + 凭据；E9 = 人类排期；P1-8 真实注入 = 需人在场。
+
+## 23. 2026-11-24 08:10 A4 跨机轮闭环（凭据解锁）
+
+**凭据**：用户提供 `.92` 笔记本账号 `chome` / 密码（不入库；runner 用 `-RemotePassword` 传入，日志打 `***`）。
+**寻址**：`.92` 原 IP 不可达；扫描 `.85–.100` 命中 **192.168.110.91**（445 开放、SMB `chome` 认证成功、存在 `C:\nycdesk-lan` 与 `C:\NYCDeskTest`）→ 确认同一台笔记本。本机 `192.168.110.228`。
+
+| 轮 | 结果 | 原始证据 |
+|---|---|---|
+| precheck | `.92 -> 192.168.110.228:47777 reachable=True` | `p1-lan-a4-cross/20261124-a4cross/summary.txt` |
+| media | 300 帧；host `capture_level=gdi capture_degraded=1`；client `fps=30.0 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0`；BMP **1920×1080** / 8294454 B | 同上 + `media-frame.bmp` |
+| input 首跑 | `RESULT: 2 FAILED`：`input_stats applied=1`、client 无输出 → precheck 与客户端两次 `schtasks /run` 撞 `NYCDesk_env` 单实例 | 同上 `summary.txt` |
+| input 单跑 | `input_echo ok:true received=15 expected=15 mismatches=0`；host `applied=16 rejected=0 release_all=1` → **ALL PASS** | `p1-lan-a4-cross/20261124-a4cross-input/summary.txt` |
+| SRP good | `srp_ok method=srp6a group=rfc5054-2048 role=client` + `video_rx frames=90 dropped=0 decode_errors=0` | `p1-lan-a4-cross/20261124-074046-srp/run.log` |
+| SRP bad | `srp_failed code=AUTH_FAILED reason=AuthFailed` | 同上 |
+
+**结论**：A4「loopback + LAN 双机同项各一轮」**达成**；G1 报告中 A4 由 🟡 改 ✅（`reports/stage-p1-g1-exit.md` 表 B/表 C + 新增「A4 跨机轮记录」）。
+**未达成的相邻项（不得混算）**：跨机 5min 长稳未跑（长稳只认 loopback `p1-5min-b`）；A5 仍无 RST 复跑。（1809 的 E7 信令真机已于同日补齐，见 §24。）
+
+**环境差异与还原**：
+- 计划任务 `NYCDesk_env` 的 `Task To Run` 指向 `C:\NYCDeskTest\job.cmd`，runner 默认 `C:\nycdesk-lan` → 本轮显式 `-RemoteRoot 'C:\NYCDeskTest'`；`schtasks /change /tr` 因 “No mapping between account names and security IDs” 不可用，**未改任务定义**。
+- 跑完 `job.cmd` 已还原为 P1-8 的 `agent.ps1 -Action probe -Mode capture -Level gdi -Frames 10`（已核）。
+- `.91` = Win10 **1809**（`ntoskrnl` `10.0.17763.9479`），Schannel 无 TLS 1.3，是 D-026 1.2-legacy 的真机验证目标；该验证已于 07:45 完成，见 §24。
+
+**Harness 已知缺陷（记入，不据此判失败）**：summary 判据节打印未替换的 `[%s]` 模板；远端 `Start-Process` 的 `ExitCode` 在 PS 5.1 重定向下为 `$null`（`exit=` 取不到），SRP 两轮改以内容断言判定。
+
+## 24. 2026-11-24 07:45 E7 · Win10 1809 真机 1.2-legacy 验证（D-026 收口）
+
+拓扑：信令服务本机 `0.0.0.0:39000`（`-tls-min 1.2 -require-tls`，自签 + SPKI pin）；本机 host `192.168.110.228:47777` 经信令注册；`.91`（1809）client 经信令 lookup 后回连 host。
+证据：`reports/evidence/p1-e7/20261124-074410-1809/`（`run.log`、`client.console.log`、`host.out.log`、`signaling.out.log`）。
+
+| 断言 | 原始输出 |
+|---|---|
+| `.91` 的 TLS 1.3 尝试失败并回退 | `tls: 本机 Schannel 无 TLS 1.3（0x80090331，Win10 1903 之前 / Server 2019）；回退 TLS 1.2 强加密，仍强制 SPKI pin` |
+| client 协商版本 | `pairing_ok pair_code=805594 ... tls=1.2-legacy` |
+| 业务闭环 | `{"client":"done","sent":50,"received":50,"ordered":true,...,"reconnects":0,"timeouts":0}`，`exit=0` |
+| host 版本 | `pair_code=805594 ... tls=1.3` |
+| 服务端记录的两次握手 | `tls_session remote=192.168.110.228:62181 ver=1.3`；`tls_session remote=192.168.110.91:57452 ver=1.2` |
+| 总判 | `RESULT: PASS D-026 1.2-legacy on Win10 1809 real machine` |
+
+结论：**D-026 的 1.2-legacy 分支已在真实 1809 上跑通**；服务端默认仍 `1.3`，本次仅为验证显式 `-tls-min 1.2`；SPKI pin 两条路径共用，未放宽校验。
+远端 `job.cmd` 已按 `job.cmd.before.cmd` 还原为 P1-8 probe；本地 host/signaling 进程已停；任务定义未改。
+G1 报告中 E7 备注与「不得记绿清单」第 2 条已同步关闭。
+

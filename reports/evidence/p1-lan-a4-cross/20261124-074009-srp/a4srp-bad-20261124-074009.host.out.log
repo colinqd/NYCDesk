@@ -1,0 +1,2 @@
+port=47777
+host_state capture_level=gdi capture_degraded=1 encoder=mf_software

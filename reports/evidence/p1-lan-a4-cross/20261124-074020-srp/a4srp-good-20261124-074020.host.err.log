@@ -1,0 +1,5 @@
+host: 捕获级别 wgc 初始化失败（NotSupported）
+host: 捕获级别 dxgi 初始化失败（NotSupported）
+host: 捕获级别 wgc_window 初始化失败（InvalidArgument）
+host: 捕获降级 wgc → gdi
+host: 已释放全部注入键（收到 Bye）

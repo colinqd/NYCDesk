@@ -1,0 +1,61 @@
+﻿A4 跨机 LAN 轮 summary（Direction=local-host）
+生成时间: 2026-11-24 07:38:41 +08:00
+Rounds: media,input
+Direction: local-host  LanHostIp: 192.168.110.91  Port: 47777  Port2: 47777
+本机角色: host(media/longrun/input)
+
+===== 判据（PASS/FAIL）=====
+[%s] %s :: %s  %s
+[%s] %s :: %s  %s
+[%s] %s :: %s  %s
+[%s] %s :: %s  %s
+[%s] %s :: %s  %s
+[%s] %s :: %s  %s
+[%s] %s :: %s  %s
+[%s] %s :: %s  %s
+[%s] %s :: %s  %s
+[%s] %s :: %s  %s
+[%s] %s :: %s  %s
+[%s] %s :: %s  %s
+
+===== 原始关键行 =====
+== A4 cross run stamp=20261124-073816 dry_run=False
+== .92=192.168.110.91 direction=local-host port=47777 port2=47777 local_ip=192.168.110.228
+== evidence=reports/evidence/p1-lan-a4-cross/20261124-a4cross
+[PRECHECK] 本机临时监听 0.0.0.0:47777，.92 探测 192.168.110.228:47777
+[REMOTE] schtasks /run /s 192.168.110.91 /u chome /p *** /tn NYCDesk_env
+[PRECHECK] .92 -> 192.168.110.228:47777 reachable=True
+[PASS] precheck :: local_inbound_47777  tcp 192.168.110.228:47777
+
+===== ROUND media（本机 host -> .92 client，local-host）=====
+[CMD] local host: --listen 0.0.0.0:47777 --print-port --video --fps 30 --frames 300
+[CMD] remote client: nycdesk_client.exe --host 192.168.110.228 --port 47777 --frames 300 --save-frame C:\NYCDeskTest\cross300.bmp --save-frame-last --timeout-ms 120000
+[INFO] 本机 host port=47777
+[PASS] media :: local_host_port_matches  printed=47777 expected=47777
+[REMOTE] schtasks /run /s 192.168.110.91 /u chome /p *** /tn NYCDesk_env
+[raw:media] host: host_state capture_level=gdi capture_degraded=1 encoder=mf_software
+[raw:media] host: video_tx frames=300 bytes=1342867 keyframes=10
+[raw:media] client: video_rx frames=300 bytes=1342867 fps=30.0 keyframes=10 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+[raw:media] host stderr: host: 捕获级别 wgc 初始化失败（NotSupported） | host: 捕获级别 dxgi 初始化失败（NotSupported） | host: 捕获级别 wgc_window 初始化失败（InvalidArgument） | host: 捕获降级 wgc → gdi | host: 已释放全部注入键（通道静默 3s）
+[PASS] media :: capture_degraded_1  capture_degraded=1
+[PASS] media :: frames_eq_300  frames=300 expected=300
+[PASS] media :: dropped_0  dropped=0
+[PASS] media :: decode_errors_0  decode_errors=0
+[PASS] media :: bmp_1920x1080  w=1920 h=-1080 bytes=8294454
+
+===== ROUND input（本机 host -> .92 client）=====
+[CMD] local host: --listen 0.0.0.0:47777 --print-port --echo-input --echo-only --max-messages 0
+[CMD] remote client: nycdesk_client.exe --host 192.168.110.228 --port 47777 --input-selftest --input-echo-wait 1500 --timeout-ms 60000
+[PRECHECK] 本机临时监听 0.0.0.0:47777，.92 探测 192.168.110.228:47777
+[REMOTE] schtasks /run /s 192.168.110.91 /u chome /p *** /tn NYCDesk_env
+[PRECHECK] .92 -> 192.168.110.228:47777 reachable=True
+[PASS] input :: local_inbound_reachable  tcp 47777
+[INFO] 本机 host port=47777
+[PASS] input :: local_host_port_matches  printed=47777 expected=47777
+[REMOTE] schtasks /run /s 192.168.110.91 /u chome /p *** /tn NYCDesk_env
+[raw:input] host: input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+[FAIL] input :: echo_ok_true  line=
+[FAIL] input :: received_15_expected_15  received= expected=
+[PASS] input :: rejected_0  rejected=0
+
+RESULT: 2 FAILED
