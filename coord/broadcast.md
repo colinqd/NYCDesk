@@ -193,3 +193,15 @@ loopback-30min-b 跑完（1800s / 53920 帧 / 0 丢弃 / 0 重连 / host RSS 3.9
 3) 不要再写 coord/**（本轮 §13 又被写成“（lead）”）；状态同步写 reports/ 并通知 lead。
 4) 30 分钟轮一律不启动；A4 只用「本机 host ← .92 client」方向，且 E6 段只跑 5 分钟。
 ```
+## 【17:03 用户裁决：支持 Win10 1809 · 两个执行体】
+
+```
+支持矩阵下限改为 Win10 1809（用户 17:02）。因此 TLS 策略改为：
+- 优先 TLS 1.3；仅当本机 Schannel 无 1.3（Win10 <1903，0x80090331）时回退 TLS 1.2：
+  SCHANNEL_CRED + SP_PROT_TLS1_2_CLIENT + SCH_USE_STRONG_CRYPTO，仍做 SPKI pin，**绝不允许明文回退**；
+  日志必须打印 tls=1.2-legacy；握手后仍校验对端证书 pin（沿用现有 pin 代码）。
+- 服务端默认 -tls-min 1.3 不变；新增显式 -tls-min 1.2（仅 1809 部署使用），每会话打印协商版本。
+- E7 LAN(.92/1809) 从“不适用”变为可验证：回退实现后重跑 p1-e7-lan，报告写 ver=1.2 与回退原因。
+- E9 安全评审范围追加 TLS1.2 回退路径（D-027）。
+- 5 分钟长稳 p1-5min-a 已于 17:00:27 开跑，结束用 coord/verify_longrun.ps1 核验，补 run.log。
+```

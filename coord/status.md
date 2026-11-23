@@ -329,3 +329,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/test/longrun-video.ps1
 powershell -NoProfile -File coord/verify_longrun.ps1 -Dir reports/evidence/p1-longrun/p1-5min-<HHmm> -RunLog reports/evidence/p1-longrun/p1-5min-<HHmm>/run.log
 ```
 判据 8 项；预计 client 漂移 ~3.3%（用 30min-b 前 300s 数据推算）→ 可通过。跑前在 `coord/locks/` 登记。
+
+## 15. 17:03 用户裁决：支持 Win10 1809 → TLS 1.2 回退（D-026）
+
+| 项 | 变化 | 落地 |
+|---|---|---|
+| 支持矩阵 | 下限改为 **Win10 1809** | G1 报告写「1809 起步；WGC 需 1903+，1809 走 DXGI/GDI（A3）」 |
+| TLS 策略 | **1.3 优先；<1903 回退 1.2**（强套件 + pin，禁明文） | 客户端 `tls_schannel.cpp` 增加 1.2 回退；服务端加显式 `-tls-min 1.2` |
+| E7 LAN（.92/1809） | 由「不适用」变为**可验证**：预期 `ver=1.2` | 回退实现后重跑 `p1-e7-lan`，报告写明 1.2 与原因 |
+| E9 评审范围 | 追加 TLS 1.2 回退路径 | 写入安全评审清单 |
+| E6 | P1 仍 5 分钟（17:00:27 已开跑 `p1-5min-a`） | 结束即用 verify_longrun 核验 |
