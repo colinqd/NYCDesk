@@ -79,10 +79,10 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | E2 | SRP 配对 | 🟡 | SRP-6a 算法层完成（22 用例 / RFC 5054 逐位）；`SecureChannel` 与 `srp_ok` 未接 |
 | E3 | 1080p30 H.264 落帧 | ✅ | `stage-p1-media-e2e.md`：60 帧 / SSIM 0.9986 / rx.bmp 8.29MB（loopback 真进程） |
 | E4 | 键鼠可控无错位 | 🟡 | `stage-p1-input-e2e.md`：15 事件 loopback e2e 通过（echo-only，不劫持）；真实注入未验 |
-| E5 | 锁屏/降级可展示 | 🟡 | 本机 `host_state capture_level=gdi capture_degraded=1` 有证据；`.92`（1809）上的降级展示未验 |
+| E5 | 锁屏/降级可展示 | 🟡 | 本机与 `.92` 均有 `capture_level=dxgi/gdi + capture_degraded=1 + 90 帧 + BMP`（A4 轮）；缺 `--report-flags/--print-state` 原始输出与锁屏场景 |
 | E6 | 30 分钟长稳 | ⛔ **证据不成立** | 30min 轮实跑 10.5min、视频 ~7min 停摆、host 未打印 `video_tx`（F-12） |
 | E7 | 信令建会话（TLS 1.3） | ✅ | `reports/evidence/p1-e7/e2e.txt`：原生 `--via-signaling` 1000/1000 ordered、错码反证、TLS1.2 拒绝 |
-| E8 | 门禁全绿 + 自测 | ⛔ | dup 绝对上限 FAIL（4846/4000）；contract 在 GBK 控制台崩溃；contract/secret/metrics 在 UTF-8 下 PASS |
+| E8 | 门禁全绿 + 自测 | 🟡 | 五道门禁逐条 PASS：dup 3682/4000（余量 318）、boundary 0、contract 21 项、secret 175/0、metrics 81.9%；**contract 在 GBK 控制台仍崩（D-014）**；`--selftest 10/10` 待 workbuddy 在新规则下重跑 |
 | E9 | 外部安全评审排期 + IPC 预研 | ⛔ | 未启动（人类项，需主理人） |
 
 **P1 可联调（E1–E6）：E1/E3 全绿，E2/E4/E5 部分，E6 未过 → 3/6。当前唯一硬阻塞是「真实捕获长稳」（E6）与「SRP 接线」（E2）。**
@@ -219,7 +219,8 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 1. **E6 长稳不成立（最高优先）**：`loopback-30min` 实跑 630s（10.5min，非 30min），视频在 ~422s 后 `interval_fps=0` 直到结束；host 侧只有 `port=` 与 `host_state` 两行，**没有 `video_tx` 收尾**，`samples.csv` 中 host RSS 从 390s 起为空 → host 进程已不在。1min 复跑（`validate-1min-d`）出现 60+ 行「捕获失败（IoError），视频降级」。→ 需先在 1min 级定性：捕获源失效 / host 退出 / 监控脚本误杀；修好后再跑 30min（loopback + LAN 各一轮）。
    **16:20 补充**：`tools/test/longrun-video.ps1` 自述「并发测试的 `taskkill /IM nycdesk_host.exe` 会互杀」，而本轮判定只打印到控制台、**未落盘** → 证据先天不足。另已确认 host 在捕获失败时代码只降级不退出（`host_runner.cpp:355`），故「host 为何消失」仍归因未定。
    → 已制定 [`e6-protocol.md`](e6-protocol.md)：独占锁 + `run.log` + before/after `diagnose` + 时长/帧数/末段 fps/RSS 采样完整性四项额外判据；**未按协议跑的轮次一律不接受**（D-016）。
-2. **E8 dup 绝对上限红（lead 已裁决“新旧冲突”）**：15:47 的 `runall` PASS 是 **153 文件 / 3400 tokens** 的旧树；16:10 的新树是 **157 文件 / 4846 tokens**（新增约 9.3k token，其中 1.4k 是重复）→ 同一门禁在**新树**上 FAIL。结论：**E8 当前红，旧证据作废**，不是门禁自相矛盾。`ctest` 现为 **23/23 PASS**（新套件已注册）。→ D-013：排除 `tests/spike/**`（明确“不进产品构建/CI”）与 probe 重复，并消重至 ≤4000；不许上调阈值。
+2. **E8 dup 绝对上限（16:16 已解除，5/5 门禁 PASS）**：15:47 的 PASS 是 **153 文件 / 3400 tokens** 旧树；16:10 新树曾 **157 文件 / 4846 tokens** FAIL。16:16 workbuddy 按 D-013 把 `tests/hil/**`、`tests/spike/**` 排除后，lead 复跑：**dup 3682/4000（ratio 1.71%，150 文件，余量 318）PASS**；boundary 0 违规、contract 21 项、secret 175 文件 0 泄漏、metrics 81.9% —— **五道门禁逐条 PASS**。
+   残留：① `contract_check.py` 在 **GBK 默认控制台**仍因 `✓` 崩溃（必须修，D-014）；② `--selftest 10/10` 需 workbuddy 在新规则下重跑原始输出；③ `runall.py` 编排器在我沙箱偶发 `stdout is None`（建议加防御，P3）。
 3. **合同门禁 GBK 崩溃**：`contract_check.py` 打印 `✓` → GBK 控制台 `UnicodeEncodeError`；UTF-8 下 21 项 PASS。→ gate 输出改 ASCII 或强制 UTF-8。
 4. **lead 沙箱残留在 `build/coord-tmp/` 的临时目录删不掉**（权限拒绝）：请 workbuddy 用其环境 `rm -rf build/coord-tmp`，避免污染全仓库扫描。
 
@@ -233,3 +234,13 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 - **E3 独立复算**：`ssim_compare.py`（独立实现）对 `pattern.bmp` vs `rx.bmp` 得 `ssim_mean=0.9972 / min=0.9784 / 非黑 1.0`，与报告 `ssim_y=0.9986` 一致（口径差 0.0014）→ E3 可信。
 - **E7 原始日志**：`client-1000.log` 尾部 `sent=1000 received=1000 ordered=true p50=1352µs reconnects=0`，与 `e2e.txt` 一致 → E7 可信。
 - **清理**：`build/coord-tmp/` 两种删除方式均被拒绝（Access denied），仍待 workbuddy 用其环境清除；该目录在 build/ 内，不影响门禁口径。
+
+### 10.4 16:18 增量
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| dup 解除 | ✅ `3682/4000`（1.71%，150 文件，余量 **318**）——`tests/hil/**`、`tests/spike/**` 已按 D-013 排除 | `tools/ci/rules.toml:29-36`；lead 复跑 |
+| 五道门禁 | ✅ 逐条 PASS（UTF-8）：dup / boundary 13 文件 0 违规 / contract 21 项 / secret 175 文件 0 泄漏 / metrics 81.9% | 见 `audit F-21` |
+| A4 LAN（E1–E5） | ✅ `.92` 本地自环：E1/E2 1000/1000 ordered、E3 SSIM 0.9985、E4 15/15 echo、E5 dxgi degraded=1 + 强制 GDI 28.1fps + BMP | `reports/evidence/p1-lan-a4/20261123-161500-lan/*`（lead 已逐文件复核） |
+| E6 复跑 | 🟡 **进行中**：`loopback-30min-b` 16:09:30 启动，预计 16:39 结束；已追认锁 + D-017 豁免条件 | `coord/locks/E6-DHL.lock` |
+| E8 残留 | 🟡 contract GBK 崩溃（D-014）；`--selftest` 待重跑；dup 余量薄（318），新增重复需随手消 | 同上 |
