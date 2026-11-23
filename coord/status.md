@@ -529,7 +529,15 @@ G1 报告中 E7 备注与「不得记绿清单」第 2 条已同步关闭。
 - WGC/DXGI 两份逐字段搬运的 FrameBuffer 填充抽成 `win_internal.hpp` 的 `FillFrameFromLayout`（`capture_dxgi.cpp`、`capture_wgc.cpp` 各删一份），并写明「两份拷贝曾漏更新 stride」的教训。
 - `runall` 5/5 PASS：dup `3750/221870 = 1.69%`（阈值 0.03 未动）、contract 21、secret 0、metrics reuse 0.8239；ctest 24/24。
 
-### 25.3 文档
-- `reports/stage-p1-g1-exit.md`：A5 改 ✅ 并新增「A5 · host 达上限 drain 再关」；E8 dup 数字更新；不得记绿第 3 条关闭；变更表补 A5/dup 两行。
-- 仍差：E9 外部评审、P1-8 真实注入；另今日 5 项中的第 3（E5 状态行原始输出）、第 4（E7 脚本竞态）、第 5（G1 定稿）待做。
+### 25.3 E7 脚本竞态修复（今日 5 项第 4 项）
+- `build/coord-tmp/run-e7-rerun.ps1`：断言前不再「读一次 Signaling stdout」；改为最多 10s 轮询等 `tls_session ... ver=`，仍空则 sleep 2s 重读并记 `signaling_line_missing`。
+- 复跑证据：`reports/evidence/p1-e7/20261124-0751-rerun/run.log`：`pairing_ok ... tls=1.3`、`received=200 ordered=true reconnects=0`、`tls_session ... ver=1.3`、`RESULT: PASS`（exit 0）。
+- 旧的首轮 FAIL/次轮 PASS 证据目录保留未动。
+
+### 25.4 E5 状态行（今日 5 项第 3 项）
+- `host_state capture_level=gdi capture_degraded=1 encoder=mf_software` 原始行已在 A4 跨机证据（`p1-lan-a4-cross/20261124-a4cross/media.host.out.log` 与 `summary.txt`）与 SRP 两轮 host 日志中；E5 判据不要求 `peer_locked`，锁屏态仍为 PENDING（不阻塞 G1）。
+
+### 25.5 G1 报告定稿（今日 5 项第 5 项）
+- `reports/stage-p1-g1-exit.md` 新增「G1 出口结论（定稿）」：达成 / BLOCKED-EXTERNAL（E9、E9-IPC、P1-8 真实注入）/ P2 未验证（Linux、30min、Flutter、APK、P1-9、硬编）/ 部分保留（P1-4 verifier+ACL、P1-10 对端不读）。
+- 定稿规则写明：除 A4/E7-1809 已关闭外，不得把 BLOCKED/P2 项改写为通过；E9 未启动前 G1 不能整体签收。
 

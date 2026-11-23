@@ -11,6 +11,19 @@
 
 ---
 
+## G1 出口结论（定稿 · 2026-11-24 08:00）
+
+| 分类 | 项 | 口径 |
+|---|---|---|
+| **达成（有原始证据）** | E1–E8；P1-1/2/3/5/6/11；A1–A5 | 见下方表 A/表 B；A4 与 E7-1809 于 2026-11-24 由跨机/真机证据关闭 |
+| **BLOCKED-EXTERNAL** | E9 外部安全评审、E9 IPC 预研过审、P1-8 真实 `SendInput` | 需外部评审方排期或人在场；本轮不代签、不记绿 |
+| **P2 未验证（不计入 G1）** | Linux、30 分钟长稳、Flutter 桌面壳、产品 APK、P1-9 结构化观测、硬编 | 按 D-005/§12 裁决推迟；不得写成通过 |
+| **部分保留** | P1-4 verifier 持久化 / pin ACL、P1-10「对端不读」 | 不阻塞 G1，但不得记全绿 |
+
+定稿规则：除 A4/E7-1809（已关闭）外，不得把任何 BLOCKED-EXTERNAL 或 P2 项改写为通过；E9 未启动前 G1 不能整体签收。
+
+---
+
 ## 表 A · E1–E9
 
 | 判据 | 要求要点 | 证据 | 状态 | 备注 |
@@ -21,7 +34,7 @@
 | **E4** | 键鼠可控无错位 | 本机 `--input-selftest` 15/15；`.92` 同项 15/15；Android 5 条 Input 6 项断言 | ✅ | 真实注入见 P1-8 |
 | **E5** | 降级可见；1809 WGC 失败须 `capture_degraded=true` 且画面可见 | `.92` host：WGC `NotSupported` → **dxgi**，`capture_degraded=1`，`frames=90 dropped=0`，BMP 1920×1080；强制 `--capture gdi` 补轮 28.1fps | ✅ | 降级链与状态行同轮可见 |
 | **E6** | 5min、无重连风暴、RSS 漂移 <5%、fps p05 ≥20 | `reports/evidence/p1-longrun/p1-5min-b/`：300s / 8997 tx / 8996 rx / p05 30 / 捕获失败 0 / host 漂移 **1.44%**、client **0.28%** / reconnects 0；`run.log` 含 `RESULT: ALL PASS` + 12 条 PASS；`coord/verify_longrun.ps1 -RunLog` → **VERDICT PASS** | ✅ | 30min 按 §12 推迟 P2 |
-| **E7** | 信令建会话；1.3 优先，1809 回退 1.2-legacy（D-026） | 原生复跑 `reports/evidence/p1-e7/20261123-2143-rerun/`：host/client `tls=1.3`、信令 `ver=1.3`、200/200 有序；Go TLS smoke `reports/evidence/p1-e7-tls/20261123-2142/`；错 pin/明文反证沿用 `p1-e7` 旧证据 | ✅ | 1.2-legacy 代码路径 + e2e（`TestRealProcessTLS12MinVersionIsExplicitFallback`）已验；**1809 实机 ✅**（2026-11-24：`.91` client 回退 `tls=1.2-legacy`、50/50 有序；服务端 `-tls-min 1.2` 日志 `ver=1.2`，本机 host 仍 `1.3`） |
+| **E7** | 信令建会话；1.3 优先，1809 回退 1.2-legacy（D-026） | 原生复跑 `reports/evidence/p1-e7/20261124-0751-rerun/`（脚本改为等待日志刷盘后断言，200/200 有序）；`20261123-2143-rerun/`：host/client `tls=1.3`；Go TLS smoke `20261123-2142/`；错 pin/明文反证沿用旧证据 | ✅ | 1.2-legacy 代码路径 + e2e 已验；**1809 实机 ✅**（2026-11-24：`.91` client 回退 `tls=1.2-legacy`、50/50 有序；服务端 `tls-min 1.2` 日志 `ver=1.2`，本机 host 仍 `1.3`） |
 | **E8** | `runall` 全 PASS + `--selftest` ≥10/10 | 本轮：5/5 PASS（dup **3750**/4000 = 1.69%、contract 21、secret 0、metrics reuse 0.8239）；selftest 10/10；ctest **24/24**（MinGW；MSVC 产品构建 0 测试项） | ✅ | dup 旧冲突已裁决（D-013 排除 hil/spike 脚手架）；余量 250 |
 | **E9** | 外部安全评审排期 + IPC 预研过审 | 只有评审清单，无评审方/窗口/范围签字 | ⛔ | 人类项；范围含 TLS 1.2 回退路径 |
 

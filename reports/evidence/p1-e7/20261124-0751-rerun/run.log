@@ -1,0 +1,14 @@
+﻿07:51:27.853 devcert: ca=d:\MyProg\NYCDesk\build\e7\tls-rerun\ca.pem
+07:51:27.862 devcert: cert=d:\MyProg\NYCDesk\build\e7\tls-rerun\server.pem
+07:51:27.863 devcert: key=d:\MyProg\NYCDesk\build\e7\tls-rerun\server.key
+07:51:27.879 devcert: pin=aafcb552eb235c8008a08e488df1857a1e5ec702518c1b3dd1d19529e94dc1af
+07:51:27.880 devcert: hosts=127.0.0.1,localhost
+07:51:29.729 pin=aafcb552eb235c8008a08e488df1857a1e5ec702518c1b3dd1d19529e94dc1af
+07:51:30.628 signaling_ready pid=15340
+07:51:30.960 host: pair_code=401872 device_id=nycdesk-host-660869819139700 candidate=127.0.0.1:62926 signaling=127.0.0.1:39100 tls=1.3
+07:51:31.068 client: pairing_ok pair_code=401872 device_id=nycdesk-host-660869819139700 candidate=127.0.0.1:62926 tls=1.3
+07:51:31.070 client: signaling_connect session=nycdesk-sess-660870097465900
+07:51:31.071 client: {"client":"done","sent":200,"received":200,"ordered":true,"rtt_us":{"p50":1533,"p95":1887,"max":2009},"reconnects":0,"timeouts":0}
+07:51:31.075 client_exit=0
+07:51:31.082 signaling: signaling 2026/11/24 07:51:31 tls_session remote=127.0.0.1:62928 ver=1.3
+07:51:31.085 RESULT: PASS tls=1.3 native signaling end-to-end
