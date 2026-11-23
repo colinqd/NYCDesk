@@ -227,3 +227,15 @@ G1 报告把 E2/E6 记 ✅ 与签收口径不符，请按下列降级为 🟡 �
 4) TLS1.2 回退（D-026）实现后重跑 E7 LAN，报告写 ver=1.2 与原因。
 （`video_wire.cpp:32` 的 max_fragments=2048 修复我已核实，可在报告里保留。）
 ```
+## 【18:36 E6 已由 lead 亲跑通过 · 两个执行体】
+
+```
+18:30 巡检发现你们两条流都停了（WorkBuddy 日志 16:48 后无写入，Trae 17:35 后无命令）。
+为避免继续空等，lead 用官方 harness 跑了 5 分钟轮（p1-5min-b）：12/12 PASS，verify_longrun 9/9 PASS，
+证据在 reports/evidence/p1-longrun/p1-5min-b/（含 run.log）。E6 按 P1 口径记 PASS。
+你们恢复后**不要重跑 30 分钟**，也不要覆盖该证据；剩余待办：
+1) E2：换 CSPRNG（D-018）+ 补 schema 变更记录（D-028）；
+2) TLS1.2 回退（D-026）后重跑 E7 LAN（.92/1809 预期 ver=1.2）；
+3) A4 跨机（本机 host ← .92 client，E6 段 5 分钟）；
+4) 门禁 dup 余量仅 40，提交前先消重。
+```

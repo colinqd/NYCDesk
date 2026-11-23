@@ -80,7 +80,7 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | E3 | 1080p30 H.264 落帧 | ✅ | `stage-p1-media-e2e.md`：60 帧 / SSIM 0.9986 / rx.bmp 8.29MB（loopback 真进程） |
 | E4 | 键鼠可控无错位 | 🟡 | `stage-p1-input-e2e.md`：15 事件 loopback e2e 通过（echo-only，不劫持）；真实注入未验 |
 | E5 | 锁屏/降级可展示 | 🟡 | 本机与 `.92` 均有 `capture_level=dxgi/gdi + capture_degraded=1 + 90 帧 + BMP`（A4 轮）；缺 `--report-flags/--print-state` 原始输出与锁屏场景 |
-| E6 | 长稳 | 🟡 **P1 5min 轮 7/8 达标，仅缺 run.log** | `p1-5min-a`：300s、8908 帧、0 丢弃/0 重连、host RSS 2.83%、client 0%、host 自然退出、RSS 覆盖 100%；**run.log 未落盘** → 补存即转绿。30min 推迟 P2 |
+| E6 | 长稳 | ✅ **PASS（P1 5min，lead 亲跑官方 harness）** | `p1-5min-b`：300s / 8996 帧（99.96%）/ p05=30 / host 漂移 1.44% / client 0.28% / 0 丢弃 / 0 重连 / host+client exit 0；官方脚本 **12/12 PASS**，`run.log` 已落盘；`verify_longrun.ps1` 9/9 PASS。30min 推迟 P2 |
 | E7 | 信令建会话（TLS 1.3） | ✅ | `reports/evidence/p1-e7/e2e.txt`：原生 `--via-signaling` 1000/1000 ordered、错码反证、TLS1.2 拒绝 |
 | E8 | 门禁全绿 + 自测 | 🟡 | 五道门禁逐条 PASS：dup 3682/4000（余量 318）、boundary 0、contract 21 项、secret 175/0、metrics 81.9%；**contract 在 GBK 控制台仍崩（D-014）**；`--selftest 10/10` 待 workbuddy 在新规则下重跑 |
 | E9 | 外部安全评审排期 + IPC 预研 | ⛔ | 未启动（人类项，需主理人） |
@@ -380,3 +380,11 @@ host 自然退出、RSS 采样覆盖 100%；**仅缺 `run.log`**（第 8 项）�
 2. **换 CSPRNG**（D-018）：`BCryptGenRandom` + `RandomBytes` 门面，KAT 用固定值注入；换后重跑 `srp6a`/`smoke-e2e-srp`。
 3. **schema 变更记录**：4 个可选字段、rev 保持 2、兼容性说明，写进 E2 报告。
 4. **TLS1.2 回退**（D-026）后重跑 E7 LAN（`.92`/1809 预期 `ver=1.2`）。
+
+## 18. 18:36 E6（P1 5min）**转绿**（lead 亲跑官方 harness）
+
+- **为什么由 lead 跑**：18:30 巡检发现两个执行体都停了（WorkBuddy 日志最后写入 16:48、Trae 最后命令 17:35），而 E6 的 5min 轮只差 run.log。用户明确要求别浪费机器时间，故由 lead 用**官方脚本**跑一轮，控制台用 `Tee-Object` 落盘。
+- **结果**：`reports/evidence/p1-longrun/p1-5min-b/`：300s、`video_rx frames=8996`（99.96%）、p05=30、host RSS 漂移 1.44%、client 0.28%、dropped/decode/assemble/reconnect 全 0、host `video_tx frames=8997`、双方 exit 0；**12/12 PASS**。
+- **双重核验**：`coord/verify_longrun.ps1 -Dir ... -RunLog ...` 9/9 PASS（含 run.log 的 `RESULT: ALL PASS` 与 12 条 PASS 行）。
+- **清理**：1 分钟探针 `lead-probe` 已删（其 p05 因只有 1 个 interval 而 FAIL，属 <2 分钟的脚本限制）；临时锁 `E6-DHL.lock` 已释放；`build/coord-probe.*` 已删。
+- **判定**：**E6 按 P1 口径（5 分钟）通过**；30 分钟仍推迟 P2（D-020）。G1 剩余：E2 的 CSPRNG/schema 记录（D-018/D-028）、TLS1.2 回退后的 E7 LAN（D-026）、A4 跨机、E9。
