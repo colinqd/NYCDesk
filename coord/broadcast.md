@@ -107,3 +107,13 @@
 3) 你写入 coord/status.md 的 §8 已接受并保留；后续同步内容请写 reports/ 并通知 lead 合并（coord/** 归 lead）。
 4) P1-8 的 Android 输入 e2e 证据（p1-android-input）如果已成形，补一页结论到 reports/ 并标明「未计 G1」。
 ```
+## 【16:20 E6 补充 · 两个执行体都要看】
+
+```
+E6 重跑前先读 coord/e6-protocol.md（lead 已落盘）。三条硬要求：
+1) 独占锁：跑前在 coord/locks/ 写 E6-<machine>.lock（owner/machine/purpose/start/expected_end/ports），结束删除；发现他人锁就排队。
+2) 判定落盘：`longrun-video.ps1 ... 2>&1 | Tee-Object reports/evidence/p1-longrun/<tag>/run.log`；没有 run.log 的轮次一律作废。
+3) 环境证据：跑前/跑后各采一次 win_capture_probe --diagnose（desktop_is_input/remote_session/session_id），并记录 host/client 二进制 sha256。
+额外判据：elapsed ≥1800s、video_rx ≥48600、最后 5 个 interval fps ≥20、host.out 必须有 video_tx、RSS 采样非空率 ≥95%。
+归因最低要求：区分「host 自然退出」vs「被杀/崩溃」；视频停摆时 host 是否还在跑；停摆前 60s 的 fps 与 stderr。不要用「环境问题」一句带过。
+```

@@ -60,6 +60,10 @@
 
 - 共用二进制（`build/p1-hil/signaling-windows.exe`）只由 workbuddy 重新构建；trae 只运行，不改。
 - 长驻服务必须打印实际端口并写入证据，禁止默认端口静默占用。
+- **独占锁（硬规则）**：任何会启动 `nycdesk_host.exe` / `nycdesk_client.exe`、占用真机或上述端口的测试，跑前必须在
+  `coord/locks/` 写锁文件（`owner` / `machine` / `purpose` / `start` / `expected_end` / `ports`），结束删除；
+  发现他人锁 → 排队，不得并行（两个测试的 `taskkill /IM nycdesk_host.exe` 会互杀，已造成 E6 假失败风险）。
+- **E6 长稳**另按 [`e6-protocol.md`](e6-protocol.md) 执行：必须落盘 `run.log` + `diagnose-before/after.json`，否则本轮作废。
 
 ---
 
