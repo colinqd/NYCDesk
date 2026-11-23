@@ -29,6 +29,10 @@ exclude_globs = [
   "tests/fixtures/**",
   "**/__pycache__/**",
   "**/.gitkeep",
+  # D-013：HIL 探针与 spike 属验证脚手架，不是交付代码；它们复制产品实现是为了
+  # 独立验证（例如 probe 故意不复用 display_win），计入产品重复率会给出错误信号。
+  "tests/hil/**",
+  "tests/spike/**",
 ]
 # 门禁扫描范围 = 任务书 §1 A5 明列的四种语言（C++ / Dart / Go / Kotlin）。产品源码之外的
 # Python 工具链（protocol/codegen、tools/ci）不计入该 3% 门禁——它们是构建期工具而不是交付代码；

@@ -128,3 +128,11 @@ E6 重跑前先读 coord/e6-protocol.md（lead 已落盘）。三条硬要求：
   再把重复 token 压到 ≤4000；不许上调 abs_max_tokens。目标是同一个 runall 在新树上 5/5 PASS。
 - 另：你的 G1 出口清单其余判断我采信（G1 未达、E2/E4/E5/E6 不可签收、E9 未启动）；E3/E7 我已独立复算通过。
 ```
+## 【16:17 即时通知 · 两个执行体】
+
+```
+本机 16:09:30 起有一轮 E6 长稳在跑（nycdesk_host pid 27564 / client pid 35796，loopback-30min-b）。
+lead 已追认登记 coord/locks/E6-DHL.lock。**16:45 之前请勿启动其它 nycdesk_host/client、勿重构建、勿跑重型测试**，
+避免互杀或抢 CPU。该轮结束后按 D-017 的一次性豁免条件验收（需要把控制台判定粘贴成 run.log）；
+下一轮 LAN .92 的 30min 必须完整按 coord/e6-protocol.md（锁 + run.log + diagnose before/after）。
+```

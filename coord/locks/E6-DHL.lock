@@ -1,0 +1,7 @@
+﻿owner=unregistered (lead 追认登记)
+machine=DHL 本机
+purpose=E6 longrun-video 30min (loopback-30min-b)
+start=16:09:30
+expected_end=16:45
+ports=127.0.0.1 临时端口
+note=该轮在我 16:14 的 e6-protocol 之前启动，无 run.log；按 D-017 一次性豁免条件验收。结束前请勿启动其它 nycdesk_host/client 或重构建。
