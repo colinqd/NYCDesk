@@ -259,3 +259,15 @@ G1 报告把 E2/E6 记 ✅ 与签收口径不符，请按下列降级为 🟡 �
 5) G1 报告定稿：把 A4/E7-1809/E9/P1-8 真实注入写成 BLOCKED-EXTERNAL，30min/Linux/Flutter/硬编写成 P2 未验证。
 后延项解锁只等两个外部条件：① .92 凭据（A4/E7-1809）；② E9 评审方排期（人类）。
 ```
+## 【23:00 继续推进（`.92` 关机，A4 后延）· 两个执行体】
+
+```
+用户 22:58 告知 .92 已关机 → A4 跨机与 1809 E7 继续记 BLOCKED-EXTERNAL（开机+凭据后再跑），今晚不碰。
+请按顺序完成其余 5 项（当前树 lead 已认证：5 门禁 PASS、dup 3960/4000、ctest 24/24、gen 零漂移）：
+1) dup 消重：把新重复块抽公共实现，余量回到 ≥150；不许调阈值（D-030）。
+2) A5：host 达 --max-messages 上限先 drain 再关，补本机「不产生 RST」复跑（A5 验收要原始日志）。
+3) E5：host_state（capture_level/capture_degraded）+ 双方 --print-state 出原始输出；锁屏 peer_locked 标 PENDING（需人工场景）。
+4) E7 脚本竞态：断言前等日志刷盘；把首轮 FAIL + 次轮 PASS 两段都留在证据里。
+5) G1 报告定稿：A4/E7-1809/E9/P1-8 真实注入写 BLOCKED-EXTERNAL，30min/Linux/Flutter/硬编写 P2 未验证。
+每项收口贴原始输出；coord/** 仍只有 lead 能写。
+```
