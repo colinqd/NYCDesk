@@ -155,3 +155,11 @@ A4 真正的 LAN 轮怎么跑，已写成 coord/lan-protocol.md，请按它执�
 - E6 跨机：host 在 .92、client 在 DHL，samples.csv 必须在 .92 本地采（不能远程读 WorkingSet），跑完拉回证据目录；仍按 e6-protocol + verify_longrun.ps1。
 - 若 .92 软编 1080p30 能力不足：记 BLOCKED 并给数据，再用 LAN-1b（DHL host/.92 client）补跨机解码/呈现——不得静默换方向。
 ```
+## 【16:23 门禁口径 P3 · 给 workbuddy】
+
+```
+两个门禁对同一棵树的「平台 LOC」给了两个数：boundary=3998、metrics=4100。
+定位：metrics.py::dir_stat 把 native/win_media/CMakeLists.txt（102 行 .txt）也算进平台 LOC，boundary 只统计 source_suffixes。
+建议把 metrics 的 dir_stat 改用 rules.boundary.source_suffixes（或抽公共 LOC 后缀表），让两处一致；修后贴 boundary vs metrics 的对比输出。
+G1 出口第 8 条同时引用这两个数，统一口径后再签收。定级 P3，不阻塞 E6/E2。
+```
