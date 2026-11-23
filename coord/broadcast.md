@@ -172,3 +172,15 @@ loopback-30min-b 跑完（1800s / 53920 帧 / 0 丢弃 / 0 重连 / host RSS 3.9
 - **缺 run.log**：请把本轮控制台判定补存为 reports/evidence/p1-longrun/loopback-30min-b/run.log（D-017 ⑤）。
 - 修复/定性后按 coord/e6-protocol.md 重跑；不许放宽 5% 判据（要改需用户批准）。核验用 coord/verify_longrun.ps1（现 8 项 1 FAIL）。
 ```
+## 【16:56 用户裁决 · 两个执行体，立即生效】
+
+```
+1) 长稳口径：P1 只跑 5 分钟（300s），30 分钟推迟 P2。命令：
+   powershell -NoProfile -ExecutionPolicy Bypass -File tools/test/longrun-video.ps1 -Minutes 5 -Tag p1-5min-<HHmm> 2>&1 | Tee-Object -FilePath reports/evidence/p1-longrun/p1-5min-<HHmm>/run.log
+   判据 8 项（帧≥8100、末5段fps≥20、host/client RSS漂移<5%、0丢弃/0解码错/0重连、host自然退出、RSS覆盖≥95%）；核对器 coord/verify_longrun.ps1 默认已切 5 分钟。
+   30 分钟轮不要再启动；G1 报告必须写「30 分钟长稳未验证，推迟 P2」。16:42 启动的 loopback-30min-c 已按用户指令终止（12.4min，作废）。
+2) RSS 判据：**维持 60s 预热窗 + peak-vs-first**。你 16:45 改的 120s/中位数比较未获批准，已 git restore 还原。
+   若你认为中位数更合理，请写成 P2 proposal（附 30 分钟数据），不要直接改判据再重跑。
+3) A4 方向：.92 入站 47778 未放行，当前只做「本机 host(47777) ← .92 client」；报告写明该限制。E6 的 LAN 轮也只跑 5 分钟。
+4) coord/** 只有 lead 能写。status.md §11 你写成“（lead）”是误标，已改为“workbuddy 自述”，内容保留。
+```

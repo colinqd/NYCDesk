@@ -25,8 +25,8 @@
 param(
   [Parameter(Mandatory = $true)][string]$Dir,
   [string]$RunLog = '',
-  [int]$MinElapsed = 1800,
-  [int]$MinFrames = 48600,
+  [int]$MinElapsed = 300,
+  [int]$MinFrames = 8100,
   [double]$MinFps = 20,
   [double]$MinRssCoverage = 0.95,
   [double]$MaxDrift = 5.0
