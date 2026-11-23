@@ -39,6 +39,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/test/longrun-video.ps1
 
 ## 3. 判定（12 条断言 + 本轮身份）
 
+**先跑自动核对器**（只读，退出码 0 才算命中本协议）：
+
+```powershell
+powershell -NoProfile -File coord/verify_longrun.ps1 -Dir reports/evidence/p1-longrun/<tag> -RunLog reports/evidence/p1-longrun/<tag>/run.log
+```
+
+脚本已自测：对 2026-11-23 的 `loopback-30min` 判 5 项失败（elapsed 630s、frames 11199、末段 fps 0、无 `video_tx`、RSS 覆盖率 0.591）；
+对构造的合规样本判 PASS。它覆盖下面第 2/3/5 条与 RSS 完整性；脚本之外仍需人工核对 `diagnose` 与并发。
+
 脚本已有的 12 条断言全 PASS，**并且**：
 
 | 额外判据 | 通过标准 | 为什么加 |
