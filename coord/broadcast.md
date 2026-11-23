@@ -146,3 +146,12 @@ A4「LAN 双机同项复跑」还没完成，请注意两批证据的区别：
 请：① 把该目录/标题改为「目标机(.92) 自环复跑」；② 真正 A4 轮另起 `p1-lan-a4/cross-<hhmm>/`，两端 host/client 分处 DHL 与 .92，
 覆盖 E3/E5（视频跨网络）、E4（输入跨网络）、E6（30min 跨网络）；③ 报告里必须写明两端各在哪台机器。
 ```
+## 【16:22 A4 执行协议 · 两个执行体】
+
+```
+A4 真正的 LAN 轮怎么跑，已写成 coord/lan-protocol.md，请按它执行：
+- LAN-1 = .92 host / DHL client（必做）；LAN-2 = 反向（必做，可复用 13:30 回声/信令证据）；.92 自环只算目标机能力。
+- 前置：coord/locks/A4-*.lock、两端 exe sha256 一致、防火墙端口探测、时钟偏差记录（w32tm 或 Get-Date 差值）。
+- E6 跨机：host 在 .92、client 在 DHL，samples.csv 必须在 .92 本地采（不能远程读 WorkingSet），跑完拉回证据目录；仍按 e6-protocol + verify_longrun.ps1。
+- 若 .92 软编 1080p30 能力不足：记 BLOCKED 并给数据，再用 LAN-1b（DHL host/.92 client）补跨机解码/呈现——不得静默换方向。
+```

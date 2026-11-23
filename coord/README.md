@@ -93,3 +93,4 @@
 1. `protocol/schema/**` 只允许 v2-P1 既定项（`scancode_extended_bit`、`tls_min_version`），其余 schema 变更须先批。
 2. **P1-4 主体不得按 Schannel 直接开工**——与计划 §P1-4 明文冲突，等待 `decisions.md` D-002 裁决；SRP-6a 纯算法可先行。
 3. 不再产生第二份 G-CAD-0 结论报告（D-004）。
+- **A4 LAN 双机**按 [`lan-protocol.md`](lan-protocol.md)：`.92` 自环不算 A4；报告必须写明 host/client 各在哪台机器、两端 exe sha256、防火墙与时钟偏差。
