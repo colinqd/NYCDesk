@@ -1,0 +1,73 @@
+A4 LAN 复跑证据（第二台机 192.168.110.92，Win10 1809 / build 17763）
+执行方式：schtasks NYCDesk_env（交互会话 chome）调用 C:\nycdesk-lan\a4-runner.ps1；
+host/client 均在 .92 本地自环（127.0.0.1），本机未启动/结束任何 nycdesk 进程（本机长稳 host/client 仍在运行）。
+
+时间：2026-11-23 16:14:20 ~ 16:15:17 (+08:00)
+RunId：20261123-161500
+exe：C:\nycdesk-lan\nycdesk_host.exe / nycdesk_client.exe（2026-11-23 15:45:03 构建产物，与本机 build\win_media 同版本）
+
+====================================================================
+1) E1/E2 回声 1000 条 —— PASS
+命令：host --listen 127.0.0.1:0 --print-port --echo-input --echo-only --max-messages 0
+      client --host 127.0.0.1 --port <port> --count 1000 --timeout-ms 60000
+原始行：
+  host: port=60641
+  client: {"client":"done","sent":1000,"received":1000,"ordered":true,"rtt_us":{"p50":2257,"p95":2752,"max":3087},"reconnects":0,"timeouts":0}
+  host: input_stats applied=1001 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+  host stderr: host: 已释放全部注入键（通道关闭）
+判据：received=1000 ordered=true reconnects=0 → PASS；rtt p50=2257us p95=2752us
+文件：e1e2.host.out.log / e1e2.host.err.log / e1e2.client.out.log / e1e2.client.err.log
+
+====================================================================
+2) E5 真实捕获 90 帧 —— PASS（判据成立；但 capture_level 实测为 dxgi，非 gdi）
+命令：host --listen 127.0.0.1:0 --print-port --video --fps 30 --frames 90
+      client --host 127.0.0.1 --port <port> --frames 90 --save-frame C:\nycdesk-lan\lan90.bmp --save-frame-last --timeout-ms 120000
+原始行：
+  host: port=60643
+  host: host_state capture_level=dxgi capture_degraded=1 encoder=mf_software
+  host: video_tx frames=90 bytes=267509 keyframes=3
+  host stderr: host: 捕获级别 wgc 初始化失败（NotSupported）
+  host stderr: host: 捕获降级 wgc → dxgi
+  client: video_rx frames=90 bytes=267509 fps=2.0 keyframes=3 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+  BMP: C:\nycdesk-lan\lan90.bmp w=1920 h=-1080（top-down） bytes=8294454
+判据：capture_degraded=1 PASS；frames=90 dropped=0 decode_errors=0 assemble_errors=0 PASS；BMP 1920x1080 / 8,294,454 字节
+偏差：任务书要求 capture_level=gdi；实际捕获阶梯在 .92 上选中 dxgi（上一轮探针已证明 .92 DXGI 可用 37.71fps），
+      WGC 不可用 → 降级到 dxgi，degraded=1 成立。GDI 在 .92 也可用，见下方补跑。
+备注：fps=2.0 是墙钟帧率；本机桌面静态时 DXGI 仅在画面更新时出帧，按帧数判据（90 帧）已满足，非链路错误。
+补充轮（强制 GDI，仅信息）：host --capture gdi --frames 90
+  host: host_state capture_level=gdi capture_degraded=0 encoder=mf_software
+  host: video_tx frames=90 bytes=261917 keyframes=3
+  client: video_rx frames=90 bytes=261917 fps=28.1 keyframes=3 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+  BMP: C:\nycdesk-lan\lan90-gdi.bmp w=1920 h=-1080 bytes=8294454
+文件：e5.*、e5gdi.*、lan90.bmp、lan90-gdi.bmp
+
+====================================================================
+3) E3 替代对照（stimulus BMP，60 帧 + SSIM） —— PASS
+命令：host --listen 127.0.0.1:0 --print-port --video --fps 30 --frames 60 --stimulus-bmp C:\nycdesk-lan\stim30.bmp
+      client --host 127.0.0.1 --port <port> --frames 60 --reference-bmp C:\nycdesk-lan\stim30.bmp --timeout-ms 120000
+原始行：
+  host: port=60647
+  host: host_state capture_level=none capture_degraded=0 encoder=mf_software
+  host: video_tx frames=60 bytes=190622 keyframes=2
+  client: video_rx frames=60 bytes=190622 fps=30.8 keyframes=2 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+  client: video_quality psnr_y_db=57.09 ssim_y=0.9985 non_black_ratio=1.0000
+判据：ssim_y=0.9985 ≥ 0.9 → PASS（stimulus 由本机 build\p1-media\capture-e2e\stim30.bmp 复制）
+文件：e3.*
+
+====================================================================
+4) E4 输入自检 + 回声 —— PASS
+命令：host --listen 127.0.0.1:0 --print-port --echo-input --echo-only --max-messages 0
+      client --host 127.0.0.1 --port <port> --input-selftest --input-echo-wait 1500 --timeout-ms 60000
+原始行：
+  client: {"input_selftest":{"sent":15,"echoed":15,"mismatches":0,"scale":10000,"ok":true}}
+  client: input_echo ok:true received=15 expected=15 mismatches=0
+  host: input_stats applied=16 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+判据：ok:true PASS；实际口径 received=15（9 组 MouseMove + 6 条 Key），非任务书示例的 9。
+文件：e4.*
+
+====================================================================
+阻塞 / 偏差
+- 无远端访问阻塞：SMB \\192.168.110.92\C$ 与 schtasks /run（chome）均正常，runner 退出 exit=0。
+- runner 未能取到 client/host 的 ExitCode（PS 5.1 Start-Process -PassThru 在计划任务上下文返回空），
+  但 client 已打印最终完成行、host 在收到 Bye 后自然退出（runner 记录 timed_out=False），不影响判据。
+- E5 的 capture_level 实测 dxgi（非 gdi），原因与补跑见第 2 节。

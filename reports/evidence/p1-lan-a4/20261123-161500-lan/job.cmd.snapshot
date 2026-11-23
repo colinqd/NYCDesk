@@ -1,0 +1,4 @@
+@echo off
+powershell -NoProfile -ExecutionPolicy Bypass -File "C:\nycdesk-lan\a4-runner.ps1" -Scenario all -RunId 20261123-161500 > C:\nycdesk-lan\logs\runner-20261123-161500.log 2>&1
+echo exit=%ERRORLEVEL% >> C:\nycdesk-lan\logs\runner-20261123-161500.log
+

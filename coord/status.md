@@ -219,7 +219,7 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 1. **E6 长稳不成立（最高优先）**：`loopback-30min` 实跑 630s（10.5min，非 30min），视频在 ~422s 后 `interval_fps=0` 直到结束；host 侧只有 `port=` 与 `host_state` 两行，**没有 `video_tx` 收尾**，`samples.csv` 中 host RSS 从 390s 起为空 → host 进程已不在。1min 复跑（`validate-1min-d`）出现 60+ 行「捕获失败（IoError），视频降级」。→ 需先在 1min 级定性：捕获源失效 / host 退出 / 监控脚本误杀；修好后再跑 30min（loopback + LAN 各一轮）。
    **16:20 补充**：`tools/test/longrun-video.ps1` 自述「并发测试的 `taskkill /IM nycdesk_host.exe` 会互杀」，而本轮判定只打印到控制台、**未落盘** → 证据先天不足。另已确认 host 在捕获失败时代码只降级不退出（`host_runner.cpp:355`），故「host 为何消失」仍归因未定。
    → 已制定 [`e6-protocol.md`](e6-protocol.md)：独占锁 + `run.log` + before/after `diagnose` + 时长/帧数/末段 fps/RSS 采样完整性四项额外判据；**未按协议跑的轮次一律不接受**（D-016）。
-2. **E8 dup 绝对上限红**：`4846/4000`（ratio 2.09% 未超 3%）。最大重复块 `display_win.cpp ↔ win_capture_probe.cpp`（156 token）、`tls_schannel.cpp ↔ tests/spike/...`（65）。→ 先消重/排除 spike 与 probe，不许直接上调阈值。
+2. **E8 dup 绝对上限红（lead 已裁决“新旧冲突”）**：15:47 的 `runall` PASS 是 **153 文件 / 3400 tokens** 的旧树；16:10 的新树是 **157 文件 / 4846 tokens**（新增约 9.3k token，其中 1.4k 是重复）→ 同一门禁在**新树**上 FAIL。结论：**E8 当前红，旧证据作废**，不是门禁自相矛盾。`ctest` 现为 **23/23 PASS**（新套件已注册）。→ D-013：排除 `tests/spike/**`（明确“不进产品构建/CI”）与 probe 重复，并消重至 ≤4000；不许上调阈值。
 3. **合同门禁 GBK 崩溃**：`contract_check.py` 打印 `✓` → GBK 控制台 `UnicodeEncodeError`；UTF-8 下 21 项 PASS。→ gate 输出改 ASCII 或强制 UTF-8。
 4. **lead 沙箱残留在 `build/coord-tmp/` 的临时目录删不掉**（权限拒绝）：请 workbuddy 用其环境 `rm -rf build/coord-tmp`，避免污染全仓库扫描。
 

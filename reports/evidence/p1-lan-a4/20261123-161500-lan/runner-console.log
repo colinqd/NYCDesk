@@ -1,0 +1,37 @@
+a4-runner start run_id=20261123-161500 scenario=all at 2026-11-23T16:14:20.3487055+08:00
+host_exe=C:\nycdesk-lan\nycdesk_host.exe exists=True
+client_exe=C:\nycdesk-lan\nycdesk_client.exe exists=True
+stim=C:\nycdesk-lan\stim30.bmp exists=True
+信息: 没有运行的任务匹配指定标准。
+
+信息: 没有运行的任务匹配指定标准。
+
+---- CASE e1e2 ----
+host_args=--listen 127.0.0.1:0 --print-port --echo-input --echo-only --max-messages 0
+client_args=--host 127.0.0.1 --port {port} --count 1000 --timeout-ms 60000
+host port=60641
+CASE e1e2 port=60641 client_exit= host_exit= timed_out=False
+---- CASE e5 ----
+host_args=--listen 127.0.0.1:0 --print-port --video --fps 30 --frames 90
+client_args=--host 127.0.0.1 --port {port} --frames 90 --save-frame C:\nycdesk-lan\lan90.bmp --save-frame-last --timeout-ms 120000
+host port=60643
+CASE e5 port=60643 client_exit= host_exit= timed_out=False
+---- CASE e5gdi ----
+host_args=--listen 127.0.0.1:0 --print-port --video --fps 30 --frames 90 --capture gdi
+client_args=--host 127.0.0.1 --port {port} --frames 90 --save-frame C:\nycdesk-lan\lan90-gdi.bmp --save-frame-last --timeout-ms 120000
+host port=60645
+CASE e5gdi port=60645 client_exit= host_exit= timed_out=False
+---- CASE e3 ----
+host_args=--listen 127.0.0.1:0 --print-port --video --fps 30 --frames 60 --stimulus-bmp C:\nycdesk-lan\stim30.bmp
+client_args=--host 127.0.0.1 --port {port} --frames 60 --reference-bmp C:\nycdesk-lan\stim30.bmp --timeout-ms 120000
+host port=60647
+CASE e3 port=60647 client_exit= host_exit= timed_out=False
+---- CASE e4 ----
+host_args=--listen 127.0.0.1:0 --print-port --echo-input --echo-only --max-messages 0
+client_args=--host 127.0.0.1 --port {port} --input-selftest --input-echo-wait 1500 --timeout-ms 60000
+host port=60653
+CASE e4 port=60653 client_exit= host_exit= timed_out=False
+BMP C:\nycdesk-lan\lan90.bmp bytes=8294454 width=1920 height=-1080
+BMP C:\nycdesk-lan\lan90-gdi.bmp bytes=8294454 width=1920 height=-1080
+a4-runner done at 2026-11-23T16:15:17.5942113+08:00
+exit=0 

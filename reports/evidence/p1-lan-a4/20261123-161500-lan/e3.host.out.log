@@ -1,0 +1,5 @@
+port=60647
+host_state capture_level=none capture_degraded=0 encoder=mf_software
+video_tx frames=60 bytes=190622 keyframes=2
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=60 bytes=190622 keyframes=2

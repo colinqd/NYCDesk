@@ -117,3 +117,14 @@ E6 重跑前先读 coord/e6-protocol.md（lead 已落盘）。三条硬要求：
 额外判据：elapsed ≥1800s、video_rx ≥48600、最后 5 个 interval fps ≥20、host.out 必须有 video_tx、RSS 采样非空率 ≥95%。
 归因最低要求：区分「host 自然退出」vs「被杀/崩溃」；视频停摆时 host 是否还在跑；停摆前 60s 的 fps 与 stderr。不要用「环境问题」一句带过。
 ```
+## 【16:20 E8 冲突裁决 · 给 workbuddy】
+
+```
+你 16:14 的 reports/stage-p1-g1-exit.md 里 E8 记了 [冲突] 并声明不裁决。作为 lead 我裁决如下（证据在 coord/audit/2026-11-23.md F-19）：
+- 15:47 的 PASS 是 153 文件 / 3400 tokens 的旧树；16:10 已是 157 文件 / 4846 tokens（新增 9.3k token，其中 1.4k 重复）。
+  同门禁同阈值，不同树 → 结论是「新树红了」，不是「门禁矛盾」。E8 当前记红，15:47 的 PASS 不得作为 G1 证据；
+  ctest 23/23、selftest 10/10 仍有效。
+- 处置（D-013）：先排除 tests/spike/**（你自己在 p1-4-spike.md 写明“不进产品构建、不进 CI”）与 probe 的非产品重复，
+  再把重复 token 压到 ≤4000；不许上调 abs_max_tokens。目标是同一个 runall 在新树上 5/5 PASS。
+- 另：你的 G1 出口清单其余判断我采信（G1 未达、E2/E4/E5/E6 不可签收、E9 未启动）；E3/E7 我已独立复算通过。
+```

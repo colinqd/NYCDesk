@@ -1,0 +1,2 @@
+video_rx frames=60 bytes=190622 fps=30.8 keyframes=2 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_quality psnr_y_db=57.09 ssim_y=0.9985 non_black_ratio=1.0000
