@@ -512,3 +512,24 @@ A4 跨机 + E7-1809：`.92` 关机（用户 22:58），解锁 = 开机 + 登录 
 远端 `job.cmd` 已按 `job.cmd.before.cmd` 还原为 P1-8 probe；本地 host/signaling 进程已停；任务定义未改。
 G1 报告中 E7 备注与「不得记绿清单」第 2 条已同步关闭。
 
+## 25. 2026-11-24 07:50 A5 drain 修复 + dup 消重（今日 5 项前两项）
+
+### 25.1 A5：host 达 `--max-messages` 上限先 drain 再关
+- 代码：`native/common/src/session/host_runner.cpp`，`release_all` 后 300ms 限时 `Tick`+`PollMessage` drain（读空或 Closed 提前结束），再打 stats / `Close()`；与 `client_runner.cpp` 的 Bye 后排空对称。
+- 证据：`reports/evidence/p1-a5-drain/20261124-074926/`。
+
+| 场景 | 原始输出 | Reset 计数 |
+|---|---|---|
+| 等量 ×3（host 上限 50 / client 50） | client `received=50 ordered=true reconnects=0 timeouts=0`；host `handled=50 sent=50` | 15203→15203，delta 0 |
+| overrun（host 上限 50 / client 60） | host `handled=50 received=60 sent=50`；client `接收失败（IoError）`（宿主已按上限退出，预期） | 15203→15203，delta 0 |
+
+判读：overrun 轮证明 drain 真的执行（`received=60`），否则剩余 10 条在途会让 close 变 RST。口径：A5 要求「本机复跑」，本轮为 loopback；跨机 A4 轮未重跑该场景，不混算。复跑后 `win_media` 零告警重建、ctest 24/24。
+
+### 25.2 dup 消重：3960 → 3750（余量 250）
+- WGC/DXGI 两份逐字段搬运的 FrameBuffer 填充抽成 `win_internal.hpp` 的 `FillFrameFromLayout`（`capture_dxgi.cpp`、`capture_wgc.cpp` 各删一份），并写明「两份拷贝曾漏更新 stride」的教训。
+- `runall` 5/5 PASS：dup `3750/221870 = 1.69%`（阈值 0.03 未动）、contract 21、secret 0、metrics reuse 0.8239；ctest 24/24。
+
+### 25.3 文档
+- `reports/stage-p1-g1-exit.md`：A5 改 ✅ 并新增「A5 · host 达上限 drain 再关」；E8 dup 数字更新；不得记绿第 3 条关闭；变更表补 A5/dup 两行。
+- 仍差：E9 外部评审、P1-8 真实注入；另今日 5 项中的第 3（E5 状态行原始输出）、第 4（E7 脚本竞态）、第 5（G1 定稿）待做。
+

@@ -3,10 +3,10 @@
 > **结论：E1–E8 的代码与可复算证据项全部达成；A4 跨机轮已闭环（2026-11-24）；G1 仍差 2 项外部/人工闭环。**
 > 已闭环：E1–E8 判据、A4 跨机 media/input/SRP、**1809 实机 1.2-legacy**、D-018（SRP 走平台 CSPRNG）、D-026（TLS 1.3 优先 + 1809 的 1.2-legacy 回退）、
 > 双工具链构建、24 项单测、5 道门禁、E2/E6/E7 本轮复跑。
-> 未闭环：**E9 外部安全评审排期**、**P1-8 真实注入人工确认**；另 A5「不产生 RST」复跑缺证。
+> 未闭环：**E9 外部安全评审排期**、**P1-8 真实注入人工确认**。
 > 按裁决推迟 P2：Linux、30 分钟长稳、Flutter 壳/产品 APK、P1-9 结构化观测。
 >
-> 生成：2026-11-23 22:10（Asia/Shanghai）；**2026-11-24 08:10 更新 A4**；基线：`coord/status.md` §16–§23 + 本轮原始证据。
+> 生成：2026-11-23 22:10（Asia/Shanghai）；**2026-11-24 08:20 更新 A4 / E7-1809 / A5 / dup**；基线：`coord/status.md` §16–§25 + 本轮原始证据。
 > 读法：✅ = 有原始证据且满足判据；🟡 = 部分/受阻；⛔ = 未做。
 
 ---
@@ -22,7 +22,7 @@
 | **E5** | 降级可见；1809 WGC 失败须 `capture_degraded=true` 且画面可见 | `.92` host：WGC `NotSupported` → **dxgi**，`capture_degraded=1`，`frames=90 dropped=0`，BMP 1920×1080；强制 `--capture gdi` 补轮 28.1fps | ✅ | 降级链与状态行同轮可见 |
 | **E6** | 5min、无重连风暴、RSS 漂移 <5%、fps p05 ≥20 | `reports/evidence/p1-longrun/p1-5min-b/`：300s / 8997 tx / 8996 rx / p05 30 / 捕获失败 0 / host 漂移 **1.44%**、client **0.28%** / reconnects 0；`run.log` 含 `RESULT: ALL PASS` + 12 条 PASS；`coord/verify_longrun.ps1 -RunLog` → **VERDICT PASS** | ✅ | 30min 按 §12 推迟 P2 |
 | **E7** | 信令建会话；1.3 优先，1809 回退 1.2-legacy（D-026） | 原生复跑 `reports/evidence/p1-e7/20261123-2143-rerun/`：host/client `tls=1.3`、信令 `ver=1.3`、200/200 有序；Go TLS smoke `reports/evidence/p1-e7-tls/20261123-2142/`；错 pin/明文反证沿用 `p1-e7` 旧证据 | ✅ | 1.2-legacy 代码路径 + e2e（`TestRealProcessTLS12MinVersionIsExplicitFallback`）已验；**1809 实机 ✅**（2026-11-24：`.91` client 回退 `tls=1.2-legacy`、50/50 有序；服务端 `-tls-min 1.2` 日志 `ver=1.2`，本机 host 仍 `1.3`） |
-| **E8** | `runall` 全 PASS + `--selftest` ≥10/10 | 本轮：5/5 PASS（dup **3960**/4000 = 1.79%、contract 21、secret 0、metrics reuse 0.8237）；selftest 10/10；ctest **24/24**（MinGW；MSVC 产品构建 0 测试项） | ✅ | dup 旧冲突已裁决（D-013 排除 hil/spike 脚手架） |
+| **E8** | `runall` 全 PASS + `--selftest` ≥10/10 | 本轮：5/5 PASS（dup **3750**/4000 = 1.69%、contract 21、secret 0、metrics reuse 0.8239）；selftest 10/10；ctest **24/24**（MinGW；MSVC 产品构建 0 测试项） | ✅ | dup 旧冲突已裁决（D-013 排除 hil/spike 脚手架）；余量 250 |
 | **E9** | 外部安全评审排期 + IPC 预研过审 | 只有评审清单，无评审方/窗口/范围签字 | ⛔ | 人类项；范围含 TLS 1.2 回退路径 |
 
 ---
@@ -46,7 +46,7 @@
 | **A2** | E3 以 SSIM 为主判据 | 0.9985/0.9986 | ✅ | |
 | **A3** | 捕获先探测后降级 | 本机 WGC/DXGI→GDI；`.92` WGC→dxgi | ✅ | |
 | **A4** | loopback + LAN 双机同项各一轮 | loopback 全项 ✅；`.92` 自环 E1–E5 ✅；**跨机轮 ✅**：media 300 帧/`dropped=0`/`decode_errors=0`/BMP 1920×1080、input 15/15 `mismatches=0`、SRP good `srp_ok`+90 帧 / bad `AUTH_FAILED` | ✅ | `.92` 现 IP **192.168.110.91**（Win10 **1809** build 17763）；证据 `reports/evidence/p1-lan-a4-cross/20261124-*`；input 首轮失败为计划任务实例竞态，单跑重试通过 |
-| **A5** | 达上限先 drain 再关，无 RST | `host_runner.cpp` 释放键后一次 Tick 再 Close | 🟡 | 无「不产生 RST」复跑证据 |
+| **A5** | 达上限先 drain 再关，无 RST | `host_runner.cpp` release_all 后 300ms `Tick`+`PollMessage` drain 再 Close；本机 3 轮 50/50 + 1 轮 overrun（host `received=60 handled=50`）reset 计数 delta **0**（`reports/evidence/p1-a5-drain/20261124-074926/`） | ✅ | 本机口径（A5 原文要求「本机复跑」）；跨机未重跑该场景 |
 
 ---
 
@@ -68,7 +68,7 @@
 
 1. ~~**A4 跨机轮**：`.92` 自环 ≠ 跨机；缺凭据，未执行。~~ → **已闭环**：跨机 media/input/SRP 三组原始证据见 `p1-lan-a4-cross/20261124-*`。跨机轮**未跑** 5min 长稳，长稳仍只认 loopback `p1-5min-b`。
 2. ~~**1809 实机 E7**：1.2-legacy 代码路径与 e2e 已验，但 `.92` 上的真机信令未复跑。~~ → **已闭环 2026-11-24**：`p1-e7/20261124-074410-1809/`，`.91` client `tls=1.2-legacy` + 50/50；服务端 `ver=1.2`、本机 host `1.3`。
-3. **A5**：无「达上限不产生 RST」的复跑证据。
+3. ~~**A5**：无「达上限不产生 RST」的复跑证据。~~ → **已闭环 2026-11-24**：`p1-a5-drain/20261124-074926/`，3 轮 50/50 + overrun `received=60/handled=50`，reset delta 0。
 4. **E9 / IPC**：评审未排期。
 5. **P1-8 真实注入**：现有一律 `--echo-only`。
 6. **P1-4 生产加固**：verifier 持久化、pin 文件 ACL、自研原语评审未完成（CSPRNG 已完成）。
@@ -90,6 +90,8 @@
 | 启动日志 | `native/client/main.cpp`、`native/host/main.cpp` | `tls=1.3` 改为实际版本（可为 `tls=1.2-legacy`） |
 | Go 服务端 | `server/signaling/internal/app/launch.go`、`internal/wire/tls.go`、`internal/app/server.go` | `-tls-min` 接受 1.3（默认）/1.2，拒绝 1.0/1.1；日志打实际 `min=` |
 | Go 测试 | `internal/app/launch_internal_test.go`、`internal/wire/tls_test.go`、`test/e2e/tls_test.go` | 1.2 可启动且能握手；1.1 拒绝；默认 1.3 拒 1.2 客户端反证保留 |
+| A5 drain | `native/common/src/session/host_runner.cpp` | 达上限后 300ms `Tick`+`PollMessage` drain 再 Close（不再一次 Tick 就关） |
+| dup 消重 | `native/win_media/win_internal.hpp`、`capture_dxgi.cpp`、`capture_wgc.cpp` | 抽出共用的 `FillFrameFromLayout`，删两份逐字段搬运；dup 3960 → 3750 |
 
 ---
 
@@ -137,11 +139,26 @@ RESULT: PASS D-026 1.2-legacy on Win10 1809 real machine
 
 ---
 
+## A5 · host 达上限 drain 再关（2026-11-24）
+
+代码：[host_runner.cpp](file:///d:/MyProg/NYCDesk/native/common/src/session/host_runner.cpp#L510-L529) 在 `release_all` 后不再“一次 Tick 就 Close”，改为 300ms 限时 `Tick` + `PollMessage` drain（与客户端 Bye 后处理对称）；接收缓冲读空或通道 Closed 即提前结束，随后打印 stats 再 `Close()`。
+证据：`reports/evidence/p1-a5-drain/20261124-074926/`（`run.log` + 每轮 host/client 原始日志）。
+
+| 场景 | host | client | `netstat -s -p tcp` Reset 计数 |
+|---|---|---|---|
+| 等量 ×3 轮（`--max-messages 50` / `--count 50`） | `handled=50 received=50 sent=50 reconnects=0` | `received=50 ordered=true reconnects=0 timeouts=0` | 15203 → 15203（3 轮全程 delta **0**） |
+| overrun（host 上限 50 / client 发 60） | `handled=50 **received=60** sent=50`（drain 吃掉在途 10 条） | `接收失败（IoError）` —— 宿主已按上限退出，属预期 | 15203 → 15203（delta **0**） |
+
+判读：overrun 轮是**唯一能证明 drain 真的执行**的用例——若 host 直接 close，剩余 10 条会把 close 变成 RST（计数会涨，且与 FIN 一起吞掉最后回声）；本轮 `received=60` 且 Reset 计数不变。
+口径说明：A5 原文要求“本机复跑”，本轮为 loopback；A4 跨机轮未重跑该 drain 场景，不混算。
+
+---
+
 ## 历史冲突裁决记录
 
 | 项 | 结论 |
 |---|---|
-| E8 dup 3400 vs 4846 | 均非当前值。D-013 排除 `tests/hil/**`、`tests/spike/**` 后本轮 **3960/4000**（1.79%），未上调阈值；5/5 PASS |
+| E8 dup 3400 vs 4846 | 均非当前值。D-013 排除 `tests/hil/**`、`tests/spike/**` 后 3960/4000（1.79%）；2026-11-24 抽出 WGC/DXGI 共用的 `FillFrameFromLayout` 后 **3750/4000（1.69%，余量 250）**，阈值未上调；5/5 PASS |
 | contract GBK Traceback | 本轮单跑与 runall 均 exit=0，未能复现；记为「暂消失」，不关闭风险 |
 | E2 仅算法层 | 已被 SRP 接线、13/13 e2e 与 D-018 CSPRNG 覆盖 |
 | E6 630s 停摆 | 旧故障（组帧上限 64 片）已修；`p1-5min-b` 捕获失败 0、帧连续 |

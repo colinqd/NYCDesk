@@ -511,9 +511,21 @@ Status RunHost(const HostConfig& config) {
   release_all("会话结束", input::ReleaseReason::SessionClosed);
   print_input_stats();
   print_video_stats();
-  // 退出前把最后一条回声刷出去：SendMessage 只是入队，真正写 socket 在 Tick 里。
-  // 一次 Tick 就够（FlushLocked 会把整个发送缓冲一次写完），关连接时内核会把已写数据发完再 FIN。
-  (void)channel->Tick(NowMs(clock));
+  // 退出前先把发送缓冲刷出去（SendMessage 只是入队，真正写 socket 在 Tick 里），
+  // 再做一次限时 drain 再关：TCP 在「接收缓冲还有未读数据时 close」会发 RST，
+  // 把最后一批回声连同 FIN 一起冲掉，对端记成 IoError（R12/A5）。
+  // drain 时长与客户端 Bye 后的处理对称，30ms 心跳窗口内足够把在途消息读空。
+  const std::uint64_t drain_start_ms = NowMs(clock);
+  while (NowMs(clock) - drain_start_ms < 300) {
+    (void)channel->Tick(NowMs(clock));
+    std::vector<std::uint8_t> discarded;
+    while (channel->PollMessage(&discarded) == Status::Ok) {
+    }
+    if (channel->state() == transport::ChannelState::Closed) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   const transport::ChannelStats stats = channel->stats();
   std::printf("{\"host\":\"done\",\"handled\":%u,\"received\":%llu,\"sent\":%llu,\"reconnects\":%llu}\n", handled,
               static_cast<unsigned long long>(stats.messages_received),

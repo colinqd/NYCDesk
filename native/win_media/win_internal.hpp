@@ -143,6 +143,24 @@ struct FrameLayout {
   PixelFmt format{PixelFmt::BGRA8};
 };
 
+// 把一次成功读回的布局填成上层可见的 FrameBuffer 描述符（WGC 与 DXGI 共用）。
+// 这段逐字段搬运必须只有一份：两份拷贝曾让 WGC 漏更新 stride，画面整体斜切。
+// 两者唯一的语义差异是 cursor_baked —— WGC 可能把光标烘焙进帧，DXGI 不会。
+inline void FillFrameFromLayout(const FrameLayout& layout, std::uint8_t* data, std::size_t capacity,
+                                std::uint32_t display_id, std::uint64_t timestamp_us, bool cursor_baked,
+                                FrameBuffer* out) noexcept {
+  out->data = data;
+  out->capacity = capacity;
+  out->size = layout.size;
+  out->width = layout.width;
+  out->height = layout.height;
+  out->stride = layout.stride;
+  out->format = layout.format;
+  out->display_id = display_id;
+  out->timestamp_us = timestamp_us;
+  out->cursor_baked = cursor_baked;
+}
+
 class StagingReader {
  public:
   // 把 source 拷贝到 CPU 缓冲。buffer 会被 resize 并保持分配（后端复用它，不每帧 new）。

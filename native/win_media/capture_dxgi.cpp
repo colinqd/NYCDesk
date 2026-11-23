@@ -194,17 +194,8 @@ Status DxgiCapture::Acquire(FrameBuffer* out) {
   }
 
   last_timestamp_us_ = NowMicros();
-  out->data = buffer_.data();
-  out->capacity = buffer_.size();
-  out->size = layout_.size;
-  out->width = layout_.width;
-  out->height = layout_.height;
-  out->stride = layout_.stride;
-  out->format = layout_.format;
-  out->display_id = display_id_;
-  out->timestamp_us = last_timestamp_us_;
   // Desktop Duplication 的桌面图**不含**光标（见文件头），允许光标也只是记录意图。
-  out->cursor_baked = false;
+  FillFrameFromLayout(layout_, buffer_.data(), buffer_.size(), display_id_, last_timestamp_us_, false, out);
   return Status::Ok;
 }
 
