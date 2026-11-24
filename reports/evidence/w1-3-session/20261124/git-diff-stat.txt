@@ -1,0 +1,9 @@
+﻿ DOC/STATUS.md                               |  16 +--
+ coord/status.md                             |   8 ++
+ native/CMakeLists.txt                       |   5 +
+ native/common/CMakeLists.txt                |   2 +
+ native/common/src/session/client_runner.cpp | 107 ++++++++---------
+ native/common/src/session/host_runner.cpp   | 172 +++++++++++-----------------
+ native/win_media/CMakeLists.txt             |   2 +
+ reports/stage-b-metrics.md                  |  38 +++---
+ 8 files changed, 158 insertions(+), 192 deletions(-)

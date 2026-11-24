@@ -2,7 +2,7 @@
 status: current
 as_of: 2026-11-24
 owner: project-maintainer
-head_commit: 24b7565
+head_commit: 7373cad
 scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得冒充当前状态
 ---
 
@@ -17,12 +17,12 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 |---|---|---|---|---|
 | 协议事实源 `protocol/schema` | ✅ 可用 | [protocol/README.md](../protocol/README.md)、[manifest.json](../protocol/gen/manifest.json)、[evidence](../reports/evidence/w1-1-schema/20261124/) | 工作区（未提交） | `protocol_version=2`、`schema_rev="3"`；**23 条消息**（session 1–11、signaling 101–112），17 错误码；媒体头 20 B；W1.1 已落地 |
 | 代码生成（C++/Go/Dart） | ✅ 可用 | [gen --check 证据](../reports/evidence/w1-1-schema/20261124/)、[codegen/README.md](../protocol/codegen/README.md) | 工作区（未提交） | 三语言生成 JSON 编解码；12 个生成文件与 schema 一致（schema_rev=3） |
-| 门禁（dup/boundary/contract/metrics/secret） | ✅ 绿 | [stage-b-metrics.md](../reports/stage-b-metrics.md)、[evidence](../reports/evidence/w1-1-schema/20261124/) | 工作区（未提交） | runall **5/5**：dup 3750/4000、secret 0、contract **28 项**、metrics 0.8276（阈值未改） |
+| 门禁（dup/boundary/contract/metrics/secret） | ✅ 绿 | [stage-b-metrics.md](../reports/stage-b-metrics.md)、[evidence](../reports/evidence/w1-3-session/20261124/) | 工作区（未提交） | runall **5/5**：dup 3694/4000、secret 0、contract **28 项**、metrics 0.8312（阈值未改） |
 | 门禁自测 `--selftest` | ✅ 17/17 | 同上 | 工作区（未提交） | 每个违规夹具都能被检出（contract 自测 11/11） |
-| Windows 原生 `native/common` + `win_media` | 🟡 可用（有已知缺口） | [ctest 证据](../reports/evidence/p2-tls-fragmentation/20261124-112000/) | `28692f7` | ctest **25/25**、MSVC `/W4 /WX` 零告警；TLS 1.3 优先 + 1809 回退 1.2；**R-10（TOFU 未接入）/R-11（TLS 分片）未修** |
+| Windows 原生 `native/common` + `win_media` | 🟡 可用（有已知缺口） | [ctest 证据](../reports/evidence/w1-3-session/20261124/) | 工作区（未提交） | ctest **28/28**、MSVC `/W4 /WX` 零告警；TLS 1.3 优先 + 1809 回退 1.2；**R-10（TOFU 未接入）/R-11（TLS 分片）未修** |
 | TLS 总 deadline 与诊断 | ✅ 已落 | [p2-tls-fragmentation](../reports/evidence/p2-tls-fragmentation/20261124-112000/) | `28692f7` | Timeout/Eof/IoError 可区分；缺口：1.2-legacy 需 `.92`、多 record/extra 明文无专门用例 |
 | 信令服务器 `server/signaling` | 🟡 可用（单实例） | [coord/status.md §34](../coord/status.md) | `24b7565` | register/lookup/connect/candidate/ping/error + 5 条 reply；**candidate 只落库不推送、relay 未接线、connect 不校验身份**（F-04） |
-| 会话层双向化 | ❌ 未开始 | 实施方案 §3.2 | — | 现状单向：`Start.role` 固定 Host、client 从不发 Start（F-02）；W1.3 交付 |
+| 会话层双向化 | ✅ 已落（W1.3） | [证据](../reports/evidence/w1-3-session/20261124/README.md)、[spec](specs/w1-3-session/spec.md) | 工作区（未提交） | `InputGrant` 租约 + `PeerSession` 双向 pump/媒体按 `stream_id` 分流/每方向释放/版本校验（修 F-05）；runner 暂 `grant_required=false`，三端升级后翻 true |
 | viewer / 本地输入（渲染与采集） | ❌ 未开始 | 实施方案 §5.1 | — | 全仓库无 Present / 无本地输入采集（F-09/F-10）；W1.5 交付契约 + offscreen 参考实现 |
 | Flutter 桌面 `apps/desktop_ui` | 🟡 脚手架 | [s0-toolchain](../reports/evidence/s0-toolchain/20261124-105407/) | `f254413` | Flutter 3.29.3 + Windows 脚手架；`analyze` 0 问题、`test` 1/1、空壳启动存活；**仍是计数器模板，无 ffi/websocket，生成物无人引用**（F-14） |
 | Android | ❌ 仅 README | [apps/android/README.md](../apps/android/README.md) | — | SDK/NDK/许可证就绪；无工程、无 APK；`maven.google.com` 超时需镜像 |
@@ -40,11 +40,11 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | 消息数 | 23 = 11 会话（id 1–11）+ 12 信令（id 101–112） |
 | 错误码 | 17（9 原始 + 8 新增：VERSION_UNSUPPORTED / PAIR_CODE_INVALID / PAIR_CODE_EXPIRED / RATE_LIMITED / ROLE_CONFLICT / GRANT_DENIED / CAPABILITY_UNSUPPORTED / LEASE_EXPIRED） |
 | 契约门禁项数 | 28 |
-| ctest | 25/25 |
-| 门禁 | 5/5；dup 3750/4000（1.57%）；secret 0；metrics 0.8276；selftest 17/17 |
+| ctest | 28/28 |
+| 门禁 | 5/5；dup 3694/4000（1.49%）；secret 0；metrics 0.8312；selftest 17/17 |
 
 ## 3. 下一批（按依赖，不并行抢写）
 
-1. **W1.1 + W1.2**（已落地，未提交）：schema v3 + codegen + 契约门禁 28 项。
-2. **W1.3–W1.6**：会话双向化、transport 抽象、viewer 契约、信令补齐。
+1. **W1.1 + W1.2 + W1.3**（已落地，未提交）：schema v3 + codegen + 契约门禁 28 项 + 会话双向化。
+2. **W1.4–W1.6**：transport 抽象、viewer 契约、信令补齐。
 3. 之后才并行 Windows / Linux / Android 三条平台线（W2/W3/W4）。

@@ -1,0 +1,2 @@
+port=50227
+srp_failed code=AUTH_FAILED reason=AuthFailed

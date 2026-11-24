@@ -79,6 +79,8 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/transport/channel.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/input_grant.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/peer_session.cpp
   ${NYCDESK_COMMON_DIR}/src/session/srp_handshake.cpp
   # P1-4/P1-5/P1-6 起加入：密码学原语、媒体转换、输入策略都是**产品代码**，
   # 同样必须在 MSVC /W4 /WX 下编过（MinGW 绿不等于发布构建绿）。

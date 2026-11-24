@@ -1,0 +1,28 @@
+﻿== reusing stimulus BMP D:\MyProg\NYCDesk\build\p1-media\pattern.bmp ==
+== host port 56010 ==
+
+---- host stdout ----
+port=56010
+host_state capture_level=none capture_degraded=0 encoder=mf_software
+video_tx frames=60 bytes=241463 keyframes=2
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=60 bytes=241463 keyframes=2
+
+---- host stderr ----
+host: 已释放全部注入键（收到 Bye）
+
+---- client stdout ----
+video_rx frames=60 bytes=241463 fps=30.6 keyframes=2 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+video_quality psnr_y_db=56.11 ssim_y=0.9986 non_black_ratio=1.0000
+
+
+PASS  client_exit_0  exit=0
+PASS  frames_ge_55  frames=60
+PASS  ssim_ge_0.90  ssim_y=0.9986
+PASS  psnr_ge_35  psnr_y_db=56.11
+PASS  dropped_le_5  dropped=0
+PASS  host_printed_video_tx
+PASS  saved_frame_exists  D:\MyProg\NYCDesk\build\p1-media\rx.bmp
+PASS  non_black_ratio_gt_0.5  non_black_ratio=1
+
+RESULT: ALL PASS

@@ -19,6 +19,8 @@ add_library(nycdesk_common STATIC
   src/transport/channel.cpp
   src/session/host_runner.cpp
   src/session/client_runner.cpp
+  src/session/input_grant.cpp
+  src/session/peer_session.cpp
   src/session/srp_handshake.cpp
   src/media/bgra_to_nv12.cpp
   src/media/video_wire.cpp

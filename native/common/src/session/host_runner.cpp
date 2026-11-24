@@ -7,17 +7,16 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
-#include <string_view>
 #include <thread>
 #include <vector>
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/input/input_pipeline.hpp"
-#include "nycdesk/json/json.hpp"
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/transport/socket.hpp"
 
@@ -30,29 +29,6 @@ using transport::Listener;
 using transport::Socket;
 
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
-
-// 通道静默多久算断线：心跳 3s 一次，连续 3s 一个字节都没收到就不再等 channel 的
-// 3×miss 判死（那是 9s，对「卡键」来说太久了）。
-constexpr std::uint64_t kSilentReleaseMs = 3000;
-
-enum class WireKind { Unknown, Input, Bye };
-
-// 协议 payload 是裸 JSON 对象（没有消息 ID 包装），只能按字段判别：
-//   Input 必填 kind/seq；Bye 至少带 code 或 reason 之一。别用 DecodeBye 判别 ——
-//   它的字段全可选，任何 JSON 对象都会「解码成功」。
-WireKind ClassifyMessage(std::string_view body) {
-  json::Value root;
-  if (!IsOk(json::Parse(body, &root)) || !root.IsObject()) {
-    return WireKind::Unknown;
-  }
-  if (root.Find("kind") != nullptr) {
-    return WireKind::Input;
-  }
-  if (root.Find("code") != nullptr || root.Find("reason") != nullptr) {
-    return WireKind::Bye;
-  }
-  return WireKind::Unknown;
-}
 
 // echo-only（或宿主没拿到平台后端）时的占位实现：只吞事件、不碰 OS。
 // 有了它，InputPipeline 的统计仍然可观测，E2E 脚本也能断言策略层确实跑了。
@@ -423,94 +399,74 @@ Status RunHost(const HostConfig& config) {
   };
 
   std::uint32_t handled = 0;
-  std::vector<std::uint8_t> incoming;
 
-  // 3s 静默看门狗：心跳本身也会更新 bytes_received，因此「3s 一个字节都没有」等价于链路已断。
-  std::uint64_t last_rx_bytes = channel->stats().bytes_received;
-  std::uint64_t last_rx_change_ms = NowMs(clock);
-  while (config.max_messages == 0 || handled < config.max_messages) {
-    const std::uint64_t now_ms = NowMs(clock);
-    (void)channel->Tick(now_ms);
-    pump_video();
+  // 兼容既有 runner/smoke：客户端暂不发 hello/start，也不发 Grant；这里沿用旧语义。
+  // 版学校验仍然生效：一旦收到 hello，低版本会被 VERSION_UNSUPPORTED 拒绝。
+  PeerSessionConfig session_config;
+  session_config.local_role = protocol::Role::Host;
+  session_config.auto_active = true;
+  session_config.grant_required = false;
+  PeerSession session(*channel, clock, session_config);
 
-    const transport::ChannelStats rx_stats = channel->stats();
-    if (rx_stats.bytes_received != last_rx_bytes) {
-      last_rx_bytes = rx_stats.bytes_received;
-      last_rx_change_ms = now_ms;
-    } else if (now_ms - last_rx_change_ms >= kSilentReleaseMs) {
-      release_all("通道静默 3s", input::ReleaseReason::ChannelLost);
-    }
-
-    const Status polled = channel->PollMessage(&incoming);
-    if (polled == Status::NotFound) {
-      if (channel->state() == transport::ChannelState::Closed) {
-        // 对端正常关闭：按"跑完"处理（不是错误 —— 联调脚本发完就退）。
-        release_all("通道关闭", input::ReleaseReason::ChannelLost);
-        print_input_stats();
-        print_video_stats();
-        return Status::Ok;
-      }
-      continue;
-    }
-    if (!IsOk(polled)) {
-      std::fprintf(stderr, "host: 接收失败（%s）\n", StatusName(polled));
-      release_all("接收失败", input::ReleaseReason::ChannelLost);
-      print_input_stats();
-      print_video_stats();
-      // 对端已经不在（close/RST）：这是会话结束，不是宿主故障。E6 长稳里客户端收满
-      // 时长后主动退出，若被记成 IoError，宿主非 0 退出会污染「自然退出」判据。
-      return channel->state() == transport::ChannelState::Closed ? Status::Ok : polled;
-    }
-
-    // 解码：坏消息**不能**让宿主退出（一个畸形包就打掉被控端 = 拒绝服务），只丢弃并计数。
-    const std::string_view body(reinterpret_cast<const char*>(incoming.data()), incoming.size());
-    const WireKind kind = ClassifyMessage(body);
-    if (kind == WireKind::Bye) {
-      // Bye 表示对端主动结束：立即释放，不等通道关闭。
-      release_all("收到 Bye", input::ReleaseReason::SessionClosed);
-      print_input_stats();
-      print_video_stats();
-      return Status::Ok;
-    }
-    if (kind != WireKind::Input) {
-      std::fprintf(stderr, "host: 丢弃一条非 Input 消息（%zu 字节）\n", incoming.size());
-      continue;
-    }
-    protocol::Input input{};
-    if (!protocol::DecodeInput(body, &input)) {
-      std::fprintf(stderr, "host: 丢弃一条无法解码的消息（%zu 字节）\n", incoming.size());
-      continue;
-    }
+  Status echo_status = Status::Ok;
+  session.SetInputHandler([&](const protocol::Input& input, const std::string& /*direction*/) {
     if (config.echo_input) {
-      // 原样打印 wire JSON（一行一条），供 E2E 脚本断言字段值。body 里只有 Input
-      // 字段，没有配对码/密钥等敏感信息。
-      std::printf("input_rx %.*s\n", static_cast<int>(body.size()), body.data());
+      // 解码后再编码打印：与线上 Input 字段一一对应，不含配对码/密钥等敏感信息。
+      const std::string encoded = protocol::EncodeInput(input);
+      std::printf("input_rx %s\n", encoded.c_str());
     }
     const Status applied = pipeline.Apply(input);
     if (!IsOk(applied)) {
       std::fprintf(stderr, "host: 输入被策略层拒绝（%s）\n", StatusName(applied));
     }
-    // 宿主没有渲染帧循环，按消息处理节奏 Flush 最接近「每条输入尽快生效」；
-    // 同一 tick 内的多条移动仍由 pipeline 合并（合并逻辑不在本层）。
+    // 宿主没有渲染帧循环，按消息处理节奏 Flush 最接近「每条输入尽快生效」。
     const Status flushed = pipeline.Flush();
     if (!IsOk(flushed)) {
-      // 移动没落地：不能当成成功，后续按键/点击已被 pipeline 拦下。
       std::fprintf(stderr, "host: 移动下发失败（%s）\n", StatusName(flushed));
     }
     if (config.echo) {
       // 解码后再编码：这一来一回就是 P1-3 要验的"协议闭环"。
       const std::string encoded = protocol::EncodeInput(input);
-      const Status sent = channel->SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(encoded.data()),
-                                                         encoded.size()));
+      const Status sent = channel->SendMessage(MakeSpan(
+          reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size()));
       if (!IsOk(sent)) {
         std::fprintf(stderr, "host: 回声失败（%s）\n", StatusName(sent));
-        release_all("回声失败", input::ReleaseReason::ChannelLost);
-        print_input_stats();
-        return sent;
+        echo_status = sent;
       }
     }
     ++handled;
+    return Status::Ok;
+  });
+
+  session.SetReleaseHandler([&](const ReleaseEvent& event) {
+    const bool bye = event.cause == ReleaseCause::Bye;
+    release_all(bye ? "收到 Bye" : "通道静默/关闭",
+                bye ? input::ReleaseReason::SessionClosed : input::ReleaseReason::ChannelLost);
+  });
+
+  while (config.max_messages == 0 || handled < config.max_messages) {
+    (void)session.Pump();
+    pump_video();
+
+    if (!IsOk(echo_status)) {
+      release_all("回声失败", input::ReleaseReason::ChannelLost);
+      print_input_stats();
+      return echo_status;
+    }
+    if (session.peer_bye()) {
+      print_input_stats();
+      print_video_stats();
+      return Status::Ok;
+    }
+    if (channel->state() == transport::ChannelState::Closed) {
+      // 对端正常关闭：按"跑完"处理（不是错误 —— 联调脚本发完就退）。
+      release_all("通道关闭", input::ReleaseReason::ChannelLost);
+      print_input_stats();
+      print_video_stats();
+      return Status::Ok;
+    }
   }
+
   // 达到 max_messages 主动结束也算会话结束：先把键放掉再关通道。
   release_all("会话结束", input::ReleaseReason::SessionClosed);
   print_input_stats();

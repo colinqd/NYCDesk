@@ -25,6 +25,7 @@
 #include "nycdesk/media/quality.hpp"
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
 
 namespace nycdesk {
@@ -187,9 +188,18 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     }
   }
 
-  media::VideoReceiver receiver;
+  // 媒体接收统一走 PeerSession：按 MediaHeader.stream_id 分流，本端只消费 host_to_client。
+  PeerSessionConfig session_config;
+  session_config.local_role = protocol::Role::Client;
+  session_config.auto_active = true;  // 兼容既有 smoke：不发 hello/start
+  PeerSession session(channel, clock, session_config);
+  std::vector<std::uint8_t> incoming;  // 仅用于退出前的 Bye drain
+  const media::VideoRecvStats empty_rx_stats{};
+  const auto rx_stats = [&session, &empty_rx_stats]() -> const media::VideoRecvStats& {
+    const media::VideoRecvStats* stats = session.MediaStats(kDirectionHostToClient);
+    return stats == nullptr ? empty_rx_stats : *stats;
+  };
   media::YPlaneQuality quality;
-  std::vector<std::uint8_t> incoming;
   std::vector<std::uint8_t> last_frame;
   std::uint32_t last_stride = 0;
   std::uint16_t last_width = 0;
@@ -289,7 +299,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           interval_elapsed_ms > 0 ? static_cast<double>(interval_frames) * 1000.0 /
                                         static_cast<double>(interval_elapsed_ms)
                                   : 0.0;
-      const media::VideoRecvStats& live = receiver.stats();
+      const media::VideoRecvStats& live = rx_stats();
       const transport::ChannelStats live_channel = channel.stats();
       std::printf(
           "video_progress elapsed_s=%.1f interval_frames=%llu interval_fps=%.1f frames_total=%llu "
@@ -305,46 +315,29 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       last_report_ms = elapsed_ms;
       last_report_frames = frames_done;
     }
-    (void)channel.Tick(now_ms);
-    while (true) {
-      const Status polled = channel.PollMessage(&incoming);
-      if (polled == Status::NotFound) {
-        break;
-      }
-      if (!IsOk(polled)) {
-        std::fprintf(stderr, "client: 接收失败（%s）\n", StatusName(polled));
-        return polled;
-      }
-      const ByteSpan packet = MakeSpan(incoming.data(), incoming.size());
-      if (!media::LooksLikeMediaPacket(packet)) {
-        continue;  // 控制面 JSON：视频模式目前不会收到，但别把未知消息当媒体包
-      }
-      (void)receiver.Push(packet);
-      std::vector<std::uint8_t> assembled;
-      protocol::MediaHeader header{};
-      while (receiver.TakeFrame(&assembled, &header)) {
-        const ByteSpan annexb = MakeSpan(assembled.data(), assembled.size());
-        const std::uint64_t pts_us = static_cast<std::uint64_t>(header.timestamp_ms) * 1000ull;
-        Status decoded_status = decoder.Decode(annexb, pts_us);
-        for (int retry = 0; decoded_status == Status::Busy && retry < 100; ++retry) {
-          drain_decoded();
-          std::this_thread::sleep_for(std::chrono::milliseconds(1));
-          decoded_status = decoder.Decode(annexb, pts_us);
-        }
-        if (!IsOk(decoded_status)) {
-          if (decode_errors == 0) {
-            std::fprintf(stderr, "client: 首次解码失败（%s），frame_id=%u size=%zu\n",
-                         StatusName(decoded_status), header.frame_id, annexb.size);
-          }
-          ++decode_errors;
-          continue;
-        }
+    (void)session.Pump();
+    std::vector<std::uint8_t> assembled;
+    protocol::MediaHeader header{};
+    while (session.TakeFrame(kDirectionHostToClient, &assembled, &header)) {
+      const ByteSpan annexb = MakeSpan(assembled.data(), assembled.size());
+      const std::uint64_t pts_us = static_cast<std::uint64_t>(header.timestamp_ms) * 1000ull;
+      Status decoded_status = decoder.Decode(annexb, pts_us);
+      for (int retry = 0; decoded_status == Status::Busy && retry < 100; ++retry) {
         drain_decoded();
-        if ((has_frame_target && frames_done >= config.frames) || size_mismatch || quality_unsupported) {
-          break;
-        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        decoded_status = decoder.Decode(annexb, pts_us);
       }
-      if ((has_frame_target && frames_done >= config.frames) || size_mismatch || quality_unsupported) {
+      if (!IsOk(decoded_status)) {
+        if (decode_errors == 0) {
+          std::fprintf(stderr, "client: 首次解码失败（%s），frame_id=%u size=%zu\n",
+                       StatusName(decoded_status), header.frame_id, annexb.size);
+        }
+        ++decode_errors;
+        continue;
+      }
+      drain_decoded();
+      if ((has_frame_target && frames_done >= config.frames) || size_mismatch ||
+          quality_unsupported) {
         break;
       }
     }
@@ -374,7 +367,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   const double fps = elapsed_ms > 0 ? static_cast<double>(frames_done) * 1000.0 /
                                           static_cast<double>(elapsed_ms)
                                     : 0.0;
-  const media::VideoRecvStats& rx = receiver.stats();
+  const media::VideoRecvStats& rx = rx_stats();
   const transport::ChannelStats rx_channel = channel.stats();
   std::printf(
       "video_rx frames=%llu bytes=%llu fps=%.1f keyframes=%llu dropped=%llu decode_errors=%llu "

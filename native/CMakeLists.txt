@@ -60,6 +60,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/keymap_test.cpp
   ${NYCDESK_TEST_DIR}/video_wire_test.cpp
   ${NYCDESK_TEST_DIR}/quality_test.cpp
+  ${NYCDESK_TEST_DIR}/input_grant_test.cpp
+  ${NYCDESK_TEST_DIR}/peer_session_test.cpp
   # 只含 static_assert + 取函数地址的编译门禁 TU（MSVC 侧由 win_media 的 CMake 编同一份文件）
   ${NYCDESK_TEST_DIR}/codec_compile_check.cpp
 )
@@ -106,6 +108,9 @@ foreach(suite
     keymap
     video_wire
     quality
+    input_grant
+    peer_session
+    peer_media
   )
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
 endforeach()

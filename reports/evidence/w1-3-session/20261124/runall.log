@@ -1,0 +1,5 @@
+﻿PASS dup ratio=0.014933 threshold=0.03 files=174 tokens=3694/247375 blocks=10
+PASS boundary files=13 violations=0 platform_loc={'native/win_media': 4085, 'native/linux_media': 0, 'apps/android/android': 0}
+PASS contract checks=28 files=11 schema_rev=3
+PASS secret files=200 leaks=0
+PASS metrics reuse=0.8312 (min 0.6) dup=0.014933 platform_loc=4201 report=reports/stage-b-metrics.md

@@ -1,0 +1,16 @@
+﻿ M DOC/STATUS.md
+ M coord/status.md
+ M native/CMakeLists.txt
+ M native/common/CMakeLists.txt
+ M native/common/src/session/client_runner.cpp
+ M native/common/src/session/host_runner.cpp
+ M native/win_media/CMakeLists.txt
+ M reports/stage-b-metrics.md
+?? DOC/specs/
+?? native/common/include/nycdesk/session/input_grant.hpp
+?? native/common/include/nycdesk/session/peer_session.hpp
+?? native/common/src/session/input_grant.cpp
+?? native/common/src/session/peer_session.cpp
+?? reports/evidence/w1-3-session/
+?? tests/native/input_grant_test.cpp
+?? tests/native/peer_session_test.cpp
