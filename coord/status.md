@@ -541,3 +541,9 @@ G1 报告中 E7 备注与「不得记绿清单」第 2 条已同步关闭。
 - `reports/stage-p1-g1-exit.md` 新增「G1 出口结论（定稿）」：达成 / BLOCKED-EXTERNAL（E9、E9-IPC、P1-8 真实注入）/ P2 未验证（Linux、30min、Flutter、APK、P1-9、硬编）/ 部分保留（P1-4 verifier+ACL、P1-10 对端不读）。
 - 定稿规则写明：除 A4/E7-1809 已关闭外，不得把 BLOCKED/P2 项改写为通过；E9 未启动前 G1 不能整体签收。
 
+
+### 22.3 08:00 检查点：P1-8 真实注入被提前跑且失败（保持 BLOCKED）
+Trae 07:53–07:58 未 echo-only 跑了真实 SendInput（`reports/evidence/p1-8-sendinput/20261124-075350/`）：
+`trace_input ... status=Ok before=1328,558 after=1328,558` → **SendInput 返回成功但光标没动**；absolute 轮 delta 211,274、corners `hit=False`；`RESULT: FAIL/PARTIAL`。
+另：`input_win.cpp` 的 `NYCDESK_TRACE_INPUT` 分支在 SendInput 后调了 `SetCursorPos`，会**掩盖**真实结果 → 必须改成只打印（或限测试构建）。
+判定：E4 维持 🟡、P1-8 维持 **BLOCKED-EXTERNAL**；失败证据保留；复跑需人在场 + 受控前台（UIPI 假说先验证）。
