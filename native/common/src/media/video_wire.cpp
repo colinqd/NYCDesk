@@ -37,12 +37,13 @@ AssemblerConfig MakeAssemblerConfig() {
 
 bool LooksLikeMediaPacket(ByteSpan bytes) noexcept {
   return bytes.data != nullptr && bytes.size >= protocol::kMediaHeaderSize &&
-         bytes.data[0] != static_cast<std::uint8_t>('{') && bytes.data[0] == 1;
+         bytes.data[0] != static_cast<std::uint8_t>('{') &&
+         bytes.data[0] == static_cast<std::uint8_t>(protocol::kProtocolVersion);
 }
 
 Status SendEncodedFrame(transport::Channel& channel, const EncodedPacket& packet,
                         std::uint32_t frame_id, std::uint32_t timestamp_ms,
-                        std::uint16_t /*display_id*/) {
+                        std::uint16_t display_id) {
   if (packet.data == nullptr || packet.size == 0) {
     return Status::InvalidArgument;
   }
@@ -73,6 +74,7 @@ Status SendEncodedFrame(transport::Channel& channel, const EncodedPacket& packet
     header.frag_index = static_cast<std::uint16_t>(index);
     header.frag_total = static_cast<std::uint16_t>(total);
     header.timestamp_ms = timestamp_ms;
+    header.display_id = display_id;
 
     const std::array<std::uint8_t, protocol::kMediaHeaderSize> packed =
         protocol::PackMediaHeader(header);

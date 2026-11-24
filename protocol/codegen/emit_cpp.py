@@ -211,7 +211,7 @@ def _emit_messages(schema: model.Schema) -> list[str]:
 def _emit_media(schema: model.Schema) -> list[str]:
     fields = sorted(schema.media.fields, key=lambda f: f.offset if f.offset is not None else 0)
     out: list[str] = []
-    out.append("// ---- 媒体包头：固定 16 字节、小端序、offset 连续 ----")
+    out.append(f"// ---- 媒体包头：固定 {schema.media_size} 字节、小端序、offset 连续 ----")
     out.append("struct MediaHeader {")
     for field in fields:
         out.append(f"  {cpp_type(field.type)} {field.name}{{}};  // offset {field.offset}")
@@ -267,7 +267,7 @@ def _emit_media(schema: model.Schema) -> list[str]:
     out.append("}")
     out.append("}  // namespace detail")
     out.append("")
-    out.append("// PackMediaHeader 序列化为 16 字节小端缓冲。")
+    out.append(f"// PackMediaHeader 序列化为 {schema.media_size} 字节小端缓冲。")
     out.append("inline std::array<std::uint8_t, kMediaHeaderSize> PackMediaHeader(const MediaHeader& header) noexcept {")
     out.append("  std::array<std::uint8_t, kMediaHeaderSize> out{};")
     for field in fields:
@@ -343,6 +343,12 @@ def emit_protocol(schema: model.Schema) -> str:
     for key in sorted(schema.constants):
         value = schema.constants[key]
         if not isinstance(value, list):
+            continue
+        if all(isinstance(item, str) for item in value):
+            items = ", ".join(f'"{item}"' for item in value)
+            out.append(
+                f"inline constexpr std::array<std::string_view, {len(value)}> k{cpp_ident(key)}{{{items}}};"
+            )
             continue
         items = ", ".join(f"{int(item)}u" for item in value)
         out.append(

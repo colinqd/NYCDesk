@@ -2,16 +2,16 @@
 //
 // 为什么单独成文件：媒体包头是「三端唯一共享的二进制格式」，字节序/偏移错一个字节，
 // Windows 主机、Android 控制端、Dart 侧三方就会各自「看起来都正常」地互相看不懂。
-// 这 16 个字节的契约原来只在 Go 侧有测试，C++ 侧仅靠 frame_assembler 的间接用例覆盖——
+// 这 20 个字节的契约原来只在 Go 侧有测试，C++ 侧仅靠 frame_assembler 的间接用例覆盖——
 // QA 的原始 C++ 套件丢失后，四处（字节序、越界、非对齐、布局）就完全裸奔了。
 //
 // 覆盖四块（与 QA F10 的四点一一对应）：
-//   1. PackMediaHeader 逐字节小端（flags/frame_id/timestamp 三个宽度都验）；
-//   2. UnpackMediaHeader 越界（size=15 / size=0 / data=nullptr / out=nullptr）
+//   1. PackMediaHeader 逐字节小端（flags/frame_id/timestamp/display_id 四个宽度都验）；
+//   2. UnpackMediaHeader 越界（size=19 / size=0 / data=nullptr / out=nullptr）
 //      → 必须返回 false，且**绝不写 out**（用哨兵值验证，不是只看返回值）；
 //   3. 非对齐缓冲（data()+1）解析必须成功——这是 memcpy/逐字节读 vs 强制转
 //      uint32_t* 的分水岭，只有后者会在某些 ARM 上崩；
-//   4. 布局固定：sizeof == 16 且七个字段的 offset 逐一对齐（0/1/2/4/8/10/12）。
+//   4. 布局固定：sizeof == 20 且十个字段的 offset 逐一对齐（0/1/2/4/8/10/12/16/17/18）。
 //
 // 纪律：断言写的是**协议约定值**（0xBB/0xAA、04 03 02 01），不是「跑一遍看看结果」；
 // 实现一旦被「顺手优化」成大端或改了字段顺序，这里直接红。
@@ -44,6 +44,9 @@ MediaHeader MakeSampleHeader() {
   header.frag_index = 0x1122;
   header.frag_total = 0x3344;
   header.timestamp_ms = 0x0A0B0C0D;
+  header.stream_id = 0x05;
+  header.reserved = 0x06;
+  header.display_id = 0x7788;
   return header;
 }
 
@@ -57,6 +60,9 @@ MediaHeader MakeSentinelHeader() {
   header.frag_index = 0xCCCC;
   header.frag_total = 0xCCCC;
   header.timestamp_ms = 0xCCCCCCCC;
+  header.stream_id = 0xCC;
+  header.reserved = 0xCC;
+  header.display_id = 0xCCCC;
   return header;
 }
 
@@ -65,13 +71,16 @@ bool IsSentinelIntact(const MediaHeader& header) {
   return header.version == sentinel.version && header.kind == sentinel.kind &&
          header.flags == sentinel.flags && header.frame_id == sentinel.frame_id &&
          header.frag_index == sentinel.frag_index && header.frag_total == sentinel.frag_total &&
-         header.timestamp_ms == sentinel.timestamp_ms;
+         header.timestamp_ms == sentinel.timestamp_ms && header.stream_id == sentinel.stream_id &&
+         header.reserved == sentinel.reserved && header.display_id == sentinel.display_id;
 }
 
 bool SameHeader(const MediaHeader& left, const MediaHeader& right) {
   return left.version == right.version && left.kind == right.kind && left.flags == right.flags &&
          left.frame_id == right.frame_id && left.frag_index == right.frag_index &&
-         left.frag_total == right.frag_total && left.timestamp_ms == right.timestamp_ms;
+         left.frag_total == right.frag_total && left.timestamp_ms == right.timestamp_ms &&
+         left.stream_id == right.stream_id && left.reserved == right.reserved &&
+         left.display_id == right.display_id;
 }
 
 }  // namespace
@@ -83,8 +92,8 @@ bool SameHeader(const MediaHeader& left, const MediaHeader& right) {
 // 而不是等到某个用例报运行时错误——这是二进制契约该有的强度。
 // ---------------------------------------------------------------------------
 
-static_assert(sizeof(MediaHeader) == 16, "MediaHeader 必须是 16 字节（协议 [media.header].size）");
-static_assert(kMediaHeaderSize == 16, "kMediaHeaderSize 必须与 [media.header].size 一致");
+static_assert(sizeof(MediaHeader) == 20, "MediaHeader 必须是 20 字节（协议 [media.header].size）");
+static_assert(kMediaHeaderSize == 20, "kMediaHeaderSize 必须与 [media.header].size 一致");
 
 static_assert(offsetof(MediaHeader, version) == 0, "version 必须在 offset 0");
 static_assert(offsetof(MediaHeader, kind) == 1, "kind 必须在 offset 1");
@@ -93,11 +102,14 @@ static_assert(offsetof(MediaHeader, frame_id) == 4, "frame_id 必须在 offset 4
 static_assert(offsetof(MediaHeader, frag_index) == 8, "frag_index 必须在 offset 8");
 static_assert(offsetof(MediaHeader, frag_total) == 10, "frag_total 必须在 offset 10");
 static_assert(offsetof(MediaHeader, timestamp_ms) == 12, "timestamp_ms 必须在 offset 12");
+static_assert(offsetof(MediaHeader, stream_id) == 16, "stream_id 必须在 offset 16");
+static_assert(offsetof(MediaHeader, reserved) == 17, "reserved 必须在 offset 17");
+static_assert(offsetof(MediaHeader, display_id) == 18, "display_id 必须在 offset 18");
 
 TEST(protocol_header_layout_is_fixed) {
   // 运行时对偶：让「布局」这件事在 ctest 输出里也留一条 OK，而不是只在编译期发生。
-  CHECK_EQ(static_cast<std::size_t>(sizeof(MediaHeader)), static_cast<std::size_t>(16));
-  CHECK_EQ(static_cast<std::size_t>(kMediaHeaderSize), static_cast<std::size_t>(16));
+  CHECK_EQ(static_cast<std::size_t>(sizeof(MediaHeader)), static_cast<std::size_t>(20));
+  CHECK_EQ(static_cast<std::size_t>(kMediaHeaderSize), static_cast<std::size_t>(20));
   CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, version)), static_cast<std::size_t>(0));
   CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, kind)), static_cast<std::size_t>(1));
   CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, flags)), static_cast<std::size_t>(2));
@@ -105,6 +117,9 @@ TEST(protocol_header_layout_is_fixed) {
   CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, frag_index)), static_cast<std::size_t>(8));
   CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, frag_total)), static_cast<std::size_t>(10));
   CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, timestamp_ms)), static_cast<std::size_t>(12));
+  CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, stream_id)), static_cast<std::size_t>(16));
+  CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, reserved)), static_cast<std::size_t>(17));
+  CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, display_id)), static_cast<std::size_t>(18));
 }
 
 // ---------------------------------------------------------------------------
@@ -113,7 +128,7 @@ TEST(protocol_header_layout_is_fixed) {
 
 TEST(protocol_header_pack_is_little_endian) {
   const std::array<std::uint8_t, kMediaHeaderSize> packed = PackMediaHeader(MakeSampleHeader());
-  CHECK_EQ(packed.size(), static_cast<std::size_t>(16));
+  CHECK_EQ(packed.size(), static_cast<std::size_t>(20));
 
   // 单字节字段：原样放在 0/1。
   CHECK_EQ(static_cast<unsigned>(packed[0]), 0x01u);  // version
@@ -140,6 +155,12 @@ TEST(protocol_header_pack_is_little_endian) {
   CHECK_EQ(static_cast<unsigned>(packed[13]), 0x0Cu);
   CHECK_EQ(static_cast<unsigned>(packed[14]), 0x0Bu);
   CHECK_EQ(static_cast<unsigned>(packed[15]), 0x0Au);
+
+  // stream_id=[16]、reserved=[17]；display_id = 0x7788 → [18]=0x88，[19]=0x77。
+  CHECK_EQ(static_cast<unsigned>(packed[16]), 0x05u);
+  CHECK_EQ(static_cast<unsigned>(packed[17]), 0x06u);
+  CHECK_EQ(static_cast<unsigned>(packed[18]), 0x88u);
+  CHECK_EQ(static_cast<unsigned>(packed[19]), 0x77u);
 }
 
 TEST(protocol_header_pack_unpack_round_trip) {
@@ -160,7 +181,7 @@ TEST(protocol_header_pack_unpack_round_trip) {
 }
 
 TEST(protocol_header_unpack_accepts_trailing_payload) {
-  // size > 16 是常态：包头后面紧跟媒体载荷，解析必须只看前 16 字节。
+  // size > 20 是常态：包头后面紧跟媒体载荷，解析必须只看前 20 字节。
   const MediaHeader source = MakeSampleHeader();
   const std::array<std::uint8_t, kMediaHeaderSize> packed = PackMediaHeader(source);
   std::vector<std::uint8_t> frame(packed.begin(), packed.end());
@@ -180,10 +201,10 @@ TEST(protocol_header_unpack_accepts_trailing_payload) {
 TEST(protocol_header_unpack_rejects_short_buffer_without_writing_out) {
   const std::array<std::uint8_t, kMediaHeaderSize> packed = PackMediaHeader(MakeSampleHeader());
 
-  // size = 15（差一个字节）与 size = 0：都必须是 false，且 out 原封不动。
+  // size = 19（差一个字节）与 size = 0：都必须是 false，且 out 原封不动。
   // 只查返回值是不够的——第一版可以在校验前就先写 out->version，返回值仍然是 false，
   // 调用方拿着一个「半写」的 header 去用，比直接崩溃更难查。
-  const std::size_t sizes[] = {15u, 0u};
+  const std::size_t sizes[] = {19u, 0u};
   for (const std::size_t size : sizes) {
     MediaHeader out = MakeSentinelHeader();
     CHECK(!UnpackMediaHeader(packed.data(), size, &out));
@@ -203,12 +224,12 @@ TEST(protocol_header_unpack_rejects_null_arguments_without_writing_out) {
   CHECK(!UnpackMediaHeader(nullptr, 0, nullptr));
 }
 
-TEST(protocol_header_unpack_boundary_size_sixteen_succeeds) {
-  // 边界另一侧：恰好 16 字节必须成功（防止「越界校验写成 `size <= 16` 返回 false」）。
+TEST(protocol_header_unpack_boundary_size_twenty_succeeds) {
+  // 边界另一侧：恰好 20 字节必须成功（防止「越界校验写成 `size <= 20` 返回 false」）。
   const MediaHeader source = MakeSampleHeader();
   const std::array<std::uint8_t, kMediaHeaderSize> packed = PackMediaHeader(source);
   MediaHeader parsed;
-  CHECK(UnpackMediaHeader(packed.data(), 16, &parsed));
+  CHECK(UnpackMediaHeader(packed.data(), 20, &parsed));
   CHECK(SameHeader(source, parsed));
 }
 

@@ -66,16 +66,16 @@ TEST(video_wire_packet_detection) {
   const char json[] = "{\"code\":\"bye\"}";
   CHECK(!LooksLikeMediaPacket(MakeSpan(reinterpret_cast<const std::uint8_t*>(json), sizeof(json) - 1)));
 
-  // 恰好 16 字节且首字节 = 1：是媒体包。
+  // 恰好 20 字节且首字节 = kProtocolVersion：是媒体包。
   std::vector<std::uint8_t> header_only(kMediaHeaderSize, 0);
-  header_only[0] = 1;
+  header_only[0] = static_cast<std::uint8_t>(nycdesk::protocol::kProtocolVersion);
   CHECK(LooksLikeMediaPacket(MakeSpan(header_only.data(), header_only.size())));
 
   // 少一字节就不足以容纳 MediaHeader。
   CHECK(!LooksLikeMediaPacket(MakeSpan(header_only.data(), header_only.size() - 1)));
 
-  // 首字节不是 1（版本不符）也不算。
-  header_only[0] = 2;
+  // 首字节不是 kProtocolVersion（版本不符）也不算。
+  header_only[0] = static_cast<std::uint8_t>(nycdesk::protocol::kProtocolVersion + 1u);
   CHECK(!LooksLikeMediaPacket(MakeSpan(header_only.data(), header_only.size())));
 }
 
@@ -99,7 +99,8 @@ TEST(video_wire_send_fragments_carry_header_fields) {
     CHECK_EQ(channel.messages[index].size(), expected_sizes[index]);
     MediaHeader header{};
     CHECK(UnpackMediaHeader(channel.messages[index].data(), channel.messages[index].size(), &header));
-    CHECK_EQ(static_cast<int>(header.version), 1);
+    CHECK_EQ(static_cast<int>(header.version),
+             static_cast<int>(nycdesk::protocol::kProtocolVersion));
     CHECK_EQ(header.kind, static_cast<std::uint8_t>(MediaKind::Video));
     CHECK_EQ(header.frame_id, static_cast<std::uint32_t>(7));
     CHECK_EQ(header.timestamp_ms, static_cast<std::uint32_t>(66));
@@ -184,7 +185,7 @@ TEST(video_wire_receiver_rejects_non_media) {
 
   // 首字节像媒体包但没有完整头：Unpack 失败，计入 assemble_errors 而不是崩溃。
   std::vector<std::uint8_t> truncated(kMediaHeaderSize, 0);
-  truncated[0] = 1;
+  truncated[0] = static_cast<std::uint8_t>(nycdesk::protocol::kProtocolVersion);
   truncated[1] = static_cast<std::uint8_t>(MediaKind::Video);
   truncated[10] = 1;  // frag_total = 1（frag_index 默认 0），但载荷为空 → NoData
   CHECK_EQ(receiver.Push(MakeSpan(truncated.data(), truncated.size())), Status::Ok);

@@ -28,9 +28,9 @@ using nycdesk::protocol::kMessageCount;
 using nycdesk::protocol::Message;
 using nycdesk::protocol::MsgID;
 
-static_assert(kMessageCount == 22, "消息数应为 10 会话 + 12 信令 = 22");
+static_assert(kMessageCount == 23, "消息数应为 11 会话 + 12 信令 = 23");
 static_assert(nycdesk::protocol::kScancodeExtendedBit == 256, "E0 扩展位必须是 bit8");
-static_assert(sizeof(nycdesk::protocol::MediaHeader) == 16, "媒体包头固定 16 字节");
+static_assert(sizeof(nycdesk::protocol::MediaHeader) == 20, "媒体包头固定 20 字节");
 
 // 取地址 = 实例化。[[maybe_unused]] 是给 -Wunused-variable / C4189 用的。
 [[maybe_unused]] bool (*const kDecodeInputFn)(std::string_view, Input*) = &DecodeInput;

@@ -53,6 +53,13 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("contract", "contract_renamed_error"),
     ("contract", "required_missing.json"),
     ("contract", "v2_field_early.hpp"),
+    ("contract", "grant_missing_revoked.hpp"),
+    ("contract", "capability_prefix_missing.go"),
+    ("contract", "media_header_offset_missing.hpp"),
+    ("contract", "input_norm_doc_missing.toml"),
+    ("contract", "deprecated_input_coordinates.json"),
+    ("contract", "start_roles_wrong_type.toml"),
+    ("contract", "lease_expired_id_swapped.hpp"),
     ("secret", "secret_in_log.cpp"),
 )
 
@@ -209,7 +216,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--root", default=str(REPO_ROOT_DEFAULT), help="仓库根目录（默认自动定位）")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     parser.add_argument("--only", default="", help="只跑逗号分隔的门禁（dup,boundary,contract,secret,metrics）")
-    parser.add_argument("--selftest", action="store_true", help="违规夹具反向断言（10/10 DETECTED）")
+    parser.add_argument("--selftest", action="store_true", help="违规夹具反向断言（17/17 DETECTED）")
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()

@@ -129,15 +129,20 @@ def emit_consts(schema: model.Schema) -> str:
     out.append(")")
     out.append("")
 
-    # 列表型常量单独用 var（[2]uint32 定长数组，禁止 append）
+    # 列表型常量单独用定长数组（禁止 append）；字符串列表（capability_prefixes）用 [N]string
     for key in sorted(schema.constants):
         value = schema.constants[key]
         if not isinstance(value, list):
             continue
         name = model.camel(key)
-        out.extend(_const_doc("", name, "重连退避毫秒（首个间隔, 上限）。"))
-        items = ", ".join(str(int(item)) for item in value)
-        out.append(f"var {name} = [{len(value)}]uint32{{{items}}}")
+        if all(isinstance(item, str) for item in value):
+            out.extend(_const_doc("", name, f"{key}（源 protocol.toml [constants]，字符串列表）。"))
+            items = ", ".join(f'"{item}"' for item in value)
+            out.append(f"var {name} = [{len(value)}]string{{{items}}}")
+        else:
+            out.extend(_const_doc("", name, "重连退避毫秒（首个间隔, 上限）。"))
+            items = ", ".join(str(int(item)) for item in value)
+            out.append(f"var {name} = [{len(value)}]uint32{{{items}}}")
         out.append("")
 
     out += emit_profiles.go_block(schema)
@@ -469,7 +474,7 @@ def _emit_media_header(schema: model.Schema, uses_math: bool) -> list[str]:
     size = schema.media_size
     fields = sorted(schema.media.fields, key=lambda f: f.offset if f.offset is not None else 0)
     out: list[str] = []
-    out.append("// MediaHeader 媒体包头（固定 16 字节，小端序），所有媒体分片的前缀。")
+    out.append(f"// MediaHeader 媒体包头（固定 {schema.media_size} 字节，小端序），所有媒体分片的前缀。")
     out.append("type MediaHeader struct {")
     rows = [(model.camel(f.name), go_type(f.type), f'`json:"{f.name}"`') for f in fields]
     out.extend(_aligned_rows(rows))

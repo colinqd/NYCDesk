@@ -65,10 +65,10 @@ python protocol/codegen/gen.py --out /tmp/x    # 生成到指定根目录（用�
 | 决策 | 说明 |
 |---|---|
 | TOML 而非 YAML | Python 3.13 stdlib 自带 `tomllib`，零第三方依赖、禁联网也能跑 |
-| 手写 codegen 而非 protobuf/FlatBuffers | 免生成工具链安装；P0 控制消息走 JSON，媒体包头只有 16 字节定长二进制 |
+| 手写 codegen 而非 protobuf/FlatBuffers | 免生成工具链安装；P0 控制消息走 JSON，媒体包头只有 20 字节定长二进制 |
 | C++ 生成 JSON 编解码 | P1-2 起由 `emit_cpp.py` 生成 `protocol_codec_gen.hpp`，与 Go/Dart 共用同一份 schema；手写第二份编解码仍属违规 |
 | Dart 生成 JSON 绑定 | Dart 有 `dart:convert`，不存在上述问题，且 UI 侧必须能直接收发 |
-| Go 数值常量保持无类型 | `const MediaHeaderSize = 16` 无类型，`len(buf) < MediaHeaderSize` / `[MediaHeaderSize]byte` 都不需要强转 |
+| Go 数值常量保持无类型 | `const MediaHeaderSize = 20` 无类型，`len(buf) < MediaHeaderSize` / `[MediaHeaderSize]byte` 都不需要强转 |
 | Dart 类名避开 `dart:core` | `session.error` → `ProtocolError`、错误码枚举 → `ProtocolErrorCode`；这是文档点名的风险项 |
 
 ## 已知限制（如实记录）

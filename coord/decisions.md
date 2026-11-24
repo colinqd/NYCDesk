@@ -88,3 +88,21 @@
 | **D-044** | 提交权与提交署名 | **已定（重申）** | 仓库提交**只有 lead 能做**；执行体交付代码时保持工作树改动，由 lead 复核后提交。若执行体必须自行提交（例如长任务中断风险），必须：① 用**自己的身份**（`git -c user.name=workbuddy -c user.email=wb@local`）而不是 `lead`；② 提交信息前缀 `[wb]`/`[trae]`；③ **不得把 `coord/**` 放进自己的提交**。已发生的 `3c124a4` 保留不改写 | 以 lead 身份提交会让审计无法区分“主理人复核后提交”和“执行体自提交”；本次 §29 文本与提交行为还自相矛盾，说明流程需要硬约束 |
 | **D-045** | S0 工具链 / P1-7 边界 | **已定** | 接受 S0（Flutter/Android 工具链 + 桌面空壳）为 **P1-7 的前置交付**；S1 业务 UI 仍属 P1-7，优先度低于 A5/E5/E7/G1 收口；**Android 产品 APK 仍属 P2（D9）**，S0 里装的 SDK 只为 P2 准备。S0/S1/S2 是执行体内部分段，不替代 P1 任务编号 | 脚手架与工具链有独立价值（`pub get` 离线可用），但不能借“S0/S1/S2”把 P1 范围偷偷扩到 Android APK |
 | **D-046** | 用户级环境变量变更 | **已定（告知）** | S0 写入了用户级 `ANDROID_HOME/ANDROID_SDK_ROOT/JAVA_HOME` 与 `Path` 追加项：**接受但需记录与可回滚**（保留写入命令原文）；后续机器级变更（注册表/服务/防火墙）一律先报 lead 再动 | 环境变量影响所有后续进程；本次未破坏（Flutter/Android 均可用），但流程上必须可追溯 |
+
+---
+
+## 三平台互控 W1 立项（2026-11-24 13:10）
+
+> 依据：[`DOC/plan/NYCDesk-三平台互控-实施方案-2026-11-24.md`](../DOC/plan/NYCDesk-三平台互控-实施方案-2026-11-24.md)（下称「方案」）与 [`agent-task-cards.md`](../DOC/plan/agent-task-cards.md)。
+> 本组决策使方案从 `draft-for-approval` 转为可执行；判据/阈值一律沿用 D-013/D-021/D-030，**不得借 W1 上调**。
+
+| # | 事项 | 状态 | 决定 | 理由与影响 |
+|---|---|---|---|---|
+| **D-047** | 顺序：先对称化再分平台 | **已定（用户 13:05 选择 W1）** | 暂停 **P2-A Flutter 业务 UI**（含 P2-A1/A2），改为先做 **W0 + W1**；W1 完成前 Windows/Linux/Android 三条平台线**不得并行开工**。同时**废止**「Android v1 仅主控」（`DOC/v3-cad-ai/spec.md:27,147`）：Android 被控纳入 G4 的 A→W / L→A 方向；若届时资源不足，只能显式记 `DEFERRED` 并写出方向缺口，不得悄悄只做单向 | 会话层今天单向写死（F-02：`Start.role` 恒定 Host、client 从不发 Start），且全仓无 viewer/local-input（F-09/F-10）。此时做 UI 或分平台，等于产出三份互不兼容的单向实现，最后必然返工 |
+| **D-048** | schema v3 口径 | **已定** | `protocol_version=2`、`schema_rev="3"`（三份 TOML 同步）；媒体包头 **16→20 字节**（`stream_id`@16 u8、`reserved`@17 u8、`display_id`@18 u16）；`session.input` 方向改 `both` 并新增 `direction_hint`/`x_norm`/`y_norm`，`x`/`y` 标 **deprecated、禁止新写入**（修 F-01：schema 写物理像素、实现按 0..10000 归一）；`keyframe_request` 方向改 `both` + `stream_id`；`session.start` 增 `roles`/`active_direction`/`coord_space`；`[constants]` 增 `capability_prefixes` | 双向媒体必须能区分流与显示器（F-03），跨端坐标必须只有一种语义（F-01）。改协议只改 `protocol/schema/*.toml` 并重生成，禁止手改生成物 |
+| **D-049** | 输入授权租约（grant） | **已定** | 新增 `session.grant`（id=11）：`grant_id`/`direction_hint`/`holder`/`expires_at_ms`/`revoked`。语义：**每个方向任一时刻只有一个活跃注入者**；已有未过期租约时再申请 → `GRANT_DENIED`；租约过期后注入 → `LEASE_EXPIRED`；撤销幂等；断线/失焦/`BYE` 必须 `ReleaseAll`（沿用 `host_runner.hpp:43-48` 三条触发，双向各一份） | 「互控」若不设租约，两个控制端的输入会互相打架且不可归因。新增 4 错误码（`ROLE_CONFLICT`=14、`GRANT_DENIED`=15、`CAPABILITY_UNSUPPORTED`=16、`LEASE_EXPIRED`=17） |
+| **D-050** | viewer / local-input 契约先行 | **已定** | W1.5 先交付 `media/viewer.hpp`（`VideoRenderer`/`LocalInputSource`）与 **offscreen 参考实现**，契约签字即冻结；两条硬纪律：① `Present` 必须在下一帧前返回，禁止阻塞 UI 线程；② `LocalInputSource::Stop` 幂等，`ReleaseAll` 后必须回到「未捕获」。帧永不进 Flutter/Dart 图像管线（原生纹理句柄或平台 surface） | 没有可测的 viewer 契约，三个平台会各自造一套 IPC/渲染；offscreen 实现让双向会话在无 GPU/无窗口/无手机的机器上也能跑门禁 |
+| **D-051** | Flutter/Android 的依赖点 | **已定** | P2-A（Flutter 业务 UI）与 P2-C（Android 产品）**必须等 W1.5 契约 + W2.1/W2.2 FFI 冻结**才开工；在此之前只允许做不依赖 FFI 的静态页面。`apps/desktop_ui` 现有计数器模板不计交付 | 直接后果就是 F-14：`pubspec` 无 ffi/websocket、生成物 `lib/protocol/gen/*.dart` 无人引用——UI 与原生能力完全脱节 |
+| **D-052** | 未验证项口径（W1 期间） | **已定** | ① TLS **1.2-legacy** 仍需 `.92`（Win10 1809）实机，保持 `BLOCKED-EXTERNAL`（解锁：开机 + 登录 + 凭据，见 D-035/D-039）；② **R-10（TOFU 未接入）与 R-11（TLS 分片）** 在 **W1.6** 关闭，关闭前不得在 G1/G4 记绿；③ 禁止用 loopback 结果冒充 1809/**LAN**；④ 全部未覆盖项按 D-037 记 `BLOCKED-EXTERNAL`/`DEFERRED` + 解锁条件 | 1.2-legacy 受外部机器限制，不能为了「全绿」写通过；R-10/R-11 是外部安全评审已点名的残余风险，必须绑定到具体工作包才算关闭 |
+| **D-053** | v2 兼容与旧端行为 | **已定** | 不做双版本共存：`hello.version` **必须真正校验**（修 F-05），低于本端 → `VERSION_UNSUPPORTED` 并关闭；本端只接受 `protocol_version=2`。灰度靠「三端同批升级 + 旧端明确报错」而不是兼容层 | 现在 `srp_handshake.cpp:137-183` 只写不校验，旧端会「握手成功、随后行为诡异」，比直接拒绝更难诊断 |
+| **D-054** | 契约门禁扩容边界 | **已定** | `contract_check.py` 从 **21 → ≥28 项**，每项新增检查必须配 `tests/fixtures/violations/*` 反证夹具并在 `runall.py:EXPECTED_FIXTURES` 注册（selftest 10 → 17）；`rules.toml` **只允许改 `[contract]` 段与 `schema_rev_max`**，`dup.abs_max_tokens=4000`、`dup.ratio_max=0.03`、`metrics.reuse_min=0.60` 一律不动 | 门禁扩容若顺手调阈值，等于取消 P1-11；新增检查无夹具则无法证明「能抓到」，只是把计数做大 |

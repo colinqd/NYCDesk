@@ -680,3 +680,20 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - P1 计划 §0.1 更新为当前门禁/规模/遗留（R-10/R-11 + 外部签字）；G1 报告 E8 改为 ctest 25/25、dup 1.57%、metrics 0.8249，基线 §35。
 - 历史报告中的旧计数改为「当时 17 条」；rules.toml/ci_selftest.sh 注释与 HIL README 的空实现描述同步。
 - 验证：`17 条消息` 在当前状态文档 0 命中；runall 5/5（dup 3750/239208、secret 0、contract 21、metrics 0.8249）；编码自测 4/4。证据 `reports/evidence/p2-0-docs/20261124-114500/`。
+
+## 36. 2026-11-24 13:10 W0.3 状态唯一化 + W0.4 W1 立项（先对称化再分平台）
+
+- **用户裁决**：P2-A Flutter 业务 UI 暂不开工；按《三平台互控实施方案》先做 **W1 对称化**（F-02/F-14：会话层单向、client 不发 Start、renderer/local-input 两份契约都不存在，直接做 UI 必返工）。
+- **W0.3**：新建 `DOC/STATUS.md` 作为「当前状态」唯一入口，一张表（子系统/状态/证据/最后更新 commit/备注）+ 当前数字区；明确「状态只写这里，其他 README 只链接不复制」。数字口径沿用 §35：22 条消息、13 错误码、契约 21 项、ctest 25/25、runall 5/5。
+- **W0.4**：`coord/decisions.md` 登记 D-047…D-054（W1 顺序、schema v3、grant 租约、viewer 契约、Flutter/Android 依赖 W2、1.2-legacy 与 R-10/R-11 口径）。判据阈值一律不动。
+- 下一步：W1.1（schema v3）+ W1.2（codegen/契约 28 项）必须同一执行体紧邻合并，避免 id/计数漂移。
+- 本批为文档改动，未提交。
+## 37. 2026-11-24 14:20 W1.1 schema v3 + W1.2 契约门禁 28 项
+
+- **schema v3**：`protocol_version=2`、三份 TOML `schema_rev="3"`；会话消息 10→**11**（新增 `grant` id=11：grant_id/direction_hint/holder/expires_at_ms/revoked），总数 22→**23**；错误码 13→**17**（+ROLE_CONFLICT 14 / GRANT_DENIED 15 / CAPABILITY_UNSUPPORTED 16 / LEASE_EXPIRED 17，均 added=true）。
+- **媒体头 16→20 字节**：新增 `stream_id`@16(u8)、`reserved`@17(u8)、`display_id`@18(u16)；`LooksLikeMediaPacket` 首字节判据改由 `kProtocolVersion` 推导；`SendEncodedFrame` 的 display_id 参数写入包头。
+- **双向化字段**：`session.input` / `session.keyframe_request` direction 改 both；input 新增 `direction_hint`、`x_norm`/`y_norm`(u16，MouseMove 必填)，`x`/`y` 标 DEPRECATED（仅解码兼容）；keyframe_request 新增 `stream_id`；`start` 新增 `roles`/`active_direction`/`coord_space`；`[constants].capability_prefixes` = role:/codec:/render:/input:/tls:。
+- **codegen**：model 计数 11/17；emit_{cpp,go,dart} 支持字符串列表常量、媒体头大小与消息数注释改为 schema 推导；`gen --check` 12 文件最新。
+- **契约门禁 21→28**：新增 grant_message / capability_prefixes / media_header_ext / input_norm_fields / deprecated_fields_not_written / start_roles / new_errors，各配 `tests/fixtures/violations/*` 夹具并注册 runall；contract 自测 11/11。
+- **验证**：`runall` 5/5（dup 3750/4000、secret 0、contract 28、metrics 0.8276）；`runall --selftest` 17/17；`ctest` **25/25**；`go build/test ./...` 全绿；`flutter analyze` 未跑（本机 flutter 不可用）。证据 `reports/evidence/w1-1-schema/20261124/`。
+- 本批**未提交**；下一步 W1.3 会话双向化（client 发 Start、roles/租约落地）。

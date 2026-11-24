@@ -6,8 +6,8 @@ Go / C++ / Dart 三语言代码由 `codegen/` 生成。**任何语言里手写�
 
 ```
 protocol/
-├─ schema/protocol.toml    # 22 条消息（10 会话 + 12 信令）+ 媒体包头 + 枚举 + 常量
-├─ schema/errors.toml      # 13 条错误码（9 原有 + 4 新增）
+├─ schema/protocol.toml    # 23 条消息（11 会话 + 12 信令）+ 媒体包头 + 枚举 + 常量
+├─ schema/errors.toml      # 17 条错误码（9 原有 + 8 新增）
 ├─ profiles.toml           # office / cad 各 11 个字段
 ├─ codegen/                # 生成器（Python 3.13 仅 stdlib）——见 codegen/README.md
 └─ gen/manifest.json       # 生成物清单：每文件 sha256 + schema_rev（生成物，勿手改）
@@ -17,24 +17,25 @@ protocol/
 
 | 文件 | 内容 | 生成物 |
 |---|---|---|
-| `schema/protocol.toml` | `[meta]`（protocol_version / schema_rev / generator_version）、`[constants]`、`[enums]`、`[struct.*]`、`[session.*]`（id 1–10）、`[signaling.*]`（id 101–112）、`[media.header]` | Go `messages/enums/consts_gen.go`、C++ `protocol_gen.hpp`（纯数据）+ `protocol_codec_gen.hpp`（JSON 编解码，P1-2 起）、Dart `messages_gen.dart` |
+| `schema/protocol.toml` | `[meta]`（protocol_version / schema_rev / generator_version）、`[constants]`、`[enums]`、`[struct.*]`、`[session.*]`（id 1–11）、`[signaling.*]`（id 101–112）、`[media.header]` | Go `messages/enums/consts_gen.go`、C++ `protocol_gen.hpp`（纯数据）+ `protocol_codec_gen.hpp`（JSON 编解码，P1-2 起）、Dart `messages_gen.dart` |
 | `schema/errors.toml` | `[error.<NAME>]`：id / retryable / added / doc | Go `errors_gen.go`、C++ `errors_gen.hpp`、Dart `errors_gen.dart` |
 | `profiles.toml` | `[profile.office]`、`[profile.cad]` 各 11 字段 | C++ `profiles_gen.hpp`、Dart `profiles_gen.dart`、Go `consts_gen.go` 内的 `ProfileParams` 表 |
 
-## 2. 消息清单（22 条，MsgID 全局唯一）
+## 2. 消息清单（23 条，MsgID 全局唯一）
 
 | ns | 消息 | id | direction | 用途 |
 |---|---|---|---|---|
 | session | `hello` | 1 | both | 握手：版本 / 平台 / 能力位 |
 | session | `auth_challenge` | 2 | server→client | 下发 salt / nonce / 迭代次数 |
 | session | `auth_response` | 3 | client→server | 回送 PAKE 证明 + 版本 |
-| session | `start` | 4 | both | 开始会话：角色 / profile / 目标显示器 |
+| session | `start` | 4 | both | 开始会话：角色 / roles / 生效方向 / 坐标空间 / profile |
 | session | `config` | 5 | both | profile 参数下发（分辨率/码率/编码器/输入模式） |
-| session | `input` | 6 | client→server | 鼠标绝对/相对、按键、滚轮、修饰键、显示器 |
-| session | `keyframe_request` | 7 | client→server | 请求关键帧（丢包/回退/重连） |
+| session | `input` | 6 | both | 输入事件（归一化绝对/相对、按键、滚轮、修饰键） |
+| session | `keyframe_request` | 7 | both | 请求关键帧（丢包/回退/重连，带 stream_id） |
 | session | `stats` | 8 | both | fps/rtt/frame_gap_p95/ladder_level/misses |
 | session | `bye` | 9 | both | 正常结束 |
 | session | `error` | 10 | both | 会话内错误（fatal 标记） |
+| session | `grant` | 11 | both | 输入注入租约（grant_id / direction_hint / holder / expires_at_ms / revoked） |
 | signaling | `register` | 101 | client→server | 注册设备 + 公钥 + 候选，返回一次性配对码 |
 | signaling | `lookup` | 102 | client→server | 凭 6 位配对码查设备（一次性，10 分钟过期） |
 | signaling | `connect` | 103 | both | 建会话（分配 session_id） |
@@ -52,7 +53,7 @@ protocol/
 `signaling.error` → `SignalingError`；常量名 `MsgHello` / `MsgSignalingError`。两个命名空间共享同一 `MsgID` 空间，
 必须靠前缀区分。
 
-## 3. 媒体包头（16 字节，小端序，offset 连续无洞）
+## 3. 媒体包头（20 字节，小端序，offset 连续无洞）
 
 | offset | 字段 | 类型 | 说明 |
 |---|---|---|---|
@@ -63,19 +64,24 @@ protocol/
 | 8 | `frag_index` | u16 | 分片下标（从 0 开始） |
 | 10 | `frag_total` | u16 | 该帧分片总数 |
 | 12 | `timestamp_ms` | u32 | 采集时间戳（单调时钟毫秒） |
+| 16 | `stream_id` | u8 | 媒体流标识（多路流区分，0 = 默认流） |
+| 17 | `reserved` | u8 | 保留字节，写入必须为 0 |
+| 18 | `display_id` | u16 | 显示器 ID（与 `start.display_id` 对齐，0 = 主屏） |
 
 校验：`validate()` 强制 offset 从 0 连续、无重叠、累计字节数 = `[media.header].size` = `constants.media_header_size`。
 C++ 侧另有编译期兜底 `static_assert(sizeof(MediaHeader) == kMediaHeaderSize)`；Go/C++/Dart 都提供显式小端的
 `Pack/Unpack`（越界返回 false / null，不 panic）。
 
-## 4. 错误码（13 条）
+## 4. 错误码（17 条）
 
 原有 9 条：`AUTH_FAILED` `DEVICE_OFFLINE` `BUSY` `TIMEOUT` `CAPTURE_FAILED` `CODEC_UNSUPPORTED`
 `NETWORK_UNREACHABLE` `RELAY_REQUIRED` `INTERNAL`。
 
-**新增 4 条**（`added = true`，开发文档错误码表未覆盖、信令必用）：
+**新增 8 条**（`added = true`，开发文档错误码表未覆盖）：
 `VERSION_UNSUPPORTED`（版本协商）、`PAIR_CODE_INVALID`（配对码无效/已用）、`PAIR_CODE_EXPIRED`（配对码过期）、
-`RATE_LIMITED`（按 IP 失败次数限流）。
+`RATE_LIMITED`（按 IP 失败次数限流）；
+`ROLE_CONFLICT`（14，角色冲突）、`GRANT_DENIED`（15，租约被占）、`CAPABILITY_UNSUPPORTED`（16，能力前缀未知/缺失）、
+`LEASE_EXPIRED`（17，租约过期）。
 
 ## 5. profile 参数表（单客户端双 profile）
 
@@ -133,3 +139,19 @@ C++ 枚举 0 天然是首个成员。生成器给每个字符串枚举加 `Marsh
 
 **三端约束**：C++/Go/Dart 的枚举 0 必须都是首个声明成员；同一批 `tests/contract/fixtures/*.json`
 必须能在 Go→C++→Go 与 Dart（SDK 到位后）两侧逐字节 fixpoint。
+
+## 9. schema_rev 3 变更摘要（双向互控 W1）
+
+| 变更 | 内容 | 原因 |
+|---|---|---|
+| `[meta]` | `protocol_version=2`、`schema_rev="3"` | 破坏性变更必须靠 `hello.version` 拦截 |
+| `[constants].capability_prefixes` | `role:` `codec:` `render:` `input:` `tls:` 五个命名空间前缀 | 能力位必须可按类别判定，未知前缀 → `CAPABILITY_UNSUPPORTED`（不静默忽略） |
+| `[media.header]` | 16 → **20** 字节，新增 `stream_id`(16) `reserved`(17) `display_id`(18) | 双向媒体需区分多路流与显示器（F-03） |
+| `[session.input]` | direction → `both`；新增 `direction_hint` / `x_norm`(u16, required) / `y_norm`(u16, required)；`x` / `y` 标 **DEPRECATED**（仅解码兼容） | 绝对坐标统一 0..10000 归一，禁止继续写物理像素（F-01） |
+| `[session.keyframe_request]` | direction → `both`；新增 `stream_id`(u8) | 任一方向都可请求关键帧，且要指明是哪路流 |
+| `[session.start]` | 新增 `roles`(list<string>) / `active_direction` / `coord_space` | 显式声明两端角色与生效方向，避免只读 `role` 误判单向 |
+| `[session.grant]` | 新增消息 id=11：`grant_id` / `direction_hint` / `holder` / `expires_at_ms` / `revoked` | 每个方向任一时刻只有一个注入者（D-049；`GRANT_DENIED` / `LEASE_EXPIRED`） |
+| 错误码 | 13 → **17**（+`ROLE_CONFLICT`/`GRANT_DENIED`/`CAPABILITY_UNSUPPORTED`/`LEASE_EXPIRED`） | 角色冲突、租约被占/过期、能力不受支持必须有专门错误码 |
+
+**写入路径纪律**：`x` / `y` 只允许出现在解码兼容分支；契约夹具（`tests/contract/fixtures/*.json`）与
+新写入必须使用 `x_norm` / `y_norm`（`tools/ci/contract_check.py` 强制）。

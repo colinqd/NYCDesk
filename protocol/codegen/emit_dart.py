@@ -112,7 +112,7 @@ def _emit_constants(schema: model.Schema) -> list[str]:
         "  /// 生成器版本。",
         f"  static const String generatorVersion = '{schema.meta['generator_version']}';",
         "",
-        "  /// 消息总数（10 会话 + 7 信令）。",
+        "  /// 消息总数（" + model.message_count_text(schema) + "）。",
         f"  static const int messageCount = {len(schema.messages)};",
         "",
         "  /// 错误码总数。",
@@ -122,9 +122,14 @@ def _emit_constants(schema: model.Schema) -> list[str]:
     for key in sorted(schema.constants):
         value = schema.constants[key]
         if isinstance(value, list):
-            items = ", ".join(str(int(item)) for item in value)
-            out.append(f"  /// {key}（列表型常量）。")
-            out.append(f"  static const List<int> {dart_ident(key)} = <int>[{items}];")
+            if all(isinstance(item, str) for item in value):
+                items = ", ".join(f"'{item}'" for item in value)
+                out.append(f"  /// {key}（字符串列表常量）。")
+                out.append(f"  static const List<String> {dart_ident(key)} = <String>[{items}];")
+            else:
+                items = ", ".join(str(int(item)) for item in value)
+                out.append(f"  /// {key}（列表型常量）。")
+                out.append(f"  static const List<int> {dart_ident(key)} = <int>[{items}];")
         else:
             out.append(f"  /// {key}。")
             out.append(f"  static const int {dart_ident(key)} = {int(value)};")
@@ -266,7 +271,7 @@ def _emit_class(
 def _emit_media(schema: model.Schema) -> list[str]:
     fields = sorted(schema.media.fields, key=lambda f: f.offset if f.offset is not None else 0)
     out: list[str] = [
-        "/// MediaHeader 媒体包头（固定 16 字节、小端序），所有媒体分片的前缀。",
+        f"/// MediaHeader 媒体包头（固定 {schema.media_size} 字节、小端序），所有媒体分片的前缀。",
         "class MediaHeader {",
         "  const MediaHeader({",
     ]

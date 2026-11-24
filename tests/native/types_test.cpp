@@ -1,7 +1,7 @@
 // B1 基础层单测：Status / ByteSpan / Bytes / Clock + 生成物协议头自洽性。
 //
 // 这里顺便断言 `static_assert(sizeof(MediaHeader) == kMediaHeaderSize)` 的运行时对偶：
-// 媒体包头必须是 16 字节且小端 pack/unpack 可往返 —— 这是 media 层唯一的二进制契约。
+// 媒体包头必须是 20 字节且小端 pack/unpack 可往返 —— 这是 media 层唯一的二进制契约。
 
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/clock.hpp"
@@ -95,10 +95,10 @@ TEST(types_steady_clock_is_monotonic) {
   CHECK(nycdesk::MonotonicUs() >= second);
 }
 
-TEST(types_media_header_is_16_bytes) {
-  // 与生成物里的 static_assert 互补：这里断言「运行时 pack 出来就是 16 字节」。
-  CHECK_EQ(static_cast<std::size_t>(nycdesk::protocol::kMediaHeaderSize), static_cast<std::size_t>(16));
-  CHECK_EQ(sizeof(nycdesk::protocol::MediaHeader), static_cast<std::size_t>(16));
+TEST(types_media_header_is_20_bytes) {
+  // 与生成物里的 static_assert 互补：这里断言「运行时 pack 出来就是 20 字节」。
+  CHECK_EQ(static_cast<std::size_t>(nycdesk::protocol::kMediaHeaderSize), static_cast<std::size_t>(20));
+  CHECK_EQ(sizeof(nycdesk::protocol::MediaHeader), static_cast<std::size_t>(20));
 }
 
 TEST(types_media_header_roundtrip_is_little_endian) {
@@ -139,7 +139,7 @@ TEST(types_protocol_constants_come_from_generated_header) {
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kHeartbeatMs), 3000);
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kHeartbeatMiss), 3);
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kMaxFragmentPayload), 1200);
-  // 22 = 10 会话 + 12 信令（101..112：7 条请求/推送 + 5 条应答，见 protocol.toml 请求/应答约定）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 22);
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 13);
+  // 23 = 11 会话 + 12 信令（101..112：7 条请求/推送 + 5 条应答，见 protocol.toml 请求/应答约定）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 23);
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 17);
 }

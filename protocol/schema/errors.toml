@@ -1,15 +1,17 @@
 # NYCDesk 错误码单一事实源
 #
 # 前 9 条来自开发文档第 9–12 章错误码表（P0 冻结）；
-# 后 4 条（VERSION_UNSUPPORTED / PAIR_CODE_INVALID / PAIR_CODE_EXPIRED / RATE_LIMITED）
-# 是**新增**（added = true）：信令服务器的版本协商、一次性配对码与限流路径必须用到，
-# 原错误码表未覆盖，已在本文件与 reports/stage-a-gates.md 中标注为「新增」。
+# 后 8 条（VERSION_UNSUPPORTED / PAIR_CODE_INVALID / PAIR_CODE_EXPIRED / RATE_LIMITED
+# 以及 schema v3 的 ROLE_CONFLICT / GRANT_DENIED / CAPABILITY_UNSUPPORTED / LEASE_EXPIRED）
+# 是**新增**（added = true）：信令服务器的版本协商、一次性配对码、限流路径，
+# 以及三平台互控的租约/角色/能力协商路径必须用到，原错误码表未覆盖，
+# 已在本文件与 reports/stage-a-gates.md 中标注为「新增」。
 #
 # 生成物：Go ErrorCode / C++ ErrorCode / Dart ProtocolErrorCode（三语言同名同值）。
 # 禁止手写错误码常量（tools/ci/contract_check.py 校验条目数 = 本文件条目数）。
 
 [meta]
-schema_rev = "2"
+schema_rev = "3"
 generator_version = "1"
 
 [error.AUTH_FAILED]
@@ -89,3 +91,27 @@ id = 13
 retryable = true
 added = true
 doc = "新增：请求频率超限（按 IP 失败次数窗口限流），需按 retry_after_ms 重试"
+
+[error.ROLE_CONFLICT]
+id = 14
+retryable = false
+added = true
+doc = "新增：角色冲突（START.roles 与对端声明不相容，双方同时声明同一独占角色）"
+
+[error.GRANT_DENIED]
+id = 15
+retryable = true
+added = true
+doc = "新增：输入租约被拒（该方向已有未过期租约），待租约释放/过期后重试"
+
+[error.CAPABILITY_UNSUPPORTED]
+id = 16
+retryable = false
+added = true
+doc = "新增：能力不受支持（capabilities 出现未知命名空间前缀或必需能力缺失）"
+
+[error.LEASE_EXPIRED]
+id = 17
+retryable = true
+added = true
+doc = "新增：租约已过期（过期后注入被拒），需重新申请 GRANT"

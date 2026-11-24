@@ -1,0 +1,12 @@
+# 夹具：x_norm 的 doc 未声明「kind=MouseMove 时必填」，x / y 也未标 DEPRECATED。
+# 期望：contract_check.py 的 input_norm_fields 判红。
+
+[session.input]
+direction = "both"
+
+[session.input.fields]
+direction_hint = { type = "string" }
+x_norm = { type = "u16", doc = "归一化绝对坐标 X：0..10000" }
+y_norm = { type = "u16", doc = "归一化绝对坐标 Y：0..10000" }
+x = { type = "i32", doc = "物理像素 X" }
+y = { type = "i32", doc = "物理像素 Y" }

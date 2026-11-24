@@ -26,7 +26,7 @@ namespace media {
 
 // 判别媒体包**只看首字节，不看端口、不看长度**：
 //   * 控制面 JSON 对象必然以 '{' 开头（本仓库所有编码器都这样输出）；
-//   * MediaHeader.version 来自 protocol 常量（当前为 1），所以媒体包首字节恒为 1。
+//   * MediaHeader.version 来自 protocol 常量（当前为 2），所以媒体包首字节恒为该值。
 // 两者互斥且无需试解析：把一条 JSON 误判成媒体包会让组帧器吃进垃圾，
 // 把媒体包误判成 JSON 会触发一次昂贵的 JSON 解析。首字节判别的成本是 O(1)。
 bool LooksLikeMediaPacket(ByteSpan /*bytes*/) noexcept;
@@ -35,7 +35,7 @@ bool LooksLikeMediaPacket(ByteSpan /*bytes*/) noexcept;
 //   * flags：关键帧位按 protocol.toml 的 MediaFlags::Keyframe，末片置 EndOfFrame；
 //   * Busy（发送队列满）做 ≤5 次、间隔 1ms 的有限重试；仍失败则**原样返回 Busy**，
 //     由调用方决定丢弃并计入丢帧统计（本函数不吞错误，也不无限阻塞）。
-// display_id 在 MediaHeader v1 里没有对应字段，保留参数是为了上层调用口径一致。
+// display_id 自 schema v3 起进入 MediaHeader（offset 18），随每个分片一起发送。
 Status SendEncodedFrame(transport::Channel& /*channel*/, const EncodedPacket& /*packet*/,
                         std::uint32_t /*frame_id*/, std::uint32_t /*timestamp_ms*/,
                         std::uint16_t /*display_id*/);

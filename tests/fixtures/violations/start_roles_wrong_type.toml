@@ -1,0 +1,15 @@
+# 夹具：start.roles 写成了 list<u8>（协议要求 list<string>）。
+# 期望：contract_check.py 的 start_roles 判红。
+
+[enums]
+Role = ["Host", "Client"]
+
+[session.start]
+id = 4
+direction = "both"
+encoding = "json"
+
+[session.start.fields]
+roles = { type = "list<u8>" }
+active_direction = { type = "string" }
+coord_space = { type = "string" }
