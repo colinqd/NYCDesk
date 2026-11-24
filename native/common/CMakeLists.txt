@@ -3,6 +3,8 @@
 #
 # 平台无关性自检（B4 验收）：在 native/common 下 grep 平台头与图形 API 的三个关键字，
 # 必须零命中。注意本文件也不能出现那三个字面量，否则自检会命中自己。
+# 例外只有两处（均用 #if 分派、对外接口不暴露平台类型）：src/crypto/random.cpp（系统 CSPRNG）
+# 与 src/crypto/secure_file.cpp（文件 ACL/原子替换）——这两件事没有平台中立的实现。
 
 add_library(nycdesk_common STATIC
   src/clock.cpp
@@ -31,15 +33,18 @@ add_library(nycdesk_common STATIC
   src/crypto/srp6a.cpp
   src/crypto/replay_window.cpp
   src/crypto/pin_store.cpp
+  src/crypto/secure_file.cpp
+  src/crypto/verifier_store.cpp
 )
 
 target_include_directories(nycdesk_common PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-# random.cpp 走 BCryptGenRandom（D-018）；bcrypt.lib 由静态库消费者继承。
+# random.cpp 走 BCryptGenRandom（D-018）；secure_file.cpp 的 DACL 走 advapi32（P1-4）。
+# 两个系统库都由静态库消费者继承。
 if(WIN32)
-  target_link_libraries(nycdesk_common PUBLIC bcrypt)
+  target_link_libraries(nycdesk_common PUBLIC bcrypt advapi32)
 endif()
 
 target_compile_options(nycdesk_common PRIVATE -Wall -Wextra -Wpedantic)

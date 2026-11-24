@@ -589,3 +589,23 @@ Trae 07:53–07:58 未 echo-only 跑了真实 SendInput（`reports/evidence/p1-8
 - `input_win.cpp` 的 `SetCursorPos` 污染埋点**已还原**（工作树无该改动）——好事。
 - **门禁**：`dup 4179/4000（-179）FAIL`——新硬化代码把重复 token 推过上限；boundary 仍 PASS。
   → **dup 从“待消重”升级为“当前红项”**：新代码提交前必须先消重到 ≤4000（目标余量 ≥150），不许调阈值。
+
+## 28. 2026-11-24 08:45 P1-4 安全加固落地（pin ACL/原子写/首连锁 + verifier 存储 v1）
+
+### 28.1 变更
+- 新增 `crypto/secure_file`：原子写（同目录临时文件 → 收窄权限 → rename）、`FileLock`（`<path>.lock` 目录，30s 陈旧锁清理，2s 超时返回 Busy）、Windows DACL `D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FR;;;BA)`（受保护、不继承）、POSIX 0600；权限设置失败即 IoError（不降级）。
+- `pin_store`：首连加锁 + 持锁复查（已有 pin 只比对、绝不覆盖）；读失败/损坏不静默重建；写失败上抛。
+- 新增 `crypto/verifier_store`：格式 v1（`NYCVERIFIER 1` / group / hash / salt 32 hex / verifier 512 hex）；版本号硬门禁（未知 → NotSupported）、只接受 `rfc5054-2048` + `sha256`（sha1 仅 KAT）、损坏 → InvalidArgument、缺失 → NotFound；原子保存。
+- 不接 host 握手：配对码是每会话一次性口令，持久化会使下次配对失败，需产品决策。
+
+### 28.2 证据
+- 目录 `reports/evidence/p1-4-hardening/20261124-082905/`（README + 原始日志）。
+- MinGW 构建零告警；win_media `/W4 /WX` 零告警（含新源文件重编）。
+- `ctest` **25/25**（pin_store 6 例，含并发首连/ACL/残留；verifier_store 4 例）。
+- `python tools/ci/runall.py` 5/5：dup **3750/228922（1.6381%，abs 3750/4000，余量 250）**、boundary 0、contract 21、secret 0、metrics 0.827。
+- §22.4 记录的 dup 红项（4179/4000）已消除：去重 HexValue（改用 `std::from_chars`）并调整测试样板顺序；**未调阈值**。
+
+### 28.3 口径
+- P1-4 保持 🟡：自研原语（bignum_vendor 等）仍需 E9 评审；verifier 接入 host 属产品决策（G2）。
+- E9 风险表 R-2 记「已修（P1-4）」、R-3 记「存储模块已实现、未接握手」；仍 **BLOCKED-EXTERNAL**，不签收 G1。
+- 本轮未 git commit（按用户要求）。

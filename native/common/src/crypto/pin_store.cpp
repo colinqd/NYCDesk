@@ -2,22 +2,28 @@
 //
 // 读取时容忍行尾的换行/空白（编辑器会加），但拒绝多行、空文件、非法字符——
 // 「文件坏了」必须报错，不能当成空 pin 静默重建。
+//
+// P1-4 加固：
+//   * 原子写（crypto/secure_file）：同目录临时文件 + rename 替换，读者不会看到半成品；
+//   * 首次创建互斥：FileLock 串行化并发首连；持锁后复查，别人先写入就改为比对，
+//     **绝不覆盖**已有 pin；拿不到锁返回 Busy（不静默跳过）；
+//   * 文件 ACL：仅当前用户可写、SYSTEM 可读写、Administrators 只读（Windows）；
+//     POSIX 0600。设置失败按 IoError 处理，不降级。
 
 #include "nycdesk/crypto/pin_store.hpp"
 
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <string>
-#include <system_error>
+#include <string_view>
 
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/crypto/secure_file.hpp"
 
 namespace nycdesk {
 namespace crypto {
 namespace {
 
 constexpr std::size_t kPinHexLength = 64;
+constexpr std::uint32_t kCreateLockTimeoutMs = 2000;
 
 bool IsHexDigit(char character) {
   return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f') ||
@@ -35,11 +41,11 @@ bool IsSpace(char character) {
   return character == ' ' || character == '\t' || character == '\r' || character == '\n';
 }
 
-Status NormalizeObserved(std::string_view observed, std::string* out) {
-  if (observed.size() != kPinHexLength) {
+Status NormalizePin(std::string_view text, std::string* out) {
+  if (text.size() != kPinHexLength) {
     return Status::InvalidArgument;
   }
-  std::string normalized(observed);
+  std::string normalized(text);
   for (char& character : normalized) {
     if (!IsHexDigit(character)) {
       return Status::InvalidArgument;
@@ -50,15 +56,13 @@ Status NormalizeObserved(std::string_view observed, std::string* out) {
   return Status::Ok;
 }
 
-Status ReadPinFile(const std::string& path, std::string* out) {
-  std::ifstream input(path, std::ios::binary);
-  if (!input) {
-    return Status::IoError;
-  }
-  const std::string content((std::istreambuf_iterator<char>(input)),
-                            std::istreambuf_iterator<char>());
-  if (input.bad()) {
-    return Status::IoError;
+// 读文件并归一化成小写 pin。文件不存在 → NotFound；内容不是恰好一行 64 位 hex →
+// InvalidArgument；读写失败 → IoError。
+Status LoadNormalized(const std::string& path, std::string* out) {
+  std::string content;
+  const Status status = ReadWholeFile(path, &content);
+  if (!IsOk(status)) {
+    return status;
   }
 
   std::size_t begin = 0;
@@ -69,40 +73,8 @@ Status ReadPinFile(const std::string& path, std::string* out) {
   while (end > begin && IsSpace(content[end - 1])) {
     --end;
   }
-  const std::string trimmed = content.substr(begin, end - begin);
-  if (trimmed.size() != kPinHexLength) {
-    return Status::InvalidArgument;  // 空文件 / 多行 / 字段数不对
-  }
-  std::string normalized;
-  const Status status = NormalizeObserved(trimmed, &normalized);
-  if (!IsOk(status)) {
-    return status;
-  }
-  *out = normalized;
-  return Status::Ok;
-}
-
-Status WritePinFile(const std::string& path, const std::string& pin) {
-  std::ofstream output(path, std::ios::binary | std::ios::trunc);
-  if (!output) {
-    return Status::IoError;
-  }
-  output << pin << '\n';
-  output.flush();
-  if (!output) {
-    return Status::IoError;
-  }
-  return Status::Ok;
-}
-
-// 不存在 → false；存在 → true；出错（权限等）→ 返回 IoError。
-Status FileExists(const std::string& path, bool* exists) {
-  std::error_code error;
-  *exists = std::filesystem::exists(path, error);
-  if (error) {
-    return Status::IoError;
-  }
-  return Status::Ok;
+  const std::string_view trimmed(content.data() + begin, end - begin);
+  return NormalizePin(trimmed, out);  // 空文件 / 多行 / 字段数不对都走这里
 }
 
 }  // namespace
@@ -113,31 +85,42 @@ Status LoadOrCreate(const std::string& path, std::string_view observed_hex, bool
   }
   *matched = false;
   std::string observed;
-  Status status = NormalizeObserved(observed_hex, &observed);
+  Status status = NormalizePin(observed_hex, &observed);
   if (!IsOk(status)) {
     return status;
   }
 
-  bool exists = false;
-  status = FileExists(path, &exists);
-  if (!IsOk(status)) {
-    return status;
-  }
-  if (!exists) {
-    status = WritePinFile(path, observed);
-    if (!IsOk(status)) {
-      return status;
-    }
-    *matched = true;  // 首次信任
+  // 常见路径：文件已存在，只读比对（不需要锁；rename 替换对读者是原子的）。
+  std::string stored;
+  status = LoadNormalized(path, &stored);
+  if (IsOk(status)) {
+    *matched = stored == observed;
     return Status::Ok;
   }
+  if (status != Status::NotFound) {
+    return status;  // 损坏/权限/IO 一律上抛，不静默重建
+  }
 
-  std::string stored;
-  status = ReadPinFile(path, &stored);
+  // 首次信任：跨进程串行化，避免两个首连各写一份。
+  FileLock lock;
+  status = lock.Acquire(path, kCreateLockTimeoutMs);
+  if (!IsOk(status)) {
+    return status;  // Busy：调用方稍后重试
+  }
+  status = LoadNormalized(path, &stored);
+  if (IsOk(status)) {
+    *matched = stored == observed;  // 别的进程抢先写入：只比对，不覆盖
+    return Status::Ok;
+  }
+  if (status != Status::NotFound) {
+    return status;
+  }
+
+  status = WriteFileAtomically(path, std::string(observed) + "\n");
   if (!IsOk(status)) {
     return status;
   }
-  *matched = stored == observed;
+  *matched = true;  // 首次信任
   return Status::Ok;
 }
 
@@ -147,22 +130,13 @@ Status Verify(const std::string& path, std::string_view observed_hex, bool* matc
   }
   *matched = false;
   std::string observed;
-  Status status = NormalizeObserved(observed_hex, &observed);
+  Status status = NormalizePin(observed_hex, &observed);
   if (!IsOk(status)) {
     return status;
-  }
-
-  bool exists = false;
-  status = FileExists(path, &exists);
-  if (!IsOk(status)) {
-    return status;
-  }
-  if (!exists) {
-    return Status::NotFound;
   }
 
   std::string stored;
-  status = ReadPinFile(path, &stored);
+  status = LoadNormalized(path, &stored);
   if (!IsOk(status)) {
     return status;
   }

@@ -55,6 +55,7 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/crypto_kdf_test.cpp
   ${NYCDESK_TEST_DIR}/replay_window_test.cpp
   ${NYCDESK_TEST_DIR}/pin_store_test.cpp
+  ${NYCDESK_TEST_DIR}/verifier_store_test.cpp
   ${NYCDESK_TEST_DIR}/input_pipeline_test.cpp
   ${NYCDESK_TEST_DIR}/keymap_test.cpp
   ${NYCDESK_TEST_DIR}/video_wire_test.cpp
@@ -65,7 +66,9 @@ set(NYCDESK_TEST_SOURCES
 
 add_executable(nycdesk_tests ${NYCDESK_TEST_SOURCES})
 target_include_directories(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR})
-target_link_libraries(nycdesk_tests PRIVATE nycdesk_common)
+# pin_store 的并发首连用例用 std::thread 制造竞争；POSIX 线程模型下需要 -pthread。
+find_package(Threads REQUIRED)
+target_link_libraries(nycdesk_tests PRIVATE nycdesk_common Threads::Threads)
 # 三端共用的协议样本目录（P1-10 会拿同一批文件喂 Go / Dart）；
 # 传绝对路径是为了让 ctest 在任何工作目录下都能跑。
 target_compile_definitions(nycdesk_tests PRIVATE
@@ -98,6 +101,7 @@ foreach(suite
     crypto_kdf
     replay_window
     pin_store
+    verifier_store
     input_pipeline
     keymap
     video_wire

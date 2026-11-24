@@ -92,6 +92,9 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/crypto/srp6a.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/replay_window.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/pin_store.cpp
+  # P1-4 加固：原子写/ACL（secure_file）与 verifier 落盘（verifier_store）也在产品构建里编。
+  ${NYCDESK_COMMON_DIR}/src/crypto/secure_file.cpp
+  ${NYCDESK_COMMON_DIR}/src/crypto/verifier_store.cpp
   # P1-5 会话端到端：媒体线上格式/BMP/画质指标；VideoReceiver 复用 FrameAssembler，
   # 因此这里必须一并编入 frame_assembler.cpp（否则 host/client 链接缺符号）。
   ${NYCDESK_COMMON_DIR}/src/frame_assembler.cpp
@@ -144,6 +147,8 @@ target_link_libraries(nycdesk_win_media
     secur32 crypt32
     # bcrypt：SRP 的 a/b/salt 走 BCryptGenRandom（D-018，common/src/crypto/random.cpp）。
     bcrypt
+    # advapi32：pin/verifier 文件的显式 DACL（P1-4，common/src/crypto/secure_file.cpp）。
+    advapi32
 )
 
 # ---------------------------------------------------------------------------

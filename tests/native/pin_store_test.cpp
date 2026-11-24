@@ -1,15 +1,26 @@
-// TOFU pin 存储测试：先写后读、篡改 1 位判 false、空文件/坏内容必须报错。
+// TOFU pin 存储测试：先写后读、篡改 1 位判 false、空文件/坏内容必须报错，
+// 以及 P1-4 加固项（并发首连不覆盖、ACL 仅当前用户、无临时/锁残留）。
 //
-// 用系统临时目录下的独立子目录，测试结束删除；不依赖仓库内任何固定路径。
+// 用 ctest 工作目录下的独立子目录，测试结束删除；不依赖仓库内任何固定路径。
 
+#include <atomic>
+#include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <string>
-#include <system_error>
+#include <thread>
+#include <vector>
 
+#include "fs_test_support.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/crypto/pin_store.hpp"
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <aclapi.h>
+#endif
 
 namespace {
 
@@ -17,37 +28,95 @@ using nycdesk::IsOk;
 using nycdesk::Status;
 using nycdesk::crypto::LoadOrCreate;
 using nycdesk::crypto::Verify;
+using nycdesk::test::CountEntries;
+using nycdesk::test::MakeScratchDirectory;
+using nycdesk::test::RemoveScratchDirectory;
+using nycdesk::test::WriteRawFile;
 
 const char* kPinA = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 // 只改最后一位（0->1）：一个 bit 的篡改也必须判 false。
 const char* kPinTampered = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a09";
 
-std::filesystem::path MakeScratchDirectory() {
-  // 用当前工作目录下的固定子目录，而不是系统 TEMP：本仓库的命令执行环境对
-  // `%TEMP%` 的写入策略不一致（同一二进制在 ctest 与手工 shell 下行为不同），
-  // 测试不该依赖宿主临时目录的权限。ctest 的 cwd 是构建目录，天然可写。
-  std::error_code error;
-  const std::filesystem::path cwd = std::filesystem::current_path(error);
-  CHECK(!error);
-  const std::filesystem::path directory = cwd / "nycdesk_pin_store_scratch";
-  std::filesystem::remove_all(directory, error);
-  error.clear();
-  std::filesystem::create_directories(directory, error);
-  CHECK(!error);
-  return directory;
-}
+#if defined(_WIN32)
+// DACL 必须只含「当前用户（CREATOR OWNER RIGHTS）/ LocalSystem / Administrators」三类 ACE，
+// 且不含继承来的 ACE（D:P）。任何 Everyone/Users/Authenticated Users 都算加固失败。
+bool DaclIsOwnerOnly(const std::string& path) {
+  const int wide_length = ::MultiByteToWideChar(CP_UTF8, 0, path.data(),
+                                                static_cast<int>(path.size()), nullptr, 0);
+  if (wide_length <= 0) {
+    return false;
+  }
+  std::wstring wide(static_cast<std::size_t>(wide_length), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, path.data(), static_cast<int>(path.size()), wide.data(),
+                        wide_length);
 
-void WriteRaw(const std::filesystem::path& path, const std::string& content) {
-  std::ofstream output(path, std::ios::binary | std::ios::trunc);
-  output << content;
-  output.close();
-  CHECK(static_cast<bool>(output) || output.eof());
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  PACL dacl = nullptr;
+  if (::GetNamedSecurityInfoW(wide.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
+                              nullptr, &dacl, nullptr, &descriptor) != ERROR_SUCCESS) {
+    return false;
+  }
+
+  bool only_expected = dacl != nullptr;
+  if (only_expected) {
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
+    if (!::GetSecurityDescriptorControl(descriptor, &control, &revision) ||
+        (control & SE_DACL_PROTECTED) == 0) {
+      only_expected = false;  // 必须禁止继承
+    }
+  }
+
+  BYTE owner_rights[SECURITY_MAX_SID_SIZE] = {};
+  DWORD owner_rights_size = sizeof(owner_rights);
+  BYTE system_sid[SECURITY_MAX_SID_SIZE] = {};
+  DWORD system_size = sizeof(system_sid);
+  BYTE admin_sid[SECURITY_MAX_SID_SIZE] = {};
+  DWORD admin_size = sizeof(admin_sid);
+  const bool sids_ok =
+      ::CreateWellKnownSid(WinCreatorOwnerRightsSid, nullptr, owner_rights, &owner_rights_size) &&
+      ::CreateWellKnownSid(WinLocalSystemSid, nullptr, system_sid, &system_size) &&
+      ::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admin_sid, &admin_size);
+  if (!sids_ok || !only_expected) {
+    ::LocalFree(descriptor);
+    return false;
+  }
+
+  ACL_SIZE_INFORMATION info{};
+  if (!::GetAclInformation(dacl, &info, sizeof(info), AclSizeInformation) || info.AceCount == 0) {
+    ::LocalFree(descriptor);
+    return false;
+  }
+  for (DWORD index = 0; index < info.AceCount; ++index) {
+    LPVOID ace = nullptr;
+    if (!::GetAce(dacl, index, &ace) || ace == nullptr) {
+      only_expected = false;
+      break;
+    }
+    const auto* header = static_cast<const ACE_HEADER*>(ace);
+    if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) {
+      only_expected = false;
+      break;
+    }
+    const auto* allowed = static_cast<const ACCESS_ALLOWED_ACE*>(ace);
+    auto* sid = reinterpret_cast<PSID>(const_cast<DWORD*>(&allowed->SidStart));
+    if (!::EqualSid(sid, static_cast<PSID>(owner_rights)) &&
+        !::EqualSid(sid, static_cast<PSID>(system_sid)) &&
+        !::EqualSid(sid, static_cast<PSID>(admin_sid))) {
+      only_expected = false;
+      break;
+    }
+  }
+  ::LocalFree(descriptor);
+  return only_expected;
 }
+#endif
 
 }  // namespace
 
 TEST(pin_store_load_or_create_then_verify) {
-  const std::filesystem::path directory = MakeScratchDirectory();
+  const std::filesystem::path directory = MakeScratchDirectory("nycdesk_pin_store_scratch");
+  CHECK(!directory.empty());
   const std::string path = (directory / "pin.txt").string();
 
   bool matched = false;
@@ -74,43 +143,172 @@ TEST(pin_store_load_or_create_then_verify) {
   CHECK_EQ(Verify(path, kPinA, &matched), Status::Ok);
   CHECK(matched);
 
-  std::error_code error;
-  std::filesystem::remove_all(directory, error);
+  // 原子写不残留临时文件/锁目录。
+  CHECK_EQ(CountEntries(directory), static_cast<std::size_t>(1));
+
+  RemoveScratchDirectory(directory);
 }
 
 TEST(pin_store_rejects_empty_and_malformed_files) {
-  const std::filesystem::path directory = MakeScratchDirectory();
+  const std::filesystem::path directory = MakeScratchDirectory("nycdesk_pin_store_malformed");
+  CHECK(!directory.empty());
   const std::string empty_path = (directory / "empty.txt").string();
   const std::string short_path = (directory / "short.txt").string();
   const std::string multiline_path = (directory / "multiline.txt").string();
 
-  WriteRaw(empty_path, "");
+  CHECK(WriteRawFile(empty_path, ""));
   bool matched = true;
   const Status empty_status = Verify(empty_path, kPinA, &matched);
   CHECK(!IsOk(empty_status));
   CHECK(!matched);
 
-  WriteRaw(short_path, "9f86d081\n");
+  CHECK(WriteRawFile(short_path, "9f86d081\n"));
   CHECK(!IsOk(Verify(short_path, kPinA, &matched)));
 
-  WriteRaw(multiline_path, std::string(kPinA) + "\n" + kPinA + "\n");
+  CHECK(WriteRawFile(multiline_path, std::string(kPinA) + "\n" + kPinA + "\n"));
   CHECK(!IsOk(Verify(multiline_path, kPinA, &matched)));
 
   // 空文件也不能被 LoadOrCreate 静默覆盖（必须报错）。
   CHECK(!IsOk(LoadOrCreate(empty_path, kPinA, &matched)));
 
-  std::error_code error;
-  std::filesystem::remove_all(directory, error);
+  RemoveScratchDirectory(directory);
 }
 
 TEST(pin_store_validates_observed_hex) {
-  const std::filesystem::path directory = MakeScratchDirectory();
+  const std::filesystem::path directory = MakeScratchDirectory("nycdesk_pin_store_invalid");
+  CHECK(!directory.empty());
   const std::string path = (directory / "pin.txt").string();
   bool matched = true;
 
   CHECK_EQ(Verify(path, "abc", &matched), Status::InvalidArgument);
   CHECK_EQ(LoadOrCreate(path, std::string(64, 'z'), &matched), Status::InvalidArgument);
 
-  std::error_code error;
-  std::filesystem::remove_all(directory, error);
+  RemoveScratchDirectory(directory);
 }
+
+// 并发首连（同一 pin）：所有线程都 Ok 且 matched=true（观察值与落盘值一致），
+// 文件可比对且没有半成品/锁残留。
+TEST(pin_store_concurrent_first_use_same_pin) {
+  const std::filesystem::path directory = MakeScratchDirectory("nycdesk_pin_store_concurrent_same");
+  CHECK(!directory.empty());
+  const std::string path = (directory / "pin.txt").string();
+
+  constexpr int kThreads = 8;
+  std::atomic<int> ready{0};
+  std::atomic<bool> go{false};
+  std::atomic<int> ok_count{0};
+  std::atomic<int> matched_count{0};
+  std::vector<std::thread> threads;
+  threads.reserve(kThreads);
+  for (int index = 0; index < kThreads; ++index) {
+    threads.emplace_back([&path, &ready, &go, &ok_count, &matched_count]() {
+      ready.fetch_add(1);
+      while (!go.load()) {
+        std::this_thread::yield();
+      }
+      bool matched = false;
+      if (IsOk(LoadOrCreate(path, kPinA, &matched))) {
+        ok_count.fetch_add(1);
+        if (matched) {
+          matched_count.fetch_add(1);
+        }
+      }
+    });
+  }
+  while (ready.load() < kThreads) {
+    std::this_thread::yield();
+  }
+  go.store(true);
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+
+  CHECK_EQ(ok_count.load(), kThreads);
+  CHECK_EQ(matched_count.load(), kThreads);  // 同一 pin：无论是首写者还是后来者都必须匹配
+
+  bool matched = false;
+  CHECK_EQ(Verify(path, kPinA, &matched), Status::Ok);
+  CHECK(matched);
+  CHECK_EQ(CountEntries(directory), static_cast<std::size_t>(1));
+
+  RemoveScratchDirectory(directory);
+}
+
+// 并发首连（不同 pin）：只有一个写入者成功，其余全部按比对处理（matched=false），
+// 文件不会被后来的线程覆盖或写坏。
+TEST(pin_store_concurrent_first_use_conflict_does_not_overwrite) {
+  const std::filesystem::path directory = MakeScratchDirectory("nycdesk_pin_store_concurrent_diff");
+  CHECK(!directory.empty());
+  const std::string path = (directory / "pin.txt").string();
+
+  constexpr int kThreads = 8;
+  std::vector<std::string> pins;
+  pins.reserve(kThreads);
+  for (int index = 0; index < kThreads; ++index) {
+    char buffer[65] = {};
+    std::snprintf(buffer, sizeof(buffer), "%064x", static_cast<unsigned>(index + 1));
+    pins.emplace_back(buffer);
+  }
+
+  std::atomic<int> ready{0};
+  std::atomic<bool> go{false};
+  std::atomic<int> ok_count{0};
+  std::atomic<int> matched_count{0};
+  std::vector<std::thread> threads;
+  threads.reserve(kThreads);
+  for (const std::string& pin : pins) {
+    threads.emplace_back([&path, &pin, &ready, &go, &ok_count, &matched_count]() {
+      ready.fetch_add(1);
+      while (!go.load()) {
+        std::this_thread::yield();
+      }
+      bool matched = false;
+      if (IsOk(LoadOrCreate(path, pin, &matched))) {
+        ok_count.fetch_add(1);
+        if (matched) {
+          matched_count.fetch_add(1);
+        }
+      }
+    });
+  }
+  while (ready.load() < kThreads) {
+    std::this_thread::yield();
+  }
+  go.store(true);
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+
+  CHECK_EQ(ok_count.load(), kThreads);
+  CHECK_EQ(matched_count.load(), 1);  // 胜者唯一：没有「先写 A 再被 B 覆盖」
+  CHECK_EQ(CountEntries(directory), static_cast<std::size_t>(1));
+
+  // 文件内容必须是某个候选 pin，且只有它匹配。
+  int matching_pins = 0;
+  for (const std::string& pin : pins) {
+    bool matched = false;
+    CHECK_EQ(Verify(path, pin, &matched), Status::Ok);
+    if (matched) {
+      ++matching_pins;
+    }
+  }
+  CHECK_EQ(matching_pins, 1);
+
+  RemoveScratchDirectory(directory);
+}
+
+#if defined(_WIN32)
+// P1-4：pin 文件权限必须是「仅当前用户可写，SYSTEM 可读写，Administrators 只读」。
+TEST(pin_store_acl_is_owner_only) {
+  const std::filesystem::path directory = MakeScratchDirectory("nycdesk_pin_store_acl");
+  CHECK(!directory.empty());
+  const std::string path = (directory / "pin.txt").string();
+
+  bool matched = false;
+  CHECK_EQ(LoadOrCreate(path, kPinA, &matched), Status::Ok);
+  CHECK(matched);
+  CHECK(DaclIsOwnerOnly(path));
+
+  RemoveScratchDirectory(directory);
+}
+#endif

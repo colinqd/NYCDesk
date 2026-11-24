@@ -61,8 +61,8 @@
 | 编号 | 风险 | 现状 | 处置/建议 |
 |---|---|---|---|
 | R-1 | `crypto/bignum_vendor.cpp` 为大数实现的 vendored 代码，来源、许可与已知漏洞未独立审计 | 未评审 | 评审方给出「可用 / 需替换」结论；必要时改为成熟库 |
-| R-2 | `crypto/pin_store` 仍是「本地文件 + 单进程」语义：无文件 ACL、无锁（P1-4 遗留） | 已知未修 | P1-4 收口 + IPC 落地前必须补原子写与 ACL（见 IPC 预研 §4.4） |
-| R-3 | SRP verifier 持久化未实现（当前只在内存/测试夹具） | 设计缺口 | P1-4 生产加固项，评审方需确认存储格式与迁移策略 |
+| R-2 | `crypto/pin_store` 仍是「本地文件 + 单进程」语义：无文件 ACL、无锁（P1-4 遗留） | **已修（2026-11-24，P1-4）**：原子写（临时文件 + rename）、`FileLock` 首连互斥且不覆盖、Windows DACL（OWNER/SYSTEM FULL，Administrators 只读）/ POSIX 0600；证据 `reports/evidence/p1-4-hardening/20261124-082905/`（ctest 25/25、runall 5/5） | 评审方确认 DACL 组合与「拿锁超时返回 Busy」语义可接受 |
+| R-3 | SRP verifier 持久化未实现（当前只在内存/测试夹具） | **已实现存储模块（2026-11-24，P1-4）**：`crypto/verifier_store` 格式 v1（版本硬门禁、group/hash 白名单、salt 32 hex、verifier 512 hex）、损坏拒绝、原子保存；**未接 host 握手**——现有配对码为每会话一次性口令，持久化需产品决策 | 评审方确认格式/迁移/失败语义，并裁定「verifier 接入」是否作为 G2 条件 |
 | R-4 | TLS 1.2 回退降低协议下限 | 已按 D-026 落地并有 1809 实机证据 | 强制 pin + 强套件 + 禁明文；评审方确认该组合可接受 |
 | R-5 | SRP 的 K 定义与 RFC 5054 附录 B 的 `<premaster secret>` 不同 | 已在 `srp6a.hpp` 头注释说明 | 评审方确认「K = H(PAD(S))」不引入跨实现互操作风险 |
 | R-6 | UIPI/完整性级别导致注入静默失效 | 已实测并文档化（低 IL/沙箱上下文） | 产品口径：失败即报错，不提权、不代注入 |

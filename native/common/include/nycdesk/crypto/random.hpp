@@ -4,8 +4,8 @@
 // std::random_device / std::mt19937_64 充当安全随机源——后者不是密码学安全的，
 // 输出可预测会直接打掉会话密钥。
 //
-// 实现按平台分派（src/crypto/random.cpp 是 native/common 里唯一 include 平台头的 TU，
-// 因为随机源只能是系统调用，没有平台中立的实现）：
+// 实现按平台分派（src/crypto/random.cpp 与 src/crypto/secure_file.cpp 是 native/common 里
+// 仅有的两个含平台头的 TU——随机源与文件 ACL 没有平台中立的实现）：
 //   Windows：BCryptGenRandom(BCRYPT_USE_SYSTEM_PREFERRED_RNG)（Vista+）
 //   Linux  ：getrandom(2)（阻塞到熵池就绪）
 //

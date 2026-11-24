@@ -18,7 +18,7 @@
 | **达成（有原始证据）** | E1–E8；P1-1/2/3/5/6/11；A1–A5 | 见下方表 A/表 B；A4 与 E7-1809 于 2026-11-24 由跨机/真机证据关闭 |
 | **BLOCKED-EXTERNAL** | E9 外部安全评审签字、E9 IPC 预研过审、P1-8 真实注入**签字** | 送审材料已落盘（`reports/e9-security-review-package.md`、`docs/service-ipc-preprint.md`），仍缺外部评审方排期/签字与人在场确认；本轮不代签、不记绿 |
 | **P2 未验证（不计入 G1）** | Linux、30 分钟长稳、Flutter 桌面壳、产品 APK、P1-9 结构化观测、硬编 | 按 D-005/§12 裁决推迟；不得写成通过 |
-| **部分保留** | P1-4 verifier 持久化 / pin ACL、P1-10「对端不读」 | 不阻塞 G1，但不得记全绿 |
+| **部分保留** | P1-4 自研原语待 E9 评审、verifier 接入需产品决策、P1-10「对端不读」 | pin ACL/原子写/首连锁与 verifier 存储已于 2026-11-24 落地；不阻塞 G1，但不得记全绿 |
 
 定稿规则：除 A4/E7-1809（已关闭）外，不得把任何 BLOCKED-EXTERNAL 或 P2 项改写为通过；E9 未签字前 G1 不能整体签收。
 
@@ -47,7 +47,7 @@
 | **P1-1** | 信令 TLS 1.3 优先 + 1.2 回退 + 配对码硬化 | E7 证据；默认 `-tls-min 1.3` 拒 1.2 客户端；显式 `-tls-min 1.2` 可启动并可握手（e2e）；错码/错 pin 反证 | ✅ | 服务端默认仍是 1.3；1.2 只由显式 flag 打开 |
 | **P1-2** | 编解码 + 22 消息 + Go↔C++ + codegen 零漂移 | `reports/p1-2-protocol-codec.md`；schema 扩展后 contract 21 项仍 PASS | ✅ | SRP 字段扩展已重生成三端 |
 | **P1-3** | framing/心跳/重连 + 双薄壳 | loopback 与 `.92` 自环 1000/1000 | ✅ | Linux 推迟 P2 |
-| **P1-4** | TLS + SRP-6a + pin + 反重放 | SRP 已接 host/client（A/B/M1/M2 四拍）；RFC5054 KAT；握手单测 + D-018 CSPRNG；nonce 改 CSPRNG | 🟡 | 残留：verifier 持久化、pin ACL、自研原语待 E9 评审 |
+| **P1-4** | TLS + SRP-6a + pin + 反重放 | SRP 已接 host/client（A/B/M1/M2 四拍）；RFC5054 KAT；握手单测 + D-018 CSPRNG；nonce 改 CSPRNG；pin 原子写 + ACL + 首连互斥；verifier 存储 v1（`p1-4-hardening/20261124-082905`） | 🟡 | 残留：自研原语待 E9 评审；verifier 接入 host 需产品决策（每会话配对码语义冲突） |
 | **P1-5** | 采集→编码→发送 / 接收→解码→呈现 | MF 软编 1080p30；60 帧 SSIM 0.9986；`.92` 90 帧 | ✅ | 硬编 P2 |
 | **P1-6** | ScanCode/ReleaseAll/相对鼠标 | 本机与 `.92` 15/15；`release_all` 计数对上 | ✅ | 真实注入见 P1-8 |
 | **P1-7** | Flutter 桌面壳 | 仅 README | ⛔ | P2 |
@@ -84,7 +84,7 @@
 3. ~~**A5**：无「达上限不产生 RST」的复跑证据。~~ → **已闭环 2026-11-24**：`p1-a5-drain/20261124-074926/`，3 轮 50/50 + overrun `received=60/handled=50`，reset delta 0。
 4. **E9 / IPC**：评审未排期。→ **2026-11-24 送审材料已落盘**：`reports/e9-security-review-package.md`（范围/材料索引/风险 R-1…R-9/问题 Q-1…Q-12/签字表）+ `docs/service-ipc-preprint.md`；**签字仍缺**。
 5. ~~**P1-8 真实注入**：现有一律 `--echo-only`。~~ → **已取证 2026-11-24**：真实 `SendInput` 鼠标 4/4 点位 + F24 按键（`p1-8-sendinput/20261124-081325-real`、`-081449-key`）；早期失败轮是 agent 沙箱吞输入，见同目录 `README-20261124.md`；**人工签字仍缺**。
-6. **P1-4 生产加固**：verifier 持久化、pin 文件 ACL、自研原语评审未完成（CSPRNG 已完成）。
+6. **P1-4 生产加固**：pin 原子写/ACL/首连锁 + verifier 存储 v1 已落地（`reports/evidence/p1-4-hardening/20261124-082905/`，ctest 25/25、runall 5/5、dup 3750/4000）；剩余自研原语外部评审，以及 verifier 是否接入 host 的产品决策（每会话配对码会与持久化冲突）。
 7. **P1-7 / P1-9**：Flutter 壳与结构化观测未做（建议 P2）。
 8. **30 分钟长稳**：按 §12 推迟 P2；不得把 5/6min 结果写成 30min。
 9. **Linux / WGC@1809 / 硬编**：按裁决不做或不可用。

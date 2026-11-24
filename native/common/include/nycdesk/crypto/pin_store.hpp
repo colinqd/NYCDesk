@@ -3,9 +3,11 @@
 // 用途：首次连接记录服务端证书的 SHA-256（64 位十六进制，一行），后续连接比对。
 // 不静默：文件存在但读不了（权限/IO）返回错误；内容不是恰好一行 64 位 hex 也返回错误。
 //
-// 本阶段只做「本地文件 + 单进程」语义：
-//   * 没有文件锁；并发首连的竞态由上层串行化（见报告的风险项）。
-//   * 没有平台相关的文件权限设置（0600 / ACL 由 P1-4 接 Schannel 时补）。
+// P1-4 加固后语义（详见 secure_file.hpp）：
+//   * 写入是原子的（同目录临时文件 + rename），读者不会看到半截文件；
+//   * 并发首连用跨进程 FileLock 串行化，持锁后复查——已有 pin 只比对、绝不覆盖；
+//     等锁超时返回 Status::Busy（不是静默跳过）；
+//   * 文件 ACL 收紧到当前用户可写（Windows DACL / POSIX 0600），设置失败即 IoError。
 
 #ifndef NYCDESK_CRYPTO_PIN_STORE_HPP_
 #define NYCDESK_CRYPTO_PIN_STORE_HPP_

@@ -1,5 +1,5 @@
-// 平台 CSPRNG 实现（见头文件）。本文件是 native/common 里唯一 include 平台头的 TU：
-// 随机源只能是系统调用，没有平台中立的实现。
+// 平台 CSPRNG 实现（见头文件）。本文件与 crypto/secure_file.cpp 是 native/common 里
+// 仅有的两个 include 平台头的 TU：随机源与文件 ACL 没有平台中立的实现。
 
 #include "nycdesk/crypto/random.hpp"
 
