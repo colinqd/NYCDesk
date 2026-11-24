@@ -246,6 +246,38 @@ TEST(channel_heartbeat_keeps_link_alive_past_timeout) {
   CHECK(pair.b->stats().heartbeats_received >= 9);  // 30s / 3s
 }
 
+TEST(channel_full_rx_queue_is_not_a_dead_link) {
+  FakeClock clock;
+  ChannelConfig config;  // 心跳 3000 × 3 = 9000ms 判死
+  config.rx_queue_limit_messages = 1;
+  ConnectedPair pair = MakePair(config, clock);
+
+  // b 发两条；a 的队列上限只有 1，第二条只能留在 socket 里（不丢）。
+  CHECK_EQ(pair.b->SendMessage(SpanOf(Payload(8, 1))), Status::Ok);
+  CHECK_EQ(pair.b->SendMessage(SpanOf(Payload(8, 2))), Status::Ok);
+  CHECK_EQ(pair.b->Tick(0), Status::Ok);
+  CHECK_EQ(pair.a->Tick(0), Status::Ok);
+  // 队列已到上限，之后的 Tick 主动停读：心跳和未解析字节都留在 socket 里。
+
+  // 应用迟迟不消费：a 长时间读不到新字节。这是背压，不是对端失联，
+  // 超过 9000ms 也不能判死。
+  for (std::uint64_t now = 500; now <= 30000; now += 500) {
+    CHECK_EQ(pair.b->Tick(now), Status::Ok);  // 对端继续发心跳
+    CHECK_EQ(pair.a->Tick(now), Status::Ok);
+  }
+  CHECK_EQ(pair.a->state(), ChannelState::Open);
+  CHECK_EQ(pair.a->stats().timeouts, static_cast<std::uint64_t>(0));
+
+  // 消费完队列后恢复读取；链路仍活。
+  std::vector<std::uint8_t> received;
+  CHECK_EQ(pair.a->PollMessage(&received), Status::Ok);
+  CHECK_EQ(received, Payload(8, 1));
+  CHECK_EQ(pair.a->PollMessage(&received), Status::Ok);
+  CHECK_EQ(received, Payload(8, 2));
+  CHECK_EQ(pair.a->Tick(30500), Status::Ok);
+  CHECK_EQ(pair.a->state(), ChannelState::Open);
+}
+
 TEST(channel_declares_dead_after_silence) {
   FakeClock clock;
   ChannelConfig config;

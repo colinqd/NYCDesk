@@ -145,6 +145,13 @@ class MessageChannel final : public Channel {
       last_tx_ms_ = now_ms;
       ++stats_.heartbeats_sent;
     }
+    // 无损背压（R-12）：rx 队列满时我们主动停读，对端会被 TCP 窗口拖慢，
+    // 这段时间「没收到字节」是预期行为，不能据此判链死；把存活计时前移，
+    // 等应用把队列消费下去后从当前时刻重新计时。
+    if (rx_queue_.size() >= config_.rx_queue_limit_messages) {
+      last_rx_ms_ = now_ms;
+      return Status::Ok;
+    }
     // 存活判定：`heartbeat_ms × heartbeat_miss` 内一个字节都没收到 → 判死。
     const std::uint64_t silence_limit =
         static_cast<std::uint64_t>(config_.heartbeat_ms) * static_cast<std::uint64_t>(config_.heartbeat_miss);

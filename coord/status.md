@@ -643,3 +643,10 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - 新增 4 例测试（点击被阻断 / Flush 报错一次 / ReleaseAll 不受阻 / SRP 失败全零）；ctest **25/25**、runall 5/5（dup 3750/229810、secret 0）、MSVC 零告警。
 - 证据 `reports/evidence/r13-failure-semantics/20261124-103829/`；送审包 R-13 记为已修。R-10/R-11/R-12 仍未修，待评审裁定。
 - 本批改动未提交。
+## 32. 2026-11-24 10:45 R-12 背压与存活判定
+
+- `Channel::Tick`：rx 队列达到上限时视为「主动停读」，把 `last_rx_ms_` 前移并跳过判死；心跳发送不受影响。恢复消费后从当前时刻重新计时。
+- 语义边界：应用永久不消费时链路层不再判死（属于应用卡死，由上层看门狗处理），已在证据 README 写明。
+- 新增判别性用例 `channel_full_rx_queue_is_not_a_dead_link`（队列 1、塞 2 条、30s 不消费）：移除修复时 9 处断言失败，恢复后 16/16 通过。
+- ctest **25/25**、runall 5/5（dup 3750/230160、secret 0）、MSVC 零告警；证据 `reports/evidence/r12-backpressure/20261124-104537/`。
+- 送审包 R-12 记为已修；剩余 R-10（TOFU 未接入）、R-11（TLS 分片）仍待评审裁定。本批未提交。
