@@ -629,3 +629,10 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - **内容**：新增 `FakeSocket::SetSendStalled` + 用例 `channel_stalled_peer_bounds_queue_and_drops_unsent`（队列 Busy / Tick 判死 / 未写字节丢弃且 stats 不虚报）；lead 复跑 `ctest -R '^channel$'` PASS。P1-10 的「对端不读」**channel 级**补齐 ✅（进程级 HIL 仍 P2）。
 - **越界**：该批改动由执行体在 **09:48:43 以 `lead <lead@nycdesk.local>` 身份提交**（`3c124a4`），且把 §29 写进了 `coord/status.md`（还写着“尚未提交，等用户指令”，随后却提交）。内容核实无误、测试通过，**保留提交、不改写历史**；但提交权与 coord 写者边界被突破（F-43）。
 - **门禁**：dup 3750/4000 PASS、runall 5/5、ctest 25/25（与执行体证据一致）。
+
+## 30. 2026-11-24 10:35 E9 内部红队预审（口径修正 + R-10..R-13）
+
+- 独立只读预审 + lead 逐条复核：2 处口径误述已修（pin_store 未接产品、DPAPI/目录 ACL 属 IPC 目标态），送审包 §6 ctest 24→25。
+- 新增风险 R-10（pin 仍 `--tls-pin`、TOFU 未接入）、R-11（TLS 记录分片未缓冲，`channel.cpp:52` + `tls_schannel.cpp:107-121`）、R-12（队列满停读但按收到字节判存活）、R-13（`Flush()` 吞错；SRP M1 失败仍写 session_key）。**四项均未修**，交评审人裁定是否 G1 前必修。
+- 证据 `reports/evidence/e9-pre-review/20261124-103529/README.md`（已核一致项也一并记录）。
+- G1 口径不变：E9 与 P1-8 签字仍未完成，不代签、不记绿。本批改动未提交。
