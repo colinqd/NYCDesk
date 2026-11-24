@@ -6,7 +6,7 @@ Go / C++ / Dart 三语言代码由 `codegen/` 生成。**任何语言里手写�
 
 ```
 protocol/
-├─ schema/protocol.toml    # 17 条消息（10 会话 + 7 信令）+ 媒体包头 + 枚举 + 常量
+├─ schema/protocol.toml    # 22 条消息（10 会话 + 12 信令）+ 媒体包头 + 枚举 + 常量
 ├─ schema/errors.toml      # 13 条错误码（9 原有 + 4 新增）
 ├─ profiles.toml           # office / cad 各 11 个字段
 ├─ codegen/                # 生成器（Python 3.13 仅 stdlib）——见 codegen/README.md
@@ -17,11 +17,11 @@ protocol/
 
 | 文件 | 内容 | 生成物 |
 |---|---|---|
-| `schema/protocol.toml` | `[meta]`（protocol_version / schema_rev / generator_version）、`[constants]`、`[enums]`、`[struct.*]`、`[session.*]`（id 1–10）、`[signaling.*]`（id 101–107）、`[media.header]` | Go `messages/enums/consts_gen.go`、C++ `protocol_gen.hpp`（纯数据）+ `protocol_codec_gen.hpp`（JSON 编解码，P1-2 起）、Dart `messages_gen.dart` |
+| `schema/protocol.toml` | `[meta]`（protocol_version / schema_rev / generator_version）、`[constants]`、`[enums]`、`[struct.*]`、`[session.*]`（id 1–10）、`[signaling.*]`（id 101–112）、`[media.header]` | Go `messages/enums/consts_gen.go`、C++ `protocol_gen.hpp`（纯数据）+ `protocol_codec_gen.hpp`（JSON 编解码，P1-2 起）、Dart `messages_gen.dart` |
 | `schema/errors.toml` | `[error.<NAME>]`：id / retryable / added / doc | Go `errors_gen.go`、C++ `errors_gen.hpp`、Dart `errors_gen.dart` |
 | `profiles.toml` | `[profile.office]`、`[profile.cad]` 各 11 字段 | C++ `profiles_gen.hpp`、Dart `profiles_gen.dart`、Go `consts_gen.go` 内的 `ProfileParams` 表 |
 
-## 2. 消息清单（17 条，MsgID 全局唯一）
+## 2. 消息清单（22 条，MsgID 全局唯一）
 
 | ns | 消息 | id | direction | 用途 |
 |---|---|---|---|---|
@@ -42,6 +42,11 @@ protocol/
 | signaling | `relay` | 105 | server→client | 中继授权（TURN 外置，P2 启用） |
 | signaling | `ping` | 106 | both | 心跳（3s × 3 缺失判超时） |
 | signaling | `error` | 107 | server→client | 信令错误（含 RATE_LIMITED 的 retry_after_ms） |
+| signaling | `register_reply` | 108 | server→client | 注册应答：设备 id + 一次性配对码 |
+| signaling | `lookup_reply` | 109 | server→client | 查询应答：目标设备与候选 |
+| signaling | `connect_reply` | 110 | server→client | 建会话应答：session_id / 角色 |
+| signaling | `candidate_reply` | 111 | server→client | 候选交换应答 |
+| signaling | `ping_reply` | 112 | server→client | 心跳应答 |
 
 **命名规则**：`session.error` → `Error`（Dart 为避开 `dart:core.Error` 用 `ProtocolError`），
 `signaling.error` → `SignalingError`；常量名 `MsgHello` / `MsgSignalingError`。两个命名空间共享同一 `MsgID` 空间，

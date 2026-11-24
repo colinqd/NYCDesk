@@ -16,7 +16,7 @@ platform 层。**只允许出现 OS API 调用**：X11 捕获、VAAPI 编码、X
 | 调用 `nycdesk::protocol::*` 常量与 `MediaHeader` 打包函数 | 手写消息结构体 / 错误码常量 / JSON 编解码 |
 | 提供 `DisplayInfo` 原始数据（RandR 输出） | 归一化坐标到物理像素的数学（在 `common/display_map.cpp`） |
 
-## 计划落位（P1 实现，Stage C 验证）
+## 计划落位（P2 实现，Stage C 验证）
 
 ```
 native/linux_media/

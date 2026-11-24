@@ -2,8 +2,8 @@
 # NYCDesk CI 门禁自测 + 全量门禁
 #
 # 顺序（先证明门禁"能抓到违规"，再证明仓库"当前干净"）：
-#   1) python tools/ci/runall.py --selftest   -> 7 个违规夹具/场景必须 7/7 DETECTED
-#   2) python tools/ci/runall.py              -> dup / boundary / contract / metrics 四行 PASS
+#   1) python tools/ci/runall.py --selftest   -> 10 个违规夹具/场景必须 10/10 DETECTED
+#   2) python tools/ci/runall.py              -> dup / boundary / contract / secret / metrics 五行 PASS
 #
 # 用法：bash tools/test/ci_selftest.sh
 # 退出码：0 = 自测与门禁全绿；1 = 任一环节失败（细看上面输出）

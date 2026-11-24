@@ -9,7 +9,7 @@
 | 项 | 结果 |
 |---|---|
 | A1 目录骨架 / 工程元数据 | ✅ 11 个交付目录齐全；两个平台 README 首段即 `BLOCKED` |
-| A2 三份 TOML 事实源 | ✅ 17 条消息（10 会话 + 7 信令）、13 条错误码（9 原有 + 4 新增）、2×11 profile 字段；`validate()` 零问题 |
+| A2 三份 TOML 事实源 | ✅ 消息 17 条（10 会话 + 7 信令，A2 当时口径；现为 22 条，见 `protocol/README.md`）、13 条错误码（9 原有 + 4 新增）、2×11 profile 字段；`validate()` 零问题 |
 | A3 codegen（幂等 / --check / --out） | ✅ 二次生成 sha256 完全一致；手改生成物 `--check` exit 1 |
 | A4 生成物落位（Go/C++/Dart + manifest） | ✅ 11 个文件（10 生成物 + manifest）；`gofmt` 干净、`go vet`/`go build` 通过、C++ `-Wall -Wextra -Wpedantic` 零警告 |
 | A5 四道门禁 + 5 夹具自测 | ✅ `runall.py` 四行 PASS；`--selftest` 5/5 DETECTED；`--json` 可解析 |

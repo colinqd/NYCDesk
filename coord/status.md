@@ -672,3 +672,11 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - P2-0.2：`gatelib` UTF-8 输出、`runall` 按字节解码；新增 `tools/test/ci_encoding_test.py`，default/GBK/UTF-8 三口径 PASS。
 - 门禁：runall 5/5（dup 3750/239208、secret 0、contract 21、boundary 0、metrics 0.8249）、selftest 10/10、gen --check 12 文件最新。
 - 证据 `reports/evidence/p2-tls-fragmentation/20261124-112000/`；P2-0.3 文档统一为下一步。本批未提交。
+## 35. 2026-11-24 11:45 P2-0.3 文档状态统一
+
+- 消息数统一为 22（10 会话 + 12 信令，id 101–112），补 5 条 reply 清单；`protocol/codegen/README` 同步为 22、C++ 已生成 JSON、Dart 已编译。
+- README 阶段改为「P1 收口、G1 待 E9 签字」，指向 2026-11-24 复核方案与 P2 任务表；Flutter 行改为已入 PATH + S0 构建通过。
+- Android README：SDK/许可证就绪、无 APK（P2-C）、maven 超时需镜像；linux_media 落位由 P1 改 P2。
+- P1 计划 §0.1 更新为当前门禁/规模/遗留（R-10/R-11 + 外部签字）；G1 报告 E8 改为 ctest 25/25、dup 1.57%、metrics 0.8249，基线 §35。
+- 历史报告中的旧计数改为「当时 17 条」；rules.toml/ci_selftest.sh 注释与 HIL README 的空实现描述同步。
+- 验证：`17 条消息` 在当前状态文档 0 命中；runall 5/5（dup 3750/239208、secret 0、contract 21、metrics 0.8249）；编码自测 4/4。证据 `reports/evidence/p2-0-docs/20261124-114500/`。

@@ -1,7 +1,8 @@
 # apps/android — Flutter 主控 + Kotlin 插件
 
-**状态：BLOCKED（编译/运行）。本机无 Flutter/Dart SDK、无 Android SDK/NDK、无 Gradle，`flutter build apk` 与 `./gradlew` 均不可执行。**
-本阶段只记录目录归属与纪律，不生成任何 Kotlin 源文件（避免写出无法编译、也无法被门禁覆盖的代码）。
+**状态：未开工（P2-C）。** S0（2026-11-24）已装好 Flutter 3.29.3、Android SDK/NDK/cmdline-tools 与 Gradle 所需 JDK，许可证已接受；
+本目录仍无 Kotlin 源码、无 Flutter 工程、无 APK。`maven.google.com` 当前超时，首次 Gradle 构建前需代理或镜像。
+本阶段只记录目录归属与纪律，不生成无法编译、也无法被门禁覆盖的代码。
 
 ## 归属
 

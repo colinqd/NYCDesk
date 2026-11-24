@@ -85,7 +85,7 @@ bash tools/test/ci_encoding_test.py      # 新加：四种环境下解析断言
 
 **做法**：`DOC/STATUS.md` 一张表 = 子系统 / 状态 / 证据链接 / 最后更新 commit / 备注；其他 README 只留稳定事实并**链接**到 STATUS，不复制状态。
 
-**出口**：`grep -rn "17 条消息"` 零命中；STATUS 表里每一行都有可点击证据路径；三个 agent 分别读 README 与 STATUS 得出同一结论（人工检查）。
+**出口**：当前状态类文档（README、protocol、apps、DOC 方案）中旧计数短语零命中（历史报告与任务卡除外）；STATUS 表里每一行都有可点击证据路径；三个 agent 分别读 README 与 STATUS 得出同一结论（人工检查）。
 
 ---
 

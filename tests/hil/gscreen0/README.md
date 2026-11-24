@@ -1,6 +1,6 @@
 > **BLOCKED：本目录是 G-Screen-0（P0 生死门）的黑屏/锁屏验证方案，本机不可执行。**
-> 阻塞原因：需要「物理工作站 + 可切断的显示器/dummy plug + 真实 Win+L 交互会话 + 可切换的 RDP/Session 0 环境」，
-> 且被控端平台层（`native/win_media`）仍是空实现——没有捕获后端，就无从观察「锁屏时画面变成什么」。
+> 阻塞原因：需要「物理工作站 + 可切断的显示器/dummy plug + 真实 Win+L 交互会话 + 可切换的 RDP/Session 0 环境」；
+> `native/win_media` 的捕获/注入已实现（WGC/DXGI/GDI + SendInput，P1-8 已取证），但锁屏态观察仍需上述物理条件。
 > 本目录脚本**永不进入 CI**；本机只能执行 `tools/hil/power_request_check.ps1 -SelfTest`（解析逻辑自测）。
 
 # G-Screen-0 黑屏 / 无头 / 锁屏验证（C2）

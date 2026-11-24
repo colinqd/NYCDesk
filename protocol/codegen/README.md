@@ -52,7 +52,7 @@ python protocol/codegen/gen.py --out /tmp/x    # 生成到指定根目录（用�
 - `[meta]`：`protocol_version ≥ 1`；`schema_rev` / `generator_version` 非空，且**三份 TOML 必须一致**（`load()` 时校验）；
 - `[constants]`：8 个必需键齐全；`reconnect_backoff_ms` 必须是 `[初始 ≤ 上限]`；
 - `[enums]`：值必须是合法标识符（三语言可直接引用）、同枚举内不重复；
-- 消息：`id` 全局唯一；session 恰好 10 条且 id 从 1 连续；signaling 恰好 7 条且 id 从 101 连续；总计 17 条；
+- 消息：`id` 全局唯一；session 恰好 10 条且 id 从 1 连续；signaling 恰好 12 条且 id 从 101 连续；总计 22 条；
   `direction ∈ {both, client_to_server, server_to_client}`；非媒体消息不得带 `offset`；字段名唯一、
   类型可解析、`enum:X` / `struct:X` 必须已声明；不支持嵌套 `list<list<...>>`；
 - 媒体包头：`[media.header].size == constants.media_header_size`；offset 从 0 **连续无洞无重叠**；
@@ -66,14 +66,14 @@ python protocol/codegen/gen.py --out /tmp/x    # 生成到指定根目录（用�
 |---|---|
 | TOML 而非 YAML | Python 3.13 stdlib 自带 `tomllib`，零第三方依赖、禁联网也能跑 |
 | 手写 codegen 而非 protobuf/FlatBuffers | 免生成工具链安装；P0 控制消息走 JSON，媒体包头只有 16 字节定长二进制 |
-| C++ 不生成 JSON 编解码 | C++17 无标准 JSON 库，手写反序列化 = 第二套协议实现（违规）。C++ 只出 struct/enum/常量 + 媒体包头 pack/unpack；JSON 编解码延到 P1 传输层做一次 |
+| C++ 生成 JSON 编解码 | P1-2 起由 `emit_cpp.py` 生成 `protocol_codec_gen.hpp`，与 Go/Dart 共用同一份 schema；手写第二份编解码仍属违规 |
 | Dart 生成 JSON 绑定 | Dart 有 `dart:convert`，不存在上述问题，且 UI 侧必须能直接收发 |
 | Go 数值常量保持无类型 | `const MediaHeaderSize = 16` 无类型，`len(buf) < MediaHeaderSize` / `[MediaHeaderSize]byte` 都不需要强转 |
 | Dart 类名避开 `dart:core` | `session.error` → `ProtocolError`、错误码枚举 → `ProtocolErrorCode`；这是文档点名的风险项 |
 
 ## 已知限制（如实记录）
 
-- **Dart 生成物无编译校验**（本机无 Dart SDK）：只由 `contract_check.py` 做符号数断言，P1 首次 `dart analyze` 收口。
-  `profiles_gen.dart` 使用 enhanced enum（Dart 2.17+）与 const 构造，未使用 Dart 3 独占语法。
-- **C++ 侧没有 JSON 层**（见上），Go/Dart 的 JSON 字段名与 TOML 字段名严格一致，由契约测试守住。
+- **Dart 生成物已编译校验**：`flutter analyze` 零问题、`flutter test` 通过（S0，2026-11-24）；
+  首次编译暴露的 6 条 doc-comment lint 已由生成器修复。`profiles_gen.dart` 使用 enhanced enum（Dart 2.17+），未使用 Dart 3 独占语法。
+- **C++ JSON 层已生成**（`protocol_codec_gen.hpp`，P1-2），Go/Dart 的 JSON 字段名与 TOML 字段名严格一致，由契约测试守住。
 - Go 的 `Validate()` 只校验 `required=true` 的 string/bytes/list/enum 非空；标量 0/false 视为合法值。

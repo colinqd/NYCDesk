@@ -1,6 +1,6 @@
 > **BLOCKED：本目录是 C3 直连 + 输入 30 分钟 / 8 小时长稳方案，真实执行不可在本机完成。**
-> 阻塞原因：长稳要「真实捕获 + 真实编码 + 真实传输 + 真实输入注入」，而 `native/win_media` / `native/linux_media`
-> 仍是空实现（D5 BLOCKED），P1 传输层未开始。本目录脚本**永不进入 CI**。
+> 阻塞原因：长稳要「真实捕获 + 真实编码 + 真实传输 + 真实输入注入 + 30min/8h 连续窗口」；Windows 侧四项均已单独验证，
+> 缺的是长窗口与 Linux 平台（`native/linux_media` 仍未实现）。P1 传输层/输入已收口，本目录脚本**永不进入 CI**。
 > 本机可执行的部分：`python tools/hil/longrun_summary.py tests/hil/longrun/sample.log.sample`（对合成样本出表）。
 
 # 直连 + 输入长稳方案（C3）

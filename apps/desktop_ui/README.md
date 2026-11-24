@@ -16,7 +16,7 @@ flutter build windows --debug
 ```
 apps/desktop_ui/lib/
   protocol/gen/            # ★ 生成物，禁止手改（protocol/codegen/emit_dart.py 产出）
-    messages_gen.dart      # 10 条会话消息 + 7 条信令消息 + enums + MediaHeader
+    messages_gen.dart      # 10 条会话消息 + 12 条信令消息 + enums + MediaHeader
     errors_gen.dart        # ProtocolErrorCode（13 条）
     profiles_gen.dart      # office / cad 两套 profile 参数
 ```

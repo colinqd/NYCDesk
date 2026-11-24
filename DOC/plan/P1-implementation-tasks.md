@@ -18,13 +18,13 @@
 | 项 | 真实状态 | 证据 |
 |---|---|---|
 | MSVC + Windows SDK | **可用**：MSVC 14.44.35207 / SDK 10.0.26100.0；vcvars 不可用，`tools/build/build_win_media.sh` 手工拼 `INCLUDE/LIB/PATH` 已跑通 | `reports/stage-c-gcad0-local.md` §4 |
-| `native/win_media` | **已实现 1687 行（平台 LOC 口径）**，`/W4 /WX` 零告警；WGC 显示器/窗口、DXGI、GDI、`SendInput`、显示器枚举 | 同上 §5 |
+| `native/win_media` | **已实现（平台 LOC 4085）**，`/W4 /WX` 零告警；WGC 显示器/窗口、DXGI、GDI、`SendInput`（真实注入已取证）、显示器枚举 | `reports/evidence/p1-8-sendinput/`、`reports/stage-c-gcad0-local.md` §5 |
 | 整屏真桌面验收 | **已具备**：`.92`（Win10 1809）已解锁、`desktop_is_input=true`，整屏 1920×1080；DXGI 37.71fps、GDI 30.47fps，BMP 经人工确认是真实桌面。**WGC 显示器 `NotSupported`（1809 限制）** | `build/lan-test/logs/summary-20261123-133002.json` |
-| Flutter / Dart / Android SDK | **可用**：Flutter 3.29.3 / Dart 3.7.2 在 `D:\flutter`（未加 PATH）；Android SDK + Redmi K40 真机可用。**离线 `pub get` 未验证** | `D:\flutter\version`、真机装包日志 |
+| Flutter / Dart / Android SDK | **可用**：Flutter 3.29.3 / Dart 3.7.2（`D:\flutter`，已加 PATH）；Android SDK/NDK/cmdline-tools 就绪、许可证已接受；`flutter analyze`/`test`/Windows Debug 构建通过。**业务 UI/APK 仍属 P2** | `reports/evidence/s0-toolchain/20261124-105407/` |
 | Go 信令 | NDJSON + RFC6455 双承载可用；**TLS 1.3 已可用**：跨机 `register→lookup→connect→candidate→ping→bye` 全通（配对码 572963） | `reports/p1-1-tls.md`、summary C 组 |
 | 双机 LAN 链路 | **可用**：SMB `C$` + `schtasks` 交互任务 + WMI DCOM；跨机回声双向 1000/1000 `ordered`，p95 ≤ 9.8ms | 同上 A/B 组 |
-| 门禁 | `runall` **4 PASS**、`ctest` **14/14**、`interop` **6/6**；dup 2.24%、boundary 0、contract 18 项、reuse 0.8232、platform_loc 1743 | lead 复跑 + `reports/qa-p1-delta-fix2.md` |
-| 已知遗留 | `retry_after_ms:0` 语义、`relay(105)` 无正面用例、结构体字段 `required` 无语义门禁、dup 比值型被分母稀释 | `reports/P0-summary.md` §3、§6.4 |
+| 门禁 | `runall` **5 PASS**、`ctest` **25/25**、`selftest` **10/10**；dup 3750/4000（绝对 token）、boundary 0、contract 21 项、metrics 0.8249、platform_loc 4085 | lead 复跑 + `reports/evidence/p2-tls-fragmentation/20261124-112000/` |
+| 已知遗留 | E9 送审遗留 R-10（TOFU 未接入）、R-11（TLS 记录分片）；R-12/R-13 已修。E9 外部评审与 P1-8 人工签字仍 BLOCKED-EXTERNAL | `reports/e9-security-review-package.md` |
 
 ### 0.2 P1 十条裁决（先读，决定每个文件的归属层）
 
@@ -46,7 +46,7 @@
 | 前置 | 影响任务 | 现状 | 解锁动作 |
 |---|---|---|---|
 | 工作站**解锁**（非锁屏、`desktop_is_input=true`） | P1-5、P1-10 | ✅ 已解锁（`.92` 实测 session 5） | 已跑通 DXGI/GDI 整屏采集；WGC 在 1809 不可用，建议按修订文档 A3（先探测后降级，待批）处理 |
-| Flutter 3.x + Dart SDK | P1-7、P1-8 | ✅ 有 SDK（`D:\flutter` 3.29.3） | 仍需验证离线 `pub get`（出网不可达）；D1 保证联调不依赖它 |
+| Flutter 3.x + Dart SDK | P1-7、P1-8 | ✅ 有 SDK（`D:\flutter` 3.29.3，已入 PATH） | `pub get`/`analyze`/`test`/Windows Debug 构建均通过（S0）；业务 UI 属 P2-A |
 | Android SDK + 真机 | P1-8 | ✅ SDK + Redmi K40 真机 | 产品级 APK 仍属 P2（D9） |
 | 外部安全评审方签约（排期，不是签字） | P1-4 出口、G1 | ❌ 未启动 | v1.1 §4 P1 行要求「锁定并启动」；评审方名单与排期是 G1 的一部分 |
 | 第二个可运行 Windows 端（或同机双进程 + loopback） | P1-10 | ✅ loopback + **LAN 双机均可用**（`.92`） | — |
@@ -501,6 +501,7 @@ UDP/FEC/NACK 重传、硬件编码、1440p60/4K/HDR、音频、剪贴板/文件�
 
 - **目标**：Dart 侧 UI 骨架 + `dart:ffi` 绑定；**视频不进 Flutter**（D7）；会话状态（Idle/Connecting/Authenticating/Active/Closed + 正交标志）与状态栏展示；密码输入、重连按钮、托盘。
 - **前置**：`flutter doctor` 全绿（§0.3）。**未就位时本任务只能交付 Dart 源码 + `native/ffi` C 头，`flutter analyze` 与运行验收挂起 BLOCKED。**
+  *（2026-11-24 更新：`flutter doctor` 已全绿，S0 空壳构建/启动通过；业务 UI 顺延为 P2-A，本任务不再阻塞 G1。）*
 - **层归属**：UI 与状态映射在 `apps/desktop_ui/lib/`；C ABI 薄壳在 `native/ffi/`（共享层，加入 `metrics.shared_dirs`）。
 - **涉及文件**：
   | 文件 | 动作 | 内容 |

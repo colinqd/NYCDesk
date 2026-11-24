@@ -26,7 +26,7 @@
 - **验收**：`ls -d protocol native/common native/win_media native/linux_media server/signaling apps/desktop_ui apps/android tools/ci tests reports` 全部存在；`grep -c "BLOCKED" native/win_media/README.md native/linux_media/README.md` ≥1。
 
 ### A2 协议单一事实源（3 份 TOML）
-- **目标**：把 17 条消息 + 媒体包头 + 错误码 + 两套 profile 参数表写成唯一可机读事实源；改协议只改这里。
+- **目标**：把消息表（P0 时为 17 条，现 22 条）+ 媒体包头 + 错误码 + 两套 profile 参数表写成唯一可机读事实源；改协议只改这里。
 - **涉及文件**：`protocol/schema/protocol.toml`、`protocol/schema/errors.toml`、`protocol/profiles.toml`、`protocol/README.md`
 - **顶层结构（必须逐字对齐，生成器依赖）**：
   ```toml

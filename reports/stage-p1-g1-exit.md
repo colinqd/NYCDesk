@@ -6,7 +6,7 @@
 > 未闭环：**E9 外部安全评审排期与签字**（送审材料已就绪）、**P1-8 真实注入的人工签字（取证已完成）**。
 > 按裁决推迟 P2：Linux、30 分钟长稳、Flutter 业务界面/产品 APK、P1-9 结构化观测。
 >
-> 生成：2026-11-23 22:10（Asia/Shanghai）；**2026-11-24 08:20 更新 A4 / E7-1809 / A5 / dup；08:25 更新 P1-8 真实注入取证；09:35 更新 P1-10 对端不读（channel 级注入）、单测 25 项**；基线：`coord/status.md` §16–§26 + 本轮原始证据。
+> 生成：2026-11-23 22:10（Asia/Shanghai）；**2026-11-24 08:20 更新 A4 / E7-1809 / A5 / dup；08:25 更新 P1-8 真实注入取证；09:35 更新 P1-10 对端不读（channel 级注入）、单测 25 项；11:45 文档状态统一（P2-0.3）**；基线：`coord/status.md` §16–§35 + 本轮原始证据。
 > 读法：✅ = 有原始证据且满足判据；🟡 = 部分/受阻；⛔ = 未做。
 
 ---
@@ -35,7 +35,7 @@
 | **E5** | 降级可见；1809 WGC 失败须 `capture_degraded=true` 且画面可见 | `.92` host：WGC `NotSupported` → **dxgi**，`capture_degraded=1`，`frames=90 dropped=0`，BMP 1920×1080；强制 `--capture gdi` 补轮 28.1fps | ✅ | 降级链与状态行同轮可见 |
 | **E6** | 5min、无重连风暴、RSS 漂移 <5%、fps p05 ≥20 | `reports/evidence/p1-longrun/p1-5min-b/`：300s / 8997 tx / 8996 rx / p05 30 / 捕获失败 0 / host 漂移 **1.44%**、client **0.28%** / reconnects 0；`run.log` 含 `RESULT: ALL PASS` + 12 条 PASS；`coord/verify_longrun.ps1 -RunLog` → **VERDICT PASS** | ✅ | 30min 按 §12 推迟 P2 |
 | **E7** | 信令建会话；1.3 优先，1809 回退 1.2-legacy（D-026） | 原生复跑 `reports/evidence/p1-e7/20261124-0751-rerun/`（脚本改为等待日志刷盘后断言，200/200 有序）；`20261123-2143-rerun/`：host/client `tls=1.3`；Go TLS smoke `20261123-2142/`；错 pin/明文反证沿用旧证据 | ✅ | 1.2-legacy 代码路径 + e2e 已验；**1809 实机 ✅**（2026-11-24：`.91` client 回退 `tls=1.2-legacy`、50/50 有序；服务端 `tls-min 1.2` 日志 `ver=1.2`，本机 host 仍 `1.3`） |
-| **E8** | `runall` 全 PASS + `--selftest` ≥10/10 | 本轮：5/5 PASS（dup **3750**/4000 = 1.69%、contract 21、secret 0、metrics reuse 0.8239）；selftest 10/10；ctest **24/24**（MinGW；MSVC 产品构建 0 测试项） | ✅ | dup 旧冲突已裁决（D-013 排除 hil/spike 脚手架）；余量 250 |
+| **E8** | `runall` 全 PASS + `--selftest` ≥10/10 | 本轮：5/5 PASS（dup **3750**/4000 = 1.57%、contract 21、secret 0、metrics reuse 0.8249）；selftest 10/10；ctest **25/25**（MinGW；MSVC 产品构建 0 测试项） | ✅ | dup 旧冲突已裁决（D-013 排除 hil/spike 脚手架）；余量 250 |
 | **E9** | 外部安全评审排期 + IPC 预研过审 | 只有评审清单，无评审方/窗口/范围签字 | ⛔ | 人类项；范围含 TLS 1.2 回退路径 |
 
 ---

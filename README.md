@@ -1,7 +1,8 @@
 # NYCDesk
 
-远程桌面产品 NYCDesk（信令服务 NYCDesk Signaling）。本仓库当前处于 **P1（可联调 Demo）** 阶段，权威方案见
-`DOC/NYCDesk-评审结论与最终方案-v1.1.md`，最新进度复核见 `DOC/NYCDesk-进度复核与计划修订-2026-11-23.md`，文件级任务清单见 `DOC/plan/P1-implementation-tasks.md`。
+远程桌面产品 NYCDesk（信令服务 NYCDesk Signaling）。本仓库当前处于 **P1 收口（G1 待外部评审签字）** 阶段。当前口径以
+`DOC/NYCDesk-全面复核与优化方案-2026-11-24.md` 为准，P2 任务见 `DOC/plan/P2-implementation-tasks.md`；
+`DOC/NYCDesk-评审结论与最终方案-v1.1.md` 与 `DOC/NYCDesk-进度复核与计划修订-2026-11-23.md` 为历史基线。
 
 ## 不可协商的四条工程纪律
 
@@ -74,9 +75,10 @@ python tools/ci/runall.py --selftest
 | Go 1.26.3（仅 stdlib） | ✅ 可用（`go.mod` 声明 `go 1.22`，工具链更高版本兼容） |
 | Ninja 1.13.2 / g++ 16.1 (MinGW-w64) / CMake 4.3.1 | ✅ 可用（`native/common` 与单测） |
 | MSVC 14.44 + Windows SDK 10.0.26100 | ✅ 可用（`native/win_media` 已构建，`/W4 /WX` 零告警） |
-| Flutter 3.29.3 / Dart 3.7.2 | ✅ 已安装于 `D:\flutter`（未加 PATH）；离线 `pub get` 尚未验证 |
-| Android SDK + 真机（Redmi K40） | ✅ 可用（P1 仅基线，APK 属 P2） |
+| Flutter 3.29.3 / Dart 3.7.2 | ✅ 已安装于 `D:\flutter` 并加入用户 PATH；`flutter analyze`/`test`/Windows Debug 构建通过（S0） |
+| Android SDK + 真机（Redmi K40） | ✅ SDK/NDK/cmdline-tools 可用、许可证已接受（S0）；**无 APK**，Android 工程属 P2-C |
 | 第二台 Windows 端（`192.168.110.92`，Win10 1809） | ✅ 可用（LAN 回声、信令 TLS1.3、捕获探针均 PASS） |
 | Linux + X11 头文件 | ❌ 无 → `native/linux_media` 捕获/注入推迟 P2 |
 
-阶段：**P1 进行中** —— E1 ✅，E2/E3/E6/E9 ⛔，E4/E5/E7/E8 🟡（详见 `DOC/NYCDesk-进度复核与计划修订-2026-11-23.md`）。关键路径为 `P1-2 收口 → P1-5 媒体管线 / P1-4 SRP → E2/E3 → P1-6 → 30min 长稳`。
+阶段：**P1 收口** —— E1–E8 已验（ctest 25/25、runall 5/5、真实 SendInput 已取证）；**E9 材料就绪、待外部评审签字**，因此 G1 不整体签收。
+P2 前置 P2-0.1（TLS 总超时/诊断）与 P2-0.2（门禁编码）已收口；Flutter 仅 S0 工具链+空壳，业务 UI 与 Android APK 属 P2。
