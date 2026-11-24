@@ -176,6 +176,35 @@ TEST(channel_send_queue_limit_returns_busy) {
   CHECK_EQ(pair.a->SendMessage(SpanOf(message)), Status::Ok);
 }
 
+// 「对端不读」注入：发送缓冲满时 Send 返回 Timeout（FakeSocket::SetSendStalled）。
+// 钉住既有语义：
+//   1) 入队侧在 send_queue_limit_bytes 处提前返回 Busy —— 内存有界，不无限堆积；
+//   2) Tick 写不出去就判链路死（Timeout），未写出的字节丢弃、**不跨连接续写**；
+//   3) 接收侧一条消息都收不到，messages_sent 不虚报。
+TEST(channel_stalled_peer_bounds_queue_and_drops_unsent) {
+  FakeClock clock;
+  ChannelConfig config;
+  config.send_queue_limit_bytes = 100;
+  ConnectedPair pair = MakePair(config, clock);
+  pair.sockets.a()->SetSendStalled(true);
+
+  const std::vector<std::uint8_t> message = Payload(60, 0);  // 帧 = 64 字节
+  CHECK_EQ(pair.a->SendMessage(SpanOf(message)), Status::Ok);
+  // 已排队的 64 字节还没写出：下一次入队会超上限，必须 Busy 而不是继续吃内存。
+  CHECK_EQ(pair.a->SendMessage(SpanOf(message)), Status::Busy);
+  CHECK_EQ(pair.a->stats().send_rejected, static_cast<std::uint64_t>(1));
+
+  CHECK_EQ(pair.a->Tick(0), Status::Timeout);       // 对端不读 → 写失败
+  CHECK_EQ(pair.a->state(), ChannelState::Closed);  // 无拨号能力：终态关闭，由外层重建
+  CHECK_EQ(pair.a->stats().messages_sent, static_cast<std::uint64_t>(0));
+  CHECK_EQ(pair.a->stats().bytes_sent, static_cast<std::uint64_t>(0));
+
+  // 一个字节都没上"线缆"：对端不可能收到任何消息。
+  CHECK(pair.sockets.link()->a_to_b.empty());
+  // 关闭后的 Tick 是空操作，不会反复报错/空转。
+  CHECK_EQ(pair.a->Tick(1), Status::Ok);
+}
+
 TEST(channel_heartbeat_sent_after_interval) {
   FakeClock clock;
   ChannelConfig config;  // 心跳 3000ms 来自协议常量

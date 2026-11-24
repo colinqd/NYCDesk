@@ -10,7 +10,8 @@
 //   * `Send` 把字节追加到**对端**的接收缓冲（模拟线缆）；
 //   * `SetDeliverChunk(k)` 让 Recv 每次最多给 k 字节 —— 这就是**半包**；
 //   * `Close` 后对端 Recv 返回 IoError（模拟对端进程被杀/RST）；
-//   * `FailNextSend()` 让下一次 Send 返回 IoError（模拟本地写失败）。
+//   * `FailNextSend()` 让下一次 Send 返回 IoError（模拟本地写失败）；
+//   * `SetSendStalled(true)` 让 Send 返回 Timeout（模拟**对端不读**导致发送缓冲满）。
 
 #ifndef NYCDESK_TESTS_FAKE_SOCKET_HPP_
 #define NYCDESK_TESTS_FAKE_SOCKET_HPP_
@@ -51,6 +52,10 @@ class FakeSocket final : public transport::Socket {
     if (fail_next_send_) {
       fail_next_send_ = false;
       return Status::IoError;
+    }
+    if (send_stalled_) {
+      // 对端不读：真实 socket 的发送缓冲写满后 send 会超时；这里不消耗任何字节。
+      return Status::Timeout;
     }
     if (!PeerOpen()) {
       return Status::IoError;  // 对端已关：写不出去（真实 socket 上是 EPIPE/RST）
@@ -112,6 +117,7 @@ class FakeSocket final : public transport::Socket {
 
   // ---- 测试控制面（不属于 Socket 接口）----
   void FailNextSend() { fail_next_send_ = true; }
+  void SetSendStalled(bool stalled) { send_stalled_ = stalled; }
   std::uint32_t recv_timeout_ms() const { return recv_timeout_ms_; }
   std::uint32_t send_timeout_ms() const { return send_timeout_ms_; }
   std::uint64_t send_calls() const { return send_calls_; }
@@ -128,6 +134,7 @@ class FakeSocket final : public transport::Socket {
   bool is_a_;
   bool open_{true};
   bool fail_next_send_{false};
+  bool send_stalled_{false};
   std::uint32_t recv_timeout_ms_{0};
   std::uint32_t send_timeout_ms_{0};
   std::uint64_t send_calls_{0};
