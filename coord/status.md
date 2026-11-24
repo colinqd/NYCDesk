@@ -614,3 +614,7 @@ Trae 07:53–07:58 未 echo-only 跑了真实 SendInput（`reports/evidence/p1-8
 - P1-4 硬化（R-2/R-3）：`secure_file`（原子写 + 显式 DACL + 文件锁）、`verifier_store` v1（版本/参数门禁、损坏拒绝、原子保存）、`pin_store` 改接 secure_file + 并发首连复查；证据 `p1-4-hardening/20261124-082905/`。
 - **一个待决设计**：verifier 持久化**未接 host 握手**——现有配对码是每会话一次性口令，持久化会让下次配对必然失败（需产品决策，见 D-043）。
 - 队列剩余：A5 drain、E5 状态行、E7 竞态、G1 定稿。WorkBuddy 仍无 `NYCDesk__*.log`（未接手工作区）。
+
+### 22.6 09:30：WorkBuddy 终于接手工作区（无新产出）
+`~/.workbuddy/logs/2026-11-24/NYCDesk__*.log` 于 **09:08:47** 出现，`pid=11848`、`agent=cli`、session `7b7c187d` 正在流式生成（09:08:37 首 token）。
+Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 clean、无残留进程、无新文件 → 两条流都“在跑”，但**还没有本轮产出**。
