@@ -283,3 +283,12 @@ G1 报告把 E2/E6 记 ✅ 与签收口径不符，请按下列降级为 🟡 �
 5) G1 定稿：A4/E7-1809/E9/P1-8 真实注入 → BLOCKED-EXTERNAL；30min/Linux/Flutter/硬编 → P2 未验证；不得把后延项写成通过。
 A4 在 .92 关机期间不尝试。coord/** 仍只有 lead 能写。
 ```
+## 【08:30 检查点 · dup 已红，优先消重】
+
+```
+1) 门禁转红：dup 4179/4000（-179）。P1-4 硬化批次合入前必须消重到 ≤3850（余量≥150）；不许调 abs_max_tokens。
+   优先抽 secure_file / verifier_store / pin_store 之间重复的 IO 与错误处理。
+2) E9 评审包（reports/e9-security-review-package.md）已接受为 P1 交付物，但排期签字仍 BLOCKED-EXTERNAL，别写成通过。
+3) input_win 的 SetCursorPos 污染已还原，感谢。P1-8 真实注入仍 BLOCKED，复跑要人在场 + 受控前台。
+4) 队列剩余：A5 drain、E5 状态行、E7 竞态、G1 定稿；做完把 dup 复跑首行一起贴。
+```

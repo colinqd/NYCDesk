@@ -582,3 +582,10 @@ Trae 07:53–07:58 未 echo-only 跑了真实 SendInput（`reports/evidence/p1-8
 ### 27.3 同步
 - `reports/stage-p1-g1-exit.md`：表 A/E4、表 C/E9、BLOCKED-EXTERNAL 行、定稿规则（「E9 未签字前 …」）已同步。
 - 人类下一步：确定评审方与窗口，回填 §7 签字表；P1-8 真实注入另需人在场签字。
+
+### 22.4 08:30 检查点：P1-4 硬化推进，但 **dup 门禁已红**
+- Trae 08:26–08:30 在做 P1-4 硬化：`secure_file.hpp/cpp`、`verifier_store.hpp/cpp`、pin/verifier 测试、CMake 注册；`ctest 25/25 PASS`（`p1-4-hardening/20261124-082905`）。
+- **E9 评审包已就绪**：`reports/e9-security-review-package.md`（范围/范围外/设计事实/已知风险），但**排期与签字仍 BLOCKED-EXTERNAL**，不得据此签 G1。
+- `input_win.cpp` 的 `SetCursorPos` 污染埋点**已还原**（工作树无该改动）——好事。
+- **门禁**：`dup 4179/4000（-179）FAIL`——新硬化代码把重复 token 推过上限；boundary 仍 PASS。
+  → **dup 从“待消重”升级为“当前红项”**：新代码提交前必须先消重到 ≤4000（目标余量 ≥150），不许调阈值。
