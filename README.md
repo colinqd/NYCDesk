@@ -81,4 +81,4 @@ python tools/ci/runall.py --selftest
 | Linux + X11 头文件 | ❌ 无 → `native/linux_media` 捕获/注入推迟 P2 |
 
 阶段：**P1 收口** —— E1–E8 已验（ctest 25/25、runall 5/5、真实 SendInput 已取证）；**E9 材料就绪、待外部评审签字**，因此 G1 不整体签收。
-P2 前置 P2-0.1（TLS 总超时/诊断）与 P2-0.2（门禁编码）已收口；Flutter 仅 S0 工具链+空壳，业务 UI 与 Android APK 属 P2。
+P2 前置 P2-0.1（TLS 总超时/诊断）与 P2-0.2（门禁编码）已收口；Flutter 为 S0 工具链 + P2-A 静态页（连接/配对、会话壳），FFI/纹理/输入与 Android APK 仍属 P2。

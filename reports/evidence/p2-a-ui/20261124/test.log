@@ -1,0 +1,8 @@
+﻿00:00 +0: loading D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart
+00:00 +0: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 空输入不发起连接
+00:00 +1: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 空输入不发起连接
+00:00 +2: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 错误配对码显示原因且不跳页
+00:01 +3: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 超时后重试成功
+00:01 +4: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 成功进入会话壳
+00:01 +5: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 取消后迟到成功不跳页
+00:01 +6: All tests passed!

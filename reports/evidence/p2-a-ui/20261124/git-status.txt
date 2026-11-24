@@ -1,0 +1,11 @@
+﻿ M DOC/STATUS.md
+ M README.md
+ M apps/desktop_ui/README.md
+ M apps/desktop_ui/lib/main.dart
+ M apps/desktop_ui/test/widget_test.dart
+ M coord/status.md
+ M reports/stage-b-metrics.md
+?? .trae/
+?? apps/desktop_ui/lib/src/
+?? apps/desktop_ui/test/pairing_page_test.dart
+?? reports/evidence/p2-a-ui/

@@ -1,0 +1,8 @@
+﻿ DOC/STATUS.md                         |   9 +-
+ README.md                             |   2 +-
+ apps/desktop_ui/README.md             |  31 ++++---
+ apps/desktop_ui/lib/main.dart         | 153 +++++++---------------------------
+ apps/desktop_ui/test/widget_test.dart |  43 +++-------
+ coord/status.md                       |   8 ++
+ reports/stage-b-metrics.md            |  24 +++---
+ 7 files changed, 91 insertions(+), 179 deletions(-)

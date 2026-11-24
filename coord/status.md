@@ -705,3 +705,11 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - **验证**：`gen --check` 12 文件最新（未改 `protocol/**`）；`ctest` **28/28**（新增三个套件共 15 例，6+6+3：无租约拒绝、过期租约、版本不符、双向交错不串流、静默方向释放）；`smoke-transport` 1000/1000 零丢失零乱序、`smoke-e2e-srp` 13/13、`smoke-video-e2e` ALL PASS（60 帧、PSNR 56.11、SSIM 0.9986、dropped=0）——三脚本零改动；`runall` 5/5（dup 3694/4000、secret 0、contract 28、metrics 0.8312、阈值未改）；win_media `/W4 /WX` 零告警。
 - **偏差与下游须知**：runner 当前 `grant_required=false`（smoke 的 client 不发 `Grant`，强开会变红），租约拒绝仅由单测以 `true` 证明；三端同批升级后应把 runner 默认翻为 true。`InputGrant` 额外用 `InvalidArgument=5` 处理空字段（spec 未列，无副作用）。
 - 证据 `reports/evidence/w1-3-session/20261124/`（含 README 五段与三个脚本原始日志）。本批**未提交**；下一步 W1.4 transport 抽象。
+## 39. 2026-11-24 17:05 P2-A Flutter 业务 UI 静态页阶段
+
+- **范围裁定**：用户选定 Flutter 业务 UI（计划 P2-A）。按 D-051，在 W1.5 viewer 契约 + W2.1/W2.2 FFI 冻结前**只做不依赖 FFI 的静态页**：不写 ffi/websocket/纹理/真实连接，不在 Dart 复制 native 会话状态机。
+- **交付**（`apps/desktop_ui`，零新增依赖）：计数器模板替换为正式应用壳（深色 Material 3）；`src/pairing/pairing_gateway.dart` 定义 `PairingGateway`/`PairingRequest`/`SessionSummary`/sealed `PairingResult`，生产默认 `NativeUnavailablePairingGateway` 显式返回 `NATIVE_BACKEND_UNAVAILABLE`（绝不伪造成功），预览走 `DemoPairingGateway`（带「模拟数据」横幅）；`pairing_error_text.dart` 用生成物 `ProtocolErrorCode.parse` 映射文案（F-14 部分缓解）；`pairing_controller.dart` 只表达表单交互状态（`idle/connecting/error/timeout/connected`）+ 校验 + 超时 + 代数失效（取消后迟到成功不跳页）；`pairing_page.dart`（host/port/6 位数字码、三处校验、错误/超时/重试/取消/预览）；`src/session/session_shell_page.dart` 只读壳（元信息、统计占位、视频区标注「待 W2.1/W2.4 原生纹理」、断开返回）。
+- **测试**：替换计数器测试，新增 5 个验收 + 1 冒烟，共 **6/6**：空输入不发起连接、`PAIR_CODE_INVALID` 文案且不跳页、超时后重试成功、成功进会话壳、取消后迟到成功不跳页、默认网关冒烟。
+- **验证**：`flutter analyze` 0 问题；`flutter test` 6/6；`flutter build windows --debug` 成功（`final_exit=0`）；`gen --check` 12 文件最新；`dupcheck` PASS（3786/4000，headroom 214）；`runall` 5/5（boundary 0、contract 28、secret 0、metrics 0.8349）；代码中无 `dart:ffi`/`DynamicLibrary`/`Texture`/`WebSocket`/`ImageProvider`（grep 0 命中）。
+- **未做/后续**：FFI v1（`docs/desktop-ffi-v1.md`、`desktop_ffi.hpp`、`ffi.dart`）、原生视频纹理、本地输入、托盘、真实网络/TLS/pin；待 W1.5 + W2.1/W2.2 冻结后接线。Android/Linux 构建不在本批。
+- 证据 `reports/evidence/p2-a-ui/20261124/`（含 README 五段与原始日志）。本批**未提交**。
