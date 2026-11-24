@@ -664,3 +664,11 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - **代码生成器**：仅把 Dart doc 注释里的类型加反引号（修 6 条 `unintended_html_in_doc_comment`），重生成 + `gen --check` 通过 → 属无行为变更。
 - **规则**：`rules.toml` 增加 `**/windows/flutter/ephemeral/**`、`**/.dart_tool/**` 排除（阈值未动）；`windows/.gitignore` 已忽略 ephemeral，提交不会带入 DLL/PDB。
 - 遗留：E9 送审包 R-10（TOFU 未接入）、R-11（TLS 分片）待评审裁定；S1 业务 UI 未做；Android APK 仍 P2。
+
+## 34. 2026-11-24 11:20 计划复核 + P2-0.1/P2-0.2
+
+- 以 `DOC/NYCDesk-全面复核与优化方案-2026-11-24.md` + `DOC/plan/P2-implementation-tasks.md` 为最新口径：P2 前置顺序 TLS 超时 → 门禁编码 → 复跑 → 文档统一 → 外部评审 → 签收；Flutter UI 属 P2-A，不在前置批。
+- P2-0.1：`tls_schannel.cpp` 读路径改为 `ReadOutcome{Ok,Timeout,Eof,Error}`，总 deadline 不重置；`Handshake` 返回 Status，`abort_connection` 带失败码。假服务器 3/3（静默/关闭/慢分片）+ TLS 1.3 回显 13B PASS；ctest 25/25、MSVC 零告警。缺口：1.2-legacy 需 `.92`；多 record/extra 明文无专门用例。
+- P2-0.2：`gatelib` UTF-8 输出、`runall` 按字节解码；新增 `tools/test/ci_encoding_test.py`，default/GBK/UTF-8 三口径 PASS。
+- 门禁：runall 5/5（dup 3750/239208、secret 0、contract 21、boundary 0、metrics 0.8249）、selftest 10/10、gen --check 12 文件最新。
+- 证据 `reports/evidence/p2-tls-fragmentation/20261124-112000/`；P2-0.3 文档统一为下一步。本批未提交。

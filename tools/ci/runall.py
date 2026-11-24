@@ -19,6 +19,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+
+def _decode_output(value: bytes | str | None) -> str:
+    """Decode child-process output independently of the Windows console code page."""
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
 _HERE = Path(__file__).resolve().parent
 REPO_ROOT_DEFAULT = _HERE.parents[1]
 
@@ -53,10 +62,12 @@ SELFTEST_GATES: tuple[str, ...] = ("dup", "boundary", "contract", "secret")
 def _run_gate(name: str, script: str, root: Path, extra: list[str]) -> tuple[int, dict | None, str, str]:
     """执行一个门禁脚本，返回 (exit_code, json_payload, stdout, stderr)。"""
     command = [sys.executable, str(_HERE / script), "--root", str(root), *extra]
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    result = subprocess.run(command, capture_output=True, text=False, check=False)
+    stdout = _decode_output(result.stdout)
+    stderr = _decode_output(result.stderr)
     payload: dict | None = None
     if "--json" in extra:
-        for line in reversed(result.stdout.strip().splitlines()):
+        for line in reversed(stdout.strip().splitlines()):
             line = line.strip()
             if line.startswith("{") and line.endswith("}"):
                 try:
@@ -64,7 +75,7 @@ def _run_gate(name: str, script: str, root: Path, extra: list[str]) -> tuple[int
                 except ValueError:
                     payload = None
                 break
-    return result.returncode, payload, result.stdout, result.stderr
+    return result.returncode, payload, stdout, stderr
 
 
 def _summarise(name: str, payload: dict | None, stdout: str) -> str:

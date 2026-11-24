@@ -15,8 +15,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import tomllib
 from pathlib import Path
+
+
+def _configure_utf8_output() -> None:
+    """让门禁在 Windows 非 UTF-8 控制台下也能稳定输出诊断信息。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
+_configure_utf8_output()
 
 REPO_ROOT_DEFAULT = Path(__file__).resolve().parents[2]
 RULES_REL = Path("tools/ci/rules.toml")

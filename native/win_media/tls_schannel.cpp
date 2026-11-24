@@ -34,6 +34,7 @@
 #include <sspi.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -63,14 +64,31 @@ Status EnsureWinsock() {
   return result;
 }
 
-bool WaitReadable(SOCKET handle, std::uint32_t timeout_ms) {
+using Deadline = std::chrono::steady_clock::time_point;
+
+Deadline MakeDeadline(std::uint32_t timeout_ms) {
+  return std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+}
+
+std::uint32_t RemainingMs(Deadline deadline) {
+  const auto now = std::chrono::steady_clock::now();
+  if (now >= deadline) {
+    return 0;
+  }
+  const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+  return remaining.count() == 0 ? 1u : static_cast<std::uint32_t>(remaining.count());
+}
+
+enum class ReadOutcome { Ok, Timeout, Eof, Error };
+
+int WaitReadable(SOCKET handle, std::uint32_t timeout_ms) {
   fd_set set;
   FD_ZERO(&set);
   FD_SET(handle, &set);
   timeval timeout{};
   timeout.tv_sec = static_cast<long>(timeout_ms / 1000u);
   timeout.tv_usec = static_cast<long>((timeout_ms % 1000u) * 1000u);
-  return ::select(0, &set, nullptr, nullptr, &timeout) > 0;
+  return ::select(0, &set, nullptr, nullptr, &timeout);
 }
 
 bool WaitWritable(SOCKET handle, std::uint32_t timeout_ms) {
@@ -83,19 +101,30 @@ bool WaitWritable(SOCKET handle, std::uint32_t timeout_ms) {
   return ::select(0, nullptr, &set, nullptr, &timeout) > 0;
 }
 
-bool ReadExact(SOCKET handle, char* dest, std::size_t need, std::uint32_t timeout_ms) {
+ReadOutcome ReadExact(SOCKET handle, char* dest, std::size_t need, Deadline deadline) {
   std::size_t got = 0;
   while (got < need) {
-    if (!WaitReadable(handle, timeout_ms)) {
-      return false;
+    const std::uint32_t remaining_ms = RemainingMs(deadline);
+    if (remaining_ms == 0) {
+      return ReadOutcome::Timeout;
+    }
+    const int ready = WaitReadable(handle, remaining_ms);
+    if (ready == 0) {
+      return ReadOutcome::Timeout;
+    }
+    if (ready < 0) {
+      return ReadOutcome::Error;
     }
     const int chunk = ::recv(handle, dest + got, static_cast<int>(need - got), 0);
-    if (chunk <= 0) {
-      return false;
+    if (chunk == 0) {
+      return ReadOutcome::Eof;  // 对端有序关闭，且记录没读完
+    }
+    if (chunk < 0) {
+      return ReadOutcome::Error;
     }
     got += static_cast<std::size_t>(chunk);
   }
-  return true;
+  return ReadOutcome::Ok;
 }
 
 // 握手期间必须**一次只读一条完整的 TLS 记录**。
@@ -104,24 +133,28 @@ bool ReadExact(SOCKET handle, char* dest, std::size_t need, std::uint32_t timeou
 // 读进同一个缓冲区，那么"清空/保留"两种做法都会破坏记录边界 ——
 // 保留会把已消费的字节再喂给 DecryptMessage（SEC_E_DECRYPT_FAILURE），
 // 清空则可能丢掉一条记录的前半截。按 5 字节记录头 + 声明长度精确读取即可绕开。
-bool ReadRecord(SOCKET handle, std::vector<char>* pending, std::uint32_t timeout_ms) {
+ReadOutcome ReadRecord(SOCKET handle, std::vector<char>* pending, Deadline deadline) {
   char header[5] = {0};
-  if (!ReadExact(handle, header, sizeof(header), timeout_ms)) {
-    return false;
+  const ReadOutcome header_outcome = ReadExact(handle, header, sizeof(header), deadline);
+  if (header_outcome != ReadOutcome::Ok) {
+    return header_outcome;
   }
   const std::size_t payload =
       (static_cast<std::size_t>(static_cast<unsigned char>(header[3])) << 8) |
       static_cast<std::size_t>(static_cast<unsigned char>(header[4]));
   std::vector<char> record(5 + payload);
   std::memcpy(record.data(), header, sizeof(header));
-  if (payload != 0 && !ReadExact(handle, record.data() + 5, payload, timeout_ms)) {
-    return false;
+  if (payload != 0) {
+    const ReadOutcome body_outcome = ReadExact(handle, record.data() + 5, payload, deadline);
+    if (body_outcome != ReadOutcome::Ok) {
+      return body_outcome;
+    }
   }
   pending->swap(record);
-  return true;
+  return ReadOutcome::Ok;
 }
 
-bool SendAll(SOCKET handle, const char* data, std::size_t size, std::uint32_t timeout_ms) {
+bool SendAll(SOCKET handle, const char* data, std::size_t size, Deadline deadline) {
   std::size_t sent = 0;
   while (sent < size) {
     const int chunk = ::send(handle, data + sent, static_cast<int>(size - sent), 0);
@@ -130,7 +163,8 @@ bool SendAll(SOCKET handle, const char* data, std::size_t size, std::uint32_t ti
       continue;
     }
     if (chunk < 0 && WSAGetLastError() == WSAEWOULDBLOCK) {
-      if (!WaitWritable(handle, timeout_ms)) {
+      const std::uint32_t remaining_ms = RemainingMs(deadline);
+      if (remaining_ms == 0 || !WaitWritable(handle, remaining_ms)) {
         return false;
       }
       continue;
@@ -140,17 +174,28 @@ bool SendAll(SOCKET handle, const char* data, std::size_t size, std::uint32_t ti
   return true;
 }
 
-bool ReadRaw(SOCKET handle, std::vector<char>* buffer, std::uint32_t timeout_ms) {
-  if (!WaitReadable(handle, timeout_ms)) {
-    return false;
+ReadOutcome ReadRaw(SOCKET handle, std::vector<char>* buffer, Deadline deadline) {
+  const std::uint32_t remaining_ms = RemainingMs(deadline);
+  if (remaining_ms == 0) {
+    return ReadOutcome::Timeout;
+  }
+  const int ready = WaitReadable(handle, remaining_ms);
+  if (ready == 0) {
+    return ReadOutcome::Timeout;
+  }
+  if (ready < 0) {
+    return ReadOutcome::Error;
   }
   char chunk[16384];
   const int got = ::recv(handle, chunk, static_cast<int>(sizeof(chunk)), 0);
-  if (got <= 0) {
-    return false;
+  if (got == 0) {
+    return ReadOutcome::Eof;
+  }
+  if (got < 0) {
+    return ReadOutcome::Error;
   }
   buffer->insert(buffer->end(), chunk, chunk + got);
-  return true;
+  return ReadOutcome::Ok;
 }
 
 // 64 位 hex → 32 字节。只接受十六进制，长度必须 64；任何偏差都返回 false。
@@ -292,15 +337,25 @@ class SchannelSocket final : public Socket {
     const std::size_t total = static_cast<std::size_t>(buffers[0].cbBuffer) +
                               static_cast<std::size_t>(buffers[1].cbBuffer) +
                               static_cast<std::size_t>(buffers[2].cbBuffer);
-    return SendAll(handle_, buffer.data(), total, send_timeout_ms_);
+    return SendAll(handle_, buffer.data(), total, MakeDeadline(send_timeout_ms_));
   }
 
   Status DecryptLocked(void* out, std::size_t cap, std::size_t* got) {
+    const Deadline deadline = MakeDeadline(recv_timeout_ms_);
     for (int attempt = 0; attempt < 64; ++attempt) {
       if (pending_.empty()) {
-        if (!ReadRecord(handle_, &pending_, recv_timeout_ms_)) {
-          std::fprintf(stderr, "tls: 读记录超时/失败\n");
+        const ReadOutcome outcome = ReadRecord(handle_, &pending_, deadline);
+        if (outcome == ReadOutcome::Timeout) {
+          std::fprintf(stderr, "tls: 等待记录超时\n");
           return Status::Timeout;
+        }
+        if (outcome == ReadOutcome::Eof) {
+          std::fprintf(stderr, "tls: 对端关闭连接（记录未读完整）\n");
+          return Status::IoError;
+        }
+        if (outcome != ReadOutcome::Ok) {
+          std::fprintf(stderr, "tls: 读记录失败（socket error）\n");
+          return Status::IoError;
         }
       }
       if (!pending_.empty()) {
@@ -359,8 +414,17 @@ class SchannelSocket final : public Socket {
           return Status::IoError;
         }
       }
-      if (!ReadRaw(handle_, &pending_, recv_timeout_ms_)) {
+      const ReadOutcome raw_outcome = ReadRaw(handle_, &pending_, deadline);
+      if (raw_outcome == ReadOutcome::Timeout) {
         return Status::Timeout;
+      }
+      if (raw_outcome == ReadOutcome::Eof) {
+        std::fprintf(stderr, "tls: 对端关闭连接\n");
+        return Status::IoError;
+      }
+      if (raw_outcome != ReadOutcome::Ok) {
+        std::fprintf(stderr, "tls: 读取失败（socket error）\n");
+        return Status::IoError;
       }
     }
     return Status::Internal;
@@ -378,17 +442,24 @@ class SchannelSocket final : public Socket {
   std::uint32_t send_timeout_ms_{30000};
 };
 
-// 握手循环。与 spike 相同，但错误只返回 Status（错误码由调用方打印）。
-bool Handshake(SOCKET handle, CredHandle* cred, CtxtHandle* ctx, std::vector<char>* pending,
-               const wchar_t* target_name) {
+// 握手循环。错误按 Timeout / IoError 区分，由调用方给出不同诊断。
+Status Handshake(SOCKET handle, CredHandle* cred, CtxtHandle* ctx, std::vector<char>* pending,
+                 const wchar_t* target_name, Deadline deadline) {
   const DWORD request_flags = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY |
                               ISC_REQ_EXTENDED_ERROR | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM |
                               ISC_REQ_MANUAL_CRED_VALIDATION;
   bool first_call = true;
   for (int iteration = 0; iteration < 64; ++iteration) {
     if (!first_call && pending->empty()) {
-      if (!ReadRecord(handle, pending, 5000)) {
-        return false;
+      const ReadOutcome outcome = ReadRecord(handle, pending, deadline);
+      if (outcome == ReadOutcome::Timeout) {
+        std::fprintf(stderr, "tls: 握手读记录超时\n");
+        return Status::Timeout;
+      }
+      if (outcome != ReadOutcome::Ok) {
+        std::fprintf(stderr, outcome == ReadOutcome::Eof ? "tls: 握手中对端关闭连接\n"
+                                                        : "tls: 握手读记录失败（socket error）\n");
+        return Status::IoError;
       }
     }
     SecBuffer in_buffer{};
@@ -412,21 +483,25 @@ bool Handshake(SOCKET handle, CredHandle* cred, CtxtHandle* ctx, std::vector<cha
     first_call = false;
 
     if (out_buffer.pvBuffer != nullptr) {
-      const bool sent = SendAll(handle, static_cast<const char*>(out_buffer.pvBuffer), out_buffer.cbBuffer, 5000);
+      const bool sent = SendAll(handle, static_cast<const char*>(out_buffer.pvBuffer), out_buffer.cbBuffer, deadline);
       ::FreeContextBuffer(out_buffer.pvBuffer);
       if (!sent) {
-        return false;
+        return Status::IoError;
       }
     }
     if (status == SEC_E_OK) {
       pending->clear();
-      return true;
+      return Status::Ok;
     }
     if (status == SEC_E_INCOMPLETE_MESSAGE) {
       // 精确读取下极少出现；真出现就再追加一条完整记录。
       std::vector<char> more;
-      if (!ReadRecord(handle, &more, 5000)) {
-        return false;
+      const ReadOutcome outcome = ReadRecord(handle, &more, deadline);
+      if (outcome == ReadOutcome::Timeout) {
+        return Status::Timeout;
+      }
+      if (outcome != ReadOutcome::Ok) {
+        return Status::IoError;
       }
       pending->insert(pending->end(), more.begin(), more.end());
       continue;
@@ -435,12 +510,12 @@ bool Handshake(SOCKET handle, CredHandle* cred, CtxtHandle* ctx, std::vector<cha
       pending->clear();
       continue;
     }
-    return false;
+    return Status::IoError;
   }
-  return false;
+  return Status::IoError;
 }
 
-SOCKET ConnectTcp(const Endpoint& endpoint, std::uint32_t timeout_ms) {
+SOCKET ConnectTcp(const Endpoint& endpoint, Deadline deadline) {
   addrinfo hints{};
   hints.ai_family = AF_INET;
   hints.ai_socktype = SOCK_STREAM;
@@ -462,7 +537,8 @@ SOCKET ConnectTcp(const Endpoint& endpoint, std::uint32_t timeout_ms) {
     const int rc = ::connect(candidate, cursor->ai_addr, static_cast<int>(cursor->ai_addrlen));
     if (rc != 0) {
       const int code = WSAGetLastError();
-      if (code != WSAEWOULDBLOCK || !WaitWritable(candidate, timeout_ms)) {
+      if (code != WSAEWOULDBLOCK || RemainingMs(deadline) == 0 ||
+          !WaitWritable(candidate, RemainingMs(deadline))) {
         ::closesocket(candidate);
         continue;
       }
@@ -535,7 +611,8 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
     return Status::IoError;
   }
   const std::uint32_t total_ms = timeout_ms == 0 ? 5000u : timeout_ms;
-  const SOCKET handle = ConnectTcp(endpoint, total_ms);
+  const Deadline deadline = MakeDeadline(total_ms);
+  const SOCKET handle = ConnectTcp(endpoint, deadline);
   if (handle == INVALID_SOCKET) {
     std::fprintf(stderr, "tls: 连接 %s:%u 失败\n", endpoint.host, static_cast<unsigned>(endpoint.port));
     return Status::IoError;
@@ -561,14 +638,14 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
 
   const char* const mode = legacy_tls12 ? "1.2-legacy" : "1.3";
   CtxtHandle ctx{};
-  auto abort_connection = [&](const char* reason) -> Status {
+  auto abort_connection = [&](const char* reason, Status failure = Status::IoError) -> Status {
     if (reason != nullptr) {
       std::fprintf(stderr, "tls: %s（mode=%s）\n", reason, mode);
     }
     (void)::DeleteSecurityContext(&ctx);
     (void)::FreeCredentialsHandle(&cred);
     ::closesocket(handle);
-    return Status::IoError;
+    return failure;
   };
 
   std::vector<char> pending;
@@ -577,8 +654,10 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
                             static_cast<int>(sizeof(target_name) / sizeof(target_name[0]))) <= 0) {
     target_name[0] = L'\0';
   }
-  if (!Handshake(handle, &cred, &ctx, &pending, target_name)) {
-    return abort_connection("握手失败");
+  const Status handshake_status = Handshake(handle, &cred, &ctx, &pending, target_name, deadline);
+  if (!IsOk(handshake_status)) {
+    return abort_connection(handshake_status == Status::Timeout ? "握手超时" : "握手失败",
+                            handshake_status);
   }
 
   // 版本落点 2：协商结果复核。1.3 路径拒绝任何降级；1.2-legacy 路径只接受 1.2。

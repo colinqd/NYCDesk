@@ -184,6 +184,11 @@ target_include_directories(mf_decode_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(mf_decode_probe PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(mf_decode_probe PRIVATE nycdesk_win_media)
 
+# P2-0.1 TLS 总超时探针：本机假服务器验证 Timeout/EOF 诊断与慢分片不越过 deadline。
+add_executable(tls_deadline_probe ${NYCDESK_TEST_DIR}/tls_deadline_probe.cpp)
+target_compile_options(tls_deadline_probe PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(tls_deadline_probe PRIVATE nycdesk_win_media ws2_32)
+
 # 不打印 SDK 版本：CMAKE_SYSTEM_VERSION 是生成器给的默认值（本机 10.0.26200），
 # 而真正被用的是 INCLUDE 里的那个（10.0.26100）—— 打印错的那个比不打印更糟。
 # 真实 SDK 由 tools/build/build_win_media.sh 扫目录得到并打印。
