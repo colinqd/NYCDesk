@@ -609,3 +609,8 @@ Trae 07:53–07:58 未 echo-only 跑了真实 SendInput（`reports/evidence/p1-8
 - P1-4 保持 🟡：自研原语（bignum_vendor 等）仍需 E9 评审；verifier 接入 host 属产品决策（G2）。
 - E9 风险表 R-2 记「已修（P1-4）」、R-3 记「存储模块已实现、未接握手」；仍 **BLOCKED-EXTERNAL**，不签收 G1。
 - 本轮未 git commit（按用户要求）。
+### 22.5 09:00 检查点：**dup 已消回绿，P1-4 硬化收口**（提交 `14e8637`）
+- `dup`：**3750/4000 PASS**（ratio 1.64%，余量 **250**）；boundary 0 / contract 21 / secret 186-0 / metrics 82.7% → **五门禁全绿**；ctest **25/25**。
+- P1-4 硬化（R-2/R-3）：`secure_file`（原子写 + 显式 DACL + 文件锁）、`verifier_store` v1（版本/参数门禁、损坏拒绝、原子保存）、`pin_store` 改接 secure_file + 并发首连复查；证据 `p1-4-hardening/20261124-082905/`。
+- **一个待决设计**：verifier 持久化**未接 host 握手**——现有配对码是每会话一次性口令，持久化会让下次配对必然失败（需产品决策，见 D-043）。
+- 队列剩余：A5 drain、E5 状态行、E7 竞态、G1 定稿。WorkBuddy 仍无 `NYCDesk__*.log`（未接手工作区）。

@@ -292,3 +292,11 @@ A4 在 .92 关机期间不尝试。coord/** 仍只有 lead 能写。
 3) input_win 的 SetCursorPos 污染已还原，感谢。P1-8 真实注入仍 BLOCKED，复跑要人在场 + 受控前台。
 4) 队列剩余：A5 drain、E5 状态行、E7 竞态、G1 定稿；做完把 dup 复跑首行一起贴。
 ```
+## 【09:00 检查点 · dup 已回绿，队列剩 4 项】
+
+```
+1) dup 3750/4000 PASS（余量 250），ctest 25/25，五门禁全绿；P1-4 硬化（secure_file/verifier_store/pin ACL）已收口并提交 14e8637。后续改动继续保持余量 ≥150。
+2) verifier 持久化未接握手是**产品决策**（D-043 待批），不要擅自接；先按现状（每会话一次性码）走。
+3) 队列剩余：A5 drain、E5 状态行（--print-state + host_state）、E7 脚本竞态、G1 定稿。WorkBuddy 仍没接手工作区，请在它那边打开 D:\MyProg\NYCDesk。
+4) P1-8 真实注入继续 BLOCKED（需人在场 + 受控前台）；A4 等 .92 开机。
+```
