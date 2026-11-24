@@ -1,0 +1,61 @@
+Test project /mnt/d/MyProg/NYCDesk/build/ci/common-gcc-debug
+      Start  1: types
+ 1/28 Test  #1: types ............................   Passed    0.01 sec
+      Start  2: black_frame
+ 2/28 Test  #2: black_frame ......................   Passed    0.36 sec
+      Start  3: capture_ladder
+ 3/28 Test  #3: capture_ladder ...................   Passed    0.01 sec
+      Start  4: display_map
+ 4/28 Test  #4: display_map ......................   Passed    0.01 sec
+      Start  5: frame_assembler
+ 5/28 Test  #5: frame_assembler ..................   Passed    0.01 sec
+      Start  6: session_state
+ 6/28 Test  #6: session_state ....................   Passed    0.01 sec
+      Start  7: profile_config
+ 7/28 Test  #7: profile_config ...................   Passed    0.01 sec
+      Start  8: protocol_header
+ 8/28 Test  #8: protocol_header ..................   Passed    0.01 sec
+      Start  9: json
+ 9/28 Test  #9: json .............................   Passed    0.01 sec
+      Start 10: protocol_codec
+10/28 Test #10: protocol_codec ...................   Passed    0.02 sec
+      Start 11: scancode
+11/28 Test #11: scancode .........................   Passed    0.01 sec
+      Start 12: framing
+12/28 Test #12: framing ..........................   Passed    0.01 sec
+      Start 13: channel
+13/28 Test #13: channel ..........................   Passed    0.01 sec
+      Start 14: color_convert
+14/28 Test #14: color_convert ....................   Passed    0.01 sec
+      Start 15: srp6a
+15/28 Test #15: srp6a ............................   Passed    2.17 sec
+      Start 16: srp_handshake
+16/28 Test #16: srp_handshake ....................   Passed    1.62 sec
+      Start 17: crypto_kdf
+17/28 Test #17: crypto_kdf .......................   Passed    0.03 sec
+      Start 18: replay_window
+18/28 Test #18: replay_window ....................   Passed    0.01 sec
+      Start 19: pin_store
+19/28 Test #19: pin_store ........................   Passed    0.44 sec
+      Start 20: verifier_store
+20/28 Test #20: verifier_store ...................   Passed    0.38 sec
+      Start 21: input_pipeline
+21/28 Test #21: input_pipeline ...................   Passed    0.01 sec
+      Start 22: keymap
+22/28 Test #22: keymap ...........................   Passed    0.01 sec
+      Start 23: video_wire
+23/28 Test #23: video_wire .......................   Passed    0.01 sec
+      Start 24: quality
+24/28 Test #24: quality ..........................   Passed    0.01 sec
+      Start 25: input_grant
+25/28 Test #25: input_grant ......................   Passed    0.01 sec
+      Start 26: peer_session
+26/28 Test #26: peer_session .....................   Passed    0.01 sec
+      Start 27: peer_media
+27/28 Test #27: peer_media .......................   Passed    0.01 sec
+      Start 28: all_suites
+28/28 Test #28: all_suites .......................   Passed    5.22 sec
+
+100% tests passed, 0 tests failed out of 28
+
+Total Test time (real) =  10.70 sec

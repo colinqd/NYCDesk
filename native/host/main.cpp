@@ -9,11 +9,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <thread>
 
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/log/event.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/host_runner.hpp"
@@ -309,6 +311,12 @@ int main(int argc, char** argv) {
                 static_cast<unsigned>(config.port), signaling_host, static_cast<unsigned>(signaling_port),
                 signaling->tls_version().c_str());
     std::fflush(stdout);
+    nycdesk::log::Event registered_event("signaling.registered");
+    registered_event.Role("host")
+        .Transport("tls")
+        .TlsVersion(signaling->tls_version())
+        .Count("port", config.port);
+    nycdesk::log::EventSink(std::cout).Write(registered_event);
 
     // 注册记录的 TTL 很短（服务器 ~9s 无心跳即清除）。心跳跑在独立线程，
     // 与 RunHost 的阻塞循环并行；一旦 RPC 失败就停，不假装还在线。

@@ -34,6 +34,8 @@
 
 ## 3. P1 任务矩阵
 
+> 历史快照（2026-11-24 13:32），已被 §35–§40 覆盖；当前状态见 `DOC/STATUS.md`。
+
 | ID | 任务 | 状态 | 主证据 | 缺口 / 备注 |
 |---|---|---|---|---|
 | P1-1 | 信令 TLS 1.3 + 配对码硬化 | ✅ 完成 | `reports/p1-1-tls.md`；`stage-p1-hil.md` §7；**跨机** `register→lookup→connect→candidate→ping→bye` 全通（配对码 572963） | — |
@@ -71,7 +73,9 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 
 ---
 
-## 4. G1 判定（E1–E9，当前）
+## 4. G1 判定（E1–E9，历史快照 13:32）
+
+> 本节为历史判定，不再代表当前口径；当前状态见 `DOC/STATUS.md`。
 
 | # | 判据 | 状态 | 依据 / 缺口 |
 |---|---|---|---|
@@ -688,6 +692,7 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - **W0.4**：`coord/decisions.md` 登记 D-047…D-054（W1 顺序、schema v3、grant 租约、viewer 契约、Flutter/Android 依赖 W2、1.2-legacy 与 R-10/R-11 口径）。判据阈值一律不动。
 - 下一步：W1.1（schema v3）+ W1.2（codegen/契约 28 项）必须同一执行体紧邻合并，避免 id/计数漂移。
 - 本批为文档改动，未提交。
+- **状态纪律（v2 补记）**：`DOC/STATUS.md` 是当前状态唯一入口；本文件只追加批次历史，不写「当前/最新基线」，当前结论一律回链 STATUS。
 ## 37. 2026-11-24 14:20 W1.1 schema v3 + W1.2 契约门禁 28 项
 
 - **schema v3**：`protocol_version=2`、三份 TOML `schema_rev="3"`；会话消息 10→**11**（新增 `grant` id=11：grant_id/direction_hint/holder/expires_at_ms/revoked），总数 22→**23**；错误码 13→**17**（+ROLE_CONFLICT 14 / GRANT_DENIED 15 / CAPABILITY_UNSUPPORTED 16 / LEASE_EXPIRED 17，均 added=true）。
@@ -696,7 +701,7 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - **codegen**：model 计数 11/17；emit_{cpp,go,dart} 支持字符串列表常量、媒体头大小与消息数注释改为 schema 推导；`gen --check` 12 文件最新。
 - **契约门禁 21→28**：新增 grant_message / capability_prefixes / media_header_ext / input_norm_fields / deprecated_fields_not_written / start_roles / new_errors，各配 `tests/fixtures/violations/*` 夹具并注册 runall；contract 自测 11/11。
 - **验证**：`runall` 5/5（dup 3750/4000、secret 0、contract 28、metrics 0.8276）；`runall --selftest` 17/17；`ctest` **25/25**；`go build/test ./...` 全绿；`flutter analyze` 未跑（本机 flutter 不可用）。证据 `reports/evidence/w1-1-schema/20261124/`。
-- 本批**未提交**；下一步 W1.3 会话双向化（client 发 Start、roles/租约落地）。
+- 本批已提交 `7373cad`；下一步 W1.3 会话双向化（client 发 Start、roles/租约落地）。
 ## 38. 2026-11-24 15:40 W1.3 会话双向化（InputGrant + PeerSession）
 
 - **新增 `session::InputGrant`**（`input_grant.hpp/.cpp`）：`GrantOutcome{Ok,Busy,GrantDenied,LeaseExpired,Revoked,InvalidArgument}`；`Grant` 遇同方向未过期租约返 `Busy` 且原租约不变，`Accept` 依次判无租约/已撤销/过期/holder 不匹配，`Revoke` 幂等且仅首次记 `Revoked`；`expires_at_ms==0` 视为不过期；审计事件 `Granted/Denied/InputDenied/LeaseExpired/Revoked`。
@@ -704,7 +709,7 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - **runner 薄壳化**：`host_runner` 用 `PeerSession{Host, auto_active=true, grant_required=false}` 替换手工 `PollMessage/ClassifyMessage`，`input_rx`/`input_stats`/`video_tx`/`host done` 输出与退出码不变；`client_runner` 的 `RunVideoClient` 改用 `TakeFrame(kDirectionHostToClient)` + `MediaStats`，回声与 Bye drain 不动。三处 CMake 接线（`native/CMakeLists.txt`、`native/common/CMakeLists.txt`、`native/win_media/CMakeLists.txt`）。
 - **验证**：`gen --check` 12 文件最新（未改 `protocol/**`）；`ctest` **28/28**（新增三个套件共 15 例，6+6+3：无租约拒绝、过期租约、版本不符、双向交错不串流、静默方向释放）；`smoke-transport` 1000/1000 零丢失零乱序、`smoke-e2e-srp` 13/13、`smoke-video-e2e` ALL PASS（60 帧、PSNR 56.11、SSIM 0.9986、dropped=0）——三脚本零改动；`runall` 5/5（dup 3694/4000、secret 0、contract 28、metrics 0.8312、阈值未改）；win_media `/W4 /WX` 零告警。
 - **偏差与下游须知**：runner 当前 `grant_required=false`（smoke 的 client 不发 `Grant`，强开会变红），租约拒绝仅由单测以 `true` 证明；三端同批升级后应把 runner 默认翻为 true。`InputGrant` 额外用 `InvalidArgument=5` 处理空字段（spec 未列，无副作用）。
-- 证据 `reports/evidence/w1-3-session/20261124/`（含 README 五段与三个脚本原始日志）。本批**未提交**；下一步 W1.4 transport 抽象。
+- 证据 `reports/evidence/w1-3-session/20261124/`（含 README 五段与三个脚本原始日志）。本批已提交 `b00ade4`；下一步 W1.4 transport 抽象。
 ## 39. 2026-11-24 17:05 P2-A Flutter 业务 UI 静态页阶段
 
 - **范围裁定**：用户选定 Flutter 业务 UI（计划 P2-A）。按 D-051，在 W1.5 viewer 契约 + W2.1/W2.2 FFI 冻结前**只做不依赖 FFI 的静态页**：不写 ffi/websocket/纹理/真实连接，不在 Dart 复制 native 会话状态机。
@@ -712,4 +717,43 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - **测试**：替换计数器测试，新增 5 个验收 + 1 冒烟，共 **6/6**：空输入不发起连接、`PAIR_CODE_INVALID` 文案且不跳页、超时后重试成功、成功进会话壳、取消后迟到成功不跳页、默认网关冒烟。
 - **验证**：`flutter analyze` 0 问题；`flutter test` 6/6；`flutter build windows --debug` 成功（`final_exit=0`）；`gen --check` 12 文件最新；`dupcheck` PASS（3786/4000，headroom 214）；`runall` 5/5（boundary 0、contract 28、secret 0、metrics 0.8349）；代码中无 `dart:ffi`/`DynamicLibrary`/`Texture`/`WebSocket`/`ImageProvider`（grep 0 命中）。
 - **未做/后续**：FFI v1（`docs/desktop-ffi-v1.md`、`desktop_ffi.hpp`、`ffi.dart`）、原生视频纹理、本地输入、托盘、真实网络/TLS/pin；待 W1.5 + W2.1/W2.2 冻结后接线。Android/Linux 构建不在本批。
-- 证据 `reports/evidence/p2-a-ui/20261124/`（含 README 五段与原始日志）。本批**未提交**。
+- 证据 `reports/evidence/p2-a-ui/20261124/`（含 README 五段与原始日志）。本批已提交 `b4078bd`。
+## 40. 2026-11-24 17:20 P2-B1 Windows/Linux CI（原标题 18:20 系误写）
+
+- **范围裁定**：用户指令「开始 P2-B」，按 `DOC/plan/P2-implementation-tasks.md` §4 执行，首项 B1（CI / CMake Presets / 测试报告 artifact）。B2–B5 未开始。
+- **交付**：
+  - `.github/workflows/ci.yml`：六个 job —— `gates`（gen --check + 五道门禁 + 自测 + 编码测试）、`native-linux`（GCC/Clang 矩阵）、`native-windows-mingw`（MSYS2 UCRT64 + CTest）、`native-windows-msvc`（ilammy/msvc-dev-cmd + win_media `/W4 /WX`）、`go`（`go build`/`go test ./...`）、`flutter`（analyze/test/build windows --debug）；每个 job 用 `actions/upload-artifact@v4` 上传 CTest JUnit 与步骤日志。
+  - `native/CMakePresets.json`：`common-mingw-debug` / `common-gcc-debug` / `common-clang-debug`（Ninja、`NYCDESK_WERROR=ON`、`build/ci/<preset>`）；`native/win_media/CMakePresets.json`：`win-media-msvc-release`。
+  - `README.md` 快速开始补 preset 一行，并把「四道门禁/5 个夹具」更正为「五道/17 个」。
+  - 附带修复：`tests/native/scancode_test.cpp` 的 `kBadReserved` 改为在保留位用例中使用（原本声明未用，Clang `-Werror` 下 `-Wunused-const-variable` 报错）。
+- **验证（本机等价复跑）**：gen --check 12 文件；runall 5/5（dup 3786/4000、contract 28、secret 0、metrics 0.8349，阈值未改）；selftest 17/17；编码测试 PASS；ctest **28/28**（Windows MinGW 16.1 / Linux GCC 11.4 / Linux Clang 14 三套，均零告警）；MSVC preset 53/53 目标、`/W4 /WX` 零告警；`go test ./...` 全绿；`flutter analyze` 0、`test` 6/6、Windows Debug 构建成功。
+- **未覆盖**：GitHub Actions 未实际运行（仓库无 remote / 无 runner），workflow 仅 YAML 解析 + 本机命令等价复跑；MSVC 侧无 CTest（平台层只验编译链接）；Linux 结论限于 WSL Ubuntu 22.04 + cmake 3.22.1 / clang 14，CI 的 Ubuntu 24.04 版本不同。
+- 证据 `reports/evidence/p2-b-ci/20261124/`（README 五段、JUnit 三份、各步骤日志）。本批**未提交**。
+
+## 41. 2026-11-24 17:45 P2-B 收口（B2/B3/B4/B5 + P0 清场）
+
+- **范围裁定**：用户指令「长稳结束后直接执行 P0.1 和 P0.2」，按 v2 执行方案 P0 收口。P0.3 行尾清场与 P0.6 文档修复已在 17:20–17:35 完成，本节点补记 P0.1/P0.2/P0.4/P0.5。
+- **P0.1 30 分钟长稳门（B5）：PASS（6/6）**，阈值未改：
+  - 期望 54000 帧（30 fps × 1800 s），实收 `frames_rx=53622`（99.3%，门槛 90%）、`frames_tx=53624`；
+  - `interval_fps_p05=29.19`（门槛 ≥20）、`overall_fps=29.79`、`avg_kbps=1360.1`；
+  - host RSS 漂移 **2.61%**、client RSS 漂移 **4.35%**（均 <5%）；
+  - `dropped=0`、`decode_errors=0`、`assemble_errors=0`、`reconnects=0`、`error_rate_pct=0`；
+  - 双端自然退出（`client_exit=0`、`host_exit=0`），实跑 1800.0 s。
+  - 捕获为 **GDI + MF 软件编码**（`capture_level=gdi`、`capture_degraded=1`）；期间一次 `捕获失败（IoError）→ 捕获已恢复`，未丢帧。
+  - **8 小时夜间门 `DEFERRED`**：解锁条件 = 30 分钟门连续通过 + 夜间无人值守窗口。
+- **P0.2 最新代码回归：全绿**：
+  - MinGW preset `common-mingw-debug`：configure/build 成功，`ctest` **29/29**；
+  - WSL Ubuntu-22.04 GCC 11.4：**29/29**；Clang 14：**29/29**；
+  - MSVC preset `win-media-msvc-release` 从零重建：**54/54** 目标，`/W4 /WX` 零告警；`build/win_media` 重建 24/24、零告警；
+  - `smoke-e2e-srp` **13/13 PASS**；`smoke-video-e2e` **ALL PASS**（60 帧、PSNR 56.11、SSIM 0.9986、dropped=0）。
+  - 未跑 Go/Flutter：本轮无相关改动，沿用 B1 证据（`go test ./...` 全绿、Flutter analyze 0 / test 6/6 / build Windows Debug 成功）。
+- **P0.4/P0.5 四份证据 README（五段齐全）**：
+  - `reports/evidence/p2-b2-log/20261124/README.md`（字段契约、敏感词红线、单测 8/8、未覆盖 host 无 `session_id_hash`）；
+  - `reports/evidence/p2-b3-metrics/20261124/README.md`（指标→事件映射、2 分钟冒烟、未覆盖视频模式无 RTT）；
+  - `reports/evidence/p2-b4-fault/20261124/README.md`（九类映射：4 已覆盖/1 自动可测/2 部分/3 `DEFERRED`；修正了计划里把 Go 测试当 ctest 的误记）；
+  - `reports/evidence/p2-b5-longrun/20261124/README.md`（30 分钟门 metrics、阈值未改声明、8 小时门 `DEFERRED`）。
+- **P0.6 文档修复**：`DOC/STATUS.md`（ctest 29/29、R-10/R-11 拆分、§3 进度）、`P2-implementation-tasks.md`（B1 补 29/29 与 54/54、B2–B5 各补进度）、`agent-task-cards.md`（W1.4 允许写 `native/CMakeLists.txt`、W1.6 第 5 例、新增 W1.6b 卡）、本文件 §40 标题时间、`decisions.md` D-052 补记。
+- **行尾**：索引 `i/crlf`/`i/mixed` 并存，本批**不加 `.gitattributes`**；7 个混合文件已按索引对齐，残差约 60 行集中在 `native/win_media/CMakeLists.txt`（`i/mixed`），提交说明单列。
+- **未提交**：P0.7 需用户明确批准；建议单个提交 `p2-b: structured logs, metrics events, CI presets, 30min gate`。
+
+

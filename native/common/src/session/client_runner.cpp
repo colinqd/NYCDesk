@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -19,6 +20,7 @@
 
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/clock.hpp"
+#include "nycdesk/log/event.hpp"
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/color_convert.hpp"
 #include "nycdesk/media/decoder.hpp"
@@ -132,6 +134,7 @@ Status FrameToBgra(const media::DecodedFrame& frame, std::vector<std::uint8_t>* 
 
 // 收满 N 帧的端到端接收路径：媒体包 → VideoReceiver 组帧 → 解码 → 落盘/比较。
 Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, Clock& clock) {
+  log::EventSink event_sink(std::cout);
   const std::uint64_t wait_start_ms = NowMs(clock);
   while (channel.state() != transport::ChannelState::Open) {
     (void)channel.Tick(NowMs(clock));
@@ -312,6 +315,22 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           static_cast<unsigned long long>(live.assemble_errors),
           static_cast<unsigned long long>(live_channel.reconnects));
       std::fflush(stdout);
+      log::Event progress("video.progress");
+      progress.Role("client")
+          .Number("elapsed_s", static_cast<double>(elapsed_ms) / 1000.0)
+          .Count("interval_frames", interval_frames)
+          .Number("interval_fps", interval_fps)
+          .Count("frames_total", frames_done)
+          .Count("dropped", live.dropped)
+          .Count("decode_errors", decode_errors)
+          .Count("assemble_errors", live.assemble_errors)
+          .Count("reconnects", live_channel.reconnects)
+          .Count("receive_errors", live_channel.receive_errors)
+          .Count("send_rejected", live_channel.send_rejected)
+          .Count("send_queue_bytes", live_channel.send_queue_bytes)
+          .Count("send_queue_frames", live_channel.send_queue_frames)
+          .Count("rx_queue_messages", live_channel.rx_queue_messages);
+      event_sink.Write(progress);
       last_report_ms = elapsed_ms;
       last_report_frames = frames_done;
     }
@@ -378,6 +397,22 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       static_cast<unsigned long long>(rx.assemble_errors),
       static_cast<unsigned long long>(rx_channel.reconnects));
   std::fflush(stdout);
+  log::Event rx_event("video.rx");
+  rx_event.Role("client")
+      .Transport("tcp")
+      .Number("elapsed_s", static_cast<double>(elapsed_ms) / 1000.0)
+      .Count("frames", frames_done)
+      .Count("bytes", rx.bytes)
+      .Number("fps", fps)
+      .Count("keyframes", rx.keyframes)
+      .Count("dropped", rx.dropped)
+      .Count("decode_errors", decode_errors)
+      .Count("assemble_errors", rx.assemble_errors)
+      .Count("reconnects", rx_channel.reconnects)
+      .Count("receive_errors", rx_channel.receive_errors)
+      .Count("send_rejected", rx_channel.send_rejected)
+      .Count("timeouts", rx_channel.timeouts);
+  event_sink.Write(rx_event);
 
   if (!config.reference_bmp.empty() && frames_done > 0 && !size_mismatch &&
       !quality_unsupported) {
@@ -424,6 +459,28 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   channel.Close();
+  const char* done_code = nullptr;
+  if (size_mismatch) {
+    done_code = "SIZE_MISMATCH";
+  } else if (quality_unsupported) {
+    done_code = "QUALITY_UNSUPPORTED";
+  } else if (save_error) {
+    done_code = "SAVE_FRAME_FAILED";
+  } else if (has_frame_target && frames_done < config.frames) {
+    done_code = "FRAME_SHORTFALL";
+  } else if (frames_done == 0 && decode_errors > 0) {
+    done_code = "DECODE_FAILED";
+  }
+  log::Event done("session.done");
+  done.Role("client")
+      .Transport("tcp")
+      .SessionId(config.session_id)
+      .Count("frames", frames_done)
+      .Count("decode_errors", decode_errors);
+  if (done_code != nullptr) {
+    done.ErrorCode(done_code);
+  }
+  event_sink.Write(done);
 
   if (size_mismatch) {
     return Status::InvalidArgument;
@@ -447,6 +504,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
 
 Status RunClient(const ClientConfig& config) {
   SteadyClock clock;
+  log::EventSink event_sink(std::cout);
   const transport::Endpoint endpoint = config.endpoint;
   const std::uint32_t connect_timeout_ms = config.channel.connect_timeout_ms;
   auto dial = [endpoint, connect_timeout_ms](transport::Socket** out) -> Status {
@@ -482,11 +540,17 @@ Status RunClient(const ClientConfig& config) {
       const char* code = outcome == SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
       std::printf("srp_failed code=%s reason=%s\n", code, SrpOutcomeName(outcome));
       std::fflush(stdout);
+      log::Event failed("auth.failed");
+      failed.Role("client").Transport("tcp").ErrorCode(code);
+      event_sink.Write(failed);
       channel->Close();
       return outcome == SrpOutcome::Timeout ? Status::Timeout : Status::Internal;
     }
     std::printf("srp_ok method=%s group=%s role=client\n", kSrpMethod, kSrpGroup);
     std::fflush(stdout);
+    log::Event started("session.start");
+    started.Role("client").Transport("tcp").SessionId(config.session_id);
+    event_sink.Write(started);
   }
 
   // P1-5 会话端到端：收帧模式与 Input 回声模式互斥（--frames / --receive-sec 明确要求视频接收）。
@@ -577,6 +641,21 @@ Status RunClient(const ClientConfig& config) {
       rtt.Percentile(1.0), static_cast<unsigned long long>(stats.reconnects),
       static_cast<unsigned long long>(stats.timeouts));
   std::fflush(stdout);
+  log::Event done("session.done");
+  done.Role("client")
+      .Transport("tcp")
+      .SessionId(config.session_id)
+      .Count("sent", next_to_send)
+      .Count("received", received)
+      .Count("ordered", ordered ? 1u : 0u)
+      .Count("rtt_p50_us", rtt.Percentile(0.50))
+      .Count("rtt_p95_us", rtt.Percentile(0.95))
+      .Count("rtt_max_us", rtt.Percentile(1.0))
+      .Count("reconnects", stats.reconnects)
+      .Count("timeouts", stats.timeouts)
+      .Count("receive_errors", stats.receive_errors)
+      .Count("send_rejected", stats.send_rejected);
+  event_sink.Write(done);
   channel->Close();
   if (!ordered) {
     return Status::Internal;

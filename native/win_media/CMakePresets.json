@@ -1,0 +1,32 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "win-media-msvc-release",
+      "displayName": "Windows MSVC Release（win_media + 双薄壳）",
+      "description": "与 tools/build/build_win_media.sh 同口径；需要先进入 MSVC 开发者环境（cl 在 PATH）。",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../../build/ci/win-media-msvc-release",
+      "cacheVariables": {
+        "NYCDESK_WIN_MEDIA": "ON",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "win-media-msvc-release",
+      "configurePreset": "win-media-msvc-release"
+    }
+  ]
+}

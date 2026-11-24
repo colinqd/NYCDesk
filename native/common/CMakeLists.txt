@@ -15,6 +15,7 @@ add_library(nycdesk_common STATIC
   src/session_state.cpp
   src/profile_config.cpp
   src/json/json.cpp
+  src/log/event.cpp
   src/transport/framing.cpp
   src/transport/channel.cpp
   src/session/host_runner.cpp

@@ -1,0 +1,53 @@
+﻿
+--- 原始输出：good / client stdout ---
+srp_ok method=srp6a group=rfc5054-2048 role=client
+{"event":"session.start","timestamp":"2026-11-24T09:43:40.372Z","role":"client","transport":"tcp"}
+log_summary event=session.start role=client transport=tcp
+{"client":"done","sent":5,"received":5,"ordered":true,"rtt_us":{"p50":307,"p95":308,"max":308},"reconnects":0,"timeouts":0}
+{"event":"session.done","timestamp":"2026-11-24T09:43:40.373Z","role":"client","transport":"tcp","sent":5,"received":5,"ordered":1,"rtt_p50_us":307,"rtt_p95_us":308,"rtt_max_us":308,"reconnects":0,"timeouts":0,"receive_errors":0,"send_rejected":0}
+log_summary event=session.done role=client transport=tcp sent=5 received=5 ordered=1 rtt_p50_us=307 rtt_p95_us=308 rtt_max_us=308 reconnects=0 timeouts=0 receive_errors=0 send_rejected=0
+--- 原始输出：good / host stdout ---
+port=61109
+srp_ok method=srp6a group=rfc5054-2048 role=host peer=nycdesk-client
+{"event":"session.start","timestamp":"2026-11-24T09:43:40.362Z","role":"host","transport":"tcp"}
+log_summary event=session.start role=host transport=tcp
+input_rx {"kind":"Key","seq":0,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":1,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":2,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":3,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":4,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_stats applied=6 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-24T09:43:40.373Z","role":"host","applied":6,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=6 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"host":"done","handled":5,"received":7,"sent":7,"reconnects":0}
+{"event":"session.done","timestamp":"2026-11-24T09:43:40.388Z","role":"host","transport":"tcp","handled":5,"received":7,"sent":7,"reconnects":0,"receive_errors":1,"send_rejected":0,"timeouts":0}
+log_summary event=session.done role=host transport=tcp handled=5 received=7 sent=7 reconnects=0 receive_errors=1 send_rejected=0 timeouts=0
+
+
+--- 原始输出：bad / client stdout ---
+srp_failed code=AUTH_FAILED reason=AuthFailed
+{"event":"auth.failed","timestamp":"2026-11-24T09:43:40.576Z","role":"client","transport":"tcp","error_code":"AUTH_FAILED"}
+log_summary event=auth.failed role=client transport=tcp error_code=AUTH_FAILED
+--- 原始输出：bad / host stdout ---
+port=61111
+srp_failed code=AUTH_FAILED reason=AuthFailed
+{"event":"auth.failed","timestamp":"2026-11-24T09:43:40.672Z","role":"host","transport":"tcp","error_code":"AUTH_FAILED"}
+log_summary event=auth.failed role=host transport=tcp error_code=AUTH_FAILED
+
+--- 判据 ---
+[PASS] good_client_exit_0: exit=0 timeout=False
+[PASS] good_host_exit_0: exit=0 timeout=False
+[PASS] good_client_srp_ok: client stdout 需含 srp_ok role=client
+[PASS] good_host_srp_ok: host stdout 需含 srp_ok role=host
+[PASS] good_client_all_echoed: client 需 received=5 且 ordered=true
+[PASS] good_host_input_rx_5: input_rx 行数=5
+[PASS] good_no_auth_failed: 成功场景不应出现 AUTH_FAILED
+[PASS] bad_client_srp_failed: client stdout 需含 srp_failed code=AUTH_FAILED
+[PASS] bad_host_srp_failed: host stdout 需含 srp_failed code=AUTH_FAILED
+[PASS] bad_client_exit_nonzero: exit=1 timeout=False
+[PASS] bad_host_exit_nonzero: exit=1 timeout=False
+[PASS] bad_no_business_messages: input_rx 行数=0
+[PASS] bad_no_srp_ok: 失败场景不应打印 srp_ok
+
+日志目录: C:\Users\DHL\AppData\Local\Temp\nycdesk-srp-e2e-717561af37634ff8ac81495c73f438b9
+smoke-e2e-srp: PASS (13/13)

@@ -176,7 +176,7 @@ bash tools/test/ci_encoding_test.py      # 新加：四种环境下解析断言
 
 **目标**：把 `socket`/`tls` 的"接口在 common、实现在平台"真正落成可扩展形态，并新增 `CreateDisplayEnumerator` 拆分点。
 
-**允许写**：`native/common/include/nycdesk/transport/**`、`native/common/include/nycdesk/platform/**`（新建）、`native/win_media/socket_win.cpp`、`native/win_media/display_win.cpp`、`native/win_media/win_internal.hpp`、`native/win_media/CMakeLists.txt`、`tests/native/transport_contract_test.cpp`（新建）。
+**允许写**：`native/common/include/nycdesk/transport/**`、`native/common/include/nycdesk/platform/**`（新建）、`native/win_media/socket_win.cpp`、`native/win_media/display_win.cpp`、`native/win_media/win_internal.hpp`、`native/win_media/CMakeLists.txt`、`native/CMakeLists.txt`（仅新增测试目标注册）、`tests/native/transport_contract_test.cpp`（新建）。
 
 **必做**：
 1. `transport/net.hpp`：`Listener`/`Dial`/`Deadline` 的稳定契约（含 `Dial(timeout)` 语义、`SetNoDelay`、`SetKeepAlive`）。
@@ -217,7 +217,24 @@ bash tools/test/ci_encoding_test.py      # 新加：四种环境下解析断言
 4. `--log-level` 真正生效（至少过滤 info/warn/error），`--hook-addr` 若保留必须真的监听健康检查，否则删掉参数并写进文档（**不留假接口**）。
 5. `Run` 关闭时等待在飞连接（`sync.WaitGroup` + ctx 取消），与注释一致。
 
-**必测**：`go test ./... -race` 全绿；新增 4 个用例：候选转推到达对端、relay 分支可达、公钥不符被拒、关闭时无 goroutine 泄漏（`go test -race` + `-count=1` 跑两遍）。
+**必测**：`go test ./... -race` 全绿；新增 5 个用例：候选转推到达对端、relay 分支可达、公钥不符被拒、关闭时无 goroutine 泄漏（`go test -race` + `-count=1` 跑两遍）、**进程重启后旧 session 失效且重新 `lookup` 可达**（B4 #4 的闭环缺口）。
+
+---
+
+### 卡 W1.6b —— 安全闭包（R-10 pin 接入 / R-11 记录层用例）
+
+**目标**：关闭 D-052 里两条未闭环项：R-10（pin/TOFU 未接入 `TlsProvider::PeerPin`）与 R-11（TLS 记录层分片/extra 明文无用例）。
+
+**允许写**：`native/common/include/nycdesk/transport/tls_provider.hpp`（仅 `PeerPin` 契约注释与签名对齐）、`native/win_media/tls_schannel.cpp`、`native/win_media/tests/**`、`native/win_media/CMakeLists.txt`、`tests/native/tls_loopback_test.cpp`（新建）、`reports/evidence/p2-b4-fault/**`。
+
+**必做**：
+1. **R-10**：把 `pin_store` 接入 `TlsProvider::PeerPin`，握手期完成 SPKI pin 校验；pin 不符必须握手失败而非事后拒绝。
+2. **R-11**：补 7 类记录层用例（见计划 §4.4 第 1–7 项：多 record、record 中夹 extra 明文、逐字节头、超长记录、零长应用数据、分片跨读边界、握手期/应用期切换）。
+3. 记录层用例进入 ctest（`tls_loopback_test`），不得只做一次性探针。
+
+**验收**：`tls_loopback_test` 7/7 通过并进默认 ctest；pin 不符场景有独立断言；`boundary_check` 仍 PASS；证据含 ctest 原始输出与 `git rev-parse HEAD`。
+
+**出口**：R-10/R-11 各有独立证据；D-052 正式记关闭；**关闭前 G1/G4 不得记绿**。
 
 ---
 

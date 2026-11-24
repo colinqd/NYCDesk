@@ -81,6 +81,10 @@ struct ChannelStats {
   std::uint64_t timeouts{0};         // 心跳超时判死的次数
   std::uint64_t send_rejected{0};    // 队列满被拒的次数（Busy）
   std::uint64_t receive_errors{0};   // 解析/IO 错误次数（每次都会导致重连）
+  // 采样瞬间的队列深度（P2-B3 观测项；不是累计量，读取时现算）。
+  std::size_t send_queue_bytes{0};
+  std::size_t send_queue_frames{0};
+  std::size_t rx_queue_messages{0};
 };
 
 // 拨号函数：成功时把新建的 socket 交给 out（所有权转移给 Channel）。

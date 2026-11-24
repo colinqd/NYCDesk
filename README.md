@@ -60,11 +60,14 @@ python protocol/codegen/gen.py
 # 2) 校验无漂移（CI 第一道）
 python protocol/codegen/gen.py --check
 
-# 3) 四道门禁（复制检测 / 模块边界 / 契约一致 / 规模复用率）
+# 3) 五道门禁（复制检测 / 模块边界 / 契约一致 / 日志泄漏 / 规模复用率）
 python tools/ci/runall.py
 
-# 4) 门禁自测（5 个违规夹具必须全部 DETECTED）
+# 4) 门禁自测（17 个违规夹具必须全部 DETECTED）
 python tools/ci/runall.py --selftest
+
+# 5) 本机等价 CI（与 .github/workflows/ci.yml 同口径；Windows MinGW 示例）
+cd native && cmake --preset common-mingw-debug && cmake --build --preset common-mingw-debug && ctest --preset common-mingw-debug
 ```
 
 ## 环境与阶段状态

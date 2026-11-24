@@ -170,7 +170,11 @@ class MessageChannel final : public Channel {
 
   ChannelStats stats() const override {
     std::lock_guard<std::mutex> lock(mu_);
-    return stats_;
+    ChannelStats snapshot = stats_;
+    snapshot.send_queue_bytes = tx_buf_.size() - tx_offset_;
+    snapshot.send_queue_frames = pending_frames_;
+    snapshot.rx_queue_messages = rx_queue_.size();
+    return snapshot;
   }
 
   void Close() override {

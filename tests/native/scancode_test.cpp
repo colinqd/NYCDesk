@@ -75,7 +75,7 @@ TEST(scancode_rejects_e0_prefix_as_high_byte) {
 
 TEST(scancode_rejects_reserved_bits) {
   // 0x024B：bit9 被置位（保留位）。必须拒收 —— 否则「保留位必须为 0」这句话就是空的。
-  CHECK(!IsValidScanCode(0x024B));
+  CHECK(!IsValidScanCode(kBadReserved));
   // 更高位同理（0x8000 之类），逐位确认不是只挡了 0x02 这一个值。
   CHECK(!IsValidScanCode(0x044B));
   CHECK(!IsValidScanCode(0x104B));

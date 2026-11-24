@@ -1,0 +1,7 @@
+﻿MSVC=/c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207
+SDK=10.0.26100.0
+-- win_media: MSVC toolset 143 / Release / x64
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: D:/MyProg/NYCDesk/build/ci/win-media-msvc-release
+ninja: no work to do.

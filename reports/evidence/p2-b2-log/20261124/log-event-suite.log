@@ -1,0 +1,18 @@
+﻿[ RUN      ] log_event_fixed_fields_roundtrip
+[       OK ] log_event_fixed_fields_roundtrip
+[ RUN      ] log_event_omits_empty_optional_fields
+[       OK ] log_event_omits_empty_optional_fields
+[ RUN      ] log_event_timestamp_is_utc_iso8601
+[       OK ] log_event_timestamp_is_utc_iso8601
+[ RUN      ] log_event_session_id_is_hashed_only
+[       OK ] log_event_session_id_is_hashed_only
+[ RUN      ] log_event_sensitive_extras_are_dropped
+[       OK ] log_event_sensitive_extras_are_dropped
+[ RUN      ] log_event_sensitive_key_boundaries
+[       OK ] log_event_sensitive_key_boundaries
+[ RUN      ] log_event_summary_is_human_readable
+[       OK ] log_event_summary_is_human_readable
+[ RUN      ] log_event_sink_writes_json_then_summary
+[       OK ] log_event_sink_writes_json_then_summary
+
+用例 8 个，失败 0 个，断言失败 0 处

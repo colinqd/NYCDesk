@@ -1,0 +1,581 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)"
+	tests="28"
+	failures="0"
+	disabled="0"
+	skipped="0"
+	hostname=""
+	time="10"
+	timestamp="2026-11-24T16:48:33"
+	>
+	<testcase name="types" classname="types" time="0.514049" status="run">
+		<properties/>
+		<system-out>[ RUN      ] types_status_names_cover_all_values
+[       OK ] types_status_names_cover_all_values
+[ RUN      ] types_default_values_are_zeroed
+[       OK ] types_default_values_are_zeroed
+[ RUN      ] types_clamp01_handles_nan_and_bounds
+[       OK ] types_clamp01_handles_nan_and_bounds
+[ RUN      ] types_bytes_span_borrow_and_own
+[       OK ] types_bytes_span_borrow_and_own
+[ RUN      ] types_fake_clock_is_deterministic
+[       OK ] types_fake_clock_is_deterministic
+[ RUN      ] types_steady_clock_is_monotonic
+[       OK ] types_steady_clock_is_monotonic
+[ RUN      ] types_media_header_is_20_bytes
+[       OK ] types_media_header_is_20_bytes
+[ RUN      ] types_media_header_roundtrip_is_little_endian
+[       OK ] types_media_header_roundtrip_is_little_endian
+[ RUN      ] types_protocol_constants_come_from_generated_header
+[       OK ] types_protocol_constants_come_from_generated_header
+
+用例 9 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="black_frame" classname="black_frame" time="0.692479" status="run">
+		<properties/>
+		<system-out>[ RUN      ] capture_ladder_seven_black_frames_keep_level
+[       OK ] capture_ladder_seven_black_frames_keep_level
+[ RUN      ] capture_ladder_eighth_black_frame_switches_level
+[       OK ] capture_ladder_eighth_black_frame_switches_level
+[ RUN      ] black_frame_uniform_black_is_uniform_black
+[       OK ] black_frame_uniform_black_is_uniform_black
+[ RUN      ] black_frame_legal_all_black_is_uniform_black
+[       OK ] black_frame_legal_all_black_is_uniform_black
+[ RUN      ] black_frame_seven_px_stripes_are_content_at_any_phase
+[       OK ] black_frame_seven_px_stripes_are_content_at_any_phase
+[ RUN      ] black_frame_pure_white_is_content
+[       OK ] black_frame_pure_white_is_content
+[ RUN      ] black_frame_single_noise_pixel_does_not_flip_verdict
+[       OK ] black_frame_single_noise_pixel_does_not_flip_verdict
+[ RUN      ] black_frame_nv12_reads_y_plane_only
+[       OK ] black_frame_nv12_reads_y_plane_only
+[ RUN      ] black_frame_channel_order_is_respected
+[       OK ] black_frame_channel_order_is_resp...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="capture_ladder" classname="capture_ladder" time="0.0113901" status="run">
+		<properties/>
+		<system-out>[ RUN      ] capture_ladder_content_keeps_level
+[       OK ] capture_ladder_content_keeps_level
+[ RUN      ] capture_ladder_seven_black_frames_keep_level
+[       OK ] capture_ladder_seven_black_frames_keep_level
+[ RUN      ] capture_ladder_eighth_black_frame_switches_level
+[       OK ] capture_ladder_eighth_black_frame_switches_level
+[ RUN      ] capture_ladder_no_frame_counts_like_black
+[       OK ] capture_ladder_no_frame_counts_like_black
+[ RUN      ] capture_ladder_debounce_blocks_second_switch_within_1500ms
+[       OK ] capture_ladder_debounce_blocks_second_switch_within_1500ms
+[ RUN      ] capture_ladder_content_resets_black_streak
+[       OK ] capture_ladder_content_resets_black_streak
+[ RUN      ] capture_ladder_init_failures_retry_then_switch
+[       OK ] capture_ladder_init_failures_retry_then_switch
+[ RUN      ] capture_ladder_switch_fn_failure_retries_same_level
+[       OK ] capture_ladder_switch_fn_failure_retries_same_level
+[ RUN      ] capture_ladder_gdi_failure_gives_up
+[       OK ] capture_la...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="display_map" classname="display_map" time="0.0110048" status="run">
+		<properties/>
+		<system-out>[ RUN      ] display_map_single_primary_is_selected
+[       OK ] display_map_single_primary_is_selected
+[ RUN      ] display_map_negative_coordinate_secondary
+[       OK ] display_map_negative_coordinate_secondary
+[ RUN      ] display_map_switch_display_does_not_rebuild_layout
+[       OK ] display_map_switch_display_does_not_rebuild_layout
+[ RUN      ] display_map_mixed_dpi_relative_scaling
+[       OK ] display_map_mixed_dpi_relative_scaling
+[ RUN      ] display_map_send_input_norm_covers_full_range
+[       OK ] display_map_send_input_norm_covers_full_range
+[ RUN      ] display_map_send_input_norm_clamps_out_of_range
+[       OK ] display_map_send_input_norm_clamps_out_of_range
+[ RUN      ] display_map_select_unknown_display_is_not_found
+[       OK ] display_map_select_unknown_display_is_not_found
+[ RUN      ] display_map_rejects_overlap_and_keeps_previous_layout
+[       OK ] display_map_rejects_overlap_and_keeps_previous_layout
+[ RUN      ] display_map_rejects_duplicate_id_and_double_primary
+[       OK ] disp...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="frame_assembler" classname="frame_assembler" time="0.0115622" status="run">
+		<properties/>
+		<system-out>[ RUN      ] frame_assembler_in_order_completes
+[       OK ] frame_assembler_in_order_completes
+[ RUN      ] frame_assembler_out_of_order_keeps_index_order
+[       OK ] frame_assembler_out_of_order_keeps_index_order
+[ RUN      ] frame_assembler_duplicate_fragment_is_idempotent
+[       OK ] frame_assembler_duplicate_fragment_is_idempotent
+[ RUN      ] frame_assembler_total_mismatch_drops_and_requests_keyframe
+[       OK ] frame_assembler_total_mismatch_drops_and_requests_keyframe
+[ RUN      ] frame_assembler_large_gap_requests_keyframe
+[       OK ] frame_assembler_large_gap_requests_keyframe
+[ RUN      ] frame_assembler_small_gap_does_not_force_keyframe
+[       OK ] frame_assembler_small_gap_does_not_force_keyframe
+[ RUN      ] frame_assembler_timeout_clears_frame_and_requests_keyframe
+[       OK ] frame_assembler_timeout_clears_frame_and_requests_keyframe
+[ RUN      ] frame_assembler_nack_lists_missing_fragments_and_is_rate_limited
+[       OK ] frame_assembler_nack_lists_missing_fragments_and_is_rate_limited
+...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="session_state" classname="session_state" time="0.0118886" status="run">
+		<properties/>
+		<system-out>[ RUN      ] session_state_happy_path_idle_to_active
+[       OK ] session_state_happy_path_idle_to_active
+[ RUN      ] session_state_auth_failed_closes
+[       OK ] session_state_auth_failed_closes
+[ RUN      ] session_state_timeout_closes_session
+[       OK ] session_state_timeout_closes_session
+[ RUN      ] session_state_bye_closes_only_active_sessions
+[       OK ] session_state_bye_closes_only_active_sessions
+[ RUN      ] session_state_illegal_event_keeps_state_unchanged
+[       OK ] session_state_illegal_event_keeps_state_unchanged
+[ RUN      ] session_state_closed_rejects_everything_but_reset
+[       OK ] session_state_closed_rejects_everything_but_reset
+[ RUN      ] session_state_flags_are_orthogonal_to_state
+[       OK ] session_state_flags_are_orthogonal_to_state
+[ RUN      ] session_state_flags_work_before_active
+[       OK ] session_state_flags_work_before_active
+[ RUN      ] session_state_heartbeat_fires_timeout_only_once
+[       OK ] session_state_heartbeat_fires_timeout_only_once
+[ RUN      ] ses...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="profile_config" classname="profile_config" time="0.0107985" status="run">
+		<properties/>
+		<system-out>[ RUN      ] profile_config_office_matches_generated_table
+[       OK ] profile_config_office_matches_generated_table
+[ RUN      ] profile_config_cad_matches_generated_table
+[       OK ] profile_config_cad_matches_generated_table
+[ RUN      ] profile_config_codec_preference_is_translated
+[       OK ] profile_config_codec_preference_is_translated
+[ RUN      ] profile_config_cad_is_sharper_and_faster_than_office
+[       OK ] profile_config_cad_is_sharper_and_faster_than_office
+[ RUN      ] profile_config_null_out_is_invalid
+[       OK ] profile_config_null_out_is_invalid
+[ RUN      ] profile_config_validation_accepts_generated_profiles
+[       OK ] profile_config_validation_accepts_generated_profiles
+[ RUN      ] profile_config_validation_rejects_broken_values
+[       OK ] profile_config_validation_rejects_broken_values
+[ RUN      ] profile_config_names_are_wire_compatible
+[       OK ] profile_config_names_are_wire_compatible
+
+用例 8 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="protocol_header" classname="protocol_header" time="0.0130702" status="run">
+		<properties/>
+		<system-out>[ RUN      ] protocol_header_layout_is_fixed
+[       OK ] protocol_header_layout_is_fixed
+[ RUN      ] protocol_header_pack_is_little_endian
+[       OK ] protocol_header_pack_is_little_endian
+[ RUN      ] protocol_header_pack_unpack_round_trip
+[       OK ] protocol_header_pack_unpack_round_trip
+[ RUN      ] protocol_header_unpack_accepts_trailing_payload
+[       OK ] protocol_header_unpack_accepts_trailing_payload
+[ RUN      ] protocol_header_unpack_rejects_short_buffer_without_writing_out
+[       OK ] protocol_header_unpack_rejects_short_buffer_without_writing_out
+[ RUN      ] protocol_header_unpack_rejects_null_arguments_without_writing_out
+[       OK ] protocol_header_unpack_rejects_null_arguments_without_writing_out
+[ RUN      ] protocol_header_unpack_boundary_size_twenty_succeeds
+[       OK ] protocol_header_unpack_boundary_size_twenty_succeeds
+[ RUN      ] protocol_header_unpack_accepts_misaligned_buffer
+[       OK ] protocol_header_unpack_accepts_misaligned_buffer
+
+用例 8 个，失败 0 个，断言...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="json" classname="json" time="0.0191929" status="run">
+		<properties/>
+		<system-out>[ RUN      ] json_parse_primitives
+[       OK ] json_parse_primitives
+[ RUN      ] json_parse_object_and_array
+[       OK ] json_parse_object_and_array
+[ RUN      ] json_parse_string_escapes
+[       OK ] json_parse_string_escapes
+[ RUN      ] json_parse_rejects_truncated
+  (空输入: 拒收于 1:1 offset=0 reason=empty document)
+  (只有左花括号: 拒收于 1:2 offset=1 reason=expected object key string)
+  (缺值: 拒收于 1:6 offset=5 reason=unexpected end of input)
+  (缺冒号与值: 拒收于 1:5 offset=4 reason=expected ':' after object key)
+  (缺右花括号: 拒收于 1:7 offset=6 reason=expected ',' or '}' in object)
+  (缺右方括号: 拒收于 1:5 offset=4 reason=expected ',' or ']' in array)
+  (字符串未闭合: 拒收于 1:5 offset=4 reason=unterminated string)
+  (字面量截断: 拒收于 1:1 offset=0 reason=invalid literal (expected 'true'))
+  (尾随逗号: 拒收于 1:8 offset=7 reason=expected object key string)
+  (数组尾随逗号: 拒收于 1:4 offset=3 reason=unexpected chara...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="protocol_codec" classname="protocol_codec" time="0.0119607" status="run">
+		<properties/>
+		<system-out>[ RUN      ] protocol_codec_roundtrip_all_23_messages
+[       OK ] protocol_codec_roundtrip_all_23_messages
+[ RUN      ] protocol_codec_input_field_by_field
+  (input JSON={"kind":"Key","seq":4294967295,"x_norm":0,"y_norm":0,"x":-1920,"y":1080,"dx":-1,"dy":1,"button":"X2","down":true,"wheel":240,"scan_code":331,"modifiers":15,"display_id":7})
+[       OK ] protocol_codec_input_field_by_field
+[ RUN      ] protocol_codec_input_scan_code_extended_is_exact
+[       OK ] protocol_codec_input_scan_code_extended_is_exact
+[ RUN      ] protocol_codec_input_required_missing_fails
+[       OK ] protocol_codec_input_required_missing_fails
+[ RUN      ] protocol_codec_input_unknown_enum_fails
+[       OK ] protocol_codec_input_unknown_enum_fails
+[ RUN      ] protocol_codec_input_unknown_key_is_ignored
+[       OK ] protocol_codec_input_unknown_key_is_ignored
+[ RUN      ] protocol_codec_input_number_overflow_fails
+[       OK ] protocol_codec_input_number_overflow_fails
+[ RUN      ] protocol_codec_optional_empty_string_is_omitted
+...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="scancode" classname="scancode" time="0.0110819" status="run">
+		<properties/>
+		<system-out>[ RUN      ] input_pipeline_contract_scancodes
+[       OK ] input_pipeline_contract_scancodes
+[ RUN      ] scancode_accepts_contract_examples
+[       OK ] scancode_accepts_contract_examples
+[ RUN      ] scancode_rejects_e0_prefix_as_high_byte
+[       OK ] scancode_rejects_e0_prefix_as_high_byte
+[ RUN      ] scancode_rejects_reserved_bits
+[       OK ] scancode_rejects_reserved_bits
+[ RUN      ] scancode_rejects_zero_scan_code
+[       OK ] scancode_rejects_zero_scan_code
+[ RUN      ] scancode_flag_comes_from_generated_header
+[       OK ] scancode_flag_comes_from_generated_header
+
+用例 6 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="framing" classname="framing" time="0.0139074" status="run">
+		<properties/>
+		<system-out>[ RUN      ] framing_roundtrip_single_frame
+[       OK ] framing_roundtrip_single_frame
+[ RUN      ] framing_sticky_packets_in_one_feed
+[       OK ] framing_sticky_packets_in_one_feed
+[ RUN      ] framing_half_packets_byte_by_byte
+[       OK ] framing_half_packets_byte_by_byte
+[ RUN      ] framing_header_split_across_feeds
+[       OK ] framing_header_split_across_feeds
+[ RUN      ] framing_rejects_oversized_frame_and_stays_broken
+[       OK ] framing_rejects_oversized_frame_and_stays_broken
+[ RUN      ] framing_append_rejects_oversized_without_touching_output
+[       OK ] framing_append_rejects_oversized_without_touching_output
+[ RUN      ] framing_max_payload_is_accepted_exactly
+[       OK ] framing_max_payload_is_accepted_exactly
+[ RUN      ] framing_max_bytes_comes_from_generated_header
+[       OK ] framing_max_bytes_comes_from_generated_header
+[ RUN      ] framing_empty_frames_do_not_stall_parser
+[       OK ] framing_empty_frames_do_not_stall_parser
+[ RUN      ] framing_many_splits_reassemble_in_order
+[  ...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="channel" classname="channel" time="0.0129292" status="run">
+		<properties/>
+		<system-out>[ RUN      ] peer_session_channel_closed_releases_both
+[       OK ] peer_session_channel_closed_releases_both
+[ RUN      ] channel_roundtrip_single_message
+[       OK ] channel_roundtrip_single_message
+[ RUN      ] channel_sticky_packets_preserve_order
+[       OK ] channel_sticky_packets_preserve_order
+[ RUN      ] channel_half_packets_reassemble
+[       OK ] channel_half_packets_reassemble
+[ RUN      ] channel_rejects_empty_and_oversized_payload
+[       OK ] channel_rejects_empty_and_oversized_payload
+[ RUN      ] channel_send_queue_limit_returns_busy
+[       OK ] channel_send_queue_limit_returns_busy
+[ RUN      ] channel_stalled_peer_bounds_queue_and_drops_unsent
+[       OK ] channel_stalled_peer_bounds_queue_and_drops_unsent
+[ RUN      ] channel_heartbeat_sent_after_interval
+[       OK ] channel_heartbeat_sent_after_interval
+[ RUN      ] channel_heartbeat_keeps_link_alive_past_timeout
+[       OK ] channel_heartbeat_keeps_link_alive_past_timeout
+[ RUN      ] channel_full_rx_queue_is_not_a_dead_link
+[       ...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="color_convert" classname="color_convert" time="0.0108833" status="run">
+		<properties/>
+		<system-out>[ RUN      ] color_convert_layout_rounds_odd_size_down
+[       OK ] color_convert_layout_rounds_odd_size_down
+[ RUN      ] color_convert_solid_red_is_bt601_limited
+[       OK ] color_convert_solid_red_is_bt601_limited
+[ RUN      ] color_convert_gradient_is_monotonic
+[       OK ] color_convert_gradient_is_monotonic
+[ RUN      ] color_convert_skips_stride_padding
+[       OK ] color_convert_skips_stride_padding
+[ RUN      ] color_convert_rejects_bad_arguments
+[       OK ] color_convert_rejects_bad_arguments
+
+用例 5 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="srp6a" classname="srp6a" time="1.96114" status="run">
+		<properties/>
+		<system-out>[ RUN      ] srp6a_rfc5054_appendix_b_kat
+[       OK ] srp6a_rfc5054_appendix_b_kat
+[ RUN      ] srp6a_rfc5054_2048_sha256_handshake
+[       OK ] srp6a_rfc5054_2048_sha256_handshake
+[ RUN      ] srp6a_wrong_password_is_rejected
+[       OK ] srp6a_wrong_password_is_rejected
+[ RUN      ] srp6a_tampered_server_B_is_rejected
+[       OK ] srp6a_tampered_server_B_is_rejected
+[ RUN      ] srp6a_rejects_zero_and_oversized_peers
+[       OK ] srp6a_rejects_zero_and_oversized_peers
+[ RUN      ] srp6a_random_source_is_csprng
+[       OK ] srp6a_random_source_is_csprng
+[ RUN      ] srp6a_fixed_ephemeral_is_reproducible
+[       OK ] srp6a_fixed_ephemeral_is_reproducible
+
+用例 7 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="srp_handshake" classname="srp_handshake" time="1.29271" status="run">
+		<properties/>
+		<system-out>[ RUN      ] srp_handshake_roundtrip_succeeds
+[       OK ] srp_handshake_roundtrip_succeeds
+[ RUN      ] srp_handshake_wrong_code_is_rejected
+[       OK ] srp_handshake_wrong_code_is_rejected
+[ RUN      ] srp_handshake_replay_same_nonce_rejected
+[       OK ] srp_handshake_replay_same_nonce_rejected
+[ RUN      ] srp_handshake_tampered_m1_is_rejected
+[       OK ] srp_handshake_tampered_m1_is_rejected
+[ RUN      ] srp_handshake_nonce_mismatch_is_protocol_error
+[       OK ] srp_handshake_nonce_mismatch_is_protocol_error
+[ RUN      ] srp_handshake_client_rejects_tampered_m2
+[       OK ] srp_handshake_client_rejects_tampered_m2
+
+用例 6 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="crypto_kdf" classname="crypto_kdf" time="0.0256187" status="run">
+		<properties/>
+		<system-out>[ RUN      ] crypto_kdf_sha256_nist_vectors
+[       OK ] crypto_kdf_sha256_nist_vectors
+[ RUN      ] crypto_kdf_sha1_abc
+[       OK ] crypto_kdf_sha1_abc
+[ RUN      ] crypto_kdf_hmac_sha256_rfc4231_case2
+[       OK ] crypto_kdf_hmac_sha256_rfc4231_case2
+[ RUN      ] crypto_kdf_hmac_sha1_rfc2202_case2
+[       OK ] crypto_kdf_hmac_sha1_rfc2202_case2
+[ RUN      ] crypto_kdf_constant_time_equal
+[       OK ] crypto_kdf_constant_time_equal
+[ RUN      ] crypto_kdf_hkdf_rfc5869_case1
+[       OK ] crypto_kdf_hkdf_rfc5869_case1
+[ RUN      ] crypto_kdf_hkdf_rfc5869_case2
+[       OK ] crypto_kdf_hkdf_rfc5869_case2
+[ RUN      ] crypto_kdf_hkdf_rfc5869_case3
+[       OK ] crypto_kdf_hkdf_rfc5869_case3
+[ RUN      ] crypto_kdf_hkdf_rejects_bad_arguments
+[       OK ] crypto_kdf_hkdf_rejects_bad_arguments
+
+用例 9 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="replay_window" classname="replay_window" time="0.011415" status="run">
+		<properties/>
+		<system-out>[ RUN      ] replay_window_accepts_in_order
+[       OK ] replay_window_accepts_in_order
+[ RUN      ] replay_window_rejects_duplicates_and_old
+[       OK ] replay_window_rejects_duplicates_and_old
+[ RUN      ] replay_window_jump_clears_old_bits
+[       OK ] replay_window_jump_clears_old_bits
+[ RUN      ] replay_window_reset_clears_state_and_counters
+[       OK ] replay_window_reset_clears_state_and_counters
+
+用例 4 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="pin_store" classname="pin_store" time="0.483931" status="run">
+		<properties/>
+		<system-out>[ RUN      ] pin_store_load_or_create_then_verify
+[       OK ] pin_store_load_or_create_then_verify
+[ RUN      ] pin_store_rejects_empty_and_malformed_files
+[       OK ] pin_store_rejects_empty_and_malformed_files
+[ RUN      ] pin_store_validates_observed_hex
+[       OK ] pin_store_validates_observed_hex
+[ RUN      ] pin_store_concurrent_first_use_same_pin
+[       OK ] pin_store_concurrent_first_use_same_pin
+[ RUN      ] pin_store_concurrent_first_use_conflict_does_not_overwrite
+[       OK ] pin_store_concurrent_first_use_conflict_does_not_overwrite
+[ RUN      ] pin_store_acl_is_owner_only
+[       OK ] pin_store_acl_is_owner_only
+
+用例 6 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="verifier_store" classname="verifier_store" time="0.339294" status="run">
+		<properties/>
+		<system-out>[ RUN      ] verifier_store_compute_matches_srp_and_roundtrips
+[       OK ] verifier_store_compute_matches_srp_and_roundtrips
+[ RUN      ] verifier_store_create_uses_random_salt_and_overwrites
+[       OK ] verifier_store_create_uses_random_salt_and_overwrites
+[ RUN      ] verifier_store_rejects_corrupt_and_incompatible_files
+[       OK ] verifier_store_rejects_corrupt_and_incompatible_files
+[ RUN      ] verifier_store_rejects_non_production_parameters
+[       OK ] verifier_store_rejects_non_production_parameters
+
+用例 4 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="input_pipeline" classname="input_pipeline" time="0.0611501" status="run">
+		<properties/>
+		<system-out>[ RUN      ] input_pipeline_contract_scancodes
+[       OK ] input_pipeline_contract_scancodes
+[ RUN      ] input_pipeline_rejects_high_byte_extended
+[       OK ] input_pipeline_rejects_high_byte_extended
+[ RUN      ] input_pipeline_drops_stale_sequences
+[       OK ] input_pipeline_drops_stale_sequences
+[ RUN      ] input_pipeline_merges_moves_within_tick
+[       OK ] input_pipeline_merges_moves_within_tick
+[ RUN      ] input_pipeline_merges_relative_moves
+[       OK ] input_pipeline_merges_relative_moves
+[ RUN      ] input_pipeline_buttons_never_merge
+[       OK ] input_pipeline_buttons_never_merge
+[ RUN      ] input_pipeline_flushes_move_before_button
+[       OK ] input_pipeline_flushes_move_before_button
+[ RUN      ] input_pipeline_move_failure_blocks_following_click
+[       OK ] input_pipeline_move_failure_blocks_following_click
+[ RUN      ] input_pipeline_flush_reports_move_failure
+[       OK ] input_pipeline_flush_reports_move_failure
+[ RUN      ] input_pipeline_release_all_survives_move_failure
+[       ...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="keymap" classname="keymap" time="0.016292" status="run">
+		<properties/>
+		<system-out>[ RUN      ] keymap_contract_examples
+[       OK ] keymap_contract_examples
+[ RUN      ] keymap_rejects_illegal_layouts
+[       OK ] keymap_rejects_illegal_layouts
+[ RUN      ] keymap_maps_letters_and_digits
+[       OK ] keymap_maps_letters_and_digits
+[ RUN      ] keymap_maps_navigation_and_function_keys
+[       OK ] keymap_maps_navigation_and_function_keys
+[ RUN      ] keymap_maps_modifiers_and_editing_keys
+[       OK ] keymap_maps_modifiers_and_editing_keys
+[ RUN      ] keymap_maps_numpad
+[       OK ] keymap_maps_numpad
+[ RUN      ] keymap_unknown_vk_does_not_touch_out
+[       OK ] keymap_unknown_vk_does_not_touch_out
+
+用例 7 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="video_wire" classname="video_wire" time="0.015278" status="run">
+		<properties/>
+		<system-out>[ RUN      ] video_wire_packet_detection
+[       OK ] video_wire_packet_detection
+[ RUN      ] video_wire_send_fragments_carry_header_fields
+[       OK ] video_wire_send_fragments_carry_header_fields
+[ RUN      ] video_wire_send_rejects_empty_packet
+[       OK ] video_wire_send_rejects_empty_packet
+[ RUN      ] video_wire_receiver_roundtrip
+[       OK ] video_wire_receiver_roundtrip
+[ RUN      ] video_wire_receiver_assembles_large_keyframe
+[       OK ] video_wire_receiver_assembles_large_keyframe
+[ RUN      ] video_wire_receiver_rejects_non_media
+[       OK ] video_wire_receiver_rejects_non_media
+
+用例 6 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="quality" classname="quality" time="0.0518103" status="run">
+		<properties/>
+		<system-out>[ RUN      ] quality_identical_planes_are_perfect
+[       OK ] quality_identical_planes_are_perfect
+[ RUN      ] quality_black_plane_has_zero_non_black_ratio
+[       OK ] quality_black_plane_has_zero_non_black_ratio
+[ RUN      ] quality_single_sample_error_matches_psnr_formula
+[       OK ] quality_single_sample_error_matches_psnr_formula
+[ RUN      ] quality_stride_is_honoured
+[       OK ] quality_stride_is_honoured
+
+用例 4 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="input_grant" classname="input_grant" time="0.0238682" status="run">
+		<properties/>
+		<system-out>[ RUN      ] input_grant_accept_after_grant_ok
+[       OK ] input_grant_accept_after_grant_ok
+[ RUN      ] input_grant_conflict_busy
+[       OK ] input_grant_conflict_busy
+[ RUN      ] input_grant_no_lease_denied_with_audit
+[       OK ] input_grant_no_lease_denied_with_audit
+[ RUN      ] input_grant_expired_lease_rejected
+[       OK ] input_grant_expired_lease_rejected
+[ RUN      ] input_grant_revoke_idempotent
+[       OK ] input_grant_revoke_idempotent
+[ RUN      ] input_grant_regrant_after_expiry_ok
+[       OK ] input_grant_regrant_after_expiry_ok
+
+用例 6 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="peer_session" classname="peer_session" time="0.0158594" status="run">
+		<properties/>
+		<system-out>[ RUN      ] peer_session_rejects_old_version
+[       OK ] peer_session_rejects_old_version
+[ RUN      ] peer_session_bye_releases_both_directions
+[       OK ] peer_session_bye_releases_both_directions
+[ RUN      ] peer_session_input_without_grant_denied
+[       OK ] peer_session_input_without_grant_denied
+[ RUN      ] peer_session_input_after_grant_applied
+[       OK ] peer_session_input_after_grant_applied
+[ RUN      ] peer_session_send_input_without_grant_busy
+[       OK ] peer_session_send_input_without_grant_busy
+[ RUN      ] peer_session_channel_closed_releases_both
+[       OK ] peer_session_channel_closed_releases_both
+
+用例 6 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="peer_media" classname="peer_media" time="0.0128308" status="run">
+		<properties/>
+		<system-out>[ RUN      ] peer_media_two_directions_interleaved
+[       OK ] peer_media_two_directions_interleaved
+[ RUN      ] peer_media_stream_demux_stats
+[       OK ] peer_media_stream_demux_stats
+[ RUN      ] peer_media_silent_direction_releases_after_activity
+[       OK ] peer_media_silent_direction_releases_after_activity
+
+用例 3 个，失败 0 个，断言失败 0 处
+</system-out>
+	</testcase>
+	<testcase name="all_suites" classname="all_suites" time="5.27455" status="run">
+		<properties/>
+		<system-out>[ RUN      ] peer_session_rejects_old_version
+[       OK ] peer_session_rejects_old_version
+[ RUN      ] peer_session_bye_releases_both_directions
+[       OK ] peer_session_bye_releases_both_directions
+[ RUN      ] peer_session_input_without_grant_denied
+[       OK ] peer_session_input_without_grant_denied
+[ RUN      ] peer_session_input_after_grant_applied
+[       OK ] peer_session_input_after_grant_applied
+[ RUN      ] peer_session_send_input_without_grant_busy
+[       OK ] peer_session_send_input_without_grant_busy
+[ RUN      ] peer_session_channel_closed_releases_both
+[       OK ] peer_session_channel_closed_releases_both
+[ RUN      ] peer_media_two_directions_interleaved
+[       OK ] peer_media_two_directions_interleaved
+[ RUN      ] peer_media_stream_demux_stats
+[       OK ] peer_media_stream_demux_stats
+[ RUN      ] peer_media_silent_direction_releases_after_activity
+[       OK ] peer_media_silent_direction_releases_after_activity
+[ RUN      ] input_grant_accept_after_grant_ok
+[       OK ] input_grant_...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+</testsuite>

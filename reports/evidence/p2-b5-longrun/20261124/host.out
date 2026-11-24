@@ -1,0 +1,20 @@
+﻿port=57867
+host_state capture_level=gdi capture_degraded=1 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-24T09:09:27.306Z","role":"host","capture_level":"gdi","degraded":1,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=gdi degraded=1 encoder=mf_software
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-24T09:39:27.203Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=53624 bytes=306036682 keyframes=1788
+{"event":"video.tx","timestamp":"2026-11-24T09:39:27.203Z","role":"host","frames":53624,"bytes":306036682,"keyframes":1788}
+log_summary event=video.tx role=host frames=53624 bytes=306036682 keyframes=1788
+{"event":"session.done","timestamp":"2026-11-24T09:39:27.203Z","role":"host","transport":"tls"}
+log_summary event=session.done role=host transport=tls
+---- stderr ----
+host: 捕获级别 wgc 初始化失败（NotSupported）
+host: 捕获级别 dxgi 初始化失败（NotSupported）
+host: 捕获级别 wgc_window 初始化失败（InvalidArgument）
+host: 捕获降级 wgc → gdi
+host: 捕获失败（IoError），视频降级
+host: 捕获已恢复
+host: 已释放全部注入键（收到 Bye）

@@ -72,6 +72,7 @@ set(NYCDESK_MSVC_FLAGS /W4 /WX /permissive- /utf-8 /EHsc)
 add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/black_frame.cpp
   ${NYCDESK_COMMON_DIR}/src/json/json.cpp
+  ${NYCDESK_COMMON_DIR}/src/log/event.cpp
   # P1-3 起加入：传输层与两个 runner 是**产品代码**，发布构建走 MSVC，
   # 只在 MinGW 上验过等于没验（/W4 与 -Wall 不是一套告警）。
   ${NYCDESK_COMMON_DIR}/src/clock.cpp

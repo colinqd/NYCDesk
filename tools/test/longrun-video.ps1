@@ -1,11 +1,17 @@
-# E6 30-minute video long-run (G1 evidence).
+﻿# E6 长稳（P2-B5：先 30 分钟门，再 8 小时夜间门）。
 #   host: real desktop capture -> H.264 (MF software) -> framed send (unlimited frames)
 #   client: continuous receive -> decode, prints one video_progress line per interval
 #   harness: samples host/client WorkingSet every -SampleSeconds, then computes
-#            interval-fps p05, RSS drift and reconnect count.
+#            interval-fps p05, RSS drift, reconnect count and error rate.
+#   P2-B3：所有指标只从结构化事件（video.progress / video.rx / video.tx /
+#          capture.state / input.stats / session.done）读取，不再用自然语言正则。
 #
-# Usage: powershell -ExecutionPolicy Bypass -File tools/test/longrun-video.ps1 -Minutes 30
+# Usage:
+#   30 分钟门: powershell -ExecutionPolicy Bypass -File tools/test/longrun-video.ps1 -Minutes 30
+#   8 小时门 : powershell -ExecutionPolicy Bypass -File tools/test/longrun-video.ps1 -Minutes 480 -Tag nightly-YYYYMMDD
 # Exit: 0 = all criteria PASS; 1 = assertion failure; 2 = environment/setup failure.
+# 门限固定（frames>=90%、fps_p05>=20、RSS drift<5%、decode/assemble/reconnect=0），
+# 不得为了适配失败数据而修改。
 #
 # NOTE: do not run other tests that use nycdesk_host.exe / nycdesk_client.exe at the same
 # time; their cleanup (taskkill by image name) will kill this run. The host-exited-early
@@ -110,11 +116,35 @@ function Get-WorkingSetMb {
   }
 }
 
-function Get-Number {
-  param([string]$Text, [string]$Pattern)
-  $match = [regex]::Match($Text, $Pattern)
-  if (-not $match.Success) { return $null }
-  return [double]::Parse($match.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+# 结构化事件（P2-B2/B3）：只认 JSON 行里的 event 字段，不再用自然语言正则。
+# 非 JSON 行与没有 event 字段的旧 JSON（如 {"host":"done"}）一律忽略。
+function ConvertTo-Event {
+  param([string]$Line)
+  if (-not $Line.StartsWith('{')) { return $null }
+  try {
+    $parsed = $Line | ConvertFrom-Json -ErrorAction Stop
+  } catch {
+    return $null
+  }
+  if (($null -eq $parsed) -or ($null -eq $parsed.PSObject.Properties['event'])) { return $null }
+  return $parsed
+}
+
+function Get-Events {
+  param([object]$Lines, [string]$Name)
+  $result = New-Object System.Collections.Generic.List[object]
+  foreach ($line in $Lines) {
+    $ev = ConvertTo-Event ([string]$line)
+    if (($null -ne $ev) -and ($ev.event -eq $Name)) { $result.Add($ev) }
+  }
+  return $result
+}
+
+function Get-LastEvent {
+  param([object]$Lines, [string]$Name)
+  $events = Get-Events -Lines $Lines -Name $Name
+  if ($events.Count -eq 0) { return $null }
+  return $events[$events.Count - 1]
 }
 
 $receiveSeconds = $Minutes * 60
@@ -157,7 +187,7 @@ $started = Get-Date
 $watchdogSeconds = $receiveSeconds + 180
 $samples = New-Object System.Collections.Generic.List[object]
 $csv = New-Object System.Collections.Generic.List[string]
-$csv.Add('elapsed_s,host_ws_mb,client_ws_mb,frames_total,interval_fps,dropped,decode_errors,assemble_errors,reconnects')
+$csv.Add('elapsed_s,host_ws_mb,client_ws_mb,frames_total,interval_fps,dropped,decode_errors,assemble_errors,reconnects,send_queue_bytes,rx_queue_messages')
 $nextSampleAt = 0
 $hostExitEarly = $false
 $clientKilled = $false
@@ -192,8 +222,9 @@ while ($true) {
   if ($elapsed -ge $nextSampleAt) {
     $latest = $null
     for ($i = $clientChild.Out.Lines.Count - 1; $i -ge 0; $i--) {
-      if ($clientChild.Out.Lines[$i] -match '^video_progress ') {
-        $latest = $clientChild.Out.Lines[$i]
+      $candidate = ConvertTo-Event ([string]$clientChild.Out.Lines[$i])
+      if (($null -ne $candidate) -and ($candidate.event -eq 'video.progress')) {
+        $latest = $candidate
         break
       }
     }
@@ -205,13 +236,17 @@ while ($true) {
     $decodeErrors = $null
     $assembleErrors = $null
     $reconnects = $null
+    $sendQueueBytes = $null
+    $rxQueueMessages = $null
     if ($null -ne $latest) {
-      $framesTotal = Get-Number $latest 'frames_total=(\d+)'
-      $intervalFps = Get-Number $latest 'interval_fps=([0-9.]+)'
-      $dropped = Get-Number $latest 'dropped=(\d+)'
-      $decodeErrors = Get-Number $latest 'decode_errors=(\d+)'
-      $assembleErrors = Get-Number $latest 'assemble_errors=(\d+)'
-      $reconnects = Get-Number $latest 'reconnects=(\d+)'
+      $framesTotal = $latest.frames_total
+      $intervalFps = $latest.interval_fps
+      $dropped = $latest.dropped
+      $decodeErrors = $latest.decode_errors
+      $assembleErrors = $latest.assemble_errors
+      $reconnects = $latest.reconnects
+      $sendQueueBytes = $latest.send_queue_bytes
+      $rxQueueMessages = $latest.rx_queue_messages
     }
     $sample = New-Object psobject
     $sample | Add-Member -MemberType NoteProperty -Name Elapsed -Value $elapsed
@@ -219,7 +254,7 @@ while ($true) {
     $sample | Add-Member -MemberType NoteProperty -Name ClientMb -Value $clientMb
     $sample | Add-Member -MemberType NoteProperty -Name IntervalFps -Value $intervalFps
     $samples.Add($sample)
-    $csv.Add(('{0},{1},{2},{3},{4},{5},{6},{7},{8}' -f $elapsed, $hostMb, $clientMb, $framesTotal, $intervalFps, $dropped, $decodeErrors, $assembleErrors, $reconnects))
+    $csv.Add(('{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10}' -f $elapsed, $hostMb, $clientMb, $framesTotal, $intervalFps, $dropped, $decodeErrors, $assembleErrors, $reconnects, $sendQueueBytes, $rxQueueMessages))
     Write-Host ("  t={0,5}s host={1,7}MB client={2,7}MB fps={3} frames={4}" -f $elapsed, $hostMb, $clientMb, $intervalFps, $framesTotal)
     $nextSampleAt = $elapsed + $SampleSeconds
   }
@@ -278,22 +313,45 @@ Write-Host '---- client stdout ----'
 Write-Host $clientStdout
 if ($clientStderr.Length -gt 0) { Write-Host '---- client stderr ----'; Write-Host $clientStderr }
 
-# ---- 3. Metrics ----
-$rxFrames = Get-Number $clientStdout 'video_rx frames=(\d+)'
-$rxFps = Get-Number $clientStdout 'video_rx frames=\d+ bytes=\d+ fps=([0-9.]+)'
-$rxDropped = Get-Number $clientStdout 'video_rx .*dropped=(\d+)'
-$rxDecode = Get-Number $clientStdout 'video_rx .*decode_errors=(\d+)'
-$rxAssemble = Get-Number $clientStdout 'video_rx .*assemble_errors=(\d+)'
-$rxReconnects = Get-Number $clientStdout 'video_rx .*reconnects=(\d+)'
-$txFrames = Get-Number $hostStdout 'video_tx frames=(\d+)'
+# ---- 3. Metrics（全部来自结构化事件，P2-B3）----
+$videoRx = Get-LastEvent -Lines $clientChild.Out.Lines -Name 'video.rx'
+$videoTx = Get-LastEvent -Lines $hostChild.Out.Lines -Name 'video.tx'
+$captureState = Get-LastEvent -Lines $hostChild.Out.Lines -Name 'capture.state'
+$inputStats = Get-LastEvent -Lines $hostChild.Out.Lines -Name 'input.stats'
+$clientDone = Get-LastEvent -Lines $clientChild.Out.Lines -Name 'session.done'
+$progressEvents = @(Get-Events -Lines $clientChild.Out.Lines -Name 'video.progress')
+
+$rxFrames = $null
+$rxFps = $null
+$rxDropped = $null
+$rxDecode = $null
+$rxAssemble = $null
+$rxReconnects = $null
+$rxBytes = $null
+$rxReceiveErrors = $null
+$rxSendRejected = $null
+$avgKbps = $null
+if ($null -ne $videoRx) {
+  $rxFrames = $videoRx.frames
+  $rxFps = $videoRx.fps
+  $rxDropped = $videoRx.dropped
+  $rxDecode = $videoRx.decode_errors
+  $rxAssemble = $videoRx.assemble_errors
+  $rxReconnects = $videoRx.reconnects
+  $rxBytes = $videoRx.bytes
+  $rxReceiveErrors = $videoRx.receive_errors
+  $rxSendRejected = $videoRx.send_rejected
+  if ($null -ne $videoRx.elapsed_s -and $videoRx.elapsed_s -gt 0) {
+    $avgKbps = [math]::Round(($videoRx.bytes * 8.0 / 1000.0) / $videoRx.elapsed_s, 1)
+  }
+}
+$txFrames = $null
+if ($null -ne $videoTx) { $txFrames = $videoTx.frames }
 
 # p05 of per-interval fps, skipping the first interval (decoder warm-up).
 $fpsValues = @()
-foreach ($line in $clientChild.Out.Lines) {
-  if ($line -match '^video_progress ') {
-    $value = Get-Number $line 'interval_fps=([0-9.]+)'
-    if ($null -ne $value) { $fpsValues += $value }
-  }
+foreach ($event in $progressEvents) {
+  if ($null -ne $event.interval_fps) { $fpsValues += [double]$event.interval_fps }
 }
 $steadyFps = @()
 if ($fpsValues.Count -gt 1) {
@@ -338,14 +396,50 @@ $hostDrift = Get-RssDrift -Values @($steadySamples | ForEach-Object { $_.HostMb 
 $clientDrift = Get-RssDrift -Values @($steadySamples | ForEach-Object { $_.ClientMb })
 
 $lastReconnects = $null
-$progressReconnects = @()
-foreach ($line in $clientChild.Out.Lines) {
-  if ($line -match '^video_progress ') {
-    $value = Get-Number $line 'reconnects=(\d+)'
-    if ($null -ne $value) { $progressReconnects += $value }
-  }
+$queueDepthBytes = $null
+$rxQueueDepth = $null
+if ($progressEvents.Count -gt 0) {
+  $lastReconnects = $progressEvents[$progressEvents.Count - 1].reconnects
+  $queueDepthBytes = $progressEvents[$progressEvents.Count - 1].send_queue_bytes
+  $rxQueueDepth = $progressEvents[$progressEvents.Count - 1].rx_queue_messages
+} elseif ($null -ne $clientDone) {
+  $lastReconnects = $clientDone.reconnects
 }
-if ($progressReconnects.Count -gt 0) { $lastReconnects = $progressReconnects[-1] }
+
+# 捕获降级（host 启动时上报一次；运行中降级尚无事件，见 README「未覆盖」）。
+$captureLevel = $null
+$captureDegraded = $null
+if ($null -ne $captureState) {
+  $captureLevel = $captureState.capture_level
+  $captureDegraded = $captureState.degraded
+}
+
+# 输入：应用 / 拒绝 / 投递丢弃（dropped_stale 是过期事件的"投递错误"）。
+$inputApplied = $null
+$inputRejected = $null
+$inputDroppedStale = $null
+if ($null -ne $inputStats) {
+  $inputApplied = $inputStats.applied
+  $inputRejected = $inputStats.rejected
+  $inputDroppedStale = $inputStats.dropped_stale
+}
+
+# RTT 只在消息回声模式采集；视频长稳没有业务往返，记 null（不伪造）。
+$rttP50 = $null
+$rttP95 = $null
+if ($null -ne $clientDone -and $null -ne $clientDone.rtt_p50_us) {
+  $rttP50 = $clientDone.rtt_p50_us
+  $rttP95 = $clientDone.rtt_p95_us
+}
+
+# 错误率 = (解码 + 组帧 + 通道接收错误 + 发送被拒) / 接收帧数。
+$errorCount = 0.0
+foreach ($value in @($rxDecode, $rxAssemble, $rxReceiveErrors, $rxSendRejected)) {
+  if ($null -ne $value) { $errorCount += [double]$value }
+}
+$errorDenominator = 1.0
+if (($null -ne $rxFrames) -and ($rxFrames -gt 0)) { $errorDenominator = [double]$rxFrames }
+$errorRatePct = [math]::Round(100.0 * $errorCount / $errorDenominator, 4)
 
 $expectedFrames = $Fps * $receiveSeconds
 Write-Host ''
@@ -355,10 +449,49 @@ Write-Host ("video_tx_frames={0} video_rx_frames={1} overall_fps={2}" -f $txFram
 Write-Host ("interval_fps_p05={0} steady_intervals={1}" -f $p05, $steadyFps.Count)
 Write-Host ("host_rss_drift_pct={0} client_rss_drift_pct={1}" -f $hostDrift, $clientDrift)
 Write-Host ("dropped={0} decode_errors={1} assemble_errors={2} reconnects={3}/{4}" -f $rxDropped, $rxDecode, $rxAssemble, $rxReconnects, $lastReconnects)
+Write-Host ("rx_bytes={0} avg_kbps={1} send_queue_bytes={2} rx_queue_messages={3} rtt_p50_us={4} rtt_p95_us={5}" -f $rxBytes, $avgKbps, $queueDepthBytes, $rxQueueDepth, $rttP50, $rttP95)
+Write-Host ("capture_level={0} capture_degraded={1} input_applied={2} input_rejected={3} input_dropped_stale={4}" -f $captureLevel, $captureDegraded, $inputApplied, $inputRejected, $inputDroppedStale)
+Write-Host ("error_rate_pct={0} structured_events=progress:{1} rx:{2} tx:{3}" -f $errorRatePct, $progressEvents.Count, ($null -ne $videoRx), ($null -ne $videoTx))
 Write-Host ("evidence_dir={0}" -f $evidenceDir)
 
+$metricsPath = Join-Path $evidenceDir 'metrics.json'
+$metrics = [ordered]@{
+  tag = $Tag
+  minutes = $Minutes
+  fps_target = $Fps
+  client_exit = $clientExit
+  host_exit = $hostExit
+  frames_rx = $rxFrames
+  frames_tx = $txFrames
+  overall_fps = $rxFps
+  interval_fps_p05 = $p05
+  avg_kbps = $avgKbps
+  dropped = $rxDropped
+  decode_errors = $rxDecode
+  assemble_errors = $rxAssemble
+  receive_errors = $rxReceiveErrors
+  send_rejected = $rxSendRejected
+  reconnects = $rxReconnects
+  send_queue_bytes = $queueDepthBytes
+  rx_queue_messages = $rxQueueDepth
+  rtt_p50_us = $rttP50
+  rtt_p95_us = $rttP95
+  capture_level = $captureLevel
+  capture_degraded = $captureDegraded
+  input_applied = $inputApplied
+  input_rejected = $inputRejected
+  input_dropped_stale = $inputDroppedStale
+  error_rate_pct = $errorRatePct
+  host_rss_drift_pct = $hostDrift
+  client_rss_drift_pct = $clientDrift
+  progress_events = $progressEvents.Count
+}
+($metrics | ConvertTo-Json -Depth 4) | Set-Content -Path $metricsPath -Encoding UTF8
+Write-Host ("metrics_json={0}" -f $metricsPath)
+
 Assert-True 'client_exit_0' ($clientExit -eq 0) ("exit=" + $clientExit)
-Assert-True 'client_reported_video_rx' ($clientStdout -match 'video_rx frames=') 'no video_rx line = killed externally or crashed'
+Assert-True 'client_reported_video_rx' ($null -ne $videoRx) 'no video.rx event = killed externally or crashed'
+Assert-True 'structured_progress_events' ($progressEvents.Count -gt 0) ("progress=" + $progressEvents.Count)
 Assert-True 'host_exited_on_bye' (([bool]$hostExitedNaturally) -and (-not $hostExitEarly)) ''
 Assert-True 'host_exit_0' (($null -ne $hostExit) -and ($hostExit -eq 0)) ("host_exit=" + $hostExit)
 Assert-True 'frames_ge_90pct' (($null -ne $rxFrames) -and ($rxFrames -ge ($expectedFrames * 0.90))) ("frames=" + $rxFrames + " expected=" + $expectedFrames)

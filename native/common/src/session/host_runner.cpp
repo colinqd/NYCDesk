@@ -6,12 +6,14 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <iostream>
 #include <memory>
 #include <thread>
 #include <vector>
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/input/input_pipeline.hpp"
+#include "nycdesk/log/event.hpp"
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/video_wire.hpp"
@@ -88,6 +90,8 @@ Status RunHost(const HostConfig& config) {
   media::InputBackend* const input_backend =
       (config.echo_only || config.input == nullptr) ? &null_backend : config.input;
   input::InputPipeline pipeline(*input_backend, clock);
+  // 结构化日志：JSON 是机器接口，摘要行供人读；两者都不含配对码/密钥原文。
+  log::EventSink event_sink(std::cout);
 
   // 防卡键兜底：只释放一次。不依赖 config.input 是否为空 —— pipeline 的 release_all
   // 计数也要能对上；echo-only 时后端是 NullInputBackend，同样安全。
@@ -104,7 +108,7 @@ Status RunHost(const HostConfig& config) {
       std::fprintf(stderr, "host: ReleaseAll 失败（%s，%s）\n", reason_text, StatusName(release_status));
     }
   };
-  const auto print_input_stats = [&pipeline]() {
+  const auto print_input_stats = [&pipeline, &event_sink]() {
     const input::InputStats& stats = pipeline.stats();
     std::printf(
         "input_stats applied=%llu dropped_stale=%llu merged_moves=%llu rejected=%llu release_all=%llu\n",
@@ -114,6 +118,14 @@ Status RunHost(const HostConfig& config) {
         static_cast<unsigned long long>(stats.rejected),
         static_cast<unsigned long long>(stats.release_all_count));
     std::fflush(stdout);
+    log::Event event("input.stats");
+    event.Role("host")
+        .Count("applied", stats.applied)
+        .Count("dropped_stale", stats.dropped_stale)
+        .Count("merged_moves", stats.merged_moves)
+        .Count("rejected", stats.rejected)
+        .Count("release_all", stats.release_all_count);
+    event_sink.Write(event);
   };
 
   // ---- 视频发送准备（P1-5 会话端到端）----
@@ -213,6 +225,12 @@ Status RunHost(const HostConfig& config) {
                 capture_degraded ? 1 : 0,
                 video_encoder.encoder != nullptr ? "mf_software" : "none");
     std::fflush(stdout);
+    log::Event capture_event("capture.state");
+    capture_event.Role("host")
+        .CaptureLevel(level_name)
+        .Count("degraded", capture_degraded ? 1u : 0u)
+        .Text("encoder", video_encoder.encoder != nullptr ? "mf_software" : "none");
+    event_sink.Write(capture_event);
   }
 
   Socket* raw_socket = nullptr;
@@ -240,13 +258,29 @@ Status RunHost(const HostConfig& config) {
       const char* code = outcome == SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
       std::printf("srp_failed code=%s reason=%s\n", code, SrpOutcomeName(outcome));
       std::fflush(stdout);
+      log::Event failed("auth.failed");
+      failed.Role("host").Transport("tcp").ErrorCode(code);
+      event_sink.Write(failed);
       channel->Close();
       return outcome == SrpOutcome::Timeout ? Status::Timeout : Status::Internal;
     }
     std::printf("srp_ok method=%s group=%s role=host peer=%s\n", kSrpMethod, kSrpGroup,
                 peer_device.c_str());
     std::fflush(stdout);
+    log::Event started("session.start");
+    started.Role("host").Transport("tcp");
+    event_sink.Write(started);
   }
+
+  // 所有退出路径都要留下 session.done：长稳脚本按它统计会话次数/错误率。
+  const auto emit_session_done = [&event_sink](const char* error_code) {
+    log::Event done("session.done");
+    done.Role("host").Transport("tcp");
+    if (error_code != nullptr) {
+      done.ErrorCode(error_code);
+    }
+    event_sink.Write(done);
+  };
 
   // 会话结束时把发送总量打出来：E6 长稳脚本靠这一行核对「host 侧确实发了这么多帧」。
   // 帧数上限触发时也会调用（与原来那行输出保持同一格式，原有断言不受影响）。
@@ -259,6 +293,12 @@ Status RunHost(const HostConfig& config) {
                 static_cast<unsigned long long>(video_tx_bytes),
                 static_cast<unsigned long long>(video_tx_keyframes));
     std::fflush(stdout);
+    log::Event event("video.tx");
+    event.Role("host")
+        .Count("frames", video_tx_frames)
+        .Count("bytes", video_tx_bytes)
+        .Count("keyframes", video_tx_keyframes);
+    event_sink.Write(event);
   };
 
   // 取编码器已产出的包并发走。video_done 后仍继续 TakePacket：编码器内部有队列，
@@ -451,11 +491,13 @@ Status RunHost(const HostConfig& config) {
     if (!IsOk(echo_status)) {
       release_all("回声失败", input::ReleaseReason::ChannelLost);
       print_input_stats();
+      emit_session_done(StatusName(echo_status));
       return echo_status;
     }
     if (session.peer_bye()) {
       print_input_stats();
       print_video_stats();
+      emit_session_done(nullptr);
       return Status::Ok;
     }
     if (channel->state() == transport::ChannelState::Closed) {
@@ -463,6 +505,7 @@ Status RunHost(const HostConfig& config) {
       release_all("通道关闭", input::ReleaseReason::ChannelLost);
       print_input_stats();
       print_video_stats();
+      emit_session_done(nullptr);
       return Status::Ok;
     }
   }
@@ -492,6 +535,17 @@ Status RunHost(const HostConfig& config) {
               static_cast<unsigned long long>(stats.messages_sent),
               static_cast<unsigned long long>(stats.reconnects));
   std::fflush(stdout);
+  log::Event done("session.done");
+  done.Role("host")
+      .Transport("tcp")
+      .Count("handled", handled)
+      .Count("received", stats.messages_received)
+      .Count("sent", stats.messages_sent)
+      .Count("reconnects", stats.reconnects)
+      .Count("receive_errors", stats.receive_errors)
+      .Count("send_rejected", stats.send_rejected)
+      .Count("timeouts", stats.timeouts);
+  event_sink.Write(done);
   channel->Close();
   return Status::Ok;
 }

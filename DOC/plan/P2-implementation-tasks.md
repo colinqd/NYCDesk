@@ -153,6 +153,8 @@ python tools/ci/runall.py --selftest
 
 **Linux**：GCC/Clang common、CTest、Go、协议生成和门禁。
 
+**进度（2026-11-24）**：`.github/workflows/ci.yml` + `native/CMakePresets.json` + `native/win_media/CMakePresets.json` 已落，artifact 上传 CTest JUnit 与步骤日志。本机等价复跑（P0.2 终轮）：MinGW/GCC/Clang ctest 各 **29/29**、MSVC preset 从零重建 **54/54** 零告警、`build/win_media` 零告警、两个冒烟（13/13 与 8/8）ALL PASS。**GitHub Actions 未实际执行**（无 remote/runner），首次真实运行待 push 后补证。
+
 ### P2-B2 统一结构化日志
 
 **目标**：替代自由文本作为机器接口，保留人读摘要。
@@ -161,19 +163,27 @@ python tools/ci/runall.py --selftest
 
 **禁止**：pair code、SRP proof、session key、pin、password、verifier 原文。
 
+**进度（2026-11-24）**：`native/common/{include/nycdesk/log/event.hpp,src/log/event.cpp}` 已落；8 个单测全绿；长稳与冒烟判定改为只读 JSON `event` 字段。未覆盖：host 侧无 `session_id_hash`、`tls_version` 只在信令事件、`profile` 为预留字段。证据 `reports/evidence/p2-b2-log/20261124/README.md`。
+
 ### P2-B3 指标
 
 **指标**：帧率、码率、RTT、队列深度、丢帧、解码错误、重连、捕获降级、输入应用/拒绝/投递错误。
 
 **验收**：长稳脚本从结构化事件读取数据，不依赖脆弱的自然语言匹配。
 
+**进度（2026-11-24）**：`video.progress`/`video.rx`/`video.tx`/`capture.state`/`input.stats`/`session.done` 已承载全部指标；2 分钟冒烟 3595 帧、p05 29.91、0 错误。未覆盖：视频模式无 RTT。证据 `reports/evidence/p2-b3-metrics/20261124/README.md`。
+
 ### P2-B4 故障注入
 
 覆盖 TLS record 分片、慢读写、对端不读、服务重启、网络断开、证书变化、显示器拔出、DPI 变化和前台窗口切换。
 
+**进度（2026-11-24）**：按「不另建测试二进制」收口——已覆盖 3、自动可测 1、部分 2（TLS 记录层、服务重启闭环）、`DEFERRED` 3（显示器拔出、DPI、前台窗口切换，均为真实桌面事件）。记录层用例并入 W1.6b，重启闭环并入 W1.6。证据 `reports/evidence/p2-b4-fault/20261124/README.md`。
+
 ### P2-B5 长稳
 
 P2 先建立 30 分钟门，再建立 8 小时夜间门。必须记录 RSS、FPS、丢帧、重连和错误率。不得修改阈值来适配失败数据。
+
+**进度（2026-11-24）**：30 分钟门 **PASS（6/6）**——期望 54000 帧（30 fps × 1800 s），实收 `frames_rx=53622`（99.3%，门槛 90%）、`fps_p05=29.19`、host RSS 2.61%、client RSS 4.35%、解码/组装/重连 0，阈值未改。**8 小时夜间门 `DEFERRED`**（解锁条件：30 分钟门连续通过 + 夜间窗口）。证据 `reports/evidence/p2-b5-longrun/20261124/README.md`。
 
 ## 5. P2-C Android 产品
 

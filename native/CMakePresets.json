@@ -1,0 +1,107 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "common-mingw-debug",
+      "displayName": "Windows MinGW Debug（common + 单测）",
+      "description": "与 build/native 同口径：Ninja + MinGW g++ + NYCDESK_WERROR=ON。",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/ci/common-mingw-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "NYCDESK_WERROR": "ON"
+      }
+    },
+    {
+      "name": "common-gcc-debug",
+      "displayName": "Linux GCC Debug（common + 单测）",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/ci/common-gcc-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_COMPILER": "g++",
+        "NYCDESK_WERROR": "ON"
+      }
+    },
+    {
+      "name": "common-clang-debug",
+      "displayName": "Linux Clang Debug（common + 单测）",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/ci/common-clang-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "NYCDESK_WERROR": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "common-mingw-debug",
+      "configurePreset": "common-mingw-debug"
+    },
+    {
+      "name": "common-gcc-debug",
+      "configurePreset": "common-gcc-debug"
+    },
+    {
+      "name": "common-clang-debug",
+      "configurePreset": "common-clang-debug"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "common-mingw-debug",
+      "configurePreset": "common-mingw-debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "stopOnFailure": false
+      }
+    },
+    {
+      "name": "common-gcc-debug",
+      "configurePreset": "common-gcc-debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "stopOnFailure": false
+      }
+    },
+    {
+      "name": "common-clang-debug",
+      "configurePreset": "common-clang-debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error",
+        "stopOnFailure": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+-- win_media: MSVC toolset 143 / Release / x64
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: D:/MyProg/NYCDesk/build/win_media
+[1/10] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\log\event.cpp.obj
+[2/10] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\session\host_runner.cpp.obj
+[3/10] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\session\client_runner.cpp.obj
+[4/10] Linking CXX static library nycdesk_common.lib
+[5/10] Linking CXX executable mf_decode_probe.exe
+[6/10] Linking CXX executable mf_encode_probe.exe
+[7/10] Linking CXX executable tls_deadline_probe.exe
+[8/10] Linking CXX executable win_capture_probe.exe
+[9/10] Linking CXX executable nycdesk_client.exe
+[10/10] Linking CXX executable nycdesk_host.exe

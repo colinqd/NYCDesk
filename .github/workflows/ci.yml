@@ -1,0 +1,199 @@
+name: CI
+
+# P2-B1：跨平台持续验证。
+#   门禁：协议无漂移 + 五道门禁 + 门禁自测 + 编码稳定性
+#   Linux：GCC / Clang 构建 native/common 并跑 CTest
+#   Windows：MinGW 构建 common + CTest；MSVC 构建 win_media（/W4 /WX）
+#   Go：信令服务器单测
+#   Flutter：analyze / test / Windows Debug 构建
+#
+# 测试报告以 artifact 形式上载（CTest JUnit XML 与各步骤日志）。
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  gates:
+    name: 协议与门禁
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 协议生成无漂移
+        shell: bash
+        run: python protocol/codegen/gen.py --check 2>&1 | tee gen-check.log
+      - name: 五道门禁
+        shell: bash
+        run: python tools/ci/runall.py 2>&1 | tee runall.log
+      - name: 门禁自测
+        shell: bash
+        run: python tools/ci/runall.py --selftest 2>&1 | tee selftest.log
+      - name: 门禁编码稳定性
+        shell: bash
+        run: python tools/test/ci_encoding_test.py 2>&1 | tee encoding.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gates-reports
+          path: |
+            gen-check.log
+            runall.log
+            selftest.log
+            encoding.log
+
+  native-linux:
+    name: Linux ${{ matrix.compiler }} native
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装构建工具
+        run: sudo apt-get update && sudo apt-get install -y ninja-build clang
+      - name: 配置
+        shell: bash
+        run: cmake --preset common-${{ matrix.compiler }}-debug 2>&1 | tee configure.log
+      - name: 构建
+        shell: bash
+        run: cmake --build --preset common-${{ matrix.compiler }}-debug 2>&1 | tee build.log
+      - name: CTest
+        shell: bash
+        run: ctest --preset common-${{ matrix.compiler }}-debug --output-junit ctest-junit.xml 2>&1 | tee ctest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-${{ matrix.compiler }}-native
+          path: |
+            native/configure.log
+            native/build.log
+            native/ctest.log
+            build/ci/common-${{ matrix.compiler }}-debug/ctest-junit.xml
+
+  native-windows-mingw:
+    name: Windows MinGW native
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - name: 配置
+        shell: msys2 {0}
+        run: cmake --preset common-mingw-debug
+      - name: 构建
+        shell: msys2 {0}
+        run: cmake --build --preset common-mingw-debug
+      - name: CTest
+        shell: msys2 {0}
+        run: ctest --preset common-mingw-debug --output-junit ctest-junit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-mingw-native
+          path: build/ci/common-mingw-debug/ctest-junit.xml
+
+  native-windows-msvc:
+    name: Windows MSVC win_media
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: native/win_media
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: 配置
+        shell: bash
+        run: cmake --preset win-media-msvc-release 2>&1 | tee configure.log
+      - name: 构建（/W4 /WX）
+        shell: bash
+        run: cmake --build --preset win-media-msvc-release 2>&1 | tee build.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-msvc-native
+          path: |
+            native/win_media/configure.log
+            native/win_media/build.log
+
+  go:
+    name: Go 信令服务器
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server/signaling
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/signaling/go.mod
+      - name: 构建
+        shell: bash
+        run: go build ./... 2>&1 | tee go-build.log
+      - name: 单测
+        shell: bash
+        run: go test ./... -count=1 2>&1 | tee go-test.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: go-test-reports
+          path: |
+            server/signaling/go-build.log
+            server/signaling/go-test.log
+
+  flutter:
+    name: Flutter 桌面 UI
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/desktop_ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.29.3"
+          channel: stable
+          cache: true
+      - name: 依赖
+        shell: bash
+        run: flutter pub get 2>&1 | tee pub-get.log
+      - name: analyze
+        shell: bash
+        run: flutter analyze 2>&1 | tee analyze.log
+      - name: test
+        shell: bash
+        run: flutter test --reporter expanded 2>&1 | tee flutter-test.log
+      - name: Windows Debug 构建
+        shell: bash
+        run: flutter build windows --debug 2>&1 | tee build-windows.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flutter-reports
+          path: |
+            apps/desktop_ui/pub-get.log
+            apps/desktop_ui/analyze.log
+            apps/desktop_ui/flutter-test.log
+            apps/desktop_ui/build-windows.log

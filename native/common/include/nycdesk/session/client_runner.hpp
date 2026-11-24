@@ -41,6 +41,10 @@ struct ClientConfig {
   bool save_frame_last{false};
   // 非空时与解码帧逐帧比较，打印 video_quality。
   std::string reference_bmp;
+
+  // 日志关联标识（如信令分配/客户端生成的会话号）。运行器只把它的 SHA-256 摘要
+  // 写进结构化日志，原文既不落盘也不进摘要行（P2-B2）。
+  std::string session_id;
 };
 
 // 返回 Ok = N 条全部按序收回；Timeout = 整轮超时；其余为致命错误。

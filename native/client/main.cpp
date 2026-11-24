@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -24,6 +25,7 @@
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/log/event.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
@@ -588,11 +590,18 @@ int main(int argc, char** argv) {
                 reply.device.device_id.c_str(), config.endpoint.host,
                 static_cast<unsigned>(config.endpoint.port), client.tls_version().c_str());
     std::fflush(stdout);
+    nycdesk::log::Event paired("signaling.paired");
+    paired.Role("client")
+        .Transport("tls")
+        .TlsVersion(client.tls_version())
+        .Count("port", config.endpoint.port);
+    nycdesk::log::EventSink(std::cout).Write(paired);
 
     // connect 只是把「这次会话选择了哪个设备」记到服务器；真正的会话仍是下面直连的那条 TCP。
     nycdesk::protocol::SignalingConnect connect{};
     connect.session_id = "nycdesk-sess-" +
                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    config.session_id = connect.session_id;
     connect.device_id = reply.device.device_id;
     nycdesk::protocol::SignalingConnectReply connect_reply{};
     if (!nycdesk::IsOk(client.Connect(connect, &connect_reply))) {
