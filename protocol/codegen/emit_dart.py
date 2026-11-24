@@ -237,7 +237,7 @@ def _emit_class(
         out.append("")
     for field in fields:
         requirement = "必填。" if field.required else "可选。"
-        out.append(f"  /// {field.name}（{field.type}）：{requirement}{field.doc}")
+        out.append(f"  /// `{field.name}`（`{field.type}`）：{requirement}{field.doc}")
         out.append(f"  final {dart_type(field.type)} {dart_ident(field.name)};")
         out.append("")
     out.append(f"  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。")

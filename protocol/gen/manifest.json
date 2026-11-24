@@ -2,8 +2,8 @@
   "error_count": 13,
   "files": {
     "apps/desktop_ui/lib/protocol/gen/errors_gen.dart": "30af21e037397338d631c0e86815b796df27d78491050cfc0302e2fc5f9ce148",
-    "apps/desktop_ui/lib/protocol/gen/messages_gen.dart": "ffa45dbb440e2043011bb7fea0185b52ffb9c46a13980af8152bacc13f4ff9f4",
-    "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart": "2ff7e9675f16e04e1142945f1d8abd8761da20680f3df0055217d52814307902",
+    "apps/desktop_ui/lib/protocol/gen/messages_gen.dart": "4f58259d8b3f5eb46a5731b6409f5e66f61b5329e8f7e5b99d613f568b63670d",
+    "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart": "e77726e2cd37a87d235024eb949b888662c3079f484e3f3944a28846554525c2",
     "native/common/include/nycdesk/errors_gen.hpp": "65f4d9cf450aa570ff2cc69243ea65257cb2a8aeb2d09dfe72e05bf0e696455c",
     "native/common/include/nycdesk/profiles_gen.hpp": "07cd880146ce5b69c90ee3b03ec66bbca94cb4a15757e119a954effe2adf1e2e",
     "native/common/include/nycdesk/protocol_codec_gen.hpp": "c56f83654048eed0e76c3efe87e790e563b5516b46db3c0138316440bd20deae",

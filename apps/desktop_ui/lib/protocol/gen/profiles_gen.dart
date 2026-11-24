@@ -22,27 +22,27 @@ class ProfileParams {
     required this.reqKeyframeOnGap,
   });
 
-  /// max_width（u16）。
+  /// `max_width`（`u16`）。
   final int maxWidth;
-  /// max_height（u16）。
+  /// `max_height`（`u16`）。
   final int maxHeight;
-  /// fps（u16）。
+  /// `fps`（`u16`）。
   final int fps;
-  /// bitrate_kbps（u32）。
+  /// `bitrate_kbps`（`u32`）。
   final int bitrateKbps;
-  /// codec_pref（list<string>）。
+  /// `codec_pref`（`list<string>`）。
   final List<String> codecPref;
-  /// chroma（enum:Chroma）。
+  /// `chroma`（`enum:Chroma`）。
   final Chroma chroma;
-  /// input_mode（enum:InputMode）。
+  /// `input_mode`（`enum:InputMode`）。
   final InputMode inputMode;
-  /// capture_default（string）。
+  /// `capture_default`（`string`）。
   final String captureDefault;
-  /// use_udp（bool）。
+  /// `use_udp`（`bool`）。
   final bool useUdp;
-  /// keyframe_interval（u16）。
+  /// `keyframe_interval`（`u16`）。
   final int keyframeInterval;
-  /// req_keyframe_on_gap（bool）。
+  /// `req_keyframe_on_gap`（`bool`）。
   final bool reqKeyframeOnGap;
 
   /// office profile 默认参数（P0：1080p30 可读可用）。

@@ -1,7 +1,15 @@
 # apps/desktop_ui — Flutter 桌面客户端（Win/Linux 主控 + 被控共用一套 Dart）
 
-**状态：BLOCKED（编译/运行）。本机无 Flutter、无 Dart SDK，因此 `flutter pub get`、`flutter build`、`dart analyze` 全部不可执行。**
-本阶段只交付 **Dart 源码（含协议生成物）**，不写 `pubspec.yaml`（一旦写入 `flutter pub get` 就会成为假通过的门禁）。
+**状态：S0 工具链就绪（2026-11-24）。** Flutter 3.29.3 / Dart 3.7.2 位于 `D:\flutter`，
+已生成 Windows 脚手架，`flutter analyze` 零问题，`flutter build windows --debug` 通过，
+空壳可启动。**业务界面（连接页/视频纹理/输入/托盘）仍未实现**，属 S1。
+
+```powershell
+cd apps/desktop_ui
+flutter analyze
+flutter build windows --debug
+# 产物：build\windows\x64\runner\Debug\nycdesk_desktop_ui.exe
+```
 
 ## 目录约定
 
@@ -20,8 +28,9 @@ apps/desktop_ui/lib/
 - 条件编译仅限托盘/安装/权限等少量 `Platform.isXxx`；出现超过 ~10 处需评审是否下沉 `native/common`。
 - Dart 侧不实现捕获/编码/注入，只通过契约 ①（`MediaEngine` IPC）调用原生。
 
-## 为什么 Dart 生成物不能在本机验证
+## 已验证与边界
 
-无 Dart 编译器 → 只能做文本/符号断言（`tools/ci/contract_check.py` 统计 `messageId` 数量与 `ProtocolErrorCode` 条目数）。
-**已知风险**：首次 `pub get` 可能出现类型名与 `dart:core` 冲突（例如 `Error`），因此生成器固定使用 `ProtocolErrorCode`、
-`ProfileId`、`Platform` 等无冲突命名；该风险在 P1 首次编译时用 `dart analyze` 收口。
+- 已验证：`flutter analyze` 零问题；Windows Debug 构建通过；空壳启动后持续运行 6 秒。
+- 未验证：Android 构建（`maven.google.com` 当前超时，S2 前需代理或镜像）；Linux 构建（P2）；业务 UI。
+- 生成物必须由 `python protocol/codegen/gen.py` 产出；手改 `lib/protocol/gen/` 会被 `gen --check` 拒绝。
+- 首次 `pub get` 的类型名冲突风险已排除：生成器使用 `ProtocolErrorCode` / `ProfileId` / `Platform` 等无冲突命名，`flutter analyze` 已通过。

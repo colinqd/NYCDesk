@@ -206,7 +206,7 @@ def emit_dart(schema: model.Schema) -> str:
     out.append("  });")
     out.append("")
     for name, type_text in model.PROFILE_FIELD_SPECS:
-        out.append(f"  /// {name}（{type_text}）。")
+        out.append(f"  /// `{name}`（`{type_text}`）。")
         out.append(f"  final {model.dart_type(type_text)} {model.dart_ident(name)};")
     out.append("")
     for profile_name in [n for n in model.PROFILE_NAMES if n in schema.profiles]:

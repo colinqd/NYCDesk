@@ -316,19 +316,19 @@ class Candidate {
     this.kind = '',
   });
 
-  /// addr（string）：必填。IPv4/IPv6 字面量或域名
+  /// `addr`（`string`）：必填。IPv4/IPv6 字面量或域名
   final String addr;
 
-  /// port（u16）：必填。UDP/TCP 端口
+  /// `port`（`u16`）：必填。UDP/TCP 端口
   final int port;
 
-  /// priority（u32）：可选。候选优先级，数值越大越优先
+  /// `priority`（`u32`）：可选。候选优先级，数值越大越优先
   final int priority;
 
-  /// proto（string）：可选。传输协议：udp / tcp
+  /// `proto`（`string`）：可选。传输协议：udp / tcp
   final String proto;
 
-  /// kind（string）：可选。候选类型：host / srflx / relay
+  /// `kind`（`string`）：可选。候选类型：host / srflx / relay
   final String kind;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -367,16 +367,16 @@ class DeviceInfo {
     this.capabilities = const <String>[],
   });
 
-  /// device_id（string）：必填。设备稳定标识
+  /// `device_id`（`string`）：必填。设备稳定标识
   final String deviceId;
 
-  /// pub_key（bytes）：可选。设备公钥（P1 起用于 PAKE 绑定）
+  /// `pub_key`（`bytes`）：可选。设备公钥（P1 起用于 PAKE 绑定）
   final List<int> pubKey;
 
-  /// profile（string）：可选。当前 profile 名（office / cad）
+  /// `profile`（`string`）：可选。当前 profile 名（office / cad）
   final String profile;
 
-  /// capabilities（list<string>）：可选。设备能力位
+  /// `capabilities`（`list<string>`）：可选。设备能力位
   final List<String> capabilities;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -419,25 +419,25 @@ class Hello {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 1;
 
-  /// version（u16）：必填。协议版本，当前为 protocol_version
+  /// `version`（`u16`）：必填。协议版本，当前为 protocol_version
   final int version;
 
-  /// platform（enum:Platform）：必填。对端平台
+  /// `platform`（`enum:Platform`）：必填。对端平台
   final Platform platform;
 
-  /// capabilities（list<string>）：可选。能力位字符串列表，如 h264 / clipboard / file
+  /// `capabilities`（`list<string>`）：可选。能力位字符串列表，如 h264 / clipboard / file
   final List<String> capabilities;
 
-  /// device_name（string）：可选。对端显示的设备名（人类可读）
+  /// `device_name`（`string`）：可选。对端显示的设备名（人类可读）
   final String deviceName;
 
-  /// device_id（string）：可选。稳定设备标识（与信令 register 同一 ID）
+  /// `device_id`（`string`）：可选。稳定设备标识（与信令 register 同一 ID）
   final String deviceId;
 
-  /// srp_client_A（bytes）：可选。SRP 客户端公钥 A（RFC 5054 2048 位组，定长 256B）；有 --code 时必填
+  /// `srp_client_A`（`bytes`）：可选。SRP 客户端公钥 A（RFC 5054 2048 位组，定长 256B）；有 --code 时必填
   final List<int> srpClientA;
 
-  /// srp_nonce（bytes）：可选。客户端一次性序号（8B 大端）：宿主用 64 位滑动窗口拒绝重放；有 --code 时必填
+  /// `srp_nonce`（`bytes`）：可选。客户端一次性序号（8B 大端）：宿主用 64 位滑动窗口拒绝重放；有 --code 时必填
   final List<int> srpNonce;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -482,22 +482,22 @@ class AuthChallenge {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 2;
 
-  /// method（string）：必填。认证方法：srp6a / pake / password
+  /// `method`（`string`）：必填。认证方法：srp6a / pake / password
   final String method;
 
-  /// salt（bytes）：必填。KDF 盐（base64 编码后进入 JSON）；SRP 固定 16B
+  /// `salt`（`bytes`）：必填。KDF 盐（base64 编码后进入 JSON）；SRP 固定 16B
   final List<int> salt;
 
-  /// iterations（u32）：必填。KDF 迭代次数（SRP 为 0：口令不经慢哈希）
+  /// `iterations`（`u32`）：必填。KDF 迭代次数（SRP 为 0：口令不经慢哈希）
   final int iterations;
 
-  /// nonce（bytes）：可选。一次性挑战随机数
+  /// `nonce`（`bytes`）：可选。一次性挑战随机数
   final List<int> nonce;
 
-  /// server_B（bytes）：可选。SRP 服务端公钥 B（定长 256B）；method=srp6a 时必填
+  /// `server_B`（`bytes`）：可选。SRP 服务端公钥 B（定长 256B）；method=srp6a 时必填
   final List<int> serverB;
 
-  /// group（string）：可选。SRP 组名，当前仅 rfc5054-2048
+  /// `group`（`string`）：可选。SRP 组名，当前仅 rfc5054-2048
   final String group;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -544,16 +544,16 @@ class AuthResponse {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 3;
 
-  /// device_id（string）：必填。主控端设备标识
+  /// `device_id`（`string`）：必填。主控端设备标识
   final String deviceId;
 
-  /// proof（bytes）：必填。PAKE/密码派生证明；SRP 时为 M1
+  /// `proof`（`bytes`）：必填。PAKE/密码派生证明；SRP 时为 M1
   final List<int> proof;
 
-  /// version（u16）：必填。主控端协议版本，用于 VERSION_UNSUPPORTED 判定
+  /// `version`（`u16`）：必填。主控端协议版本，用于 VERSION_UNSUPPORTED 判定
   final int version;
 
-  /// srp_nonce（bytes）：可选。与 hello.srp_nonce 逐字节一致（8B 大端）；method=srp6a 时必填
+  /// `srp_nonce`（`bytes`）：可选。与 hello.srp_nonce 逐字节一致（8B 大端）；method=srp6a 时必填
   final List<int> srpNonce;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -599,25 +599,25 @@ class Start {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 4;
 
-  /// session_id（string）：必填。会话标识（信令侧 connect 分配）
+  /// `session_id`（`string`）：必填。会话标识（信令侧 connect 分配）
   final String sessionId;
 
-  /// role（enum:Role）：必填。本端角色：Host 被控 / Client 主控
+  /// `role`（`enum:Role`）：必填。本端角色：Host 被控 / Client 主控
   final Role role;
 
-  /// profile（enum:ProfileId）：必填。性能 profile，仅此一处读取参数表
+  /// `profile`（`enum:ProfileId`）：必填。性能 profile，仅此一处读取参数表
   final ProfileId profile;
 
-  /// display_id（u32）：可选。目标显示器 ID，0 表示主屏
+  /// `display_id`（`u32`）：可选。目标显示器 ID，0 表示主屏
   final int displayId;
 
-  /// width（u16）：可选。期望画面宽（像素）
+  /// `width`（`u16`）：可选。期望画面宽（像素）
   final int width;
 
-  /// height（u16）：可选。期望画面高（像素）
+  /// `height`（`u16`）：可选。期望画面高（像素）
   final int height;
 
-  /// proof_m2（bytes）：可选。SRP 服务端证明 M2 = H(A | M1 | K)；配对码会话必填
+  /// `proof_m2`（`bytes`）：可选。SRP 服务端证明 M2 = H(A | M1 | K)；配对码会话必填
   final List<int> proofM2;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -669,34 +669,34 @@ class Config {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 5;
 
-  /// profile（enum:ProfileId）：必填。本配置来自哪个 profile
+  /// `profile`（`enum:ProfileId`）：必填。本配置来自哪个 profile
   final ProfileId profile;
 
-  /// max_width（u16）：可选。最大编码宽度
+  /// `max_width`（`u16`）：可选。最大编码宽度
   final int maxWidth;
 
-  /// max_height（u16）：可选。最大编码高度
+  /// `max_height`（`u16`）：可选。最大编码高度
   final int maxHeight;
 
-  /// fps（u16）：可选。目标帧率
+  /// `fps`（`u16`）：可选。目标帧率
   final int fps;
 
-  /// bitrate_kbps（u32）：可选。目标码率（kbps，CBR）
+  /// `bitrate_kbps`（`u32`）：可选。目标码率（kbps，CBR）
   final int bitrateKbps;
 
-  /// codec（enum:Codec）：可选。首选编码器
+  /// `codec`（`enum:Codec`）：可选。首选编码器
   final Codec codec;
 
-  /// chroma（enum:Chroma）：可选。色度采样（CAD 可选 4:4:4）
+  /// `chroma`（`enum:Chroma`）：可选。色度采样（CAD 可选 4:4:4）
   final Chroma chroma;
 
-  /// input_mode（enum:InputMode）：可选。输入模式：绝对坐标 / 相对鼠标
+  /// `input_mode`（`enum:InputMode`）：可选。输入模式：绝对坐标 / 相对鼠标
   final InputMode inputMode;
 
-  /// use_udp（bool）：可选。媒体是否走 UDP（false 表示 TCP 承载）
+  /// `use_udp`（`bool`）：可选。媒体是否走 UDP（false 表示 TCP 承载）
   final bool useUdp;
 
-  /// keyframe_interval（u16）：可选。关键帧间隔（帧数）
+  /// `keyframe_interval`（`u16`）：可选。关键帧间隔（帧数）
   final int keyframeInterval;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -753,40 +753,40 @@ class Input {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 6;
 
-  /// kind（enum:InputKind）：必填。输入事件类型
+  /// `kind`（`enum:InputKind`）：必填。输入事件类型
   final InputKind kind;
 
-  /// seq（u32）：必填。单调递增序号，用于乱序丢弃
+  /// `seq`（`u32`）：必填。单调递增序号，用于乱序丢弃
   final int seq;
 
-  /// x（i32）：可选。绝对坐标 X（物理像素，允许负值：左副屏）
+  /// `x`（`i32`）：可选。绝对坐标 X（物理像素，允许负值：左副屏）
   final int x;
 
-  /// y（i32）：可选。绝对坐标 Y（物理像素，允许负值：上副屏）
+  /// `y`（`i32`）：可选。绝对坐标 Y（物理像素，允许负值：上副屏）
   final int y;
 
-  /// dx（i32）：可选。相对位移 X
+  /// `dx`（`i32`）：可选。相对位移 X
   final int dx;
 
-  /// dy（i32）：可选。相对位移 Y
+  /// `dy`（`i32`）：可选。相对位移 Y
   final int dy;
 
-  /// button（enum:MouseButton）：可选。鼠标键（kind=MouseButton 时有效）
+  /// `button`（`enum:MouseButton`）：可选。鼠标键（kind=MouseButton 时有效）
   final MouseButton button;
 
-  /// down（bool）：可选。按下为 true，抬起为 false
+  /// `down`（`bool`）：可选。按下为 true，抬起为 false
   final bool down;
 
-  /// wheel（i16）：可选。滚轮增量（120 的倍数）
+  /// `wheel`（`i16`）：可选。滚轮增量（120 的倍数）
   final int wheel;
 
-  /// scan_code（u16）：可选。键盘扫描码（kind=Key 时有效）
+  /// `scan_code`（`u16`）：可选。键盘扫描码（kind=Key 时有效）
   final int scanCode;
 
-  /// modifiers（u16）：可选。修饰键位掩码：Ctrl/Alt/Shift/Meta
+  /// `modifiers`（`u16`）：可选。修饰键位掩码：Ctrl/Alt/Shift/Meta
   final int modifiers;
 
-  /// display_id（u32）：可选。坐标所属显示器 ID
+  /// `display_id`（`u32`）：可选。坐标所属显示器 ID
   final int displayId;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -837,10 +837,10 @@ class KeyframeRequest {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 7;
 
-  /// reason（enum:KeyframeReason）：必填。请求原因
+  /// `reason`（`enum:KeyframeReason`）：必填。请求原因
   final KeyframeReason reason;
 
-  /// frame_id（u32）：可选。触发请求的帧号，0 表示未知
+  /// `frame_id`（`u32`）：可选。触发请求的帧号，0 表示未知
   final int frameId;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -877,28 +877,28 @@ class Stats {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 8;
 
-  /// fps（u16）：可选。实测帧率
+  /// `fps`（`u16`）：可选。实测帧率
   final int fps;
 
-  /// bitrate_kbps（u32）：可选。实测码率
+  /// `bitrate_kbps`（`u32`）：可选。实测码率
   final int bitrateKbps;
 
-  /// rtt_ms（u16）：可选。往返时延
+  /// `rtt_ms`（`u16`）：可选。往返时延
   final int rttMs;
 
-  /// frame_gap_p95_ms（u16）：可选。帧间隔 p95
+  /// `frame_gap_p95_ms`（`u16`）：可选。帧间隔 p95
   final int frameGapP95Ms;
 
-  /// dropped_frames（u32）：可选。累计丢帧数
+  /// `dropped_frames`（`u32`）：可选。累计丢帧数
   final int droppedFrames;
 
-  /// ladder_level（u8）：可选。当前捕获阶梯级别（0=WGC 显示器 … 3=GDI）
+  /// `ladder_level`（`u8`）：可选。当前捕获阶梯级别（0=WGC 显示器 … 3=GDI）
   final int ladderLevel;
 
-  /// black_frames（u32）：可选。累计判定黑帧数
+  /// `black_frames`（`u32`）：可选。累计判定黑帧数
   final int blackFrames;
 
-  /// misses（u8）：可选。连续未收到心跳次数
+  /// `misses`（`u8`）：可选。连续未收到心跳次数
   final int misses;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -941,10 +941,10 @@ class Bye {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 9;
 
-  /// code（string）：可选。结束原因码，取值见 errors.toml 的 ErrorCode
+  /// `code`（`string`）：可选。结束原因码，取值见 errors.toml 的 ErrorCode
   final String code;
 
-  /// reason（string）：可选。人类可读原因
+  /// `reason`（`string`）：可选。人类可读原因
   final String reason;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -977,16 +977,16 @@ class ProtocolError {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 10;
 
-  /// code（string）：必填。ErrorCode 字符串，取值见 errors.toml
+  /// `code`（`string`）：必填。ErrorCode 字符串，取值见 errors.toml
   final String code;
 
-  /// message（string）：可选。人类可读补充说明
+  /// `message`（`string`）：可选。人类可读补充说明
   final String message;
 
-  /// retry_after_ms（u32）：可选。建议重试间隔（RATE_LIMITED 必填）
+  /// `retry_after_ms`（`u32`）：可选。建议重试间隔（RATE_LIMITED 必填）
   final int retryAfterMs;
 
-  /// fatal（bool）：可选。是否终止会话
+  /// `fatal`（`bool`）：可选。是否终止会话
   final bool fatal;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -1027,19 +1027,19 @@ class SignalingRegister {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 101;
 
-  /// device_id（string）：必填。设备稳定标识
+  /// `device_id`（`string`）：必填。设备稳定标识
   final String deviceId;
 
-  /// pub_key（bytes）：必填。设备公钥（P1 起用于 PAKE 绑定）
+  /// `pub_key`（`bytes`）：必填。设备公钥（P1 起用于 PAKE 绑定）
   final List<int> pubKey;
 
-  /// candidates（list<Candidate>）：可选。本机候选地址列表
+  /// `candidates`（`list<Candidate>`）：可选。本机候选地址列表
   final List<Candidate> candidates;
 
-  /// capabilities（list<string>）：可选。设备能力位
+  /// `capabilities`（`list<string>`）：可选。设备能力位
   final List<String> capabilities;
 
-  /// profile（string）：可选。当前 profile 名（office / cad）
+  /// `profile`（`string`）：可选。当前 profile 名（office / cad）
   final String profile;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -1082,10 +1082,10 @@ class SignalingLookup {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 102;
 
-  /// code（string）：必填。6 位数字配对码
+  /// `code`（`string`）：必填。6 位数字配对码
   final String code;
 
-  /// requester_addr（string）：可选。请求方地址，用于限流与审计
+  /// `requester_addr`（`string`）：可选。请求方地址，用于限流与审计
   final String requesterAddr;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -1120,13 +1120,13 @@ class SignalingConnect {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 103;
 
-  /// session_id（string）：必填。会话标识
+  /// `session_id`（`string`）：必填。会话标识
   final String sessionId;
 
-  /// device_id（string）：可选。目标设备标识
+  /// `device_id`（`string`）：可选。目标设备标识
   final String deviceId;
 
-  /// remote_addr（string）：可选。对端观测到的公网地址
+  /// `remote_addr`（`string`）：可选。对端观测到的公网地址
   final String remoteAddr;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -1166,22 +1166,22 @@ class SignalingCandidate {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 104;
 
-  /// session_id（string）：必填。会话标识
+  /// `session_id`（`string`）：必填。会话标识
   final String sessionId;
 
-  /// addr（string）：必填。候选地址
+  /// `addr`（`string`）：必填。候选地址
   final String addr;
 
-  /// port（u16）：必填。候选端口
+  /// `port`（`u16`）：必填。候选端口
   final int port;
 
-  /// proto（string）：可选。udp / tcp
+  /// `proto`（`string`）：可选。udp / tcp
   final String proto;
 
-  /// kind（string）：可选。host / srflx / relay
+  /// `kind`（`string`）：可选。host / srflx / relay
   final String kind;
 
-  /// priority（u32）：可选。候选优先级
+  /// `priority`（`u32`）：可选。候选优先级
   final int priority;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -1229,19 +1229,19 @@ class SignalingRelay {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 105;
 
-  /// session_id（string）：必填。会话标识
+  /// `session_id`（`string`）：必填。会话标识
   final String sessionId;
 
-  /// addr（string）：必填。中继地址
+  /// `addr`（`string`）：必填。中继地址
   final String addr;
 
-  /// port（u16）：必填。中继端口
+  /// `port`（`u16`）：必填。中继端口
   final int port;
 
-  /// token（string）：必填。中继鉴权令牌，短时有效
+  /// `token`（`string`）：必填。中继鉴权令牌，短时有效
   final String token;
 
-  /// expires_at_ms（u64）：可选。过期时间（Unix 毫秒）
+  /// `expires_at_ms`（`u64`）：可选。过期时间（Unix 毫秒）
   final int expiresAtMs;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -1287,10 +1287,10 @@ class SignalingPing {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 106;
 
-  /// nonce（u64）：必填。回显用随机数
+  /// `nonce`（`u64`）：必填。回显用随机数
   final int nonce;
 
-  /// sent_at_ms（u64）：可选。发送时间（Unix 毫秒），用于 RTT 估算
+  /// `sent_at_ms`（`u64`）：可选。发送时间（Unix 毫秒），用于 RTT 估算
   final int sentAtMs;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -1322,13 +1322,13 @@ class SignalingError {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 107;
 
-  /// code（string）：必填。ErrorCode 字符串，取值见 errors.toml
+  /// `code`（`string`）：必填。ErrorCode 字符串，取值见 errors.toml
   final String code;
 
-  /// message（string）：可选。人类可读补充说明
+  /// `message`（`string`）：可选。人类可读补充说明
   final String message;
 
-  /// retry_after_ms（u32）：可选。建议重试间隔（RATE_LIMITED 必填）
+  /// `retry_after_ms`（`u32`）：可选。建议重试间隔（RATE_LIMITED 必填）
   final int retryAfterMs;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -1365,13 +1365,13 @@ class SignalingRegisterReply {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 108;
 
-  /// device_id（string）：必填。服务器确认的设备标识（与请求一致）
+  /// `device_id`（`string`）：必填。服务器确认的设备标识（与请求一致）
   final String deviceId;
 
-  /// pair_code（string）：必填。一次性 6 位数字配对码
+  /// `pair_code`（`string`）：必填。一次性 6 位数字配对码
   final String pairCode;
 
-  /// expires_at_ms（u64）：可选。配对码过期时间（Unix 毫秒）
+  /// `expires_at_ms`（`u64`）：可选。配对码过期时间（Unix 毫秒）
   final int expiresAtMs;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -1411,13 +1411,13 @@ class SignalingLookupReply {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 109;
 
-  /// device（DeviceInfo）：必填。被控设备公开信息（不含 addr / last_seen）
+  /// `device`（`DeviceInfo`）：必填。被控设备公开信息（不含 addr / last_seen）
   final DeviceInfo device;
 
-  /// candidates（list<Candidate>）：可选。被控设备候选地址列表
+  /// `candidates`（`list<Candidate>`）：可选。被控设备候选地址列表
   final List<Candidate> candidates;
 
-  /// expires_at_ms（u64）：可选。配对码/绑定过期时间（Unix 毫秒）
+  /// `expires_at_ms`（`u64`）：可选。配对码/绑定过期时间（Unix 毫秒）
   final int expiresAtMs;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -1450,10 +1450,10 @@ class SignalingConnectReply {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 110;
 
-  /// session_id（string）：必填。服务器确认的会话标识
+  /// `session_id`（`string`）：必填。服务器确认的会话标识
   final String sessionId;
 
-  /// device_id（string）：可选。会话绑定的被控设备标识
+  /// `device_id`（`string`）：可选。会话绑定的被控设备标识
   final String deviceId;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -1486,7 +1486,7 @@ class SignalingCandidateReply {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 111;
 
-  /// session_id（string）：必填。会话标识
+  /// `session_id`（`string`）：必填。会话标识
   final String sessionId;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
@@ -1519,13 +1519,13 @@ class SignalingPingReply {
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 112;
 
-  /// nonce（u64）：必填。回显请求的 nonce（必须逐字节相同）
+  /// `nonce`（`u64`）：必填。回显请求的 nonce（必须逐字节相同）
   final int nonce;
 
-  /// sent_at_ms（u64）：可选。回显请求的发送时间（Unix 毫秒）
+  /// `sent_at_ms`（`u64`）：可选。回显请求的发送时间（Unix 毫秒）
   final int sentAtMs;
 
-  /// server_at_ms（u64）：可选。服务器处理时间（Unix 毫秒），用于单向延迟估算
+  /// `server_at_ms`（`u64`）：可选。服务器处理时间（Unix 毫秒），用于单向延迟估算
   final int serverAtMs;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。

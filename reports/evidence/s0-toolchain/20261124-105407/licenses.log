@@ -1,0 +1,11 @@
+﻿sdkmanager.bat : Warning: This version only understands SDK XML versions up to 3 but an SDK XML file of version 4 was e
+ncountered. This can happen if you use versions of Android Studio and the command-line tools that were released at diff
+erent times.
+所在位置 行:15 字符: 2301
++ ...  { 'y' }) | & "$sdk\cmdline-tools\latest\bin\sdkmanager.bat" --licens ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Warning: This v...ifferent times.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+All SDK package licenses accepted.
+

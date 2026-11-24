@@ -650,3 +650,17 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - 新增判别性用例 `channel_full_rx_queue_is_not_a_dead_link`（队列 1、塞 2 条、30s 不消费）：移除修复时 9 处断言失败，恢复后 16/16 通过。
 - ctest **25/25**、runall 5/5（dup 3750/230160、secret 0）、MSVC 零告警；证据 `reports/evidence/r12-backpressure/20261124-104537/`。
 - 送审包 R-12 记为已修；剩余 R-10（TOFU 未接入）、R-11（TLS 分片）仍待评审裁定。本批未提交。
+## 33. 2026-11-24 10:54 S0 工具链就绪（Flutter/Android）— **执行体自述，lead 已核**
+
+- Flutter 3.29.3（`D:\flutter`）+ Android SDK（platforms 33–36.1、build-tools 33–37、NDK 26/27）+ cmdline-tools 19.0；`sdkmanager --licenses` 全部接受；用户级 `ANDROID_HOME`/`JAVA_HOME`/`Path` 已配置。
+- `apps/desktop_ui` 生成 Windows 脚手架：`flutter analyze` 零问题、`flutter test` 1/1、`flutter build windows --debug` 通过、空壳启动 6s 存活。
+- 生成器注释把类型放进反引号（消除 6 条 `unintended_html_in_doc_comment`），`protocol/codegen/gen.py` 重生成；`gen --check` 通过。
+- dup：`windows/flutter/ephemeral/**`、`.dart_tool/**` 属 Flutter 生成物，加入 `rules.toml` 排除（阈值 3%/4000 未改）；dup 3750/4000。
+- 风险：`maven.google.com` 超时，Android 构建（S2）前需代理或镜像；本机为 Win11，1809 结论仍以 `.92` 为准。
+- 证据 `reports/evidence/s0-toolchain/20261124-105407/`；业务 UI 未做（S1），本批未提交。
+### 22.8 11:00 检查点：S0 工具链就绪 + 三个执行体提交（10:46/10:50）
+- **Flutter/Android 工具链 S0 通过**（`reports/evidence/s0-toolchain/20261124-105407/`）：`flutter pub get`（离线缓存）、`analyze` 0 问题、`test` 1/1、`build windows --debug` 通过、空壳启动存活；用户级 `ANDROID_HOME/JAVA_HOME/Path` 已写入（需知悉，可逆）。
+- **三个提交**（均由执行体以 `lead` 身份提交，未按 D-044 用自己身份）：`ca2a101`（E9 内部预审 + R-10..R-13 登记）、`53fe0d4`（r13：暴露 move 投递失败 + M1 不匹配时清零 SRP 密钥）、`aed178a`（r12：rx 背压期间不误判链路死亡 + 判别性用例）。lead 复核：`gen --check` 通过、dup **3750/4000**、`ctest -R '^channel$'` PASS。
+- **代码生成器**：仅把 Dart doc 注释里的类型加反引号（修 6 条 `unintended_html_in_doc_comment`），重生成 + `gen --check` 通过 → 属无行为变更。
+- **规则**：`rules.toml` 增加 `**/windows/flutter/ephemeral/**`、`**/.dart_tool/**` 排除（阈值未动）；`windows/.gitignore` 已忽略 ephemeral，提交不会带入 DLL/PDB。
+- 遗留：E9 送审包 R-10（TOFU 未接入）、R-11（TLS 分片）待评审裁定；S1 业务 UI 未做；Android APK 仍 P2。
