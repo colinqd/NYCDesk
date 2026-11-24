@@ -73,7 +73,7 @@
 | R-10 | pin_store TOFU 未接入产品：当前 pin 由 `--tls-pin` 显式传入；DPAPI 与「目录仅本用户可写」属 IPC 落地目标态（T-4/§4.4） | **口径已修（2026-11-24）**；代码未接 | 评审方裁定「模块就绪、产品未接」是否可接受；G2 前给出接入计划 |
 | R-11 | TLS 记录读取未做分片缓冲：`Channel` 把 recv 超时设为 0，`ReadRecord` 先读 5 字节头再读体，体未到即返回 false 并丢弃已读头（`channel.cpp:52`、`tls_schannel.cpp:107-121`） | **未修（内部预审发现）** | 长跑/大帧可能错帧；评审方裁定是否 G1 前必修（建议 G1 前补缓冲 + 分片回归） |
 | R-12 | rx 队列满时停止读（背压），但存活判定按「收到字节」计时（`channel.cpp:255-256`、`148-154`） | **未修（内部预审发现）** | 慢消费者可能被误判链死并重连；评审方裁定是否接受 |
-| R-13 | `InputPipeline::Flush()` 吞掉 `DeliverPendingMove()` 错误（`input_pipeline.cpp:205`）；SRP M1 不匹配时仍写出 `session_key`（`srp6a.cpp:830-837`，调用方必须 gate `ok`） | **未修（内部预审发现）** | 前者可能使点击落在旧坐标；后者依赖调用方纪律。评审方裁定处置优先级 |
+| R-13 | `InputPipeline::Flush()` 吞掉 `DeliverPendingMove()` 错误（`input_pipeline.cpp:205`）；SRP M1 不匹配时仍写出 `session_key`（`srp6a.cpp:830-837`，调用方必须 gate `ok`） | **已修（2026-11-24，R-13）**：`Flush()` 返回 `Status` 并新增 `delivery_errors`；移动失败时**不注入**后续 Button/Wheel/Key（ReleaseAll 仍执行）；SRP 失败时 `session_key`/`proof_m2` 清零。证据 `reports/evidence/r13-failure-semantics/20261124-103829/`（ctest 25/25、runall 5/5、MSVC 零告警） | 评审方确认「失败即报错、不点旧坐标」语义可接受 |
 
 ## 5. 评审问题清单（需逐条书面回答）
 

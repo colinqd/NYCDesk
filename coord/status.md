@@ -636,3 +636,10 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - 新增风险 R-10（pin 仍 `--tls-pin`、TOFU 未接入）、R-11（TLS 记录分片未缓冲，`channel.cpp:52` + `tls_schannel.cpp:107-121`）、R-12（队列满停读但按收到字节判存活）、R-13（`Flush()` 吞错；SRP M1 失败仍写 session_key）。**四项均未修**，交评审人裁定是否 G1 前必修。
 - 证据 `reports/evidence/e9-pre-review/20261124-103529/README.md`（已核一致项也一并记录）。
 - G1 口径不变：E9 与 P1-8 签字仍未完成，不代签、不记绿。本批改动未提交。
+## 31. 2026-11-24 10:38 R-13 失败语义修复
+
+- `InputPipeline::Flush()` 改为返回 `Status`，新增 `InputStats.delivery_errors`；移动下发失败时**不注入**后续 Button/Wheel/Key（ReleaseAll 仍执行），host 打印 `移动下发失败`。
+- `SrpServerFinish` 在 M1 不匹配时清零 `session_key`/`proof_m2`（纵深防御，`srp_handshake.cpp` 本就 gate `matched`）。
+- 新增 4 例测试（点击被阻断 / Flush 报错一次 / ReleaseAll 不受阻 / SRP 失败全零）；ctest **25/25**、runall 5/5（dup 3750/229810、secret 0）、MSVC 零告警。
+- 证据 `reports/evidence/r13-failure-semantics/20261124-103829/`；送审包 R-13 记为已修。R-10/R-11/R-12 仍未修，待评审裁定。
+- 本批改动未提交。

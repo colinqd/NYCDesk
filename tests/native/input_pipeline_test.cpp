@@ -59,7 +59,7 @@ class FakeInputBackend final : public InputBackend {
     call.u = point.u;
     call.v = point.v;
     calls.push_back(call);
-    return Status::Ok;
+    return fail_absolute;
   }
 
   Status MouseRelative(RelDelta delta) override {
@@ -105,10 +105,13 @@ class FakeInputBackend final : public InputBackend {
     Call call;
     call.kind = Call::Kind::ReleaseAll;
     calls.push_back(call);
-    return Status::Ok;
+    return fail_release_all;
   }
 
   std::vector<Call> calls;
+  // 注入失败用；默认 Ok。
+  Status fail_absolute{Status::Ok};
+  Status fail_release_all{Status::Ok};
 };
 
 Input MakeMove(std::uint32_t seq, std::int32_t x, std::int32_t y) {
@@ -297,6 +300,52 @@ TEST(input_pipeline_flushes_move_before_button) {
   CHECK_EQ(backend.calls.size(), std::size_t{2});
   CHECK_EQ(backend.calls[0].kind, Call::Kind::Absolute);
   CHECK_EQ(backend.calls[1].kind, Call::Kind::Button);
+}
+
+// 移动下发失败必须显式返回错误，不能静默；随后的点击也不能发出去（R-13）。
+TEST(input_pipeline_move_failure_blocks_following_click) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+  backend.fail_absolute = Status::IoError;
+
+  CHECK_EQ(pipeline.Apply(MakeMove(1, 5000, 5000)), Status::Ok);  // 只入 pending
+  CHECK_EQ(pipeline.Apply(MakeButton(2, MouseButton::Left, true)), Status::IoError);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{1});  // 只尝试了移动，没有点击
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Absolute);
+  CHECK_EQ(pipeline.stats().delivery_errors, std::uint64_t{1});
+  CHECK_EQ(pipeline.stats().applied, std::uint64_t{0});
+}
+
+// Flush 不再吞错：失败一次返回一次错误，且 pending 不会重复下发。
+TEST(input_pipeline_flush_reports_move_failure) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+  backend.fail_absolute = Status::IoError;
+
+  CHECK_EQ(pipeline.Apply(MakeMove(1, 5000, 5000)), Status::Ok);
+  CHECK_EQ(pipeline.Flush(), Status::IoError);
+  CHECK_EQ(pipeline.Flush(), Status::Ok);
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+  CHECK_EQ(pipeline.stats().delivery_errors, std::uint64_t{1});
+}
+
+// ReleaseAll 是安全动作：即使挂起移动失败也必须释放。
+TEST(input_pipeline_release_all_survives_move_failure) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+  backend.fail_absolute = Status::IoError;
+
+  CHECK_EQ(pipeline.Apply(MakeMove(1, 5000, 5000)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeReleaseAll(2)), Status::Ok);
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Absolute);
+  CHECK_EQ(backend.calls[1].kind, Call::Kind::ReleaseAll);
+  CHECK_EQ(pipeline.stats().release_all_count, std::uint64_t{1});
+  CHECK_EQ(pipeline.stats().delivery_errors, std::uint64_t{1});
 }
 
 // 未知 kind 不能猜语义：拒收 + rejected++。

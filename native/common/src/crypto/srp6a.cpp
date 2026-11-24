@@ -832,6 +832,11 @@ Status SrpServerFinish(void* state, ByteSpan client_A, ByteSpan client_m1,
 
   StoreHash(key, session_key);
   StoreHash(m2, proof_m2);
+  if (!matched) {
+    // 认证失败不得把会话密钥/服务端证明交给调用方（R-13）：清零，结果只看 *ok。
+    SecureZero(session_key, 32);
+    SecureZero(proof_m2, 32);
+  }
   server->finished = true;
   *ok = matched;
   return Status::Ok;

@@ -111,7 +111,12 @@ Status InputPipeline::Apply(const protocol::Input& in) {
       return ApplyMove(in);
 
     case protocol::InputKind::MouseButton: {
-      Flush();  // 先落地挂起的移动，保证「移到目标点再点击」的顺序
+      // 先落地挂起的移动，保证「移到目标点再点击」的顺序；移动失败就不点击，
+      // 否则按钮会作用在旧坐标上（见 R-13）。
+      const Status flushed = DeliverPendingMove();
+      if (!IsOk(flushed)) {
+        return flushed;
+      }
       if (in.button == protocol::MouseButton::None) {
         ++stats_.rejected;
         return Status::InvalidArgument;
@@ -124,7 +129,10 @@ Status InputPipeline::Apply(const protocol::Input& in) {
     }
 
     case protocol::InputKind::MouseWheel: {
-      Flush();
+      const Status flushed = DeliverPendingMove();
+      if (!IsOk(flushed)) {
+        return flushed;
+      }
       const Status status = backend_.MouseWheel(in.wheel);
       if (IsOk(status)) {
         ++stats_.applied;
@@ -138,7 +146,10 @@ Status InputPipeline::Apply(const protocol::Input& in) {
         ++stats_.rejected;
         return Status::InvalidArgument;
       }
-      Flush();
+      const Status flushed = DeliverPendingMove();
+      if (!IsOk(flushed)) {
+        return flushed;
+      }
       const Status status = backend_.Key(in.scan_code, in.down, ToModifiers(in.modifiers));
       if (IsOk(status)) {
         ++stats_.applied;
@@ -147,7 +158,8 @@ Status InputPipeline::Apply(const protocol::Input& in) {
     }
 
     case protocol::InputKind::ReleaseAll: {
-      Flush();
+      // 安全动作：挂起移动下发失败也必须释放按键；失败已计入 delivery_errors。
+      (void)DeliverPendingMove();
       const Status status = backend_.ReleaseAll();
       if (IsOk(status)) {
         ++stats_.applied;
@@ -198,11 +210,13 @@ Status InputPipeline::DeliverPendingMove() {
   }
   if (IsOk(status)) {
     ++stats_.applied;
+  } else {
+    ++stats_.delivery_errors;
   }
   return status;
 }
 
-void InputPipeline::Flush() { (void)DeliverPendingMove(); }
+Status InputPipeline::Flush() { return DeliverPendingMove(); }
 
 Status InputPipeline::ReleaseAll(ReleaseReason why) {
   // 释放语义 = 结束输入：挂起的移动直接丢弃，避免「焦点已丢失还把光标挪走」。

@@ -16,7 +16,7 @@
 | 分类 | 项 | 口径 |
 |---|---|---|
 | **达成（有原始证据）** | E1–E8；P1-1/2/3/5/6/11；A1–A5 | 见下方表 A/表 B；A4 与 E7-1809 于 2026-11-24 由跨机/真机证据关闭 |
-| **BLOCKED-EXTERNAL** | E9 外部安全评审签字、E9 IPC 预研过审、P1-8 真实注入**签字** | 送审材料已落盘（`reports/e9-security-review-package.md`、`docs/service-ipc-preprint.md`），仍缺外部评审方排期/签字与人在场确认；本轮不代签、不记绿。内部红队预审已于 2026-11-24 完成：pin_store 未接产品/DPAPI 范围两处口径已修；R-10（未接入）与 R-11..R-13（代码）列为待评审裁定的风险 |
+| **BLOCKED-EXTERNAL** | E9 外部安全评审签字、E9 IPC 预研过审、P1-8 真实注入**签字** | 送审材料已落盘（`reports/e9-security-review-package.md`、`docs/service-ipc-preprint.md`），仍缺外部评审方排期/签字与人在场确认；本轮不代签、不记绿。内部红队预审已于 2026-11-24 完成：pin_store 未接产品/DPAPI 范围两处口径已修；R-13（失败语义）已修并取证；R-10（未接入）与 R-11/R-12（TLS 分片、背压判活）列为待评审裁定的风险 |
 | **P2 未验证（不计入 G1）** | Linux、30 分钟长稳、Flutter 桌面壳、产品 APK、P1-9 结构化观测、硬编 | 按 D-005/§12 裁决推迟；不得写成通过 |
 | **部分保留** | P1-4 自研原语待 E9 评审、verifier 接入需产品决策、P1-10 30min 长稳（P2） | pin ACL/原子写/首连锁与 verifier 存储已于 2026-11-24 落地；E6 的「对端不读」已在 channel 级注入覆盖（2026-11-24）；不阻塞 G1，但不得记全绿 |
 
@@ -67,7 +67,7 @@
 
 | 项 | 内容 | 状态 |
 |---|---|---|
-| **E9 外部安全评审** | 评审方/窗口/范围落纸，范围 `crypto/`+`transport/`（含 1.2-legacy 路径） | 🟡 评审包已落盘（`reports/e9-security-review-package.md`），内部预审 2026-11-24 完成（R-10..R-13 待裁定），待评审方排期签字 |
+| **E9 外部安全评审** | 评审方/窗口/范围落纸，范围 `crypto/`+`transport/`（含 1.2-legacy 路径） | 🟡 评审包已落盘（`reports/e9-security-review-package.md`），内部预审 2026-11-24 完成（R-13 已修，R-10/R-11/R-12 待裁定），待评审方排期签字 |
 | **E9 IPC 预研文档** | 服务/凭据 IPC 预研过审 | 🟡 预研稿已落盘（`docs/service-ipc-preprint.md`：威胁模型 + ACL/认证轮廓 + 8 个未决问题），待过审 |
 | **P1-8 真实注入** | 去 `--echo-only` 真实 `SendInput`，须无人使用且在人在场时执行 | 🟡 已取证（04 点位 + F24，`p1-8-sendinput/README-20261124.md`），签字待人工 |
 | **A4 `.92` 跨机轮** | 本机 host 47777 ← `.92` client（避开 `.92` 入站）；media/input 由 `tools/lan-test/a4-cross-runner.ps1` 跑，SRP good/bad 为直连取证 | ✅ 2026-11-24 完成 |

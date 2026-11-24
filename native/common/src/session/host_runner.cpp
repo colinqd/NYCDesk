@@ -492,7 +492,11 @@ Status RunHost(const HostConfig& config) {
     }
     // 宿主没有渲染帧循环，按消息处理节奏 Flush 最接近「每条输入尽快生效」；
     // 同一 tick 内的多条移动仍由 pipeline 合并（合并逻辑不在本层）。
-    pipeline.Flush();
+    const Status flushed = pipeline.Flush();
+    if (!IsOk(flushed)) {
+      // 移动没落地：不能当成成功，后续按键/点击已被 pipeline 拦下。
+      std::fprintf(stderr, "host: 移动下发失败（%s）\n", StatusName(flushed));
+    }
     if (config.echo) {
       // 解码后再编码：这一来一回就是 P1-3 要验的"协议闭环"。
       const std::string encoded = protocol::EncodeInput(input);

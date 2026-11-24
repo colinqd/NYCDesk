@@ -351,6 +351,13 @@ TEST(srp6a_wrong_password_is_rejected) {
   CHECK(!outputs.client_m2_ok);
   CHECK(std::memcmp(outputs.client_key.data(), outputs.server_key.data(),
                     outputs.client_key.size()) != 0);
+  // 认证失败时服务端不得交出会话密钥/证明：两者必须全零（R-13）。
+  for (std::uint8_t byte : outputs.server_key) {
+    CHECK_EQ(byte, 0);
+  }
+  for (std::uint8_t byte : outputs.server_m2) {
+    CHECK_EQ(byte, 0);
+  }
 }
 
 TEST(srp6a_tampered_server_B_is_rejected) {

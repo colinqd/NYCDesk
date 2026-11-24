@@ -48,6 +48,9 @@ struct InputStats {
   std::uint64_t merged_moves{};
   std::uint64_t rejected{};
   std::uint64_t release_all_count{};
+  // 挂起移动下发失败次数（UIPI/桌面切换等）。失败会阻止随后的点击/滚轮/按键，
+  // 避免「移动没生效但按钮照发」导致点击落在旧坐标。
+  std::uint64_t delivery_errors{};
 };
 
 enum class ReleaseReason : std::uint8_t {
@@ -67,7 +70,8 @@ class InputPipeline {
   // 收一条 Input：先做 seq 过滤，再按 kind 分发；MouseMove 可能只入 pending、暂不下发。
   Status Apply(const protocol::Input& in);
   // 把被合并的 MouseMove 立即下发（周期结束 / 调用方要求实时性时调用）。
-  void Flush();
+  // 返回下发结果；失败时已计数（`delivery_errors`），调用方不得当成成功。
+  Status Flush();
   // 释放全部由本管道注入的键与鼠标键；SessionClosed / ChannelLost 会顺带重置 seq 窗口
   // （新会话从 seq=0 重新开始时不会被旧窗口判成 stale）。
   Status ReleaseAll(ReleaseReason why);
