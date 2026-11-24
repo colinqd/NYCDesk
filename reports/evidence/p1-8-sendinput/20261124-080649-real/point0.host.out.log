@@ -1,0 +1,3 @@
+port=51901
+input_stats applied=2 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"host":"done","handled":1,"received":1,"sent":0,"reconnects":0}

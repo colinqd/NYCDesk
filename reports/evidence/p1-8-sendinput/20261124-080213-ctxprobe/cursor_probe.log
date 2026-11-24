@@ -1,0 +1,10 @@
+﻿pid=32884 session=0 winsta=WinSta0 desktop=Default fg_pid=20048 screen=1920x1080
+session_id=1 active_console_session=1
+app_container=0
+cursor_before: 878,494
+SendInput(move abs 10000,10000) sent=1 err=0
+cursor_after_sendinput: 878,494
+SetCursorPos(321,321) ok=0 err=0
+cursor_after_setcursorpos: 878,494
+SetCursorPos(640,480) ok=0 err=0
+cursor_after_setcursorpos2: 878,494

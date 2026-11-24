@@ -1,0 +1,3 @@
+trace_ctx pid=23808 tid=36844 winsta=WinSta0 desktop=Default fg=0x00000000011D1950 fg_pid=20048 screen=1920x1080
+trace_input px=38,22 abs=1298,1336 size=40 type=0 status=Ok send_err=0 before=878,494 immediate=878,494 set_ok=0 set_err=0 after_set=878,494
+host: 已释放全部注入键（会话结束）

@@ -1,0 +1,25 @@
+﻿08:05:09.367 foreground: pid=20048 title=[Agent]
+08:05:09.376 GetClipCursor: 0,0 - 1920,1080
+08:05:09.379 cursor start: 878,494
+08:05:09.385 powershell SendInput abs(100,100): sent=1 err=0 pos=2,1
+08:05:09.541 cursor +150ms: 2,1
+08:05:09.544 powershell SetCursorPos(200,200): ok=True err=0 pos=200,200
+08:05:09.546 --- local C++ exe (same toolchain) ---
+08:05:09.572 cpp: pid=13664 session=0 winsta=WinSta0 desktop=Default fg_pid=20048 screen=1920x1080
+08:05:09.574 cpp: session_id=1 active_console_session=1
+08:05:09.576 cpp: app_container=0
+08:05:09.577 cpp: cursor_before: 200,200
+08:05:09.578 cpp: SendInput(move abs 10000,10000) sent=1 err=0
+08:05:09.581 cpp: cursor_after_sendinput: 200,200
+08:05:09.584 cpp: SetCursorPos(321,321) ok=0 err=0
+08:05:09.587 cpp: cursor_after_setcursorpos: 200,200
+08:05:09.589 cpp: SetCursorPos(640,480) ok=0 err=0
+08:05:09.591 cpp: cursor_after_setcursorpos2: 200,200
+08:05:09.594 --- powershell again right after ---
+08:05:09.596 powershell SendInput abs(300,300): sent=1 err=0 pos=8,4
+08:05:09.761 cursor +150ms: 8,4
+08:05:09.763 --- security software inventory ---
+08:05:11.809 av: displayName      productState
+08:05:11.810 av: -----------      ------------
+08:05:11.811 av: Windows Defender       397568
+08:05:11.813 dir=d:\MyProg\NYCDesk\reports\evidence\p1-8-sendinput\20261124-080509-interleave

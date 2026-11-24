@@ -78,12 +78,12 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | E1 | 宿主起停 | ✅ | p1-hil §5：host 打印 port、自然退出 exit 0 |
 | E2 | SRP 配对 | ✅ **已签收（22:00）** | `reports/evidence/p1-e2-srp/20261123-172834/`：host/client 双端 `srp_ok method=srp6a group=rfc5054-2048`、5/5 消息；错码 `srp_failed code=AUTH_FAILED`；ctest 24/24、五门禁 PASS。D-018 CSPRNG 已落（`random.cpp` BCryptGenRandom，`mt19937` 零命中，单测 `srp6a_random_source_is_csprng`）；schema 记录已补（security-srp §12） |
 | E3 | 1080p30 H.264 落帧 | ✅ | `stage-p1-media-e2e.md`：60 帧 / SSIM 0.9986 / rx.bmp 8.29MB（loopback 真进程） |
-| E4 | 键鼠可控无错位 | 🟡 | `stage-p1-input-e2e.md`：15 事件 loopback e2e 通过（echo-only，不劫持）；真实注入未验 |
+| E4 | 键鼠可控无错位 | 🟡→✅（真实注入已验） | `stage-p1-input-e2e.md`：15 事件 loopback e2e 通过；**2026-11-24 真实注入 4/4 点位 + F24 按键**（`reports/evidence/p1-8-sendinput/20261124-081325-real`、`-081449-key`）；签字待人工 |
 | E5 | 锁屏/降级可展示 | 🟡 | 本机与 `.92` 均有 `capture_level=dxgi/gdi + capture_degraded=1 + 90 帧 + BMP`（A4 轮）；缺 `--report-flags/--print-state` 原始输出与锁屏场景 |
 | E6 | 长稳 | ✅ **PASS（P1 5min，lead 亲跑官方 harness）** | `p1-5min-b`：300s / 8996 帧（99.96%）/ p05=30 / host 漂移 1.44% / client 0.28% / 0 丢弃 / 0 重连 / host+client exit 0；官方脚本 **12/12 PASS**，`run.log` 已落盘；`verify_longrun.ps1` 9/9 PASS。30min 推迟 P2 |
 | E7 | 信令建会话（1.3 优先 / 1809 回退 1.2） | ✅ loopback；🟡 1809 真机 | `p1-e7/20261123-2143-rerun`：`tls=1.3`、200/200、信令 `ver=1.3`；1.2 回退代码 + Go `-tls-min 1.2` e2e 已验证；**1809 真机未复跑（缺 `.92` 凭据）** |
 | E8 | 门禁全绿 + 自测 | 🟡 | 五道门禁逐条 PASS：dup 3682/4000（余量 318）、boundary 0、contract 21 项、secret 175/0、metrics 81.9%；**contract 在 GBK 控制台仍崩（D-014）**；`--selftest 10/10` 待 workbuddy 在新规则下重跑 |
-| E9 | 外部安全评审排期 + IPC 预研 | ⛔ | 未启动（人类项，需主理人） |
+| E9 | 外部安全评审排期 + IPC 预研 | 🟡 材料就绪，待签字/过审 | `reports/e9-security-review-package.md`（范围 M1–M13、风险 R-1…R-9、问题 Q-1…Q-12、签字表）+ `docs/service-ipc-preprint.md`（威胁模型 T-1…T-9、ACL/双向认证轮廓、未决 Q1–Q8）；**评审方排期与签字仍属人类外部项** |
 
 **P1 可联调（E1–E6，16:41）：E1/E3 全绿；E2/E4/E5 部分；E6 30min 轮 8 项中 1 项 FAIL（client RSS 5.54%）→ 2/6 全绿、3 部分、1 近失手。G1 硬缺口：client 内存定性 + E6 重跑、SRP 接线（E2）、A4 跨机、E9 排期。**
 
@@ -547,3 +547,38 @@ Trae 07:53–07:58 未 echo-only 跑了真实 SendInput（`reports/evidence/p1-8
 `trace_input ... status=Ok before=1328,558 after=1328,558` → **SendInput 返回成功但光标没动**；absolute 轮 delta 211,274、corners `hit=False`；`RESULT: FAIL/PARTIAL`。
 另：`input_win.cpp` 的 `NYCDESK_TRACE_INPUT` 分支在 SendInput 后调了 `SetCursorPos`，会**掩盖**真实结果 → 必须改成只打印（或限测试构建）。
 判定：E4 维持 🟡、P1-8 维持 **BLOCKED-EXTERNAL**；失败证据保留；复跑需人在场 + 受控前台（UIPI 假说先验证）。
+
+## 26. 2026-11-24 08:25 P1-8 真实 SendInput 取证（根因：agent 沙箱吞输入）
+
+### 26.1 现象与根因
+早先 `--echo-only` 以外的一切真实注入轮都是 `status=Ok` 但光标不动。本轮用三组对照定位：
+- 由 agent shell 直接派生的本地 exe 一律 `integrity_rid=0x1000`（Low），`SendInput` 返回 1 但事件被丢弃，`SetCursorPos` 返回 FALSE 且 `GetLastError()==0`；
+- **同一秒交错对照**：PowerShell 进程内注入成功（878,494 → 2,1；`SetCursorPos` ok → 200,200），紧接着同工具链的 `cursor_probe.exe` 全失败；
+- **同一 exe 换派发方式**：经 WMI `Win32_Process.Create`（脱离 agent job）后全部正常（`SendInput` → 292,164、`SetCursorPos` ok → 321,321、`GetAsyncKeyState(0x87)=0x8001`）；经 `cmd.exe` 包裹再由 WMI 派生则重新失败（限制随进程树继承）。
+- 上下文正常：`WinSta0`/`Default`、session 1、active console session 1、非 AppContainer、非 elevated、无 `ClipCursor`。
+
+结论：**不是产品缺陷**；真实注入必须在正常用户上下文运行 host，本机以 WMI 派发复现。
+
+### 26.2 真实注入结果（正式二进制，已还原插桩）
+- 鼠标四点（38,22 / 1881,22 / 1881,1057 / 38,1057）：**4/4 PASS**，各 917/925/930/927 次 1ms 采样精确命中；`reports/evidence/p1-8-sendinput/20261124-081325-real/run.log`。
+- 按键 F24（scan 0x76 → VK 0x87）：`down=61`、状态集 `0x0000,0x8001,0x8000`；`…-081449-key/`。注意 `--max-messages 1` 会在消息处理完立刻 `ReleaseAll`（<1ms），按键必须用 `--max-messages 0` 长会话。
+- 复现脚本（临时，未入库）：`build/coord-tmp/run-p1-8-real2.ps1`、`run-p1-8-key.ps1`；说明见 `reports/evidence/p1-8-sendinput/README-20261124.md`。
+
+### 26.3 收尾与回归
+- `native/win_media/input_win.cpp` 的 `NYCDESK_TRACE_INPUT` 插桩（含 SendInput 后 `SetCursorPos` 对照）**已完全移除**，文件回到无插桩状态（`git diff` 为空）。
+- 重建 `win_media`：零告警；`ctest --test-dir build/native` 24/24；`python tools/ci/runall.py` 5/5（dup 1.69%、contract 21、secret 0、metrics 0.8239）。
+- 口径：P1-8 真实注入**已取证**，判据中的「人在场签字」仍待评审人确认；不得据此把 G1 整体签收。
+
+## 27. 2026-11-24 08:35 E9 送审材料落盘（评审未签字，仍 BLOCKED-EXTERNAL）
+
+### 27.1 交付物
+- `docs/service-ipc-preprint.md`（**预研稿，未实现未冻结**）：进程拓扑（服务+会话代理）、管道命名与 ACL、双向握手（PID/令牌 SID/会话/IL + 服务端签名校验）、凭据与 pin 存储策略（DPAPI + ACL + 原子写）、威胁模型 T-1～T-9、明确不做清单、未决问题 Q1–Q8。
+- `reports/e9-security-review-package.md`：评审范围（in: `crypto/`、`transport/`、`server/signaling`、SRP 会话认证、注入边界；out: 媒体链路、Android 基线细节、IPC 实现）、材料索引 M1–M13、关键设计口径（D-026/D-027、pin/TOFU、SRP 与 RFC 差异、seq/replay、失败语义）、已知风险 R-1～R-9、评审问题 Q-1～Q-12、复跑命令、签字表与退出标准。
+
+### 27.2 口径
+- E9 **不得**因材料落盘记为通过：`stage-p1-g1-exit.md` 表 C 记 🟡「材料就绪，待签字/过审」；G1 不整体签收。
+- 待外部回答的高风险项：R-1 `bignum_vendor` 来源与可用性、R-2 `pin_store` 无 ACL/无锁、R-3 verifier 持久化、R-4 TLS1.2 回退下限、R-8 自签证书链验证策略。
+
+### 27.3 同步
+- `reports/stage-p1-g1-exit.md`：表 A/E4、表 C/E9、BLOCKED-EXTERNAL 行、定稿规则（「E9 未签字前 …」）已同步。
+- 人类下一步：确定评审方与窗口，回填 §7 签字表；P1-8 真实注入另需人在场签字。

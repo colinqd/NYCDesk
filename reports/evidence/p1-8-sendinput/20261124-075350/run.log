@@ -1,0 +1,35 @@
+﻿07:53:50.670 virtual screen x=0 y=0 w=1920 h=1080
+07:53:50.680 cursor before: 897,690
+07:53:50.808 host port=60613
+07:53:58.066 cursor after : 1171,814
+07:53:58.069 expected     : 960,540
+07:53:58.072 delta        : 211,274
+07:53:58.093 client: {"input_script":{"lines":7,"sent":5,"failed":0,"echoed":0}}
+07:53:58.096 host  : port=60613 | input_stats applied=6 dropped_stale=0 merged_moves=0 rejected=0 release_all=2 | {"host":"done","handled":5,"received":5,"sent":0,"reconnects":0}
+07:53:58.098 checks: moved=False sent=True applied=False
+07:53:58.098 RESULT: FAIL
+07:53:58.101 dir=d:\MyProg\NYCDesk\reports\evidence\p1-8-sendinput\20261124-075350
+07:54:31.689 port=60649
+07:54:31.699 cursor samples: 247,44 | 247,44 | 247,44 | 247,44 | 247,44 | 247,44 | 247,44 | 247,44 | 247,44 | 247,44
+07:54:31.708 client: {"input_script":{"lines":5,"sent":4,"failed":0,"echoed":0}}
+07:54:31.713 host  : port=60649 | input_stats applied=5 dropped_stale=0 merged_moves=0 rejected=0 release_all=1 | {"host":"done","handled":4,"received":4,"sent":0,"reconnects":0}
+07:54:31.718 hosterr: host: 已释放全部注入键（会话结束）
+07:55:05.746 port=61469
+07:55:05.762 distinct cursor positions in 8s trace: 586,347 -> 585,347 -> 584,346 -> 583,346 -> 583,345 -> 583,344 -> 583,343 -> 583,342 -> 583,341 -> 583,340 -> 583,339 -> 584,339 -> 584,338 -> 583,338 -> 582,338 -> 581,338 -> 580,338 -> 579,338 -> 575,339 -> 572,339 -> 571,339 -> 570,339 -> 568,339 -> 567,339 -> 564,339 -> 563,339
+07:55:05.766 trace head: 11 586,347 ; 43 586,347 ; 74 586,347
+07:55:05.772 client: {"input_script":{"lines":5,"sent":4,"failed":0,"echoed":0}}
+07:55:05.776 host  : port=61469 | input_stats applied=5 dropped_stale=0 merged_moves=0 rejected=0 release_all=1 | {"host":"done","handled":4,"received":4,"sent":0,"reconnects":0}
+07:55:50.798 sampler ready
+07:55:57.816 round 0: client={"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+07:56:04.830 round 1: client={"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+07:56:11.817 round 2: client={"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+07:56:18.803 round 3: client={"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+07:56:18.821 target 38,22 hit=False
+07:56:18.829 target 1881,22 hit=False
+07:56:18.834 target 1881,1058 hit=False
+07:56:18.841 target 38,22 hit=False
+07:56:18.843 samples=644 dir=D:\MyProg\NYCDesk\reports\evidence\p1-8-sendinput\20261124-075350
+07:56:18.845 RESULT: PARTIAL (see hit flags)
+07:58:35.077 key transitions: 
+07:58:35.091 host: port=58803 | input_stats applied=2 dropped_stale=0 merged_moves=0 rejected=0 release_all=1 | {"host":"done","handled":1,"received":1,"sent":0,"reconnects":0}
+07:58:35.094 hosterr: host: 已释放全部注入键（会话结束）

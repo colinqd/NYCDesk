@@ -1,0 +1,2 @@
+trace_input px=38,22 abs=1298,1336 size=40 type=0 status=Ok before=969,536 immediate=969,536 set_ok=0 after_set=969,536
+host: 已释放全部注入键（会话结束）

@@ -1,0 +1,55 @@
+﻿08:06:50.396 [point0] expected=38,22 cursor=321,321 port=51901
+08:06:50.481 [point0] host launch rc=0 pid=20340
+08:06:58.276 [point0] client: {"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+08:06:58.279 [point0] cursor right after client: 321,321
+08:07:04.122 [point0] samples=896 distinct=1 hits_exact=0
+08:07:04.127 [point0] distinct_head: 321,321
+08:07:04.146 [point0] hosterr: trace_ctx pid=12056 tid=13360 winsta=WinSta0 desktop=Default fg=0x00000000000A297E fg_pid=29656 screen=1920x1080
+08:07:04.148 [point0] hosterr: trace_input px=38,22 abs=1298,1336 size=40 type=0 status=Ok send_err=0 before=321,321 immediate=321,321 set_ok=0 set_err=0 after_set=321,321
+08:07:04.150 [point0] hosterr: host: 宸查噴鏀惧叏閮ㄦ敞鍏ラ敭锛堜細璇濈粨鏉燂級
+08:07:04.165 [point0] hostout: port=51901
+08:07:04.167 [point0] hostout: input_stats applied=2 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+08:07:04.168 [point0] hostout: {"host":"done","handled":1,"received":1,"sent":0,"reconnects":0}
+08:07:04.873 [point1] expected=1881,22 cursor=321,321 port=51902
+08:07:04.899 [point1] host launch rc=0 pid=34160
+08:07:12.675 [point1] client: {"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+08:07:12.678 [point1] cursor right after client: 321,321
+08:07:18.537 [point1] samples=895 distinct=1 hits_exact=0
+08:07:18.540 [point1] distinct_head: 321,321
+08:07:18.543 [point1] hosterr: trace_ctx pid=36496 tid=13656 winsta=WinSta0 desktop=Default fg=0x00000000002F1C86 fg_pid=24724 screen=1920x1080
+08:07:18.547 [point1] hosterr: trace_input px=1881,22 abs=64237,1336 size=40 type=0 status=Ok send_err=0 before=321,321 immediate=321,321 set_ok=0 set_err=0 after_set=321,321
+08:07:18.549 [point1] hosterr: host: 宸查噴鏀惧叏閮ㄦ敞鍏ラ敭锛堜細璇濈粨鏉燂級
+08:07:18.552 [point1] hostout: port=51902
+08:07:18.554 [point1] hostout: input_stats applied=2 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+08:07:18.556 [point1] hostout: {"host":"done","handled":1,"received":1,"sent":0,"reconnects":0}
+08:07:19.249 [point2] expected=1881,1057 cursor=321,321 port=51903
+08:07:19.276 [point2] host launch rc=0 pid=13320
+08:07:27.096 [point2] client: {"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+08:07:27.099 [point2] cursor right after client: 321,321
+08:07:32.908 [point2] samples=896 distinct=1 hits_exact=0
+08:07:32.916 [point2] distinct_head: 321,321
+08:07:32.919 [point2] hosterr: trace_ctx pid=22464 tid=1488 winsta=WinSta0 desktop=Default fg=0x00000000001D1B98 fg_pid=2888 screen=1920x1080
+08:07:32.921 [point2] hosterr: trace_input px=1881,1057 abs=64237,64199 size=40 type=0 status=Ok send_err=0 before=321,321 immediate=321,321 set_ok=0 set_err=0 after_set=321,321
+08:07:32.923 [point2] hosterr: host: 宸查噴鏀惧叏閮ㄦ敞鍏ラ敭锛堜細璇濈粨鏉燂級
+08:07:32.931 [point2] hostout: port=51903
+08:07:32.934 [point2] hostout: input_stats applied=2 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+08:07:32.937 [point2] hostout: {"host":"done","handled":1,"received":1,"sent":0,"reconnects":0}
+08:07:33.639 [point3] expected=38,1057 cursor=321,321 port=51904
+08:07:33.669 [point3] host launch rc=0 pid=30748
+08:07:41.485 [point3] client: {"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+08:07:41.488 [point3] cursor right after client: 321,321
+08:07:47.295 [point3] samples=896 distinct=1 hits_exact=0
+08:07:47.297 [point3] distinct_head: 321,321
+08:07:47.300 [point3] hosterr: trace_ctx pid=30972 tid=15308 winsta=WinSta0 desktop=Default fg=0x00000000000C269E fg_pid=13412 screen=1920x1080
+08:07:47.302 [point3] hosterr: trace_input px=38,22 abs=1298,1336 size=40 type=0 status=Ok send_err=0 before=321,321 immediate=321,321 set_ok=0 set_err=0 after_set=321,321
+08:07:47.304 [point3] hosterr: host: 宸查噴鏀惧叏閮ㄦ敞鍏ラ敭锛堜細璇濈粨鏉燂級
+08:07:47.306 [point3] hostout: port=51904
+08:07:47.309 [point3] hostout: input_stats applied=2 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+08:07:47.311 [point3] hostout: {"host":"done","handled":1,"received":1,"sent":0,"reconnects":0}
+08:07:47.312 --- summary ---
+08:07:47.333 point0: expected=38,22 before=321,321 after=321,321 hits=0 FAIL
+08:07:47.337 point1: expected=1881,22 before=321,321 after=321,321 hits=0 FAIL
+08:07:47.339 point2: expected=1881,1057 before=321,321 after=321,321 hits=0 FAIL
+08:07:47.340 point3: expected=38,1057 before=321,321 after=321,321 hits=0 FAIL
+08:07:47.357 RESULT: 0/4 PASS
+08:07:47.359 dir=d:\MyProg\NYCDesk\reports\evidence\p1-8-sendinput\20261124-080649-real

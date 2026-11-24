@@ -1,0 +1,13 @@
+﻿08:01:43.122 cursor before host: 969,536
+08:01:43.275 host port=54766
+08:01:43.277 cursor before inject: 969,536
+08:01:47.194 client: {"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+08:01:50.194 cursor after inject (6912ms): 969,536
+08:01:50.515 cursor +300ms: 969,536
+08:01:50.522 host exited=True code=
+08:01:50.537 hosterr: trace_input px=38,22 abs=1298,1336 size=40 type=0 status=Ok before=969,536 immediate=969,536 set_ok=0 after_set=969,536
+08:01:50.538 hosterr: host: 宸查噴鏀惧叏閮ㄦ敞鍏ラ敭锛堜細璇濈粨鏉燂級
+08:01:50.551 hostout: port=54766
+08:01:50.553 hostout: input_stats applied=2 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+08:01:50.554 hostout: {"host":"done","handled":1,"received":1,"sent":0,"reconnects":0}
+08:01:50.567 dir=d:\MyProg\NYCDesk\reports\evidence\p1-8-sendinput\20261124-080142-setcursor

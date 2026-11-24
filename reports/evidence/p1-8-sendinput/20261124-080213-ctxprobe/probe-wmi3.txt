@@ -1,0 +1,12 @@
+pid=20412 session=1 winsta=WinSta0 desktop=Default fg_pid=20412 screen=1920x1080
+active_console_session=1
+token: app_container=0
+token: elevated=0
+token: integrity_rid=0x1000
+clip_cursor=0,0 - 1920,1080
+cursor_before: 520,520
+SendInput(move abs 10000,10000) sent=1 err=0
+cursor_after_sendinput: 292,164
+SetCursorPos(321,321) ok=1 err=0
+cursor_after_setcursorpos: 321,321
+SendInput(key F24 down) sent=1 err=0 async_state=0x8001

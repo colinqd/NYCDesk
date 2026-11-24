@@ -1,0 +1,8 @@
+﻿08:02:44.016 --- ctx probe ---
+08:02:44.035 pid=22332 session=1
+08:02:44.035 winSta=WinSta0
+08:02:44.035 threadDesktop=Default
+08:02:44.035 openInputDesktop=2368 name=Default err=0
+08:02:44.035 cursor0=878,494
+08:02:44.035 SetCursorPos(321,321)=True err=0 cursorNow=321,321
+08:02:44.035 SendInput n=1 err=0 cursorNow=878,494

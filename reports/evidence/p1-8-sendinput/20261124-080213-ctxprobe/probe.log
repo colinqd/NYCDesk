@@ -1,0 +1,10 @@
+﻿08:02:13.564 --- in-process probe (pid=25200 session=1) ---
+08:02:13.593 winSta=W
+08:02:13.596 threadDesktop=D
+08:02:13.598 openInputDesktop=2496 name=D err=87
+08:02:13.599 cursor0=969,536
+08:02:13.601 SetCursorPos(321,321)=True err=87 cursorNow=321,321
+08:02:13.603 SendInput n=1 err=87 size=40 cursorNow=878,494
+08:02:13.605 --- whoami groups label ---
+08:02:13.654 Mandatory Label\Medium Mandatory Level Label            S-1-16-8192                                                                                     
+08:02:13.659 dir=d:\MyProg\NYCDesk\reports\evidence\p1-8-sendinput\20261124-080213-ctxprobe

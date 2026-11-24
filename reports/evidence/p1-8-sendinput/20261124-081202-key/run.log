@@ -1,0 +1,5 @@
+﻿08:12:02.352 observer launch rc=0 pid=9728
+08:12:03.588 host launch rc=0 pid=32004
+08:12:11.697 client: {"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+08:12:21.539 observer: total=1131 down=0 distinct=0x0000
+08:12:21.542 dir=d:\MyProg\NYCDesk\reports\evidence\p1-8-sendinput\20261124-081202-key

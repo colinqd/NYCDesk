@@ -1,0 +1,33 @@
+﻿08:10:16.945 [point0] expected=38,22 cursor_before=38,22 port=52201
+08:10:17.024 [point0] host launch rc=0 pid=15528
+08:10:25.135 [point0] client: {"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+08:10:25.138 [point0] cursor_after=38,22
+08:10:32.725 [point0] host_alive_after=False samples=1025 distinct=1 hits_exact=1025
+08:10:32.729 [point0] distinct_head: 38,22
+08:10:33.321 [point1] expected=1881,22 cursor_before=38,22 port=52202
+08:10:33.340 [point1] host launch rc=0 pid=27384
+08:10:41.463 [point1] client: {"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+08:10:41.465 [point1] cursor_after=1881,22
+08:10:49.103 [point1] host_alive_after=False samples=1025 distinct=2 hits_exact=926
+08:10:49.106 [point1] distinct_head: 38,22 | 1881,22
+08:10:49.698 [point2] expected=1881,1057 cursor_before=1881,22 port=52203
+08:10:49.716 [point2] host launch rc=0 pid=34788
+08:10:57.830 [point2] client: {"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+08:10:57.833 [point2] cursor_after=1881,1057
+08:11:05.470 [point2] host_alive_after=False samples=1025 distinct=2 hits_exact=926
+08:11:05.474 [point2] distinct_head: 1881,22 | 1881,1057
+08:11:06.083 [point3] expected=38,1057 cursor_before=1881,1057 port=52204
+08:11:06.103 [point3] host launch rc=0 pid=23960
+08:11:14.208 [point3] client: {"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+08:11:14.209 [point3] cursor_after=38,1057
+08:11:21.833 [point3] host_alive_after=False samples=1022 distinct=2 hits_exact=924
+08:11:21.836 [point3] distinct_head: 1881,1057 | 38,1057
+08:11:22.444 [key-f24] host launch rc=0 pid=17144
+08:11:30.552 [key-f24] client: {"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+08:11:38.078 [key-f24] samples=896 down_samples=0 distinct=0x0000
+08:11:38.079 --- summary ---
+08:11:38.087 point0: expected=38,22 before=38,22 after=38,22 hits=1025 PASS
+08:11:38.089 point1: expected=1881,22 before=38,22 after=1881,22 hits=926 PASS
+08:11:38.092 point2: expected=1881,1057 before=1881,22 after=1881,1057 hits=926 PASS
+08:11:38.093 point3: expected=38,1057 before=1881,1057 after=38,1057 hits=924 PASS
+08:11:38.098 RESULT: 4/4 mouse PASS; key_f24=False; dir=d:\MyProg\NYCDesk\reports\evidence\p1-8-sendinput\20261124-081016-real

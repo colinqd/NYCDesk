@@ -1,0 +1,14 @@
+﻿08:03:41.018 cursor before host: 878,494
+08:03:41.187 host port=64960
+08:03:41.189 cursor before inject: 878,494
+08:03:45.138 client: {"input_script":{"lines":1,"sent":1,"failed":0,"echoed":0}}
+08:03:48.145 cursor after inject (6950ms): 878,494
+08:03:48.468 cursor +300ms: 878,494
+08:03:48.474 host exited=True code=
+08:03:48.477 hosterr: trace_ctx pid=23808 tid=36844 winsta=WinSta0 desktop=Default fg=0x00000000011D1950 fg_pid=20048 screen=1920x1080
+08:03:48.479 hosterr: trace_input px=38,22 abs=1298,1336 size=40 type=0 status=Ok send_err=0 before=878,494 immediate=878,494 set_ok=0 set_err=0 after_set=878,494
+08:03:48.480 hosterr: host: 宸查噴鏀惧叏閮ㄦ敞鍏ラ敭锛堜細璇濈粨鏉燂級
+08:03:48.483 hostout: port=64960
+08:03:48.496 hostout: input_stats applied=2 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+08:03:48.498 hostout: {"host":"done","handled":1,"received":1,"sent":0,"reconnects":0}
+08:03:48.500 dir=d:\MyProg\NYCDesk\reports\evidence\p1-8-sendinput\20261124-080340-setcursor

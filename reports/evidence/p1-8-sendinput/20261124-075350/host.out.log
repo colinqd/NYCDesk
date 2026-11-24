@@ -1,0 +1,3 @@
+port=60613
+input_stats applied=6 dropped_stale=0 merged_moves=0 rejected=0 release_all=2
+{"host":"done","handled":5,"received":5,"sent":0,"reconnects":0}
