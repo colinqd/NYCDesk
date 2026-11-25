@@ -2,11 +2,13 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 import '../pairing/pairing_gateway.dart';
 import 'input_pad_state.dart';
+import 'scan_code_map.dart';
 
 /// 会话只读展示壳：无会话状态机。
 ///
@@ -19,6 +21,7 @@ class SessionShellPage extends StatelessWidget {
     required this.session,
     required this.onDisconnect,
     this.onInput,
+    this.modifierState,
   });
 
   final SessionSummary session;
@@ -26,6 +29,12 @@ class SessionShellPage extends StatelessWidget {
 
   /// 主控端输入注入回调；null（模拟会话/测试）时输入板显示但禁用。
   final int Function(DesktopInputEvent)? onInput;
+
+  /// 两条输入通道共用的修饰键状态。
+  ///
+  /// 由调用方注入以便在页面重建、重连之间保持连续；不传时本页自建一份
+  /// （测试与「界面预览」场景不需要跨页连续性）。
+  final SharedModifierState? modifierState;
 
   @override
   Widget build(BuildContext context) {
@@ -35,11 +44,18 @@ class SessionShellPage extends StatelessWidget {
         session.nativeBacked &&
         session.sessionRunning &&
         onInput != null;
+    final SharedModifierState modifiers = modifierState ?? SharedModifierState();
     return Scaffold(
       key: const Key('sessionShellPage'),
       appBar: AppBar(title: const Text('NYCDesk · 会话')),
-      body: Center(
-        child: SingleChildScrollView(
+      // 全键盘转发：包在 body 外层而不是输入板内部——用户按住方向键时焦点可能
+      // 已经不在输入板上（例如刚点过视频区），包在输入板里会漏掉这些键。
+      body: KeyboardForwarder(
+        enabled: inputEnabled,
+        onInput: onInput,
+        modifiers: modifiers,
+        child: Center(
+          child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 960),
@@ -100,6 +116,7 @@ class SessionShellPage extends StatelessWidget {
                 const SizedBox(height: 16),
                 SessionInputPad(
                   enabled: inputEnabled,
+                  modifiers: modifiers,
                   onInput:
                       onInput ?? (DesktopInputEvent _) => nycdeskErrUnsupported,
                 ),
@@ -135,6 +152,7 @@ class SessionShellPage extends StatelessWidget {
           ),
         ),
       ),
+      ),
     );
   }
 
@@ -144,6 +162,172 @@ class SessionShellPage extends StatelessWidget {
     }
     final int? id = session.textureId;
     return id == null ? ' · FFI 纹理未创建' : ' · FFI 纹理 #$id';
+  }
+}
+
+/// 全键盘转发：把物理键的按下/抬起转成协议 `session.input` 的 Key 事件。
+///
+/// 与 [SessionInputPad] 的分工：
+///   * 输入板是**触屏/鼠标用户的快捷入口**（14 个常用键，位置固定、可点）；
+///   * 本 widget 是**物理键盘的透传**（任意键，按真实位置映射扫描码）。
+///   两者并存，不是替代关系。
+///
+/// 为什么不用 `KeyEvent.character`：
+///   字符与物理键不是一一对应（'a'/'A' 同键、'!' 是 Shift+1、中文不对应任何键），
+///   给字符等于「用主控端布局决定远端输入」。文本输入是另一条通道（`session.text`），
+///   由输入法负责，不在本 widget 职责内。
+///
+/// 为什么不拦截系统快捷键：
+///   Alt+F4、Ctrl+Alt+Del 这类组合属于**本机操作系统**的安全/生命周期操作，
+///   转发到远端没有意义（远端收不到 Ctrl+Alt+Del，也不需要），拦截则会让用户
+///   连本地窗口都关不掉。这里只转发、不消费（返回 `ignored`），让 Flutter 与
+///   系统照常处理。副作用是远端也会收到这些键——这是可接受的：
+///   本地行为不受影响，而远端若恰好也响应（如 Alt+F4 关窗口）反而符合直觉。
+class KeyboardForwarder extends StatefulWidget {
+  const KeyboardForwarder({
+    super.key,
+    required this.enabled,
+    required this.child,
+    this.onInput,
+    this.modifiers,
+  });
+
+  final bool enabled;
+  final Widget child;
+  final int Function(DesktopInputEvent)? onInput;
+
+  /// 两条通道共用的修饰键状态；null 时本 widget 自建（单独测试用）。
+  final SharedModifierState? modifiers;
+
+  @override
+  State<KeyboardForwarder> createState() => _KeyboardForwarderState();
+}
+
+class _KeyboardForwarderState extends State<KeyboardForwarder> {
+  final FocusNode _focusNode = FocusNode(debugLabel: 'nycdesk-keyboard');
+
+  /// 按住中的扫描码 → 丢弃标记。
+  ///
+  /// 为什么要跟踪：系统有**自动重复**（按住 A 会连续发 KeyDown）。我们不转发重复键
+  /// （远端会自己产生重复），但必须保证「重复期间的抬起」能正常处理——否则
+  /// 用户按住久一点，松手时会被误判成「没按下过」而吞掉 KeyUp，远端就卡键了。
+  final Set<int> _held = <int>{};
+
+  late SharedModifierState _modifiers;
+
+  @override
+  void initState() {
+    super.initState();
+    _modifiers = widget.modifiers ?? SharedModifierState();
+  }
+
+  @override
+  void didUpdateWidget(KeyboardForwarder oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.modifiers != null && widget.modifiers != _modifiers) {
+      _modifiers = widget.modifiers!;
+    }
+    // 会话断开时把本地按住的键抬起——与输入板同一套「断开即全释放」纪律。
+    if (oldWidget.enabled && !widget.enabled && _held.isNotEmpty) {
+      final int Function(DesktopInputEvent)? emit = widget.onInput;
+      if (emit != null) {
+        for (final int scanCode in _held) {
+          if (modifierBitFor(scanCode) != 0) {
+            _modifiers.release(scanCode);
+          }
+          emit(
+            DesktopInputEvent(
+              kind: desktopInputKey,
+              scanCode: scanCode,
+              down: false,
+              modifiers: _modifiers.mask,
+            ),
+          );
+        }
+      }
+      _held.clear();
+    }
+  }
+
+  @override
+  void dispose() {
+    // 页面销毁时若有按住的键，本地必须抬起，否则远端保持按下状态（卡键）。
+    // 这里直接发 up，不依赖 dispose 期间 setState（那会抛异常）。
+    if (_held.isNotEmpty && widget.onInput != null) {
+      for (final int scanCode in _held) {
+        if (modifierBitFor(scanCode) != 0) {
+          _modifiers.release(scanCode);
+        }
+        widget.onInput!(
+          DesktopInputEvent(
+            kind: desktopInputKey,
+            scanCode: scanCode,
+            down: false,
+            modifiers: _modifiers.mask,
+          ),
+        );
+      }
+      _held.clear();
+    }
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (!widget.enabled || widget.onInput == null) {
+      return KeyEventResult.ignored;
+    }
+    // 只处理按下与抬起；重复事件直接透传，不转发、不消费。
+    if (event is! KeyDownEvent && event is! KeyUpEvent) {
+      return KeyEventResult.ignored;
+    }
+
+    final int? scanCode = scanCodeFor(event.physicalKey);
+    if (scanCode == null) {
+      // 未收录的键不猜（猜错会往远端注入一个无关的键，比不响应更糟）。
+      return KeyEventResult.ignored;
+    }
+
+    final bool isDown = event is KeyDownEvent;
+    if (isDown) {
+      if (!_held.add(scanCode)) {
+        // 已在按住集合里 = 系统自动重复触发的 KeyDown：不重复转发。
+        return KeyEventResult.ignored;
+      }
+      if (modifierBitFor(scanCode) != 0) {
+        _modifiers.hold(scanCode);
+      }
+    } else {
+      // 抬起时即使不在集合里也要转发：可能是「按下发生在 enabled 之前」
+      // 或集合被清理过。多一个 up 是无害的（远端对无 down 的 up 会忽略），
+      // 少一个 up 才是卡键。宁可多发。
+      if (_held.remove(scanCode) && modifierBitFor(scanCode) != 0) {
+        _modifiers.release(scanCode);
+      }
+    }
+
+    widget.onInput!(
+      DesktopInputEvent(
+        kind: desktopInputKey,
+        scanCode: scanCode,
+        down: isDown,
+        // 掩码取两条通道合并后的状态：远端按它同步真实修饰键，声明必须等于事实。
+        modifiers: _modifiers.mask,
+      ),
+    );
+    // 始终返回 ignored：键已经转发，但不阻止 Flutter/系统继续处理。
+    // 理由见类注释「为什么不拦截系统快捷键」。
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      focusNode: _focusNode,
+      autofocus: widget.enabled,
+      onKeyEvent: _onKey,
+      child: widget.child,
+    );
   }
 }
 
@@ -254,17 +438,27 @@ class SessionInputPad extends StatefulWidget {
     super.key,
     required this.enabled,
     required this.onInput,
+    this.modifiers,
   });
 
   final bool enabled;
   final int Function(DesktopInputEvent) onInput;
+
+  /// 与全键盘通道共用的修饰键状态；null 时自建（单独测试用）。
+  final SharedModifierState? modifiers;
 
   @override
   State<SessionInputPad> createState() => _SessionInputPadState();
 }
 
 class _SessionInputPadState extends State<SessionInputPad> {
-  final InputPadState _keys = InputPadState();
+  late InputPadState _keys;
+
+  @override
+  void initState() {
+    super.initState();
+    _keys = InputPadState(sharedModifiers: widget.modifiers);
+  }
 
   // scan_code 采用 PC/AT Set-1 make code，与 CLI 的 A=0x1E 口径一致。
   // 方向键是 E0 前缀键，必须带扩展位（0x4B|0x0100）：漏掉会被对端注入成小键盘 4/6/8/2。
