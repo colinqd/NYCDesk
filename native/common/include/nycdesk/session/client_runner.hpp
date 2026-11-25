@@ -104,8 +104,9 @@ class InputInjector {
   }
 
   // 调用方必须持有 mutex_。
-  // 不变量：绝不出现「队列里保留了 down、却把对应 up 丢了」——等价于**绝不丢弃任何
-  // toggle up**。丢 down 永远安全：host 没收到 down，后续孤立的 up 只会被忽略。
+  // 不变量：正常路径（段1/段2）绝不丢弃任何 toggle up，因此不会出现「队列里保留了
+  // down、却把对应 up 丢了」。丢 down 永远安全：host 没收到 down，后续孤立的 up 只会
+  // 被忽略。唯一的 up 丢弃发生在段3 极端兜底，且必然伴随一条 ReleaseAll 复位（见下）。
   // 三段策略（每段从队首往后扫，命中第一条即丢并返回，故每次只丢一条）：
   //   段1 非 toggle（MouseMove / MouseWheel / ReleaseAll）单项丢：无副作用。
   //   段2 任意 toggle down 单项丢：配对 up 无论仍在队列还是已发出都安全（前者变

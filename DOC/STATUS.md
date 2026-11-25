@@ -2,7 +2,7 @@
 status: current
 as_of: 2026-11-25
 owner: project-maintainer
-head_commit: e1133c3
+head_commit: 61119ec
 scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得冒充当前状态
 ---
 
