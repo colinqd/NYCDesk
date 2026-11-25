@@ -1,0 +1,12 @@
+[16/20] Linking CXX executable nycdesk_client.exe
+[17/20] Linking CXX executable nycdesk_host.exe
+[18/20] Linking CXX executable render_win_test.exe
+[19/20] Building CXX object CMakeFiles\local_input_test.dir\tests\local_input_test.cpp.obj
+[20/20] Linking CXX executable local_input_test.exe
+
+== 结果 ==
+告警行数        : 0（/WX 生效时非 0 就不可能构建成功）
+平台静态库      : D:\MyProg\NYCDesk\build\win_media\nycdesk_win_media.lib
+探针可执行文件  : D:\MyProg\NYCDesk\build\win_media\win_capture_probe.exe
+构建日志        : D:\MyProg\NYCDesk\build\win_media\build.log
+PASS：win_media 构建成功，零告警

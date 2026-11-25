@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "nycdesk/platform/display.hpp"
+
 namespace nycdesk {
 namespace media {
 namespace win {
@@ -169,4 +171,13 @@ std::vector<DisplayInfo> ToDisplayInfos(const std::vector<MonitorRecord>& monito
 
 }  // namespace win
 }  // namespace media
+
+namespace platform {
+
+std::vector<DisplayInfo> EnumerateDisplays() {
+  // 直接复用 win:: 的实现：排序/id 分配只保留一份，避免平台 facade 与捕获后端各生成一套 id。
+  return media::win::ToDisplayInfos(media::win::EnumerateMonitors());
+}
+
+}  // namespace platform
 }  // namespace nycdesk

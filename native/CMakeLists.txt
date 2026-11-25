@@ -32,6 +32,20 @@ set(NYCDESK_TEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tests/native")
 
 add_subdirectory(common)
 
+# viewer 契约的**参考实现**（W1.5）：不进 nycdesk_common。
+# 平台层要导出的是真实实现（CreateVideoRenderer / CreateLocalInputSource），
+# offscreen/脚本回放只是让无 GPU、无窗口、无手机的机器也能跑契约测试；
+# 单独成库既能被测试链接，又不会和平台导出符号在同一静态库里撞车。
+add_library(nycdesk_viewer_offscreen STATIC
+  common/src/media/offscreen_renderer.cpp
+  common/src/input/local_input_stub.cpp
+)
+target_link_libraries(nycdesk_viewer_offscreen PUBLIC nycdesk_common)
+target_compile_options(nycdesk_viewer_offscreen PRIVATE -Wall -Wextra -Wpedantic)
+if(NYCDESK_WERROR)
+  target_compile_options(nycdesk_viewer_offscreen PRIVATE -Werror)
+endif()
+
 enable_testing()
 
 set(NYCDESK_TEST_SOURCES
@@ -62,6 +76,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/quality_test.cpp
   ${NYCDESK_TEST_DIR}/input_grant_test.cpp
   ${NYCDESK_TEST_DIR}/peer_session_test.cpp
+  ${NYCDESK_TEST_DIR}/transport_contract_test.cpp
+  ${NYCDESK_TEST_DIR}/viewer_contract_test.cpp
   ${NYCDESK_TEST_DIR}/log_event_test.cpp
   # 只含 static_assert + 取函数地址的编译门禁 TU（MSVC 侧由 win_media 的 CMake 编同一份文件）
   ${NYCDESK_TEST_DIR}/codec_compile_check.cpp
@@ -71,7 +87,7 @@ add_executable(nycdesk_tests ${NYCDESK_TEST_SOURCES})
 target_include_directories(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR})
 # pin_store 的并发首连用例用 std::thread 制造竞争；POSIX 线程模型下需要 -pthread。
 find_package(Threads REQUIRED)
-target_link_libraries(nycdesk_tests PRIVATE nycdesk_common Threads::Threads)
+target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads)
 # 三端共用的协议样本目录（P1-10 会拿同一批文件喂 Go / Dart）；
 # 传绝对路径是为了让 ctest 在任何工作目录下都能跑。
 target_compile_definitions(nycdesk_tests PRIVATE
@@ -112,11 +128,45 @@ foreach(suite
     input_grant
     peer_session
     peer_media
+    transport_contract
+    viewer_contract
     log_event
   )
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
 endforeach()
 add_test(NAME all_suites COMMAND nycdesk_tests)
+
+# ---------------------------------------------------------------------------
+# W2.3 peer 单二进制
+# ---------------------------------------------------------------------------
+# 参数解析是纯逻辑，MinGW 口径无条件构建并把守（不需要任何平台实现）。
+add_executable(peer_args_test
+  ${CMAKE_CURRENT_SOURCE_DIR}/peer/tests/args_test.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/peer/args.cpp
+)
+target_include_directories(peer_args_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/peer)
+target_compile_options(peer_args_test PRIVATE -Wall -Wextra -Wpedantic)
+if(NYCDESK_WERROR)
+  target_compile_options(peer_args_test PRIVATE -Werror)
+endif()
+add_test(NAME peer_args COMMAND peer_args_test)
+
+# peer 可执行文件本身要链接平台层的 OpenListener/Dial 与媒体引擎符号；本工程是
+# MinGW/GCC 口径，没有这些实现（真实构建入口是 native/win_media），所以默认不登记。
+# 打开 NYCDESK_BUILD_PEER 时仍需由宿主工程提供平台实现，否则会在链接期缺符号。
+option(NYCDESK_BUILD_PEER "在 MinGW 工程里构建 nycdesk_peer（需要外部平台实现，默认 OFF）" OFF)
+if(NYCDESK_BUILD_PEER)
+  add_executable(nycdesk_peer
+    ${CMAKE_CURRENT_SOURCE_DIR}/peer/main.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/peer/args.cpp
+  )
+  target_include_directories(nycdesk_peer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/peer)
+  target_link_libraries(nycdesk_peer PRIVATE nycdesk_common)
+  target_compile_options(nycdesk_peer PRIVATE -Wall -Wextra -Wpedantic)
+  if(NYCDESK_WERROR)
+    target_compile_options(nycdesk_peer PRIVATE -Werror)
+  endif()
+endif()
 
 # ---------------------------------------------------------------------------
 # 跨语言互通工具（Go 编码 → C++ 解码/重编码 → Go 验，驱动脚本 tools/test/interop-codec.sh）

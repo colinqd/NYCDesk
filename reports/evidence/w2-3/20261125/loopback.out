@@ -1,0 +1,16 @@
+== peer --both 24800（timeout 20s）
+-- 原始输出 --
+port=24800
+host: 已释放全部注入键（会话结束）
+input_stats applied=9 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-24T23:51:19.520Z","role":"host","applied":9,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=9 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"client":"done","sent":8,"received":8,"ordered":true,"rtt_us":{"p50":529,"p95":532,"max":532},"reconnects":0,"timeouts":0}
+{"event":"session.done","timestamp":"2026-11-24T23:51:19.521Z","role":"client","transport":"tcp","sent":8,"received":8,"ordered":1,"rtt_p50_us":529,"rtt_p95_us":532,"rtt_max_us":532,"reconnects":0,"timeouts":0,"receive_errors":0,"send_rejected":0}
+log_summary event=session.done role=client transport=tcp sent=8 received=8 ordered=1 rtt_p50_us=529 rtt_p95_us=532 rtt_max_us=532 reconnects=0 timeouts=0 receive_errors=0 send_rejected=0
+{"host":"done","handled":8,"received":8,"sent":8,"reconnects":0}
+{"event":"session.done","timestamp":"2026-11-24T23:51:19.536Z","role":"host","transport":"tcp","handled":8,"received":8,"sent":8,"reconnects":0,"receive_errors":1,"send_rejected":0,"timeouts":0}
+log_summary event=session.done role=host transport=tcp handled=8 received=8 sent=8 reconnects=0 receive_errors=1 send_rejected=0 timeouts=0
+handshake ok transport=tcp auth=none mode=both peer=127.0.0.1:24800 messages=8
+-- 原始输出结束 --
+PASS：peer --both 24800 自连回环成功（rc=0，handshake ok）

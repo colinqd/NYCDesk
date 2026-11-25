@@ -1,0 +1,3 @@
+shared_handle = 0x500
+NV12 60 frames: ssim=1.000000 non_black=1.0000
+PASS: render_win

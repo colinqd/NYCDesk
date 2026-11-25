@@ -1,6 +1,10 @@
 import 'dart:async';
 
-/// 会话摘要。本阶段只由网关/预览产生，不代表已建立真实连接。
+/// 会话摘要。
+///
+/// `simulated == true` 表示界面预览；`nativeBacked == true` 表示 FFI v1 会话
+/// （既有 runner 跑完一轮握手/配对后返回，长驻视频流为 DEFERRED，见
+/// `docs/desktop-ffi-v1.md` §8）。
 class SessionSummary {
   const SessionSummary({
     required this.host,
@@ -9,6 +13,10 @@ class SessionSummary {
     required this.tlsVersion,
     required this.pinStatus,
     this.simulated = false,
+    this.nativeBacked = false,
+    this.textureId,
+    this.textureSharedHandle = 0,
+    this.textureRegistered = false,
   });
 
   final String host;
@@ -19,6 +27,18 @@ class SessionSummary {
 
   /// true 表示界面预览数据，未建立真实连接。
   final bool simulated;
+
+  /// true 表示来自 `nycdesk_ffi.dll` 的真实会话。
+  final bool nativeBacked;
+
+  /// FFI 渲染器给出的纹理 token；null = 没有原生纹理（预览/后端不可用）。
+  final int? textureId;
+
+  /// NT 共享句柄（0 = 无）。引擎侧注册需要它，见 docs §8。
+  final int textureSharedHandle;
+
+  /// 是否已把 token 注册给 Flutter 引擎（v1 恒为 false，PARTIAL）。
+  final bool textureRegistered;
 }
 
 /// 配对请求（host/port 已通过表单校验）。
@@ -59,14 +79,21 @@ class PairingCancelled extends PairingResult {
   const PairingCancelled();
 }
 
-/// 配对网关。P2-A 静态阶段只有「未接入」与「预览」两种实现；
-/// W1.5/W2.1/W2.2 冻结后再接真实原生后端。
+/// 配对网关。生产实现是 `FfiPairingGateway`；预览/未接入实现保留给测试与降级。
 abstract class PairingGateway {
+  const PairingGateway();
+
   Future<PairingResult> pair(PairingRequest request);
+
+  /// 释放原生会话资源（断开、释放纹理、抬起按键）。默认无操作。
+  Future<void> disconnect() async {}
+
+  /// 抬起本端按下的全部键（不结束会话）。默认无操作。
+  void releaseInput() {}
 }
 
 /// 生产默认：原生配对后端尚未接入。
-class NativeUnavailablePairingGateway implements PairingGateway {
+class NativeUnavailablePairingGateway extends PairingGateway {
   const NativeUnavailablePairingGateway();
 
   static const String unavailableWire = 'NATIVE_BACKEND_UNAVAILABLE';
@@ -78,7 +105,7 @@ class NativeUnavailablePairingGateway implements PairingGateway {
 }
 
 /// 界面预览：返回模拟数据，不建立任何连接。
-class DemoPairingGateway implements PairingGateway {
+class DemoPairingGateway extends PairingGateway {
   const DemoPairingGateway();
 
   @override

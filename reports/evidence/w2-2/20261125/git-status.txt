@@ -1,0 +1,54 @@
+ M DOC/STATUS.md
+ M coord/decisions.md
+ M coord/status.md
+ M native/CMakeLists.txt
+ M native/client/main.cpp
+ M native/common/include/nycdesk/session/client_runner.hpp
+ M native/common/include/nycdesk/signaling/signaling_client.hpp
+ M native/common/include/nycdesk/transport/channel.hpp
+ D native/common/include/nycdesk/transport/socket.hpp
+ M native/common/include/nycdesk/transport/tls.hpp
+ M native/common/src/session/client_runner.cpp
+ M native/common/src/session/host_runner.cpp
+ M native/host/main.cpp
+ M native/win_media/CMakeLists.txt
+ M native/win_media/display_win.cpp
+ M native/win_media/socket_win.cpp
+ M native/win_media/tls_schannel.cpp
+ M native/win_media/win_internal.hpp
+ M reports/stage-b-metrics.md
+ M server/signaling/internal/app/server.go
+ M server/signaling/internal/app/server_test.go
+ M server/signaling/internal/registry/heartbeat.go
+ M server/signaling/internal/registry/registry.go
+ M server/signaling/test/e2e/e2e_test.go
+ M server/signaling/test/qa/qa_test.go
+ M tests/native/fake_socket.hpp
+ M tests/native/transport_smoke_check.cpp
+?? .workbuddy/memory/2026-11-24.md
+?? DOC/spec/
+?? local_input_session.rec
+?? native/common/include/nycdesk/input/local_input.hpp
+?? native/common/include/nycdesk/media/viewer.hpp
+?? native/common/include/nycdesk/platform/
+?? native/common/include/nycdesk/transport/net.hpp
+?? native/common/include/nycdesk/transport/tls_provider.hpp
+?? native/common/src/input/local_input_stub.cpp
+?? native/common/src/media/offscreen_renderer.cpp
+?? native/win_media/local_input_win.cpp
+?? native/win_media/render_win.cpp
+?? native/win_media/tests/
+?? reports/evidence/w1-4-transport/
+?? reports/evidence/w1-5/
+?? reports/evidence/w1-6/
+?? reports/evidence/w1-6b/
+?? reports/evidence/w2-1/
+?? reports/evidence/w2-2/
+?? reports/w1-6-request.md
+?? server/signaling/internal/app/health.go
+?? server/signaling/internal/app/log.go
+?? server/signaling/internal/app/w16_test.go
+?? server/signaling/internal/registry/peer.go
+?? server/signaling/internal/registry/w16_test.go
+?? tests/native/transport_contract_test.cpp
+?? tests/native/viewer_contract_test.cpp

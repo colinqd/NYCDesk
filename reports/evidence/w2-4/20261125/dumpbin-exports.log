@@ -1,0 +1,55 @@
+﻿Microsoft (R) COFF/PE Dumper Version 14.44.35227.0
+Copyright (C) Microsoft Corporation.  All rights reserved.
+
+
+Dump of file d:\MyProg\NYCDesk\build\win_media\nycdesk_ffi.dll
+
+File Type: DLL
+
+  Section contains the following exports for nycdesk_ffi.dll
+
+    00000000 characteristics
+    FFFFFFFF time date stamp
+        0.00 version
+           1 ordinal base
+          27 number of functions
+          27 number of names
+
+    ordinal hint RVA      name
+
+          1    0 000046B0 nycdesk_abi_version
+          2    1 000046C0 nycdesk_connect
+          3    2 00004980 nycdesk_connect_ex
+          4    3 000049C0 nycdesk_create
+          5    4 00004B60 nycdesk_destroy
+          6    5 00004F10 nycdesk_disconnect
+          7    6 00004F30 nycdesk_input_capturing
+          8    7 00004FC0 nycdesk_input_enable
+          9    8 00005140 nycdesk_input_release_all
+         10    9 000051C0 nycdesk_last_error
+         11    A 00005240 nycdesk_last_error_code
+         12    B 000052C0 nycdesk_listen
+         13    C 000052F0 nycdesk_renderer_create
+         14    D 00005330 nycdesk_renderer_create_for_texture
+         15    E 00005350 nycdesk_renderer_destroy
+         16    F 00005380 nycdesk_renderer_destroy_for_texture
+         17   10 000053A0 nycdesk_renderer_init
+         18   11 00005400 nycdesk_renderer_shared_handle
+         19   12 00005420 nycdesk_session_running
+         20   13 00005440 nycdesk_set_event_callback
+         21   14 000054E0 nycdesk_set_input_callback
+         22   15 00005580 nycdesk_texture_create
+         23   16 00005870 nycdesk_texture_release
+         24   17 00005910 nycdesk_texture_resize
+         25   18 00005A50 nycdesk_texture_set_engine_id
+         26   19 00005AE0 nycdesk_texture_shared_handle
+         27   1A 00005B70 nycdesk_version
+
+  Summary
+
+        2000 .data
+        3000 .pdata
+       11000 .rdata
+        1000 .reloc
+        1000 .rsrc
+       41000 .text

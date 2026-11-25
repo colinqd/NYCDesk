@@ -1,0 +1,6 @@
+-- Configuring done (0.5s)
+-- Generating done (0.0s)
+-- Build files have been written to: D:/MyProg/NYCDesk/build/native
+[1/3] Building CXX object CMakeFiles/peer_args_test.dir/peer/args.cpp.obj
+[2/3] Building CXX object CMakeFiles/peer_args_test.dir/peer/tests/args_test.cpp.obj
+[3/3] Linking CXX executable peer_args_test.exe

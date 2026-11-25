@@ -1,8 +1,14 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../pairing/pairing_gateway.dart';
 
-/// 会话只读展示壳：无状态机、无网络。视频区在 W2.1/W2.4 原生纹理接入前只放占位。
+/// 会话只读展示壳：无会话状态机。
+///
+/// 视频区在 `textureId != null` 时挂载真实 `Texture(textureId:)`（id 来自 FFI
+/// 渲染器）；`textureRegistered == false` 时额外显示 PARTIAL 提示，因为 Flutter
+/// 引擎侧的 TextureRegistrar 注册尚未接入（docs/desktop-ffi-v1.md §8）。
 class SessionShellPage extends StatelessWidget {
   const SessionShellPage({
     super.key,
@@ -48,20 +54,15 @@ class SessionShellPage extends StatelessWidget {
                     leading: const Icon(Icons.computer),
                     title: Text('${session.host}:${session.port}'),
                     subtitle: Text(
-                      '${session.deviceName} · TLS ${session.tlsVersion} · pin ${session.pinStatus}',
+                      '${session.deviceName} · TLS ${session.tlsVersion} · pin ${session.pinStatus}'
+                      '${_textureSummary()}',
                     ),
                   ),
                 ),
                 const SizedBox(height: 16),
-                Container(
-                  key: const Key('videoPlaceholder'),
-                  height: 260,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Text('视频渲染待 W2.1/W2.4（原生纹理）'),
+                SessionVideoDock(
+                  textureId: session.textureId,
+                  textureRegistered: session.textureRegistered,
                 ),
                 const SizedBox(height: 16),
                 Card(
@@ -95,6 +96,102 @@ class SessionShellPage extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+
+  String _textureSummary() {
+    if (!session.nativeBacked) {
+      return '';
+    }
+    final int? id = session.textureId;
+    return id == null ? ' · FFI 纹理未创建' : ' · FFI 纹理 #$id';
+  }
+}
+
+/// 视频区：有纹理就挂 [Texture]，没有就显示占位。
+///
+/// 用 [LayoutBuilder] 按可视宽度算 16:9，并限制最大高度 480；窗口缩放时不会溢出
+/// （widget 测试覆盖 1280/600/360 三档宽度）。
+class SessionVideoDock extends StatelessWidget {
+  const SessionVideoDock({
+    super.key,
+    required this.textureId,
+    required this.textureRegistered,
+  });
+
+  final int? textureId;
+  final bool textureRegistered;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double available = constraints.maxWidth.isFinite ? constraints.maxWidth : 960;
+        final double height = math.min(available * 9 / 16, 480);
+        final double width = math.min(available, height * 16 / 9);
+        return Center(
+          child: SizedBox(
+            width: width,
+            height: height,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.black,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: _buildContent(theme),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildContent(ThemeData theme) {
+    final int? id = textureId;
+    if (id == null) {
+      return Container(
+        key: const Key('videoPlaceholder'),
+        alignment: Alignment.center,
+        color: theme.colorScheme.surfaceContainerHighest,
+        child: const Padding(
+          padding: EdgeInsets.all(16),
+          child: Text(
+            '原生纹理尚未创建（FFI 已就绪；远端画面待会话落帧）',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        Texture(
+          key: const Key('sessionTexture'),
+          textureId: id,
+          filterQuality: FilterQuality.low,
+        ),
+        if (!textureRegistered)
+          Positioned(
+            top: 8,
+            left: 8,
+            child: Container(
+              key: const Key('sessionTexturePending'),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: const Text(
+                '原生纹理待引擎注册（PARTIAL）',
+                style: TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

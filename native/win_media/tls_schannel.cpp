@@ -1,12 +1,15 @@
 // TLS 客户端传输实现（Windows Schannel/SSPI）：1.3 优先，旧 Schannel 回退 1.2-legacy。
 //
-// 只实现 transport/tls.hpp 的一个符号：把 TCP 上的 TLS 记录层变成与 WinSocket
-// 同语义的 Socket（Send 全量/Recv 可能 1 字节/Timeout 是正常空轮询）。
+// 本文件实现两个契约（W1.4 拆分，均声明在 common）：
+//   1. `transport/tls_provider.hpp` 的 `TlsProvider` —— 握手 / 加密流 / 协商版本 / 对端 SPKI pin；
+//      以及平台工厂 `CreateTlsProvider`。
+//   2. `transport/tls.hpp` 的 `DialTls` —— 建 TCP + 建 provider + 握手 + 交出 TlsSocket 的便捷函数。
+// 拆分的意义：会话层只认识 `TlsSocket`（本身是 Socket），Linux/Android 换实现时不用改会话层。
 //
 // 与 tests/spike/tls_lib/schannel_client_tls13.cpp 的关系：本文件是它的产品化版本，
 // 但**不接受**"跳过证书校验"：spike 用 SCH_CRED_MANUAL_CRED_VALIDATION 只是为了跑通，
-// 这里保留 MANUAL_CRED_VALIDATION 以支持自签开发证书，同时**必须**在握手后自己做
-// SPKI SHA-256 pin 校验（没有 pin 就拒绝连接）。这样自签场景不必关校验，
+// 这里保留 MANUAL_CRED_VALIDATION 以支持自签开发证书，同时**必须**在握手内部自己做
+// SPKI SHA-256 pin 校验（没有合法 pin 就握手失败）。这样自签场景不必关校验，
 // 生产场景仍可把叶子公钥固定住。
 //
 // 版本强制的两个落点（两条路径都必须走，报告里引用这两处）：
@@ -18,13 +21,14 @@
 //   2. 握手后复核：QueryContextAttributes(CONNECTION_INFO) 的 dwProtocol 必须等于
 //      该路径的预期版本（1.3 → SP_PROT_TLS1_3_CLIENT；legacy → SP_PROT_TLS1_2_CLIENT），
 //      否则断开。
+//
+// 记录层 I/O 全部走 `transport::Socket`（而不是裸 SOCKET）：这样握手/解密循环可以用
+// 内存 FakeSocket 单测，平台之间也不会各写一套 select。所有等待共享同一个 `Deadline`。
 
 #define WIN32_LEAN_AND_MEAN
 #define SECURITY_WIN32
 #define SCHANNEL_USE_BLACKLISTS  // 见 spike：开关打开后 SCH_CREDENTIALS/TLS_PARAMETERS 才可见
 
-#include <winsock2.h>
-#include <ws2tcpip.h>
 #include <windows.h>
 // SCHANNEL_USE_BLACKLISTS 要求 UNICODE_STRING 先可见，所以 winternl.h 必须在 schannel.h 之前。
 #include <winternl.h>
@@ -34,17 +38,20 @@
 #include <sspi.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "nycdesk/crypto/sha2.hpp"
+#include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/tls.hpp"
+#include "nycdesk/transport/tls_provider.hpp"
 
 namespace nycdesk {
 namespace transport {
@@ -54,75 +61,27 @@ constexpr DWORD kDisabledProtocols =
     static_cast<DWORD>(SP_PROT_PCT1 | SP_PROT_SSL2 | SP_PROT_SSL3 | SP_PROT_TLS1_0 | SP_PROT_TLS1_1 |
                        SP_PROT_TLS1_2 | SP_PROT_DTLS1_0 | SP_PROT_DTLS1_2);
 
-Status EnsureWinsock() {
-  static std::once_flag once;
-  static Status result = Status::Internal;
-  std::call_once(once, [] {
-    WSADATA data{};
-    result = (WSAStartup(MAKEWORD(2, 2), &data) == 0) ? Status::Ok : Status::IoError;
-  });
-  return result;
-}
+enum class ReadOutcome { Ok, Timeout, Error };
 
-using Deadline = std::chrono::steady_clock::time_point;
-
-Deadline MakeDeadline(std::uint32_t timeout_ms) {
-  return std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-}
-
-std::uint32_t RemainingMs(Deadline deadline) {
-  const auto now = std::chrono::steady_clock::now();
-  if (now >= deadline) {
-    return 0;
-  }
-  const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-  return remaining.count() == 0 ? 1u : static_cast<std::uint32_t>(remaining.count());
-}
-
-enum class ReadOutcome { Ok, Timeout, Eof, Error };
-
-int WaitReadable(SOCKET handle, std::uint32_t timeout_ms) {
-  fd_set set;
-  FD_ZERO(&set);
-  FD_SET(handle, &set);
-  timeval timeout{};
-  timeout.tv_sec = static_cast<long>(timeout_ms / 1000u);
-  timeout.tv_usec = static_cast<long>((timeout_ms % 1000u) * 1000u);
-  return ::select(0, &set, nullptr, nullptr, &timeout);
-}
-
-bool WaitWritable(SOCKET handle, std::uint32_t timeout_ms) {
-  fd_set set;
-  FD_ZERO(&set);
-  FD_SET(handle, &set);
-  timeval timeout{};
-  timeout.tv_sec = static_cast<long>(timeout_ms / 1000u);
-  timeout.tv_usec = static_cast<long>((timeout_ms % 1000u) * 1000u);
-  return ::select(0, nullptr, &set, nullptr, &timeout) > 0;
-}
-
-ReadOutcome ReadExact(SOCKET handle, char* dest, std::size_t need, Deadline deadline) {
+// 精确读满 need 字节。超时与链路错误必须区分：前者是正常的空轮询/预算用尽，
+// 后者意味着必须断开（诊断文本也不同）。
+ReadOutcome ReadExact(Socket* tcp, char* dest, std::size_t need, Deadline deadline) {
   std::size_t got = 0;
   while (got < need) {
-    const std::uint32_t remaining_ms = RemainingMs(deadline);
+    const std::uint32_t remaining_ms = deadline.RemainingMs();
     if (remaining_ms == 0) {
       return ReadOutcome::Timeout;
     }
-    const int ready = WaitReadable(handle, remaining_ms);
-    if (ready == 0) {
+    (void)tcp->SetTimeout(remaining_ms, 0);
+    std::size_t chunk = 0;
+    const Status status = tcp->Recv(dest + got, need - got, &chunk);
+    if (status == Status::Timeout) {
       return ReadOutcome::Timeout;
     }
-    if (ready < 0) {
+    if (!IsOk(status)) {
       return ReadOutcome::Error;
     }
-    const int chunk = ::recv(handle, dest + got, static_cast<int>(need - got), 0);
-    if (chunk == 0) {
-      return ReadOutcome::Eof;  // 对端有序关闭，且记录没读完
-    }
-    if (chunk < 0) {
-      return ReadOutcome::Error;
-    }
-    got += static_cast<std::size_t>(chunk);
+    got += chunk;
   }
   return ReadOutcome::Ok;
 }
@@ -133,9 +92,9 @@ ReadOutcome ReadExact(SOCKET handle, char* dest, std::size_t need, Deadline dead
 // 读进同一个缓冲区，那么"清空/保留"两种做法都会破坏记录边界 ——
 // 保留会把已消费的字节再喂给 DecryptMessage（SEC_E_DECRYPT_FAILURE），
 // 清空则可能丢掉一条记录的前半截。按 5 字节记录头 + 声明长度精确读取即可绕开。
-ReadOutcome ReadRecord(SOCKET handle, std::vector<char>* pending, Deadline deadline) {
+ReadOutcome ReadRecord(Socket* tcp, std::vector<char>* pending, Deadline deadline) {
   char header[5] = {0};
-  const ReadOutcome header_outcome = ReadExact(handle, header, sizeof(header), deadline);
+  const ReadOutcome header_outcome = ReadExact(tcp, header, sizeof(header), deadline);
   if (header_outcome != ReadOutcome::Ok) {
     return header_outcome;
   }
@@ -145,7 +104,7 @@ ReadOutcome ReadRecord(SOCKET handle, std::vector<char>* pending, Deadline deadl
   std::vector<char> record(5 + payload);
   std::memcpy(record.data(), header, sizeof(header));
   if (payload != 0) {
-    const ReadOutcome body_outcome = ReadExact(handle, record.data() + 5, payload, deadline);
+    const ReadOutcome body_outcome = ReadExact(tcp, record.data() + 5, payload, deadline);
     if (body_outcome != ReadOutcome::Ok) {
       return body_outcome;
     }
@@ -154,47 +113,38 @@ ReadOutcome ReadRecord(SOCKET handle, std::vector<char>* pending, Deadline deadl
   return ReadOutcome::Ok;
 }
 
-bool SendAll(SOCKET handle, const char* data, std::size_t size, Deadline deadline) {
-  std::size_t sent = 0;
-  while (sent < size) {
-    const int chunk = ::send(handle, data + sent, static_cast<int>(size - sent), 0);
-    if (chunk > 0) {
-      sent += static_cast<std::size_t>(chunk);
-      continue;
-    }
-    if (chunk < 0 && WSAGetLastError() == WSAEWOULDBLOCK) {
-      const std::uint32_t remaining_ms = RemainingMs(deadline);
-      if (remaining_ms == 0 || !WaitWritable(handle, remaining_ms)) {
-        return false;
-      }
-      continue;
-    }
+// 全量发送或失败。Socket::Send 已保证"全量或错误"，这里只负责把剩余预算交给它。
+bool SendAll(Socket* tcp, const char* data, std::size_t size, Deadline deadline) {
+  if (size == 0) {
+    return true;
+  }
+  const std::uint32_t remaining_ms = deadline.RemainingMs();
+  if (remaining_ms == 0) {
     return false;
   }
-  return true;
+  (void)tcp->SetTimeout(0, remaining_ms);
+  return IsOk(tcp->Send(MakeSpan(reinterpret_cast<const std::uint8_t*>(data), size)));
 }
 
-ReadOutcome ReadRaw(SOCKET handle, std::vector<char>* buffer, Deadline deadline) {
-  const std::uint32_t remaining_ms = RemainingMs(deadline);
+// 读当前可读的字节（可能 0 字节）。Timeout 与 Error 分开报，调用方据此决定重试还是断开。
+ReadOutcome ReadRaw(Socket* tcp, std::vector<char>* buffer, Deadline deadline) {
+  const std::uint32_t remaining_ms = deadline.RemainingMs();
   if (remaining_ms == 0) {
     return ReadOutcome::Timeout;
   }
-  const int ready = WaitReadable(handle, remaining_ms);
-  if (ready == 0) {
+  (void)tcp->SetTimeout(remaining_ms, 0);
+  char chunk[16384];
+  std::size_t got = 0;
+  const Status status = tcp->Recv(chunk, sizeof(chunk), &got);
+  if (status == Status::Timeout) {
     return ReadOutcome::Timeout;
   }
-  if (ready < 0) {
+  if (!IsOk(status)) {
     return ReadOutcome::Error;
   }
-  char chunk[16384];
-  const int got = ::recv(handle, chunk, static_cast<int>(sizeof(chunk)), 0);
-  if (got == 0) {
-    return ReadOutcome::Eof;
+  if (got != 0) {
+    buffer->insert(buffer->end(), chunk, chunk + got);
   }
-  if (got < 0) {
-    return ReadOutcome::Error;
-  }
-  buffer->insert(buffer->end(), chunk, chunk + got);
   return ReadOutcome::Ok;
 }
 
@@ -222,6 +172,17 @@ bool ParsePinHex(std::string_view text, std::vector<std::uint8_t>* out) {
   return true;
 }
 
+std::string HexFromBytes(const std::vector<std::uint8_t>& bytes) {
+  static const char kHex[] = "0123456789abcdef";
+  std::string text;
+  text.reserve(bytes.size() * 2);
+  for (const std::uint8_t value : bytes) {
+    text.push_back(kHex[value >> 4]);
+    text.push_back(kHex[value & 0x0F]);
+  }
+  return text;
+}
+
 // 对端叶子证书的 SubjectPublicKeyInfo DER 做 SHA-256（与 Go secure.FingerprintSPKI 同口径）。
 bool SpkiSha256(PCCERT_CONTEXT cert, std::vector<std::uint8_t>* digest) {
   if (cert == nullptr || digest == nullptr) {
@@ -242,17 +203,213 @@ bool SpkiSha256(PCCERT_CONTEXT cert, std::vector<std::uint8_t>* digest) {
   return true;
 }
 
-class SchannelSocket final : public Socket {
+// 首选凭据：SCH_CREDENTIALS(v5) 只启用 TLS 1.3（1.2 及以下全在黑名单里）。
+SECURITY_STATUS AcquireModernCredential(CredHandle* cred) {
+  SCH_CREDENTIALS modern{};
+  TLS_PARAMETERS tls_parameters{};
+  modern.dwVersion = SCH_CREDENTIALS_VERSION;
+  modern.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_SERVERNAME_CHECK;
+  tls_parameters.grbitDisabledProtocols = kDisabledProtocols;
+  modern.cTlsParameters = 1;
+  modern.pTlsParameters = &tls_parameters;
+
+  TimeStamp expiry{};
+  return ::AcquireCredentialsHandleW(nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND, nullptr,
+                                     &modern, nullptr, nullptr, cred, &expiry);
+}
+
+// 回退凭据（D-026）：本机 Schannel 无 1.3 时只放开 TLS 1.2 客户端协议 + 强套件。
+// 不开 1.0/1.1/SSL3，也不提供"任意版本"选项。
+SECURITY_STATUS AcquireLegacyCredential(CredHandle* cred) {
+  SCHANNEL_CRED legacy{};
+  legacy.dwVersion = SCHANNEL_CRED_VERSION;
+  legacy.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT;
+  legacy.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_SERVERNAME_CHECK |
+                   SCH_USE_STRONG_CRYPTO;
+
+  TimeStamp expiry{};
+  return ::AcquireCredentialsHandleW(nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND, nullptr,
+                                     &legacy, nullptr, nullptr, cred, &expiry);
+}
+
+// 握手循环。错误按 Timeout / IoError 区分，由调用方给出不同诊断。
+Status RunHandshake(Socket* tcp, CredHandle* cred, CtxtHandle* ctx, std::vector<char>* pending,
+                    const wchar_t* target_name, Deadline deadline) {
+  const DWORD request_flags = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY |
+                              ISC_REQ_EXTENDED_ERROR | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM |
+                              ISC_REQ_MANUAL_CRED_VALIDATION;
+  bool first_call = true;
+  for (int iteration = 0; iteration < 64; ++iteration) {
+    if (!first_call && pending->empty()) {
+      const ReadOutcome outcome = ReadRecord(tcp, pending, deadline);
+      if (outcome == ReadOutcome::Timeout) {
+        std::fprintf(stderr, "tls: 握手读记录超时\n");
+        return Status::Timeout;
+      }
+      if (outcome != ReadOutcome::Ok) {
+        std::fprintf(stderr, "tls: 握手读记录失败（对端关闭或 socket error）\n");
+        return Status::IoError;
+      }
+    }
+    SecBuffer in_buffer{};
+    in_buffer.BufferType = SECBUFFER_TOKEN;
+    if (!pending->empty()) {
+      in_buffer.pvBuffer = pending->data();
+      in_buffer.cbBuffer = static_cast<unsigned long>(pending->size());
+    }
+    SecBufferDesc in_desc{SECBUFFER_VERSION, 1, &in_buffer};
+
+    SecBuffer out_buffer{};
+    out_buffer.BufferType = SECBUFFER_TOKEN;
+    SecBufferDesc out_desc{SECBUFFER_VERSION, 1, &out_buffer};
+
+    DWORD out_flags = 0;
+    TimeStamp expiry{};
+    const SECURITY_STATUS status =
+        ::InitializeSecurityContextW(cred, first_call ? nullptr : ctx, const_cast<LPWSTR>(target_name),
+                                     request_flags, 0, SECURITY_NATIVE_DREP, first_call ? nullptr : &in_desc,
+                                     0, first_call ? ctx : nullptr, &out_desc, &out_flags, &expiry);
+    first_call = false;
+
+    if (out_buffer.pvBuffer != nullptr) {
+      const bool sent =
+          SendAll(tcp, static_cast<const char*>(out_buffer.pvBuffer), out_buffer.cbBuffer, deadline);
+      ::FreeContextBuffer(out_buffer.pvBuffer);
+      if (!sent) {
+        return Status::IoError;
+      }
+    }
+    if (status == SEC_E_OK) {
+      pending->clear();
+      return Status::Ok;
+    }
+    if (status == SEC_E_INCOMPLETE_MESSAGE) {
+      // 精确读取下极少出现；真出现就再追加一条完整记录。
+      std::vector<char> more;
+      const ReadOutcome outcome = ReadRecord(tcp, &more, deadline);
+      if (outcome == ReadOutcome::Timeout) {
+        return Status::Timeout;
+      }
+      if (outcome != ReadOutcome::Ok) {
+        return Status::IoError;
+      }
+      pending->insert(pending->end(), more.begin(), more.end());
+      continue;
+    }
+    if (status == SEC_I_CONTINUE_NEEDED) {
+      pending->clear();
+      continue;
+    }
+    return Status::IoError;
+  }
+  return Status::IoError;
+}
+
+class SchannelTlsProvider final : public TlsProvider {
  public:
-  SchannelSocket(SOCKET handle, CredHandle cred, CtxtHandle ctx, SecPkgContext_StreamSizes sizes,
-                 std::vector<char> pending)
-      : handle_(handle), cred_(cred), ctx_(ctx), sizes_(sizes), pending_(std::move(pending)) {}
+  SchannelTlsProvider() = default;
+  ~SchannelTlsProvider() override { Close(); }
 
-  ~SchannelSocket() override { Close(); }
-
-  Status Send(ByteSpan data) override {
+  Status Handshake(Socket* tcp, const char* target_name, std::string_view expected_spki_pin_sha256_hex,
+                   std::uint32_t timeout_ms) override {
+    if (tcp == nullptr || target_name == nullptr) {
+      return Status::InvalidArgument;
+    }
     std::lock_guard<std::mutex> guard(mu_);
-    if (handle_ == INVALID_SOCKET) {
+    if (handshaken_) {
+      return Status::InvalidArgument;  // 只允许握手一次，避免复用安全上下文
+    }
+    std::vector<std::uint8_t> expected_pin;
+    if (!ParsePinHex(expected_spki_pin_sha256_hex, &expected_pin)) {
+      std::fprintf(stderr, "tls: pin 必须是 64 位 hex（SPKI SHA-256），收到 %zu 字符\n",
+                   expected_spki_pin_sha256_hex.size());
+      return Status::InvalidArgument;
+    }
+    tcp_ = tcp;
+    const std::uint32_t total_ms = timeout_ms == 0 ? 5000u : timeout_ms;
+    const Deadline deadline = Deadline::AfterMillis(total_ms);
+
+    // 版本落点 1：先要 1.3-only 凭据；仅当本机 Schannel 无 1.3 时回退 1.2-legacy（D-026）。
+    CredHandle cred{};
+    bool legacy_tls12 = false;
+    SECURITY_STATUS status = AcquireModernCredential(&cred);
+    if (status == SEC_E_ALGORITHM_MISMATCH || status == SEC_E_NO_CREDENTIALS) {
+      std::fprintf(stderr,
+                   "tls: 本机 Schannel 无 TLS 1.3（0x%08lX，Win10 1903 之前 / Server 2019）；"
+                   "回退 TLS 1.2 强加密，仍强制 SPKI pin\n",
+                   static_cast<unsigned long>(status));
+      legacy_tls12 = true;
+      status = AcquireLegacyCredential(&cred);
+    }
+    if (status != SEC_E_OK) {
+      std::fprintf(stderr, "tls: AcquireCredentialsHandle 失败 0x%08lX\n", static_cast<unsigned long>(status));
+      return Status::IoError;
+    }
+    cred_ = cred;
+    have_cred_ = true;
+
+    const char* const mode = legacy_tls12 ? "1.2-legacy" : "1.3";
+    wchar_t wide_target[128] = {0};
+    if (::MultiByteToWideChar(CP_UTF8, 0, target_name, -1, wide_target,
+                              static_cast<int>(sizeof(wide_target) / sizeof(wide_target[0]))) <= 0) {
+      wide_target[0] = L'\0';
+    }
+    const Status handshake_status = RunHandshake(tcp, &cred_, &ctx_, &pending_, wide_target, deadline);
+    // InitializeSecurityContext 的第一步就初始化了 ctx；后续任何失败都要配对 DeleteSecurityContext。
+    context_started_ = true;
+    if (!IsOk(handshake_status)) {
+      std::fprintf(stderr, "tls: %s（mode=%s）\n", handshake_status == Status::Timeout ? "握手超时" : "握手失败",
+                   mode);
+      CleanupLocked();
+      return handshake_status;
+    }
+
+    // 版本落点 2：协商结果复核。1.3 路径拒绝任何降级；1.2-legacy 路径只接受 1.2。
+    // 配置被误读、或对端改走别的版本时，这里是唯一能阻止连接继续的地方。
+    const DWORD expected_protocol = legacy_tls12 ? SP_PROT_TLS1_2_CLIENT : SP_PROT_TLS1_3_CLIENT;
+    SecPkgContext_ConnectionInfo info{};
+    if (::QueryContextAttributesW(&ctx_, SECPKG_ATTR_CONNECTION_INFO, &info) != SEC_E_OK ||
+        info.dwProtocol != expected_protocol) {
+      std::fprintf(stderr, "tls: 协商版本 0x%08lX 与预期（%s）不符，拒绝\n",
+                   static_cast<unsigned long>(info.dwProtocol), legacy_tls12 ? "TLS 1.2" : "TLS 1.3");
+      CleanupLocked();
+      return Status::IoError;
+    }
+
+    // 身份：两条路径共用同一套 SPKI pin 校验（证书认证不因版本回退而放松）。
+    // pin 不匹配必须在**握手内部**失败：调用方没有机会"忘了比较"。
+    PCCERT_CONTEXT peer = nullptr;
+    if (::QueryContextAttributesW(&ctx_, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &peer) != SEC_E_OK || peer == nullptr) {
+      std::fprintf(stderr, "tls: 取不到对端证书\n");
+      CleanupLocked();
+      return Status::IoError;
+    }
+    std::vector<std::uint8_t> actual_pin;
+    const bool hashed = SpkiSha256(peer, &actual_pin);
+    (void)::CertFreeCertificateContext(peer);
+    if (!hashed || !crypto::ConstantTimeEqual(MakeSpan(actual_pin.data(), actual_pin.size()),
+                                              MakeSpan(expected_pin.data(), expected_pin.size()))) {
+      std::fprintf(stderr, "tls: SPKI pin 不匹配（TLS_PIN_MISMATCH）\n");
+      CleanupLocked();
+      return Status::IoError;
+    }
+
+    SecPkgContext_StreamSizes sizes{};
+    if (::QueryContextAttributesW(&ctx_, SECPKG_ATTR_STREAM_SIZES, &sizes) != SEC_E_OK) {
+      std::fprintf(stderr, "tls: 取不到流参数\n");
+      CleanupLocked();
+      return Status::IoError;
+    }
+    sizes_ = sizes;
+    negotiated_version_ = mode;
+    peer_pin_ = HexFromBytes(actual_pin);
+    handshaken_ = true;
+    return Status::Ok;
+  }
+
+  Status Write(ByteSpan data) override {
+    std::lock_guard<std::mutex> guard(mu_);
+    if (!handshaken_ || tcp_ == nullptr) {
       return Status::IoError;
     }
     std::size_t offset = 0;
@@ -266,13 +423,13 @@ class SchannelSocket final : public Socket {
     return Status::Ok;
   }
 
-  Status Recv(void* out, std::size_t cap, std::size_t* got) override {
+  Status Read(void* out, std::size_t cap, std::size_t* got) override {
     if (out == nullptr || got == nullptr) {
       return Status::InvalidArgument;
     }
     *got = 0;
     std::lock_guard<std::mutex> guard(mu_);
-    if (handle_ == INVALID_SOCKET) {
+    if (!handshaken_ || tcp_ == nullptr) {
       return Status::IoError;
     }
     if (cap == 0) {
@@ -295,8 +452,21 @@ class SchannelSocket final : public Socket {
     return Status::Ok;
   }
 
+  std::string_view NegotiatedVersion() const override { return negotiated_version_; }
+
+  std::string_view PeerPin() const override { return peer_pin_; }
+
   void Close() override {
     std::lock_guard<std::mutex> guard(mu_);
+    CleanupLocked();
+    tcp_ = nullptr;
+    handshaken_ = false;
+    negotiated_version_.clear();
+    peer_pin_.clear();
+  }
+
+ private:
+  void CleanupLocked() {
     if (context_started_) {
       (void)::DeleteSecurityContext(&ctx_);
       context_started_ = false;
@@ -305,13 +475,11 @@ class SchannelSocket final : public Socket {
       (void)::FreeCredentialsHandle(&cred_);
       have_cred_ = false;
     }
-    if (handle_ != INVALID_SOCKET) {
-      ::closesocket(handle_);
-      handle_ = INVALID_SOCKET;
-    }
+    pending_.clear();
+    plain_.clear();
+    handshaken_ = false;
   }
 
- private:
   bool SendChunkLocked(const std::uint8_t* data, std::size_t size) {
     const std::size_t header = sizes_.cbHeader;
     const std::size_t trailer = sizes_.cbTrailer;
@@ -337,24 +505,20 @@ class SchannelSocket final : public Socket {
     const std::size_t total = static_cast<std::size_t>(buffers[0].cbBuffer) +
                               static_cast<std::size_t>(buffers[1].cbBuffer) +
                               static_cast<std::size_t>(buffers[2].cbBuffer);
-    return SendAll(handle_, buffer.data(), total, MakeDeadline(send_timeout_ms_));
+    return SendAll(tcp_, buffer.data(), total, Deadline::AfterMillis(send_timeout_ms_));
   }
 
   Status DecryptLocked(void* out, std::size_t cap, std::size_t* got) {
-    const Deadline deadline = MakeDeadline(recv_timeout_ms_);
+    const Deadline deadline = Deadline::AfterMillis(recv_timeout_ms_);
     for (int attempt = 0; attempt < 64; ++attempt) {
       if (pending_.empty()) {
-        const ReadOutcome outcome = ReadRecord(handle_, &pending_, deadline);
+        const ReadOutcome outcome = ReadRecord(tcp_, &pending_, deadline);
         if (outcome == ReadOutcome::Timeout) {
           std::fprintf(stderr, "tls: 等待记录超时\n");
           return Status::Timeout;
         }
-        if (outcome == ReadOutcome::Eof) {
-          std::fprintf(stderr, "tls: 对端关闭连接（记录未读完整）\n");
-          return Status::IoError;
-        }
         if (outcome != ReadOutcome::Ok) {
-          std::fprintf(stderr, "tls: 读记录失败（socket error）\n");
+          std::fprintf(stderr, "tls: 读记录失败（对端关闭或 socket error）\n");
           return Status::IoError;
         }
       }
@@ -414,183 +578,43 @@ class SchannelSocket final : public Socket {
           return Status::IoError;
         }
       }
-      const ReadOutcome raw_outcome = ReadRaw(handle_, &pending_, deadline);
+      const ReadOutcome raw_outcome = ReadRaw(tcp_, &pending_, deadline);
       if (raw_outcome == ReadOutcome::Timeout) {
         return Status::Timeout;
       }
-      if (raw_outcome == ReadOutcome::Eof) {
-        std::fprintf(stderr, "tls: 对端关闭连接\n");
-        return Status::IoError;
-      }
       if (raw_outcome != ReadOutcome::Ok) {
-        std::fprintf(stderr, "tls: 读取失败（socket error）\n");
+        std::fprintf(stderr, "tls: 读取失败（对端关闭或 socket error）\n");
         return Status::IoError;
       }
     }
     return Status::Internal;
   }
-  SOCKET handle_{INVALID_SOCKET};
+
+  Socket* tcp_{nullptr};  // 非拥有：所有权在 TlsSocket / DialTls
   CredHandle cred_{};
   CtxtHandle ctx_{};
-  bool have_cred_{true};
-  bool context_started_{true};
+  bool have_cred_{false};
+  bool context_started_{false};
+  bool handshaken_{false};
   SecPkgContext_StreamSizes sizes_{};
   std::vector<char> pending_;
   std::vector<char> plain_;
-  std::mutex mu_;
+  std::string negotiated_version_;
+  std::string peer_pin_;
+  mutable std::mutex mu_;
   std::uint32_t recv_timeout_ms_{5000};
   std::uint32_t send_timeout_ms_{30000};
 };
 
-// 握手循环。错误按 Timeout / IoError 区分，由调用方给出不同诊断。
-Status Handshake(SOCKET handle, CredHandle* cred, CtxtHandle* ctx, std::vector<char>* pending,
-                 const wchar_t* target_name, Deadline deadline) {
-  const DWORD request_flags = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY |
-                              ISC_REQ_EXTENDED_ERROR | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM |
-                              ISC_REQ_MANUAL_CRED_VALIDATION;
-  bool first_call = true;
-  for (int iteration = 0; iteration < 64; ++iteration) {
-    if (!first_call && pending->empty()) {
-      const ReadOutcome outcome = ReadRecord(handle, pending, deadline);
-      if (outcome == ReadOutcome::Timeout) {
-        std::fprintf(stderr, "tls: 握手读记录超时\n");
-        return Status::Timeout;
-      }
-      if (outcome != ReadOutcome::Ok) {
-        std::fprintf(stderr, outcome == ReadOutcome::Eof ? "tls: 握手中对端关闭连接\n"
-                                                        : "tls: 握手读记录失败（socket error）\n");
-        return Status::IoError;
-      }
-    }
-    SecBuffer in_buffer{};
-    in_buffer.BufferType = SECBUFFER_TOKEN;
-    if (!pending->empty()) {
-      in_buffer.pvBuffer = pending->data();
-      in_buffer.cbBuffer = static_cast<unsigned long>(pending->size());
-    }
-    SecBufferDesc in_desc{SECBUFFER_VERSION, 1, &in_buffer};
-
-    SecBuffer out_buffer{};
-    out_buffer.BufferType = SECBUFFER_TOKEN;
-    SecBufferDesc out_desc{SECBUFFER_VERSION, 1, &out_buffer};
-
-    DWORD out_flags = 0;
-    TimeStamp expiry{};
-    const SECURITY_STATUS status =
-        ::InitializeSecurityContextW(cred, first_call ? nullptr : ctx, const_cast<LPWSTR>(target_name),
-                                     request_flags, 0, SECURITY_NATIVE_DREP, first_call ? nullptr : &in_desc,
-                                     0, first_call ? ctx : nullptr, &out_desc, &out_flags, &expiry);
-    first_call = false;
-
-    if (out_buffer.pvBuffer != nullptr) {
-      const bool sent = SendAll(handle, static_cast<const char*>(out_buffer.pvBuffer), out_buffer.cbBuffer, deadline);
-      ::FreeContextBuffer(out_buffer.pvBuffer);
-      if (!sent) {
-        return Status::IoError;
-      }
-    }
-    if (status == SEC_E_OK) {
-      pending->clear();
-      return Status::Ok;
-    }
-    if (status == SEC_E_INCOMPLETE_MESSAGE) {
-      // 精确读取下极少出现；真出现就再追加一条完整记录。
-      std::vector<char> more;
-      const ReadOutcome outcome = ReadRecord(handle, &more, deadline);
-      if (outcome == ReadOutcome::Timeout) {
-        return Status::Timeout;
-      }
-      if (outcome != ReadOutcome::Ok) {
-        return Status::IoError;
-      }
-      pending->insert(pending->end(), more.begin(), more.end());
-      continue;
-    }
-    if (status == SEC_I_CONTINUE_NEEDED) {
-      pending->clear();
-      continue;
-    }
-    return Status::IoError;
-  }
-  return Status::IoError;
-}
-
-SOCKET ConnectTcp(const Endpoint& endpoint, Deadline deadline) {
-  addrinfo hints{};
-  hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  hints.ai_protocol = IPPROTO_TCP;
-  addrinfo* found = nullptr;
-  char service[8] = {0};
-  std::snprintf(service, sizeof(service), "%u", static_cast<unsigned>(endpoint.port));
-  if (::getaddrinfo(endpoint.host, service, &hints, &found) != 0 || found == nullptr) {
-    return INVALID_SOCKET;
-  }
-  SOCKET handle = INVALID_SOCKET;
-  for (addrinfo* cursor = found; cursor != nullptr && handle == INVALID_SOCKET; cursor = cursor->ai_next) {
-    SOCKET candidate = ::socket(cursor->ai_family, cursor->ai_socktype, cursor->ai_protocol);
-    if (candidate == INVALID_SOCKET) {
-      continue;
-    }
-    u_long nonblocking = 1;
-    ::ioctlsocket(candidate, FIONBIO, &nonblocking);
-    const int rc = ::connect(candidate, cursor->ai_addr, static_cast<int>(cursor->ai_addrlen));
-    if (rc != 0) {
-      const int code = WSAGetLastError();
-      if (code != WSAEWOULDBLOCK || RemainingMs(deadline) == 0 ||
-          !WaitWritable(candidate, RemainingMs(deadline))) {
-        ::closesocket(candidate);
-        continue;
-      }
-      int error = 0;
-      int length = static_cast<int>(sizeof(error));
-      if (::getsockopt(candidate, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) != 0 ||
-          error != 0) {
-        ::closesocket(candidate);
-        continue;
-      }
-    }
-    u_long blocking = 0;
-    ::ioctlsocket(candidate, FIONBIO, &blocking);
-    int nodelay = 1;
-    (void)::setsockopt(candidate, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay),
-                       sizeof(nodelay));
-    handle = candidate;
-  }
-  ::freeaddrinfo(found);
-  return handle;
-}
-
-// 首选凭据：SCH_CREDENTIALS(v5) 只启用 TLS 1.3（1.2 及以下全在黑名单里）。
-SECURITY_STATUS AcquireModernCredential(CredHandle* cred) {
-  SCH_CREDENTIALS modern{};
-  TLS_PARAMETERS tls_parameters{};
-  modern.dwVersion = SCH_CREDENTIALS_VERSION;
-  modern.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_SERVERNAME_CHECK;
-  tls_parameters.grbitDisabledProtocols = kDisabledProtocols;
-  modern.cTlsParameters = 1;
-  modern.pTlsParameters = &tls_parameters;
-
-  TimeStamp expiry{};
-  return ::AcquireCredentialsHandleW(nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND, nullptr,
-                                     &modern, nullptr, nullptr, cred, &expiry);
-}
-
-// 回退凭据（D-026）：本机 Schannel 无 1.3 时只放开 TLS 1.2 客户端协议 + 强套件。
-// 不开 1.0/1.1/SSL3，也不提供"任意版本"选项。
-SECURITY_STATUS AcquireLegacyCredential(CredHandle* cred) {
-  SCHANNEL_CRED legacy{};
-  legacy.dwVersion = SCHANNEL_CRED_VERSION;
-  legacy.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT;
-  legacy.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_SERVERNAME_CHECK |
-                   SCH_USE_STRONG_CRYPTO;
-
-  TimeStamp expiry{};
-  return ::AcquireCredentialsHandleW(nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_OUTBOUND, nullptr,
-                                     &legacy, nullptr, nullptr, cred, &expiry);
-}
-
 }  // namespace
+
+Status CreateTlsProvider(TlsProvider** out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  *out = new (std::nothrow) SchannelTlsProvider();
+  return *out == nullptr ? Status::Internal : Status::Ok;
+}
 
 Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
                Socket** out, std::string* negotiated_version) {
@@ -601,98 +625,43 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
   if (endpoint.host[0] == '\0' || endpoint.port == 0) {
     return Status::InvalidArgument;
   }
+  // 先在本地校验 pin 格式：格式错是调用方 bug，不该先建 TCP 再报错。
   std::vector<std::uint8_t> expected_pin;
   if (!ParsePinHex(spki_pin_sha256_hex, &expected_pin)) {
     std::fprintf(stderr, "tls: --tls-pin 必须是 64 位 hex（SPKI SHA-256），收到 %zu 字符\n",
                  spki_pin_sha256_hex.size());
     return Status::InvalidArgument;
   }
-  if (!IsOk(EnsureWinsock())) {
-    return Status::IoError;
-  }
+  (void)expected_pin;  // 只做格式校验；实际比较在 provider 的握手内部完成
   const std::uint32_t total_ms = timeout_ms == 0 ? 5000u : timeout_ms;
-  const Deadline deadline = MakeDeadline(total_ms);
-  const SOCKET handle = ConnectTcp(endpoint, deadline);
-  if (handle == INVALID_SOCKET) {
+
+  Socket* raw_tcp = nullptr;
+  const Status dial_status = Dial(endpoint, total_ms, &raw_tcp);
+  if (!IsOk(dial_status) || raw_tcp == nullptr) {
     std::fprintf(stderr, "tls: 连接 %s:%u 失败\n", endpoint.host, static_cast<unsigned>(endpoint.port));
-    return Status::IoError;
+    return IsOk(dial_status) ? Status::IoError : dial_status;
   }
+  std::unique_ptr<Socket> tcp(raw_tcp);
 
-  // 版本落点 1：先要 1.3-only 凭据；仅当本机 Schannel 无 1.3 时回退 1.2-legacy（D-026）。
-  CredHandle cred{};
-  bool legacy_tls12 = false;
-  SECURITY_STATUS status = AcquireModernCredential(&cred);
-  if (status == SEC_E_ALGORITHM_MISMATCH || status == SEC_E_NO_CREDENTIALS) {
-    std::fprintf(stderr,
-                 "tls: 本机 Schannel 无 TLS 1.3（0x%08lX，Win10 1903 之前 / Server 2019）；"
-                 "回退 TLS 1.2 强加密，仍强制 SPKI pin\n",
-                 static_cast<unsigned long>(status));
-    legacy_tls12 = true;
-    status = AcquireLegacyCredential(&cred);
+  TlsProvider* raw_provider = nullptr;
+  const Status provider_status = CreateTlsProvider(&raw_provider);
+  if (!IsOk(provider_status) || raw_provider == nullptr) {
+    tcp->Close();
+    return Status::Internal;
   }
-  if (status != SEC_E_OK) {
-    std::fprintf(stderr, "tls: AcquireCredentialsHandle 失败 0x%08lX\n", static_cast<unsigned long>(status));
-    ::closesocket(handle);
-    return Status::IoError;
-  }
+  std::unique_ptr<TlsProvider> provider(raw_provider);
 
-  const char* const mode = legacy_tls12 ? "1.2-legacy" : "1.3";
-  CtxtHandle ctx{};
-  auto abort_connection = [&](const char* reason, Status failure = Status::IoError) -> Status {
-    if (reason != nullptr) {
-      std::fprintf(stderr, "tls: %s（mode=%s）\n", reason, mode);
-    }
-    (void)::DeleteSecurityContext(&ctx);
-    (void)::FreeCredentialsHandle(&cred);
-    ::closesocket(handle);
-    return failure;
-  };
-
-  std::vector<char> pending;
-  wchar_t target_name[128] = {0};
-  if (::MultiByteToWideChar(CP_UTF8, 0, endpoint.host, -1, target_name,
-                            static_cast<int>(sizeof(target_name) / sizeof(target_name[0]))) <= 0) {
-    target_name[0] = L'\0';
-  }
-  const Status handshake_status = Handshake(handle, &cred, &ctx, &pending, target_name, deadline);
+  auto tls = std::make_unique<TlsSocket>(std::move(tcp), std::move(provider));
+  const Status handshake_status = tls->Handshake(endpoint.host, spki_pin_sha256_hex, total_ms);
   if (!IsOk(handshake_status)) {
-    return abort_connection(handshake_status == Status::Timeout ? "握手超时" : "握手失败",
-                            handshake_status);
+    tls->Close();
+    return handshake_status;
   }
-
-  // 版本落点 2：协商结果复核。1.3 路径拒绝任何降级；1.2-legacy 路径只接受 1.2。
-  // 配置被误读、或对端改走别的版本时，这里是唯一能阻止连接继续的地方。
-  const DWORD expected_protocol = legacy_tls12 ? SP_PROT_TLS1_2_CLIENT : SP_PROT_TLS1_3_CLIENT;
-  SecPkgContext_ConnectionInfo info{};
-  if (::QueryContextAttributesW(&ctx, SECPKG_ATTR_CONNECTION_INFO, &info) != SEC_E_OK ||
-      info.dwProtocol != expected_protocol) {
-    std::fprintf(stderr, "tls: 协商版本 0x%08lX 与预期（%s）不符，拒绝\n",
-                 static_cast<unsigned long>(info.dwProtocol), legacy_tls12 ? "TLS 1.2" : "TLS 1.3");
-    return abort_connection(nullptr);
-  }
-
-  // 身份：两条路径共用同一套 SPKI pin 校验（证书认证不因版本回退而放松）。
-  PCCERT_CONTEXT peer = nullptr;
-  if (::QueryContextAttributesW(&ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &peer) != SEC_E_OK || peer == nullptr) {
-    return abort_connection("取不到对端证书");
-  }
-  std::vector<std::uint8_t> actual_pin;
-  const bool hashed = SpkiSha256(peer, &actual_pin);
-  (void)::CertFreeCertificateContext(peer);
-  if (!hashed || !crypto::ConstantTimeEqual(MakeSpan(actual_pin.data(), actual_pin.size()),
-                                            MakeSpan(expected_pin.data(), expected_pin.size()))) {
-    return abort_connection("SPKI pin 不匹配（TLS_PIN_MISMATCH）");
-  }
-
-  SecPkgContext_StreamSizes sizes{};
-  if (::QueryContextAttributesW(&ctx, SECPKG_ATTR_STREAM_SIZES, &sizes) != SEC_E_OK) {
-    return abort_connection("取不到流参数");
-  }
-
+  (void)tls->SetTimeout(5000, 30000);
   if (negotiated_version != nullptr) {
-    *negotiated_version = mode;
+    *negotiated_version = std::string(tls->negotiated_version());
   }
-  *out = new SchannelSocket(handle, cred, ctx, sizes, std::move(pending));
+  *out = tls.release();
   return Status::Ok;
 }
 

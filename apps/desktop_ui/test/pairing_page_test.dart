@@ -6,17 +6,23 @@ import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
 
 /// 按调用顺序返回预设结果的假网关；超出后重复最后一条。
-class FakePairingGateway implements PairingGateway {
+class FakePairingGateway extends PairingGateway {
   FakePairingGateway(this.responses);
 
   final List<Future<PairingResult> Function()> responses;
   int calls = 0;
+  int disconnects = 0;
 
   @override
   Future<PairingResult> pair(PairingRequest request) {
     final int index = calls < responses.length ? calls : responses.length - 1;
     calls++;
     return responses[index]();
+  }
+
+  @override
+  Future<void> disconnect() async {
+    disconnects++;
   }
 }
 
@@ -26,6 +32,17 @@ const SessionSummary kSession = SessionSummary(
   deviceName: '测试设备',
   tlsVersion: '未协商',
   pinStatus: '未设置',
+);
+
+const SessionSummary kTexturedSession = SessionSummary(
+  host: '127.0.0.1',
+  port: 3389,
+  deviceName: '测试设备',
+  tlsVersion: '已协商',
+  pinStatus: '已校验',
+  nativeBacked: true,
+  textureId: 42,
+  textureSharedHandle: 0x1234,
 );
 
 Future<void> pumpPage(WidgetTester tester, PairingGateway gateway) async {
@@ -106,6 +123,54 @@ void main() {
     expect(find.byKey(const Key('videoPlaceholder')), findsOneWidget);
     expect(find.textContaining('原生纹理'), findsOneWidget);
     expect(find.byKey(const Key('pairingHostField')), findsNothing);
+  });
+
+  testWidgets('成功进入会话壳并挂载 FFI 纹理', (WidgetTester tester) async {
+    final FakePairingGateway fake = FakePairingGateway(
+      <Future<PairingResult> Function()>[() async => const PairingSuccess(kTexturedSession)],
+    );
+    await pumpPage(tester, fake);
+    await fillValid(tester);
+    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sessionShellPage')), findsOneWidget);
+    expect(find.byKey(const Key('sessionTexture')), findsOneWidget);
+    expect(find.byType(Texture), findsOneWidget);
+    expect(find.byKey(const Key('sessionTexturePending')), findsOneWidget);
+    expect(find.byKey(const Key('videoPlaceholder')), findsNothing);
+    expect(find.textContaining('FFI 纹理 #42'), findsOneWidget);
+  });
+
+  testWidgets('会话页在窗口尺寸变化时不溢出', (WidgetTester tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 800);
+
+    final FakePairingGateway fake = FakePairingGateway(
+      <Future<PairingResult> Function()>[() async => const PairingSuccess(kTexturedSession)],
+    );
+    await pumpPage(tester, fake);
+    await fillValid(tester);
+    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+    await tester.pumpAndSettle();
+
+    for (final Size size in <Size>[
+      const Size(1280, 800),
+      const Size(600, 700),
+      const Size(360, 640),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: '窗口 $size 不应溢出');
+      final Finder texture = find.byKey(const Key('sessionTexture'));
+      expect(texture, findsOneWidget);
+      final Size textureSize = tester.getSize(texture);
+      expect(textureSize.width, lessThanOrEqualTo(size.width));
+      expect(textureSize.height, lessThanOrEqualTo(480));
+      expect(textureSize.width, greaterThan(0));
+    }
   });
 
   testWidgets('取消后迟到成功不跳页', (WidgetTester tester) async {

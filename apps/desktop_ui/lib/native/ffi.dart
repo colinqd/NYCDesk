@@ -1,0 +1,370 @@
+import 'dart:convert';
+import 'dart:ffi';
+
+import 'package:ffi/ffi.dart';
+
+/// `nycdesk_ffi.h` 的逐函数 Dart 映射（薄绑定）。
+///
+/// 纪律：
+///   * **不要在 widget 里直接 new 这个类**：由 `FfiDesktopNative` / 注入的假实现使用，
+///     这样 widget 测试永远不会加载 DLL；
+///   * 构造函数接受 [DynamicLibrary]，测试可传任意实现（或直接不构造）；
+///   * 回调是低层接口：`NativeCallable` 由调用方持有并负责 `close()`。
+///     `nycdesk_ffi.h` 的回调 payload 只在回调期间有效，**不得**把指针保存到
+///     `NativeCallable.listener`（异步执行时指针已失效）。
+
+/// ABI 主版本；Dart 侧只比较 major。
+const int kNycdeskFfiVersionMajor = 1;
+const int kNycdeskFfiAbi = 0x00010000;
+
+// 错误码（与 nycdesk_ffi.h §4 一致）。
+const int nycdeskOk = 0;
+const int nycdeskErrInvalidArgument = -1;
+const int nycdeskErrUnsupported = -2;
+const int nycdeskErrNotFound = -3;
+const int nycdeskErrTimeout = -4;
+const int nycdeskErrIo = -5;
+const int nycdeskErrInternal = -6;
+const int nycdeskErrBusy = -7;
+const int nycdeskErrAuth = -8;
+const int nycdeskErrAlreadyRunning = -9;
+const int nycdeskErrNoInstance = -10;
+
+// 事件 kind（与 nycdesk_ffi.h §2.1 一致）。
+const int nycdeskEventNone = 0;
+const int nycdeskEventConnecting = 1;
+const int nycdeskEventConnected = 2;
+const int nycdeskEventDisconnected = 3;
+const int nycdeskEventFailed = 4;
+const int nycdeskEventTextureReady = 5;
+
+/// 本地输入事件（C 结构布局一致；只由 DLL 填、Dart 只读）。
+final class NycdeskInputEvent extends Struct {
+  @Int32()
+  external int kind;
+
+  @Uint16()
+  external int xNorm;
+
+  @Uint16()
+  external int yNorm;
+
+  @Int32()
+  external int dx;
+
+  @Int32()
+  external int dy;
+
+  @Int32()
+  external int button;
+
+  @Int32()
+  external int down;
+
+  @Int32()
+  external int wheel;
+
+  @Uint32()
+  external int scanCode;
+
+  @Uint32()
+  external int modifiers;
+
+  @Uint64()
+  external int timestampUs;
+
+  @override
+  String toString() =>
+      'NycdeskInputEvent(kind: $kind, x: $xNorm, y: $yNorm, dx: $dx, dy: $dy, '
+      'button: $button, down: $down, wheel: $wheel, scan: $scanCode, '
+      'modifiers: $modifiers, t: $timestampUs)';
+}
+
+typedef EventCallbackNative = Void Function(
+    Pointer<Void> ctx, Int32 kind, Pointer<Uint8> payload, Uint32 len);
+typedef InputCallbackNative = Void Function(
+    Pointer<Void> ctx, Pointer<NycdeskInputEvent> event);
+
+// ---- C 函数签名 ----
+typedef _Int32VoidNative = Int32 Function();
+typedef _Int32VoidDart = int Function();
+
+typedef _CharPtrVoidNative = Pointer<Utf8> Function();
+typedef _CharPtrVoidDart = Pointer<Utf8> Function();
+
+typedef _CreateNative = Pointer<Void> Function();
+typedef _CreateDart = Pointer<Void> Function();
+
+typedef _DestroyNative = Void Function(Pointer<Void>);
+typedef _DestroyDart = void Function(Pointer<Void>);
+
+typedef _SetEventCallbackNative = Int32 Function(
+    Pointer<Void>, Pointer<NativeFunction<EventCallbackNative>>, Pointer<Void>);
+typedef _SetEventCallbackDart = int Function(
+    Pointer<Void>, Pointer<NativeFunction<EventCallbackNative>>, Pointer<Void>);
+
+typedef _SetInputCallbackNative = Int32 Function(
+    Pointer<Void>, Pointer<NativeFunction<InputCallbackNative>>, Pointer<Void>);
+typedef _SetInputCallbackDart = int Function(
+    Pointer<Void>, Pointer<NativeFunction<InputCallbackNative>>, Pointer<Void>);
+
+typedef _CharPtrInstanceNative = Pointer<Utf8> Function(Pointer<Void>);
+typedef _CharPtrInstanceDart = Pointer<Utf8> Function(Pointer<Void>);
+
+typedef _Int32InstanceNative = Int32 Function(Pointer<Void>);
+typedef _Int32InstanceDart = int Function(Pointer<Void>);
+
+typedef _ConnectNative = Int32 Function(Pointer<Void>, Pointer<Utf8>);
+typedef _ConnectDart = int Function(Pointer<Void>, Pointer<Utf8>);
+
+typedef _ConnectExNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint16,
+    Pointer<Utf8>, Uint32, Uint32);
+typedef _ConnectExDart = int Function(
+    Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, int, int);
+
+typedef _ListenNative = Int32 Function(
+    Pointer<Void>, Pointer<Utf8>, Uint16, Int32);
+typedef _ListenDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int);
+
+typedef _VoidInstanceNative = Void Function(Pointer<Void>);
+typedef _VoidInstanceDart = void Function(Pointer<Void>);
+
+typedef _TextureCreateNative = Int64 Function(Pointer<Void>, Int32, Int32);
+typedef _TextureCreateDart = int Function(Pointer<Void>, int, int);
+
+typedef _Uint64InstanceNative = Uint64 Function(Pointer<Void>);
+typedef _Uint64InstanceDart = int Function(Pointer<Void>);
+
+typedef _TextureResizeNative = Int32 Function(Pointer<Void>, Int32, Int32);
+typedef _TextureResizeDart = int Function(Pointer<Void>, int, int);
+
+typedef _Int32InstanceInt32Native = Int32 Function(Pointer<Void>, Int32);
+typedef _Int32InstanceInt32Dart = int Function(Pointer<Void>, int);
+
+typedef _Int32InstanceInt64Native = Int32 Function(Pointer<Void>, Int64);
+typedef _Int32InstanceInt64Dart = int Function(Pointer<Void>, int);
+
+typedef _RendererCreateNative = Pointer<Void> Function();
+typedef _RendererCreateDart = Pointer<Void> Function();
+typedef _RendererCreateForTextureNative = Pointer<Void> Function(Int64);
+typedef _RendererCreateForTextureDart = Pointer<Void> Function(int);
+typedef _RendererUint64Native = Uint64 Function(Pointer<Void>);
+typedef _RendererUint64Dart = int Function(Pointer<Void>);
+typedef _RendererInt32Native = Int32 Function(Pointer<Void>, Int32, Int32);
+typedef _RendererInt32Dart = int Function(Pointer<Void>, int, int);
+
+/// 一层 Dart 类，方法名与 C 函数一一对应（去掉 `nycdesk_` 前缀）。
+class NycdeskFfi {
+  NycdeskFfi(DynamicLibrary library) : _library = library {
+    _bind();
+  }
+
+  /// 仅在 Windows 桌面进程里调用；测试不要走这里（用注入的假实现）。
+  factory NycdeskFfi.open([String name = 'nycdesk_ffi.dll']) {
+    return NycdeskFfi(DynamicLibrary.open(name));
+  }
+
+  // ignore: unused_field
+  final DynamicLibrary _library;
+  late final _Int32VoidDart _abiVersion;
+  late final _CharPtrVoidDart _version;
+  late final _CreateDart _create;
+  late final _DestroyDart _destroy;
+  late final _SetEventCallbackDart _setEventCallback;
+  late final _SetInputCallbackDart _setInputCallback;
+  late final _CharPtrInstanceDart _lastError;
+  late final _Int32InstanceDart _lastErrorCode;
+  late final _ConnectDart _connect;
+  late final _ConnectExDart _connectEx;
+  late final _ListenDart _listen;
+  late final _VoidInstanceDart _disconnect;
+  late final _Int32InstanceDart _sessionRunning;
+  late final _TextureCreateDart _textureCreate;
+  late final _Uint64InstanceDart _textureSharedHandle;
+  late final _TextureResizeDart _textureResize;
+  late final _VoidInstanceDart _textureRelease;
+  late final _Int32InstanceInt64Dart _textureSetEngineId;
+  late final _RendererCreateDart _rendererCreate;
+  late final _VoidInstanceDart _rendererDestroy;
+  late final _RendererCreateForTextureDart _rendererCreateForTexture;
+  late final _VoidInstanceDart _rendererDestroyForTexture;
+  late final _RendererInt32Dart _rendererInit;
+  late final _RendererUint64Dart _rendererSharedHandle;
+  late final _Int32InstanceInt32Dart _inputEnable;
+  late final _VoidInstanceDart _inputReleaseAll;
+  late final _Int32InstanceDart _inputCapturing;
+
+  void _bind() {
+    _abiVersion = _library.lookupFunction<_Int32VoidNative, _Int32VoidDart>(
+        'nycdesk_abi_version');
+    _version = _library.lookupFunction<_CharPtrVoidNative, _CharPtrVoidDart>(
+        'nycdesk_version');
+    _create = _library.lookupFunction<_CreateNative, _CreateDart>(
+        'nycdesk_create');
+    _destroy = _library.lookupFunction<_DestroyNative, _DestroyDart>(
+        'nycdesk_destroy');
+    _setEventCallback = _library
+        .lookupFunction<_SetEventCallbackNative, _SetEventCallbackDart>(
+            'nycdesk_set_event_callback');
+    _setInputCallback = _library
+        .lookupFunction<_SetInputCallbackNative, _SetInputCallbackDart>(
+            'nycdesk_set_input_callback');
+    _lastError = _library
+        .lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>(
+            'nycdesk_last_error');
+    _lastErrorCode = _library
+        .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
+            'nycdesk_last_error_code');
+    _connect = _library.lookupFunction<_ConnectNative, _ConnectDart>(
+        'nycdesk_connect');
+    _connectEx = _library.lookupFunction<_ConnectExNative, _ConnectExDart>(
+        'nycdesk_connect_ex');
+    _listen = _library.lookupFunction<_ListenNative, _ListenDart>(
+        'nycdesk_listen');
+    _disconnect = _library
+        .lookupFunction<_VoidInstanceNative, _VoidInstanceDart>(
+            'nycdesk_disconnect');
+    _sessionRunning = _library
+        .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
+            'nycdesk_session_running');
+    _textureCreate = _library
+        .lookupFunction<_TextureCreateNative, _TextureCreateDart>(
+            'nycdesk_texture_create');
+    _textureSharedHandle = _library
+        .lookupFunction<_Uint64InstanceNative, _Uint64InstanceDart>(
+            'nycdesk_texture_shared_handle');
+    _textureResize = _library
+        .lookupFunction<_TextureResizeNative, _TextureResizeDart>(
+            'nycdesk_texture_resize');
+    _textureRelease = _library
+        .lookupFunction<_VoidInstanceNative, _VoidInstanceDart>(
+            'nycdesk_texture_release');
+    _textureSetEngineId = _library
+        .lookupFunction<_Int32InstanceInt64Native, _Int32InstanceInt64Dart>(
+            'nycdesk_texture_set_engine_id');
+    _rendererCreate = _library
+        .lookupFunction<_RendererCreateNative, _RendererCreateDart>(
+            'nycdesk_renderer_create');
+    _rendererDestroy = _library
+        .lookupFunction<_VoidInstanceNative, _VoidInstanceDart>(
+            'nycdesk_renderer_destroy');
+    _rendererCreateForTexture = _library.lookupFunction<
+        _RendererCreateForTextureNative,
+        _RendererCreateForTextureDart>(
+        'nycdesk_renderer_create_for_texture');
+    _rendererDestroyForTexture = _library
+        .lookupFunction<_VoidInstanceNative, _VoidInstanceDart>(
+            'nycdesk_renderer_destroy_for_texture');
+    _rendererInit = _library
+        .lookupFunction<_RendererInt32Native, _RendererInt32Dart>(
+            'nycdesk_renderer_init');
+    _rendererSharedHandle = _library
+        .lookupFunction<_RendererUint64Native, _RendererUint64Dart>(
+            'nycdesk_renderer_shared_handle');
+    _inputEnable = _library
+        .lookupFunction<_Int32InstanceInt32Native, _Int32InstanceInt32Dart>(
+            'nycdesk_input_enable');
+    _inputReleaseAll = _library
+        .lookupFunction<_VoidInstanceNative, _VoidInstanceDart>(
+            'nycdesk_input_release_all');
+    _inputCapturing = _library
+        .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
+            'nycdesk_input_capturing');
+  }
+
+  /// DLL 的 ABI 版本；major 不匹配时必须拒绝使用。
+  int get abiVersion => _abiVersion();
+  bool get isCompatible => (abiVersion >> 16) == kNycdeskFfiVersionMajor;
+
+  String get version => _version().toDartString();
+
+  Pointer<Void> create() => _create();
+  void destroy(Pointer<Void> instance) => _destroy(instance);
+
+  int setEventCallback(Pointer<Void> instance,
+      Pointer<NativeFunction<EventCallbackNative>> callback, Pointer<Void> ctx) {
+    return _setEventCallback(instance, callback, ctx);
+  }
+
+  int setInputCallback(Pointer<Void> instance,
+      Pointer<NativeFunction<InputCallbackNative>> callback, Pointer<Void> ctx) {
+    return _setInputCallback(instance, callback, ctx);
+  }
+
+  String lastError(Pointer<Void> instance) => _lastError(instance).toDartString();
+  int lastErrorCode(Pointer<Void> instance) => _lastErrorCode(instance);
+
+  /// `"host:port"` 或 `"host:port:配对码"`。
+  int connect(Pointer<Void> instance, String endpoint) {
+    final Pointer<Utf8> text = endpoint.toNativeUtf8();
+    try {
+      return _connect(instance, text);
+    } finally {
+      malloc.free(text);
+    }
+  }
+
+  int connectEx(Pointer<Void> instance,
+      {required String host,
+      required int port,
+      required String code,
+      int messages = 1,
+      int timeoutMs = 15000}) {
+    final Pointer<Utf8> hostText = host.toNativeUtf8();
+    final Pointer<Utf8> codeText = code.toNativeUtf8();
+    try {
+      return _connectEx(instance, hostText, port, codeText, messages, timeoutMs);
+    } finally {
+      malloc.free(hostText);
+      malloc.free(codeText);
+    }
+  }
+
+  int listen(Pointer<Void> instance,
+      {required String bindAddr, required int port, int allowControl = 0}) {
+    final Pointer<Utf8> text = bindAddr.toNativeUtf8();
+    try {
+      return _listen(instance, text, port, allowControl);
+    } finally {
+      malloc.free(text);
+    }
+  }
+
+  void disconnect(Pointer<Void> instance) => _disconnect(instance);
+  int sessionRunning(Pointer<Void> instance) => _sessionRunning(instance);
+
+  /// 成功返回正 token；失败返回负错误码。
+  int textureCreate(Pointer<Void> instance, int width, int height) =>
+      _textureCreate(instance, width, height);
+  int textureSharedHandle(Pointer<Void> instance) =>
+      _textureSharedHandle(instance);
+  int textureResize(Pointer<Void> instance, int width, int height) =>
+      _textureResize(instance, width, height);
+  void textureRelease(Pointer<Void> instance) => _textureRelease(instance);
+  int textureSetEngineId(Pointer<Void> instance, int engineTextureId) =>
+      _textureSetEngineId(instance, engineTextureId);
+
+  Pointer<Void> rendererCreate() => _rendererCreate();
+  void rendererDestroy(Pointer<Void> renderer) => _rendererDestroy(renderer);
+  Pointer<Void> rendererCreateForTexture(int textureId) =>
+      _rendererCreateForTexture(textureId);
+  void rendererDestroyForTexture(Pointer<Void> renderer) =>
+      _rendererDestroyForTexture(renderer);
+  int rendererInit(Pointer<Void> renderer, int width, int height) =>
+      _rendererInit(renderer, width, height);
+  int rendererSharedHandle(Pointer<Void> renderer) =>
+      _rendererSharedHandle(renderer);
+
+  int inputEnable(Pointer<Void> instance, bool enable) =>
+      _inputEnable(instance, enable ? 1 : 0);
+  void inputReleaseAll(Pointer<Void> instance) => _inputReleaseAll(instance);
+  int inputCapturing(Pointer<Void> instance) => _inputCapturing(instance);
+
+  /// 把 payload 按 UTF-8 解码（只在同步回调里调用）。
+  static String decodePayload(Pointer<Uint8> payload, int length) {
+    if (payload == nullptr || length <= 0) {
+      return '';
+    }
+    return utf8.decode(payload.asTypedList(length), allowMalformed: true);
+  }
+}

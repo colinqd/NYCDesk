@@ -1,0 +1,12 @@
+{"kind":"MouseMove","seq":0,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":11,"dy":-7,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+{"kind":"MouseMove","seq":1,"x_norm":5000,"y_norm":10000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+{"kind":"MouseButton","seq":2,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+{"kind":"MouseButton","seq":3,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+{"kind":"MouseButton","seq":4,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Right","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+{"kind":"MouseButton","seq":5,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"X1","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+{"kind":"MouseWheel","seq":6,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":120,"scan_code":0,"modifiers":0,"display_id":0}
+{"kind":"Key","seq":7,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+{"kind":"Key","seq":8,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+{"kind":"Key","seq":9,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":327,"modifiers":0,"display_id":0}
+{"kind":"Key","seq":10,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":327,"modifiers":0,"display_id":0}
+{"kind":"Key","seq":11,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":42,"modifiers":0,"display_id":0}

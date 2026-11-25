@@ -1,0 +1,3 @@
+no matches (source-only scan: *.dart / *.h / *.hpp / *.cpp / *.cc)
+（注：不加 --include 时 grep 会命中 apps/desktop_ui 下已生成的 .dill / kernel_blob.bin 等构建产物，
+它们只是 Flutter 工具链缓存里的字符串，不是源码引用；源码扫描为 0 命中。）

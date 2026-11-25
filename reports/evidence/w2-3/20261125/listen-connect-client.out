@@ -1,0 +1,4 @@
+{"client":"done","sent":8,"received":8,"ordered":true,"rtt_us":{"p50":291,"p95":292,"max":292},"reconnects":0,"timeouts":0}
+{"event":"session.done","timestamp":"2026-11-24T23:51:46.213Z","role":"client","transport":"tcp","sent":8,"received":8,"ordered":1,"rtt_p50_us":291,"rtt_p95_us":292,"rtt_max_us":292,"reconnects":0,"timeouts":0,"receive_errors":0,"send_rejected":0}
+log_summary event=session.done role=client transport=tcp sent=8 received=8 ordered=1 rtt_p50_us=291 rtt_p95_us=292 rtt_max_us=292 reconnects=0 timeouts=0 receive_errors=0 send_rejected=0
+handshake ok transport=tcp auth=none mode=connect peer=127.0.0.1:24900 messages=8

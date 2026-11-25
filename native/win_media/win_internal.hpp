@@ -55,7 +55,9 @@
 #include <utility>
 #include <vector>
 
+#include "nycdesk/input/local_input.hpp"
 #include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/media/viewer.hpp"
 
 namespace nycdesk {
 namespace media {
@@ -346,8 +348,43 @@ class WinInput final : public InputBackend {
   bool x2_down_{false};
 };
 
+// ---------------------------------------------------------------------------
+// W2.1 渲染器内部探针（仅测试用，不属于产品契约）
+// ---------------------------------------------------------------------------
+// CreateVideoRenderer / CreateRendererForTexture 的实现在 render_win.cpp。
+// 下面两个入口存在的唯一理由是让 ctest 在没有窗口、没有 Flutter 的机器上
+// 断言「共享纹理真的建出来了」「画质真的对得上」：
+//   * 共享纹理句柄非 0 = Init 成功且句柄可交给上层（W2.4 的 FFI 交给 Flutter）；
+//   * BGRA 回读是测试专用路径，产品 Present **不做**回读（会把 UI 线程拖进 GPU 等待）。
+std::uint64_t RendererSharedHandleForTest(VideoRenderer* renderer) noexcept;
+
+Status ReadRendererBgraForTest(VideoRenderer* renderer, std::vector<std::uint8_t>* out_bgra,
+                               std::uint32_t* out_width, std::uint32_t* out_height,
+                               std::uint32_t* out_stride);
+
+// W2.2 探针：绝对鼠标轴（0..65535）→ 0..10000 归一化。真实绝对设备（触摸/笔）
+// 在 CI 机器上不可得，所以把纯映射单独暴露给 ctest。
+std::uint16_t NormalizeAbsoluteAxisForTest(std::int32_t raw_value) noexcept;
+
+// W2.2 探针：把一条原始结构直接喂给采集器的映射逻辑（绕过系统 Raw Input 投递）。
+// 存在的理由：某些受管/沙箱会话里 `RegisterRawInputDevices` 会成功但**收不到任何 WM_INPUT**
+// （本机实测），此时映射逻辑（set-1 + E0、滚轮 120、绝对轴、按下集合）仍需被确定性覆盖。
+bool FeedRawMouseForTest(LocalInputSource* source, const RAWMOUSE& mouse) noexcept;
+bool FeedRawKeyboardForTest(LocalInputSource* source, const RAWKEYBOARD& keyboard) noexcept;
+
 }  // namespace win
 }  // namespace media
 }  // namespace nycdesk
+
+// ---------------------------------------------------------------------------
+// W2.4 之前先冻结的 C 入口（Flutter Texture 注册侧使用）
+// ---------------------------------------------------------------------------
+// 返回的句柄是 `nycdesk::media::VideoRenderer*`；生命周期由 DestroyRendererForTexture 管理。
+// 句柄只是「归属某个 Flutter texture id 的渲染器」，尺寸/格式仍由 Init/Present 决定，
+// 这样 W2.4 的 FFI 不需要知道 D3D11 的任何细节。
+extern "C" {
+void* CreateRendererForTexture(std::int64_t texture_id);
+void DestroyRendererForTexture(void* renderer);
+}
 
 #endif  // NYCDESK_WIN_MEDIA_WIN_INTERNAL_HPP_

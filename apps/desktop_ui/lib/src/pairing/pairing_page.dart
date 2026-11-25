@@ -128,7 +128,8 @@ class _PairingPageState extends State<PairingPage> {
             const SizedBox(height: 8),
             if (_controller.busy)
               const LinearProgressIndicator(key: Key('pairingProgress')),
-            if (_controller.errorWire != null || _controller.phase == PairingPhase.timeout)
+            if (_controller.errorWire != null ||
+                _controller.failureKind == PairingFailureKind.timeout)
               _buildErrorBox(theme),
             const SizedBox(height: 16),
             Wrap(
@@ -147,8 +148,7 @@ class _PairingPageState extends State<PairingPage> {
                     onPressed: _controller.cancel,
                     child: const Text('取消'),
                   ),
-                if (_controller.phase == PairingPhase.error ||
-                    _controller.phase == PairingPhase.timeout)
+                if (_controller.failed)
                   TextButton(
                     key: const Key('pairingRetryButton'),
                     onPressed: _controller.retry,
@@ -168,7 +168,7 @@ class _PairingPageState extends State<PairingPage> {
   }
 
   Widget _buildErrorBox(ThemeData theme) {
-    final bool timeout = _controller.phase == PairingPhase.timeout;
+    final bool timeout = _controller.failureKind == PairingFailureKind.timeout;
     return Container(
       key: const Key('pairingErrorText'),
       margin: const EdgeInsets.only(top: 8),
@@ -200,7 +200,8 @@ class _PairingPageState extends State<PairingPage> {
             const _InfoRow(label: '配对码', value: '6 位数字，TTL 10 分钟'),
             const SizedBox(height: 12),
             Text(
-              '当前为静态页阶段：不建立网络连接，视频纹理与输入待 W2.1/W2.4。',
+              'FFI v1 已接线：连接走 nycdesk_ffi.dll 的既有会话 runner；'
+              '远端画面纹理的引擎注册仍为 PARTIAL（详见 docs/desktop-ffi-v1.md）。',
               style: theme.textTheme.bodySmall,
             ),
           ],

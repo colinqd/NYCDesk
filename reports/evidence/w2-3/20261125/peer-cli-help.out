@@ -1,0 +1,5 @@
+用法: nycdesk_peer <模式> [参数]
+  --listen <ip:port>   监听并等待一个对端（只回声，不注入本机键鼠）
+  --connect <ip:port>  连接对端，发送 8 条输入并等回声
+  --both <port>        同进程内先监听 127.0.0.1:<port> 再自连（自检入口）
+  --help               显示本帮助

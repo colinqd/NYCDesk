@@ -4,8 +4,12 @@ import 'package:flutter/foundation.dart';
 
 import 'pairing_gateway.dart';
 
-/// 连接页的 UI 交互状态，不是 native 会话状态机（P2-A3 规则）。
-enum PairingPhase { idle, connecting, error, timeout, connected }
+/// 连接页状态机（任务卡口径）：idle → connecting → connected / failed。
+/// 失败原因分 wire 错误码与超时两种，供 UI 选择文案。
+enum PairingPhase { idle, connecting, connected, failed }
+
+/// 失败原因；只有 [PairingPhase.failed] 时有意义。
+enum PairingFailureKind { none, wire, timeout }
 
 /// 连接/配对表单控制器。只依赖 [PairingGateway]，不碰 FFI/网络。
 class PairingController extends ChangeNotifier {
@@ -26,6 +30,8 @@ class PairingController extends ChangeNotifier {
   String _port;
   String _code;
   PairingPhase _phase = PairingPhase.idle;
+  PairingFailureKind _failureKind = PairingFailureKind.none;
+  PairingGateway? _activeGateway;
   SessionSummary? _session;
   String? _errorWire;
   String? _hostError;
@@ -37,6 +43,8 @@ class PairingController extends ChangeNotifier {
   String get port => _port;
   String get code => _code;
   PairingPhase get phase => _phase;
+  PairingFailureKind get failureKind => _failureKind;
+  bool get failed => _phase == PairingPhase.failed;
   SessionSummary? get session => _session;
   String? get errorWire => _errorWire;
   String? get hostError => _hostError;
@@ -115,6 +123,7 @@ class PairingController extends ChangeNotifier {
 
   Future<void> retry() {
     _errorWire = null;
+    _failureKind = PairingFailureKind.none;
     return _run(gateway);
   }
 
@@ -124,6 +133,8 @@ class PairingController extends ChangeNotifier {
     }
     _generation++;
     _phase = PairingPhase.idle;
+    _failureKind = PairingFailureKind.none;
+    unawaited(_activeGateway?.disconnect() ?? Future<void>.value());
     notifyListeners();
   }
 
@@ -131,7 +142,9 @@ class PairingController extends ChangeNotifier {
     _generation++;
     _session = null;
     _errorWire = null;
+    _failureKind = PairingFailureKind.none;
     _phase = PairingPhase.idle;
+    unawaited(gateway.disconnect());
     notifyListeners();
   }
 
@@ -149,7 +162,10 @@ class PairingController extends ChangeNotifier {
       return;
     }
     final int generation = ++_generation;
+    _activeGateway = selected;
     _phase = PairingPhase.connecting;
+    _failureKind = PairingFailureKind.none;
+    _errorWire = null;
     notifyListeners();
 
     final PairingRequest request = PairingRequest(
@@ -170,13 +186,19 @@ class PairingController extends ChangeNotifier {
       case PairingSuccess(session: final SessionSummary session):
         _session = session;
         _phase = PairingPhase.connected;
+        _failureKind = PairingFailureKind.none;
       case PairingFailure(wire: final String wire):
         _errorWire = wire;
-        _phase = PairingPhase.error;
+        _phase = PairingPhase.failed;
+        _failureKind = PairingFailureKind.wire;
       case PairingTimeout():
-        _phase = PairingPhase.timeout;
+        _phase = PairingPhase.failed;
+        _failureKind = PairingFailureKind.timeout;
+        // 原生会话线程仍可能在跑；释放纹理并请求断开，避免超时后残留资源。
+        unawaited(selected.disconnect());
       case PairingCancelled():
         _phase = PairingPhase.idle;
+        _failureKind = PairingFailureKind.none;
     }
     notifyListeners();
   }

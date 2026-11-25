@@ -1,0 +1,15 @@
+﻿00:00 +0: loading D:/MyProg/NYCDesk/apps/desktop_ui/test/ffi_pairing_gateway_test.dart
+00:00 +0: D:/MyProg/NYCDesk/apps/desktop_ui/test/ffi_pairing_gateway_test.dart: FFI 错误码映射到生成物 wire 值
+00:00 +1: D:/MyProg/NYCDesk/apps/desktop_ui/test/ffi_pairing_gateway_test.dart: FFI 网关：会话结束后创建纹理
+00:00 +2: D:/MyProg/NYCDesk/apps/desktop_ui/test/ffi_pairing_gateway_test.dart: FFI 网关：原生认证失败映射为 PAIR_CODE_INVALID
+00:00 +3: D:/MyProg/NYCDesk/apps/desktop_ui/test/ffi_pairing_gateway_test.dart: FFI 网关：connect 同步失败不再轮询
+00:00 +4: D:/MyProg/NYCDesk/apps/desktop_ui/test/ffi_pairing_gateway_test.dart: FFI 网关：超时取消后不创建纹理
+00:00 +5: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 空输入不发起连接
+00:00 +6: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 空输入不发起连接
+00:01 +7: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 错误配对码显示原因且不跳页
+00:01 +8: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 超时后重试成功
+00:01 +9: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 成功进入会话壳
+00:01 +10: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 成功进入会话壳并挂载 FFI 纹理
+00:01 +11: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 会话页在窗口尺寸变化时不溢出
+00:01 +12: D:/MyProg/NYCDesk/apps/desktop_ui/test/pairing_page_test.dart: 取消后迟到成功不跳页
+00:02 +13: All tests passed!

@@ -1,4 +1,4 @@
-// Winsock2 版 socket 实现（transport/socket.hpp 的平台侧）。
+// Winsock2 版 socket 实现（transport/net.hpp 的平台侧）。
 //
 // 四个不写就会踩的点：
 //   1. **WSAStartup 只能成功一次**：多线程同时 OpenListener 会重复调用，用 std::once_flag 收口；
@@ -17,7 +17,7 @@
 #include <cstring>
 #include <mutex>
 
-#include "nycdesk/transport/socket.hpp"
+#include "nycdesk/transport/net.hpp"
 
 namespace nycdesk {
 namespace transport {
@@ -140,6 +140,24 @@ class WinSocket final : public Socket {
     return Status::Ok;
   }
 
+  Status SetNoDelay(bool enabled) override {
+    if (handle_ == INVALID_SOCKET) {
+      return Status::IoError;
+    }
+    SetOption(handle_, IPPROTO_TCP, TCP_NODELAY, enabled ? 1 : 0);
+    return Status::Ok;
+  }
+
+  Status SetKeepAlive(bool enabled) override {
+    if (handle_ == INVALID_SOCKET) {
+      return Status::IoError;
+    }
+    // 只开关 SO_KEEPALIVE，具体探测间隔用系统默认值：应用层心跳由 channel 负责，
+    // 这里只是防止"对端静默消失"时连接永远不释放的兜底。
+    SetOption(handle_, SOL_SOCKET, SO_KEEPALIVE, enabled ? 1 : 0);
+    return Status::Ok;
+  }
+
   void Close() override {
     if (handle_ != INVALID_SOCKET) {
       ::closesocket(handle_);
@@ -242,7 +260,7 @@ Status OpenListener(const char* bind_addr, std::uint16_t port, Listener** out) {
   return Status::Ok;
 }
 
-Status DialTcp(const Endpoint& endpoint, std::uint32_t timeout_ms, Socket** out) {
+Status Dial(const Endpoint& endpoint, std::uint32_t timeout_ms, Socket** out) {
   if (out == nullptr || endpoint.host[0] == '\0') {
     return Status::InvalidArgument;
   }

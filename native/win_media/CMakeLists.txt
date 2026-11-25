@@ -101,6 +101,9 @@ add_library(nycdesk_common STATIC
   # P1-5 会话端到端：媒体线上格式/BMP/画质指标；VideoReceiver 复用 FrameAssembler，
   # 因此这里必须一并编入 frame_assembler.cpp（否则 host/client 链接缺符号）。
   ${NYCDESK_COMMON_DIR}/src/frame_assembler.cpp
+  # W2.2：脚本回放版 LocalInputSource（CreateScriptLocalInputSource）是产品代码，
+  # 采集链路的重放证据靠它，必须与平台实现同一条 /W4 /WX 口径编过。
+  ${NYCDESK_COMMON_DIR}/src/input/local_input_stub.cpp
   ${NYCDESK_COMMON_DIR}/src/media/video_wire.cpp
   ${NYCDESK_COMMON_DIR}/src/media/bmp.cpp
   ${NYCDESK_COMMON_DIR}/src/media/quality.cpp
@@ -125,6 +128,10 @@ add_library(nycdesk_win_media STATIC
   encoder_mf.cpp
   decoder_mf.cpp
   tls_schannel.cpp
+  # W2.1：控制端渲染器（D3D11 共享纹理 + NV12 shader）。
+  render_win.cpp
+  # W2.2：控制端本地输入采集（Raw Input）。
+  local_input_win.cpp
 )
 target_include_directories(nycdesk_win_media
   PUBLIC ${NYCDESK_COMMON_INCLUDE}
@@ -152,6 +159,9 @@ target_link_libraries(nycdesk_win_media
     bcrypt
     # advapi32：pin/verifier 文件的显式 DACL（P1-4，common/src/crypto/secure_file.cpp）。
     advapi32
+    # d3dcompiler：W2.1 的 NV12 → BGRA 着色器在运行期编译（common 没有 NV12→BGRA 的
+    # CPU 实现，也不应该为平台层加一份私有的色彩公式）。
+    d3dcompiler
 )
 
 # ---------------------------------------------------------------------------
@@ -224,3 +234,73 @@ endforeach()
 add_library(nycdesk_transport_compile_check OBJECT ${NYCDESK_TEST_DIR}/transport_smoke_check.cpp)
 target_include_directories(nycdesk_transport_compile_check PRIVATE ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(nycdesk_transport_compile_check PRIVATE ${NYCDESK_MSVC_FLAGS})
+
+# ---------------------------------------------------------------------------
+# W1.6b TLS 记录层回环测试（R-10 pin / R-11 七类用例）
+# ---------------------------------------------------------------------------
+# 为什么放在平台工程：测试里起的是真实 Schannel 服务端（自签证书现场生成），
+# MinGW 侧没有 Schannel，这份用例只能在 MSVC 下编。
+# 之所以要进 ctest 而不是只留脚本：记录层分片是 TLS 客户端最容易回归的地方，
+# 必须和产品代码同一条构建/告警口径（/W4 /WX）一起被跑到。
+enable_testing()
+add_executable(tls_loopback_test tests/tls_loopback_test.cpp)
+target_include_directories(tls_loopback_test PRIVATE ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(tls_loopback_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(tls_loopback_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+add_test(NAME tls_loopback COMMAND tls_loopback_test)
+
+# ---------------------------------------------------------------------------
+# W2.1 渲染器回环测试（共享纹理句柄 / BGRA 往返 / NV12 60 帧 SSIM / Resize / 坏帧）
+# ---------------------------------------------------------------------------
+# 必须在 MSVC 工程里跑：用例直接创建 D3D11 设备与共享纹理，
+# MinGW 没有 d3d11/d3dcompiler 的完整 SDK 头，这份用例只能在 MSVC 下编。
+add_executable(render_win_test tests/render_win_test.cpp)
+target_include_directories(render_win_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(render_win_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(render_win_test PRIVATE nycdesk_win_media d3d11 d3dcompiler)
+add_test(NAME render_win COMMAND render_win_test)
+
+# ---------------------------------------------------------------------------
+# W2.2 本地输入采集测试（绝对轴归一化 / Raw Input 注入 / 录制回放 / 状态机）
+# ---------------------------------------------------------------------------
+# 必须在 MSVC + 真实桌面会话里跑：用例用 SendInput 注入真实事件再经 Raw Input 收回，
+# 无头 CI（Session 0）没有交互桌面，这份用例在那种环境下的失败是环境性的，不是代码问题。
+add_executable(local_input_test tests/local_input_test.cpp)
+target_include_directories(local_input_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(local_input_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(local_input_test PRIVATE nycdesk_win_media user32)
+add_test(NAME local_input COMMAND local_input_test)
+
+# ---------------------------------------------------------------------------
+# W2.3 peer 单二进制（host + client 合一，`--both` 同进程自连）
+# ---------------------------------------------------------------------------
+# 产物落在 build/win_media/nycdesk_peer.exe，与 nycdesk_host / nycdesk_client 同目录，
+# tools/test/matrix/loopback.sh 直接按这个路径调用。
+# 参数解析单独成 TU（native/peer/args.cpp），因此单测只编它，不需要链平台库。
+set(NYCDESK_PEER_DIR "${NYCDESK_ROOT}/native/peer")
+add_executable(nycdesk_peer ${NYCDESK_PEER_DIR}/main.cpp ${NYCDESK_PEER_DIR}/args.cpp)
+target_include_directories(nycdesk_peer PRIVATE ${NYCDESK_PEER_DIR} ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(nycdesk_peer PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(nycdesk_peer PRIVATE nycdesk_win_media nycdesk_common ws2_32)
+
+add_executable(peer_args_test ${NYCDESK_PEER_DIR}/tests/args_test.cpp ${NYCDESK_PEER_DIR}/args.cpp)
+target_include_directories(peer_args_test PRIVATE ${NYCDESK_PEER_DIR})
+target_compile_options(peer_args_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+add_test(NAME peer_args COMMAND peer_args_test)
+
+# ---------------------------------------------------------------------------
+# W2.4 Flutter FFI v1（纯 C ABI 的 DLL）
+# ---------------------------------------------------------------------------
+# 为什么是 SHARED 而不是把 nycdesk_win_media 改成 SHARED：
+#   win_media 是平台实现库，4 个既有 ctest 直接静态链接它（render_win / local_input /
+#   peer_args / tls_loopback）。改成 SHARED 会让它们全部变成运行期加载，还要处理导出符号
+#   与 .dll 搜索路径；而 Flutter 只需要一个稳定的 C 边界。所以另建一层薄 DLL。
+# 产物固定落在 build/win_media/nycdesk_ffi.dll（与其它验收产物同目录，脚本不猜路径）。
+set(NYCDESK_FFI_DIR "${NYCDESK_ROOT}/native/ffi")
+add_library(nycdesk_ffi SHARED ${NYCDESK_FFI_DIR}/nycdesk_ffi.cpp)
+target_include_directories(nycdesk_ffi PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
+# NYCDESK_FFI_BUILD 决定头文件里的 __declspec(dllexport)；Dart 侧不定义即为 import 语义。
+target_compile_definitions(nycdesk_ffi PRIVATE NYCDESK_FFI_BUILD)
+target_compile_options(nycdesk_ffi PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(nycdesk_ffi PRIVATE nycdesk_win_media nycdesk_common ws2_32 user32)
+set_target_properties(nycdesk_ffi PROPERTIES OUTPUT_NAME nycdesk_ffi)

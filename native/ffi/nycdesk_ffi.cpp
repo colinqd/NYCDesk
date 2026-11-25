@@ -1,0 +1,772 @@
+// NYCDesk 桌面 FFI v1 实现（纯 C ABI 边界）。
+//
+// 这里只做三件事：
+//   1. 把 C 参数翻译成既有产品 API 的调用（CreateVideoRenderer / CreateRendererForTexture /
+//      CreateLocalInputSource / RunHost / RunClient）；
+//   2. 把既有 Status 翻译成稳定的负错误码（docs/desktop-ffi-v1.md §4）；
+//   3. 管理实例私有线程与回调槽。
+//
+// 不做的事：协议编解码、会话状态机、D3D11/线程调度细节。任何一项下沉到这里都会让
+// 「同一逻辑三端各写一份」的复制工程问题回来（boundary 纪律的同一条理由）。
+
+#include "nycdesk_ffi.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+
+#include "../win_media/win_internal.hpp"
+
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/input/local_input.hpp"
+#include "nycdesk/media/viewer.hpp"
+#include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/host_runner.hpp"
+
+namespace {
+
+using nycdesk::Status;
+using nycdesk::media::LocalInputEvent;
+using nycdesk::media::LocalInputSource;
+using nycdesk::media::VideoRenderer;
+
+constexpr char kVersionString[] = "1.0.0";
+
+int32_t ToFfi(Status status) noexcept {
+  switch (status) {
+    case Status::Ok:
+      return NYCDESK_OK;
+    case Status::InvalidArgument:
+      return NYCDESK_ERR_INVALID_ARGUMENT;
+    case Status::NotSupported:
+      return NYCDESK_ERR_UNSUPPORTED;
+    case Status::NotFound:
+      return NYCDESK_ERR_NOT_FOUND;
+    case Status::Timeout:
+      return NYCDESK_ERR_TIMEOUT;
+    case Status::IoError:
+      return NYCDESK_ERR_IO;
+    case Status::Internal:
+      return NYCDESK_ERR_INTERNAL;
+    case Status::Busy:
+      return NYCDESK_ERR_BUSY;
+  }
+  return NYCDESK_ERR_INTERNAL;
+}
+
+// 会话线程的长期状态。用 shared_ptr 持有：listen 在没有客户端时会阻塞在 Accept，
+// destroy 等不到时只能 detach —— 线程手里必须有状态的所有权，否则就是 use-after-free。
+struct State {
+  mutable std::mutex mutex;
+  NycdeskEventCallback event_callback{nullptr};
+  void* event_ctx{nullptr};
+  NycdeskInputCallback input_callback{nullptr};
+  void* input_ctx{nullptr};
+  std::string last_error;
+  int32_t last_error_code{NYCDESK_OK};
+  bool accepting_callbacks{true};
+
+  std::thread session;
+  bool session_finished{true};
+  std::atomic<bool> session_running{false};
+  std::condition_variable session_done;
+
+  LocalInputSource* input{nullptr};
+  VideoRenderer* renderer{nullptr};  // 实例拥有的纹理渲染器
+  int64_t texture_token{0};
+  int64_t engine_texture_id{0};
+};
+
+std::atomic<std::int64_t> g_next_texture_token{1};
+
+void EmitEvent(const std::shared_ptr<State>& state, int32_t kind, const uint8_t* payload,
+               uint32_t len) noexcept {
+  NycdeskEventCallback callback = nullptr;
+  void* ctx = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (!state->accepting_callbacks) {
+      return;
+    }
+    callback = state->event_callback;
+    ctx = state->event_ctx;
+  }
+  if (callback != nullptr) {
+    callback(ctx, kind, payload, len);
+  }
+}
+
+void SetError(const std::shared_ptr<State>& state, int32_t code, const char* message) {
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->last_error_code = code;
+    state->last_error = (message == nullptr) ? "" : message;
+  }
+}
+
+int32_t Fail(const std::shared_ptr<State>& state, int32_t code, const char* message) {
+  SetError(state, code, message);
+  EmitEvent(state, NYCDESK_EVENT_FAILED, reinterpret_cast<const uint8_t*>(message),
+            static_cast<uint32_t>((message == nullptr) ? 0u : std::strlen(message)));
+  return code;
+}
+
+void CopyText(char* dest, std::size_t capacity, const char* source) noexcept {
+  if (capacity == 0) {
+    return;
+  }
+  if (source == nullptr) {
+    dest[0] = '\0';
+    return;
+  }
+  std::size_t length = std::strlen(source);
+  if (length >= capacity) {
+    length = capacity - 1;
+  }
+  std::memcpy(dest, source, length);
+  dest[length] = '\0';
+}
+
+bool ValidHost(const char* host) noexcept {
+  // Endpoint::host 是 char[64]；超出会被 CopyText 截断成错误地址，必须在入口拒绝。
+  constexpr std::size_t kEndpointHostCapacity = sizeof(nycdesk::transport::Endpoint::host);
+  return host != nullptr && host[0] != '\0' && std::strlen(host) < kEndpointHostCapacity;
+}
+
+void InputSink(void* ctx, const LocalInputEvent& event) noexcept {
+  auto* state = static_cast<State*>(ctx);
+  if (state == nullptr) {
+    return;
+  }
+  NycdeskInputCallback callback = nullptr;
+  void* callback_ctx = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (!state->accepting_callbacks) {
+      return;
+    }
+    callback = state->input_callback;
+    callback_ctx = state->input_ctx;
+  }
+  if (callback == nullptr) {
+    return;
+  }
+  NycdeskInputEvent out{};
+  out.kind = static_cast<int32_t>(event.kind);
+  out.x_norm = event.x_norm;
+  out.y_norm = event.y_norm;
+  out.dx = event.dx;
+  out.dy = event.dy;
+  out.button = static_cast<int32_t>(event.button);
+  out.down = event.down ? 1 : 0;
+  out.wheel = static_cast<int32_t>(event.wheel);
+  out.scan_code = event.scan_code;
+  out.modifiers = event.modifiers;
+  out.timestamp_us = event.timestamp_us;
+  callback(callback_ctx, &out);
+}
+
+void ReleaseTexture(State* state) noexcept {
+  if (state->renderer == nullptr) {
+    return;
+  }
+  state->renderer->Shutdown();
+  DestroyRendererForTexture(state->renderer);
+  state->renderer = nullptr;
+  state->texture_token = 0;
+  state->engine_texture_id = 0;
+}
+
+void ReleaseInput(State* state) noexcept {
+  if (state->input == nullptr) {
+    return;
+  }
+  state->input->Stop();
+  state->input->ReleaseAll();
+  delete state->input;
+  state->input = nullptr;
+}
+
+void FinishSession(const std::shared_ptr<State>& state) noexcept {
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->session_finished = true;
+    state->session_running.store(false);
+  }
+  state->session_done.notify_all();
+}
+
+int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host, uint16_t port,
+                           const char* code, uint32_t messages, uint32_t timeout_ms) {
+  if (!ValidHost(host) || port == 0) {
+    return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的主机地址或端口");
+  }
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->session.joinable() && !state->session_finished) {
+      SetError(state, NYCDESK_ERR_ALREADY_RUNNING, "会话线程已在运行");
+      return NYCDESK_ERR_ALREADY_RUNNING;
+    }
+  }
+  {
+    std::unique_lock<std::mutex> lock(state->mutex);
+    if (state->session.joinable()) {
+      lock.unlock();
+      state->session.join();
+      lock.lock();
+    }
+    state->session_finished = false;
+    state->session_running.store(true);
+    // 新会话必须清掉上一次的失败码，否则“失败后重试成功”会被旧错误码判成失败。
+    state->last_error_code = NYCDESK_OK;
+    state->last_error.clear();
+  }
+
+  nycdesk::session::ClientConfig config;
+  CopyText(config.endpoint.host, sizeof(config.endpoint.host), host);
+  config.endpoint.port = port;
+  config.count = (messages == 0) ? 1u : messages;
+  config.timeout_ms = (timeout_ms == 0) ? 15000u : timeout_ms;
+  if (code != nullptr) {
+    config.srp_code = code;
+  }
+
+  const std::shared_ptr<State> shared = state;
+  try {
+    std::thread worker([shared, config]() {
+      EmitEvent(shared, NYCDESK_EVENT_CONNECTING, nullptr, 0);
+      const Status status = nycdesk::session::RunClient(config);
+      if (nycdesk::IsOk(status)) {
+        EmitEvent(shared, NYCDESK_EVENT_CONNECTED, nullptr, 0);
+        EmitEvent(shared, NYCDESK_EVENT_DISCONNECTED, nullptr, 0);
+      } else {
+        int32_t code_value = ToFfi(status);
+        if (code_value == NYCDESK_ERR_INTERNAL && !config.srp_code.empty()) {
+          code_value = NYCDESK_ERR_AUTH;
+        }
+        const char* message = (code_value == NYCDESK_ERR_AUTH) ? "配对认证失败" : "会话失败";
+        SetError(shared, code_value, message);
+        EmitEvent(shared, NYCDESK_EVENT_FAILED, reinterpret_cast<const uint8_t*>(message),
+                  static_cast<uint32_t>(std::strlen(message)));
+      }
+      FinishSession(shared);
+    });
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->session = std::move(worker);
+  } catch (...) {
+    FinishSession(state);
+    return Fail(state, NYCDESK_ERR_INTERNAL, "无法创建会话线程");
+  }
+  return NYCDESK_OK;
+}
+
+int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_addr, uint16_t port,
+                         int32_t allow_control) {
+  if (!ValidHost(bind_addr)) {
+    return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的监听地址");
+  }
+  if (allow_control != 0) {
+    return Fail(state, NYCDESK_ERR_UNSUPPORTED, "v1 未接线被控端输入注入");
+  }
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->session.joinable() && !state->session_finished) {
+      SetError(state, NYCDESK_ERR_ALREADY_RUNNING, "会话线程已在运行");
+      return NYCDESK_ERR_ALREADY_RUNNING;
+    }
+  }
+  {
+    std::unique_lock<std::mutex> lock(state->mutex);
+    if (state->session.joinable()) {
+      lock.unlock();
+      state->session.join();
+      lock.lock();
+    }
+    state->session_finished = false;
+    state->session_running.store(true);
+    // 新会话必须清掉上一次的失败码，否则“失败后重试成功”会被旧错误码判成失败。
+    state->last_error_code = NYCDESK_OK;
+    state->last_error.clear();
+  }
+
+  nycdesk::session::HostConfig config;
+  CopyText(config.bind_addr, sizeof(config.bind_addr), bind_addr);
+  config.port = port;
+  config.echo = true;
+  config.echo_only = true;  // 自动化/桌面壳路径绝不注入本机键鼠
+  config.max_messages = 0;
+  config.print_port = false;
+
+  const std::shared_ptr<State> shared = state;
+  try {
+    std::thread worker([shared, config]() {
+      EmitEvent(shared, NYCDESK_EVENT_CONNECTING, nullptr, 0);
+      const Status status = nycdesk::session::RunHost(config);
+      if (nycdesk::IsOk(status)) {
+        EmitEvent(shared, NYCDESK_EVENT_CONNECTED, nullptr, 0);
+        EmitEvent(shared, NYCDESK_EVENT_DISCONNECTED, nullptr, 0);
+      } else {
+        const int32_t code_value = ToFfi(status);
+        const char* message = "监听失败";
+        SetError(shared, code_value, message);
+        EmitEvent(shared, NYCDESK_EVENT_FAILED, reinterpret_cast<const uint8_t*>(message),
+                  static_cast<uint32_t>(std::strlen(message)));
+      }
+      FinishSession(shared);
+    });
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->session = std::move(worker);
+  } catch (...) {
+    FinishSession(state);
+    return Fail(state, NYCDESK_ERR_INTERNAL, "无法创建监听线程");
+  }
+  return NYCDESK_OK;
+}
+
+// endpoint = "host:port" 或 "host:port:配对码"。
+bool ParseEndpoint(const char* endpoint, std::string* host, uint16_t* port, std::string* code) {
+  if (endpoint == nullptr) {
+    return false;
+  }
+  const std::string text(endpoint);
+  const std::size_t first = text.find(':');
+  if (first == std::string::npos || first == 0 || first + 1 >= text.size()) {
+    return false;
+  }
+  const std::size_t second = text.find(':', first + 1);
+  const std::string host_part = text.substr(0, first);
+  const std::string port_part = text.substr(first + 1, (second == std::string::npos)
+                                                          ? std::string::npos
+                                                          : second - first - 1);
+  if (port_part.empty() || port_part.size() > 5) {
+    return false;
+  }
+  int value = 0;
+  for (const char ch : port_part) {
+    if (ch < '0' || ch > '9') {
+      return false;
+    }
+    value = value * 10 + (ch - '0');
+  }
+  if (value <= 0 || value > 65535) {
+    return false;
+  }
+  *host = host_part;
+  *port = static_cast<uint16_t>(value);
+  *code = (second == std::string::npos) ? std::string() : text.substr(second + 1);
+  return true;
+}
+
+}  // namespace
+
+struct NycdeskInstance {
+  std::shared_ptr<State> state;
+};
+
+extern "C" {
+
+int32_t nycdesk_abi_version(void) { return NYCDESK_FFI_ABI; }
+
+const char* nycdesk_version(void) { return kVersionString; }
+
+NycdeskInstance* nycdesk_create(void) {
+  try {
+    auto* instance = new (std::nothrow) NycdeskInstance();
+    if (instance == nullptr) {
+      return nullptr;
+    }
+    instance->state = std::make_shared<State>();
+    return instance;
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+void nycdesk_destroy(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->accepting_callbacks = false;
+      state->event_callback = nullptr;
+      state->input_callback = nullptr;
+    }
+    ReleaseInput(state.get());
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      ReleaseTexture(state.get());
+    }
+    std::thread worker;
+    {
+      std::unique_lock<std::mutex> lock(state->mutex);
+      worker = std::move(state->session);
+    }
+    if (worker.joinable()) {
+      bool finished = false;
+      {
+        std::unique_lock<std::mutex> lock(state->mutex);
+        // 正常会话（含 SRP 超时）应在 16s 内收敛；listen 无客户端时不会，超时后分离，
+        // 状态由 shared_ptr 续命，避免 destroy 永久卡住 Flutter UI。
+        finished = state->session_done.wait_for(lock, std::chrono::seconds(16),
+                                                [&state]() { return state->session_finished; });
+      }
+      if (finished) {
+        worker.join();
+      } else {
+        worker.detach();
+      }
+    }
+    delete instance;
+  } catch (...) {
+    // destroy 是最后一道边界：绝不把 C++ 异常抛回 Dart。
+  }
+}
+
+int32_t nycdesk_set_event_callback(NycdeskInstance* instance, NycdeskEventCallback callback,
+                                   void* ctx) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  instance->state->event_callback = callback;
+  instance->state->event_ctx = ctx;
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_set_input_callback(NycdeskInstance* instance, NycdeskInputCallback callback,
+                                   void* ctx) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  instance->state->input_callback = callback;
+  instance->state->input_ctx = ctx;
+  return NYCDESK_OK;
+}
+
+const char* nycdesk_last_error(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  return instance->state->last_error.c_str();
+}
+
+int32_t nycdesk_last_error_code(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  return instance->state->last_error_code;
+}
+
+int32_t nycdesk_connect(NycdeskInstance* instance, const char* endpoint) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    std::string host;
+    std::string code;
+    uint16_t port = 0;
+    if (!ParseEndpoint(endpoint, &host, &port, &code)) {
+      return Fail(instance->state, NYCDESK_ERR_INVALID_ARGUMENT, "连接地址格式应为 host:port[:配对码]");
+    }
+    return StartClientSession(instance->state, host.c_str(), port, code.c_str(), 1, 15000);
+  } catch (...) {
+    return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
+  }
+}
+
+int32_t nycdesk_connect_ex(NycdeskInstance* instance, const char* host, uint16_t port,
+                           const char* code, uint32_t messages, uint32_t timeout_ms) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    return StartClientSession(instance->state, host, port, code, messages, timeout_ms);
+  } catch (...) {
+    return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
+  }
+}
+
+int32_t nycdesk_listen(NycdeskInstance* instance, const char* bind_addr, uint16_t port,
+                       int32_t allow_control) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    return StartHostSession(instance->state, bind_addr, port, allow_control);
+  } catch (...) {
+    return Fail(instance->state, NYCDESK_ERR_INTERNAL, "监听参数处理异常");
+  }
+}
+
+void nycdesk_disconnect(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return;
+  }
+  // 既有 runner 没有 cancel 参数：这里只置状态并唤醒等待者；会话线程会在自身超时后收敛。
+  instance->state->session_running.store(false);
+  instance->state->session_done.notify_all();
+}
+
+int32_t nycdesk_session_running(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  return instance->state->session_running.load() ? 1 : 0;
+}
+
+int64_t nycdesk_texture_create(NycdeskInstance* instance, int32_t width, int32_t height) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (width <= 0 || height <= 0) {
+    return Fail(instance->state, NYCDESK_ERR_INVALID_ARGUMENT, "纹理尺寸必须为正");
+  }
+  try {
+    std::lock_guard<std::mutex> lock(instance->state->mutex);
+    if (instance->state->renderer != nullptr) {
+      return NYCDESK_ERR_BUSY;
+    }
+    const int64_t token = g_next_texture_token.fetch_add(1);
+    auto* renderer = static_cast<VideoRenderer*>(CreateRendererForTexture(token));
+    if (renderer == nullptr) {
+      instance->state->last_error_code = NYCDESK_ERR_INTERNAL;
+      instance->state->last_error = "无法创建纹理渲染器";
+      return NYCDESK_ERR_INTERNAL;
+    }
+    nycdesk::media::RenderTarget target{};
+    target.native_handle = static_cast<std::uint64_t>(token);
+    target.width = static_cast<std::uint16_t>(width);
+    target.height = static_cast<std::uint16_t>(height);
+    const Status status = renderer->Init(target);
+    if (!nycdesk::IsOk(status)) {
+      DestroyRendererForTexture(renderer);
+      const int32_t code = ToFfi(status);
+      instance->state->last_error_code = code;
+      instance->state->last_error = "纹理初始化失败";
+      return code;
+    }
+    instance->state->renderer = renderer;
+    instance->state->texture_token = token;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+  const int64_t token = instance->state->texture_token;
+  uint8_t payload[8] = {0};
+  std::memcpy(payload, &token, sizeof(token));  // x64 小端
+  EmitEvent(instance->state, NYCDESK_EVENT_TEXTURE_READY, payload,
+            static_cast<uint32_t>(sizeof(payload)));
+  return token;
+}
+
+uint64_t nycdesk_texture_shared_handle(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  try {
+    std::lock_guard<std::mutex> lock(instance->state->mutex);
+    if (instance->state->renderer == nullptr) {
+      return 0;
+    }
+    return nycdesk::media::win::RendererSharedHandleForTest(instance->state->renderer);
+  } catch (...) {
+    return 0;
+  }
+}
+
+int32_t nycdesk_texture_resize(NycdeskInstance* instance, int32_t width, int32_t height) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (width <= 0 || height <= 0) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  int64_t token = 0;
+  {
+    std::lock_guard<std::mutex> lock(instance->state->mutex);
+    if (instance->state->renderer == nullptr) {
+      return NYCDESK_ERR_NOT_FOUND;
+    }
+    const Status status = instance->state->renderer->Resize(static_cast<std::uint16_t>(width),
+                                                            static_cast<std::uint16_t>(height));
+    if (!nycdesk::IsOk(status)) {
+      instance->state->last_error_code = ToFfi(status);
+      instance->state->last_error = "纹理重建失败";
+      return instance->state->last_error_code;
+    }
+    token = instance->state->texture_token;
+  }
+  uint8_t payload[8] = {0};
+  std::memcpy(payload, &token, sizeof(token));
+  EmitEvent(instance->state, NYCDESK_EVENT_TEXTURE_READY, payload,
+            static_cast<uint32_t>(sizeof(payload)));
+  return NYCDESK_OK;
+}
+
+void nycdesk_texture_release(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return;
+  }
+  try {
+    std::lock_guard<std::mutex> lock(instance->state->mutex);
+    ReleaseTexture(instance->state.get());
+  } catch (...) {
+  }
+}
+
+int32_t nycdesk_texture_set_engine_id(NycdeskInstance* instance, int64_t engine_texture_id) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  instance->state->engine_texture_id = engine_texture_id;
+  return NYCDESK_OK;
+}
+
+NycdeskRenderer nycdesk_renderer_create(void) {
+  try {
+    VideoRenderer* renderer = nullptr;
+    const Status status = nycdesk::media::CreateVideoRenderer(&renderer);
+    if (!nycdesk::IsOk(status) || renderer == nullptr) {
+      return nullptr;
+    }
+    return reinterpret_cast<NycdeskRenderer>(renderer);
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+void nycdesk_renderer_destroy(NycdeskRenderer renderer) {
+  if (renderer == nullptr) {
+    return;
+  }
+  try {
+    auto* self = reinterpret_cast<VideoRenderer*>(renderer);
+    self->Shutdown();
+    delete self;
+  } catch (...) {
+  }
+}
+
+NycdeskRenderer nycdesk_renderer_create_for_texture(int64_t texture_id) {
+  try {
+    return reinterpret_cast<NycdeskRenderer>(CreateRendererForTexture(texture_id));
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+void nycdesk_renderer_destroy_for_texture(NycdeskRenderer renderer) {
+  if (renderer == nullptr) {
+    return;
+  }
+  try {
+    DestroyRendererForTexture(renderer);
+  } catch (...) {
+  }
+}
+
+int32_t nycdesk_renderer_init(NycdeskRenderer renderer, int32_t width, int32_t height) {
+  if (renderer == nullptr || width <= 0 || height <= 0) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    auto* self = reinterpret_cast<VideoRenderer*>(renderer);
+    nycdesk::media::RenderTarget target{};
+    target.width = static_cast<std::uint16_t>(width);
+    target.height = static_cast<std::uint16_t>(height);
+    return ToFfi(self->Init(target));
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+uint64_t nycdesk_renderer_shared_handle(NycdeskRenderer renderer) {
+  if (renderer == nullptr) {
+    return 0;
+  }
+  try {
+    return nycdesk::media::win::RendererSharedHandleForTest(
+        reinterpret_cast<VideoRenderer*>(renderer));
+  } catch (...) {
+    return 0;
+  }
+}
+
+int32_t nycdesk_input_enable(NycdeskInstance* instance, int32_t enable) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    if (enable == 0) {
+      ReleaseInput(instance->state.get());
+      return NYCDESK_OK;
+    }
+    {
+      std::lock_guard<std::mutex> lock(instance->state->mutex);
+      if (instance->state->input != nullptr) {
+        return NYCDESK_ERR_BUSY;
+      }
+    }
+    LocalInputSource* source = nullptr;
+    const Status created = nycdesk::media::CreateLocalInputSource(&source);
+    if (!nycdesk::IsOk(created) || source == nullptr) {
+      return ToFfi(created);
+    }
+    // Start 之后采集线程可能立刻回调；持锁调用会与 sink 抢同一把锁，必须锁外启动。
+    const Status started = source->Start(&InputSink, instance->state.get());
+    if (!nycdesk::IsOk(started)) {
+      delete source;
+      SetError(instance->state, ToFfi(started), "本地输入采集启动失败");
+      return ToFfi(started);
+    }
+    {
+      std::lock_guard<std::mutex> lock(instance->state->mutex);
+      instance->state->input = source;
+    }
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+void nycdesk_input_release_all(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return;
+  }
+  LocalInputSource* source = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(instance->state->mutex);
+    source = instance->state->input;
+  }
+  // ReleaseAll 会经 sink 回调，不能在持锁时调用（回调本身需要同一把锁）。
+  if (source != nullptr) {
+    source->ReleaseAll();
+  }
+}
+
+int32_t nycdesk_input_capturing(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  if (instance->state->input == nullptr) {
+    return 0;
+  }
+  return instance->state->input->capturing() ? 1 : 0;
+}
+
+}  // extern "C"

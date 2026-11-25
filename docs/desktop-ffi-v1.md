@@ -1,0 +1,301 @@
+# NYCDesk 桌面 FFI v1（冻结）
+
+- 状态：**冻结**（W2.4；依据 `DOC/spec/w2-platform/spec.md` §6）
+- 头文件：`native/ffi/nycdesk_ffi.h`（纯 C，Dart FFI 逐函数对照）
+- 实现：`native/ffi/nycdesk_ffi.cpp` → `build/win_media/nycdesk_ffi.dll`
+- 绑定：`apps/desktop_ui/lib/native/ffi.dart`
+
+本文件只描述**跨语言契约**。C++ 内部实现复用既有产品代码（`CreateVideoRenderer` /
+`CreateRendererForTexture` / `CreateLocalInputSource` / `RunHost` / `RunClient`），
+FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
+
+---
+
+## 1. 版本与不兼容策略
+
+| 项 | 值 |
+|---|---|
+| ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 0` |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010000` |
+| 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
+
+规则：
+
+1. **加函数 / 加枚举值 = 次版本 +1**，Dart 侧用 `nycdesk_abi_version()` 做能力探测，
+   `major` 相同即可加载，缺少的新函数由 Dart 侧按 `LookupError` 降级。
+2. **改签名 / 改结构体布局 / 改错误码语义 = 主版本 +1**，DLL 文件名不变但
+   `major` 不匹配时 Dart 绑定必须拒绝加载并显示 `VERSION_UNSUPPORTED` 文案。
+3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
+4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
+   它由 DLL 填、Dart 只读，字段只追加不改序）。
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1 = `"1.0.0"`），
+   只用于显示，不参与比较。
+
+---
+
+## 2. 类型与常量
+
+```c
+typedef struct NycdeskInstance NycdeskInstance;   // 不透明；只能经 nycdesk_create 获得
+typedef void* NycdeskRenderer;                    // 不透明；VideoRenderer* 的 C 视图
+
+typedef void (*NycdeskEventCallback)(void* ctx, int32_t kind,
+                                     const uint8_t* payload, uint32_t len);
+typedef void (*NycdeskInputCallback)(void* ctx, const NycdeskInputEvent* event);
+```
+
+### 2.1 事件 kind
+
+| 值 | 名称 | payload | 触发时机 |
+|---|---|---|---|
+| 0 | `NYCDESK_EVENT_NONE` | 空 | 保留 |
+| 1 | `NYCDESK_EVENT_CONNECTING` | 空 | 会话线程启动、拨号/监听开始 |
+| 2 | `NYCDESK_EVENT_CONNECTED` | 空 | 既有 runner 返回 `Ok`（握手/配对 + 本轮消息闭环完成） |
+| 3 | `NYCDESK_EVENT_DISCONNECTED` | 空 | 主动 disconnect 或 runner 正常结束 |
+| 4 | `NYCDESK_EVENT_FAILED` | UTF-8 错误文本（`len` 不含结尾 NUL） | 拨号/配对/runner 失败 |
+| 5 | `NYCDESK_EVENT_TEXTURE_READY` | 8 字节小端 `texture_id` | `texture_create/resize` 成功且共享句柄非 0 |
+
+输入事件**只**经 `NycdeskInputCallback` 传递，不进通用事件通道（避免同一事件两条路径）。
+
+`payload` 只在回调执行期间有效：Dart 必须**当场拷贝**，不得保存指针。
+
+### 2.2 输入事件结构
+
+```c
+typedef struct NycdeskInputEvent {
+  int32_t  kind;          // 与 protocol::InputKind 同值：0=MouseMove 1=MouseButton
+                          // 2=MouseWheel 3=Key 4=ReleaseAll
+  uint16_t x_norm;        // 0..10000
+  uint16_t y_norm;        // 0..10000
+  int32_t  dx;
+  int32_t  dy;
+  int32_t  button;        // protocol::MouseButton：0=None 1=Left 2=Right 3=Middle 4=X1 5=X2
+  int32_t  down;
+  int32_t  wheel;
+  uint32_t scan_code;
+  uint32_t modifiers;
+  uint64_t timestamp_us;
+} NycdeskInputEvent;
+```
+
+---
+
+## 3. 函数表（v1 冻结）
+
+标记：`[spec §6.2]` = 规格原样；`[v1 追加]` = 次版本新增（不改变已冻结签名）。
+
+### 3.1 版本 / 实例
+
+```c
+int32_t     nycdesk_abi_version(void);                  // [v1 追加] 0x00010000
+const char* nycdesk_version(void);                      // [spec §6.2] 静态常量，进程生命周期有效
+
+NycdeskInstance* nycdesk_create(void);                  // [spec §6.2] 失败返回 NULL
+void             nycdesk_destroy(NycdeskInstance*);     // [spec §6.2] 幂等，阻塞至线程收敛
+```
+
+### 3.2 回调 / 诊断
+
+```c
+int32_t     nycdesk_set_event_callback(NycdeskInstance*, NycdeskEventCallback cb, void* ctx);
+int32_t     nycdesk_set_input_callback(NycdeskInstance*, NycdeskInputCallback cb, void* ctx);
+const char* nycdesk_last_error(NycdeskInstance*);       // 实例自有，见 §5
+int32_t     nycdesk_last_error_code(NycdeskInstance*);  // 与 §4 错误码同值
+```
+
+回调可传 `NULL` 注销；注销与 `destroy` 的竞态由 §6 的线程模型界定。
+
+### 3.3 会话（复用 `RunHost` / `RunClient`）
+
+```c
+int32_t nycdesk_connect(NycdeskInstance*, const char* endpoint);      // [spec §6.2]
+int32_t nycdesk_connect_ex(NycdeskInstance*, const char* host, uint16_t port,
+                           const char* code, uint32_t messages,
+                           uint32_t timeout_ms);                      // [v1 追加]
+int32_t nycdesk_listen(NycdeskInstance*, const char* bind_addr,
+                       uint16_t port, int32_t allow_control);         // [v1 追加]
+void    nycdesk_disconnect(NycdeskInstance*);                         // [spec §6.2] 异步
+int32_t nycdesk_session_running(NycdeskInstance*);                    // [v1 追加] 1/0
+```
+
+- `nycdesk_connect` 的 `endpoint`：`"host:port"` 或 `"host:port:配对码"`。
+  配对码为空 = 不做 SRP 配对；端口缺省/非法返回 `NYCDESK_ERR_INVALID_ARGUMENT`。
+- `nycdesk_connect_ex` 是显式形式；`messages` 为既有 runner 的消息轮次（0 → 默认 1），
+  `timeout_ms` 为 0 → 默认 15000。**它运行的是既有 `RunClient` 一轮会话**
+  （拨号 → 可选 SRP 配对 → 消息回声闭环），不是新写的会话逻辑。
+- `nycdesk_listen` 运行既有 `RunHost`（`echo_only = 1`，绝不注入本机键鼠）。
+  v1 的 `allow_control != 0` 返回 `NYCDESK_ERR_UNSUPPORTED`（平台注入后端尚未接线，
+  见 §8 的 DEFERRED 清单），不会静默降级成“看起来有控制”。
+- `nycdesk_disconnect` 只置状态并唤醒等待者，**不 join**；它**不保证**立即中断
+  正在阻塞的 dial（既有 runner 无 cancel 参数），因此 `destroy` 的阻塞上限 =
+  最近一次 `timeout_ms`。Dart 侧不要把它放在 UI 帧回调里等待。
+- 监听端口 0 = 内核分配，真实端口通过 `CONNECTING` 前的 `last_error` 不可得；
+  v1 的 UI 不使用 `listen`，联调用 `nycdesk_peer --listen`。
+
+### 3.4 纹理 / 渲染器
+
+```c
+// 实例拥有的“当前纹理”（同一实例同时只允许一个）
+int64_t  nycdesk_texture_create(NycdeskInstance*, int32_t w, int32_t h);  // [spec §6.2]
+uint64_t nycdesk_texture_shared_handle(NycdeskInstance*);                 // [spec §6.2]
+int32_t  nycdesk_texture_resize(NycdeskInstance*, int32_t w, int32_t h);  // [spec §6.2]
+void     nycdesk_texture_release(NycdeskInstance*);                       // [spec §6.2]
+int32_t  nycdesk_texture_set_engine_id(NycdeskInstance*, int64_t engine_texture_id); // [v1 追加]
+
+// 独立渲染器（不绑定实例）
+NycdeskRenderer nycdesk_renderer_create(void);                            // [v1 追加]
+void            nycdesk_renderer_destroy(NycdeskRenderer);                // [v1 追加]
+NycdeskRenderer nycdesk_renderer_create_for_texture(int64_t texture_id);  // [v1 追加]
+void            nycdesk_renderer_destroy_for_texture(NycdeskRenderer);    // [v1 追加]
+int32_t         nycdesk_renderer_init(NycdeskRenderer, int32_t w, int32_t h);
+uint64_t        nycdesk_renderer_shared_handle(NycdeskRenderer);
+```
+
+- `texture_create` 内部 `CreateRendererForTexture(token)` + `Init(w,h)`，返回
+  **纹理 token**：单调递增、从 1 开始、`<0` 表示错误（值为 §4 错误码）。
+- token 是 Dart `Texture(textureId:)` 使用的句柄；它**必须在 Flutter 引擎侧先注册**
+  （见 §8：v1 未内置注册器，Dart 侧已接线但屏幕不会出现远端画面）。
+- `nycdesk_texture_set_engine_id` 是给嵌入层预留的桥：C++ runner 的 `TextureRegistrar`
+  注册拿到引擎 id 后回填。未调用时 token 即占位 id。
+- `nycdesk_texture_shared_handle` 返回 NT 共享句柄（`D3D11_RESOURCE_MISC_SHARED_NTHANDLE` +
+  KEYEDMUTEX），只在 `texture_create/resize` 返回 Ok 后有效；`resize` 后旧句柄失效。
+- 逐帧 `Present` 不在 v1 C ABI 内：帧由原生会话线程直接写入渲染器（FFI 边界不放帧数据，
+  符合“帧不得进入 Flutter 图像管线”的纪律）。需要离线灌帧时用 C++ 侧测试探针。
+
+### 3.5 本地输入（控制端采集）
+
+```c
+int32_t nycdesk_input_enable(NycdeskInstance*, int32_t enable);  // [spec §6.2]
+void    nycdesk_input_release_all(NycdeskInstance*);             // [spec §6.2]
+int32_t nycdesk_input_capturing(NycdeskInstance*);               // [v1 追加] 1/0
+```
+
+- `input_enable(1)` → `CreateLocalInputSource` + `Start(sink, instance)`；重复 enable 返回
+  `NYCDESK_ERR_BUSY`（与 `LocalInputSource::Start` 的 Busy 一致）。
+- `input_enable(0)` → `Stop()`（幂等）；`release_all` → `ReleaseAll()`（幂等）。
+- 回调线程：Raw Input 采集线程（**非 UI 线程**），见 §6。
+- `destroy` 会先 `Stop()` 再释放，未 `release_all` 的按键也会被抬起。
+
+---
+
+## 4. 错误码 ↔ `Status` 映射
+
+`int32_t` 返回值：`0` 成功，负数为错误。`StatusName` 只用于日志，不进 C ABI 文本。
+
+| FFI 码 | 值 | C++ `Status` | Dart 映射的 wire 错误码（生成物） |
+|---|---|---|---|
+| `NYCDESK_OK` | 0 | `Ok` | — |
+| `NYCDESK_ERR_INVALID_ARGUMENT` | -1 | `InvalidArgument` | `INTERNAL` |
+| `NYCDESK_ERR_UNSUPPORTED` | -2 | `NotSupported` | `CAPABILITY_UNSUPPORTED` |
+| `NYCDESK_ERR_NOT_FOUND` | -3 | `NotFound` | `DEVICE_OFFLINE` |
+| `NYCDESK_ERR_TIMEOUT` | -4 | `Timeout` | `TIMEOUT` |
+| `NYCDESK_ERR_IO` | -5 | `IoError` | `NETWORK_UNREACHABLE` |
+| `NYCDESK_ERR_INTERNAL` | -6 | `Internal` | `INTERNAL` |
+| `NYCDESK_ERR_BUSY` | -7 | `Busy` | `BUSY` |
+| `NYCDESK_ERR_AUTH` | -8 | （由 SRP 结果推出，非 Status） | `PAIR_CODE_INVALID` |
+| `NYCDESK_ERR_ALREADY_RUNNING` | -9 | （会话线程已在跑） | `BUSY` |
+| `NYCDESK_ERR_NO_INSTANCE` | -10 | （NULL 实例/渲染器） | `INTERNAL` |
+
+- `nycdesk_connect_ex` 在 `RunClient` 返回 `Status::Internal` 且配对未通过时返回
+  `NYCDESK_ERR_AUTH`；其余原样映射。
+- Dart 侧**不得**自造错误文案：先查上表得到 `ProtocolErrorCode`，再走
+  `pairingErrorMessage()`（取 `lib/protocol/gen/errors_gen.dart` 的 `description`）。
+
+---
+
+## 5. 字符串所有权（UTF-8）
+
+| 返回 | 所有权 | 失效条件 |
+|---|---|---|
+| `nycdesk_version()` | DLL 静态常量 | 进程退出 |
+| `nycdesk_last_error(inst)` | **实例私有缓冲**，调用方只读 | 同一实例下一次返回字符串的调用、或 `destroy` |
+| 回调 `payload` | 回调线程的临时缓冲 | 回调返回即失效 |
+| `const char* code/endpoint/host` 入参 | 调用方（Dart）持有 | 函数返回后 DLL 不再引用 |
+
+- 所有字符串均为 **UTF-8 无 BOM、NUL 结尾**；Dart 侧 `toDartString()` 读取后立即转成
+  Dart `String`，不得 `free`（跨 CRT 释放是未定义行为）。
+- DLL 与调用方各自持有自己的分配器：C ABI 不返回需要调用方 `free` 的指针。
+
+---
+
+## 6. 线程模型
+
+| 入口 | 允许调用线程 | 是否阻塞 |
+|---|---|---|
+| `create/destroy` | 任意（通常 UI 线程） | `create` 不阻塞；`destroy` 最多等 16s，超时（典型是 `listen` 无客户端）则 detach 会话线程 |
+| `abi_version/version/last_error` | 任意 | 否 |
+| `set_event_callback/set_input_callback` | 任意 | 否；与回调并发安全 |
+| `connect/connect_ex/listen` | 任意 | **不阻塞**：只起实例私有线程，立即返回 |
+| `disconnect` | 任意 | 否；置状态并唤醒等待者，不 join |
+| `texture_create/resize/release` | 任意（通常 UI 线程） | D3D 初始化可能偶发数十毫秒，但不做 GPU 回读 |
+| `input_enable/release_all` | 任意 | `enable` 会启动采集线程（非阻塞），`release_all` 短暂阻塞返回 |
+| 事件/输入回调 | **实例私有线程**（会话线程或 Raw Input 线程） | 回调内不得反向调用 FFI 的阻塞函数 |
+
+- 回调在**非 Flutter UI 线程**触发。Dart 侧必须 `scheduleMicrotask` / `Isolate` 转发，
+  或使用 `NativeCallable.listener`（本仓库绑定用同步函数指针，由 Dart 侧排队）。
+- 实例级互斥：`NycdeskInstance` 内部用一把互斥锁保护回调槽与纹理句柄；回调**在锁外**
+  执行（否则回调里再调 `set_*` 会自锁）。
+- `destroy` 顺序固定：置 `stopping` → `input.release_all + Stop` → `disconnect + join`
+  → `texture_release` → 释放实例。因此 `destroy` 返回后不会再有任何回调。
+  会话线程由 `shared_ptr<State>` 持有状态：若 16s 内未收敛（`listen` 等待连接），
+  `destroy` 分离线程而不释放状态，避免 use-after-free，也避免卡死 Flutter UI。
+- 任何 C 入口都不得抛异常穿越边界：实现统一 `try/catch(...)` → `NYCDESK_ERR_INTERNAL`。
+
+---
+
+## 7. 生命周期与创建/销毁顺序
+
+**推荐顺序（Dart 侧）**
+
+```
+create
+  set_event_callback / set_input_callback
+  connect_ex(...)                      # 异步；等 CONNECTED/FAILED 事件
+  texture_create(w,h)                  # 成功 → token（送给 Texture(textureId:)）
+  input_enable(1)
+  ...
+  input_enable(0) / input_release_all
+  texture_release
+  disconnect
+destroy                                # 幂等；保证线程收敛、回调停止
+```
+
+**DLL 内部顺序（`destroy`）**
+
+```
+input.Stop → input.ReleaseAll → session.cancel → session.join
+→ texture.Shutdown → DestroyRendererForTexture → 清回调槽 → delete instance
+```
+
+- `renderer_create_for_texture` / `renderer_destroy_for_texture` 是**无实例**的独立路径，
+  供测试探针或嵌入层使用；销毁顺序：`renderer_destroy_for_texture` 内部调用
+  `Shutdown()` 再 `delete`。
+- 同一实例同时只允许一个 `texture_*`（重复 create 返回 `NYCDESK_ERR_BUSY`）；
+  `texture_release` 后可再 create。
+- `resize` 后旧句柄失效，必须重新 `nycdesk_texture_shared_handle` 并重新注册引擎纹理。
+
+---
+
+## 8. v1 已知边界（如实记录）
+
+| 项 | 状态 | 说明 / 解锁条件 |
+|---|---|---|
+| Flutter 引擎侧 `TextureRegistrar` 注册 | **DEFERRED** | DLL 已产出共享 NT 句柄与 token，Dart 侧 `Texture(textureId:)` 已接线；但 `apps/desktop_ui/windows/runner` 尚未把 token 注册进 Flutter 引擎。解锁：在 runner 里用 `FlutterDesktopTextureRegistrarRegisterExternalTexture` + `OpenSharedResource1` 打开句柄，并把引擎 id 经 `nycdesk_texture_set_engine_id` 回填。 |
+| 长驻会话 / 双向视频流 | **DEFERRED** | 既有 `RunClient/RunHost` 没有 cancel/常驻模式；v1 `connect_ex` 只跑一轮会话（拨号 + SRP + 消息闭环），成功即 `CONNECTED`，runner 结束即 `DISCONNECTED`。解锁：给 runner 增加常驻循环与取消令牌（W3/W4 范围）。 |
+| `listen` 的控制注入 | **DEFERRED** | `allow_control != 0` 返回 `NYCDESK_ERR_UNSUPPORTED`；平台注入后端未注入到 `HostConfig.input`。解锁：在 FFI 里构造 `media::InputBackend`（需平台工厂）。 |
+| 逐帧 `Present` 跨 FFI | **不做** | 帧不进 Dart；由原生会话线程直接写渲染器。 |
+
+---
+
+## 9. 与头文件逐函数对照
+
+| 文档章节 | 头文件函数 |
+|---|---|
+| §3.1 | `nycdesk_abi_version` / `nycdesk_version` / `nycdesk_create` / `nycdesk_destroy` |
+| §3.2 | `nycdesk_set_event_callback` / `nycdesk_set_input_callback` / `nycdesk_last_error` / `nycdesk_last_error_code` |
+| §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_listen` / `nycdesk_disconnect` / `nycdesk_session_running` |
+| §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` |
+| §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` |
+
+共 27 个导出函数；`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。

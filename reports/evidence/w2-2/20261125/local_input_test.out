@@ -1,0 +1,4 @@
+absolute: 0 0 5000 10000 10000
+recording_path=local_input_session.rec events=12
+REAL_RAW_INPUT=SKIPPED（本会话未投递 WM_INPUT：注册成功但收不到事件）
+PASS: local_input

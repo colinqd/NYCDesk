@@ -1,0 +1,27 @@
+== 环境 ==
+MSVC   : /c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207
+SDK    : 10.0.26100.0 (/c/Program Files (x86)/Windows Kits/10)
+cmake  : cmake version 4.3.1
+ninja  : 1.13.2
+cl     : 
+
+== 配置 ==
+-- win_media: MSVC toolset 143 / Release / x64
+-- Configuring done (0.0s)
+-- Generating done (0.1s)
+-- Build files have been written to: D:/MyProg/NYCDesk/build/win_media
+
+== 构建（/W4 /WX：任何告警都是错误）==
+[1/6] Building CXX object CMakeFiles\nycdesk_peer.dir\D_\MyProg\NYCDesk\native\peer\main.cpp.obj
+[2/6] Building CXX object CMakeFiles\nycdesk_peer.dir\D_\MyProg\NYCDesk\native\peer\args.cpp.obj
+[3/6] Building CXX object CMakeFiles\peer_args_test.dir\D_\MyProg\NYCDesk\native\peer\args.cpp.obj
+[4/6] Building CXX object CMakeFiles\peer_args_test.dir\D_\MyProg\NYCDesk\native\peer\tests\args_test.cpp.obj
+[5/6] Linking CXX executable nycdesk_peer.exe
+[6/6] Linking CXX executable peer_args_test.exe
+
+== 结果 ==
+告警行数        : 0（/WX 生效时非 0 就不可能构建成功）
+平台静态库      : D:\MyProg\NYCDesk\build\win_media\nycdesk_win_media.lib
+探针可执行文件  : D:\MyProg\NYCDesk\build\win_media\win_capture_probe.exe
+构建日志        : D:\MyProg\NYCDesk\build\win_media\build.log
+PASS：win_media 构建成功，零告警

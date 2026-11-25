@@ -1,0 +1,5 @@
+Binary file apps/desktop_ui/.dart_tool/flutter_build/3b4ba2d34d02fac991be3eed7dd5209e/app.dill matches
+Binary file apps/desktop_ui/build/flutter_assets/kernel_blob.bin matches
+Binary file apps/desktop_ui/build/test_cache/build/cache.dill.track.dill matches
+Binary file apps/desktop_ui/build/windows/x64/runner/Debug/data/flutter_assets/kernel_blob.bin matches
+apps/desktop_ui/README.md:41:- 静态阶段禁止引入 `dart:ffi` / `DynamicLibrary` / `Texture` / `WebSocket` / `ImageProvider`；接线时一次性替换 `PairingGateway`。
