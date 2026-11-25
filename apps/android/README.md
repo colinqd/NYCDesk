@@ -1,21 +1,105 @@
-# apps/android — Flutter 主控 + Kotlin 插件
+# apps/android — Android 主控端（纯 Kotlin 原生 View）
 
-**状态：W4 骨架（2026-11-25）。** S0（2026-11-24）已装好 Flutter 3.29.3、Android SDK/NDK/cmdline-tools 与 Gradle 所需 JDK，许可证已接受。
-W4 卡已落最小 Gradle 工程（标准 `app/` 布局，包名 `com.nycdesk.app`，`compileSdk=34`/`minSdk=24`/`targetSdk=34`）与纯 Kotlin 输入映射
-`app/src/main/java/com/nycdesk/app/input/InputMapper.kt` + JVM 单测；仍无 APK、无视频/FFI/信令（W4.3 待注入方式决策），证据见
-`reports/evidence/w4/20261125/`。`maven.google.com` 仍超时，`settings.gradle.kts` 已把阿里云 Google 镜像排在最前、`google()` 作回落。
+**状态：真实连接能力已接入并在 Redmi K40 真机验证（2026-11-25）。**
 
-## 归属
+工程是标准 Gradle + Kotlin 原生 View（`app/`），包名 `com.nycdesk.app`，
+`compileSdk=34` / `minSdk=24` / `targetSdk=34`。不是 Flutter 工程；不加载 native 库、不做 JNI。
 
-- v1 口径：**Android 仅主控**（不做被控，不做 TURN，仅信令 + STUN）。
-- Kotlin 插件只实现 platform 层：`MediaCodec` 解码、`SurfaceView`/`TextureView` 渲染、触摸/键盘注入到 `InputBackend` 等价语义。
-- 计划落位（P2）：`apps/android/android/src/main/kotlin/...`，受 `tools/ci/boundary_check.py` 的 platform 规则约束
-  （禁平台互引、禁引用 common 业务逻辑头、禁 profile 分支/JSON、LOC ≤ 15000）。
-  **W4 实测**：本卡按标准 Gradle 布局落在 `apps/android/app/`，`apps/android/android` 目录尚未创建，门禁对该键记 0 行；
-  改为 Flutter 插件布局时需重新确认覆盖范围。
-- 信令服务器 Android 形态是**独立 APK**（gomobile AAR + 前台服务），不在本目录，属 `server/signaling` 的交付物。
+## 已实现的真实链路
+
+1. **信令握手**：`net/SignalingClient.kt` —— TCP + TLS 1.3 + devcert CA 链校验 + 叶子 SPKI SHA-256 pin
+   （`net/TlsPin.kt`，pin 值来自 `server/signaling/cmd/devcert` 的 `server.pin`）。NDJSON 信封
+   `{"id":...,"body":{...}}` 与服务端 `internal/app.Envelope` / `internal/wire` 对齐。
+2. **配对**：`ping/ping_reply`（nonce 回显确认协议口径）→ `lookup(6 位配对码)` 拿 `lookup_reply.candidates`。
+3. **输入发送**：`net/SessionClient.kt` 连 candidate 的 P2P TCP 通道，按 `native/common/transport/framing.hpp`
+   的 `[u32 LE 长度][裸 JSON]` 帧发 `session.input`；坐标来自 `InputPadView` → `input/InputMapper`（0..10000），
+   与协议 `x_norm`/`y_norm` 同口径；`ReleaseAll` 在抬起时发送。发送在单线程后台执行（UI 线程写 socket 会
+   触发 `NetworkOnMainThreadException`），echo 回环读也在后台线程。
+   - **会话层是裸 JSON（无 `{id,body}` 信封）**，与 native `codec::EncodeInput` 逐字段对齐；
+     第一版曾错用信封导致 input 被对端丢弃（只靠 release_all 兜底），已修正为真机 `input_rx` 可见。
+   - 输入类型齐全：`mouseMove`（绝对坐标）/`mouseButton`（左/右/中/X1/X2 down+up）/`mouseWheel`/`mouseRelative`/`releaseAll`，
+     字段口径对齐 `protocol.toml [session.input]`。
+4. **SRP-6a 会话握手（可选，纯 Kotlin）**：`crypto/Srp6a.kt` 用 `java.math.BigInteger` 实现 RFC5054-2048/SHA-256
+   客户端（k/x/u/S/M1/M2），`net/SessionClient.kt::srpHandshake` 在同一 P2P 连接上跑
+   `hello → auth_challenge → auth_response → start(M2 校验)`，只有验过 M2 才进入输入路径。
+   - 仅当 intent 带 `srp_code`（对端开了 `--require-code`）才握手；走信令的默认路径不握手（配对码只做 lookup，
+     与 `native/client/main.cpp:536-539` 口径一致）。
+   - 真机与 native C++ host 双向互操作通过：正确口令打印 `srp_ok`、错误口令 `AUTH_FAILED` 且不进入会话。
+   - RFC5054 附录 B 向量（SHA-1/1024）单测逐位复现 k/x/v/A/B/u/S 七项。
+5. **画面解码上屏（已实现）**：媒体帧与输入 echo 走**同一条明文 TCP**，按首字节分流（`{`=JSON / `0x02`=媒体）。
+   - `media/MediaHeader.kt`：20B 小端头解析（version/kind/flags/frame_id/frag_index/frag_total/timestamp_ms/stream_id/display_id）。
+   - `media/VideoFrameAssembler.kt`：按 frame_id 分组、frag_index 归位、**frag_total 收齐成帧（不看 EndOfFrame）**、
+     stream_id∈{0,1} 过滤、120ms 超时、frag_total 突变重置。
+   - `media/VideoDecoder.kt`：`MediaCodec(video/avc)` 整帧 Annex-B 输出到 Surface，PTS=timestamp_ms*1000，
+     后台单线程；首帧真正上屏才撤掉 PARTIAL 文案（此前保持 PARTIAL，不伪造成功）。
+   - 真机验证：host `--video --stimulus-bmp` 持续推 271 帧，App 收 270 完整帧 / 丢弃 0，画面图案正确上屏（见证据目录）。
+6. **被控端**：仅置灰相机图标 + "暂未开发"，零捕获/注入代码（用户指令）。
+7. **失败处理**：pin 不匹配 / 配对失败 / 网络异常 / SRP 失败 / 解码异常一律写入 `errorText`，不显示假的"已连接"。
+   "界面预览（模拟）"始终标注为模拟，不建连接、不发包。
+
+## 关键文件
+
+```
+app/src/main/java/com/nycdesk/app/
+├── MainActivity.kt                 UI + 连接编排（后台握手、失败如实上报）
+├── protocol/Json.kt                最小 JSON 编解码（纯 Kotlin，无第三方依赖）
+├── protocol/Base64.kt              最小 Base64 编解码（SRP bytes 字段，minSdk 24 兼容）
+├── protocol/Msg.kt                 MsgID / 信封 / 裸 JSON 输入消息 / reply 解析
+├── crypto/Srp6a.kt                 SRP-6a 客户端（BigInteger，RFC5054-2048/SHA-256）
+├── media/MediaHeader.kt            20B 小端媒体头解析 + 首字节判别
+├── media/VideoFrameAssembler.kt    分片归位/成帧/超时/流过滤（纯 Kotlin）
+├── media/VideoDecoder.kt           MediaCodec(video/avc) 解码上屏（后台线程）
+├── net/Framing.kt                  [u32 LE][payload] 帧 + 增量 FrameReader
+├── net/TlsPin.kt                   devcert pin/CA + 链校验 & pin 固定 TrustManager
+├── net/SignalingClient.kt          TLS1.3+NDJSON 信令握手
+├── net/SessionClient.kt            P2P 混流：裸 JSON 输入/echo + 媒体分流 + 可选 SRP 握手
+├── input/InputMapper.kt            纯 Kotlin 坐标归一化（0..10000）
+└── view/InputPadView.kt            触摸采集 + 归一化回调
+```
+
+## 构建与测试
+
+```bash
+cd apps/android
+./gradlew :app:assembleDebug :app:testDebugUnitTest --offline --no-daemon
+# APK: app/build/outputs/apk/debug/app-debug.apk
+```
+
+JVM 单测覆盖 `InputMapper`、`Json`、`Base64`、`Msg`、`Framing`、`Srp6a`（RFC5054 向量）、
+`VideoFrameAssembler`（完整帧/乱序/幂等/突变/超时/流过滤），不依赖 Android 框架。共 34 用例全绿。
+
+## 真机联调（可选）
+
+APK 支持 intent extras 预填/自动连接（配对二维码等深链场景）：
+
+```bash
+adb connect 192.168.110.7:5555
+adb -s 192.168.110.7:5555 install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s 192.168.110.7:5555 shell am start -n com.nycdesk.app/.MainActivity \
+  --es host <信令IP> --ei port <信令端口> --es code <6位配对码> --es pin <64位hex> --ez auto_connect true
+```
+
+服务端需先注册被控端（candidate 指向 host 控制通道），注册/TLS 参数见 `server/signaling/cmd/{signaling-windows,signtool,devcert}`。
+防火墙放行规则：`NYCDeskSig39000`（信令）、`NYCDeskHost47777`（输入通道）。
+
+**SRP 联调**（被控端 `--require-code <code>` 时，主控端追加 `--es srp_code <code>`）：
+```bash
+adb -s 192.168.110.7:5555 shell am start -n com.nycdesk.app/.MainActivity \
+  --es host <信令IP> --ei port <信令端口> --es code <6位配对码> --es pin <64位hex> \
+  --es srp_code <被控端require-code> --ez auto_connect true
+```
+host 正确口令打印 `srp_ok`，错误口令打印 `srp_failed ... AUTH_FAILED`；主控端失败时停止连接页并显示原因。
+
+**画面联调**（被控端用 `--video` 主动推 H.264；媒体与输入共用同一 TCP，主控端无需额外参数）：
+```bash
+nycdesk_host --listen 0.0.0.0:47777 --print-port --video --fps 30 --bitrate 8000 \
+  --frames 0 --stimulus-bmp <pattern.bmp> --via-signaling <ip:39000> --tls-pin <64hex> --advertise <LAN IP>
+# 主控端 am start 同上（不带 srp_code），连上后自动收帧上屏；
+# 首帧渲染前视频区保留 PARTIAL，上屏后右上角显示"收帧 N · 丢弃 M"。
+```
 
 ## 纪律
 
-- 不需要在 App 内再实现一遍协议：直接消费 `server/signaling` 同源生成物或 Dart 侧 `lib/protocol/gen`（跨端一致由 `contract_check.py` 保证）。
-- 任何 Android 特有判断（`Build.VERSION`、权限、前台服务通知）限定在本目录，不得下沉污染 `native/common`。
+- 只消费协议口径，不在本模块发明新字段；MsgID/枚举/字段名与 `protocol/schema/protocol.toml` 对齐。
+- 不修改 `protocol/gen/**`（生成物）、`native/**`（win-agent 轨）、`server/**`（服务端轨）。
+- 任何做不到真实的能力必须显式标注 PARTIAL，禁止伪造成功。

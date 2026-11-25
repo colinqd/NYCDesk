@@ -1,0 +1,8 @@
+﻿video_rx frames=300 bytes=1221559 fps=22.3 keyframes=10 dropped=292 decode_errors=0 assemble_errors=0 reconnects=1
+{"event":"video.rx","timestamp":"2026-11-25T02:52:01.862Z","role":"client","transport":"tcp","elapsed_s":13.477,"frames":300,"bytes":1221559,"fps":22.260146916969653,"keyframes":10,"dropped":292,"decode_errors":0,"assemble_errors":0,"reconnects":1,"receive_errors":1,"send_rejected":0,"timeouts":0}
+log_summary event=video.rx role=client transport=tcp elapsed_s=13.477000 frames=300 bytes=1221559 fps=22.260147 keyframes=10 dropped=292 decode_errors=0 assemble_errors=0 reconnects=1 receive_errors=1 send_rejected=0 timeouts=0
+{"event":"session.done","timestamp":"2026-11-25T02:52:02.176Z","role":"client","transport":"tcp","frames":300,"decode_errors":0}
+log_summary event=session.done role=client transport=tcp frames=300 decode_errors=0
+
+---- stderr ----
+

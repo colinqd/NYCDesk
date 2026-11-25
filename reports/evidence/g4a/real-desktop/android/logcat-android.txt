@@ -1,0 +1,646 @@
+--------- beginning of main
+11-25 17:18:21.792   879   956 I libPerfCtl: xgfGetFPS pid:26117 fps:-1
+11-25 17:18:21.850   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:21.855   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:21.863   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:21.867  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:21.872   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:21.872   948   948 I BufferQueueProducer: [StatusBar#89](this:0xb400007516e13a30,id:-1,api:0,p:-1,c:948) queueBuffer: fps=0.25 dur=4008.14 max=4008.14 min=4008.14
+11-25 17:18:21.875   865   865 I hwcomposer: [HWCDisplay] [Display_0 (type:1)] fps:0.249500,dur:4008.02,max:4008.02,min:4008.02  
+11-25 17:18:21.880   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:22.217  2034  2034 I WifiHAL : Get link layer stats
+11-25 17:18:22.217  2034  2034 I WifiHAL : GetLinkStatsCommand::create
+11-25 17:18:22.217  2034  2034 D android.hardware.wifi@1.0-service-lazy: WifiRequest::create vendor command to iface 32, vendor_id=0x1a11, subcmd=0x1200, res=0
+11-25 17:18:22.217  2034  2034 I android.hardware.wifi@1.0-service-lazy: WifiCommand::requestResponse err=-14
+11-25 17:18:22.217  2034  2034 I WifiHAL : wifi_get_link_stats: result=-1
+11-25 17:18:22.219  1485  1918 E WifiVendorHal: getWifiLinkLayerStats_1_5_Internal(l.1176) failed {.code = ERROR_UNKNOWN, .description = unknown}
+11-25 17:18:22.242  1485  9012 D MiuiNM  : invalid statsEntry
+11-25 17:18:22.243  1485  1918 E WifiScoreReportInjector: current network is in roaming environment
+11-25 17:18:22.445  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:22.446  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:51
+11-25 17:18:22.500  1341  1461 D connsyslogger: data recycle:time out
+11-25 17:18:22.500  1341  1461 D connsyslogger: idx=0 Bootup Log: 2 log files! filecount=3 
+11-25 17:18:22.547  1485  1917 D MiuiNetworkPolicy: updateLimit mLimitEnabled=true,enabled=false,mNetworkPriorityMode=255,mThermalForceMode=0
+11-25 17:18:22.548  1485  1917 I MiuiNetworkPolicy: getDisableLimitTimeout when thermal mode is:0
+11-25 17:18:22.793   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:22.793   879   956 I libPerfCtl: xgfGetFPS pid:26117 fps:-1
+11-25 17:18:22.919  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:22.919  1341  1459 D connsyslogger: systemReady:1
+--------- beginning of system
+11-25 17:18:23.015  1485  1485 D UiModeManager: updateConfigurationLocked: mDockState=0; mCarMode=false; mCar=false; mPowerSave=false; mComputedNightMode=false; mNightMode=1; uiMode=17
+11-25 17:18:23.026  4638  4638 I PowerSaveService: onReceive: android.intent.action.BATTERY_CHANGED
+11-25 17:18:23.026  4638  8812 I android_os_HwBinder: HwBinder: Starting thread pool for getting: vendor.xiaomi.hardware.micharge@1.0::IMiCharge/default
+11-25 17:18:23.027   900   900 I vendor.xiaomi.hardware.micharge@1.0-service: ReadFilePathValue path = /sys/class/power_supply/battery/night_charging value = 0
+11-25 17:18:23.028  4638  4638 I PowerNoticeUI: handleBatteryChanged oldPlugType 1 mPlugType 1 oldBatteryLevel 100 mBatteryLevel 100 temperature 314
+11-25 17:18:23.028  4638  4638 I ChargerBatteryIntelligenceReceiver: onBatteryChanged temperature：31,plugType:1
+11-25 17:18:23.028  4638  4638 I PowerFeatureUtils: getVendorName:mediatek
+11-25 17:18:23.028  4638  8812 I ChargeProtectionUtils: getNightChargingState: 0
+11-25 17:18:23.030  1485  1683 I SmartPower.com.xiaomi.market/10137(31081): idle->background(56992ms) R(broadcast start Intent { act=android.intent.action.BATTERY_CHANGED flg=0x60000010 (has extras) }) adj=915.
+11-25 17:18:23.030  5884  6398 D PowerCheckerService: onBatteryChanged, mBatteryLevel = 100, status = 5, level = 100, plug = 1, scale = 100
+11-25 17:18:23.031  1485  1683 I SmartPower.com.xiaomi.market:widgetProvider/10137(12099): idle->background(56994ms) R(broadcast start Intent { act=android.intent.action.BATTERY_CHANGED flg=0x60000010 (has extras) }) adj=999.
+11-25 17:18:23.031  5884  6398 D PowerKeeper.Thermal: mBatteryTemperature: 31
+11-25 17:18:23.033  1485  1683 I SmartPower.com.miui.gallery/10079(24919): idle->background(56997ms) R(broadcast start Intent { act=android.intent.action.BATTERY_CHANGED flg=0x60000010 (has extras) }) adj=915.
+11-25 17:18:23.033  5884  6398 D PowerKeeper.FrozenApp: onBatteryChanged plug=true mBatteryPlugged=1
+11-25 17:18:23.034  1485  1683 I SmartPower.com.xiaomi.market:guard/10137(24946): idle->background(56998ms) R(broadcast start Intent { act=android.intent.action.BATTERY_CHANGED flg=0x60000010 (has extras) }) adj=925.
+11-25 17:18:23.299   653  5538 D StNfcHal: (#0643E) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 c0 84 7a be ff 
+11-25 17:18:23.300  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:23.300  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:23.300  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:23.551   653  5538 D StNfcHal: (#0643F) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6c 08 c5 84 7b 9b 47 a2 0a 06 06 0d 67 08 c2 84 7b 9b 4b a2 0a 
+11-25 17:18:23.551   653  5538 D StNfcHal: (#0643F) rx 07 06 0d 71 08 c8 84 7b 9b 4e 
+11-25 17:18:23.552  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:23.552  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:23.552  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:23.793   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:23.793   879   956 I libPerfCtl: xgfGetFPS pid:26117 fps:-1
+11-25 17:18:23.797  1201  1201 I thermal_repeater: [recvMdThermalInfo] ret=28, strLen=127,  2, 32767, -127, 0, 32767, 0
+11-25 17:18:24.053   653  5538 D StNfcHal: (#06440) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6c 08 be 84 7d 45 a6 
+11-25 17:18:24.054  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:24.054  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:24.054  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:24.343   653  5538 D StNfcHal: (#06441) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6c 08 c7 84 7e 21 f2 a2 0a 06 06 0d 67 08 c4 84 7e 21 f6 a2 0a 
+11-25 17:18:24.343   653  5538 D StNfcHal: (#06441) rx 07 06 0d 71 08 ca 84 7e 21 f9 
+11-25 17:18:24.344  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:24.344  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:24.345  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:24.451  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:24.453  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:51
+11-25 17:18:24.797   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:24.920  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:24.920  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:25.069   653  5538 D StNfcHal: (#06442) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 c0 84 80 a1 b0 
+11-25 17:18:25.071  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:25.071  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:25.071  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:25.204  2311  2311 D Tile.MiuiCellularTile: setDefaultSim: 2147483647
+11-25 17:18:25.204  2311  2311 D Tile.MiuiCellularTile: setAllSubs: []
+11-25 17:18:25.204  2311  2311 D Tile.MiuiCellularTile: data usage callback null
+11-25 17:18:25.209   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:25.213   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:25.213  2311  2860 D LocalBluetoothAdapter: isSupportBluetoothRestrict = 1
+11-25 17:18:25.214  2311  2860 D LocalBluetoothAdapter: getBluetoothRestrictState enable = 0
+11-25 17:18:25.216  2311  2860 D LocalBluetoothAdapter: isSupportBluetoothRestrict = 1
+11-25 17:18:25.216  2311  2860 D LocalBluetoothAdapter: getBluetoothRestrictState enable = 0
+11-25 17:18:25.222   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:25.228  2275  2275 W Settings: Setting airplane_mode_on has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+11-25 17:18:25.229  2275  2275 W Settings: Setting airplane_mode_on has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+11-25 17:18:25.230   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:25.238   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:25.259  2034  2034 I WifiHAL : Get link layer stats
+11-25 17:18:25.259  2034  2034 I WifiHAL : GetLinkStatsCommand::create
+11-25 17:18:25.259  2034  2034 D android.hardware.wifi@1.0-service-lazy: WifiRequest::create vendor command to iface 32, vendor_id=0x1a11, subcmd=0x1200, res=0
+11-25 17:18:25.259  2034  2034 I android.hardware.wifi@1.0-service-lazy: WifiCommand::requestResponse err=-14
+11-25 17:18:25.259  2034  2034 I WifiHAL : wifi_get_link_stats: result=-1
+11-25 17:18:25.259  1485  1918 E WifiVendorHal: getWifiLinkLayerStats_1_5_Internal(l.1176) failed {.code = ERROR_UNKNOWN, .description = unknown}
+11-25 17:18:25.269  1485  9012 D MiuiNM  : invalid statsEntry
+11-25 17:18:25.270  1485  1918 E WifiScoreReportInjector: current network is in roaming environment
+11-25 17:18:25.283  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:25.285   948   948 I BufferQueueProducer: [StatusBar#89](this:0xb400007516e13a30,id:-1,api:0,p:-1,c:948) queueBuffer: fps=0.29 dur=3412.88 max=3412.88 min=3412.88
+11-25 17:18:25.287   865   865 I hwcomposer: [HWCDisplay] [Display_0 (type:1)] fps:0.293022,dur:3412.71,max:3412.71,min:3412.71  
+11-25 17:18:25.320   653  5538 D StNfcHal: (#06443) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6d 08 c6 84 81 7e 18 a2 0a 06 06 0d 68 08 c3 84 81 7e 1b a2 0a 
+11-25 17:18:25.320   653  5538 D StNfcHal: (#06443) rx 07 06 0d 72 08 c9 84 81 7e 1e 
+11-25 17:18:25.321  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:25.321  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:25.321  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:25.380  1485  1494 I system_server: This is sticky GC, maxfree is 8388608 minfree is 524288
+11-25 17:18:25.381  1485  1494 I system_server: Background young concurrent copying GC freed 289738(16MB) AllocSpace objects, 120(6400KB) LOS objects, 23% free, 74MB/97MB, paused 1.216ms,213us total 132.365ms
+11-25 17:18:25.392  1485  1496 W System  : A resource failed to call release. 
+11-25 17:18:25.581   653  5538 D StNfcHal: (#06444) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6d 08 c1 84 82 53 4e 
+11-25 17:18:25.583  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:25.583  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:25.583  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:25.608  2275  2684 D FiveGDataOptimize: isAnyCallOngoing callOngoing= false
+11-25 17:18:25.610  2275  2684 D FiveGDataOptimize: TxRx: 0, Tx: 0, Rx: 0, Hit: 0
+11-25 17:18:25.841   653  5538 D StNfcHal: (#06445) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6d 08 c4 84 83 2f a6 a2 0a 06 06 0d 68 08 c1 84 83 2f aa a2 0a 
+11-25 17:18:25.841   653  5538 D StNfcHal: (#06445) rx 07 06 0d 72 08 c7 84 83 2f ad 
+11-25 17:18:25.842  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:25.842  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:25.842  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:25.869  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:25.928  1341  1461 D connsyslogger: idx=0 Bootup Log: 2 log files! filecount=3 
+11-25 17:18:25.930  1341  1462 I connsyslogger: thrLogWriter: LogBuf=230.333984KB,idx=0
+11-25 17:18:26.035  1485  1999 I SmartPower.com.miui.gallery/10079(24919): background->idle(3003ms) R(broadcast start Intent { act=android.intent.action.BATTERY_CHANGED flg=0x60000010 (has extras) }) adj=915.
+11-25 17:18:26.036  1485  1999 I SmartPower.com.xiaomi.market:guard/10137(24946): background->idle(3001ms) R(broadcast start Intent { act=android.intent.action.BATTERY_CHANGED flg=0x60000010 (has extras) }) adj=925.
+11-25 17:18:26.036  1485  1999 I SmartPower.com.xiaomi.market:widgetProvider/10137(12099): background->idle(3005ms) R(broadcast start Intent { act=android.intent.action.BATTERY_CHANGED flg=0x60000010 (has extras) }) adj=999.
+11-25 17:18:26.036  1485  1999 I SmartPower.com.xiaomi.market/10137(31081): background->idle(3007ms) R(broadcast start Intent { act=android.intent.action.BATTERY_CHANGED flg=0x60000010 (has extras) }) adj=915.
+11-25 17:18:26.288   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:26.456  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:26.457  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:51
+11-25 17:18:26.683   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:26.686  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:26.688   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:26.693   948   948 I BufferQueueProducer: [StatusBar#89](this:0xb400007516e13a30,id:-1,api:0,p:-1,c:948) queueBuffer: fps=1.42 dur=1408.38 max=817.48 min=590.90
+11-25 17:18:26.696   865  1010 I hwcomposer: [HWCDisplay] [Display_0 (type:1)] fps:1.420186,dur:1408.27,max:817.30,min:590.97  
+11-25 17:18:26.697   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:26.920  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:26.920  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:27.038  1485  2715 D SLM-SRV-SLAService: checktemp temperature = 31987 temperature_average = 31942 isPerformanceMode = false thermal_enable_slm = true
+11-25 17:18:27.288   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:27.343   653  5538 D StNfcHal: (#06446) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 bf 84 88 2e c2 
+11-25 17:18:27.344  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:27.344  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:27.344  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:27.555  1485  1917 D MiuiNetworkPolicy: updateLimit mLimitEnabled=false,enabled=true,mNetworkPriorityMode=255,mThermalForceMode=0
+11-25 17:18:27.556  1485  1917 I MiuiNetworkPolicy: getEnableLimitTimeout when thermal mode is:0
+11-25 17:18:27.591   653  5538 D StNfcHal: (#06447) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6d 08 c5 84 89 0b 22 a2 0a 06 06 0d 68 08 c2 84 89 0b 26 a2 0a 
+11-25 17:18:27.592   653  5538 D StNfcHal: (#06447) rx 07 06 0d 72 08 c8 84 89 0b 29 
+11-25 17:18:27.593  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:27.593  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:27.593  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:28.092   653  5538 D StNfcHal: (#06448) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6d 08 bf 84 8a b5 9e 
+11-25 17:18:28.093  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:28.093  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:28.093  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:28.282  2034  2034 I WifiHAL : Get link layer stats
+11-25 17:18:28.282  2034  2034 I WifiHAL : GetLinkStatsCommand::create
+11-25 17:18:28.282  2034  2034 D android.hardware.wifi@1.0-service-lazy: WifiRequest::create vendor command to iface 32, vendor_id=0x1a11, subcmd=0x1200, res=0
+11-25 17:18:28.282  2034  2034 I android.hardware.wifi@1.0-service-lazy: WifiCommand::requestResponse err=-14
+11-25 17:18:28.282  2034  2034 I WifiHAL : wifi_get_link_stats: result=-1
+11-25 17:18:28.283  1485  1918 E WifiVendorHal: getWifiLinkLayerStats_1_5_Internal(l.1176) failed {.code = ERROR_UNKNOWN, .description = unknown}
+11-25 17:18:28.296  1485  9012 D MiuiNM  : invalid statsEntry
+11-25 17:18:28.296  1485  1918 E WifiScoreReportInjector: current network is in roaming environment
+11-25 17:18:28.357   653  5538 D StNfcHal: (#06449) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6d 08 c5 84 8b 92 0d a2 0a 06 06 0d 68 08 c2 84 8b 92 11 a2 0a 
+11-25 17:18:28.358   653  5538 D StNfcHal: (#06449) rx 07 06 0d 72 08 c8 84 8b 92 14 
+11-25 17:18:28.359  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:28.359  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:28.359  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:28.412   952   966 D ccci_mdinit: (1):monitor_time_update_thread round:4382 ########
+11-25 17:18:28.460  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:28.461  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:52
+11-25 17:18:28.856   653  5538 D StNfcHal: (#0644A) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 c9 84 8d 3c 4e 
+11-25 17:18:28.857  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:28.857  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:28.857  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:28.924  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:28.924  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:29.113   653  5538 D StNfcHal: (#0644B) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6d 08 c4 84 8e 18 a8 a2 0a 06 06 0d 68 08 c1 84 8e 18 ac a2 0a 
+11-25 17:18:29.113   653  5538 D StNfcHal: (#0644B) rx 07 06 0d 72 08 c7 84 8e 18 af 
+11-25 17:18:29.114  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:29.115  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:29.115  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:29.362   653  5538 D StNfcHal: (#0644C) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 c0 84 8e ed e5 
+11-25 17:18:29.363  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:29.363  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:29.363  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:29.405   879   978 I mtkpower@impl: [powerd_req] TIMER_MSG_PERF_LOCK_TIMEOUT hdl:5862
+11-25 17:18:29.405   879   978 I libPowerHal: [perfLockRel] hdl:5862, idx:5
+11-25 17:18:29.406   879   978 I libPowerHal: [PD] MTKPOWER_HINT_EXT_LAUNCH update cmd:1000000, param:-1
+11-25 17:18:29.406   879   978 I libPowerHal: [PD] MTKPOWER_HINT_EXT_LAUNCH update cmd:2020000 param:1
+11-25 17:18:29.407   879   978 I libPowerHal: [PD] MTKPOWER_HINT_EXT_LAUNCH update cmd:1408300 param:0
+11-25 17:18:29.408   879   978 I libPowerHal: [PD] MTKPOWER_HINT_EXT_LAUNCH update cmd:808000 param:0
+11-25 17:18:29.409   879   978 I libPowerHal: [PD] MTKPOWER_HINT_EXT_LAUNCH update cmd:1000000 param:-1
+11-25 17:18:29.409   879   978 I libPowerHal: [PD] MTKPOWER_HINT_EXT_LAUNCH update cmd:808000 param:0
+11-25 17:18:29.651   653  5538 D StNfcHal: (#0644D) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6d 08 c2 84 8f ca 52 a2 0a 06 06 0d 68 08 bf 84 8f ca 56 a2 0a 
+11-25 17:18:29.652   653  5538 D StNfcHal: (#0644D) rx 07 06 0d 72 08 c5 84 8f ca 59 
+11-25 17:18:29.653  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:29.653  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:29.653  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:29.877   653  5538 D StNfcHal: (#0644E) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 c6 84 90 9f 82 
+11-25 17:18:29.879  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:29.879  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:29.879  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:29.882   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:29.888   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:29.897   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:29.905   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:29.905  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:29.913   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:29.914   948   948 I BufferQueueProducer: [StatusBar#89](this:0xb400007516e13a30,id:-1,api:0,p:-1,c:948) queueBuffer: fps=0.31 dur=3220.73 max=3220.73 min=3220.73
+11-25 17:18:29.917   865  1010 I hwcomposer: [HWCDisplay] [Display_0 (type:1)] fps:0.310383,dur:3221.82,max:3221.82,min:3221.82  
+11-25 17:18:29.922   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:30.165   653  5538 D StNfcHal: (#0644F) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6d 08 c5 84 91 7b cc a2 0a 06 06 0d 68 08 c2 84 91 7b cf a2 0a 
+11-25 17:18:30.166   653  5538 D StNfcHal: (#0644F) rx 07 06 0d 72 08 c8 84 91 7b d3 
+11-25 17:18:30.167  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:30.167  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:30.167  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:30.293   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:30.464  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:30.465  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:52
+11-25 17:18:30.616  2275  2684 D FiveGDataOptimize: isAnyCallOngoing callOngoing= false
+11-25 17:18:30.620  2275  2684 D FiveGDataOptimize: TxRx: 0, Tx: 0, Rx: 0, Hit: 0
+11-25 17:18:30.645   653  5538 D StNfcHal: (#06450) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 c0 84 93 26 20 
+11-25 17:18:30.647  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:30.647  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:30.647  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:30.895   653  5538 D StNfcHal: (#06451) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6d 08 c4 84 94 02 57 a2 0a 06 06 0d 68 08 c1 84 94 02 5b a2 0a 
+11-25 17:18:30.896   653  5538 D StNfcHal: (#06451) rx 07 06 0d 72 08 c7 84 94 02 5e 
+11-25 17:18:30.898  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:30.899  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:30.899  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:30.925  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:30.925  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:31.270  7664 11365 E AuthPII : [RequestTokenManager] getToken() -> NETWORK_ERROR. App: com.google.android.gms, Service: oauth2:https://www.googleapis.com/auth/tachyon
+11-25 17:18:31.270  7664 11365 E AuthPII : aosm: Error when calling server using GmsNetworkStack.
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at vkj.b(:com.google.android.gms@245034029@24.50.34 (190400-713002902):1375)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at vkh.a(:com.google.android.gms@245034029@24.50.34 (190400-713002902):605)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at vkg.b(:com.google.android.gms@245034029@24.50.34 (190400-713002902):94)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at pgg.f(:com.google.android.gms@245034029@24.50.34 (190400-713002902):226)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at pgg.d(:com.google.android.gms@245034029@24.50.34 (190400-713002902):2)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at pgg.fB(:com.google.android.gms@245034029@24.50.34 (190400-713002902):147)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at ora.onTransact(:com.google.android.gms@245034029@24.50.34 (190400-713002902):97)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at android.os.Binder.transact(Binder.java:1169)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at bnmz.onTransact(:com.google.android.gms@245034029@24.50.34 (190400-713002902):10)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at android.os.Binder.transact(Binder.java:1169)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at bemj.onTransact(:com.google.android.gms@245034029@24.50.34 (190400-713002902):148)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at android.os.Binder.execTransactInternal(Binder.java:1285)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at android.os.Binder.execTransact(Binder.java:1249)
+11-25 17:18:31.270  7664 11365 E AuthPII : Caused by: aosm: Error requesting token.
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at vkj.d(:com.google.android.gms@245034029@24.50.34 (190400-713002902):206)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at vkj.b(:com.google.android.gms@245034029@24.50.34 (190400-713002902):50)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	... 12 more
+11-25 17:18:31.270  7664 11365 E AuthPII : Caused by: java.util.concurrent.TimeoutException: Waited 30 seconds (plus 468540 nanoseconds delay) for fhsf@96cec3a[status=PENDING, info=[inputFuture=[fhsf@23670eb[status=PENDING, info=[inputFuture=[fri@857de48[status=PENDING, info=[tag=[GmsUrlRequestImpl.startWithFuture()]]]], function=[uqj@6d3c4e1]]]], function=[vki@52d9206]]]
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at fhsa.get(:com.google.android.gms@245034029@24.50.34 (190400-713002902):52)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at vkj.d(:com.google.android.gms@245034029@24.50.34 (190400-713002902):192)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	... 13 more
+11-25 17:18:31.270  7664 11365 E AuthPII : Message is Error when calling server using GmsNetworkStack.
+11-25 17:18:31.270  7664 11365 E AuthPII : aosm: Error when calling server using GmsNetworkStack.
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at vkj.b(:com.google.android.gms@245034029@24.50.34 (190400-713002902):1375)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at vkh.a(:com.google.android.gms@245034029@24.50.34 (190400-713002902):605)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at vkg.b(:com.google.android.gms@245034029@24.50.34 (190400-713002902):94)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at pgg.f(:com.google.android.gms@245034029@24.50.34 (190400-713002902):226)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at pgg.d(:com.google.android.gms@245034029@24.50.34 (190400-713002902):2)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at pgg.fB(:com.google.android.gms@245034029@24.50.34 (190400-713002902):147)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at ora.onTransact(:com.google.android.gms@245034029@24.50.34 (190400-713002902):97)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at android.os.Binder.transact(Binder.java:1169)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at bnmz.onTransact(:com.google.android.gms@245034029@24.50.34 (190400-713002902):10)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at android.os.Binder.transact(Binder.java:1169)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at bemj.onTransact(:com.google.android.gms@245034029@24.50.34 (190400-713002902):148)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at android.os.Binder.execTransactInternal(Binder.java:1285)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at android.os.Binder.execTransact(Binder.java:1249)
+11-25 17:18:31.270  7664 11365 E AuthPII : Caused by: aosm: Error requesting token.
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at vkj.d(:com.google.android.gms@245034029@24.50.34 (190400-713002902):206)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at vkj.b(:com.google.android.gms@245034029@24.50.34 (190400-713002902):50)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	... 12 more
+11-25 17:18:31.270  7664 11365 E AuthPII : Caused by: java.util.concurrent.TimeoutException: Waited 30 seconds (plus 468540 nanoseconds delay) for fhsf@96cec3a[status=PENDING, info=[inputFuture=[fhsf@23670eb[status=PENDING, info=[inputFuture=[fri@857de48[status=PENDING, info=[tag=[GmsUrlRequestImpl.startWithFuture()]]]], function=[uqj@6d3c4e1]]]], function=[vki@52d9206]]]
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at fhsa.get(:com.google.android.gms@245034029@24.50.34 (190400-713002902):52)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	at vkj.d(:com.google.android.gms@245034029@24.50.34 (190400-713002902):192)
+11-25 17:18:31.270  7664 11365 E AuthPII : 	... 13 more
+11-25 17:18:31.271  7664 11365 W Auth    : [GetToken] GetToken failed with status code: NetworkError  [CONTEXT service_id=343 ]
+11-25 17:18:31.272 17375 26167 W BpBinder: Slow Binder: BpBinder transact took 30061 ms, interface=com.google.android.auth.IAuthManagerService, code=5 oneway=false
+11-25 17:18:31.273 17375 26167 W Auth    : [GoogleAuthUtil] [GoogleAuthUtil] error status:NETWORK_ERROR with method:getTokenWithDetails
+11-25 17:18:31.275 17375 26167 D LT_RegReqBuilder: DroidGuard Args: {APP_NAME=GMM, REQUEST_ID=c1609bed-06e0-461b-8afa-26c08bc4120b}
+11-25 17:18:31.294   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:31.306  2034  2034 I WifiHAL : Get link layer stats
+11-25 17:18:31.306  2034  2034 I WifiHAL : GetLinkStatsCommand::create
+11-25 17:18:31.306  2034  2034 D android.hardware.wifi@1.0-service-lazy: WifiRequest::create vendor command to iface 32, vendor_id=0x1a11, subcmd=0x1200, res=0
+11-25 17:18:31.306  2034  2034 I android.hardware.wifi@1.0-service-lazy: WifiCommand::requestResponse err=-14
+11-25 17:18:31.306  2034  2034 I WifiHAL : wifi_get_link_stats: result=-1
+11-25 17:18:31.307  1485  1918 E WifiVendorHal: getWifiLinkLayerStats_1_5_Internal(l.1176) failed {.code = ERROR_UNKNOWN, .description = unknown}
+11-25 17:18:31.312  6856  7319 D TrafficStats: tagSocket(106) with statsTag=0x1803, statsUid=10188
+11-25 17:18:31.330  1485  9012 D MiuiNM  : invalid statsEntry
+11-25 17:18:31.331  1485  1918 E WifiScoreReportInjector: current network is in roaming environment
+11-25 17:18:31.428  4443  5021 I VA_AliveCore:AssistInteractionService: onProcessChanged: processName=com.miui.voiceassist;isRunning=true
+11-25 17:18:32.294   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:32.295  1485  6881 W ProcessStats: Tracking association SourceState{13409aa com.miui.guardprovider/10113 BTopFgs #95255} whose proc state 2 is better than process ProcessState{3466a64 com.miui.securitycenter.remote/1000 pkg=com.miui.securitycenter} proc state 3 (101 skipped)
+11-25 17:18:32.469  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:32.471  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:52
+11-25 17:18:32.654   653  5538 D StNfcHal: (#06452) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6f 08 c9 84 99 d6 03 
+11-25 17:18:32.655  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:32.655  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:32.656  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:32.903   653  5538 D StNfcHal: (#06453) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6e 08 c4 84 9a b2 67 a2 0a 06 06 0d 69 08 c1 84 9a b2 6a a2 0a 
+11-25 17:18:32.903   653  5538 D StNfcHal: (#06453) rx 07 06 0d 73 08 c7 84 9a b2 6d 
+11-25 17:18:32.905  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:32.905  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:32.905  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:32.925  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:32.926  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:33.298   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:33.404   653  5538 D StNfcHal: (#06454) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 c0 84 9c 5c b6 
+11-25 17:18:33.406  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:33.406  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:33.406  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:33.686   653  5538 D StNfcHal: (#06455) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6d 08 c3 84 9d 39 01 a2 0a 06 06 0d 68 08 c0 84 9d 39 04 a2 0a 
+11-25 17:18:33.686   653  5538 D StNfcHal: (#06455) rx 07 06 0d 72 08 c6 84 9d 39 08 
+11-25 17:18:33.688  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:33.688  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:33.688  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:33.815  1201  1201 I thermal_repeater: [recvMdThermalInfo] ret=28, strLen=127,  2, 32767, -127, 0, 32767, 0
+11-25 17:18:33.910   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:33.912   653  5538 D StNfcHal: (#06456) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 c7 84 9e 0e 37 
+11-25 17:18:33.913  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:33.913  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:33.913  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:33.913   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:33.922   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:33.928  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:33.930   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:33.932   948   948 I BufferQueueProducer: [StatusBar#89](this:0xb400007516e13a30,id:-1,api:0,p:-1,c:948) queueBuffer: fps=0.25 dur=4018.24 max=4018.24 min=4018.24
+11-25 17:18:33.935   865   865 I hwcomposer: [HWCDisplay] [Display_0 (type:1)] fps:0.248883,dur:4017.95,max:4017.95,min:4017.95  
+11-25 17:18:33.938   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:34.173   653  5538 D StNfcHal: (#06457) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6d 08 c3 84 9e ea a1 a2 0a 06 06 0d 68 08 c0 84 9e ea a5 a2 0a 
+11-25 17:18:34.174   653  5538 D StNfcHal: (#06457) rx 07 06 0d 72 08 c6 84 9e ea a8 
+11-25 17:18:34.175  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:34.175  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:34.175  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:34.300   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:34.346  2034  2034 I WifiHAL : Get link layer stats
+11-25 17:18:34.346  2034  2034 I WifiHAL : GetLinkStatsCommand::create
+11-25 17:18:34.346  2034  2034 D android.hardware.wifi@1.0-service-lazy: WifiRequest::create vendor command to iface 32, vendor_id=0x1a11, subcmd=0x1200, res=0
+11-25 17:18:34.346  2034  2034 I android.hardware.wifi@1.0-service-lazy: WifiCommand::requestResponse err=-14
+11-25 17:18:34.346  2034  2034 I WifiHAL : wifi_get_link_stats: result=-1
+11-25 17:18:34.348  1485  1918 E WifiVendorHal: getWifiLinkLayerStats_1_5_Internal(l.1176) failed {.code = ERROR_UNKNOWN, .description = unknown}
+11-25 17:18:34.374  1485  9012 D MiuiNM  : invalid statsEntry
+11-25 17:18:34.375  1485  1918 E WifiScoreReportInjector: current network is in roaming environment
+11-25 17:18:34.474  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:34.476  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:52
+11-25 17:18:34.766  9018  9126 I PlayCommon: [307] algo.k(22): Preparing logs for uploading
+11-25 17:18:34.770  9018  9126 I PlayCommon: [307] algo.k(133): Connecting to server for timestamp: https://play.googleapis.com/play/log/timestamp
+11-25 17:18:34.771  9018  9126 I System.out: [okhttp]:check permission begin!
+11-25 17:18:34.771  9018  9126 I System.out: [okhttp]:not MMS!
+11-25 17:18:34.771  9018  9126 I System.out: [okhttp]:not Email!
+11-25 17:18:34.780  9018  9126 D TrafficStats: tagSocket(79) with statsTag=0xffffffff, statsUid=-1
+11-25 17:18:34.781  9018  9126 I System.out: [com.mediatek.cta.CtaAdapter]:check permission begin!
+11-25 17:18:34.927  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:34.928  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:35.176   653  5538 D StNfcHal: (#06458) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 be 84 a2 3f 55 
+11-25 17:18:35.178  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:35.178  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:35.178  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:35.302   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:35.446   653  5538 D StNfcHal: (#06459) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6d 08 c2 84 a3 1b a9 a2 0a 06 06 0d 68 08 bf 84 a3 1b ad a2 0a 
+11-25 17:18:35.446   653  5538 D StNfcHal: (#06459) rx 07 06 0d 72 08 c5 84 a3 1b b0 
+11-25 17:18:35.447  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:35.447  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:35.447  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:35.625  2275  2684 D FiveGDataOptimize: isAnyCallOngoing callOngoing= false
+11-25 17:18:35.627  2275  2684 D FiveGDataOptimize: TxRx: 0, Tx: 0, Rx: 0, Hit: 0
+11-25 17:18:35.928  1341  1461 D connsyslogger: data recycle:time out
+11-25 17:18:35.929  1341  1461 D connsyslogger: idx=0 Bootup Log: 2 log files! filecount=3 
+11-25 17:18:36.034  1144  1169 E WifiStandalone: conditional wait timedout
+11-25 17:18:36.059  1144  1169 E WifiStandalone: write_to_file write kernel_log error, errno = 9(Bad file descriptor)
+11-25 17:18:36.476  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:36.478  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:52
+11-25 17:18:36.928  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:36.928  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:36.935   653  5538 D StNfcHal: (#0645A) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6f 08 be 84 a8 1a c4 
+11-25 17:18:36.937  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:36.937  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:36.937  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:37.051  1485  2715 D SLM-SRV-SLAService: checktemp temperature = 31927 temperature_average = 31934 isPerformanceMode = false thermal_enable_slm = true
+11-25 17:18:37.205   653  5538 D StNfcHal: (#0645B) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6e 08 c4 84 a8 f7 3a a2 0a 06 06 0d 69 08 c1 84 a8 f7 3e a2 0a 
+11-25 17:18:37.206   653  5538 D StNfcHal: (#0645B) rx 07 06 0d 73 08 c7 84 a8 f7 41 
+11-25 17:18:37.207  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:37.207  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:37.207  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:37.390  2034  2034 I WifiHAL : Get link layer stats
+11-25 17:18:37.390  2034  2034 I WifiHAL : GetLinkStatsCommand::create
+11-25 17:18:37.390  2034  2034 D android.hardware.wifi@1.0-service-lazy: WifiRequest::create vendor command to iface 32, vendor_id=0x1a11, subcmd=0x1200, res=0
+11-25 17:18:37.390  2034  2034 I android.hardware.wifi@1.0-service-lazy: WifiCommand::requestResponse err=-14
+11-25 17:18:37.390  2034  2034 I WifiHAL : wifi_get_link_stats: result=-1
+11-25 17:18:37.392  1485  1918 E WifiVendorHal: getWifiLinkLayerStats_1_5_Internal(l.1176) failed {.code = ERROR_UNKNOWN, .description = unknown}
+11-25 17:18:37.419  1485  9012 D MiuiNM  : invalid statsEntry
+11-25 17:18:37.419  1485  1918 E WifiScoreReportInjector: current network is in roaming environment
+11-25 17:18:37.426   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:37.430   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:37.439   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:37.443  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:37.447   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:37.447   948   948 I BufferQueueProducer: [StatusBar#89](this:0xb400007516e13a30,id:-1,api:0,p:-1,c:948) queueBuffer: fps=0.28 dur=3515.00 max=3515.00 min=3515.00
+11-25 17:18:37.451   865  1010 I hwcomposer: [HWCDisplay] [Display_0 (type:1)] fps:0.284485,dur:3515.12,max:3515.12,min:3515.12  
+11-25 17:18:37.455   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:37.647   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:37.647   948  1395 W HWComposer: Ignoring duplicate VSYNC event from HWC for display 0 (t=56013113005000)
+11-25 17:18:37.659   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:37.663   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:37.673   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:37.680   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:37.688   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:37.695   653  5538 D StNfcHal: (#0645C) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 be 84 aa a1 cb 
+11-25 17:18:37.697  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:37.697  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:37.697  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:37.933  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:37.955   653  5538 D StNfcHal: (#0645D) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6e 08 c4 84 ab 7e 44 a2 0a 06 06 0d 69 08 c1 84 ab 7e 47 a2 0a 
+11-25 17:18:37.955   653  5538 D StNfcHal: (#0645D) rx 07 06 0d 73 08 c7 84 ab 7e 4a 
+11-25 17:18:37.957  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:37.957  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:37.957  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:38.447   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:38.481  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:38.482  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:52
+11-25 17:18:38.932  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:38.932  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:39.074   879   915 D power@timer: [mtkPowerTimer] visRead:0
+11-25 17:18:39.448   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:39.961   653  5538 D StNfcHal: (#0645E) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6f 08 bf 84 b2 29 e6 
+11-25 17:18:39.963  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:39.963  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:39.963  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:40.242   653  5538 D StNfcHal: (#0645F) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6e 08 c3 84 b3 06 6a a2 0a 06 06 0d 69 08 c0 84 b3 06 6d a2 0a 
+11-25 17:18:40.242   653  5538 D StNfcHal: (#0645F) rx 07 06 0d 73 08 c6 84 b3 06 71 
+11-25 17:18:40.244  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:40.244  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:40.244  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:40.432  2034  2034 I WifiHAL : Get link layer stats
+11-25 17:18:40.433  2034  2034 I WifiHAL : GetLinkStatsCommand::create
+11-25 17:18:40.433  2034  2034 D android.hardware.wifi@1.0-service-lazy: WifiRequest::create vendor command to iface 32, vendor_id=0x1a11, subcmd=0x1200, res=0
+11-25 17:18:40.433  2034  2034 I android.hardware.wifi@1.0-service-lazy: WifiCommand::requestResponse err=-14
+11-25 17:18:40.433  2034  2034 I WifiHAL : wifi_get_link_stats: result=-1
+11-25 17:18:40.434  1485  1918 E WifiVendorHal: getWifiLinkLayerStats_1_5_Internal(l.1176) failed {.code = ERROR_UNKNOWN, .description = unknown}
+11-25 17:18:40.449   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:40.454  1485  9012 D MiuiNM  : invalid statsEntry
+11-25 17:18:40.455  1485  1918 E WifiScoreReportInjector: current network is in roaming environment
+11-25 17:18:40.461   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.463   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.471   653  5538 D StNfcHal: (#06460) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6f 08 c9 84 b3 db e2 
+11-25 17:18:40.472   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.472  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:40.472  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:40.473  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:40.477  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:40.480   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.481   948   948 I BufferQueueProducer: [StatusBar#89](this:0xb400007516e13a30,id:-1,api:0,p:-1,c:948) queueBuffer: fps=0.66 dur=3033.60 max=2543.86 min=489.74
+11-25 17:18:40.484  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:40.484   865   865 I hwcomposer: [HWCDisplay] [Display_0 (type:1)] fps:0.659245,dur:3033.77,max:2545.53,min:488.24  
+11-25 17:18:40.487  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:52
+11-25 17:18:40.488   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.586  2275  2275 W Settings: Setting airplane_mode_on has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+11-25 17:18:40.587  2275  2275 W Settings: Setting airplane_mode_on has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+11-25 17:18:40.634  2275  2684 D FiveGDataOptimize: isAnyCallOngoing callOngoing= false
+11-25 17:18:40.636  2275  2684 D FiveGDataOptimize: TxRx: 0, Tx: 0, Rx: 0, Hit: 0
+11-25 17:18:40.679   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.680   948  1395 W HWComposer: Ignoring duplicate VSYNC event from HWC for display 0 (t=56016144997000)
+11-25 17:18:40.680   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.692   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.697   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.707   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.716   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.723   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.733   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:40.735   653  5538 D StNfcHal: (#06461) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6e 08 c5 84 b4 b8 44 a2 0a 06 06 0d 69 08 c2 84 b4 b8 48 a2 0a 
+11-25 17:18:40.735   653  5538 D StNfcHal: (#06461) rx 07 06 0d 73 08 c8 84 b4 b8 4b 
+11-25 17:18:40.736  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:40.736  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:40.736  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:40.821  1485  2704 I NetworkBoostStatusManager: handle: 106
+11-25 17:18:40.824  1485  2704 D NetworkBoostStatusManager: isModemSingnalStrengthStatus signalStrength or serviceState is null
+11-25 17:18:40.835  4932 26430 I adbd    : host-24: read thread spawning
+11-25 17:18:40.835  4932 26431 I adbd    : host-24: write thread spawning
+11-25 17:18:40.835  4932  4932 I adbd    : host-24: already offline
+11-25 17:18:40.835  4932  4932 I adbd    : Calling send_auth_request...
+11-25 17:18:40.848  4932  4932 I adbd    : adbd_auth: loading keys from /data/misc/adb/adb_keys
+11-25 17:18:40.850  4932  4932 I adbd    : adb client authorized
+11-25 17:18:40.934  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:40.934  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:41.139  4932 26430 I adbd    : host-24: read failed: Connection reset by peer
+11-25 17:18:41.139  4932 26430 I adbd    : host-24: connection terminated: read failed
+11-25 17:18:41.140  4932  4932 I adbd    : host-24: offline
+11-25 17:18:41.140  4932  4932 I adbd    : destroying transport host-24
+11-25 17:18:41.140  4932  4932 I adbd    : BlockingConnectionAdapter(host-24): stopping
+11-25 17:18:41.143  4932  4932 I adbd    : BlockingConnectionAdapter(host-24): stopped
+11-25 17:18:41.143  4932  4932 I adbd    : BlockingConnectionAdapter(host-24): destructing
+11-25 17:18:41.143  4932  4932 I adbd    : BlockingConnectionAdapter(host-24): already stopped
+11-25 17:18:41.437  4443  5021 I VA_AliveCore:AssistInteractionService: onProcessChanged: processName=com.miui.voiceassist;isRunning=true
+11-25 17:18:41.928   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:41.930   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:41.938   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:41.946  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:41.947   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:41.955   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:41.956   948   948 I BufferQueueProducer: [StatusBar#89](this:0xb400007516e13a30,id:-1,api:0,p:-1,c:948) queueBuffer: fps=0.68 dur=1474.94 max=1474.94 min=1474.94
+11-25 17:18:41.959   865  1010 I hwcomposer: [HWCDisplay] [Display_0 (type:1)] fps:0.678046,dur:1474.83,max:1474.83,min:1474.83  
+11-25 17:18:41.963   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:42.237   653  5538 D StNfcHal: (#06462) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 bf 84 b9 b8 01 
+11-25 17:18:42.240  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:42.240  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:42.240  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:42.454   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:42.490  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:42.492  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:52
+11-25 17:18:42.502   653  5538 D StNfcHal: (#06463) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6e 08 c2 84 ba 94 82 a2 0a 06 06 0d 69 08 bf 84 ba 94 85 a2 0a 
+11-25 17:18:42.502   653  5538 D StNfcHal: (#06463) rx 07 06 0d 73 08 c5 84 ba 94 89 
+11-25 17:18:42.504  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:42.504  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:42.504  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:42.935  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:42.935  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:43.009   653  5538 D StNfcHal: (#06464) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6f 08 c7 84 bc 3f 48 
+11-25 17:18:43.011  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:43.011  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:43.011  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:43.292   653  5538 D StNfcHal: (#06465) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6e 08 c4 84 bd 1b d3 a2 0a 06 06 0d 69 08 c1 84 bd 1b d6 a2 0a 
+11-25 17:18:43.293   653  5538 D StNfcHal: (#06465) rx 07 06 0d 73 08 c7 84 bd 1b da 
+11-25 17:18:43.294  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:43.294  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:43.294  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:43.359  1341  1461 D connsyslogger: idx=0 Bootup Log: 2 log files! filecount=3 
+11-25 17:18:43.361  1341  1462 I connsyslogger: thrLogWriter: LogBuf=229.522461KB,idx=0
+11-25 17:18:43.454   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:43.466  2034  2034 I WifiHAL : Get link layer stats
+11-25 17:18:43.466  2034  2034 I WifiHAL : GetLinkStatsCommand::create
+11-25 17:18:43.466  2034  2034 D android.hardware.wifi@1.0-service-lazy: WifiRequest::create vendor command to iface 32, vendor_id=0x1a11, subcmd=0x1200, res=0
+11-25 17:18:43.466  2034  2034 I android.hardware.wifi@1.0-service-lazy: WifiCommand::requestResponse err=-14
+11-25 17:18:43.466  2034  2034 I WifiHAL : wifi_get_link_stats: result=-1
+11-25 17:18:43.468  1485  1918 E WifiVendorHal: getWifiLinkLayerStats_1_5_Internal(l.1176) failed {.code = ERROR_UNKNOWN, .description = unknown}
+11-25 17:18:43.497  1485  9012 D MiuiNM  : invalid statsEntry
+11-25 17:18:43.497  1485  1918 E WifiScoreReportInjector: current network is in roaming environment
+11-25 17:18:43.503   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:43.505   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:43.514   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:43.521  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:43.522   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:43.530   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:43.531   948   948 I BufferQueueProducer: [StatusBar#89](this:0xb400007516e13a30,id:-1,api:0,p:-1,c:948) queueBuffer: fps=0.63 dur=1575.50 max=1575.50 min=1575.50
+11-25 17:18:43.533   865   865 I hwcomposer: [HWCDisplay] [Display_0 (type:1)] fps:0.635180,dur:1574.36,max:1574.36,min:1574.36  
+11-25 17:18:43.538   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:43.838  1201  1201 I thermal_repeater: [recvMdThermalInfo] ret=28, strLen=127,  2, 32767, -127, 0, 32767, 0
+11-25 17:18:44.008   653  5538 D StNfcHal: (#06466) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6e 08 bf 84 bf 9c 32 
+11-25 17:18:44.010  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:44.010  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:44.010  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:44.309   653  5538 D StNfcHal: (#06467) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6f 08 c3 84 c0 78 d5 a2 0a 06 06 0d 6a 08 c0 84 c0 78 d9 a2 0a 
+11-25 17:18:44.310   653  5538 D StNfcHal: (#06467) rx 07 06 0d 74 08 c6 84 c0 78 dc 
+11-25 17:18:44.314  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:44.314  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:44.314  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:44.455   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:44.496  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:44.498  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:53
+11-25 17:18:44.516   653  5538 D StNfcHal: (#06468) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6f 08 bd 84 c1 4e 69 
+11-25 17:18:44.517  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:44.518  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:44.518  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:44.809   653  5538 D StNfcHal: (#06469) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6e 08 c1 84 c2 2b 14 a2 0a 06 06 0d 69 08 be 84 c2 2b 17 a2 0a 
+11-25 17:18:44.810   653  5538 D StNfcHal: (#06469) rx 07 06 0d 73 08 c4 84 c2 2b 1b 
+11-25 17:18:44.811  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:44.811  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:44.811  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:44.939  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:44.939  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:45.301   653  5538 D StNfcHal: (#0646A) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6f 08 c9 84 c3 d5 fe 
+11-25 17:18:45.303  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:45.303  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:45.304  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:45.459   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:45.557   653  5538 D StNfcHal: (#0646B) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6f 08 c3 84 c4 b2 cf a2 0a 06 06 0d 6a 08 c0 84 c4 b2 d3 a2 0a 
+11-25 17:18:45.558   653  5538 D StNfcHal: (#0646B) rx 07 06 0d 74 08 c6 84 c4 b2 d6 
+11-25 17:18:45.559  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:45.560  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:45.560  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:45.646  2275  2684 D FiveGDataOptimize: isAnyCallOngoing callOngoing= false
+11-25 17:18:45.650  2275  2684 D FiveGDataOptimize: TxRx: 0, Tx: 0, Rx: 0, Hit: 0
+11-25 17:18:45.945   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:45.947   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:45.955   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:45.960  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:45.963   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:45.964   948   948 I BufferQueueProducer: [StatusBar#89](this:0xb400007516e13a30,id:-1,api:0,p:-1,c:948) queueBuffer: fps=0.41 dur=2432.44 max=2432.44 min=2432.44
+11-25 17:18:45.967   865  1010 I hwcomposer: [HWCDisplay] [Display_0 (type:1)] fps:0.411001,dur:2433.08,max:2433.08,min:2433.08  
+11-25 17:18:45.972   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:46.191   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:46.191   948  1395 W HWComposer: Ignoring duplicate VSYNC event from HWC for display 0 (t=56021657005000)
+11-25 17:18:46.200   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:46.209   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:46.213   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:46.226   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:46.230   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:46.242   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 17:18:46.459   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:46.459  6423  6479 I ect_service:idm: This is sticky GC, maxfree is 8388608 minfree is 524288
+11-25 17:18:46.460  6423  6479 W ect_service:idm: Reducing the number of considered missed Gc histogram windows from 169 to 100
+11-25 17:18:46.503  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:46.512  2034  2034 I WifiHAL : Get link layer stats
+11-25 17:18:46.512  2034  2034 I WifiHAL : GetLinkStatsCommand::create
+11-25 17:18:46.512  2034  2034 D android.hardware.wifi@1.0-service-lazy: WifiRequest::create vendor command to iface 32, vendor_id=0x1a11, subcmd=0x1200, res=0
+11-25 17:18:46.512  2034  2034 I android.hardware.wifi@1.0-service-lazy: WifiCommand::requestResponse err=-14
+11-25 17:18:46.513  2034  2034 I WifiHAL : wifi_get_link_stats: result=-1
+11-25 17:18:46.514  1485  1918 E WifiVendorHal: getWifiLinkLayerStats_1_5_Internal(l.1176) failed {.code = ERROR_UNKNOWN, .description = unknown}
+11-25 17:18:46.538  1485  9012 D MiuiNM  : invalid statsEntry
+11-25 17:18:46.538  1485  1918 E WifiScoreReportInjector: current network is in roaming environment
+11-25 17:18:46.540   653  5538 D StNfcHal: (#0646C) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6f 08 bc 84 c8 08 d2 
+11-25 17:18:46.541  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:46.541  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:53
+11-25 17:18:46.542  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:46.542  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:46.559  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 17:18:46.800   653  5538 D StNfcHal: (#0646D) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6f 08 c1 84 c8 e5 62 a2 0a 06 06 0d 6a 08 be 84 c8 e5 65 a2 0a 
+11-25 17:18:46.800   653  5538 D StNfcHal: (#0646D) rx 07 06 0d 74 08 c4 84 c8 e5 69 
+11-25 17:18:46.801  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:46.801  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:46.801  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:46.943  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:46.943  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:47.062  1485  2715 D SLM-SRV-SLAService: checktemp temperature = 31853 temperature_average = 31924 isPerformanceMode = false thermal_enable_slm = true
+11-25 17:18:47.130   876   876 W android.hardware.memtrack-service.mediatek: [memtrack] error to open /proc/ion/clients/clients_summary or /proc/dma_heap/stats
+11-25 17:18:47.459   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 17:18:48.303   653  5538 D StNfcHal: (#0646E) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 6f 08 c5 84 cd e6 0f 
+11-25 17:18:48.304  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:48.304  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:48.305  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 17:18:48.381  1485  3848 W ProcessStats: Tracking association SourceState{13409aa com.miui.guardprovider/10113 BTopFgs #95259} whose proc state 2 is better than process ProcessState{3466a64 com.miui.securitycenter.remote/1000 pkg=com.miui.securitycenter} proc state 3 (67 skipped)
+11-25 17:18:48.546  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 17:18:48.547  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:53
+11-25 17:18:48.565   653  5538 D StNfcHal: (#0646F) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 6f 08 c3 84 ce c2 82 a2 0a 06 06 0d 6a 08 c0 84 ce c2 86 a2 0a 
+11-25 17:18:48.566   653  5538 D StNfcHal: (#0646F) rx 07 06 0d 74 08 c6 84 ce c2 89 
+11-25 17:18:48.567  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 17:18:48.567  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 17:18:48.567  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 17:18:48.930  4932 26436 I adbd    : host-28: read thread spawning
+11-25 17:18:48.932  4932  4932 I adbd    : host-28: already offline
+11-25 17:18:48.932  4932 26437 I adbd    : host-28: write thread spawning
+11-25 17:18:48.932  4932  4932 I adbd    : Calling send_auth_request...
+11-25 17:18:48.943  4932  4932 I adbd    : adbd_auth: loading keys from /data/misc/adb/adb_keys
+11-25 17:18:48.944  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 17:18:48.944  1341  1459 D connsyslogger: systemReady:1
+11-25 17:18:48.944  4932  4932 I adbd    : adb client authorized

@@ -1,0 +1,35 @@
+﻿Microsoft (R) MakeAppx Tool
+
+Copyright (C) 2013 Microsoft.  All rights reserved.
+
+
+
+The path (/p) parameter is: "\\?\D:\MyProg\NYCDesk\packaging\dist\nycdesk-0.1.0-w5-win-x64.msix"
+
+The content directory (/d) parameter is: "\\?\D:\MyProg\NYCDesk\packaging\dist\msix-stage-0.1.0-w5"
+
+Enumerating files from directory "\\?\D:\MyProg\NYCDesk\packaging\dist\msix-stage-0.1.0-w5"
+
+Packing 7 file(s) in "\\?\D:\MyProg\NYCDesk\packaging\dist\msix-stage-0.1.0-w5" (content directory) to "\\?\D:\MyProg\NYCDesk\packaging\dist\nycdesk-0.1.0-w5-win-x64.msix" (output file name).
+
+Memory limit defaulting to 14930077696 bytes.
+
+Using "\\?\D:\MyProg\NYCDesk\packaging\dist\msix-stage-0.1.0-w5\AppxManifest.xml" as the manifest for the package.
+
+Processing "\\?\D:\MyProg\NYCDesk\packaging\dist\msix-stage-0.1.0-w5\nycdesk_client.exe" as a payload file.  Its path in the package will be "nycdesk_client.exe".
+
+Processing "\\?\D:\MyProg\NYCDesk\packaging\dist\msix-stage-0.1.0-w5\nycdesk_peer.exe" as a payload file.  Its path in the package will be "nycdesk_peer.exe".
+
+Processing "\\?\D:\MyProg\NYCDesk\packaging\dist\msix-stage-0.1.0-w5\nycdesk_host.exe" as a payload file.  Its path in the package will be "nycdesk_host.exe".
+
+Processing "\\?\D:\MyProg\NYCDesk\packaging\dist\msix-stage-0.1.0-w5\Assets\StoreLogo.png" as a payload file.  Its path in the package will be "Assets\StoreLogo.png".
+
+Processing "\\?\D:\MyProg\NYCDesk\packaging\dist\msix-stage-0.1.0-w5\Assets\Square150x150Logo.png" as a payload file.  Its path in the package will be "Assets\Square150x150Logo.png".
+
+Processing "\\?\D:\MyProg\NYCDesk\packaging\dist\msix-stage-0.1.0-w5\Assets\Square44x44Logo.png" as a payload file.  Its path in the package will be "Assets\Square44x44Logo.png".
+
+Package creation succeeded.
+
+msix=D:\MyProg\NYCDesk\packaging\dist\nycdesk-0.1.0-w5-win-x64.msix
+sha256=567e0ca0466491f6aec354873043f423bad25b10685ba058101d055594332e32
+note=未签名：安装需受信任证书与 sideloading 策略（安装证据 DEFERRED）

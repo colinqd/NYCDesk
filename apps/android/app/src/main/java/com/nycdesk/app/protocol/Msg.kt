@@ -1,0 +1,225 @@
+package com.nycdesk.app.protocol
+
+import com.nycdesk.app.input.InputMapper
+import com.nycdesk.app.input.NormalizedPoint
+
+/**
+ * 协议消息口径（纯 Kotlin）。
+ *
+ * MsgID / 字段名 / 枚举 wire 值全部来自 protocol/schema/protocol.toml（schema_rev 3），
+ * 与服务端 internal/protocol 下的生成代码、native protocol_gen.hpp 对齐。这里只放主控端
+ * 实际用到的少量消息；严禁在这里发明新字段或改归一化口径。
+ */
+object Msg {
+    // ---- MsgID（schema_rev 3，全局唯一；session 1..11 / signaling 101..112）----
+    const val HELLO: Int = 1
+    const val INPUT: Int = 6
+    const val SIGNALING_REGISTER: Int = 101
+    const val SIGNALING_LOOKUP: Int = 102
+    const val SIGNALING_CONNECT: Int = 103
+    const val SIGNALING_PING: Int = 106
+    const val SIGNALING_ERROR: Int = 107
+    const val SIGNALING_REGISTER_REPLY: Int = 108
+    const val SIGNALING_LOOKUP_REPLY: Int = 109
+    const val SIGNALING_CONNECT_REPLY: Int = 110
+    const val SIGNALING_PING_REPLY: Int = 112
+
+    // ---- InputKind wire 值（schema [enums].InputKind）----
+    const val KIND_MOUSE_MOVE: String = "MouseMove"
+    const val KIND_MOUSE_BUTTON: String = "MouseButton"
+    const val KIND_MOUSE_WHEEL: String = "MouseWheel"
+    const val KIND_KEY: String = "Key"
+    const val KIND_RELEASE_ALL: String = "ReleaseAll"
+
+    // ---- MouseButton wire 值（schema [enums].MouseButton）----
+    const val BUTTON_NONE: String = "None"
+    const val BUTTON_LEFT: String = "Left"
+    const val BUTTON_RIGHT: String = "Right"
+    const val BUTTON_MIDDLE: String = "Middle"
+    const val BUTTON_X1: String = "X1"
+    const val BUTTON_X2: String = "X2"
+
+    /** 包一层 `{id, body}`，与 app.Envelope 一致（NDJSON 一行一条）。 */
+    fun envelope(id: Int, body: Map<String, Any?>): String =
+        Json.stringify(Json.obj("id" to id, "body" to body))
+
+    /** 信令 ping：回显 nonce 用于确认「对端真的按协议回了」。 */
+    fun ping(nonce: Long, sentAtMs: Long): String =
+        envelope(
+            SIGNALING_PING,
+            Json.obj("nonce" to nonce, "sent_at_ms" to sentAtMs),
+        )
+
+    /** 凭配对码查被控端（一次性，10 分钟过期）。 */
+    fun lookup(code: String, requesterAddr: String = ""): String =
+        envelope(
+            SIGNALING_LOOKUP,
+            Json.obj("code" to code, "requester_addr" to requesterAddr),
+        )
+
+    /**
+     * 会话输入帧：`session.input` 走**裸 JSON**（无 {id,body} 信封），
+     * 这与 native codec 的 EncodeInput/DecodeInput 逐字段对齐（见 protocol_codec_gen.hpp）。
+     *
+     * 第一版曾错误地用 envelope 包了一层 id/body——被控端 HandleJson 只看顶层 kind，
+     * envelope 帧被丢弃，回环永远只有 release_all 兜底。本版修正为裸 JSON。
+     *
+     * 字段全集固定（与 EncodeInput 一致，缺字段会被对端 DecodeInput 拒收）：
+     * kind / seq / x_norm / y_norm / x / y / dx / dy / button / down / wheel /
+     * scan_code / modifiers / display_id。物理像素 x/y 按 schema DEPRECATED，恒写 0。
+     *
+     * @param kind InputKind wire 名；@param seq 单调序号；坐标 xNorm/yNorm 0..10000 来自 InputMapper。
+     */
+    fun inputFrame(
+        seq: Long,
+        kind: String,
+        xNorm: Int = 0,
+        yNorm: Int = 0,
+        dx: Int = 0,
+        dy: Int = 0,
+        button: String = BUTTON_NONE,
+        down: Boolean = false,
+        wheel: Int = 0,
+        scanCode: Int = 0,
+        modifiers: Int = 0,
+        displayId: Int = 0,
+        directionHint: String? = null,
+    ): String {
+        val fields = linkedMapOf<String, Any?>(
+            "kind" to kind,
+            "seq" to seq,
+        )
+        if (directionHint != null) fields["direction_hint"] = directionHint
+        fields.apply {
+            this["x_norm"] = xNorm
+            this["y_norm"] = yNorm
+            this["x"] = 0
+            this["y"] = 0
+            this["dx"] = dx
+            this["dy"] = dy
+            this["button"] = button
+            this["down"] = down
+            this["wheel"] = wheel
+            this["scan_code"] = scanCode
+            this["modifiers"] = modifiers
+            this["display_id"] = displayId
+        }
+        return Json.stringify(fields)
+    }
+
+    /** 绝对坐标 MouseMove（x_norm/y_norm 已归一化；button 语义为移动时不带按键，写 None）。 */
+    fun mouseMove(seq: Long, point: NormalizedPoint): String =
+        inputFrame(seq, KIND_MOUSE_MOVE, xNorm = point.x, yNorm = point.y, button = BUTTON_NONE)
+
+    /** 鼠标按键按下/抬起；坐标随附当前指针位置；button 取 BUTTON_LEFT/RIGHT/MIDDLE/X1/X2。 */
+    fun mouseButton(seq: Long, point: NormalizedPoint, button: String, down: Boolean): String =
+        inputFrame(
+            seq, KIND_MOUSE_BUTTON, xNorm = point.x, yNorm = point.y,
+            button = button, down = down,
+        )
+
+    /** 滚轮：wheel 为 120 的整数倍（schema 口径）。 */
+    fun mouseWheel(seq: Long, wheel: Int, point: NormalizedPoint? = null): String =
+        inputFrame(
+            seq, KIND_MOUSE_WHEEL,
+            xNorm = point?.x ?: InputMapper.NORM_MIN,
+            yNorm = point?.y ?: InputMapper.NORM_MIN,
+            wheel = wheel,
+        )
+
+    /** 相对移动：dx/dy 为相对位移，绝对坐标字段写 0（InputMode.Relative 语义）。 */
+    fun mouseRelative(seq: Long, dx: Int, dy: Int): String =
+        inputFrame(seq, KIND_MOUSE_MOVE, dx = dx, dy = dy)
+
+    /** 抬起/释放所有按键；x_norm/y_norm 仍按必填口径补齐 0。 */
+    fun releaseAll(seq: Long): String = inputFrame(seq, KIND_RELEASE_ALL)
+
+    /**
+     * 兼容旧调用点：point 非空=MouseMove，为 null=ReleaseAll。
+     * 新代码应直接用 mouseMove/mouseButton/mouseWheel/mouseRelative/releaseAll。
+     */
+    fun input(seq: Long, point: NormalizedPoint?): String =
+        if (point == null) releaseAll(seq) else mouseMove(seq, point)
+}
+
+/** 解析入站信封（NDJSON 一行）。 */
+data class Envelope(val id: Long, val body: Map<*, *>?) {
+    companion object {
+        fun parse(text: String): Envelope {
+            val root = Json.parse(text) as? Map<*, *> ?: error("信封不是 JSON 对象")
+            val id = root.long("id") ?: error("信封缺少 id")
+            return Envelope(id, root.obj("body"))
+        }
+    }
+}
+
+/** 被控端候选（lookup_reply.candidates[]）。 */
+data class Candidate(
+    val addr: String,
+    val port: Int,
+    val proto: String,
+    val kind: String,
+    val priority: Long,
+)
+
+/** 已解析的服务端应答。 */
+sealed class Reply {
+    data class Ping(
+        val nonce: Long,
+        val sentAtMs: Long,
+        val serverAtMs: Long,
+    ) : Reply()
+
+    data class Lookup(
+        val deviceId: String,
+        val candidates: List<Candidate>,
+        val expiresAtMs: Long,
+    ) : Reply()
+
+    data class Error(
+        val code: String,
+        val message: String,
+        val retryAfterMs: Long,
+    ) : Reply()
+
+    data class Unknown(val id: Long) : Reply()
+
+    companion object {
+        fun parse(text: String): Reply {
+            val env = Envelope.parse(text)
+            val body = env.body ?: return Unknown(env.id)
+            return when (env.id) {
+                Msg.SIGNALING_PING_REPLY.toLong() -> Ping(
+                    nonce = body.long("nonce") ?: 0L,
+                    sentAtMs = body.long("sent_at_ms") ?: 0L,
+                    serverAtMs = body.long("server_at_ms") ?: 0L,
+                )
+
+                Msg.SIGNALING_LOOKUP_REPLY.toLong() -> {
+                    val device = body.obj("device")
+                    Lookup(
+                        deviceId = device?.str("device_id") ?: "",
+                        candidates = body.objList("candidates").map { c ->
+                            Candidate(
+                                addr = c.str("addr") ?: "",
+                                port = (c.long("port") ?: 0L).toInt(),
+                                proto = c.str("proto") ?: "",
+                                kind = c.str("kind") ?: "",
+                                priority = c.long("priority") ?: 0L,
+                            )
+                        },
+                        expiresAtMs = body.long("expires_at_ms") ?: 0L,
+                    )
+                }
+
+                Msg.SIGNALING_ERROR.toLong() -> Error(
+                    code = body.str("code") ?: "INTERNAL",
+                    message = body.str("message") ?: "",
+                    retryAfterMs = body.long("retry_after_ms") ?: 0L,
+                )
+
+                else -> Unknown(env.id)
+            }
+        }
+    }
+}

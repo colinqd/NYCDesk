@@ -22,11 +22,13 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "../win_media/win_internal.hpp"
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/input/local_input.hpp"
+#include "nycdesk/media/decoder.hpp"
 #include "nycdesk/media/viewer.hpp"
 #include "nycdesk/session/client_runner.hpp"
 #include "nycdesk/session/host_runner.hpp"
@@ -38,7 +40,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.0.0";
+constexpr char kVersionString[] = "1.2.0";
 
 int32_t ToFfi(Status status) noexcept {
   switch (status) {
@@ -77,10 +79,14 @@ struct State {
   std::thread session;
   bool session_finished{true};
   std::atomic<bool> session_running{false};
+  // 常驻会话的取消标志：nycdesk_disconnect 置位，worker 在每轮之间检查。
+  std::atomic<bool> cancel_requested{false};
   std::condition_variable session_done;
 
   LocalInputSource* input{nullptr};
-  VideoRenderer* renderer{nullptr};  // 实例拥有的纹理渲染器
+  // 共享所有权：会话线程的帧回调会复制一份 renderer，texture_release 之后仍能
+  // 安全 Present 完当前帧，析构交给 deleter，绝不出现 use-after-free。
+  std::shared_ptr<VideoRenderer> renderer{nullptr};  // 实例拥有的纹理渲染器
   int64_t texture_token{0};
   int64_t engine_texture_id{0};
 };
@@ -174,13 +180,28 @@ void InputSink(void* ctx, const LocalInputEvent& event) noexcept {
   callback(callback_ctx, &out);
 }
 
+// 渲染器由 win_media 用 new 分配，必须走它的 C 入口销毁（跨模块 CRT）。
+void DestroyRendererHandle(VideoRenderer* renderer) noexcept {
+  if (renderer == nullptr) {
+    return;
+  }
+  renderer->Shutdown();  // 幂等
+  DestroyRendererForTexture(renderer);
+}
+
+using RendererHandle = std::shared_ptr<VideoRenderer>;
+
+RendererHandle MakeRendererHandle(std::int64_t token) {
+  return RendererHandle(static_cast<VideoRenderer*>(CreateRendererForTexture(token)),
+                        DestroyRendererHandle);
+}
+
 void ReleaseTexture(State* state) noexcept {
   if (state->renderer == nullptr) {
     return;
   }
-  state->renderer->Shutdown();
-  DestroyRendererForTexture(state->renderer);
-  state->renderer = nullptr;
+  // reset 只释放本实例持有的引用；会话线程若已复制一份，析构会延后到那份结束。
+  state->renderer.reset();
   state->texture_token = 0;
   state->engine_texture_id = 0;
 }
@@ -205,7 +226,8 @@ void FinishSession(const std::shared_ptr<State>& state) noexcept {
 }
 
 int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host, uint16_t port,
-                           const char* code, uint32_t messages, uint32_t timeout_ms) {
+                           const char* code, uint32_t messages, uint32_t timeout_ms,
+                           bool persistent) {
   if (!ValidHost(host) || port == 0) {
     return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的主机地址或端口");
   }
@@ -225,6 +247,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     }
     state->session_finished = false;
     state->session_running.store(true);
+    state->cancel_requested.store(false);
     // 新会话必须清掉上一次的失败码，否则“失败后重试成功”会被旧错误码判成失败。
     state->last_error_code = NYCDESK_OK;
     state->last_error.clear();
@@ -235,19 +258,75 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
   config.endpoint.port = port;
   config.count = (messages == 0) ? 1u : messages;
   config.timeout_ms = (timeout_ms == 0) ? 15000u : timeout_ms;
+  // 桌面常驻会话必须进入 RunClient 的视频接收分支（client_runner.cpp:565：
+  // frames>0 或 receive_sec>0 才调 RunVideoClient）。否则会退回 Input 回声
+  // 模式，把 host 发来的视频帧当成 Input 回声消息解码，得到"回声无法解码"
+  // 并结束会话，纹理永远收不到帧。设一个按时长收的预算（与 timeout 同量级，
+  // 保证 disconnect 至多等一轮即可收敛），让桌面壳持续收帧并 Present 到纹理。
+  // connect/connect_ex（非 persistent，messages 语义）保持原回声行为不变。
+  if (persistent) {
+    config.receive_sec = config.timeout_ms / 1000u;
+    if (config.receive_sec == 0u) {
+      config.receive_sec = 1u;
+    }
+  }
   if (code != nullptr) {
     config.srp_code = code;
   }
 
+  // 把会话解码帧送进纹理渲染器：只有桌面壳先创建了纹理才有 renderer。
+  // weak_ptr 避免回调延长实例生命周期；shared_ptr<renderer> 拷贝保证 Present
+  // 期间即使 UI 线程 release 纹理也不会 use-after-free。
+  const std::weak_ptr<State> weak_state = state;
+  config.on_decoded_frame = [weak_state](const nycdesk::media::DecodedFrame& decoded) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner || decoded.data == nullptr || decoded.width == 0 || decoded.height == 0) {
+      return;
+    }
+    RendererHandle renderer;
+    {
+      std::lock_guard<std::mutex> lock(owner->mutex);
+      renderer = owner->renderer;
+    }
+    if (!renderer) {
+      // 没有纹理：静默跳过，不额外占满日志。
+      return;
+    }
+    nycdesk::media::FrameBuffer frame{};
+    frame.data = const_cast<std::uint8_t*>(decoded.data);  // PresentNv12 只读
+    frame.size = decoded.size;
+    frame.width = decoded.width;
+    frame.height = decoded.height;
+    frame.stride = decoded.stride;
+    frame.format = decoded.format;
+    frame.timestamp_us = decoded.pts_us;
+    // 不在这里造 stride/格式：直接复用 decoder 的输出；Present 内部会校验，
+    // 并在成功写完共享纹理后触发 FrameReadyCallback → FRAME_READY。
+    (void)renderer->Present(frame);
+  };
+
   const std::shared_ptr<State> shared = state;
   try {
-    std::thread worker([shared, config]() {
+    std::thread worker([shared, config, persistent]() {
       EmitEvent(shared, NYCDESK_EVENT_CONNECTING, nullptr, 0);
-      const Status status = nycdesk::session::RunClient(config);
-      if (nycdesk::IsOk(status)) {
-        EmitEvent(shared, NYCDESK_EVENT_CONNECTED, nullptr, 0);
-        EmitEvent(shared, NYCDESK_EVENT_DISCONNECTED, nullptr, 0);
-      } else {
+      bool connected_once = false;
+      for (;;) {
+        if (shared->cancel_requested.load()) {
+          break;
+        }
+        const Status status = nycdesk::session::RunClient(config);
+        if (nycdesk::IsOk(status)) {
+          if (!connected_once) {
+            connected_once = true;
+            EmitEvent(shared, NYCDESK_EVENT_CONNECTED, nullptr, 0);
+          }
+          if (!persistent || shared->cancel_requested.load()) {
+            break;
+          }
+          // 两轮之间给取消一个检查点，避免忙等。
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+          continue;
+        }
         int32_t code_value = ToFfi(status);
         if (code_value == NYCDESK_ERR_INTERNAL && !config.srp_code.empty()) {
           code_value = NYCDESK_ERR_AUTH;
@@ -256,7 +335,9 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
         SetError(shared, code_value, message);
         EmitEvent(shared, NYCDESK_EVENT_FAILED, reinterpret_cast<const uint8_t*>(message),
                   static_cast<uint32_t>(std::strlen(message)));
+        break;
       }
+      EmitEvent(shared, NYCDESK_EVENT_DISCONNECTED, nullptr, 0);
       FinishSession(shared);
     });
     std::lock_guard<std::mutex> lock(state->mutex);
@@ -371,6 +452,19 @@ struct NycdeskInstance {
   std::shared_ptr<State> state;
 };
 
+namespace {
+
+// win_media 的落帧回调：复用 State 里既有的 event callback 槽，避免新建线程。
+// payload 为空（同一实例同时只有一个纹理，Dart 不需要在异步回调里读指针）。
+void OnRendererFrameReady(void* ctx, std::int64_t /*texture_id*/) noexcept {
+  auto* instance = static_cast<NycdeskInstance*>(ctx);
+  if (instance != nullptr && instance->state != nullptr) {
+    EmitEvent(instance->state, NYCDESK_EVENT_FRAME_READY, nullptr, 0);
+  }
+}
+
+}  // namespace
+
 extern "C" {
 
 int32_t nycdesk_abi_version(void) { return NYCDESK_FFI_ABI; }
@@ -482,7 +576,7 @@ int32_t nycdesk_connect(NycdeskInstance* instance, const char* endpoint) {
     if (!ParseEndpoint(endpoint, &host, &port, &code)) {
       return Fail(instance->state, NYCDESK_ERR_INVALID_ARGUMENT, "连接地址格式应为 host:port[:配对码]");
     }
-    return StartClientSession(instance->state, host.c_str(), port, code.c_str(), 1, 15000);
+    return StartClientSession(instance->state, host.c_str(), port, code.c_str(), 1, 15000, false);
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
   }
@@ -494,7 +588,20 @@ int32_t nycdesk_connect_ex(NycdeskInstance* instance, const char* host, uint16_t
     return NYCDESK_ERR_NO_INSTANCE;
   }
   try {
-    return StartClientSession(instance->state, host, port, code, messages, timeout_ms);
+    return StartClientSession(instance->state, host, port, code, messages, timeout_ms, false);
+  } catch (...) {
+    return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
+  }
+}
+
+int32_t nycdesk_connect_persistent(NycdeskInstance* instance, const char* host, uint16_t port,
+                                   const char* code, uint32_t timeout_ms) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    // 每轮只发一条消息；worker 在轮次之间检查 cancel_requested。
+    return StartClientSession(instance->state, host, port, code, 1, timeout_ms, true);
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
   }
@@ -516,7 +623,9 @@ void nycdesk_disconnect(NycdeskInstance* instance) {
   if (instance == nullptr) {
     return;
   }
-  // 既有 runner 没有 cancel 参数：这里只置状态并唤醒等待者；会话线程会在自身超时后收敛。
+  // 既有 runner 没有 cancel 参数：置取消标志让常驻 worker 在下一轮退出；一轮
+  // RunClient 内部的阻塞仍要等它自己的 timeout_ms 收敛。
+  instance->state->cancel_requested.store(true);
   instance->state->session_running.store(false);
   instance->state->session_done.notify_all();
 }
@@ -541,7 +650,7 @@ int64_t nycdesk_texture_create(NycdeskInstance* instance, int32_t width, int32_t
       return NYCDESK_ERR_BUSY;
     }
     const int64_t token = g_next_texture_token.fetch_add(1);
-    auto* renderer = static_cast<VideoRenderer*>(CreateRendererForTexture(token));
+    RendererHandle renderer = MakeRendererHandle(token);
     if (renderer == nullptr) {
       instance->state->last_error_code = NYCDESK_ERR_INTERNAL;
       instance->state->last_error = "无法创建纹理渲染器";
@@ -553,7 +662,7 @@ int64_t nycdesk_texture_create(NycdeskInstance* instance, int32_t width, int32_t
     target.height = static_cast<std::uint16_t>(height);
     const Status status = renderer->Init(target);
     if (!nycdesk::IsOk(status)) {
-      DestroyRendererForTexture(renderer);
+      renderer.reset();
       const int32_t code = ToFfi(status);
       instance->state->last_error_code = code;
       instance->state->last_error = "纹理初始化失败";
@@ -561,6 +670,9 @@ int64_t nycdesk_texture_create(NycdeskInstance* instance, int32_t width, int32_t
     }
     instance->state->renderer = renderer;
     instance->state->texture_token = token;
+    // 渲染器落帧后经既有 event callback 槽上报 FRAME_READY（无 payload）。
+    nycdesk::media::win::SetRendererFrameReadyCallback(renderer.get(), OnRendererFrameReady,
+                                                       instance);
   } catch (...) {
     return NYCDESK_ERR_INTERNAL;
   }
@@ -581,7 +693,7 @@ uint64_t nycdesk_texture_shared_handle(NycdeskInstance* instance) {
     if (instance->state->renderer == nullptr) {
       return 0;
     }
-    return nycdesk::media::win::RendererSharedHandleForTest(instance->state->renderer);
+    return nycdesk::media::win::RendererSharedHandleForTest(instance->state->renderer.get());
   } catch (...) {
     return 0;
   }
@@ -703,6 +815,51 @@ uint64_t nycdesk_renderer_shared_handle(NycdeskRenderer renderer) {
         reinterpret_cast<VideoRenderer*>(renderer));
   } catch (...) {
     return 0;
+  }
+}
+
+int32_t nycdesk_simulate_frame(NycdeskInstance* instance, int32_t width, int32_t height) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (width <= 0 || height <= 0 || width > 4096 || height > 4096) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    RendererHandle renderer;
+    {
+      std::lock_guard<std::mutex> lock(instance->state->mutex);
+      renderer = instance->state->renderer;
+    }
+    if (renderer == nullptr) {
+      return NYCDESK_ERR_NOT_FOUND;
+    }
+    // 确定性渐变：同一尺寸每次内容一致，方便截图/回读断言。
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) *
+                                     static_cast<std::size_t>(height) * 4u);
+    for (int y = 0; y < height; ++y) {
+      for (int x = 0; x < width; ++x) {
+        const std::size_t offset =
+            (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+             static_cast<std::size_t>(x)) * 4u;
+        pixels[offset + 0] = static_cast<std::uint8_t>(x & 0xFF);      // B
+        pixels[offset + 1] = static_cast<std::uint8_t>(y & 0xFF);      // G
+        pixels[offset + 2] = static_cast<std::uint8_t>((x + y) & 0xFF); // R
+        pixels[offset + 3] = 255u;                                     // A
+      }
+    }
+    nycdesk::media::FrameBuffer frame{};
+    frame.data = pixels.data();
+    frame.size = pixels.size();
+    frame.width = static_cast<std::uint16_t>(width);
+    frame.height = static_cast<std::uint16_t>(height);
+    frame.stride = static_cast<std::uint32_t>(width) * 4u;
+    frame.format = nycdesk::PixelFmt::BGRA8;
+    // Present 内部在写完共享纹理后触发 FRAME_READY；不要在 mutex 内调用，
+    // 否则 EmitEvent 会再次锁同一把 mutex 导致自锁。
+    return ToFfi(renderer->Present(frame));
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
   }
 }
 

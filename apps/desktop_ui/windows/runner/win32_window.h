@@ -34,7 +34,10 @@ class Win32Window {
   // consistent size this function will scale the inputted width and height as
   // as appropriate for the default monitor. The window is invisible until
   // |Show| is called. Returns true if the window was created successfully.
-  bool Create(const std::wstring& title, const Point& origin, const Size& size);
+  // When |hidden| is true the window is created with WS_EX_TOOLWINDOW and stays
+  // hidden (no taskbar icon) for unattended/automation scenarios.
+  bool Create(const std::wstring& title, const Point& origin, const Size& size,
+              bool hidden = false);
 
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();
@@ -91,6 +94,9 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+
+  // Hidden window mode: created with WS_EX_TOOLWINDOW and never shown.
+  bool hidden_ = false;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

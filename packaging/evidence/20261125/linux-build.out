@@ -1,0 +1,3 @@
+DEFERRED: 缺少 /d/MyProg/NYCDesk/build/linux_media/nycdesk_peer（W3 仅基础层，无 Linux peer 可执行文件）
+解锁条件：W3.2–W3.5 落地并在 Linux 上构建出 nycdesk_peer 后重跑本脚本
+rc=3

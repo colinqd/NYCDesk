@@ -1,0 +1,4 @@
+flutter: The Dart VM service is listening on http://127.0.0.1:50581/Uj_YIX_zayE=/
+srp_failed code=SRP_TIMEOUT reason=Timeout
+{"event":"auth.failed","timestamp":"2026-11-25T08:53:30.768Z","role":"client","transport":"tcp","error_code":"SRP_TIMEOUT"}
+log_summary event=auth.failed role=client transport=tcp error_code=SRP_TIMEOUT

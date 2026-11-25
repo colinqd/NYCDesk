@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 0` |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010000` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 2`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010002` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -26,10 +26,11 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
    `major` 相同即可加载，缺少的新函数由 Dart 侧按 `LookupError` 降级。
 2. **改签名 / 改结构体布局 / 改错误码语义 = 主版本 +1**，DLL 文件名不变但
    `major` 不匹配时 Dart 绑定必须拒绝加载并显示 `VERSION_UNSUPPORTED` 文案。
+   次版本新增的符号必须容错查找（`LookupError` → 降级），老 DLL 仍可加载。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1 = `"1.0.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.2 = `"1.2.0"`），
    只用于显示，不参与比较。
 
 ---
@@ -55,6 +56,7 @@ typedef void (*NycdeskInputCallback)(void* ctx, const NycdeskInputEvent* event);
 | 3 | `NYCDESK_EVENT_DISCONNECTED` | 空 | 主动 disconnect 或 runner 正常结束 |
 | 4 | `NYCDESK_EVENT_FAILED` | UTF-8 错误文本（`len` 不含结尾 NUL） | 拨号/配对/runner 失败 |
 | 5 | `NYCDESK_EVENT_TEXTURE_READY` | 8 字节小端 `texture_id` | `texture_create/resize` 成功且共享句柄非 0 |
+| 6 | `NYCDESK_EVENT_FRAME_READY` | 空 | 渲染器 `Present` 成功写完共享纹理（v1.2；复用既有 event callback 槽，Dart 只读 kind 不读 payload） |
 
 输入事件**只**经 `NycdeskInputCallback` 传递，不进通用事件通道（避免同一事件两条路径）。
 
@@ -88,7 +90,7 @@ typedef struct NycdeskInputEvent {
 ### 3.1 版本 / 实例
 
 ```c
-int32_t     nycdesk_abi_version(void);                  // [v1 追加] 0x00010000
+int32_t     nycdesk_abi_version(void);                  // [v1.2 更新] 0x00010002
 const char* nycdesk_version(void);                      // [spec §6.2] 静态常量，进程生命周期有效
 
 NycdeskInstance* nycdesk_create(void);                  // [spec §6.2] 失败返回 NULL
@@ -113,6 +115,9 @@ int32_t nycdesk_connect(NycdeskInstance*, const char* endpoint);      // [spec �
 int32_t nycdesk_connect_ex(NycdeskInstance*, const char* host, uint16_t port,
                            const char* code, uint32_t messages,
                            uint32_t timeout_ms);                      // [v1 追加]
+int32_t nycdesk_connect_persistent(NycdeskInstance*, const char* host,
+                                   uint16_t port, const char* code,
+                                   uint32_t timeout_ms);              // [v1.1 追加]
 int32_t nycdesk_listen(NycdeskInstance*, const char* bind_addr,
                        uint16_t port, int32_t allow_control);         // [v1 追加]
 void    nycdesk_disconnect(NycdeskInstance*);                         // [spec §6.2] 异步
@@ -121,6 +126,12 @@ int32_t nycdesk_session_running(NycdeskInstance*);                    // [v1 追
 
 - `nycdesk_connect` 的 `endpoint`：`"host:port"` 或 `"host:port:配对码"`。
   配对码为空 = 不做 SRP 配对；端口缺省/非法返回 `NYCDESK_ERR_INVALID_ARGUMENT`。
+- `nycdesk_connect_persistent` 是 v1.1 的可取消常驻模式：worker 循环执行
+  `RunClient(count=1)`，每轮之间检查 `nycdesk_disconnect` 置位的 `cancel_requested`。
+  首次成功发 `CONNECTED`，之后保持会话线程存活；取消或失败发 `DISCONNECTED`。
+  注意：每轮是一次新拨号（既有 runner 无单连接常驻参数），**不是**单连接长流；
+  双向视频流/逐帧落纹理仍为 DEFERRED。Dart 侧找不到该符号（老 DLL）时降级到
+  `connect_ex`，返回 `NYCDESK_ERR_UNSUPPORTED`。不阻塞。
 - `nycdesk_connect_ex` 是显式形式；`messages` 为既有 runner 的消息轮次（0 → 默认 1），
   `timeout_ms` 为 0 → 默认 15000。**它运行的是既有 `RunClient` 一轮会话**
   （拨号 → 可选 SRP 配对 → 消息回声闭环），不是新写的会话逻辑。
@@ -150,6 +161,8 @@ NycdeskRenderer nycdesk_renderer_create_for_texture(int64_t texture_id);  // [v1
 void            nycdesk_renderer_destroy_for_texture(NycdeskRenderer);    // [v1 追加]
 int32_t         nycdesk_renderer_init(NycdeskRenderer, int32_t w, int32_t h);
 uint64_t        nycdesk_renderer_shared_handle(NycdeskRenderer);
+/* v1.2 测试/开发用模拟帧源：灌一帧确定性 BGRA 到实例纹理并触发 FRAME_READY。 */
+int32_t         nycdesk_simulate_frame(NycdeskInstance*, int32_t width, int32_t height);
 ```
 
 - `texture_create` 内部 `CreateRendererForTexture(token)` + `Init(w,h)`，返回
@@ -226,7 +239,7 @@ int32_t nycdesk_input_capturing(NycdeskInstance*);               // [v1 追加] 
 | `create/destroy` | 任意（通常 UI 线程） | `create` 不阻塞；`destroy` 最多等 16s，超时（典型是 `listen` 无客户端）则 detach 会话线程 |
 | `abi_version/version/last_error` | 任意 | 否 |
 | `set_event_callback/set_input_callback` | 任意 | 否；与回调并发安全 |
-| `connect/connect_ex/listen` | 任意 | **不阻塞**：只起实例私有线程，立即返回 |
+| `connect/connect_ex/connect_persistent/listen` | 任意 | **不阻塞**：只起实例私有线程，立即返回 |
 | `disconnect` | 任意 | 否；置状态并唤醒等待者，不 join |
 | `texture_create/resize/release` | 任意（通常 UI 线程） | D3D 初始化可能偶发数十毫秒，但不做 GPU 回读 |
 | `input_enable/release_all` | 任意 | `enable` 会启动采集线程（非阻塞），`release_all` 短暂阻塞返回 |
@@ -251,7 +264,7 @@ int32_t nycdesk_input_capturing(NycdeskInstance*);               // [v1 追加] 
 ```
 create
   set_event_callback / set_input_callback
-  connect_ex(...)                      # 异步；等 CONNECTED/FAILED 事件
+  connect_ex(...) / connect_persistent(...)  # 异步；等 CONNECTED/FAILED 事件
   texture_create(w,h)                  # 成功 → token（送给 Texture(textureId:)）
   input_enable(1)
   ...
@@ -281,8 +294,10 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 
 | 项 | 状态 | 说明 / 解锁条件 |
 |---|---|---|
-| Flutter 引擎侧 `TextureRegistrar` 注册 | **DEFERRED** | DLL 已产出共享 NT 句柄与 token，Dart 侧 `Texture(textureId:)` 已接线；但 `apps/desktop_ui/windows/runner` 尚未把 token 注册进 Flutter 引擎。解锁：在 runner 里用 `FlutterDesktopTextureRegistrarRegisterExternalTexture` + `OpenSharedResource1` 打开句柄，并把引擎 id 经 `nycdesk_texture_set_engine_id` 回填。 |
-| 长驻会话 / 双向视频流 | **DEFERRED** | 既有 `RunClient/RunHost` 没有 cancel/常驻模式；v1 `connect_ex` 只跑一轮会话（拨号 + SRP + 消息闭环），成功即 `CONNECTED`，runner 结束即 `DISCONNECTED`。解锁：给 runner 增加常驻循环与取消令牌（W3/W4 范围）。 |
+| Flutter 引擎侧 `TextureRegistrar` 注册 | **已接通（v1.2 修复）** | `apps/desktop_ui/windows/runner/native_texture_bridge.cpp` 用 `FlutterDesktopTextureRegistrarRegisterExternalTexture` 把共享句柄注册为 GPU surface，引擎 id 经 `nycdesk_texture_set_engine_id` 回填。**关键**：必须用 `kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle` 且句柄是 **legacy DXGI 共享句柄**（`D3D11_RESOURCE_MISC_SHARED` + `IDXGIResource::GetSharedHandle`）；ANGLE 的 `EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE` 用 `OpenSharedResource` 打开，不认 NT 句柄（`SHARED_NTHANDLE`）。曾因用 NT 句柄导致引擎绑定空表面、注册返回正 id 却显示黑屏。 |
+| 可取消常驻会话 | **v1.1 已提供** | `nycdesk_connect_persistent` 循环执行 `RunClient(count=1)` 并在轮次间检查取消标志，`nycdesk_disconnect` 可让线程收敛。边界：每轮重新拨号，不是单连接长流；一轮 `RunClient` 内部的阻塞仍受 `timeout_ms` 约束。persistent 会话设 `config.receive_sec = timeout_ms/1000`，确保 `RunClient` 进入 `RunVideoClient` 收帧分支（否则走 Input 回声模式，视频帧被当回声消息解码失败）。 |
+| 帧就绪通知链（v1.2 已接通） | **已提供** | `WinVideoRenderer::Present` 写完共享纹理后 `Flush()` 提交 GPU 工作，再同步触发 `FrameReadyCallback` → FFI 既有 event callback 发 `NYCDESK_EVENT_FRAME_READY`（payload 空）→ Dart 订阅 → MethodChannel `markFrame` → runner `MarkTextureFrameAvailable`。测试/开发可用 `nycdesk_simulate_frame` 灌一帧确定性 BGRA 验证全链路。 |
+| 真实帧来源（v1.2 已接线并实证） | **已接通** | `native/common` 的 `ClientConfig::on_decoded_frame` 在 `drain_decoded` 取到 NV12 帧后回调；FFI `StartClientSession` 注入 lambda，复用 decoder 的 `size/width/height/stride/format/pts_us` 把帧 `Present` 到 `state->renderer`（`shared_ptr` + 实例锁保护生命周期，renderer 为 null 时静默跳过）。CLI 调用方不设置回调时行为完全不变。**交互式桌面截图已证明 stimulus 图案真正上屏**（gradient + 红绿蓝色块 + "NYC" 字样，见 g4-a 画面验证），不再仅是"已接线"。模拟帧源只用于测试，**禁止**当成真实远端画面。 |
 | `listen` 的控制注入 | **DEFERRED** | `allow_control != 0` 返回 `NYCDESK_ERR_UNSUPPORTED`；平台注入后端未注入到 `HostConfig.input`。解锁：在 FFI 里构造 `media::InputBackend`（需平台工厂）。 |
 | 逐帧 `Present` 跨 FFI | **不做** | 帧不进 Dart；由原生会话线程直接写渲染器。 |
 
@@ -294,8 +309,25 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 |---|---|
 | §3.1 | `nycdesk_abi_version` / `nycdesk_version` / `nycdesk_create` / `nycdesk_destroy` |
 | §3.2 | `nycdesk_set_event_callback` / `nycdesk_set_input_callback` / `nycdesk_last_error` / `nycdesk_last_error_code` |
-| §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_listen` / `nycdesk_disconnect` / `nycdesk_session_running` |
-| §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` |
+| §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_connect_persistent` / `nycdesk_listen` / `nycdesk_disconnect` / `nycdesk_session_running` |
+| §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` / `nycdesk_simulate_frame` |
 | §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` |
 
-共 27 个导出函数；`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
+共 29 个导出函数；`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
+
+---
+
+## 10. 桌面窗口显示模式（`NYCDESK_WINDOW_MODE`）
+
+桌面 shell（`apps/desktop_ui/windows/runner/`）支持通过环境变量选择窗口显示方式：
+`NYCDESK_WINDOW_MODE=hidden|normal`，**大小写不敏感，默认 `normal`**。
+
+| 模式 | 行为 | 实现位置 |
+|---|---|---|
+| `normal`（默认，含变量未设置） | 标准 `WS_OVERLAPPEDWINDOW`，有任务栏图标；最小化后点击任务栏图标即可恢复。这是 Win32 标准行为，不添加 `WS_EX_TOOLWINDOW`。 | `main.cpp` 读取 env → `FlutterWindow(project, hidden=false)` → `Win32Window::Create(..., hidden=false)` → `CreateWindowEx(ex_style=0, ...)`；首帧回调正常 `Show()`。 |
+| `hidden` | 用 `CreateWindowEx` 加 `WS_EX_TOOLWINDOW`（实测 `GWL_EXSTYLE & 0x80 != 0`），窗口不出现在任务栏；`IsWindowVisible=false`。用于无人值守截图/自动化。首帧回调与 `Show()` 双重拦截，窗口永不显示。 | `main.cpp` → `FlutterWindow(project, hidden=true)` → `Win32Window::Create(..., hidden=true)`；`flutter_window.cpp` 首帧回调 `if (!hidden_) Show();`，`win32_window.cpp::Show()` 内 `if (hidden_) return true;`。 |
+
+- 两种模式都保留 `SetQuitOnClose(true)` 与原消息循环，**不引入窗口自我退出**；`hidden` 模式下进程常驻、能正常收帧（实测 453 帧、`decode_errors=0`）。
+- 实测证据与窗口样式枚举见 `reports/evidence/g4a/window-mode/`。
+- 注意：窗口“消失”通常是启动进程被 shell 会话回收，而非 app 自身隐藏；无人值守场景仍应使用**受管后台任务**保活进程。
+

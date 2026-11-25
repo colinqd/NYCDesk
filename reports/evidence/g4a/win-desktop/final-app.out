@@ -1,0 +1,4 @@
+flutter: The Dart VM service is listening on http://127.0.0.1:50294/5Sl0srpKASk=/
+srp_ok method=srp6a group=rfc5054-2048 role=client
+{"event":"session.start","timestamp":"2026-11-25T08:36:02.451Z","role":"client","transport":"tcp"}
+log_summary event=session.start role=client transport=tcp

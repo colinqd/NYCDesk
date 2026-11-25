@@ -1,0 +1,52 @@
+﻿{
+    "direction":  "w-w",
+    "status":  "PASS",
+    "port":  3210,
+    "generated_at":  "2026-11-25T10:52:02.2021390+08:00",
+    "machine":  {
+                    "hostname":  "DHL",
+                    "os":  "Microsoft Windows NT 10.0.26200.0",
+                    "user":  "DHL"
+                },
+    "artifacts":  {
+                      "peer":  {
+                                   "path":  "D:\\MyProg\\NYCDesk\\build\\win_media\\nycdesk_peer.exe",
+                                   "sha256":  "bd106eeb86ec451e02a5df23fb9282585556ed7b233148215ba590d272ebe8ac"
+                               },
+                      "host":  {
+                                   "path":  "D:\\MyProg\\NYCDesk\\build\\win_media\\nycdesk_host.exe",
+                                   "sha256":  "092ddc36486ffd29dea0733cdf44b81a245544f855d2a32c687fafa2dd9b1c52"
+                               },
+                      "client":  {
+                                     "path":  "D:\\MyProg\\NYCDesk\\build\\win_media\\nycdesk_client.exe",
+                                     "sha256":  "8b6c04447ffb6aff68efada879c19faeb95de69556542aebcd8db45137d73563"
+                                 }
+                  },
+    "stages":  [
+                   {
+                       "name":  "connect",
+                       "status":  "PASS",
+                       "detail":  "peer --both 3210 rc=0 handshake ok"
+                   },
+                   {
+                       "name":  "video",
+                       "status":  "PASS",
+                       "detail":  "smoke-video-e2e ALL PASS"
+                   },
+                   {
+                       "name":  "input",
+                       "status":  "PASS",
+                       "detail":  "smoke-input-e2e PASS"
+                   },
+                   {
+                       "name":  "reconnect",
+                       "status":  "PASS",
+                       "detail":  "client_rc=0 frames=300/300 reconnects=1"
+                   },
+                   {
+                       "name":  "clean_exit",
+                       "status":  "PASS",
+                       "detail":  "无残留 nycdesk_* 进程"
+                   }
+               ]
+}

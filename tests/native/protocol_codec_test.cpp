@@ -3,6 +3,7 @@
 // 编解码代码本身由 protocol/codegen 生成（protocol_codec_gen.hpp），这个文件只验证**行为**。
 // 关键纪律：这里绝不手写第二份消息结构 —— 断言里出现的字段名都来自生成物的结构体成员。
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -11,6 +12,8 @@
 #include <variant>
 #include <vector>
 
+// 被控端 register 候选地址的纯决策逻辑：无需改 CMake 即可纳入既有 protocol_codec 套件。
+#include "../../native/host/lan_address.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 
@@ -534,4 +537,74 @@ TEST(protocol_codec_fixture_files_match) {
   } else {
     CHECK(false);
   }
+}
+
+// ---- 被控端 register 候选地址：默认不能把 127.0.0.1 登记出去 ----
+// 真机事故链：被控端默认监听 127.0.0.1，register 原样上报 → 手机 candidate
+// 拿到 127.0.0.1 → 连回自身。下面三条把「决策 + wire 编码」整条都钉住。
+TEST(protocol_codec_candidate_address_defaults_to_lan) {
+  const std::vector<std::string> probed{"127.0.0.1", "169.254.12.34", "192.168.110.228"};
+  const nycdesk::host::CandidateAddressPlan plan =
+      nycdesk::host::PlanCandidateAddress("127.0.0.1", "", probed);
+
+  CheckText(plan.candidate_addr, "192.168.110.228", "默认候选地址");
+  CheckText(plan.listen_addr, "0.0.0.0", "默认监听地址");
+  CHECK(!nycdesk::host::IsLoopbackAddress(plan.candidate_addr));
+
+  // 把决策结果真的写进 register 再走一遍 wire：手机拿到的就是 LAN IP。
+  nycdesk::protocol::SignalingRegister reg{};
+  nycdesk::protocol::Candidate candidate{};
+  candidate.addr = plan.candidate_addr;
+  candidate.port = 47777;
+  candidate.proto = "tcp";
+  candidate.kind = "host";
+  candidate.priority = 100;
+  reg.candidates.push_back(candidate);
+  reg.device_id = "dev-lan";
+  reg.pub_key = {0x10, 0x20, 0x30};
+  reg.capabilities = {"input", "video"};
+  reg.profile = "office";
+
+  const std::string wire = EncodeMessage(Message{reg});
+  Message decoded;
+  CHECK(nycdesk::IsOk(DecodeMessage(MsgID::SignalingRegister, wire, &decoded)));
+  const auto* parsed = std::get_if<nycdesk::protocol::SignalingRegister>(&decoded);
+  CHECK(parsed != nullptr);
+  if (parsed != nullptr) {
+    CHECK_EQ(parsed->candidates.size(), static_cast<std::size_t>(1));
+    if (!parsed->candidates.empty()) {
+      CheckText(parsed->candidates[0].addr, "192.168.110.228", "wire 中的候选地址");
+      CHECK(parsed->candidates[0].addr != "127.0.0.1");
+    }
+  }
+}
+
+TEST(protocol_codec_candidate_address_explicit_advertise_wins) {
+  const std::vector<std::string> probed{"127.0.0.1", "192.168.110.228"};
+
+  // 显式 --advertise 127.0.0.1 保留为回环自测入口，监听也不被改写。
+  const nycdesk::host::CandidateAddressPlan loopback =
+      nycdesk::host::PlanCandidateAddress("127.0.0.1", "127.0.0.1", probed);
+  CheckText(loopback.candidate_addr, "127.0.0.1", "显式回环候选");
+  CheckText(loopback.listen_addr, "127.0.0.1", "显式回环监听");
+
+  // 通配监听 + 能探测到 LAN IP：不再强制要求 --advertise。
+  const nycdesk::host::CandidateAddressPlan wildcard =
+      nycdesk::host::PlanCandidateAddress("0.0.0.0", "", probed);
+  CheckText(wildcard.candidate_addr, "192.168.110.228", "通配监听时的候选");
+  CheckText(wildcard.listen_addr, "0.0.0.0", "通配监听保持");
+  CHECK(!wildcard.needs_explicit_advertise);
+
+  // 通配监听且确实没有 LAN IP：仍然要求显式指定，避免把 0.0.0.0 登记出去。
+  const nycdesk::host::CandidateAddressPlan none =
+      nycdesk::host::PlanCandidateAddress("0.0.0.0", "", {});
+  CHECK(none.needs_explicit_advertise);
+}
+
+TEST(protocol_codec_candidate_address_select_lan_ipv4) {
+  const std::vector<std::string> probed{"10.0.0.5", "172.16.1.9", "192.168.110.228", "127.0.0.1"};
+  CheckText(nycdesk::host::SelectLanIPv4(probed), "192.168.110.228", "私网网段优先级");
+  CHECK(nycdesk::host::SelectLanIPv4({"127.0.0.1"}).empty());
+  CHECK(nycdesk::host::SelectLanIPv4({"0.0.0.0", "169.254.1.1", "224.0.0.1"}).empty());
+  CHECK(nycdesk::host::SelectLanIPv4({"1.2.3.999", "8.8.8.8"}) == std::string("8.8.8.8"));
 }

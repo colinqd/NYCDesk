@@ -1,0 +1,7 @@
+﻿{
+    "direction":  "w-a",
+    "status":  "DEFERRED",
+    "reason":  "无 Android 被控端（W4.3 阻塞 D-052）且无 adb 设备",
+    "unlock":  "两端可执行 peer + 图形会话/真机后复用同一脚本复跑",
+    "generated_at":  "2026-11-25T10:52:30.5898108+08:00"
+}

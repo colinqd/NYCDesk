@@ -1,0 +1,428 @@
+--------- beginning of main
+11-25 15:19:59.363  2345 11606 D Launcher.Boost: bindcore 194
+11-25 15:19:59.366  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.374  1485  1918 D MiuiNM  : tcp fail rate reach: 100
+11-25 15:19:59.375  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.377  2034  2034 I WifiHAL : Get link layer stats
+11-25 15:19:59.377  2034  2034 I WifiHAL : GetLinkStatsCommand::create
+11-25 15:19:59.377  2034  2034 D android.hardware.wifi@1.0-service-lazy: WifiRequest::create vendor command to iface 32, vendor_id=0x1a11, subcmd=0x1200, res=0
+11-25 15:19:59.377  2034  2034 I android.hardware.wifi@1.0-service-lazy: WifiCommand::requestResponse err=-14
+11-25 15:19:59.377  2034  2034 I WifiHAL : wifi_get_link_stats: result=-1
+11-25 15:19:59.378  1485  1918 E WifiVendorHal: getWifiLinkLayerStats_1_5_Internal(l.1176) failed {.code = ERROR_UNKNOWN, .description = unknown}
+11-25 15:19:59.383  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.386  1485  9012 D MiuiNM  : invalid statsEntry
+11-25 15:19:59.386  1485  1918 E WifiScoreReportInjector: current network is in roaming environment
+11-25 15:19:59.392  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.400  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+--------- beginning of system
+11-25 15:19:59.408  1485  1485 W WindowManager: removeWindowToken: Attempted to remove non-existing token: android.os.Binder@a4b589f
+11-25 15:19:59.408  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.416  2275  2684 D FiveGDataOptimize: isAnyCallOngoing callOngoing= false
+11-25 15:19:59.416  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.418  2275  2684 D FiveGDataOptimize: TxRx: 0, Tx: 0, Rx: 0, Hit: 0
+11-25 15:19:59.425  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.433  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.441  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.450  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.458  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.467  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.475  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.482  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.491  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.499  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.508  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.516  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.517   653  5538 D StNfcHal: (#00EFE) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 1f 08 ea 2b 4b f1 1f a2 0a 06 06 0d 1a 08 e7 2b 4b f1 23 a2 0a 
+11-25 15:19:59.517   653  5538 D StNfcHal: (#00EFE) rx 07 06 0d 24 08 ed 2b 4b f1 26 
+11-25 15:19:59.518  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 15:19:59.518  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 15:19:59.518  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 15:19:59.524  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.534  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.542  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.549  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.559  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.563  2345 11606 D Launcher.Boost: bindcore 193
+11-25 15:19:59.564  1485  1989 W MIUIInput: Input event injection from pid 18017 action ACTION_UP
+11-25 15:19:59.564  1485  1883 D MIUIInput: [MotionEvent] publisher action=0x1, 48895031, channel '1ccb9d6 com.miui.home/com.miui.home.launcher.Launcher (server)'
+11-25 15:19:59.564  1485  1883 D MIUIInput: [MotionEvent] publisher action=0x1, 48895031, channel '[Gesture Monitor] miui-gesture (server)'
+11-25 15:19:59.564  1485  1883 D MIUIInput: [MotionEvent] publisher action=0x1, 48895031, channel 'c9955bb com.miui.miwallpaper.wallpaperservice.MiuiKeyguardPictorialWallpaper (server)'
+11-25 15:19:59.564  1485  1883 D MIUIInput: [MotionEvent] publisher action=0x1, 48895031, channel '154cf8b com.miui.miwallpaper.wallpaperservice.ImageWallpaper (server)'
+11-25 15:19:59.565  2345  2345 D Launcher.Workspace: Workspace touch up or cancel
+11-25 15:19:59.565  2345  2345 D ScreenView_Workspace: on touch up
+11-25 15:19:59.565  2345  2345 D ScreenView_Workspace: snapByVelocity
+11-25 15:19:59.565  1485  1664 I mtkpower_client: perf_lock_rel, hdl:5552, tid:1664
+11-25 15:19:59.565  2345  2345 D ScreenView_Workspace: startScroll:0
+11-25 15:19:59.565  2345  2345 E BranchAllAppsIndicator: changedByBranch: callBack = null
+11-25 15:19:59.566  2345  2345 I ScrollIdentify: on fling
+11-25 15:19:59.566   879   978 I libPowerHal: [perfLockRel] hdl:5572, idx:-1
+11-25 15:19:59.566  2345  2493 D StatusBarController: handleMessage: flag 800000  disable true
+11-25 15:19:59.567  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.567  1485  1664 I mtkpower_client: perf_lock_acq, hdl:5552, dur:223, num:10, tid:1664
+11-25 15:19:59.568   879   978 I libPowerHal: [perfLockRel] hdl:5552, idx:-1
+11-25 15:19:59.567  2311  2311 D CentralSurfaces: Received new disable state: Old: enaihbcrso.qingr | New: enaihbCrso.qingr (changed: C.)
+11-25 15:19:59.568  2311  2311 D CollapsedStatusBarFragment: adjustDisableFlags: PanelExpansionState = 0 mHideIconsForBouncer = false mWereIconsJustHidden = false, mWakeUpCoordinator.getNotificationsFullyHidden = false, mIsExpanded = false, mBypassController.getBypassEnabled = false, mStatusBarStateController.getState() = 0, mKeyguardStateController.isKeyguardGoingAway() = false, mHeadsUpManager.hasPinnedHeadsUp = false, mIsLaunchAnimationRunning = false, mHideIconsDuringLaunchAnimation = true, isFullWidth()true, mShowIconsWhenExpanded = true, mControlPanelExpand = false
+11-25 15:19:59.568  1485  1664 I mtkpower_client: ret_hdl:5577
+11-25 15:19:59.568   879   912 E mtkpower@impl: [mtkPowerHint] unsupport hint:45
+11-25 15:19:59.568   879   912 E mtkpower@impl: [mtkPowerHint] unsupport hint:900
+11-25 15:19:59.568   879   978 I libPowerHal: [perfLockAcq] idx:0 hdl:5577 hint:-1 pid:1485 duration:223 lock_user:system_server => ret_hdl:5577
+11-25 15:19:59.568   879   978 I libPowerHal: system_server: set gpu opp level max: 0
+11-25 15:19:59.568  1485  1664 E MtkBoostFramework: mtkPowerHint java.lang.NullPointerException: Attempt to invoke virtual method 'int java.lang.Integer.intValue()' on a null object reference
+11-25 15:19:59.568 18017 18017 W BpBinder: Slow Binder: BpBinder transact took 411 ms, interface=android.hardware.input.IInputManager, code=1598246212 oneway=false
+11-25 15:19:59.568  1485  1664 I mtkpower_client: perf_lock_rel, hdl:5574, tid:1664
+11-25 15:19:59.569   879   978 I libPowerHal: [perfLockRel] hdl:5574, idx:2
+11-25 15:19:59.569  1485  1664 I mtkpower_client: perf_lock_rel, hdl:5573, tid:1664
+11-25 15:19:59.569  1485  1664 I mtkpower_client: perf_lock_acq, hdl:5573, dur:400, num:10, tid:1664
+11-25 15:19:59.569   879   978 I libPowerHal: [perfLockRel] hdl:5573, idx:1
+11-25 15:19:59.570  1485  1664 I mtkpower_client: ret_hdl:5578
+11-25 15:19:59.570   879   978 I libPowerHal: [perfLockAcq] idx:1 hdl:5578 hint:-1 pid:1485 duration:400 lock_user:system_server => ret_hdl:5578
+11-25 15:19:59.570   879   978 I libPowerHal: system_server: set gpu opp level max: 0
+11-25 15:19:59.572  2345  2345 D Launcher_WallpaperUtils: changeStatusBarMode:false
+11-25 15:19:59.574  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.583  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.587  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.589   948   948 I BufferQueueProducer: [StatusBar#89](this:0xb400007516e13a30,id:-1,api:0,p:-1,c:948) queueBuffer: fps=0.41 dur=2441.75 max=2441.75 min=2441.75
+11-25 15:19:59.591  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.594  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.597  1485  1989 I mtkpower_client: perf_lock_acq, hdl:5576, dur:3000, num:4, tid:1989
+11-25 15:19:59.599  1485  1989 I mtkpower_client: ret_hdl:5579
+11-25 15:19:59.600  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.600  1485  5242 I mtkpower_client: perf_lock_rel, hdl:5579, tid:5242
+11-25 15:19:59.600   879   978 I libPowerHal: [perfLockAcq] idx:2 hdl:5579 hint:-1 pid:1485 duration:3000 lock_user:system_server => ret_hdl:5579
+11-25 15:19:59.601   879   978 I libPowerHal: [fpsgo_noctrl_render_thread] -2564, 0xb400006f3ee30db0
+11-25 15:19:59.601   879   978 I libPowerHal: [PE] system_server update cmd:2000300 param:-2564
+11-25 15:19:59.601  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.601   879   978 I libPowerHal: [perfLockRel] hdl:5579, idx:2
+11-25 15:19:59.602   879   978 I libPowerHal: [fpsgo_noctrl_render_thread] -2564, 0xb400006f3ee30db0
+11-25 15:19:59.602   879   978 I libPowerHal: [PD] system_server update ONESHOT cmd:2000300 param:-2564
+11-25 15:19:59.608  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.608  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.615  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.617  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.623  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.626  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.632  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.634  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.639  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.640  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.649  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.649  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.657  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.657  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.665  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.667  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.673  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.674  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.682  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.682  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.689  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.689 17905 17915 I com.nycdesk.app: This is non sticky GC, maxfree is 8388608 minfree is 524288
+11-25 15:19:59.691  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.698  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.699  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.702  1485  5242 I mtkpower_client: perf_lock_acq, hdl:4983, dur:0, num:2, tid:5242
+11-25 15:19:59.703  1485  5242 I mtkpower_client: ret_hdl:5580
+11-25 15:19:59.703   879   978 I libPowerHal: cmdSetting - unknown cmd:2004200, scmd:(null) ,param_1:2564
+11-25 15:19:59.703  1485  5242 I mtkpower_client: perf_lock_rel, hdl:5580, tid:5242
+11-25 15:19:59.703   879   978 I libPowerHal: [perfLockAcq] idx:2 hdl:5580 hint:-1 pid:1485 duration:0 lock_user:system_server => ret_hdl:5580
+11-25 15:19:59.704   879   978 I libPowerHal: [perfLockRel] hdl:5580, idx:2
+11-25 15:19:59.707  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.707  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.715  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.716  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.723  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.726  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.731  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.732  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.740  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.741  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.748  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.756  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.764  2345 11606 D Launcher.Boost: bindcore 3
+11-25 15:19:59.766  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.773  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.782  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.790  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.792   879   978 I mtkpower@impl: [powerd_req] TIMER_MSG_PERF_LOCK_TIMEOUT hdl:5577
+11-25 15:19:59.792   879   978 I libPowerHal: [perfLockRel] hdl:5577, idx:0
+11-25 15:19:59.799  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.807  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.816  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.824  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.831  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.840  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.848  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.856  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.866  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.873  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.881  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.890  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.899  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.906  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.915  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.923  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.931  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.939  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.960  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.964   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:124
+11-25 15:19:59.964   879   956 I libPerfCtl: xgfGetFPS pid:2345 fps:115
+11-25 15:19:59.964   879   956 I libPowerHal: [updateFPS] pid(2345) : -1 => 120
+11-25 15:19:59.964   879   978 I libPowerHal: [perfNotifyAppState] pack:com.miui.home, act:com.miui.home.launcher.Launcher, state:5, pid:2345, uid:10101, fps:120
+11-25 15:19:59.965   879   978 I UxUtility: notifyForegroundApp pack:com.miui.home, uid:10101
+11-25 15:19:59.965   879   978 I TouchUtility: notifyAppState error = NULL
+11-25 15:19:59.965   879   956 I libPerfCtl: xgfGetFPS pid:4738 fps:-1
+11-25 15:19:59.965  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.970   879   978 I mtkpower@impl: [powerd_req] TIMER_MSG_PERF_LOCK_TIMEOUT hdl:5578
+11-25 15:19:59.970   879   978 I libPowerHal: [perfLockRel] hdl:5578, idx:1
+11-25 15:19:59.971   879   978 I libPowerHal: [setClusterFreq] scn:system_server, freq:0, 0
+11-25 15:19:59.971   879   978 I libPowerHal: system_server: cpu_ctrl set cpu freq: -1 -1 -1 -1 -1 -1
+11-25 15:19:59.972   879   978 I libPowerHal: system_server: set gpu opp level: 40
+11-25 15:19:59.972   879   978 I libPowerHal: system_server: set gpu opp level max: 0
+11-25 15:19:59.972   879   978 I libPowerHal: [PD] system_server update cmd:1000000, param:-1
+11-25 15:19:59.973   879   978 I libPowerHal: [PD] system_server update cmd:1000000 param:-1
+11-25 15:19:59.986  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:19:59.992  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:20:00.001  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:20:00.004  1485  1870 D AlarmManagerService: inside native alarm timerfd set Alarm Type = 2
+11-25 15:20:00.004  1485  1870 D AlarmManagerService: inside native alarm timerfd set Alarm Type = 3
+11-25 15:20:00.004  2311  2311 D KeyguardUpdateMonitor: received broadcast android.intent.action.TIME_TICK
+11-25 15:20:00.007  2311  2311 E ReflectUtils: invokeObject
+11-25 15:20:00.007  2311  2311 E ReflectUtils: java.lang.reflect.InvocationTargetException
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at java.lang.reflect.Method.invoke(Native Method)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at com.miui.clock.utils.ReflectUtils.invokeObject(ReflectUtils.java:31)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at com.miui.clock.utils.DataUtils.isAppInstalledForUser(DataUtils.java:341)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at com.miui.clock.utils.DataUtils.isHealthAppInstalled(DataUtils.java:326)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at com.miui.clock.classic.ClassicClockView.filterClassicClockInfo(ClassicClockView.java:178)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at com.miui.clock.classic.ClassicClockView.updateTime(ClassicClockView.java:316)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at com.miui.clock.MiuiClockController$1.run(MiuiClockController.java:155)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at android.os.Handler.handleCallback(Handler.java:942)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at android.os.Handler.dispatchMessage(Handler.java:99)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at android.os.Looper.loopOnce(Looper.java:211)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at android.os.Looper.loop(Looper.java:300)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at android.app.ActivityThread.main(ActivityThread.java:8348)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at java.lang.reflect.Method.invoke(Native Method)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:582)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:1028)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: Caused by: android.content.pm.PackageManager$NameNotFoundException: com.mi.health
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at android.app.ApplicationPackageManager.getPackageInfoAsUser(ApplicationPackageManager.java:254)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	at android.app.ApplicationPackageManager.getPackageInfoAsUser(ApplicationPackageManager.java:242)
+11-25 15:20:00.007  2311  2311 E ReflectUtils: 	... 15 more
+11-25 15:20:00.009  1485  1870 D AlarmManagerService: inside native alarm timerfd set Alarm Type = 2
+11-25 15:20:00.009  1485  1870 D AlarmManagerService: inside native alarm timerfd set Alarm Type = 3
+11-25 15:20:00.014  2345  2345 D ScreenView_Workspace: setCurrentScreenInner:0
+11-25 15:20:00.014  2345  2345 I Launcher.widget: onVisible null
+11-25 15:20:00.014  2345  2345 D MamlView: onResume
+11-25 15:20:00.016  2311  2311 E AnimationHelper: updateTime mToAod:false mHasNotification: false, mClockType: classic
+11-25 15:20:00.016  2311  2311 D KeyguardUpdateMonitor: handleTimeUpdate
+11-25 15:20:00.018  2345  2345 D MaMlHostView: onResume
+11-25 15:20:00.018  2345  2345 D Launcher.RecommendController: Don't request, folder recommend switch off
+11-25 15:20:00.018  2345  2345 D EventBus: No subscribers registered for event class com.miui.home.launcher.common.messages.CurrentScreenIdMessage
+11-25 15:20:00.018  2345  2345 D EventBus: No subscribers registered for event class org.greenrobot.eventbus.NoSubscriberEvent
+11-25 15:20:00.018  2345  2345 E BranchAllAppsIndicator: changedByBranch: callBack = null
+11-25 15:20:00.018  2345  2345 D Launcher.UserPresentAnimation: checkMissingIcon
+11-25 15:20:00.020  2345 18026 E ContentProviderBinder: WorkerTask interrupted
+11-25 15:20:00.021  1485  1917 I MiuiNetworkPolicy: updateUidState uid = 10244, uidState = 3
+11-25 15:20:00.021  1485  1917 I MiuiNetworkPolicyTrafficLimit: updateWhiteListUidForMobileTraffic uid=10244,add=true
+11-25 15:20:00.023  1485  1917 D MiuiNetworkPolicyTrafficLimit: updateWhiteListUidForMobileTraffic rst=true
+11-25 15:20:00.023  1485  1691 W libprocessgroup: Failed to open /dev/blkio//cgroup.procs: No such file or directory
+11-25 15:20:00.023 17375 17711 I LT_Backend: request(requestId=054b9e21-6939-46fb-984e-684d401c9580): ghbm
+11-25 15:20:00.024 17375 17711 D LT_Backend: request(requestId=054b9e21-6939-46fb-984e-684d401c9580): # ghbm@fa42aea4
+11-25 15:20:00.025  1485  5242 I SmartPower.com.miui.weather2/10244(586): idle->background(169895ms) R(content provider start ContentProviderRecord{2b62741 u0 com.miui.weather2/.providers.WeatherProvider}) adj=0.
+11-25 15:20:00.028   586 24799 D Wth2:ToolUtils: packageName: com.miui.home hasAccessProvider: true
+11-25 15:20:00.028   586 24799 D Wth2:WeatherProvider: WeatherProvider query match is:40
+11-25 15:20:00.028   586 24799 D Wth2:WeatherProvider: interfaceType=40:getActualWeatherData
+11-25 15:20:00.029  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:20:00.029   586 24798 D Wth2:ToolUtils: packageName: com.miui.home hasAccessProvider: true
+11-25 15:20:00.029   586 24798 D Wth2:WeatherProvider: WeatherProvider query match is:40
+11-25 15:20:00.029   586 24798 D Wth2:WeatherProvider: interfaceType=40:getActualWeatherData
+11-25 15:20:00.032  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:20:00.036   586 24799 D Wth2:WeatherProvider: queryOriginalWeatherData res getCount: 5
+11-25 15:20:00.038  1485  1989 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.038   586 24798 D Wth2:WeatherProvider: queryOriginalWeatherData res getCount: 5
+11-25 15:20:00.039  1485  6880 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.040   586 24798 D Wth2:ToolUtils: packageName: com.miui.weather2 hasAccessProvider: true
+11-25 15:20:00.040   586 24799 D Wth2:ToolUtils: packageName: com.miui.weather2 hasAccessProvider: true
+11-25 15:20:00.040   586 24798 D Wth2:WeatherProvider: WeatherProvider query match is:7
+11-25 15:20:00.040   586 24799 D Wth2:WeatherProvider: WeatherProvider query match is:7
+11-25 15:20:00.043  1485  6880 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.043  1485  1989 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.044 17375 28751 W BpBinder: Slow Binder: BpBinder transact took 60019 ms, interface=com.google.android.gms.droidguard.internal.IDroidGuardHandle, code=5 oneway=false
+11-25 15:20:00.048  1485  6880 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.049   586 24798 D Wth2:ToolUtils: packageName: com.miui.weather2 hasAccessProvider: true
+11-25 15:20:00.049   586 24798 D Wth2:WeatherProvider: WeatherProvider query match is:7
+11-25 15:20:00.050  1485  1989 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.051  1485  5242 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.051   586 24799 D Wth2:ToolUtils: packageName: com.miui.weather2 hasAccessProvider: true
+11-25 15:20:00.052   586 24799 D Wth2:WeatherProvider: WeatherProvider query match is:7
+11-25 15:20:00.053  1485  5242 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.055  1485  1989 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.055  1485  5242 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.056   586 24799 D Wth2:ToolUtils: packageName: com.miui.weather2 hasAccessProvider: true
+11-25 15:20:00.056   586 24799 D Wth2:WeatherProvider: WeatherProvider query match is:7
+11-25 15:20:00.056   586 24798 D Wth2:ToolUtils: packageName: com.miui.weather2 hasAccessProvider: true
+11-25 15:20:00.057   586 24798 D Wth2:WeatherProvider: WeatherProvider query match is:7
+11-25 15:20:00.057  1485  6880 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.060  1485  6880 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.061   586 24799 D Wth2:ToolUtils: packageName: com.miui.weather2 hasAccessProvider: true
+11-25 15:20:00.061   586 24799 D Wth2:WeatherProvider: WeatherProvider query match is:7
+11-25 15:20:00.061  1485  6880 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.061  1485  6880 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.063   665   665 D MiteeKeymaster: KmParamSet 122
+11-25 15:20:00.063   665   665 D MiteeKeymaster: legacy_enum_conversion 82
+11-25 15:20:00.063   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.063   665   665 D MiteeKeymaster: legacy_enum_conversion 82
+11-25 15:20:00.063   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.063   665   665 D MiteeKeymaster: legacy_enum_conversion 82
+11-25 15:20:00.063   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.063   665   665 D MiteeKeymaster: legacy_enum_conversion 82
+11-25 15:20:00.063   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.063   665   665 D MiteeKeymaster: legacy_enum_conversion 82
+11-25 15:20:00.063   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.063   665   665 D MiteeKeymaster: legacy_enum_conversion 82
+11-25 15:20:00.063   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.063   665   665 D MiteeKeymaster: legacy_enum_conversion 82
+11-25 15:20:00.063   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.063   665   665 D MiteeKeymaster_ipc: mitee_keymaster_call 226 0
+11-25 15:20:00.063  1485  5242 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.063   665   665 E MiteeKeymaster_ipc: Request: 74 Max size: 131072
+11-25 15:20:00.063   586 24799 D Wth2:ToolUtils: packageName: com.miui.weather2 hasAccessProvider: true
+11-25 15:20:00.063  1485  6880 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.063   586 24799 D Wth2:WeatherProvider: WeatherProvider query match is:7
+11-25 15:20:00.064   586 24798 D Wth2:ToolUtils: packageName: com.miui.weather2 hasAccessProvider: true
+11-25 15:20:00.064   586 24798 D Wth2:WeatherProvider: WeatherProvider query match is:7
+11-25 15:20:00.064  1485  6880 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.065  1485  6880 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.067  1485  6880 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.067   586 24798 D Wth2:ToolUtils: packageName: com.miui.weather2 hasAccessProvider: true
+11-25 15:20:00.067   586 24798 D Wth2:WeatherProvider: WeatherProvider query match is:7
+11-25 15:20:00.068  1485  6880 E AppOps  : Bad call made by uid 10244. Package "com.miui.weather2" does not belong to uid 10101.
+11-25 15:20:00.068   665   665 D MiteeKeymaster: kmBlob2hidlVec 176
+11-25 15:20:00.068   665   665 D MiteeKeymaster: kmParamSet2Hidl 213
+11-25 15:20:00.068   665   665 D MiteeKeymaster: legacy_enum_conversion 87
+11-25 15:20:00.068   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.068   665   665 D MiteeKeymaster: legacy_enum_conversion 87
+11-25 15:20:00.068   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.068   665   665 D MiteeKeymaster: legacy_enum_conversion 87
+11-25 15:20:00.068   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.068   665   665 D MiteeKeymaster: legacy_enum_conversion 87
+11-25 15:20:00.068   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.068   665   665 D MiteeKeymaster: legacy_enum_conversion 87
+11-25 15:20:00.068   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.068   665   665 D MiteeKeymaster: legacy_enum_conversion 87
+11-25 15:20:00.068   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.068   665   665 D MiteeKeymaster: legacy_enum_conversion 87
+11-25 15:20:00.068   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.068   665   665 D MiteeKeymaster: legacy_enum_conversion 87
+11-25 15:20:00.068   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.068   665   665 D MiteeKeymaster: legacy_enum_conversion 87
+11-25 15:20:00.068   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.068   665   665 D MiteeKeymaster: kmParamSet2Hidl 213
+11-25 15:20:00.068   665   665 D MiteeKeymaster: legacy_enum_conversion 87
+11-25 15:20:00.068   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.068   665   665 D MiteeKeymaster: legacy_enum_conversion 87
+11-25 15:20:00.068   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.068   665   665 D MiteeKeymaster: legacy_enum_conversion 102
+11-25 15:20:00.069   665   665 D MiteeKeymaster: KmParamSet 122
+11-25 15:20:00.069   665   665 D MiteeKeymaster: legacy_enum_conversion 82
+11-25 15:20:00.069   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.069   665   665 D MiteeKeymaster: legacy_enum_conversion 82
+11-25 15:20:00.069   665   665 D MiteeKeymaster: typeFromTag 59
+11-25 15:20:00.069   665   665 D MiteeKeymaster_ipc: mitee_keymaster_call 226 64
+11-25 15:20:00.069   665   665 E MiteeKeymaster_ipc: Request: 426 Max size: 131072
+11-25 15:20:00.077   665   665 D MiteeKeymaster: kmCertChain2Hidl 197
+11-25 15:20:00.077   665   665 D MiteeKeymaster: kmBlob2hidlVec 183
+11-25 15:20:00.077   665   665 D MiteeKeymaster: kmBlob2hidlVec 183
+11-25 15:20:00.077   665   665 D MiteeKeymaster: kmBlob2hidlVec 183
+11-25 15:20:00.077   665   665 D MiteeKeymaster: kmBlob2hidlVec 183
+11-25 15:20:00.077   665   665 D MiteeKeymaster: legacy_enum_conversion 102
+11-25 15:20:00.084  2345  2564 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:20:00.090  1485  6880 I SmartPower.com.android.remoteprovisioner/10280(1983): idle->background(88712ms) R(service create com.android.remoteprovisioner/.service.GenerateRkpKeyService) adj=0.
+11-25 15:20:00.090  1485  1691 W libprocessgroup: Failed to open /dev/blkio//cgroup.procs: No such file or directory
+11-25 15:20:00.092  1485  1917 I MiuiNetworkPolicy: updateUidState uid = 10280, uidState = 5
+11-25 15:20:00.098  1983  2057 I RemoteProvisioningService: Notify key generated ping for secLevel: 1
+11-25 15:20:00.103  1485  1917 I MiuiNetworkPolicy: updateUidState uid = 10280, uidState = 10
+11-25 15:20:00.103  1485  1917 I MiuiNetworkPolicy: updateUidState uid = 10280, uidState = 19
+11-25 15:20:00.105  1983  2057 W Binder  : Caught a RuntimeException from the binder stub implementation.
+11-25 15:20:00.105  1983  2057 W Binder  : java.lang.NullPointerException: Attempt to invoke interface method 'android.security.remoteprovisioning.AttestationPoolStatus android.security.remoteprovisioning.IRemoteProvisioning.getPoolStatus(long, int)' on a null object reference
+11-25 15:20:00.105  1983  2057 W Binder  : 	at com.android.remoteprovisioner.service.GenerateRkpKeyService$1.checkAndFillPool(GenerateRkpKeyService.java:109)
+11-25 15:20:00.105  1983  2057 W Binder  : 	at com.android.remoteprovisioner.service.GenerateRkpKeyService$1.notifyKeyGenerated(GenerateRkpKeyService.java:88)
+11-25 15:20:00.105  1983  2057 W Binder  : 	at android.security.IGenerateRkpKeyService$Stub.onTransact(IGenerateRkpKeyService.java:108)
+11-25 15:20:00.105  1983  2057 W Binder  : 	at android.os.Binder.execTransactInternal(Binder.java:1290)
+11-25 15:20:00.105  1983  2057 W Binder  : 	at android.os.Binder.execTransact(Binder.java:1249)
+11-25 15:20:00.120  2345  2345 D Launcher_WallpaperUtils: changeStatusBarMode:false
+11-25 15:20:00.120  2345  2493 D StatusBarController: handleMessage: flag 800000  disable true
+11-25 15:20:00.121   665   665 D MiteeKeymaster_ipc: mitee_keymaster_call 226 88
+11-25 15:20:00.121   665   665 E MiteeKeymaster_ipc: Request: 256 Max size: 131072
+11-25 15:20:00.122   665   665 D MiteeKeymaster: legacy_enum_conversion 102
+11-25 15:20:00.130 17375 28751 W Looper  : PerfMonitor longMsg : seq=238 plan=15:19:00.021 late=2ms wall=60107ms h=bvmf c=auso procState=-1
+11-25 15:20:00.131  6856  6869 I id.gms.unstable: This is sticky GC, maxfree is 8388608 minfree is 524288
+11-25 15:20:00.143   665   665 D MiteeKeymaster_ipc: mitee_keymaster_call 226 32
+11-25 15:20:00.143   665   665 E MiteeKeymaster_ipc: Request: 68 Max size: 131072
+11-25 15:20:00.144   665   665 D MiteeKeymaster: legacy_enum_conversion 102
+11-25 15:20:00.231  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 15:20:00.231  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:46
+11-25 15:20:00.249  6856  6869 I id.gms.unstable: This is non sticky GC, maxfree is 8388608 minfree is 524288
+11-25 15:20:00.249  6856  6869 I id.gms.unstable: Background concurrent copying GC freed 311205(11MB) AllocSpace objects, 1(24KB) LOS objects, 49% free, 4809KB/9618KB, paused 123us,99us total 116.023ms
+11-25 15:20:00.410  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 15:20:00.410  1341  1459 D connsyslogger: systemReady:1
+11-25 15:20:00.964   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 15:20:00.965   879   956 I libPerfCtl: xgfGetFPS pid:2345 fps:50
+11-25 15:20:00.965   879   956 I libPowerHal: [updateFPS] pid(2345) : 120 => 60
+11-25 15:20:00.965   879   978 I libPowerHal: [perfNotifyAppState] pack:com.miui.home, act:com.miui.home.launcher.Launcher, state:5, pid:2345, uid:10101, fps:60
+11-25 15:20:00.966   879   978 I UxUtility: notifyForegroundApp pack:com.miui.home, uid:10101
+11-25 15:20:00.966   879   978 I TouchUtility: notifyAppState error = NULL
+11-25 15:20:00.966   879   956 I libPerfCtl: xgfGetFPS pid:4738 fps:-1
+11-25 15:20:01.030 18037 18037 W ProcessState: Extra binder thread started, but 0 threads requested. Do not use *startThreadPool when zero threads are requested.
+11-25 15:20:01.046   948  1079 E surfaceflinger: == MALI DEBUG ===eglp_winsys_populate_image_templates ==12288
+11-25 15:20:01.099   598   598 I servicemanager: Could not find android.hardware.graphics.allocator.IAllocator/default in the VINTF manifest.
+11-25 15:20:01.101 18037 18037 E ion     : ioctl c0044901 failed with code -1: Invalid argument
+11-25 15:20:01.140   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 15:20:01.147   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 15:20:01.153  2311  2517 E gralloc4: Empty SMPTE 2094-40 data
+11-25 15:20:01.155   865  1410 I hwcomposer: [DRMDEV] (0) failed to waitNextVsync: -1  
+11-25 15:20:01.156   948   948 I BufferQueueProducer: [StatusBar#89](this:0xb400007516e13a30,id:-1,api:0,p:-1,c:948) queueBuffer: fps=12.77 dur=1566.29 max=1408.59 min=7.55
+11-25 15:20:01.157   865  1010 I hwcomposer: [HWCDisplay] [Display_0 (type:1)] fps:50.099377,dur:1976.07,max:1067.27,min:6.89  
+11-25 15:20:01.806  1201  1201 I thermal_repeater: [recvMdThermalInfo] ret=28, strLen=127,  2, 32767, -127, 0, 32767, 0
+11-25 15:20:01.965   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 15:20:01.965   879   956 I libPerfCtl: xgfGetFPS pid:2345 fps:-1
+11-25 15:20:01.965   879   956 I libPowerHal: [updateFPS] pid(2345) : 60 => -1
+11-25 15:20:01.966   879   978 I libPowerHal: [perfNotifyAppState] pack:com.miui.home, act:com.miui.home.launcher.Launcher, state:5, pid:2345, uid:10101, fps:-1
+11-25 15:20:01.967   879   978 I UxUtility: notifyForegroundApp pack:com.miui.home, uid:10101
+11-25 15:20:01.967   879   978 I TouchUtility: notifyAppState error = NULL
+11-25 15:20:01.967   879   956 I libPerfCtl: xgfGetFPS pid:4738 fps:-1
+11-25 15:20:02.194   876   876 W android.hardware.memtrack-service.mediatek: [memtrack] error to open /proc/ion/clients/clients_summary or /proc/dma_heap/stats
+11-25 15:20:02.222  1485  2190 D ProcessMemoryCleaner: Compact memory: com.nycdesk.app/10008(17905) state=hibernation adj=700 pri=111 usage=6 isKilled=false pss:55269 swap:193
+11-25 15:20:02.232  1485  2779 I NetworkAccelerateSwitchService: EVENT_RSSI_POLL. mRssiPoll=true
+11-25 15:20:02.233  1485  2779 I NetworkAccelerateSwitchService: getAverageWifiRssi:46
+11-25 15:20:02.250   653  5538 D StNfcHal: (#00EFF) Rx 6f 02 0f 11 20 00 a2 0a 08 06 0d 1f 08 e6 2b 51 ee e7 
+11-25 15:20:02.251  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 15:20:02.251  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 15:20:02.251  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x0012 
+11-25 15:20:02.390  1485  1918 D MiuiNM  : tcp fail rate reach: 100
+11-25 15:20:02.399  4638  5457 D TrafficManageService: onReceive: intent.action = com.android.server.action.NETWORK_STATS_UPDATED
+11-25 15:20:02.402  2034  2034 I WifiHAL : Get link layer stats
+11-25 15:20:02.403  2034  2034 I WifiHAL : GetLinkStatsCommand::create
+11-25 15:20:02.403  2034  2034 D android.hardware.wifi@1.0-service-lazy: WifiRequest::create vendor command to iface 32, vendor_id=0x1a11, subcmd=0x1200, res=0
+11-25 15:20:02.403  2034  2034 I android.hardware.wifi@1.0-service-lazy: WifiCommand::requestResponse err=-14
+11-25 15:20:02.403  2034  2034 I WifiHAL : wifi_get_link_stats: result=-1
+11-25 15:20:02.404  1485  1918 E WifiVendorHal: getWifiLinkLayerStats_1_5_Internal(l.1176) failed {.code = ERROR_UNKNOWN, .description = unknown}
+11-25 15:20:02.411  1341  1459 D connsyslogger: SD_LOG_ROOT is /data/debuglogger/connsyslog/fw.
+11-25 15:20:02.411  1341  1459 D connsyslogger: systemReady:1
+11-25 15:20:02.413  1485  9012 D MiuiNM  : invalid statsEntry
+11-25 15:20:02.413  1485  1918 E WifiScoreReportInjector: current network is in roaming environment
+11-25 15:20:02.507   653  5538 D StNfcHal: (#00F00) Rx 6f 02 27 11 20 00 a2 0a 02 06 0d 1f 08 e9 2b 52 c9 db a2 0a 06 06 0d 1a 08 e6 2b 52 c9 de a2 0a 
+11-25 15:20:02.507   653  5538 D StNfcHal: (#00F00) rx 07 06 0d 24 08 ec 2b 52 c9 e2 
+11-25 15:20:02.508  4473  5511 I libnfc_nci: [INFO:nfc_ncif.cc(663)] nfc_ncif_process_event - NFC received ntf gid:15
+11-25 15:20:02.508  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4362)] NfcStExtensions::StVsCallback : event = 0x82
+11-25 15:20:02.508  4473  5511 I libnfc_nci: [INFO:NfcStExtensions.cpp(4266)] NfcStExtensions::StHandleVsLogData : data_len=  0x002A 
+11-25 15:20:02.550   876   876 W android.hardware.memtrack-service.mediatek: [memtrack] error to open /proc/ion/clients/clients_summary or /proc/dma_heap/stats
+11-25 15:20:02.698   876   876 W android.hardware.memtrack-service.mediatek: [memtrack] error to open /proc/ion/clients/clients_summary or /proc/dma_heap/stats
+11-25 15:20:02.888 18037 18037 W RefBase : RefBase: Explicit destruction, weak count = 0 (in 0x7cfcdac650). Use sp<> to manage this object.
+11-25 15:20:02.895 18037 18037 D RefBase : #00 pc 00000000000ff7d8  /apex/com.android.runtime/lib64/bionic/libc.so (__cxa_finalize+280)
+11-25 15:20:02.895 18037 18037 D RefBase : #01 pc 00000000000f1bf8  /apex/com.android.runtime/lib64/bionic/libc.so (exit+24)
+11-25 15:20:02.895 18037 18037 D RefBase : #02 pc 0000000000085244  /apex/com.android.runtime/lib64/bionic/libc.so (__libc_init+100)
+11-25 15:20:02.901  3066  3547 D com.android.bluetooth.ble.app.Q0: setScanedData: Name: nulladdress: 59:AD:14:6D:D1:24
+11-25 15:20:02.966   879   956 I libPerfCtl: xgfGetFPS pid:2311 fps:-1
+11-25 15:20:02.966   879   956 I libPerfCtl: xgfGetFPS pid:2345 fps:-1
+11-25 15:20:02.966   879   956 I libPerfCtl: xgfGetFPS pid:4738 fps:-1
+11-25 15:20:03.028  1485  1999 I SmartPower.com.miui.weather2/10244(586): background->idle(3002ms) R(content provider start ContentProviderRecord{2b62741 u0 com.miui.weather2/.providers.WeatherProvider}) adj=0.

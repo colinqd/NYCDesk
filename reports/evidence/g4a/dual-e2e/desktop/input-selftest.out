@@ -1,0 +1,18 @@
+srp_ok method=srp6a group=rfc5054-2048 role=client
+{"echo":{"kind":"MouseMove","seq":0,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":1,"x_norm":0,"y_norm":0,"x":0,"y":5000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":2,"x_norm":0,"y_norm":0,"x":0,"y":10000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":3,"x_norm":0,"y_norm":0,"x":5000,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":4,"x_norm":0,"y_norm":0,"x":5000,"y":5000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":5,"x_norm":0,"y_norm":0,"x":5000,"y":10000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":6,"x_norm":0,"y_norm":0,"x":10000,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":7,"x_norm":0,"y_norm":0,"x":10000,"y":5000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":8,"x_norm":0,"y_norm":0,"x":10000,"y":10000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":9,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":10,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":11,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":331,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":12,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":331,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":13,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":284,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":14,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":284,"modifiers":0,"display_id":0}}
+{"input_selftest":{"sent":15,"echoed":15,"mismatches":0,"scale":10000,"ok":true}}
+input_echo ok:true received=15 expected=15 mismatches=0

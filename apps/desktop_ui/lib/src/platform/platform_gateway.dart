@@ -11,5 +11,6 @@ PairingGateway createPlatformPairingGateway({String libraryName = 'nycdesk_ffi.d
   if (native == null) {
     return const NativeUnavailablePairingGateway();
   }
-  return FfiPairingGateway(native: native);
+  // 生产用可取消的常驻会话；老 DLL 缺少新符号时网关自动降级到一轮会话。
+  return FfiPairingGateway(native: native, persistentSession: true);
 }

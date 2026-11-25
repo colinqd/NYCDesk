@@ -2,8 +2,12 @@
 //
 // 设计要点与理由：
 //   * 上层只看到 media::VideoRenderer（viewer.hpp 的冻结契约），D3D11 句柄不出这一层；
-//   * 共享纹理用 NT 句柄（D3D11_RESOURCE_MISC_SHARED_NTHANDLE）并配 KEYEDMUTEX：
-//     展示端（Flutter/ANGLE）读、本端写，靠 key 0 的互斥避免读写撕裂；
+//   * 共享纹理用 legacy DXGI 共享句柄（D3D11_RESOURCE_MISC_SHARED）：
+//     Flutter/ANGLE 的 EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE 只能用
+//     ID3D11Device::OpenSharedResource 打开 legacy 句柄；NT 句柄（SHARED_NTHANDLE）
+//     会让引擎绑定空表面、显示黑屏。与 Flutter 官方 fvp 播放器同一共享模型。
+//     Present 后 Flush 提交 GPU 工作，让 ANGLE 看到新像素；同一 immediate context
+//     命令有序，无需 KEYEDMUTEX。
 //   * 本端**不做**任何回读：Present 里回读会把 UI 线程拖进 GPU 等待（viewer.hpp 纪律 2）。
 //     回读只在 tests 的探针里走 staging，属测试路径；
 //   * BGRA8 与 NV12 两条来源路径：解码器统一输出 NV12（decoder_mf.cpp:516），
@@ -64,10 +68,6 @@ float4 Psmain(VsOut input) : SV_Target {
 }
 )";
 
-// 等待共享纹理的超时（毫秒）。取 1ms：Present 不得因为对端恰好在读而卡住 UI。
-// 超时返回 Busy（status.hpp：链路好但这一侧暂时没资源，调用方下一帧再试）。
-constexpr DWORD kAcquireTimeoutMs = 1;
-
 class WinVideoRenderer final : public VideoRenderer {
  public:
   WinVideoRenderer() noexcept = default;
@@ -77,6 +77,18 @@ class WinVideoRenderer final : public VideoRenderer {
   WinVideoRenderer& operator=(const WinVideoRenderer&) = delete;
 
   void SetFlutterTextureId(std::uint64_t id) noexcept { flutter_texture_id_ = id; }
+
+  // W2.4 frame pump: Present 成功后由本渲染器同步通知上层（FFI event callback →
+  // Dart → Flutter 引擎 MarkTextureFrameAvailable）。不新建线程、不做回读。
+  void SetFrameReadyCallback(win::FrameReadyCallback callback, void* ctx) noexcept {
+    frame_ready_ = callback;
+    frame_ctx_ = ctx;
+  }
+  void NotifyFrameReady() const noexcept {
+    if (frame_ready_ != nullptr) {
+      frame_ready_(frame_ctx_, static_cast<std::int64_t>(flutter_texture_id_));
+    }
+  }
 
   Status Init(const RenderTarget& target) override {
     if (shutdown_) {
@@ -164,12 +176,8 @@ class WinVideoRenderer final : public VideoRenderer {
     if (FAILED(hr)) {
       return win::StatusFromHr(hr);
     }
-    hr = shared_mutex_->AcquireSync(0, 100);
-    if (FAILED(hr)) {
-      return win::StatusFromHr(hr);
-    }
+    // Same device + immediate context: commands are ordered, no keyed mutex.
     bundle_.context->CopyResource(staging.Get(), shared_.Get());
-    shared_mutex_->ReleaseSync(0);
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     hr = bundle_.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
@@ -213,26 +221,28 @@ class WinVideoRenderer final : public VideoRenderer {
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     desc.CPUAccessFlags = 0;
-    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+    // Use a legacy DXGI shared handle (D3D11_RESOURCE_MISC_SHARED), NOT an NT
+    // handle. Flutter/ANGLE opens GPU-surface external textures with
+    // ID3D11Device::OpenSharedResource (legacy) via
+    // EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE; an NT handle exported by
+    // CreateSharedHandle cannot be opened that way, so the engine binds an
+    // empty surface and shows black even though Present succeeds. This is the
+    // same sharing model Flutter's own fvp video player uses and is required
+    // for kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle to work.
+    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
 
     ComPtr<ID3D11Texture2D> texture;
     HRESULT hr = bundle_.device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
     if (FAILED(hr)) {
       return win::StatusFromHr(hr);
     }
-    ComPtr<IDXGIKeyedMutex> mutex;
-    hr = texture.As(&mutex);
-    if (FAILED(hr)) {
-      return win::StatusFromHr(hr);
-    }
-    ComPtr<IDXGIResource1> resource;
+    ComPtr<IDXGIResource> resource;
     hr = texture.As(&resource);
     if (FAILED(hr)) {
       return win::StatusFromHr(hr);
     }
     HANDLE handle = nullptr;
-    hr = resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr,
-                                      &handle);
+    hr = resource->GetSharedHandle(&handle);  // legacy shared handle
     if (FAILED(hr)) {
       return win::StatusFromHr(hr);
     }
@@ -244,7 +254,6 @@ class WinVideoRenderer final : public VideoRenderer {
     }
 
     shared_ = std::move(texture);
-    shared_mutex_ = std::move(mutex);
     shared_handle_ = handle;
     rtv_ = std::move(rtv);
     width_ = width;
@@ -278,18 +287,13 @@ class WinVideoRenderer final : public VideoRenderer {
     box.right = frame.width;
     box.bottom = frame.height;
     box.back = 1;
-    // 先更新私有纹理（普通资源，驱动走成熟路径），再在 keyed mutex 内拷进共享纹理。
+    // 先更新私有纹理（普通资源，驱动走成熟路径），再拷进共享纹理。
+    // Legacy shared texture on the same immediate context: no keyed mutex.
+    // Flush submits the GPU work so ANGLE/Flutter can observe the new pixels.
     bundle_.context->UpdateSubresource(upload_tex_.Get(), 0, &box, frame.data, frame.stride, 0);
-
-    const HRESULT hr = shared_mutex_->AcquireSync(0, kAcquireTimeoutMs);
-    if (hr == static_cast<HRESULT>(WAIT_TIMEOUT)) {
-      return Status::Busy;
-    }
-    if (FAILED(hr)) {
-      return win::StatusFromHr(hr);
-    }
     bundle_.context->CopySubresourceRegion(shared_.Get(), 0, 0, 0, 0, upload_tex_.Get(), 0, &box);
-    shared_mutex_->ReleaseSync(0);
+    bundle_.context->Flush();
+    NotifyFrameReady();
     return Status::Ok;
   }
 
@@ -340,13 +344,7 @@ class WinVideoRenderer final : public VideoRenderer {
     }
     bundle_.context->Unmap(uv_tex_.Get(), 0);
 
-    hr = shared_mutex_->AcquireSync(0, kAcquireTimeoutMs);
-    if (hr == static_cast<HRESULT>(WAIT_TIMEOUT)) {
-      return Status::Busy;
-    }
-    if (FAILED(hr)) {
-      return win::StatusFromHr(hr);
-    }
+    // Legacy shared texture on the same immediate context: no keyed mutex.
     D3D11_VIEWPORT viewport{};
     viewport.Width = static_cast<float>(frame.width);
     viewport.Height = static_cast<float>(frame.height);
@@ -366,7 +364,8 @@ class WinVideoRenderer final : public VideoRenderer {
     ID3D11ShaderResourceView* no_views[2] = {nullptr, nullptr};
     bundle_.context->PSSetShaderResources(0, 2, no_views);
     bundle_.context->OMSetRenderTargets(0, nullptr, nullptr);
-    shared_mutex_->ReleaseSync(0);
+    bundle_.context->Flush();  // submit GPU work so ANGLE sees the new pixels
+    NotifyFrameReady();
     return Status::Ok;
   }
 
@@ -512,7 +511,6 @@ class WinVideoRenderer final : public VideoRenderer {
     plane_height_ = 0;
     upload_tex_.Reset();
     rtv_.Reset();
-    shared_mutex_.Reset();
     shared_.Reset();
     if (shared_handle_ != nullptr) {
       ::CloseHandle(shared_handle_);
@@ -524,7 +522,6 @@ class WinVideoRenderer final : public VideoRenderer {
 
   win::DeviceBundle bundle_;
   ComPtr<ID3D11Texture2D> shared_;
-  ComPtr<IDXGIKeyedMutex> shared_mutex_;
   HANDLE shared_handle_{nullptr};
   ComPtr<ID3D11RenderTargetView> rtv_;
   ComPtr<ID3D11Texture2D> upload_tex_;
@@ -541,6 +538,8 @@ class WinVideoRenderer final : public VideoRenderer {
   std::uint16_t plane_width_{0};
   std::uint16_t plane_height_{0};
   std::uint64_t flutter_texture_id_{0};
+  win::FrameReadyCallback frame_ready_{nullptr};
+  void* frame_ctx_{nullptr};
   bool initialized_{false};
   bool shutdown_{false};
   bool pipeline_failed_{false};
@@ -570,6 +569,13 @@ Status CreateVideoRenderer(VideoRenderer** out) {
 namespace nycdesk {
 namespace media {
 namespace win {
+
+void SetRendererFrameReadyCallback(void* renderer, FrameReadyCallback callback, void* ctx) {
+  auto* self = dynamic_cast<detail::WinVideoRenderer*>(static_cast<VideoRenderer*>(renderer));
+  if (self != nullptr) {
+    self->SetFrameReadyCallback(callback, ctx);
+  }
+}
 
 std::uint64_t RendererSharedHandleForTest(VideoRenderer* renderer) noexcept {
   auto* self = dynamic_cast<detail::WinVideoRenderer*>(renderer);

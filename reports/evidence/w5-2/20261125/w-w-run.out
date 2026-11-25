@@ -1,0 +1,220 @@
+== W5.2 long-run direction=w-w minutes=30 tag=w5-2-w-w-20261125
+== E6 long-run tag=w5-2-w-w-20261125 minutes=30 capture=real-desktop
+== host port 64860 host_pid 21612
+  t=    0s host=   13.9MB client=   11.9MB fps= frames=
+  t=   30s host=  130.9MB client=   37.6MB fps= frames=
+  t=   60s host=  131.3MB client=   38.2MB fps= frames=
+  t=   90s host=  130.9MB client=   38.6MB fps=29.898505074746264 frames=1794
+  t=  120s host=  130.6MB client=   38.6MB fps=29.898505074746264 frames=1794
+  t=  150s host=  130.6MB client=   38.5MB fps=29.995000833194467 frames=3594
+  t=  180s host=  130.8MB client=   35.7MB fps=29.995000833194467 frames=3594
+  t=  210s host=  130.8MB client=   38.7MB fps=29.996000533262233 frames=5394
+  t=  240s host=  138.3MB client=   38.9MB fps=29.996000533262233 frames=5394
+  t=  270s host=  130.8MB client=   38.4MB fps=30.009664411637285 frames=7195
+  t=  300s host=  130.8MB client=   38.1MB fps=30.009664411637285 frames=7195
+  t=  330s host=    131MB client=   38.3MB fps=29.993001632952311 frames=8995
+  t=  360s host=    131MB client=   38.3MB fps=29.993001632952311 frames=8995
+  t=  390s host=  131.1MB client=   38.6MB fps=29.998500074996251 frames=10795
+  t=  420s host=    131MB client=   35.8MB fps=29.998500074996251 frames=10795
+  t=  450s host=    131MB client=   38.8MB fps=30.014165486209482 frames=12596
+  t=  480s host=    131MB client=   38.8MB fps=30.014165486209482 frames=12596
+  t=  510s host=    131MB client=   38.8MB fps=29.996500408285701 frames=14396
+  t=  540s host=  138.7MB client=   38.8MB fps=29.996500408285701 frames=14396
+  t=  570s host=  132.5MB client=   38.8MB fps=29.994001199760049 frames=16196
+  t=  600s host=    131MB client=   38.8MB fps=29.994001199760049 frames=16196
+  t=  630s host=    131MB client=   38.6MB fps=29.995500674898764 frames=17996
+  t=  660s host=    131MB client=   38.7MB fps=29.995500674898764 frames=17996
+  t=  690s host=    131MB client=   38.6MB fps=29.999500008333193 frames=19796
+  t=  720s host=    131MB client=   38.6MB fps=29.999500008333193 frames=19796
+  t=  750s host=  115.6MB client=   38.3MB fps=29.699010032998899 frames=21578
+  t=  780s host=  109.7MB client=   38.3MB fps=29.699010032998899 frames=21578
+  t=  810s host=  109.7MB client=   38.3MB fps=29.994001199760049 frames=23378
+  t=  840s host=  109.7MB client=   38.3MB fps=29.994001199760049 frames=23378
+  t=  870s host=  112.5MB client=   38.3MB fps=29.998500074996251 frames=25178
+  t=  900s host=  109.7MB client=   38.3MB fps=29.998500074996251 frames=25178
+  t=  930s host=  109.7MB client=   38.3MB fps=30.011164619819699 frames=26979
+  t=  960s host=  109.7MB client=   38.3MB fps=30.011164619819699 frames=26979
+  t=  990s host=  109.7MB client=   38.3MB fps=30 frames=28779
+  t= 1020s host=  109.7MB client=   38.3MB fps=30 frames=28779
+  t= 1050s host=  109.7MB client=   38.3MB fps=29.993001632952311 frames=30579
+  t= 1080s host=  109.7MB client=   38.3MB fps=29.993001632952311 frames=30579
+  t= 1110s host=  109.7MB client=   38.3MB fps=30.010664533759915 frames=32380
+  t= 1140s host=  109.7MB client=   38.3MB fps=30.010664533759915 frames=32380
+  t= 1170s host=  109.7MB client=   38.3MB fps=29.995000833194467 frames=34180
+  t= 1200s host=  109.7MB client=   38.3MB fps=29.995000833194467 frames=34180
+  t= 1230s host=  111.5MB client=   38.3MB fps=29.997000299970004 frames=35980
+  t= 1260s host=  109.7MB client=   38.3MB fps=29.997000299970004 frames=35980
+  t= 1290s host=  109.7MB client=   38.3MB fps=29.994501008148507 frames=37780
+  t= 1320s host=  109.7MB client=   38.3MB fps=29.994501008148507 frames=37780
+  t= 1350s host=  109.7MB client=   35.3MB fps=29.999000033332223 frames=39580
+  t= 1380s host=  109.7MB client=   38.3MB fps=29.999000033332223 frames=39580
+  t= 1410s host=  109.7MB client=   38.3MB fps=30.015165908371248 frames=41381
+  t= 1440s host=  109.7MB client=   38.3MB fps=30.015165908371248 frames=41381
+  t= 1470s host=  109.7MB client=   38.3MB fps=29.993501408028262 frames=43181
+  t= 1500s host=  109.7MB client=   38.3MB fps=29.993501408028262 frames=43181
+  t= 1530s host=  109.7MB client=   38.3MB fps=29.999500008333193 frames=44981
+  t= 1560s host=  109.7MB client=   38.3MB fps=29.999500008333193 frames=44981
+  t= 1590s host=  116.9MB client=   38.3MB fps=29.996500408285701 frames=46781
+  t= 1620s host=  109.7MB client=   38.3MB fps=29.996500408285701 frames=46781
+  t= 1650s host=  109.7MB client=   38.3MB fps=30.010164464366053 frames=48582
+  t= 1680s host=  109.7MB client=   38.3MB fps=30.010164464366053 frames=48582
+  t= 1710s host=  109.7MB client=   38.3MB fps=30 frames=50382
+  t= 1740s host=  109.7MB client=   38.3MB fps=30 frames=50382
+  t= 1770s host=  109.7MB client=   38.3MB fps=29.999500008333193 frames=52182
+  t= 1800s host=  109.7MB client=   38.3MB fps=29.999500008333193 frames=52182
+
+---- host stdout ----
+port=64860
+host_state capture_level=gdi capture_degraded=1 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-25T02:52:34.887Z","role":"host","capture_level":"gdi","degraded":1,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=gdi degraded=1 encoder=mf_software
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-25T03:22:34.722Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=53977 bytes=223996086 keyframes=1800
+{"event":"video.tx","timestamp":"2026-11-25T03:22:34.722Z","role":"host","frames":53977,"bytes":223996086,"keyframes":1800}
+log_summary event=video.tx role=host frames=53977 bytes=223996086 keyframes=1800
+{"event":"session.done","timestamp":"2026-11-25T03:22:34.722Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp
+---- host stderr ----
+host: 捕获级别 wgc 初始化失败（NotSupported）
+host: 捕获级别 dxgi 初始化失败（NotSupported）
+host: 捕获级别 wgc_window 初始化失败（InvalidArgument）
+host: 捕获降级 wgc → gdi
+host: 捕获失败（IoError），视频降级
+host: 捕获已恢复
+host: 已释放全部注入键（收到 Bye）
+---- client stdout ----
+video_progress elapsed_s=60.0 interval_frames=1794 interval_fps=29.9 frames_total=1794 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T02:53:34.705Z","role":"client","elapsed_s":60.003,"interval_frames":1794,"interval_fps":29.898505074746264,"frames_total":1794,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=60.003000 interval_frames=1794 interval_fps=29.898505 frames_total=1794 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=120.0 interval_frames=1800 interval_fps=30.0 frames_total=3594 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T02:54:34.714Z","role":"client","elapsed_s":120.01300000000001,"interval_frames":1800,"interval_fps":29.995000833194467,"frames_total":3594,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=120.013000 interval_frames=1800 interval_fps=29.995001 frames_total=3594 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=180.0 interval_frames=1800 interval_fps=30.0 frames_total=5394 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T02:55:34.723Z","role":"client","elapsed_s":180.02099999999999,"interval_frames":1800,"interval_fps":29.996000533262233,"frames_total":5394,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=180.021000 interval_frames=1800 interval_fps=29.996001 frames_total=5394 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=240.0 interval_frames=1801 interval_fps=30.0 frames_total=7195 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T02:56:34.737Z","role":"client","elapsed_s":240.035,"interval_frames":1801,"interval_fps":30.009664411637285,"frames_total":7195,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=240.035000 interval_frames=1801 interval_fps=30.009664 frames_total=7195 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=300.0 interval_frames=1800 interval_fps=30.0 frames_total=8995 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T02:57:34.751Z","role":"client","elapsed_s":300.04899999999998,"interval_frames":1800,"interval_fps":29.993001632952311,"frames_total":8995,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=300.049000 interval_frames=1800 interval_fps=29.993002 frames_total=8995 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=360.1 interval_frames=1800 interval_fps=30.0 frames_total=10795 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T02:58:34.753Z","role":"client","elapsed_s":360.05200000000002,"interval_frames":1800,"interval_fps":29.998500074996251,"frames_total":10795,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=360.052000 interval_frames=1800 interval_fps=29.998500 frames_total=10795 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=420.1 interval_frames=1801 interval_fps=30.0 frames_total=12596 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T02:59:34.759Z","role":"client","elapsed_s":420.05700000000002,"interval_frames":1801,"interval_fps":30.014165486209482,"frames_total":12596,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=420.057000 interval_frames=1801 interval_fps=30.014165 frames_total=12596 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=480.1 interval_frames=1800 interval_fps=30.0 frames_total=14396 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:00:34.766Z","role":"client","elapsed_s":480.06400000000002,"interval_frames":1800,"interval_fps":29.996500408285701,"frames_total":14396,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=480.064000 interval_frames=1800 interval_fps=29.996500 frames_total=14396 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=540.1 interval_frames=1800 interval_fps=30.0 frames_total=16196 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:01:34.778Z","role":"client","elapsed_s":540.07600000000002,"interval_frames":1800,"interval_fps":29.994001199760049,"frames_total":16196,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=540.076000 interval_frames=1800 interval_fps=29.994001 frames_total=16196 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=600.1 interval_frames=1800 interval_fps=30.0 frames_total=17996 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:02:34.787Z","role":"client","elapsed_s":600.08500000000004,"interval_frames":1800,"interval_fps":29.995500674898764,"frames_total":17996,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=600.085000 interval_frames=1800 interval_fps=29.995501 frames_total=17996 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=660.1 interval_frames=1800 interval_fps=30.0 frames_total=19796 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:03:34.788Z","role":"client","elapsed_s":660.08600000000001,"interval_frames":1800,"interval_fps":29.999500008333193,"frames_total":19796,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=660.086000 interval_frames=1800 interval_fps=29.999500 frames_total=19796 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=720.1 interval_frames=1782 interval_fps=29.7 frames_total=21578 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:04:34.790Z","role":"client","elapsed_s":720.08799999999997,"interval_frames":1782,"interval_fps":29.699010032998899,"frames_total":21578,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=720.088000 interval_frames=1782 interval_fps=29.699010 frames_total=21578 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=780.1 interval_frames=1800 interval_fps=30.0 frames_total=23378 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:05:34.802Z","role":"client","elapsed_s":780.10000000000002,"interval_frames":1800,"interval_fps":29.994001199760049,"frames_total":23378,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=780.100000 interval_frames=1800 interval_fps=29.994001 frames_total=23378 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=840.1 interval_frames=1800 interval_fps=30.0 frames_total=25178 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:06:34.805Z","role":"client","elapsed_s":840.10299999999995,"interval_frames":1800,"interval_fps":29.998500074996251,"frames_total":25178,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=840.103000 interval_frames=1800 interval_fps=29.998500 frames_total=25178 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=900.1 interval_frames=1801 interval_fps=30.0 frames_total=26979 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:07:34.816Z","role":"client","elapsed_s":900.11400000000003,"interval_frames":1801,"interval_fps":30.011164619819699,"frames_total":26979,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=900.114000 interval_frames=1801 interval_fps=30.011165 frames_total=26979 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=960.1 interval_frames=1800 interval_fps=30.0 frames_total=28779 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:08:34.816Z","role":"client","elapsed_s":960.11400000000003,"interval_frames":1800,"interval_fps":30,"frames_total":28779,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=960.114000 interval_frames=1800 interval_fps=30.000000 frames_total=28779 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1020.1 interval_frames=1800 interval_fps=30.0 frames_total=30579 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:09:34.830Z","role":"client","elapsed_s":1020.128,"interval_frames":1800,"interval_fps":29.993001632952311,"frames_total":30579,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1020.128000 interval_frames=1800 interval_fps=29.993002 frames_total=30579 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1080.1 interval_frames=1801 interval_fps=30.0 frames_total=32380 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:10:34.842Z","role":"client","elapsed_s":1080.1400000000001,"interval_frames":1801,"interval_fps":30.010664533759915,"frames_total":32380,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1080.140000 interval_frames=1801 interval_fps=30.010665 frames_total=32380 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1140.2 interval_frames=1800 interval_fps=30.0 frames_total=34180 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:11:34.852Z","role":"client","elapsed_s":1140.1500000000001,"interval_frames":1800,"interval_fps":29.995000833194467,"frames_total":34180,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1140.150000 interval_frames=1800 interval_fps=29.995001 frames_total=34180 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1200.2 interval_frames=1800 interval_fps=30.0 frames_total=35980 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:12:34.858Z","role":"client","elapsed_s":1200.1559999999999,"interval_frames":1800,"interval_fps":29.997000299970004,"frames_total":35980,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1200.156000 interval_frames=1800 interval_fps=29.997000 frames_total=35980 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1260.2 interval_frames=1800 interval_fps=30.0 frames_total=37780 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:13:34.869Z","role":"client","elapsed_s":1260.1669999999999,"interval_frames":1800,"interval_fps":29.994501008148507,"frames_total":37780,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1260.167000 interval_frames=1800 interval_fps=29.994501 frames_total=37780 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1320.2 interval_frames=1800 interval_fps=30.0 frames_total=39580 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:14:34.871Z","role":"client","elapsed_s":1320.1690000000001,"interval_frames":1800,"interval_fps":29.999000033332223,"frames_total":39580,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1320.169000 interval_frames=1800 interval_fps=29.999000 frames_total=39580 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1380.2 interval_frames=1801 interval_fps=30.0 frames_total=41381 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:15:34.873Z","role":"client","elapsed_s":1380.172,"interval_frames":1801,"interval_fps":30.015165908371248,"frames_total":41381,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1380.172000 interval_frames=1801 interval_fps=30.015166 frames_total=41381 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1440.2 interval_frames=1800 interval_fps=30.0 frames_total=43181 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:16:34.887Z","role":"client","elapsed_s":1440.1849999999999,"interval_frames":1800,"interval_fps":29.993501408028262,"frames_total":43181,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1440.185000 interval_frames=1800 interval_fps=29.993501 frames_total=43181 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1500.2 interval_frames=1800 interval_fps=30.0 frames_total=44981 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:17:34.888Z","role":"client","elapsed_s":1500.1859999999999,"interval_frames":1800,"interval_fps":29.999500008333193,"frames_total":44981,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1500.186000 interval_frames=1800 interval_fps=29.999500 frames_total=44981 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1560.2 interval_frames=1800 interval_fps=30.0 frames_total=46781 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:18:34.895Z","role":"client","elapsed_s":1560.193,"interval_frames":1800,"interval_fps":29.996500408285701,"frames_total":46781,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1560.193000 interval_frames=1800 interval_fps=29.996500 frames_total=46781 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1620.2 interval_frames=1801 interval_fps=30.0 frames_total=48582 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:19:34.908Z","role":"client","elapsed_s":1620.2059999999999,"interval_frames":1801,"interval_fps":30.010164464366053,"frames_total":48582,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1620.206000 interval_frames=1801 interval_fps=30.010164 frames_total=48582 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1680.2 interval_frames=1800 interval_fps=30.0 frames_total=50382 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:20:34.908Z","role":"client","elapsed_s":1680.2059999999999,"interval_frames":1800,"interval_fps":30,"frames_total":50382,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1680.206000 interval_frames=1800 interval_fps=30.000000 frames_total=50382 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=1740.2 interval_frames=1800 interval_fps=30.0 frames_total=52182 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-25T03:21:34.909Z","role":"client","elapsed_s":1740.2070000000001,"interval_frames":1800,"interval_fps":29.999500008333193,"frames_total":52182,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=1740.207000 interval_frames=1800 interval_fps=29.999500 frames_total=52182 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_rx frames=53976 bytes=223995919 fps=30.0 keyframes=1800 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.rx","timestamp":"2026-11-25T03:22:34.721Z","role":"client","transport":"tcp","elapsed_s":1800.02,"frames":53976,"bytes":223995919,"fps":29.986333485183497,"keyframes":1800,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"timeouts":0}
+log_summary event=video.rx role=client transport=tcp elapsed_s=1800.020000 frames=53976 bytes=223995919 fps=29.986333 keyframes=1800 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 timeouts=0
+{"event":"session.done","timestamp":"2026-11-25T03:22:35.028Z","role":"client","transport":"tcp","frames":53976,"decode_errors":0}
+log_summary event=session.done role=client transport=tcp frames=53976 decode_errors=0
+---- client stderr ----
+client: 到达接收时长上限（已收 53976 帧）
+
+---- summary ----
+client_exit=0 host_exit=0 host_exited_naturally=True host_exit_early=False
+video_tx_frames=53977 video_rx_frames=53976 overall_fps=29.986333485183497
+interval_fps_p05=29.9930016329523 steady_intervals=28
+host_rss_drift_pct=5.64 client_rss_drift_pct=1.83
+dropped=0 decode_errors=0 assemble_errors=0 reconnects=0/0
+rx_bytes=223995919 avg_kbps=995.5 send_queue_bytes=0 rx_queue_messages=0 rtt_p50_us= rtt_p95_us=
+capture_level=gdi capture_degraded=1 input_applied=1 input_rejected=0 input_dropped_stale=0
+error_rate_pct=0 structured_events=progress:29 rx:True tx:True
+evidence_dir=D:\MyProg\NYCDesk\reports\evidence\p1-longrun\w5-2-w-w-20261125
+metrics_json=D:\MyProg\NYCDesk\reports\evidence\p1-longrun\w5-2-w-w-20261125\metrics.json
+PASS  client_exit_0  exit=0
+PASS  client_reported_video_rx  no video.rx event = killed externally or crashed
+PASS  structured_progress_events  progress=29
+PASS  host_exited_on_bye  
+PASS  host_exit_0  host_exit=0
+PASS  frames_ge_90pct  frames=53976 expected=54000
+PASS  fps_p05_ge_20  p05=29.9930016329523
+FAIL  host_rss_drift_lt_5pct  drift=5.64%
+PASS  client_rss_drift_lt_5pct  drift=1.83%
+PASS  decode_errors_0  decode_errors=0
+PASS  assemble_errors_0  assemble_errors=0
+PASS  no_reconnect_storm  reconnects=0
+PASS  host_reported_video_tx  video_tx=53977
+
+RESULT: 1 FAILED
+
+[PASS] client_exit_0: client_exit=0
+[PASS] host_exit_0: host_exit=0
+[PASS] elapsed_ge_required: elapsed_s=1800.02 required=1800
+[PASS] frames_ge_32400: frames_rx=53976 required=32400
+[PASS] last5_fps_ge_18: last5_min=29.9965004082857 samples=29.9995000083332,29.9965004082857,30.0101644643661,30,29.9995000083332
+[FAIL] host_rss_drift_lt_5pct: drift=5.64%
+[PASS] client_rss_drift_lt_5pct: drift=1.83%
+[FAIL] no_unreleased_keys: input_applied=1 input_rejected=0
+[PASS] no_reconnect_storm: reconnects=0
+
+RESULT: 2 FAILED（摘要 D:\MyProg\NYCDesk\reports\evidence\w5-2\20261125）

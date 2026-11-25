@@ -841,3 +841,102 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
   - 证据：`reports/evidence/{w2-1,w2-2,w2-3,w2-4,w3,w4}/2026112{5}/`（均五段 README + 原始输出 + git 元信息）。
 - **仍然红/未闭环（不写成通过）**：纹理上屏 `PARTIAL`（缺 `TextureRegistrar`+`OpenSharedResource1`）；W2.2 真实 `SendInput` 投递本会话不可用（`REAL_RAW_INPUT=SKIPPED`）；W3 真实 X11/VA-API/XTest `DEFERRED`；W4.3 `BLOCKED-EXTERNAL`（D-052）、W4.4 HIL `DEFERRED`；`tls_loopback` 本会话受主机密钥容器策略限制（W1.6b §4 有解法）；`apps/android/app` 未进边界门禁统计（key 为 `apps/android/android`）。
 - **纪律**：全程未执行任何 git 写操作；`protocol/**`、`*_gen.*`、`coord/**` 正文（仅本状态文件按流程追加）均未改动；`.gitignore` 未改。
+
+## 51. 2026-11-25 13:26 W5 收尾复核（门禁 5/5 + STATUS 同步）
+
+- **范围**：承接 `DOC/spec/w5-acceptance/tasks.md` 收尾三项；不执行 git 写操作，不改 `protocol/**`，不改 `tools/ci/rules.toml` 阈值。
+- **门禁实测**：`python tools/ci/runall.py` rc=0，5/5 PASS —— dup `ratio=0.017321`（5331/307770，abs 上限 5500）、boundary `files=26 violations=0`、contract `checks=28 files=11 schema_rev=3`、secret `files=246 leaks=0`、metrics `reuse=0.7617 ≥ 0.6`。`--selftest` **17/17 DETECTED**；`gen --check` 12 文件 up to date（schema_rev=3 / 23 消息 / 17 错误码）；`go test ./... -count=1` 全绿（含 e2e 与 qa 包）。
+- **产物变化**：门禁重写 `reports/stage-b-metrics.md`，`tools` 行由 36 文件 / 5835 token 变为 38 文件 / 6233 token，其余分区不变；与 §50 记录的 dup 增量来源一致。
+- **文档同步**：`DOC/STATUS.md` 的 `as_of` 改为 2026-11-25；§1 门禁行与 §2 当期数字改为本次实测值；修复 Windows 原生行尾部一段重复文本；§3 第 4 条 P0.7 的证据指向更正为本文 §41，并补第 5/6 条记录 W2–W4 首轮与 W5 收尾状态。`DOC/spec/w5-acceptance/tasks.md` 收尾前两项勾选。
+- **仍未闭环（不写成通过）**：W5.2 `W↔W` 长稳 host RSS 5.64% > 5% 判 FAIL（其余 8 项 PASS，见 `reports/g4-longrun-w-w.md`）；跨平台 5 方向 `DEFERRED`；纹理上屏 `PARTIAL`；R-10 `pin_store`/TOFU 生产接线缺卡；W4.3 `BLOCKED-EXTERNAL`（D-052）；W4.4 真机 `DEFERRED`。
+- **待用户决策**：仅 W5 批次仍未提交（W5.1–W5.3 脚本/报告/打包/证据、本轮 STATUS/状态板同步与门禁重算的 metrics 报告）；此前 P0.7（`1f1183b`）与 W1–W4 批次（`cf7c5b8`/`a68071b`/`4e40ffa`/`4b2da5a`/`cf3527b`/`b04c36f`）均已提交。远端 `origin` 存在，W5 提交与推送均需用户单独批准；本节点未执行任何 git 写操作。
+
+## 52. 2026-11-25 14:07 W5.2 长稳 RSS 尖峰根因排查
+
+- **范围**：用户指令「先排查长稳 RSS 尖峰的根因」。不改 `tools/ci/rules.toml`、不改产品代码、不把 FAIL 改成 PASS；原始 30 分钟证据不覆盖、不重判。
+- **原始证据复核**：判据取 `WorkingSet64`（`longrun-video.ps1:108-114`）且用「峰值 − t≥60 s 首个稳态样本」（`:369-382`）。原长稳首样本 131.3 MB，仅 t=240（138.3）与 t=540（138.7）两个孤立点超基线约 7 MB → 5.64%；t=780 起 109.7 MB，末值比基线低 16.45%；尖峰时帧率/error/reconnect 全部正常。
+- **定向诊断**：新增 `reports/evidence/w5-2-rss-diagnostic/20261125/diagnose_rss.ps1`，15 分钟同口径启动、同时采样工作集与 `PrivateMemorySize64`，tag=`rss-diag-20261125-1350`（HEAD `b04c36f`，client exit 0）。宿主私有字节 196.4→196.2 MB（漂移 **0.0%**），工作集 133.8→134.1 MB 后在 t=690 s 被一次性裁剪 21.2 MB 至 112.9 MB；原长稳 t=720→780 s 出现同量级裁剪（−21.3 MB）。诊断中 t=240/540 无尖峰；捕获降级全部在 0–1 s 启动阶段，诊断期无运行时捕获失败。该运行 stderr 因控制台代码页解码中文乱码，时间戳与 ASCII 错误码可读，语义按 `host_runner.cpp:184-190` 还原。
+- **代码路径**：运行时捕获失败只记录并跳帧（`host_runner.cpp:374-393`），不重建后端；GDI 表面尺寸不变时复用同一 DIB（`capture_gdi.cpp:63-65,114-142`）；编码器输入 sample 仅尺寸变化时重建（`encoder_mf.cpp:265-291`）。启动降级与那次失败/恢复均不产生新的持久分配。
+- **结论**：根因是「工作集口径 + 单样本峰值判据」放大 OS 页面驻留量抖动，**不是内存泄漏**。`g4-longrun-w-w.md` §4.1 的「GDI 降级瞬时分配尖峰」推测已追加修正说明；判定仍 FAIL。是否改判据口径（私有字节 / 中位数 / 豁免重跑）须 lead/评审裁定，本节点不改。
+- **交付**：`reports/g4-longrun-rss-rootcause.md`（五段式根因报告）、诊断脚本与证据目录、`DOC/STATUS.md` 与 `g4-longrun-w-w.md` 的追加说明；未执行 git 写操作。
+## 53. 2026-11-25 14:30 G4A 界面优先批次（用户优先级重排）
+
+- **范围**：用户新指令——① Android 主控界面+功能优先、被控端仅留图标暂不开发；② Win 桌面界面优先、先跑起来再优化内容。按此重排方案（方案文档新增 §0b，status 改 `active-priority-reordered`）并执行两端界面首批工作包。改 `apps/android/**`、`DOC/STATUS.md`、方案文档、coord 本文件；**不改** `protocol/**`、`tools/ci/rules.toml`、不执行 git 写。
+- **Android 主控界面已落**：新增 `MainActivity.kt`（深色 Material 壳、主控/被控 tab、连接表单校验、会话展示、断开、界面预览）与 `view/InputPadView.kt`（触摸坐标经 `InputMapper.normalizePair` 归一化 0..10000，ReleaseAll 语义）；Manifest 注册 MainActivity 为 LAUNCHER。被控端仅置灰相机图标 + "暂未开发（本轮仅保留入口图标）"，零捕获/注入代码。
+- **验证（真机实测）**：`assembleDebug` SUCCESS（APK 810,721 B）；`testDebugUnitTest` SUCCESS；`build-apk.ps1` 产出 APK，`sha256=f868340212bed03e275c9d2548e0c0339aa3ed3d80b009fdc637f312e695435e`。单条 adb 会话 connect→install(Success)→am start（topResumedActivity=com.nycdesk.app/.MainActivity，无 FATAL）；冷启动/被控tab/会话预览/输入板四屏截图归档 `reports/evidence/g4a/20261125/screens/`，输入板 tap 后读数变为"已释放（ReleaseAll）"。
+- **Win 桌面可运行**：`flutter build windows --debug` 成功（exe 1,026,560 B）；启动后 Dart VM service 正常监听、进程存活。GUI 窗口随无人值守会话结束关闭（环境限制，未留桌面截图），不影响"可运行"结论。
+- **已推翻旧口径**：`W4.4 DEFERRED`（无 adb 设备）——真机 Redmi K40 在线于 `192.168.110.7:5555`；`W4.3 BLOCKED-EXTERNAL`（D-052）——D-052 实为未验证项口径，注入只在被控端需要，不挡主控端。已同步 `DOC/STATUS.md` Android 行。
+- **边界/未记绿**：界面演示不加载原生库、不发包，"模拟/未建立连接"字样界面显式标注；真实连接/解码/注入属后续内容阶段；真机五段 e2e (G4A-C) 与其余 4 方向未执行、不记绿。Flutter Android 壳（D-057）本轮不采用。
+- **交付**：方案文档 §0b、两端界面代码、APK+hash、四屏真机证据+五段 README、`DOC/STATUS.md` §1/§3 与本文 §53；未执行任何 git 写操作。
+
+## 54. 2026-11-25 14:55 G4A 双轨并行批次（win-agent + android-agent）
+
+- **组织**：用户令两智能体并行——`win-agent` 做桌面内容、`android-agent` 做 Android 主控功能，团队 `nycdesk-dual-track`，lead 统一收口。文件所有权互斥：win 白名单 `apps/desktop_ui/**`+`native/ffi/**`+`native/win_media/**`+`packaging/windows/**`+`docs/desktop-ffi-v1.md`；android 白名单 `apps/android/**`+`packaging/android/**`。两者均禁写 DOC/coord/protocol/tools/ci/.github 与 git 写。
+- **Win 轨**：新增 `native_texture_bridge.{h,cpp}`（D3D11 CreateDevice+OpenSharedResource1+D3d11Texture2D GPU surface+Dxgi 回退+MethodChannel 注册/注销），`FfiPairingGateway` 引擎纹理 id + 常驻 + 错误宽限；FFI v1.1.0/ABI 0x00010001、新增 `nycdesk_connect_persistent` 与 cancel 检查点；portable/MSIX 含 DLL。验证：flutter analyze 0、test 21/21、build windows 成功、lifecycle 四步 PASS、门禁 5/5。
+- **Android 轨**：新增纯 Kotlin `protocol/{Json,Msg}`+`net/{Framing,TlsPin,SignalingClient,SessionClient}`，TLS1.3+SPKI pin（devcert）+ping/lookup+P2P `session.input`；修复 UI 线程写 socket 崩溃（inputExecutor）。验证：assembleDebug、JVM 21/21；真机 Redmi K40 实证 signaling `tls_session remote=192.168.110.7 ver=1.3`+`lookup device=android-verify`，host `input_stats applied=1 ... release_all=1`+`session.done transport=tcp`；错 pin 如实报 TLS_PIN_MISMATCH。被控端仍仅图标。APK 857,813 B。
+- **lead 独立复验**：Flutter 21/21、Android 21/21 复跑一致；`python tools/ci/runall.py` 5/5 PASS（dup 5331/322437=1.65%、boundary 0/26、contract 28、secret 0/248、metrics reuse 0.7634）；改动均在白名单内、无越界。
+- **不记绿**：Win 逐帧 MarkTextureFrameAvailable 未接（真正上屏未在无人值守证明）；Android 画面解码（MediaCodec+媒体通道）、会话层 SRP、按键/滚轮输入未做；真机五段 e2e 与其余 4 方向 DEFERRED；Win 构建需 `env -u HTTPS_PROXY -u https_proxy ...` 绕开 MSB6001。
+- **待裁决**：媒体通道承载/加密方式（UDP/DTLS？bit3 Encrypted？）、native 是否需导出 JNI 帧解封装、被控端 register 须上报 LAN IP（非 127.0.0.1，否则手机连回自身）、真实被控端是否强制 SRP-6a、生产 PKI pin 下发。均为后续内容阶段，未擅自开工。
+- **交付**：两轨代码 + G4A 功能证据 `reports/evidence/g4a/android/` + `DOC/STATUS.md` §1/§3 同步 + 本条。全程未执行 git 写操作；W5 与 G4A 批次仍未提交，提交/推送需用户单独批准。
+
+## 55. 2026-11-25 15:30 画面最后一环达成（Android 真机上屏 + Win Present 接线）
+
+- **Android 画面真正上屏（真机证明，此前一直 PARTIAL 的核心目标首次达成）**：按 media-researcher #18 规格（media-decision.md）在同 socket 首字节分流（0x02 媒体/0x7B JSON）、20B 头重组（按 frag_total，不读 EndOfFrame）、MediaCodec video/avc 直出 Surface；新增 media/{MediaHeader,VideoFrameAssembler,VideoDecoder}.kt + 单测。真机 host `--video --stimulus-bmp` 实发 `video_tx frames=271 bytes=1124195 keyframes=10`，App 截图显示 stimulus 图案（红/绿/蓝色块+"NYC"+渐变）、元信息"画面已上屏 · 收帧 270 · 丢弃 0"，PARTIAL 撤销。证据 `reports/evidence/g4a/android/{media-e2e-final.png,media-e2e-after.png,host-media2.log}`。JVM 34/34。
+- **Win 解码帧→FFI 纹理 Present 接线（Task #29/#30）**：`ClientConfig.on_decoded_frame`（client_runner.hpp:56，默认空、CLI 零影响）→ `drain_decoded` 回调（cpp:243-247，try/catch 吞异常）→ FFI lambda 以 `weak_ptr<State>`+`shared_ptr<renderer>` 副本规避竞态，`nycdesk_ffi.cpp:293 renderer->Present(frame)`；ABI v1.2.0。build_win_media /W4 /WX 零告警、CTest 32/32、flutter build 成功。GUI 画面目测需交互式桌面（无人值守窗口关闭），未伪造。
+- **lead 独立核验**：CTest 32/32、Android 34/34、Flutter 25/25、门禁 5/5（dup 0.0159、boundary 0、contract 28、secret 0、metrics 0.7624）；截图经图像工具确认真实视频图案非占位；一次 CTest 瞬时失败系与 build_win_media 并发重建中间态，单独复跑与终跑均 PASS。两轨写入均在白名单内、无越界、无 git 写。
+- **不记绿/存疑**：Win 画面交互式目测未做；生产 PKI pin 下发；UDP 残留常量、version doc=1 vs 代码 2、Encrypted 启用、keyframe_request native 未接线、SRP 是否对信令强制、H265、120ms 超时 WiFi 适配——均列 media-decision.md §7，不阻塞第一版。真机五段 e2e 与其余 4 方向仍 DEFERRED。
+- **交付**：`DOC/STATUS.md` §1 Android 行改 ✅、Flutter 行与 §3 第 7 条同步；全程未执行 git 写操作；W5+G4A 批次仍未提交，提交/推送需用户单独批准。
+
+## 56. 2026-11-25 16:36 Win 交互式桌面目测补齐并通过（黑屏两处根因修复）
+
+- **范围**：用户指令「继续把 Win 交互式桌面目测补上」。此前 §55 记「代码已通、GUI 目测需交互式桌面（无人值守窗口关闭，未伪造）」，本节点在真实交互式桌面完成目测并独立复核。不改协议/tools/ci/.github；不执行 git 写。
+- **图像证据核验（lead 用图像工具逐张看）**：`reports/evidence/g4a/win-desktop/fixed-04.png`（16:32）、`fixed-05.png`/`fixed-06.png`（16:36）三张不同时间点截图，左侧 NYCDesk 会话窗口**视频区稳定显示 stimulus 图案**（渐变底 + 红/绿/蓝色块 + "NYC" 字样），会话页状态 `127.0.0.1:47778 · TLS 已协商 · pin 已校验 · 会话运行中 · 原生纹理已注册`；非黑屏、非占位图。此前 auto-10.png（15:52）视频区纯黑的缺陷已不复现。
+- **两处根因与修复（win-agent Task #31，lead 核验代码在位）**：
+  1. **共享纹理句柄不兼容**：`native/win_media/render_win.cpp` 原用 `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` + KEYEDMUTEX 导出 NT 句柄，Flutter/ANGLE 走 legacy `ID3D11Device::OpenSharedResource` 打不开（日志 `Binding D3D surface failed`），纹理注册成功但画面纯黑。改为 `D3D11_RESOURCE_MISC_SHARED` legacy DXGI 句柄（`render_win.cpp:224/232`），Present 后 `context->Flush()` 提交 GPU 工作（`:295/367`）；`apps/desktop_ui/windows/runner/native_texture_bridge.cpp` 用 `OpenSharedResource`（`:163`）打开、descriptor 交 legacy 句柄给 ANGLE（`:183/188`）；KEYEDMUTEX/Acquire/ReleaseSync 全移除。
+  2. **persistent 会话未进收帧分支**：`native/ffi/nycdesk_ffi.cpp` 的 `nycdesk_connect_persistent` 未设 `config.receive_sec`，`client_runner` 因 `frames=0 && receive_sec=0` 落入 Input 回声模式，不走 `RunVideoClient`，`on_decoded_frame` 回调无触发源。补 `config.receive_sec = timeout_ms/1000u`，为 0 取 1（`:268-270`）。
+- **lead 独立复验（不依赖 win-agent 自报）**：`flutter analyze` No issues；`flutter test` **25/25**；`ctest --test-dir build/native` **32/32**（含 all_suites）；`build_win_media.sh`（env -u 代理）零告警、静态库与探针可执行文件就位；`flutter build windows --debug` 成功；`python tools/ci/runall.py` **5/5**（dup 0.015912 threshold 0.03 / boundary 0 / contract 28 / secret 0 / metrics reuse 0.7636）。三处修复代码经 grep 逐条确认在位、无 DIAG 残留日志。
+- **结论同步**：`DOC/STATUS.md` §1 Flutter 桌面行状态由「🟡 纹理已注册但交互式目测画面纯黑（真因追查中）」改「✅ 交互式桌面目测画面上屏通过」并补证据链接与复验数据；§3 第 7 条把 Win 交互式目测从未做清单移出、记为通过，仍 PARTIAL 清单收缩为生产 PKI pin / 真机五段 e2e + 4 方向 / 代理重复键三项。
+- **仍未闭环（不写成通过）**：生产 PKI pin 下发（当前 devcert 内嵌）；真机五段 e2e 与其余 4 方向 `DEFERRED`；`media-decision.md §7` 存疑项（version doc 矛盾、UDP 残留、Encrypted bit3、keyframe_request native 未接线、H265、120ms 超时 WiFi 适配）；W5 + G4A 批次仍未提交，提交/推送需用户单独批准。全程未执行任何 git 写操作。
+## 57. 2026-11-25 16:56 双端并发远程控制实测（Android 主控 + Windows 桌面主控）
+
+- **范围**：用户指令「两个智能体同时打开android和桌面端进行远程控制测试」。两智能体并发（android-agent 真机 Redmi K40 / win-agent Windows 桌面），lead 统一分派与收口。不改产品代码（仅实测），不执行 git 写。证据 `reports/evidence/g4a/dual-e2e/{android,desktop}/README.md`。
+- **并发隔离决策**：核实 `native/common/src/session/host_runner.cpp:236-247` host 为**单连接模型**（accept 一条、处理完退出），故不能两端共用一个 host。采用两个独立 host：Android 用 47777（防火墙仅放行 39000/47777，47801 无入站规则且需管理员才能改）、桌面用 47802（同机 loopback 直连，不受防火墙影响）。Android signaling 绑 `192.168.110.228:39000`（源码 go build 可达版，手机可达）；桌面 signaling 绑 `127.0.0.1:39000`（build/e7/signaling.exe）——同端口不同 IP 共存、互不干扰。配对码/device_id 由 signaling/host 自动生成（本轮 Android pair_code=157101、desktop 310002），host/main.cpp 无参数可指定，lead 原分配的 310001/device_id 未能落地（如实记录）。
+- **Android 三段通过（真机）**：连接——TLS1.3+pin 信令握手、lookup、P2P 连上（signaling.log 双条 tls_session ver=1.3 + register + lookup；host-A.log candidate=192.168.110.228:47777）；画面——收帧 270·丢弃 0、`video_tx frames=271`，`01-connected-video.png` 经 lead 图像核验显示真实彩色渐变上屏、元信息「画面已上屏」；输入——`05-input-only.png` 显示「已发送 19 / 回显 21」、回包裸 JSON `{"kind":"ReleaseAll","seq":19,...}`，证明输入帧经 P2P 到达 host 并被解析回显（lead 图像核验）。三段跨三轮 host（单连接 + 推流窗口短），画面用带 video host、输入用不带 video host，均本次真机实测。
+- **桌面两段通过、一段受限**：连接——双方 `srp_ok method=srp6a` + `session.start`，`video_rx frames=453 bytes=100782 fps=30.2 dropped=0 decode_errors=0`；画面——`desktop-01..10.png`（间隔 2 秒）稳定显示 stimulus 非黑屏，但 lead 图像核验发现**仅占视频区左上小块**（240×180 stimulus，YAVG≈37 vs 上轮填满 112），填充不完整如实记录；输入——桌面 app 全库无输入板 UI、无 `enableInput(true)` 调用（仅 disconnect 时 false），无法自动触发真实输入，**不记绿**；仅 CLI `--input-selftest` 后端验证 `sent=15 echoed=15 mismatches=0` + host 15 条 input_rx / `applied=16 rejected=0`（明确标注非桌面 app 输入）。
+- **重要纠正（lead 最初规格有误，win-agent 实测发现）**：lead 曾令两端 host「去掉 --require-code」，基于「Android 配对码只做 lookup 不触发 SRP」的判断——此判断对 Android 正确，但对桌面错误。桌面 `NYCDESK_AUTOCONNECT` 省略第三段时间码时默认填 `000000`（apps/desktop_ui/lib/main.dart:23）→ 传入 `config.srp_code`（native/ffi/nycdesk_ffi.cpp:273）→ `client_runner.cpp:544` 只要非空必走 SRP；host 不开 --require-code 不应答 → 客户端 `SRP_TIMEOUT`（app-nocode.out 实证）。最终桌面 host 开 `--require-code 310002` + app code 310002 一次通过；上一轮 fixed-04 成功日志同样有 srp_ok。**口径固化**：桌面 app 直连 P2P 时 SRP 由 code 非空自动触发，两端 SRP 配置必须匹配；Android 走信令路径时配对码仅 lookup、不握手。
+- **桌面连接形态澄清**：桌面 app FFI 只有 `connect/connect_ex/connect_persistent`，**无 signaling lookup/设备发现/pin 配置 UI**；会话页「TLS 已协商·pin 已校验」是 `SessionSummary` 展示字段，真正 TLS1.3 注册在 host↔signaling（signaling.log 实证），桌面 app→host 是直连 P2P。
+- **lead 独立核验**：逐条读日志与代码确认上述断言；用图像工具核验 Android 两张真机截图与桌面 `desktop-05.png` 内容真实（非占位/非伪造）；核对 stimulus BMP 实际 240×180、本轮 222 B/帧 vs 上轮 5008 B/帧，解释填充差异。
+- **不记绿/未闭环**：桌面 app 输入板 UI 缺失；桌面 stimulus 填充不完整（待布局/缩放裁决）；真机五段 e2e 完整闭环与其余 4 方向仍 DEFERRED（本轮是双端并发片段实测，非五段全链）；生产 PKI pin 下发；media-decision §7 存疑项。测试进程按 PID 精确清理，无残留；两轨未越界、未执行任何 git 写；W5+G4A 批次提交/推送仍需用户单独批准。
+## 58. 2026-11-25 17:20 手机主控端显示【真实桌面图像】达成（非 stimulus / 非截图转发）
+
+- **范围**：用户指令「先实现手机主控端连接桌面端成功后，能够实时显示桌面图像，我需要真实的图像，不是现在模拟的图片」，并澄清「我需要的实时画面不是你的截图转发」。本节点完成配置切换 + 真机端到端实证。未改任何产品代码（App 端零改动），未执行 git 写。
+- **根因定位**：此前手机画面为 host 启动传 `--stimulus-bmp` 喂固定测试图所致，非 App 缺陷。grep 确认 `apps/android/app/src/main/java/com/nycdesk/app/` 下无任何 stimulus/bmp 硬编码，MediaCodec 解码任意 H.264 帧。真实捕获路径早已实现（wgc→dxgi→gdi 阶梯）。
+- **lead 本地预验证（17:00）**：`nycdesk_host.exe --listen 127.0.0.1:0 --print-port --video --fps 15 --frames 40 --capture gdi`（不带 stimulus）→ `host_state capture_level=gdi capture_degraded=0 encoder=mf_software`；`nycdesk_client --frames 3 --save-frame` 落盘 8,294,454 B = 1920×1080，图像工具核验为真实 Windows 桌面（WorkBuddy 界面 + 任务栏 + 当前对话文字）；client `decode_errors=0 dropped=0`。证据 `reports/evidence/g4a/real-desktop/local-probe/`。
+- **真机端到端（android-agent，17:15–17:19）**：可达 signaling `192.168.110.228:39000`（TLS1.3 + pin 7a6707d8…）→ host 注册 candidate `192.168.110.228:47777`（capture_level=gdi，无 --stimulus-bmp）→ 手机 `192.168.110.7` TLS1.3 + lookup → P2P 连上 → 逐帧解码上屏。`host-final.log`：`video_tx frames=136 bytes=2909307 keyframes=10`，≈21390 B/帧 vs stimulus 轮 57976/271≈214 B/帧（约 100 倍量级差，量化证明非 stimulus）；`session.done` 在 17:19:38。
+- **动态实时性铁证（用户强制项，lead 逐张图像核验）**：lead 在桌面启动动态标记页 `reports/evidence/g4a/real-desktop/live-marker.html`（Edge 全屏，大号 HH:MM:SS + 帧计数 + 移动红点，requestAnimationFrame 持续刷新；tkinter 在 Python 3.13 不可用故用 HTML 方案）。三张活会话截图 `reports/evidence/g4a/real-desktop/android/final-{A,B,C}.png`：窗口时间 17:19:32→17:19:34→17:19:36（+2s/+2s）、帧计数 049963→050214→050473（+251/+259）、红点位置变化、App 元信息收帧 40→70→100（丢弃均 0）四项同步递增；截图可辨认真实中文窗口正文 + 任务栏图标 + 动态窗口。三张均在 host session.done（17:19:38）之前，属同一活会话。结论：手机收到的是实时捕获帧流，**已证伪静态图与截图转发**；落盘 BMP / ffmpeg 截图仅取证，不参与传输。
+- **澄清口径固化**：真实链路 = host 连续 GDI 抓桌面 → MF H.264 编码 → 20B 头分片 → P2P TCP → Android MediaCodec 解码 → SurfaceView 上屏；App 会话页显示 `TLS 已协商 · pin 已校验 · 设备 nycdesk-host-… · P2P 192.168.110.228:47777 · RTT 0ms · 画面已上屏`。
+- **进程与边界**：host 每轮 session.done 自动退出；android-agent 的 signaling(PID 28808) 按 PID 精确 taskkill，39000 已释放，无残留；未碰 win-agent 进程/端口/证据。证据目录 `reports/evidence/g4a/real-desktop/{android,local-probe}/` 含 README、final-A/B/C.png、dyn-A/B/C.png、host-final.log、signaling.log、logcat-android.txt。
+- **不记绿/未闭环**：host 单连接模型会话约 9 秒即 session.done（正常退出，非故障）；生产 PKI pin 下发；真机五段 e2e 完整链与其余 4 方向 DEFERRED；桌面 app 输入板 UI 缺失；桌面 stimulus 填充不完整。W5+G4A 批次提交/推送仍需用户批准；全程未执行任何 git 写操作。
+## 59. 2026-11-25 17:24 两问诊断：Android 9s 断连根因 + 桌面窗口消失根因
+
+- **范围**：用户问「① Android 端 9s 断连并提示『回环读取中断：输入通道被对端关闭』，是测试时间设定吗？② 桌面端运行后窗口界面消失，是最小化还是隐藏？能恢复/保持吗？」本节点为纯诊断，不改产品代码、不执行 git 写。
+- **问题①结论：不是测试时间设定，是 P2P 心跳协议不对等导致的 9 秒链死。**
+  - 报错文案来源：`apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt:529` 的 `onError` 把回环读线程异常显示为「回环读取中断：${e.message}」；异常本体是 `net/SessionClient.kt:261` 的 `EOFException("输入通道被对端关闭")`（socket.read 返回 -1）。这是**结果**，不是根因。
+  - host 主循环退出条件（native/common/src/session/host_runner.cpp:487-511）只有四种：echo 失败、peer Bye、通道 Closed、max_messages 到达。本轮 `--frames 0`（无帧数上限）、日志写「通道静默/关闭」→ `ReleaseCause::ChannelLost`（**非 Bye**），排除主动结束。
+  - 真正触发：`transport/channel.cpp:155-159` 存活判定 `silence_limit = heartbeat_ms × heartbeat_miss`；常量 `kHeartbeatMs=3000`、`kHeartbeatMiss=3`（native/common/include/nycdesk/protocol_gen.hpp:25-26）→ **9000 ms**。host 每 3s 补发空帧（`channel.cpp:138-146`），但只统计**收到**的字节刷新 `last_rx_ms_`。
+  - Android 侧缺口：`net/Framing.kt` 有 `appendFrame` 能力，但 `SessionClient.kt` 只在 SRP / 用户输入时写帧，**无定时空帧心跳线程**；P2P 空闲时手机一个字节都不回写 → host `last_rx_ms_` 停在连上时刻 → 恰好 9s 判链死、关 socket → 手机回环读 EOF → UI 报「回环读取中断」。`logcat-android.txt` 里的 WifiVendorHal/AuthPII 错误经核对与本链路无关（系统级噪声）。
+  - 观察吻合：17:19:29 手机 lookup 连上 → 17:19:38 host session.done（约 9s）；`video_tx frames=136`（15fps×9s≈135）。修复方向（未实施）：Android 起 1 个后台线程每 ≤heartbeat_ms 发一个空载荷帧（4 字节 0 长度头，native `channel.cpp:307` 把空帧计为 heartbeats_received 且不下交），即可保活；或 host 侧放宽 heartbeat_miss（改协议，不推荐）。
+- **问题②结论：不是最小化、不是隐藏，是进程被 shell 会话回收；用受管后台任务启动即可保持。**
+  - 代码核查：桌面 app 全库无 `exit()`/`SystemNavigator`/` SW_MINIMIZE`/`ShowWindow(SW_HIDE)`；`apps/desktop_ui/windows/runner/win32_window.cpp:153` 反而显式 `ShowWindow(window_handle_, SW_SHOWNORMAL)`。app 自身不退出、不最小化、不隐藏。
+  - 受控实验：用 `subprocess.Popen(..., DETACHED_PROCESS|CREATE_NEW_PROCESS_GROUP)` 启动，同一条命令内 PID 13000 存活 3s；**跨到下一条独立命令后进程与窗口均消失** → 复现历史记录里的「GUI 进程随无人值守 shell 会话回收」（.workbuddy/memory/2026-11-25.md:27,67；coord §53）。
+  - 正向实证：改用受管后台任务（run_in_background）启动，跨多次独立命令复查 PID 18272 持续存活，`EnumWindows` 枚举到窗口 `0x1a050c 'nycdesk_desktop_ui' visible=True`，内存 231→234 MB。截图 `reports/evidence/g4a/real-desktop/desktop-window-persist.png` 佐证（任务栏有 NYCDesk 图标；窗口被前台 WorkBuddy 会话遮挡，但句柄常驻可见）。
+  - 结论：窗口「消失」是宿主进程被回收、窗口随之销毁；要保持，须用受管后台任务（或等价的服务/计划任务方式）启动 app，不要用随 shell 结束的普通 Popen。
+- **不记绿/待办**：Android 心跳保活修复未实施（本轮仅诊断，用户未授权改码）；host 单连接模型仍在每轮 session.done 后退出（属被控端设计，非窗口问题）。全程未执行任何 git 写操作。
+## 60. 2026-11-25 17:37 两项修复完成（Android 心跳保活 + 桌面窗口显示模式）
+
+- **范围**：用户授权「先修复以上两个问题：① 主控端不主动关闭时，被控端不能自动关闭；② 窗口显示模式可配置隐藏/不隐藏，normal 最小化可从任务栏恢复」。两智能体并行实施，lead 独立核验。均已改产品代码、未执行 git 写。
+- **修复①Android 心跳保活（android-agent）**：`apps/android/app/src/main/java/com/nycdesk/app/net/SessionClient.kt` 新增 `nycdesk-p2p-heartbeat` daemon 线程每 2s 写空帧 `[0,0,0,0]`（`Framing.appendFrame(ByteArray(0))`），抽 `writeFrame(payload)` 与输入/SRP 共用 `sendLock` 防帧交错；`connect()` 内启动（含 SRP 等待期）、`close()` 先停心跳再关 socket；新增 `SessionClientHeartbeatTest.kt` 5 用例。单测 39/39、assembleDebug APK 904015 B。真机 host GDI `--frames 0` 零输入空闲：idle2-13s.png 收帧 180·无「回环读取中断」、idle2-16s.png 收帧 490；host2.log 空闲期无 session.done（唯一带时间戳 09:35:30.802Z 为主动 force-stop 时刻，另一行是同事件摘要打印），video_tx frames=1421，会话存活约 96s 且仅由主动断开触发（修复前约 9s 自动断）。lead 独立复跑单测 BUILD SUCCESSFUL 确认。首轮曾遇空闲 31s Connection reset，系测试进程管理（signaling 串入同一后台任务被清理杀 host，host.log 无 session.done）非心跳失效，改独立后台任务后干净通过，README 如实记录。证据 `reports/evidence/g4a/heartbeat-fix/`。
+- **修复②桌面窗口显示模式（win-agent）**：runner C++ 新增 `NYCDESK_WINDOW_MODE=hidden|normal`（大小写不敏感、默认 normal）。`main.cpp` 用 `GetEnvironmentVariableW`+`_wcsicmp` 读 env → `FlutterWindow(project, hidden)` → `Win32Window::Create(..., hidden)`；`win32_window.cpp` 用 `CreateWindowEx(ex_style= hidden?WS_EX_TOOLWINDOW:0)`、`Show()` hidden 下 no-op；`flutter_window.cpp` 首帧回调 `if(!hidden_) Show()`。仅改 runner + `docs/desktop-ffi-v1.md` §10，未改 Dart/native/ffi。flutter analyze 0 / test 25/25 / build windows 成功。实测（[window-mode](../reports/evidence/g4a/window-mode/README.md)）：normal `visible=true`、`ex_style=0x100`（无 toolwindow 位）、`style=0x14cf0000`，SW_MINIMIZE→IsIconic=true、SW_RESTORE→false 且矩形复原；hidden `ex_style=0x180`（toolwindow 位=true）、visible=false、进程常驻收帧 453·decode_errors=0·无自我退出。任务栏按钮系 Win11 XAML 合成、工具读不到文字，故以「标准 WS_OVERLAPPEDWINDOW + 无 WS_EX_TOOLWINDOW + IsIconic 恢复成功」的 Win32 语义为证，未伪造视觉断言。
+- **lead 独立核验**：逐条读两处代码改动行、host2.log 时间戳（排除 9s 自动断）、单测复跑、window-mode 两份 JSON 原始样式位与 hidden 收帧日志；确认无测试进程残留。
+- **环境说明（如实）**：win-agent 首次 build 报 LNK1168 因 lead 17:24 受控实验遗留 PID 18272/9076 持有 exe，终止后重编成功；本轮 ffmpeg gdigrab -i desktop 多次返回纯黑（YAVG 16.008，早前 136+），判为当前会话屏幕捕获面异常而非 app 问题，改用 PrintWindow(hwnd,hdc,2) 抓窗口成功（标题栏 + 系统按钮可见，YAVG 24.96）。
+- **不记绿/未闭环**：生产 PKI pin 下发；真机五段 e2e 完整链与其余 4 方向 DEFERRED；桌面 app 输入板 UI 缺失（输入段仅 CLI 后端验证）；W5+G4A 批次提交/推送仍需用户批准。全程未执行任何 git 写操作。

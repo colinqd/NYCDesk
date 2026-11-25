@@ -1,0 +1,67 @@
+﻿host: pid=35956 port=49916 mode=echo-only
+
+--- 原始输出：client stdout ---
+{"echo":{"kind":"MouseMove","seq":0,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":1,"x_norm":0,"y_norm":0,"x":0,"y":5000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":2,"x_norm":0,"y_norm":0,"x":0,"y":10000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":3,"x_norm":0,"y_norm":0,"x":5000,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":4,"x_norm":0,"y_norm":0,"x":5000,"y":5000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":5,"x_norm":0,"y_norm":0,"x":5000,"y":10000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":6,"x_norm":0,"y_norm":0,"x":10000,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":7,"x_norm":0,"y_norm":0,"x":10000,"y":5000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":8,"x_norm":0,"y_norm":0,"x":10000,"y":10000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":9,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":10,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":11,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":331,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":12,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":331,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":13,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":284,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":14,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":284,"modifiers":0,"display_id":0}}
+{"input_selftest":{"sent":15,"echoed":15,"mismatches":0,"scale":10000,"ok":true}}
+input_echo ok:true received=15 expected=15 mismatches=0
+
+--- 原始输出：host stdout ---
+port=49916
+input_rx {"kind":"MouseMove","seq":0,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":1,"x_norm":0,"y_norm":0,"x":0,"y":5000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":2,"x_norm":0,"y_norm":0,"x":0,"y":10000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":3,"x_norm":0,"y_norm":0,"x":5000,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":4,"x_norm":0,"y_norm":0,"x":5000,"y":5000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":5,"x_norm":0,"y_norm":0,"x":5000,"y":10000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":6,"x_norm":0,"y_norm":0,"x":10000,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":7,"x_norm":0,"y_norm":0,"x":10000,"y":5000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":8,"x_norm":0,"y_norm":0,"x":10000,"y":10000,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":9,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":10,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":11,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":331,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":12,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":331,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":13,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":284,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":14,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":284,"modifiers":0,"display_id":0}
+input_stats applied=16 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-25T02:51:48.136Z","role":"host","applied":16,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=16 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"session.done","timestamp":"2026-11-25T02:51:48.136Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp
+--- 原始输出：host stderr ---
+host: 已释放全部注入键（收到 Bye）
+
+--- 判据 ---
+[PASS] client_exited_in_time: exit=0
+[PASS] host_exited_in_time: exit=0
+[PASS] client_exit_code_0: exit=0
+[PASS] client_input_echo_ok: ok=true received=15 expected=15 mismatches=0
+[PASS] host_input_rx_count_15: input_rx 行数=15
+[PASS] host_mouse_move_count_9: MouseMove 行数=9
+[PASS] host_key_event_count_6: Key 行数=6
+[PASS] host_absolute_points_9_combos: 缺失=[] 越界=[]
+[PASS] host_scan_codes_match_contract: 实际=[30,true;30,false;331,true;331,false;284,true;284,false] 期望=[30,true;30,false;331,true;331,false;284,true;284,false]
+[PASS] scan_code_A_0x001E: 30,true;30,false
+[PASS] scan_code_Left_0x014B: 331,true;331,false
+[PASS] scan_code_NumpadEnter_0x011C: 284,true;284,false
+[PASS] input_stats_applied_16: applied=16
+[PASS] input_stats_no_stale_or_rejected: dropped_stale=0 rejected=0
+[PASS] input_stats_no_merged_moves: merged_moves=0
+[PASS] input_stats_release_all_1: release_all=1
+
+日志目录: C:\Users\DHL\AppData\Local\Temp\nycdesk-input-e2e-3b5283f489a441e1bb92a1549571f6a6
+smoke-input-e2e: PASS (16/16)
+

@@ -1,0 +1,698 @@
+package com.nycdesk.app
+
+import android.app.Activity
+import android.graphics.Color
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.nycdesk.app.input.NormalizedPoint
+import com.nycdesk.app.media.VideoDecoder
+import com.nycdesk.app.media.VideoFrameAssembler
+import com.nycdesk.app.net.SessionClient
+import com.nycdesk.app.net.SignalingClient
+import com.nycdesk.app.net.TlsPin
+import com.nycdesk.app.protocol.Candidate
+import com.nycdesk.app.protocol.Reply
+import com.nycdesk.app.view.InputPadView
+import java.io.IOException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+/**
+ * NYCDesk Android 主控端入口。
+ *
+ * 真实链路（本阶段新增）：
+ *   1) [SignalingClient] 连信令服务器：TCP + TLS 1.3 + devcert SPKI pin 校验；
+ *   2) ping/ping_reply 确认协议口径 → lookup(配对码) 拿被控端 candidates；
+ *   3) [SessionClient] 连 candidate 的 P2P 通道：`[u32 LE][裸 JSON]` 帧发 session.input
+ *      （x_norm/y_norm 0..10000，复用 [InputPadView] + InputMapper），读 echo 验证对端解码；
+ *      会话层是裸 JSON（无 {id,body} 信封），与 native codec EncodeInput 逐字段对齐。
+ *   4) 可选 SRP-6a：若 intent 带 srp_code（对端 --require-code），在 P2P 建立后、输入前跑
+ *      hello→challenge→response→start(M2 验证)；走信令的默认路径不握手（配对码只做 lookup）。
+ *
+ * 纪律：
+ *   - 画面解码本轮做不到真实能力，UI 上显式标注 PARTIAL，不伪造成功；
+ *   - "界面预览（模拟）"始终标注为模拟，不建连接、不发包；
+ *   - 连接失败如实写入 errorText，不显示假的"已连接"；
+ *   - 被控端 tab 仍仅置灰图标（用户指令：被控端暂不开发）。
+ */
+class MainActivity : Activity() {
+    private lateinit var tabController: TextView
+    private lateinit var tabControlled: TextView
+    private lateinit var controllerPane: View
+    private lateinit var controlledPane: View
+
+    // 连接页控件
+    private lateinit var hostInput: EditText
+    private lateinit var portInput: EditText
+    private lateinit var codeInput: EditText
+    private lateinit var pinInput: EditText
+    private lateinit var connectButton: Button
+    private lateinit var previewButton: Button
+    private lateinit var errorText: TextView
+
+    // 会话页控件
+    private lateinit var connectPane: View
+    private lateinit var sessionPane: View
+    private lateinit var sessionMeta: TextView
+    private lateinit var videoSurface: SurfaceView
+    private lateinit var videoPlaceholder: TextView
+    private lateinit var videoStats: TextView
+    private lateinit var coordReadout: TextView
+
+    // 真实连接句柄（后台线程创建，UI 线程持有）
+    private var signaling: SignalingClient? = null
+    private var session: SessionClient? = null
+    private var echoThread: Thread? = null
+    private var videoDecoder: VideoDecoder? = null
+    private var firstFrameRendered = false
+
+    // 触摸回调在 UI 线程触发，socket 写必须切后台线程（否则 NetworkOnMainThreadException）。
+    // 单线程保证输入帧顺序与 seq 一致。
+    private val inputExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "nycdesk-input-send").apply { isDaemon = true }
+    }
+
+    private var busy = false
+    private var connected = false
+    private var autoConnect = false
+
+    // 可选 SRP 配对码：仅在被控端开启 --require-code 时提供；走信令的默认路径留空（配对码只做 lookup）。
+    // 这是 native/client/main.cpp:536-539 的口径——信令路径与直连 SRP 路径互斥。
+    private var srpCode: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(buildRoot())
+        prefillFromIntent()
+        wireEvents()
+        renderState()
+        if (autoConnect) attemptConnect(simulated = false)
+    }
+
+    /** 允许用 intent extras 预填（配对二维码/自动化联调用），默认不自动连接。 */
+    private fun prefillFromIntent() {
+        val intent = intent ?: return
+        intent.getStringExtra("host")?.let { hostInput.setText(it) }
+        val port = intent.getIntExtra("port", 0)
+        if (port in 1..65535) portInput.setText(port.toString())
+        intent.getStringExtra("code")?.let { codeInput.setText(it) }
+        intent.getStringExtra("pin")?.let { pinInput.setText(it) }
+        autoConnect = intent.getBooleanExtra("auto_connect", false)
+        // 可选：直连场景被控端开了 --require-code 时，用 srp_code 做会话层 SRP-6a 握手。
+        intent.getStringExtra("srp_code")?.let { srpCode = it }
+    }
+
+    // ---------- UI 构建 ----------
+
+    private fun buildRoot(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0D1117"))
+        }
+        root.addView(buildHeader())
+        root.addView(buildTabs())
+        val body = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        controllerPane = buildControllerPane()
+        controlledPane = buildControlledPane()
+        body.addView(controllerPane)
+        body.addView(
+            controlledPane,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        root.addView(body)
+        return root
+    }
+
+    private fun buildHeader(): View = TextView(this).apply {
+        text = "NYCDesk · Android 主控端（真实连接）"
+        textSize = 20f
+        setTextColor(Color.parseColor("#E6EDF3"))
+        setPadding(dp(20), dp(20), dp(20), dp(12))
+    }
+
+    private fun buildTabs(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setPadding(dp(16), 0, dp(16), dp(12))
+        tabController = tabLabel("主控端")
+        tabControlled = tabLabel("被控端（未开放）")
+        addView(tabController, tabParams())
+        addView(tabControlled, tabParams())
+    }
+
+    private fun tabParams(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
+        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+    ).apply { setMargins(0, 0, dp(8), 0) }
+
+    private fun tabLabel(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setPadding(dp(8), dp(12), dp(8), dp(12))
+        setTextColor(Color.parseColor("#E6EDF3"))
+        background = roundedBox(Color.parseColor("#21262D"))
+    }
+
+    private fun buildControllerPane(): View {
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(24))
+        }
+        scroll.addView(
+            col,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        connectPane = buildConnectCard()
+        sessionPane = buildSessionPane()
+        col.addView(connectPane, matchWrap())
+        col.addView(sessionPane, matchWrap())
+        return scroll
+    }
+
+    private fun buildConnectCard(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundedBox(Color.parseColor("#161B22"))
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        addView(sectionTitle("连接到被控端"))
+        hostInput = labeledInput(this, "信令服务器地址", "192.168.110.228")
+        portInput = labeledInput(this, "信令端口", "3000")
+        codeInput = labeledInput(this, "配对码（6 位）", "123456")
+        pinInput = labeledInput(this, "TLS pin（叶子 SPKI SHA-256，64 位 hex）", TlsPin.DEFAULT_PIN_HEX)
+        pinInput.setText(TlsPin.DEFAULT_PIN_HEX)
+
+        errorText = TextView(this@MainActivity).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#F85149"))
+            visibility = View.GONE
+        }
+        addView(errorText)
+
+        val note = TextView(this@MainActivity).apply {
+            text = "连接走真实 TLS 1.3 + pin + 配对握手；失败会在此显示原因"
+            textSize = 12f
+            setTextColor(Color.parseColor("#484F58"))
+            setPadding(0, 0, 0, dp(10))
+        }
+        addView(note)
+
+        val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        connectButton = Button(this@MainActivity).apply { text = "连接" }
+        previewButton = Button(this@MainActivity).apply { text = "界面预览（模拟）" }
+        row.addView(connectButton, btnParams())
+        row.addView(previewButton, btnParams())
+        addView(row)
+    }
+
+    private fun buildSessionPane(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundedBox(Color.parseColor("#161B22"))
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        val topMargin = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, dp(16), 0, 0) }
+        sessionMeta = TextView(this@MainActivity).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#8B949E"))
+        }
+        addView(sessionMeta, topMargin)
+
+        val videoBox = FrameLayout(this@MainActivity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(240)
+            ).apply { setMargins(0, dp(12), 0, 0) }
+            setBackgroundColor(Color.parseColor("#010409"))
+        }
+        videoSurface = SurfaceView(this@MainActivity).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        videoBox.addView(videoSurface)
+        videoPlaceholder = TextView(this@MainActivity).apply {
+            text = "PARTIAL：等待远端 H.264 画面\n（收到完整帧并解码上屏后自动撤掉此提示）"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#D29922"))
+            setBackgroundColor(Color.parseColor("#AA010409")) // 半透明压在 Surface 上
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        videoBox.addView(videoPlaceholder)
+        videoStats = TextView(this@MainActivity).apply {
+            text = ""
+            textSize = 12f
+            setTextColor(Color.parseColor("#58A6FF"))
+            setBackgroundColor(Color.parseColor("#AA010409"))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            gravity = Gravity.TOP or Gravity.END
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END,
+            )
+        }
+        videoBox.addView(videoStats)
+        addView(videoBox)
+
+        val padLabel = TextView(this@MainActivity).apply {
+            text = "输入采集板（触摸发送 session.input，坐标 0..10000）"
+            textSize = 13f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(12), 0, dp(6))
+        }
+        addView(padLabel)
+        val pad = InputPadView(this@MainActivity).apply {
+            setBackgroundColor(Color.parseColor("#0D1117"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(160)
+            )
+        }
+        addView(pad)
+
+        coordReadout = TextView(this@MainActivity).apply {
+            text = "坐标：—  ·  状态：未捕获"
+            textSize = 13f
+            setTextColor(Color.parseColor("#58A6FF"))
+            setPadding(0, dp(8), 0, 0)
+        }
+        addView(coordReadout)
+
+        val disconnect = Button(this@MainActivity).apply { text = "断开连接" }
+        addView(disconnect, btnParams().apply {
+            setMargins(0, dp(12), 0, 0)
+        })
+        disconnect.setOnClickListener { leaveSession() }
+    }
+
+    /** 被控端：仅置灰图标 + 说明，本轮零开发（用户指令）。 */
+    private fun buildControlledPane(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setBackgroundColor(Color.parseColor("#0D1117"))
+        val icon = ImageView(this@MainActivity).apply {
+            setImageResource(android.R.drawable.ic_menu_camera)
+            alpha = 0.35f
+            scaleType = ImageView.ScaleType.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(72), dp(72))
+        }
+        addView(icon)
+        val title = TextView(this@MainActivity).apply {
+            text = "被控端界面"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(12), 0, 0)
+        }
+        addView(title)
+        val note = TextView(this@MainActivity).apply {
+            text = "暂未开发（本轮仅保留入口图标）"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#484F58"))
+            setPadding(dp(24), dp(8), dp(24), 0)
+        }
+        addView(note)
+    }
+
+    private fun labeledInput(parent: LinearLayout, label: String, hint: String): EditText {
+        parent.addView(TextView(this).apply {
+            text = label
+            textSize = 13f
+            setTextColor(Color.parseColor("#8B949E"))
+        })
+        return EditText(this).apply {
+            this.hint = hint
+            setTextColor(Color.parseColor("#E6EDF3"))
+            setHintTextColor(Color.parseColor("#484F58"))
+            isSingleLine = true
+            background = roundedBox(Color.parseColor("#0D1117"))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(4), 0, dp(12)) }
+            parent.addView(this)
+        }
+    }
+
+    private fun btnParams(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
+        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+    )
+
+    private fun matchWrap(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+    )
+
+    private fun sectionTitle(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 17f
+        setTextColor(Color.parseColor("#E6EDF3"))
+        setPadding(0, 0, 0, dp(12))
+    }
+
+    private fun roundedBox(color: Int): android.graphics.drawable.Drawable =
+        android.graphics.drawable.GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(8).toFloat()
+            setStroke(dp(1), Color.parseColor("#30363D"))
+        }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
+    // ---------- 交互 ----------
+
+    private fun wireEvents() {
+        tabController.setOnClickListener { showPane(controller = true) }
+        tabControlled.setOnClickListener { showPane(controller = false) }
+
+        listOf(hostInput, portInput, codeInput, pinInput).forEach { field ->
+            field.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    errorText.visibility = View.GONE
+                }
+            })
+        }
+
+        connectButton.setOnClickListener { attemptConnect(simulated = false) }
+        previewButton.setOnClickListener { attemptConnect(simulated = true) }
+
+        // InputPadView 坐标已经过 InputMapper.normalizePair（0..10000），直接构造协议输入帧。
+        findInputPad(sessionPane)?.let { pad ->
+            pad.onPoint = { x, y ->
+                val s = session
+                if (s == null) {
+                    coordReadout.text = "坐标：($x, $y)  ·  模拟预览（未发包）"
+                } else {
+                    inputExecutor.execute {
+                        try {
+                            s.sendPoint(NormalizedPoint(x, y))
+                            val sent = s.sentCount
+                            val echo = s.echoCount
+                            runOnUiThread {
+                                coordReadout.text = "坐标：($x, $y)  ·  已发送 $sent / 回显 $echo"
+                            }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                coordReadout.text = "坐标：($x, $y)  ·  发送失败：${e.message}"
+                            }
+                        }
+                    }
+                }
+            }
+            pad.onRelease = {
+                val s = session
+                if (s == null) {
+                    coordReadout.text = "坐标：—  ·  状态：已释放（模拟预览）"
+                } else {
+                    inputExecutor.execute {
+                        try {
+                            s.sendRelease()
+                            val sent = s.sentCount
+                            val echo = s.echoCount
+                            runOnUiThread {
+                                coordReadout.text = "坐标：—  ·  ReleaseAll 已发送  ·  已发送 $sent / 回显 $echo"
+                            }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                coordReadout.text = "坐标：—  ·  ReleaseAll 发送失败：${e.message}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun findInputPad(root: View): InputPadView? {
+        if (root is InputPadView) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                findInputPad(root.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun attemptConnect(simulated: Boolean) {
+        if (busy || connected) return
+        val host = hostInput.text.toString().trim()
+        val port = portInput.text.toString().trim().toIntOrNull()
+        val code = codeInput.text.toString().trim()
+
+        if (simulated) {
+            enterSimulatedSession(host.ifEmpty { "192.168.110.228" }, port ?: 3000)
+            return
+        }
+
+        val problem = when {
+            host.isEmpty() -> "请输入信令服务器地址"
+            port == null || port !in 1..65535 -> "端口必须为 1..65535"
+            code.length != 6 || !code.all { it.isDigit() } -> "配对码必须为 6 位数字"
+            else -> null
+        }
+        if (problem != null) {
+            showError(problem)
+            return
+        }
+        val pin = try {
+            TlsPin.normalizePin(pinInput.text.toString())
+        } catch (e: IllegalArgumentException) {
+            showError(e.message ?: "TLS pin 格式错误")
+            return
+        }
+        startRealConnect(host, port!!, code, pin)
+    }
+
+    /** 后台线程跑真实握手；任何失败都回到 UI 线程如实报错。 */
+    private fun startRealConnect(host: String, port: Int, code: String, pin: String) {
+        busy = true
+        errorText.visibility = View.GONE
+        renderState()
+
+        Thread {
+            var sig: SignalingClient? = null
+            var sess: SessionClient? = null
+            try {
+                sig = SignalingClient(host, port, pin)
+                sig.connect()                       // TCP + TLS 1.3 + CA 链校验 + pin 固定
+                val ping = sig.ping()               // 协议握手往返（nonce 回显）
+                val lookup = sig.lookup(code)       // 配对码查被控端（一次性）
+                val candidate = lookup.candidates.firstOrNull {
+                    it.addr.isNotBlank() && it.port in 1..65535
+                } ?: throw IOException("lookup_reply 未返回可用候选（被控端未注册或配对码已用）")
+
+                sess = SessionClient(candidate.addr, candidate.port)
+                sess.connect()                      // P2P 输入通道
+
+                // 可选 SRP-6a：仅当调用方显式提供 srp_code（对端开了 --require-code）才握手。
+                // 走信令的默认路径不握手——配对码已由 lookup 消费，native 客户端同样不握手。
+                val codeForSrp = srpCode
+                if (!codeForSrp.isNullOrEmpty()) {
+                    when (val result = sess.srpHandshake(codeForSrp)) {
+                        is SessionClient.SrpResult.Ok -> { /* 握手通过，才允许进入输入路径 */ }
+                        is SessionClient.SrpResult.Failed ->
+                            throw IOException("SRP 握手失败：${result.reason}")
+                    }
+                }
+
+                val sessionRef = sess
+                val echo = sessionRef.startEchoLoop(
+                    onEcho = { text -> runOnUiThread { onEchoReceived(text) } },
+                    onError = { e -> runOnUiThread { coordReadout.text = "回环读取中断：${e.message}" } },
+                )
+
+                val sigRef = sig
+                runOnUiThread {
+                    signaling = sigRef
+                    session = sessionRef
+                    echoThread = echo
+                    enterRealSession(host, port, sigRef, ping, lookup, candidate)
+                }
+            } catch (e: Exception) {
+                try { sess?.close() } catch (_: Exception) { }
+                try { sig?.close() } catch (_: Exception) { }
+                runOnUiThread {
+                    try { videoDecoder?.close() } catch (_: Exception) { }
+                    videoDecoder = null
+                    busy = false
+                    showError("连接失败：${e.message ?: e.javaClass.simpleName}")
+                    renderState()
+                }
+            }
+        }.apply { name = "nycdesk-connect"; isDaemon = true }.start()
+    }
+
+    private fun enterRealSession(
+        host: String,
+        port: Int,
+        sig: SignalingClient,
+        ping: Reply.Ping,
+        lookup: Reply.Lookup,
+        candidate: Candidate,
+    ) {
+        busy = false
+        connected = true
+        connectPane.visibility = View.GONE
+        sessionPane.visibility = View.VISIBLE
+        val rtt = (ping.serverAtMs - ping.sentAtMs).coerceAtLeast(0)
+        val srpLabel = when (sig0SrpState()) {
+            true -> " · SRP-6a 已验"
+            false -> " · SRP 失败"
+            null -> ""
+        }
+        sessionMeta.text =
+            "$host:$port · TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
+            "设备 ${lookup.deviceId} · P2P ${candidate.addr}:${candidate.port} · RTT ${rtt}ms$srpLabel"
+        // PARTIAL 文案已由 buildSessionPane 设置，首帧真正上屏前保持不动。
+        coordReadout.text = "坐标：—  ·  已连接  ·  已发送 0 / 回显 0"
+        startVideoDecoder()
+        renderState()
+        Toast.makeText(this, "已连接（真实握手）", Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * 挂接媒体帧回调并启动解码器。SurfaceView 的 surface 可能尚未创建，
+     * 用 SurfaceHolder.Callback 在 surfaceCreated 时再 configure MediaCodec。
+     */
+    private fun startVideoDecoder() {
+        val sess = session ?: return
+        firstFrameRendered = false
+        sess.onFrame = { frame ->
+            videoDecoder?.submit(frame)
+            val n = sess.frameCount
+            if (n == 1 || n % 10 == 0) {
+                runOnUiThread {
+                    videoStats.visibility = View.VISIBLE
+                    videoStats.text = "收帧 $n · 丢弃 ${sess.droppedFrames}"
+                }
+            }
+        }
+        val holder = videoSurface.holder
+        if (holder.surface != null && holder.surface.isValid) {
+            launchDecoder(holder.surface)
+        } else {
+            holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(h: SurfaceHolder) { launchDecoder(h.surface) }
+                override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {}
+                override fun surfaceDestroyed(h: SurfaceHolder) {}
+            })
+        }
+    }
+
+    private fun launchDecoder(surface: android.view.Surface) {
+        runOnUiThread {
+            if (videoDecoder != null || !connected) return@runOnUiThread
+            videoDecoder = VideoDecoder(
+                surface = surface,
+                onFirstFrame = {
+                    runOnUiThread {
+                        firstFrameRendered = true
+                        videoPlaceholder.visibility = View.GONE
+                        sessionMeta.text = (sessionMeta.text.toString() + " · 画面已上屏")
+                    }
+                },
+                onError = { msg -> runOnUiThread { showError("画面解码失败：$msg") } },
+            ).also { it.start() }
+        }
+    }
+
+    /** 当前会话的 SRP 状态（null 表示未握手/无需握手）。 */
+    private fun sig0SrpState(): Boolean? = session?.srpAuthenticated
+
+    private fun enterSimulatedSession(host: String, port: Int) {
+        connected = true
+        connectPane.visibility = View.GONE
+        sessionPane.visibility = View.VISIBLE
+        sessionMeta.text = "$host:$port · 界面预览（模拟，未建立连接）· TLS 未协商 · pin 未校验"
+        videoPlaceholder.text = "模拟画面占位（未建立真实连接）"
+        coordReadout.text = "坐标：—  ·  模拟预览（未发包）"
+        renderState()
+    }
+
+    private fun onEchoReceived(text: String) {
+        val s = session ?: return
+        coordReadout.text =
+            "坐标：—  ·  已连接  ·  已发送 ${s.sentCount} / 回显 ${s.echoCount}\n回包：${text.take(90)}"
+    }
+
+    private fun leaveSession() {
+        connected = false
+        echoThread?.interrupt()
+        session?.close()
+        signaling?.close()
+        videoDecoder?.close()
+        echoThread = null
+        session = null
+        signaling = null
+        videoDecoder = null
+        firstFrameRendered = false
+        videoPlaceholder.visibility = View.VISIBLE
+        videoPlaceholder.text = "PARTIAL：等待远端 H.264 画面\n（收到完整帧并解码上屏后自动撤掉此提示）"
+        videoStats.visibility = View.GONE
+        videoStats.text = ""
+        connectPane.visibility = View.VISIBLE
+        sessionPane.visibility = View.GONE
+        coordReadout.text = "坐标：—  ·  状态：未捕获"
+        renderState()
+        Toast.makeText(this, "已断开", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showError(message: String) {
+        errorText.text = message
+        errorText.visibility = View.VISIBLE
+    }
+
+    override fun onDestroy() {
+        videoDecoder?.close()
+        videoDecoder = null
+        inputExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun showPane(controller: Boolean) {
+        controllerPane.visibility = if (controller) View.VISIBLE else View.GONE
+        controlledPane.visibility = if (controller) View.GONE else View.VISIBLE
+        val active = Color.parseColor("#2F81F7")
+        val inactive = Color.parseColor("#21262D")
+        tabController.background = roundedBox(if (controller) active else inactive)
+        tabControlled.background = roundedBox(if (controller) inactive else active)
+    }
+
+    private fun renderState() {
+        connectButton.isEnabled = !busy && !connected
+        previewButton.isEnabled = !busy && !connected
+        showPane(controller = true)
+        if (!connected) {
+            connectPane.visibility = View.VISIBLE
+            sessionPane.visibility = View.GONE
+        }
+    }
+}

@@ -6,9 +6,9 @@ import '../pairing/pairing_gateway.dart';
 
 /// 会话只读展示壳：无会话状态机。
 ///
-/// 视频区在 `textureId != null` 时挂载真实 `Texture(textureId:)`（id 来自 FFI
-/// 渲染器）；`textureRegistered == false` 时额外显示 PARTIAL 提示，因为 Flutter
-/// 引擎侧的 TextureRegistrar 注册尚未接入（docs/desktop-ffi-v1.md §8）。
+/// 视频区在 `textureId != null` 时挂载真实 `Texture(textureId:)`：
+/// `textureRegistered == true` 时 id 来自引擎注册，`false` 时是 DLL token 占位并显示
+/// PARTIAL 提示（注册失败/平台端未接入，docs/desktop-ffi-v1.md §8）。
 class SessionShellPage extends StatelessWidget {
   const SessionShellPage({
     super.key,
@@ -59,7 +59,25 @@ class SessionShellPage extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    Chip(
+                      key: const Key('sessionStatusChip'),
+                      label: Text(
+                        session.sessionRunning ? '会话进行中' : '会话已结束（一轮握手）',
+                      ),
+                    ),
+                    if (session.persistent)
+                      const Chip(
+                        key: Key('sessionPersistentChip'),
+                        label: Text('常驻会话 · 可取消'),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
                 SessionVideoDock(
                   textureId: session.textureId,
                   textureRegistered: session.textureRegistered,
@@ -174,23 +192,22 @@ class SessionVideoDock extends StatelessWidget {
           textureId: id,
           filterQuality: FilterQuality.low,
         ),
-        if (!textureRegistered)
-          Positioned(
-            top: 8,
-            left: 8,
-            child: Container(
-              key: const Key('sessionTexturePending'),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.black54,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: const Text(
-                '原生纹理待引擎注册（PARTIAL）',
-                style: TextStyle(color: Colors.white70, fontSize: 12),
-              ),
+        Positioned(
+          top: 8,
+          left: 8,
+          child: Container(
+            key: Key(textureRegistered ? 'sessionTextureActive' : 'sessionTexturePending'),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: Colors.black54,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              textureRegistered ? '原生纹理已注册' : '原生纹理待引擎注册（PARTIAL）',
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
             ),
           ),
+        ),
       ],
     );
   }

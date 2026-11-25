@@ -1,0 +1,8 @@
+﻿tag=rss-diag-20261125-1350
+minutes=15
+host_pid=30048
+client_pid=1960
+port=50265
+elapsed_s=901
+client_exit=0
+head=b04c36f

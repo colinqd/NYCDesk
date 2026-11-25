@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -13,10 +15,18 @@ class PairingPage extends StatefulWidget {
     super.key,
     required this.gateway,
     this.timeout = const Duration(seconds: 15),
+    this.autoHost,
+    this.autoPort,
+    this.autoCode,
   });
 
   final PairingGateway gateway;
   final Duration timeout;
+
+  /// 进程启动时自动连接目标（NYCDESK_AUTOCONNECT）；测试/默认路径为 null。
+  final String? autoHost;
+  final String? autoPort;
+  final String? autoCode;
 
   @override
   State<PairingPage> createState() => _PairingPageState();
@@ -35,6 +45,17 @@ class _PairingPageState extends State<PairingPage> {
     _hostController = TextEditingController(text: _controller.host);
     _portController = TextEditingController(text: _controller.port);
     _codeController = TextEditingController(text: _controller.code);
+    if (widget.autoHost != null && widget.autoPort != null) {
+      _controller.updateHost(widget.autoHost!);
+      _controller.updatePort(widget.autoPort!);
+      _controller.updateCode(widget.autoCode ?? '000000');
+      _hostController.text = widget.autoHost!;
+      _portController.text = widget.autoPort!;
+      _codeController.text = widget.autoCode ?? '000000';
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_controller.submit());
+      });
+    }
   }
 
   @override

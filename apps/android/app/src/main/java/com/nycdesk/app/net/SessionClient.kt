@@ -1,0 +1,345 @@
+package com.nycdesk.app.net
+
+import com.nycdesk.app.crypto.Srp6a
+import com.nycdesk.app.input.NormalizedPoint
+import com.nycdesk.app.media.MediaHeader
+import com.nycdesk.app.media.VideoFrameAssembler
+import com.nycdesk.app.protocol.Base64
+import com.nycdesk.app.protocol.Json
+import com.nycdesk.app.protocol.Msg
+import com.nycdesk.app.protocol.long
+import com.nycdesk.app.protocol.str
+import java.io.Closeable
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.nio.charset.StandardCharsets
+import java.math.BigInteger
+import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * P2P 会话通道：明文 TCP + `[u32 LE 长度][payload]` 帧，对接被控端 host_runner。
+ *
+ * 地址来自 signaling.lookup_reply.candidates；帧格式与 native transport/framing.hpp 一致。
+ * 同一条连接混流两类载荷，按首字节判别（对齐 video_wire.cpp:38-42）：
+ *   - `{`(0x7B) → 控制 JSON（echo / SRP 消息），进 [pending] 供 [readEcho]/[readFrameTimeout]；
+ *   - `0x02`（kProtocolVersion）→ 媒体包，喂 [assembler] 重组，收齐后回调 [onFrame]。
+ *
+ * host 带 --echo-input 时回发 Input JSON，[startEchoLoop] 用回环证明对端真的解出来了；
+ * host 带 --video 时主动推 H.264 媒体帧（无需订阅），[onFrame] 交给 MediaCodec 上屏。
+ */
+class SessionClient(
+    private val host: String,
+    private val port: Int,
+    private val timeoutMs: Int = 6_000,
+) : Closeable {
+    private var socket: Socket? = null
+    private var output: OutputStream? = null
+    private var input: InputStream? = null
+    private val sendLock = Any()
+    private val frameReader = FrameReader()
+    private val pending = ArrayDeque<String>()
+    private val assembler = VideoFrameAssembler()
+    private var seq = 0L
+    private var sentValue = 0
+
+    // P2P 心跳：host 仅按收到的字节刷新存活判定（9s 静默即判死），空帧是合法心跳。
+    private val heartbeatStop = AtomicBoolean(false)
+    @Volatile private var heartbeatThread: Thread? = null
+
+    /** 供测试断言心跳线程是否已停止/清空。 */
+    val heartbeatThreadRef: Thread? get() = heartbeatThread
+
+    val sentCount: Int get() = sentValue
+    var echoCount: Int = 0
+        private set
+
+    /** 已重组完成的完整视频帧数。 */
+    var frameCount: Int = 0
+        private set
+
+    /** 媒体帧回调（整帧 Annex-B + PTS），由解码线程消费；设置后收到完整帧即回调。 */
+    var onFrame: ((VideoFrameAssembler.CompleteFrame) -> Unit)? = null
+
+    /** 分流一条完整帧：媒体包喂重组器，JSON 进 pending。 */
+    private fun dispatchFrame(frame: ByteArray) {
+        if (MediaHeader.isMedia(frame)) {
+            val complete = assembler.onPacket(frame, System.currentTimeMillis()) ?: return
+            frameCount++
+            onFrame?.invoke(complete)
+        } else {
+            // 控制消息是 UTF-8 JSON（首字节 '{'）；非媒体一律按字符串处理，保持既有 echo/SRP 口径。
+            pending.add(String(frame, StandardCharsets.UTF_8))
+        }
+    }
+
+    /** 是否已经通过 SRP-6a 握手（null=未握手/无需握手，true=通过，false=不应出现）。 */
+    var srpAuthenticated: Boolean? = null
+        private set
+
+    /** 建立到被控端候选地址的 TCP 连接，并立即启动心跳（含 SRP 握手等待期）。 */
+    fun connect() {
+        val s = Socket()
+        s.connect(InetSocketAddress(host, port), timeoutMs)
+        s.soTimeout = timeoutMs
+        socket = s
+        output = s.getOutputStream()
+        input = s.getInputStream()
+        startHeartbeat()
+    }
+
+    /**
+     * 启动 P2P 保活心跳：每 intervalMs 写一条空帧（4 字节 `[0,0,0,0]`，无载荷）。
+     * host 对空帧只 `++heartbeats_received`、不下交，且按收到的任意字节刷新链路存活判定，
+     * 因此可阻止 9s 静默断链。与 [send] 共用 [sendLock]，避免心跳字节与输入帧交错成半帧。
+     * 写失败/异常时静默停止——读线程会自然感知 EOF 上报，避免误导 UI。
+     */
+    fun startHeartbeat(intervalMs: Long = 2_000) {
+        if (heartbeatThread != null) return
+        heartbeatStop.set(false)
+        val thread = Thread {
+            try {
+                while (!Thread.currentThread().isInterrupted && !heartbeatStop.get()) {
+                    try {
+                        Thread.sleep(intervalMs)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    if (heartbeatStop.get()) break
+                    writeFrame(EMPTY_FRAME_PAYLOAD)
+                }
+            } catch (_: Exception) {
+                // 心跳为尽力而为：写失败即静默退出，读线程会感知断链
+            }
+        }
+        thread.name = "nycdesk-p2p-heartbeat"
+        thread.isDaemon = true
+        heartbeatThread = thread
+        thread.start()
+    }
+
+    companion object {
+        /** 空载荷：Framing.appendFrame 后恰好 4 字节 [0,0,0,0]。 */
+        private val EMPTY_FRAME_PAYLOAD = ByteArray(0)
+    }
+
+    /** 持锁写一帧（含长度前缀），供输入/SRP/心跳共用，保证帧不交错。 */
+    private fun writeFrame(payload: ByteArray) {
+        synchronized(sendLock) {
+            val out = output ?: throw IOException("输入通道未连接")
+            out.write(Framing.appendFrame(payload))
+            out.flush()
+        }
+    }
+
+    /** 发送绝对坐标 MouseMove（x_norm/y_norm 已由 InputMapper 归一化）。 */
+    fun sendPoint(point: NormalizedPoint) = send(Msg.mouseMove(++seq, point))
+
+    /** 发送 ReleaseAll（抬起/释放所有按键），仍带 x_norm/y_norm 必填字段。 */
+    fun sendRelease() = send(Msg.releaseAll(++seq))
+
+    /** 发送鼠标按键 down/up（button 取 Msg.BUTTON_* 口径）。 */
+    fun sendButton(point: NormalizedPoint, button: String, down: Boolean) =
+        send(Msg.mouseButton(++seq, point, button, down))
+
+    /** 发送滚轮（wheel 为 120 的整数倍）。 */
+    fun sendWheel(wheel: Int, point: NormalizedPoint? = null) =
+        send(Msg.mouseWheel(++seq, wheel, point))
+
+    /** 发送相对移动（dx/dy 相对位移）。 */
+    fun sendRelative(dx: Int, dy: Int) = send(Msg.mouseRelative(++seq, dx, dy))
+
+    private fun send(json: String) {
+        writeFrame(json.toByteArray(StandardCharsets.UTF_8))
+        synchronized(sendLock) { sentValue++ }
+    }
+
+    // ---------- SRP-6a 会话握手（可选，仅对端开启 --require-code 时使用）----------
+
+    /** 握手结果；成功前不得进入输入/视频路径（对齐 host_runner 的安全纪律）。 */
+    sealed class SrpResult {
+        object Ok : SrpResult()
+        data class Failed(val reason: String) : SrpResult()
+    }
+
+    /**
+     * 在同一条 P2P 连接上跑完整 SRP-6a 握手（hello → auth_challenge → auth_response → start）。
+     * 消息是裸 JSON（无 envelope），bytes 走 base64，与 native RunClientHandshake 逐拍对齐。
+     *
+     * @param code 6 位配对码（与 host --require-code 一致）；@param timeoutMs 单条消息等待上限。
+     * 成功后才允许发 input；任一步校验不过返回 Failed，调用方必须关链并如实报错。
+     */
+    fun srpHandshake(code: String, timeoutMs: Int = 10_000): SrpResult {
+        val srp = Srp6a()
+        val a = java.security.SecureRandom().let { rnd ->
+            val raw = ByteArray(32)
+            var value: BigInteger
+            do {
+                rnd.nextBytes(raw)
+                value = BigInteger(1, raw)
+            } while (value == BigInteger.ZERO)
+            value
+        }
+        val aPub = srp.clientA(a)
+        val nonce = ByteArray(8).also { java.security.SecureRandom().nextBytes(it) }
+        val deviceId = Srp6a.DEVICE_ID
+
+        // 拍 1：发送 HELLO（带 A + nonce）
+        try {
+            sendRaw(srp.encodeHello(aPub, nonce, deviceId))
+        } catch (e: Exception) {
+            return SrpResult.Failed("hello 发送失败：${e.message}")
+        }
+
+        // 拍 2：读 AUTH_CHALLENGE（必须有 server_B）
+        val challengeWire = readFrameTimeout(timeoutMs)
+            ?: return SrpResult.Failed("等待 auth_challenge 超时（对端可能未开启 --require-code）")
+        val challenge = try {
+            parseChallenge(challengeWire)
+        } catch (e: Exception) {
+            return SrpResult.Failed("auth_challenge 解析失败：${e.message}")
+        }
+        if (challenge.method != Srp6a.SRP_METHOD) {
+            return SrpResult.Failed("不支持的 SRP method：${challenge.method}")
+        }
+        if (challenge.group.isNotBlank() && challenge.group != Srp6a.SRP_GROUP) {
+            return SrpResult.Failed("不支持的 SRP group：${challenge.group}")
+        }
+
+        // 拍 3：算 M1 并发送 AUTH_RESPONSE
+        val salt = challenge.salt
+        val premaster = try {
+            srp.clientPremaster(Srp6a.SRP_USERNAME, code, salt, a, challenge.serverB)
+        } catch (e: Exception) {
+            return SrpResult.Failed("共享秘密计算失败：${e.message}")
+        }
+        val key = srp.sessionKey(premaster)
+        val m1 = srp.proofM1(Srp6a.SRP_USERNAME, salt, aPub, challenge.serverB, key)
+        val expectedM2 = srp.proofM2(aPub, m1, key)
+        try {
+            sendRaw(srp.encodeAuthResponse(m1, nonce, deviceId))
+        } catch (e: Exception) {
+            return SrpResult.Failed("auth_response 发送失败：${e.message}")
+        }
+
+        // 拍 4：读 START 并验证 M2（防止假宿主只收不证）
+        val replyWire = readFrameTimeout(timeoutMs)
+            ?: return SrpResult.Failed("等待 start 超时")
+        val root = try {
+            Json.parse(replyWire) as? Map<*, *>
+                ?: return SrpResult.Failed("start 不是 JSON 对象")
+        } catch (e: Exception) {
+            return SrpResult.Failed("start 解析失败：${e.message}")
+        }
+        if (root.str("code") == "AUTH_FAILED") {
+            return SrpResult.Failed("AUTH_FAILED：配对码不匹配")
+        }
+        val proofM2 = root.str("proof_m2")?.let { Base64.decode(it) }
+            ?: return SrpResult.Failed("start 缺少 proof_m2")
+        if (!constantTimeEquals(proofM2, expectedM2)) {
+            srpAuthenticated = false
+            return SrpResult.Failed("M2 校验失败：对端不是合法宿主")
+        }
+        srpAuthenticated = true
+        return SrpResult.Ok
+    }
+
+    private fun parseChallenge(wire: String): Srp6a.Challenge {
+        val root = Json.parse(wire) as? Map<*, *> ?: error("challenge 不是 JSON 对象")
+        val method = root.str("method") ?: error("challenge 缺 method")
+        val salt = root.str("salt")?.let { Base64.decode(it) } ?: error("challenge 缺 salt")
+        val serverB = root.str("server_B")?.let { BigInteger(1, Base64.decode(it)) }
+            ?: error("challenge 缺 server_B")
+        val group = root.str("group") ?: ""
+        return Srp6a.Challenge(method, salt, serverB, group)
+    }
+
+    private fun constantTimeEquals(a: ByteArray, b: ByteArray): Boolean {
+        if (a.size != b.size) return false
+        var diff = 0
+        for (i in a.indices) diff = diff or (a[i].toInt() xor b[i].toInt())
+        return diff == 0
+    }
+
+    /** 裸 JSON 帧发送（会话层不做 envelope 包装）。 */
+    private fun sendRaw(json: String) = writeFrame(json.toByteArray(StandardCharsets.UTF_8))
+
+    /** 在 deadline 内读一条完整帧；复用 frameReader+pending，超时返回 null。 */
+    private fun readFrameTimeout(timeoutMs: Int): String? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        if (!pending.isEmpty()) return pending.poll()
+        val stream = input ?: throw IOException("输入通道未连接")
+        val buffer = ByteArray(8_192)
+        while (System.currentTimeMillis() < deadline) {
+            val n = try {
+                stream.read(buffer)
+            } catch (_: java.net.SocketTimeoutException) {
+                continue
+            }
+            if (n < 0) throw EOFException("握手期间通道被关闭")
+            frameReader.feed(buffer.copyOfRange(0, n)).forEach { dispatchFrame(it) }
+            if (!pending.isEmpty()) return pending.poll()
+        }
+        return null
+    }
+
+    /**
+     * 读一条回环 echo；无数据（超时）返回 null，连接关闭抛 EOFException。
+     * 用增量 FrameReader 兜住半包/粘包，超时不丢已攒的字节。
+     */
+    fun readEcho(): String? {
+        if (!pending.isEmpty()) return pending.poll()
+        val stream = input ?: throw IOException("输入通道未连接")
+        val buffer = ByteArray(8_192)
+        val n = try {
+            stream.read(buffer)
+        } catch (_: SocketTimeoutException) {
+            return null
+        }
+        if (n < 0) throw EOFException("输入通道被对端关闭")
+        frameReader.feed(buffer.copyOfRange(0, n)).forEach { dispatchFrame(it) }
+        return pending.poll()
+    }
+
+    /** 后台回环读取线程；每收到一条 echo 回调一次，回包计数自增。 */
+    fun startEchoLoop(onEcho: (String) -> Unit, onError: (Exception) -> Unit): Thread {
+        val thread = Thread {
+            try {
+                while (!Thread.currentThread().isInterrupted) {
+                    val echo = readEcho()
+                    if (echo != null) {
+                        echoCount++
+                        onEcho(echo)
+                    }
+                }
+            } catch (e: Exception) {
+                if (!Thread.currentThread().isInterrupted) onError(e)
+            }
+        }
+        thread.name = "nycdesk-input-echo"
+        thread.isDaemon = true
+        thread.start()
+        return thread
+    }
+
+    override fun close() {
+        // 顺序：先停心跳 → 再关 socket，避免心跳在 socket 关闭后继续写
+        heartbeatStop.set(true)
+        heartbeatThread?.interrupt()
+        heartbeatThread = null
+        try { socket?.close() } catch (_: Exception) { }
+        socket = null
+        output = null
+        input = null
+        frameReader.reset()
+        pending.clear()
+        assembler.reset()
+    }
+
+    val droppedFrames: Int get() = assembler.droppedTimeoutCount + assembler.droppedMismatchCount
+}

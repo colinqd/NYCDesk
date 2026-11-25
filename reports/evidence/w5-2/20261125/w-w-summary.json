@@ -1,0 +1,88 @@
+﻿{
+    "direction":  "w-w",
+    "status":  "FAIL",
+    "minutes":  30,
+    "longrun_tag":  "w5-2-w-w-20261125",
+    "longrun_exit":  null,
+    "run_mode":  "analyze-existing",
+    "evidence_dir":  "D:\\MyProg\\NYCDesk\\reports\\evidence\\p1-longrun\\w5-2-w-w-20261125",
+    "metrics":  {
+                    "tag":  "w5-2-w-w-20261125",
+                    "minutes":  30,
+                    "fps_target":  30,
+                    "client_exit":  0,
+                    "host_exit":  0,
+                    "frames_rx":  53976,
+                    "frames_tx":  53977,
+                    "overall_fps":  29.986333485183497,
+                    "interval_fps_p05":  29.993001632952311,
+                    "avg_kbps":  995.5,
+                    "dropped":  0,
+                    "decode_errors":  0,
+                    "assemble_errors":  0,
+                    "receive_errors":  0,
+                    "send_rejected":  0,
+                    "reconnects":  0,
+                    "send_queue_bytes":  0,
+                    "rx_queue_messages":  0,
+                    "rtt_p50_us":  null,
+                    "rtt_p95_us":  null,
+                    "capture_level":  "gdi",
+                    "capture_degraded":  1,
+                    "input_applied":  1,
+                    "input_rejected":  0,
+                    "input_dropped_stale":  0,
+                    "error_rate_pct":  0,
+                    "host_rss_drift_pct":  5.64,
+                    "client_rss_drift_pct":  1.83,
+                    "progress_events":  29
+                },
+    "checks":  [
+                   {
+                       "name":  "client_exit_0",
+                       "ok":  true,
+                       "detail":  "client_exit=0"
+                   },
+                   {
+                       "name":  "host_exit_0",
+                       "ok":  true,
+                       "detail":  "host_exit=0"
+                   },
+                   {
+                       "name":  "elapsed_ge_required",
+                       "ok":  true,
+                       "detail":  "elapsed_s=1800.02 required=1800"
+                   },
+                   {
+                       "name":  "frames_ge_32400",
+                       "ok":  true,
+                       "detail":  "frames_rx=53976 required=32400"
+                   },
+                   {
+                       "name":  "last5_fps_ge_18",
+                       "ok":  true,
+                       "detail":  "last5_min=29.9965004082857 samples=29.9995000083332,29.9965004082857,30.0101644643661,30,29.9995000083332"
+                   },
+                   {
+                       "name":  "host_rss_drift_lt_5pct",
+                       "ok":  false,
+                       "detail":  "drift=5.64%"
+                   },
+                   {
+                       "name":  "client_rss_drift_lt_5pct",
+                       "ok":  true,
+                       "detail":  "drift=1.83%"
+                   },
+                   {
+                       "name":  "no_unreleased_keys",
+                       "ok":  true,
+                       "detail":  "release_all=1 rejected=0 dropped_stale=0"
+                   },
+                   {
+                       "name":  "no_reconnect_storm",
+                       "ok":  true,
+                       "detail":  "reconnects=0"
+                   }
+               ],
+    "generated_at":  "2026-11-25T11:23:41.0584426+08:00"
+}

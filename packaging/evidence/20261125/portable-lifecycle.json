@@ -1,0 +1,32 @@
+﻿{
+    "channel":  "portable",
+    "version_a":  "0.1.2-win-ffi",
+    "version_b":  "0.1.3-win-ffi",
+    "install_dir":  "D:\\MyProg\\NYCDesk\\packaging\\dist\\_lifecycle-install",
+    "zip_a_sha256":  "b0ced0c19ce03dc459289b05bc2591198ea9387da7f04e5571b0ff77610cd043",
+    "zip_b_sha256":  "6024d4e951ed936624ecc81998de2758751ad4d5efb65931f6d7357704bf4208",
+    "steps":  [
+                  {
+                      "step":  "install",
+                      "ok":  true,
+                      "detail":  "version=0.1.2-win-ffi peer=rc=0 usage=True"
+                  },
+                  {
+                      "step":  "upgrade",
+                      "ok":  true,
+                      "detail":  "version=0.1.3-win-ffi peer=rc=0 usage=True"
+                  },
+                  {
+                      "step":  "rollback",
+                      "ok":  true,
+                      "detail":  "version=0.1.2-win-ffi peer=rc=0 usage=True"
+                  },
+                  {
+                      "step":  "uninstall",
+                      "ok":  true,
+                      "detail":  "dir_exists=False"
+                  }
+              ],
+    "status":  "PASS",
+    "generated_at":  "2026-11-25T14:51:58.8674647+08:00"
+}

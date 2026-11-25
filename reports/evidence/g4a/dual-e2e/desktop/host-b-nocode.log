@@ -1,0 +1,12 @@
+port=47802
+host_state capture_level=none capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-25T08:53:10.722Z","role":"host","capture_level":"none","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=none degraded=0 encoder=mf_software
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-25T08:53:30.768Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=301 bytes=64691 keyframes=4
+{"event":"video.tx","timestamp":"2026-11-25T08:53:30.768Z","role":"host","frames":301,"bytes":64691,"keyframes":4}
+log_summary event=video.tx role=host frames=301 bytes=64691 keyframes=4
+{"event":"session.done","timestamp":"2026-11-25T08:53:30.768Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp

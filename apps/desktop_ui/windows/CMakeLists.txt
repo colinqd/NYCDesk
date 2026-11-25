@@ -87,6 +87,15 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
+# W2.4 FFI DLL：Flutter 进程用 LoadLibrary('nycdesk_ffi.dll') 按 exe 同目录查找。
+# DLL 由 tools/build/build_win_media.sh 产出；缺失时跳过，保证干净环境仍可构建。
+set(NYCDESK_FFI_DLL "${CMAKE_CURRENT_SOURCE_DIR}/../../../build/win_media/nycdesk_ffi.dll")
+if(EXISTS "${NYCDESK_FFI_DLL}")
+  install(FILES "${NYCDESK_FFI_DLL}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

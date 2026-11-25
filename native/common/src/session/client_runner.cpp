@@ -238,6 +238,14 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         ++decode_errors;
         break;
       }
+      // 可选帧落地回调：在落盘/质量比较之前把这一帧交给上层（如 FFI 共享纹理）。
+      // 回调异常不得穿透会话线程；未设置时零开销（只有一个 std::function 判空）。
+      if (config.on_decoded_frame) {
+        try {
+          config.on_decoded_frame(frame);
+        } catch (...) {
+        }
+      }
       if (has_frame_target && frames_done >= config.frames) {
         continue;  // 已够目标帧数：只排空解码器，不再落盘/比较
       }

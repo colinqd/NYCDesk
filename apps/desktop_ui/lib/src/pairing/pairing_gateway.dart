@@ -17,6 +17,8 @@ class SessionSummary {
     this.textureId,
     this.textureSharedHandle = 0,
     this.textureRegistered = false,
+    this.sessionRunning = false,
+    this.persistent = false,
   });
 
   final String host;
@@ -37,8 +39,15 @@ class SessionSummary {
   /// NT 共享句柄（0 = 无）。引擎侧注册需要它，见 docs §8。
   final int textureSharedHandle;
 
-  /// 是否已把 token 注册给 Flutter 引擎（v1 恒为 false，PARTIAL）。
+  /// 是否已把共享句柄注册给 Flutter 引擎：true 时 [textureId] 是引擎 id，
+  /// false 时 [textureId] 是 DLL token（仅占位，界面显示 PARTIAL）。
   final bool textureRegistered;
+
+  /// 原生会话线程是否仍在运行（进入会话壳时的快照）。
+  final bool sessionRunning;
+
+  /// 是否为可取消的常驻会话（nycdesk_connect_persistent）。
+  final bool persistent;
 }
 
 /// 配对请求（host/port 已通过表单校验）。

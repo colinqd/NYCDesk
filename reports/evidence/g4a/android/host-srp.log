@@ -1,0 +1,10 @@
+port=47777
+srp_ok method=srp6a group=rfc5054-2048 role=host peer=nycdesk-android
+{"event":"session.start","timestamp":"2026-11-25T07:13:53.397Z","role":"host","transport":"tcp"}
+log_summary event=session.start role=host transport=tcp
+host: 已释放全部注入键（通道静默/关闭）
+input_stats applied=5 dropped_stale=0 merged_moves=0 rejected=0 release_all=3
+{"event":"input.stats","timestamp":"2026-11-25T07:14:06.084Z","role":"host","applied":5,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":3}
+log_summary event=input.stats role=host applied=5 dropped_stale=0 merged_moves=0 rejected=0 release_all=3
+{"event":"session.done","timestamp":"2026-11-25T07:14:06.084Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp

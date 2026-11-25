@@ -8,11 +8,15 @@
 
 #include "win32_window.h"
 
+class NativeTextureBridge;
+
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
-  explicit FlutterWindow(const flutter::DartProject& project);
+  // |hidden| keeps the window off the taskbar and invisible (unattended mode).
+  explicit FlutterWindow(const flutter::DartProject& project,
+                         bool hidden = false);
   virtual ~FlutterWindow();
 
  protected:
@@ -26,8 +30,14 @@ class FlutterWindow : public Win32Window {
   // The project to run.
   flutter::DartProject project_;
 
+  // Hidden window mode (no taskbar icon, window never shown).
+  bool hidden_ = false;
+
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // Bridge registering FFI shared texture handles with the Flutter engine.
+  std::unique_ptr<NativeTextureBridge> native_texture_bridge_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

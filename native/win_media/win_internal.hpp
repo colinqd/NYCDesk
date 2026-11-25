@@ -351,6 +351,11 @@ class WinInput final : public InputBackend {
 // ---------------------------------------------------------------------------
 // W2.1 渲染器内部探针（仅测试用，不属于产品契约）
 // ---------------------------------------------------------------------------
+// 帧就绪回调（W2.4 frame pump）：Present 成功写完共享纹理后同步触发。
+// 回调运行在 Present 调用线程；回调内不得反向调用渲染器（会与 keyed mutex 自锁）。
+typedef void (*FrameReadyCallback)(void* ctx, std::int64_t texture_id);
+void SetRendererFrameReadyCallback(void* renderer, FrameReadyCallback callback, void* ctx);
+
 // CreateVideoRenderer / CreateRendererForTexture 的实现在 render_win.cpp。
 // 下面两个入口存在的唯一理由是让 ctest 在没有窗口、没有 Flutter 的机器上
 // 断言「共享纹理真的建出来了」「画质真的对得上」：

@@ -1,0 +1,4 @@
+﻿host_state capture_level=none capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-25T02:51:48.309Z","role":"host","capture_level":"none","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=none degraded=0 encoder=mf_software
+

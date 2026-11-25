@@ -1,0 +1,19 @@
+﻿port=3210
+input_stats applied=9 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-25T02:51:44.327Z","role":"host","applied":9,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=9 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+nycdesk_peer.exe : host: 已释放全部注入键（会话结束）
+At D:\MyProg\NYCDesk\tools\test\matrix\run_matrix.ps1:71 char:17
++         $text = & $Exe @Arguments 2>&1 | Out-String
++                 ~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (host: 已释放全部注入键（会话结束）:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+{"client":"done","sent":8,"received":8,"ordered":true,"rtt_us":{"p50":498,"p95":500,"max":500},"reconnects":0,"timeouts":0}
+{"event":"session.done","timestamp":"2026-11-25T02:51:44.327Z","role":"client","transport":"tcp","sent":8,"received":8,"ordered":1,"rtt_p50_us":498,"rtt_p95_us":500,"rtt_max_us":500,"reconnects":0,"timeouts":0,"receive_errors":0,"send_rejected":0}
+log_summary event=session.done role=client transport=tcp sent=8 received=8 ordered=1 rtt_p50_us=498 rtt_p95_us=500 rtt_max_us=500 reconnects=0 timeouts=0 receive_errors=0 send_rejected=0
+{"host":"done","handled":8,"received":8,"sent":8,"reconnects":0}
+{"event":"session.done","timestamp":"2026-11-25T02:51:44.343Z","role":"host","transport":"tcp","handled":8,"received":8,"sent":8,"reconnects":0,"receive_errors":1,"send_rejected":0,"timeouts":0}
+log_summary event=session.done role=host transport=tcp handled=8 received=8 sent=8 reconnects=0 receive_errors=1 send_rejected=0 timeouts=0
+handshake ok transport=tcp auth=none mode=both peer=127.0.0.1:3210 messages=8
+

@@ -45,6 +45,18 @@ const SessionSummary kTexturedSession = SessionSummary(
   textureSharedHandle: 0x1234,
 );
 
+const SessionSummary kRegisteredSession = SessionSummary(
+  host: '127.0.0.1',
+  port: 3389,
+  deviceName: '测试设备',
+  tlsVersion: '已协商',
+  pinStatus: '已校验',
+  nativeBacked: true,
+  textureId: 99,
+  textureSharedHandle: 0xBEEF,
+  textureRegistered: true,
+);
+
 Future<void> pumpPage(WidgetTester tester, PairingGateway gateway) async {
   await tester.pumpWidget(MaterialApp(home: PairingPage(gateway: gateway)));
 }
@@ -140,6 +152,22 @@ void main() {
     expect(find.byKey(const Key('sessionTexturePending')), findsOneWidget);
     expect(find.byKey(const Key('videoPlaceholder')), findsNothing);
     expect(find.textContaining('FFI 纹理 #42'), findsOneWidget);
+  });
+
+  testWidgets('引擎注册成功后显示已注册徽标而非 PARTIAL', (WidgetTester tester) async {
+    final FakePairingGateway fake = FakePairingGateway(
+      <Future<PairingResult> Function()>[() async => const PairingSuccess(kRegisteredSession)],
+    );
+    await pumpPage(tester, fake);
+    await fillValid(tester);
+    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sessionShellPage')), findsOneWidget);
+    expect(find.byKey(const Key('sessionTexture')), findsOneWidget);
+    expect(find.byKey(const Key('sessionTextureActive')), findsOneWidget);
+    expect(find.byKey(const Key('sessionTexturePending')), findsNothing);
+    expect(find.textContaining('FFI 纹理 #99'), findsOneWidget);
   });
 
   testWidgets('会话页在窗口尺寸变化时不溢出', (WidgetTester tester) async {

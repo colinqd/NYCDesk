@@ -15,7 +15,8 @@ import 'package:ffi/ffi.dart';
 
 /// ABI 主版本；Dart 侧只比较 major。
 const int kNycdeskFfiVersionMajor = 1;
-const int kNycdeskFfiAbi = 0x00010000;
+// v1.2：新增 nycdesk_connect_persistent / nycdesk_simulate_frame；只比较 major。
+const int kNycdeskFfiAbi = 0x00010002;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -37,6 +38,7 @@ const int nycdeskEventConnected = 2;
 const int nycdeskEventDisconnected = 3;
 const int nycdeskEventFailed = 4;
 const int nycdeskEventTextureReady = 5;
+const int nycdeskEventFrameReady = 6;
 
 /// 本地输入事件（C 结构布局一致；只由 DLL 填、Dart 只读）。
 final class NycdeskInputEvent extends Struct {
@@ -122,6 +124,11 @@ typedef _ConnectExNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint16,
 typedef _ConnectExDart = int Function(
     Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, int, int);
 
+typedef _ConnectPersistentNative = Int32 Function(
+    Pointer<Void>, Pointer<Utf8>, Uint16, Pointer<Utf8>, Uint32);
+typedef _ConnectPersistentDart = int Function(
+    Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, int);
+
 typedef _ListenNative = Int32 Function(
     Pointer<Void>, Pointer<Utf8>, Uint16, Int32);
 typedef _ListenDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int);
@@ -148,6 +155,9 @@ typedef _RendererCreateNative = Pointer<Void> Function();
 typedef _RendererCreateDart = Pointer<Void> Function();
 typedef _RendererCreateForTextureNative = Pointer<Void> Function(Int64);
 typedef _RendererCreateForTextureDart = Pointer<Void> Function(int);
+typedef _SimulateFrameNative = Int32 Function(Pointer<Void>, Int32, Int32);
+typedef _SimulateFrameDart = int Function(Pointer<Void>, int, int);
+
 typedef _RendererUint64Native = Uint64 Function(Pointer<Void>);
 typedef _RendererUint64Dart = int Function(Pointer<Void>);
 typedef _RendererInt32Native = Int32 Function(Pointer<Void>, Int32, Int32);
@@ -176,6 +186,8 @@ class NycdeskFfi {
   late final _Int32InstanceDart _lastErrorCode;
   late final _ConnectDart _connect;
   late final _ConnectExDart _connectEx;
+  // v1.1 新增符号；老 DLL 查找失败时降级为 unsupported，而不是整库拒绝加载。
+  _ConnectPersistentDart? _connectPersistent;
   late final _ListenDart _listen;
   late final _VoidInstanceDart _disconnect;
   late final _Int32InstanceDart _sessionRunning;
@@ -184,6 +196,8 @@ class NycdeskFfi {
   late final _TextureResizeDart _textureResize;
   late final _VoidInstanceDart _textureRelease;
   late final _Int32InstanceInt64Dart _textureSetEngineId;
+  // v1.2 新增；老 DLL 缺失时降级为 unsupported。
+  _SimulateFrameDart? _simulateFrame;
   late final _RendererCreateDart _rendererCreate;
   late final _VoidInstanceDart _rendererDestroy;
   late final _RendererCreateForTextureDart _rendererCreateForTexture;
@@ -219,6 +233,12 @@ class NycdeskFfi {
         'nycdesk_connect');
     _connectEx = _library.lookupFunction<_ConnectExNative, _ConnectExDart>(
         'nycdesk_connect_ex');
+    try {
+      _connectPersistent = _library.lookupFunction<_ConnectPersistentNative,
+          _ConnectPersistentDart>('nycdesk_connect_persistent');
+    } on Object {
+      _connectPersistent = null;
+    }
     _listen = _library.lookupFunction<_ListenNative, _ListenDart>(
         'nycdesk_listen');
     _disconnect = _library
@@ -242,6 +262,12 @@ class NycdeskFfi {
     _textureSetEngineId = _library
         .lookupFunction<_Int32InstanceInt64Native, _Int32InstanceInt64Dart>(
             'nycdesk_texture_set_engine_id');
+    try {
+      _simulateFrame = _library.lookupFunction<_SimulateFrameNative,
+          _SimulateFrameDart>('nycdesk_simulate_frame');
+    } on Object {
+      _simulateFrame = null;
+    }
     _rendererCreate = _library
         .lookupFunction<_RendererCreateNative, _RendererCreateDart>(
             'nycdesk_renderer_create');
@@ -320,6 +346,26 @@ class NycdeskFfi {
     }
   }
 
+  /// v1.1 可取消常驻会话；老 DLL 缺少符号时返回 NYCDESK_ERR_UNSUPPORTED。
+  int connectPersistent(Pointer<Void> instance,
+      {required String host,
+      required int port,
+      required String code,
+      int timeoutMs = 15000}) {
+    final _ConnectPersistentDart? bind = _connectPersistent;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    final Pointer<Utf8> hostText = host.toNativeUtf8();
+    final Pointer<Utf8> codeText = code.toNativeUtf8();
+    try {
+      return bind(instance, hostText, port, codeText, timeoutMs);
+    } finally {
+      malloc.free(hostText);
+      malloc.free(codeText);
+    }
+  }
+
   int listen(Pointer<Void> instance,
       {required String bindAddr, required int port, int allowControl = 0}) {
     final Pointer<Utf8> text = bindAddr.toNativeUtf8();
@@ -343,6 +389,15 @@ class NycdeskFfi {
   void textureRelease(Pointer<Void> instance) => _textureRelease(instance);
   int textureSetEngineId(Pointer<Void> instance, int engineTextureId) =>
       _textureSetEngineId(instance, engineTextureId);
+
+  /// 测试/开发用模拟帧源；老 DLL 缺少符号时返回 NYCDESK_ERR_UNSUPPORTED。
+  int simulateFrame(Pointer<Void> instance, int width, int height) {
+    final _SimulateFrameDart? bind = _simulateFrame;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return bind(instance, width, height);
+  }
 
   Pointer<Void> rendererCreate() => _rendererCreate();
   void rendererDestroy(Pointer<Void> renderer) => _rendererDestroy(renderer);

@@ -7,6 +7,7 @@
 #define NYCDESK_SESSION_CLIENT_RUNNER_HPP_
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 #include "nycdesk/common/status.hpp"
@@ -14,6 +15,9 @@
 #include "nycdesk/transport/net.hpp"
 
 namespace nycdesk {
+namespace media {
+struct DecodedFrame;  // 只在此处作为回调参数的前向声明，避免引入解码器实现头。
+}
 namespace session {
 
 struct ClientConfig {
@@ -45,6 +49,11 @@ struct ClientConfig {
   // 日志关联标识（如信令分配/客户端生成的会话号）。运行器只把它的 SHA-256 摘要
   // 写进结构化日志，原文既不落盘也不进摘要行（P2-B2）。
   std::string session_id;
+
+  // 可选帧落地回调：解码帧有效后立即调用（在落盘/质量比较之前）。
+  // 运行在会话线程，回调内不得阻塞；默认空，CLI 调用方行为完全不变。
+  // 用途：Flutter 桌面壳把 NV12 帧 Present 到 FFI 持有的共享纹理。
+  std::function<void(const media::DecodedFrame&)> on_decoded_frame;
 };
 
 // 返回 Ok = N 条全部按序收回；Timeout = 整轮超时；其余为致命错误。

@@ -3,6 +3,21 @@
 // 为什么薄：宿主是长期驻留进程，逻辑一旦写在 main() 里就不可测、不可复用。
 // 会话/传输的全部行为都在 common 的 runner + channel 里（那些有单测），
 // 这里只做「命令行 → 配置结构体」的翻译，坏了也只是参数错。
+// 唯一例外：走信令时要把「对外公布的候选地址」和「监听地址」分开决策，
+// 否则默认 127.0.0.1 会被登记成 candidate.addr，手机主控连回自己。
+
+// Winsock2 必须在任何 windows.h 之前；这里只用到 socket/connect/getsockname，
+// 库由 win_media 目标已有的 ws2_32 提供，不需要引入新的链接依赖。
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <mutex>
+#elif defined(__linux__) || defined(__APPLE__)
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -13,7 +28,9 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
+#include "lan_address.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/interfaces.hpp"
@@ -51,7 +68,7 @@ bool ParseEndpoint(const char* text, char* host, std::size_t host_capacity, std:
 void PrintUsage() {
   std::printf(
       "用法: nycdesk_host [选项]\n"
-      "  --listen <addr:port>   监听地址（默认 127.0.0.1:0，0 = 内核分配端口）\n"
+      "  --listen <addr:port>   监听地址（默认 127.0.0.1:0；走信令且需对外可达时自动改绑 0.0.0.0）\n"
       "  --print-port           启动后打印真实端口（联调脚本读这一行）\n"
       "  --echo-input           收到 Input 解码后再编码回发，并向 stdout 打印 input_rx <json>\n"
       "  --echo-only            只回声/只统计，不创建注入后端（自动化测试必用）\n"
@@ -65,7 +82,7 @@ void PrintUsage() {
       "  --stimulus-bmp <path>  用一张 BMP 作为每帧内容（不需要真实桌面捕获）\n"
       "  --display <id>         捕获显示器编号（默认 0）\n"
       "  --capture <wgc|dxgi|gdi> 强制捕获后端（默认按阶梯选 wgc）\n"
-      "  --advertise <addr>     登记到信令服务的候选地址（--listen 用 0.0.0.0 时必填）\n"
+      "  --advertise <addr>     登记到信令服务的候选地址（默认自动探测 LAN IPv4；显式给 127.0.0.1 即回环自测）\n"
       "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
       "  --help                 显示本帮助\n");
@@ -104,6 +121,63 @@ bool ParseCapture(const char* text, nycdesk::CaptureLevel* level) {
     return true;
   }
   return false;
+}
+
+// 探测「内核会用它回公网」的那张网卡的本机 IPv4。UDP connect 只查路由表、
+// 不会真的发包，因此离线也能拿到 LAN IP；拿不到时返回空列表，由纯决策逻辑兜底。
+std::vector<std::string> ProbeLocalIPv4() {
+  std::vector<std::string> found;
+#if defined(_WIN32)
+  static std::once_flag once;
+  static bool ready = false;
+  std::call_once(once, [] {
+    WSADATA data{};
+    ready = (::WSAStartup(MAKEWORD(2, 2), &data) == 0);
+  });
+  if (!ready) {
+    return found;
+  }
+  const SOCKET fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (fd == INVALID_SOCKET) {
+    return found;
+  }
+  sockaddr_in remote{};
+  remote.sin_family = AF_INET;
+  remote.sin_port = htons(9);
+  remote.sin_addr.s_addr = htonl(0xC0000201u);  // 192.0.2.1 TEST-NET-1
+  if (::connect(fd, reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)) == 0) {
+    sockaddr_in local{};
+    int length = static_cast<int>(sizeof(local));
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) == 0) {
+      char text[INET_ADDRSTRLEN]{};
+      if (::inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text)) != nullptr) {
+        found.emplace_back(text);
+      }
+    }
+  }
+  ::closesocket(fd);
+#else
+  const int fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (fd < 0) {
+    return found;
+  }
+  sockaddr_in remote{};
+  remote.sin_family = AF_INET;
+  remote.sin_port = htons(9);
+  remote.sin_addr.s_addr = htonl(0xC0000201u);  // 192.0.2.1 TEST-NET-1
+  if (::connect(fd, reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)) == 0) {
+    sockaddr_in local{};
+    socklen_t length = sizeof(local);
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) == 0) {
+      char text[INET_ADDRSTRLEN]{};
+      if (::inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text)) != nullptr) {
+        found.emplace_back(text);
+      }
+    }
+  }
+  ::close(fd);
+#endif
+  return found;
 }
 
 }  // namespace
@@ -208,6 +282,30 @@ int main(int argc, char** argv) {
     return 2;
   }
 
+  // 走信令时把「监听地址」与「对外公布地址」分开决策。纯逻辑在 lan_address.hpp
+  // （可单测），这里只负责喂入本机探测到的 IPv4；显式 --advertise 优先。
+  nycdesk::host::CandidateAddressPlan address_plan;
+  if (signaling_host[0] != '\0') {
+    address_plan = nycdesk::host::PlanCandidateAddress(config.bind_addr, advertise_addr,
+                                                       ProbeLocalIPv4());
+    if (address_plan.needs_explicit_advertise) {
+      std::fprintf(stderr,
+                   "host: 未探测到本机 LAN IPv4；--listen 为通配地址时必须给 --advertise <本机可达 IP>\n");
+      return 2;
+    }
+    if (address_plan.listen_addr.size() >= sizeof(config.bind_addr)) {
+      std::fprintf(stderr, "host: 监听地址过长\n");
+      return 2;
+    }
+    std::memcpy(config.bind_addr, address_plan.listen_addr.c_str(),
+                address_plan.listen_addr.size() + 1);
+    if (nycdesk::host::IsLoopbackAddress(address_plan.candidate_addr)) {
+      std::fprintf(stderr,
+                   "host: 候选地址为回环地址 %s：只有本机自测可连，远端主控会连回自身\n",
+                   address_plan.candidate_addr.c_str());
+    }
+  }
+
   // 注入后端只能从平台层拿：common 没有「通用实现」，也没有 CreateInputBackend。
   // --echo-only 时**不创建**引擎，从进程层面就保证不会注入。
   // 例外：--video 且没有 --stimulus-bmp 时必须捕获，即使 echo-only 也要建引擎。
@@ -280,16 +378,9 @@ int main(int argc, char** argv) {
     const char kPublicKey[] = "nycdesk-dev";
     request.pub_key.assign(kPublicKey, kPublicKey + sizeof(kPublicKey) - 1);
     nycdesk::protocol::Candidate candidate{};
-    // 候选地址必须是客户端可达的地址：--listen 0.0.0.0 时把 0.0.0.0 登记出去，
-    // 客户端会连到它自己的 0.0.0.0（A4 LAN 轮的典型坑）。
-    const char* candidate_addr = config.bind_addr;
-    if (advertise_addr[0] != '\0') {
-      candidate_addr = advertise_addr;
-    } else if (std::strcmp(config.bind_addr, "0.0.0.0") == 0 ||
-               std::strcmp(config.bind_addr, "::") == 0) {
-      std::fprintf(stderr, "host: --listen 为通配地址时必须给 --advertise <本机可达 IP>\n");
-      return 2;
-    }
+    // 候选地址必须是客户端可达的地址。默认监听 127.0.0.1 时若原样登记，手机会连回
+    // 自己；address_plan 已优先选 LAN IPv4（显式 --advertise 仍可强制回环自测）。
+    const char* const candidate_addr = address_plan.candidate_addr.c_str();
     candidate.addr = candidate_addr;
     candidate.port = config.port;
     candidate.proto = "tcp";

@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 import '../../native/ffi_error_map.dart';
+import '../../native/texture_registrar.dart';
 import 'pairing_gateway.dart';
 
 /// 生产网关：把配对请求交给 `nycdesk_ffi.dll`，轮询既有会话线程的结束状态。
@@ -14,32 +15,91 @@ import 'pairing_gateway.dart';
 class FfiPairingGateway implements PairingGateway {
   FfiPairingGateway({
     required this.native,
+    this.textureRegistrar = const MethodChannelNativeTextureRegistrar(),
     this.textureWidth = 1280,
     this.textureHeight = 720,
     this.pollInterval = const Duration(milliseconds: 50),
+    this.timeout = const Duration(seconds: 15),
+    this.persistentSession = false,
+    this.handshakeGrace = const Duration(milliseconds: 400),
   });
 
   final DesktopNative native;
+  final NativeTextureRegistrar textureRegistrar;
   final int textureWidth;
   final int textureHeight;
   final Duration pollInterval;
+  final Duration timeout;
+
+  /// true：用可取消的常驻会话连接（nycdesk_connect_persistent）；false：既有
+  /// 一轮握手 runner（nycdesk_connect_ex）。默认 false 保持既有行为与测试。
+  final bool persistentSession;
+
+  /// 常驻模式下等待原生报出早期错误（如配对码错误）的宽限期。
+  final Duration handshakeGrace;
 
   /// 每次 pair/disconnect 递增；旧轮询用捕获值判断，避免超时重试后迟到的
   /// 旧 future 创建纹理或误报成功。
   int _attempt = 0;
 
+  /// 已注册到引擎的纹理 id；disconnect 时先注销再释放 native 纹理。
+  int? _engineTextureId;
+
+  /// 帧就绪订阅：DLL 每写完一帧就通知引擎重绘该纹理。
+  StreamSubscription<void>? _frameSubscription;
+
   @override
   Future<PairingResult> pair(PairingRequest request) async {
     final int attempt = ++_attempt;
-    final int rc = native.connect(
-      host: request.host,
-      port: request.port,
-      code: request.code,
-    );
+    int rc;
+    if (persistentSession) {
+      rc = native.connectPersistent(
+        host: request.host,
+        port: request.port,
+        code: request.code,
+        timeoutMs: timeout.inMilliseconds,
+      );
+      if (rc == nycdeskErrUnsupported) {
+        // 老 DLL：退回一轮会话，不伪造常驻能力。
+        rc = native.connect(
+          host: request.host,
+          port: request.port,
+          code: request.code,
+        );
+      }
+    } else {
+      rc = native.connect(
+        host: request.host,
+        port: request.port,
+        code: request.code,
+      );
+    }
     if (rc != nycdeskOk) {
       return PairingFailure(wireForFfiError(rc));
     }
-    while (native.sessionRunning) {
+    if (persistentSession) {
+      // 常驻会话不会自然结束：只在短宽限期内抓早期失败（如配对码错误）。
+      // 真正的运行中错误由会话页的状态轮询呈现，不在这里阻塞 15 秒。
+      final DateTime deadline = DateTime.now().add(handshakeGrace);
+      while (DateTime.now().isBefore(deadline)) {
+        if (attempt != _attempt) {
+          return const PairingCancelled();
+        }
+        final int early = native.lastErrorCode;
+        if (early != 0) {
+          return PairingFailure(wireForFfiError(early));
+        }
+        await Future<void>.delayed(pollInterval);
+      }
+      if (attempt != _attempt) {
+        return const PairingCancelled();
+      }
+      final int error = native.lastErrorCode;
+      if (error != 0) {
+        return PairingFailure(wireForFfiError(error));
+      }
+    }
+    while (!persistentSession && native.sessionRunning) {
       if (attempt != _attempt) {
         return const PairingCancelled();
       }
@@ -52,11 +112,46 @@ class FfiPairingGateway implements PairingGateway {
     if (error != 0) {
       return PairingFailure(wireForFfiError(error));
     }
+    if (attempt != _attempt) {
+      return const PairingCancelled();
+    }
     final int token = native.createTexture(
       width: textureWidth,
       height: textureHeight,
     );
     final bool hasTexture = token > 0;
+
+    // 引擎注册：把 DLL 的共享 NT 句柄交给 windows/runner 打开为 D3D11 纹理，
+    // 成功后 Texture(textureId:) 必须用引擎 id，而不是 DLL 的 token。
+    int? engineId;
+    if (hasTexture) {
+      final int sharedHandle = native.textureSharedHandle;
+      if (sharedHandle != 0) {
+        engineId = await textureRegistrar.register(
+          token: token,
+          sharedHandle: sharedHandle,
+          width: textureWidth,
+          height: textureHeight,
+        );
+        if (engineId != null && engineId > 0) {
+          native.setTextureEngineId(engineId);
+          _engineTextureId = engineId;
+          // 帧就绪 → 让 runner 调 MarkTextureFrameAvailable；无 payload，
+          // 同一实例只有一个纹理，直接带上刚拿到的引擎 id。
+          _frameSubscription?.cancel();
+          final int registeredId = engineId;
+          _frameSubscription = native.frameReadyEvents.listen((_) {
+            unawaited(textureRegistrar.markFrame(registeredId));
+          });
+        } else {
+          engineId = null;
+        }
+      }
+    }
+    if (attempt != _attempt) {
+      return const PairingCancelled();
+    }
+    final bool registered = engineId != null;
     return PairingSuccess(
       SessionSummary(
         host: request.host,
@@ -65,9 +160,11 @@ class FfiPairingGateway implements PairingGateway {
         tlsVersion: '已协商',
         pinStatus: request.code.isEmpty ? '未启用' : '已校验',
         nativeBacked: true,
-        textureId: hasTexture ? token : null,
+        textureId: registered ? engineId : (hasTexture ? token : null),
         textureSharedHandle: hasTexture ? native.textureSharedHandle : 0,
-        textureRegistered: false,
+        textureRegistered: registered,
+        sessionRunning: native.sessionRunning,
+        persistent: persistentSession,
       ),
     );
   }
@@ -78,6 +175,15 @@ class FfiPairingGateway implements PairingGateway {
     native.releaseAllInput();
     native.enableInput(false);
     native.disconnect();
+    // 先停帧通知，避免对已释放纹理调用 markFrame。
+    await _frameSubscription?.cancel();
+    _frameSubscription = null;
+    // 先注销引擎纹理，再让 DLL 关闭共享句柄，避免引擎仍持有失效 handle。
+    final int? engineId = _engineTextureId;
+    _engineTextureId = null;
+    if (engineId != null) {
+      await textureRegistrar.unregister(engineId);
+    }
     native.releaseTexture();
   }
 

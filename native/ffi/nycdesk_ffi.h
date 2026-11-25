@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 0
+#define NYCDESK_FFI_VERSION_MINOR 2
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x00010000
+#define NYCDESK_FFI_ABI 0x00010002
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -53,6 +53,8 @@ extern "C" {
 #define NYCDESK_EVENT_DISCONNECTED 3
 #define NYCDESK_EVENT_FAILED 4
 #define NYCDESK_EVENT_TEXTURE_READY 5
+/* 帧已写入共享纹理，payload 为空；Dart 收到后让引擎 MarkTextureFrameAvailable。 */
+#define NYCDESK_EVENT_FRAME_READY 6
 
 /* ------------------------------------------------------------------------- */
 /* 不透明句柄                                                                 */
@@ -111,6 +113,11 @@ NYCDESK_FFI_API int32_t nycdesk_connect(NycdeskInstance* instance, const char* e
 NYCDESK_FFI_API int32_t nycdesk_connect_ex(NycdeskInstance* instance, const char* host,
                                            uint16_t port, const char* code, uint32_t messages,
                                            uint32_t timeout_ms);
+/* 常驻会话：循环执行 RunClient(count=1)，每轮之间检查 nycdesk_disconnect 的取消标志。
+   首次成功即发 CONNECTED；取消/失败发 DISCONNECTED。不阻塞。v1.1 新增。 */
+NYCDESK_FFI_API int32_t nycdesk_connect_persistent(NycdeskInstance* instance, const char* host,
+                                                   uint16_t port, const char* code,
+                                                   uint32_t timeout_ms);
 /* v1 跑 RunHost(echo_only=1)；allow_control != 0 返回 NYCDESK_ERR_UNSUPPORTED。不阻塞。 */
 NYCDESK_FFI_API int32_t nycdesk_listen(NycdeskInstance* instance, const char* bind_addr,
                                        uint16_t port, int32_t allow_control);
@@ -142,6 +149,9 @@ NYCDESK_FFI_API void nycdesk_renderer_destroy_for_texture(NycdeskRenderer render
 NYCDESK_FFI_API int32_t nycdesk_renderer_init(NycdeskRenderer renderer, int32_t width,
                                               int32_t height);
 NYCDESK_FFI_API uint64_t nycdesk_renderer_shared_handle(NycdeskRenderer renderer);
+/* 测试/开发用模拟帧源：灌一帧确定性 BGRA 到实例纹理，触发 FRAME_READY。v1.2 新增。 */
+NYCDESK_FFI_API int32_t nycdesk_simulate_frame(NycdeskInstance* instance, int32_t width,
+                                               int32_t height);
 
 /* ------------------------------------------------------------------------- */
 /* §3.5 本地输入（控制端采集）                                                 */

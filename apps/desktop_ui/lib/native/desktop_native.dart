@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -12,6 +13,20 @@ abstract class DesktopNative {
   /// 非阻塞：起原生会话线程后立即返回 FFI 错误码。
   int connect({required String host, required int port, required String code});
 
+  /// v1.1 可取消常驻会话；老 DLL 不支持时返回 NYCDESK_ERR_UNSUPPORTED。
+  int connectPersistent({
+    required String host,
+    required int port,
+    required String code,
+    int timeoutMs = 15000,
+  });
+
+  /// DLL 落帧发出的通知流（payload 为空；只表示"有一帧已写入共享纹理"）。
+  Stream<void> get frameReadyEvents;
+
+  /// 测试/开发用模拟帧源；老 DLL 不支持时返回 NYCDESK_ERR_UNSUPPORTED。
+  int simulateFrame({required int width, required int height});
+
   bool get sessionRunning;
   int get lastErrorCode;
   String get lastError;
@@ -21,6 +36,9 @@ abstract class DesktopNative {
   int get textureSharedHandle;
   int resizeTexture({required int width, required int height});
   void releaseTexture();
+
+  /// 引擎纹理注册成功后回填给 DLL（用于诊断归属；失败不影响渲染）。
+  int setTextureEngineId(int engineTextureId);
 
   bool enableInput(bool enable);
   void releaseAllInput();
@@ -35,6 +53,16 @@ class FfiDesktopNative implements DesktopNative {
     _instance = _ffi.create();
     if (_instance == nullptr) {
       throw StateError('nycdesk_create 返回 NULL');
+    }
+    // 复用 DLL 既有 event callback 槽：只用 kind 区分帧就绪，绝不读 payload
+    // （listener 是异步派发，回调返回时 payload 指针已失效）。
+    _eventCallable = NativeCallable<EventCallbackNative>.listener(_onNativeEvent);
+    _ffi.setEventCallback(_instance, _eventCallable.nativeFunction, nullptr);
+  }
+
+  void _onNativeEvent(Pointer<Void> ctx, int kind, Pointer<Uint8> payload, int len) {
+    if (kind == nycdeskEventFrameReady) {
+      _frameReady.add(null);
     }
   }
 
@@ -65,6 +93,8 @@ class FfiDesktopNative implements DesktopNative {
 
   final NycdeskFfi _ffi;
   late final Pointer<Void> _instance;
+  late final NativeCallable<EventCallbackNative> _eventCallable;
+  final StreamController<void> _frameReady = StreamController<void>.broadcast();
   bool _disposed = false;
 
   @override
@@ -77,6 +107,32 @@ class FfiDesktopNative implements DesktopNative {
   int connect({required String host, required int port, required String code}) {
     _ensureAlive();
     return _ffi.connectEx(_instance, host: host, port: port, code: code);
+  }
+
+  @override
+  int connectPersistent({
+    required String host,
+    required int port,
+    required String code,
+    int timeoutMs = 15000,
+  }) {
+    _ensureAlive();
+    return _ffi.connectPersistent(
+      _instance,
+      host: host,
+      port: port,
+      code: code,
+      timeoutMs: timeoutMs,
+    );
+  }
+
+  @override
+  Stream<void> get frameReadyEvents => _frameReady.stream;
+
+  @override
+  int simulateFrame({required int width, required int height}) {
+    _ensureAlive();
+    return _ffi.simulateFrame(_instance, width, height);
   }
 
   @override
@@ -122,6 +178,12 @@ class FfiDesktopNative implements DesktopNative {
   }
 
   @override
+  int setTextureEngineId(int engineTextureId) {
+    _ensureAlive();
+    return _ffi.textureSetEngineId(_instance, engineTextureId);
+  }
+
+  @override
   bool enableInput(bool enable) {
     _ensureAlive();
     return _ffi.inputEnable(_instance, enable) == nycdeskOk;
@@ -149,6 +211,8 @@ class FfiDesktopNative implements DesktopNative {
     _ffi.textureRelease(_instance);
     _ffi.disconnect(_instance);
     _ffi.destroy(_instance);
+    _eventCallable.close();
+    unawaited(_frameReady.close());
     _disposed = true;
   }
 

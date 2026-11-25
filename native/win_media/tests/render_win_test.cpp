@@ -39,6 +39,20 @@ using nycdesk::media::VideoRenderer;
 using nycdesk::media::YPlaneQuality;
 using nycdesk::media::win::ReadRendererBgraForTest;
 using nycdesk::media::win::RendererSharedHandleForTest;
+using nycdesk::media::win::SetRendererFrameReadyCallback;
+
+struct FrameReadyState {
+  int calls = 0;
+  std::int64_t texture_id = -1;
+};
+
+void OnFrameReady(void* ctx, std::int64_t texture_id) {
+  auto* state = static_cast<FrameReadyState*>(ctx);
+  if (state != nullptr) {
+    ++state->calls;
+    state->texture_id = texture_id;
+  }
+}
 
 int g_failures = 0;
 
@@ -252,6 +266,38 @@ int main() {
     CHECK(raw != nullptr);
     DestroyRendererForTexture(raw);
     DestroyRendererForTexture(nullptr);
+  }
+
+  // 9) frame pump：Present 成功写共享纹理后必须同步回调一次，且带回注册时的
+  //    texture token（W2.4：Dart 用它定位引擎纹理 id）。
+  {
+    void* raw = CreateRendererForTexture(99);
+    CHECK(raw != nullptr);
+    if (raw != nullptr) {
+      auto* frame_renderer = static_cast<VideoRenderer*>(raw);
+      RenderTarget frame_target{};
+      frame_target.native_handle = 99;
+      frame_target.width = 32;
+      frame_target.height = 32;
+      CHECK(IsOk(frame_renderer->Init(frame_target)));
+
+      FrameReadyState state;
+      SetRendererFrameReadyCallback(raw, OnFrameReady, &state);
+      std::vector<std::uint8_t> frame_pixels(32u * 32u * 4u, 0x80u);
+      FrameBuffer frame{};
+      frame.data = frame_pixels.data();
+      frame.size = frame_pixels.size();
+      frame.width = 32;
+      frame.height = 32;
+      frame.stride = 32u * 4u;
+      frame.format = PixelFmt::BGRA8;
+      CHECK(IsOk(frame_renderer->Present(frame)));
+      CHECK(state.calls == 1);
+      CHECK(state.texture_id == 99);
+
+      frame_renderer->Shutdown();
+      DestroyRendererForTexture(raw);
+    }
   }
 
   if (g_failures == 0) {

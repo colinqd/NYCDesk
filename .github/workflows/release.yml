@@ -1,0 +1,117 @@
+name: Release
+
+# W5.3：三平台打包与发布链路。
+#   触发：推送 v* 标签，或手动 workflow_dispatch。
+#   产物：Windows portable zip（+ 尽力 MSIX）、Linux tarball/AppImage、Android APK、CycloneDX SBOM。
+#   说明：Linux/Android 若缺可执行产物或签名配置，对应步骤以 DEFERRED 记录（不把没构建写成通过）。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  windows-portable:
+    name: Windows portable + MSIX
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 构建 win_media
+        shell: bash
+        run: bash tools/build/build_win_media.sh 2>&1 | tee build.log
+      - name: portable 包
+        shell: pwsh
+        run: ./packaging/windows/build-portable.ps1 -Version "${{ github.ref_name }}"
+      - name: MSIX（无 SDK 时 DEFERRED）
+        shell: pwsh
+        continue-on-error: true
+        run: ./packaging/windows/build-msix.ps1 -Version "${{ github.ref_name }}"
+      - name: SBOM
+        shell: pwsh
+        run: python packaging/sbom/gen_cyclonedx.py --version "${{ github.ref_name }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: |
+            packaging/dist/*.zip
+            packaging/dist/*.msix
+            packaging/dist/SHA256SUMS.txt
+            packaging/dist/sbom/*.json
+            build.log
+
+  linux-package:
+    name: Linux tarball / AppImage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 依赖
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++
+      - name: 构建
+        shell: bash
+        run: |
+          cmake -S . -B build/linux-ci -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/linux-ci 2>&1 | tee linux-build.log
+      - name: 打包（缺 Linux peer 产物时 DEFERRED）
+        shell: bash
+        continue-on-error: true
+        run: VERSION="${{ github.ref_name }}" bash packaging/linux/build-linux.sh --appimage
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-artifacts
+          path: |
+            packaging/dist/*.tar.gz*
+            packaging/dist/*.AppImage*
+            linux-build.log
+
+  android-package:
+    name: Android APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: assembleDebug
+        run: ./gradlew :app:assembleDebug --no-daemon 2>&1 | tee android-build.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-artifacts
+          path: |
+            apps/android/app/build/outputs/apk/**/*.apk
+            apps/android/android-build.log
+
+  release:
+    name: 发布
+    needs: [windows-portable, linux-package, android-package]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: 汇总文件
+        run: find artifacts -type f -printf '%P\n'
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/windows-artifacts/*
+            artifacts/linux-artifacts/*
+            artifacts/android-artifacts/**/*.apk
+          fail_on_unmatched_files: false

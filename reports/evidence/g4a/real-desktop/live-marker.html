@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>NYCDesk 实时画面验证标记</title>
+<style>
+  html,body{margin:0;padding:0;background:#0b1020;color:#fff;font-family:"Microsoft YaHei",sans-serif;overflow:hidden}
+  #wrap{padding:40px}
+  #title{font-size:34px;font-weight:700;color:#7dd3fc;margin-bottom:18px}
+  #clock{font-size:150px;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums;color:#fef08a}
+  #date{font-size:44px;color:#cbd5e1;margin:8px 0 26px}
+  #counter{font-size:64px;color:#86efac}
+  #bar{position:relative;height:90px;background:#1e293b;border:3px solid #475569;margin-top:30px;border-radius:12px}
+  #dot{position:absolute;top:8px;width:66px;height:66px;background:#f87171;border-radius:50%;box-shadow:0 0 22px #f87171}
+  #hint{font-size:26px;color:#94a3b8;margin-top:28px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="title">NYCDESK 实时桌面捕获验证 · LIVE</div>
+  <div id="clock">--:--:--</div>
+  <div id="date">----</div>
+  <div id="counter">帧计数 000000</div>
+  <div id="bar"><div id="dot"></div></div>
+  <div id="hint">本页时间 / 计数 / 红点位置持续变化 —— 用于证明手机端为实时画面流，非静态图转发</div>
+</div>
+<script>
+const clock=document.getElementById('clock');
+const dateEl=document.getElementById('date');
+const counter=document.getElementById('counter');
+const dot=document.getElementById('dot');
+const bar=document.getElementById('bar');
+let n=0;
+function tick(){
+  const d=new Date();
+  clock.textContent=d.toTimeString().slice(0,8);
+  dateEl.textContent=d.toLocaleDateString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',weekday:'long'});
+  n++;
+  counter.textContent='帧计数 '+String(n%1000000).padStart(6,'0');
+  const w=bar.clientWidth-72;
+  dot.style.left=(Math.abs(((n*7)% (2*w))-w))+'px';
+  requestAnimationFrame(tick);
+}
+tick();
+</script>
+</body>
+</html>
