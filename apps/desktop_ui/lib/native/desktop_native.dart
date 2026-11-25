@@ -95,6 +95,15 @@ abstract class DesktopNative {
   /// 与上面的 enableInput（被控端采集本机输入）方向相反，勿混用。
   int sendInput(DesktopInputEvent event);
 
+  /// v1.4 主控端**文本**注入：把已上屏文本走 `session.text` 发给被控端。
+  ///
+  /// 为什么不能复用 [sendInput]：按键走扫描码，受被控端键盘布局约束，
+  /// 物理上打不出中文。文本必须走 KEYEVENTF_UNICODE 通道。
+  ///
+  /// 返回 0 = 已入队；[nycdeskErrUnsupported] = 当前 DLL 无文本通道；
+  /// [nycdeskErrBusy] = 队列满需重试（文本丢一次就永久缺字，不可静默丢弃）。
+  int sendText(String text, {int replaceLen = 0});
+
   void disconnect();
   void dispose();
 }
@@ -263,6 +272,12 @@ class FfiDesktopNative implements DesktopNative {
       scanCode: event.scanCode,
       modifiers: event.modifiers,
     );
+  }
+
+  @override
+  int sendText(String text, {int replaceLen = 0}) {
+    _ensureAlive();
+    return _ffi.sendText(_instance, utf8: text, replaceLen: replaceLen);
   }
 
   @override

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 import '../pairing/pairing_gateway.dart';
+import 'ime_text_forwarder.dart';
 import 'input_pad_state.dart';
 import 'letterbox_fit.dart';
 import 'scan_code_map.dart';
@@ -22,6 +23,7 @@ class SessionShellPage extends StatelessWidget {
     required this.session,
     required this.onDisconnect,
     this.onInput,
+    this.onText,
     this.modifierState,
   });
 
@@ -30,6 +32,12 @@ class SessionShellPage extends StatelessWidget {
 
   /// 主控端输入注入回调；null（模拟会话/测试）时输入板显示但禁用。
   final int Function(DesktopInputEvent)? onInput;
+
+  /// 主控端**文本**注入回调（`session.text`）；null 时输入法通道整体禁用。
+  ///
+  /// 与 [onInput] 是两条不相同的通道：按键走扫描码（受远端键盘布局约束，打不出
+  /// 中文），文本走 Unicode 注入。输入法必须用这一条。
+  final int Function(String text, int replaceLen)? onText;
 
   /// 两条输入通道共用的修饰键状态。
   ///
@@ -46,16 +54,14 @@ class SessionShellPage extends StatelessWidget {
         session.sessionRunning &&
         onInput != null;
     final SharedModifierState modifiers = modifierState ?? SharedModifierState();
-    return Scaffold(
-      key: const Key('sessionShellPage'),
-      appBar: AppBar(title: const Text('NYCDesk · 会话')),
-      // 全键盘转发：包在 body 外层而不是输入板内部——用户按住方向键时焦点可能
-      // 已经不在输入板上（例如刚点过视频区），包在输入板里会漏掉这些键。
-      body: KeyboardForwarder(
-        enabled: inputEnabled,
-        onInput: onInput,
-        modifiers: modifiers,
-        child: Center(
+    final bool textEnabled = inputEnabled && onText != null;
+    // IME 通道包在最外层：输入法落点需要与窗口同一坐标空间，且不应被
+    // 输入板的布局影响（1x1 探测框若放进 Column 会挤出一行空白）。
+    final Widget body = KeyboardForwarder(
+      enabled: inputEnabled,
+      onInput: onInput,
+      modifiers: modifiers,
+      child: Center(
           child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: ConstrainedBox(
@@ -156,6 +162,22 @@ class SessionShellPage extends StatelessWidget {
           ),
         ),
       ),
+    );
+    if (!textEnabled) {
+      // 没有文本通道时不做无意义的包裹（也不显示那个 1px 探测框）。
+      return Scaffold(
+        key: const Key('sessionShellPage'),
+        appBar: AppBar(title: const Text('NYCDesk · 会话')),
+        body: body,
+      );
+    }
+    return Scaffold(
+      key: const Key('sessionShellPage'),
+      appBar: AppBar(title: const Text('NYCDesk · 会话')),
+      body: ImeTextForwarder(
+        enabled: textEnabled,
+        onText: onText!,
+        child: body,
       ),
     );
   }

@@ -130,6 +130,28 @@ NYCDESK_FFI_API int32_t nycdesk_send_input(NycdeskInstance* instance, int32_t ki
                                            int32_t dy, int32_t button, int32_t down,
                                            int32_t wheel, uint32_t scan_code,
                                            uint32_t modifiers);
+/* v1.4 主控端文本注入：把一段已上屏文本（UTF-8）投入常驻会话发送队列，由会话线程
+   以 session.text 发给被控端，被控端用 KEYEVENTF_UNICODE 逐码元注入。
+
+   为什么必须有这条独立通道：`nycdesk_send_input` 的按键走 PC/AT 扫描码，受被控端
+   键盘布局约束，**物理上打不出中文**（扫描码只表达「哪个物理键」，不表达「哪个字」）。
+   文本必须走 Unicode 通道，两者不可互相替代。
+
+   参数语义：
+     utf8 / utf8_len  —— 必须是合法 UTF-8；非法序列返回 NYCDESK_ERR_INVALID_ARGUMENT，
+                         不静默替换成 U+FFFD（乱码比报错更难排查）。
+     replace_len      —— 从**已注入文本末尾**删除多少个 UTF-16 码元后再追加（拼音回改
+                         用）。0 表示纯追加。注意这里是 UTF-16 码元数，不是 UTF-8 字节数，
+                         也不是「字符数」（emoji 占 2 个码元）。
+   不阻塞。seq 由 native 单调分配，且与 session.input 的 seq **各自独立编号**——共用一个
+   序列会让文本把输入窗口推高，导致后续输入被判 stale 丢弃。
+   仅 nycdesk_connect_persistent 建立的会话可用；会话未运行 -> NYCDESK_ERR_NOT_FOUND；
+   utf8 为 NULL 且 utf8_len > 0 -> NYCDESK_ERR_INVALID_ARGUMENT；utf8_len > 65536 ->
+   NYCDESK_ERR_INVALID_ARGUMENT（单条文本上限，防止误传巨大缓冲）。
+   队列满时与 send_input 同策略丢弃，但**文本永不整段丢弃**：它没有「抬起」配对语义，
+   丢一次就是永久缺字，所以队列满时返回 NYCDESK_ERR_BUSY，由调用方稍后重试。 */
+NYCDESK_FFI_API int32_t nycdesk_send_text(NycdeskInstance* instance, const char* utf8,
+                                         uint32_t utf8_len, uint32_t replace_len);
 /* v1 跑 RunHost(echo_only=1)；allow_control != 0 返回 NYCDESK_ERR_UNSUPPORTED。不阻塞。 */
 NYCDESK_FFI_API int32_t nycdesk_listen(NycdeskInstance* instance, const char* bind_addr,
                                        uint16_t port, int32_t allow_control);

@@ -199,4 +199,8 @@ class FfiPairingGateway implements PairingGateway {
 
   @override
   int sendInput(DesktopInputEvent event) => native.sendInput(event);
+
+  @override
+  int sendText(String text, {int replaceLen = 0}) =>
+      native.sendText(text, replaceLen: replaceLen);
 }

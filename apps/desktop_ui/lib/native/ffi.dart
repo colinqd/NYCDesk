@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:typed_data' show Uint8List;
 
 import 'package:ffi/ffi.dart';
 
@@ -135,6 +136,10 @@ typedef _SendInputNative = Int32 Function(Pointer<Void>, Int32, Uint16, Uint16, 
 typedef _SendInputDart = int Function(
     Pointer<Void>, int, int, int, int, int, int, int, int, int, int);
 
+/// v1.4 主控端文本注入：与 C 签名 nycdesk_send_text 一一对应。
+typedef _SendTextNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32, Uint32);
+typedef _SendTextDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int);
+
 typedef _ListenNative = Int32 Function(
     Pointer<Void>, Pointer<Utf8>, Uint16, Int32);
 typedef _ListenDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int);
@@ -206,6 +211,8 @@ class NycdeskFfi {
   _SimulateFrameDart? _simulateFrame;
   // v1.3 新增；老 DLL 缺失时降级为 unsupported。
   _SendInputDart? _sendInput;
+  // v1.4 新增；缺失时降级为 unsupported（老 DLL 没有文本通道）。
+  _SendTextDart? _sendText;
   late final _RendererCreateDart _rendererCreate;
   late final _VoidInstanceDart _rendererDestroy;
   late final _RendererCreateForTextureDart _rendererCreateForTexture;
@@ -281,6 +288,13 @@ class NycdeskFfi {
           .lookupFunction<_SendInputNative, _SendInputDart>('nycdesk_send_input');
     } on Object {
       _sendInput = null;
+    }
+    _sendText = null;
+    try {
+      _sendText = _library
+          .lookupFunction<_SendTextNative, _SendTextDart>('nycdesk_send_text');
+    } on Object {
+      _sendText = null;
     }
     _rendererCreate = _library
         .lookupFunction<_RendererCreateNative, _RendererCreateDart>(
@@ -434,7 +448,31 @@ class NycdeskFfi {
   }
 
   Pointer<Void> rendererCreate() => _rendererCreate();
-  void rendererDestroy(Pointer<Void> renderer) => _rendererDestroy(renderer);
+  /// 主控端文本注入：把一段 UTF-8 文本投入常驻会话发送队列。
+  ///
+  /// 返回 0 表示已入队；负数见 [ffi_error_map]。
+  /// `nycdeskErrUnsupported` 表示当前 DLL 没有文本通道（老版本）。
+  /// `nycdeskErrBusy` 表示队列已满，**必须重试**——文本没有配对语义，丢一次就永久缺字。
+  int sendText(Pointer<Void> instance, {required String utf8, int replaceLen = 0}) {
+    final _SendTextDart? bind = _sendText;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    // 长度必须是 UTF-8 **字节数**，不是 Dart 的 String.length（那是 UTF-16 码元数，
+    // 中文一个字符 1 个码元但 3 个字节）——传小了被控端会收到半截 UTF-8 并整段拒收。
+    final Uint8List bytes = Uint8List.fromList(utf8Bytes(utf8));
+    return using((Arena arena) {
+      final Pointer<Uint8> buffer =
+          arena<Uint8>(bytes.isEmpty ? 1 : bytes.length);
+      if (bytes.isNotEmpty) {
+        buffer.asTypedList(bytes.length).setAll(0, bytes);
+      }
+      return bind(instance, buffer.cast<Utf8>(), bytes.length, replaceLen);
+    });
+  }
+
+  /// 字符串 → UTF-8 字节。抽出来是为了可单测（这是「中文会不会被截断」的唯一判据）。
+  static List<int> utf8Bytes(String text) => utf8.encode(text);  void rendererDestroy(Pointer<Void> renderer) => _rendererDestroy(renderer);
   Pointer<Void> rendererCreateForTexture(int textureId) =>
       _rendererCreateForTexture(textureId);
   void rendererDestroyForTexture(Pointer<Void> renderer) =>

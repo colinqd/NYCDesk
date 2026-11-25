@@ -111,6 +111,29 @@ class FakeDesktopNative implements DesktopNative {
     return nycdeskOk;
   }
 
+  /// 文本通道的假实现：记录 (text, replaceLen) 供断言用。
+  final List<({String text, int replaceLen})> texts =
+      <({String text, int replaceLen})>[];
+
+  /// 设为非零时模拟队列满（BUSY），用于验证调用方确实重试而不是静默丢弃。
+  int textBusyTimes = 0;
+
+  /// 设为 true 模拟老 DLL（无文本通道）。
+  bool textUnsupported = false;
+
+  @override
+  int sendText(String text, {int replaceLen = 0}) {
+    if (textUnsupported) {
+      return nycdeskErrUnsupported;
+    }
+    if (textBusyTimes > 0) {
+      textBusyTimes--;
+      return nycdeskErrBusy;
+    }
+    texts.add((text: text, replaceLen: replaceLen));
+    return nycdeskOk;
+  }
+
   @override
   void disconnect() {
     disconnected = true;

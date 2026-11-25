@@ -299,4 +299,106 @@ TEST(input_injector_all_unpaired_down_fallback) {
   CHECK_EQ(drained[1].seq, 2u);
 }
 
+// ---- 文本通道（session.text）----
+//
+// 核心不变量：
+//   1. 文本 seq 与输入 seq **各自独立**（共用一个序列会让文本把输入窗口推高，
+//      后续输入被判 stale 丢弃）；
+//   2. 队满时**拒收**而不是丢旧项（文本没有配对语义，丢一次就是永久缺字）；
+//   3. 文本与输入互不干扰对方的队列与丢弃策略。
+
+nycdesk::protocol::Text MakeText(const char* utf8) {
+  nycdesk::protocol::Text event;
+  event.text = utf8;
+  return event;
+}
+
+TEST(input_injector_text_seq_is_independent_of_input_seq) {
+  InputInjector injector;
+  // 先塞几条输入，把输入 seq 推到 3。
+  injector.Push(MakeMove(1));
+  injector.Push(MakeMove(2));
+  injector.Push(MakeMove(3));
+
+  CHECK(injector.PushText(MakeText("hi")));
+  nycdesk::protocol::Text text;
+  CHECK(injector.PeekText(&text));
+  CHECK_EQ(text.text, std::string("hi"));
+  // 关键断言：文本 seq 从 0 起，**不受**输入 seq 影响。
+  CHECK_EQ(text.seq, 0u);
+  injector.PopText();
+
+  CHECK(injector.PushText(MakeText("yo")));
+  CHECK(injector.PeekText(&text));
+  CHECK_EQ(text.seq, 1u);
+
+  // 输入侧 seq 也没被文本推动，仍然从 0 开始递增。
+  Input input;
+  CHECK(injector.Peek(&input));
+  CHECK_EQ(input.seq, 0u);
+}
+
+TEST(input_injector_text_queue_rejects_when_full_instead_of_dropping) {
+  InputInjector injector;
+  // 文本容量 64：塞满后必须拒收（返回 false），而不是悄悄丢掉最早那条。
+  for (int i = 0; i < 64; ++i) {
+    CHECK(injector.PushText(MakeText("x")));
+  }
+  CHECK_EQ(injector.text_pending(), 64u);
+  CHECK(!injector.PushText(MakeText("overflow")));
+  CHECK_EQ(injector.text_pending(), 64u);
+
+  // 队首仍是第一条，没有被「丢最旧」替换。
+  nycdesk::protocol::Text head;
+  CHECK(injector.PeekText(&head));
+  CHECK_EQ(head.seq, 0u);
+}
+
+TEST(input_injector_text_and_input_queues_are_independent) {
+  InputInjector injector(2);
+  // 输入队列只装 2 条，塞 3 条会触发丢弃；文本队列不受影响。
+  injector.Push(MakeMove(1));
+  injector.Push(MakeMove(2));
+  CHECK(injector.PushText(MakeText("keep")));
+  injector.Push(MakeMove(3));  // 输入队列满：丢最旧 Move（段1 非 toggle）
+
+  CHECK_EQ(injector.text_pending(), 1u);
+  nycdesk::protocol::Text text;
+  CHECK(injector.PeekText(&text));
+  CHECK_EQ(text.text, std::string("keep"));
+
+  // 输入队列确实发生了丢弃（只剩 2 条），且与文本无关。
+  std::size_t input_count = 0;
+  Input input;
+  while (injector.Peek(&input)) {
+    injector.Pop();
+    ++input_count;
+  }
+  CHECK_EQ(input_count, 2u);
+}
+
+TEST(input_injector_text_replace_len_passes_through) {
+  InputInjector injector;
+  nycdesk::protocol::Text event;
+  event.text = "x";
+  event.replace_len = 2;  // 回改：先删末尾 2 个 UTF-16 码元
+  CHECK(injector.PushText(event));
+
+  nycdesk::protocol::Text out;
+  CHECK(injector.PeekText(&out));
+  CHECK_EQ(out.replace_len, 2u);
+  CHECK_EQ(out.text, std::string("x"));
+}
+
+TEST(input_injector_empty_text_still_consumes_a_seq) {
+  InputInjector injector;
+  // 空文本是「无操作」但不该打乱序号语义：仍然入队、仍然分配 seq，
+  // 由发送方/接收方按空串忽略。这样调用方不必自己判断空串。
+  CHECK(injector.PushText(MakeText("")));
+  nycdesk::protocol::Text out;
+  CHECK(injector.PeekText(&out));
+  CHECK_EQ(out.seq, 0u);
+  CHECK(out.text.empty());
+}
+
 }  // namespace

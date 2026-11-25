@@ -78,6 +78,7 @@ class _PairingPageState extends State<PairingPage> {
             session: session,
             onDisconnect: _controller.disconnect,
             onInput: _controller.sendInput,
+            onText: _controller.sendText,
           );
         }
         return _buildForm(context);

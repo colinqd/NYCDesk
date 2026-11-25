@@ -93,6 +93,50 @@ class InputInjector {
     release_all_pending_ = true;
   }
 
+  // ---- 文本通道（session.text）----
+  //
+  // 与 Input 队列**刻意分开**，不只是"代码整洁"：
+  //   1. seq 空间必须独立。共用会让文本把输入的 seq 窗口推高，随后到达的输入
+  //      被 host 判为 stale 丢弃（表现为"打了字之后鼠标就不动了"，且极难复现）。
+  //   2. 丢弃策略必须不同。Input 可以安全丢（丢 up 有 ReleaseAll 兜底，丢 down
+  //      无副作用）；文本**没有配对语义**，丢一次就是永久缺字，只能拒收让调用方重试。
+  //   所以这里用独立队列 + 独立 seq + 队满即拒（不丢旧项）。
+
+  // UI 线程：入队一段文本。队满返回 false（调用方应重试，不得静默丢弃）。
+  bool PushText(protocol::Text text) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (text_queue_.size() >= text_capacity_) {
+      return false;
+    }
+    text.seq = next_text_seq_++;
+    text_queue_.push_back(std::move(text));
+    return true;
+  }
+
+  // 会话线程：只读查看文本队首；队列空返回 false。
+  bool PeekText(protocol::Text* out) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (text_queue_.empty()) {
+      return false;
+    }
+    if (out != nullptr) {
+      *out = text_queue_.front();
+    }
+    return true;
+  }
+
+  void PopText() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!text_queue_.empty()) {
+      text_queue_.pop_front();
+    }
+  }
+
+  std::size_t text_pending() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return text_queue_.size();
+  }
+
  private:
   static bool IsToggle(const protocol::Input& event) {
     return event.kind == protocol::InputKind::MouseButton ||
@@ -136,6 +180,12 @@ class InputInjector {
   std::size_t capacity_;
   std::uint32_t next_seq_{0};
   bool release_all_pending_{false};
+
+  // 文本队列：容量小于输入队列（文本是整段发送，不需要那么深的缓冲），
+  // seq 独立编号，队满拒收而非丢弃。
+  std::deque<protocol::Text> text_queue_;
+  std::size_t text_capacity_{64u};
+  std::uint32_t next_text_seq_{0};
 };
 
 struct ClientConfig {

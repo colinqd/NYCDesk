@@ -56,6 +56,10 @@ class PairingController extends ChangeNotifier {
   /// 会话页输入板入口：只转发给当前网关，控制器不碰 FFI。
   int sendInput(DesktopInputEvent event) => (_activeGateway ?? gateway).sendInput(event);
 
+  /// 会话页文本入口（输入法上屏）；同样只转发，不碰 FFI。
+  int sendText(String text, int replaceLen) =>
+      (_activeGateway ?? gateway).sendText(text, replaceLen: replaceLen);
+
   void updateHost(String value) {
     _host = value;
     _hostError = null;

@@ -114,6 +114,12 @@ abstract class PairingGateway {
 
   /// 主控端输入注入（v1.3 常驻会话）；默认不支持，生产网关覆写为转发到 native。
   int sendInput(DesktopInputEvent event) => nycdeskErrUnsupported;
+
+  /// 主控端文本注入（v1.4 `session.text`）；默认不支持。
+  ///
+  /// 与 [sendInput] 是两条不同通道：按键走扫描码（受远端布局约束，打不出中文），
+  /// 文本走 Unicode 注入。输入法必须用这一条。
+  int sendText(String text, {int replaceLen = 0}) => nycdeskErrUnsupported;
 }
 
 /// 生产默认：原生配对后端尚未接入。
