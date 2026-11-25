@@ -1,0 +1,84 @@
+== 环境 ==
+MSVC   : /c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207
+SDK    : 10.0.26100.0 (/c/Program Files (x86)/Windows Kits/10)
+cmake  : cmake version 4.3.1
+ninja  : 1.13.2
+cl     : 
+
+== 清理 /c/Users/DHL/AppData/Local/Temp/nycdesk_probe/wm_build ==
+== 配置 ==
+-- The CXX compiler identification is MSVC 19.44.35227.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- win_media: MSVC toolset 143 / Release / x64
+-- Configuring done (1.1s)
+-- Generating done (0.1s)
+-- Build files have been written to: C:/Users/DHL/AppData/Local/Temp/nycdesk_probe/wm_build
+
+== 构建（/W4 /WX：任何告警都是错误）==
+[1/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\black_frame.cpp.obj
+[2/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\crypto\sha2.cpp.obj
+[3/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\crypto\random.cpp.obj
+[4/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\media\bgra_to_nv12.cpp.obj
+[5/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\crypto\kdf.cpp.obj
+[6/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\input\keymap.cpp.obj
+[7/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\clock.cpp.obj
+[8/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\transport\framing.cpp.obj
+[9/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\session\input_grant.cpp.obj
+[10/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\input\input_pipeline.cpp.obj
+[11/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\crypto\bignum_vendor.cpp.obj
+[12/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\crypto\replay_window.cpp.obj
+[13/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\json\json.cpp.obj
+[14/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\log\event.cpp.obj
+[15/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\media\quality.cpp.obj
+[16/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\transport\channel.cpp.obj
+[17/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\crypto\pin_store.cpp.obj
+[18/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\crypto\verifier_store.cpp.obj
+[19/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\crypto\srp6a.cpp.obj
+[20/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\frame_assembler.cpp.obj
+[21/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\media\bmp.cpp.obj
+[22/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\media\video_wire.cpp.obj
+[23/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\session\srp_handshake.cpp.obj
+[24/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\session\peer_session.cpp.obj
+[25/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\session\host_runner.cpp.obj
+[26/56] Building CXX object CMakeFiles\nycdesk_win_media.dir\socket_win.cpp.obj
+[27/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\crypto\secure_file.cpp.obj
+[28/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\signaling\signaling_client.cpp.obj
+[29/56] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\session\client_runner.cpp.obj
+[30/56] Building CXX object CMakeFiles\nycdesk_win_media.dir\tls_schannel.cpp.obj
+[31/56] Building CXX object CMakeFiles\nycdesk_win_media.dir\decoder_mf.cpp.obj
+[32/56] Building CXX object CMakeFiles\nycdesk_win_media.dir\encoder_mf.cpp.obj
+[33/56] Building CXX object CMakeFiles\mf_decode_probe.dir\D_\MyProg\NYCDesk\tests\hil\gcad0\probe\mf_decode_probe.cpp.obj
+[34/56] Building CXX object CMakeFiles\mf_encode_probe.dir\D_\MyProg\NYCDesk\tests\hil\gcad0\probe\mf_encode_probe.cpp.obj
+[35/56] Linking CXX static library nycdesk_common.lib
+[36/56] Building CXX object CMakeFiles\win_capture_probe.dir\D_\MyProg\NYCDesk\tests\hil\gcad0\probe\win_capture_probe.cpp.obj
+[37/56] Building CXX object CMakeFiles\tls_deadline_probe.dir\D_\MyProg\NYCDesk\tests\native\tls_deadline_probe.cpp.obj
+[38/56] Building CXX object CMakeFiles\nycdesk_codec_compile_check.dir\D_\MyProg\NYCDesk\tests\native\codec_compile_check.cpp.obj
+[39/56] Building CXX object CMakeFiles\nycdesk_host.dir\D_\MyProg\NYCDesk\native\host\main.cpp.obj
+[40/56] Building CXX object CMakeFiles\nycdesk_transport_compile_check.dir\D_\MyProg\NYCDesk\tests\native\transport_smoke_check.cpp.obj
+[41/56] Building CXX object CMakeFiles\nycdesk_client.dir\D_\MyProg\NYCDesk\native\client\main.cpp.obj
+[42/56] Building CXX object CMakeFiles\tls_loopback_test.dir\tests\tls_loopback_test.cpp.obj
+[43/56] Building CXX object CMakeFiles\nycdesk_win_media.dir\capture_wgc.cpp.obj
+[44/56] Building CXX object CMakeFiles\nycdesk_win_media.dir\display_win.cpp.obj
+[45/56] Building CXX object CMakeFiles\nycdesk_win_media.dir\media_engine.cpp.obj
+[46/56] Building CXX object CMakeFiles\nycdesk_win_media.dir\capture_gdi.cpp.obj
+[47/56] Building CXX object CMakeFiles\nycdesk_win_media.dir\capture_dxgi.cpp.obj
+[48/56] Building CXX object CMakeFiles\nycdesk_win_media.dir\input_win.cpp.obj
+[49/56] Linking CXX static library nycdesk_win_media.lib
+[50/56] Linking CXX executable mf_encode_probe.exe
+[51/56] Linking CXX executable mf_decode_probe.exe
+[52/56] Linking CXX executable tls_deadline_probe.exe
+[53/56] Linking CXX executable win_capture_probe.exe
+[54/56] Linking CXX executable tls_loopback_test.exe
+[55/56] Linking CXX executable nycdesk_client.exe
+[56/56] Linking CXX executable nycdesk_host.exe
+
+== 结果 ==
+告警行数        : 0（/WX 生效时非 0 就不可能构建成功）
+平台静态库      : C:\Users\DHL\AppData\Local\Temp\nycdesk_probe\wm_build\nycdesk_win_media.lib
+探针可执行文件  : C:\Users\DHL\AppData\Local\Temp\nycdesk_probe\wm_build\win_capture_probe.exe
+构建日志        : C:\Users\DHL\AppData\Local\Temp\nycdesk_probe\wm_build\build.log
+PASS：win_media 构建成功，零告警

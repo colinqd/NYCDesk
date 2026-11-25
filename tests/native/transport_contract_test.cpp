@@ -1,0 +1,194 @@
+// W1.4：transport / TLS / 显示器枚举的**平台无关契约**测试。
+//
+// 这里只测"接口承诺"本身（Deadline 预算、Timeout 与链路错误可区分、TlsProvider 适配、
+// pin 失败必须让握手失败），因为本二进制不链接任何平台实现：
+//   * 真实 Schannel 握手、SPKI pin 比对 → W1.6b 的 win_media/tls_loopback_test（MSVC）；
+//   * 真实 socket 的 Dial/Accept → tools/ci 与冒烟脚本（需要真网络栈）。
+// 这样分层的好处是：平台代码没写坏时，契约测试在 MinGW/GCC/Clang 上都能跑；
+// 平台代码写坏时，由 win_media 的 /W4 /WX 与回环测试兜住。
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#include "fake_socket.hpp"
+#include "mini_test.hpp"
+#include "nycdesk/platform/display.hpp"
+#include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/tls_provider.hpp"
+
+namespace {
+
+using nycdesk::Status;
+using nycdesk::transport::Deadline;
+using nycdesk::transport::Socket;
+using nycdesk::transport::TlsProvider;
+using nycdesk::transport::TlsSocket;
+
+constexpr char kPin[] = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+// 平台 TLS 的替身：只验证"契约被正确转发/失败被正确暴露"，不模拟 Schannel。
+class FakeProvider final : public TlsProvider {
+ public:
+  Status Handshake(Socket* tcp, const char* target_name, std::string_view pin_hex,
+                   std::uint32_t /*timeout_ms*/) override {
+    ++handshake_calls;
+    tcp_ = tcp;
+    (void)target_name;
+    if (fail_handshake) {
+      return Status::IoError;
+    }
+    version_ = "1.3";
+    peer_pin_ = std::string(pin_hex);
+    handshaken_ = true;
+    return Status::Ok;
+  }
+
+  Status Write(nycdesk::ByteSpan data) override {
+    if (!handshaken_) {
+      return Status::IoError;
+    }
+    written_.insert(written_.end(), data.data, data.data + data.size);
+    return Status::Ok;
+  }
+
+  Status Read(void* out, std::size_t cap, std::size_t* got) override {
+    if (!handshaken_) {
+      return Status::IoError;
+    }
+    if (reads_.empty()) {
+      *got = 0;
+      return Status::Timeout;
+    }
+    const Status status = reads_.front();
+    reads_.pop_front();
+    *got = 0;
+    if (!nycdesk::IsOk(status)) {
+      return status;
+    }
+    if (cap != 0) {
+      static_cast<std::uint8_t*>(out)[0] = 'x';
+      *got = 1;
+    }
+    return Status::Ok;
+  }
+
+  Status SetTimeout(std::uint32_t recv_ms, std::uint32_t send_ms) override {
+    recv_ms_ = recv_ms;
+    send_ms_ = send_ms;
+    return Status::Ok;
+  }
+
+  std::string_view NegotiatedVersion() const override { return version_; }
+  std::string_view PeerPin() const override { return peer_pin_; }
+  void Close() override { handshaken_ = false; }
+
+  bool fail_handshake{false};
+  int handshake_calls{0};
+  std::uint32_t recv_ms_{0};
+  std::uint32_t send_ms_{0};
+  std::deque<Status> reads_;
+  std::vector<std::uint8_t> written_;
+
+ private:
+  bool handshaken_{false};
+  Socket* tcp_{nullptr};
+  std::string version_;
+  std::string peer_pin_;
+};
+
+// 编译期：显示器枚举与 MediaEngine/捕获后端解耦 —— 返回值只有纯数据。
+static_assert(std::is_same<decltype(nycdesk::platform::EnumerateDisplays()),
+                           std::vector<nycdesk::DisplayInfo>>::value,
+              "EnumerateDisplays 必须返回 vector<DisplayInfo>，不得依赖 MediaEngine");
+
+TEST(transport_contract_deadline_budget) {
+  const Deadline expired = Deadline::AfterMillis(0);
+  CHECK(expired.expired());
+  CHECK_EQ(expired.RemainingMs(), static_cast<std::uint32_t>(0));
+
+  const Deadline future = Deadline::AfterMillis(500);
+  CHECK(!future.expired());
+  const std::uint32_t remaining = future.RemainingMs();
+  CHECK(remaining <= 500u);
+  // 只容忍调度抖动；若实现改成"每轮重置超时"，慢发送下会无限续期。
+  CHECK(remaining >= 450u);
+}
+
+TEST(transport_contract_socket_timeout_and_close_are_distinct) {
+  nycdesk::test::FakeSocketPair pair;
+  std::unique_ptr<Socket> a(pair.TakeA());
+  std::unique_ptr<Socket> b(pair.TakeB());
+  char buffer[8] = {0};
+  std::size_t got = 99;
+  // 对端没发数据 = 正常空轮询，必须是 Timeout，不能是 IoError。
+  CHECK_EQ(a->Recv(buffer, sizeof(buffer), &got), Status::Timeout);
+  CHECK_EQ(got, static_cast<std::size_t>(0));
+  // 对端关闭 = 链路错误，必须能和 Timeout 区分（否则重连策略会把空轮询当断线）。
+  b->Close();
+  CHECK_EQ(a->Recv(buffer, sizeof(buffer), &got), Status::IoError);
+}
+
+TEST(transport_contract_socket_option_default_is_explicit) {
+  nycdesk::test::FakeSocketPair pair;
+  std::unique_ptr<Socket> a(pair.TakeA());
+  std::unique_ptr<Socket> b(pair.TakeB());
+  // 内存 FakeSocket 不实现内核选项：必须显式报 NotSupported，而不是静默返回 Ok。
+  CHECK_EQ(a->SetNoDelay(true), Status::NotSupported);
+  CHECK_EQ(a->SetKeepAlive(true), Status::NotSupported);
+}
+
+TEST(transport_contract_tls_socket_forwards_to_provider) {
+  nycdesk::test::FakeSocketPair pair;
+  std::unique_ptr<Socket> tcp(pair.TakeA());
+  auto* provider = new FakeProvider();
+  TlsSocket tls(std::move(tcp), std::unique_ptr<TlsProvider>(provider));
+
+  CHECK_EQ(tls.Handshake("127.0.0.1", kPin, 100), Status::Ok);
+  CHECK_EQ(provider->handshake_calls, 1);
+  CHECK_EQ(std::string(tls.negotiated_version()), std::string("1.3"));
+  CHECK_EQ(std::string(tls.peer_pin()), std::string(kPin));
+
+  CHECK_EQ(tls.SetTimeout(123, 456), Status::Ok);
+  CHECK_EQ(provider->recv_ms_, static_cast<std::uint32_t>(123));
+  CHECK_EQ(provider->send_ms_, static_cast<std::uint32_t>(456));
+
+  const std::uint8_t payload[] = {1, 2, 3};
+  CHECK_EQ(tls.Send(nycdesk::MakeSpan(payload, sizeof(payload))), Status::Ok);
+  CHECK_EQ(provider->written_.size(), static_cast<std::size_t>(3));
+
+  std::size_t got = 0;
+  char one = 0;
+  CHECK_EQ(tls.Recv(&one, 1, &got), Status::Timeout);
+  CHECK_EQ(got, static_cast<std::size_t>(0));
+
+  provider->reads_.push_back(Status::Ok);
+  CHECK_EQ(tls.Recv(&one, 1, &got), Status::Ok);
+  CHECK_EQ(got, static_cast<std::size_t>(1));
+  tls.Close();
+}
+
+TEST(transport_contract_tls_pin_failure_fails_handshake) {
+  nycdesk::test::FakeSocketPair pair;
+  std::unique_ptr<Socket> tcp(pair.TakeA());
+  auto* provider = new FakeProvider();
+  provider->fail_handshake = true;  // 平台实现里对应 SPKI pin 不匹配
+  TlsSocket tls(std::move(tcp), std::unique_ptr<TlsProvider>(provider));
+
+  CHECK_EQ(tls.Handshake("127.0.0.1", kPin, 100), Status::IoError);
+  CHECK(tls.negotiated_version().empty());
+  CHECK(tls.peer_pin().empty());
+  // 握手失败后不得留下可读写的流：否则调用方可能把"认证失败"当成"连接抖动"继续用。
+  const std::uint8_t payload[] = {1};
+  CHECK_EQ(tls.Send(nycdesk::MakeSpan(payload, sizeof(payload))), Status::IoError);
+  std::size_t got = 0;
+  char one = 0;
+  CHECK_EQ(tls.Recv(&one, 1, &got), Status::IoError);
+  tls.Close();
+}
+
+}  // namespace

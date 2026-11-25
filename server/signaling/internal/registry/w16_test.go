@@ -1,0 +1,212 @@
+package registry
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"nycdesk/signaling/internal/protocol"
+)
+
+// w16_test.go：W1.6「信令补齐」的 registry 级证据。
+//
+// 这里用**内存 Peer** 代替真实连接：Deliver 被调用就说明转推发生了，
+// 比开两条 socket 更直接，也不依赖端口/时序。
+
+func collectPeer(id string, device DeviceID, sink *[]any) Peer {
+	return Peer{
+		ID:     id,
+		Device: device,
+		Deliver: func(msgID protocol.MsgID, body any) error {
+			*sink = append(*sink, body)
+			_ = msgID
+			return nil
+		},
+	}
+}
+
+func TestCandidateForwardsToPeerAndNotToSender(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	ctx := context.Background()
+	registerDevice(t, reg, "dev-host")
+
+	var hostGot, viewerGot []any
+	hostPeer := collectPeer("p-host", "dev-host", &hostGot)
+	viewerPeer := collectPeer("p-view", "", &viewerGot)
+	if err := reg.AttachPeer(ctx, hostPeer); err != nil {
+		t.Fatalf("AttachPeer: %v", err)
+	}
+	if err := reg.ConnectWithPeer(ctx, ConnectRequest{
+		SessionID: "sess-1", Target: "dev-host", Requester: viewerPeer,
+	}); err != nil {
+		t.Fatalf("ConnectWithPeer: %v", err)
+	}
+
+	// 观众上报候选：只到被控端，不回给发送方。
+	if err := reg.ExchangeCandidateFrom(ctx, "sess-1", viewerPeer.ID,
+		Candidate{Addr: "10.0.0.9", Port: 5000, Proto: "udp"}); err != nil {
+		t.Fatalf("ExchangeCandidateFrom: %v", err)
+	}
+	if len(hostGot) != 1 {
+		t.Fatalf("被控端应收到 1 条转推候选，实际 %d", len(hostGot))
+	}
+	if len(viewerGot) != 0 {
+		t.Fatalf("发送方不应收到自己的候选回声，实际 %d", len(viewerGot))
+	}
+	pushed, ok := hostGot[0].(protocol.SignalingCandidate)
+	if !ok {
+		t.Fatalf("转推 body 类型 = %T，期望 protocol.SignalingCandidate", hostGot[0])
+	}
+	if pushed.SessionID != "sess-1" || pushed.Addr != "10.0.0.9" || pushed.Port != 5000 {
+		t.Fatalf("转推字段不对：%+v", pushed)
+	}
+
+	// 重复候选：幂等，不重复转推（防止两端互相回显放大）。
+	if err := reg.ExchangeCandidateFrom(ctx, "sess-1", viewerPeer.ID,
+		Candidate{Addr: "10.0.0.9", Port: 5000, Proto: "udp"}); err != nil {
+		t.Fatalf("重复候选应幂等：%v", err)
+	}
+	if len(hostGot) != 1 {
+		t.Fatalf("重复候选被再次转推，实际 %d 条", len(hostGot))
+	}
+
+	// 反方向：被控端上报的候选到观众。
+	if err := reg.ExchangeCandidateFrom(ctx, "sess-1", hostPeer.ID,
+		Candidate{Addr: "10.0.0.10", Port: 6000, Proto: "udp"}); err != nil {
+		t.Fatalf("反向候选: %v", err)
+	}
+	if len(viewerGot) != 1 {
+		t.Fatalf("观众应收到 1 条反向候选，实际 %d", len(viewerGot))
+	}
+}
+
+func TestRelayToDeliversGrantToAllPeers(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	ctx := context.Background()
+	registerDevice(t, reg, "dev-host")
+
+	var hostGot, viewerGot []any
+	hostPeer := collectPeer("p-host", "dev-host", &hostGot)
+	viewerPeer := collectPeer("p-view", "", &viewerGot)
+	if err := reg.AttachPeer(ctx, hostPeer); err != nil {
+		t.Fatalf("AttachPeer: %v", err)
+	}
+	if err := reg.ConnectWithPeer(ctx, ConnectRequest{
+		SessionID: "sess-relay", Target: "dev-host", Requester: viewerPeer,
+	}); err != nil {
+		t.Fatalf("ConnectWithPeer: %v", err)
+	}
+
+	grant, err := reg.RelayTo(ctx, "sess-relay", viewerPeer)
+	if err != nil {
+		t.Fatalf("RelayTo: %v", err)
+	}
+	if grant.Token == "" || grant.Addr == "" {
+		t.Fatalf("授权不完整：%+v", grant)
+	}
+	if len(hostGot) != 1 || len(viewerGot) != 1 {
+		t.Fatalf("两端都应收到 1 条授权，实际 host=%d viewer=%d", len(hostGot), len(viewerGot))
+	}
+	for _, body := range []any{hostGot[0], viewerGot[0]} {
+		relay, ok := body.(protocol.SignalingRelay)
+		if !ok {
+			t.Fatalf("授权 body 类型 = %T", body)
+		}
+		if relay.Token != grant.Token || relay.SessionID != "sess-relay" {
+			t.Fatalf("授权字段不对：%+v", relay)
+		}
+	}
+}
+
+func TestConnectWithPeerPubKeyTOFU(t *testing.T) {
+	reg, _ := newTestRegistry(t, nil)
+	ctx := context.Background()
+	registerDevice(t, reg, "dev-host")
+
+	// 观众用自己的公钥注册，形成 TOFU 绑定。
+	requesterPubKey := []byte{0xAA, 0xBB, 0xCC}
+	if _, err := reg.Register(ctx, RegisterRequest{
+		DeviceID: "dev-viewer", PubKey: requesterPubKey,
+	}); err != nil {
+		t.Fatalf("Register viewer: %v", err)
+	}
+	viewerPeer := Peer{ID: "p-view", Device: "dev-viewer"}
+
+	// 1) 公钥不符 → AUTH_FAILED。
+	err := reg.ConnectWithPeer(ctx, ConnectRequest{
+		SessionID: "sess-bad", Target: "dev-host",
+		Requester: viewerPeer, RequesterPubKey: []byte{0x00, 0x00},
+	})
+	if !errors.Is(err, protocol.ErrorAuthFailed) {
+		t.Fatalf("公钥不符应 AUTH_FAILED，实际 %v", err)
+	}
+
+	// 2) 公钥一致 → 通过。
+	if err := reg.ConnectWithPeer(ctx, ConnectRequest{
+		SessionID: "sess-ok", Target: "dev-host",
+		Requester: viewerPeer, RequesterPubKey: requesterPubKey,
+	}); err != nil {
+		t.Fatalf("公钥一致应通过：%v", err)
+	}
+
+	// 3) 声明了公钥但请求方未注册 → AUTH_FAILED（不能静默接受）。
+	err = reg.ConnectWithPeer(ctx, ConnectRequest{
+		SessionID: "sess-anon", Target: "dev-host",
+		Requester: Peer{ID: "p-anon"}, RequesterPubKey: []byte{0x01},
+	})
+	if !errors.Is(err, protocol.ErrorAuthFailed) {
+		t.Fatalf("未注册请求方携带公钥应 AUTH_FAILED，实际 %v", err)
+	}
+
+	// 4) 兼容：不带公钥的旧客户端仍然可用（身份未声明，不绑定）。
+	if err := reg.ConnectWithPeer(ctx, ConnectRequest{
+		SessionID: "sess-legacy", Target: "dev-host",
+		Requester: Peer{ID: "p-legacy"},
+	}); err != nil {
+		t.Fatalf("不带公钥的旧形态不应被拒绝：%v", err)
+	}
+}
+
+func TestRestartInvalidatesOldSessionAndLookupStillWorks(t *testing.T) {
+	ctx := context.Background()
+	reg1, _ := newTestRegistry(t, nil)
+	hostReply := registerDevice(t, reg1, "dev-host")
+
+	if _, err := reg1.Lookup(ctx, LookupRequest{Code: hostReply.PairCode}); err != nil {
+		t.Fatalf("重启前 lookup 应成功：%v", err)
+	}
+	if err := reg1.Connect(ctx, "sess-old", "dev-host", "10.0.0.2"); err != nil {
+		t.Fatalf("重启前 connect 应成功：%v", err)
+	}
+	if err := reg1.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// 「进程重启」= 全新的 Registry，内存状态全部丢失。
+	reg2, _ := newTestRegistry(t, nil)
+
+	// 旧 session 必须不存在（不能出现跨进程影子会话）。
+	if err := reg2.ExchangeCandidate(ctx, "sess-old", Candidate{Addr: "10.0.0.9", Port: 1, Proto: "udp"}); !errors.Is(err, protocol.ErrorDeviceOffline) {
+		t.Fatalf("重启后旧 session 应 DEVICE_OFFLINE，实际 %v", err)
+	}
+	// 旧配对码也必须失效。
+	if _, err := reg2.Lookup(ctx, LookupRequest{Code: hostReply.PairCode}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+		t.Fatalf("重启后旧配对码应 PAIR_CODE_INVALID，实际 %v", err)
+	}
+	// 重新注册 + lookup 必须可达（重启不是死路）。
+	freshReply := registerDevice(t, reg2, "dev-host")
+	lookup, err := reg2.Lookup(ctx, LookupRequest{Code: freshReply.PairCode})
+	if err != nil {
+		t.Fatalf("重启后重新 lookup 应成功：%v", err)
+	}
+	if lookup.Device.ID != "dev-host" {
+		t.Fatalf("重启后查到的设备不对：%q", lookup.Device.ID)
+	}
+	// 新 session 可用。
+	if err := reg2.Connect(ctx, "sess-new", "dev-host", ""); err != nil {
+		t.Fatalf("重启后新 session 应可建立：%v", err)
+	}
+	if err := reg2.ExchangeCandidate(ctx, "sess-new", Candidate{Addr: "10.0.0.9", Port: 1, Proto: "udp"}); err != nil {
+		t.Fatalf("重启后新 session 应可交换候选：%v", err)
+	}
+}

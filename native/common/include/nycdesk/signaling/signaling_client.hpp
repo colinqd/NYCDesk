@@ -21,7 +21,7 @@
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/protocol_gen.hpp"
-#include "nycdesk/transport/socket.hpp"
+#include "nycdesk/transport/net.hpp"
 
 namespace nycdesk {
 namespace signaling {

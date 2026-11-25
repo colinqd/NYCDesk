@@ -1,0 +1,18 @@
+﻿1f1183b3193952d3e079065df049deecfcdd8bb7
+ native/CMakeLists.txt                              |   2 +
+ native/client/main.cpp                             |   4 +-
+ .../include/nycdesk/session/client_runner.hpp      |   2 +-
+ .../include/nycdesk/signaling/signaling_client.hpp |   2 +-
+ .../common/include/nycdesk/transport/channel.hpp   |   2 +-
+ native/common/include/nycdesk/transport/socket.hpp |  64 --
+ native/common/include/nycdesk/transport/tls.hpp    |   2 +-
+ native/common/src/session/client_runner.cpp        |   2 +-
+ native/common/src/session/host_runner.cpp          |   2 +-
+ native/host/main.cpp                               |   2 +-
+ native/win_media/display_win.cpp                   |  11 +
+ native/win_media/socket_win.cpp                    | 612 ++++++++++---------
+ native/win_media/tls_schannel.cpp                  | 673 ++++++++++-----------
+ reports/stage-b-metrics.md                         |  40 +-
+ tests/native/fake_socket.hpp                       |   2 +-
+ tests/native/transport_smoke_check.cpp             |  85 +--
+ 16 files changed, 725 insertions(+), 782 deletions(-)

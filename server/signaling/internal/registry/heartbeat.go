@@ -40,6 +40,14 @@ func (r *registry) sweepLocked(now time.Time) int {
 			if state.code != "" {
 				delete(r.codes, state.code)
 			}
+			// 连接级对端也要摘掉：设备被判离线后，往它的连接转推候选没有意义，
+			// 还会把一条已经失活的连接永久留在会话里。
+			if state.peerID != "" {
+				delete(r.peers, state.peerID)
+				for _, session := range r.sessions {
+					delete(session.peers, state.peerID)
+				}
+			}
 			for sid, session := range r.sessions {
 				if session.device == id {
 					delete(r.sessions, sid)

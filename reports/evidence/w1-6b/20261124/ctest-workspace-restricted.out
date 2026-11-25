@@ -1,0 +1,21 @@
+﻿Test project D:/MyProg/NYCDesk/build/win_media
+    Start 1: tls_loopback
+1/1 Test #1: tls_loopback .....................***Failed    0.08 sec
+cert: NCryptFinalizeKey 失败 0x80090010
+cert: 生成 CNG 密钥失败 0x00000000
+tls_loopback: 无法生成测试证书（需要能写用户密钥容器；本机对该路径下进程可能被禁止，详见 reports/evidence/w1-6b 的说明）
+
+
+0% tests passed, 1 tests failed out of 1
+
+Total Test time (real) =   0.10 sec
+
+The following tests FAILED:
+	  1 - tls_loopback (Failed)
+ctest : Errors while running CTest
+所在位置 行:15 字符: 2461
++ ... TEXITCODE"; ctest --test-dir build/win_media -R tls_loopback --output ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Errors while running CTest:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 

@@ -71,6 +71,16 @@ func TestServerFullSignalingFlow(t *testing.T) {
 	}
 	harness.AssertWireKeys(t, candidateEnvelope, &protocol.SignalingCandidateReply{})
 
+	// 4b) 候选必须转推到同一 session 的对端（W1.6）：host 收到 104，且字段与被控端一致。
+	forwarded := host.Recv()
+	if forwarded.ID != protocol.MsgSignalingCandidate {
+		t.Fatalf("对端应收到转推候选(104)，实际 id=%d", forwarded.ID)
+	}
+	pushed := harness.Decode[protocol.SignalingCandidate](t, forwarded)
+	if pushed.SessionID != "sess-1" || pushed.Addr != "10.0.0.5" || pushed.Port != 5000 {
+		t.Fatalf("转推候选字段不对：%+v", pushed)
+	}
+
 	// 5) ping（已注册连接会顺带刷新心跳）：回包是 ping_reply（112）。
 	host.Send(protocol.MsgSignalingPing, protocol.SignalingPing{Nonce: 42})
 	pingAck := host.Recv()

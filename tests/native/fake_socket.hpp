@@ -24,7 +24,7 @@
 
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/status.hpp"
-#include "nycdesk/transport/socket.hpp"
+#include "nycdesk/transport/net.hpp"
 
 namespace nycdesk {
 namespace test {

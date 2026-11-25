@@ -1082,6 +1082,12 @@ func (c *ndjsonClient) send(t *testing.T, id protocol.MsgID, body any) map[strin
 	if _, err := c.conn.Write(append(raw, '\n')); err != nil {
 		t.Fatalf("write: %v", err)
 	}
+	return c.recv(t)
+}
+
+// recv 只读一条消息，不发送。用于接收服务端主动推送（候选/中继转推）。
+func (c *ndjsonClient) recv(t *testing.T) map[string]any {
+	t.Helper()
 	_ = c.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	line, err := c.r.ReadBytes('\n')
 	if err != nil {
@@ -1176,6 +1182,16 @@ func TestProcessFullChain(t *testing.T) {
 	}
 	assertKeys(t, "candidate_reply", bodyOf(t, candidateReply), []string{"session_id"}, nil)
 
+	// 5b) 候选转推（W1.6）：被控连接必须收到同 session 的候选，否则只是"落库不转发"。
+	forwarded := device.recv(t)
+	if got := int(forwarded["id"].(float64)); got != int(protocol.MsgSignalingCandidate) {
+		t.Fatalf("对端应收到转推候选(%d)，实际 id=%d", protocol.MsgSignalingCandidate, got)
+	}
+	forwardedBody := bodyOf(t, forwarded)
+	if forwardedBody["session_id"] != "sess-qa" || forwardedBody["addr"] != "10.1.2.3" {
+		t.Fatalf("转推候选字段不对：%v", forwardedBody)
+	}
+
 	// 6) ping → ping_reply(id=112)，nonce 必须逐字节回显
 	pingReply := device.send(t, protocol.MsgSignalingPing, map[string]any{"nonce": 42, "sent_at_ms": time.Now().UnixMilli()})
 	if got, want := int(pingReply["id"].(float64)), int(protocol.MsgSignalingPingReply); got != want {
@@ -1187,9 +1203,18 @@ func TestProcessFullChain(t *testing.T) {
 		t.Fatalf("ping_reply.nonce=%v，期望 42", pingBody["nonce"])
 	}
 
-	// 7) relay(105) 是 server→client 授权推送，不接受客户端发来的 —— 只记录行为，不判 PASS/FAIL
-	unknown := controller.send(t, protocol.MsgID(105), map[string]any{"session_id": "sess-qa"})
-	t.Logf("[观察] 客户端发 relay(105) 的回包：id=%v body=%v", unknown["id"], unknown["body"])
+	// 7) relay(105)：客户端申请中继必须**可达**（W1.6），双方都收到带 token 的授权。
+	relay := controller.send(t, protocol.MsgSignalingRelay, map[string]any{"session_id": "sess-qa"})
+	if got := int(relay["id"].(float64)); got != int(protocol.MsgSignalingRelay) {
+		t.Fatalf("relay 回包 id=%d，期望 %d", got, protocol.MsgSignalingRelay)
+	}
+	relayBody := bodyOf(t, relay)
+	if relayBody["session_id"] != "sess-qa" || relayBody["addr"] == "" || relayBody["token"] == "" {
+		t.Fatalf("relay 授权不完整：%v", relayBody)
+	}
+	if peerRelay := device.recv(t); int(peerRelay["id"].(float64)) != int(protocol.MsgSignalingRelay) {
+		t.Fatalf("对端也应收到 relay 授权(%d)，实际 id=%v", protocol.MsgSignalingRelay, peerRelay["id"])
+	}
 
 	// 8) 未注册设备 connect → DEVICE_OFFLINE
 	ghost := dialNDJSON(t, server.addr)

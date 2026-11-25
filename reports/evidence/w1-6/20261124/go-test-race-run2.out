@@ -1,0 +1,14 @@
+﻿?   	nycdesk/signaling/cmd/devcert	[no test files]
+?   	nycdesk/signaling/cmd/protocol-interop	[no test files]
+?   	nycdesk/signaling/cmd/signaling-linux	[no test files]
+?   	nycdesk/signaling/cmd/signaling-windows	[no test files]
+?   	nycdesk/signaling/cmd/signtool	[no test files]
+ok  	nycdesk/signaling/internal/app	2.507s
+?   	nycdesk/signaling/internal/protocol	[no test files]
+ok  	nycdesk/signaling/internal/registry	1.295s
+ok  	nycdesk/signaling/internal/secure	6.430s
+ok  	nycdesk/signaling/internal/secure/devcert	1.373s
+ok  	nycdesk/signaling/internal/wire	1.885s
+ok  	nycdesk/signaling/test/e2e	4.828s
+?   	nycdesk/signaling/test/harness	[no test files]
+ok  	nycdesk/signaling/test/qa	24.833s

@@ -159,6 +159,33 @@ func driveMainPath(t *testing.T, addr string, tr transport) {
 	}
 	harness.AssertWireKeys(t, candidateEnvelope, &protocol.SignalingCandidateReply{})
 
+	// 4b) 候选必须转推到同 session 的对端（W1.6）：被控端收到 104，字段一致。
+	forwardedEnvelope := host.Recv()
+	if forwardedEnvelope.ID != protocol.MsgSignalingCandidate {
+		t.Fatalf("对端应收到转推候选(%d)，实际 %d", protocol.MsgSignalingCandidate, forwardedEnvelope.ID)
+	}
+	// 注意：候选的 wire 字段本来就含 addr，不能用 AssertWireKeys（它把 addr 视为
+	// C++ 内部结构体直出的指纹）；用生成结构体逐字段断言。
+	forwarded := harness.Decode[protocol.SignalingCandidate](t, forwardedEnvelope)
+	if forwarded.SessionID != "e2e-sess" || forwarded.Addr != "192.168.0.3" || forwarded.Port != 50000 {
+		t.Fatalf("转推候选字段不对：%+v", forwarded)
+	}
+
+	// 4c) relay(105) 分支必须可达（W1.6）：客户端申请中继 → 双方都收到带 token 的授权。
+	viewer.Send(protocol.MsgSignalingRelay, map[string]string{"session_id": "e2e-sess"})
+	relayEnvelope := viewer.Recv()
+	if relayEnvelope.ID != protocol.MsgSignalingRelay {
+		t.Fatalf("relay 应回 %d，实际 %d", protocol.MsgSignalingRelay, relayEnvelope.ID)
+	}
+	// relay 的 wire 字段也含 addr，同候选：用生成结构体逐字段断言，不用 AssertWireKeys。
+	grant := harness.Decode[protocol.SignalingRelay](t, relayEnvelope)
+	if grant.SessionID != "e2e-sess" || grant.Addr == "" || grant.Token == "" {
+		t.Fatalf("relay 授权不完整：%+v", grant)
+	}
+	if hostRelay := host.Recv(); hostRelay.ID != protocol.MsgSignalingRelay {
+		t.Fatalf("对端也应收到 relay 授权(%d)，实际 %d", protocol.MsgSignalingRelay, hostRelay.ID)
+	}
+
 	// 5) ping：回包是 ping_reply（112），nonce 必须逐字节回显。
 	host.Send(protocol.MsgSignalingPing, protocol.SignalingPing{Nonce: 0xDEAD, SentAtMs: 111})
 	pingEnvelope := host.Recv()

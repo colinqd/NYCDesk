@@ -99,6 +99,10 @@ type Options struct {
 }
 
 // Registry 唯一对外接口。
+//
+// W1.6 新增的一组方法是「带连接身份」的版本：Connect/ExchangeCandidate/Relay
+// 保留为**不转推**的兼容壳，registry 单测与纯逻辑用例照旧；app 侧的连接循环
+// 一律走 ConnectWithPeer / ExchangeCandidateFrom / RelayTo。
 type Registry interface {
 	Register(ctx context.Context, req RegisterRequest) (RegisterReply, error)
 	Lookup(ctx context.Context, req LookupRequest) (LookupReply, error)
@@ -108,6 +112,14 @@ type Registry interface {
 	Heartbeat(ctx context.Context, id DeviceID) error
 	Sweep(ctx context.Context) int
 	Close() error
+
+	// W1.6：连接身份与会话转推。
+	AttachPeer(ctx context.Context, peer Peer) error
+	DetachPeer(ctx context.Context, peerID string)
+	ConnectWithPeer(ctx context.Context, req ConnectRequest) error
+	ExchangeCandidateFrom(ctx context.Context, sid SessionID, fromPeerID string, c Candidate) error
+	RelayTo(ctx context.Context, sid SessionID, requester Peer) (RelayGrant, error)
+	Stats() Stats
 }
 
 // Error 带协议错误码的错误。Code 取 protocol.ErrorCode（wire 值就是错误码名）。
@@ -160,6 +172,8 @@ type deviceState struct {
 	code        PairCode
 	codeExpires time.Time
 	codeUsed    bool
+	// peerID 指向当前承载这台设备的连接（AttachPeer 时写入，DetachPeer 时清空）。
+	peerID string
 }
 
 type sessionState struct {
@@ -167,6 +181,8 @@ type sessionState struct {
 	candidates []Candidate
 	grant      RelayGrant
 	created    time.Time
+	// peers 是会话内可接收转推的连接（请求方 + 目标设备连接）。
+	peers map[string]Peer
 }
 
 type registry struct {
@@ -176,6 +192,7 @@ type registry struct {
 	devices   map[DeviceID]*deviceState
 	codes     map[PairCode]DeviceID
 	sessions  map[SessionID]*sessionState
+	peers     map[string]Peer
 	limiter   *ipLimiter
 	codeGuard *codeAttemptGuard
 	closed    bool
@@ -209,6 +226,7 @@ func New(opts Options) (Registry, error) {
 		devices:   make(map[DeviceID]*deviceState),
 		codes:     make(map[PairCode]DeviceID),
 		sessions:  make(map[SessionID]*sessionState),
+		peers:     make(map[string]Peer),
 		limiter:   newIPLimiter(opts.MaxFailPerIP, opts.FailWindow),
 		codeGuard: newCodeAttemptGuard(opts.maxAttemptsPerCode(), opts.codeLockDuration()),
 	}, nil
@@ -389,88 +407,23 @@ func (r *registry) rejectCodeLocked(code PairCode, requesterAddr string, now tim
 	r.limiter.fail(requesterAddr, now)
 }
 
+// Connect 是 ConnectWithPeer 的兼容壳：不带请求方身份、不注册任何对端。
 func (r *registry) Connect(ctx context.Context, sid SessionID, device DeviceID, remoteAddr string) error {
-	if err := ctxError(ctx); err != nil {
-		return err
-	}
-	if sid == "" {
-		return newError(protocol.ErrorInternal, "session_id 不能为空")
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		return newError(protocol.ErrorInternal, "registry 已关闭")
-	}
-	state, ok := r.devices[device]
-	if !ok {
-		return newError(protocol.ErrorDeviceOffline, "设备 %s 未注册或已被心跳清理", device)
-	}
-	if existing, exists := r.sessions[sid]; exists && existing.device != device {
-		return newError(protocol.ErrorBusy, "会话 %s 已绑定到设备 %s", sid, existing.device)
-	}
-
-	r.sessions[sid] = &sessionState{device: device, created: r.opts.Now()}
-	if remoteAddr != "" {
-		state.device.Addr = remoteAddr
-	}
-	return nil
+	return r.ConnectWithPeer(ctx, ConnectRequest{
+		SessionID:  sid,
+		Target:     device,
+		RemoteAddr: remoteAddr,
+	})
 }
 
+// ExchangeCandidate 是 ExchangeCandidateFrom 的兼容壳（只落库，不转推）。
 func (r *registry) ExchangeCandidate(ctx context.Context, sid SessionID, c Candidate) error {
-	if err := ctxError(ctx); err != nil {
-		return err
-	}
-	if c.Addr == "" || c.Port == 0 {
-		return newError(protocol.ErrorNetworkUnreachable, "候选不完整：addr=%q port=%d", c.Addr, c.Port)
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		return newError(protocol.ErrorInternal, "registry 已关闭")
-	}
-	session, ok := r.sessions[sid]
-	if !ok {
-		return newError(protocol.ErrorDeviceOffline, "会话 %s 不存在", sid)
-	}
-	for _, existing := range session.candidates {
-		if existing.Addr == c.Addr && existing.Port == c.Port && existing.Proto == c.Proto {
-			return nil // 幂等：同一个候选重复上报不算错
-		}
-	}
-	session.candidates = append(session.candidates, c)
-	return nil
+	return r.ExchangeCandidateFrom(ctx, sid, "", c)
 }
 
+// Relay 是 RelayTo 的兼容壳（不推送）。
 func (r *registry) Relay(ctx context.Context, sid SessionID) (RelayGrant, error) {
-	if err := ctxError(ctx); err != nil {
-		return RelayGrant{}, err
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		return RelayGrant{}, newError(protocol.ErrorInternal, "registry 已关闭")
-	}
-	session, ok := r.sessions[sid]
-	if !ok {
-		return RelayGrant{}, newError(protocol.ErrorDeviceOffline, "会话 %s 不存在", sid)
-	}
-
-	now := r.opts.Now()
-	token, err := relayToken(r.opts.Rand)
-	if err != nil {
-		return RelayGrant{}, newError(protocol.ErrorInternal, "中继令牌生成失败：%v", err)
-	}
-	grant := RelayGrant{
-		Addr:      session.device.String() + ".relay.nycdesk",
-		Port:      relayPlaceholderPort,
-		Token:     token,
-		ExpiresAt: now.Add(defaultPairCodeTTL),
-	}
-	session.grant = grant
-	return grant, nil
+	return r.RelayTo(ctx, sid, Peer{})
 }
 
 // String 让 DeviceID 在拼接调试字符串时不必显式转换。

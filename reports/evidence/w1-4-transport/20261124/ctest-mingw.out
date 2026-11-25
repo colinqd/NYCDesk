@@ -1,0 +1,65 @@
+﻿Test project D:/MyProg/NYCDesk/build/ci/common-mingw-debug
+      Start  1: types
+ 1/30 Test  #1: types ............................   Passed    0.01 sec
+      Start  2: black_frame
+ 2/30 Test  #2: black_frame ......................   Passed    0.70 sec
+      Start  3: capture_ladder
+ 3/30 Test  #3: capture_ladder ...................   Passed    0.01 sec
+      Start  4: display_map
+ 4/30 Test  #4: display_map ......................   Passed    0.01 sec
+      Start  5: frame_assembler
+ 5/30 Test  #5: frame_assembler ..................   Passed    0.01 sec
+      Start  6: session_state
+ 6/30 Test  #6: session_state ....................   Passed    0.01 sec
+      Start  7: profile_config
+ 7/30 Test  #7: profile_config ...................   Passed    0.01 sec
+      Start  8: protocol_header
+ 8/30 Test  #8: protocol_header ..................   Passed    0.01 sec
+      Start  9: json
+ 9/30 Test  #9: json .............................   Passed    0.02 sec
+      Start 10: protocol_codec
+10/30 Test #10: protocol_codec ...................   Passed    0.02 sec
+      Start 11: scancode
+11/30 Test #11: scancode .........................   Passed    0.01 sec
+      Start 12: framing
+12/30 Test #12: framing ..........................   Passed    0.01 sec
+      Start 13: channel
+13/30 Test #13: channel ..........................   Passed    0.01 sec
+      Start 14: color_convert
+14/30 Test #14: color_convert ....................   Passed    0.01 sec
+      Start 15: srp6a
+15/30 Test #15: srp6a ............................   Passed    1.66 sec
+      Start 16: srp_handshake
+16/30 Test #16: srp_handshake ....................   Passed    1.12 sec
+      Start 17: crypto_kdf
+17/30 Test #17: crypto_kdf .......................   Passed    0.02 sec
+      Start 18: replay_window
+18/30 Test #18: replay_window ....................   Passed    0.01 sec
+      Start 19: pin_store
+19/30 Test #19: pin_store ........................   Passed    0.45 sec
+      Start 20: verifier_store
+20/30 Test #20: verifier_store ...................   Passed    0.25 sec
+      Start 21: input_pipeline
+21/30 Test #21: input_pipeline ...................   Passed    0.01 sec
+      Start 22: keymap
+22/30 Test #22: keymap ...........................   Passed    0.01 sec
+      Start 23: video_wire
+23/30 Test #23: video_wire .......................   Passed    0.01 sec
+      Start 24: quality
+24/30 Test #24: quality ..........................   Passed    0.01 sec
+      Start 25: input_grant
+25/30 Test #25: input_grant ......................   Passed    0.01 sec
+      Start 26: peer_session
+26/30 Test #26: peer_session .....................   Passed    0.01 sec
+      Start 27: peer_media
+27/30 Test #27: peer_media .......................   Passed    0.01 sec
+      Start 28: transport_contract
+28/30 Test #28: transport_contract ...............   Passed    0.01 sec
+      Start 29: log_event
+29/30 Test #29: log_event ........................   Passed    0.01 sec
+      Start 30: all_suites
+30/30 Test #30: all_suites .......................   Passed    4.17 sec
+
+100% tests passed, 0 tests failed out of 30
+
+Total Test time (real) =   8.66 sec

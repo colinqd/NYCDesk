@@ -1,0 +1,23 @@
+﻿HEAD=1f1183b3193952d3e079065df049deecfcdd8bb7
+
+diff --stat（本次 W1.6 相关文件）：
+ server/signaling/internal/app/server.go         | 182 ++++++++++++++++++++----
+ server/signaling/internal/app/server_test.go    |  10 ++
+ server/signaling/internal/registry/heartbeat.go |   8 ++
+ server/signaling/internal/registry/registry.go  | 103 ++++----------
+ server/signaling/test/e2e/e2e_test.go           |  27 ++++
+ server/signaling/test/qa/qa_test.go             |  31 +++-
+ 6 files changed, 257 insertions(+), 104 deletions(-)
+
+新增文件：
+ M server/signaling/internal/app/server.go
+ M server/signaling/internal/app/server_test.go
+ M server/signaling/internal/registry/heartbeat.go
+ M server/signaling/internal/registry/registry.go
+ M server/signaling/test/e2e/e2e_test.go
+ M server/signaling/test/qa/qa_test.go
+?? server/signaling/internal/app/health.go
+?? server/signaling/internal/app/log.go
+?? server/signaling/internal/app/w16_test.go
+?? server/signaling/internal/registry/peer.go
+?? server/signaling/internal/registry/w16_test.go

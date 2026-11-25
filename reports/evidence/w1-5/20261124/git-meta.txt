@@ -1,0 +1,48 @@
+﻿HEAD=1f1183b3193952d3e079065df049deecfcdd8bb7
+
+diff --stat（W1.5 相关）：
+ native/CMakeLists.txt                              |  20 +-
+ native/client/main.cpp                             |   4 +-
+ .../include/nycdesk/session/client_runner.hpp      |   2 +-
+ .../include/nycdesk/signaling/signaling_client.hpp |   2 +-
+ .../common/include/nycdesk/transport/channel.hpp   |   2 +-
+ native/common/include/nycdesk/transport/socket.hpp |  64 --
+ native/common/include/nycdesk/transport/tls.hpp    |   2 +-
+ native/common/src/session/client_runner.cpp        |   2 +-
+ native/common/src/session/host_runner.cpp          |   2 +-
+ native/host/main.cpp                               |   2 +-
+ native/win_media/CMakeLists.txt                    |  14 +
+ native/win_media/display_win.cpp                   |  11 +
+ native/win_media/socket_win.cpp                    | 612 ++++++++++---------
+ native/win_media/tls_schannel.cpp                  | 673 ++++++++++-----------
+ tests/native/fake_socket.hpp                       |   2 +-
+ tests/native/transport_smoke_check.cpp             |  85 +--
+ 16 files changed, 736 insertions(+), 763 deletions(-)
+
+新增文件：
+ M native/CMakeLists.txt
+ M native/client/main.cpp
+ M native/common/include/nycdesk/session/client_runner.hpp
+ M native/common/include/nycdesk/signaling/signaling_client.hpp
+ M native/common/include/nycdesk/transport/channel.hpp
+ D native/common/include/nycdesk/transport/socket.hpp
+ M native/common/include/nycdesk/transport/tls.hpp
+ M native/common/src/session/client_runner.cpp
+ M native/common/src/session/host_runner.cpp
+ M native/host/main.cpp
+ M native/win_media/CMakeLists.txt
+ M native/win_media/display_win.cpp
+ M native/win_media/socket_win.cpp
+ M native/win_media/tls_schannel.cpp
+ M tests/native/fake_socket.hpp
+ M tests/native/transport_smoke_check.cpp
+?? native/common/include/nycdesk/input/local_input.hpp
+?? native/common/include/nycdesk/media/viewer.hpp
+?? native/common/include/nycdesk/platform/
+?? native/common/include/nycdesk/transport/net.hpp
+?? native/common/include/nycdesk/transport/tls_provider.hpp
+?? native/common/src/input/local_input_stub.cpp
+?? native/common/src/media/offscreen_renderer.cpp
+?? native/win_media/tests/
+?? tests/native/transport_contract_test.cpp
+?? tests/native/viewer_contract_test.cpp

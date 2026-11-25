@@ -1,0 +1,24 @@
+﻿=== RUN   TestCandidateForwardReachesPeerWithoutEcho
+--- PASS: TestCandidateForwardReachesPeerWithoutEcho (0.00s)
+=== RUN   TestRelayBranchIsReachable
+--- PASS: TestRelayBranchIsReachable (0.00s)
+=== RUN   TestConnectPubKeyMismatchIsRejected
+--- PASS: TestConnectPubKeyMismatchIsRejected (0.00s)
+=== RUN   TestRunWaitsForInflightConnections
+--- PASS: TestRunWaitsForInflightConnections (0.00s)
+=== RUN   TestLogLevelFiltersInfoOutput
+--- PASS: TestLogLevelFiltersInfoOutput (0.00s)
+=== RUN   TestHookAddrServesHealthz
+--- PASS: TestHookAddrServesHealthz (0.00s)
+PASS
+ok  	nycdesk/signaling/internal/app	2.006s
+=== RUN   TestCandidateForwardsToPeerAndNotToSender
+--- PASS: TestCandidateForwardsToPeerAndNotToSender (0.00s)
+=== RUN   TestRelayToDeliversGrantToAllPeers
+--- PASS: TestRelayToDeliversGrantToAllPeers (0.00s)
+=== RUN   TestConnectWithPeerPubKeyTOFU
+--- PASS: TestConnectWithPeerPubKeyTOFU (0.00s)
+=== RUN   TestRestartInvalidatesOldSessionAndLookupStillWorks
+--- PASS: TestRestartInvalidatesOldSessionAndLookupStillWorks (0.00s)
+PASS
+ok  	nycdesk/signaling/internal/registry	1.302s

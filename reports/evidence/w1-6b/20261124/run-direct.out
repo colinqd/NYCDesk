@@ -1,0 +1,14 @@
+﻿tls_loopback_test.exe : tls: 读记录失败（对端关闭或 socket error）
+所在位置 行:15 字符: 2434
++ ... esk_probe"; & "$b\tls_loopback_test.exe" > "$dir\run-direct.out" 2>&1 ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (tls: 读记录失败（对端关闭或 socket error）:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+tls: 握手读记录超时
+tls: 握手超时（mode=1.3）
+tls: 等待记录超时
+tls: 读记录失败（对端关闭或 socket error）
+tls: SPKI pin 不匹配（TLS_PIN_MISMATCH）
+tls_loopback: negotiated=1.3
+tls_loopback: PASS 11/11

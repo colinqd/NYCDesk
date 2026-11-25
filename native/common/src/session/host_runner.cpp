@@ -20,7 +20,7 @@
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
-#include "nycdesk/transport/socket.hpp"
+#include "nycdesk/transport/net.hpp"
 
 namespace nycdesk {
 namespace session {

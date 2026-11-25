@@ -11,7 +11,7 @@
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/transport/channel.hpp"
-#include "nycdesk/transport/socket.hpp"
+#include "nycdesk/transport/net.hpp"
 
 namespace nycdesk {
 namespace session {

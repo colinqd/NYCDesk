@@ -1,0 +1,34 @@
+﻿smoke-signaling: 构建二进制（mode=plaintext）
+smoke-signaling: [ndjson/plaintext] 第一段 · 主链路（心跳超时 30s，排除 Sweep 干扰）
+  - 服务器监听 127.0.0.1:53476（pid=381，日志 main-ndjson.log）
+  - 明文模式已确认（tls=off）
+  - register 成功，pair_code=142272
+lookup_ok transport=ndjson mode=plaintext device=smoke-host candidates=1
+  - 配对码一次性生效（第二次 PAIR_CODE_INVALID）
+  - connect 成功（回包 id=110）
+  - candidate 交换成功
+  - ping nonce 回显正确
+  - bye 成功（服务端已关闭连接）
+  - 第一段（ndjson/plaintext）：进程已退出（Windows/Msys exit=143，TerminateProcess，不计为优雅退出）
+smoke-signaling: [ndjson/plaintext] 第二段 · 心跳超时清理（心跳 400ms / Sweep 30ms）
+  - 服务器监听 127.0.0.1:53484（pid=433，日志 ghost-ndjson.log）
+  - 明文模式已确认（tls=off）
+heartbeat_timeout_cleaned transport=ndjson mode=plaintext device=smoke-ghost code=DEVICE_OFFLINE
+  - 第二段（ndjson/plaintext）：进程已退出（Windows/Msys exit=143，TerminateProcess，不计为优雅退出）
+smoke-signaling: [ws/plaintext] 第一段 · 主链路（心跳超时 30s，排除 Sweep 干扰）
+  - 服务器监听 127.0.0.1:53490（pid=466，日志 main-ws.log）
+  - 明文模式已确认（tls=off）
+  - register 成功，pair_code=985899
+lookup_ok transport=ws mode=plaintext device=smoke-host candidates=1
+  - 配对码一次性生效（第二次 PAIR_CODE_INVALID）
+  - connect 成功（回包 id=110）
+  - candidate 交换成功
+  - ping nonce 回显正确
+  - bye 成功（服务端已关闭连接）
+  - 第一段（ws/plaintext）：进程已退出（Windows/Msys exit=143，TerminateProcess，不计为优雅退出）
+smoke-signaling: [ws/plaintext] 第二段 · 心跳超时清理（心跳 400ms / Sweep 30ms）
+  - 服务器监听 127.0.0.1:53498（pid=512，日志 ghost-ws.log）
+  - 明文模式已确认（tls=off）
+heartbeat_timeout_cleaned transport=ws mode=plaintext device=smoke-ghost code=DEVICE_OFFLINE
+  - 第二段（ws/plaintext）：进程已退出（Windows/Msys exit=143，TerminateProcess，不计为优雅退出）
+smoke-signaling: PASS（mode=plaintext，ndjson + ws 各一轮：主链路 7 步 + 心跳超时清理 1 步）

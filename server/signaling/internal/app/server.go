@@ -23,10 +23,13 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"os"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"nycdesk/signaling/internal/protocol"
@@ -62,8 +65,8 @@ const (
 // Config 运行参数。零值都有安全默认。
 type Config struct {
 	Listen        string // "127.0.0.1:0" 表示随机端口
-	HookAddr      string // 健康/钩子地址（P0 只回显到日志，P1 再接）
-	LogLevel      string // "debug" / "info"
+	HookAddr      string // 健康检查监听地址（空 = 不启用）；/healthz 返回设备/会话计数
+	LogLevel      string // "debug" / "info"（默认）/ "warn" / "error"
 	Transport     string // TransportNDJSON（默认）/ TransportWS
 	Options       registry.Options
 	SweepInterval time.Duration
@@ -74,7 +77,9 @@ type Config struct {
 	// 生产部署应当打开（本机联调/冒烟脚本保持 false 以覆盖明文回归路径）。
 	RequireTLS bool
 	Ready      func(net.Addr) // 监听成功回调（测试/脚本取真实端口）
-	Logger     *log.Logger
+	// HookReady 在 hook 监听成功后回调（测试用；生产靠启动日志）。
+	HookReady func(net.Addr)
+	Logger    *log.Logger
 }
 
 const defaultSweepInterval = 200 * time.Millisecond
@@ -114,10 +119,15 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	logger := cfg.Logger
-	if logger == nil {
-		logger = log.New(os.Stdout, "signaling ", log.LstdFlags)
+	level, err := parseLogLevel(cfg.LogLevel)
+	if err != nil {
+		return err
 	}
+	baseLogger := cfg.Logger
+	if baseLogger == nil {
+		baseLogger = log.New(os.Stdout, "signaling ", log.LstdFlags)
+	}
+	logger := newLeveledLogger(baseLogger, level)
 
 	reg, err := registry.New(cfg.Options)
 	if err != nil {
@@ -162,6 +172,21 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	}
 
+	// hook（健康检查）必须在**监听阶段**就成功或失败：先 Listen 再异步 Serve，
+	// 绑定失败直接返回错误，不会出现「进程起来了、钩子却连不上」的假接口窗口。
+	var hook *hookServer
+	if cfg.HookAddr != "" {
+		hook, err = startHookServer(cfg.HookAddr, reg)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = hook.Close() }()
+		if cfg.HookReady != nil {
+			cfg.HookReady(hook.Addr())
+		}
+		logger.Printf("hook_listen=%s path=/healthz", hook.Addr().String())
+	}
+
 	// 这一行是本机联调/冒烟脚本定位端口与校验 TLS 状态的唯一约定
 	// （脚本按 "listen=" 提取端口、按 "tls=on"/"tls=off" 断言模式）。
 	logger.Printf("listen=%s transport=%s hook=%q level=%q %s",
@@ -174,27 +199,37 @@ func Run(ctx context.Context, cfg Config) error {
 	defer stopSweep()
 	go sweepLoop(sweepCtx, reg, cfg.SweepInterval, logger)
 
-	// ctx 取消时把监听关掉，让 Accept 返回。
+	// 在飞连接一律登记：ctx 取消或监听失败时先关连接（让 ReadMessage 立刻返回），
+	// 再等所有 per-connection goroutine 退出。Run 返回 == 没有残留连接 goroutine。
+	var connWG sync.WaitGroup
+	active := newConnSet()
 	go func() {
 		<-ctx.Done()
 		_ = listener.Close()
+		active.closeAll()
 	}()
 
 	for {
 		conn, acceptErr := listener.Accept()
 		if acceptErr != nil {
+			active.closeAll()
+			connWG.Wait()
 			if ctx.Err() != nil || errors.Is(acceptErr, net.ErrClosed) {
 				return nil
 			}
 			return acceptErr
 		}
+		active.add(conn)
+		connWG.Add(1)
 		go func(c net.Conn) {
+			defer connWG.Done()
+			defer active.remove(c)
 			defer func() { _ = c.Close() }()
 			// 握手必须在 per-connection goroutine 里带超时完成：
 			// 放进 Accept 会让一条挂起连接堵住整个 accept 循环（slowloris）。
 			if handshakeErr := wire.Handshake(c, handshakeTimeout); handshakeErr != nil {
 				failure := wire.StatusFromTLSError(handshakeErr)
-				logger.Printf("tls_handshake remote=%s code=%s detail=%q",
+				warnf(logger, "tls_handshake remote=%s code=%s detail=%q",
 					remoteText(c.RemoteAddr()), failure.Code, failure.Detail)
 				return
 			}
@@ -212,6 +247,36 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 }
 
+// connSet 记录在飞连接，供关闭时统一打断阻塞读。
+type connSet struct {
+	mu    sync.Mutex
+	conns map[net.Conn]struct{}
+}
+
+func newConnSet() *connSet {
+	return &connSet{conns: make(map[net.Conn]struct{})}
+}
+
+func (s *connSet) add(c net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.conns[c] = struct{}{}
+}
+
+func (s *connSet) remove(c net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.conns, c)
+}
+
+func (s *connSet) closeAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for c := range s.conns {
+		_ = c.Close()
+	}
+}
+
 // remoteText 安全地取地址文本（nil Addr 在内存 Conn 与半关闭连接上会出现）。
 func remoteText(addr net.Addr) string {
 	if addr == nil {
@@ -224,11 +289,11 @@ func remoteText(addr net.Addr) string {
 //
 // WebSocket 握手失败只影响这一条连接（半开扫描、用错端口的客户端都会走到这里），
 // 记一行日志后丢弃：不能让 Accept 循环因为一个坏客户端退出。
-func wrapConn(c net.Conn, transport string, logger *log.Logger) (wire.Conn, error) {
+func wrapConn(c net.Conn, transport string, logger Logger) (wire.Conn, error) {
 	if transport == TransportWS {
 		conn, err := wire.NewWebSocketServer(c, wire.WSOptions{})
 		if err != nil {
-			logger.Printf("ws handshake rejected remote=%s err=%v", c.RemoteAddr(), err)
+			warnf(logger, "ws handshake rejected remote=%s err=%v", c.RemoteAddr(), err)
 			return nil, err
 		}
 		return conn, nil
@@ -236,7 +301,7 @@ func wrapConn(c net.Conn, transport string, logger *log.Logger) (wire.Conn, erro
 	return wire.NewNDJSON(c), nil
 }
 
-func sweepLoop(ctx context.Context, reg registry.Registry, interval time.Duration, logger *log.Logger) {
+func sweepLoop(ctx context.Context, reg registry.Registry, interval time.Duration, logger Logger) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -251,12 +316,50 @@ func sweepLoop(ctx context.Context, reg registry.Registry, interval time.Duratio
 	}
 }
 
+// connectRequest 是 connect(103) 的**线上解码视图**。
+//
+// 为什么不用 protocol.SignalingConnect 直接解：schema rev=3 的 connect 没有 pub_key
+// 字段，而 W1.6 要求做请求方公钥的 TOFU 校验。这里只**多解一个可选字段**，
+// 不改生成物、也不改协议事实源；schema owner 在 v4 收编 pub_key 后即可删除本类型。
+// 已登记请求：reports/w1-6-request.md。
+type connectRequest struct {
+	protocol.SignalingConnect
+	PubKey []byte `json:"pub_key,omitempty"`
+}
+
+// relayRequest 是 relay(105) 的**入站**解码视图。
+//
+// schema 里 relay 的方向是 server_to_client，完整 body 的 addr/token 由服务器填；
+// 客户端只能用它发起「申请中继」。这里只取 session_id，其余字段忽略。
+// 方向应从 server_to_client 改为 both（v4 待收编，见 reports/w1-6-request.md）。
+type relayRequest struct {
+	SessionID string `json:"session_id"`
+}
+
+// peerSeq 生成连接级唯一 ID（只在日志与 registry 内部使用，不上 wire）。
+var peerSeq atomic.Uint64
+
 // Serve 处理一条连接的完整生命周期（导出是为了单测能直接喂一个内存 Conn）。
-func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger *log.Logger) {
+func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Logger) {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
 	deviceID := registry.DeviceID("")
+	peer := registry.Peer{
+		ID: fmt.Sprintf("conn-%d", peerSeq.Add(1)),
+		Deliver: func(id protocol.MsgID, value any) error {
+			envelope, err := NewEnvelope(id, value)
+			if err != nil {
+				return err
+			}
+			raw, err := json.Marshal(envelope)
+			if err != nil {
+				return err
+			}
+			return conn.WriteMessage(raw)
+		},
+	}
+	defer reg.DetachPeer(ctx, peer.ID)
 	out := func(id protocol.MsgID, value any) { send(conn, id, value, logger) }
 
 	for {
@@ -288,6 +391,10 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger *l
 				continue
 			}
 			deviceID = reply.DeviceID
+			peer.Device = reply.DeviceID
+			if attachErr := reg.AttachPeer(ctx, peer); attachErr != nil {
+				errorf(logger, "attach_peer device=%s err=%v", reply.DeviceID, attachErr)
+			}
 			logger.Printf("register device=%s", reply.DeviceID)
 			out(protocol.MsgSignalingRegisterReply, protocol.SignalingRegisterReply{
 				DeviceID:    string(reply.DeviceID),
@@ -316,17 +423,22 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger *l
 			})
 
 		case protocol.MsgSignalingConnect:
-			var message protocol.SignalingConnect
-			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+			var message connectRequest
+			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message.SignalingConnect, logger) {
 				continue
 			}
-			regErr := reg.Connect(ctx, registry.SessionID(message.SessionID),
-				registry.DeviceID(message.DeviceID), message.RemoteAddr)
+			regErr := reg.ConnectWithPeer(ctx, registry.ConnectRequest{
+				SessionID:       registry.SessionID(message.SessionID),
+				Target:          registry.DeviceID(message.DeviceID),
+				RemoteAddr:      message.RemoteAddr,
+				Requester:       peer,
+				RequesterPubKey: message.PubKey,
+			})
 			if regErr != nil {
 				replyRegistryError(conn, regErr, logger)
 				continue
 			}
-			logger.Printf("connect session=%s device=%s", message.SessionID, message.DeviceID)
+			logger.Printf("connect session=%s device=%s peer=%s", message.SessionID, message.DeviceID, peer.ID)
 			out(protocol.MsgSignalingConnectReply, protocol.SignalingConnectReply{
 				SessionID: message.SessionID,
 				DeviceID:  message.DeviceID,
@@ -344,11 +456,29 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger *l
 				Kind:     message.Kind,
 				Priority: message.Priority,
 			}
-			if regErr := reg.ExchangeCandidate(ctx, registry.SessionID(message.SessionID), candidate); regErr != nil {
+			if regErr := reg.ExchangeCandidateFrom(ctx, registry.SessionID(message.SessionID), peer.ID, candidate); regErr != nil {
 				replyRegistryError(conn, regErr, logger)
 				continue
 			}
+			debugf(logger, "candidate_forward session=%s from=%s addr=%s:%d",
+				message.SessionID, peer.ID, message.Addr, message.Port)
 			out(protocol.MsgSignalingCandidateReply, protocol.SignalingCandidateReply{SessionID: message.SessionID})
+
+		case protocol.MsgSignalingRelay:
+			var message relayRequest
+			if !decode(conn, envelope.Body, &message, logger) {
+				continue
+			}
+			if message.SessionID == "" {
+				replyError(conn, protocol.ErrorInternal, "relay: session_id 不能为空", 0, logger)
+				continue
+			}
+			if _, regErr := reg.RelayTo(ctx, registry.SessionID(message.SessionID), peer); regErr != nil {
+				replyRegistryError(conn, regErr, logger)
+				continue
+			}
+			// RelayTo 已经把 105 推给会话内所有连接（含请求方），这里不再额外回包。
+			debugf(logger, "relay_forward session=%s requester=%s", message.SessionID, peer.ID)
 
 		case protocol.MsgSignalingPing:
 			var message protocol.SignalingPing
@@ -400,7 +530,7 @@ func unixMilli(moment time.Time) uint64 {
 	return uint64(millis)
 }
 
-func decode(conn wire.Conn, body json.RawMessage, target any, logger *log.Logger) bool {
+func decode(conn wire.Conn, body json.RawMessage, target any, logger Logger) bool {
 	if len(body) == 0 {
 		replyError(conn, protocol.ErrorInternal, "缺少 body", 0, logger)
 		return false
@@ -415,7 +545,7 @@ func decode(conn wire.Conn, body json.RawMessage, target any, logger *log.Logger
 // validator 覆盖生成物里的 Validate()（必填字段/枚举合法性），避免在 app 里再写一遍校验。
 type validator interface{ Validate() error }
 
-func validate(conn wire.Conn, message validator, logger *log.Logger) bool {
+func validate(conn wire.Conn, message validator, logger Logger) bool {
 	if err := message.Validate(); err != nil {
 		replyError(conn, protocol.ErrorInternal, err.Error(), 0, logger)
 		return false
@@ -423,7 +553,7 @@ func validate(conn wire.Conn, message validator, logger *log.Logger) bool {
 	return true
 }
 
-func replyRegistryError(conn wire.Conn, err error, logger *log.Logger) {
+func replyRegistryError(conn wire.Conn, err error, logger Logger) {
 	var registryErr *registry.Error
 	if errors.As(err, &registryErr) {
 		retryMs := uint32(0)
@@ -436,7 +566,7 @@ func replyRegistryError(conn wire.Conn, err error, logger *log.Logger) {
 	replyError(conn, protocol.ErrorInternal, err.Error(), 0, logger)
 }
 
-func replyError(conn wire.Conn, code protocol.ErrorCode, message string, retryAfterMs uint32, logger *log.Logger) {
+func replyError(conn wire.Conn, code protocol.ErrorCode, message string, retryAfterMs uint32, logger Logger) {
 	send(conn, protocol.MsgSignalingError, protocol.SignalingError{
 		Code:         string(code),
 		Message:      message,
@@ -446,18 +576,18 @@ func replyError(conn wire.Conn, code protocol.ErrorCode, message string, retryAf
 
 // send 序列化并写出一条消息。写失败必须留痕（QA F3）：连接已断时上层靠这条日志定位，
 // 吞掉错误会让「服务器以为回了、客户端永远等」变成无法排查的静默故障。
-func send(conn wire.Conn, id protocol.MsgID, value any, logger *log.Logger) {
+func send(conn wire.Conn, id protocol.MsgID, value any, logger Logger) {
 	envelope, err := NewEnvelope(id, value)
 	if err != nil {
-		logger.Printf("encode id=%d failed: %v", id, err)
+		errorf(logger, "encode id=%d failed: %v", id, err)
 		return
 	}
 	raw, err := json.Marshal(envelope)
 	if err != nil {
-		logger.Printf("encode envelope id=%d failed: %v", id, err)
+		errorf(logger, "encode envelope id=%d failed: %v", id, err)
 		return
 	}
 	if err := conn.WriteMessage(raw); err != nil {
-		logger.Printf("send id=%d failed: %v", id, err)
+		errorf(logger, "send id=%d failed: %v", id, err)
 	}
 }

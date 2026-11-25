@@ -1,0 +1,44 @@
+== 环境 ==
+MSVC   : /c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207
+SDK    : 10.0.26100.0 (/c/Program Files (x86)/Windows Kits/10)
+cmake  : cmake version 4.3.1
+ninja  : 1.13.2
+cl     : 
+
+== 配置 ==
+-- win_media: MSVC toolset 143 / Release / x64
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: D:/MyProg/NYCDesk/build/win_media
+
+== 构建（/W4 /WX：任何告警都是错误）==
+[1/22] Building CXX object CMakeFiles\nycdesk_transport_compile_check.dir\D_\MyProg\NYCDesk\tests\native\transport_smoke_check.cpp.obj
+[2/22] Building CXX object CMakeFiles\nycdesk_win_media.dir\socket_win.cpp.obj
+[3/22] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\transport\channel.cpp.obj
+[4/22] Building CXX object CMakeFiles\tls_deadline_probe.dir\D_\MyProg\NYCDesk\tests\native\tls_deadline_probe.cpp.obj
+[5/22] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\media\video_wire.cpp.obj
+[6/22] Building CXX object CMakeFiles\nycdesk_win_media.dir\tls_schannel.cpp.obj
+[7/22] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\signaling\signaling_client.cpp.obj
+[8/22] Building CXX object CMakeFiles\nycdesk_host.dir\D_\MyProg\NYCDesk\native\host\main.cpp.obj
+[9/22] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\session\srp_handshake.cpp.obj
+[10/22] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\session\peer_session.cpp.obj
+[11/22] Building CXX object CMakeFiles\nycdesk_client.dir\D_\MyProg\NYCDesk\native\client\main.cpp.obj
+[12/22] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\session\host_runner.cpp.obj
+[13/22] Building CXX object CMakeFiles\nycdesk_common.dir\D_\MyProg\NYCDesk\native\common\src\session\client_runner.cpp.obj
+[14/22] Linking CXX static library nycdesk_common.lib
+[15/22] Building CXX object CMakeFiles\nycdesk_win_media.dir\display_win.cpp.obj
+[16/22] Linking CXX static library nycdesk_win_media.lib
+[17/22] Linking CXX executable mf_decode_probe.exe
+[18/22] Linking CXX executable mf_encode_probe.exe
+[19/22] Linking CXX executable tls_deadline_probe.exe
+[20/22] Linking CXX executable win_capture_probe.exe
+[21/22] Linking CXX executable nycdesk_client.exe
+[22/22] Linking CXX executable nycdesk_host.exe
+
+== 结果 ==
+告警行数        : 0（/WX 生效时非 0 就不可能构建成功）
+平台静态库      : D:\MyProg\NYCDesk\build\win_media\nycdesk_win_media.lib
+探针可执行文件  : D:\MyProg\NYCDesk\build\win_media\win_capture_probe.exe
+构建日志        : D:\MyProg\NYCDesk\build\win_media\build.log
+PASS：win_media 构建成功，零告警
+EXIT=True

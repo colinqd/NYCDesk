@@ -508,7 +508,7 @@ Status RunClient(const ClientConfig& config) {
   const transport::Endpoint endpoint = config.endpoint;
   const std::uint32_t connect_timeout_ms = config.channel.connect_timeout_ms;
   auto dial = [endpoint, connect_timeout_ms](transport::Socket** out) -> Status {
-    return transport::DialTcp(endpoint, connect_timeout_ms, out);
+    return transport::Dial(endpoint, connect_timeout_ms, out);
   };
   std::unique_ptr<Channel> channel = transport::MakeMessageChannel(dial, config.channel, clock);
 
