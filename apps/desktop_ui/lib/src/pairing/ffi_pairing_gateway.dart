@@ -165,6 +165,11 @@ class FfiPairingGateway implements PairingGateway {
         textureRegistered: registered,
         sessionRunning: native.sessionRunning,
         persistent: persistentSession,
+        // 画面比例取纹理缓冲区尺寸：纹理就是远端帧的落地尺寸，它的宽高比
+        // 就是用户真正看到的画面比例。远端若按别的分辨率编码，帧已被缩放到
+        // 这个缓冲区，比例仍一致。
+        remoteWidth: hasTexture ? textureWidth : null,
+        remoteHeight: hasTexture ? textureHeight : null,
       ),
     );
   }

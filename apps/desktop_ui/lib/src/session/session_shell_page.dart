@@ -8,6 +8,7 @@ import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 import '../pairing/pairing_gateway.dart';
 import 'input_pad_state.dart';
+import 'letterbox_fit.dart';
 import 'scan_code_map.dart';
 
 /// 会话只读展示壳：无会话状态机。
@@ -112,6 +113,9 @@ class SessionShellPage extends StatelessWidget {
                 SessionVideoDock(
                   textureId: session.textureId,
                   textureRegistered: session.textureRegistered,
+                  remoteWidth: session.remoteWidth,
+                  remoteHeight: session.remoteHeight,
+                  onInput: inputEnabled ? onInput : null,
                 ),
                 const SizedBox(height: 16),
                 SessionInputPad(
@@ -331,46 +335,118 @@ class _KeyboardForwarderState extends State<KeyboardForwarder> {
   }
 }
 
-/// 视频区：有纹理就挂 [Texture]，没有就显示占位。
+/// 视频区：远端画面 + **画面上直接点击定位**。
 ///
-/// 用 [LayoutBuilder] 按可视宽度算 16:9，并限制最大高度 480；窗口缩放时不会溢出
-/// （widget 测试覆盖 1280/600/360 三档宽度）。
+/// 两件事强耦合，必须同一个 widget 里做（清单 C1：坐标换算与缩放禁止分批）：
+///   1. Z1 宽高比保持：按远端真实分辨率 letterbox，画面永不拉伸变形；
+///   2. Z2 坐标修正：点击落点按**内容矩形**归一化，黑边自动排除。
+///
+/// 为什么把鼠标操作搬到画面上（原来是一个独立的 160px 贴图坑）：
+///   独立坑里点的位置和画面里光标出现的位置毫无几何关系，用户要「猜」——
+///   目视画面、低头找坑、点下去、再抬头看光标跳哪去了。画面上直接点则所见即所得，
+///   也让 letterbox 的坐标修正有了真实意义（原来那套归一化对不上任何东西）。
+///   输入板里的那个坑保留为「触摸板」兜底：画面最小化/缩到很小时仍能操作。
 class SessionVideoDock extends StatelessWidget {
   const SessionVideoDock({
     super.key,
     required this.textureId,
     required this.textureRegistered,
+    this.remoteWidth,
+    this.remoteHeight,
+    this.onInput,
   });
 
   final int? textureId;
   final bool textureRegistered;
 
+  /// 远端画面实际分辨率；未知时为 null，比例退回 16:9。
+  final int? remoteWidth;
+  final int? remoteHeight;
+
+  /// 画面上的输入回调；null 时画面只读（预览/未连接）。
+  final int Function(DesktopInputEvent)? onInput;
+
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    final double aspect = remoteAspectRatio(
+      width: remoteWidth,
+      height: remoteHeight,
+    );
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final double available =
             constraints.maxWidth.isFinite ? constraints.maxWidth : 960;
-        final double height = math.min(available * 9 / 16, 480);
-        final double width = math.min(available, height * 16 / 9);
+        // 背板高度上限 480：会话页还要放输入板与统计卡，画面不能把内容挤出屏幕。
+        // 同时不能超过父容器给的高度：否则窄高窗口里会直接溢出（黄黑条纹），
+        // 这比画面小一点糟糕得多。
+        final double maxHeight =
+            constraints.maxHeight.isFinite ? constraints.maxHeight : 480;
+        final double boxHeight = math.min(
+          math.min(available / aspect, 480),
+          maxHeight,
+        );
         return Center(
           child: SizedBox(
-            width: width,
-            height: height,
+            key: const Key('sessionVideoBox'),
+            width: available,
+            height: boxHeight,
             child: DecoratedBox(
+              // 黑背板：letterbox 的黑边是**看得见的黑**，不是页面底色。
+              // 也让「点在黑边上」有个明确的落点（会被夹到画面边缘）。
               decoration: BoxDecoration(
                 color: Colors.black,
                 borderRadius: BorderRadius.circular(12),
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(12),
-                child: _buildContent(theme),
+                child: _buildSurface(theme, available, boxHeight, aspect),
               ),
             ),
           ),
         );
       },
+    );
+  }
+
+  Widget _buildSurface(
+    ThemeData theme,
+    double boxWidth,
+    double boxHeight,
+    double aspect,
+  ) {
+    // 内容矩形：画面按 aspect 等比放进背板，剩余部分是黑边。
+    final LetterboxFit fit = LetterboxFit.contain(
+      boxWidth: boxWidth,
+      boxHeight: boxHeight,
+      aspectRatio: aspect,
+    );
+    final Widget content = Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        // 只把内容矩形交给画面本身：黑边留在外面，画面永不被拉伸。
+        Positioned.fromRect(
+          rect: Rect.fromLTWH(
+            fit.offsetX,
+            fit.offsetY,
+            fit.contentWidth,
+            fit.contentHeight,
+          ),
+          child: _buildContent(theme),
+        ),
+      ],
+    );
+    final int Function(DesktopInputEvent)? emit = onInput;
+    if (emit == null) {
+      return content;
+    }
+    // 输入层覆盖**整个背板**（含黑边）：黑边上的点击夹到画面边缘，
+    // 比「点了完全没反应」更符合预期。
+    return _RemoteSurfaceInput(
+      key: const Key('sessionVideoSurface'),
+      fit: fit,
+      onInput: emit,
+      child: content,
     );
   }
 
@@ -419,6 +495,108 @@ class SessionVideoDock extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 画面上的指针输入层：把本地坐标按 [LetterBoxFit] 换算成 0..10000 后发事件。
+///
+/// 与输入板里的触摸板**共用同一套事件语义**（先移动再按下、拖动产生 Move、
+/// 抬起配对、cancel 兜底释放），差别只在坐标系来源：这里来自画面内容矩形。
+class _RemoteSurfaceInput extends StatefulWidget {
+  const _RemoteSurfaceInput({
+    super.key,
+    required this.fit,
+    required this.onInput,
+    required this.child,
+  });
+
+  final LetterboxFit fit;
+  final int Function(DesktopInputEvent) onInput;
+  final Widget child;
+
+  @override
+  State<_RemoteSurfaceInput> createState() => _RemoteSurfaceInputState();
+}
+
+class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
+  /// 左键当前是否由本 widget 按下（用于 cancel/上抬配对，避免重复发 up）。
+  bool _leftDown = false;
+
+  void _emitMove(Offset local) {
+    final ({int xNorm, int yNorm}) norm = widget.fit.normalize(local);
+    widget.onInput(
+      DesktopInputEvent(
+        kind: desktopInputMouseMove,
+        xNorm: norm.xNorm,
+        yNorm: norm.yNorm,
+      ),
+    );
+  }
+
+  void _onDown(PointerDownEvent event) {
+    // 先移动再按下：反了就会在旧坐标产生一次误点击（点到用户不想点的东西）。
+    _emitMove(event.localPosition);
+    if (_leftDown) {
+      return; // 多指同时按下：只维护一个左键状态
+    }
+    _leftDown = true;
+    widget.onInput(
+      const DesktopInputEvent(
+        kind: desktopInputMouseButton,
+        button: desktopButtonLeft,
+        down: true,
+      ),
+    );
+  }
+
+  void _onMove(PointerMoveEvent event) {
+    _emitMove(event.localPosition);
+  }
+
+  void _onUp() {
+    if (!_leftDown) {
+      // 无对应 down 的 up 不发：否则会把远端别处按下的键状态搞乱。
+      return;
+    }
+    _leftDown = false;
+    widget.onInput(
+      const DesktopInputEvent(
+        kind: desktopInputMouseButton,
+        button: desktopButtonLeft,
+        down: false,
+      ),
+    );
+  }
+
+  void _onSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) {
+      return;
+    }
+    final int delta = -(event.scrollDelta.dy).round();
+    if (delta == 0) {
+      return;
+    }
+    widget.onInput(
+      DesktopInputEvent(kind: desktopInputMouseWheel, wheel: delta),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.precise,
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: _onDown,
+        onPointerMove: _onMove,
+        onPointerUp: (PointerUpEvent _) => _onUp(),
+        // 指针在窗口外抬起、被系统抢走（Alt+Tab / UAC 弹窗）走 cancel：
+        // 没有这条兜底，远端会一直按着左键拖拽。
+        onPointerCancel: (PointerCancelEvent _) => _onUp(),
+        onPointerSignal: _onSignal,
+        child: widget.child,
+      ),
     );
   }
 }

@@ -22,6 +22,8 @@ class SessionSummary {
     this.textureRegistered = false,
     this.sessionRunning = false,
     this.persistent = false,
+    this.remoteWidth,
+    this.remoteHeight,
   });
 
   final String host;
@@ -51,6 +53,13 @@ class SessionSummary {
 
   /// 是否为可取消的常驻会话（nycdesk_connect_persistent）。
   final bool persistent;
+
+  /// 远端画面分辨率（来自 `session.start` / `session.config`）；未知时 null。
+  ///
+  /// 用途只有一个：让画面按真实比例 letterbox，并让点击坐标相对画面内容矩形
+  /// 归一化。为 null 时退回 16:9 —— 画面仍不变形，只是黑边宽窄可能与实际不符。
+  final int? remoteWidth;
+  final int? remoteHeight;
 }
 
 /// 配对请求（host/port 已通过表单校验）。
