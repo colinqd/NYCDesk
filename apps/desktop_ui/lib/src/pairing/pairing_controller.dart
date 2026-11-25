@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../native/desktop_native.dart';
 import 'pairing_gateway.dart';
 
 /// 连接页状态机（任务卡口径）：idle → connecting → connected / failed。
@@ -51,6 +52,9 @@ class PairingController extends ChangeNotifier {
   String? get portError => _portError;
   String? get codeError => _codeError;
   bool get busy => _phase == PairingPhase.connecting;
+
+  /// 会话页输入板入口：只转发给当前网关，控制器不碰 FFI。
+  int sendInput(DesktopInputEvent event) => (_activeGateway ?? gateway).sendInput(event);
 
   void updateHost(String value) {
     _host = value;

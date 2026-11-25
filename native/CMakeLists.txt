@@ -71,6 +71,7 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/pin_store_test.cpp
   ${NYCDESK_TEST_DIR}/verifier_store_test.cpp
   ${NYCDESK_TEST_DIR}/input_pipeline_test.cpp
+  ${NYCDESK_TEST_DIR}/input_injector_test.cpp
   ${NYCDESK_TEST_DIR}/keymap_test.cpp
   ${NYCDESK_TEST_DIR}/video_wire_test.cpp
   ${NYCDESK_TEST_DIR}/quality_test.cpp
@@ -122,6 +123,7 @@ foreach(suite
     pin_store
     verifier_store
     input_pipeline
+    input_injector
     keymap
     video_wire
     quality

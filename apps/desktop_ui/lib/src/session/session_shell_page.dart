@@ -1,7 +1,10 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../../native/desktop_native.dart';
+import '../../native/ffi.dart';
 import '../pairing/pairing_gateway.dart';
 
 /// 会话只读展示壳：无会话状态机。
@@ -14,14 +17,22 @@ class SessionShellPage extends StatelessWidget {
     super.key,
     required this.session,
     required this.onDisconnect,
+    this.onInput,
   });
 
   final SessionSummary session;
   final VoidCallback onDisconnect;
 
+  /// 主控端输入注入回调；null（模拟会话/测试）时输入板显示但禁用。
+  final int Function(DesktopInputEvent)? onInput;
+
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    final bool inputEnabled = !session.simulated &&
+        session.nativeBacked &&
+        session.sessionRunning &&
+        onInput != null;
     return Scaffold(
       key: const Key('sessionShellPage'),
       appBar: AppBar(title: const Text('NYCDesk · 会话')),
@@ -81,6 +92,11 @@ class SessionShellPage extends StatelessWidget {
                 SessionVideoDock(
                   textureId: session.textureId,
                   textureRegistered: session.textureRegistered,
+                ),
+                const SizedBox(height: 16),
+                SessionInputPad(
+                  enabled: inputEnabled,
+                  onInput: onInput ?? (DesktopInputEvent _) => nycdeskErrUnsupported,
                 ),
                 const SizedBox(height: 16),
                 Card(
@@ -211,4 +227,176 @@ class SessionVideoDock extends StatelessWidget {
       ],
     );
   }
+}
+
+/// 主控端输入板：鼠标区（坐标归一 0..10000）+ 常用按键。
+///
+/// 只把 UI 手势翻译成 [DesktopInputEvent] 并回调，不碰 FFI/网络；
+/// 会话未连接时所有入口禁用（按钮 onPressed=null、Listener 回调=null）。
+class SessionInputPad extends StatelessWidget {
+  const SessionInputPad({
+    super.key,
+    required this.enabled,
+    required this.onInput,
+  });
+
+  final bool enabled;
+  final int Function(DesktopInputEvent) onInput;
+
+  // scan_code 采用 PC/AT Set-1 make code，与 CLI 的 A=0x1E 口径一致。
+  static const List<_KeySpec> _keySpecs = <_KeySpec>[
+    _KeySpec('←', 'ArrowLeft', 0x4B),
+    _KeySpec('↓', 'ArrowDown', 0x50),
+    _KeySpec('↑', 'ArrowUp', 0x48),
+    _KeySpec('→', 'ArrowRight', 0x4D),
+    _KeySpec('Enter', 'Enter', 0x1C),
+    _KeySpec('Esc', 'Escape', 0x01),
+    _KeySpec('Space', 'Space', 0x39),
+    _KeySpec('A', 'A', 0x1E),
+    _KeySpec('W', 'W', 0x11),
+    _KeySpec('S', 'S', 0x1F),
+    _KeySpec('D', 'D', 0x20),
+    _KeySpec('Ctrl', 'Ctrl', 0x1D),
+    _KeySpec('Shift', 'Shift', 0x2A),
+    _KeySpec('Alt', 'Alt', 0x38),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Card(
+      key: const Key('sessionInputPad'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.mouse_outlined, size: 18, color: theme.colorScheme.primary),
+                const SizedBox(width: 8),
+                Text('远程输入', style: theme.textTheme.titleMedium),
+                const Spacer(),
+                Text(
+                  enabled ? '已连接 · 可操作' : '未连接 · 已禁用',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 160,
+              child: LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) {
+                  return Listener(
+                    key: const Key('sessionMouseArea'),
+                    behavior: HitTestBehavior.opaque,
+                    onPointerDown:
+                        enabled ? (PointerDownEvent event) => _onDown(event, constraints) : null,
+                    onPointerMove:
+                        enabled ? (PointerMoveEvent event) => _onMove(event, constraints) : null,
+                    onPointerUp: enabled ? (PointerUpEvent _) => _onUp() : null,
+                    onPointerCancel: enabled ? (PointerCancelEvent _) => _onUp() : null,
+                    onPointerSignal: enabled ? _onSignal : null,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: enabled
+                            ? theme.colorScheme.surfaceContainerHighest
+                            : theme.colorScheme.surfaceContainerLowest,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: theme.colorScheme.outlineVariant),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        enabled ? '点击 / 拖动以移动远程鼠标 · 滚轮滚动' : '会话未连接，输入已禁用',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final _KeySpec spec in _keySpecs)
+                  SizedBox(
+                    width: 64,
+                    height: 36,
+                    child: OutlinedButton(
+                      key: Key('sessionKey${spec.name}'),
+                      style: OutlinedButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: enabled ? () => _onKey(spec.scanCode) : null,
+                      child: Text(spec.label, style: const TextStyle(fontSize: 12)),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _onDown(PointerDownEvent event, BoxConstraints constraints) {
+    onInput(const DesktopInputEvent(
+      kind: desktopInputMouseButton,
+      button: desktopButtonLeft,
+      down: true,
+    ));
+    _onMove(event, constraints);
+  }
+
+  void _onMove(PointerEvent event, BoxConstraints constraints) {
+    onInput(DesktopInputEvent(
+      kind: desktopInputMouseMove,
+      xNorm: _normalize(event.localPosition.dx, constraints.maxWidth),
+      yNorm: _normalize(event.localPosition.dy, constraints.maxHeight),
+    ));
+  }
+
+  void _onUp() {
+    onInput(const DesktopInputEvent(
+      kind: desktopInputMouseButton,
+      button: desktopButtonLeft,
+      down: false,
+    ));
+  }
+
+  void _onSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) {
+      return;
+    }
+    final int delta = -(event.scrollDelta.dy).round();
+    if (delta == 0) {
+      return;
+    }
+    onInput(DesktopInputEvent(kind: desktopInputMouseWheel, wheel: delta));
+  }
+
+  void _onKey(int scanCode) {
+    onInput(DesktopInputEvent(kind: desktopInputKey, scanCode: scanCode, down: true));
+    onInput(DesktopInputEvent(kind: desktopInputKey, scanCode: scanCode, down: false));
+  }
+
+  static int _normalize(double value, double extent) {
+    if (!extent.isFinite || extent <= 0) {
+      return 0;
+    }
+    final double ratio = (value / extent).clamp(0.0, 1.0);
+    return (ratio * 10000).round().clamp(0, 10000);
+  }
+}
+
+class _KeySpec {
+  const _KeySpec(this.label, this.name, this.scanCode);
+
+  final String label;
+  final String name;
+  final int scanCode;
 }

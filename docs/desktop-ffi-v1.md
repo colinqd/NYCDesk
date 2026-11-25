@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 2`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010002` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 3`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010003` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,7 +30,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.2 = `"1.2.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.3 = `"1.3.0"`），
    只用于显示，不参与比较。
 
 ---
@@ -90,7 +90,7 @@ typedef struct NycdeskInputEvent {
 ### 3.1 版本 / 实例
 
 ```c
-int32_t     nycdesk_abi_version(void);                  // [v1.2 更新] 0x00010002
+int32_t     nycdesk_abi_version(void);                  // [v1.3 更新] 0x00010003
 const char* nycdesk_version(void);                      // [spec §6.2] 静态常量，进程生命周期有效
 
 NycdeskInstance* nycdesk_create(void);                  // [spec §6.2] 失败返回 NULL
@@ -122,6 +122,11 @@ int32_t nycdesk_listen(NycdeskInstance*, const char* bind_addr,
                        uint16_t port, int32_t allow_control);         // [v1 追加]
 void    nycdesk_disconnect(NycdeskInstance*);                         // [spec §6.2] 异步
 int32_t nycdesk_session_running(NycdeskInstance*);                    // [v1 追加] 1/0
+/* v1.3 主控端运行时输入注入：入队一条 session.input，由会话线程泵出并发送。 */
+int32_t nycdesk_send_input(NycdeskInstance*, int32_t kind, uint16_t x_norm,
+                           uint16_t y_norm, int32_t dx, int32_t dy,
+                           int32_t button, int32_t down, int32_t wheel,
+                           uint32_t scan_code, uint32_t modifiers);   // [v1.3 追加]
 ```
 
 - `nycdesk_connect` 的 `endpoint`：`"host:port"` 或 `"host:port:配对码"`。
@@ -132,6 +137,16 @@ int32_t nycdesk_session_running(NycdeskInstance*);                    // [v1 追
   注意：每轮是一次新拨号（既有 runner 无单连接常驻参数），**不是**单连接长流；
   双向视频流/逐帧落纹理仍为 DEFERRED。Dart 侧找不到该符号（老 DLL）时降级到
   `connect_ex`，返回 `NYCDESK_ERR_UNSUPPORTED`。不阻塞。
+- `nycdesk_send_input` 是 v1.3 的主控端输入注入：只把一条 `protocol::Input`（字段与
+  `session.input` 同口径，坐标 0..10000 归一）投入常驻会话的线程安全队列；seq 由
+  native 单调分配，会话线程每拍用 `EncodeInput` 生成**裸 JSON**（不经 `{id,body}` 信封）
+  发给 host。仅 `connect_persistent` 会话可用：无会话返回 `NYCDESK_ERR_NOT_FOUND`；
+  字段越界（kind/button 枚举、x_norm/y_norm > 10000、wheel 超出 i16、
+  scan_code/modifiers 超出 u16）返回 `NYCDESK_ERR_INVALID_ARGUMENT`；队列满时 native
+  按安全策略丢弃最旧项（先丢 MouseMove/MouseWheel 等无副作用项，再丢任意 toggle down；
+  **绝不丢弃 toggle up**，否则被控端会卡键），函数仍返回 OK。极端情况下整队列只剩 up
+  （其 down 早已发出），native 会丢弃最旧 up 并在队列排空后补发一条 `ReleaseAll` 复位。
+  与 §3.5 的本地输入采集方向相反，勿混用。
 - `nycdesk_connect_ex` 是显式形式；`messages` 为既有 runner 的消息轮次（0 → 默认 1），
   `timeout_ms` 为 0 → 默认 15000。**它运行的是既有 `RunClient` 一轮会话**
   （拨号 → 可选 SRP 配对 → 消息回声闭环），不是新写的会话逻辑。
@@ -309,11 +324,11 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 |---|---|
 | §3.1 | `nycdesk_abi_version` / `nycdesk_version` / `nycdesk_create` / `nycdesk_destroy` |
 | §3.2 | `nycdesk_set_event_callback` / `nycdesk_set_input_callback` / `nycdesk_last_error` / `nycdesk_last_error_code` |
-| §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_connect_persistent` / `nycdesk_listen` / `nycdesk_disconnect` / `nycdesk_session_running` |
+| §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_connect_persistent` / `nycdesk_send_input` / `nycdesk_listen` / `nycdesk_disconnect` / `nycdesk_session_running` |
 | §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` / `nycdesk_simulate_frame` |
 | §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` |
 
-共 29 个导出函数；`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
+共 30 个导出函数；`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 ---
 

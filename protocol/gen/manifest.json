@@ -22,6 +22,6 @@
   "source_hashes": {
     "protocol/profiles.toml": "46e21d884d6b7be61c6e5c7c2e36ff2b1c04cf54fb2799f79831cf72f6bc7200",
     "protocol/schema/errors.toml": "981f3362e976ed7a89c5e0a4d0d33d7b91d3a2f25f962ee448fdd9bf064f8602",
-    "protocol/schema/protocol.toml": "3cbecf71ab87d70f44a1fb513e8694d8b3b08aed87d022427fdb6c2677a6fc8c"
+    "protocol/schema/protocol.toml": "15b359ffbf37c83e235ee903df1de7456222bf231fd5c4edd89eec80f5ba7472"
   }
 }

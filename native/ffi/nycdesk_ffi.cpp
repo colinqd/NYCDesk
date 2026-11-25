@@ -17,6 +17,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -30,6 +31,7 @@
 #include "nycdesk/input/local_input.hpp"
 #include "nycdesk/media/decoder.hpp"
 #include "nycdesk/media/viewer.hpp"
+#include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
 #include "nycdesk/session/host_runner.hpp"
 
@@ -40,7 +42,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.2.0";
+constexpr char kVersionString[] = "1.3.0";
 
 int32_t ToFfi(Status status) noexcept {
   switch (status) {
@@ -84,6 +86,8 @@ struct State {
   std::condition_variable session_done;
 
   LocalInputSource* input{nullptr};
+  // v1.3 主控端输入注入：仅常驻会话挂载，与会话线程共享同一队列。
+  std::shared_ptr<nycdesk::session::InputInjector> injector{nullptr};
   // 共享所有权：会话线程的帧回调会复制一份 renderer，texture_release 之后仍能
   // 安全 Present 完当前帧，析构交给 deleter，绝不出现 use-after-free。
   std::shared_ptr<VideoRenderer> renderer{nullptr};  // 实例拥有的纹理渲染器
@@ -269,6 +273,15 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     if (config.receive_sec == 0u) {
       config.receive_sec = 1u;
     }
+    // 常驻会话挂输入注入队列：UI 线程 nd_send_input → 队列 → 会话线程泵出发送。
+    auto injector = std::make_shared<nycdesk::session::InputInjector>();
+    config.injector = injector;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->injector = std::move(injector);
+  } else {
+    // 一次性会话（connect/connect_ex）绝不挂输入队列，CLI 行为保持原样。
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->injector.reset();
   }
   if (code != nullptr) {
     config.srp_code = code;
@@ -924,6 +937,47 @@ int32_t nycdesk_input_capturing(NycdeskInstance* instance) {
     return 0;
   }
   return instance->state->input->capturing() ? 1 : 0;
+}
+
+int32_t nycdesk_send_input(NycdeskInstance* instance, int32_t kind, uint16_t x_norm,
+                           uint16_t y_norm, int32_t dx, int32_t dy, int32_t button, int32_t down,
+                           int32_t wheel, uint32_t scan_code, uint32_t modifiers) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  // 字段越界必须在构造 protocol::Input 前拒绝：枚举越界会产生非法 wire 名；
+  // 数值越界会在赋值到窄字段时静默截断（uint32->uint16 / int32->int16）。
+  // 与头文件/docs 契约「字段越界 -> INVALID_ARGUMENT」一一对应。
+  if (kind < 0 || kind > static_cast<int32_t>(nycdesk::protocol::InputKind::ReleaseAll) ||
+      button < 0 || button > static_cast<int32_t>(nycdesk::protocol::MouseButton::X2) ||
+      x_norm > 10000u || y_norm > 10000u ||
+      wheel < static_cast<int32_t>(std::numeric_limits<std::int16_t>::min()) ||
+      wheel > static_cast<int32_t>(std::numeric_limits<std::int16_t>::max()) ||
+      scan_code > static_cast<std::uint32_t>(std::numeric_limits<std::uint16_t>::max()) ||
+      modifiers > static_cast<std::uint32_t>(std::numeric_limits<std::uint16_t>::max())) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  std::shared_ptr<nycdesk::session::InputInjector> injector;
+  {
+    std::lock_guard<std::mutex> lock(instance->state->mutex);
+    if (!instance->state->session_running.load() || instance->state->injector == nullptr) {
+      return NYCDESK_ERR_NOT_FOUND;
+    }
+    injector = instance->state->injector;
+  }
+  nycdesk::protocol::Input event{};
+  event.kind = static_cast<nycdesk::protocol::InputKind>(kind);
+  event.x_norm = x_norm;
+  event.y_norm = y_norm;
+  event.dx = dx;
+  event.dy = dy;
+  event.button = static_cast<nycdesk::protocol::MouseButton>(button);
+  event.down = down != 0;
+  event.wheel = static_cast<std::int16_t>(wheel);
+  event.scan_code = static_cast<std::uint16_t>(scan_code);
+  event.modifiers = static_cast<std::uint16_t>(modifiers);
+  injector->Push(std::move(event));
+  return NYCDESK_OK;
 }
 
 }  // extern "C"

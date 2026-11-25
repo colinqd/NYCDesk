@@ -343,6 +343,41 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       last_report_frames = frames_done;
     }
     (void)session.Pump();
+    // 运行时输入注入：会话存活期间把 UI 线程入队的输入以裸 JSON session.input 发给 host。
+    // 未挂载 injector（CLI / 一次性会话）时整段空跑，既有行为完全不变。
+    if (config.injector != nullptr) {
+      bool drained = true;
+      protocol::Input pending{};
+      while (config.injector->Peek(&pending)) {
+        const std::string body = protocol::EncodeInput(pending);
+        const ByteSpan span =
+            MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
+        const Status sent = channel.SendMessage(span);
+        if (sent == Status::Busy) {
+          drained = false;
+          break;  // 队列满：保留队首（seq 不变），下一拍再试。
+        }
+        if (!IsOk(sent)) {
+          drained = false;
+          break;  // 通道关闭等终态：不在会话线程里死等。
+        }
+        config.injector->Pop();
+      }
+      // 兜底复位：队列排空后补发一条 ReleaseAll（详见 InputInjector::DropOldestSafe 段3）。
+      // drained 只是快速路径；Take 内部在锁内再要求队列为空，避免「判定排空」与「取
+      // ReleaseAll」之间被 UI 线程插入更小 seq 的事件，导致 host 判 stale。未排空则留到下一拍。
+      if (drained) {
+        protocol::Input release{};
+        if (config.injector->TakeReleaseAllIfPending(&release)) {
+          const std::string body = protocol::EncodeInput(release);
+          const ByteSpan span =
+              MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
+          if (!IsOk(channel.SendMessage(span))) {
+            config.injector->MarkReleaseAllPending();  // 通道忙：放回请求，下一拍重试。
+          }
+        }
+      }
+    }
     std::vector<std::uint8_t> assembled;
     protocol::MediaHeader header{};
     while (session.TakeFrame(kDirectionHostToClient, &assembled, &header)) {

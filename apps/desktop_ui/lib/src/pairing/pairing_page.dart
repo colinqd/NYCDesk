@@ -74,7 +74,11 @@ class _PairingPageState extends State<PairingPage> {
       builder: (BuildContext context, Widget? child) {
         final SessionSummary? session = _controller.session;
         if (_controller.phase == PairingPhase.connected && session != null) {
-          return SessionShellPage(session: session, onDisconnect: _controller.disconnect);
+          return SessionShellPage(
+            session: session,
+            onDisconnect: _controller.disconnect,
+            onInput: _controller.sendInput,
+          );
         }
         return _buildForm(context);
       },

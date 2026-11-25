@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import '../../native/desktop_native.dart';
+import '../../native/ffi.dart';
+
 /// 会话摘要。
 ///
 /// `simulated == true` 表示界面预览；`nativeBacked == true` 表示 FFI v1 会话
@@ -99,6 +102,9 @@ abstract class PairingGateway {
 
   /// 抬起本端按下的全部键（不结束会话）。默认无操作。
   void releaseInput() {}
+
+  /// 主控端输入注入（v1.3 常驻会话）；默认不支持，生产网关覆写为转发到 native。
+  int sendInput(DesktopInputEvent event) => nycdeskErrUnsupported;
 }
 
 /// 生产默认：原生配对后端尚未接入。

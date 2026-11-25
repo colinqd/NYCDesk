@@ -15,8 +15,8 @@ import 'package:ffi/ffi.dart';
 
 /// ABI 主版本；Dart 侧只比较 major。
 const int kNycdeskFfiVersionMajor = 1;
-// v1.2：新增 nycdesk_connect_persistent / nycdesk_simulate_frame；只比较 major。
-const int kNycdeskFfiAbi = 0x00010002;
+// v1.3：新增 nycdesk_send_input（主控端运行时输入注入）；只比较 major。
+const int kNycdeskFfiAbi = 0x00010003;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -129,6 +129,12 @@ typedef _ConnectPersistentNative = Int32 Function(
 typedef _ConnectPersistentDart = int Function(
     Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, int);
 
+/// v1.3 主控端输入注入：参数顺序与 C 签名 nycdesk_send_input 一一对应。
+typedef _SendInputNative = Int32 Function(Pointer<Void>, Int32, Uint16, Uint16, Int32, Int32,
+    Int32, Int32, Int32, Uint32, Uint32);
+typedef _SendInputDart = int Function(
+    Pointer<Void>, int, int, int, int, int, int, int, int, int, int);
+
 typedef _ListenNative = Int32 Function(
     Pointer<Void>, Pointer<Utf8>, Uint16, Int32);
 typedef _ListenDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int);
@@ -198,6 +204,8 @@ class NycdeskFfi {
   late final _Int32InstanceInt64Dart _textureSetEngineId;
   // v1.2 新增；老 DLL 缺失时降级为 unsupported。
   _SimulateFrameDart? _simulateFrame;
+  // v1.3 新增；老 DLL 缺失时降级为 unsupported。
+  _SendInputDart? _sendInput;
   late final _RendererCreateDart _rendererCreate;
   late final _VoidInstanceDart _rendererDestroy;
   late final _RendererCreateForTextureDart _rendererCreateForTexture;
@@ -267,6 +275,12 @@ class NycdeskFfi {
           _SimulateFrameDart>('nycdesk_simulate_frame');
     } on Object {
       _simulateFrame = null;
+    }
+    try {
+      _sendInput = _library
+          .lookupFunction<_SendInputNative, _SendInputDart>('nycdesk_send_input');
+    } on Object {
+      _sendInput = null;
     }
     _rendererCreate = _library
         .lookupFunction<_RendererCreateNative, _RendererCreateDart>(
@@ -397,6 +411,26 @@ class NycdeskFfi {
       return nycdeskErrUnsupported;
     }
     return bind(instance, width, height);
+  }
+
+  /// v1.3 主控端运行时输入注入；老 DLL 缺少符号时返回 NYCDESK_ERR_UNSUPPORTED。
+  int sendInput(Pointer<Void> instance,
+      {required int kind,
+      required int xNorm,
+      required int yNorm,
+      required int dx,
+      required int dy,
+      required int button,
+      required bool down,
+      required int wheel,
+      required int scanCode,
+      required int modifiers}) {
+    final _SendInputDart? bind = _sendInput;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return bind(instance, kind, xNorm, yNorm, dx, dy, button, down ? 1 : 0, wheel, scanCode,
+        modifiers);
   }
 
   Pointer<Void> rendererCreate() => _rendererCreate();

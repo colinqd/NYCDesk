@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 2
+#define NYCDESK_FFI_VERSION_MINOR 3
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x00010002
+#define NYCDESK_FFI_ABI 0x00010003
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -118,6 +118,18 @@ NYCDESK_FFI_API int32_t nycdesk_connect_ex(NycdeskInstance* instance, const char
 NYCDESK_FFI_API int32_t nycdesk_connect_persistent(NycdeskInstance* instance, const char* host,
                                                    uint16_t port, const char* code,
                                                    uint32_t timeout_ms);
+/* v1.3 主控端运行时输入注入：把一条输入事件投入常驻会话的发送队列，由会话线程
+   以裸 JSON session.input 发给被控端（seq 由 native 单调分配）。不阻塞；仅
+   nycdesk_connect_persistent 建立的会话可用。队列满时 native 按安全策略丢弃最旧项
+   （先丢无副作用的 MouseMove/MouseWheel，再丢任意 down；绝不丢弃 up，否则被控端会
+   卡键；极端全 up 时补发 ReleaseAll 复位），函数仍返回 NYCDESK_OK；会话未运行 ->
+   NYCDESK_ERR_NOT_FOUND，字段越界 -> NYCDESK_ERR_INVALID_ARGUMENT。
+   注意：这与 §3.5 的 LocalInputSource（被控端采集本机输入）方向相反，勿混用。 */
+NYCDESK_FFI_API int32_t nycdesk_send_input(NycdeskInstance* instance, int32_t kind,
+                                           uint16_t x_norm, uint16_t y_norm, int32_t dx,
+                                           int32_t dy, int32_t button, int32_t down,
+                                           int32_t wheel, uint32_t scan_code,
+                                           uint32_t modifiers);
 /* v1 跑 RunHost(echo_only=1)；allow_control != 0 返回 NYCDESK_ERR_UNSUPPORTED。不阻塞。 */
 NYCDESK_FFI_API int32_t nycdesk_listen(NycdeskInstance* instance, const char* bind_addr,
                                        uint16_t port, int32_t allow_control);

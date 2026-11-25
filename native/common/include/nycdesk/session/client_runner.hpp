@@ -6,11 +6,17 @@
 #ifndef NYCDESK_SESSION_CLIENT_RUNNER_HPP_
 #define NYCDESK_SESSION_CLIENT_RUNNER_HPP_
 
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
 
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
 
@@ -19,6 +25,117 @@ namespace media {
 struct DecodedFrame;  // 只在此处作为回调参数的前向声明，避免引入解码器实现头。
 }
 namespace session {
+
+// 运行时输入注入队列（会话存活期间由 UI 线程写入、会话线程泵出）。
+//
+// 纪律：
+//   * 只搬运 protocol::Input，不做协议编解码（编码仍由 RunClient 用 EncodeInput 完成）；
+//   * seq 由本类分配，保证一条会话内单调递增（host 侧据此去重/判序）；
+//   * 默认不挂载（ClientConfig::injector 为空），CLI/一次性会话行为完全不变。
+class InputInjector {
+ public:
+  explicit InputInjector(std::size_t capacity = 512u)
+      : capacity_(capacity == 0u ? 1u : capacity) {}
+
+  // UI 线程：入队一条已填字段（seq 由本类覆盖）的输入。
+  // 容量满时按安全策略丢弃最旧项：无副作用的单项事件优先丢；其次丢任意
+  // toggle down；绝不丢弃 toggle up（丢 up 会让 host 卡键）。
+  void Push(protocol::Input event) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    event.seq = next_seq_++;
+    queue_.push_back(std::move(event));
+    while (queue_.size() > capacity_) {
+      DropOldestSafe();
+    }
+  }
+
+  // 会话线程：只读查看队首；队列空返回 false。Pop 与 Peek 之间 seq 不变。
+  bool Peek(protocol::Input* out) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (queue_.empty()) {
+      return false;
+    }
+    if (out != nullptr) {
+      *out = queue_.front();
+    }
+    return true;
+  }
+
+  void Pop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!queue_.empty()) {
+      queue_.pop_front();
+    }
+  }
+
+  // 会话线程：队满兜底丢弃过 toggle up 时取出一次 ReleaseAll 请求（置 *out 并返回 true）。
+  // **队列非空时拒绝**（不改标志、不分配 seq）：队列空判定与 seq 分配在同一把锁内，
+  // 避免 UI 线程在 pump「判定已排空」与「取 ReleaseAll」之间插入的事件拿到更小 seq
+  // 却被后发，导致 host 的 seq 窗口把它判 stale。无请求或队列未空返回 false。
+  bool TakeReleaseAllIfPending(protocol::Input* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!release_all_pending_ || !queue_.empty()) {
+      return false;
+    }
+    release_all_pending_ = false;
+    if (out != nullptr) {
+      protocol::Input event{};
+      event.kind = protocol::InputKind::ReleaseAll;
+      event.seq = next_seq_++;
+      *out = event;
+    }
+    return true;
+  }
+
+  // 会话线程：发送失败（通道 Busy）时把请求放回，下一拍照送一次。
+  void MarkReleaseAllPending() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    release_all_pending_ = true;
+  }
+
+ private:
+  static bool IsToggle(const protocol::Input& event) {
+    return event.kind == protocol::InputKind::MouseButton ||
+           event.kind == protocol::InputKind::Key;
+  }
+
+  static bool IsToggleDown(const protocol::Input& event) {
+    return IsToggle(event) && event.down;
+  }
+
+  // 调用方必须持有 mutex_。
+  // 不变量：绝不出现「队列里保留了 down、却把对应 up 丢了」——等价于**绝不丢弃任何
+  // toggle up**。丢 down 永远安全：host 没收到 down，后续孤立的 up 只会被忽略。
+  // 三段策略（每段从队首往后扫，命中第一条即丢并返回，故每次只丢一条）：
+  //   段1 非 toggle（MouseMove / MouseWheel / ReleaseAll）单项丢：无副作用。
+  //   段2 任意 toggle down 单项丢：配对 up 无论仍在队列还是已发出都安全（前者变
+  //       孤立 up 被 host 忽略，后者 host 从未按下）。
+  //   段3 兜底（理论上不可达，仅在「up 的 down 都已发出」时命中）：队列只剩 up，
+  //       pop_front 丢最旧 up —— 它的 down 已发给 host，host 可能卡键，故置
+  //       release_all_pending_，由 pump 段在队列排空后补发一条 ReleaseAll 复位。
+  void DropOldestSafe() {
+    for (std::size_t i = 0; i < queue_.size(); ++i) {
+      if (!IsToggle(queue_[i])) {
+        queue_.erase(queue_.begin() + static_cast<std::ptrdiff_t>(i));
+        return;
+      }
+    }
+    for (std::size_t i = 0; i < queue_.size(); ++i) {
+      if (IsToggleDown(queue_[i])) {
+        queue_.erase(queue_.begin() + static_cast<std::ptrdiff_t>(i));
+        return;
+      }
+    }
+    queue_.pop_front();
+    release_all_pending_ = true;
+  }
+
+  mutable std::mutex mutex_;
+  std::deque<protocol::Input> queue_;
+  std::size_t capacity_;
+  std::uint32_t next_seq_{0};
+  bool release_all_pending_{false};
+};
 
 struct ClientConfig {
   transport::Endpoint endpoint{};
@@ -54,6 +171,10 @@ struct ClientConfig {
   // 运行在会话线程，回调内不得阻塞；默认空，CLI 调用方行为完全不变。
   // 用途：Flutter 桌面壳把 NV12 帧 Present 到 FFI 持有的共享纹理。
   std::function<void(const media::DecodedFrame&)> on_decoded_frame;
+
+  // 运行时输入注入（可选，常驻会话由 FFI 挂载）：非空时 RunVideoClient 每拍把
+  // 队列里的输入以裸 JSON session.input 发出。CLI/一次性会话留空，行为不变。
+  std::shared_ptr<InputInjector> injector;
 };
 
 // 返回 Ok = N 条全部按序收回；Timeout = 整轮超时；其余为致命错误。

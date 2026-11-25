@@ -1,0 +1,302 @@
+// input_injector 套件：桌面主控端运行时输入队列的丢弃策略与 seq 契约。
+//
+// 核心不变量：绝不出现「队列里保留了 down、却把对应 up 丢了」。
+// 全部用小容量 InputInjector 确定性构造，不 sleep、不碰 socket / host。
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "mini_test.hpp"
+#include "nycdesk/protocol_gen.hpp"
+#include "nycdesk/session/client_runner.hpp"
+
+namespace {
+
+using nycdesk::protocol::Input;
+using nycdesk::protocol::InputKind;
+using nycdesk::protocol::MouseButton;
+using nycdesk::session::InputInjector;
+
+Input MakeMove(std::uint16_t x) {
+  Input event;
+  event.kind = InputKind::MouseMove;
+  event.x_norm = x;
+  return event;
+}
+
+Input MakeKey(std::uint16_t scan_code, bool down) {
+  Input event;
+  event.kind = InputKind::Key;
+  event.scan_code = scan_code;
+  event.down = down;
+  return event;
+}
+
+Input MakeButton(MouseButton button, bool down) {
+  Input event;
+  event.kind = InputKind::MouseButton;
+  event.button = button;
+  event.down = down;
+  return event;
+}
+
+Input MakeWheel() {
+  Input event;
+  event.kind = InputKind::MouseWheel;
+  event.wheel = 120;
+  return event;
+}
+
+Input MakeReleaseAll() {
+  Input event;
+  event.kind = InputKind::ReleaseAll;
+  return event;
+}
+
+std::vector<Input> Drain(InputInjector* injector) {
+  std::vector<Input> result;
+  Input out;
+  while (injector->Peek(&out)) {
+    result.push_back(out);
+    injector->Pop();
+  }
+  return result;
+}
+
+TEST(input_injector_push_pop_seq_monotonic) {
+  InputInjector injector(8);
+  for (std::uint16_t i = 0; i < 3; ++i) {
+    injector.Push(MakeMove(i + 1));
+  }
+  // 消费三轮。
+  Input out;
+  for (std::uint32_t expected = 0; expected < 3; ++expected) {
+    CHECK(injector.Peek(&out));
+    CHECK_EQ(out.seq, expected);
+    injector.Pop();
+  }
+  CHECK(!injector.Peek(&out));
+  // 再入队：seq 跨「轮次」继续单调，不重置。
+  injector.Push(MakeMove(9));
+  CHECK(injector.Peek(&out));
+  CHECK_EQ(out.seq, 3u);
+}
+
+TEST(input_injector_capacity_drops_oldest_move) {
+  InputInjector injector(3);
+  injector.Push(MakeMove(1));
+  injector.Push(MakeMove(2));
+  injector.Push(MakeMove(3));
+  injector.Push(MakeMove(4));  // 满：丢最旧 seq=0 (x=1)
+  const std::vector<Input> drained = Drain(&injector);
+  CHECK_EQ(drained.size(), 3u);
+  CHECK_EQ(drained[0].x_norm, 2u);
+  CHECK_EQ(drained[0].seq, 1u);
+  CHECK_EQ(drained[1].x_norm, 3u);
+  CHECK_EQ(drained[1].seq, 2u);
+  CHECK_EQ(drained[2].x_norm, 4u);
+  CHECK_EQ(drained[2].seq, 3u);
+}
+
+TEST(input_injector_non_toggle_dropped_singly) {
+  InputInjector injector(3);
+  injector.Push(MakeMove(1));
+  injector.Push(MakeWheel());
+  injector.Push(MakeReleaseAll());
+  injector.Push(MakeMove(4));  // 满：单项丢队首 MouseMove
+  const std::vector<Input> drained = Drain(&injector);
+  CHECK_EQ(drained.size(), 3u);
+  CHECK_EQ(drained[0].kind, InputKind::MouseWheel);
+  CHECK_EQ(drained[0].seq, 1u);
+  CHECK_EQ(drained[1].kind, InputKind::ReleaseAll);
+  CHECK_EQ(drained[2].kind, InputKind::MouseMove);
+  CHECK_EQ(drained[2].x_norm, 4u);
+}
+
+TEST(input_injector_keeps_adjacent_pair_when_move_available) {
+  InputInjector injector(4);
+  injector.Push(MakeKey(0x1E, true));   // seq 0
+  injector.Push(MakeKey(0x1E, false));  // seq 1
+  injector.Push(MakeMove(3));           // seq 2
+  injector.Push(MakeMove(4));           // seq 3
+  injector.Push(MakeMove(5));           // 满：段1 单项丢 seq2 的 MouseMove，整对保留
+  const std::vector<Input> drained = Drain(&injector);
+  CHECK_EQ(drained.size(), 4u);
+  CHECK_EQ(drained[0].kind, InputKind::Key);
+  CHECK_EQ(drained[0].down, true);
+  CHECK_EQ(drained[0].seq, 0u);
+  CHECK_EQ(drained[1].kind, InputKind::Key);
+  CHECK_EQ(drained[1].down, false);
+  CHECK_EQ(drained[1].seq, 1u);
+  CHECK_EQ(drained[2].kind, InputKind::MouseMove);
+  CHECK_EQ(drained[2].seq, 3u);
+  CHECK_EQ(drained[3].seq, 4u);
+  Input out;
+  CHECK(!injector.TakeReleaseAllIfPending(&out));  // 段1 不产生 ReleaseAll
+}
+
+TEST(input_injector_drops_move_before_non_adjacent_pair) {
+  InputInjector injector(5);
+  injector.Push(MakeKey(0x1E, true));   // seq 0，down
+  injector.Push(MakeMove(2));           // seq 1
+  injector.Push(MakeKey(0x1E, false));  // seq 2，up（非紧邻）
+  injector.Push(MakeMove(4));           // seq 3
+  injector.Push(MakeMove(5));           // seq 4
+  injector.Push(MakeMove(6));           // 满：段1 丢 seq1 的 MouseMove，down/up 均留
+  const std::vector<Input> drained = Drain(&injector);
+  CHECK_EQ(drained.size(), 5u);
+  CHECK_EQ(drained[0].kind, InputKind::Key);
+  CHECK_EQ(drained[0].seq, 0u);
+  CHECK_EQ(drained[1].kind, InputKind::Key);
+  CHECK_EQ(drained[1].seq, 2u);
+  CHECK_EQ(drained[2].seq, 3u);
+  CHECK_EQ(drained[3].seq, 4u);
+  CHECK_EQ(drained[4].seq, 5u);
+}
+
+TEST(input_injector_keeps_button_pair_when_move_available) {
+  InputInjector injector(3);
+  injector.Push(MakeButton(MouseButton::Left, true));   // seq 0
+  injector.Push(MakeButton(MouseButton::Left, false));  // seq 1
+  injector.Push(MakeMove(3));                           // seq 2
+  injector.Push(MakeMove(4));                           // 满：段1 丢 seq2 的 MouseMove
+  const std::vector<Input> drained = Drain(&injector);
+  CHECK_EQ(drained.size(), 3u);
+  CHECK_EQ(drained[0].kind, InputKind::MouseButton);
+  CHECK_EQ(drained[0].down, true);
+  CHECK_EQ(drained[1].kind, InputKind::MouseButton);
+  CHECK_EQ(drained[1].down, false);
+  CHECK_EQ(drained[2].seq, 3u);
+}
+
+TEST(input_injector_keeps_unpaired_down) {
+  InputInjector injector(3);
+  injector.Push(MakeKey(0x1E, true));  // seq 0，up 尚未入队
+  injector.Push(MakeMove(2));          // seq 1
+  injector.Push(MakeMove(3));          // seq 2
+  injector.Push(MakeMove(4));          // 满：保留 down，丢队首可安全丢的 MouseMove
+  const std::vector<Input> drained = Drain(&injector);
+  CHECK_EQ(drained.size(), 3u);
+  CHECK_EQ(drained[0].kind, InputKind::Key);
+  CHECK_EQ(drained[0].down, true);
+  CHECK_EQ(drained[0].seq, 0u);
+  CHECK_EQ(drained[1].kind, InputKind::MouseMove);
+  CHECK_EQ(drained[1].seq, 2u);
+  CHECK_EQ(drained[2].seq, 3u);
+}
+
+TEST(input_injector_keeps_orphan_up) {
+  InputInjector injector(3);
+  injector.Push(MakeKey(0x1E, false));  // seq 0，孤立 up（队列内无对应 down）
+  injector.Push(MakeMove(2));           // seq 1
+  injector.Push(MakeMove(3));           // seq 2
+  injector.Push(MakeMove(4));           // 满：段1 丢 MouseMove，up 永不丢
+  const std::vector<Input> drained = Drain(&injector);
+  CHECK_EQ(drained.size(), 3u);
+  CHECK_EQ(drained[0].kind, InputKind::Key);
+  CHECK_EQ(drained[0].down, false);
+  CHECK_EQ(drained[0].seq, 0u);
+  CHECK_EQ(drained[1].kind, InputKind::MouseMove);
+  CHECK_EQ(drained[1].seq, 2u);
+  CHECK_EQ(drained[2].seq, 3u);
+}
+
+// verifier 复现的残余反例：down 已被 pump 发出、up 仍滞留队列时触发丢弃，
+// 旧策略会把 up 当「孤立 up」删掉 → host 卡键。新策略必须保留该 up。
+TEST(input_injector_keeps_up_when_down_already_sent) {
+  InputInjector injector(2);
+  injector.Push(MakeKey(0x1E, true));  // seq 0
+  Input sent;
+  CHECK(injector.Peek(&sent));  // 模拟 pump：Peek + Pop 把 down 发给 host
+  CHECK_EQ(sent.seq, 0u);
+  injector.Pop();
+  injector.Push(MakeKey(0x1E, false));  // seq 1，up 滞留队列
+  injector.Push(MakeMove(2));           // seq 2
+  injector.Push(MakeMove(3));           // 满：段1 丢 seq2 的 MouseMove
+  Input out;
+  CHECK(injector.Peek(&out));
+  CHECK_EQ(out.kind, InputKind::Key);
+  CHECK_EQ(out.down, false);
+  CHECK_EQ(out.seq, 1u);
+  CHECK(!injector.TakeReleaseAllIfPending(&out));  // 未丢 up → 无 ReleaseAll
+  injector.Pop();
+  CHECK(injector.Peek(&out));
+  CHECK_EQ(out.seq, 3u);
+}
+
+// 段3 兜底：队列只剩 up（其 down 早已发出）时丢最旧 up，并请求一次 ReleaseAll。
+TEST(input_injector_all_up_triggers_release_all) {
+  InputInjector injector(2);
+  injector.Push(MakeKey(0x1E, true));  // seq 0
+  Input sent;
+  CHECK(injector.Peek(&sent));
+  injector.Pop();                       // down 已由 pump 发出
+  injector.Push(MakeKey(0x1E, false));  // seq 1，up A
+  injector.Push(MakeKey(0x1F, false));  // seq 2，up B
+  injector.Push(MakeKey(0x20, false));  // seq 3，up C；满：段1/段2 无命中 → 段3
+  Input out;
+  CHECK(injector.Peek(&out));
+  CHECK_EQ(out.kind, InputKind::Key);
+  CHECK_EQ(out.scan_code, 0x1Fu);  // 最旧 up A 被 pop_front 丢弃
+  CHECK_EQ(out.seq, 2u);
+  CHECK(!injector.TakeReleaseAllIfPending(&out));  // 队列非空：拒绝，避免 seq 倒序
+  injector.Pop();
+  CHECK(injector.Peek(&out));
+  CHECK_EQ(out.seq, 3u);
+  injector.Pop();
+  CHECK(!injector.Peek(&out));
+  CHECK(injector.TakeReleaseAllIfPending(&out));  // 队列排空后才取
+  CHECK_EQ(out.kind, InputKind::ReleaseAll);
+  CHECK_EQ(out.seq, 4u);  // 锁内分配，大于此前所有输入
+  CHECK(!injector.TakeReleaseAllIfPending(&out));  // 只发一次
+  injector.MarkReleaseAllPending();               // 通道忙时放回，下一拍重试
+  CHECK(injector.TakeReleaseAllIfPending(&out));
+  CHECK_EQ(out.kind, InputKind::ReleaseAll);
+  CHECK_EQ(out.seq, 5u);
+}
+
+// verifier 抓到的 seq 倒序残余：pump 判定「已排空」与取 ReleaseAll 若不在同一临界区，
+// UI 线程可能在这之间 Push 一条更小 seq 的事件，而它下一拍才发 → host 判 stale 丢掉。
+// 现在 Take 在锁内要求队列为空，故该事件在队时拒绝取出，下一拍先发它再取新 ReleaseAll。
+TEST(input_injector_release_all_waits_for_empty_queue) {
+  InputInjector injector(3);
+  injector.Push(MakeKey(0x1E, true));  // seq 0
+  Input sent;
+  CHECK(injector.Peek(&sent));
+  injector.Pop();                       // down 已由 pump 发出
+  injector.Push(MakeKey(0x1E, false));  // seq 1，up A
+  injector.Push(MakeKey(0x1F, false));  // seq 2，up B
+  injector.Push(MakeKey(0x20, false));  // seq 3，up C
+  injector.Push(MakeKey(0x21, false));  // seq 4，up D；满 → 段3 丢 up A 并置标志
+  // 模拟 pump 排空：此刻 drained 为真，但取 ReleaseAll 之前 UI 线程抢到锁。
+  Input out;
+  while (injector.Peek(&out)) {
+    injector.Pop();
+  }
+  injector.Push(MakeMove(7));  // seq 5，窗口内插入
+  CHECK(!injector.TakeReleaseAllIfPending(&out));  // 队列非空：本次不取
+  CHECK(injector.Peek(&out));
+  CHECK_EQ(out.kind, InputKind::MouseMove);
+  CHECK_EQ(out.seq, 5u);  // 先发它
+  injector.Pop();
+  CHECK(injector.TakeReleaseAllIfPending(&out));  // 再取，seq 必大于 5
+  CHECK_EQ(out.kind, InputKind::ReleaseAll);
+  CHECK_EQ(out.seq, 6u);
+}
+
+TEST(input_injector_all_unpaired_down_fallback) {
+  InputInjector injector(2);
+  injector.Push(MakeKey(0x1E, true));  // seq 0，down A
+  injector.Push(MakeKey(0x1F, true));  // seq 1，down B
+  injector.Push(MakeKey(0x20, true));  // seq 2，down C；满：兜底丢最旧 down A
+  const std::vector<Input> drained = Drain(&injector);
+  CHECK_EQ(drained.size(), 2u);
+  CHECK_EQ(drained[0].kind, InputKind::Key);
+  CHECK_EQ(drained[0].scan_code, 0x1Fu);
+  CHECK_EQ(drained[0].seq, 1u);
+  CHECK_EQ(drained[1].scan_code, 0x20u);
+  CHECK_EQ(drained[1].seq, 2u);
+}
+
+}  // namespace

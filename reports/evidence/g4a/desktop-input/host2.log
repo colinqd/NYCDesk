@@ -1,0 +1,23 @@
+port=47802
+host_state capture_level=none capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-25T10:59:33.719Z","role":"host","capture_level":"none","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=none degraded=0 encoder=mf_software
+srp_ok method=srp6a group=rfc5054-2048 role=host peer=nycdesk-client
+{"event":"session.start","timestamp":"2026-11-25T10:59:39.568Z","role":"host","transport":"tcp"}
+log_summary event=session.start role=host transport=tcp
+input_rx {"kind":"MouseMove","seq":0,"x_norm":1000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":1,"x_norm":2000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":2,"x_norm":3000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":3,"x_norm":4000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":4,"x_norm":5000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"MouseMove","seq":5,"x_norm":6000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":6,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_rx {"kind":"Key","seq":7,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}
+input_stats applied=9 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-25T10:59:54.664Z","role":"host","applied":9,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=9 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=453 bytes=100782 keyframes=6
+{"event":"video.tx","timestamp":"2026-11-25T10:59:54.664Z","role":"host","frames":453,"bytes":100782,"keyframes":6}
+log_summary event=video.tx role=host frames=453 bytes=100782 keyframes=6
+{"event":"session.done","timestamp":"2026-11-25T10:59:54.664Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp

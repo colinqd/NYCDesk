@@ -191,4 +191,7 @@ class FfiPairingGateway implements PairingGateway {
   void releaseInput() {
     native.releaseAllInput();
   }
+
+  @override
+  int sendInput(DesktopInputEvent event) => native.sendInput(event);
 }

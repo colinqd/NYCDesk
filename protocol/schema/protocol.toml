@@ -24,6 +24,7 @@ generator_version = "1"
 
 [constants]
 control_port_tcp = 24800
+# 注意：UDP 媒体通道当前未实现；实际媒体走 P2P 会话的明文 TCP（见 media-decision.md）。
 media_port_udp = 24801
 signaling_port = 3000
 heartbeat_ms = 3000
@@ -443,7 +444,7 @@ size = 20
 doc = "媒体包头：所有 UDP/TCP 媒体分片的前 20 字节，小端序"
 
 [media.header.fields]
-version = { offset = 0, type = "u8", doc = "包头版本，当前 1" }
+version = { offset = 0, type = "u8", doc = "包头版本，当前 2（与 kProtocolVersion 一致）" }
 kind = { offset = 1, type = "u8", doc = "媒体类型：0=Video 1=Audio 2=Control（见 MediaKind）" }
 flags = { offset = 2, type = "u16", doc = "标志位：bit0 Keyframe bit1 EndOfFrame bit2 Fec bit3 Encrypted（见 MediaFlags）" }
 frame_id = { offset = 4, type = "u32", doc = "帧序号，单调递增" }

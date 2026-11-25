@@ -25,6 +25,7 @@ class FakeDesktopNative implements DesktopNative {
   int textureCreates = 0;
   int textureReleases = 0;
   int inputReleases = 0;
+  final List<DesktopInputEvent> inputs = <DesktopInputEvent>[];
   int engineIdSet = 0;
   bool disconnected = false;
 
@@ -102,6 +103,12 @@ class FakeDesktopNative implements DesktopNative {
   @override
   void releaseAllInput() {
     inputReleases++;
+  }
+
+  @override
+  int sendInput(DesktopInputEvent event) {
+    inputs.add(event);
+    return nycdeskOk;
   }
 
   @override
@@ -439,6 +446,29 @@ void main() {
     final FakeDesktopNative fake = FakeDesktopNative();
     expect(fake.simulateFrame(width: 8, height: 8), nycdeskOk);
     expect(fake.simulateCalls, 1);
+  });
+
+  test('FFI 网关：sendInput 原样转发到原生桥', () async {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+    );
+
+    const DesktopInputEvent move = DesktopInputEvent(
+      kind: desktopInputMouseMove,
+      xNorm: 5000,
+      yNorm: 5000,
+    );
+    const DesktopInputEvent key = DesktopInputEvent(
+      kind: desktopInputKey,
+      scanCode: 0x1E,
+      down: true,
+    );
+    expect(gateway.sendInput(move), nycdeskOk);
+    expect(gateway.sendInput(key), nycdeskOk);
+
+    expect(fake.inputs, <DesktopInputEvent>[move, key]);
   });
 
   test('MethodChannel markFrame 调用 runner 同名方法', () async {

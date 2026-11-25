@@ -1,0 +1,15 @@
+port=47802
+host_state capture_level=none capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-25T10:57:21.181Z","role":"host","capture_level":"none","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=none degraded=0 encoder=mf_software
+srp_ok method=srp6a group=rfc5054-2048 role=host peer=nycdesk-client
+{"event":"session.start","timestamp":"2026-11-25T10:57:40.015Z","role":"host","transport":"tcp"}
+log_summary event=session.start role=host transport=tcp
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-25T10:57:55.087Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=453 bytes=100782 keyframes=6
+{"event":"video.tx","timestamp":"2026-11-25T10:57:55.087Z","role":"host","frames":453,"bytes":100782,"keyframes":6}
+log_summary event=video.tx role=host frames=453 bytes=100782 keyframes=6
+{"event":"session.done","timestamp":"2026-11-25T10:57:55.087Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp

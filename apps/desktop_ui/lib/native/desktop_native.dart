@@ -4,6 +4,54 @@ import 'dart:io';
 
 import 'ffi.dart';
 
+/// 主控端输入事件（与 `session.input` 同口径，坐标 0..10000 归一）。
+///
+/// `kind` / `button` 取值与 native `protocol::InputKind` / `MouseButton` 一致；
+/// 由 DLL 侧做枚举越界校验，这里只做值传递。
+class DesktopInputEvent {
+  const DesktopInputEvent({
+    required this.kind,
+    this.xNorm = 0,
+    this.yNorm = 0,
+    this.dx = 0,
+    this.dy = 0,
+    this.button = 0,
+    this.down = false,
+    this.wheel = 0,
+    this.scanCode = 0,
+    this.modifiers = 0,
+  });
+
+  final int kind;
+  final int xNorm;
+  final int yNorm;
+  final int dx;
+  final int dy;
+  final int button;
+  final bool down;
+  final int wheel;
+  final int scanCode;
+  final int modifiers;
+
+  @override
+  String toString() => 'DesktopInputEvent(kind: $kind, x: $xNorm, y: $yNorm, '
+      'dx: $dx, dy: $dy, button: $button, down: $down, wheel: $wheel, '
+      'scan: $scanCode, modifiers: $modifiers)';
+}
+
+// InputKind（与 protocol_gen.hpp 同值）。
+const int desktopInputMouseMove = 0;
+const int desktopInputMouseButton = 1;
+const int desktopInputMouseWheel = 2;
+const int desktopInputKey = 3;
+const int desktopInputReleaseAll = 4;
+
+// MouseButton（与 protocol_gen.hpp 同值）。
+const int desktopButtonNone = 0;
+const int desktopButtonLeft = 1;
+const int desktopButtonRight = 2;
+const int desktopButtonMiddle = 3;
+
 /// 桌面原生桥的抽象。所有 UI/网关只依赖这个接口；真实 DLL 只在
 /// [FfiDesktopNative.open] 里加载，widget 测试注入假实现即可。
 abstract class DesktopNative {
@@ -42,6 +90,10 @@ abstract class DesktopNative {
 
   bool enableInput(bool enable);
   void releaseAllInput();
+
+  /// v1.3 主控端输入注入：往常驻会话发一条输入，返回 FFI 错误码（0 = 已入队）。
+  /// 与上面的 enableInput（被控端采集本机输入）方向相反，勿混用。
+  int sendInput(DesktopInputEvent event);
 
   void disconnect();
   void dispose();
@@ -193,6 +245,24 @@ class FfiDesktopNative implements DesktopNative {
   void releaseAllInput() {
     _ensureAlive();
     _ffi.inputReleaseAll(_instance);
+  }
+
+  @override
+  int sendInput(DesktopInputEvent event) {
+    _ensureAlive();
+    return _ffi.sendInput(
+      _instance,
+      kind: event.kind,
+      xNorm: event.xNorm,
+      yNorm: event.yNorm,
+      dx: event.dx,
+      dy: event.dy,
+      button: event.button,
+      down: event.down,
+      wheel: event.wheel,
+      scanCode: event.scanCode,
+      modifiers: event.modifiers,
+    );
   }
 
   @override
