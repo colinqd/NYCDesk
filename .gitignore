@@ -61,3 +61,5 @@ reports/*.log
 reports/evidence/p1-hil/capture/*.bmp
 .screenshots/
 
+# --- Gradle (Android) ---
+.gradle/
