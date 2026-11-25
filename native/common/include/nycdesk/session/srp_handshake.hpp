@@ -21,8 +21,10 @@
 #include <vector>
 
 #include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/status.hpp"
 #include "nycdesk/crypto/replay_window.hpp"
 #include "nycdesk/crypto/srp6a.hpp"
+#include "nycdesk/log/event.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/transport/channel.hpp"
 
@@ -107,6 +109,17 @@ SrpOutcome RunHostHandshake(transport::Channel& channel, Clock& clock, std::stri
 // 主控端：等通道 Open → hello → 挑战 → M1 → 验 M2。成功后通道可直接进入业务消息。
 SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::string_view code,
                               std::uint32_t timeout_ms);
+
+// 握手失败的统一收尾：打印 srp_failed、写 auth.failed 事件、关通道，返回应向上抛的 Status。
+//
+// 为什么抽出来：host 与 client 原先各写一遍「Timeout→SRP_TIMEOUT / 其他→AUTH_FAILED +
+// 打日志 + 关链路 + 换算 Status」这整段，两边只差一个 role 字符串。这种双份实现
+// 最危险的不是重复本身，而是**改一边忘另一边**——例如将来新增一种失败原因时，
+// 只在 host 补了映射，client 会静默把新原因报成 AUTH_FAILED，排障时看到的原因就是错的。
+//
+// role 取值 "host" / "client"，只用于日志标注；不参与判定。
+Status FailHandshake(transport::Channel& channel, SrpOutcome outcome, const char* role,
+                     log::EventSink& event_sink);
 
 }  // namespace session
 }  // namespace nycdesk

@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
+#include <vector>
 
 #include "nycdesk/media/scancode.hpp"
 
@@ -273,6 +275,62 @@ Status WinInput::Key(ScanCode code, bool down, Modifiers modifiers) {
     pressed_keys_.erase(std::remove(pressed_keys_.begin(), pressed_keys_.end(), code), pressed_keys_.end());
   }
   return Status::Ok;
+}
+
+Status WinInput::Text(std::string_view utf8) {
+  if (utf8.empty()) {
+    return Status::InvalidArgument;  // 空串等于没输入，但要占一次注入，直接拒绝
+  }
+
+  // UTF-8 → UTF-16：SendInput 的 KEYEVENTF_UNICODE 只认 UTF-16 码元，
+  // 且**必须逐个码元成对发送**（每个码元一个 down + 一个 up）。
+  // 代理对（emoji、扩展区汉字，如 U+20000 以上）在 UTF-16 里占两个码元，
+  // 不能当成一个字符合并——合并后 wScan 溢出成低 16 位，远端会看到乱码。
+  // 也不能把代理对拆到两次 Text() 调用里：这里一次性转换，保证成对。
+  const int needed = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                          static_cast<int>(utf8.size()), nullptr, 0);
+  if (needed <= 0) {
+    // MB_ERR_INVALID_CHARS：非法 UTF-8 字节序列直接拒收，不猜、不替换成 U+FFFD。
+    // 静默替换会让用户看到一串问号却不知道是编码坏了，比失败更糟（裁决 C 同款思路）。
+    return Status::InvalidArgument;
+  }
+  std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+  const int converted = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                             static_cast<int>(utf8.size()), wide.data(), needed);
+  if (converted != needed) {
+    return Status::Internal;
+  }
+
+  // 逐码元构造 INPUT。一次性 SendInput 整批发送的原因：
+  //   分批发送会在两次调用之间被其他线程的输入插入，导致字符顺序错乱
+  //   （典型症状：打「你好」出现「好你」）。整批发送由系统保证原子顺序。
+  // 内存上限：max_message_bytes 是 1 MiB，UTF-8 最坏 4 字节/字符 → 最多 1M 码元，
+  // 每码元 2 条 INPUT（down+up），每条 INPUT 在 x64 上是 40 字节 → 最多约 80 MB。
+  // 为避免恶意/异常大包撑爆内存，这里设一个显式上限：
+  constexpr std::size_t kMaxCodeUnits = 4096;  // 4096 码元 ≈ 一屏文本，足够正常输入
+  if (wide.size() > kMaxCodeUnits) {
+    return Status::InvalidArgument;
+  }
+
+  std::vector<INPUT> inputs;
+  inputs.resize(wide.size() * 2);
+  for (std::size_t index = 0; index < wide.size(); ++index) {
+    const wchar_t unit = wide[index];
+    // down
+    INPUT& down_input = inputs[index * 2];
+    down_input.type = INPUT_KEYBOARD;
+    down_input.ki.wVk = 0;  // Unicode 模式下 wVk 必须留空
+    down_input.ki.wScan = static_cast<WORD>(unit);
+    down_input.ki.dwFlags = KEYEVENTF_UNICODE;
+    // up
+    INPUT& up_input = inputs[index * 2 + 1];
+    up_input.type = INPUT_KEYBOARD;
+    up_input.ki.wVk = 0;
+    up_input.ki.wScan = static_cast<WORD>(unit);
+    up_input.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+  }
+
+  return Send(inputs.data(), static_cast<UINT>(inputs.size()));
 }
 
 Status WinInput::ReleaseAll() {

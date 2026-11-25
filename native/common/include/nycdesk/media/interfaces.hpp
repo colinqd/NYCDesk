@@ -112,6 +112,24 @@ class InputBackend {
   // modifiers 描述**事件发生时**的修饰键状态，平台层只能抬起自己按下的修饰键。
   virtual Status Key(ScanCode code, bool down, Modifiers modifiers) = 0;
   virtual Status ReleaseAll() = 0;
+
+  // 文本注入（session.text 消费）：把一段**已上屏确定**的 UTF-8 文本注入当前焦点窗口。
+  //
+  // 为什么不能复用 Key()：扫描码只能表达「某个物理键」，注入结果受被控端键盘布局约束，
+  // 物理上无法产生中文等非 ASCII 字符。文本通道必须走平台的原生文本路径
+  // （Windows 为 KEYEVENTF_UNICODE 逐 UTF-16 码元），与扫描码是两条不相交的通道。
+  //
+  // 为什么默认实现返回 NotSupported 而不是纯虚函数：
+  //   InputBackend 有多个实现（WinInput / 各测试 Fake / host_runner 的 mock）。
+  //   若设为纯虚，一次协议扩展就要同步改所有实现（含测试夹具），
+  //   把一个「能力探测」问题变成「编译中断」问题。默认返回 NotSupported 让
+  //   未适配的平台显式暴露「不支持文本注入」，调用方据此回退或提示，语义更准确。
+  //
+  // force = false：常规行为，遵循「不留残留状态」——不改变修饰键、不改剪贴板。
+  virtual Status Text(std::string_view utf8) {
+    (void)utf8;
+    return Status::NotSupported;
+  }
 };
 
 class MediaEngine {

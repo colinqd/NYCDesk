@@ -28,7 +28,7 @@ using nycdesk::protocol::kMessageCount;
 using nycdesk::protocol::Message;
 using nycdesk::protocol::MsgID;
 
-static_assert(kMessageCount == 23, "消息数应为 11 会话 + 12 信令 = 23");
+static_assert(kMessageCount == 24, "消息数应为 12 会话 + 12 信令 = 24（会话 12 = session.text）");
 static_assert(nycdesk::protocol::kScancodeExtendedBit == 256, "E0 扩展位必须是 bit8");
 static_assert(sizeof(nycdesk::protocol::MediaHeader) == 20, "媒体包头固定 20 字节");
 

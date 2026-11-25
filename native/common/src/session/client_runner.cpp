@@ -580,14 +580,7 @@ Status RunClient(const ClientConfig& config) {
   if (!config.srp_code.empty()) {
     const SrpOutcome outcome = RunClientHandshake(*channel, clock, config.srp_code, kSrpTimeoutMs);
     if (outcome != SrpOutcome::Ok) {
-      const char* code = outcome == SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
-      std::printf("srp_failed code=%s reason=%s\n", code, SrpOutcomeName(outcome));
-      std::fflush(stdout);
-      log::Event failed("auth.failed");
-      failed.Role("client").Transport("tcp").ErrorCode(code);
-      event_sink.Write(failed);
-      channel->Close();
-      return outcome == SrpOutcome::Timeout ? Status::Timeout : Status::Internal;
+      return FailHandshake(*channel, outcome, "client", event_sink);
     }
     std::printf("srp_ok method=%s group=%s role=client\n", kSrpMethod, kSrpGroup);
     std::fflush(stdout);

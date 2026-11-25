@@ -1,0 +1,308 @@
+package com.nycdesk.app.input
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * TouchGestureTracker 的 JVM 单测：不依赖 Android 框架、不依赖模拟器。
+ *
+ * 坐标单位是「像素」，阈值直接以像素构造（tapSlop=50px，wheelStep=100px），
+ * 这样断言里的数字就是判定边界本身，读起来与实现一一对应。
+ */
+class TouchGestureTrackerTest {
+
+    private lateinit var tracker: TouchGestureTracker
+    private val events = mutableListOf<String>()
+
+    @Before
+    fun setUp() {
+        events.clear()
+        tracker = TouchGestureTracker(
+            tapTimeoutMs = 500L,
+            tapSlopPx = 50f,
+            wheelStepPx = 100f,
+            wheelUnit = 120,
+        )
+        tracker.onMove = { x, y -> events += "move($x,$y)" }
+        tracker.onButton = { button, x, y, down ->
+            events += "$button:${if (down) "down" else "up"}@($x,$y)"
+        }
+        tracker.onWheel = { delta, x, y -> events += "wheel($delta)@($x,$y)" }
+        tracker.onRelease = { events += "release" }
+    }
+
+    // ---------- tap ----------
+
+    @Test
+    fun tap_emitsMoveThenLeftDownAndUp() {
+        tracker.down(100f, 100f, timeMs = 0L)
+        tracker.up(104f, 103f, timeMs = 120L)
+
+        assertEquals(
+            listOf("move(100.0,100.0)", "Left:down@(100.0,100.0)", "Left:up@(100.0,100.0)"),
+            events,
+        )
+    }
+
+    @Test
+    fun tap_underSlopButSlow_becomesRightClickFallback() {
+        // 位移仍在阈值内，但按压超过 500ms 且宿主没调 longPressFired → 兜底成右键。
+        tracker.down(10f, 10f, 0L)
+        tracker.up(10f, 10f, 900L)
+
+        assertEquals(listOf("Right:down@(10.0,10.0)", "Right:up@(10.0,10.0)"), events)
+    }
+
+    @Test
+    fun tap_exactTimeout_isNotTap() {
+        tracker.down(0f, 0f, 0L)
+        tracker.up(0f, 0f, 500L)
+
+        assertFalse("500ms 已达长按分界，不应是左键点击", events.any { it.startsWith("Left") })
+        assertTrue(events.any { it.startsWith("Right") })
+    }
+
+    @Test
+    fun tap_exactSlop_isDragNotTap() {
+        tracker.down(0f, 0f, 0L)
+        tracker.move(50f, 0f) // 恰好等于阈值：判定器口径是「< slop 才算原地」
+        tracker.up(50f, 0f, 80L)
+
+        assertFalse("位移达阈值说明用户想拖，不该点", events.any { it.contains("Left") })
+        assertTrue("应作为拖动发出 Move", events.any { it.startsWith("move(50.0,0.0)") })
+    }
+
+    @Test
+    fun tap_smallJitterStaysTapAndEmitsNoMove() {
+        tracker.down(20f, 20f, 0L)
+        tracker.move(25f, 24f) // 未达阈值：不转发 Move，避免点按时光标抖动
+        tracker.up(25f, 24f, 90L)
+
+        assertEquals(
+            listOf("move(20.0,20.0)", "Left:down@(20.0,20.0)", "Left:up@(20.0,20.0)"),
+            events,
+        )
+    }
+
+    // ---------- 长按 ----------
+
+    @Test
+    fun longPress_sendsRightDownThenUpOnRelease() {
+        tracker.down(30f, 40f, 0L)
+        assertTrue(tracker.longPressFired())
+        assertTrue("右键按下后 View 需要知道以画提示圈", tracker.isButtonHeld)
+
+        tracker.up(30f, 40f, 600L)
+
+        assertEquals(listOf("Right:down@(30.0,40.0)", "Right:up@(30.0,40.0)"), events)
+        assertFalse(tracker.isButtonHeld)
+    }
+
+    @Test
+    fun longPress_thenReleaseDoesNotAlsoEmitLeftClick() {
+        tracker.down(0f, 0f, 0L)
+        tracker.longPressFired()
+        tracker.up(0f, 0f, 700L)
+
+        assertFalse("一按两发是原实现的典型 bug", events.any { it.contains("Left") })
+    }
+
+    @Test
+    fun longPress_isRejectedAfterFingerMoved() {
+        tracker.down(0f, 0f, 0L)
+        tracker.move(200f, 0f) // 已进入拖动
+        assertFalse(tracker.longPressFired())
+        assertFalse(tracker.isButtonHeld)
+    }
+
+    @Test
+    fun longPress_firesOnlyOnce() {
+        tracker.down(0f, 0f, 0L)
+        assertTrue(tracker.longPressFired())
+        assertFalse("重复触发会发两次右键 down，远端会粘住", tracker.longPressFired())
+        assertEquals(1, events.count { it == "Right:down@(0.0,0.0)" })
+    }
+
+    @Test
+    fun longPress_thenFingerDrifts_stillSendsRightUp() {
+        // 回归：右键按住后手指越过阈值，若判成拖动，抬手时就走不到 Right up，远端右键永久粘住。
+        tracker.down(0f, 0f, 0L)
+        tracker.longPressFired()
+        tracker.move(200f, 0f) // 超过 50px 阈值
+        tracker.up(200f, 0f, 700L)
+
+        assertEquals(listOf("Right:down@(0.0,0.0)", "Right:up@(0.0,0.0)"), events)
+    }
+
+    // ---------- 拖动 ----------
+
+    @Test
+    fun drag_emitsContinuousMovesAndNoButtons() {
+        tracker.down(0f, 0f, 0L)
+        tracker.move(60f, 0f)   // 越过阈值 → 定性拖动并补发落点
+        tracker.move(120f, 10f)
+        tracker.up(120f, 10f, 90L)
+
+        assertEquals(listOf("move(60.0,0.0)", "move(120.0,10.0)"), events)
+        assertFalse("拖动不应带按键（拖拽选择留待后续）", events.any { it.contains("Left") || it.contains("Right") })
+    }
+
+    @Test
+    fun drag_releaseDoesNotEmitReleaseAll() {
+        tracker.down(0f, 0f, 0L)
+        tracker.move(100f, 0f)
+        tracker.up(100f, 0f, 40L)
+
+        assertFalse("手抬起不应再无条件发 ReleaseAll", events.contains("release"))
+    }
+
+    // ---------- 双指滚动 ----------
+
+    @Test
+    fun twoFinger_scrollDownAccumulatesPositiveWheel() {
+        tracker.down(100f, 100f, 0L)          // 第一根手指
+        tracker.down(200f, 100f, 10L, 2)      // 第二根手指落下 → 转滚动
+        // 手指向下滑：Win32 正 delta 是向上滚（内容下移），与手指方向一致。
+        tracker.move(150f, 150f, 2)
+        tracker.move(150f, 210f, 2)
+        tracker.up(150f, 210f, 120L, 1)
+        tracker.up(150f, 210f, 160L, 0)
+
+        // 首段 50px 只累积不到一格（阈值 100px），第二段再 60px 累计 110px → 一格。
+        assertEquals(1, events.count { it.startsWith("wheel(") })
+        assertTrue(events.contains("wheel(120)@(150.0,210.0)"))
+    }
+
+    @Test
+    fun twoFinger_scrollUpIsNegativeWheel() {
+        tracker.down(100f, 200f, 0L)
+        tracker.down(200f, 200f, 10L, 2)
+        tracker.move(150f, 100f, 2)   // 向上滑 100px → 正好一格负向
+        tracker.up(150f, 100f, 70L, 1)
+        tracker.up(150f, 100f, 90L, 0)
+
+        assertTrue(events.contains("wheel(-120)@(150.0,100.0)"))
+    }
+
+    @Test
+    fun twoFinger_neverEmitsMoveDuringScrollGesture() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(200f, 100f, 10L, 2)
+        // enterScrolling 会补发一次中心 Move，之后的移动只能是滚轮，不能是 Move。
+        val movesAfterScrollStart = events.size
+        tracker.move(150f, 160f, 2)
+        tracker.move(150f, 220f, 2)
+
+        assertFalse(
+            "滚动期间发 Move 会让光标乱飞",
+            events.drop(movesAfterScrollStart).any { it.startsWith("move(") },
+        )
+    }
+
+    @Test
+    fun twoFinger_scrollSubStepDoesNotEmitWheel() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(200f, 100f, 10L, 2)
+        tracker.move(150f, 140f, 2)   // 只滑 40px，不足 100px 一格
+        tracker.up(150f, 140f, 60L, 1)
+        tracker.up(150f, 140f, 80L, 0)
+
+        assertFalse(events.any { it.startsWith("wheel(") })
+    }
+
+    @Test
+    fun twoFinger_scrollAccumulationSurvivesPartialSteps() {
+        tracker.down(0f, 0f, 0L)
+        tracker.down(100f, 0f, 5L, 2)
+        // 逐步下滑，每步 30px：三次 90px 不够，第四次跨过 100px 才发一格。
+        tracker.move(50f, 30f, 2)
+        tracker.move(50f, 60f, 2)
+        tracker.move(50f, 90f, 2)
+        assertFalse(events.any { it.startsWith("wheel(") })
+        tracker.move(50f, 120f, 2)
+
+        assertEquals(1, events.count { it.startsWith("wheel(") })
+    }
+
+    @Test
+    fun twoFinger_secondFingerCancelsPendingTapIntent() {
+        tracker.down(10f, 10f, 0L)
+        tracker.down(80f, 80f, 20L, 2) // 落第二根手指：单指 tap 意图作废
+        tracker.up(80f, 80f, 40L, 1)
+        tracker.up(80f, 80f, 60L, 0)
+
+        assertFalse("双指手势不该再补发左键", events.any { it.contains("Left") })
+    }
+
+    @Test
+    fun twoFinger_afterLongPress_releasesHeldRightButton() {
+        // 回归：长按成立后落第二根手指转滚动，必须先补 Right up，否则远端右键粘住。
+        tracker.down(0f, 0f, 0L)
+        tracker.longPressFired()
+        tracker.down(100f, 0f, 300L, 2)
+        tracker.up(100f, 0f, 400L, 1)
+        tracker.up(100f, 0f, 500L, 0)
+
+        // 顺序：先补 Right up，再把光标定位到双指中心（enterScrolling 的 Move）。
+        assertEquals(
+            listOf("Right:down@(0.0,0.0)", "Right:up@(0.0,0.0)", "move(100.0,0.0)"),
+            events,
+        )
+        assertFalse(tracker.isButtonHeld)
+    }
+
+    // ---------- 取消 ----------
+
+    @Test
+    fun cancel_withHeldRight_sendsUpAndReleaseAll() {
+        tracker.down(5f, 5f, 0L)
+        tracker.longPressFired()
+        tracker.cancel()
+
+        assertEquals(listOf("Right:down@(5.0,5.0)", "Right:up@(5.0,5.0)", "release"), events)
+    }
+
+    @Test
+    fun cancel_withoutAnyButton_emitsNothing() {
+        tracker.down(5f, 5f, 0L)
+        tracker.cancel()
+
+        assertTrue("没按下任何键时不该发 ReleaseAll（会撤掉用户自己按住的键）", events.isEmpty())
+    }
+
+    @Test
+    fun cancel_afterDrag_emitsNothing() {
+        tracker.down(0f, 0f, 0L)
+        tracker.move(100f, 0f)
+        tracker.cancel()
+
+        assertFalse(events.contains("release"))
+    }
+
+    // ---------- 状态复位 ----------
+
+    @Test
+    fun afterGestureCompletes_nextTapStillWorks() {
+        tracker.down(0f, 0f, 0L)
+        tracker.longPressFired()
+        tracker.up(0f, 0f, 600L)
+        events.clear()
+
+        tracker.down(50f, 50f, 1000L)
+        tracker.up(50f, 50f, 1100L)
+
+        assertTrue("状态机必须回到 Idle，否则第二次手势全哑", events.contains("Left:down@(50.0,50.0)"))
+    }
+
+    @Test
+    fun defaultThresholds_matchDocumentedDpValues() {
+        // 12dp / 40dp / 500ms / 120 是与 UI 文档一致的默认值，改这里就该同步改文档。
+        assertEquals(500L, TouchGestureTracker.DEFAULT_TAP_TIMEOUT_MS)
+        assertEquals(12f, TouchGestureTracker.DEFAULT_TAP_SLOP_DP)
+        assertEquals(40f, TouchGestureTracker.DEFAULT_WHEEL_STEP_DP)
+        assertEquals(120, TouchGestureTracker.DEFAULT_WHEEL_UNIT)
+    }
+}

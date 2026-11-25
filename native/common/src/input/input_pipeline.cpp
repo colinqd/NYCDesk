@@ -174,6 +174,33 @@ Status InputPipeline::Apply(const protocol::Input& in) {
   return Status::InvalidArgument;
 }
 
+Status InputPipeline::ApplyText(const protocol::Text& text) {
+  last_event_us_ = clock_.NowUs();
+
+  // 空文本是合法但无意义的包（schema 允许，发送方本应避免）：不计 rejected，
+  // 否则一个行为不当的客户端会把统计刷成「大量拒绝」，掩盖真实问题。
+  if (text.text.empty()) {
+    return Status::Ok;
+  }
+
+  // 先落地挂起的移动：文本要注入到「当前焦点」，而焦点可能刚被一次点击改变。
+  // 顺序反了会把文本打进旧窗口（典型：点了输入框却打在上一处）。
+  const Status flushed = DeliverPendingMove();
+  if (!IsOk(flushed)) {
+    return flushed;
+  }
+
+  const Status status = backend_.Text(text.text);
+  if (IsOk(status)) {
+    ++stats_.text_applied;
+  } else {
+    // NotSupported 也算 rejected：对端必须知道「这段文本没打出去」，
+    // 否则用户看到输入框没反应却无从判断。
+    ++stats_.text_rejected;
+  }
+  return status;
+}
+
 Status InputPipeline::ApplyMove(const protocol::Input& in) {
   const std::uint64_t now_us = last_event_us_;
 

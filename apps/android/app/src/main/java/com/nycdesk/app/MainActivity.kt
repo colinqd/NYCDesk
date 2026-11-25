@@ -281,7 +281,7 @@ class MainActivity : Activity() {
         addView(videoBox)
 
         val padLabel = TextView(this@MainActivity).apply {
-            text = "输入采集板（触摸发送 session.input，坐标 0..10000）"
+            text = "输入采集板（轻点=左键 · 长按=右键 · 拖动=移动 · 双指=滚动）"
             textSize = 13f
             setTextColor(Color.parseColor("#8B949E"))
             setPadding(0, dp(12), 0, dp(6))
@@ -428,9 +428,11 @@ class MainActivity : Activity() {
                 }
             }
             pad.onRelease = {
+                // 语义已收窄：只有「手势被取消且当时确实按着键」才会走到这里（View 侧保证）。
+                // 普通抬手不再发 ReleaseAll，否则每点一下就撤销远端全部按键状态。
                 val s = session
                 if (s == null) {
-                    coordReadout.text = "坐标：—  ·  状态：已释放（模拟预览）"
+                    coordReadout.text = "坐标：—  ·  状态：手势取消（模拟预览）"
                 } else {
                     inputExecutor.execute {
                         try {
@@ -438,11 +440,59 @@ class MainActivity : Activity() {
                             val sent = s.sentCount
                             val echo = s.echoCount
                             runOnUiThread {
-                                coordReadout.text = "坐标：—  ·  ReleaseAll 已发送  ·  已发送 $sent / 回显 $echo"
+                                coordReadout.text = "坐标：—  ·  ReleaseAll（手势取消兜底）·  已发送 $sent / 回显 $echo"
                             }
                         } catch (e: Exception) {
                             runOnUiThread {
                                 coordReadout.text = "坐标：—  ·  ReleaseAll 发送失败：${e.message}"
+                            }
+                        }
+                    }
+                }
+            }
+            // 鼠标按键：tap→左键，长按→右键。Button 名称来自 InputPadView（协议 MouseButton 口径）。
+            pad.onButton = { button, x, y, down ->
+                val s = session
+                val action = if (down) "按下" else "抬起"
+                if (s == null) {
+                    coordReadout.text = "坐标：($x, $y)  ·  ${button}键$action（模拟预览，未发包）"
+                } else {
+                    inputExecutor.execute {
+                        try {
+                            s.sendButton(NormalizedPoint(x, y), button, down)
+                            val sent = s.sentCount
+                            val echo = s.echoCount
+                            runOnUiThread {
+                                coordReadout.text =
+                                    "坐标：($x, $y)  ·  ${button}键$action  ·  已发送 $sent / 回显 $echo"
+                            }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                coordReadout.text = "坐标：($x, $y)  ·  ${button}键$action 发送失败：${e.message}"
+                            }
+                        }
+                    }
+                }
+            }
+            // 双指滑动 → 滚轮（delta 已由手势层换算成 120 的倍数，正 = 向上滚）。
+            pad.onWheel = { delta, x, y ->
+                val s = session
+                val direction = if (delta > 0) "上滚" else "下滚"
+                if (s == null) {
+                    coordReadout.text = "坐标：($x, $y)  ·  滚轮 $delta（$direction，模拟预览）"
+                } else {
+                    inputExecutor.execute {
+                        try {
+                            s.sendWheel(delta, NormalizedPoint(x, y))
+                            val sent = s.sentCount
+                            val echo = s.echoCount
+                            runOnUiThread {
+                                coordReadout.text =
+                                    "坐标：($x, $y)  ·  滚轮 $delta（$direction）·  已发送 $sent / 回显 $echo"
+                            }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                coordReadout.text = "坐标：($x, $y)  ·  滚轮发送失败：${e.message}"
                             }
                         }
                     }

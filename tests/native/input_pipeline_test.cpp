@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "mini_test.hpp"
@@ -34,7 +36,7 @@ using ProtocolMouseButton = nycdesk::protocol::MouseButton;
 
 // 按调用顺序记录，用于验证「移动合并后仍保持 Button 顺序」这类时序契约。
 struct Call {
-  enum class Kind { Absolute, Relative, Button, Wheel, Key, ReleaseAll };
+  enum class Kind { Absolute, Relative, Button, Wheel, Key, ReleaseAll, Text };
   Kind kind{Kind::Absolute};
   float u{0.0f};
   float v{0.0f};
@@ -49,6 +51,7 @@ struct Call {
   bool shift{false};
   bool alt{false};
   bool meta{false};
+  std::string text;
 };
 
 class FakeInputBackend final : public InputBackend {
@@ -108,10 +111,20 @@ class FakeInputBackend final : public InputBackend {
     return fail_release_all;
   }
 
+  // 文本注入：默认成功。fail_text 用于验证 NotSupported 计入 text_rejected。
+  Status Text(std::string_view utf8) override {
+    Call call;
+    call.kind = Call::Kind::Text;
+    call.text = std::string(utf8);
+    calls.push_back(call);
+    return fail_text;
+  }
+
   std::vector<Call> calls;
   // 注入失败用；默认 Ok。
   Status fail_absolute{Status::Ok};
   Status fail_release_all{Status::Ok};
+  Status fail_text{Status::Ok};
 };
 
 Input MakeMove(std::uint32_t seq, std::int32_t x, std::int32_t y) {
@@ -445,4 +458,98 @@ TEST(input_pipeline_wheel_passthrough) {
   CHECK_EQ(backend.calls.size(), std::size_t{2});
   CHECK_EQ(backend.calls[0].wheel, std::int16_t{-120});
   CHECK_EQ(backend.calls[1].wheel, std::int16_t{120});
+}
+
+// ---------------------------------------------------------------------------
+// session.text 文本注入（schema_rev=4 新增通道）
+// ---------------------------------------------------------------------------
+
+// 正常文本原样透传给后端，并计入 text_applied。
+TEST(input_pipeline_text_passthrough) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  nycdesk::protocol::Text text;
+  text.text = "你好Abc";  // UTF-8 多字节必须原样传递，不能截断/转码
+  text.seq = 1;
+  CHECK_EQ(pipeline.ApplyText(text), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Text);
+  CHECK_EQ(backend.calls[0].text, std::string("你好Abc"));
+  CHECK_EQ(pipeline.stats().text_applied, std::uint64_t{1});
+  CHECK_EQ(pipeline.stats().text_rejected, std::uint64_t{0});
+}
+
+// 空文本是合法但无意义的包：不计 rejected，也不调用后端。
+// 理由：行为不当的客户端不断发空包会把统计刷成「大量拒绝」，掩盖真实故障。
+TEST(input_pipeline_empty_text_is_ignored) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  nycdesk::protocol::Text text;
+  text.text = "";
+  text.seq = 1;
+  CHECK_EQ(pipeline.ApplyText(text), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{0});
+  CHECK_EQ(pipeline.stats().text_applied, std::uint64_t{0});
+  CHECK_EQ(pipeline.stats().text_rejected, std::uint64_t{0});
+}
+
+// 后端不支持文本（如未适配平台返回 NotSupported）时必须计入 text_rejected，
+// 让上层能把「文本没打出去」如实暴露，而不是静默成功。
+TEST(input_pipeline_text_not_supported_counts_rejected) {
+  FakeInputBackend backend;
+  backend.fail_text = Status::NotSupported;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  nycdesk::protocol::Text text;
+  text.text = "x";
+  text.seq = 1;
+  CHECK_EQ(pipeline.ApplyText(text), Status::NotSupported);
+
+  CHECK_EQ(pipeline.stats().text_applied, std::uint64_t{0});
+  CHECK_EQ(pipeline.stats().text_rejected, std::uint64_t{1});
+}
+
+// 文本注入前必须先把挂起的移动落地：否则文本会打进旧焦点窗口。
+TEST(input_pipeline_text_flushes_pending_move) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeMove(1, 5000, 5000)), Status::Ok);  // 变成挂起
+  nycdesk::protocol::Text text;
+  text.text = "A";
+  text.seq = 1;
+  CHECK_EQ(pipeline.ApplyText(text), Status::Ok);
+
+  // 顺序必须是「先移动、后文本」。
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Absolute);
+  CHECK_EQ(backend.calls[1].kind, Call::Kind::Text);
+}
+
+// 文本的 seq 空间与输入独立：文本不应推进输入的序号窗口。
+// 若共用窗口，文本会把 input 的 seq 推高，导致后续输入被判 stale 丢弃。
+TEST(input_pipeline_text_seq_does_not_affect_input_window) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, true)), Status::Ok);
+
+  nycdesk::protocol::Text text;
+  text.text = "zzz";
+  text.seq = 9999;  // 远超 input 的 seq
+  CHECK_EQ(pipeline.ApplyText(text), Status::Ok);
+
+  // 紧接着的 input seq=2 仍应被接受（若被文本的 9999 污染，这里会判 stale）。
+  CHECK_EQ(pipeline.Apply(MakeKey(2, 0x001E, false)), Status::Ok);
+  CHECK_EQ(pipeline.stats().dropped_stale, std::uint64_t{0});
+  CHECK_EQ(pipeline.stats().applied, std::uint64_t{2});
 }

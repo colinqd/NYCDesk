@@ -72,6 +72,10 @@ struct PeerSessionConfig {
 class PeerSession {
  public:
   using InputHandler = std::function<Status(const protocol::Input&, const std::string& direction)>;
+  // 文本注入处理器。与 InputHandler 分开声明而不是塞进同一个签名：
+  // protocol::Input 与 protocol::Text 是两个独立消息，混成一个 handler 会让
+  // 下游被迫用「哪个字段非空」来猜类型——那正是在 schema 之外造第二份协议。
+  using TextHandler = std::function<Status(const protocol::Text&, const std::string& direction)>;
   using ReleaseHandler = std::function<void(const ReleaseEvent&)>;
 
   PeerSession(transport::Channel& channel, Clock& clock, PeerSessionConfig config);
@@ -110,6 +114,7 @@ class PeerSession {
   const std::string& active_direction() const noexcept { return active_direction_; }
 
   void SetInputHandler(InputHandler handler) { input_handler_ = std::move(handler); }
+  void SetTextHandler(TextHandler handler) { text_handler_ = std::move(handler); }
   void SetReleaseHandler(ReleaseHandler handler) { release_handler_ = std::move(handler); }
 
   // 幂等：每个方向各发一次 LocalClose，然后关通道。
@@ -120,6 +125,10 @@ class PeerSession {
   void HandlePacket(const std::vector<std::uint8_t>& packet, std::uint64_t now_ms);
   void HandleJson(std::string_view body, std::uint64_t now_ms);
   void HandleInput(const protocol::Input& input, std::uint64_t now_ms);
+  // session.text 的接收处理。与 HandleInput 共用同一套方向/租约判定：
+  // 文本注入和鼠标键盘属于同一类「输入动作」，不能出现「按键要租约、文本不要租约」
+  // 的双重标准，否则租约就形同虚设。
+  void HandleText(const protocol::Text& text, std::uint64_t now_ms);
   void Fire(const std::string& direction, ReleaseCause cause, std::uint64_t now_ms);
   void FireBoth(ReleaseCause cause, std::uint64_t now_ms);
   void Touch(const std::string& direction, std::uint64_t now_ms);
@@ -141,6 +150,7 @@ class PeerSession {
 
   InputGrant grant_;
   InputHandler input_handler_;
+  TextHandler text_handler_;
   ReleaseHandler release_handler_;
 
   std::vector<std::uint8_t> incoming_;

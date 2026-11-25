@@ -255,14 +255,7 @@ Status RunHost(const HostConfig& config) {
     const SrpOutcome outcome =
         RunHostHandshake(*channel, clock, config.require_code, kSrpTimeoutMs, &peer_device);
     if (outcome != SrpOutcome::Ok) {
-      const char* code = outcome == SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
-      std::printf("srp_failed code=%s reason=%s\n", code, SrpOutcomeName(outcome));
-      std::fflush(stdout);
-      log::Event failed("auth.failed");
-      failed.Role("host").Transport("tcp").ErrorCode(code);
-      event_sink.Write(failed);
-      channel->Close();
-      return outcome == SrpOutcome::Timeout ? Status::Timeout : Status::Internal;
+      return FailHandshake(*channel, outcome, "host", event_sink);
     }
     std::printf("srp_ok method=%s group=%s role=host peer=%s\n", kSrpMethod, kSrpGroup,
                 peer_device.c_str());
@@ -473,6 +466,26 @@ Status RunHost(const HostConfig& config) {
         std::fprintf(stderr, "host: 回声失败（%s）\n", StatusName(sent));
         echo_status = sent;
       }
+    }
+    ++handled;
+    return Status::Ok;
+  });
+
+  session.SetTextHandler([&](const protocol::Text& text, const std::string& /*direction*/) {
+    if (config.echo_input) {
+      // 与 input_rx 同风格打印，便于 E2E 断言「文本真的到了 host」。
+      // 只打印长度与 seq，不打印内容原文——文本可能含用户输入的敏感信息，
+      // 落进日志就是泄漏（与 secret 门禁的意图一致）。
+      std::printf("text_rx seq=%u len=%zu replace_len=%u\n", text.seq, text.text.size(),
+                  text.replace_len);
+    }
+    const Status applied = pipeline.ApplyText(text);
+    if (!IsOk(applied)) {
+      std::fprintf(stderr, "host: 文本注入被拒绝（%s）\n", StatusName(applied));
+    }
+    const Status flushed = pipeline.Flush();
+    if (!IsOk(flushed)) {
+      std::fprintf(stderr, "host: 文本后移动下发失败（%s）\n", StatusName(flushed));
     }
     ++handled;
     return Status::Ok;

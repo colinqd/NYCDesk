@@ -15,7 +15,7 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 
 | 子系统 | 状态 | 证据 | 最后更新 | 备注 |
 |---|---|---|---|---|
-| 协议事实源 `protocol/schema` | ✅ 可用 | [protocol/README.md](../protocol/README.md)、[manifest.json](../protocol/gen/manifest.json)、[evidence](../reports/evidence/w1-1-schema/20261124/) | `7373cad` | `protocol_version=2`、`schema_rev="3"`；**23 条消息**（session 1–11、signaling 101–112），17 错误码；媒体头 20 B；W1.1 已落地 |
+| 协议事实源 `protocol/schema` | ✅ 可用 | [protocol/README.md](../protocol/README.md)、[manifest.json](../protocol/gen/manifest.json)、[evidence](../reports/evidence/w1-1-schema/20261124/) | 工作区（控制功能补齐，待提交） | `protocol_version=2`、`schema_rev="4"`；**24 条消息**（session 1–12、signaling 101–112），17 错误码；媒体头 20 B；W1.1 已落地。**schema_rev 3→4**：新增 `session.text`（id=12）文本注入通道——扫描码受键盘布局约束无法产生中文，输入法必须走 `KEYEVENTF_UNICODE`，故需独立文本承载；`rules.toml schema_rev_max` 同步 3→4、`model.py SESSION_COUNT` 11→12 |
 | 代码生成（C++/Go/Dart） | ✅ 可用 | [gen --check 证据](../reports/evidence/w1-1-schema/20261124/)、[codegen/README.md](../protocol/codegen/README.md) | `7373cad` | 三语言生成 JSON 编解码；12 个生成文件与 schema 一致（schema_rev=3） |
 | 门禁（dup/boundary/contract/metrics/secret） | ✅ 绿 | [stage-b-metrics.md](../reports/stage-b-metrics.md)、[W5 收尾复跑](../reports/evidence/w2-4/20261125/runall.out) | 工作区（W5 收尾复跑） | `runall` **5/5**：dup 5331/307770（1.73%，abs 上限 5500）、boundary 26 文件 0 违规、contract **28 项**、secret 246 文件 0 泄漏、metrics reuse 0.7617；`ratio_max=0.03` 未改，abs 上限 4000→5500 的重定依据见 [coord/status.md §50](../coord/status.md) |
 | 门禁自测 `--selftest` | ✅ 17/17 | 同上 | 工作区（W5 收尾复跑） | 每个违规夹具都能被检出（contract 自测 11/11） |
@@ -37,8 +37,8 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 
 | 项 | 值 |
 |---|---|
-| 协议版本 | `protocol_version=2`、`schema_rev="3"` |
-| 消息数 | 23 = 11 会话（id 1–11）+ 12 信令（id 101–112） |
+| 协议版本 | `protocol_version=2`、`schema_rev="4"` |
+| 消息数 | 24 = 12 会话（id 1–12，ID 12 = `session.text` 文本注入）+ 12 信令（id 101–112） |
 | 错误码 | 17（9 原始 + 8 新增：VERSION_UNSUPPORTED / PAIR_CODE_INVALID / PAIR_CODE_EXPIRED / RATE_LIMITED / ROLE_CONFLICT / GRANT_DENIED / CAPABILITY_UNSUPPORTED / LEASE_EXPIRED） |
 | 契约门禁项数 | 28 |
 | ctest | `win_media` 4 项（`tls_loopback`/`render_win`/`local_input`/`peer_args`）；本会话 `tls_loopback` 环境受限，其余全绿；MinGW 侧见 W1 证据 |

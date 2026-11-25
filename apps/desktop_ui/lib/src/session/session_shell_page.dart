@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 import '../pairing/pairing_gateway.dart';
+import 'input_pad_state.dart';
 
 /// 会话只读展示壳：无会话状态机。
 ///
@@ -29,7 +30,8 @@ class SessionShellPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final bool inputEnabled = !session.simulated &&
+    final bool inputEnabled =
+        !session.simulated &&
         session.nativeBacked &&
         session.sessionRunning &&
         onInput != null;
@@ -56,7 +58,9 @@ class SessionShellPage extends StatelessWidget {
                     ),
                     child: Text(
                       '模拟数据，未建立真实连接（界面预览）',
-                      style: TextStyle(color: theme.colorScheme.onTertiaryContainer),
+                      style: TextStyle(
+                        color: theme.colorScheme.onTertiaryContainer,
+                      ),
                     ),
                   ),
                 Card(
@@ -96,7 +100,8 @@ class SessionShellPage extends StatelessWidget {
                 const SizedBox(height: 16),
                 SessionInputPad(
                   enabled: inputEnabled,
-                  onInput: onInput ?? (DesktopInputEvent _) => nycdeskErrUnsupported,
+                  onInput:
+                      onInput ?? (DesktopInputEvent _) => nycdeskErrUnsupported,
                 ),
                 const SizedBox(height: 16),
                 Card(
@@ -161,7 +166,8 @@ class SessionVideoDock extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
-        final double available = constraints.maxWidth.isFinite ? constraints.maxWidth : 960;
+        final double available =
+            constraints.maxWidth.isFinite ? constraints.maxWidth : 960;
         final double height = math.min(available * 9 / 16, 480);
         final double width = math.min(available, height * 16 / 9);
         return Center(
@@ -212,7 +218,11 @@ class SessionVideoDock extends StatelessWidget {
           top: 8,
           left: 8,
           child: Container(
-            key: Key(textureRegistered ? 'sessionTextureActive' : 'sessionTexturePending'),
+            key: Key(
+              textureRegistered
+                  ? 'sessionTextureActive'
+                  : 'sessionTexturePending',
+            ),
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
               color: Colors.black54,
@@ -232,8 +242,14 @@ class SessionVideoDock extends StatelessWidget {
 /// 主控端输入板：鼠标区（坐标归一 0..10000）+ 常用按键。
 ///
 /// 只把 UI 手势翻译成 [DesktopInputEvent] 并回调，不碰 FFI/网络；
-/// 会话未连接时所有入口禁用（按钮 onPressed=null、Listener 回调=null）。
-class SessionInputPad extends StatelessWidget {
+/// 会话未连接时所有入口禁用（Listener 回调=null）。
+///
+/// 键盘语义（对齐真实键盘，否则远程编辑基本不可用）：
+///   * 修饰键（Ctrl/Shift/Alt）是**粘滞**的：点一下锁定、再点一下解锁，
+///     这样连续 Ctrl+C / Ctrl+V 不用每次重新点住 Ctrl；
+///   * 普通键按下发 down、抬起发 up：按住方向键光标才会连续移动。
+/// 状态机在 [InputPadState]（纯 Dart，可单测），本类只负责把手势喂给它。
+class SessionInputPad extends StatefulWidget {
   const SessionInputPad({
     super.key,
     required this.enabled,
@@ -243,12 +259,20 @@ class SessionInputPad extends StatelessWidget {
   final bool enabled;
   final int Function(DesktopInputEvent) onInput;
 
+  @override
+  State<SessionInputPad> createState() => _SessionInputPadState();
+}
+
+class _SessionInputPadState extends State<SessionInputPad> {
+  final InputPadState _keys = InputPadState();
+
   // scan_code 采用 PC/AT Set-1 make code，与 CLI 的 A=0x1E 口径一致。
+  // 方向键是 E0 前缀键，必须带扩展位（0x4B|0x0100）：漏掉会被对端注入成小键盘 4/6/8/2。
   static const List<_KeySpec> _keySpecs = <_KeySpec>[
-    _KeySpec('←', 'ArrowLeft', 0x4B),
-    _KeySpec('↓', 'ArrowDown', 0x50),
-    _KeySpec('↑', 'ArrowUp', 0x48),
-    _KeySpec('→', 'ArrowRight', 0x4D),
+    _KeySpec('←', 'ArrowLeft', 0x4B | scancodeExtendedBit),
+    _KeySpec('↓', 'ArrowDown', 0x50 | scancodeExtendedBit),
+    _KeySpec('↑', 'ArrowUp', 0x48 | scancodeExtendedBit),
+    _KeySpec('→', 'ArrowRight', 0x4D | scancodeExtendedBit),
     _KeySpec('Enter', 'Enter', 0x1C),
     _KeySpec('Esc', 'Escape', 0x01),
     _KeySpec('Space', 'Space', 0x39),
@@ -256,10 +280,42 @@ class SessionInputPad extends StatelessWidget {
     _KeySpec('W', 'W', 0x11),
     _KeySpec('S', 'S', 0x1F),
     _KeySpec('D', 'D', 0x20),
-    _KeySpec('Ctrl', 'Ctrl', 0x1D),
-    _KeySpec('Shift', 'Shift', 0x2A),
-    _KeySpec('Alt', 'Alt', 0x38),
+    _KeySpec('Ctrl', 'Ctrl', 0x1D, modifier: true),
+    _KeySpec('Shift', 'Shift', 0x2A, modifier: true),
+    _KeySpec('Alt', 'Alt', 0x38, modifier: true),
   ];
+
+  /// 会话断开（enabled 由 true 变 false）时把本地仍锁着/按着的键抬起。
+  ///
+  /// 对端的 releaseAllInput 只清远端；本地 InputPadState 若不清，重连后第一次点 Ctrl
+  /// 会走「解锁」分支，用户看到的是「键盘反了」。这里在状态切换的瞬间补齐。
+  @override
+  void didUpdateWidget(SessionInputPad oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.enabled && !widget.enabled) {
+      // 这里不调 setState：本 widget 正在重建中，状态清空后本次 build 就会反映出来。
+      for (final DesktopInputEvent event in _keys.releaseAll()) {
+        widget.onInput(event);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    // 只清本地状态：会话侧断开由网关的 releaseAllInput 兜底，此处再发事件已无意义。
+    _keys.releaseAll();
+    super.dispose();
+  }
+
+  /// 转发事件；只有可见状态（锁定态）变化时才重建，避免按住方向键时无谓重绘。
+  void _emit(List<DesktopInputEvent> events, {bool refresh = false}) {
+    for (final DesktopInputEvent event in events) {
+      widget.onInput(event);
+    }
+    if (refresh && mounted) {
+      setState(() {});
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -273,12 +329,32 @@ class SessionInputPad extends StatelessWidget {
           children: <Widget>[
             Row(
               children: <Widget>[
-                Icon(Icons.mouse_outlined, size: 18, color: theme.colorScheme.primary),
+                Icon(
+                  Icons.mouse_outlined,
+                  size: 18,
+                  color: theme.colorScheme.primary,
+                ),
                 const SizedBox(width: 8),
                 Text('远程输入', style: theme.textTheme.titleMedium),
+                // 粘滞修饰键不自动释放，必须让人一眼看到「Ctrl 还按着」，
+                // 否则用户会以为键盘坏了（输入全被当成 Ctrl 组合键）。
+                if (_keys.hasLockedModifiers) ...<Widget>[
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Text(
+                      '${_lockedModifierLabels()} 已按下',
+                      key: const Key('sessionKeyModifierHint'),
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
                 const Spacer(),
                 Text(
-                  enabled ? '已连接 · 可操作' : '未连接 · 已禁用',
+                  widget.enabled ? '已连接 · 可操作' : '未连接 · 已禁用',
                   style: theme.textTheme.bodySmall,
                 ),
               ],
@@ -292,23 +368,40 @@ class SessionInputPad extends StatelessWidget {
                     key: const Key('sessionMouseArea'),
                     behavior: HitTestBehavior.opaque,
                     onPointerDown:
-                        enabled ? (PointerDownEvent event) => _onDown(event, constraints) : null,
+                        widget.enabled
+                            ? (PointerDownEvent event) =>
+                                _onDown(event, constraints)
+                            : null,
                     onPointerMove:
-                        enabled ? (PointerMoveEvent event) => _onMove(event, constraints) : null,
-                    onPointerUp: enabled ? (PointerUpEvent _) => _onUp() : null,
-                    onPointerCancel: enabled ? (PointerCancelEvent _) => _onUp() : null,
-                    onPointerSignal: enabled ? _onSignal : null,
+                        widget.enabled
+                            ? (PointerMoveEvent event) =>
+                                _onMove(event, constraints)
+                            : null,
+                    onPointerUp:
+                        widget.enabled ? (PointerUpEvent _) => _onUp() : null,
+                    // 指针在窗口外抬起、被系统抢走（Alt+Tab/UAC）时走 cancel：
+                    // 没有这条兜底，被控端会一直按着左键拖拽。
+                    onPointerCancel:
+                        widget.enabled
+                            ? (PointerCancelEvent _) => _onUp()
+                            : null,
+                    onPointerSignal: widget.enabled ? _onSignal : null,
                     child: Container(
                       decoration: BoxDecoration(
-                        color: enabled
-                            ? theme.colorScheme.surfaceContainerHighest
-                            : theme.colorScheme.surfaceContainerLowest,
+                        color:
+                            widget.enabled
+                                ? theme.colorScheme.surfaceContainerHighest
+                                : theme.colorScheme.surfaceContainerLowest,
                         borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: theme.colorScheme.outlineVariant),
+                        border: Border.all(
+                          color: theme.colorScheme.outlineVariant,
+                        ),
                       ),
                       alignment: Alignment.center,
                       child: Text(
-                        enabled ? '点击 / 拖动以移动远程鼠标 · 滚轮滚动' : '会话未连接，输入已禁用',
+                        widget.enabled
+                            ? '点击 / 拖动以移动远程鼠标 · 滚轮滚动'
+                            : '会话未连接，输入已禁用',
                         style: theme.textTheme.bodySmall,
                       ),
                     ),
@@ -322,18 +415,22 @@ class SessionInputPad extends StatelessWidget {
               runSpacing: 8,
               children: <Widget>[
                 for (final _KeySpec spec in _keySpecs)
-                  SizedBox(
-                    width: 64,
-                    height: 36,
-                    child: OutlinedButton(
-                      key: Key('sessionKey${spec.name}'),
-                      style: OutlinedButton.styleFrom(
-                        padding: EdgeInsets.zero,
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      onPressed: enabled ? () => _onKey(spec.scanCode) : null,
-                      child: Text(spec.label, style: const TextStyle(fontSize: 12)),
-                    ),
+                  _KeyCap(
+                    key: Key('sessionKey${spec.name}'),
+                    label: spec.label,
+                    locked:
+                        spec.modifier && _keys.isModifierLocked(spec.scanCode),
+                    enabled: widget.enabled,
+                    // 用 Listener 而不是 GestureDetector：需要精确的 pointer id 来配对
+                    // down/up（多指、拖出按钮外松手都靠它），GestureDetector 的 tap 语义
+                    // 会在指针移出区域后直接 cancel，拿不到「哪根手指抬起」。
+                    onDown:
+                        (int pointer) => _emit(
+                          _onKeyDown(pointer, spec),
+                          refresh: spec.modifier,
+                        ),
+                    // 普通键抬起不触发重建：按住方向键期间只有按下那一次需要重绘。
+                    onUp: (int pointer) => _emit(_keys.releaseKey(pointer)),
                   ),
               ],
             ),
@@ -343,29 +440,53 @@ class SessionInputPad extends StatelessWidget {
     );
   }
 
+  List<DesktopInputEvent> _onKeyDown(int pointer, _KeySpec spec) {
+    // 修饰键走粘滞切换，与指针 id 无关：它的生命周期由用户两次点击决定，不是「按住」。
+    if (spec.modifier) {
+      return _keys.toggleModifier(spec.scanCode);
+    }
+    return _keys.pressKey(pointer, spec.scanCode);
+  }
+
+  String _lockedModifierLabels() => _keySpecs
+      .where(
+        (_KeySpec spec) =>
+            spec.modifier && _keys.isModifierLocked(spec.scanCode),
+      )
+      .map((_KeySpec spec) => spec.label)
+      .join(' + ');
+
   void _onDown(PointerDownEvent event, BoxConstraints constraints) {
-    onInput(const DesktopInputEvent(
-      kind: desktopInputMouseButton,
-      button: desktopButtonLeft,
-      down: true,
-    ));
+    // 顺序必须「先移动再按下」：反过来的话，光标还在上一次的位置时就先落了左键，
+    // 会在旧坐标产生一次误点击（点在了用户没想点的东西上）。
     _onMove(event, constraints);
+    widget.onInput(
+      const DesktopInputEvent(
+        kind: desktopInputMouseButton,
+        button: desktopButtonLeft,
+        down: true,
+      ),
+    );
   }
 
   void _onMove(PointerEvent event, BoxConstraints constraints) {
-    onInput(DesktopInputEvent(
-      kind: desktopInputMouseMove,
-      xNorm: _normalize(event.localPosition.dx, constraints.maxWidth),
-      yNorm: _normalize(event.localPosition.dy, constraints.maxHeight),
-    ));
+    widget.onInput(
+      DesktopInputEvent(
+        kind: desktopInputMouseMove,
+        xNorm: _normalize(event.localPosition.dx, constraints.maxWidth),
+        yNorm: _normalize(event.localPosition.dy, constraints.maxHeight),
+      ),
+    );
   }
 
   void _onUp() {
-    onInput(const DesktopInputEvent(
-      kind: desktopInputMouseButton,
-      button: desktopButtonLeft,
-      down: false,
-    ));
+    widget.onInput(
+      const DesktopInputEvent(
+        kind: desktopInputMouseButton,
+        button: desktopButtonLeft,
+        down: false,
+      ),
+    );
   }
 
   void _onSignal(PointerSignalEvent event) {
@@ -376,12 +497,9 @@ class SessionInputPad extends StatelessWidget {
     if (delta == 0) {
       return;
     }
-    onInput(DesktopInputEvent(kind: desktopInputMouseWheel, wheel: delta));
-  }
-
-  void _onKey(int scanCode) {
-    onInput(DesktopInputEvent(kind: desktopInputKey, scanCode: scanCode, down: true));
-    onInput(DesktopInputEvent(kind: desktopInputKey, scanCode: scanCode, down: false));
+    widget.onInput(
+      DesktopInputEvent(kind: desktopInputMouseWheel, wheel: delta),
+    );
   }
 
   static int _normalize(double value, double extent) {
@@ -394,9 +512,84 @@ class SessionInputPad extends StatelessWidget {
 }
 
 class _KeySpec {
-  const _KeySpec(this.label, this.name, this.scanCode);
+  const _KeySpec(this.label, this.name, this.scanCode, {this.modifier = false});
 
   final String label;
   final String name;
   final int scanCode;
+  final bool modifier;
+}
+
+/// 键帽：自己画边框与背景，不用 [OutlinedButton]。
+///
+/// 原因：`OutlinedButton.onPressed` 是一次性语义（tap 完成才回调），拿不到「按住期间」
+/// 和「指针取消」；而我们需要 down/up 严格配对（拖出键帽后松手也必须发 up，
+/// 否则被控端卡键）。所以换成 [Listener] + 自绘外观，视觉上与禁用态保持一致。
+class _KeyCap extends StatelessWidget {
+  const _KeyCap({
+    super.key,
+    required this.label,
+    required this.locked,
+    required this.enabled,
+    required this.onDown,
+    required this.onUp,
+  });
+
+  final String label;
+  final bool locked;
+  final bool enabled;
+  final void Function(int pointer) onDown;
+  final void Function(int pointer) onUp;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final Color borderColor =
+        !enabled
+            ? colors.outlineVariant
+            : locked
+            ? colors.primary
+            : colors.outline;
+    final Color background =
+        !enabled
+            ? Colors.transparent
+            : locked
+            ? colors.primaryContainer
+            : colors.surfaceContainerHighest;
+    final Color textColor =
+        !enabled
+            ? colors.onSurface.withValues(alpha: 0.38)
+            : locked
+            ? colors.onPrimaryContainer
+            : colors.onSurface;
+    return SizedBox(
+      width: 64,
+      height: 36,
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown:
+            enabled ? (PointerDownEvent event) => onDown(event.pointer) : null,
+        // up 与 cancel 都发抬起：cancel 覆盖「按住键帽拖出后松手」「系统抢走指针」，
+        // 这是防卡键的关键路径，不能省。
+        onPointerUp:
+            enabled ? (PointerUpEvent event) => onUp(event.pointer) : null,
+        onPointerCancel:
+            enabled ? (PointerCancelEvent event) => onUp(event.pointer) : null,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: borderColor, width: locked ? 2 : 1),
+          ),
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(fontSize: 12, color: textColor),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

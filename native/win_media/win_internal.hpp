@@ -330,6 +330,10 @@ class WinInput final : public InputBackend {
   Status MouseWheel(std::int16_t delta) override;
   Status Key(ScanCode code, bool down, Modifiers modifiers) override;
   Status ReleaseAll() override;
+  // 文本注入（session.text）：UTF-8 → UTF-16 → KEYEVENTF_UNICODE 逐码元注入。
+  // 与 Key() 是两条不相交的通道：Key 走扫描码（受键盘布局约束），Text 走 Unicode
+  // （与布局无关，能出中文）。见 interfaces.hpp 该函数的注释。
+  Status Text(std::string_view utf8) override;
 
  private:
   Status Send(const INPUT* inputs, UINT count) noexcept;

@@ -51,6 +51,11 @@ struct InputStats {
   // 挂起移动下发失败次数（UIPI/桌面切换等）。失败会阻止随后的点击/滚轮/按键，
   // 避免「移动没生效但按钮照发」导致点击落在旧坐标。
   std::uint64_t delivery_errors{};
+  // 文本注入成功次数（session.text）。独立计数，便于区分「按键生效」与「文本生效」。
+  std::uint64_t text_applied{};
+  // 文本注入被后端拒绝（平台不支持 / 非法 UTF-8 / 超长）。与 rejected 分开，
+  // 因为「文本无法注入」通常是平台能力缺失，而不是对端发了畸形包，诊断含义不同。
+  std::uint64_t text_rejected{};
 };
 
 enum class ReleaseReason : std::uint8_t {
@@ -69,6 +74,11 @@ class InputPipeline {
 
   // 收一条 Input：先做 seq 过滤，再按 kind 分发；MouseMove 可能只入 pending、暂不下发。
   Status Apply(const protocol::Input& in);
+
+  // 文本注入（session.text）。与 Apply 分开的原因是 seq 空间独立：
+  // protocol.text.seq 与 protocol.input.seq 各自单调（schema 已如此定义），
+  // 若共用同一个序号窗口，文本会把输入的 seq 推高，导致随后到达的输入被判 stale 丢弃。
+  Status ApplyText(const protocol::Text& text);
   // 把被合并的 MouseMove 立即下发（周期结束 / 调用方要求实时性时调用）。
   // 返回下发结果；失败时已计数（`delivery_errors`），调用方不得当成成功。
   Status Flush();

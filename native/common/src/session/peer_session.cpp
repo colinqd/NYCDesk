@@ -216,6 +216,18 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     }
     return;
   }
+  // session.text（id=12）：文本注入。判别用 "text" 字段——它与 Input 的 "kind"
+  // 判别键不相交，也不与 Grant 的 "grant_id"、Hello 的 "version"、Start 的
+  // "session_id" 冲突，因此可以安全地插在既有分支之间。
+  if (root.Find("text") != nullptr) {
+    protocol::Text text;
+    if (!protocol::DecodeText(body, &text)) {
+      ++dropped_messages_;
+      return;
+    }
+    HandleText(text, now_ms);
+    return;
+  }
   if (root.Find("grant_id") != nullptr) {
     protocol::Grant lease;
     if (!protocol::DecodeGrant(body, &lease)) {
@@ -273,6 +285,21 @@ void PeerSession::HandleInput(const protocol::Input& input, std::uint64_t now_ms
   ++input_applied_;
   if (input_handler_) {
     input_handler_(input, direction);
+  }
+}
+
+void PeerSession::HandleText(const protocol::Text& text, std::uint64_t now_ms) {
+  // 方向与租约判定复用 InboundInputDirection：文本注入在语义上就是输入的一种，
+  // 给它单独开一条免租约通道等于绕过「任一时刻只有一个注入者」的约束。
+  const std::string direction = InboundInputDirection();
+  Touch(direction, now_ms);
+  if (config_.grant_required &&
+      grant_.Accept(direction, std::string(), now_ms) != GrantOutcome::Ok) {
+    ++input_denied_;
+    return;
+  }
+  if (text_handler_) {
+    text_handler_(text, direction);
   }
 }
 

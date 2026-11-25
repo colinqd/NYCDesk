@@ -484,5 +484,20 @@ SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::st
   return SrpOutcome::Timeout;
 }
 
+Status FailHandshake(transport::Channel& channel, SrpOutcome outcome, const char* role,
+                     log::EventSink& event_sink) {
+  const char* code = outcome == SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
+  std::printf("srp_failed code=%s reason=%s\n", code, SrpOutcomeName(outcome));
+  std::fflush(stdout);
+
+  log::Event failed("auth.failed");
+  failed.Role(role).Transport("tcp").ErrorCode(code);
+  event_sink.Write(failed);
+
+  // 认证没过就必须立刻断链：绝不能让未认证的对端停留在「可以发业务消息」的状态。
+  channel.Close();
+  return outcome == SrpOutcome::Timeout ? Status::Timeout : Status::Internal;
+}
+
 }  // namespace session
 }  // namespace nycdesk
