@@ -1,0 +1,20 @@
+-- The CXX compiler identification is GNU 11.4.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- linux_media: GNU 11.4.0 / Release
+-- Configuring done
+-- Generating done
+-- Build files have been written to: /tmp/nycdesk_linux
+[1/10] Building CXX object CMakeFiles/nycdesk_linux_media.dir/platform_caps_linux.cpp.o
+[2/10] Building CXX object CMakeFiles/nycdesk_linux_media.dir/socket_linux.cpp.o
+[3/10] Building CXX object CMakeFiles/nycdesk_linux_media.dir/keymap_evdev.cpp.o
+[4/10] Building CXX object CMakeFiles/nycdesk_linux_media.dir/mnt/d/MyProg/NYCDesk/native/common/src/input/keymap.cpp.o
+[5/10] Linking CXX static library libnycdesk_linux_media.a
+[6/10] Building CXX object CMakeFiles/linux_media_tests.dir/mnt/d/MyProg/NYCDesk/tests/native/run_tests.cpp.o
+[7/10] Building CXX object CMakeFiles/linux_media_tests.dir/tests/platform_caps_test.cpp.o
+[8/10] Building CXX object CMakeFiles/linux_media_tests.dir/tests/socket_linux_test.cpp.o
+[9/10] Building CXX object CMakeFiles/linux_media_tests.dir/tests/keymap_evdev_test.cpp.o
+[10/10] Linking CXX executable linux_media_tests

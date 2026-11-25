@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.nycdesk.app.input.InputMapperTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-11-24T23:51:59" hostname="DHL" time="0.008">
+  <properties/>
+  <testcase name="relative_drainIsIdempotentAndResetClears" classname="com.nycdesk.app.input.InputMapperTest" time="0.004"/>
+  <testcase name="absoluteBounds_mapToProtocolRange" classname="com.nycdesk.app.input.InputMapperTest" time="0.001"/>
+  <testcase name="relative_negativeDeltasRoundAwayFromZero" classname="com.nycdesk.app.input.InputMapperTest" time="0.0"/>
+  <testcase name="absoluteRounding_isHalfAwayFromZero" classname="com.nycdesk.app.input.InputMapperTest" time="0.0"/>
+  <testcase name="nonFiniteInput_mapsToZero" classname="com.nycdesk.app.input.InputMapperTest" time="0.001"/>
+  <testcase name="absoluteOutOfRange_isClamped" classname="com.nycdesk.app.input.InputMapperTest" time="0.0"/>
+  <testcase name="absolutePoint_pairsBothAxes" classname="com.nycdesk.app.input.InputMapperTest" time="0.0"/>
+  <testcase name="relative_fractionalDeltasAccumulateBeforeRounding" classname="com.nycdesk.app.input.InputMapperTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,44 @@
+﻿date: 2026-11-25 07:50:13 +08:00
+repo: d:\MyProg\NYCDesk
+HEAD: 1f1183b3193952d3e079065df049deecfcdd8bb7
+
+## java -version
+openjdk version "21.0.10" 2026-01-20
+OpenJDK Runtime Environment (build 21.0.10+-14961533-b1163.108)
+OpenJDK 64-Bit Server VM (build 21.0.10+-14961533-b1163.108, mixed mode)
+JAVA_HOME=C:\Program Files\Android\Android Studio\jbr
+
+## gradle
+where.exe gradle: NOT-FOUND（不在 PATH；改用下方本地发行版）
+local gradle: C:\Users\DHL\.gradle\wrapper\dists\gradle-8.10.2-all\7iv73wktx1xtkvlq19urqw1wm\gradle-8.10.2\bin\gradle.bat
+
+------------------------------------------------------------
+Gradle 8.10.2
+------------------------------------------------------------
+
+Build time:    2024-09-23 21:28:39 UTC
+Revision:      415adb9e06a516c44b391edff552fd42139443f7
+
+Kotlin:        1.9.24
+Groovy:        3.0.22
+Ant:           Apache Ant(TM) version 1.10.14 compiled on August 16 2023
+Launcher JVM:  21.0.10 (JetBrains s.r.o. 21.0.10+-14961533-b1163.108)
+Daemon JVM:    C:\Program Files\Android\Android Studio\jbr (no JDK specified, using current Java home)
+OS:            Windows 11 10.0 amd64
+
+
+ANDROID_HOME=C:\Users\DHL\AppData\Local\Android\Sdk
+ANDROID_SDK_ROOT=C:\Users\DHL\AppData\Local\Android\Sdk
+platforms: android-33, android-34, android-35, android-36, android-36.1
+build-tools: 33.0.1, 34.0.0, 35.0.0, 36.1.0, 37.0.0
+ndk: 26.1.10909125, 26.3.11579264, 27.0.12077973
+
+## network
+maven.google.com HTTP: 000
+maven.aliyun.com/repository/google HTTP: 200
+repo1.maven.org HTTP: 200
+
+## cached gradle modules (relevant)
+AGP: 8.2.1, 8.5.2, 8.7.3
+KGP: 1.9.22
+junit: 4.13.2

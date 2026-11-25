@@ -1,0 +1,14 @@
+Internal ctest changing into directory: /tmp/nycdesk_linux
+Test project /tmp/nycdesk_linux
+    Start 1: keymap_evdev
+1/4 Test #1: keymap_evdev .....................   Passed    0.00 sec
+    Start 2: socket_linux
+2/4 Test #2: socket_linux .....................   Passed    0.05 sec
+    Start 3: platform_caps
+3/4 Test #3: platform_caps ....................   Passed    0.00 sec
+    Start 4: linux_media_all_suites
+4/4 Test #4: linux_media_all_suites ...........   Passed    0.05 sec
+
+100% tests passed, 0 tests failed out of 4
+
+Total Test time (real) =   0.12 sec

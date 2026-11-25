@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 主控需要连信令/STUN；被控与 TURN 不在 v1 范围（见 apps/android/README.md）。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="NYCDesk"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+
+</manifest>
