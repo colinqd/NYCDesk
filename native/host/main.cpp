@@ -20,7 +20,7 @@
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
-#include "nycdesk/transport/socket.hpp"
+#include "nycdesk/transport/net.hpp"
 
 namespace {
 

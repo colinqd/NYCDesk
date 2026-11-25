@@ -32,7 +32,7 @@
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/channel.hpp"
-#include "nycdesk/transport/socket.hpp"
+#include "nycdesk/transport/net.hpp"
 
 namespace {
 
@@ -107,7 +107,7 @@ std::unique_ptr<Channel> DialChannel(const nycdesk::session::ClientConfig& confi
   const nycdesk::transport::Endpoint endpoint = config.endpoint;
   const std::uint32_t connect_timeout_ms = config.channel.connect_timeout_ms;
   auto dial = [endpoint, connect_timeout_ms](nycdesk::transport::Socket** out) -> Status {
-    return nycdesk::transport::DialTcp(endpoint, connect_timeout_ms, out);
+    return nycdesk::transport::Dial(endpoint, connect_timeout_ms, out);
   };
   return nycdesk::transport::MakeMessageChannel(dial, config.channel, clock);
 }
