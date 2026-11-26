@@ -1,5 +1,6 @@
 #include "nycdesk/signaling/signaling_client.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -56,12 +57,195 @@ Status Client::Dial(const DialOptions& options) {
 }
 
 void Client::Close() {
+  {
+    std::lock_guard<std::mutex> guard(mu_);
+    pump_stop_ = true;
+  }
+  // 先唤醒所有等回复的调用方，再等泵退出：泵阻塞在 Recv 上最多一个轮询节拍
+  // （StartPushPump 把 recv 超时压到 250ms），所以 join 不会拖住退出路径。
+  cv_.notify_all();
+  if (pump_.joinable()) {
+    pump_.join();
+  }
   std::lock_guard<std::mutex> guard(mu_);
   if (socket_ != nullptr) {
     socket_->Close();
     socket_.reset();
   }
   rx_.clear();
+  pump_active_ = false;
+  pump_broken_ = true;
+  reply_pending_ = false;
+  grants_.clear();
+}
+
+Status Client::StartPushPump() {
+  std::lock_guard<std::mutex> guard(mu_);
+  if (socket_ == nullptr) {
+    return Status::IoError;
+  }
+  if (pump_active_) {
+    return Status::Ok;
+  }
+  // 泵是唯一读者：recv 超时同时是"轮询节拍"和"Close 的最长等待"。
+  // 250ms 足够让心跳/授权的到达延迟不可感知，又不会让退出卡住。
+  (void)socket_->SetTimeout(250, 30000);
+  pump_stop_ = false;
+  pump_broken_ = false;
+  pump_active_ = true;
+  pump_ = std::thread([this] { PumpLoop(); });
+  return Status::Ok;
+}
+
+void Client::PumpLoop() {
+  std::string buffer;  // 泵私有：rx_ 留给非泵路径，避免两处共享缓冲
+  for (;;) {
+    const std::size_t newline = buffer.find('\n');
+    if (newline != std::string::npos) {
+      std::string line = buffer.substr(0, newline);
+      buffer.erase(0, newline + 1);
+      Dispatch(line);
+      continue;
+    }
+    {
+      std::lock_guard<std::mutex> guard(mu_);
+      if (pump_stop_) {
+        return;
+      }
+    }
+    if (socket_ == nullptr) {
+      break;
+    }
+    char chunk[4096];
+    std::size_t got = 0;
+    const Status status = socket_->Recv(chunk, sizeof(chunk), &got);
+    if (status == Status::Timeout) {
+      continue;
+    }
+    if (!IsOk(status)) {
+      break;
+    }
+    buffer.append(chunk, got);
+    if (buffer.size() > (1u << 20)) {
+      break;  // 一行超过 1 MiB：对面不是信令服务
+    }
+  }
+  std::lock_guard<std::mutex> guard(mu_);
+  pump_broken_ = true;
+  cv_.notify_all();
+}
+
+void Client::Dispatch(std::string_view line) {
+  json::Value envelope_value;
+  if (!IsOk(json::Parse(line, &envelope_value)) || !envelope_value.IsObject()) {
+    return;
+  }
+  const json::Value* id_value = envelope_value.Find("id");
+  std::uint64_t id_number = 0;
+  if (id_value == nullptr || !id_value->AsU64(&id_number)) {
+    return;
+  }
+  const json::Value* body_value = envelope_value.Find("body");
+  if (body_value == nullptr) {
+    return;
+  }
+  const std::string body_text = json::Write(*body_value);
+  const auto received_id = static_cast<protocol::MsgID>(id_number);
+
+  std::lock_guard<std::mutex> guard(mu_);
+  if (received_id == protocol::MsgID::SignalingError) {
+    (void)protocol::DecodeSignalingError(body_text, &last_error_);
+    std::fprintf(stderr, "signaling: server error code=%s message=%s\n", last_error_.code.c_str(),
+                 last_error_.message.c_str());
+    if (reply_pending_) {
+      reply_ready_ = true;
+      reply_is_error_ = true;
+    }
+    cv_.notify_all();
+    return;
+  }
+  if (received_id == protocol::MsgID::SignalingRelay) {
+    protocol::SignalingRelay grant{};
+    if (protocol::DecodeSignalingRelay(body_text, &grant)) {
+      grants_.push_back(std::move(grant));
+      cv_.notify_all();
+    }
+    return;
+  }
+  if (reply_pending_ && received_id == reply_id_) {
+    reply_body_ = body_text;
+    reply_ready_ = true;
+    reply_is_error_ = false;
+    cv_.notify_all();
+    return;
+  }
+  // 泵模式下"看不懂的 id"不能直接判失败：推送与回复共用这条连接，而推送的种类会
+  // 随 schema 演进增加。丢掉并留一行日志，比让整条信令连接假死好。
+  std::fprintf(stderr, "signaling: 丢弃未知入站消息 id=%llu\n", static_cast<unsigned long long>(id_number));
+}
+
+bool Client::WaitForReplyLocked(std::unique_lock<std::mutex>& lock, std::uint32_t timeout_ms) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  while (!reply_ready_ && !pump_broken_) {
+    if (cv_.wait_until(lock, deadline) == std::cv_status::timeout) {
+      return false;
+    }
+  }
+  return reply_ready_;
+}
+
+Status Client::RequestRelay(const protocol::SignalingRelay& request, protocol::SignalingRelay* grant,
+                            std::uint32_t timeout_ms) {
+  if (grant == nullptr) {
+    return Status::InvalidArgument;
+  }
+  std::unique_lock<std::mutex> lock(mu_);
+  if (socket_ == nullptr || !pump_active_) {
+    return Status::InvalidArgument;  // 没有泵就没有人能分发推送
+  }
+  const std::string envelope =
+      MakeEnvelope(protocol::MsgID::SignalingRelay, protocol::EncodeSignalingRelay(request));
+  const Status wrote =
+      socket_->Send(MakeSpan(reinterpret_cast<const std::uint8_t*>(envelope.data()), envelope.size()));
+  if (!IsOk(wrote)) {
+    return wrote;
+  }
+  const std::uint32_t budget = timeout_ms == 0 ? rpc_timeout_ms_ : timeout_ms;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget);
+  while (grants_.empty()) {
+    if (pump_broken_) {
+      return Status::IoError;
+    }
+    if (cv_.wait_until(lock, deadline) == std::cv_status::timeout) {
+      return Status::Timeout;
+    }
+  }
+  *grant = grants_.front();
+  grants_.pop_front();
+  return Status::Ok;
+}
+
+Status Client::WaitRelayGrant(protocol::SignalingRelay* grant, std::uint32_t timeout_ms) {
+  if (grant == nullptr) {
+    return Status::InvalidArgument;
+  }
+  std::unique_lock<std::mutex> lock(mu_);
+  if (socket_ == nullptr || !pump_active_) {
+    return Status::InvalidArgument;
+  }
+  const std::uint32_t budget = timeout_ms == 0 ? rpc_timeout_ms_ : timeout_ms;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget);
+  while (grants_.empty()) {
+    if (pump_broken_) {
+      return Status::IoError;
+    }
+    if (cv_.wait_until(lock, deadline) == std::cv_status::timeout) {
+      return Status::Timeout;
+    }
+  }
+  *grant = grants_.front();
+  grants_.pop_front();
+  return Status::Ok;
 }
 
 Status Client::WriteAll(std::string_view text) {
@@ -101,7 +285,8 @@ Status Client::ReadLine(std::string* line) {
 
 Status Client::RoundTrip(protocol::MsgID request_id, const std::string& body, protocol::MsgID reply_id,
                          std::string* reply_body) {
-  std::lock_guard<std::mutex> guard(mu_);
+  // unique_lock 而不是 lock_guard：泵模式下这里要在这把锁上等条件变量。
+  std::unique_lock<std::mutex> guard(mu_);
   if (socket_ == nullptr) {
     return Status::IoError;
   }
@@ -111,6 +296,25 @@ Status Client::RoundTrip(protocol::MsgID request_id, const std::string& body, pr
   if (!IsOk(status)) {
     return status;
   }
+
+  if (pump_active_) {
+    // 泵模式：回复由泵分发回来。这里只等，不再自己读 —— 两个读者会把同一行拆成两半。
+    reply_pending_ = true;
+    reply_ready_ = false;
+    reply_is_error_ = false;
+    reply_id_ = reply_id;
+    reply_body_.clear();
+    const bool ready = WaitForReplyLocked(guard, rpc_timeout_ms_);
+    reply_pending_ = false;
+    if (!ready) {
+      return pump_broken_ ? Status::IoError : Status::Timeout;
+    }
+    if (reply_is_error_) {
+      return Status::Internal;
+    }
+    return DecodeReply(reply_body_, reply_body);
+  }
+
 
   // 一条 RPC = 一行回复。信令服务在本连接上不会主动推送消息（relay 也走请求-回复语义）。
   std::string line;

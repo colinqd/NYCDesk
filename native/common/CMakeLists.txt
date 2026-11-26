@@ -21,7 +21,11 @@ add_library(nycdesk_common STATIC
   src/transport/channel.cpp
   # 会话通道的 TLS 建链（客户端 Dial / 服务端 Accept）：媒体与输入的加密入口。
   src/transport/session_tls.cpp
+  # 中继前导协议的纯逻辑（格式化/解析）：无平台依赖，所以能进 MinGW 的 ctest。
+  src/transport/relay_prelude.cpp
   src/session/host_runner.cpp
+  # 中继授权 → 接入参数的唯一转换点（host/client 两个薄壳共用）
+  src/session/relay_grant.cpp
   src/session/client_runner.cpp
   src/session/receive_budget.cpp
   src/session/input_grant.cpp

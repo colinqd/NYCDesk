@@ -109,6 +109,7 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/viewer_contract_test.cpp
   ${NYCDESK_TEST_DIR}/log_event_test.cpp
   ${NYCDESK_TEST_DIR}/receive_sec_test.cpp
+  ${NYCDESK_TEST_DIR}/relay_prelude_test.cpp
   # 只含 static_assert + 取函数地址的编译门禁 TU（MSVC 侧由 win_media 的 CMake 编同一份文件）
   ${NYCDESK_TEST_DIR}/codec_compile_check.cpp
 )
@@ -168,6 +169,7 @@ foreach(suite
     viewer_contract
     log_event
     receive_sec
+    relay_prelude
   )
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
 endforeach()

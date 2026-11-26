@@ -38,6 +38,7 @@
 #include "nycdesk/platform/display.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/host_runner.hpp"
+#include "nycdesk/session/relay_grant.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/net.hpp"
@@ -52,7 +53,9 @@ namespace {
 
 constexpr const char* kSignalingHelp =
     "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
-    "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n";
+    "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
+    "  --via-relay           不监听本地端口：等信令推送中继授权后向中继拨号（需 --via-signaling）\n"
+    "  --relay-wait-ms <n>   等中继授权的预算（默认 20000）\n";
 
 // 通用 addr:port 解析（--via-signaling 用；--listen 已有自己的 ParseListen）。
 bool ParseEndpoint(const char* text, char* host, std::size_t host_capacity, std::uint16_t* port) {
@@ -205,6 +208,9 @@ int main(int argc, char** argv) {
   std::uint16_t signaling_port = 0;
   std::string tls_pin;
   std::string identity_dir;
+  // --via-relay：强制走中继（不监听本地端口）。票据由信令服务签发，本进程只等推送。
+  bool via_relay = false;
+  std::uint32_t relay_wait_ms = 20000;
   bool print_identity = false;
   nycdesk::transport::TlsServerIdentityOptions session_identity_options;
   bool insecure_plaintext = false;
@@ -317,6 +323,14 @@ int main(int argc, char** argv) {
       tls_pin = argv[++index];
       continue;
     }
+    if (is("--via-relay")) {
+      via_relay = true;
+      continue;
+    }
+    if (is("--relay-wait-ms") && has_value) {
+      relay_wait_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
     if (is("--identity-dir") && has_value) {
       identity_dir = argv[++index];
       // 空值必须报错：LoadOrCreateDeviceIdentity("") 的语义是"用默认目录"，
@@ -425,6 +439,14 @@ int main(int argc, char** argv) {
     }
     session_identity.reset(raw_identity);
     config.tls_identity = session_identity.get();
+    if (via_relay) {
+      // 中继模式下对端不在同一台机器上，拿不到本机 stdout。这里在**等授权之前**就把
+      // 会话 pin 打出来，联调脚本才能把它喂给客户端；生产环境由端点配置/PKI 下发给主控端。
+      // RunHost 还会再打一次同样的行（直连脚本按那次解析），所以这里用 first-match 就能读。
+      const std::string_view early_pin = config.tls_identity->SpkiPin();
+      std::printf("session_tls=on spki_pin=%.*s\n", static_cast<int>(early_pin.size()), early_pin.data());
+      std::fflush(stdout);
+    }
   }
 
   // 注入后端只能从平台层拿：common 没有「通用实现」，也没有 CreateInputBackend。
@@ -504,6 +526,13 @@ int main(int argc, char** argv) {
     const nycdesk::Status dialed = signaling->Dial(options);
     if (!nycdesk::IsOk(dialed)) {
       std::fprintf(stderr, "host: 连接信令服务失败（%s）\n", nycdesk::StatusName(dialed));
+      return 1;
+    }
+    // 入站泵：中继授权是**推送**（105），而且心跳线程会在这条连接上继续发 ping。
+    // 两个读者会互相拆行，所以从这里开始由泵独占读端，RPC 改成等泵分发。
+    const nycdesk::Status pumped = signaling->StartPushPump();
+    if (!nycdesk::IsOk(pumped)) {
+      std::fprintf(stderr, "host: 信令入站泵启动失败（%s）\n", nycdesk::StatusName(pumped));
       return 1;
     }
 
@@ -622,6 +651,35 @@ int main(int argc, char** argv) {
         }
       }
     });
+  }
+
+  if (via_relay) {
+    if (signaling == nullptr) {
+      std::fprintf(stderr, "host: --via-relay 必须同时给 --via-signaling（中继票据由信令服务签发）\n");
+      return 2;
+    }
+    // 等观众申请中继时服务器推过来的授权。它会同时推给会话两端，本进程拿到的是 host 票。
+    nycdesk::protocol::SignalingRelay grant{};
+    const nycdesk::Status waited = signaling->WaitRelayGrant(&grant, relay_wait_ms);
+    if (!nycdesk::IsOk(waited)) {
+      std::fprintf(stderr, "host: 等中继授权失败（%s，预算 %ums）\n", nycdesk::StatusName(waited), relay_wait_ms);
+      if (heartbeat.joinable()) {
+        heartbeat_stop.store(true);
+        heartbeat.join();
+      }
+      return 1;
+    }
+    std::string grant_error;
+    const nycdesk::Status applied =
+        nycdesk::session::ApplyAndLogRelayGrant(grant, &config.relay, "host", &grant_error);
+    if (!nycdesk::IsOk(applied)) {
+      std::fprintf(stderr, "host: %s\n", grant_error.c_str());
+      if (heartbeat.joinable()) {
+        heartbeat_stop.store(true);
+        heartbeat.join();
+      }
+      return 1;
+    }
   }
 
   const nycdesk::Status status = nycdesk::session::RunHost(config);

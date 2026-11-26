@@ -47,6 +47,14 @@ std::string_view SessionTlsConfigError(const SessionTlsConfig& config);
 Status DialSession(const Endpoint& endpoint, const SessionTlsConfig& tls, std::uint32_t connect_timeout_ms,
                    Socket** out);
 
+// 客户端拨号（中继路径）：TCP 由 DialRelay 交付（已过票据前导），这里只做 TLS 握手 + pin 校验。
+//
+// 为什么单独一个入口而不是给 DialSession 加个"别拨号"开关：中继路径下 endpoint 根本没有
+// 意义（连的是中继，验的是宿主的证书），把两者塞进一个函数会让"到底连了谁"变成隐式知识。
+// target_name 只用于 SNI；身份判据始终是 pin。
+Status DialSessionOver(std::unique_ptr<Socket> tcp, const SessionTlsConfig& tls, const char* target_name,
+                       std::uint32_t handshake_timeout_ms, Socket** out);
+
 // 服务端接受一条已 Accept 的 TCP。identity 为空 = 明文通道（调用方显式决定，会告警）。
 // 握手失败时 *out 保持 nullptr、tcp 被关闭：调用方应当**继续 accept**（老客户端或
 // 错 pin 的客户端不该把宿主带走），并在日志里留下这次失败。

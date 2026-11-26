@@ -18,6 +18,7 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/transport/channel.hpp"
+#include "nycdesk/transport/relay.hpp"
 #include "nycdesk/transport/session_tls.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 
@@ -51,6 +52,12 @@ struct HostConfig {
   // 收到并处理这么多条之后退出（0 = 不限）。联调脚本靠它让 host 自然结束。
   std::uint32_t max_messages{0};
   bool print_port{true};
+  // ---- W2.4：经中继接受会话 ----
+  // relay.configured() 时**不监听本地端口**，改为向中继拨号（票据前导），然后在这条
+  // 流上做服务端 TLS 握手。这样"这台机器没有可达地址"也能被控 —— 正是中继存在的理由。
+  // 票据一次性：中继会话断了就断了，重连要走信令重新申请授权。
+  transport::RelayEndpoint relay;
+
   // E2：非空时在会话主循环前强制 SRP-6a 配对，客户端必须持有同一 6 位配对码。
   // 空 = 保持原有「无认证」行为，旧脚本/长稳不受影响。
   std::string require_code;

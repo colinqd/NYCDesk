@@ -30,6 +30,7 @@
 #include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/relay_grant.hpp"
 #include "nycdesk/transport/session_tls.hpp"
 #include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
@@ -91,6 +92,8 @@ void PrintUsage() {
       "                         配合 --via-signaling 时改为向信令服务 lookup\n"
       "  --via-signaling <addr:port> 先向信令服务查找（TLS 1.3 + SPKI pin）再连宿主\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
+      "  --via-relay           不走直连：向信令申请中继授权，经中继与宿主建立会话\n"
+      "  --relay-wait-ms <n>   等中继授权的预算（默认 20000）\n"
       "  --identity-dir <dir>   设备身份密钥目录（默认 %%LOCALAPPDATA%%/NYCDesk/identity）\n"
       "  --peer-tls-pin <64 hex> 宿主会话证书 SPKI SHA-256（会话通道 TLS 1.3 的对端 pin；\n"
       "                         值与 host 启动时打印的 spki_pin= 相同）\n"
@@ -126,8 +129,11 @@ std::unique_ptr<Channel> DialChannel(const nycdesk::session::ClientConfig& confi
   const nycdesk::transport::Endpoint endpoint = config.endpoint;
   const std::uint32_t connect_timeout_ms = config.channel.connect_timeout_ms;
   const nycdesk::transport::SessionTlsConfig tls = config.tls;
-  auto dial = [endpoint, connect_timeout_ms, tls](nycdesk::transport::Socket** out) -> Status {
-    return nycdesk::transport::DialSession(endpoint, tls, connect_timeout_ms, out);
+  const nycdesk::transport::RelayEndpoint relay = config.relay;
+  // 与 RunClient 共用同一个「直连或中继」入口：这里单独写一份的后果是输入模式
+  // 忘了走中继（e2e 第一版就踩到了 —— 会话看起来通了，其实绕过了中继）。
+  auto dial = [endpoint, connect_timeout_ms, tls, relay](nycdesk::transport::Socket** out) -> Status {
+    return nycdesk::transport::DialSessionOrRelay(endpoint, relay, tls, connect_timeout_ms, out);
   };
   return nycdesk::transport::MakeMessageChannel(dial, config.channel, clock);
 }
@@ -672,6 +678,9 @@ int main(int argc, char** argv) {
   std::uint16_t signaling_port = 0;
   std::string tls_pin;
   std::string pair_code;
+  // --via-relay：拿到中继授权后经中继建会话（不直连候选地址）。
+  bool via_relay = false;
+  std::uint32_t relay_wait_ms = 20000;
   std::string identity_dir;
 
   for (int index = 1; index < argc; ++index) {
@@ -751,6 +760,14 @@ int main(int argc, char** argv) {
       tls_pin = argv[++index];
       continue;
     }
+    if (std::strcmp(flag, "--via-relay") == 0) {
+      via_relay = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--relay-wait-ms") == 0 && index + 1 < argc) {
+      relay_wait_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
     if (std::strcmp(flag, "--identity-dir") == 0 && index + 1 < argc) {
       identity_dir = argv[++index];
       // 空值必须报错，理由同 host：空串在身份模块里的语义是"用默认目录"。
@@ -824,6 +841,15 @@ int main(int argc, char** argv) {
     if (!nycdesk::IsOk(dialed)) {
       std::fprintf(stderr, "client: 连接信令服务失败（%s）\n", nycdesk::StatusName(dialed));
       return 1;
+    }
+    // 中继授权是推送语义（105 由服务器推给会话两端），一请求一回复的读循环收不到它。
+    // 泵一旦启动就是这条连接唯一的读者，之后所有 RPC 都改由泵分发回复。
+    if (via_relay) {
+      const nycdesk::Status pumped = client.StartPushPump();
+      if (!nycdesk::IsOk(pumped)) {
+        std::fprintf(stderr, "client: 信令入站泵启动失败（%s）\n", nycdesk::StatusName(pumped));
+        return 1;
+      }
     }
 
     nycdesk::protocol::SignalingLookup lookup{};
@@ -954,11 +980,33 @@ int main(int argc, char** argv) {
       std::printf("signaling_connect session=%s\n", connect_reply.session_id.c_str());
       std::fflush(stdout);
     }
+    if (via_relay) {
+      nycdesk::protocol::SignalingRelay request{};
+      request.session_id = connect.session_id;
+      nycdesk::protocol::SignalingRelay grant{};
+      const nycdesk::Status asked = client.RequestRelay(request, &grant, relay_wait_ms);
+      if (!nycdesk::IsOk(asked)) {
+        std::fprintf(stderr, "client: 申请中继授权失败（%s）\n", nycdesk::StatusName(asked));
+        return 1;
+      }
+      std::string grant_error;
+      const Status applied =
+          nycdesk::session::ApplyAndLogRelayGrant(grant, &config.relay, "viewer", &grant_error);
+      if (!IsOk(applied)) {
+        std::fprintf(stderr, "client: %s\n", grant_error.c_str());
+        return 1;
+      }
+    }
     client.Close();
   }
 
-  if (config.endpoint.port == 0) {
+  if (config.endpoint.port == 0 && !via_relay) {
     std::fprintf(stderr, "--port 必填（宿主启动时打印 port=<N>）\n");
+    return 2;
+  }
+  if (via_relay && signaling_host[0] == '\0') {
+    // 中继票据由信令服务签发：没有信令就没有授权，"直接连中继"这种组合不存在。
+    std::fprintf(stderr, "client: --via-relay 必须同时给 --via-signaling\n");
     return 2;
   }
   // 会话通道默认 TLS：没有 pin 就没有对端身份，宁可起不来也不静默退回明文。

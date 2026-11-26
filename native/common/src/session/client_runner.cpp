@@ -616,8 +616,11 @@ Status RunClient(const ClientConfig& config) {
   const transport::Endpoint endpoint = config.endpoint;
   const std::uint32_t connect_timeout_ms = config.channel.connect_timeout_ms;
   const transport::SessionTlsConfig tls = config.tls;
-  auto dial = [endpoint, connect_timeout_ms, tls](transport::Socket** out) -> Status {
-    return transport::DialSession(endpoint, tls, connect_timeout_ms, out);
+  const transport::RelayEndpoint relay = config.relay;
+  // 直连与中继在"谁先说话"上不同：中继要先过票据前导，配上了才轮到 TLS。
+  // 但两边的结果都是"一条已验身份的加密流"，所以后面一行代码都不用改。
+  auto dial = [endpoint, connect_timeout_ms, tls, relay](transport::Socket** out) -> Status {
+    return transport::DialSessionOrRelay(endpoint, relay, tls, connect_timeout_ms, out);
   };
   std::unique_ptr<Channel> channel = transport::MakeMessageChannel(dial, config.channel, clock);
 
