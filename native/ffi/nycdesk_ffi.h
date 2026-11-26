@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 3
+#define NYCDESK_FFI_VERSION_MINOR 4
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x00010003
+#define NYCDESK_FFI_ABI 0x00010004
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -53,8 +53,33 @@ extern "C" {
 #define NYCDESK_EVENT_DISCONNECTED 3
 #define NYCDESK_EVENT_FAILED 4
 #define NYCDESK_EVENT_TEXTURE_READY 5
-/* 帧已写入共享纹理，payload 为空；Dart 收到后让引擎 MarkTextureFrameAvailable。 */
+/* 帧已写入共享纹理（v1.4 起 payload = 8 字节：小端 uint32 帧宽、uint32 帧高）。
+   payload 指向实例内的固定缓冲，不是临时内存；只在下一次同实例事件前有效。 */
 #define NYCDESK_EVENT_FRAME_READY 6
+/* v1.4：帧没能写进共享纹理（尺寸/格式不支持、设备丢失等）。
+   payload = 12 字节：小端 int32 原因码（下表）+ uint32 帧宽 + uint32 帧高。
+   只在原因**变化**时发一次，成功落帧后原因清零，下一次失败会重新上报。 */
+#define NYCDESK_EVENT_FRAME_FAILED 7
+
+/* NYCDESK_EVENT_FRAME_FAILED 的原因码（与 win_media 的 FrameFailure 一一对应）。
+   为什么要区分：这几类失败对用户的意义完全不同 —— 尺寸/格式要换配置，
+   设备丢失只能重建设备，其它可以等下一帧。 */
+#define NYCDESK_FRAME_REASON_NONE 0
+#define NYCDESK_FRAME_REASON_FRAME_INVALID 1        /* 帧数据非法：空指针 / stride / size 不符 */
+#define NYCDESK_FRAME_REASON_SIZE_UNSUPPORTED 2     /* 宽高为 0 或超出 D3D11 纹理上限 */
+#define NYCDESK_FRAME_REASON_FORMAT_UNSUPPORTED 3   /* 像素格式不支持（RGBA8 等） */
+#define NYCDESK_FRAME_REASON_DEVICE_LOST 4          /* DXGI 设备丢失/重置 */
+#define NYCDESK_FRAME_REASON_OTHER 5                /* 其它（着色器、贴图创建失败等） */
+
+/* v1.4 帧状态快照。调用方先置 struct_size = sizeof(NycdeskFrameStatus)。 */
+typedef struct NycdeskFrameStatus {
+  uint32_t struct_size;
+  int32_t failure_reason;  /* 0 = 当前无失败，见 NYCDESK_FRAME_REASON_* */
+  uint32_t frame_width;    /* 最近一次成功落帧的真实尺寸；0 = 还没有落过帧 */
+  uint32_t frame_height;
+  uint32_t texture_width;  /* 当前共享纹理尺寸（texture_create/resize 的入参） */
+  uint32_t texture_height;
+} NycdeskFrameStatus;
 
 /* ------------------------------------------------------------------------- */
 /* 不透明句柄                                                                 */
@@ -100,9 +125,14 @@ NYCDESK_FFI_API int32_t nycdesk_set_event_callback(NycdeskInstance* instance,
                                                    NycdeskEventCallback callback, void* ctx);
 NYCDESK_FFI_API int32_t nycdesk_set_input_callback(NycdeskInstance* instance,
                                                    NycdeskInputCallback callback, void* ctx);
-/* 实例私有缓冲；下次同实例出错调用或 destroy 后失效；UTF-8、只读、不得 free。 */
+/* 线程私有缓冲的副本；本线程下次调用本函数或 destroy 后失效；UTF-8、只读、不得 free。 */
 NYCDESK_FFI_API const char* nycdesk_last_error(NycdeskInstance* instance);
 NYCDESK_FFI_API int32_t nycdesk_last_error_code(NycdeskInstance* instance);
+/* v1.4 帧状态快照（真实帧尺寸 / 纹理尺寸 / 帧级失败原因）。
+   为什么还要这个函数：FRAME_READY 的 payload 只在回调期间有效，而 Dart 的
+   NativeCallable.listener 是异步派发；异步消费者必须用这里取快照，不能去读 payload 指针。 */
+NYCDESK_FFI_API int32_t nycdesk_frame_status(NycdeskInstance* instance,
+                                             NycdeskFrameStatus* out);
 
 /* ------------------------------------------------------------------------- */
 /* §3.3 会话（复用 RunHost / RunClient，不在 FFI 里重写会话逻辑）               */
@@ -166,7 +196,9 @@ NYCDESK_FFI_API int32_t nycdesk_session_running(NycdeskInstance* instance);
 /* 成功返回纹理 token（>0，单调递增）；失败返回错误码（<0）。 */
 NYCDESK_FFI_API int64_t nycdesk_texture_create(NycdeskInstance* instance, int32_t width,
                                                int32_t height);
-/* NT 共享句柄；只在 create/resize 成功后有效，resize 后旧值失效。 */
+/* legacy DXGI 共享句柄（D3D11_RESOURCE_MISC_SHARED + IDXGIResource::GetSharedHandle，
+   不是 NT 句柄：ANGLE 只能用 OpenSharedResource 打开 legacy 句柄）；只在 create/resize
+   成功后有效，resize 后旧值失效。 */
 NYCDESK_FFI_API uint64_t nycdesk_texture_shared_handle(NycdeskInstance* instance);
 NYCDESK_FFI_API int32_t nycdesk_texture_resize(NycdeskInstance* instance, int32_t width,
                                                int32_t height);

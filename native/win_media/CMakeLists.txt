@@ -304,3 +304,15 @@ target_compile_definitions(nycdesk_ffi PRIVATE NYCDESK_FFI_BUILD)
 target_compile_options(nycdesk_ffi PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(nycdesk_ffi PRIVATE nycdesk_win_media nycdesk_common ws2_32 user32)
 set_target_properties(nycdesk_ffi PROPERTIES OUTPUT_NAME nycdesk_ffi)
+
+# ---------------------------------------------------------------------------
+# FFI v1.4 边界冒烟（帧尺寸贯通 / 帧级失败 / 实例销毁竞态）
+# ---------------------------------------------------------------------------
+# 链接导入库而不是 LoadLibrary：这样「Dart 绑定的符号是否真的导出」在链接期就被检查到。
+# 依赖 nycdesk_ffi 保证 DLL 与 exe 同目录（ctest 的 cwd 是 build/win_media）。
+add_executable(ffi_smoke_test tests/ffi_smoke_test.cpp)
+target_include_directories(ffi_smoke_test PRIVATE ${NYCDESK_FFI_DIR})
+target_compile_options(ffi_smoke_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(ffi_smoke_test PRIVATE nycdesk_ffi)
+add_dependencies(ffi_smoke_test nycdesk_ffi)
+add_test(NAME ffi_smoke COMMAND ffi_smoke_test)

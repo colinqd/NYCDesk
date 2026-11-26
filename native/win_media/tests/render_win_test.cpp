@@ -11,8 +11,10 @@
 
 #include "win_internal.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "nycdesk/media/color_convert.hpp"
@@ -37,20 +39,26 @@ using nycdesk::media::RenderTarget;
 using nycdesk::media::SsimY;
 using nycdesk::media::VideoRenderer;
 using nycdesk::media::YPlaneQuality;
+using nycdesk::media::win::FrameFailure;
 using nycdesk::media::win::ReadRendererBgraForTest;
+using nycdesk::media::win::RendererLastFrameFailure;
 using nycdesk::media::win::RendererSharedHandleForTest;
 using nycdesk::media::win::SetRendererFrameReadyCallback;
 
 struct FrameReadyState {
   int calls = 0;
   std::int64_t texture_id = -1;
+  std::uint16_t width = 0;
+  std::uint16_t height = 0;
 };
 
-void OnFrameReady(void* ctx, std::int64_t texture_id) {
+void OnFrameReady(void* ctx, std::int64_t texture_id, std::uint16_t width, std::uint16_t height) {
   auto* state = static_cast<FrameReadyState*>(ctx);
   if (state != nullptr) {
     ++state->calls;
     state->texture_id = texture_id;
+    state->width = width;
+    state->height = height;
   }
 }
 
@@ -297,6 +305,165 @@ int main() {
 
       frame_renderer->Shutdown();
       DestroyRendererForTexture(raw);
+    }
+  }
+
+  // 10) 0.2 桌面 1080p 黑屏：帧比纹理大时必须**缩进**纹理并落帧，而不是拒帧。
+  //     这是「1920×1080 远端 + 1280×720 纹理」的最小复现（真实路径上纹理就是 1280×720）。
+  {
+    void* raw = CreateRendererForTexture(1234);
+    CHECK(raw != nullptr);
+    if (raw != nullptr) {
+      auto* big_renderer = static_cast<VideoRenderer*>(raw);
+      RenderTarget big_target{};
+      big_target.native_handle = 1234;
+      big_target.width = 1280;
+      big_target.height = 720;
+      CHECK(IsOk(big_renderer->Init(big_target)));
+
+      FrameReadyState ready;
+      SetRendererFrameReadyCallback(raw, OnFrameReady, &ready);
+
+      std::vector<std::uint8_t> big_bgra;
+      std::vector<std::uint8_t> big_nv12;
+      Nv12Layout big_layout{};
+      MakePatternBgra(1920, 1080, 3, &big_bgra);
+      MakeNv12(big_bgra, 1920, 1080, &big_nv12, &big_layout);
+      FrameBuffer frame = MakeFrame(&big_nv12, 1920, 1080, big_layout.y_stride, PixelFmt::NV12);
+      const Status over_sized = big_renderer->Present(frame);
+      if (!IsOk(over_sized)) {
+        std::printf("1920x1080 into 1280x720 present = %s\n", StatusName(over_sized));
+      }
+      CHECK(IsOk(over_sized));
+      // 帧就绪必须带回**真实帧**尺寸（0.3 的事实源），而不是纹理尺寸。
+      CHECK(ready.calls == 1);
+      CHECK(ready.width == 1920 && ready.height == 1080);
+
+      // 画面必须真的有内容：16:9 帧内缩进 16:9 纹理，整张纹理都被覆盖。
+      std::vector<std::uint8_t> back;
+      std::uint32_t back_w = 0;
+      std::uint32_t back_h = 0;
+      std::uint32_t back_stride = 0;
+      CHECK(IsOk(ReadRendererBgraForTest(big_renderer, &back, &back_w, &back_h, &back_stride)));
+      CHECK(back_w == 1280 && back_h == 720);
+      std::size_t lit = 0;
+      for (std::size_t i = 0; i + 3 < back.size(); i += 4) {
+        if (back[i] != 0 || back[i + 1] != 0 || back[i + 2] != 0) {
+          ++lit;
+        }
+      }
+      const double lit_ratio = static_cast<double>(lit) / (1280.0 * 720.0);
+      std::printf("1080p into 720p: lit_ratio=%.4f\n", lit_ratio);
+      CHECK(lit_ratio > 0.95);
+
+      // 16:10 的帧落进 16:9 纹理：左右黑边对称，且黑边真的是黑（不是上一帧残留）。
+      std::vector<std::uint8_t> tall_bgra;
+      std::vector<std::uint8_t> tall_nv12;
+      Nv12Layout tall_layout{};
+      MakePatternBgra(1200, 750, 5, &tall_bgra);  // 1.6 的宽高比
+      MakeNv12(tall_bgra, 1200, 750, &tall_nv12, &tall_layout);
+      FrameBuffer tall = MakeFrame(&tall_nv12, 1200, 750, tall_layout.y_stride, PixelFmt::NV12);
+      CHECK(IsOk(big_renderer->Present(tall)));
+      CHECK(ready.calls == 2);
+      CHECK(ready.width == 1200 && ready.height == 750);
+      CHECK(IsOk(ReadRendererBgraForTest(big_renderer, &back, &back_w, &back_h, &back_stride)));
+      // 1200×750 内缩进 1280×720：高度铺满 720，宽度 = 720×1.6 = 1152，左右各 64 像素黑边。
+      const auto row_is_black = [&back, back_stride](std::uint32_t y, std::uint32_t x0,
+                                                    std::uint32_t x1) {
+        for (std::uint32_t x = x0; x < x1; ++x) {
+          const std::uint8_t* px = back.data() + static_cast<std::size_t>(y) * back_stride + x * 4u;
+          if (px[0] != 0 || px[1] != 0 || px[2] != 0) {
+            return false;
+          }
+        }
+        return true;
+      };
+      CHECK(row_is_black(360, 0, 48));
+      CHECK(row_is_black(360, 1232, 1280));
+
+      big_renderer->Shutdown();
+      DestroyRendererForTexture(raw);
+    }
+  }
+
+  // 11) 0.2 失败原因码：帧级失败必须能区分「格式不支持」「帧数据非法」「尺寸不支持」，
+  //     否则 UI 只能说「黑屏」而说不出为什么。
+  {
+    void* raw = CreateRendererForTexture(4321);
+    CHECK(raw != nullptr);
+    if (raw != nullptr) {
+      auto* reason_renderer = static_cast<VideoRenderer*>(raw);
+      RenderTarget reason_target{};
+      reason_target.width = 64;
+      reason_target.height = 64;
+      CHECK(IsOk(reason_renderer->Init(reason_target)));
+      CHECK(RendererLastFrameFailure(raw) == static_cast<std::int32_t>(FrameFailure::kNone));
+
+      std::vector<std::uint8_t> rgba(64u * 64u * 4u, 0x40u);
+      FrameBuffer rgba_frame = MakeFrame(&rgba, 64, 64, 64u * 4u, PixelFmt::RGBA8);
+      CHECK(reason_renderer->Present(rgba_frame) == Status::NotSupported);
+      CHECK(RendererLastFrameFailure(raw) ==
+            static_cast<std::int32_t>(FrameFailure::kFormatUnsupported));
+
+      std::vector<std::uint8_t> short_bytes(64u, 0);
+      FrameBuffer short_frame = MakeFrame(&short_bytes, 64, 64, 64u * 4u, PixelFmt::BGRA8);
+      CHECK(reason_renderer->Present(short_frame) == Status::InvalidArgument);
+      CHECK(RendererLastFrameFailure(raw) == static_cast<std::int32_t>(FrameFailure::kFrameInvalid));
+
+      // 成功落帧后原因回到 None：否则 UI 会永远停在旧的失败提示上。
+      std::vector<std::uint8_t> ok_bgra(64u * 64u * 4u, 0x40u);
+      FrameBuffer ok_frame = MakeFrame(&ok_bgra, 64, 64, 64u * 4u, PixelFmt::BGRA8);
+      CHECK(IsOk(reason_renderer->Present(ok_frame)));
+      CHECK(RendererLastFrameFailure(raw) == static_cast<std::int32_t>(FrameFailure::kNone));
+
+      // 超出 D3D11 纹理上限的帧不再被「静默拒帧」，而是明确归到尺寸不支持。
+      std::vector<std::uint8_t> huge(8, 0);
+      FrameBuffer huge_frame = MakeFrame(&huge, 20000, 240, 20000, PixelFmt::NV12);
+      CHECK(reason_renderer->Present(huge_frame) == Status::InvalidArgument);
+      CHECK(RendererLastFrameFailure(raw) ==
+            static_cast<std::int32_t>(FrameFailure::kSizeUnsupported));
+
+      reason_renderer->Shutdown();
+      DestroyRendererForTexture(raw);
+    }
+  }
+
+  // 12) 0.7 并发：解码线程持续落帧，同时 UI 线程反复改窗口尺寸（Resize 会重建共享纹理、
+  //     CloseHandle 旧句柄）。没有渲染器内部那把锁时，这条路径是「Map/Draw 与
+  //     ReleaseTargets 并发」，表现是 DXGI_ERROR_INVALID_CALL 或 0xC0000005。
+  {
+    void* raw = CreateRendererForTexture(777);
+    CHECK(raw != nullptr);
+    if (raw != nullptr) {
+      auto* shared_renderer = static_cast<VideoRenderer*>(raw);
+      RenderTarget shared_target{};
+      shared_target.width = 320;
+      shared_target.height = 240;
+      CHECK(IsOk(shared_renderer->Init(shared_target)));
+
+      std::atomic<bool> stop{false};
+      std::thread presenter([shared_renderer, &stop]() {
+        std::vector<std::uint8_t> bgra;
+        std::vector<std::uint8_t> nv12;
+        Nv12Layout layout{};
+        MakePatternBgra(320, 240, 1, &bgra);
+        MakeNv12(bgra, 320, 240, &nv12, &layout);
+        while (!stop.load()) {
+          FrameBuffer frame = MakeFrame(&nv12, 320, 240, layout.y_stride, PixelFmt::NV12);
+          (void)shared_renderer->Present(frame);
+        }
+      });
+      for (int i = 0; i < 100; ++i) {
+        const std::uint16_t w = static_cast<std::uint16_t>(320 + (i % 5) * 32);
+        const std::uint16_t h = static_cast<std::uint16_t>(240 + (i % 3) * 24);
+        (void)shared_renderer->Resize(w, h);
+      }
+      stop.store(true);
+      presenter.join();
+
+      shared_renderer->Shutdown();
+      DestroyRendererForTexture(raw);
+      CHECK(true);  // 走到这里就说明没有崩溃、没有死锁
     }
   }
 

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 
@@ -100,6 +102,60 @@ class PairingCancelled extends PairingResult {
   const PairingCancelled();
 }
 
+/// 会话进行中的实时状态。
+///
+/// 为什么配对成功之后还需要它：`SessionSummary` 是配对那一刻的快照，而远端的分辨率
+/// 只有收到首帧才知道，纹理也要随之重建（重建后引擎纹理 id 会变）。这些变化只能走
+/// 实时通道，否则会话页永远拿 1280×720 的比例与一个已经失效的纹理 id。
+@immutable
+class SessionLiveState {
+  const SessionLiveState({
+    this.textureId,
+    this.remoteWidth,
+    this.remoteHeight,
+    this.frameError,
+  });
+
+  /// 当前的引擎纹理 id（resize 后重新注册会变）；null 表示沿用配对时的值。
+  final int? textureId;
+
+  /// 远端真实帧尺寸（来自 DLL 的 FRAME_READY）；null 表示还没收到帧。
+  final int? remoteWidth;
+  final int? remoteHeight;
+
+  /// 帧级失败原因文案；null 表示画面正常（或还没收到失败）。
+  final String? frameError;
+
+  SessionLiveState copyWith({
+    int? textureId,
+    int? remoteWidth,
+    int? remoteHeight,
+    String? frameError,
+    bool clearFrameError = false,
+  }) {
+    return SessionLiveState(
+      textureId: textureId ?? this.textureId,
+      remoteWidth: remoteWidth ?? this.remoteWidth,
+      remoteHeight: remoteHeight ?? this.remoteHeight,
+      frameError: clearFrameError ? null : (frameError ?? this.frameError),
+    );
+  }
+}
+
+/// 恒定不变的实时状态（预览/测试网关用），不分配、不通知。
+class _StaticLiveState extends ValueListenable<SessionLiveState> {
+  const _StaticLiveState();
+
+  @override
+  SessionLiveState get value => const SessionLiveState();
+
+  @override
+  void addListener(VoidCallback listener) {}
+
+  @override
+  void removeListener(VoidCallback listener) {}
+}
+
 /// 配对网关。生产实现是 `FfiPairingGateway`；预览/未接入实现保留给测试与降级。
 abstract class PairingGateway {
   const PairingGateway();
@@ -114,6 +170,10 @@ abstract class PairingGateway {
 
   /// 主控端输入注入（v1.3 常驻会话）；默认不支持，生产网关覆写为转发到 native。
   int sendInput(DesktopInputEvent event) => nycdeskErrUnsupported;
+
+  /// 会话进行中的实时状态（远端帧尺寸 / 引擎纹理 id / 帧级失败）。
+  /// 默认恒定不变：预览与测试网关不需要真实帧反馈。
+  ValueListenable<SessionLiveState> get liveState => const _StaticLiveState();
 
   /// 主控端文本注入（v1.4 `session.text`）；默认不支持。
   ///

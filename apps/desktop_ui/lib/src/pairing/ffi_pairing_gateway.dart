@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 import '../../native/ffi_error_map.dart';
@@ -45,8 +47,27 @@ class FfiPairingGateway implements PairingGateway {
   /// 已注册到引擎的纹理 id；disconnect 时先注销再释放 native 纹理。
   int? _engineTextureId;
 
+  /// DLL 返回的纹理 token（重建引擎纹理时 register 需要它，token 本身不变）。
+  int _lastTextureToken = 0;
+
   /// 帧就绪订阅：DLL 每写完一帧就通知引擎重绘该纹理。
-  StreamSubscription<void>? _frameSubscription;
+  StreamSubscription<DesktopFrame>? _frameSubscription;
+  StreamSubscription<DesktopFrameFailure>? _frameFailureSubscription;
+
+  /// 会话实时状态（远端帧尺寸 / 引擎纹理 id / 帧级失败）。
+  final ValueNotifier<SessionLiveState> _live =
+      ValueNotifier<SessionLiveState>(const SessionLiveState());
+
+  @override
+  ValueListenable<SessionLiveState> get liveState => _live;
+
+  /// 已知的真实帧尺寸；null = 还没收到帧。与纹理尺寸分开记：两者的差值就必须触发重建。
+  int? _frameWidth;
+  int? _frameHeight;
+
+  /// 纹理尺寸变化是串行的：重建期间再来的帧只记最新一次，避免并发 unregister/register。
+  bool _resizing = false;
+  ({int width, int height})? _pendingResize;
 
   @override
   Future<PairingResult> pair(PairingRequest request) async {
@@ -120,6 +141,7 @@ class FfiPairingGateway implements PairingGateway {
       height: textureHeight,
     );
     final bool hasTexture = token > 0;
+    _lastTextureToken = hasTexture ? token : 0;
 
     // 引擎注册：把 DLL 的共享 NT 句柄交给 windows/runner 打开为 D3D11 纹理，
     // 成功后 Texture(textureId:) 必须用引擎 id，而不是 DLL 的 token。
@@ -136,13 +158,12 @@ class FfiPairingGateway implements PairingGateway {
         if (engineId != null && engineId > 0) {
           native.setTextureEngineId(engineId);
           _engineTextureId = engineId;
-          // 帧就绪 → 让 runner 调 MarkTextureFrameAvailable；无 payload，
-          // 同一实例只有一个纹理，直接带上刚拿到的引擎 id。
+          // 帧就绪 → 让 runner 调 MarkTextureFrameAvailable，并在帧尺寸变化时重建纹理。
+          // 同一实例只有一个纹理，所以直接带上刚拿到的引擎 id（重建后会更新它）。
           _frameSubscription?.cancel();
-          final int registeredId = engineId;
-          _frameSubscription = native.frameReadyEvents.listen((_) {
-            unawaited(textureRegistrar.markFrame(registeredId));
-          });
+          _frameSubscription = native.frameReadyEvents.listen(_onFrameReady);
+          _frameFailureSubscription?.cancel();
+          _frameFailureSubscription = native.frameFailures.listen(_onFrameFailure);
         } else {
           engineId = null;
         }
@@ -165,13 +186,100 @@ class FfiPairingGateway implements PairingGateway {
         textureRegistered: registered,
         sessionRunning: native.sessionRunning,
         persistent: persistentSession,
-        // 画面比例取纹理缓冲区尺寸：纹理就是远端帧的落地尺寸，它的宽高比
-        // 就是用户真正看到的画面比例。远端若按别的分辨率编码，帧已被缩放到
-        // 这个缓冲区，比例仍一致。
-        remoteWidth: hasTexture ? textureWidth : null,
-        remoteHeight: hasTexture ? textureHeight : null,
+        // 已知真实帧尺寸就用它；还没收到帧时退回纹理尺寸（比例可能是猜的，
+        // 收到首帧后 _onFrameReady 会立刻用真实尺寸覆盖并重建纹理）。
+        remoteWidth: _frameWidth ?? (hasTexture ? textureWidth : null),
+        remoteHeight: _frameHeight ?? (hasTexture ? textureHeight : null),
       ),
     );
+  }
+
+  void _onFrameReady(DesktopFrame frame) {
+    final int? engineId = _engineTextureId;
+    if (engineId != null) {
+      unawaited(textureRegistrar.markFrame(engineId));
+    }
+    if (frame.width <= 0 || frame.height <= 0) {
+      return;
+    }
+    // 画面恢复了：先把失败提示清掉，再决定要不要重建纹理。
+    if (_live.value.frameError != null) {
+      _live.value = _live.value.copyWith(clearFrameError: true);
+    }
+    if (frame.width == _frameWidth && frame.height == _frameHeight) {
+      return;
+    }
+    _frameWidth = frame.width;
+    _frameHeight = frame.height;
+    unawaited(_resizeToFrame(frame.width, frame.height));
+  }
+
+  void _onFrameFailure(DesktopFrameFailure failure) {
+    _live.value = _live.value.copyWith(frameError: failure.message);
+  }
+
+  /// 按真实帧尺寸重建纹理并重新注册引擎纹理。
+  ///
+  /// 顺序不能换：引擎纹理绑的是**共享句柄**，`resizeTexture` 会 CloseHandle 旧句柄，
+  /// 所以必须先 unregister 再 resize 再 register（docs/desktop-ffi-v1.md §7）。
+  /// 重建期间 DLL 侧仍在落帧；渲染器按「等比内缩」把帧放进旧尺寸纹理，画面不会断，
+  /// 只是短暂有一点黑边 —— 这比丢掉这段时间的帧好。
+  Future<void> _resizeToFrame(int width, int height) async {
+    if (_engineTextureId == null) {
+      return; // 没注册过引擎纹理：没有可失效的句柄，留着让外层按 token 降级显示
+    }
+    if (_resizing) {
+      _pendingResize = (width: width, height: height);
+      return;
+    }
+    _resizing = true;
+    final int generation = _attempt;
+    try {
+      final int? oldEngineId = _engineTextureId;
+      _engineTextureId = null;
+      if (oldEngineId != null) {
+        await textureRegistrar.unregister(oldEngineId);
+      }
+      if (generation != _attempt) {
+        return;
+      }
+      final int rc = native.resizeTexture(width: width, height: height);
+      if (rc != nycdeskOk) {
+        _live.value = _live.value.copyWith(
+          frameError: '远端画面无法显示：纹理重建失败（错误码 $rc）',
+        );
+        return;
+      }
+      final int sharedHandle = native.textureSharedHandle;
+      final int? engineId = sharedHandle == 0
+          ? null
+          : await textureRegistrar.register(
+              token: _lastTextureToken,
+              sharedHandle: sharedHandle,
+              width: width,
+              height: height,
+            );
+      if (generation != _attempt) {
+        return;
+      }
+      if (engineId != null && engineId > 0) {
+        native.setTextureEngineId(engineId);
+        _engineTextureId = engineId;
+      }
+      _live.value = SessionLiveState(
+        textureId: engineId ?? _live.value.textureId,
+        remoteWidth: width,
+        remoteHeight: height,
+        frameError: _live.value.frameError,
+      );
+    } finally {
+      _resizing = false;
+      final ({int width, int height})? pending = _pendingResize;
+      _pendingResize = null;
+      if (pending != null && (pending.width != width || pending.height != height)) {
+        unawaited(_resizeToFrame(pending.width, pending.height));
+      }
+    }
   }
 
   @override
@@ -183,6 +291,11 @@ class FfiPairingGateway implements PairingGateway {
     // 先停帧通知，避免对已释放纹理调用 markFrame。
     await _frameSubscription?.cancel();
     _frameSubscription = null;
+    await _frameFailureSubscription?.cancel();
+    _frameFailureSubscription = null;
+    _frameWidth = null;
+    _frameHeight = null;
+    _live.value = const SessionLiveState();
     // 先注销引擎纹理，再让 DLL 关闭共享句柄，避免引擎仍持有失效 handle。
     final int? engineId = _engineTextureId;
     _engineTextureId = null;

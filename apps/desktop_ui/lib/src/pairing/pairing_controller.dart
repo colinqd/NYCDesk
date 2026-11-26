@@ -40,6 +40,11 @@ class PairingController extends ChangeNotifier {
   String? _codeError;
   int _generation = 0;
 
+  /// 当前会话的实时状态（远端帧尺寸 / 引擎纹理 id / 帧级失败）。
+  /// null 表示还没连上，或落在不提供实时状态的网关（预览/测试）。
+  SessionLiveState? _live;
+  PairingGateway? _liveSource;
+
   String get host => _host;
   String get port => _port;
   String get code => _code;
@@ -52,6 +57,16 @@ class PairingController extends ChangeNotifier {
   String? get portError => _portError;
   String? get codeError => _codeError;
   bool get busy => _phase == PairingPhase.connecting;
+
+  /// 会话页的实时状态；null 表示没有（预览/测试网关）。
+  SessionLiveState? get live => _live;
+
+  /// 远端真实分辨率（收到首帧后才有）。
+  int? get remoteWidth => _live?.remoteWidth;
+  int? get remoteHeight => _live?.remoteHeight;
+
+  /// 帧级失败原因文案；null = 画面正常。
+  String? get frameError => _live?.frameError;
 
   /// 会话页输入板入口：只转发给当前网关，控制器不碰 FFI。
   int sendInput(DesktopInputEvent event) => (_activeGateway ?? gateway).sendInput(event);
@@ -135,6 +150,25 @@ class PairingController extends ChangeNotifier {
     return _run(gateway);
   }
 
+  void _bindLive(PairingGateway source) {
+    _unbindLive();
+    _liveSource = source;
+    // 先读当前值再订阅：网关可能在配对期间就已经收到首帧。
+    _live = source.liveState.value;
+    source.liveState.addListener(_onLiveChanged);
+  }
+
+  void _unbindLive() {
+    _liveSource?.liveState.removeListener(_onLiveChanged);
+    _liveSource = null;
+    _live = null;
+  }
+
+  void _onLiveChanged() {
+    _live = _liveSource?.liveState.value;
+    notifyListeners();
+  }
+
   void cancel() {
     if (!busy) {
       return;
@@ -142,12 +176,14 @@ class PairingController extends ChangeNotifier {
     _generation++;
     _phase = PairingPhase.idle;
     _failureKind = PairingFailureKind.none;
+    _unbindLive();
     unawaited(_activeGateway?.disconnect() ?? Future<void>.value());
     notifyListeners();
   }
 
   void disconnect() {
     _generation++;
+    _unbindLive();
     _session = null;
     _errorWire = null;
     _failureKind = PairingFailureKind.none;
@@ -195,11 +231,13 @@ class PairingController extends ChangeNotifier {
         _session = session;
         _phase = PairingPhase.connected;
         _failureKind = PairingFailureKind.none;
+        _bindLive(selected);
       case PairingFailure(wire: final String wire):
         _errorWire = wire;
         _phase = PairingPhase.failed;
         _failureKind = PairingFailureKind.wire;
       case PairingTimeout():
+        _unbindLive();
         _phase = PairingPhase.failed;
         _failureKind = PairingFailureKind.timeout;
         // 原生会话线程仍可能在跑；释放纹理并请求断开，避免超时后残留资源。
@@ -209,5 +247,12 @@ class PairingController extends ChangeNotifier {
         _failureKind = PairingFailureKind.none;
     }
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    // 不摘监听会让网关的 ValueNotifier 留着一个已销毁的 controller 回调。
+    _unbindLive();
+    super.dispose();
   }
 }

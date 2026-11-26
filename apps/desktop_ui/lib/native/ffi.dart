@@ -16,8 +16,8 @@ import 'package:ffi/ffi.dart';
 
 /// ABI 主版本；Dart 侧只比较 major。
 const int kNycdeskFfiVersionMajor = 1;
-// v1.3：新增 nycdesk_send_input（主控端运行时输入注入）；只比较 major。
-const int kNycdeskFfiAbi = 0x00010003;
+// v1.4：FRAME_READY 携带真实帧宽高 + FRAME_FAILED + nycdesk_frame_status；只比较 major。
+const int kNycdeskFfiAbi = 0x00010004;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -40,6 +40,15 @@ const int nycdeskEventDisconnected = 3;
 const int nycdeskEventFailed = 4;
 const int nycdeskEventTextureReady = 5;
 const int nycdeskEventFrameReady = 6;
+const int nycdeskEventFrameFailed = 7;
+
+// 帧级失败原因（与 nycdesk_ffi.h 的 NYCDESK_FRAME_REASON_* 同值）。
+const int nycdeskFrameReasonNone = 0;
+const int nycdeskFrameReasonInvalid = 1;
+const int nycdeskFrameReasonSizeUnsupported = 2;
+const int nycdeskFrameReasonFormatUnsupported = 3;
+const int nycdeskFrameReasonDeviceLost = 4;
+const int nycdeskFrameReasonOther = 5;
 
 /// 本地输入事件（C 结构布局一致；只由 DLL 填、Dart 只读）。
 final class NycdeskInputEvent extends Struct {
@@ -82,6 +91,34 @@ final class NycdeskInputEvent extends Struct {
       'button: $button, down: $down, wheel: $wheel, scan: $scanCode, '
       'modifiers: $modifiers, t: $timestampUs)';
 }
+
+/// v1.4 帧状态快照（`nycdesk_frame_status` 的 out 参数）。
+///
+/// 为什么要这个结构体而不是直接读事件 payload：回调是 `NativeCallable.listener`，
+/// 在 isolate 上**异步**执行，payload 指针在回调真正执行时早已失效。异步消费者只
+/// 能用这里取标量快照（docs/desktop-ffi-v1.md §2.1）。
+final class NycdeskFrameStatus extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Int32()
+  external int failureReason;
+
+  @Uint32()
+  external int frameWidth;
+
+  @Uint32()
+  external int frameHeight;
+
+  @Uint32()
+  external int textureWidth;
+
+  @Uint32()
+  external int textureHeight;
+}
+
+typedef _FrameStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskFrameStatus>);
+typedef _FrameStatusDart = int Function(Pointer<Void>, Pointer<NycdeskFrameStatus>);
 
 typedef EventCallbackNative = Void Function(
     Pointer<Void> ctx, Int32 kind, Pointer<Uint8> payload, Uint32 len);
@@ -174,6 +211,28 @@ typedef _RendererUint64Dart = int Function(Pointer<Void>);
 typedef _RendererInt32Native = Int32 Function(Pointer<Void>, Int32, Int32);
 typedef _RendererInt32Dart = int Function(Pointer<Void>, int, int);
 
+/// `NycdeskFrameStatus` 的 Dart 视图（纯值，不持指针）。
+class FrameStatusSnapshot {
+  const FrameStatusSnapshot({
+    required this.failureReason,
+    required this.frameWidth,
+    required this.frameHeight,
+    required this.textureWidth,
+    required this.textureHeight,
+  });
+
+  /// 0 = 无失败；其余见 nycdeskFrameReason*。
+  final int failureReason;
+
+  /// 最近一次成功落帧的真实尺寸；0 表示还没有落过帧。
+  final int frameWidth;
+  final int frameHeight;
+
+  /// 当前共享纹理尺寸（texture_create/resize 的入参）。
+  final int textureWidth;
+  final int textureHeight;
+}
+
 /// 一层 Dart 类，方法名与 C 函数一一对应（去掉 `nycdesk_` 前缀）。
 class NycdeskFfi {
   NycdeskFfi(DynamicLibrary library) : _library = library {
@@ -213,6 +272,8 @@ class NycdeskFfi {
   _SendInputDart? _sendInput;
   // v1.4 新增；缺失时降级为 unsupported（老 DLL 没有文本通道）。
   _SendTextDart? _sendText;
+  // v1.4 新增；缺失时降级为「拿不到帧状态」（老 DLL 的 FRAME_READY 无尺寸）。
+  _FrameStatusDart? _frameStatus;
   late final _RendererCreateDart _rendererCreate;
   late final _VoidInstanceDart _rendererDestroy;
   late final _RendererCreateForTextureDart _rendererCreateForTexture;
@@ -295,6 +356,12 @@ class NycdeskFfi {
           .lookupFunction<_SendTextNative, _SendTextDart>('nycdesk_send_text');
     } on Object {
       _sendText = null;
+    }
+    try {
+      _frameStatus = _library.lookupFunction<_FrameStatusNative, _FrameStatusDart>(
+          'nycdesk_frame_status');
+    } on Object {
+      _frameStatus = null;
     }
     _rendererCreate = _library
         .lookupFunction<_RendererCreateNative, _RendererCreateDart>(
@@ -445,6 +512,31 @@ class NycdeskFfi {
     }
     return bind(instance, kind, xNorm, yNorm, dx, dy, button, down ? 1 : 0, wheel, scanCode,
         modifiers);
+  }
+
+  /// 帧状态快照（真实帧尺寸 / 纹理尺寸 / 帧级失败原因）。
+  ///
+  /// 返回 null 表示老 DLL 没有这个函数（调用方按「尺寸未知」降级）。
+  FrameStatusSnapshot? frameStatus(Pointer<Void> instance) {
+    final _FrameStatusDart? bind = _frameStatus;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskFrameStatus> out = arena<NycdeskFrameStatus>();
+      out.ref.structSize = sizeOf<NycdeskFrameStatus>();
+      final int rc = bind(instance, out);
+      if (rc != nycdeskOk) {
+        return null;
+      }
+      return FrameStatusSnapshot(
+        failureReason: out.ref.failureReason,
+        frameWidth: out.ref.frameWidth,
+        frameHeight: out.ref.frameHeight,
+        textureWidth: out.ref.textureWidth,
+        textureHeight: out.ref.textureHeight,
+      );
+    });
   }
 
   Pointer<Void> rendererCreate() => _rendererCreate();

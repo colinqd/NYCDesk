@@ -22,12 +22,17 @@ class SessionShellPage extends StatelessWidget {
     super.key,
     required this.session,
     required this.onDisconnect,
+    this.live,
     this.onInput,
     this.onText,
     this.modifierState,
   });
 
   final SessionSummary session;
+
+  /// 会话进行中的实时状态；null 时全部退回 [session] 的快照值（预览/测试）。
+  final SessionLiveState? live;
+
   final VoidCallback onDisconnect;
 
   /// 主控端输入注入回调；null（模拟会话/测试）时输入板显示但禁用。
@@ -117,10 +122,11 @@ class SessionShellPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 SessionVideoDock(
-                  textureId: session.textureId,
-                  textureRegistered: session.textureRegistered,
-                  remoteWidth: session.remoteWidth,
-                  remoteHeight: session.remoteHeight,
+                  textureId: _textureId,
+                  textureRegistered: _textureRegistered,
+                  remoteWidth: _remoteWidth,
+                  remoteHeight: _remoteHeight,
+                  frameError: live?.frameError,
                   onInput: inputEnabled ? onInput : null,
                 ),
                 const SizedBox(height: 16),
@@ -182,11 +188,22 @@ class SessionShellPage extends StatelessWidget {
     );
   }
 
+  // 实时状态优先：纹理在收到真实帧尺寸后会重建，重建后引擎纹理 id 会变，
+  // 继续用 session.textureId 会让 Texture 挂在一个已注销的 id 上（黑屏）。
+  int? get _textureId => live?.textureId ?? session.textureId;
+
+  bool get _textureRegistered =>
+      (live?.textureId != null && live!.textureId! > 0) || session.textureRegistered;
+
+  int? get _remoteWidth => live?.remoteWidth ?? session.remoteWidth;
+
+  int? get _remoteHeight => live?.remoteHeight ?? session.remoteHeight;
+
   String _textureSummary() {
     if (!session.nativeBacked) {
       return '';
     }
-    final int? id = session.textureId;
+    final int? id = _textureId;
     return id == null ? ' · FFI 纹理未创建' : ' · FFI 纹理 #$id';
   }
 }
@@ -375,11 +392,15 @@ class SessionVideoDock extends StatelessWidget {
     required this.textureRegistered,
     this.remoteWidth,
     this.remoteHeight,
+    this.frameError,
     this.onInput,
   });
 
   final int? textureId;
   final bool textureRegistered;
+
+  /// 帧级失败原因（DLL 的 FRAME_FAILED）；非 null 时画面上直接给原因，而不是留一块黑。
+  final String? frameError;
 
   /// 远端画面实际分辨率；未知时为 null，比例退回 16:9。
   final int? remoteWidth;
@@ -422,7 +443,13 @@ class SessionVideoDock extends StatelessWidget {
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(12),
-                child: _buildSurface(theme, available, boxHeight, aspect),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    _buildSurface(theme, available, boxHeight, aspect),
+                    if (frameError != null) _buildFrameError(theme),
+                  ],
+                ),
               ),
             ),
           ),
@@ -469,6 +496,32 @@ class SessionVideoDock extends StatelessWidget {
       fit: fit,
       onInput: emit,
       child: content,
+    );
+  }
+
+  /// 帧级失败横幅：盖在画面上而不是替换画面 —— 下一帧成功时它会自己消失，
+  /// 不需要重建整页（DLL 只在「原因变化」时上报，成功落帧即清零）。
+  Widget _buildFrameError(ThemeData theme) {
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: Container(
+        key: const Key('sessionFrameError'),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        color: theme.colorScheme.errorContainer.withValues(alpha: 0.92),
+        child: Row(
+          children: <Widget>[
+            Icon(Icons.videocam_off, size: 18, color: theme.colorScheme.onErrorContainer),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                frameError!,
+                style: TextStyle(color: theme.colorScheme.onErrorContainer, fontSize: 13),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
