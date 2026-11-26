@@ -265,7 +265,7 @@ func runVector(args []string) int {
 		return exitUsage
 	}
 	endpoint := `{"host":"signal.aisvr.asia","port":3000,` +
-		`"pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]`
+		`"pins":["3333333333333333333333333333333333333333333333333333333333333333"]`
 	if *withSessionPin {
 		endpoint += `,"session_pins":["1111111111111111111111111111111111111111111111111111111111111111"]`
 	}

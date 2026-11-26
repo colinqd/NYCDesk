@@ -200,19 +200,25 @@ resolveConfigLayer(now):
 **没有"无配置就用某个局域网地址"的兜底。** 三层都没有可用端点时，正确行为是**明确报错**
 （`no endpoint`），而不是连一个谁也说不清的地址。
 
+> **W1.5 起：这一节只管地址。** `pins` / `session_pins` 不再从这三层取，
+> 而是只来自一份验签通过的 manifest（`docs/pin-manifest.md` §10）。内置默认层
+> 因此变成"只有 host/port、没有身份"：它能把表单预填好，但没有任何可信身份可用，
+> 客户端会明确报「没有可信的服务端身份」，而不是拿一个编译进来的 pin 连上去。
+
 ### 4.4 内置默认的内容与维护约定
 
 三端随包携带的内置默认**逐字段相同**：
 
 ```json
-{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":["c4086715c4d1ebb1570bc104892f94b8ba0fddd517b9b2655186a94ab303b559"],"session_pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}
+{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":[]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}
 ```
 
-- **pin 值**：`pins` 是现役 devcert **中间 CA**（自签根）的 SPKI，`session_pins` 仍是那套
-  会话身份的**叶子** pin（另一张证书、另一套口径，见 §1.2）。生产 PKI 签发后，运维用
-  `tools/deploy/aws-ubuntu22/install-signaling.sh --production` 拿到真实 pin，写进
-  `%PROGRAMDATA%\nycdesk\endpoint.json`（或 Android 的 `endpoint.json`）**覆盖**这一层。
-  内置值只在"没有任何下发配置"时生效，属于"能连上但没有生产 pin"的过渡态。
+- **pin 值**：~~现役 devcert 中间 CA 的 SPKI~~ —— W1.5 起内置层**不再携带任何 pin**。
+  身份只能来自签名 manifest（`docs/pin-manifest.md` §10）：运维用
+  `tools/pki/issue-leaf.sh` + `manifesttool sign` 产出它，写进
+  `%PROGRAMDATA%\nycdesk\endpoint.json`（或 Android 的 `endpoint.json`）。
+  没有任何 manifest 时客户端明确报错；开发态要连 devcert 走显式 `devtrust` 开关
+  （生产构建里这条路径不存在，见 `docs/pin-manifest.md` §10.3）。
 - **valid_until**：内置默认**也**会过期。`2027-02-26` 之后，未收到新配置的客户端会明确报
   「内置默认已过期」——这是刻意的维护闹钟：发版时必须同步刷新 `valid_from/valid_until`
   （三端三处常量，见 §6 的检查清单）。
@@ -292,9 +298,9 @@ resolveConfigLayer(now):
 
 ## 7. 本轮不做（明确留白）
 
-- ~~不验签~~：验签契约与 Go 侧参考实现已落地（`docs/pin-manifest.md`）。**三端运行时接线**
-  （Flutter 走 FFI、Android 走 `SHA256withECDSA`）属 W1.5；在那之前，配置文件的完整性仍靠
-  文件系统权限（`%PROGRAMDATA%` 需管理员、Android 应用私有目录）和部署通道保证。
+- ~~不验签~~：已落地（W1.5）。三端运行时接线见 `docs/pin-manifest.md` §10：
+  Go `internal/manifesttrust`、Android `ManifestTrust.kt`、桌面 `src/trust/manifest_trust.dart`。
+  配置文件的完整性不再"仅靠文件系统权限"——**pins 只从验签通过的 manifest 来**。
 - ~~不做 `version` 回滚保护~~：已在验签读盘层实现（`ErrRollback`，见 `docs/pin-manifest.md` §8.2），
   **不在**解析层：解析层只回答「文档合不合法」，读盘层才回答「比已接受的那份新吗」。
 - **不做多端点 failover**：只用 `endpoints[0]`。

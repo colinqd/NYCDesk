@@ -1,24 +1,28 @@
 package com.nycdesk.app.net
 
-import android.util.Base64
-import java.io.ByteArrayInputStream
-import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.Certificate
 import java.security.cert.CertificateException
-import java.security.cert.CertificateFactory
+import java.security.cert.CertificateExpiredException
+import java.security.cert.CertificateNotYetValidException
 import java.security.cert.X509Certificate
 import javax.net.ssl.TrustManager
-import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 /**
- * 服务端身份校验：链校验（信任 devcert CA）+ SPKI SHA-256 pin（**签发 CA**）。
+ * 服务端身份校验：**pin 就是信任锚**（钉签发叶子的中间 CA 的 SPKI SHA-256）。
  *
  * pin 算法与 server/signaling/internal/secure.FingerprintSPKI 完全一致：
  * 对证书的 SubjectPublicKeyInfo DER 做 SHA-256（不是对整张证书），
- * 值来自 cmd/devcert / tools/pki 输出的 64 位小写 hex。pin 不匹配一律 CertificateException，
- * 上层据此如实报错，**绝不跳过校验**。
+ * 值来自验签通过的 manifest（`docs/pin-manifest.md`）或 cmd/devcert / tools/pki 的输出。
+ * pin 不匹配一律 CertificateException，上层据此如实报错，**绝不跳过校验**。
+ *
+ * W1.5 的变化：这里不再持有任何内置 pin 或内置 CA DER。
+ *   - 旧实现把 devcert CA 当信任锚做链校验 + 比 pin，于是"换生产证书"必须改源码；
+ *   - 现在信任锚就是 manifest 给的那条 pin：用它**代替**链校验，而不是叠加。
+ *     这与 Windows 原生（`tls_schannel.cpp` 的 SCH_CRED_MANUAL_CRED_VALIDATION +
+ *     握手内 pin 比对）和 Go（`secure.IssuingCA` + `PinSet.Verify`）是同一条口径：
+ *     **不接受"跳过证书校验"，只接受"用 pin 取代链校验"**。
  *
  * 固定的对象是**签发叶子的中间 CA**（三端口径一致，D-053）：
  * 叶子 90 天换一次私钥，钉叶子意味着每次续期都要把所有客户端重新配一遍 pin；
@@ -26,33 +30,11 @@ import javax.net.ssl.X509TrustManager
  * 要求服务端把中间 CA 随叶子一起发出来：链上只有叶子时报 `TLS_CHAIN_INCOMPLETE`，
  * **不退回**去比叶子——退回去会让"一半客户端钉叶子、一半钉中间"的混用状态活下来。
  *
- * 会话通道（[pinOnlyTrustManagers]）是另一套口径：被控端的身份是进程内一次性自签证书，
- * 没有中间 CA 可钉，那里仍然比叶子。
- *
- * 不做主机名校验：这是按 IP 直连的内网 LAN 场景，devcert SAN 只有 127.0.0.1/localhost；
+ * 不做主机名校验：这是按 IP 直连的内网 LAN 场景，证书 SAN 只有 127.0.0.1/localhost；
  * 而 pin 已经把身份绑定到具体公钥（比主机名更强），因此用 SSLSocket 直连时不启用
  * 主机名校验是安全的——不需要也不应该为了 SAN 去放宽 pin。
  */
 object TlsPin {
-    /**
-     * 信令服务器**中间 CA** 的 SPKI SHA-256（现役部署值，与 `ca.pem` 推导出的 `issuer.pin` 一致）。
-     * 真机联调默认；UI / endpoint.json 可覆盖。
-     */
-    const val DEFAULT_PIN_HEX: String =
-        "c4086715c4d1ebb1570bc104892f94b8ba0fddd517b9b2655186a94ab303b559"
-
-    /** 现有 devcert 资产 ca.pem 的 base64 DER（去掉 PEM 头尾）。 */
-    private val CA_DER_BASE64: String = listOf(
-        "MIIBozCCAUigAwIBAgIRAJkuvemxjwP9q7C4RySe8IYwCgYIKoZIzj0EAwIwLzEU",
-        "MBIGA1UEChMLTllDRGVzayBEZXYxFzAVBgNVBAMTDk5ZQ0Rlc2sgRGV2IENBMB4X",
-        "DTI2MTEyMzA0MTY1NFoXDTM2MTEyMDA1MTY1NFowLzEUMBIGA1UEChMLTllDRGVz",
-        "ayBEZXYxFzAVBgNVBAMTDk5ZQ0Rlc2sgRGV2IENBMFkwEwYHKoZIzj0CAQYIKoZI",
-        "zj0DAQcDQgAEgaHxfDUCpenZpMt4fSUB9YUurpEfCJcRoDhtNAm2kYcR0ZYBMOnM",
-        "9sc/8lY/HaSemip9NlNwNih3sdv1K3sV3aNFMEMwDgYDVR0PAQH/BAQDAgGGMBIG",
-        "A1UdEwEB/wQIMAYBAf8CAQAwHQYDVR0OBBYEFHGdrOr0mEkU9XFfP9522TSca5rs",
-        "MAoGCCqGSM49BAMCA0kAMEYCIQDrHcczI8FUPCMSzmI2wQjqBrPV2P5VRs7LJos3",
-        "7DWRaQIhANNEp8d2Epdr2SfzH/mucDBlEPKFwRfbvBQw7hHHVgYo",
-    ).joinToString("")
 
     /** 对 SPKI DER 做 SHA-256，返回 64 位小写 hex（可与 server.pin 直接比对）。 */
     fun spkiPin(subjectPublicKeyInfoDer: ByteArray): String {
@@ -104,31 +86,24 @@ object TlsPin {
         )
     }
 
-    /** 构造链校验 + pin 校验的 TrustManager。 */
-    fun trustManagers(pinHex: String? = DEFAULT_PIN_HEX): Array<TrustManager> {
-        val expected = normalizePin(pinHex)
-        val ca = CertificateFactory.getInstance("X.509").generateCertificate(
-            ByteArrayInputStream(Base64.decode(CA_DER_BASE64, Base64.DEFAULT)),
-        ) as X509Certificate
-
-        val keyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-            load(null, null)
-            setCertificateEntry("nycdesk-dev-ca", ca)
-        }
-        val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-        factory.init(keyStore)
-        val delegate = factory.trustManagers.filterIsInstance<X509TrustManager>().first()
-        return arrayOf(ChainAndPinTrustManager(delegate, expected))
+    /**
+     * 构造**pin 锚定**的 TrustManager：链首叶子必须由「SPKI pin 命中给定集合」的 CA 签发。
+     *
+     * pins 来自验签通过的 manifest（1..4 条，支持轮换期新旧并存）。空集合直接抛异常：
+     * 没有身份就不该连——那正是"静默接受任意证书"的入口。
+     */
+    fun trustManagers(pins: List<String>): Array<TrustManager> {
+        require(pins.isNotEmpty()) { "TLS pin 不能为空：没有身份固定就不该连（来源：签名 manifest）" }
+        val expected = pins.map { normalizePin(it) }.toSet()
+        return arrayOf(PinAnchorTrustManager(expected))
     }
 
     /**
      * **仅 pin** 的 TrustManager：不校验证书链，只要求叶子 SPKI pin 与期望值逐字节相同。
      *
      * 为什么 P2P 会话通道不能复用 [trustManagers]：被控端的会话身份是**进程内一次性自签证书**
-     * （或运维部署的 PFX），它不是 devcert CA 签的，链校验必然失败；而 pin 已经把身份绑到
-     * 具体公钥上，比主机名/链更强。这与 native 客户端（`tls_schannel.cpp` 的
-     * SCH_CRED_MANUAL_CRED_VALIDATION + 握手内 pin 比对）是同一条口径：
-     * **不接受"跳过证书校验"，只接受"用 pin 取代链校验"**。
+     * （或运维部署的 PFX），没有中间 CA 可钉，那里比的是叶子。这与 native 客户端
+     * （`tls_schannel.cpp` 的 SCH_CRED_MANUAL_CRED_VALIDATION + 握手内 pin 比对）同一条口径。
      */
     fun pinOnlyTrustManagers(pinHex: String): Array<TrustManager> {
         val expected = normalizePin(pinHex)
@@ -157,28 +132,42 @@ object TlsPin {
     fun normalizePin(raw: String?): String {
         val value = raw?.trim().orEmpty()
         require(value.length == 64 && value.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) {
-            "TLS pin 必须是 64 位 hex（devcert 的 server.pin）"
+            "TLS pin 必须是 64 位 hex（来源：签名 manifest 的 pins）"
         }
         return value.lowercase()
     }
 
-    private class ChainAndPinTrustManager(
-        private val delegate: X509TrustManager,
-        private val expectedPin: String,
-    ) : X509TrustManager {
+    /**
+     * pin 锚定 + 有效期检查的 TrustManager。
+     *
+     * 为什么不再叠一层系统根链校验：生产链是「离线根 → 中间 CA → 叶子」，客户端的信任锚是
+     * 中间 CA 的 pin，根只在签发机上。要求客户端也装根，等于把"换根"变成另一个发版动作。
+     * 有效期必须自己判——跳过链校验之后，没有任何一方还在检查 notBefore/notAfter。
+     */
+    private class PinAnchorTrustManager(private val expectedPins: Set<String>) : X509TrustManager {
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
 
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
 
         override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-            // 第一道：CA 链校验 + 有效期（自签 devcert CA）
-            delegate.checkServerTrusted(chain, authType)
-            // 第二道：**中间 CA** 的 SPKI pin 固定（对端身份不被接受即 AUTH_FAILED）。
-            // 链里没有中间 CA 时 issuerOf 抛 TLS_CHAIN_INCOMPLETE —— 不退回比叶子。
-            val issuer = issuerOf(chain)
+            val certificates = chain ?: throw CertificateException("TLS_CHAIN_INCOMPLETE: 服务端未提供证书链")
+            val issuer = issuerOf(certificates)
+            val leaf = certificates[0] as X509Certificate
+            try {
+                leaf.checkValidity()
+                issuer.checkValidity()
+            } catch (e: CertificateExpiredException) {
+                throw CertificateException("TLS_CERT_EXPIRED: ${e.message}")
+            } catch (e: CertificateNotYetValidException) {
+                throw CertificateException("TLS_CERT_NOT_YET_VALID: ${e.message}")
+            }
             val actual = spkiPin(issuer.publicKey.encoded)
-            if (!constantTimeEquals(actual, expectedPin)) {
-                throw CertificateException("TLS_PIN_MISMATCH: 期望 $expectedPin，实际 $actual")
+            val matched = expectedPins.any { constantTimeEquals(actual, it) }
+            if (!matched) {
+                throw CertificateException(
+                    "TLS_PIN_MISMATCH: 对端签发 CA 的 spki=$actual 不在 manifest 的 " +
+                        "${expectedPins.size} 条 pin 里",
+                )
             }
         }
     }

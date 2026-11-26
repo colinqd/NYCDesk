@@ -297,7 +297,12 @@ func main() {
 	registerPubKeyHex := flags.String("register-pub-key-hex", "", "tofu：register 时携带的公钥 hex")
 	connectPubKeyHex := flags.String("connect-pub-key-hex", "", "tofu：connect 时携带的公钥 hex")
 	targetID := flags.String("target-id", "", "tofu：connect 的目标设备 id")
+	// manifest 信任（W1.5）：给了 --manifest（或开发构建的 --dev-trust）时，
+	// host/port/pins 全部来自验签通过的那一份，不再走 --endpoint-config 的三级来源。
+	manifestOpts := &manifestFlags{}
+	registerManifestFlags(flags, manifestOpts)
 	_ = flags.Parse(os.Args[2:])
+	manifestOpts.requested = manifestOpts.manifestPath != "" || manifestOpts.trustModeRequested()
 
 	// 端点解析：命令行地址（最高）> 配置文件 > 内置默认。任何一层非法都直接退出，
 	// 不做「坏了就退到下一层」的静默回退。
@@ -308,6 +313,18 @@ func main() {
 	if resolveErr != nil {
 		fmt.Fprintf(os.Stderr, "signtool 端点配置错误：%v\n", resolveErr)
 		os.Exit(exitUsage)
+	}
+	if endpoint, ok, trustErr := manifestOpts.resolve(time.Now()); trustErr != nil {
+		fmt.Fprintf(os.Stderr, "signtool 信任配置错误：%v\n", trustErr)
+		// 信任配置类失败与"连不上"必须用不同退出码：脚本不该去重试一个永远不会成功的连接。
+		os.Exit(exitTLSRejection)
+	} else if ok {
+		// 地址与身份都来自这份 manifest：三处来源标签统一成"文件"，
+		// 免得日志里出现"来源=bundled、身份=某份 manifest"这种自相矛盾的一行。
+		target.Endpoint = endpoint
+		target.Source = endpointconfig.SourceFile
+		target.PinSource = endpointconfig.SourceFile
+		target.SessionPinSource = endpointconfig.SourceFile
 	}
 	resolvedAddr := target.Endpoint.Addr()
 	// 只报来源与条数：pin 值本身不上日志（secret 门禁与"别把该伪造哪个公钥的清单打进日志"同理）。

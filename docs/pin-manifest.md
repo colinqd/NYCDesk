@@ -329,19 +329,112 @@ Windows 上 `chmod` 只影响只读位，实际保护靠 `%PROGRAMDATA%` 的 ACL
 公钥指纹前 8 字节。仓库里唯一的静态材料是 §11 的**签名向量**：只含公钥、签名字节与内容，
 不含任何私钥。
 
-## 10. 本轮不做（明确留白）
+## 10. 三端接线（W1.5 已落地）
 
-- **三端接线**：Flutter 桌面与 Android 的运行时验签属于 W1.5。本轮的交付是契约 +
-  Go 侧参考实现 + Windows 原生验签原语（FFI v1.11，见 §5）+ 跨语言对拍向量；
-  **Dart/Android 的调用点与降级路径**还没接。
+> W1.3 留下三条留白（三端接线、`pin_store` 接线、`ResolveAt` 的返回值改造）已在 W1.5 完成，
+> 原来的"本轮不做"清单因此在这里改写成本节的实现口径。仍未做的是网络更新 manifest（§9）
+> 与桌面端 GUI 级真机验收（§10.6）。
+
+### 10.0 与 `endpointconfig.ResolveAt` 的分工
+
+地址（host/port）仍由 `endpointconfig.ResolveAt` / `endpoint_config.dart` / `EndpointConfig.resolve`
+按「内置默认 < 本地配置 < 用户填写」取；**身份（pins / session_pins）只来自本节这套验签**。
+两件事在同一份文档里，但**不是同一层判定**：地址可以宽松（用户能改），身份不行（必须被签名）。
+接线点是 `manifesttrust.Resolve`（Go）/ `ManifestTrust.resolve`（Kotlin）/
+`resolveTrust`（Dart），它们返回的 pins 覆盖解析层给出的值。
+
+### 10.1 实现位置与"一个判定、四份代码"
+
+| 端 | 验签/取值实现 | 验签数学 | 信任公钥表（唯一锚点） |
+|---|---|---|---|
+| Go（工具链/运维） | `server/signaling/internal/manifesttrust/` | `crypto/ecdsa` | `manifesttrust.BuiltinKeys()`（当前为空，见 §10.5） |
+| Android | `apps/android/.../net/ManifestTrust.kt` | `Signature("SHA256withECDSA")` | `net/TrustKeys.kt` |
+| Flutter 桌面 | `apps/desktop_ui/lib/src/trust/manifest_trust.dart` | FFI → 原生 CNG（v1.11） | `lib/src/trust/trust_keys.dart` |
+
+四份代码由**同一组夹具**对齐，而不是靠评审对齐：
+
+- 规范化字节：三端都拿 `server/signaling/internal/pinmanifest/testdata/vector-*.json`
+  的 `signing_scope_utf8` 逐字节比对（Kotlin `ManifestTrustTest`、Dart `manifest_trust_test.dart`）；
+- 真实验签：Go 有端到端用例（`internal/manifesttrust/e2e_test.go`，真跑 TLS 1.3 握手），
+  Dart 侧有"需要 DLL"的对拍用例（`NYCDESK_FFI_DLL` 指向已构建的 `nycdesk_ffi.dll`），
+  Kotlin 侧用 JVM 现生成的 P-256 密钥现签现验；
+- 判定分类：三端用**同名的失败枚举**（`malformed / unsigned / unknownKey / keyRevoked /
+  badSignature / window / rollback / noVerifiedManifest / noKeyring`），单测逐条断言。
+
+### 10.2 取值顺序（三端同一套）
+
+```
+resolve(now):
+  candidate = 读运维下发的 manifest（文件不存在 = 这一层没下发）
+  loaded    = Store.Load(candidate)          # 候选 → 上次已验证副本 → 随包内置，都要验签
+  if loaded 成功 → 用它，日志打 key_id 与 pin_source
+  else if candidate 存在 → **失败**（不回退开发值）
+  else if 候选/副本/内置全都不存在 → devtrust=on 时用未签名开发值，否则失败
+```
+
+第三条的措辞是刻意的：**"验签失败"与"没有下发"必须是两种结局**。
+验签失败说明信任集本身可疑，此时退回未签名的开发值等于把一次安全失败洗成"能连"；
+只有"什么都没下发"才是开发场景。
+
+### 10.3 开发模式（devtrust）：生产里不存在，而不是运行期关掉
+
+| 端 | 开发身份常量所在文件 | 生产如何排除 | 显式开关 |
+|---|---|---|---|
+| Android | `app/src/debug/java/.../net/DevTrust.kt` | **源集**：release 用 `src/release/.../DevTrust.kt`，里面没有常量、`enabled()` 恒 false | `nycdesk.devtrust=on`（系统属性） |
+| Flutter 桌面 | `lib/src/trust/dev_trust.dart` | `kReleaseMode` 编译期常量（`dart.vm.product`），release 里**硬关闭**（运行期恒 false；常量是否被 AOT 消除未实测，如实记） | `NYCDESK_DEVTRUST=on` 或 `--dart-define=NYCDESK_DEVTRUST=on` |
+| Go 工具链 | `cmd/signtool/devflags_dev.go`（`//go:build dev`） | **build tag**：默认构建里 `--dev-trust` / `--manifest-keys` 两个开关根本不存在（`flag` 直接报未知开关） | `--dev-trust` |
+
+三处的共同点是"生产里不可达且默认关"，区别在排除强度（Android/Go 是源码级不存在，
+桌面是编译期常量硬关闭）：
+运行期判据（环境变量、日期、构建号）一旦被改错就是生产事故，而源集/build tag/编译期常量
+是编译器层面的事实。真的走了开发信任值时，三端都必须打印 `devtrust=on` 与原因。
+
+### 10.4 `pin_store` 与 manifest 的关系（本次定论）
+
+`native/common/src/crypto/pin_store.cpp` 是 P1-4 落地的本地记录（一行 64 位 hex）。
+它与 manifest 的关系写死在 `native/common/src/crypto/session_pin.{hpp,cpp}`：
+
+> **manifest 是唯一权威。`pin_store` 只在 manifest 没有给值时提供本机记录，
+> 且一旦 manifest 有值，记录不参与任何判定（冲突只作日志证据）。**
+
+具体三条：
+
+1. manifest 的 `session_pins` 非空 → 用它握手；本机记录即使不同也不覆盖、不否决。
+   记录不同这件事必须打日志（它意味着这台机器曾与另一张证书说过话）。
+2. manifest 没给 → 读本机记录；有记录就用它。
+3. manifest 没给且没有记录 → **明确失败**（`Status::NotFound`），
+   不"猜一个"、也不"先连上再记"。
+
+第 3 条是与"经典 TOFU"的分界：经典 TOFU 的首次连接是**零防护**的（先接受、后记录），
+而本仓库的规则是"宁可连不上"。记录只能通过显式登记产生：
+`nycdesk_client --session-pin-store <file> --enroll-session-pin <64 hex>`
+（已有记录只比对、绝不覆盖；登记另一个值会被拒绝并要求先删文件）。
+
+为什么不让记录压过 manifest：运维在 manifest 里换了 `session_pins` 时，
+本机旧记录会形成"永久连不上"（现象是 `TLS_PIN_MISMATCH`，而运维看着自己刚下发的值无从解释）；
+更糟的是，manifest 被签名保护而记录没有，让记录有否决权等于把 pin 的强度降级成本机文件权限。
+
+### 10.5 生产公钥表当前为空（如实口径）
+
+三端的信任公钥表都是**空表**：生产 manifest 签名密钥还没有生成（离线签发机尚未建立）。
+空表的语义是"本构建不接受任何签名 manifest"，因此：
+
+- 生产构建必须由运维下发一份 manifest 才能连接（`%PROGRAMDATA%\nycdesk\endpoint.json` /
+  Android `filesDir/endpoint.json`）；
+- 在密钥就位前，生产构建**没有内置 pin 可回退**——这是刻意的：
+  `docs/endpoint-config.md` §4.4 里那条"内置值能连上开发服务端"的过渡态已经删除。
+
+发版流程（拿到公钥后、只做一次）：把生产公钥 SPKI 填进三端的公钥表常量，
+把作废线写进各自的作废表，并同步 `BuiltinKeys()` 单测。
+
+### 10.6 本轮仍不做
+
 - **网络更新 manifest**：v1 不上（§9）。
-- **`pin_store` 的生产接线**：`native/common/src/crypto/pin_store.cpp` 至今只有单测调用方
-  （TOFU 首次信任流程尚未接到会话层），这件事仍属 W1.5。
-  （`devcert` 与三端 TLS 校验点的"钉中间 CA 而不是叶子"已由 D-053 落地：
-  Go `secure.IssuingCA`、Android `TlsPin.issuerOf`、Windows `PeerPinSubject::kIssuerCA`，
-  见 `docs/endpoint-config.md` §1.1。）
-- **`endpointconfig.ResolveAt` 的返回值改造**：本轮不把 `pinmanifest` 塞进解析路径，
-  只在读盘层提供 `Store.Load`；接线由 W1.5 做，避免两处同时改同一批调用点。
+- **桌面端真实 TLS 连接的 GUI 级验收**：桌面端的会话 TLS 由原生 DLL 完成
+  （`nycdesk_connect_persistent_tls`），本轮的证据到"manifest → pins → 交给 DLL"为止；
+  DLL 侧的 TLS+pin 行为由 ctest 覆盖（`native/win_media/tests`）。
+- **Android 真机联调**：JVM 单测覆盖了验签判定与 pin 锚定的 TrustManager，
+  但没有设备可用，真机连接记 `DEFERRED`（原因：本机无 Android 设备/模拟器）。
 
 ## 11. 跨语言对拍向量
 
@@ -360,3 +453,27 @@ Windows 上 `chmod` 只影响只读位，实际保护靠 `%PROGRAMDATA%` 的 ACL
 任何一端的验签器都应当：读 `manifest` → 算出与 `signing_scope_utf8` **完全相同的字节** →
 用它验 `manifest.signature`。Dart/Kotlin 侧一旦实现，第一条测试就是拿这份文件验签通过；
 这也顺带守住「规范化算法在某端被改坏」这类回归（三端各写一遍，必然有人写歪）。
+
+### 10.7 源码扫描（验收口径）
+
+生产代码里不允许出现"可信身份"的硬编码值。扫描命令（在仓库根执行）：
+
+```bash
+grep -rnE '[0-9a-f]{64}' --include=*.kt --include=*.dart --include=*.go \
+  --include=*.cpp --include=*.hpp \
+  apps/android/app/src/main apps/android/app/src/release apps/desktop_ui/lib \
+  native/ server/signaling/internal server/signaling/cmd \
+  | grep -vE 'dev_trust\.dart|devflags_dev\.go|DevTrust\.kt|_test\.(go|cpp|kt|dart)|/tests/'
+```
+
+零命中是期望结果。三类**允许**出现 64 hex 的位置，各自有明确归属：
+
+- 开发专用文件（`dev_trust.dart` / `devflags_dev.go` / Android 的 `src/debug/.../DevTrust.kt`）：
+  只有显式 devtrust 才会被读到；
+- 测试夹具与向量（`*_test.*`、`testdata/`、`native/win_media/tests/`）：
+  不含私钥，且被测对象是判定逻辑本身；
+- 文档示例（本文件的 JSON 片段）。
+
+这条扫描**尚未做成 CI 门禁**（本轮没有新增门禁脚本）。原因与代价如实记在
+`reports/NYCD-41.md`：门禁脚本要接 `runall.py` 的 EXPECTED_FIXTURES 与自测，
+仓促加进去会稀释"6/6 + 33/33"这套数字的可信度。作为替代，本轮用上面的命令逐次人工核对。

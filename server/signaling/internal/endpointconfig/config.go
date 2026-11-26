@@ -93,6 +93,11 @@ type rawEndpoint struct {
 
 // Parse 解析并校验一份配置文档（不含时间窗口判定，窗口用 CheckWindow）。
 func Parse(data []byte) (*Config, error) {
+	return parse(data, true)
+}
+
+// parse 内部实现：requirePins 只给内置层放宽（见 BundledJSON 的注释）。
+func parse(data []byte, requirePins bool) (*Config, error) {
 	var raw rawDoc
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("endpointconfig: JSON 解析失败：%w", err)
@@ -131,7 +136,7 @@ func Parse(data []byte) (*Config, error) {
 		cfg.ValidFrom = validFrom
 	}
 	for index, rawEntry := range raw.Endpoints {
-		endpoint, endpointErr := parseEndpointObject(rawEntry, true)
+		endpoint, endpointErr := parseEndpointObject(rawEntry, requirePins)
 		if endpointErr != nil {
 			return nil, fmt.Errorf("endpointconfig: endpoints[%d]：%w", index, endpointErr)
 		}
@@ -293,14 +298,17 @@ func (c *Config) CheckWindow(now time.Time) error {
 
 // BundledJSON 随包的内置默认端点。三端逐字段相同（docs/endpoint-config.md §4.4）。
 //
-// `pins` 是现役 devcert **中间 CA**（自签根）的 SPKI —— 客户端钉的对象（D-053）。
-// `session_pins` 仍是会话身份的**叶子** pin：那是另一张证书、另一套口径（自签身份没有链）。
-// 生产 PKI 签发后由运维下发的 endpoint.json 覆盖这一层。
-const BundledJSON = `{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":["c4086715c4d1ebb1570bc104892f94b8ba0fddd517b9b2655186a94ab303b559"],"session_pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}`
+// W1.5 起这一层**只有地址，没有身份**：pins/session_pins 只来自验签通过的 manifest
+// （`internal/manifesttrust`，契约 `docs/pin-manifest.md` §10）。理由与 Android/Dart 两端相同：
+// 把一个 pin 编译进工具链，意味着"换证书 = 重新发版"，而且它和运维下发的值谁生效只能靠人记。
+const BundledJSON = `{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":[]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}`
 
 // Bundled 解析内置默认配置。
+//
+// 与 Parse 的唯一差别是 pins 可以不写：内置层只提供地址，身份由信任层给。
+// 其余校验（schema、时间、host/port）一字不改——"内置的可以少校验一条"正是后面出事的地方。
 func Bundled() (*Config, error) {
-	cfg, err := Parse([]byte(BundledJSON))
+	cfg, err := parse([]byte(BundledJSON), false)
 	if err != nil {
 		return nil, fmt.Errorf("内置默认端点配置损坏：%w", err)
 	}

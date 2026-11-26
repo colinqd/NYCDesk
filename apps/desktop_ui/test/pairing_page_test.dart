@@ -389,9 +389,13 @@ void main() {
       );
     });
 
-    test('内置默认也带 session_pins（三端逐字段相同的过渡身份）', () {
+    test('内置默认只给地址、不给身份（W1.5：身份只能来自签名 manifest）', () {
       final ResolvedEndpoint bundled = resolveEndpoint(now: endpointNow);
-      expect(bundled.spec.sessionPins, <String>[pinA]);
+      // 这条断言防的是"顺手把开发 pin 写回内置层"：那会让"没有下发配置"与
+      // "下发了开发配置"在客户端眼里变成同一件事。
+      expect(bundled.spec.pins, isEmpty);
+      expect(bundled.spec.sessionPins, isEmpty);
+      expect(bundled.spec.host, 'signal.aisvr.asia');
       expect(bundled.sessionPinSource, EndpointSource.bundled);
     });
 

@@ -120,9 +120,13 @@ class EndpointConfigTest {
         assertEquals(listOf(pinB), fromUser.endpoint.sessionPins)
         assertEquals(EndpointConfig.Source.FILE, fromUser.sessionPinSource)
 
-        // 内置默认也必须带会话身份，否则桌面/Android 会以"未配置"退回明文。
+        // 内置默认**只给地址，不给身份**（W1.5）：身份只能来自验签通过的 manifest。
+        // 这条断言的用途是防止有人"顺手"把开发 pin 又写回内置层——那会让
+        // "没有下发配置"与"下发了开发配置"在客户端眼里变成同一件事。
         val bundled = EndpointConfig.resolve(now, null)
-        assertEquals(listOf(pinA), bundled.endpoint.sessionPins)
+        assertEquals("signal.aisvr.asia", bundled.endpoint.host)
+        assertTrue(bundled.endpoint.pins.isEmpty())
+        assertTrue(bundled.endpoint.sessionPins.isEmpty())
         assertEquals(EndpointConfig.Source.BUNDLED, bundled.sessionPinSource)
     }
 

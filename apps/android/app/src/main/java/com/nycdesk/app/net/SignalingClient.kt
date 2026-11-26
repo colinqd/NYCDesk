@@ -24,7 +24,13 @@ import javax.net.ssl.SSLSocket
 class SignalingClient(
     private val host: String,
     private val port: Int,
-    private val pinHex: String = TlsPin.DEFAULT_PIN_HEX,
+    /**
+     * 信任的服务端身份（**签发中间 CA** 的 SPKI pin，1..4 条，支持轮换期并存）。
+     *
+     * 没有默认值：默认值只能是一个编译进来的开发 pin，而"生产忘了换"正是最贵的一类事故。
+     * 取值路径见 [TrustResolver]（签名 manifest），调用方拿不到 pins 就不该走到这里。
+     */
+    private val pins: List<String>,
     private val timeoutMs: Int = 10_000,
 ) : Closeable {
     private var socket: SSLSocket? = null
@@ -42,7 +48,7 @@ class SignalingClient(
     /** 建连 + TLS 握手 + 身份校验；任一步失败抛 IOException/CertificateException。 */
     fun connect() {
         val context = SSLContext.getInstance("TLS").apply {
-            init(null, TlsPin.trustManagers(pinHex), null)
+            init(null, TlsPin.trustManagers(pins), null)
         }
         val raw = Socket()
         raw.connect(InetSocketAddress(host, port), timeoutMs)

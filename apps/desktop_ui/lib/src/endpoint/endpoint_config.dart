@@ -16,15 +16,16 @@ const int kEndpointSchema = 1;
 /// pin 上限：与 `server/signaling/internal/secure/pin.go` 的 `MaxPins = 4` 一致，不许另造数字。
 const int kMaxPins = 4;
 
-/// 随包内置默认（三端逐字段相同）。生产 PKI 签发后由运维下发的 endpoint.json 覆盖这一层。
+/// 随包内置默认（三端逐字段相同）：**只有地址，没有身份**。
 ///
-/// `pins` 是**信令**服务端证书；`session_pins` 是**会话通道**（P2P 媒体/键鼠）对端证书。
-/// 两者在现役 dev 部署里是同一张 devcert，但它们是两个身份，故意分开写：生产里信令服务器与
-/// 被控端各有一张证书，合成一个字段就必然只能覆盖其中一跳。
+/// 为什么这里不再有 pin（W1.5）：pin 是信任值，内嵌在源码里就要求"换证书=重新发版"，
+/// 而且它和运维下发的值谁生效只能靠人记。现在的规则是——地址可以内置，
+/// **身份只能来自一份验签通过的 manifest**（`src/trust/manifest_trust.dart`）；
+/// 没有任何 manifest 时客户端明确报错，而不是拿一个编译进来的开发 pin 连上去。
+/// 开发态需要连 devcert 时走显式开关（dev_trust.dart + 非 release 构建）。
 const String kBundledEndpointJson =
     '{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,'
-    '"pins":["c4086715c4d1ebb1570bc104892f94b8ba0fddd517b9b2655186a94ab303b559"],'
-    '"session_pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],'
+    '"pins":[]}],'
     '"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z",'
     '"signing_key_id":null,"signature":null}';
 
@@ -142,7 +143,17 @@ class ResolvedEndpoint {
 }
 
 /// 解析并校验一份配置文档（不含时间窗口判定，窗口用 [EndpointDocument 的 checkWindow]）。
-EndpointDocument parseEndpointDocument(String text) {
+EndpointDocument parseEndpointDocument(String text) =>
+    _parseDocument(text, requirePins: true);
+
+/// 解析内置默认层：与 [parseEndpointDocument] 的唯一差别是 pins 可以不写。
+///
+/// 内置层只提供地址，身份由 `ManifestTrust` 决定。其余规则（schema、时间、字段校验）
+/// 一字不改——"内置的就可以少校验一条"正是后面出事的地方。
+EndpointDocument parseBundledEndpoint() =>
+    _parseDocument(kBundledEndpointJson, requirePins: false);
+
+EndpointDocument _parseDocument(String text, {required bool requirePins}) {
   final Object? raw = jsonDecode(text);
   if (raw is! Map<String, Object?>) {
     throw EndpointConfigException('配置根节点必须是 JSON 对象');
@@ -173,7 +184,7 @@ EndpointDocument parseEndpointDocument(String text) {
       throw EndpointConfigException('endpoints[$index] 必须是对象');
     }
     try {
-      specs.add(_parseEndpointMap(entry, requirePins: true));
+      specs.add(_parseEndpointMap(entry, requirePins: requirePins));
     } on EndpointConfigException catch (error) {
       throw EndpointConfigException('endpoints[$index]：${error.message}');
     }
@@ -329,7 +340,7 @@ void checkEndpointWindow(EndpointDocument document, DateTime now) {
 
 EndpointDocument parseBundled() {
   try {
-    return parseEndpointDocument(kBundledEndpointJson);
+    return parseBundledEndpoint();
   } on EndpointConfigException catch (error) {
     throw EndpointConfigException('内置默认端点配置损坏：${error.message}');
   }
