@@ -36,6 +36,8 @@ dependencies:
   cupertino_icons: ^1.0.8
   # W2.4: Utf8/malloc helpers for the dart:ffi binding (no codegen).
   ffi: ^2.1.0
+  tray_manager: 0.5.3
+  window_manager: 0.5.2
 
 dev_dependencies:
   flutter_test:
@@ -58,6 +60,12 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  # 托盘图标：未授权（灰环）/ 被控中（红点）。tray_manager 按
+  # <exe>/data/flutter_assets/<path> 解析路径，所以必须打成 asset。
+  assets:
+    - assets/tray/tray_idle.ico
+    - assets/tray/tray_controlled.ico
 
   # To add assets to your application, add an assets section, like this:
   # assets:
