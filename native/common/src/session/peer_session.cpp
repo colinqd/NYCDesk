@@ -6,6 +6,7 @@
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/json/json.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/protocol_dispatch.hpp"
 
 namespace nycdesk {
 namespace session {
@@ -226,6 +227,26 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       return;
     }
     HandleText(text, now_ms);
+    return;
+  }
+  // session.input_stats（id=13）：注入统计。判别走 protocol::IsInputStatsJson——
+  // 与 CLI 的回显通道同一份实现，理由见 protocol_dispatch.hpp 的文件注释。
+  //
+  // 为什么这条分支必须有：它的唯一设计目的就是让**主控端**看见「被系统拦了」，
+  // 而主控端走的是 PeerSession；不认它，这条通道就只剩 CLI 的 stdout 一条消费者，
+  // 落进下面的兜底分支还会被计成 dropped——把「通道正常工作」记成「丢了一条消息」。
+  //
+  // 为什么不走租约门控：统计是只读诊断，不产生任何注入动作，用租约拦它只会
+  // 让「没有注入权的一方」看不到自己被拦了多少次。
+  if (protocol::IsInputStatsJson(root)) {
+    protocol::InputStats stats{};
+    if (!protocol::DecodeInputStats(body, &stats)) {
+      ++dropped_messages_;
+      return;
+    }
+    if (input_stats_handler_) {
+      input_stats_handler_(stats);
+    }
     return;
   }
   if (root.Find("grant_id") != nullptr) {

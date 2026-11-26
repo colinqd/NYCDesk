@@ -226,6 +226,13 @@ struct ClientConfig {
   // 运行时输入注入（可选，常驻会话由 FFI 挂载）：非空时 RunVideoClient 每拍把
   // 队列里的输入以裸 JSON session.input 发出。CLI/一次性会话留空，行为不变。
   std::shared_ptr<InputInjector> injector;
+
+  // 被控端注入统计（session.input_stats，Q1）。默认空，CLI 行为完全不变。
+  //
+  // 用途：桌面壳据此显示「注入被拒绝 N 次（对方窗口权限更高）」——UIPI 拦截是
+  // 静默的，没有这条回调，用户只能看到「点了没反应」。
+  // 与 on_decoded_frame 同一条纪律：运行在会话线程，回调内不得阻塞。
+  std::function<void(const protocol::InputStats&)> on_input_stats;
 };
 
 // 返回 Ok = N 条全部按序收回；Timeout = 整轮超时；其余为致命错误。

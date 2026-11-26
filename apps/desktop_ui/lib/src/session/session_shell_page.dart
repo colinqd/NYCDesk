@@ -17,7 +17,7 @@ import 'scan_code_map.dart';
 /// 视频区在 `textureId != null` 时挂载真实 `Texture(textureId:)`：
 /// `textureRegistered == true` 时 id 来自引擎注册，`false` 时是 DLL token 占位并显示
 /// PARTIAL 提示（注册失败/平台端未接入，docs/desktop-ffi-v1.md §8）。
-class SessionShellPage extends StatelessWidget {
+class SessionShellPage extends StatefulWidget {
   const SessionShellPage({
     super.key,
     required this.session,
@@ -41,26 +41,56 @@ class SessionShellPage extends StatelessWidget {
 
   /// 两条输入通道共用的修饰键状态。
   ///
-  /// 由调用方注入以便在页面重建、重连之间保持连续；不传时本页自建一份
-  /// （测试与「界面预览」场景不需要跨页连续性）。
+  /// 由调用方注入以便在页面重建、重连之间保持连续；不传时本页自己持有一份
+  /// （见 [_SessionShellPageState._modifiers]：它必须活过 build，不能是 build 的局部量）。
   final SharedModifierState? modifierState;
+
+  @override
+  State<SessionShellPage> createState() => _SessionShellPageState();
+}
+
+class _SessionShellPageState extends State<SessionShellPage> {
+  /// 两条输入通道共用的修饰键状态。
+  ///
+  /// 为什么不能写成 `modifierState ?? SharedModifierState()` 放在 build 里：那样每次
+  /// 重建都会 new 一个新对象，[KeyboardForwarder.didUpdateWidget] 随之把内部状态换成
+  /// 新对象，按住中的 Shift/Ctrl 位当场丢失——下一次按键就会声明「没按修饰键」，
+  /// 远端据此给真实按着的 Ctrl 补一条 KEYUP，用户的 Ctrl+A 变成纯 A（R-01）。
+  /// 所以状态必须有生命周期：initState 建一次，只随本页销毁而消失。
+  late SharedModifierState _modifiers;
+
+  @override
+  void initState() {
+    super.initState();
+    _modifiers = widget.modifierState ?? SharedModifierState();
+  }
+
+  @override
+  void didUpdateWidget(SessionShellPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 只有调用方真的换了一份状态（重连/切会话）才跟随；重建本身不换对象，
+    // 这正是本修复的目的。
+    if (widget.modifierState != null && widget.modifierState != _modifiers) {
+      _modifiers = widget.modifierState!;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    final SessionSummary session = widget.session;
     final bool inputEnabled =
         !session.simulated &&
         session.nativeBacked &&
         session.sessionRunning &&
-        onInput != null;
-    final SharedModifierState modifiers = modifierState ?? SharedModifierState();
-    final bool textEnabled = inputEnabled && onText != null;
+        widget.onInput != null;
+    final bool textEnabled = inputEnabled && widget.onText != null;
     // IME 通道包在最外层：输入法落点需要与窗口同一坐标空间，且不应被
     // 输入板的布局影响（1x1 探测框若放进 Column 会挤出一行空白）。
     final Widget body = KeyboardForwarder(
       enabled: inputEnabled,
-      onInput: onInput,
-      modifiers: modifiers,
+      onInput: widget.onInput,
+      modifiers: _modifiers,
       child: Center(
           child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
@@ -121,14 +151,14 @@ class SessionShellPage extends StatelessWidget {
                   textureRegistered: session.textureRegistered,
                   remoteWidth: session.remoteWidth,
                   remoteHeight: session.remoteHeight,
-                  onInput: inputEnabled ? onInput : null,
+                  onInput: inputEnabled ? widget.onInput : null,
                 ),
                 const SizedBox(height: 16),
                 SessionInputPad(
                   enabled: inputEnabled,
-                  modifiers: modifiers,
+                  modifiers: _modifiers,
                   onInput:
-                      onInput ?? (DesktopInputEvent _) => nycdeskErrUnsupported,
+                      widget.onInput ?? (DesktopInputEvent _) => nycdeskErrUnsupported,
                 ),
                 const SizedBox(height: 16),
                 Card(
@@ -152,7 +182,7 @@ class SessionShellPage extends StatelessWidget {
                   alignment: Alignment.centerRight,
                   child: FilledButton.icon(
                     key: const Key('sessionDisconnectButton'),
-                    onPressed: onDisconnect,
+                    onPressed: widget.onDisconnect,
                     icon: const Icon(Icons.link_off),
                     label: const Text('断开连接'),
                   ),
@@ -176,17 +206,17 @@ class SessionShellPage extends StatelessWidget {
       appBar: AppBar(title: const Text('NYCDesk · 会话')),
       body: ImeTextForwarder(
         enabled: textEnabled,
-        onText: onText!,
+        onText: widget.onText!,
         child: body,
       ),
     );
   }
 
   String _textureSummary() {
-    if (!session.nativeBacked) {
+    if (!widget.session.nativeBacked) {
       return '';
     }
-    final int? id = session.textureId;
+    final int? id = widget.session.textureId;
     return id == null ? ' · FFI 纹理未创建' : ' · FFI 纹理 #$id';
   }
 }

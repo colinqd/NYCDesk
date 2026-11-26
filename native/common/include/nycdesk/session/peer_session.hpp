@@ -76,6 +76,12 @@ class PeerSession {
   // protocol::Input 与 protocol::Text 是两个独立消息，混成一个 handler 会让
   // 下游被迫用「哪个字段非空」来猜类型——那正是在 schema 之外造第二份协议。
   using TextHandler = std::function<Status(const protocol::Text&, const std::string& direction)>;
+  // 注入统计处理器（session.input_stats，id=13）。
+  //
+  // 与 InputHandler/TextHandler 分开：统计是**只读诊断**，不参与注入、不受租约
+  // 门控，签名里也就没有 direction 与 Status（返回失败没有意义——一条统计推不
+  // 上去不该反过来打断会话）。
+  using InputStatsHandler = std::function<void(const protocol::InputStats&)>;
   using ReleaseHandler = std::function<void(const ReleaseEvent&)>;
 
   PeerSession(transport::Channel& channel, Clock& clock, PeerSessionConfig config);
@@ -115,6 +121,9 @@ class PeerSession {
 
   void SetInputHandler(InputHandler handler) { input_handler_ = std::move(handler); }
   void SetTextHandler(TextHandler handler) { text_handler_ = std::move(handler); }
+  void SetInputStatsHandler(InputStatsHandler handler) {
+    input_stats_handler_ = std::move(handler);
+  }
   void SetReleaseHandler(ReleaseHandler handler) { release_handler_ = std::move(handler); }
 
   // 幂等：每个方向各发一次 LocalClose，然后关通道。
@@ -151,6 +160,7 @@ class PeerSession {
   InputGrant grant_;
   InputHandler input_handler_;
   TextHandler text_handler_;
+  InputStatsHandler input_stats_handler_;
   ReleaseHandler release_handler_;
 
   std::vector<std::uint8_t> incoming_;

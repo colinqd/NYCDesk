@@ -13,6 +13,7 @@
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/input/input_pipeline.hpp"
+#include "nycdesk/input/input_stats_throttle.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/encoder.hpp"
@@ -446,10 +447,12 @@ Status RunHost(const HostConfig& config) {
   // 为什么必须推而不是等主控端查：注入失败是**事件**不是状态。用户点了一下、系统
   // 因 UIPI 静默丢弃，这一刻就过去了；等用户觉得「没反应」再去查，已经错过现场。
   //
-  // 为什么每条输入都推而不做变化检测：协议不约定频率，接收方必须容忍「两次收到
-  // 相同数字」。省这一次比较换来的是「不会因为漏判而永远不推」。代价可忽略：
-  // 一条 7 个 u64 的 JSON 约 120 字节。
-  const auto push_input_stats = [&pipeline, &channel]() {
+  // 为什么不再每条输入都推：Android 拖动 60–120 事件/秒，统计和视频帧挤同一条 TCP，
+  // 每条推一次等于把一份 60–120 条/秒的 JSON 压在控制通道上。节奏交给
+  // input::InputStatsThrottle（1s 或 20 条，rejected 类事件例外立刻推），
+  // 理由写在那份头文件里。
+  input::InputStatsThrottle stats_throttle;
+  const auto push_input_stats = [&pipeline, &channel, &clock, &stats_throttle]() {
     const input::InputStats& local = pipeline.stats();
     protocol::InputStats message{};
     message.applied = local.applied;
@@ -466,7 +469,30 @@ Status RunHost(const HostConfig& config) {
         MakeSpan(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size()));
     if (!IsOk(sent)) {
       std::fprintf(stderr, "host: input_stats 推送失败（%s）\n", StatusName(sent));
+      return;  // 没发出去就不算推过：下一拍/收尾会重试
     }
+    stats_throttle.MarkPushed(local, NowMs(clock));
+  };
+  // 每条输入/文本处理完调一次；是否真发由节流器决定（rejected 变化必发）。
+  const auto maybe_push_input_stats = [&pipeline, &clock, &stats_throttle, &push_input_stats]() {
+    if (stats_throttle.ShouldPushNow(pipeline.stats(), NowMs(clock))) {
+      push_input_stats();
+    }
+  };
+  // 会话收尾：终值补一条。通道已关就没什么可补的，也不必留一行假错误。
+  const auto flush_input_stats = [&pipeline, &channel, &stats_throttle, &push_input_stats]() {
+    if (channel->state() != transport::ChannelState::Open) {
+      return;
+    }
+    if (stats_throttle.NeedsFinalPush(pipeline.stats())) {
+      push_input_stats();
+    }
+  };
+  // 收尾只走这一个入口：终值既进日志（给人看）也推给主控端（给界面看）。
+  // 分成两句写迟早会漏一边——「日志里有、界面上没有」正是 Q1 要消灭的形态。
+  const auto finish_input_stats = [&print_input_stats, &flush_input_stats]() {
+    print_input_stats();
+    flush_input_stats();
   };
 
   Status echo_status = Status::Ok;
@@ -485,9 +511,9 @@ Status RunHost(const HostConfig& config) {
     if (!IsOk(flushed)) {
       std::fprintf(stderr, "host: 移动下发失败（%s）\n", StatusName(flushed));
     }
-    // 每条输入处理完就推一次统计：注入失败（UIPI / 非法扫描码）必须在这一刻就让
-    // 主控端知道，而不是等下一条输入或会话结束。
-    push_input_stats();
+    // 每条输入处理完过一遍节流器：rejected/delivery_errors 一变就立刻推
+    // （UIPI 拒绝、非法扫描码必须在这一刻就让主控端知道），其余计数按窗口走。
+    maybe_push_input_stats();
     if (config.echo) {
       // 解码后再编码：这一来一回就是 P1-3 要验的"协议闭环"。
       const std::string encoded = protocol::EncodeInput(input);
@@ -521,7 +547,7 @@ Status RunHost(const HostConfig& config) {
     // 文本通道的 text_applied / text_rejected 也要让主控端看到：
     // 「平台不支持文本注入」在 UI 上表现为「中文打不进去」，没有这条推送就只能
     // 去翻 host 日志才知道是 NotSupported 而不是编码问题。
-    push_input_stats();
+    maybe_push_input_stats();
     ++handled;
     return Status::Ok;
   });
@@ -538,12 +564,12 @@ Status RunHost(const HostConfig& config) {
 
     if (!IsOk(echo_status)) {
       release_all("回声失败", input::ReleaseReason::ChannelLost);
-      print_input_stats();
+      finish_input_stats();
       emit_session_done(StatusName(echo_status));
       return echo_status;
     }
     if (session.peer_bye()) {
-      print_input_stats();
+      finish_input_stats();
       print_video_stats();
       emit_session_done(nullptr);
       return Status::Ok;
@@ -551,7 +577,7 @@ Status RunHost(const HostConfig& config) {
     if (channel->state() == transport::ChannelState::Closed) {
       // 对端正常关闭：按"跑完"处理（不是错误 —— 联调脚本发完就退）。
       release_all("通道关闭", input::ReleaseReason::ChannelLost);
-      print_input_stats();
+      finish_input_stats();
       print_video_stats();
       emit_session_done(nullptr);
       return Status::Ok;
@@ -560,7 +586,7 @@ Status RunHost(const HostConfig& config) {
 
   // 达到 max_messages 主动结束也算会话结束：先把键放掉再关通道。
   release_all("会话结束", input::ReleaseReason::SessionClosed);
-  print_input_stats();
+  finish_input_stats();
   print_video_stats();
   // 退出前先把发送缓冲刷出去（SendMessage 只是入队，真正写 socket 在 Tick 里），
   // 再做一次限时 drain 再关：TCP 在「接收缓冲还有未读数据时 close」会发 RST，
