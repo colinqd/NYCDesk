@@ -125,6 +125,13 @@ if(NYCDESK_LINUX_CAPTURE)
       "capture 级缺 X11 扩展开发包：XShm 在 libxext-dev，XTest 在 libxtst-dev。"
       "只验 transport 级请把 -DNYCDESK_LINUX_CAPTURE 置 OFF。")
   endif()
+  # RandR 是屏表的唯一数据源（display_enum.cpp），捕获得知「抓哪一块」也靠它。
+  # 缺 libxrandr-dev 时同样是配置期 FATAL，理由与上面一致：不降级成「只有一块屏」的假能力。
+  if(NOT X11_Xrandr_LIB)
+    message(FATAL_ERROR
+      "capture 级缺 libxrandr-dev：display_enum.cpp 用 RandR 枚举屏表，没有它只能报一块屏。"
+      "只验 transport 级请把 -DNYCDESK_LINUX_CAPTURE 置 OFF。")
+  endif()
 
   # CMake 没有 FindVA 模块，libva 只发 pkg-config。libva>=1.0 是 VA-API 的稳定 ABI 基线。
   find_package(PkgConfig REQUIRED)
@@ -133,13 +140,19 @@ if(NYCDESK_LINUX_CAPTURE)
   add_library(nycdesk_linux_capture STATIC
     platform_caps_linux.cpp
     capture_toolchain_linux.cpp
+    # W3.3：RandR 屏表 + X11 捕获。两者的坐标语义只有一个出口 —— common 的 DisplayMap；
+    # 这里只产「根窗口里的矩形」和「主屏原点为基准的像素矩形」。
+    display_enum.cpp
+    x11_capture.cpp
+    # 帧时间戳用进程内单调时钟（与 WGC/DXGI/GDI 同一口径），不在这里另造一份计时。
+    ${NYCDESK_COMMON_DIR}/src/clock.cpp
   )
   target_include_directories(nycdesk_linux_capture
     PUBLIC ${NYCDESK_COMMON_INCLUDE}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
   )
   target_link_libraries(nycdesk_linux_capture
-    PRIVATE X11::X11 X11::Xext X11::Xtst PkgConfig::NYCDESK_LIBVA
+    PRIVATE X11::X11 X11::Xext X11::Xtst X11::Xrandr PkgConfig::NYCDESK_LIBVA
   )
   target_compile_options(nycdesk_linux_capture PRIVATE ${NYCDESK_LINUX_FLAGS})
 
@@ -147,6 +160,9 @@ if(NYCDESK_LINUX_CAPTURE)
     ${NYCDESK_TEST_DIR}/run_tests.cpp
     tests/platform_caps_test.cpp
     tests/capture_toolchain_test.cpp
+    tests/x11_display_test.cpp
+    tests/x11_capture_test.cpp
+    tests/x11_test_env.cpp
   )
   target_include_directories(linux_media_capture_tests
     PRIVATE
@@ -155,10 +171,17 @@ if(NYCDESK_LINUX_CAPTURE)
       ${CMAKE_CURRENT_SOURCE_DIR}
   )
   target_compile_options(linux_media_capture_tests PRIVATE ${NYCDESK_LINUX_FLAGS})
-  target_link_libraries(linux_media_capture_tests PRIVATE nycdesk_linux_capture)
+  # 用例自己开 X 连接、用 RandR SetMonitor 搭双屏，所以测试可执行文件也要链 X11/RandR/Xext。
+  target_link_libraries(linux_media_capture_tests
+    PRIVATE nycdesk_linux_capture X11::X11 X11::Xext X11::Xrandr
+  )
 
   add_test(NAME platform_caps COMMAND linux_media_capture_tests --filter=platform_caps)
   add_test(NAME capture_toolchain COMMAND linux_media_capture_tests --filter=capture_toolchain)
+  # x11_display / x11_capture 需要活的 X server（Xvfb 亦可）。没有 DISPLAY 时用例自己跳过并打印原因；
+  # run-ci.sh 会设 NYCDESK_REQUIRE_X11=1，把「跳过」当失败 —— CI 里不许出现「绿但没跑」。
+  add_test(NAME x11_display COMMAND linux_media_capture_tests --filter=x11_display)
+  add_test(NAME x11_capture COMMAND linux_media_capture_tests --filter=x11_capture)
   add_test(NAME linux_media_capture_all_suites COMMAND linux_media_capture_tests)
 
   message(STATUS "linux_media/capture: X11 ${X11_INCLUDE_DIR} / libva ${NYCDESK_LIBVA_VERSION}")

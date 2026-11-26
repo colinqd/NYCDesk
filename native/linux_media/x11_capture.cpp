@@ -1,0 +1,280 @@
+// X11 捕获后端实现（Xlib 只出现在本文件里，见 x11_capture.hpp 的隔离理由）。
+//
+// 三条实现要点：
+//   1. 源坐标一律用**根窗口原始坐标**（MonitorGeometry 未平移的版本）：wire 上的 Display
+//      已经把主屏挪到 (0,0)（见 display_enum.hpp），但 XGetImage 的源坐标必须是 X 的真实坐标，
+//      拿平移后的值去抓会抓错区域 —— 副屏在主屏左边时表现为「抓下来的全是主屏内容」。
+//   2. 像素格式只接受 32bpp：X11 的 ZPixmap 在 little-endian 上就是 B,G,R,X 四字节，
+//      直接对上 PixelFmt::BGRA8；8/16bpp 的调色板屏要走 colormap 解码，那是第二套色彩转换，
+//      本层宁可能力显式不可用（NotSupported）也不猜。
+//   3. SHM 段在 attach 成功后立刻 IPC_RMID：段会在最后一个 detach 时自动销毁，
+//      进程即便异常退出也不会在系统里留共享内存（测试/长期运行机上这是硬要求）。
+
+#include "x11_capture.hpp"
+
+#include <sys/ipc.h>
+#include <sys/shm.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <utility>
+
+#include "display_enum.hpp"
+#include "nycdesk/common/clock.hpp"
+#include "x11_internal.hpp"
+
+namespace nycdesk {
+namespace linux_media {
+
+struct X11CaptureBackend::Impl {
+  Display* display{nullptr};
+  Window root{0};
+  Visual* visual{nullptr};
+  int screen{0};
+  int depth{0};
+  bool allow_shm{true};
+  bool shm_active{false};
+  XShmSegmentInfo shm{};
+  XImage* shm_image{nullptr};
+  MonitorGeometry target{};
+  std::uint32_t display_id{0};
+  std::uint32_t stride{0};
+  std::vector<std::uint8_t> buffer;
+
+  Status StartShm();
+  void StopShm();
+  Status CopyImage(const XImage& image);
+};
+
+Status X11CaptureBackend::Impl::StartShm() {
+  if (XShmQueryExtension(display) == 0) {
+    return Status::NotSupported;
+  }
+  shm_image = XShmCreateImage(display, visual, depth, ZPixmap, nullptr, &shm, target.width, target.height);
+  if (shm_image == nullptr) {
+    return Status::Internal;
+  }
+  shm.shmid = shmget(IPC_PRIVATE, static_cast<std::size_t>(shm_image->bytes_per_line) * target.height,
+                     IPC_CREAT | 0600);
+  if (shm.shmid < 0) {
+    XDestroyImage(shm_image);
+    shm_image = nullptr;
+    return Status::Internal;
+  }
+  shm_image->data = static_cast<char*>(shmat(shm.shmid, nullptr, 0));
+  if (shm_image->data == reinterpret_cast<char*>(-1)) {
+    shm_image->data = nullptr;
+    XDestroyImage(shm_image);
+    shm_image = nullptr;
+    shmctl(shm.shmid, IPC_RMID, nullptr);
+    return Status::Internal;
+  }
+  shm.shmaddr = shm_image->data;
+  shm.readOnly = False;
+  if (XShmAttach(display, &shm) == 0) {
+    char* address = shm.shmaddr;
+    shm_image->data = nullptr;
+    XDestroyImage(shm_image);
+    shm_image = nullptr;
+    shmdt(address);
+    shmctl(shm.shmid, IPC_RMID, nullptr);
+    shm.shmid = -1;
+    return Status::Internal;
+  }
+  XSync(display, False);
+  // attach 后再标记删除：段在 detach（或进程死亡）时由内核回收，不会留下孤儿段。
+  shmctl(shm.shmid, IPC_RMID, nullptr);
+  return Status::Ok;
+}
+
+void X11CaptureBackend::Impl::StopShm() {
+  if (!shm_active) {
+    return;
+  }
+  char* address = shm.shmaddr;
+  if (display != nullptr) {
+    XShmDetach(display, &shm);
+    XSync(display, False);
+  }
+  if (shm_image != nullptr) {
+    // data 是 shmat 出来的，不能交给 XDestroyImage（它会按 Xlib 自己的分配器释放）。
+    shm_image->data = nullptr;
+    XDestroyImage(shm_image);
+    shm_image = nullptr;
+  }
+  if (address != nullptr) {
+    shmdt(address);
+  }
+  shm = XShmSegmentInfo{};
+  shm_active = false;
+}
+
+Status X11CaptureBackend::Impl::CopyImage(const XImage& image) {
+  if (image.bits_per_pixel != 32 || image.depth < 24) {
+    // 8/16bpp 的 ZPixmap 是调色板像素，不是 BGRA；本层不解码 colormap。
+    return Status::NotSupported;
+  }
+  if (image.bytes_per_line <= 0 || static_cast<std::uint32_t>(image.bytes_per_line) < stride) {
+    // 服务端给的行内字节数比我们算的还小，说明 bpp/depth 与预期不符，宁可报错也不越界读。
+    return Status::NotSupported;
+  }
+  if (image.data == nullptr) {
+    return Status::Internal;
+  }
+
+  for (std::uint32_t row = 0; row < target.height; ++row) {
+    const char* source = image.data + static_cast<std::size_t>(row) * image.bytes_per_line;
+    std::memcpy(buffer.data() + static_cast<std::size_t>(row) * stride, source, stride);
+  }
+  return Status::Ok;
+}
+
+X11CaptureBackend::X11CaptureBackend(bool allow_shm) : impl_(new Impl()) { impl_->allow_shm = allow_shm; }
+
+X11CaptureBackend::~X11CaptureBackend() { Shutdown(); }
+
+CaptureLevel X11CaptureBackend::level() const {
+  // CaptureLevel 目前是 Windows 形状（WGC/DXGI/GDI），没有 Linux 项。X11 直读在职责上
+  // 对应「直接读屏幕、不含光标、不做 GPU 合成」这一档，也就是 GdiDesktop 那一格；
+  // 加一个 X11Shm 枚举要动 native/common（三端共享），属 W3.8 的接口决定，不在本线程里自己加。
+  return CaptureLevel::GdiDesktop;
+}
+
+bool X11CaptureBackend::cursor_baked() const {
+  // 没接 XFixes：XGetImage/XShmGetImage 读的是根窗口内容，硬件光标不进去。
+  // 上层据此**不隐藏**本地光标 —— 否则锁定态下用户一个光标都看不见（NYCD-15 M6 的教训）。
+  return false;
+}
+
+bool X11CaptureBackend::shm_active() const noexcept { return impl_ != nullptr && impl_->shm_active; }
+
+Status X11CaptureBackend::Init(const media::CaptureRequest& request) {
+  // 重复 Init = 换采集目标（与 WGC/DXGI 一致），先彻底关掉旧连接再重来。
+  Shutdown();
+
+  Impl& state = *impl_;
+  state.display = XOpenDisplay(nullptr);
+  if (state.display == nullptr) {
+    // DISPLAY 未设置、或 X server 拒绝连接。两者都只能是 IoError：
+    // 说不清是哪一种时也不能返回 Ok 让上层去抓一帧黑图。
+    return Status::IoError;
+  }
+  state.screen = DefaultScreen(state.display);
+  state.root = RootWindow(state.display, state.screen);
+  state.visual = DefaultVisual(state.display, state.screen);
+  state.depth = DefaultDepth(state.display, state.screen);
+
+  // 屏表另开一次连接（display_enum.cpp 内部持有），不复用 state.display：
+  // 屏表只有一份实现，且屏可能在 Init 之后就变了 —— 让枚举走同一条路径比省一次 connect 重要。
+  const std::vector<MonitorGeometry> monitors = EnumerateMonitors();
+  const MonitorGeometry* target = FindMonitor(monitors, request.display_id);
+  if (target == nullptr) {
+    Shutdown();
+    return Status::NotFound;
+  }
+  if (target->width == 0 || target->height == 0) {
+    Shutdown();
+    return Status::InvalidArgument;
+  }
+  // GetImage 请求里 x/y/width/height 是 INT16，超过 32767 会被服务端按位截断，
+  // 结果是「抓到一块看起来正常但位置/尺寸错了的图」。拼接墙尺寸不在本层支持范围。
+  if (target->width > 0x7FFF || target->height > 0x7FFF) {
+    Shutdown();
+    return Status::NotSupported;
+  }
+
+  state.target = *target;
+  state.display_id = target->id;
+  state.stride = state.target.width * 4u;
+  state.buffer.assign(static_cast<std::size_t>(state.stride) * state.target.height, 0);
+
+  if (state.allow_shm) {
+    // SHM 起不来不影响能力：退回直读，只是多一次拷贝。
+    state.shm_active = IsOk(state.StartShm());
+  }
+  return Status::Ok;
+}
+
+Status X11CaptureBackend::Acquire(media::FrameBuffer* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  Impl& state = *impl_;
+  if (state.display == nullptr || state.buffer.empty()) {
+    return Status::NotFound;  // 还没 Init 或已 Shutdown：明确报错，不出黑帧
+  }
+
+  if (state.shm_active) {
+    if (XShmGetImage(state.display, state.root, state.shm_image, state.target.x, state.target.y, AllPlanes) == 0) {
+      return Status::IoError;
+    }
+    const Status status = state.CopyImage(*state.shm_image);
+    if (!IsOk(status)) {
+      return status;
+    }
+  } else {
+    XImage* image = XGetImage(state.display, state.root, state.target.x, state.target.y, state.target.width,
+                              state.target.height, AllPlanes, ZPixmap);
+    if (image == nullptr) {
+      // 常见原因：这块屏在枚举之后被拔掉/分辨率变了（源矩形越界）、X server 正在关闭。
+      return Status::IoError;
+    }
+    const Status status = state.CopyImage(*image);
+    XDestroyImage(image);
+    if (!IsOk(status)) {
+      return status;
+    }
+  }
+
+  const std::size_t size = static_cast<std::size_t>(state.stride) * state.target.height;
+  out->data = state.buffer.data();
+  out->capacity = size;
+  out->size = size;
+  out->width = static_cast<std::uint16_t>(std::min<std::uint32_t>(state.target.width, 0xFFFFu));
+  out->height = static_cast<std::uint16_t>(std::min<std::uint32_t>(state.target.height, 0xFFFFu));
+  out->stride = state.stride;
+  out->format = PixelFmt::BGRA8;
+  out->display_id = state.display_id;
+  out->timestamp_us = MonotonicUs();
+  out->cursor_baked = false;
+  return Status::Ok;
+}
+
+void X11CaptureBackend::Release(media::FrameBuffer* frame) {
+  // 像素内存归后端所有（buffer 复用），Release 只清「有效字节数」，与 GDI 后端同语义。
+  if (frame != nullptr) {
+    frame->size = 0;
+  }
+}
+
+std::vector<DisplayInfo> X11CaptureBackend::EnumerateDisplays() const {
+  // 走 platform 门面而不是复用本实例的连接：布局热插拔时本连接的 RandR 快照会过期，
+  // 而且屏表只有一份实现（display_enum.cpp）。
+  return platform::EnumerateDisplays();
+}
+
+void X11CaptureBackend::Shutdown() {
+  if (impl_ == nullptr) {
+    return;
+  }
+  Impl& state = *impl_;
+  // 先拆 SHM（XShmDetach 需要活着的连接），再关连接。
+  state.StopShm();
+  if (state.display != nullptr) {
+    XCloseDisplay(state.display);
+    state.display = nullptr;
+  }
+  state.root = 0;
+  state.visual = nullptr;
+  state.screen = 0;
+  state.depth = 0;
+  state.target = MonitorGeometry{};
+  state.display_id = 0;
+  state.stride = 0;
+  // buffer 故意只清内容不释放容量：换屏又换回来时不必重新分配 8MB。
+  state.buffer.clear();
+}
+
+}  // namespace linux_media
+}  // namespace nycdesk
