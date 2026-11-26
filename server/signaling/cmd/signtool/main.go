@@ -7,6 +7,10 @@
 //   - 失败也用同一格式打印（服务端会回 ERROR 消息），退出码只反映「连不上/读写失败」；
 //   - bye 是唯一有状态的子命令：它要证明「服务端真的把连接关掉了」（QA F9）。
 //
+// NYCD-30：信令地址不再写死。`--addr` 省略时按「端点配置」（内置默认 < `--endpoint-config`
+// 文件）解析出 host:port，pins 也在同一份配置里（docs/endpoint-config.md）。
+// 三者绑在一个端点对象里：换地址就必须同时换 pin，否则握手必然 TLS_PIN_MISMATCH。
+//
 // P1-1 增补：TLS 1.3 客户端能力（`--tls-ca` / `--tls-pin` / `--tls-server-name`）。
 //   - **没有 `--tls-insecure`**：那等于给生产留一个「跳过证书校验」的开关，
 //     总有一天会出现在某个运维脚本里。要连自签服务端，就 `--tls-ca` 把它的
@@ -25,9 +29,11 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"time"
 
 	"nycdesk/signaling/internal/app"
+	"nycdesk/signaling/internal/endpointconfig"
 	"nycdesk/signaling/internal/protocol"
 	"nycdesk/signaling/internal/secure"
 	"nycdesk/signaling/internal/wire"
@@ -227,7 +233,9 @@ func main() {
 	}
 	command := os.Args[1]
 	flags := flag.NewFlagSet(command, flag.ExitOnError)
-	addr := flags.String("addr", "127.0.0.1:3000", "信令服务器地址")
+	addr := flags.String("addr", "", "信令服务器地址 host:port（省略则按端点配置解析）")
+	endpointConfigPath := flags.String("endpoint-config", "",
+		"端点配置文件路径（省略则用内置默认 signal.aisvr.asia:3000）")
 	deviceID := flags.String("device-id", "signtool-device", "设备标识")
 	code := flags.String("code", "", "配对码")
 	sessionID := flags.String("session-id", "sess-signtool", "会话标识")
@@ -249,7 +257,27 @@ func main() {
 	targetID := flags.String("target-id", "", "tofu：connect 的目标设备 id")
 	_ = flags.Parse(os.Args[2:])
 
-	clientTLS, tlsErr := clientTLSFromFlags(*tlsCA, *tlsPin, *tlsServerName)
+	// 端点解析：命令行地址（最高）> 配置文件 > 内置默认。任何一层非法都直接退出，
+	// 不做「坏了就退到下一层」的静默回退。
+	target, resolveErr := endpointconfig.ResolveAt(time.Now(), endpointconfig.Options{
+		FilePath: *endpointConfigPath,
+		CLIAddr:  *addr,
+	})
+	if resolveErr != nil {
+		fmt.Fprintf(os.Stderr, "signtool 端点配置错误：%v\n", resolveErr)
+		os.Exit(exitUsage)
+	}
+	resolvedAddr := target.Endpoint.Addr()
+	// 只报来源与条数：pin 值本身不上日志（secret 门禁与"别把该伪造哪个公钥的清单打进日志"同理）。
+	fmt.Fprintf(os.Stderr, "signtool 端点=%s 来源=%s pin来源=%s pin数=%d 配置版本=%d\n",
+		resolvedAddr, target.Source, target.PinSource, len(target.Endpoint.Pins), target.Version)
+
+	// pin 优先取 `--tls-pin`；没给则由端点配置提供（只在走 TLS 时才有意义）。
+	pinCSV := *tlsPin
+	if pinCSV == "" && *tlsCA != "" {
+		pinCSV = strings.Join(target.Endpoint.Pins, ",")
+	}
+	clientTLS, tlsErr := clientTLSFromFlags(*tlsCA, pinCSV, *tlsServerName)
 	if tlsErr != nil {
 		fmt.Fprintf(os.Stderr, "signtool TLS 参数错误：%v\n", tlsErr)
 		os.Exit(exitUsage)
@@ -257,7 +285,7 @@ func main() {
 
 	// bye 有自己的连接编排（要观察服务端是否回关），不参与下面的「一请求一连接」流程。
 	if command == "bye" {
-		os.Exit(bye(*addr, *transport, clientTLS))
+		os.Exit(bye(resolvedAddr, *transport, clientTLS))
 	}
 	// tofu 同样要两条请求共用一个连接：服务端的 TOFU 判定要求 connect 与 register 在同一条
 	// 连接上（peer.Device 只在 register 之后才有值），分两条连接测不出真实语义。
@@ -312,7 +340,7 @@ func main() {
 		os.Exit(exitUsage)
 	}
 
-	reply, err := roundTrip(*addr, *transport, clientTLS, messageID, body)
+	reply, err := roundTrip(resolvedAddr, *transport, clientTLS, messageID, body)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "signtool %s 失败：%v\n", command, err)
 		os.Exit(exitTLSFailure(err))

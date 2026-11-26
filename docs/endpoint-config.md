@@ -1,0 +1,227 @@
+# 端点配置（endpoint.json）——信令地址 / 端口 / pin 的唯一事实源
+
+> 目的：换域名、换服务器、换端口时**不重新编译客户端**。三端（Android 主控端、Flutter 桌面端、
+> Go 工具链）用**同一份 JSON、同一套校验规则**，字段名与取值域逐字段一致。
+>
+> 本文是格式的**唯一权威**。三端的实现分别在：
+>
+> | 端 | 实现 | 单测 |
+> |---|---|---|
+> | Go（服务端工具链 / `signtool`） | `server/signaling/internal/endpointconfig/` | 同目录 `*_test.go` |
+> | Flutter 桌面端 | `apps/desktop_ui/lib/src/endpoint/endpoint_config.dart` | `apps/desktop_ui/test/endpoint_config_test.dart` |
+> | Android 主控端 | `apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt` | `apps/android/app/src/test/java/com/nycdesk/app/net/EndpointConfigTest.kt` |
+>
+> 本轮（NYCD-30）只做**解析 + 校验 + 三级来源优先级**；签名（`signing_key_id` / `signature`）
+> 只占位、不验签。验签是 W1.3（pin manifest）的活。
+
+## 1. 为什么 host / port / pins 必须绑在一个对象里
+
+TLS 身份校验是「证书公钥」级：pin 是服务端**叶子证书**的 SPKI SHA-256。换服务器 ⇒ 换证书 ⇒ 换 pin。
+
+如果把 host、port、pin 做成三个独立设置项，就必然存在「只改了 host、pin 还是旧的」这个中间状态，
+而它的表现是握手时 `TLS_PIN_MISMATCH` —— 运维看到的是"连不上"，真实原因却是"配置自相矛盾"。
+所以本格式里三者是 `endpoints[]` 里的**同一个对象**，整体生效、整体替换，不存在逐字段拼装。
+
+（唯一的例外见 §4：**用户层**可以只覆盖 host/port 而让 pins 继承配置层。理由写在那一节。）
+
+## 2. 文件格式
+
+```json
+{
+  "schema": 1,
+  "version": 20261126,
+  "endpoints": [
+    { "host": "signal.aisvr.asia", "port": 3000, "pins": ["<64 hex>"] }
+  ],
+  "valid_from": "2026-11-26T00:00:00Z",
+  "valid_until": "2027-02-26T00:00:00Z",
+  "signing_key_id": null,
+  "signature": null
+}
+```
+
+### 2.1 顶层字段
+
+| 字段 | 类型 | 必填 | 规则 | 三端一致的处理 |
+|---|---|---|---|---|
+| `schema` | integer | 是 | 必须 **1**。不认识的 schema 一律拒绝，不做"尽力而为"的猜测 | `schema != 1` → 报错 |
+| `version` | integer | 是 | ≥ 1，单调递增（内容版本，不是协议版本）。本轮只解析、只展示，**不做**回滚保护 | 原样暴露给 UI「配置版本」 |
+| `endpoints` | array\<endpoint\> | 是 | ≥ 1 条。**全部条目都要通过校验**，任一条非法即整份配置非法 | 见 §2.2 |
+| `valid_from` | string (RFC3339, UTC) | 否 | 存在时：`now < valid_from` → 拒绝（尚未生效） | 见 §3 |
+| `valid_until` | string (RFC3339, UTC) | 是 | `now >= valid_until` → 拒绝（已过期） | 见 §3 |
+| `signing_key_id` | string \| null | 否 | **占位**：允许存在、允许为 null、不校验内容 | 原样保留，不参与任何判定 |
+| `signature` | string \| null | 否 | **占位**：同上 | 原样保留，不参与任何判定 |
+
+- `valid_until` 必填：一份没有过期时间的配置永远不会被淘汰，也就没法"到点提醒运维换配置"。
+- 时间一律按 **UTC** 解析；带非 `Z` 偏移的写法（`+08:00`）也接受，内部换算成 UTC 比较。
+- **未知字段忽略**（向前兼容）：W1.3 往根上加 `manifest_rev` 之类字段时，老客户端必须不炸。
+
+### 2.2 endpoint 对象
+
+| 字段 | 类型 | 必填 | 规则 |
+|---|---|---|---|
+| `host` | string | 是 | 主机名（RFC 1123，含单标签名）或 IPv4 点分十进制。**不许**带 scheme（`https://`）、端口（`host:3000`）、路径、userinfo、空白字符；长度 1..253 |
+| `port` | integer | 是 | 1..65535（JSON 里必须是数字，`"3000"` 字符串**不**接受） |
+| `pins` | array\<string\> | 是 | 1..`MaxPins`（**4**，沿用 `server/signaling/internal/secure/pin.go:14`，不许另造上限）。每条 64 位 hex，大小写不敏感，内部归一化成小写；重复条目去重后计数 |
+
+> `pins` 上限复用 `secure.MaxPins = 4`：轮换需要"旧+新"同时有效，4 条能容纳 A→B→C 的过渡期，
+> 再多就看不清"哪些还被信任"。
+
+### 2.3 多端点
+
+格式允许 `endpoints` 有多个条目（同一服务的多个入口/轮换期的新旧入口）。**本轮客户端只使用
+`endpoints[0]`**；其余条目仍然参与校验（不许拿"反正不用"当借口塞非法值）。failover 语义留给 W1.3。
+
+## 3. 时间窗口
+
+`valid_from` / `valid_until` 用**同一套**判定，三端都在"取值那一刻"按本地时钟（UTC）比较：
+
+```
+now < valid_from   → 拒绝：配置尚未生效（valid_from=…）
+now >= valid_until → 拒绝：配置已过期（valid_until=…，请更新 endpoint.json）
+```
+
+过期**不是**"回退到内置默认"的理由：静默回退会让客户端连到旧服务器，而运维以为自己已经切换完成。
+所以任何一层配置只要**存在**且非法（含过期），整次解析就以该层的名字报错。
+
+## 4. 三级来源与优先级
+
+**后者覆盖前者**：
+
+| 优先级 | 来源 | Windows 桌面端 | Android | Go 工具链 |
+|---|---|---|---|---|
+| 1（最低） | **内置默认**（随包） | `apps/desktop_ui/lib/src/endpoint/endpoint_config.dart` 的 `kBundledEndpointJson` | `EndpointConfig.kt` 的 `BUNDLED_JSON` | `endpointconfig.BundledJSON` |
+| 2 | **本地配置文件** | `%PROGRAMDATA%\nycdesk\endpoint.json` | 应用私有目录 `filesDir/endpoint.json` | `--endpoint-config <path>` |
+| 3（最高） | **用户界面显式填写** | 连接页表单（持久化到 `%APPDATA%\nycdesk\endpoint-user.json`） | 连接页表单（持久化到 `SharedPreferences`） | `--addr`（+ `--tls-pin`） |
+
+### 4.1 为什么本地配置文件放在这些位置
+
+- **Windows 用 `%PROGRAMDATA%\nycdesk\endpoint.json`**：机器级、管理员可写、随机器存活，
+  且**不随程序升级被覆盖**。放在 `%ProgramFiles%` 里则有两个问题：普通用户不可写（运维得提权），
+  升级/重装会连配置一起删掉。`%PROGRAMDATA%` 是"服务/程序给本机下发配置"的既定位置。
+- **Android 用应用私有目录**：`/data/data/com.nycdesk.app/files/endpoint.json` 不需要任何存储权限，
+  `adb push`（debug 包）或运维下发流程都能写进去，且不会被"清理缓存"误删。
+- **Go 用显式 `--endpoint-config`**：调试工具不该去猜路径；脚本里给路径最清楚。
+
+### 4.2 用户层为什么允许"只有 host/port"
+
+用户层（表单）覆盖的是**地址**，不是**身份**。如果用户只改 host 而 pin 仍来自运维下发的配置文件：
+
+- 用户填的是同一个服务（比如换用 IP 直连）→ pin 仍然匹配，一切正常；
+- 用户填的是**另一个**服务 → 服务端证书对不上，`TLS_PIN_MISMATCH` 明确报错，而不是"静默不校验"。
+
+反过来，如果让桌面端的表单把"当时的 pin"一起写进用户层，运维后来轮换 pin 时，
+这条过期的用户层配置就会**永久压住**新配置（必须人工清空才能恢复）。所以：
+
+> **用户层的 `pins` 可省略 = 继承配置层。** 桌面端表单没有 pin 输入框，永远省略；
+> Android 的 pin 输入框预填配置层的值，只有用户**真的手改**了才会把 pin 一并写入用户层。
+> 两端都提供「恢复配置默认」（删除用户层），用于清掉一次填错/过期的地址。
+
+### 4.3 解析顺序（三端同一套伪代码）
+
+```
+resolve(now):
+  if 用户层存在:
+       user = parseEndpoint(用户层)            # 非法 → 报错，层名 = 用户填写
+       base = resolveConfigLayer(now)          # 见下
+       return { host: user.host, port: user.port,
+                pins: user.pins ?? base.pins, source: user }
+  return resolveConfigLayer(now)
+
+resolveConfigLayer(now):
+  if 配置文件存在:
+       doc = parse(file)                       # 非法 → 报错，层名 = 配置文件路径
+       checkWindow(doc, now)                   # 过期/未生效 → 报错
+       return { host/port/pins = doc.endpoints[0], source: file, version: doc.version }
+  doc = parse(BUNDLED)                        # 内置默认也必须过同一套校验（含时间窗口）
+  checkWindow(doc, now)
+  return { ... source: bundled, version: doc.version }
+```
+
+**没有"无配置就用某个局域网地址"的兜底。** 三层都没有可用端点时，正确行为是**明确报错**
+（`no endpoint`），而不是连一个谁也说不清的地址。
+
+### 4.4 内置默认的内容与维护约定
+
+三端随包携带的内置默认**逐字段相同**：
+
+```json
+{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}
+```
+
+- **pin 值**：现役 devcert 叶子证书的 SPKI（`server.pin`）。生产 PKI 签发后，运维用
+  `tools/deploy/aws-ubuntu22/install-signaling.sh --production` 拿到真实 pin，写进
+  `%PROGRAMDATA%\nycdesk\endpoint.json`（或 Android 的 `endpoint.json`）**覆盖**这一层。
+  内置值只在"没有任何下发配置"时生效，属于"能连上但没有生产 pin"的过渡态。
+- **valid_until**：内置默认**也**会过期。`2027-02-26` 之后，未收到新配置的客户端会明确报
+  「内置默认已过期」——这是刻意的维护闹钟：发版时必须同步刷新 `valid_from/valid_until`
+  （三端三处常量，见 §6 的检查清单）。
+
+### 4.5 现状约束：桌面端会话的 pin 只做校验与展示（**不是**端到端 pin 校验）
+
+必须写清楚，否则下一个人会以为「桌面端已经按配置里的 pin 校验了服务端」：
+
+- **Android 主控端**：`SignalingClient` 走 TLS 1.3 + CA 链 + SPKI pin，配置里的 `pins` 真正参与握手
+  （`apps/android/app/src/main/java/com/nycdesk/app/net/SignalingClient.kt`）。
+- **Go 工具链（`signtool`）**：`--tls-pin` / 端点配置里的 pins 同样真正参与握手。
+- **桌面端（Flutter + FFI）**：FFI 会话是**直连对端 P2P 端口的裸 TCP 会话**
+  （`native/common/src/session/client_runner.cpp:610` 的 `transport::Dial`，`ChannelConfig` 里没有任何
+  TLS 字段）。那条链路上没有证书，也就没有可比对的 pin。因此桌面端配置里的 `pins` 目前**只做
+  校验与展示**（格式、条数、来源层级），**P2P 数据通道当前无 TLS，pin 校验只覆盖信令连接**——
+  而桌面端 FFI 现在根本不走信令。
+
+给 FFI 加一个 `pins_json` 参数是可预见的死代码：会话不经过任何 TLS 握手，参数没有消费者。要让
+「错 pin 必须被拒」在桌面端成立，只有两条真路（均为独立工作项，不属于本格式的范围）：
+
+1. 让 FFI 会话走信令（TLS 1.3 + pin 校验信令跳，再按 lookup 到的 candidate 直连）；
+2. 给 P2P 数据通道加 TLS（host 侧需要在 P2P 端口终止 TLS，现有 `tls_schannel.cpp` 只有客户端实现）。
+
+这两条落地之前，桌面端「身份（pin）来源」那一行是**信息性**的：它告诉你这份 pin 会被谁使用，
+不代表桌面会话已经校验过它。
+
+## 5. 校验错误的口径
+
+三端的错误文案不必逐字相同（各端文案语言不同），但**判定必须逐条一致**，且必须带上
+"哪一层 / 哪个字段 / 为什么"：
+
+| 场景 | 判定 | 桌面端点（文案示例） |
+|---|---|---|
+| 文件不存在 | 跳过该层（不是错误） | — |
+| 文件存在但 JSON 坏 | 拒绝 | `配置文件解析失败：…` |
+| `schema` 不认识 | 拒绝 | `配置 schema=2 不受支持（只认 1）` |
+| `endpoints` 为空 | 拒绝 | `配置里没有任何端点` |
+| host 带 scheme/端口/空白 | 拒绝 | `端点 host 非法：…` |
+| port 越界或不是数字 | 拒绝 | `端点端口必须为 1..65535` |
+| pins 为空 / 超 4 条 / 非 64 hex | 拒绝 | `端点 pin 必须是 64 位 hex，且 1..4 条` |
+| `valid_until` 已过 | 拒绝 | `配置已过期（valid_until=…）` |
+| 用户层非法 | 拒绝（不回退） | `用户填写的端点非法：…` |
+| 三层都没有 | 拒绝 | `没有可用的信令端点：请填写主机地址或下发 endpoint.json` |
+
+## 6. 换域名 / 换服务器要动哪几步
+
+1. **签发新证书**：新域名加入 SAN。服务器侧由
+   `install-signaling.sh <域名> [端口] [弹性IP]` 从参数**推导** SAN
+   （`DNS:<域名>` / `IP:<弹性IP>` / `IP:127.0.0.1` / `DNS:localhost`），不再手写第三个参数拼 SAN。
+   生产用 `--production --cert cert.pem --key key.pem`（可选 `--ca ca.pem`）：不安装、不调用 `devcert`，
+   证书与私钥 0600、`root:nycdesk`，缺任一文件**拒绝启动**。
+2. **取新 pin**：生产模式启动日志有一行 `tls_pin=<64 hex> cert=…`（服务端 flag `-log-pin`，
+   由安装脚本自动打开）；`journalctl -u nycdesk-signaling | grep tls_pin=` 可读。
+   安装脚本会用 `openssl` 独立推导同一 pin 并**核对日志里的一致**，不一致即失败。
+   脚本结束时直接打印出可粘贴的 `endpoint.json` 片段。
+3. **改端点配置**：改 `endpoints[0]` 的 `host` / `port` / `pins` 三者，
+   把 `version` +1、`valid_until` 往后推（格式见 §2）。
+4. **下发**：
+   - Windows：覆盖 `%PROGRAMDATA%\nycdesk\endpoint.json`；
+   - Android：覆盖 `filesDir/endpoint.json`（或让用户在表单里改 host 并在 pin 框里填新 pin）；
+   - Go/脚本：`--endpoint-config` 指向新文件。
+5. **客户端不重编译、不重装**。表单里如果用户自己填过地址（用户层），它仍然压住配置文件：
+   需要用户在连接页点「恢复配置默认」，或直接在表单里改成新地址。
+
+## 7. 本轮不做（明确留白）
+
+- **不验签**：`signing_key_id` / `signature` 只占位。没有签名，配置文件的完整性靠
+  文件系统权限（`%PROGRAMDATA%` 需管理员、Android 应用私有目录）和部署通道保证。
+- **不做 `version` 回滚保护**：W1.3 启用验签后才谈"拒绝版本更低的配置"。
+- **不做多端点 failover**：只用 `endpoints[0]`。
+- **不做桌面端会话的 pin 校验**：P2P 数据通道无 TLS（见 §4.5），加参数是死代码，留作独立工作项。
+- **不改 `protocol/schema/`**：schema_rev 仍是 8；本格式不是 wire 协议，不进 codegen。

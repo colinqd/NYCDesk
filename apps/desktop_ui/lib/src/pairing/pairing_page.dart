@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../native/cursor_clip.dart';
+import '../../protocol/gen/errors_gen.dart';
+import '../endpoint/endpoint_config.dart';
 import '../session/session_shell_page.dart';
 import 'pairing_controller.dart';
 import 'pairing_error_text.dart';
@@ -20,6 +23,7 @@ class PairingPage extends StatefulWidget {
     this.autoPort,
     this.autoCode,
     this.cursorClip = const MethodChannelCursorClip(),
+    this.endpointStore,
   });
 
   final PairingGateway gateway;
@@ -33,6 +37,9 @@ class PairingPage extends StatefulWidget {
   /// 鼠标锁定的原生夹取通道；测试注入假实现（真实通道需要 Windows runner）。
   final CursorClip cursorClip;
 
+  /// 端点配置的三层来源。null = 不读写配置（widget 测试与旧调用点保持原行为）。
+  final EndpointStore? endpointStore;
+
   @override
   State<PairingPage> createState() => _PairingPageState();
 }
@@ -42,6 +49,11 @@ class _PairingPageState extends State<PairingPage> {
   late final TextEditingController _hostController;
   late final TextEditingController _portController;
   late final TextEditingController _codeController;
+
+  /// 当前解析出的端点；null 表示还没读到或读取失败（见 [_endpointError]）。
+  ResolvedEndpoint? _resolved;
+  String? _endpointError;
+  String? _persistWarning;
 
   @override
   void initState() {
@@ -60,7 +72,102 @@ class _PairingPageState extends State<PairingPage> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_controller.submit());
       });
+    } else if (widget.endpointStore != null) {
+      // NYCDESK_AUTOCONNECT 是显式覆盖，不该被配置文件改回去；其余情况按三层来源取地址。
+      unawaited(_loadEndpoint());
     }
+  }
+
+  /// 解析三层来源并回填表单。
+  ///
+  /// 三层都没有可用端点时把地址**清空**并报错：绝不留一个内置局域网地址当兜底
+  /// （那会让「其实没配置」表现为「连不上某台机器」，排查方向整个跑偏）。
+  Future<void> _loadEndpoint() async {
+    final EndpointStore? store = widget.endpointStore;
+    if (store == null) {
+      return;
+    }
+    try {
+      final ResolvedEndpoint resolved = await store.load();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _resolved = resolved;
+        _endpointError = null;
+      });
+      _controller.updateHost(resolved.spec.host);
+      _controller.updatePort(resolved.spec.port.toString());
+      _hostController.text = resolved.spec.host;
+      _portController.text = resolved.spec.port.toString();
+    } on EndpointConfigException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _resolved = null;
+        _endpointError = error.message;
+      });
+      _controller.updateHost('');
+      _controller.updatePort('');
+      _hostController.text = '';
+      _portController.text = '';
+    }
+  }
+
+  /// 提交前把用户填写的地址持久化：下次启动仍是它。
+  ///
+  /// 与配置层相同时**删除**用户层，让运维后来下发的地址重新生效——把配置层的值抄进用户层，
+  /// 会让那条过期的用户层永久压住新配置。
+  Future<void> _onSubmit() async {
+    final EndpointStore? store = widget.endpointStore;
+    final ResolvedEndpoint? resolved = _resolved;
+    final String host = _hostController.text.trim();
+    final int? port = int.tryParse(_portController.text.trim());
+    if (store != null &&
+        resolved != null &&
+        PairingController.validateHost(host) == null &&
+        port != null &&
+        PairingController.validatePort('$port') == null) {
+      try {
+        if (host == resolved.spec.host && port == resolved.spec.port) {
+          await store.clearUser();
+        } else {
+          await store.saveUser(EndpointSpec(host: host, port: port));
+        }
+        await _loadEndpoint();
+      } on FileSystemException catch (error) {
+        // 保存失败不该拦住连接，但要如实说「这次不会被记住」。
+        if (mounted) {
+          setState(() => _persistWarning = '地址未能保存到本地：${error.osError?.message ?? error.message}');
+        }
+      }
+    }
+    await _controller.submit();
+  }
+
+  /// 删除用户层 = 恢复配置默认。
+  Future<void> _resetEndpoint() async {
+    final EndpointStore? store = widget.endpointStore;
+    if (store == null) {
+      return;
+    }
+    await store.clearUser();
+    if (!mounted) {
+      return;
+    }
+    setState(() => _persistWarning = null);
+    await _loadEndpoint();
+  }
+
+  /// 地址当前实际来自哪一层：表单与配置层不同 → 用户填写。
+  EndpointSource _currentSource(ResolvedEndpoint resolved) {
+    final String host = _hostController.text.trim();
+    final int? port = int.tryParse(_portController.text.trim());
+    if (host == resolved.spec.host && port == resolved.spec.port) {
+      return resolved.source;
+    }
+    return EndpointSource.user;
   }
 
   @override
@@ -125,12 +232,15 @@ class _PairingPageState extends State<PairingPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text('连接到被控端', style: theme.textTheme.titleLarge),
-            const SizedBox(height: 16),
+            const SizedBox(height: 8),
+            _buildEndpointOrigin(theme),
+            const SizedBox(height: 8),
             _field(
               fieldKey: const Key('pairingHostField'),
               controller: _hostController,
               label: '主机地址',
-              hint: '192.168.1.10',
+              // 提示串不给具体地址：默认值来自端点配置（内置默认 / endpoint.json / 上次填写）。
+              hint: '来自端点配置',
               errorText: _controller.hostError,
               enabled: !_controller.busy,
               onChanged: _controller.updateHost,
@@ -140,7 +250,7 @@ class _PairingPageState extends State<PairingPage> {
               fieldKey: const Key('pairingPortField'),
               controller: _portController,
               label: '端口',
-              hint: '3389',
+              hint: '来自端点配置',
               errorText: _controller.portError,
               enabled: !_controller.busy,
               keyboardType: TextInputType.number,
@@ -173,7 +283,7 @@ class _PairingPageState extends State<PairingPage> {
               children: <Widget>[
                 FilledButton(
                   key: const Key('pairingSubmitButton'),
-                  onPressed: _controller.busy ? null : _controller.submit,
+                  onPressed: _controller.busy ? null : _onSubmit,
                   child: Text(_controller.busy ? '连接中…' : '连接'),
                 ),
                 if (_controller.busy)
@@ -185,7 +295,7 @@ class _PairingPageState extends State<PairingPage> {
                 if (_controller.failed)
                   TextButton(
                     key: const Key('pairingRetryButton'),
-                    onPressed: _controller.retry,
+                    onPressed: _controller.busy ? null : _controller.retry,
                     child: const Text('重试'),
                   ),
                 TextButton(
@@ -201,8 +311,61 @@ class _PairingPageState extends State<PairingPage> {
     );
   }
 
+  /// 界面必须显示「当前实际生效的是哪一级」：地址与 pin 分成两个来源显示。
+  ///
+  /// 两者不同源正是「连不上」最难查的一类——用户改了地址、pin 还是配置层那份，
+  /// 握手必然被证书校验拒掉，而界面上只有一个地址看不出来。
+  Widget _buildEndpointOrigin(ThemeData theme) {
+    final String? error = _endpointError;
+    if (error != null) {
+      return Text(
+        key: const Key('endpointOriginError'),
+        '没有可用的信令端点：$error',
+        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+      );
+    }
+    final ResolvedEndpoint? resolved = _resolved;
+    if (resolved == null) {
+      return Text(key: const Key('endpointOriginText'), '端点来源：读取中…', style: theme.textTheme.bodySmall);
+    }
+    final EndpointSource source = _currentSource(resolved);
+    final int? port = int.tryParse(_portController.text.trim());
+    final String addr = source == EndpointSource.user
+        ? '${_hostController.text.trim()}:${port?.toString() ?? '?'}'
+        : resolved.spec.addr;
+    final String? warning = _persistWarning;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                key: const Key('endpointOriginText'),
+                '端点来源：${source.label} · 身份（pin）来源：${resolved.pinSource.label} · $addr',
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+            TextButton(
+              key: const Key('endpointResetButton'),
+              onPressed: _controller.busy ? null : _resetEndpoint,
+              child: const Text('恢复配置默认'),
+            ),
+          ],
+        ),
+        if (warning != null)
+          Text(
+            key: const Key('endpointPersistWarning'),
+            warning,
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+          ),
+      ],
+    );
+  }
+
   Widget _buildErrorBox(ThemeData theme) {
     final bool timeout = _controller.failureKind == PairingFailureKind.timeout;
+    final String? wire = _controller.errorWire;
     return Container(
       key: const Key('pairingErrorText'),
       margin: const EdgeInsets.only(top: 8),
@@ -212,10 +375,34 @@ class _PairingPageState extends State<PairingPage> {
         borderRadius: BorderRadius.circular(8),
       ),
       child: Text(
-        timeout ? '连接超时，请检查地址与配对码后重试' : pairingErrorMessage(_controller.errorWire!),
+        timeout
+            ? '连接超时，请检查地址与配对码后重试'
+            : '${pairingErrorMessage(wire!)}${_identityMismatchHint(wire)}',
         style: TextStyle(color: theme.colorScheme.onErrorContainer),
       ),
     );
+  }
+
+  /// 证书/pin 被拒时，若地址与身份来自不同层级，必须明说病根。
+  ///
+  /// 只报 pin 不匹配会让运维去查 pin，而真实原因是「改了地址没换身份」——pin 是证书公钥的
+  /// 指纹，换服务器必然换 pin。桌面端的 FFI v1 把证书拒绝统一映射成 AUTH_FAILED，
+  /// 所以这里按「认证类错误 + 两个来源不同」判定，而不是去猜某个传输层字符串。
+  String _identityMismatchHint(String wire) {
+    final ResolvedEndpoint? resolved = _resolved;
+    if (resolved == null) {
+      return '';
+    }
+    if (wire != ProtocolErrorCode.authFailed.wire) {
+      return '';
+    }
+    final EndpointSource source = _currentSource(resolved);
+    if (source == resolved.pinSource) {
+      return '';
+    }
+    return '地址与身份来自不同来源：地址来自「${source.label}」，'
+        'pin 来自「${resolved.pinSource.label}」'
+        '——换服务器必须同时换 pin（pin 是叶子证书公钥的指纹）。';
   }
 
   Widget _buildInfoCard(ThemeData theme) {

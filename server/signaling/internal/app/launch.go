@@ -37,6 +37,8 @@ func Main(program string, argv []string) int {
 	tlsKey := flags.String("tls-key", "", "服务端私钥 PEM")
 	tlsMin := flags.String("tls-min", "1.3", "最低 TLS 版本（默认 1.3；仅 Win10 1809 部署可显式设 1.2；1.0/1.1 一律拒绝）")
 	requireTLS := flags.Bool("require-tls", false, "强制要求 TLS：未提供证书时启动失败（生产应打开）")
+	logPin := flags.Bool("log-pin", false,
+		"启动日志打印本端叶子证书的完整 SPKI pin（生产部署核对用；默认只打前 8 位）")
 	insecurePlaintext := flags.Bool("insecure-plaintext", false,
 		"允许在非 loopback 地址上以明文监听（仅限受控内网调试，会打印 WARN）")
 	tlsHandshakeTimeout := flags.Duration("tls-handshake-timeout", wire.DefaultHandshakeTimeout,
@@ -96,6 +98,7 @@ func Main(program string, argv []string) int {
 		Transport:     *transport,
 		SweepInterval: *sweep,
 		RequireTLS:    *requireTLS,
+		LogPin:        *logPin,
 		Options: registry.Options{
 			HeartbeatTimeout:   *heartbeat,
 			MaxFailPerIP:       *maxFailPerIP,
