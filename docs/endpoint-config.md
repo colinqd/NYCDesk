@@ -224,7 +224,7 @@ resolveConfigLayer(now):
 - ~~不验签~~：验签契约与 Go 侧参考实现已落地（`docs/pin-manifest.md`）。**三端运行时接线**
   （Flutter 走 FFI、Android 走 `SHA256withECDSA`）属 W1.5；在那之前，配置文件的完整性仍靠
   文件系统权限（`%PROGRAMDATA%` 需管理员、Android 应用私有目录）和部署通道保证。
-- ~~不做 `version` 回滚保护~~：已在验签读盘层实现（`ErrRollback`，见 `docs/pin-manifest.md` §8.3），
+- ~~不做 `version` 回滚保护~~：已在验签读盘层实现（`ErrRollback`，见 `docs/pin-manifest.md` §8.2），
   **不在**解析层：解析层只回答「文档合不合法」，读盘层才回答「比已接受的那份新吗」。
 - **不做多端点 failover**：只用 `endpoints[0]`。
 - ~~不做桌面端会话的 pin 校验~~：已由会话通道 TLS 落地（见 §4.5），桌面端 pins 现在真参与握手。

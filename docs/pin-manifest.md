@@ -158,8 +158,8 @@ revoked_from: { "<key_id>": <manifest version> }
 - **低于该版本的旧 manifest 仍可验签通过**。这是刻意的：客户端升级后要能用它手里那份
   「上次已验证的副本」继续启动（§8），而不是在升级瞬间失去可用配置。
 - 但「旧版本仍可验签」不等于「允许回退」：客户端还维护一条**最低可接受版本**——
-  上次成功验签的 manifest 的 `version`。低于它的一律拒绝（`ErrRollback`，§8.3）。
-  两条一起才闭合：作废键签的新 manifest 被 §4 拒，作废键签的旧 manifest 被 §8.3 拒。
+  上次成功验签的 manifest 的 `version`。低于它的一律拒绝（`ErrRollback`，§8.2）。
+  两条一起才闭合：作废键签的新 manifest 被 §4 拒，作废键签的旧 manifest 被 §8.2 的版本闸拒。
 
 为什么需要 `ErrRollback`：`docs/endpoint-config.md` §7 把「`version` 回滚保护」列为 W1.3 之后的事；
 实际上**没有回滚保护，作废表就形同虚设**（攻击者只要拿一份作废键签过的旧 manifest 重放）。

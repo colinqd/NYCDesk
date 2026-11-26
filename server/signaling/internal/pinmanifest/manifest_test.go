@@ -91,7 +91,10 @@ func (d docSpec) json() string {
 		}
 		b.WriteString(`"` + pin + `"`)
 	}
-	b.WriteString(`]}],"valid_from":"` + d.validFrom + `"`)
+	b.WriteString(`]}]`)
+	if d.validFrom != "" {
+		b.WriteString(`,"valid_from":"` + d.validFrom + `"`)
+	}
 	b.WriteString(`,"valid_until":"` + d.validUntil + `"`)
 	b.WriteString(`,"signing_key_id":"` + d.keyID + `"}`)
 	return b.String()
@@ -270,11 +273,17 @@ func TestVerifyRejectsUnsigned(t *testing.T) {
 	keys := newTestKeySet(t, nil, newTestKey(t, keyIDNew, signer))
 
 	// 现役内置默认就是这种形态：signing_key_id / signature 都是 null。
-	bundled := strings.TrimSuffix(baseDoc().json(), "}") + `,"signing_key_id":null,"signature":null}`
+	bundled := strings.Replace(baseDoc().json(), `"signing_key_id":"`+keyIDNew+`"`,
+		`"signing_key_id":null,"signature":null`, 1)
 	verifyRejects(t, bundled, keys, verifyNow, ErrUnsigned)
 
 	// 只有 key_id、没有签名。
 	verifyRejects(t, baseDoc().json(), keys, verifyNow, ErrUnsigned)
+
+	// 空字符串等同于没给：不许把空签名当成"短签名"送进 ECDSA。
+	emptySignature := strings.Replace(baseDoc().json(), `"signing_key_id":"`+keyIDNew+`"`,
+		`"signing_key_id":"`+keyIDNew+`","signature":""`, 1)
+	verifyRejects(t, emptySignature, keys, verifyNow, ErrUnsigned)
 }
 
 // 重复键会让「验签看到的」与「解析生效的」不是同一个值：必须整份拒绝。
@@ -282,11 +291,18 @@ func TestVerifyRejectsDuplicateKeys(t *testing.T) {
 	signer := newTestSigner(t)
 	keys := newTestKeySet(t, nil, newTestKey(t, keyIDNew, signer))
 
-	body := strings.Replace(baseDoc().json(), `"version":20261201`, `"version":20261201,"version":1`, 1)
-	verifyRejects(t, sign(t, signer, body), keys, verifyNow, ErrMalformed)
-
-	nested := strings.Replace(baseDoc().json(), `"port":3000`, `"port":3000,"port":1`, 1)
-	verifyRejects(t, sign(t, signer, nested), keys, verifyNow, ErrMalformed)
+	// 签名本身取自一份干净文档：要证明的是 Verify 拒绝重复键，而不是 Sign 拒绝。
+	signature := extractSignature(t, sign(t, signer, baseDoc().json()))
+	for _, body := range []string{
+		strings.Replace(baseDoc().json(), `"version":20261201`, `"version":20261201,"version":1`, 1),
+		strings.Replace(baseDoc().json(), `"port":3000`, `"port":3000,"port":1`, 1),
+	} {
+		verifyRejects(t, appendField(body, "signature", signature), keys, verifyNow, ErrMalformed)
+	}
+	if _, err := Sign(signer, []byte(strings.Replace(baseDoc().json(), `"version":20261201`,
+		`"version":20261201,"version":1`, 1))); !isErr(err, ErrMalformed) {
+		t.Fatalf("签发端也必须拒绝重复键，实际 %v", err)
+	}
 }
 
 // 签名 manifest 拒绝小数秒：规范化要么丢精度要么不确定（§2.1 规则 6）。
@@ -295,7 +311,8 @@ func TestVerifyRejectsFractionalSeconds(t *testing.T) {
 	keys := newTestKeySet(t, nil, newTestKey(t, keyIDNew, signer))
 	doc := baseDoc()
 	doc.validUntil = "2027-03-01T00:00:00.5Z"
-	verifyRejects(t, sign(t, signer, doc.json()), keys, verifyNow, ErrMalformed)
+	signature := extractSignature(t, sign(t, signer, baseDoc().json()))
+	verifyRejects(t, appendField(doc.json(), "signature", signature), keys, verifyNow, ErrMalformed)
 }
 
 // 高 S 的等价签名必须拒绝：否则同一份内容有两种合法字节表示（§1.2）。
@@ -332,7 +349,7 @@ func TestVerifyRejectsBadSignatureEncoding(t *testing.T) {
 	keys := newTestKeySet(t, nil, newTestKey(t, keyIDNew, signer))
 	unsigned := baseDoc().json()
 
-	for _, bad := range []string{"", "zz", "3006020101020101"} {
+	for _, bad := range []string{"zz", "3006020101020101", "020101"} {
 		verifyRejects(t, appendField(unsigned, "signature", bad), keys, verifyNow, ErrBadSignature)
 	}
 }
@@ -372,6 +389,46 @@ func TestCanonicalFormIsStableAcrossFormatting(t *testing.T) {
 			t.Fatalf("%s：规范化字节不一致\n want=%s\n got =%s", name, want, got)
 		}
 		verifyOK(t, doc, keys, verifyNow)
+	}
+}
+
+// valid_from 可以缺省（契约 §2.1 规则 2：整个键不出现，而不是 null）。
+func TestVerifyAcceptsMissingValidFrom(t *testing.T) {
+	signer := newTestSigner(t)
+	keys := newTestKeySet(t, nil, newTestKey(t, keyIDNew, signer))
+	document := baseDoc()
+	document.validFrom = ""
+
+	verified := verifyOK(t, sign(t, signer, document.json()), keys, verifyNow)
+	if !verified.Config.ValidFrom.IsZero() {
+		t.Fatalf("缺省 valid_from 应解析成零值，实际 %v", verified.Config.ValidFrom)
+	}
+
+	canonical, err := Canonical([]byte(sign(t, signer, document.json())))
+	if err != nil {
+		t.Fatalf("Canonical 失败：%v", err)
+	}
+	if bytes.Contains(canonical, []byte("valid_from")) {
+		t.Fatalf("缺省 valid_from 不该出现在规范化结果里：%s", canonical)
+	}
+}
+
+// 未知字段不参与签名（契约 §2.1 规则 7）：后加一个展示性字段仍然验得过。
+// 这条**不是**漏洞，前提是「能改变信任判定的新字段必须升 schema」——老客户端遇到
+// schema=2 直接拒绝，所以不存在「按未签名的内容做了安全判定」的路径。
+func TestUnknownFieldsAreNotSigned(t *testing.T) {
+	signer := newTestSigner(t)
+	keys := newTestKeySet(t, nil, newTestKey(t, keyIDNew, signer))
+	signed := sign(t, signer, baseDoc().json())
+
+	withExtra := appendField(signed, "operator_note", "2026-12 轮换演练")
+	verifyOK(t, withExtra, keys, verifyNow)
+
+	// 同一个字段名如果落在**已知**位置（例如 endpoints[0]），就不再是未知字段：
+	// 它会被解析、被规范化、被签名覆盖，所以改它一定验不过。
+	nested := strings.Replace(signed, `"endpoints":[{`, `"endpoints":[{"zone":"cn",`, 1)
+	if _, err := Verify([]byte(nested), keys, verifyNow); err != nil {
+		t.Fatalf("endpoint 内的未知字段应被忽略（endpointconfig 的既有语义）：%v", err)
 	}
 }
 
