@@ -79,8 +79,52 @@ class EndpointConfigTest {
             """"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z",""" +
             """"signing_key_id":null,"signature":null}"""
 
-    private fun ep(host: String, port: Any, pins: List<String>) =
-        """{"host":"$host","port":$port,"pins":[${pins.joinToString(",") { "\"$it\"" }}]}"""
+    private fun ep(host: String, port: Any, pins: List<String>, sessionPins: List<String>? = null) =
+        """{"host":"$host","port":$port,"pins":[${pins.joinToString(",") { "\"$it\"" }}]""" +
+            if (sessionPins == null) {
+                "}"
+            } else {
+                ""","session_pins":[${sessionPins.joinToString(",") { "\"$it\"" }}]}"""
+            }
+
+    // 会话身份是**另一个字段**：缺省时为空，绝不拿信令的 pins 顶替（那是另一张证书）。
+    @Test
+    fun parse_sessionPins_areSeparateFromSignalingPins() {
+        val onlySignaling = EndpointConfig.parse(doc(ep("a.example.com", 3000, listOf(pinA))))
+            .endpoints.single()
+        assertEquals(listOf(pinA), onlySignaling.pins)
+        assertEquals(emptyList<String>(), onlySignaling.sessionPins)
+
+        val both = EndpointConfig.parse(
+            doc(ep("a.example.com", 3000, listOf(pinA), listOf(pinB.uppercase()))),
+        ).endpoints.single()
+        assertEquals(listOf(pinA), both.pins)
+        assertEquals(listOf(pinB), both.sessionPins)
+    }
+
+    @Test(expected = EndpointConfig.ConfigException::class)
+    fun parse_rejectsBadSessionPins() {
+        EndpointConfig.parse(doc(ep("a.example.com", 3000, listOf(pinA), listOf("not-a-pin"))))
+    }
+
+    // 三级优先级：用户层只写地址时，会话身份按**同名字段**继承配置层。
+    @Test
+    fun resolve_sessionPinsInheritWithinSameField() {
+        val fileText = doc(ep("file.example.com", 4000, listOf(pinA), listOf(pinB)))
+        val fromUser = EndpointConfig.resolve(
+            now,
+            fileText,
+            "endpoint.json",
+            EndpointConfig.Endpoint(host = "user.example.com", port = 5000),
+        )
+        assertEquals(listOf(pinB), fromUser.endpoint.sessionPins)
+        assertEquals(EndpointConfig.Source.FILE, fromUser.sessionPinSource)
+
+        // 内置默认也必须带会话身份，否则桌面/Android 会以"未配置"退回明文。
+        val bundled = EndpointConfig.resolve(now, null)
+        assertEquals(listOf(pinA), bundled.endpoint.sessionPins)
+        assertEquals(EndpointConfig.Source.BUNDLED, bundled.sessionPinSource)
+    }
 
     // 解析合法：pin 大小写归一 + 去重，签名字段原样接受但既不验签也不报错。
     @Test

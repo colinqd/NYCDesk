@@ -31,7 +31,8 @@ TLS 身份校验是「证书公钥」级：pin 是服务端**叶子证书**的 S
   "schema": 1,
   "version": 20261126,
   "endpoints": [
-    { "host": "signal.aisvr.asia", "port": 3000, "pins": ["<64 hex>"] }
+    { "host": "signal.aisvr.asia", "port": 3000,
+      "pins": ["<64 hex>"], "session_pins": ["<64 hex>"] }
   ],
   "valid_from": "2026-11-26T00:00:00Z",
   "valid_until": "2027-02-26T00:00:00Z",
@@ -62,7 +63,8 @@ TLS 身份校验是「证书公钥」级：pin 是服务端**叶子证书**的 S
 |---|---|---|---|
 | `host` | string | 是 | 主机名（RFC 1123，含单标签名）或 IPv4 点分十进制。**不许**带 scheme（`https://`）、端口（`host:3000`）、路径、userinfo、空白字符；长度 1..253 |
 | `port` | integer | 是 | 1..65535（JSON 里必须是数字，`"3000"` 字符串**不**接受） |
-| `pins` | array\<string\> | 是 | 1..`MaxPins`（**4**，沿用 `server/signaling/internal/secure/pin.go:14`，不许另造上限）。每条 64 位 hex，大小写不敏感，内部归一化成小写；重复条目去重后计数 |
+| `pins` | array\<string\> | 是 | 1..`MaxPins`（**4**，沿用 `server/signaling/internal/secure/pin.go:14`，不许另造上限）。每条 64 位 hex，大小写不敏感，内部归一化成小写；重复条目去重后计数。**信令**服务端证书 |
+| `session_pins` | array\<string\> | 否 | 同上规则。**会话通道**（P2P 媒体/键鼠）对端证书的 SPKI pin——被控端自己那张证书，通常与信令服务器不是同一张。缺省 = 会话身份未配置（见 §4.5），**不会**回退到 `pins` |
 
 > `pins` 上限复用 `secure.MaxPins = 4`：轮换需要"旧+新"同时有效，4 条能容纳 A→B→C 的过渡期，
 > 再多就看不清"哪些还被信任"。
@@ -110,6 +112,9 @@ now >= valid_until → 拒绝：配置已过期（valid_until=…，请更新 en
 - 用户填的是同一个服务（比如换用 IP 直连）→ pin 仍然匹配，一切正常；
 - 用户填的是**另一个**服务 → 服务端证书对不上，`TLS_PIN_MISMATCH` 明确报错，而不是"静默不校验"。
 
+`session_pins` 同一条规则，且**只在同名字段内继承**：用户层没写 `session_pins` 就沿用配置层那份；
+`pins` 与 `session_pins` 是两张不同的证书，任何一方缺省都不会拿另一方顶替。
+
 反过来，如果让桌面端的表单把"当时的 pin"一起写进用户层，运维后来轮换 pin 时，
 这条过期的用户层配置就会**永久压住**新配置（必须人工清空才能恢复）。所以：
 
@@ -146,7 +151,7 @@ resolveConfigLayer(now):
 三端随包携带的内置默认**逐字段相同**：
 
 ```json
-{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}
+{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"],"session_pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}
 ```
 
 - **pin 值**：现役 devcert 叶子证书的 SPKI（`server.pin`）。生产 PKI 签发后，运维用
@@ -165,8 +170,18 @@ resolveConfigLayer(now):
 
 | 链路 | 桌面端 | Android |
 |---|---|---|
-| 信令（signaling） | 不走（桌面 FFI 直连 P2P） | `SignalingClient`：TLS 1.3 + CA 链 + SPKI pin |
-| 会话通道（P2P 媒体/键鼠） | `nycdesk_connect_persistent_tls(…, peer_spki_pin_sha256_hex)`：TLS 1.3 + **仅 pin**（host 身份是进程内自签或运维部署的 PFX，不由 devcert CA 签发，链校验必然失败；pin 本身比链更强） | `SessionClient(…, pinHex)`：同一条口径，`TlsPin.pinOnlyTrustManagers` |
+| 信令（signaling） | 不走（桌面 FFI 直连 P2P） | `SignalingClient`：TLS 1.3 + CA 链 + SPKI pin（用 `pins`） |
+| 会话通道（P2P 媒体/键鼠） | `nycdesk_connect_persistent_tls(…, peer_spki_pin_sha256_hex)`：TLS 1.3 + **仅 pin**（用 `session_pins`；host 身份是进程内自签或运维部署的 PFX，不由 devcert CA 签发，链校验必然失败；pin 本身比链更强） | `SessionClient(…, pinHex)`：同一条口径，`TlsPin.pinOnlyTrustManagers`（用 `session_pins`） |
+
+**两个 pin 字段，互不回退。** `pins` 是信令服务器的证书，`session_pins` 是被控端会话证书；
+生产里这是两张证书。任何一方缺省都不拿另一方顶替——拿信令的 pin 去比会话证书，得到的是
+「校验过了」的假象，那比明文更糟。`session_pins` 缺省时的正确表现是：
+
+- 桌面：日志 `[nycdesk] 会话通道降级为明文：会话身份未配置（endpoint 的 session_pins 为空）`，
+  会话页红底提示条 + 配对页信息卡「会话身份未配置（缺 session_pins）」；
+- Android：`Log.w` 同名原因，会话信息行写「明文（会话身份未配置）」。
+
+三端解析器都校验这个字段（Go 只解析与校验，它的工具链不开会话通道）。
 
 - 桌面端配置里的 `pins` 由 `PairingPage` 解析后经 `PairingRequest.pins` 传到网关，网关逐条试
   （轮换期 1..4 条），命中的那条记进会话摘要。
@@ -194,6 +209,7 @@ resolveConfigLayer(now):
 | host 带 scheme/端口/空白 | 拒绝 | `端点 host 非法：…` |
 | port 越界或不是数字 | 拒绝 | `端点端口必须为 1..65535` |
 | pins 为空 / 超 4 条 / 非 64 hex | 拒绝 | `端点 pin 必须是 64 位 hex，且 1..4 条` |
+| session_pins 超 4 条 / 非 64 hex | 拒绝 | `endpoint 第 N 条 session_pins 非法：必须是 64 位 hex` |
 | `valid_until` 已过 | 拒绝 | `配置已过期（valid_until=…）` |
 | 用户层非法 | 拒绝（不回退） | `用户填写的端点非法：…` |
 | 三层都没有 | 拒绝 | `没有可用的信令端点：请填写主机地址或下发 endpoint.json` |
@@ -209,7 +225,8 @@ resolveConfigLayer(now):
    由安装脚本自动打开）；`journalctl -u nycdesk-signaling | grep tls_pin=` 可读。
    安装脚本会用 `openssl` 独立推导同一 pin 并**核对日志里的一致**，不一致即失败。
    脚本结束时直接打印出可粘贴的 `endpoint.json` 片段。
-3. **改端点配置**：改 `endpoints[0]` 的 `host` / `port` / `pins` 三者，
+3. **改端点配置**：改 `endpoints[0]` 的 `host` / `port` / `pins` 三者；换的是**被控端**会话证书时
+   改 `session_pins`（两者可以不同版本、不同时间轮换），
    把 `version` +1、`valid_until` 往后推（格式见 §2）。
 4. **下发**：
    - Windows：覆盖 `%PROGRAMDATA%\nycdesk\endpoint.json`；

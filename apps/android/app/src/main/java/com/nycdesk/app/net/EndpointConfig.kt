@@ -27,7 +27,8 @@ object EndpointConfig {
      */
     const val BUNDLED_JSON =
         "{\"schema\":1,\"version\":20261126,\"endpoints\":[{\"host\":\"signal.aisvr.asia\"," +
-            "\"port\":3000,\"pins\":[\"7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80\"]}]," +
+            "\"port\":3000,\"pins\":[\"7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80\"]," +
+            "\"session_pins\":[\"7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80\"]}]," +
             "\"valid_from\":\"2026-11-26T00:00:00Z\",\"valid_until\":\"2027-02-26T00:00:00Z\"," +
             "\"signing_key_id\":null,\"signature\":null}"
 
@@ -50,11 +51,19 @@ object EndpointConfig {
         USER("用户填写"),
     }
 
-    /** 一个信令入口。用户层允许 [pins] 为空 = 继承配置层。 */
+    /** 一个信令入口。用户层允许 [pins] / [sessionPins] 为空 = 继承配置层。 */
     data class Endpoint(
         val host: String,
         val port: Int,
         val pins: List<String> = emptyList(),
+        /**
+         * 会话通道（P2P 媒体/键鼠）对端证书的 SPKI pin。
+         *
+         * 与 [pins]（信令服务端证书）是**两张不同的证书**，故意分开：生产里信令服务器与被控端
+         * 各一张证书，合成一个字段就只能覆盖其中一跳。缺省 = 会话身份未配置 → 只能明文，
+         * 而且必须让用户看见。
+         */
+        val sessionPins: List<String> = emptyList(),
     ) {
         val addr: String get() = "$host:$port"
     }
@@ -78,6 +87,8 @@ object EndpointConfig {
         val endpoint: Endpoint,
         val source: Source,
         val pinSource: Source,
+        /** 会话通道身份（`session_pins`）来自哪一层。 */
+        val sessionPinSource: Source,
         val version: Long,
     ) {
         val pinFromDifferentSource: Boolean get() = source != pinSource
@@ -137,11 +148,12 @@ object EndpointConfig {
     private fun parseEndpointMap(raw: Map<*, *>, requirePins: Boolean): Endpoint {
         val host = raw["host"] as? String ?: throw ConfigException("缺少 host 字段")
         val port = raw.long("port") ?: throw ConfigException("缺少 port 字段（且必须是数字，不接受字符串）")
-        val pins = normalisePins(raw["pins"])
+        val pins = normalisePins(raw["pins"], "pins")
         if (requirePins && pins.isEmpty()) {
             throw ConfigException("endpoint 至少要有一条 pin（没有身份固定就不该连）")
         }
-        return validate(Endpoint(host, port.toInt(), pins))
+        val sessionPins = normalisePins(raw["session_pins"], "session_pins")
+        return validate(Endpoint(host, port.toInt(), pins, sessionPins))
     }
 
     /** 校验 host / port / pins 条数（pins 允许为空 = 继承）。 */
@@ -152,6 +164,9 @@ object EndpointConfig {
         }
         if (endpoint.pins.size > MAX_PINS) {
             throw ConfigException("endpoint pin 最多 $MAX_PINS 条，实际 ${endpoint.pins.size} 条")
+        }
+        if (endpoint.sessionPins.size > MAX_PINS) {
+            throw ConfigException("endpoint session_pin 最多 $MAX_PINS 条，实际 ${endpoint.sessionPins.size} 条")
         }
         return endpoint
     }
@@ -183,18 +198,18 @@ object EndpointConfig {
         }
     }
 
-    private fun normalisePins(raw: Any?): List<String> {
+    private fun normalisePins(raw: Any?, field: String): List<String> {
         if (raw == null) return emptyList()
-        if (raw !is List<*>) throw ConfigException("pins 必须是数组")
+        if (raw !is List<*>) throw ConfigException("$field 必须是数组")
         if (raw.size > MAX_PINS) {
             // 先按原始条数粗判：5 条里有重复也不放行，否则 4 条上限形同虚设。
-            throw ConfigException("endpoint pin 最多 $MAX_PINS 条，实际 ${raw.size} 条")
+            throw ConfigException("endpoint $field 最多 $MAX_PINS 条，实际 ${raw.size} 条")
         }
         val out = LinkedHashSet<String>()
         raw.forEachIndexed { index, item ->
-            if (item !is String) throw ConfigException("endpoint 第 ${index + 1} 条 pin 必须是字符串")
+            if (item !is String) throw ConfigException("endpoint 第 ${index + 1} 条 $field 必须是字符串")
             if (item.length != 64 || !item.all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }) {
-                throw ConfigException("endpoint 第 ${index + 1} 条 pin 非法：必须是 64 位 hex")
+                throw ConfigException("endpoint 第 ${index + 1} 条 $field 非法：必须是 64 位 hex")
             }
             out.add(item.lowercase(Locale.US))
         }
@@ -255,7 +270,13 @@ object EndpointConfig {
             } catch (e: ConfigException) {
                 throw ConfigException("端点配置 $configName：${e.message}")
             }
-            Resolved(document.endpoints.first(), Source.FILE, Source.FILE, document.version)
+            Resolved(
+                document.endpoints.first(),
+                Source.FILE,
+                Source.FILE,
+                Source.FILE,
+                document.version,
+            )
         } else {
             val document = try {
                 parse(BUNDLED_JSON)
@@ -267,7 +288,13 @@ object EndpointConfig {
             } catch (e: ConfigException) {
                 throw ConfigException("内置默认端点配置不可用（没有下发 endpoint.json）：${e.message}")
             }
-            Resolved(document.endpoints.first(), Source.BUNDLED, Source.BUNDLED, document.version)
+            Resolved(
+                document.endpoints.first(),
+                Source.BUNDLED,
+                Source.BUNDLED,
+                Source.BUNDLED,
+                document.version,
+            )
         }
         if (user == null) return base
         val validated = try {
@@ -275,12 +302,23 @@ object EndpointConfig {
         } catch (e: ConfigException) {
             throw ConfigException("用户填写的端点非法：${e.message}")
         }
-        return if (validated.pins.isEmpty()) {
-            // 用户层只覆盖地址：身份仍由运维下发的 pins 决定（docs/endpoint-config.md §4.2）。
-            Resolved(validated.copy(pins = base.endpoint.pins), Source.USER, base.source, base.version)
-        } else {
-            Resolved(validated, Source.USER, Source.USER, base.version)
-        }
+        // 两个身份各自继承（用户层通常只写地址），但**不跨字段回退**：
+        // 没有 session_pins 就是没有会话身份，不拿信令的 pins 顶替。
+        val merged = validated.copy(
+            pins = if (validated.pins.isEmpty()) base.endpoint.pins else validated.pins,
+            sessionPins = if (validated.sessionPins.isEmpty()) {
+                base.endpoint.sessionPins
+            } else {
+                validated.sessionPins
+            },
+        )
+        return Resolved(
+            merged,
+            Source.USER,
+            if (validated.pins.isEmpty()) base.pinSource else Source.USER,
+            if (validated.sessionPins.isEmpty()) base.sessionPinSource else Source.USER,
+            base.version,
+        )
     }
 
     /** 用户层的磁盘形态：只存 host/port（pins 继承配置层）。 */

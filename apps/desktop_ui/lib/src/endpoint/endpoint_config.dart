@@ -17,9 +17,14 @@ const int kEndpointSchema = 1;
 const int kMaxPins = 4;
 
 /// 随包内置默认（三端逐字段相同）。生产 PKI 签发后由运维下发的 endpoint.json 覆盖这一层。
+///
+/// `pins` 是**信令**服务端证书；`session_pins` 是**会话通道**（P2P 媒体/键鼠）对端证书。
+/// 两者在现役 dev 部署里是同一张 devcert，但它们是两个身份，故意分开写：生产里信令服务器与
+/// 被控端各有一张证书，合成一个字段就必然只能覆盖其中一跳。
 const String kBundledEndpointJson =
     '{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,'
-    '"pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],'
+    '"pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"],'
+    '"session_pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],'
     '"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z",'
     '"signing_key_id":null,"signature":null}';
 
@@ -44,20 +49,40 @@ class EndpointConfigException implements Exception {
   String toString() => message;
 }
 
-/// 一个信令入口。用户层允许 `pins` 为空 = 继承配置层（见 docs §4.2）。
+/// 一个信令入口。用户层允许 `pins` / `sessionPins` 为空 = 继承配置层（见 docs §4.2）。
 class EndpointSpec {
-  const EndpointSpec({required this.host, required this.port, this.pins = const <String>[]});
+  const EndpointSpec({
+    required this.host,
+    required this.port,
+    this.pins = const <String>[],
+    this.sessionPins = const <String>[],
+  });
 
   final String host;
   final int port;
+
+  /// 信令服务端证书的 SPKI pin。
   final List<String> pins;
+
+  /// 会话通道对端（被控端）证书的 SPKI pin。
+  ///
+  /// **不与 [pins] 互相回退**：两者是不同证书。缺省意味着「会话身份未配置」，
+  /// 会话只能走明文，而且这个事实必须出现在签名与界面上。
+  final List<String> sessionPins;
 
   String get addr => '$host:$port';
 
-  EndpointSpec copyWith({String? host, int? port, List<String>? pins}) => EndpointSpec(
+  EndpointSpec copyWith({
+    String? host,
+    int? port,
+    List<String>? pins,
+    List<String>? sessionPins,
+  }) =>
+      EndpointSpec(
         host: host ?? this.host,
         port: port ?? this.port,
         pins: pins ?? this.pins,
+        sessionPins: sessionPins ?? this.sessionPins,
       );
 }
 
@@ -95,12 +120,17 @@ class ResolvedEndpoint {
     required this.spec,
     required this.source,
     required this.pinSource,
+    required this.sessionPinSource,
     required this.version,
   });
 
   final EndpointSpec spec;
   final EndpointSource source;
   final EndpointSource pinSource;
+
+  /// 会话通道身份（[EndpointSpec.sessionPins]）来自哪一层。
+  final EndpointSource sessionPinSource;
+
   final int version;
 
   /// 地址与身份来自不同层级。连接报证书/pin 类错误时，界面必须据此明说，
@@ -177,11 +207,13 @@ EndpointSpec _parseEndpointMap(Map<String, Object?> raw, {required bool requireP
   if (port is! int) {
     throw EndpointConfigException('缺少 port 字段（且必须是数字，不接受字符串）');
   }
-  final List<String> pins = _normalisePins(raw['pins']);
+  final List<String> pins = _normalisePins(raw['pins'], 'pins');
   if (requirePins && pins.isEmpty) {
     throw EndpointConfigException('endpoint 至少要有一条 pin（没有身份固定就不该连）');
   }
-  return validateEndpoint(EndpointSpec(host: host, port: port, pins: pins));
+  final List<String> sessionPins = _normalisePins(raw['session_pins'], 'session_pins');
+  return validateEndpoint(
+      EndpointSpec(host: host, port: port, pins: pins, sessionPins: sessionPins));
 }
 
 /// 校验 host / port / pins 条数（pins 允许为空 = 继承）。
@@ -192,6 +224,10 @@ EndpointSpec validateEndpoint(EndpointSpec spec) {
   }
   if (spec.pins.length > kMaxPins) {
     throw EndpointConfigException('endpoint pin 最多 $kMaxPins 条，实际 ${spec.pins.length} 条');
+  }
+  if (spec.sessionPins.length > kMaxPins) {
+    throw EndpointConfigException(
+        'endpoint session_pin 最多 $kMaxPins 条，实际 ${spec.sessionPins.length} 条');
   }
   return spec;
 }
@@ -238,25 +274,25 @@ void _validateHost(String host) {
   }
 }
 
-List<String> _normalisePins(Object? raw) {
+List<String> _normalisePins(Object? raw, String field) {
   if (raw == null) {
     return const <String>[];
   }
   if (raw is! List<Object?>) {
-    throw EndpointConfigException('pins 必须是数组');
+    throw EndpointConfigException('$field 必须是数组');
   }
   if (raw.length > kMaxPins) {
     // 先按原始条数粗判：5 条里有重复也不放行，否则 4 条上限形同虚设。
-    throw EndpointConfigException('endpoint pin 最多 $kMaxPins 条，实际 ${raw.length} 条');
+    throw EndpointConfigException('endpoint $field 最多 $kMaxPins 条，实际 ${raw.length} 条');
   }
   final List<String> out = <String>[];
   for (int index = 0; index < raw.length; index++) {
     final Object? item = raw[index];
     if (item is! String) {
-      throw EndpointConfigException('endpoint 第 ${index + 1} 条 pin 必须是字符串');
+      throw EndpointConfigException('endpoint 第 ${index + 1} 条 $field 必须是字符串');
     }
     if (!RegExp(r'^[0-9A-Fa-f]{64}$').hasMatch(item)) {
-      throw EndpointConfigException('endpoint 第 ${index + 1} 条 pin 非法：必须是 64 位 hex');
+      throw EndpointConfigException('endpoint 第 ${index + 1} 条 $field 非法：必须是 64 位 hex');
     }
     final String normalised = item.toLowerCase();
     if (!out.contains(normalised)) {
@@ -326,6 +362,7 @@ ResolvedEndpoint resolveEndpoint({
       spec: document.endpoints.first,
       source: EndpointSource.file,
       pinSource: EndpointSource.file,
+      sessionPinSource: EndpointSource.file,
       version: document.version,
     );
   } else {
@@ -339,6 +376,7 @@ ResolvedEndpoint resolveEndpoint({
       spec: document.endpoints.first,
       source: EndpointSource.bundled,
       pinSource: EndpointSource.bundled,
+      sessionPinSource: EndpointSource.bundled,
       version: document.version,
     );
   }
@@ -351,10 +389,17 @@ ResolvedEndpoint resolveEndpoint({
   } on EndpointConfigException catch (error) {
     throw EndpointConfigException('用户填写的端点非法：${error.message}');
   }
+  // 两个身份各自继承：用户层只写了地址时，信令 pin 与会话 pin 都仍由配置层决定。
+  // 但**不跨字段回退**——没有 session_pins 就是没有会话身份，不拿 pins 顶替。
   return ResolvedEndpoint(
-    spec: validated.pins.isEmpty ? validated.copyWith(pins: base.spec.pins) : validated,
+    spec: validated.copyWith(
+      pins: validated.pins.isEmpty ? base.spec.pins : validated.pins,
+      sessionPins: validated.sessionPins.isEmpty ? base.spec.sessionPins : validated.sessionPins,
+    ),
     source: EndpointSource.user,
-    pinSource: validated.pins.isEmpty ? base.source : EndpointSource.user,
+    pinSource: validated.pins.isEmpty ? base.pinSource : EndpointSource.user,
+    sessionPinSource:
+        validated.sessionPins.isEmpty ? base.sessionPinSource : EndpointSource.user,
     version: base.version,
   );
 }

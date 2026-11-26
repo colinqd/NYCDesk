@@ -231,6 +231,39 @@ func TestEndpointPinSet(t *testing.T) {
 	}
 }
 
+// session_pins 与会话身份：与信令 pins 是两张证书，互不回退。
+func TestParseSessionPins(t *testing.T) {
+	doc := `{"schema":1,"version":1,"endpoints":[{"host":"a.example.com","port":3000,"pins":["` +
+		pinA + `"],"session_pins":["` + strings.ToUpper(pinB) + `","` + pinB + `"]}],` +
+		`"valid_until":"2027-01-01T00:00:00Z"}`
+	cfg, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("合法 session_pins 必须解析成功：%v", err)
+	}
+	got := cfg.Endpoints[0]
+	if len(got.SessionPins) != 1 || got.SessionPins[0] != pinB {
+		t.Fatalf("session_pins 应小写归一 + 去重为 [%s]，实际 %v", pinB, got.SessionPins)
+	}
+	if len(got.Pins) != 1 || got.Pins[0] != pinA {
+		t.Fatalf("pins 不该被 session_pins 影响：%v", got.Pins)
+	}
+
+	// 只有 pins、没有 session_pins：会话身份为空，**不跨字段回退**。
+	only, err := Parse([]byte(`{"schema":1,"version":1,"endpoints":[` + ep("a.example.com", 3000, []string{pinA}) + `],"valid_until":"2027-01-01T00:00:00Z"}`))
+	if err != nil {
+		t.Fatalf("解析失败：%v", err)
+	}
+	if len(only.Endpoints[0].SessionPins) != 0 {
+		t.Fatalf("缺 session_pins 时会话身份必须为空，实际 %v", only.Endpoints[0].SessionPins)
+	}
+
+	bad := `{"schema":1,"version":1,"endpoints":[{"host":"a.example.com","port":3000,"pins":["` + pinA +
+		`"],"session_pins":["not-a-pin"]}],"valid_until":"2027-01-01T00:00:00Z"}`
+	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "session_pins") {
+		t.Fatalf("非法 session_pins 必须被拒且点名字段，实际错误：%v", err)
+	}
+}
+
 func TestBundledDefaults(t *testing.T) {
 	bundled, err := Bundled()
 	if err != nil {
@@ -242,6 +275,10 @@ func TestBundledDefaults(t *testing.T) {
 	}
 	if len(primary.Pins) != 1 || primary.Pins[0] != pinA {
 		t.Fatalf("内置默认 pin 非法：%v", primary.Pins)
+	}
+	// 会话身份是**另一个字段**：内置默认里也必须带着，否则桌面/Android 会以"未配置"退回明文。
+	if len(primary.SessionPins) != 1 || primary.SessionPins[0] != pinA {
+		t.Fatalf("内置默认 session_pins 非法：%v", primary.SessionPins)
 	}
 	if err := bundled.CheckWindow(testNow); err != nil {
 		t.Fatalf("内置默认在 %s 必须有效（发版时同步刷新时间窗）：%v", testNow, err)
