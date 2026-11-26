@@ -78,7 +78,9 @@ TEST(socket_linux_loopback_roundtrip) {
   delete listener;
 }
 
-// 没有待接受连接时，Accept 必须在超时后返回 Timeout（空轮询语义），且不写入 out。
+// 没有待接受连接时，Accept 必须在超时后返回 Timeout（空轮询语义）。
+// 失败时 out 一律被置空：调用方不必先自己初始化，就能在同一条路径上处理
+// 「超时」「已经关闭」「就绪但被别人抢了」三种情况而不会 delete 到野指针。
 TEST(socket_linux_accept_times_out) {
   Listener* listener = nullptr;
   CHECK_EQ(OpenListener("127.0.0.1", 0, &listener), Status::Ok);
