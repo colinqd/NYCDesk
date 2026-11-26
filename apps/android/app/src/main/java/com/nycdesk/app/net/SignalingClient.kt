@@ -94,6 +94,42 @@ class SignalingClient(
         throw IOException("未收到 lookup_reply")
     }
 
+    /**
+     * 注册本机设备身份。返回 `register_reply`；被拒（例如 schema 校验失败）抛带 code 的 IOException。
+     *
+     * 与 [lookup] 用同一套"忽略无关消息继续找应答"的循环：服务端会在同一连接上穿插心跳相关的
+     * 消息，只读一条就断言是应答会在偶发时序下假失败。
+     */
+    fun register(deviceId: String, pubKeySpki: ByteArray?): Reply.Register {
+        send(Msg.register(deviceId, pubKeySpki))
+        repeat(8) {
+            when (val reply = receiveReply()) {
+                is Reply.Register -> return reply
+                is Reply.Error -> throw IOException("设备注册被拒 [${reply.code}] ${reply.message}")
+                else -> Unit
+            }
+        }
+        throw IOException("未收到 register_reply")
+    }
+
+    /**
+     * 建会话并声明请求方公钥。
+     *
+     * 名字带 Session 是刻意的：本类另有一个无参 `connect()` 走 TCP+TLS，两者混用会在调用点
+     * 看不出到底在建哪种连接，而"TLS 连上了"与"会话建上了"是完全不同的两件事。
+     */
+    fun connectSession(sessionId: String, deviceId: String, pubKeySpki: ByteArray?): Reply.Connect {
+        send(Msg.connect(sessionId, deviceId, pubKeySpki))
+        repeat(8) {
+            when (val reply = receiveReply()) {
+                is Reply.Connect -> return reply
+                is Reply.Error -> throw IOException("建会话被拒 [${reply.code}] ${reply.message}")
+                else -> Unit
+            }
+        }
+        throw IOException("未收到 connect_reply")
+    }
+
     private fun send(line: String) {
         val w = writer ?: throw IOException("信令未连接")
         w.write(line)

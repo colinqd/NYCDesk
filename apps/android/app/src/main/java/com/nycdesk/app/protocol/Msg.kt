@@ -59,6 +59,37 @@ object Msg {
         )
 
     /**
+     * 申请/声明身份：向信令服务注册**本机**设备。
+     *
+     * 为什么主控端也要 register：服务端的 TOFU 判定是「connect 带 pub_key ⟹ 这条连接上
+     * 已注册的公钥必须逐字节相同」（`server/signaling/internal/registry/peer.go`），
+     * 未注册的请求方带公钥一律 `AUTH_FAILED`。不先注册，pub_key 就只能继续缺席。
+     *
+     * @param pubKey []byte 字段在线上是 **base64**（Go 的 `[]byte` 编码），装的是 DER SPKI；
+     *   为 null 时不写该键——但 `register.pub_key` 在 schema 里是 required，服务端会拒绝，
+     *   所以身份不可用时**根本不调用本函数**，而不是发一个假的公钥。
+     */
+    fun register(deviceId: String, pubKey: ByteArray? = null): String =
+        envelope(SIGNALING_REGISTER, registerBody(deviceId, pubKey))
+
+    /** 建会话，同时声明请求方公钥（可空；同 [register] 的 base64 口径）。 */
+    fun connect(sessionId: String, deviceId: String, pubKey: ByteArray? = null): String {
+        val body = LinkedHashMap<String, Any?>()
+        body["session_id"] = sessionId
+        body["device_id"] = deviceId
+        if (pubKey != null) body["pub_key"] = Base64.encode(pubKey)
+        return envelope(SIGNALING_CONNECT, body)
+    }
+
+    /** register 的线格式（public 以便单测直接断言键集合）。 */
+    fun registerBody(deviceId: String, pubKey: ByteArray?): Map<String, Any?> {
+        val body = LinkedHashMap<String, Any?>()
+        body["device_id"] = deviceId
+        if (pubKey != null) body["pub_key"] = Base64.encode(pubKey)
+        return body
+    }
+
+    /**
      * 会话输入帧：`session.input` 走**裸 JSON**（无 {id,body} 信封），
      * 这与 native codec 的 EncodeInput/DecodeInput 逐字段对齐（见 protocol_codec_gen.hpp）。
      *
@@ -205,6 +236,12 @@ sealed class Reply {
         val expiresAtMs: Long,
     ) : Reply()
 
+    /** 注册应答：自己的 device_id + 一次性配对码（主控端注册后并不用它，但要对齐 wire）。 */
+    data class Register(val deviceId: String, val pairCode: String) : Reply()
+
+    /** 建会话应答。 */
+    data class Connect(val sessionId: String, val deviceId: String) : Reply()
+
     data class Error(
         val code: String,
         val message: String,
@@ -240,6 +277,16 @@ sealed class Reply {
                         expiresAtMs = body.long("expires_at_ms") ?: 0L,
                     )
                 }
+
+                Msg.SIGNALING_REGISTER_REPLY.toLong() -> Register(
+                    deviceId = body.str("device_id") ?: "",
+                    pairCode = body.str("pair_code") ?: "",
+                )
+
+                Msg.SIGNALING_CONNECT_REPLY.toLong() -> Connect(
+                    sessionId = body.str("session_id") ?: "",
+                    deviceId = body.str("device_id") ?: "",
+                )
 
                 Msg.SIGNALING_ERROR.toLong() -> Error(
                     code = body.str("code") ?: "INTERNAL",

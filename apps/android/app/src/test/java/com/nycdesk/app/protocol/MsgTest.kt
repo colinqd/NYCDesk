@@ -1,6 +1,7 @@
 package com.nycdesk.app.protocol
 
 import com.nycdesk.app.input.NormalizedPoint
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -93,5 +94,53 @@ class MsgTest {
 
         val err = Reply.parse("""{"id":107,"body":{"code":"PAIR_CODE_INVALID","message":"无效","retry_after_ms":0}}""")
         assertTrue(err is Reply.Error && err.code == "PAIR_CODE_INVALID")
+    }
+
+    @Test
+    fun register_carriesPubKeyAsBase64() {
+        // pub_key 在 wire 上是 base64（Go []byte 的编码口径）。用一段已知的 4 字节做往返，
+        // 断言"发出去的字符串解回来就是原字节"——否则服务端 TOFU 比的是另一串东西。
+        val spki = byteArrayOf(0x30, 0x59, 0x01, 0x7F)
+        val root = Json.parse(Msg.register("nycdesk-viewer-abc", spki)) as Map<*, *>
+        assertEquals(101L, root.long("id"))
+        val body = root.obj("body")!!
+        assertEquals("nycdesk-viewer-abc", body.str("device_id"))
+        val encoded = body.str("pub_key")!!
+        assertArrayEquals(spki, Base64.decode(encoded))
+    }
+
+    @Test
+    fun register_omitsPubKeyWhenAbsent() {
+        // 身份不可用时不能发占位串：字段整个缺席，让服务端按"没有公钥"处理。
+        val body = Msg.registerBody("nycdesk-viewer-abc", null)
+        assertEquals(setOf("device_id"), body.keys)
+    }
+
+    @Test
+    fun connect_carriesSessionDeviceAndPubKey() {
+        val spki = byteArrayOf(0x04, 0x11, 0x22)
+        val root = Json.parse(Msg.connect("sess-1", "dev-host", spki)) as Map<*, *>
+        assertEquals(103L, root.long("id"))
+        val body = root.obj("body")!!
+        assertEquals("sess-1", body.str("session_id"))
+        assertEquals("dev-host", body.str("device_id"))
+        assertArrayEquals(spki, Base64.decode(body.str("pub_key")!!))
+
+        // 不带身份时 key 必须缺席（服务端据此走"不做 TOFU 绑定"）。
+        val bare = Json.parse(Msg.connect("sess-2", "dev-host", null)) as Map<*, *>
+        assertEquals(setOf("session_id", "device_id"), bare.obj("body")!!.keys)
+    }
+
+    @Test
+    fun replyParse_registerAndConnect() {
+        val register = Reply.parse("""{"id":108,"body":{"device_id":"v-1","pair_code":"123456","expires_at_ms":9}}""")
+        assertTrue(register is Reply.Register)
+        assertEquals("v-1", (register as Reply.Register).deviceId)
+        assertEquals("123456", register.pairCode)
+
+        val connect = Reply.parse("""{"id":110,"body":{"session_id":"s-9","device_id":"h-1"}}""")
+        assertTrue(connect is Reply.Connect)
+        assertEquals("s-9", (connect as Reply.Connect).sessionId)
+        assertEquals("h-1", connect.deviceId)
     }
 }
