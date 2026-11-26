@@ -150,6 +150,10 @@ add_library(nycdesk_win_media STATIC
   render_win.cpp
   # W2.2：控制端本地输入采集（Raw Input）。
   local_input_win.cpp
+  # W1.3：manifest 签名的验签原语（CNG ECDSA P-256，只做数学与编码规则）。
+  # 放平台层是因为它全是 OS API（CNG/crypt32），而策略（选哪把公钥、作废、时间窗）在
+  # Go 参考实现与 Dart 侧；这里只交出三态结论。
+  ecdsa_verify.cpp
   # P2.1：设备身份密钥对（CNG ECDSA P-256 + DPAPI 当前用户作用域）。
   # 放平台层是因为它全是 OS API（CNG/DPAPI/文件 ACL），common 的第一条纪律是零平台头；
   # 这里只交出公钥 SPKI 与指纹，身份策略（回退/device_id 拼装）留在两个薄壳里。
@@ -325,6 +329,15 @@ target_include_directories(device_identity_test PRIVATE ${CMAKE_CURRENT_SOURCE_D
 target_compile_options(device_identity_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(device_identity_test PRIVATE nycdesk_win_media)
 add_test(NAME device_identity COMMAND device_identity_test)
+
+# manifest 验签原语：夹具取 Go 侧签发的跨语言向量（testdata/vector-v1.json），
+# 验的是「两个实现（Go 签 / Windows 验）对同一段字节得到同一结论」，
+# 以及「CNG 自己接不接受高 S」这条必须实测的行为。
+add_executable(ecdsa_verify_test tests/ecdsa_verify_test.cpp)
+target_include_directories(ecdsa_verify_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(ecdsa_verify_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(ecdsa_verify_test PRIVATE nycdesk_win_media)
+add_test(NAME ecdsa_verify COMMAND ecdsa_verify_test)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制（host + client 合一，`--both` 同进程自连）

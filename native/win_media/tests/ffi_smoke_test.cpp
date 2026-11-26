@@ -238,11 +238,39 @@ int main() {
   CHECK(nycdesk_abi_version() == NYCDESK_FFI_ABI);
   // v1.9 追加了会话通道 TLS 的三个导出（nycdesk_connect_tls / _persistent_tls /
   // nycdesk_listen_tls）；v1.10 追加了 NYCDESK_ERR_TLS_PIN_MISMATCH（把"证书不匹配"
-  // 与"连接失败"分开）。major 仍是 1，老调用方按 major 判兼容，次版本用来做能力探测。
-  CHECK(NYCDESK_FFI_ABI == 0x0001000A);
+  // 与"连接失败"分开）；v1.11 追加了 nycdesk_verify_ecdsa_p256（manifest 验签原语：
+  // Dart 没有标准库 ECDSA，只能到原生验）。major 仍是 1，老调用方按 major 判兼容，
+  // 次版本用来做能力探测。
+  CHECK(NYCDESK_FFI_ABI == 0x0001000B);
   const char* version = nycdesk_version();
-  CHECK(version != nullptr && std::strcmp(version, "1.10.0") == 0);
+  // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
+  // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
+  CHECK(version != nullptr && std::strcmp(version, "1.11.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
+
+  // 1b) v1.11 manifest 验签导出：符号必须真的从 DLL 导出，三态映射必须与文档一致。
+  //     正例（Go 侧签名通过）在 ecdsa_verify_test 里用跨语言向量验；这里只证明
+  //     "导出存在 + 参数错是 INVALID_ARGUMENT + 坏签名是 AUTH"，不重复造一份夹具。
+  {
+    std::uint8_t digest[32] = {};
+    std::uint8_t spki[91] = {};
+    std::uint8_t signature[71] = {};
+    spki[0] = 0x30;
+    spki[1] = 0x59;
+    CHECK(nycdesk_verify_ecdsa_p256(nullptr, 0, nullptr, nullptr, 0) ==
+          NYCDESK_ERR_INVALID_ARGUMENT);
+    // 公钥形态不对（这里是 91 字节但前缀全 0）→ 参数错，不是"签名不对"。
+    CHECK(nycdesk_verify_ecdsa_p256(signature, sizeof(signature), digest, spki, sizeof(spki)) ==
+          NYCDESK_ERR_INVALID_ARGUMENT);
+    // 公钥前缀正确、签名是垃圾 DER → AUTH（安全拒绝，与"参数错"分开）。
+    const std::uint8_t prefix[] = {0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86,
+                                   0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A,
+                                   0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03,
+                                   0x42, 0x00, 0x04};
+    std::memcpy(spki, prefix, sizeof(prefix));
+    CHECK(nycdesk_verify_ecdsa_p256(signature, sizeof(signature), digest, spki, sizeof(spki)) ==
+          NYCDESK_ERR_AUTH);
+  }
 
   // 2) 实例 + 回调 + 纹理。
   NycdeskInstance* instance = nycdesk_create();
