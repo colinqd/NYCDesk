@@ -24,7 +24,12 @@
 #include <icodecapi.h>
 #include <codecapi.h>
 
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
 #include <deque>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -36,6 +41,125 @@ namespace media {
 namespace {
 
 using Microsoft::WRL::ComPtr;
+
+// ---------------------------------------------------------------------------
+// 编码输入落盘（诊断开关，默认关闭）
+// ---------------------------------------------------------------------------
+// 为什么需要：画面里出现「某个色块顶部若干行颜色被压暗」时，第一个必须回答的问题是
+// 「暗条在编码之前就有，还是编码/解码之后才出现」。没有编码前的像素，这件事只能靠猜，
+// 而猜错的代价是去改一个根本没坏的模块。落盘的是**编码器真正收到的 NV12**（不是捕获层
+// BGRA 的副本），所以它同时是 BgraToNv12 输出的证据。
+//
+// 为什么用环境变量而不是新接口：冻结契约（nycdesk/media/interfaces.hpp）不该为一次性
+// 诊断扩容，env 只对显式设置了它的进程生效，生产路径零依赖。
+//   NYCDESK_DUMP_ENCODE_DIR=<目录>   落盘目录（不存在会自动创建）
+//   NYCDESK_DUMP_ENCODE_FRAMES=<n>   落盘前 n 次 Encode（默认 1；0 或目录未设 = 关闭）
+struct EncodeDump {
+  std::wstring directory;
+  std::uint32_t frames{0};
+};
+
+const EncodeDump& EncodeDumpConfig() {
+  static const EncodeDump config = []() {
+    EncodeDump dump{};
+    // 用 Win32 而不是 _wgetenv：后者在 MSVC /W4 /WX 下被 C4996 判成错误（_CRT_SECURE_NO_WARNINGS
+    // 是全局开关，为一个诊断把整个目标的弃用检查关掉不值得）。
+    auto read = [](const wchar_t* name) {
+      std::wstring value(256, L'\0');
+      for (;;) {
+        const DWORD length = ::GetEnvironmentVariableW(name, value.data(),
+                                                       static_cast<DWORD>(value.size()));
+        if (length == 0) {
+          return std::wstring();
+        }
+        if (length < value.size()) {
+          value.resize(length);
+          return value;
+        }
+        value.assign(length + 1, L'\0');
+      }
+    };
+    const std::wstring directory = read(L"NYCDESK_DUMP_ENCODE_DIR");
+    if (directory.empty()) {
+      return dump;
+    }
+    const std::wstring frames = read(L"NYCDESK_DUMP_ENCODE_FRAMES");
+    const unsigned long parsed = frames.empty() ? 1ul : std::wcstoul(frames.c_str(), nullptr, 10);
+    if (parsed == 0) {
+      return dump;
+    }
+    dump.directory = directory;
+    dump.frames = static_cast<std::uint32_t>(parsed);
+    ::CreateDirectoryW(dump.directory.c_str(), nullptr);
+    return dump;
+  }();
+  return config;
+}
+
+bool WriteWholeFile(const std::wstring& path, const void* data, std::size_t bytes) {
+  HANDLE file = ::CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  bool ok = true;
+  std::size_t written = 0;
+  while (written < bytes) {
+    const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(bytes - written, 1u << 20));
+    DWORD batch = 0;
+    if (::WriteFile(file, static_cast<const std::uint8_t*>(data) + written, chunk, &batch, nullptr) ==
+            FALSE ||
+        batch == 0) {
+      ok = false;
+      break;
+    }
+    written += batch;
+  }
+  ::CloseHandle(file);
+  return ok;
+}
+
+void AppendTextLine(const std::wstring& path, const char* line) {
+  HANDLE file = ::CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    return;
+  }
+  DWORD written = 0;
+  (void)::WriteFile(file, line, static_cast<DWORD>(std::strlen(line)), &written, nullptr);
+  ::CloseHandle(file);
+}
+
+// 一次 Encode 的输入落两份：NV12（MFT 的入参）与展开后的 BGRA（BgraToNv12 的入参）。
+// 两份都要，是因为「编码前就已经是暗色」和「转换把颜色弄暗了」是两个不同的结论。
+void DumpEncodeInput(const EncodeDump& dump, std::uint32_t index, const std::uint8_t* bgra,
+                     std::uint32_t stride, const std::uint8_t* nv12, std::size_t nv12_bytes,
+                     std::uint32_t width, std::uint32_t height, std::uint64_t pts_us) {
+  const std::uint32_t even_width = width & ~1u;
+  const std::uint32_t even_height = height & ~1u;
+  if (even_width == 0 || even_height == 0) {
+    return;
+  }
+  wchar_t name[64] = {};
+  std::swprintf(name, 64, L"\\encode-%04u-%ux%u", index, even_width, even_height);
+  const std::wstring base = dump.directory + name;
+
+  const std::size_t row_bytes = static_cast<std::size_t>(even_width) * 4u;
+  std::vector<std::uint8_t> packed(row_bytes * even_height);
+  for (std::uint32_t row = 0; row < even_height; ++row) {
+    std::memcpy(packed.data() + static_cast<std::size_t>(row) * row_bytes,
+                bgra + static_cast<std::size_t>(row) * stride, row_bytes);
+  }
+  const bool bgra_ok = WriteWholeFile(base + L".bgra", packed.data(), packed.size());
+  const bool nv12_ok = WriteWholeFile(base + L".nv12", nv12, nv12_bytes);
+
+  char line[256] = {};
+  std::snprintf(line, sizeof(line), "frame=%u size=%ux%u stride=%u pts_us=%llu bgra=%s nv12=%s\n",
+                index, even_width, even_height, stride,
+                static_cast<unsigned long long>(pts_us), bgra_ok ? "ok" : "fail",
+                nv12_ok ? "ok" : "fail");
+  AppendTextLine(dump.directory + L"\\encode-dump.log", line);
+}
 
 // 26100 SDK 把 CODECAPI_* 宏展开成 __uuidof(struct ...)（右值 GUID），不能取地址；
 // 先按值拷贝到 const GUID，再传给 ICodecAPI 的 `const GUID*` 参数。
@@ -107,6 +231,7 @@ class MfH264Encoder final : public VideoEncoder {
   std::uint32_t next_frame_id_{0};
   std::uint64_t last_pts_us_{0};
   long last_hresult_{0};
+  std::uint32_t dumped_frames_{0};  // 诊断落盘计数（默认策略下永远是 0）
 };
 
 void MfH264Encoder::NoteHr(const char* stage, long hr) {
@@ -393,6 +518,15 @@ Status MfH264Encoder::Encode(ByteSpan bgra, std::uint32_t stride, std::uint64_t 
   if (!IsOk(converted)) {
     input_buffer_->Unlock();
     return converted;
+  }
+  // 落盘必须在这里：destination 还锁着，拿到的就是 MFT 真正会读的那份 NV12。
+  {
+    const EncodeDump& dump = EncodeDumpConfig();
+    if (dump.frames > 0 && dumped_frames_ < dump.frames) {
+      DumpEncodeInput(dump, dumped_frames_, bgra.data, stride, destination, nv12_size_, config_.width,
+                      config_.height, pts_us);
+      ++dumped_frames_;
+    }
   }
   hr = input_buffer_->Unlock();
   if (FAILED(hr)) {

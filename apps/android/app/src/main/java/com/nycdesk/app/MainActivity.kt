@@ -310,14 +310,16 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#58A6FF"))
             setBackgroundColor(Color.parseColor("#AA010409"))
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            gravity = Gravity.TOP or Gravity.END
+            gravity = Gravity.END
             visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(
+            layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END,
-            )
+            ).apply { gravity = Gravity.END }
         }
-        videoBox.addView(videoStats)
+        // 帧计数画在画面**之外**：它压在 SurfaceView 上时，凡是「内容填满 videoBox 高度」
+        // 的画幅（4:3 及更窄），label 都会盖住画面顶部——V-A-02 里绿块前 17 行被压暗成
+        // (1,88,6) 正是这个 #AA010409 的控件合成出来的，几何量测会把它误判成裁切。
+        addView(videoStats)
         addView(videoBox)
 
         // 几何读数行：把「真实帧尺寸」和「本地缩放」摆在明面上——这两项是 1.1/1.4 的验收对象，
