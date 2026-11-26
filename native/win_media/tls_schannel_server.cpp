@@ -17,6 +17,10 @@
 // post-handshake NewSessionTicket —— Windows Schannel 客户端处理不了它（0x80090317），
 // 而我们的客户端就是 Schannel。
 
+#include <windows.h>
+
+#include <bcrypt.h>
+
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -140,8 +144,28 @@ Status SchannelServerIdentity::Load(const TlsServerIdentityOptions& options) {
     return ComputePin();
   }
   static std::uint32_t serial = 0;
-  const std::wstring container_name = L"NYCDeskSession-" + std::to_wstring(::GetCurrentProcessId()) +
-                                      L"-" + std::to_wstring(++serial);
+  // 容器名必须**跨运行**唯一，不只是进程内唯一。
+  //
+  // 为什么不能只用 "进程号 + 计数器"：CNG 容器是**每用户持久**的，进程被强杀
+  // （测试脚本 TerminateProcess、任务管理器结束任务、崩溃）时析构不会执行，
+  // NCryptDeleteKey 那句就走了空。残留容器一旦与后来某次运行的 (pid, serial)
+  // 撞上，NCryptCreatePersistedKey 会因同名容器已存在而走到 OpenKey，而那个容器
+  // 的访问控制可能已经不允许当前进程使用 —— 实测报 0x80090010 (NTE_PERM)，
+  // 看起来像"证书逻辑坏了"，实际是上一次被杀的进程留下的垃圾。
+  //
+  // 加一段随机后缀把这条彻底切断：每次创建都是新名字，被杀进程留下的容器
+  // 永远不会再被撞上（它会作为无害垃圾留在用户的 KSP 里，直到有人按前缀清理）。
+  std::uint32_t nonce = 0;
+  if (::BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&nonce), sizeof(nonce),
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+    nonce = static_cast<std::uint32_t>(::GetTickCount64());
+  }
+  char nonce_hex[16] = {0};
+  std::snprintf(nonce_hex, sizeof(nonce_hex), "%08lx", static_cast<unsigned long>(nonce));
+  const std::wstring container_name = L"NYCDeskSession-" +
+                                      std::to_wstring(::GetCurrentProcessId()) + L"-" +
+                                      std::to_wstring(++serial) + L"-" +
+                                      std::wstring(nonce_hex, nonce_hex + 8);
   if (!ephemeral_.Create(L"CN=NYCDesk Session", container_name)) {
     return Status::Internal;
   }
