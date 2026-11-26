@@ -41,10 +41,13 @@ python DOC/visual-acceptance/v-a05-retest/arrange_windows.py
 ```
 窗口站/桌面: WinSta0 / Default，会话 1
 previous foreground: 0x1012E class='Shell_TrayWnd'      # 前台不是记事本
-notepad: 0x16038C class='Notepad'  rect=(0,0,1920,1080)
+notepad: class='Notepad'  rect=(0,0,1920,1080)
 click point: 960,540  → 归一化 5000,5000
 foreground after arrange: 0x1012E 'Shell_TrayWnd'       # 记事本没有抢到前台
 ```
+
+（hwnd / pid 每次运行都不同，判据看的是「前台类名」和「前台是否变化」，不看具体句柄；
+`host-final.log` 那一次记事本是 `0x1D03AC` / pid 23664。）
 
 ```bash
 # ② 注入：一次会话里先点输入区，再送中文
@@ -54,33 +57,35 @@ build/win_media/nycdesk_host.exe 的客户端：
   text.ndjson   = Text("你好")
 ```
 
-`host-final.log` 里诊断行的原文（**这是关键证据**）：
+`host-final.log` 里诊断行的原文（**这是关键证据**，逐字节照抄，未换行）：
 
 ```
-input_diag enabled station="WinSta0" desktop="Default" session=1 pid=20044
-input_diag ev=mouse flags=0xC001 dx=32785 dy=32798 count=1 ret=1 err=0 \
-  fg=000000000001012E fg_pid=2120 fg_class="Shell_TrayWnd" fg_title="" \
-  focus=0000000000010222 cursor=384,863->960,540 input_desktop="Default"
-input_diag ev=mouse flags=0x2 dx=0 dy=0 count=1 ret=1 err=0 \
-  fg=000000000016038C fg_pid=43992 fg_class="Notepad" fg_title="无标题 - Notepad" \
-  focus=000000000017041C cursor=960,540->960,540 input_desktop="Default"
-input_diag ev=mouse flags=0x4 dx=0 dy=0 count=1 ret=1 err=0 \
-  fg=000000000016038C fg_pid=43992 fg_class="Notepad" fg_title="无标题 - Notepad" \
-  focus=000000000017041C cursor=960,540->960,540 input_desktop="Default"
-input_diag ev=key vk=0x0 scan=0x4F60 flags=0x4 count=4 ret=4 err=0 \
-  fg=000000000016038C fg_pid=43992 fg_class="Notepad" fg_title="无标题 - Notepad" \
-  focus=000000000017041C cursor=960,540->960,540 input_desktop="Default"
+input_diag enabled station="WinSta0" desktop="Default" session=1 pid=34028
+input_diag ev=mouse flags=0xC001 dx=32785 dy=32798 count=1 ret=1 err=0 fg=000000000001012E fg_pid=2120 fg_class="Shell_TrayWnd" fg_title="" focus=0000000000010222 cursor=960,540->960,540 input_desktop="Default"
+input_diag ev=mouse flags=0x2 dx=0 dy=0 count=1 ret=1 err=0 fg=00000000001D03AC fg_pid=23664 fg_class="Notepad" fg_title="无标题 - Notepad" focus=00000000000B04CE cursor=960,540->960,540 input_desktop="Default"
+input_diag ev=mouse flags=0x4 dx=0 dy=0 count=1 ret=1 err=0 fg=00000000001D03AC fg_pid=23664 fg_class="Notepad" fg_title="无标题 - Notepad" focus=00000000000B04CE cursor=960,540->960,540 input_desktop="Default"
+input_diag ev=key vk=0x0 scan=0x4F60 flags=0x4 count=4 ret=4 err=0 fg=00000000001D03AC fg_pid=23664 fg_class="Notepad" fg_title="无标题 - Notepad" focus=00000000000B04CE cursor=960,540->960,540 input_desktop="Default"
 ```
 
 逐条读：
 
-1. **MouseMove**：`ret=1`，光标 `384,863 -> 960,540`。鼠标事件真的落到了桌面上，光标真的动了。
-   前台仍是 `Shell_TrayWnd`（记事本还没拿到焦点）。
-2. **MouseButton down**：`ret=1`，前台从 `Shell_TrayWnd` 变成 `Notepad`（`fg=0x16038C`），
-   `focus=0x17041C` 是记事本里的 RichEdit。**这就是「点击生效」的判据**。
+1. **MouseMove**：`ret=1`，前台仍是 `Shell_TrayWnd`（`fg=0x1012E`）——记事本还没拿到焦点。
+   这一行 `cursor=960,540->960,540` 没变化，因为上一轮已经把光标留在那里了（光标确实会动，
+   见下面 `host-repro.log` 的实测）。
+2. **MouseButton down**：`ret=1`，前台从 `Shell_TrayWnd` 变成 `Notepad`（`fg=0x1D03AC`），
+   `focus=0xB04CE` 是记事本里的 RichEdit。**这就是「点击生效」的判据**。
 3. **MouseButton up**：`ret=1`，前台仍是记事本。
 4. **Text**：`ret=4 count=4`——「你好」两个 UTF-16 码元 × 上下各一次 = 4 条 INPUT，全部被系统收下。
    注入时前台是记事本、焦点是 RichEdit，所以字符落进了输入框。
+
+光标真的会动（`host-repro.log`，把原始 `native-mouse.ndjson` 的两条 MouseMove 原样重放）：
+
+```
+input_diag ev=mouse flags=0xC001 dx=52421 dy=13119 count=1 ret=1 err=0 ... cursor=960,540->1535,216 ... input_desktop="Default"
+input_diag ev=mouse flags=0xC001 dx=13114 dy=52416 count=1 ret=1 err=0 ... cursor=1535,216->384,863 ... input_desktop="Default"
+```
+
+两条都 `ret=1 err=0`，光标按归一化坐标（8000,2000 → 2000,8000）精确移动。
 
 ```bash
 # ③ 断言：记事本真的收到了字符
@@ -88,11 +93,15 @@ python -c "…EnumChildWindows + WM_GETTEXT…"
 ```
 
 ```
-{"cls": "RichEditD2DPT", "text": "你好"}          # 见 notepad-text-final.json
+{"hwnd": "0xB04CE", "class": "RichEditD2DPT", "text": "你好"}     # 见 notepad-text-final.json
 ```
 
-窗口标题同时从 `无标题 - Notepad` 变成 `*你好 - Notepad`（`host-repro.log` 的诊断行里可见），
-星号表示有未保存修改。截图：`final-after-click-text.png`。
+窗口标题同时从 `无标题 - Notepad` 变成 `*你好 - Notepad`（`host-repro.log` 的诊断行里
+`fg_title="*你好 - Notepad"`），星号表示有未保存修改。
+
+**上屏（屏幕上真的有字）**：`final-after-click-text.png` 是注入后的整块桌面截图。对记事本编辑区
+第一行做像素统计——`y=88..118` 这条带里 `y=95..107` 共 11 行有墨迹、64 个暗像素（<100 灰度）；
+同一高度的右侧空白对照区是 0 个暗像素。所以不只是「控件里的字符串变了」，屏幕上也真的渲染出来了。
 
 `input_stats applied=4`（1 次 move + 2 次 button + 1 次 text），`rejected=0`。
 
@@ -105,25 +114,25 @@ python -c "…EnumChildWindows + WM_GETTEXT…"
 2. **不是会话/桌面隔离**：`station="WinSta0" desktop="Default" session=1`，且每行
    `input_desktop="Default"` 与进程所在桌面一致。事件落在了正在显示的那块桌面上。
 3. **不是 DPI**：归一化坐标 `5000,5000` 解出来是 `960,540`，正好是 1920×1080 的几何中心；
-   诊断行里光标也确实从 `384,863` 移到了 `960,540`。
+   而 `host-repro.log` 里归一化 `8000,2000` / `2000,8000` 解出的物理点 `1535,216` / `384,863`
+   与光标实际落点逐点吻合。
 
 **原来的 V-A-05 为什么失败**：`V-A-05-fg.log` 显示测试前 30 秒前台一直是
 `0x9053C class='Chrome_WidgetWin_1' title='WorkBuddy'`，第 30.07 秒才变成 Notepad。
-也就是说中文是在**前台是 WorkBuddy** 的时候注入的，Unicode 事件只进焦点窗口，所以字符进了
-WorkBuddy 而不是记事本。修法就是产品路径本身：先点一下输入区再输入。
+把 `V-A-05-host.log` 一起看，机制就清楚了：`text_rx seq=1 len=6` 是那次唯一的文本注入，
+而它发生的时候前台还是 WorkBuddy。原因是**点击落到了 WorkBuddy 身上**——点击点 `960,540`
+那一刻 WorkBuddy 盖在记事本上面，点下去只是把 WorkBuddy 又聚焦了一次，z 序和前台都没变；
+随后注入的 Unicode 事件只进焦点窗口，于是「你好」进了 WorkBuddy，记事本自然 0 个字符。
+**这不是注入后端坏了，是产品路径没走完（先点输入区、再输入）**。本轮按这个顺序重测，
+点击把前台从 `Shell_TrayWnd` 切到 `Notepad`，文字就落进了记事本。
 
 **「applied=3 但光标不动」这条不复现**：把原始脚本（`native-mouse.ndjson`，两条 MouseMove
-8000,2000 → 2000,8000）原样重放，诊断行是
-
-```
-cursor=960,540->1535,216      # seq=1
-cursor=1535,216->384,863      # seq=2
-```
-
-两次都 `ret=1 err=0`，光标按归一化坐标精确移动。原始那次观测（「停在 494,478 不动」）没有诊断
-日志，无法证明是注入没生效；从现在的实测看，同一条代码路径是生效的，那次读数更可能是采样时机问题
-（两条 move 相隔 1.1 ms，肉眼/工具很容易采到中间态或事后被别的程序移动）。**这一条我给不出
-「原始读数为什么错」的确证，只能给出「同一条路径现在确实生效」的实测**——不确定的地方如实标出来。
+8000,2000 → 2000,8000）原样重放，`host-repro.log` 里两条诊断行的光标字段是
+`960,540->1535,216` 与 `1535,216->384,863`，都 `ret=1 err=0`，光标按归一化坐标精确移动。
+原始那次观测（「停在 494,478 不动」）没有诊断日志，无法证明是注入没生效；从现在的实测看，
+同一条代码路径是生效的，那次读数更可能是采样时机问题（两条 move 相隔约 1 ms，肉眼/工具很容易
+采到中间态或事后被别的程序移动）。**这一条我给不出「原始读数为什么错」的确证，只能给出
+「同一条路径现在确实生效」的实测**——不确定的地方如实标出来。
 
 ## 4. 产物清单
 
@@ -143,9 +152,30 @@ cursor=1535,216->384,863      # seq=2
 
 ## 5. 没做到的 / 不确定的
 
-- **没有用真机（M2019 那台 Android）走一遍**：本轮用 `nycdesk_host.exe` + `nycdesk_host.exe`
-  自带的输入脚本通道（`--input-script` / `--text-script`）验证，注入路径与真机走的是同一条
-  （`InputPipeline::Apply` → `WinInput::Send`），但**真机 UI 上的点击→输入整链路没有复测**。
+- **真机 UI 上「手指点输入框 → 键盘输入」的整链路这次没跑成**：本轮用 `nycdesk_host.exe` 自带的
+  输入脚本通道（`--input-script` / `--text-script`）验证，注入路径与真机走的是同一条
+  （`InputPipeline::Apply` → `WinInput::Send`）。补跑时卡在设备侧：`adb shell dumpsys power`
+  报 `mWakefulness=Asleep`，`dumpsys window` 报 `isKeyguardShowing=true`，
+  锁屏带安全凭据——`wm dismiss-keyguard` 之后 `isKeyguardShowing` 仍为 `true`，
+  所以无法用 adb 解锁，也就无法点「连接」按钮。**需要人先解锁手机才能补跑**。当时的实测：
+
+  ```
+  $ adb -s 192.168.110.7:5555 shell dumpsys power | grep mWakefulness=
+    mWakefulness=Asleep
+  $ adb -s 192.168.110.7:5555 shell dumpsys window | grep isKeyguardShowing
+      isKeyguardShowing=true
+  $ adb -s 192.168.110.7:5555 shell wm dismiss-keyguard     # 无 PIN 的滑动锁屏才会被它解掉
+  $ adb -s 192.168.110.7:5555 shell dumpsys window | grep isKeyguardShowing
+      isKeyguardShowing=true
+  ```
+- **但「手机点击能到宿主」这一跳本来就已经被证明过**：`V-A-05-fg.log` 里前台在被点击的
+  `960,540` 处一直是 WorkBuddy，说明真机的点击确实送到了宿主并落到了 WorkBuddy 窗口上——
+  传输这一跳没坏，坏的是「落点窗口不对」。所以本轮在宿主侧复现点击优先（前台切到 Notepad
+  再注文字）补的正是缺的那一环；真机补跑只是把同一环再走一次 UI。
+- **现成的真机脚本 `collect_ime_phase.sh` 的 H 阶段不能直接当「点击优先」的证据**：它在点候选之前
+  用 `focus_window.py --class-name Notepad`（`SetForegroundWindow`）把记事本置前台，绕过了
+  「手机点一下 → 点击落到记事本 → 前台切换」这条产品路径。要验点击优先，得改成由手机侧的点击
+  来切前台，否则验的还是「代码自己抢前台」。
 - **原始那次「光标不动」的读数**：无法复原当时的前台/光标采样时机，只能证明同一条路径现在生效。
 - **`arrange_windows.py` 里记事本不吃 `HWND_TOP`**：WinUI 记事本的窗口不响应
   `SetWindowPos(HWND_TOP)` 的 z 序提升（实测 `SetWindowPos` 返回 TRUE 但 z 序不变），

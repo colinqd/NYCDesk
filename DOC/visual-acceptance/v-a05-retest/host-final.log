@@ -1,22 +1,22 @@
 port=47777
 host_state capture_level=gdi capture_degraded=0 encoder=mf_software
-{"event":"capture.state","timestamp":"2026-11-26T09:31:50.311Z","role":"host","capture_level":"gdi","degraded":0,"encoder":"mf_software"}
+{"event":"capture.state","timestamp":"2026-11-26T09:39:27.443Z","role":"host","capture_level":"gdi","degraded":0,"encoder":"mf_software"}
 log_summary event=capture.state role=host capture_level=gdi degraded=0 encoder=mf_software
-input_rx {"kind":"MouseMove","seq":1,"x_norm":5000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795685527040379
-input_diag enabled station="WinSta0" desktop="Default" session=1 pid=20044
-input_diag ev=mouse flags=0xC001 dx=32785 dy=32798 count=1 ret=1 err=0 fg=000000000001012E fg_pid=2120 fg_class="Shell_TrayWnd" fg_title="" focus=0000000000010222 cursor=384,863->960,540 input_desktop="Default"
-input_rx {"kind":"MouseButton","seq":2,"x_norm":5000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795685527068294
-input_diag ev=mouse flags=0x2 dx=0 dy=0 count=1 ret=1 err=0 fg=000000000016038C fg_pid=43992 fg_class="Notepad" fg_title="无标题 - Notepad" focus=000000000017041C cursor=960,540->960,540 input_desktop="Default"
-input_rx {"kind":"MouseButton","seq":3,"x_norm":5000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795685527075764
-input_diag ev=mouse flags=0x4 dx=0 dy=0 count=1 ret=1 err=0 fg=000000000016038C fg_pid=43992 fg_class="Notepad" fg_title="无标题 - Notepad" focus=000000000017041C cursor=960,540->960,540 input_desktop="Default"
-input_diag ev=key vk=0x0 scan=0x4F60 flags=0x4 count=4 ret=4 err=0 fg=000000000016038C fg_pid=43992 fg_class="Notepad" fg_title="无标题 - Notepad" focus=000000000017041C cursor=960,540->960,540 input_desktop="Default"
+input_rx {"kind":"MouseMove","seq":1,"x_norm":5000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795685985295439
+input_diag enabled station="WinSta0" desktop="Default" session=1 pid=34028
+input_diag ev=mouse flags=0xC001 dx=32785 dy=32798 count=1 ret=1 err=0 fg=000000000001012E fg_pid=2120 fg_class="Shell_TrayWnd" fg_title="" focus=0000000000010222 cursor=960,540->960,540 input_desktop="Default"
+input_rx {"kind":"MouseButton","seq":2,"x_norm":5000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795685985296159
+input_diag ev=mouse flags=0x2 dx=0 dy=0 count=1 ret=1 err=0 fg=00000000001D03AC fg_pid=23664 fg_class="Notepad" fg_title="无标题 - Notepad" focus=00000000000B04CE cursor=960,540->960,540 input_desktop="Default"
+input_rx {"kind":"MouseButton","seq":3,"x_norm":5000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795685985302533
+input_diag ev=mouse flags=0x4 dx=0 dy=0 count=1 ret=1 err=0 fg=00000000001D03AC fg_pid=23664 fg_class="Notepad" fg_title="无标题 - Notepad" focus=00000000000B04CE cursor=960,540->960,540 input_desktop="Default"
+input_diag ev=key vk=0x0 scan=0x4F60 flags=0x4 count=4 ret=4 err=0 fg=00000000001D03AC fg_pid=23664 fg_class="Notepad" fg_title="无标题 - Notepad" focus=00000000000B04CE cursor=960,540->960,540 input_desktop="Default"
 host: 已释放全部注入键（通道静默/关闭）
 text_rx seq=1 len=6 replace_len=0
 input_stats applied=4 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
-{"event":"input.stats","timestamp":"2026-11-26T09:32:09.032Z","role":"host","applied":4,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+{"event":"input.stats","timestamp":"2026-11-26T09:39:47.281Z","role":"host","applied":4,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
 log_summary event=input.stats role=host applied=4 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
-video_tx frames=60 bytes=79297 keyframes=2
-{"event":"video.tx","timestamp":"2026-11-26T09:32:09.032Z","role":"host","frames":60,"bytes":79297,"keyframes":2}
-log_summary event=video.tx role=host frames=60 bytes=79297 keyframes=2
-{"event":"session.done","timestamp":"2026-11-26T09:32:09.032Z","role":"host","transport":"tcp"}
+video_tx frames=61 bytes=97505 keyframes=3
+{"event":"video.tx","timestamp":"2026-11-26T09:39:47.281Z","role":"host","frames":61,"bytes":97505,"keyframes":3}
+log_summary event=video.tx role=host frames=61 bytes=97505 keyframes=3
+{"event":"session.done","timestamp":"2026-11-26T09:39:47.281Z","role":"host","transport":"tcp"}
 log_summary event=session.done role=host transport=tcp
