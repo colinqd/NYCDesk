@@ -41,8 +41,8 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | 消息数 | 25 = 13 会话（id 1–13，ID 12 = `session.text` 文本注入、ID 13 = `session.input_stats` 注入统计）+ 12 信令（id 101–112；rev 6 起 `signaling.register` 的 device 信息带 `displays` 屏表） |
 | 错误码 | 17（9 原始 + 8 新增：VERSION_UNSUPPORTED / PAIR_CODE_INVALID / PAIR_CODE_EXPIRED / RATE_LIMITED / ROLE_CONFLICT / GRANT_DENIED / CAPABILITY_UNSUPPORTED / LEASE_EXPIRED） |
 | 契约门禁项数 | 29（2026-11-26 新增 `input_consumer_fields`：消费端读废弃 `x`/`y` 判红，见 NYCD-19） |
-| ctest | MinGW 侧 **34/34**（2026-11-26 四条分支合并后复跑，含坐标一致性用例）；`win_media` MSVC 侧 5 项（含 `ffi_smoke`）。可执行文件 2026-11-26 起静态链接 C++ 运行时，不再依赖 PATH 里的 libstdc++ |
-| 门禁 | **6/6**（2026-11-26 四条分支合并后复跑：原有 5 道门禁 + 第 6 道 scancode）；dup 6057/413417（1.47%，abs cap=6201 按 1.5% 推导）；boundary 41/0；contract 29（schema_rev=7）；scancode 102 条期望 × dart 101 / vk 90 / evdev 91 / kotlin 20+97；secret 310/0；metrics reuse 0.7408；selftest 33/33（DETECTED） |
+| ctest | MinGW 侧 **35/35**（2026-11-26 五条分支合并后复跑，含坐标一致性与 `receive_sec` 配置用例）；`win_media` MSVC 侧 5 项（含 `ffi_smoke`）。可执行文件 2026-11-26 起静态链接 C++ 运行时，不再依赖 PATH 里的 libstdc++ |
+| 门禁 | **6/6**（2026-11-26 五条分支合并后复跑：原有 5 道门禁 + 第 6 道 scancode）；dup 6063/414085（1.46%，abs cap=6211 按 1.5% 推导）；boundary 41/0；contract 29（schema_rev=7）；scancode 102 条期望 × dart 101 / vk 90 / evdev 91 / kotlin 20+97；secret 313/0；metrics reuse 0.7411；selftest 33/33（DETECTED） |
 | G4 矩阵 | `W↔W` e2e 五段 PASS；长稳 30 min 8/9（host RSS 5.64%）；其余 5 方向 DEFERRED。输入**落点**另有验收命令 `tools/test/e2e/w_w_input_e2e.ps1`（2026-11-26 实测 8/8）；它需要交互式桌面、会真实注入，**不进** `runall.py` |
 
 ## 3. 下一批（按依赖，不并行抢写）
