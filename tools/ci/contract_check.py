@@ -1214,6 +1214,105 @@ def check_deprecated_not_written(root: Path, extra_json: Path | None = None) -> 
     return verdict("deprecated_fields_not_written", problems, f"{len(fixtures)} 份 input 写入样例均未使用 x/y")
 
 
+# 消费端扫描范围：手写的、真正读 session.input 的源码。生成物按 *_gen.* 命名排除
+# （生成的解码器必须能读 x/y 才能「仅解码兼容」，它出现在这里就是误报）。
+CONSUMER_SOURCE_ROOTS = (Path("native"), Path("apps"), Path("server"))
+CONSUMER_SOURCE_SUFFIXES = (".cpp", ".cc", ".hpp", ".h", ".kt", ".dart", ".go")
+# 一条 C++ 声明：protocol::Input move / const protocol::Input& in / protocol::Input* p。
+CPP_INPUT_DECL = re.compile(
+    r"(?:nycdesk::)?protocol::Input\s*(?:const\s*)?(?:&&|&|\*)?\s*([A-Za-z_]\w*)"
+)
+# Kotlin/Dart/Go 里读 wire 键 "x"/"y"。写（赋值）不算：`this["x"] = 0` 是生产者补零，合法。
+WIRE_KEY_READS = {
+    "x": (
+        re.compile(r"\b(?:get|opt)(?:Int|Long|Double|Float|Boolean|String)\s*\(\s*[\"']x[\"']"),
+        re.compile(r"\[\s*[\"']x[\"']\s*\](?!\s*=(?!=))"),
+        re.compile(r"\.get\s*\(\s*[\"']x[\"']\s*\)"),
+    ),
+    "y": (
+        re.compile(r"\b(?:get|opt)(?:Int|Long|Double|Float|Boolean|String)\s*\(\s*[\"']y[\"']"),
+        re.compile(r"\[\s*[\"']y[\"']\s*\](?!\s*=(?!=))"),
+        re.compile(r"\.get\s*\(\s*[\"']y[\"']\s*\)"),
+    ),
+}
+# 读 wire 键 "x"/"y" 一律判红，不设「这个文件是不是在处理输入」的前置判断：
+# 那种判断会给「一个完全不认识 x_norm 的消费端」开口子，而那正是要抓的形状。
+# schema 里另有 struct Display 的 x/y（虚拟桌面原点，不是废弃字段），若将来真有 Dart/Kotlin
+# 端要解析它，就在这里加一条带理由的例外，让它在评审里被看见，而不是靠模式猜。
+CONSUMER_WIRE_KEY_ALLOWLIST: tuple[str, ...] = ()
+
+
+def _consumer_sources(root: Path) -> list[Path]:
+    """「手写源码」清单：排除生成物、构建产物与生成目录。"""
+    files: list[Path] = []
+    for relative in CONSUMER_SOURCE_ROOTS:
+        base = root / relative
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or path.suffix not in CONSUMER_SOURCE_SUFFIXES:
+                continue
+            if path.name.endswith(GEN_SUFFIXES):
+                continue
+            if any(part in {"build", "node_modules", ".dart_tool", "gen"} for part in path.parts):
+                continue
+            files.append(path)
+    return files
+
+
+def check_input_consumer_fields(root: Path) -> Check:
+    """消费端（读 session.input 的一方）必须读 x_norm/y_norm，不得读已废弃的 x/y。
+
+    为什么只查生产端不够（NYCD-18 教训）：生产端样例一直是 x_norm/y_norm，
+    消费者 input_pipeline.cpp 却读 x/y —— 两个字段都在协议里、都能解码、夹具也按 x/y 造数据，
+    于是 33 个单测全绿，而真机上每一次绝对移动都注入到 (0,0)。写端契约（input_norm_fields /
+    deprecated_fields_not_written）抓不到这类错误，读端必须单独钉住。
+    """
+    problems: list[str] = []
+    scanned_cpp = 0
+    scanned_wire = 0
+    for path in _consumer_sources(root):
+        try:
+            text = read_text(path)
+        except OSError:
+            problems.append(f"{path.as_posix()} 读取失败")
+            continue
+        relative = path.relative_to(root).as_posix()
+        if path.suffix in (".cpp", ".cc", ".hpp", ".h"):
+            scanned_cpp += 1
+            for match in CPP_INPUT_DECL.finditer(text):
+                name = match.group(1)
+                if name in {"if", "else", "for", "while", "return", "sizeof"}:
+                    continue
+                for field, legit in (("x", "x_norm"), ("y", "y_norm")):
+                    read = re.compile(
+                        r"\b" + re.escape(name) + r"\s*(?:\.|->)\s*" + field + r"\b"
+                    )
+                    for hit in read.finditer(text):
+                        line = text.count("\n", 0, hit.start()) + 1
+                        problems.append(
+                            f"{relative}:{line} 读了 deprecated 字段 {name}.{field}（必须读 {legit}；"
+                            "x/y 恒为 0，绝对注入会全部落到屏幕左上角）"
+                        )
+        else:
+            scanned_wire += 1
+            if relative in CONSUMER_WIRE_KEY_ALLOWLIST:
+                continue
+            for field, patterns in WIRE_KEY_READS.items():
+                for pattern in patterns:
+                    for hit in pattern.finditer(text):
+                        line = text.count("\n", 0, hit.start()) + 1
+                        problems.append(
+                            f"{relative}:{line} 读了 deprecated wire 键 {field!r}"
+                            f"（输入坐标必须读 {field}_norm）"
+                        )
+    return verdict(
+        "input_consumer_fields",
+        problems,
+        f"{scanned_cpp} 份 C++ + {scanned_wire} 份 Dart/Kotlin/Go 消费端源码均只读 x_norm/y_norm",
+    )
+
+
 def check_start_roles(root: Path, protocol_override: dict | None = None) -> Check:
     """start.roles / active_direction / coord_space 的类型与取值域（由 Role 枚举小写映射固定）。"""
     protocol = protocol_override if protocol_override is not None else _protocol_toml(root)
@@ -1375,6 +1474,8 @@ def run_checks(
     checks.append(check_media_header_ext(root, artifacts))
     checks.append(check_input_norm(root))
     checks.append(check_deprecated_not_written(root))
+    # 读端契约（NYCD-19）：消费端读 x/y 就判红。只查生产端的契约放过过一次真 bug。
+    checks.append(check_input_consumer_fields(root))
     checks.append(check_start_roles(root))
     checks.append(check_new_errors(artifacts))
     return checks

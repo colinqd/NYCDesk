@@ -10,6 +10,9 @@
 
 `W↔W` 五段（连接 → 画面 → 输入 → 断线重连 → 正常结束）全部通过；强杀被控端后控制端自动重连并继续收满 300 帧，无解码错误、无残留进程。
 
+⚠ **输入段的判据已于 2026-11-26 更正**（NYCD-19）：本报告当时的「输入 PASS」用的是 host 回显断言，
+**不足以证明落点在目标窗口上**，详见 §4 末条与 `tools/test/e2e/w_w_input_e2e.ps1`。
+
 ## 2. 交付与任务书对照（W5.1）
 
 | 任务要求 | 交付 | 结果 |
@@ -17,7 +20,7 @@
 | 方向驱动脚本 | `tools/test/matrix/run_matrix.ps1` | 已交付，`-Direction` 驱动；非 w-w 返回 DEFERRED(3) |
 | 连接 | `nycdesk_peer --both 3210` | rc=0，日志含 `handshake ok` |
 | 画面 | `tools/test/smoke-video-e2e.ps1` | 10/10 PASS（PSNR-Y 56.11 dB，dropped=0，非黑占比=1） |
-| 输入 | `tools/test/smoke-input-e2e.ps1` | 16/16 PASS（applied=16，`release_all=1`，无 stale/rejected） |
+| 输入 | `tools/test/smoke-input-e2e.ps1` | 16/16 PASS（applied=16，`release_all=1`，无 stale/rejected）。**该判据是 host 回显，只证明“host 解出了消息”，不证明“落点在目标窗口上”** —— 落点判据见 §4 末条 |
 | 断线重连 | 脚本内置：host 强杀 → 同端口重启，client 自动重连 | client rc=0，frames=300/300，**reconnects=1** |
 | 正常结束 | 各段退出码 0 + 无残留进程 | `clean_exit` PASS |
 | 六份方向报告 | 本文件 + 另 5 份（DEFERRED） | 已交付 |
@@ -67,6 +70,20 @@ event=session.done role=client transport=tcp frames=300 decode_errors=0
 - **同平台回归不是跨平台证明**：`W↔L`、`W↔A` 等方向仍缺可执行对端，见各自报告。
 - 系统级 Raw Input 注入在本会话不可用（`REAL_RAW_INPUT=SKIPPED`），输入段走的是脚本注入 + 回声断言，
   与 `W2.2` 记录一致。
+- **输入段判据更正（2026-11-26，NYCD-19）：上面的「输入 PASS」不可信。**
+  `smoke-input-e2e.ps1` 的 `host_absolute_points_9_combos` 只断言 `input_rx`（host 解码后的回显），
+  而回显发生在注入**之前** —— 它证明「host 收到了 9 组坐标」，不证明「这 9 组坐标落到了目标窗口上」。
+  实测反证：`input_pipeline.cpp` 当时读的是废弃字段 `Input.x/y`（恒 0），每一次绝对移动都注入到 (0,0)，
+  而同一份 smoke 脚本仍然 16/16 PASS（根因见 NYCD-18）。
+  落点判据已由 `tools/test/e2e/w_w_input_e2e.ps1` 取代（受控目标窗口写出的状态文件 + 光标实际位置，
+  全程不接受回显作为判据）。2026-11-26 在 `91b15a7` 上实测 8/8（三连跑均全绿）：
+  - 单击：`clicks 0 → 1`、按钮 `OFF → ON`、光标 `178,276`（= 按钮中心）
+  - 拖动：窗口矩形 `0,0,1920,1080 → 120,80,2040,1160`（位移 120,80，与注入位移一致）
+  - 滚轮：`wheel_notches 0 → 3`，事件 `delta` 均为 120 的整数倍
+  - 键盘：目标 EDIT 文本 `nycdesk42`（18 条 Key → 9 字符）
+  - 注入时延（**同机段**：host `at_us` 与目标窗口 `t_us` 同为 system_clock 微秒）：4.99 / 7.31 / 9.20 ms
+  把 `input_pipeline.cpp:241` 改回 `move.x/move.y` 重建后，同一脚本 **3/8**（5 项转红，光标 `0,0`）；
+  还原后 8/8。判据确实抓得住这个 bug，不是又一个恒真的空关卡。
 
 ## 5. 三条复现命令
 
@@ -79,4 +96,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/test/matrix/run_matrix
 
 # 3) 看证据摘要
 Get-Content reports\evidence\w5-1\20261125\w-w\matrix.json
+
+# 4) 输入落点真绿（**验收命令，不是单元测试**：会真实注入键鼠，需要交互式桌面，失败 exit 1）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/test/e2e/w_w_input_e2e.ps1 -AllowRealInjection
 ```

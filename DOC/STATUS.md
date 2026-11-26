@@ -31,7 +31,7 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | G1 出口（P1） | 🟡 待外部签字 | [stage-p1-g1-exit.md](../reports/stage-p1-g1-exit.md) | `24b7565` | E2/E6 PASS（P1 口径）；P1 E8 基线（`24b7565`）：ctest 25/25、dup 1.57%、metrics 0.8249；当前数字见 §2 |
 | E9 外部安全评审 | 🔶 BLOCKED-EXTERNAL | [e9-security-review-package.md](../reports/e9-security-review-package.md) | `24b7565` | 材料齐，缺评审方/窗口期/签字；解锁条件见 [p1-closeout-conditional.md](../coord/p1-closeout-conditional.md) |
 | A4 跨机 / E7-1809 真机 | ✅ 已闭环 | [A4](../reports/evidence/p1-lan-a4-cross/20261124-a4cross/)、[E7-1809](../reports/evidence/p1-e7/20261124-074410-1809/) | `24b7565` | 笔记本（现 192.168.110.91）已完成 A4 跨机与 1.2-legacy 验证；`.92` 不再作为依赖 |
-| 三平台互控（G4） | 🟡 W↔W 已验收（长稳 1 项红）；本轮界面优先（Android 主控 + Win 桌面） | [w-w 报告](../reports/g4-w-w.md)、[长稳报告](../reports/g4-longrun-w-w.md)、[RSS 根因报告](../reports/g4-longrun-rss-rootcause.md)、[G4A 界面证据](../reports/evidence/g4a/20261125/README.md)、[方向汇总](../reports/g4-longrun-deferred.md)、[spec](spec/w5-acceptance/spec.md)、[证据](../reports/evidence/w5-1/20261125/) | 工作区（W5 + G4A 界面批次，待提交） | `W↔W` 五段 e2e **PASS**（连接/画面/输入/断线重连/结束）；30 分钟长稳 **FAIL**（`host_rss_drift` 5.64% > 5%，其余 8 项 PASS）；根因已排查：私有字节平坦、工作集一次性裁剪，非泄漏，判定不变。用户 2026-11-25 优先级重排：Android 主控界面+功能与 Win 桌面界面已落（真机/构建双验证，详见 [G4A 证据](../reports/evidence/g4a/20261125/README.md)）；Android 被控端仅留图标、Win 内容（纹理上屏/常驻会话）后置；真机五段 e2e 与其余 4 方向仍 `DEFERRED`，不记绿 |
+| 三平台互控（G4） | 🟡 W↔W 已验收（长稳 1 项红）；本轮界面优先（Android 主控 + Win 桌面） | [w-w 报告](../reports/g4-w-w.md)、[长稳报告](../reports/g4-longrun-w-w.md)、[RSS 根因报告](../reports/g4-longrun-rss-rootcause.md)、[G4A 界面证据](../reports/evidence/g4a/20261125/README.md)、[方向汇总](../reports/g4-longrun-deferred.md)、[spec](spec/w5-acceptance/spec.md)、[证据](../reports/evidence/w5-1/20261125/) | 工作区（W5 + G4A 界面批次，待提交） | `W↔W` 五段 e2e **PASS**（连接/画面/输入/断线重连/结束；**输入段判据已于 2026-11-26 更正**：这里的「输入 PASS」当时是 host 回显断言，不足以证明落点——落点已由 `tools/test/e2e/w_w_input_e2e.ps1` 复验 8/8（改坏后 3/8），详见 [w-w 报告 §4](../reports/g4-w-w.md)）；30 分钟长稳 **FAIL**（`host_rss_drift` 5.64% > 5%，其余 8 项 PASS）；根因已排查：私有字节平坦、工作集一次性裁剪，非泄漏，判定不变。用户 2026-11-25 优先级重排：Android 主控界面+功能与 Win 桌面界面已落（真机/构建双验证，详见 [G4A 证据](../reports/evidence/g4a/20261125/README.md)）；Android 被控端仅留图标、Win 内容（纹理上屏/常驻会话）后置；真机五段 e2e 与其余 4 方向仍 `DEFERRED`，不记绿 |
 
 ## 2. 当前数字（一次改全，不要各处各写）
 
@@ -40,10 +40,10 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | 协议版本 | `protocol_version=2`、`schema_rev="6"` |
 | 消息数 | 25 = 13 会话（id 1–13，ID 12 = `session.text` 文本注入、ID 13 = `session.input_stats` 注入统计）+ 12 信令（id 101–112；rev 6 起 `signaling.register` 的 device 信息带 `displays` 屏表） |
 | 错误码 | 17（9 原始 + 8 新增：VERSION_UNSUPPORTED / PAIR_CODE_INVALID / PAIR_CODE_EXPIRED / RATE_LIMITED / ROLE_CONFLICT / GRANT_DENIED / CAPABILITY_UNSUPPORTED / LEASE_EXPIRED） |
-| 契约门禁项数 | 28 |
+| 契约门禁项数 | 29（2026-11-26 新增 `input_consumer_fields`：消费端读废弃 `x`/`y` 判红，见 NYCD-19） |
 | ctest | MinGW 侧 **33/33**（2026-11-26 复跑）；`win_media` MSVC 侧 5 项（含 `ffi_smoke`）。可执行文件 2026-11-26 起静态链接 C++ 运行时，不再依赖 PATH 里的 libstdc++ |
-| 门禁 | 5/5（2026-11-26 阶段 1 合并后复跑）；dup 5649/393629（1.44%，abs cap=5904 按 1.5% 推导）；boundary 40/0；contract 28（schema_rev=6）；secret 300/0；metrics reuse 0.7407；selftest 30/30 |
-| G4 矩阵 | `W↔W` e2e 五段 PASS；长稳 30 min 8/9（host RSS 5.64%）；其余 5 方向 DEFERRED |
+| 门禁 | 5/5（2026-11-26 NYCD-19 复跑，含新增的第 29 项契约检查）；dup 5755/397299（1.44%，abs cap=5959 按 1.5% 推导）；boundary 41/0；contract 29（schema_rev=6）；secret 300/0；metrics reuse 0.7378；selftest 30/30（DETECTED） |
+| G4 矩阵 | `W↔W` e2e 五段 PASS；长稳 30 min 8/9（host RSS 5.64%）；其余 5 方向 DEFERRED。输入**落点**另有验收命令 `tools/test/e2e/w_w_input_e2e.ps1`（2026-11-26 实测 8/8）；它需要交互式桌面、会真实注入，**不进** `runall.py` |
 
 ## 3. 下一批（按依赖，不并行抢写）
 
@@ -52,7 +52,7 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 3. **P2-A 静态页已落**（连接/配对 + 会话壳，`b4078bd`）；完整业务 UI 待 W1.5 + W2.1/W2.2。
 4. **P2-B**：B1 CI/Presets、B2 结构化日志、B3 指标事件化已完成；B4 按「不另建测试二进制」收口（4 已覆盖/1 自动可测/2 部分/3 `DEFERRED`）；**B5 30 分钟门 PASS（6/6），8 小时门 `DEFERRED`**；四项证据 README 就位，P0.7 提交待批准（见 [coord/status.md §41](../coord/status.md)）。
 5. **W2/W3/W4 平台线首轮已落地**（W2.1–W2.4、W3 基础层、W4 骨架；证据见 §1 各行）；纹理上屏、真实 Raw Input 投递、Linux 真实 X11/VAAPI/XTest、Android 被控端与真机 HIL 仍为 `PARTIAL`/`DEFERRED`/`BLOCKED-EXTERNAL`，不记为通过。
-6. **W5 矩阵验收已收尾**：W5.1 六份方向报告 + `W↔W` 五段 e2e PASS；W5.2 三十分钟长稳 `W↔W` **FAIL**（host RSS 5.64% > 5%，其余 8 项 PASS）；W5.3 打包/SBOM/发布文档与证据就位；收尾门禁 5/5 已复跑。后续待办：① 用户批准 W5 批次提交与推送（此前批次已提交）；② 长稳 RSS 尖峰根因排查（不改阈值）；③ 按解锁条件推进纹理上屏、R-10 生产接线、D-052 注入决策、W4 真机与跨平台方向；④ RSS 尖峰根因已排查（见 [根因报告](../reports/g4-longrun-rss-rootcause.md)：非泄漏，判定仍 FAIL，判据口径变更待 lead/评审裁定）。
+6. **W5 矩阵验收已收尾**：W5.1 六份方向报告 + `W↔W` 五段 e2e PASS（其中**输入段的落点判据 2026-11-26 由 NYCD-19 更正并复验**，原判据是回显，见 [w-w 报告 §4](../reports/g4-w-w.md)）；W5.2 三十分钟长稳 `W↔W` **FAIL**（host RSS 5.64% > 5%，其余 8 项 PASS）；W5.3 打包/SBOM/发布文档与证据就位；收尾门禁 5/5 已复跑。后续待办：① 用户批准 W5 批次提交与推送（此前批次已提交）；② 长稳 RSS 尖峰根因排查（不改阈值）；③ 按解锁条件推进纹理上屏、R-10 生产接线、D-052 注入决策、W4 真机与跨平台方向；④ RSS 尖峰根因已排查（见 [根因报告](../reports/g4-longrun-rss-rootcause.md)：非泄漏，判定仍 FAIL，判据口径变更待 lead/评审裁定）。
 7. **G4A 双轨并行批次（用户 2026-11-25 指令，当前最高优先）**：以 `nycdesk-dual-track` 团队两智能体并行——win-agent 负责桌面内容、android-agent 负责 Android 主控功能，文件所有权互斥，lead 统一收口。
    - **Win 轨已落**：纹理桥（`TextureRegistrar`+`OpenSharedResource1`+D3D11 GPU surface，含 Dxgi 回退）、常驻会话（`nycdesk_connect_persistent` + 取消检查点）、FFI v1.1.0/ABI 0x00010001、打包 portable/MSIX 均含 DLL；`flutter analyze` 0、`flutter test` 21/21、`build windows` 成功、lifecycle 四步 PASS。
    - **Android 轨已落**：真实 TLS 1.3+SPKI pin 信令握手、P2P `session.input` 输入通道、单线程后台发送；`assembleDebug` + JVM 21/21；Redmi K40 真机端到端（signaling/host 日志双向实证），错 pin 如实报错。被控端维持仅图标。
