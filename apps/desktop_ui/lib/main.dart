@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import 'src/endpoint/endpoint_config.dart';
 import 'src/pairing/pairing_gateway.dart';
 import 'src/pairing/pairing_page.dart';
 import 'src/platform/platform_gateway.dart';
@@ -24,6 +25,9 @@ void main() {
   }
   runApp(NycDeskApp(
     gateway: createPlatformPairingGateway(),
+    // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
+    // 只有真实进程入口读文件，widget 测试注入自己的 store。
+    endpointStore: EndpointStore(paths: EndpointPaths.forCurrentPlatform()),
     autoHost: autoHost,
     autoPort: autoPort,
     autoCode: autoCode,
@@ -38,6 +42,7 @@ class NycDeskApp extends StatelessWidget {
     this.autoHost,
     this.autoPort,
     this.autoCode,
+    this.endpointStore,
   });
 
   final PairingGateway gateway;
@@ -46,6 +51,9 @@ class NycDeskApp extends StatelessWidget {
   final String? autoHost;
   final String? autoPort;
   final String? autoCode;
+
+  /// 端点配置来源；null = 不读写配置（测试默认）。
+  final EndpointStore? endpointStore;
 
   @override
   Widget build(BuildContext context) {
@@ -61,6 +69,7 @@ class NycDeskApp extends StatelessWidget {
       ),
       home: PairingPage(
         gateway: gateway,
+        endpointStore: endpointStore,
         autoHost: autoHost,
         autoPort: autoPort,
         autoCode: autoCode,

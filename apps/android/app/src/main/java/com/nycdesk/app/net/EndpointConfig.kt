@@ -1,0 +1,295 @@
+package com.nycdesk.app.net
+
+import com.nycdesk.app.protocol.Json
+import com.nycdesk.app.protocol.long
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+
+/**
+ * 信令端点配置（`docs/endpoint-config.md` 是格式的唯一权威，本文件的判定必须与它逐字段一致）。
+ *
+ * 为什么要有这一层：换域名/换服务器/换端口时不该重新编译客户端。host / port / pins 绑在同一个
+ * 端点对象里——pin 是服务端叶子证书的 SPKI，换服务器必然换 pin；拆成三个独立设置项，就必然出现
+ * 「只改了 host、pin 还是旧的」这个中间态，表现为 TLS_PIN_MISMATCH，而运维看到的是"连不上"。
+ *
+ * 纯 Kotlin + [Json]（不碰 Android API），因此 JVM 单测可直接跑。
+ */
+object EndpointConfig {
+    /** 本实现认识的 schema；不认识的版本一律拒绝。 */
+    const val SCHEMA = 1L
+
+    /** pin 上限：与 Go 的 `secure.MaxPins = 4` 一致，不许另造数字。 */
+    const val MAX_PINS = 4
+
+    /**
+     * 随包内置默认（三端逐字段相同）。生产 PKI 签发后由运维下发的 endpoint.json 覆盖这一层。
+     */
+    const val BUNDLED_JSON =
+        "{\"schema\":1,\"version\":20261126,\"endpoints\":[{\"host\":\"signal.aisvr.asia\"," +
+            "\"port\":3000,\"pins\":[\"7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80\"]}]," +
+            "\"valid_from\":\"2026-11-26T00:00:00Z\",\"valid_until\":\"2027-02-26T00:00:00Z\"," +
+            "\"signing_key_id\":null,\"signature\":null}"
+
+    /** 运维下发的本地配置文件名（应用私有目录，adb push 可写、不需要存储权限）。 */
+    const val CONFIG_FILE_NAME = "endpoint.json"
+
+    /**
+     * 三层都没有可用端点时的提示。
+     *
+     * 放在本文件而不是 MainActivity：文件名属于**配置格式**的一部分，且平台层出现 `json` 字样
+     * 会被 boundary 门禁规则 ③ 判为「平台层在解析 JSON」。文案本身不点名任何具体地址——
+     * 上一版的 `host.ifEmpty { "192.168.110.228" }` 正是这么把「没配置」变成「连不上某台机器」的。
+     */
+    const val NO_ENDPOINT_MESSAGE = "没有可用的信令端点：请下发 endpoint.json 或在此填写地址与端口"
+
+    /** 端点取值来源，界面用来显示「当前实际生效的是哪一级」。 */
+    enum class Source(val label: String) {
+        BUNDLED("内置默认"),
+        FILE("本地配置"),
+        USER("用户填写"),
+    }
+
+    /** 一个信令入口。用户层允许 [pins] 为空 = 继承配置层。 */
+    data class Endpoint(
+        val host: String,
+        val port: Int,
+        val pins: List<String> = emptyList(),
+    ) {
+        val addr: String get() = "$host:$port"
+    }
+
+    /** 一份完整的配置文档。 */
+    data class Document(
+        val schema: Long,
+        val version: Long,
+        val endpoints: List<Endpoint>,
+        val validUntilMs: Long,
+        val validFromMs: Long?,
+    )
+
+    /**
+     * 解析结果：地址与身份各自的来源分别带出来。
+     *
+     * 为什么是两个字段：用户层只覆盖 host/port 时，地址来自用户填写、pins 继承配置文件。
+     * 界面必须能分别显示，否则「改了地址没改身份」这类事故无处可查。
+     */
+    data class Resolved(
+        val endpoint: Endpoint,
+        val source: Source,
+        val pinSource: Source,
+        val version: Long,
+    ) {
+        val pinFromDifferentSource: Boolean get() = source != pinSource
+
+        val originLabel: String
+            get() = "端点来源：${source.label} · 身份（pin）来源：${pinSource.label} · ${endpoint.addr}"
+    }
+
+    /** 解析/校验失败。文案必须点名「哪个字段 / 为什么」。 */
+    class ConfigException(message: String) : Exception(message)
+
+    /** 解析并校验一份配置文档（不含时间窗口判定，窗口用 [checkWindow]）。 */
+    fun parse(text: String): Document {
+        val root = try {
+            Json.parse(text)
+        } catch (e: Exception) {
+            throw ConfigException("JSON 解析失败：${e.message}")
+        }
+        if (root !is Map<*, *>) throw ConfigException("配置根节点必须是 JSON 对象")
+
+        val schema = root.long("schema") ?: throw ConfigException("缺少 schema 字段")
+        if (schema != SCHEMA) throw ConfigException("schema=$schema 不受支持（只认 $SCHEMA）")
+        val version = root.long("version") ?: throw ConfigException("version 必填且必须 >= 1")
+        if (version < 1) throw ConfigException("version 必填且必须 >= 1")
+
+        val rawEndpoints = root["endpoints"] as? List<*>
+            ?: throw ConfigException("缺少 endpoints 数组")
+        if (rawEndpoints.isEmpty()) throw ConfigException("配置里没有任何端点")
+
+        val validUntilRaw = root["valid_until"] as? String
+            ?: throw ConfigException("valid_until 必填（缺省的配置永远不会被淘汰）")
+        val validUntil = parseTime("valid_until", validUntilRaw)
+        val validFrom = (root["valid_from"] as? String)?.let { parseTime("valid_from", it) }
+
+        val endpoints = rawEndpoints.mapIndexed { index, item ->
+            if (item !is Map<*, *>) throw ConfigException("endpoints[$index] 必须是对象")
+            try {
+                parseEndpointMap(item, requirePins = true)
+            } catch (e: ConfigException) {
+                throw ConfigException("endpoints[$index]：${e.message}")
+            }
+        }
+        return Document(schema, version, endpoints, validUntil, validFrom)
+    }
+
+    /** 解析单个 endpoint 对象（用户层在磁盘上就是这个形态）。pins 可省略 = 继承配置层。 */
+    fun parseEndpoint(text: String): Endpoint {
+        val root = try {
+            Json.parse(text)
+        } catch (e: Exception) {
+            throw ConfigException("用户层 JSON 解析失败：${e.message}")
+        }
+        if (root !is Map<*, *>) throw ConfigException("用户层必须是 JSON 对象")
+        return parseEndpointMap(root, requirePins = false)
+    }
+
+    private fun parseEndpointMap(raw: Map<*, *>, requirePins: Boolean): Endpoint {
+        val host = raw["host"] as? String ?: throw ConfigException("缺少 host 字段")
+        val port = raw.long("port") ?: throw ConfigException("缺少 port 字段（且必须是数字，不接受字符串）")
+        val pins = normalisePins(raw["pins"])
+        if (requirePins && pins.isEmpty()) {
+            throw ConfigException("endpoint 至少要有一条 pin（没有身份固定就不该连）")
+        }
+        return validate(Endpoint(host, port.toInt(), pins))
+    }
+
+    /** 校验 host / port / pins 条数（pins 允许为空 = 继承）。 */
+    fun validate(endpoint: Endpoint): Endpoint {
+        validateHost(endpoint.host)
+        if (endpoint.port !in 1..65535) {
+            throw ConfigException("endpoint 端口 ${endpoint.port} 越界（必须 1..65535）")
+        }
+        if (endpoint.pins.size > MAX_PINS) {
+            throw ConfigException("endpoint pin 最多 $MAX_PINS 条，实际 ${endpoint.pins.size} 条")
+        }
+        return endpoint
+    }
+
+    private fun validateHost(host: String) {
+        if (host.isEmpty()) throw ConfigException("endpoint host 不能为空")
+        if (host.length > 253) throw ConfigException("endpoint host 过长（${host.length} > 253）")
+        if (host.any { it.code <= ' '.code }) throw ConfigException("endpoint host 含空白字符：$host")
+        if (host.any { it in ":/@?#%\\" }) {
+            throw ConfigException("endpoint host 只能是主机名或 IPv4（不许带 scheme/端口/路径）：$host")
+        }
+        val labels = host.split('.')
+        var allNumeric = true
+        for (label in labels) {
+            if (label.isEmpty()) throw ConfigException("endpoint host 有空标签：$host")
+            if (label.length > 63) throw ConfigException("endpoint host 标签过长（${label.length} > 63）：$host")
+            if (label.startsWith('-') || label.endsWith('-')) {
+                throw ConfigException("endpoint host 标签不能以 - 开头或结尾：$host")
+            }
+            if (!label.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' }) {
+                throw ConfigException("endpoint host 含非法字符：$host")
+            }
+            if (!label.all { it in '0'..'9' }) allNumeric = false
+        }
+        if (allNumeric) {
+            // 全数字却不是合法 IPv4（例如 999.1.2.3）：这是笔误，不是主机名。
+            val validIpv4 = labels.size == 4 && labels.all { it.toIntOrNull()?.let { n -> n <= 255 } == true }
+            if (!validIpv4) throw ConfigException("endpoint host 形如 IP 但不是合法 IPv4：$host")
+        }
+    }
+
+    private fun normalisePins(raw: Any?): List<String> {
+        if (raw == null) return emptyList()
+        if (raw !is List<*>) throw ConfigException("pins 必须是数组")
+        if (raw.size > MAX_PINS) {
+            // 先按原始条数粗判：5 条里有重复也不放行，否则 4 条上限形同虚设。
+            throw ConfigException("endpoint pin 最多 $MAX_PINS 条，实际 ${raw.size} 条")
+        }
+        val out = LinkedHashSet<String>()
+        raw.forEachIndexed { index, item ->
+            if (item !is String) throw ConfigException("endpoint 第 ${index + 1} 条 pin 必须是字符串")
+            if (item.length != 64 || !item.all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' }) {
+                throw ConfigException("endpoint 第 ${index + 1} 条 pin 非法：必须是 64 位 hex")
+            }
+            out.add(item.lowercase(Locale.US))
+        }
+        return out.toList()
+    }
+
+    private fun parseTime(field: String, text: String): Long {
+        // RFC3339：显式 UTC 格式，不依赖设备默认时区（否则「过期判定」会随用户时区漂移）。
+        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+            isLenient = false
+        }
+        return try {
+            format.parse(text)?.time ?: throw ConfigException("$field 不是 RFC3339 时间：$text")
+        } catch (e: ConfigException) {
+            throw e
+        } catch (e: Exception) {
+            throw ConfigException("$field 不是 RFC3339 时间：$text")
+        }
+    }
+
+    /** 时间窗口判定：未生效与已过期都拒绝。 */
+    fun checkWindow(document: Document, nowMs: Long) {
+        val from = document.validFromMs
+        if (from != null && nowMs < from) {
+            throw ConfigException("配置尚未生效（valid_from=${iso(from)}）")
+        }
+        if (nowMs >= document.validUntilMs) {
+            throw ConfigException("配置已过期（valid_until=${iso(document.validUntilMs)}），请更新 endpoint.json")
+        }
+    }
+
+    private fun iso(ms: Long): String =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }
+            .format(java.util.Date(ms))
+
+    /**
+     * 按「内置默认 < 本地配置 < 用户填写」取值。
+     *
+     * 任何一层只要**存在**就必须合法：坏配置绝不静默回退到下一层——运维改了文件却连到旧服务器，
+     * 比直接报错难查得多。
+     */
+    fun resolve(
+        nowMs: Long,
+        configText: String?,
+        configName: String = "endpoint.json",
+        user: Endpoint? = null,
+    ): Resolved {
+        val base: Resolved = if (configText != null) {
+            val document = try {
+                parse(configText)
+            } catch (e: ConfigException) {
+                throw ConfigException("端点配置 $configName：${e.message}")
+            }
+            try {
+                checkWindow(document, nowMs)
+            } catch (e: ConfigException) {
+                throw ConfigException("端点配置 $configName：${e.message}")
+            }
+            Resolved(document.endpoints.first(), Source.FILE, Source.FILE, document.version)
+        } else {
+            val document = try {
+                parse(BUNDLED_JSON)
+            } catch (e: ConfigException) {
+                throw ConfigException("内置默认端点配置损坏：${e.message}")
+            }
+            try {
+                checkWindow(document, nowMs)
+            } catch (e: ConfigException) {
+                throw ConfigException("内置默认端点配置不可用（没有下发 endpoint.json）：${e.message}")
+            }
+            Resolved(document.endpoints.first(), Source.BUNDLED, Source.BUNDLED, document.version)
+        }
+        if (user == null) return base
+        val validated = try {
+            validate(user)
+        } catch (e: ConfigException) {
+            throw ConfigException("用户填写的端点非法：${e.message}")
+        }
+        return if (validated.pins.isEmpty()) {
+            // 用户层只覆盖地址：身份仍由运维下发的 pins 决定（docs/endpoint-config.md §4.2）。
+            Resolved(validated.copy(pins = base.endpoint.pins), Source.USER, base.source, base.version)
+        } else {
+            Resolved(validated, Source.USER, Source.USER, base.version)
+        }
+    }
+
+    /** 用户层的磁盘形态：只存 host/port（pins 继承配置层）。 */
+    fun encodeUserLayer(endpoint: Endpoint): String =
+        Json.stringify(Json.obj("host" to endpoint.host, "port" to endpoint.port))
+
+    /** 读回用户层；空串/null 表示没有用户层。 */
+    fun decodeUserLayer(text: String?): Endpoint? {
+        if (text.isNullOrBlank()) return null
+        return parseEndpoint(text)
+    }
+}

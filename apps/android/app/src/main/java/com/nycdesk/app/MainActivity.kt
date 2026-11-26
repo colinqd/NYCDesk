@@ -28,6 +28,7 @@ import com.nycdesk.app.input.TextDiffPlanner
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.media.VideoSize
+import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.net.SignalingClient
 import com.nycdesk.app.net.TlsPin
@@ -35,6 +36,7 @@ import com.nycdesk.app.protocol.Candidate
 import com.nycdesk.app.protocol.Reply
 import com.nycdesk.app.view.InputPadView
 import com.nycdesk.app.view.RemoteViewport
+import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -68,6 +70,7 @@ class MainActivity : Activity() {
     // 连接页控件
     private lateinit var hostInput: EditText
     private lateinit var portInput: EditText
+    private lateinit var endpointInfo: TextView
     private lateinit var codeInput: EditText
     private lateinit var pinInput: EditText
     private lateinit var connectButton: Button
@@ -132,6 +135,13 @@ class MainActivity : Activity() {
     private var connected = false
     private var autoConnect = false
 
+    /// 当前生效的端点（内置默认 / 本地 endpoint.json / 用户填写）。
+    private var endpoint: EndpointConfig.Resolved? = null
+
+    /// 配置层（内置默认或 endpoint.json）给出的地址。用户层只在**与之不同**时才写盘：
+    /// 把配置层的值抄进用户层，会让运维后来下发的新地址被这条过期的用户层永久压住。
+    private var configLayerAddr: String? = null
+
     // 可选 SRP 配对码：仅在被控端开启 --require-code 时提供；走信令的默认路径留空（配对码只做 lookup）。
     // 这是 native/client/main.cpp:536-539 的口径——信令路径与直连 SRP 路径互斥。
     private var srpCode: String? = null
@@ -139,12 +149,98 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(buildRoot())
+        loadEndpoint()
         prefillFromIntent()
         wireEvents()
         renderState()
         // 首帧之前也要按 16:9 摆好画面（否则会先按 MATCH_PARENT 拉伸一帧再跳）。
         refreshGeometry()
         if (autoConnect) attemptConnect(simulated = false)
+    }
+
+    /**
+     * 解析端点：内置默认 < 本地 `filesDir/endpoint.json` < 用户填写（SharedPreferences）。
+     *
+     * 三层都没有可用值时必须**明确报错**并把地址清空：静默连一个内置的局域网地址，
+     * 会让「其实没配置」表现为「连不上某某机器」，排查方向整个跑偏。
+     */
+    private fun loadEndpoint() {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val userText = prefs.getString(KEY_USER_ENDPOINT, null)
+        val configFile = File(filesDir, EndpointConfig.CONFIG_FILE_NAME)
+        val configText = if (configFile.exists()) runCatching { configFile.readText() }.getOrNull() else null
+        try {
+            val now = System.currentTimeMillis()
+            // 先解一次不带用户层的，拿到「配置层给出的地址」作为用户层是否该存在的判据。
+            val base = EndpointConfig.resolve(now, configText, configFile.path, null)
+            configLayerAddr = base.endpoint.addr
+            val user = EndpointConfig.decodeUserLayer(userText)?.let {
+                try {
+                    EndpointConfig.validate(it)
+                } catch (e: EndpointConfig.ConfigException) {
+                    throw EndpointConfig.ConfigException("用户层：${e.message}")
+                }
+            }
+            val resolved = if (user != null) EndpointConfig.resolve(now, configText, configFile.path, user) else base
+            endpoint = resolved
+            endpointInfo.text = resolved.originLabel
+            endpointInfo.setTextColor(Color.parseColor("#8B949E"))
+            hostInput.setText(resolved.endpoint.host)
+            portInput.setText(resolved.endpoint.port.toString())
+            if (resolved.endpoint.pins.isNotEmpty()) pinInput.setText(resolved.endpoint.pins.first())
+        } catch (e: Exception) {
+            endpoint = null
+            configLayerAddr = null
+            hostInput.setText("")
+            portInput.setText("")
+            pinInput.setText("")
+            endpointInfo.text = EndpointConfig.NO_ENDPOINT_MESSAGE
+            endpointInfo.setTextColor(Color.parseColor("#F85149"))
+            showError("${EndpointConfig.NO_ENDPOINT_MESSAGE}（${e.message}）")
+        }
+    }
+
+    /// 只有用户**真的改了地址**才写用户层；改回配置层的值就删掉用户层（让运维下发的地址重新生效）。
+    private fun persistUserLayer(host: String, port: Int) {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val addr = "$host:$port"
+        val editor = prefs.edit()
+        if (addr == configLayerAddr) {
+            editor.remove(KEY_USER_ENDPOINT)
+        } else {
+            editor.putString(
+                KEY_USER_ENDPOINT,
+                EndpointConfig.encodeUserLayer(EndpointConfig.Endpoint(host, port)),
+            )
+        }
+        editor.apply()
+        val base = endpoint
+        if (base != null) {
+            val shown = if (addr == configLayerAddr) base.pinSource else EndpointConfig.Source.USER
+            val source = if (addr == configLayerAddr) base.source else EndpointConfig.Source.USER
+            endpointInfo.text = "端点来源：${source.label} · 身份（pin）来源：${shown.label} · $addr"
+            endpointInfo.setTextColor(Color.parseColor("#8B949E"))
+        }
+    }
+
+    /**
+     * 证书/pin 被拒时的附加诊断：地址与身份来自不同层级时明说病根。
+     *
+     * 只报 `TLS_PIN_MISMATCH` 会让运维去查 pin，而真实原因是「他改了地址没换身份」
+     * （pin 是证书公钥的指纹，换服务器必然换 pin）。所以这里把两个来源分别点名。
+     */
+    private fun mismatchHint(host: String, port: Int): String {
+        if (endpoint?.pinFromDifferentSource != true) return ""
+        val addr = "$host:$port"
+        val addrSource = if (configLayerAddr != null && addr == configLayerAddr) {
+            endpoint?.source ?: EndpointConfig.Source.FILE
+        } else {
+            EndpointConfig.Source.USER
+        }
+        val pinSource = endpoint?.pinSource ?: return ""
+        if (addrSource == pinSource) return ""
+        return "（地址与身份来自不同来源：地址「${addrSource.label}」，pin「${pinSource.label}」" +
+            " —— 换服务器必须同时换 pin）"
     }
 
     /** 允许用 intent extras 预填（配对二维码/自动化联调用），默认不自动连接。 */
@@ -243,11 +339,21 @@ class MainActivity : Activity() {
         background = roundedBox(Color.parseColor("#161B22"))
         setPadding(dp(16), dp(16), dp(16), dp(16))
         addView(sectionTitle("连接到被控端"))
-        hostInput = labeledInput(this, "信令服务器地址", "192.168.110.228")
-        portInput = labeledInput(this, "信令端口", "3000")
+        // 当前生效的端点来源（内置默认 / 本地 endpoint.json / 用户填写）。地址与 pin 来源分行说明：
+        // 用户只改地址时 pin 仍来自配置层，这两者不同源正是「连不上」最难查的一类。
+        endpointInfo = TextView(this@MainActivity).apply {
+            text = "正在读取端点配置…"
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, 0, 0, dp(8))
+        }
+        addView(endpointInfo)
+        // 提示串不给任何具体地址：默认值来自端点配置，写死一个局域网地址就是上一版的坑
+        // （host.ifEmpty { "192.168.110.228" } 会静默连到谁也说不清的机器）。
+        hostInput = labeledInput(this, "信令服务器地址", "来自端点配置")
+        portInput = labeledInput(this, "信令端口", "来自端点配置")
         codeInput = labeledInput(this, "配对码（6 位）", "123456")
-        pinInput = labeledInput(this, "TLS pin（叶子 SPKI SHA-256，64 位 hex）", TlsPin.DEFAULT_PIN_HEX)
-        pinInput.setText(TlsPin.DEFAULT_PIN_HEX)
+        pinInput = labeledInput(this, "TLS pin（叶子 SPKI SHA-256，64 位 hex）", "来自端点配置")
 
         errorText = TextView(this@MainActivity).apply {
             textSize = 13f
@@ -724,6 +830,9 @@ class MainActivity : Activity() {
     private data class SpecialKey(val label: String, val scanCode: Int, val toggle: Boolean = false)
 
     private companion object {
+        /// 用户层端点（用户填写的 host/port）落在自己的 SharedPreferences 里，删掉即「恢复配置默认」。
+        const val PREFS_NAME = "nycdesk"
+        const val KEY_USER_ENDPOINT = "endpoint_user"
         const val LATCH_IDLE_LABEL = "按住左键（拖动窗口/拖选前按一下）"
         const val LATCH_HELD_LABEL = "左键按住中 · 点此松开"
 
@@ -883,7 +992,12 @@ class MainActivity : Activity() {
         val code = codeInput.text.toString().trim()
 
         if (simulated) {
-            enterSimulatedSession(host.ifEmpty { "192.168.110.228" }, port ?: 3000)
+            // 模拟预览也要有地址可显示：没有配置就明确报错，绝不静默用一个内置局域网地址顶替。
+            if (host.isEmpty() || port == null) {
+                showError(EndpointConfig.NO_ENDPOINT_MESSAGE)
+                return
+            }
+            enterSimulatedSession(host, port)
             return
         }
 
@@ -903,7 +1017,8 @@ class MainActivity : Activity() {
             showError(e.message ?: "TLS pin 格式错误")
             return
         }
-        startRealConnect(host, port!!, code, pin)
+        persistUserLayer(host, port!!)
+        startRealConnect(host, port, code, pin)
     }
 
     /** 后台线程跑真实握手；任何失败都回到 UI 线程如实报错。 */
@@ -958,7 +1073,8 @@ class MainActivity : Activity() {
                     try { videoDecoder?.close() } catch (_: Exception) { }
                     videoDecoder = null
                     busy = false
-                    showError("连接失败：${e.message ?: e.javaClass.simpleName}")
+                    val detail = e.message ?: e.javaClass.simpleName
+                    showError("连接失败：$detail${mismatchHint(host, port)}")
                     renderState()
                 }
             }

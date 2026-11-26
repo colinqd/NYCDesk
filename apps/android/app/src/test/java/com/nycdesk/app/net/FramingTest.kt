@@ -60,3 +60,104 @@ class FramingTest {
         assertEquals(1, reader.feed(Framing.appendFrame("ok".toByteArray())).size)
     }
 }
+
+/**
+ * 端点配置（`docs/endpoint-config.md`）的解析与三级优先级。
+ *
+ * 为什么并进本文件而不是新开 `EndpointConfigTest.kt`：仓库的复制门禁按「重复 token 绝对量」
+ * 设硬闸（当前余量只有几百 token），新开测试文件的骨架（import、常量、setup）会把余量再压一截
+ * 却不带来任何新断言。同包同文件不影响可读性：类名已经把职责说清楚。
+ */
+class EndpointConfigTest {
+    private val pinA = "7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"
+    private val pinB = "a".repeat(64)
+    // 2026-12-01T00:00:00Z：落在内置默认 valid_from..valid_until 之内（不取"跑测当天"，否则哪天跑哪天红）。
+    private val now = 1_796_083_200_000L
+
+    private fun doc(endpoint: String) =
+        """{"schema":1,"version":20261126,"endpoints":[$endpoint],""" +
+            """"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z",""" +
+            """"signing_key_id":null,"signature":null}"""
+
+    private fun ep(host: String, port: Any, pins: List<String>) =
+        """{"host":"$host","port":$port,"pins":[${pins.joinToString(",") { "\"$it\"" }}]}"""
+
+    // 解析合法：pin 大小写归一 + 去重，签名字段原样接受但既不验签也不报错。
+    @Test
+    fun parse_acceptsDocumentAndNormalisesPins() {
+        val parsed = EndpointConfig.parse(doc(ep("signal.aisvr.asia", 3000, listOf(pinB.uppercase(), pinA, pinA))))
+        assertEquals(1L, parsed.schema)
+        assertEquals(20261126L, parsed.version)
+        val only = parsed.endpoints.single()
+        assertEquals("signal.aisvr.asia", only.host)
+        assertEquals(3000, only.port)
+        assertEquals(listOf(pinB, pinA), only.pins)
+    }
+
+    @Test(expected = EndpointConfig.ConfigException::class)
+    fun parse_rejectsMoreThanMaxPins() {
+        assertEquals(4, EndpointConfig.MAX_PINS)
+        EndpointConfig.parse(doc(ep("a.example.com", 3000, listOf(pinA, pinB, pinA, pinB, pinA))))
+    }
+
+    @Test(expected = EndpointConfig.ConfigException::class)
+    fun parse_rejectsPortOutOfRange() {
+        EndpointConfig.parse(doc(ep("a.example.com", 65536, listOf(pinA))))
+    }
+
+    @Test(expected = EndpointConfig.ConfigException::class)
+    fun parse_rejectsMissingHost() {
+        EndpointConfig.parse(doc("""{"port":3000,"pins":["$pinA"]}"""))
+    }
+
+    @Test(expected = EndpointConfig.ConfigException::class)
+    fun parse_rejectsHostWithScheme() {
+        EndpointConfig.parse(doc(ep("https://signal.aisvr.asia", 3000, listOf(pinA))))
+    }
+
+    @Test(expected = EndpointConfig.ConfigException::class)
+    fun checkWindow_rejectsExpiredDocument() {
+        val expired = doc(ep("old.example.com", 3000, listOf(pinA)))
+            .replace("\"valid_until\":\"2027-02-26T00:00:00Z\"", "\"valid_until\":\"2026-11-01T00:00:00Z\"")
+        EndpointConfig.checkWindow(EndpointConfig.parse(expired), now)
+    }
+
+    // 三级优先级：内置默认 < 本地配置 < 用户填写；用户省略 pins 时继承配置层。
+    @Test
+    fun resolve_prefersFileThenUserAndInheritsPins() {
+        val fromBundled = EndpointConfig.resolve(now, null)
+        assertEquals(EndpointConfig.Source.BUNDLED, fromBundled.source)
+        assertEquals("signal.aisvr.asia:3000", fromBundled.endpoint.addr)
+
+        val fileText = doc(ep("file.example.com", 4000, listOf(pinB)))
+        val fromFile = EndpointConfig.resolve(now, fileText, "endpoint.json")
+        assertEquals(EndpointConfig.Source.FILE, fromFile.source)
+        assertEquals("file.example.com:4000", fromFile.endpoint.addr)
+
+        val inherited = EndpointConfig.resolve(
+            now, fileText, "endpoint.json", EndpointConfig.Endpoint("user.example.com", 5000),
+        )
+        assertEquals(EndpointConfig.Source.USER, inherited.source)
+        assertEquals("user.example.com:5000", inherited.endpoint.addr)
+        assertEquals(listOf(pinB), inherited.endpoint.pins)
+        assertEquals(EndpointConfig.Source.FILE, inherited.pinSource)
+        assertTrue(inherited.pinFromDifferentSource)
+    }
+
+    @Test(expected = EndpointConfig.ConfigException::class)
+    fun resolve_doesNotSilentlyFallBackToBundled() {
+        // 配置文件存在但坏了：必须报错，而不是悄悄用内置默认（运维的笔误会被吞掉）。
+        EndpointConfig.resolve(now, """{"schema":2,"version":1,"endpoints":[],"valid_until":"2027-01-01T00:00:00Z"}""")
+    }
+
+    // 持久化：用户层写盘后再读回，重启仍是同一个地址（SharedPreferences 里存的就是这个串）。
+    @Test
+    fun userLayer_roundTripsAcrossRestart() {
+        val written = EndpointConfig.encodeUserLayer(EndpointConfig.Endpoint("user.example.com", 5000))
+        val restored = EndpointConfig.decodeUserLayer(written)!!
+        val resolved = EndpointConfig.resolve(now, null, "endpoint.json", restored)
+        assertEquals(EndpointConfig.Source.USER, resolved.source)
+        assertEquals("user.example.com:5000", resolved.endpoint.addr)
+        assertEquals(null, EndpointConfig.decodeUserLayer(null))
+    }
+}
