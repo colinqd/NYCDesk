@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""CI 门禁编排：一条命令跑完六道门禁（复制检测 / 模块边界 / 契约一致 / 扫描码三端一致 / 日志泄漏 / 规模复用率）。
+"""CI 门禁编排：一条命令跑完七道门禁（复制检测 / 模块边界 / 契约一致 / 扫描码三端一致 / 日志泄漏 /
+硬编码信任值 / 规模复用率）。
 
-正常模式：六行 PASS，任一 FAIL -> exit 1。
+正常模式：七行 PASS，任一 FAIL -> exit 1。
 自测模式（--selftest）：对 EXPECTED_FIXTURES 里的每个违规夹具/场景反向断言，每个必须打印 DETECTED，全中才 exit 0。
 
 用法：
-    python tools/ci/runall.py                     # 六道门禁（人读，6 行 PASS/FAIL）
+    python tools/ci/runall.py                     # 七道门禁（人读，7 行 PASS/FAIL）
     python tools/ci/runall.py --json              # 机读结果（供上层流水线）
-    python tools/ci/runall.py --only dup,boundary # 只跑指定门禁（逗号分隔，可选 dup,boundary,contract,scancode,secret,metrics）
+    python tools/ci/runall.py --only dup,boundary # 只跑指定门禁（可选 dup,boundary,contract,scancode,secret,trustpin,metrics）
     python tools/ci/runall.py --selftest          # 违规夹具反向断言（EXPECTED_FIXTURES 全中）
 """
 
@@ -31,17 +32,19 @@ def _decode_output(value: bytes | str | None) -> str:
 _HERE = Path(__file__).resolve().parent
 REPO_ROOT_DEFAULT = _HERE.parents[1]
 
-# 门禁顺序固定：先卡「有没有抄」，再卡「放错层」，再卡「协议漂移」，再卡「三端表一致」/「日志泄漏」，最后出指标。
+# 门禁顺序固定：先卡「有没有抄」，再卡「放错层」，再卡「协议漂移」，再卡「三端表一致」/「日志泄漏」/
+# 「生产源码里没有硬编码信任值」，最后出指标。
 GATES: tuple[tuple[str, str], ...] = (
     ("dup", "dupcheck.py"),
     ("boundary", "boundary_check.py"),
     ("contract", "contract_check.py"),
     ("scancode", "check_scancodes.py"),
     ("secret", "secret_leak_check.py"),
+    ("trustpin", "trust_pin_check.py"),
     ("metrics", "metrics.py"),
 )
 
-# --selftest 必须命中的夹具/场景（5 个门禁反向断言汇总）
+# --selftest 必须命中的夹具/场景（6 个门禁反向断言汇总）
 # 前 5 个是 Stage A 的违规文件；中间 2 个来自 QA 复现（P2-② profile 派生值下沉、
 # P2-③ 改名漂移）；后 3 个是 P1-11 新增（required 缺字段、v2 字段偷跑、日志泄漏）。
 EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
@@ -85,9 +88,15 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("secret", "secret_object_v_go.go"),
     ("secret", "secret_kotlin_log.kt"),
     ("secret", "secret_kotlin_println.kt"),
+    # 2026-11-27 W1.5：信任值搬进签名 manifest 之后，「生产源码里没有 pin」没有东西在守。
+    # 三种形态各留一份夹具（字面量 pin / 跨行拼接的内嵌 CA / PEM 整段粘贴），少一种就说明
+    # 「字面量、DER、注释与开发专用文件的排除」有一环没修好。
+    ("trustpin", "trustpin_hardcoded_pin.kt"),
+    ("trustpin", "trustpin_embedded_ca.go"),
+    ("trustpin", "trustpin_embedded_pem.dart"),
 )
 
-SELFTEST_GATES: tuple[str, ...] = ("dup", "boundary", "contract", "scancode", "secret")
+SELFTEST_GATES: tuple[str, ...] = ("dup", "boundary", "contract", "scancode", "secret", "trustpin")
 
 
 def _run_gate(name: str, script: str, root: Path, extra: list[str]) -> tuple[int, dict | None, str, str]:
@@ -137,6 +146,11 @@ def _summarise(name: str, payload: dict | None, stdout: str) -> str:
         return check.get("detail", "(无明细)")
     if name == "secret":
         return f"files={payload.get('files')} leaks={payload.get('leaks', 0)}"
+    if name == "trustpin":
+        findings = payload.get("findings") or []
+        first = findings[0] if findings else None
+        where = f" first={first['path']}:{first['line']}" if first else ""
+        return f"files={payload.get('files')} violations={payload.get('violations', 0)}{where}"
     if name == "metrics":
         reuse = payload.get("reuse_ratio")
         # 平台层 LOC = 0 时 metrics.py 回 null（不可度量）：这里如实显示 n/a，而不是 "None" 或 100%。
@@ -242,10 +256,14 @@ def run_selftest(root: Path, as_json: bool) -> int:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="runall.py", description="NYCDesk CI 六道门禁编排")
+    parser = argparse.ArgumentParser(prog="runall.py", description="NYCDesk CI 七道门禁编排")
     parser.add_argument("--root", default=str(REPO_ROOT_DEFAULT), help="仓库根目录（默认自动定位）")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
-    parser.add_argument("--only", default="", help="只跑逗号分隔的门禁（dup,boundary,contract,scancode,secret,metrics）")
+    parser.add_argument(
+        "--only",
+        default="",
+        help="只跑逗号分隔的门禁（dup,boundary,contract,scancode,secret,trustpin,metrics）",
+    )
     parser.add_argument("--selftest", action="store_true", help="违规夹具反向断言（数量见 EXPECTED_FIXTURES，全部命中才 OK）")
     args = parser.parse_args(argv)
 

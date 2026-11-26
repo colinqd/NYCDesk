@@ -260,6 +260,13 @@ typedef _ListenTlsNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint16, 
 typedef _ListenTlsDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, Pointer<Utf8>,
     Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int);
 
+// v1.11 manifest 验签原语：只做 P-256 数学与编码规则，选公钥/作废/时间窗在 Dart 侧。
+// 签名值、摘要、SPKI 都是裸字节（不是 hex 字符串）：这一层不该关心文本格式。
+typedef _VerifyEcdsaP256Native = Int32 Function(
+    Pointer<Uint8>, IntPtr, Pointer<Uint8>, Pointer<Uint8>, IntPtr);
+typedef _VerifyEcdsaP256Dart = int Function(
+    Pointer<Uint8>, int, Pointer<Uint8>, Pointer<Uint8>, int);
+
 /// v1.3 主控端输入注入：参数顺序与 C 签名 nycdesk_send_input 一一对应。
 typedef _SendInputNative = Int32 Function(Pointer<Void>, Int32, Uint16, Uint16, Int32, Int32,
     Int32, Int32, Int32, Uint32, Uint32);
@@ -446,6 +453,9 @@ class NycdeskFfi {
   // ignore: unused_field
   final DynamicLibrary _library;
   late final _Int32VoidDart _abiVersion;
+
+  /// v1.11 验签原语；null = 本机 DLL 没有这条导出（老版本）。
+  _VerifyEcdsaP256Dart? _verifyEcdsaP256;
   late final _CharPtrVoidDart _version;
   late final _CreateDart _create;
   late final _DestroyDart _destroy;
@@ -495,6 +505,13 @@ class NycdeskFfi {
   _Int32InstanceInt32Dart? _inputForwardRelative;
 
   void _bind() {
+    _verifyEcdsaP256 = null;
+    try {
+      _verifyEcdsaP256 = _library.lookupFunction<_VerifyEcdsaP256Native,
+          _VerifyEcdsaP256Dart>('nycdesk_verify_ecdsa_p256');
+    } on Object {
+      // 老 DLL：保持 null，调用方据此报「本机无法验签」，绝不能当成验签通过。
+    }
     _abiVersion = _library.lookupFunction<_Int32VoidNative, _Int32VoidDart>(
         'nycdesk_abi_version');
     _version = _library.lookupFunction<_CharPtrVoidNative, _CharPtrVoidDart>(
@@ -642,6 +659,34 @@ class NycdeskFfi {
           .lookupFunction<_InputStatsNative, _InputStatsDart>('nycdesk_input_stats');
     } on Object {
       _inputStats = null;
+    }
+  }
+
+  /// 本机是否具备 manifest 验签能力（v1.11 起）。
+  bool get supportsManifestVerify => _verifyEcdsaP256 != null;
+
+  /// P-256 验签，语义与 `docs/desktop-ffi-v1.md` §3.6 一致：
+  /// true = 签名有效；false = 签名不通过（含高 S / DER 非法）；null = 本机没有原语。
+  bool? verifyEcdsaP256(Uint8List signatureDer, Uint8List digest32, Uint8List publicKeySpki) {
+    final _VerifyEcdsaP256Dart? fetch = _verifyEcdsaP256;
+    if (fetch == null) {
+      return null;
+    }
+    final Pointer<Uint8> signature = malloc<Uint8>(signatureDer.length);
+    final Pointer<Uint8> digest = malloc<Uint8>(digest32.length);
+    final Pointer<Uint8> spki = malloc<Uint8>(publicKeySpki.length);
+    try {
+      signature.asTypedList(signatureDer.length).setAll(0, signatureDer);
+      digest.asTypedList(digest32.length).setAll(0, digest32);
+      spki.asTypedList(publicKeySpki.length).setAll(0, publicKeySpki);
+      final int code = fetch(signature, signatureDer.length, digest, spki, publicKeySpki.length);
+      // 0 = NYCDESK_OK，-8 = NYCDESK_ERR_AUTH。其余（参数非法/内部错误）一律按"不通过"：
+      // 验签这条路上没有"未知就算过"，把未知当通过等于把整条信任链交给一个 bug。
+      return code == 0;
+    } finally {
+      malloc.free(signature);
+      malloc.free(digest);
+      malloc.free(spki);
     }
   }
 

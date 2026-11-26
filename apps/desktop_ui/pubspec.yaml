@@ -36,6 +36,9 @@ dependencies:
   cupertino_icons: ^1.0.8
   # W2.4: Utf8/malloc helpers for the dart:ffi binding (no codegen).
   ffi: ^2.1.0
+  # W1.5: manifest 验签要 SHA-256（签名范围摘要）。只提供哈希，椭圆曲线验签仍在原生 CNG
+  # （docs/pin-manifest.md §5 的「不手写密码学 / 不新增加密库」约束针对的是签名数学）。
+  crypto: ^3.0.6
 
 dev_dependencies:
   flutter_test:

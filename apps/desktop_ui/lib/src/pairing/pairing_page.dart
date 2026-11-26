@@ -8,6 +8,8 @@ import '../../native/cursor_clip.dart';
 import '../../native/ffi_error_map.dart';
 import '../../protocol/gen/errors_gen.dart';
 import '../endpoint/endpoint_config.dart';
+import '../trust/desktop_trust.dart';
+import '../trust/manifest_trust.dart';
 import '../session/session_shell_page.dart';
 import 'pairing_controller.dart';
 import 'pairing_error_text.dart';
@@ -25,6 +27,7 @@ class PairingPage extends StatefulWidget {
     this.autoCode,
     this.cursorClip = const MethodChannelCursorClip(),
     this.endpointStore,
+    this.trust,
   });
 
   final PairingGateway gateway;
@@ -40,6 +43,11 @@ class PairingPage extends StatefulWidget {
 
   /// 端点配置的三层来源。null = 不读写配置（widget 测试与旧调用点保持原行为）。
   final EndpointStore? endpointStore;
+
+  /// 身份（pin）来源：签名 manifest（W1.5）。null = 不取信任值（widget 测试）。
+  ///
+  /// 有它的时候**身份只从它来**：端点配置层不再自带 pin，也没有编译进来的兜底值。
+  final DesktopTrust? trust;
 
   @override
   State<PairingPage> createState() => _PairingPageState();
@@ -109,20 +117,22 @@ class _PairingPageState extends State<PairingPage> {
       if (!mounted) {
         return;
       }
+      // 身份来自签名 manifest；拿不到就不连（fail-closed），与"地址未配置"同等对待。
+      final ResolvedTrustAndEndpoint trusted = await _requireTrust(resolved);
       setState(() {
-        _resolved = resolved;
+        _resolved = trusted.endpoint;
         _endpointError = null;
       });
-      // 会话身份跟随配置层的 session_pins（桌面表单没有 pin 输入框，见 docs §4.2）；
+      // 会话身份跟随 manifest 的 session_pins（桌面表单没有 pin 输入框，见 docs §4.2）；
       // 信令的 pins 与会话的 session_pins 是两张证书，这里只把后者交给会话通道。
-      _controller.updateSessionPins(resolved.spec.sessionPins, resolved.sessionPinSource.label);
+      _controller.updateSessionPins(trusted.merged.sessionPins, trusted.pinSourceLabel);
       if (!fillForm) {
         return;
       }
-      _controller.updateHost(resolved.spec.host);
-      _controller.updatePort(resolved.spec.port.toString());
-      _hostController.text = resolved.spec.host;
-      _portController.text = resolved.spec.port.toString();
+      _controller.updateHost(trusted.endpoint.spec.host);
+      _controller.updatePort(trusted.endpoint.spec.port.toString());
+      _hostController.text = trusted.endpoint.spec.host;
+      _portController.text = trusted.endpoint.spec.port.toString();
     } on EndpointConfigException catch (error) {
       if (!mounted) {
         return;
@@ -139,7 +149,31 @@ class _PairingPageState extends State<PairingPage> {
       _controller.updatePort('');
       _hostController.text = '';
       _portController.text = '';
+    } on ManifestTrustException catch (error) {
+      // 信任失败 = 没有可信的服务端身份。这里把地址也清空并如实报错：
+      // 「地址有了、身份没有」最容易变成"先连上再说"，而那正是要拦住的。
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _resolved = null;
+        _endpointError = '没有可信的服务端身份：$error';
+      });
+      _controller.updateSessionPins(const <String>[], null);
+      _controller.updateHost('');
+      _controller.updatePort('');
+      _hostController.text = '';
+      _portController.text = '';
     }
+  }
+
+  /// 取身份；没有信任来源时（widget 测试/旧调用点）保持原行为，直接用端点配置里的值。
+  Future<ResolvedTrustAndEndpoint> _requireTrust(ResolvedEndpoint resolved) async {
+    final DesktopTrust? trust = widget.trust;
+    if (trust == null) {
+      return ResolvedTrustAndEndpoint(endpoint: resolved);
+    }
+    return trust.load();
   }
 
   /// 提交前把用户填写的地址持久化：下次启动仍是它。

@@ -97,6 +97,7 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/crypto_kdf_test.cpp
   ${NYCDESK_TEST_DIR}/replay_window_test.cpp
   ${NYCDESK_TEST_DIR}/pin_store_test.cpp
+  ${NYCDESK_TEST_DIR}/session_pin_test.cpp
   ${NYCDESK_TEST_DIR}/verifier_store_test.cpp
   ${NYCDESK_TEST_DIR}/input_pipeline_test.cpp
   ${NYCDESK_TEST_DIR}/input_injector_test.cpp

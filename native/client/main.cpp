@@ -26,6 +26,7 @@
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/crypto/session_pin.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
@@ -133,6 +134,9 @@ void PrintUsage() {
       "  --identity-dir <dir>   设备身份密钥目录（默认 %%LOCALAPPDATA%%/NYCDesk/identity）\n"
       "  --peer-tls-pin <64 hex> 宿主会话证书 SPKI SHA-256（会话通道 TLS 1.3 的对端 pin；\n"
       "                         值与 host 启动时打印的 spki_pin= 相同）\n"
+      "  --session-pin-store <file> 会话 pin 的本机记录（**仅**在 manifest 没给 session_pins 时\n"
+      "                         才用它；manifest 有值时这条记录不参与判定，只在日志里报冲突）\n"
+      "  --enroll-session-pin <64 hex> 显式登记会话 pin（首次部署用；已有记录只比对、不覆盖）\n"
       "  --insecure-plaintext  会话通道改为**明文 TCP**（仅开发/回环；会打印 session_tls=off）\n"
       "  --keyframe-selftest   证明「丢帧 → keyframe_request → 对端编码器强制 IDR」整条链\n"
       "                         （host 需同时加 --video --stimulus-bmp 与 --drop-video-frames <start>:<count>）\n"
@@ -755,6 +759,10 @@ int main(int argc, char** argv) {
   char signaling_host[64] = {0};
   std::uint16_t signaling_port = 0;
   std::string tls_pin;
+  // W1.5：会话身份的下级来源（只在 manifest 没给 session_pins 时才读），
+  // 以及显式登记入口。两者的优先级规则在 crypto::ChooseSessionPin 里写死。
+  std::string session_pin_store;
+  std::string enroll_session_pin;
   std::string pair_code;
   // --via-relay：拿到中继授权后经中继建会话（不直连候选地址）。
   bool via_relay = false;
@@ -885,6 +893,14 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--peer-tls-pin") == 0 && index + 1 < argc) {
       config.tls.peer_spki_pin_sha256_hex = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--session-pin-store") == 0 && index + 1 < argc) {
+      session_pin_store = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--enroll-session-pin") == 0 && index + 1 < argc) {
+      enroll_session_pin = argv[++index];
       continue;
     }
     if (std::strcmp(flag, "--insecure-plaintext") == 0) {
@@ -1192,6 +1208,53 @@ int main(int argc, char** argv) {
     };
     config.relay_retry.max_attempts = relay_attempts;
   }
+  // 会话身份取值：manifest/命令行给的 pin 是权威；没有时才看本机记录（pin_store）。
+  // 显式登记优先于拨号：`--enroll-session-pin` 是运维动作，登记完通常还要连着验证一次。
+  if (!enroll_session_pin.empty()) {
+    bool matched = false;
+    bool first_use = false;
+    const nycdesk::Status status = nycdesk::crypto::RecordSessionPin(
+        session_pin_store, enroll_session_pin, &matched, &first_use);
+    if (!nycdesk::IsOk(status)) {
+      std::fprintf(stderr, "client: --enroll-session-pin 登记失败：%s（会话 pin 记录路径 %s）\n",
+                   nycdesk::StatusName(status), session_pin_store.c_str());
+      return 2;
+    }
+    // 已有记录且不一致：报错而不是覆盖（后来者不能改写先前的身份）。
+    if (!matched) {
+      std::fprintf(stderr,
+                   "client: 本机已登记过另一个会话 pin，拒绝覆盖（先删除 %s 再重新登记）\n",
+                   session_pin_store.c_str());
+      return 2;
+    }
+    std::fprintf(stderr, "client: session_pin_enrolled first_use=%d store=%s\n", first_use ? 1 : 0,
+                 session_pin_store.c_str());
+  }
+
+  if (config.tls.peer_spki_pin_sha256_hex.empty() && config.tls.enabled) {
+    // manifest 没给（命令行也没给）→ 只允许用本机记录；没有就明确失败。
+    std::vector<std::string> manifest_pins;
+    nycdesk::crypto::SessionPinDecision decision;
+    const nycdesk::Status status =
+        nycdesk::crypto::ChooseSessionPin(manifest_pins, session_pin_store, &decision);
+    if (nycdesk::IsOk(status)) {
+      // 取第一条（记录只有一个值；manifest 的空集合不会走到这里）。
+      config.tls.peer_spki_pin_sha256_hex = decision.pins.front();
+      std::fprintf(stderr, "client: session_pin_source=store store=%s\n", session_pin_store.c_str());
+    } else if (!enroll_session_pin.empty()) {
+      // 刚登记完但还没重新读取？上面已经写过盘，正常不会走到这里；真走到就是 IO 问题。
+      std::fprintf(stderr, "client: 会话 pin 记录不可用：%s\n", nycdesk::StatusName(status));
+      return 2;
+    } else {
+      std::fprintf(stderr,
+                   "client: 没有会话身份（manifest 的 session_pins 为空，且本机没有记录）：%s\n"
+                   "        会话通道需要对端 pin 才建立 TLS——用 --peer-tls-pin 或显式\n"
+                   "        --session-pin-store/--enroll-session-pin 登记，绝不静默退回明文。\n",
+                   nycdesk::StatusName(status));
+      return 2;
+    }
+  }
+
   // 会话通道默认 TLS：没有 pin 就没有对端身份，宁可起不来也不静默退回明文。
   const std::string_view tls_error = nycdesk::transport::SessionTlsConfigError(config.tls);
   if (!tls_error.empty()) {

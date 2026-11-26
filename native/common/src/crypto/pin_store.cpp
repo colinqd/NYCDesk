@@ -144,5 +144,13 @@ Status Verify(const std::string& path, std::string_view observed_hex, bool* matc
   return Status::Ok;
 }
 
+Status Read(const std::string& path, std::string* pin) {
+  if (pin == nullptr) {
+    return Status::InvalidArgument;
+  }
+  // 走同一条归一化读取路径：坏文件在这里就是 InvalidArgument，不会被当成"没有记录"。
+  return LoadNormalized(path, pin);
+}
+
 }  // namespace crypto
 }  // namespace nycdesk
