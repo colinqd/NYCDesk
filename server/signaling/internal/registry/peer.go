@@ -255,6 +255,11 @@ func (r *registry) RelayTo(ctx context.Context, sid SessionID, requester Peer) (
 		return RelayGrant{}, newError(protocol.ErrorDeviceOffline, "会话 %s 不存在", sid)
 	}
 	hostDevice := session.device
+	// 同一会话可以**反复申请**（断链后重新授权就走这条路）：每次申请把代数 +1，
+	// 两端各拿到新票，旧票代数落后、中继会拒。这里刻意不加"只许申请一次"的门槛——
+	// 那会把一次 30 秒的信号空档变成会话永久终结。
+	session.relayGen++
+	generation := session.relayGen
 	targets := peerTargetsLocked(session, "")
 	if requester.ID != "" {
 		targets = appendUniquePeer(targets, requester)
@@ -276,16 +281,18 @@ func (r *registry) RelayTo(ctx context.Context, sid SessionID, requester Peer) (
 			HostDevice:   string(hostDevice),
 			ViewerDevice: viewerDevice,
 			Role:         role,
+			Generation:   generation,
 		})
 		if err != nil {
 			return RelayGrant{}, newError(protocol.ErrorInternal, "中继令牌签发失败：%v", err)
 		}
 		grant := RelayGrant{
-			Addr:      r.opts.Relay.Addr,
-			Port:      r.opts.Relay.Port,
-			Token:     token,
-			ExpiresAt: time.UnixMilli(claims.ExpiresAtMs),
-			Role:      role,
+			Addr:       r.opts.Relay.Addr,
+			Port:       r.opts.Relay.Port,
+			Token:      token,
+			ExpiresAt:  time.UnixMilli(claims.ExpiresAtMs),
+			Role:       role,
+			Generation: claims.Generation,
 		}
 		grants = append(grants, grant)
 		if target.ID == requester.ID {
@@ -310,16 +317,18 @@ func (r *registry) RelayTo(ctx context.Context, sid SessionID, requester Peer) (
 			HostDevice:   string(hostDevice),
 			ViewerDevice: string(requester.Device),
 			Role:         relaytoken.RoleViewer,
+			Generation:   generation,
 		})
 		if err != nil {
 			return RelayGrant{}, newError(protocol.ErrorInternal, "中继令牌签发失败：%v", err)
 		}
 		requesterGrant = RelayGrant{
-			Addr:      r.opts.Relay.Addr,
-			Port:      r.opts.Relay.Port,
-			Token:     token,
-			ExpiresAt: time.UnixMilli(claims.ExpiresAtMs),
-			Role:      relaytoken.RoleViewer,
+			Addr:       r.opts.Relay.Addr,
+			Port:       r.opts.Relay.Port,
+			Token:      token,
+			ExpiresAt:  time.UnixMilli(claims.ExpiresAtMs),
+			Role:       relaytoken.RoleViewer,
+			Generation: claims.Generation,
 		}
 	}
 	if requesterGrant.Token == "" && len(grants) > 0 {

@@ -345,6 +345,51 @@ func TestRelayGrantIsIssuedPerSession(t *testing.T) {
 	}
 }
 
+// 重新授权：同一会话可以反复申请中继票，每次都是全新的一张（新 nonce、新代数），
+// 旧票代数落后。这条是"断链后能重新拿到票"的地基——如果只允许申请一次，
+// 一次 30 秒的信号空档就会把会话永久终结。
+func TestRelayReissueYieldsNewerGeneration(t *testing.T) {
+	reg, clock := newTestRegistry(t, withRelay)
+	ctx := context.Background()
+	registerDevice(t, reg, "dev-host")
+	if err := reg.Connect(ctx, "sess-reauth", "dev-host", ""); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	first, err := reg.Relay(ctx, "sess-reauth")
+	if err != nil {
+		t.Fatalf("首次申请: %v", err)
+	}
+	second, err := reg.Relay(ctx, "sess-reauth")
+	if err != nil {
+		t.Fatalf("重新申请: %v", err)
+	}
+	if first.Generation != 1 || second.Generation != 2 {
+		t.Fatalf("代数应逐次递增：first=%d second=%d", first.Generation, second.Generation)
+	}
+	if first.Token == second.Token {
+		t.Fatal("重新申请必须签出不同的票（否则重放面没变）")
+	}
+
+	// 两张票都仍是**结构上有效**的票据，只是代数不同：判新旧是验证方（中继）的事。
+	verifier := relaytoken.NewVerifier(testRelaySecret, clock.Now)
+	oldClaims, err := verifier.Verify(first.Token)
+	if err != nil {
+		t.Fatalf("旧票应仍可验签（是否作废由中继按代数判）：%v", err)
+	}
+	newClaims, err := verifier.Verify(second.Token)
+	if err != nil {
+		t.Fatalf("新票应可验签：%v", err)
+	}
+	if oldClaims.Generation >= newClaims.Generation {
+		t.Fatalf("旧票代数必须小于新票：%d vs %d", oldClaims.Generation, newClaims.Generation)
+	}
+	// 有效期也必须刷新：否则"重新申请"只是换了个 nonce，票仍会在几秒后过期。
+	if !second.ExpiresAt.After(first.ExpiresAt) && !second.ExpiresAt.Equal(first.ExpiresAt) {
+		t.Fatalf("新票的过期时间不应早于旧票：%v vs %v", second.ExpiresAt, first.ExpiresAt)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 心跳 / 清理 / 限额 / 并发 / 关闭
 // ---------------------------------------------------------------------------

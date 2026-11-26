@@ -70,6 +70,15 @@ type Claims struct {
 	IssuedAtMs   int64  `json:"iat"`
 	ExpiresAtMs  int64  `json:"exp"`
 	Nonce        string `json:"nonce"`
+	// Generation 是**同一会话同一角色**的签发代数，从 1 起单调递增。
+	//
+	// 它回答的是"这张票是不是最新的一次授权"：一次性 + 短 TTL 挡得住重放与囤积，
+	// 但挡不住"老票在新的授权之后又被拿出来用一遍"——那会让一次会话同时存在两张
+	// 可用门票。中继按（session_id, role）记住见过的最大代数，低代数一律拒。
+	//
+	// 为什么代数由**签发方**决定而中继只做比较：中继没有回连信令的通道，
+	// 让它自己发号就变成第二个授权中心；发号权留在签发方，中继只守单调性。
+	Generation int64 `json:"gen"`
 }
 
 // RedeemRequest 是兑换时的**外部声明**：调用方（中继）从连接上看得到的东西。
@@ -241,7 +250,8 @@ func (v *Verifier) parse(token string) (Claims, error) {
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return Claims{}, ErrMalformed
 	}
-	if claims.Version != TokenVersion || claims.SessionID == "" || claims.Nonce == "" || !claims.Role.Valid() {
+	if claims.Version != TokenVersion || claims.SessionID == "" || claims.Nonce == "" || !claims.Role.Valid() ||
+		claims.Generation < 0 {
 		return Claims{}, ErrMalformed
 	}
 	return claims, nil

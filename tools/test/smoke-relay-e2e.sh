@@ -307,6 +307,134 @@ check "指标：会话数为 2（A/B 各一次）" \
   "$(ok_if grep -q '^relay_sessions_total 2$' <<< "$METRICS")" \
   "$(echo "$METRICS" | grep relay_sessions_total || echo '(缺失)')"
 
+# ---------------------------------------------------------------------------
+# 会话 C：重新授权（中继进程被打断 → 两端各自换票 → 会话恢复）
+#
+# 票据一次性，所以"恢复会话"不可能是复用旧连接：两端必须各自重新向信令申请一张新票。
+# 场景刻意做成 **中继进程被杀 + 同端口起一个新的**，因为这样才能逼出"重新拨号 + 重新配对"，
+# 只拔链路会留下一条可以续用的 TCP，验不出换票。
+# ---------------------------------------------------------------------------
+RELAY_C_LOG="$WORK_DIR/relay-c.log"
+RELAY_D_LOG="$WORK_DIR/relay-d.log"
+HOST_C_LOG="$WORK_DIR/host-c.log"
+CLIENT_C_LOG="$WORK_DIR/client-c.log"
+
+start_relay() {
+  local log=$1
+  "$RELAY_BIN" -listen "127.0.0.1:$RELAY_PORT" -hook-addr "127.0.0.1:$HOOK_PORT" \
+    -idle-timeout 60s -pair-timeout 15s > "$log" 2>&1 &
+  RELAY_PID=$!
+  PIDS+=("$RELAY_PID")
+  wait_for_log "$log" "event=relay_ready" "$RELAY_PID" || {
+    echo "FAIL: 新中继未就绪（$log）" >&2; cat "$log" >&2; exit 1; }
+}
+
+restart_relay() {
+  kill "$RELAY_PID" 2>/dev/null || true
+  wait "$RELAY_PID" 2>/dev/null || true
+  start_relay "$1"
+}
+
+restart_relay "$RELAY_C_LOG"
+
+"$HOST_EXE" --via-signaling "127.0.0.1:$SIG_PORT" --tls-pin "$SIG_PIN" \
+  --via-relay --relay-wait-ms 20000 --relay-reauth --relay-sessions 2 \
+  --echo-input --echo-only --max-messages 80 > "$HOST_C_LOG" 2>&1 &
+HOST_C_PID=$!
+PIDS+=("$HOST_C_PID")
+wait_for_log "$HOST_C_LOG" "^pair_code=" "$HOST_C_PID" || {
+  echo "FAIL: host C 未完成信令注册" >&2; cat "$HOST_C_LOG" >&2; exit 1; }
+PAIR_CODE_C=$(grep -o 'pair_code=[0-9]*' "$HOST_C_LOG" | head -1 | cut -d= -f2)
+HOST_PIN_C=$(grep -o 'spki_pin=[0-9a-f]*' "$HOST_C_LOG" | head -1 | cut -d= -f2)
+if [[ -z "$PAIR_CODE_C" || -z "$HOST_PIN_C" ]]; then
+  echo "FAIL: host C 缺配对码或会话 pin" >&2; cat "$HOST_C_LOG" >&2; exit 1
+fi
+
+"$CLIENT_EXE" --via-signaling "127.0.0.1:$SIG_PORT" --tls-pin "$SIG_PIN" \
+  --code "$PAIR_CODE_C" --via-relay --relay-wait-ms 20000 --peer-tls-pin "$HOST_PIN_C" \
+  --relay-reauth --relay-attempts 3 \
+  --input-selftest --input-echo-wait 6500 --timeout-ms 30000 > "$CLIENT_C_LOG" 2>&1 &
+CLIENT_C_PID=$!
+PIDS+=("$CLIENT_C_PID")
+
+# 第一轮会话建立（两端都完成中继配对）之后再把中继打掉。
+wait_for_log "$HOST_C_LOG" "relay_prelude=pairing_done role=host" "$HOST_C_PID" || {
+  echo "FAIL: 会话 C 第一轮未建立" >&2; cat "$HOST_C_LOG" >&2; exit 1; }
+wait_for_log "$CLIENT_C_LOG" "relay_prelude=pairing_done role=viewer" "$CLIENT_C_PID" || {
+  echo "FAIL: 会话 C 第一轮未建立（客户端）" >&2; cat "$CLIENT_C_LOG" >&2; exit 1; }
+
+# 打断：杀掉中继并立刻在同端口起一个新的。旧票在新中继上不被认（票据无状态，
+# 一次性由信令侧的 nonce 判定），所以恢复只能靠重新申请，见 README「重新授权」一节。
+restart_relay "$RELAY_D_LOG"
+
+# 两端都应该察觉断链并重新申请票据（授权等待 + 退避，窗口给 20s）。
+for _ in $(seq 1 400); do
+  grep -q "relay_reauth role=viewer attempt=" "$CLIENT_C_LOG" 2>/dev/null && break
+  sleep 0.05
+done
+for _ in $(seq 1 400); do
+  grep -q "relay_reauth role=host session=2" "$HOST_C_LOG" 2>/dev/null && break
+  sleep 0.05
+done
+
+# 等客户端跑完第二轮（每轮 selftest 约 6.5s，给足 30s）。
+for _ in $(seq 1 600); do
+  kill -0 "$CLIENT_C_PID" 2>/dev/null || break
+  sleep 0.05
+done
+CLIENT_C_STATUS=0
+wait "$CLIENT_C_PID" 2>/dev/null || CLIENT_C_STATUS=$?
+
+CLIENT_C_TICKETS=$(grep -c 'relay_grant role=viewer' "$CLIENT_C_LOG")
+HOST_C_TICKETS=$(grep -c 'relay_grant role=host' "$HOST_C_LOG")
+HOST_C_LOOP=$(ok_if grep -q 'relay_reauth role=host session=2' "$HOST_C_LOG")
+CLIENT_C_ECHO=$(grep -c 'input_echo ok:true' "$CLIENT_C_LOG")
+REAUTH_LINE=$(grep -n 'relay_reauth role=viewer attempt=' "$CLIENT_C_LOG" | head -1 | cut -d: -f1)
+RECOVERED_LINE=$(grep -n 'input_echo ok:true' "$CLIENT_C_LOG" | tail -1 | cut -d: -f1)
+# 断链那一轮是被"打断"的（selftest 跑到一半就发不出去了），所以它不会留下 ok:true。
+# 判据因此是"重新授权之后还有一轮完整的输入往返"，不是"ok:true 出现两次"。
+RECOVERED_OK=0
+if [[ -n "$REAUTH_LINE" && -n "$RECOVERED_LINE" && "$RECOVERED_LINE" -gt "$REAUTH_LINE" ]]; then
+  RECOVERED_OK=1
+fi
+
+check "会话 C：客户端在断链后重新申请到票" \
+  "$([[ "$CLIENT_C_TICKETS" -ge 2 ]] && echo 1 || echo 0)" \
+  "实际 $CLIENT_C_TICKETS 张（$(grep 'relay_grant role=viewer' "$CLIENT_C_LOG" | tr '\n' ' ')）"
+check "会话 C：宿主也换到新票并重启会话" \
+  "$([[ "$HOST_C_TICKETS" -ge 2 && "$HOST_C_LOOP" == "1" ]] && echo 1 || echo 0)" \
+  "host 票 $HOST_C_TICKETS 张；$(grep 'relay_reauth role=host' "$HOST_C_LOG" || echo '(缺失)')"
+check "会话 C：恢复后的会话完整跑完一轮输入往返" \
+  "$([[ "$RECOVERED_OK" == "1" ]] && echo 1 || echo 0)" \
+  "ok:true 在第 $RECOVERED_LINE 行（重新授权在第 $REAUTH_LINE 行），共 $CLIENT_C_ECHO 次"
+check "会话 C：新中继上确实重建了配对并透传字节" \
+  "$([[ "$(ok_if grep -q 'event=relay_paired' "$RELAY_D_LOG")$(ok_if grep -q 'event=relay_closed .*v2h=[1-9]' "$RELAY_D_LOG")" == "11" ]] && echo 1 || echo 0)" \
+  "paired=$(grep -c 'relay_paired' "$RELAY_D_LOG")；$(grep 'relay_closed' "$RELAY_D_LOG" | tail -1 || echo '(缺失)')"
+check "会话 C：客户端退出码 0（不是靠超时收场）" \
+  "$([[ "$CLIENT_C_STATUS" == "0" ]] && echo 1 || echo 0)" \
+  "exit=$CLIENT_C_STATUS；$(tail -3 "$CLIENT_C_LOG" | tr '\n' ' ')"
+
+# 负例：旧一代票再也进不来（代数作废）。探针先出示第 2 代、再出示第 1 代，
+# 打印出来的是第 1 代那次被拒的应答。
+PROBE_SUPERSEDED=$(run_probe superseded)
+check "拒绝：旧一代票据（superseded）" \
+  "$(ok_if grep -q 'probe mode=superseded .*reply="ERR superseded"' "$RELAY_PROBE_LOG")" \
+  "$(grep 'mode=superseded' "$RELAY_PROBE_LOG" || echo '(缺失)')"
+check "拒绝：superseded 在中继日志留痕" \
+  "$(ok_if grep -q 'event=relay_rejected reason=superseded' "$RELAY_D_LOG")" \
+  "$(grep 'reason=superseded' "$RELAY_D_LOG" || echo '(缺失)')"
+
+# 指标：superseded 计数可读。"被新票顶掉的旧连接"在本场景里随旧中继一起消失，
+# 所以这里只判"计数器存在且可读"；被顶的次数由 relay_test.go 的
+# TestNewerGenerationSupersedesOlder 断言（它有活的旧连接可以踢）。
+METRICS_D=$(curl -s "http://127.0.0.1:$HOOK_PORT/metrics" 2>/dev/null || true)
+if [[ -z "$METRICS_D" ]]; then
+  METRICS_D=$(python -c "import urllib.request,sys;sys.stdout.write(urllib.request.urlopen('http://127.0.0.1:$HOOK_PORT/metrics').read().decode())" 2>/dev/null || true)
+fi
+check "指标：superseded 计数器可读" \
+  "$([[ "$(echo "$METRICS_D" | grep -c 'relay_rejected_by_reason_total{reason="superseded"}')" -ge 1 ]] && echo 1 || echo 0)" \
+  "$(echo "$METRICS_D" | grep superseded || echo '(缺失)')"
+
 echo
 if [[ "$FAILURES" == "0" ]]; then
   echo "PASS: 中继端到端（四份日志：$WORK_DIR）"

@@ -10,10 +10,12 @@
 
 #include "nycdesk/transport/relay.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -29,19 +31,24 @@ constexpr std::uint32_t kPreludePollMs = 250;
 constexpr int kPreludeMaxLines = 4;
 
 // 读一行（不含换行符）。带超时语义：Timeout 是"还没到"，IoError 才是断链。
-Status ReadLine(Socket& socket, std::string* line) {
-  line->clear();
+//
+// pending 必须由调用方跨轮持有：中继的 OK 与 PAIRED 是**两条独立的写**，但 TCP 可能把
+// 它们并进一个读；如果每轮都从空缓冲开始，第二行就会被当成"还没到"丢掉，然后一直等到
+// 对端超时断开 —— 表现是中继明明 PAIRED 了，本端却报 phase=read 失败。票据代数重发让
+// 两端配对更快，这条竞态因此从"偶尔"变成"每次"。
+Status ReadLine(Socket& socket, std::string* pending, std::string* line) {
   char chunk[256];
   for (;;) {
-    const std::size_t newline = line->find('\n');
+    const std::size_t newline = pending->find('\n');
     if (newline != std::string::npos) {
-      line->resize(newline);
+      line->assign(*pending, 0, newline);
+      pending->erase(0, newline + 1);
       if (!line->empty() && line->back() == '\r') {
         line->pop_back();
       }
       return Status::Ok;
     }
-    if (line->size() > 4096u) {
+    if (pending->size() > 4096u) {
       // 中继的应答行最长也就几十字节；长过这个数说明对面不是中继。
       return Status::Internal;
     }
@@ -53,7 +60,7 @@ Status ReadLine(Socket& socket, std::string* line) {
     if (!IsOk(status)) {
       return status;
     }
-    line->append(chunk, got);
+    pending->append(chunk, got);
   }
 }
 
@@ -101,9 +108,10 @@ Status DialRelay(const RelayEndpoint& endpoint, Socket** out, std::string* error
   // 总预算 = 单次轮询超时 × 轮数。用轮数而不是绝对 deadline，是因为 Socket 只暴露
   // 相对超时；轮数按 timeout_ms 换算，语义等价且不需要在 common 里读时钟。
   const int max_polls = static_cast<int>(timeout_ms / kPreludePollMs) + 8;
+  std::string pending;
   for (int polls = 0; polls < max_polls && !paired; ++polls) {
     std::string line;
-    const Status read = ReadLine(*socket, &line);
+    const Status read = ReadLine(*socket, &pending, &line);
     if (read == Status::Timeout) {
       continue;
     }
@@ -153,6 +161,80 @@ Status DialRelay(const RelayEndpoint& endpoint, Socket** out, std::string* error
   std::fflush(stdout);
   *out = socket.release();
   return Status::Ok;
+}
+
+bool IsRelayRetryable(Status status) {
+  return status == Status::IoError || status == Status::Timeout;
+}
+
+Status DialRelayWithRefresh(RelayEndpoint* relay, const RelayRefreshFn& refresh, const RelayRetryPolicy& policy,
+                            Socket** out, std::string* error_reason) {
+  if (relay == nullptr || out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  const auto started = std::chrono::steady_clock::now();
+  std::uint32_t attempts = 0;
+  std::uint32_t backoff_ms = policy.base_backoff_ms;
+  for (;;) {
+    ++attempts;
+    std::string reason;
+    const Status status = DialRelay(*relay, out, &reason);
+    if (IsOk(status) && *out != nullptr) {
+      if (attempts > 1) {
+        std::printf("relay_reauth=recovered attempts=%u\n", attempts);
+        std::fflush(stdout);
+      }
+      return Status::Ok;
+    }
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    const bool budget_left = static_cast<std::uint64_t>(elapsed) < policy.total_budget_ms;
+    // refresh 为空 = 没有可换的票（首次建链）。这时重试同一张票没有意义：
+    // 中继对一次性票据的第二次使用一定是 replay，重试只会把原因搅浑。
+    if (refresh == nullptr || attempts >= policy.max_attempts || !budget_left) {
+      if (error_reason != nullptr) {
+        *error_reason = reason;
+      }
+      // 这一行是"没有静默死循环"的证据：次数与耗时都打出来，脚本可直接断言。
+      std::printf("relay_reauth=failed attempts=%u elapsed_ms=%lld budget_ms=%llu reason=%s\n", attempts,
+                  static_cast<long long>(elapsed), static_cast<unsigned long long>(policy.total_budget_ms),
+                  reason.empty() ? "dial_failed" : reason.c_str());
+      std::fflush(stdout);
+      return IsOk(status) ? Status::IoError : status;
+    }
+    std::printf("relay_reauth attempt=%u reason=%s waiting_ms=%u\n", attempts,
+                reason.empty() ? "dial_failed" : reason.c_str(), backoff_ms);
+    std::fflush(stdout);
+    std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
+    backoff_ms = backoff_ms * 2 > policy.max_backoff_ms ? policy.max_backoff_ms : backoff_ms * 2;
+    // 换票：旧票已经不能再用（一次性的，且新票会把它按代数作废）。
+    const Status refreshed = refresh(relay);
+    if (!IsOk(refreshed)) {
+      std::printf("relay_reauth=failed attempts=%u reason=refresh_failed\n", attempts);
+      std::fflush(stdout);
+      return refreshed;
+    }
+  }
+}
+
+Status DialSessionWithRefresh(const Endpoint& endpoint, RelayEndpoint* relay, const RelayRefreshFn& refresh,
+                              const RelayRetryPolicy& policy, const SessionTlsConfig& tls,
+                              std::uint32_t timeout_ms, Socket** out) {
+  if (relay == nullptr || out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  if (!relay->configured()) {
+    return DialSession(endpoint, tls, timeout_ms, out);
+  }
+  Socket* raw = nullptr;
+  std::string reason;
+  const Status relayed = DialRelayWithRefresh(relay, refresh, policy, &raw, &reason);
+  if (!IsOk(relayed) || raw == nullptr) {
+    return IsOk(relayed) ? Status::IoError : relayed;
+  }
+  const char* const target_name = endpoint.host[0] != '\0' ? endpoint.host : "nycdesk-relay";
+  return DialSessionOver(std::unique_ptr<Socket>(raw), tls, target_name, timeout_ms, out);
 }
 
 Status DialSessionOrRelay(const Endpoint& endpoint, const RelayEndpoint& relay, const SessionTlsConfig& tls,

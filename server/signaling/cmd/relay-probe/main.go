@@ -30,7 +30,7 @@ func main() {
 	relayAddr := flag.String("relay", "127.0.0.1:3002", "中继地址")
 	sid := flag.String("sid", "probe-session", "会话 id")
 	role := flag.String("role", "host", "角色（host / viewer）")
-	mode := flag.String("mode", "valid", "valid | forged | expired | replay（replay 会用同一张票连两次）")
+	mode := flag.String("mode", "valid", "valid | forged | expired | replay（同一张票连两次）| superseded（先出示新一代票，再用旧一代票）")
 	secretEnv := flag.String("secret-env", "NYCDESK_RELAY_SECRET", "存放票据密钥的环境变量名")
 	flag.Parse()
 
@@ -40,10 +40,31 @@ func main() {
 		os.Exit(2)
 	}
 
-	token, err := mintToken(secret, *sid, relaytoken.Role(*role), *mode)
+	token, err := mintToken(secret, *sid, relaytoken.Role(*role), *mode, 0)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "relay-probe: %v\n", err)
 		os.Exit(2)
+	}
+
+	if *mode == "superseded" {
+		// 代数作废：先出示第 2 代（中继把该 (sid, role) 位推进到 2），再出示第 1 代。
+		// 打印的是**第二次**（旧代）的应答：它必须是 ERR superseded。
+		// 这里不需要旧连接还活着 —— 那一种（新票把占位的旧连接踢掉）由 relay_test.go 覆盖，
+		// 探针只验"旧代票再也进不来"这条判定。
+		newer, mintErr := mintToken(secret, *sid, relaytoken.Role(*role), "valid", 2)
+		if mintErr != nil {
+			fmt.Fprintf(os.Stderr, "relay-probe: %v\n", mintErr)
+			os.Exit(2)
+		}
+		if _, err := attempt(*relayAddr, *role, *sid, newer); err != nil {
+			fmt.Fprintf(os.Stderr, "relay-probe: 新一代票连接失败：%v\n", err)
+			os.Exit(1)
+		}
+		token, err = mintToken(secret, *sid, relaytoken.Role(*role), "valid", 1)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "relay-probe: %v\n", err)
+			os.Exit(2)
+		}
 	}
 
 	if *mode == "replay" {
@@ -64,7 +85,7 @@ func main() {
 }
 
 // mintToken 按模式造票。forged 是"真票改坏一个签名比特"，expired 是"用过去的时钟签"。
-func mintToken(secret []byte, sid string, role relaytoken.Role, mode string) (string, error) {
+func mintToken(secret []byte, sid string, role relaytoken.Role, mode string, gen int64) (string, error) {
 	now := time.Now
 	if mode == "expired" {
 		past := time.Now().Add(-5 * time.Minute)
@@ -76,6 +97,7 @@ func mintToken(secret []byte, sid string, role relaytoken.Role, mode string) (st
 	}
 	token, _, err := issuer.Issue(relaytoken.Claims{
 		SessionID: sid, HostDevice: "probe-host", ViewerDevice: "probe-viewer", Role: role,
+		Generation: gen,
 	})
 	if err != nil {
 		return "", err

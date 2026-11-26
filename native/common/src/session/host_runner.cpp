@@ -750,6 +750,11 @@ Status RunHost(const HostConfig& config) {
     }
     if (channel->state() == transport::ChannelState::Closed) {
       // 对端正常关闭：按"跑完"处理（不是错误 —— 联调脚本发完就退）。
+      // 中继模式下这同时也是"链路断了"的唯一信号，所以先置 link_lost 再收工，
+      // 让壳自己决定要不要换票重连（它知道还有没有授权可申请）。
+      if (config.link_lost != nullptr) {
+        *config.link_lost = true;
+      }
       release_all("通道关闭", input::ReleaseReason::ChannelLost);
       finish_input_stats();
       print_video_stats();

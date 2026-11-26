@@ -57,9 +57,13 @@ func startRelay(t *testing.T, mutate func(*Config)) (*Server, string) {
 	}
 }
 
-// issue 用给定 TTL 签一张票。ttl<0 表示"已过期"：用过去的时钟签发，
-// 这样走的仍是真实签发路径，而不是手工改 exp 字段（改了就不是在测这个实现）。
+// issue 用给定 TTL 签一张票（代数固定为 1）。
 func issue(t *testing.T, sid string, role relaytoken.Role, ttl time.Duration) string {
+	return issueWithGen(t, sid, role, ttl, 1)
+}
+
+// issueWithGen 用指定代数签票：重授权场景要靠代数区分新旧，测试必须能造出不同代。
+func issueWithGen(t *testing.T, sid string, role relaytoken.Role, ttl time.Duration, gen int64) string {
 	t.Helper()
 	now := time.Now
 	if ttl < 0 {
@@ -74,7 +78,7 @@ func issue(t *testing.T, sid string, role relaytoken.Role, ttl time.Duration) st
 		t.Fatalf("NewIssuer: %v", err)
 	}
 	token, _, err := issuer.Issue(relaytoken.Claims{
-		SessionID: sid, HostDevice: "dev-host", ViewerDevice: "dev-view", Role: role,
+		SessionID: sid, HostDevice: "dev-host", ViewerDevice: "dev-view", Role: role, Generation: gen,
 	})
 	if err != nil {
 		t.Fatalf("Issue: %v", err)
@@ -296,6 +300,74 @@ func TestSameRoleTwiceIsRejected(t *testing.T) {
 	second := issue(t, sid, relaytoken.RoleHost, time.Minute)
 	if reply := expectReject(t, addr, string(relaytoken.RoleHost), sid, second); reply != reasonRoleTaken {
 		t.Fatalf("同角色第二次应回 %s，实际 %s", reasonRoleTaken, reply)
+	}
+}
+
+// 重授权：新一代票出现时，占着同一个 (sid, role) 位的旧连接必须立刻被踢掉，
+// 并且旧一代的票此后再也进不来 —— 这是"一次会话同一时刻只有一张有效票"的落地方式。
+//
+// 注意语义边界（README 里也写了）：中继没有回连信令的通道，所以作废发生在
+// **新一代票被出示的那一刻**，不是签发那一刻。旧票在"新票还没被使用"之前仍可能
+// 被出示 —— 但它一次性、且此刻踢掉的是它自己，不会造成两个并发会话。
+func TestNewerGenerationSupersedesOlder(t *testing.T) {
+	server, addr := startRelay(t, nil)
+	const sid = "sess-reauth"
+
+	host1, viewer1 := paired(t, addr, sid)
+	// 旧会话还活着：拿新一代的 host 票进来。
+	host2 := dialOK(t, addr, string(relaytoken.RoleHost), sid, issueWithGen(t, sid, relaytoken.RoleHost, time.Minute, 2))
+
+	// 旧连接必须被关掉（读应当失败），这是"新票即新一代"的可观测后果。
+	_ = host1.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := host1.Read(make([]byte, 1)); err == nil {
+		t.Fatal("新一代 host 票到达后，旧 host 连接仍在读数据（旧会话没有被作废）")
+	}
+	_ = viewer1.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := viewer1.Read(make([]byte, 1)); err == nil {
+		t.Fatal("旧会话的对端没有被一起收尾（一对会话应当同生共死）")
+	}
+
+	// 旧一代的票（同角色、另一张、未用过、仍在有效期内）此后必须被拒。
+	//
+	// 判新旧是**按角色**的：host 位已经见过代数 2，于是代数 1 的 host 票作废；
+	// viewer 位只见过代数 1，它的旧票不算旧 —— 这正是我们要的语义（两端各自最新即可，
+	// 不要求两端代数相同，否则一端重连会把另一端的新票也判旧）。
+	stale := issueWithGen(t, sid, relaytoken.RoleHost, time.Minute, 1)
+	if reply := expectReject(t, addr, string(relaytoken.RoleHost), sid, stale); reply != reasonSuperseded {
+		t.Fatalf("旧一代票应回 %s，实际 %s", reasonSuperseded, reply)
+	}
+
+	// 新一代的 viewer 票能把会话重新接起来。
+	viewer2 := dialOK(t, addr, string(relaytoken.RoleViewer), sid, issueWithGen(t, sid, relaytoken.RoleViewer, time.Minute, 2))
+	streamH := host2.waitPaired(t)
+	streamV := viewer2.waitPaired(t)
+	go func() { _, _ = streamH.Write([]byte("after-reauth")) }()
+	got := make([]byte, len("after-reauth"))
+	_ = streamV.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(streamV, got); err != nil || string(got) != "after-reauth" {
+		t.Fatalf("重授权后的会话不能透传字节：%q err=%v", got, err)
+	}
+
+	if got := server.Stats().Superseded; got != 1 {
+		t.Fatalf("superseded 计数应为 1，实际 %d", got)
+	}
+}
+
+// 旧票在**新一代被出示之后**再来，必须是 superseded 而不是 replay：
+// 两条拒绝路径对应两种不同的运维事实（"你在用过期授权"vs"这张票被用过"）。
+func TestStaleGenerationRejectedAfterNewer(t *testing.T) {
+	_, addr := startRelay(t, nil)
+	const sid = "sess-stale"
+
+	first := dialOK(t, addr, string(relaytoken.RoleHost), sid, issueWithGen(t, sid, relaytoken.RoleHost, time.Minute, 1))
+	defer first.close()
+	// 新一代占位（它会把 first 踢掉）。
+	second := dialOK(t, addr, string(relaytoken.RoleHost), sid, issueWithGen(t, sid, relaytoken.RoleHost, time.Minute, 2))
+	defer second.close()
+
+	if reply := expectReject(t, addr, string(relaytoken.RoleHost), sid,
+		issueWithGen(t, sid, relaytoken.RoleHost, time.Minute, 1)); reply != reasonSuperseded {
+		t.Fatalf("旧一代票应回 %s，实际 %s", reasonSuperseded, reply)
 	}
 }
 

@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -37,6 +38,7 @@
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/relay.hpp"
 
 #if defined(_WIN32)
 // 设备身份密钥对（CNG ECDSA P-256 + DPAPI）只在 Windows 平台层实现。
@@ -94,6 +96,8 @@ void PrintUsage() {
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
       "  --via-relay           不走直连：向信令申请中继授权，经中继与宿主建立会话\n"
       "  --relay-wait-ms <n>   等中继授权的预算（默认 20000）\n"
+      "  --relay-reauth        断链后重新申请中继票并重连（默认关：断链即终态）\n"
+      "  --relay-attempts <n>  --relay-reauth 时最多尝试几次（默认 4）\n"
       "  --identity-dir <dir>   设备身份密钥目录（默认 %%LOCALAPPDATA%%/NYCDesk/identity）\n"
       "  --peer-tls-pin <64 hex> 宿主会话证书 SPKI SHA-256（会话通道 TLS 1.3 的对端 pin；\n"
       "                         值与 host 启动时打印的 spki_pin= 相同）\n"
@@ -132,6 +136,21 @@ std::unique_ptr<Channel> DialChannel(const nycdesk::session::ClientConfig& confi
   const nycdesk::transport::RelayEndpoint relay = config.relay;
   // 与 RunClient 共用同一个「直连或中继」入口：这里单独写一份的后果是输入模式
   // 忘了走中继（e2e 第一版就踩到了 —— 会话看起来通了，其实绕过了中继）。
+  if (relay.configured()) {
+    // 中继模式下不给 channel 重拨的机会：那张票已经用掉了，重拨只会得到一串 replay，
+    // 把"该换票了"伪装成"网络抖动"（实测会连打 5 次 replay 再报连接失败）。
+    // 断链 = Closed 返回调用方换票重来；建链阶段则交给共享的 DialSessionWithRefresh。
+    auto live = std::make_shared<nycdesk::transport::RelayEndpoint>(relay);
+    nycdesk::transport::Socket* over = nullptr;
+    const Status relayed = nycdesk::transport::DialSessionWithRefresh(
+        endpoint, live.get(), config.relay_refresh, config.relay_retry, tls, connect_timeout_ms, &over);
+    if (!IsOk(relayed) || over == nullptr) {
+      std::fprintf(stderr, "client: 中继建链失败（%s）\n", nycdesk::StatusName(relayed));
+      return nullptr;
+    }
+    return nycdesk::transport::MakeConnectedChannel(std::unique_ptr<nycdesk::transport::Socket>(over),
+                                                    config.channel, clock);
+  }
   auto dial = [endpoint, connect_timeout_ms, tls, relay](nycdesk::transport::Socket** out) -> Status {
     return nycdesk::transport::DialSessionOrRelay(endpoint, relay, tls, connect_timeout_ms, out);
   };
@@ -680,6 +699,10 @@ int main(int argc, char** argv) {
   std::string pair_code;
   // --via-relay：拿到中继授权后经中继建会话（不直连候选地址）。
   bool via_relay = false;
+  // 重新授权默认**关**：打开后断链会自动换票重连，代价是"一次会话的错误"会多花几次退避
+  // 才浮出水面。默认关 = 既有行为逐字节不变（一次性会话、脚本断言都不受影响）。
+  bool relay_reauth = false;
+  std::uint32_t relay_attempts = 4;
   std::uint32_t relay_wait_ms = 20000;
   std::string identity_dir;
 
@@ -764,6 +787,18 @@ int main(int argc, char** argv) {
       via_relay = true;
       continue;
     }
+    if (std::strcmp(flag, "--relay-reauth") == 0) {
+      relay_reauth = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--relay-attempts") == 0 && index + 1 < argc) {
+      relay_attempts = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      if (relay_attempts == 0) {
+        std::fprintf(stderr, "--relay-attempts 必须 >= 1\n");
+        return 2;
+      }
+      continue;
+    }
     if (std::strcmp(flag, "--relay-wait-ms") == 0 && index + 1 < argc) {
       relay_wait_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;
@@ -822,6 +857,12 @@ int main(int argc, char** argv) {
   if (!pair_code.empty() && signaling_host[0] == '\0') {
     config.srp_code = pair_code;
   }
+  // 取一张中继票（首次建链与重新授权共用这一段）。
+  //
+  // 抽成 lambda 的理由不是省几行：两条各写一遍的握手路径，迟早出现"重连时忘了带 pub_key
+  // 或忘了启动推送泵"这种只在断链后才暴露的问题。重新授权时与首次的唯一差别是
+  // **不 lookup**（配对码一次性已消费）——device_id 与 session_id 都沿用第一次的。
+  std::string target_device_id;
   if (signaling_host[0] != '\0') {
     if (tls_pin.empty()) {
       std::fprintf(stderr, "client: --via-signaling 必须同时给 --tls-pin（TLS 1.3 SPKI pin）\n");
@@ -831,6 +872,8 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "client: --via-signaling 需要 --code <6 位配对码>\n");
       return 2;
     }
+  }
+  std::function<Status()> obtain_relay_grant = [&]() -> Status {
     nycdesk::signaling::Client client;
     nycdesk::signaling::DialOptions options{};
     options.host = signaling_host;
@@ -840,7 +883,7 @@ int main(int argc, char** argv) {
     const nycdesk::Status dialed = client.Dial(options);
     if (!nycdesk::IsOk(dialed)) {
       std::fprintf(stderr, "client: 连接信令服务失败（%s）\n", nycdesk::StatusName(dialed));
-      return 1;
+      return dialed;
     }
     // 中继授权是推送语义（105 由服务器推给会话两端），一请求一回复的读循环收不到它。
     // 泵一旦启动就是这条连接唯一的读者，之后所有 RPC 都改由泵分发回复。
@@ -848,47 +891,52 @@ int main(int argc, char** argv) {
       const nycdesk::Status pumped = client.StartPushPump();
       if (!nycdesk::IsOk(pumped)) {
         std::fprintf(stderr, "client: 信令入站泵启动失败（%s）\n", nycdesk::StatusName(pumped));
-        return 1;
+        return pumped;
       }
     }
 
-    nycdesk::protocol::SignalingLookup lookup{};
-    lookup.code = pair_code;
-    nycdesk::protocol::SignalingLookupReply reply{};
-    const nycdesk::Status looked_up = client.Lookup(lookup, &reply);
-    if (!nycdesk::IsOk(looked_up)) {
-      // 反证路径：错误配对码在服务器侧就是 signaling.error/code=PAIR_CODE_INVALID。
-      std::fprintf(stderr, "pairing_failed code=%s message=%s status=%s\n", client.last_error().code.c_str(),
-                   client.last_error().message.c_str(), nycdesk::StatusName(looked_up));
-      return 1;
-    }
+    // 首次才 lookup：配对码是一次性的，重新授权时它已经被消费掉了。
+    // device_id 在这里拿到一次，之后的重连都用它 + 同一个 session_id。
+    if (target_device_id.empty()) {
+      nycdesk::protocol::SignalingLookup lookup{};
+      lookup.code = pair_code;
+      nycdesk::protocol::SignalingLookupReply reply{};
+      const nycdesk::Status looked_up = client.Lookup(lookup, &reply);
+      if (!nycdesk::IsOk(looked_up)) {
+        // 反证路径：错误配对码在服务器侧就是 signaling.error/code=PAIR_CODE_INVALID。
+        std::fprintf(stderr, "pairing_failed code=%s message=%s status=%s\n", client.last_error().code.c_str(),
+                     client.last_error().message.c_str(), nycdesk::StatusName(looked_up));
+        return looked_up;
+      }
 
-    // 候选按 priority 取最大；同优先级保持服务器给出的顺序。
-    const nycdesk::protocol::Candidate* best = nullptr;
-    for (const nycdesk::protocol::Candidate& candidate : reply.candidates) {
-      if (candidate.addr.empty() || candidate.port == 0) {
-        continue;
+      // 候选按 priority 取最大；同优先级保持服务器给出的顺序。
+      const nycdesk::protocol::Candidate* best = nullptr;
+      for (const nycdesk::protocol::Candidate& candidate : reply.candidates) {
+        if (candidate.addr.empty() || candidate.port == 0) {
+          continue;
+        }
+        if (best == nullptr || candidate.priority > best->priority) {
+          best = &candidate;
+        }
       }
-      if (best == nullptr || candidate.priority > best->priority) {
-        best = &candidate;
+      if (best == nullptr) {
+        std::fprintf(stderr, "pairing_failed code=NO_CANDIDATE device=%s\n", reply.device.device_id.c_str());
+        return Status::NotFound;
       }
+      CopyHost(config.endpoint.host, sizeof(config.endpoint.host), best->addr.c_str());
+      config.endpoint.port = best->port;
+      std::printf("pairing_ok pair_code=%s device_id=%s candidate=%s:%u tls=%s\n", pair_code.c_str(),
+                  reply.device.device_id.c_str(), config.endpoint.host,
+                  static_cast<unsigned>(config.endpoint.port), client.tls_version().c_str());
+      std::fflush(stdout);
+      nycdesk::log::Event paired("signaling.paired");
+      paired.Role("client")
+          .Transport("tls")
+          .TlsVersion(client.tls_version())
+          .Count("port", config.endpoint.port);
+      nycdesk::log::EventSink(std::cout).Write(paired);
+      target_device_id = reply.device.device_id;
     }
-    if (best == nullptr) {
-      std::fprintf(stderr, "pairing_failed code=NO_CANDIDATE device=%s\n", reply.device.device_id.c_str());
-      return 1;
-    }
-    CopyHost(config.endpoint.host, sizeof(config.endpoint.host), best->addr.c_str());
-    config.endpoint.port = best->port;
-    std::printf("pairing_ok pair_code=%s device_id=%s candidate=%s:%u tls=%s\n", pair_code.c_str(),
-                reply.device.device_id.c_str(), config.endpoint.host,
-                static_cast<unsigned>(config.endpoint.port), client.tls_version().c_str());
-    std::fflush(stdout);
-    nycdesk::log::Event paired("signaling.paired");
-    paired.Role("client")
-        .Transport("tls")
-        .TlsVersion(client.tls_version())
-        .Count("port", config.endpoint.port);
-    nycdesk::log::EventSink(std::cout).Write(paired);
 
     // 设备身份（P2.1，主控端）：与 host 同一套 CNG ECDSA P-256 + DPAPI 当前用户作用域存储。
     //
@@ -948,10 +996,12 @@ int main(int argc, char** argv) {
 
     // connect 只是把「这次会话选择了哪个设备」记到服务器；真正的会话仍是下面直连的那条 TCP。
     nycdesk::protocol::SignalingConnect connect{};
-    connect.session_id = "nycdesk-sess-" +
-                         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    config.session_id = connect.session_id;
-    connect.device_id = reply.device.device_id;
+    if (config.session_id.empty()) {
+      config.session_id = "nycdesk-sess-" +
+                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    }
+    connect.session_id = config.session_id;
+    connect.device_id = target_device_id;
     if (identity_bound) {
       connect.pub_key = identity_public_key;
     }
@@ -987,17 +1037,25 @@ int main(int argc, char** argv) {
       const nycdesk::Status asked = client.RequestRelay(request, &grant, relay_wait_ms);
       if (!nycdesk::IsOk(asked)) {
         std::fprintf(stderr, "client: 申请中继授权失败（%s）\n", nycdesk::StatusName(asked));
-        return 1;
+        return asked;
       }
       std::string grant_error;
       const Status applied =
           nycdesk::session::ApplyAndLogRelayGrant(grant, &config.relay, "viewer", &grant_error);
       if (!IsOk(applied)) {
         std::fprintf(stderr, "client: %s\n", grant_error.c_str());
-        return 1;
+        return applied;
       }
     }
     client.Close();
+    return Status::Ok;
+  };
+
+  if (signaling_host[0] != '\0') {
+    const Status granted = obtain_relay_grant();
+    if (!IsOk(granted)) {
+      return 1;
+    }
   }
 
   if (config.endpoint.port == 0 && !via_relay) {
@@ -1008,6 +1066,20 @@ int main(int argc, char** argv) {
     // 中继票据由信令服务签发：没有信令就没有授权，"直接连中继"这种组合不存在。
     std::fprintf(stderr, "client: --via-relay 必须同时给 --via-signaling\n");
     return 2;
+  }
+  if (via_relay && relay_reauth) {
+    // 建链阶段的刷新：拨号就失败时不必等一整轮会话失败再重来。
+    // 运行期断链的刷新在下面 run_session 的外层循环里（那里要重跑整条会话）。
+    config.relay_refresh = [&obtain_relay_grant, &config](nycdesk::transport::RelayEndpoint* target) -> Status {
+      const Status regranted = obtain_relay_grant();
+      if (IsOk(regranted) && target != nullptr) {
+        // 刷新写的是 config.relay；拨号用的是 dial 里那份副本，所以必须同步过去，
+        // 否则"换到了新票却没拿新票去拨"——表现和中继拒绝一模一样。
+        *target = config.relay;
+      }
+      return regranted;
+    };
+    config.relay_retry.max_attempts = relay_attempts;
   }
   // 会话通道默认 TLS：没有 pin 就没有对端身份，宁可起不来也不静默退回明文。
   const std::string_view tls_error = nycdesk::transport::SessionTlsConfigError(config.tls);
@@ -1026,8 +1098,51 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "--keyframe-selftest 与输入回放/自检模式不能同时使用\n");
     return 2;
   }
-  const Status status = keyframe_selftest ? RunKeyframeSelftest(config)
-                                          : (input_requested ? RunInputMode(config, input_mode)
-                                                             : nycdesk::session::RunClient(config));
+  auto run_session = [&]() -> Status {
+    return keyframe_selftest ? RunKeyframeSelftest(config)
+                             : (input_requested ? RunInputMode(config, input_mode)
+                                                : nycdesk::session::RunClient(config));
+  };
+  Status status = run_session();
+  // 重新授权：中继模式下会话断了就换票重来（一次完整会话，不是透明续传 —— 旧连接在中继侧
+  // 已经随它作废，续传是做不到的，所以断链点之前的进度会丢，这里如实重放）。
+  //
+  // 两条边界都要有：次数上限防"无限重连"，总预算防"每次都快失败所以永远到不了次数上限"。
+  // 重试只认白名单（IsRelayRetryable）：pin 不匹配、票据被拒这类安全错误必须当场停下，
+  // 让它进入重试循环就会变成用户看到的"连接超时"（NYCD-34）。
+  std::uint32_t attempt = 1;
+  nycdesk::transport::RelayRetryPolicy retry{};
+  retry.max_attempts = relay_attempts;
+  const auto retry_started = std::chrono::steady_clock::now();
+  std::uint32_t backoff_ms = retry.base_backoff_ms;
+  while (via_relay && relay_reauth && !IsOk(status) && nycdesk::transport::IsRelayRetryable(status)) {
+    if (attempt >= retry.max_attempts || config.session_id.empty()) {
+      break;
+    }
+    const auto elapsed = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - retry_started)
+            .count());
+    if (elapsed >= retry.total_budget_ms) {
+      break;
+    }
+    std::printf("relay_reauth role=viewer attempt=%u status=%s waiting_ms=%u\n", attempt,
+                nycdesk::StatusName(status), backoff_ms);
+    std::fflush(stdout);
+    std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
+    backoff_ms = backoff_ms * 2 > retry.max_backoff_ms ? retry.max_backoff_ms : backoff_ms * 2;
+    ++attempt;
+    const Status regranted = obtain_relay_grant();
+    if (!IsOk(regranted)) {
+      std::printf("relay_reauth=failed role=viewer attempts=%u reason=regrant_failed\n", attempt);
+      std::fflush(stdout);
+      status = regranted;
+      break;
+    }
+    status = run_session();
+  }
+  if (attempt > 1) {
+    std::printf("relay_reauth role=viewer attempts=%u status=%s\n", attempt, nycdesk::StatusName(status));
+    std::fflush(stdout);
+  }
   return nycdesk::IsOk(status) ? 0 : 1;
 }

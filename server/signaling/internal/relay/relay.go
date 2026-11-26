@@ -60,6 +60,8 @@ const (
 	reasonPeerClosed   = "eof"
 	reasonWriteFailed  = "write_failed"
 	reasonShuttingDown = "shutdown"
+	// reasonSuperseded 旧一代的票据：新一代授权已经出现过，这张票不再作数。
+	reasonSuperseded = "superseded"
 )
 
 // Config 中继运行参数。零值有安全默认（见 withDefaults）。
@@ -141,6 +143,21 @@ type Stats struct {
 	BytesViewerToHost uint64            `json:"bytes_viewer_to_host"`
 	RejectedByReason  map[string]uint64 `json:"rejected_by_reason"`
 	ClosedByReason    map[string]uint64 `json:"closed_by_reason"`
+	// Superseded 是"被新一代票踢掉的旧连接数"（重授权的正常代价，不是错误）。
+	Superseded uint64 `json:"superseded"`
+}
+
+// genRecord 记录某个 (sid, role) 见过的最大票据代数。expMs 是那张票的过期时刻：
+// 票全部过期之后这条记录就失去约束力（清理时按它淘汰，内存不会随会话数无限增长）。
+type genRecord struct {
+	gen   int64
+	expMs int64
+}
+
+// liveKey 用字符串拼 (sid, role)：会话号里不会有 '|'（协议里它是客户端生成的字符串，
+// 我们只把它当不透明标识），撞键的代价也只是"多踢一条连接"。
+func liveKey(sid string, role relaytoken.Role) string {
+	return sid + "|" + string(role)
 }
 
 // slot 是一条已鉴权、正在等对端的连接。
@@ -162,7 +179,13 @@ type Server struct {
 	mu      sync.Mutex
 	pending map[string]map[relaytoken.Role]*slot // session_id → role → 等待中的连接
 	conns   map[net.Conn]struct{}                // 所有活跃连接（Close 时统一关）
-	closed  bool
+	// gens 是"见过的最大代数"：sid → role → {代数, 票据过期时刻}。
+	// 它的作用不是鉴权（鉴权靠票据签名），而是**排旧**：一次会话同一时刻只让最新
+	// 那一代授权生效。中继没有回连信令的通道，所以只能守住单调性 —— 代数由签发方给。
+	gens map[string]map[relaytoken.Role]genRecord
+	// live 是当前占着某个 (sid, role) 位的连接：新一代票到来时要把它踢掉。
+	live   map[string]net.Conn
+	closed bool
 
 	accepted      atomic.Uint64
 	rejected      atomic.Uint64
@@ -172,6 +195,7 @@ type Server struct {
 	bytesV2H      atomic.Uint64
 	rejectReasons sync.Map // reason → *atomic.Uint64
 	closeReasons  sync.Map // reason → *atomic.Uint64
+	superseded    atomic.Uint64
 }
 
 // New 校验配置并构造中继。密钥过短/为空直接失败：一个没有票据鉴权的中继
@@ -186,6 +210,8 @@ func New(cfg Config) (*Server, error) {
 		verifier: relaytoken.NewVerifier(cfg.Secret, cfg.Now),
 		pending:  make(map[string]map[relaytoken.Role]*slot),
 		conns:    make(map[net.Conn]struct{}),
+		gens:     make(map[string]map[relaytoken.Role]genRecord),
+		live:     make(map[string]net.Conn),
 	}, nil
 }
 
@@ -223,6 +249,7 @@ func (s *Server) Stats() Stats {
 		BytesViewerToHost: s.bytesV2H.Load(),
 		RejectedByReason:  map[string]uint64{},
 		ClosedByReason:    map[string]uint64{},
+		Superseded:        s.superseded.Load(),
 	}
 	s.rejectReasons.Range(func(key, value any) bool {
 		stats.RejectedByReason[key.(string)] = value.(*atomic.Uint64).Load()
@@ -397,12 +424,19 @@ func (s *Server) handle(conn net.Conn) {
 		return
 	}
 	_ = conn.SetDeadline(time.Time{})
+	// 代数准入：旧一代的票直接拒；新一代的票把占着同一 (sid, role) 位的旧连接踢掉。
+	// 放在 accepted 计数之前 —— 被拒的连接不该算"进来过"。
+	if !s.admitGeneration(claims.SessionID, claims.Role, claims, conn) {
+		s.rejectAndClose(conn, reasonSuperseded, "票据代数落后于本会话已接受的最新授权")
+		return
+	}
 	s.accepted.Add(1)
 	s.cfg.Logger.Printf("event=relay_authed session=%s role=%s remote=%s host=%s viewer=%s",
 		claims.SessionID, claims.Role, conn.RemoteAddr(), shortID(claims.HostDevice), shortID(claims.ViewerDevice))
 
 	if _, writeErr := io.WriteString(conn, preludeOK+" "+claims.SessionID+"\n"); writeErr != nil {
 		s.countClose(reasonWriteFailed)
+		s.releaseLive(claims.SessionID, claims.Role, conn)
 		_ = conn.Close()
 		return
 	}
@@ -423,6 +457,7 @@ func (s *Server) handle(conn net.Conn) {
 			return
 		case <-timer.C:
 			s.dropPending(claims.SessionID, claims.Role, partner)
+			s.releaseLive(claims.SessionID, claims.Role, conn)
 			s.rejectAndClose(conn, reasonPairTimeout, "等待对端超时")
 			return
 		}
@@ -431,6 +466,8 @@ func (s *Server) handle(conn net.Conn) {
 	// join 侧：partner.conn 是先到的那条连接。
 	if !writeAndCheck(conn, preludePaired+"\n") || !writeAndCheck(partner.conn, preludePaired+"\n") {
 		s.countClose(reasonWriteFailed)
+		s.releaseLive(claims.SessionID, claims.Role, conn)
+		s.releaseLive(claims.SessionID, partner.role, partner.conn)
 		_ = conn.Close()
 		// 对端还在等 done：必须通知它，否则它会白等到 PairTimeout 才被拒。
 		close(partner.done)
@@ -456,6 +493,62 @@ func (s *Server) handle(conn net.Conn) {
 func writeAndCheck(conn net.Conn, text string) bool {
 	_, err := io.WriteString(conn, text)
 	return err == nil
+}
+
+// admitGeneration 判断这张票代是否还作数，并维持"一个 (sid, role) 只允许最新一代生效"。
+//
+// 三种处置：
+//  1. 代数 < 已见过的最大代数 → 拒（ERR superseded）。旧票在新授权之后不能再进来。
+//  2. 代数 >= 最大代数 → 接受，并把记录推进到这一代。
+//  3. 该位已经被另一条连接占着（说明对端拿着旧票还在会话里）→ **立刻关掉旧连接**。
+//     这一步就是"一张票作废得有多快"的答案：不是在签发那一刻（中继看不到签发事件，
+//     它没有回连信令的通道），而是**新一代票被出示的那一刻**。旧票的窗口因此被压到
+//     "新票可用之前"，而新票是客户端断链后立刻申请的。
+func (s *Server) admitGeneration(sid string, role relaytoken.Role, claims relaytoken.Claims, conn net.Conn) bool {
+	now := s.cfg.Now().UnixMilli()
+	key := liveKey(sid, role)
+
+	s.mu.Lock()
+	roles, ok := s.gens[sid]
+	if !ok {
+		roles = make(map[relaytoken.Role]genRecord, 2)
+		s.gens[sid] = roles
+	}
+	record, seen := roles[role]
+	if seen && now > record.expMs {
+		// 那张票已经过期：记录不再有约束力（也顺手把内存收回来）。
+		seen = false
+		delete(roles, role)
+	}
+	if seen && claims.Generation < record.gen {
+		s.mu.Unlock()
+		return false
+	}
+	previous := s.live[key]
+	roles[role] = genRecord{gen: claims.Generation, expMs: claims.ExpiresAtMs}
+	s.live[key] = conn
+	s.mu.Unlock()
+
+	if previous != nil && previous != conn {
+		// 关掉旧连接即可：泵看到 EOF 会把整对会话收尾，新连接随后配它的对端。
+		s.superseded.Add(1)
+		s.cfg.Logger.Printf("event=relay_superseded session=%s role=%s gen=%d", sid, role, claims.Generation)
+		_ = previous.Close()
+	}
+	return true
+}
+
+// releaseLive 在连接收尾时把位子腾出来（只清自己占的那一格）。
+func (s *Server) releaseLive(sid string, role relaytoken.Role, conn net.Conn) {
+	if sid == "" || conn == nil {
+		return
+	}
+	key := liveKey(sid, role)
+	s.mu.Lock()
+	if current, ok := s.live[key]; ok && current == conn {
+		delete(s.live, key)
+	}
+	s.mu.Unlock()
 }
 
 // enqueue 登记一条已鉴权的连接。
@@ -558,6 +651,8 @@ func (s *Server) runSession(sid string, hostConn, viewerConn net.Conn) {
 	_ = viewerConn.Close()
 	s.untrack(hostConn)
 	s.untrack(viewerConn)
+	s.releaseLive(sid, relaytoken.RoleHost, hostConn)
+	s.releaseLive(sid, relaytoken.RoleViewer, viewerConn)
 }
 
 // pumpDirection 一个方向的单向透传：读一块 → 入队 → 写一块。

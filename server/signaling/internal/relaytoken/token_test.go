@@ -186,6 +186,40 @@ func TestCrossSessionTokenRejected(t *testing.T) {
 	}
 }
 
+// 代数必须原样往返：它是"新旧票"的唯一判据，一旦在编解码里被丢掉，
+// 中继就会认为所有票一样新，重授权等于没做。
+func TestGenerationRoundTrips(t *testing.T) {
+	now := time.Date(2026, time.November, 26, 12, 0, 0, 0, time.UTC)
+	issuer, verifier := newTestPair(t, now)
+
+	for _, want := range []int64{0, 1, 7, 1 << 40} {
+		claims := hostClaims()
+		claims.Generation = want
+		token, _, err := issuer.Issue(claims)
+		if err != nil {
+			t.Fatalf("Issue(gen=%d): %v", want, err)
+		}
+		got, err := verifier.Verify(token)
+		if err != nil {
+			t.Fatalf("Verify(gen=%d): %v", want, err)
+		}
+		if got.Generation != want {
+			t.Fatalf("代数往返失真：want=%d got=%d", want, got.Generation)
+		}
+	}
+
+	// 负代数视为畸形：签发方不该产出它，验证方也不接受（防止有人用 -1 绕"最小代"）。
+	negative := hostClaims()
+	negative.Generation = -1
+	token, _, err := issuer.Issue(negative)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if _, err := verifier.Verify(token); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("负代数应判畸形，实际 %v", err)
+	}
+}
+
 func TestMalformedTokensRejected(t *testing.T) {
 	now := time.Date(2026, time.November, 26, 12, 0, 0, 0, time.UTC)
 	_, verifier := newTestPair(t, now)

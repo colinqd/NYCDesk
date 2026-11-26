@@ -15,6 +15,7 @@
 #define NYCDESK_TRANSPORT_RELAY_HPP_
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -69,6 +70,39 @@ Status DialRelay(const RelayEndpoint& endpoint, Socket** out, std::string* error
 // 候选地址，端到端看起来像中继没生效）。
 Status DialSessionOrRelay(const Endpoint& endpoint, const RelayEndpoint& relay, const SessionTlsConfig& tls,
                          std::uint32_t timeout_ms, Socket** out);
+
+// ---- 重新授权（断链之后） ----
+//
+// 票据是一次性的，所以"重连"必须换一张新票：拿旧票重拨会被中继以 replay/superseded 拒。
+// 刷新动作由壳注入（只有壳知道信令客户端与配对码/session_id），common 不碰信令协议。
+using RelayRefreshFn = std::function<Status(RelayEndpoint*)>;
+
+// 重新授权的预算。两个上限都必需：
+//   * max_attempts 防"无限重连"；
+//   * total_budget_ms 防"每次都快失败所以次数上限永远到不了"（信号空档期就是这样）。
+struct RelayRetryPolicy {
+  std::uint32_t max_attempts{4};
+  std::uint64_t total_budget_ms{30000};
+  // 退避从 base 开始逐次翻倍，封顶 max_backoff_ms。
+  std::uint32_t base_backoff_ms{200};
+  std::uint32_t max_backoff_ms{2000};
+};
+
+// 拨中继；失败就刷新票据再试，直到成功或预算用尽（用尽返回最后一次的状态并留下
+// `relay_reauth=failed attempts=…` 一行，调用方据此明确报错，而不是静默死循环）。
+// refresh 为空时退化成"只拨一次"（首次建链就是这样：那时还没有可刷新的授权）。
+Status DialRelayWithRefresh(RelayEndpoint* relay, const RelayRefreshFn& refresh, const RelayRetryPolicy& policy,
+                            Socket** out, std::string* error_reason = nullptr);
+
+// 这类失败可以重连：只认链路层抖动。票据被拒（replay/superseded/expired）、pin 不匹配、
+// 证书非法都**不**在其中 —— NYCD-34 的教训是重试循环会把安全错误洗成"连接超时"，用户最终
+// 看到的就成了"请重试"。新增错误码默认不可重试（白名单，不是黑名单）。
+bool IsRelayRetryable(Status status);
+
+// 直连或中继，且中继模式下带重新授权。tls/endpoint 对中继模式只用到 target_name。
+Status DialSessionWithRefresh(const Endpoint& endpoint, RelayEndpoint* relay, const RelayRefreshFn& refresh,
+                              const RelayRetryPolicy& policy, const SessionTlsConfig& tls,
+                              std::uint32_t timeout_ms, Socket** out);
 
 }  // namespace transport
 }  // namespace nycdesk
