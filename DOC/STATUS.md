@@ -37,7 +37,7 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 
 | 项 | 值 |
 |---|---|
-| 协议版本 | `protocol_version=2`、`schema_rev="6"` |
+| 协议版本 | `protocol_version=2`、`schema_rev="7"` |
 | 消息数 | 25 = 13 会话（id 1–13，ID 12 = `session.text` 文本注入、ID 13 = `session.input_stats` 注入统计）+ 12 信令（id 101–112；rev 6 起 `signaling.register` 的 device 信息带 `displays` 屏表） |
 | 错误码 | 17（9 原始 + 8 新增：VERSION_UNSUPPORTED / PAIR_CODE_INVALID / PAIR_CODE_EXPIRED / RATE_LIMITED / ROLE_CONFLICT / GRANT_DENIED / CAPABILITY_UNSUPPORTED / LEASE_EXPIRED） |
 | 契约门禁项数 | 29（2026-11-26 新增 `input_consumer_fields`：消费端读废弃 `x`/`y` 判红，见 NYCD-19） |
