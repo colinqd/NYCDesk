@@ -26,6 +26,32 @@ endif()
 
 option(NYCDESK_WERROR "把编译告警当错误（自验用 -DNYCDESK_WERROR=ON）" OFF)
 
+# ---------------------------------------------------------------------------
+# MinGW 运行时静态链接（每个可执行文件都要链这个）
+#
+# 为什么必须静态：本工程的产物只链 C++ 运行时、却不带自己的 libstdc++-6.dll，
+# 于是运行时按 PATH 找。开发机上常有好几份（Git for Windows 自带一份，WinLibs/Qt
+# 各一份），谁的目录排在前面就用谁的。新旧 libstdc++ 的
+# codecvt_utf8_utf16_base<wchar_t>::do_unshift 虚函数签名从 fpos_t 换成了
+# _Mbstatet（_ZNKSt25__codecvt_utf8_utf16_baseIwE10do_unshiftERiPcS2_RS2_ →
+# ...ER9_MbstatetPcS3_RS3_），撞上旧 DLL 就是开机弹窗「无法定位程序输入点」，
+# 进程直接起不来——这种故障只在用户双击 exe 时暴露，ctest 全绿也发现不了。
+# 静态链进来之后 exe 不再依赖外部 libstdc++/libgcc/libwinpthread，PATH 顺序无关。
+#
+# 代价与取舍：静态链进来的 C++ 运行时是同一份代码，std::filesystem、locale facet
+# 行为不变；唯一会变的是体积（Debug 下约 +2 MB）和「多个 DLL 共享同一份运行时」
+# 的能力——本工程的 MinGW 侧产物全是 exe + 静态库，没有跨 DLL 传 C++ 对象，
+# 所以不存在 typeinfo/异常跨边界不一致的问题。
+# 只对 MinGW 生效：MSVC 的对应开关是 /MT 且 native/win_media 是独立工程，不受影响。
+add_library(nycdesk_mingw_static_runtime INTERFACE)
+if(MINGW)
+  target_link_options(nycdesk_mingw_static_runtime INTERFACE
+    -static
+    -static-libgcc
+    -static-libstdc++
+  )
+endif()
+
 # 单测源码在仓库根的 tests/native/ 下（不属于 native/ 子树），这里显式列文件，
 # 不额外增加 tests/native/CMakeLists.txt —— 保持文件清单与任务书一致。
 set(NYCDESK_TEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tests/native")
@@ -88,7 +114,8 @@ add_executable(nycdesk_tests ${NYCDESK_TEST_SOURCES})
 target_include_directories(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR})
 # pin_store 的并发首连用例用 std::thread 制造竞争；POSIX 线程模型下需要 -pthread。
 find_package(Threads REQUIRED)
-target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads)
+target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads
+  nycdesk_mingw_static_runtime)
 # 三端共用的协议样本目录（P1-10 会拿同一批文件喂 Go / Dart）；
 # 传绝对路径是为了让 ctest 在任何工作目录下都能跑。
 target_compile_definitions(nycdesk_tests PRIVATE
@@ -147,6 +174,7 @@ add_executable(peer_args_test
   ${CMAKE_CURRENT_SOURCE_DIR}/peer/args.cpp
 )
 target_include_directories(peer_args_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/peer)
+target_link_libraries(peer_args_test PRIVATE nycdesk_mingw_static_runtime)
 target_compile_options(peer_args_test PRIVATE -Wall -Wextra -Wpedantic)
 if(NYCDESK_WERROR)
   target_compile_options(peer_args_test PRIVATE -Werror)
@@ -163,7 +191,7 @@ if(NYCDESK_BUILD_PEER)
     ${CMAKE_CURRENT_SOURCE_DIR}/peer/args.cpp
   )
   target_include_directories(nycdesk_peer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/peer)
-  target_link_libraries(nycdesk_peer PRIVATE nycdesk_common)
+  target_link_libraries(nycdesk_peer PRIVATE nycdesk_common nycdesk_mingw_static_runtime)
   target_compile_options(nycdesk_peer PRIVATE -Wall -Wextra -Wpedantic)
   if(NYCDESK_WERROR)
     target_compile_options(nycdesk_peer PRIVATE -Werror)
@@ -176,7 +204,7 @@ endif()
 # 它不是单测：单测进程里跑不了 Go 的编码器，跨语言只有跨进程才测得了。
 # 不进 CTest —— 那条链需要 Go 工具链，CMake 侧不该假定它存在（脚本自己会检查并给结论）。
 add_executable(nycdesk_interop ${CMAKE_CURRENT_SOURCE_DIR}/../tools/test/interop/cpp_interop.cpp)
-target_link_libraries(nycdesk_interop PRIVATE nycdesk_common)
+target_link_libraries(nycdesk_interop PRIVATE nycdesk_common nycdesk_mingw_static_runtime)
 target_compile_options(nycdesk_interop PRIVATE -Wall -Wextra -Wpedantic)
 if(NYCDESK_WERROR)
   target_compile_options(nycdesk_interop PRIVATE -Werror)
