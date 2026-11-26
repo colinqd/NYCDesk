@@ -172,6 +172,16 @@ int main() {
   TestDeletedContainerYieldsNewIdentity();
   TestDerivationHelpers();
 
+  // 收尾兜底：每个用例自己首尾都 DropContainer 过了，但 CNG 容器是**每用户持久**的，
+  // 上面任何一次删除失败（容器仍被句柄占用、或中途 CHECK 失败把流程带走）就会把它
+  // 永久留在用户的 KSP 里 —— 这正是 CREW.md「测试不许在用户机器上留持久状态」那条。
+  // 所以这里按本进程用过的目录再删一遍，并且**失败也要继续删下一个**。
+  // 三个目录名都由 TempIdentityDir(tag) 决定（含本进程 pid），不涉及任何别人的容器。
+  for (const char* tag : {"reload", "noexport", "regen"}) {
+    std::string ignored;
+    (void)DeleteDeviceIdentity(TempIdentityDir(tag), &ignored);
+  }
+
   if (g_failures != 0) {
     std::fprintf(stderr, "device_identity: %d 项失败\n", g_failures);
     return 1;

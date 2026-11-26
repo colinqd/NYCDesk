@@ -313,12 +313,15 @@ add_test(NAME render_win COMMAND render_win_test)
 # 所以「在无头 runner 上跳过的机制」属于 CTest 侧契约的一部分：测试自己探测到不可注入时
 # 以 77 退出，SKIP_RETURN_CODE 把它记成 Skipped 而不是 Failed。**不许**改成
 # `if(NOT CI) add_test(...)` 那种排除法 —— 排除之后就再没有人验它了。
+# 确定性映射层在任何会话里照跑，所以映射回归不会因为 Skip 被漏掉。
 # （探测阈值本身在 local_input_test.cpp 里，与这条属性是同一件事的两半。）
 add_executable(local_input_test tests/local_input_test.cpp)
 target_include_directories(local_input_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(local_input_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(local_input_test PRIVATE nycdesk_win_media user32)
 add_test(NAME local_input COMMAND local_input_test)
+# 探测不到注入权限的会话（锁屏 / Session 0 / 服务 / 受管桌面）以 77 退出，ctest 记为 Skipped。
+# 这类红是环境能力缺失，不是映射实现缺陷；不加这条，CI 无交互桌面时它会稳定红、把真失败淹没。
 set_tests_properties(local_input PROPERTIES SKIP_RETURN_CODE 77)
 
 # 设备身份：生成/持久化/重载同一公钥、DPAPI 密文、损坏文件隔离、文件 DACL。
@@ -381,6 +384,8 @@ set_target_properties(nycdesk_ffi PROPERTIES OUTPUT_NAME nycdesk_ffi)
 add_executable(ffi_smoke_test tests/ffi_smoke_test.cpp)
 target_include_directories(ffi_smoke_test PRIVATE ${NYCDESK_FFI_DIR})
 target_compile_options(ffi_smoke_test PRIVATE ${NYCDESK_MSVC_FLAGS})
-target_link_libraries(ffi_smoke_test PRIVATE nycdesk_ffi)
+target_link_libraries(ffi_smoke_test PRIVATE nycdesk_ffi ncrypt)
+# ncrypt：第 0 段要枚举并清掉上次被强杀留下的自签身份容器（CNG 持久容器是每用户持久的，
+# 不清理就会在用户的 KSP 里越积越多）。
 add_dependencies(ffi_smoke_test nycdesk_ffi)
 add_test(NAME ffi_smoke COMMAND ffi_smoke_test)

@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -105,7 +106,8 @@ std::string HostField(const std::string& text, const char* key) {
 // started=false 且 env_missing=true → 环境不具备（没构建 host），调用方按 SKIP 处理。
 // started=false 且 env_missing=false → **真失败**：host 是我们自己的二进制，
 // 它起来了却打印不出 port/spki_pin，说明监听或日志坏了，不许退化成 SKIP。
-bool StartHost(const std::string& exe, const char* code, HostProc* host, bool* env_missing) {
+bool StartHost(const std::string& exe, const char* code, int max_messages, HostProc* host,
+               bool* env_missing) {
   *env_missing = false;
   if (::GetFileAttributesA(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
     *env_missing = true;
@@ -129,6 +131,12 @@ bool StartHost(const std::string& exe, const char* code, HostProc* host, bool* e
 
   std::string command = "\"" + exe + "\" --listen 127.0.0.1:0 --print-port --require-code " + code +
                         " --echo-input";
+  if (max_messages > 0) {
+    // 让 host 处理完这么多条消息后**自己退出**：走正常返回路径才会执行
+    // EphemeralIdentity 的析构（NCryptDeleteKey 删掉那个每用户持久的 CNG 容器）。
+    // 强杀（TerminateProcess）永远跳过析构，每跑一次就在用户的 KSP 里留一份垃圾。
+    command += " --max-messages " + std::to_string(max_messages);
+  }
   std::vector<char> mutable_command(command.begin(), command.end());
   mutable_command.push_back('\0');
   const BOOL ok = ::CreateProcessA(nullptr, mutable_command.data(), nullptr, nullptr, TRUE,
@@ -153,9 +161,15 @@ bool StartHost(const std::string& exe, const char* code, HostProc* host, bool* e
   return false;
 }
 
+// 先等它**自己**退出，超时才强杀。
+// 这不是洁癖：host 的自签 TLS 身份是一个每用户持久的 CNG 容器，只有正常返回
+// （析构 → NCryptDeleteKey）才会被删掉；强杀的进程会把它永久留在用户的 KSP 里。
 void StopHost(HostProc* host) {
   if (host->proc.hProcess != nullptr) {
-    ::TerminateProcess(host->proc.hProcess, 0);
+    if (::WaitForSingleObject(host->proc.hProcess, 8000) == WAIT_TIMEOUT) {
+      std::puts("note: host 8s 内没自己退出，强杀（会在 KSP 里留一个容器）");
+      ::TerminateProcess(host->proc.hProcess, 0);
+    }
     ::WaitForSingleObject(host->proc.hProcess, 5000);
     ::CloseHandle(host->proc.hProcess);
     ::CloseHandle(host->proc.hThread);
@@ -166,6 +180,58 @@ void StopHost(HostProc* host) {
     ::CloseHandle(host->pipe_read);
     host->pipe_read = nullptr;
   }
+}
+
+// 清掉**上一次被强杀**的运行留下的自签身份容器。
+//
+// 为什么需要它：host 的自签 TLS 身份是每用户持久的 CNG 容器，只有正常返回才会被析构删掉。
+// 本用例最后会用 TerminateProcess 收掉那个"始终没人连"的 host（它在 accept 里等，不会
+// 自己退出），所以每跑一次就会留一个。名字里的随机后缀保证了它**永远不会被后来的运行
+// 撞上**（那才是最危险的失败模式），但垃圾还得有人收 —— 就是这里。
+//
+// 只删 pid 已经不在的：名字形如 NYCDeskSession-<pid>-<serial>-<hex>，pid 活着说明是
+// 并发跑的另一个实例，动了它就等于踩别人的运行。前缀是本产品专用的，不会碰到用户的其它密钥。
+void SweepStaleSessionContainers() {
+  NCRYPT_PROV_HANDLE provider = 0;
+  if (::NCryptOpenStorageProvider(&provider, MS_KEY_STORAGE_PROVIDER, 0) != 0) {
+    return;
+  }
+  NCryptKeyName* entry = nullptr;
+  void* state = nullptr;
+  int removed = 0;
+  for (;;) {
+    if (::NCryptEnumKeys(provider, nullptr, &entry, &state, 0) != 0 || entry == nullptr) {
+      break;
+    }
+    const wchar_t* name = entry->pszName;
+    if (name != nullptr && std::wcsncmp(name, L"NYCDeskSession-", 15) == 0) {
+      const unsigned long pid = std::wcstoul(name + 15, nullptr, 10);
+      // pid 活着就一律不碰，哪怕那个 pid 已经被无关进程复用：宁可留垃圾，不可误删活着的运行。
+      // 判据只认 ERROR_INVALID_PARAMETER（Windows 对不存在的 pid 就返回它）；
+      // ACCESS_DENIED 说明进程真实存在、只是我们无权 open，那也算活。
+      HANDLE probe = ::OpenProcess(SYNCHRONIZE, FALSE, pid);
+      const DWORD probe_err = probe == nullptr ? ::GetLastError() : 0;
+      const bool pid_gone = pid != 0 && probe == nullptr && probe_err == ERROR_INVALID_PARAMETER;
+      if (pid_gone && pid != ::GetCurrentProcessId()) {
+        NCRYPT_KEY_HANDLE key = 0;
+        if (::NCryptOpenKey(provider, &key, name, 0, 0) == 0) {
+          if (::NCryptDeleteKey(key, 0) == 0) {
+            ++removed;
+          } else {
+            ::NCryptFreeObject(key);
+          }
+        }
+      } else if (probe != nullptr) {
+        ::CloseHandle(probe);
+      }
+    }
+    ::NCryptFreeBuffer(entry);
+    entry = nullptr;
+  }
+  if (removed > 0) {
+    std::printf("note: 清掉 %d 个上次运行残留的自签身份容器%s", removed, "\n");
+  }
+  ::NCryptFreeObject(provider);
 }
 
 // 轮询 last_error_code，与 Dart 侧 _awaitEarlyError 读的是同一个函数。
@@ -234,6 +300,9 @@ void OnEvent(void* ctx, int32_t kind, const uint8_t* payload, uint32_t len) {
 }  // namespace
 
 int main() {
+  // 0) 先收掉上次被强杀留下的自签身份容器（见 SweepStaleSessionContainers 的注释）。
+  SweepStaleSessionContainers();
+
   // 1) ABI 与版本：Dart 侧只比较 major，次版本用来做能力探测。
   CHECK(nycdesk_abi_version() == NYCDESK_FFI_ABI);
   // v1.9 追加了会话通道 TLS 的三个导出（nycdesk_connect_tls / _persistent_tls /
@@ -397,7 +466,7 @@ int main() {
     if (host_exe.empty()) {
       env_missing = true;
     } else {
-      ready = StartHost(host_exe, "123456", &host, &env_missing);
+      ready = StartHost(host_exe, "123456", 0, &host, &env_missing);
     }
 
     if (env_missing) {
@@ -428,7 +497,7 @@ int main() {
       // 没有这一半，上面那条「错 pin 返回 -11」也可能是「pin 机制根本不生效」。
       HostProc good;
       bool good_missing = false;
-      const bool good_ready = StartHost(host_exe, "123456", &good, &good_missing);
+      const bool good_ready = StartHost(host_exe, "123456", 1, &good, &good_missing);
       CHECK(good_ready);
       if (good_ready) {
         NycdeskInstance* ok_inst = nycdesk_create();
