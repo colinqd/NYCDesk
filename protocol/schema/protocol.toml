@@ -30,7 +30,14 @@ protocol_version = 2
 # 为什么延迟必须新增一条消息：现有 input_stats 是节流的状态快照（1s/20 条），拿它测延迟
 # 最快只有 1s 粒度，而人眼能分辨 20ms 量级。两处改动全部为**新增可选字段/消息**，
 # rev 6 的对端不受影响。
-schema_rev = "7"
+# schema_rev 8（F17 + F03 协议缺口）：这两处改动的共同点是「服务端早就在跑的入站路径，
+# 在 schema 里根本不存在」，所以服务端只能自己拼第二份结构体绕过生成物。
+#   1) signaling.connect 增加可选 pub_key（请求方设备公钥，供 TOFU 身份绑定）；
+#   2) signaling.relay 方向 server_to_client → both，并取消 addr/port/token 的 required
+#      （客户端申请只发 session_id，其余由服务器填充后推送）。
+# 为什么不算破坏性变更：前者是**新增可选字段**，不带的老客户端走「不绑定」分支；
+# 后者只改方向与必填元数据，wire 字段名与类型一个没动，rev 7 的对端解码不受影响。
+schema_rev = "8"
 generator_version = "1"
 
 [constants]
@@ -388,8 +395,10 @@ host_recv_us = { type = "u64", doc = "被控端收到该 seq 时的单调时钟�
 #   connect   -> connect_reply
 #   candidate -> candidate_reply
 #   ping      -> ping_reply
-#   relay     -> 无 reply：RELAY 本身就是 server→client 的授权推送（不是请求），
-#                它的字段（addr/port/token/expires_at_ms）已经完整定义在 [signaling.relay] 里。
+#   relay     -> 无独立 reply：RELAY 的方向是 both，一条消息承担两个动作 ——
+#                客户端发 {session_id} 申请中继，服务器填满 addr/port/token/expires_at_ms
+#                后把同一条消息推给会话内两端。授权是**推送**（不是与请求一一对应的回包），
+#                所以不另立 relay_reply，也不允许服务端自己拼第二套结构体。
 #
 # 回包字段纪律：只暴露对端**建立会话所必需**的信息。
 #   * 禁止 last_seen / addr（服务器内部状态与对端观测地址，泄漏即隐私与安全风险）；
@@ -433,6 +442,14 @@ doc = "CONNECT：请求在两端之间建立会话（服务器分配 session_id�
 session_id = { type = "string", required = true, doc = "会话标识" }
 device_id = { type = "string", doc = "目标设备标识" }
 remote_addr = { type = "string", doc = "对端观测到的公网地址" }
+# schema_rev 8（F17）：请求方设备公钥，**可选**。
+# 为什么要收进 schema 而不是让服务端自解：W1.6 为了做 TOFU 在 app 包里加了
+# connectRequest 这种「生成结构体 + 多解一个字段」的临时视图，那等于在 schema 之外
+# 存在第二份消息定义 —— 这正是回包纪律要禁止的形态。
+# 为什么可选：不带公钥的老主控端必须继续能连，服务端对「无公钥」一律按「不做 TOFU 绑定」
+# 处理（既不放宽也不伪造身份）；带了就必须与该连接上 register 过的公钥逐字节一致，
+# 否则 AUTH_FAILED —— 公钥只有能绑定到已注册身份时才构成校验。
+pub_key = { type = "bytes", doc = "请求方设备公钥（可选；用于 TOFU 身份绑定）" }
 
 [signaling.candidate]
 id = 104
@@ -450,16 +467,24 @@ priority = { type = "u32", doc = "候选优先级" }
 
 [signaling.relay]
 id = 105
-direction = "server_to_client"
+direction = "both"
 encoding = "json"
-doc = "RELAY：打洞失败时下发中继授权（TURN 外置，P2 起启用）"
+doc = "RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（TURN 外置，P2 起启用）"
 
 [signaling.relay.fields]
 session_id = { type = "string", required = true, doc = "会话标识" }
-addr = { type = "string", required = true, doc = "中继地址" }
-port = { type = "u16", required = true, doc = "中继端口" }
-token = { type = "string", required = true, doc = "中继鉴权令牌，短时有效" }
-expires_at_ms = { type = "u64", doc = "过期时间（Unix 毫秒）" }
+# schema_rev 8（F03）：下面四个字段**全部由服务器填充**，所以不标 required。
+#
+# 为什么方向必须改成 both：客户端本来就要能「申请中继」，而 schema 写 server_to_client
+# 让这条入站路径在协议上不存在，服务端只能用 relayRequest 自己拼一个只含 session_id 的
+# 结构体绕过去 —— 第二份定义，且新客户端无从知道该怎么发。
+# 为什么这四个字段不能 required：申请里它们永远填不出来。若保持 required，服务端就只能
+# 跳过生成物的 Validate() 手写校验，方向声明依旧是装饰；放开以后入站请求走与其他消息
+# 同一条 validate 路径，出站授权由 registry.RelayTo 保证填满（e2e 断言 105 必带四个字段）。
+addr = { type = "string", doc = "中继地址（服务器填充）" }
+port = { type = "u16", doc = "中继端口（服务器填充；P2 才接入真实 TURN）" }
+token = { type = "string", doc = "中继鉴权令牌，短时有效（服务器填充）" }
+expires_at_ms = { type = "u64", doc = "过期时间（Unix 毫秒；服务器填充）" }
 
 [signaling.ping]
 id = 106

@@ -135,12 +135,15 @@ manifest = "protocol/gen/manifest.json"
 # schema_rev 上限：协议版本号只允许单调升级，且必须先改生成器/文档再升。
 # contract_check.py 会把 protocol.toml 的 schema_rev（或 --schema-rev 传值）与它比较：
 #   超过上限 = 有人只改了 schema 版本号却没走立项流程 → FAIL。
-# 当前 schema_rev = "6"（多屏上报：signaling.register / DeviceInfo 增加 displays 屏表，
-# 每项 id/宽高/虚拟桌面坐标/缩放；主控端据此选择目标屏并填 session.input.display_id）。
-# 历史上限：5（注入失败可观测：新增 session.input_stats 推送 id=13）;
+# 当前 schema_rev = "8"（F17 + F03 协议缺口收编：signaling.connect 增加可选 pub_key，signaling.relay 方向改 both
+#   并取消 addr/port/token 的 required —— 两处都是把服务端已有的入站路径收编回 schema，
+#   wire 字段名/类型未变，老客户端解码不受影响）。
+# 历史上限：7（M6 + Q2：start.cursor_baked、新增 session.input_ack id=14）;
+#           6（多屏上报：register / DeviceInfo 增加 displays 屏表，主控端据此选屏）;
+#           5（注入失败可观测：新增 session.input_stats 推送 id=13）;
 #           4（控制功能补齐：新增 session.text 文本注入通道 id=12）;
 #           3（三平台互控 W1 应有化：grant / 媒体头 20B / 归一化坐标）由 D-054 从 2 提到 3。
-schema_rev_max = 7
+schema_rev_max = 8
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

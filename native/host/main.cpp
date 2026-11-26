@@ -415,6 +415,11 @@ int main(int argc, char** argv) {
     nycdesk::protocol::SignalingRegister request{};
     request.device_id =
         "nycdesk-host-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    // 占位串，**不是设备公钥**：仓库里没有任何设备身份密钥对的生成路径（产品代码里
+    // BCryptGenerateKeyPair / EVP_PKEY_keygen / GenerateKeyPair 零命中），devcert 用的是
+    // 传输层 TLS 证书密钥，不是设备身份。这是全仓库唯一往 pub_key 写值的地方，
+    // 所以 F17「客户端携带 pub_key」卡在这一环：拿字面量顶上等于把 TOFU 降级成固定字符串比对。
+    // 真实密钥落地后替换本行，register / connect 两侧才谈得上一致。
     const char kPublicKey[] = "nycdesk-dev";
     request.pub_key.assign(kPublicKey, kPublicKey + sizeof(kPublicKey) - 1);
     nycdesk::protocol::Candidate candidate{};

@@ -333,26 +333,6 @@ func sweepLoop(ctx context.Context, reg registry.Registry, interval time.Duratio
 	}
 }
 
-// connectRequest 是 connect(103) 的**线上解码视图**。
-//
-// 为什么不用 protocol.SignalingConnect 直接解：schema rev=3 的 connect 没有 pub_key
-// 字段，而 W1.6 要求做请求方公钥的 TOFU 校验。这里只**多解一个可选字段**，
-// 不改生成物、也不改协议事实源；schema owner 在 v4 收编 pub_key 后即可删除本类型。
-// 已登记请求：reports/w1-6-request.md。
-type connectRequest struct {
-	protocol.SignalingConnect
-	PubKey []byte `json:"pub_key,omitempty"`
-}
-
-// relayRequest 是 relay(105) 的**入站**解码视图。
-//
-// schema 里 relay 的方向是 server_to_client，完整 body 的 addr/token 由服务器填；
-// 客户端只能用它发起「申请中继」。这里只取 session_id，其余字段忽略。
-// 方向应从 server_to_client 改为 both（v4 待收编，见 reports/w1-6-request.md）。
-type relayRequest struct {
-	SessionID string `json:"session_id"`
-}
-
 // peerSeq 生成连接级唯一 ID（只在日志与 registry 内部使用，不上 wire）。
 var peerSeq atomic.Uint64
 
@@ -452,8 +432,8 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			})
 
 		case protocol.MsgSignalingConnect:
-			var message connectRequest
-			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message.SignalingConnect, logger) {
+			var message protocol.SignalingConnect
+			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
 				continue
 			}
 			regErr := reg.ConnectWithPeer(ctx, registry.ConnectRequest{
@@ -494,12 +474,10 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			out(protocol.MsgSignalingCandidateReply, protocol.SignalingCandidateReply{SessionID: message.SessionID})
 
 		case protocol.MsgSignalingRelay:
-			var message relayRequest
-			if !decode(conn, envelope.Body, &message, logger) {
-				continue
-			}
-			if message.SessionID == "" {
-				replyError(conn, protocol.ErrorInternal, "relay: session_id 不能为空", 0, logger)
+			// relay 的方向是 both：入站就是「申请中继」，只带 session_id；
+			// addr/port/token/expires_at_ms 由 RelayTo 生成后在推送里填满。
+			var message protocol.SignalingRelay
+			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
 				continue
 			}
 			if _, regErr := reg.RelayTo(ctx, registry.SessionID(message.SessionID), peer); regErr != nil {
