@@ -1,0 +1,12 @@
+port=47777
+input_rx {"kind":"MouseMove","seq":1,"x_norm":8000,"y_norm":2000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795685484918567
+input_diag enabled station="WinSta0" desktop="Default" session=1 pid=35452
+input_diag ev=mouse flags=0xC001 dx=52421 dy=13119 count=1 ret=1 err=0 fg=00000000013F02BA fg_pid=35724 fg_class="Notepad" fg_title="*你好 - Notepad" focus=00000000001405C2 cursor=960,540->1535,216 input_desktop="Default"
+input_rx {"kind":"MouseMove","seq":2,"x_norm":2000,"y_norm":8000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795685484919169
+input_diag ev=mouse flags=0xC001 dx=13114 dy=52416 count=1 ret=1 err=0 fg=00000000013F02BA fg_pid=35724 fg_class="Notepad" fg_title="*你好 - Notepad" focus=00000000001405C2 cursor=1535,216->384,863 input_desktop="Default"
+host: 已释放全部注入键（收到 Bye）
+input_stats applied=3 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-26T09:31:25.930Z","role":"host","applied":3,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=3 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"session.done","timestamp":"2026-11-26T09:31:25.930Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp
