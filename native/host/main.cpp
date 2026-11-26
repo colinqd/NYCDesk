@@ -31,9 +31,11 @@
 #include <vector>
 
 #include "lan_address.hpp"
+#include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/platform/display.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
@@ -389,6 +391,9 @@ int main(int argc, char** argv) {
     request.candidates.push_back(candidate);
     request.capabilities = {"input", "video"};
     request.profile = "office";
+    // 屏表（schema_rev 6）：主控端要靠它决定「往哪块屏注入」，也是 display_id 的取值依据。
+    // 枚举失败（无桌面）时留空表，协议里「缺省 = 单屏」的语义仍然成立。
+    request.displays = nycdesk::ToProtocolDisplays(nycdesk::platform::EnumerateDisplays());
 
     nycdesk::protocol::SignalingRegisterReply reply{};
     const nycdesk::Status registered = signaling->Register(request, &reply);

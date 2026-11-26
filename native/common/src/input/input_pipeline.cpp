@@ -7,6 +7,7 @@
 #include "nycdesk/input/input_pipeline.hpp"
 
 #include <cstddef>
+#include <cstdio>
 
 #include "nycdesk/media/scancode.hpp"
 
@@ -233,7 +234,20 @@ Status InputPipeline::DeliverPendingMove() {
   if (move.dx != 0 || move.dy != 0) {
     status = backend_.MouseRelative(RelDelta{move.dx, move.dy});
   } else {
-    status = backend_.MouseAbsolute(NormPoint{NormalizedCoordinate(move.x), NormalizedCoordinate(move.y)});
+    const NormPoint point{NormalizedCoordinate(move.x), NormalizedCoordinate(move.y)};
+    // 后端用 NotFound 表示「本机没有这块屏」。此时回退主屏并计数，而不是把事件丢掉：
+    // 丢掉一条 move 会让对端以为光标还在原处，随后的点击就落到错的位置。
+    // 只有后端明确说「没这块屏」才回退；其它失败（UIPI 等）原样上报，不掩盖。
+    status = backend_.MouseAbsolute(point, move.display_id);
+    if (status == Status::NotFound) {
+      ++stats_.display_fallback;
+      if (!logged_display_fallback_) {
+        logged_display_fallback_ = true;
+        std::fprintf(stderr, "input: 对端 display_id=%u 在本机不存在，已回退主屏\n",
+                     static_cast<unsigned>(move.display_id));
+      }
+      status = backend_.MouseAbsolute(point, 0);
+    }
   }
   if (IsOk(status)) {
     ++stats_.applied;

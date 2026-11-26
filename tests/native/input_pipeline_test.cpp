@@ -41,6 +41,7 @@ struct Call {
   Kind kind{Kind::Absolute};
   float u{0.0f};
   float v{0.0f};
+  std::uint32_t display_id{0};
   std::int32_t dx{0};
   std::int32_t dy{0};
   MouseButton button{MouseButton::None};
@@ -57,12 +58,16 @@ struct Call {
 
 class FakeInputBackend final : public InputBackend {
  public:
-  Status MouseAbsolute(NormPoint point) override {
+  Status MouseAbsolute(NormPoint point, std::uint32_t display_id) override {
     Call call;
     call.kind = Call::Kind::Absolute;
     call.u = point.u;
     call.v = point.v;
+    call.display_id = display_id;
     calls.push_back(call);
+    if (display_id == missing_display_id) {
+      return Status::NotFound;  // 模拟「本机没有这块屏」
+    }
     return fail_absolute;
   }
 
@@ -126,6 +131,8 @@ class FakeInputBackend final : public InputBackend {
   Status fail_absolute{Status::Ok};
   Status fail_release_all{Status::Ok};
   Status fail_text{Status::Ok};
+  // 该 display_id 返回 NotFound（模拟对端报了本机不存在的屏）；默认值不会命中任何 id。
+  std::uint32_t missing_display_id{0xFFFFFFFFu};
 };
 
 Input MakeMove(std::uint32_t seq, std::int32_t x, std::int32_t y) {
@@ -625,4 +632,42 @@ TEST(input_pipeline_stats_throttle_interval_and_final_value) {
   CHECK(throttle.NeedsFinalPush(counters));
   throttle.MarkPushed(counters, 1200);
   CHECK(!throttle.NeedsFinalPush(counters));
+}
+
+// display_id 必须原样透传到后端：被控端选第 2 块屏，注入就落在第 2 块屏。
+TEST(input_pipeline_passes_display_id_to_backend) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  Input move = MakeMove(1, 5000, 5000);
+  move.display_id = 2;
+  CHECK_EQ(pipeline.Apply(move), Status::Ok);
+  CHECK_EQ(pipeline.Flush(), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+  CHECK_EQ(backend.calls[0].display_id, std::uint32_t{2});
+  CHECK_EQ(pipeline.stats().display_fallback, std::uint64_t{0});
+  CHECK_EQ(pipeline.stats().applied, std::uint64_t{1});
+}
+
+// 未知 display_id（对端报了本机不存在的屏）：回退主屏并计数，不丢事件、不崩。
+TEST(input_pipeline_unknown_display_falls_back_to_primary) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+  backend.missing_display_id = 9;
+
+  Input move = MakeMove(1, 5000, 5000);
+  move.display_id = 9;
+  CHECK_EQ(pipeline.Apply(move), Status::Ok);
+  CHECK_EQ(pipeline.Flush(), Status::Ok);
+
+  // 第一次尝试（id=9）被后端拒绝，第二次落到主屏（id=0）并成功。
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  CHECK_EQ(backend.calls[0].display_id, std::uint32_t{9});
+  CHECK_EQ(backend.calls[1].display_id, std::uint32_t{0});
+  CHECK_EQ(pipeline.stats().display_fallback, std::uint64_t{1});
+  CHECK_EQ(pipeline.stats().applied, std::uint64_t{1});
+  CHECK_EQ(pipeline.stats().delivery_errors, std::uint64_t{0});
 }

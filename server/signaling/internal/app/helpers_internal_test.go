@@ -111,6 +111,37 @@ func TestDeviceInfoDropsInternalState(t *testing.T) {
 	}
 }
 
+func TestDeviceInfoCarriesDisplays(t *testing.T) {
+	// schema_rev 6：屏表是注册时上报的公开信息，deviceInfo 必须原样带出来。
+	// 夹具刻意与 server_test.go 的端到端用例取不同值：本包不能 import test/harness
+	// （harness 反过来 import app，会形成 import 环），共享夹具做不到，而同一个字面量
+	// 抄两遍只会让两处一起漂移。这里只需要覆盖「映射 + 深拷贝」，跨层 wire 往返由
+	// server_test.go 的 TestLookupReplyCarriesDisplays 负责。
+	device := registry.Device{
+		ID: "dev-display",
+		Displays: []registry.Display{
+			{ID: 7, X: -2560, Y: -360, Width: 3440, Height: 1440, Scale: 1.25},
+			{ID: 9, X: 0, Y: 0, Width: 1080, Height: 1920, Scale: 2},
+		},
+	}
+	mapped := deviceInfo(device)
+	if len(mapped.Displays) != 2 {
+		t.Fatalf("应带回 2 块屏，实际 %d", len(mapped.Displays))
+	}
+	if mapped.Displays[0].X != -2560 || mapped.Displays[0].Y != -360 {
+		t.Fatalf("负坐标屏的位置丢失：%+v", mapped.Displays[0])
+	}
+	if mapped.Displays[1].Scale != 2 {
+		t.Fatalf("scale 丢失：%v", mapped.Displays[1].Scale)
+	}
+
+	// 深拷贝：改 registry 侧的屏表不能影响已映射的回包。
+	device.Displays[0].Width = 1
+	if mapped.Displays[0].Width != 3440 {
+		t.Fatal("deviceInfo 必须深拷贝屏表")
+	}
+}
+
 func TestWireRepliesAreReplyMessages(t *testing.T) {
 	// 协议层保证：每个请求都有**自己的** reply 消息（108..112），不是借用请求 id。
 	pairs := map[protocol.MsgID]protocol.MsgID{

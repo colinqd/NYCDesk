@@ -11,6 +11,7 @@ add_library(nycdesk_common STATIC
   src/black_frame.cpp
   src/capture_ladder.cpp
   src/display_map.cpp
+  src/display_wire.cpp
   src/frame_assembler.cpp
   src/session_state.cpp
   src/profile_config.cpp

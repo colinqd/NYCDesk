@@ -34,6 +34,10 @@ type (
 // 与设计文档完全一致，别名既满足签名又不可能漂移。
 type Candidate = protocol.Candidate
 
+// Display 同样别名到协议生成物：屏表是 schema_rev 6 的注册字段，
+// 服务器只负责原样保存与回传，不解释坐标（解释是主控端与被控端的事）。
+type Display = protocol.Display
+
 // Device 一台已注册设备。
 type Device struct {
 	ID           DeviceID
@@ -41,6 +45,7 @@ type Device struct {
 	Candidates   []Candidate
 	Capabilities []string
 	Profile      string
+	Displays     []Display
 	Addr         string
 	LastSeen     time.Time
 }
@@ -52,6 +57,7 @@ type RegisterRequest struct {
 	Candidates   []Candidate
 	Capabilities []string
 	Profile      string
+	Displays     []Display
 }
 
 // RegisterReply 注册结果（含一次性配对码）。
@@ -292,7 +298,9 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 			Candidates:   append([]Candidate(nil), req.Candidates...),
 			Capabilities: append([]string(nil), req.Capabilities...),
 			Profile:      req.Profile,
-			LastSeen:     now,
+			// 深拷贝：注册请求与 registry 内部状态不能共享底层数组（并发下会被改）。
+			Displays: append([]Display(nil), req.Displays...),
+			LastSeen: now,
 		},
 		code:        code,
 		codeExpires: now.Add(r.opts.PairCodeTTL),

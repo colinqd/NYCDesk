@@ -13,7 +13,7 @@
 # 这里先把 4:4:4 与相对鼠标作为 CAD 的**默认请求值**，硬件不足时按降级链回落（不报错退出）。
 
 [meta]
-schema_rev = "5"
+schema_rev = "6"
 generator_version = "1"
 
 [profile.office]

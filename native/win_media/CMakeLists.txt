@@ -76,6 +76,10 @@ add_library(nycdesk_common STATIC
   # P1-3 起加入：传输层与两个 runner 是**产品代码**，发布构建走 MSVC，
   # 只在 MinGW 上验过等于没验（/W4 与 -Wall 不是一套告警）。
   ${NYCDESK_COMMON_DIR}/src/clock.cpp
+  # 多屏：坐标映射与屏表拼装都是纯逻辑，但注入后端（input_win.cpp）要用它们，
+  # 所以 MSVC 这份清单也必须编进来 —— 之前漏编 display_map.cpp，映射在发布构建里根本不存在。
+  ${NYCDESK_COMMON_DIR}/src/display_map.cpp
+  ${NYCDESK_COMMON_DIR}/src/display_wire.cpp
   ${NYCDESK_COMMON_DIR}/src/transport/framing.cpp
   ${NYCDESK_COMMON_DIR}/src/transport/channel.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp

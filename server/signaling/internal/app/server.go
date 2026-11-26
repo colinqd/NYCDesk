@@ -406,6 +406,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 				Candidates:   message.Candidates,
 				Capabilities: message.Capabilities,
 				Profile:      message.Profile,
+				Displays:     message.Displays,
 			})
 			if regErr != nil {
 				replyRegistryError(conn, regErr, logger)
@@ -543,6 +544,8 @@ func deviceInfo(device registry.Device) protocol.DeviceInfo {
 		PubKey:       append([]byte(nil), device.PubKey...),
 		Profile:      device.Profile,
 		Capabilities: append([]string(nil), device.Capabilities...),
+		// 屏表原样回传（schema_rev 6）：主控端据此决定 display_id，服务器不解释坐标。
+		Displays: append([]protocol.Display(nil), device.Displays...),
 	}
 }
 

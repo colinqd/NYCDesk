@@ -19,7 +19,11 @@
 
 [meta]
 protocol_version = 2
-schema_rev = "5"
+# schema_rev 6（多屏上报）：设备注册增加 displays 屏表，每项带 id/宽高/虚拟桌面坐标/缩放。
+# 为什么必须进协议：归一坐标只有在「目标屏」确定后才有意义——同一对 (0.5,0.5)
+# 在单屏与双屏上指的是不同的物理位置。没有屏表，主控端连「被控端有几块屏」都不知道，
+# 更无从填写 session.input.display_id。字段全部可选，rev 5 的对端不受影响。
+schema_rev = "6"
 generator_version = "1"
 
 [constants]
@@ -85,6 +89,25 @@ priority = { type = "u32", doc = "候选优先级，数值越大越优先" }
 proto = { type = "string", doc = "传输协议：udp / tcp" }
 kind = { type = "string", doc = "候选类型：host / srflx / relay" }
 
+[struct.Display]
+doc = "一台显示器在虚拟桌面里的位置与尺寸（被控端注册时上报，主控端据此选择目标屏）"
+
+[struct.Display.fields]
+# id 是 host 分配的真实 id，从 1 起（主屏优先 + 坐标排序），跨启动稳定；它不是数组下标。
+# session.input.display_id 的 0 是「主屏」别名，与表内 primary 那项的 id 等价 ——
+# 平台层分配的 id 从 1 起，0 从来不是真实 id，但 wire 上 0 永远表示主屏。
+# 为什么需要显式 id 而不是「按数组下标」：主屏在数组里不一定是第 0 项（副屏可能排在前面），
+# 而下标会随枚举顺序漂移。
+id = { type = "u32", required = true, doc = "显示器 ID（host 分配，从 1 起；0 在 display_id 里表示主屏）" }
+# x/y 是**虚拟桌面**坐标，副屏在主屏左侧/上方时为负值。三端必须按同一坐标系解释。
+x = { type = "i32", required = true, doc = "虚拟桌面左上角 X，可为负（副屏在主屏左侧）" }
+y = { type = "i32", required = true, doc = "虚拟桌面左上角 Y，可为负（副屏在主屏上方）" }
+width = { type = "u32", required = true, doc = "物理像素宽度（DPI 感知后的真实像素）" }
+height = { type = "u32", required = true, doc = "物理像素高度（DPI 感知后的真实像素）" }
+# scale 是 DPI 缩放（1.0 = 96dpi / 100%，1.5 = 150%）。主控端用它把相对位移换算成物理像素；
+# 缺省视为 1.0（旧 host 不报）。
+scale = { type = "f32", doc = "DPI 缩放倍率（1.0 = 96dpi）；缺省按 1.0 处理" }
+
 [struct.DeviceInfo]
 doc = "设备公开信息：**只含对端建连必需的字段**（禁止 addr / last_seen 等服务器内部状态）"
 
@@ -93,6 +116,10 @@ device_id = { type = "string", required = true, doc = "设备稳定标识" }
 pub_key = { type = "bytes", doc = "设备公钥（P1 起用于 PAKE 绑定）" }
 profile = { type = "string", doc = "当前 profile 名（office / cad）" }
 capabilities = { type = "list<string>", doc = "设备能力位" }
+# 屏表（schema_rev 6）：lookup_reply 把注册时上报的 displays 原样回传，主控端据此
+# 决定「往哪块屏送坐标」，也是 display_id 合法性的唯一依据。可选：旧 host 不报，
+# 主控端按「只有一块屏」处理（display_id 一律按 0 解释）。
+displays = { type = "list<Display>", doc = "被控端显示器表；缺省视为单屏" }
 
 # ---------------------------------------------------------------------------
 # 会话消息（控制协议 v2）：id 1..11
@@ -160,7 +187,7 @@ active_direction = { type = "string", doc = "当前生效控制方向：client_t
 # coord_space 显式声明坐标语义：absolute_norm 表示归一化 0..10000，physical_px 为旧物理像素。
 coord_space = { type = "string", doc = "坐标空间：absolute_norm（0..10000 归一）/ physical_px（deprecated）" }
 profile = { type = "enum:ProfileId", required = true, doc = "性能 profile，仅此一处读取参数表" }
-display_id = { type = "u32", doc = "目标显示器 ID，0 表示主屏" }
+display_id = { type = "u32", doc = "目标显示器 ID，0 = 主屏；取值见 signaling.lookup_reply.device.displays" }
 width = { type = "u16", doc = "期望画面宽（像素）" }
 height = { type = "u16", doc = "期望画面高（像素）" }
 # SRP-6a（E2）：服务端证明 M2。客户端只有验过 M2 才打印 srp_ok，避免「假宿主收下 A/M1」。
@@ -207,7 +234,7 @@ down = { type = "bool", doc = "按下为 true，抬起为 false" }
 wheel = { type = "i16", doc = "滚轮增量（120 的倍数）" }
 scan_code = { type = "u16", doc = "键盘扫描码（kind=Key 时有效）" }
 modifiers = { type = "u16", doc = "修饰键位掩码：Ctrl/Alt/Shift/Meta" }
-display_id = { type = "u32", doc = "坐标所属显示器 ID" }
+display_id = { type = "u32", doc = "坐标所属显示器 ID（0 = 主屏）；取值见 signaling.lookup_reply.device.displays" }
 
 [session.keyframe_request]
 id = 7
@@ -354,6 +381,9 @@ pub_key = { type = "bytes", required = true, doc = "设备公钥（P1 起用于 
 candidates = { type = "list<Candidate>", doc = "本机候选地址列表" }
 capabilities = { type = "list<string>", doc = "设备能力位" }
 profile = { type = "string", doc = "当前 profile 名（office / cad）" }
+# 屏表（schema_rev 6）：被控端注册时把本机显示器表登记到信令服务器，lookup_reply
+# 原样回传给主控端。可选：不报等于「只有一块屏」，主控端的 display_id 一律按 0 解释。
+displays = { type = "list<Display>", doc = "被控端显示器表；缺省视为单屏" }
 
 [signaling.lookup]
 id = 102

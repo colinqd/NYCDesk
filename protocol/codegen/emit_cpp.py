@@ -185,7 +185,7 @@ def _emit_messages(schema: model.Schema) -> list[str]:
         "",
     ]
 
-    for struct_name in sorted(schema.structs):
+    for struct_name in _struct_emit_order(schema):
         struct = schema.structs[struct_name]
         out.append(f"// {struct.name} {struct.doc}")
         out.append(f"struct {struct.name} {{")
@@ -521,6 +521,16 @@ def _emit_decode_value(field_type: str, node: str, target: str, out: list[str], 
     kind, arg = model.parse_type(field_type)
     if kind == "scalar":
         if arg in _CODEC_GETTER:
+            if arg == "f32":
+                # json::Value::AsDouble 只接受 double*：f32 字段先解到 double 再收窄，
+                # 否则生成的代码把 float* 传给 double* 直接编不过（schema_rev 6 的 Display.scale）。
+                number = namer.next("number")
+                out.append(f"{indent}double {number} = 0.0;")
+                out.append(f"{indent}if (!{node}->AsDouble(&{number})) {{")
+                out.append(_fail(indent + "  ", "f32 取值失败（类型不符 / 越界）"))
+                out.append(f"{indent}}}")
+                out.append(f"{indent}{target} = static_cast<float>({number});")
+                return
             out.append(f"{indent}if (!{node}->{_CODEC_GETTER[arg]}(&{target})) {{")
             out.append(_fail(indent + "  ", f"{arg} 取值失败（类型不符 / 越界）"))
             out.append(f"{indent}}}")
@@ -793,6 +803,45 @@ def _emit_dispatch(schema: model.Schema) -> list[str]:
     return out
 
 
+def _struct_emit_order(schema: model.Schema) -> list[str]:
+    """结构体按依赖顺序输出：被别的结构体引用的先输出。
+
+    为什么不能按名字排序：schema_rev 6 的 DeviceInfo 有 list<Display> 字段，
+    而 "DeviceInfo" < "Display"，按名字排序会先定义 DeviceInfo、后定义 Display，
+    生成的 C++ 在 DeviceInfo 处看到未声明的 Display（Dart/Go 不在乎顺序，C++ 在乎）。
+    """
+    deps: dict[str, set[str]] = {}
+    for name, struct in schema.structs.items():
+        refs: set[str] = set()
+        for field in struct.fields:
+            kind, arg = model.parse_type(field.type)
+            if kind == "struct":
+                refs.add(arg)
+            elif kind == "list":
+                inner_kind, inner_arg = model.parse_type(arg)
+                if inner_kind == "struct":
+                    refs.add(inner_arg)
+        deps[name] = refs
+    order: list[str] = []
+    done: set[str] = set()
+
+    def visit(name: str, stack: set[str]) -> None:
+        if name in done:
+            return
+        if name in stack:
+            raise model.SchemaError(model.PROTOCOL_REL, f"struct.{name}", "结构体引用成环，无法按依赖排序")
+        stack.add(name)
+        for ref in sorted(deps.get(name, ())):
+            visit(ref, stack)
+        stack.discard(name)
+        done.add(name)
+        order.append(name)
+
+    for name in sorted(deps):
+        visit(name, set())
+    return order
+
+
 def emit_codec(schema: model.Schema) -> str:
     """protocol_codec_gen.hpp：结构体 + 消息的 JSON 编解码，不含信封。"""
     out = _preamble(
@@ -828,6 +877,13 @@ def emit_codec(schema: model.Schema) -> str:
     out.append("//   * 可选字段缺键或为 null -> 默认值（Go 的 omitempty 会让空 string 整键消失，")
     out.append("//     所以「缺键 == 默认值」是互通的必要条件）；")
     out.append("//   * 类型不符 / 数值越界 / 未知枚举值 -> 失败，绝不静默取 0。")
+    out.append("")
+    # 结构体按名字排序生成，前面的结构体可能引用后面的（DeviceInfo 引用 Display）。
+    # 先给所有结构体编解码一个前向声明，否则生成的 TU 里 EncodeDisplay 还没声明就被调用。
+    out.append("// 结构体编解码的前向声明（结构体按名字排序，前向引用必须有声明）。")
+    for struct_name in sorted(schema.structs):
+        out.append(f"inline Status Decode{struct_name}(const json::Value& node, {struct_name}* out);")
+        out.append(f"inline json::Value Encode{struct_name}(const {struct_name}& value);")
     out.append("")
     out += _emit_struct_codec(schema)
     out += _emit_message_codec(schema)
