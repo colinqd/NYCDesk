@@ -335,7 +335,11 @@ Windows 上 `chmod` 只影响只读位，实际保护靠 `%PROGRAMDATA%` 的 ACL
   Go 侧参考实现 + Windows 原生验签原语（FFI v1.11，见 §5）+ 跨语言对拍向量；
   **Dart/Android 的调用点与降级路径**还没接。
 - **网络更新 manifest**：v1 不上（§9）。
-- **`devcert` 与 `pin_store` 的语义迁移**：钉中间 CA 而不是叶子，属 W1.5。
+- **`pin_store` 的生产接线**：`native/common/src/crypto/pin_store.cpp` 至今只有单测调用方
+  （TOFU 首次信任流程尚未接到会话层），这件事仍属 W1.5。
+  （`devcert` 与三端 TLS 校验点的"钉中间 CA 而不是叶子"已由 D-053 落地：
+  Go `secure.IssuingCA`、Android `TlsPin.issuerOf`、Windows `PeerPinSubject::kIssuerCA`，
+  见 `docs/endpoint-config.md` §1.1。）
 - **`endpointconfig.ResolveAt` 的返回值改造**：本轮不把 `pinmanifest` 塞进解析路径，
   只在读盘层提供 `Store.Load`；接线由 W1.5 做，避免两处同时改同一批调用点。
 
