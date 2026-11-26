@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,152 @@ namespace nycdesk {
 namespace media {
 namespace win {
 namespace {
+
+// ---------------------------------------------------------------------------
+// 注入诊断（默认关闭，NYCDESK_INPUT_DIAG=1 打开）
+// ---------------------------------------------------------------------------
+// 为什么需要：SendInput 的返回值只说明「这批 INPUT 被系统收下了」，不说明它落到了
+// 用户眼前的桌面上。实测里出现过「applied 计数在涨、光标一动不动、目标窗口一个字符
+// 没收到」——返回 Ok 却什么也没发生。返回值本身分不出是哪一种原因，只能把注入那一刻
+// 的现场一起记下来，否则只能停在「未定论」：
+//   * 返回值 + GetLastError：0 = 被拒（UIPI / 输入被阻塞），非 0 = 事件已入队；
+//   * 前台窗口 hwnd/pid/标题：事件去了哪个窗口（Unicode/扫描码注入走的是**焦点**窗口）；
+//   * 焦点窗口 hwnd：前台窗口把焦点给了哪个子控件；
+//   * 光标位置前后：鼠标事件到底有没有落到桌面上；
+//   * 线程所在桌面 vs 当前输入桌面：两者不一致时 SendInput 会成功，但事件落在看不见的桌面。
+// 这五项缺一项就分不清「前台不对 / 桌面不对 / 被拒」，所以一次打全。
+// 开关走环境变量而不是命令行参数：这条日志每次注入一行，接进 CLI 会变成产品接口的一部分，
+// 而它只是排障用的临时观测点。
+constexpr int kDiagTitleBytes = 256;
+constexpr int kDiagClassBytes = 128;
+constexpr int kDiagDesktopBytes = 128;
+
+bool DiagEnabled() noexcept {
+  static const bool enabled = [] {
+    char value[32] = "";
+    const DWORD length = ::GetEnvironmentVariableA("NYCDESK_INPUT_DIAG", value,
+                                                  static_cast<DWORD>(sizeof(value)));
+    return length > 0 && value[0] != '\0' && value[0] != '0';
+  }();
+  return enabled;
+}
+
+void WideToUtf8(const wchar_t* wide, char* out, int out_size) noexcept {
+  if (out == nullptr || out_size <= 0) {
+    return;
+  }
+  out[0] = '\0';
+  if (wide == nullptr) {
+    return;
+  }
+  const int written = ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, out_size, nullptr, nullptr);
+  if (written <= 0) {
+    out[0] = '\0';
+  }
+}
+
+// 窗口工作站与桌面都是「用户对象」，取名字的 API 是同一个；但 HWINSTA/HDESK 是两个不同的
+// 句柄类型，所以这里收 HANDLE，调用点各自 reinterpret_cast。
+void CopyUserObjectName(HANDLE object, char* out, int out_size) noexcept {
+  if (out == nullptr || out_size <= 0) {
+    return;
+  }
+  out[0] = '\0';
+  if (object == nullptr) {
+    return;
+  }
+  wchar_t wide[128] = L"";
+  DWORD needed = 0;
+  if (!::GetUserObjectInformationW(object, UOI_NAME, wide, sizeof(wide), &needed)) {
+    return;
+  }
+  WideToUtf8(wide, out, out_size);
+}
+
+// 一条 INPUT 的摘要：鼠标看 dx/dy/flags，键盘看 vk/scan/flags，文本注入会一次带很多条，
+// 所以只摘第一条 + count，够分辨「这是哪一次注入」。
+void DescribeInput(const INPUT* inputs, UINT count, char* out, int out_size) noexcept {
+  if (out == nullptr || out_size <= 0) {
+    return;
+  }
+  if (inputs == nullptr || count == 0) {
+    std::snprintf(out, static_cast<std::size_t>(out_size), "none");
+    return;
+  }
+  const INPUT& first = inputs[0];
+  if (first.type == INPUT_MOUSE) {
+    std::snprintf(out, static_cast<std::size_t>(out_size), "mouse flags=0x%lX dx=%ld dy=%ld",
+                  first.mi.dwFlags, first.mi.dx, first.mi.dy);
+  } else if (first.type == INPUT_KEYBOARD) {
+    std::snprintf(out, static_cast<std::size_t>(out_size), "key vk=0x%X scan=0x%X flags=0x%lX",
+                  first.ki.wVk, first.ki.wScan, first.ki.dwFlags);
+  } else {
+    std::snprintf(out, static_cast<std::size_t>(out_size), "type=%lu", first.type);
+  }
+}
+
+// 每次注入一行。线程桌面不会变，只在第一次打一条 banner；输入桌面会随锁屏/切换变化，
+// 所以每行都打——「锁屏导致注入落在 Winlogon 桌面」正是要靠它抓的。
+void LogInjection(const POINT& cursor_before, const INPUT* inputs, UINT count, UINT returned,
+                  DWORD last_error) noexcept {
+  POINT cursor_after{};
+  ::GetCursorPos(&cursor_after);
+
+  const HWND foreground = ::GetForegroundWindow();
+  DWORD foreground_pid = 0;
+  char title[kDiagTitleBytes] = "";
+  char klass[kDiagClassBytes] = "";
+  HWND focus = nullptr;
+  if (foreground != nullptr) {
+    ::GetWindowThreadProcessId(foreground, &foreground_pid);
+    wchar_t wide[128] = L"";
+    if (::GetWindowTextW(foreground, wide, 128) > 0) {
+      WideToUtf8(wide, title, kDiagTitleBytes);
+    }
+    if (::GetClassNameW(foreground, wide, 128) > 0) {
+      WideToUtf8(wide, klass, kDiagClassBytes);
+    }
+    GUITHREADINFO info{};
+    info.cbSize = sizeof(info);
+    if (::GetGUIThreadInfo(0, &info)) {
+      focus = info.hwndFocus;
+    }
+  }
+
+  static bool banner_printed = false;
+  if (!banner_printed) {
+    banner_printed = true;
+    char station[kDiagDesktopBytes] = "";
+    char desktop[kDiagDesktopBytes] = "";
+    CopyUserObjectName(reinterpret_cast<HANDLE>(::GetProcessWindowStation()), station,
+                     kDiagDesktopBytes);
+    CopyUserObjectName(reinterpret_cast<HANDLE>(::GetThreadDesktop(::GetCurrentThreadId())),
+                     desktop, kDiagDesktopBytes);
+    DWORD session = 0;
+    ::ProcessIdToSessionId(::GetCurrentProcessId(), &session);
+    std::fprintf(stderr, "input_diag enabled station=\"%s\" desktop=\"%s\" session=%lu pid=%lu\n",
+                 station, desktop, session, ::GetCurrentProcessId());
+  }
+
+  char input_desktop[kDiagDesktopBytes] = "";
+  const HDESK opened = ::OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+  if (opened != nullptr) {
+    CopyUserObjectName(reinterpret_cast<HANDLE>(opened), input_desktop, kDiagDesktopBytes);
+    ::CloseDesktop(opened);
+  } else {
+    std::snprintf(input_desktop, sizeof(input_desktop), "<open_failed err=%lu>", ::GetLastError());
+  }
+
+  char event[192] = "";
+  DescribeInput(inputs, count, event, sizeof(event));
+
+  std::fprintf(stderr,
+               "input_diag ev=%s count=%u ret=%u err=%lu fg=%p fg_pid=%lu fg_class=\"%s\" "
+               "fg_title=\"%s\" focus=%p cursor=%ld,%ld->%ld,%ld input_desktop=\"%s\"\n",
+               event, count, returned, last_error, static_cast<void*>(foreground), foreground_pid,
+               klass, title, static_cast<void*>(focus), cursor_before.x, cursor_before.y,
+               cursor_after.x, cursor_after.y, input_desktop);
+}
 
 // 相对位移的边界：LONG 范围内都能塞下，但超过 ±32767 的「一帧位移」一定是上层算错了
 // （正常鼠标一帧最多几十像素），夹住而不是原样注入，避免光标瞬间飞出屏幕。
@@ -86,7 +233,18 @@ Status WinInput::Send(const INPUT* inputs, UINT count) noexcept {
   if (inputs == nullptr || count == 0) {
     return Status::InvalidArgument;
   }
+  // 诊断关闭时只多一次静态 bool 判断：这条路径是输入热路径，不能为了日志改变行为。
+  const bool diag = DiagEnabled();
+  POINT cursor_before{};
+  if (diag) {
+    ::GetCursorPos(&cursor_before);
+    // SendInput 成功时不写 GetLastError，先清零才能把「被拒」和「上一条调用的旧错误」分开。
+    ::SetLastError(ERROR_SUCCESS);
+  }
   const UINT sent = ::SendInput(count, const_cast<INPUT*>(inputs), sizeof(INPUT));
+  if (diag) {
+    LogInjection(cursor_before, inputs, count, sent, ::GetLastError());
+  }
   if (sent != count) {
     return Status::IoError;
   }
