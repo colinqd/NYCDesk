@@ -49,6 +49,13 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     # 2026-11-26 P0-9：65 份逐字节相同的文件（运行时临时生成，不入库）必须计入重复体积。
     # 旧实现把「出现 >64 次的窗口」整段跳过，于是**重复得越多越安全**。
     ("dup", "massive_copy_65x.cpp"),
+    # 2026-11-26 口径修正：绝对上限随规模推导。两条场景（缩比后走同一条代码路径）+ 三个边界。
+    # 少检一条就意味着「地板/比例/覆盖」有一环断了，所以逐条登记，不让总数自动缩水。
+    ("dup", "dup_cap_proportional_high_volume_low_ratio"),
+    ("dup", "dup_cap_proportional_over_ratio"),
+    ("dup", "dup_cap_floor_applies"),
+    ("dup", "dup_cap_ratio_applies"),
+    ("dup", "dup_cap_explicit_override_wins"),
     ("boundary", "boundary_cross.cpp"),
     ("boundary", "boundary_logic.cpp"),
     ("boundary", "boundary_profile_derived.cpp"),
@@ -102,9 +109,12 @@ def _summarise(name: str, payload: dict | None, stdout: str) -> str:
     if payload is None:
         return (stdout.strip().splitlines() or ["(无输出)"])[0][:200]
     if name == "dup":
+        headroom = payload.get("abs_headroom")
         return (
             f"ratio={payload.get('ratio')} threshold={payload.get('threshold')} "
             f"files={payload.get('files')} tokens={payload.get('dup_tokens')}/{payload.get('total_tokens')} "
+            f"cap={payload.get('abs_cap')}({payload.get('abs_cap_mode')}) "
+            f"headroom={headroom if headroom is not None else 'n/a'} "
             f"blocks={len(payload.get('matches', []))}"
         )
     if name == "boundary":
