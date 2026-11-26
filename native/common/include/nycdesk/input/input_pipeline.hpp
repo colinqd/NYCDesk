@@ -56,6 +56,9 @@ struct InputStats {
   // 文本注入被后端拒绝（平台不支持 / 非法 UTF-8 / 超长）。与 rejected 分开，
   // 因为「文本无法注入」通常是平台能力缺失，而不是对端发了畸形包，诊断含义不同。
   std::uint64_t text_rejected{};
+  // 对端报了本机不存在的 display_id、已回退主屏的次数。独立计数是为了让
+  // 「对端屏表与本机不一致」这类配置错误可观测；日志只打第一条，不刷屏。
+  std::uint64_t display_fallback{};
 };
 
 enum class ReleaseReason : std::uint8_t {
@@ -107,6 +110,8 @@ class InputPipeline {
   bool has_pending_move_{false};
   std::uint64_t pending_tick_us_{0};
   protocol::Input pending_move_{};
+  // 「未知屏回退」的日志只打一次：对端持续发同一个错 id 时，每条都打会把日志淹掉。
+  bool logged_display_fallback_{false};
 
   std::uint64_t last_event_us_{0};
 };

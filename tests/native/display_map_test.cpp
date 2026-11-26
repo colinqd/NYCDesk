@@ -9,6 +9,7 @@
 
 #include "mini_test.hpp"
 #include "nycdesk/common/display_map.hpp"
+#include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/media/interfaces.hpp"
 
 namespace {
@@ -47,8 +48,13 @@ class MockInputBackend final : public nycdesk::media::InputBackend {
  public:
   explicit MockInputBackend(const DisplayMap& map) : map_(map) {}
 
-  Status MouseAbsolute(NormPoint point) override {
-    last_point_ = map_.ToSendInputNorm(point.u, point.v);
+  Status MouseAbsolute(NormPoint point, std::uint32_t display_id) override {
+    last_display_id_ = display_id;
+    const DisplayInfo* target = map_.Find(display_id);
+    if (target == nullptr) {
+      return Status::NotFound;  // 未知屏由策略层回退主屏，映射层不替它猜
+    }
+    last_point_ = map_.ToSendInputAbsolute(map_.ToPhysical(*target, point));
     ++absolute_calls_;
     return Status::Ok;
   }
@@ -86,6 +92,7 @@ class MockInputBackend final : public nycdesk::media::InputBackend {
   nycdesk::Modifiers last_modifiers_{};
   bool released_{false};
   int absolute_calls_{0};
+  std::uint32_t last_display_id_{0};
 
  private:
   const DisplayMap& map_;
@@ -99,9 +106,9 @@ TEST(display_map_single_primary_is_selected) {
   CHECK_EQ(map.size(), static_cast<std::size_t>(1));
   CHECK(map.selected() != nullptr);
   CHECK_EQ(map.selected()->id, static_cast<std::uint32_t>(7));
-  CHECK_EQ(map.ToPhysical(0.0f, 0.0f).x, 0);
-  CHECK_EQ(map.ToPhysical(1.0f, 1.0f).x, 1919);
-  CHECK_EQ(map.ToPhysical(1.0f, 1.0f).y, 1079);
+  CHECK_EQ(map.ToPhysical(NormPoint{0.0f, 0.0f}).x, 0);
+  CHECK_EQ(map.ToPhysical(NormPoint{1.0f, 1.0f}).x, 1919);
+  CHECK_EQ(map.ToPhysical(NormPoint{1.0f, 1.0f}).y, 1079);
 }
 
 TEST(display_map_negative_coordinate_secondary) {
@@ -109,15 +116,15 @@ TEST(display_map_negative_coordinate_secondary) {
   CHECK_EQ(map.SetDisplays(TwoScreenLayout()), Status::Ok);
   CHECK_EQ(map.SelectDisplay(2), Status::Ok);
 
-  const AbsPoint top_left = map.ToPhysical(0.0f, 0.0f);
+  const AbsPoint top_left = map.ToPhysical(NormPoint{0.0f, 0.0f});
   CHECK_EQ(top_left.x, -1920);
   CHECK_EQ(top_left.y, 0);
 
-  const AbsPoint bottom_right = map.ToPhysical(1.0f, 1.0f);
+  const AbsPoint bottom_right = map.ToPhysical(NormPoint{1.0f, 1.0f});
   CHECK_EQ(bottom_right.x, -1);  // -1920 + 1919
   CHECK_EQ(bottom_right.y, 1079);
 
-  const AbsPoint middle = map.ToPhysical(0.5f, 0.5f);
+  const AbsPoint middle = map.ToPhysical(NormPoint{0.5f, 0.5f});
   CHECK_EQ(middle.x, -960 + 0);
   CHECK(middle.x < 0);
 }
@@ -161,31 +168,99 @@ TEST(display_map_mixed_dpi_relative_scaling) {
   CHECK_EQ(delta.dx, 150);  // 非法 speed 回落 1.0，但 scale 仍然是 150%
 }
 
-TEST(display_map_send_input_norm_covers_full_range) {
+TEST(display_map_send_input_absolute_covers_full_range) {
   DisplayMap map;
   CHECK_EQ(map.SetDisplays({MakeDisplay(1, 0, 0, 1920, 1080, 1.0f, true)}), Status::Ok);
+  const DisplayInfo* display = map.Find(0);
+  CHECK(display != nullptr);
 
-  const NormPoint origin = map.ToSendInputNorm(0.0f, 0.0f);
+  // 屏内两端 → 虚拟桌面两端。像素先落位再归一，所以中间值不是 32768 而是 32785
+  // （1920 宽屏的 0.5 在像素 960，960/1919 ≈ 0.50026）。
+  const NormPoint origin = map.ToSendInputAbsolute(map.ToPhysical(*display, NormPoint{0.0f, 0.0f}));
   CHECK_NEAR(origin.u, 0.0, 1e-3);
   CHECK_NEAR(origin.v, 0.0, 1e-3);
 
-  const NormPoint corner = map.ToSendInputNorm(1.0f, 1.0f);
+  const NormPoint corner = map.ToSendInputAbsolute(map.ToPhysical(*display, NormPoint{1.0f, 1.0f}));
   CHECK_NEAR(corner.u, 65535.0, 1e-3);
   CHECK_NEAR(corner.v, 65535.0, 1e-3);
 
-  const NormPoint middle = map.ToSendInputNorm(0.5f, 0.5f);
-  CHECK_NEAR(middle.u, 32768.0, 1.0);
+  const NormPoint middle = map.ToSendInputAbsolute(map.ToPhysical(*display, NormPoint{0.5f, 0.5f}));
+  CHECK_NEAR(middle.u, 32785.0, 1.0);
 }
 
-TEST(display_map_send_input_norm_clamps_out_of_range) {
+TEST(display_map_clamps_out_of_range_to_screen_edge) {
   DisplayMap map;
   CHECK_EQ(map.SetDisplays({MakeDisplay(1, 0, 0, 1920, 1080, 1.0f, true)}), Status::Ok);
-  const NormPoint negative = map.ToSendInputNorm(-5.0f, -0.001f);
-  CHECK_NEAR(negative.u, 0.0, 1e-3);
-  CHECK_NEAR(negative.v, 0.0, 1e-3);
-  const NormPoint overflow = map.ToSendInputNorm(9.0f, 1.5f);
-  CHECK_NEAR(overflow.u, 65535.0, 1e-3);
-  CHECK_NEAR(overflow.v, 65535.0, 1e-3);
+  const DisplayInfo* display = map.Find(1);
+  CHECK(display != nullptr);
+
+  // 越界归一值夹到该屏边缘，不丢事件：左侧屏的 (-5,-0.001) 必须落在左上角像素。
+  const AbsPoint negative = map.ToPhysical(*display, NormPoint{-5.0f, -0.001f});
+  CHECK_EQ(negative.x, 0);
+  CHECK_EQ(negative.y, 0);
+  const AbsPoint overflow = map.ToPhysical(*display, NormPoint{9.0f, 1.5f});
+  CHECK_EQ(overflow.x, 1919);
+  CHECK_EQ(overflow.y, 1079);
+
+  const NormPoint absolute = map.ToSendInputAbsolute(overflow);
+  CHECK_NEAR(absolute.u, 65535.0, 1e-3);
+  CHECK_NEAR(absolute.v, 65535.0, 1e-3);
+}
+
+// 任务书验收：两块屏，第二块在 (1920,0) 且 DPI 150%。
+// 归一 (0.5,0.5) 必须落在**第二块屏**中心（2880,540），而不是虚拟桌面中心（1920,540）。
+// 旧实现把归一坐标摊到整块虚拟桌面，恰好给出 1920 —— 这就是「选第 2 块屏却点到第 1 块」。
+TEST(display_map_second_screen_center_not_virtual_center) {
+  DisplayMap map;
+  CHECK_EQ(map.SetDisplays({MakeDisplay(1, 0, 0, 1920, 1080, 1.0f, true),
+                            MakeDisplay(2, 1920, 0, 1920, 1080, 1.5f, false)}),
+           Status::Ok);
+  const DisplayInfo* second = map.Find(2);
+  CHECK(second != nullptr);
+
+  const AbsPoint center = map.ToPhysical(*second, NormPoint{0.5f, 0.5f});
+  CHECK_EQ(center.x, 2880);  // 1920 + 960
+  CHECK_EQ(center.y, 540);
+
+  const Rect bounds = map.VirtualBounds();
+  CHECK_EQ(bounds.x, 0);
+  CHECK_EQ(bounds.w, static_cast<std::uint32_t>(3840));
+  const int virtual_center = bounds.x + static_cast<int>(bounds.w / 2);
+  CHECK_EQ(virtual_center, 1920);  // 旧实现的落点
+  CHECK(center.x != virtual_center);
+
+  // DPI 参与的是相对位移（灵敏度），不是绝对映射：150% 屏上 +100 物理像素 → 150 逻辑像素。
+  CHECK_EQ(map.SelectDisplay(2), Status::Ok);
+  CHECK_EQ(map.ScaleRelative(100, 0, 1.0f).dx, 150);
+}
+
+// 负坐标屏（左侧副屏 x=-1920）：绝对映射必须落在负像素，转 SendInput 时再减虚拟原点。
+TEST(display_map_negative_screen_absolute_mapping) {
+  DisplayMap map;
+  CHECK_EQ(map.SetDisplays(TwoScreenLayout()), Status::Ok);
+  const DisplayInfo* left = map.Find(2);
+  CHECK(left != nullptr);
+
+  const AbsPoint center = map.ToPhysical(*left, NormPoint{0.5f, 0.5f});
+  CHECK_EQ(center.x, -960);  // -1920 + 960
+  CHECK_EQ(center.y, 540);
+
+  // 虚拟桌面 [-1920,1920)：像素 -960 在 1/4 处 → 约 16388/65535，不是 0（也不是负数）。
+  const NormPoint absolute = map.ToSendInputAbsolute(center);
+  CHECK_NEAR(absolute.u, 16388.0, 1.0);
+  CHECK_NEAR(absolute.v, 32798.0, 1.0);
+}
+
+TEST(display_map_find_resolves_primary_alias_and_unknown) {
+  DisplayMap map;
+  CHECK_EQ(map.SetDisplays(TwoScreenLayout()), Status::Ok);
+  CHECK(map.Find(0) != nullptr);
+  CHECK_EQ(map.Find(0)->id, static_cast<std::uint32_t>(1));  // 0 = 主屏别名
+  CHECK_EQ(map.Find(1)->id, static_cast<std::uint32_t>(1));
+  CHECK_EQ(map.Find(2)->id, static_cast<std::uint32_t>(2));
+  CHECK_EQ(map.Find(3), nullptr);  // 未知 id 明确返回 nullptr，由策略层决定回退
+  CHECK_EQ(map.SelectDisplay(0), Status::Ok);  // 0 也能选中主屏
+  CHECK_EQ(map.selected()->id, static_cast<std::uint32_t>(1));
 }
 
 TEST(display_map_select_unknown_display_is_not_found) {
@@ -246,7 +321,7 @@ TEST(display_map_virtual_bounds_covers_negative_and_positive) {
 TEST(display_map_empty_state_is_safe) {
   DisplayMap map;
   CHECK_EQ(map.selected(), nullptr);
-  const AbsPoint point = map.ToPhysical(0.5f, 0.5f);
+  const AbsPoint point = map.ToPhysical(NormPoint{0.5f, 0.5f});
   CHECK_EQ(point.x, 0);
   const Rect bounds = map.VirtualBounds();
   CHECK_EQ(bounds.w, static_cast<std::uint32_t>(0));
@@ -259,7 +334,7 @@ TEST(display_map_mock_input_backend_uses_frozen_interface) {
   CHECK_EQ(map.SetDisplays({MakeDisplay(1, 0, 0, 1920, 1080, 1.0f, true)}), Status::Ok);
   MockInputBackend backend(map);
 
-  CHECK_EQ(backend.MouseAbsolute(NormPoint{1.0f, 0.0f}), Status::Ok);
+  CHECK_EQ(backend.MouseAbsolute(NormPoint{1.0f, 0.0f}, 0), Status::Ok);
   CHECK_EQ(backend.absolute_calls_, 1);
   CHECK_NEAR(backend.last_point_.u, 65535.0, 1e-3);
   CHECK_NEAR(backend.last_point_.v, 0.0, 1e-3);
@@ -337,4 +412,40 @@ TEST(display_map_relative_remainder_resets_on_display_switch) {
     total += map.ScaleRelative(1, 1, 1.0f).dx;
   }
   CHECK_EQ(total, 4);
+}
+
+// ---------------------------------------------------------------------------
+// 屏表 → 协议结构（注册上报）
+//
+// 覆盖三种枚举结果：0 块（无桌面/枚举失败）、1 块、2 块且第二块在负坐标。
+// 这一层是「协议结构只在 common 拼装」的落点：平台层只交 DisplayInfo，不碰 protocol::Display。
+// ---------------------------------------------------------------------------
+
+TEST(display_wire_empty_enumeration_maps_to_empty_list) {
+  const std::vector<nycdesk::protocol::Display> wire = nycdesk::ToProtocolDisplays({});
+  CHECK_EQ(wire.size(), static_cast<std::size_t>(0));
+}
+
+TEST(display_wire_single_screen_keeps_id_and_geometry) {
+  const std::vector<nycdesk::protocol::Display> wire =
+      nycdesk::ToProtocolDisplays({MakeDisplay(1, 0, 0, 2560, 1440, 1.5f, true)});
+  CHECK_EQ(wire.size(), static_cast<std::size_t>(1));
+  CHECK_EQ(wire[0].id, static_cast<std::uint32_t>(1));
+  CHECK_EQ(wire[0].x, 0);
+  CHECK_EQ(wire[0].y, 0);
+  CHECK_EQ(wire[0].width, static_cast<std::uint32_t>(2560));
+  CHECK_EQ(wire[0].height, static_cast<std::uint32_t>(1440));
+  CHECK_NEAR(wire[0].scale, 1.5, 1e-6);
+}
+
+TEST(display_wire_two_screens_keep_negative_offset_and_order) {
+  const std::vector<nycdesk::protocol::Display> wire = nycdesk::ToProtocolDisplays(TwoScreenLayout());
+  CHECK_EQ(wire.size(), static_cast<std::size_t>(2));
+  // 顺序原样保留：主屏在前，副屏在后（平台已按「主屏优先 + x + y」排好）。
+  CHECK_EQ(wire[0].id, static_cast<std::uint32_t>(1));
+  CHECK_EQ(wire[0].x, 0);
+  CHECK_EQ(wire[1].id, static_cast<std::uint32_t>(2));
+  CHECK_EQ(wire[1].x, -1920);  // 负坐标必须原样上报，不能夹成 0
+  CHECK_EQ(wire[1].width, static_cast<std::uint32_t>(1920));
+  CHECK_NEAR(wire[1].scale, 1.25, 1e-6);
 }

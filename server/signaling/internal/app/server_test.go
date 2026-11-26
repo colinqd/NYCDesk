@@ -22,6 +22,36 @@ import (
 // 用例
 // ---------------------------------------------------------------------------
 
+// schema_rev 6：注册时上报的屏表必须原样出现在 lookup_reply 里，主控端才能选屏。
+func TestLookupReplyCarriesDisplays(t *testing.T) {
+	addr, _ := harness.StartServer(t, nil)
+	host := harness.Dial(t, addr)
+	client := harness.Dial(t, addr)
+
+	request := harness.RegisterRequest("dev-displays")
+	request.Displays = []protocol.Display{
+		{ID: 1, X: 0, Y: 0, Width: 2560, Height: 1440, Scale: 1.5},
+		{ID: 2, X: -1920, Y: 0, Width: 1920, Height: 1080, Scale: 1},
+	}
+	host.Send(protocol.MsgSignalingRegister, request)
+	registerEnvelope := host.Recv()
+	reply := harness.Decode[protocol.SignalingRegisterReply](t, registerEnvelope)
+
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: reply.PairCode})
+	lookupEnvelope := client.Recv()
+	harness.AssertWireKeys(t, lookupEnvelope, &protocol.SignalingLookupReply{})
+	lookup := harness.Decode[protocol.SignalingLookupReply](t, lookupEnvelope)
+	if len(lookup.Device.Displays) != 2 {
+		t.Fatalf("lookup_reply 应带回 2 块屏，实际 %d", len(lookup.Device.Displays))
+	}
+	if lookup.Device.Displays[1].X != -1920 {
+		t.Fatalf("负坐标屏的 x 丢失：%d", lookup.Device.Displays[1].X)
+	}
+	if lookup.Device.Displays[0].Scale != 1.5 {
+		t.Fatalf("scale 丢失：%v", lookup.Device.Displays[0].Scale)
+	}
+}
+
 func TestServerFullSignalingFlow(t *testing.T) {
 	addr, _ := harness.StartServer(t, nil)
 	host := harness.Dial(t, addr)

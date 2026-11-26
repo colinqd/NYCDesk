@@ -37,7 +37,7 @@ std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
 // 有了它，InputPipeline 的统计仍然可观测，E2E 脚本也能断言策略层确实跑了。
 class NullInputBackend final : public media::InputBackend {
  public:
-  Status MouseAbsolute(NormPoint /*point*/) override { return Status::Ok; }
+  Status MouseAbsolute(NormPoint /*point*/, std::uint32_t /*display_id*/) override { return Status::Ok; }
   Status MouseRelative(RelDelta /*delta*/) override { return Status::Ok; }
   Status MouseButton(protocol::MouseButton /*button*/, bool /*down*/) override { return Status::Ok; }
   Status MouseWheel(std::int16_t /*delta*/) override { return Status::Ok; }

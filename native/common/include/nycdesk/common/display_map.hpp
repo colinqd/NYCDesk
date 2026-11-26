@@ -47,13 +47,27 @@ class DisplayMap {
   Status SetDisplays(std::vector<DisplayInfo> displays);
 
   // 只切换当前显示器，不重建布局（热切换路径）。
+  // id 0 是「主屏」别名（协议 display_id 的 0），与表内主屏那项的 id 等价：
+  // 平台层分配的 id 从 1 起，0 从来不是真实 id，但 wire 上 0 表示主屏。
   Status SelectDisplay(std::uint32_t id);
 
-  // 归一化坐标（画面内位置）→ 当前显示器的物理像素坐标。
-  AbsPoint ToPhysical(float u, float v) const;
+  // 按 id 解析显示器：0 → 主屏，其余按表内 id 精确匹配。
+  // 找不到返回 nullptr，由调用方决定是否回退 —— 映射层不替调用方吞掉
+  // 「对端报了不存在的屏」这个事实，否则错位会被静默修好而无从观测。
+  const DisplayInfo* Find(std::uint32_t id) const noexcept;
 
-  // 归一化坐标 → SendInput 绝对坐标（0..65535）。
-  NormPoint ToSendInputNorm(float u, float v) const;
+  // 归一化坐标 → **指定显示器**内的物理像素坐标。
+  // 多屏注入的入口：同一对 (0.5,0.5) 在 1 块屏和 2 块屏上落点不同，
+  // 只有先确定目标屏，归一坐标才有意义。
+  AbsPoint ToPhysical(const DisplayInfo& display, NormPoint point) const noexcept;
+
+  // 归一化坐标 → 当前选中显示器的物理像素坐标。
+  AbsPoint ToPhysical(NormPoint point) const noexcept;
+
+  // 物理像素 → SendInput 绝对坐标（0..65535）。
+  // 为什么按**虚拟桌面**归一：SendInput 带 MOUSEEVENTF_VIRTUALDESK 时 0..65535 映射
+  // 的是整块虚拟桌面，按单屏归一会让副屏上的坐标被系统解释到主屏去。
+  NormPoint ToSendInputAbsolute(AbsPoint point) const noexcept;
 
   // 相对位移按当前显示器 scale 归一到 96dpi（speed 是灵敏度系数，1.0 = 不变）。
   //

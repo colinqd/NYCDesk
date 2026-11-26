@@ -322,7 +322,10 @@ class WinInput final : public InputBackend {
   WinInput(const WinInput&) = delete;
   WinInput& operator=(const WinInput&) = delete;
 
-  Status MouseAbsolute(NormPoint point) override;
+  // display_id 与协议 session.input.display_id 同口径：0 = 主屏，其余取屏表里的 id。
+  // 表里没有这块屏时返回 NotFound —— 回退主屏的策略在 common/input_pipeline，
+  // 平台层不替策略层做决定（否则计数与日志会散落在两个层里）。
+  Status MouseAbsolute(NormPoint point, std::uint32_t display_id) override;
   Status MouseRelative(RelDelta delta) override;
   // ⚠ 参数类型必须写成 protocol::MouseButton：成员函数名本身就叫 MouseButton，
   // 类作用域里的名字会**遮蔽**外层的同名类型，不限定就会得到 C2061「标识符未定义」。
@@ -338,6 +341,13 @@ class WinInput final : public InputBackend {
  private:
   Status Send(const INPUT* inputs, UINT count) noexcept;
   Status SyncModifier(bool want, bool* held, WORD virtual_key) noexcept;
+
+  // 屏表只缓存，不每帧枚举：注入是热路径，EnumDisplayMonitors 每次都要走一遍
+  // 显示驱动。刷新时机是「命中失败（可能是刚插上的屏）」或「缓存超过 2 秒」。
+  // 坐标数学全部在 common 的 DisplayMap 里（本层只做 OS 调用与注入）。
+  void RefreshDisplays();
+  DisplayMap display_map_;
+  std::uint64_t displays_refreshed_at_ms_{0};
 
   // 只记录**我们自己按下去**的键：用户手按着的 Ctrl 不能被我们抬起。
   bool ctrl_held_{false};

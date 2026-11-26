@@ -99,7 +99,12 @@ class CaptureBackend {
 class InputBackend {
  public:
   virtual ~InputBackend() = default;
-  virtual Status MouseAbsolute(NormPoint point) = 0;
+  // point 是**目标屏内**的归一化位置（0..1），display_id 说明是哪一块屏。
+  // 为什么必须带屏标识：同一对 (0.5,0.5) 在单屏和双屏上指的是不同物理位置，
+  // 只给归一坐标时平台层只能猜——猜错就是「被控端选第 2 块屏、光标落到第 1 块屏」。
+  // display_id 与协议 session.input.display_id 同口径：0 = 主屏，其余为屏表里的 id。
+  // 默认值 0 只为兼容既有调用点（探针/测试夹具），产品路径一律显式传。
+  virtual Status MouseAbsolute(NormPoint point, std::uint32_t display_id = 0) = 0;
   virtual Status MouseRelative(RelDelta delta) = 0;
   virtual Status MouseButton(MouseButton button, bool down) = 0;
   virtual Status MouseWheel(std::int16_t delta) = 0;

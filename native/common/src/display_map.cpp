@@ -118,17 +118,37 @@ Status DisplayMap::SetDisplays(std::vector<DisplayInfo> displays) {
 }
 
 Status DisplayMap::SelectDisplay(std::uint32_t id) {
-  for (std::size_t index = 0; index < displays_.size(); ++index) {
-    if (displays_[index].id == id) {
-      selected_index_ = index;
-      has_selection_ = true;
-      // 换屏同样清余量（否则跨 DPI 切换会把上块屏的分数像素带过去）。
-      remainder_x_ = 0.0;
-      remainder_y_ = 0.0;
-      return Status::Ok;
+  const DisplayInfo* display = Find(id);
+  if (display == nullptr) {
+    return Status::NotFound;
+  }
+  selected_index_ = static_cast<std::size_t>(display - displays_.data());
+  has_selection_ = true;
+  // 换屏同样清余量（否则跨 DPI 切换会把上块屏的分数像素带过去）。
+  remainder_x_ = 0.0;
+  remainder_y_ = 0.0;
+  return Status::Ok;
+}
+
+const DisplayInfo* DisplayMap::Find(std::uint32_t id) const noexcept {
+  if (displays_.empty()) {
+    return nullptr;
+  }
+  // 0 是「主屏」别名：SetDisplays 保证表里恰好有一块 primary，所以这里不会落空。
+  if (id == 0) {
+    for (const DisplayInfo& display : displays_) {
+      if (display.primary) {
+        return &display;
+      }
+    }
+    return &displays_.front();
+  }
+  for (const DisplayInfo& display : displays_) {
+    if (display.id == id) {
+      return &display;
     }
   }
-  return Status::NotFound;
+  return nullptr;
 }
 
 const DisplayInfo* DisplayMap::selected() const {
@@ -138,25 +158,36 @@ const DisplayInfo* DisplayMap::selected() const {
   return &displays_[selected_index_];
 }
 
-AbsPoint DisplayMap::ToPhysical(float u, float v) const {
+AbsPoint DisplayMap::ToPhysical(const DisplayInfo& display, NormPoint point) const noexcept {
+  // 越界（对端归一值 <0 或 >1）夹到该屏边缘，不丢事件：丢一条 move 会让对端
+  // 以为光标还在原处，随后的点击就落到错的位置。
+  const float clamped_u = Clamp01(point.u);
+  const float clamped_v = Clamp01(point.v);
+  // 用 (width-1)：u=1.0 必须落在最后一个像素上，而不是屏幕外一格。
+  const double pixel_x = static_cast<double>(display.width - 1u) * static_cast<double>(clamped_u);
+  const double pixel_y = static_cast<double>(display.height - 1u) * static_cast<double>(clamped_v);
+  return AbsPoint{display.x + RoundToPixel(pixel_x), display.y + RoundToPixel(pixel_y)};
+}
+
+AbsPoint DisplayMap::ToPhysical(NormPoint point) const noexcept {
   const DisplayInfo* display = selected();
   if (display == nullptr) {
     return AbsPoint{};
   }
-  const float clamped_u = Clamp01(u);
-  const float clamped_v = Clamp01(v);
-  // 用 (width-1)：u=1.0 必须落在最后一个像素上，而不是屏幕外一格。
-  const double pixel_x = static_cast<double>(display->width - 1u) * static_cast<double>(clamped_u);
-  const double pixel_y = static_cast<double>(display->height - 1u) * static_cast<double>(clamped_v);
-  return AbsPoint{display->x + RoundToPixel(pixel_x), display->y + RoundToPixel(pixel_y)};
+  return ToPhysical(*display, point);
 }
 
-NormPoint DisplayMap::ToSendInputNorm(float u, float v) const {
-  const float clamped_u = Clamp01(u);
-  const float clamped_v = Clamp01(v);
+NormPoint DisplayMap::ToSendInputAbsolute(AbsPoint point) const noexcept {
+  const Rect bounds = VirtualBounds();
+  if (bounds.w <= 1 || bounds.h <= 1) {
+    return NormPoint{};
+  }
   const double max_norm = static_cast<double>(kSendInputMax);
-  return NormPoint{static_cast<float>(RoundToPixel(static_cast<double>(clamped_u) * max_norm)),
-                   static_cast<float>(RoundToPixel(static_cast<double>(clamped_v) * max_norm))};
+  // 先减虚拟原点再归一：副屏在左侧时 point.x 可以是负数，直接乘会得到负的绝对坐标。
+  const double offset_x = static_cast<double>(point.x) - static_cast<double>(bounds.x);
+  const double offset_y = static_cast<double>(point.y) - static_cast<double>(bounds.y);
+  return NormPoint{static_cast<float>(RoundToPixel(offset_x * max_norm / static_cast<double>(bounds.w - 1))),
+                   static_cast<float>(RoundToPixel(offset_y * max_norm / static_cast<double>(bounds.h - 1)))};
 }
 
 RelDelta DisplayMap::ScaleRelative(std::int32_t dx, std::int32_t dy, float speed) const {

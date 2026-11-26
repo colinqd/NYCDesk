@@ -1,10 +1,13 @@
 // 输入注入后端（SendInput）。纯执行层：不认识的按键组合一律拒绝，不做「猜意图」。
 //
 // 四个必须踩准的点（每一个都对应一种「远端鼠标乱跑/键盘卡键」的真实故障）：
-//   1. 绝对坐标必须走 **虚拟桌面** 归一化：SendInput 的 0..65535 是「整块虚拟桌面」的比例，
-//      不是主屏比例。副屏在主屏左侧时虚拟原点 x 为负 —— 忽略这一点，副屏上点击会整体偏移一个屏宽；
-//      所以 dx = round((px - virtual_left) * 65535 / (virtual_width - 1))，并且必须带
-//      MOUSEEVENTF_VIRTUALDESK，否则系统只按主屏解释 0..65535；
+//   1. 绝对坐标分两步：先按**目标屏**把归一坐标落到该屏的物理像素（屏矩形 + 该屏尺寸），
+//      再按**整块虚拟桌面**归一成 SendInput 的 0..65535。两步缺一不可：
+//      * 少了第一步，被控端选第 2 块屏、主控端点内容区中间，光标会落到第 1 块屏 ——
+//        因为归一坐标被摊到了整块虚拟桌面；
+//      * 少了第二步（或漏了 MOUSEEVENTF_VIRTUALDESK），系统只按主屏解释 0..65535，
+//        副屏在主屏左侧时虚拟原点为负，点击会整体偏移一个屏宽。
+//      坐标数学在 common 的 DisplayMap（ToPhysical / ToSendInputAbsolute），本层只调用；
 //   2. 相对位移不能归一化：那是「移动了多少」而不是「移到哪里」，带上 ABSOLUTE 就等于
 //      把鼠标瞬移到屏幕左上角再偏移几个像素；
 //   3. 键盘用扫描码（KEYEVENTF_SCANCODE）而不是虚拟键码：VK 在 AltGr/IME/键盘布局切换时
@@ -33,6 +36,10 @@ namespace {
 // 相对位移的边界：LONG 范围内都能塞下，但超过 ±32767 的「一帧位移」一定是上层算错了
 // （正常鼠标一帧最多几十像素），夹住而不是原样注入，避免光标瞬间飞出屏幕。
 constexpr std::int32_t kMaxRelativeDelta = 32767;
+
+// 屏表缓存时长。显示器布局几乎不变，但热插拔要能跟上；命中失败时还会立刻刷新一次，
+// 所以这个值只决定「布局变了但 id 没变」这种情形最多晚多久生效。
+constexpr std::uint64_t kDisplayRefreshIntervalMs = 2000;
 
 std::int32_t ClampDelta(std::int32_t value) noexcept {
   if (value > kMaxRelativeDelta) {
@@ -111,38 +118,72 @@ Status WinInput::SyncModifier(bool want, bool* held, WORD virtual_key) noexcept 
   return status;
 }
 
-Status WinInput::MouseAbsolute(NormPoint point) {
-  const int virtual_x = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
-  const int virtual_y = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
-  const int virtual_w = ::GetSystemMetrics(SM_CXVIRTUALSCREEN);
-  const int virtual_h = ::GetSystemMetrics(SM_CYVIRTUALSCREEN);
-  if (virtual_w <= 0 || virtual_h <= 0) {
-    return Status::Internal;
+void WinInput::RefreshDisplays() {
+  displays_refreshed_at_ms_ = ::GetTickCount64();
+  const std::vector<DisplayInfo> displays = ToDisplayInfos(EnumerateMonitors());
+
+  // 镜像（复制显示）下两块屏矩形完全相同，DisplayMap 会以「重叠」拒绝整张表。
+  // 先按矩形去重：镜像的两块屏像素完全一致，保留哪块都指向同一区域。
+  std::vector<DisplayInfo> unique;
+  unique.reserve(displays.size());
+  for (const DisplayInfo& display : displays) {
+    bool duplicate = false;
+    for (const DisplayInfo& kept : unique) {
+      if (kept.x == display.x && kept.y == display.y && kept.width == display.width &&
+          kept.height == display.height) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) {
+      unique.push_back(display);
+    }
+  }
+  if (!unique.empty() && display_map_.SetDisplays(unique) == Status::Ok) {
+    return;
   }
 
-  // 输入来自对端，必须防御：NaN / 越界都夹到 [0,1]（Clamp01 同时拦住 NaN）。
-  const float u = Clamp01(point.u);
-  const float v = Clamp01(point.v);
+  // 枚举失败或布局异常（重叠）→ 退化成「整块虚拟桌面当作一块屏」：
+  // 这是接多屏映射之前的行为，宁可粗也不能注入不出去。
+  DisplayInfo whole{};
+  whole.id = 0;
+  whole.primary = true;
+  whole.x = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+  whole.y = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+  whole.width = static_cast<std::uint32_t>(::GetSystemMetrics(SM_CXVIRTUALSCREEN));
+  whole.height = static_cast<std::uint32_t>(::GetSystemMetrics(SM_CYVIRTUALSCREEN));
+  display_map_.SetDisplays({whole});
+}
 
-  // 像素用 (w-1) 而不是 w：u=1.0 要落在最后一个像素上，用 w 会点到屏外（多屏时跑到隔壁屏）。
-  const int pixel_x = virtual_x + static_cast<int>(std::lround(static_cast<double>(u) * (virtual_w - 1)));
-  const int pixel_y = virtual_y + static_cast<int>(std::lround(static_cast<double>(v) * (virtual_h - 1)));
+Status WinInput::MouseAbsolute(NormPoint point, std::uint32_t display_id) {
+  const std::uint64_t now_ms = ::GetTickCount64();
+  if (display_map_.size() == 0 || now_ms - displays_refreshed_at_ms_ >= kDisplayRefreshIntervalMs) {
+    RefreshDisplays();
+  }
+  if (display_map_.size() == 0) {
+    return Status::Internal;  // 没有任何桌面（无会话/无显示器）
+  }
 
-  LONG absolute_x = 0;
-  LONG absolute_y = 0;
-  if (virtual_w > 1) {
-    absolute_x = static_cast<LONG>(
-        std::lround(static_cast<double>(pixel_x - virtual_x) * kSendInputMax / (virtual_w - 1)));
+  const DisplayInfo* target = display_map_.Find(display_id);
+  if (target == nullptr) {
+    // 表里没有这块屏：可能是刚插上的屏，刷新一次再试；仍没有就交给策略层回退。
+    RefreshDisplays();
+    target = display_map_.Find(display_id);
+    if (target == nullptr) {
+      return Status::NotFound;
+    }
   }
-  if (virtual_h > 1) {
-    absolute_y = static_cast<LONG>(
-        std::lround(static_cast<double>(pixel_y - virtual_y) * kSendInputMax / (virtual_h - 1)));
-  }
+
+  // 归一坐标 → 该屏的物理像素 → 虚拟桌面归一（SendInput 的 0..65535）。
+  // 分两步而不是一步：中间那步是物理像素，负坐标屏（左侧副屏）只有先落到像素
+  // 才能算出正确的虚拟桌面比例。
+  const AbsPoint pixel = display_map_.ToPhysical(*target, point);
+  const NormPoint absolute = display_map_.ToSendInputAbsolute(pixel);
 
   INPUT input{};
   input.type = INPUT_MOUSE;
-  input.mi.dx = absolute_x;
-  input.mi.dy = absolute_y;
+  input.mi.dx = static_cast<LONG>(absolute.u);
+  input.mi.dy = static_cast<LONG>(absolute.v);
   // 三个 flag 缺一不可：MOVE 是动作，ABSOLUTE 表示坐标是比例值，VIRTUALDESK 表示
   // 这块 0..65535 的坐标系是**整个虚拟桌面**（含负坐标副屏）。
   input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
