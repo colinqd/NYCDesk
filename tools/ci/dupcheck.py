@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import re
 import sys
 import tempfile
@@ -71,6 +72,7 @@ class Report:
     ratio: float = 0.0
     matches: list[Match] = field(default_factory=list)
     files_with_dup: set[str] = field(default_factory=set)
+    input_digest: str = ""
 
 
 def strip_noise(text: str, suffix: str) -> str:
@@ -158,18 +160,23 @@ def _is_excluded(relative: str, patterns: list[str]) -> bool:
 
 
 def collect_sources(root: Path, rules: dict, include_tooling: bool = False) -> list[Path]:
-    """按规则收集参与检测的源文件（include_tooling 时额外纳入 .py/.sh）。"""
+    """按规则收集参与检测的源文件（include_tooling 时额外纳入 .py/.sh）。
+
+    返回顺序**只由相对路径决定**：不同 scan_roots 的结果合成一个字典后统一排序，
+    所以它不依赖 rules.toml 里 scan_roots 的书写顺序、也不依赖底层文件系统的枚举顺序。
+    这条不变式是「同一棵树量出同一个数」的前提 —— 判据的可复现性不靠 fs 的稳定性。
+    """
     config = rules.get("dup", {})
     suffixes = set(config.get("source_suffixes", []))
     if include_tooling:
         suffixes |= set(config.get("tooling_suffixes", []))
     patterns = list(config.get("exclude_globs", []))
-    files: list[Path] = []
+    by_relative: dict[str, Path] = {}
     for scan_root in config.get("scan_roots", []):
         base = root / scan_root
         if not base.is_dir():
             continue
-        for candidate in sorted(base.rglob("*")):
+        for candidate in base.rglob("*"):
             if not candidate.is_file():
                 continue
             if candidate.suffix.lower() not in suffixes:
@@ -177,8 +184,9 @@ def collect_sources(root: Path, rules: dict, include_tooling: bool = False) -> l
             relative = candidate.relative_to(root).as_posix()
             if _is_excluded(relative, patterns):
                 continue
-            files.append(candidate)
-    return files
+            # 用相对路径去重：scan_roots 万一互相嵌套，同一文件不许被算两遍分母。
+            by_relative.setdefault(relative, candidate)
+    return [by_relative[key] for key in sorted(by_relative)]
 
 
 def _cluster(starts: list[tuple[int, int]]) -> list[tuple[int, int, int]]:
@@ -192,15 +200,46 @@ def _cluster(starts: list[tuple[int, int]]) -> list[tuple[int, int, int]]:
     return [(item[0], item[1], item[2]) for item in clusters]
 
 
+def input_digest(tokens_by_file: dict[str, list[tuple[int, str]]], window: int) -> str:
+    """给「判据真正读到的输入」拍一个指纹：窗口长度 + 按路径排序后的 (相对路径, token 流)。
+
+    为什么需要它：这份门禁量的是**工作区**（不是某个提交），所以两棵树即使同一个 HEAD，
+    未提交改动 / 未被 exclude_globs 覆盖的构建产物也会让 dup 与 total 不同。2026-11-26 有两次
+    「同一棵树两次跑差 116 token」的争论，实际是两个相邻提交（`f50a59e` / `a3db967`），
+    白花了解释成本。有了摘要，「两次是不是量了同一个输入」比一句话而不是靠人对数字。
+
+    只覆盖 token 流、不含行号与空白：摘要是「判据的唯一输入」。摘要相同 ⟹ dup/cap/headroom
+    必然相同（行号会因注释/空行移动而变，但它不参与判定，不该让摘要跟着变）。
+    窗口长度也并进去：它与 token 流一起决定重复块，只改 rules.toml 的 window_tokens 而摘要不变，
+    就等于让「输入相同」这句话失真。`min_tokens_per_file` 不必单列 —— 被它丢掉的文根本不在流里。
+    """
+    digest = hashlib.sha256()
+    digest.update(b"window=%d\0" % window)
+    for path in sorted(tokens_by_file):
+        digest.update(path.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update("\x1f".join(token for _, token in tokens_by_file[path]).encode("utf-8"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def analyse(tokens_by_file: dict[str, list[tuple[int, str]]], window: int, max_blocks: int) -> Report:
-    """核心算法：窗口哈希 -> 重复块 -> 比例。"""
-    report = Report(files=len(tokens_by_file))
-    report.total_tokens = sum(len(tokens) for tokens in tokens_by_file.values())
+    """核心算法：窗口哈希 -> 重复块 -> 比例。
+
+    不变式（改这个函数时必须保住）：`dup_tokens` / `total_tokens` 只由「文件相对路径 + token 流」
+    这个**集合**决定，与文件遍历顺序、字典插入顺序、`PYTHONHASHSEED` 全都无关。所以入口先按路径
+    排序，后面所有可能影响数值的迭代都走这个有序视图；任何 `set` / `dict` 的迭代顺序都不参与计算
+    （`_cluster` 收 `sorted(set(...))`，`first_start` 的键也被 `sorted` 过）。
+    这条不是理论洁癖：重复块选取一旦对顺序敏感，塞进去的真重复就可能被顺序掩盖，门禁会变绿。
+    """
+    ordered = sorted(tokens_by_file.items())
+    report = Report(files=len(tokens_by_file), input_digest=input_digest(tokens_by_file, window))
+    report.total_tokens = sum(len(tokens) for _, tokens in ordered)
     if window <= 0 or report.total_tokens == 0:
         return report
 
     index: dict[tuple[str, ...], list[tuple[str, int]]] = {}
-    for path, tokens in tokens_by_file.items():
+    for path, tokens in ordered:
         if len(tokens) < window:
             continue
         keywords = [token for _, token in tokens]
@@ -535,6 +574,12 @@ def main(argv: list[str]) -> int:
         "abs_ok": verdict.cap_ok,
         "files": report.files,
         "tooling": bool(args.include_tooling),
+        # 口径参数一并落进载荷：两份报告数字不同时，先看 window/min 是不是同一套。
+        "window_tokens": int(config.get("window_tokens", 40)),
+        "min_tokens_per_file": int(config.get("min_tokens_per_file", 120)),
+        # 判据输入的指纹：两次测量的这个值相同，dup/cap/headroom 必然逐位相同；
+        # 不同则说明「同一棵树」这个前提不成立（未提交改动、构建产物、不同提交）。
+        "input_digest": report.input_digest,
         "total_tokens": report.total_tokens,
         "dup_tokens": report.dup_tokens,
         "matches": [
@@ -546,7 +591,8 @@ def main(argv: list[str]) -> int:
         f"{'PASS' if passed else 'FAIL'} dup {report.dup_tokens}/{report.total_tokens} ({report.ratio:.2%}) "
         f"cap={abs_cap}({float(config.get('abs_cap_ratio', DEFAULT_ABS_CAP_RATIO)):.2%}) "
         f"headroom={verdict.headroom} "
-        f"[{_cap_note(abs_cap, abs_mode, config, report.total_tokens)}, ratio_max {threshold:.2%}, {report.files} files]"
+        f"[{_cap_note(abs_cap, abs_mode, config, report.total_tokens)}, ratio_max {threshold:.2%}, "
+        f"{report.files} files, input {report.input_digest[:12]}]"
     ]
     lines += [f"  {m.file_a}:{m.line_a} <-> {m.file_b}:{m.line_b} ({m.tokens} tokens)" for m in report.matches]
     return gatelib.emit_gate(payload, lines, args.json)
