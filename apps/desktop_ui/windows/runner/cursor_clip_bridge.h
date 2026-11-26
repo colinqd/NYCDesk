@@ -7,6 +7,8 @@
 
 #include <memory>
 
+#include "method_channel_binding.h"
+
 // The native half of "mouse lock": ClipCursor / clear.
 //
 // Why this lives in the runner instead of the FFI DLL: clipping needs a rectangle in
@@ -51,8 +53,10 @@ class CursorClipBridge {
   // Map the client rect to screen pixels and clip; false means the clip is not active.
   bool Apply(const RECT& client_rect);
 
+  // Declared first so it is destroyed last: members die in reverse order, so the
+  // channel detaches after the clip has already been released.
+  MethodChannelBinding channel_;
   HWND window_{nullptr};
-  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
   // Only the client rect is remembered: when the window moves the client rect stays
   // the same and the screen rect can be recomputed from it.
   RECT client_rect_{0, 0, 0, 0};

@@ -83,6 +83,9 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/transport/framing.cpp
   ${NYCDESK_COMMON_DIR}/src/transport/channel.cpp
   ${NYCDESK_COMMON_DIR}/src/transport/session_tls.cpp
+  # 传输契约的唯一实现：OpenListener/Dial/Socket/Listener 的契约逻辑（与 Linux 共用一份），
+  # 平台侧只填 net_platform.hpp 的那张表（socket_win.cpp）。
+  ${NYCDESK_COMMON_DIR}/src/transport/net_socket.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/receive_budget.cpp

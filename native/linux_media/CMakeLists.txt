@@ -59,6 +59,8 @@ set(NYCDESK_LINUX_FLAGS -Wall -Wextra -Wpedantic -Werror)
 # input::ValidateScanCode（唯一权威），不能在这里复制一份位运算。
 add_library(nycdesk_linux_media STATIC
   socket_linux.cpp
+  # 传输契约的唯一实现（与 Winsock 侧共用一份）：socket_linux.cpp 只是 net_platform.hpp 的表。
+  ${NYCDESK_COMMON_DIR}/src/transport/net_socket.cpp
   keymap_evdev.cpp
   platform_caps_linux.cpp
   ${NYCDESK_COMMON_DIR}/src/input/keymap.cpp

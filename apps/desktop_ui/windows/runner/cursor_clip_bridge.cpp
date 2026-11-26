@@ -45,23 +45,19 @@ bool ReadRect(const flutter::EncodableValue* arguments, RECT* out) {
 
 CursorClipBridge::CursorClipBridge(flutter::BinaryMessenger* messenger,
                                    HWND window)
-    : window_(window) {
-  channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-      messenger, "nycdesk/cursor_clip",
-      &flutter::StandardMethodCodec::GetInstance());
-  channel_->SetMethodCallHandler(
-      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
-             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
-                 result) { OnMethodCall(call, std::move(result)); });
-}
+    : channel_(messenger, "nycdesk/cursor_clip",
+               [this](const auto& call, auto result) {
+                 OnMethodCall(call, std::move(result));
+               }),
+      window_(window) {}
 
 CursorClipBridge::~CursorClipBridge() {
   // Release on the teardown path too: a clip left behind survives this process and
   // greets the next launch with a cursor trapped in an old rectangle.
   Release();
-  if (channel_) {
-    channel_->SetMethodCallHandler(nullptr);
-  }
+  // Detach before the members go: the platform thread may still deliver a call
+  // between Release() and this object's memory being freed.
+  channel_.Detach();
 }
 
 bool CursorClipBridge::Apply(const RECT& client_rect) {

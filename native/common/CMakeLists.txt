@@ -19,6 +19,8 @@ add_library(nycdesk_common STATIC
   src/log/event.cpp
   src/transport/framing.cpp
   src/transport/channel.cpp
+  # 传输契约的唯一实现（全量发送/空轮询/幂等关闭）；平台侧只提供 net_platform.hpp 的那张表。
+  src/transport/net_socket.cpp
   # 会话通道的 TLS 建链（客户端 Dial / 服务端 Accept）：媒体与输入的加密入口。
   src/transport/session_tls.cpp
   src/session/host_runner.cpp

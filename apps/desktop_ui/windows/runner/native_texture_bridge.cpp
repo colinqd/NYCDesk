@@ -61,20 +61,16 @@ void OnTextureUnregistered(void* user_data) {
 NativeTextureBridge::NativeTextureBridge(
     flutter::BinaryMessenger* messenger,
     FlutterDesktopTextureRegistrarRef texture_registrar)
-    : texture_registrar_(texture_registrar) {
-  channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-      messenger, "nycdesk/native_texture",
-      &flutter::StandardMethodCodec::GetInstance());
-  channel_->SetMethodCallHandler(
-      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
-             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
-                 result) { OnMethodCall(call, std::move(result)); });
-}
+    : texture_registrar_(texture_registrar),
+      channel_(messenger, "nycdesk/native_texture",
+               [this](const auto& call, auto result) {
+                 OnMethodCall(call, std::move(result));
+               }) {}
 
 NativeTextureBridge::~NativeTextureBridge() {
-  if (channel_) {
-    channel_->SetMethodCallHandler(nullptr);
-  }
+  // Detach first: OnMethodCall touches registrations_, and the teardown below
+  // releases every registration.
+  channel_.Detach();
   std::map<int64_t, std::shared_ptr<Registration>> pending;
   {
     std::lock_guard<std::mutex> lock(mutex_);

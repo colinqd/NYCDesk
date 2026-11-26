@@ -22,6 +22,8 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include "method_channel_binding.h"
+
 class NativeTextureBridge {
  public:
   NativeTextureBridge(flutter::BinaryMessenger* messenger,
@@ -69,7 +71,7 @@ class NativeTextureBridge {
                   const std::shared_ptr<Registration>& registration_ptr);
 
   FlutterDesktopTextureRegistrarRef texture_registrar_;  // Owned by engine.
-  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+  MethodChannelBinding channel_;
   std::mutex mutex_;
   std::map<int64_t, std::shared_ptr<Registration>> registrations_;
 };
