@@ -37,6 +37,14 @@ FIXTURE_DIR = Path("tests/fixtures/violations")
 TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|\S")
 TRIPLE_QUOTE_SUFFIXES = frozenset({".py", ".dart", ".kt"})
 
+# 绝对上限的默认口径（rules.toml [dup] 可覆盖，见 resolve_abs_cap）。
+# 为什么地板是 5700：2026-11-26 门禁三修后实测 5462 + 4.4% 余量，当时的理由是
+# 「贴着顶会把下一份正常改动判红」；地板只允许随代码量往上走，不允许随时间自动放宽。
+DEFAULT_ABS_FLOOR_TOKENS = 5700
+# 为什么比例是 1.5%：它是「绝对上限随规模放大」的斜率，必须比质量线 ratio_max（3%）紧，
+# 否则绝对上限永远不起作用；1.5% 是当期实测（1.43%）再往上留一点余量的位置。
+DEFAULT_ABS_CAP_RATIO = 0.015
+
 
 @dataclass(frozen=True)
 
@@ -245,6 +253,77 @@ def analyse(tokens_by_file: dict[str, list[tuple[int, str]]], window: int, max_b
     return report
 
 
+def resolve_abs_cap(config: dict, total_tokens: int) -> tuple[int, str]:
+    """算出本次的绝对重复 token 上限，返回 (上限, 生效方式)。
+
+    为什么上限要随规模推导而不是写死常数：dup token 总量本身随代码量增长 —— 平台并行的
+    socket 生命周期、测试 TU 的 CHECK 骨架、两端配置翻译，都是「同一个契约定两份实现」的
+    合法重复，写多少行就有多少 token。固定常数作用在增长的量上，迟早会因为「代码变多」
+    而误报，与「重复占比是否健康」完全脱钩（2026-11-26 之后的实测：两批新增代码自身
+    0 重复 token，占比反而下降，绝对量却把余量从 238 挤到 51）。
+
+    口径：
+      * abs_cap 显式配置 → 直接用（优先级最高，留给「临时收紧」这种人工干预）；
+      * 否则 max(地板, round(比例 × 当次总 token))；
+      * 地板保证 ratchet 语义：随代码量只能放大，不会因为删代码/加代码自动放宽到更低值。
+    比例门禁 ratio_max（3%）仍是「占比是否健康」的质量线；绝对上限只负责
+    「重复总量不许无界增长」，两者是不同问题，不能用同一个数字表达。
+    """
+    override = int(config.get("abs_cap", 0) or 0)
+    if override > 0:
+        return override, "override"
+    # 兼容：老 rules.toml 里的常数 abs_max_tokens 当显式覆盖处理（合并期间可能读到旧文件）。
+    legacy = int(config.get("abs_max_tokens", 0) or 0)
+    if legacy > 0:
+        return legacy, "override"
+    floor = int(config.get("abs_floor_tokens", DEFAULT_ABS_FLOOR_TOKENS))
+    ratio = float(config.get("abs_cap_ratio", DEFAULT_ABS_CAP_RATIO))
+    by_ratio = round(ratio * total_tokens)
+    if by_ratio > floor:
+        return by_ratio, "ratio"
+    return floor, "floor"
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """一次判定的结果：两道闸各自是否满足，以及生效的上限来自哪里。"""
+
+    passed: bool
+    cap: int
+    mode: str
+    headroom: int
+    ratio_ok: bool
+    cap_ok: bool
+
+
+def evaluate(report: Report, config: dict) -> Verdict:
+    """对一次扫描结果下判定（main 与 --selftest 共用这一份，避免两套口径）。"""
+    threshold = float(config.get("ratio_max", 0.03))
+    cap, mode = resolve_abs_cap(config, report.total_tokens)
+    ratio_ok = report.ratio <= threshold
+    cap_ok = report.dup_tokens <= cap
+    return Verdict(
+        passed=ratio_ok and cap_ok,
+        cap=cap,
+        mode=mode,
+        headroom=cap - report.dup_tokens,
+        ratio_ok=ratio_ok,
+        cap_ok=cap_ok,
+    )
+
+
+def _cap_note(cap: int, mode: str, config: dict, total_tokens: int) -> str:
+    """把「这次是地板在生效还是比例在生效」写成一行，读报告的人不用自己算。"""
+    ratio = float(config.get("abs_cap_ratio", DEFAULT_ABS_CAP_RATIO))
+    floor = int(config.get("abs_floor_tokens", DEFAULT_ABS_FLOOR_TOKENS))
+    if mode == "override":
+        return f"cap {cap} = 显式配置（abs_cap），地板/比例均未生效"
+    by_ratio = round(ratio * total_tokens)
+    if mode == "ratio":
+        return f"cap {cap} = {ratio:.2%} × 总 token（高于地板 {floor}）"
+    return f"cap {cap} = 地板（{ratio:.2%} × 总 token 只有 {by_ratio}）"
+
+
 def scan(root: Path, rules: dict, files: list[Path] | None = None, include_tooling: bool = False) -> Report:
     """扫描仓库（或给定文件列表），返回 Report。"""
     config = rules.get("dup", {})
@@ -265,11 +344,16 @@ def scan(root: Path, rules: dict, files: list[Path] | None = None, include_tooli
     return analyse(tokens_by_file, window, max_blocks)
 
 
-def _selftest(root: Path, rules: dict) -> tuple[list[dict], bool]:
-    """断言违规夹具被检出：返回 (detected 列表, 是否全部命中)。"""
+# 除 dup_block_*.cpp 之外的固定反证条数：1 个巨量复制构造 + 2 个比例上限场景 + 3 个上限推导边界。
+# 写死成常量是为了让「少了一条」显示成 MISS，而不是悄悄少检一条还报 OK。
+_FIXED_SELFTEST_CASES = 6
+
+
+def _selftest(root: Path, rules: dict) -> tuple[list[dict], int, bool]:
+    """断言违规夹具被检出：返回 (detected 列表, 期望条数, 是否全部命中)。"""
     fixtures = sorted((root / FIXTURE_DIR).glob("dup_block_*.cpp"))
     if len(fixtures) < 2:
-        return [], False
+        return [], 0, False
     report = scan(root, rules, fixtures)
     detected: list[dict] = []
     for fixture in fixtures:
@@ -285,7 +369,10 @@ def _selftest(root: Path, rules: dict) -> tuple[list[dict], bool]:
                 break
         detected.append({"fixture": name, "detail": detail})
     detected.extend(_selftest_massive_copy(root, rules))
-    return detected, len(detected) > len(fixtures)
+    detected.extend(_selftest_proportional_cap(root))
+    detected.extend(_selftest_cap_resolution())
+    expected = len(fixtures) + _FIXED_SELFTEST_CASES
+    return detected, expected, len(detected) >= expected
 
 
 def _selftest_massive_copy(root: Path, rules: dict) -> list[dict]:
@@ -317,6 +404,93 @@ def _selftest_massive_copy(root: Path, rules: dict) -> list[dict]:
     ]
 
 
+# 自测用的缩比参数：把「地板 5700 / 斜率 1.5%」等比例缩到 600 / 1.5%，
+# 这样几万 token 的临时树就能走完与真实仓库**同一条**代码路径（resolve_abs_cap → evaluate）。
+# 判据本身是齐次的：cap = max(floor, ratio × total)，scale 变了结论不变，只有绝对规模变。
+_SCALED_SELFTEST_RULES = {
+    "ratio_max": 0.03,
+    "abs_floor_tokens": 600,
+    "abs_cap_ratio": 0.015,
+    "window_tokens": 40,
+    "min_tokens_per_file": 120,
+    "max_blocks": 10,
+}
+
+
+def _write_scaled_tree(base: Path, files: int, lines: int, duplicated_lines: int) -> list[Path]:
+    """造一棵「大部分唯一、只有一小块被复制」的临时树。"""
+    paths: list[Path] = []
+    for file_index in range(files):
+        rows = [f"int unique_{file_index}_{line} = {file_index * 1000 + line};" for line in range(lines)]
+        candidate = base / f"unit_{file_index:03d}.cpp"
+        candidate.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        paths.append(candidate)
+    if duplicated_lines > 0:
+        # 把前 duplicated_lines 行原样复制到第二个文件：这是「一段代码抄两份」的最小形态。
+        source = (base / "unit_000.cpp").read_text(encoding="utf-8").splitlines()[:duplicated_lines]
+        (base / "unit_001.cpp").write_text("\n".join(source + ["int unique_001_tail = 1;"]) + "\n", encoding="utf-8")
+    return sorted(paths)
+
+
+def _selftest_proportional_cap(root: Path) -> list[dict]:
+    """绝对上限随规模推导的两条反证（P0-9 之后的第二次口径修正）。
+
+    场景 A（不误报）：总量大、比例低 —— 上限由 1.5% 推出且高于地板，重复量在闸下，必须 PASS。
+      这正是旧常数上限出问题的那种情况：代码变多让分母变大，常数不变于是误报。
+    场景 B（必须红）：同样的规模，复制块大到超过 1.5% × 总量，但**仍低于** ratio_max（3%）。
+      它必须由绝对上限判红 —— 如果哪天有人把上限改回「跟着实测值走」，这条会变绿。
+    """
+    rules = {"dup": dict(_SCALED_SELFTEST_RULES)}
+    detected: list[dict] = []
+    for name, duplicated_lines, expect_pass in (
+        ("dup_cap_proportional_high_volume_low_ratio", 40, True),
+        ("dup_cap_proportional_over_ratio", 120, False),
+    ):
+        with tempfile.TemporaryDirectory(prefix="nycdesk-dup-cap-") as tmp:
+            base = Path(tmp)
+            targets = _write_scaled_tree(base, files=100, lines=120, duplicated_lines=duplicated_lines)
+            report = scan(root, rules, targets)
+        verdict = evaluate(report, rules["dup"])
+        matched = verdict.passed == expect_pass
+        # 两条都要求「上限确实由比例推导」：否则场景 A 在「永远用地板」的实现下也会 PASS，
+        # 断言就变成了一句空话（这正是缩比参数存在的意义 —— 让缩比后的比例值高于地板）。
+        if verdict.mode != "ratio":
+            matched = False
+        # 场景 B 还要求「红的理由确实是绝对上限」，否则它可能只是撞上 ratio_max，证明不了这条闸。
+        if not expect_pass and not (verdict.ratio_ok and not verdict.cap_ok):
+            matched = False
+        if matched:
+            detected.append(
+                {
+                    "fixture": name,
+                    "detail": (
+                        f"dup {report.dup_tokens}/{report.total_tokens} ({report.ratio:.2%}) "
+                        f"cap={verdict.cap}({verdict.mode}) → {'PASS' if verdict.passed else 'FAIL'}，"
+                        f"符合预期（ratio_ok={verdict.ratio_ok} cap_ok={verdict.cap_ok}）"
+                    ),
+                }
+            )
+    return detected
+
+
+def _selftest_cap_resolution() -> list[dict]:
+    """上限推导本身的边界（生产参数，不缩比）：地板、比例、显式覆盖三种优先级。"""
+    cases = [
+        ("dup_cap_floor_applies", {}, 366202, 5700, "floor"),
+        # 395302 × 1.5% = 5929.53 → round() 进位成 5930（口径就是 round，不截断）。
+        ("dup_cap_ratio_applies", {}, 395302, 5930, "ratio"),
+        ("dup_cap_explicit_override_wins", {"abs_cap": 6000}, 1_000_000, 6000, "override"),
+    ]
+    detected: list[dict] = []
+    for name, config, total, expect_cap, expect_mode in cases:
+        cap, mode = resolve_abs_cap(config, total)
+        if cap == expect_cap and mode == expect_mode:
+            detected.append(
+                {"fixture": name, "detail": f"total={total} → cap={cap}（{mode}），符合预期"}
+            )
+    return detected
+
+
 def scan_name_set(report: Report) -> set[str]:
     """把 files_with_dup 里的相对路径归一成文件名集合（夹具目录是扁平结构）。"""
     return {Path(path).name for path in report.files_with_dup}
@@ -334,24 +508,31 @@ def main(argv: list[str]) -> int:
     rules = load_rules(root)
     config = rules.get("dup", {})
     threshold = float(config.get("ratio_max", 0.03))
-    abs_max = int(config.get("abs_max_tokens", 0))  # 0 = 未配置（向后兼容），不参与判定
 
     if args.selftest:
-        detected, ok = _selftest(root, rules)
-        return gatelib.emit_selftest("dup", detected, len(detected) if ok else len(detected) + 1, args.json)
+        detected, expected, _ok = _selftest(root, rules)
+        return gatelib.emit_selftest("dup", detected, expected, args.json)
 
     report = scan(root, rules, include_tooling=args.include_tooling)
-    # 双判据：比值 + 绝对 token 上限。比值管"占比"，绝对上限管"分母膨胀稀释"。
-    # 任一不满足即失败；分母增长不得成为通过理由。
-    abs_ok = abs_max == 0 or report.dup_tokens <= abs_max
-    passed = report.ratio <= threshold and abs_ok
+    # 双判据：比值 + 绝对 token 上限。比值管「占比」，绝对上限管「重复总量无界增长」。
+    # 绝对上限随规模推导（见 resolve_abs_cap），不是写死的常数。
+    verdict = evaluate(report, config)
+    abs_cap, abs_mode, passed = verdict.cap, verdict.mode, verdict.passed
     payload = {
         "gate": "dup",
         "status": "pass" if passed else "fail",
         "ratio": round(report.ratio, 6),
         "threshold": threshold,
-        "abs_max_tokens": abs_max,
-        "abs_headroom": (abs_max - report.dup_tokens) if abs_max else None,
+        # abs_max_tokens 保留为「本次生效的上限」的别名：runall/metrics 与历史脚本读的是这个名字，
+        # 换名会让下游读到 None 而静默放行一条判据。
+        "abs_max_tokens": abs_cap,
+        "abs_cap": abs_cap,
+        "abs_cap_mode": abs_mode,
+        "abs_cap_floor": int(config.get("abs_floor_tokens", DEFAULT_ABS_FLOOR_TOKENS)),
+        "abs_cap_ratio": float(config.get("abs_cap_ratio", DEFAULT_ABS_CAP_RATIO)),
+        "abs_headroom": verdict.headroom,
+        "ratio_ok": verdict.ratio_ok,
+        "abs_ok": verdict.cap_ok,
         "files": report.files,
         "tooling": bool(args.include_tooling),
         "total_tokens": report.total_tokens,
@@ -362,9 +543,10 @@ def main(argv: list[str]) -> int:
         ],
     }
     lines = [
-        f"{'PASS' if passed else 'FAIL'} dup ratio={report.ratio:.4%} "
-        f"(dup {report.dup_tokens}/{report.total_tokens} tokens, {report.files} files, threshold {threshold:.2%}, "
-        f"abs {report.dup_tokens}/{abs_max}" + (f" headroom={abs_max - report.dup_tokens}" if abs_max else "") + ")"
+        f"{'PASS' if passed else 'FAIL'} dup {report.dup_tokens}/{report.total_tokens} ({report.ratio:.2%}) "
+        f"cap={abs_cap}({float(config.get('abs_cap_ratio', DEFAULT_ABS_CAP_RATIO)):.2%}) "
+        f"headroom={verdict.headroom} "
+        f"[{_cap_note(abs_cap, abs_mode, config, report.total_tokens)}, ratio_max {threshold:.2%}, {report.files} files]"
     ]
     lines += [f"  {m.file_a}:{m.line_a} <-> {m.file_b}:{m.line_b} ({m.tokens} tokens)" for m in report.matches]
     return gatelib.emit_gate(payload, lines, args.json)
