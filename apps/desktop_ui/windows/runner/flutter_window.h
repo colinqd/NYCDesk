@@ -39,6 +39,10 @@ class FlutterWindow : public Win32Window {
 
   // Bridge registering FFI shared texture handles with the Flutter engine.
   std::unique_ptr<NativeTextureBridge> native_texture_bridge_;
+
+  // Native half of mouse lock (ClipCursor). Destroyed before the engine; its
+  // destructor clears any active clip.
+  std::unique_ptr<CursorClipBridge> cursor_clip_bridge_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

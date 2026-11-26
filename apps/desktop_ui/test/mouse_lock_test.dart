@@ -197,37 +197,17 @@ void main() {
   group('会话页锁定交互', () {
     testWidgets('点锁定：夹取矩形按 devicePixelRatio 转成物理像素',
         (WidgetTester tester) async {
-      tester.view.devicePixelRatio = 2.0;
-      tester.view.physicalSize = const Size(1280, 1600);
-      addTearDown(tester.view.reset);
-
-      final FakeCursorClip clip = FakeCursorClip();
-      final FakeTransport transport = FakeTransport();
-      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
-
-      await tester.pumpWidget(MaterialApp(
-        home: SessionShellPage(
-          session: liveSession(),
-          onDisconnect: () {},
-          onInput: (DesktopInputEvent event) {
-            events.add(event);
-            return 0;
-          },
-          cursorClip: clip,
-          relativePointer: transport,
-        ),
-      ));
-      await tester.pump();
+      final PageFixture page = await pumpSessionPage(tester, dpr: 2.0);
 
       await tester.tap(find.byKey(const Key('sessionMouseLock')));
       await tester.pump();
 
-      expect(transport.starts, 1, reason: '锁定必须同时打开相对位移通道');
-      expect(clip.lastRect, isNotNull);
-      final Rect applied = clip.lastRect!;
+      expect(page.transport.starts, 1, reason: '锁定必须同时打开相对位移通道');
+      final Rect? applied = page.clip.lastRect;
+      expect(applied, isNotNull);
       final Rect box = tester.getRect(find.byKey(const Key('sessionVideoBox')));
       // 逻辑坐标 → 物理坐标：原点乘 dpr，宽高不超过背板。
-      expect(applied.left, closeTo(box.left * 2, 2),
+      expect(applied!.left, closeTo(box.left * 2, 2),
           reason: '矩形必须是物理像素（runner 只做 ClientToScreen）');
       expect(applied.width, lessThanOrEqualTo(box.width * 2 + 2));
       expect(applied.width, greaterThan(0));
@@ -242,14 +222,14 @@ void main() {
       expect(region.cursor, SystemMouseCursors.none);
 
       // 锁定态：绝对位移不再发（位移由 native 的 Raw Input 直送）。
-      events.clear();
+      page.events.clear();
       final TestGesture gesture =
           await tester.createGesture(kind: PointerDeviceKind.mouse);
       await gesture.addPointer(location: box.center);
       await gesture.moveTo(box.center + const Offset(20, 10));
       await tester.pump();
       expect(
-        events.where((DesktopInputEvent e) => e.kind == desktopInputMouseMove),
+        page.events.where((DesktopInputEvent e) => e.kind == desktopInputMouseMove),
         isEmpty,
         reason: '锁定态发绝对位移会和相对增量互相拉扯',
       );
@@ -259,39 +239,19 @@ void main() {
     });
 
     testWidgets('Esc 退出锁定并清夹取，且不再转发给远端', (WidgetTester tester) async {
-      tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1280, 1600);
-      addTearDown(tester.view.reset);
-
-      final FakeCursorClip clip = FakeCursorClip();
-      final FakeTransport transport = FakeTransport();
-      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
-
-      await tester.pumpWidget(MaterialApp(
-        home: SessionShellPage(
-          session: liveSession(),
-          onDisconnect: () {},
-          onInput: (DesktopInputEvent event) {
-            events.add(event);
-            return 0;
-          },
-          cursorClip: clip,
-          relativePointer: transport,
-        ),
-      ));
-      await tester.pump();
+      final PageFixture page = await pumpSessionPage(tester);
       await tester.tap(find.byKey(const Key('sessionMouseLock')));
       await tester.pump();
-      expect(clip.lastRect, isNotNull);
+      expect(page.clip.lastRect, isNotNull);
 
-      events.clear();
+      page.events.clear();
       await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
       await tester.pump();
 
-      expect(clip.clears, 1, reason: 'Esc 必须清夹取');
-      expect(transport.stops, 1);
+      expect(page.clip.clears, 1, reason: 'Esc 必须清夹取');
+      expect(page.transport.stops, 1);
       expect(
-        events.where((DesktopInputEvent e) => e.scanCode == 0x01),
+        page.events.where((DesktopInputEvent e) => e.scanCode == 0x01),
         isEmpty,
         reason: 'Esc 被本地消费：远端不该收到一个它没被要求处理的 Esc',
       );
@@ -300,85 +260,79 @@ void main() {
     });
 
     testWidgets('应用失焦（生命周期离开 resumed）自动解锁', (WidgetTester tester) async {
-      tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1280, 1600);
-      addTearDown(tester.view.reset);
-
-      final FakeCursorClip clip = FakeCursorClip();
-      final FakeTransport transport = FakeTransport();
-
-      await tester.pumpWidget(MaterialApp(
-        home: SessionShellPage(
-          session: liveSession(),
-          onDisconnect: () {},
-          onInput: (DesktopInputEvent _) => 0,
-          cursorClip: clip,
-          relativePointer: transport,
-        ),
-      ));
-      await tester.pump();
+      final PageFixture page = await pumpSessionPage(tester);
       await tester.tap(find.byKey(const Key('sessionMouseLock')));
       await tester.pump();
 
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pump();
 
-      expect(clip.clears, 1, reason: 'Win32 不会替我们解除夹取，失焦必须自己清');
-      expect(transport.stops, 1);
+      expect(page.clip.clears, 1, reason: 'Win32 不会替我们解除夹取，失焦必须自己清');
+      expect(page.transport.stops, 1);
 
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpWidget(const SizedBox());
     });
 
     testWidgets('会话结束（输入通道消失）自动解锁', (WidgetTester tester) async {
-      tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1280, 1600);
-      addTearDown(tester.view.reset);
-
-      final FakeCursorClip clip = FakeCursorClip();
-      final FakeTransport transport = FakeTransport();
-
-      Widget build(int Function(DesktopInputEvent)? onInput) => MaterialApp(
-            home: SessionShellPage(
-              session: liveSession(),
-              onDisconnect: () {},
-              onInput: onInput,
-              cursorClip: clip,
-              relativePointer: transport,
-            ),
-          );
-
-      await tester.pumpWidget(build((DesktopInputEvent _) => 0));
-      await tester.pump();
+      final PageFixture page = await pumpSessionPage(tester);
       await tester.tap(find.byKey(const Key('sessionMouseLock')));
       await tester.pump();
-      expect(clip.lastRect, isNotNull);
+      expect(page.clip.lastRect, isNotNull);
 
       // 输入通道消失 = 会话结束：锁定态必须解除。
-      await tester.pumpWidget(build(null));
+      await tester.pumpWidget(page.build(enableInput: false));
       await tester.pump();
-      expect(clip.clears, greaterThanOrEqualTo(1));
-      expect(transport.stops, greaterThanOrEqualTo(1));
+      expect(page.clip.clears, greaterThanOrEqualTo(1));
+      expect(page.transport.stops, greaterThanOrEqualTo(1));
 
       await tester.pumpWidget(const SizedBox());
     });
 
     testWidgets('没有原生通道时不显示锁定入口（预览/老 DLL）',
         (WidgetTester tester) async {
-      tester.view.devicePixelRatio = 1.0;
-      tester.view.physicalSize = const Size(1280, 1600);
-      addTearDown(tester.view.reset);
-
-      await tester.pumpWidget(MaterialApp(
-        home: SessionShellPage(
-          session: liveSession(),
-          onDisconnect: () {},
-          onInput: (DesktopInputEvent _) => 0,
-        ),
-      ));
-      await tester.pump();
-
+      await pumpSessionPage(tester, withNative: false);
       expect(find.byKey(const Key('sessionMouseLock')), findsNothing);
     });
   });
+}
+
+/// 会话页 fixture：五条交互用例共用一套搭建，避免每处复制 25 行。
+class PageFixture {
+  PageFixture(this.clip, this.transport, this.events);
+
+  final FakeCursorClip clip;
+  final FakeTransport transport;
+  final List<DesktopInputEvent> events;
+
+  /// 重建成「会话已结束」（enableInput: false）或「预览」（withNative: false）。
+  Widget build({bool enableInput = true, bool withNative = true}) => MaterialApp(
+        home: SessionShellPage(
+          session: liveSession(),
+          onDisconnect: () {},
+          onInput: enableInput
+              ? (DesktopInputEvent event) {
+                  events.add(event);
+                  return 0;
+                }
+              : null,
+          cursorClip: withNative ? clip : null,
+          relativePointer: withNative ? transport : null,
+        ),
+      );
+}
+
+Future<PageFixture> pumpSessionPage(
+  WidgetTester tester, {
+  bool withNative = true,
+  double dpr = 1.0,
+}) async {
+  tester.view.devicePixelRatio = dpr;
+  tester.view.physicalSize = const Size(1280, 1600);
+  addTearDown(tester.view.reset);
+  final PageFixture page =
+      PageFixture(FakeCursorClip(), FakeTransport(), <DesktopInputEvent>[]);
+  await tester.pumpWidget(page.build(withNative: withNative));
+  await tester.pump();
+  return page;
 }

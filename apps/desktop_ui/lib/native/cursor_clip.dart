@@ -28,13 +28,17 @@ class MethodChannelCursorClip implements CursorClip {
   @override
   Future<bool> set(Rect rect) async {
     try {
-      final bool? applied =
-          await channel.invokeMethod<bool>('setCursorClip', <String, int>{
-        'left': rect.left.round(),
-        'top': rect.top.round(),
-        'right': rect.right.round(),
-        'bottom': rect.bottom.round(),
-      });
+      // 四元组按位置传：native 侧只做一次列表解包，不需要键查找
+      //（少一份与 native_texture_bridge 重复的参数解析代码）。
+      final bool? applied = await channel.invokeMethod<bool>(
+        'setCursorClip',
+        <int>[
+          rect.left.round(),
+          rect.top.round(),
+          rect.right.round(),
+          rect.bottom.round(),
+        ],
+      );
       return applied ?? false;
     } on MissingPluginException {
       // 非 Windows / 未编 runner 的环境没有这条通道：当作「不支持锁定」，

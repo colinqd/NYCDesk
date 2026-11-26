@@ -4,58 +4,40 @@
 
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
-const flutter::EncodableValue* FindArg(const flutter::EncodableMap& args,
-                                       const char* key) {
-  const auto it = args.find(flutter::EncodableValue(std::string(key)));
-  return (it == args.end()) ? nullptr : &it->second;
-}
-
-bool TryGetInt64(const flutter::EncodableValue& value, int64_t* out) {
-  if (const auto* p = std::get_if<int64_t>(&value)) {
-    *out = *p;
-    return true;
-  }
-  if (const auto* p = std::get_if<int32_t>(&value)) {
-    *out = *p;
-    return true;
-  }
-  if (const auto* p = std::get_if<double>(&value)) {
-    *out = static_cast<int64_t>(*p);
-    return true;
-  }
-  return false;
-}
-
-bool ReadRect(const flutter::EncodableMap& args, RECT* out) {
-  const flutter::EncodableValue* left = FindArg(args, "left");
-  const flutter::EncodableValue* top = FindArg(args, "top");
-  const flutter::EncodableValue* right = FindArg(args, "right");
-  const flutter::EncodableValue* bottom = FindArg(args, "bottom");
-  if (left == nullptr || top == nullptr || right == nullptr ||
-      bottom == nullptr) {
+// Dart sends [left, top, right, bottom] as a positional list instead of a map: the
+// standard codec encodes Dart ints as int64, so four positional reads are enough and
+// there is no key lookup (and no argument-parsing code duplicated from
+// native_texture_bridge).
+bool ReadRect(const flutter::EncodableValue* arguments, RECT* out) {
+  if (arguments == nullptr) {
     return false;
   }
-  int64_t l = 0;
-  int64_t t = 0;
-  int64_t r = 0;
-  int64_t b = 0;
-  if (!TryGetInt64(*left, &l) || !TryGetInt64(*top, &t) ||
-      !TryGetInt64(*right, &r) || !TryGetInt64(*bottom, &b)) {
+  const auto* values = std::get_if<flutter::EncodableList>(arguments);
+  if (values == nullptr || values->size() != 4u) {
     return false;
+  }
+  int64_t edges[4] = {0, 0, 0, 0};
+  for (std::size_t index = 0; index < 4u; ++index) {
+    const auto* value = std::get_if<int64_t>(&(*values)[index]);
+    if (value == nullptr) {
+      return false;
+    }
+    edges[index] = *value;
   }
   // Reject degenerate rects (a minimized window can report a 0x0 video area):
   // ClipCursor on that pins the cursor to a single point, which looks like a
   // totally frozen mouse -- worse than not locking at all.
-  if (r <= l || b <= t) {
+  if (edges[2] <= edges[0] || edges[3] <= edges[1]) {
     return false;
   }
-  out->left = static_cast<LONG>(l);
-  out->top = static_cast<LONG>(t);
-  out->right = static_cast<LONG>(r);
-  out->bottom = static_cast<LONG>(b);
+  out->left = static_cast<LONG>(edges[0]);
+  out->top = static_cast<LONG>(edges[1]);
+  out->right = static_cast<LONG>(edges[2]);
+  out->bottom = static_cast<LONG>(edges[3]);
   return true;
 }
 
@@ -130,11 +112,11 @@ void CursorClipBridge::OnMethodCall(
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   const std::string& method = call.method_name();
   if (method == "setCursorClip") {
-    const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
     RECT rect{};
-    if (args == nullptr || !ReadRect(*args, &rect)) {
-      result->Error("bad_args",
-                    "setCursorClip expects left/top/right/bottom (physical client px)");
+    if (!ReadRect(call.arguments(), &rect)) {
+      result->Error(
+          "bad_args",
+          "setCursorClip expects [left, top, right, bottom] (physical client px)");
       return;
     }
     result->Success(flutter::EncodableValue(Apply(rect)));
