@@ -13,21 +13,33 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 /**
- * 服务端身份校验：链校验（信任 devcert CA）+ SPKI SHA-256 pin（叶子证书）。
+ * 服务端身份校验：链校验（信任 devcert CA）+ SPKI SHA-256 pin（**签发 CA**）。
  *
  * pin 算法与 server/signaling/internal/secure.FingerprintSPKI 完全一致：
- * 对叶子证书的 SubjectPublicKeyInfo DER 做 SHA-256（不是对整张证书），
- * 值来自 cmd/devcert 输出的 64 位小写 hex。pin 不匹配一律 CertificateException，
+ * 对证书的 SubjectPublicKeyInfo DER 做 SHA-256（不是对整张证书），
+ * 值来自 cmd/devcert / tools/pki 输出的 64 位小写 hex。pin 不匹配一律 CertificateException，
  * 上层据此如实报错，**绝不跳过校验**。
+ *
+ * 固定的对象是**签发叶子的中间 CA**（三端口径一致，D-053）：
+ * 叶子 90 天换一次私钥，钉叶子意味着每次续期都要把所有客户端重新配一遍 pin；
+ * 钉中间 CA 之后续期对客户端零动作，且叶子私钥泄露时 pin 仍然有效。
+ * 要求服务端把中间 CA 随叶子一起发出来：链上只有叶子时报 `TLS_CHAIN_INCOMPLETE`，
+ * **不退回**去比叶子——退回去会让"一半客户端钉叶子、一半钉中间"的混用状态活下来。
+ *
+ * 会话通道（[pinOnlyTrustManagers]）是另一套口径：被控端的身份是进程内一次性自签证书，
+ * 没有中间 CA 可钉，那里仍然比叶子。
  *
  * 不做主机名校验：这是按 IP 直连的内网 LAN 场景，devcert SAN 只有 127.0.0.1/localhost；
  * 而 pin 已经把身份绑定到具体公钥（比主机名更强），因此用 SSLSocket 直连时不启用
  * 主机名校验是安全的——不需要也不应该为了 SAN 去放宽 pin。
  */
 object TlsPin {
-    /** 现有 devcert 资产 server.pin（叶子 SPKI SHA-256）。真机联调默认；UI 可覆盖。 */
+    /**
+     * 信令服务器**中间 CA** 的 SPKI SHA-256（现役部署值，与 `ca.pem` 推导出的 `issuer.pin` 一致）。
+     * 真机联调默认；UI / endpoint.json 可覆盖。
+     */
     const val DEFAULT_PIN_HEX: String =
-        "7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"
+        "c4086715c4d1ebb1570bc104892f94b8ba0fddd517b9b2655186a94ab303b559"
 
     /** 现有 devcert 资产 ca.pem 的 base64 DER（去掉 PEM 头尾）。 */
     private val CA_DER_BASE64: String = listOf(
@@ -53,9 +65,44 @@ object TlsPin {
         return hex.toString()
     }
 
-    /** 从证书链取叶子 SPKI pin（连接成功后用于 UI 展示实际校验值）。 */
+    /** 从证书链取**签发 CA** 的 SPKI pin（信令连接成功后用于 UI 展示实际校验值）。 */
+    fun issuerPinOf(chain: Array<out Certificate>?): String? =
+        runCatching { issuerOf(chain).publicKey.encoded }.getOrNull()?.let { spkiPin(it) }
+
+    /** 从证书链取叶子 SPKI pin（会话通道/自签身份用；叶子的身份本来就在链首）。 */
     fun pinOf(chain: Array<out Certificate>?): String? =
         chain?.firstOrNull()?.publicKey?.encoded?.let { spkiPin(it) }
+
+    /**
+     * 从对端**实际出示**的链里找出签发叶子的那张 CA。
+     *
+     * 链不足两张就报 `TLS_CHAIN_INCOMPLETE`（不是 pin 不匹配）：前者是"服务端换了 pin 口径
+     * 但证书文件没带链"，后者是"连到了别的服务端"，处置动作完全不同。
+     * 找不到签发者同样报链不完整——绝不退化成比对叶子。
+     */
+    internal fun issuerOf(chain: Array<out Certificate>?): X509Certificate {
+        val certificates = chain ?: throw CertificateException("TLS_CHAIN_INCOMPLETE: 服务端未提供证书链")
+        if (certificates.size < 2) {
+            val leaf = certificates.firstOrNull() as? X509Certificate
+            throw CertificateException(
+                "TLS_CHAIN_INCOMPLETE: 服务端只发了叶子证书（${leaf?.subjectDN ?: "?"}），" +
+                    "钉中间 CA 需要它随链一起发出来",
+            )
+        }
+        val leaf = certificates[0] as? X509Certificate
+            ?: throw CertificateException("TLS_CHAIN_INCOMPLETE: 链首不是 X.509 证书")
+        for (index in 1 until certificates.size) {
+            val candidate = certificates[index] as? X509Certificate ?: continue
+            // basicConstraints >= 0 表示这是 CA（-1 = 不是 CA）。再用"能不能验出叶子的签名"
+            // 确认它确实是签发者：链上可能压着别的东西（例如交叉签名）。
+            if (candidate.basicConstraints < 0) continue
+            val issued = runCatching { leaf.verify(candidate.publicKey) }.isSuccess
+            if (issued) return candidate
+        }
+        throw CertificateException(
+            "TLS_CHAIN_INCOMPLETE: 链上 ${certificates.size} 张证书没有一张签发 ${leaf.subjectDN}",
+        )
+    }
 
     /** 构造链校验 + pin 校验的 TrustManager。 */
     fun trustManagers(pinHex: String? = DEFAULT_PIN_HEX): Array<TrustManager> {
@@ -126,9 +173,10 @@ object TlsPin {
         override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
             // 第一道：CA 链校验 + 有效期（自签 devcert CA）
             delegate.checkServerTrusted(chain, authType)
-            // 第二道：叶子 SPKI pin 固定（对端身份不被接受即 AUTH_FAILED）
-            val leaf = chain?.firstOrNull() ?: throw CertificateException("服务端未提供证书链")
-            val actual = spkiPin(leaf.publicKey.encoded)
+            // 第二道：**中间 CA** 的 SPKI pin 固定（对端身份不被接受即 AUTH_FAILED）。
+            // 链里没有中间 CA 时 issuerOf 抛 TLS_CHAIN_INCOMPLETE —— 不退回比叶子。
+            val issuer = issuerOf(chain)
+            val actual = spkiPin(issuer.publicKey.encoded)
             if (!constantTimeEquals(actual, expectedPin)) {
                 throw CertificateException("TLS_PIN_MISMATCH: 期望 $expectedPin，实际 $actual")
             }

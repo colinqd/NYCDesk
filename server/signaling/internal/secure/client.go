@@ -23,6 +23,12 @@ import (
 // pin 是**附加**约束，不是链校验的替代品。自签开发证书必须把 CA 通过
 // `RootCAPEM`（signtool 的 `--tls-ca`）显式交给客户端；生产环境可以不给
 // RootCAPEM（用系统根），但 pin 仍然强制。
+//
+// 固定的对象是**签发叶子的 CA（中间 CA）**，不是叶子（D-053）：
+// 叶子 90 天换一次私钥，钉叶子让「续期」变成「给每台客户端推配置」的高频动作，
+// 迟早会有人为了赶发布窗口先把校验关掉；钉中间 CA 之后续期对客户端零动作。
+// 代价是要求服务端**把中间 CA 随叶子一起发出来**（cert.pem 里叶子 + 中间），
+// 没发就用 ErrChainIncomplete 明确失败，不静默退回校验叶子。
 const (
 	// ClientMinTLSVersion 客户端允许的最低 TLS 版本。
 	ClientMinTLSVersion uint16 = tls.VersionTLS13
@@ -71,11 +77,44 @@ func NewClientConfig(cfg ClientConfig) (*tls.Config, error) {
 	// 因此这里只需要追加 pin 这一层；链/主机名/有效期已经由 tls 包校验过。
 	out.VerifyConnection = func(state tls.ConnectionState) error {
 		if len(state.PeerCertificates) == 0 {
-			return fmt.Errorf("%w: 对端没有提供任何证书", ErrPinMismatch)
+			return fmt.Errorf("%w: 对端没有提供任何证书", ErrChainIncomplete)
 		}
-		return pins.Verify(state.PeerCertificates[0])
+		issuer, err := IssuingCA(state.PeerCertificates)
+		if err != nil {
+			return err
+		}
+		_, err = pins.Verify(issuer)
+		return err
 	}
 	return out, nil
+}
+
+// IssuingCA 从对端**实际发来**的证书链里找出签发叶子的那张 CA —— 也就是 pin 的对象。
+//
+// 只认对端发来的证书，不去本地根库补全：
+//   - 生产链是「离线根 → 中间 CA → 叶子」，客户端钉中间 CA，根只在签发机上；
+//   - 服务端如果没把中间 CA 放进 cert.pem，Go 的链校验可能仍能从系统根库补出整条链
+//     （中间 CA 恰好也在系统信任库时），那样 pin 会"碰巧对"，
+//     而同一份代码在另一台机器上又失败——这种依赖本机根库的通过是假绿。
+//     所以「对端的链不足两张」必须是一个稳定的、与机器环境无关的失败。
+func IssuingCA(chain []*x509.Certificate) (*x509.Certificate, error) {
+	if len(chain) == 0 {
+		return nil, fmt.Errorf("%w: 对端没有提供任何证书", ErrChainIncomplete)
+	}
+	if len(chain) == 1 {
+		return nil, fmt.Errorf("%w: 对端只发了叶子证书（%s），钉中间 CA 需要它随链一起发出来",
+			ErrChainIncomplete, chain[0].Subject.CommonName)
+	}
+	leaf := chain[0]
+	for _, candidate := range chain[1:] {
+		// CheckSignatureFrom 同时校验 IsCA 与 keyUsage=keyCertSign，
+		// 因此「链上还有一张非 CA 证书」不会被误当成签发者。
+		if candidate.IsCA && leaf.CheckSignatureFrom(candidate) == nil {
+			return candidate, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: 链上 %d 张证书没有一张签发 %s",
+		ErrChainIncomplete, len(chain), leaf.Subject.CommonName)
 }
 
 // LoadRootCAs 把 PEM 证书集追加成独立的 *x509.CertPool（不污染系统池）。

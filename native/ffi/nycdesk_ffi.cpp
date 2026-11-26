@@ -73,6 +73,12 @@ int32_t ToFfi(Status status) noexcept {
       return NYCDESK_ERR_BUSY;
     case Status::PinMismatch:
       return NYCDESK_ERR_TLS_PIN_MISMATCH;
+    case Status::ChainIncomplete:
+      // 会话通道钉的是**自签叶子**，这个状态在本 ABI 上不可达；真到了这里说明调用方
+      // 用错了 pin 口径（把中间 CA 的 pin 传给了会话通道），按 Internal 终态上报，
+      // 不新增错误码（加码要动 ABI 次版本与 Dart 绑定，而这条路径今天没有消费方）。
+      std::fprintf(stderr, "ffi: 对端证书链不完整（TLS_CHAIN_INCOMPLETE）\n");
+      return NYCDESK_ERR_INTERNAL;
   }
   return NYCDESK_ERR_INTERNAL;
 }

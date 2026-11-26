@@ -69,7 +69,10 @@ Status DialSession(const Endpoint& endpoint, const SessionTlsConfig& tls, std::u
   }
   std::string negotiated;
   const Status dialed =
-      DialTls(endpoint, tls.peer_spki_pin_sha256_hex, connect_timeout_ms, out, &negotiated);
+      // 会话身份是**自签叶子**（进程内一次性证书或运维部署的 PFX），没有中间 CA 可钉，
+      // 因此这里显式保持 kLeaf——与信令那条路的 kIssuerCA 是两种口径，不能混用。
+      DialTls(endpoint, tls.peer_spki_pin_sha256_hex, connect_timeout_ms, out, &negotiated,
+              PeerPinSubject::kLeaf);
   if (!IsOk(dialed)) {
     // 具体原因（TLS_PIN_MISMATCH / 协商版本不符 / 读记录失败）由 TLS 实现打在 stderr，
     // 这里只补一条带结论的行，脚本与人都能直接判读"没连上的是哪一段"。

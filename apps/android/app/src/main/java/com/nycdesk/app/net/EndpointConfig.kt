@@ -27,7 +27,7 @@ object EndpointConfig {
      */
     const val BUNDLED_JSON =
         "{\"schema\":1,\"version\":20261126,\"endpoints\":[{\"host\":\"signal.aisvr.asia\"," +
-            "\"port\":3000,\"pins\":[\"7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80\"]," +
+            "\"port\":3000,\"pins\":[\"c4086715c4d1ebb1570bc104892f94b8ba0fddd517b9b2655186a94ab303b559\"]," +
             "\"session_pins\":[\"7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80\"]}]," +
             "\"valid_from\":\"2026-11-26T00:00:00Z\",\"valid_until\":\"2027-02-26T00:00:00Z\"," +
             "\"signing_key_id\":null,\"signature\":null}"

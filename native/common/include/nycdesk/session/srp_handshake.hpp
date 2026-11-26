@@ -49,6 +49,9 @@ enum class SrpOutcome : std::uint8_t {
   // 建链阶段的身份失败（TLS 握手内 SPKI pin 不符）。**必须与 Timeout 分开**：
   // 不然一次证书不匹配会在 10s 后表现为"SRP 超时"，把真实原因彻底埋掉。
   PinMismatch = 6,
+  // 建链阶段对端只发了叶子、没有中间 CA。与 PinMismatch 分开报：一个是"连错了服务端"，
+  // 一个是"服务端换了 pin 口径但证书没带链"，处置动作不同。
+  ChainIncomplete = 7,
 };
 
 const char* SrpOutcomeName(SrpOutcome outcome) noexcept;

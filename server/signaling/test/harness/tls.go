@@ -56,8 +56,12 @@ func NewTLSFixture(t *testing.T) *TLSFixture {
 	}
 }
 
-// PinHex 叶子证书 SPKI 的十六进制表示（`--tls-pin` 的值）。
+// PinHex 签发 CA 的 SPKI 十六进制表示（`--tls-pin` 的值，也是客户端的固定对象）。
 func (f *TLSFixture) PinHex() string { return secure.FingerprintHex(f.Pin) }
+
+// LeafPinHex 叶子证书自己的 SPKI 十六进制 —— 只用于**兼容性**用例：
+// 它代表切换前那一版客户端钉的值（叶子还在链首，所以旧客户端仍应能连）。
+func (f *TLSFixture) LeafPinHex() string { return f.Bundle.LeafPinHex }
 
 // ServerTLSConfig 服务端 TLS 参数（默认 TLS 1.3、5s 握手超时）。
 func (f *TLSFixture) ServerTLSConfig() *wire.TLSConfig {
@@ -107,9 +111,38 @@ func (f *TLSFixture) LegacyClientTLSConfig12(t *testing.T) *tls.Config {
 		RootCAs:    pool,
 		VerifyConnection: func(state tls.ConnectionState) error {
 			if len(state.PeerCertificates) == 0 {
+				return secure.ErrChainIncomplete
+			}
+			issuer, err := secure.IssuingCA(state.PeerCertificates)
+			if err != nil {
+				return err
+			}
+			_, err = pins.Verify(issuer)
+			return err
+		},
+	}
+}
+
+// OldLeafClientTLSConfig 复现**切换前**的客户端：链校验 + 对 state.PeerCertificates[0]
+// （即叶子）做 pin 校验。compat 用例用它证明「旧客户端 + 新服务端（发链）」仍然能连。
+//
+// 故意照抄旧实现的判定（不是"用新实现换个参数"）：要证明的是旧二进制能连，
+// 夹具必须和旧二进制想的一样，否则测的是夹具的假设。
+func (f *TLSFixture) OldLeafClientTLSConfig(t *testing.T, pinCSV string) *tls.Config {
+	t.Helper()
+	pins, err := secure.ParsePins(pinCSV)
+	if err != nil {
+		t.Fatalf("解析 pin %q 失败：%v", pinCSV, err)
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    f.RootPool(t),
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 {
 				return secure.ErrPinMismatch
 			}
-			return pins.Verify(state.PeerCertificates[0])
+			_, err := pins.Verify(state.PeerCertificates[0])
+			return err
 		},
 	}
 }

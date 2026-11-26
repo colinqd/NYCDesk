@@ -92,7 +92,24 @@ func openConn(addr string, clientTLS *tls.Config) (net.Conn, error) {
 		}
 		return conn, nil
 	}
-	return wire.DialTLS(addr, clientTLS, dialTimeout)
+	conn, err := wire.DialTLS(addr, clientTLS, dialTimeout)
+	if err != nil {
+		return nil, err
+	}
+	// 握手通过后打出**实际被校验的身份**：这是"pin 打到了中间 CA 而不是叶子"的现场证据。
+	// 只印被校验者的 pin 与两个 CN —— 运维据此判断"我钉的是不是签发 CA"，
+	// 而不必去翻证书文件；同时保留 leaf= 便于确认链首仍是叶子（旧客户端靠这一点）。
+	if tlsConn, ok := conn.(*tls.Conn); ok {
+		state := tlsConn.ConnectionState()
+		if issuer, issuerErr := secure.IssuingCA(state.PeerCertificates); issuerErr == nil {
+			if pin, pinErr := secure.FingerprintCertificate(issuer); pinErr == nil {
+				fmt.Fprintf(os.Stderr, "tls_verified pin=%s subject=%q leaf=%q\n",
+					secure.FingerprintHex(pin), issuer.Subject.CommonName,
+					state.PeerCertificates[0].Subject.CommonName)
+			}
+		}
+	}
+	return conn, nil
 }
 
 func roundTrip(addr, transport string, clientTLS *tls.Config, id protocol.MsgID, body any) ([]byte, error) {

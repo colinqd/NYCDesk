@@ -35,10 +35,11 @@ constexpr char kPin[] = "0123456789abcdef0123456789abcdef0123456789abcdef0123456
 class FakeProvider final : public TlsProvider {
  public:
   Status Handshake(Socket* tcp, const char* target_name, std::string_view pin_hex,
-                   std::uint32_t /*timeout_ms*/) override {
+                   nycdesk::transport::PeerPinSubject pin_subject, std::uint32_t /*timeout_ms*/) override {
     ++handshake_calls;
     tcp_ = tcp;
     (void)target_name;
+    pin_subject_ = pin_subject;
     if (fail_handshake) {
       return Status::IoError;
     }
@@ -88,6 +89,7 @@ class FakeProvider final : public TlsProvider {
   void Close() override { handshaken_ = false; }
 
   bool fail_handshake{false};
+  nycdesk::transport::PeerPinSubject pin_subject_{nycdesk::transport::PeerPinSubject::kLeaf};
   int handshake_calls{0};
   std::uint32_t recv_ms_{0};
   std::uint32_t send_ms_{0};
@@ -150,6 +152,12 @@ TEST(transport_contract_tls_socket_forwards_to_provider) {
 
   CHECK_EQ(tls.Handshake("127.0.0.1", kPin, 100), Status::Ok);
   CHECK_EQ(provider->handshake_calls, 1);
+  // 不写 pin_subject 的调用点必须默认钉叶子：会话通道靠这个默认值保持原语义，
+  // 而信令那条路必须显式传 kIssuerCA（传错会变成"钉叶子"，正是本次要消灭的口径）。
+  CHECK(provider->pin_subject_ == nycdesk::transport::PeerPinSubject::kLeaf);
+  // 显式指定钉中间 CA 时必须原样转发（信令那条路就靠这个参数区分口径）。
+  CHECK_EQ(tls.Handshake("127.0.0.1", kPin, 100, nycdesk::transport::PeerPinSubject::kIssuerCA), Status::Ok);
+  CHECK(provider->pin_subject_ == nycdesk::transport::PeerPinSubject::kIssuerCA);
   CHECK_EQ(std::string(tls.negotiated_version()), std::string("1.3"));
   CHECK_EQ(std::string(tls.peer_pin()), std::string(kPin));
 

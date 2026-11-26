@@ -293,8 +293,10 @@ func (c *Config) CheckWindow(now time.Time) error {
 
 // BundledJSON 随包的内置默认端点。三端逐字段相同（docs/endpoint-config.md §4.4）。
 //
-// pin 是现役 devcert 叶子证书的 SPKI；生产 PKI 签发后由运维下发的 endpoint.json 覆盖这一层。
-const BundledJSON = `{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"],"session_pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}`
+// `pins` 是现役 devcert **中间 CA**（自签根）的 SPKI —— 客户端钉的对象（D-053）。
+// `session_pins` 仍是会话身份的**叶子** pin：那是另一张证书、另一套口径（自签身份没有链）。
+// 生产 PKI 签发后由运维下发的 endpoint.json 覆盖这一层。
+const BundledJSON = `{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":["c4086715c4d1ebb1570bc104892f94b8ba0fddd517b9b2655186a94ab303b559"],"session_pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}`
 
 // Bundled 解析内置默认配置。
 func Bundled() (*Config, error) {

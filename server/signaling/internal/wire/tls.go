@@ -3,6 +3,7 @@ package wire
 import (
 	"bufio"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -112,32 +113,52 @@ func BuildServerTLSConfig(cfg TLSConfig) (*tls.Config, error) {
 	return out, nil
 }
 
-// ServerCertPin 计算证书文件里**叶子证书**的 SPKI 指纹（启动日志与脚本比对用）。
+// ServerCertPin 计算证书文件里**签发 CA（中间 CA）**的 SPKI 指纹 —— 客户端要钉的就是它。
+//
+// 启动日志与部署脚本都用这个值做人工核对，所以它必须与客户端校验的对象逐字节一致：
+// 同一个 cert.pem，客户端钉的、日志里打的、install-signaling.sh 推导的，必须是同一个 pin。
+// 文件里只有叶子（没有随链发中间 CA）时返回错误——这种部署在切换后连新客户端都过不了，
+// 让它在启动日志里就暴露，比等运维从客户端那侧看到"连不上"要早得多。
 func ServerCertPin(certFile string) (secure.Fingerprint, error) {
 	raw, err := os.ReadFile(certFile)
 	if err != nil {
 		return secure.Fingerprint{}, fmt.Errorf("wire: 读证书失败 %s：%w", certFile, err)
 	}
-	leaf, err := firstPEMCertificate(raw)
+	chain, err := parsePEMCertificates(raw)
 	if err != nil {
 		return secure.Fingerprint{}, err
 	}
-	return secure.FingerprintSPKI(leaf)
+	issuer, err := secure.IssuingCA(chain)
+	if err != nil {
+		return secure.Fingerprint{}, fmt.Errorf("wire: %s 里没有签发叶子的 CA：%w", certFile, err)
+	}
+	return secure.FingerprintCertificate(issuer)
 }
 
-// firstPEMCertificate 取 PEM 文件里第一张证书的 DER。
-func firstPEMCertificate(raw []byte) ([]byte, error) {
+// parsePEMCertificates 按顺序解析 PEM 文件里全部 CERTIFICATE 块。
+// 顺序即服务端发送顺序：第一张是叶子，其余是签发链。
+func parsePEMCertificates(raw []byte) ([]*x509.Certificate, error) {
+	var chain []*x509.Certificate
 	rest := raw
 	for {
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
 		if block == nil {
-			return nil, errors.New("wire: PEM 中没有 CERTIFICATE 块")
+			break
 		}
-		if block.Type == "CERTIFICATE" {
-			return block.Bytes, nil
+		if block.Type != "CERTIFICATE" {
+			continue
 		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("wire: 解析证书失败：%w", err)
+		}
+		chain = append(chain, cert)
 	}
+	if len(chain) == 0 {
+		return nil, errors.New("wire: PEM 中没有 CERTIFICATE 块")
+	}
+	return chain, nil
 }
 
 // NewTLSListener 用给定配置包裹一个已监听套接字（P1-1 冻结签名）。
@@ -310,6 +331,11 @@ const (
 	FailureVersionRejected   = "TLS_VERSION_REJECTED"
 	FailureNoPin             = "TLS_NO_PIN"
 	FailureHandshake         = "TLS_HANDSHAKE_FAILED"
+	// FailureChainIncomplete 对端只发了叶子、没有随链发中间 CA（钉中间 CA 之后新增的失效模式）。
+	// 单独一个码而不是并进 TLS_HANDSHAKE_FAILED：它的处置动作是"把服务端 cert.pem 补成
+	// 叶子+中间"，与"连不上/版本不对/pin 不符"完全不同。Android 的 TlsPin 与 native 的
+	// stderr 用同一个字符串，三端日志可以直接对照。
+	FailureChainIncomplete = "TLS_CHAIN_INCOMPLETE"
 )
 
 func (f TLSFailure) Error() string {
@@ -341,6 +367,8 @@ func StatusFromTLSError(err error) TLSFailure {
 		return TLSFailure{Code: FailureNoPin, Detail: err.Error(), Err: err}
 	case errors.Is(err, secure.ErrPinMismatch):
 		return TLSFailure{Code: FailurePinMismatch, Detail: err.Error(), Err: err}
+	case errors.Is(err, secure.ErrChainIncomplete):
+		return TLSFailure{Code: FailureChainIncomplete, Detail: err.Error(), Err: err}
 	case looksLikeVersionRejection(err):
 		return TLSFailure{Code: FailureVersionRejected, Detail: err.Error(), Err: err}
 	default:

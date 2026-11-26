@@ -77,18 +77,31 @@ func TestGenerateUsesECDSAAndUniqueKeys(t *testing.T) {
 	}
 }
 
-func TestPinMatchesLeafSPKI(t *testing.T) {
+func TestPinTargetsIssuingCA(t *testing.T) {
 	bundle, err := Generate([]string{"127.0.0.1"})
 	if err != nil {
 		t.Fatalf("Generate 失败：%v", err)
 	}
 	leaf := parseFirst(t, bundle.CertPEM)
-	if len(leaf.RawSubjectPublicKeyInfo) == 0 {
-		t.Fatal("叶子证书缺少 SPKI")
-	}
 	// 手工重算：与 bundle.Pin（另一条代码路径）比对。
-	if got := fingerprintManual(leaf.RawSubjectPublicKeyInfo); got != bundle.PinHex {
-		t.Fatalf("pin 与手算 SPKI SHA-256 不一致：%s vs %s", got, bundle.PinHex)
+	// pin 的对象是**签发 CA**（D-053）——如果是叶子，"续期不掉线"这个目标就不成立。
+	ca := mustParsePEM(t, bundle.CAPEM)
+	if got := fingerprintManual(ca.RawSubjectPublicKeyInfo); got != bundle.PinHex {
+		t.Fatalf("pin 与手算 CA SPKI SHA-256 不一致：%s vs %s", got, bundle.PinHex)
+	}
+	if bundle.PinHex == bundle.LeafPinHex {
+		t.Fatal("CA pin 与叶子 pin 相同：两张证书的公钥不可能一样，说明取错了对象")
+	}
+	// 旧客户端口径（叶子 pin）必须仍然单独可用：它是兼容性用例的输入。
+	if got := fingerprintManual(leaf.RawSubjectPublicKeyInfo); got != bundle.LeafPinHex {
+		t.Fatalf("叶子 pin 与手算 SPKI SHA-256 不一致：%s vs %s", got, bundle.LeafPinHex)
+	}
+	// 证书文件必须是"叶子 + CA"两段：服务端只发叶子，新客户端会报链不完整。
+	if count := countPEMCertificates(t, bundle.CertPEM); count != 2 {
+		t.Fatalf("CertPEM 里证书数 = %d，期望 2（叶子 + CA）", count)
+	}
+	if leaf.Equal(ca) {
+		t.Fatal("CertPEM 的第一段必须是叶子，不能是 CA")
 	}
 }
 
@@ -137,6 +150,29 @@ func TestWriteRejectsNilBundle(t *testing.T) {
 	}
 	if _, err := (*Bundle)(nil).RootPool(); err == nil {
 		t.Fatal("nil bundle 的 RootPool() 必须报错")
+	}
+}
+
+// mustParsePEM 解析 PEM 里的第一张证书（这里用来读 CAPEM）。
+func mustParsePEM(t *testing.T, data []byte) *x509.Certificate {
+	t.Helper()
+	return parseFirst(t, data)
+}
+
+// countPEMCertificates 数 PEM 里的 CERTIFICATE 块。
+func countPEMCertificates(t *testing.T, data []byte) int {
+	t.Helper()
+	count := 0
+	rest := data
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			return count
+		}
+		if block.Type == "CERTIFICATE" {
+			count++
+		}
 	}
 }
 

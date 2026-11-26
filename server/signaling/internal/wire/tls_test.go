@@ -97,7 +97,9 @@ func TestTLSListenerHandshakesSuccessfully(t *testing.T) {
 	if err != nil {
 		t.Fatalf("计算对端指纹失败：%v", err)
 	}
-	if secure.FingerprintHex(fingerprint) != fixture.PinHex() {
+	// 比的是**叶子**：pin 的对象已经换成签发 CA（fixture.PinHex），
+	// 这条断言要证明的仍是"服务端出示的是夹具那张证书"。
+	if secure.FingerprintHex(fingerprint) != fixture.LeafPinHex() {
 		t.Fatal("协商到的服务端证书与夹具不一致")
 	}
 	if serverErr := <-results; serverErr != nil {
@@ -318,7 +320,7 @@ func TestClientCertificateFingerprintCoversBothSides(t *testing.T) {
 	if !ok {
 		t.Fatal("TLS 客户端应能看到服务端证书指纹")
 	}
-	if secure.FingerprintHex(fingerprint) != fixture.PinHex() {
+	if secure.FingerprintHex(fingerprint) != fixture.LeafPinHex() {
 		t.Fatal("对端证书指纹与夹具不一致")
 	}
 	<-results
