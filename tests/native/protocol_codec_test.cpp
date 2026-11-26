@@ -68,7 +68,7 @@ std::string ReadFixture(const char* name) {
 
 }  // namespace
 
-TEST(protocol_codec_roundtrip_all_23_messages) {
+TEST(protocol_codec_roundtrip_core_messages) {
   using namespace nycdesk::protocol;
 
   Hello hello;
@@ -239,6 +239,52 @@ TEST(protocol_codec_roundtrip_all_23_messages) {
   ping_reply.sent_at_ms = 1700000000000ULL;
   ping_reply.server_at_ms = 1700000000005ULL;
   CheckRoundTrip(MsgID::SignalingPingReply, ping_reply, "SignalingPingReply");
+}
+
+// session.text（id=12）与 session.input_stats（id=13）的编解码。
+//
+// 为什么必须补这两个：上面的 roundtrip 用例名叫「all_23_messages」，但从加
+// session.text 起它就没再覆盖新消息——名字声称覆盖全部，实际漏了两条。
+// 漏掉的后果不是测试少一条，而是「文本/统计通道的字段名拼错」这类错误
+// 只能靠端到端跑真进程才发现。
+TEST(protocol_codec_roundtrip_text_and_input_stats) {
+  using namespace nycdesk::protocol;
+
+  Text text;
+  text.text = "你好，NYCDesk";
+  text.seq = 7;
+  text.replace_len = 2;
+  CheckRoundTrip(MsgID::Text, text, "Text");
+
+  // replace_len 省略时必须能解成 0（纯追加）。
+  //
+  // 这是**跨端兼容性**的真问题：生成器写 EncodeText 时无条件输出 replace_len，
+  // 而 Android 手写的 `Msg.text` 刻意「非 0 才写」（保持线上形态精简）。
+  // 两种形态都必须被 DecodeText 接受，否则 Android 主控端发的每条纯追加文本
+  // 都会被 host 拒收。schema 里 replace_len 是可选字段，可选就真的得能缺。
+  Text omitted{};
+  CHECK(DecodeText(R"({"text":"abc","seq":8})", &omitted));
+  CHECK_EQ(omitted.replace_len, 0U);
+  CHECK_EQ(omitted.text, std::string("abc"));
+
+  InputStats stats;
+  stats.applied = 1;
+  stats.dropped_stale = 2;
+  stats.rejected = 3;
+  stats.delivery_errors = 4;
+  stats.text_applied = 5;
+  stats.text_rejected = 6;
+  stats.release_all_count = 7;
+  CheckRoundTrip(MsgID::InputStats, stats, "InputStats");
+
+  // 诊断消息的全部字段都可缺省：缺字段等价于「该计数未知/为 0」。
+  // 这是刻意设计——强制 required 会让未来加新计数时旧发送方直接失联。
+  InputStats empty_stats;
+  const std::string empty_encoded = EncodeInputStats(empty_stats);
+  InputStats decoded{};
+  CHECK(DecodeInputStats(empty_encoded, &decoded));
+  CHECK_EQ(decoded.applied, 0ULL);
+  CHECK_EQ(decoded.release_all_count, 0ULL);
 }
 
 TEST(protocol_codec_input_field_by_field) {

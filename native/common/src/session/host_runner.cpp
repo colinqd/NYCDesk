@@ -441,6 +441,34 @@ Status RunHost(const HostConfig& config) {
   session_config.grant_required = false;
   PeerSession session(*channel, clock, session_config);
 
+  // 把 pipeline 统计推给主控端（Q1：注入失败可观测）。
+  //
+  // 为什么必须推而不是等主控端查：注入失败是**事件**不是状态。用户点了一下、系统
+  // 因 UIPI 静默丢弃，这一刻就过去了；等用户觉得「没反应」再去查，已经错过现场。
+  //
+  // 为什么每条输入都推而不做变化检测：协议不约定频率，接收方必须容忍「两次收到
+  // 相同数字」。省这一次比较换来的是「不会因为漏判而永远不推」。代价可忽略：
+  // 一条 7 个 u64 的 JSON 约 120 字节。
+  const auto push_input_stats = [&pipeline, &channel]() {
+    const input::InputStats& local = pipeline.stats();
+    protocol::InputStats message{};
+    message.applied = local.applied;
+    message.dropped_stale = local.dropped_stale;
+    message.rejected = local.rejected;
+    message.delivery_errors = local.delivery_errors;
+    message.text_applied = local.text_applied;
+    message.text_rejected = local.text_rejected;
+    message.release_all_count = local.release_all_count;
+    const std::string encoded = protocol::EncodeInputStats(message);
+    // 推送失败不改变会话结果：这是诊断通道，断了不该把正常会话判成失败。
+    // 但也不静默——留一行 stderr，避免「UI 一直不更新」变成无从下手的问题。
+    const Status sent = channel->SendMessage(
+        MakeSpan(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size()));
+    if (!IsOk(sent)) {
+      std::fprintf(stderr, "host: input_stats 推送失败（%s）\n", StatusName(sent));
+    }
+  };
+
   Status echo_status = Status::Ok;
   session.SetInputHandler([&](const protocol::Input& input, const std::string& /*direction*/) {
     if (config.echo_input) {
@@ -457,6 +485,9 @@ Status RunHost(const HostConfig& config) {
     if (!IsOk(flushed)) {
       std::fprintf(stderr, "host: 移动下发失败（%s）\n", StatusName(flushed));
     }
+    // 每条输入处理完就推一次统计：注入失败（UIPI / 非法扫描码）必须在这一刻就让
+    // 主控端知道，而不是等下一条输入或会话结束。
+    push_input_stats();
     if (config.echo) {
       // 解码后再编码：这一来一回就是 P1-3 要验的"协议闭环"。
       const std::string encoded = protocol::EncodeInput(input);
@@ -487,6 +518,10 @@ Status RunHost(const HostConfig& config) {
     if (!IsOk(flushed)) {
       std::fprintf(stderr, "host: 文本后移动下发失败（%s）\n", StatusName(flushed));
     }
+    // 文本通道的 text_applied / text_rejected 也要让主控端看到：
+    // 「平台不支持文本注入」在 UI 上表现为「中文打不进去」，没有这条推送就只能
+    // 去翻 host 日志才知道是 NotSupported 而不是编码问题。
+    push_input_stats();
     ++handled;
     return Status::Ok;
   });

@@ -11,7 +11,7 @@
 # 禁止手写错误码常量（tools/ci/contract_check.py 校验条目数 = 本文件条目数）。
 
 [meta]
-schema_rev = "4"
+schema_rev = "5"
 generator_version = "1"
 
 [error.AUTH_FAILED]

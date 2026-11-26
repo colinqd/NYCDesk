@@ -158,6 +158,31 @@ EchoTally DrainInputs(Channel& channel, bool print_echo, std::vector<nycdesk::pr
       break;  // NotFound = 队列空；其他错误交给外层超时/关闭路径处理
     }
     const std::string_view body(reinterpret_cast<const char*>(incoming.data()), incoming.size());
+
+    // host 会持续推送 session.input_stats（Q1）。必须先识别它，否则它会被当成
+    // 「解码失败的 Input」计入 undecodable——那会让自检的 mismatches 断言假红，
+    // 而真正的问题（注入被拒）反而被淹没在噪声里。
+    //
+    // 判别用字段存在性而不是消息 id：会话层是裸 JSON，线上没有 id 字段可看。
+    // input_stats 的字段集（applied/rejected/…）与 Input 的字段集（kind/seq/…）
+    // 不相交，所以「有 kind 就是 Input」这个判据依然成立且无歧义。
+    nycdesk::protocol::InputStats stats{};
+    if (nycdesk::protocol::DecodeInputStats(body, &stats)) {
+      std::printf(
+          "{\"input_stats\":{\"applied\":%llu,\"dropped_stale\":%llu,\"rejected\":%llu,"
+          "\"delivery_errors\":%llu,\"text_applied\":%llu,\"text_rejected\":%llu,"
+          "\"release_all\":%llu}}\n",
+          static_cast<unsigned long long>(stats.applied),
+          static_cast<unsigned long long>(stats.dropped_stale),
+          static_cast<unsigned long long>(stats.rejected),
+          static_cast<unsigned long long>(stats.delivery_errors),
+          static_cast<unsigned long long>(stats.text_applied),
+          static_cast<unsigned long long>(stats.text_rejected),
+          static_cast<unsigned long long>(stats.release_all_count));
+      std::fflush(stdout);
+      continue;
+    }
+
     nycdesk::protocol::Input echo{};
     if (!nycdesk::protocol::DecodeInput(body, &echo)) {
       ++tally.undecodable;
@@ -407,9 +432,18 @@ Status ReplayTextScript(Channel& channel, Clock& clock,
   }
   file.close();
 
-  // 文本没有回声通道（host 不回 Text），所以这里不做 Drain；只给发送计数，
-  // 由联调脚本去 host 的 stdout 断言 `text_rx` 行数。
-  std::printf("{\"text_script\":{\"lines\":%u,\"sent\":%u,\"failed\":%u}}\n", lines, sent, failed);
+  // 必须 drain，即使文本通道本身没有回声。
+  //
+  // 为什么：host 每处理一条输入/文本就会推一条 session.input_stats（Q1）。client
+  // 若不读，这些消息会堆在自己的**接收**缓冲里。此时 close() 会因为「接收缓冲还有
+  // 未读数据」发 RST，把在途的后续文本连同 FIN 一起冲掉——实测表现是发 4 条只到了
+  // 1 条，而且 client 自己还以为 sent=4 成功。这是个只在加了 stats 推送之后才暴露
+  // 的回归，靠单测完全看不见。
+  std::uint32_t drained = 0;
+  DrainFor(channel, clock, kEchoWaitMs, false, nullptr, &drained);
+
+  std::printf("{\"text_script\":{\"lines\":%u,\"sent\":%u,\"failed\":%u,\"drained\":%u}}\n", lines,
+              sent, failed, drained);
   std::fflush(stdout);
   return failed == 0 ? Status::Ok : Status::InvalidArgument;
 }

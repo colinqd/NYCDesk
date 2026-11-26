@@ -89,10 +89,12 @@ manifest = "protocol/gen/manifest.json"
 # schema_rev 上限：协议版本号只允许单调升级，且必须先改生成器/文档再升。
 # contract_check.py 会把 protocol.toml 的 schema_rev（或 --schema-rev 传值）与它比较：
 #   超过上限 = 有人只改了 schema 版本号却没走立项流程 → FAIL。
-# 当前 schema_rev = "4"（控制功能补齐：新增 session.text 文本注入通道 id=12，
-# 为输入法提供 UTF-8 文本承载；扫描码无法表达中文，故必须独立消息）。
-# 历史上限：3（三平台互控 W1 应有化：grant / 媒体头 20B / 归一化坐标）由 D-054 从 2 提到 3。
-schema_rev_max = 4
+# 当前 schema_rev = "5"（注入失败可观测：新增 session.input_stats 推送 id=13，
+# 让 host 的注入统计能到主控端 UI，用户遇到 UIPI 拦截时能看到「被系统拦了」
+# 而不是「点了没反应」）。
+# 历史上限：4（控制功能补齐：新增 session.text 文本注入通道 id=12）;
+#           3（三平台互控 W1 应有化：grant / 媒体头 20B / 归一化坐标）由 D-054 从 2 提到 3。
+schema_rev_max = 5
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

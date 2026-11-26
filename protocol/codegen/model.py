@@ -30,10 +30,14 @@ SCALAR_TYPES = frozenset({"u8", "u16", "u32", "u64", "i16", "i32", "f32", "bool"
 FIXED_WIDTH_TYPES = frozenset({"u8", "u16", "u32", "u64", "i16", "i32", "f32"})
 BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 4}
 
-# 会话消息 id 1..12：原 11 条 + session.text(12) 文本注入通道。
-# 增量的理由：扫描码只能表达物理键，无法产生中文等非 ASCII 字符；输入法必须走
-# KEYEVENTF_UNICODE，故需要一个承载「已上屏文本」的独立消息（见 protocol.toml 注释）。
-SESSION_COUNT = 12
+# 会话消息 id 1..13：原 11 条 + session.text(12) 文本注入通道 + session.input_stats(13) 注入统计。
+# 增量的理由：
+#   * text：扫描码只能表达物理键，无法产生中文等非 ASCII 字符；输入法必须走
+#     KEYEVENTF_UNICODE，故需要一个承载「已上屏文本」的独立消息；
+#   * input_stats：host 的注入统计此前只能从 stdout 日志看到，用户遇到 UIPI 拦截
+#     （SendInput 被系统静默丢弃）时 UI 上毫无线索。推给主控端才能给出「被拦了」
+#     这种可诊断的提示，而不是让用户以为「点了没反应」。
+SESSION_COUNT = 13
 # 信令消息 id 101..112：7 条请求/推送（register/lookup/connect/candidate/relay/ping/error）
 # + 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/ping_reply）。
 # 数量只在这里声明一次：validate() 用它拦截「漏加 / 多加了消息但没改计数」的漂移。

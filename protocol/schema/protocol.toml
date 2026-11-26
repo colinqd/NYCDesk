@@ -19,7 +19,7 @@
 
 [meta]
 protocol_version = 2
-schema_rev = "4"
+schema_rev = "5"
 generator_version = "1"
 
 [constants]
@@ -294,6 +294,34 @@ replace_len = { type = "u32", doc = "回改长度：从已注入文本末尾删�
 # replace_len 的用途：输入法「回改」场景——用户先上屏「你」，再改成「拟」时，
 # 主控端发 replace_len=1 + text="拟"，host 先退格 1 次再注入新字，避免出现「你拟」。
 # 不实现该字段的实现必须按 0 处理（纯追加），不得拒绝整条消息。
+
+[session.input_stats]
+id = 13
+direction = "server_to_client"
+encoding = "json"
+doc = "INPUT_STATS：被控端定期上报注入统计（注入失败可观测）"
+
+[session.input_stats.fields]
+# 为什么需要这条消息：host 早就在 stdout 打 input_stats，但这些数字只有看日志的人
+# 才知道。用户遇到「点了没反应」时（典型是 UIPI：主控端非提权、目标窗口是管理员
+# 进程，SendInput 被系统静默丢弃），界面上没有任何线索，只能凭猜。
+# 把 stats 推给主控端后，UI 可以显示「注入被拒绝 N 次（对方窗口权限更高）」，
+# 用户至少知道「不是没点上，是被系统拦了」。
+#
+# 为什么是推送而不是「主控端查询」：注入失败是**事件**不是状态，等用户去查的时候
+# 已经错过了。host 本来就在每条消息处理时 flush，顺带推一条成本极低。
+#
+# 上报节奏由 host 决定（建议 1s 或每 N 条输入一次），协议不约定频率——
+# 接收方必须能处理「两次收到相同数字」（无变化也会推）。
+applied = { type = "u64", doc = "成功注入的输入条数（累计，单调递增）" }
+dropped_stale = { type = "u64", doc = "因 seq 过期/重复被丢弃的条数（网络乱序，正常现象）" }
+rejected = { type = "u64", doc = "被策略层或平台拒绝的条数（**权限/非法扫描码**，需要用户关注）" }
+delivery_errors = { type = "u64", doc = "注入下发失败次数（UIPI、桌面切换等）。与 rejected 分开：rejected 是拒收，这里是收下了但注入没成功" }
+text_applied = { type = "u64", doc = "文本注入成功条数（session.text）。与 applied 分开统计，便于区分按键通道与文本通道" }
+text_rejected = { type = "u64", doc = "文本注入被拒条数（平台不支持 / 非法 UTF-8 / 超长）" }
+release_all_count = { type = "u64", doc = "ReleaseAll 次数（断线/失焦兜底触发的全键释放）" }
+# 为什么所有字段都不是 required：这是一条**诊断消息**，缺字段等价于「该计数未知/为 0」。
+# 强制要求全部字段会让未来加新计数时旧发送方直接失联——诊断消息不值得用兼容性换完整性。
 
 # ---------------------------------------------------------------------------
 # 信令消息：id 101..112（与 session 共用同一 MsgID 空间）

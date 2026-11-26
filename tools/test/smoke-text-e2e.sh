@@ -171,6 +171,26 @@ check "文本不占用 input 的 seq/applied" \
   "$(ok_if grep -q 'applied=1 dropped_stale=0' "$HOST_LOG")" \
   "$(grep 'input_stats' "$HOST_LOG" || echo '(缺失)')"
 
+# 8) Q1 注入失败可观测：host 必须把 stats **推给主控端**（而不只是打日志），
+#    client 必须真的收到并打印出来。这是这条新消息唯一的端到端证据。
+STATS_COUNT=$(grep -c '^{"input_stats":' "$CLIENT_LOG" || true)
+check "client 收到 host 推送的 input_stats" "$([[ "$STATS_COUNT" -ge 4 ]] && echo 1 || echo 0)" \
+  "实际 $STATS_COUNT 条（4 条文本应各推一条）"
+
+# 9) echo-only 下没有注入后端，文本必然被拒 → text_rejected 必须单调递增到 4。
+#    这条断言证明 counter 语义正确：不是「有没有失败」而是「失败了几次」。
+grep -q '"text_rejected":4' "$CLIENT_LOG"
+check "text_rejected 递增到 4（echo-only 无注入后端）" \
+  "$(ok_if grep -q '"text_rejected":4' "$CLIENT_LOG")" \
+  "$(grep -o '"text_rejected":[0-9]*' "$CLIENT_LOG" | tail -1 || echo '(缺失)')"
+
+# 10) 反证：stats 推送**不能**被 client 当成解码失败的 Input 计入 undecodable。
+#     这个坑很隐蔽——SessionClient 的 DrainInputs 若不做 stats 识别，会把它们
+#     算成 undecodable，让自检的 mismatches 断言假红。
+grep -q '"undecodable"' "$CLIENT_LOG" && UNDECODABLE_FAIL=1 || UNDECODABLE_FAIL=0
+check "stats 推送未被误计为 undecodable" "$([[ "$UNDECODABLE_FAIL" == "0" ]] && echo 1 || echo 0)" \
+  "$(grep -o '"undecodable":[0-9]*' "$CLIENT_LOG" | head -1 || echo '(无 undecodable 输出，符合预期)')"
+
 echo
 if [[ "$FAILURES" == "0" ]]; then
   echo "PASS: session.text 端到端闭环（日志：$LOG_DIR）"
