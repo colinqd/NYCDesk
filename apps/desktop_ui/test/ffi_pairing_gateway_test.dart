@@ -209,6 +209,23 @@ class FakeDesktopNative implements DesktopNative {
     return nycdeskOk;
   }
 
+  /// 对端屏表（v1.12）。null = 老 DLL；空 = 单屏/未收到。
+  @override
+  List<RemoteDisplay>? displays;
+
+  /// 选屏调用记录（网关只转发一次，不发请求）。
+  final List<int> selectedDisplays = <int>[];
+  int selectResult = nycdeskOk;
+
+  @override
+  int selectDisplay(int displayId) {
+    if (selectResult != nycdeskOk) {
+      return selectResult;
+    }
+    selectedDisplays.add(displayId);
+    return nycdeskOk;
+  }
+
   /// 文本通道的假实现：记录 (text, replaceLen) 供断言用。
   final List<({String text, int replaceLen})> texts =
       <({String text, int replaceLen})>[];
@@ -486,6 +503,69 @@ void main() {
     expect(gateway.liveState.value.inputDeliveryErrors, 1);
     expect(gateway.liveState.value.inputRttMs, 7,
         reason: 'Q2：rtt_ms 也要真的搬到 live 状态，界面才有数字可显示');
+  });
+
+  // v1.12：屏表必须真的被网关消费（而不是「加了个字段就算通」），并且选屏真的下发到原生。
+  test('FFI 网关：屏表轮询进入 live 状态，选屏下发到原生', () async {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: registrar,
+      pollInterval: const Duration(milliseconds: 1),
+      statsPollInterval: const Duration(milliseconds: 1),
+    );
+    addTearDown(gateway.disconnect);
+
+    final Future<PairingResult> future = gateway.pair(kRequest);
+    fake.running = false;
+    expect(await future, isA<PairingSuccess>());
+    expect(registrar.registerCalls, 1, reason: '前提：注册成功，轮询才会启动');
+
+    // 被控端在 START 里回报了一块主屏 + 一块 125% 的副屏。
+    fake.displays = const <RemoteDisplay>[
+      RemoteDisplay(id: 1, x: 0, y: 0, width: 1920, height: 1080, scale: 1.0),
+      RemoteDisplay(id: 2, x: 1920, y: 0, width: 2560, height: 1440, scale: 1.25),
+    ];
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(gateway.liveState.value.displays.length, 2);
+    expect(gateway.liveState.value.selectedDisplayId, 0);
+
+    expect(gateway.selectDisplay(2), nycdeskOk);
+    expect(fake.selectedDisplays, <int>[2]);
+    expect(gateway.liveState.value.selectedDisplayId, 2,
+        reason: '选中态要立刻反映到界面（采集切换失败会被控端回 CAPTURE_FAILED）');
+
+    // 副屏不在了（拔屏/换了被控端）：选择必须回到主屏，而不是继续发一个不存在的 id。
+    fake.displays = const <RemoteDisplay>[
+      RemoteDisplay(id: 1, x: 0, y: 0, width: 1920, height: 1080, scale: 1.0),
+    ];
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(gateway.liveState.value.displays.length, 1);
+    expect(gateway.liveState.value.selectedDisplayId, 0);
+  });
+
+  test('FFI 网关：老 DLL 没有屏表导出时不给数据、也不假装成功', () async {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: registrar,
+      pollInterval: const Duration(milliseconds: 1),
+      statsPollInterval: const Duration(milliseconds: 1),
+    );
+    addTearDown(gateway.disconnect);
+
+    final Future<PairingResult> future = gateway.pair(kRequest);
+    fake.running = false;
+    expect(await future, isA<PairingSuccess>());
+    // displays 保持 null（老 DLL 没有这条导出）→ 界面拿不到屏表 → 不给选屏入口。
+    fake.selectResult = nycdeskErrUnsupported;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(gateway.liveState.value.displays, isEmpty);
+    expect(gateway.selectDisplay(2), nycdeskErrUnsupported);
+    expect(gateway.liveState.value.selectedDisplayId, 0,
+        reason: '下发失败时界面不能显示成「已经切过去了」');
   });
 
   test('FFI 网关：原生认证失败映射为 PAIR_CODE_INVALID', () async {

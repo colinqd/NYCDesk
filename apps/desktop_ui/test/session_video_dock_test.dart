@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
+import 'package:nycdesk_desktop_ui/native/ffi.dart' show RemoteDisplay;
 import 'package:nycdesk_desktop_ui/src/session/letterbox_fit.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 
@@ -654,4 +655,149 @@ void main() {
       expect(center.yNorm, closeTo(5000, 2));
     });
   });
+
+  // -------------------------------------------------------------------------
+  // 多屏选择入口（v1.12）
+  //
+  // 守两件事：
+  //   1. 屏表 ≤1 时**不出现**入口 —— 单屏是绝大多数用户的场景，多一个「只能选一项」
+  //      的菜单纯属噪音；
+  //   2. 选中值按「主屏 = 0、副屏 = 真实 id」下发 —— 协议里 0 是主屏别名，把主屏的
+  //      真实 id（1）发出去，被控端在表里找不到它就只能回退，用户看到的是「点了没反应」。
+  // -------------------------------------------------------------------------
+  group('多屏选择入口', () {
+    const RemoteDisplay primary = RemoteDisplay(
+      id: 1, x: 0, y: 0, width: 1920, height: 1080, scale: 1.0,
+    );
+    const RemoteDisplay side = RemoteDisplay(
+      id: 2, x: 1920, y: 0, width: 2560, height: 1440, scale: 1.25,
+    );
+
+    Future<List<int>> pumpWithDisplays(
+      WidgetTester tester,
+      List<RemoteDisplay> displays, {
+      int selected = 0,
+    }) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1080, 760);
+      addTearDown(tester.view.reset);
+      final List<int> picked = <int>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 1000,
+              height: 640,
+              child: SessionVideoDock(
+                textureId: 7,
+                textureRegistered: true,
+                remoteWidth: 1920,
+                remoteHeight: 1080,
+                onInput: (DesktopInputEvent event) => 0,
+                displays: displays,
+                selectedDisplayId: selected,
+                onSelectDisplay: (int id) {
+                  picked.add(id);
+                  return 0;
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      return picked;
+    }
+
+    testWidgets('单屏与空屏表都不显示选择入口', (WidgetTester tester) async {
+      await pumpWithDisplays(tester, const <RemoteDisplay>[]);
+      expect(find.byKey(const Key('sessionDisplayMenu')), findsNothing);
+
+      await pumpWithDisplays(tester, const <RemoteDisplay>[primary]);
+      expect(find.byKey(const Key('sessionDisplayMenu')), findsNothing);
+    });
+
+    testWidgets('两块屏时出现入口，标签是当前屏；选副屏下发真实 id，选主屏下发 0', (
+      WidgetTester tester,
+    ) async {
+      final List<int> picked = await pumpWithDisplays(
+        tester,
+        const <RemoteDisplay>[primary, side],
+      );
+      expect(find.byKey(const Key('sessionDisplayMenu')), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('sessionDisplayLabel'))).data,
+        '主屏 1920×1080',
+      );
+
+      await tester.tap(find.byKey(const Key('sessionDisplayMenu')));
+      await tester.pumpAndSettle();
+      expect(find.text('屏2 2560×1440 · 125%'), findsOneWidget);
+      await tester.tap(find.text('屏2 2560×1440 · 125%'));
+      await tester.pumpAndSettle();
+      expect(picked, <int>[2]);
+    });
+
+    testWidgets('已选副屏时标签跟着变，选回主屏下发 0', (WidgetTester tester) async {
+      final List<int> picked = await pumpWithDisplays(
+        tester,
+        const <RemoteDisplay>[primary, side],
+        selected: 2,
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const Key('sessionDisplayLabel'))).data,
+        '屏2 2560×1440 · 125%',
+      );
+
+      await tester.tap(find.byKey(const Key('sessionDisplayMenu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('主屏 1920×1080'));
+      await tester.pumpAndSettle();
+      expect(picked, <int>[0]);
+    });
+
+    testWidgets('网关没有切屏通道（老 DLL）时不给入口', (WidgetTester tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(1080, 760);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 1000,
+              height: 640,
+              child: SessionVideoDock(
+                textureId: 7,
+                textureRegistered: true,
+                remoteWidth: 1920,
+                remoteHeight: 1080,
+                displays: const <RemoteDisplay>[primary, side],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('sessionDisplayMenu')), findsNothing);
+    });
+
+  // 主屏判定与标签（纯值逻辑，不需要 widget）。
+  test('RemoteDisplay 的主屏判定 / 下发值 / 标签', () {
+    expect(primary.isPrimary, isTrue);
+    expect(primary.value, 0);
+    expect(primary.label, '主屏 1920×1080');
+    expect(side.isPrimary, isFalse);
+    expect(side.value, 2);
+    expect(side.label, '屏2 2560×1440 · 125%');
+    // 负坐标副屏（在主屏左侧）同样不是主屏。
+    const RemoteDisplay leftSide = RemoteDisplay(
+      id: 3, x: -1920, y: 0, width: 1920, height: 1080, scale: 1.0,
+    );
+    expect(leftSide.isPrimary, isFalse);
+    expect(leftSide.value, 3);
+    expect(leftSide.label, '屏3 1920×1080');
+  });
+  });
+
+
 }

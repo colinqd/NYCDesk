@@ -181,6 +181,14 @@ Status PeerSession::SendBye(const protocol::Bye& bye) {
       MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
+Status PeerSession::SendStart(const protocol::Start& start) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeStart(start);
+  return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
 Status PeerSession::SendKeyframeRequest(protocol::KeyframeReason reason, std::uint32_t frame_id,
                                         std::uint8_t stream_id) {
   if (phase_ == SessionPhase::Closed) {

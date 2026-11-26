@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 11`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001000B` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 12`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001000C` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,7 +30,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.11 = `"1.11.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.12 = `"1.12.0"`），
    只用于显示，不参与比较。
 6. **错误码只追加不改义**：v1.10 追加 `-11` 时没有动 `-5`（`NYCDESK_ERR_IO`）的含义，
    只是把"TLS 握手内 pin 不符"从 IO 里分出来（见 §4）。
@@ -361,6 +361,56 @@ Flutter 桌面端要么引第三方加密库（违反「不许新增第三方加
 
 ---
 
+### 3.7 多屏目标选择（v1.12）
+
+```c
+int32_t nycdesk_select_display(NycdeskInstance* instance, uint32_t display_id);
+```
+
+选择**输入**的目标显示器：0 = 主屏，其余取对端屏表里的 id（`signaling.lookup_reply.device.displays`）。
+
+**为什么切屏是会话级状态而不是每条输入一个参数**：归一坐标是相对一块屏算的，一次会话里
+同一时刻只可能看着一块屏。让「移动」「按键」「滚轮」各自带一个 id，迟早出现「移动在副屏、
+点击在主屏」这种只有多屏机器上才现形的错位；一个会话级的选中值没有第二个真值源。
+
+**本函数做两件事，缺一不可**：
+
+1. 此后 `nycdesk_send_input` 投出的每条 `session.input` 都带这个 `display_id`；
+2. 会话线程发一条 `session.start(display_id)`，请被控端把**采集目标**换过去。
+
+只做第 1 步就够了吗？不够。只改输入的 `display_id` 会把点击投到一块**画面里看不见**的屏上：
+用户看不到自己点到哪，比不切换更糟。只做第 2 步也不行：坐标仍按旧屏解释。所以两者绑定在
+同一个导出里，调用方无法只做一半。
+
+| 返回 | 含义 |
+|---|---|
+| `NYCDESK_OK` | 已记录选择；切屏请求交给会话线程（队列里只保留最新一次） |
+| `NYCDESK_ERR_NO_INSTANCE` (-10) | 实例为空 |
+| `NYCDESK_ERR_NOT_FOUND` (-3) | 会话未运行，或该会话不是常驻会话（没有输入队列） |
+| `NYCDESK_ERR_INVALID_ARGUMENT` (-1) | `display_id > 0xFFFF`：媒体头的 `display_id` 是 u16，超了在线上表达不出来 |
+
+**屏表的来源（v1.12 已接）**：`nycdesk_displays`（见下）返回被控端在 `session.start` 里
+回报的屏表（schema_rev 10，`protocol/schema/protocol.toml`）。常驻会话建立后由会话线程
+自动发一条 `session.start(display_id=0)`，被控端据此回一条带屏表的 START —— 这是**直连**
+路径（桌面壳不经信令）唯一能拿到屏表的途径。屏表为空（老被控端 / 单屏）时界面不显示
+选择入口，与多屏支持之前逐字节一致。
+
+```c
+int32_t nycdesk_displays(NycdeskInstance* instance, NycdeskDisplayInfo* out,
+                         uint32_t capacity, uint32_t* count);
+```
+
+两段式快照：`*count` 总是写回**真实行数**（可能大于 `capacity`），只写前
+`min(capacity, 真实行数)` 行；调用方先 `capacity=0` 问长度，再按长度分配。这样「屏表在
+两问之间变了」只会少写几行，不会越界。`out==NULL && capacity>0` 或 `count==NULL` →
+`INVALID_ARGUMENT`。
+
+**永不因「没有屏表」返回错误**：空表是合法状态（单屏 / 老被控端 / 会话未建立），调用方
+不需要为它分支。`NycdeskDisplayInfo.primary` 由原生按「虚拟桌面原点 (0,0)」算出来，
+wire 上没有这个字段——**主屏判定 = 虚拟桌面原点**是三端共同的约定，不是遗漏。
+
+---
+
 ## 4. 错误码 ↔ `Status` 映射
 
 `int32_t` 返回值：`0` 成功，负数为错误。`StatusName` 只用于日志，不进 C ABI 文本。
@@ -481,6 +531,7 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | `listen` 的控制注入 | **DEFERRED** | `allow_control != 0` 返回 `NYCDESK_ERR_UNSUPPORTED`；平台注入后端未注入到 `HostConfig.input`。解锁：在 FFI 里构造 `media::InputBackend`（需平台工厂）。 |
 | 逐帧 `Present` 跨 FFI | **不做** | 帧不进 Dart；由原生会话线程直接写渲染器。 |
 | 远端是否把光标画进帧（M6） | **v1.6 提供** | blob 在 `NycdeskFrameStatus.cursor_baked`（末尾追加字段，老调用方传旧 `struct_size` 时不会写）。数据源是被控端 `session.start.cursor_baked`（schema_rev 7）→ `CaptureBackend::cursor_baked()`（WGC 设了 `IsCursorCaptureEnabled` 才 true，DXGI/GDI 恒 false）。缺省 0 = 不画/未知：桌面壳据此**不隐藏**本地光标（失败安全）。 |
+| 多屏的屏表来源 | **v1.12 已接** | 被控端在 `session.start` 里回报**自己枚举到**的屏表（schema_rev 10）；常驻会话建立后会话线程自动发一条 `session.start(display_id=0)` 索要它。屏表为空 = 老被控端/单屏，界面不给选择入口。变更前它只存在于 `signaling.lookup_reply`，而桌面壳是直连（不经信令），结构上拿不到。 |
 | 鼠标锁定（`ClipCursor`） | **v1.5 提供（在 runner，不在 FFI）** | 屏幕矩形需要窗口在屏幕上的原点，只有 runner 持有 HWND，所以夹取走 `nycdesk/cursor_clip` 通道（`windows/runner/CursorClipBridge`）：Dart 给客户端物理像素矩形，runner 做 `ClientToScreen` + `ClipCursor`，并负责窗口移动（`WM_MOVE`/`WM_SIZE`/`WM_DPICHANGED`）重算、失焦（`WM_ACTIVATE`）与销毁时无条件清除。让 FFI 去猜窗口（枚举本进程窗口 / 取前台窗口）在远程接管场景下是安全缺口，因此不做。 |
 
 ---
@@ -495,8 +546,9 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` / `nycdesk_simulate_frame` |
 | §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` / `nycdesk_input_forward_relative` / `nycdesk_input_stats` |
 | §3.6 | `nycdesk_verify_ecdsa_p256` |
+| §3.7 | `nycdesk_select_display` / `nycdesk_displays` |
 
-共 38 个导出函数（v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
+共 40 个导出函数（v1.12 加了多屏目标选择与屏表快照；v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
 `native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 **v1.9 会话通道 TLS 的语义**（`nycdesk_ffi.h` §3.3 有完整注释）：`nycdesk_connect_tls` /

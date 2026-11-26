@@ -158,6 +158,38 @@ final class NycdeskInputStats extends Struct {
   external int rttMs;
 }
 
+/// v1.12 一台显示器（`nycdesk_displays` 的行，来自被控端 `session.start.displays`）。
+///
+/// 坐标是**虚拟桌面**坐标；id 是 host 分配的真实 id（从 1 起），不是数组下标。
+/// 协议里没有 `primary` 字段：主屏判定 = 虚拟桌面原点 (0,0)，三端同一口径。
+final class NycdeskDisplayInfo extends Struct {
+  @Uint32()
+  external int id;
+
+  @Int32()
+  external int x;
+
+  @Int32()
+  external int y;
+
+  @Uint32()
+  external int width;
+
+  @Uint32()
+  external int height;
+
+  @Float()
+  external double scale;
+
+  @Int32()
+  external int primary;
+}
+
+typedef _DisplaysNative = Int32 Function(
+    Pointer<Void>, Pointer<NycdeskDisplayInfo>, Uint32, Pointer<Uint32>);
+typedef _DisplaysDart = int Function(
+    Pointer<Void>, Pointer<NycdeskDisplayInfo>, int, Pointer<Uint32>);
+
 typedef _InputStatsNative = Int32 Function(Pointer<Void>, Pointer<NycdeskInputStats>);
 typedef _InputStatsDart = int Function(Pointer<Void>, Pointer<NycdeskInputStats>);
 
@@ -264,6 +296,9 @@ typedef _TextureResizeDart = int Function(Pointer<Void>, int, int);
 typedef _Int32InstanceInt32Native = Int32 Function(Pointer<Void>, Int32);
 typedef _Int32InstanceInt32Dart = int Function(Pointer<Void>, int);
 
+typedef _Int32InstanceUint32Native = Int32 Function(Pointer<Void>, Uint32);
+typedef _Int32InstanceUint32Dart = int Function(Pointer<Void>, int);
+
 typedef _Int32InstanceInt64Native = Int32 Function(Pointer<Void>, Int64);
 typedef _Int32InstanceInt64Dart = int Function(Pointer<Void>, int);
 
@@ -278,6 +313,60 @@ typedef _RendererUint64Native = Uint64 Function(Pointer<Void>);
 typedef _RendererUint64Dart = int Function(Pointer<Void>);
 typedef _RendererInt32Native = Int32 Function(Pointer<Void>, Int32, Int32);
 typedef _RendererInt32Dart = int Function(Pointer<Void>, int, int);
+
+/// 一台显示器的 Dart 视图（纯值，不持指针）。
+///
+/// [value] 是**选屏时该传的值**：主屏统一记 0（协议里 0 就是「主屏」别名），
+/// 副屏用自己的真实 id。这样「没选过」与「选了主屏」是同一种状态，
+/// 界面上不会出现两颗芯片同时点亮。
+class RemoteDisplay {
+  const RemoteDisplay({
+    required this.id,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.scale,
+  });
+
+  final int id;
+
+  /// 虚拟桌面坐标（副屏在主屏左侧/上方时为负）。
+  final int x;
+  final int y;
+  final int width;
+  final int height;
+
+  /// DPI 倍率（1.0 = 96dpi）。0 视为未上报 → 按 1.0 显示。
+  final double scale;
+
+  /// 主屏判定：虚拟桌面原点恒属主屏（Windows 上恒成立；协议里没有 primary 字段，
+  /// 三端都用这条约定，别各自再加一套）。
+  bool get isPrimary => x == 0 && y == 0;
+
+  int get value => isPrimary ? 0 : id;
+
+  /// 菜单里那一行：`主屏 1920×1080`、`屏2 2560×1440 · 125%`。
+  String get label {
+    final String name = isPrimary ? '主屏' : '屏$id';
+    final int ratio = scale > 0 ? (scale * 100).round() : 100;
+    final String zoom = ratio == 100 ? '' : ' · $ratio%';
+    return '$name $width×$height$zoom';
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is RemoteDisplay &&
+      other.id == id &&
+      other.x == x &&
+      other.y == y &&
+      other.width == width &&
+      other.height == height &&
+      other.scale == scale;
+
+  @override
+  int get hashCode => Object.hash(id, x, y, width, height, scale);
+}
 
 /// `NycdeskFrameStatus` 的 Dart 视图（纯值，不持指针）。
 class FrameStatusSnapshot {
@@ -399,6 +488,8 @@ class NycdeskFfi {
   _SendTextDart? _sendText;
   // v1.4 新增；缺失时降级为「拿不到帧状态」（老 DLL 的 FRAME_READY 无尺寸）。
   _FrameStatusDart? _frameStatus;
+  _DisplaysDart? _displays;
+  _Int32InstanceUint32Dart? _selectDisplay;
   late final _RendererCreateDart _rendererCreate;
   late final _VoidInstanceDart _rendererDestroy;
   late final _RendererCreateForTextureDart _rendererCreateForTexture;
@@ -479,6 +570,18 @@ class NycdeskFfi {
     _textureCreate = _library
         .lookupFunction<_TextureCreateNative, _TextureCreateDart>(
             'nycdesk_texture_create');
+    // v1.12 多屏：老 DLL 没有这两条导出 → null，界面按「拿不到屏表」处理
+    // （不显示选择入口），与单屏路径一致，绝不猜一个屏表出来。
+    try {
+      _displays = _library.lookupFunction<_DisplaysNative, _DisplaysDart>(
+          'nycdesk_displays');
+      _selectDisplay = _library
+          .lookupFunction<_Int32InstanceUint32Native, _Int32InstanceUint32Dart>(
+              'nycdesk_select_display');
+    } on Object {
+      _displays = null;
+      _selectDisplay = null;
+    }
     _textureSharedHandle = _library
         .lookupFunction<_Uint64InstanceNative, _Uint64InstanceDart>(
             'nycdesk_texture_shared_handle');
@@ -821,6 +924,55 @@ class NycdeskFfi {
         cursorBaked: out.ref.cursorBaked,
       );
     });
+  }
+
+  /// 对端屏表快照（v1.12）。空列表 = 老被控端/单屏/会话未建立 —— 三种情况在界面上
+  /// 是同一种状态（不显示选择入口），调用方不需要为它们分支。
+  ///
+  /// 返回 null 表示老 DLL 根本没有这条导出（连「有没有屏」都问不到）。
+  List<RemoteDisplay>? displays(Pointer<Void> instance) {
+    final _DisplaysDart? bind = _displays;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<Uint32> count = arena<Uint32>();
+      // 先问长度再按长度分配：中间屏表变了只会少写几行，不会越界（C 侧契约如此）。
+      if (bind(instance, nullptr, 0, count) != nycdeskOk) {
+        return null;
+      }
+      final int total = count.value;
+      if (total == 0) {
+        return const <RemoteDisplay>[];
+      }
+      final Pointer<NycdeskDisplayInfo> rows = arena<NycdeskDisplayInfo>(total);
+      if (bind(instance, rows, total, count) != nycdeskOk) {
+        return null;
+      }
+      return <RemoteDisplay>[
+        for (int index = 0; index < count.value; index++)
+          RemoteDisplay(
+            id: rows[index].id,
+            x: rows[index].x,
+            y: rows[index].y,
+            width: rows[index].width,
+            height: rows[index].height,
+            scale: rows[index].scale,
+          ),
+      ];
+    });
+  }
+
+  /// 切到 [displayId]：改输入的目标屏，并让被控端把采集目标换过去（两件事在 DLL 里
+  /// 绑在一起，见 docs/desktop-ffi-v1.md §3.7）。
+  ///
+  /// 老 DLL 没有这条导出 → `nycdeskErrUnsupported`（界面据此不给入口）。
+  int selectDisplay(Pointer<Void> instance, int displayId) {
+    final _Int32InstanceUint32Dart? bind = _selectDisplay;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return bind(instance, displayId);
   }
 
   Pointer<Void> rendererCreate() => _rendererCreate();

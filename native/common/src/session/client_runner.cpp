@@ -234,15 +234,24 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       }
     });
   }
-  // 对端 START 转给上层（schema_rev 7 / M6）：桌面壳据此决定锁定态藏不藏本地光标。
-  if (config.on_session_start) {
-    session.SetStartHandler([&config](const protocol::Start& start) {
+  // 对端 START：cursor_baked（schema_rev 7 / M6，桌面壳据此决定锁定态藏不藏本地光标）
+  // 与屏表（schema_rev 10，直连路径取屏表的唯一入口）都在这里落地。
+  //
+  // 屏表到货必须打一行：不打印的话，联调脚本没有任何办法区分「被控端只有一块屏」与
+  // 「START 根本没到」——这两种情况在主控端看起来完全一样（都是没有选择入口）。
+  // 只在有表时打，单屏/老被控端线上与日志都逐字节不变。
+  session.SetStartHandler([&config](const protocol::Start& start) {
+    if (!start.displays.empty()) {
+      std::printf("session_start displays=%u\n", static_cast<unsigned>(start.displays.size()));
+      std::fflush(stdout);
+    }
+    if (config.on_session_start) {
       try {
         config.on_session_start(start);
       } catch (...) {
       }
-    });
-  }
+    }
+  });
   std::vector<std::uint8_t> incoming;  // 仅用于退出前的 Bye drain
   const media::VideoRecvStats empty_rx_stats{};
   const auto rx_stats = [&session, &empty_rx_stats]() -> const media::VideoRecvStats& {
@@ -390,6 +399,23 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       last_report_frames = frames_done;
     }
     (void)session.Pump();
+    // 多屏：切屏请求走 session.start（协议里 display_id 的既定承载），被控端据此
+    // 重建采集。先于输入泵出——用户切屏后第一批点击必须落在已切换的那块屏上。
+    if (config.display_target != nullptr) {
+      std::uint32_t display_request = 0;
+      if (config.display_target->TakePending(&display_request)) {
+        protocol::Start switch_start{};
+        switch_start.session_id = config.session_id.empty() ? "nycdesk-client" : config.session_id;
+        switch_start.role = protocol::Role::Client;
+        switch_start.profile = protocol::ProfileId::Office;
+        switch_start.display_id = display_request;
+        const std::string body = protocol::EncodeStart(switch_start);
+        const ByteSpan span = MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
+        if (!IsOk(channel.SendMessage(span))) {
+          config.display_target->MarkPending();  // 忙/终态：下一拍再试，值取最新
+        }
+      }
+    }
     // 运行时输入注入：会话存活期间把 UI 线程入队的输入以裸 JSON session.input 发给 host。
     // 未挂载 injector（CLI / 一次性会话）时整段空跑，既有行为完全不变。
     if (config.injector != nullptr) {

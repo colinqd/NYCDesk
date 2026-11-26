@@ -195,6 +195,14 @@ abstract class DesktopNative {
   /// 与上面的 enableInput（被控端采集本机输入）方向相反，勿混用。
   int sendInput(DesktopInputEvent event);
 
+  /// v1.12 对端屏表。null = 老 DLL 没有这条导出；空列表 = 老被控端/单屏/会话未建立
+  /// —— 三种情况在界面上的处置相同（不给选择入口），不要为它们分支。
+  List<RemoteDisplay>? get displays;
+
+  /// v1.12 切到 [displayId]（0 = 主屏）：改输入目标屏 + 让被控端换采集目标。
+  /// 老 DLL 返回 [nycdeskErrUnsupported]。
+  int selectDisplay(int displayId);
+
   /// v1.4 主控端**文本**注入：把已上屏文本走 `session.text` 发给被控端。
   ///
   /// 为什么不能复用 [sendInput]：按键走扫描码，受被控端键盘布局约束，
@@ -441,6 +449,18 @@ class FfiDesktopNative implements DesktopNative {
   InputStatsSnapshot? get inputStats {
     _ensureAlive();
     return _ffi.inputStats(_instance);
+  }
+
+  @override
+  List<RemoteDisplay>? get displays {
+    _ensureAlive();
+    return _ffi.displays(_instance);
+  }
+
+  @override
+  int selectDisplay(int displayId) {
+    _ensureAlive();
+    return _ffi.selectDisplay(_instance, displayId);
   }
 
   @override

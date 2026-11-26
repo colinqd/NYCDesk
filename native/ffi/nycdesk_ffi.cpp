@@ -48,7 +48,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.11.0";
+constexpr char kVersionString[] = "1.12.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -122,6 +122,12 @@ struct State {
   bool forward_relative_started_input{false};
   // v1.3 主控端输入注入：仅常驻会话挂载，与会话线程共享同一队列。
   std::shared_ptr<nycdesk::session::InputInjector> injector{nullptr};
+  // v1.12 多屏：当前选中的目标屏（0 = 主屏）。nd_send_input 每条都按它填 display_id，
+  // display_target 负责把「换采集目标」这件事送进会话线程（见 nycdesk_select_display）。
+  std::uint32_t selected_display{0};
+  std::shared_ptr<nycdesk::session::DisplayTarget> display_target{nullptr};
+  // 对端屏表（被控端 session.start.displays，schema_rev 10）。空 = 老被控端/未收到 = 单屏。
+  std::vector<nycdesk::protocol::Display> remote_displays;
   // 共享所有权：会话线程的帧回调会复制一份 renderer，texture_release 之后仍能
   // 安全 Present 完当前帧，析构交给 deleter，绝不出现 use-after-free。
   std::shared_ptr<VideoRenderer> renderer{nullptr};  // 实例拥有的纹理渲染器
@@ -444,12 +450,23 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     // 常驻会话挂输入注入队列：UI 线程 nd_send_input → 队列 → 会话线程泵出发送。
     auto injector = std::make_shared<nycdesk::session::InputInjector>();
     config.injector = injector;
+    // v1.12：切屏请求通道。初始没有待发请求（0 = 主屏 = 被控端默认目标），
+    // 只有 UI 显式选了另一块屏才会真的发一条 session.start。
+    auto display_target = std::make_shared<nycdesk::session::DisplayTarget>(0);
+    // 连接后第一拍就发一条 session.start(display_id=0)：被控端收到后会把**自己的**屏表
+    // 回过来（schema_rev 10）。这是直连路径取屏表的唯一途径 —— 屏表原先只挂在信令上，
+    // 而桌面壳不经信令。单屏主机收到的是空表，线上只多这一条消息。
+    display_target->Set(0);
+    config.display_target = display_target;
     std::lock_guard<std::mutex> lock(state->mutex);
     state->injector = std::move(injector);
+    state->display_target = std::move(display_target);
   } else {
     // 一次性会话（connect/connect_ex）绝不挂输入队列，CLI 行为保持原样。
     std::lock_guard<std::mutex> lock(state->mutex);
     state->injector.reset();
+    state->display_target.reset();
+    state->selected_display = 0;
   }
   if (code != nullptr) {
     config.srp_code = code;
@@ -515,6 +532,8 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     }
     std::lock_guard<std::mutex> lock(owner->mutex);
     owner->remote_cursor_baked = start.cursor_baked ? 1 : 0;
+    // schema_rev 10：被控端在 START 里回报它自己枚举到的屏表。
+    owner->remote_displays = start.displays;
   };
 
   const std::shared_ptr<State> shared = state;
@@ -1412,12 +1431,14 @@ int32_t nycdesk_send_input(NycdeskInstance* instance, int32_t kind, uint16_t x_n
     return NYCDESK_ERR_INVALID_ARGUMENT;
   }
   std::shared_ptr<nycdesk::session::InputInjector> injector;
+  std::uint32_t target_display = 0;
   {
     std::lock_guard<std::mutex> lock(instance->state->mutex);
     if (!instance->state->session_running.load() || instance->state->injector == nullptr) {
       return NYCDESK_ERR_NOT_FOUND;
     }
     injector = instance->state->injector;
+    target_display = instance->state->selected_display;
   }
   nycdesk::protocol::Input event{};
   event.kind = static_cast<nycdesk::protocol::InputKind>(kind);
@@ -1430,7 +1451,65 @@ int32_t nycdesk_send_input(NycdeskInstance* instance, int32_t kind, uint16_t x_n
   event.wheel = static_cast<std::int16_t>(wheel);
   event.scan_code = static_cast<std::uint16_t>(scan_code);
   event.modifiers = static_cast<std::uint16_t>(modifiers);
+  // v1.12：坐标属于哪块屏。多屏主机上这一位错了，整条鼠标链就落在另一块屏上，
+  // 而画面里看不出来（用户只会觉得「点了没反应」）。
+  event.display_id = target_display;
   injector->Push(std::move(event));
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_select_display(NycdeskInstance* instance, uint32_t display_id) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  // 媒体头里的 display_id 是 u16：更大的值在线上根本表达不出来，早拒绝比晚截断好。
+  if (display_id > 0xFFFFu) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  std::shared_ptr<nycdesk::session::DisplayTarget> target;
+  {
+    std::lock_guard<std::mutex> lock(instance->state->mutex);
+    if (!instance->state->session_running.load() || instance->state->injector == nullptr) {
+      return NYCDESK_ERR_NOT_FOUND;
+    }
+    instance->state->selected_display = display_id;
+    target = instance->state->display_target;
+  }
+  // 采集目标的切换由会话线程发 session.start 完成（DisplayTarget 只挂「待发」标志，
+  // 连点两次屏表也只发最后一块屏）。没有 target 说明这不是常驻会话 —— 上面已经挡掉了。
+  if (target != nullptr) {
+    target->Set(display_id);
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_displays(NycdeskInstance* instance, NycdeskDisplayInfo* out, uint32_t capacity,
+                        uint32_t* count) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (count == nullptr || (out == nullptr && capacity > 0u)) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  std::vector<nycdesk::protocol::Display> displays;
+  {
+    std::lock_guard<std::mutex> lock(instance->state->mutex);
+    displays = instance->state->remote_displays;
+  }
+  *count = static_cast<uint32_t>(displays.size());
+  const uint32_t writable = capacity < *count ? capacity : *count;
+  for (uint32_t index = 0; index < writable; ++index) {
+    const nycdesk::protocol::Display& source = displays[index];
+    NycdeskDisplayInfo& target = out[index];
+    target.id = source.id;
+    target.x = source.x;
+    target.y = source.y;
+    target.width = source.width;
+    target.height = source.height;
+    target.scale = source.scale;
+    // 协议里没有 primary 字段：三端一律用虚拟桌面原点判主屏（主屏 rcMonitor 恒从 (0,0) 起）。
+    target.primary = (source.x == 0 && source.y == 0) ? 1 : 0;
+  }
   return NYCDESK_OK;
 }
 

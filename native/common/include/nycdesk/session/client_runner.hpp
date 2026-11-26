@@ -190,6 +190,56 @@ class InputInjector {
   std::uint32_t next_text_seq_{0};
 };
 
+// 会话级目标屏选择（多屏）：UI 线程写，会话线程看到变更后发一条 session.start
+// 请求被控端把采集目标换到那块屏。
+//
+// 为什么是「一个原子 id + 脏标志」而不是队列：用户连点两次屏表只该落到最后一块屏，
+// 中间那块屏的 START 没有任何价值，发出去只会让被控端白重建两次采集（每次都是
+// 完整的一份捕获会话 + 关键帧）。
+//
+// 为什么切屏必须同时改采集目标：只改 session.input.display_id 会把点击投到一块
+// **画面里看不见**的屏上——用户看不到自己点到哪，这一步比不切更糟。
+class DisplayTarget {
+ public:
+  explicit DisplayTarget(std::uint32_t display_id = 0) : display_id_(display_id) {}
+
+  // UI 线程：请求切到某块屏。值与「还没发出去」的标志在同一把锁里更新。
+  void Set(std::uint32_t display_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    display_id_ = display_id;
+    pending_ = true;
+  }
+
+  // 会话线程：取出待发送的目标屏；没有变更返回 false。
+  bool TakePending(std::uint32_t* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!pending_) {
+      return false;
+    }
+    pending_ = false;
+    if (out != nullptr) {
+      *out = display_id_;
+    }
+    return true;
+  }
+
+  // 会话线程：这条 START 没发出去（通道忙）。重新挂起，下一拍照最新值重发。
+  void MarkPending() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pending_ = true;
+  }
+
+  std::uint32_t current() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return display_id_;
+  }
+
+ private:
+  mutable std::mutex mutex_;
+  std::uint32_t display_id_{0};
+  bool pending_{false};
+};
+
 struct ClientConfig {
   transport::Endpoint endpoint{};
   transport::ChannelConfig channel;
@@ -247,6 +297,14 @@ struct ClientConfig {
   // 运行时输入注入（可选，常驻会话由 FFI 挂载）：非空时 RunVideoClient 每拍把
   // 队列里的输入以裸 JSON session.input 发出。CLI/一次性会话留空，行为不变。
   std::shared_ptr<InputInjector> injector;
+
+  // 多屏：目标屏选择（可选）。非空时 RunVideoClient 每拍检查一次，变更后发一条
+  // session.start(display_id) 请被控端把采集目标换到那块屏。留空 = 不切屏，
+  // 被控端按自己的配置采集（既有行为完全不变）。
+  //
+  // 输入那一路的 display_id 不在这里填：它由调用方（FFI/壳）按同一个值写进每条
+  // session.input —— 两条通道共用同一个 id，是「看着哪块屏就点哪块屏」的前提。
+  std::shared_ptr<DisplayTarget> display_target;
 
   // 被控端注入统计（session.input_stats，Q1）。默认空，CLI 行为完全不变。
   //

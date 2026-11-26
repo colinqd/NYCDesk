@@ -132,6 +132,61 @@ class MsgTest {
     }
 
     @Test
+    fun replyParse_lookupCarriesDisplayTable() {
+        // 屏表挂在 device 里（signaling.register 上报、lookup_reply 原样回传）。
+        // 缺省（旧 host）必须是空表 —— 界面据此隐藏选择入口。
+        val lookup = Reply.parse(
+            """{"id":109,"body":{"device":{"device_id":"dev-2","displays":[""" +
+                """{"id":1,"x":0,"y":0,"width":1920,"height":1080,"scale":1.0},""" +
+                """{"id":2,"x":1920,"y":0,"width":2560,"height":1440,"scale":1.25}]},""" +
+                """"candidates":[{"addr":"10.0.0.2","port":47777,"proto":"tcp","kind":"host","priority":1}],""" +
+                """"expires_at_ms":99}}""",
+        )
+        assertTrue(lookup is Reply.Lookup)
+        val displays = (lookup as Reply.Lookup).displays
+        assertEquals(2, displays.size)
+        assertEquals(1, displays[0].id)
+        assertTrue(displays[0].isPrimary)
+        assertEquals(1920, displays[1].x)
+        assertEquals(2560, displays[1].width)
+        assertEquals(1.25, displays[1].scale, 1e-6)
+        assertTrue(!displays[1].isPrimary)
+        assertEquals("主屏 1920×1080", displays[0].compactLabel())
+        assertEquals("屏2 2560×1440 · 125%", displays[1].compactLabel())
+
+        val legacy = Reply.parse(
+            """{"id":109,"body":{"device":{"device_id":"old"},"candidates":[],"expires_at_ms":1}}""",
+        )
+        assertEquals(0, (legacy as Reply.Lookup).displays.size)
+    }
+
+    @Test
+    fun start_carriesDisplayIdAsRawSessionMessage() {
+        // 切屏走 session.start（协议里 display_id 的既定承载），与 session.input 一样是裸 JSON：
+        // 包了信封就被控端只看到 id/body、看不到 session_id/role，START 会被丢弃。
+        val wire = Msg.start("android-1", 2)
+        val root = Json.parse(wire) as Map<*, *>
+        assertEquals(null, root["id"])
+        assertEquals("android-1", root.str("session_id"))
+        assertEquals("Client", root.str("role"))
+        assertEquals("Office", root.str("profile"))
+        assertEquals(2L, root.long("display_id"))
+    }
+
+    @Test
+    fun input_carriesSelectedDisplayId() {
+        val move = Json.parse(Msg.mouseMove(1L, NormalizedPoint(100, 200), displayId = 2)) as Map<*, *>
+        assertEquals(2L, move.long("display_id"))
+        val button = Json.parse(
+            Msg.mouseButton(2L, NormalizedPoint(100, 200), Msg.BUTTON_LEFT, true, displayId = 2),
+        ) as Map<*, *>
+        assertEquals(2L, button.long("display_id"))
+        // 不传时恒 0（单屏/旧 host 路径逐字节不变）。
+        val plain = Json.parse(Msg.mouseMove(3L, NormalizedPoint(1, 2))) as Map<*, *>
+        assertEquals(0L, plain.long("display_id"))
+    }
+
+    @Test
     fun replyParse_registerAndConnect() {
         val register = Reply.parse("""{"id":108,"body":{"device_id":"v-1","pair_code":"123456","expires_at_ms":9}}""")
         assertTrue(register is Reply.Register)
