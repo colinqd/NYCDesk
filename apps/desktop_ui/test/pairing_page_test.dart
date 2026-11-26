@@ -260,6 +260,23 @@ void main() {
     expect(find.textContaining('显卡设备已丢失'), findsOneWidget);
   });
 
+  // Q2：延迟是真数据，但「还没样本」和「快到 0」必须能分开看 —— 0 显示破折号。
+  testWidgets('输入延迟有样本显示毫秒，没样本显示破折号（Q2）', (WidgetTester tester) async {
+    final LiveFakePairingGateway fake = LiveFakePairingGateway(kRegisteredSession);
+    await pumpPage(tester, fake);
+    await fillValid(tester);
+    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('输入延迟：—'), findsOneWidget);
+
+    // 被控端回了 input_ack，主控端算出 7ms。
+    fake.live.value = const SessionLiveState(inputRttMs: 7);
+    await tester.pumpAndSettle();
+
+    expect(find.text('输入延迟：7 ms'), findsOneWidget);
+  });
+
   testWidgets('取消后迟到成功不跳页', (WidgetTester tester) async {
     final Completer<PairingResult> pending = Completer<PairingResult>();
     final FakePairingGateway fake = FakePairingGateway(

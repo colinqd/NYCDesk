@@ -225,12 +225,14 @@ class FfiPairingGateway implements PairingGateway {
       return; // 老 DLL 没有这条导出：状态条按「暂无数据」显示
     }
     if (stats.rejected == _live.value.inputRejected &&
-        stats.deliveryErrors == _live.value.inputDeliveryErrors) {
+        stats.deliveryErrors == _live.value.inputDeliveryErrors &&
+        stats.rttMs == _live.value.inputRttMs) {
       return;
     }
     _live.value = _live.value.copyWith(
       inputRejected: stats.rejected,
       inputDeliveryErrors: stats.deliveryErrors,
+      inputRttMs: stats.rttMs,
     );
   }
 

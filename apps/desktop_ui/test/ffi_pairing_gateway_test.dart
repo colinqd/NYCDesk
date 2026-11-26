@@ -301,11 +301,14 @@ void main() {
     expect(registrar.registerCalls, 1, reason: '前提：引擎纹理注册成功，轮询才会启动');
 
     // 被控端推来「拒收 3 条、投递失败 1 条」。
-    fake.stats = const InputStatsSnapshot(rejected: 3, deliveryErrors: 1);
+    fake.stats = const InputStatsSnapshot(
+        rejected: 3, deliveryErrors: 1, rttMs: 7);
     await Future<void>.delayed(const Duration(milliseconds: 30));
 
     expect(gateway.liveState.value.inputRejected, 3);
     expect(gateway.liveState.value.inputDeliveryErrors, 1);
+    expect(gateway.liveState.value.inputRttMs, 7,
+        reason: 'Q2：rtt_ms 也要真的搬到 live 状态，界面才有数字可显示');
   });
 
   test('FFI 网关：原生认证失败映射为 PAIR_CODE_INVALID', () async {

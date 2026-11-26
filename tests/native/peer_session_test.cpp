@@ -327,6 +327,49 @@ TEST(peer_session_start_handler_reports_cursor_baked) {
   CHECK_EQ(session.dropped_messages(), std::uint64_t{0});
 }
 
+// schema_rev 7（Q2）：input_ack 必须进 ack 通道，而不是被输入分支吞掉。
+// 判据是专有键 host_recv_us：只看 seq 会把握手回显（session.input 也带 seq）当成 ack。
+TEST(peer_session_input_ack_dispatched_not_swallowed_by_input) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Client;
+  PeerSession session(*pair.b, clock, config);
+
+  int ack_calls = 0;
+  protocol::InputAck seen{};
+  session.SetInputAckHandler([&ack_calls, &seen](const protocol::InputAck& ack) {
+    ++ack_calls;
+    seen = ack;
+  });
+  int input_handled = 0;
+  session.SetInputHandler([&input_handled](const Input&, const std::string&) {
+    ++input_handled;
+    return Status::Ok;
+  });
+
+  protocol::InputAck ack;
+  ack.seq = 42;
+  ack.host_recv_us = 123456789;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeInputAck(ack))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+  CHECK_EQ(ack_calls, 1);
+  CHECK_EQ(seen.seq, std::uint32_t{42});
+  CHECK_EQ(seen.host_recv_us, std::uint64_t{123456789});
+  CHECK_EQ(input_handled, 0);
+  CHECK_EQ(session.dropped_messages(), std::uint64_t{0});
+
+  // 回显的 session.input（也带 seq）不许被当成 ack。
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeInput(MakeKeyInput(7)))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+  CHECK_EQ(ack_calls, 1);
+  CHECK_EQ(input_handled, 1);
+  CHECK_EQ(session.dropped_messages(), std::uint64_t{0});
+}
+
 TEST(peer_session_send_input_without_grant_busy) {
   FakeClock clock;
   ConnectedPair pair = MakePair(clock);

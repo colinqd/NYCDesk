@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 7
+#define NYCDESK_FFI_VERSION_MINOR 8
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x00010007
+#define NYCDESK_FFI_ABI 0x00010008
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -98,6 +98,9 @@ typedef struct NycdeskInputStats {
   uint64_t text_applied;
   uint64_t text_rejected;
   uint64_t release_all_count;
+  /* v1.8（schema_rev 7 / Q2）：输入往返延迟（毫秒）。0 = 还没测到样本。
+     只写调用方 struct_size 覆盖到的字段：老调用方传旧 size 时这一项不会被写。 */
+  uint32_t rtt_ms;
 } NycdeskInputStats;
 
 /* ------------------------------------------------------------------------- */

@@ -86,6 +86,9 @@ class PeerSession {
   // 把光标画进帧，决定锁定态藏不藏本地光标）。为什么不在会话层直接消费：这一层不认识 UI，
   // 只负责把协议事实交出去；缺省不挂 = 老行为。
   using StartHandler = std::function<void(const protocol::Start&)>;
+  // 收到被控端 INPUT_ACK 时回调（schema_rev 7 / Q2）：主控端用自己记录的发送时刻
+  // 算往返延迟。会话层只负责把协议事件交出去，不持有时钟差、也不认识 UI。
+  using InputAckHandler = std::function<void(const protocol::InputAck&)>;
   using ReleaseHandler = std::function<void(const ReleaseEvent&)>;
 
   PeerSession(transport::Channel& channel, Clock& clock, PeerSessionConfig config);
@@ -130,6 +133,7 @@ class PeerSession {
   }
   void SetReleaseHandler(ReleaseHandler handler) { release_handler_ = std::move(handler); }
   void SetStartHandler(StartHandler handler) { start_handler_ = std::move(handler); }
+  void SetInputAckHandler(InputAckHandler handler) { input_ack_handler_ = std::move(handler); }
 
   // 幂等：每个方向各发一次 LocalClose，然后关通道。
   void Close();
@@ -167,6 +171,7 @@ class PeerSession {
   TextHandler text_handler_;
   InputStatsHandler input_stats_handler_;
   StartHandler start_handler_;
+  InputAckHandler input_ack_handler_;
   ReleaseHandler release_handler_;
 
   std::vector<std::uint8_t> incoming_;

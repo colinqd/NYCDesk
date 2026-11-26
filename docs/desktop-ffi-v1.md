@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 7`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010007` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 8`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010008` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,7 +30,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.7 = `"1.7.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.8 = `"1.8.0"`），
    只用于显示，不参与比较。
 
 ---
@@ -249,7 +249,7 @@ int32_t nycdesk_input_capturing(NycdeskInstance*);               // [v1 追加] 
 - 回调线程：Raw Input 采集线程（**非 UI 线程**），见 §6。
 - `destroy` 会先 `Stop()` 再释放，未 `release_all` 的按键也会被抬起。
 
-#### 3.5.1 注入统计快照（v1.7，Q1）
+#### 3.5.1 注入统计快照（v1.7 起，v1.8 追加 `rtt_ms`）
 
 ```c
 int32_t nycdesk_input_stats(NycdeskInstance*, NycdeskInputStats* out);
@@ -265,6 +265,19 @@ int32_t nycdesk_input_stats(NycdeskInstance*, NycdeskInputStats* out);
 - `rejected` 与 `delivery_errors` 必须分开显示：前者是「拒收」（非法扫描码等），
   后者是「收下了但注入没成功」（UIPI 拦截、桌面切换）。用户看到的都是「点了没反应」，
   只有这两个数能说清卡在哪一段。
+
+- **v1.8（Q2）：`rtt_ms`** —— 输入往返延迟（毫秒，`uint32_t`，0 = 还没测到样本）。
+  数据来源是被控端的 `session.input_ack{seq, host_recv_us}`：host 每收到 16 条输入回一条 ack
+  （1:16 采样，避免在 120Hz 拖拽下把上行带宽和 host 主循环都吃满），主控端在发出输入时记下
+  `seq → 本地时刻`，收到 ack 取差值。所以这是**整条链路**（主控端发送 → 网络 → host 收包）
+  的单程延迟近似，不是 RPC 往返。
+  为什么用 `uint32_t` 而不是放进那几个 `uint64_t` 计数里：它不是累计量，是瞬时量，
+  语义与上面的计数不同；放进计数会让调用方误以为能算增量。
+  **`rtt_ms` 只写调用方 `struct_size` 覆盖到的字段**：老调用方传旧 size 时这一项不会被写，
+  不会越过它自己分配的缓冲区。读之前必须判 `struct_size >= offsetof(rtt_ms) + sizeof(uint32_t)`；
+  读不到或值为 0，状态条显示 `—`（不是「0 ms」）——「还没样本」和「快到 0」是两件事。
+  `session.stats.rtt_ms` 这条 schema 字段目前**没有被使用**：没有任何代码构造 `protocol::Stats`，
+  延迟一律走 `session.input_ack`。留着它是因为它对端到端统计有意义，等真要用再接线。
 
 #### 3.5.2 锁定态相对位移直送（v1.5）
 

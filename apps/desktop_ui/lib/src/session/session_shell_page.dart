@@ -390,6 +390,7 @@ class _SessionShellPageState extends State<SessionShellPage>
   Widget _buildStatsCard(ThemeData theme) {
     final int rejected = live?.inputRejected ?? 0;
     final int deliveryErrors = live?.inputDeliveryErrors ?? 0;
+    final int rttMs = live?.inputRttMs ?? 0;
     final bool blocked = rejected + deliveryErrors > 0;
     final TextStyle? warn = blocked
         ? TextStyle(color: theme.colorScheme.error, fontWeight: FontWeight.w600)
@@ -401,14 +402,17 @@ class _SessionShellPageState extends State<SessionShellPage>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            const Wrap(
+            Wrap(
               spacing: 24,
               runSpacing: 8,
               children: <Widget>[
-                Text('帧率：—'),
-                Text('码率：—'),
-                Text('RTT：—'),
-                Text('丢帧：—'),
+                const Text('帧率：—'),
+                const Text('码率：—'),
+                // RTT 是真数据（Q2）：主控端自己记录的发送时刻 → 被控端 input_ack 回来，
+                // 一次真实往返。0 = 还没测到样本，显示成「—」而不是「0 ms」。
+                Text(rttMs > 0 ? '输入延迟：$rttMs ms' : '输入延迟：—',
+                    key: const Key('sessionInputRtt')),
+                const Text('丢帧：—'),
               ],
             ),
             const SizedBox(height: 8),

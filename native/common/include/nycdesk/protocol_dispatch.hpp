@@ -45,6 +45,19 @@ inline bool IsInputStatsJson(const json::Value& root) noexcept {
          root.Find("release_all_count") != nullptr;
 }
 
+// input_ack（id=14）专有的键：`host_recv_us` 不出现在任何其它会话消息里。
+//
+// 为什么不能只看 `seq`：`session.input` 也带 seq（而且 host 的回显通道会把它原样
+// 发回来）。用 seq 判会把握手/回显里的输入当成 ack，延迟数字直接变成垃圾。
+// 为什么也排除 kind：与 IsInputStatsJson 同一条理由——input 的判据最宽（带 kind
+// 即输入），把它挡在 ack 通道之外，「先判 ack、再判 input」的顺序才永远安全。
+inline bool IsInputAckJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("kind") != nullptr) {
+    return false;
+  }
+  return root.Find("host_recv_us") != nullptr;
+}
+
 // 只有 wire 文本、还没解析的消费方用这个入口。
 //
 // 代价是统计消息被解析两次（判别一次 + DecodeInputStats 一次）。这个取舍是刻意的：

@@ -118,6 +118,7 @@ class SessionLiveState {
     this.remoteCursorBaked = false,
     this.inputRejected = 0,
     this.inputDeliveryErrors = 0,
+    this.inputRttMs = 0,
   });
 
   /// 当前的引擎纹理 id（resize 后重新注册会变）；null 表示沿用配对时的值。
@@ -142,6 +143,9 @@ class SessionLiveState {
   /// 被控端收下了但**注入没成功**的条数（累计；UIPI 拦截、桌面切换）。
   final int inputDeliveryErrors;
 
+  /// 输入往返延迟（毫秒，Q2）；0 = 还没测到样本。
+  final int inputRttMs;
+
   SessionLiveState copyWith({
     int? textureId,
     int? remoteWidth,
@@ -151,6 +155,7 @@ class SessionLiveState {
     bool? remoteCursorBaked,
     int? inputRejected,
     int? inputDeliveryErrors,
+    int? inputRttMs,
   }) {
     return SessionLiveState(
       textureId: textureId ?? this.textureId,
@@ -160,6 +165,7 @@ class SessionLiveState {
       remoteCursorBaked: remoteCursorBaked ?? this.remoteCursorBaked,
       inputRejected: inputRejected ?? this.inputRejected,
       inputDeliveryErrors: inputDeliveryErrors ?? this.inputDeliveryErrors,
+      inputRttMs: inputRttMs ?? this.inputRttMs,
     );
   }
 }

@@ -45,7 +45,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.7.0";
+constexpr char kVersionString[] = "1.8.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -131,6 +131,8 @@ struct State {
   int32_t remote_cursor_baked{0};
   // v1.7（Q1）：最近一次 session.input_stats 快照。累计计数，读方自己算增量。
   nycdesk::protocol::InputStats input_stats{};
+  // v1.8（Q2）：输入往返延迟（毫秒），0 = 还没测到样本。
+  std::uint32_t input_rtt_ms{0};
   std::array<std::uint8_t, 8> frame_ready_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
   std::array<std::uint8_t, 12> frame_failed_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
 };
@@ -454,6 +456,15 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     // 快照整体覆盖：这些字段都是累计值，被控端每次推的就是完整一份。
     std::lock_guard<std::mutex> lock(owner->mutex);
     owner->input_stats = stats;
+  };
+
+  config.on_input_rtt_ms = [weak_state](std::uint32_t rtt_ms) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(owner->mutex);
+    owner->input_rtt_ms = rtt_ms;
   };
 
   config.on_session_start = [weak_state](const nycdesk::protocol::Start& start) {
@@ -1141,6 +1152,11 @@ int32_t nycdesk_input_stats(NycdeskInstance* instance, NycdeskInputStats* out) {
   out->text_applied = stats.text_applied;
   out->text_rejected = stats.text_rejected;
   out->release_all_count = stats.release_all_count;
+  constexpr std::size_t kRttEnd =
+      offsetof(NycdeskInputStats, rtt_ms) + sizeof(std::uint32_t);
+  if (reported >= kRttEnd) {
+    out->rtt_ms = instance->state->input_rtt_ms;
+  }
   return NYCDESK_OK;
 }
 

@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -205,6 +206,26 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       }
     });
   }
+  // 输入往返延迟（schema_rev 7 / Q2）：自己记录发送时刻，ack 回来做差。
+  // 为什么不用 ack 里的 host_recv_us：两端单调时钟不同源，相减得到的是「时钟差 + 延迟」。
+  // 128 条足够覆盖 16:1 采样下最坏的分片乱序，超出就从最旧的开始丢。
+  std::map<std::uint32_t, std::uint64_t> input_sent_at;
+  if (config.on_input_rtt_ms) {
+    session.SetInputAckHandler([&config, &clock, &input_sent_at](const protocol::InputAck& ack) {
+      const auto it = input_sent_at.find(ack.seq);
+      if (it == input_sent_at.end()) {
+        return;  // 已被裁剪，或不是本端发的 seq（老对端/回显）
+      }
+      const std::uint64_t now_us = clock.NowUs();
+      const std::uint64_t rtt_us = now_us > it->second ? now_us - it->second : 0;
+      // 四舍五入到毫秒：截断会让 0.9ms 显示成 0，看起来像「没有延迟」。
+      const std::uint32_t rtt_ms = static_cast<std::uint32_t>((rtt_us + 500u) / 1000u);
+      try {
+        config.on_input_rtt_ms(rtt_ms);
+      } catch (...) {
+      }
+    });
+  }
   // 对端 START 转给上层（schema_rev 7 / M6）：桌面壳据此决定锁定态藏不藏本地光标。
   if (config.on_session_start) {
     session.SetStartHandler([&config](const protocol::Start& start) {
@@ -380,6 +401,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           break;  // 通道关闭等终态：不在会话线程里死等。
         }
         config.injector->Pop();
+        // 记下发出去的那一条：ack 回来时用它算往返（seq 由 InputInjector 分配，这里才知道时刻）。
+        input_sent_at[pending.seq] = clock.NowUs();
+        if (input_sent_at.size() > 128u) {
+          input_sent_at.erase(input_sent_at.begin());
+        }
       }
       // 兜底复位：队列排空后补发一条 ReleaseAll（详见 InputInjector::DropOldestSafe 段3）。
       // drained 只是快速路径；Take 内部在锁内再要求队列为空，避免「判定排空」与「取

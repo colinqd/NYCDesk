@@ -147,6 +147,10 @@ final class NycdeskInputStats extends Struct {
 
   @Uint64()
   external int releaseAllCount;
+
+  /// v1.8（Q2）：输入往返延迟（毫秒）。0 = 还没测到样本（不是「零延迟」）。
+  @Uint32()
+  external int rttMs;
 }
 
 typedef _InputStatsNative = Int32 Function(Pointer<Void>, Pointer<NycdeskInputStats>);
@@ -288,6 +292,7 @@ class InputStatsSnapshot {
     this.textApplied = 0,
     this.textRejected = 0,
     this.releaseAllCount = 0,
+    this.rttMs = 0,
   });
 
   final int applied;
@@ -305,6 +310,12 @@ class InputStatsSnapshot {
   final int textApplied;
   final int textRejected;
   final int releaseAllCount;
+
+  /// 输入往返延迟（毫秒），0 = 还没测到样本。
+  ///
+  /// 这是**一次真实往返**：主控端记下每条输入的发送时刻，被控端每 16 条回一条
+  /// `input_ack{seq}`，回来时用本端时钟做差。不是「帧间隔」也不是「心跳」。
+  final int rttMs;
 
   /// 需要提示用户关注的条数（UIPI 那类「被系统拦住」）。
   int get blocked => rejected + deliveryErrors;
@@ -694,6 +705,7 @@ class NycdeskFfi {
         textApplied: out.ref.textApplied,
         textRejected: out.ref.textRejected,
         releaseAllCount: out.ref.releaseAllCount,
+        rttMs: out.ref.rttMs,
       );
     });
   }
