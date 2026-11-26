@@ -9,6 +9,7 @@ import '../../native/ffi.dart';
 import '../pairing/pairing_gateway.dart';
 import 'ime_text_forwarder.dart';
 import 'input_pad_state.dart';
+import 'key_repeat.dart';
 import 'letterbox_fit.dart';
 import 'scan_code_map.dart';
 
@@ -285,15 +286,19 @@ class KeyboardForwarder extends StatefulWidget {
   State<KeyboardForwarder> createState() => _KeyboardForwarderState();
 }
 
-class _KeyboardForwarderState extends State<KeyboardForwarder> {
+class _KeyboardForwarderState extends State<KeyboardForwarder>
+    with WidgetsBindingObserver {
   final FocusNode _focusNode = FocusNode(debugLabel: 'nycdesk-keyboard');
 
   /// 按住中的扫描码 → 丢弃标记。
   ///
-  /// 为什么要跟踪：系统有**自动重复**（按住 A 会连续发 KeyDown）。我们不转发重复键
-  /// （远端会自己产生重复），但必须保证「重复期间的抬起」能正常处理——否则
-  /// 用户按住久一点，松手时会被误判成「没按下过」而吞掉 KeyUp，远端就卡键了。
+  /// 为什么要跟踪：按住一个键会持续产生按下事件，重复的补发由 [KeyRepeat] 负责（R-05），
+  /// 但无论如何，重复期间的抬起都必须能正常配对——否则用户按住久一点，松手时会被
+  /// 误判成「没按下过」而吞掉 KeyUp，远端就卡键了。
   final Set<int> _held = <int>{};
+
+  /// 长按重复的本地补发（R-05）；抬起/断开/失焦时停掉。
+  late final KeyRepeat _repeat = KeyRepeat(onRepeat: _onRepeat);
 
   late SharedModifierState _modifiers;
 
@@ -301,6 +306,9 @@ class _KeyboardForwarderState extends State<KeyboardForwarder> {
   void initState() {
     super.initState();
     _modifiers = widget.modifiers ?? SharedModifierState();
+    // R-04：Alt+Tab 切走时收不到 KeyUp，必须靠焦点/生命周期变化自己补。
+    _focusNode.addListener(_onFocusChanged);
+    WidgetsBinding.instance.addObserver(this);
   }
 
   @override
@@ -310,37 +318,67 @@ class _KeyboardForwarderState extends State<KeyboardForwarder> {
       _modifiers = widget.modifiers!;
     }
     // 会话断开时把本地按住的键抬起——与输入板同一套「断开即全释放」纪律。
-    if (oldWidget.enabled && !widget.enabled && _held.isNotEmpty) {
-      final int Function(DesktopInputEvent)? emit = widget.onInput;
-      if (emit != null) {
-        for (final int scanCode in _held) {
-          if (modifierBitFor(scanCode) != 0) {
-            _modifiers.release(scanCode);
-          }
-          emit(
-            DesktopInputEvent(
-              kind: desktopInputKey,
-              scanCode: scanCode,
-              down: false,
-              modifiers: _modifiers.mask,
-            ),
-          );
+    if (oldWidget.enabled && !widget.enabled) {
+      _releaseHeld();
+    }
+    // R-06：autofocus 只在首次挂载生效，连接由 false→true 时必须显式重取焦点，
+    // 否则用户不点一下页面就永远打不了字（键盘事件全被丢掉）。
+    if (!oldWidget.enabled && widget.enabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.enabled) {
+          _focusNode.requestFocus();
         }
-      }
-      _held.clear();
+      });
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 切到后台/失活时窗口不再收键盘事件；不补 up 的话远端会一直按着那个键。
+    if (state != AppLifecycleState.resumed) {
+      _releaseHeld();
+    }
+  }
+
+  void _onFocusChanged() {
+    if (!_focusNode.hasFocus) {
+      _releaseHeld();
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _focusNode.removeListener(_onFocusChanged);
     // 页面销毁时若有按住的键，本地必须抬起，否则远端保持按下状态（卡键）。
     // 这里直接发 up，不依赖 dispose 期间 setState（那会抛异常）。
-    if (_held.isNotEmpty && widget.onInput != null) {
+    _releaseHeld();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  /// 把本地按住的键全部抬起并清空状态（断开/失焦/生命周期/销毁共用一条路径）。
+  ///
+  /// 为什么不逐处复制：R-04 之后有四个触发点，复制四份迟早漏掉一处，
+  /// 而漏掉的那一处就是「远端卡键」。
+  void _releaseHeld() {
+    _repeat.clear();
+    if (_held.isEmpty) {
+      return;
+    }
+    final int Function(DesktopInputEvent)? emit = widget.onInput;
+    if (emit != null) {
       for (final int scanCode in _held) {
-        if (modifierBitFor(scanCode) != 0) {
+        final int bit = modifierBitFor(scanCode);
+        if (bit != 0) {
           _modifiers.release(scanCode);
         }
-        widget.onInput!(
+        // R-03：另一条通道仍持有同一个修饰键时，原始 up 不能发——宿主会真的松开
+        // 系统层按键，而它自己的 held 标志仍是「按着」，下一次 Ctrl+A 就失效。
+        if (bit != 0 && _modifiers.isHeld(scanCode)) {
+          continue;
+        }
+        emit(
           DesktopInputEvent(
             kind: desktopInputKey,
             scanCode: scanCode,
@@ -349,18 +387,18 @@ class _KeyboardForwarderState extends State<KeyboardForwarder> {
           ),
         );
       }
-      _held.clear();
     }
-    _focusNode.dispose();
-    super.dispose();
+    _held.clear();
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (!widget.enabled || widget.onInput == null) {
       return KeyEventResult.ignored;
     }
-    // 只处理按下与抬起；重复事件直接透传，不转发、不消费。
-    if (event is! KeyDownEvent && event is! KeyUpEvent) {
+    // 只处理按下、抬起与自动重复；其余事件（字符事件等）直接透传。
+    if (event is! KeyDownEvent &&
+        event is! KeyUpEvent &&
+        event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
 
@@ -371,20 +409,36 @@ class _KeyboardForwarderState extends State<KeyboardForwarder> {
     }
 
     final bool isDown = event is KeyDownEvent;
+    final int modifierBit = modifierBitFor(scanCode);
+    // R-05：系统报的重复（KeyRepeatEvent）一律不转——重复由 [KeyRepeat] 在本地按固定
+    // 节奏补发，转发系统重复会让远端同时看到两套节奏（而系统到底给不给重复，取决于驱动）。
+    if (event is KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
     if (isDown) {
       if (!_held.add(scanCode)) {
-        // 已在按住集合里 = 系统自动重复触发的 KeyDown：不重复转发。
+        // 同一键已在按住集合里：重复的按下变体，本地补发已经在跑，不重复转发。
         return KeyEventResult.ignored;
       }
-      if (modifierBitFor(scanCode) != 0) {
+      if (modifierBit != 0) {
         _modifiers.hold(scanCode);
+      } else {
+        // 修饰键的重复没有意义（按住 Ctrl 不需要连发），只给普通键排重复。
+        _repeat.start(scanCode);
       }
     } else {
       // 抬起时即使不在集合里也要转发：可能是「按下发生在 enabled 之前」
       // 或集合被清理过。多一个 up 是无害的（远端对无 down 的 up 会忽略），
       // 少一个 up 才是卡键。宁可多发。
-      if (_held.remove(scanCode) && modifierBitFor(scanCode) != 0) {
+      if (_held.remove(scanCode) && modifierBit != 0) {
         _modifiers.release(scanCode);
+      }
+      _repeat.stop(scanCode);
+      // R-03：另一条通道仍持有这个修饰键时，把原始 up 留给最后一个持有者。
+      // 宿主收到修饰键 up 会按原始事件同步自己的 held 标志，但系统层的释放已经发生；
+      // 提前释放会让远端后续 Ctrl+A 失效（held 仍为 true，不再重新按下）。
+      if (modifierBit != 0 && _modifiers.isHeld(scanCode)) {
+        return KeyEventResult.ignored;
       }
     }
 
@@ -400,6 +454,29 @@ class _KeyboardForwarderState extends State<KeyboardForwarder> {
     // 始终返回 ignored：键已经转发，但不阻止 Flutter/系统继续处理。
     // 理由见类注释「为什么不拦截系统快捷键」。
     return KeyEventResult.ignored;
+  }
+
+  /// [KeyRepeat] 到点时补发一条按下（R-05）。
+  ///
+  /// 只在键仍按着、转发仍开着时补发：定时器可能在抬起/断开的同一帧里排队，
+  /// 多补一条按下的后果是远端多按一次，宁可少补。
+  void _onRepeat(int scanCode) {
+    if (!mounted || !widget.enabled || !_held.contains(scanCode)) {
+      _repeat.stop(scanCode);
+      return;
+    }
+    final int Function(DesktopInputEvent)? emit = widget.onInput;
+    if (emit == null) {
+      return;
+    }
+    emit(
+      DesktopInputEvent(
+        kind: desktopInputKey,
+        scanCode: scanCode,
+        down: true,
+        modifiers: _modifiers.mask,
+      ),
+    );
   }
 
   @override

@@ -136,6 +136,12 @@ class InputPadState {
       // 若物理键盘也按着同一个键，_shared 里的计数不会归零，掩码仍是「按着」——
       // 这正是想要的结果：远端确实还按着（物理键盘发的 down 还没抬）。
       _shared.release(scanCode);
+      // R-03：别的通道仍持有这个修饰键时，原始 up 必须留给最后一个持有者。
+      // 宿主收到修饰键 up 会按原始事件同步自己的 held 标志，但系统层的释放已经发生；
+      // 提前发 up 会让远端后续 Ctrl+A 失效（held 仍为 true，不再重新按下）。
+      if (_shared.isHeld(scanCode)) {
+        return const <DesktopInputEvent>[];
+      }
       return <DesktopInputEvent>[_keyEvent(scanCode, down: false)];
     }
     _lockedModifiers.add(scanCode);
@@ -170,6 +176,11 @@ class InputPadState {
     }
     // 修饰键必须从共享状态里退出，否则掩码永久带着这一位（远端以为 Ctrl 一直按着）。
     _shared.release(scanCode);
+    // R-03：物理键盘也按着同一个修饰键时，原始 up 留给最后一个持有者——
+    // 提前发 up 会让宿主注入 KEYUP，而它的 ctrl_held 仍为 true，之后带 Ctrl 的键不再补按下。
+    if (modifierBitFor(scanCode) != 0 && _shared.isHeld(scanCode)) {
+      return const <DesktopInputEvent>[];
+    }
     return <DesktopInputEvent>[_keyEvent(scanCode, down: false)];
   }
 

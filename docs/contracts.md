@@ -85,6 +85,28 @@ Stage A **只占位不实现**：本机无 MSVC/Windows SDK、无服务调试环
 平台层负责把它同步成真实按下状态，并且**只能抬起自己按下的修饰键**（用户手按着 Ctrl 时，
 远端一个无修饰键的事件不能把本地 Ctrl 强制抬起）。实现见 `native/win_media/input_win.cpp`，
 真机验证见 `reports/stage-c-gcad0-local.md` §6.7。
+### 4.1 长按重复由主控端补发（R-05）
+
+被控端收到的每一条按键都是 `SendInput` 注入的**一次** KEYDOWN，注入路径里没有键盘驱动的
+重复定时器（`WinInput::Key` 每次调用只发一条 `INPUT`）。所以「按住方向键连滚」不能指望被控端
+自己重复，必须由主控端按固定节奏补发按下事件。
+
+节奏用两个常量（`apps/desktop_ui/lib/src/session/key_repeat.dart`）：
+
+| 常量 | 值 | 含义 |
+|---|---|---|
+| `kKeyRepeatInitialDelay` | 500 ms | 按下后多久开始连发（与 Windows 默认重复延迟一致） |
+| `kKeyRepeatInterval` | 33 ms | 连发间隔（约 30 次/秒，等于 Windows 最快重复率） |
+
+两条口径：
+
+1. **系统报的重复不转发**。Flutter 把系统自动重复报成 `KeyRepeatEvent`，它和本地补发叠加会
+   让远端看到两套节奏，所以 `KeyRepeatEvent` 一律丢弃，只认本地补发的定时器。
+2. **修饰键不补发**。按住 Ctrl 不需要连发，只有普通键排重复。
+
+> 待验证项（不阻塞实现）：Windows 是否会对 `SendInput` 注入的 KEYDOWN 生成重复消息。
+> 若会，远端会同时看到「本机补发 + 系统重复」两套节奏，届时把 `kKeyRepeatInterval` 调大
+> 或改为不补发即可——这正是把节奏做成本地常量、而不是依赖系统行为的原因。
 
 ## 5. 契约 v2 候选（P0 不加，先登记）
 
