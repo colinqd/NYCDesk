@@ -53,6 +53,33 @@ protocol/
 `signaling.error` → `SignalingError`；常量名 `MsgHello` / `MsgSignalingError`。两个命名空间共享同一 `MsgID` 空间，
 必须靠前缀区分。
 
+### 2.1 `pub_key` 的线上格式（P2.1 起有真值）
+
+`register.pub_key` 与 `connect.pub_key` 携带的是**同一份字节**：DER 编码的 X.509 SubjectPublicKeyInfo（SPKI），
+内含 P-256 公钥；JSON 上是 base64（Go `[]byte` 的默认编码，三端 JSON 库都一致）。
+
+| 端 | 私钥存放 | 产生方式 | 长度 |
+|---|---|---|---|
+| Windows | CNG **持久密钥容器**（`MS_KEY_STORAGE_PROVIDER`，每用户密钥库），导出策略 `NCRYPT_EXPORT_POLICY_PROPERTY = 0` ⇒ 私钥不可导出 | `NCryptCreatePersistedKey(NCRYPT_ECDSA_P256_ALGORITHM)` → `NCryptExportKey(BCRYPT_ECCPUBLIC_BLOB)`（`04‖X‖Y`）→ `CryptEncodeObjectEx(X509_PUBLIC_KEY_INFO)` | 91 字节（`30 59 …`） |
+| Android | `AndroidKeyStore`（永不出 Keystore/TEE） | `KeyPairGenerator("EC","AndroidKeyStore")` → `getCertificate(alias).publicKey.encoded` | 91 字节 |
+
+容器名由身份目录派生（`NYCDesk.DeviceIdentity.<sha256(路径)[:16]>`），因此"同一目录 = 同一身份"跨进程稳定，
+而换一个身份目录就是另一台设备（单测与联调据此隔离，不需要额外的环境变量）。
+
+- **指纹口径**：`SHA-256(SPKI)`，小写 hex；日志、报告、界面只打印**前 8 字节**（16 个 hex 字符）。
+- **`device_id` 由指纹派生**：`nycdesk-host-<指纹前 16 hex>` / `nycdesk-viewer-<指纹前 16 hex>`。
+  schema 里 `device_id` 的 doc 本来就是「设备稳定标识」，而旧实现用的是 `steady_clock` 计数（每次运行都是新设备），
+  那样绑定活不过一次重启，等于没有身份。
+- **为什么不自造容器**（例如「魔数 + 长度 + X‖Y」）：两端都有 OS 原生的 SPI 输出，服务端和测试直接用
+  `x509.ParsePKIXPublicKey` 就能验证它是真公钥。实测 Windows 产出的这 91 字节被 Go 解成 `P-256`，
+  且 `MarshalPKIXPublicKey` 回编码逐字节相同（fixpoint）。
+- **服务端不解释公钥内容**，只做逐字节比对，且**只约束请求方**：`connect` 携带的公钥必须等于
+  *这条连接上* register 过的公钥。被控端公钥只是随 `lookup_reply.device.pub_key` 送到主控端，
+  当前没有任何一端校验它（`pin_store` 是 TLS 层 SPKI pin，不是设备身份）。
+- **绑定窗口 = 设备注册记录的生命周期**（心跳 3s × 缺 3 次 ≈ 9s 无心跳即被 `sweepLocked` 删除）。
+  也就是说"TOFU"目前是**连接内**自洽，不是**跨会话**记忆：换一把密钥、隔天再来，服务端没有旧记录可比。
+  这是本版已知的最大缺口，见 §7。
+
 ## 3. 媒体包头（20 字节，小端序，offset 连续无洞）
 
 | offset | 字段 | 类型 | 说明 |
@@ -120,6 +147,7 @@ python tools/ci/runall.py
 | 缺口 | 现状 | 兜底位置 |
 |---|---|---|
 | `signaling.lookup_reply.device` 的结构体级 `required = true` | **文档属性，没有任何门禁约束**：schema 里已标（`protocol.toml` 该字段上方有 `generator TODO` 注释），但 `model.required_fields` 只覆盖 `string / bytes / list / enum`（结构体字段不参与生成校验），`tools/ci/contract_check.py` 也只是把 `required` 读进模型、**不做任何断言**（见该文件 `FieldSpec` 的注释） | `server/signaling/test/e2e/e2e_test.go` 的 `TestSignalingMainPath`：断言 `lookup_reply` 一定带 `device` 键，并用 `harness.AssertWireKeys` 校验 `device` 的键集合严格等于 `DeviceInfo` 的字段表 |
+| 设备身份的 TOFU **不跨会话、且只覆盖请求方** | 设备记录（含 `pub_key`）在心跳超时（≈9s）后被 `sweepLocked` 删除，服务端没有任何持久 TOFU 存储：`connect` 的公钥只能和**同一条连接上**刚 register 的值比对。`Register` 还会对同名 `device_id` 无条件覆盖（含公钥）。要变成"设备可信"需要服务端持久化 `device_id → pub_key` 并定义轮换/重置流程，那是独立的一步，本版没做 |因此「先注册自己的键、再 connect」在协议层是允许的；被控端的公钥没有任何一端校验。语义与修法见 `reports/NYCD-29.md`（NYCD-29） | `server/signaling/internal/registry/peer.go:122-134`（connect 侧逐字节比对；不符即 `AUTH_FAILED`）；端到端证据 `tools/test/e2e/device-identity-e2e.sh` |
 | `relay` 没有 `relay_reply` | 有意为之，**不是缺口**：relay 方向是 `both`，同一条消息承担「客户端申请（只带 `session_id`）」与「服务器授权推送（填满 addr/port/token/expires_at_ms）」两个动作；授权是推送而非与请求一一对应的回包，因此不另立 reply | —（若要新增 reply，等于为一个没有生产者的消息造死条目） |
 
 **纪律**：上表第一行是「元数据先行」的临时状态——生成器补上结构体非空校验后必须删掉这行说明，

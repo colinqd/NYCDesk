@@ -12,12 +12,13 @@
 //     总有一天会出现在某个运维脚本里。要连自签服务端，就 `--tls-ca` 把它的
 //     CA 交给客户端（链校验 + SPKI 固定两道都过），这比"跳过校验只比对 pin"更强。
 //   - pin 不匹配时打印 `TLS_PIN_MISMATCH` 且 **映射到协议错误码 AUTH_FAILED**，
-//     退出码 3（与"连不上"的 1 区分）：脚本据此可以断言"是被安全策略拒掉，
-//     不是网络问题"。
+//     退出码 3（与"连不上"的 1 区分）：脚本据此可以断言"是被安全策略拒掉，\n//     不是网络问题"。
 package main
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -239,6 +240,13 @@ func main() {
 	tlsPin := flags.String("tls-pin", "",
 		"服务端 SPKI SHA-256 固定值，逗号分隔支持轮换；格式：64 位 hex（推荐）或 b64:<base64>")
 	tlsServerName := flags.String("tls-server-name", "", "TLS 校验用的主机名（默认取 --addr 的 host）")
+	// 设备公钥（P2.1）：`-pub-key-hex` 让脚本能把**真实**设备公钥（Windows CNG / Android
+	// Keystore 产出的 SPKI DER）搬到 wire 上。不给时 register 沿用原来的字面量
+	// （既有冒烟脚本依赖它），connect 则不带 pub_key（服务端按"不做 TOFU 绑定"处理）。
+	pubKeyHex := flags.String("pub-key-hex", "", "register/connect 携带的设备公钥（DER SPKI 的 hex）")
+	registerPubKeyHex := flags.String("register-pub-key-hex", "", "tofu：register 时携带的公钥 hex")
+	connectPubKeyHex := flags.String("connect-pub-key-hex", "", "tofu：connect 时携带的公钥 hex")
+	targetID := flags.String("target-id", "", "tofu：connect 的目标设备 id")
 	_ = flags.Parse(os.Args[2:])
 
 	clientTLS, tlsErr := clientTLSFromFlags(*tlsCA, *tlsPin, *tlsServerName)
@@ -251,15 +259,26 @@ func main() {
 	if command == "bye" {
 		os.Exit(bye(*addr, *transport, clientTLS))
 	}
+	// tofu 同样要两条请求共用一个连接：服务端的 TOFU 判定要求 connect 与 register 在同一条
+	// 连接上（peer.Device 只在 register 之后才有值），分两条连接测不出真实语义。
+	if command == "tofu" {
+		os.Exit(tofuCheck(*addr, *transport, clientTLS, *deviceID, *targetID, *sessionID,
+			*registerPubKeyHex, *connectPubKeyHex))
+	}
 
 	var messageID protocol.MsgID
 	var body any
 	switch command {
 	case "register":
 		messageID = protocol.MsgSignalingRegister
+		key, keyErr := keyBytes(*pubKeyHex, []byte("signtool-pubkey"))
+		if keyErr != nil {
+			fmt.Fprintf(os.Stderr, "signtool -pub-key-hex 非法：%v\n", keyErr)
+			os.Exit(exitUsage)
+		}
 		body = protocol.SignalingRegister{
 			DeviceID:     *deviceID,
-			PubKey:       []byte("signtool-pubkey"),
+			PubKey:       key,
 			Candidates:   []protocol.Candidate{{Addr: "127.0.0.1", Port: uint16(*port), Proto: *proto, Kind: "host", Priority: uint32(*priority)}},
 			Capabilities: []string{"h264"},
 			Profile:      "office",
@@ -269,7 +288,16 @@ func main() {
 		body = protocol.SignalingLookup{Code: *code, RequesterAddr: "127.0.0.1"}
 	case "connect":
 		messageID = protocol.MsgSignalingConnect
-		body = protocol.SignalingConnect{SessionID: *sessionID, DeviceID: *deviceID, RemoteAddr: "127.0.0.1"}
+		connectBody := protocol.SignalingConnect{SessionID: *sessionID, DeviceID: *deviceID, RemoteAddr: "127.0.0.1"}
+		if *pubKeyHex != "" {
+			key, keyErr := keyBytes(*pubKeyHex, nil)
+			if keyErr != nil {
+				fmt.Fprintf(os.Stderr, "signtool -pub-key-hex 非法：%v\n", keyErr)
+				os.Exit(exitUsage)
+			}
+			connectBody.PubKey = key
+		}
+		body = connectBody
 	case "candidate":
 		messageID = protocol.MsgSignalingCandidate
 		body = protocol.SignalingCandidate{
@@ -290,4 +318,98 @@ func main() {
 		os.Exit(exitTLSFailure(err))
 	}
 	fmt.Println(string(reply))
+
+	// lookup 额外打两行：真实设备公钥的 hex 与其 SHA-256。
+	// 为什么要多打这两行：脚本要拿**线上那串字节**去和 host 自己打印的指纹比对，
+	// 从 JSON 里再抠一次 base64 等于在脚本里实现第二份解码。
+	if command == "lookup" {
+		var decoded protocol.SignalingLookupReply
+		var envelope app.Envelope
+		if err := json.Unmarshal(reply, &envelope); err == nil {
+			if err := json.Unmarshal(envelope.Body, &decoded); err == nil {
+				sum := sha256.Sum256(decoded.Device.PubKey)
+				fmt.Printf("lookup_pub_key_hex=%s\n", hex.EncodeToString(decoded.Device.PubKey))
+				fmt.Printf("lookup_pub_key_sha256=%s\n", hex.EncodeToString(sum[:]))
+			}
+		}
+	}
+}
+
+// keyBytes 解析 -pub-key-hex；空串时用 fallback（nil 表示"不带这个字段"）。
+func keyBytes(text string, fallback []byte) ([]byte, error) {
+	if text == "" {
+		return fallback, nil
+	}
+	raw, err := hex.DecodeString(text)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("解析结果为空")
+	}
+	return raw, nil
+}
+
+// tofuCheck 在**同一条连接**上先 register 再 connect，把两条回包原样打印。
+//
+// 这是 TOFU 的唯一可复现测法：服务端要求 connect 携带的 pub_key 与"这条连接注册时的公钥"
+// 逐字节相同，且请求方必须已注册（registry/peer.go:122-134）。分成两条连接就只能测到
+// "请求方未注册 → AUTH_FAILED"，测不到真正的比对。
+func tofuCheck(addr, transport string, clientTLS *tls.Config, viewerID, targetID, sessionID,
+	registerKeyHex, connectKeyHex string) int {
+	if viewerID == "" || targetID == "" {
+		fmt.Fprintf(os.Stderr, "signtool tofu 需要 -device-id（请求方）与 -target-id（目标设备）\n")
+		return exitUsage
+	}
+	registerKey, err := keyBytes(registerKeyHex, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "signtool tofu -register-pub-key-hex 非法：%v\n", err)
+		return exitUsage
+	}
+	connectKey, err := keyBytes(connectKeyHex, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "signtool tofu -connect-pub-key-hex 非法：%v\n", err)
+		return exitUsage
+	}
+
+	conn, client, err := dial(addr, transport, clientTLS)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "signtool tofu 连接 %s 失败：%v\n", addr, err)
+		return exitTLSFailure(err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	registerReply, err := requestOn(conn, client, protocol.MsgSignalingRegister,
+		protocol.SignalingRegister{DeviceID: viewerID, PubKey: registerKey})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "signtool tofu register 失败：%v\n", err)
+		return exitTransport
+	}
+	fmt.Printf("tofu_register=%s\n", registerReply)
+
+	connectReply, err := requestOn(conn, client, protocol.MsgSignalingConnect,
+		protocol.SignalingConnect{SessionID: sessionID, DeviceID: targetID, PubKey: connectKey})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "signtool tofu connect 失败：%v\n", err)
+		return exitTransport
+	}
+	fmt.Printf("tofu_connect=%s\n", connectReply)
+	return exitOK
+}
+
+// requestOn 在既有连接上发一条请求并读一条回包（tofu 用；一请求一连接的子命令走 roundTrip）。
+func requestOn(conn net.Conn, client wire.Conn, id protocol.MsgID, body any) ([]byte, error) {
+	envelope, err := app.NewEnvelope(id, body)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, err
+	}
+	if err := client.WriteMessage(raw); err != nil {
+		return nil, err
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	return client.ReadMessage()
 }
