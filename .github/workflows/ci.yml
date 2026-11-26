@@ -201,6 +201,21 @@ jobs:
       - name: 构建（/W4 /WX）
         shell: bash
         run: cmake --build --preset win-media-msvc-release 2>&1 | tee build.log
+      # 构建通过不等于测试通过：在这之前整个 native/win_media 的 7 个套件
+      # （tls_loopback / session_tls / render_win / local_input / device_identity /
+      # peer_args / ffi_smoke）从未在 CI 上执行过 —— MinGW job 跑的是 native/common
+      # 的 36 项，不含这里任何一条。
+      #
+      # local_input 要真注入（SendInput + Raw Input），无交互桌面的 runner 上靠它自己
+      # 探测后以 77 退出、由 CMakeLists 里的 SKIP_RETURN_CODE 记成 Skipped；
+      # 若它在 runner 上是 Failed 而不是 Skipped，说明探测判据不对，要修判据，
+      # 不许把这条测试排除掉（排除等于回到「没人验」）。
+      #
+      # ⚠ 本仓库不 push（用户 2026-11-26 明确「暂不同步 GitHub」），所以这一步是
+      # 「写好了、等远端首次执行」，不是「CI 已经守住这些套件」。
+      - name: CTest（6 个可跑套件 + local_input 视桌面能力跳过）
+        shell: bash
+        run: ctest --test-dir ../../build/ci/win-media-msvc-release --output-on-failure 2>&1 | tee ctest.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -208,6 +223,7 @@ jobs:
           path: |
             native/win_media/configure.log
             native/win_media/build.log
+            native/win_media/ctest.log
 
   go:
     name: Go 信令服务器

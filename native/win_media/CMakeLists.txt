@@ -300,11 +300,17 @@ add_test(NAME render_win COMMAND render_win_test)
 # ---------------------------------------------------------------------------
 # 必须在 MSVC + 真实桌面会话里跑：用例用 SendInput 注入真实事件再经 Raw Input 收回，
 # 无头 CI（Session 0）没有交互桌面，这份用例在那种环境下的失败是环境性的，不是代码问题。
+#
+# 所以「在无头 runner 上跳过的机制」属于 CTest 侧契约的一部分：测试自己探测到不可注入时
+# 以 77 退出，SKIP_RETURN_CODE 把它记成 Skipped 而不是 Failed。**不许**改成
+# `if(NOT CI) add_test(...)` 那种排除法 —— 排除之后就再没有人验它了。
+# （探测阈值本身在 local_input_test.cpp 里，与这条属性是同一件事的两半。）
 add_executable(local_input_test tests/local_input_test.cpp)
 target_include_directories(local_input_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(local_input_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(local_input_test PRIVATE nycdesk_win_media user32)
 add_test(NAME local_input COMMAND local_input_test)
+set_tests_properties(local_input PROPERTIES SKIP_RETURN_CODE 77)
 
 # 设备身份：生成/持久化/重载同一公钥、DPAPI 密文、损坏文件隔离、文件 DACL。
 # 必须链接 nycdesk_win_media（device_identity.cpp 在里面）而不是只编源码：
