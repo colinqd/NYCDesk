@@ -187,6 +187,10 @@ class InputPadView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                // 采集板在 ScrollView 里：不声明「本次手势归我」，竖直方向的拖动会被父容器
+                // 当成滚动抢走（手势收到 ACTION_CANCEL，光标只挪一下就断，页面反而滚了）。
+                // 点在采集板上就一定是「操作远端」，父容器从头到尾都不许拦截。
+                parent?.requestDisallowInterceptTouchEvent(true)
                 tracker.down(event.x, event.y, event.eventTime, event.pointerCount)
                 if (event.pointerCount == 1) scheduleLongPress()
                 markPointer(event.x, event.y)

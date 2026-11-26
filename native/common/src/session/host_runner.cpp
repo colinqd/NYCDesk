@@ -67,6 +67,16 @@ struct VideoEncoderOwner {
   }
 };
 
+// input_rx 行尾的墙上时钟（微秒）：端到端延迟测量需要一个与**其它进程**可比的时刻，
+// 而 SteadyClock 的刻度只是本进程内的相对值，跨进程无法对齐。system_clock 在 MSVC 上
+// 由 GetSystemTimePreciseAsFileTime 支撑（亚微秒），与本机任一进程取到的值是同一时间轴。
+std::uint64_t WallClockUs() {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+}
+
 }  // namespace
 
 Status RunHost(const HostConfig& config) {
@@ -499,8 +509,13 @@ Status RunHost(const HostConfig& config) {
   session.SetInputHandler([&](const protocol::Input& input, const std::string& /*direction*/) {
     if (config.echo_input) {
       // 解码后再编码打印：与线上 Input 字段一一对应，不含配对码/密钥等敏感信息。
+      // at_us 追加在行尾而不是行首：既有 E2E 脚本按 `input_rx ` 前缀计数/筛选，插在
+      // JSON 前面会让它们一条都匹配不到。fflush 是必须的：重定向到文件时若不刷，
+      // 只有进程正常退出才落盘，联调时「输入已经进来了但日志里看不见」。
       const std::string encoded = protocol::EncodeInput(input);
-      std::printf("input_rx %s\n", encoded.c_str());
+      std::printf("input_rx %s at_us=%llu\n", encoded.c_str(),
+                  static_cast<unsigned long long>(WallClockUs()));
+      std::fflush(stdout);
     }
     const Status applied = pipeline.Apply(input);
     if (!IsOk(applied)) {

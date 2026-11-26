@@ -13,8 +13,9 @@
 //   3. 扫描码非法（`IsValidScanCode` false）→ `rejected++` + InvalidArgument；
 //      未知 kind 同样计入 rejected。宁可拒收，也不要静默注入一个错键。
 //
-// P1 的 wire 口径（schema 尚未冻结这两个字段的语义，见报告「缺口」）：
-//   * `Input.x / Input.y`：归一化绝对坐标，取值 0..kAbsoluteNormScale 线性映射到 [0,1]；
+// wire 口径（见 protocol/schema/protocol.toml 的 session.input）：
+//   * `Input.x_norm / Input.y_norm`：归一化绝对坐标，取值 0..kAbsoluteNormScale 线性映射到
+//     [0,1]。`Input.x / Input.y` 是 DEPRECATED 的物理像素字段，**不得**用它做注入；
 //   * `Input.dx / Input.dy` 任一非 0 → 按相对位移处理，否则按绝对坐标处理；
 //   * `Input.modifiers`：bit0 Ctrl / bit1 Alt / bit2 Shift / bit3 Meta（schema 的字段注释顺序）。
 
