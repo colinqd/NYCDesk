@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 10`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001000A` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 11`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001000B` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,7 +30,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.10 = `"1.10.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.11 = `"1.11.0"`），
    只用于显示，不参与比较。
 6. **错误码只追加不改义**：v1.10 追加 `-11` 时没有动 `-5`（`NYCDESK_ERR_IO`）的含义，
    只是把"TLS 握手内 pin 不符"从 IO 里分出来（见 §4）。
@@ -303,6 +303,64 @@ int32_t nycdesk_input_forward_relative(NycdeskInstance*, int32_t enable);
 
 ---
 
+### 3.6 manifest 验签原语（v1.11）
+
+```c
+int32_t nycdesk_verify_ecdsa_p256(const uint8_t* der_signature, size_t der_signature_len,
+                                  const uint8_t* digest32,
+                                  const uint8_t* public_key_spki, size_t public_key_spki_len);
+```
+
+manifest 签名（`docs/pin-manifest.md` §1.2）的**纯校验**入口。
+
+**为什么这条导出必须在原生**：Dart 的标准库没有 ECDSA 实现（也没有 Ed25519），
+Flutter 桌面端要么引第三方加密库（违反「不许新增第三方加密库」），要么手写点运算
+（违反「不许手写密码学」）。Windows 侧 P-256 验签是系统 API（CNG），所以验签落在这一层。
+
+**边界：只做数学与编码规则，不做任何策略判断。** 这条边界是刻意的：
+
+| 在原生做 | 在 Dart 做（使用信任的那一侧） |
+|---|---|
+| ECDSA P-256 验签（CNG） | 选哪把公钥（`signing_key_id` → KeySet） |
+| DER 最小长度编码检查 | 作废表 / 最低可接受版本 |
+| 低 S 强制（`s <= n/2`） | 时间窗、`schema` 与字段表校验 |
+| 摘要长度与公钥形态校验 | 回退链（候选 → 上次已验证副本 → 内置） |
+
+参数语义：
+
+- `der_signature`：X.509/JCA 口径的 `SEQUENCE { r, s }`，必须是**最小长度编码**且 **低 S**。
+- `digest32`：**已经算好的** 32 字节 SHA-256——本入口不碰消息，也不决定用哪种哈希。
+- `public_key_spki`：DER `SubjectPublicKeyInfo`。契约只接受 **P-256 + 未压缩点**
+  （91 字节、固定 DER 前缀）；其他形态返回 `INVALID_ARGUMENT`，不做"尽力而为"的解析
+  （原因见下）。
+
+返回三态：
+
+| 返回 | 含义 |
+|---|---|
+| `NYCDESK_OK` | 签名对这份摘要有效 |
+| `NYCDESK_ERR_AUTH` (-8) | 签名不通过：签名值不符、DER 非法、高 S |
+| `NYCDESK_ERR_INVALID_ARGUMENT` (-1) | 参数或公钥不可用：空指针、长度不对、曲线/点形态不符 |
+
+**高 S 由原生拒**（实测记录）：`BCryptVerifySignature` 自己**接受**高 S——同一签名的
+`(r, s)` 与 `(r, n-s)` 在数学上都成立。所以低 S 由本入口在调用 CNG **之前**判掉，
+单测 `native/win_media/tests/ecdsa_verify_test.cpp` 同时打印两侧结论
+（当前实测：`cng_high_s=accept gate_high_s=reject`）。这条结论不能靠假设：CNG 的实现
+换了，这个用例会立刻红。
+
+**为什么按固定前缀匹配 SPKI 而不是通用 ASN.1 解析**：实测
+`CryptDecodeObjectEx(X509_PUBLIC_KEY_INFO)` 对 91 字节的 ECC SPKI 返回
+`0x8009310B`（`CRYPT_E_ASN1_BADTAG`）——CryptoAPI 的公钥信息解码对 ECC 的支持不可依赖。
+契约只接受一种公钥形态，于是"解析"退化成可以逐字节断言的匹配：不匹配即
+`INVALID_ARGUMENT`，不猜、不尽力。
+
+**老 DLL 没有这条导出时的 Dart 行为（硬要求）**：`LookupError` 必须映射成
+「本机无法验签」并走**无 manifest 的降级路径**（显式提示 + 明确记录的降级原因），
+**绝不允许**把 `LookupError` 当成验签通过——那等于给"老 DLL"开了一个跳过信任判定的后门。
+这条与 §3.3 的 `_plaintextReason`、§7 的降级可见性是同一条纪律。
+
+---
+
 ## 4. 错误码 ↔ `Status` 映射
 
 `int32_t` 返回值：`0` 成功，负数为错误。`StatusName` 只用于日志，不进 C ABI 文本。
@@ -329,6 +387,9 @@ int32_t nycdesk_input_forward_relative(NycdeskInstance*, int32_t enable);
   不重试（`client_runner.cpp` 收到它就停止退避重连），因此它可以稳定地落到 UI 上。
   该码**不是**协议错误码：它产生的时机早于任何协议消息，所以 Dart 侧用本端常量
   `kTlsPinMismatchWire` 处理文案，不去生成物里查。
+- **v1.11 复用 `-8`**：`nycdesk_verify_ecdsa_p256` 用它表示"签名不通过"。
+  与 SRP 的配对失败是同一类语义（"你给的凭据/身份不对"），但**调用方不得据此重试或重新配对**：
+  manifest 签名不通过意味着内容或密钥被改，重试只会得到同一个结论（见 §3.6）。
 - Dart 侧**不得**自造错误文案：先查上表得到 `ProtocolErrorCode`，再走
   `pairingErrorMessage()`（取 `lib/protocol/gen/errors_gen.dart` 的 `description`）。
 
@@ -433,8 +494,9 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_connect_persistent` / `nycdesk_connect_tls` / `nycdesk_connect_persistent_tls` / `nycdesk_listen` / `nycdesk_listen_tls` / `nycdesk_send_input` / `nycdesk_send_text` / `nycdesk_disconnect` / `nycdesk_session_running` |
 | §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` / `nycdesk_simulate_frame` |
 | §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` / `nycdesk_input_forward_relative` / `nycdesk_input_stats` |
+| §3.6 | `nycdesk_verify_ecdsa_p256` |
 
-共 37 个导出函数（v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
+共 38 个导出函数（v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
 `native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 **v1.9 会话通道 TLS 的语义**（`nycdesk_ffi.h` §3.3 有完整注释）：`nycdesk_connect_tls` /
