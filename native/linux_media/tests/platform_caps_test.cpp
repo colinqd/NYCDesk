@@ -1,23 +1,70 @@
-// platform_caps 套件：W3 的 X11 / VA-API / XTest 探测骨架必须如实报告未支持。
+// platform_caps 套件：三个能力探测必须**如实**报告本机事实。
 //
-// 这个用例的价值不是「测出功能」，而是把「不许伪造能力」写成可执行断言：
-// 谁把返回值改成 Ok 而没接真实实现，ctest 立刻红。
+// 2026-11-27（W3.4）这里改了两条断言的语义，不是为了让测试变绿：
+//   1. ProbeX11Capture：W3.3 之前固定返回 NotSupported，含义是「本平台还没有可用的
+//      媒体引擎」。引擎（media_engine_linux.cpp）落地之后它改为回答「这台机器现在能不能
+//      抓屏」，判据是 XOpenDisplay。所以断言也从「一律 NotSupported」改成**两条分支都断言**：
+//      有 DISPLAY 必须 Ok、没有 DISPLAY 必须 NotSupported —— 不允许「有也行没有也行」。
+//   2. ProbeVaapiEncoder：原来是写死的 NotSupported，现在是真的探测（开渲染节点 +
+//      vaInitialize + 查 VAEntrypointEncSlice）。容器里没有 /dev/dri，预期结果仍是
+//      NotSupported，但**判据换成了「有没有渲染节点」**，否则这条用例在真 GPU 机器上
+//      会变成永远绿不了的假验收。
+//      ⚠ 探测通过 ≠ 能硬编：VAAPI 编码本体尚未实现，所以 MediaEngine::QueryCaps 的
+//      hardware 恒为 false（见 platform_caps.hpp）。
+//   3. ProbeXTestInjection：XTest 注入属 W3.8，仍是固定 NotSupported。
 
+#include "media_test_support.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/common/status.hpp"
 #include "platform_caps.hpp"
 
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
 namespace {
 
 using nycdesk::Status;
+using nycdesk::linux_media::ProbeDetail;
 using nycdesk::linux_media::ProbeVaapiEncoder;
 using nycdesk::linux_media::ProbeX11Capture;
 using nycdesk::linux_media::ProbeXTestInjection;
 
 }  // namespace
 
-TEST(platform_caps_deferred_returns_not_supported) {
-  CHECK_EQ(ProbeX11Capture(), Status::NotSupported);
-  CHECK_EQ(ProbeVaapiEncoder(), Status::NotSupported);
+TEST(platform_caps_x11_capture_matches_display) {
+  const char* display = std::getenv("DISPLAY");
+  const bool has_display = display != nullptr && display[0] != '\0';
+  const Status probed = ProbeX11Capture();
+  std::printf("  DISPLAY=%s x11=%s detail=%s\n", has_display ? display : "(unset)",
+              nycdesk::StatusName(probed), ProbeDetail());
+  if (has_display) {
+    // 有 DISPLAY 却连不上（X server 已退出/权限拒绝）会在这里红：这正是要的，
+    // 「探测说能抓、抓的时候连不上」是最贵的一类谎。
+    CHECK_EQ(probed, Status::Ok);
+  } else {
+    CHECK_EQ(probed, Status::NotSupported);
+  }
+}
+
+TEST(platform_caps_vaapi_follows_render_node) {
+  const bool has_node = nycdesk::linux_media::test_support::HasRenderNode();
+  const Status probed = ProbeVaapiEncoder();
+  std::printf("  render_node=%d vaapi=%s detail=%s\n", has_node ? 1 : 0,
+              nycdesk::StatusName(probed), ProbeDetail());
+  if (has_node) {
+    // 有节点时不断言具体结论：驱动可能只支持解码，可能没装 media 栈。但探测必须给出
+    // 明确答案（不是 Internal 万能错），并且必须留下原因。
+    CHECK(probed != Status::Internal);
+  } else {
+    CHECK_EQ(probed, Status::NotSupported);
+    CHECK(std::string(ProbeDetail()) == std::string("no /dev/dri/renderD* node"));
+  }
+}
+
+TEST(platform_caps_xtest_is_still_deferred) {
+  // 注入属 W3.8：XTest 扩展在容器里存在，但「扩展存在」不等于「能往活动会话注入」。
   CHECK_EQ(ProbeXTestInjection(), Status::NotSupported);
 }

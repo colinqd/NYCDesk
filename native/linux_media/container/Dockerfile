@@ -16,7 +16,10 @@
 #   build-essential cmake ninja-build pkg-config  -> transport 级 + capture 级的构建工具
 #   libx11-dev libxext-dev libxtst-dev            -> capture 级（Xlib / XShm / XTest）
 #   libxrandr-dev                                 -> capture 级（RandR 屏表：display_enum.cpp）
-#   libva-dev                                     -> capture 级（VA-API 编码）
+#   libva-dev                                     -> capture 级（VA-API 能力探测，含 libva-drm）
+#   libopenh264-dev                               -> capture 级（软件 H.264 编码器，W3.4）
+#                                                    注意：BSD 许可；不用 x264（GPL），理由见
+#                                                    native/linux_media/encoder_openh264.hpp
 #   xvfb x11-utils                                -> x11_display / x11_capture 套件的虚拟屏 + xdpyinfo
 # 只建 transport 级时这些包一个都不需要，见 .github/workflows/ci.yml 的 transport job。
 

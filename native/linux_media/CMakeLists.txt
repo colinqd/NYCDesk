@@ -136,6 +136,36 @@ if(NYCDESK_LINUX_CAPTURE)
   # CMake 没有 FindVA 模块，libva 只发 pkg-config。libva>=1.0 是 VA-API 的稳定 ABI 基线。
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(NYCDESK_LIBVA REQUIRED IMPORTED_TARGET libva>=1.0)
+  # vaGetDisplayDRM 在 libva-drm 里（libva 本体只有 vaGetDisplay(X11/Wayland)）。
+  # 编码能力探测必须走渲染节点：它不该依赖「有没有 DISPLAY」，容器里的 CI 没有 X 也要能判。
+  pkg_check_modules(NYCDESK_LIBVA_DRM REQUIRED IMPORTED_TARGET libva-drm>=1.0)
+
+  # 软件 H.264：OpenH264（BSD）。为什么不是 x264（GPL）见 encoder_openh264.hpp。
+  #
+  # 常规路径走 pkg-config（容器/系统包）。NYCDESK_OPENH264_ROOT 给「库装在私有前缀里」的
+  # 开发机用：本机没有 root、`dpkg -x` 解出来的树就是这个形态，没有这条就没有任何办法
+  # 在没有 Docker CLI 的机器上验证编码器。
+  if(NYCDESK_OPENH264_ROOT)
+    find_path(NYCDESK_OPENH264_INCLUDE_DIR wels/codec_api.h
+      PATHS "${NYCDESK_OPENH264_ROOT}/include" NO_DEFAULT_PATH)
+    find_library(NYCDESK_OPENH264_LIBRARY openh264
+      PATHS "${NYCDESK_OPENH264_ROOT}/lib" "${NYCDESK_OPENH264_ROOT}/lib/x86_64-linux-gnu"
+      NO_DEFAULT_PATH)
+    if(NOT NYCDESK_OPENH264_INCLUDE_DIR OR NOT NYCDESK_OPENH264_LIBRARY)
+      message(FATAL_ERROR
+        "NYCDESK_OPENH264_ROOT=${NYCDESK_OPENH264_ROOT} 下找不到 wels/codec_api.h 或 libopenh264。"
+        "要么装 libopenh264-dev，要么把该变量指到解包后的 /usr 前缀。")
+    endif()
+    add_library(nycdesk_openh264 INTERFACE)
+    target_include_directories(nycdesk_openh264 INTERFACE "${NYCDESK_OPENH264_INCLUDE_DIR}")
+    target_link_libraries(nycdesk_openh264 INTERFACE "${NYCDESK_OPENH264_LIBRARY}")
+    message(STATUS "linux_media/openh264: prefix ${NYCDESK_OPENH264_ROOT}")
+  else()
+    pkg_check_modules(NYCDESK_OPENH264 REQUIRED IMPORTED_TARGET openh264>=1.6)
+    add_library(nycdesk_openh264 INTERFACE)
+    target_link_libraries(nycdesk_openh264 INTERFACE PkgConfig::NYCDESK_OPENH264)
+    message(STATUS "linux_media/openh264: ${NYCDESK_OPENH264_VERSION}")
+  endif()
 
   add_library(nycdesk_linux_capture STATIC
     platform_caps_linux.cpp
@@ -144,8 +174,20 @@ if(NYCDESK_LINUX_CAPTURE)
     # 这里只产「根窗口里的矩形」和「主屏原点为基准的像素矩形」。
     display_enum.cpp
     x11_capture.cpp
-    # 帧时间戳用进程内单调时钟（与 WGC/DXGI/GDI 同一口径），不在这里另造一份计时。
+    # W3.4：软件 H.264 编码器 + 引擎装配。编码器放这一级是因为它和捕获一样属于
+    # 「需要第三方开发包」的那一半；transport 级必须保持零依赖。
+    encoder_openh264.cpp
+    media_engine_linux.cpp
+    # 帧时间戳与色彩转换（BGRA→NV12）都来自 common，不在这里另造一份。
     ${NYCDESK_COMMON_DIR}/src/clock.cpp
+    ${NYCDESK_COMMON_DIR}/src/media/bgra_to_nv12.cpp
+    ${NYCDESK_COMMON_DIR}/src/media/quality.cpp
+    # 判黑（BlackFrameDetector）与「黑到什么程度算故障」的阈值（LadderPolicy）都在 common；
+    # 这里只链它们，不复制判据。annexb 是纯头文件，不需要源文件。
+    ${NYCDESK_COMMON_DIR}/src/black_frame.cpp
+    # CaptureLevelName（"x11_shm" 这类级别名）的唯一实现在这里 —— 日志与指标要读它，
+    # 平台层不许再写一份名字表（两份名字表迟早有一个是旧的）。
+    ${NYCDESK_COMMON_DIR}/src/capture_ladder.cpp
   )
   target_include_directories(nycdesk_linux_capture
     PUBLIC ${NYCDESK_COMMON_INCLUDE}
@@ -153,6 +195,7 @@ if(NYCDESK_LINUX_CAPTURE)
   )
   target_link_libraries(nycdesk_linux_capture
     PRIVATE X11::X11 X11::Xext X11::Xtst X11::Xrandr PkgConfig::NYCDESK_LIBVA
+            PkgConfig::NYCDESK_LIBVA_DRM nycdesk_openh264
   )
   target_compile_options(nycdesk_linux_capture PRIVATE ${NYCDESK_LINUX_FLAGS})
 
@@ -162,6 +205,8 @@ if(NYCDESK_LINUX_CAPTURE)
     tests/capture_toolchain_test.cpp
     tests/x11_display_test.cpp
     tests/x11_capture_test.cpp
+    tests/h264_encoder_test.cpp
+    tests/media_engine_test.cpp
     tests/x11_test_env.cpp
   )
   target_include_directories(linux_media_capture_tests
@@ -173,7 +218,7 @@ if(NYCDESK_LINUX_CAPTURE)
   target_compile_options(linux_media_capture_tests PRIVATE ${NYCDESK_LINUX_FLAGS})
   # 用例自己开 X 连接、用 RandR SetMonitor 搭双屏，所以测试可执行文件也要链 X11/RandR/Xext。
   target_link_libraries(linux_media_capture_tests
-    PRIVATE nycdesk_linux_capture X11::X11 X11::Xext X11::Xrandr
+    PRIVATE nycdesk_linux_capture X11::X11 X11::Xext X11::Xrandr nycdesk_openh264
   )
 
   add_test(NAME platform_caps COMMAND linux_media_capture_tests --filter=platform_caps)
@@ -182,6 +227,9 @@ if(NYCDESK_LINUX_CAPTURE)
   # run-ci.sh 会设 NYCDESK_REQUIRE_X11=1，把「跳过」当失败 —— CI 里不许出现「绿但没跑」。
   add_test(NAME x11_display COMMAND linux_media_capture_tests --filter=x11_display)
   add_test(NAME x11_capture COMMAND linux_media_capture_tests --filter=x11_capture)
+  # W3.4：h264_encoder 不需要 X（合成输入），media_engine 需要活的 X server。
+  add_test(NAME h264_encoder COMMAND linux_media_capture_tests --filter=h264_encoder)
+  add_test(NAME media_engine COMMAND linux_media_capture_tests --filter=media_engine)
   add_test(NAME linux_media_capture_all_suites COMMAND linux_media_capture_tests)
 
   message(STATUS "linux_media/capture: X11 ${X11_INCLUDE_DIR} / libva ${NYCDESK_LIBVA_VERSION}")

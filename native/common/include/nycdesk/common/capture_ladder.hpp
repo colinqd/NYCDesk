@@ -20,6 +20,16 @@ enum class CaptureLevel : std::uint8_t {
   DxgiDuplication = 1,
   WgcWindow = 2,
   GdiDesktop = 3,     // 兜底：一定能出图，但可能全黑（Session 0 / 全屏独占）
+  // Linux 的「一块屏直读」：XShm（服务端直写共享段）优先，取不到 SHM 时退 XGetImage。
+  // 为什么必须单独一档而不是复用 GdiDesktop：这两个级别在指标里含义完全不同 ——
+  // GdiDesktop 是「WGC/DXGI 都失败后的兜底」，出现它本身就是降级信号；Linux 上
+  // XShm 是**正常路径**，借用 GdiDesktop 会让性能分析把 Linux 机器全判成降级，
+  // 并让人去查一条并不存在的 Windows 回退链（W3.3 报告 Needs 第 1 条）。
+  //
+  // 位置在 GdiDesktop 之后、不插在中间：既有的 capture_ladder 用
+  // `static_cast<int>(level) + 1` 表示「下一级」，把 X11Shm 插进序列会让 Windows 的
+  // 回退链凭空多出一级（它的 kLastLevel 仍是 GdiDesktop，语义一字未改）。
+  X11Shm = 4,
 };
 
 const char* CaptureLevelName(CaptureLevel level) noexcept;

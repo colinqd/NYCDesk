@@ -50,7 +50,7 @@ class NullInputBackend final : public media::InputBackend {
 // 启动行只打印级别名：common 的 CaptureLevelName 在 capture_ladder.cpp，
 // 而 win_media 的 nycdesk_common 只挑需要的典型源文件，这里用局部映射避免多引一个 TU。
 const char* CaptureLevelLabel(CaptureLevel level) noexcept {
-  static const char* const kNames[] = {"wgc", "dxgi", "wgc_window", "gdi"};
+  static const char* const kNames[] = {"wgc", "dxgi", "wgc_window", "gdi", "x11_shm"};
   const std::uint32_t index = static_cast<std::uint32_t>(level);
   return index < (sizeof(kNames) / sizeof(kNames[0])) ? kNames[index] : "unknown";
 }
