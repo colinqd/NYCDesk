@@ -25,15 +25,19 @@ import com.nycdesk.app.input.ScanCodes
 import com.nycdesk.app.input.SoftKeyboardBridge
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.VideoFrameAssembler
+import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.net.SignalingClient
 import com.nycdesk.app.net.TlsPin
 import com.nycdesk.app.protocol.Candidate
 import com.nycdesk.app.protocol.Reply
 import com.nycdesk.app.view.InputPadView
+import com.nycdesk.app.view.RemoteViewport
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 /**
  * NYCDesk Android 主控端入口。
@@ -72,10 +76,21 @@ class MainActivity : Activity() {
     private lateinit var connectPane: View
     private lateinit var sessionPane: View
     private lateinit var sessionMeta: TextView
+    private lateinit var videoBox: FrameLayout
     private lateinit var videoSurface: SurfaceView
     private lateinit var videoPlaceholder: TextView
     private lateinit var videoStats: TextView
+    private lateinit var geometryLabel: TextView
+    private lateinit var resetZoomButton: Button
     private lateinit var coordReadout: TextView
+
+    /// 画面几何（宽高比 + 本地缩放）：视频视图与输入采集板共用这一份状态。
+    private val viewport = RemoteViewport()
+
+    /// 解码器上报的真实画面尺寸；null 表示还没收到（此时按 16:9 摆放）。
+    private var remoteVideoSize: VideoSize? = null
+
+    private var inputPad: InputPadView? = null
 
     /// 软键盘输入框：把 EditText 的编辑动作经 SoftKeyboardBridge 转成协议发送。
     private var softKeyboardField: EditText? = null
@@ -108,6 +123,8 @@ class MainActivity : Activity() {
         prefillFromIntent()
         wireEvents()
         renderState()
+        // 首帧之前也要按 16:9 摆好画面（否则会先按 MATCH_PARENT 拉伸一帧再跳）。
+        refreshGeometry()
         if (autoConnect) attemptConnect(simulated = false)
     }
 
@@ -255,6 +272,11 @@ class MainActivity : Activity() {
             ).apply { setMargins(0, dp(12), 0, 0) }
             setBackgroundColor(Color.parseColor("#010409"))
         }
+        this@MainActivity.videoBox = videoBox
+        // 尺寸一变（转屏/缩放/分辨率变化）就重算画面内容矩形，否则黑边会停在旧比例上。
+        videoBox.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applyVideoGeometry()
+        }
         videoSurface = SurfaceView(this@MainActivity).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -288,8 +310,34 @@ class MainActivity : Activity() {
         videoBox.addView(videoStats)
         addView(videoBox)
 
+        // 几何读数行：把「真实帧尺寸」和「本地缩放」摆在明面上——这两项是 1.1/1.4 的验收对象，
+        // 不能只靠目测。缩放由双指捏合驱动，复位入口放这里（捏回去也能复位，但一条明确的退路更好）。
+        val geoRow = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        geometryLabel = TextView(this@MainActivity).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B949E"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        resetZoomButton = Button(this@MainActivity).apply {
+            text = "复位缩放"
+            visibility = View.GONE
+            setOnClickListener {
+                viewport.reset()
+                refreshGeometry()
+            }
+        }
+        geoRow.addView(geometryLabel)
+        geoRow.addView(resetZoomButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        addView(geoRow)
+
         val padLabel = TextView(this@MainActivity).apply {
-            text = "输入采集板（轻点=左键 · 长按=右键 · 拖动=移动 · 双指=滚动）"
+            text = "输入采集板（轻点=左键 · 长按=右键 · 拖动=移动 · 双指滑=滚动 · 双指捏=缩放）"
             textSize = 13f
             setTextColor(Color.parseColor("#8B949E"))
             setPadding(0, dp(12), 0, dp(6))
@@ -459,8 +507,20 @@ class MainActivity : Activity() {
 
         wireSoftKeyboard()
 
-        // InputPadView 坐标已经过 InputMapper.normalizePair（0..10000），直接构造协议输入帧。
+        // InputPadView 坐标已经过 LetterboxFit.normalize（相对画面内容矩形，0..10000），
+        // 直接构造协议输入帧。
         findInputPad(sessionPane)?.let { pad ->
+            // 画面几何与视频视图共用：采集板据此把「画面内容矩形」摆在自己身上，
+            // 归一化也相对它算（黑边内夹到边缘），两端看到的与点到的才是同一块区域。
+            pad.viewport = viewport
+            inputPad = pad
+            pad.onZoom = { focusX, focusY, factor ->
+                val changed = viewport.applyPinch(
+                    pad.width.toDouble(), pad.height.toDouble(),
+                    focusX.toDouble(), focusY.toDouble(), factor.toDouble(),
+                )
+                if (changed) refreshGeometry()
+            }
             pad.onPoint = { x, y ->
                 val s = session
                 if (s == null) {
@@ -838,8 +898,69 @@ class MainActivity : Activity() {
                     }
                 },
                 onError = { msg -> runOnUiThread { showError("画面解码失败：$msg") } },
+                // 真实尺寸由解码器从输出格式里取（含 crop），这里只负责喂给几何状态。
+                onVideoSizeChanged = { size -> runOnUiThread { onRemoteVideoSize(size) } },
             ).also { it.start() }
         }
+    }
+
+    /**
+     * 远端画面尺寸变化：换分辨率、换被控端都走这里。
+     *
+     * 只改宽高比、保留缩放倍数（用户的缩放意图仍然有效），然后重排画面与采集板。
+     */
+    private fun onRemoteVideoSize(size: VideoSize) {
+        if (remoteVideoSize == size) return
+        remoteVideoSize = size
+        viewport.setRemoteSize(size.width, size.height)
+        refreshGeometry()
+    }
+
+    /**
+     * 按当前几何重排视频 Surface：可见区域 = letterbox 后的内容矩形（黑边留在 videoBox 底色上）。
+     *
+     * 为什么不能继续用 MATCH_PARENT：那等于把画面拉伸填满控件，比例不对时人物会变形，
+     * 而且一旦按内容矩形归一化落点，画面与落点又会各算一套。
+     */
+    private fun applyVideoGeometry() {
+        val boxWidth = videoBox.width
+        val boxHeight = videoBox.height
+        if (boxWidth <= 0 || boxHeight <= 0) return
+        val fit = viewport.fit(boxWidth.toDouble(), boxHeight.toDouble())
+        val current = videoSurface.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (fit.isEmpty) {
+            if (current.width != ViewGroup.LayoutParams.MATCH_PARENT) {
+                videoSurface.layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            return
+        }
+        val width = fit.contentWidth.roundToInt()
+        val height = fit.contentHeight.roundToInt()
+        val left = fit.offsetX.roundToInt()
+        val top = fit.offsetY.roundToInt()
+        // 缩放后内容可能大于控件：负 margin + 父容器裁剪，等于把放大的画面「探出」可视区。
+        if (current.width == width && current.height == height &&
+            current.leftMargin == left && current.topMargin == top
+        ) {
+            return
+        }
+        videoSurface.layoutParams = FrameLayout.LayoutParams(width, height).apply {
+            leftMargin = left
+            topMargin = top
+        }
+    }
+
+    /** 重排画面 + 刷新几何读数（帧尺寸与缩放倍数）。 */
+    private fun refreshGeometry() {
+        applyVideoGeometry()
+        inputPad?.invalidate()
+        val size = remoteVideoSize?.let { "${it.width}×${it.height}" } ?: "未知（按 16:9 摆放）"
+        geometryLabel.text = String.format(
+            Locale.US, "画面 %s · 缩放 %.1fx", size, viewport.scale
+        )
+        resetZoomButton.visibility = if (viewport.isZoomed) View.VISIBLE else View.GONE
     }
 
     /** 当前会话的 SRP 状态（null 表示未握手/无需握手）。 */
@@ -882,6 +1003,10 @@ class MainActivity : Activity() {
         signaling = null
         videoDecoder = null
         firstFrameRendered = false
+        // 断开会话就清掉几何：下一个被控端的分辨率与本次无关，留着旧比例会先摆错一帧。
+        remoteVideoSize = null
+        viewport.reset()
+        refreshGeometry()
         videoPlaceholder.visibility = View.VISIBLE
         videoPlaceholder.text = "PARTIAL：等待远端 H.264 画面\n（收到完整帧并解码上屏后自动撤掉此提示）"
         videoStats.visibility = View.GONE

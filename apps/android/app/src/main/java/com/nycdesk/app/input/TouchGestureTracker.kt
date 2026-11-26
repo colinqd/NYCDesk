@@ -17,7 +17,13 @@ import kotlin.math.hypot
  *   - tap      —— 按下后 [tapTimeoutMs] 内抬起且位移 < [tapSlopPx] → 左键 down+up（点一下）
  *   - 长按     —— 按下静止超过 [tapTimeoutMs] → 右键 down（抬手时补 up），即右键菜单
  *   - 拖动     —— 位移超过 [tapSlopPx] → 持续 Move，**不**带任何按键
- *   - 双指滑动 —— 手指数 ≥ 2 时按竖直位移累积换算滚轮，**不**发 Move（否则光标乱飞）
+ *   - 双指滑动 —— 手指数 ≥ 2 且中点位移先越过阈值 → 按竖直位移累积换算滚轮，**不**发 Move
+ *   - 双指捏合 —— 手指数 ≥ 2 且两指间距先越过阈值 → [onZoom]，**不**发滚轮
+ *
+ * 双指手势的优先级（旧清单 T3 的约束：两者不能互相抢占）：
+ *   第二根手指落下后先进 [State.TwoFingerPending]，**第一次越过阈值的那一方定性，之后锁死**到
+ *   全部手指抬起。两者同时越过阈值时按捏合处理——判错的代价不对称：误判成滚轮会让远端页面
+ *   翻动（用户得自己滚回来），误判成缩放只是本端画面换了个倍数，捏回去就恢复。
  *
  * 关键纪律：同一根手指按下后，**只允许产生一个语义结果**（左键点击 / 右键 / 拖动 三选一），
  * 用 [state] 单向推进保证「长按触发后抬手不会再补一次左键」。
@@ -37,6 +43,8 @@ class TouchGestureTracker(
     private val wheelStepPx: Float = DEFAULT_WHEEL_STEP_DP,
     /** 一格滚轮的协议增量（Windows WHEEL_DELTA）。 */
     private val wheelUnit: Int = DEFAULT_WHEEL_UNIT,
+    /** 两指间距变化多少像素才算「捏合」；同上，View 会传 dp×density。 */
+    private val pinchSlopPx: Float = DEFAULT_PINCH_SLOP_DP,
 ) {
     /** 单指拖动位移（像素）。只在确认进入拖动后才会回调。 */
     var onMove: ((x: Float, y: Float) -> Unit)? = null
@@ -46,6 +54,9 @@ class TouchGestureTracker(
 
     /** 滚轮：delta 为 [wheelUnit] 的整数倍，正值 = 向上滚（内容下移）。 */
     var onWheel: ((delta: Int, x: Float, y: Float) -> Unit)? = null
+
+    /** 本地缩放：factor 是相对上一次的倍数，锚点为双指中点 (x, y)（本 View 像素）。 */
+    var onZoom: ((x: Float, y: Float, factor: Float) -> Unit)? = null
 
     /** 手势被取消等「需要全释放」的场合回调（对应协议 ReleaseAll）。 */
     var onRelease: (() -> Unit)? = null
@@ -57,8 +68,12 @@ class TouchGestureTracker(
         Pending,
         /** 已确认拖动：后续 Move 全部转发。 */
         Dragging,
-        /** 双指滚动：后续竖直位移换算滚轮，不再发 Move。 */
+        /** 双指已落下，尚未定性（缩放还是滚轮）。 */
+        TwoFingerPending,
+        /** 已确认双指滚动：后续竖直位移换算滚轮，不再发 Move。 */
         Scrolling,
+        /** 已确认捏合缩放：后续间距变化换算缩放，不再发滚轮。 */
+        Zooming,
     }
 
     private var state = State.Idle
@@ -74,14 +89,28 @@ class TouchGestureTracker(
     /** 双指竖向位移累积（像素，>0 表示手指向下）。 */
     private var wheelAccumPx = 0f
 
+    /** 双指落下时的中点与间距，用于判定「捏合」还是「平移」。 */
+    private var twoFingerX = 0f
+    private var twoFingerY = 0f
+    private var span0 = NO_SPAN
+
+    /** 上一次上报给 [onZoom] 时的两指间距，用于算增量倍数。 */
+    private var lastSpan = NO_SPAN
+
     /** 当前是否处于「按住某键」状态，供上层做视觉提示。 */
     val isButtonHeld: Boolean get() = rightButtonHeld
 
-    /** 手指按下。pointers 为本次事件后的手指数（含新按下的这根）。 */
-    fun down(x: Float, y: Float, timeMs: Long, pointers: Int = 1) {
+    /**
+     * 手指按下。pointers 为本次事件后的手指数（含新按下的这根）。
+     *
+     * @param x/y  单指时就是该手指位置；双指时传**两指中点**（见 InputPadView 的换算）。
+     * @param span 双指间距（像素）。默认 [NO_SPAN] 表示调用方不提供——此时无法判定捏合，
+     *             第二根手指落下即进滚动（只有不喂 span 的调用方会走到；生产路径始终提供）。
+     */
+    fun down(x: Float, y: Float, timeMs: Long, pointers: Int = 1, span: Float = NO_SPAN) {
         if (pointers >= 2) {
-            // 第二根手指落下：立刻转滚动，并作废单指阶段的意图像（未发的 tap/长按都不再补发）。
-            enterScrolling(x, y)
+            // 第二根手指落下：立刻作废单指阶段的意图像（未发的 tap/长按都不再补发）。
+            enterTwoFinger(x, y, span)
             return
         }
         state = State.Pending
@@ -92,19 +121,26 @@ class TouchGestureTracker(
         lastY = downY
         rightButtonHeld = false
         wheelAccumPx = 0f
+        span0 = NO_SPAN
+        lastSpan = NO_SPAN
     }
 
-    /** 手指移动。pointers 为当前手指数。 */
-    fun move(x: Float, y: Float, pointers: Int = 1) {
+    /**
+     * 手指移动。pointers 为当前手指数；双指时 x/y 为两指中点、span 为两指间距。
+     */
+    fun move(x: Float, y: Float, pointers: Int = 1, span: Float = NO_SPAN) {
         if (pointers >= 2) {
-            if (state != State.Scrolling) {
-                // 单指拖到一半又落下一根手指：放弃拖动语义，转成滚动（拖动不带按键，无需收尾）。
-                enterScrolling(x, y)
-                return
+            when (state) {
+                State.Scrolling -> {
+                    lastX = x
+                    // 注意：这里不能先写 lastY，accumulateWheel 要靠「上一次的 lastY」算本次增量。
+                    accumulateWheel(y)
+                }
+                State.Zooming -> zoomStep(x, y, span)
+                State.TwoFingerPending -> decideTwoFinger(x, y, span)
+                // 单指拖到一半又落下一根手指：放弃拖动语义，转成双指（拖动不带按键，无需收尾）。
+                else -> enterTwoFinger(x, y, span)
             }
-            lastX = x
-            // 注意：这里不能先写 lastY，accumulateWheel 要靠「上一次的 lastY」算本次增量。
-            accumulateWheel(y)
             return
         }
         lastX = x
@@ -129,11 +165,16 @@ class TouchGestureTracker(
 
     /** 手指抬起。pointers 为本次事件后仍留在屏上的手指数。 */
     fun up(x: Float, y: Float, timeMs: Long, pointers: Int = 0) {
-        if (state == State.Scrolling) {
+        if (state == State.Scrolling || state == State.Zooming) {
             if (pointers == 0) {
                 state = State.Idle
                 wheelAccumPx = 0f
             }
+            return
+        }
+        if (state == State.TwoFingerPending) {
+            // 还没定性就抬手：这条手势一个包都没发过，直接作废。
+            if (pointers == 0) state = State.Idle
             return
         }
         if (state == State.Dragging) {
@@ -199,23 +240,77 @@ class TouchGestureTracker(
         rightButtonHeld = false
         state = State.Idle
         wheelAccumPx = 0f
+        span0 = NO_SPAN
+        lastSpan = NO_SPAN
         if (hadRightDown) onRelease?.invoke()
     }
 
-    /** 进入双指滚动状态。 */
-    private fun enterScrolling(x: Float, y: Float) {
+    /**
+     * 进入双指手势（未定性）。
+     *
+     * 中点先喂一次 Move：用户把手指落在哪，光标就挪到哪，后续滚轮才作用在他看的区域上。
+     * 这一下是既有行为（滚动前定位），改到定性之后发会让「双指一碰就滚动」的路径失去落点。
+     */
+    private fun enterTwoFinger(x: Float, y: Float, span: Float) {
         // 兜底：如果单指阶段已经把右键按下（长按成立后又落下第二根手指），
-        // 转滚动前必须先补 Right up，否则右键会一直粘在远端。
+        // 转双指前必须先补 Right up，否则右键会一直粘在远端。
         if (rightButtonHeld) {
             onButton?.invoke(BUTTON_RIGHT, downX, downY, false)
             rightButtonHeld = false
         }
+        twoFingerX = x
+        twoFingerY = y
+        span0 = span
+        lastSpan = span
+        // 不提供 span 的调用方无法判定捏合，直接进滚动（与改造前口径一致）。
+        state = if (span >= 0f) State.TwoFingerPending else State.Scrolling
+        wheelAccumPx = 0f
+        lastX = x
+        lastY = y
+        onMove?.invoke(x, y)
+    }
+
+    /**
+     * 双指手势定性：间距变化 vs 中点位移，谁先越过阈值谁说了算，定性后锁死到抬手。
+     *
+     * 平移阈值沿用单指拖动阈值（[tapSlopPx]，12dp）：两处都是「手抖不算意图」的同一判据。
+     */
+    private fun decideTwoFinger(x: Float, y: Float, span: Float) {
+        val spanDelta = if (span >= 0f && span0 >= 0f) abs(span - span0) else 0f
+        val moveDelta = hypot(x - twoFingerX, y - twoFingerY)
+        when {
+            // 捏合优先（同阈值时）：见类注释里的「代价不对称」。
+            spanDelta >= pinchSlopPx && spanDelta >= moveDelta -> startZooming(x, y, span)
+            moveDelta >= tapSlopPx -> startScrolling(x, y)
+            else -> Unit
+        }
+    }
+
+    /** 进入滚动：从这里开始累积滚轮，中点已在此前定位过，不再补发 Move。 */
+    private fun startScrolling(x: Float, y: Float) {
         state = State.Scrolling
         wheelAccumPx = 0f
         lastX = x
         lastY = y
-        // 进入滚动时顺手把光标定位到双指中心，让滚轮事件作用在用户看的区域上。
-        onMove?.invoke(x, y)
+    }
+
+    private fun startZooming(x: Float, y: Float, span: Float) {
+        state = State.Zooming
+        lastSpan = span
+        lastX = x
+        lastY = y
+        // 把「越过阈值之前」已经发生的间距变化一次性补上：否则画面会在定性那一刻跳一下。
+        if (span0 > 0f && span > 0f) onZoom?.invoke(x, y, span / span0)
+    }
+
+    /** 捏合过程中的增量倍数；锚点取当前中点，手指移动时缩放中心跟着走。 */
+    private fun zoomStep(x: Float, y: Float, span: Float) {
+        if (span > 0f && lastSpan > 0f && span != lastSpan) {
+            onZoom?.invoke(x, y, span / lastSpan)
+            lastSpan = span
+        }
+        lastX = x
+        lastY = y
     }
 
     /**
@@ -248,6 +343,15 @@ class TouchGestureTracker(
 
         /** 40dp：一次明显滑动约一格滚轮，手感接近触控板双指滚动。 */
         const val DEFAULT_WHEEL_STEP_DP: Float = 40f
+
+        /**
+         * 24dp：双指滚动时两指间距天然有抖动（两根手指不可能完全同步），
+         * 取 12dp 会把滚动误判成缩放；24dp 约等于一次明确的捏合动作。
+         */
+        const val DEFAULT_PINCH_SLOP_DP: Float = 24f
+
+        /** 调用方不提供两指间距时的哨兵值（此时无法判定捏合）。 */
+        const val NO_SPAN: Float = -1f
 
         /** Windows 一格滚轮 = 120。 */
         const val DEFAULT_WHEEL_UNIT: Int = 120

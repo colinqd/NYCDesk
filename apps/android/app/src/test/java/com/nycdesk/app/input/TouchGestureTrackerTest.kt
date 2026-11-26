@@ -16,21 +16,29 @@ class TouchGestureTrackerTest {
 
     private lateinit var tracker: TouchGestureTracker
     private val events = mutableListOf<String>()
+    private val zoomFactors = mutableListOf<Float>()
 
     @Before
     fun setUp() {
         events.clear()
+        zoomFactors.clear()
         tracker = TouchGestureTracker(
             tapTimeoutMs = 500L,
             tapSlopPx = 50f,
             wheelStepPx = 100f,
             wheelUnit = 120,
+            pinchSlopPx = 100f,
         )
         tracker.onMove = { x, y -> events += "move($x,$y)" }
         tracker.onButton = { button, x, y, down ->
             events += "$button:${if (down) "down" else "up"}@($x,$y)"
         }
         tracker.onWheel = { delta, x, y -> events += "wheel($delta)@($x,$y)" }
+        // 缩放倍数单独收集：浮点格式化进字符串会让断言变脆。
+        tracker.onZoom = { x, y, factor ->
+            zoomFactors += factor
+            events += "zoom@($x,$y)"
+        }
         tracker.onRelease = { events += "release" }
     }
 
@@ -304,5 +312,85 @@ class TouchGestureTrackerTest {
         assertEquals(12f, TouchGestureTracker.DEFAULT_TAP_SLOP_DP)
         assertEquals(40f, TouchGestureTracker.DEFAULT_WHEEL_STEP_DP)
         assertEquals(120, TouchGestureTracker.DEFAULT_WHEEL_UNIT)
+        assertEquals(24f, TouchGestureTracker.DEFAULT_PINCH_SLOP_DP)
+    }
+
+    // ---------- 双指捏合 vs 双指滚动（旧清单 T3：两者不能互相抢占） ----------
+
+    /** 双指落下：中点 (200,100)，初始间距 200px（阈值：捏合 100px、平移 50px）。 */
+    private fun twoFingersDown() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(200f, 100f, 10L, 2, 200f)
+    }
+
+    @Test
+    fun pinch_emitsZoomAndNoWheel() {
+        twoFingersDown()
+        tracker.move(200f, 100f, 2, 300f)   // 间距 200→300，越过 100px 阈值
+        tracker.move(200f, 100f, 2, 400f)   // 再放大 100px
+        tracker.up(200f, 100f, 20L, 1)
+        tracker.up(200f, 100f, 30L, 0)
+
+        assertEquals(2, zoomFactors.size)
+        // 第一次要把「判定前已经发生的间距变化」一次性补上（否则画面会跳一下）。
+        assertEquals(1.5f, zoomFactors[0], 1e-4f)
+        assertEquals(400f / 300f, zoomFactors[1], 1e-4f)
+        assertFalse("捏合期间不能发滚轮", events.any { it.startsWith("wheel(") })
+    }
+
+    @Test
+    fun twoFingerPan_emitsWheelAndNoZoom() {
+        twoFingersDown()
+        tracker.move(200f, 160f, 2, 200f)   // 中点下移 60px → 定性滚动（间距不变）
+        tracker.move(200f, 280f, 2, 200f)   // 再下移 120px → 一格
+        tracker.up(200f, 280f, 20L, 1)
+        tracker.up(200f, 280f, 30L, 0)
+
+        assertTrue(events.contains("wheel(120)@(200.0,280.0)"))
+        assertTrue("平移不是捏合，不该有缩放", zoomFactors.isEmpty())
+    }
+
+    @Test
+    fun scrollDecided_laterSpanChangeDoesNotZoom() {
+        twoFingersDown()
+        tracker.move(200f, 160f, 2, 200f)   // 先定性为滚动
+        tracker.move(200f, 170f, 2, 400f)   // 间距突然翻倍：已经锁死，不能再抢成缩放
+        tracker.up(200f, 170f, 20L, 0)
+
+        assertTrue(zoomFactors.isEmpty())
+    }
+
+    @Test
+    fun zoomDecided_laterCentroidMoveDoesNotWheel() {
+        twoFingersDown()
+        tracker.move(200f, 100f, 2, 320f)   // 先定性为捏合
+        tracker.move(200f, 400f, 2, 330f)   // 中点大幅下移：已经锁死，不能再发滚轮
+        tracker.up(200f, 400f, 20L, 0)
+
+        assertFalse(events.any { it.startsWith("wheel(") })
+    }
+
+    @Test
+    fun pinch_underSlopDoesNotZoom_thenPanWins() {
+        twoFingersDown()
+        tracker.move(200f, 105f, 2, 260f)   // 间距 +60（<100）、中点 +5（<50）：都不定性
+        assertTrue("阈值内不该有缩放", zoomFactors.isEmpty())
+        assertTrue("阈值内不该有滚轮", events.none { it.startsWith("wheel(") })
+        tracker.move(200f, 200f, 2, 265f)   // 中点累计下移 100 → 定性滚动
+        tracker.up(200f, 200f, 20L, 0)
+
+        assertTrue(zoomFactors.isEmpty())
+    }
+
+    @Test
+    fun twoFingerTap_emitsNothingButCursorMove() {
+        twoFingersDown()
+        tracker.up(200f, 100f, 20L, 1)
+        tracker.up(200f, 100f, 30L, 0)
+
+        assertTrue(zoomFactors.isEmpty())
+        assertFalse(events.any { it.startsWith("wheel(") })
+        // 落指时定位光标是既有行为（双指滚动前先把光标挪到用户看的区域）。
+        assertEquals(listOf("move(200.0,100.0)"), events)
     }
 }

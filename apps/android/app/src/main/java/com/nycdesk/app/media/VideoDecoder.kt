@@ -16,16 +16,24 @@ import java.util.concurrent.LinkedBlockingQueue
  *
  * 首帧真正 releaseOutputBuffer(idx, true) 后回调 [onFirstFrame]——UI 据此撤掉 PARTIAL 文案；
  * 在此之前 PARTIAL 保持，不伪造成功。任何 MediaCodec 异常经 [onError] 上报。
+ *
+ * 真实画面尺寸只从 [MediaCodec.INFO_OUTPUT_FORMAT_CHANGED] 拿（经 [onVideoSizeChanged] 上报）：
+ * configure 时填的宽高只是给解码器分配缓冲的提示，AVC 的实际尺寸写在码流 SPS 里，
+ * 由解码器自己决定。拿 configure 的值当尺寸源，画面会被按一个猜的比例摆放。
  */
 class VideoDecoder(
     private val surface: Surface,
     private val onFirstFrame: () -> Unit,
     private val onError: (String) -> Unit,
+    private val onVideoSizeChanged: (VideoSize) -> Unit = {},
 ) : AutoCloseable {
     private val queue = LinkedBlockingQueue<VideoFrameAssembler.CompleteFrame>()
     private var codec: MediaCodec? = null
     private var firstFrameDone = false
     private val bufferInfo = MediaCodec.BufferInfo()
+
+    /** 最近一次上报的可见尺寸；只在变化时回调，避免每帧刷 UI。 */
+    private var reportedSize: VideoSize? = null
 
     @Volatile
     private var running = false
@@ -48,7 +56,9 @@ class VideoDecoder(
     private fun decodeLoop() {
         try {
             val c = MediaCodec.createDecoderByType("video/avc")
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1920, 1080)
+            val format = MediaFormat.createVideoFormat(
+                MediaFormat.MIMETYPE_VIDEO_AVC, CONFIG_HINT_WIDTH, CONFIG_HINT_HEIGHT
+            )
             c.configure(format, surface, null, 0)
             c.start()
             codec = c
@@ -83,24 +93,63 @@ class VideoDecoder(
 
     /** 输出循环：处理 INFO_OUTPUT_FORMAT_CHANGED / 正常帧 / 错误码。 */
     private fun drainOutput(c: MediaCodec) {
-        var outIndex = c.dequeueOutputBuffer(bufferInfo, OUTPUT_TIMEOUT_US)
         var guard = 0
-        while (outIndex >= 0 && guard++ < MAX_DRAIN) {
-            c.releaseOutputBuffer(outIndex, true) // true = 渲染到 Surface
-            if (!firstFrameDone) {
-                firstFrameDone = true
-                onFirstFrame()
+        var timeoutUs = OUTPUT_TIMEOUT_US
+        while (guard++ < MAX_DRAIN) {
+            val outIndex = c.dequeueOutputBuffer(bufferInfo, timeoutUs)
+            // 只有第一轮等输出，之后立刻返回，避免一帧驱动把解码线程卡住。
+            timeoutUs = 0L
+            when {
+                outIndex >= 0 -> {
+                    c.releaseOutputBuffer(outIndex, true) // true = 渲染到 Surface
+                    if (!firstFrameDone) {
+                        firstFrameDone = true
+                        onFirstFrame()
+                    }
+                    if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+                }
+                // Surface 模式不用重新 configure，但**真实尺寸只在这里拿得到**。
+                outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> reportOutputFormat(c)
+                outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> return
+                else -> {
+                    onError("解码输出错误码：$outIndex")
+                    return
+                }
             }
-            if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
-            outIndex = c.dequeueOutputBuffer(bufferInfo, 0)
         }
-        if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-            // Surface 模式下格式变化由 codec 自行处理，无需重新 configure。
-        } else if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
-            // 本帧无输出，等下一帧驱动。
-        } else if (outIndex < MediaCodec.INFO_TRY_AGAIN_LATER) {
-            onError("解码输出错误码：$outIndex")
-        }
+    }
+
+    /**
+     * 从输出格式里解出可见尺寸并上报。
+     *
+     * 优先用 crop rect：解码器的输出 buffer 常按宏块对齐（1080 → 1088），
+     * 直接取 format 宽高会让 letterbox 比例和点击落点都稳定偏一点。
+     */
+    private fun reportOutputFormat(c: MediaCodec) {
+        val format = c.outputFormat
+        val size = VideoSizeResolver.resolve(
+            formatWidth = intOrZero(format, MediaFormat.KEY_WIDTH),
+            formatHeight = intOrZero(format, MediaFormat.KEY_HEIGHT),
+            crop = cropOf(format),
+        ) ?: return
+        if (size == reportedSize) return
+        reportedSize = size
+        onVideoSizeChanged(size)
+    }
+
+    private fun intOrZero(format: MediaFormat, key: String): Int =
+        if (format.containsKey(key)) format.getInteger(key) else 0
+
+    /** crop rect 四个键必须齐全；缺一个就当解码器没报 crop。 */
+    private fun cropOf(format: MediaFormat): CropRect? {
+        val keys = listOf(KEY_CROP_LEFT, KEY_CROP_TOP, KEY_CROP_RIGHT, KEY_CROP_BOTTOM)
+        if (!keys.all { format.containsKey(it) }) return null
+        return CropRect(
+            left = format.getInteger(KEY_CROP_LEFT),
+            top = format.getInteger(KEY_CROP_TOP),
+            right = format.getInteger(KEY_CROP_RIGHT),
+            bottom = format.getInteger(KEY_CROP_BOTTOM),
+        )
     }
 
     private fun releaseCodec() {
@@ -123,5 +172,16 @@ class VideoDecoder(
         private const val INPUT_TIMEOUT_US = 100_000L    // 100ms
         private const val OUTPUT_TIMEOUT_US = 100_000L
         private const val MAX_DRAIN = 64
+
+        /** configure 的宽高只是缓冲分配的提示，不是尺寸事实源（真实尺寸见 reportOutputFormat）。 */
+        private const val CONFIG_HINT_WIDTH = 1920
+        private const val CONFIG_HINT_HEIGHT = 1080
+
+        // MediaFormat.KEY_CROP_* 是 API 28 才有的常量；minSdk 24，这里写字面量，
+        // 免得在低版本设备上引用到一个不存在于运行期类里的字段。
+        private const val KEY_CROP_LEFT = "crop-left"
+        private const val KEY_CROP_TOP = "crop-top"
+        private const val KEY_CROP_RIGHT = "crop-right"
+        private const val KEY_CROP_BOTTOM = "crop-bottom"
     }
 }
