@@ -10,7 +10,7 @@
 #   2. host 注册到信令服务；lookup 回包里带回来的 pub_key 的 SHA-256 前缀 == host 打印的指纹
 #      （证明"OS 生成的 SPKI 原样上了 wire"，且 91 字节/3059 开头＝标准 SPKI 而不是私有 blob）；
 #   3. TOFU 正向：同一条连接 register(key A) → connect(key A) → connect_reply；
-#   4. TOFU 反向：register(key A) → connect(key B) → AUTH_FAILED（key B 是**另一把真实 CNG 密钥**，
+#   4. TOFU 反向：register(key A) → connect(key B) → IDENTITY_CHANGED（key B 是**另一把真实 CNG 密钥**，
 #      由第二个 host 实例用另一个身份目录生成，不是随便翻一个字节）；
 #   5. 旧路径不断：身份目录不可创建时 host 打印 identity=absent 且 pub_key 回退到 "nycdesk-dev"；
 #   6. 主控端（nycdesk_client）自己生成身份 → register → connect 带同一把公钥 → signaling_connect 成功。
@@ -115,7 +115,10 @@ TLS_PIN=$(sed -n 's/^pin=//p' <<<"$DEVCERT_OUT")
 step "pin=${TLS_PIN:0:8}…（证书只在本目录存活到脚本退出）"
 
 echo "device-identity-e2e: 起信令服务端（heartbeat 30s，注册记录不会在断言中途过期）"
+# --identity-store 指到工作目录：身份信任记录是**跨会话**的（NYCD-31），不隔离的话
+# 第二次跑这个脚本时 e2e-viewer 会在 register 阶段就被上一次的绑定拒掉（换钥）。
 "$SERVER_BIN" -listen 127.0.0.1:0 -transport ndjson -heartbeat-timeout 30s -sweep-interval 200ms \
+  -identity-store "$(w "$WORK_DIR/device_identities.json")" \
   -tls-cert "$(w "$TLS_CERT")" -tls-key "$(w "$TLS_KEY")" -tls-min 1.3 -require-tls \
   >"$WORK_DIR/server.log" 2>&1 &
 SERVER_PID=$!
@@ -190,7 +193,7 @@ grep -q '"session_id":"sess-tofu-ok"' <<<"$TOFU_OK_CONN" ||
   fail "正向 connect 回包缺 session_id：$TOFU_OK_CONN"
 step "register(去重键) → connect(同一键) → connect_reply"
 
-echo "device-identity-e2e: 4) TOFU 反向：另一把真实 CNG 密钥必须被 AUTH_FAILED 拒掉"
+echo "device-identity-e2e: 4) TOFU 反向：另一把真实 CNG 密钥必须被 IDENTITY_CHANGED 拒掉"
 HOST2_PID=$(start_host "$(w "$WORK_DIR/identity-host-2")" "host2.log") || fail "第二个 host 没有完成注册"
 PAIR_CODE2=$(sed -n 's/.*pair_code=\([0-9]*\).*/\1/p' "$WORK_DIR/host2.log" | head -1)
 [ -n "$PAIR_CODE2" ] || fail "第二个 host 没有打印 pair_code"
@@ -204,12 +207,13 @@ TOFU_BAD=$("$TOOL_BIN" tofu -addr "$ADDR" -tls-ca "$(w "$TLS_CA")" -tls-pin "$TL
   -register-pub-key-hex "$PUB_KEY_HEX" -connect-pub-key-hex "$OTHER_KEY_HEX") ||
   fail "signtool tofu 反向连不上（是不是把 AUTH_FAILED 当成传输失败了？）"
 TOFU_BAD_CONN=$(sed -n 's/^tofu_connect=//p' <<<"$TOFU_BAD")
-grep -q '"code":"AUTH_FAILED"' <<<"$TOFU_BAD_CONN" ||
-  fail "换一把公钥后 connect 没有被 AUTH_FAILED 拒绝：$TOFU_BAD_CONN"
-# 设计稿 §4：拒绝时必须带 IDENTITY_CHANGED 标记，客户端才能区分"身份变了"和"别的原因失败"。
+grep -q '"code":"IDENTITY_CHANGED"' <<<"$TOFU_BAD_CONN" ||
+  fail "换一把公钥后 connect 没有被 IDENTITY_CHANGED 拒绝：$TOFU_BAD_CONN"
+# 设计稿 §4：拒绝必须是可机器识别的 IDENTITY_CHANGED（schema_rev 9 起是独立错误码，
+# rev 8 是 AUTH_FAILED + 文案标记），客户端才能区分"身份变了"和"别的原因失败"。
 grep -q 'IDENTITY_CHANGED' <<<"$TOFU_BAD_CONN" ||
-  fail "AUTH_FAILED 里没有 IDENTITY_CHANGED 标记，客户端无法引导重新配对：$TOFU_BAD_CONN"
-step "register(键 A) → connect(键 B) → AUTH_FAILED + IDENTITY_CHANGED"
+  fail "IDENTITY_CHANGED 的错误文案里没有可读指引：$TOFU_BAD_CONN"
+step "register(键 A) → connect(键 B) → IDENTITY_CHANGED（schema_rev 9 的一等错误码）"
 
 echo "device-identity-e2e: 5) 降级路径：身份拿不到时仍能注册，且日志明确说身份不可用"
 # 怎么**真实地**让身份不可用：不给 --identity-dir，同时抹掉 LOCALAPPDATA。

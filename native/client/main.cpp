@@ -918,11 +918,14 @@ int main(int argc, char** argv) {
     }
     nycdesk::protocol::SignalingConnectReply connect_reply{};
     if (!nycdesk::IsOk(client.Connect(connect, &connect_reply))) {
-      // 设计稿 §4：TOFU 不匹配一律拒绝，**不静默重置**。服务端把原因放在文案里的
-      // IDENTITY_CHANGED 标记上（错误码表冻结在 rev 8），这里据此给出可执行的处理办法：
+      // 设计稿 §4：TOFU 不匹配一律拒绝，**不静默重置**。这里据此给出可执行的处理办法：
       // 让用户重新配对拿新码，而不是重试——重试只会一直失败。
+      // schema_rev 9 起服务端发的是独立错误码 IDENTITY_CHANGED；rev 8 的服务端只能发
+      // AUTH_FAILED + 文案标记。两个都认，否则升级服务端会让这段提示凭空失效。
+      const bool auth_failed =
+          client.last_error().code == "AUTH_FAILED" || client.last_error().code == "IDENTITY_CHANGED";
       const bool identity_changed =
-          identity_bound && client.last_error().code == "AUTH_FAILED" &&
+          identity_bound && auth_failed &&
           client.last_error().message.find("IDENTITY_CHANGED") != std::string::npos;
       if (identity_changed) {
         std::fprintf(stderr,

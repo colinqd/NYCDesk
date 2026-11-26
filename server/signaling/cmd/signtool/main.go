@@ -25,9 +25,11 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"time"
 
 	"nycdesk/signaling/internal/app"
+	"nycdesk/signaling/internal/identity"
 	"nycdesk/signaling/internal/protocol"
 	"nycdesk/signaling/internal/secure"
 	"nycdesk/signaling/internal/wire"
@@ -222,7 +224,7 @@ func clientTLSFromFlags(caFile, pinCSV, serverName string) (*tls.Config, error) 
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "用法: signtool <register|lookup|connect|candidate|ping|bye> [flags]")
+		fmt.Fprintln(os.Stderr, "用法: signtool <register|lookup|connect|candidate|ping|bye|tofu|identity> [flags]")
 		os.Exit(exitUsage)
 	}
 	command := os.Args[1]
@@ -255,6 +257,11 @@ func main() {
 		os.Exit(exitUsage)
 	}
 
+	// identity 不是协议客户端，而是**运维入口**：它直接操作身份信任记录文件，不发一条报文。
+	// 放在 flag 解析之后、建连之前 —— 它不需要服务器在跑（设备下线时也要能重置）。
+	if command == "identity" {
+		os.Exit(identityCommand(os.Args[2:]))
+	}
 	// bye 有自己的连接编排（要观察服务端是否回关），不参与下面的「一请求一连接」流程。
 	if command == "bye" {
 		os.Exit(bye(*addr, *transport, clientTLS))
@@ -412,4 +419,122 @@ func requestOn(conn net.Conn, client wire.Conn, id protocol.MsgID, body any) ([]
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	return client.ReadMessage()
+}
+
+// identityCommand 是唯一允许改动持久身份信任记录的入口。
+//
+// 只有 reset（删除 + 打印一行），没有任何自动触发点：身份变更必须由人判断
+// （旧机器报废了、设备确实重装过）。服务端永远不会自己重置 —— 那等于给攻击者一条
+// 「先制造一次不匹配、再以自己的公钥成为首次信任」的路（设计稿 §4）。
+//
+// 用法：
+//
+//	signtool identity reset <device_id> [-store <path>]
+//	signtool identity reset -all [-store <path>]     # 丢弃全部记录（含损坏文件的重建）
+//	signtool identity list [-store <path>]
+//
+// 输出是单行、可被脚本 grep 的形态；退出码沿用 transport 档（1 = 做不到）。
+func identityCommand(argv []string) int {
+	if len(argv) == 0 || (argv[0] != "reset" && argv[0] != "list") {
+		fmt.Fprintln(os.Stderr, "用法: signtool identity reset <device_id> [-store <path>] | -all | list")
+		return exitUsage
+	}
+	action := argv[0]
+	flags := flag.NewFlagSet("identity "+action, flag.ExitOnError)
+	storeFlag := flags.String("store", "", "身份存储路径（与服务端 --identity-store 指向同一个文件；空 = 默认路径）")
+	all := flags.Bool("all", false, "丢弃全部记录（含损坏文件的重建）")
+	// 位置参数（device_id）可以在 flag 前后任意位置：Go 的 flag 解析遇到第一个非 flag
+	// 参数就停，直接把整串交给它会让 `identity reset dev-a -store X` 里的 -store 被当成
+	// 位置参数丢掉 —— 那会静默去操作默认路径（实测踩到过一次）。
+	flagArgs, positional := splitIdentityArgs(argv[1:])
+	_ = flags.Parse(flagArgs)
+
+	path := *storeFlag
+	if path == "" {
+		derived, err := identity.DefaultPath()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "signtool identity: %v\n", err)
+			return exitUsage
+		}
+		path = derived
+	}
+
+	if action == "list" {
+		store, err := identity.Open(path, 0)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "signtool identity list: %v\n", err)
+			return exitTransport
+		}
+		fmt.Printf("identity_store path=%s entries=%d\n", path, store.Len())
+		return exitOK
+	}
+
+	if *all {
+		// --all 的语义就是「丢弃全部信任」，对损坏文件也只能这么做：删掉它，服务端下次
+		// 启动就是空库。这是唯一允许"丢掉整份记录"的路径，而且必须由人显式给出。
+		store, err := identity.Open(path, 0)
+		removed := 0
+		if err == nil {
+			removed = store.Len()
+		}
+		if err := identity.Discard(path); err != nil {
+			fmt.Fprintf(os.Stderr, "signtool identity reset -all：%v\n", err)
+			return exitTransport
+		}
+		fmt.Printf("identity_reset all=true removed=%d path=%s\n", removed, path)
+		return exitOK
+	}
+
+	deviceID := ""
+	if len(positional) > 0 {
+		deviceID = positional[0]
+	}
+	if deviceID == "" {
+		fmt.Fprintln(os.Stderr, "用法: signtool identity reset <device_id> [-store <path>]")
+		return exitUsage
+	}
+	store, err := identity.Open(path, 0)
+	if err != nil {
+		// 损坏时**不做**按设备删除：读不出内容就不知道删的是哪一条。给人工出口，不猜。
+		fmt.Fprintf(os.Stderr, "signtool identity reset: %v\n"+
+			"确认丢弃全部记录请用: signtool identity reset -all -store %s\n", err, path)
+		return exitTransport
+	}
+	entry, found, err := store.Remove(deviceID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "signtool identity reset: %v\n", err)
+		return exitTransport
+	}
+	if !found {
+		fmt.Printf("identity_reset device=%s found=false remaining=%d path=%s\n", deviceID, store.Len(), path)
+		return exitOK
+	}
+	fmt.Printf("identity_reset device=%s found=true fingerprint=%s remaining=%d path=%s\n",
+		deviceID, identity.Fingerprint(entry.PubKey), store.Len(), path)
+	return exitOK
+}
+
+// splitIdentityArgs 把 `-all` / `-store <path>` 这类 flag 与位置参数（device_id）分开。
+//
+// 为什么需要：flag 包遇到第一个非 flag 参数就停止解析，而运维习惯的写法是
+// `identity reset dev-a -store X`（位置参数在前）。不拆就会静默退回默认路径 —— 一个
+// 删除信任记录的命令去操作了另一个文件，属于最不该出现的错误类型。
+func splitIdentityArgs(args []string) (flagArgs, positional []string) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "-store" || arg == "--store" {
+			flagArgs = append(flagArgs, arg)
+			if i+1 < len(args) {
+				flagArgs = append(flagArgs, args[i+1])
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			flagArgs = append(flagArgs, arg)
+			continue
+		}
+		positional = append(positional, arg)
+	}
+	return flagArgs, positional
 }

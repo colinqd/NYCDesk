@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"nycdesk/signaling/internal/identity"
 	"nycdesk/signaling/internal/registry"
 	"nycdesk/signaling/internal/wire"
 )
@@ -46,6 +47,9 @@ func Main(program string, argv []string) int {
 	failWindow := flags.Duration("fail-window", 0, "单 IP 失败计数窗口（0 = 默认 1 分钟）")
 	maxAttemptsPerCode := flags.Int("max-attempts-per-code", 0, "单个配对码失败尝试上限（0 = 默认 5 次）")
 	codeLock := flags.Duration("code-lock", 0, "配对码失败达上限后的锁定时长（0 = 默认 10 分钟）")
+	// --- 持久 TOFU（NYCD-31） ---
+	identityStore := flags.String("identity-store", "",
+		"设备身份信任记录路径（device_id → 公钥；空 = <用户配置目录>/nycdesk/signaling/device_identities.json）")
 
 	if err := flags.Parse(argv); err != nil {
 		if err == flag.ErrHelp {
@@ -85,6 +89,24 @@ func Main(program string, argv []string) int {
 		}
 	}
 
+	// 身份信任记录在**监听之前**打开：打开失败（文件损坏/不可写）必须拒绝启动。
+	// 降级成"没有身份存储"看着更友好，实际是把所有设备悄悄退回首次信任 —— 安全组件
+	// 故障期间正好是攻击者最容易换掉身份的时候，这时候"照常服务"是最坏的选择。
+	storePath := *identityStore
+	if storePath == "" {
+		derived, pathErr := identity.DefaultPath()
+		if pathErr != nil {
+			log.Printf("%s 参数错误：%v", program, pathErr)
+			return 2
+		}
+		storePath = derived
+	}
+	identityStoreHandle, storeErr := identity.Open(storePath, 0)
+	if storeErr != nil {
+		log.Printf("%s 启动失败：%v", program, storeErr)
+		return 1
+	}
+
 	// SIGINT/SIGTERM 都走 ctx 取消：app.Run 收到取消后关监听、等在飞连接处理完再返回。
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -102,8 +124,15 @@ func Main(program string, argv []string) int {
 			FailWindow:         *failWindow,
 			MaxAttemptsPerCode: *maxAttemptsPerCode,
 			CodeLock:           *codeLock,
+			Identity:           identityStoreHandle,
+			Logf: func(format string, args ...any) {
+				log.Printf(format, args...)
+			},
 		},
-		Ready: func(addr net.Addr) { log.Printf("ready=%s", addr.String()) },
+		Ready: func(addr net.Addr) {
+			log.Printf("ready=%s", addr.String())
+			log.Printf("identity_store=%s entries=%d", identityStoreHandle.Path(), identityStoreHandle.Len())
+		},
 	}
 	if *tlsCert != "" {
 		cfg.TLS = &wire.TLSConfig{

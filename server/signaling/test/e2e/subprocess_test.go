@@ -80,7 +80,13 @@ func startRealServer(t *testing.T, extraArgs ...string) *realServer {
 	if err != nil {
 		t.Fatalf("创建日志文件失败：%v", err)
 	}
-	args := append([]string{"-listen", "127.0.0.1:0"}, extraArgs...)
+	// 身份信任记录一律落到临时目录：子进程测试不能往真实用户的配置目录里写绑定
+	// （那会让下一次运行"换了一把公钥"被 IDENTITY_CHANGED 拒掉，测试莫名变红）。
+	args := []string{"-listen", "127.0.0.1:0"}
+	if !hasArg(extraArgs, "-identity-store") {
+		args = append(args, "-identity-store", filepath.Join(t.TempDir(), "device_identities.json"))
+	}
+	args = append(args, extraArgs...)
 	cmd := exec.Command(serverBinary(t), args...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -99,6 +105,16 @@ func startRealServer(t *testing.T, extraArgs ...string) *realServer {
 	server := &realServer{cmd: cmd, logPath: logPath}
 	server.addr = waitForListen(t, server)
 	return server
+}
+
+// hasArg 判断参数表里是否已经带了某个 flag（避免同一 flag 传两次、后者静默覆盖前者）。
+func hasArg(args []string, name string) bool {
+	for _, arg := range args {
+		if arg == name || strings.HasPrefix(arg, name+"=") {
+			return true
+		}
+	}
+	return false
 }
 
 // waitForListen 轮询日志文件直到出现 `listen=<addr>`；进程提前退出即失败。
