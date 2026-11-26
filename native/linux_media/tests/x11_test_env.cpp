@@ -8,18 +8,35 @@
 #include <unistd.h>
 
 #include "mini_test.hpp"
+#include "x11_display_opener.hpp"
 #include "x11_internal.hpp"
 
 namespace nycdesk {
 namespace linux_media {
 namespace x11_test {
 
+namespace {
+
+// 夹具的连接是**搭环境**，不是断言：X 偶发拒绝连接时重试几次是合理的，
+// 否则量到的是 WSLg 的稳定性，不是产品行为。断言层一条都不许重试 ——
+// 产品 Init 该返回 IoError 的场景仍然一次调用一次结论。
+// 夹具的窗口比产品侧短：X 真的没了时没人愿意为「搭环境」等 1.5s。
+constexpr int kFixtureOpenAttempts = 3;
+constexpr int kFixtureOpenDelayMs = 200;
+
+Display* OpenForFixture() {
+  return OpenDisplayWithRetry(kFixtureOpenAttempts, kFixtureOpenDelayMs,
+                              []() { return XOpenDisplay(nullptr); });
+}
+
+}  // namespace
+
 bool RequireDisplay(const char* suite) {
   const char* display = std::getenv("DISPLAY");
   const bool configured = display != nullptr && display[0] != '\0';
   bool reachable = false;
   if (configured) {
-    Display* connection = XOpenDisplay(nullptr);
+    Display* connection = OpenForFixture();
     if (connection != nullptr) {
       reachable = true;
       XCloseDisplay(connection);
@@ -41,8 +58,12 @@ bool RequireDisplay(const char* suite) {
 
 ScreenSize QueryScreenSize() {
   ScreenSize size;
-  Display* display = XOpenDisplay(nullptr);
+  Display* display = OpenForFixture();
   if (display == nullptr) {
+    // 这里**不许**静默返回 0×0：那会让调用方拿着"0 宽的屏"去和真实几何比较，
+    // 断言的报错变成 `实际 1280，期望 0`，指向完全错误的方向（实测踩过）。
+    ::nycdesk::test::Fail(__FILE__, __LINE__,
+                          "QueryScreenSize：XOpenDisplay 失败（DISPLAY 不可用），几何无法取得");
     return size;
   }
   size.width = static_cast<unsigned>(DisplayWidth(display, DefaultScreen(display)));
@@ -71,7 +92,7 @@ PatternWindow::PatternWindow(int x, int y, unsigned width, unsigned height, unsi
                              unsigned long top_right, unsigned long bottom_left, unsigned long bottom_right)
     : impl_(new Impl()) {
   Impl& state = *impl_;
-  state.display = XOpenDisplay(nullptr);
+  state.display = OpenForFixture();
   if (state.display == nullptr || width < 2 || height < 2) {
     return;
   }
@@ -144,7 +165,7 @@ TwoMonitorFixture::TwoMonitorFixture(unsigned screen_width, unsigned screen_heig
   if (state.half == 0) {
     return;
   }
-  state.display = XOpenDisplay(nullptr);
+  state.display = OpenForFixture();
   if (state.display == nullptr) {
     return;
   }

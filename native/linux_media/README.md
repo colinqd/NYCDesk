@@ -84,6 +84,51 @@ docker run --rm -v "$PWD":/src -e NYCDESK_LINUX_CAPTURE=OFF nycdesk-linux-media
 失败一律给明确 Status，不出静默黑帧：没 `DISPLAY` → `IoError`；`display_id` 不在表里 →
 `NotFound`；像素格式不是 32bpp TrueColor → `NotSupported`。
 
+### 连接的瞬时失败与重试窗口
+
+X server 会在连接的那一瞬间偶发拒绝：同一台机器上纯 `XOpenDisplay`+`XCloseDisplay` 走 300 次
+出现过 2 次失败，且**立刻重试必成功**。也有更长的窗口——实测到连续约 1s 全失败。所以产品侧
+`X11CaptureBackend::Init` 用 `OpenDisplayWithRetry` 有上限地重试，默认 **6 次 × 250ms ≈ 1.5s**：
+窗口短于故障时长，重试就只是装饰（3×40ms 对 1s 的故障完全无效）。
+
+两个旋钮给测试和慢机器用，非法值退回默认并打一行日志说清楚：
+
+| 变量 | 默认 | 范围 | 用途 |
+|---|---|---|---|
+| `NYCDESK_X11_OPEN_ATTEMPTS` | 6 | 1..20 | 尝试次数 |
+| `NYCDESK_X11_OPEN_DELAY_MS` | 250 | 0..2000 | 两次尝试之间的间隔 |
+
+日志形态：每次失败一行（`第 k/N 次失败，稍后重试`），放弃时一行写明「共 N 次尝试、累计等待 M ms」——
+运维看到 `IoError` 时要能分清「X 真没了」和「等得不够久」。
+
+**夹具也重试，断言绝不重试。** `tests/x11_test_env.cpp` 的 `RequireDisplay` / `QueryScreenSize` /
+`PatternWindow` 是搭环境，用同一函数重试 3×200ms；不这样做，量到的是 WSLg 的稳定性而不是产品行为。
+断言层（产品 `Init` 的返回值、像素值、几何）一次调用一次结论，一条重试都没有。负向用例仍用
+`unsetenv("DISPLAY")` 制造「真的不可用」，并把间隔压到 1ms 免得白等。
+
+重试的**成功分支**不能靠真 flake 撞上（实测 12 轮 CI 里一次都没出现），所以 `x11_display_opener.hpp`
+把「连 X server」做成可替换入口，单测用假 opener 确定性地走一遍：
+`x11_capture_retries_transient_connect_failure`（第一次失败、第二次成功）与
+`x11_capture_gives_up_after_retry_window`（每次都失败，停在 N 次并返回空）。
+
+### 支持矩阵：X11 结果在哪算判据
+
+| 环境 | X server | 能否当 CI 判据 |
+|---|---|---|
+| Docker 容器（`container/Dockerfile`，ubuntu:22.04 + Xvfb） | 容器内 Xvfb | **设计上应是可信判据；本轮未执行，未验证** |
+| WSL 22.04（开发机） | WSLg 下的 Xvfb | **已实测不可信**：见下 |
+| 真实 Linux 桌面 | 系统 X server | 未验证 |
+
+WSL 那条的证据与限定条件必须一起写：**在 WSL 上、6 轮完整 `run-ci` 中 1 轮红**，红的那轮 X 在套件
+跑到一半整个消失（`RequireDisplay` 报不可用），同轮 `dmesg` 尾是原文
+`misc dxg: dxgk: dxgkio_query_adapter_info: Ioctl failed: -22` —— 指向 GPU 栈（WSLg 的 dxg），
+**不是某个库名**；栈未取到，未定位到具体模块。
+
+WSL 不能当判据的原因不是「偶发」而是**会真崩**：加 `XSync` + RandR + `XGetWindowAttributes` 的负载下
+300 轮失败 91 次、重试 0 成功，崩溃栈全落在 `/usr/lib/wsl/lib/libd3d12core.so` 与 `libd3d12.so`，
+Xvfb 日志尾是 `Fatal server error: Caught signal 6 (Aborted)`。同一台机器上还有个改不掉的环境缺陷：
+`/tmp/.X11-unix` 权限是 `777` 而不是 `1777`（Xvfb 警告 `should be set to 1777`），`sudo` 要密码。
+
 ## 什么能证明、什么不能证明
 
 - **Xvfb 下已证明**（`x11_display` + `x11_capture`）：
