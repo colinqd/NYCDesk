@@ -34,6 +34,9 @@ class ImeTextForwarder extends StatefulWidget {
     required this.enabled,
     required this.onText,
     this.child,
+    this.onPendingChanged,
+    this.composing,
+    this.takePhysicalKeyMark,
   });
 
   /// 会话可操作时为 true；false 时不接收输入、并清空本地已发记录。
@@ -47,13 +50,41 @@ class ImeTextForwarder extends StatefulWidget {
   /// 页面上要显示的内容；本 widget 只负责在它上面叠一个透明的输入落点。
   final Widget? child;
 
+  /// 待发内容出现/清空时通知页面（true = 有内容没发出去，需要页面驱动重试）。
+  ///
+  /// 为什么要回调而不是自己起 Timer：本 widget 可能在帧回调、布局、测试里被
+  /// 反复重建，自己持有定时器就有泄漏与「销毁后仍在跑」的风险；重试节奏属于
+  /// 页面（它知道会话还在不在、窗口还在不在）。
+  final void Function(bool pending)? onPendingChanged;
+
+  /// 组合状态出口：true = 本地输入法正在组合（拼音串还没选字）。
+  ///
+  /// 转发器据此决定「键盘归谁」：组合期间键盘必须归输入法，物理按键不能再往
+  /// 远端灌（否则远端先收到一串拼音，再收到选中的汉字）。
+  final ValueNotifier<bool>? composing;
+
+  /// 询问「这一拍有没有物理按键已经走了扫描码通道」，问一次消耗一次。
+  ///
+  /// 物理键在 Windows 上会产生**两条**消息：`WM_KEYDOWN`（→ 扫描码转发）和
+  /// `WM_CHAR`（→ 落点文本框里的字符 → 文本通道）。两个通道都发，远端就是
+  /// 「aa」。落点收到字符时问一下这个标记：是物理键产生的就丢掉并回退，
+  /// 因为那一个字符已经由扫描码送到了。
+  final bool Function()? takePhysicalKeyMark;
+
   @override
-  State<ImeTextForwarder> createState() => _ImeTextForwarderState();
+  State<ImeTextForwarder> createState() => ImeTextForwarderState();
 }
 
-class _ImeTextForwarderState extends State<ImeTextForwarder> {
+/// 公开 State：页面要用 `GlobalKey` 驱动 [retryPending]（BUSY 重试由页面排程）。
+class ImeTextForwarderState extends State<ImeTextForwarder> {
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode(debugLabel: 'nycdesk-ime');
+
+  @override
+  void initState() {
+    super.initState();
+    _claimFocusIfEnabled();
+  }
 
   /// 已经成功发给远端的文本前缀。
   ///
@@ -64,6 +95,9 @@ class _ImeTextForwarderState extends State<ImeTextForwarder> {
   /// 队满重试的待发内容；null 表示没有待发。
   String? _pending;
 
+  /// 待发内容（页面据此判断要不要继续重试）；null = 没有待发。
+  String? get pendingText => _pending;
+
   @override
   void didUpdateWidget(ImeTextForwarder oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -71,8 +105,30 @@ class _ImeTextForwarderState extends State<ImeTextForwarder> {
       // 会话断开：清空本地基准，避免重连后差分把旧内容当成「已发」而漏掉新输入。
       _sent = '';
       _pending = null;
+      widget.composing?.value = false;
+      widget.onPendingChanged?.call(false);
       _controller.clear();
     }
+    if (!oldWidget.enabled && widget.enabled) {
+      // 重连：焦点要自己拿回来。autofocus 只在首次挂载生效，而断开期间用户
+      // 可能已经点了别处——不重取焦点，输入法要等用户点一下页面才工作。
+      _claimFocusIfEnabled();
+    }
+  }
+
+  /// 让 IME 落点拿到焦点（挂载时与重连时各一次）。
+  ///
+  /// 为什么放到帧回调里：`initState` 阶段节点还没挂进焦点树，`requestFocus()`
+  /// 会静默失败；`enabled` 刚由 false 变 true 时 `TextField` 这一帧才变成可聚焦。
+  void _claimFocusIfEnabled() {
+    if (!widget.enabled) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.enabled) {
+        _focusNode.requestFocus();
+      }
+    });
   }
 
   @override
@@ -90,25 +146,47 @@ class _ImeTextForwarderState extends State<ImeTextForwarder> {
     final TextEditingValue value = _controller.value;
     // 组合中（拼音串还没选字）：一个字符都不发。此时 value.text 里是 "nihao"，
     // 发出去远端就会看到拼音串，用户选了字之后还得再删——非常难看。
-    if (!value.composing.isCollapsed) {
+    final bool composingNow = !value.composing.isCollapsed;
+    widget.composing?.value = composingNow;
+    if (composingNow) {
       return;
     }
     final String current = value.text;
     if (current == _sent) {
       return; // 无变化（例如只移动了光标）
     }
+    if (widget.takePhysicalKeyMark?.call() ?? false) {
+      // 这一拍有物理按键刚走过扫描码通道，落点里的这个字符是它的副本（WM_CHAR）。
+      // 文本通道再发一遍就是双份；回退到远端基准，否则下一拍差分会把它补发出去。
+      _revertToSent();
+      return;
+    }
     _dispatch(current);
   }
 
+  /// 把落点内容回退到「远端已有内容」，同时不动远端基准。
+  void _revertToSent() {
+    if (_controller.text == _sent) {
+      return;
+    }
+    _controller.value = TextEditingValue(
+      text: _sent,
+      selection: TextSelection.collapsed(offset: _sent.length),
+    );
+  }
+
   /// 把 controller 的当前内容与 [_sent] 做差分并发送。
-  void _dispatch(String current) {
+  ///
+  /// [notifyPending] 只在「用户又输入了」这条路径上为 true：重试失败不能反过来
+  /// 通知页面「又出现待发了」，否则页面每次重试都会重置退避计数，上限就形同虚设。
+  void _dispatch(String current, {bool notifyPending = true}) {
     if (current.startsWith(_sent)) {
       // 纯追加：最常见路径（正常打字、选字上屏）。
       final String added = current.substring(_sent.length);
       if (added.isEmpty) {
         return;
       }
-      _send(added, 0);
+      _send(added, 0, notifyPending: notifyPending);
       return;
     }
     // 不是前缀 → IME 回改了已上屏内容。找公共前缀，把后面不同的部分替换掉。
@@ -118,31 +196,41 @@ class _ImeTextForwarderState extends State<ImeTextForwarder> {
     if (removed == 0 && added.isEmpty) {
       return;
     }
-    _send(added, removed);
+    _send(added, removed, notifyPending: notifyPending);
   }
 
   /// 发送并更新基准；遇 BUSY 记下来等下一拍重试。
-  void _send(String text, int replaceLen) {
+  void _send(String text, int replaceLen, {bool notifyPending = true}) {
     final int code = widget.onText(text, replaceLen);
     if (code == 0) {
       // 成功：基准推进到「新内容」。用 controller 的当前值作为新基准，
       // 而不是 _sent + text —— 回改时 _sent + text 不等于新内容。
       _sent = _controller.text;
-      _pending = null;
+      if (_pending != null) {
+        _pending = null;
+        widget.onPendingChanged?.call(false);
+      }
       return;
     }
     // 失败（含 BUSY 队满）：基准**不推进**，把目标内容记下来重试。
     // 这样下一次 _onChanged 的差分仍然相对「远端真实已有的内容」计算，不会漏字。
+    final bool hadPending = _pending != null;
     _pending = _controller.text;
+    if (notifyPending && !hadPending) {
+      widget.onPendingChanged?.call(true);
+    }
   }
 
   /// 重试待发内容（由页面在帧回调里驱动，避免 Timer 泄漏）。
-  void retryPending() {
+  ///
+  /// 返回 true 表示**重试之后仍然没发出去**（页面据此决定继续退避还是停手）。
+  bool retryPending() {
     final String? target = _pending;
     if (target == null || !widget.enabled) {
-      return;
+      return false;
     }
-    _dispatch(target);
+    _dispatch(target, notifyPending: false);
+    return _pending != null;
   }
 
   static int _commonPrefix(String a, String b) {
