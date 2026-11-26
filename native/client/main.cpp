@@ -30,6 +30,7 @@
 #include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/channel.hpp"
@@ -84,6 +85,8 @@ void PrintUsage() {
       "                         配合 --via-signaling 时改为向信令服务 lookup\n"
       "  --via-signaling <addr:port> 先向信令服务查找（TLS 1.3 + SPKI pin）再连宿主\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
+      "  --keyframe-selftest   证明「丢帧 → keyframe_request → 对端编码器强制 IDR」整条链\n"
+      "                         （host 需同时加 --video --stimulus-bmp 与 --drop-video-frames <start>:<count>）\n"
       "  --frames <N>           收满 N 帧视频后打印 video_rx 并发 Bye 退出\n"
       "  --receive-sec <N>      按时长收视频（长稳用；0 = 不限，默认 0），到点打印 video_rx 退出\n"
       "  --stats-interval <sec> 每 N 秒打印一行 video_progress（长稳采样用；0 = 不打，默认 0）\n"
@@ -484,6 +487,129 @@ Status SendBye(Channel& channel, Clock& clock, const nycdesk::session::ClientCon
   return Status::Ok;
 }
 
+// 直连 + 可选 SRP：两条 CLI 模式（输入回放/关键帧自测）都要先做这一步。
+// 抽出来的理由只有一条：SRP 的失败分支必须**两处一致**（打印 srp_failed 并关通道），
+// 复制一份迟早会出现「一条模式在配对失败后继续发消息」。
+Status ConnectAndPair(const nycdesk::session::ClientConfig& config, Channel& channel, Clock& clock) {
+  if (!WaitOpen(channel, clock, config.timeout_ms)) {
+    std::fprintf(stderr, "client: 连接超时或失败（%s:%u）\n", config.endpoint.host,
+                 static_cast<unsigned>(config.endpoint.port));
+    return Status::Timeout;
+  }
+  if (config.srp_code.empty()) {
+    return Status::Ok;
+  }
+  const nycdesk::session::SrpOutcome outcome = nycdesk::session::RunClientHandshake(
+      channel, clock, config.srp_code, nycdesk::session::kSrpTimeoutMs);
+  if (outcome != nycdesk::session::SrpOutcome::Ok) {
+    const char* code = outcome == nycdesk::session::SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
+    std::printf("srp_failed code=%s reason=%s\n", code, nycdesk::session::SrpOutcomeName(outcome));
+    std::fflush(stdout);
+    return outcome == nycdesk::session::SrpOutcome::Timeout ? Status::Timeout : Status::Internal;
+  }
+  std::printf("srp_ok method=%s group=%s role=client\n", nycdesk::session::kSrpMethod,
+              nycdesk::session::kSrpGroup);
+  std::fflush(stdout);
+  return Status::Ok;
+}
+
+// --keyframe-selftest：证明「组帧器请求 → 线上 keyframe_request → 对端编码器强制 IDR」。
+//
+// 触发方式刻意是**真实丢帧**（host 侧 --drop-video-frames 跳过若干帧），而不是脚本直接
+// 发一条请求：直接发只能证明编码器会听话，证明不了组帧器的判定被泵出来。本仓库吃过
+// 一次「组帧器在正确判定、产物零调用者」的亏（PollKeyframeRequest 全仓无消费者），
+// 所以这条自测把触发点钉在真实链路的丢帧上。
+Status RunKeyframeSelftest(const nycdesk::session::ClientConfig& config) {
+  nycdesk::SteadyClock clock;
+  std::unique_ptr<Channel> channel = DialChannel(config, clock);
+  if (channel == nullptr) {
+    std::fprintf(stderr, "keyframe-selftest: 创建通道失败\n");
+    return Status::Internal;
+  }
+  const Status connected = ConnectAndPair(config, *channel, clock);
+  if (!IsOk(connected)) {
+    channel->Close();
+    return connected;
+  }
+
+  nycdesk::session::PeerSessionConfig session_config;
+  session_config.local_role = nycdesk::protocol::Role::Client;
+  session_config.auto_active = true;  // 与既有 smoke/CLI 同口径：不发 hello/start
+  nycdesk::session::PeerSession session(*channel, clock, session_config);
+
+  bool requested = false;
+  std::uint32_t request_frame = 0;
+  session.SetKeyframeSentHandler([&](const nycdesk::protocol::KeyframeRequest& request) {
+    if (!requested) {
+      requested = true;
+      request_frame = request.frame_id;
+      std::printf("keyframe_request_sent reason=%s frame_id=%u\n",
+                  std::string(nycdesk::protocol::KeyframeReasonName(request.reason)).c_str(),
+                  static_cast<unsigned>(request.frame_id));
+      std::fflush(stdout);
+    }
+  });
+
+  std::uint64_t frames = 0;
+  std::uint64_t keyframes = 0;
+  bool idr_seen = false;
+  std::uint32_t idr_frame = 0;
+  const std::uint64_t start_ms = NowMs(clock);
+  while (NowMs(clock) - start_ms < config.timeout_ms) {
+    (void)session.Pump();
+    std::vector<std::uint8_t> assembled;
+    nycdesk::protocol::MediaHeader header{};
+    while (session.TakeFrame(nycdesk::session::kDirectionHostToClient, &assembled, &header)) {
+      ++frames;
+      const bool keyframe =
+          (header.flags & static_cast<std::uint16_t>(
+                             1u << static_cast<unsigned>(nycdesk::protocol::MediaFlags::Keyframe))) != 0;
+      if (keyframe) {
+        ++keyframes;
+      }
+      // 只认「请求之后到达的**新**关键帧」：请求本身的触发帧已经收过了，
+      // 拿它当证据等于自己证明自己。
+      if (requested && !idr_seen && keyframe && header.frame_id > request_frame) {
+        idr_seen = true;
+        idr_frame = header.frame_id;
+        std::printf("keyframe_idr_rx frame_id=%u requested_frame=%u delta=%u\n",
+                    static_cast<unsigned>(idr_frame), static_cast<unsigned>(request_frame),
+                    static_cast<unsigned>(idr_frame - request_frame));
+        std::fflush(stdout);
+        break;
+      }
+    }
+    if (idr_seen) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  const bool ok = requested && idr_seen;
+  if (!requested) {
+    std::fprintf(stderr,
+                 "keyframe-selftest: 没有触发关键帧请求（host 需 --drop-video-frames <start>:<count> "
+                 "制造整帧丢失）\n");
+  }
+  std::printf(
+      "{\"keyframe_selftest\":{\"requested\":%s,\"request_frame\":%u,\"idr_frame\":%u,"
+      "\"frames\":%llu,\"keyframes\":%llu,\"ok\":%s}}\n",
+      requested ? "true" : "false", static_cast<unsigned>(request_frame),
+      static_cast<unsigned>(idr_frame), static_cast<unsigned long long>(frames),
+      static_cast<unsigned long long>(keyframes), ok ? "true" : "false");
+  std::printf("keyframe_selftest ok:%s requested_frame=%u idr_frame=%u frames=%llu\n",
+              ok ? "true" : "false", static_cast<unsigned>(request_frame),
+              static_cast<unsigned>(idr_frame), static_cast<unsigned long long>(frames));
+  std::fflush(stdout);
+
+  const Status bye_status = SendBye(*channel, clock, config, "keyframe_done");
+  channel->Close();
+  if (!ok) {
+    return Status::Internal;
+  }
+  return bye_status;
+}
+
 Status RunInputMode(const nycdesk::session::ClientConfig& config, const InputMode& mode) {
   nycdesk::SteadyClock clock;
   std::unique_ptr<Channel> channel = DialChannel(config, clock);
@@ -491,29 +617,14 @@ Status RunInputMode(const nycdesk::session::ClientConfig& config, const InputMod
     std::fprintf(stderr, "client: 创建通道失败\n");
     return Status::Internal;
   }
-  if (!WaitOpen(*channel, clock, config.timeout_ms)) {
-    std::fprintf(stderr, "client: 连接超时或失败（%s:%u）\n", config.endpoint.host,
-                 static_cast<unsigned>(config.endpoint.port));
+  const Status connected = ConnectAndPair(config, *channel, clock);
+  if (!IsOk(connected)) {
     channel->Close();
-    return Status::Timeout;
+    return connected;
   }
 
   std::uint32_t next_seq = 0;
   Status result = Status::Ok;
-  if (!config.srp_code.empty()) {
-    const nycdesk::session::SrpOutcome outcome = nycdesk::session::RunClientHandshake(
-        *channel, clock, config.srp_code, nycdesk::session::kSrpTimeoutMs);
-    if (outcome != nycdesk::session::SrpOutcome::Ok) {
-      const char* code = outcome == nycdesk::session::SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
-      std::printf("srp_failed code=%s reason=%s\n", code, nycdesk::session::SrpOutcomeName(outcome));
-      std::fflush(stdout);
-      channel->Close();
-      return outcome == nycdesk::session::SrpOutcome::Timeout ? Status::Timeout : Status::Internal;
-    }
-    std::printf("srp_ok method=%s group=%s role=client\n", nycdesk::session::kSrpMethod,
-                nycdesk::session::kSrpGroup);
-    std::fflush(stdout);
-  }
   if (mode.selftest) {
     result = SendSelftest(*channel, clock, config, mode.echo_wait_ms, mode.echo_wait_set, &next_seq);
   }
@@ -545,6 +656,7 @@ int main(int argc, char** argv) {
   CopyHost(config.endpoint.host, sizeof(config.endpoint.host), "127.0.0.1");
   config.endpoint.port = 0;
   InputMode input_mode;
+  bool keyframe_selftest = false;
   char signaling_host[64] = {0};
   std::uint16_t signaling_port = 0;
   std::string tls_pin;
@@ -625,6 +737,10 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--tls-pin") == 0 && index + 1 < argc) {
       tls_pin = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--keyframe-selftest") == 0) {
+      keyframe_selftest = true;
       continue;
     }
     if (std::strcmp(flag, "--frames") == 0 && index + 1 < argc) {
@@ -747,6 +863,12 @@ int main(int argc, char** argv) {
 
   const bool input_requested = input_mode.selftest || !input_mode.script_path.empty() ||
                                !input_mode.text_script_path.empty() || input_mode.on_focus_lost;
-  const Status status = input_requested ? RunInputMode(config, input_mode) : nycdesk::session::RunClient(config);
+  if (keyframe_selftest && input_requested) {
+    std::fprintf(stderr, "--keyframe-selftest 与输入回放/自检模式不能同时使用\n");
+    return 2;
+  }
+  const Status status = keyframe_selftest ? RunKeyframeSelftest(config)
+                                          : (input_requested ? RunInputMode(config, input_mode)
+                                                             : nycdesk::session::RunClient(config));
   return nycdesk::IsOk(status) ? 0 : 1;
 }

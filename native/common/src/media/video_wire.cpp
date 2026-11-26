@@ -120,6 +120,10 @@ Status VideoReceiver::Push(ByteSpan packet) {
   return Status::Ok;
 }
 
+std::optional<std::uint32_t> VideoReceiver::PollKeyframeRequest() {
+  return assembler_.PollKeyframeRequest();
+}
+
 bool VideoReceiver::TakeFrame(std::vector<std::uint8_t>* assembled, protocol::MediaHeader* header) {
   if (assembled == nullptr || header == nullptr) {
     return false;

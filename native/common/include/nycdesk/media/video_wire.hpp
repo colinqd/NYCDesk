@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "nycdesk/common/bytes.hpp"
@@ -64,6 +65,12 @@ class VideoReceiver {
   // 取一帧已拼好的 Annex-B；没有返回 false。
   // header 回填该帧的包头（timestamp_ms 供解码器 pts 使用，frame_id/keyframe 供对账）。
   bool TakeFrame(std::vector<std::uint8_t>* /*assembled*/, protocol::MediaHeader* /*header*/);
+
+  // 组帧器要求「立刻重同步」时返回触发请求的帧号（0 = 无具体帧号，例如会话重置）。
+  // 为什么暴露在收包封装上而不是让上层自己拿 FrameAssembler：组帧器的判定必须只有一份，
+  // 而把它变成线上消息的那一层（PeerSession）只认识 VideoReceiver。
+  // 组帧器不认识协议消息 —— 它只说「要重同步」，说什么话由会话层决定。
+  std::optional<std::uint32_t> PollKeyframeRequest();
 
   const VideoRecvStats& stats() const noexcept { return stats_; }
 

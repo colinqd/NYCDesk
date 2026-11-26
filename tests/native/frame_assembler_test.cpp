@@ -124,6 +124,26 @@ TEST(frame_assembler_large_gap_requests_keyframe) {
   CHECK(assembler.has_open_frame());
 }
 
+// 整帧丢失（3 帧全丢，中间一帧都没收到）：必须照样请求关键帧。
+//
+// 这条用例守的是「跨帧跳跃」策略的一个盲区：旧实现只在**有未收齐的帧**时才比较
+// 跳跃，于是「每帧都收齐、中间几帧整帧丢失」这条最常见的丢包形态永远不触发请求，
+// 现象正是丢包后花屏不恢复、而组帧器统计里 dropped 也不涨。
+TEST(frame_assembler_gap_after_completed_frame_requests_keyframe) {
+  FakeClock clock;
+  FrameAssembler assembler(DefaultConfig(), clock);  // frame_gap_drop = 2
+  CHECK_EQ(Feed(assembler, 10, 0, 1, 0x01, 2).status, AssemblyStatus::Complete);
+  // 11/12 整帧丢失（一个分片都没到），13 到达。
+  CHECK_EQ(Feed(assembler, 13, 0, 1, 0x02, 2).status, AssemblyStatus::Complete);
+
+  const std::optional<std::uint32_t> keyframe = assembler.PollKeyframeRequest();
+  CHECK(keyframe.has_value());
+  if (keyframe.has_value()) {
+    CHECK_EQ(*keyframe, static_cast<std::uint32_t>(13));
+  }
+  CHECK(!assembler.PollKeyframeRequest().has_value());  // 只报一次
+}
+
 TEST(frame_assembler_small_gap_does_not_force_keyframe) {
   FakeClock clock;
   FrameAssembler assembler(DefaultConfig(), clock);

@@ -157,6 +157,9 @@ Status RunHost(const HostConfig& config) {
   std::uint32_t encoder_width = 0;
   std::uint32_t encoder_height = 0;
   std::uint64_t video_frame_index = 0;
+  // 对端刚请求过关键帧、还没看到首个 IDR：用于 keyframe_idr 那行自证。
+  bool forced_keyframe_pending = false;
+  std::uint64_t keyframe_forces = 0;
 
   if (config.video) {
     if (!config.stimulus_bmp.empty()) {
@@ -295,10 +298,11 @@ Status RunHost(const HostConfig& config) {
     if (!config.video) {
       return;
     }
-    std::printf("video_tx frames=%llu bytes=%llu keyframes=%llu\n",
+    std::printf("video_tx frames=%llu bytes=%llu keyframes=%llu forced_idr=%llu\n",
                 static_cast<unsigned long long>(video_tx_frames),
                 static_cast<unsigned long long>(video_tx_bytes),
-                static_cast<unsigned long long>(video_tx_keyframes));
+                static_cast<unsigned long long>(video_tx_keyframes),
+                static_cast<unsigned long long>(keyframe_forces));
     std::fflush(stdout);
     log::Event event("video.tx");
     event.Role("host")
@@ -329,6 +333,15 @@ Status RunHost(const HostConfig& config) {
       if (video_done) {
         continue;
       }
+      // 故障注入：模拟链路整帧丢失（诊断/自测专用，默认关闭）。
+      // 为什么在上层丢而不是在 SendEncodedFrame 里丢：分片是线上事实，丢帧是会话策略，
+      // 把注入点放在策略层才不会污染 wire 层。
+      if (config.drop_video_count > 0 && packet.frame_id >= config.drop_video_from &&
+          packet.frame_id - config.drop_video_from < config.drop_video_count) {
+        std::printf("video_drop frame_id=%u\n", packet.frame_id);
+        std::fflush(stdout);
+        continue;
+      }
       const Status sent = media::SendEncodedFrame(
           *channel, packet, packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
           config.display_id);
@@ -341,6 +354,13 @@ Status RunHost(const HostConfig& config) {
       video_tx_bytes += packet.size;
       if (packet.keyframe) {
         ++video_tx_keyframes;
+        // 自证：对端请求之后，编码器真的在**这一帧**给出了 IDR。
+        // 只打印第一个，避免长稳日志被每 60 帧一次的常规 GOP 灌满。
+        if (forced_keyframe_pending) {
+          forced_keyframe_pending = false;
+          std::printf("keyframe_idr frame_id=%u forced=1\n", packet.frame_id);
+          std::fflush(stdout);
+        }
       }
       if (config.video_frames > 0 && video_tx_frames >= config.video_frames) {
         video_done = true;
@@ -532,6 +552,38 @@ Status RunHost(const HostConfig& config) {
       std::fprintf(stderr, "host: input_ack 发送失败（%s）\n", StatusName(sent));
     }
   };
+
+  // keyframe_request（id=7）落到编码器：这是「组帧器判定要重同步」与「MFT 真的出 IDR」
+  // 之间唯一的一跳。没有这一跳，线上消息收得再对，画面也不会恢复。
+  session.SetKeyframeRequestHandler([&](const protocol::KeyframeRequest& request) {
+    const std::string reason(protocol::KeyframeReasonName(request.reason));
+    if (video_encoder.encoder == nullptr) {
+      // 没有编码器 = 本端不产生视频，请求无处落地。如实说 NotSupported，不假装 Ok。
+      std::printf("keyframe_force reason=%s frame_id=%u encoder=none\n", reason.c_str(),
+                  request.frame_id);
+      std::fflush(stdout);
+      return Status::NotSupported;
+    }
+    const Status forced = video_encoder.encoder->RequestKeyframe();
+    std::printf("keyframe_force reason=%s frame_id=%u encoder=%s\n", reason.c_str(),
+                request.frame_id, IsOk(forced) ? "ok" : StatusName(forced));
+    std::fflush(stdout);
+    if (!IsOk(forced)) {
+      return forced;
+    }
+    ++keyframe_forces;
+    forced_keyframe_pending = true;
+    return Status::Ok;
+  });
+
+  // CONFIG（id=5）能力判定（F31 的消费侧，也是 CAPABILITY_UNSUPPORTED 的生产产出点）：
+  // 判据是「平台 QueryCaps 的真值 vs 请求」，会话层只负责把结果翻译成错误码。
+  session.SetConfigHandler([&config](const protocol::Config& requested) {
+    if (!config.encoder_caps_known) {
+      return Status::NotSupported;
+    }
+    return media::ValidateConfigAgainstCaps(config.encoder_caps, requested);
+  });
 
   Status echo_status = Status::Ok;
   session.SetInputHandler([&](const protocol::Input& input, const std::string& /*direction*/) {

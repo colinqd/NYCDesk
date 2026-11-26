@@ -424,17 +424,16 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
   InputBackend& input() override { return input_; }
 
   EncoderCaps QueryCaps() const override {
-    // 本交付只做捕获，没有接编码器（NVENC/AMF/QSV/Media Foundation 属于下一阶段）。
-    // 全报 false 而不是猜 true：上层拿 caps 决定码率与 profile，猜 true 的结果是
-    // profile 永远落在一个不存在的编码器上。
-    EncoderCaps caps;
-    caps.h264 = false;
-    caps.h265 = false;
-    caps.av1 = false;
-    caps.hardware = false;
-    caps.max_width = 0;
-    caps.max_height = 0;
-    return caps;
+    // F31：报**实测**能力，不再一律 false/0。
+    //
+    // 为什么不是「这个引擎里有没有编码器」：MediaEngine 这个接口不持有编码器实例
+    //（编码器生命周期在 runner 里，CreateVideoEncoder 是独立入口）。caps 的语义是
+    // 「本机平台能提供什么」——所以答案是 MF 侧的实测探测（encoder_mf.cpp 的
+    // ProbeMfEncoderCaps），而不是本类的成员状态。
+    //
+    // 探测不到的东西保持 false/0：上层拿 caps 决定 profile/码率/分辨率，
+    // 报假 true 的代价是「profile 落在一个不存在的编码器上」，错误点在很远的地方才暴露。
+    return ProbeMfEncoderCaps();
   }
 
   Status RequestKeyframe(KeyframeReason reason) override {

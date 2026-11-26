@@ -793,7 +793,123 @@ void MfH264Encoder::Shutdown() {
   mf_detail::ReleaseMf();
 }
 
+
+// ---------------------------------------------------------------------------
+// 编码能力探测（MediaEngine::QueryCaps 的真值来源）
+// ---------------------------------------------------------------------------
+// 纪律：**能实测的一律实测，实测不到的保持 false/0，不写死数字**。
+//   * h264：真的用 NV12→H.264 装一个同步 MFT —— 这就是产品路径 CreateVideoEncoder
+//     要做的事，装不起来就报 false（枚举得到不等于能用，这条差别踩过）；
+//   * h265 / av1：只枚举（输入类型传 nullptr）。它们不是本交付的产物路径，装起来也没有
+//     意义，但「这台机器有没有这个编码器」是有意义的答案；输入子类型写死 NV12 会把
+//     输入本来是 I420/P010 的 AV1 编码器误判成不存在；
+//   * hardware：按 H.264 输出枚举一次带 MFT_ENUM_FLAG_HARDWARE 的集合 —— 有独立硬件
+//     编码器 MFT 才算 true；
+//   * max_width/max_height：从大到小**试装**（SetOutputType + SetInputType 都接受才算）。
+//     MF 的编码 MFT 没有「最大尺寸」标准属性（MF_MT_FRAME_SIZE 是实际值，不是范围），
+//     所以除了试装没有别的实测手段；一档都配不上就保持 0 = 未知，而不是退回到一个
+//     看起来合理的数字。
+namespace {
+
+// 输入类型传 nullptr = 不限输入子类型（见上面的 AV1 说明）。
+bool HasEncoderForSubtype(const GUID& output_subtype, UINT32 flags) {
+  MFT_REGISTER_TYPE_INFO output_info{MFMediaType_Video, output_subtype};
+  IMFActivate** activations = nullptr;
+  UINT32 count = 0;
+  const HRESULT hr =
+      ::MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &output_info, &activations, &count);
+  if (activations != nullptr) {
+    for (UINT32 index = 0; index < count; ++index) {
+      activations[index]->Release();
+    }
+    ::CoTaskMemFree(activations);
+  }
+  return SUCCEEDED(hr) && count > 0;
+}
+
+bool SizeConfigures(const GUID& output_subtype, std::uint32_t width, std::uint32_t height) {
+  ComPtr<IMFTransform> transform;
+  if (!IsOk(mf_detail::ActivateSyncTransform(MFT_CATEGORY_VIDEO_ENCODER, MFVideoFormat_NV12,
+                                            output_subtype, &transform))) {
+    return false;
+  }
+  if (!IsOk(mf_detail::ConfigureSyncTransform(transform.Get()))) {
+    return false;
+  }
+  ComPtr<IMFMediaType> output_type;
+  if (FAILED(::MFCreateMediaType(output_type.GetAddressOf()))) {
+    return false;
+  }
+  HRESULT hr = output_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+  if (SUCCEEDED(hr)) {
+    hr = output_type->SetGUID(MF_MT_SUBTYPE, output_subtype);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = output_type->SetUINT32(MF_MT_AVG_BITRATE, 8000u * 1000u);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = output_type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = ::MFSetAttributeSize(output_type.Get(), MF_MT_FRAME_SIZE, width, height);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = ::MFSetAttributeRatio(output_type.Get(), MF_MT_FRAME_RATE, 30, 1);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = ::MFSetAttributeRatio(output_type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+  }
+  if (SUCCEEDED(hr)) {
+    hr = transform->SetOutputType(0, output_type.Get(), 0);
+  }
+  if (FAILED(hr)) {
+    return false;
+  }
+  ComPtr<IMFMediaType> input_type;
+  if (!IsOk(mf_detail::MakeVideoType(MFVideoFormat_NV12, width, height, 30, &input_type))) {
+    return false;
+  }
+  return IsOk(mf_detail::SetInputTypeVerified(transform.Get(), input_type.Get(), "encoder_probe",
+                                              "SetInputType(NV12)", nullptr));
+}
+
 }  // namespace
+
+}  // namespace
+
+EncoderCaps ProbeMfEncoderCaps() {
+  // 静态初始化保证只探测一次（C++11 起线程安全），结果在进程生命周期内不会变。
+  static const EncoderCaps probed = []() {
+    EncoderCaps result{};
+    if (!IsOk(mf_detail::AcquireMf())) {
+      return result;  // MF 起不来（没有 Media Foundation）：什么都不报，不猜
+    }
+    ComPtr<IMFTransform> encoder;
+    result.h264 = IsOk(mf_detail::ActivateSyncTransform(MFT_CATEGORY_VIDEO_ENCODER,
+                                                        MFVideoFormat_NV12, MFVideoFormat_H264,
+                                                        &encoder));
+    result.h265 = HasEncoderForSubtype(MFVideoFormat_HEVC, MFT_ENUM_FLAG_ALL);
+    result.av1 = HasEncoderForSubtype(MFVideoFormat_AV1, MFT_ENUM_FLAG_ALL);
+    result.hardware = HasEncoderForSubtype(MFVideoFormat_H264,
+                                           MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER);
+    if (result.h264) {
+      // 档位只是「探针」：任一档被接受就证明至少能配到这么大，所以报回去的是
+      // 下界（不是「最大值」）。不写更多档位是因为每一档都要真装一次 MFT。
+      static const std::uint32_t kLadder[][2] = {
+          {4096, 2304}, {3840, 2160}, {2560, 1600}, {1920, 1088}, {1280, 720}};
+      for (const auto& size : kLadder) {
+        if (SizeConfigures(MFVideoFormat_H264, size[0], size[1])) {
+          result.max_width = size[0];
+          result.max_height = size[1];
+          break;
+        }
+      }
+    }
+    return result;
+  }();
+  return probed;
+}
+
 
 Status CreateVideoEncoder(const EncoderConfig& config, VideoEncoder** out) {
   return mf_detail::CreatePlatformInstance<VideoEncoder, MfH264Encoder>(config, out);

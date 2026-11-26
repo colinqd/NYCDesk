@@ -409,6 +409,15 @@ bool FeedRawMouseForTest(LocalInputSource* source, const RAWMOUSE& mouse) noexce
 bool FeedRawKeyboardForTest(LocalInputSource* source, const RAWKEYBOARD& keyboard) noexcept;
 
 }  // namespace win
+
+// F31：本机编码能力的真实探测（实现在 encoder_mf.cpp）。
+//
+// 为什么放在 win 命名空间之外：它答的是 media 层的 EncoderCaps（MediaEngine::QueryCaps
+// 的返回值），不是一个 win 内部工具；media_engine.cpp 直接调用它。
+// 探测结果在进程内缓存一次——枚举 MFT 与试装尺寸是毫秒级 COM 调用，而上层可能在
+// 每次统计行里问一遍。
+EncoderCaps ProbeMfEncoderCaps();
+
 }  // namespace media
 }  // namespace nycdesk
 

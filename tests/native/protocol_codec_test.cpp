@@ -15,6 +15,7 @@
 // 被控端 register 候选地址的纯决策逻辑：无需改 CMake 即可纳入既有 protocol_codec 套件。
 #include "../../native/host/lan_address.hpp"
 #include "mini_test.hpp"
+#include "nycdesk/errors_gen.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
 
@@ -702,4 +703,90 @@ TEST(protocol_codec_candidate_address_select_lan_ipv4) {
   CHECK(nycdesk::host::SelectLanIPv4({"127.0.0.1"}).empty());
   CHECK(nycdesk::host::SelectLanIPv4({"0.0.0.0", "169.254.1.1", "224.0.0.1"}).empty());
   CHECK(nycdesk::host::SelectLanIPv4({"1.2.3.999", "8.8.8.8"}) == std::string("8.8.8.8"));
+}
+
+// ---------------------------------------------------------------------------
+// session.keyframe_request（id=7）：往返 + 与 bye 的判别边界
+// ---------------------------------------------------------------------------
+// 为什么要单独守判别边界：这条消息与 session.bye **都以 "reason" 为键**。
+// 判别写成「有 reason 就是 bye」会把关键帧请求吞成会话结束（现象：一请求关键帧，
+// 会话立刻报 peer_bye，画面永远停在最后一帧）；写成「有 reason 就是 keyframe_request」
+// 则会把真正的 Bye 当成请求（现象：对端退出后本地还在傻等帧）。
+// 所以两个方向都要断言，而且 bye 的 reason 是自由文本（"peer finished"），
+// keyframe_request 的 reason 是枚举 wire 名（Gap/Nack/...）——判据就建立在这个差别上。
+TEST(protocol_codec_keyframe_request_roundtrip) {
+  using namespace nycdesk::protocol;
+
+  KeyframeRequest request;
+  request.reason = KeyframeReason::Gap;
+  request.frame_id = 42;
+  request.stream_id = 2;
+  CheckRoundTrip(MsgID::KeyframeRequest, request, "KeyframeRequest(Gap)");
+
+  // 生成物的编码器必须把 reason 写成枚举 wire 名，而不是数字：
+  // 数字会让「reason 是枚举名」这个判别前提直接失效。
+  const std::string encoded = EncodeMessage(Message{request});
+  CHECK(encoded.find("\"Gap\"") != std::string::npos);
+
+  // 反例：缺必填 reason、reason 不是合法枚举名，都必须拒收（不许静默取 0）。
+  KeyframeRequest decoded;
+  CHECK(!DecodeKeyframeRequest("{\"frame_id\":1}", &decoded));
+  CHECK(!DecodeKeyframeRequest("{\"reason\":\"Unknown\",\"frame_id\":1}", &decoded));
+}
+
+TEST(protocol_codec_keyframe_request_dispatch_not_confused_with_bye) {
+  using namespace nycdesk::protocol;
+
+  KeyframeRequest request;
+  request.reason = KeyframeReason::Recovery;
+  request.frame_id = 7;
+  const std::string request_json = EncodeKeyframeRequest(request);
+  CHECK(nycdesk::protocol::LooksLikeKeyframeRequest(request_json));
+
+  Bye coded;
+  coded.code = "done";
+  coded.reason = "peer finished";
+  CHECK(!nycdesk::protocol::LooksLikeKeyframeRequest(EncodeBye(coded)));
+  // 只有 reason、没有 code 的自由文本 Bye 也必须留在 Bye 分支里。
+  Bye reason_only;
+  reason_only.reason = "peer finished";
+  CHECK(!nycdesk::protocol::LooksLikeKeyframeRequest(EncodeBye(reason_only)));
+  // 反过来：有 code 的 bye 即使 reason 恰好等于枚举名，也不能被抢走。
+  Bye tricky;
+  tricky.code = "done";
+  tricky.reason = "Gap";
+  CHECK(!nycdesk::protocol::LooksLikeKeyframeRequest(EncodeBye(tricky)));
+  // Input 的判据最宽（带 kind），不能被 keyframe_request 抢走。
+  Input input;
+  input.kind = InputKind::Key;
+  input.seq = 1;
+  CHECK(!nycdesk::protocol::LooksLikeKeyframeRequest(EncodeInput(input)));
+}
+
+TEST(protocol_codec_error_code_role_conflict_capability_roundtrip) {
+  using namespace nycdesk::protocol;
+
+  // 只验本轮新增里实际有产出点的两条（另两条见 peer_session.hpp 的 TODO）：
+  // 错误码 → session.error 的 wire JSON → 解回码名 → 再 ParseErrorCode 回到枚举。
+  const ErrorCode codes[] = {ErrorCode::RoleConflict, ErrorCode::CapabilityUnsupported};
+  const std::uint8_t expected_ids[] = {14, 16};
+  for (std::size_t index = 0; index < 2; ++index) {
+    const ErrorCode code = codes[index];
+    CHECK_EQ(static_cast<int>(code), static_cast<int>(expected_ids[index]));
+
+    Error message;
+    message.code = std::string(ErrorCodeName(code));
+    message.message = "capability probe";
+    CheckRoundTrip(MsgID::Error, message, "Error(code)");
+
+    const std::string encoded = EncodeMessage(Message{message});
+    Error decoded;
+    CHECK(DecodeError(encoded, &decoded));
+    CHECK(decoded.code == std::string(ErrorCodeName(code)));
+
+    ErrorCode parsed{};
+    CHECK(ParseErrorCode(decoded.code, &parsed));
+    CHECK(parsed == code);
+    CHECK(!ParseErrorCode("NOT_A_CODE", &parsed));
+  }
 }

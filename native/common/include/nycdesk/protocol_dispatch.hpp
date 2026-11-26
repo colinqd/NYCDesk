@@ -19,6 +19,7 @@
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/json/json.hpp"
+#include "nycdesk/protocol_gen.hpp"
 
 namespace nycdesk {
 namespace protocol {
@@ -56,6 +57,55 @@ inline bool IsInputAckJson(const json::Value& root) noexcept {
     return false;
   }
   return root.Find("host_recv_us") != nullptr;
+}
+
+// keyframe_request（id=7）的判别：**必须排除 bye**。
+//
+// 两条消息共用 `reason` 键：session.bye 的 reason 是人类可读自由文本，keyframe_request 的
+// reason 是 KeyframeReason 枚举 wire 名（Gap/Nack/...）。可能踩的两边都很贵：
+//   * 把请求当 bye：对端一发「我要关键帧」，本端立刻进入 Closed 并释放两个方向 ——
+//     现象是「丢一次包，会话就断了」；
+//   * 把 bye 当请求：对端已经退出，本端还在等下一帧 —— 现象是「对端退了我这边不退出」。
+// 所以判据取三者的交集：没有 code（bye 专有，也是 runner 侧「有 code 就一定是 bye」的现行口径）、
+// 有 reason、且 reason 能按枚举名解析。自由文本 reason 解析必然失败，天然留在 bye 分支。
+inline bool IsKeyframeRequestJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("code") != nullptr) {
+    return false;
+  }
+  const json::Value* reason = root.Find("reason");
+  if (reason == nullptr) {
+    return false;
+  }
+  std::string_view text;
+  if (!reason->AsString(&text)) {
+    return false;
+  }
+  KeyframeReason parsed{};
+  return ParseKeyframeReason(text, &parsed);
+}
+
+// session.config（id=5）的判别：唯一键是 `profile`。
+//
+// 为什么要排除 session_id / role：session.start **也**必带 profile，而 start 的判据
+// （session_id + role）在分派顺序上更早，所以这里只需把「带 session_id/role 的」挡掉，
+// 就能保证 CONFIG 不会被 START 的分支吃掉、也不会反过来抢 START。
+inline bool IsConfigJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("kind") != nullptr) {
+    return false;
+  }
+  if (root.Find("session_id") != nullptr || root.Find("role") != nullptr) {
+    return false;
+  }
+  return root.Find("profile") != nullptr;
+}
+
+// 同上的文本入口（与 LooksLikeInputStats 同形，便于还没解析 JSON 的调用方）。
+inline bool LooksLikeKeyframeRequest(std::string_view text) {
+  json::Value root;
+  if (!IsOk(json::Parse(text, &root))) {
+    return false;
+  }
+  return IsKeyframeRequestJson(root);
 }
 
 // 只有 wire 文本、还没解析的消费方用这个入口。
