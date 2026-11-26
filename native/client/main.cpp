@@ -27,6 +27,7 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
@@ -163,11 +164,12 @@ EchoTally DrainInputs(Channel& channel, bool print_echo, std::vector<nycdesk::pr
     // 「解码失败的 Input」计入 undecodable——那会让自检的 mismatches 断言假红，
     // 而真正的问题（注入被拒）反而被淹没在噪声里。
     //
-    // 判别用字段存在性而不是消息 id：会话层是裸 JSON，线上没有 id 字段可看。
-    // input_stats 的字段集（applied/rejected/…）与 Input 的字段集（kind/seq/…）
-    // 不相交，所以「有 kind 就是 Input」这个判据依然成立且无歧义。
+    // 判别走 protocol::LooksLikeInputStats（与 PeerSession 同一份实现）。**不能**用
+    // 「DecodeInputStats 成功」当判据：那条消息所有字段都刻意可选，`{}`、`session.bye`、
+    // 带 kind 的 `session.input` 都会解码成功，从而把整条输入回显通道吞掉。
     nycdesk::protocol::InputStats stats{};
-    if (nycdesk::protocol::DecodeInputStats(body, &stats)) {
+    if (nycdesk::protocol::LooksLikeInputStats(body) &&
+        nycdesk::protocol::DecodeInputStats(body, &stats)) {
       std::printf(
           "{\"input_stats\":{\"applied\":%llu,\"dropped_stale\":%llu,\"rejected\":%llu,"
           "\"delivery_errors\":%llu,\"text_applied\":%llu,\"text_rejected\":%llu,"

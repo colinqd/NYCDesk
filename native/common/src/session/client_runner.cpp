@@ -196,6 +196,15 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   session_config.local_role = protocol::Role::Client;
   session_config.auto_active = true;  // 兼容既有 smoke：不发 hello/start
   PeerSession session(channel, clock, session_config);
+  // 注入统计转给上层（Q1）。不挂载时整条分支空跑，CLI/一次性会话行为不变。
+  if (config.on_input_stats) {
+    session.SetInputStatsHandler([&config](const protocol::InputStats& stats) {
+      try {
+        config.on_input_stats(stats);
+      } catch (...) {
+      }
+    });
+  }
   std::vector<std::uint8_t> incoming;  // 仅用于退出前的 Bye drain
   const media::VideoRecvStats empty_rx_stats{};
   const auto rx_stats = [&session, &empty_rx_stats]() -> const media::VideoRecvStats& {

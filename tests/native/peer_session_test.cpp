@@ -220,6 +220,74 @@ TEST(peer_session_input_after_grant_applied) {
   CHECK_EQ(seen_direction, std::string(kDirectionClientToHost));
 }
 
+// session.input_stats（id=13）：会话层必须认这条消息。
+//
+// 这条用例守的是两个缺陷，任何一个复发它都会红：
+//   ① 分流判据：统计消息的字段全可选，若拿「解码成功」当判据，`{}`/bye/input 都会
+//      被当成「全零统计」，输入回显整条消失——所以先断言同一条通道里的 Input 仍然
+//      走 InputHandler、不被统计分支抢走。
+//   ② 兜底分支：认不出来的 JSON 会被计成 dropped_messages_。统计消息是正常业务
+//      消息，丢进 dropped 等于把「通道在正常工作」记成「丢了一条」。
+TEST(peer_session_input_stats_not_counted_as_dropped) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  int input_handled = 0;
+  session.SetInputHandler([&input_handled](const Input&, const std::string&) {
+    ++input_handled;
+    return Status::Ok;
+  });
+  int stats_calls = 0;
+  protocol::InputStats seen{};
+  session.SetInputStatsHandler([&stats_calls, &seen](const protocol::InputStats& stats) {
+    ++stats_calls;
+    seen = stats;
+  });
+
+  protocol::InputStats stats;
+  stats.applied = 11;
+  stats.dropped_stale = 2;
+  stats.rejected = 3;
+  stats.delivery_errors = 4;
+  stats.text_applied = 5;
+  stats.text_rejected = 6;
+  stats.release_all_count = 7;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeInputStats(stats))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(stats_calls, 1);
+  CHECK_EQ(seen.applied, std::uint64_t{11});
+  CHECK_EQ(seen.dropped_stale, std::uint64_t{2});
+  CHECK_EQ(seen.rejected, std::uint64_t{3});
+  CHECK_EQ(seen.delivery_errors, std::uint64_t{4});
+  CHECK_EQ(seen.text_applied, std::uint64_t{5});
+  CHECK_EQ(seen.text_rejected, std::uint64_t{6});
+  CHECK_EQ(seen.release_all_count, std::uint64_t{7});
+  CHECK_EQ(session.dropped_messages(), std::uint64_t{0});
+  CHECK_EQ(input_handled, 0);
+
+  // 同一条通道上紧接着来一条正常输入：必须仍然进 InputHandler，而不是被统计分支
+  // 吞成「全零统计」（这就是①要防的那个吞并）。
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeInput(MakeKeyInput(9)))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+  CHECK_EQ(input_handled, 1);
+  CHECK_EQ(stats_calls, 1);
+  CHECK_EQ(session.dropped_messages(), std::uint64_t{0});
+
+  // 空对象与 bye 都不许被当成统计（它们没有统计专有键）。
+  CHECK_EQ(pair.a->SendMessage(SpanOf(std::string("{}"))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+  CHECK_EQ(stats_calls, 1);
+  CHECK_EQ(session.dropped_messages(), std::uint64_t{1});  // {} 本来就该算 dropped
+}
+
 TEST(peer_session_send_input_without_grant_busy) {
   FakeClock clock;
   ConnectedPair pair = MakePair(clock);

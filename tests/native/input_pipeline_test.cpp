@@ -13,6 +13,7 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/common/types.hpp"
 #include "nycdesk/input/input_pipeline.hpp"
+#include "nycdesk/input/input_stats_throttle.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/protocol_gen.hpp"
 
@@ -552,4 +553,76 @@ TEST(input_pipeline_text_seq_does_not_affect_input_window) {
   CHECK_EQ(pipeline.Apply(MakeKey(2, 0x001E, false)), Status::Ok);
   CHECK_EQ(pipeline.stats().dropped_stale, std::uint64_t{0});
   CHECK_EQ(pipeline.stats().applied, std::uint64_t{2});
+}
+
+// ---- input_stats 推送节奏（Q1 诊断通道，host_runner 用）----
+//
+// 这些用例替代「跑一遍 host + client 数推送条数」的端到端验证：节奏是纯函数，
+// 在假时钟上断言次数比在 socket 上数行可靠得多（端到端留一条冒烟兜底）。
+
+TEST(input_pipeline_stats_throttle_burst_is_bounded) {
+  nycdesk::input::InputStatsThrottle throttle;
+  nycdesk::input::InputStats counters{};
+
+  // 100 条输入、无 rejected、同一毫秒内到达：只有「每 20 条」这一条路径会触发。
+  // 时间不动是刻意的——Android 拖动就是这么打的，节流不能靠「1s 到了」蒙混过去。
+  int pushes = 0;
+  for (int index = 0; index < 100; ++index) {
+    counters.applied = static_cast<std::uint64_t>(index) + 1u;
+    if (throttle.ShouldPushNow(counters, 5000)) {
+      ++pushes;
+      throttle.MarkPushed(counters, 5000);
+    }
+  }
+  // 100 条 → 5 次（每 20 条一次）：上限就是任务要求的 ≤5，且不是「一次都不推」。
+  CHECK_EQ(pushes, 5);
+
+  // 会话收尾时计数与上次推出的一致 → 不补（重复推只浪费带宽）。
+  CHECK(!throttle.NeedsFinalPush(counters));
+}
+
+TEST(input_pipeline_stats_throttle_rejected_pushes_immediately) {
+  nycdesk::input::InputStatsThrottle throttle;
+  nycdesk::input::InputStats counters{};
+
+  // 首拍只记起点（全零基线不推），这样下面的「立刻推」确实来自事件而不是首推。
+  CHECK(!throttle.ShouldPushNow(counters, 1000));
+
+  // 紧接着一条被拒：条数远没到 20、时间也没到 1s，但事件必须立刻出去。
+  ++counters.applied;
+  ++counters.rejected;
+  CHECK(throttle.ShouldPushNow(counters, 1001));
+  throttle.MarkPushed(counters, 1001);
+
+  // delivery_errors 与 text_rejected 同属事件类（UIPI 注入失败 / 文本被拒）。
+  ++counters.delivery_errors;
+  CHECK(throttle.ShouldPushNow(counters, 1002));
+  throttle.MarkPushed(counters, 1002);
+  ++counters.text_rejected;
+  CHECK(throttle.ShouldPushNow(counters, 1003));
+  throttle.MarkPushed(counters, 1003);
+
+  // 纯状态计数（applied）不该立刻触发：条数与时间都没到。
+  ++counters.applied;
+  CHECK(!throttle.ShouldPushNow(counters, 1004));
+}
+
+TEST(input_pipeline_stats_throttle_interval_and_final_value) {
+  nycdesk::input::InputStatsThrottle throttle;
+  nycdesk::input::InputStats counters{};
+
+  CHECK(!throttle.ShouldPushNow(counters, 0));  // 首拍只记起点
+
+  // 3 条之后时间满 1s：按「1s 先到」推一次。
+  counters.applied = 3;
+  CHECK(!throttle.ShouldPushNow(counters, 500));
+  CHECK(throttle.ShouldPushNow(counters, 1000));
+  throttle.MarkPushed(counters, 1000);
+
+  // 会话收尾补终值：与上次推出去的不同才补。
+  counters.applied = 4;
+  counters.release_all_count = 1;  // 断开时的全键释放也要让主控端看见
+  CHECK(throttle.NeedsFinalPush(counters));
+  throttle.MarkPushed(counters, 1200);
+  CHECK(!throttle.NeedsFinalPush(counters));
 }

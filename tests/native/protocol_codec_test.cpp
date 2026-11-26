@@ -16,6 +16,7 @@
 #include "../../native/host/lan_address.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/protocol_dispatch.hpp"
 
 #ifndef NYCDESK_FIXTURE_DIR
 #error "NYCDESK_FIXTURE_DIR 未定义：native/CMakeLists.txt 必须把 tests/contract/fixtures 传进来"
@@ -285,6 +286,54 @@ TEST(protocol_codec_roundtrip_text_and_input_stats) {
   CHECK(DecodeInputStats(empty_encoded, &decoded));
   CHECK_EQ(decoded.applied, 0ULL);
   CHECK_EQ(decoded.release_all_count, 0ULL);
+}
+
+// session.input_stats 的**判别**（不是解码）：P0-8① 的守门用例。
+//
+// 会话层是裸 JSON、没有消息 id，消费方只能按字段形状分流。这里的四条输入就是
+// 线上真的会同时出现的那四种，任何一条判错都会让整条输入回显通道消失或让统计
+// 通道失效：
+//   * session.input（带 kind）  → 必须走输入
+//   * session.bye               → 必须走 bye
+//   * {}                        → 既不是输入也不是统计
+//   * 真 input_stats            → 必须走统计
+TEST(protocol_codec_input_stats_discriminator) {
+  using namespace nycdesk::protocol;
+
+  // ① 真统计：命中。
+  InputStats stats;
+  stats.applied = 1;
+  stats.rejected = 2;
+  CHECK(LooksLikeInputStats(EncodeInputStats(stats)));
+
+  // 字段可缺省是刻意的（诊断消息缺字段 = 未知/0），只发一个键也必须认。
+  CHECK(LooksLikeInputStats(R"({"rejected":5})"));
+
+  // ② session.input：带 kind，绝不能被当成统计——否则输入回显整条消失。
+  nycdesk::protocol::Input input;
+  input.kind = nycdesk::protocol::InputKind::Key;
+  input.seq = 1;
+  input.scan_code = 0x1E;
+  input.down = true;
+  const std::string input_json = EncodeInput(input);
+  CHECK(!LooksLikeInputStats(input_json));
+
+  // ③ session.bye 与 ④ {}：都不是统计。
+  Bye bye;
+  bye.code = "done";
+  bye.reason = "peer finished";
+  const std::string bye_json = EncodeBye(bye);
+  CHECK(!LooksLikeInputStats(bye_json));
+  CHECK(!LooksLikeInputStats("{}"));
+  CHECK(!LooksLikeInputStats("not json at all"));
+
+  // 反证「解码成功」为什么不能当判据：生成解码器对 bye 与 {} 都会返回成功
+  // （所有字段可选，只要 IsObject() 就过）。这就是 P0-8① 的机制，留在这里
+  // 防止有人以后把判别退化成一次 DecodeInputStats 调用。
+  InputStats swallowed{};
+  CHECK(DecodeInputStats(input_json, &swallowed));  // ← 输入回显就是被这一条吞掉的
+  CHECK(DecodeInputStats(bye_json, &swallowed));
+  CHECK(DecodeInputStats("{}", &swallowed));
 }
 
 TEST(protocol_codec_input_field_by_field) {

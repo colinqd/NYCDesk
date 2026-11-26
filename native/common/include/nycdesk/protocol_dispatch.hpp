@@ -1,0 +1,64 @@
+// 会话消息（裸 JSON、无信封）的形状判别：手写、共享，紧挨生成物。
+//
+// 为什么需要这一层：会话消息线上没有 id 字段，消费方只能按「有哪些键」嗅探
+// （`session.input` 有 kind、`session.text` 有 text、`session.grant` 有 grant_id …）。
+// 一旦多个消费方各写一份判据，判据就会漂移，而漂移的代价不是一条日志难看：
+// `session.input_stats` 上线时就踩过一次——生成的解码器把所有字段都当可选
+// （schema 刻意如此，见 protocol.toml 里那条注释），只要 IsObject() 就解码成功，
+// 于是 `{}`、`session.bye`、带 kind 的 `session.input` 全被判成「全零统计」吞掉，
+// 输入回显通道整条消失。所以判别必须只有一个实现，且必须比「解码成功」更严。
+//
+// 为什么不在 protocol/codegen 里生成判别函数：那要改生成器的消息模型（给字段加
+// 「至少一个」约束），会连带重新生成 Go/Dart 两侧产物与 manifest——超出本条修复
+// 的范围，且会把「所有字段可缺省」这条刻意的兼容性约定挤出 schema。见报告建议。
+
+#ifndef NYCDESK_PROTOCOL_DISPATCH_HPP_
+#define NYCDESK_PROTOCOL_DISPATCH_HPP_
+
+#include <string_view>
+
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/json/json.hpp"
+
+namespace nycdesk {
+namespace protocol {
+
+// input_stats 专有的键：它们不出现在任何其它会话消息里，所以命中任一即可
+// 认定「这条只可能是 input_stats」。
+//
+// 为什么用「至少命中一个」而不是「applied 与 rejected 同时存在」：字段全可选是
+// 刻意的（缺字段 = 该计数未知），一个将来只发 rejected 的发送方不该被静默丢弃。
+// 反过来，多判一个键不会放宽识别边界——这些键名在本协议里没有第二处使用者。
+//
+// 为什么要显式排除 kind：`session.input` 是热路径、且判据最宽（带 kind 即输入）。
+// 把它挡在统计通道之外，才能保证「先判统计、再判输入」这个顺序永远安全。
+inline bool IsInputStatsJson(const json::Value& root) noexcept {
+  if (!root.IsObject()) {
+    return false;
+  }
+  if (root.Find("kind") != nullptr) {
+    return false;
+  }
+  return root.Find("applied") != nullptr || root.Find("dropped_stale") != nullptr ||
+         root.Find("rejected") != nullptr || root.Find("delivery_errors") != nullptr ||
+         root.Find("text_applied") != nullptr || root.Find("text_rejected") != nullptr ||
+         root.Find("release_all_count") != nullptr;
+}
+
+// 只有 wire 文本、还没解析的消费方用这个入口。
+//
+// 代价是统计消息被解析两次（判别一次 + DecodeInputStats 一次）。这个取舍是刻意的：
+// 唯一的替代品是手写一遍字段提取，那等于在生成物之外再维护一份消息结构，违反
+// 「一份协议」纪律；而统计消息在 host 侧已按 1s/20 条节流，一次多解析的绝对量可忽略。
+inline bool LooksLikeInputStats(std::string_view text) {
+  json::Value root;
+  if (!IsOk(json::Parse(text, &root))) {
+    return false;
+  }
+  return IsInputStatsJson(root);
+}
+
+}  // namespace protocol
+}  // namespace nycdesk
+
+#endif  // NYCDESK_PROTOCOL_DISPATCH_HPP_
