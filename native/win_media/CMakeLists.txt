@@ -298,13 +298,17 @@ add_test(NAME render_win COMMAND render_win_test)
 # ---------------------------------------------------------------------------
 # W2.2 本地输入采集测试（绝对轴归一化 / Raw Input 注入 / 录制回放 / 状态机）
 # ---------------------------------------------------------------------------
-# 必须在 MSVC + 真实桌面会话里跑：用例用 SendInput 注入真实事件再经 Raw Input 收回，
-# 无头 CI（Session 0）没有交互桌面，这份用例在那种环境下的失败是环境性的，不是代码问题。
+# 必须在 MSVC + 真实桌面会话里跑：用例用 SendInput 注入真实事件再经 Raw Input 收回。
+# 无头 CI（Session 0）没有交互桌面，那时用例自己探测出「无注入权限」并以 77 退出（Skipped）；
+# 确定性映射层在任何会话里照跑，所以映射回归不会因为 Skip 被漏掉。
 add_executable(local_input_test tests/local_input_test.cpp)
 target_include_directories(local_input_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(local_input_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(local_input_test PRIVATE nycdesk_win_media user32)
 add_test(NAME local_input COMMAND local_input_test)
+# 探测不到注入权限时会话（锁屏 / Session 0 / 服务 / 受管桌面）以 77 退出，ctest 记为 Skipped。
+# 这类红是环境能力缺失，不是映射实现缺陷；不加这条，CI 无交互桌面时它会稳定红、把真失败淹没。
+set_tests_properties(local_input PROPERTIES SKIP_RETURN_CODE 77)
 
 # 设备身份：生成/持久化/重载同一公钥、DPAPI 密文、损坏文件隔离、文件 DACL。
 # 必须链接 nycdesk_win_media（device_identity.cpp 在里面）而不是只编源码：

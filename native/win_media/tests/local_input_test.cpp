@@ -10,6 +10,11 @@
 //      WM_INPUT**（本机实测：WM_CREATE/WM_SIZE 都有、就是没有 msg=255）。这属于环境能力，
 //      不是代码缺陷；一旦收到**部分**事件就立即判失败（说明映射有错，而不是环境没有投递）。
 //      跳过时打印 `REAL_RAW_INPUT=SKIPPED`，证据 README 会如实记录，不算通过。
+//
+// 注入能力本身也要先探测（第 0 步）：锁屏 / Session 0 / 服务会话 / 受管桌面下，SendInput
+// 整批返回 0（本机实测 GetLastError=5 EACCES，同一二进制换个会话就好）。这是会话属性，
+// 不是映射实现的缺陷，所以探测失败时整个二进制以 77 退出，ctest 记为 **Skipped**——
+// 红的是环境，不该把真正的回归淹没在同一片红里。探测成功则第 4 层一条断言都不放宽。
 
 #include "win_internal.hpp"
 
@@ -166,6 +171,44 @@ RAWKEYBOARD MakeKeyboard(USHORT make_code, USHORT flags, USHORT vkey) {
 
 // ---- 真实投递层用的 SendInput ----
 
+// ---- 环境能力探测（注入权限，第 4 层的前置条件） ----
+// 注入权限是**会话属性**，不是被测代码的属性：锁屏、Session 0 / 服务、受管桌面，以及
+// 前台窗口完整性级别更高（UIPI）时，SendInput 整批返回 0。产品侧对这件事的判断与这里
+// 必须一致（input_win.cpp:19-21、`WinInput::Send` 里 `sent != count` 即失败）。
+//
+// 探测只发一条**零位移**的相对鼠标移动：它不改光标位置、不进任何窗口，但系统仍要过同一
+// 条注入权限检查。探测在会话开头做一次，结果决定第 4 层跑不跑——不在用例中途重试，
+// 重试到绿等于把偶发环境问题伪装成通过。
+struct InjectionProbe {
+  UINT inserted = 0;
+  DWORD last_error = ERROR_SUCCESS;
+};
+
+InjectionProbe ProbeInjection() {
+  INPUT input{};
+  input.type = INPUT_MOUSE;
+  input.mi.dwFlags = MOUSEEVENTF_MOVE;
+  // SendInput 成功时不写 GetLastError：先清零，才能把「这次被拒」和上一条调用的旧错误分开。
+  ::SetLastError(ERROR_SUCCESS);
+  InjectionProbe probe;
+  probe.inserted = ::SendInput(1, &input, static_cast<int>(sizeof(INPUT)));
+  probe.last_error = ::GetLastError();
+  return probe;
+}
+
+const char* ExplainInjectionError(DWORD error) {
+  switch (error) {
+    case ERROR_SUCCESS:
+      return "SendInput 返回 0 但未设错误：被 UIPI 静默丢弃（前台窗口完整性级别更高），"
+             "或本线程所在桌面不是当前输入桌面";
+    case ERROR_ACCESS_DENIED:
+      return "ERROR_ACCESS_DENIED(5)：本会话没有输入注入权限——无交互桌面（Session 0 / 服务会话）、"
+             "锁屏，或运行在受管/隔离桌面上";
+    default:
+      return "SendInput 返回 0：本会话的输入注入被系统拒绝，错误码见上";
+  }
+}
+
 bool SendMouseMoveRelative(int dx, int dy) {
   INPUT input{};
   input.type = INPUT_MOUSE;
@@ -310,6 +353,17 @@ int main() {
   using namespace nycdesk;
   using namespace nycdesk::media;
 
+  // 0) 环境能力探测：先确定本会话有没有注入权限，再决定第 4 层跑不跑。
+  //    探测失败只跳**投递层**，1~3、5 层照跑——映射/回放/状态机的回归在任何会话里都会红，
+  //    不会被 SKIP 吃掉。探测成功则第 4 层一个字都不放宽。
+  const InjectionProbe injection = ProbeInjection();
+  const bool can_inject = injection.inserted == 1;
+  std::printf("INJECTION_PROBE=%s inserted=%u GetLastError=%lu\n", can_inject ? "OK" : "UNAVAILABLE",
+              injection.inserted, injection.last_error);
+  if (!can_inject) {
+    std::printf("  含义：%s\n", ExplainInjectionError(injection.last_error));
+  }
+
   // 1) 绝对轴归一化（纯函数）：越界夹紧、满量程映射到 10000。
   std::printf("absolute: %u %u %u %u %u\n", NormalizeAbsoluteAxisForTest(-5), NormalizeAbsoluteAxisForTest(0),
               NormalizeAbsoluteAxisForTest(32768), NormalizeAbsoluteAxisForTest(65535),
@@ -361,7 +415,10 @@ int main() {
 
   // 4) 真实投递层（尽力而为）：SendInput → 系统 Raw Input → 采集器。
   //    收到部分事件却不是期望集合 = 映射错误，判失败；一个都没收到 = 环境不投递，打印跳过。
-  {
+  //    本会话没有注入权限时整层不执行——探测已在第 0 步给出结论，这里不重复试。
+  if (!can_inject) {
+    std::printf("REAL_RAW_INPUT=SKIPPED（第 0 步探测已确认本会话无注入权限，未执行投递层）\n");
+  } else {
     LocalInputSource* real = nullptr;
     CHECK(IsOk(CreateLocalInputSource(&real)));
     if (real != nullptr) {
@@ -384,6 +441,11 @@ int main() {
             },
             3000);
         CHECK(full);
+        // 显式打一行「这一层真的跑了」：只有探测 OK 且四条事件全回收才可能出现。
+        // 运维只看这一行就能分清 SKIP（环境没给注入权限）与 OK（断言确实执行过）。
+        if (full) {
+          std::printf("REAL_RAW_INPUT=OK（移动/滚轮/按键四条事件全部经 Raw Input 回收）\n");
+        }
         if (!full) {
           for (const LocalInputEvent& event : Snapshot(&recorder)) {
             std::printf("  seen kind=%u dx=%d dy=%d wheel=%d scan=0x%04x down=%d\n",
@@ -422,10 +484,19 @@ int main() {
     }
   }
 
-  if (g_failures == 0) {
-    std::printf("PASS: local_input\n");
-    return 0;
+  if (g_failures != 0) {
+    std::fprintf(stderr, "FAILED: %d check(s)\n", g_failures);
+    return 1;
   }
-  std::fprintf(stderr, "FAILED: %d check(s)\n", g_failures);
-  return 1;
+  if (!can_inject) {
+    // 退出码 77 由 CMakeLists 的 SKIP_RETURN_CODE 认作 Skipped：本会话没有注入权限，
+    // 第 4 层无法验证；1~3、5 层已经全过（失败会先在上面返回 1，不会被这条吃掉）。
+    std::fprintf(stderr,
+                 "SKIPPED: local_input（能力层 1~3、5 已全部通过；第 4 层真实投递需要输入注入权限，"
+                 "本会话 GetLastError=%lu —— 环境能力缺失，不是用例失败）\n",
+                 injection.last_error);
+    return 77;
+  }
+  std::printf("PASS: local_input\n");
+  return 0;
 }
