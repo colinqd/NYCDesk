@@ -151,6 +151,17 @@ abstract class DesktopNative {
   bool enableInput(bool enable);
   void releaseAllInput();
 
+  /// v1.5 鼠标锁定态的相对位移通道：native 采集 Raw Input，把鼠标位移按 dx/dy 直送
+  /// 会话（被控端按相对位移注入），键盘事件在 native 侧丢弃。
+  ///
+  /// 为什么不经 Dart 转发：Raw Input 线程 → 发送队列是一跳，绕 Dart 要多一次跨 isolate
+  /// 派发，锁定态下这份抖动直接变成手感；而且 `NycdeskInputEvent` 的指针只在回调期间
+  /// 有效，异步派发后读它就是野指针。
+  ///
+  /// 返回 false = 老 DLL 没有这条通道或采集启动失败：调用方**不要**进入锁定态
+  /// （光标没夹住却显示锁定就是安全缺口）。
+  bool forwardRelative(bool enable);
+
   /// v1.3 主控端输入注入：往常驻会话发一条输入，返回 FFI 错误码（0 = 已入队）。
   /// 与上面的 enableInput（被控端采集本机输入）方向相反，勿混用。
   int sendInput(DesktopInputEvent event);
@@ -346,6 +357,12 @@ class FfiDesktopNative implements DesktopNative {
   void releaseAllInput() {
     _ensureAlive();
     _ffi.inputReleaseAll(_instance);
+  }
+
+  @override
+  bool forwardRelative(bool enable) {
+    _ensureAlive();
+    return _ffi.inputForwardRelative(_instance, enable) == nycdeskOk;
   }
 
   @override

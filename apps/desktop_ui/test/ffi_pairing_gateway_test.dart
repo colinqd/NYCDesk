@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart';
 import 'package:nycdesk_desktop_ui/native/ffi_error_map.dart';
+import 'package:nycdesk_desktop_ui/native/relative_pointer.dart';
 import 'package:nycdesk_desktop_ui/native/texture_registrar.dart';
 import 'package:nycdesk_desktop_ui/protocol/gen/errors_gen.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/ffi_pairing_gateway.dart';
@@ -127,6 +128,16 @@ class FakeDesktopNative implements DesktopNative {
     inputReleases++;
   }
 
+  /// 锁定态直送：记录每次开关（FfiPairingGateway 只把它包成 transport）。
+  bool forwardResult = true;
+  final List<bool> forwardCalls = <bool>[];
+
+  @override
+  bool forwardRelative(bool enable) {
+    forwardCalls.add(enable);
+    return forwardResult;
+  }
+
   @override
   int sendInput(DesktopInputEvent event) {
     inputs.add(event);
@@ -218,6 +229,16 @@ const PairingRequest kRequest = PairingRequest(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('FFI 网关的锁定通道：start/stop 落到 native.forwardRelative', () {
+    final FakeDesktopNative native = FakeDesktopNative();
+    final FfiPairingGateway gateway = FfiPairingGateway(native: native);
+    final RelativePointerTransport? transport = gateway.relativePointer;
+    expect(transport, isNotNull, reason: '生产网关必须给出锁定通道，否则会话页隐藏锁定入口');
+    expect(transport!.start(), isTrue);
+    transport.stop();
+    expect(native.forwardCalls, <bool>[true, false]);
+  });
 
   test('FFI 错误码映射到生成物 wire 值', () {
     expect(wireForFfiError(nycdeskErrTimeout), ProtocolErrorCode.timeout.wire);

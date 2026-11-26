@@ -44,7 +44,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.4.0";
+constexpr char kVersionString[] = "1.5.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -104,6 +104,10 @@ struct State {
   std::condition_variable session_done;
 
   LocalInputSource* input{nullptr};
+  // v1.5 锁定态：Raw Input 的鼠标位移直送会话（不经过 Dart），键盘在 sink 里丢弃。
+  std::atomic<bool> forward_relative{false};
+  // 采集是否是本模式启动的：只有本模式启动的才由本模式停，否则会把调用方自己的采集掐掉。
+  bool forward_relative_started_input{false};
   // v1.3 主控端输入注入：仅常驻会话挂载，与会话线程共享同一队列。
   std::shared_ptr<nycdesk::session::InputInjector> injector{nullptr};
   // 共享所有权：会话线程的帧回调会复制一份 renderer，texture_release 之后仍能
@@ -210,9 +214,54 @@ bool ValidHost(const char* host) noexcept {
   return host != nullptr && host[0] != '\0' && std::strlen(host) < kEndpointHostCapacity;
 }
 
+// 锁定态的直送：把 Raw Input 的位移原样变成 session.input 推给发送队列，其余一律丢弃。
+// 调用方在 forward_relative 打开时不再把事件交给 Dart 回调 —— 同一事件走两条通道
+// 就是双份输入，而这正是锁定态最容易出的故障。
+void ForwardRelative(State* state, const LocalInputEvent& event) noexcept {
+  using nycdesk::protocol::InputKind;
+  switch (event.kind) {
+    case InputKind::MouseMove: {
+      if (event.dx == 0 && event.dy == 0) {
+        return;  // 没有位移就没有可送的东西（Raw Input 会报零位移帧）
+      }
+      std::shared_ptr<nycdesk::session::InputInjector> injector;
+      {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->session_running.load() || state->injector == nullptr) {
+          return;  // 没有会话：丢掉比堆队列好，锁定态本来就是秒级操作
+        }
+        injector = state->injector;
+      }
+      nycdesk::protocol::Input input{};
+      input.kind = InputKind::MouseMove;
+      input.dx = event.dx;
+      input.dy = event.dy;
+      // x_norm/y_norm 留 0：dx/dy 非 0 时被控端按相对位移处理（input_pipeline.cpp:234），
+      // 带上归一坐标反而会让人误以为这是绝对定位事件。
+      injector->Push(std::move(input));
+      return;
+    }
+    case InputKind::MouseButton:
+    case InputKind::MouseWheel:
+      // 按键与滚轮继续走 Flutter 指针路径：锁定态下光标被夹在视频区内，Flutter 的
+      // 指针事件照样给出点击/滚轮；Raw Input 这边再送就是双份。
+      return;
+    default:
+      // 键盘（Key / ReleaseAll）：一律丢弃。键盘走 KeyboardForwarder（修饰键跟踪、
+      // 失焦补 up、R-05 长按补发），sink 再送一遍就是双份按键。
+      return;
+  }
+}
+
 void InputSink(void* ctx, const LocalInputEvent& event) noexcept {
   auto* state = static_cast<State*>(ctx);
   if (state == nullptr) {
+    return;
+  }
+  if (state->forward_relative.load()) {
+    // 锁定态下 sink 的事件全部由直送路径消费（移动直送、其余有意丢弃）：
+    // 再走 Dart 回调就是同一事件两条通道。
+    ForwardRelative(state, event);
     return;
   }
   NycdeskInputCallback callback = nullptr;
@@ -1030,6 +1079,63 @@ int32_t nycdesk_input_enable(NycdeskInstance* instance, int32_t enable) {
     {
       std::lock_guard<std::mutex> lock(instance->state->mutex);
       instance->state->input = source;
+    }
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_input_forward_relative(NycdeskInstance* instance, int32_t enable) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    State* state = instance->state.get();
+    if (enable == 0) {
+      // 先关直送再停采集：反过来的话，Stop 之前最后几帧还会被直送出去。
+      state->forward_relative.store(false);
+      bool stop_input = false;
+      {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->forward_relative_started_input) {
+          state->forward_relative_started_input = false;
+          stop_input = true;
+        }
+      }
+      // Stop 会经 sink 回调，必须在锁外调用（回调要同一把锁）。
+      if (stop_input) {
+        ReleaseInput(state);
+      }
+      return NYCDESK_OK;
+    }
+    // 先置标志再启动采集：Start 之后采集线程可能立刻回调，标志晚置会丢掉头几个位移。
+    state->forward_relative.store(true);
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      if (state->input != nullptr) {
+        // 已有采集（调用方自己 enable 过）：只打开直送，不接管它的生命周期。
+        return NYCDESK_OK;
+      }
+    }
+    LocalInputSource* source = nullptr;
+    const Status created = nycdesk::media::CreateLocalInputSource(&source);
+    if (!nycdesk::IsOk(created) || source == nullptr) {
+      state->forward_relative.store(false);
+      SetError(instance->state, ToFfi(created), "本地输入采集启动失败");
+      return ToFfi(created);
+    }
+    const Status started = source->Start(&InputSink, state);
+    if (!nycdesk::IsOk(started)) {
+      delete source;
+      state->forward_relative.store(false);
+      SetError(instance->state, ToFfi(started), "本地输入采集启动失败");
+      return ToFfi(started);
+    }
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->input = source;
+      state->forward_relative_started_input = true;
     }
     return NYCDESK_OK;
   } catch (...) {

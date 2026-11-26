@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
+import '../../native/relative_pointer.dart';
 
 /// 会话摘要。
 ///
@@ -180,6 +181,12 @@ abstract class PairingGateway {
   /// 与 [sendInput] 是两条不同通道：按键走扫描码（受远端布局约束，打不出中文），
   /// 文本走 Unicode 注入。输入法必须用这一条。
   int sendText(String text, {int replaceLen = 0}) => nycdeskErrUnsupported;
+
+  /// 鼠标锁定态的相对位移通道（FFI v1.5）。
+  ///
+  /// null = 当前网关没有原生后端（预览/测试）或 DLL 太老：会话页据此**隐藏**锁定入口，
+  /// 而不是给一个按下去只会失败的按钮。
+  RelativePointerTransport? get relativePointer => null;
 }
 
 /// 生产默认：原生配对后端尚未接入。

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 import '../../native/ffi_error_map.dart';
+import '../../native/relative_pointer.dart';
 import '../../native/texture_registrar.dart';
 import 'pairing_gateway.dart';
 
@@ -60,6 +61,9 @@ class FfiPairingGateway implements PairingGateway {
 
   @override
   ValueListenable<SessionLiveState> get liveState => _live;
+
+  @override
+  RelativePointerTransport? get relativePointer => NativeRelativePointer(native);
 
   /// 已知的真实帧尺寸；null = 还没收到帧。与纹理尺寸分开记：两者的差值就必须触发重建。
   int? _frameWidth;

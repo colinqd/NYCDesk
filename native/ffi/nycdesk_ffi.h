@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 4
+#define NYCDESK_FFI_VERSION_MINOR 5
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x00010004
+#define NYCDESK_FFI_ABI 0x00010005
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -227,6 +227,16 @@ NYCDESK_FFI_API int32_t nycdesk_input_enable(NycdeskInstance* instance, int32_t 
 /* 抬起本端按下的全部键；幂等。 */
 NYCDESK_FFI_API void nycdesk_input_release_all(NycdeskInstance* instance);
 NYCDESK_FFI_API int32_t nycdesk_input_capturing(NycdeskInstance* instance);
+
+/* v1.5 锁定态相对位移直送。enable=1：启动 Raw Input 采集，并把鼠标移动按 dx/dy 直送
+   会话（kind=MouseMove；dx/dy 非 0 → 被控端按相对位移注入，见 docs/contracts.md §4.2）。
+   为什么不经 Dart：Raw Input 线程 → 发送队列是一跳，绕 Dart 要多一次跨 isolate 派发，
+   锁定态下这份抖动直接变成手感。enable=0：关直送（幂等）。
+   本模式下 sink 收到的键盘事件**一律丢弃** —— 键盘仍走 Flutter 的转发路径（修饰键跟踪、
+   失焦补 up、长按补发），两条通道都发就是双份按键。
+   已有采集（调用方自己 enable 过）时只打开直送，不接管其生命周期。
+   老 DLL 没有这条导出 → Dart 侧按 LookupError 降级为「不支持锁定」。 */
+NYCDESK_FFI_API int32_t nycdesk_input_forward_relative(NycdeskInstance* instance, int32_t enable);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -8,6 +8,7 @@
 
 #include "win32_window.h"
 
+class CursorClipBridge;
 class NativeTextureBridge;
 
 // A window that does nothing but host a Flutter view.

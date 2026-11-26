@@ -17,7 +17,7 @@ import 'package:ffi/ffi.dart';
 /// ABI 主版本；Dart 侧只比较 major。
 const int kNycdeskFfiVersionMajor = 1;
 // v1.4：FRAME_READY 携带真实帧宽高 + FRAME_FAILED + nycdesk_frame_status；只比较 major。
-const int kNycdeskFfiAbi = 0x00010004;
+const int kNycdeskFfiAbi = 0x00010005;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -283,6 +283,8 @@ class NycdeskFfi {
   late final _Int32InstanceInt32Dart _inputEnable;
   late final _VoidInstanceDart _inputReleaseAll;
   late final _Int32InstanceDart _inputCapturing;
+  // v1.5 新增；缺失时降级为 unsupported（老 DLL 没有锁定态的位移直送）。
+  _Int32InstanceInt32Dart? _inputForwardRelative;
 
   void _bind() {
     _abiVersion = _library.lookupFunction<_Int32VoidNative, _Int32VoidDart>(
@@ -391,6 +393,13 @@ class NycdeskFfi {
     _inputCapturing = _library
         .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
             'nycdesk_input_capturing');
+    try {
+      _inputForwardRelative = _library
+          .lookupFunction<_Int32InstanceInt32Native, _Int32InstanceInt32Dart>(
+              'nycdesk_input_forward_relative');
+    } on Object {
+      _inputForwardRelative = null;
+    }
   }
 
   /// DLL 的 ABI 版本；major 不匹配时必须拒绝使用。
@@ -578,6 +587,12 @@ class NycdeskFfi {
       _inputEnable(instance, enable ? 1 : 0);
   void inputReleaseAll(Pointer<Void> instance) => _inputReleaseAll(instance);
   int inputCapturing(Pointer<Void> instance) => _inputCapturing(instance);
+
+  /// v1.5 锁定态：Raw Input 的鼠标位移直送会话（键盘在 native 侧丢弃）。
+  /// 老 DLL 没有这条导出 → `nycdeskErrUnsupported`，调用方据此禁用锁定。
+  int inputForwardRelative(Pointer<Void> instance, bool enable) =>
+      _inputForwardRelative?.call(instance, enable ? 1 : 0) ??
+      nycdeskErrUnsupported;
 
   /// 把 payload 按 UTF-8 解码（只在同步回调里调用）。
   static String decodePayload(Pointer<Uint8> payload, int length) {
