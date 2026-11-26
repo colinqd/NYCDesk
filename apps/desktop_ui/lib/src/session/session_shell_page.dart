@@ -323,6 +323,7 @@ class _SessionShellPageState extends State<SessionShellPage>
                   onInput: inputEnabled ? onInput : null,
                   mouseLockEnabled: inputEnabled && _mouseLock != null,
                   mouseLocked: _mouseLocked,
+                  remoteCursorBaked: live?.remoteCursorBaked ?? false,
                   onToggleMouseLock: _toggleMouseLock,
                   onSurfaceRect: _onSurfaceRect,
                 ),
@@ -682,6 +683,7 @@ class SessionVideoDock extends StatefulWidget {
     this.onInput,
     this.mouseLockEnabled = false,
     this.mouseLocked = false,
+    this.remoteCursorBaked = false,
     this.onToggleMouseLock,
     this.onSurfaceRect,
   });
@@ -702,8 +704,12 @@ class SessionVideoDock extends StatefulWidget {
   /// 是否显示「锁定鼠标」入口（有原生夹取通道 + 会话可交互时才显示）。
   final bool mouseLockEnabled;
 
-  /// 当前是否处于锁定态：锁定态隐藏本地光标、停止发绝对位移。
+  /// 当前是否处于锁定态：锁定态停止发绝对位移。
   final bool mouseLocked;
+
+  /// 被控端采集是否把光标画进了帧（schema_rev 7）。只有 true 才允许隐藏本地光标：
+  /// 藏了而画面里没有光标，用户一个光标都看不见（M4 的安全前提）。
+  final bool remoteCursorBaked;
 
   final VoidCallback? onToggleMouseLock;
 
@@ -884,6 +890,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                           zoom: geometry.zoomFactor,
                           canPan: geometry.overflows,
                           locked: widget.mouseLocked,
+                          hideCursor: widget.mouseLocked && widget.remoteCursorBaked,
                           onInput: emit,
                           onZoom: (Offset at, double nextZoom) =>
                               _zoomAt(geometry, at, nextZoom),
@@ -943,6 +950,12 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                     const Text(
                       '中键拖动平移',
                       key: Key('sessionViewPanHint'),
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                  if (widget.mouseLockEnabled && widget.mouseLocked && !widget.remoteCursorBaked)
+                    const Text(
+                      '被控端未把光标画入画面：本地光标保持可见',
+                      key: Key('sessionMouseLockNoCursor'),
                       style: TextStyle(color: Colors.white70, fontSize: 12),
                     ),
                   if (widget.mouseLockEnabled)
@@ -1107,6 +1120,7 @@ class _RemoteSurfaceInput extends StatefulWidget {
     required this.onZoom,
     required this.onPan,
     this.locked = false,
+    this.hideCursor = false,
   });
 
   final LetterboxFit fit;
@@ -1127,6 +1141,10 @@ class _RemoteSurfaceInput extends StatefulWidget {
   /// 而 Raw Input 仍报真实增量 —— 两条通道同时存在时，远端会看到「一边按绝对坐标
   /// 被拽回、一边按增量往前跑」的抖动。按键与滚轮仍走这里：它们没有坐标语义。
   final bool locked;
+
+  /// 是否隐藏本地光标。只有「锁定 + 被控端确实把光标画进画面」才为 true：
+  /// 画面里没有光标时藏掉本地的，等于让用户在盲操作。
+  final bool hideCursor;
 
   @override
   State<_RemoteSurfaceInput> createState() => _RemoteSurfaceInputState();
@@ -1226,8 +1244,9 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
   @override
   Widget build(BuildContext context) {
     return MouseRegion(
-      // 锁定态隐藏本地光标：屏幕上还留着一个指针，用户会以为那就是远端光标位置。
-      cursor: widget.locked ? SystemMouseCursors.none : SystemMouseCursors.precise,
+      // 锁定态且画面里确实有光标时才隐藏本地光标：屏幕上再留一个指针，用户会以为
+      // 那就是远端光标位置；而画面里没有光标时又藏掉本地的，用户会一个光标都看不见。
+      cursor: widget.hideCursor ? SystemMouseCursors.none : SystemMouseCursors.precise,
       child: Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: _onDown,

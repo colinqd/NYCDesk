@@ -122,6 +122,7 @@ Stage A **只占位不实现**：本机无 MSVC/Windows SDK、无服务调试环
 | 相对位移来源 | Raw Input 的 `llLastX/llLastY`（`WM_INPUT`）→ FFI `nycdesk_input_forward_relative` 直送 `session.input` | 夹取只约束光标位置，不改变 Raw Input 的增量；直送不经过 Dart（`NycdeskInputEvent` 指针只在回调期间有效） |
 | 失败语义 | 夹取被系统拒绝（切桌面/UAC/无前台窗口）→ 返回 false，UI **不进入**锁定态 | 「显示已锁定、光标却能跑出窗口」比不锁更危险 |
 | 必须清除的路径 | Esc、解锁按钮、组件 dispose、会话结束、应用失焦（生命周期回调）、前台看门狗（500ms）、窗口失焦 `WM_ACTIVATE`、窗口销毁、进程退出 | Win32 不会在失焦/切桌面时自动解除夹取；漏一次用户就看见「鼠标被关在矩形里」 |
+| 藏不藏本地光标 | **只当被控端真的把光标画进了帧才藏**（`session.start.cursor_baked` → `CaptureBackend::cursor_baked()` → `NycdeskFrameStatus.cursor_baked`，schema_rev 7） | 画面里没有光标时把本地的藏掉，用户一个光标都看不见——这是 `M4` 的安全前提，不是体验问题。WGC 设了 `IsCursorCaptureEnabled` 才是 true；DXGI/GDI 恒 false；老对端不发 = false = 不藏（失败安全） |
 
 另外三条实现约定：
 
@@ -158,7 +159,7 @@ Stage C 真机实现暴露了两个缺口。两者都**不阻塞 P0**（有可�
 | 1 | **required 结构体字段**必须真实存在 | `contract_check.py::check_required_struct_fields` | 1 个（`signaling.lookup_reply.device`） | 生成物校验路径 ≥1 端引用 **且** `tests/contract/fixtures/<msg>.json` 含该 wire 名 | 生成物三端都不引用，或 fixture 缺该键 | `required_missing.json` |
 | 2 | **绝对重复 token**（防「加代码稀释分母」） | `dupcheck.py`（`[dup] abs_cap`） | 5649 / 390926（ratio 1.45%） | `abs_cap = max(5700, round(0.015 × 当次总 token))`，当前 5864 | `dup_tokens > abs_cap` | `dup_block_a/b.cpp`、`dup_cap_proportional_*` |
 | 3 | **日志泄漏**（敏感标识符不得进日志） | `secret_leak_check.py`（`[secret]`） | 298 文件 / 0 泄漏 | 0 泄漏 | 同一日志语句出现 `pairing/proof/psk/password/token/secret/pin` 标识符 | `secret_in_log.cpp` |
-| 4 | **schema_rev 上限** | `contract_check.py::check_schema_rev_cap`（`[contract].schema_rev_max`） | `schema_rev = 6` | `schema_rev_max = 6` | `schema_rev > 6`（或 `--schema-rev` 传入超限值） | `--schema-rev 7` 直接判红 |
+| 4 | **schema_rev 上限** | `contract_check.py::check_schema_rev_cap`（`[contract].schema_rev_max`） | `schema_rev = 7` | `schema_rev_max = 7` | `schema_rev > 7`（或 `--schema-rev` 传入超限值） | `--schema-rev 8` 直接判红 |
 | 5 | **v2 字段防偷跑** | `contract_check.py::check_v2_guard`（`V2_FIELD_MIN_SCHEMA_REV`） | 仅 `scancode_extended_bit`（rev≥2 已冻结） | 登记字段的最低 rev | 字段出现但 `schema_rev` 低于登记值 | `v2_field_early.hpp` |
 
 ### 6.1 required 的语义边界（为什么只断言「≥1 端 + fixture」）

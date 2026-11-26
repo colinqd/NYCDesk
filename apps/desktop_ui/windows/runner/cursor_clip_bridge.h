@@ -17,6 +17,13 @@
 // of this process, or take the foreground window) -- is a security hole in a remote
 // takeover scenario: guessing wrong clips the cursor into another app.
 //
+// OWNERSHIP (decision by the Captain, 2026-11-26): this bridge is the ONE AND ONLY
+// owner of cursor clipping. Do not add a second ClipCursor path to the FFI DLL "for
+// convenience" -- two implementations of the same OS-level state means a missed
+// release cannot be traced to the code path that caused it, and the runner already
+// owns every lifecycle event (move/resize/DPI/focus/destroy) that must re-apply or
+// clear the clip.
+//
 // Three rules, each one a real "my mouse is broken now" incident:
 //   1. The rectangle comes from the caller (physical client pixels). This class never
 //      parses the window and never guesses a region.

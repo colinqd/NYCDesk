@@ -115,6 +115,7 @@ class SessionLiveState {
     this.remoteWidth,
     this.remoteHeight,
     this.frameError,
+    this.remoteCursorBaked = false,
   });
 
   /// 当前的引擎纹理 id（resize 后重新注册会变）；null 表示沿用配对时的值。
@@ -127,18 +128,26 @@ class SessionLiveState {
   /// 帧级失败原因文案；null 表示画面正常（或还没收到失败）。
   final String? frameError;
 
+  /// 被控端采集是否把**光标**画进了帧（schema_rev 7）。锁定态据此决定藏不藏本地光标：
+  /// 藏了而画面里又没有光标，用户一个光标都看不见。
+  ///
+  /// 默认 false = 未上报/不画；宁可多一个本地光标，也不能让用户失去唯一的视觉反馈。
+  final bool remoteCursorBaked;
+
   SessionLiveState copyWith({
     int? textureId,
     int? remoteWidth,
     int? remoteHeight,
     String? frameError,
     bool clearFrameError = false,
+    bool? remoteCursorBaked,
   }) {
     return SessionLiveState(
       textureId: textureId ?? this.textureId,
       remoteWidth: remoteWidth ?? this.remoteWidth,
       remoteHeight: remoteHeight ?? this.remoteHeight,
       frameError: clearFrameError ? null : (frameError ?? this.frameError),
+      remoteCursorBaked: remoteCursorBaked ?? this.remoteCursorBaked,
     );
   }
 }

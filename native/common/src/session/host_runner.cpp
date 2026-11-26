@@ -253,8 +253,11 @@ Status RunHost(const HostConfig& config) {
   // 免得「认证没过但键鼠已经能动」这种最坏情况出现。
   if (!config.require_code.empty()) {
     std::string peer_device;
-    const SrpOutcome outcome =
-        RunHostHandshake(*channel, clock, config.require_code, kSrpTimeoutMs, &peer_device);
+    // schema_rev 7：把采集后端「是否画光标」随 START 上报。capture 为空（视频降级）
+    // 时按 false 报，主控端据此不会在锁定态把本地光标藏掉。
+    const SrpOutcome outcome = RunHostHandshake(*channel, clock, config.require_code, kSrpTimeoutMs,
+                                                &peer_device,
+                                                capture != nullptr && capture->cursor_baked());
     if (outcome != SrpOutcome::Ok) {
       return FailHandshake(*channel, outcome, "host", event_sink);
     }

@@ -211,7 +211,7 @@ class WgcCapture final : public CaptureBackend {
 
   // 光标是否真的被合进了画面（WGC 的 IsCursorCaptureEnabled 生效才算 true）。
   // 上层据此决定本地是否要再叠一个光标，报告里也必须如实写 —— 猜 true 会导致双光标。
-  bool cursor_baked() const noexcept { return cursor_baked_; }
+  bool cursor_baked() const noexcept override { return cursor_baked_; }
   // 捕获是否被要求带黄色边框（Win11 上取消边框需要用户授权，失败时如实降级）。
   bool border_required() const noexcept { return border_required_; }
 

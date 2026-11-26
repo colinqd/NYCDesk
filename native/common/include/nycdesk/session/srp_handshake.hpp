@@ -64,6 +64,10 @@ class SrpHostHandshake {
   Status OnClientHello(const protocol::Hello& hello, protocol::AuthChallenge* challenge, bool* replayed);
   // 成功且 auth_ok=true 时填充 start（含 proof_m2）；auth_ok=false 表示配对码不匹配。
   Status OnAuthResponse(const protocol::AuthResponse& response, protocol::Start* start, bool* auth_ok);
+  // schema_rev 7：把「本端采集是否画了光标」写进 Start 上报给主控端。
+  // 由 host_runner 在 Init 之后填（它会问 CaptureBackend::cursor_baked()）；
+  // 不填 = false = 「不画/不确定」，主控端据此不隐藏本地光标（失败安全）。
+  void SetCursorBaked(bool baked) noexcept { cursor_baked_ = baked; }
 
  private:
   std::string code_;
@@ -76,6 +80,7 @@ class SrpHostHandshake {
   std::uint64_t client_nonce_{0};
   std::vector<std::uint8_t> client_nonce_bytes_;
   bool hello_seen_{false};
+  bool cursor_baked_{false};
 };
 
 // 主控端（客户端）状态机：Begin 出 hello（含 A/nonce）；OnAuthChallenge 校验 B 并算 M1；
@@ -104,7 +109,8 @@ class SrpClientHandshake {
 // 在已建立的通道上跑一遍四次握手；成功时输出对端 device_id（可空）。
 // 失败时（AuthFailed 等）由调用方打印 srp_failed/AUTH_FAILED，不在本层打日志。
 SrpOutcome RunHostHandshake(transport::Channel& channel, Clock& clock, std::string_view code,
-                            std::uint32_t timeout_ms, std::string* client_device_id);
+                            std::uint32_t timeout_ms, std::string* client_device_id,
+                            bool cursor_baked = false);
 
 // 主控端：等通道 Open → hello → 挑战 → M1 → 验 M2。成功后通道可直接进入业务消息。
 SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::string_view code,

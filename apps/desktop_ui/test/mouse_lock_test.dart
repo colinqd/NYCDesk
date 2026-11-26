@@ -197,7 +197,8 @@ void main() {
   group('会话页锁定交互', () {
     testWidgets('点锁定：夹取矩形按 devicePixelRatio 转成物理像素',
         (WidgetTester tester) async {
-      final PageFixture page = await pumpSessionPage(tester, dpr: 2.0);
+      final PageFixture page =
+          await pumpSessionPage(tester, dpr: 2.0, remoteCursorBaked: true);
 
       await tester.tap(find.byKey(const Key('sessionMouseLock')));
       await tester.pump();
@@ -234,6 +235,27 @@ void main() {
         reason: '锁定态发绝对位移会和相对增量互相拉扯',
       );
       await gesture.removePointer();
+
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('被控端没把光标画进画面时不隐藏本地光标（否则用户一个光标都看不见）',
+        (WidgetTester tester) async {
+      final PageFixture page = await pumpSessionPage(tester);
+      await tester.tap(find.byKey(const Key('sessionMouseLock')));
+      await tester.pump();
+      expect(page.clip.lastRect, isNotNull, reason: '锁定本身仍然生效（夹取 + 相对位移）');
+
+      final MouseRegion region = tester.widget<MouseRegion>(
+        find.descendant(
+          of: find.byKey(const Key('sessionVideoSurface')),
+          matching: find.byType(MouseRegion),
+        ),
+      );
+      expect(region.cursor, SystemMouseCursors.precise,
+          reason: '画面里没有光标时藏掉本地的等于盲操作');
+      expect(find.byKey(const Key('sessionMouseLockNoCursor')), findsOneWidget,
+          reason: '界面要说清为什么本地光标还在');
 
       await tester.pumpWidget(const SizedBox());
     });
@@ -299,7 +321,10 @@ void main() {
 
 /// 会话页 fixture：五条交互用例共用一套搭建，避免每处复制 25 行。
 class PageFixture {
-  PageFixture(this.clip, this.transport, this.events);
+  PageFixture(this.clip, this.transport, this.events, {this.remoteCursorBaked = false});
+
+  /// 被控端是否把光标画进了画面（schema_rev 7）：决定锁定态藏不藏本地光标。
+  final bool remoteCursorBaked;
 
   final FakeCursorClip clip;
   final FakeTransport transport;
@@ -318,6 +343,9 @@ class PageFixture {
               : null,
           cursorClip: withNative ? clip : null,
           relativePointer: withNative ? transport : null,
+          live: remoteCursorBaked
+              ? const SessionLiveState(remoteCursorBaked: true)
+              : null,
         ),
       );
 }
@@ -326,12 +354,13 @@ Future<PageFixture> pumpSessionPage(
   WidgetTester tester, {
   bool withNative = true,
   double dpr = 1.0,
+  bool remoteCursorBaked = false,
 }) async {
   tester.view.devicePixelRatio = dpr;
   tester.view.physicalSize = const Size(1280, 1600);
   addTearDown(tester.view.reset);
-  final PageFixture page =
-      PageFixture(FakeCursorClip(), FakeTransport(), <DesktopInputEvent>[]);
+  final PageFixture page = PageFixture(FakeCursorClip(), FakeTransport(),
+      <DesktopInputEvent>[], remoteCursorBaked: remoteCursorBaked);
   await tester.pumpWidget(page.build(withNative: withNative));
   await tester.pump();
   return page;

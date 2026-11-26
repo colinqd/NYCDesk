@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -44,7 +45,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.5.0";
+constexpr char kVersionString[] = "1.6.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -125,6 +126,9 @@ struct State {
   std::uint32_t texture_width{0};
   std::uint32_t texture_height{0};
   int32_t frame_failure_reason{NYCDESK_FRAME_REASON_NONE};
+  // schema_rev 7（M6）：对端 START 报的「采集是否画了光标」。桌面壳据此决定锁定态
+  // 藏不藏本地光标；没收到 START（无码主机/老对端）保持 0 = 不画 = 不藏（失败安全）。
+  int32_t remote_cursor_baked{0};
   std::array<std::uint8_t, 8> frame_ready_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
   std::array<std::uint8_t, 12> frame_failed_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
 };
@@ -440,6 +444,15 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     }
   };
 
+  config.on_session_start = [weak_state](const nycdesk::protocol::Start& start) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(owner->mutex);
+    owner->remote_cursor_baked = start.cursor_baked ? 1 : 0;
+  };
+
   const std::shared_ptr<State> shared = state;
   try {
     std::thread worker([shared, config, persistent]() {
@@ -722,7 +735,14 @@ int32_t nycdesk_frame_status(NycdeskInstance* instance, NycdeskFrameStatus* out)
   if (instance == nullptr || out == nullptr) {
     return NYCDESK_ERR_INVALID_ARGUMENT;
   }
-  if (out->struct_size != sizeof(NycdeskFrameStatus)) {
+  // 结构体只在末尾追加字段（docs §1 规则 4）：调用方报自己的 size，旧调用方拿不到
+  // 新增字段，但**不会**因为 DLL 变新而直接失败。
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize =
+      offsetof(NycdeskFrameStatus, texture_height) + sizeof(std::uint32_t);
+  constexpr std::size_t kCursorBakedEnd =
+      offsetof(NycdeskFrameStatus, cursor_baked) + sizeof(std::int32_t);
+  if (reported < kBaseSize) {
     return NYCDESK_ERR_INVALID_ARGUMENT;
   }
   std::lock_guard<std::mutex> lock(instance->state->mutex);
@@ -731,6 +751,9 @@ int32_t nycdesk_frame_status(NycdeskInstance* instance, NycdeskFrameStatus* out)
   out->frame_height = instance->state->frame_height;
   out->texture_width = instance->state->texture_width;
   out->texture_height = instance->state->texture_height;
+  if (reported >= kCursorBakedEnd) {
+    out->cursor_baked = instance->state->remote_cursor_baked;
+  }
   return NYCDESK_OK;
 }
 

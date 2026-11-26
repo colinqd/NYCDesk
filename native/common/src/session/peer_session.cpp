@@ -81,6 +81,13 @@ Status PeerSession::Start(const protocol::Start& start) {
   roles_ = start.roles;
   active_direction_ = start.active_direction;
   phase_ = SessionPhase::Active;
+  if (start_handler_) {
+    // 回调在会话线程：与 InputStatsHandler 同一条纪律，回调内不得阻塞。
+    try {
+      start_handler_(start);
+    } catch (...) {
+    }
+  }
   return Status::Ok;
 }
 

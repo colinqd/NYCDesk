@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 5
+#define NYCDESK_FFI_VERSION_MINOR 6
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x00010005
+#define NYCDESK_FFI_ABI 0x00010006
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -79,6 +79,9 @@ typedef struct NycdeskFrameStatus {
   uint32_t frame_height;
   uint32_t texture_width;  /* 当前共享纹理尺寸（texture_create/resize 的入参） */
   uint32_t texture_height;
+  /* v1.6（schema_rev 7 / M6）：被控端采集是否把光标画进了帧（1=画了，0=没画/未知）。
+     只写调用方 struct_size 覆盖到的字段：老调用方传旧 size 时这一项不会被写。 */
+  int32_t cursor_baked;
 } NycdeskFrameStatus;
 
 /* ------------------------------------------------------------------------- */

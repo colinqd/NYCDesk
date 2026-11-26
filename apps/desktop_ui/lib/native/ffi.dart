@@ -115,6 +115,11 @@ final class NycdeskFrameStatus extends Struct {
 
   @Uint32()
   external int textureHeight;
+
+  /// v1.6（schema_rev 7）：被控端采集是否把光标画进了帧。老 DLL 不会写这一项，
+  /// 读到的是 0 —— 与「没画/未知」同一个语义，桌面壳据此不隐藏本地光标（失败安全）。
+  @Int32()
+  external int cursorBaked;
 }
 
 typedef _FrameStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskFrameStatus>);
@@ -219,6 +224,7 @@ class FrameStatusSnapshot {
     required this.frameHeight,
     required this.textureWidth,
     required this.textureHeight,
+    this.cursorBaked = 0,
   });
 
   /// 0 = 无失败；其余见 nycdeskFrameReason*。
@@ -231,6 +237,12 @@ class FrameStatusSnapshot {
   /// 当前共享纹理尺寸（texture_create/resize 的入参）。
   final int textureWidth;
   final int textureHeight;
+
+  /// 被控端采集是否把光标画进了帧（1=画了）。锁定态靠它决定藏不藏本地光标：
+  /// 藏了而画面里又没有光标，用户一个光标都看不见。
+  final int cursorBaked;
+
+  bool get remoteCursorBaked => cursorBaked != 0;
 }
 
 /// 一层 Dart 类，方法名与 C 函数一一对应（去掉 `nycdesk_` 前缀）。
@@ -544,6 +556,7 @@ class NycdeskFfi {
         frameHeight: out.ref.frameHeight,
         textureWidth: out.ref.textureWidth,
         textureHeight: out.ref.textureHeight,
+        cursorBaked: out.ref.cursorBaked,
       );
     });
   }

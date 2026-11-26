@@ -210,6 +210,12 @@ class FfiPairingGateway implements PairingGateway {
     if (_live.value.frameError != null) {
       _live.value = _live.value.copyWith(clearFrameError: true);
     }
+    // schema_rev 7：被控端采集是否把光标画进了帧。每帧读一次快照（一次 FFI 调用，
+    // 与下面的尺寸判断无关），变化才通知 —— 锁定态靠它决定藏不藏本地光标。
+    final bool baked = native.frameStatus?.remoteCursorBaked ?? false;
+    if (baked != _live.value.remoteCursorBaked) {
+      _live.value = _live.value.copyWith(remoteCursorBaked: baked);
+    }
     if (frame.width == _frameWidth && frame.height == _frameHeight) {
       return;
     }

@@ -205,6 +205,15 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       }
     });
   }
+  // 对端 START 转给上层（schema_rev 7 / M6）：桌面壳据此决定锁定态藏不藏本地光标。
+  if (config.on_session_start) {
+    session.SetStartHandler([&config](const protocol::Start& start) {
+      try {
+        config.on_session_start(start);
+      } catch (...) {
+      }
+    });
+  }
   std::vector<std::uint8_t> incoming;  // 仅用于退出前的 Bye drain
   const media::VideoRecvStats empty_rx_stats{};
   const auto rx_stats = [&session, &empty_rx_stats]() -> const media::VideoRecvStats& {

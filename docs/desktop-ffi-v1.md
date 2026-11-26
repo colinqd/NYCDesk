@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 5`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010005` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 6`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010006` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,7 +30,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.5 = `"1.5.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.6 = `"1.6.0"`），
    只用于显示，不参与比较。
 
 ---
@@ -381,6 +381,7 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | 真实帧来源（v1.2 已接线并实证） | **已接通** | `native/common` 的 `ClientConfig::on_decoded_frame` 在 `drain_decoded` 取到 NV12 帧后回调；FFI `StartClientSession` 注入 lambda，复用 decoder 的 `size/width/height/stride/format/pts_us` 把帧 `Present` 到 `state->renderer`（`shared_ptr` + 实例锁保护生命周期，renderer 为 null 时静默跳过）。CLI 调用方不设置回调时行为完全不变。**交互式桌面截图已证明 stimulus 图案真正上屏**（gradient + 红绿蓝色块 + "NYC" 字样，见 g4-a 画面验证），不再仅是"已接线"。模拟帧源只用于测试，**禁止**当成真实远端画面。 |
 | `listen` 的控制注入 | **DEFERRED** | `allow_control != 0` 返回 `NYCDESK_ERR_UNSUPPORTED`；平台注入后端未注入到 `HostConfig.input`。解锁：在 FFI 里构造 `media::InputBackend`（需平台工厂）。 |
 | 逐帧 `Present` 跨 FFI | **不做** | 帧不进 Dart；由原生会话线程直接写渲染器。 |
+| 远端是否把光标画进帧（M6） | **v1.6 提供** | blob 在 `NycdeskFrameStatus.cursor_baked`（末尾追加字段，老调用方传旧 `struct_size` 时不会写）。数据源是被控端 `session.start.cursor_baked`（schema_rev 7）→ `CaptureBackend::cursor_baked()`（WGC 设了 `IsCursorCaptureEnabled` 才 true，DXGI/GDI 恒 false）。缺省 0 = 不画/未知：桌面壳据此**不隐藏**本地光标（失败安全）。 |
 | 鼠标锁定（`ClipCursor`） | **v1.5 提供（在 runner，不在 FFI）** | 屏幕矩形需要窗口在屏幕上的原点，只有 runner 持有 HWND，所以夹取走 `nycdesk/cursor_clip` 通道（`windows/runner/CursorClipBridge`）：Dart 给客户端物理像素矩形，runner 做 `ClientToScreen` + `ClipCursor`，并负责窗口移动（`WM_MOVE`/`WM_SIZE`/`WM_DPICHANGED`）重算、失焦（`WM_ACTIVATE`）与销毁时无条件清除。让 FFI 去猜窗口（枚举本进程窗口 / 取前台窗口）在远程接管场景下是安全缺口，因此不做。 |
 
 ---

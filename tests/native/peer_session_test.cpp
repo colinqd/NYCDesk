@@ -288,6 +288,45 @@ TEST(peer_session_input_stats_not_counted_as_dropped) {
   CHECK_EQ(session.dropped_messages(), std::uint64_t{1});  // {} 本来就该算 dropped
 }
 
+// schema_rev 7（M6）：对端 START 里的 cursor_baked 必须真的交到主控端手上。
+// 这条位在主控端是「锁定态藏不藏本地光标」的唯一依据，被静默吞掉就等于回到
+// 「用户锁定后一个光标都看不见」的旧行为。
+TEST(peer_session_start_handler_reports_cursor_baked) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.local_role = protocol::Role::Client;  // 主控端收被控端的 START
+  PeerSession session(*pair.b, clock, config);
+
+  int calls = 0;
+  protocol::Start seen{};
+  session.SetStartHandler([&calls, &seen](const protocol::Start& start) {
+    ++calls;
+    seen = start;
+  });
+
+  protocol::Start start;
+  start.session_id = "srp-1";
+  start.role = protocol::Role::Host;
+  start.profile = protocol::ProfileId::Office;
+  start.cursor_baked = true;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeStart(start))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+  CHECK_EQ(calls, 1);
+  CHECK(seen.cursor_baked);
+  CHECK_EQ(session.dropped_messages(), std::uint64_t{0});
+
+  // 老对端/降级后端不发这个位：必须落到 false（失败安全 → 主控端不隐藏本地光标）。
+  start.cursor_baked = false;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeStart(start))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+  CHECK_EQ(calls, 2);
+  CHECK(!seen.cursor_baked);
+  CHECK_EQ(session.dropped_messages(), std::uint64_t{0});
+}
+
 TEST(peer_session_send_input_without_grant_busy) {
   FakeClock clock;
   ConnectedPair pair = MakePair(clock);
