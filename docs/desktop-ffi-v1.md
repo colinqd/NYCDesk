@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 3`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010003` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 4`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010004` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,7 +30,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.3 = `"1.3.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.4 = `"1.4.0"`），
    只用于显示，不参与比较。
 
 ---
@@ -56,7 +56,25 @@ typedef void (*NycdeskInputCallback)(void* ctx, const NycdeskInputEvent* event);
 | 3 | `NYCDESK_EVENT_DISCONNECTED` | 空 | 主动 disconnect 或 runner 正常结束 |
 | 4 | `NYCDESK_EVENT_FAILED` | UTF-8 错误文本（`len` 不含结尾 NUL） | 拨号/配对/runner 失败 |
 | 5 | `NYCDESK_EVENT_TEXTURE_READY` | 8 字节小端 `texture_id` | `texture_create/resize` 成功且共享句柄非 0 |
-| 6 | `NYCDESK_EVENT_FRAME_READY` | 空 | 渲染器 `Present` 成功写完共享纹理（v1.2；复用既有 event callback 槽，Dart 只读 kind 不读 payload） |
+| 6 | `NYCDESK_EVENT_FRAME_READY` | 8 字节：小端 `uint32` 帧宽、`uint32` 帧高（v1.4） | 渲染器 `Present` 成功写完共享纹理（每帧一条） |
+| 7 | `NYCDESK_EVENT_FRAME_FAILED` | 12 字节：小端 `int32` 原因码、`uint32` 帧宽、`uint32` 帧高（v1.4） | 帧没能写进共享纹理；**只在原因变化时**发一条，成功落帧后原因清零，再次失败重新上报 |
+
+帧级失败原因码（`NYCDESK_FRAME_REASON_*`）：
+
+| 值 | 名称 | 含义 | 用户侧动作 |
+|---|---|---|---|
+| 0 | `NONE` | 无失败 | — |
+| 1 | `FRAME_INVALID` | 空指针 / stride / size 与声明的宽高不符 | 上报缺陷 |
+| 2 | `SIZE_UNSUPPORTED` | 宽高为 0 或超出 D3D11 纹理上限（16384） | 调低远端分辨率 |
+| 3 | `FORMAT_UNSUPPORTED` | 像素格式不支持（RGBA8 等） | 上报缺陷 |
+| 4 | `DEVICE_LOST` | DXGI 设备丢失/重置 | 断开重连（只能重建设备） |
+| 5 | `OTHER` | 着色器编译、贴图创建等内部失败 | 断开重连，仍失败则上报 |
+
+> **payload 的生命周期（v1.4 明确）**：`FRAME_READY` / `FRAME_FAILED` 的 payload 指向**实例内的
+> 固定缓冲**（不是栈上临时数组，也不是会话线程的局部对象），在 `destroy` 前地址不变，内容在
+> 同实例后续事件时会被改写。Dart 侧用的是 `NativeCallable.listener`（**异步**派发），所以它
+> 不能读 payload —— 需要值的地方一律调 `nycdesk_frame_status` 取快照（§3.2）。同步调用方
+> （C/C++ 嵌入）可以在回调内直接读 payload。
 
 输入事件**只**经 `NycdeskInputCallback` 传递，不进通用事件通道（避免同一事件两条路径）。
 
@@ -102,11 +120,28 @@ void             nycdesk_destroy(NycdeskInstance*);     // [spec §6.2] 幂等�
 ```c
 int32_t     nycdesk_set_event_callback(NycdeskInstance*, NycdeskEventCallback cb, void* ctx);
 int32_t     nycdesk_set_input_callback(NycdeskInstance*, NycdeskInputCallback cb, void* ctx);
-const char* nycdesk_last_error(NycdeskInstance*);       // 实例自有，见 §5
+const char* nycdesk_last_error(NycdeskInstance*);       // 线程私有缓冲，见 §5
+/* v1.4 帧状态快照：真实帧尺寸 / 纹理尺寸 / 帧级失败原因（异步回调里读 payload 不安全）。 */
+typedef struct NycdeskFrameStatus {
+  uint32_t struct_size;      /* 调用方置 sizeof(NycdeskFrameStatus) */
+  int32_t  failure_reason;   /* NYCDESK_FRAME_REASON_* */
+  uint32_t frame_width;      /* 最近一次成功落帧的真实尺寸；0 = 还没落帧 */
+  uint32_t frame_height;
+  uint32_t texture_width;    /* 当前共享纹理尺寸 */
+  uint32_t texture_height;
+} NycdeskFrameStatus;
+int32_t nycdesk_frame_status(NycdeskInstance*, NycdeskFrameStatus* out);
 int32_t     nycdesk_last_error_code(NycdeskInstance*);  // 与 §4 错误码同值
 ```
 
 回调可传 `NULL` 注销；注销与 `destroy` 的竞态由 §6 的线程模型界定。
+
+- `nycdesk_last_error`（v1.4 起）返回**线程私有缓冲的副本**：本线程下次调用本函数或
+  `destroy` 后失效。不再返回实例内 `std::string::c_str()`（拿到指针后锁已释放，会话线程
+  随时重分配 → 调用方读到悬垂内存）。
+- `nycdesk_frame_status`（v1.4）：帧状态快照，`struct_size` 必须等于
+  `sizeof(NycdeskFrameStatus)`。为什么要这个函数：`FRAME_READY` 的 payload 只在回调期间
+  有效，而 Dart 的回调是**异步**派发；异步消费者必须用快照，不能读 payload 指针。
 
 ### 3.3 会话（复用 `RunHost` / `RunClient`）
 
@@ -186,8 +221,13 @@ int32_t         nycdesk_simulate_frame(NycdeskInstance*, int32_t width, int32_t 
   （见 §8：v1 未内置注册器，Dart 侧已接线但屏幕不会出现远端画面）。
 - `nycdesk_texture_set_engine_id` 是给嵌入层预留的桥：C++ runner 的 `TextureRegistrar`
   注册拿到引擎 id 后回填。未调用时 token 即占位 id。
-- `nycdesk_texture_shared_handle` 返回 NT 共享句柄（`D3D11_RESOURCE_MISC_SHARED_NTHANDLE` +
-  KEYEDMUTEX），只在 `texture_create/resize` 返回 Ok 后有效；`resize` 后旧句柄失效。
+- `nycdesk_texture_shared_handle` 返回 **legacy DXGI 共享句柄**（`D3D11_RESOURCE_MISC_SHARED` +
+  `IDXGIResource::GetSharedHandle`，**不是** NT 句柄），只在 `texture_create/resize` 返回 Ok
+  后有效；`resize` 后旧句柄失效。为什么必须是 legacy：Flutter/ANGLE 的
+  `EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE` 用 `ID3D11Device::OpenSharedResource` 打开句柄，
+  它打不开 `CreateSharedHandle` 导出的 NT 句柄（`SHARED_NTHANDLE`），引擎会绑定空表面、
+  注册返回正 id 却显示黑屏。实现见 `render_win.cpp` 的 `EnsureSharedTexture` 与
+  `native_texture_bridge.cpp`。
 - 逐帧 `Present` 不在 v1 C ABI 内：帧由原生会话线程直接写入渲染器（FFI 边界不放帧数据，
   符合“帧不得进入 Flutter 图像管线”的纪律）。需要离线灌帧时用 C++ 侧测试探针。
 
@@ -237,7 +277,7 @@ int32_t nycdesk_input_capturing(NycdeskInstance*);               // [v1 追加] 
 | 返回 | 所有权 | 失效条件 |
 |---|---|---|
 | `nycdesk_version()` | DLL 静态常量 | 进程退出 |
-| `nycdesk_last_error(inst)` | **实例私有缓冲**，调用方只读 | 同一实例下一次返回字符串的调用、或 `destroy` |
+| `nycdesk_last_error(inst)` | **线程私有缓冲**，调用方只读 | 本线程下一次调用本函数、或 `destroy` |
 | 回调 `payload` | 回调线程的临时缓冲 | 回调返回即失效 |
 | `const char* code/endpoint/host` 入参 | 调用方（Dart）持有 | 函数返回后 DLL 不再引用 |
 
@@ -311,7 +351,9 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 |---|---|---|
 | Flutter 引擎侧 `TextureRegistrar` 注册 | **已接通（v1.2 修复）** | `apps/desktop_ui/windows/runner/native_texture_bridge.cpp` 用 `FlutterDesktopTextureRegistrarRegisterExternalTexture` 把共享句柄注册为 GPU surface，引擎 id 经 `nycdesk_texture_set_engine_id` 回填。**关键**：必须用 `kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle` 且句柄是 **legacy DXGI 共享句柄**（`D3D11_RESOURCE_MISC_SHARED` + `IDXGIResource::GetSharedHandle`）；ANGLE 的 `EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE` 用 `OpenSharedResource` 打开，不认 NT 句柄（`SHARED_NTHANDLE`）。曾因用 NT 句柄导致引擎绑定空表面、注册返回正 id 却显示黑屏。 |
 | 可取消常驻会话 | **v1.1 已提供** | `nycdesk_connect_persistent` 循环执行 `RunClient(count=1)` 并在轮次间检查取消标志，`nycdesk_disconnect` 可让线程收敛。边界：每轮重新拨号，不是单连接长流；一轮 `RunClient` 内部的阻塞仍受 `timeout_ms` 约束。persistent 会话设 `config.receive_sec = timeout_ms/1000`，确保 `RunClient` 进入 `RunVideoClient` 收帧分支（否则走 Input 回声模式，视频帧被当回声消息解码失败）。 |
-| 帧就绪通知链（v1.2 已接通） | **已提供** | `WinVideoRenderer::Present` 写完共享纹理后 `Flush()` 提交 GPU 工作，再同步触发 `FrameReadyCallback` → FFI 既有 event callback 发 `NYCDESK_EVENT_FRAME_READY`（payload 空）→ Dart 订阅 → MethodChannel `markFrame` → runner `MarkTextureFrameAvailable`。测试/开发可用 `nycdesk_simulate_frame` 灌一帧确定性 BGRA 验证全链路。 |
+| 帧就绪通知链（v1.2 起，v1.4 带真实尺寸） | **已提供** | `WinVideoRenderer::Present` 写完共享纹理后 `Flush()` 提交 GPU 工作，再同步触发 `FrameReadyCallback`（带帧宽高）→ FFI event callback 发 `NYCDESK_EVENT_FRAME_READY`（payload = 帧宽高）→ Dart 订阅 → `markFrame`。**帧尺寸是远端分辨率的唯一事实源**：Dart 首次收到（或尺寸变化时）调 `texture_resize` 按真实尺寸重建纹理，再 `unregister` + 重新 `register` 引擎纹理（`resize` 后旧句柄失效），会话页的 letterbox 与点击落点随之改用真实比例。测试/开发可用 `nycdesk_simulate_frame` 灌一帧确定性 BGRA 验证全链路。 |
+| 帧与纹理尺寸不一致 | **已支持（v1.4）** | `Present` 不再对「帧大于纹理」返回 `InvalidArgument`：帧按 `min(纹理宽/帧宽, 纹理高/帧高)` 等比缩进纹理并居中，余下部分刷黑（对称黑边）。这样 1920×1080 远端 + 建纹理时猜的 1280×720 也能**先有画面**，等首帧尺寸到了再重建纹理，此后缩放退化为恒等。 |
+| 渲染器线程安全 | **v1.4 加锁** | `Present / Resize / ReadBackBgra / Shutdown` 与全部探针都在渲染器内部一把锁内（UI 线程改窗口尺寸 + 解码线程落帧并发用同一个 `ID3D11DeviceContext`）。帧就绪回调在**锁外**触发，避免与 FFI 的 `state` 锁形成反序死锁。 |
 | 真实帧来源（v1.2 已接线并实证） | **已接通** | `native/common` 的 `ClientConfig::on_decoded_frame` 在 `drain_decoded` 取到 NV12 帧后回调；FFI `StartClientSession` 注入 lambda，复用 decoder 的 `size/width/height/stride/format/pts_us` 把帧 `Present` 到 `state->renderer`（`shared_ptr` + 实例锁保护生命周期，renderer 为 null 时静默跳过）。CLI 调用方不设置回调时行为完全不变。**交互式桌面截图已证明 stimulus 图案真正上屏**（gradient + 红绿蓝色块 + "NYC" 字样，见 g4-a 画面验证），不再仅是"已接线"。模拟帧源只用于测试，**禁止**当成真实远端画面。 |
 | `listen` 的控制注入 | **DEFERRED** | `allow_control != 0` 返回 `NYCDESK_ERR_UNSUPPORTED`；平台注入后端未注入到 `HostConfig.input`。解锁：在 FFI 里构造 `media::InputBackend`（需平台工厂）。 |
 | 逐帧 `Present` 跨 FFI | **不做** | 帧不进 Dart；由原生会话线程直接写渲染器。 |
@@ -323,12 +365,12 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | 文档章节 | 头文件函数 |
 |---|---|
 | §3.1 | `nycdesk_abi_version` / `nycdesk_version` / `nycdesk_create` / `nycdesk_destroy` |
-| §3.2 | `nycdesk_set_event_callback` / `nycdesk_set_input_callback` / `nycdesk_last_error` / `nycdesk_last_error_code` |
+| §3.2 | `nycdesk_set_event_callback` / `nycdesk_set_input_callback` / `nycdesk_last_error` / `nycdesk_last_error_code` / `nycdesk_frame_status` |
 | §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_connect_persistent` / `nycdesk_send_input` / `nycdesk_listen` / `nycdesk_disconnect` / `nycdesk_session_running` |
 | §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` / `nycdesk_simulate_frame` |
 | §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` |
 
-共 30 个导出函数；`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
+共 31 个导出函数；`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 ---
 
