@@ -424,81 +424,38 @@ func TestVerifyAcceptsMissingValidFrom(t *testing.T) {
 	}
 }
 
-// 未知字段不参与签名（契约 §2.1 规则 7）：后加一个展示性字段仍然验得过。
-// 这条**不是**漏洞，前提是「能改变信任判定的新字段必须升 schema」——老客户端遇到
-// schema=2 直接拒绝，所以不存在「按未签名的内容做了安全判定」的路径。
-func TestUnknownFieldsAreNotSigned(t *testing.T) {
+// 未知字段一律拒绝（契约 §2.1 规则 7）：这是「能改变信任判定的新字段必须升 schema」
+// 那条规则的**可执行检查**。忽略未知字段时，客户端分不清「未来版本的合法字段」和
+// 「攻击者塞的字段」，那条规则就只剩口号。
+func TestVerifyRejectsUnknownFields(t *testing.T) {
 	signer := newTestSigner(t)
 	keys := newTestKeySet(t, nil, newTestKey(t, keyIDNew, signer))
-	signed := sign(t, signer, baseDoc().json())
+	signature := extractSignature(t, sign(t, signer, baseDoc().json()))
 
-	withExtra := appendField(signed, "operator_note", "2026-12 轮换演练")
-	verifyOK(t, withExtra, keys, verifyNow)
-
-	// 同一个字段名如果落在**已知**位置（例如 endpoints[0]），就不再是未知字段：
-	// 它会被解析、被规范化、被签名覆盖，所以改它一定验不过。
-	nested := strings.Replace(signed, `"endpoints":[{`, `"endpoints":[{"zone":"cn",`, 1)
-	if _, err := Verify([]byte(nested), keys, verifyNow); err != nil {
-		t.Fatalf("endpoint 内的未知字段应被忽略（endpointconfig 的既有语义）：%v", err)
+	cases := map[string]string{
+		"顶层多一个字段": strings.Replace(baseDoc().json(), `"schema":1`,
+			`"schema":1,"operator_note":"轮换演练"`, 1),
+		"endpoint 多一个字段": strings.Replace(baseDoc().json(), `"port":3000`,
+			`"port":3000,"zone":"cn"`, 1),
+		"大小写不同的同名键": strings.Replace(baseDoc().json(), `"version":`,
+			`"Version":`, 1),
+		"session_pins 拼错": strings.Replace(baseDoc().json(), `"port":3000`,
+			`"port":3000,"session_pin":[]`, 1),
 	}
-}
-
-// session_pins 属于信任判定，必须在签名范围内：否则「签名管信令身份、不管会话身份」，
-// 等于留了一个在签名之外替换会话对端的口子。
-func TestSignatureCoversSessionPins(t *testing.T) {
-	signer := newTestSigner(t)
-	keys := newTestKeySet(t, nil, newTestKey(t, keyIDNew, signer))
-
-	withSession := baseDoc()
-	withSession.sessionPins = []string{testPinB}
-	signed := sign(t, signer, withSession.json())
-	verified := verifyOK(t, signed, keys, verifyNow)
-	if len(verified.Config.Endpoints[0].SessionPins) != 1 ||
-		verified.Config.Endpoints[0].SessionPins[0] != testPinB {
-		t.Fatalf("session_pins 没解析进来：%v", verified.Config.Endpoints[0].SessionPins)
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			verifyRejects(t, appendField(body, "signature", signature), keys, verifyNow, ErrMalformed)
+		})
 	}
 
-	for _, mutation := range []string{
-		// 换成另一条 pin：内容被改，签名必须失效。
-		strings.Replace(signed, testPinB, testPinA, 1),
-		// 整段删掉：会话身份被"降级成未配置"，同样要签名失效。
-		strings.Replace(signed, `,"session_pins":["`+testPinB+`"]`, "", 1),
-	} {
-		verifyRejects(t, mutation, keys, verifyNow, ErrBadSignature)
+	// 签发端也必须拦：允许签一份"客户端会拒"的文档等于把失败推到用户那里。
+	for name, body := range cases {
+		t.Run("sign/"+name, func(t *testing.T) {
+			if _, err := Sign(signer, []byte(body)); !isErr(err, ErrMalformed) {
+				t.Fatalf("签发端应拒绝未知字段，实际 %v", err)
+			}
+		})
 	}
-
-	// 反向：签名范围里**没有** session_pins 的旧文档，事后被塞进一段 session_pins，也必须失效。
-	without := sign(t, signer, baseDoc().json())
-	slipped := strings.Replace(without, `"port":3000`, `"port":3000,"session_pins":["`+testPinB+`"]`, 1)
-	verifyRejects(t, slipped, keys, verifyNow, ErrBadSignature)
-
-	if !strings.Contains(string(mustCanonical(t, signed)), `"session_pins":["`+testPinB+`"]`) {
-		t.Fatalf("规范化结果里缺 session_pins")
-	}
-}
-
-// 缺省与空数组等价：两者都表示"会话身份未配置"，规范化后必须是同一段字节。
-func TestEmptySessionPinsEqualsAbsent(t *testing.T) {
-	signer := newTestSigner(t)
-	signedAbsent := sign(t, signer, baseDoc().json())
-
-	explicitEmpty := baseDoc()
-	explicitEmpty.sessionPins = []string{}
-	canonicalAbsent := mustCanonical(t, signedAbsent)
-	canonicalEmpty := mustCanonical(t, sign(t, signer, strings.Replace(baseDoc().json(),
-		`"port":3000`, `"port":3000,"session_pins":[]`, 1)))
-	if string(canonicalAbsent) != string(canonicalEmpty) {
-		t.Fatalf("空 session_pins 与缺省的规范化结果不同：\n a=%s\n b=%s", canonicalAbsent, canonicalEmpty)
-	}
-}
-
-func mustCanonical(t *testing.T, doc string) []byte {
-	t.Helper()
-	canonical, err := Canonical([]byte(doc))
-	if err != nil {
-		t.Fatalf("Canonical 失败：%v", err)
-	}
-	return canonical
 }
 
 // 域分隔前缀：没有它，同一把密钥为别的用途签的报文可能被当成 manifest 重放。

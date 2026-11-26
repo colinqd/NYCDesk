@@ -172,6 +172,9 @@ func parseManifest(doc []byte) (*endpointconfig.Config, error) {
 	if err := rejectDuplicateKeys(doc); err != nil {
 		return nil, err
 	}
+	if err := rejectUnknownFields(doc); err != nil {
+		return nil, err
+	}
 	config, err := endpointconfig.Parse(doc)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
@@ -340,6 +343,60 @@ func rejectDuplicateKeys(doc []byte) error {
 			}
 		}
 	}
+}
+
+// 签名 manifest 认识的**全部**字段。多一个都不行——见 rejectUnknownFields 的理由。
+var (
+	manifestFields = map[string]struct{}{
+		"schema": {}, "version": {}, "endpoints": {}, "valid_from": {},
+		"valid_until": {}, "signing_key_id": {}, "signature": {},
+	}
+	endpointFields = map[string]struct{}{
+		"host": {}, "port": {}, "pins": {}, "session_pins": {},
+	}
+)
+
+// rejectUnknownFields 拒绝任何不在契约字段表里的键（顶层与每个 endpoint）。
+//
+// 为什么是拒绝而不是「不签名但放过」（这与 docs/endpoint-config.md 的向前兼容口径**相反**，
+// 冲突点写在这里）：
+//   - 忽略未知字段时，客户端无法区分「未来版本的合法字段」与「攻击者塞进来的字段」，
+//     而后者在文件可写的前提下是可以随意加的。契约里那条「能改变信任判定的新字段必须升
+//     schema」于是只剩一句口号：没有人会在加字段时记得它，而检查它需要人肉评审。
+//   - 拒绝未知字段把那条规则变成**可执行的检查**：契约字段表就在上面，多一个键即失败。
+//     代价是 v1 manifest 不能「加法式演进」——任何新字段（哪怕只用于展示）都要把 schema
+//     升到 2，并随客户端一起发布。manifest 本来就随包/运维下发，这个代价是零。
+//   - 展示性元数据不要塞进 manifest（它必须被签名才有意义，而被签名的东西就该被判定）。
+//
+// 未签名的普通端点配置（用户层、命令行）仍按 endpointconfig 的宽松口径解析：
+// 严格性只属于「要被信任的那一份」。
+func rejectUnknownFields(doc []byte) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &top); err != nil {
+		return fmt.Errorf("%w: JSON 解析失败：%v", ErrMalformed, err)
+	}
+	for name := range top {
+		if _, known := manifestFields[name]; !known {
+			return fmt.Errorf("%w: 未知字段 %q（签名 manifest 只认契约字段表；新字段必须升 schema）",
+				ErrMalformed, name)
+		}
+	}
+	var endpoints []map[string]json.RawMessage
+	rawEndpoints, present := top["endpoints"]
+	if !present {
+		return nil
+	}
+	if err := json.Unmarshal(rawEndpoints, &endpoints); err != nil {
+		return fmt.Errorf("%w: endpoints 不是对象数组：%v", ErrMalformed, err)
+	}
+	for index, endpoint := range endpoints {
+		for name := range endpoint {
+			if _, known := endpointFields[name]; !known {
+				return fmt.Errorf("%w: endpoints[%d] 的未知字段 %q", ErrMalformed, index, name)
+			}
+		}
+	}
+	return nil
 }
 
 // rejectFractionalSeconds 拒绝带小数秒的时间。
