@@ -6,6 +6,8 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.InputMethodManager
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -19,6 +21,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.nycdesk.app.input.NormalizedPoint
+import com.nycdesk.app.input.ScanCodes
+import com.nycdesk.app.input.SoftKeyboardBridge
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.net.SessionClient
@@ -72,6 +76,10 @@ class MainActivity : Activity() {
     private lateinit var videoPlaceholder: TextView
     private lateinit var videoStats: TextView
     private lateinit var coordReadout: TextView
+
+    /// 软键盘输入框：把 EditText 的编辑动作经 SoftKeyboardBridge 转成协议发送。
+    private var softKeyboardField: EditText? = null
+    private var softKeyboardBridge: SoftKeyboardBridge? = null
 
     // 真实连接句柄（后台线程创建，UI 线程持有）
     private var signaling: SignalingClient? = null
@@ -303,6 +311,51 @@ class MainActivity : Activity() {
         }
         addView(coordReadout)
 
+        // 软键盘输入区（K4/I4）：点一下唤起系统软键盘。
+        // ASCII 走按键通道（远端能识别快捷键），中文/emoji 走 session.text。
+        val keyboardLabel = TextView(this@MainActivity).apply {
+            text = "键盘输入（点此唤起软键盘 · 中文走文本通道）"
+            textSize = 13f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(12), 0, dp(6))
+        }
+        addView(keyboardLabel)
+        val keyboardField = EditText(this@MainActivity).apply {
+            hint = "点这里输入英文或中文…"
+            textSize = 14f
+            setTextColor(Color.parseColor("#C9D1D9"))
+            setHintTextColor(Color.parseColor("#6E7681"))
+            setBackgroundColor(Color.parseColor("#161B22"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            // 单行：多行会让「回车」变成换行而不是发 Enter 键。
+            inputType = 0x00000001 // TYPE_CLASS_TEXT
+            isSingleLine = true
+        }
+        softKeyboardField = keyboardField
+        addView(keyboardField)
+
+        // 特殊键行：软键盘上的「回车」在单行输入框里不产生 '\n'（被 IME 当成 action），
+        // 方向键/Delete/Home 等更是打不出来。这些必须用独立按钮发扫描码，
+        // 不能指望 EditText 的文本差异表达——它们根本不改变文本。
+        val specialRow = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        for (spec in SPECIAL_KEYS) {
+            val btn = Button(this@MainActivity).apply {
+                text = spec.label
+                textSize = 11f
+                setPadding(0, 0, 0, 0)
+                isAllCaps = false
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
+                setOnClickListener { sendSpecialKey(spec) }
+            }
+            specialRow.addView(btn)
+        }
+        addView(specialRow)
+
         val disconnect = Button(this@MainActivity).apply { text = "断开连接" }
         addView(disconnect, btnParams().apply {
             setMargins(0, dp(12), 0, 0)
@@ -404,6 +457,8 @@ class MainActivity : Activity() {
         connectButton.setOnClickListener { attemptConnect(simulated = false) }
         previewButton.setOnClickListener { attemptConnect(simulated = true) }
 
+        wireSoftKeyboard()
+
         // InputPadView 坐标已经过 InputMapper.normalizePair（0..10000），直接构造协议输入帧。
         findInputPad(sessionPane)?.let { pad ->
             pad.onPoint = { x, y ->
@@ -499,6 +554,119 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    /**
+     * 软键盘连不上、但实际常用的一组「非文本键」。
+     *
+     * 为什么必须单独做按钮：EditText 的文本差异只能表达**字符**。回车在单行输入框里
+     * 被 IME 当成 action 吞掉（不产生 '\n'）、方向键/Delete/Home/Tab 根本不改变文本、
+     * Ctrl 组合更是无从表达。这些键只能直接发扫描码。
+     *
+     * Esc / Tab / 方向键 / Delete 在 Set-1 里是 E0 前缀键，扫描码必须带 [ScanCodes.EXTENDED]。
+     */
+    private data class SpecialKey(val label: String, val scanCode: Int)
+
+    private companion object {
+        val SPECIAL_KEYS = listOf(
+            SpecialKey("Esc", ScanCodes.ESCAPE),
+            SpecialKey("Tab", ScanCodes.TAB),
+            SpecialKey("↵", ScanCodes.ENTER),
+            SpecialKey("←", ScanCodes.ARROW_LEFT),
+            SpecialKey("↑", ScanCodes.ARROW_UP),
+            SpecialKey("↓", ScanCodes.ARROW_DOWN),
+            SpecialKey("→", ScanCodes.ARROW_RIGHT),
+            SpecialKey("Del", ScanCodes.DELETE),
+        )
+    }
+
+    /**
+     * 发送一次完整击键（down 后紧跟 up）。
+     *
+     * 为什么同一个 executor 排队：与软键盘文本共用单线程，保证「先打字后按回车」
+     * 的顺序。若回车走别的线程，可能抢在最后一个字符前面到达远端。
+     */
+    private fun sendSpecialKey(spec: SpecialKey) {
+        val s = session
+        if (s == null) {
+            coordReadout.text = "键盘：${spec.label}（未连接，未发包）"
+            return
+        }
+        inputExecutor.execute {
+            try {
+                // 不带修饰键：这些键本身没有组合语义，带 0 让远端把遗留修饰键正常释放。
+                s.sendKey(spec.scanCode, down = true, modifiers = 0)
+                s.sendKey(spec.scanCode, down = false, modifiers = 0)
+            } catch (e: Exception) {
+                runOnUiThread { coordReadout.text = "按键 ${spec.label} 发送失败：${e.message}" }
+            }
+        }
+    }
+
+    /**
+     * 软键盘接线（K4 + I4）。
+     * 数据流：EditText 内容变化 → [SoftKeyboardBridge] → [TextDiffPlanner] 算差异 →
+     * ASCII 走 `session.input`（按键扫描码），中文/emoji 走 `session.text`（文本通道）。
+     *
+     * 为什么统一挂在 [inputExecutor] 单线程上：两条通道各有独立 seq，但都必须按用户
+     * 输入顺序发出。若散到多线程，「先按 a 再删」可能变成「先删再按 a」。
+     *
+     * 会话未建立时不发包，只更新提示——与触摸板口径一致，不伪造成功。
+     */
+    private fun wireSoftKeyboard() {
+        val field = softKeyboardField ?: return
+        val bridge = SoftKeyboardBridge(
+            sendKey = { scanCode, down, modifiers ->
+                val s = session
+                if (s == null) {
+                    coordReadout.text = "键盘：扫描码 0x${scanCode.toString(16)} ${if (down) "down" else "up"}（未连接，未发包）"
+                } else {
+                    inputExecutor.execute {
+                        try {
+                            s.sendKey(scanCode, down, modifiers)
+                        } catch (e: Exception) {
+                            runOnUiThread { coordReadout.text = "键盘发送失败：${e.message}" }
+                        }
+                    }
+                }
+            },
+            sendText = { text, replaceLen ->
+                val s = session
+                if (s == null) {
+                    coordReadout.text = "键盘：文本「${text.take(12)}」（未连接，未发包）"
+                } else {
+                    inputExecutor.execute {
+                        try {
+                            s.sendText(text, replaceLen)
+                        } catch (e: Exception) {
+                            runOnUiThread { coordReadout.text = "文本发送失败：${e.message}" }
+                        }
+                    }
+                }
+            },
+            // 组合中不放行：拼音串上屏前不发给远端（见 SoftKeyboardBridge 注释）。
+            isComposing = { editable ->
+                // API 24 起 Editable 本身带组合区间语义，但只有 InputConnection 侧的
+                // Spannable 才可靠；这里用 BaseInputConnection 的通用判据：
+                // 有未提交的组合 span 即视为组合中。
+                editable != null && hasComposingSpan(editable)
+            },
+        )
+        field.addTextChangedListener(bridge)
+        softKeyboardBridge = bridge
+    }
+
+    /**
+     * 判定 Editable 是否处于 IME 组合态（拼音串尚未选词上屏）。
+     *
+     * 用 `BaseInputConnection` 的组合区间而不是「字符串是否变化」：用户打英文时组合串
+     * 恰好等于最终文字，字符串层面完全分不出来；而组合区间由框架维护，选词提交后
+     * 自动收回 -1，语义精确。
+     */
+    private fun hasComposingSpan(editable: Editable): Boolean {
+        val start = BaseInputConnection.getComposingSpanStart(editable)
+        val end = BaseInputConnection.getComposingSpanEnd(editable)
+        return start >= 0 && end >= 0 && start != end
     }
 
     private fun findInputPad(root: View): InputPadView? {
@@ -694,6 +862,16 @@ class MainActivity : Activity() {
     }
 
     private fun leaveSession() {
+        // 清空软键盘输入框，且必须静音：否则「清空」会被差异算法当成用户按了一串退格，
+        // 在断开瞬间往远端灌 Backspace。
+        // 监听器**不摘**：bridge 的回调每次都重新读 `session`，跨会话复用是安全的；
+        // 摘掉反而会让下一次会话没有输入通道。
+        softKeyboardBridge?.let { bridge ->
+            softKeyboardField?.let { field -> bridge.muted { field.setText("") } }
+        }
+        softKeyboardField?.clearFocus()
+        hideIme()
+
         connected = false
         echoThread?.interrupt()
         session?.close()
@@ -718,6 +896,13 @@ class MainActivity : Activity() {
     private fun showError(message: String) {
         errorText.text = message
         errorText.visibility = View.VISIBLE
+    }
+
+    /** 收起系统软键盘（断开/切页时用，避免键盘悬在一个已关闭的会话上）。 */
+    private fun hideIme() {
+        val manager = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        val token = softKeyboardField?.windowToken ?: currentFocus?.windowToken ?: return
+        manager.hideSoftInputFromWindow(token, 0)
     }
 
     override fun onDestroy() {

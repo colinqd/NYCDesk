@@ -11,9 +11,10 @@ import com.nycdesk.app.input.NormalizedPoint
  * 实际用到的少量消息；严禁在这里发明新字段或改归一化口径。
  */
 object Msg {
-    // ---- MsgID（schema_rev 3，全局唯一；session 1..11 / signaling 101..112）----
+    // ---- MsgID（schema_rev 4，全局唯一；session 1..12 / signaling 101..112）----
     const val HELLO: Int = 1
     const val INPUT: Int = 6
+    const val TEXT: Int = 12
     const val SIGNALING_REGISTER: Int = 101
     const val SIGNALING_LOOKUP: Int = 102
     const val SIGNALING_CONNECT: Int = 103
@@ -133,6 +134,34 @@ object Msg {
 
     /** 抬起/释放所有按键；x_norm/y_norm 仍按必填口径补齐 0。 */
     fun releaseAll(seq: Long): String = inputFrame(seq, KIND_RELEASE_ALL)
+
+    /**
+     * 按键按下/抬起（`session.input` kind=Key）。
+     *
+     * [scanCode] 是 PC/AT Set-1 扫描码，方向键等 E0 前缀键必须带 bit8（0x0100），
+     * 漏掉会被注入成小键盘数字（见 ScanCodes）。
+     */
+    fun key(seq: Long, scanCode: Int, down: Boolean, modifiers: Int = 0): String =
+        inputFrame(seq, KIND_KEY, scanCode = scanCode, down = down, modifiers = modifiers)
+
+    /**
+     * 文本注入（`session.text`，裸 JSON，与 `protocol_codec_gen.hpp` 的 EncodeText 对齐）。
+     *
+     * 为什么不复用 [inputFrame]：文本是**独立消息**（id=12），字段集完全不同，
+     * 且 seq 与 session.input **各自独立编号**——共用一个序列会让文本把输入的 seq
+     * 窗口推高，后续输入被判 stale 丢弃。
+     *
+     * @param replaceLen 从已注入文本末尾删除的 UTF-16 码元数（0=纯追加，输入法回改用）
+     */
+    fun text(seq: Long, text: String, replaceLen: Int = 0): String {
+        val fields = linkedMapOf<String, Any?>(
+            "text" to text,
+            "seq" to seq,
+        )
+        // replace_len 是可选字段：只在非 0 时写，保持与「缺省=纯追加」一致的线上形态。
+        if (replaceLen != 0) fields["replace_len"] = replaceLen
+        return Json.stringify(fields)
+    }
 
     /**
      * 兼容旧调用点：point 非空=MouseMove，为 null=ReleaseAll。

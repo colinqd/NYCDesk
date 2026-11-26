@@ -46,6 +46,15 @@ class SessionClient(
     private val pending = ArrayDeque<String>()
     private val assembler = VideoFrameAssembler()
     private var seq = 0L
+
+    /**
+     * 文本通道的独立序号。
+     *
+     * 必须与 [seq] **分开**：`session.text` 与 `session.input` 的 seq 在协议里各自
+     * 单调。共用会让文本把输入的 seq 窗口推高，随后到达的输入被对端判 stale 丢弃
+     * （表现为「打了字之后鼠标就不动了」，且极难复现）。
+     */
+    private var textSeq = 0L
     private var sentValue = 0
 
     // P2P 心跳：host 仅按收到的字节刷新存活判定（9s 静默即判死），空帧是合法心跳。
@@ -153,6 +162,18 @@ class SessionClient(
 
     /** 发送相对移动（dx/dy 相对位移）。 */
     fun sendRelative(dx: Int, dy: Int) = send(Msg.mouseRelative(++seq, dx, dy))
+
+    /** 发送一次按键 down/up（scanCode 为 Set-1 扫描码，E0 键需带 EXTENDED 位）。 */
+    fun sendKey(scanCode: Int, down: Boolean, modifiers: Int = 0) =
+        send(Msg.key(++seq, scanCode, down, modifiers))
+
+    /**
+     * 发送文本（`session.text`）：用于中文等无法用扫描码表达的字符。
+     *
+     * @param replaceLen 从已注入文本末尾删除的 UTF-16 码元数（0=纯追加，输入法回改用）
+     */
+    fun sendText(text: String, replaceLen: Int = 0) =
+        send(Msg.text(++textSeq, text, replaceLen))
 
     private fun send(json: String) {
         writeFrame(json.toByteArray(StandardCharsets.UTF_8))
