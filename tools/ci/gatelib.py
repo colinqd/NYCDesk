@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """门禁脚本公共骨架：rules 加载 / 参数解析 / JSON 与退出码统一。
 
-为什么要这一层：四个门禁脚本原本各自复制了一份「读 rules.toml + argparse + 打 JSON + 定退出码」，
+为什么要这一层：门禁脚本原本各自复制了一份「读 rules.toml + argparse + 打 JSON + 定退出码」，
 这本身就是本项目要治理的「复制文化」。抽出一个 20 行的骨架后，每个门禁只保留自己的判据逻辑。
 
-约定（四道门禁一致）：
+约定（各门禁一致）：
   * `--root DIR`  仓库根（默认自动定位到仓库根）；
   * `--json`      单行 JSON 输出（runall.py 与上层流水线消费）；
   * `--selftest`  对 `tests/fixtures/violations/` 的违规夹具做反向断言；

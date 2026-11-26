@@ -149,7 +149,7 @@ python tools/ci/runall.py --selftest
 
 **交付**：CI workflow、CMake Presets、测试报告 artifact。
 
-**Windows**：MSVC、CTest、Go、协议生成、五道门禁、Flutter analyze/test/build。
+**Windows**：MSVC、CTest、Go、协议生成、六道门禁、Flutter analyze/test/build。
 
 **Linux**：GCC/Clang common、CTest、Go、协议生成和门禁。
 
