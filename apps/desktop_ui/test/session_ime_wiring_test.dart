@@ -182,6 +182,44 @@ void main() {
       expect(events, isNotEmpty, reason: '组合结束后必须恢复转发，否则键盘一直不响应');
     });
 
+    testWidgets('物理按键产生的字符不再经文本通道重发（避免双份）', (
+      WidgetTester tester,
+    ) async {
+      final List<String> sent = <String>[];
+      await pumpWiredPage(
+        tester,
+        events: <DesktopInputEvent>[],
+        onText: (String text, int _) {
+          sent.add(text);
+          return 0;
+        },
+      );
+
+      // Windows 上按一个字符键会来两条消息：WM_KEYDOWN（→ 扫描码）与 WM_CHAR
+      // （→ 落点文本框里的字符 → 文本通道）。widget 测试的假平台只模拟了前者，
+      // 后者用平台文本通道补上——真机上它就是这一条路径。
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+      await imeUpdate(tester, 'a');
+
+      expect(
+        sent,
+        isEmpty,
+        reason: 'A 已经走扫描码到达远端，文本通道再发一次远端就是「aa」',
+      );
+      expect(
+        imeField(tester).controller!.text,
+        '',
+        reason: '落点内容必须回到远端基准，否则下一拍差分会把这份字符又发一遍',
+      );
+
+      // 下一帧之后标记失效：真正的输入法上屏照旧走文本通道。
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+      await tester.pump();
+      await imeUpdate(tester, 'nihao', composing: true);
+      await imeUpdate(tester, '你好');
+      expect(sent, <String>['你好'], reason: '标记只该吃掉物理按键那一份，不能误伤 IME 上屏');
+    });
+
     testWidgets('输入法上屏（没有物理按键参与）照常走文本通道', (
       WidgetTester tester,
     ) async {

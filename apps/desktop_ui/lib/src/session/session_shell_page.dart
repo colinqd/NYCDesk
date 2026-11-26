@@ -129,6 +129,12 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 拼音（`nihao`），再收到选中的汉字，用户看到的是垃圾。
   final ValueNotifier<bool> _imeComposing = ValueNotifier<bool>(false);
 
+  /// 本帧内「已走扫描码通道、还会在落点里产生字符」的物理按键数。
+  ///
+  /// 只在两帧之间有效（[_afterFrame] 清零）：Windows 的 `WM_KEYDOWN` 与它对应的
+  /// `WM_CHAR` 在同一轮消息里相邻到达，跨帧的标记只会在下一拍误伤真正的上屏。
+  int _physicalKeyMarks = 0;
+
   /// 待发文本的重试定时器（一次一拍，重试节奏见 [_armImeRetry]）。
   Timer? _imeRetryTimer;
 
@@ -219,8 +225,9 @@ class _SessionShellPageState extends State<SessionShellPage>
     });
   }
 
-  /// 帧回调：若已排程，重试一次待发文本。
+  /// 帧回调：清本帧的物理按键标记，并（若已排程）重试一次待发文本。
   void _afterFrame(Duration _) {
+    _physicalKeyMarks = 0;
     if (!mounted || !_imeRetryArmed) {
       return;
     }
@@ -250,6 +257,15 @@ class _SessionShellPageState extends State<SessionShellPage>
       '[nycdesk] session.text 连续 $_imeRetryAttempts 次未送达（BUSY），'
       '已停止重试；未送达字符数=$lost',
     );
+  }
+
+  /// 这一拍有没有物理按键已经走过扫描码通道（见 [ImeTextForwarder.takePhysicalKeyMark]）。
+  bool _takePhysicalKeyMark() {
+    if (_physicalKeyMarks == 0) {
+      return false;
+    }
+    _physicalKeyMarks--;
+    return true;
   }
 
   /// 建锁定状态机，并把三条「无条件清除」路径接上：应用失焦、前台看门狗、dispose。
@@ -468,6 +484,11 @@ class _SessionShellPageState extends State<SessionShellPage>
       modifiers: _modifiers,
       onEscape: _onEscape,
       imeComposing: textEnabled ? _imeComposing : null,
+      onTextEditingKey: textEnabled
+          ? () {
+              _physicalKeyMarks++;
+            }
+          : null,
       child: textEnabled
           ? ImeTextForwarder(
               key: _imeKey,
@@ -475,12 +496,14 @@ class _SessionShellPageState extends State<SessionShellPage>
               onText: widget.onText!,
               onPendingChanged: _onImePendingChanged,
               composing: _imeComposing,
+              takePhysicalKeyMark: _takePhysicalKeyMark,
               child: content,
             )
           : content,
     );
     if (textEnabled) {
-      // 重试必须落在帧回调里：由页面排程、可随会话销毁取消，不用自己养定时器。
+      // 帧回调是「重试」与「物理按键标记」两条线的共同节拍：重试必须落在帧回调里
+      // （由页面排程、可随时取消），标记则只活到下一帧边界。
       WidgetsBinding.instance.addPostFrameCallback(_afterFrame);
     }
     return Scaffold(
@@ -597,6 +620,7 @@ class KeyboardForwarder extends StatefulWidget {
     this.onEscape,
     this.takeFocus = true,
     this.imeComposing,
+    this.onTextEditingKey,
   });
 
   final bool enabled;
@@ -623,6 +647,10 @@ class KeyboardForwarder extends StatefulWidget {
   /// 一串 `nihao`。抬起放行是为了不让远端卡键：组合前按下的键，组合后松开时
   /// 那一条 KeyUp 仍要送到。
   final ValueListenable<bool>? imeComposing;
+
+  /// 一条「本地文本框也会跟着变」的按键被转发了（物理按键在 Windows 上会同时
+  /// 产生扫描码与 `WM_CHAR`）。文本通道据此丢弃落点里的重复字符。
+  final VoidCallback? onTextEditingKey;
 
   @override
   State<KeyboardForwarder> createState() => _KeyboardForwarderState();
@@ -806,9 +834,35 @@ class _KeyboardForwarderState extends State<KeyboardForwarder>
         modifiers: _modifiers.mask,
       ),
     );
+    if (isDown && _changesLocalText(event)) {
+      // 这一条键在本地落点文本框里也会留下痕迹（WM_CHAR/退格），文本通道必须
+      // 知道，否则同一个字符/同一次删除会在远端发生两次。
+      widget.onTextEditingKey?.call();
+    }
     // 始终返回 ignored：键已经转发，但不阻止 Flutter/系统继续处理。
     // 理由见类注释「为什么不拦截系统快捷键」。
     return KeyEventResult.ignored;
+  }
+
+  /// 这条按下会不会让本地的 IME 落点文本框也变（Windows 的 `WM_CHAR` / 编辑动作）。
+  ///
+  /// 只列**确定**会改文本的键：可打印字符、退格、删除、回车、Tab。方向键与功能键
+  /// 不改文本，把它们算进来只会让标记空转，进而误伤紧接着的一次真正的上屏。
+  static bool _changesLocalText(KeyEvent event) {
+    final LogicalKeyboardKey key = event.logicalKey;
+    if (key == LogicalKeyboardKey.backspace ||
+        key == LogicalKeyboardKey.delete ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.tab) {
+      return true;
+    }
+    final String? character = event.character;
+    if (character == null || character.isEmpty) {
+      return false;
+    }
+    final int unit = character.codeUnitAt(0);
+    return unit >= 0x20 && unit != 0x7f;
   }
 
   /// [KeyRepeat] 到点时补发一条按下（R-05）。

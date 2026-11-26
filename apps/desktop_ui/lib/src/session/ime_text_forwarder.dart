@@ -36,6 +36,7 @@ class ImeTextForwarder extends StatefulWidget {
     this.child,
     this.onPendingChanged,
     this.composing,
+    this.takePhysicalKeyMark,
   });
 
   /// 会话可操作时为 true；false 时不接收输入、并清空本地已发记录。
@@ -61,6 +62,14 @@ class ImeTextForwarder extends StatefulWidget {
   /// 转发器据此决定「键盘归谁」：组合期间键盘必须归输入法，物理按键不能再往
   /// 远端灌（否则远端先收到一串拼音，再收到选中的汉字）。
   final ValueNotifier<bool>? composing;
+
+  /// 询问「这一拍有没有物理按键已经走了扫描码通道」，问一次消耗一次。
+  ///
+  /// 物理键在 Windows 上会产生**两条**消息：`WM_KEYDOWN`（→ 扫描码转发）和
+  /// `WM_CHAR`（→ 落点文本框里的字符 → 文本通道）。两个通道都发，远端就是
+  /// 「aa」。落点收到字符时问一下这个标记：是物理键产生的就丢掉并回退，
+  /// 因为那一个字符已经由扫描码送到了。
+  final bool Function()? takePhysicalKeyMark;
 
   @override
   State<ImeTextForwarder> createState() => ImeTextForwarderState();
@@ -146,7 +155,24 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
     if (current == _sent) {
       return; // 无变化（例如只移动了光标）
     }
+    if (widget.takePhysicalKeyMark?.call() ?? false) {
+      // 这一拍有物理按键刚走过扫描码通道，落点里的这个字符是它的副本（WM_CHAR）。
+      // 文本通道再发一遍就是双份；回退到远端基准，否则下一拍差分会把它补发出去。
+      _revertToSent();
+      return;
+    }
     _dispatch(current);
+  }
+
+  /// 把落点内容回退到「远端已有内容」，同时不动远端基准。
+  void _revertToSent() {
+    if (_controller.text == _sent) {
+      return;
+    }
+    _controller.value = TextEditingValue(
+      text: _sent,
+      selection: TextSelection.collapsed(offset: _sent.length),
+    );
   }
 
   /// 把 controller 的当前内容与 [_sent] 做差分并发送。
