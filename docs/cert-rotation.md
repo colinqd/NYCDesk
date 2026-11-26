@@ -212,6 +212,20 @@ openssl ca -config <pki>/intermediate/I1/openssl.cnf -gencrl -out <pki>/intermed
 回滚的边界：**证书有效期不可回滚**。旧证书一旦过期，回滚到它等于没有服务；
 所以 §2.1 的 `--min-days 80` 与 inspect 的 14 天告警是硬门槛，不是建议。
 
+### 5.1 握手失败先看这三个信号（别猜网络）
+
+`signtool ping` / 客户端日志里的分类码直接指向处置动作，**按码办事，不要先怀疑网络**：
+
+| 看到什么 | 含义 | 处置 |
+|---|---|---|
+| `TLS_PIN_MISMATCH` | 链是完整的，但签发 CA 与客户端 `pins` 不符 | 换客户端 `pins`（或中间 CA 轮换期的双 pin） |
+| `TLS_CHAIN_INCOMPLETE`（exit=3） | 客户端信任池里**有**那张中间 CA，但服务端只发了叶子 | 服务端 `cert.pem` 补成"叶子 + 中间" |
+| `TLS_HANDSHAKE_FAILED: x509: certificate signed by unknown authority`（exit=1） | **若看到这句，先看服务端有没有发中间证书**。信任池里只有根（生产形态）时，Go 的标准链校验会先断，`TLS_CHAIN_INCOMPLETE` 就永远打不出来 | 同上；确认 `openssl s_client -showcerts` 有两段证书 |
+
+最后一行是最容易被误判的：它长得像"客户端不信任这台服务器"（CA 配错了），实际常见原因却是
+**服务端少发了一张中间证书**。两个独立来源——客户端日志 + `openssl s_client` 实际出示的证书——
+对上了才算通过，只看客户端日志会得到"看起来完美通过"的假绿。
+
 ---
 
 ## 6. 与部署脚本 / 客户端的对接现状（必读，别假设）

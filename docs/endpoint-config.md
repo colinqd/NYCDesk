@@ -60,11 +60,23 @@ PFX，没有中间 CA 可钉，那里仍然钉叶子（`session_pins`）。两�
 
 兼容性（切换期，已实测）：
 
-| 客户端 | 服务端 | 结果 |
-|---|---|---|
-| 旧（钉叶子） | 新（发链） | **能连**：叶子仍在链首，旧代码比的正是它 |
-| 新（钉中间 CA） | 旧（只发叶子） | 明确失败 `TLS_CHAIN_INCOMPLETE`，**不退回**校验叶子 |
-| 新 | 新 | 正常 |
+| 客户端 | 服务端 | 客户端的信任池 | 结果（实测输出） |
+|---|---|---|---|
+| 旧（钉叶子） | 新（发链） | 任意（含 CA 即可） | **能连**，exit=0：叶子仍在链首，旧代码比的正是它 |
+| 新（钉中间 CA） | 旧（只发叶子） | **根**（生产形态：客户端只装私有根） | **链校验先断**：`TLS_HANDSHAKE_FAILED: tls: failed to verify certificate: x509: certificate signed by unknown authority`，exit=1 —— 走不到 pin 那一层，**不会打印 `TLS_CHAIN_INCOMPLETE`** |
+| 新（钉中间 CA） | 旧（只发叶子） | **中间 CA**（自签联调/演练形态：`--tls-ca` 直接给 ca.pem） | `TLS_CHAIN_INCOMPLETE`（`对端只发了叶子证书（…），钉中间 CA 需要它随链一起发出来`），exit=3 |
+| 新 | 新 | 任意（含签发 CA 的根或中间） | 正常，exit=0 |
+| 新 | 新但链上 CA 与 `pins` 不符 | 任意 | `TLS_PIN_MISMATCH`（`对端签发 CA 的 spki=… 均不匹配`），exit=3 |
+
+**为什么第 2、3 行必须是两行**：`TLS_CHAIN_INCOMPLETE` 是**自己的代码**在"链够长但没有签发者"
+时抛的；而信任池里只有根、对端又没发中间证书时，Go 的**标准链校验**会先失败，我们的回调根本不会执行。
+生产下发的正是根，所以排障时**不要 grep `TLS_CHAIN_INCOMPLETE`**——看到
+`x509: certificate signed by unknown authority` 就先查服务端有没有把中间证书放进 `cert.pem`。
+两行的共同点是"都必须失败、都不退回校验叶子"，区别只在**谁先报错**。
+
+**退出码口径（`signtool`）**：`TLS_PIN_MISMATCH` 与 `TLS_CHAIN_INCOMPLETE` 同级，都是
+「被安全策略拒」= **3**；`code=` 各自保留（前者要换客户端 pin，后者要给服务端补链）。
+其余握手/连接失败仍是 1（可重试）。按退出码分支的脚本因此不会把"证书链不完整"当网络故障重试。
 
 ## 2. 文件格式
 

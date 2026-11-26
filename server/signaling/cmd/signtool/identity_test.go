@@ -10,6 +10,9 @@ package main
 import (
 	"reflect"
 	"testing"
+
+	"nycdesk/signaling/internal/secure"
+	"nycdesk/signaling/internal/wire"
 )
 
 func TestSplitIdentityArgsKeepsStoreAfterPositional(t *testing.T) {
@@ -39,5 +42,42 @@ func TestSplitIdentityArgsHandlesEqualsForm(t *testing.T) {
 	}
 	if len(flagArgs) != 1 || flagArgs[0] != "-store=C:/tmp/ids.json" {
 		t.Fatalf("flag 参数 = %v", flagArgs)
+	}
+}
+
+// TestTLSFailureExitCodesPutBothSecurityRejectionsInOneBucket 钉住退出码分类：
+// pin 不符与链不完整都是「被安全策略拒」= 3，但 code= 各自保留（脚本据此区分处置动作）。
+//
+// 为什么值得一条断言：按退出码分支的脚本，只要其中一类落到 exitTransport(1)，
+// 就会把它当网络故障重试到超时——用户看到的是"连不上/请重试"，而真因是服务端 cert.pem
+// 少配了中间证书。这类错误必须在**退出码**上就能和网络故障分开。
+func TestTLSFailureExitCodesPutBothSecurityRejectionsInOneBucket(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		wanted string
+	}{
+		{"pin-mismatch", secure.ErrPinMismatch, wire.FailurePinMismatch},
+		{"chain-incomplete", secure.ErrChainIncomplete, wire.FailureChainIncomplete},
+	}
+	for _, testCase := range cases {
+		failure := wire.StatusFromTLSError(testCase.err)
+		if failure.Code != testCase.wanted {
+			t.Fatalf("%s 的分类码 = %q，期望 %q", testCase.name, failure.Code, testCase.wanted)
+		}
+		if !isTLSRejection(failure.Code) {
+			t.Fatalf("%s（%s）必须算「被安全策略拒」", testCase.name, failure.Code)
+		}
+	}
+	// code= 必须不同：运维看到 TLS_CHAIN_INCOMPLETE 该去补服务端的链，
+	// 看到 TLS_PIN_MISMATCH 该去换客户端的 pin，两件事不能混成一个字符串。
+	if wire.FailurePinMismatch == wire.FailureChainIncomplete {
+		t.Fatal("两个分类码不能是同一个字符串")
+	}
+	// 反证：普通的握手/连接失败不能被算进这一档（否则网络故障会失去"可重试"的语义）。
+	for _, code := range []string{wire.FailureHandshake, wire.FailureVersionRejected, ""} {
+		if isTLSRejection(code) {
+			t.Fatalf("%q 不应算「被安全策略拒」", code)
+		}
 	}
 }
