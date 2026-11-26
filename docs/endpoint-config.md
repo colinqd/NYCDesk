@@ -17,13 +17,54 @@
 
 ## 1. 为什么 host / port / pins 必须绑在一个对象里
 
-TLS 身份校验是「证书公钥」级：pin 是服务端**叶子证书**的 SPKI SHA-256。换服务器 ⇒ 换证书 ⇒ 换 pin。
+TLS 身份校验是「证书公钥」级：pin 是服务端**中间 CA** 的 SPKI SHA-256（见 §1.1）。换服务器 ⇒ 换证书 ⇒ 换 pin。
 
 如果把 host、port、pin 做成三个独立设置项，就必然存在「只改了 host、pin 还是旧的」这个中间状态，
 而它的表现是握手时 `TLS_PIN_MISMATCH` —— 运维看到的是"连不上"，真实原因却是"配置自相矛盾"。
 所以本格式里三者是 `endpoints[]` 里的**同一个对象**，整体生效、整体替换，不存在逐字段拼装。
 
 （唯一的例外见 §4：**用户层**可以只覆盖 host/port 而让 pins 继承配置层。理由写在那一节。）
+
+### 1.1 为什么钉中间 CA，不钉叶子（D-053）
+
+生产链是三层：`离线根 CA → 中间 CA → 叶子（服务器证书）`。客户端钉的是**中间 CA**，
+服务端必须把中间证书随叶子一起发出来（`cert.pem` = 叶子 + 中间，叶子在前）。
+
+**理由一：续期不再需要推配置。** 叶子 90 天到期、每次都换新私钥。钉叶子时，"续期"这件事
+= 给每一台客户端重新下发 `endpoint.json`（桌面 `%PROGRAMDATA%`、Android 应用私有目录、
+以及任何离线设备），一年四次，每次都要在一个发布窗口里把全网客户端改一遍。
+这种"每次都要动全网"的动作，迟早会在某次赶发布时被简化成「先把校验关掉再说」——
+那才是真的把安全属性弄没了。钉中间 CA 之后，换叶子对客户端是**零动作**：
+配置里的 pin 不变，新叶子在链首，签发它的还是同一张中间 CA。
+
+**理由二：叶子私钥泄露时校验仍然有效。** 叶子私钥在服务器上，是最容易被拿走的密钥
+（实例被拿下、镜像/备份里带着 `server.key`）。钉叶子时，持有该私钥的攻击者可以直接对
+所有客户端冒充服务端——他的证书链首正是你钉的那张。钉中间 CA 时，他没有中间 CA 私钥，
+签不出任何能过校验的叶子，唯一正确动作是运维换私钥重签（客户端仍然零动作）。
+
+代价是：**服务端必须发链**。少配一行中间证书不是"降级为旧口径"，而是明确失败
+（`TLS_CHAIN_INCOMPLETE`）——静默退回校验叶子会让"一半客户端钉叶子、一半钉中间 CA"
+的混用状态活下来，而两边日志都写"pin 通过"。
+
+### 1.2 三端钉的对象与失败码
+
+| 端 | 实现 | 钉的对象 | 链不足时 |
+|---|---|---|---|
+| Go（`signtool` / 服务端工具） | `secure.IssuingCA` + `PinSet.Verify` | 对端**出示**的链里签发叶子的那张 CA | `ErrChainIncomplete` → `TLS_CHAIN_INCOMPLETE` |
+| Android（信令） | `TlsPin.issuerOf` + `ChainAndPinTrustManager` | 同上（链上第 2..n 张里能验出叶子签名者） | `CertificateException`，消息前缀 `TLS_CHAIN_INCOMPLETE` |
+| Windows native（信令） | `tls_schannel.cpp` 的 `PeerPinSubject::kIssuerCA` | 同上（Schannel 对端证书：优先 `SECPKG_ATTR_REMOTE_CERTIFICATES` 0x5F，实测不可用时退回 `SECPKG_ATTR_SERIALIZED_REMOTE_CERT_CONTEXT` 0x75） | `Status::ChainIncomplete` + stderr `TLS_CHAIN_INCOMPLETE` |
+
+**会话通道（P2P 媒体/键鼠）不在此表内**：被控端的身份是进程内一次性自签证书或运维部署的
+PFX，没有中间 CA 可钉，那里仍然钉叶子（`session_pins`）。两条链路的 pin 对象不同，
+但都**不允许**把"跳过校验"当成兜底。
+
+兼容性（切换期，已实测）：
+
+| 客户端 | 服务端 | 结果 |
+|---|---|---|
+| 旧（钉叶子） | 新（发链） | **能连**：叶子仍在链首，旧代码比的正是它 |
+| 新（钉中间 CA） | 旧（只发叶子） | 明确失败 `TLS_CHAIN_INCOMPLETE`，**不退回**校验叶子 |
+| 新 | 新 | 正常 |
 
 ## 2. 文件格式
 
@@ -64,7 +105,7 @@ TLS 身份校验是「证书公钥」级：pin 是服务端**叶子证书**的 S
 |---|---|---|---|
 | `host` | string | 是 | 主机名（RFC 1123，含单标签名）或 IPv4 点分十进制。**不许**带 scheme（`https://`）、端口（`host:3000`）、路径、userinfo、空白字符；长度 1..253 |
 | `port` | integer | 是 | 1..65535（JSON 里必须是数字，`"3000"` 字符串**不**接受） |
-| `pins` | array\<string\> | 是 | 1..`MaxPins`（**4**，沿用 `server/signaling/internal/secure/pin.go:14`，不许另造上限）。每条 64 位 hex，大小写不敏感，内部归一化成小写；重复条目去重后计数。**信令**服务端证书 |
+| `pins` | array\<string\> | 是 | 1..`MaxPins`（**4**，沿用 `server/signaling/internal/secure/pin.go:14`，不许另造上限）。每条 64 位 hex，大小写不敏感，内部归一化成小写；重复条目去重后计数。**信令服务器中间 CA** 的 SPKI（不是叶子，见 §1.1） |
 | `session_pins` | array\<string\> | 否 | 同上规则。**会话通道**（P2P 媒体/键鼠）对端证书的 SPKI pin——被控端自己那张证书，通常与信令服务器不是同一张。缺省 = 会话身份未配置（见 §4.5），**不会**回退到 `pins` |
 
 > `pins` 上限复用 `secure.MaxPins = 4`：轮换需要"旧+新"同时有效，4 条能容纳 A→B→C 的过渡期，
@@ -152,10 +193,11 @@ resolveConfigLayer(now):
 三端随包携带的内置默认**逐字段相同**：
 
 ```json
-{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"],"session_pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}
+{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":["c4086715c4d1ebb1570bc104892f94b8ba0fddd517b9b2655186a94ab303b559"],"session_pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}
 ```
 
-- **pin 值**：现役 devcert 叶子证书的 SPKI（`server.pin`）。生产 PKI 签发后，运维用
+- **pin 值**：`pins` 是现役 devcert **中间 CA**（自签根）的 SPKI，`session_pins` 仍是那套
+  会话身份的**叶子** pin（另一张证书、另一套口径，见 §1.2）。生产 PKI 签发后，运维用
   `tools/deploy/aws-ubuntu22/install-signaling.sh --production` 拿到真实 pin，写进
   `%PROGRAMDATA%\nycdesk\endpoint.json`（或 Android 的 `endpoint.json`）**覆盖**这一层。
   内置值只在"没有任何下发配置"时生效，属于"能连上但没有生产 pin"的过渡态。
@@ -171,7 +213,7 @@ resolveConfigLayer(now):
 
 | 链路 | 桌面端 | Android |
 |---|---|---|
-| 信令（signaling） | 不走（桌面 FFI 直连 P2P） | `SignalingClient`：TLS 1.3 + CA 链 + SPKI pin（用 `pins`） |
+| 信令（signaling） | 不走（桌面 FFI 直连 P2P） | `SignalingClient`：TLS 1.3 + CA 链 + **中间 CA** 的 SPKI pin（用 `pins`） |
 | 会话通道（P2P 媒体/键鼠） | `nycdesk_connect_persistent_tls(…, peer_spki_pin_sha256_hex)`：TLS 1.3 + **仅 pin**（用 `session_pins`；host 身份是进程内自签或运维部署的 PFX，不由 devcert CA 签发，链校验必然失败；pin 本身比链更强） | `SessionClient(…, pinHex)`：同一条口径，`TlsPin.pinOnlyTrustManagers`（用 `session_pins`） |
 
 **两个 pin 字段，互不回退。** `pins` 是信令服务器的证书，`session_pins` 是被控端会话证书；

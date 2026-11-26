@@ -33,6 +33,26 @@
 
 #include "tls_schannel_stream.hpp"
 
+// MinGW 的 sspi/schannel 头没有这两个成员（SDK 的 minschannel.h 才有）。
+// 值取自 SDK：0x5F 返回对端**出示**的证书链原始 DER，0x67 返回本机补全后的链上下文。
+// 只用 0x5F：需要的是"对端到底发了什么"，而不是"本机能不能补出整条链"。
+#ifndef SECPKG_ATTR_REMOTE_CERTIFICATES
+#define SECPKG_ATTR_REMOTE_CERTIFICATES 0x5F
+struct SecPkgContext_Certificates {
+  DWORD cCertificates;
+  DWORD cbCertificateChain;
+  PBYTE pbCertificateChain;
+};
+#endif
+
+// 0x75：串行化后的对端证书链（CERT_BLOB 形态）。MinGW 的头里也没有这几个名字。
+// 实测它是**唯一**在手动校验凭据下可用的"对端出示了什么"入口，见 CollectPresentedCertificates。
+constexpr DWORD kSerializedRemoteCertContext = 0x75;
+struct SECPKG_ATTR_SERIALIZED_REMOTE_CERT_CONTEXT_BLOB {
+  DWORD cbData;
+  PBYTE pbData;
+};
+
 namespace nycdesk {
 namespace transport {
 namespace {
@@ -44,6 +64,120 @@ using tls_detail::SpkiSha256;
 using tls_detail::ReadRecord;
 using tls_detail::ReadOutcome;
 using tls_detail::SendAll;
+
+// 读一段 DER SEQUENCE 的总长度（含首字节与长度字节本身）。证书必然是 SEQUENCE。
+// 手写这几行而不是"逐个长度试探"：试探法要在截断的 DER 上依赖 API 的拒绝行为，
+// 而这条路径失败时的表现是"链看起来不完整"，排查成本极高。
+bool DerSequenceLength(const BYTE* data, std::size_t available, std::size_t* total) {
+  if (available < 2 || data[0] != 0x30) {
+    return false;
+  }
+  const BYTE first = data[1];
+  if ((first & 0x80) == 0) {
+    *total = 2u + first;
+    return *total <= available;
+  }
+  const std::size_t count = first & 0x7Fu;
+  if (count == 0 || count > 4 || available < 2 + count) {
+    return false;
+  }
+  std::size_t length = 0;
+  for (std::size_t i = 0; i < count; ++i) {
+    length = (length << 8) | data[2 + i];
+  }
+  *total = 2 + count + length;
+  return *total <= available;
+}
+
+// 从一段字节里收集所有能解析成 X.509 证书的片段（顺序不保证）。
+//
+// 为什么要"扫"而不是"顺序切"：Schannel 的串行化链（属性 0x75）在证书之间夹着
+// 私有头（实测约 60 字节，含长度/类型字段），不是干净的 DER 拼接。扫描的安全性
+// 由 CertCreateCertificateContext 自己保证——它要求整段恰好是一张合法证书，
+// 随便一段垃圾字节过不了；即使万一撞上，后面还要"这张证书的签名能验出叶子"才算数。
+void CollectCertificates(const BYTE* data, std::size_t size, std::vector<PCCERT_CONTEXT>* out) {
+  std::size_t offset = 0;
+  while (offset + 4 <= size) {
+    std::size_t length = 0;
+    if (data[offset] == 0x30 && DerSequenceLength(data + offset, size - offset, &length)) {
+      PCCERT_CONTEXT cert = ::CertCreateCertificateContext(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                                                           data + offset, static_cast<DWORD>(length));
+      if (cert != nullptr) {
+        out->push_back(cert);
+        offset += length;
+        continue;
+      }
+    }
+    ++offset;
+  }
+}
+
+// 取对端**出示**的证书（含叶子与中间证书）。
+//
+// 两个属性都试，谁给数据就用谁 —— 这不是"两种方案并存"，而是实测出来的平台事实：
+//   * 0x5F `SECPKG_ATTR_REMOTE_CERTIFICATES`：文档里"对端出示的链"的原始 DER 拼接；
+//     实测在 Win11 24H2 + SCH_CRED_MANUAL_CRED_VALIDATION 凭据下不可用（返回非 SEC_E_OK）。
+//   * 0x75 `SECPKG_ATTR_SERIALIZED_REMOTE_CERT_CONTEXT`：串行化链（带私有头），实测可用。
+// 只认这两个里实际拿到的数据，**不**去查本机证书库补全（见 FindPresentedIssuer 的注释）。
+Status CollectPresentedCertificates(PCtxtHandle context, std::vector<PCCERT_CONTEXT>* out) {
+  SecPkgContext_Certificates presented{};
+  if (::QueryContextAttributesW(context, SECPKG_ATTR_REMOTE_CERTIFICATES, &presented) == SEC_E_OK &&
+      presented.pbCertificateChain != nullptr && presented.cbCertificateChain != 0) {
+    CollectCertificates(presented.pbCertificateChain, presented.cbCertificateChain, out);
+    (void)::FreeContextBuffer(presented.pbCertificateChain);
+    if (!out->empty()) {
+      return Status::Ok;
+    }
+  }
+
+  SECPKG_ATTR_SERIALIZED_REMOTE_CERT_CONTEXT_BLOB serialized{};
+  if (::QueryContextAttributesW(context, kSerializedRemoteCertContext, &serialized) == SEC_E_OK &&
+      serialized.pbData != nullptr && serialized.cbData != 0) {
+    CollectCertificates(serialized.pbData, serialized.cbData, out);
+    (void)::FreeContextBuffer(serialized.pbData);
+  }
+  if (out->empty()) {
+    std::fprintf(stderr, "tls: 取不到对端出示的证书链（0x5F / 0x75 都不可用）\n");
+    return Status::IoError;
+  }
+  return Status::Ok;
+}
+
+// 从对端实际出示的证书里找出签发叶子的那张 CA（钉中间 CA 的对象）。
+//
+// 只看对端发来的证书，不查本机证书库：生产链是「离线根 → 中间 CA → 叶子」，
+// 客户端钉中间 CA，根只存在于服务器与签发机上。若让 CertGetCertificateChain 在本机
+// 补全，那么"服务端没配链"在恰好装有中间 CA 的机器上会通过、在别的机器上又失败——
+// 这种依赖本机证书库的通过是假绿，也正是把 pin 从叶子切到中间 CA 之后最常见的失效。
+Status FindPresentedIssuer(PCtxtHandle context, PCCERT_CONTEXT leaf, PCCERT_CONTEXT* issuer) {
+  std::vector<PCCERT_CONTEXT> presented;
+  const Status collected = CollectPresentedCertificates(context, &presented);
+  Status result = collected;
+  if (IsOk(collected)) {
+    result = Status::ChainIncomplete;
+    for (PCCERT_CONTEXT candidate : presented) {
+      const bool same_as_leaf = candidate->cbCertEncoded == leaf->cbCertEncoded &&
+                                std::memcmp(candidate->pbCertEncoded, leaf->pbCertEncoded,
+                                            leaf->cbCertEncoded) == 0;
+      // 第 1 个参数是 HCRYPTPROV_LEGACY（整数句柄），不是指针：传 0 = 用默认 CSP。
+      const BOOL signed_by =
+          !same_as_leaf &&
+          ::CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT,
+                                              const_cast<CERT_CONTEXT*>(leaf),
+                                              CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT,
+                                              const_cast<CERT_CONTEXT*>(candidate), 0, nullptr);
+      if (signed_by) {
+        *issuer = ::CertDuplicateCertificateContext(candidate);
+        result = Status::Ok;
+        break;
+      }
+    }
+  }
+  for (PCCERT_CONTEXT candidate : presented) {
+    (void)::CertFreeCertificateContext(candidate);
+  }
+  return result;
+}
 
 // 首选凭据：SCH_CREDENTIALS(v5) 只启用 TLS 1.3（1.2 及以下全在黑名单里）。
 SECURITY_STATUS AcquireModernCredential(CredHandle* cred) {
@@ -152,7 +286,7 @@ class SchannelTlsProvider final : public TlsProvider {
   ~SchannelTlsProvider() override { Close(); }
 
   Status Handshake(Socket* tcp, const char* target_name, std::string_view expected_spki_pin_sha256_hex,
-                   std::uint32_t timeout_ms) override {
+                   PeerPinSubject pin_subject, std::uint32_t timeout_ms) override {
     if (tcp == nullptr || target_name == nullptr) {
       return Status::InvalidArgument;
     }
@@ -225,12 +359,32 @@ class SchannelTlsProvider final : public TlsProvider {
       stream_->CleanupLocked();
       return Status::IoError;
     }
+
+    // 钉中间 CA 时先找签发者。找不到就是 ChainIncomplete，**不退回**校验叶子：
+    // 退回会让"服务端 cert.pem 少一行链"变成看起来一切正常，而 pin 的意义已经在那一刻消失。
+    PCCERT_CONTEXT issuer = nullptr;
+    if (pin_subject == PeerPinSubject::kIssuerCA) {
+      const Status chain = FindPresentedIssuer(&stream_->ctx_, peer, &issuer);
+      if (!IsOk(chain)) {
+        (void)::CertFreeCertificateContext(peer);
+        stream_->CleanupLocked();
+        if (chain == Status::ChainIncomplete) {
+          std::fprintf(stderr, "tls: 对端只发了叶子证书，没有随链发中间 CA（TLS_CHAIN_INCOMPLETE）\n");
+        }
+        return chain;
+      }
+    }
+    const PCCERT_CONTEXT pinned = issuer != nullptr ? issuer : peer;
     std::vector<std::uint8_t> actual_pin;
-    const bool hashed = SpkiSha256(peer, &actual_pin);
+    const bool hashed = SpkiSha256(pinned, &actual_pin);
+    if (issuer != nullptr) {
+      (void)::CertFreeCertificateContext(issuer);
+    }
     (void)::CertFreeCertificateContext(peer);
     if (!hashed || !crypto::ConstantTimeEqual(MakeSpan(actual_pin.data(), actual_pin.size()),
                                               MakeSpan(expected_pin.data(), expected_pin.size()))) {
-      std::fprintf(stderr, "tls: SPKI pin 不匹配（TLS_PIN_MISMATCH）\n");
+      std::fprintf(stderr, "tls: SPKI pin 不匹配（TLS_PIN_MISMATCH，对象=%s）\n",
+                   pin_subject == PeerPinSubject::kIssuerCA ? "中间CA" : "叶子");
       stream_->CleanupLocked();
       // 单独的状态码：上层要能把它与"网络断了"分开，否则 UI 只能报"连不上"。
       return Status::PinMismatch;
@@ -263,7 +417,7 @@ Status CreateTlsProvider(TlsProvider** out) {
 }
 
 Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
-               Socket** out, std::string* negotiated_version) {
+               Socket** out, std::string* negotiated_version, PeerPinSubject pin_subject) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
@@ -298,7 +452,7 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
   std::unique_ptr<TlsProvider> provider(raw_provider);
 
   auto tls = std::make_unique<TlsSocket>(std::move(tcp), std::move(provider));
-  const Status handshake_status = tls->Handshake(endpoint.host, spki_pin_sha256_hex, total_ms);
+  const Status handshake_status = tls->Handshake(endpoint.host, spki_pin_sha256_hex, total_ms, pin_subject);
   if (!IsOk(handshake_status)) {
     tls->Close();
     return handshake_status;

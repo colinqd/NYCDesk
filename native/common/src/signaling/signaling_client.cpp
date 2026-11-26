@@ -44,8 +44,11 @@ Status Client::Dial(const DialOptions& options) {
   endpoint.port = options.port;
   transport::Socket* socket = nullptr;
   tls_version_.clear();
+  // 信令服务器钉**中间 CA**（D-053）：叶子每 90 天换新私钥，钉叶子等于每次续期都要
+  // 给每台客户端推配置；钉中间 CA 之后续期对客户端零动作。对端没带中间证书时
+  // DialTls 返回 ChainIncomplete（不退回校验叶子）。
   const Status status = transport::DialTls(endpoint, options.spki_pin_sha256_hex, options.timeout_ms, &socket,
-                                           &tls_version_);
+                                           &tls_version_, transport::PeerPinSubject::kIssuerCA);
   if (!IsOk(status) || socket == nullptr) {
     return IsOk(status) ? Status::IoError : status;
   }

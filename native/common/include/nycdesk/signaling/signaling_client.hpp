@@ -32,6 +32,8 @@ namespace signaling {
 struct DialOptions {
   const char* host{nullptr};
   std::uint16_t port{0};
+  // 信令服务器**中间 CA** 的 SPKI SHA-256（64 位 hex），即 endpoint.json 里 `pins` 的值。
+  // 不是叶子：叶子的 pin 只对切换前的旧客户端有意义，新客户端拿它会得到 TLS_PIN_MISMATCH。
   std::string_view spki_pin_sha256_hex{};
   std::uint32_t timeout_ms{5000};
 };
@@ -43,7 +45,8 @@ class Client {
   Client(const Client&) = delete;
   Client& operator=(const Client&) = delete;
 
-  // TLS（1.3 优先 / 1.2-legacy 回退）+ SPKI pin 建连；失败时不会留下半开 socket。
+  // TLS（1.3 优先 / 1.2-legacy 回退）+ SPKI pin（对象=中间 CA）建连；失败时不会留下半开 socket。
+  // 失败码 PinMismatch = 连到了别的服务端；ChainIncomplete = 服务端没随叶子发中间 CA。
   Status Dial(const DialOptions& options);
 
   Status Register(const protocol::SignalingRegister& request, protocol::SignalingRegisterReply* reply);

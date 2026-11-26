@@ -57,7 +57,8 @@ class SignalingClient(
             }
             ssl.startHandshake()
             negotiatedProtocol = ssl.session.protocol
-            verifiedPin = TlsPin.pinOf(ssl.session.peerCertificates)
+            // 信令钉的是中间 CA，展示同一个对象（与 endpoint.json 里那条 pin 可以直接比对）
+            verifiedPin = TlsPin.issuerPinOf(ssl.session.peerCertificates)
             socket = ssl
             reader = BufferedReader(InputStreamReader(ssl.inputStream, StandardCharsets.UTF_8))
             writer = BufferedWriter(OutputStreamWriter(ssl.outputStream, StandardCharsets.UTF_8))

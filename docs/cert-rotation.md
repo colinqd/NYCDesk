@@ -5,9 +5,13 @@
 
 ```
 离线根 CA（10 年，私钥离线，只签中间 CA）
-  └── 中间 CA（2 年，私钥在签发机，签叶子）
+  └── 中间 CA（2 年，私钥在签发机，签叶子）      ← 客户端钉的就是这一层（D-053）
         └── 叶子证书（90 天，每次换新私钥；SAN = 域名 + 弹性IP + 127.0.0.1 + localhost）
 ```
+
+客户端钉**中间 CA**，不钉叶子：叶子每 90 天换新私钥时客户端配置**零动作**，叶子私钥泄露时
+pin 校验仍然有效。代价是服务端必须发链（`cert.pem` = 叶子 + 中间）。为什么这么选，
+两个场景的完整推演见 `docs/endpoint-config.md` §1.1。
 
 ## 0. 角色与机器
 
@@ -91,23 +95,36 @@ sudo bash install-signaling.sh signal.aisvr.asia 3000 203.0.113.10 --production 
 ```
 
 **验证成功**：脚本自身在结尾做三件事并通过——`healthz` 有响应、启动日志里的 `tls_pin=` 与
-从证书推导的 pin 一致、`signtool ping`（TLS 1.3 + CA + pin）通过。三者缺一即 `FAIL` 退出。
+从证书推导的 **中间 CA** pin 一致、`signtool ping`（TLS 1.3 + CA + 中间 CA pin）通过。
+三者缺一即 `FAIL` 退出。脚本还会自己验一遍"`--ca` 里的证书确实签发了这张叶子"，
+对不上就直接拒绝安装（证书文件给错时 pin 会算出一串看起来正常的 hex，自检会变假绿）。
 
-外部复核（任意机器，证书已上线后）：
+外部复核（任意机器，证书已上线后）：取链上**第 2 张**（中间 CA）的 SPKI 指纹，
+它必须等于 `issuer.pin`：
 
 ```bash
 openssl s_client -connect signal.aisvr.asia:3000 -servername signal.aisvr.asia -showcerts </dev/null 2>/dev/null \
+  | awk '/BEGIN CERTIFICATE/{n++} n==2{print} /END CERTIFICATE/ && n==2{exit}' \
   | openssl x509 -noout -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256
 ```
 
-得到的 hex 必须等于 `leaf_spki_pin`。
+顺带确认服务端**确实在发链**：`-showcerts` 的输出里至少有两段 `BEGIN CERTIFICATE`。
+只有一段就说明 `cert.pem` 少配了中间证书，新客户端会报 `TLS_CHAIN_INCOMPLETE`。
+（`openssl x509 -noout -pubkey` 只看第一张，所以上面的管道必须先按段切出第 2 张。）
 
 ### 2.3 客户端
 
-**现状（客户端钉叶子）**：pin 变了 ⇒ **必须下发改过的 `endpoint.json`**，否则所有客户端握手失败。
-桌面端读配置层 `pins`；Android 表单里预填的也是配置层值。
+**常规续期（换叶子，中间 CA 不变）：客户端零动作。** 钉的是中间 CA，`endpoint.json` 里的
+`pins` 一个字都不用改——这条已实测：同一份 `endpoint.json`，先把 `server.pem` 换成新叶子，
+客户端仍然连得上（日志里的 `tls_verified pin=` 前后一致）。
 
-**目标（客户端钉中间 CA）**：只有 §6 的代码改动落地后，本节才可以跳过——那时续期对客户端是真的零动作。
+只有下面两种情况才需要下发新 `pins`：
+
+- **中间 CA 轮换**（§3）：`pins` 里加新中间 CA 的 pin（先加后减，最多 4 条）；
+- **换了一整套 PKI**（新根、新中间）：视为新部署，`pins` 整体替换。
+
+**旧客户端（钉叶子的版本）** 仍然能用：叶子还在链首，它比的正是那张。但它们**不享受**零动作
+——每次续期都要给它们推新 pin。所以升级客户端本身就是一次"把续期成本降到零"的动作。
 
 ### 2.4 收尾
 
@@ -147,7 +164,9 @@ openssl s_client -connect signal.aisvr.asia:3000 -servername signal.aisvr.asia -
 1. **立刻换私钥重签**（签发机）：`issue-leaf.sh` —— 90 天内本就要换，这里是提前换。
 2. **服务器重装或至少重建实例**后按 §2.2 部署。私钥泄露通常意味着机器已被控制，
    只换证书不重装等于把新私钥再交出去一次。
-3. **客户端下发新 pin**（现状下必须；钉中间 CA 时此步可省，但注入风险仍需评估）。
+3. **客户端不需要动**：钉的是中间 CA，换叶子不改变 `pins`。早期还在钉叶子的旧客户端
+   （升级前的版本）必须推新 pin，否则它们会 `TLS_PIN_MISMATCH`——这也是尽快把客户端
+   升级到钉中间 CA 的理由之一。
 4. 账本：`<pki>/intermediate/I1/index.txt` 里记录该叶子 serial → 吊销：
 
 ```bash
@@ -201,38 +220,28 @@ openssl ca -config <pki>/intermediate/I1/openssl.cnf -gencrl -out <pki>/intermed
 
 | 交付物 | 消费方 | 状态 |
 |---|---|---|
-| `server.pem`（叶子+中间） | `install-signaling.sh --cert` | 对得上（脚本接受含中间证书的 PEM） |
+| `server.pem`（叶子+中间） | `install-signaling.sh --cert` | 对得上；脚本**要求**带链，只有叶子直接 `FAIL` |
 | `server.key`（0600） | `install-signaling.sh --key` | 对得上（脚本要求 `BEGIN PRIVATE KEY`） |
-| `ca.pem`（中间+根） | `install-signaling.sh --ca` | 对得上（用于装完的 `signtool ping`） |
-| `server.pin` | `--production` 打印的 pin | **实测一致**：两处都算叶子的 SPKI SHA-256 |
+| `ca.pem`（中间+根） | `install-signaling.sh --ca` | 对得上；脚本用它推导 pin，并验证"它确实签发了这张叶子" |
+| `issuer.pin`（中间 CA 的 SPKI） | 部署脚本的 `server.pin`、`signtool ping -tls-pin`、客户端 `pins` | **同一口径**：三处都是链上签发 CA 的 SPKI SHA-256 |
+| `server.pin`（叶子 SPKI） | 切换期核对旧客户端、审计 | 部署脚本另存为 `server-leaf.pin`，不再作为客户端要钉的值 |
 
-### 6.2 还没对上的部分：客户端钉的是叶子，不是中间 CA
+### 6.2 客户端钉中间 CA（已落地，D-053）
 
-`server/signaling/internal/secure/client.go` 的 `VerifyConnection` 调用的是
-`pins.Verify(state.PeerCertificates[0])`——**链上第 0 张，即叶子**：
+三处校验点钉的对象都是**签发叶子的那张 CA**，且都只看对端**实际出示**的链
+（不去本地根库补全——那会让"服务端没配链"在恰好装了中间 CA 的机器上通过、在别的机器上失败）：
 
-```go
-out.VerifyConnection = func(state tls.ConnectionState) error {
-    if len(state.PeerCertificates) == 0 { … }
-    return pins.Verify(state.PeerCertificates[0])   // ← 叶子，不是中间 CA
-}
-```
+- Go：`server/signaling/internal/secure/client.go` 的 `VerifyConnection` → `IssuingCA` +
+  `PinSet.Verify`；链不足两张返回 `ErrChainIncomplete`；
+- Android：`TlsPin.chainAndPinTrustManager` 走 `issuerOf`，链不足抛 `TLS_CHAIN_INCOMPLETE`；
+- Windows：`native/win_media/tls_schannel.cpp` 取 Schannel 手上的对端证书
+  （0x5F `REMOTE_CERTIFICATES` 优先；实测在手动校验凭据下不可用，退回 0x75
+  `SERIALIZED_REMOTE_CERT_CONTEXT`），按"谁的签名能验出叶子"挑签发者；
+  `PeerPinSubject::kIssuerCA` 时才走这条路，挑不出来就是 `Status::ChainIncomplete`。
 
-后果很具体：**现在每 90 天续期都必须给所有客户端下发改过的 `endpoint.json`**，
-否则握手全部失败。这与「叶子轮换客户端零动作」的目标相反。
+会话通道（P2P 媒体/键鼠）不在其中：被控端身份是自签叶子，那里钉叶子
+（`session_pins` / `--peer-tls-pin`），没有中间 CA。
 
-要改成钉中间 CA，需要三处协同（都属于 `server/signaling` 的活，本脚本不碰）：
-
-1. `secure.ClientConfig.VerifyConnection` 取 `state.PeerCertificates[1]`，并处理「服务端没带中间证书」
-   的情况——不能静默退化成不校验，必须是一个明确的错误码。
-2. `docs/endpoint-config.md` §1/§3 的语义描述同步（pin 不再是叶子）。
-3. `install-signaling.sh` 的自检：`signtool ping -tls-pin` 要改成中间 CA 的 pin；
-   现在它传的是叶子 pin，两种口径混用会让「装完自检通过」变成假绿。
-
-在改动落地之前，`issue-leaf.sh` 同时输出两个 pin：
-
-- `server.pin` / `leaf_spki_pin` —— 现役客户端用这个；
-- `issuer.pin` / `issuer_spki_pin` —— 目标架构用这个。
-
-不要跳过 §6.2 直接把 `issuer.pin` 写进 `endpoint.json`：客户端会拿叶子的 SPKI 去比中间 CA 的 pin，
-结果只有一种——连不上。
+`issue-leaf.sh` 仍然同时打印两个 pin：`issuer_spki_pin` 是客户端要填的，`leaf_spki_pin`
+只在核对旧客户端与审计时有用。**别把 leaf pin 写进 `endpoint.json`**——新客户端会拿中间 CA
+的 SPKI 去比它，结果只有一种：`TLS_PIN_MISMATCH`。

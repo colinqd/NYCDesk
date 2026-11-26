@@ -9,8 +9,8 @@
 #   server.pem   叶子 + 中间证书（喂给 install-signaling.sh --cert）
 #   server.key   叶子私钥 0600（喂给 install-signaling.sh --key）
 #   ca.pem       中间 + 根（喂给 install-signaling.sh --ca，仅用于装完的链路自检）
-#   server.pin   叶子 SPKI pin（**现役客户端校验的就是这个**，等价于 server/tls/server.pin）
-#   issuer.pin   中间 CA 的 SPKI pin（目标架构客户端应钉的值）
+#   server.pin   叶子 SPKI pin（**兼容性/审计用**：钉叶子的旧客户端才需要它）
+#   issuer.pin   中间 CA 的 SPKI pin（**客户端 endpoint.json 的 pins 填这个**）
 #   info.txt     签发明细，留给审计与事后核对
 #
 # 为什么私钥在这里生成、而不是在服务器实例上：
@@ -231,6 +231,6 @@ info "    scp $OUT_DIR/server.pem $OUT_DIR/server.key $OUT_DIR/ca.pem root@<主�
 info "    sudo bash install-signaling.sh $DOMAIN 3000 ${ELASTIC_IP:-} --production \\"
 info "         --cert /root/server.pem --key /root/server.key --ca /root/ca.pem"
 info ""
-info "  客户端 endpoint.json 的 pins：现役客户端校验叶子，填 $LEAF_PIN"
-info "  目标架构（钉中间 CA）填 $INT_PIN——前提是客户端已改为校验链上第 2 张证书，见 docs/cert-rotation.md §6。"
+info "  客户端 endpoint.json 的 pins：填 $INT_PIN（中间 CA；续期换叶子时它不变）"
+info "  叶子 pin（$LEAF_PIN）只在核对钉叶子的旧客户端与审计时用，别写进下发的 pins。"
 

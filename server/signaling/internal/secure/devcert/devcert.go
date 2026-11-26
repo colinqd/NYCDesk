@@ -51,13 +51,22 @@ const (
 
 // Bundle 一套开发证书：CA（作为根）+ 服务端叶子证书 + 与之对应的 pin。
 type Bundle struct {
-	CAPEM   []byte
+	CAPEM []byte
+	// CertPEM 叶子 + CA 的 PEM 链（顺序即服务端要发送的顺序）。
+	// 只写叶子会让「钉中间 CA」的客户端报 ErrChainIncomplete —— 这正是需要的失败，
+	// 所以这里必须带链：开发/自动化链路的形态要和生产一致，否则测不到真问题。
 	CertPEM []byte
 	KeyPEM  []byte
-	// Pin 服务端叶子证书的 SPKI SHA-256（与 internal/secure 同一算法）。
+	// Pin **签发 CA** 的 SPKI SHA-256 —— 客户端该钉的值（D-053）。
 	Pin [32]byte
 	// PinHex 小写 64 位 hex（`--tls-pin` 直接用这个值）。
 	PinHex string
+	// LeafPin 叶子证书自己的 SPKI SHA-256。
+	// 只给兼容性测试用：它代表「切换前那一版客户端钉的值」，
+	// 用来证明旧客户端连新服务端仍然能通（叶子还在链首）。
+	LeafPin [32]byte
+	// LeafPinHex 叶子 pin 的十六进制（旧客户端口径）。
+	LeafPinHex string
 	// Hosts 证书覆盖的 SAN 列表（IP 或 DNS）。
 	Hosts []string
 }
@@ -79,16 +88,26 @@ func Generate(hosts []string) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+	chainPEM := make([]byte, 0, len(leafPEM)+len(caPEM))
+	chainPEM = append(chainPEM, leafPEM...)
+	chainPEM = append(chainPEM, caPEM...)
 	bundle := &Bundle{
-		CAPEM:   pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}),
-		CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}),
+		CAPEM:   caPEM,
+		CertPEM: chainPEM,
 		KeyPEM:  encodeECKey(leafKey),
 		Hosts:   append([]string(nil), hosts...),
 	}
-	// 只对**叶子**证书的 SPKI 求指纹：clients pin 的是它们实际握手看到的证书。
-	digest := sha256.Sum256(leafCert.RawSubjectPublicKeyInfo)
-	bundle.Pin = digest
-	bundle.PinHex = hex.EncodeToString(digest[:])
+	// pin 的对象是**签发 CA**（D-053）：叶子每 90 天换新私钥，钉叶子等于每次续期
+	// 都要给每台客户端推配置；钉 CA 之后续期对客户端零动作。
+	issuerDigest := sha256.Sum256(caCert.RawSubjectPublicKeyInfo)
+	bundle.Pin = issuerDigest
+	bundle.PinHex = hex.EncodeToString(issuerDigest[:])
+	// 叶子 pin 只在兼容性测试里用（代表"切换前那一版客户端"）。
+	leafDigest := sha256.Sum256(leafCert.RawSubjectPublicKeyInfo)
+	bundle.LeafPin = leafDigest
+	bundle.LeafPinHex = hex.EncodeToString(leafDigest[:])
 	return bundle, nil
 }
 

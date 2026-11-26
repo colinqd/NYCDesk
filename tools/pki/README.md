@@ -32,4 +32,5 @@ bash tools/pki/inspect.sh /srv/nycdesk-pki/leaf/signal.aisvr.asia-1001/server.pe
 - `issue-leaf.sh` 在落盘前做自检：`CA:FALSE`、私钥配对、链验到根、SAN 四项齐全、
   pin 形状正确、且**与上次同域名的 pin 不同**（私钥复用守卫）。
 - 输出里的 `server.pin` 是叶子 pin（现役客户端校验的值）；`issuer.pin` 是中间 CA 的 pin
-  （目标架构）。两者的区别与未完成的前置改动见 runbook §6。
+  （客户端 `endpoint.json` 的 `pins` 填这个）。两者的区别见 runbook §6 与
+  `docs/endpoint-config.md` §1.1。

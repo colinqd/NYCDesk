@@ -114,6 +114,8 @@ const char* SrpOutcomeName(SrpOutcome outcome) noexcept {
       return "ChannelClosed";
     case SrpOutcome::PinMismatch:
       return "PinMismatch";
+    case SrpOutcome::ChainIncomplete:
+      return "ChainIncomplete";
   }
   return "Unknown";
 }
@@ -419,6 +421,11 @@ SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::st
       std::fprintf(stderr, "srp: 建链时对端证书 SPKI pin 不匹配（TLS_PIN_MISMATCH）\n");
       return SrpOutcome::PinMismatch;
     }
+    if (ticked == Status::ChainIncomplete) {
+      // 同一条纪律：链不完整也是终态。让它进重试循环，最终会被洗成"配对超时"。
+      std::fprintf(stderr, "srp: 建链时对端证书链不完整（TLS_CHAIN_INCOMPLETE）\n");
+      return SrpOutcome::ChainIncomplete;
+    }
     if (channel.state() == transport::ChannelState::Closed) {
       return SrpOutcome::ChannelClosed;
     }
@@ -444,6 +451,9 @@ SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::st
     const Status ticked = channel.Tick(NowMs(clock));
     if (ticked == Status::PinMismatch) {
       return SrpOutcome::PinMismatch;
+    }
+    if (ticked == Status::ChainIncomplete) {
+      return SrpOutcome::ChainIncomplete;
     }
     const Status polled = channel.PollMessage(&incoming);
     if (polled == Status::NotFound) {

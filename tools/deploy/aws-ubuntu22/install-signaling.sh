@@ -13,9 +13,15 @@
 # 推导规则（DNS/端口/两个本地回环全部自动带上）：
 #   DNS:<域名>   IP:<弹性IP>（给了才加）   IP:127.0.0.1   DNS:localhost
 #
-# 安全口径（不变）：TLS 1.3 + 私有 PKI + 叶子 SPKI pin，明文入口不存在（-require-tls）。
+# 安全口径（不变）：TLS 1.3 + 私有 PKI + SPKI pin，明文入口不存在（-require-tls）。
 # 生产模式**不安装、不调用 devcert**：开发证书的私钥是生成在服务器上的，生产必须由运维 PKI 签发。
 # 证书与私钥一律 0600、属主 root、组 nycdesk（服务只读，不写）。
+#
+# pin 的对象是**中间 CA**（D-053），不是叶子：
+#   - 叶子 90 天换一次私钥，钉叶子等于每次续期都要给每台客户端推新的 endpoint.json；
+#   - 钉中间 CA 之后续期对客户端零动作，且叶子私钥泄露时 pin 仍然有效。
+# 因此 cert.pem 必须**带链**（叶子 + 中间），本脚本会拒绝只有叶子的 cert.pem ——
+# 那种部署在切换后连新客户端都过不了，与其让运维从客户端那侧看到"连不上"，不如在这里红。
 
 set -euo pipefail
 
@@ -28,9 +34,10 @@ usage() {
 用法: sudo bash install-signaling.sh <域名> [端口=3000] [弹性IP] [选项]
 选项:
   --production          生产模式：不装 devcert，只接受外部证书
-  --cert <path>         生产模式必填：叶子证书 PEM（可含中间证书）
+  --cert <path>         生产模式必填：**叶子 + 中间证书**的 PEM（顺序：叶子在前）
   --key  <path>         生产模式必填：私钥 PEM
-  --ca   <path>         生产模式可选：签发该证书的 CA PEM（用于装完后的 signtool 自检）
+  --ca   <path>         生产模式可选：签发这张叶子的**中间 CA** PEM（不给则从 --cert 的第二张证书取；
+                        两种来源都会被校验"确实签发了这张叶子"，对不上就拒绝安装）
   --dry-run             只校验参数并打印计划，不改动系统
   -h | --help           显示本帮助
 USAGE
@@ -119,8 +126,15 @@ if [ "$MODE" = "production" ]; then
     echo "FAIL: --ca 指定的文件不存在或为空：$CA_SRC" >&2
     exit 1
   fi
+  CERT_COUNT="$(grep -c 'BEGIN CERTIFICATE' "$CERT_SRC" || true)"
+  if [ "${CERT_COUNT:-0}" -lt 2 ]; then
+    echo "FAIL: $CERT_SRC 里只有 ${CERT_COUNT:-0} 张证书；客户端钉的是中间 CA，" >&2
+    echo "      服务端必须把中间证书随叶子一起发出来（cert.pem = 叶子 + 中间，叶子在前）。" >&2
+    echo "      只有叶子的部署在切换后连新客户端都过不了（客户端会报 TLS_CHAIN_INCOMPLETE）。" >&2
+    exit 1
+  fi
   command -v openssl >/dev/null 2>&1 || {
-    echo "FAIL: 生产模式需要 openssl 从 cert.pem 推导叶子 SPKI pin（运维要把它写进客户端配置）" >&2
+    echo "FAIL: 生产模式需要 openssl 推导中间 CA 的 SPKI pin（运维要把它写进客户端配置）" >&2
     exit 1
   }
 else
@@ -135,10 +149,22 @@ SAN_HOSTS="$DOMAIN"
 [ -n "$ELASTIC_IP" ] && SAN_HOSTS="$SAN_HOSTS,$ELASTIC_IP"
 SAN_HOSTS="$SAN_HOSTS,127.0.0.1,localhost"
 
-# 叶子证书的 SPKI pin：对 SubjectPublicKeyInfo DER 做 SHA-256（与客户端校验算法一致，
-# 不是对整张证书）。运维把它写进下发的 endpoint.json，所以必须能在这里拿到。
+# openssl 是原生 PE 程序（Linux 上没有 cygpath，原样返回）：不转换的话它会把
+# /c/... 当成「当前盘符下的 c\...」，读不到文件却仍然输出一个 SHA-256(空输入)——
+# 那串 hex 长得完全正常，装完的自检就会变成假绿。tools/pki/lib.sh 里同名函数同口径。
+native_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
+}
+
+# 证书的 SPKI pin：对 SubjectPublicKeyInfo DER 做 SHA-256（与客户端校验算法一致，
+# 不是对整张证书）。多证书 PEM 只取**第一张**，所以调用方必须先确定文件的第一张是谁。
 pin_of_cert() {
-  openssl x509 -in "$1" -noout -pubkey 2>/dev/null \
+  local public_key
+  public_key="$(openssl x509 -in "$(native_path "$1")" -noout -pubkey 2>/dev/null || true)"
+  if [ -z "$public_key" ]; then
+    return 0  # 空输出交给 require_pin 报错；别在这里返回一个"SHA-256(空输入)"
+  fi
+  printf '%s' "$public_key" \
     | openssl pkey -pubin -outform DER 2>/dev/null \
     | openssl dgst -sha256 -hex 2>/dev/null \
     | sed 's/^.*= *//' \
@@ -146,10 +172,56 @@ pin_of_cert() {
     | tr -d '[:space:]'
 }
 
+require_pin() {
+  if ! printf '%s' "$1" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "FAIL: 无法从 $2 推导 SPKI pin（证书是否可解析？）" >&2
+    exit 1
+  fi
+}
+
+# 把 PEM 里的第 n 张证书单独抽出来（第 1 张常用于"叶子"）。
+pem_nth_cert() {
+  awk -v want="$2" '
+    /BEGIN CERTIFICATE/ { n++ }
+    n == want { print }
+    /END CERTIFICATE/ && n == want { exit }
+  ' "$1"
+}
+
+# PIN 是客户端要钉的值（中间 CA），LEAF_PIN 只在切换期用于核对旧客户端与审计。
+TMP_DIR=""
+cleanup_tmp() { [ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"; }
+trap cleanup_tmp EXIT
+
 if [ "$MODE" = "production" ]; then
-  LEAF_PIN="$(pin_of_cert "$CERT_SRC")"
-  if ! printf '%s' "$LEAF_PIN" | grep -Eq '^[0-9a-f]{64}$'; then
-    echo "FAIL: 无法从 $CERT_SRC 推导 SPKI pin（证书是否可解析？）" >&2
+  openssl x509 -in "$(native_path "$CERT_SRC")" -noout -subject >/dev/null 2>&1 || {
+    echo "FAIL: $CERT_SRC 不是可解析的证书（openssl 读不出来）" >&2
+    exit 1
+  }
+  TMP_DIR="$(mktemp -d)"
+  pem_nth_cert "$CERT_SRC" 1 > "$TMP_DIR/leaf.pem"
+  LEAF_PIN="$(pin_of_cert "$TMP_DIR/leaf.pem")"
+  require_pin "$LEAF_PIN" "$CERT_SRC"
+
+  # 钉中间 CA：默认取 cert.pem 的第二张，--ca 给了就用它（但必须真的签了这张叶子）。
+  if [ -n "$CA_SRC" ]; then
+    CA_FILE="$CA_SRC"
+  else
+    pem_nth_cert "$CERT_SRC" 2 > "$TMP_DIR/issuer.pem"
+    CA_FILE="$TMP_DIR/issuer.pem"
+  fi
+  # 签发关系必须自己验一遍：证书文件给错（例如把根当成中间、或拿了另一套 PKI 的 cert）
+  # 时，pin 会算出一串"看起来正常"的 hex，装完的自检就会变成假绿。
+  if ! openssl verify -no_check_time -partial_chain -trusted "$(native_path "$CA_FILE")" \
+      "$(native_path "$TMP_DIR/leaf.pem")" >/dev/null 2>&1; then
+    echo "FAIL: $CA_FILE 里的证书没有签发 $CERT_SRC 的叶子（pin 的对象会错）" >&2
+    echo "      中间 CA 与叶子必须来自同一次签发：tools/pki/issue-leaf.sh 的 server.pem + ca.pem。" >&2
+    exit 1
+  fi
+  PIN="$(pin_of_cert "$CA_FILE")"
+  require_pin "$PIN" "$CA_FILE"
+  if [ "$PIN" = "$LEAF_PIN" ]; then
+    echo "FAIL: 中间 CA 的 pin 与叶子 pin 相同（两张证书的公钥不可能一样，说明取错了对象）" >&2
     exit 1
   fi
 fi
@@ -164,7 +236,8 @@ if [ "$MODE" = "production" ]; then
   echo "  证书:      $CERT_SRC"
   echo "  私钥:      $KEY_SRC"
   echo "  CA:        ${CA_SRC:-（未提供；装完不做 signtool pin 自检）}"
-  echo "  叶子 pin:  $LEAF_PIN   <- 客户端 endpoint.json 的 pins 就是它"
+  echo "  中间 CA pin: $PIN   <- 客户端 endpoint.json 的 pins 就是它（新客户端钉这个）"
+  echo "  叶子 pin:    $LEAF_PIN   <- 切换期旧客户端钉的值；审计核对用"
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -200,9 +273,13 @@ if [ "$MODE" = "production" ]; then
   # 生产：只接受运维给的证书，**不装 devcert**（装了就迟早有人用它签一次"临时"证书）。
   install -m 0600 -o root -g nycdesk "$CERT_SRC" "$INSTALL_DIR/tls/server.pem"
   install -m 0600 -o root -g nycdesk "$KEY_SRC" "$INSTALL_DIR/tls/server.key"
-  printf '%s\n' "$LEAF_PIN" > "$INSTALL_DIR/tls/server.pin"
-  chown root:nycdesk "$INSTALL_DIR/tls/server.pin"
-  chmod 0644 "$INSTALL_DIR/tls/server.pin"
+  # server.pin 存的是**客户端要钉的值**（中间 CA pin）：它是"这个部署对外的身份"，
+  # 与客户端 endpoint.json 里的那条应当一字不差。叶子 pin 另存 server-leaf.pin，
+  # 只给切换期核对旧客户端与审计用。
+  printf '%s\n' "$PIN" > "$INSTALL_DIR/tls/server.pin"
+  printf '%s\n' "$LEAF_PIN" > "$INSTALL_DIR/tls/server-leaf.pin"
+  chown root:nycdesk "$INSTALL_DIR/tls/server.pin" "$INSTALL_DIR/tls/server-leaf.pin"
+  chmod 0644 "$INSTALL_DIR/tls/server.pin" "$INSTALL_DIR/tls/server-leaf.pin"
   if [ -n "$CA_SRC" ]; then
     install -m 0644 -o root -g nycdesk "$CA_SRC" "$INSTALL_DIR/tls/ca.pem"
   fi
@@ -218,7 +295,11 @@ else
   chown -R nycdesk:nycdesk "$INSTALL_DIR/tls"
   chmod 0644 "$INSTALL_DIR/tls/ca.pem" "$INSTALL_DIR/tls/server.pem" "$INSTALL_DIR/tls/server.pin"
   chmod 0600 "$INSTALL_DIR/tls/server.key"
-  LEAF_PIN="$(tr -d '[:space:]' < "$INSTALL_DIR/tls/server.pin")"
+  # devcert 的 server.pin 是**中间 CA** 的 pin（服务端证书文件带链），与生产同一口径。
+  PIN="$(tr -d '[:space:]' < "$INSTALL_DIR/tls/server.pin")"
+  TMP_DIR="${TMP_DIR:-$(mktemp -d)}"
+  pem_nth_cert "$INSTALL_DIR/tls/server.pem" 1 > "$TMP_DIR/leaf.pem"
+  LEAF_PIN="$(pin_of_cert "$TMP_DIR/leaf.pem")"
 fi
 
 cat > "/etc/systemd/system/$SERVICE.service" <<EOF
@@ -285,8 +366,9 @@ else
   echo "WARN: 未找到 curl，跳过 healthz 断言；下方 signtool ping 仍是硬性门禁"
 fi
 
-# 生产模式的启动日志里必须有本端叶子 pin：这是运维核对「部署的证书」与「客户端下发的 pin」
-# 是否同一张的唯一入口。日志里没有就先把它找出来，别让人去猜。
+# 启动日志里必须有本端**中间 CA** 的 pin：这是运维核对「部署的证书」与「客户端下发的 pin」
+# 是否同一个对象的唯一入口。服务端（server.go）打印的 tls_pin= 就是 cert.pem 里签发 CA 的
+# SPKI 指纹，与客户端钉的值同口径。日志里没有就先把它找出来，别让人去猜。
 if [ "$MODE" = "production" ]; then
   LOGGED_PIN=""
   for _ in 1 2 3 4 5; do
@@ -295,8 +377,8 @@ if [ "$MODE" = "production" ]; then
     [ -n "$LOGGED_PIN" ] && break
     sleep 1
   done
-  if [ "$LOGGED_PIN" != "$LEAF_PIN" ]; then
-    echo "FAIL: 启动日志里的叶子 pin（${LOGGED_PIN:-缺失}）与证书推导值（$LEAF_PIN）不一致" >&2
+  if [ "$LOGGED_PIN" != "$PIN" ]; then
+    echo "FAIL: 启动日志里的中间 CA pin（${LOGGED_PIN:-缺失}）与证书推导值（$PIN）不一致" >&2
     systemctl status "$SERVICE" --no-pager >&2 || true
     exit 1
   fi
@@ -308,9 +390,9 @@ if [ -s "$INSTALL_DIR/tls/ca.pem" ]; then
   "$INSTALL_DIR/bin/signtool" ping \
     -addr "127.0.0.1:$PORT" \
     -tls-ca "$INSTALL_DIR/tls/ca.pem" \
-    -tls-pin "$LEAF_PIN" \
+    -tls-pin "$PIN" \
     -tls-server-name "$DOMAIN" >/dev/null
-  echo "signtool ping 通过（TLS 1.3 + CA + pin）"
+  echo "signtool ping 通过（TLS 1.3 + CA + 中间 CA pin）"
 else
   echo "WARN: 没有 ca.pem，跳过 signtool pin 自检（生产用公有 CA 时属正常）"
 fi
@@ -321,9 +403,10 @@ echo "  服务: systemctl status $SERVICE"
 echo "  日志: journalctl -u $SERVICE -f"
 echo "  端口: TCP $PORT（同时需在 AWS Security Group 放行）"
 echo "  SAN:  DNS:$DOMAIN $( [ -n "$ELASTIC_IP" ] && printf 'IP:%s ' "$ELASTIC_IP" )IP:127.0.0.1 DNS:localhost"
-echo "  叶子 pin: $LEAF_PIN"
+echo "  中间 CA pin: $PIN   （客户端 pins；续期换叶子时它不变）"
+echo "  叶子 pin:    $LEAF_PIN   （切换期旧客户端钉的值；可直接 grep server-leaf.pin 核对）"
 echo "  客户端 endpoint.json 的下发内容（host/port/pins 三者一起换，别只改一半）:"
 echo "    { \"schema\": 1, \"version\": $(date -u +%Y%m%d), \"endpoints\": ["
-echo "        { \"host\": \"$DOMAIN\", \"port\": $PORT, \"pins\": [\"$LEAF_PIN\"] } ],"
+echo "        { \"host\": \"$DOMAIN\", \"port\": $PORT, \"pins\": [\"$PIN\"] } ],"
 echo "      \"valid_from\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
 echo "      \"valid_until\": \"$(date -u -d '+90 days' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)\" }"

@@ -27,6 +27,11 @@ enum class Status : std::uint8_t {
   // 必须与 IoError 分开：IoError 该重连，pin 不符重连一万次也不会变对，而且用户看到的
   // 必须是「证书不匹配」而不是「连不上」——这两件事的排查方向完全相反。
   PinMismatch = 8,
+  // 对端只发了叶子证书，没有把签发它的中间 CA 一起发出来。
+  // 与 PinMismatch 分开：pin 不符是「连错了服务端」，链不完整是「服务端换了 pin 口径
+  // 但证书文件没跟着带链」。后者重连也不会变好，且**绝不能**退化成比对叶子——
+  // 那样一半客户端钉叶子、一半钉中间 CA，两边日志都写 pin 通过，是最难查的假绿。
+  ChainIncomplete = 9,
 };
 
 // 稳定的可读名（日志/报告用；不要拿它做逻辑判断）。
@@ -50,6 +55,8 @@ inline const char* StatusName(Status status) noexcept {
       return "Busy";
     case Status::PinMismatch:
       return "PinMismatch";
+    case Status::ChainIncomplete:
+      return "ChainIncomplete";
   }
   return "Unknown";
 }

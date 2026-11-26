@@ -10,6 +10,12 @@
 //   * `expected_spki_pin_sha256_hex` 必须是 64 位十六进制（SPKI DER 的 SHA-256）。
 //     空 pin 由实现拒绝（InvalidArgument），不存在"关掉校验"的开关。
 //
+// 固定对象的两种口径（D-053），由调用方**显式**选，没有默认值可以蒙混：
+//   * `kIssuerCA`：信令服务器。链是「离线根 → 中间 CA → 叶子」，钉中间 CA。
+//     叶子每 90 天换新私钥，客户端配置零动作；叶子私钥泄露时 pin 仍然有效。
+//     对端**必须**把中间 CA 随叶子发出来，否则返回 ChainIncomplete（不退化成钉叶子）。
+//   * `kLeaf`：会话通道。被控端的身份是进程内一次性自签证书，没有链可钉。
+//
 // 版本纪律（D-026/D-027）：TLS 1.3 优先；仅当本机 Schannel 无 1.3 时回退
 // 1.2-legacy；禁止明文。`NegotiatedVersion()` 返回 "1.3" / "1.2-legacy" 供日志留证。
 
@@ -46,11 +52,19 @@ class TlsStream {
 
   // 握手成功后的实际协商版本（"1.3" / "1.2-legacy"）；未握手返回空串。
   virtual std::string_view NegotiatedVersion() const = 0;
-  // 对端叶子证书 SPKI 的 SHA-256（64 位小写 hex）；未握手/取不到返回空串。
+  // 对端**被校验的那个身份**的 SPKI SHA-256（64 位小写 hex）；未握手/取不到返回空串。
+  // pin 对象是叶子时就是叶子，是中间 CA 时就是中间 CA —— 与配置里那条 pin 同口径，
+  // 这样"日志里的 pin"与"endpoint.json 里的 pin"可以直接一字比对。
   // 它既是审计字段，也是 TOFU（首次信任）落盘的输入。
   virtual std::string_view PeerPin() const = 0;
 
   virtual void Close() = 0;
+};
+
+// 钉哪张证书：信令钉中间 CA，会话钉叶子。见文件头的"固定对象的两种口径"。
+enum class PeerPinSubject {
+  kLeaf,
+  kIssuerCA,
 };
 
 class TlsProvider : public TlsStream {
@@ -58,8 +72,8 @@ class TlsProvider : public TlsStream {
   // 在已建立的 TCP 流上完成握手，并在此处完成身份校验。
   // timeout_ms 是 TCP 之后握手阶段的**总预算**（调用方通常把建连与握手共用一个预算）。
   // 失败时不得留下可读写的流状态：Read/Write 返回 IoError。
-  virtual Status Handshake(Socket* tcp, const char* target_name,
-                           std::string_view expected_spki_pin_sha256_hex, std::uint32_t timeout_ms) = 0;
+  virtual Status Handshake(Socket* tcp, const char* target_name, std::string_view expected_spki_pin_sha256_hex,
+                           PeerPinSubject pin_subject, std::uint32_t timeout_ms) = 0;
 
   // 释放安全上下文与凭据（不关闭底层 TCP：所有权在 TlsSocket）。
   // TlsStream::Close 是同一个动作，这里显式保留同名入口，避免调用方为"关流"分两种写法。
@@ -134,12 +148,14 @@ class TlsSocket final : public Socket {
       : tcp_(std::move(tcp)), stream_(provider.release()), client_(static_cast<TlsProvider*>(stream_)) {}
 
   // 只允许调用一次；成功后 Send/Recv 才可用。服务端由 AcceptTlsSocket 在构造前握手。
-  Status Handshake(const char* target_name, std::string_view expected_spki_pin_sha256_hex,
-                   std::uint32_t timeout_ms) {
+  // pin_subject 默认 kLeaf，是为了让"会话通道"这类只有叶子的调用点不必重复写；
+  // **信令客户端必须显式传 kIssuerCA**（漏写会静默退回钉叶子，正是本设计要消灭的状态）。
+  Status Handshake(const char* target_name, std::string_view expected_spki_pin_sha256_hex, std::uint32_t timeout_ms,
+                   PeerPinSubject pin_subject = PeerPinSubject::kLeaf) {
     if (tcp_ == nullptr || client_ == nullptr) {
       return Status::Internal;
     }
-    return client_->Handshake(tcp_.get(), target_name, expected_spki_pin_sha256_hex, timeout_ms);
+    return client_->Handshake(tcp_.get(), target_name, expected_spki_pin_sha256_hex, pin_subject, timeout_ms);
   }
 
   Status Send(ByteSpan data) override {

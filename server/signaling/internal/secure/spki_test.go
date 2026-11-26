@@ -53,9 +53,10 @@ func TestFingerprintAgreesWithDevcertPin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("生成证书失败：%v", err)
 	}
-	block, _ := pem.Decode(bundle.CertPEM)
+	// pin 的对象是签发 CA（D-053），所以两侧比的都必须是 ca.pem 那张证书。
+	block, _ := pem.Decode(bundle.CAPEM)
 	if block == nil {
-		t.Fatal("开发证书不是合法 PEM")
+		t.Fatal("开发 CA 不是合法 PEM")
 	}
 	fingerprint, err := FingerprintSPKI(block.Bytes)
 	if err != nil {
@@ -63,6 +64,17 @@ func TestFingerprintAgreesWithDevcertPin(t *testing.T) {
 	}
 	if got := FingerprintHex(fingerprint); got != bundle.PinHex {
 		t.Fatalf("secure 与 devcert 的 pin 不一致：%s vs %s", got, bundle.PinHex)
+	}
+	leafBlock, _ := pem.Decode(bundle.CertPEM)
+	if leafBlock == nil {
+		t.Fatal("开发证书不是合法 PEM")
+	}
+	leafFingerprint, err := FingerprintSPKI(leafBlock.Bytes)
+	if err != nil {
+		t.Fatalf("FingerprintSPKI 失败：%v", err)
+	}
+	if got := FingerprintHex(leafFingerprint); got != bundle.LeafPinHex {
+		t.Fatalf("叶子 pin 两侧不一致：%s vs %s", got, bundle.LeafPinHex)
 	}
 }
 

@@ -25,19 +25,24 @@
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/tls_provider.hpp"
 
 namespace nycdesk {
 namespace transport {
 
 // 建立一条 TLS 客户端连接（1.3 优先，旧 Schannel 回退 1.2-legacy）。
 //
-// spki_pin_sha256_hex：对端叶子证书 **SubjectPublicKeyInfo DER** 的 SHA-256，
+// spki_pin_sha256_hex：被固定身份的 **SubjectPublicKeyInfo DER** 的 SHA-256，
 //   64 位十六进制（大小写不敏感）。必须非空。
+// pin_subject：钉哪张证书——信令服务器钉中间 CA（kIssuerCA），会话通道钉叶子（kLeaf）。
+//   默认 kLeaf 只是为了让既有的会话调用点保持原样；信令客户端必须显式给 kIssuerCA。
 // timeout_ms：TCP 建连 + TLS 握手的**总计**超时。
 // negotiated_version：非空时写入实际协商结果（"1.3" / "1.2-legacy"），供日志留证。
 // 成功时 *out 由调用方 delete；失败时 *out 保持 nullptr。
+// 失败码：PinMismatch（身份不符）/ ChainIncomplete（对端没发中间 CA）/ IoError / Timeout。
 Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
-               Socket** out, std::string* negotiated_version = nullptr);
+               Socket** out, std::string* negotiated_version = nullptr,
+               PeerPinSubject pin_subject = PeerPinSubject::kLeaf);
 
 }  // namespace transport
 }  // namespace nycdesk

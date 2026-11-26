@@ -22,7 +22,7 @@ func TestVerifyAcceptsMatchingCertificate(t *testing.T) {
 	if set.Len() != 1 || set.Empty() {
 		t.Fatalf("PinSet 计数错误：len=%d empty=%v", set.Len(), set.Empty())
 	}
-	if err := set.Verify(leaf); err != nil {
+	if _, err := set.Verify(leaf); err != nil {
 		t.Fatalf("正确 pin 应通过：%v", err)
 	}
 	if err := set.VerifyCertificateDER(leaf.Raw); err != nil {
@@ -41,7 +41,7 @@ func TestVerifyRejectsWrongPinAndKeepsDiagnosticsShort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("构造 PinSet 失败：%v", err)
 	}
-	verifyErr := set.Verify(leaf)
+	_, verifyErr := set.Verify(leaf)
 	if verifyErr == nil {
 		t.Fatal("错误 pin 必须拒绝")
 	}
@@ -80,13 +80,13 @@ func TestVerifySupportsRotation(t *testing.T) {
 		t.Fatalf("构造 PinSet 失败：%v", err)
 	}
 	// 轮换期：新旧两张证书都必须被接受（否则续期当天一半客户端掉线）。
-	if err := set.Verify(current); err != nil {
+	if _, err := set.Verify(current); err != nil {
 		t.Fatalf("当前证书应通过：%v", err)
 	}
-	if err := set.Verify(previous); err != nil {
+	if _, err := set.Verify(previous); err != nil {
 		t.Fatalf("轮换中的旧证书应通过：%v", err)
 	}
-	if err := set.Verify(unrelated); err == nil {
+	if _, err := set.Verify(unrelated); err == nil {
 		t.Fatal("不在固定集合里的证书必须拒绝")
 	}
 }
@@ -101,11 +101,11 @@ func TestVerifyRejectsNilAndEmptySet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("构造 PinSet 失败：%v", err)
 	}
-	if err := full.Verify(nil); !errors.Is(err, ErrPinMismatch) {
+	if _, err := full.Verify(nil); !errors.Is(err, ErrPinMismatch) {
 		t.Fatalf("nil 叶子证书必须报 ErrPinMismatch，实际 %v", err)
 	}
 	var empty PinSet
-	if err := empty.Verify(leaf); !errors.Is(err, ErrNoPin) {
+	if _, err := empty.Verify(leaf); !errors.Is(err, ErrNoPin) {
 		t.Fatalf("空 PinSet 必须报 ErrNoPin（不是放行），实际 %v", err)
 	}
 	if !empty.Empty() || empty.Len() != 0 {

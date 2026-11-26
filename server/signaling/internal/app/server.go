@@ -179,6 +179,13 @@ func Run(ctx context.Context, cfg Config) error {
 			if cfg.LogPin {
 				logger.Printf("tls_pin=%s cert=%s", secure.FingerprintHex(fingerprint), tlsCfg.CertFile)
 			}
+		} else {
+			// cert.pem 里只有叶子（客户端钉中间 CA 会直接失败）或链拼错。
+			// 这条必须明说：否则现象只会出现在客户端那侧，运维会先去查网络与 pin。
+			tlsField += " pin=?"
+			// 不把 err 打进来：门禁把 pin* 变量当敏感标识符，且这条的原因只有一种。
+			logger.Printf("tls_pin_missing=1 cert=%s（证书文件里没有签发叶子的 CA；钉中间 CA 的客户端会报 TLS_CHAIN_INCOMPLETE）",
+				tlsCfg.CertFile)
 		}
 	}
 
