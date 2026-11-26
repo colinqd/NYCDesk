@@ -33,8 +33,11 @@ object Msg {
     const val KIND_RELEASE_ALL: String = "ReleaseAll"
 
     // ---- session.start 的枚举 wire 值（[enums].Role / [enums].ProfileId）----
-    const val ROLE_CLIENT: String = "client"
-    const val PROFILE_OFFICE: String = "office"
+    // 大小写照 schema 原样（`RoleName` / `ProfileIdName` 生成物就是 "Client" / "Office"）：
+    // 写成小写会被被控端的 DecodeStart 判为枚举取值不符，整条 START 静默丢弃——
+    // 表现是「切了屏但采集目标没换」，而且两条日志都正常。
+    const val ROLE_CLIENT: String = "Client"
+    const val PROFILE_OFFICE: String = "Office"
 
     // ---- MouseButton wire 值（schema [enums].MouseButton）----
     const val BUTTON_NONE: String = "None"

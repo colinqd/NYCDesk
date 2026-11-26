@@ -359,6 +359,17 @@ int main() {
   CHECK(nycdesk_select_display(instance, 0x10000u) == NYCDESK_ERR_INVALID_ARGUMENT);
   CHECK(nycdesk_select_display(instance, 1) == NYCDESK_ERR_NOT_FOUND);
 
+  // 1d) v1.12 屏表快照：没有会话时是**空表 + OK**，不是错误（「还没数据」不是故障）。
+  //     两段式调用（先问长度、再按长度取）必须两边一致，否则 UI 会按错误的行数分配。
+  {
+    uint32_t count = 999u;
+    CHECK(nycdesk_displays(nullptr, nullptr, 0, &count) == NYCDESK_ERR_NO_INSTANCE);
+    CHECK(nycdesk_displays(instance, nullptr, 0, nullptr) == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_displays(instance, nullptr, 4, &count) == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_displays(instance, nullptr, 0, &count) == NYCDESK_OK);
+    CHECK(count == 0u);
+  }
+
   const int64_t token = nycdesk_texture_create(instance, 1280, 720);
   CHECK(token > 0);
   CHECK(nycdesk_texture_shared_handle(instance) != 0u);

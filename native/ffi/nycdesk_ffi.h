@@ -333,6 +333,19 @@ NYCDESK_FFI_API int32_t nycdesk_verify_ecdsa_p256(const uint8_t* der_signature,
 /* ------------------------------------------------------------------------- */
 /* §3.7 多屏（v1.12）                                                        */
 /* ------------------------------------------------------------------------- */
+/* 一台显示器（对端屏表的一行，来自被控端 session.start.displays）。
+   坐标是**虚拟桌面**坐标：副屏在主屏左侧/上方时为负。id 是 host 分配的真实 id（从 1 起），
+   不是数组下标；`session.input.display_id` 的 0 是「主屏」别名，与 primary=1 那项的 id 等价。
+   primary 没有线上字段：三端一律以「虚拟桌面原点 (0,0)」判定主屏（Windows 上恒成立）。 */
+typedef struct NycdeskDisplayInfo {
+  uint32_t id;
+  int32_t x;
+  int32_t y;
+  uint32_t width;
+  uint32_t height;
+  float scale;     /* DPI 倍率，1.0 = 96dpi；0 = 未上报（按 1.0 处理） */
+  int32_t primary; /* 1 = 主屏（虚拟桌面原点须为 (0,0)） */
+} NycdeskDisplayInfo;
 /* 选择**输入**的目标显示器（0 = 主屏，其余取对端屏表里的 id）。
 
    两件事一起做，缺一不可：
@@ -350,6 +363,17 @@ NYCDESK_FFI_API int32_t nycdesk_verify_ecdsa_p256(const uint8_t* der_signature,
    合法性校验**：被控端切不过去会回 session.error(CAPTURE_FAILED) 并保持原采集目标。
    调用方不要在没拿到屏表时自己造一个 id。 */
 NYCDESK_FFI_API int32_t nycdesk_select_display(NycdeskInstance* instance, uint32_t display_id);
+
+/* 对端屏表快照（v1.12）。数据源是被控端在 session.start 里回报的屏表（schema_rev 10），
+   也就是它**自己枚举到的**显示器表；没收到过 START（老被控端 / 会话未建立）时 count=0。
+
+   写入规则：*count 总是写回**真实行数**（可能大于 capacity）；只写前 min(capacity, 真实行数)
+   行。调用方先用 capacity=0 问一次长度，再按长度分配——这样「屏表在两问之间变了」只会
+   导致少写几行，不会越界。
+   out 为 NULL 且 capacity>0 -> NYCDESK_ERR_INVALID_ARGUMENT；count 为 NULL 同样。
+   永不因「没有屏表」返回错误：空表是合法状态（单屏 / 老被控端），调用方不需要为它分支。 */
+NYCDESK_FFI_API int32_t nycdesk_displays(NycdeskInstance* instance, NycdeskDisplayInfo* out,
+                                        uint32_t capacity, uint32_t* count);
 
 #ifdef __cplusplus
 } /* extern "C" */

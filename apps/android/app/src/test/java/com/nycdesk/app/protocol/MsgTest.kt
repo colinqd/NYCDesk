@@ -168,8 +168,8 @@ class MsgTest {
         val root = Json.parse(wire) as Map<*, *>
         assertEquals(null, root["id"])
         assertEquals("android-1", root.str("session_id"))
-        assertEquals("client", root.str("role"))
-        assertEquals("office", root.str("profile"))
+        assertEquals("Client", root.str("role"))
+        assertEquals("Office", root.str("profile"))
         assertEquals(2L, root.long("display_id"))
     }
 

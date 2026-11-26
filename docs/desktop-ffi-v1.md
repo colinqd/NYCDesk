@@ -389,12 +389,25 @@ int32_t nycdesk_select_display(NycdeskInstance* instance, uint32_t display_id);
 | `NYCDESK_ERR_NOT_FOUND` (-3) | 会话未运行，或该会话不是常驻会话（没有输入队列） |
 | `NYCDESK_ERR_INVALID_ARGUMENT` (-1) | `display_id > 0xFFFF`：媒体头的 `display_id` 是 u16，超了在线上表达不出来 |
 
-**屏表的来源（本轮未接）**：取值合法性只能由对端屏表判定，而屏表目前**没有会话内的承载**——
-它只存在于 `signaling.lookup_reply`，桌面壳却是直连（不经信令），所以拿不到。因此本函数
-在没有屏表时**不做合法性校验**；被控端切不过去时回 `session.error(CAPTURE_FAILED)` 并保持
-原采集目标（`native/common/src/session/host_runner.cpp` 的 START 处理器会回滚）。桌面 UI 在
-拿到屏表之前**不显示选择入口**（屏表 ≤1 时同样不显示）——这与多屏支持之前的行为逐字节一致。
-屏表的承载方案见 §8。
+**屏表的来源（v1.12 已接）**：`nycdesk_displays`（见下）返回被控端在 `session.start` 里
+回报的屏表（schema_rev 10，`protocol/schema/protocol.toml`）。常驻会话建立后由会话线程
+自动发一条 `session.start(display_id=0)`，被控端据此回一条带屏表的 START —— 这是**直连**
+路径（桌面壳不经信令）唯一能拿到屏表的途径。屏表为空（老被控端 / 单屏）时界面不显示
+选择入口，与多屏支持之前逐字节一致。
+
+```c
+int32_t nycdesk_displays(NycdeskInstance* instance, NycdeskDisplayInfo* out,
+                         uint32_t capacity, uint32_t* count);
+```
+
+两段式快照：`*count` 总是写回**真实行数**（可能大于 `capacity`），只写前
+`min(capacity, 真实行数)` 行；调用方先 `capacity=0` 问长度，再按长度分配。这样「屏表在
+两问之间变了」只会少写几行，不会越界。`out==NULL && capacity>0` 或 `count==NULL` →
+`INVALID_ARGUMENT`。
+
+**永不因「没有屏表」返回错误**：空表是合法状态（单屏 / 老被控端 / 会话未建立），调用方
+不需要为它分支。`NycdeskDisplayInfo.primary` 由原生按「虚拟桌面原点 (0,0)」算出来，
+wire 上没有这个字段——**主屏判定 = 虚拟桌面原点**是三端共同的约定，不是遗漏。
 
 ---
 
@@ -518,7 +531,7 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | `listen` 的控制注入 | **DEFERRED** | `allow_control != 0` 返回 `NYCDESK_ERR_UNSUPPORTED`；平台注入后端未注入到 `HostConfig.input`。解锁：在 FFI 里构造 `media::InputBackend`（需平台工厂）。 |
 | 逐帧 `Present` 跨 FFI | **不做** | 帧不进 Dart；由原生会话线程直接写渲染器。 |
 | 远端是否把光标画进帧（M6） | **v1.6 提供** | blob 在 `NycdeskFrameStatus.cursor_baked`（末尾追加字段，老调用方传旧 `struct_size` 时不会写）。数据源是被控端 `session.start.cursor_baked`（schema_rev 7）→ `CaptureBackend::cursor_baked()`（WGC 设了 `IsCursorCaptureEnabled` 才 true，DXGI/GDI 恒 false）。缺省 0 = 不画/未知：桌面壳据此**不隐藏**本地光标（失败安全）。 |
-| 多屏的屏表来源 | **未接（待定）** | 屏表（各屏 id/宽高/虚拟桌面坐标/缩放）只出现在 `signaling.lookup_reply.device.displays`，而桌面壳是**直连**（`nycdesk_connect_persistent_tls` 直接拨被控端会话端口，不经信令），所以这一层今天拿不到屏表。两条候选承载：① 被控端在 `session.start` 里回报自己的屏表（`protocol/schema/protocol.toml` 加可选字段 `displays`，**schema 变更，未做**；老客户端忽略未知字段，向后兼容）；② 桌面壳自己走一次信令 lookup（等于新增一跳配对流程与 Dart 侧证书 pin 校验，成本高得多）。①落地下线后：FFI 从 `on_session_start` 缓存屏表并新增 `nycdesk_displays` 快照导出，桌面 UI 的屏选择器即可点亮。在那之前 `nycdesk_select_display` 可用来**盲选**（被控端切不过去会回 `CAPTURE_FAILED` 并保持原目标），但界面**不显示**选择入口——屏表为空与只有一块屏在界面上是同一种状态，行为与多屏支持之前一致。 |
+| 多屏的屏表来源 | **v1.12 已接** | 被控端在 `session.start` 里回报**自己枚举到**的屏表（schema_rev 10）；常驻会话建立后会话线程自动发一条 `session.start(display_id=0)` 索要它。屏表为空 = 老被控端/单屏，界面不给选择入口。变更前它只存在于 `signaling.lookup_reply`，而桌面壳是直连（不经信令），结构上拿不到。 |
 | 鼠标锁定（`ClipCursor`） | **v1.5 提供（在 runner，不在 FFI）** | 屏幕矩形需要窗口在屏幕上的原点，只有 runner 持有 HWND，所以夹取走 `nycdesk/cursor_clip` 通道（`windows/runner/CursorClipBridge`）：Dart 给客户端物理像素矩形，runner 做 `ClientToScreen` + `ClipCursor`，并负责窗口移动（`WM_MOVE`/`WM_SIZE`/`WM_DPICHANGED`）重算、失焦（`WM_ACTIVATE`）与销毁时无条件清除。让 FFI 去猜窗口（枚举本进程窗口 / 取前台窗口）在远程接管场景下是安全缺口，因此不做。 |
 
 ---
@@ -533,9 +546,9 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` / `nycdesk_simulate_frame` |
 | §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` / `nycdesk_input_forward_relative` / `nycdesk_input_stats` |
 | §3.6 | `nycdesk_verify_ecdsa_p256` |
-| §3.7 | `nycdesk_select_display` |
+| §3.7 | `nycdesk_select_display` / `nycdesk_displays` |
 
-共 39 个导出函数（v1.12 加了多屏目标选择；v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）（v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
+共 40 个导出函数（v1.12 加了多屏目标选择与屏表快照；v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
 `native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 **v1.9 会话通道 TLS 的语义**（`nycdesk_ffi.h` §3.3 有完整注释）：`nycdesk_connect_tls` /

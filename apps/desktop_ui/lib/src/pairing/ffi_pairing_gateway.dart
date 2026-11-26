@@ -324,6 +324,7 @@ class FfiPairingGateway implements PairingGateway {
 
   /// 拉一次快照，只有数字变了才通知（否则每秒都会重建整块状态条）。
   void _pollInputStats() {
+    _pollDisplays();
     final InputStatsSnapshot? stats = native.inputStats;
     if (stats == null) {
       return; // 老 DLL 没有这条导出：状态条按「暂无数据」显示
@@ -338,6 +339,42 @@ class FfiPairingGateway implements PairingGateway {
       inputDeliveryErrors: stats.deliveryErrors,
       inputRttMs: stats.rttMs,
     );
+  }
+
+  /// 拉一次屏表（schema_rev 10）。屏表只在会话建立后由被控端的 START 送一次，
+  /// 所以「有变化才通知」实际只在第一拍真的生效 —— 其余时间是一次比较 + 一次 FFI 调用。
+  ///
+  /// 为什么不额外起一个定时器：它与注入统计同频就够（屏表几乎不变），
+  /// 多一个定时器只是多一处要在断开时记得关的东西。
+  void _pollDisplays() {
+    final List<RemoteDisplay>? current = native.displays;
+    if (current == null) {
+      return; // 老 DLL 没有这条导出：界面按「拿不到屏表」处理，不给选择入口
+    }
+    if (_sameDisplays(current, _live.value.displays)) {
+      return;
+    }
+    // 之前选中的副屏不在了（拔了/换了被控端）：如实回到主屏，而不是继续发一个
+    // 已不存在的 id —— 那会让被控端每条输入都回退主屏并刷日志。
+    final bool keepSelection =
+        _live.value.selectedDisplayId == 0 ||
+            current.any((RemoteDisplay d) => d.value == _live.value.selectedDisplayId);
+    _live.value = _live.value.copyWith(
+      displays: current,
+      selectedDisplayId: keepSelection ? _live.value.selectedDisplayId : 0,
+    );
+  }
+
+  static bool _sameDisplays(List<RemoteDisplay> left, List<RemoteDisplay> right) {
+    if (left.length != right.length) {
+      return false;
+    }
+    for (int index = 0; index < left.length; index++) {
+      if (left[index] != right[index]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   void _stopStatsPolling() {
@@ -470,6 +507,18 @@ class FfiPairingGateway implements PairingGateway {
 
   @override
   int sendInput(DesktopInputEvent event) => native.sendInput(event);
+
+  @override
+  int selectDisplay(int displayId) {
+    final int code = native.selectDisplay(displayId);
+    if (code != nycdeskOk) {
+      return code; // 调用方（会话页）据此不改变界面上的选中态
+    }
+    // 乐观更新：DLL 已记录选择并排入切屏 START。真正的采集切换是被控端的事，
+    // 失败时它会回 CAPTURE_FAILED（会话页不给假成功，也不需要等它落定才画选中态）。
+    _live.value = _live.value.copyWith(selectedDisplayId: displayId);
+    return code;
+  }
 
   @override
   int sendText(String text, {int replaceLen = 0}) =>

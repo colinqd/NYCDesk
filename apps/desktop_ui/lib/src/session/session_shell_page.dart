@@ -51,6 +51,7 @@ class SessionShellPage extends StatefulWidget {
     this.modifierState,
     this.cursorClip,
     this.relativePointer,
+    this.onSelectDisplay,
   });
 
   final SessionSummary session;
@@ -82,6 +83,10 @@ class SessionShellPage extends StatefulWidget {
   /// 锁定态的相对位移通道（FFI v1.5 Raw Input 直送）。
   final RelativePointerTransport? relativePointer;
 
+  /// 选屏入口（FFI v1.12）。null = 当前网关没有多屏通道（预览/测试/老 DLL）：
+  /// 会话页据此**不显示**选择入口，而不是给一个按下去只会失败的菜单。
+  final int Function(int displayId)? onSelectDisplay;
+
   @override
   State<SessionShellPage> createState() => _SessionShellPageState();
 }
@@ -111,6 +116,12 @@ class _SessionShellPageState extends State<SessionShellPage>
 
   /// 当前是否处于锁定态（来自 [MouseLock.onChanged]，只驱动 UI）。
   bool _mouseLocked = false;
+
+  /// 对端屏表（来自被控端 START）。空 = 单屏/老被控端/还没收到 —— 界面不给入口。
+  List<RemoteDisplay> get _displays => live?.displays ?? const <RemoteDisplay>[];
+
+  /// 当前选中的目标屏；0 = 主屏（也是没有屏表时唯一合法的值）。
+  int get _selectedDisplayId => live?.selectedDisplayId ?? 0;
 
   /// 画面内容矩形的**客户端物理像素**矩形，由视频区在布局后上报。
   Rect? _surfaceRect;
@@ -462,6 +473,9 @@ class _SessionShellPageState extends State<SessionShellPage>
                   remoteCursorBaked: live?.remoteCursorBaked ?? false,
                   onToggleMouseLock: _toggleMouseLock,
                   onSurfaceRect: _onSurfaceRect,
+                  displays: _displays,
+                  selectedDisplayId: _selectedDisplayId,
+                  onSelectDisplay: widget.onSelectDisplay,
                 ),
                 const SizedBox(height: 16),
                 SessionInputPad(
@@ -941,6 +955,9 @@ class SessionVideoDock extends StatefulWidget {
     this.remoteCursorBaked = false,
     this.onToggleMouseLock,
     this.onSurfaceRect,
+    this.displays = const <RemoteDisplay>[],
+    this.selectedDisplayId = 0,
+    this.onSelectDisplay,
   });
 
   final int? textureId;
@@ -973,6 +990,15 @@ class SessionVideoDock extends StatefulWidget {
   /// 为什么由本 widget 上报而不是页面自己算：矩形依赖 letterbox 档位、缩放系数与
   /// 滚动偏移三层几何，只有这里同时知道三者；页面只用它去夹取光标。
   final ValueChanged<Rect>? onSurfaceRect;
+
+  /// 对端屏表（被控端 START 回报，schema_rev 10）。空 = 单屏/老被控端：不给选屏入口。
+  final List<RemoteDisplay> displays;
+
+  /// 当前选中的目标屏（0 = 主屏）。
+  final int selectedDisplayId;
+
+  /// 选屏回调；null = 当前网关没有多屏通道（预览/测试/老 DLL），同样不给入口。
+  final int Function(int displayId)? onSelectDisplay;
 
   @override
   State<SessionVideoDock> createState() => _SessionVideoDockState();
@@ -1194,6 +1220,10 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                 spacing: 4,
                 runSpacing: 2,
                 children: <Widget>[
+                  // 多屏选择：只有真的多于一块屏、且网关有切屏通道时才出现。
+                  // 单屏是绝大多数用户的场景，多一个「只能选一项」的菜单纯属噪音。
+                  if (widget.displays.length > 1 && widget.onSelectDisplay != null)
+                    _buildDisplayMenu(),
                   for (final SessionZoomMode mode in SessionZoomMode.values)
                     _buildModeButton(theme, mode),
                   Text(
@@ -1246,6 +1276,43 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  /// 目标屏下拉：紧凑一行（图标 + 当前屏标签），点开是完整屏表。
+  ///
+  /// 切换动作交给网关（Rust… 不，是 FFI）：它同时改输入的 display_id 并让被控端换采集
+  /// 目标。这里不自己维护选中态——选中态来自实时状态，网关返回失败时界面不会假成功。
+  Widget _buildDisplayMenu() {
+    final List<RemoteDisplay> displays = widget.displays;
+    final int selected = widget.selectedDisplayId;
+    final RemoteDisplay current = displays.firstWhere(
+      (RemoteDisplay display) => display.value == selected,
+      orElse: () => displays.first,
+    );
+    return PopupMenuButton<int>(
+      key: const Key('sessionDisplayMenu'),
+      tooltip: '目标屏：${current.label}',
+      onSelected: (int value) => widget.onSelectDisplay!.call(value),
+      itemBuilder: (BuildContext context) => <PopupMenuEntry<int>>[
+        for (final RemoteDisplay display in displays)
+          PopupMenuItem<int>(value: display.value, child: Text(display.label)),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const Icon(Icons.monitor, size: 14, color: Colors.white70),
+            const SizedBox(width: 4),
+            Text(
+              current.label,
+              key: const Key('sessionDisplayLabel'),
+              style: const TextStyle(color: Colors.white, fontSize: 12),
+            ),
+          ],
         ),
       ),
     );

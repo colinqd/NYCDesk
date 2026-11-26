@@ -219,6 +219,7 @@ class _PairingPageState extends State<PairingPage> {
             onDisconnect: _controller.disconnect,
             onInput: _controller.sendInput,
             onText: _controller.sendText,
+            onSelectDisplay: _controller.selectDisplay,
             cursorClip: widget.cursorClip,
             relativePointer: widget.gateway.relativePointer,
           );

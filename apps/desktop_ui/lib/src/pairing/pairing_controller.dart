@@ -81,6 +81,9 @@ class PairingController extends ChangeNotifier {
   int sendText(String text, int replaceLen) =>
       (_activeGateway ?? gateway).sendText(text, replaceLen: replaceLen);
 
+  /// 会话页选屏入口（v1.12 多屏）。只转发，不碰 FFI。
+  int selectDisplay(int displayId) => (_activeGateway ?? gateway).selectDisplay(displayId);
+
   void updateHost(String value) {
     _host = value;
     _hostError = null;

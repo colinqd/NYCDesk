@@ -163,6 +163,8 @@ class SessionLiveState {
     this.inputRejected = 0,
     this.inputDeliveryErrors = 0,
     this.inputRttMs = 0,
+    this.displays = const <RemoteDisplay>[],
+    this.selectedDisplayId = 0,
   });
 
   /// 当前的引擎纹理 id（resize 后重新注册会变）；null 表示沿用配对时的值。
@@ -190,6 +192,15 @@ class SessionLiveState {
   /// 输入往返延迟（毫秒，Q2）；0 = 还没测到样本。
   final int inputRttMs;
 
+  /// 对端屏表（schema_rev 10，来自被控端 `session.start.displays`）。
+  ///
+  /// 空列表 = 旧被控端未上报 / 单屏 / 还没收到 START —— 三种情况界面处置相同：
+  /// **不给**选屏入口，输入 `display_id` 恒 0，与多屏支持之前完全一致。
+  final List<RemoteDisplay> displays;
+
+  /// 当前选中的目标屏（0 = 主屏）。只可能在 [displays] 多于一块时非 0。
+  final int selectedDisplayId;
+
   SessionLiveState copyWith({
     int? textureId,
     int? remoteWidth,
@@ -200,6 +211,8 @@ class SessionLiveState {
     int? inputRejected,
     int? inputDeliveryErrors,
     int? inputRttMs,
+    List<RemoteDisplay>? displays,
+    int? selectedDisplayId,
   }) {
     return SessionLiveState(
       textureId: textureId ?? this.textureId,
@@ -210,6 +223,8 @@ class SessionLiveState {
       inputRejected: inputRejected ?? this.inputRejected,
       inputDeliveryErrors: inputDeliveryErrors ?? this.inputDeliveryErrors,
       inputRttMs: inputRttMs ?? this.inputRttMs,
+      displays: displays ?? this.displays,
+      selectedDisplayId: selectedDisplayId ?? this.selectedDisplayId,
     );
   }
 }
@@ -242,6 +257,10 @@ abstract class PairingGateway {
 
   /// 主控端输入注入（v1.3 常驻会话）；默认不支持，生产网关覆写为转发到 native。
   int sendInput(DesktopInputEvent event) => nycdeskErrUnsupported;
+
+  /// 切到 [displayId] 这块屏（v1.12）。默认不支持：预览/测试网关没有对端屏表，
+  /// 也就永远不该给出选择入口。
+  int selectDisplay(int displayId) => nycdeskErrUnsupported;
 
   /// 会话进行中的实时状态（远端帧尺寸 / 引擎纹理 id / 帧级失败）。
   /// 默认恒定不变：预览与测试网关不需要真实帧反馈。

@@ -126,6 +126,8 @@ struct State {
   // display_target 负责把「换采集目标」这件事送进会话线程（见 nycdesk_select_display）。
   std::uint32_t selected_display{0};
   std::shared_ptr<nycdesk::session::DisplayTarget> display_target{nullptr};
+  // 对端屏表（被控端 session.start.displays，schema_rev 10）。空 = 老被控端/未收到 = 单屏。
+  std::vector<nycdesk::protocol::Display> remote_displays;
   // 共享所有权：会话线程的帧回调会复制一份 renderer，texture_release 之后仍能
   // 安全 Present 完当前帧，析构交给 deleter，绝不出现 use-after-free。
   std::shared_ptr<VideoRenderer> renderer{nullptr};  // 实例拥有的纹理渲染器
@@ -451,6 +453,10 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     // v1.12：切屏请求通道。初始没有待发请求（0 = 主屏 = 被控端默认目标），
     // 只有 UI 显式选了另一块屏才会真的发一条 session.start。
     auto display_target = std::make_shared<nycdesk::session::DisplayTarget>(0);
+    // 连接后第一拍就发一条 session.start(display_id=0)：被控端收到后会把**自己的**屏表
+    // 回过来（schema_rev 10）。这是直连路径取屏表的唯一途径 —— 屏表原先只挂在信令上，
+    // 而桌面壳不经信令。单屏主机收到的是空表，线上只多这一条消息。
+    display_target->Set(0);
     config.display_target = display_target;
     std::lock_guard<std::mutex> lock(state->mutex);
     state->injector = std::move(injector);
@@ -526,6 +532,8 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     }
     std::lock_guard<std::mutex> lock(owner->mutex);
     owner->remote_cursor_baked = start.cursor_baked ? 1 : 0;
+    // schema_rev 10：被控端在 START 里回报它自己枚举到的屏表。
+    owner->remote_displays = start.displays;
   };
 
   const std::shared_ptr<State> shared = state;
@@ -1471,6 +1479,36 @@ int32_t nycdesk_select_display(NycdeskInstance* instance, uint32_t display_id) {
   // 连点两次屏表也只发最后一块屏）。没有 target 说明这不是常驻会话 —— 上面已经挡掉了。
   if (target != nullptr) {
     target->Set(display_id);
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_displays(NycdeskInstance* instance, NycdeskDisplayInfo* out, uint32_t capacity,
+                        uint32_t* count) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (count == nullptr || (out == nullptr && capacity > 0u)) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  std::vector<nycdesk::protocol::Display> displays;
+  {
+    std::lock_guard<std::mutex> lock(instance->state->mutex);
+    displays = instance->state->remote_displays;
+  }
+  *count = static_cast<uint32_t>(displays.size());
+  const uint32_t writable = capacity < *count ? capacity : *count;
+  for (uint32_t index = 0; index < writable; ++index) {
+    const nycdesk::protocol::Display& source = displays[index];
+    NycdeskDisplayInfo& target = out[index];
+    target.id = source.id;
+    target.x = source.x;
+    target.y = source.y;
+    target.width = source.width;
+    target.height = source.height;
+    target.scale = source.scale;
+    // 协议里没有 primary 字段：三端一律用虚拟桌面原点判主屏（主屏 rcMonitor 恒从 (0,0) 起）。
+    target.primary = (source.x == 0 && source.y == 0) ? 1 : 0;
   }
   return NYCDESK_OK;
 }
