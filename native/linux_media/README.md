@@ -115,9 +115,14 @@ X server 会在连接的那一瞬间偶发拒绝：同一台机器上纯 `XOpenD
 
 | 环境 | X server | 能否当 CI 判据 |
 |---|---|---|
-| Docker 容器（`container/Dockerfile`，ubuntu:22.04 + Xvfb） | 容器内 Xvfb | **是** |
-| WSL 22.04（开发机） | WSLg 的 Xvfb | **否**，只作参考 |
+| Docker 容器（`container/Dockerfile`，ubuntu:22.04 + Xvfb） | 容器内 Xvfb | **设计上应是可信判据；本轮未执行，未验证** |
+| WSL 22.04（开发机） | WSLg 下的 Xvfb | **已实测不可信**：见下 |
 | 真实 Linux 桌面 | 系统 X server | 未验证 |
+
+WSL 那条的证据与限定条件必须一起写：**在 WSL 上、6 轮完整 `run-ci` 中 1 轮红**，红的那轮 X 在套件
+跑到一半整个消失（`RequireDisplay` 报不可用），同轮 `dmesg` 尾是原文
+`misc dxg: dxgk: dxgkio_query_adapter_info: Ioctl failed: -22` —— 指向 GPU 栈（WSLg 的 dxg），
+**不是某个库名**；栈未取到，未定位到具体模块。
 
 WSL 不能当判据的原因不是「偶发」而是**会真崩**：加 `XSync` + RandR + `XGetWindowAttributes` 的负载下
 300 轮失败 91 次、重试 0 成功，崩溃栈全落在 `/usr/lib/wsl/lib/libd3d12core.so` 与 `libd3d12.so`，
