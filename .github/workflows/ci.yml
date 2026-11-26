@@ -197,3 +197,26 @@ jobs:
             apps/desktop_ui/analyze.log
             apps/desktop_ui/flutter-test.log
             apps/desktop_ui/build-windows.log
+
+  android:
+    name: Android 单测
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: 单测
+        run: ./gradlew :app:testDebugUnitTest --no-daemon 2>&1 | tee android-test.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-test-reports
+          path: |
+            apps/android/android-test.log
+            apps/android/app/build/reports/tests/**

@@ -1,0 +1,411 @@
+{
+  "schema": "nycdesk.coordinate_cases/1",
+  "norm_scale": 10000,
+  "spec": {
+    "purpose": "三端坐标一致性的单一事实源：同一组几何输入，Dart / Kotlin / C++ 必须算出同一个归一坐标。期望值只在这里，三端测试不得自己算一遍再互相比。",
+    "fields": {
+      "viewport": "控件（视口）逻辑像素尺寸 w/h。",
+      "frame": "远端帧像素尺寸 w/h。",
+      "mode": "fit=contain（适应）、fill=cover（铺满）、actual=1:1 原始像素。",
+      "zoom": "用户缩放系数，叠加在 mode 推出的比例之上；1.0 = 不加倍。",
+      "dpr": "设备像素比；仅 actual 使用：一帧像素 = 1/dpr 逻辑像素。",
+      "scroll": "内容原点相对“居中”位置的偏移（像素，向右/向下为正）；0 = 居中。",
+      "point": "视口内的点击坐标（逻辑像素）。",
+      "display": "可选：该帧所在显示器在虚拟桌面的原点，缺省 {0,0}（宿主侧注入用）。"
+    },
+    "derive": [
+      "baseScale = fit ? min(vw/fw, vh/fh) : fill ? max(vw/fw, vh/fh) : 1/dpr",
+      "scale = baseScale * zoom；content = {fw*scale, fh*scale}",
+      "centered = {(vw-content.w)/2, (vh-content.h)/2}",
+      "origin 单轴：content <= viewport 时取 centered；否则 clamp(centered - scroll, vw-content.w, 0)",
+      "u = clamp((point.x-origin.x)/content.w, 0, 1)；v 同理；normX = round(u*10000)，normY = round(v*10000)",
+      "frameX = clamp(round((normX/10000)*(fw-1)), 0, fw-1)；frameY 同理（像素 [0,fw-1] 满射到归一化 [0,1]，与协议 x_norm「0=最左、10000=最右」同口径）"
+    ],
+    "rounding": "四舍五入（half away from zero）。三端实现都用这个口径；三端测试一律按 0 容差断言——容差一旦放宽，跨端错位会被吸收掉，这正是本文件要防的事。",
+    "conformance": {
+      "canonical_frame_mapping": "frameX = clamp(round((normX/10000)*(fw-1)), 0, fw-1)：归一化 [0,1] 满射到像素 [0,fw-1]，与协议 x_norm「0=最左、10000=最右」同口径。frameY 同理。",
+      "tolerance": {
+        "cpp": "0：tests/native/coordinate_cases_test.cpp 逐像素精确断言 DisplayMap::ToPhysical 的落点。",
+        "dart": "0：apps/desktop_ui/test/coordinate_cases_test.dart 精确断言 normX/normY（整数相等）。",
+        "kotlin": "0：apps/android/app/src/test/java/com/nycdesk/app/view/CoordinateCasesTest.kt 精确断言 normX/normY（整数相等）。"
+      },
+      "policy": "三端都不许改生产代码来迁就测试。若某端在 0 容差下失败，先怀疑该端实现；确属平台固有差异（浮点累加顺序等）时，在该端测试注释里写明平台、差值、canonical 公式，并把该端的容差单独留在这里。"
+    }
+  },
+  "cases": [
+    {
+      "id": "fit_16_9_vertical_letterbox",
+      "note": "16:9 帧在 4:3 视口里上下留黑边；点画面正中。",
+      "viewport": {
+        "w": 800,
+        "h": 600
+      },
+      "frame": {
+        "w": 1920,
+        "h": 1080
+      },
+      "mode": "fit",
+      "zoom": 1.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 0,
+        "y": 0
+      },
+      "point": {
+        "x": 400,
+        "y": 300
+      },
+      "expect": {
+        "content": {
+          "w": 800.0,
+          "h": 450.0
+        },
+        "origin": {
+          "x": 0.0,
+          "y": 75.0
+        },
+        "normX": 5000,
+        "normY": 5000,
+        "frameX": 960,
+        "frameY": 540
+      }
+    },
+    {
+      "id": "fit_16_9_click_in_top_bar",
+      "note": "黑边内点击：应夹到画面上边缘，不是被丢弃。",
+      "viewport": {
+        "w": 800,
+        "h": 600
+      },
+      "frame": {
+        "w": 1920,
+        "h": 1080
+      },
+      "mode": "fit",
+      "zoom": 1.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 0,
+        "y": 0
+      },
+      "point": {
+        "x": 400,
+        "y": 20
+      },
+      "expect": {
+        "content": {
+          "w": 800.0,
+          "h": 450.0
+        },
+        "origin": {
+          "x": 0.0,
+          "y": 75.0
+        },
+        "normX": 5000,
+        "normY": 0,
+        "frameX": 960,
+        "frameY": 0
+      }
+    },
+    {
+      "id": "fit_16_10_horizontal_letterbox",
+      "note": "16:10 帧在 16:9 视口里左右留黑边；点画面内偏左上。",
+      "viewport": {
+        "w": 800,
+        "h": 450
+      },
+      "frame": {
+        "w": 1920,
+        "h": 1200
+      },
+      "mode": "fit",
+      "zoom": 1.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 0,
+        "y": 0
+      },
+      "point": {
+        "x": 100,
+        "y": 100
+      },
+      "expect": {
+        "content": {
+          "w": 720.0,
+          "h": 450.0
+        },
+        "origin": {
+          "x": 40.0,
+          "y": 0.0
+        },
+        "normX": 833,
+        "normY": 2222,
+        "frameX": 160,
+        "frameY": 266
+      }
+    },
+    {
+      "id": "fit_16_10_click_in_left_bar",
+      "note": "左黑边内点击：夹到画面左边缘。",
+      "viewport": {
+        "w": 800,
+        "h": 450
+      },
+      "frame": {
+        "w": 1920,
+        "h": 1200
+      },
+      "mode": "fit",
+      "zoom": 1.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 0,
+        "y": 0
+      },
+      "point": {
+        "x": 10,
+        "y": 225
+      },
+      "expect": {
+        "content": {
+          "w": 720.0,
+          "h": 450.0
+        },
+        "origin": {
+          "x": 40.0,
+          "y": 0.0
+        },
+        "normX": 0,
+        "normY": 5000,
+        "frameX": 0,
+        "frameY": 600
+      }
+    },
+    {
+      "id": "actual_1_1_no_scroll",
+      "note": "1:1 原始像素，内容溢出视口，居中未滚动。",
+      "viewport": {
+        "w": 800,
+        "h": 600
+      },
+      "frame": {
+        "w": 1920,
+        "h": 1080
+      },
+      "mode": "actual",
+      "zoom": 1.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 0,
+        "y": 0
+      },
+      "point": {
+        "x": 102,
+        "y": 200
+      },
+      "expect": {
+        "content": {
+          "w": 1920.0,
+          "h": 1080.0
+        },
+        "origin": {
+          "x": -560.0,
+          "y": -240.0
+        },
+        "normX": 3448,
+        "normY": 4074,
+        "frameX": 662,
+        "frameY": 440
+      }
+    },
+    {
+      "id": "actual_1_1_scrolled",
+      "note": "1:1 + 滚动偏移（向右 240、向下 120）。",
+      "viewport": {
+        "w": 800,
+        "h": 600
+      },
+      "frame": {
+        "w": 1920,
+        "h": 1080
+      },
+      "mode": "actual",
+      "zoom": 1.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 240,
+        "y": 120
+      },
+      "point": {
+        "x": 102,
+        "y": 200
+      },
+      "expect": {
+        "content": {
+          "w": 1920.0,
+          "h": 1080.0
+        },
+        "origin": {
+          "x": -800.0,
+          "y": -360.0
+        },
+        "normX": 4698,
+        "normY": 5185,
+        "frameX": 902,
+        "frameY": 559
+      }
+    },
+    {
+      "id": "fill_cover_scrolled",
+      "note": "铺满（cover）横向溢出，向右滚动 120。",
+      "viewport": {
+        "w": 800,
+        "h": 600
+      },
+      "frame": {
+        "w": 1920,
+        "h": 1080
+      },
+      "mode": "fill",
+      "zoom": 1.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 120,
+        "y": 0
+      },
+      "point": {
+        "x": 400,
+        "y": 300
+      },
+      "expect": {
+        "content": {
+          "w": 1066.6667,
+          "h": 600.0
+        },
+        "origin": {
+          "x": -253.3333,
+          "y": 0.0
+        },
+        "normX": 6125,
+        "normY": 5000,
+        "frameX": 1175,
+        "frameY": 540
+      }
+    },
+    {
+      "id": "zoom_2x_fit_centered",
+      "note": "适应窗口 + 2 倍缩放，居中。",
+      "viewport": {
+        "w": 800,
+        "h": 600
+      },
+      "frame": {
+        "w": 1920,
+        "h": 1080
+      },
+      "mode": "fit",
+      "zoom": 2.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 0,
+        "y": 0
+      },
+      "point": {
+        "x": 300,
+        "y": 200
+      },
+      "expect": {
+        "content": {
+          "w": 1600.0,
+          "h": 900.0
+        },
+        "origin": {
+          "x": -400.0,
+          "y": -150.0
+        },
+        "normX": 4375,
+        "normY": 3889,
+        "frameX": 840,
+        "frameY": 420
+      }
+    },
+    {
+      "id": "zoom_2x_fit_scrolled",
+      "note": "2 倍缩放后滚动（向右 200、向下 100）再落点。",
+      "viewport": {
+        "w": 800,
+        "h": 600
+      },
+      "frame": {
+        "w": 1920,
+        "h": 1080
+      },
+      "mode": "fit",
+      "zoom": 2.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 200,
+        "y": 100
+      },
+      "point": {
+        "x": 250,
+        "y": 150
+      },
+      "expect": {
+        "content": {
+          "w": 1600.0,
+          "h": 900.0
+        },
+        "origin": {
+          "x": -600.0,
+          "y": -250.0
+        },
+        "normX": 5313,
+        "normY": 4444,
+        "frameX": 1020,
+        "frameY": 480
+      }
+    },
+    {
+      "id": "actual_second_display",
+      "note": "1:1 落在左侧副屏（虚拟桌面原点 x=-1920），验证宿主按屏注入。",
+      "viewport": {
+        "w": 800,
+        "h": 600
+      },
+      "frame": {
+        "w": 1920,
+        "h": 1080
+      },
+      "mode": "actual",
+      "zoom": 1.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 0,
+        "y": 0
+      },
+      "point": {
+        "x": 102,
+        "y": 200
+      },
+      "display": {
+        "x": -1920,
+        "y": 0
+      },
+      "expect": {
+        "content": {
+          "w": 1920.0,
+          "h": 1080.0
+        },
+        "origin": {
+          "x": -560.0,
+          "y": -240.0
+        },
+        "normX": 3448,
+        "normY": 4074,
+        "frameX": 662,
+        "frameY": 440
+      }
+    }
+  ]
+}
