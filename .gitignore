@@ -68,3 +68,11 @@ reports/evidence/p1-hil/capture/*.bmp
 
 # --- Gradle (Android) ---
 .gradle/
+
+# --- 视觉验收（DOC/visual-acceptance/）：文本产物入库，原始图像不入库 ---
+# 为什么：band-diag 的 BGRA/NV12/BMP 与 results 的 PNG 合计 80MB 级，属于一次复现的中间证据；
+# 可复核的是脚本 + 报告 + results.json + 日志，图像由 measure_frame.py / capture_window.py 重新生成。
+DOC/visual-acceptance/**/*.bgra
+DOC/visual-acceptance/**/*.nv12
+DOC/visual-acceptance/**/*.bmp
+DOC/visual-acceptance/**/*.png

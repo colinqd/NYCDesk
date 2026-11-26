@@ -1,0 +1,7 @@
+shot D:/MyProg/NYCDesk/DOC/visual-acceptance/results-20261126-1713/img/V-D-06-1-fit.png window=10,10 1256x979 backdrop=960x480@148,241
+click fill: client(1009, 234) shot(1017,265) toolbar=[(895, 957), (972, 983), (1007, 1028), (1043, 1071), (1080, 1091)]
+shot D:/MyProg/NYCDesk/DOC/visual-acceptance/results-20261126-1713/img/V-D-06-2-fill.png window=10,10 1256x979 backdrop=960x480@148,241
+click actual: client(891, 234) shot(899,265) toolbar=[(826, 870), (894, 905), (921, 1070), (1080, 1091)]
+shot D:/MyProg/NYCDesk/DOC/visual-acceptance/results-20261126-1713/img/V-D-06-3-actual.png window=10,10 1256x979 backdrop=960x480@148,241
+click fit: client(840, 234) shot(848,265) toolbar=[(826, 870), (885, 915), (929, 951), (966, 1070), (1080, 1091)]
+shot D:/MyProg/NYCDesk/DOC/visual-acceptance/results-20261126-1713/img/V-D-06-4-fit-again.png window=10,10 1256x979 backdrop=960x480@148,241

@@ -1,0 +1,1646 @@
+{
+  "criteria": {
+    "version": "v2 (2026-11-26)",
+    "tool": "measure_frame.py",
+    "changes": [
+      "先自动检测纯黑背板 bbox（最大连通块），不再把窗口客户区当内容矩形，也不硬编码 960×480",
+      "比例由背板算：fit=min(bw/fw,bh/fh) / fill=max / actual=1.0",
+      "中心洋红块独立交叉检验比例（三档都可用），不参与决定比例",
+      "角块只做验证：预测可见矩形（源图位置×比例，再与背板求交）逐边比对，不再反推内容高度",
+      "色块检测从「同色点集包围盒」改为「最大连通块 + 只在背板内找」，修掉 white 撞色",
+      "被半透明覆盖层（工具条 α0.60 / 徽标 α0.54 / Android 帧计数标签 α0.667）盖住的边做混色取证，按残差最小选出 α，不误判成色块变小；不透明覆盖层用 --exclude 矩形排除",
+      "单一色块偏差与整幅几何错区分：SINGLE_BLOCK_EDGE vs GEOMETRY_MISMATCH"
+    ],
+    "verdict_hints": [
+      "GEOMETRY_OK",
+      "GEOMETRY_MISMATCH",
+      "SINGLE_BLOCK_EDGE",
+      "UNMEASURABLE"
+    ],
+    "overlay_alphas": {
+      "desktop_toolbar": 0.6,
+      "desktop_badge": 0.54,
+      "android_frame_counter": 0.667
+    },
+    "cli": {
+      "--mode": "fit | fill | actual（决定比例链）",
+      "--src WxH / --stimulus bmp": "源图像素尺寸（只有宽高比影响判定）",
+      "--exclude x0,y0,x1,y1": "UI 覆盖层矩形，可多次；矩形内像素不参与色块统计，落在其中的预测边不参与判定",
+      "--roi / --backdrop": "背板检测的兜底"
+    }
+  },
+  "environment": {
+    "commit": "4dd9a2c",
+    "build": "本地源码构建：build/win_media（MSVC 2022 x64，16:28 重建）+ desktop_ui / android debug 产物",
+    "host_args": "桌面组：--video --capture gdi --fps 30 --listen 0.0.0.0:47777 --stimulus-bmp <bmp>；Android 组另加 --via-signaling 192.168.110.228:39000 --tls-pin <pin> --advertise 192.168.110.228",
+    "win_size": [
+      1240,
+      940
+    ],
+    "win_scaling": "100%",
+    "device": "M2012K10C / Android 13",
+    "executed_at": "2026-11-26T16:40:00+08:00",
+    "criteria_run_at": "2026-11-26T17:20:00+08:00"
+  },
+  "cases": [
+    {
+      "id": "V-D-01",
+      "verdict": "PASS",
+      "shot": "img/V-D-01.png",
+      "measured": {
+        "backdrop": {
+          "x0": 148,
+          "y0": 241,
+          "w": 960,
+          "h": 480,
+          "detected": "auto"
+        },
+        "src": [
+          1920,
+          1200
+        ],
+        "mode_scale": 0.4,
+        "center_block_px": 44,
+        "center_block_expected_px": 45.6,
+        "center_block_dev_px": -1.6,
+        "content_w": 768.0,
+        "content_h": 480.0,
+        "content_ratio": 1.6,
+        "crop_px": {
+          "x": 0.0,
+          "y": 0.0,
+          "per_side_x": 0.0,
+          "per_side_y": 0.0
+        },
+        "blocks": {
+          "red": {
+            "x0": 281,
+            "y0": 278,
+            "w": 137,
+            "h": 137
+          },
+          "green": {
+            "x0": 838,
+            "y0": 278,
+            "w": 137,
+            "h": 137
+          },
+          "blue": {
+            "x0": 281,
+            "y0": 547,
+            "w": 137,
+            "h": 137
+          },
+          "white": {
+            "x0": 838,
+            "y0": 547,
+            "w": 137,
+            "h": 137
+          }
+        },
+        "block_dev_px": {
+          "red": {
+            "left": 0.6,
+            "right": 0.4,
+            "top": 0.6,
+            "bottom": 0.4
+          },
+          "green": {
+            "left": 0.0,
+            "right": -0.2,
+            "top": 0.6,
+            "bottom": 0.4
+          },
+          "blue": {
+            "left": 0.6,
+            "right": 0.4,
+            "top": 0.0,
+            "bottom": -0.2
+          },
+          "white": {
+            "left": 0.0,
+            "right": -0.2,
+            "top": 0.0,
+            "bottom": -0.2
+          }
+        },
+        "aspect_check": {
+          "red": {
+            "src_ratio": 1.0,
+            "shot_ratio": 1.0,
+            "deviation": "+0.00%"
+          },
+          "green": {
+            "src_ratio": 1.0,
+            "shot_ratio": 1.0,
+            "deviation": "+0.00%"
+          },
+          "blue": {
+            "src_ratio": 1.0,
+            "shot_ratio": 1.0,
+            "deviation": "+0.00%"
+          },
+          "white": {
+            "src_ratio": 1.0,
+            "shot_ratio": 1.0,
+            "deviation": "+0.00%"
+          }
+        },
+        "occluded_by_ui": {},
+        "partially_clipped": [],
+        "verdict_hint": "GEOMETRY_OK"
+      },
+      "observed": "16:10 源图在「适应窗口」档：背板 960×480，比例 min(960/1920, 480/1200)=0.4000，内容 768×480 居中、无裁切。四角色块实测 137×137，与预测矩形逐边残差 ≤0.6px；正中洋红块 44px 对期望 45.6px（−1.6px，编码把块边吃掉一点）。",
+      "anomalies": "判据 v2 已修掉 white 撞色：四角色块（含 white）全部检出，旧报告里「white 缺失」不再出现。",
+      "repro": "python measure_frame.py --shot img/V-D-01.png --src 1920x1200 --ar 16:10 --mode fit --case V-D-01",
+      "failure_kind": "none",
+      "criteria_version": "v2 (2026-11-26)",
+      "correction": {
+        "applied_at": "2026-11-26T17:20:00+08:00",
+        "reason": "判据把客户区当内容矩形、用角块反推尺寸；v2 改为背板 → 比例链 → 预测比对。旧数字 content_w=767.1/content_h=479.5/ratio=1.5997 是由角块 137÷0.1786 反推出来的近似值，新数字由背板与源图直接算出（构造值 768×480 / 1.6000），色块改为验证项。",
+        "before": {
+          "content_ratio": 1.5997,
+          "content_w": 767.1,
+          "content_h": 479.5,
+          "center_block_px": 44,
+          "corner_block_px": {
+            "w": 137,
+            "h": 137
+          },
+          "partially_clipped": [],
+          "verdict_hint": "GEOMETRY_OK",
+          "ratio_deviation": "-0.02%"
+        },
+        "evidence": "measure-v2/V-D-01.json"
+      }
+    },
+    {
+      "id": "V-D-02",
+      "verdict": "PASS",
+      "shot": "img/V-D-02.png",
+      "measured": {
+        "backdrop": {
+          "x0": 148,
+          "y0": 241,
+          "w": 960,
+          "h": 480,
+          "detected": "auto"
+        },
+        "src": [
+          1920,
+          1440
+        ],
+        "mode_scale": 0.3333,
+        "center_block_px": 38,
+        "center_block_expected_px": 38.0,
+        "center_block_dev_px": 0.0,
+        "content_w": 640.0,
+        "content_h": 480.0,
+        "content_ratio": 1.3333,
+        "crop_px": {
+          "x": 0.0,
+          "y": 0.0,
+          "per_side_x": 0.0,
+          "per_side_y": 0.0
+        },
+        "blocks": {
+          "red": {
+            "x0": 339,
+            "y0": 278,
+            "w": 114,
+            "h": 136
+          },
+          "green": {
+            "x0": 803,
+            "y0": 278,
+            "w": 114,
+            "h": 136
+          },
+          "blue": {
+            "x0": 339,
+            "y0": 547,
+            "w": 114,
+            "h": 137
+          },
+          "white": {
+            "x0": 803,
+            "y0": 547,
+            "w": 114,
+            "h": 137
+          }
+        },
+        "block_dev_px": {
+          "red": {
+            "left": 0.7,
+            "right": 0.3,
+            "top": 0.7,
+            "bottom": -0.7
+          },
+          "green": {
+            "left": 0.0,
+            "right": -0.3,
+            "top": 0.7,
+            "bottom": -0.7
+          },
+          "blue": {
+            "left": 0.7,
+            "right": 0.3,
+            "top": 0.0,
+            "bottom": -0.3
+          },
+          "white": {
+            "left": 0.0,
+            "right": -0.3,
+            "top": 0.0,
+            "bottom": -0.3
+          }
+        },
+        "aspect_check": {
+          "red": {
+            "src_ratio": 0.8325,
+            "shot_ratio": 0.8382,
+            "deviation": "+0.69%"
+          },
+          "green": {
+            "src_ratio": 0.8325,
+            "shot_ratio": 0.8382,
+            "deviation": "+0.69%"
+          },
+          "blue": {
+            "src_ratio": 0.8325,
+            "shot_ratio": 0.8321,
+            "deviation": "-0.05%"
+          },
+          "white": {
+            "src_ratio": 0.8325,
+            "shot_ratio": 0.8321,
+            "deviation": "-0.05%"
+          }
+        },
+        "occluded_by_ui": {},
+        "partially_clipped": [],
+        "verdict_hint": "GEOMETRY_OK"
+      },
+      "observed": "4:3 源图在「适应窗口」档：比例 min(960/1920, 480/1440)=0.3333，内容 640×480 居中。角块实测 114×136~137（4:3 源图上角块本身不是正方形，源图比例 0.8325），与预测逐边残差 ≤0.7px。",
+      "anomalies": "角块高度 136 或 137 差 1px 是整数取整：136/114=1.1943 对应 0.8375→0.8382 的宽高比，在 ±1% 容差内。",
+      "repro": "python measure_frame.py --shot img/V-D-02.png --src 1920x1440 --ar 4:3 --mode fit --case V-D-02",
+      "failure_kind": "none",
+      "criteria_version": "v2 (2026-11-26)",
+      "correction": {
+        "applied_at": "2026-11-26T17:20:00+08:00",
+        "reason": "同 V-D-01；旧 content 638.3×479.5 是角块反推值，新值 640×480 由比例链直接给出。",
+        "before": {
+          "content_ratio": 1.3311,
+          "content_w": 638.3,
+          "content_h": 479.5,
+          "center_block_px": 38,
+          "blocks": {
+            "red": [
+              114,
+              136
+            ],
+            "green": [
+              114,
+              136
+            ],
+            "blue": [
+              114,
+              137
+            ]
+          },
+          "partially_clipped": [],
+          "verdict_hint": "GEOMETRY_OK",
+          "ratio_deviation": "-0.17%"
+        },
+        "evidence": "measure-v2/V-D-02.json"
+      }
+    },
+    {
+      "id": "V-D-03",
+      "verdict": "PASS",
+      "shot": "img/V-D-03.png",
+      "measured": {
+        "backdrop": {
+          "x0": 148,
+          "y0": 241,
+          "w": 960,
+          "h": 411,
+          "detected": "auto"
+        },
+        "src": [
+          1920,
+          823
+        ],
+        "mode_scale": 0.4994,
+        "center_block_px": 56,
+        "center_block_expected_px": 56.9,
+        "center_block_dev_px": -0.9,
+        "content_w": 958.8,
+        "content_h": 411.0,
+        "content_ratio": 2.3329,
+        "crop_px": {
+          "x": 0.0,
+          "y": 0.0,
+          "per_side_x": 0.0,
+          "per_side_y": 0.0
+        },
+        "blocks": {
+          "red": {
+            "x0": 194,
+            "y0": 272,
+            "w": 171,
+            "h": 117
+          },
+          "green": {
+            "x0": 891,
+            "y0": 272,
+            "w": 171,
+            "h": 117
+          },
+          "blue": {
+            "x0": 194,
+            "y0": 504,
+            "w": 171,
+            "h": 117
+          },
+          "white": {
+            "x0": 891,
+            "y0": 504,
+            "w": 171,
+            "h": 117
+          }
+        },
+        "block_dev_px": {
+          "red": {
+            "left": -0.0,
+            "right": -0.3,
+            "top": 0.0,
+            "bottom": -0.3
+          },
+          "green": {
+            "left": 0.8,
+            "right": 0.5,
+            "top": 0.0,
+            "bottom": -0.3
+          },
+          "blue": {
+            "left": -0.0,
+            "right": -0.3,
+            "top": 0.8,
+            "bottom": 0.5
+          },
+          "white": {
+            "left": 0.8,
+            "right": 0.5,
+            "top": 0.8,
+            "bottom": 0.5
+          }
+        },
+        "aspect_check": {
+          "red": {
+            "src_ratio": 1.4596,
+            "shot_ratio": 1.4615,
+            "deviation": "+0.13%"
+          },
+          "green": {
+            "src_ratio": 1.4596,
+            "shot_ratio": 1.4615,
+            "deviation": "+0.13%"
+          },
+          "blue": {
+            "src_ratio": 1.4596,
+            "shot_ratio": 1.4615,
+            "deviation": "+0.13%"
+          },
+          "white": {
+            "src_ratio": 1.4596,
+            "shot_ratio": 1.4615,
+            "deviation": "+0.13%"
+          }
+        },
+        "occluded_by_ui": {},
+        "partially_clipped": [],
+        "verdict_hint": "GEOMETRY_OK"
+      },
+      "observed": "21:9 源图在「适应窗口」档：背板自身变成 960×411（高度 = min(可用宽/远端比例, 480)，见 session_shell_page.dart:552-557），比例 min(960/1920, 411/823)=0.4994，内容 958.8×411 居中，上下无黑边（内容正好填满背板）。",
+      "anomalies": "源图 1920×823 的比例是 2.3329，不是方案写的 2.3333——前者来自 make_stimulus 把高度四舍五入到整数（1920×9/21=822.857）。差 0.02%，不影响判定，但旧报告「偏差 +0.20%」里有一半是它。",
+      "repro": "python measure_frame.py --shot img/V-D-03.png --src 1920x823 --ar 21:9 --mode fit --case V-D-03",
+      "failure_kind": "none",
+      "criteria_version": "v2 (2026-11-26)",
+      "correction": {
+        "applied_at": "2026-11-26T17:20:00+08:00",
+        "reason": "同 V-D-01；旧 content 957.4×409.5 是角块反推值。另外旧报告说背板恒为 960×480，实测 21:9 档背板高度跟着远端比例缩到 411——工具因此不能硬编码背板尺寸。",
+        "before": {
+          "content_ratio": 2.338,
+          "content_w": 957.4,
+          "content_h": 409.5,
+          "center_block_px": 56,
+          "blocks": {
+            "red": [
+              171,
+              117
+            ],
+            "green": [
+              171,
+              117
+            ],
+            "blue": [
+              171,
+              117
+            ]
+          },
+          "partially_clipped": [],
+          "verdict_hint": "GEOMETRY_OK",
+          "ratio_deviation": "+0.20%"
+        },
+        "evidence": "measure-v2/V-D-03.json"
+      }
+    },
+    {
+      "id": "V-D-04",
+      "verdict": "PASS",
+      "shot": "img/V-D-04fill-fill.png",
+      "measured": {
+        "backdrop": {
+          "x0": 148,
+          "y0": 241,
+          "w": 960,
+          "h": 480,
+          "detected": "auto"
+        },
+        "src": [
+          1920,
+          1200
+        ],
+        "mode_scale": 0.5,
+        "center_block_px": 56,
+        "center_block_expected_px": 57.0,
+        "center_block_dev_px": -1.0,
+        "content_w": 960.0,
+        "content_h": 600.0,
+        "content_ratio": 1.6,
+        "crop_px": {
+          "x": 0.0,
+          "y": 120.0,
+          "per_side_x": 0.0,
+          "per_side_y": 60.0
+        },
+        "blocks": {
+          "red": {
+            "x0": 194,
+            "y0": 241,
+            "w": 171,
+            "h": 157
+          },
+          "green": {
+            "x0": 891,
+            "y0": 273,
+            "w": 171,
+            "h": 125
+          },
+          "blue": {
+            "x0": 194,
+            "y0": 564,
+            "w": 171,
+            "h": 157
+          },
+          "white": {
+            "x0": 891,
+            "y0": 564,
+            "w": 171,
+            "h": 157
+          }
+        },
+        "block_dev_px": {
+          "red": {
+            "left": 0.5,
+            "right": 0.0,
+            "bottom": 0.0
+          },
+          "green": {
+            "left": 0.5,
+            "right": 0.0,
+            "bottom": 0.0
+          },
+          "blue": {
+            "left": 0.5,
+            "right": 0.0,
+            "top": 0.5
+          },
+          "white": {
+            "left": 0.5,
+            "right": 0.0,
+            "top": 0.5
+          }
+        },
+        "aspect_check": {},
+        "occluded_by_ui": {},
+        "partially_clipped": [
+          "red",
+          "green",
+          "blue",
+          "white"
+        ],
+        "verdict_hint": "GEOMETRY_OK"
+      },
+      "observed": "「铺满」档：比例 max(960/1920, 480/1200)=0.5000，内容 960×600 居中，垂直裁切 600−480=120px（上下各 60）。角块宽度 171 对 171.5（−0.5px），高度 157 对预测的「被背板裁掉 14px 之后」的 157.0（0.0px），正中洋红块 56px 对期望 57.0px。也就是：等比放大 + 居中裁切，没有拉伸。",
+      "anomalies": "green 角块实测只有 125 高，不是几何问题：背板右上角的工具条（black.withValues(alpha:0.6)，实测混色 (0,102,0) = 绿 ×0.4）盖住了它顶部 32 行。v2 的混色取证能把这种遮挡与「色块变小」区分开，这条边不参与判定。",
+      "repro": "python measure_frame.py --shot img/V-D-04fill-fill.png --src 1920x1200 --ar 16:10 --mode fill --case V-D-04",
+      "failure_kind": "none",
+      "criteria_version": "v2 (2026-11-26)",
+      "correction": {
+        "applied_at": "2026-11-26T17:20:00+08:00",
+        "reason": "旧报告的裁切量 48.9px 错在「用角块高度反推内容高度」：fill 档角块自己就被背板裁掉一截，反推出来的内容高度 549.5 偏小 50.5px。按背板重算：内容高 1200×0.5=600，裁 120px。旧 ratio 1.7423 / +8.89% / GEOMETRY_MISMATCH 全部作废，那是判据自己的错。",
+        "before": {
+          "content_ratio": 1.7423,
+          "content_w": 957.4,
+          "content_h": 549.5,
+          "center_block_px": 56,
+          "blocks": {
+            "red": [
+              171,
+              157
+            ],
+            "green": [
+              171,
+              157
+            ],
+            "blue": [
+              171,
+              157
+            ]
+          },
+          "partially_clipped": [],
+          "verdict_hint": "GEOMETRY_MISMATCH",
+          "ratio_deviation": "+8.89%",
+          "derived": {
+            "scale_by_width": 1.248,
+            "expected_h_if_uniform": 598.4,
+            "cropped_h": 48.9,
+            "cropped_pct": "8.2%",
+            "expected_block_px": [
+              171,
+              171
+            ],
+            "measured_block_px": [
+              171,
+              157
+            ]
+          }
+        },
+        "evidence": "measure-v2/V-D-04.json"
+      }
+    },
+    {
+      "id": "V-D-05",
+      "verdict": "PASS",
+      "shot": "img/V-D-05-actual.png",
+      "measured": {
+        "backdrop": {
+          "x0": 148,
+          "y0": 241,
+          "w": 960,
+          "h": 480,
+          "detected": "auto"
+        },
+        "src": [
+          1920,
+          1200
+        ],
+        "mode_scale": 1.0,
+        "center_block_px": 112,
+        "center_block_expected_px": 114.0,
+        "center_block_dev_px": -2.0,
+        "content_w": 1920.0,
+        "content_h": 1200.0,
+        "content_ratio": 1.6,
+        "crop_px": {
+          "x": 960.0,
+          "y": 720.0,
+          "per_side_x": 480.0,
+          "per_side_y": 360.0
+        },
+        "blocks": {},
+        "block_dev_px": {},
+        "aspect_check": {},
+        "occluded_by_ui": {},
+        "partially_clipped": [],
+        "verdict_hint": "GEOMETRY_OK"
+      },
+      "observed": "「1:1」档：比例 1.0000，内容 1920×1200 居中于 960×480 背板，横向裁 960px、纵向裁 720px。四角块预测「应完全在视口外」，实测一个都测不到；正中洋红块 112×112 对期望 114×114（−2.0px，−1.8%，两侧各被编码器吃掉约 1px）。",
+      "anomalies": "1:1 档没有任何角块可见，几何只能靠「中心块尺寸」+「角块应当不可见」两条一起判，所以本判据对 1:1 的意义是「能把 1.0 与 0.9/1.1 分开」，不是「量到 ±1px」。另：REVIEW-2026-11-26.md 的对照表把本例裁切写成「1440（上下各 720）」，实测是纵向总裁 720（上下各 360）、横向总裁 960（左右各 480）。",
+      "repro": "python measure_frame.py --shot img/V-D-05-actual.png --src 1920x1200 --ar 16:10 --mode actual --case V-D-05",
+      "failure_kind": "none",
+      "criteria_version": "v2 (2026-11-26)",
+      "correction": {
+        "applied_at": "2026-11-26T17:20:00+08:00",
+        "reason": "旧判据在没有角块时直接 UNMEASURABLE。中心块一直在画面正中，CENTER_BLOCK=0.0595 就是为「量缩放倍率」准备的，v2 用它做交叉检验，1:1 档因此可测。",
+        "before": {
+          "verdict_hint": "UNMEASURABLE",
+          "blocks": {},
+          "note": "四角色块全部落在窗口外"
+        },
+        "evidence": "measure-v2/V-D-05.json"
+      }
+    },
+    {
+      "id": "V-D-06",
+      "verdict": "PASS",
+      "failure_kind": "none",
+      "criteria_version": "v2 (2026-11-26)",
+      "shots": {
+        "fit": "results-20261126-1713/img/V-D-06-1-fit.png",
+        "fill": "results-20261126-1713/img/V-D-06-2-fill.png",
+        "actual": "results-20261126-1713/img/V-D-06-3-actual.png",
+        "fit_again": "results-20261126-1713/img/V-D-06-4-fit-again.png"
+      },
+      "measured": {
+        "per_shot": {
+          "fit": {
+            "backdrop": {
+              "x0": 148,
+              "y0": 241,
+              "w": 960,
+              "h": 480,
+              "detected": "auto"
+            },
+            "src": [
+              1920,
+              1200
+            ],
+            "mode_scale": 0.4,
+            "center_block_px": 44,
+            "center_block_expected_px": 45.6,
+            "center_block_dev_px": -1.6,
+            "content_w": 768.0,
+            "content_h": 480.0,
+            "content_ratio": 1.6,
+            "crop_px": {
+              "x": 0.0,
+              "y": 0.0,
+              "per_side_x": 0.0,
+              "per_side_y": 0.0
+            },
+            "blocks": {
+              "red": {
+                "x0": 281,
+                "y0": 278,
+                "w": 137,
+                "h": 137
+              },
+              "green": {
+                "x0": 838,
+                "y0": 278,
+                "w": 137,
+                "h": 137
+              },
+              "blue": {
+                "x0": 281,
+                "y0": 547,
+                "w": 137,
+                "h": 137
+              },
+              "white": {
+                "x0": 838,
+                "y0": 547,
+                "w": 137,
+                "h": 137
+              }
+            },
+            "block_dev_px": {
+              "red": {
+                "left": 0.6,
+                "right": 0.4,
+                "top": 0.6,
+                "bottom": 0.4
+              },
+              "green": {
+                "left": 0.0,
+                "right": -0.2,
+                "top": 0.6,
+                "bottom": 0.4
+              },
+              "blue": {
+                "left": 0.6,
+                "right": 0.4,
+                "top": 0.0,
+                "bottom": -0.2
+              },
+              "white": {
+                "left": 0.0,
+                "right": -0.2,
+                "top": 0.0,
+                "bottom": -0.2
+              }
+            },
+            "aspect_check": {
+              "red": {
+                "src_ratio": 1.0,
+                "shot_ratio": 1.0,
+                "deviation": "+0.00%"
+              },
+              "green": {
+                "src_ratio": 1.0,
+                "shot_ratio": 1.0,
+                "deviation": "+0.00%"
+              },
+              "blue": {
+                "src_ratio": 1.0,
+                "shot_ratio": 1.0,
+                "deviation": "+0.00%"
+              },
+              "white": {
+                "src_ratio": 1.0,
+                "shot_ratio": 1.0,
+                "deviation": "+0.00%"
+              }
+            },
+            "occluded_by_ui": {},
+            "partially_clipped": [],
+            "verdict_hint": "GEOMETRY_OK"
+          },
+          "fill": {
+            "backdrop": {
+              "x0": 148,
+              "y0": 241,
+              "w": 960,
+              "h": 480,
+              "detected": "auto"
+            },
+            "src": [
+              1920,
+              1200
+            ],
+            "mode_scale": 0.5,
+            "center_block_px": 56,
+            "center_block_expected_px": 57.0,
+            "center_block_dev_px": -1.0,
+            "content_w": 960.0,
+            "content_h": 600.0,
+            "content_ratio": 1.6,
+            "crop_px": {
+              "x": 0.0,
+              "y": 120.0,
+              "per_side_x": 0.0,
+              "per_side_y": 60.0
+            },
+            "blocks": {
+              "red": {
+                "x0": 194,
+                "y0": 241,
+                "w": 171,
+                "h": 157
+              },
+              "green": {
+                "x0": 891,
+                "y0": 273,
+                "w": 171,
+                "h": 125
+              },
+              "blue": {
+                "x0": 194,
+                "y0": 564,
+                "w": 171,
+                "h": 157
+              },
+              "white": {
+                "x0": 891,
+                "y0": 564,
+                "w": 171,
+                "h": 157
+              }
+            },
+            "block_dev_px": {
+              "red": {
+                "left": 0.5,
+                "right": 0.0,
+                "bottom": 0.0
+              },
+              "green": {
+                "left": 0.5,
+                "right": 0.0,
+                "bottom": 0.0
+              },
+              "blue": {
+                "left": 0.5,
+                "right": 0.0,
+                "top": 0.5
+              },
+              "white": {
+                "left": 0.5,
+                "right": 0.0,
+                "top": 0.5
+              }
+            },
+            "aspect_check": {},
+            "occluded_by_ui": {},
+            "partially_clipped": [
+              "red",
+              "green",
+              "blue",
+              "white"
+            ],
+            "verdict_hint": "GEOMETRY_OK"
+          },
+          "actual": {
+            "backdrop": {
+              "x0": 148,
+              "y0": 241,
+              "w": 960,
+              "h": 480,
+              "detected": "auto"
+            },
+            "src": [
+              1920,
+              1200
+            ],
+            "mode_scale": 1.0,
+            "center_block_px": 112,
+            "center_block_expected_px": 114.0,
+            "center_block_dev_px": -2.0,
+            "content_w": 1920.0,
+            "content_h": 1200.0,
+            "content_ratio": 1.6,
+            "crop_px": {
+              "x": 960.0,
+              "y": 720.0,
+              "per_side_x": 480.0,
+              "per_side_y": 360.0
+            },
+            "blocks": {},
+            "block_dev_px": {},
+            "aspect_check": {},
+            "occluded_by_ui": {},
+            "partially_clipped": [],
+            "verdict_hint": "GEOMETRY_OK"
+          },
+          "fit_again": {
+            "backdrop": {
+              "x0": 148,
+              "y0": 241,
+              "w": 960,
+              "h": 480,
+              "detected": "auto"
+            },
+            "src": [
+              1920,
+              1200
+            ],
+            "mode_scale": 0.4,
+            "center_block_px": 44,
+            "center_block_expected_px": 45.6,
+            "center_block_dev_px": -1.6,
+            "content_w": 768.0,
+            "content_h": 480.0,
+            "content_ratio": 1.6,
+            "crop_px": {
+              "x": 0.0,
+              "y": 0.0,
+              "per_side_x": 0.0,
+              "per_side_y": 0.0
+            },
+            "blocks": {
+              "red": {
+                "x0": 281,
+                "y0": 278,
+                "w": 137,
+                "h": 137
+              },
+              "green": {
+                "x0": 838,
+                "y0": 278,
+                "w": 137,
+                "h": 137
+              },
+              "blue": {
+                "x0": 281,
+                "y0": 547,
+                "w": 137,
+                "h": 137
+              },
+              "white": {
+                "x0": 838,
+                "y0": 547,
+                "w": 137,
+                "h": 137
+              }
+            },
+            "block_dev_px": {
+              "red": {
+                "left": 0.6,
+                "right": 0.4,
+                "top": 0.6,
+                "bottom": 0.4
+              },
+              "green": {
+                "left": 0.0,
+                "right": -0.2,
+                "top": 0.6,
+                "bottom": 0.4
+              },
+              "blue": {
+                "left": 0.6,
+                "right": 0.4,
+                "top": 0.0,
+                "bottom": -0.2
+              },
+              "white": {
+                "left": 0.0,
+                "right": -0.2,
+                "top": 0.0,
+                "bottom": -0.2
+              }
+            },
+            "aspect_check": {
+              "red": {
+                "src_ratio": 1.0,
+                "shot_ratio": 1.0,
+                "deviation": "+0.00%"
+              },
+              "green": {
+                "src_ratio": 1.0,
+                "shot_ratio": 1.0,
+                "deviation": "+0.00%"
+              },
+              "blue": {
+                "src_ratio": 1.0,
+                "shot_ratio": 1.0,
+                "deviation": "+0.00%"
+              },
+              "white": {
+                "src_ratio": 1.0,
+                "shot_ratio": 1.0,
+                "deviation": "+0.00%"
+              }
+            },
+            "occluded_by_ui": {},
+            "partially_clipped": [],
+            "verdict_hint": "GEOMETRY_OK"
+          }
+        },
+        "fit_vs_fit_again": {
+          "backdrop_delta_px": {
+            "x0": 0,
+            "y0": 0,
+            "w": 0,
+            "h": 0
+          },
+          "blocks_delta_px": {
+            "red": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "green": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "blue": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "white": [
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          "center_block": {
+            "first": 44,
+            "again": 44,
+            "delta": 0
+          },
+          "max_abs_delta_px": 0,
+          "tolerance_px": 2
+        },
+        "mode_switch_evidence": {
+          "fit": "scale 0.4000，角块 137×137，无裁切",
+          "fill": "scale 0.5000，角块 171×157，裁 y 120px",
+          "actual": "scale 1.0000，中心块 112px，四角块应在视口外（实测不在）",
+          "fit_again": "scale 0.4000，角块 137×137，与第一张同位置"
+        }
+      },
+      "observed": "同一会话内用真鼠标点工具条：适应窗口 → 铺满 → 1:1 → 适应窗口，每档各截一张（客户区 1240×940 不变）。切回「适应窗口」后背板 bbox 与第一张完全一致，四角色块 x0/y0/w/h 最大偏差 0px，中心块同为 44px。",
+      "anomalies": "",
+      "repro": "bash collect_switch.sh V-D-06 <stimulus-16x10.bmp> 47881（在 results-20261126-1713/ 下执行；由 drive_switch.py 单进程连拍四张）",
+      "blocked_before": "旧报告记 BLOCKED。真实原因不是时间不够：桌面壳常驻会话只有 15 秒接收预算（FfiPairingGateway.timeout=15s → nycdesk_ffi.cpp:342 receive_sec），到点会话自毁退回连接页，四次独立调用永远拍不到第二张。"
+    },
+    {
+      "id": "V-A-01",
+      "verdict": "PASS",
+      "shot": "img/V-A-01.png",
+      "measured": {
+        "content_ratio": 1.5997,
+        "content_w": 907.1,
+        "content_h": 567.0,
+        "center_block_px": 52,
+        "blocks": {
+          "red": [
+            161,
+            161
+          ],
+          "green": [
+            160,
+            161
+          ],
+          "blue": [
+            161,
+            160
+          ],
+          "white": [
+            162,
+            162
+          ]
+        },
+        "partially_clipped": [],
+        "verdict_hint": "GEOMETRY_OK",
+        "ratio_deviation": "-0.02%",
+        "roi": [
+          85,
+          735,
+          995,
+          1315
+        ]
+      },
+      "observed": "Android 真机（WiFi + 信令 lookup + P2P）16:10 源图：四角色块 + 正中洋红块齐全，画面比例 1.5997 对 1.6，偏差 -0.02%。手机状态行显示「画面 1920×1200 · 缩放 1.0x」「收帧 1560 · 丢弃 0」。",
+      "anomalies": "前几次测量漏检 white 块，根因是整屏截图里 UI 的白字/白条把 white 块的包围盒从 161×161 撑到 693×550、fill 掉到 0.079 后被当散点丢弃。给 measure_frame.py 加了 --roi（只改扫描范围，未改任何判据/阈值）后正常。",
+      "repro": "python measure_frame.py --shot img/V-A-01.png --ar 16:10 --case V-A-01 --roi 85,735,995,1315",
+      "failure_kind": "none",
+      "remeasured_v2": {
+        "backdrop": {
+          "x0": 88,
+          "y0": 740,
+          "w": 904,
+          "h": 660,
+          "detected": "auto"
+        },
+        "src": [
+          1920,
+          1200
+        ],
+        "mode_scale": 0.4708,
+        "center_block_px": 52,
+        "center_block_expected_px": 53.7,
+        "center_block_dev_px": -1.7,
+        "content_w": 904.0,
+        "content_h": 565.0,
+        "content_ratio": 1.6,
+        "crop_px": {
+          "x": 0.0,
+          "y": 0.0,
+          "per_side_x": 0.0,
+          "per_side_y": 0.0
+        },
+        "blocks": {
+          "red": {
+            "x0": 131,
+            "y0": 831,
+            "w": 161,
+            "h": 161
+          },
+          "green": {
+            "x0": 788,
+            "y0": 831,
+            "w": 160,
+            "h": 161
+          },
+          "blue": {
+            "x0": 131,
+            "y0": 1149,
+            "w": 161,
+            "h": 160
+          },
+          "white": {
+            "x0": 787,
+            "y0": 1148,
+            "w": 162,
+            "h": 162
+          }
+        },
+        "block_dev_px": {
+          "red": {
+            "left": 0.2,
+            "right": -0.3,
+            "top": 0.7,
+            "bottom": 0.2
+          },
+          "green": {
+            "left": 0.8,
+            "right": -0.7,
+            "top": 0.7,
+            "bottom": 0.2
+          },
+          "blue": {
+            "left": 0.2,
+            "right": -0.3,
+            "top": 1.3,
+            "bottom": -0.2
+          },
+          "white": {
+            "left": -0.2,
+            "right": 0.3,
+            "top": 0.3,
+            "bottom": 0.8
+          }
+        },
+        "aspect_check": {
+          "red": {
+            "src_ratio": 1.0,
+            "shot_ratio": 1.0,
+            "deviation": "+0.00%"
+          },
+          "green": {
+            "src_ratio": 1.0,
+            "shot_ratio": 0.9938,
+            "deviation": "-0.62%"
+          },
+          "blue": {
+            "src_ratio": 1.0,
+            "shot_ratio": 1.0063,
+            "deviation": "+0.63%"
+          },
+          "white": {
+            "src_ratio": 1.0,
+            "shot_ratio": 1.0,
+            "deviation": "+0.00%"
+          }
+        },
+        "occluded_by_ui": {},
+        "partially_clipped": [],
+        "verdict_hint": "GEOMETRY_OK"
+      },
+      "remeasured_v2_note": "判据 v2 重测（只统一口径，本线程不改该用例结论）：背板 904×660，比例 0.4708，内容 904.0×565.0。旧数字由角块反推（content_w 907.1 等），与 v2 差 0.3% 量级。"
+    },
+    {
+      "id": "V-A-02-43",
+      "verdict": "PASS",
+      "shot": "img/V-A-02-43b.png",
+      "measured": {
+        "content_ratio": 1.3359,
+        "content_w": 879.1,
+        "content_h": 658.0,
+        "center_block_px": 52,
+        "blocks": {
+          "red": [
+            157,
+            188
+          ],
+          "green": [
+            157,
+            171
+          ],
+          "blue": [
+            157,
+            188
+          ],
+          "white": [
+            157,
+            188
+          ]
+        },
+        "partially_clipped": [
+          "green"
+        ],
+        "verdict_hint": "CROPPED_ONLY_FOR_ZOOM",
+        "ratio_deviation": "+0.19%",
+        "roi": [
+          85,
+          798,
+          995,
+          1470
+        ]
+      },
+      "observed": "Android 4:3 源图：内容比例 1.3359 对 1.3333，偏差 +0.19%，画面未压扁（157/188 与 4:3 源图角块比例一致）。",
+      "anomalies": "green 块顶部 17 行 `(1,88,6)` 的原因已由 NYCD-22 定位：**Android 主控端把帧计数标签（`收帧 N · 丢弃 0`，底色 `#AA010409`，alpha 0xAA≈0.667）压在画面右上角**，把绿块顶部压暗到原亮度的 1/3，色差 167/255 超出 tol=40，于是 v1 误判成「色块被裁」、误归因为「编码器确定性行为」。三条对照证据（NYCD-22）：① 编码前 BGRA 与 NV12 逐行干净（G=255 / Y=144 U=54 V=34）；② 解码后 psnr_y_db=51.62、ssim_y=0.9999；③ 把解码帧叠加 0.667 alpha 覆盖层后残差=1。复算也对得上：(1,4,9)×0.667 + (0,255,0)×0.333 = (1,88,6)。覆盖层矩形由 `adb uiautomator dump` 量得 `[684,803][992,870)`。该块下沿与 red 对齐、真实高度同为 188，画面未被裁切；`content_w/h` 取四块最大值，比例结论不受影响。",
+      "repro": "python measure_frame.py --shot img/V-A-02-43b.png --ar 4:3 --case V-A-02-43 --roi 85,798,995,1470",
+      "failure_kind": "none",
+      "remeasured_v2": {
+        "backdrop": {
+          "x0": 88,
+          "y0": 803,
+          "w": 904,
+          "h": 660,
+          "detected": "auto"
+        },
+        "src": [
+          1920,
+          1440
+        ],
+        "mode_scale": 0.4583,
+        "center_block_px": 52,
+        "center_block_expected_px": 52.2,
+        "center_block_dev_px": -0.2,
+        "content_w": 880.0,
+        "content_h": 660.0,
+        "content_ratio": 1.3333,
+        "crop_px": {
+          "x": 0.0,
+          "y": 0.0,
+          "per_side_x": 0.0,
+          "per_side_y": 0.0
+        },
+        "blocks": {
+          "red": {
+            "x0": 142,
+            "y0": 853,
+            "w": 157,
+            "h": 188
+          },
+          "green": {
+            "x0": 781,
+            "y0": 870,
+            "w": 157,
+            "h": 171
+          },
+          "blue": {
+            "x0": 142,
+            "y0": 1224,
+            "w": 157,
+            "h": 188
+          },
+          "white": {
+            "x0": 781,
+            "y0": 1224,
+            "w": 157,
+            "h": 188
+          }
+        },
+        "block_dev_px": {
+          "red": {
+            "left": 0.3,
+            "right": 0.1,
+            "top": 0.0,
+            "bottom": -0.8
+          },
+          "green": {
+            "left": 0.4,
+            "right": 0.2,
+            "top": 17.0,
+            "bottom": -0.8
+          },
+          "blue": {
+            "left": 0.3,
+            "right": 0.1,
+            "top": 0.2,
+            "bottom": -0.6
+          },
+          "white": {
+            "left": 0.4,
+            "right": 0.2,
+            "top": 0.2,
+            "bottom": -0.6
+          }
+        },
+        "aspect_check": {
+          "red": {
+            "src_ratio": 0.8325,
+            "shot_ratio": 0.8351,
+            "deviation": "+0.31%"
+          },
+          "blue": {
+            "src_ratio": 0.8325,
+            "shot_ratio": 0.8351,
+            "deviation": "+0.31%"
+          },
+          "white": {
+            "src_ratio": 0.8325,
+            "shot_ratio": 0.8351,
+            "deviation": "+0.31%"
+          }
+        },
+        "occluded_by_ui": {
+          "green": [
+            {
+              "edge": "top",
+              "px": 17.0,
+              "overlay_alpha": 0.667
+            }
+          ]
+        },
+        "partially_clipped": [],
+        "verdict_hint": "GEOMETRY_OK"
+      },
+      "remeasured_v2_note": "判据 v2 重测：背板 904×660，比例 0.4583，内容 880×660，四块逐边残差 ≤1.3px，GEOMETRY_OK。green 顶部那 17 行不再被当成「被裁/异常」：v2 对被遮的边做混色取证，实测条带像素是色块 × (1−α)，α=0.667 —— 与 Android 主控端帧计数标签底色 #AA010409 的 alpha 0xAA 吻合。旧数字（content_w 879.1 等）由角块反推，结论未变。",
+      "remeasured_v2_exclude": {
+        "backdrop": {
+          "x0": 88,
+          "y0": 803,
+          "w": 904,
+          "h": 660,
+          "detected": "auto"
+        },
+        "src": [
+          1920,
+          1440
+        ],
+        "mode_scale": 0.4583,
+        "center_block_px": 52,
+        "center_block_expected_px": 52.2,
+        "center_block_dev_px": -0.2,
+        "content_w": 880.0,
+        "content_h": 660.0,
+        "content_ratio": 1.3333,
+        "crop_px": {
+          "x": 0.0,
+          "y": 0.0,
+          "per_side_x": 0.0,
+          "per_side_y": 0.0
+        },
+        "blocks": {
+          "red": {
+            "x0": 142,
+            "y0": 853,
+            "w": 157,
+            "h": 188
+          },
+          "green": {
+            "x0": 781,
+            "y0": 871,
+            "w": 157,
+            "h": 170
+          },
+          "blue": {
+            "x0": 142,
+            "y0": 1224,
+            "w": 157,
+            "h": 188
+          },
+          "white": {
+            "x0": 781,
+            "y0": 1224,
+            "w": 157,
+            "h": 188
+          }
+        },
+        "block_dev_px": {
+          "red": {
+            "left": 0.3,
+            "right": 0.1,
+            "top": 0.0,
+            "bottom": -0.8
+          },
+          "green": {
+            "left": 0.4,
+            "right": 0.2,
+            "top": 18.0,
+            "bottom": -0.8
+          },
+          "blue": {
+            "left": 0.3,
+            "right": 0.1,
+            "top": 0.2,
+            "bottom": -0.6
+          },
+          "white": {
+            "left": 0.4,
+            "right": 0.2,
+            "top": 0.2,
+            "bottom": -0.6
+          }
+        },
+        "aspect_check": {
+          "red": {
+            "src_ratio": 0.8325,
+            "shot_ratio": 0.8351,
+            "deviation": "+0.31%"
+          },
+          "blue": {
+            "src_ratio": 0.8325,
+            "shot_ratio": 0.8351,
+            "deviation": "+0.31%"
+          },
+          "white": {
+            "src_ratio": 0.8325,
+            "shot_ratio": 0.8351,
+            "deviation": "+0.31%"
+          }
+        },
+        "occluded_by_ui": {},
+        "partially_clipped": [],
+        "verdict_hint": "GEOMETRY_OK"
+      }
+    },
+    {
+      "id": "V-A-02-219",
+      "verdict": "PASS",
+      "shot": "img/V-A-02-219.png",
+      "measured": {
+        "content_ratio": 2.3346,
+        "content_w": 907.1,
+        "content_h": 388.5,
+        "center_block_px": 52,
+        "blocks": {
+          "red": [
+            161,
+            110
+          ],
+          "green": [
+            160,
+            110
+          ],
+          "blue": [
+            161,
+            110
+          ],
+          "white": [
+            162,
+            111
+          ]
+        },
+        "partially_clipped": [],
+        "verdict_hint": "GEOMETRY_OK",
+        "ratio_deviation": "+0.06%",
+        "roi": [
+          85,
+          735,
+          995,
+          1405
+        ]
+      },
+      "observed": "Android 21:9 源图：上下黑边明显，内容比例 2.3346 对 2.3333，偏差 +0.06%，未压扁。",
+      "anomalies": "",
+      "repro": "python measure_frame.py --shot img/V-A-02-219.png --ar 21:9 --case V-A-02-219 --roi 85,735,995,1405",
+      "failure_kind": "none",
+      "remeasured_v2": {
+        "backdrop": {
+          "x0": 88,
+          "y0": 740,
+          "w": 904,
+          "h": 660,
+          "detected": "auto"
+        },
+        "src": [
+          1920,
+          823
+        ],
+        "mode_scale": 0.4708,
+        "center_block_px": 52,
+        "center_block_expected_px": 53.7,
+        "center_block_dev_px": -1.7,
+        "content_w": 904.0,
+        "content_h": 387.5,
+        "content_ratio": 2.3329,
+        "crop_px": {
+          "x": 0.0,
+          "y": 0.0,
+          "per_side_x": 0.0,
+          "per_side_y": 0.0
+        },
+        "blocks": {
+          "red": {
+            "x0": 131,
+            "y0": 905,
+            "w": 161,
+            "h": 110
+          },
+          "green": {
+            "x0": 788,
+            "y0": 905,
+            "w": 160,
+            "h": 110
+          },
+          "blue": {
+            "x0": 131,
+            "y0": 1124,
+            "w": 161,
+            "h": 110
+          },
+          "white": {
+            "x0": 787,
+            "y0": 1123,
+            "w": 162,
+            "h": 111
+          }
+        },
+        "block_dev_px": {
+          "red": {
+            "left": 0.2,
+            "right": -0.3,
+            "top": -0.4,
+            "bottom": -1.1
+          },
+          "green": {
+            "left": 0.8,
+            "right": -0.7,
+            "top": -0.4,
+            "bottom": -1.1
+          },
+          "blue": {
+            "left": 0.2,
+            "right": -0.3,
+            "top": 0.6,
+            "bottom": -0.1
+          },
+          "white": {
+            "left": -0.2,
+            "right": 0.3,
+            "top": -0.4,
+            "bottom": -0.1
+          }
+        },
+        "aspect_check": {
+          "red": {
+            "src_ratio": 1.4596,
+            "shot_ratio": 1.4636,
+            "deviation": "+0.28%"
+          },
+          "green": {
+            "src_ratio": 1.4596,
+            "shot_ratio": 1.4545,
+            "deviation": "-0.34%"
+          },
+          "blue": {
+            "src_ratio": 1.4596,
+            "shot_ratio": 1.4636,
+            "deviation": "+0.28%"
+          },
+          "white": {
+            "src_ratio": 1.4596,
+            "shot_ratio": 1.4595,
+            "deviation": "-0.01%"
+          }
+        },
+        "occluded_by_ui": {},
+        "partially_clipped": [],
+        "verdict_hint": "GEOMETRY_OK"
+      },
+      "remeasured_v2_note": "判据 v2 重测（只统一口径，本线程不改该用例结论）：背板 904×660，比例 0.4708，内容 904.0×387.5。旧数字由角块反推（content_w 907.1 等），与 v2 差 0.3% 量级。"
+    },
+    {
+      "id": "V-A-03",
+      "verdict": "BLOCKED",
+      "shot": "",
+      "measured": {},
+      "observed": "未执行。本次时间用于画面几何与输入法用例，单指点击/长按右键/双指滚动没有采集。",
+      "anomalies": "不是功能阻塞：仓库自带 E2E（tools/test/e2e/android_control_e2e.ps1 @ 91b15a7）已在受控 Win32 目标上证明单击、拖动、滚轮、键盘真实注入 PASS。本用例仍需按方案另采一轮证据。",
+      "repro": "",
+      "failure_kind": "test-method",
+      "failure_kind_note": "provisional：这两条本次未采集（未取得证据），原因是依赖注入通道，而该通道本次的目标环境与受控 E2E 不同；若后续在受控目标上复测仍失败，应改回 product。"
+    },
+    {
+      "id": "V-A-04",
+      "verdict": "BLOCKED",
+      "shot": "",
+      "measured": {},
+      "observed": "未执行。双指缩放本身的画面变化可以在手机侧观察，但「落点」判据要求松手后能在被控端定位到对应位置，本次未采集。",
+      "anomalies": "不是功能阻塞，原因同 V-A-03。",
+      "repro": "",
+      "failure_kind": "test-method",
+      "failure_kind_note": "provisional：这两条本次未采集（未取得证据），原因是依赖注入通道，而该通道本次的目标环境与受控 E2E 不同；若后续在受控目标上复测仍失败，应改回 product。"
+    },
+    {
+      "id": "V-A-05",
+      "verdict": "UNSURE",
+      "shot": "img/V-A-05-H-after.png",
+      "measured": {
+        "text_rx": "seq=1 len=6 replace_len=0",
+        "phone_editbox": "你好",
+        "notepad_status": "0 个字符",
+        "authoritative_e2e": "tools/test/android-control-e2e.md @ 91b15a7：单 clicks 0→1、拖动 120,69、滚轮 0→3、键盘 EDIT=nycdesk42、时延 1.49ms、30.3fps，全 PASS",
+        "target_used_this_run": "Windows 11 新版记事本（WinUI/打包应用，带 IME）",
+        "target_used_in_authoritative_e2e": "tools/test/e2e/win32_target.cpp 编出的 NYCDESK-E2E-TARGET（经典 Win32，进程内 ImmDisableIME）"
+      },
+      "observed": "中文经九宫格真机输入上屏到手机输入框（「你好」），host 侧 text_rx len=6（正好是「你好」的 UTF-8 字节数），但以 Win11 新版记事本为目标时它仍是「0 个字符」。",
+      "anomalies": "**已纠正的初判**：曾据此判 FAIL 并推断「注入通道整体失效」，该推断不成立。仓库在 91b15a7 用受控 Win32 目标 + 不带 --echo-only 的 host 做过可复跑 E2E，四类输入全 PASS；方案 §D 明确写「跑出 FAIL 说明环境差异（DPI、窗口布局）而非功能缺失」。本次失败目标换成了带 IME 的 WinUI 记事本，且纯原生复验那轮 host 未带 --video（无捕获时 DisplayMap 无屏表），与权威 E2E 环境不一致。环境差异的根因未在本次定位，按方案口径记 UNSURE，不作为产品缺陷；需在受控目标或经典 Win32 EDIT 上重跑一轮中文用例才能定论。",
+      "repro": "权威复跑：powershell -NoProfile -ExecutionPolicy Bypass -File tools/test/e2e/android_control_e2e.ps1 -AllowRealInjection -HostIp 192.168.110.228",
+      "failure_kind": "test-method",
+      "failure_kind_note": "归类为测试方法（目标环境差异），不指向产品缺陷：本条失败的目标是 Win11 新版记事本（WinUI 打包应用 + IME），而仓库受控 E2E（tools/test/e2e/android_control_e2e.ps1，不带 --echo-only）在经典 Win32 目标上四类真实注入全部 PASS。根因本次未定位，详见 REPORT.md §V-A-05 与顶部更正声明。本线程只做归类，未复测该用例。"
+    },
+    {
+      "id": "V-M-01..04",
+      "verdict": "NOT_IMPLEMENTED",
+      "shot": "",
+      "measured": {},
+      "observed": "方案标注「待上线」，本次不执行。",
+      "anomalies": "",
+      "repro": "",
+      "failure_kind": "none"
+    },
+    {
+      "id": "V-E-01..02",
+      "verdict": "NOT_IMPLEMENTED",
+      "shot": "",
+      "measured": {},
+      "observed": "方案标注「待上线」，本次不执行。",
+      "anomalies": "",
+      "repro": "",
+      "failure_kind": "none"
+    },
+    {
+      "id": "V-S-01..03",
+      "verdict": "NOT_IMPLEMENTED",
+      "shot": "",
+      "measured": {},
+      "observed": "方案标注「待上线」，本次不执行。",
+      "anomalies": "",
+      "repro": "",
+      "failure_kind": "none"
+    }
+  ]
+}

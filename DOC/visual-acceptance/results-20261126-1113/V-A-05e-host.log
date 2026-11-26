@@ -1,0 +1,8 @@
+pair_code=517045 device_id=nycdesk-host-100003324168100 candidate=192.168.110.228:47777 signaling=192.168.110.228:39000 tls=1.3
+{"event":"signaling.registered","timestamp":"2026-11-26T08:31:21.411Z","role":"host","transport":"tls","tls_version":"1.3","port":47777}
+log_summary event=signaling.registered role=host transport=tls tls_version=1.3 port=47777
+port=47777
+host_state capture_level=gdi capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-26T08:31:21.447Z","role":"host","capture_level":"gdi","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=gdi degraded=0 encoder=mf_software
+input_rx {"kind":"MouseButton","seq":1,"x_norm":5000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795681892846109

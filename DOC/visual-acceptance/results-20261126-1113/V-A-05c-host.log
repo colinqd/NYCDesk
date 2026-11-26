@@ -1,0 +1,14 @@
+pair_code=097348 device_id=nycdesk-host-99872054405700 candidate=192.168.110.228:47777 signaling=192.168.110.228:39000 tls=1.3
+{"event":"signaling.registered","timestamp":"2026-11-26T08:29:10.141Z","role":"host","transport":"tls","tls_version":"1.3","port":47777}
+log_summary event=signaling.registered role=host transport=tls tls_version=1.3 port=47777
+port=47777
+host_state capture_level=gdi capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-26T08:29:10.177Z","role":"host","capture_level":"gdi","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=gdi degraded=0 encoder=mf_software
+input_rx {"kind":"Key","seq":1,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0} at_us=1795681773376430
+input_rx {"kind":"Key","seq":2,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0} at_us=1795681773381766
+input_rx {"kind":"Key","seq":3,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":48,"modifiers":0,"display_id":0} at_us=1795681773381820
+input_rx {"kind":"Key","seq":4,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":48,"modifiers":0,"display_id":0} at_us=1795681773381841
+input_rx {"kind":"Key","seq":5,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":46,"modifiers":0,"display_id":0} at_us=1795681773404324
+input_rx {"kind":"Key","seq":6,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":46,"modifiers":0,"display_id":0} at_us=1795681773408668
+host: 已释放全部注入键（通道静默/关闭）

@@ -1,0 +1,6 @@
+flutter: The Dart VM service is listening on http://127.0.0.1:58898/pXuAbLVoLgI=/
+video_rx frames=453 bytes=281478 fps=30.2 keyframes=16 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.rx","timestamp":"2026-11-26T04:37:07.234Z","role":"client","transport":"tcp","elapsed_s":15.003,"frames":453,"bytes":281478,"fps":30.193961207758448,"keyframes":16,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"timeouts":0}
+log_summary event=video.rx role=client transport=tcp elapsed_s=15.003000 frames=453 bytes=281478 fps=30.193961 keyframes=16 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 timeouts=0
+{"event":"session.done","timestamp":"2026-11-26T04:37:07.536Z","role":"client","transport":"tcp","frames":453,"decode_errors":0}
+log_summary event=session.done role=client transport=tcp frames=453 decode_errors=0

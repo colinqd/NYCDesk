@@ -1,0 +1,1 @@
+window_rect=10,10 1256x979  client=1240x940  out=D:/MyProg/NYCDesk/DOC/visual-acceptance/results-20261126-1113/img/V-D-03.png

@@ -1,0 +1,7 @@
+pair_code=874030 device_id=nycdesk-host-100030299239500 candidate=192.168.110.228:47777 signaling=192.168.110.228:39000 tls=1.3
+{"event":"signaling.registered","timestamp":"2026-11-26T08:31:48.386Z","role":"host","transport":"tls","tls_version":"1.3","port":47777}
+log_summary event=signaling.registered role=host transport=tls tls_version=1.3 port=47777
+port=47777
+host_state capture_level=gdi capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-26T08:31:48.423Z","role":"host","capture_level":"gdi","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=gdi degraded=0 encoder=mf_software

@@ -1,0 +1,7 @@
+signaling 2026/11/26 16:30:50 listen=[::]:39000 transport=ndjson hook="" level="info" tls=on min=1.3 pin=7a6707d8
+2026/11/26 16:30:50 ready=[::]:39000
+signaling 2026/11/26 16:30:50 tls_session remote=192.168.110.228:62607 ver=1.3
+signaling 2026/11/26 16:30:50 register device=nycdesk-host-99972684325900
+signaling 2026/11/26 16:30:55 tls_session remote=192.168.110.7:55800 ver=1.3
+signaling 2026/11/26 16:30:55 lookup requester_addr 与真实来源不一致（只作审计，不参与限流）remote=192.168.110.7:55800 requester_addr="/192.168.110.7"
+signaling 2026/11/26 16:30:55 lookup device=nycdesk-host-99972684325900

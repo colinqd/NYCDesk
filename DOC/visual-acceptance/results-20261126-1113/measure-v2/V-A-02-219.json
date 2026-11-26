@@ -1,0 +1,175 @@
+{
+  "case": "V-A-02-219",
+  "shot": "img/V-A-02-219.png",
+  "mode": "fit",
+  "measured": {
+    "occluded_by_ui": {},
+    "excluded_by_cli": {},
+    "content_w": 904.0,
+    "content_h": 387.5,
+    "content_ratio": 2.3329,
+    "crop_px": {
+      "x": 0.0,
+      "y": 0.0,
+      "per_side_x": 0.0,
+      "per_side_y": 0.0
+    },
+    "center_block_px": 52,
+    "partially_clipped": [],
+    "blocks": {
+      "red": {
+        "x0": 131,
+        "y0": 905,
+        "w": 161,
+        "h": 110
+      },
+      "green": {
+        "x0": 788,
+        "y0": 905,
+        "w": 160,
+        "h": 110
+      },
+      "blue": {
+        "x0": 131,
+        "y0": 1124,
+        "w": 161,
+        "h": 110
+      },
+      "white": {
+        "x0": 787,
+        "y0": 1123,
+        "w": 162,
+        "h": 111
+      }
+    },
+    "block_dev_px": {
+      "red": {
+        "left": 0.2,
+        "right": -0.3,
+        "top": -0.4,
+        "bottom": -1.1
+      },
+      "green": {
+        "left": 0.8,
+        "right": -0.7,
+        "top": -0.4,
+        "bottom": -1.1
+      },
+      "blue": {
+        "left": 0.2,
+        "right": -0.3,
+        "top": 0.6,
+        "bottom": -0.1
+      },
+      "white": {
+        "left": -0.2,
+        "right": 0.3,
+        "top": -0.4,
+        "bottom": -0.1
+      }
+    }
+  },
+  "verdict_hint": "GEOMETRY_OK",
+  "verdict_reasons": [],
+  "notes": [
+    "fit 档比例 0.4708（背板 904×660 ÷ 源图 1920×823），内容 904.0×387.5 居中，无裁切，中心块实测 52px 对期望 53.7px 印证同一比例"
+  ],
+  "src": [
+    1920,
+    823
+  ],
+  "ar_check": {
+    "declared": "21:9",
+    "src_ratio": 2.3329,
+    "deviation": "-0.02%"
+  },
+  "image_size": [
+    1080,
+    2400
+  ],
+  "backdrop": {
+    "x0": 88,
+    "y0": 740,
+    "w": 904,
+    "h": 660,
+    "source": "auto"
+  },
+  "content_origin": [
+    88.0,
+    876.3
+  ],
+  "scale_check": {
+    "mode_scale": 0.4708,
+    "center_block_expected_px": 53.7,
+    "center_block_src_px": 114,
+    "center_block_px": 52,
+    "center_block_wh": [
+      52,
+      53
+    ],
+    "scale_from_center": 0.4561,
+    "dev_px": -1.7,
+    "tol_px": 2.1,
+    "ok": true
+  },
+  "aspect_check": {
+    "red": {
+      "src_ratio": 1.4596,
+      "shot_ratio": 1.4636,
+      "deviation": "+0.28%"
+    },
+    "green": {
+      "src_ratio": 1.4596,
+      "shot_ratio": 1.4545,
+      "deviation": "-0.34%"
+    },
+    "blue": {
+      "src_ratio": 1.4596,
+      "shot_ratio": 1.4636,
+      "deviation": "+0.28%"
+    },
+    "white": {
+      "src_ratio": 1.4596,
+      "shot_ratio": 1.4595,
+      "deviation": "-0.01%"
+    }
+  },
+  "predicted_blocks": {
+    "red": {
+      "visible": true,
+      "x0": 130.8,
+      "y0": 905.4,
+      "w": 161.5,
+      "h": 110.6,
+      "clipped_x": false,
+      "clipped_y": false
+    },
+    "green": {
+      "visible": true,
+      "x0": 787.2,
+      "y0": 905.4,
+      "w": 161.5,
+      "h": 110.6,
+      "clipped_x": false,
+      "clipped_y": false
+    },
+    "blue": {
+      "visible": true,
+      "x0": 130.8,
+      "y0": 1123.4,
+      "w": 161.5,
+      "h": 110.6,
+      "clipped_x": false,
+      "clipped_y": false
+    },
+    "white": {
+      "visible": true,
+      "x0": 787.2,
+      "y0": 1123.4,
+      "w": 161.5,
+      "h": 110.6,
+      "clipped_x": false,
+      "clipped_y": false
+    }
+  }
+}

@@ -1,0 +1,105 @@
+{
+  "case": "V-D-06-3-actual",
+  "shot": "img/V-D-06-3-actual.png",
+  "mode": "actual",
+  "measured": {
+    "occluded_by_ui": {},
+    "excluded_by_cli": {},
+    "content_w": 1920.0,
+    "content_h": 1200.0,
+    "content_ratio": 1.6,
+    "crop_px": {
+      "x": 960.0,
+      "y": 720.0,
+      "per_side_x": 480.0,
+      "per_side_y": 360.0
+    },
+    "center_block_px": 112,
+    "partially_clipped": [],
+    "blocks": {},
+    "block_dev_px": {}
+  },
+  "verdict_hint": "GEOMETRY_OK",
+  "verdict_reasons": [],
+  "notes": [
+    "没有「完整可见且未被 UI 遮挡」的角块，宽高比这一路不适用；几何由预测矩形逐边比对覆盖",
+    "actual 档比例 1.0000（背板 960×480 ÷ 源图 1920×1200），内容 1920.0×1200.0 居中，裁切 x960.0 / y720.0px，中心块实测 112px 对期望 114.0px 印证同一比例"
+  ],
+  "src": [
+    1920,
+    1200
+  ],
+  "ar_check": {
+    "declared": "16:10",
+    "src_ratio": 1.6,
+    "deviation": "+0.00%"
+  },
+  "image_size": [
+    1256,
+    979
+  ],
+  "backdrop": {
+    "x0": 148,
+    "y0": 241,
+    "w": 960,
+    "h": 480,
+    "source": "auto"
+  },
+  "content_origin": [
+    -332.0,
+    -119.0
+  ],
+  "scale_check": {
+    "mode_scale": 1.0,
+    "center_block_expected_px": 114.0,
+    "center_block_src_px": 114,
+    "center_block_px": 112,
+    "center_block_wh": [
+      112,
+      112
+    ],
+    "scale_from_center": 0.9825,
+    "dev_px": -2.0,
+    "tol_px": 4.6,
+    "ok": true
+  },
+  "aspect_check": {},
+  "predicted_blocks": {
+    "red": {
+      "visible": false,
+      "x0": null,
+      "y0": null,
+      "w": 0.0,
+      "h": 0.0,
+      "clipped_x": false,
+      "clipped_y": false
+    },
+    "green": {
+      "visible": false,
+      "x0": null,
+      "y0": null,
+      "w": 0.0,
+      "h": 0.0,
+      "clipped_x": false,
+      "clipped_y": false
+    },
+    "blue": {
+      "visible": false,
+      "x0": null,
+      "y0": null,
+      "w": 0.0,
+      "h": 0.0,
+      "clipped_x": false,
+      "clipped_y": false
+    },
+    "white": {
+      "visible": false,
+      "x0": null,
+      "y0": null,
+      "w": 0.0,
+      "h": 0.0,
+      "clipped_x": false,
+      "clipped_y": false
+    }
+  }
+}

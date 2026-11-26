@@ -1,0 +1,13 @@
+port=47811
+host_state capture_level=none capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-26T09:08:50.719Z","role":"host","capture_level":"none","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=none degraded=0 encoder=mf_software
+host: 已释放全部注入键（收到 Bye）
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-26T09:08:52.301Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=4 bytes=23080 keyframes=2
+{"event":"video.tx","timestamp":"2026-11-26T09:08:52.301Z","role":"host","frames":4,"bytes":23080,"keyframes":2}
+log_summary event=video.tx role=host frames=4 bytes=23080 keyframes=2
+{"event":"session.done","timestamp":"2026-11-26T09:08:52.301Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp

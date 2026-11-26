@@ -1,0 +1,9 @@
+port=38361
+input_rx {"kind":"MouseMove","seq":1,"x_norm":8000,"y_norm":2000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795682069058901
+input_rx {"kind":"MouseMove","seq":2,"x_norm":2000,"y_norm":8000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795682069059005
+host: 已释放全部注入键（收到 Bye）
+input_stats applied=3 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-26T08:34:30.059Z","role":"host","applied":3,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=3 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"session.done","timestamp":"2026-11-26T08:34:30.060Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp

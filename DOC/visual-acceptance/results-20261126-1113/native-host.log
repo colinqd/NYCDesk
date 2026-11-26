@@ -1,0 +1,8 @@
+port=38341
+host: 已释放全部注入键（收到 Bye）
+text_rx seq=0 len=9 replace_len=0
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-26T08:33:16.227Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"session.done","timestamp":"2026-11-26T08:33:16.227Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp

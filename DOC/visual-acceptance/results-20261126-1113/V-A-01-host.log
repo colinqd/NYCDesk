@@ -1,0 +1,7 @@
+pair_code=348547 device_id=nycdesk-host-90598117121500 candidate=192.168.110.228:47777 signaling=192.168.110.228:39000 tls=1.3
+{"event":"signaling.registered","timestamp":"2026-11-26T05:54:36.204Z","role":"host","transport":"tls","tls_version":"1.3","port":47777}
+log_summary event=signaling.registered role=host transport=tls tls_version=1.3 port=47777
+port=47777
+host_state capture_level=none capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-26T05:54:36.247Z","role":"host","capture_level":"none","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=none degraded=0 encoder=mf_software

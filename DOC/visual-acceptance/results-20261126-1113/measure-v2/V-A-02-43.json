@@ -1,0 +1,179 @@
+{
+  "case": "V-A-02-43",
+  "shot": "img/V-A-02-43b.png",
+  "mode": "fit",
+  "measured": {
+    "occluded_by_ui": {
+      "green": [
+        {
+          "edge": "top",
+          "px": 17.0,
+          "overlay_alpha": 0.667
+        }
+      ]
+    },
+    "excluded_by_cli": {},
+    "content_w": 880.0,
+    "content_h": 660.0,
+    "content_ratio": 1.3333,
+    "crop_px": {
+      "x": 0.0,
+      "y": 0.0,
+      "per_side_x": 0.0,
+      "per_side_y": 0.0
+    },
+    "center_block_px": 52,
+    "partially_clipped": [],
+    "blocks": {
+      "red": {
+        "x0": 142,
+        "y0": 853,
+        "w": 157,
+        "h": 188
+      },
+      "green": {
+        "x0": 781,
+        "y0": 870,
+        "w": 157,
+        "h": 171
+      },
+      "blue": {
+        "x0": 142,
+        "y0": 1224,
+        "w": 157,
+        "h": 188
+      },
+      "white": {
+        "x0": 781,
+        "y0": 1224,
+        "w": 157,
+        "h": 188
+      }
+    },
+    "block_dev_px": {
+      "red": {
+        "left": 0.3,
+        "right": 0.1,
+        "top": 0.0,
+        "bottom": -0.8
+      },
+      "green": {
+        "left": 0.4,
+        "right": 0.2,
+        "top": 17.0,
+        "bottom": -0.8
+      },
+      "blue": {
+        "left": 0.3,
+        "right": 0.1,
+        "top": 0.2,
+        "bottom": -0.6
+      },
+      "white": {
+        "left": 0.4,
+        "right": 0.2,
+        "top": 0.2,
+        "bottom": -0.6
+      }
+    }
+  },
+  "verdict_hint": "GEOMETRY_OK",
+  "verdict_reasons": [],
+  "notes": [
+    "green 的 top 边被 UI 盖住 17px（条带像素 = 色块 × (1-α)，α=0.67），该边不参与判定",
+    "fit 档比例 0.4583（背板 904×660 ÷ 源图 1920×1440），内容 880.0×660.0 居中，无裁切，中心块实测 52px 对期望 52.2px 印证同一比例"
+  ],
+  "src": [
+    1920,
+    1440
+  ],
+  "ar_check": {
+    "declared": "4:3",
+    "src_ratio": 1.3333,
+    "deviation": "+0.00%"
+  },
+  "image_size": [
+    1080,
+    2400
+  ],
+  "backdrop": {
+    "x0": 88,
+    "y0": 803,
+    "w": 904,
+    "h": 660,
+    "source": "auto"
+  },
+  "content_origin": [
+    100.0,
+    803.0
+  ],
+  "scale_check": {
+    "mode_scale": 0.4583,
+    "center_block_expected_px": 52.2,
+    "center_block_src_px": 114,
+    "center_block_px": 52,
+    "center_block_wh": [
+      52,
+      52
+    ],
+    "scale_from_center": 0.4561,
+    "dev_px": -0.2,
+    "tol_px": 2.1,
+    "ok": true
+  },
+  "aspect_check": {
+    "red": {
+      "src_ratio": 0.8325,
+      "shot_ratio": 0.8351,
+      "deviation": "+0.31%"
+    },
+    "blue": {
+      "src_ratio": 0.8325,
+      "shot_ratio": 0.8351,
+      "deviation": "+0.31%"
+    },
+    "white": {
+      "src_ratio": 0.8325,
+      "shot_ratio": 0.8351,
+      "deviation": "+0.31%"
+    }
+  },
+  "predicted_blocks": {
+    "red": {
+      "visible": true,
+      "x0": 141.7,
+      "y0": 853.0,
+      "w": 157.2,
+      "h": 188.8,
+      "clipped_x": false,
+      "clipped_y": false
+    },
+    "green": {
+      "visible": true,
+      "x0": 780.6,
+      "y0": 853.0,
+      "w": 157.2,
+      "h": 188.8,
+      "clipped_x": false,
+      "clipped_y": false
+    },
+    "blue": {
+      "visible": true,
+      "x0": 141.7,
+      "y0": 1223.8,
+      "w": 157.2,
+      "h": 188.8,
+      "clipped_x": false,
+      "clipped_y": false
+    },
+    "white": {
+      "visible": true,
+      "x0": 780.6,
+      "y0": 1223.8,
+      "w": 157.2,
+      "h": 188.8,
+      "clipped_x": false,
+      "clipped_y": false
+    }
+  }
+}

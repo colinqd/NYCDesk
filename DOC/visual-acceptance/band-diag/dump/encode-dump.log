@@ -1,0 +1,2 @@
+frame=0 size=1920x1440 stride=7680 pts_us=0 bgra=ok nv12=ok
+frame=1 size=1920x1440 stride=7680 pts_us=500000 bgra=ok nv12=ok

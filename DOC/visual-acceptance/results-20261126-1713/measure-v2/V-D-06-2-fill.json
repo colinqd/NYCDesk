@@ -1,0 +1,157 @@
+{
+  "case": "V-D-06-2-fill",
+  "shot": "img/V-D-06-2-fill.png",
+  "mode": "fill",
+  "measured": {
+    "occluded_by_ui": {},
+    "excluded_by_cli": {},
+    "content_w": 960.0,
+    "content_h": 600.0,
+    "content_ratio": 1.6,
+    "crop_px": {
+      "x": 0.0,
+      "y": 120.0,
+      "per_side_x": 0.0,
+      "per_side_y": 60.0
+    },
+    "center_block_px": 56,
+    "partially_clipped": [
+      "red",
+      "green",
+      "blue",
+      "white"
+    ],
+    "blocks": {
+      "red": {
+        "x0": 194,
+        "y0": 241,
+        "w": 171,
+        "h": 157
+      },
+      "green": {
+        "x0": 891,
+        "y0": 273,
+        "w": 171,
+        "h": 125
+      },
+      "blue": {
+        "x0": 194,
+        "y0": 564,
+        "w": 171,
+        "h": 157
+      },
+      "white": {
+        "x0": 891,
+        "y0": 564,
+        "w": 171,
+        "h": 157
+      }
+    },
+    "block_dev_px": {
+      "red": {
+        "left": 0.5,
+        "right": 0.0,
+        "bottom": 0.0
+      },
+      "green": {
+        "left": 0.5,
+        "right": 0.0,
+        "bottom": 0.0
+      },
+      "blue": {
+        "left": 0.5,
+        "right": 0.0,
+        "top": 0.5
+      },
+      "white": {
+        "left": 0.5,
+        "right": 0.0,
+        "top": 0.5
+      }
+    }
+  },
+  "verdict_hint": "GEOMETRY_OK",
+  "verdict_reasons": [],
+  "notes": [
+    "没有「完整可见且未被 UI 遮挡」的角块，宽高比这一路不适用；几何由预测矩形逐边比对覆盖",
+    "被背板裁切（fill/actual 的正常行为，不是缺陷）：red, green, blue, white",
+    "fill 档比例 0.5000（背板 960×480 ÷ 源图 1920×1200），内容 960.0×600.0 居中，裁切 x0.0 / y120.0px，中心块实测 56px 对期望 57.0px 印证同一比例"
+  ],
+  "src": [
+    1920,
+    1200
+  ],
+  "ar_check": {
+    "declared": "16:10",
+    "src_ratio": 1.6,
+    "deviation": "+0.00%"
+  },
+  "image_size": [
+    1256,
+    979
+  ],
+  "backdrop": {
+    "x0": 148,
+    "y0": 241,
+    "w": 960,
+    "h": 480,
+    "source": "auto"
+  },
+  "content_origin": [
+    148.0,
+    181.0
+  ],
+  "scale_check": {
+    "mode_scale": 0.5,
+    "center_block_expected_px": 57.0,
+    "center_block_src_px": 114,
+    "center_block_px": 56,
+    "center_block_wh": [
+      56,
+      56
+    ],
+    "scale_from_center": 0.4912,
+    "dev_px": -1.0,
+    "tol_px": 2.3,
+    "ok": true
+  },
+  "aspect_check": {},
+  "predicted_blocks": {
+    "red": {
+      "visible": true,
+      "x0": 193.5,
+      "y0": 241,
+      "w": 171.5,
+      "h": 157.0,
+      "clipped_x": false,
+      "clipped_y": true
+    },
+    "green": {
+      "visible": true,
+      "x0": 890.5,
+      "y0": 241,
+      "w": 171.5,
+      "h": 157.0,
+      "clipped_x": false,
+      "clipped_y": true
+    },
+    "blue": {
+      "visible": true,
+      "x0": 193.5,
+      "y0": 563.5,
+      "w": 171.5,
+      "h": 157.5,
+      "clipped_x": false,
+      "clipped_y": true
+    },
+    "white": {
+      "visible": true,
+      "x0": 890.5,
+      "y0": 563.5,
+      "w": 171.5,
+      "h": 157.5,
+      "clipped_x": false,
+      "clipped_y": true
+    }
+  }
+}
