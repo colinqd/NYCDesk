@@ -37,12 +37,12 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 
 | 项 | 值 |
 |---|---|
-| 协议版本 | `protocol_version=2`、`schema_rev="4"` |
-| 消息数 | 24 = 12 会话（id 1–12，ID 12 = `session.text` 文本注入）+ 12 信令（id 101–112） |
+| 协议版本 | `protocol_version=2`、`schema_rev="6"` |
+| 消息数 | 25 = 13 会话（id 1–13，ID 12 = `session.text` 文本注入、ID 13 = `session.input_stats` 注入统计）+ 12 信令（id 101–112；rev 6 起 `signaling.register` 的 device 信息带 `displays` 屏表） |
 | 错误码 | 17（9 原始 + 8 新增：VERSION_UNSUPPORTED / PAIR_CODE_INVALID / PAIR_CODE_EXPIRED / RATE_LIMITED / ROLE_CONFLICT / GRANT_DENIED / CAPABILITY_UNSUPPORTED / LEASE_EXPIRED） |
 | 契约门禁项数 | 28 |
-| ctest | `win_media` 4 项（`tls_loopback`/`render_win`/`local_input`/`peer_args`）；本会话 `tls_loopback` 环境受限，其余全绿；MinGW 侧见 W1 证据 |
-| 门禁 | 5/5（2026-11-25 13:26 复跑）；dup 5331/307770（1.73%，abs 5500）；boundary 26/0；contract 28；secret 246/0；metrics reuse 0.7617；selftest 17/17 |
+| ctest | MinGW 侧 **33/33**（2026-11-26 复跑）；`win_media` MSVC 侧 5 项（含 `ffi_smoke`）。可执行文件 2026-11-26 起静态链接 C++ 运行时，不再依赖 PATH 里的 libstdc++ |
+| 门禁 | 5/5（2026-11-26 阶段 1 合并后复跑）；dup 5649/393629（1.44%，abs cap=5904 按 1.5% 推导）；boundary 40/0；contract 28（schema_rev=6）；secret 300/0；metrics reuse 0.7407；selftest 30/30 |
 | G4 矩阵 | `W↔W` e2e 五段 PASS；长稳 30 min 8/9（host RSS 5.64%）；其余 5 方向 DEFERRED |
 
 ## 3. 下一批（按依赖，不并行抢写）
