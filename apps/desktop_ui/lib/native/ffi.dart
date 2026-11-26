@@ -17,7 +17,9 @@ import 'package:ffi/ffi.dart';
 /// ABI 主版本；Dart 侧只比较 major。
 const int kNycdeskFfiVersionMajor = 1;
 // v1.4：FRAME_READY 携带真实帧宽高 + FRAME_FAILED + nycdesk_frame_status；只比较 major。
-const int kNycdeskFfiAbi = 0x00010005;
+// 当前数值 = 本绑定写就时的 ABI（v1.10 加入 NYCDESK_ERR_TLS_PIN_MISMATCH）。能力探测一律走
+// 符号查找（[NycdeskFfi.supportsSessionTls]），不要拿这个常量当"有没有某功能"的判据。
+const int kNycdeskFfiAbi = 0x0001000A;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -31,6 +33,9 @@ const int nycdeskErrBusy = -7;
 const int nycdeskErrAuth = -8;
 const int nycdeskErrAlreadyRunning = -9;
 const int nycdeskErrNoInstance = -10;
+// v1.10：会话通道 TLS 握手内部判定“对端身份不符”。与 nycdeskErrIo 分开是刻意的：
+// IO 该重连，pin 不符重连不会变对，而且界面必须能说「证书不匹配」而不是「连接失败」。
+const int nycdeskErrTlsPinMismatch = -11;
 
 // 事件 kind（与 nycdesk_ffi.h §2.1 一致）。
 const int nycdeskEventNone = 0;
@@ -206,6 +211,23 @@ typedef _ConnectPersistentNative = Int32 Function(
 typedef _ConnectPersistentDart = int Function(
     Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, int);
 
+// v1.9 会话通道 TLS：比明文入口多一个对端叶子证书的 SPKI pin（64 位 hex）。
+typedef _ConnectTlsNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint16, Pointer<Utf8>,
+    Pointer<Utf8>, Uint32, Uint32);
+typedef _ConnectTlsDart = int Function(
+    Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int, int);
+
+typedef _ConnectPersistentTlsNative = Int32 Function(
+    Pointer<Void>, Pointer<Utf8>, Uint16, Pointer<Utf8>, Pointer<Utf8>, Uint32);
+typedef _ConnectPersistentTlsDart = int Function(
+    Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int);
+
+// 被控端 TLS 监听：额外带 PKCS#12 身份、可选双向认证 pin，并回填本端 pin。
+typedef _ListenTlsNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint16, Int32, Pointer<Utf8>,
+    Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Uint32);
+typedef _ListenTlsDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, Pointer<Utf8>,
+    Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int);
+
 /// v1.3 主控端输入注入：参数顺序与 C 签名 nycdesk_send_input 一一对应。
 typedef _SendInputNative = Int32 Function(Pointer<Void>, Int32, Uint16, Uint16, Int32, Int32,
     Int32, Int32, Int32, Uint32, Uint32);
@@ -346,6 +368,11 @@ class NycdeskFfi {
   late final _ConnectExDart _connectEx;
   // v1.1 新增符号；老 DLL 查找失败时降级为 unsupported，而不是整库拒绝加载。
   _ConnectPersistentDart? _connectPersistent;
+  // v1.9 会话通道 TLS；老 DLL 缺失时返回 unsupported（调用方必须显式说明"走不了 TLS"，
+  // 而不是悄悄退回明文）。三个符号一起绑：只绑一半的 DLL 不存在，也没法安全使用。
+  _ConnectTlsDart? _connectTls;
+  _ConnectPersistentTlsDart? _connectPersistentTls;
+  _ListenTlsDart? _listenTls;
   late final _ListenDart _listen;
   late final _VoidInstanceDart _disconnect;
   late final _Int32InstanceDart _sessionRunning;
@@ -406,6 +433,23 @@ class NycdeskFfi {
           _ConnectPersistentDart>('nycdesk_connect_persistent');
     } on Object {
       _connectPersistent = null;
+    }
+    _connectTls = null;
+    _connectPersistentTls = null;
+    _listenTls = null;
+    try {
+      _connectTls = _library.lookupFunction<_ConnectTlsNative, _ConnectTlsDart>(
+          'nycdesk_connect_tls');
+      _connectPersistentTls = _library.lookupFunction<_ConnectPersistentTlsNative,
+          _ConnectPersistentTlsDart>('nycdesk_connect_persistent_tls');
+      _listenTls = _library.lookupFunction<_ListenTlsNative, _ListenTlsDart>(
+          'nycdesk_listen_tls');
+    } on Object {
+      // 三个符号要么都在要么都不在（同一次 ABI 升级加的）。缺任一就整组按"没有 TLS 能力"处理：
+      // 只绑到一半时按"有 TLS"继续跑，会在真正的会话入口才发现符号缺失，那时更难解释。
+      _connectTls = null;
+      _connectPersistentTls = null;
+      _listenTls = null;
     }
     _listen = _library.lookupFunction<_ListenNative, _ListenDart>(
         'nycdesk_listen');
@@ -573,6 +617,95 @@ class NycdeskFfi {
       return _listen(instance, text, port, allowControl);
     } finally {
       malloc.free(text);
+    }
+  }
+
+  /// 本 DLL 是否有会话通道 TLS 能力（v1.9+）。
+  ///
+  /// 单独暴露出来是为了让调用方在**拨号前**就能判断"这次连不上 TLS 是不是因为 DLL 太老"，
+  /// 而不是先连一次明文再猜。
+  bool get supportsSessionTls => _connectTls != null && _connectPersistentTls != null;
+
+  /// 会话通道 TLS 一次性连接；`peerSpkiPin` 是被控端叶子证书 SPKI 的 SHA-256（64 hex）。
+  /// 老 DLL 返回 [nycdeskErrUnsupported]，不会退回明文。
+  int connectTls(Pointer<Void> instance,
+      {required String host,
+      required int port,
+      required String code,
+      required String peerSpkiPin,
+      int messages = 1,
+      int timeoutMs = 15000}) {
+    final _ConnectTlsDart? bind = _connectTls;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    final Pointer<Utf8> hostText = host.toNativeUtf8();
+    final Pointer<Utf8> codeText = code.toNativeUtf8();
+    final Pointer<Utf8> pinText = peerSpkiPin.toNativeUtf8();
+    try {
+      return bind(instance, hostText, port, codeText, pinText, messages, timeoutMs);
+    } finally {
+      malloc.free(hostText);
+      malloc.free(codeText);
+      malloc.free(pinText);
+    }
+  }
+
+  /// 会话通道 TLS 常驻连接；语义与 [connectPersistent] 相同，只多一个对端 pin。
+  int connectPersistentTls(Pointer<Void> instance,
+      {required String host,
+      required int port,
+      required String code,
+      required String peerSpkiPin,
+      int timeoutMs = 15000}) {
+    final _ConnectPersistentTlsDart? bind = _connectPersistentTls;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    final Pointer<Utf8> hostText = host.toNativeUtf8();
+    final Pointer<Utf8> codeText = code.toNativeUtf8();
+    final Pointer<Utf8> pinText = peerSpkiPin.toNativeUtf8();
+    try {
+      return bind(instance, hostText, port, codeText, pinText, timeoutMs);
+    } finally {
+      malloc.free(hostText);
+      malloc.free(codeText);
+      malloc.free(pinText);
+    }
+  }
+
+  /// 被控端 TLS 监听，并把本端叶子证书 pin 回填到 [outSpkiPin]（返回 null = 老 DLL）。
+  ///
+  /// pin 是公开量（客户端必须拿到它才能校验本端），不是口令。
+  String? listenTls(Pointer<Void> instance,
+      {required String bindAddr,
+      required int port,
+      int allowControl = 0,
+      String? pfxPath,
+      String? pfxPassword,
+      String? requiredClientPin}) {
+    final _ListenTlsDart? bind = _listenTls;
+    if (bind == null) {
+      return null;
+    }
+    final Pointer<Utf8> addrText = bindAddr.toNativeUtf8();
+    final Pointer<Utf8> pfxText = (pfxPath ?? '').toNativeUtf8();
+    final Pointer<Utf8> pfxPasswordText = (pfxPassword ?? '').toNativeUtf8();
+    final Pointer<Utf8> clientPinText = (requiredClientPin ?? '').toNativeUtf8();
+    final Pointer<Utf8> pinOut = malloc<Uint8>(65).cast<Utf8>();
+    try {
+      final int rc = bind(instance, addrText, port, allowControl, pfxText, pfxPasswordText,
+          clientPinText, pinOut, 65);
+      if (rc != nycdeskOk) {
+        return null;
+      }
+      return pinOut.toDartString();
+    } finally {
+      malloc.free(addrText);
+      malloc.free(pfxText);
+      malloc.free(pfxPasswordText);
+      malloc.free(clientPinText);
+      malloc.free(pinOut);
     }
   }
 

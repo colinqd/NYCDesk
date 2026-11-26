@@ -157,27 +157,28 @@ resolveConfigLayer(now):
   「内置默认已过期」——这是刻意的维护闹钟：发版时必须同步刷新 `valid_from/valid_until`
   （三端三处常量，见 §6 的检查清单）。
 
-### 4.5 现状约束：桌面端会话的 pin 只做校验与展示（**不是**端到端 pin 校验）
+### 4.5 配置里的 `pins` 现在真正参与三端握手（2026-11-26 更新）
 
-必须写清楚，否则下一个人会以为「桌面端已经按配置里的 pin 校验了服务端」：
+上一版这里写的是「桌面端 pins 只做校验与展示、P2P 通道无 TLS」。那条约束**已经不成立**：
+会话通道 TLS（NYCD-32，ABI 1.9）落地后，P2P 媒体与键鼠都在 TLS 1.3 上跑，pin 校验在握手内部。
+现在三端都是端到端 pin 校验：
 
-- **Android 主控端**：`SignalingClient` 走 TLS 1.3 + CA 链 + SPKI pin，配置里的 `pins` 真正参与握手
-  （`apps/android/app/src/main/java/com/nycdesk/app/net/SignalingClient.kt`）。
-- **Go 工具链（`signtool`）**：`--tls-pin` / 端点配置里的 pins 同样真正参与握手。
-- **桌面端（Flutter + FFI）**：FFI 会话是**直连对端 P2P 端口的裸 TCP 会话**
-  （`native/common/src/session/client_runner.cpp:610` 的 `transport::Dial`，`ChannelConfig` 里没有任何
-  TLS 字段）。那条链路上没有证书，也就没有可比对的 pin。因此桌面端配置里的 `pins` 目前**只做
-  校验与展示**（格式、条数、来源层级），**P2P 数据通道当前无 TLS，pin 校验只覆盖信令连接**——
-  而桌面端 FFI 现在根本不走信令。
+| 链路 | 桌面端 | Android |
+|---|---|---|
+| 信令（signaling） | 不走（桌面 FFI 直连 P2P） | `SignalingClient`：TLS 1.3 + CA 链 + SPKI pin |
+| 会话通道（P2P 媒体/键鼠） | `nycdesk_connect_persistent_tls(…, peer_spki_pin_sha256_hex)`：TLS 1.3 + **仅 pin**（host 身份是进程内自签或运维部署的 PFX，不由 devcert CA 签发，链校验必然失败；pin 本身比链更强） | `SessionClient(…, pinHex)`：同一条口径，`TlsPin.pinOnlyTrustManagers` |
 
-给 FFI 加一个 `pins_json` 参数是可预见的死代码：会话不经过任何 TLS 握手，参数没有消费者。要让
-「错 pin 必须被拒」在桌面端成立，只有两条真路（均为独立工作项，不属于本格式的范围）：
+- 桌面端配置里的 `pins` 由 `PairingPage` 解析后经 `PairingRequest.pins` 传到网关，网关逐条试
+  （轮换期 1..4 条），命中的那条记进会话摘要。
+- **pin 不符**在手握内部失败，错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH (-11)`，界面文案是
+  「服务器证书不匹配」而不是「连接失败」；Android 侧是 `CertificateException` 消息里的
+  `TLS_PIN_MISMATCH`。
+- **降级只能显式**：DLL 早于 v1.9（缺 TLS 导出）或配置里没有 pin 时，桌面端走明文，但必须
+  在日志（`[nycdesk] 会话通道降级为明文：<原因>`）和会话页的红底提示条上写明原因；
+  会话摘要里的 `transport` 字段由拨号层写入，界面不再有任何"写死的已协商"。
 
-1. 让 FFI 会话走信令（TLS 1.3 + pin 校验信令跳，再按 lookup 到的 candidate 直连）；
-2. 给 P2P 数据通道加 TLS（host 侧需要在 P2P 端口终止 TLS，现有 `tls_schannel.cpp` 只有客户端实现）。
-
-这两条落地之前，桌面端「身份（pin）来源」那一行是**信息性**的：它告诉你这份 pin 会被谁使用，
-不代表桌面会话已经校验过它。
+留白（仍是独立工作项）：桌面端 FFI 不经过信令，所以桌面端配置里的 host/port 指向的是
+**被控端的 P2P 端口**，不是信令服务器；等 FFI 支持走信令时再统一这两层语义。
 
 ## 5. 校验错误的口径
 
@@ -223,5 +224,5 @@ resolveConfigLayer(now):
   文件系统权限（`%PROGRAMDATA%` 需管理员、Android 应用私有目录）和部署通道保证。
 - **不做 `version` 回滚保护**：W1.3 启用验签后才谈"拒绝版本更低的配置"。
 - **不做多端点 failover**：只用 `endpoints[0]`。
-- **不做桌面端会话的 pin 校验**：P2P 数据通道无 TLS（见 §4.5），加参数是死代码，留作独立工作项。
+- ~~不做桌面端会话的 pin 校验~~：已由会话通道 TLS 落地（见 §4.5），桌面端 pins 现在真参与握手。
 - **不改 `protocol/schema/`**：schema_rev 仍是 8；本格式不是 wire 协议，不进 codegen。

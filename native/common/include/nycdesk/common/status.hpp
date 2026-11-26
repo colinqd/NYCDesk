@@ -23,6 +23,10 @@ enum class Status : std::uint8_t {
   // 调用方对 Busy 的正确反应是"稍后重发/丢弃低优先级消息"，对 IoError 是"断开重连"。
   // 放在末尾（= 7）是为了不动既有的 0..6，序列化/日志里旧值语义不变。
   Busy = 7,
+  // 对端身份不符：TLS 握手内部比对 SPKI pin 失败。
+  // 必须与 IoError 分开：IoError 该重连，pin 不符重连一万次也不会变对，而且用户看到的
+  // 必须是「证书不匹配」而不是「连不上」——这两件事的排查方向完全相反。
+  PinMismatch = 8,
 };
 
 // 稳定的可读名（日志/报告用；不要拿它做逻辑判断）。
@@ -44,6 +48,8 @@ inline const char* StatusName(Status status) noexcept {
       return "Internal";
     case Status::Busy:
       return "Busy";
+    case Status::PinMismatch:
+      return "PinMismatch";
   }
   return "Unknown";
 }

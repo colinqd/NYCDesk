@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 8`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010008` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 10`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001000A` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,8 +30,10 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.8 = `"1.8.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.10 = `"1.10.0"`），
    只用于显示，不参与比较。
+6. **错误码只追加不改义**：v1.10 追加 `-11` 时没有动 `-5`（`NYCDESK_ERR_IO`）的含义，
+   只是把"TLS 握手内 pin 不符"从 IO 里分出来（见 §4）。
 
 ---
 
@@ -318,9 +320,15 @@ int32_t nycdesk_input_forward_relative(NycdeskInstance*, int32_t enable);
 | `NYCDESK_ERR_AUTH` | -8 | （由 SRP 结果推出，非 Status） | `PAIR_CODE_INVALID` |
 | `NYCDESK_ERR_ALREADY_RUNNING` | -9 | （会话线程已在跑） | `BUSY` |
 | `NYCDESK_ERR_NO_INSTANCE` | -10 | （NULL 实例/渲染器） | `INTERNAL` |
+| `NYCDESK_ERR_TLS_PIN_MISMATCH` | -11 | `PinMismatch` | `TLS_PIN_MISMATCH`（本端常量，不在生成物里） |
 
 - `nycdesk_connect_ex` 在 `RunClient` 返回 `Status::Internal` 且配对未通过时返回
   `NYCDESK_ERR_AUTH`；其余原样映射。
+- **v1.10 为什么要单独一个码**：pin 不符若继续走 `-5`，界面只能报「连接失败」，
+  排查方向指向网络，而真实原因是证书/配置。`TLS_PIN_MISMATCH` 只在握手内部判定、
+  不重试（`client_runner.cpp` 收到它就停止退避重连），因此它可以稳定地落到 UI 上。
+  该码**不是**协议错误码：它产生的时机早于任何协议消息，所以 Dart 侧用本端常量
+  `kTlsPinMismatchWire` 处理文案，不去生成物里查。
 - Dart 侧**不得**自造错误文案：先查上表得到 `ProtocolErrorCode`，再走
   `pairingErrorMessage()`（取 `lib/protocol/gen/errors_gen.dart` 的 `description`）。
 
@@ -422,11 +430,18 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 |---|---|
 | §3.1 | `nycdesk_abi_version` / `nycdesk_version` / `nycdesk_create` / `nycdesk_destroy` |
 | §3.2 | `nycdesk_set_event_callback` / `nycdesk_set_input_callback` / `nycdesk_last_error` / `nycdesk_last_error_code` / `nycdesk_frame_status` |
-| §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_connect_persistent` / `nycdesk_send_input` / `nycdesk_send_text` / `nycdesk_listen` / `nycdesk_disconnect` / `nycdesk_session_running` |
+| §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_connect_persistent` / `nycdesk_connect_tls` / `nycdesk_connect_persistent_tls` / `nycdesk_listen` / `nycdesk_listen_tls` / `nycdesk_send_input` / `nycdesk_send_text` / `nycdesk_disconnect` / `nycdesk_session_running` |
 | §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` / `nycdesk_simulate_frame` |
 | §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` / `nycdesk_input_forward_relative` / `nycdesk_input_stats` |
 
-共 34 个导出函数（`dumpbin /exports` 实测：v1.7 = 34；v1.5 之前本文记的 31 漏了 v1.4 的 `nycdesk_send_text`，已补）；`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
+共 37 个导出函数（v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
+`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
+
+**v1.9 会话通道 TLS 的语义**（`nycdesk_ffi.h` §3.3 有完整注释）：`nycdesk_connect_tls` /
+`nycdesk_connect_persistent_tls` 只比老入口多一个 `peer_spki_pin_sha256_hex`；空 pin 直接
+`NYCDESK_ERR_INVALID_ARGUMENT`。老签名 `nycdesk_connect*` **保持明文语义不变**（ABI 兼容），
+桌面壳应迁移到 TLS 入口——迁移后的降级路径（老 DLL 缺符号）必须在界面上显式可见，
+见 `apps/desktop_ui/lib/src/pairing/ffi_pairing_gateway.dart` 的 `_plaintextReason`。
 
 ---
 

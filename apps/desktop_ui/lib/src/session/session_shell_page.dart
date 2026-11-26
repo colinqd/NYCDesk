@@ -410,11 +410,27 @@ class _SessionShellPageState extends State<SessionShellPage>
                     leading: const Icon(Icons.computer),
                     title: Text('${session.host}:${session.port}'),
                     subtitle: Text(
-                      '${session.deviceName} · TLS ${session.tlsVersion} · pin ${session.pinStatus}'
+                      '${session.deviceName} · ${session.transportLabel}'
                       '${_textureSummary()}',
                     ),
                   ),
                 ),
+                if (session.transport == SessionTransport.plaintext && !session.simulated)
+                  Card(
+                    key: const Key('sessionPlaintextWarning'),
+                    color: theme.colorScheme.errorContainer,
+                    child: ListTile(
+                      leading: Icon(Icons.lock_open, color: theme.colorScheme.onErrorContainer),
+                      title: Text(
+                        '会话通道为明文：媒体与键鼠未被加密',
+                        style: TextStyle(color: theme.colorScheme.onErrorContainer),
+                      ),
+                      subtitle: Text(
+                        session.plaintextReason ?? '原因未上报',
+                        style: TextStyle(color: theme.colorScheme.onErrorContainer),
+                      ),
+                    ),
+                  ),
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,

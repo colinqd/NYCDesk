@@ -140,7 +140,13 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   log::EventSink event_sink(std::cout);
   const std::uint64_t wait_start_ms = NowMs(clock);
   while (channel.state() != transport::ChannelState::Open) {
-    (void)channel.Tick(NowMs(clock));
+    const Status ticked = channel.Tick(NowMs(clock));
+    if (ticked == Status::PinMismatch) {
+      // 桌面常驻会话也走这条路径：pin 不符必须当场返回身份错误，
+      // 而不是等到 timeout 抛一个"等待连接超时"（那会把证书问题伪装成网络问题）。
+      std::fprintf(stderr, "client: 对端证书 SPKI pin 不匹配（TLS_PIN_MISMATCH），停止重连\n");
+      return ticked;
+    }
     if (channel.state() == transport::ChannelState::Closed) {
       std::fprintf(stderr, "client: 通道已关闭，无法接收视频\n");
       return Status::IoError;
@@ -645,6 +651,10 @@ Status RunClient(const ClientConfig& config) {
   // 否则直接退出，避免「以为连上了」的脚本把未认证会话当成成功。
   if (!config.srp_code.empty()) {
     const SrpOutcome outcome = RunClientHandshake(*channel, clock, config.srp_code, kSrpTimeoutMs);
+    if (outcome == SrpOutcome::PinMismatch) {
+      // 先于 srp_failed 返回：语义是"身份不对"，不是"配对超时/配对码错"。
+      return Status::PinMismatch;
+    }
     if (outcome != SrpOutcome::Ok) {
       return FailHandshake(*channel, outcome, "client", event_sink);
     }
@@ -675,6 +685,12 @@ Status RunClient(const ClientConfig& config) {
       return Status::Timeout;
     }
     const Status ticked = channel->Tick(now_ms);
+    if (ticked == Status::PinMismatch) {
+      // 身份不符是**终态**，不是链路抖动：channel 的退避重连会一直重试到整体超时，
+      // 用户最后只会看到"连接超时"，把"证书不匹配"这个真实原因彻底埋掉。
+      std::fprintf(stderr, "client: 对端证书 SPKI pin 不匹配（TLS_PIN_MISMATCH），停止重连\n");
+      return ticked;
+    }
     if (!IsOk(ticked) && ticked != Status::Timeout) {
       // Tick 的 IoError 在重连场景里是正常中间态（channel 会自己重试），只有终态才致命。
       if (channel->state() == transport::ChannelState::Closed) {

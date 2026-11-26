@@ -18,12 +18,18 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
 import java.math.BigInteger
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * P2P 会话通道：明文 TCP + `[u32 LE 长度][payload]` 帧，对接被控端 host_runner。
+ * P2P 会话通道：TLS 1.3（pin 固定服务端身份）+ `[u32 LE 长度][payload]` 帧，对接被控端 host_runner。
+ *
+ * 传输口径与桌面端一致：**默认加密**，只有显式传 `pinHex = null` 才是明文（仅测试用）。
+ * 被控端从 native v1.9 起在 P2P 端口终止 TLS，明文连接会被它拒绝——所以"忘了加密"的表现是
+ * 连不上，而不是悄悄明文跑了一整场会话。
  *
  * 地址来自 signaling.lookup_reply.candidates；帧格式与 native transport/framing.hpp 一致。
  * 同一条连接混流两类载荷，按首字节判别（对齐 video_wire.cpp:38-42）：
@@ -37,6 +43,12 @@ class SessionClient(
     private val host: String,
     private val port: Int,
     private val timeoutMs: Int = 6_000,
+    /**
+     * 被控端叶子证书 SPKI pin（64 位 hex），来自端点配置的 `pins`。
+     *
+     * null 只允许出现在单测里（假 host 没有证书）。生产路径必须给值：null 意味着明文。
+     */
+    private val pinHex: String? = null,
 ) : Closeable {
     private var socket: Socket? = null
     private var output: OutputStream? = null
@@ -72,6 +84,14 @@ class SessionClient(
     var frameCount: Int = 0
         private set
 
+    /** 实际协商到的 TLS 版本（"TLSv1.3"）；明文测试路径为 null。界面据此如实显示传输方式。 */
+    var negotiatedProtocol: String? = null
+        private set
+
+    /** 握手内校验通过的叶子 SPKI pin（与配置一致）；明文路径为 null。 */
+    var verifiedPin: String? = null
+        private set
+
     /** 媒体帧回调（整帧 Annex-B + PTS），由解码线程消费；设置后收到完整帧即回调。 */
     var onFrame: ((VideoFrameAssembler.CompleteFrame) -> Unit)? = null
 
@@ -91,14 +111,44 @@ class SessionClient(
     var srpAuthenticated: Boolean? = null
         private set
 
-    /** 建立到被控端候选地址的 TCP 连接，并立即启动心跳（含 SRP 握手等待期）。 */
+    /**
+     * 建立到被控端候选地址的连接（TLS 1.3 + pin 固定），并立即启动心跳（含 SRP 握手等待期）。
+     *
+     * pin 不符时 `startHandshake` 抛 CertificateException（消息里带 `TLS_PIN_MISMATCH`），
+     * 上层照原样报给用户——**不重试、不降级**：重连不会让错的 pin 变对。
+     */
     fun connect() {
-        val s = Socket()
-        s.connect(InetSocketAddress(host, port), timeoutMs)
-        s.soTimeout = timeoutMs
-        socket = s
-        output = s.getOutputStream()
-        input = s.getInputStream()
+        val pin = pinHex
+        val raw = Socket()
+        raw.connect(InetSocketAddress(host, port), timeoutMs)
+        raw.soTimeout = timeoutMs
+        if (pin == null) {
+            // 明文：只有单测会走到这里（假 host 没有证书），调用方必须自己知道它在测什么。
+            socket = raw
+            output = raw.getOutputStream()
+            input = raw.getInputStream()
+            startHeartbeat()
+            return
+        }
+        val context = SSLContext.getInstance("TLS").apply {
+            init(null, TlsPin.pinOnlyTrustManagers(pin), null)
+        }
+        val ssl = context.socketFactory.createSocket(raw, host, port, true) as SSLSocket
+        try {
+            // 被控端只接受 TLS 1.3（服务端显式拒绝 1.2 及以下），这里也只开 1.3：
+            // 开着 1.2 只会让"协商降级"变成一个没人处理的中间态。
+            ssl.enabledProtocols = arrayOf("TLSv1.3")
+            ssl.startHandshake()
+            negotiatedProtocol = ssl.session.protocol
+            verifiedPin = TlsPin.pinOf(ssl.session.peerCertificates)
+            socket = ssl
+            output = ssl.outputStream
+            input = ssl.inputStream
+        } catch (e: Exception) {
+            try { ssl.close() } catch (_: Exception) { }
+            try { raw.close() } catch (_: Exception) { }
+            throw e
+        }
         startHeartbeat()
     }
 

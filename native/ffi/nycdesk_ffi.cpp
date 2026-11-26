@@ -47,7 +47,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.8.0";
+constexpr char kVersionString[] = "1.10.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -71,6 +71,8 @@ int32_t ToFfi(Status status) noexcept {
       return NYCDESK_ERR_INTERNAL;
     case Status::Busy:
       return NYCDESK_ERR_BUSY;
+    case Status::PinMismatch:
+      return NYCDESK_ERR_TLS_PIN_MISMATCH;
   }
   return NYCDESK_ERR_INTERNAL;
 }
@@ -534,7 +536,13 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
         if (code_value == NYCDESK_ERR_INTERNAL && !config.srp_code.empty()) {
           code_value = NYCDESK_ERR_AUTH;
         }
-        const char* message = (code_value == NYCDESK_ERR_AUTH) ? "配对认证失败" : "会话失败";
+        const char* message = "会话失败";
+        if (code_value == NYCDESK_ERR_AUTH) {
+          message = "配对认证失败";
+        } else if (code_value == NYCDESK_ERR_TLS_PIN_MISMATCH) {
+          // 用户看到的是"证书不匹配"，而不是"连接失败"：前者指向配置，后者指向网络。
+          message = "服务器证书与配置的 pin 不匹配（TLS_PIN_MISMATCH）";
+        }
         SetError(shared, code_value, message);
         EmitEvent(shared, NYCDESK_EVENT_FAILED, reinterpret_cast<const uint8_t*>(message),
                   static_cast<uint32_t>(std::strlen(message)));

@@ -676,7 +676,8 @@ int main() {
     const auto start = std::chrono::steady_clock::now();
     CHECK(!ConnectClient(server.port(), 0, wrong_pin, 5000, &client, &status));
     const std::uint32_t elapsed = ElapsedMs(start);
-    CHECK(status == Status::IoError);
+    // v1.10：pin 不符有独立状态码，与"链路断了"（IoError）分开——上层要据此报"证书不匹配"。
+    CHECK(status == Status::PinMismatch);
     CHECK(elapsed < 5000);
     CHECK(client.tls == nullptr);
     server.Join();

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../native/cursor_clip.dart';
+import '../../native/ffi_error_map.dart';
 import '../../protocol/gen/errors_gen.dart';
 import '../endpoint/endpoint_config.dart';
 import '../session/session_shell_page.dart';
@@ -62,27 +63,43 @@ class _PairingPageState extends State<PairingPage> {
     _hostController = TextEditingController(text: _controller.host);
     _portController = TextEditingController(text: _controller.port);
     _codeController = TextEditingController(text: _controller.code);
-    if (widget.autoHost != null && widget.autoPort != null) {
-      _controller.updateHost(widget.autoHost!);
-      _controller.updatePort(widget.autoPort!);
-      _controller.updateCode(widget.autoCode ?? '000000');
-      _hostController.text = widget.autoHost!;
-      _portController.text = widget.autoPort!;
-      _codeController.text = widget.autoCode ?? '000000';
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(_controller.submit());
-      });
-    } else if (widget.endpointStore != null) {
-      // NYCDESK_AUTOCONNECT 是显式覆盖，不该被配置文件改回去；其余情况按三层来源取地址。
-      unawaited(_loadEndpoint());
+    if (widget.endpointStore != null) {
+      // 即使走 NYCDESK_AUTOCONNECT，也必须先把配置里的 pin 读进来：地址可以被命令行覆盖，
+      // 身份（pin）不行——没有 pin 的会话通道只能退回明文，那不是自动连接的合理代价。
+      unawaited(_bootstrap());
+    } else if (widget.autoHost != null && widget.autoPort != null) {
+      _applyAutoConnect();
     }
+  }
+
+  /// 先取端点配置（至少取到 pin），再决定是否按 AUTOCONNECT 自动拨号。
+  Future<void> _bootstrap() async {
+    final bool autoConnect = widget.autoHost != null && widget.autoPort != null;
+    // NYCDESK_AUTOCONNECT 是显式覆盖：地址不该被配置文件改回去，但 pin 仍从配置来。
+    await _loadEndpoint(fillForm: !autoConnect);
+    if (!mounted || !autoConnect) {
+      return;
+    }
+    _applyAutoConnect();
+  }
+
+  void _applyAutoConnect() {
+    _controller.updateHost(widget.autoHost!);
+    _controller.updatePort(widget.autoPort!);
+    _controller.updateCode(widget.autoCode ?? '000000');
+    _hostController.text = widget.autoHost!;
+    _portController.text = widget.autoPort!;
+    _codeController.text = widget.autoCode ?? '000000';
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_controller.submit());
+    });
   }
 
   /// 解析三层来源并回填表单。
   ///
   /// 三层都没有可用端点时把地址**清空**并报错：绝不留一个内置局域网地址当兜底
   /// （那会让「其实没配置」表现为「连不上某台机器」，排查方向整个跑偏）。
-  Future<void> _loadEndpoint() async {
+  Future<void> _loadEndpoint({bool fillForm = true}) async {
     final EndpointStore? store = widget.endpointStore;
     if (store == null) {
       return;
@@ -96,6 +113,11 @@ class _PairingPageState extends State<PairingPage> {
         _resolved = resolved;
         _endpointError = null;
       });
+      // pin 始终跟随配置层（桌面表单没有 pin 输入框，见 docs/endpoint-config.md §4.2）。
+      _controller.updateEndpointPins(resolved.spec.pins, resolved.pinSource.label);
+      if (!fillForm) {
+        return;
+      }
       _controller.updateHost(resolved.spec.host);
       _controller.updatePort(resolved.spec.port.toString());
       _hostController.text = resolved.spec.host;
@@ -108,6 +130,10 @@ class _PairingPageState extends State<PairingPage> {
         _resolved = null;
         _endpointError = error.message;
       });
+      _controller.updateEndpointPins(const <String>[], null);
+      if (!fillForm) {
+        return;
+      }
       _controller.updateHost('');
       _controller.updatePort('');
       _hostController.text = '';
@@ -386,14 +412,15 @@ class _PairingPageState extends State<PairingPage> {
   /// 证书/pin 被拒时，若地址与身份来自不同层级，必须明说病根。
   ///
   /// 只报 pin 不匹配会让运维去查 pin，而真实原因是「改了地址没换身份」——pin 是证书公钥的
-  /// 指纹，换服务器必然换 pin。桌面端的 FFI v1 把证书拒绝统一映射成 AUTH_FAILED，
-  /// 所以这里按「认证类错误 + 两个来源不同」判定，而不是去猜某个传输层字符串。
+  /// 指纹，换服务器必然换 pin。会话通道 TLS 的拒绝码是 [kTlsPinMismatchWire]
+  /// （native v1.10 起由 NYCDESK_ERR_TLS_PIN_MISMATCH 映射而来），AUTH_FAILED 是配对码那条
+  /// 路径的同类错误，两者都按「认证类错误 + 两个来源不同」处理。
   String _identityMismatchHint(String wire) {
     final ResolvedEndpoint? resolved = _resolved;
     if (resolved == null) {
       return '';
     }
-    if (wire != ProtocolErrorCode.authFailed.wire) {
+    if (wire != kTlsPinMismatchWire && wire != ProtocolErrorCode.authFailed.wire) {
       return '';
     }
     final EndpointSource source = _currentSource(resolved);
@@ -403,6 +430,18 @@ class _PairingPageState extends State<PairingPage> {
     return '地址与身份来自不同来源：地址来自「${source.label}」，'
         'pin 来自「${resolved.pinSource.label}」'
         '——换服务器必须同时换 pin（pin 是叶子证书公钥的指纹）。';
+  }
+
+  /// 连接前能说清的 pin 事实：有几条、来自哪一层。没有 pin 时说清"只能明文"。
+  String _pinSummary() {
+    final ResolvedEndpoint? resolved = _resolved;
+    if (resolved == null) {
+      return '读取端点配置中…';
+    }
+    if (resolved.spec.pins.isEmpty) {
+      return '没有可用 pin：会话通道将退回明文（无法校验服务端身份）';
+    }
+    return '${resolved.spec.pins.length} 条 · 来源：${resolved.pinSource.label}';
   }
 
   Widget _buildInfoCard(ThemeData theme) {
@@ -416,8 +455,10 @@ class _PairingPageState extends State<PairingPage> {
             Text('设备与安全信息', style: theme.textTheme.titleLarge),
             const SizedBox(height: 16),
             const _InfoRow(label: '设备发现', value: '未发现设备（待原生后端）'),
-            const _InfoRow(label: 'TLS 版本', value: '未协商'),
-            const _InfoRow(label: 'pin 状态', value: '未设置'),
+            // 这两行是**连接前的事实**：会话通道默认 TLS 1.3，pin 从端点配置来。
+            // 真正连上之后是否真的加密，由会话页那一行传输状态负责（它读拨号层的返回值）。
+            const _InfoRow(label: '会话通道', value: 'TLS 1.3（握手时以 pin 校验服务端证书）'),
+            _InfoRow(label: 'pin（身份）', value: _pinSummary()),
             const _InfoRow(label: '配对码', value: '6 位数字，TTL 10 分钟'),
             const SizedBox(height: 12),
             Text(

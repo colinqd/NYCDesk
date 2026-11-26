@@ -1,12 +1,20 @@
 import '../protocol/gen/errors_gen.dart';
 import 'ffi.dart';
 
-/// FFI 错误码 -> 生成物 `ProtocolErrorCode` 的 wire 值。
+/// 会话通道 TLS 的身份失败码（不是协议错误码：它产生在握手内部，早于任何协议消息）。
+///
+/// 与 Go 服务端 `wire.FailurePinMismatch`、Android `TlsPin` 的异常前缀、native stderr 的
+/// `TLS_PIN_MISMATCH` 同一个字符串，三端日志可以直接对照。
+const String kTlsPinMismatchWire = 'TLS_PIN_MISMATCH';
+
+/// FFI 错误码 -> 生成物 `ProtocolErrorCode` 的 wire 值（或本端的 [kTlsPinMismatchWire]）。
 ///
 /// 文案仍由 `pairingErrorMessage()` 从生成物读取；本表只做**映射**，不写业务文案
 /// （docs/desktop-ffi-v1.md §4 的冻结映射）。
 String wireForFfiError(int code) {
   switch (code) {
+    case nycdeskErrTlsPinMismatch:
+      return kTlsPinMismatchWire;
     case nycdeskErrTimeout:
       return ProtocolErrorCode.timeout.wire;
     case nycdeskErrAuth:

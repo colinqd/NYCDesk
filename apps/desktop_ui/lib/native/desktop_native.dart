@@ -120,6 +120,31 @@ abstract class DesktopNative {
     int timeoutMs = 15000,
   });
 
+  /// 本 DLL 是否有会话通道 TLS（v1.9+ 的三个导出）。
+  ///
+  /// UI 必须在拨号前就能问这个问题：没有 TLS 能力时继续连接等于**明文**，
+  /// 这件事得先说出来，而不是连上了再补一句。
+  bool get supportsSessionTls;
+
+  /// 会话通道 TLS 一次性连接（对端叶子证书 SPKI pin 必填）；老 DLL 返回 unsupported。
+  int connectTls({
+    required String host,
+    required int port,
+    required String code,
+    required String peerSpkiPin,
+    int messages = 1,
+    int timeoutMs = 15000,
+  });
+
+  /// 会话通道 TLS 常驻连接；老 DLL 返回 unsupported。
+  int connectPersistentTls({
+    required String host,
+    required int port,
+    required String code,
+    required String peerSpkiPin,
+    int timeoutMs = 15000,
+  });
+
   /// DLL 落帧发出的通知流（带真实帧宽高；一帧一条）。
   Stream<DesktopFrame> get frameReadyEvents;
 
@@ -281,6 +306,49 @@ class FfiDesktopNative implements DesktopNative {
       host: host,
       port: port,
       code: code,
+      timeoutMs: timeoutMs,
+    );
+  }
+
+  @override
+  bool get supportsSessionTls => _ffi.supportsSessionTls;
+
+  @override
+  int connectTls({
+    required String host,
+    required int port,
+    required String code,
+    required String peerSpkiPin,
+    int messages = 1,
+    int timeoutMs = 15000,
+  }) {
+    _ensureAlive();
+    return _ffi.connectTls(
+      _instance,
+      host: host,
+      port: port,
+      code: code,
+      peerSpkiPin: peerSpkiPin,
+      messages: messages,
+      timeoutMs: timeoutMs,
+    );
+  }
+
+  @override
+  int connectPersistentTls({
+    required String host,
+    required int port,
+    required String code,
+    required String peerSpkiPin,
+    int timeoutMs = 15000,
+  }) {
+    _ensureAlive();
+    return _ffi.connectPersistentTls(
+      _instance,
+      host: host,
+      port: port,
+      code: code,
+      peerSpkiPin: peerSpkiPin,
       timeoutMs: timeoutMs,
     );
   }

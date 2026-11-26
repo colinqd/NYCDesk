@@ -183,7 +183,8 @@ int main() {
     WaitListening();
     ClientOptions wrong;
     wrong.pin = "0000000000000000000000000000000000000000000000000000000000000000";
-    CHECK(!nycdesk::IsOk(RunClientAgainst(wrong, identity, port)));
+    // 不只是"失败"：必须是可以指名道姓的 PinMismatch，否则 UI 只能报"连接失败"。
+    CHECK(RunClientAgainst(wrong, identity, port) == nycdesk::Status::PinMismatch);
     std::printf("  (错 pin 客户端已被拒；host status=%s)\n", nycdesk::StatusName(host->status));
     StopHost(host);
   }
