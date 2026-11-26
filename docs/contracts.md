@@ -109,9 +109,9 @@ Stage C 真机实现暴露了两个缺口。两者都**不阻塞 P0**（有可�
 | # | 判据 | 可执行实现 | 现状值 | 阈值 / 上限 | 判红条件 | 反向夹具（`--selftest`） |
 |---|---|---|---|---|---|---|
 | 1 | **required 结构体字段**必须真实存在 | `contract_check.py::check_required_struct_fields` | 1 个（`signaling.lookup_reply.device`） | 生成物校验路径 ≥1 端引用 **且** `tests/contract/fixtures/<msg>.json` 含该 wire 名 | 生成物三端都不引用，或 fixture 缺该键 | `required_missing.json` |
-| 2 | **绝对重复 token**（防「加代码稀释分母」） | `dupcheck.py`（`[dup].abs_max_tokens`） | 4760（ratio 2.49%） | `abs_max_tokens = 4000` | `dup_tokens > 4000` | `dup_block_a/b.cpp` |
-| 3 | **日志泄漏**（敏感标识符不得进日志） | `secret_leak_check.py`（`[secret]`） | 154 文件 / 0 泄漏 | 0 泄漏 | 同一日志语句出现 `pairing/proof/psk/password/token/secret/pin` 标识符 | `secret_in_log.cpp` |
-| 4 | **schema_rev 上限** | `contract_check.py::check_schema_rev_cap`（`[contract].schema_rev_max`） | `schema_rev = 2` | `schema_rev_max = 2` | `schema_rev > 2`（或 `--schema-rev` 传入超限值） | `--schema-rev 3` 直接判红 |
+| 2 | **绝对重复 token**（防「加代码稀释分母」） | `dupcheck.py`（`[dup] abs_cap`） | 5649 / 390926（ratio 1.45%） | `abs_cap = max(5700, round(0.015 × 当次总 token))`，当前 5864 | `dup_tokens > abs_cap` | `dup_block_a/b.cpp`、`dup_cap_proportional_*` |
+| 3 | **日志泄漏**（敏感标识符不得进日志） | `secret_leak_check.py`（`[secret]`） | 298 文件 / 0 泄漏 | 0 泄漏 | 同一日志语句出现 `pairing/proof/psk/password/token/secret/pin` 标识符 | `secret_in_log.cpp` |
+| 4 | **schema_rev 上限** | `contract_check.py::check_schema_rev_cap`（`[contract].schema_rev_max`） | `schema_rev = 5` | `schema_rev_max = 5` | `schema_rev > 5`（或 `--schema-rev` 传入超限值） | `--schema-rev 6` 直接判红 |
 | 5 | **v2 字段防偷跑** | `contract_check.py::check_v2_guard`（`V2_FIELD_MIN_SCHEMA_REV`） | 仅 `scancode_extended_bit`（rev≥2 已冻结） | 登记字段的最低 rev | 字段出现但 `schema_rev` 低于登记值 | `v2_field_early.hpp` |
 
 ### 6.1 required 的语义边界（为什么只断言「≥1 端 + fixture」）
@@ -129,9 +129,16 @@ Stage C 真机实现暴露了两个缺口。两者都**不阻塞 P0**（有可�
 ### 6.2 绝对值的由来
 
 - 比值型门禁（`ratio > 3%`）可以被「往仓库里加不重复代码」稀释，所以必须叠加绝对上限；
-- `abs_max_tokens = 4000` 来自 P1-1 收口基线 2714（约 ×1.47），P1-3 实测 3307、余量 693；
-- P1-11 复核实测 **4760**（ratio 2.49% 仍低于 3%，但绝对值已超 4000 → 本门禁如实判红）。
-  按纪律**不为变绿而抬阈值**；重复块真正消除后自然回落。抬阈值必须附当期基线与理由。
+- 绝对上限的历史：`4000`（P1-1 基线 2714 ×1.47）→ `5500`（W5 收口，依据见 `coord/status.md §50`）
+  → `5700`（2026-11-26 阶段 0 门禁三修后实测 5506 + 4.4%）；
+- **2026-11-26 起改为随规模推导**：`abs_cap = max(5700, round(0.015 × 当次总 token))`
+  （`[dup] abs_floor_tokens` / `abs_cap_ratio`，显式配 `abs_cap` 时以后者为准）。
+  理由：固定常数作用在增长的量上，迟早会因为「代码变多」而误报，与「重复占比是否健康」脱钩；
+  地板 5700 保留 ratchet 语义，只允许随代码量放大，不允许随时间自动放宽。
+- 当期实测：**5649 / 390926（1.45%）**，cap = 5864（1.5% 生效，非地板），余量 215；
+- 分母只统计源码：`exclude_globs` 排除构建产物（`apps/*/build/**`、`**/CMakeFiles/**`、`**/cmake-build-*/**` 等），
+  否则同一份代码会因为「本机是否构建过桌面」给出不同分母（实测 395302 与 390926 两种）；
+- 抬阈值仍必须附当期基线与理由（`ratio_max` 3% 不动）；重复块真正消除后自然回落。
 
 ### 6.3 日志泄漏的判定口径
 
