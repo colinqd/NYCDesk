@@ -6,6 +6,7 @@
 
 #include "fake_socket.hpp"
 #include "mini_test.hpp"
+#include "nycdesk/errors_gen.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/peer_session.hpp"
 
@@ -494,4 +495,236 @@ TEST(peer_media_silent_direction_releases_after_activity) {
   CHECK_EQ(CountCause(session, ReleaseCause::SilentTimeout), static_cast<std::size_t>(1));
   CHECK_EQ(session.releases().size(), static_cast<std::size_t>(1));
   CHECK_EQ(session.releases()[0].direction, std::string(kDirectionHostToClient));
+}
+
+
+// ---------------------------------------------------------------------------
+// keyframe_request（id=7）闭环 + 两条错误码的产出点
+// ---------------------------------------------------------------------------
+// 背景：FrameAssembler::PollKeyframeRequest() 在合入本组用例之前**全仓零调用者**——
+// 组帧器一直在正确地请求关键帧，但没有任何一层把它变成线上的 session.keyframe_request，
+// 于是「丢包后花屏不恢复」在真机上表现为偶发且不可诊断。这组用例守的就是那段接线。
+
+namespace {
+
+// 一片一片地喂一帧：只有「未收齐的帧」才会让组帧器算出跨帧跳跃，
+// 单分片帧跑完全程都碰不到 gap 判定（那正是旧行为看起来「没问题」的原因）。
+std::vector<std::uint8_t> MakeFragment(std::uint32_t frame_id, std::uint16_t index,
+                                       std::uint16_t total) {
+  MediaHeader header;
+  header.version = protocol::kProtocolVersion;
+  header.kind = static_cast<std::uint8_t>(protocol::MediaKind::Video);
+  header.stream_id = 1;  // host_to_client
+  header.frame_id = frame_id;
+  header.frag_index = index;
+  header.frag_total = total;
+  const auto packed = protocol::PackMediaHeader(header);
+  std::vector<std::uint8_t> packet(packed.begin(), packed.end());
+  for (int byte = 0; byte < 4; ++byte) {
+    packet.push_back(0x11);
+  }
+  return packet;
+}
+
+// 从「对端」读一条 JSON：先让本端 Tick 一次把发送缓冲写出去（SendMessage 只入队）。
+bool ReadPeerJson(Channel& peer, PeerSession& session, std::string* out) {
+  (void)session.Pump();
+  std::vector<std::uint8_t> bytes;
+  if (peer.PollMessage(&bytes) != Status::Ok) {
+    return false;
+  }
+  out->assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  return true;
+}
+
+protocol::Config MakeConfig(protocol::Codec codec, protocol::Chroma chroma,
+                            std::uint16_t max_width, std::uint16_t max_height) {
+  protocol::Config message;
+  message.profile = protocol::ProfileId::Office;
+  message.codec = codec;
+  message.chroma = chroma;
+  message.max_width = max_width;
+  message.max_height = max_height;
+  return message;
+}
+
+}  // namespace
+
+TEST(peer_session_frame_gap_sends_keyframe_request) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  // 先正常收一帧（2 片收齐），再留一帧**半截**，然后跳到 frame 10：
+  // 跳跃 8 > frame_gap_drop(2)，组帧器必须请求关键帧。
+  std::vector<std::uint8_t> first = MakeFragment(1, 0, 2);
+  std::vector<std::uint8_t> second = MakeFragment(1, 1, 2);
+  std::vector<std::uint8_t> half = MakeFragment(2, 0, 2);
+  std::vector<std::uint8_t> jumped = MakeFragment(10, 0, 2);
+  CHECK_EQ(pair.a->SendMessage(SpanOf(first)), Status::Ok);
+  CHECK_EQ(pair.a->SendMessage(SpanOf(second)), Status::Ok);
+  CHECK_EQ(pair.a->SendMessage(SpanOf(half)), Status::Ok);
+  CHECK_EQ(pair.a->SendMessage(SpanOf(jumped)), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(session.keyframe_requests_sent(), static_cast<std::uint64_t>(1));
+
+  // 线上必须真有一条 keyframe_request，而且 reason 是 Gap、frame_id 是触发它的那一帧。
+  std::string wire;
+  CHECK(ReadPeerJson(*pair.a, session, &wire));
+  protocol::KeyframeRequest request{};
+  CHECK(protocol::DecodeKeyframeRequest(wire, &request));
+  CHECK(request.reason == protocol::KeyframeReason::Gap);
+  CHECK_EQ(request.frame_id, static_cast<std::uint32_t>(10));
+  // 只请求一次：同一帧的后续分片不该反复触发（否则每丢一帧就刷一串请求）。
+  CHECK_EQ(session.keyframe_requests_sent(), static_cast<std::uint64_t>(1));
+}
+
+TEST(peer_session_keyframe_request_dispatched_to_handler) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  int calls = 0;
+  protocol::KeyframeRequest seen{};
+  session.SetKeyframeRequestHandler([&](const protocol::KeyframeRequest& request) {
+    ++calls;
+    seen = request;
+    return Status::Ok;
+  });
+
+  protocol::KeyframeRequest request{};
+  request.reason = protocol::KeyframeReason::UserRequest;
+  request.frame_id = 33;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeKeyframeRequest(request))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(calls, 1);
+  CHECK(seen.reason == protocol::KeyframeReason::UserRequest);
+  CHECK_EQ(seen.frame_id, static_cast<std::uint32_t>(33));
+  CHECK_EQ(session.keyframe_requests_received(), static_cast<std::uint64_t>(1));
+  // 认不出来会落进兜底分支被计成 dropped——那等于把「通道正常工作」记成「丢了一条」。
+  CHECK_EQ(session.dropped_messages(), static_cast<std::uint64_t>(0));
+  // 请求关键帧不是结束会话：phase/peer_bye 必须原样。
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+  CHECK(!session.peer_bye());
+}
+
+TEST(peer_session_bye_not_swallowed_by_keyframe_dispatch) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  int calls = 0;
+  session.SetKeyframeRequestHandler([&calls](const protocol::KeyframeRequest&) {
+    ++calls;
+    return Status::Ok;
+  });
+
+  protocol::Bye bye;
+  bye.reason = "peer finished";  // 只有自由文本 reason，没有 code
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeBye(bye))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(calls, 0);
+  CHECK(session.peer_bye());
+  CHECK_EQ(session.phase(), SessionPhase::Closed);
+}
+
+TEST(peer_session_role_conflict_on_conflicting_start) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  protocol::Start first;
+  first.session_id = "s-1";
+  first.role = protocol::Role::Client;
+  first.roles = {"host", "client"};
+  first.active_direction = kDirectionHostToClient;
+  first.profile = protocol::ProfileId::Office;
+  CHECK_EQ(session.Start(first), Status::Ok);
+  CHECK_EQ(session.active_direction(), std::string(kDirectionHostToClient));
+
+  // 第二条 START 把生效方向翻过来：本端已按 host_to_client 建立媒体/注入语义，
+  // 静默接受会让「谁注入谁」在两个方向之间反复横跳。必须报 ROLE_CONFLICT 并拒收。
+  protocol::Start conflicting = first;
+  conflicting.session_id = "s-2";
+  conflicting.active_direction = kDirectionClientToHost;
+  CHECK_EQ(session.Start(conflicting), Status::InvalidArgument);
+
+  CHECK_EQ(session.active_direction(), std::string(kDirectionHostToClient));
+  CHECK_EQ(session.last_error_code(), std::string("ROLE_CONFLICT"));
+  CHECK_EQ(session.errors_sent(), static_cast<std::uint64_t>(1));
+
+  std::string wire;
+  CHECK(ReadPeerJson(*pair.a, session, &wire));
+  protocol::Error error{};
+  CHECK(protocol::DecodeError(wire, &error));
+  CHECK(error.code == std::string(protocol::ErrorCodeName(protocol::ErrorCode::RoleConflict)));
+  CHECK(!error.fatal);  // 会话还能继续：只是这一条 START 被拒
+
+  // 同方向重复 START 是幂等重协商，不该报错。
+  protocol::Start again = first;
+  again.session_id = "s-3";
+  CHECK_EQ(session.Start(again), Status::Ok);
+  CHECK_EQ(session.errors_sent(), static_cast<std::uint64_t>(1));
+}
+
+TEST(peer_session_capability_unsupported_on_config) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  // 能力判定由 runner 注入（平台层 QueryCaps 的真值），会话层只负责把
+  // NotSupported 翻译成线上错误码——它不认识编码器，也不该认识。
+  int checks = 0;
+  session.SetConfigHandler([&checks](const protocol::Config& message) {
+    ++checks;
+    return message.codec == protocol::Codec::H264 ? Status::Ok : Status::NotSupported;
+  });
+
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeConfig(
+               MakeConfig(protocol::Codec::H265, protocol::Chroma::Yuv420, 1920, 1080)))),
+           Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(checks, 1);
+  CHECK_EQ(session.last_error_code(), std::string("CAPABILITY_UNSUPPORTED"));
+  CHECK_EQ(session.errors_sent(), static_cast<std::uint64_t>(1));
+
+  std::string wire;
+  CHECK(ReadPeerJson(*pair.a, session, &wire));
+  protocol::Error error{};
+  CHECK(protocol::DecodeError(wire, &error));
+  CHECK(error.code ==
+        std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported)));
+
+  // 支持得起的 CONFIG 不产生任何错误码（不许「先报错再说」）。
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeConfig(
+               MakeConfig(protocol::Codec::H264, protocol::Chroma::Yuv420, 1920, 1080)))),
+           Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+  CHECK_EQ(checks, 2);
+  CHECK_EQ(session.errors_sent(), static_cast<std::uint64_t>(1));
+  std::vector<std::uint8_t> unexpected;
+  CHECK(pair.a->PollMessage(&unexpected) == Status::NotFound);
 }

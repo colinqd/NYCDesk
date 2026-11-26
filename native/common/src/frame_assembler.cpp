@@ -118,6 +118,15 @@ AssemblyResult FrameAssembler::OnPacket(const protocol::MediaHeader& header, Byt
         RequestKeyframe(header.frame_id);
       }
       current_.reset();
+    } else if (has_completed_ && header.frame_id > last_completed_frame_id_) {
+      // 整帧丢失：上一帧是**收齐交付**的，中间几帧一个分片都没到，所以没有「未收齐的帧」
+      // 可供上面那段比较跳跃。跳过这个分支的后果是「每帧都收齐、中间整帧全丢」这条最常见
+      // 的丢包形态永远不请求关键帧 —— 对端继续发引用丢失帧的 P 帧，画面永久花屏，
+      // 而 dropped 计数也不涨（没有丢片可记）。
+      // 口径与上一分支一致：比较的是 frame_id 差，不是「跳过了几帧」。
+      if (header.frame_id - last_completed_frame_id_ > config_.frame_gap_drop) {
+        RequestKeyframe(header.frame_id);
+      }
     }
     StartFrame(header, now_us);
   }

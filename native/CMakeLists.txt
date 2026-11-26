@@ -87,6 +87,7 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/protocol_header_test.cpp
   ${NYCDESK_TEST_DIR}/json_test.cpp
   ${NYCDESK_TEST_DIR}/protocol_codec_test.cpp
+  ${NYCDESK_TEST_DIR}/caps_policy_test.cpp
   ${NYCDESK_TEST_DIR}/scancode_test.cpp
   ${NYCDESK_TEST_DIR}/framing_test.cpp
   ${NYCDESK_TEST_DIR}/channel_test.cpp
@@ -144,6 +145,7 @@ foreach(suite
     protocol_header
     json
     protocol_codec
+    caps_policy
     scancode
     framing
     channel

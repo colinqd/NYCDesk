@@ -84,6 +84,8 @@ void PrintUsage() {
       "  --stimulus-bmp <path>  用一张 BMP 作为每帧内容（不需要真实桌面捕获）\n"
       "  --display <id>         捕获显示器编号（默认 0）\n"
       "  --capture <wgc|dxgi|gdi> 强制捕获后端（默认按阶梯选 wgc）\n"
+      "  --print-caps           探测并打印本机编码能力（QueryCaps）后退出（不监听）\n"
+      "  --drop-video-frames <start>:<count> 故障注入：跳过这些帧不发送（配合 client --keyframe-selftest）\n"
       "  --advertise <addr>     登记到信令服务的候选地址（默认自动探测 LAN IPv4；显式给 127.0.0.1 即回环自测）\n"
       "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
@@ -237,6 +239,28 @@ int main(int argc, char** argv) {
       config.video = true;
       continue;
     }
+    if (is("--print-caps")) {
+      config.print_caps = true;
+      continue;
+    }
+    if (is("--drop-video-frames") && has_value) {
+      // 不用 std::sscanf：MSVC 在 /W4 /WX 下把它当成 C4996 错误，而 _CRT_SECURE_NO_WARNINGS
+      // 是全局开关——为一行参数解析把整个目标的弃用检查关掉不值得。
+      const char* text = argv[++index];
+      char* end = nullptr;
+      const unsigned long from = std::strtoul(text, &end, 10);
+      const bool has_separator = end != nullptr && *end == ':';
+      const char* count_text = has_separator ? end + 1 : "";
+      char* count_end = nullptr;
+      const unsigned long count = std::strtoul(count_text, &count_end, 10);
+      if (!has_separator || count_end == count_text || *count_end != '\0' || count == 0) {
+        std::fprintf(stderr, "--drop-video-frames 需要 <start>:<count>（count>0），收到: %s\n", text);
+        return 2;
+      }
+      config.drop_video_from = static_cast<std::uint32_t>(from);
+      config.drop_video_count = static_cast<std::uint32_t>(count);
+      continue;
+    }
     if (is("--fps") && has_value) {
       config.video_fps = static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;
@@ -312,7 +336,8 @@ int main(int argc, char** argv) {
   // --echo-only 时**不创建**引擎，从进程层面就保证不会注入。
   // 例外：--video 且没有 --stimulus-bmp 时必须捕获，即使 echo-only 也要建引擎。
   const bool need_capture = config.video && config.stimulus_bmp.empty();
-  const bool need_engine = !config.echo_only || need_capture;
+  // --print-caps 只是问能力：它不需要注入，也不需要捕获，但必须建引擎（QueryCaps 在引擎上）。
+  const bool need_engine = !config.echo_only || need_capture || config.print_caps;
   std::unique_ptr<nycdesk::media::MediaEngine> engine;
   if (need_engine) {
     nycdesk::media::MediaEngine* raw_engine = nullptr;
@@ -336,6 +361,19 @@ int main(int argc, char** argv) {
     }
     if (need_capture) {
       config.capture = &engine->capture();
+    }
+    // 能力真值随会话配置下传：会话层（common）用它判定 CONFIG 请求，
+    // 平台层只负责探测（F31：报真值，查不到就报 0/false，不猜）。
+    config.encoder_caps = engine->QueryCaps();
+    config.encoder_caps_known = true;
+    if (config.print_caps) {
+      std::printf("host_caps h264=%d h265=%d av1=%d hardware=%d max_width=%u max_height=%u\n",
+                  config.encoder_caps.h264 ? 1 : 0, config.encoder_caps.h265 ? 1 : 0,
+                  config.encoder_caps.av1 ? 1 : 0, config.encoder_caps.hardware ? 1 : 0,
+                  static_cast<unsigned>(config.encoder_caps.max_width),
+                  static_cast<unsigned>(config.encoder_caps.max_height));
+      std::fflush(stdout);
+      return 0;
     }
   }
 

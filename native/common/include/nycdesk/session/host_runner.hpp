@@ -64,6 +64,23 @@ struct HostConfig {
   // --capture 显式指定后端时为 true：强制使用该级别，初始化失败不降级（脚本要验证单一级别）。
   // 默认 false = A3「先探测后降级」。
   bool capture_forced{false};
+
+  // ---- 平台编码能力的真值（F31）----
+  // 来源是 MediaEngine::QueryCaps()，由宿主壳探测后传进来。为什么要传而不是在 runner 里
+  // 自己探测：runner 在 common，不认识平台层；而判据（ValidateConfigAgainstCaps）也在
+  // common，只有「探测」这一件事属于平台。known=false 表示本进程没有平台真值（如
+  // --echo-only 且不捕获），此时能力判定一律按「不具备」处理，绝不猜。
+  media::EncoderCaps encoder_caps{};
+  bool encoder_caps_known{false};
+  // --print-caps：探测并打印本机编码能力后退出的诊断入口（F31 的证据出口）。
+  bool print_caps{false};
+
+  // ---- 故障注入：跳过 [from, from+count) 这些帧不发送 ----
+  // 只服务 --keyframe-selftest：要证明「组帧器请求 → 线上 keyframe_request → 编码器强制
+  // IDR」这条链，必须先在**真实链路上**制造一次整帧丢失。客户端自己丢包做不到
+  // （PeerSession 拥有通道），所以在发送侧跳过。count=0 = 关闭（默认，生产路径零影响）。
+  std::uint32_t drop_video_from{0};
+  std::uint32_t drop_video_count{0};
 };
 
 // 返回 Ok = 正常跑完（或对端正常关闭）；其余为致命错误。

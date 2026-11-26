@@ -5,6 +5,9 @@
 //   * 组帧在 media::VideoReceiver，本类只按 MediaHeader.stream_id 分流；
 //   * 注入授权在 session::InputGrant，本类只做门控与审计；
 //   * 业务（捕获/编码/解码/注入）通过回调交给 runner。
+//   * 关键帧请求（id=7）与错误回报（id=10）**在本层产出**：组帧器只知道「要重同步」，
+//     把它变成协议消息、以及把「角色冲突 / 能力不足」变成错误码，都是会话层的事实。
+//     信令服务只转发不重建一份（否则两边的判据会漂移）。
 //
 // 兼容模式：既有 host/client runner 与 smoke 脚本不发 hello/start，也不发 Grant。
 // 因此 config.auto_active=true 时构造即 Active；config.grant_required=false 时不拦入站 Input。
@@ -25,6 +28,7 @@
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/errors_gen.hpp"
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/input_grant.hpp"
@@ -91,6 +95,23 @@ class PeerSession {
   using InputAckHandler = std::function<void(const protocol::InputAck&)>;
   using ReleaseHandler = std::function<void(const ReleaseEvent&)>;
 
+  // keyframe_request（session.keyframe_request，id=7）。
+  //
+  // 这条消息有两个方向，各自有独立的处理器，因为它们是两件不同的事：
+  //   * KeyframeRequestHandler：**收到**对端请求 → 被控端据此强制编码器出 IDR；
+  //   * KeyframeSentHandler：本端**发出**请求 → 日志/自测要能看见「谁在哪一帧请求了」。
+  // 合成一个 handler 会让日志分不清方向，而排障时这正是最贵的那一个问题。
+  using KeyframeRequestHandler = std::function<Status(const protocol::KeyframeRequest&)>;
+  using KeyframeSentHandler = std::function<void(const protocol::KeyframeRequest&)>;
+
+  // CONFIG（session.config，id=5）能力判定：返回 NotSupported 表示本端不具备请求的
+  // 编码能力组合，会话层据此回 CAPABILITY_UNSUPPORTED。
+  //
+  // 为什么判据由 runner 注入：能力真值来自平台层（MediaEngine::QueryCaps），而会话层
+  // 在 common，不认识编码器也不该认识；判据本身（ValidateConfigAgainstCaps）也在 common，
+  // 所以这里只留一个「问一句能不能」的钩子。
+  using ConfigHandler = std::function<Status(const protocol::Config&)>;
+
   PeerSession(transport::Channel& channel, Clock& clock, PeerSessionConfig config);
 
   PeerSession(const PeerSession&) = delete;
@@ -109,6 +130,16 @@ class PeerSession {
   Status SendInput(const protocol::Input& input);
   Status SendBye(const protocol::Bye& bye);
 
+  // 主动请求对端立刻出关键帧（这就是那唯一一处把「要 IDR」变成线上消息的地方，
+  // 组帧器的请求与用户主动刷新都走它）。
+  Status SendKeyframeRequest(protocol::KeyframeReason reason, std::uint32_t frame_id,
+                             std::uint8_t stream_id = 0);
+
+  // 发一条 session.error（id=10）。code 用生成物枚举，wire 名由 ErrorCodeName 给出。
+  // 为什么这里只做「发出去」：错误码的**语义**判定分散在各自的业务分支里
+  // （START 冲突、能力不足），集中到一处判断等于再造一张语义表。
+  Status SendError(protocol::ErrorCode code, std::string_view message, bool fatal = false);
+
   bool TakeFrame(const std::string& direction, std::vector<std::uint8_t>* assembled,
                  protocol::MediaHeader* header);
   const media::VideoRecvStats* MediaStats(const std::string& direction) const;
@@ -122,6 +153,9 @@ class PeerSession {
   std::uint64_t input_applied() const noexcept { return input_applied_; }
   std::uint64_t input_denied() const noexcept { return input_denied_; }
   std::uint64_t dropped_messages() const noexcept { return dropped_messages_; }
+  std::uint64_t keyframe_requests_sent() const noexcept { return keyframe_requests_sent_; }
+  std::uint64_t keyframe_requests_received() const noexcept { return keyframe_requests_received_; }
+  std::uint64_t errors_sent() const noexcept { return errors_sent_; }
   const std::vector<ReleaseEvent>& releases() const noexcept { return releases_; }
   const std::vector<std::string>& roles() const noexcept { return roles_; }
   const std::string& active_direction() const noexcept { return active_direction_; }
@@ -134,6 +168,13 @@ class PeerSession {
   void SetReleaseHandler(ReleaseHandler handler) { release_handler_ = std::move(handler); }
   void SetStartHandler(StartHandler handler) { start_handler_ = std::move(handler); }
   void SetInputAckHandler(InputAckHandler handler) { input_ack_handler_ = std::move(handler); }
+  void SetKeyframeRequestHandler(KeyframeRequestHandler handler) {
+    keyframe_handler_ = std::move(handler);
+  }
+  void SetKeyframeSentHandler(KeyframeSentHandler handler) {
+    keyframe_sent_handler_ = std::move(handler);
+  }
+  void SetConfigHandler(ConfigHandler handler) { config_handler_ = std::move(handler); }
 
   // 幂等：每个方向各发一次 LocalClose，然后关通道。
   void Close();
@@ -154,6 +195,8 @@ class PeerSession {
   std::string InboundInputDirection() const;
   std::string OutboundInputDirection() const;
   media::VideoReceiver* ReceiverFor(const std::string& direction);
+  // 把各方向收包器的「要重同步」逐条变成线上 keyframe_request。
+  void PumpReceiverKeyframeRequests();
 
   transport::Channel& channel_;
   Clock& clock_;
@@ -172,6 +215,9 @@ class PeerSession {
   InputStatsHandler input_stats_handler_;
   StartHandler start_handler_;
   InputAckHandler input_ack_handler_;
+  KeyframeRequestHandler keyframe_handler_;
+  KeyframeSentHandler keyframe_sent_handler_;
+  ConfigHandler config_handler_;
   ReleaseHandler release_handler_;
 
   std::vector<std::uint8_t> incoming_;
@@ -190,6 +236,9 @@ class PeerSession {
   std::uint64_t input_applied_{0};
   std::uint64_t input_denied_{0};
   std::uint64_t dropped_messages_{0};
+  std::uint64_t keyframe_requests_sent_{0};
+  std::uint64_t keyframe_requests_received_{0};
+  std::uint64_t errors_sent_{0};
 };
 
 }  // namespace session

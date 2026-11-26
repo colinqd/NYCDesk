@@ -1,6 +1,7 @@
 #include "nycdesk/session/peer_session.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <string>
 
 #include "nycdesk/common/bytes.hpp"
@@ -78,6 +79,17 @@ Status PeerSession::Start(const protocol::Start& start) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
   }
+  // 生效方向一旦确定，本端的媒体与注入语义就绑在它上面（谁发帧、谁注入）。
+  // 第二条 START 把它翻过来意味着双方都以为自己在控制对方：静默接受会让输入在两个
+  // 方向之间来回横跳，现象是「有时能点、有时点到对面」。所以拒收这一条并回
+  // ROLE_CONFLICT，**会话本身继续**（fatal=false）—— 重连/重协商是正常事件，
+  // 不该因为它把整条链路断开。空方向（老对端不发该字段）不参与判定。
+  if (!active_direction_.empty() && !start.active_direction.empty() &&
+      start.active_direction != active_direction_) {
+    (void)SendError(protocol::ErrorCode::RoleConflict,
+                    "START active_direction conflicts with the session already active", false);
+    return Status::InvalidArgument;
+  }
   roles_ = start.roles;
   active_direction_ = start.active_direction;
   phase_ = SessionPhase::Active;
@@ -118,7 +130,33 @@ Status PeerSession::Pump() {
       }
     }
   }
+
+  // 每轮 Pump（= 调用方的每一帧）都把组帧器的重同步请求泵出去。
+  // 为什么不留到「上层想起来再查」：调用方一旦忘了查，丢包恢复就整条失效，而症状
+  // （花屏永不恢复）出现在很远的地方。放在 Pump 里，凡是驱动会话的地方就都覆盖到了。
+  // 只在 Active 时发：Idle/Negotiating 阶段请求关键帧对老对端没有意义，而 Closed 阶段
+  // 发不出去只会在日志里刷一行失败。
+  if (phase_ == SessionPhase::Active) {
+    PumpReceiverKeyframeRequests();
+  }
   return Status::Ok;
+}
+
+void PeerSession::PumpReceiverKeyframeRequests() {
+  for (auto& item : receivers_) {
+    for (;;) {
+      const std::optional<std::uint32_t> frame_id = item.second->PollKeyframeRequest();
+      if (!frame_id.has_value()) {
+        break;
+      }
+      // 组帧器只知道「哪一帧把链路弄断了」，reason 是给人看的信息：
+      // 0 = 会话重置（没有具体帧号）→ Recovery；否则是跨帧跳跃 → Gap。
+      const protocol::KeyframeReason reason = *frame_id == 0
+                                                  ? protocol::KeyframeReason::Recovery
+                                                  : protocol::KeyframeReason::Gap;
+      (void)SendKeyframeRequest(reason, *frame_id);
+    }
+  }
 }
 
 Status PeerSession::SendInput(const protocol::Input& input) {
@@ -141,6 +179,57 @@ Status PeerSession::SendBye(const protocol::Bye& bye) {
   const std::string body = protocol::EncodeBye(bye);
   return channel_.SendMessage(
       MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
+Status PeerSession::SendKeyframeRequest(protocol::KeyframeReason reason, std::uint32_t frame_id,
+                                        std::uint8_t stream_id) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  protocol::KeyframeRequest request{};
+  request.reason = reason;
+  request.frame_id = frame_id;
+  request.stream_id = stream_id;
+  const std::string body = protocol::EncodeKeyframeRequest(request);
+  const Status sent = channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    // 发不出去不改会话结果（通道下一刻就会被判死），但必须留一行：静默失败的表现是
+    // 「丢包后花屏永不恢复」而日志里一条错都没有。
+    std::fprintf(stderr, "peer_session: keyframe_request send failed (%s)\n", StatusName(sent));
+    return sent;
+  }
+  ++keyframe_requests_sent_;
+  if (keyframe_sent_handler_) {
+    try {
+      keyframe_sent_handler_(request);
+    } catch (...) {
+    }
+  }
+  return Status::Ok;
+}
+
+Status PeerSession::SendError(protocol::ErrorCode code, std::string_view message, bool fatal) {
+  protocol::Error error{};
+  error.code = std::string(protocol::ErrorCodeName(code));
+  error.message = std::string(message);
+  error.fatal = fatal;
+  // last_error_code_ 先记：它是本端的事实，与「这条消息有没有写出去」无关
+  // （通道已关时对端也读不到了，但本地诊断仍需要知道刚刚发生了什么）。
+  last_error_code_ = error.code;
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeError(error);
+  const Status sent = channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: session.error(%s) send failed (%s)\n", error.code.c_str(),
+                 StatusName(sent));
+    return sent;
+  }
+  ++errors_sent_;
+  return Status::Ok;
 }
 
 bool PeerSession::TakeFrame(const std::string& direction, std::vector<std::uint8_t>* assembled,
@@ -269,6 +358,24 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     }
     return;
   }
+  // session.keyframe_request（id=7）：与 bye 共用 reason 键，判据见
+  // protocol::IsKeyframeRequestJson（有 code = bye；reason 不是枚举名 = bye 的自由文本）。
+  // 这条分支必须排在 bye 分支之前，否则「请求关键帧」会被读成「会话结束」。
+  if (protocol::IsKeyframeRequestJson(root)) {
+    protocol::KeyframeRequest request{};
+    if (!protocol::DecodeKeyframeRequest(body, &request)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++keyframe_requests_received_;
+    if (keyframe_handler_) {
+      try {
+        (void)keyframe_handler_(request);
+      } catch (...) {
+      }
+    }
+    return;
+  }
   if (root.Find("grant_id") != nullptr) {
     protocol::Grant lease;
     if (!protocol::DecodeGrant(body, &lease)) {
@@ -303,6 +410,30 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     }
     return;
   }
+  // session.config（id=5）：运行中重协商编码参数。判据见 protocol::IsConfigJson。
+  // 会话层不判定「能不能编」—— 它把问题交给 runner 注入的钩子（能力真值来自平台层
+  // QueryCaps），只在 NotSupported 时把结果翻译成线上错误码。没有钩子 = 不表态，
+  // 保持既有行为（老会话根本不会发这条）。
+  if (protocol::IsConfigJson(root)) {
+    protocol::Config requested{};
+    if (!protocol::DecodeConfig(body, &requested)) {
+      ++dropped_messages_;
+      return;
+    }
+    if (config_handler_) {
+      Status capable = Status::Internal;
+      try {
+        capable = config_handler_(requested);
+      } catch (...) {
+        capable = Status::Internal;
+      }
+      if (capable == Status::NotSupported) {
+        (void)SendError(protocol::ErrorCode::CapabilityUnsupported,
+                        "requested CONFIG exceeds this endpoint's encoder capabilities", false);
+      }
+    }
+    return;
+  }
   if (root.Find("code") != nullptr || root.Find("reason") != nullptr) {
     protocol::Bye bye;
     protocol::DecodeBye(body, &bye);  // 字段全可选，解码失败也按 bye 处理
@@ -321,6 +452,15 @@ void PeerSession::HandleInput(const protocol::Input& input, std::uint64_t now_ms
   if (config_.grant_required &&
       grant_.Accept(direction, std::string(), now_ms) != GrantOutcome::Ok) {
     ++input_denied_;
+    // TODO(grant_required)：真正启用租约时，这里按 GrantOutcome 产出
+    //   Denied  -> GRANT_DENIED（该方向已有未过期租约）
+    //   Expired -> LEASE_EXPIRED（租约已过期，注入被拒）
+    // 两条 session.error 的编码/解码往返早已在生成物里，缺的只是产出点。
+    //
+    // 本轮**故意不做**：两个 runner 的 PeerSessionConfig 都是 grant_required=false
+    // （host_runner.cpp / client_runner.cpp），InputGrant 在生产链路根本不启用，
+    // 写在这里的错误码永远不会被执行——那是纯死代码，还会让人误以为租约已在工作。
+    // 等启用 grant_required 时连同一条端到端用例一起补。
     return;
   }
   ++input_applied_;
@@ -337,6 +477,7 @@ void PeerSession::HandleText(const protocol::Text& text, std::uint64_t now_ms) {
   if (config_.grant_required &&
       grant_.Accept(direction, std::string(), now_ms) != GrantOutcome::Ok) {
     ++input_denied_;
+    // 与 HandleInput 是同一道门控，错误码产出点见那里的 TODO(grant_required)。
     return;
   }
   if (text_handler_) {

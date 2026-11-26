@@ -60,6 +60,48 @@ inline Status ValidateEncoderConfig(const EncoderConfig& config) {
   return Status::Ok;
 }
 
+// 用平台报回来的**真实**能力（MediaEngine::QueryCaps 的 EncoderCaps）判定一次
+// session.config 请求能不能满足；不能满足时返回 NotSupported，会话层据此回
+// CAPABILITY_UNSUPPORTED。
+//
+// 为什么这条判据在 common 而不在平台层：它比的是「协议里的请求 vs 能力位」，是纯逻辑。
+// 三个平台各写一份必然漂移（典型事故：Windows 拒绝 H.265、Linux 接受，客户端看到的是
+// 「同一台机器有时能连有时不能」）。平台层只负责把 caps 填成真值，判据只有这一份。
+//
+// 为什么 caps 全零时一律拒绝：QueryCaps 报 0/false 有两种含义——「探测失败」与
+// 「确实什么都没有」。两者都**不能**解释成「无上限/全支持」。猜错的代价是上层把
+// 4K/H.265 当成可用，然后在编码器创建那一跳才失败，错误点离原因很远。
+inline Status ValidateConfigAgainstCaps(const EncoderCaps& caps, const protocol::Config& request) {
+  if (caps.max_width == 0 || caps.max_height == 0) {
+    return Status::NotSupported;  // 能力未知：不猜
+  }
+  bool codec_supported = false;
+  switch (request.codec) {
+    case protocol::Codec::H264:
+      codec_supported = caps.h264;
+      break;
+    case protocol::Codec::H265:
+      codec_supported = caps.h265;
+      break;
+    case protocol::Codec::Av1:
+      codec_supported = caps.av1;
+      break;
+    case protocol::Codec::Raw:
+      codec_supported = false;  // 本交付没有裸流编码器（与 ValidateEncoderConfig 同口径）
+      break;
+  }
+  if (!codec_supported) {
+    return Status::NotSupported;
+  }
+  if (request.chroma == protocol::Chroma::Yuv444) {
+    return Status::NotSupported;
+  }
+  if (request.max_width > caps.max_width || request.max_height > caps.max_height) {
+    return Status::NotSupported;
+  }
+  return Status::Ok;
+}
+
 // 一个 Annex-B 编码包（可能聚合多个 NAL）。
 // 指针借用语义见文件头的 TakePacket 说明。
 struct EncodedPacket {
