@@ -11,6 +11,10 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.widget.EditText
+import java.security.KeyStore
+import android.util.Log
+import com.nycdesk.app.crypto.IdentityState
+import com.nycdesk.app.crypto.KeystoreIdentityProvider
 import com.nycdesk.app.view.InputPadView
 
 /**
@@ -27,6 +31,13 @@ import com.nycdesk.app.view.InputPadView
  *   * 只做「产生触摸事件」，不碰协议、不发包、不做坐标换算——事件进入 View 之后
  *     走的手势判定、归一化、发送路径与真人手指完全同一条。
  *   * 用法：`adb shell am broadcast -a com.nycdesk.app.DEBUG_GESTURE --es gesture scroll --ei dy 400`
+ *
+ * 2026-11-26 追加：同一台机器上 instrumented 测试也装不上去（MIUI 对 test APK 的
+ * `INSTALL_FAILED_USER_RESTRICTED`，需要人在手机上点确认），设备身份那两条关键用例
+ * （同一别名两次读同一指纹、删别名后重建指纹变化）只能走同一条进程内自检通道：
+ * `adb shell am broadcast -a com.nycdesk.app.DEBUG_IDENTITY`，结果打在 logcat 的
+ * `identity_probe ...` 行上。自检调用的就是产品里那个 `KeystoreIdentityProvider`，
+ * 没有第二份实现。
  */
 object DebugGestureProbe {
     const val ACTION = "com.nycdesk.app.DEBUG_GESTURE"
@@ -60,6 +71,16 @@ object DebugGestureProbe {
         }
         @Suppress("UnspecifiedRegisterReceiverFlag")
         activity.registerReceiver(receiver, IntentFilter(ACTION))
+
+        // 身份自检用独立 action：它不该和手势注入共用一条广播（一个发手势的脚本
+        // 不应该顺手把身份删了重建）。
+        val identityReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                DebugIdentityProbe.run()
+            }
+        }
+        @Suppress("UnspecifiedRegisterReceiverFlag")
+        activity.registerReceiver(identityReceiver, IntentFilter(DebugIdentityProbe.ACTION))
     }
 
     private fun isDebuggable(context: Context): Boolean =
@@ -126,5 +147,65 @@ object DebugGestureProbe {
         send(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, clock)
         clock += 16
         send(MotionEvent.ACTION_UP, 1, clock)
+    }
+}
+
+/**
+ * 设备身份自检（**只在可调试构建里注册**）：把设计稿 §7 的两条 Keystore 验收项
+ * 在产品同一条实现上跑一遍，结果打 logcat。
+ *
+ * 为什么不写成 instrumented 测试：本机（MIUI）拒绝安装 test APK
+ * （`INSTALL_FAILED_USER_RESTRICTED`），androidTest 一条也起不来——与本文件顶部
+ * 双指手势那段是同一个原因、同一个规避方式。
+ *
+ * 输出形如 `identity_probe same_fingerprint=PASS`，脚本按 PASS/FAIL 断言即可。
+ */
+object DebugIdentityProbe {
+    const val ACTION = "com.nycdesk.app.DEBUG_IDENTITY"
+    private const val TAG = "NycDeskIdentity"
+    private const val LABEL = "identity_probe"
+    // 专用别名：不与产品别名（KeystoreIdentityProvider.DEFAULT_ALIAS）共用，
+    // 自检里那次 deleteEntry 绝不能碰用户真实身份。
+    private const val TEST_ALIAS = "nycdesk.debug.identity.ec.p256"
+
+    fun run() {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        store.deleteEntry(TEST_ALIAS)
+        val provider = KeystoreIdentityProvider(TEST_ALIAS)
+        try {
+            val before = provider.loadOrCreate()
+            if (before !is IdentityState.Ready) {
+                report("ready", false, "首次生成失败：${(before as IdentityState.Absent).reason}")
+                return
+            }
+            report("ready", true, "fingerprint=${before.identity.shortFingerprint}")
+
+            val again = provider.loadOrCreate()
+            val same = again is IdentityState.Ready &&
+                again.identity.fingerprintHex == before.identity.fingerprintHex
+            report("same_fingerprint", same, "第二次读取应与首次一致")
+
+            val spki = before.identity.publicKeySpki
+            val spkiOk = spki.size == 91 && spki[0] == 0x30.toByte() && spki[1] == 0x59.toByte()
+            report("spki_p256", spkiOk, "len=${spki.size}")
+
+            // 私钥不可导出：Keystore 里非对称私钥没有编码形式。
+            val exportable = store.getKey(TEST_ALIAS, null).encoded
+            report("private_not_exportable", exportable == null, "encoded=${exportable?.size}")
+
+            // 身份丢失是可见事件：删掉别名后必须得到**不同**的指纹。
+            store.deleteEntry(TEST_ALIAS)
+            val regenerated = provider.loadOrCreate()
+            val rotated = regenerated is IdentityState.Ready &&
+                regenerated.identity.fingerprintHex != before.identity.fingerprintHex
+            report("regenerate_rotates_fingerprint", rotated, "删别名后应换身份")
+        } finally {
+            store.deleteEntry(TEST_ALIAS)
+        }
+    }
+
+    private fun report(case: String, ok: Boolean, detail: String) {
+        val line = "$LABEL $case=" + (if (ok) "PASS" else "FAIL") + " $detail"
+        if (ok) Log.i(TAG, line) else Log.e(TAG, line)
     }
 }

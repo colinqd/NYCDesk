@@ -137,6 +137,10 @@ add_library(nycdesk_win_media STATIC
   render_win.cpp
   # W2.2：控制端本地输入采集（Raw Input）。
   local_input_win.cpp
+  # P2.1：设备身份密钥对（CNG ECDSA P-256 + DPAPI 当前用户作用域）。
+  # 放平台层是因为它全是 OS API（CNG/DPAPI/文件 ACL），common 的第一条纪律是零平台头；
+  # 这里只交出公钥 SPKI 与指纹，身份策略（回退/device_id 拼装）留在两个薄壳里。
+  device_identity.cpp
 )
 target_include_directories(nycdesk_win_media
   PUBLIC ${NYCDESK_COMMON_INCLUDE}
@@ -162,6 +166,9 @@ target_link_libraries(nycdesk_win_media
     secur32 crypt32
     # bcrypt：SRP 的 a/b/salt 走 BCryptGenRandom（D-018，common/src/crypto/random.cpp）。
     bcrypt
+    # ncrypt：设备身份要的是**持久密钥容器**（私钥留在每用户密钥库里、导出策略 0），
+    # BCrypt 的非持久句柄做不到这一点。
+    ncrypt
     # advapi32：pin/verifier 文件的显式 DACL（P1-4，common/src/crypto/secure_file.cpp）。
     advapi32
     # d3dcompiler：W2.1 的 NV12 → BGRA 着色器在运行期编译（common 没有 NV12→BGRA 的
@@ -223,7 +230,9 @@ set(NYCDESK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 add_executable(nycdesk_host ${NYCDESK_ROOT}/native/host/main.cpp)
 add_executable(nycdesk_client ${NYCDESK_ROOT}/native/client/main.cpp)
 foreach(shell nycdesk_host nycdesk_client)
-  target_include_directories(${shell} PRIVATE ${NYCDESK_COMMON_INCLUDE})
+  # 平台目录本身也要进 include：两个薄壳要用 device_identity.hpp 拿设备身份公钥。
+  # nycdesk_win_media 把它声明成 PRIVATE，所以这里显式加，而不是靠链接传递。
+  target_include_directories(${shell} PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_options(${shell} PRIVATE ${NYCDESK_MSVC_FLAGS})
   # socket_win.cpp 在 nycdesk_win_media 里，ws2_32 由它的 PUBLIC 链接带下来；
   # 这里显式写一遍，避免以后有人把 platform lib 拆开时静默失去链接依赖。
@@ -275,6 +284,15 @@ target_include_directories(local_input_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} 
 target_compile_options(local_input_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(local_input_test PRIVATE nycdesk_win_media user32)
 add_test(NAME local_input COMMAND local_input_test)
+
+# 设备身份：生成/持久化/重载同一公钥、DPAPI 密文、损坏文件隔离、文件 DACL。
+# 必须链接 nycdesk_win_media（device_identity.cpp 在里面）而不是只编源码：
+# 这样「DACL 是 secure_file 设的」这条被测性质与产品代码是同一份实现。
+add_executable(device_identity_test tests/device_identity_test.cpp)
+target_include_directories(device_identity_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(device_identity_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(device_identity_test PRIVATE nycdesk_win_media)
+add_test(NAME device_identity COMMAND device_identity_test)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制（host + client 合一，`--both` 同进程自连）

@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.Log
 import android.view.Gravity
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.InputMethodManager
@@ -20,6 +21,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.nycdesk.app.crypto.DeviceIdentity
+import com.nycdesk.app.crypto.IdentityState
+import com.nycdesk.app.crypto.KeystoreIdentityProvider
 import com.nycdesk.app.input.ModifierState
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.input.ScanCodes
@@ -40,6 +44,8 @@ import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
+
+private const val TAG = "NycDeskMain"
 
 /**
  * NYCDesk Android 主控端入口。
@@ -117,6 +123,9 @@ class MainActivity : Activity() {
 
     // 真实连接句柄（后台线程创建，UI 线程持有）
     private var signaling: SignalingClient? = null
+
+    /** 本次会话的设备身份说明（指纹前 8 字节 / 未就位 / 未注册），由连接线程写入。 */
+    private var identityLabel: String = ""
     private var session: SessionClient? = null
     private var echoThread: Thread? = null
     private var videoDecoder: VideoDecoder? = null
@@ -924,6 +933,47 @@ class MainActivity : Activity() {
                     it.addr.isNotBlank() && it.port in 1..65535
                 } ?: throw IOException("lookup_reply 未返回可用候选（被控端未注册或配对码已用）")
 
+                // 设备身份（P2.1）。顺序不能反：服务端的 TOFU 要求 connect 携带的公钥与
+                // **这条连接上**注册过的值逐字节相同（registry/peer.go），所以必须先 register 自己。
+                // 身份不可用时**绝不**发占位公钥——那把字符串会让服务端以为比对过了（设计稿 §5）。
+                identityLabel = ""
+                var pubKey: ByteArray? = null
+                when (val identity = KeystoreIdentityProvider().loadOrCreate()) {
+                    is IdentityState.Ready -> {
+                        pubKey = identity.identity.publicKeySpki
+                        Log.i(TAG, "device.identity ready fingerprint=" +
+                            identity.identity.shortFingerprint +
+                            " tee=" + identity.identity.hardwareBacked)
+                        identityLabel = " · 身份 " + identity.identity.shortFingerprint + "…"
+                    }
+                    is IdentityState.Absent -> {
+                        // 降级成"没有身份"，日志与界面都要说清，否则事后无从判断这次没绑定。
+                        Log.w(TAG, "device.identity unavailable: " + identity.reason)
+                        identityLabel = " · 设备身份未就位"
+                    }
+                }
+                val sessionId = "android-" + System.currentTimeMillis()
+                val spki = pubKey
+                if (spki != null) {
+                    try {
+                        val registered: Reply.Register = sig.register(
+                            DeviceIdentity.deviceIdFor(
+                                DeviceIdentity.FINGERPRINT_PREFIX,
+                                DeviceIdentity.fingerprintOf(spki),
+                            ),
+                            spki,
+                        )
+                        Log.i(TAG, "device.identity registered device_id=" + registered.deviceId)
+                    } catch (e: IOException) {
+                        // 注册失败不能让整条会话失败（老路径本来就不带 pub_key），
+                        // 但必须留痕并放弃在 connect 上带它，否则必然 AUTH_FAILED。
+                        Log.w(TAG, "device.identity register failed: " + e.message)
+                        pubKey = null
+                        identityLabel += "·未注册"
+                    }
+                }
+                sig.connectSession(sessionId, lookup.deviceId, pubKey)
+
                 sess = SessionClient(candidate.addr, candidate.port)
                 sess.connect()                      // P2P 输入通道
 
@@ -985,7 +1035,8 @@ class MainActivity : Activity() {
         }
         sessionMeta.text =
             "$host:$port · TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
-            "设备 ${lookup.deviceId} · P2P ${candidate.addr}:${candidate.port} · RTT ${rtt}ms$srpLabel"
+            "设备 ${lookup.deviceId} · P2P ${candidate.addr}:${candidate.port} · RTT ${rtt}ms" +
+            "$srpLabel$identityLabel"
         // PARTIAL 文案已由 buildSessionPane 设置，首帧真正上屏前保持不动。
         coordReadout.text = "坐标：—  ·  已连接  ·  已发送 0 / 回显 0"
         startVideoDecoder()

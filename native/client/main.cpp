@@ -36,6 +36,11 @@
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
 
+#if defined(_WIN32)
+// 设备身份密钥对（CNG ECDSA P-256 + DPAPI）只在 Windows 平台层实现。
+#include "device_identity.hpp"
+#endif
+
 namespace {
 
 using nycdesk::Clock;
@@ -85,6 +90,7 @@ void PrintUsage() {
       "                         配合 --via-signaling 时改为向信令服务 lookup\n"
       "  --via-signaling <addr:port> 先向信令服务查找（TLS 1.3 + SPKI pin）再连宿主\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
+      "  --identity-dir <dir>   设备身份密钥目录（默认 %%LOCALAPPDATA%%/NYCDesk/identity）\n"
       "  --keyframe-selftest   证明「丢帧 → keyframe_request → 对端编码器强制 IDR」整条链\n"
       "                         （host 需同时加 --video --stimulus-bmp 与 --drop-video-frames <start>:<count>）\n"
       "  --frames <N>           收满 N 帧视频后打印 video_rx 并发 Bye 退出\n"
@@ -661,6 +667,7 @@ int main(int argc, char** argv) {
   std::uint16_t signaling_port = 0;
   std::string tls_pin;
   std::string pair_code;
+  std::string identity_dir;
 
   for (int index = 1; index < argc; ++index) {
     const char* flag = argv[index];
@@ -737,6 +744,15 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--tls-pin") == 0 && index + 1 < argc) {
       tls_pin = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--identity-dir") == 0 && index + 1 < argc) {
+      identity_dir = argv[++index];
+      // 空值必须报错，理由同 host：空串在身份模块里的语义是"用默认目录"。
+      if (identity_dir.empty()) {
+        std::fprintf(stderr, "--identity-dir 需要非空目录\n");
+        return 2;
+      }
       continue;
     }
     if (std::strcmp(flag, "--keyframe-selftest") == 0) {
@@ -835,16 +851,89 @@ int main(int argc, char** argv) {
         .Count("port", config.endpoint.port);
     nycdesk::log::EventSink(std::cout).Write(paired);
 
+    // 设备身份（P2.1，主控端）：与 host 同一套 CNG ECDSA P-256 + DPAPI 当前用户作用域存储。
+    //
+    // 为什么主控端要先 register：服务端的 TOFU 判定在 registry/peer.go ——「connect 带 pub_key
+    // ⟹ 同一条连接上已注册的设备公钥必须逐字节相同」，未注册的请求方带公钥一律 AUTH_FAILED。
+    // 所以想让绑定真的生效，主控端必须先把自己的公钥登记到这条信令连接上；不做这一步就只能
+    // 继续发不带 pub_key 的老报文（服务端按「不做 TOFU 绑定」处理）。
+    //
+    // 顺序刻意是 lookup → register → connect：register 会新建一条设备记录（TTL 很短，约 9s
+    // 无心跳即被清理），把它压在 connect 之前可以把「注册记录过期」这个窗口压到最小。
+    std::string identity_fingerprint;
+    std::string identity_error;
+    std::vector<std::uint8_t> identity_public_key;
+#if defined(_WIN32)
+    {
+      const nycdesk::platform::IdentityResult identity =
+          nycdesk::platform::LoadOrCreateDeviceIdentity(identity_dir);
+      if (identity.status == nycdesk::platform::IdentityStatus::kNotReady) {
+        identity_error = identity.error;
+      } else {
+        identity_public_key = identity.identity.public_key_spki;
+        identity_fingerprint = identity.identity.fingerprint_sha256_hex;
+      }
+    }
+#else
+    identity_error = "当前平台没有设备身份实现";
+#endif
+
+    bool identity_bound = false;
+    if (!identity_public_key.empty()) {
+      nycdesk::protocol::SignalingRegister self{};
+      self.device_id =
+          nycdesk::platform::DeviceIdFromFingerprint("nycdesk-viewer", identity_fingerprint);
+      self.pub_key = identity_public_key;
+      nycdesk::protocol::SignalingRegisterReply self_reply{};
+      const nycdesk::Status registered = client.Register(self, &self_reply);
+      if (nycdesk::IsOk(registered)) {
+        identity_bound = true;
+        std::printf("identity=ready fingerprint=%s binding=registered\n",
+                    nycdesk::platform::ShortFingerprint(identity_fingerprint).c_str());
+      } else {
+        // 注册失败不能让整条会话失败：主控端的老路径本来就是「不带 pub_key」。
+        // 但必须说清为什么没绑上，否则日志里看不出「这次会话没有身份绑定」。
+        identity_error = "主控端注册失败：" + client.last_error().code;
+        std::fprintf(stderr,
+                     "client: 设备身份已就位但注册被拒（code=%s），本次 connect 不带 pub_key，"
+                     "服务端不做 TOFU 绑定\n",
+                     client.last_error().code.c_str());
+      }
+    } else {
+      std::fprintf(stderr, "client: 设备身份不可用（%s），本次 connect 不带 pub_key\n",
+                   identity_error.c_str());
+    }
+    if (!identity_bound) {
+      std::printf("identity=unavailable\n");
+    }
+
     // connect 只是把「这次会话选择了哪个设备」记到服务器；真正的会话仍是下面直连的那条 TCP。
     nycdesk::protocol::SignalingConnect connect{};
     connect.session_id = "nycdesk-sess-" +
                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     config.session_id = connect.session_id;
     connect.device_id = reply.device.device_id;
+    if (identity_bound) {
+      connect.pub_key = identity_public_key;
+    }
     nycdesk::protocol::SignalingConnectReply connect_reply{};
     if (!nycdesk::IsOk(client.Connect(connect, &connect_reply))) {
-      std::fprintf(stderr, "client: signaling.connect 失败（code=%s），继续直连\n",
-                   client.last_error().code.c_str());
+      // 设计稿 §4：TOFU 不匹配一律拒绝，**不静默重置**。服务端把原因放在文案里的
+      // IDENTITY_CHANGED 标记上（错误码表冻结在 rev 8），这里据此给出可执行的处理办法：
+      // 让用户重新配对拿新码，而不是重试——重试只会一直失败。
+      const bool identity_changed =
+          identity_bound && client.last_error().code == "AUTH_FAILED" &&
+          client.last_error().message.find("IDENTITY_CHANGED") != std::string::npos;
+      if (identity_changed) {
+        std::fprintf(stderr,
+                     "client: 设备身份已变更（IDENTITY_CHANGED），本次会话被拒。\n"
+                     "client: 处理办法：让被控端重新启动以取得新的 6 位配对码，再用 --code 重新配对；"
+                     "本机身份未改动，不需要清空任何文件。\n");
+        std::printf("identity_changed server_fingerprint_unverified=true\n");
+      } else {
+        std::fprintf(stderr, "client: signaling.connect 失败（code=%s），继续直连\n",
+                     client.last_error().code.c_str());
+      }
     } else {
       std::printf("signaling_connect session=%s\n", connect_reply.session_id.c_str());
       std::fflush(stdout);

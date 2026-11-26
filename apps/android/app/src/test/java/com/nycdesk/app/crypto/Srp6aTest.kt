@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigInteger
+import java.security.MessageDigest
 
 /** RFC 5054 附录 B 已知答案测试（KAT），向量逐字取自 tests/hil/srp/rfc5054-reference.txt。 */
 class Srp6aTest {
@@ -138,5 +139,41 @@ class Srp6aTest {
         val resp = Json.parse(srp.encodeAuthResponse(m1, nonce, Srp6a.DEVICE_ID)) as Map<*, *>
         assertArrayEquals(m1, Base64.decode(resp.str("proof")!!))
         assertArrayEquals(nonce, Base64.decode(resp.str("srp_nonce")!!))
+    }
+
+    // ---- 设备身份（P2.1）：不依赖 AndroidKeyStore 的部分在这里验 ----
+    // Keystore 本身要真机（androidTest），但"指纹怎么算、device_id 怎么派生、
+    // 身份缺席时带不带公钥"全是纯逻辑，放这里才能在 JVM 上每轮都跑。
+
+    @Test
+    fun fingerprint_isSha256HexOfSpki() {
+        // 固定输入 → 固定输出：指纹一旦漂移，服务端 TOFU 会认为"同一台设备换了身份"。
+        val spki = "nycdesk-spki-fixture".toByteArray(Charsets.UTF_8)
+        val expected = MessageDigest.getInstance("SHA-256").digest(spki)
+        val hex = DeviceIdentity.fingerprintOf(spki)
+        assertEquals(expected.size * 2, hex.length)
+        assertEquals(expected.joinToString("") { "%02x".format(it) }, hex)
+        assertTrue(hex.all { it in "0123456789abcdef" })
+    }
+
+    @Test
+    fun deviceIdAndShortFingerprintUseFirst8Bytes() {
+        val spki = "fixture-2".toByteArray(Charsets.UTF_8)
+        val identity = DeviceIdentity(spki, DeviceIdentity.fingerprintOf(spki), hardwareBacked = false)
+        assertEquals(64, identity.fingerprintHex.length)
+        // 日志口径：只打前 8 字节 = 16 个 hex 字符。与 Windows 侧 ShortFingerprint 一致。
+        assertEquals(identity.fingerprintHex.take(16), identity.shortFingerprint)
+        assertEquals("nycdesk-viewer-" + identity.fingerprintHex.take(16), identity.deviceId)
+    }
+
+    @Test
+    fun absentIdentitySendsNoPublicKey() {
+        // 降级成"没有身份"，不是降级成"假装有身份"：这两个断言的差别就是设计稿 §5 的全部内容。
+        val absent: IdentityState = IdentityState.Absent("Keystore 不可用")
+        assertEquals(null, absent.publicKeyOrNull)
+
+        val spki = byteArrayOf(0x30, 0x59, 0x02)
+        val ready: IdentityState = IdentityState.Ready(DeviceIdentity(spki, "ab", true))
+        assertArrayEquals(spki, ready.publicKeyOrNull)
     }
 }

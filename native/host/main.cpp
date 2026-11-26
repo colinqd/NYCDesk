@@ -41,6 +41,12 @@
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/net.hpp"
 
+#if defined(_WIN32)
+// 设备身份密钥对（CNG ECDSA P-256 + DPAPI）只在 Windows 平台层实现；
+// 非 Windows 分支没有这层，走「身份未就位」的老路径。
+#include "device_identity.hpp"
+#endif
+
 namespace {
 
 constexpr const char* kSignalingHelp =
@@ -89,6 +95,8 @@ void PrintUsage() {
       "  --advertise <addr>     登记到信令服务的候选地址（默认自动探测 LAN IPv4；显式给 127.0.0.1 即回环自测）\n"
       "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
+      "  --identity-dir <dir>   设备身份密钥目录（默认 %%LOCALAPPDATA%%/NYCDesk/identity）\n"
+      "  --print-identity       只打印本机设备身份（不连信令、不监听）后退出\n"
       "  --help                 显示本帮助\n");
 }
 
@@ -191,6 +199,8 @@ int main(int argc, char** argv) {
   char signaling_host[64] = {0};
   std::uint16_t signaling_port = 0;
   std::string tls_pin;
+  std::string identity_dir;
+  bool print_identity = false;
   char advertise_addr[64] = {0};
   for (int index = 1; index < argc; ++index) {
     const char* flag = argv[index];
@@ -300,12 +310,50 @@ int main(int argc, char** argv) {
       tls_pin = argv[++index];
       continue;
     }
+    if (is("--identity-dir") && has_value) {
+      identity_dir = argv[++index];
+      // 空值必须报错：LoadOrCreateDeviceIdentity("") 的语义是"用默认目录"，
+      // 若把空串当默认放过去，一个拼错的脚本会悄悄换到另一把身份上（实测撞到过：
+      // cygpath 对不可解析的路径返回空串，于是 host 用了 %LOCALAPPDATA% 的默认身份）。
+      if (identity_dir.empty()) {
+        std::fprintf(stderr, "--identity-dir 需要非空目录\n");
+        return 2;
+      }
+      continue;
+    }
+    if (is("--print-identity")) {
+      print_identity = true;
+      continue;
+    }
     if (is("--advertise") && has_value) {
       std::snprintf(advertise_addr, sizeof(advertise_addr), "%s", argv[++index]);
       continue;
     }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);
     return 2;
+  }
+
+  // 诊断入口：只回答"这台机器的设备身份是什么"，不碰信令、不监听。
+  // 为什么需要它：身份是否就位决定了 register 带的是真公钥还是占位串，而这条结论
+  // 现在只有连上信令服务后才打得出来——排障与自动化断言都要先起一个服务器，太重。
+  if (print_identity) {
+#if defined(_WIN32)
+    const nycdesk::platform::IdentityResult identity =
+        nycdesk::platform::LoadOrCreateDeviceIdentity(identity_dir);
+    if (identity.status == nycdesk::platform::IdentityStatus::kNotReady) {
+      std::printf("identity=absent reason=%s\n", identity.error.c_str());
+      return 1;
+    }
+    std::printf("identity=ready fingerprint=%s device_id=%s\n",
+                nycdesk::platform::ShortFingerprint(identity.identity.fingerprint_sha256_hex).c_str(),
+                nycdesk::platform::DeviceIdFromFingerprint("nycdesk-host",
+                                                           identity.identity.fingerprint_sha256_hex)
+                    .c_str());
+    return 0;
+#else
+    std::printf("identity=absent reason=%s\n", "当前平台没有设备身份实现");
+    return 1;
+#endif
   }
 
   // 走信令时把「监听地址」与「对外公布地址」分开决策。纯逻辑在 lan_address.hpp
@@ -412,16 +460,70 @@ int main(int argc, char** argv) {
       return 1;
     }
 
+    // 设备身份（P2.1）：第一次运行时生成 CNG ECDSA P-256 密钥对，私钥用 DPAPI
+    // **当前用户作用域** 加密落盘，之后每次运行解出同一把公钥。公钥的线上格式是 DER X.509
+    // SubjectPublicKeyInfo —— 与 Android Keystore 的 publicKey.encoded 同一口径，
+    // 服务端 TOFU 逐字节比对的就是这串字节。
+    //
+    // 拿不到身份时**如实说**（stderr + 结构化事件），并回退到既有占位串：那把字符串不是身份，
+    // 只是让 schema 里 required 的字段仍有值；服务端的 TOFU 对固定字符串没有任何约束力，
+    // 所以这条路径必须留下「身份未就位」的证据，不能静默。
+    std::string identity_fingerprint;
+    std::string identity_error;
+    std::vector<std::uint8_t> identity_public_key;
+#if defined(_WIN32)
+    {
+      const nycdesk::platform::IdentityResult identity =
+          nycdesk::platform::LoadOrCreateDeviceIdentity(identity_dir);
+      if (identity.status == nycdesk::platform::IdentityStatus::kNotReady) {
+        identity_error = identity.error;
+      } else {
+        identity_public_key = identity.identity.public_key_spki;
+        identity_fingerprint = identity.identity.fingerprint_sha256_hex;
+      }
+    }
+#else
+    identity_error = "当前平台没有设备身份实现";
+#endif
+    {
+      nycdesk::log::Event identity_event("device.identity");
+      identity_event.Role("host");
+      if (!identity_public_key.empty()) {
+        // 只打指纹前 8 字节：完整指纹与公钥都不是机密，但日志里没有它们的用途。
+        identity_event.Text("status", "ready").Text(
+            "fingerprint", nycdesk::platform::ShortFingerprint(identity_fingerprint));
+        std::printf("identity=ready fingerprint=%s\n",
+                    nycdesk::platform::ShortFingerprint(identity_fingerprint).c_str());
+      } else {
+        identity_event.Text("status", "unavailable").Text("reason", identity_error);
+        // 设计稿 §5：身份不可用时**降级成"没有身份"，绝不降级成"假装有身份"**。
+        // 但 register.pub_key 在 schema 里是 required=true（rev 8），空值过不了生成物的
+        // Validate()——所以这里仍写一个**明确不是密钥**的标记串，并在同一行日志里说清它是什么。
+        // 服务端只会把它当作"该设备没有可用公钥"：host 永不 connect，而主控端在身份不可用时
+        // 根本不 register，于是 TOFU 永远不会拿这个标记去做比对（形式主义的那条路被堵住）。
+        std::fprintf(stderr,
+                     "host: 设备身份不可用（%s），本次注册不带真公钥，服务端 TOFU 不绑定身份；"
+                     "排查后重启即可，无需重新配对\n",
+                     identity_error.c_str());
+        std::printf("identity=unavailable\n");
+      }
+      nycdesk::log::EventSink(std::cout).Write(identity_event);
+    }
+
     nycdesk::protocol::SignalingRegister request{};
-    request.device_id =
-        "nycdesk-host-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    // 占位串，**不是设备公钥**：仓库里没有任何设备身份密钥对的生成路径（产品代码里
-    // BCryptGenerateKeyPair / EVP_PKEY_keygen / GenerateKeyPair 零命中），devcert 用的是
-    // 传输层 TLS 证书密钥，不是设备身份。这是全仓库唯一往 pub_key 写值的地方，
-    // 所以 F17「客户端携带 pub_key」卡在这一环：拿字面量顶上等于把 TOFU 降级成固定字符串比对。
-    // 真实密钥落地后替换本行，register / connect 两侧才谈得上一致。
-    const char kPublicKey[] = "nycdesk-dev";
-    request.pub_key.assign(kPublicKey, kPublicKey + sizeof(kPublicKey) - 1);
+    if (!identity_public_key.empty()) {
+      // device_id 由公钥指纹派生（schema 里它的 doc 就是「设备稳定标识」）：跨重启稳定、
+      // 与身份同生共死。丢钥匙＝新设备，不需要再维护第二个持久字段。
+      request.device_id =
+          nycdesk::platform::DeviceIdFromFingerprint("nycdesk-host", identity_fingerprint);
+      request.pub_key = identity_public_key;
+    } else {
+      // 老路径：占位串 + 每次运行随机的 device_id（P2.1 之前的原样行为）。
+      request.device_id = "nycdesk-host-" +
+                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+      const char kPublicKey[] = "nycdesk-dev";
+      request.pub_key.assign(kPublicKey, kPublicKey + sizeof(kPublicKey) - 1);
+    }
     nycdesk::protocol::Candidate candidate{};
     // 候选地址必须是客户端可达的地址。默认监听 127.0.0.1 时若原样登记，手机会连回
     // 自己；address_plan 已优先选 LAN IPv4（显式 --advertise 仍可强制回环自测）。
