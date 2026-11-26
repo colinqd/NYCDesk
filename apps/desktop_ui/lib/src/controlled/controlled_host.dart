@@ -1,0 +1,200 @@
+// 被控端宿主进程：GUI 只负责「起 / 停 / 读信号」，注入能力留在宿主进程里。
+//
+// 为什么不在 FFI 里被控：`nycdesk_ffi.cpp` 的 `echo_only = true` 是刻意的 —— 桌面壳
+// 作为**主控端**运行，绝不能往本机注入。被控走的是另一条显式路径：与 CLI
+// `nycdesk_host.exe` 同一份 host_runner 的独立进程，输入后端只活在那个进程内，
+// 进程结束＝注入能力随之消失。所以「断开」不是把 UI 改个状态，而是真的把它杀掉。
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+/// 宿主 stdout 的一行里本层关心的信号；null 表示这一行与状态机无关。
+class ControlledHostSignal {
+  const ControlledHostSignal({
+    this.port,
+    this.spkiPin,
+    this.srpOk = false,
+    this.appliedInputs,
+    this.sessionDone = false,
+  });
+
+  final int? port;
+  final String? spkiPin;
+  final bool srpOk;
+  final int? appliedInputs;
+  final bool sessionDone;
+}
+
+/// 解析被控宿主的 stdout 行。
+///
+/// 宿主的人类可读行（`port=` / `session_tls=` / `srp_ok` / `input_stats`）与结构化行
+/// （`log::Event` 的单行 JSON）是两种格式，这里都读：前者是协议化的启动横幅，
+/// 后者是 `session.done` 的机器接口。解析失败返回 null，绝不猜。
+ControlledHostSignal? parseControlledHostLine(String line) {
+  final String text = line.trim();
+  if (text.isEmpty) {
+    return null;
+  }
+  if (text.startsWith('port=')) {
+    return ControlledHostSignal(port: int.tryParse(text.substring(5).trim()));
+  }
+  if (text.startsWith('session_tls=on ')) {
+    final String? pin = _valueOf(text, 'spki_pin');
+    return pin == null ? null : ControlledHostSignal(spkiPin: pin);
+  }
+  if (text.startsWith('srp_ok ')) {
+    return const ControlledHostSignal(srpOk: true);
+  }
+  if (text.startsWith('input_stats ')) {
+    final String? applied = _valueOf(text, 'applied');
+    return applied == null
+        ? null
+        : ControlledHostSignal(appliedInputs: int.tryParse(applied));
+  }
+  if (text.startsWith('{')) {
+    try {
+      final Object? decoded = jsonDecode(text);
+      if (decoded is Map<String, Object?> && decoded['event'] == 'session.done') {
+        return const ControlledHostSignal(sessionDone: true);
+      }
+    } on FormatException {
+      return null;
+    }
+  }
+  return null;
+}
+
+String? _valueOf(String line, String key) {
+  final int at = line.indexOf('$key=');
+  if (at < 0) {
+    return null;
+  }
+  final int start = at + key.length + 1;
+  final int end = line.indexOf(' ', start);
+  final String value = end < 0 ? line.substring(start) : line.substring(start, end);
+  return value.isEmpty ? null : value;
+}
+
+/// 被控宿主进程的最小面：起、读输出、退出码、杀。
+abstract class ControlledHostProcess {
+  Stream<String> get stdoutLines;
+  Stream<String> get stderrLines;
+  Future<int> get exitCode;
+
+  /// 立刻终止（Windows 上是 TerminateProcess，不等对端断开）。
+  void kill();
+}
+
+abstract class ControlledHostLauncher {
+  /// 启动一个**只在本次授权内有效**的宿主；pairCode 是本地用户看到、口头转给主控端的 6 位码。
+  Future<ControlledHostProcess> start({required String pairCode});
+}
+
+/// 找不到宿主可执行文件：把找过的路径原样交给调用方，不做「假装能起」。
+class ControlledHostExecutableMissing implements Exception {
+  const ControlledHostExecutableMissing(this.candidates);
+
+  final List<String> candidates;
+
+  @override
+  String toString() => '找不到被控宿主程序（找过：${candidates.join('、')}）';
+}
+
+/// 宿主可执行文件的候选路径，按优先级排列。
+///
+/// 三层来源：显式环境变量（开发/验收用）→ 与本 App 同目录（安装包平铺）→
+/// 上一级目录（portable 包里 GUI 在 `desktop/`、CLI 在包根）。
+List<String> controlledHostCandidates({
+  required String appDirectory,
+  Map<String, String>? environment,
+}) {
+  const String exe = 'nycdesk_host.exe';
+  final List<String> candidates = <String>[];
+  final String? override = (environment ?? const <String, String>{})['NYCDESK_HOST_EXE'];
+  if (override != null && override.trim().isNotEmpty) {
+    candidates.add(override.trim());
+  }
+  final Directory app = Directory(appDirectory);
+  candidates.add('${app.path}${Platform.pathSeparator}$exe');
+  candidates.add('${app.parent.path}${Platform.pathSeparator}$exe');
+  return candidates;
+}
+
+String? resolveControlledHostExecutable({
+  required String appDirectory,
+  Map<String, String>? environment,
+  bool Function(String path)? exists,
+}) {
+  final bool Function(String) present = exists ?? (String path) => File(path).existsSync();
+  for (final String candidate in controlledHostCandidates(
+      appDirectory: appDirectory, environment: environment)) {
+    if (present(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/// 真实启动器：起 `nycdesk_host.exe`，读它的 stdout/stderr。
+class ProcessControlledHostLauncher implements ControlledHostLauncher {
+  ProcessControlledHostLauncher({
+    this.appDirectory,
+    Map<String, String>? environment,
+  }) : environment = environment ?? Platform.environment;
+
+  /// null = 用 `Platform.resolvedExecutable` 所在目录。
+  final String? appDirectory;
+  final Map<String, String> environment;
+
+  @override
+  Future<ControlledHostProcess> start({required String pairCode}) async {
+    final String appDir = appDirectory ??
+        File(Platform.resolvedExecutable).parent.path;
+    final String? exe = resolveControlledHostExecutable(
+      appDirectory: appDir,
+      environment: environment,
+    );
+    if (exe == null) {
+      throw ControlledHostExecutableMissing(controlledHostCandidates(
+        appDirectory: appDir,
+        environment: environment,
+      ));
+    }
+    final Process process = await Process.start(exe, <String>[
+      // 只在被控期间监听，而且只在这一段时间里绑定全部网卡：局域网里的主控端才连得进来。
+      '--listen', '0.0.0.0:0',
+      '--print-port',
+      // 视频是被控的默认体验；捕获失败只降级，不影响注入（host_state 会报 degraded）。
+      '--video',
+      // 配对码由本机用户看到、转给对方：没有码就握不上手，注入路径不会启动。
+      '--require-code', pairCode,
+    ]);
+    return _DartHostProcess(process);
+  }
+}
+
+class _DartHostProcess implements ControlledHostProcess {
+  _DartHostProcess(this._process);
+
+  final Process _process;
+  late final Stream<String> _stdout =
+      _process.stdout.transform(utf8.decoder).transform(const LineSplitter());
+  late final Stream<String> _stderr =
+      _process.stderr.transform(utf8.decoder).transform(const LineSplitter());
+
+  @override
+  Stream<String> get stdoutLines => _stdout;
+
+  @override
+  Stream<String> get stderrLines => _stderr;
+
+  @override
+  Future<int> get exitCode => _process.exitCode;
+
+  @override
+  void kill() {
+    // SIGTERM 在 Windows 上等同于 TerminateProcess：阻断中的 Accept 不会挡路。
+    _process.kill();
+  }
+}

@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import '../../native/cursor_clip.dart';
 import '../../native/ffi_error_map.dart';
 import '../../protocol/gen/errors_gen.dart';
+import '../controlled/controlled_page.dart';
+import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
 import '../trust/desktop_trust.dart';
 import '../trust/manifest_trust.dart';
@@ -28,6 +30,7 @@ class PairingPage extends StatefulWidget {
     this.cursorClip = const MethodChannelCursorClip(),
     this.endpointStore,
     this.trust,
+    this.controlled,
   });
 
   final PairingGateway gateway;
@@ -48,6 +51,9 @@ class PairingPage extends StatefulWidget {
   ///
   /// 有它的时候**身份只从它来**：端点配置层不再自带 pin，也没有编译进来的兜底值。
   final DesktopTrust? trust;
+
+  /// 被控状态机；null = 本页不显示被控入口（widget 测试与旧调用点的默认行为）。
+  final ControlledSessionController? controlled;
 
   @override
   State<PairingPage> createState() => _PairingPageState();
@@ -266,7 +272,33 @@ class _PairingPageState extends State<PairingPage> {
   Widget _buildForm(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('NYCDesk · 连接与配对')),
+      appBar: AppBar(
+        title: const Text('NYCDesk · 连接与配对'),
+        actions: <Widget>[
+          if (widget.controlled != null)
+            // 被控入口只有这一个：点开是被控页，授权动作发生在那一页上。
+            ListenableBuilder(
+              listenable: widget.controlled!,
+              builder: (BuildContext context, Widget? _) {
+                final bool active = widget.controlled!.isListening;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: TextButton.icon(
+                    key: const Key('controlledEntryButton'),
+                    icon: Icon(active ? Icons.warning_amber_rounded : Icons.shield_outlined,
+                        color: active ? const Color(0xFFFF8A80) : null),
+                    label: Text(active ? '正在被控' : '被控端'),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ControlledPage(controller: widget.controlled!),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
       body: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
