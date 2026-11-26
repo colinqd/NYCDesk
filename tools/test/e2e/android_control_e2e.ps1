@@ -56,7 +56,9 @@ if (-not (Test-Path $TargetExe)) {
     $targetDir = Join-Path $RepoRoot "build/win_media/.e2e"
     New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
     Write-Host "构建受控目标窗口 → $TargetExe"
-    & g++ -O2 -o $TargetExe (Join-Path $PSScriptRoot "win32_target.cpp") -lgdi32 -luser32 -static
+    # -limm32：win32_target 用 ImmAssociateContext/ImmDisableIME 关 IME；
+    # MinGW（WinLibs UCRT 16.x）不会经 user32 传递依赖带进 imm32，缺它就链接失败。
+    & g++ -O2 -o $TargetExe (Join-Path $PSScriptRoot "win32_target.cpp") -lgdi32 -luser32 -limm32 -static
     if (-not (Test-Path $TargetExe)) { Write-Error "目标窗口构建失败（需要 MinGW g++ 在 PATH）"; exit 2 }
 }
 foreach ($path in @($HostExe, $TargetExe, $Apk)) {

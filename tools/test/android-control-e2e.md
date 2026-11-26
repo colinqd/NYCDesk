@@ -6,6 +6,10 @@
 是受控目标窗口写出的状态文件 + host 的 `input_rx` 日志。整套流程由
 `tools/test/e2e/android_control_e2e.ps1` 驱动，一次跑完输出 PASS/FAIL 表并落盘证据。
 
+> 同机（W↔W，不需要手机）的落点验收是另一条命令：`tools/test/e2e/w_w_input_e2e.ps1`
+> （受控目标窗口 + `native/client --input-script`，判据同样是目标窗口状态，不是回显）。
+> 两者都不进 `tools/ci/runall.py`：它们需要交互式桌面，是验收命令而不是单元测试。
+
 > 历史：`NYCD-16` 验证过的输入链路用的是 `--echo-input --echo-only`（host 只回显、**不注入**）。
 > `echo-only` 路径不经过注入后端，所以「点了有反应」这件事从来没有被证明过。本轮的结论直接来自
 > 不带 `--echo-only` 的 host。
