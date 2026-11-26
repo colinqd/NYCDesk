@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,6 +17,23 @@ import 'key_repeat.dart';
 import 'letterbox_fit.dart';
 import 'mouse_lock.dart';
 import 'scan_code_map.dart';
+
+/// 文本通道 BUSY 重试的**次数上限**（不含首次发送）。
+///
+/// 为什么必须有上限：`retryPending()` 由帧回调驱动，而帧回调每帧都会来。
+/// 队列一直满（远端卡死/通道坏了）时无限重试就是每帧一次 FFI 调用 + 一次
+/// `setState`，界面会被自己拖死。上限到了就停手并打日志——用户至少能从日志
+/// 看出「这段字没送到」，而不是对着一个卡住的窗口猜。
+const int kImeRetryMaxAttempts = 5;
+
+/// 重试的退避起点：第 n 次重试等 `kImeRetryFirstBackoff * 2^(n-1)`，封顶 [kImeRetryMaxBackoff]。
+///
+/// 为什么不在下一帧立刻重试：BUSY 是「队列满」，填满它的是一次注入洪峰，
+/// 一帧之内不会排空；隔一帧重试只会把同一个 BUSY 再拿一遍。
+const Duration kImeRetryFirstBackoff = Duration(milliseconds: 16);
+
+/// 单次退避的上限。
+const Duration kImeRetryMaxBackoff = Duration(milliseconds: 256);
 
 /// 会话只读展示壳：无会话状态机。
 ///
@@ -101,6 +119,25 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 所以锁定期间必须自己按固定节奏确认应用仍在前台。
   Timer? _focusWatchdog;
 
+  /// IME 落点的 State 句柄：BUSY 重试必须由页面排程（见 [_armImeRetry]）。
+  final GlobalKey<ImeTextForwarderState> _imeKey =
+      GlobalKey<ImeTextForwarderState>();
+
+  /// 输入法组合状态：由 [ImeTextForwarder] 写，[KeyboardForwarder] 读。
+  ///
+  /// 组合期间键盘归输入法，物理按键一个都不能往远端发——否则远端先收到一串
+  /// 拼音（`nihao`），再收到选中的汉字，用户看到的是垃圾。
+  final ValueNotifier<bool> _imeComposing = ValueNotifier<bool>(false);
+
+  /// 待发文本的重试定时器（一次一拍，重试节奏见 [_armImeRetry]）。
+  Timer? _imeRetryTimer;
+
+  /// 已用掉的 BUSY 重试次数（本段待发内容）。
+  int _imeRetryAttempts = 0;
+
+  /// 下一次重试是否已排到帧回调（定时器只负责造一帧，真正重试在帧回调里）。
+  bool _imeRetryArmed = false;
+
   @override
   void initState() {
     super.initState();
@@ -137,10 +174,82 @@ class _SessionShellPageState extends State<SessionShellPage>
     WidgetsBinding.instance.removeObserver(this);
     _focusWatchdog?.cancel();
     _focusWatchdog = null;
+    _imeRetryTimer?.cancel();
+    _imeRetryTimer = null;
+    _imeComposing.dispose();
     // 销毁路径也要清：锁定态下页面被销毁（断开/切页）时，夹取会留在进程里。
     _mouseLock?.dispose();
     _mouseLock = null;
     super.dispose();
+  }
+
+  /// 待发文本出现/清空（来自 [ImeTextForwarder]）。
+  void _onImePendingChanged(bool pending) {
+    if (!mounted) {
+      return;
+    }
+    _imeRetryTimer?.cancel();
+    _imeRetryTimer = null;
+    _imeRetryAttempts = 0;
+    if (pending) {
+      _armImeRetry();
+    }
+  }
+
+  /// 排下一次 BUSY 重试：退避到点后造一帧，真正重试在帧回调（[_afterFrame]）里做。
+  void _armImeRetry() {
+    _imeRetryTimer?.cancel();
+    if (!mounted) {
+      return;
+    }
+    if (_imeRetryAttempts >= kImeRetryMaxAttempts) {
+      _giveUpImeRetry();
+      return;
+    }
+    final int ms = math.min(
+      kImeRetryFirstBackoff.inMilliseconds << _imeRetryAttempts,
+      kImeRetryMaxBackoff.inMilliseconds,
+    );
+    _imeRetryTimer = Timer(Duration(milliseconds: ms), () {
+      if (!mounted) {
+        return;
+      }
+      _imeRetryArmed = true;
+      setState(() {});
+    });
+  }
+
+  /// 帧回调：若已排程，重试一次待发文本。
+  void _afterFrame(Duration _) {
+    if (!mounted || !_imeRetryArmed) {
+      return;
+    }
+    _imeRetryArmed = false;
+    final ImeTextForwarderState? ime = _imeKey.currentState;
+    if (ime == null) {
+      return;
+    }
+    _imeRetryAttempts++;
+    if (!ime.retryPending()) {
+      _imeRetryAttempts = 0;
+      return;
+    }
+    if (_imeRetryAttempts >= kImeRetryMaxAttempts) {
+      _giveUpImeRetry();
+      return;
+    }
+    _armImeRetry();
+  }
+
+  /// 停手并留一条日志：静默停手等于「用户以为发出去了」。
+  void _giveUpImeRetry() {
+    _imeRetryTimer?.cancel();
+    _imeRetryTimer = null;
+    final int lost = _imeKey.currentState?.pendingText?.length ?? 0;
+    debugPrint(
+      '[nycdesk] session.text 连续 $_imeRetryAttempts 次未送达（BUSY），'
+      '已停止重试；未送达字符数=$lost',
+    );
   }
 
   /// 建锁定状态机，并把三条「无条件清除」路径接上：应用失焦、前台看门狗、dispose。
@@ -252,14 +361,9 @@ class _SessionShellPageState extends State<SessionShellPage>
         session.sessionRunning &&
         widget.onInput != null;
     final bool textEnabled = inputEnabled && widget.onText != null;
-    // IME 通道包在最外层：输入法落点需要与窗口同一坐标空间，且不应被
-    // 输入板的布局影响（1x1 探测框若放进 Column 会挤出一行空白）。
-    final Widget body = KeyboardForwarder(
-      enabled: inputEnabled,
-      onInput: widget.onInput,
-      modifiers: _modifiers,
-      onEscape: _onEscape,
-      child: Center(
+    // 页面内容本体：视频区 + 输入板 + 统计卡。1×1 的 IME 探测框不在这一支里
+    // （放进 Column 会挤出一行空白），它在 [ImeTextForwarder] 自己的 Stack 里。
+    final Widget content = Center(
           child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: ConstrainedBox(
@@ -350,24 +454,39 @@ class _SessionShellPageState extends State<SessionShellPage>
             ),
           ),
         ),
-      ),
-    );
-    if (!textEnabled) {
-      // 没有文本通道时不做无意义的包裹（也不显示那个 1px 探测框）。
-      return Scaffold(
-        key: const Key('sessionShellPage'),
-        appBar: AppBar(title: const Text('NYCDesk · 会话')),
-        body: body,
       );
+    // 焦点归属：IME 落点必须挂在转发器的焦点节点**子树内**。
+    //
+    // 之前两者是兄弟节点（IME 的 Stack 包着转发器），各自持有一个 FocusNode：
+    // 转发器的 `autofocus` 一挂载就抢走焦点，1×1 TextField 永远拿不到，输入法
+    // 组合随之断掉。现在只有一个焦点持有者（落点），物理按键从它冒泡到转发器的
+    // `onKeyEvent`，两条通道共用一个节点，不存在「谁抢谁」。
+    final Widget body = KeyboardForwarder(
+      enabled: inputEnabled,
+      takeFocus: !textEnabled,
+      onInput: widget.onInput,
+      modifiers: _modifiers,
+      onEscape: _onEscape,
+      imeComposing: textEnabled ? _imeComposing : null,
+      child: textEnabled
+          ? ImeTextForwarder(
+              key: _imeKey,
+              enabled: textEnabled,
+              onText: widget.onText!,
+              onPendingChanged: _onImePendingChanged,
+              composing: _imeComposing,
+              child: content,
+            )
+          : content,
+    );
+    if (textEnabled) {
+      // 重试必须落在帧回调里：由页面排程、可随会话销毁取消，不用自己养定时器。
+      WidgetsBinding.instance.addPostFrameCallback(_afterFrame);
     }
     return Scaffold(
       key: const Key('sessionShellPage'),
       appBar: AppBar(title: const Text('NYCDesk · 会话')),
-      body: ImeTextForwarder(
-        enabled: textEnabled,
-        onText: widget.onText!,
-        child: body,
-      ),
+      body: body,
     );
   }
 
@@ -476,6 +595,8 @@ class KeyboardForwarder extends StatefulWidget {
     this.onInput,
     this.modifiers,
     this.onEscape,
+    this.takeFocus = true,
+    this.imeComposing,
   });
 
   final bool enabled;
@@ -488,6 +609,20 @@ class KeyboardForwarder extends StatefulWidget {
   /// Esc 的第一处消费者（鼠标锁定用它退出锁定）。返回 true = 已消费，
   /// 这一条 Esc 不再转发给远端；false/null = 照常转发。
   final bool Function()? onEscape;
+
+  /// 是否由本 widget 的焦点节点**占住**焦点（autofocus + 重连重取）。
+  ///
+  /// 文本通道打开时必须是 false：输入法落点（`ImeTextForwarder` 的 1×1 TextField）
+  /// 才是焦点持有者，它在本 widget 的子树里，按键从它冒泡上来照样能转发。
+  /// 两个节点同时抢焦点时，IME 组合会被抢断——这正是本参数存在的唯一理由。
+  final bool takeFocus;
+
+  /// 本地输入法是否正在组合；true 时除抬起以外的按键一律不转发。
+  ///
+  /// 组合期间键盘归输入法（拼音串、候选选择全靠它），转发出去远端就会先收到
+  /// 一串 `nihao`。抬起放行是为了不让远端卡键：组合前按下的键，组合后松开时
+  /// 那一条 KeyUp 仍要送到。
+  final ValueListenable<bool>? imeComposing;
 
   @override
   State<KeyboardForwarder> createState() => _KeyboardForwarderState();
@@ -530,7 +665,7 @@ class _KeyboardForwarderState extends State<KeyboardForwarder>
     }
     // R-06：autofocus 只在首次挂载生效，连接由 false→true 时必须显式重取焦点，
     // 否则用户不点一下页面就永远打不了字（键盘事件全被丢掉）。
-    if (!oldWidget.enabled && widget.enabled) {
+    if (!oldWidget.enabled && widget.enabled && widget.takeFocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && widget.enabled) {
           _focusNode.requestFocus();
@@ -616,6 +751,12 @@ class _KeyboardForwarderState extends State<KeyboardForwarder>
       return KeyEventResult.ignored;
     }
 
+    // 本地输入法组合中：键盘归输入法，按键一条都不往远端发（R-07）。
+    // 抬起例外——组合前按下的键总得能松开，否则远端卡键。
+    if (event is! KeyUpEvent && (widget.imeComposing?.value ?? false)) {
+      return KeyEventResult.ignored;
+    }
+
     final int? scanCode = scanCodeFor(event.physicalKey);
     if (scanCode == null) {
       // 未收录的键不猜（猜错会往远端注入一个无关的键，比不响应更糟）。
@@ -697,7 +838,7 @@ class _KeyboardForwarderState extends State<KeyboardForwarder>
   Widget build(BuildContext context) {
     return Focus(
       focusNode: _focusNode,
-      autofocus: widget.enabled,
+      autofocus: widget.takeFocus && widget.enabled,
       onKeyEvent: _onKey,
       child: widget.child,
     );

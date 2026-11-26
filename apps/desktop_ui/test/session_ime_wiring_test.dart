@@ -1,0 +1,269 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
+import 'package:nycdesk_desktop_ui/native/ffi.dart' show nycdeskErrBusy;
+import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
+import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
+
+/// 会话页上两条输入通道的接线：IME 落点的焦点归属、物理按键透传、R-07 边界，
+/// 以及 `session.text` 返回 BUSY 时的重试驱动。
+///
+/// 为什么这些只能在页面层测：两处缺陷的成因都在**装配**——`ImeTextForwarder`
+/// 自身逻辑完整，但页面上没人给它焦点、也没人驱动 `retryPending()`。
+/// 单测那个 widget 是测不出「没人调用」的。
+///
+/// 为什么输入法一律走**平台文本通道**（`tester.testTextInput`）而不是直接调
+/// `TextField.onChanged`：真实链路是 IME → 平台 → `EditableText` → `onChanged`，
+/// 直接调回调会把「平台文本到底会不会交给 onChanged」这个假设短路掉，而夹具与
+/// 实现错在同一个假设上时单测会永远绿（NYCD-18 的教训）。
+
+SessionSummary wiredSession({bool running = true}) => SessionSummary(
+      host: '127.0.0.1',
+      port: 3389,
+      deviceName: '设备 A',
+      tlsVersion: '已协商',
+      pinStatus: '已校验',
+      nativeBacked: true,
+      textureId: 42,
+      textureRegistered: true,
+      sessionRunning: running,
+    );
+
+/// 挂载会话页（文本通道开启），并把 post-frame 里的焦点请求跑到落地。
+Future<void> pumpWiredPage(
+  WidgetTester tester, {
+  required List<DesktopInputEvent> events,
+  required int Function(String text, int replaceLen) onText,
+  bool running = true,
+}) async {
+  tester.view.devicePixelRatio = 1.0;
+  tester.view.physicalSize = const Size(1280, 2000);
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(MaterialApp(
+    home: SessionShellPage(
+      session: wiredSession(running: running),
+      onDisconnect: () {},
+      onInput: (DesktopInputEvent event) {
+        events.add(event);
+        return 0;
+      },
+      onText: onText,
+    ),
+  ));
+  await tester.pump();
+  await tester.pump();
+}
+
+TextField imeField(WidgetTester tester) =>
+    tester.widget<TextField>(find.byKey(const Key('sessionImeField')));
+
+/// 平台把一段文本交给落点：`composing` 非空 = 输入法组合中，空 = 选字上屏。
+Future<void> imeUpdate(
+  WidgetTester tester,
+  String text, {
+  bool composing = false,
+}) async {
+  tester.testTextInput.updateEditingValue(TextEditingValue(
+    text: text,
+    selection: TextSelection.collapsed(offset: text.length),
+    composing: composing ? TextRange(start: 0, end: text.length) : TextRange.empty,
+  ));
+  await tester.pump();
+}
+
+void main() {
+  group('焦点归属：IME 落点必须是键盘事件的接收者', () {
+    testWidgets('会话页挂载后 IME 落点拥有焦点', (WidgetTester tester) async {
+      await pumpWiredPage(
+        tester,
+        events: <DesktopInputEvent>[],
+        onText: (String _, int __) => 0,
+      );
+
+      final FocusNode node = imeField(tester).focusNode!;
+      expect(
+        node.hasFocus,
+        isTrue,
+        reason: '输入法落点没有焦点，IME 就不会激活——中文输入整条链路失效',
+      );
+      expect(
+        FocusManager.instance.primaryFocus,
+        same(node),
+        reason: '物理按键与 IME 必须是同一个焦点节点，否则两者会互相抢焦点',
+      );
+    });
+
+    testWidgets('焦点在 IME 落点时物理按键仍走远端键盘通道', (
+      WidgetTester tester,
+    ) async {
+      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+      await pumpWiredPage(
+        tester,
+        events: events,
+        onText: (String _, int __) => 0,
+      );
+
+      events.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await tester.pump();
+
+      expect(
+        events.map((DesktopInputEvent event) => event.scanCode).toList(),
+        <int>[0x1e, 0x1e],
+        reason: '合焦点之后物理按键必须照旧透传（按下+抬起），否则键盘就死了',
+      );
+    });
+
+    testWidgets('断开后重连：IME 落点重新拿到焦点', (WidgetTester tester) async {
+      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+      await pumpWiredPage(
+        tester,
+        events: events,
+        onText: (String _, int __) => 0,
+      );
+
+      // 会话结束：落点不可用，焦点被系统拿走。
+      await pumpWiredPage(
+        tester,
+        events: events,
+        onText: (String _, int __) => 0,
+        running: false,
+      );
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+
+      // 重连：落点必须自己把焦点拿回来，否则用户得先点一下页面才能打字。
+      await pumpWiredPage(
+        tester,
+        events: events,
+        onText: (String _, int __) => 0,
+      );
+      await tester.pump();
+
+      expect(
+        imeField(tester).focusNode!.hasFocus,
+        isTrue,
+        reason: '重连后不重新取焦点，输入法要等用户点一下才工作（R-06 同类问题）',
+      );
+    });
+  });
+
+  group('R-07：本地 IME 与物理按键的边界', () {
+    testWidgets('组合中不转发物理按键（拼音串不能当按键灌到远端）', (
+      WidgetTester tester,
+    ) async {
+      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+      await pumpWiredPage(
+        tester,
+        events: events,
+        onText: (String _, int __) => 0,
+      );
+
+      await imeUpdate(tester, 'nihao', composing: true);
+      events.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyN);
+      await tester.pump();
+
+      expect(
+        events,
+        isEmpty,
+        reason: '组合期间键盘归输入法：转发 n/i/h/a/o 会让远端先打出一串拼音',
+      );
+      // 抬起故意放行（否则组合前按下的键在远端卡住），先把它消化掉。
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyN);
+      await tester.pump();
+
+      // 选字上屏后键盘恢复转发。
+      await imeUpdate(tester, '你好');
+      events.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await tester.pump();
+      expect(events, isNotEmpty, reason: '组合结束后必须恢复转发，否则键盘一直不响应');
+    });
+
+    testWidgets('输入法上屏（没有物理按键参与）照常走文本通道', (
+      WidgetTester tester,
+    ) async {
+      final List<String> sent = <String>[];
+      await pumpWiredPage(
+        tester,
+        events: <DesktopInputEvent>[],
+        onText: (String text, int _) {
+          sent.add(text);
+          return 0;
+        },
+      );
+
+      await imeUpdate(tester, 'nihao', composing: true);
+      await imeUpdate(tester, '你好');
+
+      expect(sent, <String>['你好'], reason: '组合串不上屏，选中的字必须送达');
+    });
+  });
+
+  group('BUSY 重试：页面帧回调驱动，且有退避上限', () {
+    testWidgets('session.text 返回 BUSY 时页面自己重试，重试次数有上限', (
+      WidgetTester tester,
+    ) async {
+      int calls = 0;
+      await pumpWiredPage(
+        tester,
+        events: <DesktopInputEvent>[],
+        onText: (String _, int __) {
+          calls++;
+          return nycdeskErrBusy;
+        },
+      );
+
+      await imeUpdate(tester, '你好');
+      expect(calls, 1, reason: '上屏那一次是正常发送（失败）');
+
+      // 页面自己驱动重试：不给任何新的输入，只让帧与定时器跑。
+      for (int i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(
+        calls,
+        1 + kImeRetryMaxAttempts,
+        reason: 'BUSY 必须重试（丢一次就是永久缺字），但次数要有上限',
+      );
+
+      // 再等更久：必须停手，不能变成每帧死循环。
+      for (int i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 200));
+      }
+      expect(
+        calls,
+        1 + kImeRetryMaxAttempts,
+        reason: '退避上限到了必须停手并打日志，不许无限重试',
+      );
+    });
+
+    testWidgets('重试成功后停手，不再多发', (WidgetTester tester) async {
+      int calls = 0;
+      await pumpWiredPage(
+        tester,
+        events: <DesktopInputEvent>[],
+        onText: (String _, int __) {
+          calls++;
+          // 头两次 BUSY，第三次成功。
+          return calls <= 2 ? nycdeskErrBusy : 0;
+        },
+      );
+
+      await imeUpdate(tester, '你好');
+      expect(calls, 1);
+
+      for (int i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(calls, 3, reason: '成功之后必须停止重试（多发的每一条都是重复字符）');
+
+      for (int i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 200));
+      }
+      expect(calls, 3);
+    });
+  });
+}
