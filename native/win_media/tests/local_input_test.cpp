@@ -9,7 +9,8 @@
 //      为什么允许跳过的：受管/沙箱会话里 `RegisterRawInputDevices` 会成功但**收不到任何
 //      WM_INPUT**（本机实测：WM_CREATE/WM_SIZE 都有、就是没有 msg=255）。这属于环境能力，
 //      不是代码缺陷；一旦收到**部分**事件就立即判失败（说明映射有错，而不是环境没有投递）。
-//      跳过时打印 `REAL_RAW_INPUT=SKIPPED`，证据 README 会如实记录，不算通过。
+//      跳过时打印 `REAL_RAW_INPUT=SKIPPED`，且整个二进制以 77 退出（ctest 记 Skipped）；
+//      打印了 SKIP 却 exit 0 等于把没验过的东西算成通过，这条口径与本文件第 0 步一致。
 //
 // 注入能力本身也要先探测（第 0 步）：锁屏 / Session 0 / 服务会话 / 受管桌面下，SendInput
 // 整批返回 0（本机实测 GetLastError=5 EACCES，同一二进制换个会话就好）。这是会话属性，
@@ -363,6 +364,9 @@ int main() {
   if (!can_inject) {
     std::printf("  含义：%s\n", ExplainInjectionError(injection.last_error));
   }
+  // 第 4 层是否真的验证到「注入 → Raw Input 回收」。注入被收下却一条 WM_INPUT 都没回来，
+  // 同样等于这一层没验过；它和探测失败一样只影响退出码，不影响前面几层的断言。
+  bool raw_input_delivered = false;
 
   // 1) 绝对轴归一化（纯函数）：越界夹紧、满量程映射到 10000。
   std::printf("absolute: %u %u %u %u %u\n", NormalizeAbsoluteAxisForTest(-5), NormalizeAbsoluteAxisForTest(0),
@@ -414,7 +418,7 @@ int main() {
   delete source;
 
   // 4) 真实投递层（尽力而为）：SendInput → 系统 Raw Input → 采集器。
-  //    收到部分事件却不是期望集合 = 映射错误，判失败；一个都没收到 = 环境不投递，打印跳过。
+  //    收到部分事件却不是期望集合 = 映射错误，判失败；一个都没收到 = 环境不投递，记跳过（77）。
   //    本会话没有注入权限时整层不执行——探测已在第 0 步给出结论，这里不重复试。
   if (!can_inject) {
     std::printf("REAL_RAW_INPUT=SKIPPED（第 0 步探测已确认本会话无注入权限，未执行投递层）\n");
@@ -444,6 +448,7 @@ int main() {
         // 显式打一行「这一层真的跑了」：只有探测 OK 且四条事件全回收才可能出现。
         // 运维只看这一行就能分清 SKIP（环境没给注入权限）与 OK（断言确实执行过）。
         if (full) {
+          raw_input_delivered = true;
           std::printf("REAL_RAW_INPUT=OK（移动/滚轮/按键四条事件全部经 Raw Input 回收）\n");
         }
         if (!full) {
@@ -493,8 +498,16 @@ int main() {
     // 第 4 层无法验证；1~3、5 层已经全过（失败会先在上面返回 1，不会被这条吃掉）。
     std::fprintf(stderr,
                  "SKIPPED: local_input（能力层 1~3、5 已全部通过；第 4 层真实投递需要输入注入权限，"
-                 "本会话 GetLastError=%lu —— 环境能力缺失，不是用例失败）\n",
-                 injection.last_error);
+                 "本会话 GetLastError=%lu —— %s。环境能力缺失，不是用例失败）\n",
+                 injection.last_error, ExplainInjectionError(injection.last_error));
+    return 77;
+  }
+  if (!raw_input_delivered) {
+    // 注入被系统收下、Raw Input 注册也成功，却一条 WM_INPUT 都没回来：第 4 层同样没验证到，
+    // 记成 passed 会让看汇总的人以为「注入→回收」真的验过了。
+    std::fprintf(stderr,
+                 "SKIPPED: local_input（能力层 1~3、5 已全部通过；第 4 层注入被系统收下但本会话未投递 "
+                 "WM_INPUT —— Raw Input 注册成功、一条 msg=255 都没有。属会话/桌面归属问题，不是映射缺陷）\n");
     return 77;
   }
   std::printf("PASS: local_input\n");
