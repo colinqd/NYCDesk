@@ -12,10 +12,11 @@
 //      跳过时打印 `REAL_RAW_INPUT=SKIPPED`，且整个二进制以 77 退出（ctest 记 Skipped）；
 //      打印了 SKIP 却 exit 0 等于把没验过的东西算成通过，这条口径与本文件第 0 步一致。
 //
-// 注入能力本身也要先探测（第 0 步）：锁屏 / Session 0 / 服务会话 / 受管桌面下，SendInput
-// 整批返回 0（本机实测 GetLastError=5 EACCES，同一二进制换个会话就好）。这是会话属性，
-// 不是映射实现的缺陷，所以探测失败时整个二进制以 77 退出，ctest 记为 **Skipped**——
-// 红的是环境，不该把真正的回归淹没在同一片红里。探测成功则第 4 层一条断言都不放宽。
+// 注入能力本身也要先探测（第 0 步），判据两条：桌面身份（`OpenInputDesktop` 拿到的是不是本线程
+// 所在桌面、前台是不是锁屏进程）＋ 逐类试注入（移动/滚轮/键盘各一条，第 4 层断言的就是这三类）。
+// 锁屏的 LockApp 阶段 `SendInput` 返回成功却没人收，只测一类会漏判；实测 GetLastError=5 的现场
+// 是安全桌面接管输入。这是会话属性，不是映射实现的缺陷，所以探测失败时整个二进制以 77 退出
+// （ctest 记 **Skipped**），不许当通过；探测成功则第 4 层一条断言都不放宽。
 
 #include "win_internal.hpp"
 
@@ -172,29 +173,145 @@ RAWKEYBOARD MakeKeyboard(USHORT make_code, USHORT flags, USHORT vkey) {
 
 // ---- 真实投递层用的 SendInput ----
 
-// ---- 环境能力探测（注入权限，第 4 层的前置条件） ----
-// 注入权限是**会话属性**，不是被测代码的属性：锁屏、Session 0 / 服务、受管桌面，以及
-// 前台窗口完整性级别更高（UIPI）时，SendInput 整批返回 0。产品侧对这件事的判断与这里
-// 必须一致（input_win.cpp:19-21、`WinInput::Send` 里 `sent != count` 即失败）。
-//
-// 探测只发一条**零位移**的相对鼠标移动：它不改光标位置、不进任何窗口，但系统仍要过同一
-// 条注入权限检查。探测在会话开头做一次，结果决定第 4 层跑不跑——不在用例中途重试，
-// 重试到绿等于把偶发环境问题伪装成通过。
-struct InjectionProbe {
-  UINT inserted = 0;
-  DWORD last_error = ERROR_SUCCESS;
+// ---- 会话能力探测（第 4 层的前置条件，两层判据） ----
+// 注入权限是**会话属性**，不是被测代码的属性；判它要两条腿，缺一条就会漏：
+//   ① 桌面身份。锁屏有两段：LockApp 还在 Default 桌面上时 SendInput **返回成功**（本机实测
+//      inserted=1、err=0），事件却没人收；Winlogon 安全桌面接管输入后 SendInput 整批被拒
+//      （err=5 EACCES），连 OpenInputDesktop 都打不开。只看「发一个事件试试」会把第一段当
+//      成可注入——这正是 NYCD-38 在锁屏现场看到 CHECK(injected) 硬失败的原因。
+//   ② 逐类试注入（移动 / 滚轮 / 键盘各一条）。第 4 层断言的是这**三类**事件，探测只要少覆盖
+//      一类，被放行的那些就会把被拒的那类盖住。任一类失败即不可注入，并报出是哪一类。
+// 探测在会话开头做一次，结果决定第 4 层跑不跑——不在用例中途重试，重试到绿等于把偶发环境
+// 问题伪装成通过。
+struct SessionProbe {
+  bool input_desktop_open = false;             // OpenInputDesktop 是否成功
+  DWORD input_desktop_error = ERROR_SUCCESS;   // 失败时的错误码（锁屏/服务会话为 5）
+  std::string input_desktop;                   // 当前输入桌面名（Default / Winlogon …）
+  std::string thread_desktop;                  // 本线程所在桌面名
+  std::string foreground_image;                // 前台窗口的进程映像名（锁屏时 LockApp / LogonUI）
+  bool on_input_desktop = false;               // 线程桌面 == 输入桌面
+  bool lock_screen_foreground = false;         // 前台属于锁屏进程
 };
 
-InjectionProbe ProbeInjection() {
-  INPUT input{};
-  input.type = INPUT_MOUSE;
-  input.mi.dwFlags = MOUSEEVENTF_MOVE;
-  // SendInput 成功时不写 GetLastError：先清零，才能把「这次被拒」和上一条调用的旧错误分开。
+struct InjectionProbe {
+  bool mouse_move = false;
+  bool wheel = false;
+  bool keyboard = false;
+  DWORD mouse_move_error = ERROR_SUCCESS;
+  DWORD wheel_error = ERROR_SUCCESS;
+  DWORD keyboard_error = ERROR_SUCCESS;
+
+  bool ok() const { return mouse_move && wheel && keyboard; }
+};
+
+std::string DesktopName(HDESK desktop) {
+  char name[128] = "";
+  DWORD needed = 0;
+  if (desktop == nullptr || !::GetUserObjectInformationA(desktop, UOI_NAME, name, static_cast<DWORD>(sizeof(name)),
+                                                         &needed)) {
+    return std::string();
+  }
+  return std::string(name);
+}
+
+std::string ProcessImageName(DWORD pid) {
+  HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (process == nullptr) {
+    return std::string();
+  }
+  char path[MAX_PATH] = "";
+  DWORD size = static_cast<DWORD>(sizeof(path));
+  std::string image;
+  if (::QueryFullProcessImageNameA(process, 0, path, &size)) {
+    image = path;
+    const std::size_t slash = image.find_last_of("\\/");
+    if (slash != std::string::npos) {
+      image = image.substr(slash + 1);
+    }
+  }
+  ::CloseHandle(process);
+  return image;
+}
+
+SessionProbe QuerySessionProbe() {
+  SessionProbe session;
+  HDESK input = ::OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+  session.input_desktop_open = input != nullptr;
+  session.input_desktop_error = ::GetLastError();
+  if (input != nullptr) {
+    session.input_desktop = DesktopName(input);
+    ::CloseDesktop(input);
+  }
+  session.thread_desktop = DesktopName(::GetThreadDesktop(::GetCurrentThreadId()));
+  session.on_input_desktop =
+      session.input_desktop_open && !session.input_desktop.empty() && session.input_desktop == session.thread_desktop;
+  if (HWND foreground = ::GetForegroundWindow()) {
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(foreground, &pid);
+    session.foreground_image = ProcessImageName(pid);
+  }
+  // 大小写不敏感：进程名在不同 Windows 版本上大小写不一致（LockApp.exe / LogonUI.exe）。
+  const std::string lower = [](std::string value) {
+    for (char& c : value) {
+      c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
+    }
+    return value;
+  }(session.foreground_image);
+  session.lock_screen_foreground = lower == "lockapp.exe" || lower == "logonui.exe" || lower == "winlogon.exe";
+  return session;
+}
+
+// 单条 SendInput：成功时不写 GetLastError，所以先清零，才能把「这次被拒」和上一条调用的旧错误分开。
+bool SendOne(const INPUT& input, DWORD* error) {
   ::SetLastError(ERROR_SUCCESS);
+  const UINT inserted = ::SendInput(1, const_cast<INPUT*>(&input), static_cast<int>(sizeof(INPUT)));
+  *error = ::GetLastError();
+  return inserted == 1;
+}
+
+InjectionProbe ProbeInjection() {
   InjectionProbe probe;
-  probe.inserted = ::SendInput(1, &input, static_cast<int>(sizeof(INPUT)));
-  probe.last_error = ::GetLastError();
+
+  INPUT move{};
+  move.type = INPUT_MOUSE;
+  move.mi.dwFlags = MOUSEEVENTF_MOVE;  // 零位移：不改光标位置，只走注入权限检查
+  probe.mouse_move = SendOne(move, &probe.mouse_move_error);
+
+  INPUT wheel{};
+  wheel.type = INPUT_MOUSE;
+  wheel.mi.dwFlags = MOUSEEVENTF_WHEEL;
+  wheel.mi.mouseData = 120;  // 与第 4 层的滚轮断言同量
+  probe.wheel = SendOne(wheel, &probe.wheel_error);
+
+  // 键盘用 Left Shift：走的是同一条键盘注入通道，但不产生字符——探测不该往用户前台窗口里打字。
+  INPUT keyboard{};
+  keyboard.type = INPUT_KEYBOARD;
+  keyboard.ki.wScan = 0x2A;
+  keyboard.ki.dwFlags = KEYEVENTF_SCANCODE;
+  DWORD up_error = ERROR_SUCCESS;
+  const bool down = SendOne(keyboard, &probe.keyboard_error);
+  keyboard.ki.dwFlags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP;
+  const bool up = SendOne(keyboard, &up_error);
+  if (down && !up) {
+    probe.keyboard_error = up_error;
+  }
+  probe.keyboard = down && up;
   return probe;
+}
+
+// 被拒的是哪一类（用于让运维一眼看出「锁屏 / 权限 / 某一类事件被单独拦」）。
+const char* RejectedClass(const InjectionProbe& probe) {
+  if (!probe.mouse_move) return "mouse-move";
+  if (!probe.wheel) return "wheel";
+  if (!probe.keyboard) return "keyboard";
+  return "none";
+}
+
+DWORD RejectedClassError(const InjectionProbe& probe) {
+  if (!probe.mouse_move) return probe.mouse_move_error;
+  if (!probe.wheel) return probe.wheel_error;
+  if (!probe.keyboard) return probe.keyboard_error;
+  return ERROR_SUCCESS;
 }
 
 const char* ExplainInjectionError(DWORD error) {
@@ -204,7 +321,7 @@ const char* ExplainInjectionError(DWORD error) {
              "或本线程所在桌面不是当前输入桌面";
     case ERROR_ACCESS_DENIED:
       return "ERROR_ACCESS_DENIED(5)：本会话没有输入注入权限——无交互桌面（Session 0 / 服务会话）、"
-             "锁屏，或运行在受管/隔离桌面上";
+             "锁屏安全桌面，或运行在受管/隔离桌面上";
     default:
       return "SendInput 返回 0：本会话的输入注入被系统拒绝，错误码见上";
   }
@@ -354,15 +471,51 @@ int main() {
   using namespace nycdesk;
   using namespace nycdesk::media;
 
-  // 0) 环境能力探测：先确定本会话有没有注入权限，再决定第 4 层跑不跑。
+  // 0) 会话能力探测：先确定本会话能不能真的把事件投到用户桌面，再决定第 4 层跑不跑。
+  //    判据两条、顺序不能换（理由见 QuerySessionProbe 上方的注释）：先看桌面身份，再逐类试注入。
+  //    锁屏的 LockApp 阶段 SendInput 会返回成功，只靠试注入会把锁屏判成可注入——NYCD-38 就是这么
+  //    撞出 CHECK(injected) 硬失败的。
   //    探测失败只跳**投递层**，1~3、5 层照跑——映射/回放/状态机的回归在任何会话里都会红，
   //    不会被 SKIP 吃掉。探测成功则第 4 层一个字都不放宽。
-  const InjectionProbe injection = ProbeInjection();
-  const bool can_inject = injection.inserted == 1;
-  std::printf("INJECTION_PROBE=%s inserted=%u GetLastError=%lu\n", can_inject ? "OK" : "UNAVAILABLE",
-              injection.inserted, injection.last_error);
-  if (!can_inject) {
-    std::printf("  含义：%s\n", ExplainInjectionError(injection.last_error));
+  const SessionProbe session = QuerySessionProbe();
+  std::printf("SESSION_STATE input_desktop=%s open_err=%lu thread_desktop=%s foreground=%s\n",
+              session.input_desktop_open ? session.input_desktop.c_str() : "<none>", session.input_desktop_error,
+              session.thread_desktop.empty() ? "<none>" : session.thread_desktop.c_str(),
+              session.foreground_image.empty() ? "<none>" : session.foreground_image.c_str());
+
+  std::string skip_reason;  // 非空 = 第 4 层无法验证，且原因是环境能力
+  DWORD skip_error = ERROR_SUCCESS;
+  if (!session.input_desktop_open) {
+    skip_reason = "打不开当前输入桌面（OpenInputDesktop 失败）：锁屏安全桌面 / 服务会话 / 无交互桌面";
+    skip_error = session.input_desktop_error;
+  } else if (!session.on_input_desktop) {
+    skip_reason = "本线程不在当前输入桌面上：注入会落到看不见的桌面，没人收";
+  } else if (session.lock_screen_foreground) {
+    skip_reason = "前台是锁屏进程（" + session.foreground_image + "）：工作站已锁屏，注入虽被收下但没人收";
+  }
+
+  InjectionProbe injection;
+  bool probed = false;
+  if (skip_reason.empty()) {
+    injection = ProbeInjection();
+    probed = true;
+    std::printf("INJECTION_PROBE classes mouse_move=%s wheel=%s keyboard=%s\n",
+                injection.mouse_move ? "OK" : "REJECTED", injection.wheel ? "OK" : "REJECTED",
+                injection.keyboard ? "OK" : "REJECTED");
+    if (!injection.ok()) {
+      skip_reason = std::string("注入被拒：") + RejectedClass(injection) + " 这一类过不去";
+      skip_error = RejectedClassError(injection);
+    }
+  }
+  const bool can_inject = skip_reason.empty();
+  if (can_inject) {
+    std::printf("INJECTION_PROBE=OK classes=mouse_move,wheel,keyboard\n");
+  } else {
+    std::printf("INJECTION_PROBE=UNAVAILABLE reason=%s GetLastError=%lu rejected_class=%s\n",
+                skip_reason.c_str(), skip_error, probed ? RejectedClass(injection) : "not-probed");
+    if (probed) {
+      std::printf("  含义：%s\n", ExplainInjectionError(skip_error));
+    }
   }
   // 第 4 层是否真的验证到「注入 → Raw Input 回收」。注入被收下却一条 WM_INPUT 都没回来，
   // 同样等于这一层没验过；它和探测失败一样只影响退出码，不影响前面几层的断言。
@@ -494,12 +647,12 @@ int main() {
     return 1;
   }
   if (!can_inject) {
-    // 退出码 77 由 CMakeLists 的 SKIP_RETURN_CODE 认作 Skipped：本会话没有注入权限，
+    // 退出码 77 由 CMakeLists 的 SKIP_RETURN_CODE 认作 Skipped：本会话投不到用户桌面，
     // 第 4 层无法验证；1~3、5 层已经全过（失败会先在上面返回 1，不会被这条吃掉）。
     std::fprintf(stderr,
-                 "SKIPPED: local_input（能力层 1~3、5 已全部通过；第 4 层真实投递需要输入注入权限，"
-                 "本会话 GetLastError=%lu —— %s。环境能力缺失，不是用例失败）\n",
-                 injection.last_error, ExplainInjectionError(injection.last_error));
+                 "SKIPPED: local_input（能力层 1~3、5 已全部通过；第 4 层真实投递未验证：%s，"
+                 "GetLastError=%lu。环境能力缺失，不是用例失败）\n",
+                 skip_reason.c_str(), skip_error);
     return 77;
   }
   if (!raw_input_delivered) {
