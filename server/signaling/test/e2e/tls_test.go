@@ -26,7 +26,9 @@ import (
 
 // TestTLSModeRunsFullMainPath 在进程内 TLS 服务端上跑**完整主链路**。
 func TestTLSModeRunsFullMainPath(t *testing.T) {
-	addr, fixture := harness.StartServerTLS(t, nil)
+	// 主链路里的 relay(105) 那一步要求服务器真的配了中继（W2.3），
+	// 所以 TLS 这条承载同样带上中继配置，否则会拿到 RELAY_REQUIRED。
+	addr, fixture := harness.StartServerTLS(t, withTestRelay)
 	tlsTransport := transport{
 		name: "tls-1.3",
 		dial: func(t *testing.T, target string) *harness.Client {

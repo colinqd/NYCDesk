@@ -13,11 +13,14 @@
 #ifndef NYCDESK_SIGNALING_SIGNALING_CLIENT_HPP_
 #define NYCDESK_SIGNALING_SIGNALING_CLIENT_HPP_
 
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/protocol_gen.hpp"
@@ -49,6 +52,23 @@ class Client {
   Status SendCandidate(const protocol::SignalingCandidate& request, protocol::SignalingCandidateReply* reply);
   Status Ping(std::uint64_t nonce, protocol::SignalingPingReply* reply);
 
+  // ---- W2.3/W2.4：服务器主动推送 */
+  //
+  // 中继授权（105）是**推送**语义：服务器把它推给会话两端，而不是回一条 reply。
+  // 一请求一回复的读循环无法同时处理"我的回复"和"别人给我的推送"，而且宿主侧还有
+  // 心跳线程在同一条连接上发 ping —— 两个读者必然打架。所以这里加一个可选的入站泵：
+  // 泵是**唯一的读者**，RPC 改成"写 + 等泵分发回来的回复"。
+  //
+  // 不调用 StartPushPump 时行为与以前逐字节一致（老脚本/老测试零影响）。
+  Status StartPushPump();
+
+  // 申请中继：发出 105（只带 session_id），等服务器推送授权。需要先 StartPushPump。
+  Status RequestRelay(const protocol::SignalingRelay& request, protocol::SignalingRelay* grant,
+                      std::uint32_t timeout_ms);
+
+  // 只等推送（被控端：服务器在观众申请时把授权推给它）。
+  Status WaitRelayGrant(protocol::SignalingRelay* grant, std::uint32_t timeout_ms);
+
   // 最近一次 server_to_client 的 signaling.error（无错误时 code 为空）。
   // 失败原因和"网络断了"是两回事：前者从线上拿到，后者只有 Status。
   const protocol::SignalingError& last_error() const noexcept { return last_error_; }
@@ -67,11 +87,31 @@ class Client {
   Status ReadLine(std::string* line);
   Status WriteAll(std::string_view text);
 
+  // 泵线程：唯一的读者。recv 超时是它的轮询节拍，也决定 Close 的最长等待。
+  void PumpLoop();
+  void Dispatch(std::string_view line);
+  bool WaitForReplyLocked(std::unique_lock<std::mutex>& lock, std::uint32_t timeout_ms);
+
   std::unique_ptr<transport::Socket> socket_;
   std::string rx_;
   std::string tls_version_;
   protocol::SignalingError last_error_{};
   std::mutex mu_;
+
+  // ---- 入站泵与推送队列 ----
+  bool pump_active_{false};
+  bool pump_stop_{false};
+  bool pump_broken_{false};
+  std::thread pump_;
+  std::condition_variable cv_;
+  // 有一次 RPC 在等回复时的期望 id 与结果（锁内读写）。
+  bool reply_pending_{false};
+  bool reply_ready_{false};
+  bool reply_is_error_{false};
+  protocol::MsgID reply_id_{protocol::MsgID::SignalingPingReply};
+  std::string reply_body_;
+  std::deque<protocol::SignalingRelay> grants_;
+  std::uint32_t rpc_timeout_ms_{10000};
 };
 
 }  // namespace signaling

@@ -1,0 +1,4 @@
+probe mode=forged role=host sid=probe-session reply="ERR bad_token"
+probe mode=expired role=host sid=probe-session reply="ERR expired"
+probe mode=replay role=host sid=probe-session reply="ERR replay"
+probe mode=superseded role=host sid=probe-session reply="ERR superseded"

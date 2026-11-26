@@ -87,6 +87,7 @@ add_library(nycdesk_common STATIC
   # 平台侧只填 net_platform.hpp 的那张表（socket_win.cpp）。
   ${NYCDESK_COMMON_DIR}/src/transport/net_socket.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/relay_grant.cpp
   ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/receive_budget.cpp
   ${NYCDESK_COMMON_DIR}/src/session/input_grant.cpp
@@ -119,6 +120,10 @@ add_library(nycdesk_common STATIC
   # E7：信令客户端只被 host/client 两个薄壳使用（平台中立，但依赖 tls.hpp 的
   # DialTls），因此只进 win_media 这份列表，不进 native/common（MinGW 测试不链接它）。
   ${NYCDESK_COMMON_DIR}/src/signaling/signaling_client.cpp
+  # W2.4：中继拨号用平台的 transport::Dial，因此只进 MSVC 这份清单
+  # （与 signaling_client.cpp 同一条理由：MinGW 测试不链接平台 Dial）。
+  ${NYCDESK_COMMON_DIR}/src/transport/relay_prelude.cpp
+  ${NYCDESK_COMMON_DIR}/src/transport/relay.cpp
 )
 target_include_directories(nycdesk_common PUBLIC ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(nycdesk_common PRIVATE ${NYCDESK_MSVC_FLAGS})

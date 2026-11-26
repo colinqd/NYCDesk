@@ -18,6 +18,7 @@ import (
 
 	"nycdesk/signaling/internal/identity"
 	"nycdesk/signaling/internal/protocol"
+	"nycdesk/signaling/internal/relaytoken"
 	"nycdesk/signaling/internal/secure"
 )
 
@@ -84,13 +85,36 @@ type LookupReply struct {
 	ExpiresAt  time.Time
 }
 
-// RelayGrant 中继授权（P0 只下发占位值，真实 TURN 在 P2）。
+// RelayGrant 是中继授权：两端各自拿到**只属于自己的**一张票（W2.3）。
+//
+// 为什么不能两端共用一张票：票据是一次性的（relaytoken.Verifier 记 nonce），
+// 共用意味着先连上的一端把票用掉、另一端永远进不来。所以一次 RelayTo 会按角色
+// 各签一张：host 票只能占 host 位，viewer 票只能占 viewer 位。
 type RelayGrant struct {
 	Addr      string
 	Port      uint16
 	Token     string
 	ExpiresAt time.Time
+	Role      relaytoken.Role
+	// Generation 是本次授权在本会话内的代数（重新授权时递增）。中继按它判新旧：
+	// 低代数的票在新一代出现过之后一律拒 —— 这是"一次会话同一时刻只有一张有效票"的落地方式。
+	Generation int64
 }
+
+// RelayOptions 中继授权签发配置。
+//
+// Addr 为空 = 本服务器不提供中继：RelayTo 返回 RELAY_REQUIRED，客户端走直连候选。
+// 这是"中继是可选能力"的唯一开关 —— 没有半开状态（Addr 有、Port 没、密钥没都算配置错，
+// New 直接拒绝），因为半开的表现是"签出一张验不过的票"，比明确不启用更难查。
+type RelayOptions struct {
+	Addr   string
+	Port   uint16
+	Secret []byte
+	TTL    time.Duration
+}
+
+// Enabled 报告是否配置了中继。
+func (o RelayOptions) Enabled() bool { return o.Addr != "" || o.Port != 0 }
 
 // Options 可注入配置。零值含义见 New 里的默认值表。
 type Options struct {
@@ -117,7 +141,9 @@ type Options struct {
 	// Logf 身份事件出口（identity_bound / identity_skipped / identity_rejected）。
 	// nil = 不记录；生产由 app 注入带级别的 logger。
 	Logf func(format string, args ...any)
-	Rand io.Reader
+	// Relay 中继授权签发配置（W2.3）。零值 = 不提供中继。
+	Relay RelayOptions
+	Rand  io.Reader
 }
 
 // Registry 唯一对外接口。
@@ -190,8 +216,7 @@ const (
 	// 取与 MaxDevices 同量级（1 万条，单条约 60 字节 ≈ 1 MB）：正常情况下计的是
 	// 「有多少台机器在试配对码」，不会超过设备数；武装到万级已经是全网规模的 10 倍，
 	// 再多就是换址洪泛，应该淘汰而不是继续吃内存。
-	defaultMaxFailPerIPEntries        = defaultMaxDevices
-	relayPlaceholderPort       uint16 = 0 // P2 才接入真实 TURN
+	defaultMaxFailPerIPEntries = defaultMaxDevices
 )
 
 type deviceState struct {
@@ -207,7 +232,14 @@ type sessionState struct {
 	device     DeviceID
 	candidates []Candidate
 	grant      RelayGrant
-	created    time.Time
+	// relayGen 是**本会话**已签发的中继票代数（从 1 起）。
+	//
+	// 为什么按会话而不是按角色：一张票只属于（session, role）这一对，但让两端共用
+	// 同一个代数序列反而更好读——一次 RelayTo 给两端同一个代数，下一次申请整批 +1，
+	// 中继按（session, role）比较时仍然严格单调。重授权（断链后重新申请）就靠它区分
+	// "新一次授权"与"旧的同一次授权"。
+	relayGen int64
+	created  time.Time
 	// peers 是会话内可接收转推的连接（请求方 + 目标设备连接）。
 	peers map[string]Peer
 }
@@ -222,7 +254,10 @@ type registry struct {
 	peers     map[string]Peer
 	limiter   *ipLimiter
 	codeGuard *codeAttemptGuard
-	closed    bool
+	// relayIssuer 为 nil 表示本服务器不提供中继（Options.Relay 未配置）。
+	// 只在 New 里建一次：每签一张票都 New 一次就等于每次重算同一把密钥。
+	relayIssuer *relaytoken.Issuer
+	closed      bool
 }
 
 // New 构造 Registry，补齐默认值。
@@ -251,14 +286,32 @@ func New(opts Options) (Registry, error) {
 	if opts.MaxFailPerIPEntries <= 0 {
 		opts.MaxFailPerIPEntries = defaultMaxFailPerIPEntries
 	}
+
+	// 中继配置要么完整、要么完全不给：Addr 与 Port 少一个、密钥缺失或过短，
+	// 都在启动期拒绝。半开的后果是"签出一张永远验不过的票"，而客户端只会看到
+	// 中继连不上 —— 那种故障没有人会先怀疑到配置上。
+	var issuer *relaytoken.Issuer
+	if opts.Relay.Enabled() {
+		if opts.Relay.Addr == "" || opts.Relay.Port == 0 {
+			return nil, fmt.Errorf("registry: 中继配置不完整（addr=%q port=%d），要么两个都给，要么都不给",
+				opts.Relay.Addr, opts.Relay.Port)
+		}
+		made, err := relaytoken.NewIssuer(opts.Relay.Secret, opts.Relay.TTL, opts.Now, opts.Rand)
+		if err != nil {
+			return nil, fmt.Errorf("registry: 中继密钥不可用：%w", err)
+		}
+		issuer = made
+	}
+
 	return &registry{
-		opts:      opts,
-		devices:   make(map[DeviceID]*deviceState),
-		codes:     make(map[PairCode]DeviceID),
-		sessions:  make(map[SessionID]*sessionState),
-		peers:     make(map[string]Peer),
-		limiter:   newIPLimiter(opts.MaxFailPerIP, opts.FailWindow, opts.MaxFailPerIPEntries),
-		codeGuard: newCodeAttemptGuard(opts.maxAttemptsPerCode(), opts.codeLockDuration()),
+		opts:        opts,
+		devices:     make(map[DeviceID]*deviceState),
+		codes:       make(map[PairCode]DeviceID),
+		sessions:    make(map[SessionID]*sessionState),
+		peers:       make(map[string]Peer),
+		limiter:     newIPLimiter(opts.MaxFailPerIP, opts.FailWindow, opts.MaxFailPerIPEntries),
+		codeGuard:   newCodeAttemptGuard(opts.maxAttemptsPerCode(), opts.codeLockDuration()),
+		relayIssuer: issuer,
 	}, nil
 }
 

@@ -1,0 +1,9 @@
+2026/11/26 16:32:54 event=relay_hook listen=127.0.0.1:33300
+2026/11/27 00:32:54 hook_ready=127.0.0.1:33300
+2026/11/26 16:32:54 event=relay_ready listen=127.0.0.1:33200 chunk=32768 queue=4 idle=1m0s pair_timeout=15s
+2026/11/26 16:32:55 event=relay_authed session=nycdesk-sess-128891241615400 role=host remote=127.0.0.1:51870 host=nycdesk- viewer=
+2026/11/26 16:32:55 event=relay_authed session=nycdesk-sess-128891241615400 role=viewer remote=127.0.0.1:51871 host=nycdesk- viewer=nycdesk-
+2026/11/26 16:32:55 event=relay_paired session=nycdesk-sess-128891241615400
+2026/11/26 16:33:02 event=relay_closed session=nycdesk-sess-128891241615400 reason=eof h2v=4099 v2h=3333
+2026/11/26 16:33:03 event=relay_authed session=probe-session role=host remote=127.0.0.1:51876 host=probe-ho viewer=probe-vi
+2026/11/26 16:33:03 event=relay_rejected reason=superseded remote=127.0.0.1:51877 detail="票据代数落后于本会话已接受的最新授权"

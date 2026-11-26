@@ -82,16 +82,25 @@ std::uint64_t WallClockUs() {
 
 Status RunHost(const HostConfig& config) {
   Listener* listener = nullptr;
-  Status status = transport::OpenListener(config.bind_addr, config.port, &listener);
-  if (!IsOk(status)) {
-    std::fprintf(stderr, "host: 监听 %s:%u 失败（%s）\n", config.bind_addr, static_cast<unsigned>(config.port),
-                 StatusName(status));
-    return status;
+  std::unique_ptr<Listener> owned_listener;
+  Status status = Status::Ok;
+  if (!config.relay.configured()) {
+    status = transport::OpenListener(config.bind_addr, config.port, &listener);
+    if (!IsOk(status)) {
+      std::fprintf(stderr, "host: 监听 %s:%u 失败（%s）\n", config.bind_addr, static_cast<unsigned>(config.port),
+                   StatusName(status));
+      return status;
+    }
+    owned_listener.reset(listener);
   }
-  std::unique_ptr<Listener> owned_listener(listener);
   // 端口 0 时这里打印的是**内核分配的真实端口**：联调脚本靠它拿到端口，不靠猜。
+  // 中继模式没有本地端口，打 port=0 并另给 relay= 一行：脚本按 port= 定位，不会读错行。
   if (config.print_port) {
-    std::printf("port=%u\n", static_cast<unsigned>(owned_listener->bound_port()));
+    std::printf("port=%u\n", static_cast<unsigned>(owned_listener == nullptr ? 0 : owned_listener->bound_port()));
+    if (config.relay.configured()) {
+      std::printf("relay=%s:%u role=%s\n", config.relay.host, static_cast<unsigned>(config.relay.port),
+                  config.relay.role.c_str());
+    }
     std::fflush(stdout);
   }
   // 会话通道的加密口径必须**在第一条连接之前**说清楚，否则"看起来连上了"可能其实是明文：
@@ -270,7 +279,26 @@ Status RunHost(const HostConfig& config) {
   // 握手失败（老客户端明文直连、错 pin 的客户端、半开连接）**继续 accept 而不是退出**：
   // 一次坏连接不该把被控端带走 —— 这就是"新宿主 × 老客户端"那一格的行为定义。
   std::unique_ptr<Socket> session_socket;
-  while (session_socket == nullptr) {
+  // 中继模式：向中继拨号一次，**不重试**。票据一次性，重试必然被 replay 拒，
+  // 只会把"授权过期"伪装成"网络抖动"，所以这里一次就报错退回。
+  if (config.relay.configured()) {
+    std::string reason;
+    const Status relayed = transport::DialRelay(config.relay, &raw_socket, &reason);
+    if (!IsOk(relayed) || raw_socket == nullptr) {
+      std::fprintf(stderr, "host: 中继接入失败（%s reason=%s）\n", StatusName(relayed), reason.c_str());
+      return IsOk(relayed) ? Status::IoError : relayed;
+    }
+    std::unique_ptr<Socket> joined(raw_socket);
+    raw_socket = nullptr;
+    const Status relay_tls =
+        transport::AcceptSession(std::move(joined), config.tls_identity, config.tls_handshake_timeout_ms,
+                                 &session_socket, config.tls_info);
+    if (!IsOk(relay_tls) || session_socket == nullptr) {
+      std::fprintf(stderr, "host: 中继会话 TLS 握手失败（%s）\n", StatusName(relay_tls));
+      return IsOk(relay_tls) ? Status::IoError : relay_tls;
+    }
+  }
+  while (session_socket == nullptr && !config.relay.configured()) {
     if (config.stop_requested != nullptr && config.stop_requested->load()) {
       return Status::Ok;  // 外部要求停：没有会话在跑，按正常退出处理
     }
@@ -722,6 +750,11 @@ Status RunHost(const HostConfig& config) {
     }
     if (channel->state() == transport::ChannelState::Closed) {
       // 对端正常关闭：按"跑完"处理（不是错误 —— 联调脚本发完就退）。
+      // 中继模式下这同时也是"链路断了"的唯一信号，所以先置 link_lost 再收工，
+      // 让壳自己决定要不要换票重连（它知道还有没有授权可申请）。
+      if (config.link_lost != nullptr) {
+        *config.link_lost = true;
+      }
       release_all("通道关闭", input::ReleaseReason::ChannelLost);
       finish_input_stats();
       print_video_stats();

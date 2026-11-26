@@ -1,0 +1,57 @@
+# NYCDesk 中继服务（systemd 模板）
+#
+# 安装：
+#   install -m 0755 nycdesk-relay /usr/local/bin/nycdesk-relay
+#   install -m 0600 -o nycdesk -g nycdesk relay.secret /etc/nycdesk/relay.secret
+#   install -m 0644 nycdesk-relay.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now nycdesk-relay
+#
+# 为什么用 LoadCredential 而不是 Environment= 塞明文：
+# 环境变量对同用户的其它进程可见（/proc/<pid>/environ），而票据密钥等于
+# "任意会话的入场券"。LoadCredential 把密钥文件以只读 0400 挂进私有命名空间。
+#
+# 假设：编译产物为 Linux 二进制（交叉编译：GOOS=linux GOARCH=amd64 go build ./cmd/relay）。
+
+[Unit]
+Description=NYCDesk relay (byte-forwarding rendezvous for NAT-bound peers)
+Documentation=https://github.com/colinqd/NYCDesk/blob/main/server/relay/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nycdesk
+Group=nycdesk
+ExecStart=/usr/local/bin/nycdesk-relay \
+    -listen 0.0.0.0:3002 \
+    -hook-addr 127.0.0.1:3003 \
+    -secret-file /run/credentials/nycdesk-relay.service/relay.secret \
+    -chunk-size 32768 \
+    -queue-depth 4 \
+    -idle-timeout 60s \
+    -pair-timeout 10s \
+    -write-timeout 5s
+LoadCredential=relay.secret:/etc/nycdesk/relay.secret
+
+# 中继只搬字节：不需要写盘、不需要额外能力。
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+# 会话是长连接：重启会让所有在跑的会话断开（两端都会收到 EOF 并按链路故障处理），
+# 所以这里限额放宽到 65536 个文件描述符（≈3 万并发会话）。
+LimitNOFILE=65536
+
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

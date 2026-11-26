@@ -28,6 +28,7 @@ import (
 	"nycdesk/signaling/internal/app"
 	"nycdesk/signaling/internal/protocol"
 	"nycdesk/signaling/internal/registry"
+	"nycdesk/signaling/internal/relaytoken"
 	"nycdesk/signaling/test/harness"
 )
 
@@ -38,12 +39,33 @@ type transport struct {
 	dial   func(*testing.T, string) *harness.Client
 }
 
+// relayTestSecret / withTestRelay：主链路里那一步「申请中继」要求服务器**真的**配了中继
+// （W2.3 起未配置会回 RELAY_REQUIRED，而不是发一张占位票）。测试值与生产走同一套校验。
+var relayTestSecret = bytes.Repeat([]byte{0x3D}, relaytoken.MinSecretBytes)
+
+const (
+	testRelayAddr = "relay.nycdesk.test"
+	testRelayPort = 3002
+)
+
+func withTestRelay(cfg *app.Config) {
+	cfg.Options.Relay = registry.RelayOptions{
+		Addr:   testRelayAddr,
+		Port:   testRelayPort,
+		Secret: relayTestSecret,
+		TTL:    time.Minute,
+	}
+}
+
 var transports = []transport{
-	{name: "ndjson", mutate: nil, dial: harness.Dial},
+	{name: "ndjson", mutate: withTestRelay, dial: harness.Dial},
 	{
-		name:   "ws",
-		mutate: func(cfg *app.Config) { cfg.Transport = app.TransportWS },
-		dial:   harness.DialWS,
+		name: "ws",
+		mutate: func(cfg *app.Config) {
+			cfg.Transport = app.TransportWS
+			withTestRelay(cfg)
+		},
+		dial: harness.DialWS,
 	},
 }
 
@@ -179,8 +201,9 @@ func driveMainPath(t *testing.T, addr string, tr transport) {
 	}
 	// relay 的 wire 字段也含 addr，同候选：用生成结构体逐字段断言，不用 AssertWireKeys。
 	grant := harness.Decode[protocol.SignalingRelay](t, relayEnvelope)
-	if grant.SessionID != "e2e-sess" || grant.Addr == "" || grant.Token == "" {
-		t.Fatalf("relay 授权不完整：%+v", grant)
+	if grant.SessionID != "e2e-sess" || grant.Addr != testRelayAddr || grant.Port != testRelayPort ||
+		grant.Token == "" || grant.ExpiresAtMs == 0 {
+		t.Fatalf("relay 授权不完整或地址不是配置值：%+v", grant)
 	}
 	if hostRelay := host.Recv(); hostRelay.ID != protocol.MsgSignalingRelay {
 		t.Fatalf("对端也应收到 relay 授权(%d)，实际 %d", protocol.MsgSignalingRelay, hostRelay.ID)

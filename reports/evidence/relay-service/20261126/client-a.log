@@ -1,0 +1,32 @@
+pairing_ok pair_code=906467 device_id=nycdesk-host-2b215f5a985db2ae candidate=192.168.110.228:60140 tls=1.3
+{"event":"signaling.paired","timestamp":"2026-11-26T16:17:24.918Z","role":"client","transport":"tls","tls_version":"1.3","port":60140}
+log_summary event=signaling.paired role=client transport=tls tls_version=1.3 port=60140
+identity=ready fingerprint=2b215f5a985db2ae binding=registered
+signaling_connect session=nycdesk-sess-127962882718300
+relay_grant role=viewer session=nycdesk-sess-127962882718300 addr=127.0.0.1:33200 expires_at_ms=1795709905914
+{"event":"relay.grant","timestamp":"2026-11-26T16:17:25.914Z","role":"viewer","session":"nycdesk-sess-127962882718300","port":33200}
+log_summary event=relay.grant role=viewer session=nycdesk-sess-127962882718300 port=33200
+relay_prelude=pairing_done role=viewer session=nycdesk-sess-127962882718300 peer=127.0.0.1:33200
+session_tls=1.3 role=client transport=relay peer_pin=0cd63c3755fe081fbec7898abfb9cf31243bb67429925c2bf30d8ca475329616
+{"echo":{"kind":"MouseMove","seq":0,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":1,"x_norm":0,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":2,"x_norm":0,"y_norm":10000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":3,"x_norm":5000,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":4,"x_norm":5000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":5,"x_norm":5000,"y_norm":10000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":6,"x_norm":10000,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":7,"x_norm":10000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"MouseMove","seq":8,"x_norm":10000,"y_norm":10000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":9,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":10,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":30,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":11,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":331,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":12,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":331,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":13,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":284,"modifiers":0,"display_id":0}}
+{"echo":{"kind":"Key","seq":14,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":284,"modifiers":0,"display_id":0}}
+{"input_selftest":{"sent":15,"echoed":15,"mismatches":0,"scale":10000,"ok":true}}
+input_echo ok:true received=15 expected=15 mismatches=0
+{"input_stats":{"applied":16,"dropped_stale":0,"rejected":0,"delivery_errors":0,"text_applied":0,"text_rejected":1,"release_all":1}}
+{"input_stats":{"applied":16,"dropped_stale":0,"rejected":0,"delivery_errors":0,"text_applied":0,"text_rejected":2,"release_all":1}}
+{"input_stats":{"applied":16,"dropped_stale":0,"rejected":0,"delivery_errors":0,"text_applied":0,"text_rejected":3,"release_all":1}}
+{"input_stats":{"applied":16,"dropped_stale":0,"rejected":0,"delivery_errors":0,"text_applied":0,"text_rejected":4,"release_all":1}}
+{"text_script":{"lines":8,"sent":4,"failed":0,"drained":0}}

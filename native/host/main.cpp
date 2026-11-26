@@ -38,6 +38,7 @@
 #include "nycdesk/platform/display.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/host_runner.hpp"
+#include "nycdesk/session/relay_grant.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/net.hpp"
@@ -52,7 +53,11 @@ namespace {
 
 constexpr const char* kSignalingHelp =
     "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
-    "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n";
+    "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
+    "  --via-relay           不监听本地端口：等信令推送中继授权后向中继拨号（需 --via-signaling）\n"
+    "  --relay-wait-ms <n>   等中继授权的预算（默认 20000）\n"
+    "  --relay-reauth        中继会话结束后继续等下一张票（默认关：一条会话就退）\n"
+    "  --relay-sessions <n>  --relay-reauth 时最多服务几条会话（默认 4）\n";
 
 // 通用 addr:port 解析（--via-signaling 用；--listen 已有自己的 ParseListen）。
 bool ParseEndpoint(const char* text, char* host, std::size_t host_capacity, std::uint16_t* port) {
@@ -205,6 +210,13 @@ int main(int argc, char** argv) {
   std::uint16_t signaling_port = 0;
   std::string tls_pin;
   std::string identity_dir;
+  // --via-relay：强制走中继（不监听本地端口）。票据由信令服务签发，本进程只等推送。
+  bool via_relay = false;
+  std::uint32_t relay_wait_ms = 20000;
+  // 重新授权默认**关**：打开它意味着"一条会话结束后不退出，继续等下一张票"，
+  // 那会改变所有既有脚本的退出时机（宿主不再自己收工）。需要长驻中继宿主时显式打开。
+  bool relay_reauth = false;
+  std::uint32_t relay_sessions = 4;
   bool print_identity = false;
   nycdesk::transport::TlsServerIdentityOptions session_identity_options;
   bool insecure_plaintext = false;
@@ -317,6 +329,26 @@ int main(int argc, char** argv) {
       tls_pin = argv[++index];
       continue;
     }
+    if (is("--via-relay")) {
+      via_relay = true;
+      continue;
+    }
+    if (is("--relay-wait-ms") && has_value) {
+      relay_wait_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (is("--relay-reauth")) {
+      relay_reauth = true;
+      continue;
+    }
+    if (is("--relay-sessions") && has_value) {
+      relay_sessions = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      if (relay_sessions == 0) {
+        std::fprintf(stderr, "--relay-sessions 必须 >= 1\n");
+        return 2;
+      }
+      continue;
+    }
     if (is("--identity-dir") && has_value) {
       identity_dir = argv[++index];
       // 空值必须报错：LoadOrCreateDeviceIdentity("") 的语义是"用默认目录"，
@@ -425,6 +457,14 @@ int main(int argc, char** argv) {
     }
     session_identity.reset(raw_identity);
     config.tls_identity = session_identity.get();
+    if (via_relay) {
+      // 中继模式下对端不在同一台机器上，拿不到本机 stdout。这里在**等授权之前**就把
+      // 会话 pin 打出来，联调脚本才能把它喂给客户端；生产环境由端点配置/PKI 下发给主控端。
+      // RunHost 还会再打一次同样的行（直连脚本按那次解析），所以这里用 first-match 就能读。
+      const std::string_view early_pin = config.tls_identity->SpkiPin();
+      std::printf("session_tls=on spki_pin=%.*s\n", static_cast<int>(early_pin.size()), early_pin.data());
+      std::fflush(stdout);
+    }
   }
 
   // 注入后端只能从平台层拿：common 没有「通用实现」，也没有 CreateInputBackend。
@@ -504,6 +544,13 @@ int main(int argc, char** argv) {
     const nycdesk::Status dialed = signaling->Dial(options);
     if (!nycdesk::IsOk(dialed)) {
       std::fprintf(stderr, "host: 连接信令服务失败（%s）\n", nycdesk::StatusName(dialed));
+      return 1;
+    }
+    // 入站泵：中继授权是**推送**（105），而且心跳线程会在这条连接上继续发 ping。
+    // 两个读者会互相拆行，所以从这里开始由泵独占读端，RPC 改成等泵分发。
+    const nycdesk::Status pumped = signaling->StartPushPump();
+    if (!nycdesk::IsOk(pumped)) {
+      std::fprintf(stderr, "host: 信令入站泵启动失败（%s）\n", nycdesk::StatusName(pumped));
       return 1;
     }
 
@@ -624,7 +671,69 @@ int main(int argc, char** argv) {
     });
   }
 
-  const nycdesk::Status status = nycdesk::session::RunHost(config);
+  // 等观众申请中继时服务器推过来的授权。它会同时推给会话两端，本进程拿到的是 host 票。
+  // 抽成 lambda：重新授权时同一段逻辑要再跑一次（每次会话一张新票），复制一份必然走样。
+  auto obtain_relay_grant = [&]() -> nycdesk::Status {
+    nycdesk::protocol::SignalingRelay grant{};
+    const nycdesk::Status waited = signaling->WaitRelayGrant(&grant, relay_wait_ms);
+    if (!nycdesk::IsOk(waited)) {
+      std::fprintf(stderr, "host: 等中继授权失败（%s，预算 %ums）\n", nycdesk::StatusName(waited), relay_wait_ms);
+      return waited;
+    }
+    std::string grant_error;
+    const nycdesk::Status applied =
+        nycdesk::session::ApplyAndLogRelayGrant(grant, &config.relay, "host", &grant_error);
+    if (!nycdesk::IsOk(applied)) {
+      std::fprintf(stderr, "host: %s\n", grant_error.c_str());
+    }
+    return applied;
+  };
+
+  const auto stop_heartbeat = [&] {
+    heartbeat_stop.store(true);
+    if (heartbeat.joinable()) {
+      heartbeat.join();
+    }
+  };
+
+  nycdesk::Status status = nycdesk::Status::Ok;
+  if (via_relay) {
+    if (signaling == nullptr) {
+      std::fprintf(stderr, "host: --via-relay 必须同时给 --via-signaling（中继票据由信令服务签发）\n");
+      return 2;
+    }
+    const nycdesk::Status first = obtain_relay_grant();
+    if (!nycdesk::IsOk(first)) {
+      stop_heartbeat();
+      return 1;
+    }
+  }
+
+  bool link_lost = false;
+  if (via_relay) {
+    config.link_lost = &link_lost;
+  }
+  status = nycdesk::session::RunHost(config);
+  // 重新授权：一条中继会话结束后再等下一张票。
+  //
+  // 票据一次性，所以"接着跑"只可能是新票 + 新会话 —— 旧连接在中继侧已经随它作废。
+  // 上限是会话条数（不是重试次数）：这样"宿主长驻"这件事有明确边界，脚本能等它自己退。
+  for (std::uint32_t served = 1; via_relay && relay_reauth && served < relay_sessions; ++served) {
+    if (config.stop_requested != nullptr && config.stop_requested->load()) {
+      break;
+    }
+    std::printf("relay_reauth role=host session=%u link_lost=%s status=%s waiting_for_grant\n", served + 1u,
+                link_lost ? "true" : "false", nycdesk::StatusName(status));
+    std::fflush(stdout);
+    // 授权拿不到就不再空转：信令侧没票意味着"没有观众要来"，继续等只是拖着进程不退出。
+    const nycdesk::Status regranted = obtain_relay_grant();
+    if (!nycdesk::IsOk(regranted)) {
+      status = regranted;
+      break;
+    }
+    link_lost = false;
+    status = nycdesk::session::RunHost(config);
+  }
   heartbeat_stop.store(true);
   if (heartbeat.joinable()) {
     heartbeat.join();

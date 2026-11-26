@@ -1,0 +1,16 @@
+pairing_ok pair_code=300304 device_id=nycdesk-host-2b215f5a985db2ae candidate=192.168.110.228:60286 tls=1.3
+{"event":"signaling.paired","timestamp":"2026-11-26T16:17:40.238Z","role":"client","transport":"tls","tls_version":"1.3","port":60286}
+log_summary event=signaling.paired role=client transport=tls tls_version=1.3 port=60286
+identity=ready fingerprint=2b215f5a985db2ae binding=registered
+signaling_connect session=nycdesk-sess-127977972701200
+relay_grant role=viewer session=nycdesk-sess-127977972701200 addr=127.0.0.1:33200 expires_at_ms=1795709921024
+{"event":"relay.grant","timestamp":"2026-11-26T16:17:41.024Z","role":"viewer","session":"nycdesk-sess-127977972701200","port":33200}
+log_summary event=relay.grant role=viewer session=nycdesk-sess-127977972701200 port=33200
+relay_prelude=pairing_done role=viewer session=nycdesk-sess-127977972701200 peer=127.0.0.1:33200
+session_tls=1.3 role=client transport=relay peer_pin=b3eeefa0823913c677993f9687940d45eea090c8e3462668b33be5e428244940
+video_rx frames=3 bytes=19979 fps=46.9 keyframes=1 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.rx","timestamp":"2026-11-26T16:17:41.474Z","role":"client","transport":"tls","elapsed_s":0.064000000000000001,"frames":3,"bytes":19979,"fps":46.875,"keyframes":1,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"timeouts":0}
+log_summary event=video.rx role=client transport=tls elapsed_s=0.064000 frames=3 bytes=19979 fps=46.875000 keyframes=1 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 timeouts=0
+tls: 读取失败（对端关闭或 socket error）
+{"event":"session.done","timestamp":"2026-11-26T16:17:41.784Z","role":"client","transport":"tls","session_id_hash":"f5de2a56803ba667","frames":3,"decode_errors":0}
+log_summary event=session.done role=client transport=tls frames=3 decode_errors=0
