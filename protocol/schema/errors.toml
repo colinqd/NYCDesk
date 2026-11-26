@@ -11,7 +11,7 @@
 # 禁止手写错误码常量（tools/ci/contract_check.py 校验条目数 = 本文件条目数）。
 
 [meta]
-schema_rev = "8"
+schema_rev = "9"
 generator_version = "1"
 
 [error.AUTH_FAILED]
@@ -115,3 +115,9 @@ id = 17
 retryable = true
 added = true
 doc = "新增：租约已过期（过期后注入被拒），需重新申请 GRANT"
+
+[error.IDENTITY_CHANGED]
+id = 18
+retryable = false
+added = true
+doc = "新增：设备身份已变更（注册/连接时的公钥与首次信任记录不一致，只能由运维显式重置后重新配对）"

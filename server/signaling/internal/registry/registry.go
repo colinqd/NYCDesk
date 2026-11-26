@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"nycdesk/signaling/internal/identity"
 	"nycdesk/signaling/internal/protocol"
 	"nycdesk/signaling/internal/secure"
 )
@@ -107,7 +108,16 @@ type Options struct {
 	MaxAttemptsPerCode int
 	// CodeLock 单码失败达上限后的锁定时长（P1-1，默认 10 分钟 = 默认 TTL）。
 	CodeLock time.Duration
-	Rand     io.Reader
+	// Identity 是跨会话的设备身份信任记录（device_id → 公钥）。
+	//
+	// nil = 不做持久 TOFU，只保留"同一条连接内 register 与 connect 自洽"的比对
+	// （单测与内存用例）。生产由 app 按 --identity-store 打开：**默认值是"开着"**，
+	// 因为这份记录的缺失不会报错，只会让"换钥"悄悄变成可以接受的行为。
+	Identity *identity.Store
+	// Logf 身份事件出口（identity_bound / identity_skipped / identity_rejected）。
+	// nil = 不记录；生产由 app 注入带级别的 logger。
+	Logf func(format string, args ...any)
+	Rand io.Reader
 }
 
 // Registry 唯一对外接口。
@@ -268,6 +278,12 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 	}
 	if req.DeviceID == "" {
 		return RegisterReply{}, newError(protocol.ErrorAuthFailed, "device_id 不能为空")
+	}
+
+	// 持久 TOFU 先于内存记录：被拒的注册不能撤掉既有设备的配对码（下面重复注册会撤旧码）。
+	// 它自己带锁且做文件 IO，所以在大锁之外，见 identity.go 的说明。
+	if err := r.bindIdentity(string(req.DeviceID), req.PubKey); err != nil {
+		return RegisterReply{}, err
 	}
 
 	r.mu.Lock()

@@ -99,16 +99,20 @@ protocol/
 C++ 侧另有编译期兜底 `static_assert(sizeof(MediaHeader) == kMediaHeaderSize)`；Go/C++/Dart 都提供显式小端的
 `Pack/Unpack`（越界返回 false / null，不 panic）。
 
-## 4. 错误码（17 条）
+## 4. 错误码（18 条）
 
 原有 9 条：`AUTH_FAILED` `DEVICE_OFFLINE` `BUSY` `TIMEOUT` `CAPTURE_FAILED` `CODEC_UNSUPPORTED`
 `NETWORK_UNREACHABLE` `RELAY_REQUIRED` `INTERNAL`。
 
-**新增 8 条**（`added = true`，开发文档错误码表未覆盖）：
+**新增 9 条**（`added = true`，开发文档错误码表未覆盖）：
 `VERSION_UNSUPPORTED`（版本协商）、`PAIR_CODE_INVALID`（配对码无效/已用）、`PAIR_CODE_EXPIRED`（配对码过期）、
 `RATE_LIMITED`（按 IP 失败次数限流）；
 `ROLE_CONFLICT`（14，角色冲突）、`GRANT_DENIED`（15，租约被占）、`CAPABILITY_UNSUPPORTED`（16，能力前缀未知/缺失）、
-`LEASE_EXPIRED`（17，租约过期）。
+`LEASE_EXPIRED`（17，租约过期）；
+`IDENTITY_CHANGED`（18，schema_rev 9，设备身份已变更：公钥与首次信任记录不一致）。
+
+`IDENTITY_CHANGED` 为什么必须是一等错误码而不是 `AUTH_FAILED` 文案里的标记：两种失败的正确处置
+正好相反 —— 凭据错可以重试，身份变了只能由运维显式重置身份记录后重新配对。机器分支不能靠字符串匹配。
 
 ## 5. profile 参数表（单客户端双 profile）
 
@@ -147,7 +151,7 @@ python tools/ci/runall.py
 | 缺口 | 现状 | 兜底位置 |
 |---|---|---|
 | `signaling.lookup_reply.device` 的结构体级 `required = true` | **文档属性，没有任何门禁约束**：schema 里已标（`protocol.toml` 该字段上方有 `generator TODO` 注释），但 `model.required_fields` 只覆盖 `string / bytes / list / enum`（结构体字段不参与生成校验），`tools/ci/contract_check.py` 也只是把 `required` 读进模型、**不做任何断言**（见该文件 `FieldSpec` 的注释） | `server/signaling/test/e2e/e2e_test.go` 的 `TestSignalingMainPath`：断言 `lookup_reply` 一定带 `device` 键，并用 `harness.AssertWireKeys` 校验 `device` 的键集合严格等于 `DeviceInfo` 的字段表 |
-| 设备身份的 TOFU **不跨会话、且只覆盖请求方** | 设备记录（含 `pub_key`）在心跳超时（≈9s）后被 `sweepLocked` 删除，服务端没有任何持久 TOFU 存储：`connect` 的公钥只能和**同一条连接上**刚 register 的值比对。`Register` 还会对同名 `device_id` 无条件覆盖（含公钥）。要变成"设备可信"需要服务端持久化 `device_id → pub_key` 并定义轮换/重置流程，那是独立的一步，本版没做 |因此「先注册自己的键、再 connect」在协议层是允许的；被控端的公钥没有任何一端校验。语义与修法见 `reports/NYCD-29.md`（NYCD-29） | `server/signaling/internal/registry/peer.go:122-134`（connect 侧逐字节比对；不符即 `AUTH_FAILED`）；端到端证据 `tools/test/e2e/device-identity-e2e.sh` |
+| 设备身份的 TOFU **只覆盖请求方，且信任记录本机可写** | schema_rev 9 起服务端有持久信任记录（`device_id → 公钥`，`server/signaling/internal/identity`）：首次注册即绑定（`identity_bound`），之后换钥一律 `IDENTITY_CHANGED`，跨会话/跨进程重启成立；重置只能人工 `signtool identity reset`。仍存的缺口有三条：① 只有**请求方**的公钥被校验（被控端 register 只是被记录，`lookup` 回传后由主控端自行决定信不信）；② 记录是**本机文件**，能改这个文件的人就能改信任（`0600` + 部署单实例，但没有签名/审计链）；③ 条目上限 4096 且**不淘汰**，匿名注册可以把它填满（满了明确拒绝，由运维决定清哪条） | `server/signaling/internal/registry/identity.go`（注册侧判定）、`server/signaling/internal/registry/peer.go`（connect 侧同连接比对）；端到端证据 `server/signaling/test/e2e/tofu_store_test.go`（两个独立进程）与 `tools/test/e2e/device-identity-e2e.sh` |
 | `relay` 没有 `relay_reply` | 有意为之，**不是缺口**：relay 方向是 `both`，同一条消息承担「客户端申请（只带 `session_id`）」与「服务器授权推送（填满 addr/port/token/expires_at_ms）」两个动作；授权是推送而非与请求一一对应的回包，因此不另立 reply | —（若要新增 reply，等于为一个没有生产者的消息造死条目） |
 
 **纪律**：上表第一行是「元数据先行」的临时状态——生成器补上结构体非空校验后必须删掉这行说明，

@@ -5,6 +5,7 @@ import (
 	"context"
 	"time"
 
+	"nycdesk/signaling/internal/identity"
 	"nycdesk/signaling/internal/protocol"
 )
 
@@ -129,14 +130,17 @@ func (r *registry) ConnectWithPeer(ctx context.Context, req ConnectRequest) erro
 		}
 		if len(requesterState.device.PubKey) == 0 ||
 			!bytes.Equal(requesterState.device.PubKey, req.RequesterPubKey) {
-			// 错误码保持 AUTH_FAILED（错误码表冻结在 rev 8，加新码要升 schema_rev 9 并重生
-			// 12 个生成物，那是另一条线的改动）。机器可读的原因放在文案里的固定标记上：
-			// 客户端只要看到"我带了 pub_key 却拿到 AUTH_FAILED 且带这个标记"，就知道
-			// 这不是"密码错"而是**身份变了**，应当引导重新配对而不是重试。
-			// 行为本身按设计稿 §4：**拒绝**，不静默重置——静默重置等于给攻击者一条
+			// 错误码是 IDENTITY_CHANGED（schema_rev 9 起的一等错误码），不是 AUTH_FAILED：
+			// 这两件事的处置正好相反 —— 凭据错可以重试，身份变了只能重新配对。
+			// 行为按设计稿 §4：**拒绝**，不静默重置 —— 静默重置等于给攻击者一条
 			// 「先触发不匹配清空信任、再以自己的公钥注册」的路。
-			return newError(protocol.ErrorAuthFailed,
-				"请求方公钥与注册值不一致（TOFU 校验失败；IDENTITY_CHANGED：设备身份已变更，需重新配对）")
+			// 文案里同时保留 IDENTITY_CHANGED 字样：日志与老客户端的 grep 都认这个词。
+			// 注意这条只覆盖"同一条连接内 register 与 connect 自洽"；跨会话的判定在
+			// Register 的持久 TOFU 里（identity.go），记录过期之后仍以那份为准。
+			r.logf("event=identity_rejected device=%s reason=connect_pubkey_mismatch fingerprint=%s",
+				req.Requester.Device, identity.Fingerprint(req.RequesterPubKey))
+			return newError(protocol.ErrorIdentityChanged,
+				"请求方公钥与注册值不一致（IDENTITY_CHANGED：设备身份已变更，需重新配对）")
 		}
 	}
 

@@ -132,13 +132,13 @@ func TestConnectWithPeerPubKeyTOFU(t *testing.T) {
 	}
 	viewerPeer := Peer{ID: "p-view", Device: "dev-viewer"}
 
-	// 1) 公钥不符 → AUTH_FAILED。
+	// 1) 公钥不符 → IDENTITY_CHANGED（schema_rev 9：一等错误码，不再是 AUTH_FAILED 文案标记）。
 	err := reg.ConnectWithPeer(ctx, ConnectRequest{
 		SessionID: "sess-bad", Target: "dev-host",
 		Requester: viewerPeer, RequesterPubKey: []byte{0x00, 0x00},
 	})
-	if !errors.Is(err, protocol.ErrorAuthFailed) {
-		t.Fatalf("公钥不符应 AUTH_FAILED，实际 %v", err)
+	if !errors.Is(err, protocol.ErrorIdentityChanged) {
+		t.Fatalf("公钥不符应 IDENTITY_CHANGED，实际 %v", err)
 	}
 
 	// 2) 公钥一致 → 通过。

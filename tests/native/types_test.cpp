@@ -142,5 +142,6 @@ TEST(types_protocol_constants_come_from_generated_header) {
   // 26 = 14 会话（1..14，13 = session.input_stats，14 = session.input_ack）+ 12 信令
   // （101..112：7 条请求/推送 + 5 条应答）。
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 26);
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 17);
+  // 18 = 原有 9 条 + rev 3/8 的 8 条 + rev 9 的 IDENTITY_CHANGED（设备身份已变更）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 18);
 }

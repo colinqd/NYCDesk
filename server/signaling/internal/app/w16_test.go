@@ -130,13 +130,13 @@ func TestConnectPubKeyMismatchIsRejected(t *testing.T) {
 	viewer.Send(protocol.MsgSignalingRegister, protocol.SignalingRegister{DeviceID: "dev-viewer", PubKey: pubKey})
 	harness.Decode[protocol.SignalingRegisterReply](t, viewer.Recv())
 
-	// 不符 → AUTH_FAILED。
+	// 不符 → IDENTITY_CHANGED（schema_rev 9 的独立错误码，客户端据此引导重新配对）。
 	viewer.Send(protocol.MsgSignalingConnect, protocol.SignalingConnect{
 		SessionID: "sess-bad", DeviceID: "dev-host", PubKey: []byte{0x99},
 	})
 	errBody := harness.Decode[protocol.SignalingError](t, viewer.Recv())
-	if errBody.Code != string(protocol.ErrorAuthFailed) {
-		t.Fatalf("公钥不符应 AUTH_FAILED，实际 %q（%s）", errBody.Code, errBody.Message)
+	if errBody.Code != string(protocol.ErrorIdentityChanged) {
+		t.Fatalf("公钥不符应 IDENTITY_CHANGED，实际 %q（%s）", errBody.Code, errBody.Message)
 	}
 
 	// 一致 → connect_reply。
