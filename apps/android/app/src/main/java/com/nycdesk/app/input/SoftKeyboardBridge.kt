@@ -30,6 +30,13 @@ class SoftKeyboardBridge(
      * 在 JVM 单测里是桩，所以做成回调而不是内部实现）。
      */
     private val isComposing: (Editable?) -> Boolean = { false },
+    /**
+     * 当前粘滞锁存的修饰键扫描码（见 [ModifierState]）。
+     *
+     * 做成回调而不是构造时取一份快照：锁存状态随时会变（用户点一下 Ctrl 就变），
+     * 快照会让「点了 Ctrl 之后打的字」仍然不带 Ctrl —— 组合键时灵时不灵最难查。
+     */
+    private val lockedModifiers: () -> Set<Int> = { emptySet() },
 ) : TextWatcher {
 
     /** 上一次看到的文本，作为差异基准（相对**远端已有内容**，不是本地积压内容）。 */
@@ -64,7 +71,7 @@ class SoftKeyboardBridge(
         // 文字」，一次发对。
         if (composing) return
         if (current == previous) return
-        val actions = TextDiffPlanner.plan(previous, current)
+        val actions = TextDiffPlanner.plan(previous, current, lockedModifiers())
         previous = current
         dispatch(actions)
     }
