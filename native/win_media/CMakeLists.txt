@@ -84,6 +84,7 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/transport/channel.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/receive_budget.cpp
   ${NYCDESK_COMMON_DIR}/src/session/input_grant.cpp
   ${NYCDESK_COMMON_DIR}/src/session/peer_session.cpp
   ${NYCDESK_COMMON_DIR}/src/session/srp_handshake.cpp
