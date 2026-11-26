@@ -7,6 +7,7 @@ import (
 
 	"nycdesk/signaling/internal/identity"
 	"nycdesk/signaling/internal/protocol"
+	"nycdesk/signaling/internal/relaytoken"
 )
 
 // Peer 是一条**已连上服务器**的客户端连接的输出端（W1.6）。
@@ -225,10 +226,22 @@ func (r *registry) ExchangeCandidateFrom(ctx context.Context, sid SessionID, fro
 	return nil
 }
 
-// RelayTo 生成中继授权并推送给会话内的连接；requester 保证收到（即使尚未入会）。
+// RelayTo 按角色给会话内每一端签发中继票并推送（W2.3）。
+//
+// 一次签**多张**票（每端一张，见 RelayGrant 的注释）：票据一次性，共用就等于只有
+// 先连的那端能进。角色取自连接身份而不是客户端自报：连接上的 Device 与会话目标设备
+// 相同才是 host —— 让客户端自报角色等于让它自选"我占 host 位"，能把真被控端挤掉。
+//
+// 锁纪律：在锁内只取对端快照与会话设备，HMAC 与 Deliver 都在解锁之后做。
+// 前者是 CPU（不该占着全局锁），后者会写 socket（一条慢连接不能拖住整个 registry）。
 func (r *registry) RelayTo(ctx context.Context, sid SessionID, requester Peer) (RelayGrant, error) {
 	if err := ctxError(ctx); err != nil {
 		return RelayGrant{}, err
+	}
+	if r.relayIssuer == nil {
+		// 明确说"本服务器不提供中继"，而不是发一张占位票让客户端自己发现连不上。
+		return RelayGrant{}, newError(protocol.ErrorRelayRequired,
+			"本服务器未启用中继（--relay-addr / --relay-port 未配置）：请使用直连候选地址")
 	}
 
 	r.mu.Lock()
@@ -241,36 +254,85 @@ func (r *registry) RelayTo(ctx context.Context, sid SessionID, requester Peer) (
 		r.mu.Unlock()
 		return RelayGrant{}, newError(protocol.ErrorDeviceOffline, "会话 %s 不存在", sid)
 	}
-
-	now := r.opts.Now()
-	token, err := relayToken(r.opts.Rand)
-	if err != nil {
-		r.mu.Unlock()
-		return RelayGrant{}, newError(protocol.ErrorInternal, "中继令牌生成失败：%v", err)
-	}
-	grant := RelayGrant{
-		Addr:      session.device.String() + ".relay.nycdesk",
-		Port:      relayPlaceholderPort,
-		Token:     token,
-		ExpiresAt: now.Add(defaultPairCodeTTL),
-	}
-	session.grant = grant
-
+	hostDevice := session.device
 	targets := peerTargetsLocked(session, "")
 	if requester.ID != "" {
 		targets = appendUniquePeer(targets, requester)
 	}
 	r.mu.Unlock()
 
-	payload := protocol.SignalingRelay{
-		SessionID:   string(sid),
-		Addr:        grant.Addr,
-		Port:        grant.Port,
-		Token:       grant.Token,
-		ExpiresAtMs: millis(grant.ExpiresAt),
+	grants := make([]RelayGrant, 0, len(targets))
+	var requesterGrant RelayGrant
+	viewerDevice := ""
+	for _, target := range targets {
+		role := relaytoken.RoleViewer
+		if target.Device != "" && target.Device == hostDevice {
+			role = relaytoken.RoleHost
+		} else if viewerDevice == "" {
+			viewerDevice = string(target.Device)
+		}
+		token, claims, err := r.relayIssuer.Issue(relaytoken.Claims{
+			SessionID:    string(sid),
+			HostDevice:   string(hostDevice),
+			ViewerDevice: viewerDevice,
+			Role:         role,
+		})
+		if err != nil {
+			return RelayGrant{}, newError(protocol.ErrorInternal, "中继令牌签发失败：%v", err)
+		}
+		grant := RelayGrant{
+			Addr:      r.opts.Relay.Addr,
+			Port:      r.opts.Relay.Port,
+			Token:     token,
+			ExpiresAt: time.UnixMilli(claims.ExpiresAtMs),
+			Role:      role,
+		}
+		grants = append(grants, grant)
+		if target.ID == requester.ID {
+			requesterGrant = grant
+		}
+		if target.Deliver != nil {
+			// 单条连接写失败只影响它自己：票已经签好，其他端仍然收到。
+			_ = target.Deliver(protocol.MsgSignalingRelay, protocol.SignalingRelay{
+				SessionID:   string(sid),
+				Addr:        grant.Addr,
+				Port:        grant.Port,
+				Token:       grant.Token,
+				ExpiresAtMs: millis(grant.ExpiresAt),
+			})
+		}
 	}
-	deliverAll(targets, protocol.MsgSignalingRelay, payload)
-	return grant, nil
+	// 兼容壳 Relay（无连接身份）没有可推送的对端：仍然给它签一张 viewer 票，
+	// 否则「会话存在但没人入会」这条老路径会变成"授权为空"，让调用方以为中继没配。
+	if len(grants) == 0 {
+		token, claims, err := r.relayIssuer.Issue(relaytoken.Claims{
+			SessionID:    string(sid),
+			HostDevice:   string(hostDevice),
+			ViewerDevice: string(requester.Device),
+			Role:         relaytoken.RoleViewer,
+		})
+		if err != nil {
+			return RelayGrant{}, newError(protocol.ErrorInternal, "中继令牌签发失败：%v", err)
+		}
+		requesterGrant = RelayGrant{
+			Addr:      r.opts.Relay.Addr,
+			Port:      r.opts.Relay.Port,
+			Token:     token,
+			ExpiresAt: time.UnixMilli(claims.ExpiresAtMs),
+			Role:      relaytoken.RoleViewer,
+		}
+	}
+	if requesterGrant.Token == "" && len(grants) > 0 {
+		requesterGrant = grants[0]
+	}
+
+	// 会话上留一份（观测量：/healthz 与排障看得到"这个会话最近一次授权的角色与有效期"）。
+	r.mu.Lock()
+	if live, ok := r.sessions[sid]; ok {
+		live.grant = requesterGrant
+	}
+	r.mu.Unlock()
+	return requesterGrant, nil
 }
 
 // Stats 返回设备与会话数量（健康检查只读）。

@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -11,11 +14,51 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"nycdesk/signaling/internal/identity"
 	"nycdesk/signaling/internal/registry"
+	"nycdesk/signaling/internal/relaytoken"
 	"nycdesk/signaling/internal/wire"
 )
+
+// relayOptions 把三个 flag + 一个环境变量名折成 registry.RelayOptions。
+//
+// 为什么在这里就拒绝启动而不是"配置不全就当中继没开"：运维写了 --relay-addr 说明他
+// 期望中继可用。静默退化成"只给直连候选"会让跨网场景在客户端侧表现为"打洞失败"，
+// 排查方向直接跑偏。
+func relayOptions(addr string, port int, ttl time.Duration, secretEnv string) (registry.RelayOptions, error) {
+	if addr == "" && port == 0 {
+		return registry.RelayOptions{}, nil
+	}
+	if addr == "" || port <= 0 || port > 65535 {
+		return registry.RelayOptions{}, fmt.Errorf(
+			"--relay-addr 与 --relay-port 必须同时给出有效值（addr=%q port=%d）", addr, port)
+	}
+	if strings.TrimSpace(secretEnv) == "" {
+		return registry.RelayOptions{}, errors.New("--relay-secret-env 不能为空")
+	}
+	secret, err := relaytoken.LoadSecretFromEnv(secretEnv)
+	if err != nil {
+		return registry.RelayOptions{}, fmt.Errorf(
+			"中继密钥不可用（%v）；本服务器要签中继票就必须与中继共用同一把密钥", err)
+	}
+	return registry.RelayOptions{Addr: addr, Port: uint16(port), Secret: secret, TTL: ttl}, nil
+}
+
+// logRelayConfig 打印中继授权的可核对信息。
+//
+// 密钥本身不进日志，连前缀都不进：打印它的 SHA-256 前 8 个 hex（32 位）足以让
+// 运维确认"两端配的是同一把"，又不泄漏任何可用的密钥位。
+func logRelayConfig(relay registry.RelayOptions) {
+	if !relay.Enabled() {
+		log.Printf("relay=off")
+		return
+	}
+	fingerprint := sha256.Sum256(relay.Secret)
+	log.Printf("relay=%s:%d ttl=%s secret_fp=%s", relay.Addr, relay.Port, relay.TTL,
+		hex.EncodeToString(fingerprint[:4]))
+}
 
 // Main 是一个信令进程的完整生命周期：解析 flag → 组 Config → Run → 处理退出信号。
 //
@@ -52,6 +95,13 @@ func Main(program string, argv []string) int {
 	// --- 持久 TOFU（NYCD-31） ---
 	identityStore := flags.String("identity-store", "",
 		"设备身份信任记录路径（device_id → 公钥；空 = <用户配置目录>/nycdesk/signaling/device_identities.json）")
+	// --- W2.3 中继授权 ---
+	// 密钥**不**提供 flag：flag 会留在进程列表与 shell 历史里，而它能给任意会话签入场票。
+	relayAddr := flags.String("relay-addr", "", "中继对外地址（空 = 本服务器不提供中继，relay 请求回 RELAY_REQUIRED）")
+	relayPort := flags.Int("relay-port", 0, "中继 TCP 端口（与 --relay-addr 必须同时给）")
+	relayTTL := flags.Duration("relay-ttl", 0, "中继授权有效期（0 = 默认 60s）")
+	relaySecretEnv := flags.String("relay-secret-env", "NYCDESK_RELAY_SECRET",
+		"保存中继票据 HMAC 密钥的环境变量名（值必须与中继侧一致）")
 
 	if err := flags.Parse(argv); err != nil {
 		if err == flag.ErrHelp {
@@ -109,6 +159,13 @@ func Main(program string, argv []string) int {
 		return 1
 	}
 
+	// 中继配置：要么完整（地址+端口+可用密钥），要么完全不启用。
+	relay, relayErr := relayOptions(*relayAddr, *relayPort, *relayTTL, *relaySecretEnv)
+	if relayErr != nil {
+		log.Printf("%s 参数错误：%v", program, relayErr)
+		return 2
+	}
+
 	// SIGINT/SIGTERM 都走 ctx 取消：app.Run 收到取消后关监听、等在飞连接处理完再返回。
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -127,6 +184,7 @@ func Main(program string, argv []string) int {
 			FailWindow:         *failWindow,
 			MaxAttemptsPerCode: *maxAttemptsPerCode,
 			CodeLock:           *codeLock,
+			Relay:              relay,
 			Identity:           identityStoreHandle,
 			Logf: func(format string, args ...any) {
 				log.Printf(format, args...)
@@ -135,6 +193,7 @@ func Main(program string, argv []string) int {
 		Ready: func(addr net.Addr) {
 			log.Printf("ready=%s", addr.String())
 			log.Printf("identity_store=%s entries=%d", identityStoreHandle.Path(), identityStoreHandle.Len())
+			logRelayConfig(relay)
 		},
 	}
 	if *tlsCert != "" {

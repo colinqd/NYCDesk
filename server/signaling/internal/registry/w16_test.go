@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"nycdesk/signaling/internal/protocol"
+	"nycdesk/signaling/internal/relaytoken"
 )
 
 // w16_test.go：W1.6「信令补齐」的 registry 级证据。
@@ -81,7 +82,7 @@ func TestCandidateForwardsToPeerAndNotToSender(t *testing.T) {
 }
 
 func TestRelayToDeliversGrantToAllPeers(t *testing.T) {
-	reg, _ := newTestRegistry(t, nil)
+	reg, clock := newTestRegistry(t, withRelay)
 	ctx := context.Background()
 	registerDevice(t, reg, "dev-host")
 
@@ -101,20 +102,69 @@ func TestRelayToDeliversGrantToAllPeers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RelayTo: %v", err)
 	}
-	if grant.Token == "" || grant.Addr == "" {
-		t.Fatalf("授权不完整：%+v", grant)
+	if grant.Addr != "relay.nycdesk.test" || grant.Port != 3002 {
+		t.Fatalf("授权地址应取自配置，实际 %s:%d", grant.Addr, grant.Port)
 	}
 	if len(hostGot) != 1 || len(viewerGot) != 1 {
 		t.Fatalf("两端都应收到 1 条授权，实际 host=%d viewer=%d", len(hostGot), len(viewerGot))
 	}
-	for _, body := range []any{hostGot[0], viewerGot[0]} {
+
+	pushed := func(body any) protocol.SignalingRelay {
+		t.Helper()
 		relay, ok := body.(protocol.SignalingRelay)
 		if !ok {
 			t.Fatalf("授权 body 类型 = %T", body)
 		}
-		if relay.Token != grant.Token || relay.SessionID != "sess-relay" {
-			t.Fatalf("授权字段不对：%+v", relay)
+		if relay.SessionID != "sess-relay" {
+			t.Fatalf("授权 session 不对：%q", relay.SessionID)
 		}
+		if relay.Addr != "relay.nycdesk.test" || relay.Port != 3002 || relay.Token == "" {
+			t.Fatalf("授权字段不完整：%+v", relay)
+		}
+		return relay
+	}
+	hostGrant := pushed(hostGot[0])
+	viewerGrant := pushed(viewerGot[0])
+
+	// 两端必须是**两张不同的票**：票据一次性，共用就等于只有先连的一端能进。
+	if hostGrant.Token == viewerGrant.Token {
+		t.Fatal("两端拿到同一张票：一次性票据无法被两方各用一次")
+	}
+
+	verifier := relaytoken.NewVerifier(testRelaySecret, clock.Now)
+
+	// 角色绑定：host 票占 host 位，viewer 票占 viewer 位，互相顶替必须拒。
+	if _, err := verifier.Redeem(hostGrant.Token, relaytoken.RedeemRequest{
+		SessionID: "sess-relay", Role: relaytoken.RoleViewer,
+	}); !errors.Is(err, relaytoken.ErrRoleMismatch) {
+		t.Fatalf("host 票顶 viewer 位应被拒，实际 %v", err)
+	}
+	hostClaims, err := verifier.Redeem(hostGrant.Token, relaytoken.RedeemRequest{
+		SessionID: "sess-relay", Role: relaytoken.RoleHost,
+	})
+	if err != nil {
+		t.Fatalf("host 票应可兑换：%v", err)
+	}
+	if hostClaims.HostDevice != "dev-host" || hostClaims.Role != relaytoken.RoleHost {
+		t.Fatalf("host 票内容不对：%+v", hostClaims)
+	}
+
+	// 跨会话挪用：同一张票拿去加入别的会话必须拒。
+	if _, err := verifier.Redeem(viewerGrant.Token, relaytoken.RedeemRequest{
+		SessionID: "sess-other", Role: relaytoken.RoleViewer,
+	}); !errors.Is(err, relaytoken.ErrSessionMismatch) {
+		t.Fatalf("跨会话挪用应被拒，实际 %v", err)
+	}
+	if _, err := verifier.Redeem(viewerGrant.Token, relaytoken.RedeemRequest{
+		SessionID: "sess-relay", Role: relaytoken.RoleViewer,
+	}); err != nil {
+		t.Fatalf("viewer 票应可兑换：%v", err)
+	}
+	// 重放：同一张票第二次必须拒。
+	if _, err := verifier.Redeem(viewerGrant.Token, relaytoken.RedeemRequest{
+		SessionID: "sess-relay", Role: relaytoken.RoleViewer,
+	}); !errors.Is(err, relaytoken.ErrReplay) {
+		t.Fatalf("重放应被拒，实际 %v", err)
 	}
 }
 
