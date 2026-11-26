@@ -104,31 +104,38 @@ TEST(x11_display_two_monitors_have_expected_geometry) {
     return;
   }
   const ScreenSize screen = QueryScreenSize();
-  TwoMonitorFixture fixture(screen.width, screen.height, false);
-  CHECK(fixture.ok());
-  if (!fixture.ok()) {
-    return;
+  {
+    TwoMonitorFixture fixture(screen.width, screen.height, false);
+    CHECK(fixture.ok());
+    if (!fixture.ok()) {
+      return;
+    }
+
+    const std::vector<DisplayInfo> displays = EnumerateDisplays();
+    PrintDisplays(displays);
+    CHECK_EQ(displays.size(), 2u);
+    if (displays.size() != 2) {
+      return;
+    }
+    CHECK_EQ(displays[0].id, 1u);
+    CHECK(displays[0].primary);
+    CHECK_EQ(displays[0].x, 0);
+    CHECK_EQ(displays[0].y, 0);
+    CHECK_EQ(displays[0].width, fixture.half());
+    CHECK_EQ(displays[0].height, screen.height);
+    CHECK_EQ(displays[1].id, 2u);
+    CHECK(!displays[1].primary);
+    CHECK_EQ(displays[1].x, static_cast<std::int32_t>(fixture.half()));
+    CHECK_EQ(displays[1].y, 0);
+    CHECK_EQ(displays[1].width, fixture.half());
+    CHECK_EQ(displays[1].height, screen.height);
+    CheckLayoutInvariants(displays);
   }
 
-  const std::vector<DisplayInfo> displays = EnumerateDisplays();
-  PrintDisplays(displays);
-  CHECK_EQ(displays.size(), 2u);
-  if (displays.size() != 2) {
-    return;
-  }
-  CHECK_EQ(displays[0].id, 1u);
-  CHECK(displays[0].primary);
-  CHECK_EQ(displays[0].x, 0);
-  CHECK_EQ(displays[0].y, 0);
-  CHECK_EQ(displays[0].width, fixture.half());
-  CHECK_EQ(displays[0].height, screen.height);
-  CHECK_EQ(displays[1].id, 2u);
-  CHECK(!displays[1].primary);
-  CHECK_EQ(displays[1].x, static_cast<std::int32_t>(fixture.half()));
-  CHECK_EQ(displays[1].y, 0);
-  CHECK_EQ(displays[1].width, fixture.half());
-  CHECK_EQ(displays[1].height, screen.height);
-  CheckLayoutInvariants(displays);
+  // 夹具析构必须把 SetMonitor 造出来的两块屏删掉：留在共享 X server 上，后续用例
+  // 会看到两套屏（单屏用例就会「莫名其妙」地枚举到 3 块）。这条断言把清理变成事实。
+  const std::vector<DisplayInfo> restored = EnumerateDisplays();
+  CHECK_EQ(restored.size(), 1u);
 }
 
 TEST(x11_display_primary_not_at_origin_is_translated) {
