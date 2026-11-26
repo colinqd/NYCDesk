@@ -11,8 +11,9 @@
 > | Flutter 桌面端 | `apps/desktop_ui/lib/src/endpoint/endpoint_config.dart` | `apps/desktop_ui/test/endpoint_config_test.dart` |
 > | Android 主控端 | `apps/android/app/src/main/java/com/nycdesk/app/net/EndpointConfig.kt` | `apps/android/app/src/test/java/com/nycdesk/app/net/EndpointConfigTest.kt` |
 >
-> 本轮（NYCD-30）只做**解析 + 校验 + 三级来源优先级**；签名（`signing_key_id` / `signature`）
-> 只占位、不验签。验签是 W1.3（pin manifest）的活。
+> 本文只规定**解析 + 校验 + 三级来源优先级**。签名字段（`signing_key_id` / `signature`）的
+> 语义、规范化签名范围、内置多公钥与作废列表**见 `docs/pin-manifest.md`**（W1.3）：
+> 解析层不因签名字段做任何判定，验签在读盘层（`internal/pinmanifest`）完成。
 
 ## 1. 为什么 host / port / pins 必须绑在一个对象里
 
@@ -50,8 +51,8 @@ TLS 身份校验是「证书公钥」级：pin 是服务端**叶子证书**的 S
 | `endpoints` | array\<endpoint\> | 是 | ≥ 1 条。**全部条目都要通过校验**，任一条非法即整份配置非法 | 见 §2.2 |
 | `valid_from` | string (RFC3339, UTC) | 否 | 存在时：`now < valid_from` → 拒绝（尚未生效） | 见 §3 |
 | `valid_until` | string (RFC3339, UTC) | 是 | `now >= valid_until` → 拒绝（已过期） | 见 §3 |
-| `signing_key_id` | string \| null | 否 | **占位**：允许存在、允许为 null、不校验内容 | 原样保留，不参与任何判定 |
-| `signature` | string \| null | 否 | **占位**：同上 | 原样保留，不参与任何判定 |
+| `signing_key_id` | string \| null | 否 | 解析层不校验内容（格式与语义见 `docs/pin-manifest.md` §1.1） | 原样保留，解析层不参与任何判定 |
+| `signature` | string \| null | 否 | 同上（签名范围与算法见 `docs/pin-manifest.md` §2、§5） | 原样保留，解析层不参与任何判定 |
 
 - `valid_until` 必填：一份没有过期时间的配置永远不会被淘汰，也就没法"到点提醒运维换配置"。
 - 时间一律按 **UTC** 解析；带非 `Z` 偏移的写法（`+08:00`）也接受，内部换算成 UTC 比较。
@@ -237,9 +238,11 @@ resolveConfigLayer(now):
 
 ## 7. 本轮不做（明确留白）
 
-- **不验签**：`signing_key_id` / `signature` 只占位。没有签名，配置文件的完整性靠
+- ~~不验签~~：验签契约与 Go 侧参考实现已落地（`docs/pin-manifest.md`）。**三端运行时接线**
+  （Flutter 走 FFI、Android 走 `SHA256withECDSA`）属 W1.5；在那之前，配置文件的完整性仍靠
   文件系统权限（`%PROGRAMDATA%` 需管理员、Android 应用私有目录）和部署通道保证。
-- **不做 `version` 回滚保护**：W1.3 启用验签后才谈"拒绝版本更低的配置"。
+- ~~不做 `version` 回滚保护~~：已在验签读盘层实现（`ErrRollback`，见 `docs/pin-manifest.md` §8.2），
+  **不在**解析层：解析层只回答「文档合不合法」，读盘层才回答「比已接受的那份新吗」。
 - **不做多端点 failover**：只用 `endpoints[0]`。
 - ~~不做桌面端会话的 pin 校验~~：已由会话通道 TLS 落地（见 §4.5），桌面端 pins 现在真参与握手。
 - **不改 `protocol/schema/`**：schema_rev 仍是 8；本格式不是 wire 协议，不进 codegen。
