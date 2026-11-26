@@ -93,6 +93,9 @@ type Options struct {
 	MaxDevices       int
 	MaxFailPerIP     int
 	FailWindow       time.Duration
+	// MaxFailPerIPEntries ipLimiter 的条目上界（默认 0 → defaultMaxFailPerIPEntries）。
+	// 上界是安全需求而不是调优项：限流键来自连接来源，攻击者换址就能让表无限增长。
+	MaxFailPerIPEntries int
 	// MaxAttemptsPerCode 单个配对码允许的失败尝试次数（P1-1，默认 5）。
 	// 与 MaxFailPerIP 是**两个维度**：前者防"盯着一个码猜"，后者防"换码扫库"。
 	MaxAttemptsPerCode int
@@ -163,11 +166,16 @@ func newError(code protocol.ErrorCode, format string, args ...any) *Error {
 
 // 默认值。心跳超时来自协议生成物（3s × 3 次），不在这里写死 9s。
 const (
-	defaultPairCodeTTL          = 10 * time.Minute
-	defaultMaxDevices           = 10000
-	defaultMaxFailPerIP         = 10
-	defaultFailWindow           = time.Minute
-	relayPlaceholderPort uint16 = 0 // P2 才接入真实 TURN
+	defaultPairCodeTTL  = 10 * time.Minute
+	defaultMaxDevices   = 10000
+	defaultMaxFailPerIP = 10
+	defaultFailWindow   = time.Minute
+	// defaultMaxFailPerIPEntries ipLimiter 同时跟踪的来源地址上限。
+	// 取与 MaxDevices 同量级（1 万条，单条约 60 字节 ≈ 1 MB）：正常情况下计的是
+	// 「有多少台机器在试配对码」，不会超过设备数；武装到万级已经是全网规模的 10 倍，
+	// 再多就是换址洪泛，应该淘汰而不是继续吃内存。
+	defaultMaxFailPerIPEntries        = defaultMaxDevices
+	relayPlaceholderPort       uint16 = 0 // P2 才接入真实 TURN
 )
 
 type deviceState struct {
@@ -224,13 +232,16 @@ func New(opts Options) (Registry, error) {
 	if opts.FailWindow <= 0 {
 		opts.FailWindow = defaultFailWindow
 	}
+	if opts.MaxFailPerIPEntries <= 0 {
+		opts.MaxFailPerIPEntries = defaultMaxFailPerIPEntries
+	}
 	return &registry{
 		opts:      opts,
 		devices:   make(map[DeviceID]*deviceState),
 		codes:     make(map[PairCode]DeviceID),
 		sessions:  make(map[SessionID]*sessionState),
 		peers:     make(map[string]Peer),
-		limiter:   newIPLimiter(opts.MaxFailPerIP, opts.FailWindow),
+		limiter:   newIPLimiter(opts.MaxFailPerIP, opts.FailWindow, opts.MaxFailPerIPEntries),
 		codeGuard: newCodeAttemptGuard(opts.maxAttemptsPerCode(), opts.codeLockDuration()),
 	}, nil
 }
@@ -459,9 +470,10 @@ func (r *registry) Sweep(ctx context.Context) int {
 	}
 	now := r.opts.Now()
 	removed := r.sweepLocked(now)
-	// 配对码节流表同样要清理：不加这一步，随机码洪泛（每个码一条记录）
+	// 两张节流表同样要清理：不加这一步，随机码/换址洪泛（每个键一条记录）
 	// 会让节流表变成内存放大面——它恰恰是攻击者最容易触发的路径。
 	_ = r.codeGuard.sweep(now)
+	_ = r.limiter.sweep(now)
 	return removed
 }
 

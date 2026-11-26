@@ -242,7 +242,7 @@ func TestLookupWithEmptyRemoteAddrIsThrottled(t *testing.T) {
 // 同一台机器的每次 TCP 重连源端口都不同。若限流键带端口，攻击者只要每次失败后
 // 新建连接就能整段绕过按 IP 的限流 —— 那正是 P0-1 的另一半。
 func TestIpLimiterIgnoresSourcePort(t *testing.T) {
-	limiter := newIPLimiter(2, time.Minute)
+	limiter := newIPLimiter(2, time.Minute, defaultMaxFailPerIPEntries)
 	base := time.Unix(1700000000, 0)
 	limiter.fail("198.51.100.7:1000", base)
 	limiter.fail("198.51.100.7:2000", base.Add(time.Second))
@@ -253,6 +253,52 @@ func TestIpLimiterIgnoresSourcePort(t *testing.T) {
 	// 另一台主机不受影响。
 	if allowed, _ := limiter.allow("198.51.100.8:3000", base.Add(2*time.Second)); !allowed {
 		t.Fatal("另一台主机被误伤")
+	}
+}
+
+// TestIpLimiterCapsEntriesUnderAddressFlood 是 P0-2 的回归断言。
+//
+// 限流键来自连接来源地址，攻击者每失败一次换一个地址，表就多一条 —— 没有上界时
+// 实测 20 万次换址换来 20 万条目（堆 +17.9 MB）。这里换 2 万次地址，
+// 断言条目数始终被上界压住（而不是随请求线性增长）。
+func TestIpLimiterCapsEntriesUnderAddressFlood(t *testing.T) {
+	const (
+		capEntries = 1024
+		requests   = 20000
+	)
+	limiter := newIPLimiter(3, time.Minute, capEntries)
+	base := time.Unix(1700000000, 0)
+
+	for index := 0; index < requests; index++ {
+		// 每个请求一个全新地址（同一时刻，窗口不会自然过期，只能靠淘汰）。
+		addr := fmt.Sprintf("%d.%d.%d.%d:2000",
+			10+index>>16&0xFF, index>>8&0xFF, index&0xFF, index%251)
+		limiter.fail(addr, base)
+		if size := limiter.Len(); size > capEntries {
+			t.Fatalf("第 %d 次换址后条目数 = %d，超过上界 %d", index+1, size, capEntries)
+		}
+	}
+	if size := limiter.Len(); size != capEntries {
+		t.Fatalf("洪泛结束后条目数 = %d，期望恰好顶到上界 %d", size, capEntries)
+	}
+}
+
+// TestIpLimiterSweepDropsExpiredWindows 保证惰性淘汰之外还有定期清扫：
+// 全站安静下来之后，过期条目不能一直躺在表里占着上界。
+func TestIpLimiterSweepDropsExpiredWindows(t *testing.T) {
+	limiter := newIPLimiter(2, time.Minute, 4)
+	base := time.Unix(1700000000, 0)
+	for index := 0; index < 4; index++ {
+		limiter.fail(fmt.Sprintf("203.0.113.%d:1000", index), base)
+	}
+	if removed := limiter.sweep(base.Add(30 * time.Second)); removed != 0 {
+		t.Fatalf("窗口内的记录被清扫了 %d 条", removed)
+	}
+	if removed := limiter.sweep(base.Add(2 * time.Minute)); removed != 4 {
+		t.Fatalf("过期后清扫 %d 条，期望 4 条", removed)
+	}
+	if size := limiter.Len(); size != 0 {
+		t.Fatalf("清扫后仍有 %d 条", size)
 	}
 }
 
