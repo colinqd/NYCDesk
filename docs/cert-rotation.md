@@ -1,0 +1,238 @@
+# 生产证书轮换与应急 runbook
+
+本文是 `tools/pki/` 四个脚本的配套操作手册。每个动作都写明**谁执行、在哪台机器、怎么验证成功**——
+证书操作最容易出的错不是命令写错，而是「在错误的机器上执行了正确的命令」。
+
+```
+离线根 CA（10 年，私钥离线，只签中间 CA）
+  └── 中间 CA（2 年，私钥在签发机，签叶子）
+        └── 叶子证书（90 天，每次换新私钥；SAN = 域名 + 弹性IP + 127.0.0.1 + localhost）
+```
+
+## 0. 角色与机器
+
+| 代号 | 机器 | 存放什么 | 谁能登 |
+|---|---|---|---|
+| **根机** | 离网，拔网线 | `<pki>/root/ca.key`（签发权）、`root/ca.crt` | 运维 A（双人陪同） |
+| **签发机** | 运维自己的联网机器 | `<pki>/intermediate/<id>/ca.key`、`root/ca.crt`、`leaf/*` | 运维 A |
+| **服务器** | AWS Ubuntu 22.04 | `/opt/nycdesk/signaling/tls/`（0600，root） | 运维 B（sudo） |
+| **客户端** | 桌面 / Android | `endpoint.json` 里的 `pins` | 运维 B（随包下发） |
+
+硬规则：
+
+- **根私钥永不进入联网机器**。签发机上有 `root/ca.key` 就等于根 CA 在线，整条设计的价值归零。
+- **叶子私钥只在签发机生成**（`issue-leaf.sh` 负责），不 scp 到服务器上现生成，也不在任何实例里跑 openssl。
+- 任何一步的私钥都不进 git、不进 chat、不进工单附件。
+
+先确认工具链：
+
+```bash
+openssl version          # 需要 3.x；脚本用 -ext/-addext 与新式 pkey 输出
+bash tools/pki/inspect.sh --help
+```
+
+---
+
+## 1. 初次建立（一次性）
+
+**执行人：运维 A，在根机（离网）**
+
+```bash
+bash tools/pki/init-root.sh --pki /media/usb/nycdesk-pki          # 交互输入 OFFLINE-CA
+bash tools/pki/init-intermediate.sh --pki /media/usb/nycdesk-pki  # 默认 --name I1
+```
+
+**验证成功**：两条命令都以 `EXIT=0` 结束，且打印出两个不同的 SPKI pin；`root/ca.key` 的权限是 `600`。
+
+**然后**：把 `<pki>/intermediate/I1/` 与 `<pki>/root/ca.crt` 拷到签发机（保持目录布局），
+根机上的 `root/ca.key` 写入两处物理隔离的介质后删除。根机从此关机入库。
+
+**验证根私钥确实不在签发机上**：
+
+```bash
+ls <pki>/root/          # 只应有 ca.crt 与 openssl.cnf，不应有 ca.key
+```
+
+---
+
+## 2. 常规续期（每 90 天）
+
+**执行人：运维 A，在签发机**
+
+### 2.1 签新证书
+
+```bash
+bash tools/pki/issue-leaf.sh signal.aisvr.asia 203.0.113.10 --pki <pki>
+```
+
+脚本会：生成**新的**叶子私钥 → 由中间 CA 签 → 断言 SAN 四个条目齐全 → 输出目录与两个 pin。
+输出目录形如 `<pki>/leaf/signal.aisvr.asia-1013/`。
+
+**验证成功**（在签发机上，部署前）：
+
+```bash
+bash tools/pki/inspect.sh <pki>/leaf/signal.aisvr.asia-1013/server.pem \
+  --pki <pki> \
+  --expect-dns signal.aisvr.asia --expect-ip 203.0.113.10 \
+  --min-days 80
+```
+
+必须看到 `== 结论 == OK`，且 `leaf_spki_pin` 与 `issue-leaf.sh` 最后打印的一致。
+如果 `上次 pin` 与本次相同，脚本会直接失败——那是私钥被复用的信号，别绕过。
+
+### 2.2 装到服务器
+
+**执行人：运维 B，在服务器（sudo）**
+
+```bash
+scp <签发机>:<pki>/leaf/signal.aisvr.asia-1013/{server.pem,server.key,ca.pem} root@<主机>:/root/
+sudo bash install-signaling.sh signal.aisvr.asia 3000 203.0.113.10 --production \
+     --cert /root/server.pem --key /root/server.key --ca /root/ca.pem
+```
+
+**验证成功**：脚本自身在结尾做三件事并通过——`healthz` 有响应、启动日志里的 `tls_pin=` 与
+从证书推导的 pin 一致、`signtool ping`（TLS 1.3 + CA + pin）通过。三者缺一即 `FAIL` 退出。
+
+外部复核（任意机器，证书已上线后）：
+
+```bash
+openssl s_client -connect signal.aisvr.asia:3000 -servername signal.aisvr.asia -showcerts </dev/null 2>/dev/null \
+  | openssl x509 -noout -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256
+```
+
+得到的 hex 必须等于 `leaf_spki_pin`。
+
+### 2.3 客户端
+
+**现状（客户端钉叶子）**：pin 变了 ⇒ **必须下发改过的 `endpoint.json`**，否则所有客户端握手失败。
+桌面端读配置层 `pins`；Android 表单里预填的也是配置层值。
+
+**目标（客户端钉中间 CA）**：只有 §6 的代码改动落地后，本节才可以跳过——那时续期对客户端是真的零动作。
+
+### 2.4 收尾
+
+- 确认新证书生效后，删除签发机上上一版叶子的 `server.key`（`<pki>/leaf/<旧目录>/server.key`）。
+  留着旧私钥没有任何运维价值，只扩大泄露面。
+- 服务器上的 `/root/server.key` 也要删（`install-signaling.sh` 已经把 0600 的副本装进 `/opt/nycdesk/signaling/tls/`）。
+
+---
+
+## 3. 中间 CA 轮换（每 2 年，或中间 CA 疑似泄露）
+
+要点：**先加后减**——新 pin 与旧 pin 同时出现在 `endpoint.json` 的 `pins` 里（上限 4 条，
+见 `docs/endpoint-config.md` §3），两个端点同时在线，切换完成后才撤旧的。
+
+| 步 | 执行人 / 机器 | 动作 | 验证 |
+|---|---|---|---|
+| 1 | 运维 A / 根机 | `bash tools/pki/init-intermediate.sh --pki <pki> --name I2` | 打印出 I2 的 SPKI pin，与 I1 不同 |
+| 2 | 运维 A / 签发机 | 把 `intermediate/I2/` 拷过去 | `ls <pki>/intermediate/` 同时有 `I1`、`I2` |
+| 3 | 运维 A / 签发机 | `issue-leaf.sh … --name I2`（**必须显式给 --name**，否则多张并存时脚本拒绝运行） | `inspect.sh` 的 `issuer_spki_pin` 等于 I2 的 pin |
+| 4 | 运维 B / 服务器 | 按 §2.2 部署新证书 | `signtool ping` 通过 |
+| 5 | 运维 B / 客户端 | `endpoint.json` 的 `pins` 写 `[I2_pin, I1_pin]`（新在前） | 新客户端能连；**旧客户端也能连**（双 pin 的意义就在这一刻） |
+| 6 | — | 观察一个发布周期 | 无握手失败 |
+| 7 | 运维 B / 客户端 | `pins` 只留 `[I2_pin]` | 新客户端能连 |
+| 8 | 运维 A / 签发机 | 删 `<pki>/intermediate/I1/ca.key`；根机 `openssl ca -revoke` 吊销 I1 | `inspect.sh` 仍能用 I2 签新叶子 |
+
+第 5 步是整条流程里唯一有「两端点同时有效」的窗口，别跳过它直接换 pin——那是零宽度的切换，
+任何还没更新的客户端都会在那一刻断掉。
+
+---
+
+## 4. 泄露应急
+
+### 4.1 叶子私钥泄露（最常见：服务器被拿下、私钥进了镜像或备份）
+
+影响面：攻击者能对**钉了这张叶子**的客户端冒充服务端。他不能签新证书，但现有 pin 对他无效。
+
+1. **立刻换私钥重签**（签发机）：`issue-leaf.sh` —— 90 天内本就要换，这里是提前换。
+2. **服务器重装或至少重建实例**后按 §2.2 部署。私钥泄露通常意味着机器已被控制，
+   只换证书不重装等于把新私钥再交出去一次。
+3. **客户端下发新 pin**（现状下必须；钉中间 CA 时此步可省，但注入风险仍需评估）。
+4. 账本：`<pki>/intermediate/I1/index.txt` 里记录该叶子 serial → 吊销：
+
+```bash
+# 签发机
+openssl ca -config <pki>/intermediate/I1/openssl.cnf -revoke <pki>/leaf/<dir>/server.pem
+openssl ca -config <pki>/intermediate/I1/openssl.cnf -gencrl -out <pki>/intermediate/I1/crl.pem
+```
+
+**关于吊销的实话**：客户端用的是 SPKI pin，**不查 CRL/OCSP**（`secure.ClientConfig` 只做链校验 + pin）。
+所以吊销的实际作用是审计与「中间 CA 被吊销后不许再签」的记账，真正的止损动作是
+**换私钥 + 换 pin**。别把 CRL 当成断路开关来汇报。
+
+### 4.2 中间 CA 私钥泄露（签发机被拿下）
+
+影响面：攻击者能签任意叶子，包括给 `signal.aisvr.asia` 签——他可以直接冒充服务端，
+**且钉叶子/钉中间都拦不住**（他签出来的叶子链就是真的）。这是最严重的单点。
+
+1. 立即把 `<pki>/intermediate/<id>/ca.key` 从所有联网机器移走。
+2. 根机（离网）上 `openssl ca -revoke <pki>/intermediate/<id>/ca.crt`，再 `-gencrl`。
+3. 按 §3 用 `--name I2` 建新中间 CA。**旧的中间 pin 必须从客户端 `pins` 里立刻删掉**（不等重叠期）。
+4. 重新签发所有叶子；所有客户端下发只含新 pin 的 `endpoint.json`。
+5. 复盘签发机的入侵路径——中间 CA 私钥放在联网机器上就是这个架构里最薄的一环，
+   §6 列了把它挪到 HSM/离线签名的方向。
+
+### 4.3 根私钥泄露
+
+信任的根没了。客户端钉的是中间 CA，所以**攻击者不能直接用根冒充**（他没有客户端信任的中间 CA 私钥）。
+但如果他能用根签出新中间 CA 并让客户端信任——只有当客户端 pin 也在那次攻击中被替换时才行。
+
+现实处置：视为「PKI 全部重建」。新根 → 新中间 → 新叶子 → 全客户端换 pin（或换包内置的信任锚）。
+没有可以在线完成的补救动作，这是设计上的可接受代价：根私钥离线，它的泄露概率应与「保险柜被打开」同级。
+
+---
+
+## 5. 回滚
+
+| 场景 | 回滚动作 |
+|---|---|
+| 新叶子部署后服务起不来 | 用上一版 `server.pem/server.key/ca.pem` 重跑 `install-signaling.sh --production`（脚本只覆盖 tls 目录，不动数据） |
+| 新 pin 下发后部分客户端连不上 | `endpoint.json` 的 `pins` 写回旧 pin（或同时写新旧两条），先恢复连接再查 |
+| 新中间 CA 有问题 | 客户端 `pins` 退回只含旧中间 pin；新签的叶子作废重签 |
+
+回滚的边界：**证书有效期不可回滚**。旧证书一旦过期，回滚到它等于没有服务；
+所以 §2.1 的 `--min-days 80` 与 inspect 的 14 天告警是硬门槛，不是建议。
+
+---
+
+## 6. 与部署脚本 / 客户端的对接现状（必读，别假设）
+
+### 6.1 已经对上的部分
+
+| 交付物 | 消费方 | 状态 |
+|---|---|---|
+| `server.pem`（叶子+中间） | `install-signaling.sh --cert` | 对得上（脚本接受含中间证书的 PEM） |
+| `server.key`（0600） | `install-signaling.sh --key` | 对得上（脚本要求 `BEGIN PRIVATE KEY`） |
+| `ca.pem`（中间+根） | `install-signaling.sh --ca` | 对得上（用于装完的 `signtool ping`） |
+| `server.pin` | `--production` 打印的 pin | **实测一致**：两处都算叶子的 SPKI SHA-256 |
+
+### 6.2 还没对上的部分：客户端钉的是叶子，不是中间 CA
+
+`server/signaling/internal/secure/client.go` 的 `VerifyConnection` 调用的是
+`pins.Verify(state.PeerCertificates[0])`——**链上第 0 张，即叶子**：
+
+```go
+out.VerifyConnection = func(state tls.ConnectionState) error {
+    if len(state.PeerCertificates) == 0 { … }
+    return pins.Verify(state.PeerCertificates[0])   // ← 叶子，不是中间 CA
+}
+```
+
+后果很具体：**现在每 90 天续期都必须给所有客户端下发改过的 `endpoint.json`**，
+否则握手全部失败。这与「叶子轮换客户端零动作」的目标相反。
+
+要改成钉中间 CA，需要三处协同（都属于 `server/signaling` 的活，本脚本不碰）：
+
+1. `secure.ClientConfig.VerifyConnection` 取 `state.PeerCertificates[1]`，并处理「服务端没带中间证书」
+   的情况——不能静默退化成不校验，必须是一个明确的错误码。
+2. `docs/endpoint-config.md` §1/§3 的语义描述同步（pin 不再是叶子）。
+3. `install-signaling.sh` 的自检：`signtool ping -tls-pin` 要改成中间 CA 的 pin；
+   现在它传的是叶子 pin，两种口径混用会让「装完自检通过」变成假绿。
+
+在改动落地之前，`issue-leaf.sh` 同时输出两个 pin：
+
+- `server.pin` / `leaf_spki_pin` —— 现役客户端用这个；
+- `issuer.pin` / `issuer_spki_pin` —— 目标架构用这个。
+
+不要跳过 §6.2 直接把 `issuer.pin` 写进 `endpoint.json`：客户端会拿叶子的 SPKI 去比中间 CA 的 pin，
+结果只有一种——连不上。
