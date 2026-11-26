@@ -413,18 +413,19 @@ class _KeyboardForwarderState extends State<KeyboardForwarder> {
   }
 }
 
-/// 视频区：远端画面 + **画面上直接点击定位**。
+/// 视频区：远端画面 + **画面上直接点击定位** + 缩放档位。
 ///
-/// 两件事强耦合，必须同一个 widget 里做（清单 C1：坐标换算与缩放禁止分批）：
+/// 三件事强耦合，必须同一个 widget 里做（清单 C1：坐标换算与缩放禁止分批）：
 ///   1. Z1 宽高比保持：按远端真实分辨率 letterbox，画面永不拉伸变形；
-///   2. Z2 坐标修正：点击落点按**内容矩形**归一化，黑边自动排除。
+///   2. Z2 坐标修正：点击落点按**内容矩形**归一化，黑边与滚动偏移自动排除；
+///   3. Z3/Z4 缩放档位与锚点缩放：档位给基准比例，Ctrl+滚轮在它之上乘系数。
 ///
 /// 为什么把鼠标操作搬到画面上（原来是一个独立的 160px 贴图坑）：
 ///   独立坑里点的位置和画面里光标出现的位置毫无几何关系，用户要「猜」——
 ///   目视画面、低头找坑、点下去、再抬头看光标跳哪去了。画面上直接点则所见即所得，
 ///   也让 letterbox 的坐标修正有了真实意义（原来那套归一化对不上任何东西）。
 ///   输入板里的那个坑保留为「触摸板」兜底：画面最小化/缩到很小时仍能操作。
-class SessionVideoDock extends StatelessWidget {
+class SessionVideoDock extends StatefulWidget {
   const SessionVideoDock({
     super.key,
     required this.textureId,
@@ -441,20 +442,85 @@ class SessionVideoDock extends StatelessWidget {
   /// 帧级失败原因（DLL 的 FRAME_FAILED）；非 null 时画面上直接给原因，而不是留一块黑。
   final String? frameError;
 
-  /// 远端画面实际分辨率；未知时为 null，比例退回 16:9。
+  /// 远端画面实际分辨率（来自 FRAME_READY）；未知时为 null，比例与 1:1 退回 720p 估。
   final int? remoteWidth;
   final int? remoteHeight;
 
-  /// 画面上的输入回调；null 时画面只读（预览/未连接）。
+  /// 画面上的输入回调；null 时画面只读（预览/未连接），缩放只在档位之间切。
   final int Function(DesktopInputEvent)? onInput;
+
+  @override
+  State<SessionVideoDock> createState() => _SessionVideoDockState();
+}
+
+/// 画面的视图状态：档位 + 用户缩放系数 + 视口锚点。三者只有一条比例链：
+///
+///   * 档位 = 基准比例（适应 = contain / 1:1 = 一物理像素 / 铺满 = cover）；
+///   * 系数 = 用户放大倍数（Ctrl+滚轮，0.5–4），乘在基准上；
+///   * 锚点 = 视口中心对应的画面比例（0..1，默认正中），内容溢出时才有意义。
+///
+/// 切档与收到新分辨率都**保留**系数与锚点：系数是「我要看多细」，档位是「以什么
+/// 为基准」，换基准就丢掉放大倍数等于让 Ctrl+滚轮白按；分辨率变化时保住锚点，
+/// 用户看到的是同一块区域而不是被拽回左上角。回原始视角有一条显式重置。
+///
+/// 为什么放 State 而不是参数：与修饰键状态同理（R-01）——任何一次重建
+/// （会话摘要刷新、父级 setState、窗口变化）都不能把用户刚调好的视角抹掉。
+class _SessionVideoDockState extends State<SessionVideoDock> {
+  SessionZoomMode _mode = SessionZoomMode.fit;
+  double _zoom = kSessionZoomDefault;
+  Offset _viewAnchor = kSessionDefaultViewAnchor;
+
+  void _setMode(SessionZoomMode mode) {
+    if (_mode == mode) {
+      return;
+    }
+    setState(() => _mode = mode);
+  }
+
+  /// Ctrl+滚轮缩放：锚点由纯几何算出，这里只提交新状态。
+  void _zoomAt(SessionViewGeometry geometry, Offset at, double nextZoom) {
+    final double zoom = nextZoom.clamp(kSessionZoomMin, kSessionZoomMax).toDouble();
+    final Offset anchor = geometry
+        .withView(zoomFactor: _zoom, viewAnchor: _viewAnchor)
+        .anchorForZoom(at: at, nextZoomFactor: zoom);
+    if (zoom == _zoom && anchor == _viewAnchor) {
+      return;
+    }
+    setState(() {
+      _zoom = zoom;
+      _viewAnchor = anchor;
+    });
+  }
+
+  void _panBy(SessionViewGeometry geometry, Offset delta) {
+    final Offset anchor = geometry
+        .withView(zoomFactor: _zoom, viewAnchor: _viewAnchor)
+        .anchorAfterPan(delta);
+    if (anchor == _viewAnchor) {
+      return;
+    }
+    setState(() => _viewAnchor = anchor);
+  }
+
+  void _resetView() {
+    if (_zoom == kSessionZoomDefault && _viewAnchor == kSessionDefaultViewAnchor) {
+      return;
+    }
+    setState(() {
+      _zoom = kSessionZoomDefault;
+      _viewAnchor = kSessionDefaultViewAnchor;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final double aspect = remoteAspectRatio(
-      width: remoteWidth,
-      height: remoteHeight,
+    final Size remote = effectiveRemoteSize(
+      width: widget.remoteWidth,
+      height: widget.remoteHeight,
     );
+    final double aspect = remote.width / remote.height;
+    final double dpr = MediaQuery.devicePixelRatioOf(context);
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final double available =
@@ -462,12 +528,24 @@ class SessionVideoDock extends StatelessWidget {
         // 背板高度上限 480：会话页还要放输入板与统计卡，画面不能把内容挤出屏幕。
         // 同时不能超过父容器给的高度：否则窄高窗口里会直接溢出（黄黑条纹），
         // 这比画面小一点糟糕得多。
+        // 这里**不随档位变**：切档只改内容多大，背板尺寸不动，整页不会跟着跳。
         final double maxHeight =
             constraints.maxHeight.isFinite ? constraints.maxHeight : 480;
         final double boxHeight = math.min(
           math.min(available / aspect, 480),
           maxHeight,
         );
+        // 每次重建都从 props + State 重算：换分辨率（1.8）时不需要任何显式的
+        // 「重算」钩子，也不会留下旧比例。
+        final SessionViewGeometry geometry = SessionViewGeometry.compute(
+          viewport: Size(available, boxHeight),
+          remoteSize: remote,
+          mode: _mode,
+          zoomFactor: _zoom,
+          viewAnchor: _viewAnchor,
+          devicePixelRatio: dpr,
+        );
+        final int Function(DesktopInputEvent)? emit = widget.onInput;
         return Center(
           child: SizedBox(
             key: const Key('sessionVideoBox'),
@@ -485,8 +563,29 @@ class SessionVideoDock extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: <Widget>[
-                    _buildSurface(theme, available, boxHeight, aspect),
-                    if (frameError != null) _buildFrameError(theme),
+                    // 内容矩形可以溢出背板（1:1、铺满、放大后），由 ClipRRect 裁掉。
+                    Positioned.fromRect(
+                      rect: geometry.contentRect,
+                      child: _buildVideo(theme),
+                    ),
+                    if (widget.textureId != null) _buildTextureBadge(),
+                    // 输入层盖住**整个背板**（含黑边）：黑边上的点击夹到画面边缘，
+                    // 比「点了完全没反应」更符合预期；缩放/平移手势也从这里进。
+                    if (emit != null)
+                      Positioned.fill(
+                        child: _RemoteSurfaceInput(
+                          key: const Key('sessionVideoSurface'),
+                          fit: geometry.fit,
+                          zoom: geometry.zoomFactor,
+                          canPan: geometry.overflows,
+                          onInput: emit,
+                          onZoom: (Offset at, double nextZoom) =>
+                              _zoomAt(geometry, at, nextZoom),
+                          onPan: (Offset delta) => _panBy(geometry, delta),
+                        ),
+                      ),
+                    _buildToolbar(theme, geometry, available),
+                    if (widget.frameError != null) _buildFrameError(theme),
                   ],
                 ),
               ),
@@ -497,44 +596,93 @@ class SessionVideoDock extends StatelessWidget {
     );
   }
 
-  Widget _buildSurface(
+  /// 工具条：三档 + 当前缩放 + 平移提示 + 重置。盖在画面右上角。
+  ///
+  /// 外面套一个 opaque 的 GestureDetector：工具条是本地控件，落在它上面的按下
+  /// 不能同时点到远端（否则点「1:1」会顺手在远端那个位置点一下）。
+  Widget _buildToolbar(
     ThemeData theme,
+    SessionViewGeometry geometry,
     double boxWidth,
-    double boxHeight,
-    double aspect,
   ) {
-    // 内容矩形：画面按 aspect 等比放进背板，剩余部分是黑边。
-    final LetterboxFit fit = LetterboxFit.contain(
-      boxWidth: boxWidth,
-      boxHeight: boxHeight,
-      aspectRatio: aspect,
-    );
-    final Widget content = Stack(
-      fit: StackFit.expand,
-      children: <Widget>[
-        // 只把内容矩形交给画面本身：黑边留在外面，画面永不被拉伸。
-        Positioned.fromRect(
-          rect: Rect.fromLTWH(
-            fit.offsetX,
-            fit.offsetY,
-            fit.contentWidth,
-            fit.contentHeight,
+    return Positioned(
+      top: 8,
+      right: 8,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {},
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: math.max(0, boxWidth - 16)),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.6),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 4,
+                runSpacing: 2,
+                children: <Widget>[
+                  for (final SessionZoomMode mode in SessionZoomMode.values)
+                    _buildModeButton(theme, mode),
+                  Text(
+                    '${(_zoom * 100).round()}%',
+                    key: const Key('sessionZoomPercent'),
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                  if (geometry.overflows)
+                    const Text(
+                      '中键拖动平移',
+                      key: Key('sessionViewPanHint'),
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                  IconButton(
+                    key: const Key('sessionZoomReset'),
+                    onPressed: _resetView,
+                    tooltip: '重置缩放与位置',
+                    iconSize: 16,
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                    icon: const Icon(
+                      Icons.filter_center_focus,
+                      color: Colors.white70,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-          child: _buildContent(theme),
         ),
-      ],
+      ),
     );
-    final int Function(DesktopInputEvent)? emit = onInput;
-    if (emit == null) {
-      return content;
-    }
-    // 输入层覆盖**整个背板**（含黑边）：黑边上的点击夹到画面边缘，
-    // 比「点了完全没反应」更符合预期。
-    return _RemoteSurfaceInput(
-      key: const Key('sessionVideoSurface'),
-      fit: fit,
-      onInput: emit,
-      child: content,
+  }
+
+  Widget _buildModeButton(ThemeData theme, SessionZoomMode mode) {
+    final bool selected = _mode == mode;
+    final (String label, String hint) = switch (mode) {
+      SessionZoomMode.fit => ('适应窗口', '适应窗口：整幅画面放进视口，比例不符时留黑边'),
+      SessionZoomMode.actual => ('1:1', '1:1 原始像素：远端一个像素对应屏幕一个像素，超出视口可中键拖动'),
+      SessionZoomMode.fill => ('铺满', '铺满：等比放大盖住视口，超出的部分裁掉（不变形）'),
+    };
+    return Tooltip(
+      message: hint,
+      child: TextButton(
+        key: Key('sessionZoomMode-${mode.name}'),
+        onPressed: () => _setMode(mode),
+        style: TextButton.styleFrom(
+          foregroundColor: selected ? theme.colorScheme.onPrimary : Colors.white70,
+          backgroundColor: selected ? theme.colorScheme.primary : null,
+          minimumSize: const Size(0, 28),
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          textStyle: const TextStyle(fontSize: 12),
+        ),
+        child: Text(label),
+      ),
     );
   }
 
@@ -550,12 +698,16 @@ class SessionVideoDock extends StatelessWidget {
         color: theme.colorScheme.errorContainer.withValues(alpha: 0.92),
         child: Row(
           children: <Widget>[
-            Icon(Icons.videocam_off, size: 18, color: theme.colorScheme.onErrorContainer),
+            Icon(Icons.videocam_off,
+                size: 18, color: theme.colorScheme.onErrorContainer),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                frameError!,
-                style: TextStyle(color: theme.colorScheme.onErrorContainer, fontSize: 13),
+                widget.frameError!,
+                style: TextStyle(
+                  color: theme.colorScheme.onErrorContainer,
+                  fontSize: 13,
+                ),
               ),
             ),
           ],
@@ -564,8 +716,8 @@ class SessionVideoDock extends StatelessWidget {
     );
   }
 
-  Widget _buildContent(ThemeData theme) {
-    final int? id = textureId;
+  Widget _buildVideo(ThemeData theme) {
+    final int? id = widget.textureId;
     if (id == null) {
       return Container(
         key: const Key('videoPlaceholder'),
@@ -580,54 +732,71 @@ class SessionVideoDock extends StatelessWidget {
         ),
       );
     }
-    return Stack(
-      fit: StackFit.expand,
-      children: <Widget>[
-        Texture(
-          key: const Key('sessionTexture'),
-          textureId: id,
-          filterQuality: FilterQuality.low,
+    return Texture(
+      key: const Key('sessionTexture'),
+      textureId: id,
+      filterQuality: FilterQuality.low,
+    );
+  }
+
+  /// 纹理状态徽标钉在**背板**左上角而不是内容左上角：1:1 与放大时内容会
+  /// 溢出背板，挂在内容上的徽标会跟着滚出视野，恰恰在「画面可能不对」的时候
+  /// 看不到 PARTIAL 提示。
+  Widget _buildTextureBadge() {
+    return Positioned(
+      top: 8,
+      left: 8,
+      child: Container(
+        key: Key(
+          widget.textureRegistered
+              ? 'sessionTextureActive'
+              : 'sessionTexturePending',
         ),
-        Positioned(
-          top: 8,
-          left: 8,
-          child: Container(
-            key: Key(
-              textureRegistered
-                  ? 'sessionTextureActive'
-                  : 'sessionTexturePending',
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: Colors.black54,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Text(
-              textureRegistered ? '原生纹理已注册' : '原生纹理待引擎注册（PARTIAL）',
-              style: const TextStyle(color: Colors.white70, fontSize: 12),
-            ),
-          ),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: Colors.black54,
+          borderRadius: BorderRadius.circular(6),
         ),
-      ],
+        child: Text(
+          widget.textureRegistered ? '原生纹理已注册' : '原生纹理待引擎注册（PARTIAL）',
+          style: const TextStyle(color: Colors.white70, fontSize: 12),
+        ),
+      ),
     );
   }
 }
 
-/// 画面上的指针输入层：把本地坐标按 [LetterBoxFit] 换算成 0..10000 后发事件。
+/// 画面上的指针输入层：把本地坐标按 [LetterboxFit] 换算成 0..10000 后发事件。
 ///
 /// 与输入板里的触摸板**共用同一套事件语义**（先移动再按下、拖动产生 Move、
-/// 抬起配对、cancel 兜底释放），差别只在坐标系来源：这里来自画面内容矩形。
+/// 抬起配对、cancel 兜底释放），差别只在坐标系来源：这里来自画面内容矩形
+/// （已含滚动偏移，见 [SessionViewGeometry.scrollOffset]）。
+///
+/// 两条本地视图手势都挑远端本来用不到的动作，代价最小的那个：
+///   * Ctrl+滚轮 = 缩放。普通滚轮必须原样发给远端，否则远端一屏都滚不动；
+///   * 中键拖动 = 平移（内容溢出时）。按下、移动、抬起一个都不发给远端。
 class _RemoteSurfaceInput extends StatefulWidget {
   const _RemoteSurfaceInput({
     super.key,
     required this.fit,
+    required this.zoom,
+    required this.canPan,
     required this.onInput,
-    required this.child,
+    required this.onZoom,
+    required this.onPan,
   });
 
   final LetterboxFit fit;
+
+  /// 当前缩放系数，只用于算「下一个系数」，不参与落点。
+  final double zoom;
+
+  /// 内容是否溢出背板（溢出才有可平移的空间）。
+  final bool canPan;
+
   final int Function(DesktopInputEvent) onInput;
-  final Widget child;
+  final void Function(Offset at, double nextZoom) onZoom;
+  final void Function(Offset delta) onPan;
 
   @override
   State<_RemoteSurfaceInput> createState() => _RemoteSurfaceInputState();
@@ -636,6 +805,9 @@ class _RemoteSurfaceInput extends StatefulWidget {
 class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
   /// 左键当前是否由本 widget 按下（用于 cancel/上抬配对，避免重复发 up）。
   bool _leftDown = false;
+
+  /// 中键平移的上一个位置；null 表示当前没有本地平移在手。
+  Offset? _panFrom;
 
   void _emitMove(Offset local) {
     final ({int xNorm, int yNorm}) norm = widget.fit.normalize(local);
@@ -649,6 +821,11 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
   }
 
   void _onDown(PointerDownEvent event) {
+    // 中键拖动是本地平移：一个事件都不往远端发，否则会变成远端的中键点击。
+    if (widget.canPan && (event.buttons & kMiddleMouseButton) != 0) {
+      _panFrom = event.localPosition;
+      return;
+    }
     // 先移动再按下：反了就会在旧坐标产生一次误点击（点到用户不想点的东西）。
     _emitMove(event.localPosition);
     if (_leftDown) {
@@ -665,10 +842,20 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
   }
 
   void _onMove(PointerMoveEvent event) {
+    final Offset? from = _panFrom;
+    if (from != null) {
+      widget.onPan(event.localPosition - from);
+      _panFrom = event.localPosition;
+      return;
+    }
     _emitMove(event.localPosition);
   }
 
   void _onUp() {
+    if (_panFrom != null) {
+      _panFrom = null;
+      return; // 平移收尾：远端没被按下过，不需要补 up
+    }
     if (!_leftDown) {
       // 无对应 down 的 up 不发：否则会把远端别处按下的键状态搞乱。
       return;
@@ -687,12 +874,19 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
     if (event is! PointerScrollEvent) {
       return;
     }
-    final int delta = -(event.scrollDelta.dy).round();
-    if (delta == 0) {
+    final double dy = event.scrollDelta.dy;
+    if (dy == 0) {
+      return;
+    }
+    // Ctrl 按住时是本地缩放：滚轮不发远端（远端看到 Ctrl+滚轮也不是滚动）。
+    // 副作用：Ctrl 自身的按下/抬起仍会被键盘转发到远端（KeyboardForwarder 不区分
+    // 本机手势），但没有点击就不会有动作；而吃掉普通滚轮会让远端一屏都滚不动。
+    if (HardwareKeyboard.instance.isControlPressed) {
+      widget.onZoom(event.localPosition, nextZoomFactor(widget.zoom, dy));
       return;
     }
     widget.onInput(
-      DesktopInputEvent(kind: desktopInputMouseWheel, wheel: delta),
+      DesktopInputEvent(kind: desktopInputMouseWheel, wheel: -dy.round()),
     );
   }
 
@@ -709,7 +903,7 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
         // 没有这条兜底，远端会一直按着左键拖拽。
         onPointerCancel: (PointerCancelEvent _) => _onUp(),
         onPointerSignal: _onSignal,
-        child: widget.child,
+        child: const SizedBox.expand(),
       ),
     );
   }

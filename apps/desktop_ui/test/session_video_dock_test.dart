@@ -1,8 +1,13 @@
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, kMiddleMouseButton;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
+import 'package:nycdesk_desktop_ui/src/session/letterbox_fit.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
+
+import 'support/session_view_probe.dart';
 
 /// 把画面区放进固定尺寸的盒子里，方便精确计算期望落点。
 ///
@@ -54,6 +59,88 @@ Future<List<DesktopInputEvent>> pumpDock(
   content: tester.getRect(find.byKey(const Key('sessionTexture'))),
   box: tester.getRect(find.byKey(const Key('sessionVideoBox'))),
 );
+
+/// 背板矩形（全局坐标）：所有点击/拖动点都相对它算。
+Rect boxRect(WidgetTester tester) =>
+    tester.getRect(find.byKey(const Key('sessionVideoBox')));
+
+/// 切档：点工具条上的档位按钮。
+Future<void> tapMode(WidgetTester tester, SessionZoomMode mode) async {
+  await tester.tap(find.byKey(Key('sessionZoomMode-${mode.name}')));
+  await tester.pump();
+}
+
+/// 在背板内 [local]（相对背板左上角）点一下，返回产生的 move 事件。
+Future<DesktopInputEvent> tapInBox(
+  WidgetTester tester,
+  List<DesktopInputEvent> events,
+  Offset local,
+) async {
+  events.clear();
+  await tester.tapAt(boxRect(tester).topLeft + local);
+  await tester.pump();
+  return events.firstWhere(
+    (DesktopInputEvent e) => e.kind == desktopInputMouseMove,
+  );
+}
+
+/// 中键拖动：从背板内 [from] 拖 [delta]（都相对背板左上角）。
+Future<void> middleDrag(WidgetTester tester, Offset from, Offset delta) async {
+  final Offset origin = boxRect(tester).topLeft;
+  final TestPointer pointer = TestPointer(9, PointerDeviceKind.mouse);
+  await tester.sendEventToBinding(
+    pointer.down(origin + from, buttons: kMiddleMouseButton),
+  );
+  await tester.sendEventToBinding(pointer.move(origin + from + delta));
+  await tester.sendEventToBinding(pointer.up());
+  await tester.pump();
+}
+
+/// 按住 Ctrl（本地缩放的修饰键），用例结束自动放开。
+///
+/// 忘了放开会让后面的用例在「按下已按下的键」上直接炸掉，所以统一在这里收尾。
+Future<void> holdCtrl(WidgetTester tester) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pump();
+  addTearDown(() async {
+    if (HardwareKeyboard.instance.isControlPressed) {
+    }
+  });
+}
+
+/// Ctrl+滚轮一格（向上为放大），光标停在背板内 [at]。
+Future<void> ctrlWheel(WidgetTester tester, Offset at, double deltaDy) async {
+  final TestPointer pointer = TestPointer(2, PointerDeviceKind.mouse);
+  await tester.sendEventToBinding(pointer.hover(boxRect(tester).topLeft + at));
+  await tester.sendEventToBinding(pointer.scroll(Offset(0, deltaDy)));
+  await tester.pump();
+}
+
+/// 标准用例形状：800x600 容器 + 1920x1080 远端（视口 800x450）。
+Future<List<DesktopInputEvent>> pumpStandardDock(WidgetTester tester) =>
+    pumpDock(
+      tester,
+      width: 800,
+      height: 600,
+      remoteWidth: 1920,
+      remoteHeight: 1080,
+    );
+
+/// 断言画面内容矩形 = 纯几何算出的矩形（相对背板左上角）。
+///
+/// 期望值只由 [probe] 一族纯函数给出，用例里只管「切了什么」，避免每个用例
+/// 手抄四五个数字（抄错一处等于没断言）。
+void expectContentMatches(WidgetTester tester, SessionViewGeometry geometry) {
+  final Rect box = boxRect(tester);
+  final Rect expected = geometry.contentRect;
+  final Rect actual = tester.getRect(find.byKey(const Key('sessionTexture')));
+  final String label =
+      '${geometry.mode.name} zoom=${geometry.zoomFactor} anchor=${geometry.viewAnchor}';
+  expect(actual.left - box.left, closeTo(expected.left, 0.6), reason: '$label 左边界');
+  expect(actual.top - box.top, closeTo(expected.top, 0.6), reason: '$label 上边界');
+  expect(actual.width, closeTo(expected.width, 0.6), reason: '$label 宽');
+  expect(actual.height, closeTo(expected.height, 0.6), reason: '$label 高');
+}
 
 void main() {
   group('Z1 宽高比保持（永不变形）', () {
@@ -354,6 +441,217 @@ void main() {
       );
       expect(find.byKey(const Key('sessionVideoSurface')), findsNothing);
       expect(find.byKey(const Key('sessionTexture')), findsOneWidget);
+    });
+  });
+
+  // ---- 阶段 1：缩放档位 / 锚点缩放 / 分辨率自适应（1.2 / 1.4 / 1.8）----
+  //
+  // 这里所有几何断言都以「视口尺寸 + 内容矩形 + 点击点」由纯几何算出的期望值为准
+  // （support/session_view_probe.dart），不是「不抛异常就算过」。
+
+  group('1.2 三档缩放：内容矩形跟着档位走', () {
+    testWidgets('适应窗口 / 1:1 / 铺满 的矩形与落点', (WidgetTester tester) async {
+      // 4:3 远端 + 800x800 容器 → 视口 800x480，三档矩形互不相同。
+      const Size viewport = Size(800, 480);
+      const Size remote = Size(1024, 768);
+      final List<DesktopInputEvent> events = await pumpDock(
+        tester,
+        width: 800,
+        height: 800,
+        remoteWidth: 1024,
+        remoteHeight: 768,
+      );
+      // 默认适应窗口：640x480，左右各 80 黑边。
+      expectContentMatches(tester, probe(viewport: viewport, remote: remote));
+      expect(find.text('100%'), findsOneWidget);
+
+      // 1:1：内容就是远端像素数，左上角跑到背板外面（可滚动）。
+      events.clear();
+      await tapMode(tester, SessionZoomMode.actual);
+      expect(events, isEmpty, reason: '点工具条不能顺手点到远端画面');
+      expectContentMatches(
+        tester,
+        probe(viewport: viewport, remote: remote, mode: SessionZoomMode.actual),
+      );
+      expect(find.byKey(const Key('sessionViewPanHint')), findsOneWidget);
+
+      // 铺满：盖住视口、上下裁掉，仍是 4:3。落点按内容矩形算——视口左上角是
+      // 画面 (12,1017) 而不是 (0,0)，被裁掉的部分不属于视口。
+      await tapMode(tester, SessionZoomMode.fill);
+      expectContentMatches(
+        tester,
+        probe(viewport: viewport, remote: remote, mode: SessionZoomMode.fill),
+      );
+      for (final Offset at in <Offset>[
+        const Offset(400, 240),
+        const Offset(1, 1),
+      ]) {
+        final ({int xNorm, int yNorm}) expected = probeNorm(
+          viewport: viewport,
+          remote: remote,
+          mode: SessionZoomMode.fill,
+          at: at,
+        );
+        final DesktopInputEvent move = await tapInBox(tester, events, at);
+        expect(move.xNorm, closeTo(expected.xNorm, 1), reason: '铺满 $at x');
+        expect(move.yNorm, closeTo(expected.yNorm, 1), reason: '铺满 $at y');
+      }
+
+      // 切回适应窗口：矩形与黑边都回来，平移提示消失。
+      await tapMode(tester, SessionZoomMode.fit);
+      expectContentMatches(tester, probe(viewport: viewport, remote: remote));
+      expect(find.byKey(const Key('sessionViewPanHint')), findsNothing);
+    });
+  });
+
+  group('1.2 1:1 + 滚动偏移的落点', () {
+    testWidgets('中键拖动后，点击点要减去滚动偏移', (WidgetTester tester) async {
+      const Size viewport = Size(800, 450);
+      const Size remote = Size(1920, 1080);
+      const Offset anchor = Offset(0.375, 0.375);
+      final List<DesktopInputEvent> events = await pumpStandardDock(tester);
+
+      await tapMode(tester, SessionZoomMode.actual);
+      expectContentMatches(
+        tester,
+        probe(viewport: viewport, remote: remote, mode: SessionZoomMode.actual),
+      );
+
+      // 中键往右下拖 240/135 → 改看更靠左上的一块（内容大小不变）。
+      events.clear();
+      await middleDrag(tester, const Offset(400, 225), const Offset(240, 135));
+      expect(events, isEmpty, reason: '本地平移一个事件都不能发给远端');
+      expectContentMatches(
+        tester,
+        probe(
+          viewport: viewport,
+          remote: remote,
+          mode: SessionZoomMode.actual,
+          anchor: anchor,
+        ),
+      );
+
+      for (final Offset at in <Offset>[
+        const Offset(1, 1),
+        const Offset(400, 225),
+        const Offset(798, 448),
+      ]) {
+        final ({int xNorm, int yNorm}) expected = probeNorm(
+          viewport: viewport,
+          remote: remote,
+          at: at,
+          mode: SessionZoomMode.actual,
+          anchor: anchor,
+        );
+        final DesktopInputEvent move = await tapInBox(tester, events, at);
+        expect(move.xNorm, closeTo(expected.xNorm, 1), reason: '视口 $at x');
+        expect(move.yNorm, closeTo(expected.yNorm, 1), reason: '视口 $at y');
+      }
+    });
+  });
+
+  group('1.4 Ctrl+滚轮锚点缩放', () {
+    testWidgets('放大后鼠标处的像素不动，缩回后矩形不漂移', (WidgetTester tester) async {
+      const Size viewport = Size(800, 450);
+      const Size remote = Size(1920, 1080);
+      const Offset anchorAt = Offset(200, 100);
+      final List<DesktopInputEvent> events = await pumpStandardDock(tester);
+
+      final DesktopInputEvent before = await tapInBox(tester, events, anchorAt);
+      expect(before.xNorm, closeTo(2500, 2));
+      expect(before.yNorm, closeTo(2222, 2));
+
+      await holdCtrl(tester);
+      events.clear();
+      await ctrlWheel(tester, anchorAt, -120);
+      expect(find.text('120%'), findsOneWidget);
+      expect(events, isEmpty, reason: 'Ctrl+滚轮是本地缩放，不能同时发远端滚轮');
+      final SessionViewGeometry zoomed =
+          probeZoom(probe(viewport: viewport, remote: remote), at: anchorAt, delta: -120);
+      expectContentMatches(tester, zoomed);
+
+      final DesktopInputEvent after = await tapInBox(tester, events, anchorAt);
+      expect(after.xNorm, closeTo(before.xNorm, 2),
+          reason: '锚点处的远端像素在放大前后必须不动');
+      expect(after.yNorm, closeTo(before.yNorm, 2));
+
+      // 缩回一格 = 回到 100% 与原来的矩形（指数步进可逆，不漂移）。
+      await ctrlWheel(tester, anchorAt, 120);
+      expect(find.text('100%'), findsOneWidget);
+      expectContentMatches(tester, probe(viewport: viewport, remote: remote));
+    });
+
+    testWidgets('下限 50%，重置按钮回到 100% 且居中', (WidgetTester tester) async {
+      const Size viewport = Size(800, 450);
+      const Size remote = Size(1920, 1080);
+      await pumpStandardDock(tester);
+      await holdCtrl(tester);
+
+      for (int i = 0; i < 8; i++) {
+        await ctrlWheel(tester, const Offset(400, 225), 120);
+      }
+      expect(find.text('50%'), findsOneWidget, reason: '滚到 50% 就到底了');
+      // 缩到比视口小 → 居中，且没有可平移空间。
+      expectContentMatches(
+        tester,
+        probe(viewport: viewport, remote: remote, zoom: kSessionZoomMin),
+      );
+      expect(find.byKey(const Key('sessionViewPanHint')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('sessionZoomReset')));
+      await tester.pump();
+      expect(find.text('100%'), findsOneWidget);
+      expectContentMatches(tester, probe(viewport: viewport, remote: remote));
+    });
+  });
+
+  group('1.8 远端分辨率变化', () {
+    testWidgets('换分辨率与重建都不重置用户的档位与系数', (WidgetTester tester) async {
+      const Size viewport = Size(800, 450);
+      const Size remote = Size(1920, 1080);
+      List<DesktopInputEvent> events = await pumpStandardDock(tester);
+      await tapMode(tester, SessionZoomMode.actual);
+      await holdCtrl(tester);
+      // 在视口正中缩放：锚点保持正中，期望值好算。
+      await ctrlWheel(tester, const Offset(400, 225), -120);
+      expect(find.text('120%'), findsOneWidget);
+      expectContentMatches(
+        tester,
+        probe(viewport: viewport, remote: remote, mode: SessionZoomMode.actual, zoom: 1.2),
+      );
+
+      // 同一份会话重建（摘要刷新/父级 setState）：档位与系数必须还在。
+      events = await pumpStandardDock(tester);
+      expect(find.text('120%'), findsOneWidget, reason: '重建不得重置视角');
+      expectContentMatches(
+        tester,
+        probe(viewport: viewport, remote: remote, mode: SessionZoomMode.actual, zoom: 1.2),
+      );
+
+      // 被控端换分辨率（FRAME_READY 带新宽高）：系数保留，比例换成新的。
+      events = await pumpDock(
+        tester,
+        width: 800,
+        height: 600,
+        remoteWidth: 2560,
+        remoteHeight: 1440,
+      );
+      expect(find.text('120%'), findsOneWidget, reason: '换分辨率不得重置用户缩放');
+      expectContentMatches(
+        tester,
+        probe(
+          viewport: viewport,
+          remote: const Size(2560, 1440),
+          mode: SessionZoomMode.actual,
+          zoom: 1.2,
+        ),
+      );
+
+      // 落点立即按新几何算：视口中心仍是画面中心。
+      final DesktopInputEvent center =
+          await tapInBox(tester, events, const Offset(400, 225));
+      expect(center.xNorm, closeTo(5000, 2));
+      expect(center.yNorm, closeTo(5000, 2));
     });
   });
 }
