@@ -1,8 +1,21 @@
-// 捕获回退阶梯：WGC 显示器 → DXGI 复制 → WGC 窗口 → GDI 兜底。
+// **Windows 捕获回退阶梯**：WGC 显示器 → DXGI 复制 → WGC 窗口 → GDI 兜底。
+//
+// 这是一条**平台专属**的阶梯，不是「通用捕获阶梯」：四个档位名（WGC / DXGI / WGC 窗口 / GDI）
+// 都是 Windows 的 API 家族，`level_` 从 WgcDisplay 起算，`kLastLevel` 停在 GdiDesktop。
+// 把它当成三端通用的形状会得到两个假结论（NYCD-46 在 Linux 上实测过）：
+//   * 只有一档 X11 的平台上，Report(Black) 会一路尝试「切到 DxgiDuplication」这类本平台
+//     不存在的目标，事件日志里于是出现从未发生过的切换；
+//   * `CaptureLadder::level_` 永远不会等于 `X11Shm`，于是 `MediaStats.level` 成了第二处真相。
+//
+// 所以 Linux 侧**刻意不使用它**：只复用它的判据部件 —— `BlackFrameDetector` 判「这一帧是不是黑」、
+// `LadderPolicy.black_frames_to_fallback` 判「黑到什么程度算故障」，不复用这条四级形状
+// （见 native/linux_media/media_engine_linux.hpp 的文件头）。`CaptureLevel::X11Shm` 只是给平台
+// 报级别用的枚举值，**不在**这条阶梯里；插在末尾正是因为 kLastLevel 仍停在 GdiDesktop，
+// Linux 的加入一字未改 Windows 的回退链。
 //
 // 纯决策器：**不自己调平台 API**。真正的切源动作由平台层注入的 SwitchFn 完成，
 // 这样「连续 8 帧黑是否切、1.5s 内是否重复切、GDI 再失败是否放弃」全部可以用 FakeClock
-// 确定性验证，不需要一台 Windows 机器（本机也没有）。
+// 确定性验证，不需要一台 Windows 机器。
 
 #ifndef NYCDESK_COMMON_CAPTURE_LADDER_HPP_
 #define NYCDESK_COMMON_CAPTURE_LADDER_HPP_

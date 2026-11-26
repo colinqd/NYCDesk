@@ -31,7 +31,9 @@ namespace media {
 using protocol::KeyframeReason;
 using protocol::MouseButton;
 
-// 一次捕获请求。preferred 只是「建议级别」，实际级别由 CaptureLadder 决定。
+// 一次捕获请求。preferred 只是「建议级别」；实际级别由**平台**决定：Windows 走
+// CaptureLadder 的降级链（那个类是 Windows 专属，见 common/capture_ladder.hpp 文件头），
+// Linux 只有 X11Shm 一档。
 struct CaptureRequest {
   CaptureLevel preferred{CaptureLevel::WgcDisplay};
   std::uint32_t display_id{0};  // 0 = 当前主屏

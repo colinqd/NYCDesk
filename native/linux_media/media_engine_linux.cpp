@@ -462,7 +462,11 @@ media::VideoEncoder* LinuxMediaEngine::encoder() const noexcept {
   return impl_ != nullptr ? impl_->encoder.get() : nullptr;
 }
 
-const char* LinuxMediaEngine::encoder_name() const noexcept { return "openh264"; }
+const char* LinuxMediaEngine::encoder_name() const noexcept {
+  // 名字从编码器自己报的 kind 拼出来（common 的 EncoderKindName），本层不再自带一份
+  // 字面量：平台层一旦自己写名字，换实现时它就会静默变成旧名字。
+  return media::EncoderKindName(encoder() != nullptr ? encoder()->kind() : media::EncoderKind::None);
+}
 
 std::uint64_t LinuxMediaEngine::black_frames() const noexcept {
   return impl_ != nullptr ? impl_->black_frames : 0;

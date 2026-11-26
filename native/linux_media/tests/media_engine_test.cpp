@@ -273,3 +273,27 @@ TEST(media_engine_vaapi_probe_is_honest_without_gpu) {
     CHECK(std::string(nycdesk::linux_media::ProbeDetail()).size() > 0);
   }
 }
+
+TEST(media_engine_reports_openh264_encoder_name) {
+  // 验收（NYCD-47 #2）：引擎里那个编码器**自报** OpenH264，日志里的 encoder= 由 common 的
+  // EncoderKindName 从 kind 拼出。钉 kind 而不是钉字符串，是因为换实现时字符串没人会记得改，
+  // 而 kind 报错会让这里先红。不需要 X server：Init 只建编码器，不开捕获连接。
+  LinuxMediaEngine engine;
+  MediaConfig config;
+  config.max_width = 1280;
+  config.max_height = 800;
+  config.max_fps = 30;
+  config.max_bitrate_kbps = 4000;
+  CHECK_EQ(engine.Init(config), Status::Ok);
+  CHECK(engine.encoder() != nullptr);
+  if (engine.encoder() == nullptr) {
+    return;
+  }
+  CHECK_EQ(engine.encoder()->kind(), nycdesk::media::EncoderKind::OpenH264);
+  const std::string name(engine.encoder_name());
+  std::printf("  encoder_name=%s kind=%d\n", name.c_str(),
+              static_cast<int>(engine.encoder()->kind()));
+  CHECK(name == "openh264");
+  // Linux 上不许出现 Windows 的牌子（NYCD-47：host_state 曾硬写 encoder=mf_software）。
+  CHECK(name.find("mf_") == std::string::npos);
+}

@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/interfaces.hpp"
@@ -92,6 +93,11 @@ struct HostConfig {
   // --capture 显式指定后端时为 true：强制使用该级别，初始化失败不降级（脚本要验证单一级别）。
   // 默认 false = A3「先探测后降级」。
   bool capture_forced{false};
+  // 首选级别表（从优到劣），由宿主壳按**平台**注入：Windows 是 WGC→DXGI→WGC 窗口→GDI 四级，
+  // Linux 只有 X11Shm 一档。为什么是注入而不是 common 写死：这是平台事实，不是会话策略，
+  // 而 common 写死四级链就会在只有一档的平台上先白试三个不存在的级别，并在日志里报出
+  // 从未发生过的降级（NYCD-47）。留空 = 只试 capture_preferred，绝不假设别的级别存在。
+  std::vector<CaptureLevel> capture_ladder;
 
   // ---- 平台编码能力的真值（F31）----
   // 来源是 MediaEngine::QueryCaps()，由宿主壳探测后传进来。为什么要传而不是在 runner 里
