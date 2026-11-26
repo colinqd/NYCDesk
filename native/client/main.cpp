@@ -69,12 +69,41 @@ struct InputMode {
   // 与 script_path 分开而不是复用：两条消息字段集完全不同，混在一个文件里
   // 就得靠猜"这一行是 Input 还是 Text"，一旦猜错就是把文本当输入注入。
   std::string text_script_path;
+  // --display-id：目标屏（0 = 主屏，与协议 display_id 同口径）。显式给了才下发；
+  // 不给时逐字节保持旧行为（所有输入带 display_id=0，宿主按主屏注入）。
+  bool display_id_set{false};
+  std::uint32_t display_id{0};
 };
 
 struct EchoTally {
   std::uint32_t received{};
   std::uint32_t undecodable{};
 };
+
+// --display-id 的取值校验（多屏）。
+//
+// 屏表是**唯一**的合法性依据（对端注册时上报，lookup_reply 原样回传）。不在表里的 id
+// 一律报错退出：静默退回主屏会让用户以为切了屏，实际点在另一块屏上，而且没有任何提示。
+// 主屏是 0 这个别名，任何表里都合法，不在这里判。
+Status CheckDisplayId(const std::vector<nycdesk::protocol::Display>& displays, std::uint32_t id) {
+  for (const nycdesk::protocol::Display& display : displays) {
+    if (display.id == id) {
+      return Status::Ok;
+    }
+  }
+  std::fprintf(stderr, "client: --display-id %u 不在对端屏表里，拒绝连接。对端屏表：\n",
+               static_cast<unsigned>(id));
+  for (const nycdesk::protocol::Display& display : displays) {
+    // 主屏判定用虚拟桌面原点：主屏的 rcMonitor 恒从 (0,0) 起。
+    const bool primary = display.x == 0 && display.y == 0;
+    std::fprintf(stderr, "  id=%u %ux%u @(%d,%d) scale=%.2f%s\n", static_cast<unsigned>(display.id),
+                 static_cast<unsigned>(display.width), static_cast<unsigned>(display.height),
+                 static_cast<int>(display.x), static_cast<int>(display.y),
+                 static_cast<double>(display.scale), primary ? " (主屏)" : "");
+  }
+  std::fprintf(stderr, "  提示：display_id=0 表示主屏（与表内主屏项的 id 等价）。\n");
+  return Status::InvalidArgument;
+}
 
 void PrintUsage() {
   std::printf(
@@ -87,6 +116,9 @@ void PrintUsage() {
       "  --print-state          打印通道统计\n"
       "  --input-selftest       发送 9 组绝对 MouseMove + A/左方向/小键盘回车，打印回声\n"
       "  --input-echo-wait <ms> 自检后等待宿主回声的时长（默认 300，配合 host --echo-input）\n"
+      "  --display-id <n>       目标显示器 ID（0 = 主屏，默认）。给了就写进每条输入，并\n"
+      "                         发一条 session.start(display_id) 请宿主换采集目标；id 不在\n"
+      "                         对端屏表里时直接报错，不静默退回主屏\n"
       "  --input-script <path>  按行回放 Input JSON（NDJSON，一行一条）\n"
       "  --text-script <path>   按行回放 Text JSON（session.text，NDJSON，一行一条）\n"
       "  --on-focus-lost        P1 CLI 无窗口：手动发送一条 ReleaseAll 消息\n"
@@ -260,7 +292,8 @@ struct SelftestKey {
 
 // 9 组绝对坐标（x/y 各取 0 / 0.5kAbsoluteNormScale / kAbsoluteNormScale）+ 6 条按键事件。
 Status SendSelftest(Channel& channel, Clock& clock, const nycdesk::session::ClientConfig& config,
-                    std::uint32_t echo_wait_ms, bool require_echo, std::uint32_t* next_seq) {
+                    std::uint32_t echo_wait_ms, bool require_echo, std::uint32_t* next_seq,
+                    std::uint32_t display_id) {
   const std::int32_t points[3] = {0, kAbsoluteNormScale / 2, kAbsoluteNormScale};
   std::vector<nycdesk::protocol::Input> sent_messages;
 
@@ -287,7 +320,8 @@ Status SendSelftest(Channel& channel, Clock& clock, const nycdesk::session::Clie
       // 对端会把这次点击注入到屏幕左上角（x_norm/y_norm 才是线上的坐标）。
       message.x_norm = static_cast<std::uint16_t>(points[x_index]);
       message.y_norm = static_cast<std::uint16_t>(points[y_index]);
-      message.display_id = 0;
+      // 9 个点全部落在被选中的那块屏上（归一坐标是**屏内**的，不是虚拟桌面的）。
+      message.display_id = display_id;
       const Status status = send(message);
       if (!IsOk(status)) {
         return status;
@@ -356,7 +390,7 @@ Status SendSelftest(Channel& channel, Clock& clock, const nycdesk::session::Clie
 }
 
 Status ReplayScript(Channel& channel, Clock& clock, const nycdesk::session::ClientConfig& config,
-                    const std::string& path, std::uint32_t* next_seq) {
+                    const std::string& path, std::uint32_t* next_seq, const InputMode& mode) {
   // 用 std::ifstream 而不是 fopen：MSVC 在 /W4 /WX 下把 fopen 报成 C4996。
   std::ifstream file(path);
   if (!file) {
@@ -388,6 +422,11 @@ Status ReplayScript(Channel& channel, Clock& clock, const nycdesk::session::Clie
       ++failed;
       std::fprintf(stderr, "input-script: 第 %u 行解码失败（%s）\n", lines, nycdesk::StatusName(decoded));
       continue;
+    }
+    // --display-id 显式指定时覆盖脚本里的取值：夹具是照着单屏写的，命令行里的选择才是
+    // 这一次运行真正要打的那块屏。
+    if (mode.display_id_set) {
+      message.display_id = mode.display_id;
     }
     const std::string encoded = nycdesk::protocol::EncodeInput(message);
     if (!SendEncoded(channel, clock, encoded, config.timeout_ms)) {
@@ -661,11 +700,31 @@ Status RunInputMode(const nycdesk::session::ClientConfig& config, const InputMod
 
   std::uint32_t next_seq = 0;
   Status result = Status::Ok;
+  // 切屏先于输入：只把 display_id 填进 session.input 不够 —— 被控端还在采原来那块屏，
+  // 点击会落到一块**画面里看不见**的屏上。session.start 是协议里 display_id 的既定承载，
+  // 被控端据此重建采集。
+  if (mode.display_id_set) {
+    nycdesk::protocol::Start start{};
+    start.session_id = config.session_id.empty() ? "nycdesk-client" : config.session_id;
+    start.role = nycdesk::protocol::Role::Client;
+    start.profile = nycdesk::protocol::ProfileId::Office;
+    start.display_id = mode.display_id;
+    const std::string body = nycdesk::protocol::EncodeStart(start);
+    if (!SendEncoded(*channel, clock, body, config.timeout_ms)) {
+      std::fprintf(stderr, "client: 发送 session.start(display_id=%u) 失败\n",
+                   static_cast<unsigned>(mode.display_id));
+      channel->Close();
+      return Status::IoError;
+    }
+    std::printf("display_request display_id=%u\n", static_cast<unsigned>(mode.display_id));
+    std::fflush(stdout);
+  }
   if (mode.selftest) {
-    result = SendSelftest(*channel, clock, config, mode.echo_wait_ms, mode.echo_wait_set, &next_seq);
+    result = SendSelftest(*channel, clock, config, mode.echo_wait_ms, mode.echo_wait_set, &next_seq,
+                          mode.display_id);
   }
   if (IsOk(result) && !mode.script_path.empty()) {
-    result = ReplayScript(*channel, clock, config, mode.script_path, &next_seq);
+    result = ReplayScript(*channel, clock, config, mode.script_path, &next_seq, mode);
   }
   // 文本回放放在输入回放之后：真实交互里用户也是先移动鼠标/点击聚焦输入框，
   // 再打字。反过来会让文本注入落到还没聚焦的窗口上（被控端看到字符丢失）。
@@ -743,6 +802,18 @@ int main(int argc, char** argv) {
     if (std::strcmp(flag, "--input-echo-wait") == 0 && index + 1 < argc) {
       input_mode.echo_wait_set = true;
       input_mode.echo_wait_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--display-id") == 0 && index + 1 < argc) {
+      const char* text = argv[++index];
+      char* end = nullptr;
+      const unsigned long value = std::strtoul(text, &end, 10);
+      if (end == text || *end != '\0' || value > 0xFFFFul) {
+        std::fprintf(stderr, "--display-id 需要非负整数，收到: %s\n", text);
+        return 2;
+      }
+      input_mode.display_id = static_cast<std::uint32_t>(value);
+      input_mode.display_id_set = true;
       continue;
     }
     if (std::strcmp(flag, "--input-script") == 0 && index + 1 < argc) {
@@ -863,6 +934,10 @@ int main(int argc, char** argv) {
   // 或忘了启动推送泵"这种只在断链后才暴露的问题。重新授权时与首次的唯一差别是
   // **不 lookup**（配对码一次性已消费）——device_id 与 session_id 都沿用第一次的。
   std::string target_device_id;
+  // 对端屏表（多屏）：只有走信令 lookup 才拿得到（直连没有这一跳）。
+  // known 与空表是两件事：known=false 表示「没问过」，空表表示「问了，对端没报（旧 host）」。
+  std::vector<nycdesk::protocol::Display> remote_displays;
+  bool remote_displays_known = false;
   if (signaling_host[0] != '\0') {
     if (tls_pin.empty()) {
       std::fprintf(stderr, "client: --via-signaling 必须同时给 --tls-pin（TLS 1.3 SPKI pin）\n");
@@ -936,6 +1011,12 @@ int main(int argc, char** argv) {
           .Count("port", config.endpoint.port);
       nycdesk::log::EventSink(std::cout).Write(paired);
       target_device_id = reply.device.device_id;
+      remote_displays = reply.device.displays;
+      remote_displays_known = true;
+      if (!remote_displays.empty()) {
+        std::printf("displays reported=%u\n", static_cast<unsigned>(remote_displays.size()));
+        std::fflush(stdout);
+      }
     }
 
     // 设备身份（P2.1，主控端）：与 host 同一套 CNG ECDSA P-256 + DPAPI 当前用户作用域存储。
@@ -1061,6 +1142,36 @@ int main(int argc, char** argv) {
   if (config.endpoint.port == 0 && !via_relay) {
     std::fprintf(stderr, "--port 必填（宿主启动时打印 port=<N>）\n");
     return 2;
+  }
+  // --display-id 的校验必须发生在**连上宿主之前**：连上才发现 id 不存在，第一批点击
+  // 已经可能发出去了；而且这时退出对用户是「连上了又断」，比一开始就拒绝更难理解。
+  if (input_mode.display_id_set && input_mode.display_id != 0) {
+    if (!remote_displays_known) {
+      // 直连没有 lookup 这一跳，屏表无从校验。这里**不**替用户改成主屏（那正是要避免的
+      // 静默顶替），也不拒绝：用户显式点名的那块屏，被控端会自己校验并在切不过去时
+      // 回 CAPTURE_FAILED。把「没校验过」这件事说出来就够了。
+      std::fprintf(stderr,
+                   "client: 警告：直连模式拿不到对端屏表，--display-id %u 未经校验；"
+                   "切不过去时被控端会回 CAPTURE_FAILED。\n",
+                   static_cast<unsigned>(input_mode.display_id));
+    } else if (remote_displays.empty()) {
+      std::fprintf(stderr,
+                   "client: --display-id %u 无法校验：对端未上报屏表（旧版被控端按单屏处理），"
+                   "只能选 0（主屏）。\n",
+                   static_cast<unsigned>(input_mode.display_id));
+      return 2;
+    } else {
+      const Status display_ok = CheckDisplayId(remote_displays, input_mode.display_id);
+      if (!IsOk(display_ok)) {
+        return 2;
+      }
+    }
+  }
+  // 视频路径同样要切屏（收帧模式下输入不走 RunInputMode，START 由会话线程发）。
+  // 待发标志在连接建立后的第一拍就被取走，所以「先发 START 再发第一条输入」的顺序仍然成立。
+  if (input_mode.display_id_set) {
+    config.display_target = std::make_shared<nycdesk::session::DisplayTarget>(input_mode.display_id);
+    config.display_target->Set(input_mode.display_id);
   }
   if (via_relay && signaling_host[0] == '\0') {
     // 中继票据由信令服务签发：没有信令就没有授权，"直接连中继"这种组合不存在。

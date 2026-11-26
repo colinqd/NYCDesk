@@ -170,6 +170,10 @@ Status RunHost(const HostConfig& config) {
   VideoEncoderOwner video_encoder;
   media::EncoderConfig encoder_config;
   media::CaptureBackend* capture = nullptr;
+  // 当前采集目标屏（0 = 主屏）。主控端可以在会话中改它（见下面的 START 处理器）：
+  // 帧头里的 display_id 必须跟着变成**实际采集的那块屏**，否则主控端会把一整块屏的
+  // 画面当成另一块屏来解释（坐标全错，且错得看不出来）。
+  std::uint32_t capture_display_id = config.display_id;
   std::vector<std::uint8_t> stimulus;
   int source_width = 0;
   int source_height = 0;
@@ -422,7 +426,7 @@ Status RunHost(const HostConfig& config) {
       }
       const Status sent = media::SendEncodedFrame(
           *channel, packet, packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
-          config.display_id);
+          static_cast<std::uint16_t>(capture_display_id));
       if (!IsOk(sent)) {
         std::fprintf(stderr, "host: 视频发送失败（%s），丢弃 frame_id=%u\n", StatusName(sent),
                      packet.frame_id);
@@ -552,6 +556,55 @@ Status RunHost(const HostConfig& config) {
   session_config.auto_active = true;
   session_config.grant_required = false;
   PeerSession session(*channel, clock, session_config);
+
+  // 多屏：主控端在会话中用 session.start(display_id) 请求换采集目标 —— 这是「观看目标」
+  // 唯一的重定向入口。只切输入不切采集的话，点击会落到一块**画面里看不见**的屏上，
+  // 用户看不到自己点到哪，比不切更糟。
+  //
+  // 失败必须回滚并如实回一条 session.error：CaptureBackend::Init 内部会先关掉上一套
+  // 采集会话，吞掉失败等于把视频永久定格在最后一帧，而界面上看不出发生了什么。
+  const auto switch_capture_display = [&](const protocol::Start& start) {
+    const std::uint32_t requested = start.display_id;
+    if (requested == capture_display_id) {
+      return;  // 同一块屏：不重建采集（每次重建都是一份完整捕获会话 + 关键帧）
+    }
+    if (capture == nullptr) {
+      // 激励图 / 捕获已降级时没有可切换的对象。照实说，不假装切成功。
+      std::fprintf(stderr, "host: 收到切屏请求 display_id=%u，但本端没有真实捕获，忽略\n",
+                   static_cast<unsigned>(requested));
+      return;
+    }
+    media::CaptureRequest request;
+    request.display_id = requested;
+    request.max_fps = config.video_fps;
+    request.preferred = capture->level();
+    const Status switched = capture->Init(request);
+    if (!IsOk(switched)) {
+      media::CaptureRequest rollback;
+      rollback.display_id = capture_display_id;
+      rollback.max_fps = config.video_fps;
+      rollback.preferred = capture->level();
+      const Status restored = capture->Init(rollback);
+      std::fprintf(stderr, "host: 切屏到 display_id=%u 失败（%s），%s\n", static_cast<unsigned>(requested),
+                   StatusName(switched), IsOk(restored) ? "已回到原目标" : "回滚失败，视频降级");
+      if (!IsOk(restored)) {
+        capture_degraded = true;
+        video_done = true;
+      }
+      (void)session.SendError(protocol::ErrorCode::CaptureFailed,
+                              "requested display_id is not available on this host", false);
+      return;
+    }
+    capture_display_id = requested;
+    std::printf("display_switch display_id=%u level=%s\n", static_cast<unsigned>(requested),
+                CaptureLevelLabel(capture->level()));
+    std::fflush(stdout);
+    // 换屏后画面内容整体变了：不主动出 IDR，主控端要等下一个 GOP 才能看到新屏。
+    if (video_encoder.encoder != nullptr && IsOk(video_encoder.encoder->RequestKeyframe())) {
+      forced_keyframe_pending = true;
+    }
+  };
+  session.SetStartHandler(switch_capture_display);
 
   // 把 pipeline 统计推给主控端（Q1：注入失败可观测）。
   //

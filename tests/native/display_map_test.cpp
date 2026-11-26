@@ -414,6 +414,48 @@ TEST(display_map_relative_remainder_resets_on_display_switch) {
   CHECK_EQ(total, 4);
 }
 
+// 验收（多屏切换的坐标那一跳）：切屏之后 ToPhysical / ScaleRelative 必须立刻改用
+// **新屏**的 origin / scale / dpi，而不是继续用旧屏（或缓存的）参数。
+//
+// 两块屏故意做成不对称（副屏在右侧、2560x1440、125%），任何一项沿用旧屏都会让断言露出来：
+// 原点用旧屏 → x 差 1920；尺寸用旧屏 → x 差 640；scale 用旧屏 → 相对位移差 25%。
+TEST(display_map_switch_uses_new_screen_origin_scale_and_dpi) {
+  DisplayMap map;
+  CHECK_EQ(map.SetDisplays({MakeDisplay(1, 0, 0, 1920, 1080, 1.0f, true),
+                            MakeDisplay(2, 1920, 0, 2560, 1440, 1.25f, false)}),
+           Status::Ok);
+
+  const NormPoint center{0.5f, 0.5f};
+
+  CHECK_EQ(map.SelectDisplay(1), Status::Ok);
+  CHECK_EQ(map.selected()->id, static_cast<std::uint32_t>(1));
+  CHECK_EQ(map.selected()->dpi_x, static_cast<std::uint32_t>(96));
+  const AbsPoint first_center = map.ToPhysical(center);
+  CHECK_EQ(first_center.x, 960);   // (1920-1)*0.5 四舍五入
+  CHECK_EQ(first_center.y, 540);
+  CHECK_EQ(map.ScaleRelative(40, 0, 1.0f).dx, 40);  // 100%
+
+  // 切到副屏：原点、尺寸、dpi、scale 四样一起换，且与「直接按该屏算」逐位相同。
+  CHECK_EQ(map.SelectDisplay(2), Status::Ok);
+  CHECK_EQ(map.selected()->id, static_cast<std::uint32_t>(2));
+  CHECK_EQ(map.selected()->dpi_x, static_cast<std::uint32_t>(120));
+  const AbsPoint second_center = map.ToPhysical(center);
+  CHECK_EQ(second_center.x, 1920 + 1280);  // 新 origin + (2560-1)*0.5
+  CHECK_EQ(second_center.y, 720);          // (1440-1)*0.5
+  const DisplayInfo* second = map.Find(2);
+  CHECK(second != nullptr);
+  CHECK_EQ(second_center.x, map.ToPhysical(*second, center).x);
+  CHECK_EQ(second_center.y, map.ToPhysical(*second, center).y);
+  CHECK_EQ(map.ScaleRelative(40, 0, 1.0f).dx, 50);  // 125%
+
+  // 切回主屏：参数必须真的换回去（不是只记住第一次的）。
+  CHECK_EQ(map.SelectDisplay(1), Status::Ok);
+  CHECK_EQ(map.selected()->dpi_x, static_cast<std::uint32_t>(96));
+  CHECK_EQ(map.ToPhysical(center).x, 960);
+  CHECK_EQ(map.ToPhysical(center).y, 540);
+  CHECK_EQ(map.ScaleRelative(40, 0, 1.0f).dx, 40);
+}
+
 // ---------------------------------------------------------------------------
 // 屏表 → 协议结构（注册上报）
 //

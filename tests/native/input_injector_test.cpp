@@ -402,3 +402,36 @@ TEST(input_injector_empty_text_still_consumes_a_seq) {
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// DisplayTarget：多屏切屏请求的「只发最新一次」语义
+//
+// 这一段守的是两件事：
+//   1. 连点两次屏表只该发最后一块屏的 START（中间那块白重建一次采集 + 一个关键帧）；
+//   2. 发失败时请求不能丢（MarkPending 之后下一拍必须重发），否则「切了屏但画面没换」
+//      会变成一个没有任何日志的静默错位。
+// ---------------------------------------------------------------------------
+TEST(display_target_only_latest_request_survives) {
+  nycdesk::session::DisplayTarget target(0);
+  std::uint32_t out = 0;
+  CHECK(!target.TakePending(&out));  // 初始没有待发请求（默认 0 = 主屏，不用发）
+
+  target.Set(2);
+  target.Set(3);
+  CHECK(target.TakePending(&out));
+  CHECK_EQ(out, static_cast<std::uint32_t>(3));
+  CHECK(!target.TakePending(&out));  // 取走之后不再重复发送
+  CHECK_EQ(target.current(), static_cast<std::uint32_t>(3));
+}
+
+TEST(display_target_requeue_after_send_failure) {
+  nycdesk::session::DisplayTarget target(1);
+  std::uint32_t out = 0;
+  target.Set(2);
+  CHECK(target.TakePending(&out));
+  CHECK_EQ(out, static_cast<std::uint32_t>(2));
+  target.MarkPending();  // 通道忙：这条 START 没发出去
+  CHECK(target.TakePending(&out));
+  CHECK_EQ(out, static_cast<std::uint32_t>(2));
+  CHECK(!target.TakePending(&out));
+}

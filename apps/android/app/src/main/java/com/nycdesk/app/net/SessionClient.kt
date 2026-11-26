@@ -69,6 +69,9 @@ class SessionClient(
     private var textSeq = 0L
     private var sentValue = 0
 
+    /** session.start 里的会话标识：被控端只当关联标识用，不参与路由判定。 */
+    private val sessionLabel = "android-" + System.currentTimeMillis()
+
     // P2P 心跳：host 仅按收到的字节刷新存活判定（9s 静默即判死），空帧是合法心跳。
     private val heartbeatStop = AtomicBoolean(false)
     @Volatile private var heartbeatThread: Thread? = null
@@ -196,19 +199,43 @@ class SessionClient(
         }
     }
 
+    /**
+     * 目标显示器（0 = 主屏）。每条输入的 `display_id` 都取它。
+     *
+     * 为什么是会话级状态而不是每个调用点传参：坐标归一化是**相对一块屏**的，一次会话里
+     * 同一时刻只可能看着一块屏。让采集板、按键、滚轮各自传一个 id，迟早出现「移动在副屏、
+     * 点击在主屏」这种只有多屏机器上才现形的错位。
+     */
+    @Volatile var displayId: Int = 0
+
     /** 发送绝对坐标 MouseMove（x_norm/y_norm 已由 InputMapper 归一化）。 */
-    fun sendPoint(point: NormalizedPoint) = send(Msg.mouseMove(++seq, point))
+    fun sendPoint(point: NormalizedPoint) = send(Msg.mouseMove(++seq, point, displayId))
 
     /** 发送 ReleaseAll（抬起/释放所有按键），仍带 x_norm/y_norm 必填字段。 */
     fun sendRelease() = send(Msg.releaseAll(++seq))
 
     /** 发送鼠标按键 down/up（button 取 Msg.BUTTON_* 口径）。 */
     fun sendButton(point: NormalizedPoint, button: String, down: Boolean) =
-        send(Msg.mouseButton(++seq, point, button, down))
+        send(Msg.mouseButton(++seq, point, button, down, displayId))
 
     /** 发送滚轮（wheel 为 120 的整数倍）。 */
     fun sendWheel(wheel: Int, point: NormalizedPoint? = null) =
-        send(Msg.mouseWheel(++seq, wheel, point))
+        send(Msg.mouseWheel(++seq, wheel, point, displayId))
+
+    /**
+     * 切到 [id] 这块屏：改本端输入的 display_id，并发一条 session.start 让被控端把采集
+     * 目标换过去。
+     *
+     * 顺序不能反：先发 START 再改本端 id，两者之间到达的输入仍落在旧屏（与画面一致）；
+     * 反过来则会出现「点击已经按新屏解释、画面还是旧屏」的瞬间错位。
+     *
+     * 被控端切不过去时会回 `session.error`（CAPTURE_FAILED）并保持原采集目标——本端
+     * 不知道这件事也能继续用（坐标仍落在被控端实际采集的那块屏上），所以这里不等待应答。
+     */
+    fun requestDisplay(id: Int) {
+        sendRaw(Msg.start(sessionLabel, id))
+        displayId = id
+    }
 
     /** 发送相对移动（dx/dy 相对位移）。 */
     fun sendRelative(dx: Int, dy: Int) = send(Msg.mouseRelative(++seq, dx, dy))

@@ -308,13 +308,14 @@ int main() {
   // v1.9 追加了会话通道 TLS 的三个导出（nycdesk_connect_tls / _persistent_tls /
   // nycdesk_listen_tls）；v1.10 追加了 NYCDESK_ERR_TLS_PIN_MISMATCH（把"证书不匹配"
   // 与"连接失败"分开）；v1.11 追加了 nycdesk_verify_ecdsa_p256（manifest 验签原语：
-  // Dart 没有标准库 ECDSA，只能到原生验）。major 仍是 1，老调用方按 major 判兼容，
-  // 次版本用来做能力探测。
-  CHECK(NYCDESK_FFI_ABI == 0x0001000B);
+  // Dart 没有标准库 ECDSA，只能到原生验）；v1.12 追加了 nycdesk_select_display（多屏
+  // 目标选择：改输入的 display_id 并发一条 session.start 换采集目标）。major 仍是 1，
+  // 老调用方按 major 判兼容，次版本用来做能力探测。
+  CHECK(NYCDESK_FFI_ABI == 0x0001000C);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.11.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.12.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1b) v1.11 manifest 验签导出：符号必须真的从 DLL 导出，三态映射必须与文档一致。
@@ -350,6 +351,13 @@ int main() {
   }
   Recorder recorder;
   CHECK(nycdesk_set_event_callback(instance, OnEvent, &recorder) == NYCDESK_OK);
+
+  // 1c) v1.12 多屏目标选择：符号必须真的导出，且两类拒绝要分得开——
+  //     超范围是调用方的错（INVALID_ARGUMENT），没有会话是状态问题（NOT_FOUND）。
+  //     没有会话时**不许**假装成功：否则 UI 会以为自己切了屏，实际什么都没发生。
+  CHECK(nycdesk_select_display(nullptr, 1) == NYCDESK_ERR_NO_INSTANCE);
+  CHECK(nycdesk_select_display(instance, 0x10000u) == NYCDESK_ERR_INVALID_ARGUMENT);
+  CHECK(nycdesk_select_display(instance, 1) == NYCDESK_ERR_NOT_FOUND);
 
   const int64_t token = nycdesk_texture_create(instance, 1280, 720);
   CHECK(token > 0);

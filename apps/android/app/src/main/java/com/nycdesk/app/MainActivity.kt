@@ -16,6 +16,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -37,6 +38,7 @@ import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.net.SignalingClient
 import com.nycdesk.app.net.TlsPin
 import com.nycdesk.app.protocol.Candidate
+import com.nycdesk.app.protocol.RemoteDisplay
 import com.nycdesk.app.protocol.Reply
 import com.nycdesk.app.view.InputPadView
 import com.nycdesk.app.view.RemoteViewport
@@ -102,6 +104,18 @@ class MainActivity : Activity() {
     private var remoteVideoSize: VideoSize? = null
 
     private var inputPad: InputPadView? = null
+
+    /// 被控端屏表（lookup_reply.device.displays）。空 = 旧 host 未上报 = 单屏：
+    /// 界面**不给**选择入口，行为与多屏支持之前逐字节一致。
+    private var displays: List<RemoteDisplay> = emptyList()
+
+    /// 当前选中的目标屏（0 = 主屏）。只有在 [displays] 多于一块时才可能非 0。
+    private var selectedDisplayId: Int = 0
+
+    /// 屏选择器整行（含标签）；单屏时整行 GONE，不占高度。
+    private var displayRow: LinearLayout? = null
+    private var displayChipRow: LinearLayout? = null
+    private val displayChips: MutableMap<Int, Button> = mutableMapOf()
 
     /// 左键锁存状态。单击/长按只能表达「按一下左键」「按住右键」，而**移动窗口、拖选文本、
     /// 拖文件**都必须「按住左键再移动」；单指拖动在这套手势里被刻意定义为「只移动光标」。
@@ -480,6 +494,38 @@ class MainActivity : Activity() {
         ))
         addView(geoRow)
 
+        // 目标屏选择器（多屏）：紧凑一行，屏表 ≤1 时整行隐藏 —— 绝大多数用户是单屏，
+        // 不该为了一个用不到的功能多出两行控件。芯片横向滚动，避免窄屏换行把画面挤下去。
+        val pickerRow = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(6), 0, 0)
+        }
+        pickerRow.addView(TextView(this@MainActivity).apply {
+            text = "目标屏"
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, 0, dp(8), 0)
+        })
+        val chipScroller = HorizontalScrollView(this@MainActivity).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        val chipRow = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            // contentDescription 给的是一个**稳定标识**：自动化按它定位，不靠控件高度猜。
+            contentDescription = "目标屏选择器"
+        }
+        chipScroller.addView(chipRow, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        pickerRow.addView(chipScroller, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ))
+        displayRow = pickerRow
+        displayChipRow = chipRow
+        addView(pickerRow)
+
         val padLabel = TextView(this@MainActivity).apply {
             text = "输入采集板（轻点=左键 · 长按=右键 · 拖动=移动 · 双指滑=滚动 · 双指捏=缩放）"
             textSize = 13f
@@ -687,6 +733,76 @@ class MainActivity : Activity() {
         if (!leftButtonLatched) return
         leftButtonLatched = false
         refreshLatchLabel()
+    }
+
+    // ---------- 目标屏（多屏） ----------
+
+    /**
+     * 用 lookup_reply 带回的屏表重建选择器。
+     *
+     * 屏表为空（旧版被控端）或只有一块屏时**整行隐藏**并复位到主屏：这是绝大多数用户的
+     * 场景，多给一个「只能选唯一一项」的下拉只会增加负担。此时下方所有输入都带
+     * display_id=0，与被控端按主屏注入的既有行为完全一致。
+     */
+    private fun applyDisplays(list: List<RemoteDisplay>) {
+        displays = list
+        if (selectedDisplayId != 0 && list.none { it.id == selectedDisplayId }) {
+            // 上次选中的屏不在了（拔了副屏/换了主机）：如实回到主屏，而不是继续发一个
+            // 已不存在的 id（那会让被控端每条输入都回退主屏并刷日志）。
+            selectedDisplayId = 0
+        }
+        refreshDisplayPicker()
+    }
+
+    /** 重建芯片；屏表 ≤1 时整行收起。 */
+    private fun refreshDisplayPicker() {
+        val row = displayRow ?: return
+        val chipRow = displayChipRow ?: return
+        chipRow.removeAllViews()
+        displayChips.clear()
+        if (displays.size <= 1) {
+            row.visibility = View.GONE
+            return
+        }
+        row.visibility = View.VISIBLE
+        for (display in displays) {
+            // 0 是「主屏」别名：芯片上的真实 id 与主屏等价时，选中值统一记 0，
+            // 这样「没选过」与「选了主屏」是同一种状态，不会出现两个都亮的情况。
+            val value = if (display.isPrimary) 0 else display.id
+            val chip = Button(this@MainActivity).apply {
+                text = display.compactLabel()
+                textSize = 12f
+                isAllCaps = false
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(10), dp(2), dp(10), dp(2))
+                alpha = if (value == selectedDisplayId) 1.0f else 0.55f
+                setOnClickListener { selectDisplay(value) }
+            }
+            displayChips[value] = chip
+            chipRow.addView(chip, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, dp(6), 0) })
+        }
+    }
+
+    /**
+     * 切换目标屏：改本端的输入 display_id，并让被控端把采集目标换过去。
+     *
+     * 两件事必须一起做。只改 display_id 会把点击投到一块**画面里看不见**的屏上；
+     * 只换采集又会让坐标落在旧屏（用户看到的与点到的不是同一块）。
+     */
+    private fun selectDisplay(id: Int) {
+        if (id == selectedDisplayId) return
+        selectedDisplayId = id
+        for ((chipId, chip) in displayChips) {
+            chip.alpha = if (chipId == id) 1.0f else 0.55f
+        }
+        val label = displays.firstOrNull { (if (it.isPrimary) 0 else it.id) == id }?.compactLabel()
+            ?: "主屏"
+        // 会话没起来时只记下选择（连上之后 enterRealSession 会把它下发）。
+        session?.requestDisplay(id)
+        coordReadout.text = "坐标：—  ·  目标屏切换为 $label  ·  已发送 ${session?.sentCount ?: 0} / 回显 ${session?.echoCount ?: 0}"
     }
 
     private fun refreshLatchLabel() {
@@ -1203,6 +1319,13 @@ class MainActivity : Activity() {
             "$host:$port · 信令 TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
             "设备 ${lookup.deviceId} · P2P $sessionTransportLabel ${candidate.addr}:${candidate.port} · RTT ${rtt}ms" +
             "$srpLabel$identityLabel"
+        // 屏表：空/单屏时选择器整行隐藏，输入 display_id 保持 0（与既有行为一致）；
+        // 多屏时把上次的选择下发给被控端，并让每条输入带上同一个 id。
+        applyDisplays(lookup.displays)
+        session?.displayId = selectedDisplayId
+        if (selectedDisplayId != 0) {
+            session?.requestDisplay(selectedDisplayId)
+        }
         // PARTIAL 文案已由 buildSessionPane 设置，首帧真正上屏前保持不动。
         coordReadout.text = "坐标：—  ·  已连接  ·  已发送 0 / 回显 0"
         startVideoDecoder()
@@ -1361,6 +1484,8 @@ class MainActivity : Activity() {
         firstFrameRendered = false
         // 断开会话就清掉几何：下一个被控端的分辨率与本次无关，留着旧比例会先摆错一帧。
         remoteVideoSize = null
+        // 屏表同理：下一个被控端可能有完全不同的屏，留着旧的会让芯片指向不存在的屏。
+        applyDisplays(emptyList())
         viewport.reset()
         refreshGeometry()
         videoPlaceholder.visibility = View.VISIBLE

@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 11
+#define NYCDESK_FFI_VERSION_MINOR 12
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x0001000B
+#define NYCDESK_FFI_ABI 0x0001000C
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -329,6 +329,27 @@ NYCDESK_FFI_API int32_t nycdesk_verify_ecdsa_p256(const uint8_t* der_signature,
                                                   const uint8_t* digest32,
                                                   const uint8_t* public_key_spki,
                                                   size_t public_key_spki_len);
+
+/* ------------------------------------------------------------------------- */
+/* §3.7 多屏（v1.12）                                                        */
+/* ------------------------------------------------------------------------- */
+/* 选择**输入**的目标显示器（0 = 主屏，其余取对端屏表里的 id）。
+
+   两件事一起做，缺一不可：
+     1. 此后 nd_send_input 投出的每条 session.input 都带这个 display_id；
+     2. 会话线程发一条 session.start(display_id)，请被控端把**采集目标**换过去。
+
+   为什么必须同时改采集：只改输入的 display_id，点击会落到一块画面里看不见的屏——
+   用户看不到自己点到哪，比不切换更糟。
+
+   返回：NYCDESK_OK；会话未运行 -> NYCDESK_ERR_NOT_FOUND；display_id > 0xFFFF ->
+   NYCDESK_ERR_INVALID_ARGUMENT（媒体头的 display_id 是 u16，超了在线上表达不出来）。
+
+   ⚠ 取值合法性只能由**对端屏表**判定，而屏表目前还没有会话内的承载（见
+   docs/desktop-ffi-v1.md §8「多屏的屏表来源」）。本函数因此在拿不到屏表时**不做
+   合法性校验**：被控端切不过去会回 session.error(CAPTURE_FAILED) 并保持原采集目标。
+   调用方不要在没拿到屏表时自己造一个 id。 */
+NYCDESK_FFI_API int32_t nycdesk_select_display(NycdeskInstance* instance, uint32_t display_id);
 
 #ifdef __cplusplus
 } /* extern "C" */

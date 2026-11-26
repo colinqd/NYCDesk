@@ -390,6 +390,23 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       last_report_frames = frames_done;
     }
     (void)session.Pump();
+    // 多屏：切屏请求走 session.start（协议里 display_id 的既定承载），被控端据此
+    // 重建采集。先于输入泵出——用户切屏后第一批点击必须落在已切换的那块屏上。
+    if (config.display_target != nullptr) {
+      std::uint32_t display_request = 0;
+      if (config.display_target->TakePending(&display_request)) {
+        protocol::Start switch_start{};
+        switch_start.session_id = config.session_id.empty() ? "nycdesk-client" : config.session_id;
+        switch_start.role = protocol::Role::Client;
+        switch_start.profile = protocol::ProfileId::Office;
+        switch_start.display_id = display_request;
+        const std::string body = protocol::EncodeStart(switch_start);
+        const ByteSpan span = MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
+        if (!IsOk(channel.SendMessage(span))) {
+          config.display_target->MarkPending();  // 忙/终态：下一拍再试，值取最新
+        }
+      }
+    }
     // 运行时输入注入：会话存活期间把 UI 线程入队的输入以裸 JSON session.input 发给 host。
     // 未挂载 injector（CLI / 一次性会话）时整段空跑，既有行为完全不变。
     if (config.injector != nullptr) {

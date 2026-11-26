@@ -219,6 +219,17 @@ fun Map<*, *>.long(key: String): Long? = when (val v = this[key]) {
     else -> null
 }
 
+/**
+ * 从 Json.parse 结果里按 key 读浮点（Long/Double 均归一为 Double）。
+ *
+ * 为什么不能拿 [long] 凑合：`display.scale` 是 f32，1.25 取 long 会变成 1 ——
+ * 界面上「125%」会显示成「100%」，而这正是用户判断「这块屏和那块不一样」的依据。
+ */
+fun Map<*, *>.dbl(key: String): Double? = when (val v = this[key]) {
+    is Number -> v.toDouble()
+    else -> null
+}
+
 /** 从 Json.parse 结果里按 key 读嵌套对象。 */
 fun Map<*, *>.obj(key: String): Map<*, *>? = this[key] as? Map<*, *>
 

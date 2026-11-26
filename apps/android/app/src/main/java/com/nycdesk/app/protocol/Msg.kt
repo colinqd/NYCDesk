@@ -32,6 +32,10 @@ object Msg {
     const val KIND_KEY: String = "Key"
     const val KIND_RELEASE_ALL: String = "ReleaseAll"
 
+    // ---- session.start 的枚举 wire 值（[enums].Role / [enums].ProfileId）----
+    const val ROLE_CLIENT: String = "client"
+    const val PROFILE_OFFICE: String = "office"
+
     // ---- MouseButton wire 值（schema [enums].MouseButton）----
     const val BUTTON_NONE: String = "None"
     const val BUTTON_LEFT: String = "Left"
@@ -139,24 +143,58 @@ object Msg {
         return Json.stringify(fields)
     }
 
-    /** 绝对坐标 MouseMove（x_norm/y_norm 已归一化；button 语义为移动时不带按键，写 None）。 */
-    fun mouseMove(seq: Long, point: NormalizedPoint): String =
-        inputFrame(seq, KIND_MOUSE_MOVE, xNorm = point.x, yNorm = point.y, button = BUTTON_NONE)
+    /**
+     * 绝对坐标 MouseMove（x_norm/y_norm 已归一化；button 语义为移动时不带按键，写 None）。
+     *
+     * [displayId] 是这块归一坐标**属于哪块屏**：0 = 主屏（也是「屏表为空」时唯一的合法值）。
+     * 少了它，多屏主机上的点击会按主屏解释——用户选的是副屏，光标落在主屏。
+     */
+    fun mouseMove(seq: Long, point: NormalizedPoint, displayId: Int = 0): String =
+        inputFrame(
+            seq, KIND_MOUSE_MOVE, xNorm = point.x, yNorm = point.y, button = BUTTON_NONE,
+            displayId = displayId,
+        )
 
     /** 鼠标按键按下/抬起；坐标随附当前指针位置；button 取 BUTTON_LEFT/RIGHT/MIDDLE/X1/X2。 */
-    fun mouseButton(seq: Long, point: NormalizedPoint, button: String, down: Boolean): String =
+    fun mouseButton(
+        seq: Long,
+        point: NormalizedPoint,
+        button: String,
+        down: Boolean,
+        displayId: Int = 0,
+    ): String =
         inputFrame(
             seq, KIND_MOUSE_BUTTON, xNorm = point.x, yNorm = point.y,
-            button = button, down = down,
+            button = button, down = down, displayId = displayId,
         )
 
     /** 滚轮：wheel 为 120 的整数倍（schema 口径）。 */
-    fun mouseWheel(seq: Long, wheel: Int, point: NormalizedPoint? = null): String =
+    fun mouseWheel(seq: Long, wheel: Int, point: NormalizedPoint? = null, displayId: Int = 0): String =
         inputFrame(
             seq, KIND_MOUSE_WHEEL,
             xNorm = point?.x ?: InputMapper.NORM_MIN,
             yNorm = point?.y ?: InputMapper.NORM_MIN,
-            wheel = wheel,
+            wheel = wheel, displayId = displayId,
+        )
+
+    /**
+     * `session.start`：请求把被控端的采集目标换到 [displayId]。
+     *
+     * 为什么切屏必须同时发这条：只改 `session.input.display_id` 会把点击投到一块**画面里
+     * 看不见**的屏上——用户看不到自己点到哪，比不切更糟。协议里 display_id 的承载就是这条
+     * START（`session.start.display_id`），被控端据此重建采集。
+     *
+     * 走**裸 JSON**（无信封）：与 session.input 同一条会话通道，被控端按顶层字段判别消息类型
+     * （session_id + role → START）。
+     */
+    fun start(sessionId: String, displayId: Int): String =
+        Json.stringify(
+            linkedMapOf<String, Any?>(
+                "session_id" to sessionId,
+                "role" to ROLE_CLIENT,
+                "profile" to PROFILE_OFFICE,
+                "display_id" to displayId,
+            ),
         )
 
     /** 相对移动：dx/dy 为相对位移，绝对坐标字段写 0（InputMode.Relative 语义）。 */
@@ -213,6 +251,34 @@ data class Envelope(val id: Long, val body: Map<*, *>?) {
     }
 }
 
+/**
+ * 被控端显示器（lookup_reply.device.displays[]）。
+ *
+ * id 是 host 分配的**真实** id（从 1 起），不是数组下标：主控端要把它原样写进
+ * session.input.display_id 与 session.start.display_id，下标会在枚举顺序变化时漂移。
+ * 0 在协议里是「主屏」别名，与 [isPrimary] 那项的 id 等价。
+ */
+data class RemoteDisplay(
+    val id: Int,
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
+    /** DPI 缩放倍率（1.0 = 96dpi）；0 视为未上报 → 按 1.0 显示。 */
+    val scale: Double,
+) {
+    /** 主屏判定：虚拟桌面原点恒属主屏（Windows 口径；主屏 rcMonitor 从 (0,0) 起）。 */
+    val isPrimary: Boolean get() = x == 0 && y == 0
+
+    /** 紧凑标签：手机一行只放得下这么多（主屏 / 尺寸 / 非 100% 时才写缩放）。 */
+    fun compactLabel(): String {
+        val name = if (isPrimary) "主屏" else "屏$id"
+        val ratio = if (scale > 0.0) (scale * 100.0).toInt() else 100
+        val zoom = if (ratio != 100) " · $ratio%" else ""
+        return "$name $width×$height$zoom"
+    }
+}
+
 /** 被控端候选（lookup_reply.candidates[]）。 */
 data class Candidate(
     val addr: String,
@@ -234,6 +300,8 @@ sealed class Reply {
         val deviceId: String,
         val candidates: List<Candidate>,
         val expiresAtMs: Long,
+        /** 屏表（schema_rev 6）。空 = 旧版被控端未上报 = 单屏，界面不得给出选择入口。 */
+        val displays: List<RemoteDisplay> = emptyList(),
     ) : Reply()
 
     /** 注册应答：自己的 device_id + 一次性配对码（主控端注册后并不用它，但要对齐 wire）。 */
@@ -275,6 +343,18 @@ sealed class Reply {
                             )
                         },
                         expiresAtMs = body.long("expires_at_ms") ?: 0L,
+                        // 屏表挂在 device 里（signaling.register 上报，lookup_reply 原样回传）。
+                        displays = device?.objList("displays")?.map { d ->
+                            RemoteDisplay(
+                                id = (d.long("id") ?: 0L).toInt(),
+                                x = (d.long("x") ?: 0L).toInt(),
+                                y = (d.long("y") ?: 0L).toInt(),
+                                width = (d.long("width") ?: 0L).toInt(),
+                                height = (d.long("height") ?: 0L).toInt(),
+                                // 缺省按 1.0：旧 host 不报 scale，不能因此显示成 0%。
+                                scale = d.dbl("scale") ?: 1.0,
+                            )
+                        } ?: emptyList(),
                     )
                 }
 
