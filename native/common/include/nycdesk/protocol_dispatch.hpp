@@ -121,6 +121,17 @@ inline bool LooksLikeInputStats(std::string_view text) {
   return IsInputStatsJson(root);
 }
 
+// 同上，用于 session.input_ack。回声通道（RunClient 的 count 模式）里它和 input_stats
+// 一样会混进 rx 队列，必须先认出来再跳过 —— 否则一条 ack 会被当成"回声无法解码"，
+// 把整条会话判成失败（实测：host 每 kAckSample 条输入推一条，count 过百必红）。
+inline bool LooksLikeInputAck(std::string_view text) {
+  json::Value root;
+  if (!IsOk(json::Parse(text, &root))) {
+    return false;
+  }
+  return IsInputAckJson(root);
+}
+
 }  // namespace protocol
 }  // namespace nycdesk
 

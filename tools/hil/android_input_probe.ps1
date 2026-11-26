@@ -139,7 +139,10 @@ $wakeLog += "model=$model serial=$serial android=$androidRel"
 Start-Sleep -Milliseconds 500
 
 # ---------------- 启动 host（默认 echo-only，不注入） ----------------
-$hostArgs = @("--listen", "0.0.0.0:$ListenPort", "--print-port", "--echo-input")
+# 会话通道默认 TLS，而真机探针（Java）还没有 SPKI pin 来源：这里显式声明明文。
+# 探针验的是「Android 侧能不能把 Input 发到 host」，不是传输加密；加密路径由
+# native 侧 nycdesk_connect_tls + session_tls 用例覆盖。
+$hostArgs = @("--listen", "0.0.0.0:$ListenPort", "--print-port", "--echo-input", "--insecure-plaintext")
 if (-not $Inject) { $hostArgs += "--echo-only" }
 $hostCmd = "$hostExe $($hostArgs -join ' ')"
 Write-Output "host: $hostCmd"

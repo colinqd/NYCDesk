@@ -111,12 +111,27 @@ function Invoke-Scenario([string[]]$HostArgs, [string[]]$ClientArgs, [string]$Ta
             throw "host 第一行不是 port=<N>：$portLine（$Tag）"
         }
         $port = [int]$match.Groups[1].Value
+
+        # 会话通道自 2026-11-26 起默认 TLS：host 紧跟着打印本端证书 SPKI pin，
+        # 客户端必须拿它做 --peer-tls-pin（没有 TOFU —— 自签证书每次进程都换）。
+        $hostPin = $null
+        for ($i = 0; $i -lt 50 -and $null -eq $hostPin; $i++) {
+            $pinTask = $hostProcess.StandardOutput.ReadLineAsync()
+            if (-not $pinTask.Wait(5000)) { break }
+            $pinLine = $pinTask.Result
+            if ($null -eq $pinLine) { break }
+            $pinMatch = [regex]::Match($pinLine, '^session_tls=on spki_pin=([0-9a-f]{64})$')
+            if ($pinMatch.Success) { $hostPin = $pinMatch.Groups[1].Value }
+        }
+        if ($null -eq $hostPin) {
+            throw "host 没有打印会话 TLS pin（$Tag）"
+        }
         $hostOutTask = $hostProcess.StandardOutput.ReadToEndAsync()
         $hostErrTask = $hostProcess.StandardError.ReadToEndAsync()
-        Write-Output "[$Tag] host pid=$($hostProcess.Id) port=$port"
+        Write-Output "[$Tag] host pid=$($hostProcess.Id) port=$port tls=on"
 
         $clientProcess = Start-CapturedProcess $clientExe (@(
-            '--host', '127.0.0.1', '--port', "$port"
+            '--host', '127.0.0.1', '--port', "$port", '--peer-tls-pin', $hostPin
         ) + $ClientArgs)
         $result.client = $clientProcess
         $clientOutTask = $clientProcess.StandardOutput.ReadToEndAsync()

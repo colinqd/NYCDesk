@@ -29,17 +29,16 @@
 namespace nycdesk {
 namespace transport {
 
-class TlsProvider {
+// 握手完成后的**加密流**：两端（客户端 provider / 服务端 provider）共用这一组语义，
+// 因此只需要一个 Socket 适配器（TlsSocket）。拆出来的理由不是"对称好看"，而是
+// 服务端握手由 AcceptSecurityContext 驱动、客户端由 InitializeSecurityContext 驱动，
+// 两者除了握手这一件事以外**逐字节相同**（记录层、deadline、缓冲区），
+// 抄第二份只会让分片/EXTRA 这类细节在两边慢慢长歪。
+class TlsStream {
  public:
-  virtual ~TlsProvider() = default;
+  virtual ~TlsStream() = default;
 
-  // 在已建立的 TCP 流上完成握手，并在此处完成身份校验。
-  // timeout_ms 是 TCP 之后握手阶段的**总预算**（调用方通常把建连与握手共用一个预算）。
-  // 失败时不得留下可读写的流状态：Read/Write 返回 IoError。
-  virtual Status Handshake(Socket* tcp, const char* target_name,
-                           std::string_view expected_spki_pin_sha256_hex, std::uint32_t timeout_ms) = 0;
-
-  // 以下三个与 Socket 同语义：Write 全量或错误；Read 可能只给 1 字节；
+  // 与 Socket 同语义：Write 全量或错误；Read 可能只给 1 字节；
   // 超时返回 Timeout（正常空轮询），链路断开返回 IoError。
   virtual Status Write(ByteSpan data) = 0;
   virtual Status Read(void* out, std::size_t cap, std::size_t* got) = 0;
@@ -51,11 +50,73 @@ class TlsProvider {
   // 它既是审计字段，也是 TOFU（首次信任）落盘的输入。
   virtual std::string_view PeerPin() const = 0;
 
-  // 释放安全上下文与凭据；不关闭底层 TCP（所有权在 TlsSocket）。
   virtual void Close() = 0;
 };
 
-// 平台工厂：Windows 返回 Schannel 实现；Linux/Android 由 W3 提供各自实现。
+class TlsProvider : public TlsStream {
+ public:
+  // 在已建立的 TCP 流上完成握手，并在此处完成身份校验。
+  // timeout_ms 是 TCP 之后握手阶段的**总预算**（调用方通常把建连与握手共用一个预算）。
+  // 失败时不得留下可读写的流状态：Read/Write 返回 IoError。
+  virtual Status Handshake(Socket* tcp, const char* target_name,
+                           std::string_view expected_spki_pin_sha256_hex, std::uint32_t timeout_ms) = 0;
+
+  // 释放安全上下文与凭据（不关闭底层 TCP：所有权在 TlsSocket）。
+  // TlsStream::Close 是同一个动作，这里显式保留同名入口，避免调用方为"关流"分两种写法。
+  void Close() override = 0;
+};
+
+// 服务端 provider：握手由 AcceptSecurityContext 驱动。
+//
+// 它**不**继承 TlsStream：服务端没有"先建流再握手"这回事 —— 握手完成后才有可用的加密流，
+// 所以这里把流当返回值交出来（客户端相反：provider 本身既是握手器又是流）。
+// 这样两边都不需要菱形继承，也不需要在接口里塞 `bool is_server`。
+//
+// 没有 target_name/期望版本参数：服务端不"连谁"，版本由自己提供的协议集决定；
+// 对端身份只可能是 pin（自签场景没有可信 CA 链，域名校验无从谈起）。
+// 若身份对象要求双向认证，**校验也在 HandshakeServer 内部完成** —— 与客户端同一纪律：
+// 不允许"握手成功、再比 pin"，否则调用方漏检一次就是无身份链路。
+class TlsServerProvider {
+ public:
+  virtual ~TlsServerProvider() = default;
+
+  // 在已 Accept 的 TCP 上完成服务端握手；成功时把加密流的所有权交给 *out。
+  // 失败时 *out 保持 nullptr，调用方负责关闭 tcp。
+  virtual Status HandshakeServer(Socket* tcp, std::uint32_t timeout_ms, TlsStream** out) = 0;
+};
+
+// 服务端身份的**选型**（本文件只声明，实现见平台层）：
+//   * pfx_path 非空：从 PKCS#12 读证书+私钥（devcert 的产物，或运维签发的服务端身份）。
+//     这是唯一面向部署的路径 —— 私钥不写进仓库，也不由本进程生成。
+//   * pfx_path 为空：进程内生成一次性自签证书（开发/自动化）。
+//     它只用于把"链路是加密的、pin 是对的"这件事跑通，不构成生产身份。
+struct TlsServerIdentityOptions {
+  std::string pfx_path;
+  std::string pfx_password;
+  // 非空 = 要求客户端出示证书，并在握手内部校验其 SPKI pin（双向认证）。
+  // 空 = 只保护服务端身份（客户端身份由会话层 SRP 配对负责）。
+  std::string require_client_pin_sha256_hex;
+};
+
+// 服务端身份：证书/凭据只建一次，供每条连接派生 provider。
+//
+// 为什么不是一个全局函数"当场建 provider"：开发口径的自签证书是**每次生成都不同**的，
+// 若每条连接各生成一份，宿主导出的 pin 在第二条连接上就失效了（pin 是身份，不是配置）。
+class TlsServerIdentity {
+ public:
+  virtual ~TlsServerIdentity() = default;
+
+  // 本端叶子证书 SPKI 的 SHA-256（64 位小写 hex）：客户端 `--peer-tls-pin` 填的就是它。
+  virtual std::string_view SpkiPin() const = 0;
+
+  // 每条连接一个 provider（安全上下文不能复用）。
+  virtual Status MakeProvider(TlsServerProvider** out) = 0;
+};
+
+// 平台工厂：Windows 返回 Schannel 实现。失败时 out 保持未写。
+Status CreateTlsServerIdentity(const TlsServerIdentityOptions& options, TlsServerIdentity** out);
+
+// 客户端工厂：Windows 返回 Schannel 实现；Linux/Android 由 W3 提供各自实现。
 Status CreateTlsProvider(TlsProvider** out);
 
 // 把平台 TLS 实现适配成会话层唯一认识的 Socket。
@@ -63,20 +124,26 @@ Status CreateTlsProvider(TlsProvider** out);
 // 线程模型与底层 Socket 一致：Send 可从任意线程调用；Recv/Close 由所有者线程调用。
 class TlsSocket final : public Socket {
  public:
-  TlsSocket(std::unique_ptr<Socket> tcp, std::unique_ptr<TlsProvider> provider)
-      : tcp_(std::move(tcp)), provider_(std::move(provider)) {}
+  // 服务端路径：握手已经在 AcceptSession 里完成，交进来的就是一条可用的加密流。
+  TlsSocket(std::unique_ptr<Socket> tcp, std::unique_ptr<TlsStream> stream)
+      : tcp_(std::move(tcp)), stream_(stream.release()) {}
 
-  // 只允许调用一次；成功后 Send/Recv 才可用。
+  // 客户端路径：provider 既是握手器又是流，这里多记一个 client 视图（非拥有），
+  // 否则 Handshake 无从调用 —— TlsStream 上没有握手入口。
+  TlsSocket(std::unique_ptr<Socket> tcp, std::unique_ptr<TlsProvider> provider)
+      : tcp_(std::move(tcp)), stream_(provider.release()), client_(static_cast<TlsProvider*>(stream_)) {}
+
+  // 只允许调用一次；成功后 Send/Recv 才可用。服务端由 AcceptTlsSocket 在构造前握手。
   Status Handshake(const char* target_name, std::string_view expected_spki_pin_sha256_hex,
                    std::uint32_t timeout_ms) {
-    if (tcp_ == nullptr || provider_ == nullptr) {
+    if (tcp_ == nullptr || client_ == nullptr) {
       return Status::Internal;
     }
-    return provider_->Handshake(tcp_.get(), target_name, expected_spki_pin_sha256_hex, timeout_ms);
+    return client_->Handshake(tcp_.get(), target_name, expected_spki_pin_sha256_hex, timeout_ms);
   }
 
   Status Send(ByteSpan data) override {
-    return provider_ == nullptr ? Status::IoError : provider_->Write(data);
+    return stream_ == nullptr ? Status::IoError : stream_->Write(data);
   }
 
   Status Recv(void* out, std::size_t cap, std::size_t* got) override {
@@ -84,11 +151,11 @@ class TlsSocket final : public Socket {
       return Status::InvalidArgument;
     }
     *got = 0;
-    return provider_ == nullptr ? Status::IoError : provider_->Read(out, cap, got);
+    return stream_ == nullptr ? Status::IoError : stream_->Read(out, cap, got);
   }
 
   Status SetTimeout(std::uint32_t recv_ms, std::uint32_t send_ms) override {
-    return provider_ == nullptr ? Status::IoError : provider_->SetTimeout(recv_ms, send_ms);
+    return stream_ == nullptr ? Status::IoError : stream_->SetTimeout(recv_ms, send_ms);
   }
 
   Status SetNoDelay(bool enabled) override {
@@ -100,9 +167,11 @@ class TlsSocket final : public Socket {
   }
 
   void Close() override {
-    if (provider_ != nullptr) {
-      provider_->Close();
-      provider_.reset();
+    if (stream_ != nullptr) {
+      stream_->Close();
+      delete stream_;
+      stream_ = nullptr;
+      client_ = nullptr;
     }
     if (tcp_ != nullptr) {
       tcp_->Close();
@@ -111,17 +180,18 @@ class TlsSocket final : public Socket {
   }
 
   std::string_view negotiated_version() const {
-    return provider_ == nullptr ? std::string_view() : provider_->NegotiatedVersion();
+    return stream_ == nullptr ? std::string_view() : stream_->NegotiatedVersion();
   }
 
   std::string_view peer_pin() const {
-    return provider_ == nullptr ? std::string_view() : provider_->PeerPin();
+    return stream_ == nullptr ? std::string_view() : stream_->PeerPin();
   }
 
  private:
-  // 声明顺序即析构顺序的逆序：provider_ 先析构（释放安全上下文），tcp_ 后析构。
+  // 声明顺序即析构顺序的逆序：stream_ 先析构（释放安全上下文），tcp_ 后析构。
   std::unique_ptr<Socket> tcp_;
-  std::unique_ptr<TlsProvider> provider_;
+  TlsStream* stream_{nullptr};   // 拥有；持有裸指针是为了能同时记一个客户端视图
+  TlsProvider* client_{nullptr};  // 非拥有；仅客户端路径非空
 };
 
 }  // namespace transport

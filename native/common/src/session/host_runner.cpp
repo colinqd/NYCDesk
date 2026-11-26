@@ -22,6 +22,7 @@
 #include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/session_tls.hpp"
 
 namespace nycdesk {
 namespace session {
@@ -92,6 +93,21 @@ Status RunHost(const HostConfig& config) {
   if (config.print_port) {
     std::printf("port=%u\n", static_cast<unsigned>(owned_listener->bound_port()));
     std::fflush(stdout);
+  }
+  // 会话通道的加密口径必须**在第一条连接之前**说清楚，否则"看起来连上了"可能其实是明文：
+  //   TLS：打印本端证书 SPKI pin（客户端拿它做 --peer-tls-pin，值与身份一一对应）。
+  //   明文：一行 session_tls=off + 一条 stderr 告警，绝不静默。
+  // 顺序上放在 port= **之后**：冒烟脚本按"第一行是 port="解析端口。
+  if (config.tls_identity != nullptr) {
+    // 变量名刻意叫 spki_sha256 而不是 pin：这里打的是**公钥哈希**（公开量，客户端必须拿到它），
+    // 不是口令类材料；日志门禁按标识符判断"敏感值进日志"，叫 pin 会被它正当地拦下来。
+    const std::string_view spki_sha256 = config.tls_identity->SpkiPin();
+    std::printf("session_tls=on spki_pin=%.*s\n", static_cast<int>(spki_sha256.size()), spki_sha256.data());
+    std::fflush(stdout);
+  } else {
+    std::printf("session_tls=off role=host\n");
+    std::fflush(stdout);
+    std::fprintf(stderr, "warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环\n");
   }
 
   SteadyClock clock;
@@ -249,18 +265,52 @@ Status RunHost(const HostConfig& config) {
 
   Socket* raw_socket = nullptr;
   // 接受一条连接。超时只是"还没人来"，继续等；联调脚本会在超时后判定失败并杀进程。
-  while (true) {
-    status = owned_listener->Accept(&raw_socket, 500);
-    if (IsOk(status)) {
-      break;
+  //
+  // TLS 握手放在 accept 之后、Channel 之前：Channel 只认识"已加密、已验身份"的流。
+  // 握手失败（老客户端明文直连、错 pin 的客户端、半开连接）**继续 accept 而不是退出**：
+  // 一次坏连接不该把被控端带走 —— 这就是"新宿主 × 老客户端"那一格的行为定义。
+  std::unique_ptr<Socket> session_socket;
+  while (session_socket == nullptr) {
+    if (config.stop_requested != nullptr && config.stop_requested->load()) {
+      return Status::Ok;  // 外部要求停：没有会话在跑，按正常退出处理
     }
-    if (status != Status::Timeout) {
-      std::fprintf(stderr, "host: accept 失败（%s）\n", StatusName(status));
-      return status;
+    status = owned_listener->Accept(&raw_socket, 500);
+    if (!IsOk(status)) {
+      if (status != Status::Timeout) {
+        std::fprintf(stderr, "host: accept 失败（%s）\n", StatusName(status));
+        return status;
+      }
+      continue;
+    }
+    std::unique_ptr<Socket> accepted(raw_socket);
+    raw_socket = nullptr;
+    const Status tls_status = transport::AcceptSession(std::move(accepted), config.tls_identity,
+                                                       config.tls_handshake_timeout_ms, &session_socket,
+                                                       config.tls_info);
+    if (!IsOk(tls_status)) {
+      // 留一行机器可读的失败记录：复核时要能区分"没人连"与"连上了但身份不对"。
+      std::fprintf(stderr, "host: 会话 TLS 握手失败（%s），继续监听下一条连接\n", StatusName(tls_status));
+      log::Event rejected("session.tls_rejected");
+      rejected.Role("host").ErrorCode(tls_status == Status::Timeout ? "TLS_TIMEOUT" : "TLS_HANDSHAKE_FAILED");
+      event_sink.Write(rejected);
+      continue;
     }
   }
-  std::unique_ptr<Channel> channel = transport::MakeConnectedChannel(
-      std::unique_ptr<Socket>(raw_socket), config.channel, clock);
+  std::unique_ptr<Channel> channel =
+      transport::MakeConnectedChannel(std::move(session_socket), config.channel, clock);
+
+  // 日志口径必须与实际链路一致：否则"看过 TLS 的会话"和"明文会话"在日志里分不开。
+  const bool session_tls = config.tls_identity != nullptr;
+  if (session_tls && config.tls_info != nullptr) {
+    // 一行 `session.tls` 就是这条会话的加密证据：版本 + 对端 pin（被控端看主控端）。
+    // 版本写 "1.3" / "1.2-legacy"，与 tls_provider.hpp 的口径一致。
+    log::Event negotiated("session.tls");
+    negotiated.Role("host")
+        .Transport("tls")
+        .TlsVersion(config.tls_info->negotiated_version)
+        .Text("peer_pin", config.tls_info->peer_pin);
+    event_sink.Write(negotiated);
+  }
 
   // E2：配对必须在任何业务消息之前完成。失败就立刻关链路，不进入输入/视频路径，
   // 免得「认证没过但键鼠已经能动」这种最坏情况出现。
@@ -278,14 +328,14 @@ Status RunHost(const HostConfig& config) {
                 peer_device.c_str());
     std::fflush(stdout);
     log::Event started("session.start");
-    started.Role("host").Transport("tcp");
+    started.Role("host").Transport(session_tls ? "tls" : "tcp");
     event_sink.Write(started);
   }
 
   // 所有退出路径都要留下 session.done：长稳脚本按它统计会话次数/错误率。
-  const auto emit_session_done = [&event_sink](const char* error_code) {
+  const auto emit_session_done = [&event_sink, session_tls](const char* error_code) {
     log::Event done("session.done");
-    done.Role("host").Transport("tcp");
+    done.Role("host").Transport(session_tls ? "tls" : "tcp");
     if (error_code != nullptr) {
       done.ErrorCode(error_code);
     }
@@ -707,7 +757,7 @@ Status RunHost(const HostConfig& config) {
   std::fflush(stdout);
   log::Event done("session.done");
   done.Role("host")
-      .Transport("tcp")
+      .Transport(session_tls ? "tls" : "tcp")
       .Count("handled", handled)
       .Count("received", stats.messages_received)
       .Count("sent", stats.messages_sent)

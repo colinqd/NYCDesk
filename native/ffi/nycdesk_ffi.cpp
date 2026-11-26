@@ -38,6 +38,7 @@
 #include "nycdesk/session/client_runner.hpp"
 #include "nycdesk/session/receive_budget.hpp"
 #include "nycdesk/session/host_runner.hpp"
+#include "nycdesk/transport/tls_provider.hpp"
 
 namespace {
 
@@ -372,9 +373,11 @@ void FinishSession(const std::shared_ptr<State>& state) noexcept {
   state->session_done.notify_all();
 }
 
+// peer_pin 为空 = 明文会话（老签名 nycdesk_connect* 的兼容路径，会打印 session_tls=off）；
+// 非空 = 会话通道 TLS，pin 必须与宿主启动时打印的 spki_pin 一致。
 int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host, uint16_t port,
-                           const char* code, uint32_t messages, uint32_t timeout_ms,
-                           bool persistent) {
+                           const char* code, uint32_t messages, uint32_t timeout_ms, bool persistent,
+                           const char* peer_pin) {
   if (!ValidHost(host) || port == 0) {
     return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的主机地址或端口");
   }
@@ -405,6 +408,14 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
   nycdesk::session::ClientConfig config;
   CopyText(config.endpoint.host, sizeof(config.endpoint.host), host);
   config.endpoint.port = port;
+  // 会话通道默认 TLS：只有调用方显式走老签名（无 pin）时才降级为明文，并且
+  // DialSession 会打 session_tls=off + stderr 告警 —— 降级不允许静默。
+  if (peer_pin != nullptr && peer_pin[0] != '\0') {
+    config.tls.enabled = true;
+    config.tls.peer_spki_pin_sha256_hex = peer_pin;
+  } else {
+    config.tls.enabled = false;
+  }
   config.count = (messages == 0) ? 1u : messages;
   config.timeout_ms = (timeout_ms == 0) ? 15000u : timeout_ms;
   // 桌面常驻会话必须进入 RunClient 的视频接收分支（client_runner.cpp:565：
@@ -541,8 +552,12 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
   return NYCDESK_OK;
 }
 
+// identity_options 为空 = 明文监听（老签名 nycdesk_listen 的兼容路径）；
+// 非空 = 会话通道 TLS，并把本端 SPKI pin 拷到 out_pin（调用方拿它下发给主控端）。
 int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_addr, uint16_t port,
-                         int32_t allow_control) {
+                         int32_t allow_control,
+                         const nycdesk::transport::TlsServerIdentityOptions* identity_options,
+                         char* out_pin, std::size_t out_pin_capacity) {
   if (!ValidHost(bind_addr)) {
     return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的监听地址");
   }
@@ -579,9 +594,25 @@ int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_a
   config.max_messages = 0;
   config.print_port = false;
 
+  // 身份必须活到会话线程结束：放进 shared_ptr 让 worker 捕获，避免 dangling。
+  std::shared_ptr<nycdesk::transport::TlsServerIdentity> identity;
+  if (identity_options != nullptr) {
+    nycdesk::transport::TlsServerIdentity* raw_identity = nullptr;
+    const Status made = nycdesk::transport::CreateTlsServerIdentity(*identity_options, &raw_identity);
+    if (!nycdesk::IsOk(made) || raw_identity == nullptr) {
+      return Fail(state, ToFfi(made), "会话 TLS 身份创建失败（检查证书 PFX 路径/口令）");
+    }
+    identity.reset(raw_identity);
+    config.tls_identity = identity.get();
+    if (out_pin != nullptr && out_pin_capacity > 0) {
+      const std::string_view pin = identity->SpkiPin();
+      CopyText(out_pin, out_pin_capacity, std::string(pin).c_str());
+    }
+  }
+
   const std::shared_ptr<State> shared = state;
   try {
-    std::thread worker([shared, config]() {
+    std::thread worker([shared, config, identity]() {
       EmitEvent(shared, NYCDESK_EVENT_CONNECTING, nullptr, 0);
       const Status status = nycdesk::session::RunHost(config);
       if (nycdesk::IsOk(status)) {
@@ -820,7 +851,7 @@ int32_t nycdesk_connect(NycdeskInstance* instance, const char* endpoint) {
     if (!ParseEndpoint(endpoint, &host, &port, &code)) {
       return Fail(instance->state, NYCDESK_ERR_INVALID_ARGUMENT, "连接地址格式应为 host:port[:配对码]");
     }
-    return StartClientSession(instance->state, host.c_str(), port, code.c_str(), 1, 15000, false);
+    return StartClientSession(instance->state, host.c_str(), port, code.c_str(), 1, 15000, false, nullptr);
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
   }
@@ -832,7 +863,7 @@ int32_t nycdesk_connect_ex(NycdeskInstance* instance, const char* host, uint16_t
     return NYCDESK_ERR_NO_INSTANCE;
   }
   try {
-    return StartClientSession(instance->state, host, port, code, messages, timeout_ms, false);
+    return StartClientSession(instance->state, host, port, code, messages, timeout_ms, false, nullptr);
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
   }
@@ -845,7 +876,7 @@ int32_t nycdesk_connect_persistent(NycdeskInstance* instance, const char* host, 
   }
   try {
     // 每轮只发一条消息；worker 在轮次之间检查 cancel_requested。
-    return StartClientSession(instance->state, host, port, code, 1, timeout_ms, true);
+    return StartClientSession(instance->state, host, port, code, 1, timeout_ms, true, nullptr);
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
   }
@@ -857,7 +888,69 @@ int32_t nycdesk_listen(NycdeskInstance* instance, const char* bind_addr, uint16_
     return NYCDESK_ERR_NO_INSTANCE;
   }
   try {
-    return StartHostSession(instance->state, bind_addr, port, allow_control);
+    return StartHostSession(instance->state, bind_addr, port, allow_control, nullptr, nullptr, 0);
+  } catch (...) {
+    return Fail(instance->state, NYCDESK_ERR_INTERNAL, "监听参数处理异常");
+  }
+}
+
+int32_t nycdesk_connect_tls(NycdeskInstance* instance, const char* host, uint16_t port, const char* code,
+                            const char* peer_spki_pin_sha256_hex, uint32_t messages,
+                            uint32_t timeout_ms) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  // pin 是强制的：会话通道没有"先连上再校验"的路径，没有 pin 就等于放弃对端身份。
+  if (peer_spki_pin_sha256_hex == nullptr || peer_spki_pin_sha256_hex[0] == '\0') {
+    return Fail(instance->state, NYCDESK_ERR_INVALID_ARGUMENT,
+                "会话通道 TLS 需要宿主证书 SPKI pin（spki_pin=<64 hex>）");
+  }
+  try {
+    return StartClientSession(instance->state, host, port, code, messages, timeout_ms, false,
+                              peer_spki_pin_sha256_hex);
+  } catch (...) {
+    return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
+  }
+}
+
+int32_t nycdesk_connect_persistent_tls(NycdeskInstance* instance, const char* host, uint16_t port,
+                                       const char* code, const char* peer_spki_pin_sha256_hex,
+                                       uint32_t timeout_ms) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (peer_spki_pin_sha256_hex == nullptr || peer_spki_pin_sha256_hex[0] == '\0') {
+    return Fail(instance->state, NYCDESK_ERR_INVALID_ARGUMENT,
+                "会话通道 TLS 需要宿主证书 SPKI pin（spki_pin=<64 hex>）");
+  }
+  try {
+    return StartClientSession(instance->state, host, port, code, 1, timeout_ms, true,
+                              peer_spki_pin_sha256_hex);
+  } catch (...) {
+    return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
+  }
+}
+
+int32_t nycdesk_listen_tls(NycdeskInstance* instance, const char* bind_addr, uint16_t port,
+                           int32_t allow_control, const char* pfx_path, const char* pfx_password,
+                           const char* required_client_spki_pin_sha256_hex, char* out_spki_pin,
+                           uint32_t out_spki_pin_capacity) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    nycdesk::transport::TlsServerIdentityOptions options;
+    if (pfx_path != nullptr) {
+      options.pfx_path = pfx_path;
+    }
+    if (pfx_password != nullptr) {
+      options.pfx_password = pfx_password;
+    }
+    if (required_client_spki_pin_sha256_hex != nullptr) {
+      options.require_client_pin_sha256_hex = required_client_spki_pin_sha256_hex;
+    }
+    return StartHostSession(instance->state, bind_addr, port, allow_control, &options, out_spki_pin,
+                            static_cast<std::size_t>(out_spki_pin_capacity));
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "监听参数处理异常");
   }

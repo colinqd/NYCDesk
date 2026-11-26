@@ -78,7 +78,9 @@ void OnEvent(void* ctx, int32_t kind, const uint8_t* payload, uint32_t len) {
 int main() {
   // 1) ABI 与版本：Dart 侧只比较 major，次版本用来做能力探测。
   CHECK(nycdesk_abi_version() == NYCDESK_FFI_ABI);
-  CHECK(NYCDESK_FFI_ABI == 0x00010008);
+  // v1.9 追加了会话通道 TLS 的三个导出（nycdesk_connect_tls / _persistent_tls /
+  // nycdesk_listen_tls），ABI 次版本号随之 +1；major 仍是 1，老调用方按 major 判兼容。
+  CHECK(NYCDESK_FFI_ABI == 0x00010009);
   const char* version = nycdesk_version();
   CHECK(version != nullptr && std::strncmp(version, "1.8.", 4) == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);

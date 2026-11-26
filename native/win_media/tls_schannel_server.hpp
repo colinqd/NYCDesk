@@ -1,0 +1,65 @@
+// 会话通道 TLS 服务端的**平台私有**声明（不进 include/）。
+//
+// 证书生成、服务端凭据与 AcceptSecurityContext 循环都在 tls_schannel_server_core.hpp 里 ——
+// 产品与回环用例共用同一份。这里只留「身份从哪来」（PFX / 进程内自签）与「要不要双向认证」，
+// 也就是策略。放在这里的东西都不是契约：产品侧只用 CreateTlsServerIdentity + MakeProvider。
+
+#ifndef NYCDESK_WIN_MEDIA_TLS_SCHANNEL_SERVER_HPP_
+#define NYCDESK_WIN_MEDIA_TLS_SCHANNEL_SERVER_HPP_
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+#include "tls_schannel_server_core.hpp"
+#include "tls_schannel_stream.hpp"
+
+namespace nycdesk {
+namespace transport {
+
+// 一条连接一个：AcceptSecurityContext 的安全上下文不能复用。
+// 记录层用组合（一个 SchannelStream）而不是继承：TlsServerProvider 不继承 TlsStream，
+// 所以这里不会出现"两个 TlsStream 基类"的菱形。
+class SchannelServerProvider final : public TlsServerProvider {
+ public:
+  SchannelServerProvider(PCCERT_CONTEXT cert, const std::string& required_client_pin);
+  ~SchannelServerProvider() override;
+
+  Status HandshakeServer(Socket* tcp, std::uint32_t timeout_ms, TlsStream** out) override;
+
+ private:
+  PCCERT_CONTEXT cert_{nullptr};            // 非拥有：证书/容器由 identity 持有
+  std::string required_client_pin_;         // 空 = 不要求客户端证书
+  std::unique_ptr<tls_detail::SchannelStream> stream_;
+};
+
+class SchannelServerIdentity final : public TlsServerIdentity {
+ public:
+  ~SchannelServerIdentity() override;
+
+  // 返回 Failed/InvalidArgument 时对象自毁，调用方不必 Close。
+  Status Load(const TlsServerIdentityOptions& options);
+
+  std::string_view SpkiPin() const override { return pin_; }
+
+  Status MakeProvider(TlsServerProvider** out) override;
+
+  void SetRequiredClientPin(std::string pin) { required_client_pin_ = std::move(pin); }
+
+  // 平台内部用：证书上下文本身。
+  PCCERT_CONTEXT certificate() const { return cert(); }
+
+ private:
+  Status ComputePin();
+  PCCERT_CONTEXT cert() const { return pfx_cert_ != nullptr ? pfx_cert_ : ephemeral_.certificate(); }
+
+  tls_core::EphemeralIdentity ephemeral_;  // 自签路径的身份（PFX 路径为空）
+  PCCERT_CONTEXT pfx_cert_{nullptr};       // PFX 路径的证书（容器属部署方，析构不删）
+  std::string pin_;
+  std::string required_client_pin_;
+};
+
+}  // namespace transport
+}  // namespace nycdesk
+
+#endif  // NYCDESK_WIN_MEDIA_TLS_SCHANNEL_SERVER_HPP_

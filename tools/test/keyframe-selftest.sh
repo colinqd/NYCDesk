@@ -76,7 +76,19 @@ if [[ -z "${PORT:-}" ]]; then
   exit 2
 fi
 
-"$CLIENT_EXE" --host 127.0.0.1 --port "$PORT" --keyframe-selftest --timeout-ms 15000 \
+# 会话通道默认 TLS：host 在 port= 之后打印本端证书 SPKI pin，客户端拿它做 --peer-tls-pin。
+HOST_PIN=""
+for _ in $(seq 1 50); do
+  HOST_PIN=$(grep -a -o 'spki_pin=[0-9a-f]*' "$HOST_LOG" 2>/dev/null | head -1 | cut -d= -f2)
+  [[ -n "${HOST_PIN:-}" ]] && break
+  sleep 0.1
+done
+if [[ -z "${HOST_PIN:-}" ]]; then
+  echo "FAIL: host 没打印会话 TLS pin（log: $(cat "$HOST_LOG")）" >&2
+  exit 2
+fi
+
+"$CLIENT_EXE" --host 127.0.0.1 --port "$PORT" --keyframe-selftest --timeout-ms 15000   --peer-tls-pin "$HOST_PIN" \
   > "$CLIENT_LOG" 2>&1
 CLIENT_EXIT=$?
 

@@ -30,6 +30,7 @@
 #include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/transport/session_tls.hpp"
 #include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
@@ -91,6 +92,9 @@ void PrintUsage() {
       "  --via-signaling <addr:port> 先向信令服务查找（TLS 1.3 + SPKI pin）再连宿主\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
       "  --identity-dir <dir>   设备身份密钥目录（默认 %%LOCALAPPDATA%%/NYCDesk/identity）\n"
+      "  --peer-tls-pin <64 hex> 宿主会话证书 SPKI SHA-256（会话通道 TLS 1.3 的对端 pin；\n"
+      "                         值与 host 启动时打印的 spki_pin= 相同）\n"
+      "  --insecure-plaintext  会话通道改为**明文 TCP**（仅开发/回环；会打印 session_tls=off）\n"
       "  --keyframe-selftest   证明「丢帧 → keyframe_request → 对端编码器强制 IDR」整条链\n"
       "                         （host 需同时加 --video --stimulus-bmp 与 --drop-video-frames <start>:<count>）\n"
       "  --frames <N>           收满 N 帧视频后打印 video_rx 并发 Bye 退出\n"
@@ -121,8 +125,9 @@ std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
 std::unique_ptr<Channel> DialChannel(const nycdesk::session::ClientConfig& config, Clock& clock) {
   const nycdesk::transport::Endpoint endpoint = config.endpoint;
   const std::uint32_t connect_timeout_ms = config.channel.connect_timeout_ms;
-  auto dial = [endpoint, connect_timeout_ms](nycdesk::transport::Socket** out) -> Status {
-    return nycdesk::transport::Dial(endpoint, connect_timeout_ms, out);
+  const nycdesk::transport::SessionTlsConfig tls = config.tls;
+  auto dial = [endpoint, connect_timeout_ms, tls](nycdesk::transport::Socket** out) -> Status {
+    return nycdesk::transport::DialSession(endpoint, tls, connect_timeout_ms, out);
   };
   return nycdesk::transport::MakeMessageChannel(dial, config.channel, clock);
 }
@@ -755,6 +760,14 @@ int main(int argc, char** argv) {
       }
       continue;
     }
+    if (std::strcmp(flag, "--peer-tls-pin") == 0 && index + 1 < argc) {
+      config.tls.peer_spki_pin_sha256_hex = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--insecure-plaintext") == 0) {
+      config.tls.enabled = false;
+      continue;
+    }
     if (std::strcmp(flag, "--keyframe-selftest") == 0) {
       keyframe_selftest = true;
       continue;
@@ -946,6 +959,12 @@ int main(int argc, char** argv) {
 
   if (config.endpoint.port == 0) {
     std::fprintf(stderr, "--port 必填（宿主启动时打印 port=<N>）\n");
+    return 2;
+  }
+  // 会话通道默认 TLS：没有 pin 就没有对端身份，宁可起不来也不静默退回明文。
+  const std::string_view tls_error = nycdesk::transport::SessionTlsConfigError(config.tls);
+  if (!tls_error.empty()) {
+    std::fprintf(stderr, "client: %.*s\n", static_cast<int>(tls_error.size()), tls_error.data());
     return 2;
   }
   if (input_mode.selftest && !input_mode.script_path.empty()) {

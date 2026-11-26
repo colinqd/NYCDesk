@@ -28,8 +28,10 @@
 #include "nycdesk/media/quality.hpp"
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
+#include "nycdesk/transport/session_tls.hpp"
 
 namespace nycdesk {
 namespace session {
@@ -498,7 +500,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   std::fflush(stdout);
   log::Event rx_event("video.rx");
   rx_event.Role("client")
-      .Transport("tcp")
+      .Transport(config.tls.enabled ? "tls" : "tcp")
       .Number("elapsed_s", static_cast<double>(elapsed_ms) / 1000.0)
       .Count("frames", frames_done)
       .Count("bytes", rx.bytes)
@@ -572,7 +574,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   }
   log::Event done("session.done");
   done.Role("client")
-      .Transport("tcp")
+      .Transport(config.tls.enabled ? "tls" : "tcp")
       .SessionId(config.session_id)
       .Count("frames", frames_done)
       .Count("decode_errors", decode_errors);
@@ -604,10 +606,18 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
 Status RunClient(const ClientConfig& config) {
   SteadyClock clock;
   log::EventSink event_sink(std::cout);
+  // 配置错在拨号前就拦下：TLS 开着却没有 pin 等于"加密但不验身份"，
+  // 那不是能靠重试变好的问题，也不该悄悄退回明文。
+  const std::string_view tls_error = transport::SessionTlsConfigError(config.tls);
+  if (!tls_error.empty()) {
+    std::fprintf(stderr, "client: %.*s\n", static_cast<int>(tls_error.size()), tls_error.data());
+    return Status::InvalidArgument;
+  }
   const transport::Endpoint endpoint = config.endpoint;
   const std::uint32_t connect_timeout_ms = config.channel.connect_timeout_ms;
-  auto dial = [endpoint, connect_timeout_ms](transport::Socket** out) -> Status {
-    return transport::Dial(endpoint, connect_timeout_ms, out);
+  const transport::SessionTlsConfig tls = config.tls;
+  auto dial = [endpoint, connect_timeout_ms, tls](transport::Socket** out) -> Status {
+    return transport::DialSession(endpoint, tls, connect_timeout_ms, out);
   };
   std::unique_ptr<Channel> channel = transport::MakeMessageChannel(dial, config.channel, clock);
 
@@ -641,7 +651,7 @@ Status RunClient(const ClientConfig& config) {
     std::printf("srp_ok method=%s group=%s role=client\n", kSrpMethod, kSrpGroup);
     std::fflush(stdout);
     log::Event started("session.start");
-    started.Role("client").Transport("tcp").SessionId(config.session_id);
+    started.Role("client").Transport(config.tls.enabled ? "tls" : "tcp").SessionId(config.session_id);
     event_sink.Write(started);
   }
 
@@ -707,6 +717,12 @@ Status RunClient(const ClientConfig& config) {
       const std::string_view body(reinterpret_cast<const char*>(incoming.data()), incoming.size());
       protocol::Input echo{};
       if (!protocol::DecodeInput(body, &echo)) {
+        // 诊断通道（input_stats / input_ack）与回声共用同一条 rx 队列。它们不是回声，
+        // 却被 DecodeInput 拒绝；早先这里直接判失败，于是"host 每 kAckSample 条推一条 ack"
+        // 就让 count 过百的会话一律红（2026-11-26 在 main 的产物上复现过）。
+        if (protocol::LooksLikeInputStats(body) || protocol::LooksLikeInputAck(body)) {
+          continue;
+        }
         std::fprintf(stderr, "client: 回声无法解码（%zu 字节）\n", incoming.size());
         return Status::Internal;
       }
@@ -735,7 +751,7 @@ Status RunClient(const ClientConfig& config) {
   std::fflush(stdout);
   log::Event done("session.done");
   done.Role("client")
-      .Transport("tcp")
+      .Transport(config.tls.enabled ? "tls" : "tcp")
       .SessionId(config.session_id)
       .Count("sent", next_to_send)
       .Count("received", received)
