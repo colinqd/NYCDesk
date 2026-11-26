@@ -33,6 +33,15 @@
    - `media/VideoDecoder.kt`：`MediaCodec(video/avc)` 整帧 Annex-B 输出到 Surface，PTS=timestamp_ms*1000，
      后台单线程；首帧真正上屏才撤掉 PARTIAL 文案（此前保持 PARTIAL，不伪造成功）。
    - 真机验证：host `--video --stimulus-bmp` 持续推 271 帧，App 收 270 完整帧 / 丢弃 0，画面图案正确上屏（见证据目录）。
+   - **画面几何（letterbox + 本地缩放）**：`view/LetterboxFit.kt` 算「画面内容矩形」，
+     `view/RemoteViewport.kt` 在其上叠加缩放（0.5–4x，锚点为双指中心），两者都是纯 Kotlin、有 JVM 单测。
+     视频 Surface 按内容矩形摆放（黑边留在 `videoBox` 底色上），输入采集板按同一块内容矩形归一化，
+     黑边内的触摸夹到画面边缘而不是丢弃。
+   - **真实帧尺寸**：`media/VideoSize.kt` 从 `MediaCodec.INFO_OUTPUT_FORMAT_CHANGED` 的 `KEY_WIDTH/HEIGHT`
+     与 crop rect（右/下边界**含**，`w = crop-right - crop-left + 1`）解出可见尺寸，喂给上面的几何。
+     configure 时填的 1920×1080 只是缓冲分配提示，不是尺寸事实源。
+   - 双指手势优先级：第二根手指落下后先进「未定性」，**间距先越过 24dp → 捏合缩放；中点先越过 12dp →
+     滚轮**，定性后锁死到全部抬起（两者同时越阈值按捏合处理）。
 6. **被控端**：仅置灰相机图标 + "暂未开发"，零捕获/注入代码（用户指令）。
 7. **失败处理**：pin 不匹配 / 配对失败 / 网络异常 / SRP 失败 / 解码异常一律写入 `errorText`，不显示假的"已连接"。
    "界面预览（模拟）"始终标注为模拟，不建连接、不发包。
@@ -49,12 +58,15 @@ app/src/main/java/com/nycdesk/app/
 ├── media/MediaHeader.kt            20B 小端媒体头解析 + 首字节判别
 ├── media/VideoFrameAssembler.kt    分片归位/成帧/超时/流过滤（纯 Kotlin）
 ├── media/VideoDecoder.kt           MediaCodec(video/avc) 解码上屏（后台线程）
+├── media/VideoSize.kt              从 format 宽高 + crop rect 解出可见尺寸（纯 Kotlin）
 ├── net/Framing.kt                  [u32 LE][payload] 帧 + 增量 FrameReader
 ├── net/TlsPin.kt                   devcert pin/CA + 链校验 & pin 固定 TrustManager
 ├── net/SignalingClient.kt          TLS1.3+NDJSON 信令握手
 ├── net/SessionClient.kt            P2P 混流：裸 JSON 输入/echo + 媒体分流 + 可选 SRP 握手
 ├── input/InputMapper.kt            纯 Kotlin 坐标归一化（0..10000）
-└── view/InputPadView.kt            触摸采集 + 归一化回调
+├── view/LetterboxFit.kt            画面内容矩形（letterbox contain + 落点归一化，纯 Kotlin）
+├── view/RemoteViewport.kt          画面几何状态：宽高比 + 本地缩放 + 归一化锚点（纯 Kotlin）
+└── view/InputPadView.kt            触摸采集 + 手势判定接线 + 归一化回调
 ```
 
 ## 构建与测试
@@ -66,7 +78,11 @@ cd apps/android
 ```
 
 JVM 单测覆盖 `InputMapper`、`Json`、`Base64`、`Msg`、`Framing`、`Srp6a`（RFC5054 向量）、
-`VideoFrameAssembler`（完整帧/乱序/幂等/突变/超时/流过滤），不依赖 Android 框架。共 34 用例全绿。
+`VideoFrameAssembler`（完整帧/乱序/幂等/突变/超时/流过滤）、`VideoSize`（crop 闭区间/越界回退）、
+`LetterboxFit`（contain/落点夹取/正反算互逆）、`RemoteViewport`（缩放锚点不漂移/倍数夹取/换分辨率）、
+`TouchGestureTracker`（tap/长按/拖动/滚轮/捏合与优先级锁），不依赖 Android 框架。共 121 用例全绿。
+
+画面几何与缩放的**真机目测**（变形、黑边、落点准星、捏合手感）尚未验证——本批只保证 JVM 层的几何正确性。
 
 ## 真机联调（可选）
 
