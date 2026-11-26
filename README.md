@@ -70,6 +70,12 @@ python tools/ci/runall.py --selftest
 cd native && cmake --preset common-mingw-debug && cmake --build --preset common-mingw-debug && ctest --preset common-mingw-debug
 ```
 
+MinGW 构建出来的可执行文件**不依赖外部 libstdc++ / libgcc / libwinpthread**（`-static`
+一族开关见 `native/CMakeLists.txt` 的 `nycdesk_mingw_static_runtime`）。所以
+`build/ci/common-mingw-debug/nycdesk_tests.exe` 可以直接双击运行，不受 PATH 里
+是否排着 Git for Windows / Qt 那些旧 `libstdc++-6.dll` 影响；反过来也别把这份 exe
+当成需要随附运行库的程序去拷 DLL。
+
 ## 环境与阶段状态
 
 | 项 | 本机状态 |
