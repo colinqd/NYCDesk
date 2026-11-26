@@ -256,12 +256,12 @@ func main() {
 		CLIAddr:  *addr,
 	})
 	if resolveErr != nil {
-		fmt.Fprintf(os.Stderr, "signtool 端点配置错误：%v\\n", resolveErr)
+		fmt.Fprintf(os.Stderr, "signtool 端点配置错误：%v\n", resolveErr)
 		os.Exit(exitUsage)
 	}
 	resolvedAddr := target.Endpoint.Addr()
 	// 只报来源与条数：pin 值本身不上日志（secret 门禁与"别把该伪造哪个公钥的清单打进日志"同理）。
-	fmt.Fprintf(os.Stderr, "signtool 端点=%s 来源=%s pin来源=%s pin数=%d 配置版本=%d\\n",
+	fmt.Fprintf(os.Stderr, "signtool 端点=%s 来源=%s pin来源=%s pin数=%d 配置版本=%d\n",
 		resolvedAddr, target.Source, target.PinSource, len(target.Endpoint.Pins), target.Version)
 
 	// pin 优先取 `--tls-pin`；没给则由端点配置提供（只在走 TLS 时才有意义）。

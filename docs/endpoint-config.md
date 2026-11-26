@@ -177,10 +177,15 @@ resolveConfigLayer(now):
 
 ## 6. 换域名 / 换服务器要动哪几步
 
-1. **签发新证书**：新域名加入 SAN（`install-signaling.sh <域名> [端口] [弹性IP]` 自动推导
-   `DNS:<域名>` / `IP:<弹性IP>` / `127.0.0.1` / `localhost`）。
-2. **取新 pin**：`--production` 模式启动日志会打印当前叶子证书的 SPKI pin
-   （`pin=<64 hex>`）；也可以在脚本输出里拿到。
+1. **签发新证书**：新域名加入 SAN。服务器侧由
+   `install-signaling.sh <域名> [端口] [弹性IP]` 从参数**推导** SAN
+   （`DNS:<域名>` / `IP:<弹性IP>` / `IP:127.0.0.1` / `DNS:localhost`），不再手写第三个参数拼 SAN。
+   生产用 `--production --cert cert.pem --key key.pem`（可选 `--ca ca.pem`）：不安装、不调用 `devcert`，
+   证书与私钥 0600、`root:nycdesk`，缺任一文件**拒绝启动**。
+2. **取新 pin**：生产模式启动日志有一行 `tls_pin=<64 hex> cert=…`（服务端 flag `-log-pin`，
+   由安装脚本自动打开）；`journalctl -u nycdesk-signaling | grep tls_pin=` 可读。
+   安装脚本会用 `openssl` 独立推导同一 pin 并**核对日志里的一致**，不一致即失败。
+   脚本结束时直接打印出可粘贴的 `endpoint.json` 片段。
 3. **改端点配置**：改 `endpoints[0]` 的 `host` / `port` / `pins` 三者，
    把 `version` +1、`valid_until` 往后推（格式见 §2）。
 4. **下发**：

@@ -76,7 +76,13 @@ type Config struct {
 	// RequireTLS 强制要求 TLS：为 true 且 TLS 为 nil 时 Run 直接失败。
 	// 生产部署应当打开（本机联调/冒烟脚本保持 false 以覆盖明文回归路径）。
 	RequireTLS bool
-	Ready      func(net.Addr) // 监听成功回调（测试/脚本取真实端口）
+	// LogPin 启动日志额外打印本端叶子证书的**完整** SPKI pin（64 位 hex）。
+	//
+	// 为什么不默认打开：默认日志只印前 8 位（够人工比对，不够被离线爆破）。生产部署需要
+	// 完整值——运维要把它写进客户端下发的 endpoint.json —— 由安装脚本显式打开。
+	// 这不是"把 pin 打进日志"那类泄漏：pin 是对端证书公钥的摘要，本来就要交给客户端。
+	LogPin bool
+	Ready  func(net.Addr) // 监听成功回调（测试/脚本取真实端口）
 	// HookReady 在 hook 监听成功后回调（测试用；生产靠启动日志）。
 	HookReady func(net.Addr)
 	Logger    *log.Logger
@@ -167,8 +173,12 @@ func Run(ctx context.Context, cfg Config) error {
 			effectiveMin = tls.VersionTLS13
 		}
 		tlsField = "tls=on min=" + wire.VersionName(effectiveMin)
-		if pin, pinErr := wire.ServerCertPin(tlsCfg.CertFile); pinErr == nil {
-			tlsField += " pin=" + secure.ShortFingerprint(pin)
+		if fingerprint, pinErr := wire.ServerCertPin(tlsCfg.CertFile); pinErr == nil {
+			tlsField += " pin=" + secure.ShortFingerprint(fingerprint)
+			// 完整值单独一行：既有脚本按 `tls=…` 整行匹配，改这一行会连带改脚本。
+			if cfg.LogPin {
+				logger.Printf("tls_pin=%s cert=%s", secure.FingerprintHex(fingerprint), tlsCfg.CertFile)
+			}
 		}
 	}
 
