@@ -206,8 +206,13 @@ void SweepStaleSessionContainers() {
     const wchar_t* name = entry->pszName;
     if (name != nullptr && std::wcsncmp(name, L"NYCDeskSession-", 15) == 0) {
       const unsigned long pid = std::wcstoul(name + 15, nullptr, 10);
+      // pid 活着就一律不碰，哪怕那个 pid 已经被无关进程复用：宁可留垃圾，不可误删活着的运行。
+      // 判据只认 ERROR_INVALID_PARAMETER（Windows 对不存在的 pid 就返回它）；
+      // ACCESS_DENIED 说明进程真实存在、只是我们无权 open，那也算活。
       HANDLE probe = ::OpenProcess(SYNCHRONIZE, FALSE, pid);
-      if (probe == nullptr && pid != ::GetCurrentProcessId()) {
+      const DWORD probe_err = probe == nullptr ? ::GetLastError() : 0;
+      const bool pid_gone = pid != 0 && probe == nullptr && probe_err == ERROR_INVALID_PARAMETER;
+      if (pid_gone && pid != ::GetCurrentProcessId()) {
         NCRYPT_KEY_HANDLE key = 0;
         if (::NCryptOpenKey(provider, &key, name, 0, 0) == 0) {
           if (::NCryptDeleteKey(key, 0) == 0) {
