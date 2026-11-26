@@ -6,11 +6,21 @@
 # 这里改为：自己扫目录找到 MSVC 与 SDK，手动导出 INCLUDE / LIB / PATH。
 # 这三者就是 vcvars 唯一真正做的事（其余是给 IDE 用的环境变量），所以手写完全等价。
 #
-# Git Bash 的两个坑：
+# 前置：MSVC（VS 2019/2022 BuildTools 都行）+ Windows SDK 10 + cmake + ninja。
+# 默认在 Program Files 下扫；装在别处时用
+#   NYCDESK_MSVC_ROOT=<.../VC/Tools/MSVC/<ver>>  NYCDESK_WINSDK_ROOT=<.../Windows Kits/10>
+# 指定。SDK 必须带 winrt/ 与 Windows.Graphics.Capture.Interop.h，否则 WGC 编不了。
+#
+# 必须在 Git Bash（或任何带 cygpath 的 MSYS 环境）里跑，三个坑：
 #   1. PATH 必须是 `/c/...` 形式：写成 `C:/...` 会被 bash 按冒号切开（盘符的冒号），
 #      结果就是 cl 找不到 —— 报错却是 `cl: command not found`；
 #   2. INCLUDE / LIB 必须是 `C:\...;C:\...` 形式：它们由 cl.exe 自己解析，用分号分隔。
 #      用 cygpath -w 转换一次，别手拼。
+#   3. 传给 cmake / ninja 的**目录**参数也必须是 Windows 形态：原生 cmake 认不出
+#      `/d/...`，会把它当成「当前盘符下的 d\...」，报 source directory does not exist
+#      —— 看起来像仓库不完整。统一走 SRC_DIR_WIN / BUILD_DIR_WIN 两个变量。
+# 口诀：bash 自己的判断（-d / mkdir / 重定向）用 POSIX 形态，出了 bash 的边界
+# （PATH 除外，见坑 1）一律转成 Windows 形态。
 #
 # 用法：
 #   bash tools/build/build_win_media.sh              # 增量构建
@@ -31,7 +41,7 @@ for arg in "$@"; do
   case "$arg" in
     --clean) CLEAN=1 ;;
     -h|--help)
-      sed -n '2,26p' "${BASH_SOURCE[0]}"
+      sed -n '2,/^$/p' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     *)
@@ -50,6 +60,16 @@ pick_latest_dir() {
   # 逐行喂给 sort -V 取最大版本；路径里有空格，所以全程不做词分割。
   ls -d "$@" 2>/dev/null | sort -V | tail -n 1
 }
+
+# cmake / ninja / cl 都是 Windows 原生程序，不认识 bash 的 /d/... 形态：它们把这个
+# 路径当成「当前盘符下的 d/...」，于是报 `source directory ... does not exist` ——
+# 看起来像仓库不完整，实际只是路径没转。
+# bash 自己的判断（-d、mkdir、cp）继续用 POSIX 形态，只在传给原生程序处转一次，
+# 免得同一个变量被迫分裂成两份、以为什么时候该转换全靠记。
+SRC_DIR="$REPO_ROOT/native/win_media"
+[[ -d "$SRC_DIR" ]] || die "找不到 $SRC_DIR —— 确认脚本位于仓库内的 tools/build/ 下，或仓库检出是否完整"
+SRC_DIR_WIN="$(cygpath -w "$SRC_DIR")"
+BUILD_DIR_WIN="$(cygpath -w "$BUILD_DIR")"
 
 # ---------------------------------------------------------------------------
 # 1) 定位 MSVC 与 Windows SDK
@@ -87,16 +107,26 @@ export INCLUDE="$(cygpath -w "$MSVC_DIR/include");$(cygpath -w "$SDK_INC/ucrt");
 export LIB="$(cygpath -w "$MSVC_DIR/lib/x64");$(cygpath -w "$SDK_LIB/ucrt/x64");$(cygpath -w "$SDK_LIB/um/x64")"
 export PATH="$MSVC_DIR/bin/Hostx64/x64:$SDK_ROOT/bin/$SDK_VERSION/x64:$PATH"
 
+CL_EXE="$MSVC_DIR/bin/Hostx64/x64/cl.exe"
 command -v cl >/dev/null 2>&1 || die "导出 PATH 后仍然找不到 cl（PATH 必须是 /c/... 形式，不能用 C:/...）"
+# 能找到 ≠ 跑得起来：缺 VC 运行时运行库时 cl.exe 会直接起不来，而 cmake 会在后面
+# 用一堆看不出根因的报错收尾。所以这里真的执行一次它，失败就立刻停。
+"$CL_EXE" >/dev/null 2>&1   || die "cl.exe 存在但执行失败（多半是缺 VC 运行时运行库）：$CL_EXE"
 command -v cmake >/dev/null 2>&1 || die "找不到 cmake"
 command -v ninja >/dev/null 2>&1 || die "找不到 ninja（cmake -G Ninja 需要它）"
 
+# cl 的版本不要从 banner 里 grep：中文系统上 banner 是本地化的
+# （本机实测为「用于 x64 的 Microsoft (R) C/C++ 优化编译器 19.44.35227 版」），
+# 里面没有 "Version" 这个词，grep 出来就是空——这一行曾经长期打印空值，
+# 被误读成「找不到 cl」。工具集版本以安装目录名为准，且与系统语言无关。
 echo "== 环境 =="
 echo "MSVC   : $MSVC_DIR"
 echo "SDK    : $SDK_VERSION ($SDK_ROOT)"
 echo "cmake  : $(cmake --version | head -n 1)"
 echo "ninja  : $(ninja --version)"
-echo "cl     : $("$MSVC_DIR/bin/Hostx64/x64/cl.exe" 2>&1 | grep -m1 -i 'Version' | sed 's/^ *//')"
+echo "cl     : $(basename "$MSVC_DIR")（$CL_EXE 可执行）"
+echo "源码   : $SRC_DIR_WIN"
+echo "构建   : $BUILD_DIR_WIN"
 echo
 
 # ---------------------------------------------------------------------------
@@ -115,7 +145,7 @@ echo "== 配置 =="
 # 这不是代码问题，**原样重试一次**就好；为了稳，重试前先删掉 `.ninja_deps`。
 # 不把这条写进注释的话，下一个人会以为是自己把代码改坏了。
 configure() {
-  cmake -S "$REPO_ROOT/native/win_media" -B "$BUILD_DIR" -G Ninja \
+  cmake -S "$SRC_DIR_WIN" -B "$BUILD_DIR_WIN" -G Ninja \
         -DNYCDESK_WIN_MEDIA=ON -DCMAKE_BUILD_TYPE="$CONFIG" 2>&1 | tee "$LOG"
 }
 if ! configure; then
@@ -126,7 +156,7 @@ fi
 echo
 
 echo "== 构建（/W4 /WX：任何告警都是错误）=="
-if ! cmake --build "$BUILD_DIR" --parallel 2>&1 | tee -a "$LOG"; then
+if ! cmake --build "$BUILD_DIR_WIN" --parallel 2>&1 | tee -a "$LOG"; then
   die "编译失败（日志：$LOG）"
 fi
 echo
@@ -140,13 +170,20 @@ LIB_FILE=$(ls "$BUILD_DIR"/nycdesk_win_media.lib "$BUILD_DIR"/libnycdesk_win_med
 echo "== 结果 =="
 echo "告警行数        : ${WARNINGS:-0}（/WX 生效时非 0 就不可能构建成功）"
 echo "平台静态库      : $(cygpath -w "${LIB_FILE:-$BUILD_DIR}")"
-echo "探针可执行文件  : $(cygpath -w "$BUILD_DIR/win_capture_probe.exe" 2>/dev/null || echo '(缺失)')"
+# 验收依赖的产物逐个点名：只查探针的话，FFI 的 DLL 或双薄壳没编出来也照样 PASS，
+# 而下游（Flutter / 联调脚本）正是按这条路径取文件的。
+for artifact in nycdesk_ffi.dll nycdesk_host.exe nycdesk_client.exe win_capture_probe.exe; do
+  printf '  %-22s: %s\n' "$artifact" "$(cygpath -w "$BUILD_DIR/$artifact" 2>/dev/null || echo '(缺失)')"
+done
 echo "构建日志        : $(cygpath -w "$LOG")"
 
 if [[ "${WARNINGS:-0}" != "0" ]]; then
   # 防御性检查：如果 /WX 没生效（例如有人改了 CMakeLists 把 /WX 去掉），这里要红。
   die "构建日志里出现 $WARNINGS 处告警，违反零告警要求"
 fi
-[[ -f "$BUILD_DIR/win_capture_probe.exe" ]] || die "没有产出 win_capture_probe.exe"
+for artifact in nycdesk_ffi.dll nycdesk_host.exe nycdesk_client.exe win_capture_probe.exe; do
+  [[ -f "$BUILD_DIR/$artifact" ]] || \
+    die "没有产出 $artifact（$BUILD_DIR 里现有的 exe/dll：$(cd "$BUILD_DIR" && ls *.exe *.dll 2>/dev/null | tr '\n' ' ')）"
+done
 
 echo "PASS：win_media 构建成功，零告警"
