@@ -80,6 +80,7 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/black_frame_test.cpp
   ${NYCDESK_TEST_DIR}/capture_ladder_test.cpp
   ${NYCDESK_TEST_DIR}/display_map_test.cpp
+  ${NYCDESK_TEST_DIR}/coordinate_cases_test.cpp
   ${NYCDESK_TEST_DIR}/frame_assembler_test.cpp
   ${NYCDESK_TEST_DIR}/session_state_test.cpp
   ${NYCDESK_TEST_DIR}/profile_config_test.cpp
@@ -120,6 +121,8 @@ target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscr
 # 传绝对路径是为了让 ctest 在任何工作目录下都能跑。
 target_compile_definitions(nycdesk_tests PRIVATE
   NYCDESK_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../tests/contract/fixtures"
+  # 三端坐标一致性的用例文件：路径由 CMake 传绝对路径，测试里不写死盘符。
+  NYCDESK_COORDINATE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/geometry/coordinate_cases.json"
 )
 target_compile_options(nycdesk_tests PRIVATE -Wall -Wextra -Wpedantic)
 if(NYCDESK_WERROR)
@@ -133,6 +136,7 @@ foreach(suite
     black_frame
     capture_ladder
     display_map
+    coordinate_cases
     frame_assembler
     session_state
     profile_config
