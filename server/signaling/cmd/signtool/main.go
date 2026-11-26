@@ -195,17 +195,39 @@ func bye(addr, transport string, clientTLS *tls.Config) int {
 	return exitOK
 }
 
+// isTLSRejection 该失败码是否属于「被安全策略拒」——与「连不上」用不同退出码。
+//
+// 为什么链不完整也算：它和 pin 不符一样是**终态**，重连一万次也不会变对（要对的是服务端的
+// cert.pem）。按 exitTransport 报，按退出码分支的脚本就会把它当网络故障去重试，
+// 用户最终看到的是"连接超时/请重试"，而不是"证书链不完整"——NYCD-34 那个病（退避重连洗掉
+// 错误码）的另一个入口，只是这次洗掉它的是退出码分类。
+//
+// 分类码（`code=`）仍然各自保留：脚本要按 code= 区分"该换 pin"还是"该给服务端补中间证书"。
+func isTLSRejection(code string) bool {
+	switch code {
+	case wire.FailurePinMismatch, wire.FailureChainIncomplete:
+		return true
+	default:
+		return false
+	}
+}
+
 // exitTLSFailure 把建连/握手错误映射成退出码，并在 pin 不匹配时输出可 grep 的 JSON。
 //
 // 输出的 `code` 是**协议错误码** AUTH_FAILED（语义：对端身份不被接受），
 // `detail` 才是传输层分类 TLS_PIN_MISMATCH。这样脚本不必理解 TLS 细节，
 // 也能与业务层的 AUTH_FAILED 处理路径合并。
+//
+// 「被安全策略拒」这一档现在是两个分类码：TLS_PIN_MISMATCH 与 TLS_CHAIN_INCOMPLETE，
+// 都用退出码 3（见 isTLSRejection）。
 func exitTLSFailure(err error) int {
 	failure := wire.StatusFromTLSError(err)
 	if failure.Code == "" {
 		return exitTransport
 	}
 	fmt.Fprintf(os.Stderr, "signtool tls_failure code=%s detail=%s\n", failure.Code, failure.Detail)
+	// 只有 pin 不符才伪造一条协议 ERROR（脚本里有按 stdout JSON 判 AUTH_FAILED 的）。
+	// 链不完整时服务端连证书都没被接受，编一条 AUTH_FAILED 会让人以为"服务端拒绝了认证"。
 	if failure.Code == wire.FailurePinMismatch {
 		payload := map[string]any{
 			"id":      int(protocol.MsgSignalingError),
@@ -216,6 +238,8 @@ func exitTLSFailure(err error) int {
 		if encoded, marshalErr := json.Marshal(payload); marshalErr == nil {
 			fmt.Println(string(encoded))
 		}
+	}
+	if isTLSRejection(failure.Code) {
 		return exitTLSRejection
 	}
 	return exitTransport
