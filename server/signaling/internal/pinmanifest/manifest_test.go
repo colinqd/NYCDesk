@@ -58,13 +58,14 @@ func newTestKeySet(t *testing.T, revoked map[string]int64, keys ...Key) *KeySet 
 
 // docSpec 一份未签名 manifest 的内容。默认值见 baseDoc。
 type docSpec struct {
-	version    int64
-	keyID      string
-	validFrom  string
-	validUntil string
-	host       string
-	port       int
-	pins       []string
+	version     int64
+	keyID       string
+	validFrom   string
+	validUntil  string
+	host        string
+	port        int
+	pins        []string
+	sessionPins []string
 }
 
 func baseDoc() docSpec {
@@ -84,20 +85,30 @@ func (d docSpec) json() string {
 	var b strings.Builder
 	b.WriteString(`{"schema":1,"version":`)
 	b.WriteString(strconv.FormatInt(d.version, 10))
-	b.WriteString(`,"endpoints":[{"host":"` + d.host + `","port":` + strconv.Itoa(d.port) + `,"pins":[`)
-	for i, pin := range d.pins {
-		if i > 0 {
-			b.WriteString(",")
-		}
-		b.WriteString(`"` + pin + `"`)
+	b.WriteString(`,"endpoints":[{"host":"` + d.host + `","port":` + strconv.Itoa(d.port) + `,"pins":`)
+	writePinArray(&b, d.pins)
+	if len(d.sessionPins) > 0 {
+		b.WriteString(`,"session_pins":`)
+		writePinArray(&b, d.sessionPins)
 	}
-	b.WriteString(`]}]`)
+	b.WriteString("}]")
 	if d.validFrom != "" {
 		b.WriteString(`,"valid_from":"` + d.validFrom + `"`)
 	}
 	b.WriteString(`,"valid_until":"` + d.validUntil + `"`)
 	b.WriteString(`,"signing_key_id":"` + d.keyID + `"}`)
 	return b.String()
+}
+
+func writePinArray(b *strings.Builder, pins []string) {
+	b.WriteString("[")
+	for i, pin := range pins {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(`"` + pin + `"`)
+	}
+	b.WriteString("]")
 }
 
 // sign 对未签名文档签名并把它写回 JSON（签名字段追加在末尾）。
@@ -430,6 +441,64 @@ func TestUnknownFieldsAreNotSigned(t *testing.T) {
 	if _, err := Verify([]byte(nested), keys, verifyNow); err != nil {
 		t.Fatalf("endpoint 内的未知字段应被忽略（endpointconfig 的既有语义）：%v", err)
 	}
+}
+
+// session_pins 属于信任判定，必须在签名范围内：否则「签名管信令身份、不管会话身份」，
+// 等于留了一个在签名之外替换会话对端的口子。
+func TestSignatureCoversSessionPins(t *testing.T) {
+	signer := newTestSigner(t)
+	keys := newTestKeySet(t, nil, newTestKey(t, keyIDNew, signer))
+
+	withSession := baseDoc()
+	withSession.sessionPins = []string{testPinB}
+	signed := sign(t, signer, withSession.json())
+	verified := verifyOK(t, signed, keys, verifyNow)
+	if len(verified.Config.Endpoints[0].SessionPins) != 1 ||
+		verified.Config.Endpoints[0].SessionPins[0] != testPinB {
+		t.Fatalf("session_pins 没解析进来：%v", verified.Config.Endpoints[0].SessionPins)
+	}
+
+	for _, mutation := range []string{
+		// 换成另一条 pin：内容被改，签名必须失效。
+		strings.Replace(signed, testPinB, testPinA, 1),
+		// 整段删掉：会话身份被"降级成未配置"，同样要签名失效。
+		strings.Replace(signed, `,"session_pins":["`+testPinB+`"]`, "", 1),
+	} {
+		verifyRejects(t, mutation, keys, verifyNow, ErrBadSignature)
+	}
+
+	// 反向：签名范围里**没有** session_pins 的旧文档，事后被塞进一段 session_pins，也必须失效。
+	without := sign(t, signer, baseDoc().json())
+	slipped := strings.Replace(without, `"port":3000`, `"port":3000,"session_pins":["`+testPinB+`"]`, 1)
+	verifyRejects(t, slipped, keys, verifyNow, ErrBadSignature)
+
+	if !strings.Contains(string(mustCanonical(t, signed)), `"session_pins":["`+testPinB+`"]`) {
+		t.Fatalf("规范化结果里缺 session_pins")
+	}
+}
+
+// 缺省与空数组等价：两者都表示"会话身份未配置"，规范化后必须是同一段字节。
+func TestEmptySessionPinsEqualsAbsent(t *testing.T) {
+	signer := newTestSigner(t)
+	signedAbsent := sign(t, signer, baseDoc().json())
+
+	explicitEmpty := baseDoc()
+	explicitEmpty.sessionPins = []string{}
+	canonicalAbsent := mustCanonical(t, signedAbsent)
+	canonicalEmpty := mustCanonical(t, sign(t, signer, strings.Replace(baseDoc().json(),
+		`"port":3000`, `"port":3000,"session_pins":[]`, 1)))
+	if string(canonicalAbsent) != string(canonicalEmpty) {
+		t.Fatalf("空 session_pins 与缺省的规范化结果不同：\n a=%s\n b=%s", canonicalAbsent, canonicalEmpty)
+	}
+}
+
+func mustCanonical(t *testing.T, doc string) []byte {
+	t.Helper()
+	canonical, err := Canonical([]byte(doc))
+	if err != nil {
+		t.Fatalf("Canonical 失败：%v", err)
+	}
+	return canonical
 }
 
 // 域分隔前缀：没有它，同一把密钥为别的用途签的报文可能被当成 manifest 重放。

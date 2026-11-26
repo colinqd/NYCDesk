@@ -211,6 +211,19 @@ func canonicalJSON(config *endpointconfig.Config) ([]byte, error) {
 		}
 		out.WriteString(`],"port":`)
 		out.WriteString(strconv.Itoa(endpoint.Port))
+		// session_pins 是会话通道（P2P 媒体/键鼠）对端证书的 pin，属于**信任判定**的一部分，
+		// 必须在签名范围内（契约 §2.1 规则 7 的推论）：漏掉它等于允许在签名之外替换会话身份。
+		// 缺省与空数组规范化成同一段字节——两者语义相同（会话身份未配置），没有可区分的判定。
+		if len(endpoint.SessionPins) > 0 {
+			out.WriteString(`,"session_pins":[`)
+			for pinIndex, pin := range endpoint.SessionPins {
+				if pinIndex > 0 {
+					out.WriteString(",")
+				}
+				writeJSONString(&out, pin)
+			}
+			out.WriteString("]")
+		}
 		out.WriteString("}")
 	}
 	out.WriteString(`],"schema":`)

@@ -43,6 +43,8 @@ manifest 就是 `docs/endpoint-config.md` §2 那份 JSON，**不加新字段**�
 - 未签名的配置（`signing_key_id`/`signature` 为 `null` 或缺省）在**客户端读盘层**仍然合法，
   但**不构成一个可信的 manifest**：W1.3 的验签入口拒绝它（`ErrUnsigned`），回退链里也不接受它（§8）。
   这是为了在密钥材料就位之前不把三端现有配置全部判死，同时不留「没签名就放行」的口子。
+- endpoint 对象可以带 `session_pins`（会话通道对端 pin）。它与 `pins` 一样在签名范围内，
+  不允许「签名只管信令身份」。见 §2.1 规则 2。
 - manifest **不是协议消息**，不进 `protocol/schema/`、不参与 codegen（schema_rev 不变）。
 
 ### 1.1 `signing_key_id`
@@ -94,8 +96,11 @@ signed_bytes = "NYCDESK-PIN-MANIFEST-v1" || 0x00 || canonical_json
 
 1. **只序列化已知字段**，按**字段名 ASCII 升序**排列，对象内不写任何空白（无空格、换行）：
    - 顶层顺序：`endpoints`, `schema`, `signing_key_id`, `valid_from`, `valid_until`, `version`
-   - endpoint 对象顺序：`host`, `pins`, `port`
-2. `valid_from` 缺省时**整个键不出现**（不是 `null`）。
+   - endpoint 对象顺序：`host`, `pins`, `port`, `session_pins`
+2. `valid_from` 缺省时**整个键不出现**（不是 `null`）。endpoint 的 `session_pins`
+   （会话通道 pin，见 `docs/endpoint-config.md` §4.5）同理：缺省或空数组都**不出现**——
+   两者语义相同（会话身份未配置），没有可区分的判定；一旦非空就必须进签名范围，
+   否则「签名覆盖信令身份、不覆盖会话身份」等于留了一个在签名之外替换会话对端的口子。
 3. 字符串用最小转义：只有 `"`、`\`、U+0000..U+001F 转义（控制字符写成 `\u00xx`，hex 小写），
    其余字符（含中文）原样输出 UTF-8。本 schema 的字符串字段全部是受限 ASCII
    （host / pin / key_id / 时间），所以这条在实际数据上退化成「原样输出」。

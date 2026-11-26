@@ -251,6 +251,7 @@ func runVector(args []string) int {
 	keyPath := flags.String("key", "", "P-256 私钥（PEM PKCS#8）")
 	keyID := flags.String("key-id", "", "向量里的 key_id")
 	outPath := flags.String("out", "", "输出 JSON 路径")
+	withSessionPin := flags.Bool("with-session-pin", false, "端点里带 session_pins（会话身份也在签名范围内）")
 	if err := flags.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -263,9 +264,13 @@ func runVector(args []string) int {
 		fmt.Fprintf(os.Stderr, "manifesttool: %v\n", err)
 		return exitUsage
 	}
-	unsigned := []byte(`{"schema":1,"version":20261201,` +
-		`"endpoints":[{"host":"signal.aisvr.asia","port":3000,` +
-		`"pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],` +
+	endpoint := `{"host":"signal.aisvr.asia","port":3000,` +
+		`"pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]`
+	if *withSessionPin {
+		endpoint += `,"session_pins":["1111111111111111111111111111111111111111111111111111111111111111"]`
+	}
+	endpoint += "}"
+	unsigned := []byte(`{"schema":1,"version":20261201,"endpoints":[` + endpoint + `],` +
 		`"valid_from":"2026-12-01T00:00:00Z","valid_until":"2027-03-01T00:00:00Z",` +
 		`"signing_key_id":"` + *keyID + `"}`)
 	signature, err := pinmanifest.Sign(key, unsigned)
