@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"net"
 	"sync"
 )
 
@@ -34,6 +35,15 @@ func NewNDJSONWithLimit(rwc io.ReadWriteCloser, maxBytes int) Conn {
 		maxBytes = DefaultMaxMessageBytes
 	}
 	return &ndjsonConn{rwc: rwc, reader: bufio.NewReaderSize(rwc, 4096), max: maxBytes}
+}
+
+// RemoteAddr 转交承载层的真实远端地址，供上层（限流）当键使用。
+// 内存 Conn（单测、net.Pipe 之外的自造 rwc）没有这个概念时返回 nil。
+func (c *ndjsonConn) RemoteAddr() net.Addr {
+	if ra, ok := c.rwc.(remoteAddrer); ok {
+		return ra.RemoteAddr()
+	}
+	return nil
 }
 
 func (c *ndjsonConn) ReadMessage() ([]byte, error) {

@@ -6,6 +6,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -156,10 +157,41 @@ func TestServerRateLimitsRepeatedLookupFailures(t *testing.T) {
 		t.Fatalf("第一次应为 PAIR_CODE_INVALID，实际 %q", body.Code)
 	}
 
-	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: "000002", RequesterAddr: "198.51.100.9"})
+	// 换一个 requester_addr 也不能解除限流：wire 上这个字段是客户端自填的，
+	// 只作审计（P0-1 的漏洞正是拿它做限流键）。
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: "000002", RequesterAddr: "203.0.113.77"})
 	body := harness.Decode[protocol.SignalingError](t, client.Recv())
 	if body.Code != string(protocol.ErrorRateLimited) {
 		t.Fatalf("第二次应为 RATE_LIMITED，实际 %q", body.Code)
+	}
+	if body.RetryAfterMs == 0 {
+		t.Fatal("RATE_LIMITED 必须带 retry_after_ms")
+	}
+}
+
+// TestServerRateLimitsEmptyRequesterAddr 盯的是 Android 客户端今天真实的发法：
+// Msg.kt:58 的 lookup() 默认 requesterAddr = ""。空串曾整段豁免限流（P0-1），
+// 现在必须与固定地址一样被计入，第 N+1 次收到 RATE_LIMITED。
+func TestServerRateLimitsEmptyRequesterAddr(t *testing.T) {
+	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
+		cfg.Options.MaxFailPerIP = 2
+		cfg.Options.FailWindow = time.Minute
+	})
+	client := harness.Dial(t, addr)
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{
+			Code: fmt.Sprintf("00000%d", attempt-1), RequesterAddr: "",
+		})
+		if body := harness.Decode[protocol.SignalingError](t, client.Recv()); body.Code != string(protocol.ErrorPairCodeInvalid) {
+			t.Fatalf("第 %d 次空 requester_addr 查询 = %q，期望 PAIR_CODE_INVALID", attempt, body.Code)
+		}
+	}
+
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: "000009", RequesterAddr: ""})
+	body := harness.Decode[protocol.SignalingError](t, client.Recv())
+	if body.Code != string(protocol.ErrorRateLimited) {
+		t.Fatalf("空 requester_addr 连续失败 2 次后 = %q，期望 RATE_LIMITED", body.Code)
 	}
 	if body.RetryAfterMs == 0 {
 		t.Fatal("RATE_LIMITED 必须带 retry_after_ms")

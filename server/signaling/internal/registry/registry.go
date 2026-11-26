@@ -63,8 +63,11 @@ type RegisterReply struct {
 
 // LookupRequest 配对码查询入参。
 type LookupRequest struct {
-	Code          PairCode
-	RequesterAddr string
+	Code PairCode
+	// RemoteAddr 是**服务器观测到的**连接来源地址（app 层从 conn.RemoteAddr() 取），
+	// 不是 wire 上的 lookup.requester_addr。后者是客户端自填字段，只作审计用途：
+	// 拿它做限流键等于让客户端自己决定要不要被限（P0-1）。
+	RemoteAddr string
 }
 
 // LookupReply 查询结果。
@@ -329,24 +332,24 @@ func (r *registry) Lookup(ctx context.Context, req LookupRequest) (LookupReply, 
 
 	// 第一道闸：单码节流（防"盯着一个码猜"）。放在 IP 限流之前——
 	// 单码锁定是更强的信号，retry_after 也更准（锁到该码过期）。
-	if allowed, retryAfter := r.codeGuard.allow(req.RequesterAddr, req.Code, now); !allowed {
+	if allowed, retryAfter := r.codeGuard.allow(req.RemoteAddr, req.Code, now); !allowed {
 		return LookupReply{}, rateLimitedError(
 			fmt.Sprintf("该配对码尝试次数过多（上限 %d 次）", r.opts.maxAttemptsPerCode()), retryAfter)
 	}
 	// 第二道闸：单 IP 失败率（既有语义，未改动）。
-	if allowed, retryAfter := r.limiter.allow(req.RequesterAddr, now); !allowed {
+	if allowed, retryAfter := r.limiter.allow(req.RemoteAddr, now); !allowed {
 		return LookupReply{}, rateLimitedError(
 			fmt.Sprintf("配对码尝试次数过多（%d 次 / %s）", r.opts.MaxFailPerIP, r.opts.FailWindow), retryAfter)
 	}
 
 	state, ok := r.deviceForCodeLocked(req.Code)
 	if !ok {
-		r.rejectCodeLocked(req.Code, req.RequesterAddr, now)
+		r.rejectCodeLocked(req.Code, req.RemoteAddr, now)
 		return LookupReply{}, newError(protocol.ErrorPairCodeInvalid, invalidPairCodeMessage)
 	}
 	if !now.Before(state.codeExpires) {
 		delete(r.codes, req.Code)
-		r.rejectCodeLocked(req.Code, req.RequesterAddr, now)
+		r.rejectCodeLocked(req.Code, req.RemoteAddr, now)
 		// 例外说明：PAIR_CODE_EXPIRED 是 protocol.toml 冻结的错误码，语义是
 		// "码存在但已过期，请重新注册"。它确实泄漏"该码曾注册过"，但
 		// ① 改动会让三端错误码表与既有 QA 用例同时失效（协议不兼容）；
@@ -359,7 +362,7 @@ func (r *registry) Lookup(ctx context.Context, req LookupRequest) (LookupReply, 
 	delete(r.codes, req.Code)
 	state.codeUsed = true
 	r.codeGuard.reset(req.Code)
-	r.limiter.success(req.RequesterAddr)
+	r.limiter.success(req.RemoteAddr)
 
 	return LookupReply{
 		Device:     state.device,

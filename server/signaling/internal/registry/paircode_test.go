@@ -91,7 +91,7 @@ func TestRelayTokenIsHex32(t *testing.T) {
 func TestPairCodeIsNotReusedAfterLookup(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
 	reply := registerDevice(t, reg, "dev-a")
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode}); err != nil {
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.101:9000"}); err != nil {
 		t.Fatalf("首次查询失败：%v", err)
 	}
 	// 再次注册同一设备应拿到不同的码（不会复用已消费的码）

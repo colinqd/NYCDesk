@@ -172,7 +172,7 @@ func TestRestartInvalidatesOldSessionAndLookupStillWorks(t *testing.T) {
 	reg1, _ := newTestRegistry(t, nil)
 	hostReply := registerDevice(t, reg1, "dev-host")
 
-	if _, err := reg1.Lookup(ctx, LookupRequest{Code: hostReply.PairCode}); err != nil {
+	if _, err := reg1.Lookup(ctx, LookupRequest{Code: hostReply.PairCode, RemoteAddr: "203.0.113.110:9000"}); err != nil {
 		t.Fatalf("重启前 lookup 应成功：%v", err)
 	}
 	if err := reg1.Connect(ctx, "sess-old", "dev-host", "10.0.0.2"); err != nil {
@@ -190,12 +190,12 @@ func TestRestartInvalidatesOldSessionAndLookupStillWorks(t *testing.T) {
 		t.Fatalf("重启后旧 session 应 DEVICE_OFFLINE，实际 %v", err)
 	}
 	// 旧配对码也必须失效。
-	if _, err := reg2.Lookup(ctx, LookupRequest{Code: hostReply.PairCode}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+	if _, err := reg2.Lookup(ctx, LookupRequest{Code: hostReply.PairCode, RemoteAddr: "203.0.113.111:9000"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("重启后旧配对码应 PAIR_CODE_INVALID，实际 %v", err)
 	}
 	// 重新注册 + lookup 必须可达（重启不是死路）。
 	freshReply := registerDevice(t, reg2, "dev-host")
-	lookup, err := reg2.Lookup(ctx, LookupRequest{Code: freshReply.PairCode})
+	lookup, err := reg2.Lookup(ctx, LookupRequest{Code: freshReply.PairCode, RemoteAddr: "203.0.113.112:9000"})
 	if err != nil {
 		t.Fatalf("重启后重新 lookup 应成功：%v", err)
 	}

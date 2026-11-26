@@ -64,8 +64,8 @@ func TestLookupPerCodeLimitAppliesToRepeatedSameValue(t *testing.T) {
 	// 每次都换来源地址，证明计数是**按码**而不是按 IP 累积的。
 	for attempt := 1; attempt <= 3; attempt++ {
 		_, err := reg.Lookup(ctx, LookupRequest{
-			Code:          guessed,
-			RequesterAddr: fmt.Sprintf("203.0.113.%d:5555", attempt+10),
+			Code:       guessed,
+			RemoteAddr: fmt.Sprintf("203.0.113.%d:5555", attempt+10),
 		})
 		if got := tupleOf(t, err).code; got != string(protocol.ErrorPairCodeInvalid) {
 			t.Fatalf("第 %d 次失败错误码 = %s，期望 PAIR_CODE_INVALID", attempt, got)
@@ -73,7 +73,7 @@ func TestLookupPerCodeLimitAppliesToRepeatedSameValue(t *testing.T) {
 	}
 
 	// 第 4 次（同一个码值）：必须被锁，且给出非零 retry_after。
-	_, err := reg.Lookup(ctx, LookupRequest{Code: guessed, RequesterAddr: "198.51.100.99:1"})
+	_, err := reg.Lookup(ctx, LookupRequest{Code: guessed, RemoteAddr: "198.51.100.99:1"})
 	limited := tupleOf(t, err)
 	if limited.code != string(protocol.ErrorRateLimited) {
 		t.Fatalf("同一码值达上限后错误码 = %s，期望 RATE_LIMITED", limited.code)
@@ -83,14 +83,14 @@ func TestLookupPerCodeLimitAppliesToRepeatedSameValue(t *testing.T) {
 	}
 
 	// 换一个码值：不受该码锁定影响（锁定范围极窄，不会误伤整个 space）。
-	_, err = reg.Lookup(ctx, LookupRequest{Code: "000001", RequesterAddr: "198.51.100.99:2"})
+	_, err = reg.Lookup(ctx, LookupRequest{Code: "000001", RemoteAddr: "198.51.100.99:2"})
 	if got := tupleOf(t, err).code; got != string(protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("不同码值应回 PAIR_CODE_INVALID，实际 %s", got)
 	}
 
 	// 合法设备的码不受影响：真实用户必须能连上。
 	reply := registerDevice(t, reg, "dev-innocent")
-	if _, lookupErr := reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RequesterAddr: "198.51.100.100:1"}); lookupErr != nil {
+	if _, lookupErr := reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RemoteAddr: "198.51.100.100:1"}); lookupErr != nil {
 		t.Fatalf("合法配对码被误伤：%v", lookupErr)
 	}
 }
@@ -112,17 +112,17 @@ func TestLookupExpiredCodeIsDestroyedAndLocked(t *testing.T) {
 	reply := registerDevice(t, reg, "dev-expired")
 	clock.Advance(2 * time.Minute) // 过期
 
-	_, err := reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RequesterAddr: "203.0.113.30:1"})
+	_, err := reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.30:1"})
 	if got := tupleOf(t, err).code; got != string(protocol.ErrorPairCodeExpired) {
 		t.Fatalf("过期的码应回 PAIR_CODE_EXPIRED，实际 %s", got)
 	}
 	// 码已被删除：第二次探测只能拿到统一文案的 PAIR_CODE_INVALID。
-	_, err = reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RequesterAddr: "203.0.113.30:2"})
+	_, err = reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.30:2"})
 	if got := tupleOf(t, err).code; got != string(protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("过期码第二次探测应回 PAIR_CODE_INVALID，实际 %s", got)
 	}
 	// 达到单码上限后转为限流（此时码已不存在，锁定的是这个值）。
-	_, err = reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RequesterAddr: "203.0.113.30:3"})
+	_, err = reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.30:3"})
 	if got := tupleOf(t, err).code; got != string(protocol.ErrorRateLimited) {
 		t.Fatalf("反复探测同一个已销毁的码值应被限流，实际 %s", got)
 	}
@@ -140,19 +140,19 @@ func TestLookupLockDoesNotLeakAcrossRequests(t *testing.T) {
 	const attacker = "203.0.113.11:6666"
 	const guessed = "000002"
 	for attempt := 0; attempt < 2; attempt++ {
-		_, _ = reg.Lookup(ctx, LookupRequest{Code: guessed, RequesterAddr: attacker})
+		_, _ = reg.Lookup(ctx, LookupRequest{Code: guessed, RemoteAddr: attacker})
 	}
 	// attacker 对同一个值已被锁：继续猜这个值必须 RATE_LIMITED。
-	if _, err := reg.Lookup(ctx, LookupRequest{Code: guessed, RequesterAddr: attacker}); tupleOf(t, err).code != string(protocol.ErrorRateLimited) {
+	if _, err := reg.Lookup(ctx, LookupRequest{Code: guessed, RemoteAddr: attacker}); tupleOf(t, err).code != string(protocol.ErrorRateLimited) {
 		t.Fatal("同一码值达上限后应持续被限流")
 	}
 	// 换一个码值：不受单码锁定影响（这就是"范围极窄"的证据）。
-	if _, err := reg.Lookup(ctx, LookupRequest{Code: "000003", RequesterAddr: attacker}); tupleOf(t, err).code != string(protocol.ErrorPairCodeInvalid) {
+	if _, err := reg.Lookup(ctx, LookupRequest{Code: "000003", RemoteAddr: attacker}); tupleOf(t, err).code != string(protocol.ErrorPairCodeInvalid) {
 		t.Fatal("不同码值不应被单码锁定影响")
 	}
 	// 另一个合法用户不受影响。
 	reply := registerDevice(t, reg, "dev-innocent-2")
-	lookup, err := reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RequesterAddr: "198.51.100.8:1"})
+	lookup, err := reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RemoteAddr: "198.51.100.8:1"})
 	if err != nil {
 		t.Fatalf("合法用户被误伤：%v", err)
 	}
@@ -167,15 +167,15 @@ func TestLookupUnusableCodeErrorsAreIndistinguishable(t *testing.T) {
 
 	// 场景 1：码根本不存在。
 	regUnknown, _ := newTestRegistry(t, nil)
-	_, unknownErr := regUnknown.Lookup(ctx, LookupRequest{Code: "000000", RequesterAddr: "203.0.113.12:1"})
+	_, unknownErr := regUnknown.Lookup(ctx, LookupRequest{Code: "000000", RemoteAddr: "203.0.113.12:1"})
 
 	// 场景 2：码已经被用过（一次性）。
 	regUsed, _ := newTestRegistry(t, nil)
 	usedReply := registerDevice(t, regUsed, "dev-used")
-	if _, err := regUsed.Lookup(ctx, LookupRequest{Code: usedReply.PairCode, RequesterAddr: "203.0.113.12:2"}); err != nil {
+	if _, err := regUsed.Lookup(ctx, LookupRequest{Code: usedReply.PairCode, RemoteAddr: "203.0.113.12:2"}); err != nil {
 		t.Fatalf("首次查询应成功：%v", err)
 	}
-	_, usedErr := regUsed.Lookup(ctx, LookupRequest{Code: usedReply.PairCode, RequesterAddr: "203.0.113.12:3"})
+	_, usedErr := regUsed.Lookup(ctx, LookupRequest{Code: usedReply.PairCode, RemoteAddr: "203.0.113.12:3"})
 
 	// 场景 3：码还在，但设备已被心跳清理（白盒构造：公开 API 会连码一起删掉）。
 	regOffline, _ := newTestRegistry(t, nil)
@@ -187,7 +187,7 @@ func TestLookupUnusableCodeErrorsAreIndistinguishable(t *testing.T) {
 	concrete.mu.Lock()
 	delete(concrete.devices, DeviceID("dev-offline"))
 	concrete.mu.Unlock()
-	_, offlineErr := regOffline.Lookup(ctx, LookupRequest{Code: offlineReply.PairCode, RequesterAddr: "203.0.113.12:4"})
+	_, offlineErr := regOffline.Lookup(ctx, LookupRequest{Code: offlineReply.PairCode, RemoteAddr: "203.0.113.12:4"})
 
 	unknown := tupleOf(t, unknownErr)
 	used := tupleOf(t, usedErr)
@@ -204,29 +204,55 @@ func TestLookupUnusableCodeErrorsAreIndistinguishable(t *testing.T) {
 	}
 }
 
-// TestLookupWithoutRequesterAddrIsNotThrottled 保证"无来源信息不计入"的既有纪律。
+// TestLookupWithEmptyRemoteAddrIsThrottled 是 P0-1 的回归断言（本条用例原来是反过来的）。
 //
-// 这条不是为了测试而测试：`test/qa` 的 100 goroutine 用例与冒烟脚本都用空地址，
-// 若节流器把空地址也算进去，并发一次性用例会有一半变成 RATE_LIMITED，
-// 那等于用一个安全特性破坏了既有验收。
-func TestLookupWithoutRequesterAddrIsNotThrottled(t *testing.T) {
+// 改判理由：来源地址在 wire 上是客户端自填字段（lookup.requester_addr），Android 客户端
+// 至今发空串，服务端从不覆盖。于是「空地址不计入」不是方便测试的旁路，而是对所有人
+// 开放的无限制通道：单连接 300 次错误查询一次都没被限。原用例把这条漏洞写成了纪律。
+//
+// 原注释担心的 100 goroutine 并发用例确实会因此被自己限流 —— 解法是给每个 goroutine
+// 一个**固定来源地址**（test/qa 已照此改），而不是让安全特性为测试让步。
+func TestLookupWithEmptyRemoteAddrIsThrottled(t *testing.T) {
 	reg, _ := newTestRegistry(t, func(o *Options) {
-		o.MaxAttemptsPerCode = 2
-		o.CodeLock = time.Hour
+		o.MaxFailPerIP = 3
+		o.FailWindow = time.Minute
 	})
 	ctx := context.Background()
-	reply := registerDevice(t, reg, "dev-noaddr")
 
-	// 用**错误**的码反复失败（空地址 ⇒ 两个节流器都不计）。
-	for attempt := 0; attempt < 30; attempt++ {
+	// 同一连接（空来源地址）连续失败 3 次：逐次都还是 PAIR_CODE_INVALID。
+	for attempt := 1; attempt <= 3; attempt++ {
 		_, err := reg.Lookup(ctx, LookupRequest{Code: "000000"})
 		if got := tupleOf(t, err).code; got != string(protocol.ErrorPairCodeInvalid) {
-			t.Fatalf("第 %d 次空地址查询错误码 = %s，期望 PAIR_CODE_INVALID", attempt+1, got)
+			t.Fatalf("第 %d 次空地址查询错误码 = %s，期望 PAIR_CODE_INVALID", attempt, got)
 		}
 	}
-	// 空地址连续失败 30 次之后，正确的码仍然可用。
-	if _, err := reg.Lookup(ctx, LookupRequest{Code: reply.PairCode}); err != nil {
-		t.Fatalf("空地址不应触发节流（会破坏既有并发/脚本用例）：%v", err)
+	// 第 4 次：必须 RATE_LIMITED，且带非零 retry_after。
+	_, err := reg.Lookup(ctx, LookupRequest{Code: "000000"})
+	limited := tupleOf(t, err)
+	if limited.code != string(protocol.ErrorRateLimited) {
+		t.Fatalf("空地址连续失败 3 次后错误码 = %s，期望 RATE_LIMITED", limited.code)
+	}
+	if limited.retry <= 0 {
+		t.Fatal("RATE_LIMITED 必须带非零 retry_after（协议 P1-11 语义）")
+	}
+}
+
+// TestIpLimiterIgnoresSourcePort 保证「换源端口不能换桶」。
+//
+// 同一台机器的每次 TCP 重连源端口都不同。若限流键带端口，攻击者只要每次失败后
+// 新建连接就能整段绕过按 IP 的限流 —— 那正是 P0-1 的另一半。
+func TestIpLimiterIgnoresSourcePort(t *testing.T) {
+	limiter := newIPLimiter(2, time.Minute)
+	base := time.Unix(1700000000, 0)
+	limiter.fail("198.51.100.7:1000", base)
+	limiter.fail("198.51.100.7:2000", base.Add(time.Second))
+
+	if allowed, _ := limiter.allow("198.51.100.7:3000", base.Add(2*time.Second)); allowed {
+		t.Fatal("换成新源端口后重新获得尝试次数：限流键里带了端口")
+	}
+	// 另一台主机不受影响。
+	if allowed, _ := limiter.allow("198.51.100.8:3000", base.Add(2*time.Second)); !allowed {
+		t.Fatal("另一台主机被误伤")
 	}
 }
 
@@ -259,8 +285,8 @@ func TestConcurrentLookupStillExactlyOneWinnerWithThrottle(t *testing.T) {
 			defer waitGroup.Done()
 			<-start
 			_, err := reg.Lookup(ctx, LookupRequest{
-				Code:          reply.PairCode,
-				RequesterAddr: fmt.Sprintf("198.51.100.%d:1000", worker+1),
+				Code:       reply.PairCode,
+				RemoteAddr: fmt.Sprintf("198.51.100.%d:1000", worker+1),
 			})
 			mu.Lock()
 			defer mu.Unlock()

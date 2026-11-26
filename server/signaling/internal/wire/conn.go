@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sync"
 )
 
@@ -35,6 +36,14 @@ type Conn interface {
 	// WriteMessage 写一条完整消息；内部保证不被并发写打散。
 	WriteMessage(payload []byte) error
 	Close() error
+}
+
+// remoteAddrer 是承载层可选实现的能力：交出真实远端地址。
+//
+// 不进 Conn 接口：单测与脚本用的内存 Conn 没有远端端点，硬塞进接口只会逼所有夹具
+// 返回一个假地址。上层拿不到时退化为共享桶（见 app.remoteSource）。
+type remoteAddrer interface {
+	RemoteAddr() net.Addr
 }
 
 // closer 是两个 Conn 实现（NDJSON / WebSocket）共用的「幂等关闭 + 关闭态查询」。

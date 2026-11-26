@@ -146,8 +146,12 @@ func codeOf(t *testing.T, err error) protocol.ErrorCode {
 }
 
 // lookupByCode 只把 ctx 与请求类型包起来，不做断言——断言必须留在用例里。
-func lookupByCode(reg registry.Registry, code registry.PairCode) (registry.LookupReply, error) {
-	return reg.Lookup(context.Background(), registry.LookupRequest{Code: code})
+//
+// remote 显式传入而不是留空：来源地址（RemoteAddr）是限流的键，空地址不再是
+// 「不计数」的旁路（P0-1）；需要几百次并发失败而不被限的用例，给每个 goroutine
+// 一个独立的来源地址。
+func lookupByCode(reg registry.Registry, remote string, code registry.PairCode) (registry.LookupReply, error) {
+	return reg.Lookup(context.Background(), registry.LookupRequest{Code: code, RemoteAddr: remote})
 }
 
 func register(t *testing.T, reg registry.Registry, id string) registry.RegisterReply {
@@ -187,13 +191,13 @@ func TestPairCodeFormatAndTTLBoundary(t *testing.T) {
 
 	// TTL 前 1ms：必须成功
 	advance(10*time.Minute - time.Millisecond)
-	lookup, err := lookupByCode(reg, reply.PairCode)
+	lookup, err := lookupByCode(reg, "203.0.113.10:1000", reply.PairCode)
 	if err != nil {
 		t.Fatalf("TTL-1ms 查询失败：%v", err)
 	}
 	requireLookupShape(t, lookup, "dev-ttl", 24801)
 	// 一次性：成功即销毁，第二次必须 PAIR_CODE_INVALID（不是 EXPIRED）
-	_, again := lookupByCode(reg, reply.PairCode)
+	_, again := lookupByCode(reg, "203.0.113.10:1001", reply.PairCode)
 	if again == nil {
 		t.Fatalf("同一配对码被用了两次：一次性语义失效")
 	}
@@ -208,7 +212,7 @@ func TestPairCodeExpiresExactlyAtTTL(t *testing.T) {
 	reply := register(t, reg, "dev-exp")
 
 	advance(time.Minute) // 恰好到期（实现用 now.Before(expires) 判定，到期瞬间即过期）
-	_, err := lookupByCode(reg, reply.PairCode)
+	_, err := lookupByCode(reg, "203.0.113.11:1000", reply.PairCode)
 	if err == nil {
 		t.Fatal("恰好到期的配对码仍然可用（TTL 边界错误）")
 	}
@@ -216,7 +220,7 @@ func TestPairCodeExpiresExactlyAtTTL(t *testing.T) {
 		t.Fatalf("到期错误码 = %s，期望 PAIR_CODE_EXPIRED", code)
 	}
 	// 过期后再查：码已被删除 → PAIR_CODE_INVALID（错误码语义在两次查询间会变，记录之）
-	_, err = lookupByCode(reg, reply.PairCode)
+	_, err = lookupByCode(reg, "203.0.113.11:1001", reply.PairCode)
 	if err == nil || codeOf(t, err) != protocol.ErrorPairCodeInvalid {
 		t.Fatalf("过期后第二次查询 = %v，期望 PAIR_CODE_INVALID", err)
 	}
@@ -225,8 +229,8 @@ func TestPairCodeExpiresExactlyAtTTL(t *testing.T) {
 func TestPairCodeInvalidInputs(t *testing.T) {
 	reg := newRegistry(t, registry.Options{})
 	cases := []string{"", "12345", "1234567", "abcdef", "12345a", " 123456"}
-	for _, code := range cases {
-		_, err := lookupByCode(reg, registry.PairCode(code))
+	for index, code := range cases {
+		_, err := lookupByCode(reg, fmt.Sprintf("203.0.113.%d:1000", 20+index), registry.PairCode(code))
 		if err == nil {
 			t.Fatalf("非法配对码 %q 被接受", code)
 		}
@@ -249,16 +253,18 @@ func TestConcurrentLookupSameCodeExactlyOneWinner(t *testing.T) {
 	var mu sync.Mutex
 	wins := 0
 	invalid := 0
+	limited := 0
 	other := []string{}
 
 	start := make(chan struct{})
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
-		go func() {
+		go func(worker int) {
 			defer wg.Done()
 			<-start
-			// RequesterAddr 留空：本用例只验证"一次性"语义，避免限流干扰
-			_, err := lookupByCode(reg, reply.PairCode)
+			// 每个 goroutine 一个独立的固定来源地址：本用例只验证"一次性"语义，
+			// 不能因为共享来源地址被限流而变成 RATE_LIMITED（空地址已不再豁免，见 P0-1）。
+			_, err := lookupByCode(reg, fmt.Sprintf("198.51.100.%d:2000", worker+1), reply.PairCode)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -266,10 +272,14 @@ func TestConcurrentLookupSameCodeExactlyOneWinner(t *testing.T) {
 				wins++
 			case errors.Is(err, protocol.ErrorPairCodeInvalid):
 				invalid++
+			case errors.Is(err, protocol.ErrorRateLimited):
+				// 100 个并发全怼同一个码：单码节流在 5 次失败后落锁（P1-1），
+				// 余下的请求必须是 RATE_LIMITED。这是安全行为，不是回归。
+				limited++
 			default:
 				other = append(other, err.Error())
 			}
-		}()
+		}(i)
 	}
 	close(start)
 	wg.Wait()
@@ -277,8 +287,12 @@ func TestConcurrentLookupSameCodeExactlyOneWinner(t *testing.T) {
 	if wins != 1 {
 		t.Fatalf("并发查询同一配对码成功 %d 次，期望恰好 1 次（一次性被破坏）", wins)
 	}
-	if invalid != workers-1 {
-		t.Fatalf("失败次数 %d，期望 %d；其它错误 %v", invalid, workers-1, other)
+	if invalid+limited != workers-1 {
+		t.Fatalf("失败次数 %d（INVALID %d + RATE_LIMITED %d），期望 %d；其它错误 %v",
+			invalid+limited, invalid, limited, workers-1, other)
+	}
+	if limited == 0 {
+		t.Fatal("同一码 100 次并发失败里一次限流都没有：单码节流没生效")
 	}
 }
 
@@ -354,11 +368,11 @@ func TestReRegisterReplacesCandidatesKeepsSession(t *testing.T) {
 		t.Fatalf("重复注册沿用了旧配对码 %q", first.PairCode)
 	}
 	// 旧码必须立即失效
-	if _, err := reg.Lookup(ctx, registry.LookupRequest{Code: first.PairCode}); err == nil {
+	if _, err := reg.Lookup(ctx, registry.LookupRequest{Code: first.PairCode, RemoteAddr: "203.0.113.41:1000"}); err == nil {
 		t.Fatal("重复注册后旧配对码仍可用（两条入场券）")
 	}
 	// 新码必须带新候选
-	lookup, err := reg.Lookup(ctx, registry.LookupRequest{Code: second.PairCode})
+	lookup, err := reg.Lookup(ctx, registry.LookupRequest{Code: second.PairCode, RemoteAddr: "203.0.113.41:1001"})
 	if err != nil {
 		t.Fatalf("新码查询：%v", err)
 	}
@@ -383,13 +397,13 @@ func TestRateLimitWindow(t *testing.T) {
 
 	// 前 3 次是 PAIR_CODE_INVALID（计入失败）
 	for i := 0; i < 3; i++ {
-		_, err := reg.Lookup(ctx, registry.LookupRequest{Code: "000000", RequesterAddr: addr})
+		_, err := reg.Lookup(ctx, registry.LookupRequest{Code: "000000", RemoteAddr: addr})
 		if err == nil || codeOf(t, err) != protocol.ErrorPairCodeInvalid {
 			t.Fatalf("第 %d 次失败错误码 = %v，期望 PAIR_CODE_INVALID", i+1, err)
 		}
 	}
 	// 第 4 次必须 RATE_LIMITED，并给出 retry_after
-	_, err := reg.Lookup(ctx, registry.LookupRequest{Code: "000000", RequesterAddr: addr})
+	_, err := reg.Lookup(ctx, registry.LookupRequest{Code: "000000", RemoteAddr: addr})
 	if err == nil {
 		t.Fatal("超过失败上限后仍未限流")
 	}
@@ -401,13 +415,13 @@ func TestRateLimitWindow(t *testing.T) {
 		t.Fatalf("retry_after = %v，期望 (0, 1s]", regErr)
 	}
 	// 另一个来源地址不受影响
-	if _, err := reg.Lookup(ctx, registry.LookupRequest{Code: "000000", RequesterAddr: "198.51.100.9:1"}); err == nil ||
+	if _, err := reg.Lookup(ctx, registry.LookupRequest{Code: "000000", RemoteAddr: "198.51.100.9:1"}); err == nil ||
 		codeOf(t, err) != protocol.ErrorPairCodeInvalid {
 		t.Fatalf("其它 IP 被误伤：%v", err)
 	}
 	// 窗口过期后恢复
 	advance(time.Second)
-	if _, err := reg.Lookup(ctx, registry.LookupRequest{Code: "000000", RequesterAddr: addr}); err == nil ||
+	if _, err := reg.Lookup(ctx, registry.LookupRequest{Code: "000000", RemoteAddr: addr}); err == nil ||
 		codeOf(t, err) != protocol.ErrorPairCodeInvalid {
 		t.Fatalf("窗口过期后仍被限流：%v", err)
 	}
@@ -415,10 +429,10 @@ func TestRateLimitWindow(t *testing.T) {
 	reply := register(t, reg, "dev-rl")
 	advance(time.Second)
 	for i := 0; i < 3; i++ {
-		_, _ = reg.Lookup(ctx, registry.LookupRequest{Code: "111111", RequesterAddr: addr})
+		_, _ = reg.Lookup(ctx, registry.LookupRequest{Code: "111111", RemoteAddr: addr})
 	}
 	advance(time.Second)
-	if _, err := reg.Lookup(ctx, registry.LookupRequest{Code: reply.PairCode, RequesterAddr: addr}); err != nil {
+	if _, err := reg.Lookup(ctx, registry.LookupRequest{Code: reply.PairCode, RemoteAddr: addr}); err != nil {
 		t.Fatalf("窗口过期 + 正确码查询失败：%v", err)
 	}
 }
@@ -454,7 +468,7 @@ func TestSweepBoundaryAndAftermath(t *testing.T) {
 		t.Fatalf("清理后心跳 = %v，期望 DEVICE_OFFLINE", err)
 	}
 	// 配对码一并删除
-	if _, err := reg.Lookup(ctx, registry.LookupRequest{Code: reply.PairCode}); err == nil ||
+	if _, err := reg.Lookup(ctx, registry.LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.42:1000"}); err == nil ||
 		codeOf(t, err) != protocol.ErrorPairCodeInvalid {
 		t.Fatalf("清理后配对码查询 = %v，期望 PAIR_CODE_INVALID", err)
 	}
