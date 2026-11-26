@@ -1,17 +1,32 @@
-# native/linux_media —— Linux 平台媒体层（socket / evdev 键映射 / X11·VAAPI·XTest 探测骨架）
+# native/linux_media —— Linux 平台媒体层，按**外部依赖**分两级构建（W3.1）
+#
+#   第 1 级 transport：POSIX socket 填表（socket_linux.cpp + common 的 net_socket.cpp）
+#                      + evdev 键映射（keymap_evdev.cpp + common 的 keymap.cpp）。
+#                      只要 libc/pthread，任何 Linux 容器（含没装 X11 头的最小镜像）都能编能测。
+#   第 2 级 capture  ：X11 / VA-API / XTest 那一侧的入口 —— platform_caps 能力探测
+#                      + 工具链闸门（证明 libX11/libXext/libXtst/libva 的头部与库真的可用）。
+#
+# 为什么必须分级：此前 README 用一句 BLOCKED 盖住了整个目录，于是一个**已经能跑通**的
+# socket 套件也被挡在 CI 门外，Linux 传输层只能靠人临时开 WSL 验一次。两级的差别只有
+# 外部依赖，所以开关也按依赖切：缺 X11 头的机器照样该守住 transport 级。
 #
 # 为什么是独立工程（与 native/win_media 同理）：
 #   native/ 顶层工程是「平台无关 + MinGW 单测」口径；这里必须是 Linux 上的 GCC/Clang，
 #   两者的告警档位和系统头完全不同（例如 winsock2.h 与 sys/socket.h 互斥）。
-#   混在一个工程里会让任意一方改编译选项时打到另一方。
 #
-# 默认 OFF，且只允许在 Linux 上打开：Windows/macOS 上 `-DNYCDESK_LINUX_MEDIA=ON`
-#   必须显式报错，而不是悄悄构建出一份不可用的产物。
+# 开关默认值的取舍：
+#   * NYCDESK_LINUX_MEDIA 默认 OFF —— 顶层 native/ 构建是 MinGW 口径，平台层从不进那条
+#     构建；在 Windows 机上打开只会 FATAL。要保持「一条命令建 common」的现状，默认必须 OFF。
+#   * NYCDESK_LINUX_CAPTURE 默认 OFF —— capture 级在真实实现落地（W3.8）前只有探测骨架，
+#     而它要求 libva-dev 等开发包；默认关掉，`LIBVA 缺失` 就不会打断只想验 transport 的机器。
+#     CI 用容器显式打开（依赖由镜像保证），核心 Linux 桌面开发机也同样显式打开。
 #
-# 用法（Linux，或 WSL2）：
-#   cmake -S native/linux_media -B /tmp/nycdesk_linux -G Ninja -DNYCDESK_LINUX_MEDIA=ON
-#   cmake --build /tmp/nycdesk_linux
-#   ctest --test-dir /tmp/nycdesk_linux --output-on-failure
+# 用法（Linux，或 WSL2/Docker）：
+#   cmake -S native/linux_media -B build/linux_media -G Ninja \
+#         -DNYCDESK_LINUX_MEDIA=ON [-DNYCDESK_LINUX_CAPTURE=ON]
+#   cmake --build build/linux_media
+#   ctest --test-dir build/linux_media --output-on-failure
+# 容器内一条命令见 README「容器」一节（container/run-ci.sh）。
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -21,6 +36,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 
 option(NYCDESK_LINUX_MEDIA "构建 Linux 平台媒体层（仅 Linux + GCC/Clang）" OFF)
+option(NYCDESK_LINUX_CAPTURE "额外构建 X11/VA-API/XTest 级（需要 X11 与 libva 开发包）" OFF)
+
 if(NOT NYCDESK_LINUX_MEDIA)
   message(STATUS "NYCDESK_LINUX_MEDIA=OFF → 跳过 native/linux_media（默认不构建）")
   return()
@@ -52,37 +69,32 @@ set(NYCDESK_COMMON_INCLUDE "${NYCDESK_COMMON_DIR}/include")
 # 零告警是硬要求：-Werror 不能关，否则平台层的告警会随构建日志一起被忽略。
 set(NYCDESK_LINUX_FLAGS -Wall -Wextra -Wpedantic -Werror)
 
+enable_testing()
+
 # ---------------------------------------------------------------------------
-# 平台库
+# 第 1 级：transport（无外部依赖）
 # ---------------------------------------------------------------------------
 # keymap.cpp 来自 native/common：本文件的合法性校验必须复用
 # input::ValidateScanCode（唯一权威），不能在这里复制一份位运算。
-add_library(nycdesk_linux_media STATIC
+add_library(nycdesk_linux_transport STATIC
   socket_linux.cpp
   # 传输契约的唯一实现（与 Winsock 侧共用一份）：socket_linux.cpp 只是 net_platform.hpp 的表。
   ${NYCDESK_COMMON_DIR}/src/transport/net_socket.cpp
   keymap_evdev.cpp
-  platform_caps_linux.cpp
   ${NYCDESK_COMMON_DIR}/src/input/keymap.cpp
 )
-target_include_directories(nycdesk_linux_media
+target_include_directories(nycdesk_linux_transport
   PUBLIC ${NYCDESK_COMMON_INCLUDE}
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 )
-target_compile_options(nycdesk_linux_media PRIVATE ${NYCDESK_LINUX_FLAGS})
+target_compile_options(nycdesk_linux_transport PRIVATE ${NYCDESK_LINUX_FLAGS})
 
-# ---------------------------------------------------------------------------
-# 单测（复用 tests/native 的自研框架与 main）
-# ---------------------------------------------------------------------------
 # 期望值来自 Linux input-event-codes.h 与 net.hpp 契约；用例只依赖 127.0.0.1，
-# 不需要 X server / VA-API 设备，所以在 WSL2 里可以完整跑。
-enable_testing()
-
+# 不需要 X server / VA-API 设备，所以在最小容器里也能完整跑。
 add_executable(linux_media_tests
   ${NYCDESK_TEST_DIR}/run_tests.cpp
   tests/keymap_evdev_test.cpp
   tests/socket_linux_test.cpp
-  tests/platform_caps_test.cpp
 )
 target_include_directories(linux_media_tests
   PRIVATE
@@ -91,11 +103,67 @@ target_include_directories(linux_media_tests
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 target_compile_options(linux_media_tests PRIVATE ${NYCDESK_LINUX_FLAGS})
-target_link_libraries(linux_media_tests PRIVATE nycdesk_linux_media)
+target_link_libraries(linux_media_tests PRIVATE nycdesk_linux_transport)
 
 add_test(NAME keymap_evdev COMMAND linux_media_tests --filter=keymap_evdev)
 add_test(NAME socket_linux COMMAND linux_media_tests --filter=socket_linux)
-add_test(NAME platform_caps COMMAND linux_media_tests --filter=platform_caps)
-add_test(NAME linux_media_all_suites COMMAND linux_media_tests)
+add_test(NAME linux_media_transport_all_suites COMMAND linux_media_tests)
+
+# ---------------------------------------------------------------------------
+# 第 2 级：capture（X11 + libva，仅 NYCDESK_LINUX_CAPTURE=ON）
+# ---------------------------------------------------------------------------
+# 关掉这一级时 transport 级仍完整可编可测 —— 这正是「拆开 BLOCKED」要的效果：
+# 「X11 头缺失」不再是「Linux 传输层不可验证」的同义词。
+if(NYCDESK_LINUX_CAPTURE)
+  # Xext 给 XShm，Xtst 给 XTest：两个都是 P2 捕获/注入的必备扩展，缺一个就 FATAL，
+  # 不降级成「编个探测骨架但永远 NotSupported」——那正是旧 BLOCKED 状态的问题。
+  # 刻意不用 COMPONENTS：FindX11 在 3.22 里对组件不填 *_FOUND 变量，
+  # 而 X11_Xext_LIB / X11_Xtst_LIB / X11_XShm_INCLUDE_PATH 是稳的，直接查它们。
+  find_package(X11 REQUIRED)
+  if(NOT X11_Xext_LIB OR NOT X11_Xtst_LIB OR NOT X11_XShm_INCLUDE_PATH)
+    message(FATAL_ERROR
+      "capture 级缺 X11 扩展开发包：XShm 在 libxext-dev，XTest 在 libxtst-dev。"
+      "只验 transport 级请把 -DNYCDESK_LINUX_CAPTURE 置 OFF。")
+  endif()
+
+  # CMake 没有 FindVA 模块，libva 只发 pkg-config。libva>=1.0 是 VA-API 的稳定 ABI 基线。
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(NYCDESK_LIBVA REQUIRED IMPORTED_TARGET libva>=1.0)
+
+  add_library(nycdesk_linux_capture STATIC
+    platform_caps_linux.cpp
+    capture_toolchain_linux.cpp
+  )
+  target_include_directories(nycdesk_linux_capture
+    PUBLIC ${NYCDESK_COMMON_INCLUDE}
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+  )
+  target_link_libraries(nycdesk_linux_capture
+    PRIVATE X11::X11 X11::Xext X11::Xtst PkgConfig::NYCDESK_LIBVA
+  )
+  target_compile_options(nycdesk_linux_capture PRIVATE ${NYCDESK_LINUX_FLAGS})
+
+  add_executable(linux_media_capture_tests
+    ${NYCDESK_TEST_DIR}/run_tests.cpp
+    tests/platform_caps_test.cpp
+    tests/capture_toolchain_test.cpp
+  )
+  target_include_directories(linux_media_capture_tests
+    PRIVATE
+      ${NYCDESK_TEST_DIR}
+      ${NYCDESK_COMMON_INCLUDE}
+      ${CMAKE_CURRENT_SOURCE_DIR}
+  )
+  target_compile_options(linux_media_capture_tests PRIVATE ${NYCDESK_LINUX_FLAGS})
+  target_link_libraries(linux_media_capture_tests PRIVATE nycdesk_linux_capture)
+
+  add_test(NAME platform_caps COMMAND linux_media_capture_tests --filter=platform_caps)
+  add_test(NAME capture_toolchain COMMAND linux_media_capture_tests --filter=capture_toolchain)
+  add_test(NAME linux_media_capture_all_suites COMMAND linux_media_capture_tests)
+
+  message(STATUS "linux_media/capture: X11 ${X11_INCLUDE_DIR} / libva ${NYCDESK_LIBVA_VERSION}")
+else()
+  message(STATUS "NYCDESK_LINUX_CAPTURE=OFF → 只构建 transport 级（X11/VAAPI/XTest 级不参与）")
+endif()
 
 message(STATUS "linux_media: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} / ${CMAKE_BUILD_TYPE}")

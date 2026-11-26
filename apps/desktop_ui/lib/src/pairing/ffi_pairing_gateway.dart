@@ -156,7 +156,7 @@ class FfiPairingGateway implements PairingGateway {
         // 传输方式由真正拨号的那一层写进来，不是在这里猜。
         transport: _transport,
         plaintextReason: _plaintextReasonText,
-        pinSourceLabel: _transport == SessionTransport.tls ? request.pinSourceLabel : null,
+        pinSourceLabel: _transport == SessionTransport.tls ? request.sessionPinSourceLabel : null,
         pinUsed: _pinUsed,
         nativeBacked: true,
         textureId: registered ? engineId : (hasTexture ? token : null),
@@ -180,8 +180,9 @@ class FfiPairingGateway implements PairingGateway {
     if (!native.supportsSessionTls) {
       return '本机 nycdesk_ffi.dll 没有会话通道 TLS 导出（早于 v1.9）';
     }
-    if (request.pins.isEmpty) {
-      return '端点配置里没有可用 pin，无法校验服务端身份';
+    if (request.sessionPins.isEmpty) {
+      // 不拿信令的 pins 顶替：那是另一张证书，用它会连"校验了身份"都是假的。
+      return '会话身份未配置（endpoint 的 session_pins 为空）';
     }
     return null;
   }
@@ -190,7 +191,7 @@ class FfiPairingGateway implements PairingGateway {
   /// 其余错误直接失败——把"换了证书但配置里还有旧 pin"这种正常轮换当成硬故障会误伤。
   Future<_StartOutcome> _startTls(PairingRequest request, int attempt) async {
     String? lastWire;
-    for (final String pin in request.pins) {
+    for (final String pin in request.sessionPins) {
       final int rc = persistentSession
           ? native.connectPersistentTls(
               host: request.host,

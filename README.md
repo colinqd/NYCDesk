@@ -41,7 +41,7 @@ apps/
 native/
   common/            ★ C++17 平台无关核心（Stage B 起落地）
   win_media/         仅 OS API：WGC/DXGI/NVENC/SendInput（已实现，MSVC + Windows SDK 可用）
-  linux_media/       仅 OS API：X11/XShm/XComposite/VAAPI/XTest（P1 只补 socket，捕获/注入延 P2）
+  linux_media/       仅 OS API：X11/XShm/XComposite/VAAPI/XTest（socket 级已进 Linux CI；捕获/注入延 P2）
 server/
   signaling/         Go 核心包 + 薄壳 main（internal/protocol 为生成物）
 protocol/            schema(TOML) + profiles + codegen + gen/manifest.json
@@ -87,7 +87,7 @@ MinGW 构建出来的可执行文件**不依赖外部 libstdc++ / libgcc / libwi
 | Flutter 3.29.3 / Dart 3.7.2 | ✅ 已安装于 `D:\flutter` 并加入用户 PATH；`flutter analyze`/`test`/Windows Debug 构建通过（S0） |
 | Android SDK + 真机（Redmi K40） | ✅ SDK/NDK/cmdline-tools 可用、许可证已接受（S0）；**无 APK**，Android 工程属 P2-C |
 | 第二台 Windows 端（`192.168.110.92`，Win10 1809） | ✅ 可用（LAN 回声、信令 TLS1.3、捕获探针均 PASS） |
-| Linux + X11 头文件 | ❌ 无 → `native/linux_media` 捕获/注入推迟 P2 |
+| Linux + X11 头文件 | ⚠️ 本机无、容器内有（W3.1）→ `native/linux_media` 的 socket 级已持续构建 + 测试；捕获/注入实现推 P2 |
 
 阶段：**P1 收口** —— E1–E8 已验（ctest 25/25、runall 5/5、真实 SendInput 已取证）；**E9 材料就绪、待外部评审签字**，因此 G1 不整体签收。
 P2 前置 P2-0.1（TLS 总超时/诊断）与 P2-0.2（门禁编码）已收口；Flutter 为 S0 工具链 + P2-A 静态页（连接/配对、会话壳），FFI/纹理/输入与 Android APK 仍属 P2。

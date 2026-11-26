@@ -35,6 +35,12 @@ type Endpoint struct {
 	Port int
 	// Pins 归一化后的小写 64 位 hex，已去重。用户层允许为空 = 继承配置层的 pins。
 	Pins []string
+	// SessionPins 会话通道（P2P 媒体/键鼠）对端证书的 SPKI pin，与 Pins 是两张不同的证书。
+	//
+	// Go 工具链不开会话通道，这里只做**解析与校验**，让同一份配置在三端得到同一组判定；
+	// 消费方是桌面端与 Android（见 docs/endpoint-config.md §4.5）。两者互不回退：
+	// SessionPins 为空就是"会话身份未配置"，绝不拿 Pins 顶替。
+	SessionPins []string
 }
 
 // Addr 返回 host:port（IPv6 由 net.JoinHostPort 加方括号；本格式当前只接受 IPv4/主机名）。
@@ -79,9 +85,10 @@ type rawDoc struct {
 }
 
 type rawEndpoint struct {
-	Host *string  `json:"host"`
-	Port *int     `json:"port"`
-	Pins []string `json:"pins"`
+	Host        *string  `json:"host"`
+	Port        *int     `json:"port"`
+	Pins        []string `json:"pins"`
+	SessionPins []string `json:"session_pins"`
 }
 
 // Parse 解析并校验一份配置文档（不含时间窗口判定，窗口用 CheckWindow）。
@@ -150,14 +157,23 @@ func parseEndpointObject(data []byte, requirePins bool) (Endpoint, error) {
 	if raw.Port == nil {
 		return Endpoint{}, fmt.Errorf("缺少 port 字段")
 	}
-	pins, err := normalisePins(raw.Pins)
+	pins, err := normalisePins(raw.Pins, "pins")
 	if err != nil {
 		return Endpoint{}, err
 	}
 	if requirePins && len(pins) == 0 {
 		return Endpoint{}, fmt.Errorf("endpoint 至少要有一条 pin（没有身份固定就不该连）")
 	}
-	return validateEndpoint(Endpoint{Host: *raw.Host, Port: *raw.Port, Pins: pins})
+	sessionPins, err := normalisePins(raw.SessionPins, "session_pins")
+	if err != nil {
+		return Endpoint{}, err
+	}
+	return validateEndpoint(Endpoint{
+		Host:        *raw.Host,
+		Port:        *raw.Port,
+		Pins:        pins,
+		SessionPins: sessionPins,
+	})
 }
 
 // validateEndpoint 校验 host/port，pins 允许为空（用户层 = 继承配置层）。
@@ -171,23 +187,26 @@ func validateEndpoint(endpoint Endpoint) (Endpoint, error) {
 	if len(endpoint.Pins) > MaxPins {
 		return Endpoint{}, fmt.Errorf("endpoint pin 最多 %d 条，实际 %d 条", MaxPins, len(endpoint.Pins))
 	}
+	if len(endpoint.SessionPins) > MaxPins {
+		return Endpoint{}, fmt.Errorf("endpoint session_pin 最多 %d 条，实际 %d 条", MaxPins, len(endpoint.SessionPins))
+	}
 	return endpoint, nil
 }
 
 // normalisePins 校验每条 pin 并归一化成小写 hex，按原顺序去重。
 //
 // 为什么去重后再判上限：同一份身份写两遍不改变信任集，不该因此触发「4 条上限」。
-func normalisePins(pins []string) ([]string, error) {
+func normalisePins(pins []string, field string) ([]string, error) {
 	if len(pins) > MaxPins {
 		// 先按原始条数粗判，避免「5 条里有 2 条重复」被当成 3 条放行（那会让 4 条上限形同虚设）。
-		return nil, fmt.Errorf("endpoint pin 最多 %d 条，实际 %d 条", MaxPins, len(pins))
+		return nil, fmt.Errorf("endpoint %s 最多 %d 条，实际 %d 条", field, MaxPins, len(pins))
 	}
 	normalised := make([]string, 0, len(pins))
 	seen := make(map[string]struct{}, len(pins))
 	for index, raw := range pins {
 		fingerprint, err := secure.ParseFingerprint(raw)
 		if err != nil {
-			return nil, fmt.Errorf("endpoint 第 %d 条 pin 非法：%w", index+1, err)
+			return nil, fmt.Errorf("endpoint 第 %d 条 %s 非法：%w", index+1, field, err)
 		}
 		hex := secure.FingerprintHex(fingerprint)
 		if _, dup := seen[hex]; dup {
@@ -275,7 +294,7 @@ func (c *Config) CheckWindow(now time.Time) error {
 // BundledJSON 随包的内置默认端点。三端逐字段相同（docs/endpoint-config.md §4.4）。
 //
 // pin 是现役 devcert 叶子证书的 SPKI；生产 PKI 签发后由运维下发的 endpoint.json 覆盖这一层。
-const BundledJSON = `{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}`
+const BundledJSON = `{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,"pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"],"session_pins":["7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"]}],"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z","signing_key_id":null,"signature":null}`
 
 // Bundled 解析内置默认配置。
 func Bundled() (*Config, error) {
@@ -326,7 +345,9 @@ type Target struct {
 	Source Source
 	// PinSource pins 来自哪一层（用户层省略 pins 时可能与 Source 不同）。
 	PinSource Source
-	Version   int64
+	// SessionPinSource session_pins 来自哪一层；两者互不回退，空会话身份不会被 pins 顶替。
+	SessionPinSource Source
+	Version          int64
 }
 
 // ResolveAt 按「内置默认 < 配置文件 < 用户填写 < 命令行地址」取值。
@@ -344,15 +365,21 @@ func ResolveAt(now time.Time, opts Options) (Target, error) {
 			return Target{}, fmt.Errorf("用户填写的端点非法：%w", validateErr)
 		}
 		target := Target{
-			Endpoint:  validated,
-			Source:    SourceUser,
-			PinSource: SourceUser,
-			Version:   base.Version,
+			Endpoint:         validated,
+			Source:           SourceUser,
+			PinSource:        SourceUser,
+			SessionPinSource: SourceUser,
+			Version:          base.Version,
 		}
 		if len(validated.Pins) == 0 {
 			// 用户层只覆盖地址：身份仍由运维下发的 pins 决定（见 docs/endpoint-config.md §4.2）。
 			target.Endpoint.Pins = base.Endpoint.Pins
-			target.PinSource = base.Source
+			target.PinSource = base.PinSource
+		}
+		if len(validated.SessionPins) == 0 {
+			// 会话身份同理继承**同名字段**，绝不拿信令的 pins 顶替。
+			target.Endpoint.SessionPins = base.Endpoint.SessionPins
+			target.SessionPinSource = base.SessionPinSource
 		}
 		base = target
 	}
@@ -378,7 +405,8 @@ func resolveConfigLayer(now time.Time, filePath string) (Target, error) {
 		if err := cfg.CheckWindow(now); err != nil {
 			return Target{}, fmt.Errorf("端点配置 %s：%w", filePath, err)
 		}
-		return Target{Endpoint: cfg.Endpoints[0], Source: SourceFile, PinSource: SourceFile, Version: cfg.Version}, nil
+		return Target{Endpoint: cfg.Endpoints[0], Source: SourceFile, PinSource: SourceFile,
+			SessionPinSource: SourceFile, Version: cfg.Version}, nil
 	}
 	cfg, err := Bundled()
 	if err != nil {
@@ -387,7 +415,8 @@ func resolveConfigLayer(now time.Time, filePath string) (Target, error) {
 	if err := cfg.CheckWindow(now); err != nil {
 		return Target{}, fmt.Errorf("内置默认端点配置不可用（没有下发 endpoint.json）：%w", err)
 	}
-	return Target{Endpoint: cfg.Endpoints[0], Source: SourceBundled, PinSource: SourceBundled, Version: cfg.Version}, nil
+	return Target{Endpoint: cfg.Endpoints[0], Source: SourceBundled, PinSource: SourceBundled,
+		SessionPinSource: SourceBundled, Version: cfg.Version}, nil
 }
 
 // splitHostPort 解析 host:port（端口必须显式给，不给就报错而不是猜一个端口）。

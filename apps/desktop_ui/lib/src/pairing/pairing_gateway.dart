@@ -105,21 +105,21 @@ class PairingRequest {
     required this.host,
     required this.port,
     required this.code,
-    this.pins = const <String>[],
-    this.pinSourceLabel,
+    this.sessionPins = const <String>[],
+    this.sessionPinSourceLabel,
   });
 
   final String host;
   final int port;
   final String code;
 
-  /// 端点配置解析出的对端证书 SPKI pin（1..kMaxPins 条，轮换期可能多条）。
+  /// 端点配置 `session_pins` 解析出的**会话通道**对端证书 SPKI pin（1..kMaxPins 条）。
   ///
-  /// 空 = 没有可用身份。会话通道 TLS 不接受空 pin，网关会走**显式告警的明文**路径，
-  /// 而不是自己编一个 pin 或放弃校验。
-  final List<String> pins;
+  /// 空 = 会话身份未配置。它与信令的 `pins` 是两张不同的证书，**不互相回退**：
+  /// 空就只能走明文，而且这个事实必须出现在日志与界面上。
+  final List<String> sessionPins;
 
-  final String? pinSourceLabel;
+  final String? sessionPinSourceLabel;
 }
 
 /// 配对结果。失败时只带 wire 错误码，文案由 UI 层映射。

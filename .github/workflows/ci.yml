@@ -3,6 +3,7 @@ name: CI
 # P2-B1：跨平台持续验证。
 #   门禁：协议无漂移 + 五道门禁 + 门禁自测 + 编码稳定性
 #   Linux：GCC / Clang 构建 native/common 并跑 CTest
+#   Linux linux_media：transport 级（无 X11 依赖）与 capture 级（容器 + Xvfb）各一个 job
 #   Windows：MinGW 构建 common + CTest；MSVC 构建 win_media（/W4 /WX）
 #   Go：信令服务器单测
 #   Flutter：analyze / test / Windows Debug 构建
@@ -81,6 +82,76 @@ jobs:
             native/build.log
             native/ctest.log
             build/ci/common-${{ matrix.compiler }}-debug/ctest-junit.xml
+
+  # W3.1：linux_media 拆成两级后，两级各有一个 job —— 分开跑是因为它们的失败含义不同。
+  #   transport job 故意**不装** X11/libva：依赖装多了，就分不清「socket 级本来就能编」
+  #   和「镜像顺手带进来的头把它撑住了」。这个 job 绿 = transport 级真的零外部依赖。
+  #   capture job 走 container/Dockerfile：镜像即依赖清单，本地与 CI 用同一条入口脚本。
+  native-linux-media-transport:
+    name: Linux linux_media（transport 级，无 X11 依赖）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native/linux_media
+    steps:
+      - uses: actions/checkout@v4
+      - name: 只装最小依赖
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake build-essential
+      - name: 配置（NYCDESK_LINUX_CAPTURE=OFF）
+        shell: bash
+        run: |
+          cmake -S . -B /tmp/nycdesk-linux-media-transport -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DNYCDESK_LINUX_MEDIA=ON \
+            -DNYCDESK_LINUX_CAPTURE=OFF 2>&1 | tee configure.log
+      - name: 构建
+        shell: bash
+        run: cmake --build /tmp/nycdesk-linux-media-transport 2>&1 | tee build.log
+      - name: CTest（-V：用例名必须出现在输出里）
+        shell: bash
+        run: |
+          ctest --test-dir /tmp/nycdesk-linux-media-transport --output-on-failure -V 2>&1 | tee ctest.log
+      - name: 断言 capture 级真的没被编进来
+        shell: bash
+        run: |
+          ctest --test-dir /tmp/nycdesk-linux-media-transport -N > /tmp/tests.txt
+          cat /tmp/tests.txt
+          grep -q socket_linux /tmp/tests.txt
+          grep -q keymap_evdev /tmp/tests.txt
+          ! grep -q platform_caps /tmp/tests.txt
+          test ! -e /tmp/nycdesk-linux-media-transport/linux_media_capture_tests
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-media-transport
+          path: |
+            native/linux_media/configure.log
+            native/linux_media/build.log
+            native/linux_media/ctest.log
+
+  native-linux-media-capture:
+    name: Linux linux_media（容器：capture 级 + Xvfb）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 构建镜像（依赖清单唯一处）
+        run: docker build -t nycdesk-linux-media native/linux_media/container
+      # capture 级目前只有探测骨架（真实捕获/编码/注入属 W3.8），所以这里跑的是
+      # 「依赖闸门 + 不许伪造能力」两条断言，不是端到端能力验证；Xvfb 那一步只记录
+      # 「容器能承载 X server」，日志里明写是环境证据。
+      - name: 容器内构建 + ctest（NYCDESK_LINUX_CAPTURE=ON）
+        shell: bash
+        run: |
+          docker run --rm \
+            -v "$PWD":/src \
+            -e NYCDESK_LINUX_CAPTURE=ON \
+            -e NYCDESK_XVFB_CHECK=1 \
+            nycdesk-linux-media 2>&1 | tee linux-media-container.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-media-capture
+          path: linux-media-container.log
 
   native-windows-mingw:
     name: Windows MinGW native

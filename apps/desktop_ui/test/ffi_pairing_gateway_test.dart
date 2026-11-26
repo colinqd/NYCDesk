@@ -340,7 +340,7 @@ void main() {
 
     final Future<PairingResult> future = gateway.pair(
         const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456',
-            pins: <String>[pin], pinSourceLabel: '本地配置'));
+            sessionPins: <String>[pin], sessionPinSourceLabel: '本地配置'));
     fake.running = false;
     final PairingResult result = await future;
 
@@ -365,7 +365,7 @@ void main() {
 
     final Future<PairingResult> future = gateway.pair(
         const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456',
-            pins: <String>['cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc']));
+            sessionPins: <String>['cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc']));
     fake.running = false;
     final PairingResult result = await future;
 
@@ -386,7 +386,7 @@ void main() {
 
     final Future<PairingResult> future = gateway.pair(
         const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456',
-            pins: <String>[oldPin, newPin]));
+            sessionPins: <String>[oldPin, newPin]));
     fake.running = false;
     final PairingResult result = await future;
 
@@ -405,7 +405,7 @@ void main() {
 
     final Future<PairingResult> future = gateway.pair(
         const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456',
-            pins: <String>['dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd']));
+            sessionPins: <String>['dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd']));
     fake.running = false;
     final PairingResult result = await future;
 
@@ -415,6 +415,25 @@ void main() {
     expect(session.transport, SessionTransport.plaintext);
     expect(session.plaintextReason, contains('TLS'));
     expect(session.transportLabel, contains('明文'));
+  });
+
+  test('会话通道：没有 session_pins 时明文降级，原因点名"会话身份未配置"', () async {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+    );
+
+    final Future<PairingResult> future = gateway.pair(kRequest);
+    fake.running = false;
+    final PairingResult result = await future;
+
+    expect(fake.tlsConnectCalls, 0);
+    final SessionSummary session = (result as PairingSuccess).session;
+    expect(session.transport, SessionTransport.plaintext);
+    expect(session.plaintextReason, contains('会话身份未配置'));
+    expect(session.plaintextReason, contains('session_pins'));
   });
 
   test('FFI 网关：会话结束后创建纹理', () async {
