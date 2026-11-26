@@ -10,6 +10,13 @@
 //     命令有序，无需 KEYEDMUTEX。
 //   * 本端**不做**任何回读：Present 里回读会把 UI 线程拖进 GPU 等待（viewer.hpp 纪律 2）。
 //     回读只在 tests 的探针里走 staging，属测试路径；
+//   * Present/Resize/ReadBackBgra 全在一把内部锁内：UI 线程（窗口尺寸变化、模拟帧）
+//     与解码线程（会话落帧）并发用同一个 immediate context，而 ID3D11DeviceContext
+//     不是线程安全的。帧就绪回调**在锁外**触发，否则会与 FFI 的 state 锁形成反序死锁；
+//   * 帧尺寸与纹理尺寸不必相等：帧按等比内缩居中落进纹理，多出来的部分是黑边。
+//     为什么允许不相等：建纹理时还不知道远端分辨率，拒绝超尺寸帧的后果是「1080p 远端
+//     全黑且无日志」。上层收到首帧的真实尺寸后会把纹理重建成同一尺寸，此后缩放退化为
+//     恒等（逐像素对齐，NV12 路径的采样也是 1:1）；
 //   * BGRA8 与 NV12 两条来源路径：解码器统一输出 NV12（decoder_mf.cpp:516），
 //     而 NV12→BGRA 在 common 里**没有**实现（只有 BGRA→NV12），所以 NV12 必须走 GPU 着色器，
 //     不能在这里写一个平台私有的色彩转换（那就是第二份公式）。
@@ -21,8 +28,10 @@
 
 #include <d3dcompiler.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <vector>
 
@@ -36,9 +45,12 @@ using win::ComPtr;
 
 // 全屏三角形 + NV12 → BGRA 的 BT.601 limited 解码。
 // 用 SV_VertexID 生成几何：不需要顶点缓冲/输入布局，也就没有「顶点格式和着色器对不上」这类事故。
+// 两个 pixel shader 共用同一个全屏三角形：视口（viewport）决定它落在目标纹理的哪一块，
+// 所以「帧与纹理同尺寸」是恒等缩放的一种特例，不需要两条几何路径。
 constexpr char kShaderSource[] = R"(
 Texture2D<float>  y_plane  : register(t0);
 Texture2D<float2> uv_plane : register(t1);
+Texture2D<float4> bgra_plane : register(t0);
 SamplerState      point_sampler : register(s0);
 
 struct VsOut {
@@ -66,7 +78,18 @@ float4 Psmain(VsOut input) : SV_Target {
   float b = yy + 1.772 * cb;
   return float4(saturate(r), saturate(g), saturate(b), 1.0);
 }
+
+// BGRA 直通：只在帧尺寸与纹理不一致时用来等比内缩。源已按 B8G8R8A8 布局上传，
+// 这里不做任何通道重排（重排一次就等于多一份色彩约定，和上面的 BT.601 公式一样要两边同步）。
+float4 PsBgra(VsOut input) : SV_Target {
+  float4 c = bgra_plane.SampleLevel(point_sampler, input.uv, 0);
+  return float4(c.rgb, 1.0);
+}
 )";
+
+// D3D11 的 Texture2D 边长上限（feature level 11_0）。超过它 CreateTexture2D 只会回
+// E_INVALIDARG，把原因提前归类成「尺寸不支持」比让上层去猜 HRESULT 有用。
+constexpr std::uint32_t kMaxTextureDimension = 16384u;
 
 class WinVideoRenderer final : public VideoRenderer {
  public:
@@ -76,21 +99,21 @@ class WinVideoRenderer final : public VideoRenderer {
   WinVideoRenderer(const WinVideoRenderer&) = delete;
   WinVideoRenderer& operator=(const WinVideoRenderer&) = delete;
 
-  void SetFlutterTextureId(std::uint64_t id) noexcept { flutter_texture_id_ = id; }
+  void SetFlutterTextureId(std::uint64_t id) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    flutter_texture_id_ = id;
+  }
 
   // W2.4 frame pump: Present 成功后由本渲染器同步通知上层（FFI event callback →
   // Dart → Flutter 引擎 MarkTextureFrameAvailable）。不新建线程、不做回读。
   void SetFrameReadyCallback(win::FrameReadyCallback callback, void* ctx) noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
     frame_ready_ = callback;
     frame_ctx_ = ctx;
   }
-  void NotifyFrameReady() const noexcept {
-    if (frame_ready_ != nullptr) {
-      frame_ready_(frame_ctx_, static_cast<std::int64_t>(flutter_texture_id_));
-    }
-  }
 
   Status Init(const RenderTarget& target) override {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (shutdown_) {
       return Status::InvalidArgument;  // Shutdown 之后不得复活（viewer.hpp 纪律 3）
     }
@@ -113,22 +136,40 @@ class WinVideoRenderer final : public VideoRenderer {
   }
 
   Status Present(const FrameBuffer& decoded) override {
-    if (!initialized_ || shutdown_ || shared_ == nullptr) {
-      return Status::InvalidArgument;
+    Status status = Status::Internal;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!initialized_ || shutdown_ || shared_ == nullptr) {
+        return Status::InvalidArgument;
+      }
+      switch (decoded.format) {
+        case PixelFmt::BGRA8:
+          status = PresentBgra(decoded);
+          break;
+        case PixelFmt::NV12:
+          status = PresentNv12(decoded);
+          break;
+        case PixelFmt::RGBA8:
+          // 通道序不同不是「近似可接受」的问题：静默按 BGRA 处理会得到红蓝互换的画面。
+          last_failure_ = win::FrameFailure::kFormatUnsupported;
+          status = Status::NotSupported;
+          break;
+        default:
+          last_failure_ = win::FrameFailure::kFormatUnsupported;
+          status = Status::NotSupported;
+          break;
+      }
     }
-    switch (decoded.format) {
-      case PixelFmt::BGRA8:
-        return PresentBgra(decoded);
-      case PixelFmt::NV12:
-        return PresentNv12(decoded);
-      case PixelFmt::RGBA8:
-        // 通道序不同不是「近似可接受」的问题：静默按 BGRA 处理会得到红蓝互换的画面。
-        return Status::NotSupported;
+    // 回调必须在锁外：它会一路走到 FFI 的 state 锁，而 FFI 侧存在「持 state 锁调用
+    // Init/Resize」的路径；锁内回调就把 state→renderer 与 renderer→state 变成反序死锁。
+    if (IsOk(status)) {
+      NotifyFrameReady(decoded.width, decoded.height);
     }
-    return Status::NotSupported;
+    return status;
   }
 
   Status Resize(std::uint16_t width, std::uint16_t height) override {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (shutdown_ || !initialized_ || width == 0 || height == 0) {
       return Status::InvalidArgument;
     }
@@ -137,14 +178,18 @@ class WinVideoRenderer final : public VideoRenderer {
   }
 
   void Shutdown() override {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (shutdown_) {
       return;  // 幂等：会话层在 BYE / 通道 Closed / 析构三处都会调
     }
     shutdown_ = true;
     initialized_ = false;
+    frame_ready_ = nullptr;
+    frame_ctx_ = nullptr;
     ReleaseTargets();
     vs_.Reset();
     ps_.Reset();
+    ps_bgra_.Reset();
     sampler_.Reset();
     raster_.Reset();
     bundle_.Reset();
@@ -152,12 +197,20 @@ class WinVideoRenderer final : public VideoRenderer {
 
   // 测试探针：共享纹理句柄（0 = 尚未 Init）。
   std::uint64_t SharedHandleForTest() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
     return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(shared_handle_));
+  }
+
+  // 测试探针：最近一次 Present 失败的原因（0 = 无失败）。
+  std::int32_t LastFrameFailure() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return static_cast<std::int32_t>(last_failure_);
   }
 
   // 测试探针：把当前共享纹理回读成紧密 BGRA8。产品路径不会调用。
   Status ReadBackBgra(std::vector<std::uint8_t>* out, std::uint32_t* out_width, std::uint32_t* out_height,
                       std::uint32_t* out_stride) {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (out == nullptr || out_width == nullptr || out_height == nullptr || out_stride == nullptr) {
       return Status::InvalidArgument;
     }
@@ -201,6 +254,88 @@ class WinVideoRenderer final : public VideoRenderer {
   }
 
  private:
+  // 帧在纹理里的落位：等比缩放后居中，两边留黑。纹理尺寸与远端分辨率是两件独立的事，
+  // 只有 0.3 之后（纹理按真实帧尺寸重建）它才退化成「铺满」。
+  struct ViewportFit {
+    float left{0.0f};
+    float top{0.0f};
+    float width{0.0f};
+    float height{0.0f};
+    bool covers_texture{false};
+  };
+
+  ViewportFit FitIntoTexture(std::uint32_t frame_width, std::uint32_t frame_height) const noexcept {
+    const double scale = std::min(static_cast<double>(width_) / static_cast<double>(frame_width),
+                                  static_cast<double>(height_) / static_cast<double>(frame_height));
+    // 向下取整：宁可少一个像素，也不要因为四舍五入让视口越出纹理（越界部分会被裁掉，
+    // 表现为画面右/下边缘少一列）。
+    const std::uint32_t fit_width =
+        std::min<std::uint32_t>(width_, static_cast<std::uint32_t>(frame_width * scale));
+    const std::uint32_t fit_height =
+        std::min<std::uint32_t>(height_, static_cast<std::uint32_t>(frame_height * scale));
+    ViewportFit fit{};
+    fit.width = static_cast<float>(fit_width);
+    fit.height = static_cast<float>(fit_height);
+    fit.left = static_cast<float>((width_ - fit_width) / 2u);
+    fit.top = static_cast<float>((height_ - fit_height) / 2u);
+    fit.covers_texture = (fit_width == width_ && fit_height == height_);
+    return fit;
+  }
+
+  void BeginDraw(const ViewportFit& fit) {
+    // 视口不覆盖整张纹理时先刷黑：共享纹理是复用的，上一帧（或重建后的未定义内容）
+    // 会留在黑边里，看起来像「画面边上粘着旧内容」。黑边必须是看得见的黑。
+    if (!fit.covers_texture) {
+      const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+      bundle_.context->ClearRenderTargetView(rtv_.Get(), black);
+    }
+    D3D11_VIEWPORT viewport{};
+    viewport.TopLeftX = fit.left;
+    viewport.TopLeftY = fit.top;
+    viewport.Width = fit.width;
+    viewport.Height = fit.height;
+    viewport.MaxDepth = 1.0f;
+    ID3D11RenderTargetView* targets[1] = {rtv_.Get()};
+    bundle_.context->OMSetRenderTargets(1, targets, nullptr);
+    bundle_.context->RSSetViewports(1, &viewport);
+    bundle_.context->RSSetState(raster_.Get());
+    bundle_.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bundle_.context->VSSetShader(vs_.Get(), nullptr, 0);
+  }
+
+  void EndDraw() {
+    // 解绑：避免下一帧 Map 同一张上传纹理时仍有「已被 GPU 引用」的旧视图。
+    ID3D11ShaderResourceView* no_views[2] = {nullptr, nullptr};
+    bundle_.context->PSSetShaderResources(0, 2, no_views);
+    bundle_.context->OMSetRenderTargets(0, nullptr, nullptr);
+    bundle_.context->Flush();  // submit GPU work so ANGLE sees the new pixels
+  }
+
+  // HRESULT 失败既回 Status 也记原因：设备丢失和「其它内部错」在 Status 上都是 Internal，
+  // 上层却必须分开处理（前者只能重建设备，后者可以等下一帧）。
+  Status PublishFailure(long hr) noexcept {
+    last_failure_ = (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+                        ? win::FrameFailure::kDeviceLost
+                        : win::FrameFailure::kOther;
+    return win::StatusFromHr(hr);
+  }
+
+  // 必须在锁外调用（见 Present 的注释）。
+  void NotifyFrameReady(std::uint16_t width, std::uint16_t height) const noexcept {
+    win::FrameReadyCallback callback = nullptr;
+    void* ctx = nullptr;
+    std::int64_t texture_id = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      callback = frame_ready_;
+      ctx = frame_ctx_;
+      texture_id = static_cast<std::int64_t>(flutter_texture_id_);
+    }
+    if (callback != nullptr) {
+      callback(ctx, texture_id, width, height);
+    }
+  }
+
   Status EnsureSharedTexture(std::uint16_t width, std::uint16_t height) {
     if (shared_ != nullptr && width_ == width && height_ == height) {
       return Status::Ok;
@@ -262,21 +397,23 @@ class WinVideoRenderer final : public VideoRenderer {
   }
 
   Status PresentBgra(const FrameBuffer& frame) {
-    if (frame.data == nullptr || frame.width == 0 || frame.height == 0) {
+    if (frame.data == nullptr || frame.width == 0 || frame.height == 0 ||
+        frame.width > kMaxTextureDimension || frame.height > kMaxTextureDimension) {
+      last_failure_ = win::FrameFailure::kSizeUnsupported;
       return Status::InvalidArgument;
     }
-    if (frame.width > width_ || frame.height > height_) {
-      return Status::InvalidArgument;  // 超过共享纹理尺寸：先 Resize，不能截断显示
-    }
     if (frame.stride < static_cast<std::uint32_t>(frame.width) * 4u) {
+      last_failure_ = win::FrameFailure::kFrameInvalid;
       return Status::InvalidArgument;
     }
     const std::size_t needed = static_cast<std::size_t>(frame.stride) * (frame.height - 1u) +
                                static_cast<std::size_t>(frame.width) * 4u;
     if (frame.size < needed) {
+      last_failure_ = win::FrameFailure::kFrameInvalid;
       return Status::InvalidArgument;
     }
-    if (!EnsureUploadTexture()) {
+    if (!EnsureUploadTexture(frame.width, frame.height)) {
+      last_failure_ = win::FrameFailure::kOther;
       return Status::Internal;
     }
 
@@ -287,36 +424,58 @@ class WinVideoRenderer final : public VideoRenderer {
     box.right = frame.width;
     box.bottom = frame.height;
     box.back = 1;
-    // 先更新私有纹理（普通资源，驱动走成熟路径），再拷进共享纹理。
-    // Legacy shared texture on the same immediate context: no keyed mutex.
-    // Flush submits the GPU work so ANGLE/Flutter can observe the new pixels.
     bundle_.context->UpdateSubresource(upload_tex_.Get(), 0, &box, frame.data, frame.stride, 0);
-    bundle_.context->CopySubresourceRegion(shared_.Get(), 0, 0, 0, 0, upload_tex_.Get(), 0, &box);
-    bundle_.context->Flush();
-    NotifyFrameReady();
+
+    // 尺寸完全一致（0.3 之后的常态）走拷贝：这是唯一逐字节可断言的路径，也是最快的，
+    // 不值得为「统一走着色器」把精确性换成肉眼看不出的采样误差。
+    if (frame.width == width_ && frame.height == height_) {
+      bundle_.context->CopySubresourceRegion(shared_.Get(), 0, 0, 0, 0, upload_tex_.Get(), 0, &box);
+      bundle_.context->Flush();
+      last_failure_ = win::FrameFailure::kNone;
+      return Status::Ok;
+    }
+
+    // 尺寸不一致：等比内缩进纹理，而不是拒帧（拒帧的后果是用户看着黑屏，且没人知道为什么）。
+    const Status piped = EnsurePipeline();
+    if (!IsOk(piped)) {
+      last_failure_ = win::FrameFailure::kOther;
+      return piped;
+    }
+    const ViewportFit fit = FitIntoTexture(frame.width, frame.height);
+    BeginDraw(fit);
+    bundle_.context->PSSetShader(ps_bgra_.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* view = upload_srv_.Get();
+    bundle_.context->PSSetShaderResources(0, 1, &view);
+    bundle_.context->PSSetSamplers(0, 1, sampler_.GetAddressOf());
+    bundle_.context->Draw(3, 0);
+    EndDraw();
+    last_failure_ = win::FrameFailure::kNone;
     return Status::Ok;
   }
 
   Status PresentNv12(const FrameBuffer& frame) {
-    if (frame.data == nullptr || frame.width == 0 || frame.height == 0) {
+    if (frame.data == nullptr || frame.width == 0 || frame.height == 0 ||
+        frame.width > kMaxTextureDimension || frame.height > kMaxTextureDimension) {
+      last_failure_ = win::FrameFailure::kSizeUnsupported;
       return Status::InvalidArgument;
     }
     if ((frame.width & 1u) != 0u || (frame.height & 1u) != 0u) {
+      last_failure_ = win::FrameFailure::kFrameInvalid;
       return Status::InvalidArgument;  // NV12 的 UV 平面要求偶数尺寸
     }
-    if (frame.width > width_ || frame.height > height_) {
-      return Status::InvalidArgument;
-    }
     if (frame.stride < frame.width) {
+      last_failure_ = win::FrameFailure::kFrameInvalid;
       return Status::InvalidArgument;
     }
     const std::size_t y_bytes = static_cast<std::size_t>(frame.stride) * frame.height;
     const std::size_t uv_bytes = static_cast<std::size_t>(frame.stride) * (frame.height / 2u);
     if (frame.size < y_bytes + uv_bytes) {
+      last_failure_ = win::FrameFailure::kFrameInvalid;
       return Status::InvalidArgument;
     }
     const Status ready = EnsurePlaneTextures(frame.width, frame.height);
     if (!IsOk(ready)) {
+      last_failure_ = win::FrameFailure::kOther;
       return ready;
     }
 
@@ -324,7 +483,7 @@ class WinVideoRenderer final : public VideoRenderer {
     D3D11_MAPPED_SUBRESOURCE mapped{};
     HRESULT hr = bundle_.context->Map(y_tex_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
     if (FAILED(hr)) {
-      return win::StatusFromHr(hr);
+      return PublishFailure(hr);
     }
     for (std::uint32_t row = 0; row < frame.height; ++row) {
       std::memcpy(static_cast<std::uint8_t*>(mapped.pData) + static_cast<std::size_t>(row) * mapped.RowPitch,
@@ -336,7 +495,7 @@ class WinVideoRenderer final : public VideoRenderer {
     const std::uint8_t* uv_src = frame.data + y_bytes;
     hr = bundle_.context->Map(uv_tex_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
     if (FAILED(hr)) {
-      return win::StatusFromHr(hr);
+      return PublishFailure(hr);
     }
     for (std::uint32_t row = 0; row < frame.height / 2u; ++row) {
       std::memcpy(static_cast<std::uint8_t*>(mapped.pData) + static_cast<std::size_t>(row) * mapped.RowPitch,
@@ -345,44 +504,49 @@ class WinVideoRenderer final : public VideoRenderer {
     bundle_.context->Unmap(uv_tex_.Get(), 0);
 
     // Legacy shared texture on the same immediate context: no keyed mutex.
-    D3D11_VIEWPORT viewport{};
-    viewport.Width = static_cast<float>(frame.width);
-    viewport.Height = static_cast<float>(frame.height);
-    viewport.MaxDepth = 1.0f;
-    ID3D11RenderTargetView* targets[1] = {rtv_.Get()};
-    bundle_.context->OMSetRenderTargets(1, targets, nullptr);
-    bundle_.context->RSSetViewports(1, &viewport);
-    bundle_.context->RSSetState(raster_.Get());
-    bundle_.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    bundle_.context->VSSetShader(vs_.Get(), nullptr, 0);
+    const ViewportFit fit = FitIntoTexture(frame.width, frame.height);
+    BeginDraw(fit);
     bundle_.context->PSSetShader(ps_.Get(), nullptr, 0);
     ID3D11ShaderResourceView* views[2] = {y_srv_.Get(), uv_srv_.Get()};
     bundle_.context->PSSetShaderResources(0, 2, views);
     bundle_.context->PSSetSamplers(0, 1, sampler_.GetAddressOf());
     bundle_.context->Draw(3, 0);
-    // 解绑：避免下一帧 Map 同一张上传纹理时仍有「已被 GPU 引用」的旧视图。
-    ID3D11ShaderResourceView* no_views[2] = {nullptr, nullptr};
-    bundle_.context->PSSetShaderResources(0, 2, no_views);
-    bundle_.context->OMSetRenderTargets(0, nullptr, nullptr);
-    bundle_.context->Flush();  // submit GPU work so ANGLE sees the new pixels
-    NotifyFrameReady();
+    EndDraw();
+    last_failure_ = win::FrameFailure::kNone;
     return Status::Ok;
   }
 
-  bool EnsureUploadTexture() {
-    if (upload_tex_ != nullptr) {
+
+  bool EnsureUploadTexture(std::uint16_t width, std::uint16_t height) {
+    if (upload_tex_ != nullptr && upload_width_ == width && upload_height_ == height) {
       return true;
     }
+    upload_tex_.Reset();
+    upload_srv_.Reset();
     D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = width_;
-    desc.Height = height_;
+    // 上传纹理按**帧**尺寸建，不按纹理尺寸：帧比纹理大时按纹理尺寸建根本装不下这一帧，
+    // 而 UpdateSubresource 的盒越界只会得到静默失败或 E_INVALIDARG。
+    desc.Width = width;
+    desc.Height = height;
     desc.MipLevels = 1;
     desc.ArraySize = 1;
     desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = 0;  // 只作为拷贝源
-    return SUCCEEDED(bundle_.device->CreateTexture2D(&desc, nullptr, upload_tex_.GetAddressOf()));
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;  // 拷贝源 + 缩放时的采样源
+    HRESULT hr = bundle_.device->CreateTexture2D(&desc, nullptr, upload_tex_.GetAddressOf());
+    if (FAILED(hr)) {
+      return false;
+    }
+    hr = bundle_.device->CreateShaderResourceView(upload_tex_.Get(), nullptr,
+                                                 upload_srv_.GetAddressOf());
+    if (FAILED(hr)) {
+      upload_tex_.Reset();
+      return false;
+    }
+    upload_width_ = width;
+    upload_height_ = height;
+    return true;
   }
 
   Status EnsurePlaneTextures(std::uint16_t width, std::uint16_t height) {
@@ -461,6 +625,19 @@ class WinVideoRenderer final : public VideoRenderer {
       }
       return win::StatusFromHr(hr);
     }
+    ComPtr<ID3DBlob> ps_bgra_blob;
+    errors.Reset();
+    hr = ::D3DCompile(kShaderSource, sizeof(kShaderSource) - 1u, "bgra_render", nullptr, nullptr, "PsBgra",
+                      "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, ps_bgra_blob.GetAddressOf(),
+                      errors.GetAddressOf());
+    if (FAILED(hr)) {
+      win::NoteCaptureError(L"render_shader_ps_bgra", hr);
+      if (errors != nullptr) {
+        std::fprintf(stderr, "render: bgra ps compiler says: %s\n",
+                     static_cast<const char*>(errors->GetBufferPointer()));
+      }
+      return win::StatusFromHr(hr);
+    }
     hr = bundle_.device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr,
                                             vs_.GetAddressOf());
     if (FAILED(hr)) {
@@ -471,6 +648,13 @@ class WinVideoRenderer final : public VideoRenderer {
                                            ps_.GetAddressOf());
     if (FAILED(hr)) {
       std::fprintf(stderr, "render: CreatePixelShader failed hr=0x%08lx\n", static_cast<unsigned long>(hr));
+      return win::StatusFromHr(hr);
+    }
+    hr = bundle_.device->CreatePixelShader(ps_bgra_blob->GetBufferPointer(), ps_bgra_blob->GetBufferSize(),
+                                           nullptr, ps_bgra_.GetAddressOf());
+    if (FAILED(hr)) {
+      std::fprintf(stderr, "render: CreatePixelShader(bgra) failed hr=0x%08lx\n",
+                   static_cast<unsigned long>(hr));
       return win::StatusFromHr(hr);
     }
 
@@ -510,6 +694,9 @@ class WinVideoRenderer final : public VideoRenderer {
     plane_width_ = 0;
     plane_height_ = 0;
     upload_tex_.Reset();
+    upload_srv_.Reset();
+    upload_width_ = 0;
+    upload_height_ = 0;
     rtv_.Reset();
     shared_.Reset();
     if (shared_handle_ != nullptr) {
@@ -520,26 +707,36 @@ class WinVideoRenderer final : public VideoRenderer {
     height_ = 0;
   }
 
+  // 一把锁罩住所有 GPU 操作：UI 线程（texture_resize / simulate_frame）与解码线程
+  // （会话落帧 Present）并发用同一个 ID3D11DeviceContext，而 context 不是线程安全的，
+  // EnsureSharedTexture 还会 ReleaseTargets() 把纹理从正在绘制的线程脚下抽走。
+  // 不复用 FFI 的 state 锁：落帧回调最终要拿 state 锁，混用会形成锁序依赖。
+  mutable std::mutex mutex_;
   win::DeviceBundle bundle_;
   ComPtr<ID3D11Texture2D> shared_;
   HANDLE shared_handle_{nullptr};
   ComPtr<ID3D11RenderTargetView> rtv_;
   ComPtr<ID3D11Texture2D> upload_tex_;
+  ComPtr<ID3D11ShaderResourceView> upload_srv_;
   ComPtr<ID3D11Texture2D> y_tex_;
   ComPtr<ID3D11Texture2D> uv_tex_;
   ComPtr<ID3D11ShaderResourceView> y_srv_;
   ComPtr<ID3D11ShaderResourceView> uv_srv_;
   ComPtr<ID3D11VertexShader> vs_;
   ComPtr<ID3D11PixelShader> ps_;
+  ComPtr<ID3D11PixelShader> ps_bgra_;
   ComPtr<ID3D11SamplerState> sampler_;
   ComPtr<ID3D11RasterizerState> raster_;
   std::uint16_t width_{0};
   std::uint16_t height_{0};
   std::uint16_t plane_width_{0};
   std::uint16_t plane_height_{0};
+  std::uint16_t upload_width_{0};
+  std::uint16_t upload_height_{0};
   std::uint64_t flutter_texture_id_{0};
   win::FrameReadyCallback frame_ready_{nullptr};
   void* frame_ctx_{nullptr};
+  win::FrameFailure last_failure_{win::FrameFailure::kNone};
   bool initialized_{false};
   bool shutdown_{false};
   bool pipeline_failed_{false};
@@ -580,6 +777,11 @@ void SetRendererFrameReadyCallback(void* renderer, FrameReadyCallback callback, 
 std::uint64_t RendererSharedHandleForTest(VideoRenderer* renderer) noexcept {
   auto* self = dynamic_cast<detail::WinVideoRenderer*>(renderer);
   return (self == nullptr) ? 0u : self->SharedHandleForTest();
+}
+
+std::int32_t RendererLastFrameFailure(void* renderer) noexcept {
+  auto* self = dynamic_cast<detail::WinVideoRenderer*>(static_cast<VideoRenderer*>(renderer));
+  return (self == nullptr) ? static_cast<std::int32_t>(FrameFailure::kNone) : self->LastFrameFailure();
 }
 
 Status ReadRendererBgraForTest(VideoRenderer* renderer, std::vector<std::uint8_t>* out_bgra,

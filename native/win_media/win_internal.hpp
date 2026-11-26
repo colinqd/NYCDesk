@@ -357,8 +357,25 @@ class WinInput final : public InputBackend {
 // ---------------------------------------------------------------------------
 // 帧就绪回调（W2.4 frame pump）：Present 成功写完共享纹理后同步触发。
 // 回调运行在 Present 调用线程；回调内不得反向调用渲染器（会与 keyed mutex 自锁）。
-typedef void (*FrameReadyCallback)(void* ctx, std::int64_t texture_id);
+// 带回**实际呈现**的帧宽高：纹理尺寸与远端分辨率是两件事，上层（FFI/Dart）只有拿到
+// 真实帧尺寸才能把纹理重建成同一尺寸、把 letterbox 与点击落点按真实比例算。
+typedef void (*FrameReadyCallback)(void* ctx, std::int64_t texture_id, std::uint16_t width,
+                                   std::uint16_t height);
 void SetRendererFrameReadyCallback(void* renderer, FrameReadyCallback callback, void* ctx);
+
+// 帧级失败原因。为什么需要它：Status 只有 7 个值，而 Present 的「帧数据非法 / 尺寸不支持 /
+// 设备丢失 / 其它」都会落在 InvalidArgument / Internal 上；上层要给用户一句有意义的提示
+// （「远端分辨率超出上限」和「显卡设备已丢失」的处理方式完全不同），就必须区分。
+// 渲染器在失败点记录，调用方在 Present 非 Ok 后读取；不改变 VideoRenderer 冻结契约。
+enum class FrameFailure : std::int32_t {
+  kNone = 0,
+  kFrameInvalid = 1,       // 空指针、stride/size 与声明的宽高对不上、NV12 奇尺寸
+  kSizeUnsupported = 2,    // 宽高为 0 或超出 D3D11 纹理上限
+  kFormatUnsupported = 3,  // 像素格式不支持（RGBA8 等）
+  kDeviceLost = 4,         // DXGI 设备丢失/重置，只能重建设备
+  kOther = 5,
+};
+std::int32_t RendererLastFrameFailure(void* renderer) noexcept;
 
 // CreateVideoRenderer / CreateRendererForTexture 的实现在 render_win.cpp。
 // 下面两个入口存在的唯一理由是让 ctest 在没有窗口、没有 Flutter 的机器上

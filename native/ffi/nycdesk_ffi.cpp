@@ -12,6 +12,7 @@
 #include "nycdesk_ffi.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -43,7 +44,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.3.0";
+constexpr char kVersionString[] = "1.4.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -70,6 +71,18 @@ int32_t ToFfi(Status status) noexcept {
   }
   return NYCDESK_ERR_INTERNAL;
 }
+
+struct State;
+
+// 落帧回调的 ctx。
+// 为什么不是 NycdeskInstance*：nycdesk_destroy 等不到 session_done 时会 detach 会话线程
+// 再 delete 实例，而会话线程落帧后仍会回调 OnRendererFrameReady —— 那时 instance 已经是
+// 释放后的内存。这里只留一个 weak_ptr：实例已死就安静丢掉这一帧，绝不读野指针。
+// 所有权：State 持有一份，且回调只在「调用 Present 的那段代码持有 shared_ptr<State>」时触发
+// （会话线程的落帧 lambda 在 Present 期间持有 owner），所以回调期间 ctx 一定有效。
+struct FrameEventCtx {
+  std::weak_ptr<State> state;
+};
 
 // 会话线程的长期状态。用 shared_ptr 持有：listen 在没有客户端时会阻塞在 Accept，
 // destroy 等不到时只能 detach —— 线程手里必须有状态的所有权，否则就是 use-after-free。
@@ -98,6 +111,18 @@ struct State {
   std::shared_ptr<VideoRenderer> renderer{nullptr};  // 实例拥有的纹理渲染器
   int64_t texture_token{0};
   int64_t engine_texture_id{0};
+  // 落帧回调的 ctx（见 FrameEventCtx）。与渲染器同寿：纹理释放时一起摘掉。
+  std::shared_ptr<FrameEventCtx> frame_event_ctx{nullptr};
+  // 帧几何与帧级失败：FRAME_READY / FRAME_FAILED 的 payload 都指向这里的固定缓冲。
+  // 为什么不用栈上局部数组：回调是 NativeCallable.listener，在 Dart isolate 上异步执行，
+  // 栈帧早就没了；指向临时内存的 payload 等于把悬垂指针交给 Dart。
+  std::uint32_t frame_width{0};
+  std::uint32_t frame_height{0};
+  std::uint32_t texture_width{0};
+  std::uint32_t texture_height{0};
+  int32_t frame_failure_reason{NYCDESK_FRAME_REASON_NONE};
+  std::array<std::uint8_t, 8> frame_ready_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
+  std::array<std::uint8_t, 12> frame_failed_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
 };
 
 std::atomic<std::int64_t> g_next_texture_token{1};
@@ -117,6 +142,35 @@ void EmitEvent(const std::shared_ptr<State>& state, int32_t kind, const uint8_t*
   if (callback != nullptr) {
     callback(ctx, kind, payload, len);
   }
+}
+
+// 帧级失败上报：只报「原因变化」。
+// 为什么去重：60 fps 下每帧一条会把事件通道刷成噪声，而 UI 真正需要的是「现在为什么是
+// 黑屏」。成功落帧时会把原因清零（见 OnRendererFrameReady），所以同一原因再次出现仍会上报。
+void ReportFrameFailure(const std::shared_ptr<State>& state, void* renderer, std::uint16_t frame_width,
+                        std::uint16_t frame_height) noexcept {
+  const int32_t reason = nycdesk::media::win::RendererLastFrameFailure(renderer);
+  if (reason == NYCDESK_FRAME_REASON_NONE) {
+    return;  // 渲染器没记到原因：拿不到原因的失败报给 UI 也只是噪音
+  }
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->frame_failure_reason == reason) {
+      return;
+    }
+    state->frame_failure_reason = reason;
+    // 只写 payload，不动 frame_width/height：那两个字段的语义是「最近一次**成功**落帧的
+    // 真实尺寸」，被失败帧覆盖会让上层按一个从没显示过的尺寸去重建纹理。
+    // payload 的宽高是 uint32，必须先落成 uint32 再拷：直接把 uint16 拷进半个字会让
+    // 另外两个字节留着上一帧的残值，Dart 侧读出天文数字。
+    const std::uint32_t failed_width = frame_width;
+    const std::uint32_t failed_height = frame_height;
+    std::memcpy(state->frame_failed_payload.data(), &reason, sizeof(reason));
+    std::memcpy(state->frame_failed_payload.data() + 4, &failed_width, sizeof(failed_width));
+    std::memcpy(state->frame_failed_payload.data() + 8, &failed_height, sizeof(failed_height));
+  }
+  EmitEvent(state, NYCDESK_EVENT_FRAME_FAILED, state->frame_failed_payload.data(),
+            static_cast<std::uint32_t>(state->frame_failed_payload.size()));
 }
 
 void SetError(const std::shared_ptr<State>& state, int32_t code, const char* message) {
@@ -209,10 +263,19 @@ void ReleaseTexture(State* state) noexcept {
   if (state->renderer == nullptr) {
     return;
   }
+  // 先摘掉落帧回调再释放：纹理已经交给引擎注销，此时再发 FRAME_READY 只会让 Dart 去
+  // markFrame 一个已不存在的纹理。
+  nycdesk::media::win::SetRendererFrameReadyCallback(state->renderer.get(), nullptr, nullptr);
+  state->frame_event_ctx.reset();
   // reset 只释放本实例持有的引用；会话线程若已复制一份，析构会延后到那份结束。
   state->renderer.reset();
   state->texture_token = 0;
   state->engine_texture_id = 0;
+  state->frame_width = 0;
+  state->frame_height = 0;
+  state->texture_width = 0;
+  state->texture_height = 0;
+  state->frame_failure_reason = NYCDESK_FRAME_REASON_NONE;
 }
 
 void ReleaseInput(State* state) noexcept {
@@ -260,6 +323,8 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     // 新会话必须清掉上一次的失败码，否则“失败后重试成功”会被旧错误码判成失败。
     state->last_error_code = NYCDESK_OK;
     state->last_error.clear();
+    // 帧级原因同理：上一轮的「设备丢失」不能继续显示在新会话的画面上。
+    state->frame_failure_reason = NYCDESK_FRAME_REASON_NONE;
   }
 
   nycdesk::session::ClientConfig config;
@@ -320,7 +385,10 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     frame.timestamp_us = decoded.pts_us;
     // 不在这里造 stride/格式：直接复用 decoder 的输出；Present 内部会校验，
     // 并在成功写完共享纹理后触发 FrameReadyCallback → FRAME_READY。
-    (void)renderer->Present(frame);
+    const Status presented = renderer->Present(frame);
+    if (!IsOk(presented)) {
+      ReportFrameFailure(owner, renderer.get(), frame.width, frame.height);
+    }
   };
 
   const std::shared_ptr<State> shared = state;
@@ -394,6 +462,7 @@ int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_a
     // 新会话必须清掉上一次的失败码，否则“失败后重试成功”会被旧错误码判成失败。
     state->last_error_code = NYCDESK_OK;
     state->last_error.clear();
+    state->frame_failure_reason = NYCDESK_FRAME_REASON_NONE;
   }
 
   nycdesk::session::HostConfig config;
@@ -473,12 +542,31 @@ struct NycdeskInstance {
 namespace {
 
 // win_media 的落帧回调：复用 State 里既有的 event callback 槽，避免新建线程。
-// payload 为空（同一实例同时只有一个纹理，Dart 不需要在异步回调里读指针）。
-void OnRendererFrameReady(void* ctx, std::int64_t /*texture_id*/) noexcept {
-  auto* instance = static_cast<NycdeskInstance*>(ctx);
-  if (instance != nullptr && instance->state != nullptr) {
-    EmitEvent(instance->state, NYCDESK_EVENT_FRAME_READY, nullptr, 0);
+// payload 是两个小端 uint32（宽、高）。它指向 State 里的固定缓冲，不是栈上临时数组：
+// 回调是 NativeCallable.listener，在 Dart isolate 上异步执行，指向栈的 payload 必然是悬垂；
+// 缓冲地址在 State 生命周期内不变，内容只在下一帧落帧时被同一个线程改写。
+void OnRendererFrameReady(void* ctx, std::int64_t /*texture_id*/, std::uint16_t width,
+                          std::uint16_t height) noexcept {
+  auto* frame_ctx = static_cast<FrameEventCtx*>(ctx);
+  if (frame_ctx == nullptr) {
+    return;
   }
+  const std::shared_ptr<State> state = frame_ctx->state.lock();
+  if (!state) {
+    return;  // 实例已销毁：这一帧没人接收，安静丢弃
+  }
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->frame_width = width;
+    state->frame_height = height;
+    // 成功落帧即清失败原因：下一次失败要重新上报，而不是被「已经报过」吞掉。
+    state->frame_failure_reason = NYCDESK_FRAME_REASON_NONE;
+    std::memcpy(state->frame_ready_payload.data(), &state->frame_width, sizeof(state->frame_width));
+    std::memcpy(state->frame_ready_payload.data() + 4, &state->frame_height,
+                sizeof(state->frame_height));
+  }
+  EmitEvent(state, NYCDESK_EVENT_FRAME_READY, state->frame_ready_payload.data(),
+            static_cast<std::uint32_t>(state->frame_ready_payload.size()));
 }
 
 }  // namespace
@@ -571,8 +659,30 @@ const char* nycdesk_last_error(NycdeskInstance* instance) {
   if (instance == nullptr) {
     return "";
   }
+  // 拷贝到线程私有缓冲再返回。
+  // 为什么不能直接返回 state->last_error.c_str()：拿到指针后锁就放掉了，会话线程随时
+  // SetError() 触发 std::string 重新分配，调用方读到的是已释放内存。thread_local 让
+  // 每个调用者线程各有一份，返回后只在「本线程下一次调用」时失效（与头文件契约一致）。
+  thread_local std::string buffer;
   std::lock_guard<std::mutex> lock(instance->state->mutex);
-  return instance->state->last_error.c_str();
+  buffer = instance->state->last_error;
+  return buffer.c_str();
+}
+
+int32_t nycdesk_frame_status(NycdeskInstance* instance, NycdeskFrameStatus* out) {
+  if (instance == nullptr || out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  if (out->struct_size != sizeof(NycdeskFrameStatus)) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  out->failure_reason = instance->state->frame_failure_reason;
+  out->frame_width = instance->state->frame_width;
+  out->frame_height = instance->state->frame_height;
+  out->texture_width = instance->state->texture_width;
+  out->texture_height = instance->state->texture_height;
+  return NYCDESK_OK;
 }
 
 int32_t nycdesk_last_error_code(NycdeskInstance* instance) {
@@ -688,9 +798,14 @@ int64_t nycdesk_texture_create(NycdeskInstance* instance, int32_t width, int32_t
     }
     instance->state->renderer = renderer;
     instance->state->texture_token = token;
-    // 渲染器落帧后经既有 event callback 槽上报 FRAME_READY（无 payload）。
+    instance->state->texture_width = static_cast<std::uint32_t>(width);
+    instance->state->texture_height = static_cast<std::uint32_t>(height);
+    // 渲染器落帧后经既有 event callback 槽上报 FRAME_READY（payload = 真实帧宽高）。
+    auto frame_ctx = std::make_shared<FrameEventCtx>();
+    frame_ctx->state = instance->state;
+    instance->state->frame_event_ctx = std::move(frame_ctx);
     nycdesk::media::win::SetRendererFrameReadyCallback(renderer.get(), OnRendererFrameReady,
-                                                       instance);
+                                                       instance->state->frame_event_ctx.get());
   } catch (...) {
     return NYCDESK_ERR_INTERNAL;
   }
@@ -732,6 +847,10 @@ int32_t nycdesk_texture_resize(NycdeskInstance* instance, int32_t width, int32_t
     }
     const Status status = instance->state->renderer->Resize(static_cast<std::uint16_t>(width),
                                                             static_cast<std::uint16_t>(height));
+    if (nycdesk::IsOk(status)) {
+      instance->state->texture_width = static_cast<std::uint32_t>(width);
+      instance->state->texture_height = static_cast<std::uint32_t>(height);
+    }
     if (!nycdesk::IsOk(status)) {
       instance->state->last_error_code = ToFfi(status);
       instance->state->last_error = "纹理重建失败";
