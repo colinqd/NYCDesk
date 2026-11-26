@@ -234,7 +234,11 @@ Status InputPipeline::DeliverPendingMove() {
   if (move.dx != 0 || move.dy != 0) {
     status = backend_.MouseRelative(RelDelta{move.dx, move.dy});
   } else {
-    const NormPoint point{NormalizedCoordinate(move.x), NormalizedCoordinate(move.y)};
+    // 绝对坐标只认 x_norm/y_norm：schema 已把 x/y 标成 DEPRECATED（「仅解码兼容」），
+    // 所有生产者（Android 主控、本机输入采集、FFI）写的都是 x_norm/y_norm。
+    // 曾经这里读的是 x/y —— 那些字段恒为 0，于是每一次远端点击都落在屏幕左上角 (0,0)，
+    // 表现为「点了没反应」；echo-only 路径不看注入效果，所以一直没暴露。
+    const NormPoint point{NormalizedCoordinate(move.x_norm), NormalizedCoordinate(move.y_norm)};
     // 后端用 NotFound 表示「本机没有这块屏」。此时回退主屏并计数，而不是把事件丢掉：
     // 丢掉一条 move 会让对端以为光标还在原处，随后的点击就落到错的位置。
     // 只有后端明确说「没这块屏」才回退；其它失败（UIPI 等）原样上报，不掩盖。

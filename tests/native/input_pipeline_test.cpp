@@ -136,11 +136,14 @@ class FakeInputBackend final : public InputBackend {
 };
 
 Input MakeMove(std::uint32_t seq, std::int32_t x, std::int32_t y) {
+  // 夹具必须按**线上字段**构造：x_norm/y_norm 是唯一写入坐标（0..10000），
+  // x/y 是 DEPRECATED 的物理像素字段。夹具以前写 x/y，与实现一起错在同一个假设上，
+  // 于是单测全绿而真机注入全落到 (0,0)。
   Input in;
   in.kind = InputKind::MouseMove;
   in.seq = seq;
-  in.x = x;
-  in.y = y;
+  in.x_norm = static_cast<std::uint16_t>(x);
+  in.y_norm = static_cast<std::uint16_t>(y);
   return in;
 }
 

@@ -244,8 +244,10 @@ Status SendSelftest(Channel& channel, Clock& clock, const nycdesk::session::Clie
       nycdesk::protocol::Input message{};
       message.kind = nycdesk::protocol::InputKind::MouseMove;
       message.seq = (*next_seq)++;
-      message.x = points[x_index];
-      message.y = points[y_index];
+      // 只写 x_norm/y_norm：x/y 是 DEPRECATED 的物理像素字段，恒为 0 时
+      // 对端会把这次点击注入到屏幕左上角（x_norm/y_norm 才是线上的坐标）。
+      message.x_norm = static_cast<std::uint16_t>(points[x_index]);
+      message.y_norm = static_cast<std::uint16_t>(points[y_index]);
       message.display_id = 0;
       const Status status = send(message);
       if (!IsOk(status)) {
@@ -286,7 +288,7 @@ Status SendSelftest(Channel& channel, Clock& clock, const nycdesk::session::Clie
       continue;
     }
     const nycdesk::protocol::Input& want = sent_messages[echo.seq];
-    if (echo.kind != want.kind || echo.x != want.x || echo.y != want.y ||
+    if (echo.kind != want.kind || echo.x_norm != want.x_norm || echo.y_norm != want.y_norm ||
         echo.scan_code != want.scan_code || echo.down != want.down) {
       ++mismatches;
     }

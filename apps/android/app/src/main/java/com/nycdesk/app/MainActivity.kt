@@ -92,6 +92,16 @@ class MainActivity : Activity() {
 
     private var inputPad: InputPadView? = null
 
+    /// 左键锁存状态。单击/长按只能表达「按一下左键」「按住右键」，而**移动窗口、拖选文本、
+    /// 拖文件**都必须「按住左键再移动」；单指拖动在这套手势里被刻意定义为「只移动光标」。
+    /// 所以另给一个显式的「按住左键」开关，而不是改拖动语义（改了会让日常移动光标变成拖拽）。
+    private var leftButtonLatched = false
+
+    /// 最近一次上报给远端的归一化坐标。锁存左键时就按这个点按下，避免「按下」与「光标所在处」不一致。
+    private var lastPoint = NormalizedPoint(5000, 5000)
+
+    private lateinit var leftLatchButton: Button
+
     /// 软键盘输入框：把 EditText 的编辑动作经 SoftKeyboardBridge 转成协议发送。
     private var softKeyboardField: EditText? = null
     private var softKeyboardBridge: SoftKeyboardBridge? = null
@@ -343,8 +353,28 @@ class MainActivity : Activity() {
             setPadding(0, dp(12), 0, dp(6))
         }
         addView(padLabel)
+
+        // 左键锁存开关：「按住左键拖动」是移动窗口/拖选文本的唯一途径，手势层表达不了。
+        // 放在采集板正上方，按下它 → 在采集板上拖动 → 再按一次松开，与真实鼠标一致。
+        val latchRow = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        leftLatchButton = Button(this@MainActivity).apply {
+            text = LATCH_IDLE_LABEL
+            textSize = 13f
+            isAllCaps = false
+            setOnClickListener { toggleLeftLatch() }
+        }
+        latchRow.addView(leftLatchButton, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ))
+        addView(latchRow)
         val pad = InputPadView(this@MainActivity).apply {
             setBackgroundColor(Color.parseColor("#0D1117"))
+            // 无障碍描述：自定义 View 对读屏软件是「空白控件」，加一句人话是必要的；
+            // 同时它给了自动化一个稳定标识（E2E 按 content-desc 找采集板，不靠高度猜）。
+            contentDescription = "输入采集板"
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(160)
             )
@@ -486,6 +516,46 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
+    /**
+     * 左键锁存开关：按下 → 在采集板上拖动 → 再按一次松开。
+     *
+     * 为什么不是手势：单击已经占用了「按下并立刻抬起」，长按被右键占用，单指拖动被
+     * 「只移动光标」占用（那是高频操作，改成拖拽会让日常移动误拖文件/窗口）。
+     * 显式开关是唯一不破坏既有语义的表达方式。
+     */
+    private fun toggleLeftLatch() {
+        val press = !leftButtonLatched
+        val s = session
+        if (s == null) {
+            coordReadout.text = "左键锁存：未连接（未发包）"
+            return
+        }
+        inputExecutor.execute {
+            try {
+                s.sendButton(lastPoint, "Left", press)
+                runOnUiThread {
+                    leftButtonLatched = press
+                    refreshLatchLabel()
+                    coordReadout.text =
+                        if (press) "左键已按住（在采集板上拖动即可拖窗口/拖选）" else "左键已松开"
+                }
+            } catch (e: Exception) {
+                runOnUiThread { coordReadout.text = "左键锁存失败：${e.message}" }
+            }
+        }
+    }
+
+    private fun resetLeftLatch() {
+        if (!leftButtonLatched) return
+        leftButtonLatched = false
+        refreshLatchLabel()
+    }
+
+    private fun refreshLatchLabel() {
+        if (!::leftLatchButton.isInitialized) return
+        leftLatchButton.text = if (leftButtonLatched) LATCH_HELD_LABEL else LATCH_IDLE_LABEL
+    }
+
     // ---------- 交互 ----------
 
     private fun wireEvents() {
@@ -522,6 +592,7 @@ class MainActivity : Activity() {
                 if (changed) refreshGeometry()
             }
             pad.onPoint = { x, y ->
+                lastPoint = NormalizedPoint(x, y)
                 val s = session
                 if (s == null) {
                     coordReadout.text = "坐标：($x, $y)  ·  模拟预览（未发包）"
@@ -545,6 +616,8 @@ class MainActivity : Activity() {
             pad.onRelease = {
                 // 语义已收窄：只有「手势被取消且当时确实按着键」才会走到这里（View 侧保证）。
                 // 普通抬手不再发 ReleaseAll，否则每点一下就撤销远端全部按键状态。
+                // 锁存状态必须跟着清：ReleaseAll 已经在远端抬起了左键，本地再显示「按住」就是假状态。
+                resetLeftLatch()
                 val s = session
                 if (s == null) {
                     coordReadout.text = "坐标：—  ·  状态：手势取消（模拟预览）"
@@ -567,6 +640,7 @@ class MainActivity : Activity() {
             }
             // 鼠标按键：tap→左键，长按→右键。Button 名称来自 InputPadView（协议 MouseButton 口径）。
             pad.onButton = { button, x, y, down ->
+                lastPoint = NormalizedPoint(x, y)
                 val s = session
                 val action = if (down) "按下" else "抬起"
                 if (s == null) {
@@ -614,6 +688,9 @@ class MainActivity : Activity() {
                 }
             }
         }
+        // 双指手势无法从 adb 表达（见 DebugGestureProbe 的说明），调试变体才注册这条注入通道；
+        // release 构建里 attach 立即返回，不存在可被外部触发的输入路径。
+        DebugGestureProbe.attach(this, { inputPad }, { softKeyboardField })
     }
 
     /**
@@ -628,6 +705,9 @@ class MainActivity : Activity() {
     private data class SpecialKey(val label: String, val scanCode: Int)
 
     private companion object {
+        const val LATCH_IDLE_LABEL = "按住左键（拖动窗口/拖选前按一下）"
+        const val LATCH_HELD_LABEL = "左键按住中 · 点此松开"
+
         val SPECIAL_KEYS = listOf(
             SpecialKey("Esc", ScanCodes.ESCAPE),
             SpecialKey("Tab", ScanCodes.TAB),
@@ -994,6 +1074,7 @@ class MainActivity : Activity() {
         hideIme()
 
         connected = false
+        resetLeftLatch()
         echoThread?.interrupt()
         session?.close()
         signaling?.close()
