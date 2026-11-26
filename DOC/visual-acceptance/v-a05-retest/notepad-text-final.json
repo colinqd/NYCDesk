@@ -1,0 +1,14 @@
+[
+ {
+  "hwnd": "0xE0618",
+  "class": "InputNonClientPointerSource",
+  "len": 28,
+  "text": "Non Client Input Sink Window"
+ },
+ {
+  "hwnd": "0xB04CE",
+  "class": "RichEditD2DPT",
+  "len": 2,
+  "text": "你好"
+ }
+]

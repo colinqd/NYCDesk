@@ -83,6 +83,31 @@ NYCDESK_DUMP_ENCODE_DIR='D:\tmp\enc' NYCDESK_DUMP_ENCODE_FRAMES=2 \
 固化进产品；env 只对显式设置它的进程生效。落盘本身用 `CreateFileW/WriteFile`，不用
 `fopen`（见上表 `C4996`）。
 
+## 注入诊断（诊断开关，默认关闭）
+
+`SendInput` 返回满额只说明系统收下了这批事件，不说明它落到了用户眼前的窗口上。出现
+「`applied` 在涨、光标不动、目标窗口一个字符都没收到」时，返回值本身分不出是前台不对、
+桌面不对还是被拒。`input_win.cpp` 的 `WinInput::Send()`（唯一 `SendInput` 调用点）在每次
+调用后打一行到 stderr，只由环境变量开启：
+
+```bash
+NYCDESK_INPUT_DIAG=1 build/win_media/nycdesk_host.exe --listen 0.0.0.0:47777 --echo-input
+```
+
+一行里带齐五项，缺一项就分不清是哪一类：
+
+| 字段 | 回答 |
+|---|---|
+| `ret` / `err` | 返回值与 `GetLastError`。`ret==count` 才是「系统收下了」；UIPI 拦截时返回 0 |
+| `fg` / `fg_pid` / `fg_class` / `fg_title` | 注入那一刻的前台窗口——键盘/Unicode 事件只进焦点窗口 |
+| `focus` | 前台线程的焦点控件（`GetGUIThreadInfo`），分辨「前台对了但焦点不在输入框」 |
+| `cursor=before->after` | 鼠标事件到底有没有真的动光标 |
+| `station` / `desktop` / `input_desktop` / `session` | 进程所在窗口站/桌面 vs 当前输入桌面；两者不一致时事件会「成功」但落在看不见的桌面上 |
+
+banner（窗口站/桌面/会话）只在第一次注入时打一条，`input_desktop` 每行都打（锁屏/切换会变）。
+关闭时只多一次静态 bool 判断，注入行为不变。为什么用 env 而不是 CLI 参数：这条日志每次注入
+一行，接进 CLI 会变成产品接口的一部分，而它只是排障用的观测点。
+
 ## 与冻结契约的两个缺口（已登记，未静默绕过）
 
 1. `CaptureRequest` **没有窗口句柄** → `CaptureLevel::WgcWindow` 无法通过公共接口指定目标窗口。

@@ -1,0 +1,3 @@
+{"kind":"MouseMove","seq":1,"x_norm":5000,"y_norm":5000,"display_id":0}
+{"kind":"MouseButton","seq":2,"x_norm":5000,"y_norm":5000,"button":"Left","down":true,"display_id":0}
+{"kind":"MouseButton","seq":3,"x_norm":5000,"y_norm":5000,"button":"Left","down":false,"display_id":0}
