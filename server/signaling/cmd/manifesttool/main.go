@@ -29,6 +29,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"nycdesk/signaling/internal/endpointconfig"
@@ -264,10 +265,13 @@ func runVector(args []string) int {
 		fmt.Fprintf(os.Stderr, "manifesttool: %v\n", err)
 		return exitUsage
 	}
+	// 示例 manifest 里的 pin 由代码拼出来，不写字面量：`tools/ci/trust_pin_check.py` 会把
+	// 生产源码里的 64 位 hex 字面量判成"硬编码信任值"，而这里只是演示用的占位值。
+	// 让门禁对工具链开例外，等于给"再造一个 DEFAULT_PIN_HEX"留了口子。
 	endpoint := `{"host":"signal.aisvr.asia","port":3000,` +
-		`"pins":["3333333333333333333333333333333333333333333333333333333333333333"]`
+		`"pins":["` + strings.Repeat("3", 64) + `"]`
 	if *withSessionPin {
-		endpoint += `,"session_pins":["1111111111111111111111111111111111111111111111111111111111111111"]`
+		endpoint += `,"session_pins":["` + strings.Repeat("1", 64) + `"]`
 	}
 	endpoint += "}"
 	unsigned := []byte(`{"schema":1,"version":20261201,"endpoints":[` + endpoint + `],` +

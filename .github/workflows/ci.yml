@@ -1,7 +1,7 @@
 name: CI
 
 # P2-B1：跨平台持续验证。
-#   门禁：协议无漂移 + 五道门禁 + 门禁自测 + 编码稳定性
+#   门禁：协议无漂移 + 七道门禁 + 门禁自测 + 编码稳定性
 #   Linux：GCC / Clang 构建 native/common 并跑 CTest
 #   Linux linux_media：transport 级（无 X11 依赖）与 capture 级（容器 + Xvfb）各一个 job
 #   Windows：MinGW 构建 common + CTest；MSVC 构建 win_media（/W4 /WX）
@@ -31,7 +31,7 @@ jobs:
       - name: 协议生成无漂移
         shell: bash
         run: python protocol/codegen/gen.py --check 2>&1 | tee gen-check.log
-      - name: 五道门禁
+      - name: 七道门禁
         shell: bash
         run: python tools/ci/runall.py 2>&1 | tee runall.log
       - name: 门禁自测

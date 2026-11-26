@@ -414,18 +414,41 @@ resolve(now):
 本机旧记录会形成"永久连不上"（现象是 `TLS_PIN_MISMATCH`，而运维看着自己刚下发的值无从解释）；
 更糟的是，manifest 被签名保护而记录没有，让记录有否决权等于把 pin 的强度降级成本机文件权限。
 
-### 10.5 生产公钥表当前为空（如实口径）
+### 10.5 生产公钥表当前为空 → 生产构建拒绝所有 manifest（显式结论）
 
-三端的信任公钥表都是**空表**：生产 manifest 签名密钥还没有生成（离线签发机尚未建立）。
-空表的语义是"本构建不接受任何签名 manifest"，因此：
+三端的信任公钥表都是**空表**，因为生产 manifest 签名密钥还没有生成（离线签发机尚未建立）。
+空表的语义要说成一句话，而不是留一个"待补"的形容词：
 
-- 生产构建必须由运维下发一份 manifest 才能连接（`%PROGRAMDATA%\nycdesk\endpoint.json` /
-  Android `filesDir/endpoint.json`）；
-- 在密钥就位前，生产构建**没有内置 pin 可回退**——这是刻意的：
-  `docs/endpoint-config.md` §4.4 里那条"内置值能连上开发服务端"的过渡态已经删除。
+> **生产 manifest 签名密钥未就位 → 生产构建（release）拒绝任何签名 manifest，
+> 因而在运维下发一份带合法 pin 的配置之前，生产构建连不上服务端。**
 
-发版流程（拿到公钥后、只做一次）：把生产公钥 SPKI 填进三端的公钥表常量，
-把作废线写进各自的作废表，并同步 `BuiltinKeys()` 单测。
+这不是遗漏，是刻意选的交付形态。另一条路是把一把临时开发密钥埋进仓库，让链路"看起来通了"——
+那等于把信任锚写死进产品：任何人拿到这份仓库就能签出客户端会信的 manifest，事后想收回，
+只能靠作废表去追一份已经发到用户机器上的信任值。所以宁可在密钥就位前让生产构建**明确失败**，
+也不要让它"成功连到一个开发密钥签的端点"。
+
+失败的样子必须可诊断，不能和"连不上"混在一起：
+
+| 端 | 生产构建遇到未签名 / 验签失败 manifest 的表现 |
+| --- | --- |
+| Go（`signtool` 等工具链） | 验签失败 → `exit 3`（身份/策略类）；"连不上"是 `exit 1`，两者分开 |
+| Android（release 源集） | `ManifestTrust` 回 `Untrusted`，`TrustResolver` 不回退开发值 → 明确"配置不可信" |
+| 桌面（release） | `desktop_trust` 同判定；`dev_trust` 在 release 是编译期常量 `false` |
+
+**密钥就位后要改的只有内置公钥表（每端一处，共三处）**，其余代码不动：
+
+| 端 | 文件 | 要填的符号 |
+| --- | --- | --- |
+| Go | `server/signaling/internal/manifesttrust/keys.go` | `productionKeys()`（`key_id` + SPKI）、`productionRevoked()`（作废线） |
+| Android | `apps/android/app/src/main/java/com/nycdesk/app/net/TrustKeys.kt` | `PRODUCTION_KEYS`、`PRODUCTION_REVOKED` |
+| 桌面 | `apps/desktop_ui/lib/src/trust/trust_keys.dart` | `kProductionKeys`、`kProductionRevoked` |
+
+三端各自的"空表时拒绝一切 manifest"单测（`BuiltinKeys()` 及两端等价断言）是这次交付唯一的回归网，
+填表时必须同步改断言，别只改常量。
+
+生产 pin 走的是运维下发的配置（`%PROGRAMDATA%\nycdesk\endpoint.json` / Android `filesDir/endpoint.json`），
+`docs/endpoint-config.md` §4.4 里那条"内置 pin 能连上开发服务端"的过渡态已经删除；
+把它加回来的人会被 §10.7 的门禁拦住。
 
 ### 10.6 本轮仍不做
 
@@ -435,6 +458,48 @@ resolve(now):
   DLL 侧的 TLS+pin 行为由 ctest 覆盖（`native/win_media/tests`）。
 - **Android 真机联调**：JVM 单测覆盖了验签判定与 pin 锚定的 TrustManager，
   但没有设备可用，真机连接记 `DEFERRED`（原因：本机无 Android 设备/模拟器）。
+
+### 10.7 源码扫描（已是第七道 CI 门禁 `trustpin`）
+
+生产代码里不允许出现"可信身份"的硬编码值。这条不变量由门禁守着，不靠人记：
+
+```bash
+python tools/ci/trust_pin_check.py               # 单独跑：PASS trustpin files=235 violations=0
+python tools/ci/trust_pin_check.py --selftest    # 3 个违规夹具 + 排除规则自检
+python tools/ci/runall.py                        # 七道门禁一起跑（本门禁在 secret 之后、metrics 之前）
+```
+
+**为什么要做成门禁**：W1.5 把 pin 搬进签名 manifest 之后，"源码里没有部署 pin"就成了一条
+**没人守着**的不变量。今天删干净了，三个月后有人为了现场问题把一个 pin 写回常量，
+测试全绿、评审也可能放过——因为那段代码"看起来只是兜底"。而它一旦存在，
+攻击者不需要中间 CA 私钥，只要让客户端走到那个常量，pin 校验的意义就没了。
+理由和日志泄漏门禁同一条：**只在故障当天才失效的规则，必须往前挪到 CI。**
+
+扫描口径（唯一来源是 `tools/ci/rules.toml [trustpin]`）：
+
+- **范围**：三端生产源码白名单——`apps/android/app/src/{main,release}`、`apps/desktop_ui/lib`、
+  `native`、`server/signaling/{internal,cmd}`；后缀 `.kt/.dart/.go/.cpp/.hpp/.h/.cc`。
+- **命中三类**：64 位 hex 字面量（pin 的形态）；内嵌 X.509（PEM 头，或 `MII` 开头的 base64
+  **跨行拼接**——`TlsPin.kt` 旧代码就是按 64 字符断行拼的，只看单行会漏）；
+  被禁常量名（`DEFAULT_PIN_HEX` / `CA_DER_BASE64` / `BUILTIN_PIN_HEX` / `kBundledPin`），
+  因为改名是最容易想到、也最容易在评审里浮过的绕过。
+- **注释不算，字符串算**：注释里提 pin 不是危险，能被执行到的常量才是。所以这里自带一个
+  只抹注释的扫描器——不能复用 `dupcheck.strip_noise`（它连字符串内容一起抹，
+  会得到"字符串里的 pin 全看不见"的假绿）。
+- **排除**：开发专用文件（`dev_trust*.dart` / `devflags_dev*.go` / `**/src/debug/**`）按**路径**放行，
+  因为三端都做到了生产不可达（build tag / debug 源集 / `kReleaseMode` 常量）；测试夹具与生成物排除
+  （生成物要改源头，不在这里守）。
+- **自检必过两项**：三个违规夹具全 DETECTED（3/3），且把开发专用文件与注释放进临时树后
+  **不得误报**——排除规则错一次，门禁就天天红，然后被人关掉。
+
+当前数字（2026-11-27，分支 `feat/pki-trust-wiring`）：`PASS trustpin files=235 violations=0`，
+`runall.py` **7/7**，`--selftest` **36/36**。变异测试（往
+`server/signaling/internal/manifesttrust/keys.go` 塞一条 64 hex 的"兜底 pin"）实测
+`FAIL trustpin files=235 violations=1 … keys.go:11`，`git checkout` 后回到 `PASS`；
+两次输出都记在 `reports/NYCD-41.md`（工作区那份），并写进了本线程的报告。
+
+本门禁只拦"把可信身份写进源码"，**不判断**运维下发的 manifest 内容是否可信（那是三端验签判定的事），
+也不拦文档示例里的 pin 字符串——文档不是可执行路径。
 
 ## 11. 跨语言对拍向量
 
@@ -453,27 +518,3 @@ resolve(now):
 任何一端的验签器都应当：读 `manifest` → 算出与 `signing_scope_utf8` **完全相同的字节** →
 用它验 `manifest.signature`。Dart/Kotlin 侧一旦实现，第一条测试就是拿这份文件验签通过；
 这也顺带守住「规范化算法在某端被改坏」这类回归（三端各写一遍，必然有人写歪）。
-
-### 10.7 源码扫描（验收口径）
-
-生产代码里不允许出现"可信身份"的硬编码值。扫描命令（在仓库根执行）：
-
-```bash
-grep -rnE '[0-9a-f]{64}' --include=*.kt --include=*.dart --include=*.go \
-  --include=*.cpp --include=*.hpp \
-  apps/android/app/src/main apps/android/app/src/release apps/desktop_ui/lib \
-  native/ server/signaling/internal server/signaling/cmd \
-  | grep -vE 'dev_trust\.dart|devflags_dev\.go|DevTrust\.kt|_test\.(go|cpp|kt|dart)|/tests/'
-```
-
-零命中是期望结果。三类**允许**出现 64 hex 的位置，各自有明确归属：
-
-- 开发专用文件（`dev_trust.dart` / `devflags_dev.go` / Android 的 `src/debug/.../DevTrust.kt`）：
-  只有显式 devtrust 才会被读到；
-- 测试夹具与向量（`*_test.*`、`testdata/`、`native/win_media/tests/`）：
-  不含私钥，且被测对象是判定逻辑本身；
-- 文档示例（本文件的 JSON 片段）。
-
-这条扫描**尚未做成 CI 门禁**（本轮没有新增门禁脚本）。原因与代价如实记在
-`reports/NYCD-41.md`：门禁脚本要接 `runall.py` 的 EXPECTED_FIXTURES 与自测，
-仓促加进去会稀释"6/6 + 33/33"这套数字的可信度。作为替代，本轮用上面的命令逐次人工核对。
