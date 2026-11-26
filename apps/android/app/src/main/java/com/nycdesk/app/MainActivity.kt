@@ -20,9 +20,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.nycdesk.app.input.ModifierState
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.input.ScanCodes
 import com.nycdesk.app.input.SoftKeyboardBridge
+import com.nycdesk.app.input.TextDiffPlanner
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.media.VideoSize
@@ -101,6 +103,13 @@ class MainActivity : Activity() {
     private var lastPoint = NormalizedPoint(5000, 5000)
 
     private lateinit var leftLatchButton: Button
+
+    /// 粘滞锁存的修饰键（Ctrl/Alt）。软键盘输入与特殊键共用这一份状态，不各算各的，
+    /// 否则一边锁着 Ctrl、另一边按掩码 0 发键，远端会把 Ctrl 掐掉。
+    private val modifierState = ModifierState()
+
+    /// 修饰键按钮 → 锁存可视化。锁存时高亮，用户才知道现在按着 Ctrl。
+    private val modifierButtons = LinkedHashMap<SpecialKey, Button>()
 
     /// 软键盘输入框：把 EditText 的编辑动作经 SoftKeyboardBridge 转成协议发送。
     private var softKeyboardField: EditText? = null
@@ -430,10 +439,14 @@ class MainActivity : Activity() {
                 setPadding(0, 0, 0, 0)
                 isAllCaps = false
                 layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
-                setOnClickListener { sendSpecialKey(spec) }
+                setOnClickListener {
+                    if (spec.toggle) toggleModifierKey(spec) else sendSpecialKey(spec)
+                }
             }
+            if (spec.toggle) modifierButtons[spec] = btn
             specialRow.addView(btn)
         }
+        refreshModifierButtons()
         addView(specialRow)
 
         val disconnect = Button(this@MainActivity).apply { text = "断开连接" }
@@ -703,14 +716,20 @@ class MainActivity : Activity() {
      * Ctrl 组合更是无从表达。这些键只能直接发扫描码。
      *
      * Esc / Tab / 方向键 / Delete 在 Set-1 里是 E0 前缀键，扫描码必须带 [ScanCodes.EXTENDED]。
+     *
+     * Ctrl / Alt 是**粘滞开关**（[toggle]），语义与桌面端 `input_pad_state.dart` 一致：
+     * 按一下锁存、再按一下释放。锁存只记状态，不真的按住键——Android 主控随时可能断线，
+     * 按住的修饰键会留在远端卡死；击键时由 [TextDiffPlanner.strokeActions] 现场展开。
      */
-    private data class SpecialKey(val label: String, val scanCode: Int)
+    private data class SpecialKey(val label: String, val scanCode: Int, val toggle: Boolean = false)
 
     private companion object {
         const val LATCH_IDLE_LABEL = "按住左键（拖动窗口/拖选前按一下）"
         const val LATCH_HELD_LABEL = "左键按住中 · 点此松开"
 
         val SPECIAL_KEYS = listOf(
+            SpecialKey("Ctrl", ScanCodes.LEFT_CTRL, toggle = true),
+            SpecialKey("Alt", ScanCodes.LEFT_ALT, toggle = true),
             SpecialKey("Esc", ScanCodes.ESCAPE),
             SpecialKey("Tab", ScanCodes.TAB),
             SpecialKey("↵", ScanCodes.ENTER),
@@ -723,10 +742,13 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 发送一次完整击键（down 后紧跟 up）。
+     * 发送一次完整击键（锁存修饰键 down → 键 down/up → 修饰键逆序 up）。
      *
      * 为什么同一个 executor 排队：与软键盘文本共用单线程，保证「先打字后按回车」
      * 的顺序。若回车走别的线程，可能抢在最后一个字符前面到达远端。
+     *
+     * 动作序列在 UI 线程算好再入队：用户点按钮那一刻看到的锁存状态，就是他期望发出的
+     * 状态。放进 executor 里算，可能已经被后来的点击改掉了。
      */
     private fun sendSpecialKey(spec: SpecialKey) {
         val s = session
@@ -734,15 +756,46 @@ class MainActivity : Activity() {
             coordReadout.text = "键盘：${spec.label}（未连接，未发包）"
             return
         }
+        val keys = TextDiffPlanner.strokeActions(spec.scanCode, modifierState.lockedScanCodes)
         inputExecutor.execute {
             try {
-                // 不带修饰键：这些键本身没有组合语义，带 0 让远端把遗留修饰键正常释放。
-                s.sendKey(spec.scanCode, down = true, modifiers = 0)
-                s.sendKey(spec.scanCode, down = false, modifiers = 0)
+                for (key in keys) {
+                    s.sendKey(key.scanCode, down = key.down, modifiers = key.modifiers)
+                }
             } catch (e: Exception) {
                 runOnUiThread { coordReadout.text = "按键 ${spec.label} 发送失败：${e.message}" }
             }
         }
+    }
+
+    /**
+     * 粘滞修饰键开关：按一下锁存、再按一下释放。
+     *
+     * 锁存状态只影响后续击键，本身不发包——所以断线时点它也不会有「未发包」的假失败，
+     * 锁存与否是纯本地状态，重连后立刻生效。
+     */
+    private fun toggleModifierKey(spec: SpecialKey) {
+        val locked = modifierState.toggle(spec.scanCode)
+        refreshModifierButtons()
+        coordReadout.text = if (locked) {
+            "键盘：${spec.label} 已锁存（接下来每次击键都带 ${spec.label}，软键盘字符也会变成快捷键）"
+        } else {
+            "键盘：${spec.label} 已释放"
+        }
+    }
+
+    /** 锁存可视化：锁存 → 高亮底色，未锁存 → 常态底色。 */
+    private fun refreshModifierButtons() {
+        for ((spec, button) in modifierButtons) {
+            val locked = modifierState.isLocked(spec.scanCode)
+            button.background = roundedBox(Color.parseColor(if (locked) "#2F81F7" else "#21262D"))
+        }
+    }
+
+    /** 断开/重连时清掉锁存：跨会话残留会让下一个被控端莫名其妙收到带 Ctrl 的按键。 */
+    private fun resetModifierLatch() {
+        modifierState.releaseAll()
+        refreshModifierButtons()
     }
 
     /**
@@ -793,6 +846,8 @@ class MainActivity : Activity() {
                 // 有未提交的组合 span 即视为组合中。
                 editable != null && hasComposingSpan(editable)
             },
+            // 锁存状态每次取实时值：构造时快照会让「点了 Ctrl 之后打的字」仍然不带 Ctrl。
+            lockedModifiers = { modifierState.lockedScanCodes },
         )
         field.addTextChangedListener(bridge)
         softKeyboardBridge = bridge
@@ -1077,6 +1132,7 @@ class MainActivity : Activity() {
 
         connected = false
         resetLeftLatch()
+        resetModifierLatch()
         echoThread?.interrupt()
         session?.close()
         signaling?.close()
