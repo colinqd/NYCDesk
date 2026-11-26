@@ -87,7 +87,6 @@ constexpr Entry kTable[] = {
     {0x0042, 66},   // F8             KEY_F8
     {0x0043, 67},   // F9             KEY_F9
     {0x0044, 68},   // F10            KEY_F10
-    {0x0045, 69},   // NumLock        KEY_NUMLOCK
     {0x0046, 70},   // ScrollLock     KEY_SCROLLLOCK
     {0x0047, 71},   // KP 7           KEY_KP7
     {0x0048, 72},   // KP 8           KEY_KP8
@@ -107,6 +106,11 @@ constexpr Entry kTable[] = {
 
     // E0 扩展键。
     {Ext(0x1C), 96},   // KP Enter       KEY_KPENTER
+    // NumLock 的 make code 是 E0 45，不是 45：0x0045 在 set-1 里不是任何键。
+    // 这里曾写成 {0x0045, 69}，于是桌面端按 NumLock（Dart 表是 0x0145）在 Linux 被控端
+    // 查表 NotFound 直接丢键——两端各自的单测都绿，谁也没发现。见
+    // tests/fixtures/keymap/scancode_contract.json 与 contract 门禁的 scancode_tables。
+    {Ext(0x45), 69},   // NumLock        KEY_NUMLOCK
     {Ext(0x1D), 97},   // RightCtrl      KEY_RIGHTCTRL
     {Ext(0x35), 98},   // KP /           KEY_KPSLASH
     {Ext(0x37), 99},   // PrintScreen    KEY_SYSRQ

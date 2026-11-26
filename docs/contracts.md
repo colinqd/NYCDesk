@@ -81,6 +81,14 @@ Stage A **只占位不实现**：本机无 MSVC/Windows SDK、无服务调试环
 为什么用扫描码而不是虚拟键码：VK 在 AltGr / IME / 布局切换（例如 Dvorak、法语 AZERTY）时语义会变，
 而远端看到的应该是「物理按下的是哪个键」—— 这与本机用户看到的一致；扫描码是物理键位，语义稳定。
 
+**三端一致性由门禁兜底（P2-K5，2026-11-26）**：三端各有一张表——桌面 Dart
+`apps/desktop_ui/lib/src/session/scan_code_map.dart`、Android Kotlin
+`apps/android/app/src/main/java/com/nycdesk/app/input/ScanCodes.kt`、被控 C++
+`native/common/src/input/keymap.cpp`（VK 兼容表）与 `native/linux_media/keymap_evdev.cpp`（evdev 表）。
+四张表共用一份期望值 `tests/fixtures/keymap/scancode_contract.json`（102 条键位），
+`contract_check.py` 的 `scancode_tables` 逐端核对，且**双向**卡覆盖率：表里有、fixture 没登记的键
+同样判红。改扫描码的顺序是先改 fixture、再改三端实现。
+
 修饰键不走 `code`：`Modifiers{ctrl,shift,alt,meta}` 描述的是**这次按键事件发生时的修饰键状态**，
 平台层负责把它同步成真实按下状态，并且**只能抬起自己按下的修饰键**（用户手按着 Ctrl 时，
 远端一个无修饰键的事件不能把本地 Ctrl 强制抬起）。实现见 `native/win_media/input_win.cpp`，

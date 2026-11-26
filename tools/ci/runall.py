@@ -70,6 +70,10 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("contract", "deprecated_input_coordinates.json"),
     ("contract", "start_roles_wrong_type.toml"),
     ("contract", "lease_expired_id_swapped.hpp"),
+    # 扫描码表三端一致（P2-K5）：三个场景（NumLock 漂移 / Dart 丢 E0 位 / 手写扩展位常量）
+    ("contract", "scancode_numlock_plain"),
+    ("contract", "scancode_dart_ext_bit_dropped"),
+    ("contract", "scancode_handwritten_ext_bit"),
     ("secret", "secret_in_log.cpp"),
     # 2026-11-26 P0-9：secret 门禁的 8 种假阴性写法各留一份夹具（snake_case 之外的 7 种）。
     # 少任何一种就说明「词根边界 / 驼峰归一 / 插值 / 整对象转储 / .kt 后缀」有一环没修好。
@@ -238,7 +242,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--root", default=str(REPO_ROOT_DEFAULT), help="仓库根目录（默认自动定位）")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     parser.add_argument("--only", default="", help="只跑逗号分隔的门禁（dup,boundary,contract,secret,metrics）")
-    parser.add_argument("--selftest", action="store_true", help="违规夹具反向断言（17/17 DETECTED）")
+    parser.add_argument("--selftest", action="store_true", help="违规夹具反向断言（数量见 EXPECTED_FIXTURES，全部命中才 OK）")
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
