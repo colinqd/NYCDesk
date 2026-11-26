@@ -6,6 +6,7 @@
 #include "mini_test.hpp"
 #include "x11_test_env.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "x11_capture.hpp"
+#include "x11_display_opener.hpp"
 
 namespace {
 
@@ -202,7 +204,12 @@ TEST(x11_capture_acquire_before_init_is_not_found) {
 TEST(x11_capture_without_display_is_io_error) {
   const char* previous = std::getenv("DISPLAY");
   const std::string saved = previous != nullptr ? std::string(previous) : std::string();
+  // 负向用例要的是「真的不可用」，不是「偶发不可用」：DISPLAY 直接取消设置。
+  // 同时把重试间隔压到 1ms —— 这条断言的是「最终返回 IoError」，没必要真等 1.5s。
+  const char* previous_delay = std::getenv("NYCDESK_X11_OPEN_DELAY_MS");
+  const std::string saved_delay = previous_delay != nullptr ? std::string(previous_delay) : std::string();
   unsetenv("DISPLAY");
+  setenv("NYCDESK_X11_OPEN_DELAY_MS", "1", 1);
 
   X11CaptureBackend backend(true);
   CaptureRequest request;
@@ -214,4 +221,48 @@ TEST(x11_capture_without_display_is_io_error) {
   if (!saved.empty()) {
     setenv("DISPLAY", saved.c_str(), 1);
   }
+  if (!saved_delay.empty()) {
+    setenv("NYCDESK_X11_OPEN_DELAY_MS", saved_delay.c_str(), 1);
+  } else {
+    unsetenv("NYCDESK_X11_OPEN_DELAY_MS");
+  }
+}
+
+namespace {
+
+int g_open_calls = 0;
+
+// 只用来判非空：OpenDisplayWithRetry 不去解引用它。
+Display* FakeDisplay() { return reinterpret_cast<Display*>(static_cast<std::uintptr_t>(1)); }
+
+// 前一次失败、之后成功 —— 模拟「登录窗口期」那种瞬时故障。
+Display* OpenFailThenSucceed() { return ++g_open_calls >= 2 ? FakeDisplay() : nullptr; }
+
+Display* OpenAlwaysFail() {
+  ++g_open_calls;
+  return nullptr;
+}
+
+}  // namespace
+
+TEST(x11_capture_retries_transient_connect_failure) {
+  // 「第一次失败、之后成功」在真实环境里只能靠 flake 撞上，实测 12 轮完整 CI 一次都没出现。
+  // 不被执行的代码路径等于不存在，所以这里用可替换的 opener 确定性地走一遍成功分支。
+  g_open_calls = 0;
+  Display* display = nycdesk::linux_media::OpenDisplayWithRetry(3, 1, OpenFailThenSucceed);
+  CHECK_EQ(g_open_calls, 2);
+  CHECK(display != nullptr);
+}
+
+TEST(x11_capture_gives_up_after_retry_window) {
+  // 每次都失败时必须停在 attempts 次并返回空（Init 据此返回 IoError），不能无限等。
+  g_open_calls = 0;
+  const auto start = std::chrono::steady_clock::now();
+  Display* display = nycdesk::linux_media::OpenDisplayWithRetry(4, 20, OpenAlwaysFail);
+  const long elapsed = static_cast<long>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start)
+          .count());
+  CHECK(display == nullptr);
+  CHECK_EQ(g_open_calls, 4);
+  CHECK(elapsed >= 60);  // 3 个间隔 × 20ms，留调度抖动余量
 }

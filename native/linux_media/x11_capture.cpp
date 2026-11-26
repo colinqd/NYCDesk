@@ -16,16 +16,83 @@
 #include <sys/shm.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <thread>
 #include <utility>
+
+#include <cstdlib>
 
 #include "display_enum.hpp"
 #include "nycdesk/common/clock.hpp"
+#include "x11_display_opener.hpp"
 #include "x11_internal.hpp"
 
 namespace nycdesk {
 namespace linux_media {
+
+namespace {
+
+// 瞬时故障的窗口实测可以到 1s 量级（WSLg 的 X 会整段拒绝连接，不是「连一下就恢复」）。
+// 窗口短于故障时长，重试就只是装饰 —— 实测 3×40ms 的窗口对 1s 的故障完全无效。
+// 6×250ms ≈ 1.5s 覆盖那个量级，同时仍让「X 真的没了」在有限时间内变成 IoError。
+constexpr int kDefaultOpenAttempts = 6;
+constexpr int kDefaultOpenDelayMs = 250;
+
+// 重试窗口做成可配置：测试的负向用例要把等待压到最短（否则「X 不可用」这类用例白等 1.5s），
+// 运维在慢机器上也可能想调长。解析失败时退回默认并说一句，不静默吞掉。
+int ReadOpenEnv(const char* name, int fallback, int min, int max) {
+  const char* raw = std::getenv(name);
+  if (raw == nullptr || raw[0] == '\0') {
+    return fallback;
+  }
+  char* end = nullptr;
+  const long value = std::strtol(raw, &end, 10);
+  if (end == raw || *end != '\0' || value < min || value > max) {
+    std::fprintf(stderr, "x11_capture: %s=%s 无效（应在 %d..%d），用默认 %d\n", name, raw, min, max,
+                 fallback);
+    return fallback;
+  }
+  return static_cast<int>(value);
+}
+
+}  // namespace
+
+// X server 会在**连接的那一瞬间**偶发拒绝：实测同一台机器上纯 `XOpenDisplay`+`XCloseDisplay`
+// 300 次出现 2 次失败，且**立刻重试必成功**（登录窗口期、X server 刚起、显卡栈忙时都会这样）；
+// 另有一次实测到的窗口连续拒绝约 1s。
+// 一次瞬时失败不该等于「画面永远起不来」，所以这里有上限地重试；限次是为了让「X 真的没了」
+// 仍在有限时间内变成 IoError，而不是把调用方挂在等待里。
+//
+// 为什么重试放在产品侧而不是测试侧：真实桌面上用户刚登录的那几秒就是这种窗口期，
+// 用户点「连接」不该因为撞上它而失败；测试侧重试则会把这种瞬时性藏起来，看不见。
+Display* OpenDisplayWithRetry(int attempts, int delay_ms, DisplayOpener opener) {
+  if (attempts < 1) {
+    attempts = 1;
+  }
+  int waited_ms = 0;
+  for (int attempt = 1; attempt <= attempts; ++attempt) {
+    Display* display = opener();
+    if (display != nullptr) {
+      if (attempt > 1) {
+        std::fprintf(stderr, "x11_capture: XOpenDisplay 第 %d/%d 次成功（前 %d 次失败，累计等待 %d ms）\n",
+                     attempt, attempts, attempt - 1, waited_ms);
+      }
+      return display;
+    }
+    std::fprintf(stderr, "x11_capture: XOpenDisplay 第 %d/%d 次失败%s\n", attempt, attempts,
+                 attempt < attempts ? "，稍后重试" : "");
+    if (attempt < attempts) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+      waited_ms += delay_ms;
+    }
+  }
+  std::fprintf(stderr, "x11_capture: XOpenDisplay 放弃：共 %d 次尝试、累计等待 %d ms，DISPLAY 仍不可用\n",
+               attempts, waited_ms);
+  return nullptr;
+}
 
 struct X11CaptureBackend::Impl {
   Display* display{nullptr};
@@ -154,10 +221,12 @@ Status X11CaptureBackend::Init(const media::CaptureRequest& request) {
   Shutdown();
 
   Impl& state = *impl_;
-  state.display = XOpenDisplay(nullptr);
+  const int attempts = ReadOpenEnv("NYCDESK_X11_OPEN_ATTEMPTS", kDefaultOpenAttempts, 1, 20);
+  const int delay_ms = ReadOpenEnv("NYCDESK_X11_OPEN_DELAY_MS", kDefaultOpenDelayMs, 0, 2000);
+  state.display = OpenDisplayWithRetry(attempts, delay_ms, []() { return XOpenDisplay(nullptr); });
   if (state.display == nullptr) {
-    // DISPLAY 未设置、或 X server 拒绝连接。两者都只能是 IoError：
-    // 说不清是哪一种时也不能返回 Ok 让上层去抓一帧黑图。
+    // DISPLAY 未设置、或 X server 在整个重试窗口内连续拒绝。
+    // 两者都只能是 IoError：说不清是哪一种时也不能返回 Ok 让上层去抓一帧黑图。
     return Status::IoError;
   }
   state.screen = DefaultScreen(state.display);
