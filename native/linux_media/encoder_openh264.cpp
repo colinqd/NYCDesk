@@ -218,6 +218,9 @@ class OpenH264Encoder final : public VideoEncoder {
   Status RequestKeyframe() override;
   Status Encode(ByteSpan bgra, std::uint32_t stride, std::uint64_t pts_us) override;
   Status TakePacket(EncodedPacket* out) override;
+  // 品牌真名：Linux 的软件编码器是 OpenH264，不是 Media Foundation 的软件 MFT。
+  // 日志里的 encoder= 从 kind 拼出来（common 的 EncoderKindName），本层不自带名字表。
+  EncoderKind kind() const override { return EncoderKind::OpenH264; }
   EncoderCaps caps() const override;
   void Shutdown() override;
 

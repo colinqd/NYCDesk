@@ -84,9 +84,8 @@ class LinuxMediaEngine final : public media::MediaEngine, public media::CaptureB
   // 要么自己 `media::CreateVideoEncoder` —— 两条路指向同一个实现，不是两套编码策略。
   media::VideoEncoder* encoder() const noexcept;
 
-  // 诊断用：本机实际选中的编码器名（"openh264"）。为什么用字符串而不是 EncoderKind：
-  // EncoderKind 在 common 里没有「Linux 软件」这一项，加值要动三端共用的接口，
-  // 而这里只是给日志用（详见 reports/NYCD-46.md 的 Needs）。
+  // 诊断用：本机实际选中的编码器品牌名（来自编码器自己报的 EncoderKind，经 common 的
+  // EncoderKindName 拼出，例如 "openh264"；未建编码器时为 "none"）。
   const char* encoder_name() const noexcept;
 
   std::uint64_t black_frames() const noexcept;

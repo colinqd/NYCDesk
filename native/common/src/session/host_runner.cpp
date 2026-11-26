@@ -204,33 +204,40 @@ Status RunHost(const HostConfig& config) {
       // A3：先探测后降级。按阶梯顺序逐级 Init，首个成功即采用；成功级别低于首选
       // 时置 capture_degraded（E5 证据：capture_level=gdi capture_degraded=1）。
       // --capture 显式指定时为强制：只试该级别，失败就整体降级（不偷偷换后端）。
-      static constexpr CaptureLevel kLadder[] = {CaptureLevel::WgcDisplay, CaptureLevel::DxgiDuplication,
-                                                 CaptureLevel::WgcWindow, CaptureLevel::GdiDesktop};
-      constexpr std::size_t kLadderSize = sizeof(kLadder) / sizeof(kLadder[0]);
+      //
+      // 级别表由宿主壳按平台注入（HostConfig::capture_ladder）。common **不再**自带
+      // Windows 四级链：在只有一档 X11 的平台上，那张表会先白试 wgc/dxgi/wgc_window
+      // 三个不存在的级别，日志里出现从未发生过的降级（NYCD-47）。表为空时只试
+      // capture_preferred 这一档 —— 「只试真的存在的那一档」是最诚实的兜底。
+      const CaptureLevel single_level[1] = {config.capture_preferred};
+      const CaptureLevel* ladder =
+          config.capture_ladder.empty() ? single_level : config.capture_ladder.data();
+      const std::size_t ladder_size =
+          config.capture_ladder.empty() ? std::size_t{1} : config.capture_ladder.size();
       std::size_t start_index = 0;
-      for (std::size_t i = 0; i < kLadderSize; ++i) {
-        if (kLadder[i] == config.capture_preferred) {
+      for (std::size_t i = 0; i < ladder_size; ++i) {
+        if (ladder[i] == config.capture_preferred) {
           start_index = i;
           break;
         }
       }
-      const std::size_t end_index = config.capture_forced ? start_index + 1 : kLadderSize;
+      const std::size_t end_index = config.capture_forced ? start_index + 1 : ladder_size;
       media::CaptureRequest request;
       request.display_id = config.display_id;
       request.max_fps = config.video_fps;
       for (std::size_t i = start_index; i < end_index; ++i) {
-        request.preferred = kLadder[i];
+        request.preferred = ladder[i];
         const Status capture_status = config.capture->Init(request);
         if (IsOk(capture_status)) {
           capture = config.capture;
-          capture_degraded = !config.capture_forced && kLadder[i] != config.capture_preferred;
+          capture_degraded = !config.capture_forced && ladder[i] != config.capture_preferred;
           if (capture_degraded) {
             std::fprintf(stderr, "host: 捕获降级 %s → %s\n", CaptureLevelLabel(config.capture_preferred),
-                         CaptureLevelLabel(kLadder[i]));
+                         CaptureLevelLabel(ladder[i]));
           }
           break;
         }
-        std::fprintf(stderr, "host: 捕获级别 %s 初始化失败（%s）\n", CaptureLevelLabel(kLadder[i]),
+        std::fprintf(stderr, "host: 捕获级别 %s 初始化失败（%s）\n", CaptureLevelLabel(ladder[i]),
                      StatusName(capture_status));
       }
       if (capture == nullptr) {
@@ -264,16 +271,19 @@ Status RunHost(const HostConfig& config) {
     }
 
     // 启动行：脚本据此判断「到底有没有在捕获、有没有在编码」，而不是靠猜。
+    // 编码器品牌名取自编码器本身（VideoEncoder::kind），不写死字面量：mf_software 是
+    // Media Foundation 的牌子，Linux 上没有 MF，写死会让运维去查本机不存在的组件（NYCD-47）。
     const char* level_name = capture != nullptr ? CaptureLevelLabel(capture->level()) : "none";
+    const char* encoder_name =
+        video_encoder.encoder != nullptr ? media::EncoderKindName(video_encoder.encoder->kind()) : "none";
     std::printf("host_state capture_level=%s capture_degraded=%d encoder=%s\n", level_name,
-                capture_degraded ? 1 : 0,
-                video_encoder.encoder != nullptr ? "mf_software" : "none");
+                capture_degraded ? 1 : 0, encoder_name);
     std::fflush(stdout);
     log::Event capture_event("capture.state");
     capture_event.Role("host")
         .CaptureLevel(level_name)
         .Count("degraded", capture_degraded ? 1u : 0u)
-        .Text("encoder", video_encoder.encoder != nullptr ? "mf_software" : "none");
+        .Text("encoder", encoder_name);
     event_sink.Write(capture_event);
   }
 

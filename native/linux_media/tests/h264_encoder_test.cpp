@@ -10,6 +10,8 @@
 #include "mini_test.hpp"
 
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "encoder_openh264.hpp"
@@ -214,4 +216,22 @@ TEST(h264_encoder_rejects_bad_input_and_after_shutdown) {
   CHECK_EQ(encoder->Encode(nycdesk::ByteSpan{pixels.data(), pixels.size()}, kWidth * 4u, 0),
            Status::Internal);
   delete encoder;
+}
+
+// 验收（NYCD-47 #2）：Linux 的软件编码器必须**自己报** EncoderKind::OpenH264。
+// 为什么这条必须在编码器上断言而不是在日志字符串上：会话层的 encoder= 是从 kind 拼出来的，
+// 只要 kind 报对了，日志就不可能再出现 mf_*；反过来若只钉字符串，换实现时没人会发现名字没跟上。
+TEST(h264_encoder_reports_openh264_kind) {
+  VideoEncoder* raw = nullptr;
+  CHECK_EQ(nycdesk::media::CreateVideoEncoder(MakeConfig(), &raw), Status::Ok);
+  if (raw == nullptr) {
+    return;
+  }
+  const std::unique_ptr<VideoEncoder> encoder(raw);
+  CHECK_EQ(encoder->kind(), nycdesk::media::EncoderKind::OpenH264);
+  const char* name = nycdesk::media::EncoderKindName(encoder->kind());
+  std::printf("  encoder kind=%d name=%s\n", static_cast<int>(encoder->kind()), name);
+  CHECK(std::string(name) == "openh264");
+  // Linux 上不许出现 Windows 的牌子（NYCD-47：host_state 曾硬写 encoder=mf_software）。
+  CHECK(std::string(name).find("mf_") == std::string::npos);
 }

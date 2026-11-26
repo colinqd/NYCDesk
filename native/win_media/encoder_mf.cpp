@@ -193,6 +193,9 @@ class MfH264Encoder final : public VideoEncoder {
   Status TakePacket(EncodedPacket* out) override;
   Status SetTargetBitrate(std::uint32_t kbps) override;
   Status RequestKeyframe() override;
+  // 品牌真名由编码器自己报：日志里的 encoder= 从 kind 拼出来，不再靠调用方写死
+  // "mf_software"（那一份字面量在 Linux 上就是谎话，NYCD-47）。
+  EncoderKind kind() const override { return EncoderKind::MfSoftware; }
   EncoderCaps caps() const override;
   void Shutdown() override;
 

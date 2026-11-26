@@ -142,8 +142,25 @@ bool ParseCapture(const char* text, nycdesk::CaptureLevel* level) {
     *level = nycdesk::CaptureLevel::GdiDesktop;
     return true;
   }
+#if !defined(_WIN32)
+  if (std::strcmp(text, "x11") == 0 || std::strcmp(text, "x11_shm") == 0) {
+    *level = nycdesk::CaptureLevel::X11Shm;
+    return true;
+  }
+#endif
   return false;
 }
+
+// 本平台真实存在的捕获档位（从优到劣）。宿主壳是唯一知道平台的地方，这张表由它注入
+// HostConfig：此前 common 里写死的那张 Windows 四级链在 Linux 上会先白试三个不存在的级别，
+// 然后把「从未发生的降级」写进日志（NYCD-47）。所以 Linux 只有一档 X11Shm。
+#if defined(_WIN32)
+constexpr nycdesk::CaptureLevel kPlatformCaptureLadder[] = {
+    nycdesk::CaptureLevel::WgcDisplay, nycdesk::CaptureLevel::DxgiDuplication,
+    nycdesk::CaptureLevel::WgcWindow, nycdesk::CaptureLevel::GdiDesktop};
+#else
+constexpr nycdesk::CaptureLevel kPlatformCaptureLadder[] = {nycdesk::CaptureLevel::X11Shm};
+#endif
 
 // 探测「内核会用它回公网」的那张网卡的本机 IPv4。UDP connect 只查路由表、
 // 不会真的发包，因此离线也能拿到 LAN IP；拿不到时返回空列表，由纯决策逻辑兜底。
@@ -312,7 +329,11 @@ int main(int argc, char** argv) {
     }
     if (is("--capture") && has_value) {
       if (!ParseCapture(argv[++index], &config.capture_preferred)) {
+#if defined(_WIN32)
         std::fprintf(stderr, "--capture 只接受 wgc|dxgi|gdi，收到: %s\n", argv[index]);
+#else
+        std::fprintf(stderr, "--capture 只接受 x11|gdi，收到: %s\n", argv[index]);
+#endif
         return 2;
       }
       config.capture_forced = true;
@@ -386,6 +407,16 @@ int main(int argc, char** argv) {
     }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);
     return 2;
+  }
+
+  // 档位表与默认首选级别都按平台给真名：Windows 是 WGC→DXGI→WGC 窗口→GDI，
+  // Linux 只有 x11_shm 一档。未显式 --capture 时首选 = 本平台的第一档，
+  // 这样启动行不会把「本来就只有这一档」报成 degraded。
+  config.capture_ladder.assign(
+      kPlatformCaptureLadder,
+      kPlatformCaptureLadder + sizeof(kPlatformCaptureLadder) / sizeof(kPlatformCaptureLadder[0]));
+  if (!config.capture_forced) {
+    config.capture_preferred = kPlatformCaptureLadder[0];
   }
 
   // 诊断入口：只回答"这台机器的设备身份是什么"，不碰信令、不监听。

@@ -36,7 +36,33 @@ namespace nycdesk {
 namespace media {
 
 // 编码器实现种类。P1 只产出 MfSoftware；其余枚举先占位，方便上层按能力选择而不改签名。
-enum class EncoderKind : std::uint8_t { None, MfSoftware, Nvenc, Amf, Qsv, Vaapi };
+//
+// 每个值都要对得起自己的名字：MfSoftware 是 Windows Media Foundation 的软件 MFT，
+// OpenH264 是 Linux 侧的 OpenH264 库。品牌名会进日志与指标，运维照着它去查组件 ——
+// 拿 mf_* 指代 Linux 的编码器等于让人去查一个本机不存在的组件（NYCD-47）。
+enum class EncoderKind : std::uint8_t { None, MfSoftware, Nvenc, Amf, Qsv, Vaapi, OpenH264 };
+
+// 日志/指标里的编码器品牌名。这是**唯一**一份名字表：平台层只报 EncoderKind，名字在这里拼。
+// 为什么必须只有一份：两份名字表迟早有一份是旧的，而错的品牌名比没有品牌名更贵。
+inline const char* EncoderKindName(EncoderKind kind) noexcept {
+  switch (kind) {
+    case EncoderKind::MfSoftware:
+      return "mf_software";
+    case EncoderKind::Nvenc:
+      return "nvenc";
+    case EncoderKind::Amf:
+      return "amf";
+    case EncoderKind::Qsv:
+      return "qsv";
+    case EncoderKind::Vaapi:
+      return "vaapi";
+    case EncoderKind::OpenH264:
+      return "openh264";
+    case EncoderKind::None:
+      break;
+  }
+  return "none";
+}
 
 struct EncoderConfig {
   std::uint16_t width{1920}, height{1080}, fps{30};
@@ -134,6 +160,12 @@ class VideoEncoder {
 
   // 请求下一帧为关键帧。实现不支持时返回 Status::NotFound（caps() 不谎报能力）。
   virtual Status RequestKeyframe() = 0;
+
+  // 本实现是哪种编码器（品牌真名）。为什么由编码器自己回答、而不是让调用方按平台写死：
+  // 同一次构建里只有它知道自己链接的是 Media Foundation 还是 OpenH264，调用方那份字面量
+  // 迟早与实现脱节（NYCD-47：Linux 的 host_state 一直打 encoder=mf_software）。
+  // 默认 None = 「不声明」，不冒充任何品牌 —— 猜一个品牌名比留空更有害。
+  virtual EncoderKind kind() const { return EncoderKind::None; }
 
   virtual EncoderCaps caps() const = 0;
 

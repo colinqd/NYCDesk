@@ -6,6 +6,7 @@
 // 所以这里把「未知能力 → 拒绝」「声明 false → 拒绝」「超限 → 拒绝」三档分别钉住。
 
 #include <cstdint>
+#include <string>
 
 #include "mini_test.hpp"
 #include "nycdesk/media/encoder.hpp"
@@ -14,6 +15,8 @@ namespace {
 
 using nycdesk::Status;
 using nycdesk::media::EncoderCaps;
+using nycdesk::media::EncoderKind;
+using nycdesk::media::EncoderKindName;
 using nycdesk::media::ValidateConfigAgainstCaps;
 using nycdesk::protocol::Chroma;
 using nycdesk::protocol::Codec;
@@ -88,4 +91,19 @@ TEST(caps_policy_rejects_oversize_and_unknown_caps) {
   const EncoderCaps half = MakeCaps(true, false, false, false, 0, 0);
   CHECK_EQ(ValidateConfigAgainstCaps(half, MakeConfig(Codec::H264, Chroma::Yuv420, 640, 480)),
            Status::NotSupported);
+}
+
+// 编码器品牌名是「运维照着去查组件」的那一份数据：Linux 的软件编码器绝不许报成 mf_*。
+// 同时把既有枚举值钉住 —— 加值可以，改既有值会让线上日志/指标对不上历史（NYCD-47）。
+TEST(caps_policy_encoder_kind_names_are_platform_true) {
+  CHECK(std::string(EncoderKindName(EncoderKind::MfSoftware)) == "mf_software");
+  CHECK(std::string(EncoderKindName(EncoderKind::OpenH264)) == "openh264");
+  CHECK(std::string(EncoderKindName(EncoderKind::None)) == "none");
+  // Linux 侧的名字里不许出现 Windows 的牌子前缀。
+  CHECK(std::string(EncoderKindName(EncoderKind::OpenH264)).find("mf_") == std::string::npos);
+
+  static_assert(static_cast<std::uint8_t>(EncoderKind::None) == 0, "None 的既有值不许变");
+  static_assert(static_cast<std::uint8_t>(EncoderKind::MfSoftware) == 1, "MfSoftware 的既有值不许变");
+  static_assert(static_cast<std::uint8_t>(EncoderKind::Vaapi) == 5, "Vaapi 的既有值不许变");
+  static_assert(static_cast<std::uint8_t>(EncoderKind::OpenH264) == 6, "OpenH264 是追加值，排在末尾");
 }
