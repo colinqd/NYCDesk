@@ -30,7 +30,14 @@ protocol_version = 2
 # 为什么延迟必须新增一条消息：现有 input_stats 是节流的状态快照（1s/20 条），拿它测延迟
 # 最快只有 1s 粒度，而人眼能分辨 20ms 量级。两处改动全部为**新增可选字段/消息**，
 # rev 6 的对端不受影响。
-schema_rev = "7"
+# schema_rev 8（F17 + F03 协议缺口）：这两处改动的共同点是「服务端早就在跑的入站路径，
+# 在 schema 里根本不存在」，所以服务端只能自己拼第二份结构体绕过生成物。
+#   1) signaling.connect 增加可选 pub_key（请求方设备公钥，供 TOFU 身份绑定）；
+#   2) signaling.relay 方向 server_to_client → both，并取消 addr/port/token 的 required
+#      （客户端申请只发 session_id，其余由服务器填充后推送）。
+# 为什么不算破坏性变更：前者是**新增可选字段**，不带的老客户端走「不绑定」分支；
+# 后者只改方向与必填元数据，wire 字段名与类型一个没动，rev 7 的对端解码不受影响。
+schema_rev = "8"
 generator_version = "1"
 
 [constants]
