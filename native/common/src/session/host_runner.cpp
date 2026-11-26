@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/input/input_pipeline.hpp"
 #include "nycdesk/input/input_stats_throttle.hpp"
 #include "nycdesk/log/event.hpp"
@@ -276,6 +277,16 @@ Status RunHost(const HostConfig& config) {
     event_sink.Write(capture_event);
   }
 
+  // 屏表（schema_rev 10）：被控端**自己枚举到**的显示器表，随 START 回报主控端。
+  // 为什么在会话层再枚举一次，而不是复用 signaling.register 那份：注册可能发生在显示器
+  // 热插拔之前，而 START 描述的是**这一次会话**的事实。两者同源（同一个拼装点
+  // common/display_wire.cpp），不是两份口径。
+  // capture 为空（激励图 / 视频降级）时留空表 = 「只有一块屏」，与缺省语义一致。
+  std::vector<protocol::Display> host_displays;
+  if (capture != nullptr) {
+    host_displays = ToProtocolDisplays(capture->EnumerateDisplays());
+  }
+
   Socket* raw_socket = nullptr;
   // 接受一条连接。超时只是"还没人来"，继续等；联调脚本会在超时后判定失败并杀进程。
   //
@@ -352,7 +363,8 @@ Status RunHost(const HostConfig& config) {
     // 时按 false 报，主控端据此不会在锁定态把本地光标藏掉。
     const SrpOutcome outcome = RunHostHandshake(*channel, clock, config.require_code, kSrpTimeoutMs,
                                                 &peer_device,
-                                                capture != nullptr && capture->cursor_baked());
+                                                capture != nullptr && capture->cursor_baked(),
+                                                host_displays);
     if (outcome != SrpOutcome::Ok) {
       return FailHandshake(*channel, outcome, "host", event_sink);
     }
@@ -565,6 +577,25 @@ Status RunHost(const HostConfig& config) {
   // 采集会话，吞掉失败等于把视频永久定格在最后一帧，而界面上看不出发生了什么。
   const auto switch_capture_display = [&](const protocol::Start& start) {
     const std::uint32_t requested = start.display_id;
+    // 回一条 START，把本机屏表交给主控端（schema_rev 10）。主控端发 START 就是在问
+    // 「你有哪些屏 / 我要这块」——屏表原先只在 signaling.register 上，直连的主控端
+    // （桌面壳）结构上拿不到。空表（单屏）不发，保持单屏主机的线上字节不变。
+    if (!host_displays.empty()) {
+      protocol::Start report{};
+      report.session_id = start.session_id;
+      report.role = protocol::Role::Host;
+      report.profile = protocol::ProfileId::Office;
+      report.display_id = capture_display_id;
+      report.cursor_baked = capture != nullptr && capture->cursor_baked();
+      report.displays = host_displays;
+      if (IsOk(session.SendStart(report))) {
+        // 证据行：主控端能不能给出选屏入口，取决于这一行有没有真的发出去。
+        std::printf("displays_report count=%u\n", static_cast<unsigned>(host_displays.size()));
+        std::fflush(stdout);
+      } else {
+        std::fprintf(stderr, "host: 屏表回报失败\n");
+      }
+    }
     if (requested == capture_display_id) {
       return;  // 同一块屏：不重建采集（每次重建都是一份完整捕获会话 + 关键帧）
     }

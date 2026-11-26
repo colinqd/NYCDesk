@@ -43,7 +43,14 @@ protocol_version = 2
 # 「凭据错，可以重试」与「这台设备换过密钥，只能重新配对」，两者的处置正好相反。
 # 为什么不是破坏性变更：wire 上 code 就是错误码名的字符串，新增一条对老客户端是
 # 未知码（落回失败分支），老服务端也不会发它；没有任何既有字段/取值被改动。
-schema_rev = "9"
+# schema_rev 10（多屏进会话通道）：会话 START 增加可选 displays 屏表（host → client）。
+# 为什么屏表必须走会话通道而不是只留在信令里：rev 6 把屏表挂在 signaling.register 上，
+# 只有**经过信令 lookup** 的主控端才拿得到；而桌面壳是直连被控端会话端口的（不经信令），
+# 于是它在结构上就拿不到屏表，也就无法给出选屏入口。会话通道是唯一**每条客户端路径都有**
+# 的通道（直连 / 信令 / 中继），所以屏表必须在它上面也出现一次。
+# 为什么不是破坏性变更：纯新增可选字段，老被控端不发（客户端按「单屏」处理，display_id
+# 一律按 0 解释，与 rev 9 行为一致），老主控端不认（解码忽略未知键）。
+schema_rev = "10"
 generator_version = "1"
 
 [constants]
@@ -214,6 +221,12 @@ height = { type = "u16", doc = "期望画面高（像素）" }
 # 拿不到 session2 的老系统降级为 false），DXGI 与 GDI 恒 false。缺省 = 未上报 = false，
 # 主控端按「画面里没有光标」处理（失败安全：不隐藏本地光标）。
 cursor_baked = { type = "bool", doc = "被控端采集是否把光标画进帧（WGC 可能 true，DXGI/GDI 恒 false）" }
+# 屏表（schema_rev 10）：被控端在 host → client 的 START 里回报**自己枚举到的**屏表，
+# 与 signaling.register 上报的是同一份数据、同一个拼装点（common/display_wire.cpp）。
+# 为什么同一份数据出现两次：信令那条只有「经 lookup 的主控端」拿得到，而桌面壳直连，
+# 结构上不经过信令；会话通道是唯一每条客户端路径都有的通道。
+# 缺省 = 未上报 = 单屏（主控端按 display_id 一律 0 解释）；列表为空与缺省等价。
+displays = { type = "list<Display>", doc = "被控端显示器表（host→client START）；缺省视为单屏" }
 # SRP-6a（E2）：服务端证明 M2。客户端只有验过 M2 才打印 srp_ok，避免「假宿主收下 A/M1」。
 proof_m2 = { type = "bytes", doc = "SRP 服务端证明 M2 = H(A | M1 | K)；配对码会话必填" }
 

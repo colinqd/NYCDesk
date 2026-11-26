@@ -74,6 +74,10 @@ class SrpHostHandshake {
   // 由 host_runner 在 Init 之后填（它会问 CaptureBackend::cursor_baked()）；
   // 不填 = false = 「不画/不确定」，主控端据此不隐藏本地光标（失败安全）。
   void SetCursorBaked(bool baked) noexcept { cursor_baked_ = baked; }
+  // schema_rev 10：把被控端自己枚举到的屏表写进 START 一并回报。
+  // 为什么由 host_runner 填而不是握手层自己枚举：枚举属于平台层，会话层不认识也不该认识；
+  // 握手层只负责把上层给的事实原样放进消息。
+  void SetDisplays(std::vector<protocol::Display> displays) { displays_ = std::move(displays); }
 
  private:
   std::string code_;
@@ -87,6 +91,7 @@ class SrpHostHandshake {
   std::vector<std::uint8_t> client_nonce_bytes_;
   bool hello_seen_{false};
   bool cursor_baked_{false};
+  std::vector<protocol::Display> displays_{};
 };
 
 // 主控端（客户端）状态机：Begin 出 hello（含 A/nonce）；OnAuthChallenge 校验 B 并算 M1；
@@ -116,7 +121,8 @@ class SrpClientHandshake {
 // 失败时（AuthFailed 等）由调用方打印 srp_failed/AUTH_FAILED，不在本层打日志。
 SrpOutcome RunHostHandshake(transport::Channel& channel, Clock& clock, std::string_view code,
                             std::uint32_t timeout_ms, std::string* client_device_id,
-                            bool cursor_baked = false);
+                            bool cursor_baked = false,
+                            std::vector<protocol::Display> displays = {});
 
 // 主控端：等通道 Open → hello → 挑战 → M1 → 验 M2。成功后通道可直接进入业务消息。
 SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::string_view code,

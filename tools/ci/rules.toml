@@ -135,17 +135,20 @@ manifest = "protocol/gen/manifest.json"
 # schema_rev 上限：协议版本号只允许单调升级，且必须先改生成器/文档再升。
 # contract_check.py 会把 protocol.toml 的 schema_rev（或 --schema-rev 传值）与它比较：
 #   超过上限 = 有人只改了 schema 版本号却没走立项流程 → FAIL。
-# 当前 schema_rev = "9"（服务端持久 TOFU：新增错误码 IDENTITY_CHANGED id=18，
-#   把「设备换过密钥」从 AUTH_FAILED 文案里的固定标记升成一等错误码；wire 上 code 是
-#   错误码名字符串，新增一条对老客户端是未知码，老服务端也不会发它，非破坏性变更）。
-# 历史上限：8（F17 + F03 协议缺口收编：signaling.connect 增加可选 pub_key，signaling.relay 方向改 both
+# 当前 schema_rev = "10"（多屏进会话通道：session.start 增加可选 displays 屏表（host→client）。
+#   为什么必须进会话通道：屏表原先只挂在 signaling.register 上，只有经信令 lookup 的主控端
+#   拿得到，而桌面壳是直连会话端口的；会话通道是唯一每条客户端路径（直连/信令/中继）都有的
+#   通道。纯新增可选字段：老被控端不发（客户端按单屏处理），老主控端忽略未知键）。
+# 历史上限：9（服务端持久 TOFU：新增错误码 IDENTITY_CHANGED id=18，
+#   把「设备换过密钥」从 AUTH_FAILED 文案里的固定标记升成一等错误码）;
+#           8（F17 + F03 协议缺口收编：signaling.connect 增加可选 pub_key，signaling.relay 方向改 both
 #   并取消 addr/port/token 的 required —— 两处都是把服务端已有的入站路径收编回 schema，
 #   wire 字段名/类型未变，老客户端解码不受影响）;
 #           6（多屏上报：register / DeviceInfo 增加 displays 屏表，主控端据此选屏）;
 #           5（注入失败可观测：新增 session.input_stats 推送 id=13）;
 #           4（控制功能补齐：新增 session.text 文本注入通道 id=12）;
 #           3（三平台互控 W1 应有化：grant / 媒体头 20B / 归一化坐标）由 D-054 从 2 提到 3。
-schema_rev_max = 9
+schema_rev_max = 10
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

@@ -93,6 +93,18 @@ Stage A **只占位不实现**：本机无 MSVC/Windows SDK、无服务调试环
 平台层负责把它同步成真实按下状态，并且**只能抬起自己按下的修饰键**（用户手按着 Ctrl 时，
 远端一个无修饰键的事件不能把本地 Ctrl 强制抬起）。实现见 `native/win_media/input_win.cpp`，
 真机验证见 `reports/stage-c-gcad0-local.md` §6.7。
+
+**多屏的三条约定（schema_rev 6 / 10）**：
+
+1. **主屏判定 = 虚拟桌面原点 (0,0)**。wire 上的 `Display` 没有 `primary` 字段，是三端共同的
+   约定而不是遗漏：Windows 上主屏的 `rcMonitor` 恒从 (0,0) 起，所以 (x,y) == (0,0) ⟺ 主屏。
+   加一个 `primary` 位要多改三处判定逻辑，为一个便利引入三处不一致风险，不做。
+2. **`display_id` 的 0 是「主屏」别名**，与表中主屏那项的真实 id 等价（host 分配的 id 从 1 起）。
+   主控端送 0 永远合法；送其他值必须能在屏表里找到，否则就是错位。
+3. **屏表走两条通道**：`signaling.register`（rev 6，经 lookup 的主控端可见）与
+   `session.start.displays`（rev 10，直连的主控端也可见）。两条通道是**同一份数据**、同一个
+   拼装点（`native/common/src/display_wire.cpp`），不是两份口径。只改一处会立刻被
+   「桌面壳看不到屏表」这类问题咬住。
 ### 4.1 长按重复由主控端补发（R-05）
 
 被控端收到的每一条按键都是 `SendInput` 注入的**一次** KEYDOWN，注入路径里没有键盘驱动的

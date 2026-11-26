@@ -103,6 +103,36 @@ TEST(protocol_codec_roundtrip_core_messages) {
   start.height = 1080;
   CheckRoundTrip(MsgID::Start, start, "Start");
 
+  // schema_rev 10：屏表随 START 走（host → client）。多屏下这是**直连**主控端唯一能
+  // 拿到屏表的通道，所以编解码必须逐字段往返，包括负坐标副屏与 DPI 缩放。
+  Start start_screens;
+  start_screens.session_id = "s-2";
+  start_screens.role = Role::Host;
+  start_screens.profile = ProfileId::Office;
+  start_screens.cursor_baked = true;
+  start_screens.displays = {
+      Display{1u, 0, 0, 1920u, 1080u, 1.0f},
+      Display{2u, -1920, 0, 2560u, 1440u, 1.25f},
+  };
+  CheckRoundTrip(MsgID::Start, start_screens, "Start");
+  {
+    const std::string wire = EncodeStart(start_screens);
+    Start decoded{};
+    CHECK(DecodeStartEx(wire, &decoded) == Status::Ok);
+    CHECK_EQ(decoded.displays.size(), static_cast<std::size_t>(2));
+    CHECK_EQ(decoded.displays[1].id, static_cast<std::uint32_t>(2));
+    CHECK_EQ(decoded.displays[1].x, -1920);
+    CHECK_EQ(decoded.displays[1].width, static_cast<std::uint32_t>(2560));
+    CHECK_NEAR(decoded.displays[1].scale, 1.25, 1e-6);
+    CHECK(decoded.cursor_baked);
+  }
+  // 老被控端（rev 9 及以前）不发 displays：解码必须成功且屏表为空 = 单屏。
+  {
+    Start legacy{};
+    CHECK(DecodeStart("{\"session_id\":\"s-3\",\"role\":\"Host\",\"profile\":\"Office\"}", &legacy));
+    CHECK(legacy.displays.empty());
+  }
+
   Config config;
   config.profile = ProfileId::Office;
   config.max_width = 1920;

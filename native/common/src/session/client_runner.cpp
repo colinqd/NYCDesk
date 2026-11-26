@@ -234,15 +234,24 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       }
     });
   }
-  // 对端 START 转给上层（schema_rev 7 / M6）：桌面壳据此决定锁定态藏不藏本地光标。
-  if (config.on_session_start) {
-    session.SetStartHandler([&config](const protocol::Start& start) {
+  // 对端 START：cursor_baked（schema_rev 7 / M6，桌面壳据此决定锁定态藏不藏本地光标）
+  // 与屏表（schema_rev 10，直连路径取屏表的唯一入口）都在这里落地。
+  //
+  // 屏表到货必须打一行：不打印的话，联调脚本没有任何办法区分「被控端只有一块屏」与
+  // 「START 根本没到」——这两种情况在主控端看起来完全一样（都是没有选择入口）。
+  // 只在有表时打，单屏/老被控端线上与日志都逐字节不变。
+  session.SetStartHandler([&config](const protocol::Start& start) {
+    if (!start.displays.empty()) {
+      std::printf("session_start displays=%u\n", static_cast<unsigned>(start.displays.size()));
+      std::fflush(stdout);
+    }
+    if (config.on_session_start) {
       try {
         config.on_session_start(start);
       } catch (...) {
       }
-    });
-  }
+    }
+  });
   std::vector<std::uint8_t> incoming;  // 仅用于退出前的 Bye drain
   const media::VideoRecvStats empty_rx_stats{};
   const auto rx_stats = [&session, &empty_rx_stats]() -> const media::VideoRecvStats& {

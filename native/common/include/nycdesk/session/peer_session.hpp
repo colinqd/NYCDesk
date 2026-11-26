@@ -129,6 +129,10 @@ class PeerSession {
 
   Status SendInput(const protocol::Input& input);
   Status SendBye(const protocol::Bye& bye);
+  // 发一条 session.start（id=4）。被控端用它把自己的屏表回报给主控端（schema_rev 10）：
+  // 屏表原先只在 signaling.register 上，直连的主控端（桌面壳）结构上拿不到；会话通道
+  // 是唯一每条客户端路径都会经过的那条通道。
+  Status SendStart(const protocol::Start& start);
 
   // 主动请求对端立刻出关键帧（这就是那唯一一处把「要 IDR」变成线上消息的地方，
   // 组帧器的请求与用户主动刷新都走它）。
