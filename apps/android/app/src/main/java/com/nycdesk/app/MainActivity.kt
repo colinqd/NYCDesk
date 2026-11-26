@@ -129,6 +129,14 @@ class MainActivity : Activity() {
 
     /** 本次会话的设备身份说明（指纹前 8 字节 / 未就位 / 未注册），由连接线程写入。 */
     private var identityLabel: String = ""
+
+    /**
+     * 会话通道实际走上的传输方式（由 [connectSessionChannel] 写）。
+     *
+     * 界面读它而不是读 `SessionClient` 的字段：没有 session_pins 时根本不会建 TLS，
+     * 那时也要能如实显示"明文"而不是留空让人猜。
+     */
+    private var sessionTransportLabel: String = ""
     private var session: SessionClient? = null
     private var echoThread: Thread? = null
     private var videoDecoder: VideoDecoder? = null
@@ -1089,10 +1097,8 @@ class MainActivity : Activity() {
                 }
                 sig.connectSession(sessionId, lookup.deviceId, pubKey)
 
-                // P2P 会话通道同样加密：pin 与信令那条连接同源（端点配置 / 表单里的同一份）。
-                // 被控端只接受 TLS 1.3，明文客户端会在握手第一跳被拒。
-                sess = SessionClient(candidate.addr, candidate.port, pinHex = pin)
-                sess.connect()
+                // P2P 会话通道：身份来自配置里的 session_pins（被控端证书），不是信令那份 pins。
+                sess = connectSessionChannel(candidate, endpoint?.endpoint?.sessionPins.orEmpty())
 
                 // 可选 SRP-6a：仅当调用方显式提供 srp_code（对端开了 --require-code）才握手。
                 // 走信令的默认路径不握手——配对码已由 lookup 消费，native 客户端同样不握手。
@@ -1126,11 +1132,51 @@ class MainActivity : Activity() {
                     videoDecoder = null
                     busy = false
                     val detail = e.message ?: e.javaClass.simpleName
+                    // 界面文案之外补一行日志：UI 在锁屏/无人值守时看不到，事后排查只能靠 logcat。
+                    Log.w(TAG, "connect failed: $detail")
                     showError("连接失败：$detail${mismatchHint(host, port)}")
                     renderState()
                 }
             }
         }.apply { name = "nycdesk-connect"; isDaemon = true }.start()
+    }
+
+    /**
+     * 建立 P2P 会话通道：有 session_pins 就走 TLS 1.3 + pin（轮换期逐条试），
+     * 没有就**显式明文**——不拿信令的 pins 顶替（那是另一张证书，用它校验等于没校验）。
+     *
+     * 返回前把实际传输方式写进 [sessionTransportLabel]，界面直接显示它。
+     */
+    private fun connectSessionChannel(candidate: Candidate, pins: List<String>): SessionClient {
+        if (pins.isEmpty()) {
+            Log.w(TAG, "会话身份未配置：endpoint 缺少 session_pins，会话通道走明文（无法校验被控端）")
+            sessionTransportLabel = "明文（会话身份未配置）"
+            return SessionClient(candidate.addr, candidate.port).also { it.connect() }
+        }
+        var lastPinError: Exception? = null
+        for (pin in pins) {
+            val client = SessionClient(candidate.addr, candidate.port, pinHex = pin)
+            try {
+                client.connect()
+                sessionTransportLabel = "TLS ${client.negotiatedProtocol ?: "?"} · pin 已校验"
+                return client
+            } catch (e: Exception) {
+                try { client.close() } catch (_: Exception) { }
+                if (!isPinMismatch(e)) throw e
+                lastPinError = e
+            }
+        }
+        throw lastPinError ?: IOException("会话通道 TLS 建链失败")
+    }
+
+    /** TLS 的 pin 不符在 SSLHandshakeException 里，也可能直接是 CertificateException，两种都要认。 */
+    private fun isPinMismatch(e: Throwable): Boolean {
+        var current: Throwable? = e
+        while (current != null) {
+            if (current.message?.contains("TLS_PIN_MISMATCH") == true) return true
+            current = current.cause
+        }
+        return false
     }
 
     private fun enterRealSession(
@@ -1153,10 +1199,9 @@ class MainActivity : Activity() {
         }
         // 两段传输各自如实报：信令（TLS+链+pin）与会话通道（TLS+pin）。
         // 会话通道的协议版本取自这次握手的实际结果，不是写死的"TLS"字样。
-        val p2pTls = session?.negotiatedProtocol ?: "未加密（测试路径）"
         sessionMeta.text =
             "$host:$port · 信令 TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
-            "设备 ${lookup.deviceId} · P2P $p2pTls ${candidate.addr}:${candidate.port} · RTT ${rtt}ms" +
+            "设备 ${lookup.deviceId} · P2P $sessionTransportLabel ${candidate.addr}:${candidate.port} · RTT ${rtt}ms" +
             "$srpLabel$identityLabel"
         // PARTIAL 文案已由 buildSessionPane 设置，首帧真正上屏前保持不动。
         coordReadout.text = "坐标：—  ·  已连接  ·  已发送 0 / 回显 0"

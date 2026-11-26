@@ -33,9 +33,10 @@ class FakeEndpointStore extends EndpointStore {
     }
     // 与真实实现一致：用户层只覆盖地址，pins 继承配置层（所以两处来源会不同）。
     return ResolvedEndpoint(
-      spec: user.copyWith(pins: base.spec.pins),
+      spec: user.copyWith(pins: base.spec.pins, sessionPins: base.spec.sessionPins),
       source: EndpointSource.user,
       pinSource: base.pinSource,
+      sessionPinSource: base.sessionPinSource,
       version: base.version,
     );
   }
@@ -337,8 +338,13 @@ void main() {
       '"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z",'
       '"signing_key_id":null,"signature":null}';
 
-  String endpointEntry(String host, Object port, List<String> pins) =>
-      '{"host":"$host","port":$port,"pins":[${pins.map((String p) => '"$p"').join(',')}]}';
+  String endpointEntry(String host, Object port, List<String> pins,
+      {List<String>? sessionPins}) {
+    final String session = sessionPins == null
+        ? ''
+        : ',"session_pins":[${sessionPins.map((String p) => '"$p"').join(',')}]';
+    return '{"host":"$host","port":$port,"pins":[${pins.map((String p) => '"$p"').join(',')}]$session}';
+  }
 
   group('端点配置解析', () {
     test('合法配置归一化 pin（小写 + 去重），签名占位不参与判定', () {
@@ -352,6 +358,41 @@ void main() {
       expect(parsed.endpoints.single.pins, <String>[pinB, pinA]);
       expect(parsed.signingKeyId, isNull);
       checkEndpointWindow(parsed, endpointNow);
+    });
+
+    test('session_pins 与会话身份：缺失时为空，绝不拿信令的 pins 顶替', () {
+      // 两张不同的证书（信令服务器 vs 被控端），跨字段回退会让"校验了身份"变成假话。
+      final EndpointSpec onlySignaling = parseEndpointDocument(
+        endpointDoc(endpointEntry('a.example.com', 3000, <String>[pinA])),
+      ).endpoints.single;
+      expect(onlySignaling.pins, <String>[pinA]);
+      expect(onlySignaling.sessionPins, isEmpty);
+
+      final EndpointSpec both = parseEndpointDocument(
+        endpointDoc(endpointEntry('a.example.com', 3000, <String>[pinA],
+            sessionPins: <String>[pinB])),
+      ).endpoints.single;
+      expect(both.pins, <String>[pinA]);
+      expect(both.sessionPins, <String>[pinB]);
+    });
+
+    test('session_pins 非法（非 64 hex / 超 4 条）按字段名拒绝', () {
+      expect(
+        () => parseEndpointDocument(endpointDoc(endpointEntry('a.example.com', 3000, <String>[pinA],
+            sessionPins: <String>['not-a-pin']))),
+        throwsA(isA<EndpointConfigException>()),
+      );
+      expect(
+        () => parseEndpointDocument(endpointDoc(endpointEntry('a.example.com', 3000, <String>[pinA],
+            sessionPins: <String>[pinA, pinB, pinA, pinB, pinA]))),
+        throwsA(isA<EndpointConfigException>()),
+      );
+    });
+
+    test('内置默认也带 session_pins（三端逐字段相同的过渡身份）', () {
+      final ResolvedEndpoint bundled = resolveEndpoint(now: endpointNow);
+      expect(bundled.spec.sessionPins, <String>[pinA]);
+      expect(bundled.sessionPinSource, EndpointSource.bundled);
     });
 
     test('pin 超过 4 条拒绝，上限与 Go 的 MaxPins 一致', () {
@@ -390,7 +431,8 @@ void main() {
       expect(bundled.source, EndpointSource.bundled);
       expect(bundled.spec.addr, 'signal.aisvr.asia:3000');
 
-      final String fileText = endpointDoc(endpointEntry('file.example.com', 4000, <String>[pinB]));
+      final String fileText = endpointDoc(endpointEntry('file.example.com', 4000, <String>[pinB],
+          sessionPins: <String>[pinB]));
       final ResolvedEndpoint fromFile = resolveEndpoint(now: endpointNow, configText: fileText);
       expect(fromFile.source, EndpointSource.file);
       expect(fromFile.spec.addr, 'file.example.com:4000');
@@ -405,6 +447,9 @@ void main() {
       expect(fromUser.spec.pins, <String>[pinB]);
       expect(fromUser.pinSource, EndpointSource.file);
       expect(fromUser.pinFromDifferentSource, isTrue);
+      // 会话身份同样按字段继承：用户层没写 session_pins 就用配置层那份，来源如实报 file。
+      expect(fromUser.spec.sessionPins, <String>[pinB]);
+      expect(fromUser.sessionPinSource, EndpointSource.file);
     });
 
     test('坏配置不静默回退到内置默认', () {
@@ -469,9 +514,11 @@ void main() {
           ]),
           endpointStore: FakeEndpointStore(
             resolved: ResolvedEndpoint(
-              spec: const EndpointSpec(host: 'signal.aisvr.asia', port: 3443, pins: <String>[pinA]),
+              spec: const EndpointSpec(host: 'signal.aisvr.asia', port: 3443,
+                  pins: <String>[pinA], sessionPins: <String>[pinA]),
               source: EndpointSource.file,
               pinSource: EndpointSource.file,
+              sessionPinSource: EndpointSource.file,
               version: 20261126,
             ),
           ),
@@ -493,9 +540,11 @@ void main() {
           gateway: gateway,
           endpointStore: FakeEndpointStore(
             resolved: ResolvedEndpoint(
-              spec: const EndpointSpec(host: 'signal.aisvr.asia', port: 3000, pins: <String>[pinA]),
+              spec: const EndpointSpec(host: 'signal.aisvr.asia', port: 3000,
+                  pins: <String>[pinA], sessionPins: <String>[pinA]),
               source: EndpointSource.bundled,
               pinSource: EndpointSource.bundled,
+              sessionPinSource: EndpointSource.bundled,
               version: 20261126,
             ),
           ),

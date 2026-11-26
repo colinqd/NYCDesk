@@ -113,8 +113,9 @@ class _PairingPageState extends State<PairingPage> {
         _resolved = resolved;
         _endpointError = null;
       });
-      // pin 始终跟随配置层（桌面表单没有 pin 输入框，见 docs/endpoint-config.md §4.2）。
-      _controller.updateEndpointPins(resolved.spec.pins, resolved.pinSource.label);
+      // 会话身份跟随配置层的 session_pins（桌面表单没有 pin 输入框，见 docs §4.2）；
+      // 信令的 pins 与会话的 session_pins 是两张证书，这里只把后者交给会话通道。
+      _controller.updateSessionPins(resolved.spec.sessionPins, resolved.sessionPinSource.label);
       if (!fillForm) {
         return;
       }
@@ -130,7 +131,7 @@ class _PairingPageState extends State<PairingPage> {
         _resolved = null;
         _endpointError = error.message;
       });
-      _controller.updateEndpointPins(const <String>[], null);
+      _controller.updateSessionPins(const <String>[], null);
       if (!fillForm) {
         return;
       }
@@ -432,16 +433,18 @@ class _PairingPageState extends State<PairingPage> {
         '——换服务器必须同时换 pin（pin 是叶子证书公钥的指纹）。';
   }
 
-  /// 连接前能说清的 pin 事实：有几条、来自哪一层。没有 pin 时说清"只能明文"。
+  /// 连接前能说清的**会话身份**事实：有几条、来自哪一层。没有时明说只能明文。
+  ///
+  /// 这里只报 `session_pins`：信令的 `pins` 证明不了会话对端是谁（两张不同的证书）。
   String _pinSummary() {
     final ResolvedEndpoint? resolved = _resolved;
     if (resolved == null) {
       return '读取端点配置中…';
     }
-    if (resolved.spec.pins.isEmpty) {
-      return '没有可用 pin：会话通道将退回明文（无法校验服务端身份）';
+    if (resolved.spec.sessionPins.isEmpty) {
+      return '会话身份未配置（缺 session_pins）：会话通道将退回明文，无法校验被控端证书';
     }
-    return '${resolved.spec.pins.length} 条 · 来源：${resolved.pinSource.label}';
+    return '${resolved.spec.sessionPins.length} 条 · 来源：${resolved.sessionPinSource.label}';
   }
 
   Widget _buildInfoCard(ThemeData theme) {

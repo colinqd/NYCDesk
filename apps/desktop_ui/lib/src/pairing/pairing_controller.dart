@@ -31,9 +31,9 @@ class PairingController extends ChangeNotifier {
   String _port;
   String _code;
 
-  /// 端点配置解析出的对端 pin（1..4 条）；没有配置时为空 = 只能走明文。
-  List<String> _pins = const <String>[];
-  String? _pinSourceLabel;
+  /// 端点配置 `session_pins` 解析出的会话通道 pin（1..4 条）；空 = 会话身份未配置，只能走明文。
+  List<String> _sessionPins = const <String>[];
+  String? _sessionPinSourceLabel;
   PairingPhase _phase = PairingPhase.idle;
   PairingFailureKind _failureKind = PairingFailureKind.none;
   PairingGateway? _activeGateway;
@@ -52,8 +52,8 @@ class PairingController extends ChangeNotifier {
   String get host => _host;
   String get port => _port;
   String get code => _code;
-  List<String> get pins => _pins;
-  String? get pinSourceLabel => _pinSourceLabel;
+  List<String> get sessionPins => _sessionPins;
+  String? get sessionPinSourceLabel => _sessionPinSourceLabel;
   PairingPhase get phase => _phase;
   PairingFailureKind get failureKind => _failureKind;
   bool get failed => _phase == PairingPhase.failed;
@@ -93,11 +93,11 @@ class PairingController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 端点解析结果变化时同步 pin：`PairingRequest` 必须带着它去拨号，
-  /// 否则会话通道会以"没有身份"为由退回明文。
-  void updateEndpointPins(List<String> pins, String? sourceLabel) {
-    _pins = List<String>.unmodifiable(pins);
-    _pinSourceLabel = sourceLabel;
+  /// 端点解析结果变化时同步**会话身份**：`PairingRequest` 必须带着它去拨号，
+  /// 否则会话通道会以"没有身份"为由退回明文（并如实显示）。
+  void updateSessionPins(List<String> pins, String? sourceLabel) {
+    _sessionPins = List<String>.unmodifiable(pins);
+    _sessionPinSourceLabel = sourceLabel;
     notifyListeners();
   }
 
@@ -230,8 +230,8 @@ class PairingController extends ChangeNotifier {
       host: _host.trim(),
       port: int.parse(_port.trim()),
       code: _code.trim(),
-      pins: _pins,
-      pinSourceLabel: _pinSourceLabel,
+      sessionPins: _sessionPins,
+      sessionPinSourceLabel: _sessionPinSourceLabel,
     );
     PairingResult result;
     try {
