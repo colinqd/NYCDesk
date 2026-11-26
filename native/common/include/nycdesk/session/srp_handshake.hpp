@@ -46,6 +46,9 @@ enum class SrpOutcome : std::uint8_t {
   ProtocolError = 3,   // 缺字段、方法/组不符
   Timeout = 4,
   ChannelClosed = 5,
+  // 建链阶段的身份失败（TLS 握手内 SPKI pin 不符）。**必须与 Timeout 分开**：
+  // 不然一次证书不匹配会在 10s 后表现为"SRP 超时"，把真实原因彻底埋掉。
+  PinMismatch = 6,
 };
 
 const char* SrpOutcomeName(SrpOutcome outcome) noexcept;

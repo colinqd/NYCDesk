@@ -5,6 +5,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import java.security.cert.CertificateException
+import javax.net.ssl.X509TrustManager
 import org.junit.Test
 
 /**
@@ -30,6 +32,27 @@ class SessionClientHeartbeatTest {
         assertEquals(0, frames[0].size)
         // 真实 JSON 至少 "{}" 两字节，0 长度不会与任何控制消息混淆
         assertTrue(frames[0].isEmpty())
+    }
+
+    @Test
+    fun p2pTrustManager_rejectsMissingChain() {
+        // 会话通道的信任模型是"仅 pin"：宁可拒绝，也不能在没有证书时静默放行。
+        val tm = TlsPin.pinOnlyTrustManagers(TlsPin.DEFAULT_PIN_HEX).first() as X509TrustManager
+        try {
+            tm.checkServerTrusted(null, "ECDHE_ECDSA")
+            throw AssertionError("缺证书链必须抛 CertificateException")
+        } catch (e: CertificateException) {
+            assertTrue(e.message!!.contains("未提供证书链"))
+        }
+    }
+
+    @Test
+    fun p2pSessionClient_startsWithoutTlsMetadataBeforeConnect() {
+        // 未连接时不能预先谎报"已加密"：界面读的就是这两个字段。
+        val client = SessionClient("127.0.0.1", 1, pinHex = TlsPin.DEFAULT_PIN_HEX)
+        assertNull(client.negotiatedProtocol)
+        assertNull(client.verifiedPin)
+        client.close()
     }
 
     @Test

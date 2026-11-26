@@ -79,10 +79,11 @@ int main() {
   // 1) ABI 与版本：Dart 侧只比较 major，次版本用来做能力探测。
   CHECK(nycdesk_abi_version() == NYCDESK_FFI_ABI);
   // v1.9 追加了会话通道 TLS 的三个导出（nycdesk_connect_tls / _persistent_tls /
-  // nycdesk_listen_tls），ABI 次版本号随之 +1；major 仍是 1，老调用方按 major 判兼容。
-  CHECK(NYCDESK_FFI_ABI == 0x00010009);
+  // nycdesk_listen_tls）；v1.10 追加了 NYCDESK_ERR_TLS_PIN_MISMATCH（把"证书不匹配"
+  // 与"连接失败"分开）。major 仍是 1，老调用方按 major 判兼容，次版本用来做能力探测。
+  CHECK(NYCDESK_FFI_ABI == 0x0001000A);
   const char* version = nycdesk_version();
-  CHECK(version != nullptr && std::strncmp(version, "1.8.", 4) == 0);
+  CHECK(version != nullptr && std::strncmp(version, "1.10.", 5) == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 2) 实例 + 回调 + 纹理。

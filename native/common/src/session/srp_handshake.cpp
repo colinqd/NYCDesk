@@ -112,6 +112,8 @@ const char* SrpOutcomeName(SrpOutcome outcome) noexcept {
       return "Timeout";
     case SrpOutcome::ChannelClosed:
       return "ChannelClosed";
+    case SrpOutcome::PinMismatch:
+      return "PinMismatch";
   }
   return "Unknown";
 }
@@ -410,7 +412,13 @@ SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::st
                               std::uint32_t timeout_ms) {
   const std::uint64_t deadline_ms = NowMs(clock) + timeout_ms;
   while (channel.state() != transport::ChannelState::Open) {
-    (void)channel.Tick(NowMs(clock));
+    const Status ticked = channel.Tick(NowMs(clock));
+    if (ticked == Status::PinMismatch) {
+      // 身份不符时重连没有意义：channel 的退避会一直重试到 SRP 预算耗尽，
+      // 用户最后看到的是"配对超时"，而真实原因是证书/pin。
+      std::fprintf(stderr, "srp: 建链时对端证书 SPKI pin 不匹配（TLS_PIN_MISMATCH）\n");
+      return SrpOutcome::PinMismatch;
+    }
     if (channel.state() == transport::ChannelState::Closed) {
       return SrpOutcome::ChannelClosed;
     }
@@ -433,7 +441,10 @@ SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::st
   bool proof_sent = false;
   std::vector<std::uint8_t> incoming;
   while (NowMs(clock) <= deadline_ms) {
-    (void)channel.Tick(NowMs(clock));
+    const Status ticked = channel.Tick(NowMs(clock));
+    if (ticked == Status::PinMismatch) {
+      return SrpOutcome::PinMismatch;
+    }
     const Status polled = channel.PollMessage(&incoming);
     if (polled == Status::NotFound) {
       if (channel.state() == transport::ChannelState::Closed) {

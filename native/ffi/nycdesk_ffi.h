@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 9
+#define NYCDESK_FFI_VERSION_MINOR 10
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x00010009
+#define NYCDESK_FFI_ABI 0x0001000A
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -45,6 +45,10 @@ extern "C" {
 #define NYCDESK_ERR_AUTH (-8)
 #define NYCDESK_ERR_ALREADY_RUNNING (-9)
 #define NYCDESK_ERR_NO_INSTANCE (-10)
+/* v1.10：会话通道 TLS 握手内部判定"对端身份不符"（SPKI pin 与配置的不一致）。
+   与 NYCDESK_ERR_IO 分开是刻意的：IO 该重连，pin 不符重连不会变对，而且 UI 必须能说
+   「服务器证书不匹配」而不是笼统的「连接失败」——这两件事的排查方向相反。 */
+#define NYCDESK_ERR_TLS_PIN_MISMATCH (-11)
 
 /* 事件 kind（docs §2.1）。 */
 #define NYCDESK_EVENT_NONE 0

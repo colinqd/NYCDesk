@@ -56,6 +56,11 @@ class FfiPairingGateway implements PairingGateway {
   /// DLL 返回的纹理 token（重建引擎纹理时 register 需要它，token 本身不变）。
   int _lastTextureToken = 0;
 
+  /// 本次配对实际走上的传输方式与所用 pin（由拨号路径写入，供会话摘要如实显示）。
+  SessionTransport _transport = SessionTransport.plaintext;
+  String? _plaintextReasonText;
+  String? _pinUsed;
+
   /// 注入统计轮询（Q1）。被控端本身按 1s/20 条节流推送，1s 拉一次刚好，
   /// 也不会因为「没有帧」而停更（画面卡住时用户更需要知道输入有没有被拦住）。
   Timer? _statsTimer;
@@ -85,66 +90,22 @@ class FfiPairingGateway implements PairingGateway {
   @override
   Future<PairingResult> pair(PairingRequest request) async {
     final int attempt = ++_attempt;
-    int rc;
-    if (persistentSession) {
-      rc = native.connectPersistent(
-        host: request.host,
-        port: request.port,
-        code: request.code,
-        timeoutMs: timeout.inMilliseconds,
-      );
-      if (rc == nycdeskErrUnsupported) {
-        // 老 DLL：退回一轮会话，不伪造常驻能力。
-        rc = native.connect(
-          host: request.host,
-          port: request.port,
-          code: request.code,
-        );
-      }
+    // 降级必须**先判定再拨号**：连上了再补一句"其实是明文"就是本条任务明令禁止的状态。
+    final String? downgrade = _plaintextReason(request);
+    final _StartOutcome start;
+    if (downgrade == null) {
+      start = await _startTls(request, attempt);
     } else {
-      rc = native.connect(
-        host: request.host,
-        port: request.port,
-        code: request.code,
-      );
+      debugPrint('[nycdesk] 会话通道降级为明文：$downgrade');
+      start = await _startPlaintext(request, attempt, downgrade);
     }
-    if (rc != nycdeskOk) {
-      return PairingFailure(wireForFfiError(rc));
-    }
-    if (persistentSession) {
-      // 常驻会话不会自然结束：只在短宽限期内抓早期失败（如配对码错误）。
-      // 真正的运行中错误由会话页的状态轮询呈现，不在这里阻塞 15 秒。
-      final DateTime deadline = DateTime.now().add(handshakeGrace);
-      while (DateTime.now().isBefore(deadline)) {
-        if (attempt != _attempt) {
-          return const PairingCancelled();
-        }
-        final int early = native.lastErrorCode;
-        if (early != 0) {
-          return PairingFailure(wireForFfiError(early));
-        }
-        await Future<void>.delayed(pollInterval);
-      }
-      if (attempt != _attempt) {
+    switch (start) {
+      case _StartCancelled():
         return const PairingCancelled();
-      }
-      final int error = native.lastErrorCode;
-      if (error != 0) {
-        return PairingFailure(wireForFfiError(error));
-      }
-    }
-    while (!persistentSession && native.sessionRunning) {
-      if (attempt != _attempt) {
-        return const PairingCancelled();
-      }
-      await Future<void>.delayed(pollInterval);
-    }
-    if (attempt != _attempt) {
-      return const PairingCancelled();
-    }
-    final int error = native.lastErrorCode;
-    if (error != 0) {
-      return PairingFailure(wireForFfiError(error));
+      case _StartFailed(wire: final String wire):
+        return PairingFailure(wire);
+      case _StartOk():
+        break;
     }
     if (attempt != _attempt) {
       return const PairingCancelled();
@@ -192,8 +153,11 @@ class FfiPairingGateway implements PairingGateway {
         host: request.host,
         port: request.port,
         deviceName: '原生会话（FFI v1）',
-        tlsVersion: '已协商',
-        pinStatus: request.code.isEmpty ? '未启用' : '已校验',
+        // 传输方式由真正拨号的那一层写进来，不是在这里猜。
+        transport: _transport,
+        plaintextReason: _plaintextReasonText,
+        pinSourceLabel: _transport == SessionTransport.tls ? request.pinSourceLabel : null,
+        pinUsed: _pinUsed,
         nativeBacked: true,
         textureId: registered ? engineId : (hasTexture ? token : null),
         textureSharedHandle: hasTexture ? native.textureSharedHandle : 0,
@@ -206,6 +170,145 @@ class FfiPairingGateway implements PairingGateway {
         remoteHeight: _frameHeight ?? (hasTexture ? textureHeight : null),
       ),
     );
+  }
+
+  /// 必须走明文的原因；null = 可以（也应该）走 TLS。
+  ///
+  /// 两个理由都写进 UI 的传输状态行：**没有 pin 就不能说"已校验"**，没有 TLS 就不能
+  /// 假装加密。宁可让用户看见"明文"两个字，也不能让他在以为加密的通道里传键鼠。
+  String? _plaintextReason(PairingRequest request) {
+    if (!native.supportsSessionTls) {
+      return '本机 nycdesk_ffi.dll 没有会话通道 TLS 导出（早于 v1.9）';
+    }
+    if (request.pins.isEmpty) {
+      return '端点配置里没有可用 pin，无法校验服务端身份';
+    }
+    return null;
+  }
+
+  /// 拨号 + 等早期失败。多 pin（轮换期 1..4 条）逐条试：pin 不符换下一条，
+  /// 其余错误直接失败——把"换了证书但配置里还有旧 pin"这种正常轮换当成硬故障会误伤。
+  Future<_StartOutcome> _startTls(PairingRequest request, int attempt) async {
+    String? lastWire;
+    for (final String pin in request.pins) {
+      final int rc = persistentSession
+          ? native.connectPersistentTls(
+              host: request.host,
+              port: request.port,
+              code: request.code,
+              peerSpkiPin: pin,
+              timeoutMs: timeout.inMilliseconds,
+            )
+          : native.connectTls(
+              host: request.host,
+              port: request.port,
+              code: request.code,
+              peerSpkiPin: pin,
+              timeoutMs: timeout.inMilliseconds,
+            );
+      if (rc == nycdeskErrUnsupported) {
+        // 上面已按 supportsSessionTls 判过；半新不旧的 DLL 也绝不静默退回明文。
+        return _StartFailed(wireForFfiError(rc));
+      }
+      if (rc != nycdeskOk) {
+        return _StartFailed(wireForFfiError(rc));
+      }
+      final _EarlyOutcome early = await _awaitEarlyError(attempt);
+      switch (early) {
+        case _EarlyCancelled():
+          return const _StartCancelled();
+        case _EarlyError(code: final int code):
+          native.disconnect();
+          if (code == nycdeskErrTlsPinMismatch) {
+            lastWire = wireForFfiError(code);
+            continue; // 试下一条 pin
+          }
+          return _StartFailed(wireForFfiError(code));
+        case _EarlyNone():
+          _transport = SessionTransport.tls;
+          _pinUsed = pin;
+          _plaintextReasonText = null;
+          return const _StartOk();
+      }
+    }
+    return _StartFailed(lastWire ?? wireForFfiError(nycdeskErrTlsPinMismatch));
+  }
+
+  /// 显式明文路径。所有调用点都必须先拿到原因，并把它带进会话摘要。
+  Future<_StartOutcome> _startPlaintext(
+      PairingRequest request, int attempt, String reason) async {
+    int rc;
+    if (persistentSession) {
+      rc = native.connectPersistent(
+        host: request.host,
+        port: request.port,
+        code: request.code,
+        timeoutMs: timeout.inMilliseconds,
+      );
+      if (rc == nycdeskErrUnsupported) {
+        // 老 DLL：退回一轮会话，不伪造常驻能力。
+        rc = native.connect(
+          host: request.host,
+          port: request.port,
+          code: request.code,
+        );
+      }
+    } else {
+      rc = native.connect(
+        host: request.host,
+        port: request.port,
+        code: request.code,
+      );
+    }
+    if (rc != nycdeskOk) {
+      return _StartFailed(wireForFfiError(rc));
+    }
+    final _EarlyOutcome early = await _awaitEarlyError(attempt);
+    switch (early) {
+      case _EarlyCancelled():
+        return const _StartCancelled();
+      case _EarlyError(code: final int code):
+        return _StartFailed(wireForFfiError(code));
+      case _EarlyNone():
+        _transport = SessionTransport.plaintext;
+        _pinUsed = null;
+        _plaintextReasonText = reason;
+        return const _StartOk();
+    }
+  }
+
+  /// 等早期结果：常驻会话只在宽限期内抓早期失败（真正的运行中错误由会话页轮询呈现）；
+  /// 一次性会话等它整轮跑完。
+  Future<_EarlyOutcome> _awaitEarlyError(int attempt) async {
+    if (persistentSession) {
+      final DateTime deadline = DateTime.now().add(handshakeGrace);
+      while (DateTime.now().isBefore(deadline)) {
+        if (attempt != _attempt) {
+          return const _EarlyCancelled();
+        }
+        final int early = native.lastErrorCode;
+        if (early != 0) {
+          return _EarlyError(early);
+        }
+        await Future<void>.delayed(pollInterval);
+      }
+      if (attempt != _attempt) {
+        return const _EarlyCancelled();
+      }
+      final int error = native.lastErrorCode;
+      return error == 0 ? const _EarlyNone() : _EarlyError(error);
+    }
+    while (native.sessionRunning) {
+      if (attempt != _attempt) {
+        return const _EarlyCancelled();
+      }
+      await Future<void>.delayed(pollInterval);
+    }
+    if (attempt != _attempt) {
+      return const _EarlyCancelled();
+    }
+    final int error = native.lastErrorCode;
+    return error == 0 ? const _EarlyNone() : _EarlyError(error);
   }
 
   /// 起注入统计轮询；已有轮询先停掉（重连后不要留两个）。
@@ -370,4 +473,42 @@ class FfiPairingGateway implements PairingGateway {
   @override
   int sendText(String text, {int replaceLen = 0}) =>
       native.sendText(text, replaceLen: replaceLen);
+}
+
+/// 拨号结果：成功 / 失败（带 wire 错误码）/ 被取消。
+sealed class _StartOutcome {
+  const _StartOutcome();
+}
+
+class _StartOk extends _StartOutcome {
+  const _StartOk();
+}
+
+class _StartFailed extends _StartOutcome {
+  const _StartFailed(this.wire);
+
+  final String wire;
+}
+
+class _StartCancelled extends _StartOutcome {
+  const _StartCancelled();
+}
+
+/// 会话启动后的早期状态。
+sealed class _EarlyOutcome {
+  const _EarlyOutcome();
+}
+
+class _EarlyNone extends _EarlyOutcome {
+  const _EarlyNone();
+}
+
+class _EarlyError extends _EarlyOutcome {
+  const _EarlyError(this.code);
+
+  final int code;
+}
+
+class _EarlyCancelled extends _EarlyOutcome {
+  const _EarlyCancelled();
 }

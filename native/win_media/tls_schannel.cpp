@@ -232,7 +232,8 @@ class SchannelTlsProvider final : public TlsProvider {
                                               MakeSpan(expected_pin.data(), expected_pin.size()))) {
       std::fprintf(stderr, "tls: SPKI pin 不匹配（TLS_PIN_MISMATCH）\n");
       stream_->CleanupLocked();
-      return Status::IoError;
+      // 单独的状态码：上层要能把它与"网络断了"分开，否则 UI 只能报"连不上"。
+      return Status::PinMismatch;
     }
     return stream_->FinishHandshakeLocked(mode, actual_pin);
   }

@@ -9,6 +9,7 @@ import 'package:nycdesk_desktop_ui/native/relative_pointer.dart';
 import 'package:nycdesk_desktop_ui/native/texture_registrar.dart';
 import 'package:nycdesk_desktop_ui/protocol/gen/errors_gen.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/ffi_pairing_gateway.dart';
+import 'package:nycdesk_desktop_ui/src/pairing/pairing_error_text.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 
 /// 不加载 DLL 的假原生桥；只模拟 FFI 返回的标量。
@@ -61,6 +62,64 @@ class FakeDesktopNative implements DesktopNative {
     persistentCalls++;
     running = persistentResult == nycdeskOk;
     return persistentResult;
+  }
+
+  /// ---- 会话通道 TLS 的假实现 ----
+  /// 默认 true：新 DLL 一定有三个 TLS 导出；设 false 模拟 v1.9 之前的 DLL。
+  bool tlsCapable = true;
+
+  /// 期望的 pin；null = 任何 pin 都算匹配。不匹配时按真实 DLL 的行为模拟：
+  /// 拨号**返回 OK**（会话线程已起），错误码异步出现在 lastErrorCode 里。
+  String? expectedPin;
+
+  int tlsConnectCalls = 0;
+  int tlsPersistentCalls = 0;
+  final List<String> tlsPins = <String>[];
+  int? tlsUnsupportedTimes;
+
+  int _tlsResult(String pin) {
+    if (tlsUnsupportedTimes != null && tlsUnsupportedTimes! > 0) {
+      tlsUnsupportedTimes = tlsUnsupportedTimes! - 1;
+      return nycdeskErrUnsupported;
+    }
+    tlsPins.add(pin);
+    // 假实现模拟"一轮会话已经跑完"：running=false 让非常驻路径立刻读到结论，
+    // 否则测试要自己去改 running，多 pin 轮换第二次就会卡在轮询里。
+    running = false;
+    if (expectedPin != null && pin != expectedPin) {
+      errorCode = nycdeskErrTlsPinMismatch;
+      return nycdeskOk;
+    }
+    errorCode = 0;
+    return nycdeskOk;
+  }
+
+  @override
+  bool get supportsSessionTls => tlsCapable;
+
+  @override
+  int connectTls({
+    required String host,
+    required int port,
+    required String code,
+    required String peerSpkiPin,
+    int messages = 1,
+    int timeoutMs = 15000,
+  }) {
+    tlsConnectCalls++;
+    return _tlsResult(peerSpkiPin);
+  }
+
+  @override
+  int connectPersistentTls({
+    required String host,
+    required int port,
+    required String code,
+    required String peerSpkiPin,
+    int timeoutMs = 15000,
+  }) {
+    tlsPersistentCalls++;
+    return _tlsResult(peerSpkiPin);
   }
 
   @override
@@ -257,6 +316,105 @@ void main() {
     expect(wireForFfiError(nycdeskErrNotFound), ProtocolErrorCode.deviceOffline.wire);
     expect(wireForFfiError(nycdeskErrInternal), ProtocolErrorCode.internal.wire);
     expect(wireForFfiError(-9999), ProtocolErrorCode.internal.wire);
+    // v1.10：证书身份失败必须映射成可区分的 wire 值，而不是落到 INTERNAL/NETWORK。
+    expect(wireForFfiError(nycdeskErrTlsPinMismatch), kTlsPinMismatchWire);
+    expect(kTlsPinMismatchWire, 'TLS_PIN_MISMATCH');
+  });
+
+  test('证书不匹配的用户文案点名"证书"，不是笼统的"连接失败"', () {
+    final String message = pairingErrorMessage(kTlsPinMismatchWire);
+    expect(message, contains('服务器证书不匹配'));
+    expect(message, contains('pin'));
+    expect(message, isNot(contains('未知错误')));
+  });
+
+  // 会话通道 TLS：pin 来自端点配置，必须真的进到拨号那一跳，而且摘要如实反映传输方式。
+  test('会话通道 TLS：pin 命中即加密，摘要写明身份来源与所用 pin', () async {
+    const String pin = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    final FakeDesktopNative fake = FakeDesktopNative()..expectedPin = pin;
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+    );
+
+    final Future<PairingResult> future = gateway.pair(
+        const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456',
+            pins: <String>[pin], pinSourceLabel: '本地配置'));
+    fake.running = false;
+    final PairingResult result = await future;
+
+    expect(fake.tlsConnectCalls, 1);
+    expect(fake.connectCalls, 0, reason: '有 pin 就绝不能再走明文入口');
+    expect(fake.tlsPins, <String>[pin]);
+    final SessionSummary session = (result as PairingSuccess).session;
+    expect(session.transport, SessionTransport.tls);
+    expect(session.pinUsed, pin);
+    expect(session.pinSourceLabel, '本地配置');
+    expect(session.transportLabel, contains('TLS 1.3'));
+  });
+
+  test('会话通道 TLS：错 pin 被拒，错误可区分且不留下"已加密"的假象', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..expectedPin = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+    );
+
+    final Future<PairingResult> future = gateway.pair(
+        const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456',
+            pins: <String>['cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc']));
+    fake.running = false;
+    final PairingResult result = await future;
+
+    expect(result, isA<PairingFailure>());
+    expect((result as PairingFailure).wire, kTlsPinMismatchWire);
+    expect(fake.textureCreates, 0);
+  });
+
+  test('会话通道 TLS：多 pin 轮换时逐条试，命中的那条被记住', () async {
+    const String oldPin = '1111111111111111111111111111111111111111111111111111111111111111';
+    const String newPin = '2222222222222222222222222222222222222222222222222222222222222222';
+    final FakeDesktopNative fake = FakeDesktopNative()..expectedPin = newPin;
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+    );
+
+    final Future<PairingResult> future = gateway.pair(
+        const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456',
+            pins: <String>[oldPin, newPin]));
+    fake.running = false;
+    final PairingResult result = await future;
+
+    expect(fake.tlsPins, <String>[oldPin, newPin]);
+    final SessionSummary session = (result as PairingSuccess).session;
+    expect(session.pinUsed, newPin);
+  });
+
+  test('会话通道 TLS：老 DLL 缺导出 → 显式明文并写明原因（绝不静默）', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()..tlsCapable = false;
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+    );
+
+    final Future<PairingResult> future = gateway.pair(
+        const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456',
+            pins: <String>['dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd']));
+    fake.running = false;
+    final PairingResult result = await future;
+
+    expect(fake.tlsConnectCalls, 0);
+    expect(fake.connectCalls, 1, reason: '没有 TLS 导出只能走明文，但必须被记录');
+    final SessionSummary session = (result as PairingSuccess).session;
+    expect(session.transport, SessionTransport.plaintext);
+    expect(session.plaintextReason, contains('TLS'));
+    expect(session.transportLabel, contains('明文'));
   });
 
   test('FFI 网关：会话结束后创建纹理', () async {

@@ -74,6 +74,38 @@ object TlsPin {
         return arrayOf(ChainAndPinTrustManager(delegate, expected))
     }
 
+    /**
+     * **仅 pin** 的 TrustManager：不校验证书链，只要求叶子 SPKI pin 与期望值逐字节相同。
+     *
+     * 为什么 P2P 会话通道不能复用 [trustManagers]：被控端的会话身份是**进程内一次性自签证书**
+     * （或运维部署的 PFX），它不是 devcert CA 签的，链校验必然失败；而 pin 已经把身份绑到
+     * 具体公钥上，比主机名/链更强。这与 native 客户端（`tls_schannel.cpp` 的
+     * SCH_CRED_MANUAL_CRED_VALIDATION + 握手内 pin 比对）是同一条口径：
+     * **不接受"跳过证书校验"，只接受"用 pin 取代链校验"**。
+     */
+    fun pinOnlyTrustManagers(pinHex: String): Array<TrustManager> {
+        val expected = normalizePin(pinHex)
+        return arrayOf(object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                val leaf = chain?.firstOrNull() ?: throw CertificateException("服务端未提供证书链")
+                val actual = spkiPin(leaf.publicKey.encoded)
+                if (!constantTimeEquals(actual, expected)) {
+                    throw CertificateException("TLS_PIN_MISMATCH: 期望 $expected，实际 $actual")
+                }
+            }
+        })
+    }
+
+    /** pin 比较用定长逐字节异或，避免早退带来的计时侧信道。 */
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        if (a.length != b.length) return false
+        var diff = 0
+        for (i in a.indices) diff = diff or (a[i].code xor b[i].code)
+        return diff == 0
+    }
+
     /** 校验 pin 输入：接受 64 位 hex（大小写不敏感）或 b64:前缀，统一成小写 hex 比较。 */
     fun normalizePin(raw: String?): String {
         val value = raw?.trim().orEmpty()
@@ -100,14 +132,6 @@ object TlsPin {
             if (!constantTimeEquals(actual, expectedPin)) {
                 throw CertificateException("TLS_PIN_MISMATCH: 期望 $expectedPin，实际 $actual")
             }
-        }
-
-        /** pin 比较用定长逐字节异或，避免早退带来的计时侧信道。 */
-        private fun constantTimeEquals(a: String, b: String): Boolean {
-            if (a.length != b.length) return false
-            var diff = 0
-            for (i in a.indices) diff = diff or (a[i].code xor b[i].code)
-            return diff == 0
         }
     }
 }

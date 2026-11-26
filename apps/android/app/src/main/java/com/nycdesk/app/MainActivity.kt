@@ -1089,8 +1089,10 @@ class MainActivity : Activity() {
                 }
                 sig.connectSession(sessionId, lookup.deviceId, pubKey)
 
-                sess = SessionClient(candidate.addr, candidate.port)
-                sess.connect()                      // P2P 输入通道
+                // P2P 会话通道同样加密：pin 与信令那条连接同源（端点配置 / 表单里的同一份）。
+                // 被控端只接受 TLS 1.3，明文客户端会在握手第一跳被拒。
+                sess = SessionClient(candidate.addr, candidate.port, pinHex = pin)
+                sess.connect()
 
                 // 可选 SRP-6a：仅当调用方显式提供 srp_code（对端开了 --require-code）才握手。
                 // 走信令的默认路径不握手——配对码已由 lookup 消费，native 客户端同样不握手。
@@ -1149,9 +1151,12 @@ class MainActivity : Activity() {
             false -> " · SRP 失败"
             null -> ""
         }
+        // 两段传输各自如实报：信令（TLS+链+pin）与会话通道（TLS+pin）。
+        // 会话通道的协议版本取自这次握手的实际结果，不是写死的"TLS"字样。
+        val p2pTls = session?.negotiatedProtocol ?: "未加密（测试路径）"
         sessionMeta.text =
-            "$host:$port · TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
-            "设备 ${lookup.deviceId} · P2P ${candidate.addr}:${candidate.port} · RTT ${rtt}ms" +
+            "$host:$port · 信令 TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
+            "设备 ${lookup.deviceId} · P2P $p2pTls ${candidate.addr}:${candidate.port} · RTT ${rtt}ms" +
             "$srpLabel$identityLabel"
         // PARTIAL 文案已由 buildSessionPane 设置，首帧真正上屏前保持不动。
         coordReadout.text = "坐标：—  ·  已连接  ·  已发送 0 / 回显 0"

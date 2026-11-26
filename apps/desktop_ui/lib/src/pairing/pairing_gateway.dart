@@ -6,6 +6,19 @@ import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 import '../../native/relative_pointer.dart';
 
+/// 会话通道实际用的传输。
+///
+/// 为什么必须是枚举而不是一串文案：旧实现的 `tlsVersion` 是写死的“已协商”，
+/// 于是**明文会话在界面上也显示成加密**。传输方式只能由真正拨号的那一层如实写进来。
+enum SessionTransport {
+  /// 会话通道 TLS 1.3，且已按配置的 pin 校验过对端证书。
+  tls,
+
+  /// 明文 TCP。只允许出现在**已明示原因**的降级路径上（老 DLL / 无 pin），
+  /// 而且界面必须把它显示出来——静默明文是本项目明令禁止的状态。
+  plaintext,
+}
+
 /// 会话摘要。
 ///
 /// `simulated == true` 表示界面预览；`nativeBacked == true` 表示 FFI v1 会话
@@ -16,8 +29,10 @@ class SessionSummary {
     required this.host,
     required this.port,
     required this.deviceName,
-    required this.tlsVersion,
-    required this.pinStatus,
+    required this.transport,
+    this.plaintextReason,
+    this.pinSourceLabel,
+    this.pinUsed,
     this.simulated = false,
     this.nativeBacked = false,
     this.textureId,
@@ -32,8 +47,27 @@ class SessionSummary {
   final String host;
   final int port;
   final String deviceName;
-  final String tlsVersion;
-  final String pinStatus;
+
+  /// 这条会话通道到底是不是加密的（来自拨号层的返回值，不是猜测）。
+  final SessionTransport transport;
+
+  /// [transport] 为明文时的原因（老 DLL / 配置里没有 pin）。TLS 时为 null。
+  final String? plaintextReason;
+
+  /// pin 来自哪一层（内置默认 / 本地配置 / 用户填写）；明文会话为 null。
+  final String? pinSourceLabel;
+
+  /// 实际通过握手校验的那条 pin（多 pin 轮换时可能与配置里的第一条不同）。
+  final String? pinUsed;
+
+  /// 界面一行状态：说清“加密没有、身份校验过没有”。
+  String get transportLabel {
+    if (transport == SessionTransport.tls) {
+      final String source = pinSourceLabel == null ? '' : '（来源：$pinSourceLabel）';
+      return 'TLS 1.3 · 服务端 pin 已校验$source';
+    }
+    return '明文（未加密）· pin 未校验${plaintextReason == null ? '' : ' — $plaintextReason'}';
+  }
 
   /// true 表示界面预览数据，未建立真实连接。
   final bool simulated;
@@ -71,11 +105,21 @@ class PairingRequest {
     required this.host,
     required this.port,
     required this.code,
+    this.pins = const <String>[],
+    this.pinSourceLabel,
   });
 
   final String host;
   final int port;
   final String code;
+
+  /// 端点配置解析出的对端证书 SPKI pin（1..kMaxPins 条，轮换期可能多条）。
+  ///
+  /// 空 = 没有可用身份。会话通道 TLS 不接受空 pin，网关会走**显式告警的明文**路径，
+  /// 而不是自己编一个 pin 或放弃校验。
+  final List<String> pins;
+
+  final String? pinSourceLabel;
 }
 
 /// 配对结果。失败时只带 wire 错误码，文案由 UI 层映射。
@@ -240,8 +284,8 @@ class DemoPairingGateway extends PairingGateway {
         host: request.host,
         port: request.port,
         deviceName: '预览设备（模拟）',
-        tlsVersion: '未协商',
-        pinStatus: '未设置',
+        transport: SessionTransport.plaintext,
+        plaintextReason: '界面预览：没有建立任何连接',
         simulated: true,
       ),
     );
