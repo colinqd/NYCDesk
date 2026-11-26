@@ -1,0 +1,32 @@
+# 换行纪律（与 protocol/codegen/gen.py 的 --check 直接相关）
+#
+# 为什么要有这个文件：仓库里的生成物在库内是 LF，而 git 在 Windows 上默认
+# core.autocrlf=true 会把它们检出成 CRLF。gen.py --check 比对的是内容，
+# 落在 CRLF 检出上就会把「内容完全相同」判成 12 个文件漂移，并按提示把 CRLF 的
+# 哈希写进 manifest —— 那才是真的漂移。gen.py 侧已做比较归一，这里再从源头
+# 把换行固定下来，两边都堵上。
+* text=auto eol=lf
+
+# PowerShell / 批处理按 Windows 惯例用 CRLF 检出（它们的解析器对 LF 支持不完整）。
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制：不做行尾转换，也不参与文本 diff。
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.bmp binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.exe binary
+*.dll binary
+*.lib binary
+*.pdb binary
+*.obj binary
+*.a binary
+*.so binary
+*.dylib binary

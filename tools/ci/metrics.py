@@ -47,16 +47,19 @@ class DirStat:
     loc: int
 
 
-def dir_stat(root: Path, relative: str) -> DirStat:
-    """统计一个目录的文件数与代码行。"""
+def dir_stat(root: Path, relative: str, exclude: list[str] | None = None) -> DirStat:
+    """统计一个目录的文件数与代码行（exclude 里的子目录不计入）。"""
     base = root / relative
     files = 0
     loc = 0
+    skip = list(exclude or [])
     if base.is_dir():
         for candidate in sorted(base.rglob("*")):
             if not candidate.is_file():
                 continue
             relative_path = candidate.relative_to(root).as_posix()
+            if any(relative_path == item or relative_path.startswith(item + "/") for item in skip):
+                continue
             if candidate.suffix.lower() in (".md", ".json", ".lock", ".png", ".jpg"):
                 continue
             if "__pycache__" in relative_path:
@@ -74,8 +77,12 @@ def collect(root: Path, rules: dict) -> dict:
     platform_dirs = list(config.get("platform_dirs", []))
     tool_dirs = list(config.get("tool_dirs", []))
 
+    # 归属表把 Android 的 protocol/ + net/ + crypto/ 定为共享层（rules.toml [boundary].shared_dirs），
+    # 但它们物理上落在 platform_dirs 目录树内：统计平台层时剔除，否则同一份代码两边都算，
+    # 复用率会被抬高一截（2026-11-26 复核：0.7749 → 剔除后约 0.72，虚高约 5.7 个百分点）。
+    nested_shared = list(rules.get("boundary", {}).get("shared_dirs", []))
     shared = [dir_stat(root, item) for item in shared_dirs]
-    platform = [dir_stat(root, item) for item in platform_dirs]
+    platform = [dir_stat(root, item, exclude=nested_shared) for item in platform_dirs]
     tools = [dir_stat(root, item) for item in tool_dirs]
 
     shared_loc = sum(stat.loc for stat in shared)

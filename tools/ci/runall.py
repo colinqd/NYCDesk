@@ -2,13 +2,13 @@
 """CI 门禁编排：一条命令跑完五道门禁（复制检测 / 模块边界 / 契约一致 / 日志泄漏 / 规模复用率）。
 
 正常模式：五行 PASS，任一 FAIL -> exit 1。
-自测模式（--selftest）：对 10 个违规夹具/场景反向断言，每个必须打印 DETECTED，全中才 exit 0。
+自测模式（--selftest）：对 EXPECTED_FIXTURES 里的每个违规夹具/场景反向断言，每个必须打印 DETECTED，全中才 exit 0。
 
 用法：
     python tools/ci/runall.py                     # 五道门禁（人读，5 行 PASS/FAIL）
     python tools/ci/runall.py --json              # 机读结果（供上层流水线）
     python tools/ci/runall.py --only dup,boundary # 只跑指定门禁
-    python tools/ci/runall.py --selftest          # 违规夹具反向断言（10/10 DETECTED）
+    python tools/ci/runall.py --selftest          # 违规夹具反向断言（EXPECTED_FIXTURES 全中）
 """
 
 from __future__ import annotations
@@ -40,12 +40,15 @@ GATES: tuple[tuple[str, str], ...] = (
     ("metrics", "metrics.py"),
 )
 
-# --selftest 必须命中的 10 个夹具/场景（4 个门禁反向断言汇总）
+# --selftest 必须命中的夹具/场景（4 个门禁反向断言汇总）
 # 前 5 个是 Stage A 的违规文件；中间 2 个来自 QA 复现（P2-② profile 派生值下沉、
 # P2-③ 改名漂移）；后 3 个是 P1-11 新增（required 缺字段、v2 字段偷跑、日志泄漏）。
 EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("dup", "dup_block_a.cpp"),
     ("dup", "dup_block_b.cpp"),
+    # 2026-11-26 P0-9：65 份逐字节相同的文件（运行时临时生成，不入库）必须计入重复体积。
+    # 旧实现把「出现 >64 次的窗口」整段跳过，于是**重复得越多越安全**。
+    ("dup", "massive_copy_65x.cpp"),
     ("boundary", "boundary_cross.cpp"),
     ("boundary", "boundary_logic.cpp"),
     ("boundary", "boundary_profile_derived.cpp"),
@@ -61,6 +64,15 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("contract", "start_roles_wrong_type.toml"),
     ("contract", "lease_expired_id_swapped.hpp"),
     ("secret", "secret_in_log.cpp"),
+    # 2026-11-26 P0-9：secret 门禁的 8 种假阴性写法各留一份夹具（snake_case 之外的 7 种）。
+    # 少任何一种就说明「词根边界 / 驼峰归一 / 插值 / 整对象转储 / .kt 后缀」有一环没修好。
+    ("secret", "secret_paircode_go.go"),
+    ("secret", "secret_pairingcode_go.go"),
+    ("secret", "secret_alias_go.go"),
+    ("secret", "secret_struct_dump_go.go"),
+    ("secret", "secret_object_v_go.go"),
+    ("secret", "secret_kotlin_log.kt"),
+    ("secret", "secret_kotlin_println.kt"),
 )
 
 SELFTEST_GATES: tuple[str, ...] = ("dup", "boundary", "contract", "secret")

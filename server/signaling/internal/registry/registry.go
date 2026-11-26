@@ -63,8 +63,11 @@ type RegisterReply struct {
 
 // LookupRequest 配对码查询入参。
 type LookupRequest struct {
-	Code          PairCode
-	RequesterAddr string
+	Code PairCode
+	// RemoteAddr 是**服务器观测到的**连接来源地址（app 层从 conn.RemoteAddr() 取），
+	// 不是 wire 上的 lookup.requester_addr。后者是客户端自填字段，只作审计用途：
+	// 拿它做限流键等于让客户端自己决定要不要被限（P0-1）。
+	RemoteAddr string
 }
 
 // LookupReply 查询结果。
@@ -90,6 +93,9 @@ type Options struct {
 	MaxDevices       int
 	MaxFailPerIP     int
 	FailWindow       time.Duration
+	// MaxFailPerIPEntries ipLimiter 的条目上界（默认 0 → defaultMaxFailPerIPEntries）。
+	// 上界是安全需求而不是调优项：限流键来自连接来源，攻击者换址就能让表无限增长。
+	MaxFailPerIPEntries int
 	// MaxAttemptsPerCode 单个配对码允许的失败尝试次数（P1-1，默认 5）。
 	// 与 MaxFailPerIP 是**两个维度**：前者防"盯着一个码猜"，后者防"换码扫库"。
 	MaxAttemptsPerCode int
@@ -160,11 +166,16 @@ func newError(code protocol.ErrorCode, format string, args ...any) *Error {
 
 // 默认值。心跳超时来自协议生成物（3s × 3 次），不在这里写死 9s。
 const (
-	defaultPairCodeTTL          = 10 * time.Minute
-	defaultMaxDevices           = 10000
-	defaultMaxFailPerIP         = 10
-	defaultFailWindow           = time.Minute
-	relayPlaceholderPort uint16 = 0 // P2 才接入真实 TURN
+	defaultPairCodeTTL  = 10 * time.Minute
+	defaultMaxDevices   = 10000
+	defaultMaxFailPerIP = 10
+	defaultFailWindow   = time.Minute
+	// defaultMaxFailPerIPEntries ipLimiter 同时跟踪的来源地址上限。
+	// 取与 MaxDevices 同量级（1 万条，单条约 60 字节 ≈ 1 MB）：正常情况下计的是
+	// 「有多少台机器在试配对码」，不会超过设备数；武装到万级已经是全网规模的 10 倍，
+	// 再多就是换址洪泛，应该淘汰而不是继续吃内存。
+	defaultMaxFailPerIPEntries        = defaultMaxDevices
+	relayPlaceholderPort       uint16 = 0 // P2 才接入真实 TURN
 )
 
 type deviceState struct {
@@ -221,13 +232,16 @@ func New(opts Options) (Registry, error) {
 	if opts.FailWindow <= 0 {
 		opts.FailWindow = defaultFailWindow
 	}
+	if opts.MaxFailPerIPEntries <= 0 {
+		opts.MaxFailPerIPEntries = defaultMaxFailPerIPEntries
+	}
 	return &registry{
 		opts:      opts,
 		devices:   make(map[DeviceID]*deviceState),
 		codes:     make(map[PairCode]DeviceID),
 		sessions:  make(map[SessionID]*sessionState),
 		peers:     make(map[string]Peer),
-		limiter:   newIPLimiter(opts.MaxFailPerIP, opts.FailWindow),
+		limiter:   newIPLimiter(opts.MaxFailPerIP, opts.FailWindow, opts.MaxFailPerIPEntries),
 		codeGuard: newCodeAttemptGuard(opts.maxAttemptsPerCode(), opts.codeLockDuration()),
 	}, nil
 }
@@ -329,24 +343,24 @@ func (r *registry) Lookup(ctx context.Context, req LookupRequest) (LookupReply, 
 
 	// 第一道闸：单码节流（防"盯着一个码猜"）。放在 IP 限流之前——
 	// 单码锁定是更强的信号，retry_after 也更准（锁到该码过期）。
-	if allowed, retryAfter := r.codeGuard.allow(req.RequesterAddr, req.Code, now); !allowed {
+	if allowed, retryAfter := r.codeGuard.allow(req.RemoteAddr, req.Code, now); !allowed {
 		return LookupReply{}, rateLimitedError(
 			fmt.Sprintf("该配对码尝试次数过多（上限 %d 次）", r.opts.maxAttemptsPerCode()), retryAfter)
 	}
 	// 第二道闸：单 IP 失败率（既有语义，未改动）。
-	if allowed, retryAfter := r.limiter.allow(req.RequesterAddr, now); !allowed {
+	if allowed, retryAfter := r.limiter.allow(req.RemoteAddr, now); !allowed {
 		return LookupReply{}, rateLimitedError(
 			fmt.Sprintf("配对码尝试次数过多（%d 次 / %s）", r.opts.MaxFailPerIP, r.opts.FailWindow), retryAfter)
 	}
 
 	state, ok := r.deviceForCodeLocked(req.Code)
 	if !ok {
-		r.rejectCodeLocked(req.Code, req.RequesterAddr, now)
+		r.rejectCodeLocked(req.Code, req.RemoteAddr, now)
 		return LookupReply{}, newError(protocol.ErrorPairCodeInvalid, invalidPairCodeMessage)
 	}
 	if !now.Before(state.codeExpires) {
 		delete(r.codes, req.Code)
-		r.rejectCodeLocked(req.Code, req.RequesterAddr, now)
+		r.rejectCodeLocked(req.Code, req.RemoteAddr, now)
 		// 例外说明：PAIR_CODE_EXPIRED 是 protocol.toml 冻结的错误码，语义是
 		// "码存在但已过期，请重新注册"。它确实泄漏"该码曾注册过"，但
 		// ① 改动会让三端错误码表与既有 QA 用例同时失效（协议不兼容）；
@@ -359,7 +373,7 @@ func (r *registry) Lookup(ctx context.Context, req LookupRequest) (LookupReply, 
 	delete(r.codes, req.Code)
 	state.codeUsed = true
 	r.codeGuard.reset(req.Code)
-	r.limiter.success(req.RequesterAddr)
+	r.limiter.success(req.RemoteAddr)
 
 	return LookupReply{
 		Device:     state.device,
@@ -456,9 +470,10 @@ func (r *registry) Sweep(ctx context.Context) int {
 	}
 	now := r.opts.Now()
 	removed := r.sweepLocked(now)
-	// 配对码节流表同样要清理：不加这一步，随机码洪泛（每个码一条记录）
+	// 两张节流表同样要清理：不加这一步，随机码/换址洪泛（每个键一条记录）
 	// 会让节流表变成内存放大面——它恰恰是攻击者最容易触发的路径。
 	_ = r.codeGuard.sweep(now)
+	_ = r.limiter.sweep(now)
 	return removed
 }
 

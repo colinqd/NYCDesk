@@ -32,7 +32,7 @@ if ($null -eq $makeappx) {
 $binDir = Join-Path $repoRoot 'build\win_media'
 foreach ($name in @('nycdesk_peer.exe', 'nycdesk_host.exe', 'nycdesk_client.exe', 'nycdesk_ffi.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $binDir $name))) {
-        Write-Host ("FAIL: 缺少 {0}（先 bash tools/build/build_win_media.sh）" -f $name)
+        Write-Host ("FAIL: 缺少 {0}（在仓库根执行 bash tools/build/build_win_media.sh 生成 build/win_media 下的产物）" -f $name)
         exit 2
     }
 }

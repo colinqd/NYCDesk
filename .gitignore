@@ -15,8 +15,13 @@ __pycache__/
 .ruff_cache/
 
 # --- 构建产物 ---
-build/
-out/
+# 必须锚定仓库根：写成 `build/` 会匹配任意层级，把 tools/build/（构建入口脚本的源码目录）
+# 一起吞掉 —— 干净克隆里因此没有 build_win_media.sh，release.yml 与打包脚本全部无处可跑。
+# 嵌套的构建目录按实际位置逐个列出，不用 `**/build/`，否则又会匹配回 tools/build/。
+/build/
+/out/
+apps/android/app/build/
+server/signaling/build/
 cmake-build-*/
 CMakeCache.txt
 CMakeFiles/
@@ -57,7 +62,7 @@ reports/*.tmp
 reports/*.log
 *.bak
 
-# --- Э�����ظ�֤�ݲ���⣨�� reports/evidence/gcad0-local ͬԴͬ���棬����� coord/verify_evidence.py��---
+# --- Э�����ظ�֤�ݲ���⣨�� reports/evidence/gcad0-local ͬԴͬ���棬����� coord/verify_evidence.py��---
 reports/evidence/p1-hil/capture/*.bmp
 .screenshots/
 

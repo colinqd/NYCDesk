@@ -26,9 +26,11 @@ import (
 // （运维常见操作）这个"慢磨"就会被放大。销毁语义把风险固定成"这个码废了，
 // 合法用户重新注册拿新码"——注册是免费且即时的，代价可接受。
 //
-// 为什么 addr == "" 不计入：沿用 ipLimiter 的既有纪律——没有来源信息
-// （本机脚本 / 单测 / 内部调用）不参与节流，否则 `go test` 与冒烟脚本
-// 会因为"同一个空地址失败很多次"被自己限流掉。
+// 为什么 addr == "" 也计入：早先这里与 ipLimiter 一起豁免空地址（"本机脚本/单测
+// 不参与节流"），但来源地址在 wire 上是客户端自填字段，Android 客户端至今发空串 ——
+// 空地址豁免因此不是方便测试的旁路，而是**对所有人开放的无限制通道**（P0-1）。
+// 单码锁定的键是配对码本身，本来也不依赖来源地址，所以空地址对单码维度毫无意义。
+// 需要隔离变量的用例改用显式来源地址或调大 MaxFailPerIP（见 hardening_test.go）。
 const (
 	// DefaultMaxAttemptsPerCode 单个配对码允许的失败尝试次数。
 	DefaultMaxAttemptsPerCode = 5
@@ -79,8 +81,8 @@ func newCodeAttemptGuard(max int, lockFor time.Duration) *codeAttemptGuard {
 
 // allow 报告 (addr, code) 是否还能尝试；不能时给出建议等待时长。
 func (g *codeAttemptGuard) allow(addr string, code PairCode, now time.Time) (bool, time.Duration) {
-	if addr == "" || code == "" {
-		return true, 0 // 无来源信息：不计入（见文件头注释）
+	if code == "" {
+		return true, 0 // 没有码就无从「猜同一个码」；空来源地址照常计入（见文件头注释）
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -100,8 +102,8 @@ func (g *codeAttemptGuard) allow(addr string, code PairCode, now time.Time) (boo
 
 // fail 记一次失败；达到上限时进入锁定。
 func (g *codeAttemptGuard) fail(addr string, code PairCode, now time.Time) {
-	if addr == "" || code == "" {
-		return
+	if code == "" {
+		return // 空来源地址照常计入（见文件头注释）
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()

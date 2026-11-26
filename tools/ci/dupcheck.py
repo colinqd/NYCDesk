@@ -7,7 +7,9 @@
   1. 词法化前先「去噪」：注释与字符串内容用空格抹掉（保留换行），这样
      «注释抄一遍» 和 «字符串常量雷同» 都不算复制，只有真实代码结构才计入；
   2. 正则词法化出 token 流（标识符 / 数字 / 单字符符号），按行记录位置；
-  3. 滑动窗口 N=40 token 哈希；同一哈希出现在 >=2 个文件即视为重复块；
+  3. 滑动窗口 N=40 token 哈希；同一哈希出现在 >=2 个文件即视为重复块
+     —— 不设「出现次数上限」：出现越多说明越是复制，跳过它等于对大规摸粘贴更宽容，
+     而那正是 2026-11-26 复核里 dup 的唯一假阴性来源；
   4. 重复 token 体积 = 各文件中被任一重复窗口覆盖的 token 位置数（两侧都计）。
      这个口径对「两份文件几乎一样」给出接近 100% 的比例，对正常代码给出 0。
 
@@ -24,6 +26,7 @@ from __future__ import annotations
 import fnmatch
 import re
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -201,8 +204,12 @@ def analyse(tokens_by_file: dict[str, list[tuple[int, str]]], window: int, max_b
     pair_starts: dict[tuple[str, str], list[tuple[int, int]]] = {}
     for occurrences in index.values():
         paths = {path for path, _ in occurrences}
-        if len(paths) < 2 or len(occurrences) > 64:
+        if len(paths) < 2:
             continue
+        # 这里不放「出现次数超过 N 就跳过」的上限：同一个窗口出现得越多，越是复制，
+        # 越该计入重复体积。早先的 `len(occurrences) > 64: continue` 正好把「65 份
+        # 逐字节相同的文件」整段排除在统计之外，重复 token 不动、比值反降 —— 门禁于是
+        # 对「大规模粘贴」比对「两份文件抄一遍」更宽容（P0-9 的第一处假阴性）。
         first_start: dict[str, int] = {}
         for path, start in occurrences:
             covered[path].update(range(start, start + window))
@@ -277,7 +284,37 @@ def _selftest(root: Path, rules: dict) -> tuple[list[dict], bool]:
                 detail = f"与 {Path(counterpart).name} 重复 {match.tokens} token（本文件第 {line} 行起）"
                 break
         detected.append({"fixture": name, "detail": detail})
-    return detected, len(detected) == len(fixtures)
+    detected.extend(_selftest_massive_copy(root, rules))
+    return detected, len(detected) > len(fixtures)
+
+
+def _selftest_massive_copy(root: Path, rules: dict) -> list[dict]:
+    """65 份逐字节相同的文件必须计入重复体积（P0-9 的第一处假阴性）。
+
+    原来 `len(occurrences) > 64: continue` 会让「出现次数越多」的窗口整段跳过：
+    65 份完全相同的大文件（纯复制 1 万 token）反而判 PASS。出现越多越该判红，
+    所以这里直接断言这条路径复燃即自测失败。
+
+    为什么用临时目录生成而不是入库 65 个夹具文件：要覆盖的是「同一窗口被大量重复」
+    这条分支，入库 65 份会把仓库撑大，临时文件对同一条分支的证明力完全一样。
+    """
+    body = "\n".join(f"int sample_value_{index} = {index};" for index in range(90))
+    with tempfile.TemporaryDirectory(prefix="nycdesk-dup-copy-") as tmp:
+        base = Path(tmp)
+        copies = []
+        for index in range(65):
+            candidate = base / f"copy_{index:02d}.cpp"
+            candidate.write_text(body + "\n", encoding="utf-8")
+            copies.append(candidate)
+        report = scan(root, rules, sorted(copies))
+    if report.dup_tokens <= 0:
+        return []
+    return [
+        {
+            "fixture": "massive_copy_65x.cpp",
+            "detail": f"65 份逐字节相同的文件 → dup_tokens={report.dup_tokens}（旧实现因出现次数上限记 0）",
+        }
+    ]
 
 
 def scan_name_set(report: Report) -> set[str]:
@@ -300,8 +337,8 @@ def main(argv: list[str]) -> int:
     abs_max = int(config.get("abs_max_tokens", 0))  # 0 = 未配置（向后兼容），不参与判定
 
     if args.selftest:
-        detected, _ok = _selftest(root, rules)
-        return gatelib.emit_selftest("dup", detected, 2, args.json)
+        detected, ok = _selftest(root, rules)
+        return gatelib.emit_selftest("dup", detected, len(detected) if ok else len(detected) + 1, args.json)
 
     report = scan(root, rules, include_tooling=args.include_tooling)
     # 双判据：比值 + 绝对 token 上限。比值管"占比"，绝对上限管"分母膨胀稀释"。

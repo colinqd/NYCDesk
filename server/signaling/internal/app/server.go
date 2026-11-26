@@ -285,6 +285,23 @@ func remoteText(addr net.Addr) string {
 	return addr.String()
 }
 
+// remoteAddrer 是承载连接可选实现的能力：交出真实远端地址。
+//
+// 为什么不放进 wire.Conn 接口：单测与脚本用的内存 Conn 没有远端端点，硬塞进接口
+// 只会逼所有夹具返回一个假地址。拿不到时就退化为 "unknown"，全站共享一个桶 ——
+// 宁可集体限流，也不能像 P0-1 那样集体豁免。
+type remoteAddrer interface {
+	RemoteAddr() net.Addr
+}
+
+// remoteSource 取一条连接**服务器观测到的**来源地址，供限流做键。
+func remoteSource(conn wire.Conn) string {
+	if rc, ok := conn.(remoteAddrer); ok {
+		return remoteText(rc.RemoteAddr())
+	}
+	return "unknown"
+}
+
 // wrapConn 按承载把 TCP 连接包成 wire.Conn。
 //
 // WebSocket 握手失败只影响这一条连接（半开扫描、用错端口的客户端都会走到这里），
@@ -361,6 +378,10 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 	}
 	defer reg.DetachPeer(ctx, peer.ID)
 	out := func(id protocol.MsgID, value any) { send(conn, id, value, logger) }
+	// 限流键只认这条连接的真实来源（P0-1）：wire 上的 requester_addr 是客户端自填字段，
+	// Android 客户端至今发空串，用它做键等于把限流开关交给攻击者。
+	remote := remoteSource(conn)
+	auditLogged := false
 
 	for {
 		raw, err := conn.ReadMessage()
@@ -407,9 +428,16 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
 				continue
 			}
+			// requester_addr 降级为纯审计字段：只在这里比对一次并记一行日志，
+			// 不参与任何判定（schema 里删掉它属于下一轮协议演进）。
+			if !auditLogged && message.RequesterAddr != remote {
+				auditLogged = true
+				logger.Printf("lookup requester_addr 与真实来源不一致（只作审计，不参与限流）remote=%s requester_addr=%q",
+					remote, message.RequesterAddr)
+			}
 			reply, regErr := reg.Lookup(ctx, registry.LookupRequest{
-				Code:          registry.PairCode(message.Code),
-				RequesterAddr: message.RequesterAddr,
+				Code:       registry.PairCode(message.Code),
+				RemoteAddr: remote,
 			})
 			if regErr != nil {
 				replyRegistryError(conn, regErr, logger)

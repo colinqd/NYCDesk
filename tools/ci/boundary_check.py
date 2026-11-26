@@ -15,6 +15,9 @@
      为什么需要 ⑤：QA 复现 `if (chroma == Chroma::Yuv444) { return 12000; }` —— 它既没有 `cad`
      字样也不是 JSON，规则 ③ 抓不到，但它等价于把 CAD profile 的码率/色度写死在平台层。
 
+扫描范围 = rules.toml [boundary].platform_dirs 减去 [boundary].shared_dirs：
+后者是「位于平台目录树内、但归属共享层」的目录（Android 的 protocol/ 与 Dart-shared 同性质）。
+
 用法：
     python tools/ci/boundary_check.py [--json]
     python tools/ci/boundary_check.py --selftest [--json]
@@ -168,11 +171,22 @@ def check_source(relative: str, own_platform: str, text: str, config: dict) -> l
     return issues
 
 
+def _in_shared_layer(relative: str, shared_dirs: list[str]) -> bool:
+    """判断文件是否落在「平台目录树内、但归属共享层」的子目录里。
+
+    这是层级判定而不是违规豁免：共享层目录（例如 Android 的 protocol/）本来就不受
+    平台层纪律约束（它和 Dart 侧的协议绑定是同一性质），规则 ③ 对它报警是口径错，
+    不是它有违规。口径集中写在 rules.toml [boundary].shared_dirs，脚本里不出现具体路径。
+    """
+    return any(relative == item or relative.startswith(item + "/") for item in shared_dirs)
+
+
 def scan(root: Path, rules: dict, platform_dirs: list[str] | None = None) -> BoundaryReport:
     """扫描全部平台目录，返回报告。"""
     config = rules.get("boundary", {})
     directories = list(platform_dirs if platform_dirs is not None else config.get("platform_dirs", []))
     suffixes = set(config.get("source_suffixes", []))
+    shared_dirs = list(config.get("shared_dirs", []))
     report = BoundaryReport()
     for directory in directories:
         base = root / directory
@@ -180,6 +194,8 @@ def scan(root: Path, rules: dict, platform_dirs: list[str] | None = None) -> Bou
         if base.is_dir():
             for candidate in sorted(base.rglob("*")):
                 if not candidate.is_file() or candidate.suffix.lower() not in suffixes:
+                    continue
+                if _in_shared_layer(candidate.relative_to(root).as_posix(), shared_dirs):
                     continue
                 text = candidate.read_text(encoding="utf-8", errors="replace")
                 loc_total += count_code_lines(text)

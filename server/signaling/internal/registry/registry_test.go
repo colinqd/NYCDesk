@@ -76,7 +76,7 @@ func registerDevice(t *testing.T, reg Registry, id DeviceID) RegisterReply {
 // 各写一份断言，改了其中一处就会出现「过期后失效、清理后还能用」这类不对称 bug。
 func assertPairCodeInvalid(t *testing.T, reg Registry, code PairCode, why string) {
 	t.Helper()
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: code}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: code, RemoteAddr: "203.0.113.102:9000"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("%s：应返回 PAIR_CODE_INVALID，实际 %v", why, err)
 	}
 }
@@ -125,7 +125,7 @@ func TestRegisterAgainRotatesPairCodeAndKeepsSession(t *testing.T) {
 	}
 
 	// 旧码立即失效
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: first.PairCode}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: first.PairCode, RemoteAddr: "203.0.113.103:9000"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("旧码应失效（PAIR_CODE_INVALID），实际 %v", err)
 	}
 
@@ -143,7 +143,7 @@ func TestLookupIsOneShot(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
 	reply := registerDevice(t, reg, "dev-a")
 
-	lookup, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RequesterAddr: "10.0.0.9"})
+	lookup, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "10.0.0.9"})
 	if err != nil {
 		t.Fatalf("首次 Lookup 失败：%v", err)
 	}
@@ -155,17 +155,17 @@ func TestLookupIsOneShot(t *testing.T) {
 	}
 
 	// 一次性：第二次必须 PAIR_CODE_INVALID
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RequesterAddr: "10.0.0.9"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "10.0.0.9"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("第二次 Lookup 应返回 PAIR_CODE_INVALID，实际 %v", err)
 	}
 }
 
 func TestLookupRejectsUnknownAndEmptyCode(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "000000"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "000000", RemoteAddr: "203.0.113.104:9000"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("未知码应返回 PAIR_CODE_INVALID，实际 %v", err)
 	}
-	if _, err := reg.Lookup(context.Background(), LookupRequest{}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+	if _, err := reg.Lookup(context.Background(), LookupRequest{RemoteAddr: "203.0.113.105:9000"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("空码应返回 PAIR_CODE_INVALID，实际 %v", err)
 	}
 }
@@ -177,13 +177,13 @@ func TestLookupExpiresAfterTTL(t *testing.T) {
 	reply := registerDevice(t, reg, "dev-a")
 
 	clock.Advance(90 * time.Second)
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode}); err != nil {
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.106:9000"}); err != nil {
 		t.Fatalf("TTL 内应可查询：%v", err)
 	}
 
 	second := registerDevice(t, reg, "dev-b")
 	clock.Advance(3 * time.Minute)
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: second.PairCode}); !errors.Is(err, protocol.ErrorPairCodeExpired) {
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: second.PairCode, RemoteAddr: "203.0.113.107:9000"}); !errors.Is(err, protocol.ErrorPairCodeExpired) {
 		t.Fatalf("超时后应返回 PAIR_CODE_EXPIRED，实际 %v", err)
 	}
 }
@@ -196,12 +196,12 @@ func TestLookupRateLimitedAfterRepeatedFailures(t *testing.T) {
 	const requester = "203.0.113.7"
 
 	for attempt := 0; attempt < 2; attempt++ {
-		if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "111111", RequesterAddr: requester}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+		if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "111111", RemoteAddr: requester}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 			t.Fatalf("第 %d 次应为 PAIR_CODE_INVALID，实际 %v", attempt+1, err)
 		}
 	}
 
-	_, err := reg.Lookup(context.Background(), LookupRequest{Code: "111111", RequesterAddr: requester})
+	_, err := reg.Lookup(context.Background(), LookupRequest{Code: "111111", RemoteAddr: requester})
 	if !errors.Is(err, protocol.ErrorRateLimited) {
 		t.Fatalf("超过失败上限应返回 RATE_LIMITED，实际 %v", err)
 	}
@@ -215,7 +215,7 @@ func TestLookupRateLimitedAfterRepeatedFailures(t *testing.T) {
 
 	// 窗口过后重新允许
 	clock.Advance(61 * time.Second)
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "111111", RequesterAddr: requester}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "111111", RemoteAddr: requester}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("窗口过后应恢复为 PAIR_CODE_INVALID，实际 %v", err)
 	}
 }
@@ -227,13 +227,13 @@ func TestLookupSuccessResetsFailureCounter(t *testing.T) {
 	const requester = "203.0.113.8"
 	reply := registerDevice(t, reg, "dev-a")
 
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "999999", RequesterAddr: requester}); err == nil {
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "999999", RemoteAddr: requester}); err == nil {
 		t.Fatal("错误码应失败")
 	}
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RequesterAddr: requester}); err != nil {
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: requester}); err != nil {
 		t.Fatalf("成功查询应被允许（并把失败计数清零）：%v", err)
 	}
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "999999", RequesterAddr: requester}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: "999999", RemoteAddr: requester}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("成功后计数应清零，不该立刻限流：%v", err)
 	}
 }
@@ -421,7 +421,7 @@ func TestClosedRegistryRejectsOperations(t *testing.T) {
 	if _, err := reg.Register(ctx, RegisterRequest{DeviceID: "dev-b"}); err == nil {
 		t.Fatal("关闭后 Register 必须失败")
 	}
-	if _, err := reg.Lookup(ctx, LookupRequest{Code: "123456"}); err == nil {
+	if _, err := reg.Lookup(ctx, LookupRequest{Code: "123456", RemoteAddr: "203.0.113.108:9000"}); err == nil {
 		t.Fatal("关闭后 Lookup 必须失败")
 	}
 	if err := reg.Connect(ctx, "s", "dev-a", ""); err == nil {
@@ -446,7 +446,7 @@ func TestContextCancellationIsReported(t *testing.T) {
 
 func TestErrorsIsMatchesErrorCode(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
-	_, err := reg.Lookup(context.Background(), LookupRequest{Code: "123456"})
+	_, err := reg.Lookup(context.Background(), LookupRequest{Code: "123456", RemoteAddr: "203.0.113.109:9000"})
 
 	if !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("errors.Is(err, protocol.ErrorPairCodeInvalid) 应为真，实际 err=%v", err)

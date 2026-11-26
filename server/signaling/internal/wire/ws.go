@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"sync"
 )
@@ -63,6 +64,14 @@ type wsConn struct {
 	// closeOnce 负责「关闭动作只有一次」——两者正交，都是关闭语义的正确性前提。
 	closeOnce sync.Once
 	closeErr  error
+}
+
+// RemoteAddr 转交承载层的真实远端地址，供上层（限流）当键使用。
+func (c *wsConn) RemoteAddr() net.Addr {
+	if ra, ok := c.rwc.(remoteAddrer); ok {
+		return ra.RemoteAddr()
+	}
+	return nil
 }
 
 // NewWebSocketServer 完成握手并返回可用的 Conn（失败时连接已关闭）。
