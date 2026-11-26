@@ -99,16 +99,20 @@ protocol/
 C++ 侧另有编译期兜底 `static_assert(sizeof(MediaHeader) == kMediaHeaderSize)`；Go/C++/Dart 都提供显式小端的
 `Pack/Unpack`（越界返回 false / null，不 panic）。
 
-## 4. 错误码（17 条）
+## 4. 错误码（18 条）
 
 原有 9 条：`AUTH_FAILED` `DEVICE_OFFLINE` `BUSY` `TIMEOUT` `CAPTURE_FAILED` `CODEC_UNSUPPORTED`
 `NETWORK_UNREACHABLE` `RELAY_REQUIRED` `INTERNAL`。
 
-**新增 8 条**（`added = true`，开发文档错误码表未覆盖）：
+**新增 9 条**（`added = true`，开发文档错误码表未覆盖）：
 `VERSION_UNSUPPORTED`（版本协商）、`PAIR_CODE_INVALID`（配对码无效/已用）、`PAIR_CODE_EXPIRED`（配对码过期）、
 `RATE_LIMITED`（按 IP 失败次数限流）；
 `ROLE_CONFLICT`（14，角色冲突）、`GRANT_DENIED`（15，租约被占）、`CAPABILITY_UNSUPPORTED`（16，能力前缀未知/缺失）、
-`LEASE_EXPIRED`（17，租约过期）。
+`LEASE_EXPIRED`（17，租约过期）；
+`IDENTITY_CHANGED`（18，schema_rev 9，设备身份已变更：公钥与首次信任记录不一致）。
+
+`IDENTITY_CHANGED` 为什么必须是一等错误码而不是 `AUTH_FAILED` 文案里的标记：两种失败的正确处置
+正好相反 —— 凭据错可以重试，身份变了只能由运维显式重置身份记录后重新配对。机器分支不能靠字符串匹配。
 
 ## 5. profile 参数表（单客户端双 profile）
 
