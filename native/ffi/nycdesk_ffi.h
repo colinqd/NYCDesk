@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 6
+#define NYCDESK_FFI_VERSION_MINOR 7
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x00010006
+#define NYCDESK_FFI_ABI 0x00010007
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -83,6 +83,22 @@ typedef struct NycdeskFrameStatus {
      只写调用方 struct_size 覆盖到的字段：老调用方传旧 size 时这一项不会被写。 */
   int32_t cursor_baked;
 } NycdeskFrameStatus;
+
+/* v1.7 注入统计快照（session.input_stats）。调用方先置 struct_size = sizeof(NycdeskInputStats)。
+   为什么是**轮询快照**而不是事件回调：input_stats 是被控端按 1s/20 条的节流推送，本身不需要
+   实时性；而回调只带一个指针（异步派发后已失效），把数字搬出来用快照最省事也最不容易错。
+   计数全部是**累计值**，调用方自己算增量；两次读到相同数字是正常现象。 */
+typedef struct NycdeskInputStats {
+  uint32_t struct_size;
+  /* 以下全部为累计计数（u64），0 = 未知/尚未收到统计。 */
+  uint64_t applied;          /* 成功注入的输入条数 */
+  uint64_t dropped_stale;    /* seq 过期/重复被丢弃（网络乱序，正常） */
+  uint64_t rejected;         /* 被策略层/平台拒收（非法扫描码等，需要关注） */
+  uint64_t delivery_errors;  /* 收下了但注入没成功（UIPI 拦截、桌面切换等） */
+  uint64_t text_applied;
+  uint64_t text_rejected;
+  uint64_t release_all_count;
+} NycdeskInputStats;
 
 /* ------------------------------------------------------------------------- */
 /* 不透明句柄                                                                 */
@@ -230,6 +246,10 @@ NYCDESK_FFI_API int32_t nycdesk_input_enable(NycdeskInstance* instance, int32_t 
 /* 抬起本端按下的全部键；幂等。 */
 NYCDESK_FFI_API void nycdesk_input_release_all(NycdeskInstance* instance);
 NYCDESK_FFI_API int32_t nycdesk_input_capturing(NycdeskInstance* instance);
+
+/* v1.7 注入统计快照（Q1）。无会话/尚未收到统计时返回全零并返回 OK —— 「还没数据」
+   不是错误，调用方不需要为它分支。 */
+NYCDESK_FFI_API int32_t nycdesk_input_stats(NycdeskInstance* instance, NycdeskInputStats* out);
 
 /* v1.5 锁定态相对位移直送。enable=1：启动 Raw Input 采集，并把鼠标移动按 dx/dy 直送
    会话（kind=MouseMove；dx/dy 非 0 → 被控端按相对位移注入，见 docs/contracts.md §4.2）。

@@ -74,4 +74,45 @@ void main() {
       reason: '重建不得丢掉按住中的 Ctrl，否则远端会把用户的 Ctrl 掐掉（R-01）',
     );
   });
+
+  // Q1：注入被拒/投递失败必须显示出来，并给出「可能是权限」的解释。
+  // 没有这两个数，用户看到的就是「点了没反应」，而 UI 上没有任何线索。
+  testWidgets('注入统计：被拒/投递失败显示数字并给出 UIPI 提示', (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 2000);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(MaterialApp(
+      home: SessionShellPage(
+        session: liveSession('设备 A'),
+        onDisconnect: () {},
+        onInput: (DesktopInputEvent _) => 0,
+        live: const SessionLiveState(inputRejected: 3, inputDeliveryErrors: 1),
+      ),
+    ));
+    await tester.pump();
+
+    expect(find.text('注入被拒：3'), findsOneWidget);
+    expect(find.text('投递失败：1'), findsOneWidget);
+    expect(find.byKey(const Key('sessionInputBlockedHint')), findsOneWidget);
+  });
+
+  testWidgets('注入统计：全零时不显示警示', (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 2000);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(MaterialApp(
+      home: SessionShellPage(
+        session: liveSession('设备 A'),
+        onDisconnect: () {},
+        onInput: (DesktopInputEvent _) => 0,
+        live: const SessionLiveState(),
+      ),
+    ));
+    await tester.pump();
+
+    expect(find.text('注入被拒：0'), findsOneWidget);
+    expect(find.byKey(const Key('sessionInputBlockedHint')), findsNothing);
+  });
 }

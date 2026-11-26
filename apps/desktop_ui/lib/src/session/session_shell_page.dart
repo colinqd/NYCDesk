@@ -335,22 +335,7 @@ class _SessionShellPageState extends State<SessionShellPage>
                       widget.onInput ?? (DesktopInputEvent _) => nycdeskErrUnsupported,
                 ),
                 const SizedBox(height: 16),
-                Card(
-                  key: const Key('sessionStatsPlaceholder'),
-                  child: const Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Wrap(
-                      spacing: 24,
-                      runSpacing: 8,
-                      children: <Widget>[
-                        Text('帧率：—'),
-                        Text('码率：—'),
-                        Text('RTT：—'),
-                        Text('丢帧：—'),
-                      ],
-                    ),
-                  ),
-                ),
+                _buildStatsCard(theme),
                 const SizedBox(height: 24),
                 Align(
                   alignment: Alignment.centerRight,
@@ -396,6 +381,61 @@ class _SessionShellPageState extends State<SessionShellPage>
   int? get _remoteWidth => live?.remoteWidth ?? session.remoteWidth;
 
   int? get _remoteHeight => live?.remoteHeight ?? session.remoteHeight;
+
+  /// 统计卡：媒体指标暂为占位，注入统计是真数据（Q1）。
+  ///
+  /// 为什么把「注入被拒 / 投递失败」摆在这里：用户遇到「点了没反应」时，三种原因
+  /// （被系统拦了、网络卡了、点错位置）在界面上长得一模一样。这两个数是被控端
+  /// `session.input_stats` 里唯一能区分「被拦」的量，摆出来用户至少知道自己不是没点上。
+  Widget _buildStatsCard(ThemeData theme) {
+    final int rejected = live?.inputRejected ?? 0;
+    final int deliveryErrors = live?.inputDeliveryErrors ?? 0;
+    final bool blocked = rejected + deliveryErrors > 0;
+    final TextStyle? warn = blocked
+        ? TextStyle(color: theme.colorScheme.error, fontWeight: FontWeight.w600)
+        : null;
+    return Card(
+      key: const Key('sessionStatsCard'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Wrap(
+              spacing: 24,
+              runSpacing: 8,
+              children: <Widget>[
+                Text('帧率：—'),
+                Text('码率：—'),
+                Text('RTT：—'),
+                Text('丢帧：—'),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 24,
+              runSpacing: 8,
+              children: <Widget>[
+                Text('注入被拒：$rejected',
+                    key: const Key('sessionInputRejected'), style: warn),
+                Text('投递失败：$deliveryErrors',
+                    key: const Key('sessionInputDeliveryErrors'), style: warn),
+              ],
+            ),
+            if (blocked) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                '可能因权限被系统拦截（UIPI）：被控端目标窗口以管理员权限运行时，'
+                '非提权的主控端注入会被 Windows 静默丢弃',
+                key: const Key('sessionInputBlockedHint'),
+                style: TextStyle(color: theme.colorScheme.error, fontSize: 12),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 
   String _textureSummary() {
     if (!widget.session.nativeBacked) {

@@ -45,7 +45,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.6.0";
+constexpr char kVersionString[] = "1.7.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -129,6 +129,8 @@ struct State {
   // schema_rev 7（M6）：对端 START 报的「采集是否画了光标」。桌面壳据此决定锁定态
   // 藏不藏本地光标；没收到 START（无码主机/老对端）保持 0 = 不画 = 不藏（失败安全）。
   int32_t remote_cursor_baked{0};
+  // v1.7（Q1）：最近一次 session.input_stats 快照。累计计数，读方自己算增量。
+  nycdesk::protocol::InputStats input_stats{};
   std::array<std::uint8_t, 8> frame_ready_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
   std::array<std::uint8_t, 12> frame_failed_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
 };
@@ -442,6 +444,16 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     if (!IsOk(presented)) {
       ReportFrameFailure(owner, renderer.get(), frame.width, frame.height);
     }
+  };
+
+  config.on_input_stats = [weak_state](const nycdesk::protocol::InputStats& stats) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    // 快照整体覆盖：这些字段都是累计值，被控端每次推的就是完整一份。
+    std::lock_guard<std::mutex> lock(owner->mutex);
+    owner->input_stats = stats;
   };
 
   config.on_session_start = [weak_state](const nycdesk::protocol::Start& start) {
@@ -1107,6 +1119,29 @@ int32_t nycdesk_input_enable(NycdeskInstance* instance, int32_t enable) {
   } catch (...) {
     return NYCDESK_ERR_INTERNAL;
   }
+}
+
+int32_t nycdesk_input_stats(NycdeskInstance* instance, NycdeskInputStats* out) {
+  if (instance == nullptr || out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  // 只写调用方声明的那部分：老调用方传旧 size 不会因为 DLL 变新而失败。
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize =
+      offsetof(NycdeskInputStats, release_all_count) + sizeof(std::uint64_t);
+  if (reported < kBaseSize) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  const nycdesk::protocol::InputStats& stats = instance->state->input_stats;
+  out->applied = stats.applied;
+  out->dropped_stale = stats.dropped_stale;
+  out->rejected = stats.rejected;
+  out->delivery_errors = stats.delivery_errors;
+  out->text_applied = stats.text_applied;
+  out->text_rejected = stats.text_rejected;
+  out->release_all_count = stats.release_all_count;
+  return NYCDESK_OK;
 }
 
 int32_t nycdesk_input_forward_relative(NycdeskInstance* instance, int32_t enable) {

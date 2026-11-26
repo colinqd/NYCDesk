@@ -128,6 +128,12 @@ class FakeDesktopNative implements DesktopNative {
     inputReleases++;
   }
 
+  /// 注入统计快照（Q1）：网关 1s 轮询读它。
+  InputStatsSnapshot? stats;
+
+  @override
+  InputStatsSnapshot? get inputStats => stats;
+
   /// 锁定态直送：记录每次开关（FfiPairingGateway 只把它包成 transport）。
   bool forwardResult = true;
   final List<bool> forwardCalls = <bool>[];
@@ -273,6 +279,33 @@ void main() {
     expect(session.textureId, 7);
     expect(session.textureSharedHandle, 0xBEEF);
     expect(session.textureRegistered, isFalse);
+  });
+
+  // Q1：注入统计必须真的被网关**消费**并冒到 live 状态（不是「加了个字段就算通」）。
+  // 用真实小间隔而不是 testWidgets：pair 的异步链依赖真实 Timer，widget 假时钟会把它冻住。
+  test('FFI 网关：注入统计轮询进入 live 状态（Q1）', () async {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: registrar,
+      pollInterval: const Duration(milliseconds: 1),
+      statsPollInterval: const Duration(milliseconds: 1),
+    );
+    addTearDown(gateway.disconnect);
+
+    final Future<PairingResult> future = gateway.pair(kRequest);
+    fake.running = false;
+    final PairingResult result = await future;
+    expect(result, isA<PairingSuccess>());
+    expect(registrar.registerCalls, 1, reason: '前提：引擎纹理注册成功，轮询才会启动');
+
+    // 被控端推来「拒收 3 条、投递失败 1 条」。
+    fake.stats = const InputStatsSnapshot(rejected: 3, deliveryErrors: 1);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(gateway.liveState.value.inputRejected, 3);
+    expect(gateway.liveState.value.inputDeliveryErrors, 1);
   });
 
   test('FFI 网关：原生认证失败映射为 PAIR_CODE_INVALID', () async {

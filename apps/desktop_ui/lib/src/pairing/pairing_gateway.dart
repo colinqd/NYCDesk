@@ -116,6 +116,8 @@ class SessionLiveState {
     this.remoteHeight,
     this.frameError,
     this.remoteCursorBaked = false,
+    this.inputRejected = 0,
+    this.inputDeliveryErrors = 0,
   });
 
   /// 当前的引擎纹理 id（resize 后重新注册会变）；null 表示沿用配对时的值。
@@ -134,6 +136,12 @@ class SessionLiveState {
   /// 默认 false = 未上报/不画；宁可多一个本地光标，也不能让用户失去唯一的视觉反馈。
   final bool remoteCursorBaked;
 
+  /// 被控端**拒收**的输入条数（累计，Q1）。
+  final int inputRejected;
+
+  /// 被控端收下了但**注入没成功**的条数（累计；UIPI 拦截、桌面切换）。
+  final int inputDeliveryErrors;
+
   SessionLiveState copyWith({
     int? textureId,
     int? remoteWidth,
@@ -141,6 +149,8 @@ class SessionLiveState {
     String? frameError,
     bool clearFrameError = false,
     bool? remoteCursorBaked,
+    int? inputRejected,
+    int? inputDeliveryErrors,
   }) {
     return SessionLiveState(
       textureId: textureId ?? this.textureId,
@@ -148,6 +158,8 @@ class SessionLiveState {
       remoteHeight: remoteHeight ?? this.remoteHeight,
       frameError: clearFrameError ? null : (frameError ?? this.frameError),
       remoteCursorBaked: remoteCursorBaked ?? this.remoteCursorBaked,
+      inputRejected: inputRejected ?? this.inputRejected,
+      inputDeliveryErrors: inputDeliveryErrors ?? this.inputDeliveryErrors,
     );
   }
 }

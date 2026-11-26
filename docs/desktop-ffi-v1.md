@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 6`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010006` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 7`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010007` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,7 +30,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.6 = `"1.6.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.7 = `"1.7.0"`），
    只用于显示，不参与比较。
 
 ---
@@ -249,7 +249,24 @@ int32_t nycdesk_input_capturing(NycdeskInstance*);               // [v1 追加] 
 - 回调线程：Raw Input 采集线程（**非 UI 线程**），见 §6。
 - `destroy` 会先 `Stop()` 再释放，未 `release_all` 的按键也会被抬起。
 
-#### 3.5.1 锁定态相对位移直送（v1.5）
+#### 3.5.1 注入统计快照（v1.7，Q1）
+
+```c
+int32_t nycdesk_input_stats(NycdeskInstance*, NycdeskInputStats* out);
+```
+
+- `NycdeskInputStats` 是**累计计数**快照（applied / dropped_stale / rejected / delivery_errors /
+  text_applied / text_rejected / release_all_count），数据来自被控端 `session.input_stats`
+  （schema_rev 5 起，host 按 1s 或 20 条节流推送，rejected 类立即推）。
+- 为什么是轮询快照而不是事件回调：这条消息本身就是节流推送，状态条 1s 读一次足够；
+  而回调只能带一个指针（异步派发后已失效），搬数字反而更绕更险。
+- 无会话 / 尚未收到统计 → 全零 + `NYCDESK_OK`（「还没数据」不是错误）。
+  老 DLL 没有这条导出 → Dart 侧 `LookupError` 降级，状态条按「暂无数据」显示。
+- `rejected` 与 `delivery_errors` 必须分开显示：前者是「拒收」（非法扫描码等），
+  后者是「收下了但注入没成功」（UIPI 拦截、桌面切换）。用户看到的都是「点了没反应」，
+  只有这两个数能说清卡在哪一段。
+
+#### 3.5.2 锁定态相对位移直送（v1.5）
 
 ```c
 int32_t nycdesk_input_forward_relative(NycdeskInstance*, int32_t enable);
@@ -394,9 +411,9 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | §3.2 | `nycdesk_set_event_callback` / `nycdesk_set_input_callback` / `nycdesk_last_error` / `nycdesk_last_error_code` / `nycdesk_frame_status` |
 | §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_connect_persistent` / `nycdesk_send_input` / `nycdesk_send_text` / `nycdesk_listen` / `nycdesk_disconnect` / `nycdesk_session_running` |
 | §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` / `nycdesk_simulate_frame` |
-| §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` / `nycdesk_input_forward_relative` |
+| §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` / `nycdesk_input_forward_relative` / `nycdesk_input_stats` |
 
-共 33 个导出函数（`dumpbin /exports` 实测 33；v1.5 之前本文记的 31 漏了 v1.4 的 `nycdesk_send_text`，本次一并补上）；`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
+共 34 个导出函数（`dumpbin /exports` 实测：v1.7 = 34；v1.5 之前本文记的 31 漏了 v1.4 的 `nycdesk_send_text`，已补）；`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 ---
 

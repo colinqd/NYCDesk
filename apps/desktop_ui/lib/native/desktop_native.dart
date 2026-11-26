@@ -162,6 +162,10 @@ abstract class DesktopNative {
   /// （光标没夹住却显示锁定就是安全缺口）。
   bool forwardRelative(bool enable);
 
+  /// v1.7 注入统计快照（Q1）。null = 当前 DLL 没有这条导出（老版本）；
+  /// 有导出但还没收到统计时返回全零快照 —— 「还没数据」不是错误。
+  InputStatsSnapshot? get inputStats;
+
   /// v1.3 主控端输入注入：往常驻会话发一条输入，返回 FFI 错误码（0 = 已入队）。
   /// 与上面的 enableInput（被控端采集本机输入）方向相反，勿混用。
   int sendInput(DesktopInputEvent event);
@@ -363,6 +367,12 @@ class FfiDesktopNative implements DesktopNative {
   bool forwardRelative(bool enable) {
     _ensureAlive();
     return _ffi.inputForwardRelative(_instance, enable) == nycdeskOk;
+  }
+
+  @override
+  InputStatsSnapshot? get inputStats {
+    _ensureAlive();
+    return _ffi.inputStats(_instance);
   }
 
   @override
