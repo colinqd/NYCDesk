@@ -19,8 +19,6 @@ const (
 	pinC = "2222222222222222222222222222222222222222222222222222222222222222"
 	pinD = "3333333333333333333333333333333333333333333333333333333333333333"
 	pinE = "4444444444444444444444444444444444444444444444444444444444444444"
-	// 现役部署随包的**中间 CA** pin（信令；D-053 之后客户端钉的对象）。
-	pinBundledCA = "c4086715c4d1ebb1570bc104892f94b8ba0fddd517b9b2655186a94ab303b559"
 )
 
 func doc(endpoints string) string {
@@ -275,16 +273,13 @@ func TestBundledDefaults(t *testing.T) {
 	if primary.Host != "signal.aisvr.asia" || primary.Port != 3000 {
 		t.Fatalf("内置默认端点 = %s:%d，期望 signal.aisvr.asia:3000", primary.Host, primary.Port)
 	}
-	// 信令 pin 的对象是**中间 CA**；会话身份仍是那套自签身份的叶子（两个字段口径不同）。
-	if len(primary.Pins) != 1 || primary.Pins[0] != pinBundledCA {
-		t.Fatalf("内置默认 pin 非法（必须是中间 CA 的 pin）：%v", primary.Pins)
+	// W1.5：内置层只给地址，**不给身份**。这条断言防的是有人把开发 pin 写回内置层——
+	// 那会让"没有下发 manifest"与"下发了开发配置"在客户端眼里变成同一件事。
+	if len(primary.Pins) != 0 {
+		t.Fatalf("内置默认不该带 pins（身份只能来自签名 manifest）：%v", primary.Pins)
 	}
-	if primary.Pins[0] == pinA {
-		t.Fatal("内置默认 pin 还是旧的叶子值：钉中间 CA 之后它会让所有新客户端 TLS_PIN_MISMATCH")
-	}
-	// 会话身份是**另一个字段**：内置默认里也必须带着，否则桌面/Android 会以"未配置"退回明文。
-	if len(primary.SessionPins) != 1 || primary.SessionPins[0] != pinA {
-		t.Fatalf("内置默认 session_pins 非法（会话通道钉叶子）：%v", primary.SessionPins)
+	if len(primary.SessionPins) != 0 {
+		t.Fatalf("内置默认不该带 session_pins：%v", primary.SessionPins)
 	}
 	if err := bundled.CheckWindow(testNow); err != nil {
 		t.Fatalf("内置默认在 %s 必须有效（发版时同步刷新时间窗）：%v", testNow, err)

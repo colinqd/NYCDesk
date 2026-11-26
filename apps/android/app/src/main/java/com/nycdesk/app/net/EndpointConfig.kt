@@ -23,12 +23,17 @@ object EndpointConfig {
     const val MAX_PINS = 4
 
     /**
-     * 随包内置默认（三端逐字段相同）。生产 PKI 签发后由运维下发的 endpoint.json 覆盖这一层。
+     * 随包内置默认（三端逐字段相同）：**只有地址，没有身份**。
+     *
+     * 为什么这里不再有 pin（W1.5）：pin 是信任值，内嵌在源码里就要求"换证书=重新发版"，
+     * 而且它和运维下发的值谁生效只能靠人记。现在的规则是——地址可以内置，
+     * **身份只能来自一份验签通过的 manifest**（`ManifestTrust`）；没有任何 manifest 时
+     * 客户端明确报错，而不是拿一个编译进来的开发 pin 连上去。
+     * 开发态需要连 devcert 时走显式开关（`DevTrust` + 开发构建），不是走这一层。
      */
     const val BUNDLED_JSON =
         "{\"schema\":1,\"version\":20261126,\"endpoints\":[{\"host\":\"signal.aisvr.asia\"," +
-            "\"port\":3000,\"pins\":[\"c4086715c4d1ebb1570bc104892f94b8ba0fddd517b9b2655186a94ab303b559\"]," +
-            "\"session_pins\":[\"7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80\"]}]," +
+            "\"port\":3000,\"pins\":[]}]," +
             "\"valid_from\":\"2026-11-26T00:00:00Z\",\"valid_until\":\"2027-02-26T00:00:00Z\"," +
             "\"signing_key_id\":null,\"signature\":null}"
 
@@ -43,6 +48,9 @@ object EndpointConfig {
      * 上一版的 `host.ifEmpty { "192.168.110.228" }` 正是这么把「没配置」变成「连不上某台机器」的。
      */
     const val NO_ENDPOINT_MESSAGE = "没有可用的信令端点：请下发 endpoint.json 或在此填写地址与端口"
+
+    /** 有地址但没有可信身份时的提示（信任层没给出 pins）。 */
+    const val NO_TRUST_MESSAGE = "没有可信的服务端身份：请下发签名 manifest（或开发构建下显式开启 devtrust）"
 
     /** 端点取值来源，界面用来显示「当前实际生效的是哪一级」。 */
     enum class Source(val label: String) {
@@ -100,8 +108,19 @@ object EndpointConfig {
     /** 解析/校验失败。文案必须点名「哪个字段 / 为什么」。 */
     class ConfigException(message: String) : Exception(message)
 
+    /**
+     * 解析内置默认层。
+     *
+     * 与 [parse] 的**唯一**差别是 pins 可以不写：内置层只提供地址，
+     * 身份由 `ManifestTrust` 决定。其余规则（schema、时间、字段校验）一字不改——
+     * "内置的就可以少校验一条"正是后面出事的地方。
+     */
+    fun parseBundled(): Document = parseDocument(BUNDLED_JSON, requirePins = false)
+
     /** 解析并校验一份配置文档（不含时间窗口判定，窗口用 [checkWindow]）。 */
-    fun parse(text: String): Document {
+    fun parse(text: String): Document = parseDocument(text, requirePins = true)
+
+    private fun parseDocument(text: String, requirePins: Boolean): Document {
         val root = try {
             Json.parse(text)
         } catch (e: Exception) {
@@ -126,7 +145,7 @@ object EndpointConfig {
         val endpoints = rawEndpoints.mapIndexed { index, item ->
             if (item !is Map<*, *>) throw ConfigException("endpoints[$index] 必须是对象")
             try {
-                parseEndpointMap(item, requirePins = true)
+                parseEndpointMap(item, requirePins = requirePins)
             } catch (e: ConfigException) {
                 throw ConfigException("endpoints[$index]：${e.message}")
             }
@@ -217,18 +236,22 @@ object EndpointConfig {
     }
 
     private fun parseTime(field: String, text: String): Long {
-        // RFC3339：显式 UTC 格式，不依赖设备默认时区（否则「过期判定」会随用户时区漂移）。
-        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-            isLenient = false
+        // RFC3339，**带偏移也接受**（`+08:00` 与 `Z` 是同一时刻）。
+        // 只认 `Z` 会让三端判定不一致：Go 与 Dart 都接受偏移，同一份 manifest 在这里被拒，
+        // 而"同一份内容在不同端得到不同判定"正是验签契约最不能有的东西。
+        val utc = TimeZone.getTimeZone("UTC")
+        for (pattern in arrayOf("yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd'T'HH:mm:ss'Z'")) {
+            val format = SimpleDateFormat(pattern, Locale.US).apply {
+                timeZone = utc
+                isLenient = false
+            }
+            try {
+                format.parse(text)?.let { return it.time }
+            } catch (_: Exception) {
+                // 换下一个格式
+            }
         }
-        return try {
-            format.parse(text)?.time ?: throw ConfigException("$field 不是 RFC3339 时间：$text")
-        } catch (e: ConfigException) {
-            throw e
-        } catch (e: Exception) {
-            throw ConfigException("$field 不是 RFC3339 时间：$text")
-        }
+        throw ConfigException("$field 不是 RFC3339 时间：$text")
     }
 
     /** 时间窗口判定：未生效与已过期都拒绝。 */
@@ -279,7 +302,7 @@ object EndpointConfig {
             )
         } else {
             val document = try {
-                parse(BUNDLED_JSON)
+                parseBundled()
             } catch (e: ConfigException) {
                 throw ConfigException("内置默认端点配置损坏：${e.message}")
             }

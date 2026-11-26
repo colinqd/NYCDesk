@@ -175,6 +175,30 @@ exclude_globs = [
   "server/signaling/cmd/devcert/**",
 ]
 
+[trustpin]
+# 硬编码信任值门禁：pin 与内嵌 CA 已搬进签名 manifest（docs/pin-manifest.md §10），
+# 生产源码里再出现它们就等于把信任锚写死，manifest 的权威性直接被绕开。
+# 扫描范围按三端的**生产源码**列白名单，不是整个仓库：
+#   * `apps/android/app/src/main` + `src/release`：debug 源集（`src/debug`）是开发专用，由 dev_allow_globs 放行；
+#   * `apps/desktop_ui/lib`：dev_trust.dart 同样由 dev_allow_globs 放行；
+#   * `native`：含 crypto/pin_store（只存"上次见到的指纹"，不是可信值）；
+#   * `server/signaling/internal` + `cmd`：含内置公钥表（公钥不是 pin，不在这条门禁的口径里）。
+scan_roots = [
+  "apps/android/app/src/main",
+  "apps/android/app/src/release",
+  "apps/desktop_ui/lib",
+  "native",
+  "server/signaling/internal",
+  "server/signaling/cmd",
+]
+source_suffixes = [".kt", ".dart", ".go", ".cpp", ".hpp", ".h", ".cc"]
+# 测试夹具与协议生成物本来就该有 pin 或长 hex：生成物必须由 schema 改源头，不在这里守。
+exclude_globs = ["tests/fixtures/**"]
+# 开发专用信任值（默认关、生产不可达）是刻意的，三端各有机制保证：build tag / debug 源集 / kReleaseMode。
+# 名单是**路径**级的，改一次就要过自检：`trust_pin_check.py --selftest` 会把这些路径放进临时树，
+# 断言里面的 pin 不被误报——排除规则错一次，门禁就天天红，然后被人关掉。
+dev_allow_globs = ["**/dev_trust*.dart", "**/devflags_dev*.go", "**/src/debug/**"]
+
 [metrics]
 # 复用率下限：共享（common + Dart 共享 + Go core）/（共享 + 平台）
 reuse_min = 0.60

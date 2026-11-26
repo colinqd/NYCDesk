@@ -28,6 +28,13 @@ Status LoadOrCreate(const std::string& path, std::string_view observed_hex, bool
 // 只校验不创建：文件不存在返回 NotFound；内容损坏返回 InvalidArgument；读写失败返回 IoError。
 Status Verify(const std::string& path, std::string_view observed_hex, bool* matched);
 
+// 只读出记录（不比对、不创建）：文件不存在返回 NotFound；内容损坏返回 InvalidArgument。
+//
+// 为什么需要它：「manifest 没给会话身份时用本机记录去拨号」这件事要先知道记录是什么，
+// 而那一刻的 observed 还不存在（握手还没发生）。没有这个入口，调用方只能退化成
+// 「先不校验连一次再比对」——那是零防护的首连，不是 TOFU。
+Status Read(const std::string& path, std::string* pin);
+
 }  // namespace crypto
 }  // namespace nycdesk
 

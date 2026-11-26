@@ -42,7 +42,8 @@ class SessionClientHeartbeatTest {
     @Test
     fun p2pTrustManager_rejectsMissingChain() {
         // 会话通道的信任模型是"仅 pin"：宁可拒绝，也不能在没有证书时静默放行。
-        val tm = TlsPin.pinOnlyTrustManagers(TlsPin.DEFAULT_PIN_HEX).first() as X509TrustManager
+        // 任意 64 位 hex 都行：这条断言的是"没有证书链时不许放行"，与具体 pin 值无关。
+        val tm = TlsPin.pinOnlyTrustManagers("1".repeat(64)).first() as X509TrustManager
         try {
             tm.checkServerTrusted(null, "ECDHE_ECDSA")
             throw AssertionError("缺证书链必须抛 CertificateException")
@@ -109,7 +110,7 @@ class SessionClientHeartbeatTest {
     @Test
     fun p2pSessionClient_startsWithoutTlsMetadataBeforeConnect() {
         // 未连接时不能预先谎报"已加密"：界面读的就是这两个字段。
-        val client = SessionClient("127.0.0.1", 1, pinHex = TlsPin.DEFAULT_PIN_HEX)
+        val client = SessionClient("127.0.0.1", 1, pinHex = TEST_CA_PIN_HEX)
         assertNull(client.negotiatedProtocol)
         assertNull(client.verifiedPin)
         client.close()

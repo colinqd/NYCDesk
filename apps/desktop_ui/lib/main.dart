@@ -2,10 +2,13 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import 'native/ffi.dart';
 import 'src/endpoint/endpoint_config.dart';
 import 'src/pairing/pairing_gateway.dart';
 import 'src/pairing/pairing_page.dart';
 import 'src/platform/platform_gateway.dart';
+import 'src/trust/desktop_trust.dart';
+import 'src/trust/dev_trust.dart';
 
 void main() {
   // 只有真实进程入口尝试加载 DLL；widget 测试构造 NycDeskApp 时不触发。
@@ -23,15 +26,44 @@ void main() {
     autoPort = parts.length > 1 ? parts[1] : null;
     autoCode = parts.length > 2 ? parts[2] : '000000';
   }
+  final EndpointPaths paths = EndpointPaths.forCurrentPlatform();
   runApp(NycDeskApp(
     gateway: createPlatformPairingGateway(),
     // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
-    endpointStore: EndpointStore(paths: EndpointPaths.forCurrentPlatform()),
+    endpointStore: EndpointStore(paths: paths),
+    // 身份（pin）来源：只看签名 manifest（W1.5）。验签走 native DLL 的 v1.11 原语；
+    // DLL 缺失时 verifier 返回 null，信任取值会以「本机无法验签」明确失败——
+    // 绝不会因此"放行任意证书"。
+    trust: DesktopTrust(
+      paths: paths,
+      verifier: CallbackEcdsaVerifier(_loadVerifier()),
+      devTrust: devTrustEnabled(),
+    ),
     autoHost: autoHost,
     autoPort: autoPort,
     autoCode: autoCode,
   ));
+}
+
+/// 取 native DLL 的验签原语。
+///
+/// 失败（DLL 缺失 / 系统不匹配 / 老 ABI）时返回一个恒为 null 的验签器：
+/// 语义是"本机无法验签"，信任取值会据此明确失败并按"无可用 manifest"处理。
+/// 这里刻意**不**抛异常给 UI：验签能力缺失是可以解释的状态，不是崩溃。
+VerifySignature _loadVerifier() {
+  if (!Platform.isWindows) {
+    return (_, __, ___) => null;
+  }
+  try {
+    final NycdeskFfi ffi = NycdeskFfi.open();
+    if (!ffi.supportsManifestVerify) {
+      return (_, __, ___) => null;
+    }
+    return ffi.verifyEcdsaP256;
+  } on Object {
+    return (_, __, ___) => null;
+  }
 }
 
 /// 应用壳：主题 + 连接页。默认网关显式表示原生后端未接入（测试/降级路径）。
@@ -43,6 +75,7 @@ class NycDeskApp extends StatelessWidget {
     this.autoPort,
     this.autoCode,
     this.endpointStore,
+    this.trust,
   });
 
   final PairingGateway gateway;
@@ -54,6 +87,9 @@ class NycDeskApp extends StatelessWidget {
 
   /// 端点配置来源；null = 不读写配置（测试默认）。
   final EndpointStore? endpointStore;
+
+  /// 身份（pin）来源；null = 该入口不做信任取值（widget 测试默认）。
+  final DesktopTrust? trust;
 
   @override
   Widget build(BuildContext context) {
@@ -70,6 +106,7 @@ class NycDeskApp extends StatelessWidget {
       home: PairingPage(
         gateway: gateway,
         endpointStore: endpointStore,
+        trust: trust,
         autoHost: autoHost,
         autoPort: autoPort,
         autoCode: autoCode,

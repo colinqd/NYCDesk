@@ -32,10 +32,14 @@ import com.nycdesk.app.input.TextDiffPlanner
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.media.VideoSize
+import com.nycdesk.app.net.DevTrust
 import com.nycdesk.app.net.EndpointConfig
+import com.nycdesk.app.net.ManifestTrust
 import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.net.SignalingClient
 import com.nycdesk.app.net.TlsPin
+import com.nycdesk.app.net.TrustKeys
+import com.nycdesk.app.net.TrustResolver
 import com.nycdesk.app.protocol.Candidate
 import com.nycdesk.app.protocol.Reply
 import com.nycdesk.app.view.InputPadView
@@ -155,6 +159,9 @@ class MainActivity : Activity() {
     /// 当前生效的端点（内置默认 / 本地 endpoint.json / 用户填写）。
     private var endpoint: EndpointConfig.Resolved? = null
 
+    /// 本次生效的服务端身份（来自验签通过的 manifest 或显式 devtrust）。null = 没有可信身份。
+    private var trust: ManifestTrust.Resolved? = null
+
     /// 配置层（内置默认或 endpoint.json）给出的地址。用户层只在**与之不同**时才写盘：
     /// 把配置层的值抄进用户层，会让运维后来下发的新地址被这条过期的用户层永久压住。
     private var configLayerAddr: String? = null
@@ -183,6 +190,7 @@ class MainActivity : Activity() {
      */
     private fun loadEndpoint() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val trusted = loadTrust()
         val userText = prefs.getString(KEY_USER_ENDPOINT, null)
         val configFile = File(filesDir, EndpointConfig.CONFIG_FILE_NAME)
         val configText = if (configFile.exists()) runCatching { configFile.readText() }.getOrNull() else null
@@ -214,6 +222,35 @@ class MainActivity : Activity() {
             endpointInfo.text = EndpointConfig.NO_ENDPOINT_MESSAGE
             endpointInfo.setTextColor(Color.parseColor("#F85149"))
             showError("${EndpointConfig.NO_ENDPOINT_MESSAGE}（${e.message}）")
+        }
+    }
+
+    /**
+     * 取服务端身份（W1.5）：只认验签通过的 manifest。
+     *
+     * 失败时**不填任何 pin**：开发里那条"内置 devcert pin"已经不在了，
+     * 而"连不上"比"悄悄用开发身份连上"正确得多——后者会让运维以为生产链路已经通。
+     */
+    private fun loadTrust(): ManifestTrust.Resolved? {
+        val devTrust = DevTrust.enabled()
+        return try {
+            val resolved = TrustResolver.resolve(
+                filesDir = filesDir,
+                nowMs = System.currentTimeMillis(),
+                keys = TrustKeys.keySet(),
+                devTrust = devTrust,
+            )
+            if (resolved.source == ManifestTrust.Source.DEV_TRUST) {
+                DevTrust.announce("没有可用的签名 manifest（devtrust 开关已显式打开）")
+            }
+            Log.i(TAG, "trust.resolved " + TrustResolver.describe(resolved))
+            trust = resolved
+            resolved
+        } catch (e: ManifestTrust.TrustException) {
+            trust = null
+            Log.w(TAG, "trust.unavailable " + e.message)
+            showError("${EndpointConfig.NO_TRUST_MESSAGE}（${e.message}）")
+            null
         }
     }
 
@@ -1028,18 +1065,37 @@ class MainActivity : Activity() {
             showError(problem)
             return
         }
-        val pin = try {
-            TlsPin.normalizePin(pinInput.text.toString())
+        val pins = try {
+            resolvePins()
         } catch (e: IllegalArgumentException) {
             showError(e.message ?: "TLS pin 格式错误")
             return
         }
+        if (pins.isEmpty()) {
+            showError(EndpointConfig.NO_TRUST_MESSAGE)
+            return
+        }
         persistUserLayer(host, port!!)
-        startRealConnect(host, port, code, pin)
+        startRealConnect(host, port, code, pins)
+    }
+
+    /**
+     * 本次握手要用的 pin 集合。
+     *
+     * 默认用 manifest 给的全部（轮换期可能有 2 条）；只有当用户**手改**了输入框，
+     * 才以那条为准——否则"运维下发了新 pin"会被一个过期的输入框永久压住（docs §4.2）。
+     */
+    private fun resolvePins(): List<String> {
+        val trusted = trust?.pins.orEmpty()
+        val typed = pinInput.text.toString().trim()
+        if (typed.isEmpty()) return trusted
+        val normalized = TlsPin.normalizePin(typed)
+        if (trusted.isEmpty() || trusted.first().equals(normalized, ignoreCase = true)) return trusted
+        return listOf(normalized)
     }
 
     /** 后台线程跑真实握手；任何失败都回到 UI 线程如实报错。 */
-    private fun startRealConnect(host: String, port: Int, code: String, pin: String) {
+    private fun startRealConnect(host: String, port: Int, code: String, pins: List<String>) {
         busy = true
         errorText.visibility = View.GONE
         renderState()
@@ -1048,7 +1104,7 @@ class MainActivity : Activity() {
             var sig: SignalingClient? = null
             var sess: SessionClient? = null
             try {
-                sig = SignalingClient(host, port, pin)
+                sig = SignalingClient(host, port, pins)
                 sig.connect()                       // TCP + TLS 1.3 + CA 链校验 + pin 固定
                 val ping = sig.ping()               // 协议握手往返（nonce 回显）
                 val lookup = sig.lookup(code)       // 配对码查被控端（一次性）
