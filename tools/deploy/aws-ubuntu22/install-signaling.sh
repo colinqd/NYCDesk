@@ -63,7 +63,6 @@ fi
 DOMAIN="${POSITIONAL[0]}"
 PORT="${POSITIONAL[1]:-3000}"
 ELASTIC_IP="${POSITIONAL[2]:-}"
-HOOK_PORT=$((PORT + 1))
 
 # ---- 参数校验（在动系统之前全部做完：半启动的服务比拒绝启动难查得多） ----
 
@@ -85,6 +84,9 @@ if [ "$PORT" -lt 1024 ] || [ "$PORT" -gt 65534 ]; then
   echo "FAIL: 端口需在 1024..65534 之间（$PORT）" >&2
   exit 1
 fi
+# 算术展开放在端口校验**之后**：`$((PORT + 1))` 会把非数字的 PORT 当成变量名，
+# 在 `set -u` 下直接抛 `abc: unbound variable`（裸 bash 错误，看不出是端口写错了）。
+HOOK_PORT=$((PORT + 1))
 
 if [ -n "$ELASTIC_IP" ]; then
   OCTET='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
