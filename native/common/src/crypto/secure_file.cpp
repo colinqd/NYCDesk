@@ -190,20 +190,36 @@ Status FileLock::Acquire(const std::string& target_path, std::uint32_t timeout_m
   }
   lock_path_ = target_path + ".lock";
 
+  // create_directory 的错误码判不出失败原因：「同名目录正在被删除」与真正的权限故障
+  // 同为 ACCESS_DENIED（实测 240000 次 create/remove 竞争中，名字已不在的失败有
+  // ec=0 / EEXIST / EACCES 三种形态）。所以持久性故障在这里一次性判掉，
+  // 循环里只认名字的状态。代价：父目录存在但拒绝创建（罕见配置问题）会走成
+  // 等锁超时的 Busy 而不是 IoError——调用方两种情况都要报错，不静默。
+  const fs::path parent = fs::path(lock_path_).parent_path();
+  if (!parent.empty()) {
+    std::error_code parent_error;
+    if (!fs::is_directory(parent, parent_error)) {
+      return Status::IoError;
+    }
+  }
+
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   for (;;) {
+    // ec 版不抛异常；失败原因不可信（见上），这里只关心「有没有建成」。
     std::error_code error;
     if (fs::create_directory(lock_path_, error)) {
       held_ = true;
       return Status::Ok;
     }
-    if (error) {
-      // 不同实现对「已存在」是否置错不一致：确认确实是目录才算竞争，否则是 IO 失败。
-      if (!fs::is_directory(lock_path_)) {
-        return Status::IoError;
-      }
-      error.clear();
+
+    // 只有一种情况是 IO 故障：锁名被一个非目录占着（重试不会好转）。
+    // 名字在且是目录 = 别人持锁；名字不在 = 持锁者刚好在 create 与 stat 之间释放了，
+    // 这是竞争，必须继续轮询——上抛 IoError 正是并发首连偶发失败的来源。
+    std::error_code status_error;
+    const fs::file_status current = fs::symlink_status(lock_path_, status_error);
+    if (!status_error && fs::exists(current) && !fs::is_directory(current)) {
+      return Status::IoError;
     }
 
     std::error_code time_error;

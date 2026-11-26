@@ -14,6 +14,7 @@
 #include "mini_test.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/crypto/pin_store.hpp"
+#include "nycdesk/crypto/secure_file.hpp"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -26,6 +27,7 @@ namespace {
 
 using nycdesk::IsOk;
 using nycdesk::Status;
+using nycdesk::StatusName;
 using nycdesk::crypto::LoadOrCreate;
 using nycdesk::crypto::Verify;
 using nycdesk::test::CountEntries;
@@ -198,20 +200,27 @@ TEST(pin_store_concurrent_first_use_same_pin) {
   std::atomic<bool> go{false};
   std::atomic<int> ok_count{0};
   std::atomic<int> matched_count{0};
+  // 第一个非 Ok 的 Status（0 = 没有）。断言失败时把状态名打出来——
+  // 上一轮偶发红只报了「7 != 8」，查不出是哪个阶段失败，白跑一轮。
+  std::atomic<int> first_error{0};
   std::vector<std::thread> threads;
   threads.reserve(kThreads);
   for (int index = 0; index < kThreads; ++index) {
-    threads.emplace_back([&path, &ready, &go, &ok_count, &matched_count]() {
+    threads.emplace_back([&path, &ready, &go, &ok_count, &matched_count, &first_error]() {
       ready.fetch_add(1);
       while (!go.load()) {
         std::this_thread::yield();
       }
       bool matched = false;
-      if (IsOk(LoadOrCreate(path, kPinA, &matched))) {
+      const Status status = LoadOrCreate(path, kPinA, &matched);
+      if (IsOk(status)) {
         ok_count.fetch_add(1);
         if (matched) {
           matched_count.fetch_add(1);
         }
+      } else {
+        int expected = 0;
+        first_error.compare_exchange_strong(expected, static_cast<int>(status));
       }
     });
   }
@@ -223,6 +232,11 @@ TEST(pin_store_concurrent_first_use_same_pin) {
     thread.join();
   }
 
+  const Status thread_error = static_cast<Status>(first_error.load());
+  if (thread_error != Status::Ok) {
+    ::nycdesk::test::Fail(__FILE__, __LINE__,
+                          std::string("有线程返回 ") + nycdesk::StatusName(thread_error));
+  }
   CHECK_EQ(ok_count.load(), kThreads);
   CHECK_EQ(matched_count.load(), kThreads);  // 同一 pin：无论是首写者还是后来者都必须匹配
 
@@ -254,20 +268,25 @@ TEST(pin_store_concurrent_first_use_conflict_does_not_overwrite) {
   std::atomic<bool> go{false};
   std::atomic<int> ok_count{0};
   std::atomic<int> matched_count{0};
+  std::atomic<int> first_error{0};
   std::vector<std::thread> threads;
   threads.reserve(kThreads);
   for (const std::string& pin : pins) {
-    threads.emplace_back([&path, &pin, &ready, &go, &ok_count, &matched_count]() {
+    threads.emplace_back([&path, &pin, &ready, &go, &ok_count, &matched_count, &first_error]() {
       ready.fetch_add(1);
       while (!go.load()) {
         std::this_thread::yield();
       }
       bool matched = false;
-      if (IsOk(LoadOrCreate(path, pin, &matched))) {
+      const Status status = LoadOrCreate(path, pin, &matched);
+      if (IsOk(status)) {
         ok_count.fetch_add(1);
         if (matched) {
           matched_count.fetch_add(1);
         }
+      } else {
+        int expected = 0;
+        first_error.compare_exchange_strong(expected, static_cast<int>(status));
       }
     });
   }
@@ -279,6 +298,11 @@ TEST(pin_store_concurrent_first_use_conflict_does_not_overwrite) {
     thread.join();
   }
 
+  const Status thread_error = static_cast<Status>(first_error.load());
+  if (thread_error != Status::Ok) {
+    ::nycdesk::test::Fail(__FILE__, __LINE__,
+                          std::string("有线程返回 ") + nycdesk::StatusName(thread_error));
+  }
   CHECK_EQ(ok_count.load(), kThreads);
   CHECK_EQ(matched_count.load(), 1);  // 胜者唯一：没有「先写 A 再被 B 覆盖」
   CHECK_EQ(CountEntries(directory), static_cast<std::size_t>(1));
@@ -297,8 +321,32 @@ TEST(pin_store_concurrent_first_use_conflict_does_not_overwrite) {
   RemoveScratchDirectory(directory);
 }
 
+// FileLock 的两类**真故障**仍必须报 IoError，不能被「竞争都算正常」连带放松成静默等锁：
+//   * 锁名被一个非目录占着（重试永远不会好转）；
+//   * 父目录不存在（锁目录建不出来）。
+// 与上面并发用例是同一段代码的两半：那边修的是「把竞争误判成故障」，这边钉住「真故障不放过」。
+TEST(secure_file_lock_reports_broken_lock_path) {
+  using nycdesk::crypto::FileLock;
+
+  const std::filesystem::path directory = MakeScratchDirectory("nycdesk_lock_broken");
+  CHECK(!directory.empty());
+  const std::string path = (directory / "pin.txt").string();
+
+  CHECK(WriteRawFile(path + ".lock", "not a directory"));
+  FileLock occupied;
+  CHECK_EQ(occupied.Acquire(path, 100), Status::IoError);
+  CHECK(!occupied.held());
+
+  FileLock missing_parent;
+  CHECK_EQ(missing_parent.Acquire((directory / "missing" / "pin.txt").string(), 100),
+           Status::IoError);
+  CHECK(!missing_parent.held());
+
+  RemoveScratchDirectory(directory);
+}
+
 #if defined(_WIN32)
-// P1-4：pin 文件权限必须是「仅当前用户可写，SYSTEM 可读写，Administrators 只读」。
+// P1-4：pin 文件权限必须是「仅当前用户可写，SYSTEM 可读写、Administrators 只读」。
 TEST(pin_store_acl_is_owner_only) {
   const std::filesystem::path directory = MakeScratchDirectory("nycdesk_pin_store_acl");
   CHECK(!directory.empty());
