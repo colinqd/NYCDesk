@@ -37,12 +37,12 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 
 | 项 | 值 |
 |---|---|
-| 协议版本 | `protocol_version=2`、`schema_rev="9"` |
+| 协议版本 | `protocol_version=2`、`schema_rev="10"`（rev 10 = `device.register`/`lookup_reply` 的 `displays` 屏表 + `session.start.display_id`） |
 | 消息数 | 25 = 13 会话（id 1–13，ID 12 = `session.text` 文本注入、ID 13 = `session.input_stats` 注入统计）+ 12 信令（id 101–112；rev 6 起 `signaling.register` 的 device 信息带 `displays` 屏表） |
 | 错误码 | 18（9 原始 + 9 新增：VERSION_UNSUPPORTED / PAIR_CODE_INVALID / PAIR_CODE_EXPIRED / RATE_LIMITED / ROLE_CONFLICT / GRANT_DENIED / CAPABILITY_UNSUPPORTED / LEASE_EXPIRED / IDENTITY_CHANGED） **2026-11-26**：ROLE_CONFLICT（START 与 active_direction 冲突，fatal=false）与 CAPABILITY_UNSUPPORTED（CONFIG 超出 QueryCaps 判据）已有真实产出点（`PeerSession::SendError`）；GRANT_DENIED / LEASE_EXPIRED 仍无产出点（`grant_required=false`，写了是死代码，TODO 记在 `peer_session.cpp`）。 |
 | 契约门禁项数 | 29（2026-11-26 新增 `input_consumer_fields`：消费端读废弃 `x`/`y` 判红，见 NYCD-19） |
-| ctest | MinGW 侧 **37/37**（2026-11-26 全部待合分支合并后复跑，含坐标一致性、`receive_sec` 配置、`caps_policy` 与新增 `relay_prelude`）；`win_media` MSVC 侧 8 项（含 `ffi_smoke`、`device_identity`、`session_tls`、`ecdsa_verify`）；`local_input` 在探测不到注入能力的会话（锁屏 / Session 0）以 77 退出记 **Skipped**，`SKIP_RETURN_CODE` 是 CTest 侧契约的一部分，不许改成排除法。可执行文件 2026-11-26 起静态链接 C++ 运行时，不再依赖 PATH 里的 libstdc++ |
-| 门禁 | **7/7**（2026-11-26 全部待合分支合并后复跑：dup/boundary/contract/scancode/secret/**trustpin**/metrics；第 7 道 `trustpin` 2026-11-27 新增，生产源码里出现 64 hex pin 即 FAIL）；dup 7271/538935（1.35%，abs cap=8084 按 1.5% 推导，余量 813）；boundary 57/0；contract 29（schema_rev=9）；scancode 102 条期望 × dart 101 / vk 90 / evdev 91 / kotlin 20+97；secret 370/0；metrics reuse 0.7581；selftest 36/36（DETECTED） |
+| ctest | MinGW 侧 **37/37**（2026-11-26 全部待合分支合并后复跑，含坐标一致性、`receive_sec` 配置、`caps_policy` 与新增 `relay_prelude`）；`win_media` MSVC 侧 8 项（含 `ffi_smoke`、`device_identity`、`session_tls`、`ecdsa_verify`）；flutter **241 + 1 skip**（默认跑；那条 skip 是「真实 DLL 验签」，设 `NYCDESK_FFI_DLL` 后 **242/242** 零 skip）、Android **188**、中继 e2e **31 PASS / 0 FAIL**；`local_input` 在探测不到注入能力的会话（锁屏 / Session 0）以 77 退出记 **Skipped**，`SKIP_RETURN_CODE` 是 CTest 侧契约的一部分，不许改成排除法。可执行文件 2026-11-26 起静态链接 C++ 运行时，不再依赖 PATH 里的 libstdc++ |
+| 门禁 | **7/7**（2026-11-26 全部待合分支合并后复跑：dup/boundary/contract/scancode/secret/**trustpin**/metrics；第 7 道 `trustpin` 2026-11-27 新增，生产源码里出现 64 hex pin 即 FAIL）；dup 7334/546708（1.34%，abs cap=8201 按 1.5% 推导，余量 867）；boundary 57/0；contract 29（schema_rev=10）；scancode 102 条期望 × dart 101 / vk 90 / evdev 91 / kotlin 20+97；secret 370/0；metrics reuse 0.7587；selftest 36/36（DETECTED） |
 | G4 矩阵 | `W↔W` e2e 五段 PASS；长稳 30 min 8/9（host RSS 5.64%）；其余 5 方向 DEFERRED。输入**落点**另有验收命令 `tools/test/e2e/w_w_input_e2e.ps1`（2026-11-26 实测 8/8）；它需要交互式桌面、会真实注入，**不进** `runall.py` |
 
 ## 3. 下一批（按依赖，不并行抢写）
