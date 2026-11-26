@@ -129,6 +129,16 @@ WSL 不能当判据的原因不是「偶发」而是**会真崩**：加 `XSync` 
 Xvfb 日志尾是 `Fatal server error: Caught signal 6 (Aborted)`。同一台机器上还有个改不掉的环境缺陷：
 `/tmp/.X11-unix` 权限是 `777` 而不是 `1777`（Xvfb 警告 `should be set to 1777`），`sudo` 要密码。
 
+### 口径：Linux host 目前**不可直接运行**（别读成「Linux host 已可运行」）
+
+`nycdesk_host` 只在 `native/win_media` 工程里构建，而 `native/host/main.cpp` 的身份与 TLS 走的是
+Windows 的 Schannel。因此 Linux 侧那条启动日志（`encoder=openh264 kind=6`、`capture_level=x11_shm`）
+目前是**由不进仓库的夹具直接驱动 `RunHost` 验证的**，替身只有三个 Windows-only 桩 ——
+**不是**真的 `./nycdesk_host` 跑起来。
+
+缺的那一块很具体：一个 OpenSSL / mbedTLS 版的 `TlsProvider`。在它出现之前，Linux 的
+「能编码、能捕获、能装配引擎」都成立，「能当被控端跑起来」不成立。
+
 ## 什么能证明、什么不能证明
 
 - **Xvfb 下已证明**（`x11_display` + `x11_capture`）：
