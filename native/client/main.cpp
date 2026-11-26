@@ -54,6 +54,10 @@ struct InputMode {
   std::uint32_t echo_wait_ms{300};
   bool echo_wait_set{false};
   std::string script_path;
+  // --text-script：按行回放 `session.text`（NDJSON，一行一条 Text JSON）。
+  // 与 script_path 分开而不是复用：两条消息字段集完全不同，混在一个文件里
+  // 就得靠猜"这一行是 Input 还是 Text"，一旦猜错就是把文本当输入注入。
+  std::string text_script_path;
 };
 
 struct EchoTally {
@@ -73,6 +77,7 @@ void PrintUsage() {
       "  --input-selftest       发送 9 组绝对 MouseMove + A/左方向/小键盘回车，打印回声\n"
       "  --input-echo-wait <ms> 自检后等待宿主回声的时长（默认 300，配合 host --echo-input）\n"
       "  --input-script <path>  按行回放 Input JSON（NDJSON，一行一条）\n"
+      "  --text-script <path>   按行回放 Text JSON（session.text，NDJSON，一行一条）\n"
       "  --on-focus-lost        P1 CLI 无窗口：手动发送一条 ReleaseAll 消息\n"
       "  --code <6 位配对码>    直连时与 host --require-code 做 SRP-6a 配对；\n"
       "                         配合 --via-signaling 时改为向信令服务 lookup\n"
@@ -339,6 +344,76 @@ Status ReplayScript(Channel& channel, Clock& clock, const nycdesk::session::Clie
   return failed == 0 ? Status::Ok : Status::InvalidArgument;
 }
 
+/**
+ * 按行回放 `session.text`（NDJSON，一行一条 Text JSON）。
+ *
+ * 为什么要单独一个回放入口：`--input-script` 走 `DecodeInputEx`，而 `session.text`
+ * 是**独立消息**（字段集完全不同：text/seq/replace_len，没有 kind），拿 Input 的解码器
+ * 去解会直接失败。此前文本通道根本没有端到端验证的手段——host 侧有 `text_rx` 打印，
+ * 但没有任何客户端能发出这条消息，所以 I1/I2/I3 只能算「单测过、链路未验」。
+ *
+ * seq 独立编号：`session.text.seq` 与 `session.input.seq` 是两个互不相干的单调序列。
+ * 这里从 0 开始自增，故意不复用调用方传来的 input seq——共用会让文本把输入的 seq
+ * 窗口推高，后续输入被判 stale 丢弃。
+ */
+Status ReplayTextScript(Channel& channel, Clock& clock,
+                        const nycdesk::session::ClientConfig& config, const std::string& path) {
+  std::ifstream file(path);
+  if (!file) {
+    std::fprintf(stderr, "text-script: 打不开 %s\n", path.c_str());
+    return Status::NotFound;
+  }
+
+  std::uint32_t lines = 0;
+  std::uint32_t sent = 0;
+  std::uint32_t failed = 0;
+  std::uint32_t next_seq = 0;
+  std::string line;
+  while (std::getline(file, line)) {
+    ++lines;
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    std::size_t start = 0;
+    while (start < line.size() && (line[start] == ' ' || line[start] == '\t')) {
+      ++start;
+    }
+    if (start == line.size() || line[start] == '#') {
+      continue;  // 空行/注释行
+    }
+
+    nycdesk::protocol::Text message{};
+    const Status decoded =
+        nycdesk::protocol::DecodeTextEx(std::string_view(line).substr(start), &message);
+    if (!IsOk(decoded)) {
+      ++failed;
+      std::fprintf(stderr, "text-script: 第 %u 行解码失败（%s）\n", lines,
+                   nycdesk::StatusName(decoded));
+      continue;
+    }
+    // 夹具里可以不写 seq（写死反而难以插入用例）；缺省按出现顺序补一个单调值。
+    if (message.seq == 0 && next_seq != 0) {
+      message.seq = next_seq;
+    }
+    const std::string encoded = nycdesk::protocol::EncodeText(message);
+    if (!SendEncoded(channel, clock, encoded, config.timeout_ms)) {
+      ++failed;
+      std::fprintf(stderr, "text-script: 第 %u 行发送失败\n", lines);
+      break;
+    }
+    ++sent;
+    next_seq = message.seq + 1;
+    (void)channel.Tick(NowMs(clock));
+  }
+  file.close();
+
+  // 文本没有回声通道（host 不回 Text），所以这里不做 Drain；只给发送计数，
+  // 由联调脚本去 host 的 stdout 断言 `text_rx` 行数。
+  std::printf("{\"text_script\":{\"lines\":%u,\"sent\":%u,\"failed\":%u}}\n", lines, sent, failed);
+  std::fflush(stdout);
+  return failed == 0 ? Status::Ok : Status::InvalidArgument;
+}
+
 Status SendReleaseAll(Channel& channel, Clock& clock, const nycdesk::session::ClientConfig& config,
                       std::uint32_t seq) {
   nycdesk::protocol::Input message{};
@@ -407,6 +482,11 @@ Status RunInputMode(const nycdesk::session::ClientConfig& config, const InputMod
   if (IsOk(result) && !mode.script_path.empty()) {
     result = ReplayScript(*channel, clock, config, mode.script_path, &next_seq);
   }
+  // 文本回放放在输入回放之后：真实交互里用户也是先移动鼠标/点击聚焦输入框，
+  // 再打字。反过来会让文本注入落到还没聚焦的窗口上（被控端看到字符丢失）。
+  if (IsOk(result) && !mode.text_script_path.empty()) {
+    result = ReplayTextScript(*channel, clock, config, mode.text_script_path);
+  }
   if (IsOk(result) && mode.on_focus_lost) {
     std::fprintf(stderr, "client: P1 CLI 无窗口，按 --on-focus-lost 手动发送 ReleaseAll\n");
     result = SendReleaseAll(*channel, clock, config, next_seq);
@@ -473,6 +553,10 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--input-script") == 0 && index + 1 < argc) {
       input_mode.script_path = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--text-script") == 0 && index + 1 < argc) {
+      input_mode.text_script_path = argv[++index];
       continue;
     }
     if (std::strcmp(flag, "--on-focus-lost") == 0) {
@@ -623,7 +707,8 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  const bool input_requested = input_mode.selftest || !input_mode.script_path.empty() || input_mode.on_focus_lost;
+  const bool input_requested = input_mode.selftest || !input_mode.script_path.empty() ||
+                               !input_mode.text_script_path.empty() || input_mode.on_focus_lost;
   const Status status = input_requested ? RunInputMode(config, input_mode) : nycdesk::session::RunClient(config);
   return nycdesk::IsOk(status) ? 0 : 1;
 }
