@@ -42,7 +42,7 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | 错误码 | 18（9 原始 + 9 新增：VERSION_UNSUPPORTED / PAIR_CODE_INVALID / PAIR_CODE_EXPIRED / RATE_LIMITED / ROLE_CONFLICT / GRANT_DENIED / CAPABILITY_UNSUPPORTED / LEASE_EXPIRED / IDENTITY_CHANGED） **2026-11-26**：ROLE_CONFLICT（START 与 active_direction 冲突，fatal=false）与 CAPABILITY_UNSUPPORTED（CONFIG 超出 QueryCaps 判据）已有真实产出点（`PeerSession::SendError`）；GRANT_DENIED / LEASE_EXPIRED 仍无产出点（`grant_required=false`，写了是死代码，TODO 记在 `peer_session.cpp`）。 |
 | 契约门禁项数 | 29（2026-11-26 新增 `input_consumer_fields`：消费端读废弃 `x`/`y` 判红，见 NYCD-19） |
 | ctest | MinGW 侧 **37/37**（2026-11-26 全部待合分支合并后复跑，含坐标一致性、`receive_sec` 配置、`caps_policy` 与新增 `relay_prelude`）；`win_media` MSVC 侧 8 项（含 `ffi_smoke`、`device_identity`、`session_tls`、新增 `ecdsa_verify`）。可执行文件 2026-11-26 起静态链接 C++ 运行时，不再依赖 PATH 里的 libstdc++ |
-| 门禁 | **6/6**（2026-11-26 全部待合分支合并后复跑：原有 5 道门禁 + 第 6 道 scancode）；dup 6871/512078（1.34%，abs cap=7681 按 1.5% 推导，余量 810）；boundary 57/0；contract 29（schema_rev=9）；scancode 102 条期望 × dart 101 / vk 90 / evdev 91 / kotlin 20+97；secret 370/0；metrics reuse 0.7524；selftest 33/33（DETECTED） |
+| 门禁 | **6/6**（2026-11-26 全部待合分支合并后复跑：原有 5 道门禁 + 第 6 道 scancode）；dup 6871/515776（1.33%，abs cap=7737 按 1.5% 推导，余量 866）；boundary 57/0；contract 29（schema_rev=9）；scancode 102 条期望 × dart 101 / vk 90 / evdev 91 / kotlin 20+97；secret 370/0；metrics reuse 0.752；selftest 33/33（DETECTED） |
 | G4 矩阵 | `W↔W` e2e 五段 PASS；长稳 30 min 8/9（host RSS 5.64%）；其余 5 方向 DEFERRED。输入**落点**另有验收命令 `tools/test/e2e/w_w_input_e2e.ps1`（2026-11-26 实测 8/8）；它需要交互式桌面、会真实注入，**不进** `runall.py` |
 
 ## 3. 下一批（按依赖，不并行抢写）
