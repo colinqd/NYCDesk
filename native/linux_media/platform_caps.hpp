@@ -10,6 +10,12 @@
 // 届时把这三个函数替换成真实探测（XOpenDisplay / XShmQueryExtension /
 // XTestQueryExtension / vaInitialize），并按任务卡补 x11_capture.cpp /
 // vaapi_encoder.cpp / xtest_backend.cpp。
+//
+// W3.3 之后这里的状态变了、但返回值刻意没变：X11 屏表（display_enum.cpp）与抓帧
+// （x11_capture.cpp）已经是真实实现并有像素级用例，只是**还没有 MediaEngine 把它们接起来**
+// （media_engine_linux.cpp 仍缺）。所以 ProbeX11Capture 仍返回 NotSupported，含义是
+// 「本平台还没有可用的媒体引擎」，而不是「X11 捕获不存在」——接引擎的那一步（W3.8）
+// 才该让它按 XOpenDisplay 的真实结果回答，同时把 platform_caps_test 的断言一并改掉。
 
 #ifndef NYCDESK_LINUX_MEDIA_PLATFORM_CAPS_HPP_
 #define NYCDESK_LINUX_MEDIA_PLATFORM_CAPS_HPP_

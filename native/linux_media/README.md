@@ -1,12 +1,13 @@
-# native/linux_media —— Linux 平台媒体层（transport 级可编可测，capture 级仅骨架）
+# native/linux_media —— Linux 平台媒体层（transport 级与 X11 捕获级可编可测，编码/注入仍待落地）
 
-本目录**不是一个整体状态**。「BLOCKED」只成立于捕获/编码/注入这一级；socket/transport 级
-在本仓库已经有测试套件，并且在 Linux 容器里持续跑（契约来源见 `docs/contracts.md` 与 `native/common/src/transport/net.hpp`）。
+本目录**不是一个整体状态**。socket/transport 级和 X11 屏表/抓帧级在本仓库都有测试套件，
+并且在 Linux 容器里持续跑（契约来源见 `docs/contracts.md` 与 `native/common/src/transport/net.hpp`）；
+VA-API 编码与 XTest 注入仍然是骨架。
 
 | 级 | 内容 | 外部依赖 | 状态 |
 |---|---|---|---|
 | **transport** | `socket_linux.cpp`（POSIX socket 表）、common 的 `net_socket.cpp`、`keymap_evdev.cpp`（evdev 键映射） | 只有 libc/pthread | **可编可测**：`socket_linux` 5 例、`keymap_evdev` 10 例，Linux 容器内全绿 |
-| **capture** | `platform_caps_linux.cpp`（X11 / VA-API / XTest 能力探测）、`capture_toolchain_linux.cpp`（依赖闸门） | libX11 + libXext + libXtst + libva | **仅骨架**：三个 Probe\* 固定返回 `NotSupported`；真实捕获/编码/注入属 W3.8 |
+| **capture** | `platform_caps_linux.cpp`（能力探测骨架）、`capture_toolchain_linux.cpp`（依赖闸门）、`display_enum.cpp`（RandR 屏表）、`x11_capture.cpp`（XShm / XGetImage 抓帧） | libX11 + libXext + libXrandr + libXtst + libva | **屏表与抓帧可编可测**：`x11_display` 5 例、`x11_capture` 6 例，Xvfb 下断真实像素；VA-API / XTest 仍属 W3.8 |
 
 两级之间只差外部依赖，所以 CMake 也按依赖切开，而不是按「整个目录能不能编」一刀切。
 
@@ -19,23 +20,29 @@ cmake -S native/linux_media -B build/linux_media -G Ninja \
 cmake --build build/linux_media
 ctest --test-dir build/linux_media --output-on-failure -V
 
-# capture 级（需要 libx11-dev libxext-dev libxtst-dev libva-dev）
+# capture 级（需要 libx11-dev libxext-dev libxrandr-dev libxtst-dev libva-dev）
 cmake -S native/linux_media -B build/linux_media -G Ninja \
       -DNYCDESK_LINUX_MEDIA=ON -DNYCDESK_LINUX_CAPTURE=ON
+cmake --build build/linux_media
+
+# capture 级的 X 相关套件需要一块活的 X server（Xvfb 亦可）：
+Xvfb :99 -screen 0 1280x800x24 &
+DISPLAY=:99 NYCDESK_REQUIRE_X11=1 ctest --test-dir build/linux_media --output-on-failure -V
 ```
 
 ### 两个开关的默认值与理由
 
 - `NYCDESK_LINUX_MEDIA=OFF`（默认）：`native/` 顶层构建是 MinGW 口径，平台层从不进那条构建；
   在 Windows 机上打开只会在 `if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")` 处 FATAL。
-  保持 OFF 才不会改变「一条命令建 common」的现状（W3.1 验收：MinGW ctest 仍 36/36）。
-- `NYCDESK_LINUX_CAPTURE=OFF`（默认）：capture 级要求 `libva-dev` 等开发包，而它目前只有探测骨架。
+  保持 OFF 才不会改变「一条命令建 common」的现状（W3.1 验收：MinGW ctest 全绿）。
+- `NYCDESK_LINUX_CAPTURE=OFF`（默认）：capture 级要求 `libva-dev` 等开发包。
   默认关掉，「这台机器没装 libva」就不会打断只想验证 transport 的构建；要用就在容器或装了
   依赖的机器上显式打开（CI 的容器 job 就是这么做的）。
 
-打开 `NYCDESK_LINUX_CAPTURE=ON` 时，缺 `libxext-dev`/`libxtst-dev`/`libva-dev` 中任何一个是
-**配置期 FATAL**，不退化成「编个骨架但永远 NotSupported」。`capture_toolchain` 套件把这件事
-变成运行期可断言的数值（XlibSpecificationRelease、libva 版本、libXext/libXtst 符号是否链上）。
+打开 `NYCDESK_LINUX_CAPTURE=ON` 时，缺 `libxext-dev`/`libxtst-dev`/`libxrandr-dev`/`libva-dev`
+中任何一个是**配置期 FATAL**，不退化成「编个骨架但永远 NotSupported」。
+`capture_toolchain` 套件把依赖这件事变成运行期可断言的数值（XlibSpecificationRelease、
+libva 版本、libXext/libXtst 符号是否链上）。
 
 ## 容器（一条命令）
 
@@ -49,13 +56,44 @@ docker run --rm -v "$PWD":/src -e NYCDESK_LINUX_CAPTURE=OFF nycdesk-linux-media
 入口脚本 `container/run-ci.sh` 在 WSL/Linux 主机上也能直接跑（`NYCDESK_SRC=$PWD .../run-ci.sh`），
 本地与 CI 用的是同一份脚本。选 22.04 是为了与 NYCD-33 取证的 WSL 22.04 / gcc 11.4 对齐。
 
-## 什么能证明、什么不能
+脚本在 `NYCDESK_LINUX_CAPTURE=ON` 时会**自己起 Xvfb**（:97 → :98 → :99 取第一个可用的，默认 1280x800x24）
+并导出 `DISPLAY`，同时设 `NYCDESK_REQUIRE_X11=1`：没有 X server 时 `x11_display`/`x11_capture`
+本该跳过，而这个变量把「跳过」变成失败 —— 少跑两个套件不能长得像通过。
 
-- **能证明**：transport 级在一台干净的 Linux 容器里从零编出来并跑过 socket 往返/超时/关闭语义；
-  capture 级的依赖闸门（头在、库链得上、版本号）在镜像里成立。
-- **不能证明**：X11 捕获、VA-API 编码、XTest 注入的正确性。容器里没有真实 X 会话、没有 `/dev/dri`
-  渲染节点；Xvfb 只说明「这台容器能起 X server」，不说明「代码在真实 X11/GPU 上对」。W3.8 端到端
-  仍是 `BLOCKED-EXTERNAL`，解锁条件见下文。
+## X11 屏表与抓帧（W3.3）
+
+`display_enum.cpp` 产 `DisplayInfo`（id / 物理宽高 / 虚拟桌面原点 / scale），三条路径按 RandR
+能力退化：RandR 1.5 的 Monitor 模型 → RandR 1.2 的 CRTC → 无 RandR 时整块 screen。
+
+两条必须说清的语义（细节见 `display_enum.hpp` 头注释）：
+
+1. **主屏原点**：wire 上的 `Display` 没有 `primary` 位，三端靠 `docs/contracts.md §4` 的
+   「主屏 = (0,0)」判定主屏。X11 的根坐标恒从 `(0,0)` 起、主屏却可能在 `(1920,0)`，
+   所以这一层把整表整体平移到「主屏为原点」；负坐标因此出现在 Linux 的副屏上，与 Windows 同形。
+2. **scale 恒为 1.0 / dpi 恒为 96**：X11 没有按显示器生效的缩放（`Xft.dpi` 是字体提示不是坐标变换），
+   RandR 的毫米尺寸是面板标称值（Xvfb 报 `0×0`）。用它当 scale 会让相对位移灵敏度整体偏掉。
+
+`x11_capture.cpp` 只抓**一块屏的根窗口矩形**：XShm 优先，`XShmAttach` 失败或服务器不支持 SHM
+就退回 `XGetImage` 直读。输出 `PixelFmt::BGRA8`（little-endian 上 X11 的 ZPixmap 就是 B,G,R,X），
+`cursor_baked=false`（没接 XFixes，硬件光标不进帧，上层据此不隐藏本地光标）。
+失败一律给明确 Status，不出静默黑帧：没 `DISPLAY` → `IoError`；`display_id` 不在表里 →
+`NotFound`；像素格式不是 32bpp TrueColor → `NotSupported`。
+
+## 什么能证明、什么不能证明
+
+- **Xvfb 下已证明**（`x11_display` + `x11_capture`）：
+  - RandR 枚举出的屏表字段与 X server 的根窗口尺寸一致（1280x800 → `id=1 1280x800 at (0,0)`）；
+  - 用 RandR `SetMonitor` 造两块 640x800 的屏后，屏表是两块、主屏在前、坐标按布局平移
+    （主屏在右边时副屏报 `-640,0`）；
+  - 抓帧的像素值**逐通道命中**已知图案（四象限红/绿/蓝/黄），SHM 与直读两条路径结果相同；
+  - 抓第二块屏时帧的宽度与内容都来自那块屏（`display_id=2` → 640 宽、颜色来自右半区）。
+  这些是**枚举与读回的正确性**，与 GPU、窗口管理器无关。
+- **只有真机才能证明**：
+  - 真实桌面上 `XGetImage(root)` 拿到的是合成器之后的最终画面（Xvfb 没有合成器，也没有 DRI）；
+  - 混合 DPI / 实际多显示器（DP-MST、旋转屏）下的 RandR monitor 几何与真实面板尺寸；
+  - 捕获帧率与拷贝开销（XShm 在真 GPU 上的收益、8MB/帧的内存带宽占用）；
+  - 光标是否存在、以及后续 XFixes 合成光标的正确性。
+- **不能证明的还有**：VA-API 编码、XTest 注入 —— 仍是 W3.8，`Probe*` 固定返回 `NotSupported`。
 
 ## 层归属与允许/禁止
 
@@ -64,30 +102,32 @@ platform 层。**只允许出现 OS API 调用**：X11 捕获、VAAPI 编码、X
 
 | 允许 | 禁止 |
 |---|---|
-| `#include <X11/Xlib.h>` / `<X11/extensions/XShm.h>` / `<X11/extensions/XTest.h>` / `<va/va.h>` | 引用 `native/win_media/` 或 `apps/android/`（平台互引） |
+| `#include <X11/Xlib.h>` / `<X11/extensions/XShm.h>` / `<X11/extensions/XTest.h>` / `<va/va.h>`（只在 .cpp 里，且经 `x11_internal.hpp`） | 引用 `native/win_media/` 或 `apps/android/`（平台互引） |
 | 实现 `nycdesk::media::MediaEngine` / `CaptureBackend` / `InputBackend`（每平台唯一实现） | 引用 `black_frame.hpp` / `capture_ladder.hpp` / `session_state.hpp` / `frame_assembler.hpp` / `display_map.hpp` |
 | 调用 `nycdesk::protocol::*` 常量与 `MediaHeader` 打包函数 | 手写消息结构体 / 错误码常量 / JSON 编解码 |
 | 提供 `DisplayInfo` 原始数据（RandR 输出） | 归一化坐标到物理像素的数学（在 `common/display_map.cpp`） |
+| `x11_internal.hpp` 里 `#undef Status/None`（Xlib 的 `#define Status int` 会改写 `nycdesk::Status`） | 在头文件里 include X 头（宏会污染上层翻译单元） |
 
-## 计划落位（W3.8 起，Stage C 验证）
+## 现状落位
 
 ```
 native/linux_media/
   CMakeLists.txt            # 两级：transport 无条件构建；capture 由 NYCDESK_LINUX_CAPTURE 控制
   socket_linux.cpp          # ✅ POSIX socket 表（transport 级）
   keymap_evdev.cpp          # ✅ 扫描码 → evdev（transport 级）
-  platform_caps_linux.cpp   # ⏳ 能力探测骨架（capture 级）
-  capture_toolchain_*.cpp   # ✅ 依赖闸门（capture 级）；真实捕获落地后可删
-  x11_capture.cpp           # ⏳ XShm/XComposite 捕获
+  platform_caps_linux.cpp   # ⏳ 能力探测骨架（W3.8 接上编码/注入后按实情返回）
+  capture_toolchain_*.cpp   # ✅ 依赖闸门（capture 级）
+  x11_internal.hpp          # ✅ X 头的唯一入口 + 宏污染隔离
+  display_enum.cpp          # ✅ RandR 屏表（Monitor → CRTC → 单屏三级退化）
+  x11_capture.cpp           # ✅ XShm / XGetImage 抓帧（单屏指定区域）
   vaapi_encoder.cpp         # ⏳ VAAPI H.264/H.265 编码
   xtest_backend.cpp         # ⏳ InputBackend 实现（XTest）
-  display_enum.cpp          # ⏳ Xinerama/RandR 多屏 + DPI 采集
   media_engine_linux.cpp    # ⏳ CreateMediaEngine() 唯一导出
 ```
 
-## 剩余阻塞（BLOCKED-EXTERNAL，属 W3.8）
+## 剩余阻塞
 
-- 真实捕获/编码/注入需要一台带 X11 交互会话与 `/dev/dri` 渲染节点的 Linux 机器；容器只能证明
-  「代码跑得起来」，不能替代真机结论。
+- 真实捕获的结论仍要一台带 X11 交互会话与 `/dev/dri` 渲染节点的 Linux 机器（Xvfb 只证明枚举与读回）。
 - Wayland 会话、pre-login 抓屏在 v1 明确后置；X11 是唯一 P0/P1 目标路径。
-- 验收需 Linux 工作站 + X11 交互会话，本机（Windows）**无法执行**。
+- `CaptureLevel` 目前只有 Windows 档位（WGC/DXGI/GDI），Linux 抓帧暂报 `GdiDesktop`
+  （职责相同的「直接读屏」那一格）；加 `X11Shm` 档要动 `native/common`，留给 W3.8 的接口决定。

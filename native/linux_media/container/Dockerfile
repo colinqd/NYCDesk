@@ -15,8 +15,9 @@
 # 镜像里装了什么、对应哪个开关：
 #   build-essential cmake ninja-build pkg-config  -> transport 级 + capture 级的构建工具
 #   libx11-dev libxext-dev libxtst-dev            -> capture 级（Xlib / XShm / XTest）
+#   libxrandr-dev                                 -> capture 级（RandR 屏表：display_enum.cpp）
 #   libva-dev                                     -> capture 级（VA-API 编码）
-#   xvfb x11-utils                                -> W3.8 端到端要用的虚拟屏 + xdpyinfo
+#   xvfb x11-utils                                -> x11_display / x11_capture 套件的虚拟屏 + xdpyinfo
 # 只建 transport 级时这些包一个都不需要，见 .github/workflows/ci.yml 的 transport job。
 
 FROM ubuntu:22.04
@@ -32,6 +33,7 @@ RUN apt-get update \
       pkg-config \
       libx11-dev \
       libxext-dev \
+      libxrandr-dev \
       libxtst-dev \
       libva-dev \
       xvfb \

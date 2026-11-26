@@ -136,9 +136,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: 构建镜像（依赖清单唯一处）
         run: docker build -t nycdesk-linux-media native/linux_media/container
-      # capture 级目前只有探测骨架（真实捕获/编码/注入属 W3.8），所以这里跑的是
-      # 「依赖闸门 + 不许伪造能力」两条断言，不是端到端能力验证；Xvfb 那一步只记录
-      # 「容器能承载 X server」，日志里明写是环境证据。
+      # capture 级现在有三块：依赖闸门（capture_toolchain）、X11 屏表（x11_display）、
+      # 抓帧像素（x11_capture）。后两块由 run-ci.sh 自己起 Xvfb 并把「跳过」当失败
+      # （NYCDESK_REQUIRE_X11=1），所以这里断的是真实 RandR 枚举与真实像素值。
+      # VA-API 编码与 XTest 注入仍属 W3.8，「不许伪造能力」那条断言继续守着。
       - name: 容器内构建 + ctest（NYCDESK_LINUX_CAPTURE=ON）
         shell: bash
         run: |
