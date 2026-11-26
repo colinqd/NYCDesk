@@ -35,6 +35,7 @@
 #include "nycdesk/media/viewer.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/receive_budget.hpp"
 #include "nycdesk/session/host_runner.hpp"
 
 namespace {
@@ -204,6 +205,23 @@ void CopyText(char* dest, std::size_t capacity, const char* source) noexcept {
   dest[length] = '\0';
 }
 
+// 读一个环境变量（ASCII）。为什么不用 std::getenv / _wgetenv：CRT 的这两个版本在
+// MSVC /W4 /WX 下被判成 C4996；这一层本来就只跑在 Windows 上，直接用 Win32 API
+// 既没有告警，也不受 CRT 宽窄字符设置影响。未设置时返回空串（= 调用方走默认）。
+std::string ReadEnvString(const char* name) noexcept {
+  const DWORD length = ::GetEnvironmentVariableA(name, nullptr, 0);
+  if (length == 0) {
+    return std::string();
+  }
+  std::string value(length, '\0');
+  const DWORD written = ::GetEnvironmentVariableA(name, &value[0], length);
+  if (written == 0 || written >= length) {
+    return std::string();
+  }
+  value.resize(written);
+  return value;
+}
+
 bool ValidHost(const char* host) noexcept {
   // Endpoint::host 是 char[64]；超出会被 CopyText 截断成错误地址，必须在入口拒绝。
   constexpr std::size_t kEndpointHostCapacity = sizeof(nycdesk::transport::Endpoint::host);
@@ -338,11 +356,14 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
   // 并结束会话，纹理永远收不到帧。设一个按时长收的预算（与 timeout 同量级，
   // 保证 disconnect 至多等一轮即可收敛），让桌面壳持续收帧并 Present 到纹理。
   // connect/connect_ex（非 persistent，messages 语义）保持原回声行为不变。
+  //
+  // 预算的来源只有两个：显式配置 NYCDESK_RECEIVE_SEC（正整数秒，上限一天），
+  // 否则沿用 timeout（默认 15 秒）。默认路径一个字节都没变——视觉验收
+  // V-D-06 那种「一个会话内连拍四张」的用法才需要显式延长。
   if (persistent) {
-    config.receive_sec = config.timeout_ms / 1000u;
-    if (config.receive_sec == 0u) {
-      config.receive_sec = 1u;
-    }
+    config.receive_sec = nycdesk::session::ResolveReceiveSec(
+        nycdesk::session::ParseReceiveSecSetting(ReadEnvString("NYCDESK_RECEIVE_SEC")),
+        config.timeout_ms);
     // 常驻会话挂输入注入队列：UI 线程 nd_send_input → 队列 → 会话线程泵出发送。
     auto injector = std::make_shared<nycdesk::session::InputInjector>();
     config.injector = injector;
