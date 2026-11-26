@@ -21,7 +21,15 @@ class FakeDesktopNative implements DesktopNative {
   int persistentCalls = 0;
   int persistentResult = nycdeskOk;
   int simulateCalls = 0;
-  final StreamController<void> _frameReady = StreamController<void>.broadcast();
+  final StreamController<DesktopFrame> _frameReady =
+      StreamController<DesktopFrame>.broadcast();
+  final StreamController<DesktopFrameFailure> _frameFailed =
+      StreamController<DesktopFrameFailure>.broadcast();
+  int resizeCalls = 0;
+  int? lastResizeWidth;
+  int? lastResizeHeight;
+  int resizeResult = nycdeskOk;
+  FrameStatusSnapshot? status;
   int textureCreates = 0;
   int textureReleases = 0;
   int inputReleases = 0;
@@ -55,9 +63,18 @@ class FakeDesktopNative implements DesktopNative {
   }
 
   @override
-  Stream<void> get frameReadyEvents => _frameReady.stream;
+  Stream<DesktopFrame> get frameReadyEvents => _frameReady.stream;
 
-  void emitFrameReady() => _frameReady.add(null);
+  @override
+  Stream<DesktopFrameFailure> get frameFailures => _frameFailed.stream;
+
+  @override
+  FrameStatusSnapshot? get frameStatus => status;
+
+  void emitFrameReady({int width = 1280, int height = 720}) =>
+      _frameReady.add(DesktopFrame(width: width, height: height));
+
+  void emitFrameFailure(DesktopFrameFailure failure) => _frameFailed.add(failure);
 
   @override
   int simulateFrame({required int width, required int height}) {
@@ -84,7 +101,12 @@ class FakeDesktopNative implements DesktopNative {
   int get textureSharedHandle => sharedHandle;
 
   @override
-  int resizeTexture({required int width, required int height}) => nycdeskOk;
+  int resizeTexture({required int width, required int height}) {
+    resizeCalls++;
+    lastResizeWidth = width;
+    lastResizeHeight = height;
+    return resizeResult;
+  }
 
   @override
   void releaseTexture() {
@@ -171,8 +193,8 @@ class FakeTextureRegistrar implements NativeTextureRegistrar {
     if (!succeed) {
       return null;
     }
-    lastEngineId = 99;
-    return 99;
+    lastEngineId = 99 + (registerCalls - 1);
+    return lastEngineId;
   }
 
   @override
@@ -463,6 +485,121 @@ void main() {
     await Future<void>.delayed(Duration.zero);
 
     expect(registrar.markFrameCalls, 0);
+  });
+
+  group('0.2/0.3 帧尺寸成为单一事实源', () {
+    Future<FfiPairingGateway> paired(FakeDesktopNative fake, FakeTextureRegistrar registrar) async {
+      final FfiPairingGateway gateway = FfiPairingGateway(
+        native: fake,
+        textureRegistrar: registrar,
+        pollInterval: const Duration(milliseconds: 1),
+      );
+      final Future<PairingResult> future = gateway.pair(kRequest);
+      fake.running = false;
+      await future;
+      return gateway;
+    }
+
+    test('首帧尺寸与纹理不同 → 重建纹理并重新注册引擎纹理', () async {
+      final FakeDesktopNative fake = FakeDesktopNative();
+      final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+      final FfiPairingGateway gateway = await paired(fake, registrar);
+      expect(fake.resizeCalls, 0);
+
+      fake.emitFrameReady(width: 1920, height: 1080);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(fake.resizeCalls, 1);
+      expect(fake.lastResizeWidth, 1920);
+      expect(fake.lastResizeHeight, 1080);
+      // 先注销旧引擎纹理，再按新尺寸重新注册：旧句柄在 resize 时已被 DLL 关掉。
+      expect(registrar.unregisterCalls, 1);
+      expect(registrar.registerCalls, 2);
+      expect(registrar.lastArgs!['width'], 1920);
+      expect(registrar.lastArgs!['height'], 1080);
+      // 引擎 id 变了 → 会话页必须用新 id 画纹理，否则挂在一个已注销的纹理上。
+      expect(gateway.liveState.value.textureId, 100);
+      expect(gateway.liveState.value.remoteWidth, 1920);
+      expect(gateway.liveState.value.remoteHeight, 1080);
+      expect(fake.engineIdSet, 100);
+    });
+
+    test('尺寸不变的后续帧不再重建（避免每帧一次 unregister/register）', () async {
+      final FakeDesktopNative fake = FakeDesktopNative();
+      final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+      final FfiPairingGateway gateway = await paired(fake, registrar);
+
+      fake.emitFrameReady(width: 1920, height: 1080);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      fake.emitFrameReady(width: 1920, height: 1080);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(fake.resizeCalls, 1);
+      expect(gateway.liveState.value.remoteWidth, 1920);
+    });
+
+    test('每帧仍让引擎重绘当前纹理（重建后用的是新引擎 id）', () async {
+      final FakeDesktopNative fake = FakeDesktopNative();
+      final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+      final FfiPairingGateway gateway = await paired(fake, registrar);
+
+      fake.emitFrameReady(width: 1680, height: 1050);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      fake.emitFrameReady(width: 1680, height: 1050);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(registrar.markFrameCalls, 2);
+      expect(registrar.lastMarkedId, 100);
+      expect(gateway.liveState.value.remoteHeight, 1050);
+    });
+
+    test('纹理重建失败时把原因放进实时状态（不是静默黑屏）', () async {
+      final FakeDesktopNative fake = FakeDesktopNative()..resizeResult = nycdeskErrInternal;
+      final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+      final FfiPairingGateway gateway = await paired(fake, registrar);
+
+      fake.emitFrameReady(width: 1920, height: 1080);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(gateway.liveState.value.frameError, contains('纹理重建失败'));
+      expect(registrar.registerCalls, 1); // 没重建成功就不该再注册
+    });
+
+    test('帧级失败进入实时状态，成功帧后自动清除', () async {
+      final FakeDesktopNative fake = FakeDesktopNative();
+      final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+      final FfiPairingGateway gateway = await paired(fake, registrar);
+
+      fake.emitFrameFailure(const DesktopFrameFailure(
+        reason: nycdeskFrameReasonDeviceLost,
+        frameWidth: 1920,
+        frameHeight: 1080,
+      ));
+      await Future<void>.delayed(Duration.zero);
+      expect(gateway.liveState.value.frameError, contains('显卡设备已丢失'));
+
+      fake.emitFrameReady(width: 1920, height: 1080);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(gateway.liveState.value.frameError, isNull);
+    });
+
+    test('断开后不再按帧重建纹理', () async {
+      final FakeDesktopNative fake = FakeDesktopNative();
+      final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+      final FfiPairingGateway gateway = await paired(fake, registrar);
+      await gateway.disconnect();
+
+      fake.emitFrameReady(width: 1920, height: 1080);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(fake.resizeCalls, 0);
+      expect(gateway.liveState.value.remoteWidth, isNull);
+    });
   });
 
   test('模拟帧源入口可用', () async {

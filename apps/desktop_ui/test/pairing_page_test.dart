@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
@@ -24,6 +25,24 @@ class FakePairingGateway extends PairingGateway {
   Future<void> disconnect() async {
     disconnects++;
   }
+}
+
+/// 带实时状态的假网关：能模拟「收到首帧 → 纹理重建 → 引擎 id 变化」。
+class LiveFakePairingGateway extends PairingGateway {
+  LiveFakePairingGateway(this.session);
+
+  final SessionSummary session;
+  final ValueNotifier<SessionLiveState> live =
+      ValueNotifier<SessionLiveState>(const SessionLiveState());
+
+  @override
+  Future<PairingResult> pair(PairingRequest request) async => PairingSuccess(session);
+
+  @override
+  ValueListenable<SessionLiveState> get liveState => live;
+
+  @override
+  Future<void> disconnect() async {}
 }
 
 const SessionSummary kSession = SessionSummary(
@@ -199,6 +218,46 @@ void main() {
       expect(textureSize.height, lessThanOrEqualTo(480));
       expect(textureSize.width, greaterThan(0));
     }
+  });
+
+  testWidgets('收到真实帧尺寸后画面比例与纹理 id 跟着实时状态走', (WidgetTester tester) async {
+    final LiveFakePairingGateway fake = LiveFakePairingGateway(kRegisteredSession);
+    await pumpPage(tester, fake);
+    await fillValid(tester);
+    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+    await tester.pumpAndSettle();
+    // 配对快照里没有远端分辨率 → 按 16:9 猜；纹理 id 是 99。
+    expect(find.textContaining('FFI 纹理 #99'), findsOneWidget);
+
+    // 首帧告诉我们远端是 16:10（1680×1050），纹理也已重建并重新注册为 100。
+    fake.live.value = const SessionLiveState(
+      textureId: 100,
+      remoteWidth: 1680,
+      remoteHeight: 1050,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('FFI 纹理 #100'), findsOneWidget);
+    final Size texture = tester.getSize(find.byKey(const Key('sessionTexture')));
+    expect(texture.width / texture.height, closeTo(1680 / 1050, 0.02));
+  });
+
+  testWidgets('帧级失败在画面上显示原因（不是黑屏）', (WidgetTester tester) async {
+    final LiveFakePairingGateway fake = LiveFakePairingGateway(kRegisteredSession);
+    await pumpPage(tester, fake);
+    await fillValid(tester);
+    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sessionFrameError')), findsNothing);
+
+    fake.live.value = const SessionLiveState(
+      textureId: 99,
+      frameError: '远端画面无法显示：显卡设备已丢失，请断开后重连',
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sessionFrameError')), findsOneWidget);
+    expect(find.textContaining('显卡设备已丢失'), findsOneWidget);
   });
 
   testWidgets('取消后迟到成功不跳页', (WidgetTester tester) async {

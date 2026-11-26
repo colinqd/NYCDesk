@@ -39,6 +39,57 @@ class DesktopInputEvent {
       'scan: $scanCode, modifiers: $modifiers)';
 }
 
+/// 一帧已写入共享纹理的通知：携带渲染器**实际呈现**的帧宽高。
+///
+/// 为什么尺寸必须随帧一起传：纹理是在还不知道远端分辨率的时候按 1280×720 建的，
+/// 在此之前 `remoteWidth/Height` 只能等于纹理尺寸 —— letterbox 与点击落点于是永远按
+/// 16:9 算。真实帧尺寸只能从原生侧拿，而这里就是它唯一的一手来源。
+class DesktopFrame {
+  const DesktopFrame({required this.width, required this.height});
+
+  final int width;
+  final int height;
+
+  @override
+  String toString() => 'DesktopFrame(${width}x$height)';
+}
+
+/// 帧级失败（Present 没能把帧写进共享纹理）。
+///
+/// 黑屏必须能被解释：`reason` 区分「尺寸/格式不支持」「设备丢失」「其它」，
+/// 会话页据此显示原因而不是让用户对着黑屏猜。
+class DesktopFrameFailure {
+  const DesktopFrameFailure({
+    required this.reason,
+    required this.frameWidth,
+    required this.frameHeight,
+  });
+
+  final int reason;
+  final int frameWidth;
+  final int frameHeight;
+
+  /// 给用户看的中文原因（文案属于 UI 层，native 只给原因码）。
+  String get message {
+    switch (reason) {
+      case nycdeskFrameReasonInvalid:
+        return '远端画面无法显示：帧数据不完整（尺寸或步幅与实际不符）';
+      case nycdeskFrameReasonSizeUnsupported:
+        return '远端画面无法显示：分辨率超出渲染上限';
+      case nycdeskFrameReasonFormatUnsupported:
+        return '远端画面无法显示：像素格式不受支持';
+      case nycdeskFrameReasonDeviceLost:
+        return '远端画面无法显示：显卡设备已丢失，请断开后重连';
+      default:
+        return '远端画面无法显示：渲染器内部错误';
+    }
+  }
+
+  @override
+  String toString() =>
+      'DesktopFrameFailure(reason: $reason, frame: ${frameWidth}x$frameHeight)';
+}
+
 // InputKind（与 protocol_gen.hpp 同值）。
 const int desktopInputMouseMove = 0;
 const int desktopInputMouseButton = 1;
@@ -69,8 +120,17 @@ abstract class DesktopNative {
     int timeoutMs = 15000,
   });
 
-  /// DLL 落帧发出的通知流（payload 为空；只表示"有一帧已写入共享纹理"）。
-  Stream<void> get frameReadyEvents;
+  /// DLL 落帧发出的通知流（带真实帧宽高；一帧一条）。
+  Stream<DesktopFrame> get frameReadyEvents;
+
+  /// DLL 帧级失败流（原因变化时一条；成功落帧后原因清零，再次失败会重新上报）。
+  Stream<DesktopFrameFailure> get frameFailures;
+
+  /// 帧状态快照（真实帧尺寸 / 纹理尺寸 / 失败原因）；老 DLL 返回 null。
+  ///
+  /// 与事件流的区别：事件是通知，快照是状态。异步回调里读 payload 指针是不合法的，
+  /// 所以凡是需要**值**的地方都走这里。
+  FrameStatusSnapshot? get frameStatus;
 
   /// 测试/开发用模拟帧源；老 DLL 不支持时返回 NYCDESK_ERR_UNSUPPORTED。
   int simulateFrame({required int width, required int height});
@@ -121,9 +181,29 @@ class FfiDesktopNative implements DesktopNative {
     _ffi.setEventCallback(_instance, _eventCallable.nativeFunction, nullptr);
   }
 
+  // 回调在 isolate 上异步执行：绝不能读 payload 指针（回调返回后它就失效了），
+  // 需要的数据一律用 nycdesk_frame_status 取快照。
   void _onNativeEvent(Pointer<Void> ctx, int kind, Pointer<Uint8> payload, int len) {
     if (kind == nycdeskEventFrameReady) {
-      _frameReady.add(null);
+      final FrameStatusSnapshot? snapshot = _ffi.frameStatus(_instance);
+      if (snapshot == null || snapshot.frameWidth == 0 || snapshot.frameHeight == 0) {
+        return; // 老 DLL 或还没有帧尺寸：没有可用信息就别发半真半假的提示
+      }
+      _frameReady.add(DesktopFrame(
+        width: snapshot.frameWidth,
+        height: snapshot.frameHeight,
+      ));
+    } else if (kind == nycdeskEventFrameFailed) {
+      final FrameStatusSnapshot? snapshot = _ffi.frameStatus(_instance);
+      if (snapshot == null || snapshot.failureReason == nycdeskFrameReasonNone) {
+        // 原因已被后续成功帧清掉：此刻画面其实恢复了，不必再吓用户。
+        return;
+      }
+      _frameFailed.add(DesktopFrameFailure(
+        reason: snapshot.failureReason,
+        frameWidth: snapshot.frameWidth,
+        frameHeight: snapshot.frameHeight,
+      ));
     }
   }
 
@@ -155,7 +235,10 @@ class FfiDesktopNative implements DesktopNative {
   final NycdeskFfi _ffi;
   late final Pointer<Void> _instance;
   late final NativeCallable<EventCallbackNative> _eventCallable;
-  final StreamController<void> _frameReady = StreamController<void>.broadcast();
+  final StreamController<DesktopFrame> _frameReady =
+      StreamController<DesktopFrame>.broadcast();
+  final StreamController<DesktopFrameFailure> _frameFailed =
+      StreamController<DesktopFrameFailure>.broadcast();
   bool _disposed = false;
 
   @override
@@ -188,7 +271,16 @@ class FfiDesktopNative implements DesktopNative {
   }
 
   @override
-  Stream<void> get frameReadyEvents => _frameReady.stream;
+  Stream<DesktopFrame> get frameReadyEvents => _frameReady.stream;
+
+  @override
+  Stream<DesktopFrameFailure> get frameFailures => _frameFailed.stream;
+
+  @override
+  FrameStatusSnapshot? get frameStatus {
+    _ensureAlive();
+    return _ffi.frameStatus(_instance);
+  }
 
   @override
   int simulateFrame({required int width, required int height}) {
@@ -298,6 +390,7 @@ class FfiDesktopNative implements DesktopNative {
     _ffi.destroy(_instance);
     _eventCallable.close();
     unawaited(_frameReady.close());
+    unawaited(_frameFailed.close());
     _disposed = true;
   }
 

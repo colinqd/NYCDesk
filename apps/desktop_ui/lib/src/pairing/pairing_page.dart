@@ -76,6 +76,7 @@ class _PairingPageState extends State<PairingPage> {
         if (_controller.phase == PairingPhase.connected && session != null) {
           return SessionShellPage(
             session: session,
+            live: _controller.live,
             onDisconnect: _controller.disconnect,
             onInput: _controller.sendInput,
             onText: _controller.sendText,
