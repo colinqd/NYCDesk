@@ -1,4 +1,4 @@
-# P1-5 video end-to-end smoke:
+﻿# P1-5 video end-to-end smoke:
 #   host (stimulus BMP -> encode -> fragment send) -> client (assemble -> decode -> save/measure).
 #
 # Uses System.Diagnostics.Process instead of Start-Process because Windows PowerShell 5.1's
@@ -90,22 +90,18 @@ $hostProcess.StartInfo = $hostInfo
 
 $hostLines = New-Object System.Collections.Generic.List[string]
 $port = $null
-$lineTask = $hostProcess.StandardOutput.ReadLineAsync()
-if (-not $lineTask.Wait(10000)) {
-  try { $hostProcess.Kill() } catch { }
-  Write-Host "FAIL  host did not print port= within 10s"
-  exit 2
-}
-$firstLine = $lineTask.Result
-while ($null -ne $firstLine) {
-  $hostLines.Add($firstLine)
-  if ($firstLine -match '^port=(\d+)$') {
-    $port = [int]$Matches[1]
-    break
-  }
+# 会话通道自 2026-11-26 起默认 TLS：host 在 port= 之后紧接着打印本端证书 SPKI pin，
+# 客户端必须拿它做 --peer-tls-pin；没有它就只能明文，而明文要显式 --insecure-plaintext。
+$hostPin = $null
+while ($true) {
   $nextTask = $hostProcess.StandardOutput.ReadLineAsync()
-  if (-not $nextTask.Wait(5000)) { break }
-  $firstLine = $nextTask.Result
+  if (-not $nextTask.Wait(10000)) { break }
+  $line = $nextTask.Result
+  if ($null -eq $line) { break }
+  $hostLines.Add($line)
+  if ($line -match '^port=(\d+)$') { $port = [int]$Matches[1] }
+  if ($line -match '^session_tls=on spki_pin=([0-9a-f]{64})$') { $hostPin = $Matches[1] }
+  if ($null -ne $port -and $null -ne $hostPin) { break }
 }
 if ($null -eq $port) {
   try { $hostProcess.Kill() } catch { }
@@ -114,7 +110,14 @@ if ($null -eq $port) {
   $hostLines | ForEach-Object { Write-Host $_ }
   exit 2
 }
-Write-Host ("== host port {0} ==" -f $port)
+if ($null -eq $hostPin) {
+  try { $hostProcess.Kill() } catch { }
+  Write-Host "FAIL  host startup: no session_tls=on spki_pin= line（会话通道必须加密）"
+  Write-Host "---- host stdout ----"
+  $hostLines | ForEach-Object { Write-Host $_ }
+  exit 2
+}
+Write-Host ("== host port {0} pin {1} ==" -f $port, $hostPin)
 
 # ---- 3. Client receives frames ----
 $clientArgs = @(
@@ -122,7 +125,8 @@ $clientArgs = @(
   '--port', "$port",
   '--frames', '60',
   '--save-frame', $rxPath,
-  '--reference-bmp', $bmpPath
+  '--reference-bmp', $bmpPath,
+  '--peer-tls-pin', $hostPin
 ) | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
 
 $clientInfo = New-Object System.Diagnostics.ProcessStartInfo

@@ -59,6 +59,7 @@
 #include "nycdesk/crypto/sha2.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
+#include "tls_schannel_server_core.hpp"
 
 namespace {
 
@@ -67,6 +68,8 @@ using nycdesk::transport::Endpoint;
 using nycdesk::transport::Socket;
 using nycdesk::transport::TlsProvider;
 using nycdesk::transport::TlsSocket;
+
+namespace tls_core = nycdesk::transport::tls_core;
 
 int g_failures = 0;
 
@@ -87,339 +90,12 @@ std::uint32_t ElapsedMs(std::chrono::steady_clock::time_point start) {
 }
 
 // ---------------------------------------------------------------------------
-// 1) 自签服务端证书
+// 1) 服务端身份：证书生成 / 容器 / SPKI pin 都在 tls_schannel_server_core（产品与用例同一份）
 // ---------------------------------------------------------------------------
-
-struct TestCertificate {
-  PCCERT_CONTEXT cert{nullptr};
-  NCRYPT_KEY_HANDLE key{0};
-  NCRYPT_PROV_HANDLE provider{0};
-
-  ~TestCertificate() {
-    if (cert != nullptr) {
-      ::CertFreeCertificateContext(cert);
-      cert = nullptr;
-    }
-    if (key != 0) {
-      // NCryptDeleteKey(…, 0) 同时删除持久容器与释放句柄，测试不留任何密钥痕迹。
-      (void)::NCryptDeleteKey(key, 0);
-      key = 0;
-    }
-    if (provider != 0) {
-      ::NCryptFreeObject(provider);
-      provider = 0;
-    }
-  }
-};
-
-// --- 最小 DER 编码（只覆盖 RSAPublicKey：SEQUENCE { INTEGER n, INTEGER e }）---
-void AppendDerLength(std::vector<BYTE>* out, std::size_t length) {
-  if (length < 0x80) {
-    out->push_back(static_cast<BYTE>(length));
-    return;
-  }
-  BYTE buffer[sizeof(std::size_t)] = {0};
-  std::size_t count = 0;
-  while (length != 0) {
-    buffer[sizeof(std::size_t) - 1 - count] = static_cast<BYTE>(length & 0xFF);
-    length >>= 8;
-    ++count;
-  }
-  out->push_back(static_cast<BYTE>(0x80 | count));
-  out->insert(out->end(), buffer + sizeof(std::size_t) - count, buffer + sizeof(std::size_t));
-}
-
-void AppendDerInteger(std::vector<BYTE>* out, const BYTE* data, std::size_t size) {
-  while (size > 1 && data[0] == 0) {
-    ++data;
-    --size;
-  }
-  std::vector<BYTE> content;
-  if ((data[0] & 0x80) != 0) {
-    content.push_back(0);  // DER INTEGER 视为有符号，最高位为 1 时补 0。
-  }
-  content.insert(content.end(), data, data + size);
-  out->push_back(0x02);
-  AppendDerLength(out, content.size());
-  out->insert(out->end(), content.begin(), content.end());
-}
-
-std::vector<BYTE> EncodeRsaPublicKeyDer(const std::vector<BYTE>& public_blob) {
-  if (public_blob.size() < sizeof(BCRYPT_RSAKEY_BLOB)) {
-    return {};
-  }
-  BCRYPT_RSAKEY_BLOB header{};
-  std::memcpy(&header, public_blob.data(), sizeof(header));
-  const std::size_t exponent_offset = sizeof(BCRYPT_RSAKEY_BLOB);
-  const std::size_t modulus_offset = exponent_offset + header.cbPublicExp;
-  if (public_blob.size() < modulus_offset + header.cbModulus) {
-    return {};
-  }
-  std::vector<BYTE> body;
-  AppendDerInteger(&body, public_blob.data() + modulus_offset, header.cbModulus);
-  AppendDerInteger(&body, public_blob.data() + exponent_offset, header.cbPublicExp);
-  std::vector<BYTE> der;
-  der.push_back(0x30);
-  AppendDerLength(&der, body.size());
-  der.insert(der.end(), body.begin(), body.end());
-  return der;
-}
-
-// 密钥为什么必须是**持久命名容器**：
-//   Schannel 服务端凭据只认 CERT_KEY_PROV_INFO 指向的容器；临时 CNG 句柄（CERT_KEY_CONTEXT）
-//   与 PKCS12_NO_PERSIST_KEY 都被拒绝为 SEC_E_NO_CREDENTIALS（实测）。
-//   容器按进程号唯一命名，TestCertificate 析构时删除。
-bool GenerateRsaKey(const std::wstring& container_name, NCRYPT_PROV_HANDLE* provider,
-                    NCRYPT_KEY_HANDLE* key) {
-  SECURITY_STATUS status = ::NCryptOpenStorageProvider(provider, MS_KEY_STORAGE_PROVIDER, 0);
-  if (status != ERROR_SUCCESS) {
-    std::fprintf(stderr, "cert: NCryptOpenStorageProvider 失败 0x%08lX\n",
-                 static_cast<unsigned long>(status));
-    return false;
-  }
-  status =
-      ::NCryptCreatePersistedKey(*provider, key, NCRYPT_RSA_ALGORITHM, container_name.c_str(), 0, 0);
-  if (status != ERROR_SUCCESS) {
-    std::fprintf(stderr, "cert: NCryptCreatePersistedKey 失败 0x%08lX\n",
-                 static_cast<unsigned long>(status));
-    return false;
-  }
-  DWORD bits = 2048;
-  (void)::NCryptSetProperty(*key, L"Length", reinterpret_cast<PBYTE>(&bits), sizeof(bits), 0);
-  status = ::NCryptFinalizeKey(*key, 0);
-  if (status != ERROR_SUCCESS) {
-    std::fprintf(stderr, "cert: NCryptFinalizeKey 失败 0x%08lX\n",
-                 static_cast<unsigned long>(status));
-    (void)::NCryptDeleteKey(*key, 0);
-    *key = 0;
-    return false;
-  }
-  return true;
-}
-
-bool CreateSelfSignedCertificate(TestCertificate* out, const std::wstring& container_name) {
-  if (out == nullptr) {
-    return false;
-  }
-  // 证书结构用 CryptoAPI 模板编码（X509_CERT_TO_BE_SIGNED / X509_CERT），只把"密钥 + 签名"
-  // 换成 CNG：CryptoAPI 的证书封装会向 CSP 查持久容器，在受限进程里直接 AccessDenied。
-  if (!GenerateRsaKey(container_name, &out->provider, &out->key)) {
-    std::fprintf(stderr, "cert: 生成 CNG 密钥失败 0x%08lX\n",
-                 static_cast<unsigned long>(::GetLastError()));
-    return false;
-  }
-  DWORD public_size = 0;
-  if (::NCryptExportKey(out->key, 0, BCRYPT_RSAPUBLIC_BLOB, nullptr, nullptr, 0, &public_size, 0) !=
-      ERROR_SUCCESS) {
-    std::fprintf(stderr, "cert: 导出公钥(size) 失败 0x%08lX\n",
-                 static_cast<unsigned long>(::GetLastError()));
-    return false;
-  }
-  std::vector<BYTE> public_blob(public_size);
-  if (::NCryptExportKey(out->key, 0, BCRYPT_RSAPUBLIC_BLOB, nullptr, public_blob.data(), public_size,
-                        &public_size, 0) != ERROR_SUCCESS) {
-    std::fprintf(stderr, "cert: 导出公钥失败 0x%08lX\n",
-                 static_cast<unsigned long>(::GetLastError()));
-    return false;
-  }
-  const std::vector<BYTE> rsa_public_der = EncodeRsaPublicKeyDer(public_blob);
-  if (rsa_public_der.empty()) {
-    std::fprintf(stderr, "cert: RSAPublicKey DER 编码失败\n");
-    return false;
-  }
-
-  DWORD name_size = 0;
-  (void)::CertStrToNameW(X509_ASN_ENCODING, L"CN=NYCDesk W1.6b Loopback", CERT_X500_NAME_STR, nullptr,
-                         nullptr, &name_size, nullptr);
-  std::vector<BYTE> name_der(name_size);
-  if (!::CertStrToNameW(X509_ASN_ENCODING, L"CN=NYCDesk W1.6b Loopback", CERT_X500_NAME_STR, nullptr,
-                        name_der.data(), &name_size, nullptr)) {
-    std::fprintf(stderr, "cert: CertStrToNameW 失败 %lu\n", ::GetLastError());
-    return false;
-  }
-
-  // serverAuth EKU：Schannel 的服务端凭据要求证书能当服务端证书用。
-  CERT_ENHKEY_USAGE eku{};
-  LPSTR server_auth = const_cast<LPSTR>(szOID_PKIX_KP_SERVER_AUTH);
-  eku.cUsageIdentifier = 1;
-  eku.rgpszUsageIdentifier = &server_auth;
-  BYTE eku_encoded[128] = {0};
-  DWORD eku_size = sizeof(eku_encoded);
-  if (!::CryptEncodeObjectEx(X509_ASN_ENCODING, szOID_ENHANCED_KEY_USAGE, &eku, 0, nullptr, eku_encoded,
-                             &eku_size)) {
-    std::fprintf(stderr, "cert: EKU 编码失败 %lu\n", ::GetLastError());
-    return false;
-  }
-
-  FILETIME not_before{};
-  ::GetSystemTimeAsFileTime(&not_before);
-  ULARGE_INTEGER not_after_value{};
-  not_after_value.LowPart = not_before.dwLowDateTime;
-  not_after_value.HighPart = not_before.dwHighDateTime;
-  not_after_value.QuadPart += 24ull * 60ull * 60ull * 10000000ull;  // +1 天
-  FILETIME not_after{};
-  not_after.dwLowDateTime = not_after_value.LowPart;
-  not_after.dwHighDateTime = not_after_value.HighPart;
-
-  BYTE serial[4] = {1, 0, 0, 0};
-  CERT_EXTENSION extension{};
-  extension.pszObjId = const_cast<LPSTR>(szOID_ENHANCED_KEY_USAGE);
-  extension.fCritical = FALSE;
-  extension.Value.cbData = eku_size;
-  extension.Value.pbData = eku_encoded;
-
-  BYTE null_parameters[2] = {0x05, 0x00};  // RSA 算法参数：ASN.1 NULL
-  CERT_PUBLIC_KEY_INFO public_key_info{};
-  public_key_info.Algorithm.pszObjId = const_cast<LPSTR>(szOID_RSA_RSA);
-  public_key_info.Algorithm.Parameters.cbData = sizeof(null_parameters);
-  public_key_info.Algorithm.Parameters.pbData = null_parameters;
-  public_key_info.PublicKey.cUnusedBits = 0;
-  public_key_info.PublicKey.cbData = static_cast<DWORD>(rsa_public_der.size());
-  public_key_info.PublicKey.pbData = const_cast<BYTE*>(rsa_public_der.data());
-
-  CERT_INFO info{};
-  info.dwVersion = CERT_V3;
-  info.SerialNumber.cbData = sizeof(serial);
-  info.SerialNumber.pbData = serial;
-  info.SignatureAlgorithm.pszObjId = const_cast<LPSTR>(szOID_RSA_SHA256RSA);
-  info.Issuer.cbData = name_size;
-  info.Issuer.pbData = name_der.data();
-  info.NotBefore = not_before;
-  info.NotAfter = not_after;
-  info.Subject.cbData = name_size;
-  info.Subject.pbData = name_der.data();
-  info.SubjectPublicKeyInfo = public_key_info;
-  info.cExtension = 1;
-  info.rgExtension = &extension;
-
-  DWORD tbs_size = 0;
-  if (!::CryptEncodeObjectEx(X509_ASN_ENCODING, X509_CERT_TO_BE_SIGNED, &info, 0, nullptr, nullptr,
-                             &tbs_size)) {
-    std::fprintf(stderr, "cert: TBS 编码(size) 失败 %lu\n", ::GetLastError());
-    return false;
-  }
-  std::vector<BYTE> tbs(tbs_size);
-  if (!::CryptEncodeObjectEx(X509_ASN_ENCODING, X509_CERT_TO_BE_SIGNED, &info, 0, nullptr, tbs.data(),
-                             &tbs_size)) {
-    std::fprintf(stderr, "cert: TBS 编码失败 %lu\n", ::GetLastError());
-    return false;
-  }
-  tbs.resize(tbs_size);
-
-  // 对 TBS 做 SHA-256 + PKCS#1 v1.5 签名（CNG 直接输出大端，不需要像 CSP 那样反转）。
-  const nycdesk::crypto::Sha256Digest digest =
-      nycdesk::crypto::Sha256(nycdesk::MakeSpan(tbs.data(), tbs.size()));
-  BCRYPT_PKCS1_PADDING_INFO padding_info{BCRYPT_SHA256_ALGORITHM};
-  DWORD signature_size = 0;
-  if (::NCryptSignHash(out->key, &padding_info, const_cast<BYTE*>(digest.data()),
-                       static_cast<DWORD>(digest.size()), nullptr, 0, &signature_size,
-                       BCRYPT_PAD_PKCS1) != ERROR_SUCCESS) {
-    std::fprintf(stderr, "cert: 签名(size) 失败 0x%08lX\n",
-                 static_cast<unsigned long>(::GetLastError()));
-    return false;
-  }
-  std::vector<BYTE> signature(signature_size);
-  if (::NCryptSignHash(out->key, &padding_info, const_cast<BYTE*>(digest.data()),
-                       static_cast<DWORD>(digest.size()), signature.data(), signature_size,
-                       &signature_size, BCRYPT_PAD_PKCS1) != ERROR_SUCCESS) {
-    std::fprintf(stderr, "cert: 签名失败 0x%08lX\n", static_cast<unsigned long>(::GetLastError()));
-    return false;
-  }
-  signature.resize(signature_size);
-
-  CERT_SIGNED_CONTENT_INFO signed_info{};
-  signed_info.ToBeSigned.cbData = static_cast<DWORD>(tbs.size());
-  signed_info.ToBeSigned.pbData = tbs.data();
-  signed_info.SignatureAlgorithm.pszObjId = const_cast<LPSTR>(szOID_RSA_SHA256RSA);
-  signed_info.Signature.cbData = static_cast<DWORD>(signature.size());
-  signed_info.Signature.pbData = signature.data();
-  signed_info.Signature.cUnusedBits = 0;
-
-  DWORD der_size = 0;
-  if (!::CryptEncodeObjectEx(X509_ASN_ENCODING, X509_CERT, &signed_info, 0, nullptr, nullptr, &der_size)) {
-    std::fprintf(stderr, "cert: 证书编码(size) 失败 %lu\n", ::GetLastError());
-    return false;
-  }
-  std::vector<BYTE> certificate_der(der_size);
-  if (!::CryptEncodeObjectEx(X509_ASN_ENCODING, X509_CERT, &signed_info, 0, nullptr, certificate_der.data(),
-                             &der_size)) {
-    std::fprintf(stderr, "cert: 证书编码失败 %lu\n", ::GetLastError());
-    return false;
-  }
-  certificate_der.resize(der_size);
-
-  out->cert = ::CertCreateCertificateContext(X509_ASN_ENCODING, certificate_der.data(),
-                                             static_cast<DWORD>(certificate_der.size()));
-  if (out->cert == nullptr) {
-    std::fprintf(stderr, "cert: CertCreateCertificateContext 失败 %lu\n", ::GetLastError());
-    return false;
-  }
-  // 用 KEY_PROV_INFO 把证书绑到命名持久容器（Schannel 服务端凭据只认这种绑定）；
-  // provider / key 句柄必须活到证书销毁之后（见析构顺序）。
-  {
-    static std::wstring provider_name = MS_KEY_STORAGE_PROVIDER;
-    CRYPT_KEY_PROV_INFO prov_info{};
-    prov_info.pwszContainerName = const_cast<LPWSTR>(container_name.c_str());
-    prov_info.pwszProvName = const_cast<LPWSTR>(provider_name.c_str());
-    prov_info.dwProvType = 0;
-    prov_info.dwKeySpec = AT_KEYEXCHANGE;
-    prov_info.dwFlags = 0;
-    if (!::CertSetCertificateContextProperty(out->cert, CERT_KEY_PROV_INFO_PROP_ID, 0, &prov_info)) {
-      std::fprintf(stderr, "cert: 绑定容器失败 %lu\n", ::GetLastError());
-      return false;
-    }
-  }
-  return true;
-}
-
-std::string SpkiPinHex(PCCERT_CONTEXT cert) {
-  DWORD size = 0;
-  if (!::CryptEncodeObjectEx(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, X509_PUBLIC_KEY_INFO,
-                             &cert->pCertInfo->SubjectPublicKeyInfo, 0, nullptr, nullptr, &size)) {
-    return std::string();
-  }
-  std::vector<BYTE> der(size);
-  if (!::CryptEncodeObjectEx(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, X509_PUBLIC_KEY_INFO,
-                             &cert->pCertInfo->SubjectPublicKeyInfo, 0, nullptr, der.data(), &size)) {
-    return std::string();
-  }
-  const nycdesk::crypto::Sha256Digest digest =
-      nycdesk::crypto::Sha256(nycdesk::MakeSpan(der.data(), der.size()));
-  static const char kHex[] = "0123456789abcdef";
-  std::string text;
-  text.reserve(digest.size() * 2);
-  for (const std::uint8_t value : digest) {
-    text.push_back(kHex[value >> 4]);
-    text.push_back(kHex[value & 0x0F]);
-  }
-  return text;
-}
 
 // ---------------------------------------------------------------------------
 // 2) Schannel 服务端（只用于测试）
 // ---------------------------------------------------------------------------
-
-SECURITY_STATUS AcquireServerCredential(PCCERT_CONTEXT cert, CredHandle* cred) {
-  // TLS 1.3 的 Schannel 凭据必须用 SCH_CREDENTIALS(v5) + TLS_PARAMETERS；旧的 SCHANNEL_CRED
-  // 即使填了 SP_PROT_TLS1_3_SERVER 也会以 SEC_E_NO_CREDENTIALS(0x8009030E) 拒绝（实测）。
-  // SCH_CRED_DISABLE_RECONNECTS：握手不标记为可恢复，服务端因此不发 TLS 1.3
-  // NewSessionTicket —— Schannel 客户端把它当 renegotiation，DecryptMessage 报
-  // SEC_E_CONTEXT_EXPIRED，与应用数据读取无关却会打断连接（实测 0x80090317）。
-  SCH_CREDENTIALS modern{};
-  TLS_PARAMETERS tls_parameters{};
-  modern.dwVersion = SCH_CREDENTIALS_VERSION;
-  modern.dwFlags = SCH_CRED_NO_SYSTEM_MAPPER | SCH_CRED_DISABLE_RECONNECTS;
-  modern.cCreds = 1;
-  modern.paCred = &cert;
-  // 只禁用 SSL3/1.0/1.1，保留 1.3 与 1.2（旧系统走 1.2-legacy，D-026）。
-  tls_parameters.grbitDisabledProtocols =
-      SP_PROT_SSL3_SERVER | SP_PROT_TLS1_SERVER | SP_PROT_TLS1_1_SERVER;
-  modern.cTlsParameters = 1;
-  modern.pTlsParameters = &tls_parameters;
-  TimeStamp expiry{};
-  return ::AcquireCredentialsHandleW(nullptr, const_cast<LPWSTR>(UNISP_NAME_W), SECPKG_CRED_INBOUND,
-                                     nullptr, &modern, nullptr, nullptr, cred, &expiry);
-}
 
 bool ReadExactSocket(SOCKET socket_handle, char* dest, int need) {
   int got = 0;
@@ -525,7 +201,10 @@ class LoopbackServer {
                        sizeof(timeout_ms));
 
     CredHandle cred{};
-    const SECURITY_STATUS cred_status = AcquireServerCredential(cert_, &cred);
+    // 只禁用 SSL3/1.0/1.1：1.3 与 1.2 都留（与产品服务端同口径）。
+    const DWORD disabled =
+        static_cast<DWORD>(SP_PROT_SSL3_SERVER | SP_PROT_TLS1_SERVER | SP_PROT_TLS1_1_SERVER);
+    const SECURITY_STATUS cred_status = tls_core::AcquireServerCredential(cert_, disabled, &cred);
     if (cred_status != SEC_E_OK) {
       std::fprintf(stderr, "server: AcquireCredentialsHandle 失败 0x%08lX\n",
                    static_cast<unsigned long>(cred_status));
@@ -567,69 +246,23 @@ class LoopbackServer {
   }
 
   bool Handshake(SOCKET client, CredHandle* cred, CtxtHandle* ctx, bool* have_context) {
-    std::vector<char> record;
-    bool first = true;
-    for (int iteration = 0; iteration < 64; ++iteration) {
-      // 服务端必须先拿到 ClientHello 才有上下文可建；Schannel 在无输入时返回
-      // SEC_E_INCOMPLETE_MESSAGE 且*不*创建句柄，此时仍算 first。
-      if (record.empty()) {
-        if (!ReadRecordSocket(client, &record)) {
-          return false;
-        }
+    // 握手序列由 tls_core 提供：用例与产品服务端跑的是同一套 SSPI 调用，
+    // 这里只换 IO —— 裸 SOCKET 读记录，并在写出前注入延迟（用例 6 的慢发送）。
+    tls_core::HandshakeIo io;
+    io.read_record = [client](std::vector<char>* record) {
+      return ReadRecordSocket(client, record) ? tls_core::IoResult::Ok : tls_core::IoResult::Error;
+    };
+    io.write_record = [this, client](const char* data, std::size_t size) {
+      if (script_.delay_before_send_ms != 0) {
+        // 慢发送注入点：握手输出也延迟，才能让"总 deadline 不被重置"真正被测到。
+        std::this_thread::sleep_for(std::chrono::milliseconds(script_.delay_before_send_ms));
       }
-      SecBuffer in_buffer{};
-      in_buffer.BufferType = SECBUFFER_TOKEN;
-      in_buffer.cbBuffer = static_cast<unsigned long>(record.size());
-      in_buffer.pvBuffer = record.empty() ? nullptr : record.data();
-      SecBufferDesc in_desc{SECBUFFER_VERSION, 1, &in_buffer};
-
-      SecBuffer out_buffer{};
-      out_buffer.BufferType = SECBUFFER_TOKEN;
-      SecBufferDesc out_desc{SECBUFFER_VERSION, 1, &out_buffer};
-
-      DWORD out_flags = 0;
-      TimeStamp expiry{};
-      const SECURITY_STATUS status = ::AcceptSecurityContext(
-          cred, first ? nullptr : ctx, &in_desc,
-          ASC_REQ_SEQUENCE_DETECT | ASC_REQ_REPLAY_DETECT | ASC_REQ_CONFIDENTIALITY | ASC_REQ_STREAM |
-              ASC_REQ_EXTENDED_ERROR | ASC_REQ_ALLOCATE_MEMORY,
-          SECURITY_NATIVE_DREP, first ? ctx : nullptr, &out_desc, &out_flags, &expiry);
-      if (status == SEC_E_OK || status == SEC_I_CONTINUE_NEEDED) {
-        first = false;
-        *have_context = true;
-      }
-      if (out_buffer.pvBuffer != nullptr) {
-        if (script_.delay_before_send_ms != 0) {
-          // 慢发送注入点：握手输出也延迟，才能让"总 deadline 不被重置"真正被测到。
-          std::this_thread::sleep_for(std::chrono::milliseconds(script_.delay_before_send_ms));
-        }
-        const bool sent =
-            SendAllSocket(client, static_cast<const char*>(out_buffer.pvBuffer), out_buffer.cbBuffer);
-        ::FreeContextBuffer(out_buffer.pvBuffer);
-        if (!sent) {
-          return false;
-        }
-      }
-      if (status == SEC_E_OK) {
-        return true;
-      }
-      if (status == SEC_I_CONTINUE_NEEDED) {
-        record.clear();
-        continue;
-      }
-      if (status == SEC_E_INCOMPLETE_MESSAGE) {
-        std::vector<char> more;
-        if (!ReadRecordSocket(client, &more)) {
-          return false;
-        }
-        record.insert(record.end(), more.begin(), more.end());
-        continue;
-      }
-      std::fprintf(stderr, "server: AcceptSecurityContext 失败 0x%08lX\n",
-                   static_cast<unsigned long>(status));
-      return false;
-    }
-    return false;
+      return SendAllSocket(client, data, size);
+    };
+    const DWORD request_flags = ASC_REQ_SEQUENCE_DETECT | ASC_REQ_REPLAY_DETECT | ASC_REQ_CONFIDENTIALITY |
+                                ASC_REQ_STREAM | ASC_REQ_EXTENDED_ERROR | ASC_REQ_ALLOCATE_MEMORY;
+    return tls_core::RunServerHandshake(cred, ctx, have_context, request_flags, io) ==
+           tls_core::HandshakeResult::Ok;
   }
 
   std::string QueryVersion(CtxtHandle* ctx) {
@@ -812,20 +445,21 @@ int main() {
     std::fprintf(stderr, "tls_loopback: WSAStartup 失败\n");
     return 2;
   }
-  TestCertificate cert;
   // Schannel 服务端凭据只接受 KEY_PROV_INFO 指向的**持久**容器（实测：临时 CNG 句柄与
   // PKCS12_NO_PERSIST_KEY 的 KEY_CONTEXT 都得到 SEC_E_NO_CREDENTIALS）。
   // 因此建一个按进程号唯一的命名容器，析构时 NCryptDeleteKey 删除，测试不留痕迹。
+  tls_core::EphemeralIdentity identity;
   const std::wstring container_name = L"NYCDeskW16b-" + std::to_wstring(::GetCurrentProcessId());
-  if (!CreateSelfSignedCertificate(&cert, container_name) || cert.cert == nullptr) {
+  if (!identity.Create(L"CN=NYCDesk W1.6b Loopback", container_name) || identity.certificate() == nullptr) {
     std::fprintf(stderr,
                  "tls_loopback: 无法生成测试证书（需要能写用户密钥容器；"
                  "本机对该路径下进程可能被禁止，详见 reports/evidence/w1-6b 的说明）\n");
     ::WSACleanup();
     return 3;
   }
-  const std::string pin = SpkiPinHex(cert.cert);
-  if (pin.size() != 64) {
+  const PCCERT_CONTEXT cert = identity.certificate();
+  std::string pin;
+  if (!tls_core::SpkiPinHex(cert, &pin)) {
     std::fprintf(stderr, "tls_loopback: pin 计算失败\n");
     ::WSACleanup();
     return 3;
@@ -835,7 +469,7 @@ int main() {
   {
     ServerScript script;
     script.payloads = {"header-fragment-ok"};
-    LoopbackServer server(cert.cert, script);
+    LoopbackServer server(cert, script);
     CHECK(server.Start());
     ClientConnection client;
     Status status = Status::Internal;
@@ -859,7 +493,7 @@ int main() {
       payload.push_back(static_cast<char>('a' + (index % 26)));
     }
     script.payloads = {payload};
-    LoopbackServer server(cert.cert, script);
+    LoopbackServer server(cert, script);
     CHECK(server.Start());
     ClientConnection client;
     Status status = Status::Internal;
@@ -879,7 +513,7 @@ int main() {
     ServerScript script;
     script.payloads = {"first-record", "second-record"};
     script.coalesce = true;
-    LoopbackServer server(cert.cert, script);
+    LoopbackServer server(cert, script);
     CHECK(server.Start());
     ClientConnection client;
     Status status = Status::Internal;
@@ -908,7 +542,7 @@ int main() {
       payload.push_back(static_cast<char>('A' + (index % 26)));
     }
     script.payloads = {payload};
-    LoopbackServer server(cert.cert, script);
+    LoopbackServer server(cert, script);
     CHECK(server.Start());
     ClientConnection client;
     Status status = Status::Internal;
@@ -927,7 +561,7 @@ int main() {
   {
     ServerScript script;
     script.payloads = {"", "after-empty"};
-    LoopbackServer server(cert.cert, script);
+    LoopbackServer server(cert, script);
     CHECK(server.Start());
     ClientConnection client;
     Status status = Status::Internal;
@@ -947,7 +581,7 @@ int main() {
     ServerScript script;
     const std::string payload(16 * 1024, 'Z');
     script.payloads = {payload};
-    LoopbackServer server(cert.cert, script);
+    LoopbackServer server(cert, script);
     CHECK(server.Start());
     ClientConnection client;
     Status status = Status::Internal;
@@ -967,7 +601,7 @@ int main() {
     ServerScript script;
     script.payloads = {"slow"};
     script.delay_before_send_ms = 150;
-    LoopbackServer server(cert.cert, script);
+    LoopbackServer server(cert, script);
     CHECK(server.Start());
     ClientConnection client;
     Status status = Status::Ok;
@@ -987,7 +621,7 @@ int main() {
     ServerScript script;
     script.idle_after_handshake = true;
     script.close_after_send = false;
-    LoopbackServer server(cert.cert, script);
+    LoopbackServer server(cert, script);
     CHECK(server.Start());
     ClientConnection client;
     Status status = Status::Internal;
@@ -1011,7 +645,7 @@ int main() {
   {
     ServerScript script;
     script.payloads = {"x"};
-    LoopbackServer server(cert.cert, script);
+    LoopbackServer server(cert, script);
     CHECK(server.Start());
     ClientConnection client;
     Status status = Status::Internal;
@@ -1034,7 +668,7 @@ int main() {
     ServerScript script;
     script.payloads = {"never"};
     script.close_after_send = true;
-    LoopbackServer server(cert.cert, script);
+    LoopbackServer server(cert, script);
     CHECK(server.Start());
     const std::string wrong_pin(64, '0');
     ClientConnection client;
@@ -1052,7 +686,7 @@ int main() {
   {
     ServerScript script;
     script.payloads = {"version"};
-    LoopbackServer server(cert.cert, script);
+    LoopbackServer server(cert, script);
     CHECK(server.Start());
     ClientConnection client;
     Status status = Status::Internal;

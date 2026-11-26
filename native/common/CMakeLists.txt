@@ -19,6 +19,8 @@ add_library(nycdesk_common STATIC
   src/log/event.cpp
   src/transport/framing.cpp
   src/transport/channel.cpp
+  # 会话通道的 TLS 建链（客户端 Dial / 服务端 Accept）：媒体与输入的加密入口。
+  src/transport/session_tls.cpp
   src/session/host_runner.cpp
   src/session/client_runner.cpp
   src/session/receive_budget.cpp

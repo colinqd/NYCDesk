@@ -116,7 +116,11 @@ function Start-Host([int]$fps, [string]$tag) {
         "--fps", "$fps",
         "--frames", "0",
         "--echo-input",
-        "--print-port"
+        "--print-port",
+        # 会话通道默认 TLS，但 Android 壳目前还没有 SPKI pin 来源（native 侧的
+        # nycdesk_connect_tls 已就绪，Dart 绑定与 pin 配置尚未接）。这条联调因此显式
+        # 走明文：不静默、不假装加密。壳接上 TLS 后改成 --peer-tls-pin。
+        "--insecure-plaintext"
     )
     $proc = Start-Process -FilePath $HostExe -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList $args
     $code = $null

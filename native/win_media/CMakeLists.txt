@@ -82,6 +82,7 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/display_wire.cpp
   ${NYCDESK_COMMON_DIR}/src/transport/framing.cpp
   ${NYCDESK_COMMON_DIR}/src/transport/channel.cpp
+  ${NYCDESK_COMMON_DIR}/src/transport/session_tls.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/receive_budget.cpp
@@ -133,6 +134,10 @@ add_library(nycdesk_win_media STATIC
   encoder_mf.cpp
   decoder_mf.cpp
   tls_schannel.cpp
+  # 会话通道的服务端 TLS（Schannel INBOUND + 服务端身份）：被控端不再接受明文对端。
+  tls_schannel_server.cpp
+  # 服务端 TLS 机械层（自签身份/服务端凭据/握手循环）：产品与 W1.6b 回环用例共用一份。
+  tls_schannel_server_core.cpp
   # W2.1：控制端渲染器（D3D11 共享纹理 + NV12 shader）。
   render_win.cpp
   # W2.2：控制端本地输入采集（Raw Input）。
@@ -249,10 +254,23 @@ target_compile_options(nycdesk_transport_compile_check PRIVATE ${NYCDESK_MSVC_FL
 # 必须和产品代码同一条构建/告警口径（/W4 /WX）一起被跑到。
 enable_testing()
 add_executable(tls_loopback_test tests/tls_loopback_test.cpp)
-target_include_directories(tls_loopback_test PRIVATE ${NYCDESK_COMMON_INCLUDE})
+# 平台私有头（tls_schannel_server_core.hpp）：用例与产品服务端跑同一套握手序列。
+target_include_directories(tls_loopback_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(tls_loopback_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(tls_loopback_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME tls_loopback COMMAND tls_loopback_test)
+
+# ---------------------------------------------------------------------------
+# 会话通道 TLS（P2P 加密）：host_runner + client_runner + 真 Schannel 的进程内回环
+# ---------------------------------------------------------------------------
+# 与 tls_loopback 的分工：那边测**记录层**（分片/粘连/EXTRA/deadline），这边测**会话层**
+# （错 pin 拒绝、握手失败后宿主继续服务、两格兼容矩阵、协商版本）。两者都必须真实现，
+# 因为要证的正是"pin 校验在握手内部"这类只存在于真握手里的性质。
+add_executable(session_tls_test tests/session_tls_test.cpp)
+target_include_directories(session_tls_test PRIVATE ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(session_tls_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(session_tls_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+add_test(NAME session_tls COMMAND session_tls_test)
 
 # ---------------------------------------------------------------------------
 # W2.1 渲染器回环测试（共享纹理句柄 / BGRA 往返 / NV12 60 帧 SSIM / Resize / 坏帧）

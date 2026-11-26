@@ -11,12 +11,15 @@
 #ifndef NYCDESK_SESSION_HOST_RUNNER_HPP_
 #define NYCDESK_SESSION_HOST_RUNNER_HPP_
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/transport/channel.hpp"
+#include "nycdesk/transport/session_tls.hpp"
+#include "nycdesk/transport/tls_provider.hpp"
 
 namespace nycdesk {
 namespace session {
@@ -25,6 +28,17 @@ struct HostConfig {
   char bind_addr[64]{"127.0.0.1"};
   std::uint16_t port{0};  // 0 = 由内核分配，启动时打印真实端口
   transport::ChannelConfig channel;
+  // 会话通道 TLS 的服务端身份。非空 = 走 TLS（且已把本端 pin 打印给调用方）；
+  // 空 = 明文。由宿主壳注入（与 input/capture 同一模式）：common 不认识 Schannel，
+  // 也不该猜证书从哪来。壳必须先在启动时打印 session_tls=on spki_pin=<hex> 或明文的告警。
+  transport::TlsServerIdentity* tls_identity{nullptr};
+  // 服务端握手预算（accept 之后、Channel 之前）。与 connect_timeout_ms 无关。
+  std::uint32_t tls_handshake_timeout_ms{5000};
+  // 可选出参：建链后填入协商版本与对端 pin（宿主据此写 session.tls 日志，测试据此断言版本）。
+  transport::SessionTlsInfo* tls_info{nullptr};
+  // 外部停止信号（可空）：置位后 accept 循环退出并返回 Ok。FFI 的 disconnect 与自动化用它；
+  // CLI 不设这个指针，行为与以前完全一致。
+  std::atomic<bool>* stop_requested{nullptr};
   // 回声模式（P1-3 联调专用）：把收到的 Input 解出来再编回去发回对端。
   // P1-5 起由真实媒体/输入路径取代，届时本开关应删除而不是留着"备用"。
   bool echo{false};

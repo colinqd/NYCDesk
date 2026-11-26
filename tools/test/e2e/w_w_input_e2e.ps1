@@ -155,25 +155,35 @@ function Start-Host([string]$tag) {
     $proc = Start-Process -FilePath $HostExe -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList @(
         "--listen", "127.0.0.1:0", "--print-port", "--echo-input")
     $port = $null
+    $hostPin = $null
     for ($i = 0; $i -lt 100; $i++) {
         Start-Sleep -Milliseconds 100
         if (Test-Path $log) {
             $m = Select-String -Path $log -Pattern "^port=(\d+)" | Select-Object -First 1
-            if ($m) { $port = [int]$m.Matches[0].Groups[1].Value; break }
+            if ($m) { $port = [int]$m.Matches[0].Groups[1].Value }
+            # 会话通道默认 TLS：host 紧接着打印本端证书 SPKI pin，客户端必须带同一条。
+            $p = Select-String -Path $log -Pattern "^session_tls=on spki_pin=([0-9a-f]{64})" | Select-Object -First 1
+            if ($p) { $hostPin = $p.Matches[0].Groups[1].Value }
+            if ($port -and $hostPin) { break }
         }
     }
     if (-not $port) {
         if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
         throw "host 没打印 port=（见 $log / $log.err）"
     }
-    return [pscustomobject]@{ Process = $proc; Log = $log; Port = $port }
+    if (-not $hostPin) {
+        if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+        throw "host 没打印 session_tls=on spki_pin=（见 $log / $log.err）"
+    }
+    return [pscustomobject]@{ Process = $proc; Log = $log; Port = $port; Pin = $hostPin }
 }
 
-function Invoke-Client([int]$port, [string]$scriptPath, [string]$tag) {
+function Invoke-Client([int]$port, [string]$pin, [string]$scriptPath, [string]$tag) {
     $out = Join-Path $WorkDir "client-$tag.log"
     Remove-Item $out, "$out.err" -Force -ErrorAction SilentlyContinue
     $proc = Start-Process -FilePath $ClientExe -PassThru -WindowStyle Hidden -Wait -RedirectStandardOutput $out -RedirectStandardError "$out.err" -ArgumentList @(
-        "--host", "127.0.0.1", "--port", "$port", "--input-script", $scriptPath, "--timeout-ms", "5000")
+        "--host", "127.0.0.1", "--port", "$port", "--peer-tls-pin", $pin,
+        "--input-script", $scriptPath, "--timeout-ms", "5000")
     return [pscustomobject]@{ ExitCode = $proc.ExitCode; Out = $out }
 }
 
@@ -261,7 +271,7 @@ function Invoke-Case {
             exit 3
         }
 
-        $client = Invoke-Client $hostRun.Port $scriptPath $tag
+        $client = Invoke-Client $hostRun.Port $hostRun.Pin $scriptPath $tag
         $rx = Get-InputRx $hostRun.Log
         Write-Host ("  client: exit={0} {1}" -f $client.ExitCode, ((Get-Content $client.Out -ErrorAction SilentlyContinue) -join " "))
         & $verify $ctx $rx $client.Out

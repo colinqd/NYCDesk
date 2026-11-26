@@ -108,13 +108,27 @@ try {
         Write-Output "FAIL: host 第一行不是 port=<N>：$portLine"
         exit 1
     }
+    # 第二行是会话 TLS 的 banner（`session_tls=on spki_pin=<64 hex>`）：客户端必须拿它做
+    # --peer-tls-pin，否则握手失败。写在同一路 stdout 上就是为了这一行能被这里读到。
+    $tlsLineTask = $hostProcess.StandardOutput.ReadLineAsync()
+    $pin = ''
+    if ($tlsLineTask.Wait(5000)) {
+        $tlsLine = $tlsLineTask.Result
+        $pinMatch = [regex]::Match("$tlsLine", 'spki_pin=([0-9a-f]{64})')
+        if ($pinMatch.Success) { $pin = $pinMatch.Groups[1].Value }
+    }
+    if ($pin -eq '') {
+        Stop-IfRunning $hostProcess
+        Write-Output "FAIL: host 没有打印会话 TLS pin（session_tls=on spki_pin=...）"
+        exit 1
+    }
     $hostOutTask = $hostProcess.StandardOutput.ReadToEndAsync()
     $hostErrTask = $hostProcess.StandardError.ReadToEndAsync()
-    Write-Output "host: pid=$($hostProcess.Id) port=$port mode=echo-only"
+    Write-Output "host: pid=$($hostProcess.Id) port=$port mode=echo-only pin=$($pin.Substring(0,8))..."
 
     # 2) 客户端：15 条确定性事件 + 等 500ms 回声 + Bye。
     $clientProcess = Start-CapturedProcess $clientExe @(
-        '--host', '127.0.0.1', '--port', "$port", '--input-selftest', '--input-echo-wait', '500'
+        '--host', '127.0.0.1', '--port', "$port", '--peer-tls-pin', $pin, '--input-selftest', '--input-echo-wait', '500'
     )
     $clientOutTask = $clientProcess.StandardOutput.ReadToEndAsync()
     $clientErrTask = $clientProcess.StandardError.ReadToEndAsync()

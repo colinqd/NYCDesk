@@ -157,14 +157,17 @@ $hostChild = Start-Child -Exe $hostExe -Arguments $hostArgs -WorkDir $repoRoot
 $hostProcess = $hostChild.Process
 
 $port = $null
+# 会话通道默认 TLS：host 在 port= 之后打印本端证书 SPKI pin，客户端必须拿它做 --peer-tls-pin。
+$hostPin = $null
 $deadline = (Get-Date).AddSeconds(15)
-while (($null -eq $port) -and ((Get-Date) -lt $deadline)) {
+while (((($null -eq $port) -or ($null -eq $hostPin))) -and ((Get-Date) -lt $deadline)) {
   Pump-Lines -Pump $hostChild.Out
   Pump-Lines -Pump $hostChild.Err
   foreach ($line in $hostChild.Out.Lines) {
     if ($line -match '^port=(\d+)$') { $port = [int]$Matches[1] }
+    if ($line -match '^session_tls=on spki_pin=([0-9a-f]{64})$') { $hostPin = $Matches[1] }
   }
-  if ($null -eq $port) { Start-Sleep -Milliseconds 100 }
+  if (($null -eq $port) -or ($null -eq $hostPin)) { Start-Sleep -Milliseconds 100 }
 }
 if ($null -eq $port) {
   try { $hostProcess.Kill() } catch { }
@@ -173,10 +176,17 @@ if ($null -eq $port) {
   Write-Host ($hostChild.Err.Lines -join "`n")
   exit 2
 }
-Write-Host ("== host port {0} host_pid {1}" -f $port, $hostProcess.Id)
+if ($null -eq $hostPin) {
+  try { $hostProcess.Kill() } catch { }
+  Write-Host 'FAIL  host did not print session_tls=on spki_pin= within 15s（会话通道必须加密）'
+  Write-Host ($hostChild.Out.Lines -join "`n")
+  Write-Host ($hostChild.Err.Lines -join "`n")
+  exit 2
+}
+Write-Host ("== host port {0} host_pid {1} tls=on" -f $port, $hostProcess.Id)
 
 # ---- 2. Client (time-bounded receive) ----
-$clientArgs = @('--host', '127.0.0.1', '--port', "$port",
+$clientArgs = @('--host', '127.0.0.1', '--port', "$port", '--peer-tls-pin', $hostPin,
                 '--receive-sec', "$receiveSeconds",
                 '--stats-interval', "$ProgressSeconds",
                 '--timeout-ms', '60000')

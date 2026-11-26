@@ -523,8 +523,8 @@ function Invoke-MediaLocalHostRound {
   $localIp = Get-LocalIpTowards -Target $LanHostIp
   $localIpText = $localIp
   if ([string]::IsNullOrWhiteSpace($localIpText)) { $localIpText = '<本机LAN-IP>' }
-  $hostArgs = @('--listen', ('0.0.0.0:' + $Port), '--print-port', '--video', '--fps', '30', '--frames', "$MediaFrames")
-  $clientArgs = @('--host', $localIpText, '--port', "$Port", '--frames', "$MediaFrames",
+  $hostArgs = @('--listen', ('0.0.0.0:' + $Port), '--print-port', '--video', '--fps', '30', '--frames', "$MediaFrames", '--insecure-plaintext')
+  $clientArgs = @('--host', $localIpText, '--port', "$Port", '--insecure-plaintext', '--frames', "$MediaFrames",
                   '--save-frame', $remoteBmpPath, '--save-frame-last', '--timeout-ms', '120000')
   Write-Log ''
   Write-Log '===== ROUND media（本机 host -> .92 client，local-host）====='
@@ -635,8 +635,8 @@ function Invoke-MediaRemoteHostRound {
   Write-Log ''
   Write-Log '===== ROUND media（.92 host -> 本机 client）====='
   $bmpPath = Join-Path $evidenceDir 'media-frame.bmp'
-  $remoteArgs = @('--listen', ('0.0.0.0:' + $Port), '--print-port', '--video', '--fps', '30', '--frames', "$MediaFrames")
-  $localArgs = @('--host', $LanHostIp, '--port', "$Port", '--frames', "$MediaFrames",
+  $remoteArgs = @('--listen', ('0.0.0.0:' + $Port), '--print-port', '--video', '--fps', '30', '--frames', "$MediaFrames", '--insecure-plaintext')
+  $localArgs = @('--host', $LanHostIp, '--port', "$Port", '--insecure-plaintext', '--frames', "$MediaFrames",
                  '--save-frame', $bmpPath, '--save-frame-last', '--timeout-ms', '120000')
   $remoteWaitSec = [int][math]::Ceiling($MediaFrames / 2.0) + 180
   Save-CommandPlan -Name 'media.command.txt' -Lines @(
@@ -742,8 +742,8 @@ function Invoke-InputRound {
   Write-Log '===== ROUND input（本机 host -> .92 client）====='
   $localIp = Get-LocalIpTowards -Target $LanHostIp
   if ([string]::IsNullOrWhiteSpace($localIp)) { $localIp = '<本机LAN-IP>' }
-  $localArgs = @('--listen', ('0.0.0.0:' + $Port2), '--print-port', '--echo-input', '--echo-only', '--max-messages', '0')
-  $remoteArgs = @('--host', $localIp, '--port', "$Port2", '--input-selftest',
+  $localArgs = @('--listen', ('0.0.0.0:' + $Port2), '--print-port', '--echo-input', '--echo-only', '--max-messages', '0', '--insecure-plaintext')
+  $remoteArgs = @('--host', $localIp, '--port', "$Port2", '--insecure-plaintext', '--input-selftest',
                   '--input-echo-wait', "$InputEchoWaitMs", '--timeout-ms', '60000')
   Save-CommandPlan -Name 'input.command.txt' -Lines @(
     ('LOCAL host  : ' + $hostExe + ' ' + (ConvertTo-ArgLine $localArgs)),
@@ -879,8 +879,8 @@ function Invoke-LongrunLocalHostRound {
   $localIp = Get-LocalIpTowards -Target $LanHostIp
   $localIpText = $localIp
   if ([string]::IsNullOrWhiteSpace($localIpText)) { $localIpText = '<本机LAN-IP>' }
-  $hostArgs = @('--listen', ('0.0.0.0:' + $Port), '--print-port', '--video', '--fps', '30', '--frames', '0')
-  $clientArgs = @('--host', $localIpText, '--port', "$Port", '--receive-sec', "$LongrunSeconds",
+  $hostArgs = @('--listen', ('0.0.0.0:' + $Port), '--print-port', '--video', '--fps', '30', '--frames', '0', '--insecure-plaintext')
+  $clientArgs = @('--host', $localIpText, '--port', "$Port", '--insecure-plaintext', '--receive-sec', "$LongrunSeconds",
                   '--stats-interval', "$StatsSeconds", '--timeout-ms', '60000')
   Write-Log ''
   Write-Log ('===== ROUND longrun（本机 host -> .92 client，local-host，' + $LongrunSeconds + 's）=====')
@@ -1035,8 +1035,8 @@ function Invoke-LongrunRemoteHostRound {
   $tag = 'a4cross-longrun-' + $stamp
   Write-Log ''
   Write-Log '===== ROUND longrun（.92 host -> 本机 client，' + $LongrunSeconds + 's）====='
-  $remoteArgs = @('--listen', ('0.0.0.0:' + $Port), '--print-port', '--video', '--fps', '30', '--frames', '0')
-  $localArgs = @('--host', $LanHostIp, '--port', "$Port", '--receive-sec', "$LongrunSeconds",
+  $remoteArgs = @('--listen', ('0.0.0.0:' + $Port), '--print-port', '--video', '--fps', '30', '--frames', '0', '--insecure-plaintext')
+  $localArgs = @('--host', $LanHostIp, '--port', "$Port", '--insecure-plaintext', '--receive-sec', "$LongrunSeconds",
                  '--stats-interval', "$StatsSeconds", '--timeout-ms', '60000')
   $remoteWaitSec = $LongrunSeconds + 180
   Save-CommandPlan -Name 'longrun.command.txt' -Lines @(

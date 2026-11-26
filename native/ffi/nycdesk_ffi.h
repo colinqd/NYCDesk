@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 8
+#define NYCDESK_FFI_VERSION_MINOR 9
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x00010008
+#define NYCDESK_FFI_ABI 0x00010009
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -170,6 +170,21 @@ NYCDESK_FFI_API int32_t nycdesk_connect_ex(NycdeskInstance* instance, const char
 NYCDESK_FFI_API int32_t nycdesk_connect_persistent(NycdeskInstance* instance, const char* host,
                                                    uint16_t port, const char* code,
                                                    uint32_t timeout_ms);
+/* v1.9 会话通道 TLS（P2P 媒体与键鼠加密）。语义同上面两条，只多一个对端身份：
+
+   `peer_spki_pin_sha256_hex` 是**被控端**叶子证书 SPKI 的 SHA-256（64 位 hex），值与
+   被控端启动时打印的 `session_tls=on spki_pin=<hex>`（或 nycdesk_listen_tls 回填的
+   out_spki_pin）相同。pin 不符时握手**在内部**失败：连接建立不起来，不存在
+   "连上了再校验"的中间态。空 pin 直接返回 NYCDESK_ERR_INVALID_ARGUMENT。
+
+   老签名保持明文语义不变（ABI 兼容），桌面壳应迁移到本组入口。 */
+NYCDESK_FFI_API int32_t nycdesk_connect_tls(NycdeskInstance* instance, const char* host, uint16_t port,
+                                            const char* code, const char* peer_spki_pin_sha256_hex,
+                                            uint32_t messages, uint32_t timeout_ms);
+NYCDESK_FFI_API int32_t nycdesk_connect_persistent_tls(NycdeskInstance* instance, const char* host,
+                                                       uint16_t port, const char* code,
+                                                       const char* peer_spki_pin_sha256_hex,
+                                                       uint32_t timeout_ms);
 /* v1.3 主控端运行时输入注入：把一条输入事件投入常驻会话的发送队列，由会话线程
    以裸 JSON session.input 发给被控端（seq 由 native 单调分配）。不阻塞；仅
    nycdesk_connect_persistent 建立的会话可用。队列满时 native 按安全策略丢弃最旧项
@@ -207,6 +222,18 @@ NYCDESK_FFI_API int32_t nycdesk_send_text(NycdeskInstance* instance, const char*
 /* v1 跑 RunHost(echo_only=1)；allow_control != 0 返回 NYCDESK_ERR_UNSUPPORTED。不阻塞。 */
 NYCDESK_FFI_API int32_t nycdesk_listen(NycdeskInstance* instance, const char* bind_addr,
                                        uint16_t port, int32_t allow_control);
+/* v1.9 被控端会话通道 TLS：证书来源 + 本端 pin 回填。
+
+   pfx_path 空 = 进程内生成一次性自签证书（开发/自动化）；非空 = PKCS#12 服务端身份
+   （私钥不进仓库）。required_client_spki_pin_sha256_hex 非空时要求双向认证：客户端必须
+   出示证书，且其 SPKI pin 与之相符（在握手内部校验）。
+   out_spki_pin 写回本端叶子证书的 pin（容量至少 65 字节）。
+   老签名 nycdesk_listen 保持明文语义不变。 */
+NYCDESK_FFI_API int32_t nycdesk_listen_tls(NycdeskInstance* instance, const char* bind_addr,
+                                           uint16_t port, int32_t allow_control,
+                                           const char* pfx_path, const char* pfx_password,
+                                           const char* required_client_spki_pin_sha256_hex,
+                                           char* out_spki_pin, uint32_t out_spki_pin_capacity);
 /* 置取消标志并异步 join；不保证立即中断阻塞中的 dial。 */
 NYCDESK_FFI_API void nycdesk_disconnect(NycdeskInstance* instance);
 /* 1 = 会话线程在跑，0 = 空闲。 */

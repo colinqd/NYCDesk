@@ -38,6 +38,7 @@
 #include "nycdesk/platform/display.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/host_runner.hpp"
+#include "nycdesk/transport/tls_provider.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/net.hpp"
 
@@ -89,6 +90,10 @@ void PrintUsage() {
       "  --advertise <addr>     登记到信令服务的候选地址（默认自动探测 LAN IPv4；显式给 127.0.0.1 即回环自测）\n"
       "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
+      "  --tls-cert-pfx <path> 会话通道的服务端身份（PKCS#12；默认在本进程内生成一次性自签证书）\n"
+      "  --tls-cert-password <pw> PKCS#12 口令（默认空）\n"
+      "  --tls-client-pin <64 hex> 要求客户端出示证书并 pin 住它的 SPKI（双向认证；默认不要客户端证书）\n"
+      "  --insecure-plaintext  会话通道**明文 TCP**（仅开发/回环；启动时打印 session_tls=off 并告警）\n"
       "  --help                 显示本帮助\n");
 }
 
@@ -191,6 +196,8 @@ int main(int argc, char** argv) {
   char signaling_host[64] = {0};
   std::uint16_t signaling_port = 0;
   std::string tls_pin;
+  nycdesk::transport::TlsServerIdentityOptions session_identity_options;
+  bool insecure_plaintext = false;
   char advertise_addr[64] = {0};
   for (int index = 1; index < argc; ++index) {
     const char* flag = argv[index];
@@ -300,6 +307,22 @@ int main(int argc, char** argv) {
       tls_pin = argv[++index];
       continue;
     }
+    if (is("--tls-cert-pfx") && has_value) {
+      session_identity_options.pfx_path = argv[++index];
+      continue;
+    }
+    if (is("--tls-cert-password") && has_value) {
+      session_identity_options.pfx_password = argv[++index];
+      continue;
+    }
+    if (is("--tls-client-pin") && has_value) {
+      session_identity_options.require_client_pin_sha256_hex = argv[++index];
+      continue;
+    }
+    if (is("--insecure-plaintext")) {
+      insecure_plaintext = true;
+      continue;
+    }
     if (is("--advertise") && has_value) {
       std::snprintf(advertise_addr, sizeof(advertise_addr), "%s", argv[++index]);
       continue;
@@ -330,6 +353,30 @@ int main(int argc, char** argv) {
                    "host: 候选地址为回环地址 %s：只有本机自测可连，远端主控会连回自身\n",
                    address_plan.candidate_addr.c_str());
     }
+  }
+
+  // 会话通道的 TLS 身份（默认开）。
+  //
+  // 身份默认是**本进程内一次性自签证书**：开发与自动化只需要"链路加密 + pin 对得上"，
+  // 部署身份由 --tls-cert-pfx 指定（运维签发，私钥不进仓库、也不由本进程生成）。
+  // `session_tls=` banner 由 RunHost 打印在 `port=` **之后**（几个冒烟脚本按"第一行是 port="
+  // 解析端口，banner 插在前面会让它们误报"没有 port= 行"）。
+  std::unique_ptr<nycdesk::transport::TlsServerIdentity> session_identity;
+  if (insecure_plaintext) {
+    if (!session_identity_options.require_client_pin_sha256_hex.empty()) {
+      std::fprintf(stderr, "host: --tls-client-pin 与 --insecure-plaintext 互斥（明文没有身份可验）\n");
+      return 2;
+    }
+  } else {
+    nycdesk::transport::TlsServerIdentity* raw_identity = nullptr;
+    const nycdesk::Status identity_status =
+        nycdesk::transport::CreateTlsServerIdentity(session_identity_options, &raw_identity);
+    if (!nycdesk::IsOk(identity_status) || raw_identity == nullptr) {
+      std::fprintf(stderr, "host: 会话 TLS 身份创建失败（%s）\n", nycdesk::StatusName(identity_status));
+      return 1;
+    }
+    session_identity.reset(raw_identity);
+    config.tls_identity = session_identity.get();
   }
 
   // 注入后端只能从平台层拿：common 没有「通用实现」，也没有 CreateInputBackend。

@@ -189,9 +189,13 @@ if (-not (Test-Path -LiteralPath $bmpPath)) {
     }
 }
 
+# 会话通道默认 TLS，但这一段要验的是「host 被杀掉后同端口重启、client 重连」：
+# 进程内自签身份每个进程都换，重启后 pin 必然变化，把 pin 固定下来就只能把私钥写进仓库（禁止）。
+# 所以这条重连矩阵显式声明明文（--insecure-plaintext），TLS 路径由 smoke-* 与 session_tls 用例覆盖。
 $hostArgs = @('--listen', "127.0.0.1:$Port", '--print-port', '--video',
-              '--fps', '30', '--bitrate', '8000', '--frames', '0', '--stimulus-bmp', $bmpPath)
-$clientArgs = @('--host', '127.0.0.1', '--port', "$Port",
+              '--fps', '30', '--bitrate', '8000', '--frames', '0', '--stimulus-bmp', $bmpPath,
+              '--insecure-plaintext')
+$clientArgs = @('--host', '127.0.0.1', '--port', "$Port", '--insecure-plaintext',
                 '--frames', "$ReconnectFrames", '--timeout-ms', "$ReconnectBudgetMs")
 
 $hostA = $null

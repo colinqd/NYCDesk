@@ -79,9 +79,10 @@ done
   > "$HOST_LOG" 2>&1 &
 HOST_PID=$!
 
-# 等 host 真正开始监听：日志里出现 "port=" 即为就绪信号。
+# 等 host 真正开始监听：日志里出现 "port=" 即为就绪信号（会话 TLS 的 spki_pin 在 stderr，
+# 同一份日志里也有，客户端拿它做 --peer-tls-pin）。
 for _ in $(seq 1 100); do
-  if grep -q '^port=' "$HOST_LOG" 2>/dev/null; then
+  if grep -q '^port=' "$HOST_LOG" 2>/dev/null && grep -q 'spki_pin=' "$HOST_LOG" 2>/dev/null; then
     break
   fi
   if ! kill -0 "$HOST_PID" 2>/dev/null; then
@@ -97,8 +98,15 @@ if ! grep -q '^port=' "$HOST_LOG" 2>/dev/null; then
   exit 1
 fi
 
+HOST_PIN="$(grep -o 'spki_pin=[0-9a-f]*' "$HOST_LOG" | head -1 | cut -d= -f2)"
+if [ -z "$HOST_PIN" ]; then
+  echo "FAIL: host 没有打印会话 TLS pin（spki_pin=）" >&2
+  cat "$HOST_LOG" >&2
+  exit 1
+fi
+
 if ! "$CLIENT_EXE" --host 127.0.0.1 --port "$PORT" \
-     --text-script "$FIXTURE" --timeout-ms 8000 > "$CLIENT_LOG" 2>&1; then
+     --text-script "$FIXTURE" --timeout-ms 8000 --peer-tls-pin "$HOST_PIN" > "$CLIENT_LOG" 2>&1; then
   echo "FAIL: client 退出码非 0" >&2
   cat "$CLIENT_LOG" >&2
   exit 1

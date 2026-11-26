@@ -19,6 +19,7 @@
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/session_tls.hpp"
 
 namespace nycdesk {
 namespace media {
@@ -191,6 +192,9 @@ class InputInjector {
 struct ClientConfig {
   transport::Endpoint endpoint{};
   transport::ChannelConfig channel;
+  // P2P 会话通道的 TLS 策略（默认开启）。取舍见 transport/session_tls.hpp：
+  // 这条通道承载屏幕内容与键鼠，明文只有显式 --insecure-plaintext 才允许。
+  transport::SessionTlsConfig tls;
   std::uint32_t count{1};        // 发多少条并等回声
   std::uint32_t timeout_ms{15000};  // 整轮超时（不是单条）
   bool print_state{false};
