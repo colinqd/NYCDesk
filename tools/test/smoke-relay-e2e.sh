@@ -34,10 +34,39 @@ for exe in "$HOST_EXE" "$CLIENT_EXE" "$PROBE_EXE"; do
   fi
 done
 
+# 会话 TLS 身份是**每次运行一把**的持久 CNG 容器（名字 = NYCDeskSession-<pid>-<serial>-<hex>），
+# 被 TERM/KILL 收掉的 host/client 来不及跑析构，容器就永久留在用户的密钥库里。
+# 这里按「本产品前缀 + pid 已死」收一遍，与 native 侧 ffi_smoke 第 0 段同一口径：
+# 判据只认 pid 不存在（活着一概不碰），名字解析不出 pid 的也不碰。
+sweep_dead_session_containers() {
+  local name pid alive
+  while IFS= read -r name; do
+    name="${name#"${name%%[![:space:]]*}"}"
+    case "$name" in NYCDeskSession-*) ;; *) continue ;; esac
+    pid="${name#NYCDeskSession-}"
+    pid="${pid%%-*}"
+    [[ "$pid" =~ ^[0-9]+$ ]] || continue
+    needle="\"${pid}\""
+    alive=$(tasklist /FI "PID eq $pid" /FO CSV /NH 2>/dev/null | grep -c -- "$needle")
+    [[ "$alive" != "0" ]] && continue
+    if certutil -csp "Microsoft Software Key Storage Provider" -delkey -user "$name" >/dev/null 2>&1; then
+      echo "NOTE: 清掉残留的会话容器 $name（pid=$pid 已不存在）"
+    fi
+  done < <(certutil -csp "Microsoft Software Key Storage Provider" -key -user 2>&1 | grep -E '^  ')
+}
+
 # 工作目录放在仓库 build/ 下：Go（原生 Windows 程序）不认 /tmp 这类 MSYS 路径；
 # build/ 已 gitignore，脚本失败时日志也留在原地便于复查。
 WORK_DIR="$REPO_ROOT/build/relay-e2e-$$"
+# 设备身份密钥目录：**跨运行稳定**，不能放进 $WORK_DIR（那里带 $$，每次跑路径都不同）。
+# 不传 --identity-dir 时 host/client 用默认目录 %LOCALAPPDATA%/NYCDesk/identity，而设备身份是
+# 每用户持久的 CNG 容器（名字 = 该目录路径的 SHA-256 前 16 位），于是**每跑一次 e2e 就在用户的
+# 密钥库里多留一把真身份**。落在这里则第一次建立、之后复用，枚举不再增长。
+IDENTITY_DIR="$REPO_ROOT/build/relay-e2e-identity"
+mkdir -p "$IDENTITY_DIR/host" "$IDENTITY_DIR/client"
 mkdir -p "$WORK_DIR"
+# 上一轮被 Ctrl-C / 断电打断时 trap 可能没跑完，这里先收一遍死 pid 的会话容器。
+sweep_dead_session_containers
 SIG_LOG="$WORK_DIR/signaling.log"
 RELAY_LOG="$WORK_DIR/relay.log"
 RELAY_PROBE_LOG="$WORK_DIR/relay-probe.log"
@@ -51,6 +80,8 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
+  # 放在 kill 之后：此刻本次运行的 host/client 才真的死了，它们的会话容器才判得出"pid 已死"。
+  sweep_dead_session_containers
 }
 trap cleanup EXIT
 
@@ -168,6 +199,7 @@ cat > "$TEXT_FIXTURE" <<'EOF'
 EOF
 
 "$HOST_EXE" --via-signaling "127.0.0.1:$SIG_PORT" --tls-pin "$SIG_PIN" \
+  --identity-dir "$(cygpath -w "$IDENTITY_DIR/host")" \
   --via-relay --relay-wait-ms 20000 \
   --echo-input --echo-only --max-messages 60 > "$A_HOST_LOG" 2>&1 &
 A_HOST_PID=$!
@@ -188,6 +220,7 @@ if [[ -z "$HOST_PIN" ]]; then
 fi
 
 "$CLIENT_EXE" --via-signaling "127.0.0.1:$SIG_PORT" --tls-pin "$SIG_PIN" \
+  --identity-dir "$(cygpath -w "$IDENTITY_DIR/client")" \
   --code "$PAIR_CODE" --via-relay --relay-wait-ms 20000 --peer-tls-pin "$HOST_PIN" \
   --input-selftest --input-echo-wait 6500 --text-script "$(cygpath -w "$TEXT_FIXTURE")" \
   --timeout-ms 20000 > "$A_CLIENT_LOG" 2>&1
@@ -233,6 +266,7 @@ BMP_PATH="$WORK_DIR/stimulus.bmp"
   echo "FAIL: 生成激励图失败" >&2; cat "$WORK_DIR/make-bmp.log" >&2; exit 1; }
 
 "$HOST_EXE" --via-signaling "127.0.0.1:$SIG_PORT" --tls-pin "$SIG_PIN" \
+  --identity-dir "$(cygpath -w "$IDENTITY_DIR/host")" \
   --via-relay --relay-wait-ms 20000 \
   --video --fps 30 --bitrate 8000 --frames 60 --stimulus-bmp "$(cygpath -w "$BMP_PATH")" \
   > "$B_HOST_LOG" 2>&1 &
@@ -247,6 +281,7 @@ if [[ -z "$PAIR_CODE_B" || -z "$HOST_PIN_B" ]]; then
 fi
 
 "$CLIENT_EXE" --via-signaling "127.0.0.1:$SIG_PORT" --tls-pin "$SIG_PIN" \
+  --identity-dir "$(cygpath -w "$IDENTITY_DIR/client")" \
   --code "$PAIR_CODE_B" --via-relay --relay-wait-ms 20000 --peer-tls-pin "$HOST_PIN_B" \
   --frames 3 --timeout-ms 20000 > "$B_CLIENT_LOG" 2>&1
 CLIENT_B_STATUS=$?
@@ -338,6 +373,7 @@ restart_relay() {
 restart_relay "$RELAY_C_LOG"
 
 "$HOST_EXE" --via-signaling "127.0.0.1:$SIG_PORT" --tls-pin "$SIG_PIN" \
+  --identity-dir "$(cygpath -w "$IDENTITY_DIR/host")" \
   --via-relay --relay-wait-ms 20000 --relay-reauth --relay-sessions 2 \
   --echo-input --echo-only --max-messages 80 > "$HOST_C_LOG" 2>&1 &
 HOST_C_PID=$!
@@ -351,6 +387,7 @@ if [[ -z "$PAIR_CODE_C" || -z "$HOST_PIN_C" ]]; then
 fi
 
 "$CLIENT_EXE" --via-signaling "127.0.0.1:$SIG_PORT" --tls-pin "$SIG_PIN" \
+  --identity-dir "$(cygpath -w "$IDENTITY_DIR/client")" \
   --code "$PAIR_CODE_C" --via-relay --relay-wait-ms 20000 --peer-tls-pin "$HOST_PIN_C" \
   --relay-reauth --relay-attempts 3 \
   --input-selftest --input-echo-wait 6500 --timeout-ms 30000 > "$CLIENT_C_LOG" 2>&1 &
@@ -434,6 +471,7 @@ fi
 check "指标：superseded 计数器可读" \
   "$([[ "$(echo "$METRICS_D" | grep -c 'relay_rejected_by_reason_total{reason="superseded"}')" -ge 1 ]] && echo 1 || echo 0)" \
   "$(echo "$METRICS_D" | grep superseded || echo '(缺失)')"
+
 
 echo
 if [[ "$FAILURES" == "0" ]]; then
