@@ -381,6 +381,8 @@ set_target_properties(nycdesk_ffi PROPERTIES OUTPUT_NAME nycdesk_ffi)
 add_executable(ffi_smoke_test tests/ffi_smoke_test.cpp)
 target_include_directories(ffi_smoke_test PRIVATE ${NYCDESK_FFI_DIR})
 target_compile_options(ffi_smoke_test PRIVATE ${NYCDESK_MSVC_FLAGS})
-target_link_libraries(ffi_smoke_test PRIVATE nycdesk_ffi)
+target_link_libraries(ffi_smoke_test PRIVATE nycdesk_ffi ncrypt)
+# ncrypt：第 0 段要枚举并清掉上次被强杀留下的自签身份容器（CNG 持久容器是每用户持久的，
+# 不清理就会在用户的 KSP 里越积越多）。
 add_dependencies(ffi_smoke_test nycdesk_ffi)
 add_test(NAME ffi_smoke COMMAND ffi_smoke_test)
