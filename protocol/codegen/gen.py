@@ -63,6 +63,18 @@ def build_outputs(schema: model.Schema, repo_root: Path) -> dict[Path, str]:
     return {path: files[path] for path in sorted(files, key=lambda item: item.as_posix())}
 
 
+def _lf_bytes(data: bytes) -> bytes:
+    """把 CRLF 归一成 LF，供比较与哈希使用（写出永远是 LF，见 _expected_content）。
+
+    为什么必须归一：检出方可能配了 core.autocrlf=true（Windows 默认），文本文件在
+    工作区里就成了 CRLF，而生成物在库内是 LF。比对原始字节会把「内容完全相同」的
+    CRLF 检出判成 12 个文件漂移；更糟的是 --check 的修法提示会把 CRLF 内容的哈希
+    写进 manifest —— 那才是真漂移，且会让 LF 检出反过来变红。
+    仓库根还有 .gitattributes 从检出侧固定换行，两边都堵上。
+    """
+    return data.replace(b"\r\n", b"\n")
+
+
 def _manifest_text(schema: model.Schema, repo_root: Path, files: dict[Path, str]) -> str:
     payload = {
         "generator_version": schema.meta["generator_version"],
@@ -73,7 +85,7 @@ def _manifest_text(schema: model.Schema, repo_root: Path, files: dict[Path, str]
         "media_header_size": schema.media_size,
         "profile_count": len(schema.profiles),
         "source_hashes": {
-            relative.as_posix(): sha256_bytes((repo_root / relative).read_bytes())
+            relative.as_posix(): sha256_bytes(_lf_bytes((repo_root / relative).read_bytes()))
             for relative in sorted((model.PROTOCOL_REL, model.ERRORS_REL, model.PROFILES_REL), key=lambda p: p.as_posix())
         },
         "files": {path.as_posix(): sha256_bytes(content.encode("utf-8")) for path, content in files.items()},
@@ -94,7 +106,7 @@ def find_drift(root: Path, files: dict[Path, str]) -> list[str]:
         if not target.exists():
             problems.append(f"missing  {path.as_posix()}")
             continue
-        if target.read_bytes() != _expected_content(content):
+        if _lf_bytes(target.read_bytes()) != _expected_content(content):
             problems.append(f"changed  {path.as_posix()}")
     for orphan in _find_orphans(root, files):
         problems.append(f"stale    {orphan}")
