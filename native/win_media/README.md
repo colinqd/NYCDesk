@@ -57,6 +57,32 @@ cl 会把 `-Wall` 当成 `/Wall`（全量告警），谁改一次选项就会把
 | WGC 帧不 Close | 帧池 3 个槽位用满后永久收不到新帧 | 每帧 `IClosable::Close()` |
 | `fopen` 在 `C4996` 下 `/WX` 失败 | 探针编译不过 | 探针改用 `CreateFileW/WriteFile`（不关告警） |
 
+## 编码输入落盘（诊断开关，默认关闭）
+
+画面里「某个色块顶部若干行颜色被压暗」时，第一个必须回答的问题是：暗条在**编码之前**就有，
+还是编码/解码之后才出现？没有编码前的像素，这个问题只能靠猜。`encoder_mf.cpp` 提供一个
+只由环境变量开启的落盘口子（**默认关闭，产品路径不读它**）：
+
+```bash
+NYCDESK_DUMP_ENCODE_DIR='D:\tmp\enc' NYCDESK_DUMP_ENCODE_FRAMES=2 \
+  build/win_media/nycdesk_host.exe --video --capture gdi --fps 2 --stimulus-bmp stim.bmp
+```
+
+- `NYCDESK_DUMP_ENCODE_DIR`：落盘目录（不存在会创建）；
+- `NYCDESK_DUMP_ENCODE_FRAMES`：落盘前 n 次 `Encode`（默认 1，`0` = 关闭）。
+
+每次落两份，因为「编码前已经是暗色」与「BGRA→NV12 把颜色弄暗了」是两个不同的结论：
+
+| 文件 | 内容 |
+|---|---|
+| `encode-NNNN-WxH.bgra` | 编码器入参，按 stride 展开成紧凑行（无行尾填充） |
+| `encode-NNNN-WxH.nv12` | **MFT 真正收到的那份** NV12（Y 平面 + 交织 UV） |
+| `encode-dump.log` | 每帧 `frame/size/stride/pts_us` 与两份文件的写入结果 |
+
+为什么用 env 而不是接口：`media/interfaces.hpp` 是冻结契约，为一次性诊断扩容会把调试口子
+固化进产品；env 只对显式设置它的进程生效。落盘本身用 `CreateFileW/WriteFile`，不用
+`fopen`（见上表 `C4996`）。
+
 ## 与冻结契约的两个缺口（已登记，未静默绕过）
 
 1. `CaptureRequest` **没有窗口句柄** → `CaptureLevel::WgcWindow` 无法通过公共接口指定目标窗口。
