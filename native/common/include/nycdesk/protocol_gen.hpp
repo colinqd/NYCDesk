@@ -509,7 +509,7 @@ enum class MsgID : std::uint16_t {
   SignalingConnect = 103,
   // CANDIDATE：双向交换候选（打洞阶段）
   SignalingCandidate = 104,
-  // RELAY：打洞失败时下发中继授权（TURN 外置，P2 起启用）
+  // RELAY：中继授权。客户端申请时只发 session_id，服务器填满其余字段后推给会话内两端（TURN 外置，P2 起启用）
   SignalingRelay = 105,
   // PING：心跳（3s 间隔，连续 3 次缺失判超时，由 Sweep 清理）
   SignalingPing = 106,
@@ -687,7 +687,7 @@ inline constexpr std::string_view MessageDirection(MsgID id) noexcept {
     case MsgID::SignalingCandidate:
       return "both";
     case MsgID::SignalingRelay:
-      return "server_to_client";
+      return "both";
     case MsgID::SignalingPing:
       return "both";
     case MsgID::SignalingError:
@@ -952,6 +952,7 @@ struct SignalingConnect {
   std::string session_id{};  // required
   std::string device_id{};
   std::string remote_addr{};
+  std::vector<std::uint8_t> pub_key{};
   static constexpr MsgID kMessageId = MsgID::SignalingConnect;
 };
 
@@ -966,12 +967,12 @@ struct SignalingCandidate {
   static constexpr MsgID kMessageId = MsgID::SignalingCandidate;
 };
 
-// SignalingRelay 对应 signaling.relay（id=105，server_to_client）。
+// SignalingRelay 对应 signaling.relay（id=105，both）。
 struct SignalingRelay {
   std::string session_id{};  // required
-  std::string addr{};  // required
-  std::uint16_t port{};  // required
-  std::string token{};  // required
+  std::string addr{};
+  std::uint16_t port{};
+  std::string token{};
   std::uint64_t expires_at_ms{};
   static constexpr MsgID kMessageId = MsgID::SignalingRelay;
 };

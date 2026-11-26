@@ -1725,6 +1725,16 @@ inline Status DecodeSignalingConnectEx(std::string_view text, SignalingConnect* 
     }
     value.remote_addr.assign(text3);
   }
+  const json::Value* node4 = root.Find("pub_key");
+  if (node4 != nullptr && !node4->IsNull()) {
+    std::string_view text4;
+    if (!node4->AsString(&text4)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    if (!json::Base64Decode(text4, &value.pub_key)) {
+      return Status::InvalidArgument;  // bytes 不是规范 base64
+    }
+  }
   *out = std::move(value);
   return Status::Ok;
 }
@@ -1743,6 +1753,9 @@ inline std::string EncodeSignalingConnect(const SignalingConnect& value) {
   }
   if (!value.remote_addr.empty()) {
     root.Set("remote_addr", json::Value::MakeString(value.remote_addr));
+  }
+  if (!value.pub_key.empty()) {
+    root.Set("pub_key", json::Value::MakeString(json::Base64Encode(MakeSpan(value.pub_key.data(), value.pub_key.size()))));
   }
   return json::Write(root);
 }
@@ -1838,7 +1851,7 @@ inline std::string EncodeSignalingCandidate(const SignalingCandidate& value) {
   return json::Write(root);
 }
 
-// SignalingRelay：signaling.relay（id=105，server_to_client）。
+// SignalingRelay：signaling.relay（id=105，both）。
 inline Status DecodeSignalingRelayEx(std::string_view text, SignalingRelay* out) {
   if (out == nullptr) {
     return Status::InvalidArgument;  // out 为空
@@ -1864,35 +1877,26 @@ inline Status DecodeSignalingRelayEx(std::string_view text, SignalingRelay* out)
     return Status::InvalidArgument;  // 必填字段 session_id 不得为空
   }
   const json::Value* node2 = root.Find("addr");
-  if (node2 == nullptr) {
-    return Status::InvalidArgument;  // 必填键 addr 缺失
-  }
-  std::string_view text2;
-  if (!node2->AsString(&text2)) {
-    return Status::InvalidArgument;  // string 类型不符
-  }
-  value.addr.assign(text2);
-  if (value.addr.empty()) {
-    return Status::InvalidArgument;  // 必填字段 addr 不得为空
+  if (node2 != nullptr && !node2->IsNull()) {
+    std::string_view text2;
+    if (!node2->AsString(&text2)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    value.addr.assign(text2);
   }
   const json::Value* node3 = root.Find("port");
-  if (node3 == nullptr) {
-    return Status::InvalidArgument;  // 必填键 port 缺失
-  }
-  if (!node3->AsU16(&value.port)) {
-    return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+  if (node3 != nullptr && !node3->IsNull()) {
+    if (!node3->AsU16(&value.port)) {
+      return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+    }
   }
   const json::Value* node4 = root.Find("token");
-  if (node4 == nullptr) {
-    return Status::InvalidArgument;  // 必填键 token 缺失
-  }
-  std::string_view text3;
-  if (!node4->AsString(&text3)) {
-    return Status::InvalidArgument;  // string 类型不符
-  }
-  value.token.assign(text3);
-  if (value.token.empty()) {
-    return Status::InvalidArgument;  // 必填字段 token 不得为空
+  if (node4 != nullptr && !node4->IsNull()) {
+    std::string_view text3;
+    if (!node4->AsString(&text3)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    value.token.assign(text3);
   }
   const json::Value* node5 = root.Find("expires_at_ms");
   if (node5 != nullptr && !node5->IsNull()) {
@@ -1913,9 +1917,13 @@ inline bool DecodeSignalingRelay(std::string_view text, SignalingRelay* out) {
 inline std::string EncodeSignalingRelay(const SignalingRelay& value) {
   json::Value root = json::Value::MakeObject();
   root.Set("session_id", json::Value::MakeString(value.session_id));
-  root.Set("addr", json::Value::MakeString(value.addr));
+  if (!value.addr.empty()) {
+    root.Set("addr", json::Value::MakeString(value.addr));
+  }
   root.Set("port", json::Value::MakeU64(static_cast<std::uint64_t>(value.port)));
-  root.Set("token", json::Value::MakeString(value.token));
+  if (!value.token.empty()) {
+    root.Set("token", json::Value::MakeString(value.token));
+  }
   root.Set("expires_at_ms", json::Value::MakeU64(static_cast<std::uint64_t>(value.expires_at_ms)));
   return json::Write(root);
 }

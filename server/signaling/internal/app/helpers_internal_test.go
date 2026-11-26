@@ -165,6 +165,18 @@ func TestWireRepliesAreReplyMessages(t *testing.T) {
 	}
 }
 
+// relay 是唯一没有独立 reply 的请求：它是 both 方向的同 id 消息，授权本身是推送。
+// 这条断言把「不另立 relay_reply」钉在协议元数据上，免得以后有人顺手补一个死消息。
+func TestRelayDirectionIsBoth(t *testing.T) {
+	meta, ok := protocol.LookupMessage(protocol.MsgSignalingRelay)
+	if !ok {
+		t.Fatalf("relay(105) 不在协议元数据表里")
+	}
+	if meta.Direction != "both" {
+		t.Fatalf("relay 的 direction 必须是 both（客户端申请 + 服务器推送），实际 %q", meta.Direction)
+	}
+}
+
 // failingConn 是一个「写永远失败」的 Conn：用来覆盖「写失败必须留痕」的分支（QA F3）。
 // 不需要真 socket，所以放在白盒测试里；需要真握手的用例在 app_test / e2e 里。
 type failingConn struct {

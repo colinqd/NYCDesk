@@ -4,8 +4,8 @@ package app_test
 //
 // 覆盖任务卡的 5 条必测在传输层的行为：
 //   1) 候选转推到达对端，且不回给发送方；
-//   2) relay(105) 分支可达；
-//   3) 请求方公钥不符被拒（AUTH_FAILED）；
+//   2) relay(105) 分支可达（schema_rev 8 起方向是 both：入站申请 → 服务器填满后推送）；
+//   3) 请求方公钥不符被拒（AUTH_FAILED）；不带公钥的老客户端放行；
 //   4) Run 关闭时等待在飞连接，无残留 goroutine；
 //   5) --log-level / --hook-addr 不是装饰。
 
@@ -27,11 +27,9 @@ import (
 	"nycdesk/signaling/test/harness"
 )
 
-// connectWithPubKey 与 server.go 的线上解码视图对齐：多一个可选 pub_key。
-type connectWithPubKey struct {
-	protocol.SignalingConnect
-	PubKey []byte `json:"pub_key,omitempty"`
-}
+// connectWithPubKey 曾经是 server.go 线上解码视图的测试副本；schema_rev 8 把 pub_key
+// 收编进 [signaling.connect] 以后，那条入站路径与生成结构体完全一致，副本随之删除。
+// 现在带公钥的请求就是 protocol.SignalingConnect{PubKey: ...}。
 
 func TestCandidateForwardReachesPeerWithoutEcho(t *testing.T) {
 	addr, _ := harness.StartServer(t, nil)
@@ -69,6 +67,10 @@ func TestCandidateForwardReachesPeerWithoutEcho(t *testing.T) {
 	}
 }
 
+// schema_rev 8：relay 方向 both。入站请求只带 session_id（生成结构体的零值之外无必填字段），
+// 出站授权由服务器把 addr/port/token/expires_at_ms 填满后推给会话内两端。
+// 断言「四个字段都非空」就是「方向声明真的落地」的证据：字段仍 required 时这条请求会被
+// Validate() 拒掉，服务端只能再写一套手工校验。
 func TestRelayBranchIsReachable(t *testing.T) {
 	addr, _ := harness.StartServer(t, nil)
 	host := harness.Dial(t, addr)
@@ -81,7 +83,7 @@ func TestRelayBranchIsReachable(t *testing.T) {
 	viewer.Send(protocol.MsgSignalingConnect, protocol.SignalingConnect{SessionID: "sess-relay", DeviceID: "dev-host"})
 	harness.Decode[protocol.SignalingConnectReply](t, viewer.Recv())
 
-	viewer.Send(protocol.MsgSignalingRelay, map[string]string{"session_id": "sess-relay"})
+	viewer.Send(protocol.MsgSignalingRelay, protocol.SignalingRelay{SessionID: "sess-relay"})
 	relayEnvelope := viewer.Recv()
 	if relayEnvelope.ID != protocol.MsgSignalingRelay {
 		t.Fatalf("relay 请求应回 %d，实际 %d", protocol.MsgSignalingRelay, relayEnvelope.ID)
@@ -90,8 +92,28 @@ func TestRelayBranchIsReachable(t *testing.T) {
 	if grant.Token == "" || grant.Addr == "" || grant.SessionID != "sess-relay" {
 		t.Fatalf("授权不完整：%+v", grant)
 	}
+	if grant.ExpiresAtMs == 0 {
+		t.Fatalf("授权缺 expires_at_ms：%+v", grant)
+	}
+	// port 目前是占位 0（relayPlaceholderPort，P2 才接真实 TURN），所以只能断言「键在」：
+	// 出站授权必须在 wire 上带 port，不能因为客户端申请里没填就整键消失。
+	var rawBody map[string]json.RawMessage
+	if err := json.Unmarshal(relayEnvelope.Body, &rawBody); err != nil {
+		t.Fatalf("relay 授权不是 JSON 对象：%v", err)
+	}
+	for _, key := range []string{"addr", "port", "token", "expires_at_ms"} {
+		if _, present := rawBody[key]; !present {
+			t.Fatalf("relay 授权缺字段 %q：%s", key, relayEnvelope.Body)
+		}
+	}
 	if peer := host.Recv(); peer.ID != protocol.MsgSignalingRelay {
 		t.Fatalf("对端也应收到 relay 授权，实际 id=%d", peer.ID)
+	}
+
+	// 缺 session_id 的申请必须走生成物的 Validate()，不是服务端手写分支。
+	viewer.Send(protocol.MsgSignalingRelay, protocol.SignalingRelay{})
+	if body := harness.Decode[protocol.SignalingError](t, viewer.Recv()); body.Code != string(protocol.ErrorInternal) {
+		t.Fatalf("空 session_id 的 relay 应被拒，实际 %q", body.Code)
 	}
 }
 
@@ -109,9 +131,8 @@ func TestConnectPubKeyMismatchIsRejected(t *testing.T) {
 	harness.Decode[protocol.SignalingRegisterReply](t, viewer.Recv())
 
 	// 不符 → AUTH_FAILED。
-	viewer.Send(protocol.MsgSignalingConnect, connectWithPubKey{
-		SignalingConnect: protocol.SignalingConnect{SessionID: "sess-bad", DeviceID: "dev-host"},
-		PubKey:           []byte{0x99},
+	viewer.Send(protocol.MsgSignalingConnect, protocol.SignalingConnect{
+		SessionID: "sess-bad", DeviceID: "dev-host", PubKey: []byte{0x99},
 	})
 	errBody := harness.Decode[protocol.SignalingError](t, viewer.Recv())
 	if errBody.Code != string(protocol.ErrorAuthFailed) {
@@ -119,9 +140,8 @@ func TestConnectPubKeyMismatchIsRejected(t *testing.T) {
 	}
 
 	// 一致 → connect_reply。
-	viewer.Send(protocol.MsgSignalingConnect, connectWithPubKey{
-		SignalingConnect: protocol.SignalingConnect{SessionID: "sess-ok", DeviceID: "dev-host"},
-		PubKey:           pubKey,
+	viewer.Send(protocol.MsgSignalingConnect, protocol.SignalingConnect{
+		SessionID: "sess-ok", DeviceID: "dev-host", PubKey: pubKey,
 	})
 	if reply := viewer.Recv(); reply.ID != protocol.MsgSignalingConnectReply {
 		t.Fatalf("公钥一致应成功，实际 id=%d", reply.ID)
@@ -129,12 +149,38 @@ func TestConnectPubKeyMismatchIsRejected(t *testing.T) {
 
 	// 未注册连接声明公钥 → AUTH_FAILED（不静默接受）。
 	anon := harness.Dial(t, addr)
-	anon.Send(protocol.MsgSignalingConnect, connectWithPubKey{
-		SignalingConnect: protocol.SignalingConnect{SessionID: "sess-anon", DeviceID: "dev-host"},
-		PubKey:           []byte{0x01},
+	anon.Send(protocol.MsgSignalingConnect, protocol.SignalingConnect{
+		SessionID: "sess-anon", DeviceID: "dev-host", PubKey: []byte{0x01},
 	})
 	if body := harness.Decode[protocol.SignalingError](t, anon.Recv()); body.Code != string(protocol.ErrorAuthFailed) {
 		t.Fatalf("未注册请求方带公钥应 AUTH_FAILED，实际 %q", body.Code)
+	}
+}
+
+// schema_rev 8：不带 pub_key 的老主控端必须原样能连 —— 服务端不做 TOFU 绑定，
+// 既不拒绝也不伪造身份。这条用例刻意发**原始 JSON**（一个字都不认识 pub_key 的报文），
+// 而不是构造生成结构体的零值：前者才是老客户端的真实线格式。
+func TestConnectWithoutPubKeyKeepsLegacyPath(t *testing.T) {
+	addr, _ := harness.StartServer(t, nil)
+	host := harness.Dial(t, addr)
+	legacy := harness.Dial(t, addr)
+
+	host.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("dev-host"))
+	harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
+
+	legacy.SendRaw(`{"id":103,"body":{"session_id":"sess-legacy","device_id":"dev-host"}}`)
+	envelope := legacy.Recv()
+	if envelope.ID != protocol.MsgSignalingConnectReply {
+		t.Fatalf("老客户端应收到 connect_reply(%d)，实际 id=%d（%s）",
+			protocol.MsgSignalingConnectReply, envelope.ID, envelope.Body)
+	}
+	// 键集合必须严格等于 schema：回包里不会因为来了 pub_key 就多出字段。
+	harness.AssertWireKeys(t, envelope, &protocol.SignalingConnectReply{})
+
+	// 回包后会话确实建立了：中继申请能解析到这个 session。
+	legacy.Send(protocol.MsgSignalingRelay, protocol.SignalingRelay{SessionID: "sess-legacy"})
+	if grant := legacy.Recv(); grant.ID != protocol.MsgSignalingRelay {
+		t.Fatalf("老客户端建立的会话应可申请中继，实际 id=%d", grant.ID)
 	}
 }
 

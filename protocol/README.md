@@ -40,7 +40,7 @@ protocol/
 | signaling | `lookup` | 102 | client→server | 凭 6 位配对码查设备（一次性，10 分钟过期） |
 | signaling | `connect` | 103 | both | 建会话（分配 session_id） |
 | signaling | `candidate` | 104 | both | 双向候选交换 |
-| signaling | `relay` | 105 | server→client | 中继授权（TURN 外置，P2 启用） |
+| signaling | `relay` | 105 | both | 中继授权：申请只带 `session_id`，服务器填满 addr/port/token 后推给两端（TURN 外置，P2 启用） |
 | signaling | `ping` | 106 | both | 心跳（3s × 3 缺失判超时） |
 | signaling | `error` | 107 | server→client | 信令错误（含 RATE_LIMITED 的 retry_after_ms） |
 | signaling | `register_reply` | 108 | server→client | 注册应答：设备 id + 一次性配对码 |
@@ -120,7 +120,7 @@ python tools/ci/runall.py
 | 缺口 | 现状 | 兜底位置 |
 |---|---|---|
 | `signaling.lookup_reply.device` 的结构体级 `required = true` | **文档属性，没有任何门禁约束**：schema 里已标（`protocol.toml` 该字段上方有 `generator TODO` 注释），但 `model.required_fields` 只覆盖 `string / bytes / list / enum`（结构体字段不参与生成校验），`tools/ci/contract_check.py` 也只是把 `required` 读进模型、**不做任何断言**（见该文件 `FieldSpec` 的注释） | `server/signaling/test/e2e/e2e_test.go` 的 `TestSignalingMainPath`：断言 `lookup_reply` 一定带 `device` 键，并用 `harness.AssertWireKeys` 校验 `device` 的键集合严格等于 `DeviceInfo` 的字段表 |
-| `relay` 没有 `relay_reply` | 有意为之，**不是缺口**：RELAY 是 server→client 的授权推送（不是请求），不存在请求-应答语义；字段已完整定义在 `[signaling.relay]` | —（若要新增 reply，等于为一个没有生产者的消息造死条目） |
+| `relay` 没有 `relay_reply` | 有意为之，**不是缺口**：relay 方向是 `both`，同一条消息承担「客户端申请（只带 `session_id`）」与「服务器授权推送（填满 addr/port/token/expires_at_ms）」两个动作；授权是推送而非与请求一一对应的回包，因此不另立 reply | —（若要新增 reply，等于为一个没有生产者的消息造死条目） |
 
 **纪律**：上表第一行是「元数据先行」的临时状态——生成器补上结构体非空校验后必须删掉这行说明，
 并让 `gen.py --check` 重新变成唯一判据；在那之前，删掉 e2e 兜底就等于这条约束无人执行。
