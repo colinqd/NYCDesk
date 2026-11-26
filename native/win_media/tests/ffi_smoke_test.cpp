@@ -11,8 +11,12 @@
 
 #include "nycdesk_ffi.h"
 
+#include <windows.h>
+
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -27,6 +31,160 @@ void Check(bool ok, const char* what, int line) {
 }
 
 #define CHECK(cond) Check((cond), #cond, __LINE__)
+
+// ---------------------------------------------------------------------------
+// v1.10 命门用的 host 拉起器。
+//
+// 为什么这条用例必须自己起 host、而不是拿假 DLL 或桩网关：
+//   NYCDESK_ERR_TLS_PIN_MISMATCH(-11) 是**跨进程**现象 —— 它产生在被控端真证书的
+//   SPKI 与客户端 pin 对不上的那一刻。桩住任何一头，被测的就不再是这条链路，
+//   断言会变成"我桩的东西等于我桩的值"。
+//
+// 为什么用管道而不是重定向到文件：host 的 stdout 重定向到文件后是块缓冲，
+//   脚本里能读到 port= 是因为它对这条路径显式 flush 过；用管道 + PeekNamedPipe
+//   不依赖任何 flush 约定，读不到就是读不到，不会把缓冲问题伪装成"host 起不来"。
+// ---------------------------------------------------------------------------
+
+struct HostProc {
+  PROCESS_INFORMATION proc{};
+  HANDLE pipe_read{nullptr};
+  std::string output;
+  std::uint16_t port{0};
+  std::string pin;
+};
+
+// 与测试可执行同目录：ctest 的工作目录就是构建目录，host 与 DLL 都在那里。
+std::string SiblingExePath(const char* name) {
+  char self[MAX_PATH] = {0};
+  const DWORD n = ::GetModuleFileNameA(nullptr, self, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) {
+    return {};
+  }
+  std::string path(self, n);
+  const std::size_t slash = path.find_last_of("\\/");
+  if (slash == std::string::npos) {
+    return {};
+  }
+  return path.substr(0, slash + 1) + name;
+}
+
+void DrainHost(HostProc* host) {
+  if (host->pipe_read == nullptr) {
+    return;
+  }
+  for (;;) {
+    DWORD available = 0;
+    if (!::PeekNamedPipe(host->pipe_read, nullptr, 0, nullptr, &available, nullptr) ||
+        available == 0) {
+      return;
+    }
+    char buffer[4096];
+    DWORD got = 0;
+    const DWORD want = available < sizeof(buffer) ? available : static_cast<DWORD>(sizeof(buffer));
+    if (!::ReadFile(host->pipe_read, buffer, want, &got, nullptr) || got == 0) {
+      return;
+    }
+    host->output.append(buffer, got);
+  }
+}
+
+std::string HostField(const std::string& text, const char* key) {
+  const std::string needle = std::string(key) + "=";
+  std::size_t at = text.find(needle);
+  if (at == std::string::npos) {
+    return {};
+  }
+  at += needle.size();
+  std::size_t end = at;
+  while (end < text.size() && text[end] != '\n' && text[end] != '\r' && text[end] != ' ') {
+    ++end;
+  }
+  return text.substr(at, end - at);
+}
+
+// started=false 且 env_missing=true → 环境不具备（没构建 host），调用方按 SKIP 处理。
+// started=false 且 env_missing=false → **真失败**：host 是我们自己的二进制，
+// 它起来了却打印不出 port/spki_pin，说明监听或日志坏了，不许退化成 SKIP。
+bool StartHost(const std::string& exe, const char* code, HostProc* host, bool* env_missing) {
+  *env_missing = false;
+  if (::GetFileAttributesA(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    *env_missing = true;
+    return false;
+  }
+  SECURITY_ATTRIBUTES inherit{};
+  inherit.nLength = sizeof(inherit);
+  inherit.bInheritHandle = TRUE;
+  HANDLE read_end = nullptr;
+  HANDLE write_end = nullptr;
+  if (!::CreatePipe(&read_end, &write_end, &inherit, 0)) {
+    return false;
+  }
+  ::SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0);
+
+  STARTUPINFOA startup{};
+  startup.cb = sizeof(startup);
+  startup.dwFlags = STARTF_USESTDHANDLES;
+  startup.hStdOutput = write_end;
+  startup.hStdError = write_end;
+
+  std::string command = "\"" + exe + "\" --listen 127.0.0.1:0 --print-port --require-code " + code +
+                        " --echo-input";
+  std::vector<char> mutable_command(command.begin(), command.end());
+  mutable_command.push_back('\0');
+  const BOOL ok = ::CreateProcessA(nullptr, mutable_command.data(), nullptr, nullptr, TRUE,
+                                   CREATE_NO_WINDOW, nullptr, nullptr, &startup, &host->proc);
+  ::CloseHandle(write_end);
+  if (!ok) {
+    ::CloseHandle(read_end);
+    return false;
+  }
+  host->pipe_read = read_end;
+
+  const ULONGLONG deadline = ::GetTickCount64() + 20000;
+  while (::GetTickCount64() < deadline) {
+    DrainHost(host);
+    host->port = static_cast<std::uint16_t>(std::atoi(HostField(host->output, "port").c_str()));
+    host->pin = HostField(host->output, "spki_pin");
+    if (host->port != 0 && !host->pin.empty()) {
+      return true;
+    }
+    ::Sleep(20);
+  }
+  return false;
+}
+
+void StopHost(HostProc* host) {
+  if (host->proc.hProcess != nullptr) {
+    ::TerminateProcess(host->proc.hProcess, 0);
+    ::WaitForSingleObject(host->proc.hProcess, 5000);
+    ::CloseHandle(host->proc.hProcess);
+    ::CloseHandle(host->proc.hThread);
+    host->proc = PROCESS_INFORMATION{};
+  }
+  if (host->pipe_read != nullptr) {
+    DrainHost(host);
+    ::CloseHandle(host->pipe_read);
+    host->pipe_read = nullptr;
+  }
+}
+
+// 轮询 last_error_code，与 Dart 侧 _awaitEarlyError 读的是同一个函数。
+std::int32_t PollLastError(NycdeskInstance* instance, std::uint32_t budget_ms) {
+  const ULONGLONG deadline = ::GetTickCount64() + budget_ms;
+  while (::GetTickCount64() < deadline) {
+    const std::int32_t code = nycdesk_last_error_code(instance);
+    if (code != 0) {
+      return code;
+    }
+    ::Sleep(20);
+  }
+  return nycdesk_last_error_code(instance);
+}
+
+// 64 位 hex 的错 pin：与被控端一次性自签证书的 SPKI 必然对不上，且格式合法
+// （空 pin 会被 NYCDESK_ERR_INVALID_ARGUMENT 拦掉，那样测的就不是 pin 比对）。
+const char* const kWrongPin =
+    "00000000000000000000000000000000000000000000000000000000000000ff";
 
 struct Recorder {
   int frame_ready{0};
@@ -83,7 +241,7 @@ int main() {
   // 与"连接失败"分开）。major 仍是 1，老调用方按 major 判兼容，次版本用来做能力探测。
   CHECK(NYCDESK_FFI_ABI == 0x0001000A);
   const char* version = nycdesk_version();
-  CHECK(version != nullptr && std::strncmp(version, "1.10.", 5) == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.10.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 2) 实例 + 回调 + 纹理。
@@ -196,6 +354,83 @@ int main() {
     (void)nycdesk_connect_ex(churn, "127.0.0.1", 1, nullptr, 1, 100);
     nycdesk_disconnect(churn);
     nycdesk_destroy(churn);
+  }
+
+  // 10) v1.10 命门：错 pin 必须返回 NYCDESK_ERR_TLS_PIN_MISMATCH(-11)。
+  //
+  // 这条用例存在的唯一理由就是区分 -11 与「任何失败」。把断言写成「非零」会让
+  // 「pin 不符」和「超时 / IO 错误」重新混成同一个结果 —— 那正是 NYCD-34 踩过的坑：
+  // 错 pin 被退避重连洗成 SRP_TIMEOUT，用户最终只看到「连接超时」，排查方向整个跑偏。
+  {
+    const std::string host_exe = SiblingExePath("nycdesk_host.exe");
+    HostProc host;
+    bool env_missing = false;
+    bool ready = false;
+    if (host_exe.empty()) {
+      env_missing = true;
+    } else {
+      ready = StartHost(host_exe, "123456", &host, &env_missing);
+    }
+
+    if (env_missing) {
+      // 环境不具备（本机只构建了 DLL、没构建 host）：跳过，并说清跳过的原因是环境，
+      // 不是断言失败。
+      std::printf("SKIP: ffi_pin_mismatch（同目录没有 nycdesk_host.exe：本机未构建 host）\n");
+    } else {
+      CHECK(ready);  // host 是我们自己的二进制：它起不来就是真失败，不是跳过
+      if (ready) {
+        NycdeskInstance* wrong_inst = nycdesk_create();
+        CHECK(wrong_inst != nullptr);
+        if (wrong_inst != nullptr) {
+          const int32_t rc = nycdesk_connect_tls(wrong_inst, "127.0.0.1", host.port, "123456",
+                                                 kWrongPin, 1, 5000);
+          const std::int32_t code = PollLastError(wrong_inst, 5000);
+          const char* message = nycdesk_last_error(wrong_inst);
+          std::printf("wrong_pin rc=%d last_error_code=%d message=%s\n", rc, code,
+                      message != nullptr ? message : "(null)");
+          CHECK(code == NYCDESK_ERR_TLS_PIN_MISMATCH);
+          CHECK(message != nullptr && std::strstr(message, "TLS_PIN_MISMATCH") != nullptr);
+          nycdesk_disconnect(wrong_inst);
+          nycdesk_destroy(wrong_inst);
+        }
+        StopHost(&host);
+      }
+
+      // 正对照：pin 对得上时必须真的建起会话，且被控端日志确认走的是 TLS 1.3。
+      // 没有这一半，上面那条「错 pin 返回 -11」也可能是「pin 机制根本不生效」。
+      HostProc good;
+      bool good_missing = false;
+      const bool good_ready = StartHost(host_exe, "123456", &good, &good_missing);
+      CHECK(good_ready);
+      if (good_ready) {
+        NycdeskInstance* ok_inst = nycdesk_create();
+        CHECK(ok_inst != nullptr);
+        if (ok_inst != nullptr) {
+          const int32_t rc = nycdesk_connect_tls(ok_inst, "127.0.0.1", good.port, "123456",
+                                                 good.pin.c_str(), 1, 8000);
+          const ULONGLONG deadline = ::GetTickCount64() + 8000;
+          while (::GetTickCount64() < deadline) {
+            DrainHost(&good);
+            if (good.output.find("srp_ok") != std::string::npos) {
+              break;
+            }
+            if (nycdesk_last_error_code(ok_inst) != 0) {
+              break;
+            }
+            ::Sleep(20);
+          }
+          DrainHost(&good);
+          const std::int32_t code = nycdesk_last_error_code(ok_inst);
+          std::printf("right_pin rc=%d last_error_code=%d\n", rc, code);
+          CHECK(code == 0);
+          CHECK(good.output.find("session_tls=1.3") != std::string::npos);
+          CHECK(good.output.find("srp_ok") != std::string::npos);
+          nycdesk_disconnect(ok_inst);
+          nycdesk_destroy(ok_inst);
+        }
+        StopHost(&good);
+      }
+    }
   }
 
   if (g_failures == 0) {
