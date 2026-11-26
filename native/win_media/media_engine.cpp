@@ -365,6 +365,10 @@ class SwitchableCapture final : public CaptureBackend {
         return &wgc_window_;
       case CaptureLevel::GdiDesktop:
         return &gdi_;
+      case CaptureLevel::X11Shm:
+        // Linux 专有档位。Windows 上没有任何后端对应它 —— 返回 nullptr（调用方据
+        // InvalidArgument 如实拒绝），而不是退回 gdi_ 假装这一级可用。
+        break;
     }
     return nullptr;
   }

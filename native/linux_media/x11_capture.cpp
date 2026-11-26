@@ -135,10 +135,15 @@ X11CaptureBackend::X11CaptureBackend(bool allow_shm) : impl_(new Impl()) { impl_
 X11CaptureBackend::~X11CaptureBackend() { Shutdown(); }
 
 CaptureLevel X11CaptureBackend::level() const {
-  // CaptureLevel 目前是 Windows 形状（WGC/DXGI/GDI），没有 Linux 项。X11 直读在职责上
-  // 对应「直接读屏幕、不含光标、不做 GPU 合成」这一档，也就是 GdiDesktop 那一格；
-  // 加一个 X11Shm 枚举要动 native/common（三端共享），属 W3.8 的接口决定，不在本线程里自己加。
-  return CaptureLevel::GdiDesktop;
+  // X11 直读/共享内存读屏在能力语义上就是「一块屏、不含光标、不做 GPU 合成」这一档，
+  // 对应 CaptureLevel::X11Shm（W3.4 为 Linux 新增的档位）。
+  //
+  // 为什么不再报 GdiDesktop：GdiDesktop 在 Windows 上是「WGC/DXGI 都失败之后」的兜底，
+  // 出现它本身就是降级信号。Linux 借用它会让指标把每台 Linux 机器都判成降级，
+  // 并把人引向一条本平台并不存在的回退链（W3.3 报告 Needs 第 1 条）。
+  // 名称仍是 x11_shm 而不是 x11：SHM 是这条路径的默认实现（StartShm 成功即用），
+  // 取不到时退到 XGetImage 只影响性能，不改变「读的是哪一块屏」这个事实。
+  return CaptureLevel::X11Shm;
 }
 
 bool X11CaptureBackend::cursor_baked() const {

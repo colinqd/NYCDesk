@@ -1,13 +1,14 @@
-# native/linux_media —— Linux 平台媒体层（transport 级与 X11 捕获级可编可测，编码/注入仍待落地）
+# native/linux_media —— Linux 平台媒体层（transport / X11 捕获 / 软件 H.264 编码 + 媒体引擎可编可测，注入仍待落地）
 
-本目录**不是一个整体状态**。socket/transport 级和 X11 屏表/抓帧级在本仓库都有测试套件，
-并且在 Linux 容器里持续跑（契约来源见 `docs/contracts.md` 与 `native/common/src/transport/net.hpp`）；
-VA-API 编码与 XTest 注入仍然是骨架。
+本目录**不是一个整体状态**。socket/transport 级、X11 屏表/抓帧级、软件 H.264 编码与
+`MediaEngine` 装配在本仓库都有测试套件，并且在 Linux 容器里持续跑（契约来源见 `docs/contracts.md`
+与 `native/common/src/transport/net.hpp`）；VA-API **编码本体**与 XTest 注入仍未落地
+（VA-API 的能力探测是真的，见下）。
 
 | 级 | 内容 | 外部依赖 | 状态 |
 |---|---|---|---|
 | **transport** | `socket_linux.cpp`（POSIX socket 表）、common 的 `net_socket.cpp`、`keymap_evdev.cpp`（evdev 键映射） | 只有 libc/pthread | **可编可测**：`socket_linux` 5 例、`keymap_evdev` 10 例，Linux 容器内全绿 |
-| **capture** | `platform_caps_linux.cpp`（能力探测骨架）、`capture_toolchain_linux.cpp`（依赖闸门）、`display_enum.cpp`（RandR 屏表）、`x11_capture.cpp`（XShm / XGetImage 抓帧） | libX11 + libXext + libXrandr + libXtst + libva | **屏表与抓帧可编可测**：`x11_display` 5 例、`x11_capture` 6 例，Xvfb 下断真实像素；VA-API / XTest 仍属 W3.8 |
+| **capture** | `platform_caps_linux.cpp`（X11 + VA-API 真探测）、`capture_toolchain_linux.cpp`（依赖闸门）、`display_enum.cpp`（RandR 屏表）、`x11_capture.cpp`（XShm / XGetImage 抓帧）、`encoder_openh264.cpp`（软件 H.264）、`media_engine_linux.cpp`（`CreateMediaEngine` 唯一导出） | libX11 + libXext + libXrandr + libXtst + libva(-drm) + **libopenh264** | **屏表、抓帧、编码、引擎装配可编可测**：`x11_display` 5 / `x11_capture` 6 / `h264_encoder` 5 / `media_engine` 5 / `platform_caps` 3 例，Xvfb 下断到「解码回来的像素」；XTest 注入仍属 W3.8 |
 
 两级之间只差外部依赖，所以 CMake 也按依赖切开，而不是按「整个目录能不能编」一刀切。
 
@@ -35,12 +36,16 @@ DISPLAY=:99 NYCDESK_REQUIRE_X11=1 ctest --test-dir build/linux_media --output-on
 - `NYCDESK_LINUX_MEDIA=OFF`（默认）：`native/` 顶层构建是 MinGW 口径，平台层从不进那条构建；
   在 Windows 机上打开只会在 `if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")` 处 FATAL。
   保持 OFF 才不会改变「一条命令建 common」的现状（W3.1 验收：MinGW ctest 全绿）。
-- `NYCDESK_LINUX_CAPTURE=OFF`（默认）：capture 级要求 `libva-dev` 等开发包。
+- `NYCDESK_LINUX_CAPTURE=OFF`（默认）：capture 级要求 `libva-dev`、`libopenh264-dev` 等开发包。
   默认关掉，「这台机器没装 libva」就不会打断只想验证 transport 的构建；要用就在容器或装了
   依赖的机器上显式打开（CI 的容器 job 就是这么做的）。
 
-打开 `NYCDESK_LINUX_CAPTURE=ON` 时，缺 `libxext-dev`/`libxtst-dev`/`libxrandr-dev`/`libva-dev`
-中任何一个是**配置期 FATAL**，不退化成「编个骨架但永远 NotSupported」。
+打开 `NYCDESK_LINUX_CAPTURE=ON` 时，缺 `libxext-dev`/`libxtst-dev`/`libxrandr-dev`/`libva-dev`/
+`libva-drm`/`libopenh264-dev` 中任何一个是**配置期 FATAL**，不退化成「编个骨架但永远 NotSupported」。
+
+OpenH264 装在私有前缀（没有 root 装系统包）时，用 `-DNYCDESK_OPENH264_ROOT=<解包后的 /usr>`
+代替 pkg-config；`container/run-ci.sh` 认同名环境变量，并会替你补 `LD_LIBRARY_PATH`
+（少了这一步的表现是「编译链接全绿、运行期 `WelsCreateSVCEncoder` 失败」）。
 `capture_toolchain` 套件把依赖这件事变成运行期可断言的数值（XlibSpecificationRelease、
 libva 版本、libXext/libXtst 符号是否链上）。
 
@@ -93,7 +98,26 @@ docker run --rm -v "$PWD":/src -e NYCDESK_LINUX_CAPTURE=OFF nycdesk-linux-media
   - 混合 DPI / 实际多显示器（DP-MST、旋转屏）下的 RandR monitor 几何与真实面板尺寸；
   - 捕获帧率与拷贝开销（XShm 在真 GPU 上的收益、8MB/帧的内存带宽占用）；
   - 光标是否存在、以及后续 XFixes 合成光标的正确性。
-- **不能证明的还有**：VA-API 编码、XTest 注入 —— 仍是 W3.8，`Probe*` 固定返回 `NotSupported`。
+- **Xvfb 下已证明（W3.4，`h264_encoder` + `media_engine`）**：
+  - 引擎抓到的帧，喂进软件 H.264 编码器后输出的 Annex-B 码流，能被一个**独立的解码实现**
+    解回 1280×800，逐象限 Y 与参考图一致、整帧 `psnr_y_db≈71`（门槛 35，与 Windows 口径一致）；
+  - 关键帧确实自带 SPS/PPS（扫描码流得出，不是猜的），`RequestKeyframe()` 之后下一包必是 IDR；
+  - `MediaStats.level` 报 `x11_shm`（不是 `GdiDesktop`），`frames_captured/frames_encoded/bitrate_kbps`
+    都是实测计数；
+  - 全黑画面被 common 的 `BlackFrameDetector` 判黑、按 common 的 `LadderPolicy` 阈值给出
+    「无更低级别可退」，且不会偷偷改级别。
+- **不能证明的还有**：VA-API **编码**（本机与容器都没有 `/dev/dri`，编码本体尚未实现，
+  `ProbeVaapiEncoder()` 是**真探测**：开渲染节点 + `vaInitialize` + 查 `VAEntrypointEncSlice`，
+  失败原因写进 `ProbeDetail()`）、XTest 注入（W3.8）。
+
+### 软件编码器为什么是 OpenH264
+
+x264 是 GPL，动态链接也改变不了「分发即传染」，而本仓库没有许可证声明；OpenH264 是 BSD，
+且本来就是为实时视频会议写的（无 B 帧、低延迟、CAVLC baseline）。输入只吃 I420（实测它的
+编码端不接受 NV12，`wrong iColorFormat 26`），所以 BGRA→NV12 走 common 的 `BgraToNv12`，
+本层只做 UV 去交错。码控必须开 `bEnableFrameSkip`（关掉它库会打
+`bitrate can't be controlled ... without enabling skip frame` 并按固定 QP 出流），
+代价是被跳掉的帧不出包 —— 所以**对账口径是「出包序号」而不是「喂入帧数」**。
 
 ## 层归属与允许/禁止
 
@@ -102,7 +126,7 @@ platform 层。**只允许出现 OS API 调用**：X11 捕获、VAAPI 编码、X
 
 | 允许 | 禁止 |
 |---|---|
-| `#include <X11/Xlib.h>` / `<X11/extensions/XShm.h>` / `<X11/extensions/XTest.h>` / `<va/va.h>`（只在 .cpp 里，且经 `x11_internal.hpp`） | 引用 `native/win_media/` 或 `apps/android/`（平台互引） |
+| `#include <X11/Xlib.h>` / `<X11/extensions/XShm.h>` / `<X11/extensions/XTest.h>` / `<va/va.h>` / `<wels/codec_api.h>`（只在 .cpp 里，X 头经 `x11_internal.hpp`） | 引用 `native/win_media/` 或 `apps/android/`（平台互引） |
 | 实现 `nycdesk::media::MediaEngine` / `CaptureBackend` / `InputBackend`（每平台唯一实现） | 引用 `black_frame.hpp` / `capture_ladder.hpp` / `session_state.hpp` / `frame_assembler.hpp` / `display_map.hpp` |
 | 调用 `nycdesk::protocol::*` 常量与 `MediaHeader` 打包函数 | 手写消息结构体 / 错误码常量 / JSON 编解码 |
 | 提供 `DisplayInfo` 原始数据（RandR 输出） | 归一化坐标到物理像素的数学（在 `common/display_map.cpp`） |
@@ -115,19 +139,29 @@ native/linux_media/
   CMakeLists.txt            # 两级：transport 无条件构建；capture 由 NYCDESK_LINUX_CAPTURE 控制
   socket_linux.cpp          # ✅ POSIX socket 表（transport 级）
   keymap_evdev.cpp          # ✅ 扫描码 → evdev（transport 级）
-  platform_caps_linux.cpp   # ⏳ 能力探测骨架（W3.8 接上编码/注入后按实情返回）
+  platform_caps_linux.cpp   # ✅ X11 抓屏与 VA-API 编码入口点的真探测（XTest 仍 NotSupported）
   capture_toolchain_*.cpp   # ✅ 依赖闸门（capture 级）
   x11_internal.hpp          # ✅ X 头的唯一入口 + 宏污染隔离
   display_enum.cpp          # ✅ RandR 屏表（Monitor → CRTC → 单屏三级退化）
-  x11_capture.cpp           # ✅ XShm / XGetImage 抓帧（单屏指定区域）
-  vaapi_encoder.cpp         # ⏳ VAAPI H.264/H.265 编码
-  xtest_backend.cpp         # ⏳ InputBackend 实现（XTest）
-  media_engine_linux.cpp    # ⏳ CreateMediaEngine() 唯一导出
+  x11_capture.cpp           # ✅ XShm / XGetImage 抓帧（单屏指定区域），level 报 X11Shm
+  encoder_openh264.cpp      # ✅ 软件 H.264（OpenH264）+ CreateVideoEncoder
+  media_engine_linux.cpp    # ✅ CreateMediaEngine() 唯一导出：捕获 + 编码 + 码控 + 黑帧判据
+  test 侧：
+  tests/h264_encoder_test.cpp   # ✅ 编码器契约 + 解码往返画质
+  tests/media_engine_test.cpp   # ✅ 档位、WGC 请求拒绝、抓帧→编码→解码 PSNR、黑帧计数、VAAPI 探测
+  vaapi_encoder.cpp         # ⏳ VAAPI 编码本体（探测已就绪；无 GPU 无法验证，故意不写假实现）
+  xtest_backend.cpp         # ⏳ InputBackend 实现（XTest，W3.8）
 ```
 
 ## 剩余阻塞
 
 - 真实捕获的结论仍要一台带 X11 交互会话与 `/dev/dri` 渲染节点的 Linux 机器（Xvfb 只证明枚举与读回）。
 - Wayland 会话、pre-login 抓屏在 v1 明确后置；X11 是唯一 P0/P1 目标路径。
-- `CaptureLevel` 目前只有 Windows 档位（WGC/DXGI/GDI），Linux 抓帧暂报 `GdiDesktop`
-  （职责相同的「直接读屏」那一格）；加 `X11Shm` 档要动 `native/common`，留给 W3.8 的接口决定。
+- `CaptureLevel` 已加 `X11Shm`（W3.4 唯一一处被允许的 `native/common` 改动）：Linux 的引擎与
+  `x11_capture.cpp` 都报这一档，不再借用 `GdiDesktop`。`CaptureLadder` 的 Windows 四档语义一字未改
+  （`kLastLevel` 仍是 `GdiDesktop`），所以 Linux 的引擎**不实例化** `CaptureLadder`：
+  它在只有一档的平台上会尝试「切到 DxgiDuplication」这种不存在的目标，事件日志里会出现从未发生的切换。
+  引擎改为调用 common 的 `BlackFrameDetector` 判黑 + `LadderPolicy.black_frames_to_fallback` 判「无级可退」。
+- VA-API 编码本体：探测已能回答「这台机器有没有 H.264 编码入口点」，但**没有**实现编码；
+  在有 `/dev/dri` 的机器上跑 `CreateVideoEncoder` 仍只会得到软件编码器（`QueryCaps().hardware` 恒 false，
+  不谎报）。实现它需要一个能真跑 GPU 编码的环境来验证 —— 否则就是把未验证的比特打包当真能力交付。

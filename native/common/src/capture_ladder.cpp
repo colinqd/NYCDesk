@@ -5,6 +5,8 @@
 namespace nycdesk {
 namespace {
 
+// 回退阶梯里「最后一级」的判据只覆盖 Windows 那四档：X11Shm 不属于这条链
+// （Linux 平台层自己决定用不用 SHM，见 CaptureLevel 的注释），所以这里不跟着改。
 constexpr std::int32_t kLastLevel = static_cast<std::int32_t>(CaptureLevel::GdiDesktop);
 
 std::uint8_t SaturatingIncrement(std::uint8_t value) noexcept {
@@ -23,6 +25,8 @@ const char* CaptureLevelName(CaptureLevel level) noexcept {
       return "wgc_window";
     case CaptureLevel::GdiDesktop:
       return "gdi_desktop";
+    case CaptureLevel::X11Shm:
+      return "x11_shm";
   }
   return "unknown";
 }
