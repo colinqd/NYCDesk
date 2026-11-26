@@ -94,6 +94,16 @@ class CaptureBackend {
   virtual void Release(FrameBuffer* frame) = 0;
   virtual std::vector<DisplayInfo> EnumerateDisplays() const = 0;
   virtual void Shutdown() = 0;
+
+  // 本后端会不会把**光标**画进帧（schema_rev 7 的 session.start.cursor_baked）。
+  //
+  // 为什么必须在接口上回答，而不是让上层按 level 猜：能画光标的是「WGC 且
+  // IsCursorCaptureEnabled 设置成功」，同是 WGC 的老系统（拿不到 session2）照样画不进去。
+  // 猜错的代价在锁定态最大：主控端藏了本地光标、画面里又没有光标 —— 用户一个光标都看不见。
+  //
+  // 默认 false = 「不确定/不画」：上层据此**不隐藏**本地光标。宁可多一个本地光标，
+  // 也不能让用户失去唯一的视觉反馈。
+  virtual bool cursor_baked() const { return false; }
 };
 
 class InputBackend {

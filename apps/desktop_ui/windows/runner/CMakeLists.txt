@@ -7,6 +7,7 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
+  "cursor_clip_bridge.cpp"
   "flutter_window.cpp"
   "native_texture_bridge.cpp"
   "main.cpp"

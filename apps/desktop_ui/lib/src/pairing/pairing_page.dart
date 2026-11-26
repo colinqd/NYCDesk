@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../native/cursor_clip.dart';
 import '../session/session_shell_page.dart';
 import 'pairing_controller.dart';
 import 'pairing_error_text.dart';
@@ -18,6 +19,7 @@ class PairingPage extends StatefulWidget {
     this.autoHost,
     this.autoPort,
     this.autoCode,
+    this.cursorClip = const MethodChannelCursorClip(),
   });
 
   final PairingGateway gateway;
@@ -27,6 +29,9 @@ class PairingPage extends StatefulWidget {
   final String? autoHost;
   final String? autoPort;
   final String? autoCode;
+
+  /// 鼠标锁定的原生夹取通道；测试注入假实现（真实通道需要 Windows runner）。
+  final CursorClip cursorClip;
 
   @override
   State<PairingPage> createState() => _PairingPageState();
@@ -80,6 +85,8 @@ class _PairingPageState extends State<PairingPage> {
             onDisconnect: _controller.disconnect,
             onInput: _controller.sendInput,
             onText: _controller.sendText,
+            cursorClip: widget.cursorClip,
+            relativePointer: widget.gateway.relativePointer,
           );
         }
         return _buildForm(context);

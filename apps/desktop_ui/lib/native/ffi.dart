@@ -17,7 +17,7 @@ import 'package:ffi/ffi.dart';
 /// ABI 主版本；Dart 侧只比较 major。
 const int kNycdeskFfiVersionMajor = 1;
 // v1.4：FRAME_READY 携带真实帧宽高 + FRAME_FAILED + nycdesk_frame_status；只比较 major。
-const int kNycdeskFfiAbi = 0x00010004;
+const int kNycdeskFfiAbi = 0x00010005;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -115,7 +115,46 @@ final class NycdeskFrameStatus extends Struct {
 
   @Uint32()
   external int textureHeight;
+
+  /// v1.6（schema_rev 7）：被控端采集是否把光标画进了帧。老 DLL 不会写这一项，
+  /// 读到的是 0 —— 与「没画/未知」同一个语义，桌面壳据此不隐藏本地光标（失败安全）。
+  @Int32()
+  external int cursorBaked;
 }
+
+/// v1.7 注入统计快照（Q1）。全部是**累计计数**，调用方自己算增量。
+final class NycdeskInputStats extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Uint64()
+  external int applied;
+
+  @Uint64()
+  external int droppedStale;
+
+  @Uint64()
+  external int rejected;
+
+  @Uint64()
+  external int deliveryErrors;
+
+  @Uint64()
+  external int textApplied;
+
+  @Uint64()
+  external int textRejected;
+
+  @Uint64()
+  external int releaseAllCount;
+
+  /// v1.8（Q2）：输入往返延迟（毫秒）。0 = 还没测到样本（不是「零延迟」）。
+  @Uint32()
+  external int rttMs;
+}
+
+typedef _InputStatsNative = Int32 Function(Pointer<Void>, Pointer<NycdeskInputStats>);
+typedef _InputStatsDart = int Function(Pointer<Void>, Pointer<NycdeskInputStats>);
 
 typedef _FrameStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskFrameStatus>);
 typedef _FrameStatusDart = int Function(Pointer<Void>, Pointer<NycdeskFrameStatus>);
@@ -219,6 +258,7 @@ class FrameStatusSnapshot {
     required this.frameHeight,
     required this.textureWidth,
     required this.textureHeight,
+    this.cursorBaked = 0,
   });
 
   /// 0 = 无失败；其余见 nycdeskFrameReason*。
@@ -231,6 +271,54 @@ class FrameStatusSnapshot {
   /// 当前共享纹理尺寸（texture_create/resize 的入参）。
   final int textureWidth;
   final int textureHeight;
+
+  /// 被控端采集是否把光标画进了帧（1=画了）。锁定态靠它决定藏不藏本地光标：
+  /// 藏了而画面里又没有光标，用户一个光标都看不见。
+  final int cursorBaked;
+
+  bool get remoteCursorBaked => cursorBaked != 0;
+}
+
+/// 注入统计（Q1）：被控端 `session.input_stats` 的快照。
+///
+/// 为什么是快照而不是事件流：被控端本来就按 1s/20 条节流推送，状态条 1s 读一次足够；
+/// 事件回调那条路只能带一个指针（异步派发后已失效），把数字搬出来反而更绕。
+class InputStatsSnapshot {
+  const InputStatsSnapshot({
+    this.applied = 0,
+    this.droppedStale = 0,
+    this.rejected = 0,
+    this.deliveryErrors = 0,
+    this.textApplied = 0,
+    this.textRejected = 0,
+    this.releaseAllCount = 0,
+    this.rttMs = 0,
+  });
+
+  final int applied;
+  final int droppedStale;
+
+  /// 被策略层/平台**拒收**的条数（非法扫描码等）。
+  final int rejected;
+
+  /// 收下了但**注入没成功**的条数（UIPI 拦截、桌面切换）。
+  ///
+  /// 与 [rejected] 分开：前者是「没答理」，这里是「答理了但系统不让」。
+  /// 用户看到的都是「点了没反应」，只有这两个数能告诉他到底卡在哪一段。
+  final int deliveryErrors;
+
+  final int textApplied;
+  final int textRejected;
+  final int releaseAllCount;
+
+  /// 输入往返延迟（毫秒），0 = 还没测到样本。
+  ///
+  /// 这是**一次真实往返**：主控端记下每条输入的发送时刻，被控端每 16 条回一条
+  /// `input_ack{seq}`，回来时用本端时钟做差。不是「帧间隔」也不是「心跳」。
+  final int rttMs;
+
+  /// 需要提示用户关注的条数（UIPI 那类「被系统拦住」）。
+  int get blocked => rejected + deliveryErrors;
 }
 
 /// 一层 Dart 类，方法名与 C 函数一一对应（去掉 `nycdesk_` 前缀）。
@@ -283,6 +371,10 @@ class NycdeskFfi {
   late final _Int32InstanceInt32Dart _inputEnable;
   late final _VoidInstanceDart _inputReleaseAll;
   late final _Int32InstanceDart _inputCapturing;
+  // v1.7 新增；缺失时降级为 unsupported（老 DLL 没有注入统计快照）。
+  _InputStatsDart? _inputStats;
+  // v1.5 新增；缺失时降级为 unsupported（老 DLL 没有锁定态的位移直送）。
+  _Int32InstanceInt32Dart? _inputForwardRelative;
 
   void _bind() {
     _abiVersion = _library.lookupFunction<_Int32VoidNative, _Int32VoidDart>(
@@ -391,6 +483,19 @@ class NycdeskFfi {
     _inputCapturing = _library
         .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
             'nycdesk_input_capturing');
+    try {
+      _inputForwardRelative = _library
+          .lookupFunction<_Int32InstanceInt32Native, _Int32InstanceInt32Dart>(
+              'nycdesk_input_forward_relative');
+    } on Object {
+      _inputForwardRelative = null;
+    }
+    try {
+      _inputStats = _library
+          .lookupFunction<_InputStatsNative, _InputStatsDart>('nycdesk_input_stats');
+    } on Object {
+      _inputStats = null;
+    }
   }
 
   /// DLL 的 ABI 版本；major 不匹配时必须拒绝使用。
@@ -535,6 +640,7 @@ class NycdeskFfi {
         frameHeight: out.ref.frameHeight,
         textureWidth: out.ref.textureWidth,
         textureHeight: out.ref.textureHeight,
+        cursorBaked: out.ref.cursorBaked,
       );
     });
   }
@@ -578,6 +684,37 @@ class NycdeskFfi {
       _inputEnable(instance, enable ? 1 : 0);
   void inputReleaseAll(Pointer<Void> instance) => _inputReleaseAll(instance);
   int inputCapturing(Pointer<Void> instance) => _inputCapturing(instance);
+
+  /// v1.7 注入统计快照；老 DLL 没有这条导出 → null（调用方按「暂无数据」处理）。
+  InputStatsSnapshot? inputStats(Pointer<Void> instance) {
+    final _InputStatsDart? bind = _inputStats;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskInputStats> out = arena<NycdeskInputStats>();
+      out.ref.structSize = sizeOf<NycdeskInputStats>();
+      if (bind(instance, out) != nycdeskOk) {
+        return null;
+      }
+      return InputStatsSnapshot(
+        applied: out.ref.applied,
+        droppedStale: out.ref.droppedStale,
+        rejected: out.ref.rejected,
+        deliveryErrors: out.ref.deliveryErrors,
+        textApplied: out.ref.textApplied,
+        textRejected: out.ref.textRejected,
+        releaseAllCount: out.ref.releaseAllCount,
+        rttMs: out.ref.rttMs,
+      );
+    });
+  }
+
+  /// v1.5 锁定态：Raw Input 的鼠标位移直送会话（键盘在 native 侧丢弃）。
+  /// 老 DLL 没有这条导出 → `nycdeskErrUnsupported`，调用方据此禁用锁定。
+  int inputForwardRelative(Pointer<Void> instance, bool enable) =>
+      _inputForwardRelative?.call(instance, enable ? 1 : 0) ??
+      nycdeskErrUnsupported;
 
   /// 把 payload 按 UTF-8 解码（只在同步回调里调用）。
   static String decodePayload(Pointer<Uint8> payload, int length) {

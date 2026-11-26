@@ -93,6 +93,54 @@ Stage A **只占位不实现**：本机无 MSVC/Windows SDK、无服务调试环
 平台层负责把它同步成真实按下状态，并且**只能抬起自己按下的修饰键**（用户手按着 Ctrl 时，
 远端一个无修饰键的事件不能把本地 Ctrl 强制抬起）。实现见 `native/win_media/input_win.cpp`，
 真机验证见 `reports/stage-c-gcad0-local.md` §6.7。
+### 4.1 长按重复由主控端补发（R-05）
+
+被控端收到的每一条按键都是 `SendInput` 注入的**一次** KEYDOWN，注入路径里没有键盘驱动的
+重复定时器（`WinInput::Key` 每次调用只发一条 `INPUT`）。所以「按住方向键连滚」不能指望被控端
+自己重复，必须由主控端按固定节奏补发按下事件。
+
+节奏用两个常量（`apps/desktop_ui/lib/src/session/key_repeat.dart`）：
+
+| 常量 | 值 | 含义 |
+|---|---|---|
+| `kKeyRepeatInitialDelay` | 500 ms | 按下后多久开始连发（与 Windows 默认重复延迟一致） |
+| `kKeyRepeatInterval` | 33 ms | 连发间隔（约 30 次/秒，等于 Windows 最快重复率） |
+
+两条口径：
+
+1. **系统报的重复不转发**。Flutter 把系统自动重复报成 `KeyRepeatEvent`，它和本地补发叠加会
+   让远端看到两套节奏，所以 `KeyRepeatEvent` 一律丢弃，只认本地补发的定时器。
+2. **修饰键不补发**。按住 Ctrl 不需要连发，只有普通键排重复。
+
+> 待验证项（不阻塞实现）：Windows 是否会对 `SendInput` 注入的 KEYDOWN 生成重复消息。
+> 若会，远端会同时看到「本机补发 + 系统重复」两套节奏，届时把 `kKeyRepeatInterval` 调大
+> 或改为不补发即可——这正是把节奏做成本地常量、而不是依赖系统行为的原因。
+
+### 4.2 光标夹取（M4 鼠标锁定）的坐标口径与生命周期
+
+锁定态是两条腿，缺一条都不成立：只发相对位移不夹取，光标会跑到别的窗口上、点击落在别人身上
+（远程接管场景下这是安全问题，不是手感问题）；只夹取不发相对位移，光标被夹在窗口里却仍按
+绝对坐标映射，远端指针会跟着本地指针一起被窗口边界截断。
+
+| 项 | 口径 | 为什么 |
+|---|---|---|
+| 矩形坐标系 | **客户端物理像素**（窗口内容区左上角为原点），右/下开区间 | Dart 只知道视频区在窗口内的位置：Flutter 不暴露窗口在屏幕上的原点，pubspec 里也没有 `window_manager` 这类依赖。屏幕矩形必须由持有 HWND 的 runner 换算 |
+| 谁算矩形 | Dart（视频区内容矩形 × devicePixelRatio），runner 只做一次 `ClientToScreen` | 「锁哪一块」是 UI 策略（§3 层级归属）；让 native 去猜窗口（枚举本进程窗口 / 取前台窗口）在远程接管场景下就是安全缺口 |
+| 夹取实现 | `windows/runner/CursorClipBridge`（`nycdesk/cursor_clip` 通道，Win32 `ClipCursor`） | ClipCursor 只有一份实现；runner 天然知道窗口移动/失焦/销毁，清除路径不必跨进程补 |
+| 相对位移来源 | Raw Input 的 `llLastX/llLastY`（`WM_INPUT`）→ FFI `nycdesk_input_forward_relative` 直送 `session.input` | 夹取只约束光标位置，不改变 Raw Input 的增量；直送不经过 Dart（`NycdeskInputEvent` 指针只在回调期间有效） |
+| 失败语义 | 夹取被系统拒绝（切桌面/UAC/无前台窗口）→ 返回 false，UI **不进入**锁定态 | 「显示已锁定、光标却能跑出窗口」比不锁更危险 |
+| 必须清除的路径 | Esc、解锁按钮、组件 dispose、会话结束、应用失焦（生命周期回调）、前台看门狗（500ms）、窗口失焦 `WM_ACTIVATE`、窗口销毁、进程退出 | Win32 不会在失焦/切桌面时自动解除夹取；漏一次用户就看见「鼠标被关在矩形里」 |
+| 藏不藏本地光标 | **只当被控端真的把光标画进了帧才藏**（`session.start.cursor_baked` → `CaptureBackend::cursor_baked()` → `NycdeskFrameStatus.cursor_baked`，schema_rev 7） | 画面里没有光标时把本地的藏掉，用户一个光标都看不见——这是 `M4` 的安全前提，不是体验问题。WGC 设了 `IsCursorCaptureEnabled` 才是 true；DXGI/GDI 恒 false；老对端不发 = false = 不藏（失败安全） |
+
+另外三条实现约定：
+
+1. **锁定期间 raw sink 的键盘事件一律丢弃**（native 侧丢）。键盘走 Flutter 的
+   `KeyboardForwarder`（修饰键跟踪、失焦补 up、R-05 长按补发），两条通道都发就是双份按键。
+2. **锁定期间不发绝对位移**。绝对坐标在到达夹取边界后就停了，而 Raw Input 仍报真实增量，
+   两条通道并存会让远端看到「一边被拽回、一边往前跑」的抖动。按键与滚轮仍走 Flutter 指针路径
+   （它们没有坐标语义，远端在自己的光标位置点击正是期望行为）。
+3. **窗口移动/缩放/换 DPI 后重新夹取**。夹取矩形是绝对屏幕坐标，窗口一动旧矩形就落在错误位置；
+   runner 记的是**客户端矩形**，所以它自己就能在 `WM_MOVE/WM_SIZE/WM_DPICHANGED` 上重算。
 
 ## 5. 契约 v2 候选（P0 不加，先登记）
 
@@ -120,7 +168,7 @@ Stage C 真机实现暴露了两个缺口。两者都**不阻塞 P0**（有可�
 | 1 | **required 结构体字段**必须真实存在 | `contract_check.py::check_required_struct_fields` | 1 个（`signaling.lookup_reply.device`） | 生成物校验路径 ≥1 端引用 **且** `tests/contract/fixtures/<msg>.json` 含该 wire 名 | 生成物三端都不引用，或 fixture 缺该键 | `required_missing.json` |
 | 2 | **绝对重复 token**（防「加代码稀释分母」） | `dupcheck.py`（`[dup] abs_cap`） | 5649 / 390926（ratio 1.45%） | `abs_cap = max(5700, round(0.015 × 当次总 token))`，当前 5864 | `dup_tokens > abs_cap` | `dup_block_a/b.cpp`、`dup_cap_proportional_*` |
 | 3 | **日志泄漏**（敏感标识符不得进日志） | `secret_leak_check.py`（`[secret]`） | 298 文件 / 0 泄漏 | 0 泄漏 | 同一日志语句出现 `pairing/proof/psk/password/token/secret/pin` 标识符 | `secret_in_log.cpp` |
-| 4 | **schema_rev 上限** | `contract_check.py::check_schema_rev_cap`（`[contract].schema_rev_max`） | `schema_rev = 6` | `schema_rev_max = 6` | `schema_rev > 6`（或 `--schema-rev` 传入超限值） | `--schema-rev 7` 直接判红 |
+| 4 | **schema_rev 上限** | `contract_check.py::check_schema_rev_cap`（`[contract].schema_rev_max`） | `schema_rev = 7` | `schema_rev_max = 7` | `schema_rev > 7`（或 `--schema-rev` 传入超限值） | `--schema-rev 8` 直接判红 |
 | 5 | **v2 字段防偷跑** | `contract_check.py::check_v2_guard`（`V2_FIELD_MIN_SCHEMA_REV`） | 仅 `scancode_extended_bit`（rev≥2 已冻结） | 登记字段的最低 rev | 字段出现但 `schema_rev` 低于登记值 | `v2_field_early.hpp` |
 
 ### 6.1 required 的语义边界（为什么只断言「≥1 端 + fixture」）

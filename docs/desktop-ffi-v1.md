@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 4`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010004` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 8`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010008` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,7 +30,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.4 = `"1.4.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.8 = `"1.8.0"`），
    只用于显示，不参与比较。
 
 ---
@@ -182,6 +182,10 @@ int32_t nycdesk_send_input(NycdeskInstance*, int32_t kind, uint16_t x_norm,
   **绝不丢弃 toggle up**，否则被控端会卡键），函数仍返回 OK。极端情况下整队列只剩 up
   （其 down 早已发出），native 会丢弃最旧 up 并在队列排空后补发一条 `ReleaseAll` 复位。
   与 §3.5 的本地输入采集方向相反，勿混用。
+- `nycdesk_send_text`（v1.4）是主控端**文本**注入：把一段已上屏的 UTF-8 走 `session.text`
+  发给被控端，native 侧用 `KEYEVENTF_UNICODE` 逐 UTF-16 码元注入（扫描码打不出中文）。
+  与 `send_input` 的 seq **各自独立编号**；队列满返回 `NYCDESK_ERR_BUSY` 且**不丢文本**
+  （文本没有配对语义，丢一次就是永久缺字）；非法 UTF-8 返回 `NYCDESK_ERR_INVALID_ARGUMENT`。
 - `nycdesk_connect_ex` 是显式形式；`messages` 为既有 runner 的消息轮次（0 → 默认 1），
   `timeout_ms` 为 0 → 默认 15000。**它运行的是既有 `RunClient` 一轮会话**
   （拨号 → 可选 SRP 配对 → 消息回声闭环），不是新写的会话逻辑。
@@ -244,6 +248,56 @@ int32_t nycdesk_input_capturing(NycdeskInstance*);               // [v1 追加] 
 - `input_enable(0)` → `Stop()`（幂等）；`release_all` → `ReleaseAll()`（幂等）。
 - 回调线程：Raw Input 采集线程（**非 UI 线程**），见 §6。
 - `destroy` 会先 `Stop()` 再释放，未 `release_all` 的按键也会被抬起。
+
+#### 3.5.1 注入统计快照（v1.7 起，v1.8 追加 `rtt_ms`）
+
+```c
+int32_t nycdesk_input_stats(NycdeskInstance*, NycdeskInputStats* out);
+```
+
+- `NycdeskInputStats` 是**累计计数**快照（applied / dropped_stale / rejected / delivery_errors /
+  text_applied / text_rejected / release_all_count），数据来自被控端 `session.input_stats`
+  （schema_rev 5 起，host 按 1s 或 20 条节流推送，rejected 类立即推）。
+- 为什么是轮询快照而不是事件回调：这条消息本身就是节流推送，状态条 1s 读一次足够；
+  而回调只能带一个指针（异步派发后已失效），搬数字反而更绕更险。
+- 无会话 / 尚未收到统计 → 全零 + `NYCDESK_OK`（「还没数据」不是错误）。
+  老 DLL 没有这条导出 → Dart 侧 `LookupError` 降级，状态条按「暂无数据」显示。
+- `rejected` 与 `delivery_errors` 必须分开显示：前者是「拒收」（非法扫描码等），
+  后者是「收下了但注入没成功」（UIPI 拦截、桌面切换）。用户看到的都是「点了没反应」，
+  只有这两个数能说清卡在哪一段。
+
+- **v1.8（Q2）：`rtt_ms`** —— 输入往返延迟（毫秒，`uint32_t`，0 = 还没测到样本）。
+  数据来源是被控端的 `session.input_ack{seq, host_recv_us}`：host 每收到 16 条输入回一条 ack
+  （1:16 采样，避免在 120Hz 拖拽下把上行带宽和 host 主循环都吃满），主控端在发出输入时记下
+  `seq → 本地时刻`，收到 ack 取差值。所以这是**整条链路**（主控端发送 → 网络 → host 收包）
+  的单程延迟近似，不是 RPC 往返。
+  为什么用 `uint32_t` 而不是放进那几个 `uint64_t` 计数里：它不是累计量，是瞬时量，
+  语义与上面的计数不同；放进计数会让调用方误以为能算增量。
+  **`rtt_ms` 只写调用方 `struct_size` 覆盖到的字段**：老调用方传旧 size 时这一项不会被写，
+  不会越过它自己分配的缓冲区。读之前必须判 `struct_size >= offsetof(rtt_ms) + sizeof(uint32_t)`；
+  读不到或值为 0，状态条显示 `—`（不是「0 ms」）——「还没样本」和「快到 0」是两件事。
+  `session.stats.rtt_ms` 这条 schema 字段目前**没有被使用**：没有任何代码构造 `protocol::Stats`，
+  延迟一律走 `session.input_ack`。留着它是因为它对端到端统计有意义，等真要用再接线。
+
+#### 3.5.2 锁定态相对位移直送（v1.5）
+
+```c
+int32_t nycdesk_input_forward_relative(NycdeskInstance*, int32_t enable);
+```
+
+- `enable=1`：启动 Raw Input 采集，把鼠标移动按 `dx/dy` 直接投进发送队列
+  （`kind=MouseMove`，`dx/dy` 非 0 → 被控端按相对位移注入，见 `docs/contracts.md` §4.2）。
+  **键盘事件在本模式下由 sink 丢弃**：键盘仍走 Flutter 的转发路径（修饰键跟踪、失焦补 up、
+  R-05 长按补发），两条通道都发就是双份按键。按键/滚轮也丢弃（Flutter 指针路径照常给出，
+  且远端在自己的光标位置点击才是期望行为）。
+- 为什么不经 Dart 回调：`NycdeskInputEvent` 的指针只在回调期间有效，而
+  `NativeCallable.listener` 是异步派发；直送还省掉一次跨 isolate 派发的抖动。
+- 已有采集（调用方自己 `input_enable` 过）时只打开直送，**不接管**其生命周期；
+  `enable=0` 幂等，只停本模式启动的采集。
+- 无会话时位移直接丢弃（不排队），返回 OK；老的 DLL 没有这条导出 → Dart 侧
+  `LookupError` 降级为「不支持鼠标锁定」。
+- 光标夹取本身**不在 FFI 里**：屏幕矩形需要窗口原点，只有 runner 有 HWND，
+  所以 ClipCursor 落在 `windows/runner/CursorClipBridge`（`nycdesk/cursor_clip` 通道）。
 
 ---
 
@@ -357,6 +411,8 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | 真实帧来源（v1.2 已接线并实证） | **已接通** | `native/common` 的 `ClientConfig::on_decoded_frame` 在 `drain_decoded` 取到 NV12 帧后回调；FFI `StartClientSession` 注入 lambda，复用 decoder 的 `size/width/height/stride/format/pts_us` 把帧 `Present` 到 `state->renderer`（`shared_ptr` + 实例锁保护生命周期，renderer 为 null 时静默跳过）。CLI 调用方不设置回调时行为完全不变。**交互式桌面截图已证明 stimulus 图案真正上屏**（gradient + 红绿蓝色块 + "NYC" 字样，见 g4-a 画面验证），不再仅是"已接线"。模拟帧源只用于测试，**禁止**当成真实远端画面。 |
 | `listen` 的控制注入 | **DEFERRED** | `allow_control != 0` 返回 `NYCDESK_ERR_UNSUPPORTED`；平台注入后端未注入到 `HostConfig.input`。解锁：在 FFI 里构造 `media::InputBackend`（需平台工厂）。 |
 | 逐帧 `Present` 跨 FFI | **不做** | 帧不进 Dart；由原生会话线程直接写渲染器。 |
+| 远端是否把光标画进帧（M6） | **v1.6 提供** | blob 在 `NycdeskFrameStatus.cursor_baked`（末尾追加字段，老调用方传旧 `struct_size` 时不会写）。数据源是被控端 `session.start.cursor_baked`（schema_rev 7）→ `CaptureBackend::cursor_baked()`（WGC 设了 `IsCursorCaptureEnabled` 才 true，DXGI/GDI 恒 false）。缺省 0 = 不画/未知：桌面壳据此**不隐藏**本地光标（失败安全）。 |
+| 鼠标锁定（`ClipCursor`） | **v1.5 提供（在 runner，不在 FFI）** | 屏幕矩形需要窗口在屏幕上的原点，只有 runner 持有 HWND，所以夹取走 `nycdesk/cursor_clip` 通道（`windows/runner/CursorClipBridge`）：Dart 给客户端物理像素矩形，runner 做 `ClientToScreen` + `ClipCursor`，并负责窗口移动（`WM_MOVE`/`WM_SIZE`/`WM_DPICHANGED`）重算、失焦（`WM_ACTIVATE`）与销毁时无条件清除。让 FFI 去猜窗口（枚举本进程窗口 / 取前台窗口）在远程接管场景下是安全缺口，因此不做。 |
 
 ---
 
@@ -366,11 +422,11 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 |---|---|
 | §3.1 | `nycdesk_abi_version` / `nycdesk_version` / `nycdesk_create` / `nycdesk_destroy` |
 | §3.2 | `nycdesk_set_event_callback` / `nycdesk_set_input_callback` / `nycdesk_last_error` / `nycdesk_last_error_code` / `nycdesk_frame_status` |
-| §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_connect_persistent` / `nycdesk_send_input` / `nycdesk_listen` / `nycdesk_disconnect` / `nycdesk_session_running` |
+| §3.3 | `nycdesk_connect` / `nycdesk_connect_ex` / `nycdesk_connect_persistent` / `nycdesk_send_input` / `nycdesk_send_text` / `nycdesk_listen` / `nycdesk_disconnect` / `nycdesk_session_running` |
 | §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` / `nycdesk_simulate_frame` |
-| §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` |
+| §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` / `nycdesk_input_forward_relative` / `nycdesk_input_stats` |
 
-共 31 个导出函数；`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
+共 34 个导出函数（`dumpbin /exports` 实测：v1.7 = 34；v1.5 之前本文记的 31 漏了 v1.4 的 `nycdesk_send_text`，已补）；`native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 ---
 

@@ -139,7 +139,8 @@ TEST(types_protocol_constants_come_from_generated_header) {
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kHeartbeatMs), 3000);
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kHeartbeatMiss), 3);
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kMaxFragmentPayload), 1200);
-  // 24 = 12 会话（1..12，id 12 = session.text）+ 12 信令（101..112：7 条请求/推送 + 5 条应答）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 25);
+  // 26 = 14 会话（1..14，13 = session.input_stats，14 = session.input_ack）+ 12 信令
+  // （101..112：7 条请求/推送 + 5 条应答）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 26);
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 17);
 }

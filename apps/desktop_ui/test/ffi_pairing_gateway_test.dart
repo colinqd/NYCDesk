@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart';
 import 'package:nycdesk_desktop_ui/native/ffi_error_map.dart';
+import 'package:nycdesk_desktop_ui/native/relative_pointer.dart';
 import 'package:nycdesk_desktop_ui/native/texture_registrar.dart';
 import 'package:nycdesk_desktop_ui/protocol/gen/errors_gen.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/ffi_pairing_gateway.dart';
@@ -127,6 +128,22 @@ class FakeDesktopNative implements DesktopNative {
     inputReleases++;
   }
 
+  /// 注入统计快照（Q1）：网关 1s 轮询读它。
+  InputStatsSnapshot? stats;
+
+  @override
+  InputStatsSnapshot? get inputStats => stats;
+
+  /// 锁定态直送：记录每次开关（FfiPairingGateway 只把它包成 transport）。
+  bool forwardResult = true;
+  final List<bool> forwardCalls = <bool>[];
+
+  @override
+  bool forwardRelative(bool enable) {
+    forwardCalls.add(enable);
+    return forwardResult;
+  }
+
   @override
   int sendInput(DesktopInputEvent event) {
     inputs.add(event);
@@ -219,6 +236,16 @@ const PairingRequest kRequest = PairingRequest(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('FFI 网关的锁定通道：start/stop 落到 native.forwardRelative', () {
+    final FakeDesktopNative native = FakeDesktopNative();
+    final FfiPairingGateway gateway = FfiPairingGateway(native: native);
+    final RelativePointerTransport? transport = gateway.relativePointer;
+    expect(transport, isNotNull, reason: '生产网关必须给出锁定通道，否则会话页隐藏锁定入口');
+    expect(transport!.start(), isTrue);
+    transport.stop();
+    expect(native.forwardCalls, <bool>[true, false]);
+  });
+
   test('FFI 错误码映射到生成物 wire 值', () {
     expect(wireForFfiError(nycdeskErrTimeout), ProtocolErrorCode.timeout.wire);
     expect(wireForFfiError(nycdeskErrAuth), ProtocolErrorCode.pairCodeInvalid.wire);
@@ -252,6 +279,36 @@ void main() {
     expect(session.textureId, 7);
     expect(session.textureSharedHandle, 0xBEEF);
     expect(session.textureRegistered, isFalse);
+  });
+
+  // Q1：注入统计必须真的被网关**消费**并冒到 live 状态（不是「加了个字段就算通」）。
+  // 用真实小间隔而不是 testWidgets：pair 的异步链依赖真实 Timer，widget 假时钟会把它冻住。
+  test('FFI 网关：注入统计轮询进入 live 状态（Q1）', () async {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: registrar,
+      pollInterval: const Duration(milliseconds: 1),
+      statsPollInterval: const Duration(milliseconds: 1),
+    );
+    addTearDown(gateway.disconnect);
+
+    final Future<PairingResult> future = gateway.pair(kRequest);
+    fake.running = false;
+    final PairingResult result = await future;
+    expect(result, isA<PairingSuccess>());
+    expect(registrar.registerCalls, 1, reason: '前提：引擎纹理注册成功，轮询才会启动');
+
+    // 被控端推来「拒收 3 条、投递失败 1 条」。
+    fake.stats = const InputStatsSnapshot(
+        rejected: 3, deliveryErrors: 1, rttMs: 7);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(gateway.liveState.value.inputRejected, 3);
+    expect(gateway.liveState.value.inputDeliveryErrors, 1);
+    expect(gateway.liveState.value.inputRttMs, 7,
+        reason: 'Q2：rtt_ms 也要真的搬到 live 状态，界面才有数字可显示');
   });
 
   test('FFI 网关：原生认证失败映射为 PAIR_CODE_INVALID', () async {

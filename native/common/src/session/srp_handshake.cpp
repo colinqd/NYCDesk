@@ -221,6 +221,9 @@ Status SrpHostHandshake::OnAuthResponse(const protocol::AuthResponse& response, 
   start->session_id = "srp-" + std::to_string(client_nonce_);
   start->role = protocol::Role::Host;
   start->profile = protocol::ProfileId::Office;
+  // schema_rev 7：主控端要靠这个位决定「锁定态要不要藏本地光标」。这里只转发采集后端的
+  // 回答，不在会话层猜（猜错就是用户看不见光标）。
+  start->cursor_baked = cursor_baked_;
   start->proof_m2.assign(proof_m2, proof_m2 + sizeof(proof_m2));
   return Status::Ok;
 }
@@ -318,9 +321,11 @@ Status SrpClientHandshake::OnStart(const protocol::Start& start, bool* auth_ok) 
 // ---------------------------------------------------------------------------
 
 SrpOutcome RunHostHandshake(transport::Channel& channel, Clock& clock, std::string_view code,
-                            std::uint32_t timeout_ms, std::string* client_device_id) {
+                            std::uint32_t timeout_ms, std::string* client_device_id,
+                            bool cursor_baked) {
   const std::uint64_t deadline_ms = NowMs(clock) + timeout_ms;
   SrpHostHandshake handshake;
+  handshake.SetCursorBaked(cursor_baked);
   if (!IsOk(handshake.Begin(code))) {
     return SrpOutcome::ProtocolError;
   }

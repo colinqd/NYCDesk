@@ -78,9 +78,9 @@ void OnEvent(void* ctx, int32_t kind, const uint8_t* payload, uint32_t len) {
 int main() {
   // 1) ABI 与版本：Dart 侧只比较 major，次版本用来做能力探测。
   CHECK(nycdesk_abi_version() == NYCDESK_FFI_ABI);
-  CHECK(NYCDESK_FFI_ABI == 0x00010004);
+  CHECK(NYCDESK_FFI_ABI == 0x00010008);
   const char* version = nycdesk_version();
-  CHECK(version != nullptr && std::strncmp(version, "1.4.", 4) == 0);
+  CHECK(version != nullptr && std::strncmp(version, "1.8.", 4) == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 2) 实例 + 回调 + 纹理。
@@ -145,13 +145,38 @@ int main() {
   CHECK(first != nullptr && second != nullptr);
   CHECK(std::strcmp(first, second) == 0);
 
-  // 6) 纹理释放后不再有帧事件，模拟帧源也必须报 NOT_FOUND 而不是野指针。
+  // 6) v1.5 锁定态直送：无实例/无会话都不能崩，开关幂等。
+  //    没有会话时位移直接丢弃（返回 OK），所以这里只验状态机与采集生命周期。
+  CHECK(nycdesk_input_forward_relative(nullptr, 1) == NYCDESK_ERR_NO_INSTANCE);
+  CHECK(nycdesk_input_forward_relative(instance, 1) == NYCDESK_OK);
+  CHECK(nycdesk_input_capturing(instance) == 1);  // 直送模式自己起采集
+  CHECK(nycdesk_input_forward_relative(instance, 1) == NYCDESK_OK);  // 重复开：幂等
+  CHECK(nycdesk_input_forward_relative(instance, 0) == NYCDESK_OK);
+  CHECK(nycdesk_input_forward_relative(instance, 0) == NYCDESK_OK);  // 重复关：幂等
+  CHECK(nycdesk_input_capturing(instance) == 0);  // 关掉后必须真的停了采集
+
+  // 7) v1.7 注入统计快照（Q1）：没有会话时必须是全零 + OK（「还没数据」不是错误），
+  //    并且 struct_size 守卫不能把老调用方挡在门外。
+  {
+    NycdeskInputStats stats{};
+    stats.applied = 999;  // 先把内存弄脏，确认函数真的在写
+    stats.struct_size = sizeof(NycdeskInputStats);
+    CHECK(nycdesk_input_stats(instance, &stats) == NYCDESK_OK);
+    CHECK(stats.applied == 0 && stats.rejected == 0 && stats.delivery_errors == 0);
+    CHECK(stats.rtt_ms == 0);  // 还没测到样本：0 表示未知，不是「无限快」
+    NycdeskInputStats too_small{};
+    too_small.struct_size = 4;
+    CHECK(nycdesk_input_stats(instance, &too_small) == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_input_stats(nullptr, &stats) == NYCDESK_ERR_INVALID_ARGUMENT);
+  }
+
+  // 8) 纹理释放后不再有帧事件，模拟帧源也必须报 NOT_FOUND 而不是野指针。
   nycdesk_texture_release(instance);
   CHECK(nycdesk_simulate_frame(instance, 640, 480) == NYCDESK_ERR_NOT_FOUND);
   CHECK(recorder.frame_ready == 2);
   nycdesk_destroy(instance);
 
-  // 7) 0.7 生命周期竞态：会话线程还没收敛就销毁实例。
+  // 9) 0.7 生命周期竞态：会话线程还没收敛就销毁实例。
   //    destroy 等不到 session_done 会 detach 会话线程再 delete 实例；旧实现里这段
   //    会话线程落帧后回调会把 ctx 转回已释放的实例。这里用「连一个不存在的主机 +
   //    短超时」把会话线程压在拨号/失败路径上，反复 create/destroy。

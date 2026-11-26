@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
+import '../../native/relative_pointer.dart';
 
 /// 会话摘要。
 ///
@@ -114,6 +115,10 @@ class SessionLiveState {
     this.remoteWidth,
     this.remoteHeight,
     this.frameError,
+    this.remoteCursorBaked = false,
+    this.inputRejected = 0,
+    this.inputDeliveryErrors = 0,
+    this.inputRttMs = 0,
   });
 
   /// 当前的引擎纹理 id（resize 后重新注册会变）；null 表示沿用配对时的值。
@@ -126,18 +131,41 @@ class SessionLiveState {
   /// 帧级失败原因文案；null 表示画面正常（或还没收到失败）。
   final String? frameError;
 
+  /// 被控端采集是否把**光标**画进了帧（schema_rev 7）。锁定态据此决定藏不藏本地光标：
+  /// 藏了而画面里又没有光标，用户一个光标都看不见。
+  ///
+  /// 默认 false = 未上报/不画；宁可多一个本地光标，也不能让用户失去唯一的视觉反馈。
+  final bool remoteCursorBaked;
+
+  /// 被控端**拒收**的输入条数（累计，Q1）。
+  final int inputRejected;
+
+  /// 被控端收下了但**注入没成功**的条数（累计；UIPI 拦截、桌面切换）。
+  final int inputDeliveryErrors;
+
+  /// 输入往返延迟（毫秒，Q2）；0 = 还没测到样本。
+  final int inputRttMs;
+
   SessionLiveState copyWith({
     int? textureId,
     int? remoteWidth,
     int? remoteHeight,
     String? frameError,
     bool clearFrameError = false,
+    bool? remoteCursorBaked,
+    int? inputRejected,
+    int? inputDeliveryErrors,
+    int? inputRttMs,
   }) {
     return SessionLiveState(
       textureId: textureId ?? this.textureId,
       remoteWidth: remoteWidth ?? this.remoteWidth,
       remoteHeight: remoteHeight ?? this.remoteHeight,
       frameError: clearFrameError ? null : (frameError ?? this.frameError),
+      remoteCursorBaked: remoteCursorBaked ?? this.remoteCursorBaked,
+      inputRejected: inputRejected ?? this.inputRejected,
+      inputDeliveryErrors: inputDeliveryErrors ?? this.inputDeliveryErrors,
+      inputRttMs: inputRttMs ?? this.inputRttMs,
     );
   }
 }
@@ -180,6 +208,12 @@ abstract class PairingGateway {
   /// 与 [sendInput] 是两条不同通道：按键走扫描码（受远端布局约束，打不出中文），
   /// 文本走 Unicode 注入。输入法必须用这一条。
   int sendText(String text, {int replaceLen = 0}) => nycdeskErrUnsupported;
+
+  /// 鼠标锁定态的相对位移通道（FFI v1.5）。
+  ///
+  /// null = 当前网关没有原生后端（预览/测试）或 DLL 太老：会话页据此**隐藏**锁定入口，
+  /// 而不是给一个按下去只会失败的按钮。
+  RelativePointerTransport? get relativePointer => null;
 }
 
 /// 生产默认：原生配对后端尚未接入。

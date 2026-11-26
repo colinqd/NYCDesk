@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 import '../../native/ffi_error_map.dart';
+import '../../native/relative_pointer.dart';
 import '../../native/texture_registrar.dart';
 import 'pairing_gateway.dart';
 
@@ -24,6 +25,7 @@ class FfiPairingGateway implements PairingGateway {
     this.timeout = const Duration(seconds: 15),
     this.persistentSession = false,
     this.handshakeGrace = const Duration(milliseconds: 400),
+    this.statsPollInterval = const Duration(seconds: 1),
   });
 
   final DesktopNative native;
@@ -40,6 +42,10 @@ class FfiPairingGateway implements PairingGateway {
   /// 常驻模式下等待原生报出早期错误（如配对码错误）的宽限期。
   final Duration handshakeGrace;
 
+  /// 注入统计轮询间隔（Q1）。被控端本身按 1s/20 条节流推送，产品用 1s 足够；
+  /// 测试注入更短的间隔以便确定性断言。
+  final Duration statsPollInterval;
+
   /// 每次 pair/disconnect 递增；旧轮询用捕获值判断，避免超时重试后迟到的
   /// 旧 future 创建纹理或误报成功。
   int _attempt = 0;
@@ -49,6 +55,10 @@ class FfiPairingGateway implements PairingGateway {
 
   /// DLL 返回的纹理 token（重建引擎纹理时 register 需要它，token 本身不变）。
   int _lastTextureToken = 0;
+
+  /// 注入统计轮询（Q1）。被控端本身按 1s/20 条节流推送，1s 拉一次刚好，
+  /// 也不会因为「没有帧」而停更（画面卡住时用户更需要知道输入有没有被拦住）。
+  Timer? _statsTimer;
 
   /// 帧就绪订阅：DLL 每写完一帧就通知引擎重绘该纹理。
   StreamSubscription<DesktopFrame>? _frameSubscription;
@@ -60,6 +70,9 @@ class FfiPairingGateway implements PairingGateway {
 
   @override
   ValueListenable<SessionLiveState> get liveState => _live;
+
+  @override
+  RelativePointerTransport? get relativePointer => NativeRelativePointer(native);
 
   /// 已知的真实帧尺寸；null = 还没收到帧。与纹理尺寸分开记：两者的差值就必须触发重建。
   int? _frameWidth;
@@ -162,6 +175,7 @@ class FfiPairingGateway implements PairingGateway {
           // 同一实例只有一个纹理，所以直接带上刚拿到的引擎 id（重建后会更新它）。
           _frameSubscription?.cancel();
           _frameSubscription = native.frameReadyEvents.listen(_onFrameReady);
+          _startStatsPolling();
           _frameFailureSubscription?.cancel();
           _frameFailureSubscription = native.frameFailures.listen(_onFrameFailure);
         } else {
@@ -194,6 +208,39 @@ class FfiPairingGateway implements PairingGateway {
     );
   }
 
+  /// 起注入统计轮询；已有轮询先停掉（重连后不要留两个）。
+  void _startStatsPolling() {
+    _statsTimer?.cancel();
+    _pollInputStats();
+    _statsTimer = Timer.periodic(
+      statsPollInterval,
+      (Timer _) => _pollInputStats(),
+    );
+  }
+
+  /// 拉一次快照，只有数字变了才通知（否则每秒都会重建整块状态条）。
+  void _pollInputStats() {
+    final InputStatsSnapshot? stats = native.inputStats;
+    if (stats == null) {
+      return; // 老 DLL 没有这条导出：状态条按「暂无数据」显示
+    }
+    if (stats.rejected == _live.value.inputRejected &&
+        stats.deliveryErrors == _live.value.inputDeliveryErrors &&
+        stats.rttMs == _live.value.inputRttMs) {
+      return;
+    }
+    _live.value = _live.value.copyWith(
+      inputRejected: stats.rejected,
+      inputDeliveryErrors: stats.deliveryErrors,
+      inputRttMs: stats.rttMs,
+    );
+  }
+
+  void _stopStatsPolling() {
+    _statsTimer?.cancel();
+    _statsTimer = null;
+  }
+
   void _onFrameReady(DesktopFrame frame) {
     final int? engineId = _engineTextureId;
     if (engineId != null) {
@@ -205,6 +252,12 @@ class FfiPairingGateway implements PairingGateway {
     // 画面恢复了：先把失败提示清掉，再决定要不要重建纹理。
     if (_live.value.frameError != null) {
       _live.value = _live.value.copyWith(clearFrameError: true);
+    }
+    // schema_rev 7：被控端采集是否把光标画进了帧。每帧读一次快照（一次 FFI 调用，
+    // 与下面的尺寸判断无关），变化才通知 —— 锁定态靠它决定藏不藏本地光标。
+    final bool baked = native.frameStatus?.remoteCursorBaked ?? false;
+    if (baked != _live.value.remoteCursorBaked) {
+      _live.value = _live.value.copyWith(remoteCursorBaked: baked);
     }
     if (frame.width == _frameWidth && frame.height == _frameHeight) {
       return;
@@ -293,6 +346,7 @@ class FfiPairingGateway implements PairingGateway {
     _frameSubscription = null;
     await _frameFailureSubscription?.cancel();
     _frameFailureSubscription = null;
+    _stopStatsPolling();
     _frameWidth = null;
     _frameHeight = null;
     _live.value = const SessionLiveState();

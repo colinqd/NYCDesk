@@ -23,7 +23,14 @@ protocol_version = 2
 # 为什么必须进协议：归一坐标只有在「目标屏」确定后才有意义——同一对 (0.5,0.5)
 # 在单屏与双屏上指的是不同的物理位置。没有屏表，主控端连「被控端有几块屏」都不知道，
 # 更无从填写 session.input.display_id。字段全部可选，rev 5 的对端不受影响。
-schema_rev = "6"
+# schema_rev 7（M6 + Q2）：会话 START 增加 cursor_baked（被控端采集是否把光标画进帧），
+# 新增 session.input_ack（被控端按采样回推输入 seq，主控端据此测往返延迟）。
+# 为什么光标必须由被控端上报：主控端看不到采集后端，猜错的代价是「锁定态下把本地光标
+# 藏了、而画面里没有光标」，用户一个光标都看不见——这是安全前提，不是体验问题。
+# 为什么延迟必须新增一条消息：现有 input_stats 是节流的状态快照（1s/20 条），拿它测延迟
+# 最快只有 1s 粒度，而人眼能分辨 20ms 量级。两处改动全部为**新增可选字段/消息**，
+# rev 6 的对端不受影响。
+schema_rev = "7"
 generator_version = "1"
 
 [constants]
@@ -190,6 +197,10 @@ profile = { type = "enum:ProfileId", required = true, doc = "性能 profile，�
 display_id = { type = "u32", doc = "目标显示器 ID，0 = 主屏；取值见 signaling.lookup_reply.device.displays" }
 width = { type = "u16", doc = "期望画面宽（像素）" }
 height = { type = "u16", doc = "期望画面高（像素）" }
+# schema_rev 7：被控端的采集后端是否把光标烘焙进了帧。WGC 会（IsCursorCaptureEnabled，
+# 拿不到 session2 的老系统降级为 false），DXGI 与 GDI 恒 false。缺省 = 未上报 = false，
+# 主控端按「画面里没有光标」处理（失败安全：不隐藏本地光标）。
+cursor_baked = { type = "bool", doc = "被控端采集是否把光标画进帧（WGC 可能 true，DXGI/GDI 恒 false）" }
 # SRP-6a（E2）：服务端证明 M2。客户端只有验过 M2 才打印 srp_ok，避免「假宿主收下 A/M1」。
 proof_m2 = { type = "bytes", doc = "SRP 服务端证明 M2 = H(A | M1 | K)；配对码会话必填" }
 
@@ -348,6 +359,23 @@ text_applied = { type = "u64", doc = "文本注入成功条数（session.text）
 text_rejected = { type = "u64", doc = "文本注入被拒条数（平台不支持 / 非法 UTF-8 / 超长）" }
 release_all_count = { type = "u64", doc = "ReleaseAll 次数（断线/失焦兜底触发的全键释放）" }
 # 为什么所有字段都不是 required：这是一条**诊断消息**，缺字段等价于「该计数未知/为 0」。
+
+[session.input_ack]
+id = 14
+direction = "server_to_client"
+encoding = "json"
+doc = "INPUT_ACK：被控端按采样率回推已消费的输入 seq（主控端据此测往返延迟，Q2）"
+
+[session.input_ack.fields]
+# 为什么不复用 input_stats：它是节流的状态快照（1s 或 20 条），只能给 1s 粒度；
+# ack 是**事件**，按采样率回一条，既够 20ms 量级的测量又不占带宽。
+#
+# 为什么回显主控端的 seq 而不是被控端时间戳：两端单调时钟不同源，时间戳相减得到的是
+# 「时钟差 + 延迟」。回显 seq 后主控端用自己的发送时刻做差，才是真正的往返时延。
+seq = { type = "u32", required = true, doc = "被控端刚消费的输入 seq（原样回显 session.input.seq）" }
+# 只用于**被控端本地**诊断（长稳日志里算「收到→注入」的内部排队耗时）；
+# 主控端不得拿它做差（时钟不同源），延迟一律用自己记录的发送时刻算。
+host_recv_us = { type = "u64", doc = "被控端收到该 seq 时的单调时钟（微秒，仅被控端内部可比）" }
 # 强制要求全部字段会让未来加新计数时旧发送方直接失联——诊断消息不值得用兼容性换完整性。
 
 # ---------------------------------------------------------------------------

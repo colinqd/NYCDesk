@@ -263,8 +263,11 @@ Status RunHost(const HostConfig& config) {
   // 免得「认证没过但键鼠已经能动」这种最坏情况出现。
   if (!config.require_code.empty()) {
     std::string peer_device;
-    const SrpOutcome outcome =
-        RunHostHandshake(*channel, clock, config.require_code, kSrpTimeoutMs, &peer_device);
+    // schema_rev 7：把采集后端「是否画光标」随 START 上报。capture 为空（视频降级）
+    // 时按 false 报，主控端据此不会在锁定态把本地光标藏掉。
+    const SrpOutcome outcome = RunHostHandshake(*channel, clock, config.require_code, kSrpTimeoutMs,
+                                                &peer_device,
+                                                capture != nullptr && capture->cursor_baked());
     if (outcome != SrpOutcome::Ok) {
       return FailHandshake(*channel, outcome, "host", event_sink);
     }
@@ -505,6 +508,31 @@ Status RunHost(const HostConfig& config) {
     flush_input_stats();
   };
 
+  // schema_rev 7（Q2）：每 16 条输入回一条 input_ack，主控端据此测往返延迟。
+  //
+  // 为什么采样而不是每条都回：Android 拖动 60–120 事件/秒，每条回一次等于给控制通道
+  // 再压一份同频 JSON；而延迟是给人看的指标，1/16 采样（拖动时仍有 4–8 条/秒）足够。
+  // 为什么回显主控端的 seq 而不是这里的时间戳：两端单调时钟不同源，时间戳相减得到的是
+  // 「时钟差 + 延迟」。回 seq 让主控端用自己记录的发送时刻做差，才是真往返。
+  constexpr std::uint32_t kAckSample = 16;
+  std::uint32_t ack_counter = 0;
+  const auto maybe_send_input_ack = [&](const protocol::Input& input) {
+    if (++ack_counter % kAckSample != 0) {
+      return;
+    }
+    protocol::InputAck ack{};
+    ack.seq = input.seq;
+    ack.host_recv_us = clock.NowUs();
+    const std::string encoded = protocol::EncodeInputAck(ack);
+    // 与 input_stats 同一条纪律：诊断通道发不出去不改会话结果，但留一行 stderr，
+    // 免得「延迟一直不显示」变成无从下手的问题。
+    const Status sent = channel->SendMessage(
+        MakeSpan(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size()));
+    if (!IsOk(sent)) {
+      std::fprintf(stderr, "host: input_ack 发送失败（%s）\n", StatusName(sent));
+    }
+  };
+
   Status echo_status = Status::Ok;
   session.SetInputHandler([&](const protocol::Input& input, const std::string& /*direction*/) {
     if (config.echo_input) {
@@ -529,6 +557,7 @@ Status RunHost(const HostConfig& config) {
     // 每条输入处理完过一遍节流器：rejected/delivery_errors 一变就立刻推
     // （UIPI 拒绝、非法扫描码必须在这一刻就让主控端知道），其余计数按窗口走。
     maybe_push_input_stats();
+    maybe_send_input_ack(input);
     if (config.echo) {
       // 解码后再编码：这一来一回就是 P1-3 要验的"协议闭环"。
       const std::string encoded = protocol::EncodeInput(input);

@@ -4,6 +4,7 @@
 
 #include <flutter_plugin_registrar.h>
 
+#include "cursor_clip_bridge.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "native_texture_bridge.h"
 
@@ -42,6 +43,12 @@ bool FlutterWindow::OnCreate() {
           flutter_controller_->engine()->messenger(), texture_registrar);
     }
   }
+  // Cursor clip channel: ClipCursor/clear only. Dart supplies the rectangle in
+  // physical client pixels; this window's HWND turns it into screen coordinates --
+  // the runner is the only place that knows where the window sits on screen.
+  cursor_clip_bridge_ = std::make_unique<CursorClipBridge>(
+      flutter_controller_->engine()->messenger(), GetHandle());
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([this]() {
@@ -64,6 +71,11 @@ void FlutterWindow::OnDestroy() {
   // tearing down the engine.
   if (native_texture_bridge_) {
     native_texture_bridge_ = nullptr;
+  }
+  // Release the clip before tearing down the engine: the clip is process-level
+  // state, and leaking it hands the next launch a frozen mouse.
+  if (cursor_clip_bridge_) {
+    cursor_clip_bridge_ = nullptr;
   }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -89,6 +101,22 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   switch (message) {
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
+      break;
+    // Window moved/resized/DPI changed: the screen rect moved with it. Without a
+    // re-clip the cursor stays pinned to the previous rectangle.
+    case WM_MOVE:
+    case WM_SIZE:
+    case WM_DPICHANGED:
+      if (cursor_clip_bridge_) {
+        cursor_clip_bridge_->Reapply();
+      }
+      break;
+    // Release immediately on focus loss: Win32 does not clear ClipCursor when
+    // another window takes the foreground.
+    case WM_ACTIVATE:
+      if (cursor_clip_bridge_ && LOWORD(wparam) == WA_INACTIVE) {
+        cursor_clip_bridge_->Release();
+      }
       break;
   }
 

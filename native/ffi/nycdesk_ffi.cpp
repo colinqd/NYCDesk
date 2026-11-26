@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -44,7 +45,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.4.0";
+constexpr char kVersionString[] = "1.8.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -104,6 +105,10 @@ struct State {
   std::condition_variable session_done;
 
   LocalInputSource* input{nullptr};
+  // v1.5 锁定态：Raw Input 的鼠标位移直送会话（不经过 Dart），键盘在 sink 里丢弃。
+  std::atomic<bool> forward_relative{false};
+  // 采集是否是本模式启动的：只有本模式启动的才由本模式停，否则会把调用方自己的采集掐掉。
+  bool forward_relative_started_input{false};
   // v1.3 主控端输入注入：仅常驻会话挂载，与会话线程共享同一队列。
   std::shared_ptr<nycdesk::session::InputInjector> injector{nullptr};
   // 共享所有权：会话线程的帧回调会复制一份 renderer，texture_release 之后仍能
@@ -121,6 +126,13 @@ struct State {
   std::uint32_t texture_width{0};
   std::uint32_t texture_height{0};
   int32_t frame_failure_reason{NYCDESK_FRAME_REASON_NONE};
+  // schema_rev 7（M6）：对端 START 报的「采集是否画了光标」。桌面壳据此决定锁定态
+  // 藏不藏本地光标；没收到 START（无码主机/老对端）保持 0 = 不画 = 不藏（失败安全）。
+  int32_t remote_cursor_baked{0};
+  // v1.7（Q1）：最近一次 session.input_stats 快照。累计计数，读方自己算增量。
+  nycdesk::protocol::InputStats input_stats{};
+  // v1.8（Q2）：输入往返延迟（毫秒），0 = 还没测到样本。
+  std::uint32_t input_rtt_ms{0};
   std::array<std::uint8_t, 8> frame_ready_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
   std::array<std::uint8_t, 12> frame_failed_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
 };
@@ -210,9 +222,54 @@ bool ValidHost(const char* host) noexcept {
   return host != nullptr && host[0] != '\0' && std::strlen(host) < kEndpointHostCapacity;
 }
 
+// 锁定态的直送：把 Raw Input 的位移原样变成 session.input 推给发送队列，其余一律丢弃。
+// 调用方在 forward_relative 打开时不再把事件交给 Dart 回调 —— 同一事件走两条通道
+// 就是双份输入，而这正是锁定态最容易出的故障。
+void ForwardRelative(State* state, const LocalInputEvent& event) noexcept {
+  using nycdesk::protocol::InputKind;
+  switch (event.kind) {
+    case InputKind::MouseMove: {
+      if (event.dx == 0 && event.dy == 0) {
+        return;  // 没有位移就没有可送的东西（Raw Input 会报零位移帧）
+      }
+      std::shared_ptr<nycdesk::session::InputInjector> injector;
+      {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->session_running.load() || state->injector == nullptr) {
+          return;  // 没有会话：丢掉比堆队列好，锁定态本来就是秒级操作
+        }
+        injector = state->injector;
+      }
+      nycdesk::protocol::Input input{};
+      input.kind = InputKind::MouseMove;
+      input.dx = event.dx;
+      input.dy = event.dy;
+      // x_norm/y_norm 留 0：dx/dy 非 0 时被控端按相对位移处理（input_pipeline.cpp:234），
+      // 带上归一坐标反而会让人误以为这是绝对定位事件。
+      injector->Push(std::move(input));
+      return;
+    }
+    case InputKind::MouseButton:
+    case InputKind::MouseWheel:
+      // 按键与滚轮继续走 Flutter 指针路径：锁定态下光标被夹在视频区内，Flutter 的
+      // 指针事件照样给出点击/滚轮；Raw Input 这边再送就是双份。
+      return;
+    default:
+      // 键盘（Key / ReleaseAll）：一律丢弃。键盘走 KeyboardForwarder（修饰键跟踪、
+      // 失焦补 up、R-05 长按补发），sink 再送一遍就是双份按键。
+      return;
+  }
+}
+
 void InputSink(void* ctx, const LocalInputEvent& event) noexcept {
   auto* state = static_cast<State*>(ctx);
   if (state == nullptr) {
+    return;
+  }
+  if (state->forward_relative.load()) {
+    // 锁定态下 sink 的事件全部由直送路径消费（移动直送、其余有意丢弃）：
+    // 再走 Dart 回调就是同一事件两条通道。
+    ForwardRelative(state, event);
     return;
   }
   NycdeskInputCallback callback = nullptr;
@@ -389,6 +446,34 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     if (!IsOk(presented)) {
       ReportFrameFailure(owner, renderer.get(), frame.width, frame.height);
     }
+  };
+
+  config.on_input_stats = [weak_state](const nycdesk::protocol::InputStats& stats) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    // 快照整体覆盖：这些字段都是累计值，被控端每次推的就是完整一份。
+    std::lock_guard<std::mutex> lock(owner->mutex);
+    owner->input_stats = stats;
+  };
+
+  config.on_input_rtt_ms = [weak_state](std::uint32_t rtt_ms) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(owner->mutex);
+    owner->input_rtt_ms = rtt_ms;
+  };
+
+  config.on_session_start = [weak_state](const nycdesk::protocol::Start& start) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(owner->mutex);
+    owner->remote_cursor_baked = start.cursor_baked ? 1 : 0;
   };
 
   const std::shared_ptr<State> shared = state;
@@ -673,7 +758,14 @@ int32_t nycdesk_frame_status(NycdeskInstance* instance, NycdeskFrameStatus* out)
   if (instance == nullptr || out == nullptr) {
     return NYCDESK_ERR_INVALID_ARGUMENT;
   }
-  if (out->struct_size != sizeof(NycdeskFrameStatus)) {
+  // 结构体只在末尾追加字段（docs §1 规则 4）：调用方报自己的 size，旧调用方拿不到
+  // 新增字段，但**不会**因为 DLL 变新而直接失败。
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize =
+      offsetof(NycdeskFrameStatus, texture_height) + sizeof(std::uint32_t);
+  constexpr std::size_t kCursorBakedEnd =
+      offsetof(NycdeskFrameStatus, cursor_baked) + sizeof(std::int32_t);
+  if (reported < kBaseSize) {
     return NYCDESK_ERR_INVALID_ARGUMENT;
   }
   std::lock_guard<std::mutex> lock(instance->state->mutex);
@@ -682,6 +774,9 @@ int32_t nycdesk_frame_status(NycdeskInstance* instance, NycdeskFrameStatus* out)
   out->frame_height = instance->state->frame_height;
   out->texture_width = instance->state->texture_width;
   out->texture_height = instance->state->texture_height;
+  if (reported >= kCursorBakedEnd) {
+    out->cursor_baked = instance->state->remote_cursor_baked;
+  }
   return NYCDESK_OK;
 }
 
@@ -1030,6 +1125,91 @@ int32_t nycdesk_input_enable(NycdeskInstance* instance, int32_t enable) {
     {
       std::lock_guard<std::mutex> lock(instance->state->mutex);
       instance->state->input = source;
+    }
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_input_stats(NycdeskInstance* instance, NycdeskInputStats* out) {
+  if (instance == nullptr || out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  // 只写调用方声明的那部分：老调用方传旧 size 不会因为 DLL 变新而失败。
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kBaseSize =
+      offsetof(NycdeskInputStats, release_all_count) + sizeof(std::uint64_t);
+  if (reported < kBaseSize) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::mutex> lock(instance->state->mutex);
+  const nycdesk::protocol::InputStats& stats = instance->state->input_stats;
+  out->applied = stats.applied;
+  out->dropped_stale = stats.dropped_stale;
+  out->rejected = stats.rejected;
+  out->delivery_errors = stats.delivery_errors;
+  out->text_applied = stats.text_applied;
+  out->text_rejected = stats.text_rejected;
+  out->release_all_count = stats.release_all_count;
+  constexpr std::size_t kRttEnd =
+      offsetof(NycdeskInputStats, rtt_ms) + sizeof(std::uint32_t);
+  if (reported >= kRttEnd) {
+    out->rtt_ms = instance->state->input_rtt_ms;
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_input_forward_relative(NycdeskInstance* instance, int32_t enable) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    State* state = instance->state.get();
+    if (enable == 0) {
+      // 先关直送再停采集：反过来的话，Stop 之前最后几帧还会被直送出去。
+      state->forward_relative.store(false);
+      bool stop_input = false;
+      {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->forward_relative_started_input) {
+          state->forward_relative_started_input = false;
+          stop_input = true;
+        }
+      }
+      // Stop 会经 sink 回调，必须在锁外调用（回调要同一把锁）。
+      if (stop_input) {
+        ReleaseInput(state);
+      }
+      return NYCDESK_OK;
+    }
+    // 先置标志再启动采集：Start 之后采集线程可能立刻回调，标志晚置会丢掉头几个位移。
+    state->forward_relative.store(true);
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      if (state->input != nullptr) {
+        // 已有采集（调用方自己 enable 过）：只打开直送，不接管它的生命周期。
+        return NYCDESK_OK;
+      }
+    }
+    LocalInputSource* source = nullptr;
+    const Status created = nycdesk::media::CreateLocalInputSource(&source);
+    if (!nycdesk::IsOk(created) || source == nullptr) {
+      state->forward_relative.store(false);
+      SetError(instance->state, ToFfi(created), "本地输入采集启动失败");
+      return ToFfi(created);
+    }
+    const Status started = source->Start(&InputSink, state);
+    if (!nycdesk::IsOk(started)) {
+      delete source;
+      state->forward_relative.store(false);
+      SetError(instance->state, ToFfi(started), "本地输入采集启动失败");
+      return ToFfi(started);
+    }
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      state->input = source;
+      state->forward_relative_started_input = true;
     }
     return NYCDESK_OK;
   } catch (...) {

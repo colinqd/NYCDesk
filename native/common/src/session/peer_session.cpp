@@ -81,6 +81,13 @@ Status PeerSession::Start(const protocol::Start& start) {
   roles_ = start.roles;
   active_direction_ = start.active_direction;
   phase_ = SessionPhase::Active;
+  if (start_handler_) {
+    // 回调在会话线程：与 InputStatsHandler 同一条纪律，回调内不得阻塞。
+    try {
+      start_handler_(start);
+    } catch (...) {
+    }
+  }
   return Status::Ok;
 }
 
@@ -246,6 +253,19 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     }
     if (input_stats_handler_) {
       input_stats_handler_(stats);
+    }
+    return;
+  }
+  // session.input_ack（id=14）：被控端按采样回推的 seq。判别走 protocol::IsInputAckJson
+  // （专有键 host_recv_us），理由见该函数注释：只看 seq 会把握手回显当成 ack。
+  if (protocol::IsInputAckJson(root)) {
+    protocol::InputAck ack{};
+    if (!protocol::DecodeInputAck(body, &ack)) {
+      ++dropped_messages_;
+      return;
+    }
+    if (input_ack_handler_) {
+      input_ack_handler_(ack);
     }
     return;
   }

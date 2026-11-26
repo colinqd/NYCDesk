@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 4
+#define NYCDESK_FFI_VERSION_MINOR 8
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x00010004
+#define NYCDESK_FFI_ABI 0x00010008
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -79,7 +79,29 @@ typedef struct NycdeskFrameStatus {
   uint32_t frame_height;
   uint32_t texture_width;  /* 当前共享纹理尺寸（texture_create/resize 的入参） */
   uint32_t texture_height;
+  /* v1.6（schema_rev 7 / M6）：被控端采集是否把光标画进了帧（1=画了，0=没画/未知）。
+     只写调用方 struct_size 覆盖到的字段：老调用方传旧 size 时这一项不会被写。 */
+  int32_t cursor_baked;
 } NycdeskFrameStatus;
+
+/* v1.7 注入统计快照（session.input_stats）。调用方先置 struct_size = sizeof(NycdeskInputStats)。
+   为什么是**轮询快照**而不是事件回调：input_stats 是被控端按 1s/20 条的节流推送，本身不需要
+   实时性；而回调只带一个指针（异步派发后已失效），把数字搬出来用快照最省事也最不容易错。
+   计数全部是**累计值**，调用方自己算增量；两次读到相同数字是正常现象。 */
+typedef struct NycdeskInputStats {
+  uint32_t struct_size;
+  /* 以下全部为累计计数（u64），0 = 未知/尚未收到统计。 */
+  uint64_t applied;          /* 成功注入的输入条数 */
+  uint64_t dropped_stale;    /* seq 过期/重复被丢弃（网络乱序，正常） */
+  uint64_t rejected;         /* 被策略层/平台拒收（非法扫描码等，需要关注） */
+  uint64_t delivery_errors;  /* 收下了但注入没成功（UIPI 拦截、桌面切换等） */
+  uint64_t text_applied;
+  uint64_t text_rejected;
+  uint64_t release_all_count;
+  /* v1.8（schema_rev 7 / Q2）：输入往返延迟（毫秒）。0 = 还没测到样本。
+     只写调用方 struct_size 覆盖到的字段：老调用方传旧 size 时这一项不会被写。 */
+  uint32_t rtt_ms;
+} NycdeskInputStats;
 
 /* ------------------------------------------------------------------------- */
 /* 不透明句柄                                                                 */
@@ -227,6 +249,20 @@ NYCDESK_FFI_API int32_t nycdesk_input_enable(NycdeskInstance* instance, int32_t 
 /* 抬起本端按下的全部键；幂等。 */
 NYCDESK_FFI_API void nycdesk_input_release_all(NycdeskInstance* instance);
 NYCDESK_FFI_API int32_t nycdesk_input_capturing(NycdeskInstance* instance);
+
+/* v1.7 注入统计快照（Q1）。无会话/尚未收到统计时返回全零并返回 OK —— 「还没数据」
+   不是错误，调用方不需要为它分支。 */
+NYCDESK_FFI_API int32_t nycdesk_input_stats(NycdeskInstance* instance, NycdeskInputStats* out);
+
+/* v1.5 锁定态相对位移直送。enable=1：启动 Raw Input 采集，并把鼠标移动按 dx/dy 直送
+   会话（kind=MouseMove；dx/dy 非 0 → 被控端按相对位移注入，见 docs/contracts.md §4.2）。
+   为什么不经 Dart：Raw Input 线程 → 发送队列是一跳，绕 Dart 要多一次跨 isolate 派发，
+   锁定态下这份抖动直接变成手感。enable=0：关直送（幂等）。
+   本模式下 sink 收到的键盘事件**一律丢弃** —— 键盘仍走 Flutter 的转发路径（修饰键跟踪、
+   失焦补 up、长按补发），两条通道都发就是双份按键。
+   已有采集（调用方自己 enable 过）时只打开直送，不接管其生命周期。
+   老 DLL 没有这条导出 → Dart 侧按 LookupError 降级为「不支持锁定」。 */
+NYCDESK_FFI_API int32_t nycdesk_input_forward_relative(NycdeskInstance* instance, int32_t enable);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -4,12 +4,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/src/session/input_pad_state.dart'
     show
+        InputPadState,
         SharedModifierState,
         inputModifierAlt,
         inputModifierCtrl,
         inputModifierShift,
         modifierBitFor,
         scancodeExtendedBit;
+import 'package:nycdesk_desktop_ui/src/session/key_repeat.dart'
+    show kKeyRepeatInitialDelay, kKeyRepeatInterval;
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 
 /// 挂一个 [KeyboardForwarder]，用一个可获得焦点的输入框承接按键。
@@ -44,6 +47,48 @@ Future<List<DesktopInputEvent>> pumpForwarder(
   );
   await tester.pump();
   return events;
+}
+
+/// 「转发器 + 外面的输入框」：点输入框就能把焦点从转发器上抢走。
+///
+/// 为什么输入框要放在转发器**外面**：`pumpForwarder` 把输入框放在转发器的子树里，
+/// 焦点还在转发器这一支（`hasFocus` 仍为真），模拟不出「焦点被别的控件抢走」。
+Widget forwarderAndElsewhere({
+  required bool enabled,
+  required List<DesktopInputEvent> events,
+}) {
+  return MaterialApp(
+    home: Scaffold(
+      body: Column(
+        children: <Widget>[
+          Expanded(
+            child: KeyboardForwarder(
+              enabled: enabled,
+              onInput: (DesktopInputEvent event) {
+                events.add(event);
+                return 0;
+              },
+              child: const SizedBox.expand(),
+            ),
+          ),
+          const TextField(key: Key('elsewhere')),
+        ],
+      ),
+    ),
+  );
+}
+
+/// 把一条生命周期消息从平台通道送进 Flutter，模拟系统窗口状态变化。
+///
+/// 不走 `WidgetsBinding.handleAppLifecycleStateChanged`：那是 `@protected`，测试里直接
+/// 调用会被分析器判为越界访问；走平台通道与真机上的路径完全一致。
+Future<void> sendLifecycle(WidgetTester tester, AppLifecycleState state) async {
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    SystemChannels.lifecycle.name,
+    SystemChannels.lifecycle.codec.encodeMessage(state.toString()),
+    null,
+  );
+  await tester.pump();
 }
 
 void main() {
@@ -333,6 +378,211 @@ void main() {
       expect(modifierBitFor(0x38), inputModifierAlt);
       expect(modifierBitFor(0x38 | scancodeExtendedBit), inputModifierAlt);
       expect(modifierBitFor(0x1e), 0, reason: '字母键不是修饰键');
+    });
+  });
+
+  group('R-03 修饰键的原始 up 只在最后一个持有者手上发', () {
+    testWidgets('另一条通道还按着 Ctrl 时，物理抬起不转发原始 up', (WidgetTester tester) async {
+      final SharedModifierState shared = SharedModifierState();
+      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: KeyboardForwarder(
+              enabled: true,
+              modifiers: shared,
+              onInput: (DesktopInputEvent event) {
+                events.add(event);
+                return 0;
+              },
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      expect(events.single.down, isTrue);
+      expect(shared.isHeld(0x1d), isTrue);
+
+      // 输入板把同一个 Ctrl 也锁住了：共享状态里变成两份持有。
+      expect(shared.hold(0x1d), isFalse, reason: '物理键盘已经持有，这里只是加计数');
+      events.clear();
+
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(
+        events,
+        isEmpty,
+        reason: '宿主收到 Ctrl up 会同步自己的 held 标志，提前发会让远端后续 Ctrl+A 失效',
+      );
+      expect(shared.isHeld(0x1d), isTrue, reason: '输入板那份还锁着，共享状态不能清空');
+      expect(shared.mask, inputModifierCtrl);
+    });
+
+    test('输入板解锁时物理键盘还按着，就不发 up', () {
+      final SharedModifierState shared = SharedModifierState();
+      final InputPadState pad = InputPadState(sharedModifiers: shared);
+
+      expect(pad.toggleModifier(0x1d).single.down, isTrue);
+      expect(shared.hold(0x1d), isFalse, reason: '物理键盘也按着，这里只是加计数');
+
+      expect(pad.toggleModifier(0x1d), isEmpty, reason: '最后一个持有者才发 up');
+      expect(shared.isHeld(0x1d), isTrue);
+      expect(shared.mask, inputModifierCtrl);
+
+      expect(shared.release(0x1d), isTrue, reason: '物理键盘松开，计数归零');
+      expect(shared.mask, 0);
+    });
+
+    test('输入板指针松开修饰键时物理键盘还按着，就不发 up', () {
+      final SharedModifierState shared = SharedModifierState();
+      final InputPadState pad = InputPadState(sharedModifiers: shared);
+
+      expect(pad.pressKey(1, 0x1d).single.down, isTrue);
+      expect(shared.hold(0x1d), isFalse);
+
+      expect(pad.releaseKey(1), isEmpty, reason: '最后一个持有者才发 up');
+      expect(shared.isHeld(0x1d), isTrue);
+    });
+  });
+
+  group('R-04 失焦/切后台时补发按住的 up', () {
+    testWidgets('焦点被别的控件抢走时补发 up', (WidgetTester tester) async {
+      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+      await tester.pumpWidget(
+        forwarderAndElsewhere(enabled: true, events: events),
+      );
+      await tester.pump();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+      expect(events.single.down, isTrue);
+
+      // 用户点了外面的输入框：Alt+Tab 切到别的窗口时走的是同一条焦点丢失路径。
+      await tester.tap(find.byKey(const Key('elsewhere')));
+      await tester.pump();
+
+      expect(events.length, 2);
+      expect(events.last.down, isFalse, reason: '不补 up 远端就卡键');
+      expect(events.last.scanCode, 0x1e);
+
+      // 失焦后重复定时器也要停掉，否则远端会一直收到按下。
+      await tester.pump(kKeyRepeatInitialDelay + kKeyRepeatInterval * 2);
+      expect(events.length, 2, reason: '失焦后不该再有补发');
+    });
+
+    testWidgets('应用切到后台时补发 up', (WidgetTester tester) async {
+      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+      await tester.pumpWidget(
+        forwarderAndElsewhere(enabled: true, events: events),
+      );
+      await tester.pump();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+      events.clear();
+
+      await sendLifecycle(tester, AppLifecycleState.inactive);
+
+      expect(events.single.down, isFalse, reason: '切到后台后窗口收不到 KeyUp，必须自己补');
+      expect(events.single.scanCode, 0x4b | scancodeExtendedBit);
+
+      // 还原生命周期，避免影响后面的用例。
+      await sendLifecycle(tester, AppLifecycleState.resumed);
+    });
+  });
+
+  group('R-05 长按重复', () {
+    testWidgets('按住普通键：首次延迟后本地补发按下，抬起后停止', (
+      WidgetTester tester,
+    ) async {
+      final List<DesktopInputEvent> events = await pumpForwarder(
+        tester,
+        enabled: true,
+      );
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+      expect(events.length, 1, reason: '按下先转发一条');
+
+      await tester.pump(kKeyRepeatInitialDelay);
+      expect(events.length, 2, reason: '首次延迟到点补发一条按下');
+      expect(events.last.down, isTrue);
+      expect(events.last.scanCode, 0x1e);
+
+      await tester.pump(kKeyRepeatInterval);
+      expect(events.length, 3, reason: '之后按固定间隔补发');
+
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+      expect(events.last.down, isFalse);
+      final int afterUp = events.length;
+      await tester.pump(kKeyRepeatInterval * 5);
+      expect(events.length, afterUp, reason: '抬起之后不再补发');
+    });
+
+    testWidgets('系统报的重复事件不转发（重复由本地补发）', (WidgetTester tester) async {
+      final List<DesktopInputEvent> events = await pumpForwarder(
+        tester,
+        enabled: true,
+      );
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+      expect(events.length, 1);
+
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.keyA);
+      expect(
+        events.length,
+        1,
+        reason: '系统重复再转发一次，远端就会看到两套节奏叠加',
+      );
+
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+    });
+
+    testWidgets('按住修饰键不补发（按住 Ctrl 不需要连发）', (WidgetTester tester) async {
+      final List<DesktopInputEvent> events = await pumpForwarder(
+        tester,
+        enabled: true,
+      );
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      expect(events.length, 1);
+
+      await tester.pump(kKeyRepeatInitialDelay + kKeyRepeatInterval * 3);
+      expect(events.length, 1, reason: '修饰键不排重复');
+
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(events.last.down, isFalse);
+    });
+  });
+
+  group('R-06 重连后重新取回焦点', () {
+    testWidgets('断开后重连时重新取焦点，物理键盘无需点击即可打字', (WidgetTester tester) async {
+      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+      await tester.pumpWidget(
+        forwarderAndElsewhere(enabled: true, events: events),
+      );
+      await tester.pump();
+
+      // 用户点了别处，焦点离开转发器；autofocus 只在第一次挂载时生效，不会自己回来。
+      await tester.tap(find.byKey(const Key('elsewhere')));
+      await tester.pump();
+
+      await tester.pumpWidget(
+        forwarderAndElsewhere(enabled: false, events: events),
+      );
+      await tester.pump();
+      await tester.pumpWidget(
+        forwarderAndElsewhere(enabled: true, events: events),
+      );
+      await tester.pump(); // post-frame 回调里请求焦点
+      await tester.pump(); // 焦点变更在微任务里落地
+
+      events.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      expect(
+        events.map((DesktopInputEvent event) => event.down).toList(),
+        <bool>[true, false],
+        reason: '重连后不重新取焦点，物理键盘就完全没反应',
+      );
     });
   });
 }

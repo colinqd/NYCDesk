@@ -233,6 +233,16 @@ struct ClientConfig {
   // 静默的，没有这条回调，用户只能看到「点了没反应」。
   // 与 on_decoded_frame 同一条纪律：运行在会话线程，回调内不得阻塞。
   std::function<void(const protocol::InputStats&)> on_input_stats;
+
+  // 对端 START（schema_rev 7）：主控端从这里拿 cursor_baked —— 被控端采集是否把光标
+  // 画进了帧。默认空，CLI 行为不变（CLI 不需要判断藏不藏光标）。
+  // 运行在会话线程，回调内不得阻塞。
+  std::function<void(const protocol::Start&)> on_session_start;
+
+  // 输入往返延迟（schema_rev 7 / Q2）：被控端每 16 条回一条 input_ack，这里给出
+  // 用**本端**发送时刻算出的往返毫秒数。默认空，CLI 行为不变。
+  // 运行在会话线程，回调内不得阻塞。
+  std::function<void(std::uint32_t)> on_input_rtt_ms;
 };
 
 // 返回 Ok = N 条全部按序收回；Timeout = 整轮超时；其余为致命错误。

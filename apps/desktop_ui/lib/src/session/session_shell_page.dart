@@ -1,15 +1,20 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../native/cursor_clip.dart';
 import '../../native/desktop_native.dart';
+import '../../native/relative_pointer.dart';
 import '../../native/ffi.dart';
 import '../pairing/pairing_gateway.dart';
 import 'ime_text_forwarder.dart';
 import 'input_pad_state.dart';
+import 'key_repeat.dart';
 import 'letterbox_fit.dart';
+import 'mouse_lock.dart';
 import 'scan_code_map.dart';
 
 /// 会话只读展示壳：无会话状态机。
@@ -26,6 +31,8 @@ class SessionShellPage extends StatefulWidget {
     this.onInput,
     this.onText,
     this.modifierState,
+    this.cursorClip,
+    this.relativePointer,
   });
 
   final SessionSummary session;
@@ -50,11 +57,19 @@ class SessionShellPage extends StatefulWidget {
   /// （见 [_SessionShellPageState._modifiers]：它必须活过 build，不能是 build 的局部量）。
   final SharedModifierState? modifierState;
 
+  /// 鼠标锁定的原生夹取（`ClipCursor`）。与 [relativePointer] 同时给出才启用锁定入口：
+  /// 只夹取不给位移，光标被关在窗口里而远端指针不动，用户只会觉得鼠标坏了。
+  final CursorClip? cursorClip;
+
+  /// 锁定态的相对位移通道（FFI v1.5 Raw Input 直送）。
+  final RelativePointerTransport? relativePointer;
+
   @override
   State<SessionShellPage> createState() => _SessionShellPageState();
 }
 
-class _SessionShellPageState extends State<SessionShellPage> {
+class _SessionShellPageState extends State<SessionShellPage>
+    with WidgetsBindingObserver {
   /// 两条输入通道共用的修饰键状态。
   ///
   // 合并说明（2026-11-26）：0.3 把本页改成「优先取实时状态」，0.10 把它改成 StatefulWidget，
@@ -73,10 +88,25 @@ class _SessionShellPageState extends State<SessionShellPage> {
   /// 所以状态必须有生命周期：initState 建一次，只随本页销毁而消失。
   late SharedModifierState _modifiers;
 
+  /// 鼠标锁定的状态机；调用方没给原生接口时为 null（预览/测试里的锁定入口禁用）。
+  MouseLock? _mouseLock;
+
+  /// 当前是否处于锁定态（来自 [MouseLock.onChanged]，只驱动 UI）。
+  bool _mouseLocked = false;
+
+  /// 画面内容矩形的**客户端物理像素**矩形，由视频区在布局后上报。
+  Rect? _surfaceRect;
+
+  /// 前台看门狗：Win32 不会在别的窗口拿到焦点时替我们清 `ClipCursor`，
+  /// 所以锁定期间必须自己按固定节奏确认应用仍在前台。
+  Timer? _focusWatchdog;
+
   @override
   void initState() {
     super.initState();
     _modifiers = widget.modifierState ?? SharedModifierState();
+    _createMouseLock();
+    WidgetsBinding.instance.addObserver(this);
   }
 
   @override
@@ -86,6 +116,129 @@ class _SessionShellPageState extends State<SessionShellPage> {
     // 这正是本修复的目的。
     if (widget.modifierState != null && widget.modifierState != _modifiers) {
       _modifiers = widget.modifierState!;
+    }
+    // 会话结束/降级成预览：锁定态必须解除 —— 光标被夹在窗口里而会话没了，
+    // 用户连点别处都没法点。
+    if (widget.onInput == null || !widget.session.sessionRunning) {
+      _unlockMouse();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 失焦/最小化/切桌面一律解除锁定（约束：无条件清除）。
+    if (state != AppLifecycleState.resumed) {
+      _unlockMouse();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _focusWatchdog?.cancel();
+    _focusWatchdog = null;
+    // 销毁路径也要清：锁定态下页面被销毁（断开/切页）时，夹取会留在进程里。
+    _mouseLock?.dispose();
+    _mouseLock = null;
+    super.dispose();
+  }
+
+  /// 建锁定状态机，并把三条「无条件清除」路径接上：应用失焦、前台看门狗、dispose。
+  void _createMouseLock() {
+    final CursorClip? clip = widget.cursorClip;
+    final RelativePointerTransport? transport = widget.relativePointer;
+    if (clip == null || transport == null) {
+      return;
+    }
+    _mouseLock = MouseLock(
+      clip: clip,
+      transport: transport,
+      onChanged: (bool locked) {
+        if (!mounted) {
+          _mouseLocked = locked;
+          return;
+        }
+        setState(() => _mouseLocked = locked);
+      },
+    );
+    _focusWatchdog = Timer.periodic(
+      const Duration(milliseconds: 500),
+      (Timer _) => _checkForeground(),
+    );
+  }
+
+  void _unlockMouse() {
+    final MouseLock? lock = _mouseLock;
+    // 没有处于锁定态就不发通道调用：失焦/断开路径每次重建都会走到这里，
+    // 无条件 unlock 会让每一帧都去 ClipCursor(NULL) 一次（残留夹取由
+    // [MouseLock.dispose] 与 runner 的 WM_ACTIVATE/销毁路径兜底）。
+    if (lock == null || !lock.locked) {
+      return;
+    }
+    unawaited(lock.unlock());
+  }
+
+  void _checkForeground() {
+    final MouseLock? lock = _mouseLock;
+    if (lock == null || !lock.locked) {
+      return;
+    }
+    // lifecycleState 在桌面端启动早期可能是 null：当成在前台，否则一进页面就解锁。
+    final AppLifecycleState? state = WidgetsBinding.instance.lifecycleState;
+    unawaited(lock.checkForeground(
+      isForeground: state == null || state == AppLifecycleState.resumed,
+    ));
+  }
+
+  /// 工具条上的锁定开关。夹不上（切桌面/UAC/无前台窗口）时不进入锁定态，
+  /// 并用一句话说明「为什么点了没反应」——静默失败会让用户以为按钮坏了。
+  Future<void> _toggleMouseLock() async {
+    final MouseLock? lock = _mouseLock;
+    if (lock == null) {
+      return;
+    }
+    if (lock.locked) {
+      await lock.unlock();
+      return;
+    }
+    final Rect? rect = _surfaceRect;
+    if (rect == null) {
+      return; // 还没拿到画面几何（首帧未布局）：这一帧不值得猜一个矩形
+    }
+    if (await lock.lock(rect)) {
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        key: Key('sessionMouseLockFailed'),
+        content: Text('无法锁定鼠标：当前环境不允许夹取光标（切桌面/UAC/窗口不在前台）'),
+      ),
+    );
+  }
+
+  /// Esc 的第一处消费者：锁定态下 Esc 先退出锁定，不再转发给远端
+  /// （远端收到 Esc 会退出全屏/取消对话框，那不是用户此刻想要的）。
+  bool _onEscape() {
+    final MouseLock? lock = _mouseLock;
+    if (lock == null || !lock.locked) {
+      return false;
+    }
+    unawaited(lock.unlock());
+    return true;
+  }
+
+  /// 视频区上报的画面矩形变化：锁定期间跟着重新夹取（窗口移动/缩放/换档位都会变）。
+  void _onSurfaceRect(Rect physicalRect) {
+    if (_surfaceRect == physicalRect) {
+      return;
+    }
+    _surfaceRect = physicalRect;
+    final MouseLock? lock = _mouseLock;
+    if (lock != null && lock.locked) {
+      unawaited(lock.updateRect(physicalRect));
     }
   }
 
@@ -105,6 +258,7 @@ class _SessionShellPageState extends State<SessionShellPage> {
       enabled: inputEnabled,
       onInput: widget.onInput,
       modifiers: _modifiers,
+      onEscape: _onEscape,
       child: Center(
           child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
@@ -167,6 +321,11 @@ class _SessionShellPageState extends State<SessionShellPage> {
                   remoteHeight: _remoteHeight,
                   frameError: live?.frameError,
                   onInput: inputEnabled ? onInput : null,
+                  mouseLockEnabled: inputEnabled && _mouseLock != null,
+                  mouseLocked: _mouseLocked,
+                  remoteCursorBaked: live?.remoteCursorBaked ?? false,
+                  onToggleMouseLock: _toggleMouseLock,
+                  onSurfaceRect: _onSurfaceRect,
                 ),
                 const SizedBox(height: 16),
                 SessionInputPad(
@@ -176,22 +335,7 @@ class _SessionShellPageState extends State<SessionShellPage> {
                       widget.onInput ?? (DesktopInputEvent _) => nycdeskErrUnsupported,
                 ),
                 const SizedBox(height: 16),
-                Card(
-                  key: const Key('sessionStatsPlaceholder'),
-                  child: const Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Wrap(
-                      spacing: 24,
-                      runSpacing: 8,
-                      children: <Widget>[
-                        Text('帧率：—'),
-                        Text('码率：—'),
-                        Text('RTT：—'),
-                        Text('丢帧：—'),
-                      ],
-                    ),
-                  ),
-                ),
+                _buildStatsCard(theme),
                 const SizedBox(height: 24),
                 Align(
                   alignment: Alignment.centerRight,
@@ -238,6 +382,65 @@ class _SessionShellPageState extends State<SessionShellPage> {
 
   int? get _remoteHeight => live?.remoteHeight ?? session.remoteHeight;
 
+  /// 统计卡：媒体指标暂为占位，注入统计是真数据（Q1）。
+  ///
+  /// 为什么把「注入被拒 / 投递失败」摆在这里：用户遇到「点了没反应」时，三种原因
+  /// （被系统拦了、网络卡了、点错位置）在界面上长得一模一样。这两个数是被控端
+  /// `session.input_stats` 里唯一能区分「被拦」的量，摆出来用户至少知道自己不是没点上。
+  Widget _buildStatsCard(ThemeData theme) {
+    final int rejected = live?.inputRejected ?? 0;
+    final int deliveryErrors = live?.inputDeliveryErrors ?? 0;
+    final int rttMs = live?.inputRttMs ?? 0;
+    final bool blocked = rejected + deliveryErrors > 0;
+    final TextStyle? warn = blocked
+        ? TextStyle(color: theme.colorScheme.error, fontWeight: FontWeight.w600)
+        : null;
+    return Card(
+      key: const Key('sessionStatsCard'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Wrap(
+              spacing: 24,
+              runSpacing: 8,
+              children: <Widget>[
+                const Text('帧率：—'),
+                const Text('码率：—'),
+                // RTT 是真数据（Q2）：主控端自己记录的发送时刻 → 被控端 input_ack 回来，
+                // 一次真实往返。0 = 还没测到样本，显示成「—」而不是「0 ms」。
+                Text(rttMs > 0 ? '输入延迟：$rttMs ms' : '输入延迟：—',
+                    key: const Key('sessionInputRtt')),
+                const Text('丢帧：—'),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 24,
+              runSpacing: 8,
+              children: <Widget>[
+                Text('注入被拒：$rejected',
+                    key: const Key('sessionInputRejected'), style: warn),
+                Text('投递失败：$deliveryErrors',
+                    key: const Key('sessionInputDeliveryErrors'), style: warn),
+              ],
+            ),
+            if (blocked) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                '可能因权限被系统拦截（UIPI）：被控端目标窗口以管理员权限运行时，'
+                '非提权的主控端注入会被 Windows 静默丢弃',
+                key: const Key('sessionInputBlockedHint'),
+                style: TextStyle(color: theme.colorScheme.error, fontSize: 12),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   String _textureSummary() {
     if (!widget.session.nativeBacked) {
       return '';
@@ -272,6 +475,7 @@ class KeyboardForwarder extends StatefulWidget {
     required this.child,
     this.onInput,
     this.modifiers,
+    this.onEscape,
   });
 
   final bool enabled;
@@ -281,19 +485,27 @@ class KeyboardForwarder extends StatefulWidget {
   /// 两条通道共用的修饰键状态；null 时本 widget 自建（单独测试用）。
   final SharedModifierState? modifiers;
 
+  /// Esc 的第一处消费者（鼠标锁定用它退出锁定）。返回 true = 已消费，
+  /// 这一条 Esc 不再转发给远端；false/null = 照常转发。
+  final bool Function()? onEscape;
+
   @override
   State<KeyboardForwarder> createState() => _KeyboardForwarderState();
 }
 
-class _KeyboardForwarderState extends State<KeyboardForwarder> {
+class _KeyboardForwarderState extends State<KeyboardForwarder>
+    with WidgetsBindingObserver {
   final FocusNode _focusNode = FocusNode(debugLabel: 'nycdesk-keyboard');
 
   /// 按住中的扫描码 → 丢弃标记。
   ///
-  /// 为什么要跟踪：系统有**自动重复**（按住 A 会连续发 KeyDown）。我们不转发重复键
-  /// （远端会自己产生重复），但必须保证「重复期间的抬起」能正常处理——否则
-  /// 用户按住久一点，松手时会被误判成「没按下过」而吞掉 KeyUp，远端就卡键了。
+  /// 为什么要跟踪：按住一个键会持续产生按下事件，重复的补发由 [KeyRepeat] 负责（R-05），
+  /// 但无论如何，重复期间的抬起都必须能正常配对——否则用户按住久一点，松手时会被
+  /// 误判成「没按下过」而吞掉 KeyUp，远端就卡键了。
   final Set<int> _held = <int>{};
+
+  /// 长按重复的本地补发（R-05）；抬起/断开/失焦时停掉。
+  late final KeyRepeat _repeat = KeyRepeat(onRepeat: _onRepeat);
 
   late SharedModifierState _modifiers;
 
@@ -301,6 +513,9 @@ class _KeyboardForwarderState extends State<KeyboardForwarder> {
   void initState() {
     super.initState();
     _modifiers = widget.modifiers ?? SharedModifierState();
+    // R-04：Alt+Tab 切走时收不到 KeyUp，必须靠焦点/生命周期变化自己补。
+    _focusNode.addListener(_onFocusChanged);
+    WidgetsBinding.instance.addObserver(this);
   }
 
   @override
@@ -310,37 +525,67 @@ class _KeyboardForwarderState extends State<KeyboardForwarder> {
       _modifiers = widget.modifiers!;
     }
     // 会话断开时把本地按住的键抬起——与输入板同一套「断开即全释放」纪律。
-    if (oldWidget.enabled && !widget.enabled && _held.isNotEmpty) {
-      final int Function(DesktopInputEvent)? emit = widget.onInput;
-      if (emit != null) {
-        for (final int scanCode in _held) {
-          if (modifierBitFor(scanCode) != 0) {
-            _modifiers.release(scanCode);
-          }
-          emit(
-            DesktopInputEvent(
-              kind: desktopInputKey,
-              scanCode: scanCode,
-              down: false,
-              modifiers: _modifiers.mask,
-            ),
-          );
+    if (oldWidget.enabled && !widget.enabled) {
+      _releaseHeld();
+    }
+    // R-06：autofocus 只在首次挂载生效，连接由 false→true 时必须显式重取焦点，
+    // 否则用户不点一下页面就永远打不了字（键盘事件全被丢掉）。
+    if (!oldWidget.enabled && widget.enabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.enabled) {
+          _focusNode.requestFocus();
         }
-      }
-      _held.clear();
+      });
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 切到后台/失活时窗口不再收键盘事件；不补 up 的话远端会一直按着那个键。
+    if (state != AppLifecycleState.resumed) {
+      _releaseHeld();
+    }
+  }
+
+  void _onFocusChanged() {
+    if (!_focusNode.hasFocus) {
+      _releaseHeld();
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _focusNode.removeListener(_onFocusChanged);
     // 页面销毁时若有按住的键，本地必须抬起，否则远端保持按下状态（卡键）。
     // 这里直接发 up，不依赖 dispose 期间 setState（那会抛异常）。
-    if (_held.isNotEmpty && widget.onInput != null) {
+    _releaseHeld();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  /// 把本地按住的键全部抬起并清空状态（断开/失焦/生命周期/销毁共用一条路径）。
+  ///
+  /// 为什么不逐处复制：R-04 之后有四个触发点，复制四份迟早漏掉一处，
+  /// 而漏掉的那一处就是「远端卡键」。
+  void _releaseHeld() {
+    _repeat.clear();
+    if (_held.isEmpty) {
+      return;
+    }
+    final int Function(DesktopInputEvent)? emit = widget.onInput;
+    if (emit != null) {
       for (final int scanCode in _held) {
-        if (modifierBitFor(scanCode) != 0) {
+        final int bit = modifierBitFor(scanCode);
+        if (bit != 0) {
           _modifiers.release(scanCode);
         }
-        widget.onInput!(
+        // R-03：另一条通道仍持有同一个修饰键时，原始 up 不能发——宿主会真的松开
+        // 系统层按键，而它自己的 held 标志仍是「按着」，下一次 Ctrl+A 就失效。
+        if (bit != 0 && _modifiers.isHeld(scanCode)) {
+          continue;
+        }
+        emit(
           DesktopInputEvent(
             kind: desktopInputKey,
             scanCode: scanCode,
@@ -349,18 +594,25 @@ class _KeyboardForwarderState extends State<KeyboardForwarder> {
           ),
         );
       }
-      _held.clear();
     }
-    _focusNode.dispose();
-    super.dispose();
+    _held.clear();
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    // Esc 优先给页面消费（锁定态退出）：放在 enabled 判断之前，是因为「能退出锁定」
+    // 比「能不能转发按键」重要 —— 锁定态下这是唯一的本地出口。
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape &&
+        (widget.onEscape?.call() ?? false)) {
+      return KeyEventResult.handled;
+    }
     if (!widget.enabled || widget.onInput == null) {
       return KeyEventResult.ignored;
     }
-    // 只处理按下与抬起；重复事件直接透传，不转发、不消费。
-    if (event is! KeyDownEvent && event is! KeyUpEvent) {
+    // 只处理按下、抬起与自动重复；其余事件（字符事件等）直接透传。
+    if (event is! KeyDownEvent &&
+        event is! KeyUpEvent &&
+        event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
 
@@ -371,20 +623,36 @@ class _KeyboardForwarderState extends State<KeyboardForwarder> {
     }
 
     final bool isDown = event is KeyDownEvent;
+    final int modifierBit = modifierBitFor(scanCode);
+    // R-05：系统报的重复（KeyRepeatEvent）一律不转——重复由 [KeyRepeat] 在本地按固定
+    // 节奏补发，转发系统重复会让远端同时看到两套节奏（而系统到底给不给重复，取决于驱动）。
+    if (event is KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
     if (isDown) {
       if (!_held.add(scanCode)) {
-        // 已在按住集合里 = 系统自动重复触发的 KeyDown：不重复转发。
+        // 同一键已在按住集合里：重复的按下变体，本地补发已经在跑，不重复转发。
         return KeyEventResult.ignored;
       }
-      if (modifierBitFor(scanCode) != 0) {
+      if (modifierBit != 0) {
         _modifiers.hold(scanCode);
+      } else {
+        // 修饰键的重复没有意义（按住 Ctrl 不需要连发），只给普通键排重复。
+        _repeat.start(scanCode);
       }
     } else {
       // 抬起时即使不在集合里也要转发：可能是「按下发生在 enabled 之前」
       // 或集合被清理过。多一个 up 是无害的（远端对无 down 的 up 会忽略），
       // 少一个 up 才是卡键。宁可多发。
-      if (_held.remove(scanCode) && modifierBitFor(scanCode) != 0) {
+      if (_held.remove(scanCode) && modifierBit != 0) {
         _modifiers.release(scanCode);
+      }
+      _repeat.stop(scanCode);
+      // R-03：另一条通道仍持有这个修饰键时，把原始 up 留给最后一个持有者。
+      // 宿主收到修饰键 up 会按原始事件同步自己的 held 标志，但系统层的释放已经发生；
+      // 提前释放会让远端后续 Ctrl+A 失效（held 仍为 true，不再重新按下）。
+      if (modifierBit != 0 && _modifiers.isHeld(scanCode)) {
+        return KeyEventResult.ignored;
       }
     }
 
@@ -400,6 +668,29 @@ class _KeyboardForwarderState extends State<KeyboardForwarder> {
     // 始终返回 ignored：键已经转发，但不阻止 Flutter/系统继续处理。
     // 理由见类注释「为什么不拦截系统快捷键」。
     return KeyEventResult.ignored;
+  }
+
+  /// [KeyRepeat] 到点时补发一条按下（R-05）。
+  ///
+  /// 只在键仍按着、转发仍开着时补发：定时器可能在抬起/断开的同一帧里排队，
+  /// 多补一条按下的后果是远端多按一次，宁可少补。
+  void _onRepeat(int scanCode) {
+    if (!mounted || !widget.enabled || !_held.contains(scanCode)) {
+      _repeat.stop(scanCode);
+      return;
+    }
+    final int Function(DesktopInputEvent)? emit = widget.onInput;
+    if (emit == null) {
+      return;
+    }
+    emit(
+      DesktopInputEvent(
+        kind: desktopInputKey,
+        scanCode: scanCode,
+        down: true,
+        modifiers: _modifiers.mask,
+      ),
+    );
   }
 
   @override
@@ -434,6 +725,11 @@ class SessionVideoDock extends StatefulWidget {
     this.remoteHeight,
     this.frameError,
     this.onInput,
+    this.mouseLockEnabled = false,
+    this.mouseLocked = false,
+    this.remoteCursorBaked = false,
+    this.onToggleMouseLock,
+    this.onSurfaceRect,
   });
 
   final int? textureId;
@@ -448,6 +744,24 @@ class SessionVideoDock extends StatefulWidget {
 
   /// 画面上的输入回调；null 时画面只读（预览/未连接），缩放只在档位之间切。
   final int Function(DesktopInputEvent)? onInput;
+
+  /// 是否显示「锁定鼠标」入口（有原生夹取通道 + 会话可交互时才显示）。
+  final bool mouseLockEnabled;
+
+  /// 当前是否处于锁定态：锁定态停止发绝对位移。
+  final bool mouseLocked;
+
+  /// 被控端采集是否把光标画进了帧（schema_rev 7）。只有 true 才允许隐藏本地光标：
+  /// 藏了而画面里没有光标，用户一个光标都看不见（M4 的安全前提）。
+  final bool remoteCursorBaked;
+
+  final VoidCallback? onToggleMouseLock;
+
+  /// 画面内容矩形的**客户端物理像素**矩形（原点 = 窗口内容区左上角）。
+  ///
+  /// 为什么由本 widget 上报而不是页面自己算：矩形依赖 letterbox 档位、缩放系数与
+  /// 滚动偏移三层几何，只有这里同时知道三者；页面只用它去夹取光标。
+  final ValueChanged<Rect>? onSurfaceRect;
 
   @override
   State<SessionVideoDock> createState() => _SessionVideoDockState();
@@ -469,6 +783,43 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
   SessionZoomMode _mode = SessionZoomMode.fit;
   double _zoom = kSessionZoomDefault;
   Offset _viewAnchor = kSessionDefaultViewAnchor;
+
+  /// 背板的 RenderObject 锚点（`Key('sessionVideoBox')` 被既有测试用着，不能占）。
+  final GlobalKey _videoBoxKey = GlobalKey();
+
+  /// 上一次上报的物理像素矩形：只在真的变了才回调，避免每帧一次 setState 链。
+  Rect? _reportedSurfaceRect;
+
+  /// 布局完成后把画面内容矩形的物理像素坐标算出来上报（锁定时光标夹在这里）。
+  ///
+  /// 为什么必须等 post-frame：build 期间 `findRenderObject()` 的尺寸/位置还是上一帧的，
+  /// 拿它算夹取矩形会把光标锁在窗口挪动之前的位置上。
+  void _reportSurfaceRect(SessionViewGeometry geometry) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      final RenderObject? render = _videoBoxKey.currentContext?.findRenderObject();
+      if (render is! RenderBox || !render.hasSize) {
+        return;
+      }
+      // Flutter 的全局坐标是逻辑像素；夹取要物理像素（runner 只做 ClientToScreen）。
+      final double dpr = View.of(context).devicePixelRatio;
+      final Offset origin =
+          render.localToGlobal(Offset.zero) + geometry.contentRect.topLeft;
+      final Rect physical = Rect.fromLTWH(
+        origin.dx * dpr,
+        origin.dy * dpr,
+        geometry.contentRect.width * dpr,
+        geometry.contentRect.height * dpr,
+      );
+      if (physical == _reportedSurfaceRect) {
+        return;
+      }
+      _reportedSurfaceRect = physical;
+      widget.onSurfaceRect?.call(physical);
+    });
+  }
 
   void _setMode(SessionZoomMode mode) {
     if (_mode == mode) {
@@ -546,12 +897,16 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
           devicePixelRatio: dpr,
         );
         final int Function(DesktopInputEvent)? emit = widget.onInput;
+        if (widget.mouseLockEnabled) {
+          _reportSurfaceRect(geometry);
+        }
         return Center(
           child: SizedBox(
             key: const Key('sessionVideoBox'),
             width: available,
             height: boxHeight,
             child: DecoratedBox(
+              key: _videoBoxKey,
               // 黑背板：letterbox 的黑边是**看得见的黑**，不是页面底色。
               // 也让「点在黑边上」有个明确的落点（会被夹到画面边缘）。
               decoration: BoxDecoration(
@@ -578,6 +933,8 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                           fit: geometry.fit,
                           zoom: geometry.zoomFactor,
                           canPan: geometry.overflows,
+                          locked: widget.mouseLocked,
+                          hideCursor: widget.mouseLocked && widget.remoteCursorBaked,
                           onInput: emit,
                           onZoom: (Offset at, double nextZoom) =>
                               _zoomAt(geometry, at, nextZoom),
@@ -638,6 +995,28 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                       '中键拖动平移',
                       key: Key('sessionViewPanHint'),
                       style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                  if (widget.mouseLockEnabled && widget.mouseLocked && !widget.remoteCursorBaked)
+                    const Text(
+                      '被控端未把光标画入画面：本地光标保持可见',
+                      key: Key('sessionMouseLockNoCursor'),
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                  if (widget.mouseLockEnabled)
+                    IconButton(
+                      key: const Key('sessionMouseLock'),
+                      onPressed: widget.onToggleMouseLock,
+                      tooltip: widget.mouseLocked
+                          ? '退出鼠标锁定（Esc）'
+                          : '锁定鼠标：光标夹在画面内，按 Esc 退出',
+                      iconSize: 16,
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                      icon: Icon(
+                        widget.mouseLocked ? Icons.lock : Icons.mouse,
+                        color: widget.mouseLocked ? Colors.white : Colors.white70,
+                      ),
                     ),
                   IconButton(
                     key: const Key('sessionZoomReset'),
@@ -784,6 +1163,8 @@ class _RemoteSurfaceInput extends StatefulWidget {
     required this.onInput,
     required this.onZoom,
     required this.onPan,
+    this.locked = false,
+    this.hideCursor = false,
   });
 
   final LetterboxFit fit;
@@ -798,6 +1179,17 @@ class _RemoteSurfaceInput extends StatefulWidget {
   final void Function(Offset at, double nextZoom) onZoom;
   final void Function(Offset delta) onPan;
 
+  /// 锁定态：本地光标隐藏、**不再发绝对位移**（位移由 native 的 Raw Input 直送）。
+  ///
+  /// 为什么不发绝对位移：锁定时光标被夹在画面内，绝对坐标在到达夹取边界后就停了，
+  /// 而 Raw Input 仍报真实增量 —— 两条通道同时存在时，远端会看到「一边按绝对坐标
+  /// 被拽回、一边按增量往前跑」的抖动。按键与滚轮仍走这里：它们没有坐标语义。
+  final bool locked;
+
+  /// 是否隐藏本地光标。只有「锁定 + 被控端确实把光标画进画面」才为 true：
+  /// 画面里没有光标时藏掉本地的，等于让用户在盲操作。
+  final bool hideCursor;
+
   @override
   State<_RemoteSurfaceInput> createState() => _RemoteSurfaceInputState();
 }
@@ -810,6 +1202,9 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
   Offset? _panFrom;
 
   void _emitMove(Offset local) {
+    if (widget.locked) {
+      return; // 位移交给 native 的相对通道（见 [locked]）
+    }
     final ({int xNorm, int yNorm}) norm = widget.fit.normalize(local);
     widget.onInput(
       DesktopInputEvent(
@@ -893,7 +1288,9 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
   @override
   Widget build(BuildContext context) {
     return MouseRegion(
-      cursor: SystemMouseCursors.precise,
+      // 锁定态且画面里确实有光标时才隐藏本地光标：屏幕上再留一个指针，用户会以为
+      // 那就是远端光标位置；而画面里没有光标时又藏掉本地的，用户会一个光标都看不见。
+      cursor: widget.hideCursor ? SystemMouseCursors.none : SystemMouseCursors.precise,
       child: Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: _onDown,
