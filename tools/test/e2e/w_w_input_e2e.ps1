@@ -405,21 +405,41 @@ try {
     Write-Output "== 用例 5：注入时延（同机段）=="
     Invoke-Case "latency" {
         param($ctx)
-        @((New-Move 0 $ctx.NormBody), (New-Button 1 $true), (New-Button 2 $false))
+        # 连发 5 次「移到父窗口空白处 → 左键按下 → 抬起」，取中位数。
+        # 为什么不是一个样本：这条链路里有一次系统调度抖动就够让单样本变成 53 ms（实测见过），
+        # 而单样本既不能证明慢也不能证明快。中位数对单次抢占不敏感，仍能反映真实路径。
+        $lines = @()
+        $seq = 0
+        foreach ($i in 1..5) {
+            $lines += (New-Move $seq $ctx.NormBody); $seq++
+            $lines += (New-Button $seq $true); $seq++
+            $lines += (New-Button $seq $false); $seq++
+        }
+        $lines
     } {
         param($ctx, $rx, $clientOut)
-        $rxDown = $rx | Where-Object { $_.Message.kind -eq "MouseButton" -and $_.Message.down } | Select-Object -Last 1
-        $landing = $null
-        if ($rxDown) {
-            $landing = Wait-Until {
-                Get-TargetEvents $ctx.EventsPath | Where-Object { $_.ev -eq "lbuttondown" -and $_.t_us -ge $rxDown.At } | Select-Object -First 1
-            } $CaseTimeoutMs
+        $rxDowns = @($rx | Where-Object { $_.Message.kind -eq "MouseButton" -and $_.Message.down })
+        # 5 次点击可能不是同时到齐，等到「落点数 ≥ 3」再算，避免读到半截
+        $null = Wait-Until {
+            $ev = @(Get-TargetEvents $ctx.EventsPath | Where-Object { $_.ev -eq "lbuttondown" })
+            if ($ev.Count -ge 3) { $ev } else { $null }
+        } $CaseTimeoutMs
+        $landings = @(Get-TargetEvents $ctx.EventsPath | Where-Object { $_.ev -eq "lbuttondown" } | Sort-Object t_us)
+        $samples = @()
+        $used = 0
+        foreach ($down in $rxDowns) {
+            $hit = $landings | Where-Object { $_.t_us -ge $down.At } | Select-Object -First 1
+            if ($hit) {
+                $samples += (($hit.t_us - $down.At) / 1000.0)
+                $landings = @($landings | Where-Object { $_.t_us -gt $hit.t_us })
+            }
         }
-        if ($rxDown -and $landing) {
-            $ms = ($landing.t_us - $rxDown.At) / 1000.0
-            Add-Check "latency_click_host_side" ($ms -lt 50 -and $ms -gt 0) ("host 解码 → 目标窗口收到点击 = {0:N2} ms（at_us={1} / t_us={2}，同机同轴相减）" -f $ms, $rxDown.At, $landing.t_us)
+        if ($samples.Count -ge 3) {
+            $sorted = @($samples | Sort-Object)
+            $median = $sorted[[int][math]::Floor($sorted.Count / 2)]
+            Add-Check "latency_click_host_side" ($median -lt 50) ("host 解码 → 目标窗口收到点击 中位数 = {0:N2} ms（{1} 个样本：{2}；同机同轴相减，两个时间戳都是 system_clock 微秒）" -f $median, $samples.Count, (($samples | ForEach-Object { "{0:N2}" -f $_ }) -join " / "))
         } else {
-            Add-Check "latency_click_host_side" $false "没拿到「父窗口 lbuttondown」或对应的 input_rx 时间戳"
+            Add-Check "latency_click_host_side" $false ("只配到 {0} 个样本（期望 ≥3），拿不到可用的时延" -f $samples.Count)
         }
     }
 } finally {

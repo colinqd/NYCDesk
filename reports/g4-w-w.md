@@ -81,7 +81,7 @@ event=session.done role=client transport=tcp frames=300 decode_errors=0
   - 拖动：窗口矩形 `0,0,1920,1080 → 120,80,2040,1160`（位移 120,80，与注入位移一致）
   - 滚轮：`wheel_notches 0 → 3`，事件 `delta` 均为 120 的整数倍
   - 键盘：目标 EDIT 文本 `nycdesk42`（18 条 Key → 9 字符）
-  - 注入时延（**同机段**：host `at_us` 与目标窗口 `t_us` 同为 system_clock 微秒）：4.99 / 7.31 / 9.20 ms
+  - 注入时延（**同机段**：host `at_us` 与目标窗口 `t_us` 同为 system_clock 微秒）：中位数 **5.00 / 4.67 / 3.33 ms**（每轮 5 次点击取中位数；单次样本见过 0.3 ms 也有过 53 ms，差距是系统调度抖动，所以判据不建在单样本上）
   把 `input_pipeline.cpp:241` 改回 `move.x/move.y` 重建后，同一脚本 **3/8**（5 项转红，光标 `0,0`）；
   还原后 8/8。判据确实抓得住这个 bug，不是又一个恒真的空关卡。
 
