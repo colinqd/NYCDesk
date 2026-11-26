@@ -511,6 +511,9 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			}
 			// 已注册的连接把 ping 当心跳：设备被 Sweep 清掉后这里会回 DEVICE_OFFLINE。
 			if deviceID != "" {
+				// debug 级留一行：中继会话期间"心跳还在跑"这件事只能从服务端看到
+				// （客户端只在失败时说话），没有这行 e2e 就没法与"注册早已过期"区分。
+				debugf(logger, "ping device=%s nonce=%d", deviceID, message.Nonce)
 				if regErr := reg.Heartbeat(ctx, deviceID); regErr != nil {
 					replyRegistryError(conn, regErr, logger)
 					continue

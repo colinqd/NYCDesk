@@ -19,6 +19,7 @@
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/relay.hpp"
 #include "nycdesk/transport/session_tls.hpp"
 
 namespace nycdesk {
@@ -221,6 +222,22 @@ struct ClientConfig {
   // 日志关联标识（如信令分配/客户端生成的会话号）。运行器只把它的 SHA-256 摘要
   // 写进结构化日志，原文既不落盘也不进摘要行（P2-B2）。
   std::string session_id;
+
+  // ---- W2.4：经中继进入会话 ----
+  // relay.configured() 时不再直连 endpoint，而是先向中继拨号（票据前导），再在
+  // 这条流上做会话 TLS（仍端到端，中继看不到明文）。
+  //
+  // 代价必须写明：票据一次性，所以**中继会话不会自动重连成功** —— channel 的重试
+  // 会以 replay 被中继拒掉，最终落到 Closed。重连的唯一正确做法是回到信令服务
+  // 重新申请授权（新票据），即下面两个字段：非空时建链失败会换票再拨，退避与
+  // 次数上限按 relay_retry 走；为空即"一次性会话"（旧行为，断链即终态）。
+  //
+  // 注意分工：这里的刷新只覆盖"建链阶段"。会话跑起来之后断链，会在 relay 模式下
+  // 由 channel 直接落到 Closed 交回调用方（不做透明重连，因为旧票已作废），
+  // 由壳重新调用本函数 —— 这样"重连要换票"这条语义只有一处实现。
+  transport::RelayEndpoint relay;
+  transport::RelayRefreshFn relay_refresh;
+  transport::RelayRetryPolicy relay_retry;
 
   // 可选帧落地回调：解码帧有效后立即调用（在落盘/质量比较之前）。
   // 运行在会话线程，回调内不得阻塞；默认空，CLI 调用方行为完全不变。

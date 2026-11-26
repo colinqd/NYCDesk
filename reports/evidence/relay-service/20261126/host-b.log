@@ -1,0 +1,27 @@
+session_tls=on spki_pin=b3eeefa0823913c677993f9687940d45eea090c8e3462668b33be5e428244940
+identity=ready fingerprint=2b215f5a985db2ae
+{"event":"device.identity","timestamp":"2026-11-26T16:17:39.406Z","role":"host","status":"ready","fingerprint":"2b215f5a985db2ae"}
+log_summary event=device.identity role=host status=ready fingerprint=2b215f5a985db2ae
+pair_code=300304 device_id=nycdesk-host-2b215f5a985db2ae candidate=192.168.110.228:60286 signaling=127.0.0.1:33100 tls=1.3
+{"event":"signaling.registered","timestamp":"2026-11-26T16:17:39.668Z","role":"host","transport":"tls","tls_version":"1.3","port":60286}
+log_summary event=signaling.registered role=host transport=tls tls_version=1.3 port=60286
+relay_grant role=host session=nycdesk-sess-127977972701200 addr=127.0.0.1:33200 expires_at_ms=1795709921024
+{"event":"relay.grant","timestamp":"2026-11-26T16:17:41.025Z","role":"host","session":"nycdesk-sess-127977972701200","port":33200}
+log_summary event=relay.grant role=host session=nycdesk-sess-127977972701200 port=33200
+port=0
+relay=127.0.0.1:33200 role=host
+session_tls=on spki_pin=b3eeefa0823913c677993f9687940d45eea090c8e3462668b33be5e428244940
+host_state capture_level=none capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-26T16:17:41.038Z","role":"host","capture_level":"none","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=none degraded=0 encoder=mf_software
+relay_prelude=pairing_done role=host session=nycdesk-sess-127977972701200 peer=127.0.0.1:33200
+session_tls=1.3 role=host peer_pin=
+host: 已释放全部注入键（收到 Bye）
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-26T16:17:41.474Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=6 bytes=48856 keyframes=1 forced_idr=0
+{"event":"video.tx","timestamp":"2026-11-26T16:17:41.474Z","role":"host","frames":6,"bytes":48856,"keyframes":1}
+log_summary event=video.tx role=host frames=6 bytes=48856 keyframes=1
+{"event":"session.done","timestamp":"2026-11-26T16:17:41.474Z","role":"host","transport":"tls"}
+log_summary event=session.done role=host transport=tls

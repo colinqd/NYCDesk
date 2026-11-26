@@ -622,10 +622,29 @@ Status RunClient(const ClientConfig& config) {
   const transport::Endpoint endpoint = config.endpoint;
   const std::uint32_t connect_timeout_ms = config.channel.connect_timeout_ms;
   const transport::SessionTlsConfig tls = config.tls;
-  auto dial = [endpoint, connect_timeout_ms, tls](transport::Socket** out) -> Status {
-    return transport::DialSession(endpoint, tls, connect_timeout_ms, out);
-  };
-  std::unique_ptr<Channel> channel = transport::MakeMessageChannel(dial, config.channel, clock);
+  const transport::RelayEndpoint relay = config.relay;
+  // 直连与中继在"谁先说话"上不同：中继要先过票据前导，配上了才轮到 TLS。
+  // 但两边的结果都是"一条已验身份的加密流"，所以后面一行代码都不用改。
+  std::unique_ptr<Channel> channel;
+  if (relay.configured()) {
+    // 中继模式不走 channel 自己的重拨：那张票已经用掉了，重拨只会被中继按 replay
+    // 拒掉，把"授权过期"伪装成"网络抖动"。这里建链一次就交给 Connected 通道，
+    // 断链即 Closed 返回调用方换票重来（见 ClientConfig::relay_refresh 的注释）。
+    auto live = std::make_shared<transport::RelayEndpoint>(relay);
+    transport::Socket* raw = nullptr;
+    const Status relayed = transport::DialSessionWithRefresh(endpoint, live.get(), config.relay_refresh,
+                                                             config.relay_retry, tls, connect_timeout_ms, &raw);
+    if (!IsOk(relayed) || raw == nullptr) {
+      std::fprintf(stderr, "client: 中继建链失败（%s）\n", StatusName(relayed));
+      return IsOk(relayed) ? Status::IoError : relayed;
+    }
+    channel = transport::MakeConnectedChannel(std::unique_ptr<transport::Socket>(raw), config.channel, clock);
+  } else {
+    auto dial = [endpoint, connect_timeout_ms, tls, relay](transport::Socket** out) -> Status {
+      return transport::DialSessionOrRelay(endpoint, relay, tls, connect_timeout_ms, out);
+    };
+    channel = transport::MakeMessageChannel(dial, config.channel, clock);
+  }
 
   if (config.oversize_probe) {
     // 反证：超过上限的载荷必须被**本地**拒收（不是发出去让对端崩）。

@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"nycdesk/signaling/internal/protocol"
+	"nycdesk/signaling/internal/relaytoken"
 )
 
 // ---------------------------------------------------------------------------
@@ -35,6 +37,20 @@ func (c *fakeClock) Advance(delta time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = c.now.Add(delta)
+}
+
+// testRelaySecret 是所有中继测试共用的密钥。它不是凭据（只在测试进程内），
+// 但必须 ≥32 字节 —— 短密钥会在 New 里被拒，那会让每个用例都卡在启动期。
+var testRelaySecret = bytes.Repeat([]byte{0x7C}, relaytoken.MinSecretBytes)
+
+// withRelay 给 Options 打开中继授权（与生产同一套校验路径，只是地址是测试值）。
+func withRelay(opts *Options) {
+	opts.Relay = RelayOptions{
+		Addr:   "relay.nycdesk.test",
+		Port:   3002,
+		Secret: testRelaySecret,
+		TTL:    60 * time.Second,
+	}
 }
 
 func newTestRegistry(t *testing.T, mutate func(*Options)) (Registry, *fakeClock) {
@@ -290,7 +306,7 @@ func TestExchangeCandidateDeduplicates(t *testing.T) {
 }
 
 func TestRelayGrantIsIssuedPerSession(t *testing.T) {
-	reg, _ := newTestRegistry(t, nil)
+	reg, clock := newTestRegistry(t, withRelay)
 	registerDevice(t, reg, "dev-a")
 	if err := reg.Connect(context.Background(), "sess-1", "dev-a", ""); err != nil {
 		t.Fatalf("Connect 失败：%v", err)
@@ -300,15 +316,77 @@ func TestRelayGrantIsIssuedPerSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Relay 失败：%v", err)
 	}
-	if len(grant.Token) != 32 {
-		t.Fatalf("令牌应是 32 位十六进制，实际 %q", grant.Token)
+	// 地址/端口来自配置，不再是占位串 + 0。
+	if grant.Addr != "relay.nycdesk.test" || grant.Port != 3002 {
+		t.Fatalf("中继地址应取自配置，实际 %s:%d", grant.Addr, grant.Port)
 	}
-	if grant.ExpiresAt.IsZero() {
-		t.Fatal("中继授权必须有过期时间")
+	if grant.ExpiresAt.IsZero() || !grant.ExpiresAt.Equal(clock.Now().Add(60*time.Second)) {
+		t.Fatalf("过期时间应为 签发时刻+TTL，实际 %v", grant.ExpiresAt)
+	}
+	// 令牌必须能被**中继侧那份校验器**验过：签发与校验共用 relaytoken，
+	// 这一步等于把 W2.3 与 W2.4 的接口焊在一起（地址对了但票验不过是最常见的半成品）。
+	verifier := relaytoken.NewVerifier(testRelaySecret, clock.Now)
+	if _, err := verifier.Verify(grant.Token); err != nil {
+		t.Fatalf("签发的令牌应能验签：%v", err)
+	}
+
+	// 未启用中继的服务器：明确拒，而不是发占位票。
+	plain, _ := newTestRegistry(t, nil)
+	registerDevice(t, plain, "dev-b")
+	if err := plain.Connect(context.Background(), "sess-p", "dev-b", ""); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if _, err := plain.Relay(context.Background(), "sess-p"); !errors.Is(err, protocol.ErrorRelayRequired) {
+		t.Fatalf("未配置中继应返回 RELAY_REQUIRED，实际 %v", err)
 	}
 
 	if _, err := reg.Relay(context.Background(), "sess-missing"); !errors.Is(err, protocol.ErrorDeviceOffline) {
 		t.Fatalf("不存在的会话应返回 DEVICE_OFFLINE，实际 %v", err)
+	}
+}
+
+// 重新授权：同一会话可以反复申请中继票，每次都是全新的一张（新 nonce、新代数），
+// 旧票代数落后。这条是"断链后能重新拿到票"的地基——如果只允许申请一次，
+// 一次 30 秒的信号空档就会把会话永久终结。
+func TestRelayReissueYieldsNewerGeneration(t *testing.T) {
+	reg, clock := newTestRegistry(t, withRelay)
+	ctx := context.Background()
+	registerDevice(t, reg, "dev-host")
+	if err := reg.Connect(ctx, "sess-reauth", "dev-host", ""); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	first, err := reg.Relay(ctx, "sess-reauth")
+	if err != nil {
+		t.Fatalf("首次申请: %v", err)
+	}
+	second, err := reg.Relay(ctx, "sess-reauth")
+	if err != nil {
+		t.Fatalf("重新申请: %v", err)
+	}
+	if first.Generation != 1 || second.Generation != 2 {
+		t.Fatalf("代数应逐次递增：first=%d second=%d", first.Generation, second.Generation)
+	}
+	if first.Token == second.Token {
+		t.Fatal("重新申请必须签出不同的票（否则重放面没变）")
+	}
+
+	// 两张票都仍是**结构上有效**的票据，只是代数不同：判新旧是验证方（中继）的事。
+	verifier := relaytoken.NewVerifier(testRelaySecret, clock.Now)
+	oldClaims, err := verifier.Verify(first.Token)
+	if err != nil {
+		t.Fatalf("旧票应仍可验签（是否作废由中继按代数判）：%v", err)
+	}
+	newClaims, err := verifier.Verify(second.Token)
+	if err != nil {
+		t.Fatalf("新票应可验签：%v", err)
+	}
+	if oldClaims.Generation >= newClaims.Generation {
+		t.Fatalf("旧票代数必须小于新票：%d vs %d", oldClaims.Generation, newClaims.Generation)
+	}
+	// 有效期也必须刷新：否则"重新申请"只是换了个 nonce，票仍会在几秒后过期。
+	if !second.ExpiresAt.After(first.ExpiresAt) && !second.ExpiresAt.Equal(first.ExpiresAt) {
+		t.Fatalf("新票的过期时间不应早于旧票：%v vs %v", second.ExpiresAt, first.ExpiresAt)
 	}
 }
 

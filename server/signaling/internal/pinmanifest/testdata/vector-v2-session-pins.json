@@ -1,0 +1,26 @@
+{
+  "key_id": "nycd-test-vector-2",
+  "manifest": {
+    "endpoints": [
+      {
+        "host": "signal.aisvr.asia",
+        "port": 3000,
+        "pins": [
+          "7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"
+        ],
+        "session_pins": [
+          "1111111111111111111111111111111111111111111111111111111111111111"
+        ]
+      }
+    ],
+    "schema": 1,
+    "signature": "3045022100de7ad9a229533f1f444772bb704e57986170c2f7ec73a9ede0d2bfaa19fb75e402205d71880e86b6ec71e371a7c1d411bcde375ecc2d3cc1c12b53fd7a861fd26f1f",
+    "signing_key_id": "nycd-test-vector-2",
+    "valid_from": "2026-12-01T00:00:00Z",
+    "valid_until": "2027-03-01T00:00:00Z",
+    "version": 20261201
+  },
+  "note": "pin manifest v1 跨语言对拍向量（docs/pin-manifest.md §11）：只含公钥、签名与内容，不含私钥。验签要求：算出的签名范围与 signing_scope_utf8 逐字节相同，且 ECDSA P-256 DER 签名有效。",
+  "public_key_spki_hex": "3059301306072a8648ce3d020106082a8648ce3d0301070342000481a41d86b76d07e839219d2292dbca9d50895f87ce953091a4a8e8c6e60146efdb7b9514592518653c881768e47b35af272a5c52e3123e6ff4a03fda1a75dfcc",
+  "signing_scope_utf8": "NYCDESK-PIN-MANIFEST-v1\u0000{\"endpoints\":[{\"host\":\"signal.aisvr.asia\",\"pins\":[\"7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80\"],\"port\":3000,\"session_pins\":[\"1111111111111111111111111111111111111111111111111111111111111111\"]}],\"schema\":1,\"signing_key_id\":\"nycd-test-vector-2\",\"valid_from\":\"2026-12-01T00:00:00Z\",\"valid_until\":\"2027-03-01T00:00:00Z\",\"version\":20261201}"
+}

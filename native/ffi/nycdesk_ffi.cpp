@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "../win_media/ecdsa_verify.hpp"
 #include "../win_media/win_internal.hpp"
 
 #include "nycdesk/common/status.hpp"
@@ -47,7 +48,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.10.0";
+constexpr char kVersionString[] = "1.11.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -727,6 +728,27 @@ extern "C" {
 int32_t nycdesk_abi_version(void) { return NYCDESK_FFI_ABI; }
 
 const char* nycdesk_version(void) { return kVersionString; }
+
+int32_t nycdesk_verify_ecdsa_p256(const uint8_t* der_signature, size_t der_signature_len,
+                                  const uint8_t* digest32, const uint8_t* public_key_spki,
+                                  size_t public_key_spki_len) {
+  try {
+    // 三态映射与 docs/desktop-ffi-v1.md §4 一致：签名不对是 AUTH（安全拒绝），
+    // 参数/公钥不可用是 INVALID_ARGUMENT（调用方的错，处置方向完全不同）。
+    switch (nycdesk::platform::VerifyEcdsaP256Signature(der_signature, der_signature_len, digest32,
+                                               public_key_spki, public_key_spki_len)) {
+      case nycdesk::platform::EcdsaVerdict::kOk:
+        return NYCDESK_OK;
+      case nycdesk::platform::EcdsaVerdict::kInvalid:
+        return NYCDESK_ERR_AUTH;
+      case nycdesk::platform::EcdsaVerdict::kBadParams:
+        return NYCDESK_ERR_INVALID_ARGUMENT;
+    }
+    return NYCDESK_ERR_INTERNAL;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
 
 NycdeskInstance* nycdesk_create(void) {
   try {

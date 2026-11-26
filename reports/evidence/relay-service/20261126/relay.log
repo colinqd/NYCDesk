@@ -1,0 +1,15 @@
+2026/11/26 16:32:35 event=relay_hook listen=127.0.0.1:33300
+2026/11/27 00:32:35 hook_ready=127.0.0.1:33300
+2026/11/26 16:32:35 event=relay_ready listen=127.0.0.1:33200 chunk=32768 queue=4 idle=1m0s pair_timeout=15s
+2026/11/26 16:32:37 event=relay_authed session=nycdesk-sess-128874811055700 role=host remote=127.0.0.1:64470 host=nycdesk- viewer=
+2026/11/26 16:32:38 event=relay_authed session=nycdesk-sess-128874811055700 role=viewer remote=127.0.0.1:64472 host=nycdesk- viewer=nycdesk-
+2026/11/26 16:32:38 event=relay_paired session=nycdesk-sess-128874811055700
+2026/11/26 16:32:45 event=relay_closed session=nycdesk-sess-128874811055700 reason=eof h2v=4625 v2h=3599
+2026/11/26 16:32:48 event=relay_authed session=nycdesk-sess-128885760239200 role=host remote=127.0.0.1:51731 host=nycdesk- viewer=nycdesk-
+2026/11/26 16:32:49 event=relay_authed session=nycdesk-sess-128885760239200 role=viewer remote=127.0.0.1:51846 host=nycdesk- viewer=nycdesk-
+2026/11/26 16:32:49 event=relay_paired session=nycdesk-sess-128885760239200
+2026/11/26 16:32:49 event=relay_closed session=nycdesk-sess-128885760239200 reason=eof h2v=26393 v2h=4102
+2026/11/26 16:32:51 event=relay_rejected reason=bad_token remote=127.0.0.1:51851 detail="relaytoken: 签名不符"
+2026/11/26 16:32:51 event=relay_rejected reason=expired remote=127.0.0.1:51852 detail="relaytoken: 令牌已过期"
+2026/11/26 16:32:51 event=relay_authed session=probe-session role=host remote=127.0.0.1:51853 host=probe-ho viewer=probe-vi
+2026/11/26 16:32:51 event=relay_rejected reason=replay remote=127.0.0.1:51854 detail="relaytoken: 令牌已被使用（重放）"

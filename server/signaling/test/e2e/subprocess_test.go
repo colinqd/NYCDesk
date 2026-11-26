@@ -1,10 +1,12 @@
 package e2e
 
 import (
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -86,8 +88,15 @@ func startRealServer(t *testing.T, extraArgs ...string) *realServer {
 	if !hasArg(extraArgs, "-identity-store") {
 		args = append(args, "-identity-store", filepath.Join(t.TempDir(), "device_identities.json"))
 	}
+	// 中继授权（W2.3）：主链路里的 relay(105) 那一步要服务器真的配了中继。
+	// 密钥只走环境变量 —— 与生产同一条规则（flag 会留在进程列表里）。
+	if !hasArg(extraArgs, "-relay-addr") {
+		args = append(args, "-relay-addr", testRelayAddr, "-relay-port",
+			strconv.Itoa(testRelayPort), "-relay-ttl", "60s")
+	}
 	args = append(args, extraArgs...)
 	cmd := exec.Command(serverBinary(t), args...)
+	cmd.Env = append(os.Environ(), "NYCDESK_RELAY_SECRET="+testRelaySecretHex())
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
@@ -106,6 +115,9 @@ func startRealServer(t *testing.T, extraArgs ...string) *realServer {
 	server.addr = waitForListen(t, server)
 	return server
 }
+
+// testRelaySecretHex 把测试密钥编码成 hex：中继密钥的三种可接受形态里 hex 最没有歧义。
+func testRelaySecretHex() string { return hex.EncodeToString(relayTestSecret) }
 
 // hasArg 判断参数表里是否已经带了某个 flag（避免同一 flag 传两次、后者静默覆盖前者）。
 func hasArg(args []string, name string) bool {

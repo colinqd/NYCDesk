@@ -24,6 +24,7 @@ import (
 
 	"nycdesk/signaling/internal/app"
 	"nycdesk/signaling/internal/protocol"
+	"nycdesk/signaling/internal/registry"
 	"nycdesk/signaling/test/harness"
 )
 
@@ -72,7 +73,14 @@ func TestCandidateForwardReachesPeerWithoutEcho(t *testing.T) {
 // 断言「四个字段都非空」就是「方向声明真的落地」的证据：字段仍 required 时这条请求会被
 // Validate() 拒掉，服务端只能再写一套手工校验。
 func TestRelayBranchIsReachable(t *testing.T) {
-	addr, _ := harness.StartServer(t, nil)
+	// 中继配置走与生产同一条路径（registry.Options.Relay）：没有它 RelayTo 会拒，
+	// 这里断言的是「真下发了能用的授权」，不是「分支可达」。
+	relaySecret := bytes.Repeat([]byte{0x5E}, 32)
+	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
+		cfg.Options.Relay = registry.RelayOptions{
+			Addr: "relay.nycdesk.test", Port: 3002, Secret: relaySecret, TTL: 60 * time.Second,
+		}
+	})
 	host := harness.Dial(t, addr)
 	viewer := harness.Dial(t, addr)
 
@@ -95,8 +103,11 @@ func TestRelayBranchIsReachable(t *testing.T) {
 	if grant.ExpiresAtMs == 0 {
 		t.Fatalf("授权缺 expires_at_ms：%+v", grant)
 	}
-	// port 目前是占位 0（relayPlaceholderPort，P2 才接真实 TURN），所以只能断言「键在」：
-	// 出站授权必须在 wire 上带 port，不能因为客户端申请里没填就整键消失。
+	// 地址/端口现在来自配置（W2.3 之前是占位 <device>.relay.nycdesk:0）。
+	if grant.Addr != "relay.nycdesk.test" || grant.Port != 3002 {
+		t.Fatalf("授权地址应取自配置，实际 %s:%d", grant.Addr, grant.Port)
+	}
+	// 出站授权必须在 wire 上带全四个键，不能因为客户端申请里没填就整键消失。
 	var rawBody map[string]json.RawMessage
 	if err := json.Unmarshal(relayEnvelope.Body, &rawBody); err != nil {
 		t.Fatalf("relay 授权不是 JSON 对象：%v", err)
@@ -106,8 +117,14 @@ func TestRelayBranchIsReachable(t *testing.T) {
 			t.Fatalf("relay 授权缺字段 %q：%s", key, relayEnvelope.Body)
 		}
 	}
-	if peer := host.Recv(); peer.ID != protocol.MsgSignalingRelay {
-		t.Fatalf("对端也应收到 relay 授权，实际 id=%d", peer.ID)
+	peerEnvelope := host.Recv()
+	if peerEnvelope.ID != protocol.MsgSignalingRelay {
+		t.Fatalf("对端也应收到 relay 授权，实际 id=%d", peerEnvelope.ID)
+	}
+	// 两端必须是不同的票（一次性票据共用的后果是只有一端能进）。
+	peerGrant := harness.Decode[protocol.SignalingRelay](t, peerEnvelope)
+	if peerGrant.Token == grant.Token {
+		t.Fatal("两端拿到同一张中继票：一次性票据无法被两方各用一次")
 	}
 
 	// 缺 session_id 的申请必须走生成物的 Validate()，不是服务端手写分支。
@@ -161,7 +178,12 @@ func TestConnectPubKeyMismatchIsRejected(t *testing.T) {
 // 既不拒绝也不伪造身份。这条用例刻意发**原始 JSON**（一个字都不认识 pub_key 的报文），
 // 而不是构造生成结构体的零值：前者才是老客户端的真实线格式。
 func TestConnectWithoutPubKeyKeepsLegacyPath(t *testing.T) {
-	addr, _ := harness.StartServer(t, nil)
+	addr, _ := harness.StartServer(t, func(cfg *app.Config) {
+		cfg.Options.Relay = registry.RelayOptions{
+			Addr: "relay.nycdesk.test", Port: 3002,
+			Secret: bytes.Repeat([]byte{0x5E}, 32), TTL: time.Minute,
+		}
+	})
 	host := harness.Dial(t, addr)
 	legacy := harness.Dial(t, addr)
 

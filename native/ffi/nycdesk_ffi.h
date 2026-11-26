@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 10
+#define NYCDESK_FFI_VERSION_MINOR 11
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x0001000A
+#define NYCDESK_FFI_ABI 0x0001000B
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -294,6 +294,41 @@ NYCDESK_FFI_API int32_t nycdesk_input_stats(NycdeskInstance* instance, NycdeskIn
    已有采集（调用方自己 enable 过）时只打开直送，不接管其生命周期。
    老 DLL 没有这条导出 → Dart 侧按 LookupError 降级为「不支持锁定」。 */
 NYCDESK_FFI_API int32_t nycdesk_input_forward_relative(NycdeskInstance* instance, int32_t enable);
+
+/* ------------------------------------------------------------------------- */
+/* §3.6 manifest 验签原语（v1.11）                                             */
+/* ------------------------------------------------------------------------- */
+/* ECDSA P-256 + SHA-256 的**纯校验**入口：manifest 签名（docs/pin-manifest.md §1.2）。
+
+   为什么要有这条导出：Flutter/Dart 的标准库没有 ECDSA 实现，桌面端要到原生来验。
+   本入口**只做数学与编码规则**，不做任何策略判断：
+     - 不读 signing_key_id、不看作废表、不判时间窗、不认识 manifest 结构——
+       这些都在 Dart 侧（策略属于使用信任的那一侧）；
+     - 不决定用哪种哈希：digest32 是调用方算好的 SHA-256。
+
+   参数：
+     der_signature / len —— X.509/JCA 口径的 DER `SEQUENCE { r, s }`。
+                            必须是**最小长度编码**且 **s <= n/2**（低 S）；
+                            高 S 在这里被拒（实测 CNG 自己接受高 S，见
+                            docs/pin-manifest.md §5 与 win_media/tests/ecdsa_verify_test.cpp）。
+     digest32            —— 32 字节摘要（SHA-256），不是消息。
+     public_key_spki / len —— DER `SubjectPublicKeyInfo`。契约只接受 **P-256 + 未压缩点**
+                            （91 字节、固定 DER 前缀）；别的形态返回 INVALID_ARGUMENT，
+                            不做"尽力而为"的解析。
+
+   返回（三态，语义与 §4 一致）：
+     NYCDESK_OK                    签名对这份摘要有效
+     NYCDESK_ERR_AUTH              签名不通过（签名值不符 / DER 非法 / 高 S）
+     NYCDESK_ERR_INVALID_ARGUMENT  参数或公钥不可用（空指针、长度不对、曲线/点形态不符）
+
+   线程安全；不依赖实例；不阻塞。
+   老 DLL 没有这条导出 → Dart 侧必须**明确报「本机无法验签」并按无 manifest 降级**，
+   绝不允许把 LookupError 当成"验签通过"。 */
+NYCDESK_FFI_API int32_t nycdesk_verify_ecdsa_p256(const uint8_t* der_signature,
+                                                  size_t der_signature_len,
+                                                  const uint8_t* digest32,
+                                                  const uint8_t* public_key_spki,
+                                                  size_t public_key_spki_len);
 
 #ifdef __cplusplus
 } /* extern "C" */

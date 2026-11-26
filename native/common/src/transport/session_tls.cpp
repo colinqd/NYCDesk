@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "nycdesk/transport/tls.hpp"
+#include "nycdesk/transport/tls_provider.hpp"
 
 namespace nycdesk {
 namespace transport {
@@ -86,6 +87,50 @@ Status DialSession(const Endpoint& endpoint, const SessionTlsConfig& tls, std::u
   std::printf("session_tls=%s role=client peer=%s:%u peer_pin=%.*s\n", negotiated.c_str(), endpoint.host,
               static_cast<unsigned>(endpoint.port), static_cast<int>(peer_pin.size()), peer_pin.data());
   std::fflush(stdout);
+  return Status::Ok;
+}
+
+Status DialSessionOver(std::unique_ptr<Socket> tcp, const SessionTlsConfig& tls, const char* target_name,
+                       std::uint32_t handshake_timeout_ms, Socket** out) {
+  if (tcp == nullptr || out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  *out = nullptr;
+  if (!SessionTlsConfigError(tls).empty()) {
+    return Status::InvalidArgument;
+  }
+  if (!tls.enabled) {
+    // 中继 + 明文：这条组合是允许的（开发/回环），但必须显式告警 —— 中继只看字节，
+    // 明文意味着**中继看得到画面与键鼠**，与直连明文的风险等级不同。
+    WarnPlaintext("client");
+    std::fprintf(stderr, "warning: 中继通道为明文，中继可读到会话内容（仅限开发/回环）\n");
+    *out = tcp.release();
+    return Status::Ok;
+  }
+  if (target_name == nullptr || target_name[0] == '\0') {
+    return Status::InvalidArgument;
+  }
+  TlsProvider* raw_provider = nullptr;
+  const Status made = CreateTlsProvider(&raw_provider);
+  if (!IsOk(made) || raw_provider == nullptr) {
+    tcp->Close();
+    return IsOk(made) ? Status::Internal : made;
+  }
+  auto socket = std::make_unique<TlsSocket>(std::move(tcp), std::unique_ptr<TlsProvider>(raw_provider));
+  const std::uint32_t timeout_ms = handshake_timeout_ms == 0 ? 5000u : handshake_timeout_ms;
+  const Status handshaken = socket->Handshake(target_name, tls.peer_spki_pin_sha256_hex, timeout_ms);
+  if (!IsOk(handshaken)) {
+    std::printf("session_tls=failed role=client transport=relay\n");
+    std::fflush(stdout);
+    socket->Close();
+    return handshaken;
+  }
+  (void)socket->SetTimeout(5000, 30000);
+  std::printf("session_tls=%s role=client transport=relay peer_pin=%.*s\n",
+              std::string(socket->negotiated_version()).c_str(),
+              static_cast<int>(socket->peer_pin().size()), socket->peer_pin().data());
+  std::fflush(stdout);
+  *out = socket.release();
   return Status::Ok;
 }
 

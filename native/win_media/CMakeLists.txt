@@ -87,6 +87,7 @@ add_library(nycdesk_common STATIC
   # 平台侧只填 net_platform.hpp 的那张表（socket_win.cpp）。
   ${NYCDESK_COMMON_DIR}/src/transport/net_socket.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/relay_grant.cpp
   ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/receive_budget.cpp
   ${NYCDESK_COMMON_DIR}/src/session/input_grant.cpp
@@ -119,6 +120,10 @@ add_library(nycdesk_common STATIC
   # E7：信令客户端只被 host/client 两个薄壳使用（平台中立，但依赖 tls.hpp 的
   # DialTls），因此只进 win_media 这份列表，不进 native/common（MinGW 测试不链接它）。
   ${NYCDESK_COMMON_DIR}/src/signaling/signaling_client.cpp
+  # W2.4：中继拨号用平台的 transport::Dial，因此只进 MSVC 这份清单
+  # （与 signaling_client.cpp 同一条理由：MinGW 测试不链接平台 Dial）。
+  ${NYCDESK_COMMON_DIR}/src/transport/relay_prelude.cpp
+  ${NYCDESK_COMMON_DIR}/src/transport/relay.cpp
 )
 target_include_directories(nycdesk_common PUBLIC ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(nycdesk_common PRIVATE ${NYCDESK_MSVC_FLAGS})
@@ -145,6 +150,10 @@ add_library(nycdesk_win_media STATIC
   render_win.cpp
   # W2.2：控制端本地输入采集（Raw Input）。
   local_input_win.cpp
+  # W1.3：manifest 签名的验签原语（CNG ECDSA P-256，只做数学与编码规则）。
+  # 放平台层是因为它全是 OS API（CNG/crypt32），而策略（选哪把公钥、作废、时间窗）在
+  # Go 参考实现与 Dart 侧；这里只交出三态结论。
+  ecdsa_verify.cpp
   # P2.1：设备身份密钥对（CNG ECDSA P-256 + DPAPI 当前用户作用域）。
   # 放平台层是因为它全是 OS API（CNG/DPAPI/文件 ACL），common 的第一条纪律是零平台头；
   # 这里只交出公钥 SPKI 与指纹，身份策略（回退/device_id 拼装）留在两个薄壳里。
@@ -300,11 +309,17 @@ add_test(NAME render_win COMMAND render_win_test)
 # ---------------------------------------------------------------------------
 # 必须在 MSVC + 真实桌面会话里跑：用例用 SendInput 注入真实事件再经 Raw Input 收回，
 # 无头 CI（Session 0）没有交互桌面，这份用例在那种环境下的失败是环境性的，不是代码问题。
+#
+# 所以「在无头 runner 上跳过的机制」属于 CTest 侧契约的一部分：测试自己探测到不可注入时
+# 以 77 退出，SKIP_RETURN_CODE 把它记成 Skipped 而不是 Failed。**不许**改成
+# `if(NOT CI) add_test(...)` 那种排除法 —— 排除之后就再没有人验它了。
+# （探测阈值本身在 local_input_test.cpp 里，与这条属性是同一件事的两半。）
 add_executable(local_input_test tests/local_input_test.cpp)
 target_include_directories(local_input_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(local_input_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(local_input_test PRIVATE nycdesk_win_media user32)
 add_test(NAME local_input COMMAND local_input_test)
+set_tests_properties(local_input PROPERTIES SKIP_RETURN_CODE 77)
 
 # 设备身份：生成/持久化/重载同一公钥、DPAPI 密文、损坏文件隔离、文件 DACL。
 # 必须链接 nycdesk_win_media（device_identity.cpp 在里面）而不是只编源码：
@@ -314,6 +329,15 @@ target_include_directories(device_identity_test PRIVATE ${CMAKE_CURRENT_SOURCE_D
 target_compile_options(device_identity_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(device_identity_test PRIVATE nycdesk_win_media)
 add_test(NAME device_identity COMMAND device_identity_test)
+
+# manifest 验签原语：夹具取 Go 侧签发的跨语言向量（testdata/vector-v1.json），
+# 验的是「两个实现（Go 签 / Windows 验）对同一段字节得到同一结论」，
+# 以及「CNG 自己接不接受高 S」这条必须实测的行为。
+add_executable(ecdsa_verify_test tests/ecdsa_verify_test.cpp)
+target_include_directories(ecdsa_verify_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(ecdsa_verify_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(ecdsa_verify_test PRIVATE nycdesk_win_media)
+add_test(NAME ecdsa_verify COMMAND ecdsa_verify_test)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制（host + client 合一，`--both` 同进程自连）

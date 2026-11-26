@@ -24,6 +24,7 @@ import (
 	"io"
 	mrand "math/rand"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -1017,8 +1018,16 @@ func startServerProcess(t *testing.T, extraArgs ...string) *processServer {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("构建薄壳失败：%v\n%s", err, out)
 	}
-	args := append([]string{"-listen", "127.0.0.1:0", "-heartbeat-timeout", "30s"}, extraArgs...)
+	args := append([]string{
+		"-listen", "127.0.0.1:0", "-heartbeat-timeout", "30s",
+		// 中继授权（W2.3）：relay(105) 那一步要求服务器真的配了中继；密钥只走环境变量。
+		"-relay-addr", "relay.nycdesk.test", "-relay-port", "3002", "-relay-ttl", "60s",
+	}, extraArgs...)
 	cmd := exec.Command(binary, args...)
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
+	}
+	cmd.Env = append(cmd.Env, "NYCDESK_RELAY_SECRET="+strings.Repeat("5e", 32))
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)

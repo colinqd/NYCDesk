@@ -18,6 +18,7 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/transport/channel.hpp"
+#include "nycdesk/transport/relay.hpp"
 #include "nycdesk/transport/session_tls.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 
@@ -51,6 +52,19 @@ struct HostConfig {
   // 收到并处理这么多条之后退出（0 = 不限）。联调脚本靠它让 host 自然结束。
   std::uint32_t max_messages{0};
   bool print_port{true};
+  // ---- W2.4：经中继接受会话 ----
+  // relay.configured() 时**不监听本地端口**，改为向中继拨号（票据前导），然后在这条
+  // 流上做服务端 TLS 握手。这样"这台机器没有可达地址"也能被控 —— 正是中继存在的理由。
+  // 票据一次性：中继会话断了就断了，重连要走信令重新申请授权（见下面 link_lost）。
+  transport::RelayEndpoint relay;
+  // 可选出参（仅中继模式有意义）：会话是因为**链路丢失**结束（不是对端 Bye、不是到达
+  // max_messages）时置 true。壳据此换票再起一条会话；直连模式不看它（照旧一次退进程）。
+  //
+  // 为什么用出参而不是返回错误码：宿主这边"对端关掉了"和"网断了"在 Channel 上是同一
+  // 件事（都是 Closed），但前者是正常收工、后者要重新授权。用错误码会把正常收工变成
+  // 失败，脚本立刻红。
+  bool* link_lost{nullptr};
+
   // E2：非空时在会话主循环前强制 SRP-6a 配对，客户端必须持有同一 6 位配对码。
   // 空 = 保持原有「无认证」行为，旧脚本/长稳不受影响。
   std::string require_code;
