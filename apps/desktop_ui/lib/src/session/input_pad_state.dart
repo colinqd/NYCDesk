@@ -1,4 +1,5 @@
 import '../../native/desktop_native.dart';
+import '../../protocol/gen/messages_gen.dart' show ProtocolConstants;
 
 /// `Input.modifiers` 的位定义，与 `native/common/include/nycdesk/input/input_pipeline.hpp`
 /// 的 `kInputModifier*` 一字不差地对应（协议层不做枚举校验，值错就是修饰键状态错）。
@@ -11,7 +12,9 @@ const int inputModifierMeta = 0x0008;
 ///
 /// 方向键在 set-1 里是 E0 前缀键，漏掉这一位会被对端注入成小键盘 4/6/8/2 ——
 /// 光标不动、反而在数字键盘上乱敲，是「长按方向键没反应」最隐蔽的一种成因。
-const int scancodeExtendedBit = 0x0100;
+///
+/// 值直接取生成物，不在这里写 0x0100：协议常量手写一份就等于给漂移留了个入口。
+const int scancodeExtendedBit = ProtocolConstants.scancodeExtendedBit;
 
 /// 扫描码 → `Input.modifiers` 位。
 ///

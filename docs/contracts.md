@@ -81,6 +81,14 @@ Stage A **只占位不实现**：本机无 MSVC/Windows SDK、无服务调试环
 为什么用扫描码而不是虚拟键码：VK 在 AltGr / IME / 布局切换（例如 Dvorak、法语 AZERTY）时语义会变，
 而远端看到的应该是「物理按下的是哪个键」—— 这与本机用户看到的一致；扫描码是物理键位，语义稳定。
 
+**三端一致性由门禁兜底（P2-K5，2026-11-26）**：三端各有一张表——桌面 Dart
+`apps/desktop_ui/lib/src/session/scan_code_map.dart`、Android Kotlin
+`apps/android/app/src/main/java/com/nycdesk/app/input/ScanCodes.kt`、被控 C++
+`native/common/src/input/keymap.cpp`（VK 兼容表）与 `native/linux_media/keymap_evdev.cpp`（evdev 表）。
+四张表共用一份期望值 `tests/fixtures/keymap/scancode_contract.json`（102 条键位），
+由门禁 `tools/ci/check_scancodes.py`（`runall.py` 的第 4 道）逐端核对，且**双向**卡覆盖率：
+表里有、fixture 没登记的键同样判红。改扫描码的顺序是先改 fixture、再改三端实现。
+
 修饰键不走 `code`：`Modifiers{ctrl,shift,alt,meta}` 描述的是**这次按键事件发生时的修饰键状态**，
 平台层负责把它同步成真实按下状态，并且**只能抬起自己按下的修饰键**（用户手按着 Ctrl 时，
 远端一个无修饰键的事件不能把本地 Ctrl 强制抬起）。实现见 `native/win_media/input_win.cpp`，
@@ -102,8 +110,9 @@ Stage C 真机实现暴露了两个缺口。两者都**不阻塞 P0**（有可�
 
 ## 6. 门禁判据（含绝对值）
 
-`python tools/ci/runall.py` 编排五道门禁：`dup` / `boundary` / `contract` / `secret` / `metrics`。
-前四道是**阻断门禁**（任一 FAIL → exit 1），`metrics` 出指标并在复用率不足时 FAIL。
+`python tools/ci/runall.py` 编排六道门禁：`dup` / `boundary` / `contract` / `scancode` / `secret` / `metrics`。
+前五道是**阻断门禁**（任一 FAIL → exit 1），`metrics` 出指标并在复用率不足时 FAIL。
+`scancode` 是 P2-K5 新增的三端扫描码表一致性门禁（`tools/ci/check_scancodes.py`），判据见 §4。
 下表的阈值都在 `tools/ci/rules.toml`，改阈值必须同时改本节并说明理由。
 
 | # | 判据 | 可执行实现 | 现状值 | 阈值 / 上限 | 判红条件 | 反向夹具（`--selftest`） |

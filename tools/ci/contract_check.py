@@ -23,7 +23,7 @@ Stage A 的第一版只比对「消息 ID 个数」与「错误码条目数」�
      低于该字段的最低版本 → FAIL；未出现 → PASS；
  10. schema_rev 上限：不得超过 `rules.toml [contract].schema_rev_max`；
  11. schema v3（双向互控 W1）：grant 消息 / capability_prefixes / 媒体头 20 字节与 3 个新 offset /
-     input 归一化必填 / deprecated 字段不得出现在写入样例 / start.roles 取值域 / 新 4 错误码。
+     input 归一化必填 / deprecated 字段不得出现在写入样例 / start.roles 取值域 / 新 4 错误码；
 
 独立性要求（防止生成器自证）
 ----------------------------
@@ -1343,6 +1343,8 @@ def check_manifest(root: Path, manifest_path: Path, expected_rev: str, header: s
     return checks
 
 
+
+
 def run_checks(
     root: Path,
     artifacts: Artifacts | None = None,
@@ -1709,6 +1711,7 @@ def _selftest(root: Path, rules: dict) -> tuple[list[dict], list[str], bool]:
             detected.append({"fixture": fixture_name, "detail": detail_case})
         else:
             notes.append(f"{fixture_name} 自测失败：{detail_case}")
+
 
     # P3-④：check_manifest 必须被真正执行（这一条不计入夹具数，但失败即整体失败）
     ok_roundtrip, detail_roundtrip = _case_manifest_roundtrip(root, expected, rules)
