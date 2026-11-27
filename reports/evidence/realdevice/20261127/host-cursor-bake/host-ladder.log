@@ -1,0 +1,7 @@
+port=24919
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+capture_diag backend=wgc_display stage=ready cursor_baked=1
+host_state capture_level=wgc capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-27T08:50:57.615Z","role":"host","capture_level":"wgc","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=wgc degraded=0 encoder=mf_software

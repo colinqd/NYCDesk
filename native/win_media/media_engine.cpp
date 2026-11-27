@@ -75,9 +75,49 @@ void NoteCaptureError(const wchar_t* stage, long hr) noexcept {
   g_last_hresult = hr;
 }
 
+// 捕获诊断行：固定形状 `capture_diag backend=<级> stage=<调用> hr=|status= ...`。
+//
+// 为什么这三行必须打：宿主只报 capture_level=<级>（结果），阶梯只报 Status（抽象值）。
+// 「NotSupported」同时覆盖企业策略禁用 WGC、跨适配器、锁定会话、复制会话被占满四种情况，
+// 而它们的处置完全不同 —— 没有原始 HRESULT 与失败调用名，报告里就只能写「WGC 不可用」，
+// 那是一句不可复核的话。用 stderr 而不是日志框架：平台层不认识会话层的事件总线。
+void ReportCaptureFailureHr(const char* backend, const wchar_t* stage, long hr) noexcept {
+  NoteCaptureError(stage, hr);
+  char text[16];
+  std::fprintf(stderr, "capture_diag backend=%s stage=%ls hr=%s\n", (backend != nullptr) ? backend : "?",
+               (stage != nullptr) ? stage : L"", HrText(hr, text, sizeof(text)));
+  std::fflush(stderr);
+}
+
+void ReportCaptureFailureStatus(const char* backend, const wchar_t* stage, Status status) noexcept {
+  // 没有 HRESULT 的失败（D3D 设备创建失败、显示器找不到）：如实打 Status 名，
+  // 不要为了「格式统一」编一个 HRESULT 出来。
+  std::fprintf(stderr, "capture_diag backend=%s stage=%ls status=%s\n", (backend != nullptr) ? backend : "?",
+               (stage != nullptr) ? stage : L"", StatusName(status));
+  std::fflush(stderr);
+}
+
+void ReportCaptureReady(const char* backend, bool cursor_baked) noexcept {
+  // 成功也要一行：没有它就无法排除「这一级压根没被尝试过」，
+  // 而「降级到 GDI」与「只有 GDI」在只打失败行时看起来一模一样。
+  std::fprintf(stderr, "capture_diag backend=%s stage=ready cursor_baked=%d\n",
+               (backend != nullptr) ? backend : "?", cursor_baked ? 1 : 0);
+  std::fflush(stderr);
+}
+
 const wchar_t* LastCaptureStage() noexcept { return g_last_stage; }
 
 long LastCaptureHresult() noexcept { return g_last_hresult; }
+
+Status CaptureFailureHr(const char* backend, const wchar_t* stage, long hr) noexcept {
+  ReportCaptureFailureHr(backend, stage, hr);
+  return StatusFromHr(hr);
+}
+
+Status CaptureFailureStatus(const char* backend, const wchar_t* stage, Status status) noexcept {
+  ReportCaptureFailureStatus(backend, stage, status);
+  return status;
+}
 
 const char* HrText(long hr, char* buffer, std::size_t capacity) noexcept {
   if (buffer == nullptr || capacity == 0) {
