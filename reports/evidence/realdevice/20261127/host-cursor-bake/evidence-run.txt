@@ -1,0 +1,15 @@
+capture_diag backend=gdi stage=ready cursor_baked=1
+capture_diag backend=gdi stage=ready cursor_baked=0
+capture_diag backend=gdi stage=ready cursor_baked=1
+capture_diag backend=gdi stage=ready cursor_baked=0
+光标位置请求=(900,500) 实际=(900,500) ReadSystemCursor=1 形状=32x32 热点=(0,0)
+Init(allow_cursor=1) ok level=gdi cursor_baked=1
+Init(allow_cursor=0) ok level=gdi cursor_baked=0
+written frame_with_cursor.bmp (1920x1080)
+written frame_without_cursor.bmp (1920x1080)
+抓帧瞬间的真实指针左上角=(900,500) 32x32
+[位置1] 差异像素=144 bbox=(900,500)-(911,518)；其中落在指针矩形(900,500 32x32)内=144 bbox=(900,500)-(911,518)
+Init(allow_cursor=1) ok level=gdi cursor_baked=1
+Init(allow_cursor=0) ok level=gdi cursor_baked=0
+written frame_with_cursor2.bmp (1920x1080)
+[位置2] 差异像素=144 bbox=(1300,760)-(1311,778)；其中落在指针矩形(1300,760 32x32)内=144 bbox=(1300,760)-(1311,778)

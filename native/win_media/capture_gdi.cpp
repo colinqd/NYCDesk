@@ -11,8 +11,14 @@
 //   3. 屏幕 DC 覆盖的是**整个虚拟桌面**（含负坐标），源坐标必须用显示器的虚拟桌面原点，
 //      不能直接用 (0,0) —— 否则副屏在主屏左侧时抓的是主屏内容。
 //
-// 与 WGC 的语义差异：不含光标（cursor_baked 恒为 false），且每次 BitBlt 都产生一帧
-// （没有「内容变化才出帧」的概念）—— 上层不能靠 GDI 的帧率判断画面是否在变化。
+// 与 WGC 的语义差异：每次 BitBlt 都产生一帧（没有「内容变化才出帧」的概念）——
+// 上层不能靠 GDI 的帧率判断画面是否在变化。
+//
+// 光标：BitBlt 抓不到指针（指针不在屏幕 DC 里，它由显示驱动/组合器叠加），
+// 所以本层每帧自己把系统光标合进 DIB（见 capture_cursor.cpp + cursor_bake.hpp）。
+// 不做这一步的后果是用户报的那条：「能点、能滚，但画面上看不到指针」——
+// 而指针是唯一的视觉反馈，没有它就无从确认点击落点。
+// 代价是每帧多两次 GetCursorInfo/GetIconInfo + 一块 ≤32x32 的位图读回，与一次全屏 BitBlt 相比可忽略。
 
 #include "win_internal.hpp"
 
@@ -47,6 +53,11 @@ Status GdiCapture::Init(const CaptureRequest& request) {
     Shutdown();
     return status;
   }
+  // 本路径**有能力**把光标画进帧，所以如实报 true —— 契约里这一位问的是
+  // 「这个后端会不会把光标画进帧」，不是「上一帧里恰好有没有指针」
+  // （用户把鼠标移到副屏时帧里本来就没有指针，那不该让主控端突然多画一个本地光标）。
+  cursor_baked_ = request.allow_cursor;
+  ReportCaptureReady("gdi", cursor_baked_);
   return Status::Ok;
 }
 
@@ -128,6 +139,16 @@ Status GdiCapture::Acquire(FrameBuffer* out) {
     return Status::IoError;
   }
 
+  // 指针必须画在 BitBlt **之后**：BitBlt 用 SRCCOPY 覆盖整个表面，先画就会被抹掉。
+  if (cursor_baked_) {
+    CursorState cursor;
+    if (ReadSystemCursor(&cursor)) {
+      media::CompositeCursor(cursor.shape, cursor.screen_x, cursor.screen_y, origin_x_, origin_y_,
+                             static_cast<std::uint8_t*>(bits_), static_cast<std::int32_t>(width_),
+                             static_cast<std::int32_t>(height_), width_ * 4u);
+    }
+  }
+
   const std::uint64_t now = NowMicros();
   out->data = static_cast<std::uint8_t*>(bits_);
   out->capacity = static_cast<std::size_t>(width_) * 4u * height_;
@@ -138,7 +159,7 @@ Status GdiCapture::Acquire(FrameBuffer* out) {
   out->format = PixelFmt::BGRA8;
   out->display_id = display_id_;
   out->timestamp_us = now;
-  out->cursor_baked = false;
+  out->cursor_baked = cursor_baked_;
   return Status::Ok;
 }
 
@@ -173,6 +194,7 @@ void GdiCapture::Shutdown() {
   height_ = 0;
   origin_x_ = 0;
   origin_y_ = 0;
+  cursor_baked_ = false;
 }
 
 }  // namespace win
