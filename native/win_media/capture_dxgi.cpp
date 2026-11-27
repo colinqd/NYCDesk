@@ -83,7 +83,7 @@ Status DxgiCapture::Init(const CaptureRequest& request) {
       if (FAILED(output->GetDesc(&desc)) || desc.AttachedToDesktop == FALSE) {
         continue;
       }
-      if (!SameRect(desc.DesktopCoordinates, target->rect)) {
+      if (!SameRect(desc.DesktopCoordinates, target.rect)) {
         continue;
       }
       adapter_index = static_cast<int>(adapter_pos);

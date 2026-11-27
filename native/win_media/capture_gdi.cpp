@@ -48,7 +48,7 @@ Status GdiCapture::Init(const CaptureRequest& request) {
   origin_x_ = target.rect.left;
   origin_y_ = target.rect.top;
 
-  const Status status = RecreateSurface(target->info.width, target->info.height);
+  const Status status = RecreateSurface(target.info.width, target.info.height);
   if (!IsOk(status)) {
     Shutdown();
     return status;
