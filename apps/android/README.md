@@ -35,8 +35,16 @@
    - 真机验证：host `--video --stimulus-bmp` 持续推 271 帧，App 收 270 完整帧 / 丢弃 0，画面图案正确上屏（见证据目录）。
    - **画面几何（letterbox + 本地缩放）**：`view/LetterboxFit.kt` 算「画面内容矩形」，
      `view/RemoteViewport.kt` 在其上叠加缩放（0.5–4x，锚点为双指中心），两者都是纯 Kotlin、有 JVM 单测。
-     视频 Surface 按内容矩形摆放（黑边留在 `videoBox` 底色上），输入采集板按同一块内容矩形归一化，
-     黑边内的触摸夹到画面边缘而不是丢弃。
+     **画面与输入面是同一块**：会话层是一块铺满屏幕的 `stage`，视频 Surface 按内容矩形摆在它里面
+     （黑边留在 stage 底色上），`view/InputPadView` 是压在它上面的**透明**触摸层，两者共用同一个
+     `viewport`；黑边内的触摸夹到画面边缘而不是丢弃。没有独立的输入板框与边距。
+     转屏走 `configChanges`（不重建 Activity，会话不断），`onConfigurationChanged` 重算几何与相对位移增益；
+     进会话自动沉浸式全屏（`FLAG_FULLSCREEN` + legacy flags + `WindowInsetsController` + cutout
+     `shortEdges`，缺 cutout 那条时刘海屏顶部会留 84px 黑条），退出会话恢复。
+   - **单指语义**（`input/PointerMotion.kt`，纯 Kotlin + JVM 单测）：默认**绝对定位**——指尖位置直接
+     映射成远端落点（按住左键时即为拖动）；「触摸板」档为相对位移，带**误差扩散**（亚像素余量留到下一帧，
+     慢速移动不会整段丢失）。`SurfaceMovePolicy` 钉住路由优先级：按住左键 → 移光标（即使已放大），
+     未按住且已放大 → 挪本端视口。
    - **真实帧尺寸**：`media/VideoSize.kt` 从 `MediaCodec.INFO_OUTPUT_FORMAT_CHANGED` 的 `KEY_WIDTH/HEIGHT`
      与 crop rect（右/下边界**含**，`w = crop-right - crop-left + 1`）解出可见尺寸，喂给上面的几何。
      configure 时填的 1920×1080 只是缓冲分配提示，不是尺寸事实源。

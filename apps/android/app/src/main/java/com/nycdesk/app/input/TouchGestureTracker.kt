@@ -79,6 +79,18 @@ class TouchGestureTracker(
      */
     var onMove: ((dx: Float, dy: Float) -> Unit)? = null
 
+    /**
+     * 指尖**位置**（本 View 像素），单指按下期间每帧回调。
+     *
+     * 与 [onMove] 是两件不同的事，刻意分成两个回调：绝对定位语义要的是「手指落在哪个点」，
+     * 相对位移语义要的是「走了多少」。曾经把位置塞进 [onMove]（因为两者都是浮点数），
+     * 于是在触摸板语义下按一下等于先让光标飞出手指坐标那么远——「一点就偏」的直接成因。
+     *
+     * 亚阈值的微动也照常上报：绝对语义下光标必须从第一像素起就跟手，而不是等越过拖动
+     * 阈值才瞬移过去。
+     */
+    var onTrack: ((x: Float, y: Float) -> Unit)? = null
+
     /** 鼠标按键（button 取协议 MouseButton 口径："Left"/"Right"）。 */
     var onButton: ((button: String, x: Float, y: Float, down: Boolean) -> Unit)? = null
 
@@ -153,6 +165,9 @@ class TouchGestureTracker(
         wheelAccumPx = 0f
         span0 = NO_SPAN
         lastSpan = NO_SPAN
+        // 手指一落下就把位置交出去：绝对语义下「手指落在哪，光标就该在哪」。
+        // 这一步同时保证了随后的 tap / 长按右键落在指尖处（按键帧本身不移动光标）。
+        onTrack?.invoke(downX, downY)
     }
 
     /**
@@ -183,16 +198,23 @@ class TouchGestureTracker(
             State.Pending -> {
                 // 长按已成立（右键按着）：此时手指微动不升级成拖动，否则抬手会走拖动分支、
                 // 漏掉 Right up，远端右键就永久粘住了。右键拖拽选择本版不做。
+                // 位置也不上报：右键按住时挪光标 = 右键拖拽，Windows 会弹出「移动到此处」菜单。
                 if (rightButtonHeld) return
+                // 位置先于定性上报：绝对语义下光标从第一像素起就要跟手。
+                onTrack?.invoke(x, y)
                 if (distanceFromDown(x, y) >= tapSlopPx) {
                     // 越过阈值：定性为拖动，并把「从落点到当前点」这一整段位移补发一次，
                     // 避免第一段位移丢失（否则起步会少走十几像素，手感发钝）。
                     state = State.Dragging
                     emitMove(downX, downY, x, y)
                 }
-                // 未越过阈值时故意不发 Move：否则轻点时远端光标会先抖一下。
+                // 未越过阈值时故意不发相对位移：否则轻点时远端光标会先抖一下。
+                // （绝对定位不受影响 —— 那是 onTrack 的事，位置本来就该跟着手指走。）
             }
-            State.Dragging -> emitMove(beforeX, beforeY, x, y)
+            State.Dragging -> {
+                onTrack?.invoke(x, y)
+                emitMove(beforeX, beforeY, x, y)
+            }
             // Scrolling 期间剩下一根手指的移动忽略：滚动还没结束，不能顺手挪光标。
             else -> Unit
         }
@@ -250,8 +272,7 @@ class TouchGestureTracker(
         val stillWithinSlop = distanceFromDown(x, y) < tapSlopPx
         val elapsed = timeMs - downTimeMs
         if (stillWithinSlop && elapsed < tapTimeoutMs) {
-            // tap：先把光标挪到落点再按下，避免在「上一次的旧位置」上触发点击。
-            onMove?.invoke(downX, downY)
+            // tap：落点已由 down() 的 onTrack 定位过，这里只补按键。
             onButton?.invoke(BUTTON_LEFT, downX, downY, true)
             onButton?.invoke(BUTTON_LEFT, downX, downY, false)
         }
@@ -303,8 +324,9 @@ class TouchGestureTracker(
     /**
      * 进入双指手势（未定性）。
      *
-     * 中点先喂一次 Move：用户把手指落在哪，光标就挪到哪，后续滚轮才作用在他看的区域上。
-     * 这一下是既有行为（滚动前定位），改到定性之后发会让「双指一碰就滚动」的路径失去落点。
+     * 这里**不再**上报位置：双指落下是缩放/滚动的开始，不是「想把光标挪到这里」。
+     * 旧实现在这里发了一次坐标（占的是 [onMove] 的位移位），于是每次双指滚动都会先把
+     * 光标按手指坐标飞出去一段 —— 用户看到的是「一碰画面光标乱跳」。
      */
     private fun enterTwoFinger(x: Float, y: Float, span: Float) {
         // 兜底：如果单指阶段已经把右键按下（长按成立后又落下第二根手指），
@@ -322,7 +344,6 @@ class TouchGestureTracker(
         wheelAccumPx = 0f
         lastX = x
         lastY = y
-        onMove?.invoke(x, y)
     }
 
     /**

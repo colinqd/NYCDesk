@@ -1,18 +1,25 @@
 package com.nycdesk.app
 
 import android.app.Activity
+import android.content.res.Configuration
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
 import android.view.Gravity
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.WindowInsetsController
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.InputMethodManager
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
-import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -27,8 +34,11 @@ import com.nycdesk.app.crypto.IdentityState
 import com.nycdesk.app.crypto.KeystoreIdentityProvider
 import com.nycdesk.app.input.ModifierState
 import com.nycdesk.app.input.NormalizedPoint
+import com.nycdesk.app.input.PointerMotionPlanner
 import com.nycdesk.app.input.ScanCodes
 import com.nycdesk.app.input.SoftKeyboardBridge
+import com.nycdesk.app.input.SurfaceMoveAction
+import com.nycdesk.app.input.SurfaceMovePolicy
 import com.nycdesk.app.input.TextDiffPlanner
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.VideoFrameAssembler
@@ -93,16 +103,27 @@ class MainActivity : Activity() {
     private lateinit var connectPane: View
     private lateinit var sessionPane: View
     private lateinit var sessionMeta: TextView
-    private lateinit var videoBox: FrameLayout
+    /// 画面 + 输入面合成一体的舞台：既是显示区，也是触摸面。
+    private lateinit var stage: FrameLayout
     private lateinit var videoSurface: SurfaceView
     private lateinit var videoPlaceholder: TextView
     private lateinit var videoStats: TextView
     private lateinit var geometryLabel: TextView
     private lateinit var resetZoomButton: Button
     private lateinit var coordReadout: TextView
+    /// 会话控制面板（目标屏 / 键盘 / 连接详情）：默认收起，画面优先。
+    private lateinit var controlSheet: View
+    private var sheetToggle: Button? = null
 
-    /// 画面几何（宽高比 + 本地缩放）：视频视图与输入采集板共用这一份状态。
+    /// 顶栏与页签：进入会话时隐藏，让画面占满整块屏幕；退出时恢复。
+    private lateinit var headerBar: View
+    private lateinit var tabBar: View
+
+    /// 画面几何（宽高比 + 本地缩放）：视频视图与输入面共用这一份状态。
     private val viewport = RemoteViewport()
+
+    /// 单指位移 → 远端输入帧的换算（含亚像素误差扩散）。纯 Kotlin，单测覆盖。
+    private val planner = PointerMotionPlanner()
 
     /// 解码器上报的真实画面尺寸；null 表示还没收到（此时按 16:9 摆放）。
     private var remoteVideoSize: VideoSize? = null
@@ -131,20 +152,15 @@ class MainActivity : Activity() {
 
     private lateinit var leftLatchButton: Button
 
-    /// 输入采集板当前是否「鼠标模式」（触摸板语义）。
+    /// 输入语义（绝对定位 / 相对位移）。
     ///
-    /// true  ：单指拖动位移 → 远端光标相对位移（`session.input.dx/dy`）；轻点在光标处点击。精确操作。
-    /// false ：单指位置直接映射成远端坐标；轻点在指尖处点击。点大按钮/拖滚动条。
+    /// 默认**绝对定位**：画面与输入面合成一块之后，用户对「一块屏」的直觉是
+    /// 「手指落在画面上的哪一点，光标就去哪一点」——相对语义需要用户先学会「像触控板一样蹭」，
+    /// 不该是默认。
     ///
-    /// 默认 true：远程桌面用户九成时间是在找精确落点（点菜单、点小图标），
-    /// 默认直接点击反而更容易误点到隔壁控件。
-    private var isMouseMode = true
-
-    /// 触摸板增益：手指每走 1 本 View 像素，远端光标走多少远端物理像素。
-    ///
-    /// 由采集板尺寸与远端画面尺寸实时反算（见 [updatePointerGain]），
-    /// 保证「手指从板左扫到右」大约等于「光标走完半个屏」，不随设备分辨率变化。
-    private var pointerGain = 1.5f
+    /// 相对语义保留为精修档：手机屏只有几英寸，要把 1920/4K 桌面上的小目标点准，
+    /// 只有相对位移能靠「多次短扫」慢慢逼近。切换见 [setInputMode]。
+    private var inputMode: PointerMotionPlanner.Mode = PointerMotionPlanner.Mode.Absolute
 
     private var modeToggle: Button? = null
 
@@ -351,8 +367,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#0D1117"))
         }
-        root.addView(buildHeader())
-        root.addView(buildTabs())
+        // 顶栏与页签在进入会话时隐藏：它们占掉的一百多 dp 正是画面最缺的高度，
+        // 而会话期间用户不需要「主控端/被控端」这个导航。
+        headerBar = buildHeader()
+        tabBar = buildTabs()
+        root.addView(headerBar)
+        root.addView(tabBar)
         val body = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
@@ -416,10 +436,19 @@ class MainActivity : Activity() {
         )
 
         connectPane = buildConnectCard()
-        sessionPane = buildSessionPane()
         col.addView(connectPane, matchWrap())
-        col.addView(sessionPane, matchWrap())
-        return scroll
+        // 会话页不再与连接卡片上下排列：它是一整块覆盖层，画面铺满整个主控区
+        // （否则画面永远只有「剩下多少就用多少」的那点高度，全屏也就无从谈起）。
+        sessionPane = buildSessionPane().apply {
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        return FrameLayout(this).apply {
+            addView(scroll)
+            addView(sessionPane)
+        }
     }
 
     private fun buildConnectCard(): View = LinearLayout(this).apply {
@@ -466,227 +495,261 @@ class MainActivity : Activity() {
         addView(row)
     }
 
-    private fun buildSessionPane(): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = roundedBox(Color.parseColor("#161B22"))
-        setPadding(dp(16), dp(16), dp(16), dp(16))
-        val topMargin = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, dp(16), 0, 0) }
-        sessionMeta = TextView(this@MainActivity).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#8B949E"))
-        }
-        addView(sessionMeta, topMargin)
+    /**
+     * 工具条按钮：小字号、等分宽度、透明底。
+     *
+     * 不做成独立的控制面板行：那些行会把画面挤成一条缝，而画面才是这一页的主体。
+     */
+    private fun barButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
+        text = label
+        textSize = 11f
+        isAllCaps = false
+        minimumWidth = 0
+        setPadding(dp(2), 0, dp(2), 0)
+        layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
+        setOnClickListener { onClick() }
+    }
 
-        val videoBox = FrameLayout(this@MainActivity).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(240)
-            ).apply { setMargins(0, dp(12), 0, 0) }
+    /** 展开/收起控制面板。收起时必须主动收键盘，否则输入法悬在一个已隐藏的输入框上。 */
+    private fun toggleControlSheet() {
+        val sheet = if (::controlSheet.isInitialized) controlSheet else return
+        val show = sheet.visibility != View.VISIBLE
+        sheet.visibility = if (show) View.VISIBLE else View.GONE
+        sheetToggle?.text = if (show) "收起" else "面板"
+        if (!show) {
+            softKeyboardField?.clearFocus()
+            hideIme()
+        }
+    }
+
+    /**
+     * 会话页：**画面与输入面合成一块**。
+     *
+     * z 序自下而上（stage 铺满整个主控区）：
+     *
+     *   stage（FrameLayout）
+     *     ├ videoSurface     —— 按 contain 摆进「画面内容矩形」，黑边留在 stage 底色上
+     *     ├ videoPlaceholder —— 首帧前的 PARTIAL 提示（不拦触摸）
+     *     ├ inputPad         —— 透明输入面，铺满 stage，几何与视频共用同一个 viewport
+     *     ├ statusStrip      —— 顶部细条：画面尺寸/缩放 + 收帧计数（不拦触摸）
+     *     ├ toolbar          —— 底部工具条：语义切换 / 按住左键 / 复位 / 控制面板 / 断开
+     *     └ controlSheet     —— 控制面板：连接详情 / 目标屏 / 键盘，默认收起
+     *
+     * 为什么输入面铺满 stage 而不是只铺内容矩形：几何上完全等价（归一化以内容矩形为基准，
+     * 黑边里的点夹到边缘），但省掉了「每次几何变化都要同步改输入面 layoutParams」这条
+     * 隐形耦合 —— 两块面板时代最容易错的正是这里：视频摆到了内容矩形，输入面却还是全幅。
+     *
+     * 没有独立的面板框、没有边距：输入面是透明的，画面就在它下面。
+     */
+    private fun buildSessionPane(): View {
+        val matched = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+
+        val stage = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#010409"))
         }
-        this@MainActivity.videoBox = videoBox
-        // 尺寸一变（转屏/缩放/分辨率变化）就重算画面内容矩形，否则黑边会停在旧比例上。
-        videoBox.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            applyVideoGeometry()
+        this.stage = stage
+        // 尺寸一变（转屏 / 缩放 / 分辨率变化）就重算画面内容矩形，否则黑边会停在旧比例上。
+        stage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyVideoGeometry() }
+
+        videoSurface = SurfaceView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(matched, matched)
         }
-        videoSurface = SurfaceView(this@MainActivity).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-        videoBox.addView(videoSurface)
-        videoPlaceholder = TextView(this@MainActivity).apply {
+        // Surface 可能被系统重建（转屏、切后台回来）。回调里换掉解码器，
+        // 否则旧解码器绑在已销毁的 Surface 上，用户看到的是「画面冻在最后一帧」。
+        videoSurface.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) = attachDecoder(holder.surface)
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                videoDecoder?.close()
+                videoDecoder = null
+            }
+        })
+        stage.addView(videoSurface)
+
+        videoPlaceholder = TextView(this).apply {
             text = "PARTIAL：等待远端 H.264 画面\n（收到完整帧并解码上屏后自动撤掉此提示）"
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#D29922"))
             setBackgroundColor(Color.parseColor("#AA010409")) // 半透明压在 Surface 上
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            )
+            layoutParams = FrameLayout.LayoutParams(matched, matched)
+            isClickable = false
         }
-        videoBox.addView(videoPlaceholder)
-        videoStats = TextView(this@MainActivity).apply {
+        stage.addView(videoPlaceholder)
+
+        // 输入面：透明、无框、无内边距 —— 画面就是它。
+        val pad = InputPadView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(matched, matched)
+            // 无障碍描述：自定义 View 对读屏软件是「空白控件」，加一句人话是必要的；
+            // 同时给自动化一个稳定标识（E2E 按 content-desc 找输入面，不靠类型/尺寸猜）。
+            contentDescription = "输入采集板"
+            isClickable = true
+            isFocusable = false
+        }
+        stage.addView(pad)
+        inputPad = pad
+
+        // 顶部状态条：把「真实帧尺寸」和「本地缩放」摆在明面上——这两项是几何验收的对象，
+        // 不能只靠目测。做成细条且不拦触摸，压的一般是黑边。
+        val strip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#99010409"))
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            layoutParams = FrameLayout.LayoutParams(matched, wrap).apply { gravity = Gravity.TOP }
+            isClickable = false
+            isFocusable = false
+        }
+        geometryLabel = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#8B949E"))
+        }
+        videoStats = TextView(this).apply {
             text = ""
-            textSize = 12f
+            textSize = 11f
             setTextColor(Color.parseColor("#58A6FF"))
-            setBackgroundColor(Color.parseColor("#AA010409"))
-            setPadding(dp(8), dp(4), dp(8), dp(4))
             gravity = Gravity.END
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { gravity = Gravity.END }
         }
-        // 帧计数画在画面**之外**：它压在 SurfaceView 上时，凡是「内容填满 videoBox 高度」
-        // 的画幅（4:3 及更窄），label 都会盖住画面顶部——V-A-02 里绿块前 17 行被压暗成
-        // (1,88,6) 正是这个 #AA010409 的控件合成出来的，几何量测会把它误判成裁切。
-        addView(videoStats)
-        addView(videoBox)
+        strip.addView(geometryLabel, LinearLayout.LayoutParams(0, wrap, 1f))
+        strip.addView(videoStats, LinearLayout.LayoutParams(wrap, wrap))
+        stage.addView(strip)
 
-        // 几何读数行：把「真实帧尺寸」和「本地缩放」摆在明面上——这两项是 1.1/1.4 的验收对象，
-        // 不能只靠目测。缩放由双指捏合驱动，复位入口放这里（捏回去也能复位，但一条明确的退路更好）。
-        val geoRow = LinearLayout(this@MainActivity).apply {
+        // 底部工具条。语义切换与「按住左键」都必须留在手边：一个是操作模型，一个是拖动的唯一入口。
+        val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, 0)
+            setBackgroundColor(Color.parseColor("#B3010409"))
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            layoutParams = FrameLayout.LayoutParams(matched, wrap).apply { gravity = Gravity.BOTTOM }
         }
-        geometryLabel = TextView(this@MainActivity).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        modeToggle = barButton("") {
+            setInputMode(
+                if (inputMode == PointerMotionPlanner.Mode.Absolute) {
+                    PointerMotionPlanner.Mode.Incremental
+                } else {
+                    PointerMotionPlanner.Mode.Absolute
+                }
+            )
         }
-        resetZoomButton = Button(this@MainActivity).apply {
-            text = "复位缩放"
+        bar.addView(modeToggle)
+
+        // 左键锁存：「按住左键拖动」是移动窗口/拖选文本/拖文件的唯一途径。
+        // 手势层表达不了持续按住（单击已占用「按下并立刻抬起」，长按被右键占用），
+        // 所以给一个显式开关：按下它 → 在画面上滑 → 再按一次松开，与真实鼠标一致。
+        leftLatchButton = barButton(LATCH_IDLE_LABEL) { toggleLeftLatch() }
+        bar.addView(leftLatchButton)
+
+        resetZoomButton = barButton("复位") {
+            viewport.reset()
+            planner.reset()
+            refreshGeometry()
+        }.apply { visibility = View.GONE }
+        bar.addView(resetZoomButton)
+
+        val sheet = barButton("面板") { toggleControlSheet() }
+        sheetToggle = sheet
+        bar.addView(sheet)
+
+        bar.addView(barButton("断开") { leaveSession() })
+
+        stage.addView(bar)
+
+        // 控制面板：连接详情 / 目标屏 / 键盘。默认收起——会话期间这些都不是主线，
+        // 而键盘一旦常驻就会把画面挤成一条缝。
+        val sheetScroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#F0161B22"))
             visibility = View.GONE
-            setOnClickListener {
-                viewport.reset()
-                refreshGeometry()
+            layoutParams = FrameLayout.LayoutParams(matched, dp(320)).apply {
+                gravity = Gravity.BOTTOM
+                bottomMargin = dp(40)
             }
         }
-        geoRow.addView(geometryLabel)
-        geoRow.addView(resetZoomButton, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        addView(geoRow)
+        val sheetCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(12))
+        }
+        sheetScroll.addView(sheetCol, LinearLayout.LayoutParams(matched, wrap))
 
-        // 目标屏选择器（多屏）：紧凑一行，屏表 ≤1 时整行隐藏 —— 绝大多数用户是单屏，
-        // 不该为了一个用不到的功能多出两行控件。芯片横向滚动，避免窄屏换行把画面挤下去。
-        val pickerRow = LinearLayout(this@MainActivity).apply {
+        sessionMeta = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#8B949E"))
+        }
+        sheetCol.addView(sessionMeta)
+
+        coordReadout = TextView(this).apply {
+            text = "坐标：—  ·  状态：未捕获"
+            textSize = 11f
+            setTextColor(Color.parseColor("#58A6FF"))
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        sheetCol.addView(coordReadout)
+
+        // 目标屏选择器（多屏）：屏表 ≤1 时整行隐藏 —— 绝大多数用户是单屏，
+        // 不该为了一个用不到的功能多出两行控件。芯片横向滚动，避免窄屏换行。
+        val pickerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            setPadding(0, dp(6), 0, 0)
+            setPadding(0, dp(4), 0, dp(4))
         }
-        pickerRow.addView(TextView(this@MainActivity).apply {
+        pickerRow.addView(TextView(this).apply {
             text = "目标屏"
             textSize = 12f
             setTextColor(Color.parseColor("#8B949E"))
             setPadding(0, 0, dp(8), 0)
         })
-        val chipScroller = HorizontalScrollView(this@MainActivity).apply {
+        val chipScroller = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
         }
-        val chipRow = LinearLayout(this@MainActivity).apply {
+        val chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             // contentDescription 给的是一个**稳定标识**：自动化按它定位，不靠控件高度猜。
             contentDescription = "目标屏选择器"
         }
-        chipScroller.addView(chipRow, ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        pickerRow.addView(chipScroller, LinearLayout.LayoutParams(
-            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-        ))
+        chipScroller.addView(chipRow, ViewGroup.LayoutParams(wrap, wrap))
+        pickerRow.addView(chipScroller, LinearLayout.LayoutParams(0, wrap, 1f))
         displayRow = pickerRow
         displayChipRow = chipRow
-        addView(pickerRow)
-
-        val padLabel = TextView(this@MainActivity).apply {
-            text = "输入采集板（轻点=左键 · 长按=右键 · 拖动=移动 · 双指滑=滚动 · 双指捏=缩放）"
-            textSize = 13f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(12), 0, dp(6))
-        }
-        addView(padLabel)
-
-        // 操作模式切换：触摸板 vs 直接点击。
-        //
-        // 为什么必须是两种而不是一种：这两种模式对「手指移动」的解释互斥，混成一个必然
-        // 两头都不像 —— 触摸板要「手指走了多少光标就走多少」（相对、位置由远端维护），
-        // 直接点击要「点哪就哪」（绝对、位置由本端算）。原先实现取了两者的坏处：
-        // 手势按触摸板算位移，却把位移当绝对坐标上报，于是落点永远差一段累积误差。
-        isMouseMode = true
-        val modeRow = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        modeToggle = Button(this@MainActivity).apply {
-            textSize = 13f
-            isAllCaps = false
-            // contentDescription 是稳定可读标识，E2E 断言模式状态时不依赖按钮文案。
-            contentDescription = "mode:touchpad"
-            setOnClickListener { setMouseMode(!isMouseMode) }
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        modeRow.addView(modeToggle)
-        addView(modeRow)
-
-        // 左键锁存开关：「按住左键拖动」是移动窗口/拖选文本的唯一途径，手势层表达不了。
-        // 放在采集板正上方，按下它 → 在采集板上拖动 → 再按一次松开，与真实鼠标一致。
-        val latchRow = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        leftLatchButton = Button(this@MainActivity).apply {
-            text = LATCH_IDLE_LABEL
-            textSize = 13f
-            isAllCaps = false
-            setOnClickListener { toggleLeftLatch() }
-        }
-        latchRow.addView(leftLatchButton, LinearLayout.LayoutParams(
-            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-        ))
-        addView(latchRow)
-        val pad = InputPadView(this@MainActivity).apply {
-            setBackgroundColor(Color.parseColor("#0D1117"))
-            // 无障碍描述：自定义 View 对读屏软件是「空白控件」，加一句人话是必要的；
-            // 同时它给了自动化一个稳定标识（E2E 按 content-desc 找采集板，不靠高度猜）。
-            contentDescription = "输入采集板"
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(160)
-            )
-        }
-        addView(pad)
-
-        coordReadout = TextView(this@MainActivity).apply {
-            text = "坐标：—  ·  状态：未捕获"
-            textSize = 13f
-            setTextColor(Color.parseColor("#58A6FF"))
-            setPadding(0, dp(8), 0, 0)
-        }
-        addView(coordReadout)
+        sheetCol.addView(pickerRow)
 
         // 软键盘输入区（K4/I4）：点一下唤起系统软键盘。
         // ASCII 走按键通道（远端能识别快捷键），中文/emoji 走 session.text。
-        val keyboardLabel = TextView(this@MainActivity).apply {
+        sheetCol.addView(TextView(this).apply {
             text = "键盘输入（点此唤起软键盘 · 中文走文本通道）"
-            textSize = 13f
+            textSize = 11f
             setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(12), 0, dp(6))
-        }
-        addView(keyboardLabel)
-        val keyboardField = EditText(this@MainActivity).apply {
+            setPadding(0, dp(6), 0, dp(2))
+        })
+        val keyboardField = EditText(this).apply {
             hint = "点这里输入英文或中文…"
             textSize = 14f
             setTextColor(Color.parseColor("#C9D1D9"))
             setHintTextColor(Color.parseColor("#6E7681"))
             setBackgroundColor(Color.parseColor("#161B22"))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            layoutParams = LinearLayout.LayoutParams(matched, wrap)
             // 单行：多行会让「回车」变成换行而不是发 Enter 键。
             inputType = 0x00000001 // TYPE_CLASS_TEXT
             isSingleLine = true
         }
         softKeyboardField = keyboardField
-        addView(keyboardField)
+        sheetCol.addView(keyboardField)
 
-        // 特殊键行：软键盘上的「回车」在单行输入框里不产生 '\n'（被 IME 当成 action），
+        // 特殊键行：软键盘上的「回车」在单行输入框里不产生 '\\n'（被 IME 当成 action），
         // 方向键/Delete/Home 等更是打不出来。这些必须用独立按钮发扫描码，
         // 不能指望 EditText 的文本差异表达——它们根本不改变文本。
-        val specialRow = LinearLayout(this@MainActivity).apply {
+        val specialRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(6), 0, 0)
         }
         for (spec in SPECIAL_KEYS) {
-            val btn = Button(this@MainActivity).apply {
+            val btn = Button(this).apply {
                 text = spec.label
                 textSize = 11f
                 setPadding(0, 0, 0, 0)
                 isAllCaps = false
+                minimumWidth = 0
                 layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
                 setOnClickListener {
                     if (spec.toggle) toggleModifierKey(spec) else sendSpecialKey(spec)
@@ -696,13 +759,12 @@ class MainActivity : Activity() {
             specialRow.addView(btn)
         }
         refreshModifierButtons()
-        addView(specialRow)
+        sheetCol.addView(specialRow)
 
-        val disconnect = Button(this@MainActivity).apply { text = "断开连接" }
-        addView(disconnect, btnParams().apply {
-            setMargins(0, dp(12), 0, 0)
-        })
-        disconnect.setOnClickListener { leaveSession() }
+        controlSheet = sheetScroll
+        stage.addView(sheetScroll)
+        refreshModeLabel()
+        return stage
     }
 
     /** 被控端：仅置灰图标 + 说明，本轮零开发（用户指令）。 */
@@ -781,7 +843,7 @@ class MainActivity : Activity() {
         (value * resources.displayMetrics.density).toInt()
 
     /**
-     * 左键锁存开关：按下 → 在采集板上拖动 → 再按一次松开。
+     * 左键锁存开关：按下 → 在画面上滑动 → 再按一次松开。
      *
      * 为什么不是手势：单击已经占用了「按下并立刻抬起」，长按被右键占用，单指拖动被
      * 「只移动光标」占用（那是高频操作，改成拖拽会让日常移动误拖文件/窗口）。
@@ -801,7 +863,7 @@ class MainActivity : Activity() {
                     leftButtonLatched = press
                     refreshLatchLabel()
                     coordReadout.text =
-                        if (press) "左键已按住（在采集板上拖动即可拖窗口/拖选）" else "左键已松开"
+                        if (press) "左键已按住（按住后在画面上滑动即可拖窗口/拖选/拖文件）" else "左键已松开"
                 }
             } catch (e: Exception) {
                 runOnUiThread { coordReadout.text = "左键锁存失败：${e.message}" }
@@ -813,6 +875,11 @@ class MainActivity : Activity() {
         if (!leftButtonLatched) return
         leftButtonLatched = false
         refreshLatchLabel()
+    }
+
+    /// 锁存状态同时喂给输入面：按住时在指尖画一个环，用户才看得见「现在滑动就是拖动」。
+    private fun refreshLatchIndicator() {
+        inputPad?.externalButtonHeld = leftButtonLatched
     }
 
     // ---------- 目标屏（多屏） ----------
@@ -888,62 +955,106 @@ class MainActivity : Activity() {
     private fun refreshLatchLabel() {
         if (!::leftLatchButton.isInitialized) return
         leftLatchButton.text = if (leftButtonLatched) LATCH_HELD_LABEL else LATCH_IDLE_LABEL
+        refreshLatchIndicator()
     }
 
     /**
-     * 切换「鼠标模式 / 直接点击模式」。
+     * 切换输入语义（绝对定位 ⇄ 相对位移）。
      *
-     * 这个开关改动的是**输入语义**，不只是 UI：鼠标模式下采集板交出相对位移（dx/dy），
-     * 远端光标位置由远端维护；直接点击模式下交出指尖位置的绝对映射。
-     * 因此切换时要清掉一切"上一模式的残留状态"（左键锁存、长按定时器、本地落点），
-     * 否则会出现「鼠标模式里按下左键 → 切到直接点击 → 远端左键永远粘住」。
+     * 这个开关改动的是**输入语义**，不只是 UI：
+     *   * 绝对定位：指尖位置直接映射成远端落点，光标跟着手指走；
+     *   * 相对位移：手指位移乘增益换成远端物理像素，远端光标位置由远端维护。
+     *
+     * 切换时必须清掉上一模式的残留状态（左键锁存、进行中的手势、亚像素余量、去重基准），
+     * 否则会出现「绝对定位里按下左键 → 切到相对位移 → 远端左键永远粘住」，或者
+     * 第一帧带着上一段的半像素余量突然多走一行。
      */
-    private fun setMouseMode(enabled: Boolean) {
-        if (isMouseMode == enabled) return
-        isMouseMode = enabled
-        // 模式切换时远端按键状态必须归位：两个模式对"按下"的落点口径不同。
+    private fun setInputMode(mode: PointerMotionPlanner.Mode) {
+        if (inputMode == mode) return
+        inputMode = mode
         resetLeftLatch()
         inputPad?.let { pad ->
-            pad.mode = if (enabled) InputPadView.Mode.Touchpad else InputPadView.Mode.Direct
             pad.cancelGesture()
             pad.invalidate()
         }
+        planner.reset()
         updatePointerGain()
         refreshModeLabel()
+        Log.i("NYCDESK", "input_mode=${if (mode == PointerMotionPlanner.Mode.Absolute) "absolute" else "incremental"}")
     }
 
     private fun refreshModeLabel() {
         val button = modeToggle ?: return
-        button.text = if (isMouseMode) MODE_TOUCHPAD_LABEL else MODE_DIRECT_LABEL
-        button.contentDescription = if (isMouseMode) "mode:touchpad" else "mode:direct"
-        // 非默认的那一档给个描边提示，让人一眼看出"当前不是常规档"，点一下才知道能切。
-        button.alpha = if (isMouseMode) 1.0f else 0.75f
+        val absolute = inputMode == PointerMotionPlanner.Mode.Absolute
+        button.text = if (absolute) MODE_ABSOLUTE_LABEL else MODE_RELATIVE_LABEL
+        // contentDescription 是稳定可读标识，E2E 断言模式状态时不依赖按钮文案
+        // （沿用改造前的 mode:direct / mode:touchpad 词表，脚本不用跟着改）。
+        button.contentDescription = if (absolute) "mode:direct" else "mode:touchpad"
     }
 
+    /** 当前这一帧的单指移动该驱动光标还是挪视口（判据在纯 Kotlin 的 SurfaceMovePolicy 里）。 */
+    private fun moveActionIsCursor(): Boolean = SurfaceMovePolicy.decide(
+        buttonHeld = leftButtonLatched,
+        viewportZoomed = viewport.isZoomed,
+    ) == SurfaceMoveAction.Cursor
+
     /**
-     * 按采集板尺寸与远端画面尺寸反算触摸板增益。
+     * 按输入面尺寸与远端画面尺寸反算相对位移的增益。
      *
-     * 口径：手指从采集板左边缘扫到右边缘，远端光标走完远端画面宽度的一半。
-     * 为什么是**一半**而不是整幅：1:1（全幅）时想点屏幕右边缘就得把手指拖到板子最右边、
-     * 还得精确停住，手一抖就滑出去；半幅留出两倍余量，靠视线定位而不是靠手指顶到边。
+     * 口径：手指扫过整块输入面（= 整幅画面），远端光标走过远端画面宽度的 [TOUCHPAD_HALF_SCREEN]
+     * ——半幅而不是整幅，是为了留出两倍余量：想点最右边的东西时不必把手指顶到屏幕边缘。
      *
-     * 无远端尺寸时退回 [DEFAULT_POINTER_GAIN]：拍脑袋的 1.5 在 1080p 手机上差不多是一半，
-     * 至少不会突然变得要么太飘要么推不动。
+     * 输入面与画面已经合成一块，所以「输入面宽」与「内容宽」在 scale = 1 时相等；
+     * 放大之后内容宽变大，同样的手指位移对应更少的远端像素（放大即减速），这也是对的。
+     *
+     * 无远端尺寸时退回 [PointerMotionPlanner.DEFAULT_GAIN]，至少不会突然要么太飘要么推不动。
      */
     private fun updatePointerGain() {
         val pad = inputPad ?: return
         val remote = remoteVideoSize
         val padWidth = pad.width
-        if (remote == null || padWidth <= 0) {
-            pad.pointerGain = DEFAULT_POINTER_GAIN
+        if (remote == null || padWidth <= 0 || pad.height <= 0) {
+            planner.gain = PointerMotionPlanner.DEFAULT_GAIN
             return
         }
-        // 远端画面在采集板上按 contain 摆放；手指位移 1px 对应远端 1/scale 个物理像素，
-        // 再乘 0.5 的「半幅」意图，就是下面这个表达式。
         val fit = viewport.fit(padWidth.toDouble(), pad.height.toDouble())
-        val scale = if (fit.isEmpty) 1.0 else fit.contentWidth / padWidth
-        pad.pointerGain = ((1.0 / scale) * TOUCHPAD_HALF_SCREEN).toFloat()
+        if (fit.isEmpty) {
+            planner.gain = PointerMotionPlanner.DEFAULT_GAIN
+            return
+        }
+        // 内容矩形 1px 对应远端 (contentWidth / remoteWidth) 的倒数个物理像素。
+        val remotePerScreenPx = remote.width.toDouble() / fit.contentWidth
+        planner.gain = (remotePerScreenPx * TOUCHPAD_HALF_SCREEN)
             .coerceIn(MIN_POINTER_GAIN, MAX_POINTER_GAIN)
+    }
+
+    /**
+     * 发一帧绝对落点。
+     *
+     * 不更新 coordReadout：移动帧最高 120Hz，每帧往 UI 线程投一次文本会让合成器跟着抖。
+     * 读数只在离散事件（按键/滚轮/缩放）上更新，够用。
+     */
+    private fun sendAbsolute(point: NormalizedPoint) {
+        val s = session ?: return
+        inputExecutor.execute {
+            try {
+                s.sendPoint(point)
+            } catch (e: Exception) {
+                runOnUiThread { coordReadout.text = "落点发送失败：${e.message}" }
+            }
+        }
+    }
+
+    /** 发一帧相对位移（已由误差扩散换算成整数远端像素，两个分量都非 0 或其中之一非 0）。 */
+    private fun sendRelative(dx: Int, dy: Int) {
+        val s = session ?: return
+        inputExecutor.execute {
+            try {
+                s.sendRelative(dx, dy)
+            } catch (e: Exception) {
+                runOnUiThread { coordReadout.text = "相对移动发送失败：${e.message}" }
+            }
+        }
     }
 
     // ---------- 交互 ----------
@@ -967,111 +1078,77 @@ class MainActivity : Activity() {
 
         wireSoftKeyboard()
 
-        // InputPadView 坐标已经过 LetterboxFit.normalize（相对画面内容矩形，0..10000），
-        // 直接构造协议输入帧。
-        findInputPad(sessionPane)?.let { pad ->
-            // 画面几何与视频视图共用：采集板据此把「画面内容矩形」摆在自己身上，
-            // 归一化也相对它算（黑边内夹到边缘），两端看到的与点到的才是同一块区域。
+        // 输入面：坐标已相对**画面内容矩形**归一化（0..10000），直接构造协议输入帧。
+        inputPad?.let { pad ->
+            // 画面几何与视频共用一份：输入面据此把归一化基准落在「画面内容矩形」上，
+            // 黑边里的点夹到边缘 —— 两端看到的与点到的才是同一块区域。
             pad.viewport = viewport
-            inputPad = pad
-            pad.mode = if (isMouseMode) InputPadView.Mode.Touchpad else InputPadView.Mode.Direct
+            pad.showFingerFeedback = true
+
             pad.onZoom = { focusX, focusY, factor ->
                 val changed = viewport.applyPinch(
                     pad.width.toDouble(), pad.height.toDouble(),
                     focusX.toDouble(), focusY.toDouble(), factor.toDouble(),
                 )
-                if (changed) refreshGeometry()
+                // 几何变了，绝对落点的换算基准也就变了：余量与去重基准必须一起作废。
+                if (changed) {
+                    planner.reset()
+                    refreshGeometry()
+                }
             }
-            // 单指**相对位移**：dx/dy 是手指在本 View 内走过的像素增量（不是落点坐标）。
+
+            // ① 指尖**位置** → 绝对落点。这是合成一块之后的主路径：
+            //    手指落在画面上的哪一点，远端光标就去哪一点；按住左键时它自动变成拖动
+            //    （宿主那边按键状态独立维护，光标跟着手走 = 拖着窗口/文件走）。
             //
-            // 这里曾经把 (x, y) 当落点坐标发给远端做绝对定位，于是「手指移 10px → 远端光标
-            // 跳到画面 10% 处」，且基准随落点变化、抬手就丢，表现为不跟手、点不准、不记忆位置。
-            // 位移与位置是两件事，接手方必须先问清楚自己拿到的是哪一个：
-            //   ① 放大态 —— 拖画面（纯本端，一个字不发）；
-            //   ② 触摸板态 —— 乘增益换成远端物理像素，发 dx/dy 相对位移；
-            //   ③ 直接点击态 —— 这里不做，由 [InputPadView.onPoint] 给落点。
+            //    放大态且没按住左键时不发：那时单指拖动是「挪本端视口」，顺手把光标也拖走
+            //    就是两个东西同时在动。按住了则相反 —— 唯一合理的解释是拖动，见 SurfaceMovePolicy。
+            pad.onTrack = { x, y ->
+                if (inputMode == PointerMotionPlanner.Mode.Absolute && moveActionIsCursor()) {
+                    val fit = viewport.fit(pad.width.toDouble(), pad.height.toDouble())
+                    val point = planner.absolutePosition(fit, x, y)
+                    if (point != null) {
+                        lastPoint = point
+                        sendAbsolute(point)
+                    }
+                } else if (inputMode == PointerMotionPlanner.Mode.Absolute) {
+                    // 位置帧被路由规则挡下了（放大态且没按住键 → 这一下手势是挪视口）。
+                    // 真机上「手指动、光标不动」唯一不能靠眼看分辨的就是这一类，留一行日志。
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastTrackSkipLogAt >= 500) {
+                        lastTrackSkipLogAt = now
+                        Log.i("NYCDESK", "track_skipped zoomed=${viewport.isZoomed} held=$leftButtonLatched")
+                    }
+                }
+            }
+
+            // ② 手指**位移**。
+            //    * 挪视口：纯本端，一个字不发；
+            //    * 相对语义：乘增益换成远端物理像素，亚像素余量留到下一帧（误差扩散）。
+            //
+            //    绝对语义下这里什么都不做：位置已经由 ① 逐帧发过了。曾经「直接点击模式」
+            //    在这一支写的是 Unit —— 那正是「手指在画面上滑动、远端光标不动」的直接原因。
             pad.onMove = { dx, dy ->
-                when {
-                    // ① 优先于模式判断：用户放大是为了看细节，此时拖动的意图一定是挪视口。
-                    viewport.isZoomed -> {
-                        val moved = viewport.applyPan(
-                            pad.width.toDouble(), pad.height.toDouble(),
-                            dx.toDouble(), dy.toDouble(),
-                        )
-                        if (moved) refreshGeometry()
+                if (moveActionIsCursor()) {
+                    if (inputMode == PointerMotionPlanner.Mode.Incremental) {
+                        val step = planner.relativeStep(dx, dy)
+                        if (step.dx != 0 || step.dy != 0) sendRelative(step.dx, step.dy)
                     }
-                    // ② 触摸板：手指走 dx 个本 View 像素 → 远端光标走 dx*gain 个物理像素。
-                    //    增益在 updatePointerGain() 里按两端宽度比反算，保证手感与分辨率无关。
-                    isMouseMode -> {
-                        val gdx = (dx * pointerGain).roundToInt()
-                        val gdy = (dy * pointerGain).roundToInt()
-                        // 取整到 0 的抖动直接丢：亚像素移动在远端不可见，只会白占带宽与 seq。
-                        if (gdx != 0 || gdy != 0) {
-                            val s = session
-                            if (s != null) {
-                                inputExecutor.execute {
-                                    try {
-                                        s.sendRelative(gdx, gdy)
-                                    } catch (e: Exception) {
-                                        runOnUiThread { coordReadout.text = "相对移动发送失败：${e.message}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // ③ 直接点击：落点由 onPoint 报，这里无事可做。
-                    else -> Unit
-                }
-            }
-            // 单指**落点**：x/y 已相对画面内容矩形归一化到 0..10000（直接点击模式用）。
-            pad.onPoint = { x, y ->
-                lastPoint = NormalizedPoint(x, y)
-                val s = session
-                if (s == null) {
-                    coordReadout.text = "坐标：($x, $y)  ·  模拟预览（未发包）"
                 } else {
-                    inputExecutor.execute {
-                        try {
-                            s.sendPoint(NormalizedPoint(x, y))
-                            val sent = s.sentCount
-                            val echo = s.echoCount
-                            runOnUiThread {
-                                coordReadout.text = "坐标：($x, $y)  ·  已发送 $sent / 回显 $echo"
-                            }
-                        } catch (e: Exception) {
-                            runOnUiThread {
-                                coordReadout.text = "坐标：($x, $y)  ·  发送失败：${e.message}"
-                            }
-                        }
-                    }
+                    val moved = viewport.applyPan(
+                        pad.width.toDouble(), pad.height.toDouble(),
+                        dx.toDouble(), dy.toDouble(),
+                    )
+                    if (moved) refreshGeometry()
                 }
             }
-            pad.onRelease = {
-                // 语义已收窄：只有「手势被取消且当时确实按着键」才会走到这里（View 侧保证）。
-                // 普通抬手不再发 ReleaseAll，否则每点一下就撤销远端全部按键状态。
-                // 锁存状态必须跟着清：ReleaseAll 已经在远端抬起了左键，本地再显示「按住」就是假状态。
-                resetLeftLatch()
-                val s = session
-                if (s == null) {
-                    coordReadout.text = "坐标：—  ·  状态：手势取消（模拟预览）"
-                } else {
-                    inputExecutor.execute {
-                        try {
-                            s.sendRelease()
-                            val sent = s.sentCount
-                            val echo = s.echoCount
-                            runOnUiThread {
-                                coordReadout.text = "坐标：—  ·  ReleaseAll（手势取消兜底）·  已发送 $sent / 回显 $echo"
-                            }
-                        } catch (e: Exception) {
-                            runOnUiThread {
-                                coordReadout.text = "坐标：—  ·  ReleaseAll 发送失败：${e.message}"
-                            }
-                        }
-                    }
-                }
-            }
+
             // 鼠标按键：tap→左键，长按→右键。Button 名称来自 InputPadView（协议 MouseButton 口径）。
+            //
+            // 两种语义的落点口径不同，差别只在这里：
+            //   * 绝对：按键帧带上指尖落点（光标此刻就在那儿，帧里的坐标只是复述）；
+            //   * 相对：按键帧的坐标是「当前光标位置的复述」，绝不塞指尖坐标 —— 否则每次点击
+            //     都会先把光标拽到手指处再按，用户看到的是「一点就偏」。
             pad.onButton = { button, x, y, down ->
                 lastPoint = NormalizedPoint(x, y)
                 val s = session
@@ -1079,9 +1156,14 @@ class MainActivity : Activity() {
                 if (s == null) {
                     coordReadout.text = "坐标：($x, $y)  ·  ${button}键$action（模拟预览，未发包）"
                 } else {
+                    val absolute = inputMode == PointerMotionPlanner.Mode.Absolute
                     inputExecutor.execute {
                         try {
-                            s.sendButton(NormalizedPoint(x, y), button, down)
+                            if (absolute) {
+                                s.sendButton(NormalizedPoint(x, y), button, down)
+                            } else {
+                                s.sendButtonPreservingCursor(button, down)
+                            }
                             val sent = s.sentCount
                             val echo = s.echoCount
                             runOnUiThread {
@@ -1096,35 +1178,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            // 触摸板模式的按键：发送帧的坐标是「当前光标位置的复述」，host 侧不以它定位
-            // （见 SessionClient.sendButtonPreservingCursor 与 input_pipeline.cpp）。
-            // 为什么必须和 pad.onButton 分开：pad.onButton 的坐标来自指尖，直接点击模式下
-            // 那正是落点；触摸板模式下指尖与远端光标毫无关系，塞进去就成了「点一下先把
-            // 光标拽走再按」—— 用户报的「点击时会偏移，无法真正使用」就是这条。
-            // 两者语义相反，只能靠 [InputPadView.Mode] 二选一，绝不能共用一个回调。
-            pad.onButtonAtCursor = { button, down ->
-                val s = session
-                val action = if (down) "按下" else "抬起"
-                if (s == null) {
-                    coordReadout.text = "${button}键$action（触摸板，模拟预览，未发包）"
-                } else {
-                    inputExecutor.execute {
-                        try {
-                            s.sendButtonPreservingCursor(button, down)
-                            val sent = s.sentCount
-                            val echo = s.echoCount
-                            runOnUiThread {
-                                coordReadout.text = "${button}键$action（触摸板·不动光标）·  已发送 $sent / 回显 $echo"
-                            }
-                        } catch (e: Exception) {
-                            runOnUiThread {
-                                coordReadout.text = "${button}键$action 发送失败：${e.message}"
-                            }
-                        }
-                    }
-                }
-            }
-            // 双指滑动 → 滚轮（delta 已由手势层换算成 120 的倍数，正 = 向上滚）。
+
             pad.onWheel = { delta, x, y ->
                 val s = session
                 val direction = if (delta > 0) "上滚" else "下滚"
@@ -1143,6 +1197,33 @@ class MainActivity : Activity() {
                         } catch (e: Exception) {
                             runOnUiThread {
                                 coordReadout.text = "坐标：($x, $y)  ·  滚轮发送失败：${e.message}"
+                            }
+                        }
+                    }
+                }
+            }
+
+            pad.onRelease = {
+                // 语义已收窄：只有「手势被取消且当时确实按着键」才会走到这里（View 侧保证）。
+                // 普通抬手不再发 ReleaseAll，否则每点一下就撤销远端全部按键状态。
+                // 锁存状态必须跟着清：ReleaseAll 已经在远端抬起了左键，本地再显示「按住」就是假状态。
+                resetLeftLatch()
+                planner.reset()
+                val s = session
+                if (s == null) {
+                    coordReadout.text = "坐标：—  ·  状态：手势取消（模拟预览）"
+                } else {
+                    inputExecutor.execute {
+                        try {
+                            s.sendRelease()
+                            val sent = s.sentCount
+                            val echo = s.echoCount
+                            runOnUiThread {
+                                coordReadout.text = "坐标：—  ·  ReleaseAll（手势取消兜底）·  已发送 $sent / 回显 $echo"
+                            }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                coordReadout.text = "坐标：—  ·  ReleaseAll 发送失败：${e.message}"
                             }
                         }
                     }
@@ -1173,26 +1254,23 @@ class MainActivity : Activity() {
         /// 用户层端点（用户填写的 host/port）落在自己的 SharedPreferences 里，删掉即「恢复配置默认」。
         const val PREFS_NAME = "nycdesk"
         const val KEY_USER_ENDPOINT = "endpoint_user"
-        const val LATCH_IDLE_LABEL = "按住左键（拖动窗口/拖选前按一下）"
-        const val LATCH_HELD_LABEL = "左键按住中 · 点此松开"
+        const val LATCH_IDLE_LABEL = "按住左键"
+        const val LATCH_HELD_LABEL = "左键按住中"
 
-        /// 触摸板模式按钮文案：明示"手指位移 = 光标位移"，而不是点哪到哪。
-        const val MODE_TOUCHPAD_LABEL = "鼠标模式：拖动输入板移动光标（点此切直接点击）"
+        /// 绝对定位语义的按钮文案（默认档）：手指落在画面哪一点，远端光标就去哪一点。
+        const val MODE_ABSOLUTE_LABEL = "绝对定位"
 
-        /// 直接点击模式按钮文案。
-        const val MODE_DIRECT_LABEL = "直接点击模式：点画面哪就点远端哪（点此切鼠标）"
+        /// 相对位移语义的按钮文案（精修档）：手指走多少，光标走多少。
+        const val MODE_RELATIVE_LABEL = "触摸板"
 
-        /// 触摸板增益兜底值：无远端尺寸时用它，2.0 = 手指走 1px 光标走 2px。
-        const val DEFAULT_POINTER_GAIN = 2.0f
-
-        /// 触摸板意图：手指扫过整块采集板 ≈ 光标扫过远端画面的这一比例。
+        /// 相对位移意图：手指扫过整幅画面 ≈ 光标扫过远端画面的这一比例。
         const val TOUCHPAD_HALF_SCREEN = 0.5
 
-        /// 增益下限：再低就"推不动"，手要拖出板子才到屏幕边。
-        const val MIN_POINTER_GAIN = 0.25f
+        /// 增益下限：再低就"推不动"，手要拖出屏幕才到屏幕边。
+        const val MIN_POINTER_GAIN = 0.25
 
         /// 增益上限：再高就"太飘"，1px 手抖光标跳十几个像素，点不中。
-        const val MAX_POINTER_GAIN = 8.0f
+        const val MAX_POINTER_GAIN = 8.0
 
         val SPECIAL_KEYS = listOf(
             SpecialKey("Ctrl", ScanCodes.LEFT_CTRL, toggle = true),
@@ -1331,16 +1409,6 @@ class MainActivity : Activity() {
         val start = BaseInputConnection.getComposingSpanStart(editable)
         val end = BaseInputConnection.getComposingSpanEnd(editable)
         return start >= 0 && end >= 0 && start != end
-    }
-
-    private fun findInputPad(root: View): InputPadView? {
-        if (root is InputPadView) return root
-        if (root is ViewGroup) {
-            for (i in 0 until root.childCount) {
-                findInputPad(root.getChildAt(i))?.let { return it }
-            }
-        }
-        return null
     }
 
     private fun attemptConnect(simulated: Boolean) {
@@ -1550,7 +1618,7 @@ class MainActivity : Activity() {
         busy = false
         connected = true
         connectPane.visibility = View.GONE
-        sessionPane.visibility = View.VISIBLE
+        enterSessionUi()
         val rtt = (ping.serverAtMs - ping.sentAtMs).coerceAtLeast(0)
         val srpLabel = when (sig0SrpState()) {
             true -> " · SRP-6a 已验"
@@ -1594,21 +1662,31 @@ class MainActivity : Activity() {
                 }
             }
         }
+        // Surface 的创建回调已在 buildSessionPane 里注册（转屏/回后台都可能重建它），
+        // 这里只负责「现在就有一个可用 surface」的那条常见路径。
         val holder = videoSurface.holder
-        if (holder.surface != null && holder.surface.isValid) {
-            launchDecoder(holder.surface)
-        } else {
-            holder.addCallback(object : SurfaceHolder.Callback {
-                override fun surfaceCreated(h: SurfaceHolder) { launchDecoder(h.surface) }
-                override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {}
-                override fun surfaceDestroyed(h: SurfaceHolder) {}
-            })
-        }
+        val surface = holder.surface
+        if (surface != null && surface.isValid) attachDecoder(surface)
     }
 
-    private fun launchDecoder(surface: android.view.Surface) {
+    /**
+     * 把解码器接到 [surface] 上。
+     *
+     * 先关旧的再开新的：Surface 被系统重建时旧解码器绑的是已销毁的 Surface，
+     * 不换掉的话画面会停在最后一帧（用户看到的是「转屏后画面冻结」，且不会自愈）。
+     * 同一帧里重复调用是安全的：runOnUiThread 里先 close 再赋新值。
+     */
+    private fun attachDecoder(surface: Surface) {
         runOnUiThread {
-            if (videoDecoder != null || !connected) return@runOnUiThread
+            videoDecoder?.let { old ->
+                try {
+                    old.close()
+                } catch (e: Exception) {
+                    Log.w(TAG, "关闭旧解码器失败：${e.message}")
+                }
+            }
+            videoDecoder = null
+            if (!connected) return@runOnUiThread
             videoDecoder = VideoDecoder(
                 surface = surface,
                 onFirstFrame = {
@@ -1628,7 +1706,7 @@ class MainActivity : Activity() {
     /**
      * 远端画面尺寸变化：换分辨率、换被控端都走这里。
      *
-     * 只改宽高比、保留缩放倍数（用户的缩放意图仍然有效），然后重排画面与采集板。
+     * 只改宽高比、保留缩放倍数（用户的缩放意图仍然有效），然后重排画面与输入面。
      */
     private fun onRemoteVideoSize(size: VideoSize) {
         if (remoteVideoSize == size) return
@@ -1644,8 +1722,8 @@ class MainActivity : Activity() {
      * 而且一旦按内容矩形归一化落点，画面与落点又会各算一套。
      */
     private fun applyVideoGeometry() {
-        val boxWidth = videoBox.width
-        val boxHeight = videoBox.height
+        val boxWidth = stage.width
+        val boxHeight = stage.height
         if (boxWidth <= 0 || boxHeight <= 0) return
         val fit = viewport.fit(boxWidth.toDouble(), boxHeight.toDouble())
         val current = videoSurface.layoutParams as? FrameLayout.LayoutParams ?: return
@@ -1684,7 +1762,20 @@ class MainActivity : Activity() {
         )
         resetZoomButton.visibility = if (viewport.isZoomed || viewport.isPanned) View.VISIBLE else View.GONE
         updatePointerGain()
+        // 几何是输入路由的判据之一（放大态的单指拖动是挪视口，不是移光标）。真机上
+        // 面板上看不到这行字时，logcat 里必须有据可查，否则「为什么不发位移包」只能靠猜。
+        val text = "${geometryLabel.text}|${stage.width}x${stage.height}"
+        if (text != loggedGeometry) {
+            loggedGeometry = text
+            Log.i("NYCDESK", "geometry=${geometryLabel.text} stage=${stage.width}x${stage.height} gain=${planner.gain}")
+        }
     }
+
+    /// 上一次打进日志的几何读数（只在变化时打，避免每帧刷屏）。
+    private var loggedGeometry: String = ""
+
+    /// 上一次打进日志的「位置帧被路由挡下」时刻（500ms 节流，避免每帧刷屏）。
+    private var lastTrackSkipLogAt: Long = 0L
 
     /** 当前会话的 SRP 状态（null 表示未握手/无需握手）。 */
     private fun sig0SrpState(): Boolean? = session?.srpAuthenticated
@@ -1692,7 +1783,7 @@ class MainActivity : Activity() {
     private fun enterSimulatedSession(host: String, port: Int) {
         connected = true
         connectPane.visibility = View.GONE
-        sessionPane.visibility = View.VISIBLE
+        enterSessionUi()
         sessionMeta.text = "$host:$port · 界面预览（模拟，未建立连接）· TLS 未协商 · pin 未校验"
         videoPlaceholder.text = "模拟画面占位（未建立真实连接）"
         coordReadout.text = "坐标：—  ·  模拟预览（未发包）"
@@ -1733,6 +1824,7 @@ class MainActivity : Activity() {
         // 屏表同理：下一个被控端可能有完全不同的屏，留着旧的会让芯片指向不存在的屏。
         applyDisplays(emptyList())
         viewport.reset()
+        planner.reset()
         refreshGeometry()
         videoPlaceholder.visibility = View.VISIBLE
         videoPlaceholder.text = "PARTIAL：等待远端 H.264 画面\n（收到完整帧并解码上屏后自动撤掉此提示）"
@@ -1740,6 +1832,7 @@ class MainActivity : Activity() {
         videoStats.text = ""
         connectPane.visibility = View.VISIBLE
         sessionPane.visibility = View.GONE
+        exitSessionUi()
         coordReadout.text = "坐标：—  ·  状态：未捕获"
         renderState()
         Toast.makeText(this, "已断开", Toast.LENGTH_SHORT).show()
@@ -1748,6 +1841,118 @@ class MainActivity : Activity() {
     private fun showError(message: String) {
         errorText.text = message
         errorText.visibility = View.VISIBLE
+    }
+
+    /**
+     * 进入会话界面：画面占满整块屏幕。
+     *
+     * 三件事必须一起做，少一件都对不上用户预期：
+     *   1. 隐藏顶栏与页签 —— 它们占的一百多 dp 正是画面最缺的高度；
+     *   2. 隐藏系统状态栏/导航栏（沉浸式，边缘划出可临时显示）；
+     *   3. 显示会话层并立刻重算几何 —— 宽高要在这一刻才最终确定。
+     *
+     * 退出时**必须全部反向恢复**：不恢复的话，退出会话后通知栏、返回键都摸不到。
+     */
+    private fun enterSessionUi() {
+        headerBar.visibility = View.GONE
+        tabBar.visibility = View.GONE
+        sessionPane.visibility = View.VISIBLE
+        applyImmersive(true)
+        // 还要再补两次：这一刻顶层 DecorView 往往还没附着/测量完，第一次 hide() 会被系统
+        // 当成「窗口还没准备好」而静默忽略（真机实测：status bar 仍在，DecorView 只有 2316px）。
+        // 等布局落定后再进一次，才是真正生效的那一次。
+        sessionPane.post { if (connected) applyImmersive(true) }
+        sessionPane.postDelayed({ if (connected) applyImmersive(true) }, 300)
+        planner.reset()
+        refreshGeometry()
+    }
+
+    private fun exitSessionUi() {
+        headerBar.visibility = View.VISIBLE
+        tabBar.visibility = View.VISIBLE
+        applyImmersive(false)
+        // 控制面板不能带到下一次会话：键盘还挂着、面板还开着，用户不知道该从哪下手。
+        if (::controlSheet.isInitialized && controlSheet.visibility == View.VISIBLE) {
+            toggleControlSheet()
+        }
+    }
+
+    /**
+     * 沉浸式全屏：进会话隐藏状态栏与导航栏，退出恢复。
+     *
+     * 两套 API 都写：API 30 起 `WindowInsetsController` 是正统写法，
+     * 更老的系统（本机 minSdk 24）只有 `systemUiVisibility` 那组 flag。
+     * 刻意保留 LAYOUT_* 标志：没有它们，隐藏状态栏时画面会整体上移一跳。
+     */
+    private fun applyImmersive(on: Boolean) {
+        Log.i("NYCDESK", "immersive=$on decor=${window.decorView.width}x${window.decorView.height}")
+        // 三条路一起走：
+        //   1. FLAG_FULLSCREEN —— 最老、被各家 ROM 认的最多的一条（MIUI 上只有它一定生效）；
+        //   2. legacy systemUiVisibility —— 通知栏/导航栏的沉浸式（边缘划出临时显示）；
+        //   3. API 30+ 的 WindowInsetsController —— 官方新写法，非 MIUI 机器上更干净。
+        // 单独用 3 在本机实测**无效**（hide() 之后 DecorView 反而从 2400 收回到 2316，
+        // 状态栏照旧）。宁可三条都写：它们语义一致，重复设置没有副作用。
+        if (on) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        }
+
+        // 刘海/挖孔屏：默认 cutout 模式下窗口**不许**延伸到挖孔那一条，于是「隐藏状态栏」
+        // 之后顶部仍留着 84px 的黑条（本机实测 DecorView 卡在 1080×2316，正是挖孔高度）。
+        // 全屏时放开到 shortEdges，画面才能真正铺满 2400。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (on) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = if (on) {
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        } else {
+            0
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val controller = window.insetsController ?: return
+            if (on) {
+                window.setDecorFitsSystemWindows(false)
+                controller.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsets.Type.systemBars())
+            } else {
+                window.setDecorFitsSystemWindows(true)
+                controller.show(WindowInsets.Type.systemBars())
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // 沉浸式会在切后台、下拉通知栏、弹输入法之后被系统悄悄撤销。回到前台要重新进，
+        // 否则用户会看到「全屏莫名其妙没了」，而且在会话里根本没法把它调回来。
+        if (hasFocus && connected) applyImmersive(true)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 转屏刻意**不重建** Activity（见 manifest 的 configChanges）：连接、解码器、手势状态
+        // 都跟着保留，否则一转屏会话就断了。这里只重算几何 —— 画面尺寸变了，内容矩形、
+        // 黑边、输入面的归一化基准、相对位移增益全都要跟着变。
+        planner.reset()
+        refreshGeometry()
+        // 回调里读到的宽高可能还是旧值（布局在下一帧才落定），再补一次。
+        sessionPane.post { refreshGeometry() }
     }
 
     /** 收起系统软键盘（断开/切页时用，避免键盘悬在一个已关闭的会话上）。 */

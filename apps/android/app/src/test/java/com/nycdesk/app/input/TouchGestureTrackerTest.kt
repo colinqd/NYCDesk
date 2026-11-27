@@ -16,11 +16,15 @@ class TouchGestureTrackerTest {
 
     private lateinit var tracker: TouchGestureTracker
     private val events = mutableListOf<String>()
+
+    /// 指尖位置回调单独收集：与位移是两件事，混在一个列表里就没法断言「哪个该有、哪个不该有」。
+    private val tracks = mutableListOf<String>()
     private val zoomFactors = mutableListOf<Float>()
 
     @Before
     fun setUp() {
         events.clear()
+        tracks.clear()
         zoomFactors.clear()
         tracker = TouchGestureTracker(
             tapTimeoutMs = 500L,
@@ -32,6 +36,7 @@ class TouchGestureTrackerTest {
         // onMove 交的是**位移增量**（dx, dy），不是触点坐标。变量名用 d 提醒这一点，
         // 曾经这里写成 { x, y -> } 并在断言里填 60/120 这种绝对坐标，掩盖了真实缺陷。
         tracker.onMove = { dx, dy -> events += "move($dx,$dy)" }
+        tracker.onTrack = { x, y -> tracks += "track($x,$y)" }
         tracker.onButton = { button, x, y, down ->
             events += "$button:${if (down) "down" else "up"}@($x,$y)"
         }
@@ -47,12 +52,14 @@ class TouchGestureTrackerTest {
     // ---------- tap ----------
 
     @Test
-    fun tap_emitsMoveThenLeftDownAndUp() {
+    fun tap_positionsCursorThenLeftDownAndUp() {
         tracker.down(100f, 100f, timeMs = 0L)
         tracker.up(104f, 103f, timeMs = 120L)
 
+        // 位置由 onTrack 交出去（绝对定位用它把光标挪到指尖），按键帧本身不动光标。
+        assertEquals(listOf("track(100.0,100.0)"), tracks)
         assertEquals(
-            listOf("move(100.0,100.0)", "Left:down@(100.0,100.0)", "Left:up@(100.0,100.0)"),
+            listOf("Left:down@(100.0,100.0)", "Left:up@(100.0,100.0)"),
             events,
         )
     }
@@ -86,13 +93,15 @@ class TouchGestureTrackerTest {
     }
 
     @Test
-    fun tap_smallJitterStaysTapAndEmitsNoMove() {
+    fun tap_smallJitterStaysTapAndEmitsNoRelativeMove() {
         tracker.down(20f, 20f, 0L)
-        tracker.move(25f, 24f) // 未达阈值：不转发 Move，避免点按时光标抖动
+        tracker.move(25f, 24f) // 未达阈值：不转发相对位移，避免点按时光标抖一下
         tracker.up(25f, 24f, 90L)
 
+        // 绝对定位仍要跟手：位置回调每帧都有（第一帧来自按下，第二帧来自微动）。
+        assertEquals(listOf("track(20.0,20.0)", "track(25.0,24.0)"), tracks)
         assertEquals(
-            listOf("move(20.0,20.0)", "Left:down@(20.0,20.0)", "Left:up@(20.0,20.0)"),
+            listOf("Left:down@(20.0,20.0)", "Left:up@(20.0,20.0)"),
             events,
         )
     }
@@ -202,7 +211,7 @@ class TouchGestureTrackerTest {
     fun twoFinger_neverEmitsMoveDuringScrollGesture() {
         tracker.down(100f, 100f, 0L)
         tracker.down(200f, 100f, 10L, 2)
-        // enterScrolling 会补发一次中心 Move，之后的移动只能是滚轮，不能是 Move。
+        // 双指落下即入滚动态；此后的移动只能是滚轮，不能是相对位移。
         val movesAfterScrollStart = events.size
         tracker.move(150f, 160f, 2)
         tracker.move(150f, 220f, 2)
@@ -257,12 +266,50 @@ class TouchGestureTrackerTest {
         tracker.up(100f, 0f, 400L, 1)
         tracker.up(100f, 0f, 500L, 0)
 
-        // 顺序：先补 Right up，再把光标定位到双指中心（enterScrolling 的 Move）。
+        // 顺序：先补 Right up。双指落下**不**上报指尖位置 —— 双指是缩放/滚动，
+        // 不是「想把光标挪到这里」；旧实现在这里发了一次坐标，于是每次双指滚动光标都先飞一段。
         assertEquals(
-            listOf("Right:down@(0.0,0.0)", "Right:up@(0.0,0.0)", "move(100.0,0.0)"),
+            listOf("Right:down@(0.0,0.0)", "Right:up@(0.0,0.0)"),
             events,
         )
+        assertEquals("双指手势不该产生位置回调", listOf("track(0.0,0.0)"), tracks)
         assertFalse(tracker.isButtonHeld)
+    }
+
+    // ---------- 指尖位置（绝对定位语义） ----------
+
+    @Test
+    fun track_emittedOnDownAndEveryMoveFrame() {
+        tracker.down(10f, 20f, 0L)
+        tracker.move(14f, 20f)   // 亚阈值微动也要跟手
+        tracker.move(40f, 26f)
+        tracker.move(90f, 30f)   // 已进入拖动
+
+        assertEquals(
+            listOf("track(10.0,20.0)", "track(14.0,20.0)", "track(40.0,26.0)", "track(90.0,30.0)"),
+            tracks,
+        )
+    }
+
+    @Test
+    fun track_suppressedWhileRightButtonHeldFromLongPress() {
+        tracker.down(30f, 40f, 0L)
+        tracker.longPressFired()
+        tracker.move(31f, 41f)
+
+        // 长按已经按下了右键：此时挪光标就是右键拖拽（Windows 会弹「移动到此处」菜单）。
+        assertEquals(listOf("track(30.0,40.0)"), tracks)
+    }
+
+    @Test
+    fun track_notEmittedDuringScrollGesture() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(200f, 100f, 10L, 2)
+        val afterDown = tracks.size
+        tracker.move(150f, 160f, 2)
+        tracker.move(150f, 220f, 2)
+
+        assertEquals("滚动期间不许挪光标", afterDown, tracks.size)
     }
 
     // ---------- 取消 ----------
@@ -386,14 +433,17 @@ class TouchGestureTrackerTest {
     }
 
     @Test
-    fun twoFingerTap_emitsNothingButCursorMove() {
+    fun twoFingerTap_emitsNothing() {
         twoFingersDown()
         tracker.up(200f, 100f, 20L, 1)
         tracker.up(200f, 100f, 30L, 0)
 
         assertTrue(zoomFactors.isEmpty())
         assertFalse(events.any { it.startsWith("wheel(") })
-        // 落指时定位光标是既有行为（双指滚动前先把光标挪到用户看的区域）。
-        assertEquals(listOf("move(200.0,100.0)"), events)
+        // 双指按一下就松手不产生任何输入帧：既不是滚轮、也不是缩放，
+        // 更不该「顺手把光标挪到双指中点」——那是旧行为，代价是每次双指滚动光标先飞一段。
+        assertTrue("双指手势不该发出任何输入帧，实际 $events", events.isEmpty())
+        // 位置只有第一根手指落下那一次（单指语义），第二根落下之后不再上报。
+        assertEquals(listOf("track(100.0,100.0)"), tracks)
     }
 }
