@@ -109,6 +109,28 @@ const wchar_t* LastCaptureStage() noexcept { return g_last_stage; }
 
 long LastCaptureHresult() noexcept { return g_last_hresult; }
 
+bool CaptureTraceEnabled() noexcept {
+  // 只读一次：GetEnvironmentVariable 每次调用都进内核，逐帧问一遍没有意义。
+  static const bool enabled = []() noexcept {
+    char value[8] = {0};
+    const DWORD length = ::GetEnvironmentVariableA("NYCDESK_CAPTURE_TRACE", value, sizeof(value));
+    return length > 0 && value[0] != '0';
+  }();
+  return enabled;
+}
+
+void TraceCaptureFrame(const char* backend, const char* outcome, std::uint64_t wait_us,
+                       std::uint64_t copy_us) noexcept {
+  if (!CaptureTraceEnabled()) {
+    return;
+  }
+  // t= 是行内的单调时钟（微秒），分析脚本靠它对时间轴；wait/copy 分开记，见头文件里的说明。
+  std::fprintf(stderr, "capture_frame backend=%s outcome=%s t=%llu wait_us=%llu copy_us=%llu\n",
+               (backend != nullptr) ? backend : "?", (outcome != nullptr) ? outcome : "?",
+               static_cast<unsigned long long>(NowMicros()), static_cast<unsigned long long>(wait_us),
+               static_cast<unsigned long long>(copy_us));
+}
+
 Status CaptureFailureHr(const char* backend, const wchar_t* stage, long hr) noexcept {
   ReportCaptureFailureHr(backend, stage, hr);
   return StatusFromHr(hr);
@@ -214,6 +236,95 @@ Status CreateDeviceBundle(int adapter_index, DeviceBundle* out) {
   out->adapter = std::move(adapter);
   out->feature_level = feature_level;
   return Status::Ok;
+}
+
+// ---------------------------------------------------------------------------
+// 输出 → 适配器
+// ---------------------------------------------------------------------------
+namespace {
+
+// 适配器名（只给诊断行用）。GetDesc1 给的是宽字符描述，日志里要能 grep，
+// 所以统一转成 UTF-8 的窄字符串；取不到名字时留空而不是编一个 "adapter0"。
+void FormatAdapterName(IDXGIAdapter1* adapter, char* buffer, std::size_t capacity) noexcept {
+  if (buffer == nullptr || capacity == 0) {
+    return;
+  }
+  buffer[0] = '\0';
+  if (adapter == nullptr) {
+    return;
+  }
+  DXGI_ADAPTER_DESC1 desc{};
+  if (FAILED(adapter->GetDesc1(&desc))) {
+    return;
+  }
+  ::WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, buffer, static_cast<int>(capacity), nullptr, nullptr);
+}
+
+// 枚举所有「挂在桌面上」的输出。不挂桌面的输出（虚拟显示器驱动的空槽位）要排除：
+// 它们的矩形是 0×0，混进来只会让「完全一致」的匹配多几个假候选。
+std::vector<OutputRect> EnumerateOutputRects() {
+  std::vector<OutputRect> outputs;
+  ComPtr<IDXGIFactory1> factory;
+  if (FAILED(::CreateDXGIFactory1(IID_PPV_ARGS(factory.ReleaseAndGetAddressOf())))) {
+    return outputs;
+  }
+  for (UINT adapter_pos = 0;; ++adapter_pos) {
+    ComPtr<IDXGIAdapter1> adapter;
+    if (factory->EnumAdapters1(adapter_pos, adapter.ReleaseAndGetAddressOf()) == DXGI_ERROR_NOT_FOUND) {
+      break;
+    }
+    for (UINT output_pos = 0;; ++output_pos) {
+      ComPtr<IDXGIOutput> output;
+      if (adapter->EnumOutputs(output_pos, output.ReleaseAndGetAddressOf()) == DXGI_ERROR_NOT_FOUND) {
+        break;
+      }
+      DXGI_OUTPUT_DESC desc{};
+      if (FAILED(output->GetDesc(&desc)) || desc.AttachedToDesktop == FALSE) {
+        continue;
+      }
+      OutputRect record;
+      record.adapter_index = static_cast<int>(adapter_pos);
+      record.output_index = output_pos;
+      record.left = desc.DesktopCoordinates.left;
+      record.top = desc.DesktopCoordinates.top;
+      record.right = desc.DesktopCoordinates.right;
+      record.bottom = desc.DesktopCoordinates.bottom;
+      outputs.push_back(record);
+    }
+  }
+  return outputs;
+}
+
+}  // namespace
+
+OutputAdapterRef FindOutputAdapter(const RECT& rect) noexcept {
+  const std::vector<OutputRect> outputs = EnumerateOutputRects();
+  unsigned output_index = 0;
+  const int adapter_index = MatchOutputAdapter(outputs.data(), outputs.size(), rect.left, rect.top, rect.right,
+                                               rect.bottom, &output_index);
+  OutputAdapterRef result;
+  result.adapter_index = adapter_index;
+  result.output_index = output_index;
+  return result;
+}
+
+void ReportCaptureAdapter(const char* backend, const wchar_t* stage, int requested_adapter_index,
+                          IDXGIAdapter1* actual) noexcept {
+  const wchar_t* where = (stage != nullptr) ? stage : L"Adapter";
+  char name[128] = {0};
+  FormatAdapterName(actual, name, sizeof(name));
+  DXGI_ADAPTER_DESC1 desc{};
+  if (actual != nullptr && SUCCEEDED(actual->GetDesc1(&desc))) {
+    std::fprintf(stderr,
+                 "capture_diag backend=%s stage=%ls requested=%d adapter=\"%s\" vendor=0x%04X device=0x%04X\n",
+                 (backend != nullptr) ? backend : "?", where, requested_adapter_index, name,
+                 static_cast<unsigned>(desc.VendorId), static_cast<unsigned>(desc.DeviceId));
+  } else {
+    // 设备拿不到父适配器（理论上不该发生）：如实说「不知道」，不要伪造一个下标。
+    std::fprintf(stderr, "capture_diag backend=%s stage=%ls requested=%d adapter=unknown\n",
+                 (backend != nullptr) ? backend : "?", where, requested_adapter_index);
+  }
+  std::fflush(stderr);
 }
 
 // ---------------------------------------------------------------------------
