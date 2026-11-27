@@ -75,6 +75,20 @@ bool DeleteDeviceIdentity(const std::string& directory, std::string* error);
 // 且与身份同生共死——身份换了就是新设备，没有第三种状态。
 std::string DeviceIdFromFingerprint(const std::string& prefix, const std::string& fingerprint_hex);
 
+// 信令握手要用到的那三样东西：指纹、公钥、拿不到时的原因。
+// client 与 host 的启动流程里都有一段完全相同的「读身份 → 填三个变量」样板，
+// 差别只在之后怎么用，所以把读取这段收在这里，两边只负责解释结果。
+struct HandshakeIdentity {
+  std::string fingerprint_hex;
+  std::vector<std::uint8_t> public_key_spki;
+  // 空串 = 身份就位；非空 = 拿不到身份的原因（**不含**密钥材料）。
+  std::string error;
+};
+
+// 读（或首建）本机身份，供信令 register/connect 使用。
+// 平台没有身份实现时返回 error="当前平台没有设备身份实现"，与调用方原来的行为一致。
+HandshakeIdentity LoadHandshakeIdentity(const std::string& directory);
+
 // 指纹前 8 字节（16 个 hex 字符）。日志、报告、界面只准用它。
 std::string ShortFingerprint(const std::string& fingerprint_hex);
 

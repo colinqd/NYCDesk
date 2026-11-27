@@ -97,6 +97,8 @@ add_library(nycdesk_common STATIC
   # P1-4/P1-5/P1-6 起加入：密码学原语、媒体转换、输入策略都是**产品代码**，
   # 同样必须在 MSVC /W4 /WX 下编过（MinGW 绿不等于发布构建绿）。
   ${NYCDESK_COMMON_DIR}/src/media/bgra_to_nv12.cpp
+  # 光标合成（GDI/DXGI 共用）：纯像素运算，但必须在 MSVC /W4 /WX 下编过一份。
+  ${NYCDESK_COMMON_DIR}/src/media/cursor_bake.cpp
   ${NYCDESK_COMMON_DIR}/src/input/input_pipeline.cpp
   ${NYCDESK_COMMON_DIR}/src/input/keymap.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/bignum_vendor.cpp
@@ -140,6 +142,8 @@ add_library(nycdesk_win_media STATIC
   capture_wgc.cpp
   capture_dxgi.cpp
   capture_gdi.cpp
+  # 系统光标读取：GDI/DXGI 两条路径共用的「把光标读成 CursorShape」（合成在 common）。
+  capture_cursor.cpp
   input_win.cpp
   encoder_mf.cpp
   decoder_mf.cpp
@@ -353,6 +357,17 @@ target_include_directories(ecdsa_verify_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 target_compile_options(ecdsa_verify_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(ecdsa_verify_test PRIVATE nycdesk_win_media)
 add_test(NAME ecdsa_verify COMMAND ecdsa_verify_test)
+
+# ---------------------------------------------------------------------------
+# 系统光标读取（GetIconInfo / GetDIBits 两条来源：32bpp alpha 与 1bpp AND/XOR 掩码）
+# ---------------------------------------------------------------------------
+# 必须在 MSVC 下跑：GetDIBits 的 1bpp→32bpp 转换与双高掩码（单色光标的 AND 在上、XOR 在下）
+# 是 Win32 行为，MinGW 侧没有对应实现可测。合成数学本身在 MinGW 的 cursor_bake 套件里。
+add_executable(cursor_capture_test tests/cursor_capture_test.cpp)
+target_include_directories(cursor_capture_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(cursor_capture_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(cursor_capture_test PRIVATE nycdesk_win_media)
+add_test(NAME cursor_capture COMMAND cursor_capture_test)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制（host + client 合一，`--both` 同进程自连）

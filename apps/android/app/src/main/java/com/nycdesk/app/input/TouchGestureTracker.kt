@@ -14,17 +14,40 @@ import kotlin.math.hypot
  * 归一化到 0..10000 由上层做——本类不关心协议口径。
  *
  * 手势语义（与桌面鼠标对齐）：
- *   - tap      —— 按下后 [tapTimeoutMs] 内抬起且位移 < [tapSlopPx] → 左键 down+up（点一下）
- *   - 长按     —— 按下静止超过 [tapTimeoutMs] → 右键 down（抬手时补 up），即右键菜单
+ *   - tap      —— 按下后 [longPressTimeoutMs] 内抬起且位移 < [tapSlopPx] → 左键 down+up（点一下）
+ *   - 长按     —— 按下静止超过 [longPressTimeoutMs] → **当场不发任何按键**，只记下「长按已成立」：
+ *                 * 之后抬起      → 右键单击（用户认可的「长按 = 右键」）；
+ *                 * 之后开始移动  → 补一个左键按下 + 位移流，抬手补左键抬起（拖窗口/拖选/拖文件）。
  *   - 拖动     —— 位移超过 [tapSlopPx] → 持续 Move，**不**带任何按键
- *   - 双指滑动 —— 手指数 ≥ 2 且中点位移先越过阈值 → 按竖直位移累积换算滚轮，**不**发 Move
+ *   - 双指滑动 —— 手指数 ≥ 2 且中点位移先越过阈值 → 平移本端视口（[onPan]）或滚远端页面
+ *                 （[onWheel]），由宿主按「是否放大」二选一，见 [twoFingerPansViewport]
  *   - 双指捏合 —— 手指数 ≥ 2 且两指间距先越过阈值 → [onZoom]，**不**发滚轮
+ *
+ * ## 长按为什么不再立刻按死右键
+ *
+ * 用户的原话是「无法按住拖动窗口」。旧实现长按一成立就发 Right down，于是之后任何移动
+ * 都是**右键拖拽**（Windows 会弹「移动到此处」菜单），永远走不到左键拖动；而左键只能靠
+ * 界面上的锁存开关，用户根本不会想到去按那个。
+ *
+ * 现在把按键推迟到两个确定的分支上：**抬手**（= 右键单击）与**开始移动**（= 左键拖动）。
+ * 同一根手指仍然只产生一个语义结果（右键 / 左键拖动 二选一），用 [state] 与
+ * [longPressArmed] 单向推进保证不重复发。
+ *
+ * ## 单指永远是光标，双指才是视口
+ *
+ * 旧实现里「放大态的单指拖动」被路由成平移本端视口，于是用户放大之后单指滑动
+ * 一个包都不发（「缩放后不再能跟随」）。现在单指只干一件事：把指尖位置/位移交给宿主
+ * 驱动远端光标；平移视口并入双指手势（双指本来就接管了捏合，平移与捏合是同一套两指动作）。
+ *
+ * 双指「平移还是滚页面」由宿主决定（[twoFingerPansViewport]）：放大时画面里有东西可挪，
+ * 双指拖动平移视口；1x 时画面完整可见、没有可挪的余量，双指拖动继续滚远端页面——
+ * 两者都不丢。
  *
  * ## 移动量是**相对位移**，不是绝对坐标
  *
- * [onMove] 交出的是「这一步手指走了多少」（移动模式），宿主据此决定是移动远端光标
- * 还是平移本地画面。**绝不交出触点自身的坐标**：那个值语义上是「点到了画面里的哪个位置」，
- * 只能喂给绝对定位的鼠标，而触摸板要的是相对位移。
+ * [onMove] 交出的是「这一步手指走了多少」，宿主据此决定是移动远端光标
+ * 还是（相对语义下）乘增益换算。**绝不交出触点自身的坐标**：那个值语义上是
+ * 「点到了画面里的哪个位置」，只能喂给绝对定位的鼠标，而触摸板要的是相对位移。
  *
  * 这两者曾经混用过一次，后果是：手指在采集板上移动 10px，远端光标会跑到「画面 10% 处」；
  * 手指退回来一点，光标还锚在最后那次触点处 —— 表现为**光标不跟手、落点永远偏移**，
@@ -33,16 +56,20 @@ import kotlin.math.hypot
  *
  * 双指手势的优先级（旧清单 T3 的约束：两者不能互相抢占）：
  *   第二根手指落下后先进 [State.TwoFingerPending]，**第一次越过阈值的那一方定性，之后锁死**到
- *   全部手指抬起。两者同时越过阈值时按捏合处理——判错的代价不对称：误判成滚轮会让远端页面
+ *   全部手指抬起。两者同时越过阈值时按捏合处理——判错的代价不对称：误判成滚动会让远端页面
  *   翻动（用户得自己滚回来），误判成缩放只是本端画面换了个倍数，捏回去就恢复。
  *
  * 关键纪律：同一根手指按下后，**只允许产生一个语义结果**（左键点击 / 右键 / 拖动 三选一），
  * 用 [state] 单向推进保证「长按触发后抬手不会再补一次左键」。
  */
 class TouchGestureTracker(
-    /** tap 与长按的分界时间；两者取同一个值，短于它=点击，达到它=长按。 */
-    private val tapTimeoutMs: Long = DEFAULT_TAP_TIMEOUT_MS,
-    /** 判定是否为「原地按压」的位移阈值（像素）。 */
+    /**
+     * 点击与长按的分界时间（毫秒）：短于它且没挪动 = 点击，达到它且没挪动 = 长按。
+     *
+     * 400ms 而不是系统的 500ms：长按之后**还要再移动**才开始拖动，阈值太长会让
+     * 「按住 → 拖」的起手多等半秒，手感发木。
+     */
+    val longPressTimeoutMs: Long = DEFAULT_LONG_PRESS_TIMEOUT_MS,
     /**
      * 位移阈值（像素）。
      *
@@ -58,26 +85,24 @@ class TouchGestureTracker(
     private val pinchSlopPx: Float = DEFAULT_PINCH_SLOP_DP,
 ) {
     /**
-     * 移动模式：把单指的位移解释成什么。
-     *
-     * - [MoveMode.Pointer]：**触摸板**语义，位移 = 鼠标自己要走的距离（宿主按增益换算成远端像素）。
-     * - [MoveMode.Pan]：**拖画面**语义，位移 = 视口要移动的方向（触点右移 = 想看更左边的内容）。
-     */
-    enum class MoveMode {
-        Pointer,
-        Pan,
-    }
-
-    /** 当前移动模式。放大后由宿主切到 [MoveMode.Pan]，复位后切回 [MoveMode.Pointer]。 */
-    var moveMode: MoveMode = MoveMode.Pointer
-
-    /**
-     * 单指拖动位移（**相对**增量，单位：本 View 像素）。
+     * 单指拖动位移（**相对**增量，单位：本 View 像素，方向与手指一致）。
      *
      * 注意语义：交出去的是「这一步手指走了多少」，**不是**触点坐标。
      * 确认进入拖动的那一帧，交的是「从落点到当前点」的整段位移。
      */
     var onMove: ((dx: Float, dy: Float) -> Unit)? = null
+
+    /**
+     * 指尖**位置**（本 View 像素），单指按下期间每帧回调。
+     *
+     * 与 [onMove] 是两件不同的事，刻意分成两个回调：绝对定位语义要的是「手指落在哪个点」，
+     * 相对位移语义要的是「走了多少」。曾经把位置塞进 [onMove]（因为两者都是浮点数），
+     * 于是在触摸板语义下按一下等于先让光标飞出手指坐标那么远——「一点就偏」的直接成因。
+     *
+     * 亚阈值的微动也照常上报：绝对语义下光标必须从第一像素起就跟手，而不是等越过拖动
+     * 阈值才瞬移过去。
+     */
+    var onTrack: ((x: Float, y: Float) -> Unit)? = null
 
     /** 鼠标按键（button 取协议 MouseButton 口径："Left"/"Right"）。 */
     var onButton: ((button: String, x: Float, y: Float, down: Boolean) -> Unit)? = null
@@ -87,6 +112,14 @@ class TouchGestureTracker(
 
     /** 本地缩放：factor 是相对上一次的倍数，锚点为双指中点 (x, y)（本 View 像素）。 */
     var onZoom: ((x: Float, y: Float, factor: Float) -> Unit)? = null
+
+    /**
+     * 双指平移视口的位移（本 View 像素，**方向与手指一致**）。
+     *
+     * 交的是手指走了多少而不是视口该走多少：方向换算（手指右移 = 内容左移）由
+     * `RemoteViewport.applyPan` 一处负责，两处各反一次向就会「越拖越偏」。
+     */
+    var onPan: ((dx: Float, dy: Float) -> Unit)? = null
 
     /** 手势被取消等「需要全释放」的场合回调（对应协议 ReleaseAll）。 */
     var onRelease: (() -> Unit)? = null
@@ -98,10 +131,12 @@ class TouchGestureTracker(
         Pending,
         /** 已确认拖动：后续 Move 全部转发。 */
         Dragging,
-        /** 双指已落下，尚未定性（缩放还是滚轮）。 */
+        /** 双指已落下，尚未定性（缩放、平移还是滚动）。 */
         TwoFingerPending,
         /** 已确认双指滚动：后续竖直位移换算滚轮，不再发 Move。 */
         Scrolling,
+        /** 已确认双指平移：后续中点位移交给 [onPan]，不发滚轮。 */
+        Panning,
         /** 已确认捏合缩放：后续间距变化换算缩放，不再发滚轮。 */
         Zooming,
     }
@@ -113,8 +148,24 @@ class TouchGestureTracker(
     private var lastX = 0f
     private var lastY = 0f
 
-    /** 长按定时器已经替我们发了右键 down，抬手时要补 up。 */
-    private var rightButtonHeld = false
+    /**
+     * 长按已成立，但**还没发出任何按键**：等抬手（右键单击）或等移动（左键拖动）。
+     *
+     * 这是「按住即拖」与「长按 = 右键」共存的唯一办法：按键必须在分支确定之后才发，
+     * 否则先发的那个按键会把另一条路堵死。
+     */
+    private var longPressArmed = false
+
+    /** 拖动期间是否由本手势按着左键（长按后移动进来的拖动）。抬手/取消时要补 up。 */
+    private var leftButtonHeld = false
+
+    /**
+     * 双指拖动是平移本端视口（true）还是滚远端页面（false）。
+     *
+     * 由宿主在几何变化时同步（放大 → 平移，1x → 滚页面）：判定器是纯 Kotlin，
+     * 不该知道 `RemoteViewport` 的存在，只接受这一个布尔。
+     */
+    var twoFingerPansViewport: Boolean = false
 
     /** 双指竖向位移累积（像素，>0 表示手指向下）。 */
     private var wheelAccumPx = 0f
@@ -127,8 +178,13 @@ class TouchGestureTracker(
     /** 上一次上报给 [onZoom] 时的两指间距，用于算增量倍数。 */
     private var lastSpan = NO_SPAN
 
-    /** 当前是否处于「按住某键」状态，供上层做视觉提示。 */
-    val isButtonHeld: Boolean get() = rightButtonHeld
+    /**
+     * 当前是否处于「按键生效或即将生效」状态，供上层做视觉提示。
+     *
+     * 三种情况都算：长按已成立（接下来不是右键就是拖动）、拖动中按着左键、
+     * 以及锁存开关按住（那由上层自己叠加，不在这里）。
+     */
+    val isButtonHeld: Boolean get() = longPressArmed || leftButtonHeld
 
     /**
      * 手指按下。pointers 为本次事件后的手指数（含新按下的这根）。
@@ -149,10 +205,14 @@ class TouchGestureTracker(
         downTimeMs = timeMs
         lastX = downX
         lastY = downY
-        rightButtonHeld = false
+        longPressArmed = false
+        leftButtonHeld = false
         wheelAccumPx = 0f
         span0 = NO_SPAN
         lastSpan = NO_SPAN
+        // 手指一落下就把位置交出去：绝对语义下「手指落在哪，光标就该在哪」。
+        // 这一步同时保证了随后的 tap / 长按右键落在指尖处（按键帧本身不移动光标）。
+        onTrack?.invoke(downX, downY)
     }
 
     /**
@@ -166,9 +226,10 @@ class TouchGestureTracker(
                     // 注意：这里不能先写 lastY，accumulateWheel 要靠「上一次的 lastY」算本次增量。
                     accumulateWheel(y)
                 }
+                State.Panning -> emitPan(x, y)
                 State.Zooming -> zoomStep(x, y, span)
                 State.TwoFingerPending -> decideTwoFinger(x, y, span)
-                // 单指拖到一半又落下一根手指：放弃拖动语义，转成双指（拖动不带按键，无需收尾）。
+                // 单指拖到一半又落下一根手指：放弃拖动语义，转成双指（转之前已把按住的键放掉）。
                 else -> enterTwoFinger(x, y, span)
             }
             return
@@ -181,46 +242,56 @@ class TouchGestureTracker(
         lastY = y
         when (state) {
             State.Pending -> {
-                // 长按已成立（右键按着）：此时手指微动不升级成拖动，否则抬手会走拖动分支、
-                // 漏掉 Right up，远端右键就永久粘住了。右键拖拽选择本版不做。
-                if (rightButtonHeld) return
+                if (longPressArmed) {
+                    // 长按已成立、手指开始移动 = 按住拖（拖窗口/拖选/拖文件）。
+                    // 左键在越过 slop 的那一帧补按下：阈值之内仍可能是「长按后手抖一下」，
+                    // 那时按死左键会把随后的右键单击变成「左键点一下」。
+                    if (distanceFromDown(x, y) < tapSlopPx) return
+                    state = State.Dragging
+                    longPressArmed = false
+                    leftButtonHeld = true
+                    onButton?.invoke(BUTTON_LEFT, downX, downY, true)
+                    // 位置帧先补到当前点再发位移：绝对语义下拖动就是「位置流 + 左键按着」，
+                    // 少了这一帧，从按下到越过阈值的那一段位移在绝对语义里就丢了。
+                    onTrack?.invoke(x, y)
+                    emitMove(downX, downY, x, y)
+                    return
+                }
+                // 位置先于定性上报：绝对语义下光标从第一像素起就要跟手。
+                onTrack?.invoke(x, y)
                 if (distanceFromDown(x, y) >= tapSlopPx) {
                     // 越过阈值：定性为拖动，并把「从落点到当前点」这一整段位移补发一次，
                     // 避免第一段位移丢失（否则起步会少走十几像素，手感发钝）。
                     state = State.Dragging
                     emitMove(downX, downY, x, y)
                 }
-                // 未越过阈值时故意不发 Move：否则轻点时远端光标会先抖一下。
+                // 未越过阈值时故意不发相对位移：否则轻点时远端光标会先抖一下。
+                // （绝对定位不受影响 —— 那是 onTrack 的事，位置本来就该跟着手指走。）
             }
-            State.Dragging -> emitMove(beforeX, beforeY, x, y)
-            // Scrolling 期间剩下一根手指的移动忽略：滚动还没结束，不能顺手挪光标。
+            State.Dragging -> {
+                onTrack?.invoke(x, y)
+                emitMove(beforeX, beforeY, x, y)
+            }
+            // Scrolling/Panning/Zooming 期间剩下一根手指的移动忽略：双指手势还没结束。
             else -> Unit
         }
     }
 
     /**
-     * 把「从 (fromX,fromY) 走到 (x,y)」这一步换算成本模式的位移交出去。
-     *
-     * 两种模式对同一个手指动作的解释相反，这是刻意的：
-     * - [MoveMode.Pointer]：手指往右 → 光标往右，**同向**；
-     * - [MoveMode.Pan]：手指往右 → 想看画布**左边**的内容 → 视口左移，**反向**。
-     * 反向放在这里而不是让宿主自己乘 -1，是因为拖动确认那一帧补发的是
-     * 「落点 → 当前点」，宿主拿不到落点，无法自己算反向量。
+     * 把「从 (fromX,fromY) 走到 (x,y)」这一步位移交出去。
      *
      * 注意：这里**只发位移**，不带落点。曾经在拖动确认那一帧之后还顺手发过一次
      * 「落点的绝对坐标」，想着「顺便把光标挪过去」；结果宿主把它当位移的起点用，
      * 位移与位置两套坐标系在同一根手指上打架，光标被钉在指下、越拖越偏。
-     * 落点只有 [onButton] 该管（tap / 长按），拖动一律只认位移。
+     * 落点只有 [onTrack] 与 [onButton] 该管，拖动一律只认位移。
      */
     private fun emitMove(fromX: Float, fromY: Float, x: Float, y: Float) {
-        val dx = x - fromX
-        val dy = y - fromY
-        if (moveMode == MoveMode.Pan) onMove?.invoke(-dx, -dy) else onMove?.invoke(dx, dy)
+        onMove?.invoke(x - fromX, y - fromY)
     }
 
     /** 手指抬起。pointers 为本次事件后仍留在屏上的手指数。 */
     fun up(x: Float, y: Float, timeMs: Long, pointers: Int = 0) {
-        if (state == State.Scrolling || state == State.Zooming) {
+        if (state == State.Scrolling || state == State.Zooming || state == State.Panning) {
             if (pointers == 0) {
                 state = State.Idle
                 wheelAccumPx = 0f
@@ -233,29 +304,34 @@ class TouchGestureTracker(
             return
         }
         if (state == State.Dragging) {
-            // 拖动结束：不补按键，也不发 ReleaseAll（本来就没按下任何键）。
+            // 拖动结束：只有「长按后移动」进来的拖动按着左键，补 up；普通拖动本来就没按键。
+            if (leftButtonHeld) {
+                onButton?.invoke(BUTTON_LEFT, x, y, false)
+                leftButtonHeld = false
+            }
             state = State.Idle
             return
         }
         if (state != State.Pending) return
 
-        if (rightButtonHeld) {
-            // 长按已发右键 down，这里只补 up，绝不回头再补一次左键。
+        if (longPressArmed) {
+            // 停住之后抬手 = 右键单击。位置帧已经停在按下的那一点（停住期间不上报位置），
+            // 所以右键落在用户指的地方。
+            longPressArmed = false
+            onButton?.invoke(BUTTON_RIGHT, downX, downY, true)
             onButton?.invoke(BUTTON_RIGHT, downX, downY, false)
-            rightButtonHeld = false
             state = State.Idle
             return
         }
 
         val stillWithinSlop = distanceFromDown(x, y) < tapSlopPx
         val elapsed = timeMs - downTimeMs
-        if (stillWithinSlop && elapsed < tapTimeoutMs) {
-            // tap：先把光标挪到落点再按下，避免在「上一次的旧位置」上触发点击。
-            onMove?.invoke(downX, downY)
+        if (stillWithinSlop && elapsed < longPressTimeoutMs) {
+            // tap：落点已由 down() 的 onTrack 定位过，这里只补按键。
             onButton?.invoke(BUTTON_LEFT, downX, downY, true)
             onButton?.invoke(BUTTON_LEFT, downX, downY, false)
         }
-        // 原地按了很久却没走长按定时器（宿主没调 tick）：按长按语义兜底成右键，
+        // 原地按了很久却没走长按定时器（宿主没调 longPressFired）：按长按语义兜底成右键，
         // 宁可多一次右键也不要「按了半天什么都没发生」。
         else if (stillWithinSlop) {
             onButton?.invoke(BUTTON_RIGHT, downX, downY, true)
@@ -265,54 +341,57 @@ class TouchGestureTracker(
     }
 
     /**
-     * 长按定时器：由 View 用 postDelayed 在 [tapTimeoutMs] 后调用一次。
+     * 长按定时器：由 View 用 postDelayed 在 [longPressTimeoutMs] 后调用一次。
      *
-     * 只在「仍停在 Pending 且没挪动」时生效——此时发右键 down，等抬手再补 up。
-     * 返回 true 表示本次真的触发了右键（测试与 UI 提示都靠它判断）。
+     * 只在「仍停在 Pending 且没挪动」时生效。**不发任何按键**——只把意图记下来，
+     * 等抬手（右键）或开始移动（左键拖动）再发，见类注释。
+     * 返回 true 表示长按真的成立了（测试与 UI 提示都靠它判断）。
      */
     fun longPressFired(): Boolean {
         if (state != State.Pending) return false
-        // 已经按着右键了：重复触发会再发一次 down，远端按键状态会粘住。
-        if (rightButtonHeld) return false
+        // 已经成立过：重复触发没有意义（View 侧本来就只排一次定时器）。
+        if (longPressArmed) return false
         if (distanceFromDown(lastX, lastY) >= tapSlopPx) return false
-        rightButtonHeld = true
-        onButton?.invoke(BUTTON_RIGHT, downX, downY, true)
+        longPressArmed = true
         return true
     }
 
     /**
      * 手势被取消（ACTION_CANCEL / 被父容器抢走 / 窗口失焦）。
      *
-     * 取消的语义是「把可能按住的东西放掉」，所以：自己按下过右键就补 up；
-     * 若整条手势还没定性（Pending），说明没有任何按键被按下，无需 ReleaseAll。
+     * 取消的语义是「把可能按住的东西放掉」，所以：本手势按过左键就补 up；
+     * 只是「长按已成立但还没发键」则什么都不用发（远端没有任何按键状态被改过）。
      * 只有真正按着键时才发 onRelease，避免把远端「用户自己按住的键」一并撤掉。
      */
     fun cancel() {
-        val hadRightDown = rightButtonHeld
-        if (hadRightDown) {
-            onButton?.invoke(BUTTON_RIGHT, downX, downY, false)
+        val hadLeftDown = leftButtonHeld
+        if (hadLeftDown) {
+            onButton?.invoke(BUTTON_LEFT, lastX, lastY, false)
         }
-        rightButtonHeld = false
+        leftButtonHeld = false
+        longPressArmed = false
         state = State.Idle
         wheelAccumPx = 0f
         span0 = NO_SPAN
         lastSpan = NO_SPAN
-        if (hadRightDown) onRelease?.invoke()
+        if (hadLeftDown) onRelease?.invoke()
     }
 
     /**
      * 进入双指手势（未定性）。
      *
-     * 中点先喂一次 Move：用户把手指落在哪，光标就挪到哪，后续滚轮才作用在他看的区域上。
-     * 这一下是既有行为（滚动前定位），改到定性之后发会让「双指一碰就滚动」的路径失去落点。
+     * 这里**不再**上报位置：双指落下是缩放/平移/滚动的开始，不是「想把光标挪到这里」。
+     * 旧实现在这里发了一次坐标（占的是 [onMove] 的位移位），于是每次双指滚动都会先把
+     * 光标按手指坐标飞出去一段 —— 用户看到的是「一碰画面光标乱跳」。
      */
     private fun enterTwoFinger(x: Float, y: Float, span: Float) {
-        // 兜底：如果单指阶段已经把右键按下（长按成立后又落下第二根手指），
-        // 转双指前必须先补 Right up，否则右键会一直粘在远端。
-        if (rightButtonHeld) {
-            onButton?.invoke(BUTTON_RIGHT, downX, downY, false)
-            rightButtonHeld = false
+        // 兜底：单指阶段已经把左键按下（长按后移动 → 拖动），转双指前必须先补 Left up，
+        // 否则左键会一直粘在远端（表现为远端一直处于「按住」状态，点什么都变成拖）。
+        if (leftButtonHeld) {
+            onButton?.invoke(BUTTON_LEFT, downX, downY, false)
+            leftButtonHeld = false
         }
+        longPressArmed = false
         twoFingerX = x
         twoFingerY = y
         span0 = span
@@ -322,13 +401,13 @@ class TouchGestureTracker(
         wheelAccumPx = 0f
         lastX = x
         lastY = y
-        onMove?.invoke(x, y)
     }
 
     /**
      * 双指手势定性：间距变化 vs 中点位移，谁先越过阈值谁说了算，定性后锁死到抬手。
      *
      * 平移阈值沿用单指拖动阈值（[tapSlopPx]，12dp）：两处都是「手抖不算意图」的同一判据。
+     * 中点位移越阈值之后走哪条路由（平移视口 / 滚页面）看 [twoFingerPansViewport]。
      */
     private fun decideTwoFinger(x: Float, y: Float, span: Float) {
         val spanDelta = if (span >= 0f && span0 >= 0f) abs(span - span0) else 0f
@@ -336,7 +415,8 @@ class TouchGestureTracker(
         when {
             // 捏合优先（同阈值时）：见类注释里的「代价不对称」。
             spanDelta >= pinchSlopPx && spanDelta >= moveDelta -> startZooming(x, y, span)
-            moveDelta >= tapSlopPx -> startScrolling(x, y)
+            moveDelta >= tapSlopPx ->
+                if (twoFingerPansViewport) startPanning(x, y) else startScrolling(x, y)
             else -> Unit
         }
     }
@@ -347,6 +427,28 @@ class TouchGestureTracker(
         wheelAccumPx = 0f
         lastX = x
         lastY = y
+    }
+
+    /**
+     * 进入平移：把「越过阈值之前」已经发生的那段中点位移一次性补上，
+     * 否则内容会在定性那一刻落后手指一小段（手感是「拖了十几像素画面才动」）。
+     */
+    private fun startPanning(x: Float, y: Float) {
+        state = State.Panning
+        lastX = x
+        lastY = y
+        val dx = x - twoFingerX
+        val dy = y - twoFingerY
+        if (dx != 0f || dy != 0f) onPan?.invoke(dx, dy)
+    }
+
+    /** 双指平移的增量：中点从上一帧走到这一帧的位移，方向与手指一致。 */
+    private fun emitPan(x: Float, y: Float) {
+        val dx = x - lastX
+        val dy = y - lastY
+        lastX = x
+        lastY = y
+        if (dx != 0f || dy != 0f) onPan?.invoke(dx, dy)
     }
 
     private fun startZooming(x: Float, y: Float, span: Float) {
@@ -390,8 +492,13 @@ class TouchGestureTracker(
     private fun distanceFromDown(x: Float, y: Float): Float = hypot(x - downX, y - downY)
 
     companion object {
-        /** 500ms：与 Android 默认长按阈值（ViewConfiguration.getLongPressTimeout）一致。 */
-        const val DEFAULT_TAP_TIMEOUT_MS: Long = 500L
+        /**
+         * 400ms：点击与长按的分界。
+         *
+         * 比 Android 默认的 500ms 短一点：长按之后还要再移动才开始拖动，
+         * 起手多等 100ms 就会被用户读成「按住了却不动」。
+         */
+        const val DEFAULT_LONG_PRESS_TIMEOUT_MS: Long = 400L
 
         /** 12dp：小于系统 touchSlop 的常见值（8dp）之上留一点余量，避免手抖被误判成拖动。 */
         const val DEFAULT_TAP_SLOP_DP: Float = 12f

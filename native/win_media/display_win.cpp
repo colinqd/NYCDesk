@@ -139,6 +139,19 @@ std::vector<MonitorRecord> EnumerateMonitors() {
   return monitors;
 }
 
+Status ResolveCaptureTarget(const CaptureRequest& request, MonitorRecord* target) {
+  if (target == nullptr) {
+    return Status::InvalidArgument;
+  }
+  const std::vector<MonitorRecord> monitors = EnumerateMonitors();
+  const MonitorRecord* found = FindMonitor(monitors, request.display_id);
+  if (found == nullptr) {
+    return Status::NotFound;
+  }
+  *target = *found;
+  return Status::Ok;
+}
+
 const MonitorRecord* FindMonitor(const std::vector<MonitorRecord>& monitors, std::uint32_t display_id) noexcept {
   if (monitors.empty()) {
     return nullptr;

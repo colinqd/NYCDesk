@@ -326,6 +326,23 @@ std::string DeviceIdFromFingerprint(const std::string& prefix, const std::string
   return prefix + "-" + fingerprint_hex.substr(0, take);
 }
 
+HandshakeIdentity LoadHandshakeIdentity(const std::string& directory) {
+  HandshakeIdentity out;
+#if defined(_WIN32)
+  const IdentityResult identity = LoadOrCreateDeviceIdentity(directory);
+  if (identity.status == IdentityStatus::kNotReady) {
+    out.error = identity.error;
+  } else {
+    out.public_key_spki = identity.identity.public_key_spki;
+    out.fingerprint_hex = identity.identity.fingerprint_sha256_hex;
+  }
+#else
+  (void)directory;
+  out.error = "当前平台没有设备身份实现";
+#endif
+  return out;
+}
+
 std::string ShortFingerprint(const std::string& fingerprint_hex) {
   return fingerprint_hex.substr(0, 16);
 }

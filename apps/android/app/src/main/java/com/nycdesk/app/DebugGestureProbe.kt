@@ -31,6 +31,7 @@ import com.nycdesk.app.view.InputPadView
  *   * 只做「产生触摸事件」，不碰协议、不发包、不做坐标换算——事件进入 View 之后
  *     走的手势判定、归一化、发送路径与真人手指完全同一条。
  *   * 用法：`adb shell am broadcast -a com.nycdesk.app.DEBUG_GESTURE --es gesture scroll --ei dy 400`
+ *     （双指拖动）或 `... --es gesture pinch --ei span0 300 --ei span1 600`（双指捏合 → 2.0x）。
  *
  * 2026-11-26 追加：同一台机器上 instrumented 测试也装不上去（MIUI 对 test APK 的
  * `INSTALL_FAILED_USER_RESTRICTED`，需要人在手机上点确认），设备身份那两条关键用例
@@ -51,7 +52,17 @@ object DebugGestureProbe {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.getStringExtra("gesture")) {
+                    // 双指拖动：1x 下是滚远端页面，放大后是平移本端视口（路由在会话层）。
                     "scroll" -> padProvider()?.let { injectTwoFingerVertical(it, intent.getIntExtra("dy", 300)) }
+                    // 双指捏合：间距从 span0 张到 span1，中点不动 → 手势层定性为缩放。
+                    // 验收「放大之后单指滑动仍然移光标」必须先能放大，而 adb 只发单指。
+                    "pinch" -> padProvider()?.let {
+                        injectPinch(
+                            it,
+                            intent.getIntExtra("span0", 0),
+                            intent.getIntExtra("span1", 0),
+                        )
+                    }
                     "clear" -> fieldProvider()?.let { field ->
                         activity.runOnUiThread { field.setText("") }
                     }
@@ -147,6 +158,68 @@ object DebugGestureProbe {
         send(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, clock)
         clock += 16
         send(MotionEvent.ACTION_UP, 1, clock)
+    }
+
+    /**
+     * 双指捏合：两指沿竖直方向对称张开，中点固定，间距从 span0 张到 span1。
+     *
+     * 中点不动是有意的：中点位移与间距变化同时越过阈值时手势层按捏合处理，
+     * 但两者都不越阈值时手势会一直停在「未定性」。这里让位移恒为 0，判据只剩间距。
+     *
+     * span0/span1 传 0 时按屏幕高度取默认值（h/8 → h/4，正好 2 倍 → 2.0x）。
+     */
+    private fun injectPinch(pad: InputPadView, span0Px: Int, span1Px: Int) {
+        val width = pad.width
+        val height = pad.height
+        if (width <= 0 || height <= 0) return
+        val centerX = width / 2f
+        val centerY = height / 2f
+        val start = if (span0Px > 0) span0Px.toFloat() else height / 8f
+        val end = if (span1Px > 0) span1Px.toFloat() else height / 4f
+        val step = 8f
+        val steps = (kotlin.math.abs(end - start) / step).toInt().coerceAtLeast(1)
+        val delta = (end - start) / steps
+        var span = start
+
+        var clock = SystemClock.uptimeMillis()
+        val downTime = clock
+
+        fun send(action: Int, pointerCount: Int, spanPx: Float, nextClock: Long) {
+            val properties = Array(pointerCount) { index ->
+                MotionEvent.PointerProperties().apply {
+                    id = index
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                }
+            }
+            val coords = Array(pointerCount) { index ->
+                MotionEvent.PointerCoords().apply {
+                    x = centerX
+                    y = if (pointerCount == 1) centerY
+                    else if (index == 0) centerY - spanPx / 2f else centerY + spanPx / 2f
+                    pressure = 1f
+                    size = 1f
+                }
+            }
+            val event = MotionEvent.obtain(
+                downTime, nextClock, action, pointerCount, properties, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            pad.dispatchTouchEvent(event)
+            event.recycle()
+        }
+
+        send(MotionEvent.ACTION_DOWN, 1, start, clock)
+        clock += 16
+        send(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, span, clock)
+        for (index in 0 until steps) {
+            clock += 16
+            span += delta
+            send(MotionEvent.ACTION_MOVE, 2, span, clock)
+        }
+        clock += 16
+        send(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, span, clock)
+        clock += 16
+        send(MotionEvent.ACTION_UP, 1, span, clock)
     }
 }
 

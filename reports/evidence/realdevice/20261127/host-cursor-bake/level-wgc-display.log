@@ -1,0 +1,3 @@
+capture_diag backend=wgc_display stage=ready cursor_baked=1
+未达标：frames=10/10 fps=19.67(>=20) non_black=0.9884(>=0.50) errors=0 detail=
+{"level":"wgc-display","width":1920,"height":1080,"frames":10,"fps":19.67,"non_black_ratio":0.9884,"mean_luma":246.67,"errors":0,"timeouts":2,"display_id":1,"cursor_baked":true,"border_required":false,"fail_stage":"","fail_hr":"0x00000000","bmp":"ev/wgc/wgc-display.bmp","detail":"","pattern_mismatch":-1,"pattern_checked":0}

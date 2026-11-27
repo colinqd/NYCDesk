@@ -35,6 +35,8 @@ add_library(nycdesk_common STATIC
   src/session/peer_session.cpp
   src/session/srp_handshake.cpp
   src/media/bgra_to_nv12.cpp
+  # 光标合成（GDI/DXGI 两条不含指针的捕获路径共用）：纯像素运算，与 BGRA→NV12 同性质。
+  src/media/cursor_bake.cpp
   src/media/video_wire.cpp
   src/media/bmp.cpp
   src/media/quality.cpp

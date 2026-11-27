@@ -93,6 +93,7 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/framing_test.cpp
   ${NYCDESK_TEST_DIR}/channel_test.cpp
   ${NYCDESK_TEST_DIR}/color_convert_test.cpp
+  ${NYCDESK_TEST_DIR}/cursor_bake_test.cpp
   ${NYCDESK_TEST_DIR}/srp6a_test.cpp
   ${NYCDESK_TEST_DIR}/srp_handshake_test.cpp
   ${NYCDESK_TEST_DIR}/crypto_kdf_test.cpp
@@ -154,6 +155,7 @@ foreach(suite
     framing
     channel
     color_convert
+    cursor_bake
     srp6a
     srp_handshake
     crypto_kdf

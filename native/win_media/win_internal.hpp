@@ -56,6 +56,7 @@
 #include <vector>
 
 #include "nycdesk/input/local_input.hpp"
+#include "nycdesk/media/cursor_bake.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/media/viewer.hpp"
 
@@ -87,6 +88,55 @@ const char* HrText(long hr, char* buffer, std::size_t capacity) noexcept;
 // 与 E_ACCESSDENIED（锁定会话/安全桌面）都会被翻成 NotSupported，但**处理方式完全不同**
 // —— 前者只能换路径，后者解锁屏幕就好。报告里必须能区分这两件事。
 void NoteCaptureError(const wchar_t* stage, long hr) noexcept;
+
+// ---------------------------------------------------------------------------
+// 捕获诊断行（只为「为什么落到这一级」服务）。hr == 0 的约定含义是
+// 「这一步没有失败，是它**回答**了不支持」（例如 GraphicsCaptureSession::IsSupported 返回 false
+// 时不产生任何错误码）—— 不许在这种情况下编一个 HRESULT 出来。
+// ---------------------------------------------------------------------------
+// 宿主的 capture_level= 那一行是**结果**，阶梯打的「捕获级别 X 初始化失败（NotSupported）」
+// 是**抽象之后**的 Status —— 两者都回答不了「WGC 在这台机器上到底败在哪一步」。
+// NotSupported 同时覆盖企业策略禁用、跨适配器、锁定会话三种情况，处置完全不同。
+// 所以失效点自己打一行固定形状的诊断（backend/stage/hr 三元组），前缀 capture_diag：
+//   capture_diag backend=wgc_display stage=CreateForMonitor hr=0x80070005
+// 不用 JSON：平台层不做协议编解码（boundary 规则③），这是给人 grep 的日志。
+void ReportCaptureFailureHr(const char* backend, const wchar_t* stage, long hr) noexcept;
+void ReportCaptureFailureStatus(const char* backend, const wchar_t* stage, Status status) noexcept;
+
+// 初始化成功时也打一行：只有「失败有 HRESULT」而没有「成功长什么样」，
+// 报告里就无法排除「这一级压根没被尝试」（CREW 的「好东西必须存在」判据）。
+void ReportCaptureReady(const char* backend, bool cursor_baked) noexcept;
+
+// 捕获后端统一的**失败返回**：打诊断行 + 记原始码 + 翻成 Status。
+// 为什么收成一个函数：失败点有十几处，三行样板重复既拉高复制率，又让「以后新加一个失败点
+// 忘了留 HRESULT」成为默认可能 —— 而「为什么落到 GDI」正是靠这些行回答的。
+Status CaptureFailureHr(const char* backend, const wchar_t* stage, long hr) noexcept;
+Status CaptureFailureStatus(const char* backend, const wchar_t* stage, Status status) noexcept;
+
+// ---------------------------------------------------------------------------
+// 系统光标（GDI / DXGI 两条路径共用）
+// ---------------------------------------------------------------------------
+// 系统光标的一次快照。screen_x/screen_y 是**热点**在虚拟桌面里的位置（可为负）：
+// 副屏在主屏左侧/上方时，整块桌面坐标都是负的，合成前必须和这块屏的原点相减。
+//
+// 为什么每帧重读而不是缓存 HCURSOR 句柄：句柄由光标所有者管，SetCursor/DestroyCursor
+// 之后我们手里那个就是野指针；而且动画光标（*.ani，转动的沙漏）会**换帧不换命中点**，
+// 缓存句柄会把动画冻在第一次读到的那一帧。代价是每帧 3 个 GDI 临时对象（读完即删）。
+struct CursorState {
+  media::CursorShape shape;
+  std::int32_t screen_x{0};
+  std::int32_t screen_y{0};
+};
+
+// 读当前光标。false = 这一刻没有可画的光标（未显示 / 光标属主没给形状 / 位图读失败），
+// 上层必须据此**不要**假装画了 —— cursor_baked 说的是「本路径负责画光标」，
+// 而这一帧到底有没有指针由返回值回答。
+bool ReadSystemCursor(CursorState* out) noexcept;
+
+// 把指定的图标/光标形状读成 CursorShape（alpha 与 AND/XOR 两条来源都在这里翻译）。
+// 与 ReadSystemCursor 分开的唯一理由是**可测**：系统当前用的是哪个光标由用户的手决定，
+// 而这张翻译表必须用合成光标覆盖两条来源（32bpp 带 alpha / 1bpp 掩码）。
+bool ReadCursorShapeFromIcon(HICON icon, CursorShape* out) noexcept;
 
 // ---------------------------------------------------------------------------
 // 进程级初始化
@@ -130,6 +180,11 @@ std::vector<MonitorRecord> EnumerateMonitors();
 
 // display_id == 0 表示主屏；找不到返回 nullptr。
 const MonitorRecord* FindMonitor(const std::vector<MonitorRecord>& monitors, std::uint32_t display_id) noexcept;
+
+// 把「按请求挑目标显示器、记下 id 与虚拟桌面原点」这段收成一处。
+// GDI 与 DXGI 的 Init 前半段本来就逐字相同（两个文件各抄了一份，dup 门禁记了 88 token），
+// 差别只在拿到目标之后怎么建表面，所以只抽这段。
+Status ResolveCaptureTarget(const CaptureRequest& request, MonitorRecord* target);
 
 // 只取纯数据视图（CaptureBackend::EnumerateDisplays 的返回值）。
 std::vector<DisplayInfo> ToDisplayInfos(const std::vector<MonitorRecord>& monitors);
@@ -216,6 +271,7 @@ class WgcCapture final : public CaptureBackend {
   bool border_required() const noexcept { return border_required_; }
 
  private:
+  const char* backend_name() const noexcept;
   Status CreateItem(HMONITOR monitor, HWND window);
   // 当前 item 是否可复用（目标一致且系统没把它关掉）。
   bool ItemReusable(HMONITOR monitor, HWND window);
@@ -267,6 +323,9 @@ class DxgiCapture final : public CaptureBackend {
   std::vector<DisplayInfo> EnumerateDisplays() const override;
   void Shutdown() override;
 
+  // 本路径把光标合进帧（桌面复制本身不含指针，由本层补）。
+  bool cursor_baked() const noexcept override { return cursor_baked_; }
+
   // 复制会话是否已失效（DXGI_ERROR_ACCESS_LOST）：上层必须重新 Init 才能继续。
   bool access_lost() const noexcept { return access_lost_; }
 
@@ -281,7 +340,11 @@ class DxgiCapture final : public CaptureBackend {
   std::vector<std::uint8_t> buffer_;
   FrameLayout layout_{};
   std::uint64_t last_timestamp_us_{0};
-  bool allow_cursor_{true};
+  // 目标屏在虚拟桌面里的原点（光标是虚拟桌面坐标，合成前要减掉它）。
+  std::int32_t origin_x_{0};
+  std::int32_t origin_y_{0};
+  bool cursor_baked_{false};
+  bool acquire_failure_reported_{false};
 };
 
 class GdiCapture final : public CaptureBackend {
@@ -299,6 +362,9 @@ class GdiCapture final : public CaptureBackend {
   std::vector<DisplayInfo> EnumerateDisplays() const override;
   void Shutdown() override;
 
+  // BitBlt 不含指针，由本层每帧把系统光标合进来（见 capture_cursor.cpp）。
+  bool cursor_baked() const noexcept override { return cursor_baked_; }
+
  private:
   Status RecreateSurface(std::uint32_t width, std::uint32_t height);
 
@@ -312,6 +378,7 @@ class GdiCapture final : public CaptureBackend {
   std::int32_t origin_x_{0};
   std::int32_t origin_y_{0};
   std::uint32_t display_id_{0};
+  bool cursor_baked_{false};
 };
 
 class WinInput final : public InputBackend {

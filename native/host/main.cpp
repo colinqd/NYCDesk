@@ -596,20 +596,13 @@ int main(int argc, char** argv) {
     std::string identity_fingerprint;
     std::string identity_error;
     std::vector<std::uint8_t> identity_public_key;
-#if defined(_WIN32)
     {
-      const nycdesk::platform::IdentityResult identity =
-          nycdesk::platform::LoadOrCreateDeviceIdentity(identity_dir);
-      if (identity.status == nycdesk::platform::IdentityStatus::kNotReady) {
-        identity_error = identity.error;
-      } else {
-        identity_public_key = identity.identity.public_key_spki;
-        identity_fingerprint = identity.identity.fingerprint_sha256_hex;
-      }
+      nycdesk::platform::HandshakeIdentity handshake =
+          nycdesk::platform::LoadHandshakeIdentity(identity_dir);
+      identity_public_key = std::move(handshake.public_key_spki);
+      identity_fingerprint = std::move(handshake.fingerprint_hex);
+      identity_error = std::move(handshake.error);
     }
-#else
-    identity_error = "当前平台没有设备身份实现";
-#endif
     {
       nycdesk::log::Event identity_event("device.identity");
       identity_event.Role("host");

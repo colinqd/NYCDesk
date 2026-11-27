@@ -1,0 +1,7 @@
+port=24918
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+capture_diag backend=gdi stage=ready cursor_baked=1
+host_state capture_level=gdi capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-27T08:50:45.307Z","role":"host","capture_level":"gdi","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=gdi degraded=0 encoder=mf_software

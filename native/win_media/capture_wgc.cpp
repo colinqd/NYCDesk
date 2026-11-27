@@ -91,12 +91,15 @@ Status ActivationFactory(const wchar_t* class_name, ComPtr<Interface>& out) {
   EnsureWinrtInitialized();
   HStringRef name(class_name);
   if (!name.ok()) {
+    ReportCaptureFailureStatus("winrt", class_name, Status::Internal);
     return Status::Internal;
   }
   Interface* raw = nullptr;
   const HRESULT hr = ::RoGetActivationFactory(name.get(), __uuidof(Interface), reinterpret_cast<void**>(&raw));
   if (FAILED(hr)) {
-    return StatusFromHr(hr);
+    // 这一步的原始码特别值钱：REGDB_E_CLASSNOTREG = 系统里根本没有这个 WinRT 类（老系统/精简版），
+    // E_ACCESSDENIED = 会话或策略挡住了；两者都会被翻成 NotSupported，处置却完全不同。
+    return CaptureFailureHr("winrt", class_name, hr);
   }
   out.Attach(raw);
   return Status::Ok;
@@ -107,19 +110,35 @@ Status ActivationFactory(const wchar_t* class_name, ComPtr<Interface>& out) {
 // 而「只取工厂不调 IsSupported」是 Δ0 —— 泄漏就在这次查询里，且拿不到可关闭的句柄。
 // 它是「本机是否支持屏幕捕获」的常量查询，运行期不会变，所以整个进程只查一次：
 // 代价是首次那 1 个句柄（无法避免），换来稳态 Δ0。
-bool QueryIsSupported() {
-  static const bool supported = []() noexcept {
+// 缓存的不只是结论，还有**原因**：只缓存 false 的话，报告里只能写「系统不支持屏幕捕获」，
+// 而真实原因可能是「GraphicsCaptureSession 类没注册」（老系统）或「IsSupported 回答 false」
+// （企业策略/精简版系统，这一路没有错误码）。两种原因的处置完全不同，日志必须分得开。
+struct SupportProbe {
+  bool supported{false};
+  long hr{0};
+  const wchar_t* stage{L"IsSupported"};
+};
+
+const SupportProbe& QuerySupportProbe() {
+  static const SupportProbe probe = []() noexcept {
+    SupportProbe result;
     ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSessionStatics> statics;
     if (!IsOk(ActivationFactory(L"Windows.Graphics.Capture.GraphicsCaptureSession", statics))) {
-      return false;
+      // ActivationFactory 自己已经打过带 HRESULT 的行；这里只标「连查询都没做成」。
+      result.stage = L"GraphicsCaptureSessionFactory";
+      return result;
     }
     boolean value = 0;
-    if (FAILED(statics->IsSupported(&value))) {
-      return false;
+    const HRESULT hr = statics->IsSupported(&value);
+    if (FAILED(hr)) {
+      result.hr = hr;
+      return result;
     }
-    return value != 0;
+    // hr == 0：这一步没失败，是它**回答**了不支持（见 win_internal.hpp 的约定）。
+    result.supported = value != 0;
+    return result;
   }();
-  return supported;
+  return probe;
 }
 
 // WinRT 对象用的是 IClosable 而不是析构：会话/帧池/帧不 Close 就一直占着 GPU 资源。
@@ -212,6 +231,11 @@ bool LastWgcSessionBorderRequired() noexcept { return g_border_required; }
 // ---------------------------------------------------------------------------
 WgcCapture::WgcCapture(bool window_mode) noexcept : window_mode_(window_mode) {}
 
+// 诊断行里的级别名：显示器级与窗口级的失败原因完全不同，日志里必须分得开。
+const char* WgcCapture::backend_name() const noexcept {
+  return window_mode_ ? "wgc_window" : "wgc_display";
+}
+
 WgcCapture::~WgcCapture() {
   Shutdown();
   ReleaseItem();
@@ -231,13 +255,14 @@ Status WgcCapture::Init(const CaptureRequest& request) {
   // 1) GPU 设备（WGC 自己不做编码，只要求一块带 BGRA 支持的 D3D11 设备）
   const Status device_status = CreateDeviceBundle(-1, &bundle_);
   if (!IsOk(device_status)) {
-    return device_status;
+    return CaptureFailureStatus(backend_name(), L"CreateDeviceBundle", device_status);
   }
 
   // 2) 系统是否支持 WGC（企业策略/精简版系统上可能是 false —— 这时不要硬撑，直接换级）。
-  //    走进程级缓存：IsSupported 每调一次漏一个句柄，见 QueryIsSupported。
-  if (!QueryIsSupported()) {
-    NoteCaptureError(L"IsSupported", E_NOTIMPL);
+  //    走进程级缓存：IsSupported 每调一次漏一个句柄，见 QuerySupportProbe。
+  const SupportProbe& support = QuerySupportProbe();
+  if (!support.supported) {
+    ReportCaptureFailureHr(backend_name(), support.stage, support.hr);
     return Status::NotSupported;
   }
   Status status = Status::Ok;
@@ -278,6 +303,7 @@ Status WgcCapture::Init(const CaptureRequest& request) {
     Shutdown();
     return status;
   }
+  ReportCaptureReady(backend_name(), cursor_baked_);
   return Status::Ok;
 }
 
@@ -314,7 +340,7 @@ Status WgcCapture::CreateItem(HMONITOR monitor, HWND window) {
   ComPtr<::IGraphicsCaptureItemInterop> interop;
   Status status = ActivationFactory(L"Windows.Graphics.Capture.GraphicsCaptureItem", interop);
   if (!IsOk(status)) {
-    return status;
+    return CaptureFailureStatus(backend_name(), L"GraphicsCaptureItemInterop", status);
   }
 
   IGraphicsCaptureItem* raw = nullptr;
@@ -325,13 +351,15 @@ Status WgcCapture::CreateItem(HMONITOR monitor, HWND window) {
     hr = interop->CreateForMonitor(monitor, __uuidof(IGraphicsCaptureItem), reinterpret_cast<void**>(&raw));
   }
   if (FAILED(hr)) {
-    NoteCaptureError(window != nullptr ? L"CreateForWindow" : L"CreateForMonitor", hr);
+    ReportCaptureFailureHr(backend_name(), window != nullptr ? L"CreateForWindow" : L"CreateForMonitor", hr);
     return StatusFromHr(hr);
   }
   item_.Attach(raw);
 
   ABI::Windows::Graphics::SizeInt32 size{};
-  if (FAILED(item_->get_Size(&size)) || size.Width <= 0 || size.Height <= 0) {
+  const HRESULT size_hr = item_->get_Size(&size);
+  if (FAILED(size_hr) || size.Width <= 0 || size.Height <= 0) {
+    ReportCaptureFailureHr(backend_name(), L"GraphicsCaptureItem.get_Size", FAILED(size_hr) ? size_hr : 0);
     return Status::NotSupported;
   }
   item_monitor_ = (window == nullptr) ? monitor : nullptr;
@@ -346,7 +374,9 @@ Status WgcCapture::CreateSession(std::uint32_t max_fps, bool allow_cursor) {
   using ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 
   ABI::Windows::Graphics::SizeInt32 size{};
-  if (FAILED(item_->get_Size(&size))) {
+  const HRESULT item_size_hr = item_->get_Size(&size);
+  if (FAILED(item_size_hr)) {
+    ReportCaptureFailureHr(backend_name(), L"GraphicsCaptureItem.get_Size", item_size_hr);
     return Status::Internal;
   }
 
@@ -354,22 +384,22 @@ Status WgcCapture::CreateSession(std::uint32_t max_fps, bool allow_cursor) {
   ComPtr<IDXGIDevice> dxgi_device;
   HRESULT hr = bundle_.device.As(&dxgi_device);
   if (FAILED(hr)) {
-    return StatusFromHr(hr);
+    return CaptureFailureHr(backend_name(), L"ID3D11Device.QueryInterface", hr);
   }
   hr = ::CreateDirect3D11DeviceFromDXGIDevice(dxgi_device.Get(), dxgi_device_.ReleaseAndGetAddressOf());
   if (FAILED(hr)) {
-    return StatusFromHr(hr);
+    return CaptureFailureHr(backend_name(), L"CreateDirect3D11DeviceFromDXGIDevice", hr);
   }
   ComPtr<IDirect3DDevice> device_wrapper;
   hr = dxgi_device_.As(&device_wrapper);
   if (FAILED(hr)) {
-    return StatusFromHr(hr);
+    return CaptureFailureHr(backend_name(), L"IDirect3DDevice", hr);
   }
 
   ComPtr<IDirect3D11CaptureFramePoolStatics2> pool_statics;
   Status status = ActivationFactory(L"Windows.Graphics.Capture.Direct3D11CaptureFramePool", pool_statics);
   if (!IsOk(status)) {
-    return status;
+    return CaptureFailureStatus(backend_name(), L"Direct3D11CaptureFramePool", status);
   }
 
   IDirect3D11CaptureFramePool* pool = nullptr;
@@ -377,8 +407,7 @@ Status WgcCapture::CreateSession(std::uint32_t max_fps, bool allow_cursor) {
       device_wrapper.Get(), ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized,
       kFramePoolBuffers, size, &pool);
   if (FAILED(hr)) {
-    NoteCaptureError(L"CreateFreeThreaded", hr);
-    return StatusFromHr(hr);
+    return CaptureFailureHr(backend_name(), L"CreateFreeThreaded", hr);
   }
   pool_.Attach(pool);
   pool_size_ = SIZE{size.Width, size.Height};
@@ -386,7 +415,7 @@ Status WgcCapture::CreateSession(std::uint32_t max_fps, bool allow_cursor) {
   IGraphicsCaptureSession* session = nullptr;
   hr = pool_->CreateCaptureSession(item_.Get(), &session);
   if (FAILED(hr)) {
-    NoteCaptureError(L"CreateCaptureSession", hr);
+    ReportCaptureFailureHr(backend_name(), L"CreateCaptureSession", hr);
     pool_.Reset();
     return StatusFromHr(hr);
   }
@@ -399,9 +428,17 @@ Status WgcCapture::CreateSession(std::uint32_t max_fps, bool allow_cursor) {
   if (allow_cursor) {
     ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2> session2;
     if (SUCCEEDED(session_.As(&session2)) && session2 != nullptr) {
-      if (SUCCEEDED(session2->put_IsCursorCaptureEnabled(1))) {
+      const HRESULT cursor_hr = session2->put_IsCursorCaptureEnabled(1);
+      if (SUCCEEDED(cursor_hr)) {
         cursor_baked_ = true;
+      } else {
+        // 拿得到 session2 但设不上：光标不会进画面。必须留下原因，不能只报 cursor_baked=0。
+        // 这里**不能**直接 return CaptureFailureHr —— 光标失败不该让整条 WGC 会话失败。
+        ReportCaptureFailureHr(backend_name(), L"put_IsCursorCaptureEnabled", cursor_hr);
       }
+    } else {
+      // 老系统没有 IGraphicsCaptureSession2：这条路径**画不了**光标，上层会叠本地光标。
+      ReportCaptureFailureHr(backend_name(), L"IGraphicsCaptureSession2", E_NOINTERFACE);
     }
   } else {
     ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2> session2;
@@ -423,7 +460,7 @@ Status WgcCapture::CreateSession(std::uint32_t max_fps, bool allow_cursor) {
 
   const HRESULT start_hr = session_->StartCapture();
   if (FAILED(start_hr)) {
-    NoteCaptureError(L"StartCapture", start_hr);
+    ReportCaptureFailureHr(backend_name(), L"StartCapture", start_hr);
     Shutdown();
     return StatusFromHr(start_hr);
   }
@@ -451,6 +488,7 @@ Status WgcCapture::RecreatePool(SIZE size) {
       device_wrapper.Get(), ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized,
       kFramePoolBuffers, ABI::Windows::Graphics::SizeInt32{size.cx, size.cy});
   if (FAILED(hr)) {
+    ReportCaptureFailureHr(backend_name(), L"FramePool.Recreate", hr);
     access_lost_ = true;
     return StatusFromHr(hr);
   }
@@ -475,7 +513,7 @@ Status WgcCapture::Acquire(FrameBuffer* out) {
     ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> frame;
     const HRESULT hr = pool_->TryGetNextFrame(frame.ReleaseAndGetAddressOf());
     if (FAILED(hr)) {
-      NoteCaptureError(L"TryGetNextFrame", hr);
+      ReportCaptureFailureHr(backend_name(), L"TryGetNextFrame", hr);
       access_lost_ = true;
       return StatusFromHr(hr);
     }
