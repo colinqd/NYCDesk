@@ -1,0 +1,12 @@
+11-27 17:36:35.881 18516 18516 I NycDeskMain: trust.resolved 身份来源：开发信任值 · 版本=20261126 · pin=1 条（候选被拒：manifest 没有签名：没有候选 manifest）
+11-27 17:36:35.983 18516 18549 I NycDeskMain: device.identity ready fingerprint=3533cab5821d3327 tee=true
+11-27 17:36:35.987 18516 18549 I NycDeskMain: device.identity registered device_id=nycdesk-viewer-3533cab5821d3327
+11-27 17:36:35.992 18516 18549 W NycDeskMain: 会话身份未配置：endpoint 缺少 session_pins，会话通道走明文（无法校验被控端）
+11-27 17:36:36.021 18516 18516 I NycDeskMain: video surface created
+11-27 17:36:36.022 18516 18516 I NycDeskMain: video decoder created for new surface
+11-27 17:36:36.083 18516 18575 I NycdeskVideo: codec started (surface=Surface(name=null)/@0xc4685bf)
+11-27 17:36:36.084 18516 18575 I NycdeskVideo: first input queued: bytes=175268 keyframe=true frameId=0
+11-27 17:36:36.126 18516 18575 I NycdeskVideo: first output rendered (flags=0)
+11-27 17:36:57.381 18516 18516 I NycDeskMain: video surface destroyed: release if bound
+11-27 17:37:01.996 18516 18573 W NycDeskMain: session read loop died: SocketException: Software caused connection abort
+11-27 17:37:02.043 18516 18516 I NycDeskMain: video surface created

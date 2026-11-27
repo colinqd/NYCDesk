@@ -30,6 +30,7 @@ import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.input.ScanCodes
 import com.nycdesk.app.input.SoftKeyboardBridge
 import com.nycdesk.app.input.TextDiffPlanner
+import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.media.VideoSize
@@ -174,7 +175,12 @@ class MainActivity : Activity() {
     private var sessionTransportLabel: String = ""
     private var session: SessionClient? = null
     private var echoThread: Thread? = null
-    private var videoDecoder: VideoDecoder? = null
+    // 解码器与 Surface 的绑定交给 DecoderSlot（见 media/DecoderSlot.kt）。
+    // 为什么不让 Activity 自己攥着 videoDecoder：SurfaceView 的 surface 会被系统销毁重建
+    // （切后台、旋转、分屏），而 MediaCodec 把 surface 记在 configure 那一刻——surface 失效
+    // 之后它不报错，只把帧渲染到没人显示的地方，用户看到的是**永久黑屏**。
+    private val decoderSlot = DecoderSlot<VideoDecoder> { decoder -> decoder.close() }
+    private var videoSurfaceCallbackBound = false
     private var firstFrameRendered = false
 
     // 触摸回调在 UI 线程触发，socket 写必须切后台线程（否则 NetworkOnMainThreadException）。
@@ -1474,7 +1480,21 @@ class MainActivity : Activity() {
                 val sessionRef = sess
                 val echo = sessionRef.startEchoLoop(
                     onEcho = { text -> runOnUiThread { onEchoReceived(text) } },
-                    onError = { e -> runOnUiThread { coordReadout.text = "回环读取中断：${e.message}" } },
+                    onError = { e ->
+                        // 读循环死了 = 这条会话结束了（socket 被中止、对端消失、系统在后台
+                        // 掐断网络）。修复前这里只改一行小字：画面停在最后一帧、连接状态还写着
+                        // 「已连接」，用户看到的就是「会话中途画面丢失」且毫无提示 ——
+                        // 真机上（MIUI）切后台 3 秒内就能复现，见
+                        // reports/evidence/realdevice/20261127/screen-loss/README.md §6。
+                        val detail = e.message ?: e.javaClass.simpleName
+                        Log.w(TAG, "session read loop died: ${e.javaClass.simpleName}: $detail")
+                        runOnUiThread {
+                            if (connected) {
+                                leaveSession()
+                                showError("会话已断开：$detail（对端是单会话模型，重新连接需要新的配对码）")
+                            }
+                        }
+                    },
                 )
 
                 val sigRef = sig
@@ -1488,8 +1508,7 @@ class MainActivity : Activity() {
                 try { sess?.close() } catch (_: Exception) { }
                 try { sig?.close() } catch (_: Exception) { }
                 runOnUiThread {
-                    try { videoDecoder?.close() } catch (_: Exception) { }
-                    videoDecoder = null
+                    decoderSlot.release()
                     busy = false
                     val detail = e.message ?: e.javaClass.simpleName
                     // 界面文案之外补一行日志：UI 在锁屏/无人值守时看不到，事后排查只能靠 logcat。
@@ -1585,7 +1604,9 @@ class MainActivity : Activity() {
         val sess = session ?: return
         firstFrameRendered = false
         sess.onFrame = { frame ->
-            videoDecoder?.submit(frame)
+            // 解码器可能正在重建（surface 刚回来）：这一帧直接丢，等新解码器起来后由下一个
+            // IDR 接上，而不是把帧塞进一个已经不存在的解码器。
+            decoderSlot.current()?.submit(frame)
             val n = sess.frameCount
             if (n == 1 || n % 10 == 0) {
                 runOnUiThread {
@@ -1595,33 +1616,57 @@ class MainActivity : Activity() {
             }
         }
         val holder = videoSurface.holder
+        if (!videoSurfaceCallbackBound) {
+            // 回调只挂一次：每次 startVideoDecoder 都 addCallback 会在多次会话里越积越多。
+            videoSurfaceCallbackBound = true
+            holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(h: SurfaceHolder) {
+                    Log.i(TAG, "video surface created")
+                    launchDecoder(h.surface)
+                }
+                override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {}
+                override fun surfaceDestroyed(h: SurfaceHolder) {
+                    // surface 销毁 = 绑在它上面的解码器必须拆。这一行就是「切后台再回来画面
+                    // 永久黑」的修复：旧实现这里是空的，回前台拿到的新 surface 又被
+                    // `videoDecoder != null` 挡在门外，解码器于是继续往失效的 surface 上渲染。
+                    //
+                    // 只按 key 拆：换 surface 时「新的 created」可能先于「旧的 destroyed」投递，
+                    // 无条件 release() 会把刚建好的解码器一起拆掉（真机第二轮实测过这个乱序）。
+                    val destroyed = h.surface
+                    runOnUiThread {
+                        Log.i(TAG, "video surface destroyed: release if bound")
+                        decoderSlot.releaseIf(destroyed)
+                    }
+                }
+            })
+        }
         if (holder.surface != null && holder.surface.isValid) {
             launchDecoder(holder.surface)
-        } else {
-            holder.addCallback(object : SurfaceHolder.Callback {
-                override fun surfaceCreated(h: SurfaceHolder) { launchDecoder(h.surface) }
-                override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {}
-                override fun surfaceDestroyed(h: SurfaceHolder) {}
-            })
         }
     }
 
     private fun launchDecoder(surface: android.view.Surface) {
         runOnUiThread {
-            if (videoDecoder != null || !connected) return@runOnUiThread
-            videoDecoder = VideoDecoder(
-                surface = surface,
-                onFirstFrame = {
-                    runOnUiThread {
-                        firstFrameRendered = true
-                        videoPlaceholder.visibility = View.GONE
-                        sessionMeta.text = (sessionMeta.text.toString() + " · 画面已上屏")
-                    }
-                },
-                onError = { msg -> runOnUiThread { showError("画面解码失败：$msg") } },
-                // 真实尺寸由解码器从输出格式里取（含 crop），这里只负责喂给几何状态。
-                onVideoSizeChanged = { size -> runOnUiThread { onRemoteVideoSize(size) } },
-            ).also { it.start() }
+            if (!connected) return@runOnUiThread
+            // key 直接用 surface 对象本身：同一块 surface 稳定，系统重建后一定不同，
+            // 且没有哈希碰撞风险。acquire 只在「没有解码器」或「换了 surface」时真正创建。
+            if (decoderSlot.acquire(surface) {
+                VideoDecoder(
+                    surface = surface,
+                    onFirstFrame = {
+                        runOnUiThread {
+                            firstFrameRendered = true
+                            videoPlaceholder.visibility = View.GONE
+                            sessionMeta.text = (sessionMeta.text.toString() + " · 画面已上屏")
+                        }
+                    },
+                    onError = { msg -> runOnUiThread { showError("画面解码失败：$msg") } },
+                    // 真实尺寸由解码器从输出格式里取（含 crop），这里只负责喂给几何状态。
+                    onVideoSizeChanged = { size -> runOnUiThread { onRemoteVideoSize(size) } },
+                ).also { it.start() }
+            }) {
+                Log.i(TAG, "video decoder created for new surface")
+            }
         }
     }
 
@@ -1722,11 +1767,10 @@ class MainActivity : Activity() {
         echoThread?.interrupt()
         session?.close()
         signaling?.close()
-        videoDecoder?.close()
+        decoderSlot.release()
         echoThread = null
         session = null
         signaling = null
-        videoDecoder = null
         firstFrameRendered = false
         // 断开会话就清掉几何：下一个被控端的分辨率与本次无关，留着旧比例会先摆错一帧。
         remoteVideoSize = null
@@ -1758,8 +1802,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        videoDecoder?.close()
-        videoDecoder = null
+        decoderSlot.release()
         inputExecutor.shutdownNow()
         super.onDestroy()
     }

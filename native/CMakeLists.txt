@@ -79,6 +79,7 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/types_test.cpp
   ${NYCDESK_TEST_DIR}/black_frame_test.cpp
   ${NYCDESK_TEST_DIR}/capture_ladder_test.cpp
+  ${NYCDESK_TEST_DIR}/fault_backoff_test.cpp
   ${NYCDESK_TEST_DIR}/display_map_test.cpp
   ${NYCDESK_TEST_DIR}/coordinate_cases_test.cpp
   ${NYCDESK_TEST_DIR}/frame_assembler_test.cpp
@@ -139,6 +140,7 @@ foreach(suite
     types
     black_frame
     capture_ladder
+    fault_backoff
     display_map
     coordinate_cases
     frame_assembler

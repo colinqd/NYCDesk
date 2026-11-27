@@ -13,6 +13,7 @@
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/display_wire.hpp"
+#include "nycdesk/common/fault_backoff.hpp"
 #include "nycdesk/input/input_pipeline.hpp"
 #include "nycdesk/input/input_stats_throttle.hpp"
 #include "nycdesk/log/event.hpp"
@@ -190,6 +191,37 @@ Status RunHost(const HostConfig& config) {
   // 对端刚请求过关键帧、还没看到首个 IDR：用于 keyframe_idr 那行自证。
   bool forced_keyframe_pending = false;
   std::uint64_t keyframe_forces = 0;
+
+  // ---- 会话中途故障的恢复（捕获/编码两条通道）----
+  //
+  // 为什么需要：Acquire 的硬错误（DXGI 复制会话 ACCESS_LOST 后**永久**失效、GDI 在安全
+  // 桌面上 BitBlt 失败）和会话中途的 Encode/Configure 失败都不是「配置错」，重新 Init /
+  // 重建编码器就能恢复。修复前这两种错误都只打一行日志就再也不动 —— 前者没人再 Init，
+  // 后者直接把 video_done 置位 —— 于是画面永久定格，而日志里没有后续任何一行。
+  // 用户报的「连上之后会话中途画面丢失、没有对应日志」就是这个形态。
+  //
+  // 判据交给 common 的 FaultBackoff（阈值 + 指数退避，带单测）：一帧偶发错误不重建，
+  // 连续坏才动手；动手过一次之后按 250ms→500ms→…→4s 递增，绝不每帧 Initialize。
+  FaultBackoffPolicy recovery_policy;
+  FaultBackoff capture_backoff(recovery_policy, clock);
+  FaultBackoff encoder_backoff(recovery_policy, clock);
+  std::uint64_t capture_recoveries = 0;
+  std::uint64_t encoder_recoveries = 0;
+  std::uint64_t encoder_rebuild_failures = 0;
+  // 上一次「比对显示器几何」的时刻（1s 一次，EnumerateDisplays 不便宜）。
+  std::uint64_t last_geometry_check_us = 0;
+  // 几何不符的**连续**次数：分辨率正在切换的那一两拍会比画面晚，单次不符不足以下结论。
+  std::uint32_t geometry_mismatch_streak = 0;
+  std::uint64_t last_geometry_reinit_us = 0;
+  // 停滞观测：最近一次真正发出帧的时刻。链路活着但一秒都没出帧，就是用户看到的「定格」，
+  // 必须留一行日志 —— 否则事后只有「画面没了」这句话可查。
+  std::uint64_t last_tx_us = 0;
+  std::uint64_t stall_reported_us = 0;
+  // 采集源「按设计就没有新帧」（WGC/DXGI 都是内容变化驱动，静态桌面只回 Timeout）：
+  // 这种静默不是故障，不能报成 stall —— 否则用户开着全屏图片时日志会每秒刷一条
+  // 「画面定格」，把真故障埋掉。
+  bool capture_idle = false;
+  bool gap_pending = false;
 
   if (config.video) {
     if (!config.stimulus_bmp.empty()) {
@@ -402,11 +434,16 @@ Status RunHost(const HostConfig& config) {
     if (!config.video) {
       return;
     }
-    std::printf("video_tx frames=%llu bytes=%llu keyframes=%llu forced_idr=%llu\n",
-                static_cast<unsigned long long>(video_tx_frames),
-                static_cast<unsigned long long>(video_tx_bytes),
-                static_cast<unsigned long long>(video_tx_keyframes),
-                static_cast<unsigned long long>(keyframe_forces));
+    std::printf(
+        "video_tx frames=%llu bytes=%llu keyframes=%llu forced_idr=%llu "
+        "capture_recoveries=%llu encoder_recoveries=%llu encoder_rebuild_failures=%llu\n",
+        static_cast<unsigned long long>(video_tx_frames),
+        static_cast<unsigned long long>(video_tx_bytes),
+        static_cast<unsigned long long>(video_tx_keyframes),
+        static_cast<unsigned long long>(keyframe_forces),
+        static_cast<unsigned long long>(capture_recoveries),
+        static_cast<unsigned long long>(encoder_recoveries),
+        static_cast<unsigned long long>(encoder_rebuild_failures));
     std::fflush(stdout);
     log::Event event("video.tx");
     event.Role("host")
@@ -414,6 +451,138 @@ Status RunHost(const HostConfig& config) {
         .Count("bytes", video_tx_bytes)
         .Count("keyframes", video_tx_keyframes);
     event_sink.Write(event);
+  };
+
+  // ---- 恢复动作 ----
+  //
+  // 两个动作都只做「重建这一件事」，判据（何时该动）留给 FaultBackoff：
+  //   * reinit_capture：用**当前级别**重新 Init。DXGI 的复制会话在 ACCESS_LOST 之后必须
+  //     重新 Init 才可能恢复（capture_dxgi.cpp 文件头），GDI 的 DIB 表面也只在 Init 里重建；
+  //   * rebuild_encoder：销毁并按给定尺寸新建编码器。Encode/Configure 失败之后不重建就只能
+  //     永远停在那儿。成功恢复后立刻要一个 IDR：对端解码器的参考帧已经断了。
+  //
+  // 两者都不改级别：回退到哪一级是启动期探测的结论，中途降级会让「看着还行」的画面质量
+  // 悄悄掉一档，而用户没有任何线索。级别升级是另一件事（见报告里的遗留项）。
+  const auto release_encoder = [&]() {
+    if (video_encoder.encoder != nullptr) {
+      video_encoder.encoder->Shutdown();
+      delete video_encoder.encoder;
+      video_encoder.encoder = nullptr;
+    }
+  };
+
+  const auto rebuild_encoder = [&](std::uint32_t width, std::uint32_t height, const char* why) {
+    release_encoder();
+    media::EncoderConfig adjusted = encoder_config;
+    adjusted.width = static_cast<std::uint16_t>(width);
+    adjusted.height = static_cast<std::uint16_t>(height);
+    media::VideoEncoder* raw = nullptr;
+    const Status created = media::CreateVideoEncoder(adjusted, &raw);
+    if (!IsOk(created) || raw == nullptr) {
+      ++encoder_rebuild_failures;
+      // retry_ms 是下一次尝试的等待窗口：没有它，运维看到的是一串「正在重建」而没有节拍。
+      std::printf("encoder_recover why=%s size=%ux%u ok=0 reason=%s retry_ms=%u\n", why,
+                  static_cast<unsigned>(width), static_cast<unsigned>(height),
+                  StatusName(created), static_cast<unsigned>(encoder_backoff.retry_delay_ms()));
+      std::fflush(stdout);
+      return false;
+    }
+    video_encoder.encoder = raw;
+    encoder_config = adjusted;
+    encoder_width = width;
+    encoder_height = height;
+    ++encoder_recoveries;
+    std::printf("encoder_recover why=%s size=%ux%u ok=1 attempt=%u\n", why,
+                static_cast<unsigned>(width), static_cast<unsigned>(height),
+                static_cast<unsigned>(encoder_backoff.attempts()));
+    std::fflush(stdout);
+    // 新编码器的第一个包必须是 IDR，否则对端从参考断裂处一路花屏到下一个 GOP。
+    if (IsOk(video_encoder.encoder->RequestKeyframe())) {
+      forced_keyframe_pending = true;
+    }
+    // 同上：清零交给第一次真正编码成功的那一帧，不在这里做。
+    return true;
+  };
+
+  const auto reinit_capture = [&](const char* why) {
+    if (capture == nullptr) {
+      return false;
+    }
+    media::CaptureRequest request;
+    request.display_id = capture_display_id;
+    request.max_fps = config.video_fps;
+    request.preferred = capture->level();  // 不升不降：只重建同一级
+    const Status status = capture->Init(request);
+    if (!IsOk(status)) {
+      std::printf("capture_recover why=%s level=%s ok=0 reason=%s retry_ms=%u\n", why,
+                  CaptureLevelLabel(capture->level()), StatusName(status),
+                  static_cast<unsigned>(capture_backoff.retry_delay_ms()));
+      std::fflush(stdout);
+      return false;
+    }
+    ++capture_recoveries;
+    std::printf("capture_recover why=%s level=%s ok=1 attempt=%u\n", why,
+                CaptureLevelLabel(capture->level()),
+                static_cast<unsigned>(capture_backoff.attempts()));
+    std::fflush(stdout);
+    // 捕获重建期间丢掉的帧让对端的参考帧断了：必须补一个 IDR，否则画面要等下一个 GOP
+    // 才回来（30fps × keyframe_interval 60 = 2s 的黑/花屏）。
+    if (video_encoder.encoder != nullptr && IsOk(video_encoder.encoder->RequestKeyframe())) {
+      forced_keyframe_pending = true;
+    }
+    // 注意：这里**不**清零退避。Init 成功只说明「后端接受了重建」，不说明故障过去了 ——
+    // 立刻清零会让「重建成功、下一帧又坏」的循环退化成每 2 帧一次 Initialize（30fps 下
+    // 每秒 15 次），正是退避要防的那件事。清零交给第一帧真正取到/编码成功的地方。
+    return true;
+  };
+
+  // 显示器几何变了没：每秒最多问一次 EnumerateDisplays，连续两次不符才算数。
+  //
+  // 为什么必须主动比对：分辨率/DPI 变了之后 GDI 的 DIB 表面不会自己重生，BitBlt 仍然
+  // **成功**，只是往旧尺寸的表面上裁一块 —— 没有错误码、没有新尺寸，只有「画面定格在
+  // 旧分辨率的一角」。这类故障在日志里完全静默，只能靠比对枚举到的几何与出帧尺寸。
+  //
+  // 只对「整块屏」的级别做这个比对：WgcWindow 抓的是某个窗口，尺寸天然不等于显示器尺寸，
+  // 拿它比会每秒重建一次采集。
+  const auto display_geometry_changed = [&](std::uint32_t frame_width, std::uint32_t frame_height) {
+    if (capture == nullptr) {
+      return false;
+    }
+    const CaptureLevel level = capture->level();
+    if (level != CaptureLevel::GdiDesktop && level != CaptureLevel::DxgiDuplication &&
+        level != CaptureLevel::WgcDisplay) {
+      return false;
+    }
+    const std::uint64_t now_us = clock.NowUs();
+    if (last_geometry_check_us != 0 && now_us - last_geometry_check_us < 1000000ull) {
+      return false;
+    }
+    last_geometry_check_us = now_us;
+    const std::vector<DisplayInfo> displays = capture->EnumerateDisplays();
+    if (displays.empty()) {
+      return false;   // 枚举不出屏表：无从比对，不做结论（也不要去重建一个不知几何的采集）
+    }
+    bool matched = false;
+    for (const DisplayInfo& display : displays) {
+      const bool target = capture_display_id == 0 ? display.primary : display.id == capture_display_id;
+      if (!target) {
+        continue;
+      }
+      matched = display.width == frame_width && display.height == frame_height;
+      if (!matched) {
+        std::printf("capture_geometry frame=%ux%u display=%ux%u display_id=%u streak=%u\n",
+                    static_cast<unsigned>(frame_width), static_cast<unsigned>(frame_height),
+                    static_cast<unsigned>(display.width), static_cast<unsigned>(display.height),
+                    static_cast<unsigned>(capture_display_id),
+                    static_cast<unsigned>(geometry_mismatch_streak + 1));
+        std::fflush(stdout);
+      }
+      break;
+    }
+    // 找不到目标屏（枚举表里没有它，例如那块屏刚被拔掉）也按「不符」处理：
+    // 继续拿旧表面出帧只会让用户看着一块已经不存在的屏。
+    geometry_mismatch_streak = matched ? 0 : geometry_mismatch_streak + 1;
+    return geometry_mismatch_streak >= 2;
   };
 
   // 取编码器已产出的包并发走。video_done 后仍继续 TakePacket：编码器内部有队列，
@@ -429,9 +598,12 @@ Status RunHost(const HostConfig& config) {
         break;
       }
       if (!IsOk(taken)) {
-        std::fprintf(stderr, "host: 取编码包失败（%s），视频降级\n", StatusName(taken));
-        capture_degraded = true;
-        video_done = true;
+        // 取包失败 = 编码器这一路坏了，不是「这条会话不该再有画面」：交给重建逻辑，
+        // 由 FaultBackoff 决定什么时候动手（与 Encode 失败同一条通道）。
+        std::fprintf(stderr, "host: 取编码包失败（%s）\n", StatusName(taken));
+        if (encoder_backoff.NoteFault()) {
+          rebuild_encoder(encoder_width, encoder_height, "takepacket");
+        }
         break;
       }
       if (video_done) {
@@ -454,6 +626,17 @@ Status RunHost(const HostConfig& config) {
                      packet.frame_id);
         continue;
       }
+      if (gap_pending) {
+        // 画面回来了：把这段静默的长度写下来 —— 用户报「画面丢了」时唯一能对上时间轴的东西。
+        gap_pending = false;
+        const std::uint64_t resumed_after_ms =
+            last_tx_us == 0 ? 0 : (clock.NowUs() - last_tx_us) / 1000ull;
+        std::printf("video_gap resumed_at_frame=%llu silent_ms=%llu\n",
+                    static_cast<unsigned long long>(video_tx_frames),
+                    static_cast<unsigned long long>(resumed_after_ms));
+        std::fflush(stdout);
+      }
+      last_tx_us = clock.NowUs();
       ++video_tx_frames;
       video_tx_bytes += packet.size;
       if (packet.keyframe) {
@@ -477,12 +660,39 @@ Status RunHost(const HostConfig& config) {
       config.video_fps > 0 ? 1000000ull / static_cast<std::uint64_t>(config.video_fps) : 33333ull;
   std::uint64_t next_frame_us = clock.NowUs();
 
+  // 停滞观测：链路活着却一秒都没出帧，就是用户眼里的「画面定格」。留一行日志，
+  // 事后才有东西可查（否则只有「画面没了」这句描述）。
+  const auto note_stall = [&](std::uint64_t now_us) {
+    if (!config.video || video_done || capture_idle) {
+      return;
+    }
+    const std::uint64_t reference = last_tx_us != 0 ? last_tx_us : next_frame_us;
+    if (now_us <= reference || now_us - reference < 1000000ull) {
+      return;
+    }
+    if (stall_reported_us != 0 && now_us - stall_reported_us < 2000000ull) {
+      return;
+    }
+    stall_reported_us = now_us;
+    gap_pending = true;
+    std::printf(
+        "video_stall silent_ms=%llu level=%s encoder=%s capture_faults=%u encoder_faults=%u\n",
+        static_cast<unsigned long long>((now_us - reference) / 1000ull),
+        capture != nullptr ? CaptureLevelLabel(capture->level()) : "none",
+        video_encoder.encoder != nullptr ? media::EncoderKindName(video_encoder.encoder->kind())
+                                         : "none",
+        static_cast<unsigned>(capture_backoff.faults()),
+        static_cast<unsigned>(encoder_backoff.faults()));
+    std::fflush(stdout);
+  };
+
   const auto pump_video = [&]() {
-    if (video_encoder.encoder == nullptr || video_done) {
+    if (video_done) {
       return;
     }
     const std::uint64_t now_us = clock.NowUs();
     if (now_us < next_frame_us) {
+      note_stall(now_us);
       return;
     }
     next_frame_us += frame_interval_us;
@@ -508,22 +718,65 @@ Status RunHost(const HostConfig& config) {
           capture_failing = false;
           std::fprintf(stderr, "host: 捕获已恢复\n");
         }
+        // 取到帧本身就是「捕获通道健康」的证据：退避清零，下次故障重新从最短窗口起。
+        capture_backoff.NoteHealthy();
+        capture_idle = false;
         pixels = frame.data;
         stride = frame.stride;
         width = frame.width;
         height = frame.height;
         from_capture = true;
-      } else if (acquired != Status::Timeout && acquired != Status::NotFound) {
+      } else if (acquired == Status::Timeout) {
+        // 桌面静止：这一拍没有新帧，不是故障（DXGI/WGC 的 NoFrame 语义），也不算 stall。
+        capture_idle = true;
+      } else {
+        // 硬错误（IoError/Internal/NotFound）：后端的接口契约是「必须重新 Init」。
         // 只在进入故障时打一行：锁屏/UAC 安全桌面会让 GDI 连续失败几十次，
         // 逐帧打印会灌满 30min 长稳的 stderr，也会掩盖真正的首因。
         if (!capture_failing) {
           capture_failing = true;
           std::fprintf(stderr, "host: 捕获失败（%s），视频降级\n", StatusName(acquired));
           capture_degraded = true;
+          std::printf("capture_fault reason=%s level=%s\n", StatusName(acquired),
+                      capture != nullptr ? CaptureLevelLabel(capture->level()) : "none");
+          std::fflush(stdout);
+        }
+        if (capture_backoff.NoteFault()) {
+          reinit_capture(StatusName(acquired));
         }
       }
     }
     if (pixels == nullptr || width == 0 || height == 0) {
+      note_stall(clock.NowUs());
+      return;
+    }
+
+    // 几何变了就得重建采集：出帧尺寸与枚举到的显示器尺寸对不上时，画面要么被裁在旧尺寸
+    // 里，要么整块屏的比例都不一样了。重建后这一帧作废（它还是旧几何的内容）。
+    if (from_capture && display_geometry_changed(width, height)) {
+      // 几何不符是**确定事实**，不是抖动，所以不走「连续故障」阈值；但也不能每帧重建：
+      // 5s 一次的节拍足够跟上换分辨率，又不会在枚举结果长期对不上时把采集拖进重建风暴。
+      constexpr std::uint64_t kGeometryReinitIntervalUs = 5000000ull;
+      const std::uint64_t now_geometry_us = clock.NowUs();
+      (void)capture->Release(&frame);
+      if (last_geometry_reinit_us == 0 ||
+          now_geometry_us - last_geometry_reinit_us >= kGeometryReinitIntervalUs) {
+        last_geometry_reinit_us = now_geometry_us;
+        reinit_capture("geometry");
+      }
+      note_stall(now_geometry_us);
+      return;
+    }
+
+    if (video_encoder.encoder == nullptr) {
+      // 编码器已经坏了（或从没建起来）：每来一帧都算一次故障，退避窗口到了才重建。
+      if (encoder_backoff.NoteFault()) {
+        rebuild_encoder(width, height, "unavailable");
+      }
+      if (from_capture) {
+        (void)capture->Release(&frame);
+      }
+      note_stall(clock.NowUs());
       return;
     }
 
@@ -533,14 +786,16 @@ Status RunHost(const HostConfig& config) {
       adjusted.height = static_cast<std::uint16_t>(height);
       const Status configured = video_encoder.encoder->Configure(adjusted);
       if (!IsOk(configured)) {
-        std::fprintf(stderr, "host: 编码器重配 %ux%u 失败（%s），视频降级\n",
-                     static_cast<unsigned>(width), static_cast<unsigned>(height),
-                     StatusName(configured));
-        capture_degraded = true;
-        video_done = true;
+        std::fprintf(stderr, "host: 编码器重配 %ux%u 失败（%s）\n", static_cast<unsigned>(width),
+                     static_cast<unsigned>(height), StatusName(configured));
         if (from_capture) {
           (void)capture->Release(&frame);
         }
+        // 一帧坏几何不该让整条会话的画面永久停掉：连续坏才重建编码器，单帧直接跳过。
+        if (encoder_backoff.NoteFault()) {
+          rebuild_encoder(width, height, "configure");
+        }
+        note_stall(clock.NowUs());
         return;
       }
       encoder_config = adjusted;
@@ -560,11 +815,15 @@ Status RunHost(const HostConfig& config) {
       (void)capture->Release(&frame);
     }
     if (!IsOk(encoded)) {
-      std::fprintf(stderr, "host: 编码失败（%s），视频降级\n", StatusName(encoded));
-      capture_degraded = true;
-      video_done = true;
+      std::fprintf(stderr, "host: 编码失败（%s）\n", StatusName(encoded));
+      // 同上：Encode 失败是「编码器这一路坏了」，不是「这条会话不该再有画面」。
+      if (encoder_backoff.NoteFault()) {
+        rebuild_encoder(width, height, "encode");
+      }
+      note_stall(clock.NowUs());
       return;
     }
+    encoder_backoff.NoteHealthy();
     ++video_frame_index;
     drain_encoded();
   };

@@ -1,0 +1,84 @@
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+host_state capture_level=gdi capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-27T08:44:29.088Z","role":"host","capture_level":"gdi","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=gdi degraded=0 encoder=mf_software
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+session_tls=off role=client
+warning: client 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+host: 捕获失败（IoError），视频降级
+client: 到达接收时长上限（已收 19 帧）
+video_rx frames=19 bytes=5130 fps=3.2 keyframes=1 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.rx","timestamp":"2026-11-27T08:44:35.365Z","role":"client","transport":"tcp","elapsed_s":6.0279999999999996,"frames":19,"bytes":5130,"fps":3.1519575315195754,"keyframes":1,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"timeouts":0}
+log_summary event=video.rx role=client transport=tcp elapsed_s=6.028000 frames=19 bytes=5130 fps=3.151958 keyframes=1 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 timeouts=0
+host: 已释放全部注入键（收到 Bye）
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-27T08:44:35.365Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=19 bytes=5130 keyframes=1 forced_idr=0
+{"event":"video.tx","timestamp":"2026-11-27T08:44:35.365Z","role":"host","frames":19,"bytes":5130,"keyframes":1}
+log_summary event=video.tx role=host frames=19 bytes=5130 keyframes=1
+{"event":"session.done","timestamp":"2026-11-27T08:44:35.365Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp
+{"event":"session.done","timestamp":"2026-11-27T08:44:35.676Z","role":"client","transport":"tcp","frames":19,"decode_errors":0}
+log_summary event=session.done role=client transport=tcp frames=19 decode_errors=0
+FAIL line 301: capture.inits() >= 2
+FAIL line 302: resumed >= 20
+[sticky] decoded=19 after_3s=0 inits=1 frames=20
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+host_state capture_level=gdi capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-27T08:44:35.716Z","role":"host","capture_level":"gdi","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=gdi degraded=0 encoder=mf_software
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+session_tls=off role=client
+warning: client 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+client: 到达接收时长上限（已收 182 帧）
+video_rx frames=182 bytes=38934 fps=30.3 keyframes=7 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.rx","timestamp":"2026-11-27T08:44:41.914Z","role":"client","transport":"tcp","elapsed_s":6.0119999999999996,"frames":182,"bytes":38934,"fps":30.272787757817699,"keyframes":7,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"timeouts":0}
+log_summary event=video.rx role=client transport=tcp elapsed_s=6.012000 frames=182 bytes=38934 fps=30.272788 keyframes=7 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 timeouts=0
+host: 已释放全部注入键（收到 Bye）
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-27T08:44:41.917Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=183 bytes=39039 keyframes=7 forced_idr=0
+{"event":"video.tx","timestamp":"2026-11-27T08:44:41.917Z","role":"host","frames":183,"bytes":39039,"keyframes":7}
+log_summary event=video.tx role=host frames=183 bytes=39039 keyframes=7
+{"event":"session.done","timestamp":"2026-11-27T08:44:41.917Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp
+{"event":"session.done","timestamp":"2026-11-27T08:44:42.225Z","role":"client","transport":"tcp","frames":182,"decode_errors":0}
+log_summary event=session.done role=client transport=tcp frames=182 decode_errors=0
+FAIL line 334: capture.inits() >= 2
+FAIL line 335: (last_size.first) == (static_cast<std::uint16_t>(960))
+FAIL line 336: (last_size.second) == (static_cast<std::uint16_t>(540))
+[resize] decoded=182 last=1280x720 inits=1
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+host_state capture_level=gdi capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-27T08:44:42.260Z","role":"host","capture_level":"gdi","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=gdi degraded=0 encoder=mf_software
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+session_tls=off role=client
+warning: client 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+host: 编码失败（InvalidArgument），视频降级
+client: 到达接收时长上限（已收 19 帧）
+video_rx frames=19 bytes=5130 fps=3.2 keyframes=1 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.rx","timestamp":"2026-11-27T08:44:48.469Z","role":"client","transport":"tcp","elapsed_s":6.0259999999999998,"frames":19,"bytes":5130,"fps":3.1530036508463324,"keyframes":1,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"timeouts":0}
+log_summary event=video.rx role=client transport=tcp elapsed_s=6.026000 frames=19 bytes=5130 fps=3.153004 keyframes=1 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 timeouts=0
+host: 已释放全部注入键（收到 Bye）
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-27T08:44:48.469Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=19 bytes=5130 keyframes=1 forced_idr=0
+{"event":"video.tx","timestamp":"2026-11-27T08:44:48.469Z","role":"host","frames":19,"bytes":5130,"keyframes":1}
+log_summary event=video.tx role=host frames=19 bytes=5130 keyframes=1
+{"event":"session.done","timestamp":"2026-11-27T08:44:48.469Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp
+{"event":"session.done","timestamp":"2026-11-27T08:44:48.781Z","role":"client","transport":"tcp","frames":19,"decode_errors":0}
+log_summary event=session.done role=client transport=tcp frames=19 decode_errors=0
+FAIL line 365: resumed >= 20
+session_recovery: 6 assertions failed
+[encoder] decoded=19 after_3s=0 frames=20

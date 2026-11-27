@@ -36,68 +36,25 @@
 #include "nycdesk/transport/session_tls.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 
+#include "session_test_harness.hpp"   // 起宿主/探端口/断言的唯一实现（两个用例共用）
+
 namespace {
 
 using nycdesk::Status;
 using nycdesk::transport::Listener;
 using nycdesk::transport::TlsServerIdentity;
+namespace session_test = nycdesk::session_test;
 
-int g_failures = 0;
+using session_test::ReserveFreePort;
+using session_test::StopHost;
 
-void Check(bool ok, const char* what, int line) {
-  if (!ok) {
-    std::fprintf(stderr, "FAIL line %d: %s\n", line, what);
-    ++g_failures;
-  }
-}
-
-#define CHECK(cond) Check((cond), #cond, __LINE__)
-
-// 端口 0 由内核分配，但 RunHost 不把端口回传（CLI 靠打印读日志）。
-// 这里借一次 OpenListener 探端口后立刻释放：同进程紧接着 bind，冲突概率极低，
-// 换来的是"测试不解析任何文本输出"。
-std::uint16_t ReserveFreePort() {
-  Listener* probe = nullptr;
-  if (!nycdesk::IsOk(nycdesk::transport::OpenListener("127.0.0.1", 0, &probe)) || probe == nullptr) {
-    return 0;
-  }
-  const std::uint16_t port = probe->bound_port();
-  probe->Close();
-  delete probe;
-  return port;
-}
-
-struct RunningHost {
-  std::thread thread;
-  std::atomic<bool> stop{false};
-  nycdesk::transport::SessionTlsInfo info;
-  Status status = Status::Internal;
-  std::uint16_t port = 0;
-};
-
-// 起宿主：TLS 时注入身份，明文时 identity 传 nullptr（= 老宿主口径）。
-std::unique_ptr<RunningHost> StartHost(TlsServerIdentity* identity, std::uint16_t port) {
-  auto host = std::make_unique<RunningHost>();
-  host->port = port;
-  nycdesk::session::HostConfig config;
-  std::snprintf(config.bind_addr, sizeof(config.bind_addr), "127.0.0.1");
-  config.port = port;
-  config.echo = true;       // 回声是"链路真的通了"的判据
-  config.echo_only = true;  // 自动化绝不注入本机键鼠
-  config.print_port = false;
-  config.tls_identity = identity;
-  config.tls_info = &host->info;
-  config.stop_requested = &host->stop;
-  RunningHost* raw = host.get();
-  raw->thread = std::thread([raw, config]() { raw->status = nycdesk::session::RunHost(config); });
-  return host;
-}
-
-void StopHost(std::unique_ptr<RunningHost>& host) {
-  host->stop.store(true);
-  if (host->thread.joinable()) {
-    host->thread.join();
-  }
+// 起宿主只差在「有没有 TLS 身份」和「要不要回声」：夹具在 session_test_harness.hpp，
+// 这里只把这份用例的两个固定选项装进去（否则同一段启动代码会有第二份实现）。
+std::unique_ptr<session_test::RunningHost> StartHost(TlsServerIdentity* identity, std::uint16_t port) {
+  session_test::HostOptions options;
+  options.echo = true;       // 回声是"链路真的通了"的判据
+  options.tls_identity = identity;
+  return session_test::StartHost(options, port);
 }
 
 struct ClientOptions {
@@ -253,10 +210,10 @@ int main() {
 
   delete identity;
   ::WSACleanup();
-  if (g_failures == 0) {
+  if (session_test::Failures() == 0) {
     std::printf("session_tls: PASS\n");
     return 0;
   }
-  std::fprintf(stderr, "session_tls: %d 项断言失败\n", g_failures);
+  std::fprintf(stderr, "session_tls: %d 项断言失败\n", session_test::Failures());
   return 1;
 }

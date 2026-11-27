@@ -10,6 +10,7 @@ add_library(nycdesk_common STATIC
   src/clock.cpp
   src/black_frame.cpp
   src/capture_ladder.cpp
+  src/fault_backoff.cpp
   src/display_map.cpp
   src/display_wire.cpp
   src/frame_assembler.cpp

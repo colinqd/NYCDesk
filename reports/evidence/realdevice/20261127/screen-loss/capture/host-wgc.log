@@ -1,0 +1,17 @@
+port=52474
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+host_state capture_level=wgc capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-27T09:02:09.829Z","role":"host","capture_level":"wgc","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=wgc degraded=0 encoder=mf_software
+session_tls=off role=host
+warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+host: 已释放全部注入键（收到 Bye）
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-27T09:02:29.910Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=603 bytes=7235368 keyframes=21 forced_idr=0 capture_recoveries=0 encoder_recoveries=0 encoder_rebuild_failures=0
+{"event":"video.tx","timestamp":"2026-11-27T09:02:29.910Z","role":"host","frames":603,"bytes":7235368,"keyframes":21}
+log_summary event=video.tx role=host frames=603 bytes=7235368 keyframes=21
+{"event":"session.done","timestamp":"2026-11-27T09:02:29.910Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp

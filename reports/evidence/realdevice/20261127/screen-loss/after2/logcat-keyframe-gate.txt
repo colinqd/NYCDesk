@@ -1,0 +1,20 @@
+11-27 17:49:38.159 22424 22424 I NycDeskMain: trust.resolved 身份来源：开发信任值 · 版本=20261126 · pin=1 条（候选被拒：manifest 没有签名：没有候选 manifest）
+11-27 17:49:38.285 22424 22483 I NycDeskMain: device.identity ready fingerprint=805ae47df15f32bc tee=true
+11-27 17:49:38.296 22424 22483 I NycDeskMain: device.identity registered device_id=nycdesk-viewer-805ae47df15f32bc
+11-27 17:49:38.303 22424 22483 W NycDeskMain: 会话身份未配置：endpoint 缺少 session_pins，会话通道走明文（无法校验被控端）
+11-27 17:49:38.340 22424 22424 I NycDeskMain: video surface created
+11-27 17:49:38.342 22424 22424 I NycDeskMain: video decoder created for new surface
+11-27 17:49:38.404 22424 22516 D VideoInfo: com.nycdesk.app create c2.mtk.avc.decoder in MediaCodec
+11-27 17:49:38.427 22424 22516 I NycdeskVideo: codec started (surface=Surface(name=null)/@0xa1bd7d5)
+11-27 17:49:38.430 22424 22516 I NycdeskVideo: first input queued: bytes=13079 keyframe=true frameId=0
+11-27 17:49:38.470 22424 22516 I NycdeskVideo: first output rendered (flags=0)
+11-27 17:49:51.819 22424 22424 I NycDeskMain: video surface destroyed: release if bound
+11-27 17:49:51.819 22424 22516 W NycdeskVideo: decode loop failed: InterruptedException
+11-27 17:49:51.900 22424 22520 D VideoInfo: com.nycdesk.app destroy c2.mtk.avc.decoder in MediaCodec, input num 405 output num 405 render num 405
+11-27 17:49:54.477 22424 22424 I NycDeskMain: video surface created
+11-27 17:49:54.477 22424 22424 I NycDeskMain: video decoder created for new surface
+11-27 17:49:54.513 22424 22925 D VideoInfo: com.nycdesk.app create c2.mtk.avc.decoder in MediaCodec
+11-27 17:49:54.526 22424 22925 I NycdeskVideo: codec started (surface=Surface(name=null)/@0xa1bd7d5)
+11-27 17:49:55.338 22424 22925 I NycdeskVideo: codec aligned on keyframe: dropped=25 frameId=510
+11-27 17:49:55.345 22424 22925 I NycdeskVideo: first input queued: bytes=17667 keyframe=true frameId=510
+11-27 17:49:55.395 22424 22925 I NycdeskVideo: first output rendered (flags=0)

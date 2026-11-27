@@ -1,0 +1,17 @@
+session_tls=off role=client
+warning: client 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环
+video_progress elapsed_s=5.0 interval_frames=152 interval_fps=30.3 frames_total=152 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-27T09:02:14.897Z","role":"client","elapsed_s":5.0140000000000002,"interval_frames":152,"interval_fps":30.315117670522536,"frames_total":152,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=5.014000 interval_frames=152 interval_fps=30.315118 frames_total=152 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=10.0 interval_frames=150 interval_fps=29.9 frames_total=302 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-27T09:02:19.912Z","role":"client","elapsed_s":10.028,"interval_frames":150,"interval_fps":29.916234543278819,"frames_total":302,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=10.028000 interval_frames=150 interval_fps=29.916235 frames_total=302 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+video_progress elapsed_s=15.0 interval_frames=151 interval_fps=30.1 frames_total=453 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.progress","timestamp":"2026-11-27T09:02:24.926Z","role":"client","elapsed_s":15.042999999999999,"interval_frames":151,"interval_fps":30.109670987038882,"frames_total":453,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"send_queue_bytes":0,"send_queue_frames":0,"rx_queue_messages":0}
+log_summary event=video.progress role=client elapsed_s=15.043000 interval_frames=151 interval_fps=30.109671 frames_total=453 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 send_queue_bytes=0 send_queue_frames=0 rx_queue_messages=0
+client: 到达接收时长上限（已收 601 帧）
+video_rx frames=601 bytes=7223854 fps=30.0 keyframes=21 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0
+{"event":"video.rx","timestamp":"2026-11-27T09:02:29.909Z","role":"client","transport":"tcp","elapsed_s":20.026,"frames":601,"bytes":7223854,"fps":30.010985718565863,"keyframes":21,"dropped":0,"decode_errors":0,"assemble_errors":0,"reconnects":0,"receive_errors":0,"send_rejected":0,"timeouts":0}
+log_summary event=video.rx role=client transport=tcp elapsed_s=20.026000 frames=601 bytes=7223854 fps=30.010986 keyframes=21 dropped=0 decode_errors=0 assemble_errors=0 reconnects=0 receive_errors=0 send_rejected=0 timeouts=0
+{"event":"session.done","timestamp":"2026-11-27T09:02:30.219Z","role":"client","transport":"tcp","frames":601,"decode_errors":0}
+log_summary event=session.done role=client transport=tcp frames=601 decode_errors=0

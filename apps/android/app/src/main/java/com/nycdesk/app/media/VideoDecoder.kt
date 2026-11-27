@@ -1,6 +1,7 @@
 package com.nycdesk.app.media
 
 import android.media.MediaCodec
+import android.util.Log
 import android.media.MediaFormat
 import android.view.Surface
 import java.util.concurrent.LinkedBlockingQueue
@@ -37,6 +38,7 @@ class VideoDecoder(
 
     @Volatile
     private var running = false
+    private var queuedInputs = 0
     private var thread: Thread? = null
 
     fun start() {
@@ -63,8 +65,20 @@ class VideoDecoder(
             c.start()
             codec = c
 
+            Log.i(TAG, "codec started (surface=$surface)")
+            // 新解码器只能从 IDR 起解（没有参考帧，delta 帧解出来是空的）。surface 重建之后
+            // 队列里排着的下一帧大概率是 delta，见 KeyframeGate 的说明。
+            val keyframeGate = KeyframeGate()
             while (running || !queue.isEmpty()) {
                 val frame = queue.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                if (!keyframeGate.allows(frame.keyframe)) {
+                    continue
+                }
+                if (queuedInputs == 0 && keyframeGate.dropped() > 0) {
+                    // 对齐那一刻留一行：事后能分辨「重建后等了多久才有画面」和「重建根本没成功」。
+                    Log.i(TAG, "codec aligned on keyframe: dropped=${keyframeGate.dropped()}" +
+                        " frameId=${frame.frameId}")
+                }
 
                 // 提交输入：整帧 Annex-B；PTS 用 timestamp_ms*1000（us）
                 var idx = c.dequeueInputBuffer(INPUT_TIMEOUT_US)
@@ -80,11 +94,19 @@ class VideoDecoder(
                 }
                 buf.put(frame.annexB)
                 c.queueInputBuffer(idx, 0, frame.annexB.size, frame.timestampMs * 1000L, 0)
+                if (queuedInputs == 0) {
+                    // 只打第一条：新解码器要能出画面，必须收到一个带 SPS/PPS 的 IDR，
+                    // 而「收到输入」与「出了输出」是两件事 —— 卡在哪一跳要能从日志分开。
+                    Log.i(TAG, "first input queued: bytes=${frame.annexB.size} keyframe=${frame.keyframe}" +
+                        " frameId=${frame.frameId}")
+                }
+                queuedInputs++
 
                 // 驱动输出：把解码帧渲染到 Surface
                 drainOutput(c)
             }
         } catch (e: Throwable) {
+            Log.w(TAG, "decode loop failed: ${e.message ?: e.javaClass.simpleName}")
             if (running) onError("解码器异常：${e.message ?: e.javaClass.simpleName}")
         } finally {
             releaseCodec()
@@ -104,6 +126,7 @@ class VideoDecoder(
                     c.releaseOutputBuffer(outIndex, true) // true = 渲染到 Surface
                     if (!firstFrameDone) {
                         firstFrameDone = true
+                        Log.i(TAG, "first output rendered (flags=${bufferInfo.flags})")
                         onFirstFrame()
                     }
                     if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
@@ -169,6 +192,8 @@ class VideoDecoder(
     }
 
     companion object {
+        private const val TAG = "NycdeskVideo"
+
         private const val INPUT_TIMEOUT_US = 100_000L    // 100ms
         private const val OUTPUT_TIMEOUT_US = 100_000L
         private const val MAX_DRAIN = 64

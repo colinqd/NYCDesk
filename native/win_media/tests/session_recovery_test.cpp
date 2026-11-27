@@ -1,0 +1,401 @@
+// 会话中途「画面丢失」的恢复验收：真 RunHost + 真 RunVideoClient + 真 MF 编码器 + 真回环。
+//
+// 为什么用脚本化的假采集后端，而不是真桌面：本机 WGC/DXGI 初始化即失败（真机日志是
+// capture_level=gdi），而锁屏/切分辨率/全屏独占这三类真触发器不能在无人值守的机器上
+// 反复按 —— 锁屏要人来解锁，切分辨率会改用户桌面。所以这里把**故障**做成脚本，把
+// **恢复行为**交给被测的真实代码路径（host_runner 的会话主循环 + 真实编码器 + 真实链路）。
+//
+// 假后端不是"随便造个错"，每一处都照抄真后端在接口上的契约（否则测的是假货的行为）：
+//
+//   1. StickyCapture（建模 capture_dxgi.cpp）：AcquireNextFrame 拿到 DXGI_ERROR_ACCESS_LOST
+//      之后复制会话**永久失效**，本类此后每次 Acquire 都返回 IoError，直到上层重新 Init
+//      （文件头原文：「必须重新 Init —— 本类只把 access_lost 标出来，不在内部偷偷重建」）。
+//      真机上这个错误的触发条件是切分辨率/全屏/显示器插拔/安全桌面。
+//
+//   2. StaleSurfaceCapture（建模 capture_gdi.cpp）：DIB 表面只在 Init 里按当时枚举到的
+//      显示器尺寸建一次（RecreateSurface 只被 Init 调用）。分辨率变了之后 BitBlt 仍然
+//      **成功**，只是往旧尺寸的表面上裁一块 —— 没有错误、没有新尺寸，上层看到的永远是
+//      旧几何。用户看到的是「画面定格在旧分辨率的一角」。
+//
+//   3. 坏 stride 窗口：连续几帧的 stride 比 width*4 少 8 字节（BgraToNv12 的「小 stride
+//      每行少读像素」判据会直接拒绝）。修复前 host 在 Encode 失败时置 video_done = true，
+//      整条会话的画面就此永久停掉 —— 而真实世界里这类帧来自「DIB 表面还没按新几何重建」
+//      的那一拍。
+//
+// 三个用例都断言同一件事：**故障窗口过去之后，客户端还能继续收到（新）帧**。
+// 修复前它们全红 —— 这正是用户报的「连上之后会话中途画面丢失，日志里什么都没有」。
+
+#define WIN32_LEAN_AND_MEAN
+
+#include <winsock2.h>
+#include <windows.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "nycdesk/media/decoder.hpp"
+#include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/host_runner.hpp"
+#include "nycdesk/transport/net.hpp"
+
+namespace {
+
+using nycdesk::CaptureLevel;
+using nycdesk::Status;
+using nycdesk::transport::Listener;
+
+int g_failures = 0;
+
+void Check(bool ok, const char* what, int line) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL line %d: %s\n", line, what);
+    ++g_failures;
+  }
+}
+
+#define CHECK(cond) Check((cond), #cond, __LINE__)
+#define CHECK_EQ(actual, expected) CHECK((actual) == (expected))
+
+
+std::uint16_t ReserveFreePort() {
+  Listener* probe = nullptr;
+  if (!nycdesk::IsOk(nycdesk::transport::OpenListener("127.0.0.1", 0, &probe)) || probe == nullptr) {
+    return 0;
+  }
+  const std::uint16_t port = probe->bound_port();
+  probe->Close();
+  delete probe;
+  return port;
+}
+
+std::uint64_t NowMs() {
+  return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now().time_since_epoch())
+                                        .count());
+}
+
+// 采集脚本：三个正交的故障旋钮，全部以「第几帧」为触发点，所以用例是确定的而不是碰运气。
+struct CaptureScript {
+  std::uint16_t width{1280};
+  std::uint16_t height{720};
+  // 第 N 帧起进入「粘性故障」：之后每次 Acquire 都返回 IoError，直到 Init 被再次调用。
+  std::uint32_t break_at_frame{0};
+  std::uint32_t break_ms{1500};  // 触发条件持续多久（模拟分辨率切换/安全桌面尚未结束）
+  // 第 N 帧起显示器几何变成 new_width × new_height；后端自身仍按旧尺寸出帧直到重新 Init。
+  std::uint32_t resize_at_frame{0};
+  std::uint16_t new_width{0};
+  std::uint16_t new_height{0};
+  // 第 [from, from+count) 帧的 stride 比 width*4 少 8 字节：BgraToNv12 直接判 InvalidArgument
+  // （「小 stride 每行少读像素」），于是编码这一跳确定性失败 —— 这是「一帧坏几何把整条
+  // 会话的画面永久停掉」的那条路径。
+  std::uint32_t bad_stride_from{0};
+  std::uint32_t bad_stride_count{0};
+};
+
+class ScriptedCapture final : public nycdesk::media::CaptureBackend {
+ public:
+  explicit ScriptedCapture(CaptureScript script) : script_(script) {
+    buffer_.assign(static_cast<std::size_t>(script.width) * 4u * script.height, 0x40);
+  }
+
+  CaptureLevel level() const override { return CaptureLevel::GdiDesktop; }
+
+  Status Init(const nycdesk::media::CaptureRequest& request) override {
+    ++inits_;
+    display_id_ = request.display_id;
+    // 表面几何在 Init 时按「枚举到的显示器」定一次；分辨率变了之后只有重新 Init 才跟上
+    // （GDI 的 RecreateSurface 只在 Init 里被调用）。
+    const bool resized = script_.resize_at_frame != 0 && frames_ >= script_.resize_at_frame;
+    width_ = resized ? script_.new_width : script_.width;
+    height_ = resized ? script_.new_height : script_.height;
+    buffer_.assign(static_cast<std::size_t>(width_) * 4u * height_, 0x40);
+    if (broken_) {
+      reinit_since_fault_ = true;
+    }
+    return Status::Ok;
+  }
+
+  Status Acquire(nycdesk::media::FrameBuffer* out) override {
+    if (broken_) {
+      // 粘性失效：既要「重新 Init 过」（DXGI 的契约），也要等触发条件过去（分辨率切换/安全
+      // 桌面结束）—— 两者缺一，真机上 Initialize 也起不来。
+      if (reinit_since_fault_ && NowMs() - fault_at_ms_ >= script_.break_ms) {
+        broken_ = false;
+        reinit_since_fault_ = false;
+      } else {
+        return Status::IoError;
+      }
+    }
+    ++frames_;
+    if (script_.break_at_frame != 0 && frames_ >= script_.break_at_frame && !fault_started_) {
+      fault_started_ = true;
+      broken_ = true;
+      fault_at_ms_ = NowMs();
+      return Status::IoError;
+    }
+    std::uint32_t stride = static_cast<std::uint32_t>(width_) * 4u;
+    if (script_.bad_stride_count != 0 && frames_ >= script_.bad_stride_from &&
+        frames_ - script_.bad_stride_from < script_.bad_stride_count) {
+      stride -= 8u;
+    }
+    FillFrame(width_, height_, stride, out);
+    return Status::Ok;
+  }
+
+  void Release(nycdesk::media::FrameBuffer* frame) override {
+    if (frame != nullptr) {
+      frame->size = 0;
+    }
+  }
+
+  std::vector<nycdesk::DisplayInfo> EnumerateDisplays() const override {
+    std::vector<nycdesk::DisplayInfo> displays;
+    nycdesk::DisplayInfo info{};
+    info.id = display_id_;
+    info.primary = true;
+    // 枚举到的几何是「显示器现在有多大」，与后端手里的表面尺寸是两件事 —— GDI 的表面
+    // 只在 Init 里按它重建，这正是陈旧几何的来源。
+    const bool resized = script_.resize_at_frame != 0 && frames_ >= script_.resize_at_frame;
+    info.width = resized ? script_.new_width : script_.width;
+    info.height = resized ? script_.new_height : script_.height;
+    displays.push_back(info);
+    return displays;
+  }
+
+  void Shutdown() override { broken_ = false; }
+
+  std::uint32_t inits() const { return inits_; }
+  std::uint32_t frames() const { return frames_; }
+
+ private:
+  void FillFrame(std::uint16_t width, std::uint16_t height, std::uint32_t stride,
+                 nycdesk::media::FrameBuffer* out) {
+    const std::size_t bytes = static_cast<std::size_t>(stride) * height;
+    if (buffer_.size() < bytes) {
+      buffer_.assign(bytes, 0x40);
+    }
+    // 内容每帧变一点：编码器要真的有东西可编（全同帧在静止桌面检测上没有意义，且
+    // 会让「帧有没有在动」这类断言失去分辨力）。
+    buffer_[0] = static_cast<std::uint8_t>(frames_);
+    out->data = buffer_.data();
+    out->capacity = buffer_.size();
+    out->size = bytes;
+    out->width = width;
+    out->height = height;
+    out->stride = stride;
+    out->format = nycdesk::PixelFmt::BGRA8;
+    out->display_id = display_id_;
+    out->timestamp_us = 0;
+    out->cursor_baked = false;
+  }
+
+  CaptureScript script_;
+  std::vector<std::uint8_t> buffer_;
+  std::uint16_t width_{0};
+  std::uint16_t height_{0};
+  std::uint32_t display_id_{0};
+  std::uint32_t inits_{0};
+  std::uint32_t frames_{0};
+  bool broken_{false};
+  bool fault_started_{false};
+  bool reinit_since_fault_{false};
+  std::uint64_t fault_at_ms_{0};
+};
+
+// 客户端观测点：每收到一帧解出来的画面就记一条（时间 + 尺寸）。
+struct FrameLog {
+  mutable std::mutex mutex;
+  std::vector<std::pair<std::uint64_t, std::pair<std::uint16_t, std::uint16_t>>> frames;
+
+  void Add(const nycdesk::media::DecodedFrame& frame) {
+    std::lock_guard<std::mutex> lock(mutex);
+    frames.emplace_back(NowMs(), std::make_pair(frame.width, frame.height));
+  }
+
+  std::size_t Count() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return frames.size();
+  }
+
+  std::size_t CountAfter(std::uint64_t since_ms) const {
+    std::lock_guard<std::mutex> lock(mutex);
+    std::size_t count = 0;
+    for (const auto& item : frames) {
+      if (item.first >= since_ms) {
+        ++count;
+      }
+    }
+    return count;
+  }
+
+  std::pair<std::uint16_t, std::uint16_t> LastSize() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return frames.empty() ? std::make_pair<std::uint16_t, std::uint16_t>(0, 0) : frames.back().second;
+  }
+};
+
+struct RunningHost {
+  std::thread thread;
+  std::atomic<bool> stop{false};
+  Status status = Status::Internal;
+};
+
+std::unique_ptr<RunningHost> StartHost(nycdesk::media::CaptureBackend* capture, std::uint16_t port,
+                                       std::uint16_t fps) {
+  auto host = std::make_unique<RunningHost>();
+  nycdesk::session::HostConfig config;
+  std::snprintf(config.bind_addr, sizeof(config.bind_addr), "127.0.0.1");
+  config.port = port;
+  config.print_port = false;
+  config.echo_only = true;  // 自动化绝不注入本机键鼠
+  config.video = true;
+  config.video_fps = fps;
+  config.video_bitrate_kbps = 4000;
+  config.capture = capture;
+  config.capture_preferred = CaptureLevel::GdiDesktop;
+  config.capture_ladder.push_back(CaptureLevel::GdiDesktop);
+  config.stop_requested = &host->stop;
+  RunningHost* raw = host.get();
+  raw->thread = std::thread([raw, config]() { raw->status = nycdesk::session::RunHost(config); });
+  return host;
+}
+
+void StopHost(std::unique_ptr<RunningHost>& host) {
+  host->stop.store(true);
+  if (host->thread.joinable()) {
+    host->thread.join();
+  }
+}
+
+Status RunVideoClientFor(std::uint16_t port, std::uint32_t seconds, FrameLog* log) {
+  nycdesk::session::ClientConfig config;
+  std::snprintf(config.endpoint.host, sizeof(config.endpoint.host), "127.0.0.1");
+  config.endpoint.port = port;
+  config.timeout_ms = 8000;
+  config.receive_sec = seconds;
+  config.stats_interval_sec = 0;
+  config.tls.enabled = false;  // 回环明文：本用例验的是恢复行为，不是传输加密
+  config.on_decoded_frame = [log](const nycdesk::media::DecodedFrame& frame) { log->Add(frame); };
+  return nycdesk::session::RunClient(config);
+}
+
+}  // namespace
+
+// 用例 1：粘性捕获失效（DXGI ACCESS_LOST 语义）之后必须自愈。
+//
+// 修复前的行为：Acquire 返回 IoError 时主机只打一行「捕获失败，视频降级」，此后每一拍
+// 都继续拿到 IoError，**永远不重新 Init** → 客户端从此一帧都收不到，日志里再没有任何
+// 后续行。用户看到的就是「画面定格」。
+void RunStickyCaptureCase() {
+  CaptureScript script;
+  script.break_at_frame = 20;
+  ScriptedCapture capture(script);
+  const std::uint16_t port = ReserveFreePort();
+  CHECK(port != 0);
+
+  auto host = StartHost(&capture, port, 30);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  FrameLog log;
+  const std::uint64_t fault_seen_ms = NowMs();
+  const Status client_status = RunVideoClientFor(port, 6, &log);
+  // 故障在第 20 帧（≈0.7s）出现，之后要留出退避 + 恢复的时间，所以拿「后 3 秒」判定。
+  const std::size_t resumed = log.CountAfter(fault_seen_ms + 3000);
+
+  StopHost(host);
+
+  CHECK(nycdesk::IsOk(client_status));
+  CHECK(capture.inits() >= 2);  // 只有重新 Init 才能解开粘性失效
+  CHECK(resumed >= 20);         // 故障窗口之后画面真的回来了（不是定格）
+  std::printf("[sticky] decoded=%zu after_3s=%zu inits=%u frames=%u\n", log.Count(), resumed,
+              capture.inits(), capture.frames());
+}
+
+// 用例 2：分辨率变了之后必须跟上新几何。
+//
+// 修复前的行为：GDI 的 DIB 只在 Init 里按显示器尺寸建一次，分辨率变了它照样 BitBlt
+// 成功（往旧尺寸表面裁一块），所以**没有任何错误**可触发恢复 —— 帧尺寸一直是旧的，
+// 客户端把旧尺寸的画面拉伸显示，内容被裁在角落里。判据只能是「主动比对枚举到的显示器
+// 几何与当前出帧尺寸」。
+void RunResizeCase() {
+  CaptureScript script;
+  script.width = 1280;
+  script.height = 720;
+  script.resize_at_frame = 20;
+  script.new_width = 960;
+  script.new_height = 540;
+  ScriptedCapture capture(script);
+  const std::uint16_t port = ReserveFreePort();
+  CHECK(port != 0);
+
+  auto host = StartHost(&capture, port, 30);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  FrameLog log;
+  const Status client_status = RunVideoClientFor(port, 6, &log);
+  const auto last_size = log.LastSize();
+
+  StopHost(host);
+
+  CHECK(nycdesk::IsOk(client_status));
+  CHECK(capture.inits() >= 2);
+  CHECK_EQ(last_size.first, static_cast<std::uint16_t>(960));
+  CHECK_EQ(last_size.second, static_cast<std::uint16_t>(540));
+  std::printf("[resize] decoded=%zu last=%ux%u inits=%u\n", log.Count(), last_size.first,
+              last_size.second, capture.inits());
+}
+
+// 用例 3：编码失败之后必须重试/重建，而不是把视频永久停掉。
+//
+// 修复前的行为：`Encode` 返回错误 → `video_done = true` → 主循环再也不会取帧/编码，
+// 客户端停在最后一帧。四帧坏 stride（每帧都会让 BgraToNv12 判定非法）就足以让整条会话
+// 的画面永久损失 —— 而真实世界里这类帧来自「DIB 表面还没按新几何重建」的那一拍。
+void RunEncoderFaultCase() {
+  CaptureScript script;
+  script.bad_stride_from = 20;
+  script.bad_stride_count = 4;
+  ScriptedCapture capture(script);
+  const std::uint16_t port = ReserveFreePort();
+  CHECK(port != 0);
+
+  auto host = StartHost(&capture, port, 30);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  FrameLog log;
+  const std::uint64_t start_ms = NowMs();
+  const Status client_status = RunVideoClientFor(port, 6, &log);
+  const std::size_t resumed = log.CountAfter(start_ms + 3000);
+
+  StopHost(host);
+
+  CHECK(nycdesk::IsOk(client_status));
+  CHECK(resumed >= 20);
+  std::printf("[encoder] decoded=%zu after_3s=%zu frames=%u\n", log.Count(), resumed,
+              capture.frames());
+}
+
+int main() {
+  WSADATA wsa{};
+  if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+    std::fprintf(stderr, "WSAStartup failed\n");
+    return 1;
+  }
+  RunStickyCaptureCase();
+  RunResizeCase();
+  RunEncoderFaultCase();
+  ::WSACleanup();
+  if (g_failures == 0) {
+    std::printf("session_recovery: PASS\n");
+    return 0;
+  }
+  std::fprintf(stderr, "session_recovery: %d assertions failed\n", g_failures);
+  return 1;
+}

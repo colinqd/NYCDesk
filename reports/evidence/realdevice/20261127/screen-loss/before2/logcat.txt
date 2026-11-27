@@ -1,0 +1,7 @@
+11-27 17:34:20.717 18116 18116 I NycDeskMain: trust.resolved 身份来源：开发信任值 · 版本=20261126 · pin=1 条（候选被拒：manifest 没有签名：没有候选 manifest）
+11-27 17:34:20.821 18116 18149 I NycDeskMain: device.identity ready fingerprint=3533cab5821d3327 tee=true
+11-27 17:34:20.828 18116 18149 I NycDeskMain: device.identity registered device_id=nycdesk-viewer-3533cab5821d3327
+11-27 17:34:20.835 18116 18149 W NycDeskMain: 会话身份未配置：endpoint 缺少 session_pins，会话通道走明文（无法校验被控端）
+11-27 17:34:20.916 18116 18175 D VideoInfo: com.nycdesk.app create c2.mtk.avc.decoder in MediaCodec
+11-27 17:34:37.728 18116 18176 D VideoInfo: com.nycdesk.app destroy c2.mtk.avc.decoder in MediaCodec, input num 504 output num 504 render num 504
+11-27 17:34:42.353 18116 18294 D VideoInfo: com.nycdesk.app create c2.mtk.avc.decoder in MediaCodec

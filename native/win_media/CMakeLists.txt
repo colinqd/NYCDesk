@@ -86,6 +86,7 @@ add_library(nycdesk_common STATIC
   # 传输契约的唯一实现：OpenListener/Dial/Socket/Listener 的契约逻辑（与 Linux 共用一份），
   # 平台侧只填 net_platform.hpp 的那张表（socket_win.cpp）。
   ${NYCDESK_COMMON_DIR}/src/transport/net_socket.cpp
+  ${NYCDESK_COMMON_DIR}/src/fault_backoff.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/relay_grant.cpp
   ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp
@@ -293,6 +294,16 @@ target_include_directories(session_tls_test PRIVATE ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(session_tls_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(session_tls_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME session_tls COMMAND session_tls_test)
+
+# 会话中途捕获/编码故障的恢复验收（假采集后端 + 真 Runner + 真 MF 编码器 + 真回环）。
+# 归在这里而不是 MinGW 侧：RunHost 要真的开监听、真的编码，两者都只在平台工程里存在。
+# 为什么必须进 ctest：「捕获掉了之后会话会不会自愈」是用户报的「画面丢失」的判据本身，
+# 只写在文档里就再没人验它。
+add_executable(session_recovery_test tests/session_recovery_test.cpp)
+target_include_directories(session_recovery_test PRIVATE ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(session_recovery_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(session_recovery_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+add_test(NAME session_recovery COMMAND session_recovery_test)
 
 # ---------------------------------------------------------------------------
 # W2.1 渲染器回环测试（共享纹理句柄 / BGRA 往返 / NV12 60 帧 SSIM / Resize / 坏帧）
