@@ -1,0 +1,69 @@
+﻿{
+    "checks":  [
+                   {
+                       "check":  "geometry_pad",
+                       "ok":  true,
+                       "detail":  "采集板 = {\"Left\":88,\"Top\":1937,\"Right\":992,\"Bottom\":2316}"
+                   },
+                   {
+                       "check":  "geometry_latch",
+                       "ok":  true,
+                       "detail":  "按住左键 = {\"Left\":88,\"Top\":1794,\"Right\":992,\"Bottom\":1926}"
+                   },
+                   {
+                       "check":  "geometry_edit",
+                       "ok":  true,
+                       "detail":  "键盘输入框 = {\"Left\":88,\"Top\":1766,\"Right\":992,\"Bottom\":1875}"
+                   },
+                   {
+                       "check":  "geometry_remote",
+                       "ok":  true,
+                       "detail":  "远端帧 = {\"Width\":1920,\"Height\":1080}"
+                   },
+                   {
+                       "check":  "target_foreground",
+                       "ok":  true,
+                       "detail":  "目标窗口 hwnd=2166080 rect=0,0,1920,1080"
+                   },
+                   {
+                       "check":  "click_changed_target",
+                       "ok":  true,
+                       "detail":  "clicks 0 -\u003e 1，caption=ON"
+                   },
+                   {
+                       "check":  "click_landed_on_button",
+                       "ok":  true,
+                       "detail":  "按钮标题 OFF -\u003e ON（只有真的点在按钮上才会触发 BN_CLICKED）"
+                   },
+                   {
+                       "check":  "wheel_changed_target",
+                       "ok":  true,
+                       "detail":  "wheel_notches 0 -\u003e 3，事件 delta=120"
+                   },
+                   {
+                       "check":  "latency_click_host_side",
+                       "ok":  true,
+                       "detail":  "host 解码 → 目标窗口收到点击 = 3.67 ms（同一台机器的 system_clock：at_us 与 t_us 同轴，无需跨机校时）"
+                   },
+                   {
+                       "check":  "drag_moved_window",
+                       "ok":  true,
+                       "detail":  "窗口矩形 0,0,1920,1080 -\u003e 102,69,2022,1149（位移 102,69，期望≈120,80）"
+                   },
+                   {
+                       "check":  "target_refocused",
+                       "ok":  true,
+                       "detail":  "拖动后重新置前"
+                   },
+                   {
+                       "check":  "keyboard_typed_text",
+                       "ok":  true,
+                       "detail":  "目标 EDIT 文本 = \u0027nycdesk42\u0027（期望 nycdesk42）"
+                   },
+                   {
+                       "check":  "video_fps",
+                       "ok":  true,
+                       "detail":  "目标 30 fps，实测 31.1 fps（196 帧 / 6.3 s）"
+                   }
+               ]
+}

@@ -21,14 +21,19 @@ Future<void> main() async {
   String? autoHost;
   String? autoPort;
   String? autoCode;
-  // 格式 host:port[:code]；code 省略时用占位 000000（UI 校验要求 6 位，
-  // host 未启用 --require-code 时该值不参与会话安全）。
+  // 格式 host:port[:code]。code 省略时保持 null —— 表示「不启用 SRP」。
+  //
+  // 原实现省略时填占位值 '000000'，而 client_runner.cpp:601 判的是
+  // `!config.srp_code.empty()`：只要非空就发起 SRP，host 没开 --require-code 时
+  // 不应答，客户端干等 kSrpTimeoutMs=10s 后报 SRP_TIMEOUT。实测：不带 code 必超时、
+  // 带 :310002 且 host 同码时通过。空串在下游已是「未启用 SRP」语义
+  // （ffi_pairing_gateway.dart:182 `code.isEmpty ? '未启用'`），故 null → '' 正确。
   final String? auto = Platform.environment['NYCDESK_AUTOCONNECT'];
   if (auto != null && auto.contains(':')) {
     final List<String> parts = auto.split(':');
     autoHost = parts[0];
     autoPort = parts.length > 1 ? parts[1] : null;
-    autoCode = parts.length > 2 ? parts[2] : '000000';
+    autoCode = parts.length > 2 ? parts[2] : null;
   }
   final EndpointPaths paths = EndpointPaths.forCurrentPlatform();
 

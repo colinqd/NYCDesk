@@ -1,0 +1,29 @@
+port=58855
+session_tls=on spki_pin=61cdee85d713f1738c842279bbbed3b17b9d3097f846a062b941450db052b97d
+session_tls=1.3 role=host peer_pin=
+input_rx {"kind":"MouseMove","seq":0,"x_norm":2230,"y_norm":3457,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739423003928
+input_rx {"kind":"MouseButton","seq":1,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739423005303
+input_rx {"kind":"MouseButton","seq":2,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739423010429
+input_rx {"kind":"Key","seq":3,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":49,"modifiers":0,"display_id":0} at_us=1795739423011607
+input_rx {"kind":"Key","seq":4,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":49,"modifiers":0,"display_id":0} at_us=1795739423012012
+input_rx {"kind":"Key","seq":5,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":21,"modifiers":0,"display_id":0} at_us=1795739423012355
+input_rx {"kind":"Key","seq":6,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":21,"modifiers":0,"display_id":0} at_us=1795739423012683
+input_rx {"kind":"Key","seq":7,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":46,"modifiers":0,"display_id":0} at_us=1795739423012967
+input_rx {"kind":"Key","seq":8,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":46,"modifiers":0,"display_id":0} at_us=1795739423013180
+input_rx {"kind":"Key","seq":9,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":32,"modifiers":0,"display_id":0} at_us=1795739423013613
+input_rx {"kind":"Key","seq":10,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":32,"modifiers":0,"display_id":0} at_us=1795739423013864
+input_rx {"kind":"Key","seq":11,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":18,"modifiers":0,"display_id":0} at_us=1795739423014089
+input_rx {"kind":"Key","seq":12,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":18,"modifiers":0,"display_id":0} at_us=1795739423014372
+input_rx {"kind":"Key","seq":13,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":31,"modifiers":0,"display_id":0} at_us=1795739423014596
+input_rx {"kind":"Key","seq":14,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":31,"modifiers":0,"display_id":0} at_us=1795739423014855
+input_rx {"kind":"Key","seq":15,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":37,"modifiers":0,"display_id":0} at_us=1795739423015121
+input_rx {"kind":"Key","seq":16,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":37,"modifiers":0,"display_id":0} at_us=1795739423015387
+input_rx {"kind":"Key","seq":17,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":5,"modifiers":0,"display_id":0} at_us=1795739423015633
+input_rx {"kind":"Key","seq":18,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":5,"modifiers":0,"display_id":0} at_us=1795739423015830
+input_rx {"kind":"Key","seq":19,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":3,"modifiers":0,"display_id":0} at_us=1795739423016128
+input_rx {"kind":"Key","seq":20,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":3,"modifiers":0,"display_id":0} at_us=1795739423016508
+input_stats applied=22 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-27T00:30:24.023Z","role":"host","applied":22,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=22 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"session.done","timestamp":"2026-11-27T00:30:24.023Z","role":"host","transport":"tls"}
+log_summary event=session.done role=host transport=tls

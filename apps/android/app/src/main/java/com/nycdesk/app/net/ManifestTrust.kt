@@ -167,7 +167,10 @@ object ManifestTrust {
      *  3. 其余情况失败，错误里带上三处原因。
      */
     fun resolve(nowMs: Long, options: Options): Resolved {
-        if (options.keys.size == 0) {
+        // 空 keyring 直接拒：没有验签公钥的构建不该接受任何签名 manifest。
+        // 但**开发信任**（devTrust，仅 debug 源集存在）不验签，不能被这道闸挡死——
+        // 否则「生产密钥尚未随版本填入」的构建等于把 devtrust 也一起废掉（真机就是这么连不上的）。
+        if (options.keys.size == 0 && !options.devTrust) {
             throw TrustException(Failure.NO_KEYRING, "本构建没有内置 manifest 验签公钥（生产构建需随版本填入）")
         }
         val candidate = readCandidate(options.manifestPath)
@@ -233,6 +236,10 @@ object ManifestTrust {
 
     /** 对一段 manifest 字节验签（契约 §6 的顺序）。 */
     fun verify(document: ByteArray, keys: KeySet, nowMs: Long): Verified {
+        // 走 devtrust 的构建可能没有验签公钥；一旦真要验签就必须有，否则是配置错误而不是"放行"。
+        if (keys.size == 0) {
+            throw TrustException(Failure.NO_KEYRING, "本构建没有内置 manifest 验签公钥（生产构建需随版本填入）")
+        }
         val text = try {
             String(document, Charsets.UTF_8)
         } catch (e: Exception) {

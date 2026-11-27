@@ -26,7 +26,10 @@
 #       任一断言失败 → exit 1（不会被静默吞掉）；目标窗口拿不到前台 → exit 3 直接中止。
 param(
     [switch]$AllowRealInjection,
-    [string]$WorkDir = "$env:USERPROFILE\.capy\work\nycd19-w-w",
+    # 默认落在仓库内：目标窗口的状态文件由**子进程自己写**，沙箱不允许子进程写工作区之外。
+    [string]$WorkDir = "",
+    # host/client 所在目录；本机需指向工作区外（CNG 限制），见下方 $BinDir 注释。
+    [string]$BinDir = "",
     [int]$CaseTimeoutMs = 6000
 )
 
@@ -48,13 +51,18 @@ if (-not $AllowRealInjection) {
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "../../..")).Path
-$HostExe = Join-Path $RepoRoot "build/win_media/nycdesk_host.exe"
-$ClientExe = Join-Path $RepoRoot "build/win_media/nycdesk_client.exe"
+# 本机对**工作区路径**下的进程拒绝创建 CNG 密钥容器（`NCryptFinalizeKey 0x80090010`），
+# 而会话 TLS 必须用 Schannel 持久容器。把同一份二进制复制到工作区外再跑即可
+# （见 reports/evidence/w1-6b/20261124/README.md §4）。-BinDir 就是给这条绕法用的。
+$BinDir = if ([string]::IsNullOrWhiteSpace($BinDir)) { Join-Path $RepoRoot "build/win_media" } else { $BinDir }
+$HostExe = Join-Path $BinDir "nycdesk_host.exe"
+$ClientExe = Join-Path $BinDir "nycdesk_client.exe"
 $TargetExe = Join-Path $RepoRoot "build/win_media/.e2e/win32_target.exe"
 
 foreach ($p in @($HostExe, $ClientExe)) {
     if (-not (Test-Path $p)) { Write-Error "缺少构建产物：$p（先按 tools/test/android-control-e2e.md §1 构建 host/client）"; exit 2 }
 }
+if ([string]::IsNullOrWhiteSpace($WorkDir)) { $WorkDir = Join-Path $RepoRoot "build/e2e/w-w" }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 if (-not (Test-Path $TargetExe)) {
     $targetDir = Split-Path -Parent $TargetExe

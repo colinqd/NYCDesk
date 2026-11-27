@@ -1,0 +1,42 @@
+﻿{
+    "remote":  {
+                   "Width":  1920,
+                   "Height":  1080
+               },
+    "pad":  {
+                "Left":  88,
+                "Top":  1937,
+                "Right":  992,
+                "Bottom":  2316
+            },
+    "latch":  {
+                  "Left":  88,
+                  "Top":  1794,
+                  "Right":  992,
+                  "Bottom":  1926
+              },
+    "edit":  {
+                 "Left":  88,
+                 "Top":  1766,
+                 "Right":  992,
+                 "Bottom":  1875
+             },
+    "content":  {
+                    "X":  203.11111111111114,
+                    "Y":  1937,
+                    "Width":  673.77777777777771,
+                    "Height":  379
+                },
+    "scrollSwipes":  [
+                         [
+                             "shell",
+                             "input",
+                             "swipe",
+                             "540",
+                             "1000",
+                             "540",
+                             "400",
+                             "300"
+                         ]
+                     ]
+}

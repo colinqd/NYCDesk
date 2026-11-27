@@ -131,6 +131,23 @@ class MainActivity : Activity() {
 
     private lateinit var leftLatchButton: Button
 
+    /// 输入采集板当前是否「鼠标模式」（触摸板语义）。
+    ///
+    /// true  ：单指拖动位移 → 远端光标相对位移（`session.input.dx/dy`）；轻点在光标处点击。精确操作。
+    /// false ：单指位置直接映射成远端坐标；轻点在指尖处点击。点大按钮/拖滚动条。
+    ///
+    /// 默认 true：远程桌面用户九成时间是在找精确落点（点菜单、点小图标），
+    /// 默认直接点击反而更容易误点到隔壁控件。
+    private var isMouseMode = true
+
+    /// 触摸板增益：手指每走 1 本 View 像素，远端光标走多少远端物理像素。
+    ///
+    /// 由采集板尺寸与远端画面尺寸实时反算（见 [updatePointerGain]），
+    /// 保证「手指从板左扫到右」大约等于「光标走完半个屏」，不随设备分辨率变化。
+    private var pointerGain = 1.5f
+
+    private var modeToggle: Button? = null
+
     /// 粘滞锁存的修饰键（Ctrl/Alt）。软键盘输入与特殊键共用这一份状态，不各算各的，
     /// 否则一边锁着 Ctrl、另一边按掩码 0 发键，远端会把 Ctrl 掐掉。
     private val modifierState = ModifierState()
@@ -246,6 +263,9 @@ class MainActivity : Activity() {
      * 而"连不上"比"悄悄用开发身份连上"正确得多——后者会让运维以为生产链路已经通。
      */
     private fun loadTrust(): ManifestTrust.Resolved? {
+        // 真机上没有 -D：显式 intent（--ez devtrust true）是唯一能打开开发信任的入口。
+        // release 源集里这是空实现，生产不受影响。
+        DevTrust.requestFromIntent(intent)
         val devTrust = DevTrust.enabled()
         return try {
             val resolved = TrustResolver.resolve(
@@ -571,6 +591,29 @@ class MainActivity : Activity() {
         }
         addView(padLabel)
 
+        // 操作模式切换：触摸板 vs 直接点击。
+        //
+        // 为什么必须是两种而不是一种：这两种模式对「手指移动」的解释互斥，混成一个必然
+        // 两头都不像 —— 触摸板要「手指走了多少光标就走多少」（相对、位置由远端维护），
+        // 直接点击要「点哪就哪」（绝对、位置由本端算）。原先实现取了两者的坏处：
+        // 手势按触摸板算位移，却把位移当绝对坐标上报，于是落点永远差一段累积误差。
+        isMouseMode = true
+        val modeRow = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        modeToggle = Button(this@MainActivity).apply {
+            textSize = 13f
+            isAllCaps = false
+            // contentDescription 是稳定可读标识，E2E 断言模式状态时不依赖按钮文案。
+            contentDescription = "mode:touchpad"
+            setOnClickListener { setMouseMode(!isMouseMode) }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        modeRow.addView(modeToggle)
+        addView(modeRow)
+
         // 左键锁存开关：「按住左键拖动」是移动窗口/拖选文本的唯一途径，手势层表达不了。
         // 放在采集板正上方，按下它 → 在采集板上拖动 → 再按一次松开，与真实鼠标一致。
         val latchRow = LinearLayout(this@MainActivity).apply {
@@ -847,6 +890,62 @@ class MainActivity : Activity() {
         leftLatchButton.text = if (leftButtonLatched) LATCH_HELD_LABEL else LATCH_IDLE_LABEL
     }
 
+    /**
+     * 切换「鼠标模式 / 直接点击模式」。
+     *
+     * 这个开关改动的是**输入语义**，不只是 UI：鼠标模式下采集板交出相对位移（dx/dy），
+     * 远端光标位置由远端维护；直接点击模式下交出指尖位置的绝对映射。
+     * 因此切换时要清掉一切"上一模式的残留状态"（左键锁存、长按定时器、本地落点），
+     * 否则会出现「鼠标模式里按下左键 → 切到直接点击 → 远端左键永远粘住」。
+     */
+    private fun setMouseMode(enabled: Boolean) {
+        if (isMouseMode == enabled) return
+        isMouseMode = enabled
+        // 模式切换时远端按键状态必须归位：两个模式对"按下"的落点口径不同。
+        resetLeftLatch()
+        inputPad?.let { pad ->
+            pad.mode = if (enabled) InputPadView.Mode.Touchpad else InputPadView.Mode.Direct
+            pad.cancelGesture()
+            pad.invalidate()
+        }
+        updatePointerGain()
+        refreshModeLabel()
+    }
+
+    private fun refreshModeLabel() {
+        val button = modeToggle ?: return
+        button.text = if (isMouseMode) MODE_TOUCHPAD_LABEL else MODE_DIRECT_LABEL
+        button.contentDescription = if (isMouseMode) "mode:touchpad" else "mode:direct"
+        // 非默认的那一档给个描边提示，让人一眼看出"当前不是常规档"，点一下才知道能切。
+        button.alpha = if (isMouseMode) 1.0f else 0.75f
+    }
+
+    /**
+     * 按采集板尺寸与远端画面尺寸反算触摸板增益。
+     *
+     * 口径：手指从采集板左边缘扫到右边缘，远端光标走完远端画面宽度的一半。
+     * 为什么是**一半**而不是整幅：1:1（全幅）时想点屏幕右边缘就得把手指拖到板子最右边、
+     * 还得精确停住，手一抖就滑出去；半幅留出两倍余量，靠视线定位而不是靠手指顶到边。
+     *
+     * 无远端尺寸时退回 [DEFAULT_POINTER_GAIN]：拍脑袋的 1.5 在 1080p 手机上差不多是一半，
+     * 至少不会突然变得要么太飘要么推不动。
+     */
+    private fun updatePointerGain() {
+        val pad = inputPad ?: return
+        val remote = remoteVideoSize
+        val padWidth = pad.width
+        if (remote == null || padWidth <= 0) {
+            pad.pointerGain = DEFAULT_POINTER_GAIN
+            return
+        }
+        // 远端画面在采集板上按 contain 摆放；手指位移 1px 对应远端 1/scale 个物理像素，
+        // 再乘 0.5 的「半幅」意图，就是下面这个表达式。
+        val fit = viewport.fit(padWidth.toDouble(), pad.height.toDouble())
+        val scale = if (fit.isEmpty) 1.0 else fit.contentWidth / padWidth
+        pad.pointerGain = ((1.0 / scale) * TOUCHPAD_HALF_SCREEN).toFloat()
+            .coerceIn(MIN_POINTER_GAIN, MAX_POINTER_GAIN)
+    }
+
     // ---------- 交互 ----------
 
     private fun wireEvents() {
@@ -875,6 +974,7 @@ class MainActivity : Activity() {
             // 归一化也相对它算（黑边内夹到边缘），两端看到的与点到的才是同一块区域。
             pad.viewport = viewport
             inputPad = pad
+            pad.mode = if (isMouseMode) InputPadView.Mode.Touchpad else InputPadView.Mode.Direct
             pad.onZoom = { focusX, focusY, factor ->
                 val changed = viewport.applyPinch(
                     pad.width.toDouble(), pad.height.toDouble(),
@@ -882,6 +982,48 @@ class MainActivity : Activity() {
                 )
                 if (changed) refreshGeometry()
             }
+            // 单指**相对位移**：dx/dy 是手指在本 View 内走过的像素增量（不是落点坐标）。
+            //
+            // 这里曾经把 (x, y) 当落点坐标发给远端做绝对定位，于是「手指移 10px → 远端光标
+            // 跳到画面 10% 处」，且基准随落点变化、抬手就丢，表现为不跟手、点不准、不记忆位置。
+            // 位移与位置是两件事，接手方必须先问清楚自己拿到的是哪一个：
+            //   ① 放大态 —— 拖画面（纯本端，一个字不发）；
+            //   ② 触摸板态 —— 乘增益换成远端物理像素，发 dx/dy 相对位移；
+            //   ③ 直接点击态 —— 这里不做，由 [InputPadView.onPoint] 给落点。
+            pad.onMove = { dx, dy ->
+                when {
+                    // ① 优先于模式判断：用户放大是为了看细节，此时拖动的意图一定是挪视口。
+                    viewport.isZoomed -> {
+                        val moved = viewport.applyPan(
+                            pad.width.toDouble(), pad.height.toDouble(),
+                            dx.toDouble(), dy.toDouble(),
+                        )
+                        if (moved) refreshGeometry()
+                    }
+                    // ② 触摸板：手指走 dx 个本 View 像素 → 远端光标走 dx*gain 个物理像素。
+                    //    增益在 updatePointerGain() 里按两端宽度比反算，保证手感与分辨率无关。
+                    isMouseMode -> {
+                        val gdx = (dx * pointerGain).roundToInt()
+                        val gdy = (dy * pointerGain).roundToInt()
+                        // 取整到 0 的抖动直接丢：亚像素移动在远端不可见，只会白占带宽与 seq。
+                        if (gdx != 0 || gdy != 0) {
+                            val s = session
+                            if (s != null) {
+                                inputExecutor.execute {
+                                    try {
+                                        s.sendRelative(gdx, gdy)
+                                    } catch (e: Exception) {
+                                        runOnUiThread { coordReadout.text = "相对移动发送失败：${e.message}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // ③ 直接点击：落点由 onPoint 报，这里无事可做。
+                    else -> Unit
+                }
+            }
+            // 单指**落点**：x/y 已相对画面内容矩形归一化到 0..10000（直接点击模式用）。
             pad.onPoint = { x, y ->
                 lastPoint = NormalizedPoint(x, y)
                 val s = session
@@ -954,6 +1096,34 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            // 触摸板模式的按键：发送帧的坐标是「当前光标位置的复述」，host 侧不以它定位
+            // （见 SessionClient.sendButtonPreservingCursor 与 input_pipeline.cpp）。
+            // 为什么必须和 pad.onButton 分开：pad.onButton 的坐标来自指尖，直接点击模式下
+            // 那正是落点；触摸板模式下指尖与远端光标毫无关系，塞进去就成了「点一下先把
+            // 光标拽走再按」—— 用户报的「点击时会偏移，无法真正使用」就是这条。
+            // 两者语义相反，只能靠 [InputPadView.Mode] 二选一，绝不能共用一个回调。
+            pad.onButtonAtCursor = { button, down ->
+                val s = session
+                val action = if (down) "按下" else "抬起"
+                if (s == null) {
+                    coordReadout.text = "${button}键$action（触摸板，模拟预览，未发包）"
+                } else {
+                    inputExecutor.execute {
+                        try {
+                            s.sendButtonPreservingCursor(button, down)
+                            val sent = s.sentCount
+                            val echo = s.echoCount
+                            runOnUiThread {
+                                coordReadout.text = "${button}键$action（触摸板·不动光标）·  已发送 $sent / 回显 $echo"
+                            }
+                        } catch (e: Exception) {
+                            runOnUiThread {
+                                coordReadout.text = "${button}键$action 发送失败：${e.message}"
+                            }
+                        }
+                    }
+                }
+            }
             // 双指滑动 → 滚轮（delta 已由手势层换算成 120 的倍数，正 = 向上滚）。
             pad.onWheel = { delta, x, y ->
                 val s = session
@@ -1005,6 +1175,24 @@ class MainActivity : Activity() {
         const val KEY_USER_ENDPOINT = "endpoint_user"
         const val LATCH_IDLE_LABEL = "按住左键（拖动窗口/拖选前按一下）"
         const val LATCH_HELD_LABEL = "左键按住中 · 点此松开"
+
+        /// 触摸板模式按钮文案：明示"手指位移 = 光标位移"，而不是点哪到哪。
+        const val MODE_TOUCHPAD_LABEL = "鼠标模式：拖动输入板移动光标（点此切直接点击）"
+
+        /// 直接点击模式按钮文案。
+        const val MODE_DIRECT_LABEL = "直接点击模式：点画面哪就点远端哪（点此切鼠标）"
+
+        /// 触摸板增益兜底值：无远端尺寸时用它，2.0 = 手指走 1px 光标走 2px。
+        const val DEFAULT_POINTER_GAIN = 2.0f
+
+        /// 触摸板意图：手指扫过整块采集板 ≈ 光标扫过远端画面的这一比例。
+        const val TOUCHPAD_HALF_SCREEN = 0.5
+
+        /// 增益下限：再低就"推不动"，手要拖出板子才到屏幕边。
+        const val MIN_POINTER_GAIN = 0.25f
+
+        /// 增益上限：再高就"太飘"，1px 手抖光标跳十几个像素，点不中。
+        const val MAX_POINTER_GAIN = 8.0f
 
         val SPECIAL_KEYS = listOf(
             SpecialKey("Ctrl", ScanCodes.LEFT_CTRL, toggle = true),
@@ -1491,9 +1679,11 @@ class MainActivity : Activity() {
         inputPad?.invalidate()
         val size = remoteVideoSize?.let { "${it.width}×${it.height}" } ?: "未知（按 16:9 摆放）"
         geometryLabel.text = String.format(
-            Locale.US, "画面 %s · 缩放 %.1fx", size, viewport.scale
+            Locale.US, "画面 %s · 缩放 %.1fx%s", size, viewport.scale,
+            if (viewport.isPanned) " · 已偏移" else "",
         )
-        resetZoomButton.visibility = if (viewport.isZoomed) View.VISIBLE else View.GONE
+        resetZoomButton.visibility = if (viewport.isZoomed || viewport.isPanned) View.VISIBLE else View.GONE
+        updatePointerGain()
     }
 
     /** 当前会话的 SRP 状态（null 表示未握手/无需握手）。 */

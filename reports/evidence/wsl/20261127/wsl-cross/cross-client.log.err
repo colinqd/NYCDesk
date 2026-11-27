@@ -1,0 +1,2 @@
+client: 设备身份不可用（NCryptFinalizeKey 失败（0x80090010）），本次 connect 不带 pub_key
+warning: client 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环

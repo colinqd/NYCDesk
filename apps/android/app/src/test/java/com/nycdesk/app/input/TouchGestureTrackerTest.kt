@@ -29,7 +29,9 @@ class TouchGestureTrackerTest {
             wheelUnit = 120,
             pinchSlopPx = 100f,
         )
-        tracker.onMove = { x, y -> events += "move($x,$y)" }
+        // onMove 交的是**位移增量**（dx, dy），不是触点坐标。变量名用 d 提醒这一点，
+        // 曾经这里写成 { x, y -> } 并在断言里填 60/120 这种绝对坐标，掩盖了真实缺陷。
+        tracker.onMove = { dx, dy -> events += "move($dx,$dy)" }
         tracker.onButton = { button, x, y, down ->
             events += "$button:${if (down) "down" else "up"}@($x,$y)"
         }
@@ -154,7 +156,8 @@ class TouchGestureTrackerTest {
         tracker.move(120f, 10f)
         tracker.up(120f, 10f, 90L)
 
-        assertEquals(listOf("move(60.0,0.0)", "move(120.0,10.0)"), events)
+        // 位移，不是坐标：越过阈值那一步补发「落点→当前点」=60，第二步是 120-60=60。
+        assertEquals(listOf("move(60.0,0.0)", "move(60.0,10.0)"), events)
         assertFalse("拖动不应带按键（拖拽选择留待后续）", events.any { it.contains("Left") || it.contains("Right") })
     }
 

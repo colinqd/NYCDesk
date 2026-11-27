@@ -44,6 +44,24 @@ class PairingController extends ChangeNotifier {
   String? _codeError;
   int _generation = 0;
 
+  /// 允许配对码为空 = 本次连接不启用 SRP。
+  ///
+  /// 为什么需要这个开关：SRP 只在 host 用 `--require-code` 启用时才该发起，而
+  /// `client_runner.cpp:601` 判的是「srp_code 非空」，空串才是正解。但手动输入路径
+  /// 必须强制 6 位数字（防误触发起必然失败的空码连接），两者语义冲突。
+  /// 折中：校验规则默认不变；仅 `NYCDESK_AUTOCONNECT` 未给 code 时由
+  /// [allowEmptyCode] 打开豁免，用户手动清空配对码仍然报错。
+  bool _allowEmptyCode = false;
+  bool get allowEmptyCode => _allowEmptyCode;
+  set allowEmptyCode(bool value) {
+    if (_allowEmptyCode == value) {
+      return;
+    }
+    _allowEmptyCode = value;
+    _codeError = null;
+    notifyListeners();
+  }
+
   /// 当前会话的实时状态（远端帧尺寸 / 引擎纹理 id / 帧级失败）。
   /// null 表示还没连上，或落在不提供实时状态的网关（预览/测试）。
   SessionLiveState? _live;
@@ -156,6 +174,18 @@ class PairingController extends ChangeNotifier {
     return null;
   }
 
+  /// 校验配对码，允许空值（空 = 不启用 SRP）。
+  ///
+  /// 空值合法这条**只对自动连接开放**：手动输入时让人轻易留空，会得到一次必然
+  /// 失败的连接（对端要求配对码）或一次静默的免认证连接（对端不要求），两种都
+  /// 不是用户想要的。详见 [allowEmptyCode]。
+  String? _validateCodeForRun() {
+    if (_allowEmptyCode && _code.trim().isEmpty) {
+      return null;
+    }
+    return validateCode(_code);
+  }
+
   Future<void> submit() => _run(gateway);
 
   /// 界面预览：用模拟网关走同一套校验与流程，不建立真实连接。
@@ -216,7 +246,7 @@ class PairingController extends ChangeNotifier {
     _errorWire = null;
     _hostError = validateHost(_host);
     _portError = validatePort(_port);
-    _codeError = validateCode(_code);
+    _codeError = _validateCodeForRun();
     if (_hostError != null || _portError != null || _codeError != null) {
       _phase = PairingPhase.idle;
       notifyListeners();

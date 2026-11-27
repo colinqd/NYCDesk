@@ -28,13 +28,28 @@ object DevTrust {
     private const val REQUEST_PROPERTY = "nycdesk.devtrust"
 
     /**
+     * intent 里的显式请求（`adb shell am start ... --ez devtrust true`）。
+     *
+     * 为什么需要这条：Android 应用进程没有 `-D` 入口，`System.getProperty` 在真机上永远是
+     * null —— 也就是说只靠属性开关，devtrust 在真机上**根本打不开**，联调只能跑单测。
+     * 这条仍然要求 debug 源集 + 显式 intent，不改变「默认关、生产不存在」的口径。
+     */
+    @Volatile
+    private var requestedByIntent = false
+
+    /** 由 Activity 在解析信任前调用；只有 debug 源集有这个实现。 */
+    fun requestFromIntent(intent: android.content.Intent?) {
+        if (intent?.getBooleanExtra("devtrust", false) == true) requestedByIntent = true
+    }
+
+    /**
      * 开发模式是否生效：显式请求 + 默认为关。
      *
      * @param debugBuild 只在单测里注入；生产路径恒为 true（debug 源集本身就是判据）。
      */
     fun enabled(
         debugBuild: Boolean = true,
-        requested: Boolean = System.getProperty(REQUEST_PROPERTY) == "on",
+        requested: Boolean = requestedByIntent || System.getProperty(REQUEST_PROPERTY) == "on",
     ): Boolean = debugBuild && requested
 
     /** 真的用了开发身份时调用：把"为什么走这条路"写进日志。 */

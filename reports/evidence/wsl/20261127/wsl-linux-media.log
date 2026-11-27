@@ -1,0 +1,454 @@
+== 环境 ==
+src=/mnt/d/MyProg/NYCDesk build=/tmp/nycdesk-linux-media capture=ON
+g++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+cmake version 3.22.1
+1.10.1
+== configure ==
+-- The CXX compiler identification is GNU 11.4.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Found X11: /usr/include   
+-- Looking for XOpenDisplay in /usr/lib/x86_64-linux-gnu/libX11.so;/usr/lib/x86_64-linux-gnu/libXext.so
+-- Looking for XOpenDisplay in /usr/lib/x86_64-linux-gnu/libX11.so;/usr/lib/x86_64-linux-gnu/libXext.so - found
+-- Looking for gethostbyname
+-- Looking for gethostbyname - found
+-- Looking for connect
+-- Looking for connect - found
+-- Looking for remove
+-- Looking for remove - found
+-- Looking for shmat
+-- Looking for shmat - found
+-- Looking for IceConnectionNumber in ICE
+-- Looking for IceConnectionNumber in ICE - found
+-- Found PkgConfig: /usr/bin/pkg-config (found version "0.29.2") 
+-- Checking for module 'libva>=1.0'
+--   Found libva, version 1.14.0
+-- Checking for module 'libva-drm>=1.0'
+--   Found libva-drm, version 1.14.0
+-- linux_media/openh264: prefix /home/colin/.cache/nycdesk/openh264/usr/usr
+-- linux_media/capture: X11 /usr/include / libva 1.14.0
+-- linux_media: GNU 11.4.0 / Debug
+-- Configuring done
+-- Generating done
+-- Build files have been written to: /tmp/nycdesk-linux-media
+== build ==
+[1/30] Building CXX object CMakeFiles/nycdesk_linux_capture.dir/capture_toolchain_linux.cpp.o
+[2/30] Building CXX object CMakeFiles/nycdesk_linux_capture.dir/mnt/d/MyProg/NYCDesk/native/common/src/clock.cpp.o
+[3/30] Building CXX object CMakeFiles/nycdesk_linux_transport.dir/socket_linux.cpp.o
+[4/30] Building CXX object CMakeFiles/nycdesk_linux_capture.dir/mnt/d/MyProg/NYCDesk/native/common/src/media/bgra_to_nv12.cpp.o
+[5/30] Building CXX object CMakeFiles/nycdesk_linux_capture.dir/platform_caps_linux.cpp.o
+[6/30] Building CXX object CMakeFiles/nycdesk_linux_transport.dir/mnt/d/MyProg/NYCDesk/native/common/src/transport/net_socket.cpp.o
+[7/30] Building CXX object CMakeFiles/nycdesk_linux_capture.dir/mnt/d/MyProg/NYCDesk/native/common/src/media/quality.cpp.o
+[8/30] Building CXX object CMakeFiles/nycdesk_linux_capture.dir/mnt/d/MyProg/NYCDesk/native/common/src/capture_ladder.cpp.o
+[9/30] Building CXX object CMakeFiles/nycdesk_linux_transport.dir/mnt/d/MyProg/NYCDesk/native/common/src/input/keymap.cpp.o
+[10/30] Building CXX object CMakeFiles/nycdesk_linux_transport.dir/keymap_evdev.cpp.o
+[11/30] Building CXX object CMakeFiles/nycdesk_linux_capture.dir/mnt/d/MyProg/NYCDesk/native/common/src/black_frame.cpp.o
+[12/30] Linking CXX static library libnycdesk_linux_transport.a
+[13/30] Building CXX object CMakeFiles/nycdesk_linux_capture.dir/media_engine_linux.cpp.o
+[14/30] Building CXX object CMakeFiles/nycdesk_linux_capture.dir/display_enum.cpp.o
+[15/30] Building CXX object CMakeFiles/linux_media_tests.dir/mnt/d/MyProg/NYCDesk/tests/native/run_tests.cpp.o
+[16/30] Building CXX object CMakeFiles/linux_media_capture_tests.dir/mnt/d/MyProg/NYCDesk/tests/native/run_tests.cpp.o
+[17/30] Building CXX object CMakeFiles/linux_media_capture_tests.dir/tests/capture_toolchain_test.cpp.o
+[18/30] Building CXX object CMakeFiles/linux_media_tests.dir/tests/keymap_evdev_test.cpp.o
+[19/30] Building CXX object CMakeFiles/linux_media_tests.dir/tests/socket_linux_test.cpp.o
+[20/30] Building CXX object CMakeFiles/nycdesk_linux_capture.dir/x11_capture.cpp.o
+[21/30] Building CXX object CMakeFiles/nycdesk_linux_capture.dir/encoder_openh264.cpp.o
+[22/30] Building CXX object CMakeFiles/linux_media_capture_tests.dir/tests/platform_caps_test.cpp.o
+[23/30] Linking CXX static library libnycdesk_linux_capture.a
+[24/30] Building CXX object CMakeFiles/linux_media_capture_tests.dir/tests/x11_test_env.cpp.o
+[25/30] Building CXX object CMakeFiles/linux_media_capture_tests.dir/tests/x11_display_test.cpp.o
+[26/30] Linking CXX executable linux_media_tests
+[27/30] Building CXX object CMakeFiles/linux_media_capture_tests.dir/tests/x11_capture_test.cpp.o
+[28/30] Building CXX object CMakeFiles/linux_media_capture_tests.dir/tests/h264_encoder_test.cpp.o
+[29/30] Building CXX object CMakeFiles/linux_media_capture_tests.dir/tests/media_engine_test.cpp.o
+[30/30] Linking CXX executable linux_media_capture_tests
+== Xvfb 就绪：DISPLAY=:97 geometry=1280x800x24 ==
+== ctest -V（用例名必须出现在输出里）==
+Internal ctest changing into directory: /tmp/nycdesk-linux-media
+UpdateCTestConfiguration  from :/tmp/nycdesk-linux-media/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/tmp/nycdesk-linux-media/DartConfiguration.tcl
+Test project /tmp/nycdesk-linux-media
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 1
+      Start  1: keymap_evdev
+
+1: Test command: /tmp/nycdesk-linux-media/linux_media_tests "--filter=keymap_evdev"
+1: Test timeout computed to be: 10000000
+1: [ RUN      ] keymap_evdev_maps_letters
+1: [       OK ] keymap_evdev_maps_letters
+1: [ RUN      ] keymap_evdev_maps_digits
+1: [       OK ] keymap_evdev_maps_digits
+1: [ RUN      ] keymap_evdev_maps_editing_keys
+1: [       OK ] keymap_evdev_maps_editing_keys
+1: [ RUN      ] keymap_evdev_maps_arrows_with_extended_bit
+1: [       OK ] keymap_evdev_maps_arrows_with_extended_bit
+1: [ RUN      ] keymap_evdev_keeps_extended_and_numpad_apart
+1: [       OK ] keymap_evdev_keeps_extended_and_numpad_apart
+1: [ RUN      ] keymap_evdev_maps_modifiers
+1: [       OK ] keymap_evdev_maps_modifiers
+1: [ RUN      ] keymap_evdev_maps_function_keys
+1: [       OK ] keymap_evdev_maps_function_keys
+1: [ RUN      ] keymap_evdev_rejects_illegal_scan_codes
+1: [       OK ] keymap_evdev_rejects_illegal_scan_codes
+1: [ RUN      ] keymap_evdev_unmapped_key_returns_not_found
+1: [       OK ] keymap_evdev_unmapped_key_returns_not_found
+1: [ RUN      ] keymap_evdev_rejects_null_out
+1: [       OK ] keymap_evdev_rejects_null_out
+1: 
+1: 用例 10 个，失败 0 个，断言失败 0 处
+ 1/10 Test  #1: keymap_evdev .......................   Passed    0.01 sec
+test 2
+      Start  2: socket_linux
+
+2: Test command: /tmp/nycdesk-linux-media/linux_media_tests "--filter=socket_linux"
+2: Test timeout computed to be: 10000000
+2: [ RUN      ] socket_linux_loopback_roundtrip
+2: [       OK ] socket_linux_loopback_roundtrip
+2: [ RUN      ] socket_linux_accept_times_out
+2: [       OK ] socket_linux_accept_times_out
+2: [ RUN      ] socket_linux_dial_refused_is_io_error
+2: [       OK ] socket_linux_dial_refused_is_io_error
+2: [ RUN      ] socket_linux_closed_socket_is_inert
+2: [       OK ] socket_linux_closed_socket_is_inert
+2: [ RUN      ] socket_linux_rejects_invalid_arguments
+2: [       OK ] socket_linux_rejects_invalid_arguments
+2: 
+2: 用例 5 个，失败 0 个，断言失败 0 处
+ 2/10 Test  #2: socket_linux .......................   Passed    0.06 sec
+test 3
+      Start  3: linux_media_transport_all_suites
+
+3: Test command: /tmp/nycdesk-linux-media/linux_media_tests
+3: Test timeout computed to be: 10000000
+3: [ RUN      ] keymap_evdev_maps_letters
+3: [       OK ] keymap_evdev_maps_letters
+3: [ RUN      ] keymap_evdev_maps_digits
+3: [       OK ] keymap_evdev_maps_digits
+3: [ RUN      ] keymap_evdev_maps_editing_keys
+3: [       OK ] keymap_evdev_maps_editing_keys
+3: [ RUN      ] keymap_evdev_maps_arrows_with_extended_bit
+3: [       OK ] keymap_evdev_maps_arrows_with_extended_bit
+3: [ RUN      ] keymap_evdev_keeps_extended_and_numpad_apart
+3: [       OK ] keymap_evdev_keeps_extended_and_numpad_apart
+3: [ RUN      ] keymap_evdev_maps_modifiers
+3: [       OK ] keymap_evdev_maps_modifiers
+3: [ RUN      ] keymap_evdev_maps_function_keys
+3: [       OK ] keymap_evdev_maps_function_keys
+3: [ RUN      ] keymap_evdev_rejects_illegal_scan_codes
+3: [       OK ] keymap_evdev_rejects_illegal_scan_codes
+3: [ RUN      ] keymap_evdev_unmapped_key_returns_not_found
+3: [       OK ] keymap_evdev_unmapped_key_returns_not_found
+3: [ RUN      ] keymap_evdev_rejects_null_out
+3: [       OK ] keymap_evdev_rejects_null_out
+3: [ RUN      ] socket_linux_loopback_roundtrip
+3: [       OK ] socket_linux_loopback_roundtrip
+3: [ RUN      ] socket_linux_accept_times_out
+3: [       OK ] socket_linux_accept_times_out
+3: [ RUN      ] socket_linux_dial_refused_is_io_error
+3: [       OK ] socket_linux_dial_refused_is_io_error
+3: [ RUN      ] socket_linux_closed_socket_is_inert
+3: [       OK ] socket_linux_closed_socket_is_inert
+3: [ RUN      ] socket_linux_rejects_invalid_arguments
+3: [       OK ] socket_linux_rejects_invalid_arguments
+3: 
+3: 用例 15 个，失败 0 个，断言失败 0 处
+ 3/10 Test  #3: linux_media_transport_all_suites ...   Passed    0.06 sec
+test 4
+      Start  4: platform_caps
+
+4: Test command: /tmp/nycdesk-linux-media/linux_media_capture_tests "--filter=platform_caps"
+4: Test timeout computed to be: 10000000
+4: [ RUN      ] platform_caps_x11_capture_matches_display
+4:   DISPLAY=:97 x11=Ok detail=x11 ok
+4: [       OK ] platform_caps_x11_capture_matches_display
+4: [ RUN      ] platform_caps_vaapi_follows_render_node
+4:   render_node=0 vaapi=NotSupported detail=no /dev/dri/renderD* node
+4: [       OK ] platform_caps_vaapi_follows_render_node
+4: [ RUN      ] platform_caps_xtest_is_still_deferred
+4: [       OK ] platform_caps_xtest_is_still_deferred
+4: 
+4: 用例 3 个，失败 0 个，断言失败 0 处
+ 4/10 Test  #4: platform_caps ......................   Passed    0.01 sec
+test 5
+      Start  5: capture_toolchain
+
+5: Test command: /tmp/nycdesk-linux-media/linux_media_capture_tests "--filter=capture_toolchain"
+5: Test timeout computed to be: 10000000
+5: [ RUN      ] capture_toolchain_reports_x11_and_xtest_linkage
+5: [       OK ] capture_toolchain_reports_x11_and_xtest_linkage
+5: [ RUN      ] capture_toolchain_reports_libva_version
+5: [       OK ] capture_toolchain_reports_libva_version
+5: 
+5: 用例 2 个，失败 0 个，断言失败 0 处
+ 5/10 Test  #5: capture_toolchain ..................   Passed    0.01 sec
+test 6
+      Start  6: x11_display
+
+6: Test command: /tmp/nycdesk-linux-media/linux_media_capture_tests "--filter=x11_display"
+6: Test timeout computed to be: 10000000
+6: [ RUN      ] x11_display_single_screen_matches_root_geometry
+6:   display[id=1 1280x800 at (0,0) primary=0 scale=1.00 name=screen]
+6:   xvfb 单屏 primary=0（无 primary output 时为 0）
+6: [       OK ] x11_display_single_screen_matches_root_geometry
+6: [ RUN      ] x11_display_two_monitors_have_expected_geometry
+6:   display[id=1 640x800 at (0,0) primary=1 scale=1.00 name=NYCDESK-TEST-LEFT]
+6:   display[id=2 640x800 at (640,0) primary=0 scale=1.00 name=NYCDESK-TEST-RIGHT]
+6: [       OK ] x11_display_two_monitors_have_expected_geometry
+6: [ RUN      ] x11_display_primary_not_at_origin_is_translated
+6:   display[id=1 640x800 at (0,0) primary=1 scale=1.00 name=NYCDESK-TEST-RIGHT]
+6:   display[id=2 640x800 at (-640,0) primary=0 scale=1.00 name=NYCDESK-TEST-LEFT]
+6: [       OK ] x11_display_primary_not_at_origin_is_translated
+6: [ RUN      ] x11_display_find_monitor_semantics
+6: [       OK ] x11_display_find_monitor_semantics
+6: [ RUN      ] x11_display_without_display_is_empty_table
+6: [       OK ] x11_display_without_display_is_empty_table
+6: 
+6: 用例 5 个，失败 0 个，断言失败 0 处
+ 6/10 Test  #6: x11_display ........................   Passed    0.02 sec
+test 7
+      Start  7: x11_capture
+
+7: Test command: /tmp/nycdesk-linux-media/linux_media_capture_tests "--filter=x11_capture"
+7: Test timeout computed to be: 10000000
+7: x11_capture: XOpenDisplay 第 1/6 次失败，稍后重试
+7: x11_capture: XOpenDisplay 第 2/6 次失败，稍后重试
+7: x11_capture: XOpenDisplay 第 3/6 次失败，稍后重试
+7: x11_capture: XOpenDisplay 第 4/6 次失败，稍后重试
+7: x11_capture: XOpenDisplay 第 5/6 次失败，稍后重试
+7: x11_capture: XOpenDisplay 第 6/6 次失败
+7: x11_capture: XOpenDisplay 放弃：共 6 次尝试、累计等待 5 ms，DISPLAY 仍不可用
+7: x11_capture: XOpenDisplay 第 1/3 次失败，稍后重试
+7: x11_capture: XOpenDisplay 第 2/3 次成功（前 1 次失败，累计等待 1 ms）
+7: x11_capture: XOpenDisplay 第 1/4 次失败，稍后重试
+7: x11_capture: XOpenDisplay 第 2/4 次失败，稍后重试
+7: x11_capture: XOpenDisplay 第 3/4 次失败，稍后重试
+7: x11_capture: XOpenDisplay 第 4/4 次失败
+7: x11_capture: XOpenDisplay 放弃：共 4 次尝试、累计等待 60 ms，DISPLAY 仍不可用
+7: [ RUN      ] platform_caps_x11_capture_matches_display
+7:   DISPLAY=:97 x11=Ok detail=x11 ok
+7: [       OK ] platform_caps_x11_capture_matches_display
+7: [ RUN      ] x11_capture_reads_painted_pattern_via_shm
+7:   frame 1280x800 stride=5120 size=4096000 display_id=1
+7:   TL=(255,0,0) TR=(0,255,0) BL=(0,0,255) BR=(255,255,0)
+7:   timestamp 第一帧=0 第二帧=730
+7: [       OK ] x11_capture_reads_painted_pattern_via_shm
+7: [ RUN      ] x11_capture_fallback_without_shm_matches_shm
+7:   TL=(255,0,0) TR=(0,255,0) BL=(0,0,255) BR=(255,255,0)
+7: [       OK ] x11_capture_fallback_without_shm_matches_shm
+7: [ RUN      ] x11_capture_reads_requested_second_monitor_region
+7:   sample=(0,255,255) 期望 (0,255,255)
+7: [       OK ] x11_capture_reads_requested_second_monitor_region
+7: [ RUN      ] x11_capture_unknown_display_is_not_found
+7: [       OK ] x11_capture_unknown_display_is_not_found
+7: [ RUN      ] x11_capture_acquire_before_init_is_not_found
+7: [       OK ] x11_capture_acquire_before_init_is_not_found
+7: [ RUN      ] x11_capture_without_display_is_io_error
+7: [       OK ] x11_capture_without_display_is_io_error
+7: [ RUN      ] x11_capture_retries_transient_connect_failure
+7: [       OK ] x11_capture_retries_transient_connect_failure
+7: [ RUN      ] x11_capture_gives_up_after_retry_window
+7: [       OK ] x11_capture_gives_up_after_retry_window
+7: 
+7: 用例 9 个，失败 0 个，断言失败 0 处
+ 7/10 Test  #7: x11_capture ........................   Passed    0.26 sec
+test 8
+      Start  8: h264_encoder
+
+8: Test command: /tmp/nycdesk-linux-media/linux_media_capture_tests "--filter=h264_encoder"
+8: Test timeout computed to be: 10000000
+8: [ RUN      ] h264_encoder_caps_are_software_only
+8:   caps h264=1 hardware=0 max=4096x2304
+8: [       OK ] h264_encoder_caps_are_software_only
+8: [ RUN      ] h264_encoder_first_packet_is_idr_with_parameter_sets
+8:   packet size=355 nals=3 keyframe=1 sps_pps=1 pts=12345 frame_id=0
+8: [       OK ] h264_encoder_first_packet_is_idr_with_parameter_sets
+8: [ RUN      ] h264_encoder_roundtrip_quadrant_colors
+8:   decoded 320x240
+8:   TL expected_y=82 decoded_y=82 diff=0
+8:   TR expected_y=144 decoded_y=144 diff=0
+8:   BL expected_y=41 decoded_y=41 diff=0
+8:   BR expected_y=210 decoded_y=210 diff=0
+8:   psnr_y_db=63.920
+8: [       OK ] h264_encoder_roundtrip_quadrant_colors
+8: [ RUN      ] h264_encoder_keyframe_request_is_honoured
+8:   second packet keyframe=0 sps_pps=0
+8:   forced packet keyframe=1 sps_pps=1
+8: [       OK ] h264_encoder_keyframe_request_is_honoured
+8: [ RUN      ] h264_encoder_rejects_bad_input_and_after_shutdown
+8: [       OK ] h264_encoder_rejects_bad_input_and_after_shutdown
+8: [ RUN      ] h264_encoder_reports_openh264_kind
+8:   encoder kind=6 name=openh264
+8: [       OK ] h264_encoder_reports_openh264_kind
+8: [ RUN      ] media_engine_reports_openh264_encoder_name
+8:   encoder_name=openh264 kind=6
+8: [       OK ] media_engine_reports_openh264_encoder_name
+8: 
+8: 用例 7 个，失败 0 个，断言失败 0 处
+ 8/10 Test  #8: h264_encoder .......................   Passed    0.09 sec
+test 9
+      Start  9: media_engine
+
+9: Test command: /tmp/nycdesk-linux-media/linux_media_capture_tests "--filter=media_engine"
+9: Test timeout computed to be: 10000000
+9: [ RUN      ] media_engine_reports_x11_shm_level
+9:   level=x11_shm (4) cursor_baked=0
+9: [       OK ] media_engine_reports_x11_shm_level
+9: [ RUN      ] media_engine_rejects_windows_only_levels
+9: [       OK ] media_engine_rejects_windows_only_levels
+9: [ RUN      ] media_engine_captures_pattern_and_encodes_real_frame
+9:   pump status=Ok has_frame=1 has_packet=1 black=0 frame=1280x800 stride=5120
+9:   TL=(255,0,0) TR=(0,255,0) BL=(0,0,255) BR=(255,255,0)
+9:   packet size=3211 nals=3 keyframe=1 sps_pps=1
+9:   decoded 1280x800
+9:   TL expected_y=210 decoded_y=208 diff=-2
+9:   TR expected_y=16 decoded_y=16 diff=0
+9:   BL expected_y=16 decoded_y=16 diff=0
+9:   BR expected_y=16 decoded_y=16 diff=0
+9:   psnr_y_db=71.171
+9:   stats level=x11_shm frames_captured=1 frames_encoded=1 bitrate_kbps=25
+9: [       OK ] media_engine_captures_pattern_and_encodes_real_frame
+9: [ RUN      ] media_engine_black_frames_are_counted_not_hidden
+9:   black_frames=10 black_seen=10 exhausted=1
+9: [       OK ] media_engine_black_frames_are_counted_not_hidden
+9: [ RUN      ] media_engine_vaapi_probe_is_honest_without_gpu
+9:   render_node=0 vaapi=NotSupported detail=no /dev/dri/renderD* node
+9: [       OK ] media_engine_vaapi_probe_is_honest_without_gpu
+9: [ RUN      ] media_engine_reports_openh264_encoder_name
+9:   encoder_name=openh264 kind=6
+9: [       OK ] media_engine_reports_openh264_encoder_name
+9: 
+9: 用例 6 个，失败 0 个，断言失败 0 处
+ 9/10 Test  #9: media_engine .......................   Passed    0.30 sec
+test 10
+      Start 10: linux_media_capture_all_suites
+
+10: Test command: /tmp/nycdesk-linux-media/linux_media_capture_tests
+10: Test timeout computed to be: 10000000
+10: x11_capture: XOpenDisplay 第 1/6 次失败，稍后重试
+10: x11_capture: XOpenDisplay 第 2/6 次失败，稍后重试
+10: x11_capture: XOpenDisplay 第 3/6 次失败，稍后重试
+10: x11_capture: XOpenDisplay 第 4/6 次失败，稍后重试
+10: x11_capture: XOpenDisplay 第 5/6 次失败，稍后重试
+10: x11_capture: XOpenDisplay 第 6/6 次失败
+10: x11_capture: XOpenDisplay 放弃：共 6 次尝试、累计等待 5 ms，DISPLAY 仍不可用
+10: x11_capture: XOpenDisplay 第 1/3 次失败，稍后重试
+10: x11_capture: XOpenDisplay 第 2/3 次成功（前 1 次失败，累计等待 1 ms）
+10: x11_capture: XOpenDisplay 第 1/4 次失败，稍后重试
+10: x11_capture: XOpenDisplay 第 2/4 次失败，稍后重试
+10: x11_capture: XOpenDisplay 第 3/4 次失败，稍后重试
+10: x11_capture: XOpenDisplay 第 4/4 次失败
+10: x11_capture: XOpenDisplay 放弃：共 4 次尝试、累计等待 60 ms，DISPLAY 仍不可用
+10: [ RUN      ] platform_caps_x11_capture_matches_display
+10:   DISPLAY=:97 x11=Ok detail=x11 ok
+10: [       OK ] platform_caps_x11_capture_matches_display
+10: [ RUN      ] platform_caps_vaapi_follows_render_node
+10:   render_node=0 vaapi=NotSupported detail=no /dev/dri/renderD* node
+10: [       OK ] platform_caps_vaapi_follows_render_node
+10: [ RUN      ] platform_caps_xtest_is_still_deferred
+10: [       OK ] platform_caps_xtest_is_still_deferred
+10: [ RUN      ] capture_toolchain_reports_x11_and_xtest_linkage
+10: [       OK ] capture_toolchain_reports_x11_and_xtest_linkage
+10: [ RUN      ] capture_toolchain_reports_libva_version
+10: [       OK ] capture_toolchain_reports_libva_version
+10: [ RUN      ] x11_display_single_screen_matches_root_geometry
+10:   display[id=1 1280x800 at (0,0) primary=0 scale=1.00 name=screen]
+10:   xvfb 单屏 primary=0（无 primary output 时为 0）
+10: [       OK ] x11_display_single_screen_matches_root_geometry
+10: [ RUN      ] x11_display_two_monitors_have_expected_geometry
+10:   display[id=1 640x800 at (0,0) primary=1 scale=1.00 name=NYCDESK-TEST-LEFT]
+10:   display[id=2 640x800 at (640,0) primary=0 scale=1.00 name=NYCDESK-TEST-RIGHT]
+10: [       OK ] x11_display_two_monitors_have_expected_geometry
+10: [ RUN      ] x11_display_primary_not_at_origin_is_translated
+10:   display[id=1 640x800 at (0,0) primary=1 scale=1.00 name=NYCDESK-TEST-RIGHT]
+10:   display[id=2 640x800 at (-640,0) primary=0 scale=1.00 name=NYCDESK-TEST-LEFT]
+10: [       OK ] x11_display_primary_not_at_origin_is_translated
+10: [ RUN      ] x11_display_find_monitor_semantics
+10: [       OK ] x11_display_find_monitor_semantics
+10: [ RUN      ] x11_display_without_display_is_empty_table
+10: [       OK ] x11_display_without_display_is_empty_table
+10: [ RUN      ] x11_capture_reads_painted_pattern_via_shm
+10:   frame 1280x800 stride=5120 size=4096000 display_id=1
+10:   TL=(255,0,0) TR=(0,255,0) BL=(0,0,255) BR=(255,255,0)
+10:   timestamp 第一帧=0 第二帧=776
+10: [       OK ] x11_capture_reads_painted_pattern_via_shm
+10: [ RUN      ] x11_capture_fallback_without_shm_matches_shm
+10:   TL=(255,0,0) TR=(0,255,0) BL=(0,0,255) BR=(255,255,0)
+10: [       OK ] x11_capture_fallback_without_shm_matches_shm
+10: [ RUN      ] x11_capture_reads_requested_second_monitor_region
+10:   sample=(0,255,255) 期望 (0,255,255)
+10: [       OK ] x11_capture_reads_requested_second_monitor_region
+10: [ RUN      ] x11_capture_unknown_display_is_not_found
+10: [       OK ] x11_capture_unknown_display_is_not_found
+10: [ RUN      ] x11_capture_acquire_before_init_is_not_found
+10: [       OK ] x11_capture_acquire_before_init_is_not_found
+10: [ RUN      ] x11_capture_without_display_is_io_error
+10: [       OK ] x11_capture_without_display_is_io_error
+10: [ RUN      ] x11_capture_retries_transient_connect_failure
+10: [       OK ] x11_capture_retries_transient_connect_failure
+10: [ RUN      ] x11_capture_gives_up_after_retry_window
+10: [       OK ] x11_capture_gives_up_after_retry_window
+10: [ RUN      ] h264_encoder_caps_are_software_only
+10:   caps h264=1 hardware=0 max=4096x2304
+10: [       OK ] h264_encoder_caps_are_software_only
+10: [ RUN      ] h264_encoder_first_packet_is_idr_with_parameter_sets
+10:   packet size=355 nals=3 keyframe=1 sps_pps=1 pts=12345 frame_id=0
+10: [       OK ] h264_encoder_first_packet_is_idr_with_parameter_sets
+10: [ RUN      ] h264_encoder_roundtrip_quadrant_colors
+10:   decoded 320x240
+10:   TL expected_y=82 decoded_y=82 diff=0
+10:   TR expected_y=144 decoded_y=144 diff=0
+10:   BL expected_y=41 decoded_y=41 diff=0
+10:   BR expected_y=210 decoded_y=210 diff=0
+10:   psnr_y_db=63.920
+10: [       OK ] h264_encoder_roundtrip_quadrant_colors
+10: [ RUN      ] h264_encoder_keyframe_request_is_honoured
+10:   second packet keyframe=0 sps_pps=0
+10:   forced packet keyframe=1 sps_pps=1
+10: [       OK ] h264_encoder_keyframe_request_is_honoured
+10: [ RUN      ] h264_encoder_rejects_bad_input_and_after_shutdown
+10: [       OK ] h264_encoder_rejects_bad_input_and_after_shutdown
+10: [ RUN      ] h264_encoder_reports_openh264_kind
+10:   encoder kind=6 name=openh264
+10: [       OK ] h264_encoder_reports_openh264_kind
+10: [ RUN      ] media_engine_reports_x11_shm_level
+10:   level=x11_shm (4) cursor_baked=0
+10: [       OK ] media_engine_reports_x11_shm_level
+10: [ RUN      ] media_engine_rejects_windows_only_levels
+10: [       OK ] media_engine_rejects_windows_only_levels
+10: [ RUN      ] media_engine_captures_pattern_and_encodes_real_frame
+10:   pump status=Ok has_frame=1 has_packet=1 black=0 frame=1280x800 stride=5120
+10:   TL=(255,0,0) TR=(0,255,0) BL=(0,0,255) BR=(255,255,0)
+10:   packet size=3211 nals=3 keyframe=1 sps_pps=1
+10:   decoded 1280x800
+10:   TL expected_y=210 decoded_y=208 diff=-2
+10:   TR expected_y=16 decoded_y=16 diff=0
+10:   BL expected_y=16 decoded_y=16 diff=0
+10:   BR expected_y=16 decoded_y=16 diff=0
+10:   psnr_y_db=71.171
+10:   stats level=x11_shm frames_captured=1 frames_encoded=1 bitrate_kbps=25
+10: [       OK ] media_engine_captures_pattern_and_encodes_real_frame
+10: [ RUN      ] media_engine_black_frames_are_counted_not_hidden
+10:   black_frames=10 black_seen=10 exhausted=1
+10: [       OK ] media_engine_black_frames_are_counted_not_hidden
+10: [ RUN      ] media_engine_vaapi_probe_is_honest_without_gpu
+10:   render_node=0 vaapi=NotSupported detail=no /dev/dri/renderD* node
+10: [       OK ] media_engine_vaapi_probe_is_honest_without_gpu
+10: [ RUN      ] media_engine_reports_openh264_encoder_name
+10:   encoder_name=openh264 kind=6
+10: [       OK ] media_engine_reports_openh264_encoder_name
+10: 
+10: 用例 30 个，失败 0 个，断言失败 0 处
+10/10 Test #10: linux_media_capture_all_suites .....   Passed    0.59 sec
+
+100% tests passed, 0 tests failed out of 10
+
+Total Test time (real) =   1.43 sec
+BUILD-OK capture=ON build=/tmp/nycdesk-linux-media

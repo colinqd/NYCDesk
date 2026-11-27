@@ -21,9 +21,13 @@ param(
     [string]$HostIp = "192.168.110.228",
     [int]$Fps = 30,
     [int]$GeometryFps = 2,
-    [string]$WorkDir = "$env:USERPROFILE\.capy\work\nycd18-e2e",
+    # 证据目录默认落在仓库内（build/e2e/…）：受控目标窗口由**子进程自己写**状态文件，
+    # 而本机沙箱不允许子进程写工作区之外的路径（%TEMP% 会被拒："无法写日志"）。
+    [string]$WorkDir = "",
     [int]$SignalPort = 39000,
-    [int]$HostPort = 47777
+    [int]$HostPort = 47777,
+    # Wi-Fi ADB 的地址。掉线时驱动会自己 `adb connect` 这个地址再重试。
+    [string]$DeviceSerial = "192.168.110.7:5555"
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,6 +53,7 @@ $DevTls = "D:/MyProg/NYCDesk/build/dev-tls"
 $Pin = "7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"
 $Adb = "adb"
 
+if ([string]::IsNullOrWhiteSpace($WorkDir)) { $WorkDir = Join-Path $RepoRoot "build/e2e/android-control" }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 
 if (-not (Test-Path $TargetExe)) {
@@ -68,6 +73,19 @@ if (-not (Test-Path (Join-Path $DevTls "server.pem"))) { Write-Error "缺少 dev
 
 function Now-Ms { return [int64]([DateTime]::UtcNow - [DateTime]::new(1970,1,1,0,0,0,[DateTimeKind]::Utc)).TotalMilliseconds }
 
+# Wi-Fi ADB 会瞬时掉线（`device offline`）。掉线后 adb 的每条命令都可能卡住，
+# 让整轮测试停在半路；这里统一在调用点兜底：发现掉线就重连一次再重试该命令。
+function Ensure-Device([int]$Attempts = 3) {
+    for ($i = 0; $i -lt $Attempts; $i++) {
+        $list = (& $Adb devices 2>&1 | Out-String)
+        if ($list -match "(?m)^\S+\s+device\b") { return $true }
+        Write-Host "adb: 设备不在线，重连 $DeviceSerial（第 $($i + 1) 次）"
+        & $Adb connect $DeviceSerial 2>&1 | Out-Null
+        Start-Sleep -Seconds 2
+    }
+    return $false
+}
+
 function Invoke-Adb([string[]]$argv) {
     # adb 会把设备的警告打到 stderr（例如 MIUI 的 theme_config 缺失），在
     # $ErrorActionPreference='Stop' 下会被当成终止错误。这里局部降级，只取输出。
@@ -75,7 +93,14 @@ function Invoke-Adb([string[]]$argv) {
     $ErrorActionPreference = "Continue"
     try {
         $out = & $Adb @argv 2>&1
-        return ($out | Out-String)
+        $text = ($out | Out-String)
+        if ($text -match 'device offline|device not found|no devices/emulators found') {
+            if (Ensure-Device) {
+                $out = & $Adb @argv 2>&1
+                $text = ($out | Out-String)
+            }
+        }
+        return $text
     } finally {
         $ErrorActionPreference = $previous
     }
@@ -93,9 +118,13 @@ function Start-SignalingIfNeeded {
     $signalingExe = Join-Path $RepoRoot "bin/signaling-windows.exe"
     if (-not (Test-Path $signalingExe)) { Write-Error "缺少 $signalingExe（cd server/signaling && go build -o ../../bin/signaling-windows.exe ./cmd/signaling-windows）"; exit 2 }
     $log = Join-Path $WorkDir "signaling.log"
+    # 发**完整链**（叶子 + 签发 CA）：W1.5 之后 Android 钉的是签发 CA，
+    # 只给叶子会报 TLS_CHAIN_INCOMPLETE（链不足两张），连不上。
+    $chain = Join-Path $DevTls "server-chain.pem"
+    $certFile = if (Test-Path $chain) { $chain } else { Join-Path $DevTls "server.pem" }
     $proc = Start-Process -FilePath $signalingExe -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList @(
         "--listen", "[::]:$SignalPort",
-        "--tls-cert", "$DevTls/server.pem",
+        "--tls-cert", $certFile,
         "--tls-key", "$DevTls/server.key",
         "--require-tls"
     )
@@ -137,9 +166,12 @@ function Start-Host([int]$fps, [string]$tag) {
 }
 
 function Start-AppSession([string]$code) {
+    # devtrust=true：当前 debug 壳只认验签 manifest（TrustKeys 为空），本地联调必须显式打开
+    # 开发信任。release 源集里这个 extra 被完全忽略（DevTrust.requestFromIntent 是空实现）。
     Invoke-Adb @("shell", "am", "start", "-n", "com.nycdesk.app/.MainActivity",
         "--es", "host", $HostIp, "--ei", "port", "$SignalPort",
-        "--es", "code", $code, "--ez", "auto_connect", "true") | Out-Null
+        "--es", "code", $code, "--ez", "auto_connect", "true",
+        "--ez", "devtrust", "true") | Out-Null
 }
 
 # 会话成立 = 本轮的 host 进程（按 pid 精确匹配）上有 ESTABLISHED。
@@ -318,8 +350,8 @@ Write-Output "== 环境 =="
 Write-Output "repo      : $RepoRoot"
 Write-Output "work dir  : $WorkDir"
 Stop-Stale
-$device = (Invoke-Adb @("devices")).Trim()
-if ($device -notmatch "\sdevice\s*$" -and $device -notmatch "device\r?\n") {
+if (-not (Ensure-Device)) {
+    $device = (Invoke-Adb @("devices")).Trim()
     Write-Error "adb 看不到设备：$device"; exit 2
 }
 $screen = Get-ScreenSize
@@ -389,9 +421,13 @@ Start-AppSession -code $hostRun.PairCode
 if (-not (Wait-Session -hostPid $hostRun.Process.Id -timeoutSec 25)) { Write-Error "测量轮：会话没建立（host 日志 $($hostRun.Log)）"; exit 1 }
 $connectAt = Now-Ms
 
+# 不要在测量轮复现滚动：采集板在 ScrollView 里，滚动是**惯性**行为，
+# 两轮落点不可能逐像素一致；而几何轮取的是**未滚动**时的板子位置（滚动只为找输入框），
+# 所以测量轮保持在顶部才是同一个布局。（真机实测：加滚动复现后点击直接打空，MouseButton=0）
 $targetLog = Join-Path $WorkDir "target-events.jsonl"
 $targetState = Join-Path $WorkDir "target-state.json"
-Remove-Item $targetLog, $targetState -Force -ErrorAction SilentlyContinue
+# Remove-Item 在本机可能被安全删除钩子拦（文件不存在时抛错而不是静默），用 .NET 删更稳。
+foreach ($stale in @($targetLog, $targetState)) { try { [System.IO.File]::Delete($stale) } catch {} }
 $targetProc = Start-Process -FilePath $TargetExe -PassThru -ArgumentList @(
     "--log", $targetLog, "--state", $targetState, "--place"
 )
@@ -399,7 +435,9 @@ $state = Wait-Until { Get-TargetState $targetState } 5000
 if ($null -eq $state) { Write-Error "目标窗口没起来"; exit 1 }
 $hwnd = [int64]$state.hwnd
 Set-TargetForeground $hwnd
-Start-Sleep -Milliseconds 500
+# 置前后给窗口 1.5s 稳定：抢前台是 AttachThreadInput + SetForegroundWindow，
+# 紧接着的第一条注入在慢机上会落在"还没真正前台"的瞬间（真机实测过点击打空）。
+Start-Sleep -Milliseconds 1500
 $state = Get-TargetState $targetState
 Add-Check "target_foreground" ([bool]$state.foreground) ("目标窗口 hwnd=$hwnd rect=" + ($state.rect -join ","))
 

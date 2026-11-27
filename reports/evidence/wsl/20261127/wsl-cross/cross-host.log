@@ -1,0 +1,20 @@
+identity=unavailable
+{"event":"device.identity","timestamp":"2026-11-27T00:54:20.719Z","role":"host","status":"unavailable","reason":"NCryptFinalizeKey 失败（0x80090010）"}
+log_summary event=device.identity role=host status=unavailable reason=NCryptFinalizeKey 失败（0x80090010）
+pair_code=252499 device_id=nycdesk-host-158978199861900 candidate=192.168.110.228:47777 signaling=127.0.0.1:39100 tls=1.3
+{"event":"signaling.registered","timestamp":"2026-11-27T00:54:20.764Z","role":"host","transport":"tls","tls_version":"1.3","port":47777}
+log_summary event=signaling.registered role=host transport=tls tls_version=1.3 port=47777
+port=47777
+session_tls=off role=host
+host_state capture_level=gdi capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-27T00:54:20.769Z","role":"host","capture_level":"gdi","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=gdi degraded=0 encoder=mf_software
+session_tls=off role=host
+input_stats applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-27T00:54:23.914Z","role":"host","applied":1,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=1 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=30 bytes=802926 keyframes=3 forced_idr=0
+{"event":"video.tx","timestamp":"2026-11-27T00:54:23.914Z","role":"host","frames":30,"bytes":802926,"keyframes":3}
+log_summary event=video.tx role=host frames=30 bytes=802926 keyframes=3
+{"event":"session.done","timestamp":"2026-11-27T00:54:23.915Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp

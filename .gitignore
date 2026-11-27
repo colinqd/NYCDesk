@@ -76,3 +76,6 @@ DOC/visual-acceptance/**/*.bgra
 DOC/visual-acceptance/**/*.nv12
 DOC/visual-acceptance/**/*.bmp
 DOC/visual-acceptance/**/*.png
+
+# 工具/代理本地状态
+.workbuddy/

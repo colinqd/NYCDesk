@@ -1,0 +1,85 @@
+identity=unavailable
+{"event":"device.identity","timestamp":"2026-11-27T00:24:48.520Z","role":"host","status":"unavailable","reason":"NCryptFinalizeKey 失败（0x80090010）"}
+log_summary event=device.identity role=host status=unavailable reason=NCryptFinalizeKey 失败（0x80090010）
+pair_code=435222 device_id=nycdesk-host-157206000703500 candidate=192.168.110.228:47777 signaling=127.0.0.1:39000 tls=1.3
+{"event":"signaling.registered","timestamp":"2026-11-27T00:24:48.525Z","role":"host","transport":"tls","tls_version":"1.3","port":47777}
+log_summary event=signaling.registered role=host transport=tls tls_version=1.3 port=47777
+port=47777
+session_tls=off role=host
+host_state capture_level=gdi capture_degraded=0 encoder=mf_software
+{"event":"capture.state","timestamp":"2026-11-27T00:24:48.529Z","role":"host","capture_level":"gdi","degraded":0,"encoder":"mf_software"}
+log_summary event=capture.state role=host capture_level=gdi degraded=0 encoder=mf_software
+session_tls=off role=host
+input_rx {"kind":"MouseMove","seq":1,"x_norm":1497,"y_norm":2205,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739091425479
+input_rx {"kind":"MouseButton","seq":2,"x_norm":1497,"y_norm":2205,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739091455422
+input_rx {"kind":"MouseButton","seq":3,"x_norm":1497,"y_norm":2205,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739091461449
+input_rx {"kind":"MouseMove","seq":4,"x_norm":5000,"y_norm":5000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739091659908
+input_rx {"kind":"MouseWheel","seq":5,"x_norm":5000,"y_norm":8455,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":120,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739091685178
+input_rx {"kind":"MouseWheel","seq":6,"x_norm":5000,"y_norm":10000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":120,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739091685792
+input_rx {"kind":"MouseWheel","seq":7,"x_norm":5000,"y_norm":10000,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":120,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739091686225
+input_rx {"kind":"MouseMove","seq":8,"x_norm":3837,"y_norm":4250,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739091883791
+input_rx {"kind":"MouseButton","seq":9,"x_norm":3837,"y_norm":4250,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739091888265
+input_rx {"kind":"MouseButton","seq":10,"x_norm":3837,"y_norm":4250,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739091891595
+input_rx {"kind":"MouseMove","seq":11,"x_norm":5000,"y_norm":3540,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092193976
+input_rx {"kind":"MouseMove","seq":12,"x_norm":5000,"y_norm":3391,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092214367
+input_rx {"kind":"MouseMove","seq":13,"x_norm":5000,"y_norm":3245,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092218685
+input_rx {"kind":"MouseMove","seq":14,"x_norm":5000,"y_norm":3097,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092219427
+input_rx {"kind":"MouseMove","seq":15,"x_norm":5000,"y_norm":2949,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092226341
+input_rx {"kind":"MouseMove","seq":16,"x_norm":5000,"y_norm":2802,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092253093
+input_rx {"kind":"MouseMove","seq":17,"x_norm":5000,"y_norm":2655,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092258873
+input_rx {"kind":"MouseMove","seq":18,"x_norm":5000,"y_norm":2507,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092259747
+input_rx {"kind":"MouseMove","seq":19,"x_norm":5000,"y_norm":2360,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092284314
+input_rx {"kind":"MouseMove","seq":20,"x_norm":5000,"y_norm":2212,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092288460
+input_rx {"kind":"MouseMove","seq":21,"x_norm":5000,"y_norm":2064,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092288968
+input_rx {"kind":"MouseMove","seq":22,"x_norm":5000,"y_norm":1916,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092289484
+input_rx {"kind":"MouseMove","seq":23,"x_norm":5000,"y_norm":1767,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092294377
+input_rx {"kind":"MouseMove","seq":24,"x_norm":5000,"y_norm":1618,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092325255
+input_rx {"kind":"MouseMove","seq":25,"x_norm":5000,"y_norm":1378,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092326291
+input_rx {"kind":"MouseMove","seq":26,"x_norm":5000,"y_norm":1171,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092354647
+input_rx {"kind":"MouseMove","seq":27,"x_norm":5000,"y_norm":1023,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092358309
+input_rx {"kind":"MouseMove","seq":28,"x_norm":5000,"y_norm":875,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092358769
+input_rx {"kind":"MouseMove","seq":29,"x_norm":5000,"y_norm":723,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092359320
+input_rx {"kind":"MouseButton","seq":30,"x_norm":5000,"y_norm":723,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739092855310
+input_rx {"kind":"MouseMove","seq":31,"x_norm":5354,"y_norm":1146,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093687238
+input_rx {"kind":"MouseMove","seq":32,"x_norm":5365,"y_norm":1160,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093691740
+input_rx {"kind":"MouseMove","seq":33,"x_norm":5376,"y_norm":1173,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093716402
+input_rx {"kind":"MouseMove","seq":34,"x_norm":5395,"y_norm":1196,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093720747
+input_rx {"kind":"MouseMove","seq":35,"x_norm":5409,"y_norm":1212,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093724812
+input_rx {"kind":"MouseMove","seq":36,"x_norm":5421,"y_norm":1226,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093750039
+input_rx {"kind":"MouseMove","seq":37,"x_norm":5432,"y_norm":1239,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093754436
+input_rx {"kind":"MouseMove","seq":38,"x_norm":5443,"y_norm":1252,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093755028
+input_rx {"kind":"MouseMove","seq":39,"x_norm":5454,"y_norm":1265,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093758266
+input_rx {"kind":"MouseMove","seq":40,"x_norm":5465,"y_norm":1279,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093785157
+input_rx {"kind":"MouseMove","seq":41,"x_norm":5476,"y_norm":1292,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093789892
+input_rx {"kind":"MouseMove","seq":42,"x_norm":5487,"y_norm":1305,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093790481
+input_rx {"kind":"MouseMove","seq":43,"x_norm":5499,"y_norm":1318,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093820083
+input_rx {"kind":"MouseMove","seq":44,"x_norm":5510,"y_norm":1331,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093830230
+input_rx {"kind":"MouseMove","seq":45,"x_norm":5521,"y_norm":1345,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093834666
+input_rx {"kind":"MouseMove","seq":46,"x_norm":5532,"y_norm":1358,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739093835521
+input_rx {"kind":"MouseButton","seq":47,"x_norm":5532,"y_norm":1358,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739094485355
+input_rx {"kind":"Key","seq":48,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":49,"modifiers":0,"display_id":0} at_us=1795739095460041
+input_rx {"kind":"Key","seq":49,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":49,"modifiers":0,"display_id":0} at_us=1795739095462239
+input_rx {"kind":"Key","seq":50,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":21,"modifiers":0,"display_id":0} at_us=1795739095462566
+input_rx {"kind":"Key","seq":51,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":21,"modifiers":0,"display_id":0} at_us=1795739095462998
+input_rx {"kind":"Key","seq":52,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":46,"modifiers":0,"display_id":0} at_us=1795739095463297
+input_rx {"kind":"Key","seq":53,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":46,"modifiers":0,"display_id":0} at_us=1795739095463548
+input_rx {"kind":"Key","seq":54,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":32,"modifiers":0,"display_id":0} at_us=1795739095463788
+input_rx {"kind":"Key","seq":55,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":32,"modifiers":0,"display_id":0} at_us=1795739095464064
+input_rx {"kind":"Key","seq":56,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":18,"modifiers":0,"display_id":0} at_us=1795739095464297
+input_rx {"kind":"Key","seq":57,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":18,"modifiers":0,"display_id":0} at_us=1795739095464531
+input_rx {"kind":"Key","seq":58,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":31,"modifiers":0,"display_id":0} at_us=1795739095485733
+input_rx {"kind":"Key","seq":59,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":31,"modifiers":0,"display_id":0} at_us=1795739095486252
+input_rx {"kind":"Key","seq":60,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":37,"modifiers":0,"display_id":0} at_us=1795739095486482
+input_rx {"kind":"Key","seq":61,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":37,"modifiers":0,"display_id":0} at_us=1795739095486715
+input_rx {"kind":"Key","seq":62,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":5,"modifiers":0,"display_id":0} at_us=1795739095486933
+input_rx {"kind":"Key","seq":63,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":5,"modifiers":0,"display_id":0} at_us=1795739095487217
+input_rx {"kind":"Key","seq":64,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":true,"wheel":0,"scan_code":3,"modifiers":0,"display_id":0} at_us=1795739095487489
+input_rx {"kind":"Key","seq":65,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":3,"modifiers":0,"display_id":0} at_us=1795739095487755
+input_stats applied=66 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-27T00:24:55.753Z","role":"host","applied":66,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=66 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+video_tx frames=196 bytes=471412 keyframes=7 forced_idr=0
+{"event":"video.tx","timestamp":"2026-11-27T00:24:55.753Z","role":"host","frames":196,"bytes":471412,"keyframes":7}
+log_summary event=video.tx role=host frames=196 bytes=471412 keyframes=7
+{"event":"session.done","timestamp":"2026-11-27T00:24:55.754Z","role":"host","transport":"tcp"}
+log_summary event=session.done role=host transport=tcp

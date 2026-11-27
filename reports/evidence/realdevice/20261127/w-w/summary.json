@@ -1,0 +1,44 @@
+﻿{
+    "checks":  [
+                   {
+                       "check":  "click_changed_target",
+                       "ok":  true,
+                       "detail":  "clicks 0 -\u003e 1"
+                   },
+                   {
+                       "check":  "click_landed_on_button",
+                       "ok":  true,
+                       "detail":  "按钮标题 OFF -\u003e ON（BN_CLICKED 只在按钮真的被点时产生）"
+                   },
+                   {
+                       "check":  "wheel_changed_target",
+                       "ok":  true,
+                       "detail":  "wheel_notches 0 -\u003e 3"
+                   },
+                   {
+                       "check":  "wheel_delta_is_notch_multiple",
+                       "ok":  true,
+                       "detail":  "事件 delta = [120,120,120]（都是 120 的倍数）"
+                   },
+                   {
+                       "check":  "drag_moved_window",
+                       "ok":  true,
+                       "detail":  "窗口矩形 0,0,1920,1080 -\u003e 120,80,2040,1160"
+                   },
+                   {
+                       "check":  "drag_delta_matches_injection",
+                       "ok":  true,
+                       "detail":  "实测位移 120,80（期望 120,80，容差 ±8 px 给系统的窗口约束/取整）"
+                   },
+                   {
+                       "check":  "keyboard_typed_text",
+                       "ok":  true,
+                       "detail":  "目标 EDIT 文本 = \u0027nycdesk42\u0027（期望 \u0027nycdesk42\u0027）"
+                   },
+                   {
+                       "check":  "latency_click_host_side",
+                       "ok":  true,
+                       "detail":  "host 解码 → 目标窗口收到点击 中位数 = 5.89 ms（5 个样本：6.52 / 0.44 / 6.67 / 5.89 / 5.09；同机同轴相减，两个时间戳都是 system_clock 微秒）"
+                   }
+               ]
+}

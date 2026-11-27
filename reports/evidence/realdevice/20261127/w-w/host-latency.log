@@ -1,0 +1,23 @@
+port=58857
+session_tls=on spki_pin=652620364f07465a7eeeceed8b56f46b33266fe68595eeebafc65cd755d09b83
+session_tls=1.3 role=host peer_pin=
+input_rx {"kind":"MouseMove","seq":0,"x_norm":3689,"y_norm":5848,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426655602
+input_rx {"kind":"MouseButton","seq":1,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426657041
+input_rx {"kind":"MouseButton","seq":2,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426663186
+input_rx {"kind":"MouseMove","seq":3,"x_norm":3689,"y_norm":5848,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426663896
+input_rx {"kind":"MouseButton","seq":4,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426664286
+input_rx {"kind":"MouseButton","seq":5,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426664748
+input_rx {"kind":"MouseMove","seq":6,"x_norm":3689,"y_norm":5848,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426665177
+input_rx {"kind":"MouseButton","seq":7,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426665477
+input_rx {"kind":"MouseButton","seq":8,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426665862
+input_rx {"kind":"MouseMove","seq":9,"x_norm":3689,"y_norm":5848,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426666232
+input_rx {"kind":"MouseButton","seq":10,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426666542
+input_rx {"kind":"MouseButton","seq":11,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426666908
+input_rx {"kind":"MouseMove","seq":12,"x_norm":3689,"y_norm":5848,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426667255
+input_rx {"kind":"MouseButton","seq":13,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426667550
+input_rx {"kind":"MouseButton","seq":14,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739426667867
+input_stats applied=16 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-27T00:30:27.660Z","role":"host","applied":16,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=16 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"session.done","timestamp":"2026-11-27T00:30:27.660Z","role":"host","transport":"tls"}
+log_summary event=session.done role=host transport=tls

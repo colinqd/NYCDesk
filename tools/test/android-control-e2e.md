@@ -96,9 +96,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/test/e2e/android_contr
    几何与帧率无关，读的就是同一份布局。
 2. **测量轮（fps=30）**：真注入跑四个用例 + 时延 + 帧率。
 
-输出是一张 PASS/FAIL 表，同时把证据写到 `%USERPROFILE%\.capy\work\nycd18-e2e\`：
+输出是一张 PASS/FAIL 表，同时把证据写到 `build/e2e/android-control/`（默认；可用 `-WorkDir` 改）：
 `host-measure.log`（含 `input_rx ... at_us=`）、`target-events.jsonl`（目标窗口逐事件）、
 `target-state.json`（每步快照）、`geometry.json`、`summary.json`。
+
+> 2026-11-27 起：证据目录从 `%USERPROFILE%\.capy\...` 移到仓库内——受控目标窗口由**子进程自己写**
+> 状态文件，本机沙箱不允许子进程写工作区之外的路径。脚本还会在设备掉线时自动 `adb connect` 重试；
+> APK 用 `--ez devtrust true` 显式开开发信任（当前 debug 壳只认验签 manifest）。
 
 ---
 

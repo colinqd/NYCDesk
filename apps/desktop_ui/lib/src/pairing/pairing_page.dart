@@ -100,10 +100,14 @@ class _PairingPageState extends State<PairingPage> {
   void _applyAutoConnect() {
     _controller.updateHost(widget.autoHost!);
     _controller.updatePort(widget.autoPort!);
-    _controller.updateCode(widget.autoCode ?? '000000');
+    _controller.updateCode(widget.autoCode ?? '');
+    // 自动连接没给 code = 期望「不启用 SRP」。必须显式豁免校验，否则空码会被
+    // validateCode 拦下、自动连接根本不发起（此前的做法是填占位 '000000'，
+    // 但那会让客户端对未开 --require-code 的 host 发起 SRP 并超时）。
+    _controller.allowEmptyCode = (widget.autoCode == null || widget.autoCode!.isEmpty);
     _hostController.text = widget.autoHost!;
     _portController.text = widget.autoPort!;
-    _codeController.text = widget.autoCode ?? '000000';
+    _codeController.text = widget.autoCode ?? '';
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_controller.submit());
     });

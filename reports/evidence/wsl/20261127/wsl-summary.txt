@@ -1,0 +1,22 @@
+
+== 环境 ==
+
+== A. 信令服务器（Linux 薄壳真实入口） ==
+PASS	go test -race ./...（日志 build/e2e/wsl-go-test.log）
+PASS	devcert 生成证书与 pin
+PASS	signaling-linux 在 Linux 上监听 127.0.0.1:39100
+PASS	healthz 应答：{"devices":0,"sessions":0,"status":"ok"}
+PASS	signtool ping 经 TLS 1.3 + CA + pin 往返成功
+PASS	明文 ping 被拒（--require-tls 生效）
+
+== B. native/linux_media（transport / capture / 编码 / 引擎装配） ==
+PASS	run-ci.sh 全绿（日志 build/e2e/wsl-linux-media.log，10 个套件，用例 30 个，失败 0 个）
+
+== C. 跨平台：Windows nycdesk_client → Linux(WSL) 信令 ==
+PASS	信令在 WSL 上监听 0.0.0.0:39100（pin=4ef4f5fc…）
+PASS	Windows 客户端经 Linux 信令完成 lookup + connect + 收到画面
+PASS	服务端日志有 TLS 会话记录（2 条）
+
+== 汇总 ==
+
+PASS=10 FAIL=0 SKIP=0

@@ -1,0 +1,11 @@
+port=58847
+session_tls=on spki_pin=acbe634c1fb4cedc06e0e6e08dda0617ea93858e7c79835cfe9cd98eda069ac3
+session_tls=1.3 role=host peer_pin=
+input_rx {"kind":"MouseMove","seq":0,"x_norm":928,"y_norm":2558,"x":0,"y":0,"dx":0,"dy":0,"button":"None","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739411377784
+input_rx {"kind":"MouseButton","seq":1,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":true,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739411379000
+input_rx {"kind":"MouseButton","seq":2,"x_norm":0,"y_norm":0,"x":0,"y":0,"dx":0,"dy":0,"button":"Left","down":false,"wheel":0,"scan_code":0,"modifiers":0,"display_id":0} at_us=1795739411385470
+input_stats applied=4 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"input.stats","timestamp":"2026-11-27T00:30:12.384Z","role":"host","applied":4,"dropped_stale":0,"merged_moves":0,"rejected":0,"release_all":1}
+log_summary event=input.stats role=host applied=4 dropped_stale=0 merged_moves=0 rejected=0 release_all=1
+{"event":"session.done","timestamp":"2026-11-27T00:30:12.384Z","role":"host","transport":"tls"}
+log_summary event=session.done role=host transport=tls

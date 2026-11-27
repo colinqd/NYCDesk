@@ -74,21 +74,30 @@ class RemoteViewportTest {
         )
         for ((fx, fy) in foci) {
             val before = viewport.fit(boxWidth, boxHeight)
-            val u = ((fx - before.offsetX) / before.contentWidth).coerceIn(0.0, 1.0)
-            val v = ((fy - before.offsetY) / before.contentHeight).coerceIn(0.0, 1.0)
-            // 期望值是「手指下那一点在缩放前的位置」——锚点落在黑边里时会被夹到画面边缘，
-            // 那时手指与内容的对应点不是同一个像素，拿 (fx, fy) 当期望会把夹取判成漂移。
-            val (expectedX, expectedY) = pointAt(before, u, v)
             assertTrue(viewport.applyPinch(boxWidth, boxHeight, fx, fy, 1.25))
-            assertPixelNear(
-                expectedX, expectedY, viewport.fit(boxWidth, boxHeight), u, v, 0.01,
-                "放大 @($fx,$fy)",
-            )
+            val zoomed = viewport.fit(boxWidth, boxHeight)
             assertTrue(viewport.applyPinch(boxWidth, boxHeight, fx, fy, 1 / 1.25))
-            assertPixelNear(
-                expectedX, expectedY, viewport.fit(boxWidth, boxHeight), u, v, 0.01,
-                "缩回 @($fx,$fy)",
-            )
+            val back = viewport.fit(boxWidth, boxHeight)
+
+            // 本轮的口径是「往返闭合」：放大 1.25 再缩回 1/1.25 之后，矩形必须与放大前
+            // 逐位相同。这才是「不累积漂移」的直接判据，也与 1x 归居中的约束不冲突。
+            //
+            // 曾经这里拿「手指下那一点在 before 里的像素」当期望，去比**放大后**的矩形。
+            // 那个判据只在「放大的那一步一定把该点摆在原像素上」时成立 —— 而钳制一旦生效
+            // （内容溢出、且锚点靠近边缘），放大后的位置就合法地离开原像素了。于是这个
+            // 断言实际上在考「钳制不许发生」，与夹具要求的分段钳制直接打架。
+            // 缩回 1x 更极端：fit 会无条件回居中位，任何以「放大前像素」为期望的断言
+            // 在 1x 上都必然失败。这条错断言掩盖了相位亲和性那一族真缺陷，
+            // 因为它把「缩回时把内容拽偏了」判成通过、把「缩回时正确归位」判成失败。
+            assertEquals("放大 @($fx,$fy) 内容宽", before.contentWidth, back.contentWidth, 1e-6)
+            assertEquals("放大 @($fx,$fy) 内容高", before.contentHeight, back.contentHeight, 1e-6)
+            assertEquals("放大 @($fx,$fy) 原点 x", before.offsetX, back.offsetX, 1e-6)
+            assertEquals("放大 @($fx,$fy) 原点 y", before.offsetY, back.offsetY, 1e-6)
+            assertEquals("缩放倍数未回到 1", 1.0, viewport.scale, 1e-9)
+            // zoomed 只在放大后确实溢出时才谈得上偏移区间，这里只做泄漏检查：
+            // 放大后的内容尺寸必须严格等于 before 的 1.25 倍。
+            assertEquals(before.contentWidth * 1.25, zoomed.contentWidth, 1e-6)
+            assertEquals(before.contentHeight * 1.25, zoomed.contentHeight, 1e-6)
         }
         val fit = viewport.fit(boxWidth, boxHeight)
         val base = LetterboxFit.contain(boxWidth, boxHeight, 2560.0 / 1080.0)

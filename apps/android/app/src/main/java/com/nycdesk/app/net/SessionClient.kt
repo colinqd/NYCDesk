@@ -69,6 +69,19 @@ class SessionClient(
     private var textSeq = 0L
     private var sentValue = 0
 
+    /**
+     * 本端推算的「远端光标现在在哪」（归一化 0..10000）。
+     *
+     * 必须由**绝对定位**帧更新；相对位移帧（`dx/dy`）是增量、无法反解绝对位置，
+     * 本端不追踪它——触摸板模式下这个值会越用越旧，但那**不影响正确性**：
+     * 按键帧只是复述一个旧位置，host 侧 MouseButton 分支不为此定位（见
+     * `input_pipeline.cpp` 与 [sendButtonPreservingCursor] 的说明）。
+     * 反过来，若把它当成"要不要移动"的判据，旧值就会在一切切换后第一下点击时
+     * 造成一次可见的跳动，所以 host 侧刻意不看它。
+     */
+    @Volatile private var cursorX = 5000
+    @Volatile private var cursorY = 5000
+
     /** session.start 里的会话标识：被控端只当关联标识用，不参与路由判定。 */
     private val sessionLabel = "android-" + System.currentTimeMillis()
 
@@ -209,18 +222,31 @@ class SessionClient(
     @Volatile var displayId: Int = 0
 
     /** 发送绝对坐标 MouseMove（x_norm/y_norm 已由 InputMapper 归一化）。 */
-    fun sendPoint(point: NormalizedPoint) = send(Msg.mouseMove(++seq, point, displayId))
+    fun sendPoint(point: NormalizedPoint): Unit {
+        rememberCursor(point)
+        send(Msg.mouseMove(++seq, point, displayId))
+    }
+
+    /** 记下「远端光标已被这条绝对定位帧挪到哪」，后续按键帧复述它。 */
+    private fun rememberCursor(point: NormalizedPoint) {
+        cursorX = point.x
+        cursorY = point.y
+    }
 
     /** 发送 ReleaseAll（抬起/释放所有按键），仍带 x_norm/y_norm 必填字段。 */
     fun sendRelease() = send(Msg.releaseAll(++seq))
 
-    /** 发送鼠标按键 down/up（button 取 Msg.BUTTON_* 口径）。 */
-    fun sendButton(point: NormalizedPoint, button: String, down: Boolean) =
+    /** 发送鼠标按键 down/up（button 取 Msg.BUTTON_* 口径）。直接点击模式：落点即 [point]。 */
+    fun sendButton(point: NormalizedPoint, button: String, down: Boolean): Unit {
+        rememberCursor(point)
         send(Msg.mouseButton(++seq, point, button, down, displayId))
+    }
 
     /** 发送滚轮（wheel 为 120 的整数倍）。 */
-    fun sendWheel(wheel: Int, point: NormalizedPoint? = null) =
+    fun sendWheel(wheel: Int, point: NormalizedPoint? = null): Unit {
+        if (point != null) rememberCursor(point)
         send(Msg.mouseWheel(++seq, wheel, point, displayId))
+    }
 
     /**
      * 切到 [id] 这块屏：改本端输入的 display_id，并发一条 session.start 让被控端把采集
@@ -239,6 +265,29 @@ class SessionClient(
 
     /** 发送相对移动（dx/dy 相对位移）。 */
     fun sendRelative(dx: Int, dy: Int) = send(Msg.mouseRelative(++seq, dx, dy))
+
+    /**
+     * 发送鼠标按键 down/up，**不移动远端光标**（触摸板模式用）。
+     *
+     * 与 [sendButton] 的差别只在语义表达，不在 host 行为：host 的 `input_pipeline.cpp`
+     * `case InputKind::MouseButton`（native/common/src/input/input_pipeline.cpp:114）只做
+     * `DeliverPendingMove()` 再 `backend_.MouseButton(...)`，**从不读帧里的 x_norm/y_norm**。
+     * 那个分支的注释写得很明确：「MouseButton 帧自带的 x_norm/y_norm 不参与定位」。
+     *
+     * 所以 [sendButton] 传进去的 point 本身也不会移动光标 —— 本方法存在的意义是把
+     * 「这个坐标只是 schema 必填位的填充值、不代表意图」写成类型上无法忽视的一句话，
+     * 而不是靠一次多余的绝对移动。历史上这里曾写过「host 会先定位再按键」，
+     * 那是**未查证对端源码就写下的错误断言**，`DirectionHint`/`mouseButtonAtCursor`
+     * 那套虚构机制就是它带出来的，已删。
+     *
+     * 代价是：因为本端不追踪相对位移，[cursor] 可能是旧值。它无害，前提正是 host 不看它 ——
+     * 两边必须一起成立，改任一侧前先用 grep 在 input_pipeline.cpp 里确认这条注释还成立。
+     */
+    fun sendButtonPreservingCursor(button: String, down: Boolean) =
+        send(Msg.mouseButton(++seq, cursor, button, down, displayId))
+
+    /** 本端推算的远端光标所在位置（归一化 0..10000）；触摸板模式按键帧携带它。 */
+    val cursor: NormalizedPoint get() = NormalizedPoint(cursorX, cursorY)
 
     /** 发送一次按键 down/up（scanCode 为 Set-1 扫描码，E0 键需带 EXTENDED 位）。 */
     fun sendKey(scanCode: Int, down: Boolean, modifiers: Int = 0) =

@@ -41,6 +41,21 @@ android {
     }
 }
 
+// 单测 worker JVM 的启动参数。注意 worker JVM 由「新 fork 的 Gradle 守护进程」拉起，
+// gradle.properties 里的 jvmargs 管不到它，它自己带一套默认参数。本开发机提交上限只剩
+// 1GB 出头（见 gradle.properties 头注释），默认参数里 G1 一个 region 一次就要 467MB，
+// 于是 mmap 失败、连带把 Gradle 守护进程一起带走，外部只看到「daemon disappeared」。
+// 这里把回收器换成 Serial 并固定小堆 —— 纯 Kotlin 单测用不了几十兆。
+tasks.withType<Test>().configureEach {
+    maxHeapSize = "512m"
+    minHeapSize = "64m"
+    jvmArgs(
+        "-XX:+UseSerialGC",
+        "-XX:MaxMetaspaceSize=256m",
+        "-XX:ReservedCodeCacheSize=64m",
+    )
+}
+
 dependencies {
     testImplementation("junit:junit:4.13.2")
 }

@@ -20,6 +20,17 @@ import kotlin.math.hypot
  *   - 双指滑动 —— 手指数 ≥ 2 且中点位移先越过阈值 → 按竖直位移累积换算滚轮，**不**发 Move
  *   - 双指捏合 —— 手指数 ≥ 2 且两指间距先越过阈值 → [onZoom]，**不**发滚轮
  *
+ * ## 移动量是**相对位移**，不是绝对坐标
+ *
+ * [onMove] 交出的是「这一步手指走了多少」（移动模式），宿主据此决定是移动远端光标
+ * 还是平移本地画面。**绝不交出触点自身的坐标**：那个值语义上是「点到了画面里的哪个位置」，
+ * 只能喂给绝对定位的鼠标，而触摸板要的是相对位移。
+ *
+ * 这两者曾经混用过一次，后果是：手指在采集板上移动 10px，远端光标会跑到「画面 10% 处」；
+ * 手指退回来一点，光标还锚在最后那次触点处 —— 表现为**光标不跟手、落点永远偏移**，
+ * 而且偏得毫无规律（取决于触点离采集板左边多远），看起来像注入层的问题，实际是单位错了。
+ * 一个触摸板手势要能稳定点中 20px 的目标，位移必须按**增益**换算，而不是按比例映射。
+ *
  * 双指手势的优先级（旧清单 T3 的约束：两者不能互相抢占）：
  *   第二根手指落下后先进 [State.TwoFingerPending]，**第一次越过阈值的那一方定性，之后锁死**到
  *   全部手指抬起。两者同时越过阈值时按捏合处理——判错的代价不对称：误判成滚轮会让远端页面
@@ -46,8 +57,27 @@ class TouchGestureTracker(
     /** 两指间距变化多少像素才算「捏合」；同上，View 会传 dp×density。 */
     private val pinchSlopPx: Float = DEFAULT_PINCH_SLOP_DP,
 ) {
-    /** 单指拖动位移（像素）。只在确认进入拖动后才会回调。 */
-    var onMove: ((x: Float, y: Float) -> Unit)? = null
+    /**
+     * 移动模式：把单指的位移解释成什么。
+     *
+     * - [MoveMode.Pointer]：**触摸板**语义，位移 = 鼠标自己要走的距离（宿主按增益换算成远端像素）。
+     * - [MoveMode.Pan]：**拖画面**语义，位移 = 视口要移动的方向（触点右移 = 想看更左边的内容）。
+     */
+    enum class MoveMode {
+        Pointer,
+        Pan,
+    }
+
+    /** 当前移动模式。放大后由宿主切到 [MoveMode.Pan]，复位后切回 [MoveMode.Pointer]。 */
+    var moveMode: MoveMode = MoveMode.Pointer
+
+    /**
+     * 单指拖动位移（**相对**增量，单位：本 View 像素）。
+     *
+     * 注意语义：交出去的是「这一步手指走了多少」，**不是**触点坐标。
+     * 确认进入拖动的那一帧，交的是「从落点到当前点」的整段位移。
+     */
+    var onMove: ((dx: Float, dy: Float) -> Unit)? = null
 
     /** 鼠标按键（button 取协议 MouseButton 口径："Left"/"Right"）。 */
     var onButton: ((button: String, x: Float, y: Float, down: Boolean) -> Unit)? = null
@@ -143,6 +173,10 @@ class TouchGestureTracker(
             }
             return
         }
+        // 差分必须用**移动前**的 lastX/lastY 当起点：先写 last 再读就成了 x-x=0，
+        // 每一步位移都变成 (0,0)，拖动完全不跟手（这个错曾经真实存在过）。
+        val beforeX = lastX
+        val beforeY = lastY
         lastX = x
         lastY = y
         when (state) {
@@ -151,16 +185,37 @@ class TouchGestureTracker(
                 // 漏掉 Right up，远端右键就永久粘住了。右键拖拽选择本版不做。
                 if (rightButtonHeld) return
                 if (distanceFromDown(x, y) >= tapSlopPx) {
-                    // 越过阈值：定性为拖动，并且把「落点」也补发一次，避免第一段位移丢失。
+                    // 越过阈值：定性为拖动，并把「从落点到当前点」这一整段位移补发一次，
+                    // 避免第一段位移丢失（否则起步会少走十几像素，手感发钝）。
                     state = State.Dragging
-                    onMove?.invoke(x, y)
+                    emitMove(downX, downY, x, y)
                 }
                 // 未越过阈值时故意不发 Move：否则轻点时远端光标会先抖一下。
             }
-            State.Dragging -> onMove?.invoke(x, y)
+            State.Dragging -> emitMove(beforeX, beforeY, x, y)
             // Scrolling 期间剩下一根手指的移动忽略：滚动还没结束，不能顺手挪光标。
             else -> Unit
         }
+    }
+
+    /**
+     * 把「从 (fromX,fromY) 走到 (x,y)」这一步换算成本模式的位移交出去。
+     *
+     * 两种模式对同一个手指动作的解释相反，这是刻意的：
+     * - [MoveMode.Pointer]：手指往右 → 光标往右，**同向**；
+     * - [MoveMode.Pan]：手指往右 → 想看画布**左边**的内容 → 视口左移，**反向**。
+     * 反向放在这里而不是让宿主自己乘 -1，是因为拖动确认那一帧补发的是
+     * 「落点 → 当前点」，宿主拿不到落点，无法自己算反向量。
+     *
+     * 注意：这里**只发位移**，不带落点。曾经在拖动确认那一帧之后还顺手发过一次
+     * 「落点的绝对坐标」，想着「顺便把光标挪过去」；结果宿主把它当位移的起点用，
+     * 位移与位置两套坐标系在同一根手指上打架，光标被钉在指下、越拖越偏。
+     * 落点只有 [onButton] 该管（tap / 长按），拖动一律只认位移。
+     */
+    private fun emitMove(fromX: Float, fromY: Float, x: Float, y: Float) {
+        val dx = x - fromX
+        val dy = y - fromY
+        if (moveMode == MoveMode.Pan) onMove?.invoke(-dx, -dy) else onMove?.invoke(dx, dy)
     }
 
     /** 手指抬起。pointers 为本次事件后仍留在屏上的手指数。 */

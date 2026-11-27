@@ -1,0 +1,14 @@
+
+== C. Windows 客户端 -> WSL 信令（127.0.0.1:39100，TLS 1.3 + pin） ==
+  host=D:\MyProg\NYCDesk\build\win_media\nycdesk_host.exe
+  client=D:\MyProg\NYCDesk\build\win_media\nycdesk_client.exe
+  workdir=D:\MyProg\NYCDesk\build\e2e\wsl-cross
+  PASS  host 在 WSL 信令上完成 register（pair_code=252499）
+  PASS  host 走的是信令注册路径  (signaling=127.0.0.1:39100)
+  PASS  client 经 WSL 信令 lookup 拿到候选并连上宿主  (client: 设备身份不可用（NCryptFinalizeKey 失败（0x80090010）），本次 connect 不带 pub_key / warning: client 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环)
+  PASS  client 完成 signaling connect（会话建立）  (client: 设备身份不可用（NCryptFinalizeKey 失败（0x80090010）），本次 connect 不带 pub_key / warning: client 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环)
+  PASS  client 收到视频帧并解码  (frames=30 bytes=802926 fps=10.4)
+  PASS  落盘一帧 BMP（可复核画面非空）  (size=8294454)
+
+  C 段：PASS=6 FAIL=0
+  证据：D:\MyProg\NYCDesk\build\e2e\wsl-cross

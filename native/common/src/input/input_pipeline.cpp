@@ -114,6 +114,11 @@ Status InputPipeline::Apply(const protocol::Input& in) {
     case protocol::InputKind::MouseButton: {
       // 先落地挂起的移动，保证「移到目标点再点击」的顺序；移动失败就不点击，
       // 否则按钮会作用在旧坐标上（见 R-13）。
+      //
+      // 注意这里的「挂起移动」一定是**上一条 MouseMove**。MouseButton 帧自带的
+      // x_norm/y_norm 不参与定位：真机反馈「触摸板上点一下，光标先跳到别处再按」
+      // 就是因为曾经按这两个字段先移动了一次。触摸板模式下手指位置与远端光标
+      // 位置无关，坐标只能是「当前光标在哪」的复述 —— 复述不该被当成移动指令。
       const Status flushed = DeliverPendingMove();
       if (!IsOk(flushed)) {
         return flushed;

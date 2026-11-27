@@ -122,13 +122,11 @@ object Msg {
         scanCode: Int = 0,
         modifiers: Int = 0,
         displayId: Int = 0,
-        directionHint: String? = null,
     ): String {
         val fields = linkedMapOf<String, Any?>(
             "kind" to kind,
             "seq" to seq,
         )
-        if (directionHint != null) fields["direction_hint"] = directionHint
         fields.apply {
             this["x_norm"] = xNorm
             this["y_norm"] = yNorm
