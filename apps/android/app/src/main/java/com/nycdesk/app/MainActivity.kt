@@ -1716,7 +1716,7 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 按当前几何重排视频 Surface：可见区域 = letterbox 后的内容矩形（黑边留在 videoBox 底色上）。
+     * 按当前几何重排视频 Surface：可见区域 = letterbox 后的内容矩形（黑边留在 stage 底色上）。
      *
      * 为什么不能继续用 MATCH_PARENT：那等于把画面拉伸填满控件，比例不对时人物会变形，
      * 而且一旦按内容矩形归一化落点，画面与落点又会各算一套。
