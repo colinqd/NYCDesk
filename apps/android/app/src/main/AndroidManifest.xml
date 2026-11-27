@@ -1,8 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 主控需要连信令/STUN；被控与 TURN 不在 v1 范围（见 apps/android/README.md）。 -->
+    <!-- 主控端到被控端要跑一条长连接，而「切出去看一眼消息」是常态。 -->
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- 会话进行中保活：前台服务 + 通知（Android 13 起通知要单独授权）。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- connectedDevice 类型的前台服务需要这条配套权限（Android 14 起强制）。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- CHANGE_NETWORK_STATE 是 connectedDevice 类型的运行时前提之一（普通权限，安装即授予）。
+         这一档服务的语义就是「维持一条到远端设备的长连接」，不需要任何定位/相机权限。 -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <!-- 拒绝通知不等于不能开会话：服务照常保活，只是通知不显示（保活强度低一档）。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:label="NYCDesk"
@@ -13,13 +23,20 @@
             android:exported="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|navigation|uiMode">
             <!-- configChanges 是刚需：不声明的话转屏会重建 Activity，P2P 会话、解码器、
-                 手势状态全被销毁 —— 用户看到的是「一横屏就断线」。
+                 手势状态会一起丢掉 —— 用户看到的是「一横屏就断线」。
                  声明之后由 MainActivity.onConfigurationChanged 自己重算几何。 -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 会话保活服务：把进程钉在「有前台服务」这一档，MIUI 不会在切后台几秒后冻结它。 -->
+        <service
+            android:name=".session.SessionForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"
+            android:stopWithTask="true" />
     </application>
 
 </manifest>

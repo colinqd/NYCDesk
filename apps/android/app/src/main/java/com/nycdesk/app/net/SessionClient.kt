@@ -267,6 +267,18 @@ class SessionClient(
     fun sendRelative(dx: Int, dy: Int) = send(Msg.mouseRelative(++seq, dx, dy))
 
     /**
+     * 请求宿主立刻发一个关键帧。
+     *
+     * 用途只有一个：切后台回来、Surface 被系统回收之后，新解码器必须先吃到一个 IDR 才出画面
+     * （[com.nycdesk.app.media.KeyframeGate] 会把之前的 delta 全丢掉），而宿主 GOP 最长 2s。
+     * 主动要一帧比等下一个 GOP 快得多。
+     *
+     * 这条消息**不进 seq 序列**：它不是输入事件，宿主按顶层字段判别（`reason`），
+     * 混进 input 的 seq 窗口只会让宿主的 stale 判定算错。
+     */
+    fun requestKeyframe() = sendRaw(Msg.keyframeRequest())
+
+    /**
      * 发送鼠标按键 down/up，**不移动远端光标**（触摸板模式用）。
      *
      * 与 [sendButton] 的差别只在语义表达，不在 host 行为：host 的 `input_pipeline.cpp`

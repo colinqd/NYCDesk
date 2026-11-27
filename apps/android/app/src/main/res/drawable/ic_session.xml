@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 保活通知的小图标：一台显示器。
+     通知图标只能是单色剪影（系统会按主题着色），所以这里是一块纯白矢量；
+     屏幕内部用 evenOdd 挖空，缩到 24dp 仍能看出是「一块屏」而不是一个方块。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M2,3h20v14h-20zM4,5v10h16v-10z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9,18h6v3h-6z" />
+</vector>

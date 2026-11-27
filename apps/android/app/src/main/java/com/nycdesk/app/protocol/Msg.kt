@@ -47,6 +47,11 @@ object Msg {
     const val BUTTON_X1: String = "X1"
     const val BUTTON_X2: String = "X2"
 
+    // ---- KeyframeReason wire 值（[enums].KeyframeReason）----
+    // 另外三个取值 Start / Gap / Nack 是给组帧与丢包恢复用的；Android 主控端只在
+    // 「切后台回来、Surface 重建」这种主动重同步的场合请求，语义就是 Recovery。
+    const val KEYFRAME_REASON_RECOVERY: String = "Recovery"
+
     /** 包一层 `{id, body}`，与 app.Envelope 一致（NDJSON 一行一条）。 */
     fun envelope(id: Int, body: Map<String, Any?>): String =
         Json.stringify(Json.obj("id" to id, "body" to body))
@@ -195,6 +200,28 @@ object Msg {
                 "role" to ROLE_CLIENT,
                 "profile" to PROFILE_OFFICE,
                 "display_id" to displayId,
+            ),
+        )
+
+    /**
+     * `session.keyframe_request`：请求宿主立刻发一个关键帧（裸 JSON，无信封）。
+     *
+     * 只在「新解码器刚起来、必须重同步」的时机用：Surface 重建后喂进去的第一帧必须是 IDR，
+     * 而宿主 GOP 最长 2s（[com.nycdesk.app.media.KeyframeGate] 会把之前的 delta 全丢掉）。
+     * 宿主不认识这条消息时按未知消息忽略，不会断会话。
+     *
+     * reason 取 [enums].KeyframeReason 的 wire 名：Start / Gap / Nack / UserRequest / Recovery。
+     */
+    fun keyframeRequest(
+        reason: String = KEYFRAME_REASON_RECOVERY,
+        frameId: Long = 0,
+        streamId: Int = 0,
+    ): String =
+        Json.stringify(
+            linkedMapOf<String, Any?>(
+                "reason" to reason,
+                "frame_id" to frameId,
+                "stream_id" to streamId,
             ),
         )
 

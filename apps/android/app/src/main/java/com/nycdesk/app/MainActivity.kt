@@ -1,6 +1,8 @@
 package com.nycdesk.app
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
@@ -52,6 +54,8 @@ import com.nycdesk.app.net.TrustResolver
 import com.nycdesk.app.protocol.Candidate
 import com.nycdesk.app.protocol.RemoteDisplay
 import com.nycdesk.app.protocol.Reply
+import com.nycdesk.app.session.SessionForegroundService
+import com.nycdesk.app.session.SessionLifecycle
 import com.nycdesk.app.view.InputPadView
 import com.nycdesk.app.view.RemoteViewport
 import java.io.File
@@ -194,6 +198,22 @@ class MainActivity : Activity() {
     // 之后它不报错，只把帧渲染到没人显示的地方，用户看到的是**永久黑屏**。
     private val decoderSlot = DecoderSlot<VideoDecoder> { decoder -> decoder.close() }
     private var firstFrameRendered = false
+
+    /**
+     * 会话生命周期状态机：切后台要不要保活、回来该重绘还是报断开、断线后界面显示什么。
+     *
+     * 纯 Kotlin（[com.nycdesk.app.session.SessionLifecycle]），JVM 单测覆盖；这里只按它返回的
+     * 动作去碰 Service / 界面。把判断抽出去的理由见那个类：Android 12+ 从后台起前台服务
+     * 会被直接拒绝，所以「什么时候起服务」必须精确到 Activity 还可见的那一刻。
+     */
+    private val lifecycle = SessionLifecycle()
+
+    /// 本次会话的「host:port」，只用于保活通知的副标题（用户下拉通知要能认出是哪一台）。
+    private var sessionEndpoint: String = ""
+
+    /// 断线浮层：会话死了但界面还停在会话页时，用它明确告诉用户发生了什么、下一步做什么。
+    private lateinit var droppedOverlay: View
+    private lateinit var droppedReason: TextView
 
     // 触摸回调在 UI 线程触发，socket 写必须切后台线程（否则 NetworkOnMainThreadException）。
     // 单线程保证输入帧顺序与 seq 一致。
@@ -766,8 +786,70 @@ class MainActivity : Activity() {
 
         controlSheet = sheetScroll
         stage.addView(sheetScroll)
+
+        // 断线浮层压在最上层：铺满 stage 并吃掉触摸 —— 会话已经死了，再往关闭的 socket 写
+        // 输入只会抛异常；它同时也是「画面为什么停住」的唯一解释。
+        droppedOverlay = buildDroppedOverlay()
+        stage.addView(droppedOverlay)
         refreshModeLabel()
         return stage
+    }
+
+    /**
+     * 断线浮层：会话死了但界面还停在会话页时，把原因和下一步摆在用户面前。
+     *
+     * 为什么不用 Toast：Toast 自己会消失，而「画面定格」是一个持续状态，用户需要一个能
+     * 反复读的说明。为什么铺满整个 stage：它同时要拦住输入。
+     */
+    private fun buildDroppedOverlay(): View {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            background = roundedBox(Color.parseColor("#F0161B22"))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                gravity = Gravity.CENTER
+                setMargins(dp(20), dp(20), dp(20), dp(20))
+            }
+        }
+        panel.addView(TextView(this).apply {
+            text = "会话已断开"
+            textSize = 18f
+            setTextColor(Color.parseColor("#F85149"))
+        })
+        droppedReason = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#C9D1D9"))
+            setPadding(0, dp(8), 0, 0)
+        }
+        panel.addView(droppedReason)
+        panel.addView(TextView(this).apply {
+            text = "宿主一次只服务一条会话，配对码也只能用一次：断开之后需要在宿主端重新发起配对，" +
+                "拿到新的配对码再回来连接。"
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(10), 0, dp(12))
+        })
+        panel.addView(Button(this).apply {
+            text = "返回连接页"
+            isAllCaps = false
+            textSize = 14f
+            setOnClickListener { leaveSession() }
+        })
+        return FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#CC010409"))
+            // 吃掉触摸：会话已死，任何输入都不该再往 socket 里写。
+            setOnClickListener { }
+            isClickable = true
+            addView(panel)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
     }
 
     /** 被控端：仅置灰图标 + 说明，本轮零开发（用户指令）。 */
@@ -1264,6 +1346,9 @@ class MainActivity : Activity() {
         /// 相对位移意图：手指扫过整幅画面 ≈ 光标扫过远端画面的这一比例。
         const val TOUCHPAD_HALF_SCREEN = 0.5
 
+        /// 通知权限请求码（API 33+）。结果不影响会话：拒绝也能开会话，只是保活差一档。
+        const val REQUEST_NOTIFICATIONS = 0x4E59
+
         /// 增益下限：再低就"推不动"，手要拖出屏幕才到屏幕边。
         const val MIN_POINTER_GAIN = 0.25
 
@@ -1470,6 +1555,13 @@ class MainActivity : Activity() {
         errorText.visibility = View.GONE
         renderState()
 
+        // 保活服务从「开始握手」就起，而不是等会话建立：Android 12+ 从后台启动前台服务会被
+        // 直接拒绝（ForegroundServiceStartNotAllowedException），而握手期间用户随时可能切走。
+        // 先起服务，握手本身也不会因为进程被冻结而卡死。
+        sessionEndpoint = "$host:$port"
+        applyEffects(lifecycle.beginConnect())
+        requestNotificationPermission()
+
         Thread {
             var sig: SignalingClient? = null
             var sess: SessionClient? = null
@@ -1542,17 +1634,14 @@ class MainActivity : Activity() {
                     onEcho = { text -> runOnUiThread { onEchoReceived(text) } },
                     onError = { e ->
                         // 读循环死了 = 这条会话结束了（socket 被中止、对端消失、系统在后台
-                        // 掐断网络）。修复前这里只改一行小字：画面停在最后一帧、连接状态还写着
-                        // 「已连接」，用户看到的就是「会话中途画面丢失」且毫无提示 ——
-                        // 真机上（MIUI）切后台 3 秒内就能复现，见
-                        // reports/evidence/realdevice/20261127/screen-loss/README.md §6。
+                        // 掐断网络）。这里不能直接把人踢回连接页：用户切出去看一眼消息回来，
+                        // 看到的应该是一句「会话断了、为什么、怎么重连」，而不是画面凭空消失。
+                        // 保活前台服务能避免绝大部分这类断线（见 SessionForegroundService），
+                        // 但宿主单会话、配对码一次性，断了就只能重新配对 —— 这条事实必须说出来。
                         val detail = e.message ?: e.javaClass.simpleName
                         Log.w(TAG, "session read loop died: ${e.javaClass.simpleName}: $detail")
                         runOnUiThread {
-                            if (connected) {
-                                leaveSession()
-                                showError("会话已断开：$detail（对端是单会话模型，重新连接需要新的配对码）")
-                            }
+                            if (connected) applyEffects(lifecycle.sessionDied(detail))
                         }
                     },
                 )
@@ -1570,6 +1659,8 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     decoderSlot.release()
                     busy = false
+                    // 握手失败：没有会话可保活，撤掉前台服务与通知。
+                    applyEffects(lifecycle.connectFailed())
                     val detail = e.message ?: e.javaClass.simpleName
                     // 界面文案之外补一行日志：UI 在锁屏/无人值守时看不到，事后排查只能靠 logcat。
                     Log.w(TAG, "connect failed: $detail")
@@ -1628,6 +1719,8 @@ class MainActivity : Activity() {
     ) {
         busy = false
         connected = true
+        // 会话已经在线：保活服务保持运行（从握手阶段就在跑），这里只把状态记进状态机。
+        applyEffects(lifecycle.sessionReady())
         connectPane.visibility = View.GONE
         enterSessionUi()
         val rtt = (ping.serverAtMs - ping.sentAtMs).coerceAtLeast(0)
@@ -1711,6 +1804,10 @@ class MainActivity : Activity() {
                 ).also { it.start() }
             }) {
                 Log.i(TAG, "video decoder created for new surface")
+                // 会话中途换 Surface（切后台回来、转屏）时，新解码器必须先吃到一个 IDR 才出画面，
+                // 而宿主下一个 GOP 最长 2s。第一帧已经上过屏说明这不是首次建链，主动要一帧，
+                // 比让用户对着黑屏等下一个 GOP 更合理。
+                if (firstFrameRendered) requestKeyframe()
             }
         }
     }
@@ -1809,6 +1906,10 @@ class MainActivity : Activity() {
     }
 
     private fun leaveSession() {
+        // 用户主动离开：状态机据此撤掉保活通知。断线（socket 死了）走的是另一条路
+        // （sessionDropped），那边不停界面，只把原因讲清楚。
+        applyEffects(lifecycle.userDisconnect())
+
         // 清空软键盘输入框，且必须静音：否则「清空」会被差异算法当成用户按了一串退格，
         // 在断开瞬间往远端灌 Backspace。
         // 监听器**不摘**：bridge 的回调每次都重新读 `session`，跨会话复用是安全的；
@@ -1819,17 +1920,12 @@ class MainActivity : Activity() {
         softKeyboardField?.clearFocus()
         hideIme()
 
-        connected = false
+        closeSessionResources()
         resetLeftLatch()
         resetModifierLatch()
-        echoThread?.interrupt()
-        session?.close()
-        signaling?.close()
         decoderSlot.release()
-        echoThread = null
-        session = null
-        signaling = null
         firstFrameRendered = false
+        droppedOverlay.visibility = View.GONE
         // 断开会话就清掉几何：下一个被控端的分辨率与本次无关，留着旧比例会先摆错一帧。
         remoteVideoSize = null
         // 屏表同理：下一个被控端可能有完全不同的屏，留着旧的会让芯片指向不存在的屏。
@@ -1847,6 +1943,97 @@ class MainActivity : Activity() {
         coordReadout.text = "坐标：—  ·  状态：未捕获"
         renderState()
         Toast.makeText(this, "已断开", Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * 收掉会话的网络资源：回环线程、socket、信令连接。
+     *
+     * 先置 `connected = false` 再关 socket：读循环的死亡回调会看这个标志，晚一步就会在
+     * 主动断开的路径上再触发一次「断线」处理，界面先弹一个假断线再退出。
+     */
+    private fun closeSessionResources() {
+        connected = false
+        echoThread?.interrupt()
+        session?.close()
+        signaling?.close()
+        echoThread = null
+        session = null
+        signaling = null
+    }
+
+    /**
+     * 会话断线：资源收掉，界面留在会话页并把原因摆出来。
+     *
+     * 为什么不像主动断开那样退回连接页：用户可能只是切出去看了一眼消息，回来发现会话没了。
+     * 直接把人踢回连接页，他会以为自己点了什么；留一帧定格画面 + 一句原因 + 一个出口，
+     * 才知道发生了什么、下一步该做什么。
+     */
+    private fun sessionDropped(reason: String) {
+        closeSessionResources()
+        decoderSlot.release()
+        firstFrameRendered = false
+        droppedReason.text = reason
+        droppedOverlay.visibility = View.VISIBLE
+    }
+
+    /**
+     * 执行状态机给出的动作。
+     *
+     * 状态机只管「该做什么」，这里负责真正碰 Service 与界面 —— 这样 Android 依赖不会漏进
+     * 那个能被 JVM 单测覆盖的类里。
+     */
+    private fun applyEffects(effects: List<SessionLifecycle.Effect>) {
+        for (effect in effects) {
+            when (effect) {
+                SessionLifecycle.Effect.StartKeepAlive ->
+                    SessionForegroundService.start(this, sessionEndpoint)
+                SessionLifecycle.Effect.StopKeepAlive -> SessionForegroundService.stop(this)
+                SessionLifecycle.Effect.ResumeVideo -> resumeVideo()
+                is SessionLifecycle.Effect.SessionDropped -> sessionDropped(effect.reason)
+            }
+        }
+    }
+
+    /**
+     * 回到前台且会话仍在：把画面几何重算一次。
+     *
+     * 解码器本身由 SurfaceHolder 回调重建（DecoderSlot 那条链路，见 launchDecoder），
+     * 这里只负责「窗口尺寸可能变了」这件事 —— 不重算，画面会按旧比例摆一帧。
+     */
+    private fun resumeVideo() {
+        refreshGeometry()
+    }
+
+    /** 请求宿主立刻发一个关键帧；不在会话中或输入线程已关闭时什么也不做。 */
+    private fun requestKeyframe() {
+        val client = session ?: return
+        try {
+            inputExecutor.execute {
+                try {
+                    client.requestKeyframe()
+                } catch (e: Exception) {
+                    Log.w(TAG, "keyframe request failed: ${e.javaClass.simpleName} ${e.message}")
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            Log.w(TAG, "keyframe request skipped: input executor shut down")
+        }
+    }
+
+    /**
+     * 申请通知权限（API 33+）。
+     *
+     * 前台服务在 13 上需要 POST_NOTIFICATIONS 才能把通知摆到通知栏；用户拒绝时服务仍能起来
+     * （保活效果差一档，但会话照常），所以这里**不拦截连接流程**，也不根据结果做任何分支。
+     */
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
     }
 
     private fun showError(message: String) {
@@ -1973,7 +2160,27 @@ class MainActivity : Activity() {
         manager.hideSoftInputFromWindow(token, 0)
     }
 
+    override fun onStart() {
+        super.onStart()
+        // 回到前台：会话还活着就重绘（Surface 可能已被系统回收），已经死了就补报断线原因 ——
+        // 断线发生在后台时界面没人看，那条通知只能在这里补上。
+        applyEffects(lifecycle.appForegrounded())
+    }
+
+    override fun onStop() {
+        // 切到后台：界面不再更新，但会话必须保住。前台服务在连接开始时就起来了，
+        // 这里只记状态，不停服务 —— 停了就等于把会话交给系统随时掐断。
+        applyEffects(lifecycle.appBackgrounded())
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        // 用户把 App 划掉：没有界面了，会话也不该继续占着宿主的单会话槽（宿主一次只服务一条会话）。
+        // 只收网络资源，不碰界面 —— 此刻界面正在销毁。
+        if (isFinishing) {
+            applyEffects(lifecycle.userDisconnect())
+            closeSessionResources()
+        }
         decoderSlot.release()
         inputExecutor.shutdownNow()
         super.onDestroy()
@@ -1992,7 +2199,9 @@ class MainActivity : Activity() {
         connectButton.isEnabled = !busy && !connected
         previewButton.isEnabled = !busy && !connected
         showPane(controller = true)
-        if (!connected) {
+        // 断线后仍停在会话页（浮层给出原因与出口）：不能因为 connected=false 就把人踢回
+        // 连接页，那样「画面突然消失」正是这次要修的那类体验。
+        if (!connected && lifecycle.phase != SessionLifecycle.Phase.DROPPED) {
             connectPane.visibility = View.VISIBLE
             sessionPane.visibility = View.GONE
         }
