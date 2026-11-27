@@ -40,6 +40,8 @@ add_library(nycdesk_common STATIC
   src/media/video_wire.cpp
   src/media/bmp.cpp
   src/media/quality.cpp
+  # 捕获计划（选适配器 / 单帧等待预算）：纯数据规则，平台层只喂数据，单测钉住判定。
+  src/media/capture_plan.cpp
   src/input/input_pipeline.cpp
   src/input/keymap.cpp
   src/crypto/bignum_vendor.cpp

@@ -32,10 +32,6 @@ namespace {
 // 把采集线程卡住太久（上层按 max_fps 决定多久调一次 Acquire）。
 constexpr DWORD kAcquireTimeoutMs = 60;
 
-bool SameRect(const RECT& lhs, const RECT& rhs) noexcept {
-  return lhs.left == rhs.left && lhs.top == rhs.top && lhs.right == rhs.right && lhs.bottom == rhs.bottom;
-}
-
 }  // namespace
 
 DxgiCapture::DxgiCapture() noexcept = default;
@@ -60,41 +56,11 @@ Status DxgiCapture::Init(const CaptureRequest& request) {
 
   // 1) 找到目标输出在哪块适配器上。Desktop Duplication 必须用**该输出所属适配器**创建设备，
   //    跨适配器会返回 DXGI_ERROR_UNSUPPORTED（Optimus 机器上这是最常见的失败原因）。
-  ComPtr<IDXGIFactory1> factory;
-  HRESULT hr = ::CreateDXGIFactory1(IID_PPV_ARGS(factory.ReleaseAndGetAddressOf()));
-  if (FAILED(hr)) {
-    return CaptureFailureHr("dxgi", L"CreateDXGIFactory1", hr);
-  }
-
-  int adapter_index = -1;
-  UINT output_index = 0;
-  for (UINT adapter_pos = 0;; ++adapter_pos) {
-    ComPtr<IDXGIAdapter1> adapter;
-    if (factory->EnumAdapters1(adapter_pos, adapter.ReleaseAndGetAddressOf()) == DXGI_ERROR_NOT_FOUND) {
-      break;
-    }
-    bool matched = false;
-    for (UINT output_pos = 0;; ++output_pos) {
-      ComPtr<IDXGIOutput> output;
-      if (adapter->EnumOutputs(output_pos, output.ReleaseAndGetAddressOf()) == DXGI_ERROR_NOT_FOUND) {
-        break;
-      }
-      DXGI_OUTPUT_DESC desc{};
-      if (FAILED(output->GetDesc(&desc)) || desc.AttachedToDesktop == FALSE) {
-        continue;
-      }
-      if (!SameRect(desc.DesktopCoordinates, target.rect)) {
-        continue;
-      }
-      adapter_index = static_cast<int>(adapter_pos);
-      output_index = output_pos;
-      matched = true;
-      break;
-    }
-    if (matched) {
-      break;
-    }
-  }
+  //    枚举与「完全一致」的判定只有一份（FindOutputAdapter → MatchOutputAdapter），
+  //    WGC 走同一个函数 —— 两份拷贝迟早有一份会把「克隆显示取第一条」的规则写歪。
+  const OutputAdapterRef target_adapter = FindOutputAdapter(target.rect);
+  const int adapter_index = target_adapter.adapter_index;
+  const UINT output_index = target_adapter.output_index;
 
   if (adapter_index < 0) {
     // 枚举不到对应输出：虚拟显示器驱动 / 远程会话 / 只暴露一块「伪」输出的情况。
@@ -108,6 +74,11 @@ Status DxgiCapture::Init(const CaptureRequest& request) {
     return CaptureFailureStatus("dxgi", L"CreateDeviceBundle", status);
   }
 
+  ComPtr<IDXGIFactory1> factory;
+  HRESULT hr = ::CreateDXGIFactory1(IID_PPV_ARGS(factory.ReleaseAndGetAddressOf()));
+  if (FAILED(hr)) {
+    return CaptureFailureHr("dxgi", L"CreateDXGIFactory1", hr);
+  }
   ComPtr<IDXGIAdapter1> adapter;
   hr = factory->EnumAdapters1(static_cast<UINT>(adapter_index), adapter.ReleaseAndGetAddressOf());
   if (FAILED(hr)) {
@@ -135,14 +106,7 @@ Status DxgiCapture::Init(const CaptureRequest& request) {
     // 再补一行适配器身份：0x887A0004（UNSUPPORTED）在 Optimus/APU+独显机器上是
     // 「输出枚举在这块适配器上，但桌面其实由另一块合成」的签名。没有适配器名，
     // 这句话在报告里就无法复核（是独显？还是 Microsoft Basic Render Driver？）。
-    DXGI_ADAPTER_DESC1 adapter_desc{};
-    if (SUCCEEDED(adapter->GetDesc1(&adapter_desc))) {
-      char adapter_name[128] = {0};
-      ::WideCharToMultiByte(CP_UTF8, 0, adapter_desc.Description, -1, adapter_name,
-                            static_cast<int>(sizeof(adapter_name)), nullptr, nullptr);
-      std::fprintf(stderr, "capture_diag backend=dxgi stage=DuplicateOutputAdapter adapter=\"%s\" vendor=0x%04X device=0x%04X\n",
-                   adapter_name, adapter_desc.VendorId, adapter_desc.DeviceId);
-    }
+    ReportCaptureAdapter("dxgi", L"DuplicateOutputAdapter", adapter_index, adapter.Get());
     // E_ACCESSDENIED：Session 0 / 安全桌面 / 另一进程已占满 4 个复制会话；
     // DXGI_ERROR_UNSUPPORTED：跨适配器或驱动不支持。两者都必须显式报出来，
     // 不能笼统写成「DXGI 失败」—— 前者换个会话就能好，后者只能换路径。

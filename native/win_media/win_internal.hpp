@@ -56,6 +56,7 @@
 #include <vector>
 
 #include "nycdesk/input/local_input.hpp"
+#include "nycdesk/media/capture_plan.hpp"
 #include "nycdesk/media/cursor_bake.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/media/viewer.hpp"
@@ -106,6 +107,17 @@ void ReportCaptureFailureStatus(const char* backend, const wchar_t* stage, Statu
 // 初始化成功时也打一行：只有「失败有 HRESULT」而没有「成功长什么样」，
 // 报告里就无法排除「这一级压根没被尝试」（CREW 的「好东西必须存在」判据）。
 void ReportCaptureReady(const char* backend, bool cursor_baked) noexcept;
+
+// 逐帧捕获时间线，**默认关闭**（NYCDESK_CAPTURE_TRACE 非空且不是 "0" 时打开）。
+//
+// 为什么需要它：一次「画面卡」可能来自三个完全不同的地方 —— 等 DWM 出帧（wait）、
+// 纹理读回（copy）、还是上层限帧节奏。只报一个 fps 数字时，20fps 既可能是「合成器只有 20Hz」，
+// 也可能是「我们自己每帧等了 50ms」，两者的处置完全相反。把三段分开打，报告里的数字才可复核。
+// 为什么默认关闭：60fps 长稳下逐帧 fprintf 就是每秒 60 行，会把真正的首因埋掉。
+// 只给「有新帧」和「预算耗尽」两种结局各打一行；outcome 就是 "frame" / "timeout"。
+void TraceCaptureFrame(const char* backend, const char* outcome, std::uint64_t wait_us,
+                       std::uint64_t copy_us) noexcept;
+bool CaptureTraceEnabled() noexcept;
 
 // 捕获后端统一的**失败返回**：打诊断行 + 记原始码 + 翻成 Status。
 // 为什么收成一个函数：失败点有十几处，三行样板重复既拉高复制率，又让「以后新加一个失败点
@@ -164,6 +176,28 @@ struct DeviceBundle {
 // adapter_index < 0 表示默认适配器（系统选）；>= 0 时指定枚举序（DXGI 复制必须用目标输出
 // 所属的那块适配器，跨适配器复制会返回 DXGI_ERROR_UNSUPPORTED）。
 Status CreateDeviceBundle(int adapter_index, DeviceBundle* out);
+
+// 目标输出落在哪块适配器上（DXGI 的枚举序，与 CreateDeviceBundle 的下标同一套编号）。
+struct OutputAdapterRef {
+  int adapter_index{-1};     // -1 = 没枚举到（虚拟显示器/远程会话/输出未挂到桌面）
+  unsigned output_index{0};  // 命中时为目标适配器内的输出序
+};
+
+// 按虚拟桌面矩形找「由哪块适配器扫描输出这块区域」。
+//
+// 为什么两条捕获路径都要问这一句：WGC 的帧是 DWM 合成结果的**共享纹理**，设备建在别的适配器上时
+// 每一帧都要走一次跨适配器拷贝；DXGI 的 DuplicateOutput 更是直接返回 DXGI_ERROR_UNSUPPORTED。
+// 两者都不会以「错误」的形式出现，只表现为「很慢」或「这一级不可用」。
+// 判定规则（完全一致/克隆取第一条/未命中返回 -1）在 common 的 MatchOutputAdapter 里，有单测。
+OutputAdapterRef FindOutputAdapter(const RECT& rect) noexcept;
+
+// 把「这次设备到底建在哪块适配器」写进 capture_diag。
+// 「输出在哪块 / 设备在哪块」必须同时出现在日志里：只有一块的时候，跨适配器这条故障
+// 无法从报告里复核，只能看到一句「WGC 很慢」。
+// stage 传调用点（WGC 用 "Adapter"，DXGI 保留原来的 "DuplicateOutputAdapter"）——
+// 这两行各自都有历史证据按 stage 名 grep，形状不能因为共用实现就改掉。
+void ReportCaptureAdapter(const char* backend, const wchar_t* stage, int requested_adapter_index,
+                          IDXGIAdapter1* actual) noexcept;
 
 // ---------------------------------------------------------------------------
 // 显示器
@@ -295,8 +329,11 @@ class WgcCapture final : public CaptureBackend {
 
   SIZE pool_size_{0, 0};
   std::uint32_t display_id_{0};
-  // 单帧等待预算（微秒）：由 CaptureRequest.max_fps 推出 3 个帧间隔，夹在 [50ms, 500ms]。
-  std::uint64_t acquire_budget_us_{100'000};
+  // 单帧等待预算（微秒）：由 CaptureRequest.max_fps 推出一个帧间隔，夹在 [15ms, 100ms]。
+  // 这个等待发生在会话主循环里，所以它同时是「输入事件最多被推迟多久」的上界（见 capture_plan.hpp）。
+  std::uint64_t acquire_budget_us_{33'333};
+  // 会话期间是否已经抬过进程计时器精度（Shutdown 必须成对还原，见 capture_wgc.cpp 的常量说明）。
+  bool timer_resolution_raised_{false};
   bool started_{false};
   bool cursor_baked_{false};
   bool border_required_{false};

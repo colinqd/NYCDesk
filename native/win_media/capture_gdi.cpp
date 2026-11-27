@@ -130,6 +130,9 @@ Status GdiCapture::Acquire(FrameBuffer* out) {
     return Status::NotFound;
   }
 
+  // 时间线：GDI 没有「等帧」这一步（BitBlt 自己去合成表面上取），所以整段耗时记在 copy 上。
+  // 两级的 copy 数字放在一起看才有意义：WGC 的 copy 是跨适配器读回，GDI 的是 BitBlt。
+  const std::uint64_t started_us = NowMicros();
   // CAPTUREBLT：把分层窗口（部分游戏/叠加层）也画进来；少了它会漏抓这些内容。
   const BOOL copied = ::BitBlt(memory_dc_, 0, 0, static_cast<int>(width_), static_cast<int>(height_), screen_dc_,
                                origin_x_, origin_y_, SRCCOPY | CAPTUREBLT);
@@ -150,6 +153,7 @@ Status GdiCapture::Acquire(FrameBuffer* out) {
   }
 
   const std::uint64_t now = NowMicros();
+  TraceCaptureFrame("gdi", "frame", 0, now - started_us);
   out->data = static_cast<std::uint8_t*>(bits_);
   out->capacity = static_cast<std::size_t>(width_) * 4u * height_;
   out->size = out->capacity;

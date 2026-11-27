@@ -25,6 +25,9 @@
 #include <string>
 #include <vector>
 
+// timeBeginPeriod：见 kSessionTimerPeriodMs 的说明（帧池轮询的粒度问题）。
+#include <mmsystem.h>
+
 #include "win_probe_hooks.hpp"
 
 namespace nycdesk {
@@ -34,10 +37,18 @@ namespace {
 
 // WGC 帧池缓冲个数：3 是文档建议值（1 易丢帧，多了会积压 GPU 内存）。
 constexpr INT32 kFramePoolBuffers = 3;
-// 单帧预算下限/上限（微秒）：budget = 3 个帧间隔，夹在 [50ms, 500ms]。
-// 下限保证 30fps 以下也能等到帧，上限保证「捕获真的挂了」不会把调用方卡死。
-constexpr std::uint64_t kMinAcquireBudgetUs = 50'000;
-constexpr std::uint64_t kMaxAcquireBudgetUs = 500'000;
+
+// 帧池轮询的睡眠粒度。
+//
+// 为什么要动进程计时器精度：为了等服务端出帧只能轮询（帧池的 FrameArrived 事件在 ABI 下要
+// 自己实现一个 TypedEventHandler，本层刻意不引入），而 `Sleep(1)` 在默认精度下**实际睡
+// 15.67ms**（本机实测 p50=15.67ms；timeBeginPeriod(1) 后 p50=2.00ms）。于是「等一帧」的
+// 分辨率就是 15.7ms：帧在 15.7ms 网格之外到达时，要等到下一个网格才被看见 ——
+// 实测三条 WGC 路径的帧间隔都精确落在 15.5~16ms 的整数倍上（32fps=2 格、21fps=3 格），
+// 而同一台机器上不睡眠的 GDI 不是整数倍。60Hz 合成（16.67ms）与这个网格只差 1ms，
+// 会把「每拍都能拿到」变成「每两拍拿到一次」的拍频。
+// 代价：会话期间进程计时器精度被抬到 1ms（这是媒体管线的常规做法；会话结束即还原）。
+constexpr UINT kSessionTimerPeriodMs = 1;
 
 // WGC 窗口捕获目标（契约缺口的临时口子，见 win_capture_target.hpp）。
 HWND g_target_window = nullptr;
@@ -252,13 +263,7 @@ Status WgcCapture::Init(const CaptureRequest& request) {
 
   display_id_ = request.display_id;
 
-  // 1) GPU 设备（WGC 自己不做编码，只要求一块带 BGRA 支持的 D3D11 设备）
-  const Status device_status = CreateDeviceBundle(-1, &bundle_);
-  if (!IsOk(device_status)) {
-    return CaptureFailureStatus(backend_name(), L"CreateDeviceBundle", device_status);
-  }
-
-  // 2) 系统是否支持 WGC（企业策略/精简版系统上可能是 false —— 这时不要硬撑，直接换级）。
+  // 1) 系统是否支持 WGC（企业策略/精简版系统上可能是 false —— 这时不要硬撑，直接换级）。
   //    走进程级缓存：IsSupported 每调一次漏一个句柄，见 QuerySupportProbe。
   const SupportProbe& support = QuerySupportProbe();
   if (!support.supported) {
@@ -267,14 +272,30 @@ Status WgcCapture::Init(const CaptureRequest& request) {
   }
   Status status = Status::Ok;
 
-  // 3) 目标 item
+  // 2) 目标 item 与它所在的那块屏幕矩形。
+  //    顺序不能反：WGC 的 D3D11 设备必须建在**目标输出所属适配器**上，而「哪块适配器」
+  //    要先知道目标是哪块屏才知道（见第 3 步）。
   HWND window = nullptr;
   HMONITOR monitor = nullptr;
+  RECT target_rect{};
+  bool have_target_rect = false;
   if (window_mode_) {
     window = g_target_window;
     if (window == nullptr || ::IsWindow(window) == FALSE) {
       // 没有目标窗口就抓「自动挑一个」等于抓错东西，必须显式失败（契约缺口见头文件说明）。
       return Status::InvalidArgument;
+    }
+    // 窗口可能被拖到任意一块屏上：按它当前所在的那块屏找适配器（MONITOR_DEFAULTTONEAREST
+    // 处理「窗口跨屏/刚被最小化」这类拿不到精确归属的情况）。
+    RECT bounds{};
+    if (::GetWindowRect(window, &bounds) != FALSE) {
+      MONITORINFO info{};
+      info.cbSize = sizeof(info);
+      const HMONITOR owner = ::MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST);
+      if (owner != nullptr && ::GetMonitorInfoW(owner, &info) != FALSE) {
+        target_rect = info.rcMonitor;
+        have_target_rect = true;
+      }
     }
   } else {
     const std::vector<MonitorRecord> monitors = EnumerateMonitors();
@@ -283,9 +304,30 @@ Status WgcCapture::Init(const CaptureRequest& request) {
       return Status::NotFound;
     }
     monitor = target->monitor;
+    target_rect = target->rect;
+    have_target_rect = true;
     // display_id 归一成实际 id：上层传 0（主屏）时，帧上要报真实 id，否则回传/坐标全乱。
     display_id_ = target->info.id;
   }
+
+  // 3) GPU 设备：建在目标输出所属适配器上。
+  //    WGC 的帧是 DWM 合成结果的共享纹理；设备建在另一块适配器上时，每一帧都要多走一次
+  //    跨适配器拷贝，表现是「帧还在，但一直比 GDI 慢、还周期性超时」——这条从来不以错误形式出现。
+  int adapter_index = -1;
+  if (have_target_rect) {
+    adapter_index = FindOutputAdapter(target_rect).adapter_index;
+  }
+  Status device_status = CreateDeviceBundle(adapter_index, &bundle_);
+  if (!IsOk(device_status) && adapter_index >= 0) {
+    // 指定适配器建不出来（驱动/会话限制）就退回系统默认：跨适配器只是慢，整级失效是全黑。
+    ReportCaptureFailureStatus(backend_name(), L"CreateDeviceBundle(adapter)", device_status);
+    adapter_index = -1;
+    device_status = CreateDeviceBundle(-1, &bundle_);
+  }
+  if (!IsOk(device_status)) {
+    return CaptureFailureStatus(backend_name(), L"CreateDeviceBundle", device_status);
+  }
+  ReportCaptureAdapter(backend_name(), L"Adapter", adapter_index, bundle_.adapter.Get());
 
   // item 复用（句柄泄漏 + 重建开销）：目标没变且系统没关掉它，就接着用同一个 item，
   // 只重建帧池与会话。切级（eg. WGC → GDI → WGC）因此不产生新的内核句柄。
@@ -466,11 +508,14 @@ Status WgcCapture::CreateSession(std::uint32_t max_fps, bool allow_cursor) {
   }
   started_ = true;
 
-  // max_fps 在捕获层无法限速（WGC 由 DWM 合成节奏驱动，最多 60fps）；
-  // 真正的限帧在采集循环/编码器。这里只用它决定单帧等待预算。
-  const std::uint32_t fps = (max_fps == 0) ? 30u : max_fps;
-  acquire_budget_us_ = (std::uint64_t{3'000'000} / fps);
-  acquire_budget_us_ = std::max(kMinAcquireBudgetUs, std::min(kMaxAcquireBudgetUs, acquire_budget_us_));
+  // max_fps 在捕获层无法限速（WGC 由 DWM 合成节奏驱动）；真正的限帧在采集循环/编码器。
+  // 这里只用它决定单帧等待预算（规则与单测在 common 的 capture_plan）。
+  acquire_budget_us_ = FrameAcquireBudgetUs(max_fps);
+
+  // 抬计时器精度必须放在会话真正起来之后：Init 失败时不留副作用（Shutdown 里成对还原）。
+  if (!timer_resolution_raised_) {
+    timer_resolution_raised_ = (::timeBeginPeriod(kSessionTimerPeriodMs) == TIMERR_NOERROR);
+  }
   return Status::Ok;
 }
 
@@ -508,34 +553,59 @@ Status WgcCapture::Acquire(FrameBuffer* out) {
     return Status::IoError;
   }
 
-  const std::uint64_t deadline = NowMicros() + acquire_budget_us_;
+  const std::uint64_t entered_us = NowMicros();
+  const std::uint64_t deadline = entered_us + acquire_budget_us_;
   for (;;) {
     ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> frame;
-    const HRESULT hr = pool_->TryGetNextFrame(frame.ReleaseAndGetAddressOf());
-    if (FAILED(hr)) {
-      ReportCaptureFailureHr(backend_name(), L"TryGetNextFrame", hr);
-      access_lost_ = true;
-      return StatusFromHr(hr);
+    while (frame == nullptr) {
+      const HRESULT hr = pool_->TryGetNextFrame(frame.ReleaseAndGetAddressOf());
+      if (FAILED(hr)) {
+        ReportCaptureFailureHr(backend_name(), L"TryGetNextFrame", hr);
+        access_lost_ = true;
+        return StatusFromHr(hr);
+      }
+      if (frame != nullptr) {
+        break;
+      }
+      if (NowMicros() >= deadline) {
+        // 没有新帧：这是 NoFrame，不是错误（静态桌面 / 最小化窗口都会这样）。
+        TraceCaptureFrame(backend_name(), "timeout", NowMicros() - entered_us, 0);
+        return Status::Timeout;
+      }
+      ::Sleep(1);
     }
 
-    if (frame != nullptr) {
-      // 尺寸变化：重建帧池，丢弃这一帧（它的内容是旧尺寸的），继续在预算内等新帧。
-      ABI::Windows::Graphics::SizeInt32 content{};
-      if (SUCCEEDED(frame->get_ContentSize(&content)) && content.Width > 0 && content.Height > 0 &&
-          (content.Width != pool_size_.cx || content.Height != pool_size_.cy)) {
-        CloseObject(frame.Get());
-        const Status recreate = RecreatePool(SIZE{content.Width, content.Height});
-        if (!IsOk(recreate)) {
-          return recreate;
-        }
-        if (NowMicros() > deadline) {
-          return Status::Timeout;
-        }
-        continue;
+    // 池里还有更新的帧就换上来：TryGetNextFrame 给的是**池里最旧**的那一帧。上层按 max_fps
+    // 一拍取一帧时，合成分辨率更高（60/144Hz）会让 3 个槽位一直满着，于是每一帧都是
+    // 「3 帧之前」的内容（最多 50ms 的固定延迟）。旧的必须立刻 Close，漏一个槽位就会永久不更新。
+    for (;;) {
+      ComPtr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> newer;
+      const HRESULT newer_hr = pool_->TryGetNextFrame(newer.ReleaseAndGetAddressOf());
+      if (FAILED(newer_hr) || newer == nullptr) {
+        break;
       }
+      CloseObject(frame.Get());
+      frame = std::move(newer);
+    }
 
-      Status status = Status::Internal;
-      do {
+    // 尺寸变化：重建帧池，丢弃这一帧（它的内容是旧尺寸的），继续在预算内等新帧。
+    ABI::Windows::Graphics::SizeInt32 content{};
+    if (SUCCEEDED(frame->get_ContentSize(&content)) && content.Width > 0 && content.Height > 0 &&
+        (content.Width != pool_size_.cx || content.Height != pool_size_.cy)) {
+      CloseObject(frame.Get());
+      const Status recreate = RecreatePool(SIZE{content.Width, content.Height});
+      if (!IsOk(recreate)) {
+        return recreate;
+      }
+      if (NowMicros() > deadline) {
+        return Status::Timeout;
+      }
+      continue;
+    }
+
+    Status status = Status::Internal;
+    const std::uint64_t read_start_us = NowMicros();
+    do {
         ComPtr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface> surface;
         HRESULT surface_hr = frame->get_Surface(surface.ReleaseAndGetAddressOf());
         if (FAILED(surface_hr)) {
@@ -557,23 +627,17 @@ Status WgcCapture::Acquire(FrameBuffer* out) {
         status = reader_.Read(bundle_.device.Get(), bundle_.context.Get(), texture.Get(), &buffer_, &layout_);
       } while (false);
 
-      // 无论成败都必须 Close 这一帧：WGC 的帧池只有 3 个槽位，漏关 3 帧就永久收不到新帧。
-      CloseObject(frame.Get());
-      if (!IsOk(status)) {
-        return status;
-      }
-
-      last_timestamp_us_ = NowMicros();
-      FillFrameFromLayout(layout_, buffer_.data(), buffer_.size(), display_id_, last_timestamp_us_, cursor_baked_,
-                          out);
-      return Status::Ok;
+    const std::uint64_t read_us = NowMicros() - read_start_us;
+    // 无论成败都必须 Close 这一帧：WGC 的帧池只有 3 个槽位，漏关 3 帧就永久收不到新帧。
+    CloseObject(frame.Get());
+    TraceCaptureFrame(backend_name(), IsOk(status) ? "frame" : "read_failed", read_start_us - entered_us, read_us);
+    if (!IsOk(status)) {
+      return status;
     }
 
-    if (NowMicros() >= deadline) {
-      // 没有新帧：这是 NoFrame，不是错误（静态桌面 / 最小化窗口都会这样）。
-      return Status::Timeout;
-    }
-    ::Sleep(1);
+    last_timestamp_us_ = NowMicros();
+    FillFrameFromLayout(layout_, buffer_.data(), buffer_.size(), display_id_, last_timestamp_us_, cursor_baked_, out);
+    return Status::Ok;
   }
 }
 
@@ -605,6 +669,11 @@ void WgcCapture::Shutdown() {
   cursor_baked_ = false;
   border_required_ = false;
   access_lost_ = false;
+  // 精度必须成对还原：抬着 1ms 全局计时器会一直阻止系统进低功耗状态。
+  if (timer_resolution_raised_) {
+    ::timeEndPeriod(kSessionTimerPeriodMs);
+    timer_resolution_raised_ = false;
+  }
 }
 
 }  // namespace win

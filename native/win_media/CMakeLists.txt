@@ -99,6 +99,9 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/media/bgra_to_nv12.cpp
   # 光标合成（GDI/DXGI 共用）：纯像素运算，但必须在 MSVC /W4 /WX 下编过一份。
   ${NYCDESK_COMMON_DIR}/src/media/cursor_bake.cpp
+  # 捕获计划（选适配器 / 单帧等待预算）：WGC 与 DXGI 两条路径都问它，
+  # 因此发布构建也必须编同一份 —— 只编到 MinGW 单测里等于没在这一侧验过。
+  ${NYCDESK_COMMON_DIR}/src/media/capture_plan.cpp
   ${NYCDESK_COMMON_DIR}/src/input/input_pipeline.cpp
   ${NYCDESK_COMMON_DIR}/src/input/keymap.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/bignum_vendor.cpp
@@ -181,6 +184,9 @@ target_link_libraries(nycdesk_win_media
   PUBLIC
     nycdesk_common
     d3d11 dxgi windowsapp user32 gdi32 shcore ole32 ws2_32
+    # winmm：timeBeginPeriod —— WGC 帧池轮询的睡眠粒度（默认 Sleep(1) 实际睡 15.67ms，
+    # 1ms 精度下 2.00ms；见 capture_wgc.cpp 里 kSessionTimerPeriodMs 的实测说明）。
+    winmm
     # Media Foundation（P1-5 软编）：mfplat 提供 MFStartup/MFTEnumEx，mfuuid 是 CLSID/GUID，
     # oleaut32 供 ICodecAPI 的 VARIANT 使用。
     mfplat mfuuid oleaut32
