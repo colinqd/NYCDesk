@@ -123,30 +123,7 @@ class PointerMotionPlannerTest {
         }
     }
 
-    // ---------- 拖动优先级 ----------
-
-    @Test
-    fun `按住左键时即使画面已放大_单指滑动也必须是移动光标而不是平移视口`() {
-        assertEquals(
-            "按住状态下唯一合理的解释是拖动（拖窗口/拖选），被缩放态抢走就是「按住了拖不动」",
-            SurfaceMoveAction.Cursor,
-            SurfaceMovePolicy.decide(buttonHeld = true, viewportZoomed = true),
-        )
-    }
-
-    @Test
-    fun `未按住且画面已放大_单指滑动平移视口`() {
-        assertEquals(
-            SurfaceMoveAction.PanViewport,
-            SurfaceMovePolicy.decide(buttonHeld = false, viewportZoomed = true),
-        )
-    }
-
-    @Test
-    fun `未按住且未放大_单指滑动移动光标`() {
-        assertEquals(
-            SurfaceMoveAction.Cursor,
-            SurfaceMovePolicy.decide(buttonHeld = false, viewportZoomed = false),
-        )
-    }
+    // 单指该驱动光标还是平移视口，不再是一个独立的策略对象：**单指永远是光标**，
+    // 平移视口并入双指手势，判定表在 TouchGestureTrackerTest 里按手指数 × 缩放态钉住
+    // （`singleFinger_whenZoomed_stillDrivesCursor` / `twoFingerDrag_whenZoomed_pansViewport…`）。
 }

@@ -63,6 +63,14 @@ class InputPadView(context: Context) : View(context) {
     var onWheel: ((delta: Int, x: Int, y: Int) -> Unit)? = null
 
     /**
+     * 双指平移本端视口的位移（本 View 像素，方向与手指一致）。
+     *
+     * 只有双指拖动会走到这里：单指永远驱动远端光标，平移视口并入双指手势
+     * （放大后单指滑动仍然要能移光标 —— 用户的原话是「缩放后不再能跟随」）。
+     */
+    var onPan: ((dx: Float, dy: Float) -> Unit)? = null
+
+    /**
      * 本地缩放：factor 为相对上一次的倍数，锚点 (focusX, focusY) 是本 View 像素坐标。
      *
      * 缩放是**本端**行为（只改画面摆放与落点映射），不发任何协议消息——远端分辨率没变。
@@ -92,6 +100,17 @@ class InputPadView(context: Context) : View(context) {
      */
     var showFingerFeedback: Boolean = false
 
+    /**
+     * 双指拖动是平移本端视口（true）还是滚远端页面（false），由会话层按「是否放大」同步。
+     *
+     * 判定器是纯 Kotlin，不知道 `RemoteViewport` 的存在；这里只做一个布尔转发。
+     */
+    var twoFingerPansViewport: Boolean = false
+        set(value) {
+            field = value
+            tracker.twoFingerPansViewport = value
+        }
+
     /** 外部按键状态（左键锁存）是否按住：按住时在指尖画环，告诉用户「现在拖就是拖动」。 */
     var externalButtonHeld: Boolean = false
         set(value) {
@@ -102,7 +121,7 @@ class InputPadView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
     private val tracker = TouchGestureTracker(
-        tapTimeoutMs = TouchGestureTracker.DEFAULT_TAP_TIMEOUT_MS,
+        longPressTimeoutMs = TouchGestureTracker.DEFAULT_LONG_PRESS_TIMEOUT_MS,
         tapSlopPx = TouchGestureTracker.DEFAULT_TAP_SLOP_DP * density,
         wheelStepPx = TouchGestureTracker.DEFAULT_WHEEL_STEP_DP * density,
         wheelUnit = TouchGestureTracker.DEFAULT_WHEEL_UNIT,
@@ -138,7 +157,7 @@ class InputPadView(context: Context) : View(context) {
     private val longPressRunnable = Runnable {
         longPressScheduled = false
         if (tracker.longPressFired()) {
-            // 长按已成立：金色环提示「右键已按下」，抬手时自动消失。
+            // 长按已成立：金色环提示「现在抬手是右键、开始移动是拖动」，抬手或移动后消失。
             invalidate()
         }
     }
@@ -153,6 +172,7 @@ class InputPadView(context: Context) : View(context) {
             invalidate()
         }
         tracker.onMove = { dx, dy -> onMove?.invoke(dx, dy) }
+        tracker.onPan = { dx, dy -> onPan?.invoke(dx, dy) }
         tracker.onButton = { button, x, y, down ->
             val point = normalize(x, y)
             if (point != null) onButton?.invoke(button, point.first, point.second, down)
@@ -221,7 +241,9 @@ class InputPadView(context: Context) : View(context) {
                 // ACTION_CANCEL，光标挪一下就断，手指还在动却没反应。
                 parent?.requestDisallowInterceptTouchEvent(true)
                 tracker.down(event.x, event.y, event.eventTime, event.pointerCount)
-                if (event.pointerCount == 1) scheduleLongPress()
+                // 锁存开关已经按着左键时，长按逻辑让位：那根手指的意图是「拖」，
+                // 再排一次长按定时器就会在拖动途中多出一次右键单击。
+                if (event.pointerCount == 1 && !externalButtonHeld) scheduleLongPress()
                 return true
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -268,7 +290,7 @@ class InputPadView(context: Context) : View(context) {
     private fun scheduleLongPress() {
         if (longPressScheduled) return
         longPressScheduled = true
-        postDelayed(longPressRunnable, TouchGestureTracker.DEFAULT_TAP_TIMEOUT_MS)
+        postDelayed(longPressRunnable, tracker.longPressTimeoutMs)
     }
 
     private fun cancelLongPressTimer() {

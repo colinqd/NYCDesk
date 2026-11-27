@@ -122,20 +122,3 @@ class PointerMotionPlanner {
         }
     }
 }
-
-/**
- * 单指拖动该驱动光标还是挪本端视口。
- *
- * 为什么这是个需要单独钉住的判据：两者都是「手指在画面上滑动」，但一个发包、一个纯本端。
- * 优先级只有一条硬规矩 —— **按住状态下必须是拖动**。用户按住左键再从画面上滑，
- * 意图只可能是拖窗口/拖选，绝不是挪视口；若此时被放大态抢去平移，手感就是「按住了却拖不动」。
- */
-enum class SurfaceMoveAction { Cursor, PanViewport }
-
-object SurfaceMovePolicy {
-    fun decide(buttonHeld: Boolean, viewportZoomed: Boolean): SurfaceMoveAction = when {
-        buttonHeld -> SurfaceMoveAction.Cursor
-        viewportZoomed -> SurfaceMoveAction.PanViewport
-        else -> SurfaceMoveAction.Cursor
-    }
-}

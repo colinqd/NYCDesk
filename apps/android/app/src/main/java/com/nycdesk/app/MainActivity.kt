@@ -5,7 +5,6 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
@@ -37,8 +36,6 @@ import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.input.PointerMotionPlanner
 import com.nycdesk.app.input.ScanCodes
 import com.nycdesk.app.input.SoftKeyboardBridge
-import com.nycdesk.app.input.SurfaceMoveAction
-import com.nycdesk.app.input.SurfaceMovePolicy
 import com.nycdesk.app.input.TextDiffPlanner
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.VideoFrameAssembler
@@ -845,9 +842,12 @@ class MainActivity : Activity() {
     /**
      * 左键锁存开关：按下 → 在画面上滑动 → 再按一次松开。
      *
-     * 为什么不是手势：单击已经占用了「按下并立刻抬起」，长按被右键占用，单指拖动被
-     * 「只移动光标」占用（那是高频操作，改成拖拽会让日常移动误拖文件/窗口）。
-     * 显式开关是唯一不破坏既有语义的表达方式。
+     * 这是**重度用户**的显式档，不再是拖窗口的唯一途径：按住不动 400ms 后直接移动
+     * 就是拖动（见 `TouchGestureTracker`）。保留它是因为「先按死左键、再慢慢点/滑」
+     * 在某些操作里更稳（比如精确拖选框），而且长按手势对触摸屏的抖动更敏感。
+     *
+     * 两者不能互相打架：锁存按住时输入面不再排长按定时器（长按逻辑让位），
+     * 否则拖动途中会多出一次右键单击。
      */
     private fun toggleLeftLatch() {
         val press = !leftButtonLatched
@@ -992,12 +992,6 @@ class MainActivity : Activity() {
         button.contentDescription = if (absolute) "mode:direct" else "mode:touchpad"
     }
 
-    /** 当前这一帧的单指移动该驱动光标还是挪视口（判据在纯 Kotlin 的 SurfaceMovePolicy 里）。 */
-    private fun moveActionIsCursor(): Boolean = SurfaceMovePolicy.decide(
-        buttonHeld = leftButtonLatched,
-        viewportZoomed = viewport.isZoomed,
-    ) == SurfaceMoveAction.Cursor
-
     /**
      * 按输入面尺寸与远端画面尺寸反算相对位移的增益。
      *
@@ -1101,45 +1095,43 @@ class MainActivity : Activity() {
             //    手指落在画面上的哪一点，远端光标就去哪一点；按住左键时它自动变成拖动
             //    （宿主那边按键状态独立维护，光标跟着手走 = 拖着窗口/文件走）。
             //
-            //    放大态且没按住左键时不发：那时单指拖动是「挪本端视口」，顺手把光标也拖走
-            //    就是两个东西同时在动。按住了则相反 —— 唯一合理的解释是拖动，见 SurfaceMovePolicy。
+            //    单指**永远**是光标，放大态也一样：缩放只改 `viewport.fit` 的映射，
+            //    落点跟着画面一起放大，手指点哪儿光标就到哪儿。旧实现在放大态把单指滑动
+            //    路由成平移视口，一个包都不发 —— 用户的原话是「缩放后不再能跟随」。
             pad.onTrack = { x, y ->
-                if (inputMode == PointerMotionPlanner.Mode.Absolute && moveActionIsCursor()) {
+                if (inputMode == PointerMotionPlanner.Mode.Absolute) {
                     val fit = viewport.fit(pad.width.toDouble(), pad.height.toDouble())
                     val point = planner.absolutePosition(fit, x, y)
                     if (point != null) {
                         lastPoint = point
                         sendAbsolute(point)
                     }
-                } else if (inputMode == PointerMotionPlanner.Mode.Absolute) {
-                    // 位置帧被路由规则挡下了（放大态且没按住键 → 这一下手势是挪视口）。
-                    // 真机上「手指动、光标不动」唯一不能靠眼看分辨的就是这一类，留一行日志。
-                    val now = SystemClock.uptimeMillis()
-                    if (now - lastTrackSkipLogAt >= 500) {
-                        lastTrackSkipLogAt = now
-                        Log.i("NYCDESK", "track_skipped zoomed=${viewport.isZoomed} held=$leftButtonLatched")
-                    }
                 }
             }
 
-            // ② 手指**位移**。
-            //    * 挪视口：纯本端，一个字不发；
-            //    * 相对语义：乘增益换成远端物理像素，亚像素余量留到下一帧（误差扩散）。
+            // ② 手指**位移**：只有相对语义（触摸板）用得上，乘增益换成远端物理像素，
+            //    亚像素余量留到下一帧（误差扩散）。
             //
             //    绝对语义下这里什么都不做：位置已经由 ① 逐帧发过了。曾经「直接点击模式」
             //    在这一支写的是 Unit —— 那正是「手指在画面上滑动、远端光标不动」的直接原因。
             pad.onMove = { dx, dy ->
-                if (moveActionIsCursor()) {
-                    if (inputMode == PointerMotionPlanner.Mode.Incremental) {
-                        val step = planner.relativeStep(dx, dy)
-                        if (step.dx != 0 || step.dy != 0) sendRelative(step.dx, step.dy)
-                    }
-                } else {
-                    val moved = viewport.applyPan(
-                        pad.width.toDouble(), pad.height.toDouble(),
-                        dx.toDouble(), dy.toDouble(),
-                    )
-                    if (moved) refreshGeometry()
+                if (inputMode == PointerMotionPlanner.Mode.Incremental) {
+                    val step = planner.relativeStep(dx, dy)
+                    if (step.dx != 0 || step.dy != 0) sendRelative(step.dx, step.dy)
+                }
+            }
+
+            // ③ 双指平移视口：纯本端，一个包都不发。放大后才有效（1x 时
+            //    `RemoteViewport.applyPan` 自己返回 false，那时双指拖动走滚轮）。
+            pad.onPan = { dx, dy ->
+                val moved = viewport.applyPan(
+                    pad.width.toDouble(), pad.height.toDouble(),
+                    dx.toDouble(), dy.toDouble(),
+                )
+                // 几何变了，绝对落点的换算基准也就变了：余量与去重基准必须一起作废。
+                if (moved) {
+                    planner.reset()
+                    refreshGeometry()
                 }
             }
 
@@ -1761,9 +1753,12 @@ class MainActivity : Activity() {
             if (viewport.isPanned) " · 已偏移" else "",
         )
         resetZoomButton.visibility = if (viewport.isZoomed || viewport.isPanned) View.VISIBLE else View.GONE
+        // 双指拖动走哪条路由由「是否放大」决定：放大后有内容可挪 → 平移视口；
+        // 1x 时画面完整可见 → 继续滚远端页面（两者都不丢）。
+        inputPad?.twoFingerPansViewport = viewport.isZoomed
         updatePointerGain()
-        // 几何是输入路由的判据之一（放大态的单指拖动是挪视口，不是移光标）。真机上
-        // 面板上看不到这行字时，logcat 里必须有据可查，否则「为什么不发位移包」只能靠猜。
+        // 几何是输入路由的判据之一（双指拖动是平移还是滚页面）。真机上
+        // 面板上看不到这行字时，logcat 里必须有据可查，否则「为什么不发滚轮包」只能靠猜。
         val text = "${geometryLabel.text}|${stage.width}x${stage.height}"
         if (text != loggedGeometry) {
             loggedGeometry = text
@@ -1773,9 +1768,6 @@ class MainActivity : Activity() {
 
     /// 上一次打进日志的几何读数（只在变化时打，避免每帧刷屏）。
     private var loggedGeometry: String = ""
-
-    /// 上一次打进日志的「位置帧被路由挡下」时刻（500ms 节流，避免每帧刷屏）。
-    private var lastTrackSkipLogAt: Long = 0L
 
     /** 当前会话的 SRP 状态（null 表示未握手/无需握手）。 */
     private fun sig0SrpState(): Boolean? = session?.srpAuthenticated
