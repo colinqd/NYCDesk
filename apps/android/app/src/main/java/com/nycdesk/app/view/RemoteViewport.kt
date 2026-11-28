@@ -15,14 +15,14 @@ import kotlin.math.abs
  *
  * 状态只有三个自由度：（锚点 u, v）+ 缩放倍数 + 平移。内容矩形恒为
  *
- *   offset = anchor × base × (1 - scale) + pan
+ *   offset = 居中位 + pan
  *   size   = base × scale
  *
- * `anchor = 0.5`、`pan = 0`、`scale = 1` 三者同时成立时 offset = 0、size = base，
+ * `pan = 0`、`scale = 1` 时 offset = 居中位、size = base，
  * 与 [LetterboxFit.contain] 逐位一致 —— 这是三端坐标一致性夹具要求的不动点。
  *
- * [applyPinch] 只负责定 anchor（让手指下那一点在缩放前后落在同一像素）；
- * [applyPan] 只负责挪 pan（1:1 跟手）。两个方法各管一个自由度，互不反解，
+ * [applyPinch] 定 anchor（让手指下那一点在缩放前后落在同一像素），并把落点一次性
+ * 换算成 pan；[applyPan] 只负责挪 pan（1:1 跟手）。两个方法各管一个自由度，互不反解，
  * 就不会出现「捏合改完锚点、拖动又去改锚点」这种此消彼长的手感跳变。
  */
 class RemoteViewport(
@@ -43,11 +43,12 @@ class RemoteViewport(
     private var anchorV = 0.5
 
     /**
-     * 平移量（控件像素）：内容左上角相对「锚点基准位」的偏移。
+     * 平移量（控件像素）：内容相对**居中位**的偏移（`fit` 里 offset = 居中位 + pan）。
      *
-     * 为什么基准取锚点基准位而不是屏幕居中：拖动时锚点与倍数都不变，基准就固定不动，
-     * 偏移量与手指位移严格 1:1。若拿屏幕居中当基准，居中位置本身随倍数变化，
-     * 拖动与缩放会互相渗进对方的结果里。
+     * 为什么基准取居中位而不是锚点基准位：可拖动余量必须只由「内容 − 控件」决定。
+     * 基准若取锚点基准位，夹取区间就整体跟着锚点走，锚点偏一侧时另一侧的桌面永远够不到
+     * （4x 横屏 anchorV≈0.926，纵向只有 36% 的内容可达）。锚点仍然决定捏合时哪一点不动，
+     * 但那份位移在 [applyPinch] 里一次性写进 pan，之后拖动只动 pan。
      */
     private var panX = 0.0
     private var panY = 0.0
@@ -84,13 +85,14 @@ class RemoteViewport(
      */
     val isPannable: Boolean get() = abs(scale - 1.0) > PAN_SCALE_BAND
 
-    /** 平移量（控件像素）：验收脚本拿它证明「边界上继续拖不改几何」。 */
+    /** 平移量（控件像素）：相对**居中位**的偏移。验收脚本拿它证明「边界上继续拖不改几何」。 */
     val panOffsetX: Double get() = panX
     val panOffsetY: Double get() = panY
 
     /**
-     * 当前倍数下两轴各自的可拖动余量（控件像素）：`panX ∈ [-slackX, +slackX]`。
+     * 当前倍数下两轴各自的可拖动余量（控件像素）：正常拖动时 `panX ∈ [-slackX, +slackX]`。
      *
+     * 余量**只看溢出量**：`2 × slack + 控件尺寸 = 内容尺寸`，与缩放锚点无关。
      * 为什么要把它暴露出来：余量为 0 的轴「怎么推都不动」，这是几何事实而不是手势失灵 ——
      * 边缘跟随的验收判据、日志与单测都必须能读到这个数，否则「推不动」只能靠猜。
      */
@@ -156,14 +158,17 @@ class RemoteViewport(
     }
 
     /**
-     * 锚点基准位（横向）：**不含**任何拖动偏移时，内容左边缘应该落的位置。
+     * 锚点基准位（横向）：捏合落地时，内容左边缘应该落的位置。
      *
-     * 锚点在这里只当「缩放中心」用，它在可动区间里的位置按倍数线性插值：
-     *   anchor = 0.5（居中）  → 基准 = (box - w) / 2   —— 与 contain 重合，夹紧两端对称
-     *   anchor = 0（贴左）     → 基准 = 0               —— 左侧顶满，左侧余量 0
-     *   anchor = 1（贴右）     → 基准 = box - w         —— 右侧顶满，右侧余量 0
+     * 锚点在这里只当「缩放中心」用，它按倍数线性插值：
+     *   anchor = 0.5（居中）  → 基准 = (box - w) / 2   —— 与 contain 重合
+     *   anchor = 0（贴左）     → 基准 = 0               —— 左侧顶满
+     *   anchor = 1（贴右）     → 基准 = box - w         —— 右侧顶满
      * 这条线必须穿过「居中」，否则 scale = 1 时 offset ≠ contain 的 offset，
      * 三端一致性夹具（coordinate_cases.json，0 容差）立刻红。
+     *
+     * 它**只决定捏合的落点**：[clampOffsetX] 的可拖区间始终盖住整个内容，
+     * 不再像旧实现那样按 `min(anchor, 1-anchor)` 收窄余量。
      */
     private fun anchorBaseX(base: LetterboxFit, boxWidth: Double): Double =
         centeredOffset(boxWidth, base.contentWidth) - anchorU * base.contentWidth * (scale - 1.0)
@@ -182,22 +187,17 @@ class RemoteViewport(
     private fun centeredOffset(box: Double, content: Double): Double = (box - content) / 2.0
 
     /**
-     * 横向可拖动余量：内容溢出可视区时才为正。
+     * 横向可拖动余量：**只看溢出量**，与缩放锚点无关。
      *
-     * 夹紧区间两端由锚点决定 —— 中心锚点两侧对称，靠边的锚点就只有一侧有余量。
+     * 为什么必须和锚点解耦：双击放大的锚点就是点击位置，余量若按 `min(anchor, 1-anchor)`
+     * 缩放，在屏幕边上双击放大就会把另一侧的桌面挤出可拖范围 —— 4x 横屏 anchorV≈0.926 时
+     * 纵向只有 36% 的内容可达，用户的口径是「另一边永远够不到，必须重新缩放一次」。
+     * 锚点仍然决定捏合时哪一点不动（见 [anchorBaseX]），但它不再限制能拖多远。
      */
-    private fun horizontalSlack(boxWidth: Double, width: Double): Double {
-        val towardsLeft = anchorU * width - anchorU * boxWidth
-        val towardsRight = (1.0 - anchorU) * width - (1.0 - anchorU) * boxWidth
-        return minOf(towardsLeft, towardsRight).coerceAtLeast(0.0)
-    }
+    private fun horizontalSlack(boxWidth: Double, width: Double): Double = (width - boxWidth) / 2.0
 
     /** 纵向可拖动余量，与 [horizontalSlack] 同构。 */
-    private fun verticalSlack(boxHeight: Double, height: Double): Double {
-        val towardsTop = anchorV * height - anchorV * boxHeight
-        val towardsBottom = (1.0 - anchorV) * height - (1.0 - anchorV) * boxHeight
-        return minOf(towardsTop, towardsBottom).coerceAtLeast(0.0)
-    }
+    private fun verticalSlack(boxHeight: Double, height: Double): Double = (height - boxHeight) / 2.0
 
     /**
      * 横向偏移的钳制。
@@ -206,21 +206,21 @@ class RemoteViewport(
      *
      * * 内容**不大于**视口（没得拖）：直接取 `contain` 的居中位。任何偏离都会在画面边
      *   露出背景色，看起来像缺了一块。1x 必须落在这一支 —— 夹具在 1x 上带 0 容差。
-     * * 内容**大于**视口（拖得动）：允许内容边缘离开视口边缘到多出「锚点保留在视口
-     *   内的最大位移」。也就是保证锚点那一点始终可见：从把锚点推到视口最左，到推到
-     *   最右，都是合法位置。此时 pan 的取值区间左下界、右下界另一端，宽度正是
-     *   [horizontalSlack]。
-     *
-     * 为什么第二段不夹到「边缘齐平」：捏合时锚点所在的那个归一化点被要求**绝对不动**，
-     * 而它未必正好落在能贴齐的位置上。夹到贴齐就只剩「手指标不漂移」与「不许露黑边」
-     * 二选一，二者不可同时满足。手感优先 —— 手指下那一点不动，是放大缩放的生死线。
-     * 代价是极限情况下会露出一点内容边缘之外的黑，比“点偏了”可接受得多。
+     * * 内容**大于**视口（拖得动）：区间必须**盖住整个内容** —— `[居中 - slack, 居中 + slack]`
+     *   正好把内容的两条边送到视口的两条边上，所以任何锚点放大后都能把任意一侧推到位。
+     *   再把当前的锚点基准位并进区间：捏合刚落地时内容还停在锚点基准位上（例如在左侧
+     *   黑边里捏合，锚点夹到内容左边缘），那一侧不该被夹回来让画面跳一下。锚点因此只影响
+     *   捏合**落点**，不再限制拖动范围。
      */
     private fun clampOffsetX(boxWidth: Double, width: Double, base: LetterboxFit, pan: Double): Double {
         val centered = (boxWidth - width) / 2.0
         if (width <= boxWidth) return centered
         val slack = horizontalSlack(boxWidth, width)
-        return anchorBaseX(base, boxWidth) + clampedPan(pan, slack)
+        val anchor = anchorBaseX(base, boxWidth)
+        val lo = minOf(anchor, centered - slack)
+        val hi = maxOf(anchor, centered + slack)
+        val wanted = if (pan.isFinite()) centered + pan else centered
+        return wanted.coerceIn(lo, hi)
     }
 
     /** 纵向偏移的钳制，与 [clampOffsetX] 同构。 */
@@ -228,20 +228,11 @@ class RemoteViewport(
         val centered = (boxHeight - height) / 2.0
         if (height <= boxHeight) return centered
         val slack = verticalSlack(boxHeight, height)
-        return anchorBaseY(base, boxHeight) + clampedPan(pan, slack)
-    }
-
-    /**
-     * 把平移量夹到该轴的合法余量里。
-     *
-     * 注意这里**只夹显示、不改 panX/panY 状态**：该轴暂时没有余量时，用户的拖动意图
-     * 仍旧留在状态里，等放大到这一轴有了余量就立刻生效，手指不必重新拖一遍。
-     * 反过来若在这里就把状态清零，会出现「上下方向已经放大了却还是拖不动，
-     * 得先拖左右再拖上下」的怪相 —— 那正是真机反馈里「放大了拖不动画面」的一种成因。
-     */
-    private fun clampedPan(pan: Double, slack: Double): Double {
-        if (!pan.isFinite()) return 0.0
-        return pan.coerceIn(-slack, slack)
+        val anchor = anchorBaseY(base, boxHeight)
+        val lo = minOf(anchor, centered - slack)
+        val hi = maxOf(anchor, centered + slack)
+        val wanted = if (pan.isFinite()) centered + pan else centered
+        return wanted.coerceIn(lo, hi)
     }
 
     /**
@@ -249,6 +240,9 @@ class RemoteViewport(
      *
      * 返回 true 表示几何真的变了（调用方据此重排画面）。倍数被夹在 [minScale]×[maxScale]；
      * 夹住时锚点仍按**夹住后的实际倍数**重算，所以「捏到顶再往回捏」不会跳。
+     *
+     * 落点写进 pan：手指下那一点在缩放前后必须落在同一像素（缩放手感的生死线），
+     * 而 pan 的基准是居中位，所以这里一次性把它换算过去。此后拖动只挪 pan。
      */
     fun applyPinch(
         boxWidth: Double,
@@ -261,8 +255,6 @@ class RemoteViewport(
         // 捏合与橡皮筋是两回事：开始缩放就把那条一次性的视觉位移收掉。
         overscrollX = 0.0
         overscrollY = 0.0
-        // 注意：**不清**平移。pan 是用户拖出来的位移，捏合不应把它抹掉；
-        // 而锚点本身也只表达「这一点不动」，不携带位移量。两者互不干涉，各管一个自由度。
         val before = fit(boxWidth, boxHeight)
         if (before.isEmpty) return false
         val target = (scale * factor).coerceIn(minScale, maxScale)
@@ -276,6 +268,22 @@ class RemoteViewport(
         scale = target
         anchorU = u
         anchorV = v
+        // 锚点那一点在缩放前后落在同一像素：它的位置就是 anchorBaseX/Y。pan 的基准是
+        // 居中位，所以这里把落点换算成「相对居中」的偏移一次性写进 pan。
+        // 这一步只搬一次：此后拖动只挪 pan，不会再去反解锚点。该轴没得拖时居中摆放。
+        val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
+        val width = base.contentWidth * scale
+        val height = base.contentHeight * scale
+        panX = if (width <= boxWidth) {
+            0.0
+        } else {
+            anchorBaseX(base, boxWidth) - centeredOffset(boxWidth, width)
+        }
+        panY = if (height <= boxHeight) {
+            0.0
+        } else {
+            anchorBaseY(base, boxHeight) - centeredOffset(boxHeight, height)
+        }
         return true
     }
 
@@ -309,7 +317,7 @@ class RemoteViewport(
         val width = base.contentWidth * scale
         val height = base.contentHeight * scale
 
-        // 夹到合法区间，再换算回「相对基准位的偏移」。夹的是目标值而非增量，
+        // 夹到合法区间，再换算回「相对居中位的偏移」。夹的是目标值而非增量，
         // 所以撞到边界后继续拖不会在状态里累计出一个假的偏移量。
         val targetX = clampOffsetX(boxWidth, width, base, panX + dxPx)
         val targetY = clampOffsetY(boxHeight, height, base, panY + dyPx)
