@@ -16,8 +16,11 @@ object DevTrust {
     /** 生产构建永远返回 false（参数只为与 debug 源集保持同一签名）。 */
     fun enabled(debugBuild: Boolean = false, requested: Boolean = false): Boolean = false
 
-    /** 生产构建没有这条路径：intent 里的 devtrust 被完全忽略。 */
+    /** 生产构建没有这条路径：intent 里的 devtrust / plaintext 被完全忽略。 */
     fun requestFromIntent(intent: android.content.Intent?) = Unit
+
+    /** 生产构建不允许会话通道明文：这个函数根本没有第二个返回值。 */
+    fun allowPlaintext(debugBuild: Boolean = false, requested: Boolean = false): Boolean = false
 
     fun announce(reason: String) = Unit
 }
