@@ -23,7 +23,8 @@ namespace unlock {
 
 inline constexpr std::size_t kSessionKeyBytes = 32;
 
-// 默认目录：Windows = %LOCALAPPDATA%\NYCDesk\NYCDeskInput；其它平台 = ~/.cache/nycdesk/input。
+// 默认目录：Windows = %ProgramData%\NYCDesk\NYCDeskInput（**机器级**：宿主与服务
+// 读同一个文件）；其它平台 = ~/.cache/nycdesk/input。
 // 选 LocalAppData 而不是 ProgramData：未提权的宿主必须能写，而 ProgramData 子目录需要管理员。
 std::string DefaultKeyDirectory();
 

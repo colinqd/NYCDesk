@@ -139,10 +139,12 @@ TEST(types_protocol_constants_come_from_generated_header) {
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kHeartbeatMs), 3000);
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kHeartbeatMiss), 3);
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kMaxFragmentPayload), 1200);
-  // 31 = 19 会话（1..19：13 = input_stats，14 = input_ack，15..18 = 会话控制族
-  // lock_screen / lock_screen_ack / privacy_screen / privacy_screen_ack，19 = lock_state）
+  // 36 = 24 会话（1..24：13 = input_stats，14 = input_ack，15..18 = 会话控制族
+  // lock_screen / lock_screen_ack / privacy_screen / privacy_screen_ack，19 = lock_state，
+  // 20/21 = unlock / unlock_ack，22..24 = unlock_service_get / set / state）
   // + 12 信令（101..112：7 条请求/推送 + 5 条应答）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 31);
-  // 18 = 原有 9 条 + rev 3/8 的 8 条 + rev 9 的 IDENTITY_CHANGED（设备身份已变更）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 18);
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 36);
+  // 23 = 原有 9 条 + rev 3/8 的 8 条 + rev 9 的 IDENTITY_CHANGED + rev 14 的 5 条 UNLOCK_*
+  // （口令被拒 / 非锁屏态 / 执行端不可用 / 内部失败 / 服务被关闭）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 23);
 }

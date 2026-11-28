@@ -12,6 +12,8 @@
 // UIPI 限制与原实现相同：目标前台窗口完整性级别更高时 SendInput 返回 0；这里翻成
 // InjectFailed 如实上报，不重试、不伪装成功。
 
+#include "win_detail.hpp"
+
 #include "nycdesk/unlock/platform.hpp"
 
 #include <windows.h>
@@ -22,19 +24,6 @@
 namespace nycdesk {
 namespace unlock {
 namespace {
-
-std::string Win32Text(const char* what, DWORD code) {
-  wchar_t buffer[192] = L"";
-  ::FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0,
-                   buffer, 192, nullptr);
-  std::string text = Narrow(buffer);
-  while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
-    text.pop_back();
-  }
-  char head[96];
-  std::snprintf(head, sizeof(head), "%s (win32=%lu) ", what, static_cast<unsigned long>(code));
-  return std::string(head) + text;
-}
 
 void SetDetail(std::string* detail, std::string text) {
   if (detail != nullptr) {
@@ -49,6 +38,7 @@ LONG ToAbsolute(std::uint16_t norm) {
 
 class SystemInputSink : public RequestHandler::Sink {
  public:
+  explicit SystemInputSink(int target_session) : target_session_(target_session) {}
   ~SystemInputSink() override {
     if (desktop_ != nullptr) {
       ::CloseDesktop(desktop_);
@@ -65,11 +55,11 @@ class SystemInputSink : public RequestHandler::Sink {
     // 同一进程同一会话，见报告里的 masktest 三行对照）。这一条不写在注释里下次必然再踩。
     const HDESK desktop = ::OpenInputDesktop(0, FALSE, 0x000F01FFu);
     if (desktop == nullptr) {
-      SetDetail(detail, Win32Text("OpenInputDesktop 失败", ::GetLastError()));
+      SetDetail(detail, detail::Win32Text("OpenInputDesktop 失败", ::GetLastError()));
       return Status::NotSupported;
     }
     if (!::SetThreadDesktop(desktop)) {
-      SetDetail(detail, Win32Text("SetThreadDesktop 失败", ::GetLastError()));
+      SetDetail(detail, detail::Win32Text("SetThreadDesktop 失败", ::GetLastError()));
       ::CloseDesktop(desktop);
       return Status::NotSupported;
     }
@@ -91,7 +81,7 @@ class SystemInputSink : public RequestHandler::Sink {
     }
     if (::SendInput(1, &input, sizeof(INPUT)) != 1) {
       // 返回值 0 时 GetLastError 也可能是 ERROR_SUCCESS（UIPI 静默丢弃）；把两者都带上。
-      SetDetail(detail, Win32Text("SendInput(键盘) 未生效", ::GetLastError()));
+      SetDetail(detail, detail::Win32Text("SendInput(键盘) 未生效", ::GetLastError()));
       ResetDesktop();
       return Status::IoError;
     }
@@ -147,14 +137,40 @@ class SystemInputSink : public RequestHandler::Sink {
       return Status::InvalidArgument;
     }
     if (::SendInput(count, inputs, sizeof(INPUT)) != count) {
-      SetDetail(detail, Win32Text("SendInput(鼠标) 未生效", ::GetLastError()));
+      SetDetail(detail, detail::Win32Text("SendInput(鼠标) 未生效", ::GetLastError()));
       ResetDesktop();
       return Status::IoError;
     }
     return Status::Ok;
   }
 
+  // 解锁是**跨会话**的能力：服务在会话 0，锁屏界面在会话 N。本进程自己到不了那个桌面，
+  // 所以把助手进程投放进目标会话（见 helper_win.cpp），由它去 OpenInputDesktop。
+  UnlockOutcome Unlock(const std::string& password, std::string* detail) override {
+    const int code =
+        LaunchUnlockHelper(target_session_, CurrentProcessImagePath(), password, 25000);
+    switch (code) {
+      case 0:
+        return UnlockOutcome::Ok;
+      case 2:
+        SetDetail(detail, "口令被拒绝，或输入没有到达登录框（安全桌面上无法区分这两者）");
+        return UnlockOutcome::WrongPassword;
+      case 3:
+        SetDetail(detail, "目标会话此刻不是锁屏态，已拒绝注入");
+        return UnlockOutcome::NotLocked;
+      case -2:
+        SetDetail(detail, "助手进程超时未返回");
+        return UnlockOutcome::Unavailable;
+      default:
+        SetDetail(detail, std::string("助手进程不可用（退出码 ") + std::to_string(code) +
+                              "）：需要以 SYSTEM 运行的服务");
+        return UnlockOutcome::Unavailable;
+    }
+  }
+
  private:
+  int target_session_{-1};
+
   // 失败后丢掉桌面缓存：下一次请求重新 OpenInputDesktop，能跟上「桌面刚切走/切回」。
   void ResetDesktop() {
     if (desktop_ != nullptr) {
@@ -168,8 +184,8 @@ class SystemInputSink : public RequestHandler::Sink {
 
 }  // namespace
 
-std::unique_ptr<RequestHandler::Sink> CreateSystemInputSink() {
-  return std::unique_ptr<RequestHandler::Sink>(new SystemInputSink());
+std::unique_ptr<RequestHandler::Sink> CreateSystemInputSink(int target_session) {
+  return std::unique_ptr<RequestHandler::Sink>(new SystemInputSink(target_session));
 }
 
 }  // namespace unlock

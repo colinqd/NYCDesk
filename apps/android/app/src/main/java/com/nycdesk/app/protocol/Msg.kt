@@ -259,6 +259,12 @@ object Msg {
     const val CONTROL_PRIVACY_SCREEN: String = "PrivacyScreen"
     // schema_rev 13：被控端 → 主控端的单向推送。本端只解析、不构造（没有对应出站函数）。
     const val CONTROL_LOCK_STATE: String = "LockState"
+    // schema_rev 14：远程解锁（口令随请求走会话通道；通道本身是 TLS 1.3 + pin）与
+    // 「远程解锁服务」的启停（真值是 SCM，不是本地记忆值）。
+    const val CONTROL_UNLOCK: String = "Unlock"
+    const val CONTROL_UNLOCK_SERVICE_GET: String = "UnlockServiceGet"
+    const val CONTROL_UNLOCK_SERVICE_SET: String = "UnlockServiceSet"
+    const val CONTROL_UNLOCK_SERVICE_STATE: String = "UnlockServiceState"
     const val LOCK_STATE_LOCKED: String = "Locked"
     const val LOCK_STATE_UNLOCKED: String = "Unlocked"
 
@@ -279,6 +285,41 @@ object Msg {
         Json.stringify(
             linkedMapOf<String, Any?>(
                 "action" to CONTROL_PRIVACY_SCREEN,
+                "seq" to seq,
+                "enabled" to enabled,
+            ),
+        )
+
+    /**
+     * `session.unlock`（id=20，schema_rev 14）：用远端口令解锁被控端会话。
+     *
+     * 口令只存在于这条 JSON 里：会话通道是 TLS 1.3 + pin 校验（明文通道在客户端侧被直接拒绝），
+     * 所以不另叠一层自研加密。**不落盘、不进日志**：任何调用点都不许把 password 拼进异常
+     * 消息或诊断串（这条约束在三端各有一处注释，见 protocol.toml 的同名字段）。
+     */
+    fun unlock(seq: Long, password: String): String =
+        Json.stringify(
+            linkedMapOf<String, Any?>(
+                "action" to CONTROL_UNLOCK,
+                "seq" to seq,
+                "password" to password,
+            ),
+        )
+
+    /** `session.unlock_service_get`（id=22）：查被控端服务的真状态（SCM 实查）。 */
+    fun unlockServiceGet(seq: Long): String =
+        Json.stringify(
+            linkedMapOf<String, Any?>(
+                "action" to CONTROL_UNLOCK_SERVICE_GET,
+                "seq" to seq,
+            ),
+        )
+
+    /** `session.unlock_service_set`（id=23）：启停被控端的远程解锁服务。 */
+    fun unlockServiceSet(seq: Long, enabled: Boolean): String =
+        Json.stringify(
+            linkedMapOf<String, Any?>(
+                "action" to CONTROL_UNLOCK_SERVICE_SET,
                 "seq" to seq,
                 "enabled" to enabled,
             ),

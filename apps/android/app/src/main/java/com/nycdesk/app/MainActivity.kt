@@ -73,6 +73,7 @@ import com.nycdesk.app.protocol.RemoteControlInbound
 import com.nycdesk.app.protocol.Reply
 import com.nycdesk.app.protocol.SessionControlAck
 import com.nycdesk.app.session.RemoteControlState
+import com.nycdesk.app.session.RemoteUnlockState
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.EdgeAutoPan
 import com.nycdesk.app.view.OrientationChoice
@@ -200,8 +201,19 @@ class MainActivity : Activity() {
     /// 有两处「看起来对」的错法——锁屏后让用户以为断线了、隐私屏降级却报成功——都只有把
     /// 判断从点击回调里挪出来才钉得住。
     private val remoteControl = RemoteControlState()
+
+    /**
+     * 远程解锁的界面状态机（`session/RemoteUnlockState.kt`，纯 Kotlin + JVM 单测）。
+     *
+     * 三者分开是刻意的：锁屏/隐私屏回答「远端现在是不是锁着」，解锁回答「这次口令的结论」，
+     * 服务开关回答「被执行端允许执行吗」。混成一个状态，界面就会出现「按钮写着可解锁、
+     * 实际服务已停」这种只能靠重连自愈的不一致。
+     */
+    private val remoteUnlock = RemoteUnlockState()
     private var remoteNotice: TextView? = null
     private var lockScreenButton: TextView? = null
+    private var unlockButton: TextView? = null
+    private var unlockServiceButton: TextView? = null
     private var privacyScreenButton: TextView? = null
 
     /// 边缘自动平移：当前推力与最近一次指尖上报时刻（手指停住就不推）。
@@ -1546,6 +1558,19 @@ class MainActivity : Activity() {
         }
         controlRow.addView(privacyScreenButton)
 
+        // 远程解锁（schema_rev 14）：只有被控端**确实锁着**时才可点（canAttempt 判的就是
+        // 「宿主说锁着」）。锁着的时候画面是黑的，用户只能靠这颗按钮回来。
+        unlockButton = barButton("解锁") { onUnlockTapped() }.apply {
+            contentDescription = "远程解锁：向被控端输入 Windows 口令（仅在其处于锁屏状态时可用）"
+        }
+        controlRow.addView(unlockButton)
+
+        // 服务开关（SCM 启停）：真值来自被控端实查，不可用就显示「未知/已停止」，不猜。
+        unlockServiceButton = barButton("解锁服务") { onUnlockServiceTapped() }.apply {
+            contentDescription = "启停被控端的远程解锁服务（需要安装时已授予该账户权限）"
+        }
+        controlRow.addView(unlockServiceButton)
+
         zoomRow.addView(barButton(ZOOM_ACTUAL_LABEL) { zoomToActualSize() }.apply {
             contentDescription = "100%：1 远端像素对 1 设备像素"
         })
@@ -2480,6 +2505,13 @@ class MainActivity : Activity() {
     private data class SpecialKey(val label: String, val scanCode: Int, val toggle: Boolean = false)
 
     private companion object {
+        /// 远程解锁等待上限：被控端给助手进程 30s（输入 + 等 WTS 判定），这里留 5s 余量。
+        /// 比远端预算短会把「其实解锁成功了」报成超时，而超时的处置里包含「已用掉一次机会」。
+        const val UNLOCK_TIMEOUT_MS = 35_000L
+
+        /// 服务启停的回包上限：SCM 换状态最长等 10s，再留 2s。
+        const val SERVICE_TIMEOUT_MS = 12_000L
+
         /// 用户层端点（用户填写的 host/port）落在自己的 SharedPreferences 里，删掉即「恢复配置默认」。
         const val PREFS_NAME = "nycdesk"
         const val KEY_USER_ENDPOINT = "endpoint_user"
@@ -3508,6 +3540,161 @@ class MainActivity : Activity() {
         renderState()
     }
 
+    /** 最近一次由被控端回报的服务状态说明（仅用于对话框，不进状态机）。 */
+    private var remoteServiceReason: String = ""
+
+    /**
+     * 解锁入口：只有被控端确实锁着才允许走到这里；口令输入框一次性使用、不回填。
+     *
+     * 输入类型用 TYPE_CLASS_TEXT|TYPE_TEXT_VARIATION_PASSWORD：Windows 账户口令可能含字母
+     * 与符号，用数字键盘等于把一部分用户挡在门外；同时关掉自动纠错与建议（它们会把口令
+     * 写进输入法的候选/学习库 —— 那等于把口令落盘到第三方应用里）。
+     */
+    private fun onUnlockTapped() {
+        if (!remoteUnlock.canAttempt) {
+            showError(remoteUnlock.blockedReason() ?: "当前不能解锁")
+            return
+        }
+        val input = EditText(this).apply {
+            inputType = 0x00000081 // TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
+            hint = "Windows 登录口令"
+            setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE)
+            // 关掉纠错/建议：口令不应进入输入法的学习库。
+            isSelected = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
+        AlertDialog.Builder(this)
+            .setTitle("远程解锁被控端")
+            .setMessage(
+                "将把下面这次输入的口令发送到被控端，由它在本机锁屏界面上输入（全程 TLS + pin，不落盘、不记录）。" +
+                    "剩余 ${remoteUnlock.attemptsLeft} 次尝试；若始终不成功，请在被控端本机键盘上解锁。",
+            )
+            .setView(input)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("解锁") { _, _ ->
+                val password = input.text.toString()
+                input.setText("")
+                if (password.isEmpty()) {
+                    showError("口令为空")
+                    return@setPositiveButton
+                }
+                sendUnlockAttempt(password)
+            }
+            .show()
+    }
+
+    private fun sendUnlockAttempt(password: String) {
+        val s = session
+        if (s == null) {
+            showError("尚未连接，无法解锁")
+            return
+        }
+        val seq = remoteUnlock.beginAttempt(password) ?: run {
+            showError(remoteUnlock.blockedReason() ?: "当前不能解锁")
+            return
+        }
+        remoteUnlock.noteAttemptSent(seq)
+        applyUnlockUi()
+        scheduleUnlockTimeout(seq)
+        inputExecutor.execute {
+            try {
+                s.requestUnlock(seq, password)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    // 异常消息里可能带请求内容：只取类型名，不回显 message。
+                    if (remoteUnlock.onSendFailed(seq, e.javaClass.simpleName)) {
+                        showError(remoteUnlock.lastMessage ?: "发送失败")
+                        applyUnlockUi()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun scheduleUnlockTimeout(seq: Long) {
+        // 比被控端自己的预算宽：宿主给助手 30s（含输入与 WTS 判定），这里再留 5s 余量。
+        stage.postDelayed({
+            if (remoteUnlock.onTimeout(seq)) {
+                showError(remoteUnlock.lastMessage ?: "解锁超时")
+                applyUnlockUi()
+            }
+        }, UNLOCK_TIMEOUT_MS)
+    }
+
+    /**
+     * 服务开关：先问真值，再让用户选「开启/停止」。
+     *
+     * 为什么不做一个直接取反的开关：真值可能是「未知」（还没查过 / 服务没装），取反在没有
+     * 真值的时候只是猜。先查一次、再让人选，代价是一次额外往返，换来的是界面上永远显示
+     * 实际状态。
+     */
+    private fun onUnlockServiceTapped() {
+        val s = session
+        if (s == null) {
+            showError("尚未连接，无法查询解锁服务")
+            return
+        }
+        if (remoteUnlock.serviceRunning == null) {
+            requestUnlockServiceState()
+            return
+        }
+        val running = remoteUnlock.serviceRunning == true
+        val detail = if (remoteUnlock.serviceReason.isNotEmpty()) {
+            "\n\n被控端：${remoteUnlock.serviceReason}"
+        } else {
+            ""
+        }
+        AlertDialog.Builder(this)
+            .setTitle("远程解锁服务")
+            .setMessage("当前状态：${remoteUnlock.serviceLabel().removePrefix("解锁服务：")}$detail")
+            .setPositiveButton(if (running) "停止" else "开启") { _, _ ->
+                setUnlockService(enabled = !running)
+            }
+            .setNeutralButton("刷新状态", { _, _ -> requestUnlockServiceState() })
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun requestUnlockServiceState() {
+        val s = session ?: return
+        val seq = remoteUnlock.beginServiceQuery()
+        applyUnlockUi()
+        scheduleServiceTimeout(seq)
+        inputExecutor.execute {
+            try {
+                s.requestUnlockService(seq)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (remoteUnlock.onServiceSendFailed(e.javaClass.simpleName)) applyUnlockUi()
+                }
+            }
+        }
+    }
+
+    private fun setUnlockService(enabled: Boolean) {
+        val s = session ?: return
+        val seq = remoteUnlock.beginServiceSet()
+        applyUnlockUi()
+        scheduleServiceTimeout(seq)
+        inputExecutor.execute {
+            try {
+                s.setUnlockService(seq, enabled)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (remoteUnlock.onServiceSendFailed(e.javaClass.simpleName)) applyUnlockUi()
+                }
+            }
+        }
+    }
+
+    private fun scheduleServiceTimeout(seq: Long) {
+        // 启停要等 SCM 真的换状态（最长 10s），超时给到 12s；回包与超时都只改这一颗按钮。
+        stage.postDelayed({
+            if (remoteUnlock.onServiceTimeout(seq)) applyUnlockUi()
+        }, SERVICE_TIMEOUT_MS)
+    }
+
     /**
      * 锁屏按钮：先二次确认，确认之后才发请求。
      *
@@ -3607,6 +3794,19 @@ class MainActivity : Activity() {
                 errorCode = ack.errorCode,
                 message = ack.message,
             )
+            is SessionControlAck.Unlock -> {
+                if (remoteUnlock.onAck(ack.seq, ack.ok, ack.errorCode, ack.message)) {
+                    // 口令的结论只在这里显示一次；**不重开对话框**，用户要再试必须自己再点
+                    // 一次入口（避免手滑连点把三次机会用完）。
+                    showError(remoteUnlock.lastMessage ?: "解锁失败")
+                    if (ack.ok) {
+                        // 解锁成功之后立刻向服务问一次真值：会话已解锁，开关的 available
+                        // 会从「无交互会话」翻成可用，界面不该等到下一次会话才更新。
+                        requestUnlockServiceState()
+                    }
+                }
+                applyUnlockUi()
+            }
         }
         applyRemoteControlUi()
     }
@@ -3649,6 +3849,34 @@ class MainActivity : Activity() {
             button.isEnabled = !snapshot.privacyBusy
             button.alpha = if (button.isEnabled) 1f else 0.45f
         }
+        applyUnlockUi()
+    }
+
+    /**
+     * 解锁相关的界面（入口 + 服务开关）。
+     *
+     * 入口的可用性只由 [RemoteUnlockState.canAttempt] 决定：状态未知、未锁屏、次数用尽、
+     * 有待回包，四种情况都必须压住按钮并说清原因 —— 一颗永远可点、点了什么都不发生的按钮
+     * 比没有按钮更让人以为软件坏了。
+     */
+    private fun applyUnlockUi() {
+        unlockButton?.let { button ->
+            val allowed = remoteUnlock.canAttempt
+            button.text = if (remoteUnlock.attemptsLeft < remoteUnlock.maxAttempts &&
+                remoteUnlock.peerLocked == true
+            ) {
+                "解锁（剩 ${remoteUnlock.attemptsLeft} 次）"
+            } else {
+                "解锁"
+            }
+            button.isEnabled = allowed
+            button.alpha = if (allowed) 1f else 0.45f
+        }
+        unlockServiceButton?.let { button ->
+            button.text = remoteUnlock.serviceLabel()
+            button.isEnabled = !remoteUnlock.serviceBusy
+            button.alpha = if (button.isEnabled) 1f else 0.45f
+        }
     }
 
     private fun onEchoReceived(text: String) {
@@ -3666,10 +3894,27 @@ class MainActivity : Activity() {
                 applyRemoteControlUi()
                 return
             }
+            is RemoteControlInbound.UnlockServiceStateInbound -> {
+                if (remoteUnlock.onServiceState(
+                        inbound.seq,
+                        inbound.running,
+                        inbound.available,
+                        inbound.reason,
+                    )
+                ) {
+                    applyUnlockUi()
+                    // 状态是从 SCM 实查来的，值得让用户看到「英文码之外的那一句」。
+                    if (inbound.reason.isNotEmpty()) remoteServiceReason = inbound.reason
+                }
+                return
+            }
             is RemoteControlInbound.LockState -> {
                 // 宿主说真话：这是「已锁屏」唯一能复原的地方（出帧不算，见 RemoteControlState）。
                 if (remoteControl.onPeerLockState(inbound.locked, inbound.seq)) {
                     applyRemoteControlUi()
+                }
+                if (remoteUnlock.onPeerLockState(inbound.locked, inbound.seq)) {
+                    applyUnlockUi()
                 }
                 return
             }

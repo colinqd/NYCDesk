@@ -40,6 +40,10 @@ if(WIN32)
     src/pipe_win.cpp
     src/inject_win.cpp
     src/service_win.cpp
+    # 服务的 SCM 真状态与启停：客户端设置里的「远程解锁」开关就是它，不是进程内标志。
+    src/service_state_win.cpp
+    # 会话内助手：唯一在锁屏安全桌面上输入口令的地方（CreateProcessAsUser 投放 + 匿名管道送口令）。
+    src/helper_win.cpp
   )
   target_link_libraries(nycdesk_unlock_platform PUBLIC nycdesk_unlock_core
     # advapi32：SCM 与安全描述符；user32：SendInput/桌面；wtsapi32：会话令牌与活动会话查询；
