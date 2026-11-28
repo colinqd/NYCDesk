@@ -108,6 +108,57 @@ inline bool LooksLikeKeyframeRequest(std::string_view text) {
   return IsKeyframeRequestJson(root);
 }
 
+// 会话控制族（schema_rev 12）：lock_screen / privacy_screen 及其两条 ack。
+//
+// 判别靠 action（[enums].ControlAction 的 wire 名）+ ok 是否出现：
+//   * lock_screen        : action=LockScreen，无 ok
+//   * lock_screen_ack    : action=LockScreen，有 ok
+//   * privacy_screen     : action=PrivacyScreen，无 ok
+//   * privacy_screen_ack : action=PrivacyScreen，有 ok
+// 为什么必须有 action 这个「恒等于消息名」的键：会话消息线上没有 id，判别只能看键。
+// lock_screen 一个业务参数都没有，不带 action 时线上就是 `{}`，与任何未来消息不可区分
+// （这条与 IsInputStatsJson 里「只认专有键」是同一条纪律：判据必须是**结构**，不是猜测）。
+// 为什么用 ok 区分请求与应答：ok 是 required bool，三语言生成器都不省略 bool
+// （model.omits_when_empty 只省略可选空字符串/bytes），所以这一位在三端都稳定存在。
+inline bool ControlActionOf(const json::Value& root, ControlAction* out) noexcept {
+  if (!root.IsObject()) {
+    return false;
+  }
+  const json::Value* action = root.Find("action");
+  if (action == nullptr) {
+    return false;
+  }
+  std::string_view text;
+  if (!action->AsString(&text)) {
+    return false;
+  }
+  return ParseControlAction(text, out);
+}
+
+inline bool IsLockScreenJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::LockScreen &&
+         root.Find("seq") != nullptr && root.Find("ok") == nullptr;
+}
+
+inline bool IsLockScreenAckJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::LockScreen &&
+         root.Find("ok") != nullptr;
+}
+
+inline bool IsPrivacyScreenJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::PrivacyScreen &&
+         root.Find("seq") != nullptr && root.Find("ok") == nullptr;
+}
+
+inline bool IsPrivacyScreenAckJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::PrivacyScreen &&
+         root.Find("ok") != nullptr;
+}
+
 // 只有 wire 文本、还没解析的消费方用这个入口。
 //
 // 代价是统计消息被解析两次（判别一次 + DecodeInputStats 一次）。这个取舍是刻意的：

@@ -2,6 +2,7 @@ package com.nycdesk.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -60,13 +61,17 @@ import com.nycdesk.app.net.DevTrust
 import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
 import com.nycdesk.app.net.SessionClient
+import com.nycdesk.app.net.SessionTransport
 import com.nycdesk.app.net.SignalingClient
 import com.nycdesk.app.net.TlsPin
 import com.nycdesk.app.net.TrustKeys
 import com.nycdesk.app.net.TrustResolver
 import com.nycdesk.app.protocol.Candidate
 import com.nycdesk.app.protocol.RemoteDisplay
+import com.nycdesk.app.protocol.RemoteControlInbound
 import com.nycdesk.app.protocol.Reply
+import com.nycdesk.app.protocol.SessionControlAck
+import com.nycdesk.app.session.RemoteControlState
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.EdgeAutoPan
 import com.nycdesk.app.view.OrientationChoice
@@ -119,6 +124,14 @@ class MainActivity : Activity() {
     private lateinit var endpointInfo: TextView
     private lateinit var codeInput: EditText
     private lateinit var pinInput: EditText
+
+    /**
+     * 会话通道的服务端 pin（被控端叶子证书 SPKI）。
+     *
+     * 与信令那条 pin 分开是刻意的：生产里信令服务器与被控端各一张证书，合成一个输入框
+     * 就只能覆盖其中一跳，而缺的那一跳正是媒体与键鼠所在的通道。
+     */
+    private lateinit var sessionPinInput: EditText
     private lateinit var connectButton: Button
     private lateinit var previewButton: Button
     private lateinit var errorText: TextView
@@ -127,12 +140,16 @@ class MainActivity : Activity() {
     private lateinit var connectPane: View
     private lateinit var sessionPane: View
     private lateinit var sessionMeta: TextView
+    /// 常驻的「未加密」标识（仅调试明文会话可见，见 connectSessionChannel）。
+    private lateinit var unencryptedBadge: TextView
     /// 画面 + 输入面合成一体的舞台：既是显示区，也是触摸面。
     private lateinit var stage: FrameLayout
     private lateinit var videoSurface: SurfaceView
     private lateinit var videoPlaceholder: TextView
     private lateinit var videoStats: TextView
     private lateinit var geometryLabel: TextView
+    /// 顶部状态条（帧尺寸/缩放 + 收帧计数）：**调试读数**，默认整条不占位，跟着诊断开关走。
+    private lateinit var statusStrip: LinearLayout
     /// 常驻的缩放比例胶囊（`1.4x`）：既是读数，也是一键回 1x/居中的入口。
     private lateinit var zoomChip: TextView
     private lateinit var coordReadout: TextView
@@ -169,17 +186,33 @@ class MainActivity : Activity() {
     private lateinit var sensitivityLabel: TextView
     private lateinit var sensitivityBar: SeekBar
 
+    /// 远端锁屏 / 隐私屏（schema_rev 12）。
+    ///
+    /// 状态机单独成类（`session/RemoteControlState.kt`，纯 Kotlin + JVM 单测）：这个功能
+    /// 有两处「看起来对」的错法——锁屏后让用户以为断线了、隐私屏降级却报成功——都只有把
+    /// 判断从点击回调里挪出来才钉得住。
+    private val remoteControl = RemoteControlState()
+    private var remoteNotice: TextView? = null
+    private var lockScreenButton: TextView? = null
+    private var privacyScreenButton: TextView? = null
+
     /// 边缘自动平移：当前推力与最近一次指尖上报时刻（手指停住就不推）。
     private var edgePanPush = EdgeAutoPan.Push()
-    private var lastTrackAtMs = 0L
     private var edgePanLastMs = 0L
     private var edgePanScheduled = false
     private var overscrollScheduled = false
+
+    /// 最近一次单指位置（输入面像素，即 stage 坐标）：诊断日志与「按指尖位置重算推力」都要它。
+    private var lastTrackX = 0f
+    private var lastTrackY = 0f
 
     /// 方向两个按钮与手势诊断开关（诊断在控制面板里，默认关）。
     private lateinit var rotateButton: TextView
     private lateinit var lockOrientationButton: TextView
     private lateinit var diagToggleButton: TextView
+
+    /// 手势诊断总开关（默认关）：一个状态管两处调试读数 —— 输入面的判定叠加层与顶部状态条。
+    private var gestureDiag = false
 
     /// 正在被手指拖动。拖动期间禁止按锚点重排 —— 否则 stage 的 layout 回调会
     /// 在每个 MOVE 之后把工具条拽回原位，手感是「怎么拖都不动」（真机踩过）。
@@ -286,6 +319,14 @@ class MainActivity : Activity() {
      * 那时也要能如实显示"明文"而不是留空让人猜。
      */
     private var sessionTransportLabel: String = ""
+
+    /**
+     * 会话页必须**持续可见**的未加密标识；null = 这条会话是加密的（没有要提醒的）。
+     *
+     * 单独一个字段而不是从 [sessionTransportLabel] 里现推：状态条那行会被后续的统计文案
+     * 整行覆盖，靠它兜底的提醒等于没有。
+     */
+    private var sessionBadge: String? = null
     private var session: SessionClient? = null
     private var echoThread: Thread? = null
     // 解码器与 Surface 的绑定交给 DecoderSlot（见 media/DecoderSlot.kt）。
@@ -341,6 +382,11 @@ class MainActivity : Activity() {
         // 否则会先闪一下「旋转·自动」再跳成「已锁定横」。
         orientationState = loadOrientation()
         setContentView(buildRoot())
+        // 先回填用户上次手填的会话 pin，再解析端点：顺序反了会让配置层的值覆盖掉手填值。
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_SESSION_PIN, null)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { sessionPinInput.setText(it) }
         loadEndpoint()
         prefillFromIntent()
         wireEvents()
@@ -383,6 +429,10 @@ class MainActivity : Activity() {
             hostInput.setText(resolved.endpoint.host)
             portInput.setText(resolved.endpoint.port.toString())
             if (resolved.endpoint.pins.isNotEmpty()) pinInput.setText(resolved.endpoint.pins.first())
+            // 会话 pin 同理：用户手填过就尊重手填，否则用配置层给的第一条。
+            if (sessionPinInput.text.isNullOrBlank()) {
+                resolved.endpoint.sessionPins.firstOrNull()?.let { sessionPinInput.setText(it) }
+            }
         } catch (e: Exception) {
             endpoint = null
             configLayerAddr = null
@@ -440,6 +490,14 @@ class MainActivity : Activity() {
                 EndpointConfig.encodeUserLayer(EndpointConfig.Endpoint(host, port)),
             )
         }
+        // 会话 pin 跟地址一起存：只存地址而 pin 留在内存里，重装/重启后就会出现
+        // 「地址对、身份没了」，表现为一条看不懂的「会话通道没有可信身份」。
+        val typedSessionPin = sessionPinInput.text.toString().trim()
+        if (typedSessionPin.isEmpty()) {
+            editor.remove(KEY_SESSION_PIN)
+        } else {
+            editor.putString(KEY_SESSION_PIN, typedSessionPin)
+        }
         editor.apply()
         val base = endpoint
         if (base != null) {
@@ -478,13 +536,16 @@ class MainActivity : Activity() {
         if (port in 1..65535) portInput.setText(port.toString())
         intent.getStringExtra("code")?.let { codeInput.setText(it) }
         intent.getStringExtra("pin")?.let { pinInput.setText(it) }
+        // 会话通道的服务端 pin：真机联调时用 `--es session_pin <64 hex>` 传，
+        // 免得在手机上逐个字符敲 64 位 hex（敲错的表现只是 TLS_PIN_MISMATCH）。
+        intent.getStringExtra("session_pin")?.let { sessionPinInput.setText(it) }
         autoConnect = intent.getBooleanExtra("auto_connect", false)
         // 可选：直连场景被控端开了 --require-code 时，用 srp_code 做会话层 SRP-6a 握手。
         intent.getStringExtra("srp_code")?.let { srpCode = it }
-        // 手势诊断叠加层（默认关）：`--ez diag_gesture true` 起会话，自动化就能直接录判定值。
+        // 手势诊断（默认关）：`--ez diag_gesture true` 起会话，自动化就能直接录判定值。
+        // 顶部状态条也一起打开 —— 自动化与真机验收都要这两处读数。
         if (intent.getBooleanExtra("diag_gesture", false)) {
-            inputPad?.showGestureDiag = true
-            diagToggleButton.text = DIAG_ON_LABEL
+            setGestureDiag(true)
         }
     }
 
@@ -583,7 +644,29 @@ class MainActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         background = roundedBox(Color.parseColor("#161B22"))
         setPadding(dp(16), dp(16), dp(16), dp(16))
-        addView(sectionTitle("连接到被控端"))
+        // 标题行右侧一颗 chevron：端点来源是**诊断信息**，常看它的人不需要，需要它的人才知道
+        // 去哪儿找。收起时整块走 GONE（不占位），错误提示不受这个开关影响。
+        val titleRow = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(
+            sectionTitle("连接到被控端"),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        endpointInfoToggle = TextView(this@MainActivity).apply {
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#8B949E"))
+            // 热区 ≥44dp：字形只有几个 dp，点得着靠的是这块最小尺寸（无障碍下限）。
+            minWidth = dp(44)
+            minHeight = dp(44)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { setEndpointInfoOpen(!endpointInfoOpen) }
+        }
+        titleRow.addView(endpointInfoToggle)
+        addView(titleRow)
         // 当前生效的端点来源（内置默认 / 本地 endpoint.json / 用户填写）。地址与 pin 来源分行说明：
         // 用户只改地址时 pin 仍来自配置层，这两者不同源正是「连不上」最难查的一类。
         endpointInfo = TextView(this@MainActivity).apply {
@@ -599,6 +682,13 @@ class MainActivity : Activity() {
         portInput = labeledInput(this, "信令端口", "来自端点配置")
         codeInput = labeledInput(this, "配对码（6 位）", "123456")
         pinInput = labeledInput(this, "TLS pin（叶子 SPKI SHA-256，64 位 hex）", "来自端点配置")
+        // 会话通道的身份：留空时优先用端点配置的 session_pins；两者都没有就**拒绝明文**
+        // （见 SessionTransport），不是静默降级。界面文案要点明「不留空会怎样」。
+        sessionPinInput = labeledInput(
+            this,
+            "会话 pin（被控端证书 SPKI SHA-256，64 位 hex）",
+            "来自端点的 session_pins；留空回落到配置，两者都没有则拒绝明文",
+        )
 
         errorText = TextView(this@MainActivity).apply {
             textSize = 13f
@@ -608,7 +698,7 @@ class MainActivity : Activity() {
         addView(errorText)
 
         val note = TextView(this@MainActivity).apply {
-            text = "连接走真实 TLS 1.3 + pin + 配对握手；失败会在此显示原因"
+            text = "连接走真实 TLS 1.3 + pin + 配对握手；会话通道缺少 pin 时**不会**降级为明文"
             textSize = 12f
             setTextColor(Color.parseColor("#484F58"))
             setPadding(0, 0, 0, dp(10))
@@ -621,6 +711,39 @@ class MainActivity : Activity() {
         row.addView(connectButton, btnParams())
         row.addView(previewButton, btnParams())
         addView(row)
+        // 两个控件都建好之后再落状态：折叠偏好是上次退出时的那一个。
+        setEndpointInfoOpen(loadEndpointInfoOpen(), persist = false)
+    }
+
+    /** 端点信息来源那一块是否展开（持久化；默认展开 —— 新用户先看见「连的是谁」）。 */
+    private var endpointInfoOpen = true
+    private lateinit var endpointInfoToggle: TextView
+
+    private fun loadEndpointInfoOpen(): Boolean = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        .getBoolean(KEY_ENDPOINT_INFO_OPEN, true)
+
+    /**
+     * 展开/收起端点信息（标题行右侧那颗 chevron）。
+     *
+     * 只动 [endpointInfo] 一个控件：**错误提示 [errorText] 永远可见** —— 用户排查连不上时
+     * 最需要的是失败原因，而不是「这个地址是内置默认还是我填的」。把错误一起收进折叠区，
+     * 等于让最该看见的那行字跟着一个「信息」开关一起消失。
+     */
+    private fun setEndpointInfoOpen(open: Boolean, persist: Boolean = true) {
+        endpointInfoOpen = open
+        if (::endpointInfo.isInitialized) {
+            endpointInfo.visibility = if (open) View.VISIBLE else View.GONE
+        }
+        if (::endpointInfoToggle.isInitialized) {
+            endpointInfoToggle.text = if (open) "▾" else "▸"
+            endpointInfoToggle.contentDescription = if (open) "收起端点信息" else "展开端点信息"
+        }
+        if (persist) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putBoolean(KEY_ENDPOINT_INFO_OPEN, open)
+                .apply()
+        }
+        Log.i("NYCDESK", "endpoint_info_open=$open")
     }
 
     /**
@@ -809,7 +932,19 @@ class MainActivity : Activity() {
      * OnClickListener（可访问性也走同一条路），拖动 = 移动，两者用同一个位移阈值区分。
      * 展开态那一排按钮不装这条监听，于是「按钮可点、空白可拖」两者互不抢手势。
      */
-    private fun installFloatingDrag(view: View, target: FloatingTarget, tapTogglesCollapse: Boolean) {
+    /**
+     * 浮动控件的「拖动 + 轻点」处理。
+     *
+     * [onBackgroundTap] 是给「面板上有一颗不在视图里的热区」准备的（鼠标面板的关闭按钮）：
+     * 轻点（按下后没拖动就抬手）先问它一句，返回 true 就表示这一下已经被那个热区吃掉，
+     * 不再走 performClick。默认 null —— 工具条不传，行为与改造前逐字节一致。
+     */
+    private fun installFloatingDrag(
+        view: View,
+        target: FloatingTarget,
+        tapTogglesCollapse: Boolean,
+        onBackgroundTap: ((Float, Float) -> Boolean)? = null,
+    ) {
         var downRawX = 0f
         var downRawY = 0f
         var startLeft = 0
@@ -860,7 +995,7 @@ class MainActivity : Activity() {
                         )
                         persistFloatingAnchor(target)
                         placeFloating(target)
-                    } else {
+                    } else if (onBackgroundTap?.invoke(event.x, event.y) != true) {
                         // 轻点一律交回控件自己：状态切换只写在 OnClickListener 一处，
                         // 这里再切一次就会「点一下又弹回去」。
                         v.performClick()
@@ -894,7 +1029,7 @@ class MainActivity : Activity() {
             contentDescription = "鼠标控制面板"
             visibility = if (panelAnchor.collapsed) View.GONE else View.VISIBLE
             onToggleButton = { button -> toggleMouseButton(button) }
-            onReleaseAll = { releaseMouseButtons("panel_release_all") }
+            onClose = { closeMousePanel() }
             onWheelNotch = { direction -> sendPanelWheel(direction) }
         }
         mousePanel = panel
@@ -903,7 +1038,10 @@ class MainActivity : Activity() {
         // 拖动：三颗键与两个箭头各自吃点/吃按住，按在掌托与中缝空白处才移动面板
         // （子控件先拿到触摸，所以「控件可点、空白可拖」互不抢手势）。
         panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeMousePanel() }
-        installFloatingDrag(panel, FloatingTarget.MOUSE_PANEL, tapTogglesCollapse = false)
+        installFloatingDrag(
+            panel, FloatingTarget.MOUSE_PANEL, tapTogglesCollapse = false,
+            onBackgroundTap = { x, y -> panel.tryBackgroundTap(x, y) },
+        )
         panel.post { placeMousePanel() }
         return panel
     }
@@ -941,6 +1079,17 @@ class MainActivity : Activity() {
 
     private fun toggleMousePanel() {
         setMousePanelOpen(mousePanel?.visibility != View.VISIBLE)
+    }
+
+    /**
+     * 面板上的 ✕：**先松开所有被锁存的键，再收起面板**。
+     *
+     * 顺序不能反：面板一收起，锁存状态就没有任何界面能继续用它（工具条那两颗按钮还看得见，
+     * 但用户刚点的是「关掉」），远端会留着一个永远按着的键。松手是幂等的，没锁存时什么都不发。
+     */
+    private fun closeMousePanel() {
+        releaseMouseButtons("panel_close")
+        setMousePanelOpen(false)
     }
 
     /** 按锚点把面板摆进 stage（与工具条同一套几何，只是尺寸不同）。 */
@@ -1065,7 +1214,7 @@ class MainActivity : Activity() {
      *     ├ videoSurface     —— 按 contain 摆进「画面内容矩形」，黑边留在 stage 底色上
      *     ├ videoPlaceholder —— 首帧前的 PARTIAL 提示（不拦触摸）
      *     ├ inputPad         —— 透明输入面，铺满 stage，几何与视频共用同一个 viewport
-     *     ├ statusStrip      —— 顶部细条：画面尺寸/缩放 + 收帧计数（不拦触摸）
+     *     ├ statusStrip      —— 顶部细条：画面尺寸/缩放 + 收帧计数（调试读数，默认 GONE）
      *     ├ toolbar          —— 底部工具条：语义切换 / 按住左键 / 复位 / 控制面板 / 断开
      *     └ controlSheet     —— 控制面板：连接详情 / 目标屏 / 键盘，默认收起
      *
@@ -1161,7 +1310,6 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#99010409"))
             setPadding(dp(10), dp(2), dp(10), dp(2))
-            layoutParams = FrameLayout.LayoutParams(matched, wrap).apply { gravity = Gravity.TOP }
             isClickable = false
             isFocusable = false
         }
@@ -1178,7 +1326,68 @@ class MainActivity : Activity() {
         }
         strip.addView(geometryLabel, LinearLayout.LayoutParams(0, wrap, 1f))
         strip.addView(videoStats, LinearLayout.LayoutParams(wrap, wrap))
-        stage.addView(strip)
+        // 默认 GONE 而不是 INVISIBLE：这条只有调试价值（帧尺寸/缩放倍数/收帧与丢弃计数），
+        // 常驻会占掉画面最上面一条、还压着黑边；用户 2026-11-28 要求「取消或隐藏」。
+        // 跟手势诊断同一个开关 —— 两者都是「看判定与读数」，没有理由让用户分两处去找。
+        statusStrip = strip.apply {
+            visibility = if (gestureDiag) View.VISIBLE else View.GONE
+        }
+
+        // 远端控制状态条（锁屏 / 隐私屏，schema_rev 12）：贴在顶部状态条**下面**一行。
+        //
+        // 为什么必须有这一条：锁屏之后被控端画面会变黑、输入也会失效，而这**不是断线**。
+        // 没有这句话，用户会把「远端黑了」判成连接坏了，去重连、再锁一次，反复折腾——
+        // 而重连之后远端仍然是锁的（锁屏是 Winlogon 桌面的事实，不是本连接的）。
+        // 点一下收起：提示条长期压在画面上会挡内容，但它会在下一次状态变化时回来。
+        remoteNotice = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#F0F6FC"))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            contentDescription = "远端锁屏/隐私屏状态（点一下收起这条提示）"
+            setOnClickListener {
+                remoteControl.dismissBanner()
+                applyRemoteControlUi()
+            }
+        }
+
+        // 顶部竖排：几何状态条 + 远端控制提示。分成一列而不是两块各自绝对定位，
+        // 否则提示条出现时会压在状态条上（高度是文字撑出来的，写死 dp 迟早对不齐）。
+        val topStack = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(matched, wrap).apply { gravity = Gravity.TOP }
+            isClickable = false
+            isFocusable = false
+        }
+        topStack.addView(strip, LinearLayout.LayoutParams(matched, wrap))
+        topStack.addView(remoteNotice, LinearLayout.LayoutParams(matched, wrap))
+        stage.addView(topStack)
+
+        // 「未加密」常驻标识：只在调试明文会话里显示。
+        //
+        // 为什么必须常驻而不是一条状态文案：状态条那一行会被收帧/坐标等统计整行覆盖，
+        // 而来解锁用的那次会话里，用户输入的是 Windows 密码 —— 这条提醒一旦被冲掉，
+        // 就等于没有任何人告诉过他「密码正以明文流过去」。
+        // 不拦触摸（非 clickable/focusable），否则它会吃掉画面下半部的单指手势。
+        unencryptedBadge = TextView(this).apply {
+            text = ""
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#0D1117"))
+            setBackgroundColor(Color.parseColor("#F85149"))
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+            contentDescription = "传输未加密提示"
+            layoutParams = FrameLayout.LayoutParams(wrap, wrap).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                topMargin = dp(26)
+            }
+        }
+        stage.addView(unencryptedBadge)
 
         // 浮动工具条：半透明、可拖到**任意位置**、可收起。
         //
@@ -1257,8 +1466,21 @@ class MainActivity : Activity() {
         bar.addView(panel)
         val zoomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val toggleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val controlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         panel.addView(zoomRow)
         panel.addView(toggleRow)
+        panel.addView(controlRow)
+
+        // 锁屏 / 隐私屏（schema_rev 12）。放在「更多」里而不是主条：两者都不是每秒用一次
+        // 的动作，而锁屏更是「点了就回不去」的那一类（解锁只能在被控端的本机键盘上做）。
+        lockScreenButton = barButton("锁屏") { onLockScreenTapped() }.apply {
+            contentDescription = "锁屏远端：二次确认后执行；解锁只能在被控端本机键盘上做"
+        }
+        controlRow.addView(lockScreenButton)
+        privacyScreenButton = barButton("隐私屏") { onPrivacyScreenTapped() }.apply {
+            contentDescription = "隐私屏开关：被控端屏幕变黑、远端画面不受影响"
+        }
+        controlRow.addView(privacyScreenButton)
 
         zoomRow.addView(barButton(ZOOM_ACTUAL_LABEL) { zoomToActualSize() }.apply {
             contentDescription = "100%：1 远端像素对 1 设备像素"
@@ -2000,26 +2222,13 @@ class MainActivity : Activity() {
             //    落点跟着画面一起放大，手指点哪儿光标就到哪儿。旧实现在放大态把单指滑动
             //    路由成平移视口，一个包都不发 —— 用户的原话是「缩放后不再能跟随」。
             pad.onTrack = { x, y ->
-                // 边缘自动平移只认单指（双指手势不上报位置）且只认放大态：1x 画面完整可见，
-                // 没有可挪的余量，推它只会白改几何。
-                lastTrackAtMs = SystemClock.uptimeMillis()
+                // 指尖位置是边缘跟随的唯一输入：按住不动时没有新上报，推力就靠这里存下的
+                // 最后一处位置在 runnable 里逐帧重算（见 edgePanRunnable 的说明）。
+                lastTrackX = x
+                lastTrackY = y
                 // 边缘跟随是鼠标模式放大态的唯一可达性手段（双指恒滚轮，没有别的手势能挪视口）；
                 // 导航模式单指/双指都能直接平移，硬推会和手指抢。
-                edgePanPush = if (ModeRouting.edgeAutoPan(interactionMode) && viewport.isPannable) {
-                    // 按**可见区**（内容 ∩ 控件）算，而不是整个控件：1x 时上下是黑边，
-                    // 手指在黑边里推不该让画面动；放大后内容顶到屏幕边上，那边就是可见区的边。
-                    val fit = viewport.fit(stage.width.toDouble(), stage.height.toDouble())
-                    EdgeAutoPan.pushIn(
-                        x, y,
-                        EdgeAutoPan.visibleBox(
-                            stage.width.toFloat(), stage.height.toFloat(),
-                            fit.offsetX.toFloat(), fit.offsetY.toFloat(),
-                            fit.contentWidth.toFloat(), fit.contentHeight.toFloat(),
-                        ),
-                    )
-                } else {
-                    EdgeAutoPan.Push()
-                }
+                edgePanPush = edgePushAt(x, y)
                 if (edgePanPush.active) scheduleEdgePan()
                 if (inputMode == PointerMotionPlanner.Mode.Absolute) {
                     val fit = viewport.fit(pad.width.toDouble(), pad.height.toDouble())
@@ -2196,20 +2405,23 @@ class MainActivity : Activity() {
         const val PREFS_NAME = "nycdesk"
         const val KEY_USER_ENDPOINT = "endpoint_user"
 
+        /// 用户手填的会话通道 pin（空 = 用端点配置的 session_pins）。
+        const val KEY_SESSION_PIN = "session_pin"
+
         /// 浮动工具条的位置状态（"right,0.9200,0" 这样一行：贴边 / 纵向归一化 / 是否收起）。
         const val KEY_TOOLBAR_ANCHOR = "toolbar_anchor"
 
         /// 屏幕方向偏好（"auto,0"：目标 + 是否锁定当前方向）。
         const val KEY_ORIENTATION = "orientation"
 
-        /// 边缘自动平移：多久没有指尖上报就认为「手指停住了」，停止推画面（ms）。
-        const val EDGE_PAN_IDLE_MS = 200L
-
         /// 橡皮筋每帧回收比例（9 帧 ≈ 150ms 收干净）。
         const val OVERSCROLL_SETTLE_STEP = 0.35
 
         /// 交互模式（"MOUSE" / "NAVIGATE"）。
         const val KEY_INTERACTION_MODE = "interaction_mode"
+
+        /// 连接页「端点信息来源」那一块是否展开（默认展开）。
+        const val KEY_ENDPOINT_INFO_OPEN = "endpoint_info_open"
 
         /// 滚轮灵敏度（Float，0.5–3.0）。
         const val KEY_WHEEL_SENSITIVITY = "wheel_sensitivity"
@@ -2463,6 +2675,17 @@ class MainActivity : Activity() {
             showError(EndpointConfig.NO_TRUST_MESSAGE)
             return
         }
+        // 会话通道的身份在**发起连接前**就判一次：否则用户要等信令握手、注册、查配对码全部
+        // 走完，才在最后一步看到「缺少会话 pin」——那时配对码已经被消费掉了，重连要重新要码。
+        val sessionDecision = SessionTransport.decide(
+            configured = endpoint?.endpoint?.sessionPins.orEmpty(),
+            typed = sessionPinInput.text.toString(),
+            allowPlaintext = DevTrust.allowPlaintext(),
+        )
+        if (sessionDecision.mode == SessionTransport.Mode.Refused) {
+            showError(sessionDecision.error ?: "会话通道没有可信身份")
+            return
+        }
         persistUserLayer(host, port!!)
         startRealConnect(host, port, code, pins)
     }
@@ -2611,13 +2834,24 @@ class MainActivity : Activity() {
      * 返回前把实际传输方式写进 [sessionTransportLabel]，界面直接显示它。
      */
     private fun connectSessionChannel(candidate: Candidate, pins: List<String>): SessionClient {
-        if (pins.isEmpty()) {
-            Log.w(TAG, "会话身份未配置：endpoint 缺少 session_pins，会话通道走明文（无法校验被控端）")
-            sessionTransportLabel = "明文（会话身份未配置）"
-            return SessionClient(candidate.addr, candidate.port).also { it.connect() }
+        // 判定不在 UI 里现推：三种结局（TLS / 调试明文 / 拒绝）各有测试，见 SessionTransport。
+        val decision = SessionTransport.decide(
+            configured = pins,
+            typed = sessionPinInput.text.toString(),
+            allowPlaintext = DevTrust.allowPlaintext(),
+        )
+        sessionBadge = decision.badge
+        when (decision.mode) {
+            SessionTransport.Mode.Refused -> throw IOException(decision.error ?: "会话通道没有可信身份")
+            SessionTransport.Mode.PlaintextDev -> {
+                Log.w(TAG, "会话通道明文：调试开关显式打开（仅联调），界面会常驻未加密标识")
+                sessionTransportLabel = decision.label
+                return SessionClient(candidate.addr, candidate.port).also { it.connect() }
+            }
+            SessionTransport.Mode.Tls -> Unit
         }
         var lastPinError: Exception? = null
-        for (pin in pins) {
+        for (pin in decision.pins) {
             val client = SessionClient(candidate.addr, candidate.port, pinHex = pin)
             try {
                 client.connect()
@@ -2664,6 +2898,8 @@ class MainActivity : Activity() {
         }
         // 两段传输各自如实报：信令（TLS+链+pin）与会话通道（TLS+pin）。
         // 会话通道的协议版本取自这次握手的实际结果，不是写死的"TLS"字样。
+        unencryptedBadge.text = sessionBadge ?: ""
+        unencryptedBadge.visibility = if (sessionBadge != null) View.VISIBLE else View.GONE
         sessionMeta.text =
             "$host:$port · 信令 TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
             "设备 ${lookup.deviceId} · P2P $sessionTransportLabel ${candidate.addr}:${candidate.port} · RTT ${rtt}ms" +
@@ -2823,44 +3059,131 @@ class MainActivity : Activity() {
     /**
      * 边缘自动平移的驱动：按帧把视口往光标顶出去的方向推，速度与「在带子里的深度」成正比。
      *
-     * 三条停下来的条件：推力归零（离开带子）、手指不再是单指（双指手势接管 / 已抬手）、
-     * 或超过 [EDGE_PAN_IDLE_MS] 没有新的指尖上报（手指停住了，内容不该自己一直滑）。
-     * 推到画面边界由 applyPan 的夹取自认停下（返回 false 就不再排下一帧），不需要额外判断。
+     * 三条停下来的条件：指尖不再是单指（双指手势接管 / 已抬手）、推力归零（离开带子）、
+     * 或**推到画面边界**（applyPan 的夹取返回 false）。
+     *
+     * 为什么推力要在这里逐帧重算，而不是沿用 onTrack 算好的那一份：手指压在屏幕物理边缘
+     * 时**不再产生新的位置上报**，而「顶到边之后继续往那边走」恰恰全靠按住不动的那段时间。
+     * 只按 onTrack 算的旧实现每按住一次只走 200ms 的量（真机 4x 竖屏实测：3240px 的行程
+     * 只走了 300px 就停，用户必须反复抖手指才挪得动，也就是他说的「到一边就到头」）。
+     *
+     * 为什么去掉「200ms 没有新上报就停」：那条规则原本防的是「手指停住画面自己一直滑」，
+     * 但平移量本来就夹在 [RemoteViewport.panSlack] 里，推到底自然停 —— 不需要再用超时代替
+     * 边界。代价是手指停在带子里不动时画面会一直走到边界，这与远端桌面软件的边缘滚动一致。
      */
     private val edgePanRunnable = object : Runnable {
         override fun run() {
             edgePanScheduled = false
-            val now = SystemClock.uptimeMillis()
-            if (!edgePanPush.active || (inputPad?.activePointers ?: 0) != 1 ||
-                now - lastTrackAtMs > EDGE_PAN_IDLE_MS
-            ) {
+            if ((inputPad?.activePointers ?: 0) != 1) {
+                if (gestureDiag) Log.i("NYCDESK", "edge_pan_stop why=not_single pan=" + fmtPan())
                 edgePanLastMs = 0L
                 return
             }
+            edgePanPush = edgePushAt(lastTrackX, lastTrackY)
+            if (!edgePanPush.active) {
+                if (gestureDiag) Log.i("NYCDESK", "edge_pan_stop why=push_zero pan=" + fmtPan())
+                edgePanLastMs = 0L
+                return
+            }
+            val now = SystemClock.uptimeMillis()
             val dtMs = if (edgePanLastMs == 0L) 16L else (now - edgePanLastMs).coerceIn(8L, 48L)
             edgePanLastMs = now
-            val (dx, dy) = EdgeAutoPan.perFrame(edgePanPush, dtMs, density)
+            val (dx, dy) = EdgeAutoPan.panStep(edgePanPush, dtMs, density)
             val moved = viewport.applyPan(
                 stage.width.toDouble(), stage.height.toDouble(),
                 dx.toDouble(), dy.toDouble(),
             )
-            if (moved) {
-                planner.reset()
-                refreshGeometry()
-                scheduleEdgePan()
-            } else {
-                // 推不动了：这一帧的橡皮筋值必须打出来，否则「到边有没有弹性」在日志里是空白
-                // （refreshGeometry 只在几何文本变化时打一行，而它正是这里的证据）。
+            if (gestureDiag) logEdgePan(dx, dy, moved)
+            if (!moved) {
+                // 到边了：夹取自己说这一帧一像素都挪不动。**不注销** —— 指尖位置一变，
+                // onTrack 会重新排帧，用户不必抬手重来。
                 refreshGeometry()
                 edgePanLastMs = 0L
+                return
             }
+            planner.reset()
+            refreshGeometry()
+            // 几何变了，同一个指尖位置对应的远端落点也变了：不重发的话画面滑走、光标留在原处
+            // （真机上表现为「光标跟着桌面一起滑，不再在手指底下」），按住不动也就永远走不到
+            // 另一半桌面 —— 而「按住不动把光标送过去」正是这个功能的全部意义。
+            followCursorToFinger()
+            scheduleEdgePan()
         }
+    }
+
+    /**
+     * 指尖 (x, y)（输入面像素）处的边缘推力：不在带子里、非鼠标模式、或还没放大到可平移时为零推力。
+     *
+     * 单指拖动与逐帧驱动共用这一份口径，否则「手指动了」和「手指按住」两条路会算出不同的推力。
+     */
+    private fun edgePushAt(x: Float, y: Float): EdgeAutoPan.Push {
+        if (!ModeRouting.edgeAutoPan(interactionMode) || !viewport.isPannable) {
+            return EdgeAutoPan.Push()
+        }
+        // 按**可见区**（内容 ∩ 控件）算，而不是整个控件：1x 时上下是黑边，
+        // 手指在黑边里推不该让画面动；放大后内容顶到屏幕边上，那边就是可见区的边。
+        val fit = viewport.fit(stage.width.toDouble(), stage.height.toDouble())
+        return EdgeAutoPan.pushIn(
+            x, y,
+            EdgeAutoPan.visibleBox(
+                stage.width.toFloat(), stage.height.toFloat(),
+                fit.offsetX.toFloat(), fit.offsetY.toFloat(),
+                fit.contentWidth.toFloat(), fit.contentHeight.toFloat(),
+            ),
+        )
+    }
+
+    /** 绝对语义下把远端光标重新落到指尖（几何变化后调用）。 */
+    private fun followCursorToFinger() {
+        if (inputMode != PointerMotionPlanner.Mode.Absolute) return
+        val pad = inputPad ?: return
+        val fit = viewport.fit(pad.width.toDouble(), pad.height.toDouble())
+        val point = planner.absolutePosition(fit, lastTrackX, lastTrackY) ?: return
+        lastPoint = point
+        sendAbsolute(point)
     }
 
     private fun scheduleEdgePan() {
         if (edgePanScheduled) return
         edgePanScheduled = true
         stage.postOnAnimation(edgePanRunnable)
+    }
+
+    /// `pan=(x,y)` 读数：诊断日志里凡是要证明「画面到底挪没挪」都靠它。
+    private fun fmtPan(): String = String.format(
+        Locale.US, "%.0f,%.0f", viewport.panOffsetX, viewport.panOffsetY,
+    )
+
+    /**
+     * 边缘跟随的逐帧证据（诊断开时才打）。
+     *
+     * 一行里放齐裁决所需的全部数字：推力（方向与深度）、指尖位置、可见区、两轴余量、
+     * 本帧位移与「几何到底动了没有」、以及此刻远端光标的归一化落点。
+     * 少任何一项，都会出现「推不动」说不清是没余量、方向反了、还是循环停了的情况。
+     */
+    private fun logEdgePan(dx: Float, dy: Float, moved: Boolean) {
+        val w = stage.width.toDouble()
+        val h = stage.height.toDouble()
+        val (slackX, slackY) = viewport.panSlack(w, h)
+        val fit = viewport.fit(w, h)
+        val box = EdgeAutoPan.visibleBox(
+            w.toFloat(), h.toFloat(),
+            fit.offsetX.toFloat(), fit.offsetY.toFloat(),
+            fit.contentWidth.toFloat(), fit.contentHeight.toFloat(),
+        )
+        val cursor = lastPoint
+        Log.i(
+            "NYCDESK",
+            String.format(
+                Locale.US,
+                "edge_pan push=%.2f,%.2f finger=%.0f,%.0f box=%.0f,%.0f %.0fx%.0f " +
+                    "pan=%s slack=%.0f,%.0f step=%.1f,%.1f moved=%b cur=%d,%d scale=%.2f",
+                edgePanPush.x, edgePanPush.y, lastTrackX, lastTrackY,
+                box.left, box.top, box.width, box.height,
+                fmtPan(), slackX, slackY, dx, dy, moved,
+                cursor.x, cursor.y, viewport.scale,
+            ),
+        )
     }
 
     /**
@@ -2930,11 +3253,23 @@ class MainActivity : Activity() {
         Log.i("NYCDESK", "orientation=${state.encode()} requested=$requested")
     }
 
-    /** 手势诊断叠加层开关：状态只在输入面上（它是唯一知道判定结果的地方）。 */
-    private fun toggleGestureDiag() {
-        val on = !(inputPad?.showGestureDiag ?: false)
+    /**
+     * 手势诊断开关。
+     *
+     * 一个开关管两处调试读数：输入面上的判定叠加层（它是唯一知道判定结果的地方），
+     * 以及顶部状态条（帧尺寸/缩放/收帧计数）。关掉时整条 [statusStrip] 走 GONE，一个像素都不占。
+     */
+    private fun toggleGestureDiag() = setGestureDiag(!gestureDiag)
+
+    private fun setGestureDiag(on: Boolean) {
+        gestureDiag = on
         inputPad?.showGestureDiag = on
-        diagToggleButton.text = if (on) DIAG_ON_LABEL else DIAG_OFF_LABEL
+        if (::statusStrip.isInitialized) {
+            statusStrip.visibility = if (on) View.VISIBLE else View.GONE
+        }
+        if (::diagToggleButton.isInitialized) {
+            diagToggleButton.text = if (on) DIAG_ON_LABEL else DIAG_OFF_LABEL
+        }
         Log.i("NYCDESK", "gesture_diag=$on")
     }
 
@@ -3109,8 +3444,166 @@ class MainActivity : Activity() {
         renderState()
     }
 
+    /**
+     * 锁屏按钮：先二次确认，确认之后才发请求。
+     *
+     * 为什么必须二次确认：这一步点下去就回不去了 —— 被控端锁上之后，登录界面在 Winlogon
+     * 安全桌面上，远端既截不到画面也注不进输入，**只能有人在本机键盘上解锁**。
+     * 误触的代价是「对方机器在你回来之前一直是锁的」，比多一次点击贵得多。
+     */
+    private fun onLockScreenTapped() {
+        if (remoteControl.lockTap() != RemoteControlState.LockTap.NeedsConfirm) return
+        val s = session
+        if (s == null) {
+            showError("尚未连接，无法请求远端锁屏")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("锁屏远端？")
+            .setMessage(
+                """
+                远端会立刻锁屏：画面变黑、输入失效。
+
+                解锁只能在被控端的本机键盘上做 —— 远程没有解锁通道（登录界面在系统安全桌面上）。
+                确认对方机器就在手边，再继续。
+                """.trimIndent(),
+            )
+            .setNegativeButton("取消", null)
+            .setPositiveButton("锁屏") { _, _ -> sendLockScreenRequest(s) }
+            .show()
+    }
+
+    private fun sendLockScreenRequest(s: SessionClient) {
+        if (session !== s) return
+        // 序号由状态机分配：同一时刻只允许一个在途请求，否则两条 ack 会先后改写同一个状态。
+        val seq = remoteControl.confirmLock() ?: return
+        applyRemoteControlUi()
+        scheduleRemoteControlTimeout(seq)
+        inputExecutor.execute {
+            try {
+                s.requestLockScreen(seq)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    remoteControl.onSendFailed(seq, e.message ?: e.javaClass.simpleName)
+                    applyRemoteControlUi()
+                }
+            }
+        }
+    }
+
+    /** 隐私屏开关：开关类操作不需要二次确认，点一下切一次。 */
+    private fun onPrivacyScreenTapped() {
+        val s = session
+        if (s == null) {
+            showError("尚未连接，无法切换远端隐私屏")
+            return
+        }
+        val request = remoteControl.privacyTap() ?: return
+        applyRemoteControlUi()
+        scheduleRemoteControlTimeout(request.seq)
+        inputExecutor.execute {
+            try {
+                s.setPrivacyScreen(request.seq, request.enabled)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    remoteControl.onSendFailed(request.seq, e.message ?: e.javaClass.simpleName)
+                    applyRemoteControlUi()
+                }
+            }
+        }
+    }
+
+    /**
+     * ack 没有按时回来。
+     *
+     * 3s 是「一个局域网往返都嫌多」的量级：超时的处置与失败不同 —— 失败说明远端收到了
+     * 并且拒绝了，超时更可能是**远端版本太旧**（还把这条消息当未知内容）或链路断了。
+     * 两种情况的下一步完全不同，所以提示语也必须不同。
+     */
+    private fun scheduleRemoteControlTimeout(seq: Long) {
+        stage.postDelayed({
+            if (remoteControl.onTimeout(seq)) applyRemoteControlUi()
+        }, RemoteControlState.CONTROL_TIMEOUT_MS)
+    }
+
+    private fun handleControlAck(ack: SessionControlAck) {
+        when (ack) {
+            is SessionControlAck.LockScreen -> remoteControl.onLockAck(
+                seq = ack.seq,
+                ok = ack.ok,
+                errorCode = ack.errorCode,
+                message = ack.message,
+                lockError = ack.lockError,
+            )
+            is SessionControlAck.PrivacyScreen -> remoteControl.onPrivacyAck(
+                seq = ack.seq,
+                ok = ack.ok,
+                enabled = ack.enabled,
+                captureExcluded = ack.captureExcluded,
+                errorCode = ack.errorCode,
+                message = ack.message,
+            )
+        }
+        applyRemoteControlUi()
+    }
+
+    /**
+     * 把状态机的快照刷到控件上（提示条 + 两颗按钮的文案/可用性）。
+     *
+     * 只在这里改这些控件：状态机是唯一的判断点，界面只读它的结论。散在各处 `.text =` 的写法
+     * 迟早出现「按钮写着开、远端其实已经关了」这种只能靠重连才自愈的不一致。
+     */
+    private fun applyRemoteControlUi() {
+        val snapshot = remoteControl.snapshot()
+        remoteNotice?.let { notice ->
+            val text = snapshot.banner
+            if (text == null) {
+                notice.visibility = View.GONE
+            } else {
+                notice.text = text
+                // 警告（锁屏中 / 降级 / 失败）用暖色，普通状态用冷色：这一条要能被一眼看见，
+                // 又不能和画面上那条蓝色的几何读数混在一起。
+                notice.setBackgroundColor(
+                    if (snapshot.bannerKind == RemoteControlState.BannerKind.Warning) {
+                        Color.parseColor("#CC5A3200")
+                    } else {
+                        Color.parseColor("#CC12365E")
+                    },
+                )
+                notice.visibility = View.VISIBLE
+            }
+        }
+        lockScreenButton?.let { button ->
+            button.text = if (snapshot.lockRequested) "已锁屏" else "锁屏"
+            button.isEnabled = !snapshot.lockRequested && !snapshot.lockBusy
+            // 工具条按钮是自绘的 TextView，没有 disabled 态：不压透明度的话「按不动」
+            // 和「按了没反应」在用户眼里是同一件事。
+            button.alpha = if (button.isEnabled) 1f else 0.45f
+        }
+        privacyScreenButton?.let { button ->
+            button.text = snapshot.privacyLabel
+            button.isEnabled = !snapshot.privacyBusy
+            button.alpha = if (button.isEnabled) 1f else 0.45f
+        }
+    }
+
     private fun onEchoReceived(text: String) {
         val s = session ?: return
+        // 这条读循环收的是「除媒体之外的一切 JSON」：输入回显、统计、以及 schema_rev 12 的
+        // 控制应答与 session.error。控制相关的先交给状态机，别混进回显读数里 ——
+        // 用户看到的「回包：{...}」对排查没有价值，而它们对状态是有意义的事实。
+        when (val inbound = RemoteControlInbound.parse(text)) {
+            is RemoteControlInbound.Ack -> {
+                handleControlAck(inbound.ack)
+                return
+            }
+            is RemoteControlInbound.PeerError -> {
+                remoteControl.onPeerError(inbound.error.code, inbound.error.message)
+                applyRemoteControlUi()
+                return
+            }
+            null -> Unit
+        }
         coordReadout.text =
             "坐标：—  ·  已连接  ·  已发送 ${s.sentCount} / 回显 ${s.echoCount}\n回包：${text.take(90)}"
     }
@@ -3163,6 +3656,16 @@ class MainActivity : Activity() {
      * 主动断开的路径上再触发一次「断线」处理，界面先弹一个假断线再退出。
      */
     private fun closeSessionResources() {
+        // 会话结束：宿主那边已经自动撤掉隐私遮罩，界面必须跟着回到「关」——
+        // 继续显示「隐私屏·开」就是在描述一个不存在的状态，而下一个被控端也不该继承它。
+        // 放在这里而不是 leaveSession：断线（sessionDropped）与主动断开都必须走这一条。
+        if (remoteControl.snapshot().banner != null ||
+            remoteControl.privacyOn ||
+            remoteControl.lockRequested
+        ) {
+            remoteControl.onSessionEnded()
+            applyRemoteControlUi()
+        }
         connected = false
         echoThread?.interrupt()
         session?.close()
@@ -3281,6 +3784,9 @@ class MainActivity : Activity() {
     }
 
     private fun exitSessionUi() {
+        // 标识只对「这一次会话」成立：会话结束就撤掉，下一次重新判定。
+        sessionBadge = null
+        if (::unencryptedBadge.isInitialized) unencryptedBadge.visibility = View.GONE
         headerBar.visibility = View.VISIBLE
         tabBar.visibility = View.VISIBLE
         applyImmersive(false)

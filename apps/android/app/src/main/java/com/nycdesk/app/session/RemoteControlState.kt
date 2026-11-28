@@ -1,0 +1,249 @@
+package com.nycdesk.app.session
+
+/**
+ * 锁屏 / 隐私屏的界面状态机（纯 Kotlin，零 `android.*` 依赖，JVM 单测钉住每一次迁移）。
+ *
+ * 为什么这些判断必须在一个可测的类里，而不是写在按钮的点击回调里：这个功能有两处
+ * 极易被写错的「看起来对」：
+ *   1. **锁屏是单程的**。被控端锁上之后，登录界面在 Winlogon 安全桌面上 —— 远端既截不到
+ *      画面也注不进输入，直到有人在本机键盘上解锁。界面必须说这件事，否则用户会以为断线
+ *      了去重连，重连之后再锁一次，反复折腾。
+ *   2. **隐私屏可能是降级成功的**。遮罩上屏但没能从捕获里排除时（老系统的
+ *      WDA_EXCLUDEFROMCAPTURE 不可用），远端看到的也是一片黑。报成「成功」就是骗人，
+ *      报成「失败」又会让用户不敢用 —— 只显示「降级：远端也会黑」，与本机实际状态分开说。
+ *
+ * 时间维度也用序号管理：每条请求带 seq，迟到的 ack 与「根本没回」必须能分开
+ * （超时提示与失败提示的处置不同：一个是「远端可能太旧」，一个是「远端拒绝了」）。
+ */
+class RemoteControlState(private var nextSeq: Long = 1L) {
+
+    /** 锁屏按钮第一次点击的结果：需要二次确认，或忽略（已经锁过 / 正在请求）。 */
+    enum class LockTap { NeedsConfirm, Ignored }
+
+    enum class BannerKind { Info, Warning }
+
+    /** 隐私屏按钮的一次切换请求：seq 用于把 ack 对回这一次点击，enabled 是目标状态。 */
+    data class PrivacyRequest(val seq: Long, val enabled: Boolean)
+
+    /** 界面要读的全部状态。每次迁移后由 [snapshot] 重新取一次，界面不缓存中间值。 */
+    data class Snapshot(
+        val banner: String?,
+        val bannerKind: BannerKind,
+        val privacyLabel: String,
+        val privacyOn: Boolean,
+        val privacyDegraded: Boolean,
+        val privacyBusy: Boolean,
+        val lockRequested: Boolean,
+        val lockBusy: Boolean,
+    )
+
+    /** 锁屏：请求已发出但还没有 ack。 */
+    var pendingLockSeq: Long? = null
+        private set
+
+    /** 隐私屏：请求已发出但还没有 ack。 */
+    var pendingPrivacySeq: Long? = null
+        private set
+
+    /** 远端已经锁屏（收到 ok=true 的 ack）。会话结束前不会自己恢复。 */
+    var lockRequested: Boolean = false
+        private set
+
+    /** 隐私屏的**实际**状态（以 ack 为准，不以「我请求了什么」为准）。 */
+    var privacyOn: Boolean = false
+        private set
+
+    /** 遮罩在，但没能从被控端捕获里排除 —— 远端也会黑。 */
+    var privacyDegraded: Boolean = false
+        private set
+
+    private var banner: String? = null
+    private var bannerKind: BannerKind = BannerKind.Info
+    private var bannerDismissed: Boolean = false
+
+    /** 锁屏按钮被点：只决定「要不要弹二次确认」，不产生任何线上动作。 */
+    fun lockTap(): LockTap {
+        if (lockRequested || pendingLockSeq != null) return LockTap.Ignored
+        return LockTap.NeedsConfirm
+    }
+
+    /**
+     * 二次确认之后真正发请求。返回本次请求的 seq；null = 不该发
+     * （已经在请求中 / 已经锁上了 / 会话不在前台）。
+     *
+     * 为什么必须由状态机发号而不是调用方自己 ++：同一时刻只允许一个在途的锁屏请求，
+     * 否则两次点击会产生两条 ack，后到的那条会把前一条的状态覆盖成它自己的结果。
+     */
+    fun confirmLock(): Long? {
+        if (lockRequested || pendingLockSeq != null) return null
+        val seq = nextSeq++
+        pendingLockSeq = seq
+        showBanner("正在请求远端锁屏…", BannerKind.Info)
+        return seq
+    }
+
+    fun onLockAck(seq: Long, ok: Boolean, errorCode: String, message: String, lockError: Long) {
+        val pending = pendingLockSeq ?: return
+        if (seq != pending) return  // 迟到的旧 ack：不覆盖当前状态
+        pendingLockSeq = null
+        if (ok) {
+            lockRequested = true
+            showBanner(
+                "已请求远端锁屏；需在本机解锁后恢复控制（远端画面会变黑、输入无效，这不是断线）",
+                BannerKind.Warning,
+            )
+        } else {
+            val reason = describeFailure(errorCode, message, lockError)
+            showBanner("远端锁屏失败：$reason", BannerKind.Warning)
+        }
+    }
+
+    /** 点隐私屏：立即发出（开关类操作不需要二次确认），返回本次请求。 */
+    fun privacyTap(): PrivacyRequest? {
+        if (pendingPrivacySeq != null) return null
+        val seq = nextSeq++
+        val target = !privacyOn
+        pendingPrivacySeq = seq
+        showBanner(if (target) "正在开启隐私屏…" else "正在关闭隐私屏…", BannerKind.Info)
+        return PrivacyRequest(seq, target)
+    }
+
+    fun onPrivacyAck(
+        seq: Long,
+        ok: Boolean,
+        enabled: Boolean,
+        captureExcluded: Boolean,
+        errorCode: String,
+        message: String,
+    ) {
+        val pending = pendingPrivacySeq ?: return
+        if (seq != pending) return
+        pendingPrivacySeq = null
+        if (!ok) {
+            // 失败时保持原状态：界面显示的必须是远端**实际**的状态，不是我们想要的。
+            showBanner("隐私屏切换失败：${describeFailure(errorCode, message, 0)}", BannerKind.Warning)
+            return
+        }
+        privacyOn = enabled
+        privacyDegraded = enabled && !captureExcluded
+        bannerDismissed = false
+        when {
+            privacyDegraded ->
+                showBanner("隐私屏已开启（降级）：本机屏幕变黑，但远端画面也会黑（系统不支持捕获排除）", BannerKind.Warning)
+            privacyOn -> showBanner("隐私屏已开启：本机屏幕变黑，远端画面照常可操作", BannerKind.Info)
+            else -> showBanner("隐私屏已关闭：本机屏幕已恢复", BannerKind.Info)
+        }
+    }
+
+    /** 远端明确回了错误（典型：老宿主收到不认识的 action，回 VERSION_UNSUPPORTED）。 */
+    fun onPeerError(code: String, message: String) {
+        val waiting = pendingLockSeq != null || pendingPrivacySeq != null
+        // 只有正在等应答时才把错误当「这次请求的答复」。平时的其它会话错误与本功能无关，
+        // 抢过来显示会把别的问题伪装成「锁屏坏了」。
+        if (!waiting) return
+        pendingLockSeq = null
+        pendingPrivacySeq = null
+        val text = if (code == "VERSION_UNSUPPORTED") {
+            "远端版本不支持这个功能（主机需要更新版本）"
+        } else {
+            "远端拒绝了请求：${code.ifEmpty { "未知错误" }}${if (message.isBlank()) "" else "（$message）"}"
+        }
+        showBanner(text, BannerKind.Warning)
+    }
+
+    /** 等了 [CONTROL_TIMEOUT_MS] 还没 ack。返回 true 表示这次超时确实改了界面。 */
+    fun onTimeout(seq: Long): Boolean {
+        var changed = false
+        if (pendingLockSeq == seq) {
+            pendingLockSeq = null
+            showBanner("远端没有响应锁屏请求（可能版本过旧或链路已断）", BannerKind.Warning)
+            changed = true
+        }
+        if (pendingPrivacySeq == seq) {
+            pendingPrivacySeq = null
+            showBanner("远端没有响应隐私屏请求（可能版本过旧或链路已断）", BannerKind.Warning)
+            changed = true
+        }
+        return changed
+    }
+
+    /**
+     * 请求**根本没发出去**（socket 已断/写失败）。与「发出去了但没回」分开说：
+     * 前者的下一步是重连，后者更可能是远端版本太旧。
+     */
+    fun onSendFailed(seq: Long, reason: String) {
+        var text: String? = null
+        if (pendingLockSeq == seq) {
+            pendingLockSeq = null
+            text = "锁屏请求没有发出去：${reason.ifBlank { "链路已断" }}"
+        }
+        if (pendingPrivacySeq == seq) {
+            pendingPrivacySeq = null
+            text = "隐私屏请求没有发出去：${reason.ifBlank { "链路已断" }}"
+        }
+        if (text != null) showBanner(text, BannerKind.Warning)
+    }
+
+    /** 用户点了提示条上的「知道了」。下一条状态变化会重新显示。 */
+    fun dismissBanner() {
+        bannerDismissed = true
+    }
+
+    /**
+     * 会话结束（用户断开 / socket 死了）。必须把「隐私屏开着」这类状态清掉：
+     * 宿主在会话结束时已经撤掉遮罩，界面继续显示「开」就是在描述一个不存在的状态。
+     */
+    fun onSessionEnded() {
+        pendingLockSeq = null
+        pendingPrivacySeq = null
+        lockRequested = false
+        privacyOn = false
+        privacyDegraded = false
+        banner = null
+        bannerDismissed = false
+        nextSeq = 1L
+    }
+
+    fun snapshot(): Snapshot = Snapshot(
+        banner = if (bannerDismissed) null else banner,
+        bannerKind = bannerKind,
+        privacyLabel = privacyLabel(),
+        privacyOn = privacyOn,
+        privacyDegraded = privacyDegraded,
+        privacyBusy = pendingPrivacySeq != null,
+        lockRequested = lockRequested,
+        lockBusy = pendingLockSeq != null,
+    )
+
+    private fun privacyLabel(): String = when {
+        pendingPrivacySeq != null -> "隐私屏…"
+        privacyDegraded -> "隐私屏·降级"
+        privacyOn -> "隐私屏·开"
+        else -> "隐私屏"
+    }
+
+    private fun showBanner(text: String, kind: BannerKind) {
+        banner = text
+        bannerKind = kind
+        bannerDismissed = false
+    }
+
+    /**
+     * 把 ack 的失败原因翻成人话。
+     *
+     * 优先用 OS 错误码：`CAPABILITY_UNSUPPORTED` 只说明「这个宿主没这条能力」，
+     * 而 `lock_error=5`（ERROR_ACCESS_DENIED）说的是「操作系统拒绝了这次锁屏」——
+     * 后者才是用户下次排查的方向（比如宿主被起在服务会话里）。
+     */
+    private fun describeFailure(errorCode: String, message: String, lockError: Long): String {
+        if (lockError != 0L) return "系统拒绝（错误码 $lockError）${if (message.isBlank()) "" else "：$message"}"
+        if (errorCode == "CAPABILITY_UNSUPPORTED") return "远端没有实现这个功能"
+        if (errorCode.isNotEmpty()) return "$errorCode${if (message.isBlank()) "" else "（$message）"}"
+        return message.ifBlank { "未知原因" }
+    }
+
+    companion object {
+        /** 等 ack 的时限。3s 足够一个局域网往返，又短到用户不会以为「没反应就是坏了」。 */
+        const val CONTROL_TIMEOUT_MS: Long = 3000L
+    }
+}

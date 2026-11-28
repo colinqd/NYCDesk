@@ -93,6 +93,8 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/session/receive_budget.cpp
   ${NYCDESK_COMMON_DIR}/src/session/input_grant.cpp
   ${NYCDESK_COMMON_DIR}/src/session/peer_session.cpp
+  # schema_rev 12：锁屏/隐私遮罩的会话级状态机（平台后端由 host 壳注入）。
+  ${NYCDESK_COMMON_DIR}/src/session/session_control.cpp
   ${NYCDESK_COMMON_DIR}/src/session/srp_handshake.cpp
   # P1-4/P1-5/P1-6 起加入：密码学原语、媒体转换、输入策略都是**产品代码**，
   # 同样必须在 MSVC /W4 /WX 下编过（MinGW 绿不等于发布构建绿）。
@@ -144,6 +146,9 @@ add_library(nycdesk_win_media STATIC
   media_engine.cpp
   # 会话电源请求（RAII）：采集在的时候压住显示器省电与整机休眠，见 session_wakelock.hpp。
   session_wakelock.cpp
+  # schema_rev 12：锁屏（LockWorkStation）+ 隐私遮罩（置顶黑窗 + WDA_EXCLUDEFROMCAPTURE）。
+  # 状态机在 common，这里只有 OS 调用，理由见两个文件的头注释。
+  session_control_win.cpp
   capture_wgc.cpp
   capture_dxgi.cpp
   capture_gdi.cpp
@@ -288,6 +293,15 @@ target_compile_options(nycdesk_transport_compile_check PRIVATE ${NYCDESK_MSVC_FL
 # 之所以要进 ctest 而不是只留脚本：记录层分片是 TLS 客户端最容易回归的地方，
 # 必须和产品代码同一条构建/告警口径（/W4 /WX）一起被跑到。
 enable_testing()
+
+# ---------------------------------------------------------------------------
+# SYSTEM 助手服务（远程解锁阶段 1）：在 MSVC /W4 /WX 下再编一遍
+# ---------------------------------------------------------------------------
+# 服务本身是 Windows-only 产品代码，发布构建走 MSVC；MinGW 绿不等于发布构建绿，
+# 所以同一份源码在这里再编一次，并用一台 ctest 把纯逻辑用例跑在 /W4 /WX 的产物上。
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../unlock_service ${CMAKE_BINARY_DIR}/unlock_service)
+add_test(NAME unlock_service COMMAND unlock_service_tests)
+
 add_executable(tls_loopback_test tests/tls_loopback_test.cpp)
 # 平台私有头（tls_schannel_server_core.hpp）：用例与产品服务端跑同一套握手序列。
 target_include_directories(tls_loopback_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
@@ -388,6 +402,18 @@ target_include_directories(session_wakelock_test PRIVATE ${CMAKE_CURRENT_SOURCE_
 target_compile_options(session_wakelock_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(session_wakelock_test PRIVATE nycdesk_win_media)
 add_test(NAME session_wakelock COMMAND session_wakelock_test)
+
+# ---------------------------------------------------------------------------
+# 隐私遮罩（schema_rev 12）：真窗口的显示/置顶/点击穿透/捕获排除位
+# ---------------------------------------------------------------------------
+# 必须在有交互桌面的 MSVC 会话里跑：用例要的是真窗口（FindWindow / GetWindowLongPtr /
+# GetWindowDisplayAffinity），MinGW 侧没有这些实现。锁屏**不在这里测**（会锁掉跑用例的机器）。
+add_executable(session_control_win_test tests/session_control_test.cpp)
+target_include_directories(session_control_win_test PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_compile_options(session_control_win_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(session_control_win_test PRIVATE nycdesk_win_media user32)
+add_test(NAME session_control_win COMMAND session_control_win_test)
 # 滚轮两轴的符号换算（纯 constexpr，不碰设备）
 # ---------------------------------------------------------------------------
 # 单独一条用例的理由：这两条换算（纵向恒等、横向取反）是「内容跟手」在宿主侧的唯一定义，

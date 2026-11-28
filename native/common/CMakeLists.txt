@@ -33,6 +33,9 @@ add_library(nycdesk_common STATIC
   src/session/receive_budget.cpp
   src/session/input_grant.cpp
   src/session/peer_session.cpp
+  # 会话控制（schema_rev 12）：锁屏/隐私遮罩的会话级状态机。平台后端由壳注入，
+  # 所以这一份在 MinGW 单测里也能编、能用假后端钉住「会话结束一定撤掉」这条不变量。
+  src/session/session_control.cpp
   src/session/srp_handshake.cpp
   src/media/bgra_to_nv12.cpp
   # 光标合成（GDI/DXGI 两条不含指针的捕获路径共用）：纯像素运算，与 BGRA→NV12 同性质。

@@ -244,6 +244,42 @@ object Msg {
             ),
         )
 
+    // ---- 会话控制（schema_rev 12）：lock_screen / privacy_screen ----
+    //
+    // 这两条是**新增消息**，不是给既有消息加字段。老宿主收到它们会落进「认不出的消息」
+    // 分支回一条 VERSION_UNSUPPORTED —— 界面据此显示「远端版本不支持」，而不是让用户
+    // 对着一个没反应的按钮猜。
+    //
+    // 为什么带 action：会话消息线上没有 id（与 session.input 同一条通道、同一条裸 JSON），
+    // 被控端只能按「有哪些键」判别。lock_screen 一个业务参数都没有，不带 action 时线上
+    // 就是 `{}`，与任何未来的空参数消息无法区分。
+    // 为什么带 seq：这是**有应答**的请求。没有序号时「ack 来晚了」与「点了没反应」在
+    // 界面上长得一模一样，而这正是本功能最容易出的误判（用户会以为断线了）。
+    const val CONTROL_LOCK_SCREEN: String = "LockScreen"
+    const val CONTROL_PRIVACY_SCREEN: String = "PrivacyScreen"
+
+    /** `session.lock_screen`（裸 JSON，无信封）。[seq] 由状态机分配，ack 原样回显。 */
+    fun lockScreen(seq: Long): String =
+        Json.stringify(
+            linkedMapOf<String, Any?>(
+                "action" to CONTROL_LOCK_SCREEN,
+                "seq" to seq,
+            ),
+        )
+
+    /**
+     * `session.privacy_screen`（裸 JSON，无信封）：enabled=true 让被控端盖一层黑，
+     * false 撤掉。被控端显示遮罩的同时会把它从**捕获**里排除，所以远端画面不受影响。
+     */
+    fun privacyScreen(seq: Long, enabled: Boolean): String =
+        Json.stringify(
+            linkedMapOf<String, Any?>(
+                "action" to CONTROL_PRIVACY_SCREEN,
+                "seq" to seq,
+                "enabled" to enabled,
+            ),
+        )
+
     /** 相对移动：dx/dy 为相对位移，绝对坐标字段写 0（InputMode.Relative 语义）。 */
     fun mouseRelative(seq: Long, dx: Int, dy: Int): String =
         inputFrame(seq, KIND_MOUSE_MOVE, dx = dx, dy = dy)

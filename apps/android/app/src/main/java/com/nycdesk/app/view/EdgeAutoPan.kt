@@ -11,8 +11,11 @@ import kotlin.math.abs
  *
  * 三条边界条件（都与手势平移互斥）：
  *   * 只在**单指**移动光标时生效（双指平移期间判定器根本不上报指尖位置）；
- *   * 手指停住就不再推（否则内容会自己一直滑）；
+ *   * 手指**按住不动也继续推** —— 这正是「顶到边之后还要往那边走」的唯一办法：
+ *     推力的重算必须按指尖**当前**位置逐帧做，不能只在指尖上报时算一次（真机实测：
+ *     只在 onTrack 里算的那一版，每按住一次只走 300px，而 4x 竖屏要走满 3240px）；
  *   * 推到画面边界由 [RemoteViewport.applyPan] 的夹取自认停下，不需要额外判断。
+ *     停下之后循环不注销：指尖位置一变（onTrack）就重新排帧，不必抬手重来。
  *
  * 纯数学、零 `android.*`：给定「光标在哪、视口多大」，算出「该往哪推、推多快」。
  */
@@ -84,6 +87,21 @@ object EdgeAutoPan {
         val seconds = dtMs / 1000f
         val speed = MAX_SPEED_DP_PER_SEC * pxPerDp * seconds
         return push.x * speed to push.y * speed
+    }
+
+    /**
+     * 推力 → [RemoteViewport.applyPan] 的入参（控件像素）。
+     *
+     * **符号在这里反转，别「顺手统一」掉** —— 这是整条路上唯一的一处语义反转：
+     *   * [Push] 说的是「**视口**该往哪边走」：顶右边 = 视口往右走，于是看见更右边的内容；
+     *   * `applyPan` 的口径是「**内容**跟着手指走」：dx > 0 = 内容右移 = 视口左移。
+     * 两者正好相反。2026-11-28 真机按同号喂进去，结果是「手指顶右边，左边的内容被送过来」：
+     * 4x 竖屏下 pan 被推到 +777（slack 1620），远端光标反而从 59.7% 被挤到 52.3%，
+     * 右边那 3/4 桌面怎么推都够不到（用户报的「只能拖到一边边界」）。
+     */
+    fun panStep(push: Push, dtMs: Long, pxPerDp: Float): Pair<Float, Float> {
+        val (dx, dy) = perFrame(push, dtMs, pxPerDp)
+        return -dx to -dy
     }
 
     private fun pushAxis(position: Float, size: Float): Float {

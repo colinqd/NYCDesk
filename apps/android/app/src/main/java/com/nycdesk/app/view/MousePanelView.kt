@@ -27,12 +27,13 @@ import kotlin.math.roundToInt
  * 布局（全部来自 [MousePanelLayout]，画与量共用一份常量）：
  *
  * ```
- *   ╭─────────✕──╮      前缘是圆的，✕ 是全部释放（22dp 圆点，长按有 tooltip）
+ *   ╭───────────╮      前缘是圆的
  *   │ 左 │▲│ 右 │
  *   │ 键 │中│ 键 │      中缝一条竖直滚轮槽：▲ / 中键 / ▼，槽里上下各留 2dp 间隔
- *   │    │▼│    │
- *   │  ┊ 掌托 ┊  │      掌托是「按空白处拖动」的那块，也是左右两瓣的分界
+ *   │    │▼│  ✕ │      ✕ = 关闭（全部释放 + 收起面板），视觉 20dp 圆点
  *   ╰──┴─────┴──╯
+ *      ┊ 掌托 ┊         掌托左半是「按空白处拖动」的那块
+ *   └───── 48dp 热区 ┘   热区下沿借出机体 12dp（视图比机体高，机体本身没变）
  * ```
  *
  * 为什么不放标题与状态文字：那块文字占掉了原来面板近三分之一的高度，而它们要说的事
@@ -48,17 +49,23 @@ import kotlin.math.roundToInt
  *
  * 本类只做界面：不发包、不知道协议 delta 是多少（由 Activity 把方向换成 `wheel` 帧）。
  *
- * 点击区域是**矩形外框**，外框四个空角也算面板：把它们还给画面听起来更精细，代价却是
- * 「手指落在看得见的面板边缘附近，那一下却穿到远端画面上，点中了谁也不知道」。
- * 宁可让空角吞掉一次点击（什么都不发生），也不让面板的边角变成「点画面」。
+ * 点击区域是**整个视图矩形**（机体 + 关闭热区借出的那条带），外框四个空角也算面板：
+ * 把它们还给画面听起来更精细，代价却是「手指落在看得见的面板边缘附近，那一下却穿到远端
+ * 画面上，点中了谁也不知道」——用户 2026-11-28 报的「点关闭点空了，远端弹出右键菜单」
+ * 就是这么来的。宁可让空角吞掉一次点击（什么都不发生），也不让面板的边角变成「点画面」。
+ *
+ * 关闭按钮为什么在右后角、为什么热区要伸出机体：机体 112×136 里塞满了两瓣、中键与箭头，
+ * 体内**没有任何** 48×48 的空矩形（[MousePanelLayout.CLOSE_DP] 的注释里有栅格实测数）。
+ * 右后角是唯一「往体外借一条也压不到功能」的位置：▼ 的下沿正好在热区上沿，右瓣只被压到
+ * 底部 4dp（那一段本来就被轮廓收窄裁掉大半）。
  */
 class MousePanelView(context: Context) : FrameLayout(context) {
 
     /** 三颗锁存键之一被点了一下（切换锁存）。 */
     var onToggleButton: ((String) -> Unit)? = null
 
-    /** 右上角那个 ✕：松开所有被锁存的键。 */
-    var onReleaseAll: (() -> Unit)? = null
+    /** 右后角那个 ✕：松开所有被锁存的键并收起面板（由 Activity 决定两件事的顺序）。 */
+    var onClose: (() -> Unit)? = null
 
     /** 出了一格滚轮：参数是 [WheelFeel.NOTCH_UP] / [WheelFeel.NOTCH_DOWN]。 */
     var onWheelNotch: ((Int) -> Unit)? = null
@@ -158,19 +165,20 @@ class MousePanelView(context: Context) : FrameLayout(context) {
             addView(view)
         }
 
-        addView(buildReleaseDot())
+        addView(buildCloseIcon())
     }
 
     /**
-     * 右上角的小圆点：全部释放。
+     * 右后角的关闭圆点。
      *
-     * 为什么是圆点而不是原来那行「全部释放」按钮：一行文字要占按键条以下的整条手掌区，
-     * 而那正是拖动面板的抓手。「松手」是低频、低风险的动作（最坏是松开一个键），
-     * 它配得上一个 22dp 的角落，配不上一整行。
+     * 为什么只画 20dp、可点区域却是 48dp：**好点靠热区，不靠把图标画大**。图标画大了会
+     * 压住右瓣与滚轮槽，而用户要的是「点得着」；48dp 的热区由 [closeZone] 给出，
+     * 落在里面的点由 Activity 的背景点击判定接住（见 [onClose]），图标本身不接收触摸 ——
+     * 这样热区里那些「画在键上」的部分仍然归键，谁也不抢谁。
      */
-    private fun buildReleaseDot(): TextView = TextView(context).apply {
+    private fun buildCloseIcon(): TextView = TextView(context).apply {
         text = "✕"
-        textSize = 12f
+        textSize = 11f
         gravity = Gravity.CENTER
         setTextColor(MousePanelPalette.LABEL_ARGB)
         background = GradientDrawable().apply {
@@ -178,13 +186,25 @@ class MousePanelView(context: Context) : FrameLayout(context) {
             setColor(MousePanelPalette.CHANNEL_ARGB)
             setStroke(dpF(MousePanelPalette.SEPARATOR_DP).roundToInt(), MousePanelPalette.SEPARATOR_ARGB)
         }
-        isClickable = true
-        isFocusable = true
-        layoutParams = frameParams(MousePanelLayout.releaseDot())
-        contentDescription = "全部释放：松开所有被锁存的鼠标键"
-        // 长按出 tooltip 是 API 26 起的能力；24/25 上只剩无障碍标签（读屏仍然念得出来）。
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) tooltipText = "全部释放"
-        setOnClickListener { onReleaseAll?.invoke() }
+        // 不接触摸：触摸交给面板背景的点击判定，热区才能大于图标、又不会盖住旁边的键。
+        isClickable = false
+        isFocusable = false
+        layoutParams = frameParams(MousePanelLayout.closeIcon())
+        contentDescription = "关闭鼠标面板：松开所有被锁存的鼠标键并收起面板"
+    }
+
+    /**
+     * 背景上的一次轻点（按下后没有拖动就抬手）：落在关闭热区里就收起面板。
+     *
+     * 返回 true 表示这一下被面板吃掉了（调用方据此不再 performClick）。
+     * 触摸是视图像素、热区是 dp，换算只在这里做一次 —— 两套单位在别处混用就会
+     * 出现「图标在这儿、热区在那儿」的偏移，而这种偏移只有用手指才试得出来。
+     */
+    fun tryBackgroundTap(xPx: Float, yPx: Float): Boolean {
+        if (density <= 0f) return false
+        if (!MousePanelLayout.closeZone().contains(xPx / density, yPx / density)) return false
+        onClose?.invoke()
+        return true
     }
 
     // ------------------------------------------------------------------ 状态投影
@@ -212,7 +232,9 @@ class MousePanelView(context: Context) : FrameLayout(context) {
      */
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = dpF(MousePanelLayout.WIDTH_DP.toFloat()).roundToInt()
-        val height = dpF(MousePanelLayout.HEIGHT_DP.toFloat()).roundToInt()
+        // 高度比机体多一条 [MousePanelLayout.CLOSE_OVERHANG_DP]：那条带是关闭热区借出来的
+        // 触摸面积，画面上什么都没有（机体轮廓仍按 HEIGHT_DP 画）。
+        val height = dpF(MousePanelLayout.VIEW_HEIGHT_DP.toFloat()).roundToInt()
         super.onMeasure(
             MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY),
@@ -221,7 +243,11 @@ class MousePanelView(context: Context) : FrameLayout(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        buildOutline(w.toFloat(), h.toFloat())
+        // 轮廓按**机体**尺寸建：视图比机体高一条关闭热区的借出带，那条带不画任何东西。
+        buildOutline(
+            dpF(MousePanelLayout.WIDTH_DP.toFloat()),
+            dpF(MousePanelLayout.HEIGHT_DP.toFloat()),
+        )
         slotRect.set(rectOf(MousePanelLayout.slot()))
         leftLobeRect.set(rectOf(MousePanelLayout.leftHalf()))
         rightLobeRect.set(rectOf(MousePanelLayout.rightHalf()))

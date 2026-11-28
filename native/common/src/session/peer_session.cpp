@@ -217,6 +217,22 @@ Status PeerSession::SendKeyframeRequest(protocol::KeyframeReason reason, std::ui
   return Status::Ok;
 }
 
+Status PeerSession::SendLockScreenAck(const protocol::LockScreenAck& ack) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeLockScreenAck(ack);
+  return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
+Status PeerSession::SendPrivacyScreenAck(const protocol::PrivacyScreenAck& ack) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodePrivacyScreenAck(ack);
+  return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
 Status PeerSession::SendError(protocol::ErrorCode code, std::string_view message, bool fatal) {
   protocol::Error error{};
   error.code = std::string(protocol::ErrorCodeName(code));
@@ -366,6 +382,74 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     }
     return;
   }
+  // 会话控制族（schema_rev 12）：lock_screen / privacy_screen。
+  //
+  // 位置刻意放在 bye 之前：这一族的 ack 带 message 字段，而 bye 的判据是
+  // 「有 code 或 reason 键」。今天两者不撞（ack 用 error_code），但把「可能带自由文本」
+  // 的消息排在 bye 前面，是让这条顺序在下一次加字段时也不会突然把控制应答读成结束会话。
+  if (protocol::IsLockScreenJson(root)) {
+    protocol::LockScreen request{};
+    if (!protocol::DecodeLockScreen(body, &request)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++control_requests_handled_;
+    protocol::LockScreenAck ack{};
+    ack.action = protocol::ControlAction::LockScreen;
+    ack.seq = request.seq;
+    if (lock_screen_handler_) {
+      try {
+        lock_screen_handler_(request, &ack);
+      } catch (...) {
+        ack.ok = false;
+        ack.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::Internal));
+        ack.message = "host lock handler threw";
+      }
+    } else {
+      // 没有后端时**如实说不支持**：回 ok=true 会让主控端显示「已锁屏」而本机毫无反应，
+      // 那是本功能最坏的一种错法（用户离开工位，机器其实没锁）。
+      ack.ok = false;
+      ack.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
+      ack.message = "this host has no session-control backend";
+    }
+    (void)SendLockScreenAck(ack);
+    return;
+  }
+  if (protocol::IsPrivacyScreenJson(root)) {
+    protocol::PrivacyScreen request{};
+    if (!protocol::DecodePrivacyScreen(body, &request)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++control_requests_handled_;
+    protocol::PrivacyScreenAck ack{};
+    ack.action = protocol::ControlAction::PrivacyScreen;
+    ack.seq = request.seq;
+    if (privacy_screen_handler_) {
+      try {
+        privacy_screen_handler_(request, &ack);
+      } catch (...) {
+        ack.ok = false;
+        ack.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::Internal));
+        ack.message = "host privacy handler threw";
+      }
+    } else {
+      ack.ok = false;
+      ack.enabled = false;
+      ack.capture_excluded = false;
+      ack.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
+      ack.message = "this host has no session-control backend";
+    }
+    (void)SendPrivacyScreenAck(ack);
+    return;
+  }
+  // 收到对端的控制应答：本端没有控制面板消费者（控制端是 Android / 桌面 Dart），
+  // 所以只计数、不回调。**必须在这里吃掉**：落到兜底分支会把一条正常 ack 当未知消息
+  // 回一条 VERSION_UNSUPPORTED，两端从此互刷错误，看起来像协议坏了。
+  if (protocol::IsLockScreenAckJson(root) || protocol::IsPrivacyScreenAckJson(root)) {
+    ++control_acks_received_;
+    return;
+  }
   // session.keyframe_request（id=7）：与 bye 共用 reason 键，判据见
   // protocol::IsKeyframeRequestJson（有 code = bye；reason 不是枚举名 = bye 的自由文本）。
   // 这条分支必须排在 bye 分支之前，否则「请求关键帧」会被读成「会话结束」。
@@ -450,7 +534,19 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     FireBoth(ReleaseCause::Bye, now_ms);
     return;
   }
+  // 认不出来的 JSON 必须**明确回错**（schema_rev 12），不能静默丢弃。
+  //
+  // 为什么这条很重要：主控端加了锁屏/隐私屏按钮之后，老宿主收到的是自己不认识的消息。
+  // 静默丢弃的表现是「点了没反应」—— 用户分不清是网络、是按钮、还是宿主太旧；
+  // 而主控端也没有任何可判定的信号去显示「远端版本不支持」。回一条
+  // VERSION_UNSUPPORTED 之后，客户端至少能把这句话说出来。
+  //
+  // 为什么仍要 ++dropped_messages_：这条计数器是「本端没处理掉的会话消息」的既有事实，
+  // 与「有没有回错」是两件事，混在一起会让既有的长稳口径整体漂移。
   ++dropped_messages_;
+  ++unsupported_messages_;
+  (void)SendError(protocol::ErrorCode::VersionUnsupported,
+                  "unsupported session message (peer may be newer than this host)", false);
 }
 
 void PeerSession::HandleInput(const protocol::Input& input, std::uint64_t now_ms) {

@@ -6,7 +6,7 @@ Go / C++ / Dart 三语言代码由 `codegen/` 生成。**任何语言里手写�
 
 ```
 protocol/
-├─ schema/protocol.toml    # 23 条消息（11 会话 + 12 信令）+ 媒体包头 + 枚举 + 常量
+├─ schema/protocol.toml    # 30 条消息（18 会话 + 12 信令）+ 媒体包头 + 枚举 + 常量
 ├─ schema/errors.toml      # 17 条错误码（9 原有 + 8 新增）
 ├─ profiles.toml           # office / cad 各 11 个字段
 ├─ codegen/                # 生成器（Python 3.13 仅 stdlib）——见 codegen/README.md
@@ -17,11 +17,11 @@ protocol/
 
 | 文件 | 内容 | 生成物 |
 |---|---|---|
-| `schema/protocol.toml` | `[meta]`（protocol_version / schema_rev / generator_version）、`[constants]`、`[enums]`、`[struct.*]`、`[session.*]`（id 1–11）、`[signaling.*]`（id 101–112）、`[media.header]` | Go `messages/enums/consts_gen.go`、C++ `protocol_gen.hpp`（纯数据）+ `protocol_codec_gen.hpp`（JSON 编解码，P1-2 起）、Dart `messages_gen.dart` |
+| `schema/protocol.toml` | `[meta]`（protocol_version / schema_rev / generator_version）、`[constants]`、`[enums]`、`[struct.*]`、`[session.*]`（id 1–18）、`[signaling.*]`（id 101–112）、`[media.header]` | Go `messages/enums/consts_gen.go`、C++ `protocol_gen.hpp`（纯数据）+ `protocol_codec_gen.hpp`（JSON 编解码，P1-2 起）、Dart `messages_gen.dart` |
 | `schema/errors.toml` | `[error.<NAME>]`：id / retryable / added / doc | Go `errors_gen.go`、C++ `errors_gen.hpp`、Dart `errors_gen.dart` |
 | `profiles.toml` | `[profile.office]`、`[profile.cad]` 各 11 字段 | C++ `profiles_gen.hpp`、Dart `profiles_gen.dart`、Go `consts_gen.go` 内的 `ProfileParams` 表 |
 
-## 2. 消息清单（23 条，MsgID 全局唯一）
+## 2. 消息清单（30 条，MsgID 全局唯一）
 
 | ns | 消息 | id | direction | 用途 |
 |---|---|---|---|---|
@@ -36,6 +36,13 @@ protocol/
 | session | `bye` | 9 | both | 正常结束 |
 | session | `error` | 10 | both | 会话内错误（fatal 标记） |
 | session | `grant` | 11 | both | 输入注入租约（grant_id / direction_hint / holder / expires_at_ms / revoked） |
+| session | `text` | 12 | both | 已上屏文本注入（输入法组合完成后整段发送） |
+| session | `input_stats` | 13 | server→client | 注入统计推送（注入失败可观测） |
+| session | `input_ack` | 14 | server→client | 回显输入 seq（主控端据此测往返延迟） |
+| session | `lock_screen` | 15 | both | 请求对端锁屏（宿主调 `LockWorkStation`；**没有** unlock，解锁只能在被控端本机做） |
+| session | `lock_screen_ack` | 16 | both | 锁屏结果（ok / 错误码 / `GetLastError`） |
+| session | `privacy_screen` | 17 | both | 显示/撤掉被控端隐私遮罩（`enabled`） |
+| session | `privacy_screen_ack` | 18 | both | 遮罩实际状态 + `capture_excluded`（false = 降级，远端也会黑） |
 | signaling | `register` | 101 | client→server | 注册设备 + 公钥 + 候选，返回一次性配对码 |
 | signaling | `lookup` | 102 | client→server | 凭 6 位配对码查设备（一次性，10 分钟过期） |
 | signaling | `connect` | 103 | both | 建会话（分配 session_id） |

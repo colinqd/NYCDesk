@@ -60,7 +60,17 @@ protocol_version = 2
 #   换算只在平台层做一次（native/win_media/input_win.cpp），不要让两端各反一次。
 # 为什么不是破坏性变更：纯新增可选字段，老客户端不发（缺省 0 = 没有横向滚动），老宿主
 #   解码忽略未知键；kind 仍是 MouseWheel，没有新增 InputKind，也没有改动任何既有取值。
-schema_rev = "11"
+# schema_rev 12（远程锁屏 + 隐私屏）：新增会话控制族 lock_screen(15) / lock_screen_ack(16) /
+#   privacy_screen(17) / privacy_screen_ack(18)，以及判别用的 [enums].ControlAction。
+# 为什么必须是四条消息而不是「锁屏复用 error / 隐私屏复用 config」：请求与结果都要能
+#   单独表达——ok 与失败原因（含 LockWorkStation 的 GetLastError）是两件事，塞进通用
+#   错误码会迫使客户端从字符串里猜「这条错误是不是在回我刚才那个请求」。
+# 为什么升 rev 而不是塞成可选字段：新增了消息（不是给既有消息加可选字段），
+#   老宿主收到这四条**必须明确回错**（VERSION_UNSUPPORTED），客户端据此显示「远端版本
+#   不支持」而不是让用户以为按钮坏了。老客户端根本不发，行为不变。
+# 为什么没有「远程解锁」：解锁要在 Winlogon 安全桌面上注入，普通会话做不到；任何
+#   远程解锁都得装系统级 Credential Provider。所以协议里只有 lock_screen，没有 unlock。
+schema_rev = "12"
 generator_version = "1"
 
 [constants]
@@ -111,6 +121,9 @@ MouseButton = ["None", "Left", "Right", "Middle", "X1", "X2"]
 MediaKind = ["Video", "Audio", "Control"]
 MediaFlags = ["Keyframe", "EndOfFrame", "Fec", "Encrypted"]
 KeyframeReason = ["Start", "Gap", "Nack", "UserRequest", "Recovery"]
+# schema_rev 12：会话控制消息的动作名。它同时是**判别键的值**（见 [session.lock_screen]）。
+# 两个取值都是「被控端本机动作」，与主控端 UI 无关：谁有注入/观看权，谁就能请求。
+ControlAction = ["LockScreen", "PrivacyScreen"]
 
 # ---------------------------------------------------------------------------
 # 公共结构体（消息字段里以 list<Candidate> 引用）
@@ -416,6 +429,85 @@ seq = { type = "u32", required = true, doc = "被控端刚消费的输入 seq（
 # 主控端不得拿它做差（时钟不同源），延迟一律用自己记录的发送时刻算。
 host_recv_us = { type = "u64", doc = "被控端收到该 seq 时的单调时钟（微秒，仅被控端内部可比）" }
 # 强制要求全部字段会让未来加新计数时旧发送方直接失联——诊断消息不值得用兼容性换完整性。
+
+# ---------------------------------------------------------------------------
+# 会话控制消息：id 15..18（schema_rev 12）
+#
+# 这一族解决的是「远程把被控端锁上 / 遮住本机屏幕」——两件事的可行性完全不同：
+#   * 锁屏**做得到**：宿主进程跑在用户的交互会话里，LockWorkStation() 就是它。
+#   * 解锁**做不到**：登录界面在 Winlogon 安全桌面上，普通会话既截不到屏也注入不了输入，
+#     任何「远程解锁」都必须装自定义 Credential Provider（系统级签名组件）。
+#     所以锁屏成功之后，输入通道必然失效到有人在本机解锁为止 —— 客户端必须把这条
+#     事实显示出来，而不是让用户以为断线了。
+#   * 隐私屏是「不锁会话的安全替代」：本机屏幕盖一层黑，鼠标键盘照常可用，
+#     于是既能防旁人偷看，又不会把远程控制自己锁死。
+#
+# 为什么每条消息都带 action：会话消息线上**没有 id 字段**，判别只能靠「有哪些键」
+# （见 protocol_dispatch.hpp 的文件头）。lock_screen 没有任何业务参数，若不带一个
+# 固定的判别键，线上就是一个 `{}`，与任何未来的空参数消息无法区分。action 的值恒为
+# 消息名本身，因此它既是判别键、又不承载任何可变的业务语义。
+# 为什么再带 seq：这是**有应答**的请求。没有序号时「ack 来晚了」与「点了没反应」
+# 在同一条界面上长得一模一样，而这正好是本功能最容易出的一类误判（用户会以为断线）。
+
+[session.lock_screen]
+id = 15
+direction = "both"
+encoding = "json"
+doc = "LOCK_SCREEN：请求对端锁屏（被控端调 LockWorkStation；成功后输入通道中断直到本机解锁）"
+
+[session.lock_screen.fields]
+action = { type = "enum:ControlAction", required = true, doc = "恒为 LockScreen：本消息的判别键（线上无 id，只能按键识别）" }
+seq = { type = "u32", required = true, doc = "请求序号（客户端单调递增；ack 原样回显）" }
+
+[session.lock_screen_ack]
+id = 16
+direction = "both"
+encoding = "json"
+doc = "LOCK_SCREEN_ACK：锁屏结果（ok=false 时带错误码与 LockWorkStation 的 GetLastError）"
+
+[session.lock_screen_ack.fields]
+# 判别：同一对 action 下，带 ok 的是 ack、不带的是请求。ok 是 required bool，
+# 三语言生成器都不会省略 bool（model.omits_when_empty 只省略空字符串/bytes），
+# 所以这个判据在 Go/C++/Dart 三份实现里都稳定。
+action = { type = "enum:ControlAction", required = true, doc = "恒为 LockScreen，与请求同值" }
+seq = { type = "u32", required = true, doc = "回显 lock_screen.seq" }
+ok = { type = "bool", required = true, doc = "true = 本机已执行锁屏；此后远端输入必然失效，直到本机人工解锁" }
+# 为什么把 GetLastError 单独回一条：LockWorkStation 失败时系统不会说原因，
+# 而「点了没反应」正是本功能最容易被误判成网络问题的形态。0 或缺省 = 无 OS 错误。
+lock_error = { type = "u32", doc = "LockWorkStation 失败时的 GetLastError()；0/缺省 = 无" }
+error_code = { type = "string", doc = "失败错误码（ErrorCode 名，如 CAPABILITY_UNSUPPORTED / INTERNAL）；成功时缺省" }
+message = { type = "string", doc = "人类可读补充说明（失败原因）" }
+
+[session.privacy_screen]
+id = 17
+direction = "both"
+encoding = "json"
+doc = "PRIVACY_SCREEN：显示/撤掉被控端的隐私遮罩（本机屏幕全黑，远端画面不受影响）"
+
+[session.privacy_screen.fields]
+action = { type = "enum:ControlAction", required = true, doc = "恒为 PrivacyScreen：本消息的判别键" }
+seq = { type = "u32", required = true, doc = "请求序号（客户端单调递增；ack 原样回显）" }
+enabled = { type = "bool", required = true, doc = "true = 显示遮罩（本机屏幕变黑），false = 撤掉；同值重发必须幂等" }
+
+[session.privacy_screen_ack]
+id = 18
+direction = "both"
+encoding = "json"
+doc = "PRIVACY_SCREEN_ACK：隐私遮罩的实际状态（含「遮罩没能从捕获里排除」的降级标记）"
+
+[session.privacy_screen_ack.fields]
+action = { type = "enum:ControlAction", required = true, doc = "恒为 PrivacyScreen，与请求同值" }
+seq = { type = "u32", required = true, doc = "回显 privacy_screen.seq" }
+ok = { type = "bool", required = true, doc = "true = 请求已生效（enabled 即实际状态）" }
+# 为什么回的是**实际**状态而不是回显请求：要求开启却降级成功、或要求关闭时撤不掉，
+# 主控端的按钮都不能照着「我发过什么」显示，否则界面会跟被控端真实状态长期不一致。
+enabled = { type = "bool", doc = "遮罩实际状态（失败时可能仍是原状态）" }
+# 这条位是整条消息里唯一不能省的一列：SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)
+# 不可用时，遮罩同样会盖住**我们的捕获**——远端看到的也是一片黑，功能等于没用。
+# 主控端据此显示「隐私屏（降级：远端也会黑）」，而不是假装成功。
+capture_excluded = { type = "bool", doc = "遮罩是否已从本进程捕获中排除；false = 降级（远端也会看到黑屏）" }
+error_code = { type = "string", doc = "失败错误码（ErrorCode 名）；成功时缺省" }
+message = { type = "string", doc = "人类可读补充说明" }
 
 # ---------------------------------------------------------------------------
 # 信令消息：id 101..112（与 session 共用同一 MsgID 空间）
