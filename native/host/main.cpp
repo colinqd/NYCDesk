@@ -47,6 +47,9 @@
 // 设备身份密钥对（CNG ECDSA P-256 + DPAPI）只在 Windows 平台层实现；
 // 非 Windows 分支没有这层，走「身份未就位」的老路径。
 #include "device_identity.hpp"
+// 会话控制（锁屏 + 隐私遮罩）同样只有 Windows 实现。非 Windows 宿主不注入后端，
+// 收到请求一律回 CAPABILITY_UNSUPPORTED —— 如实说不支持，不假装做了。
+#include "session_control_win.hpp"
 #endif
 
 namespace {
@@ -497,6 +500,15 @@ int main(int argc, char** argv) {
       std::fflush(stdout);
     }
   }
+
+  // 会话控制（schema_rev 12）：锁屏与隐私遮罩的平台实现在 win_media，由壳注入。
+  // 为什么**即使 --echo-only 也注入**：这两个动作不碰输入注入，也不是媒体行为；
+  // 而 --echo-only 的宿主照样在被控端屏幕上，用户点「隐私屏」时它必须能盖住屏幕。
+#if defined(_WIN32)
+  nycdesk::session::SessionControlBackend* const session_control =
+      nycdesk::platform::WindowSessionControl();
+  config.session_control = session_control;
+#endif
 
   // 注入后端只能从平台层拿：common 没有「通用实现」，也没有 CreateInputBackend。
   // --echo-only 时**不创建**引擎，从进程层面就保证不会注入。

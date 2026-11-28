@@ -1,0 +1,175 @@
+// 助手服务的本地管道消息格式：定长头 + 载荷 + HMAC-SHA256 尾。
+//
+// 为什么不用 `transport/framing` 的 4 字节长度前缀：那套前缀没有完整性保护，而这条管道的
+// 对端是「本机任意进程都能尝试连接」的边界（管道 ACL 之外还有同用户的进程）。长度前缀能
+// 挡住粘包，挡不住「把 8 字节按键载荷改成 8 字节别的按键」——那种篡改在长度层面完全合法。
+// 所以这里每条消息自带 MAC，且 **MAC 覆盖头与载荷两者**：改了 kind 也验不过。
+//
+// 为什么自己定头而不是复用 protocol_gen：这是本机 IPC 的内部边界，不是三端 wire 协议。
+// 塞进 schema 会让 Android/Dart 也看到一个它们永远不该使用的消息族（服务只在本机存在），
+// 而且 schema 的版本号与这道内部格式的演进速度不是一回事。
+//
+// 密钥**从不经过这条管道**：宿主进程每会话生成 32 字节随机密钥，用带 DACL 的文件交给服务
+// （见 keyfile.hpp）；管道上只有 HMAC 结果。这样即使管道被截获，也拿不到可用材料。
+
+#ifndef NYCDESK_UNLOCK_PROTOCOL_HPP_
+#define NYCDESK_UNLOCK_PROTOCOL_HPP_
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/status.hpp"
+
+namespace nycdesk {
+namespace unlock {
+
+// 消息版本：**与 protocol 的 schema_rev 无关**。两者演进速度不同，绑在一起只会逼着
+// 一边为另一边的字段变化升版本。服务与宿主总是同机、同一次安装，版本不同即拒绝。
+inline constexpr std::uint8_t kProtocolVersion = 1;
+// 'N''Y''U''I'（小端写出后字节序即这四个字母）：用来在字节流错位时立刻判死。
+inline constexpr std::uint32_t kMagic = 0x4955594E;
+inline constexpr std::size_t kMacBytes = 32;
+inline constexpr std::size_t kHeaderBytes = 20;
+// 载荷上限刻意很小：三个命令最大的是鼠标事件（16 字节）。给到 256 是给「将来加一条
+// 读屏命令」留余量，同时保证恶意长度字段无法让服务去申请一大块内存。
+inline constexpr std::uint32_t kMaxBodyBytes = 256;
+// 响应里的诊断串上限（只进日志/响应体，不进任何 UI 文案常量表）。
+inline constexpr std::size_t kMaxDetailBytes = 96;
+
+// `inject_key` 的 mods 位（与 session.input 的 modifiers 同位序：Ctrl/Alt/Shift/Meta）。
+inline constexpr std::uint16_t kModifierCtrl = 0x0001;
+inline constexpr std::uint16_t kModifierAlt = 0x0002;
+inline constexpr std::uint16_t kModifierShift = 0x0004;
+inline constexpr std::uint16_t kModifierMeta = 0x0008;
+inline constexpr std::uint16_t kModifierKnownMask = 0x000F;
+
+enum class Kind : std::uint8_t {
+  Ping = 1,
+  InjectKey = 2,
+  InjectMouse = 3,
+  Pong = 0x81,
+  KeyAck = 0x82,
+  MouseAck = 0x83,
+};
+
+// 响应状态。**认证/重放失败必须与「暂时不可用」分开**：前者重试一万次也不会变对，
+// 若混成一个值，宿主会把「密钥不对」当成「服务刚重启」重连到超时（NYCD-34 的同一类病）。
+enum class AckStatus : std::uint8_t {
+  Ok = 0,
+  Unauthorized = 1,
+  Replay = 2,
+  BadRequest = 3,
+  UnsupportedDesktop = 4,
+  InjectFailed = 5,
+  Internal = 6,
+};
+
+// 拒绝原因（解码层）。只在进程内传递，不上线。
+enum class Reject : std::uint8_t {
+  None = 0,
+  Truncated,
+  BadMagic,
+  BadVersion,
+  BadKind,
+  BodyTooLarge,
+  Malformed,
+  BadMac,
+};
+
+struct HmacKey {
+  std::array<std::uint8_t, 32> bytes{};
+};
+
+// 64 位 hex（大小写不敏感）。长度或字符不合规返回 false，不回退到「前 32 字节」这类猜测。
+bool ParseHexKey(std::string_view hex, HmacKey* out);
+
+struct KeyEvent {
+  std::uint16_t scan_code{0};
+  std::uint16_t mods{0};
+  bool down{false};
+  // E0 前缀键（方向键/右 Ctrl/Insert 等）。缺这一位时方向键会被识别成小键盘数字 —— 与
+  // native/win_media/input_win.cpp 的同一条口径。
+  bool extended{false};
+};
+
+struct MouseEvent {
+  enum class Action : std::uint8_t { Move = 1, Button = 2, Wheel = 3 };
+  Action action{Action::Move};
+  std::uint8_t button{0};  // 0=左 1=右 2=中 3=X1 4=X2（与 Msg.BUTTON_* 同序）
+  bool down{false};
+  // true = 带坐标（绝对定位），false = 只按键/滚轮，不动光标。
+  bool absolute{false};
+  bool horizontal{false};
+  // 0..10000 归一化（与 session.input 的 x_norm/y_norm 同一个满量程）。
+  std::uint16_t x_norm{0};
+  std::uint16_t y_norm{0};
+  // 滚轮一格的量（120 的倍数），正 = 内容右移/下移，与 session.input 的 wheel/hwheel 同号。
+  std::int32_t wheel{0};
+};
+
+struct Request {
+  Kind kind{Kind::Ping};
+  // 每条请求单调递增（从 1 起）。服务端按连接维护「已见最大值」，重复/回退一律拒 ——
+  // 没有这一位，抓到的合法帧可以被原样重放成第二次按键。
+  std::uint64_t seq{0};
+  KeyEvent key;
+  MouseEvent mouse;
+};
+
+struct Response {
+  Kind kind{Kind::Pong};
+  std::uint64_t seq{0};
+  AckStatus status{AckStatus::Ok};
+  std::string detail;
+};
+
+// 反应：Ok / InvalidArgument（调用方给的字段非法）/ Internal（内存）。out 只有在返回 Ok 时
+// 才是完整一帧，因此调用方不会把半帧写进管道。
+Status EncodeRequest(const HmacKey& key, const Request& request, std::vector<std::uint8_t>* out);
+Status EncodeResponse(const HmacKey& key, const Response& response, std::vector<std::uint8_t>* out);
+
+struct Decoded {
+  Reject reject{Reject::None};
+  bool ok() const noexcept { return reject == Reject::None; }
+};
+
+// 解码一条恰好一帧的字节串。尾部多余字节判 Malformed —— 允许尾随字节等于允许
+// 「一条合法帧 + 一条注入的垃圾」被同一个读取循环当成两条消息处理。
+Decoded DecodeRequest(const HmacKey& key, ByteSpan frame, Request* out);
+Decoded DecodeResponse(const HmacKey& key, ByteSpan frame, Response* out);
+
+// 单调序号守卫。`seq == 0` 与「不大于上一条」都拒。
+class ReplayGuard {
+ public:
+  bool Accept(std::uint64_t seq) noexcept;
+  std::uint64_t last() const noexcept { return last_; }
+  void Reset() noexcept { last_ = 0; }
+
+ private:
+  std::uint64_t last_{0};
+};
+
+// 修饰键状态跟踪：`mods` 是宿主**认为**当前按住的修饰键集合。服务端据此判断两边是否一致，
+// 不一致只作为诊断上报（注入本身照发）—— 服务端自己合成修饰键会让「Ctrl 按住在远端」
+// 在两套路径（直连 WinInput / 经服务）上语义分叉，而分叉的那种卡键最难查。
+class ModifierLatch {
+ public:
+  // 应用一条按键事件并返回「事件里的 mods 是否与本端记录一致」。
+  // 修饰键的 down/up 各自更新一次状态，再与事件里的 mods 比较（down 事件应当已包含自己）。
+  bool Observe(const KeyEvent& event) noexcept;
+  std::uint16_t held() const noexcept { return held_; }
+  void Reset() noexcept { held_ = 0; }
+
+ private:
+  std::uint16_t held_{0};
+};
+
+}  // namespace unlock
+}  // namespace nycdesk
+
+#endif  // NYCDESK_UNLOCK_PROTOCOL_HPP_

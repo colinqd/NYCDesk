@@ -58,6 +58,10 @@ set(NYCDESK_TEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tests/native")
 
 add_subdirectory(common)
 
+# SYSTEM 助手服务（远程解锁阶段 1）：纯逻辑库 + 服务/客户端 exe。
+# 平台层只在 Windows 上编，纯逻辑用例在两边都跑（父工程负责注册 ctest）。
+add_subdirectory(unlock_service)
+
 # viewer 契约的**参考实现**（W1.5）：不进 nycdesk_common。
 # 平台层要导出的是真实实现（CreateVideoRenderer / CreateLocalInputSource），
 # offscreen/脚本回放只是让无 GPU、无窗口、无手机的机器也能跑契约测试；
@@ -114,6 +118,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/receive_sec_test.cpp
   ${NYCDESK_TEST_DIR}/relay_prelude_test.cpp
   ${NYCDESK_TEST_DIR}/capture_plan_test.cpp
+  # schema_rev 12：隐私遮罩状态机（假后端；真窗口在 win_media 的 MSVC 单测里验）。
+  ${NYCDESK_TEST_DIR}/session_control_test.cpp
   # 只含 static_assert + 取函数地址的编译门禁 TU（MSVC 侧由 win_media 的 CMake 编同一份文件）
   ${NYCDESK_TEST_DIR}/codec_compile_check.cpp
 )
@@ -177,6 +183,7 @@ foreach(suite
     receive_sec
     relay_prelude
     capture_plan
+    session_control
   )
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
 endforeach()
@@ -197,6 +204,12 @@ if(NYCDESK_WERROR)
   target_compile_options(peer_args_test PRIVATE -Werror)
 endif()
 add_test(NAME peer_args COMMAND peer_args_test)
+
+# 助手服务的纯逻辑用例（协议/控制命令/客户端分类/密钥文件）。
+# 单独一个二进制：它不依赖平台层，未来即便服务只剩 Windows 实现，这四组也能在任何机器上跑。
+foreach(suite unlock_protocol unlock_control unlock_client unlock_keyfile)
+  add_test(NAME ${suite} COMMAND unlock_service_tests --filter=${suite})
+endforeach()
 
 # peer 可执行文件本身要链接平台层的 OpenListener/Dial 与媒体引擎符号；本工程是
 # MinGW/GCC 口径，没有这些实现（真实构建入口是 native/win_media），所以默认不登记。

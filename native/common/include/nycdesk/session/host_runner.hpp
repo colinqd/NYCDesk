@@ -18,6 +18,7 @@
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/session/session_control.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/relay.hpp"
 #include "nycdesk/transport/session_tls.hpp"
@@ -98,6 +99,13 @@ struct HostConfig {
   // 而 common 写死四级链就会在只有一档的平台上先白试三个不存在的级别，并在日志里报出
   // 从未发生过的降级（NYCD-47）。留空 = 只试 capture_preferred，绝不假设别的级别存在。
   std::vector<CaptureLevel> capture_ladder;
+
+  // ---- 会话控制（schema_rev 12）：锁屏 + 隐私遮罩 ----
+  // 平台层实现，可空。空 = 本端没有这条能力：收到请求一律回 CAPABILITY_UNSUPPORTED，
+  // **不假装成功**（锁屏假成功会让用户离开一台其实没锁的机器）。
+  // 为什么要注入而不是在 runner 里自己 Create：common 不认识 user32，也不该猜
+  // 「窗口在哪块屏上、进程在不在交互会话里」——那些只有平台层知道。
+  session::SessionControlBackend* session_control{nullptr};
 
   // ---- 平台编码能力的真值（F31）----
   // 来源是 MediaEngine::QueryCaps()，由宿主壳探测后传进来。为什么要传而不是在 runner 里
