@@ -11,32 +11,8 @@
 #include "nycdesk/unlock/control.hpp"
 #include "nycdesk/unlock/keyfile.hpp"
 #include "nycdesk/unlock/platform.hpp"
+#include "nycdesk/unlock/service_json.hpp"
 #include "nycdesk/unlock/service_state.hpp"
-
-namespace nycdesk {
-namespace unlock {
-
-// JSON 字符串值里只需要挡掉引号、反斜杠与控制字符：detail 是我们自己的文案，
-// 但它是**对端管道回包的一部分**，照样按不可信输入处理。
-std::string JsonSafe(const std::string& text) {
-  std::string out;
-  out.reserve(text.size());
-  for (const char c : text) {
-    const unsigned char byte = static_cast<unsigned char>(c);
-    if (c == '"' || c == '\\') {
-      out.push_back('\\');
-      out.push_back(c);
-    } else if (byte < 0x20) {
-      out.push_back(' ');
-    } else {
-      out.push_back(c);
-    }
-  }
-  return out;
-}
-
-}  // namespace unlock
-}  // namespace nycdesk
 
 namespace {
 
@@ -45,13 +21,11 @@ namespace {
 bool HasInteractiveSession() { return nycdesk::unlock::ActiveConsoleSession() >= 0; }
 
 // 单行 JSON：桌面端（Dart）只读一行，不解析人类文案。**不含**管道名、密钥、会话号。
-void PrintServiceJson(const nycdesk::unlock::ServiceStatusInfo& info, bool reachable) {
-  const bool available = reachable && HasInteractiveSession();
-  std::printf("{\"service\":\"%s\",\"running\":%s,\"available\":%s,\"reason\":\"%s\"}\n",
-              reachable ? "running" : "unreachable",
-              info.state == nycdesk::unlock::ServiceState::Running ? "true" : "false",
-              available ? "true" : "false",
-              nycdesk::unlock::JsonSafe(info.reason).c_str());
+// 内容由 service_json.cpp 生成（纯函数，单测钉住「service 与 running 永不自相矛盾」）。
+void PrintServiceJson(const nycdesk::unlock::ServiceStatusInfo& info) {
+  const bool available = info.state == nycdesk::unlock::ServiceState::Running &&
+                         HasInteractiveSession();
+  std::printf("%s", nycdesk::unlock::ServiceStatusJson(info.state, available, info.reason).c_str());
 }
 
 int PrintServiceStatus(bool, bool json) {
@@ -59,7 +33,7 @@ int PrintServiceStatus(bool, bool json) {
       nycdesk::unlock::QueryServiceState(nycdesk::unlock::kServiceName);
   const bool running = info.state == nycdesk::unlock::ServiceState::Running;
   if (json) {
-    PrintServiceJson(info, running);
+    PrintServiceJson(info);
     return running ? 0 : 3;
   }
   std::printf("service=%s state=%s auto_start=%d available=%d reason=%s\n",
@@ -80,7 +54,7 @@ int ApplyServicePower(bool enable, bool json) {
       enable ? nycdesk::unlock::StartService(nycdesk::unlock::kServiceName, &info)
              : nycdesk::unlock::StopService(nycdesk::unlock::kServiceName, &info);
   if (json) {
-    PrintServiceJson(info, IsOk(status));
+    PrintServiceJson(info);
   } else {
     std::printf("service=%s action=%s ok=%d state=%s reason=%s\n", nycdesk::unlock::kServiceName,
                 enable ? "start" : "stop", IsOk(status) ? 1 : 0,

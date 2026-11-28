@@ -3551,6 +3551,12 @@ class MainActivity : Activity() {
      * 写进输入法的候选/学习库 —— 那等于把口令落盘到第三方应用里）。
      */
     private fun onUnlockTapped() {
+        // 先看服务：已知停着的时候直接指路「开启服务」，比让用户输完口令再收到
+        // UNLOCK_DISABLED 少一次往返，也少一次毫无意义的凭据输入。
+        if (remoteUnlock.serviceRunning == false) {
+            showError("远程解锁服务已停止：先点「解锁服务」开启，再回来解锁")
+            return
+        }
         if (!remoteUnlock.canAttempt) {
             showError(remoteUnlock.blockedReason() ?: "当前不能解锁")
             return

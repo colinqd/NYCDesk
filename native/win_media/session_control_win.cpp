@@ -476,7 +476,11 @@ class WinSessionControl final : public session::SessionControlBackend {
       return UnlockResult::Unavailable;
     }
     if (!service.running) {
-      SetDetail(detail, "远程解锁服务已停止：在设置里打开「远程解锁」后重试");
+      // 原因原样带上 SCM 那一句：可能是「已停止」，也可能是「没有查询权限（需要管理员
+      // 重新授权）」——两者的下一步动作不同，用一句通用文案会把后者掩盖成前者。
+      SetDetail(detail, service.reason.empty()
+                            ? std::string("远程解锁服务未运行：在设置里打开「远程解锁」后重试")
+                            : std::string("远程解锁服务未运行：") + service.reason);
       return UnlockResult::Disabled;
     }
     unlock::HmacKey key;

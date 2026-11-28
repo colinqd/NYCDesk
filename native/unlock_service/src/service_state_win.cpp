@@ -97,26 +97,6 @@ bool QueryWith(SC_HANDLE service, ServiceStatusInfo* out) {
 
 }  // namespace
 
-const char* ServiceStateName(ServiceState state) noexcept {
-  switch (state) {
-    case ServiceState::Running:
-      return "running";
-    case ServiceState::Stopped:
-      return "stopped";
-    case ServiceState::StartPending:
-      return "start_pending";
-    case ServiceState::StopPending:
-      return "stop_pending";
-    case ServiceState::NotInstalled:
-      return "not_installed";
-    case ServiceState::AccessDenied:
-      return "access_denied";
-    case ServiceState::Unknown:
-      return "unknown";
-  }
-  return "unknown";
-}
-
 ServiceStatusInfo QueryServiceState(const std::string& service_name) {
   ServiceStatusInfo info;
   DWORD error = 0;

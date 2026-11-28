@@ -19,6 +19,9 @@ add_library(nycdesk_unlock_core STATIC
   src/control.cpp
   src/client.cpp
   src/keyfile.cpp
+  # 服务状态名与 ctl 的 --json 输出（纯逻辑：单测钉住 service/running 一致性）。
+  src/service_state.cpp
+  src/service_json.cpp
 )
 target_include_directories(nycdesk_unlock_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(nycdesk_unlock_core PUBLIC nycdesk_common)
@@ -80,6 +83,7 @@ add_executable(unlock_service_tests
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_control_test.cpp
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_client_test.cpp
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_keyfile_test.cpp
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_service_json_test.cpp
 )
 target_include_directories(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_TEST_DIR})
 target_link_libraries(unlock_service_tests PRIVATE nycdesk_unlock_core)
