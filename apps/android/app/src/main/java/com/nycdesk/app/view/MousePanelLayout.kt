@@ -18,7 +18,8 @@ import kotlin.math.sqrt
  *   * 两侧从 [TAPER_START_DP] 开始各收进 [TAPER_DP]：上宽下窄，像握着的手掌端；
  *   * 后缘两个小圆角 [REAR_RADIUS_DP] 收尾；
  *   * 正中一条竖直的滚轮槽 [SLOT_WIDTH_DP] 宽，槽里自上而下是 ▲ / 中键 / ▼；
- *   * 槽下沿到后缘之间是一条竖直分隔线（左右两瓣的分界），也是「按空白处拖动」的那块。
+ *   * 槽下沿到后缘之间是一条竖直分隔线（左右两瓣的分界），也是「按空白处拖动」的那块；
+ *   * 右后角那颗 ✕ 是关闭（全部释放 + 收起面板），热区 48×48、下沿往机体外借 12dp。
  *
  * 面积为什么两个口径都给：改前那块是矩形（方形外框 = footprint）；改后是轮廓，外框四个角是空的。
  * 用户说「再小 50%」，按哪种量法都得成立，所以外框与轮廓分别有断言。
@@ -68,11 +69,36 @@ object MousePanelLayout {
 
     /** 左右两瓣（按键条）的上下沿：下面留出 [HEIGHT_DP] − [HALF_BOTTOM_DP] 的手掌区。 */
     const val HALF_TOP_DP = 8
-    const val HALF_BOTTOM_DP = 108
+    const val HALF_BOTTOM_DP = 104
 
-    const val RELEASE_DP = 22
-    const val RELEASE_LEFT_DP = 84
-    const val RELEASE_TOP_DP = 24
+    // ---------------- 关闭（全部释放 + 收起面板） ----------------
+
+    /**
+     * 关闭按钮可点区域的边长（dp）。
+     *
+     * 48 是触摸目标的通行下限，而这个面板机体只有 112×136 —— 体内**不存在**任何 48×48 的
+     * 空矩形（栅格实测：最好的一个窗口只有 1344/2304 dp² 可用，其余全被两瓣、中键与箭头占了）。
+     * 所以这个方块必须往体外借 [CLOSE_OVERHANG_DP]：借出来的那条透明带仍在面板视图里，
+     * 落空的点被面板吃掉，不会穿透到远端画面上去点东西。
+     */
+    const val CLOSE_DP = 48
+
+    /** 关闭热区伸出机体下沿多少 dp。只借下方：手指瞄准角落时最容易点低，而下面本来就没有别的功能。 */
+    const val CLOSE_OVERHANG_DP = 12
+
+    /** 面板**视图**高度 = 机体 + 关闭热区借出的那条带。机体本身一个像素没变。 */
+    const val VIEW_HEIGHT_DP = HEIGHT_DP + CLOSE_OVERHANG_DP
+
+    /** 视觉圆点直径（dp）：热区 48、图标 20 —— 好点靠热区，不靠把图标画大。 */
+    const val CLOSE_ICON_DP = 20
+
+    /** 热区左上角：贴机体右沿、下沿再往下借一条。 */
+    const val CLOSE_LEFT_DP = WIDTH_DP - CLOSE_DP
+    const val CLOSE_TOP_DP = HEIGHT_DP - (CLOSE_DP - CLOSE_OVERHANG_DP)
+
+    /** 图标圆心：机体右后方收窄处。放在热区中心会顶出轮廓（被裁成缺角），所以往左上收 3dp/14dp。 */
+    const val CLOSE_ICON_CX_DP = 88
+    const val CLOSE_ICON_CY_DP = 110
 
     /** 面板上的三颗锁存键：顺序就是摆放顺序（左 → 中 → 右）。 */
     val BUTTONS: List<String> = listOf(
@@ -114,8 +140,25 @@ object MousePanelLayout {
     fun downArrow(): Box = Box(SEAM_X_DP - ARROW_WIDTH_DP / 2f, DOWN_TOP_DP.toFloat(),
         SEAM_X_DP + ARROW_WIDTH_DP / 2f, (DOWN_TOP_DP + ARROW_HEIGHT_DP).toFloat())
 
-    fun releaseDot(): Box = Box(RELEASE_LEFT_DP.toFloat(), RELEASE_TOP_DP.toFloat(),
-        (RELEASE_LEFT_DP + RELEASE_DP).toFloat(), (RELEASE_TOP_DP + RELEASE_DP).toFloat())
+    /** 关闭按钮的**可点区域**（48×48）：机体右下角 + 借出的一条透明带。 */
+    fun closeZone(): Box = Box(
+        CLOSE_LEFT_DP.toFloat(), CLOSE_TOP_DP.toFloat(),
+        (CLOSE_LEFT_DP + CLOSE_DP).toFloat(), (CLOSE_TOP_DP + CLOSE_DP).toFloat(),
+    )
+
+    /** 关闭按钮的**视觉**圆点（20×20）：整颗落在轮廓里，不与任何控件重叠。 */
+    fun closeIcon(): Box = Box(
+        (CLOSE_ICON_CX_DP - CLOSE_ICON_DP / 2).toFloat(), (CLOSE_ICON_CY_DP - CLOSE_ICON_DP / 2).toFloat(),
+        (CLOSE_ICON_CX_DP + CLOSE_ICON_DP / 2).toFloat(), (CLOSE_ICON_CY_DP + CLOSE_ICON_DP / 2).toFloat(),
+    )
+
+    /**
+     * 手掌区里留给「按住空白处拖动」的那块。
+     *
+     * 关闭热区把右半让掉了，但左半仍是一整块空白（64×32dp），而且它**不与关闭热区重叠** ——
+     * 拖面板与关面板永远不会抢同一下手势。
+     */
+    fun gripZone(): Box = Box(0f, leftHalf().bottomDp, CLOSE_LEFT_DP.toFloat(), HEIGHT_DP.toFloat())
 
     /** 全部控件矩形（不含槽与分隔线，它们只是装饰）。单测按这张表逐颗检查。 */
     fun controls(): List<Pair<String, Box>> = listOf(
@@ -124,7 +167,6 @@ object MousePanelLayout {
         "▲" to upArrow(),
         "中键" to middleButton(),
         "▼" to downArrow(),
-        "全部释放" to releaseDot(),
     )
 
     // ---------------- 形状：边缘、命中、面积 ----------------

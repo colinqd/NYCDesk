@@ -31,9 +31,26 @@ class PairingPage extends StatefulWidget {
     this.endpointStore,
     this.trust,
     this.controlled,
+    this.controller,
+    this.embedded = false,
+    this.showDiagnostics = false,
+    this.endpointRevision = 0,
   });
 
   final PairingGateway gateway;
+
+  /// 外部（应用壳）持有的控制器：壳要读它的状态来画顶部状态条。
+  /// null = 本页自己建一个（旧调用点/测试保持原行为）。
+  final PairingController? controller;
+
+  /// 嵌在应用壳的导航布局里：不画自己的 Scaffold/AppBar（壳已经有导航与状态条）。
+  final bool embedded;
+
+  /// 会话里是否叠加诊断层（来自设置页的开关）。
+  final bool showDiagnostics;
+
+  /// 端点设置变更时由壳自增；本页据此重新读一次配置。
+  final int endpointRevision;
   final Duration timeout;
 
   /// 进程启动时自动连接目标（NYCDESK_AUTOCONNECT）；测试/默认路径为 null。
@@ -61,6 +78,9 @@ class PairingPage extends StatefulWidget {
 
 class _PairingPageState extends State<PairingPage> {
   late final PairingController _controller;
+
+  /// 控制器是不是本页自己建的：外部传进来的由外部 dispose。
+  bool _ownsController = false;
   late final TextEditingController _hostController;
   late final TextEditingController _portController;
   late final TextEditingController _codeController;
@@ -73,7 +93,10 @@ class _PairingPageState extends State<PairingPage> {
   @override
   void initState() {
     super.initState();
-    _controller = PairingController(gateway: widget.gateway, timeout: widget.timeout);
+    final PairingController? external = widget.controller;
+    _ownsController = external == null;
+    _controller =
+        external ?? PairingController(gateway: widget.gateway, timeout: widget.timeout);
     _hostController = TextEditingController(text: _controller.host);
     _portController = TextEditingController(text: _controller.port);
     _codeController = TextEditingController(text: _controller.code);
@@ -242,11 +265,23 @@ class _PairingPageState extends State<PairingPage> {
   }
 
   @override
+  void didUpdateWidget(PairingPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 设置页保存了新的端点 → 重新读一次，否则表单还停在上一个地址。
+    if (oldWidget.endpointRevision != widget.endpointRevision &&
+        widget.endpointStore != null) {
+      unawaited(_loadEndpoint());
+    }
+  }
+
+  @override
   void dispose() {
     _hostController.dispose();
     _portController.dispose();
     _codeController.dispose();
-    _controller.dispose();
+    if (_ownsController) {
+      _controller.dispose();
+    }
     super.dispose();
   }
 
@@ -266,6 +301,8 @@ class _PairingPageState extends State<PairingPage> {
             onSelectDisplay: _controller.selectDisplay,
             cursorClip: widget.cursorClip,
             relativePointer: widget.gateway.relativePointer,
+            embedded: widget.embedded,
+            showDiagnostics: widget.showDiagnostics,
           );
         }
         return _buildForm(context);
@@ -275,6 +312,26 @@ class _PairingPageState extends State<PairingPage> {
 
   Widget _buildForm(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    final Widget body = Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 960),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(child: _buildPairingCard(theme)),
+              const SizedBox(width: 24),
+              Expanded(child: _buildInfoCard(theme)),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (widget.embedded) {
+      // 壳已经提供了导航与状态条：这里只交内容，避免出现两条 AppBar。
+      return body;
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text('NYCDesk · 连接与配对'),
@@ -303,22 +360,7 @@ class _PairingPageState extends State<PairingPage> {
             ),
         ],
       ),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 960),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Expanded(child: _buildPairingCard(theme)),
-                const SizedBox(width: 24),
-                Expanded(child: _buildInfoCard(theme)),
-              ],
-            ),
-          ),
-        ),
-      ),
+      body: body,
     );
   }
 
@@ -474,7 +516,7 @@ class _PairingPageState extends State<PairingPage> {
       ),
       child: Text(
         timeout
-            ? '连接超时，请检查地址与配对码后重试'
+            ? kPairingTimeoutMessage
             : '${pairingErrorMessage(wire!)}${_identityMismatchHint(wire)}',
         style: TextStyle(color: theme.colorScheme.onErrorContainer),
       ),

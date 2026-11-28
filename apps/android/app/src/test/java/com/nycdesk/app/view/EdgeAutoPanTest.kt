@@ -51,6 +51,32 @@ class EdgeAutoPanTest {
         assertEquals(0f, EdgeAutoPan.perFrame(push, 0L, 1f).first, 1e-6f)
     }
 
+    /**
+     * 交给 applyPan 的步长必须与推力**反号**。
+     *
+     * 这是「顶右边要看见右边」的唯一判据。同号喂进去时，顶右边会把左边的内容送过来：
+     * 2026-11-28 真机 4x 竖屏实测 pan 推到 +777（slack 1620）时远端光标从 59.7% 被挤到 52.3%，
+     * 用户报的「只能拖到一边边界」就是这么来的。
+     */
+    @Test
+    fun panStepPointsTheViewportInThePushDirection() {
+        // 顶右边缘：视口要往右走 = 内容往左退 = applyPan 的 dx < 0。
+        assertTrue("顶右边必须给负 dx", EdgeAutoPan.panStep(EdgeAutoPan.Push(1f, 0f), 16L, 1f).first < 0f)
+        // 顶左边缘：dx > 0（内容右移 = 视口左移）。
+        assertTrue("顶左边必须给正 dx", EdgeAutoPan.panStep(EdgeAutoPan.Push(-1f, 0f), 16L, 1f).first > 0f)
+        // 顶底边：dy < 0；顶顶边：dy > 0。两轴各自独立。
+        assertTrue("顶底边必须给负 dy", EdgeAutoPan.panStep(EdgeAutoPan.Push(0f, 1f), 16L, 1f).second < 0f)
+        assertTrue("顶顶边必须给正 dy", EdgeAutoPan.panStep(EdgeAutoPan.Push(0f, -1f), 16L, 1f).second > 0f)
+        // 量值与 perFrame 逐个相等（只反号，不改速度）。
+        val push = EdgeAutoPan.Push(0.4f, -0.7f)
+        val (fx, fy) = EdgeAutoPan.perFrame(push, 24L, 2.75f)
+        val (sx, sy) = EdgeAutoPan.panStep(push, 24L, 2.75f)
+        assertEquals(-fx, sx, 1e-6f)
+        assertEquals(-fy, sy, 1e-6f)
+        // 零推力仍是零（不是 -0 之外的任何东西）。
+        assertEquals(0f, EdgeAutoPan.panStep(EdgeAutoPan.Push(), 16L, 1f).first, 0f)
+    }
+
     @Test
     fun visibleBoxIsContentIntersectedWithViewport() {
         // 1x + 上下黑边（内容 1000×600 居中于 1000×2000）：可见区的边是**内容**的边。

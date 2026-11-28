@@ -11,15 +11,16 @@ import 'package:flutter/services.dart';
 import 'controlled_session_controller.dart';
 
 class ControlledPage extends StatelessWidget {
-  const ControlledPage({super.key, required this.controller});
+  const ControlledPage({super.key, required this.controller, this.embedded = false});
 
   final ControlledSessionController controller;
 
+  /// 嵌在应用壳里：不画自己的 Scaffold/AppBar（壳负责导航与状态条）。
+  final bool embedded;
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('NYCDesk · 被控端')),
-      body: ListenableBuilder(
+    final Widget body = ListenableBuilder(
         listenable: controller,
         builder: (BuildContext context, Widget? _) {
           return SingleChildScrollView(
@@ -46,7 +47,13 @@ class ControlledPage extends StatelessWidget {
             ),
           );
         },
-      ),
+    );
+    if (embedded) {
+      return body;
+    }
+    return Scaffold(
+      appBar: AppBar(title: const Text('NYCDesk · 被控端')),
+      body: body,
     );
   }
 
@@ -149,7 +156,7 @@ class _StatusCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
-            Text(style.detail, style: TextStyle(color: style.foreground.withValues(alpha: 0.85))),
+            Text(style.detail, style: TextStyle(color: style.foreground)),
             if (controller.failureMessage != null) ...<Widget>[
               const SizedBox(height: 8),
               SelectableText(
@@ -244,20 +251,21 @@ _StatusStyle _styleFor(ThemeData theme, ControlledPhase phase) {
         foreground: theme.colorScheme.onSurface,
       );
     case ControlledPhase.waiting:
+      // 走主题的 container 角色：写死的浅绿字在浅色主题下等于看不见。
       return _StatusStyle(
         title: '等待连接（已授权）',
         detail: '端口已打开，还没有主控端接入。不需要了就一键断开。',
         icon: Icons.wifi_tethering,
-        background: const Color(0x332E7D32),
-        foreground: const Color(0xFF7FE08A),
+        background: theme.colorScheme.secondaryContainer,
+        foreground: theme.colorScheme.onSecondaryContainer,
       );
     case ControlledPhase.controlling:
       return _StatusStyle(
         title: '正在被控制',
         detail: '主控端已经接入并可以操作本机的鼠标与键盘。',
         icon: Icons.warning_amber_rounded,
-        background: const Color(0x33D32F2F),
-        foreground: const Color(0xFFFF8A80),
+        background: theme.colorScheme.errorContainer,
+        foreground: theme.colorScheme.onErrorContainer,
       );
     case ControlledPhase.stopping:
       return _StatusStyle(

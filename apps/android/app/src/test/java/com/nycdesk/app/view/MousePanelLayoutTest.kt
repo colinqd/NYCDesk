@@ -201,28 +201,67 @@ class MousePanelLayoutTest {
         }
     }
 
+    // ---------- 关闭按钮（2026-11-28：22dp 圆点点不中，点空那一下穿透成远端右键） ----------
+
     @Test
-    fun releaseDotIsSmallAndInTheUpperRight() {
-        val dot = MousePanelLayout.releaseDot()
-        assertTrue("圆点要小（${dot.widthDp}dp）", dot.widthDp <= 26 && dot.heightDp <= 26)
-        assertTrue("在右半边", dot.centerXDp > MousePanelLayout.SEAM_X_DP)
-        assertTrue("在上半部", dot.centerYDp < MousePanelLayout.HEIGHT_DP / 2f)
-        assertTrue("整颗都在轮廓里", MousePanelLayout.contains(dot.leftDp, dot.topDp) &&
-            MousePanelLayout.contains(dot.rightDp - 1f, dot.topDp) &&
-            MousePanelLayout.contains(dot.rightDp - 1f, dot.bottomDp - 1f))
+    fun closeZoneIsAFullTouchTargetEvenThoughTheBodyCannotHoldIt() {
+        val zone = MousePanelLayout.closeZone()
+        assertEquals("可点区域宽 48dp", 48f, zone.widthDp, 0.01f)
+        assertEquals("可点区域高 48dp", 48f, zone.heightDp, 0.01f)
+        // 机体 112×136 里塞不下 48×48（栅格实测最好的窗口只有 1344/2304 dp²），
+        // 所以热区允许伸出机体下沿一条带；那条带仍在**视图**里，因此照样属于面板的触摸范围，
+        // 点偏了不会穿透到远端画面上去。
+        assertTrue("热区不许伸出视图（否则就是穿透）", zone.bottomDp <= MousePanelLayout.VIEW_HEIGHT_DP + 0.01f)
+        assertTrue("热区右沿不许伸出机体", zone.rightDp <= MousePanelLayout.WIDTH_DP.toFloat())
+        assertTrue("热区在机体右下角", zone.leftDp >= MousePanelLayout.SEAM_X_DP)
+        assertTrue("热区大部分在机体里", zone.topDp < MousePanelLayout.HEIGHT_DP)
+    }
+
+    @Test
+    fun closeIconSitsInsideTheZoneAndTheOutline() {
+        val icon = MousePanelLayout.closeIcon()
+        val zone = MousePanelLayout.closeZone()
+        assertTrue("图标 ≤20dp（好点靠热区，不靠把图标画大）", icon.widthDp <= 20f && icon.heightDp <= 20f)
+        assertTrue("热区必须包住图标", zone.contains(icon))
+        // 图标是圆的，只要它的外接框四个角都在轮廓里，整颗圆就绝不会被轮廓裁掉。
+        for (x in listOf(icon.leftDp, icon.rightDp)) {
+            for (y in listOf(icon.topDp, icon.bottomDp)) {
+                assertTrue(
+                    "图标角 ($x,$y) 落在轮廓外（会被裁成缺角）",
+                    MousePanelLayout.contains(x - 0.01f, y - 0.01f),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun closeZoneStealsNoOtherControlAndNoDragArea() {
+        val zone = MousePanelLayout.closeZone()
+        assertFalse("不许压 ▼", zone.overlaps(MousePanelLayout.downArrow()))
+        assertFalse("不许压中键", zone.overlaps(MousePanelLayout.middleButton()))
+        // 右瓣只允许被压到底部 4dp：那一段本来就被轮廓收窄裁掉大半，剩下的仍是整条竖条。
+        val right = MousePanelLayout.rightHalf()
+        assertTrue("压到右瓣 ${right.bottomDp - zone.topDp}dp（上限 4dp）", right.bottomDp - zone.topDp <= 4.01f)
+        // 拖动区与关闭热区**不重叠**：拖面板与关面板不能抢同一下手势。
+        assertFalse("拖动区与关闭热区重叠", MousePanelLayout.gripZone().overlaps(zone))
+        val grip = MousePanelLayout.gripZone()
+        assertTrue("拖动区仍有 ${grip.widthDp}x${grip.heightDp}dp，太小就拖不动",
+            grip.widthDp >= 48f && grip.heightDp >= 20f)
     }
 
     @Test
     fun palmAreaStaysFreeForDragging() {
-        // 手掌区（按键条以下）不许被任何控件占住：面板「按空白处拖动」靠的就是它。
+        // 手掌区（按键条以下）不许被任何**画出来的**控件占住：面板「按空白处拖动」靠的就是它。
         val palmTop = MousePanelLayout.leftHalf().bottomDp
         val palm = MousePanelLayout.Box(0f, palmTop, MousePanelLayout.WIDTH_DP.toFloat(), MousePanelLayout.HEIGHT_DP.toFloat())
         for ((name, rect) in MousePanelLayout.controls()) {
             assertFalse("$name 占住了手掌区", palm.overlaps(rect))
         }
-        val dot = MousePanelLayout.releaseDot()
-        assertTrue("手掌区里有可落的点", MousePanelLayout.contains(MousePanelLayout.WIDTH_DP / 2f, (palmTop + MousePanelLayout.HEIGHT_DP) / 2f))
-        assertFalse("圆点不压手掌区正中", dot.contains(MousePanelLayout.WIDTH_DP / 2f, (palmTop + MousePanelLayout.HEIGHT_DP) / 2f))
+        // 关闭热区确实伸进手掌区右半边（机体里塞不下 48×48），但左半边整块留白，
+        // 且与热区零重叠 —— 「拖面板」与「关面板」不会抢同一下手势。
+        val grip = MousePanelLayout.gripZone()
+        assertTrue("手掌区左半要能落手", MousePanelLayout.contains(grip.centerXDp, grip.centerYDp))
+        assertTrue("手掌区左半要能拖", grip.widthDp >= 48f)
     }
 
     private fun sampleInsideRatio(rect: MousePanelLayout.Box): Float {

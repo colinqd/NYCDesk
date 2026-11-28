@@ -1,0 +1,101 @@
+package com.nycdesk.app.net
+
+/**
+ * 会话通道（P2P 媒体/键鼠）的传输方式判定：**默认必须加密，明文只能是显式开发开关**。
+ *
+ * 这条判据单独成文件是因为它决定的是安全问题，而不是 UI 细节：
+ *   - 会话通道承载的是被控端的键盘/鼠标/画面。明文意味着同网段任何人都能看见密码与画面
+ *     （远程解锁上线后更是如此），所以「没有身份」不能被默认解释成「那就明文吧」；
+ *   - 之前的行为是无 session_pins 时静默降级成明文，只在状态条里写一行字。用户不会为了
+ *     一行灰字去翻配置，而这一行一旦被忽略，后面整场会话都是裸奔的。
+ *
+ * 所以这里把三种结局写成显式类型：
+ *   - [Mode.Tls]：有 pin 就只走 TLS 1.3 + pin 校验，**不退回**明文；
+ *   - [Mode.PlaintextDev]：只有调试构建 + 显式请求（`--ez plaintext true`，或 devtrust）才允许，
+ *     并且调用方必须让 [Decision.badge] **持续可见**——不是 toast，也不是一条会被状态文案冲掉的行；
+ *   - [Mode.Refused]：其余一切情况，含「没有 pin」，错误信息要直接告诉用户缺什么。
+ *
+ * 纯 Kotlin，不碰 Android API，因此 JVM 单测能直接钉住每一条分支。
+ */
+object SessionTransport {
+
+    enum class Mode { Tls, PlaintextDev, Refused }
+
+    data class Decision(
+        val mode: Mode,
+        /** 仅 TLS：要依次尝试的 pin（轮换期可能有多条，用户手填时只有一条）。 */
+        val pins: List<String>,
+        /** 状态条文案（例如「TLS · pin 已校验」/「明文（联调模式）」）。 */
+        val label: String,
+        /** 持续显示的未加密标识；TLS 时为 null（没有要说的话就不占画面）。 */
+        val badge: String?,
+        /** Refused 时给用户看的原因，其他情况为 null。 */
+        val error: String?,
+    ) {
+        /** 未加密 = 界面上必须有常驻标识。 */
+        val unencrypted: Boolean get() = mode == Mode.PlaintextDev
+    }
+
+    const val PLAINTEXT_BADGE = "未加密 · 明文传输（仅联调）"
+    const val PLAINTEXT_LABEL = "明文（联调模式）"
+
+    /**
+     * 判定本次会话通道怎么连。
+     *
+     * @param configured 端点配置/签名 manifest 里的 `session_pins`（可空 = 没有会话身份）
+     * @param typed 用户在连接页手填的 pin（已 trim；空串按 null 处理）
+     * @param allowPlaintext 调试构建 + 显式请求才为 true（见 [DevTrust] 的说明）
+     */
+    fun decide(configured: List<String>, typed: String?, allowPlaintext: Boolean): Decision {
+        val manual = typed?.trim()?.takeIf { it.isNotEmpty() }
+        if (manual != null) {
+            val normalized = try {
+                TlsPin.normalizePin(manual)
+            } catch (e: IllegalArgumentException) {
+                return refused("会话 pin 格式不对：${e.message}")
+            }
+            // 手填优先：用户改 pin 的唯一目的就是覆盖配置（换服务器、轮换中的新 pin），
+            // 悄悄与配置层合并会让「我明明改了」变成一句空话。
+            return tls(listOf(normalized))
+        }
+        val pins = configured.mapNotNull { pin ->
+            try {
+                TlsPin.normalizePin(pin)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }.distinct()
+        if (pins.isNotEmpty()) {
+            return tls(pins)
+        }
+        if (allowPlaintext) {
+            return Decision(
+                mode = Mode.PlaintextDev,
+                pins = emptyList(),
+                label = PLAINTEXT_LABEL,
+                badge = PLAINTEXT_BADGE,
+                error = null,
+            )
+        }
+        return refused(
+            "会话通道没有可信身份：请在连接页填写「会话 pin」（被控端叶子证书的 SPKI，64 位 hex），" +
+                "或由端点配置提供 session_pins。未加密的连接会被拒绝。",
+        )
+    }
+
+    private fun tls(pins: List<String>) = Decision(
+        mode = Mode.Tls,
+        pins = pins,
+        label = "TLS · pin 已校验",
+        badge = null,
+        error = null,
+    )
+
+    private fun refused(reason: String) = Decision(
+        mode = Mode.Refused,
+        pins = emptyList(),
+        label = "未连接",
+        badge = null,
+        error = reason,
+    )
+}

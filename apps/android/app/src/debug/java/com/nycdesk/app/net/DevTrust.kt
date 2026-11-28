@@ -37,9 +37,20 @@ object DevTrust {
     @Volatile
     private var requestedByIntent = false
 
+    /**
+     * 会话通道明文请求（`--ez plaintext true`）。
+     *
+     * 与 devtrust 分开的一个开关：devtrust 决定「身份值从哪来」，明文决定「没有身份时是不是
+     * 干脆不加密」。合成一个会让「想用开发 pin」变成「顺便允许明文」，而这正是最不该被顺带
+     * 打开的东西。
+     */
+    @Volatile
+    private var plaintextRequested = false
+
     /** 由 Activity 在解析信任前调用；只有 debug 源集有这个实现。 */
     fun requestFromIntent(intent: android.content.Intent?) {
         if (intent?.getBooleanExtra("devtrust", false) == true) requestedByIntent = true
+        if (intent?.getBooleanExtra("plaintext", false) == true) plaintextRequested = true
     }
 
     /**
@@ -51,6 +62,14 @@ object DevTrust {
         debugBuild: Boolean = true,
         requested: Boolean = requestedByIntent || System.getProperty(REQUEST_PROPERTY) == "on",
     ): Boolean = debugBuild && requested
+
+    /**
+     * 是否允许会话通道走明文：只在**调试构建**且显式请求时为 true。
+     *
+     * 参数只为单测注入；生产路径上「是不是 debug 源集」本身就是判据。
+     */
+    fun allowPlaintext(debugBuild: Boolean = true, requested: Boolean = plaintextRequested): Boolean =
+        debugBuild && requested
 
     /** 真的用了开发身份时调用：把"为什么走这条路"写进日志。 */
     fun announce(reason: String) {

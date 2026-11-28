@@ -1,0 +1,97 @@
+# 桌面端设置（desktop-settings.json）与界面上的每个开关
+
+> 目的：把原先只能靠启动参数/手改文件的东西摆到界面上，并**逐项写清它在哪里生效**。
+> 本文件同时是"不许做假开关"的判据表：任何一项在表里找不到读取方，就不该出现在界面上。
+
+## 1. 两个文件，两种语义
+
+| 文件 | 位置 | 谁写 | 坏了怎么办 |
+|---|---|---|---|
+| `endpoint.json` | `%PROGRAMDATA%\nycdesk\endpoint.json` | 运维下发（签名 manifest） | **拒绝连接并报错**：它是安全输入，静默回退等于"连到旧服务器却以为切换完成" |
+| `endpoint-user.json` | `%APPDATA%\nycdesk\endpoint-user.json` | 设置页「保存端点」 | 同上报错（层名会出现在文案里） |
+| `desktop-settings.json` | `%APPDATA%\nycdesk\desktop-settings.json` | 设置页「保存被控端参数」/ 诊断开关 | **回落默认值 + 界面留一条警告**：这是本机偏好，坏文件不该把用户挡在设置页外面 |
+
+前两者的格式与校验见 `docs/endpoint-config.md`（唯一权威）。本文件只讲第三个，以及界面上每个开关的去向。
+
+## 2. `desktop-settings.json` 格式
+
+```json
+{
+  "schema": 1,
+  "controlled": {
+    "capture": "auto",
+    "fps": 30,
+    "listen_port": 0,
+    "allow_remote_input": true,
+    "tls": "tls"
+  },
+  "diagnostics_overlay": false
+}
+```
+
+| 字段 | 取值 | 默认 | 含义 |
+|---|---|---|---|
+| `schema` | 整数，目前只认 `1` | 1 | 不认识的版本整体回落默认值并留警告（不猜新格式） |
+| `controlled.capture` | `auto` \| `wgc` \| `dxgi` \| `gdi` | `auto` | 捕获档位；`auto` = 不传 `--capture`，由宿主的平台档位表选（Windows: WGC→DXGI→GDI） |
+| `controlled.fps` | `15` \| `30` \| `60` | `30` | 视频帧率，映射到 `--fps` |
+| `controlled.listen_port` | `0..65535` | `0` | 被控宿主监听端口；`0` = 内核分配（宿主 `--print-port` 报回） |
+| `controlled.allow_remote_input` | bool | `true` | `false` 时给宿主传 `--no-input`：只传画面，不注入键鼠 |
+| `controlled.tls` | `tls` \| `plaintext` | `tls` | `plaintext` 时给宿主传 `--insecure-plaintext`（**开发选项**，界面带红字警告） |
+| `diagnostics_overlay` | bool | `false` | 会话画面上叠一层诊断指标（本端显示，立即生效） |
+
+**向后兼容**：缺字段回落该项默认值，未知字段忽略，非法单值（`fps: 47`、`listen_port: 70000`、未知枚举）各自回落默认值；
+`schema` 不是 `1` 或 JSON 坏了则整份回落默认值并在设置页顶部显示警告。理由是这份文件只影响体验，而 endpoint 配置影响安全——两者不能共用一套"坏了就拒绝"的策略。
+
+## 3. 每个开关在哪生效
+
+| 界面项 | 落到哪里 | 生效时机 |
+|---|---|---|
+| 捕获级别 | `controlledHostArguments()` → `nycdesk_host.exe --capture <wgc\|dxgi\|gdi>` | 下一次点「允许被控」 |
+| 帧率 | 同上 → `--fps <15\|30\|60>` | 同上 |
+| 监听端口 | 同上 → `--listen 0.0.0.0:<port>` | 同上 |
+| 允许远程输入 | 同上 → `--no-input`（宿主 `native/host/main.cpp` 据此不创建注入后端） | 同上 |
+| 会话通道 TLS | 同上 → 不传（TLS，宿主默认）/ `--insecure-plaintext` | 同上 |
+| 信令端点 host/port/pins | `EndpointStore.saveUser()` → `endpoint-user.json` | 立即（配对页下一次连接用它预填） |
+| 诊断叠加层 | `SessionShellPage.showDiagnostics` / `AppDiagnosticsOverlay` | 立即（本端界面，不经过宿主进程） |
+| 重新生成身份 | `nycdesk_host.exe --reset-identity`（删除 CNG 密钥容器） | 立即 |
+| 导入 manifest | 验签通过后复制到 `%PROGRAMDATA%\nycdesk\endpoint.json` | 立即（重新读取信任） |
+
+**没有"重启生效"的开关**：上表每一项都能指到读取它的代码。宿主进程的参数在每次 `allow()` 时重新读设置
+（`ProcessControlledHostLauncher` 持有 `ControlledSettings Function()`，而不是构造时快照），
+所以改完不需要重启 App。
+
+### 3.1 为什么改 host/port 要确认 pin
+
+`endpoint_config.dart` 把 host/port/pins 绑成**同一个对象**：pin 是服务端证书公钥的指纹，换服务器必然换证书。
+只改地址不改 pin 的中间态会在握手时报 `TLS_PIN_MISMATCH`，而用户看到的是"连不上"——他会去查网络，而不是回来看自己改过什么。
+所以设置页在"地址变了、pin 一个字没动"时**保存前**弹一次确认（`endpointPinsLikelyStale()`），取消即不写盘。
+
+反方向的规则来自 `docs/endpoint-config.md` §4.2：**用户层只有在用户真的手改了 pin 时才写 `pins`**，
+否则一条抄下来的旧 pin 会永久压住运维之后轮换的新 pin。设置页用"pin 输入框与预填值逐条比对"实现这条规则；
+填成与配置层完全相同的值时，直接删除用户层（恢复配置默认）。
+
+## 4. 身份与信任
+
+- **身份**（`lib/src/settings/identity_probe.dart`）：起 `nycdesk_host.exe --print-identity` 读短指纹/设备 ID/身份目录/CNG 容器名；
+  重置走 `--reset-identity`（删容器，下次运行生成新的）。UI 要求**两次确认**并逐条写出后果（新设备、需重新配对、旧密钥不可恢复）。
+  界面不自己派生容器名——派生规则在 `native/win_media/device_identity.cpp`，写两遍必然走样。
+- **信任**（`lib/src/settings/manifest_import.dart`）：显示当前生效 manifest 的来源/版本/key_id/有效期/pins；
+  导入时**先验签再落盘**，失败显示分类 + 细节（`ManifestFailure.label` + `detail`），并说明文件未导入。
+  本构建的内置验签公钥表为空（`lib/src/trust/trust_keys.dart` 的 `kProductionKeys`），
+  所以导入的真实结果是「本构建没有内置 manifest 验签公钥」——这条如实显示，不伪装成验签通过。
+
+## 5. 日志
+
+- 采集点：`debugPrint`（`installLogCapture()` 在 `main()` 里装），保留最近 500 行，逐行落盘到
+  `%LOCALAPPDATA%\NYCDesk\logs\desktop-ui.log`（超过 4 MB 启动时轮换成 `.1`）。
+- 面板只读，提供「复制」与「打开日志目录」。落盘与内存是同一批行，不会出现"面板有、文件没有"。
+- 落盘失败不会拖垮 App：面板仍然可用，标题行会写明"写入日志文件失败，仅内存可见"。
+
+## 6. 已知边界（不做假验收）
+
+- **桌面端不走信令**：FFI 直接拨被控端的会话端口，所以状态条里的"连接"指的是这条 P2P 会话通道，
+  文案明确写「桌面端直连被控端（不经信令服务器）」。设置页的端点 host/port 因此同时是"配对页预填值"，
+  pins 字段写入用户层后与 Android/工具链共用同一份配置口径（`docs/endpoint-config.md` §4.5 的留白仍在）。
+- **诊断叠加层是本端显示**，不需要宿主参数：它读的是会话实时状态（分辨率/传输/输入 RTT/拒收条数）与被控宿主的
+  stdout 统计（`input_stats`），宿主没有"叠加层"这种东西。
+- **被控授权不落盘**：设置页保存的是参数，不是"允许被控"这个状态。重启 App 仍然回到未被控。
