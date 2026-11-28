@@ -35,6 +35,7 @@ PORT="8443"
 OUT_DIR="$REPO/dist/signaling-deploy"
 KEY_ID="nycd-prod-2026a"
 FORCE=0
+PUBLISH=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -44,6 +45,8 @@ while [ "$#" -gt 0 ]; do
     --out) OUT_DIR="$(cd "$(dirname "${2:?--out 需要值}")" && pwd)/$(basename "$2")"; shift 2 ;;
     --key-id) KEY_ID="${2:?--key-id 需要值}"; shift 2 ;;
     --force) FORCE=1; shift ;;
+    # 把签名 manifest 与验签公钥同步进仓库 pki/（客户端内置的公开物）。默认不动仓库。
+    --publish-repo) PUBLISH=1; shift ;;
     -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 0 ;;
     *) echo "gen-server-cert: 未知选项 $1" >&2; exit 2 ;;
   esac
@@ -191,6 +194,13 @@ if [ -f "$OUT_DIR/SHA256SUMS" ]; then
 fi
 
 echo
+if [ "$PUBLISH" -eq 1 ]; then
+  mkdir -p "$REPO/pki"
+  install -m 0644 "$OUT_DIR/pki/manifest.json" "$REPO/pki/manifest.json"
+  install -m 0644 "$OUT_DIR/pki/manifest-pub.pem" "$REPO/pki/manifest-pub.pem"
+  echo "已同步到仓库：$REPO/pki/manifest.json、manifest-pub.pem（记得提交）"
+fi
+
 echo "== 完成 =="
 echo "  证书:        $OUT_DIR/tls/server.pem（叶子 + 签发 CA）, server.key(0600)"
 echo "  客户端 pin:  $CA_PIN      <- 写进 endpoint.json 的 pins"

@@ -128,24 +128,31 @@ else
   bad "服务器端脚本/单元引用了 devcert" "$DEVCERT_HITS"
 fi
 # 2b. 生产二进制里不许有 devcert 字符串，也不许注册 --dev-trust。
-#     正向对照：先证明 strings 真的读到了内容（否则"没有 devcert"可能只是没读文件）。
+#     正向对照：先证明扫描真的读到了内容（否则"没有 devcert"可能只是没读文件）。
+#     strings 属于 binutils，服务器上默认**没装**；为了不为了一个检查去装包，缺它时退回 grep -a
+#     （二进制当文本搜，效果等价，只是慢一点）。
+scan_bin() {  # <file>  -> 打印可打印字符串
+  if command -v strings >/dev/null 2>&1; then
+    strings "$1" 2>/dev/null
+  else
+    grep -a -o -E '[[:print:]]{4,}' "$1" 2>/dev/null
+  fi
+}
+SCAN_TOOL="strings"
+command -v strings >/dev/null 2>&1 || SCAN_TOOL="grep -a"
 for arch in amd64 arm64; do
   st="$PKG/bin/signtool-linux-$arch"
   [ -s "$st" ] || continue
-  if ! command -v strings >/dev/null 2>&1; then
-    skip "没有 strings 工具（$arch 的生产二进制未扫描）" "apt-get install binutils"
+  if ! scan_bin "$st" | grep -F -- '--tls-pin' >/dev/null; then
+    bad "读不到 $arch 二进制的已知字符串（检查无效，不是通过）" "scan=$SCAN_TOOL"
     continue
   fi
-  if ! strings "$st" 2>/dev/null | grep -F -- '--tls-pin' >/dev/null; then
-    bad "strings 读不到 $arch 二进制的已知字符串（检查无效，不是通过）"
-    continue
-  fi
-  if strings "$st" 2>/dev/null | grep -i 'devcert' >/dev/null; then
+  if scan_bin "$st" | grep -i 'devcert' >/dev/null; then
     bad "生产 signtool 二进制里含 devcert 字符串（$arch）"
   else
-    ok "生产 signtool 二进制无 devcert 字符串（$arch）" "正向对照 --tls-pin 存在"
+    ok "生产 signtool 二进制无 devcert 字符串（$arch）" "scan=$SCAN_TOOL，正向对照 --tls-pin 存在"
   fi
-  if strings "$st" 2>/dev/null | grep -F -- '--dev-trust' >/dev/null; then
+  if scan_bin "$st" | grep -F -- '--dev-trust' >/dev/null; then
     bad "生产 signtool 注册了 --dev-trust（必须是 -tags dev 才存在）"
   else
     ok "生产 signtool 没有 --dev-trust（$arch）"
@@ -276,6 +283,20 @@ if [ -s "$PKG/endpoint.json" ]; then
     ok "endpoint.json 的 pins 与 server.pin 一致"
   else
     bad "endpoint.json 的 pins 与 server.pin 不一致" "endpoint=${EP_PIN:0:16}… pin文件=${CA_PIN_FILE:0:16}…"
+  fi
+fi
+# 仓库里那份 pki/manifest.json 是客户端要内置的公开物；它必须与部署包这份同源，
+# 否则客户端拿到的 endpoint 与服务器实际身份分叉，表现是全员 TLS_PIN_MISMATCH。
+if [ -n "$REPO" ] && [ -f "$REPO/pki/manifest.json" ] && [ -f "$PKG/pki/manifest.json" ]; then
+  if cmp -s "$PKG/pki/manifest.json" "$REPO/pki/manifest.json"; then
+    ok "仓库 pki/manifest.json 与部署包一致"
+  else
+    bad "仓库 pki/manifest.json 与部署包不一致" "cp $PKG/pki/manifest.json $REPO/pki/manifest.json（并提交）"
+  fi
+  if [ -f "$REPO/pki/manifest-pub.pem" ] && cmp -s "$PKG/pki/manifest-pub.pem" "$REPO/pki/manifest-pub.pem"; then
+    ok "仓库 pki/manifest-pub.pem 与部署包一致"
+  else
+    bad "仓库 pki/manifest-pub.pem 缺失或与部署包不一致" "cp $PKG/pki/manifest-pub.pem $REPO/pki/"
   fi
 fi
 
