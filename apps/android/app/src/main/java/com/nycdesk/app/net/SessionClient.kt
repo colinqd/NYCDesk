@@ -236,10 +236,20 @@ class SessionClient(
     /** 发送 ReleaseAll（抬起/释放所有按键），仍带 x_norm/y_norm 必填字段。 */
     fun sendRelease() = send(Msg.releaseAll(++seq))
 
-    /** 发送鼠标按键 down/up（button 取 Msg.BUTTON_* 口径）。直接点击模式：落点即 [point]。 */
-    fun sendButton(point: NormalizedPoint, button: String, down: Boolean): Unit {
+    /**
+     * 在 [point] 处点击（button 取 Msg.BUTTON_* 口径）：**先绝对定位，再按键**。
+     *
+     * 为什么不能只发按键帧：宿主不读按钮帧的坐标（`input_pipeline.cpp:113-126`），
+     * 只认上一条 `MouseMove`。历史实现让「落点未变」跳过定位帧（`PointerMotion.absolutePosition`
+     * 的同级抑制），于是人手一动物理鼠标，下一次点击就落在人手那一点 —— 用户看到的是
+     * 「点了没落在我点的地方」。这里无条件补上定位帧：一次点击多一条约 120 字节的帧，
+     * 换「点哪落哪」这条承诺成立。
+     */
+    fun sendClick(point: NormalizedPoint, button: String, down: Boolean) {
         rememberCursor(point)
-        send(Msg.mouseButton(++seq, point, button, down, displayId))
+        val frames = Msg.clickFrames(seq + 1, point, button, down, displayId)
+        seq += frames.size
+        for (frame in frames) send(frame)
     }
 
     /** 发送滚轮（wheel 为 120 的整数倍）。 */

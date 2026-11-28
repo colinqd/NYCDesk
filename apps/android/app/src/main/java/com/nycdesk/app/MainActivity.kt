@@ -1746,7 +1746,8 @@ class MainActivity : Activity() {
                 try {
                     for (change in changes) {
                         if (absolute) {
-                            s.sendButton(lastPoint, change.button, change.down)
+                            // 绝对模式：落点先声明，再按键（不要依赖移动流的同级抑制）。
+                            s.sendClick(lastPoint, change.button, change.down)
                         } else {
                             s.sendButtonPreservingCursor(change.button, change.down)
                         }
@@ -2144,7 +2145,7 @@ class MainActivity : Activity() {
                     inputExecutor.execute {
                         try {
                             if (absolute) {
-                                s.sendButton(NormalizedPoint(x, y), button, down)
+                                s.sendClick(NormalizedPoint(x, y), button, down)
                             } else {
                                 s.sendButtonPreservingCursor(button, down)
                             }

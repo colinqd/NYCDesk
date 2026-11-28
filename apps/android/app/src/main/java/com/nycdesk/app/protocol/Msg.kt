@@ -284,6 +284,28 @@ object Msg {
             ),
         )
 
+    /**
+     * 一次点击要发的两帧，**顺序即语义**：先绝对 `MouseMove` 声明落点，再 `MouseButton`。
+     *
+     * 为什么第一帧不是冗余：宿主从不读按钮帧里的坐标（见 `docs/contracts.md` §4.1.1 与
+     * `native/common/src/input/input_pipeline.cpp:113-126`），它只把「上一条 MouseMove」
+     * 落地再按键。少了这一帧，点击就落在远端光标的**旧位置**——人手一动鼠标，下一次点击
+     * 就落在人手那一点，表现是「点了没落在我点的地方」（2026-11-28 真机报的那个现象）。
+     *
+     * 为什么在这里而不是调用点各拼一次：两个调用点（手势点击 / 面板锁存点击）各写一遍，
+     * 迟早有一个漏掉；而这条顺序正是本功能唯一容易被「优化掉」的地方。
+     */
+    fun clickFrames(
+        seq: Long,
+        point: NormalizedPoint,
+        button: String,
+        down: Boolean,
+        displayId: Int = 0,
+    ): List<String> = listOf(
+        mouseMove(seq, point, displayId),
+        mouseButton(seq + 1, point, button, down, displayId),
+    )
+
     /** 相对移动：dx/dy 为相对位移，绝对坐标字段写 0（InputMode.Relative 语义）。 */
     fun mouseRelative(seq: Long, dx: Int, dy: Int): String =
         inputFrame(seq, KIND_MOUSE_MOVE, dx = dx, dy = dy)

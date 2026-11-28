@@ -198,4 +198,42 @@ class MsgTest {
         assertEquals("s-9", (connect as Reply.Connect).sessionId)
         assertEquals("h-1", connect.deviceId)
     }
+
+    @Test
+    fun clickFrames_alwaysDeclareLandingPointBeforeTheButton() {
+        // 2026-11-28 真机报的「点了没落在我点的地方」的回归锁：宿主只认上一条 MouseMove
+        // 的坐标（input_pipeline.cpp:113-126），所以每一帧按键前面都必须有一条同点的定位帧，
+        // 哪怕这个点和上一条完全一样（曾经被「落点未变就省略」的抑制吞掉）。
+        val point = NormalizedPoint(8333, 1708)
+        val frames = Msg.clickFrames(10L, point, Msg.BUTTON_LEFT, down = true)
+        assertEquals(2, frames.size)
+
+        val move = Json.parse(frames[0]) as Map<*, *>
+        val button = Json.parse(frames[1]) as Map<*, *>
+        assertEquals(Msg.KIND_MOUSE_MOVE, move.str("kind"))
+        assertEquals(Msg.KIND_MOUSE_BUTTON, button.str("kind"))
+        // seq 连续：两条帧都属于这一次点击，乱序会让宿主的 pending move 落到别的事件上。
+        assertEquals(10L, move.long("seq"))
+        assertEquals(11L, button.long("seq"))
+        // 落点必须一致：定位帧与按键帧说的必须是同一个点。
+        assertEquals(8333L, move.long("x_norm"))
+        assertEquals(1708L, move.long("y_norm"))
+        assertEquals(8333L, button.long("x_norm"))
+        assertEquals(1708L, button.long("y_norm"))
+        // 定位帧是绝对语义：dx/dy 必须是 0，否则宿主会当成相对位移，落点等于没声明。
+        assertEquals(0L, move.long("dx"))
+        assertEquals(0L, move.long("dy"))
+    }
+
+    @Test
+    fun clickFrames_repeatAtSamePointStillEmitsBothFrames() {
+        // 同一个点连点两次：两次都必须各带一条定位帧。这条用例就是「未变就省略」的墓碑。
+        val point = NormalizedPoint(5000, 5000)
+        val first = Msg.clickFrames(20L, point, Msg.BUTTON_LEFT, down = true)
+        val second = Msg.clickFrames(22L, point, Msg.BUTTON_LEFT, down = true)
+        assertEquals(2, first.size)
+        assertEquals(2, second.size)
+        assertEquals(Msg.KIND_MOUSE_MOVE, (Json.parse(second[0]) as Map<*, *>).str("kind"))
+        assertEquals(5000L, (Json.parse(second[0]) as Map<*, *>).long("x_norm"))
+    }
 }
