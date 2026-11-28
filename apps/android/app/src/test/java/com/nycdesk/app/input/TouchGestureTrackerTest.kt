@@ -1392,13 +1392,26 @@ class TouchGestureTrackerTest {
         assertEquals(500f / 200f, product, 1e-4f)
     }
 
-    /** 单击上限 200ms：250ms 的「按住」不再算点击（走右键兜底），用户交互稿口径。 */
+    /**
+     * 单击的分界就是长按阈值（400ms）：250ms 抬起仍是**左键单击**，不是右键。
+     *
+     * 曾经按交互稿把上限写成 200ms，于是 200–400ms 那一下既不满足「≤200ms 单击」也没到长按，
+     * 掉进长按兜底变成右键 —— 慢手用户点一下弹右键菜单。2026-11-28 由 Captain 拍板撤回。
+     */
     @Test
-    fun tap_longerThanTwoHundredMsIsNotAClick() {
+    fun tap_shorterThanLongPressThresholdIsAClick() {
         tracker.down(100f, 100f, 0L)
         tracker.up(100f, 100f, 250L)
         assertEquals(
-            listOf("Right:down@(100.0,100.0)", "Right:up@(100.0,100.0)"),
+            listOf("Left:down@(100.0,100.0)", "Left:up@(100.0,100.0)"),
+            events,
+        )
+        // 同一处 250ms 若是**按满** 400ms 才抬手，仍然是长按兜底的右键。
+        events.clear()
+        tracker.down(300f, 300f, 1000L)
+        tracker.up(300f, 300f, 1450L)
+        assertEquals(
+            listOf("Right:down@(300.0,300.0)", "Right:up@(300.0,300.0)"),
             events,
         )
     }

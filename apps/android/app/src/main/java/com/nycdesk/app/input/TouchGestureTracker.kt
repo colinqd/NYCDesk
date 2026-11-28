@@ -570,7 +570,7 @@ class TouchGestureTracker(
         if (state == State.SingleFingerPan) {
             // 导航模式：单指不产生任何鼠标语义，只记下这一下用于双击配对。
             if (distanceFromDown(x, y) < tapSlopPx && timeMs != NO_TIME &&
-                timeMs - downTimeMs < MAX_TAP_DURATION_MS
+                timeMs - downTimeMs < longPressTimeoutMs
             ) {
                 lastTapTimeMs = timeMs
                 lastTapX = downX
@@ -593,9 +593,11 @@ class TouchGestureTracker(
 
         val stillWithinSlop = distanceFromDown(x, y) < tapSlopPx
         val elapsed = timeMs - downTimeMs
-        // 单击上限 [MAX_TAP_DURATION_MS]（用户交互稿口径）：按得更久的算「按住」，
-        // 走下面的长按兜底（右键），否则「想按住拖」的起手会先被读成一次左键点击。
-        if (stillWithinSlop && elapsed < MAX_TAP_DURATION_MS) {
+        // 单击与长按的分界就是长按阈值本身：按满它、定时器已经成立 → 走上面的右键分支；
+        // 没按满就抬起 → 单击。**不再**另设更短的上限（交互稿曾写 200ms，2026-11-28 撤回）：
+        // 200–400ms 那一下既不满足「单击 ≤200ms」也没到长按，会掉进长按兜底变成右键，
+        // 慢手用户点一下弹右键菜单 —— 比「误判成一次点击」糟糕得多。
+        if (stillWithinSlop && elapsed < longPressTimeoutMs) {
             // tap：落点已由 down() 的 onTrack 定位过，这里只补按键。
             onButton?.invoke(BUTTON_LEFT, downX, downY, true)
             onButton?.invoke(BUTTON_LEFT, downX, downY, false)
@@ -1114,14 +1116,6 @@ class TouchGestureTracker(
 
         /** 双击窗口（ms，从上一次抬手算起）：比长按阈值短，避免「按久了也算双击」。 */
         const val DOUBLE_TAP_WINDOW_MS: Long = 300L
-
-        /**
-         * 单击判定上限（ms）：按住超过它的那一下按「长按」处理（右键），不再算点击。
-         *
-         * 比长按阈值短，两者之间是一个明确的「按住」区间 —— 用户交互稿的口径，
-         * 好处是「想按住拖」的起手不会被先读成一次左键点击。
-         */
-        const val MAX_TAP_DURATION_MS: Long = 200L
 
         /** 滚轮灵敏度默认值与上下限（用户交互稿：0.5–3.0，默认 1.0）。 */
         const val DEFAULT_WHEEL_SENSITIVITY: Float = 1f
