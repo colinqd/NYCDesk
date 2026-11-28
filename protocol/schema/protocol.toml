@@ -50,7 +50,17 @@ protocol_version = 2
 # 的通道（直连 / 信令 / 中继），所以屏表必须在它上面也出现一次。
 # 为什么不是破坏性变更：纯新增可选字段，老被控端不发（客户端按「单屏」处理，display_id
 # 一律按 0 解释，与 rev 9 行为一致），老主控端不认（解码忽略未知键）。
-schema_rev = "10"
+# schema_rev 11（横向滚动）：session.input 增加可选 hwheel（i16，120 的倍数）。
+# 为什么必须进协议：session.input 原本只有纵向 wheel，双指横向拖动在主控端**没有出口**
+#   （1x 时只能累积 y，横向位移被直接丢弃），宽表格 / 时间轴 / 横向长行这类内容在远端根本
+#   滚不动。Windows 侧对应的是 WM_MOUSEHWHEEL / MOUSEEVENTF_HWHEEL，与 WM_MOUSEWHEEL 是
+#   两条独立的注入路径，纵向字段冒充不了它（冒充的后果是「横向手势触发竖向滚动」）。
+# 符号约定（与 wheel 同口径，两轴一致）：**正值 = 内容向右移动**，即「内容跟着手指走」。
+#   注意它与 Win32 的 mouseData 约定相反（MOUSEEVENTF_HWHEEL 正值 = 向右滚 = 内容左移），
+#   换算只在平台层做一次（native/win_media/input_win.cpp），不要让两端各反一次。
+# 为什么不是破坏性变更：纯新增可选字段，老客户端不发（缺省 0 = 没有横向滚动），老宿主
+#   解码忽略未知键；kind 仍是 MouseWheel，没有新增 InputKind，也没有改动任何既有取值。
+schema_rev = "11"
 generator_version = "1"
 
 [constants]
@@ -268,7 +278,10 @@ dx = { type = "i32", doc = "相对位移 X" }
 dy = { type = "i32", doc = "相对位移 Y" }
 button = { type = "enum:MouseButton", doc = "鼠标键（kind=MouseButton 时有效）" }
 down = { type = "bool", doc = "按下为 true，抬起为 false" }
-wheel = { type = "i16", doc = "滚轮增量（120 的倍数）" }
+wheel = { type = "i16", doc = "纵向滚轮增量（120 的倍数；正 = 内容向下移动）" }
+# schema_rev 11：横向滚轮。与 wheel 互斥（一帧只表达一个轴）：
+# 两者同时非零属于非法帧，宿主按 InvalidArgument 拒收，而不是猜哪个优先。
+hwheel = { type = "i16", doc = "横向滚轮增量（120 的倍数；正 = 内容向右移动）" }
 scan_code = { type = "u16", doc = "键盘扫描码（kind=Key 时有效）" }
 modifiers = { type = "u16", doc = "修饰键位掩码：Ctrl/Alt/Shift/Meta" }
 display_id = { type = "u32", doc = "坐标所属显示器 ID（0 = 主屏）；取值见 signaling.lookup_reply.device.displays" }

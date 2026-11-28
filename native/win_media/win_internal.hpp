@@ -435,6 +435,7 @@ class WinInput final : public InputBackend {
   // 类作用域里的名字会**遮蔽**外层的同名类型，不限定就会得到 C2061「标识符未定义」。
   Status MouseButton(protocol::MouseButton button, bool down) override;
   Status MouseWheel(std::int16_t delta) override;
+  Status MouseWheelX(std::int16_t delta) override;
   Status Key(ScanCode code, bool down, Modifiers modifiers) override;
   Status ReleaseAll() override;
   // 文本注入（session.text）：UTF-8 → UTF-16 → KEYEVENTF_UNICODE 逐码元注入。

@@ -168,6 +168,62 @@ class RemoteViewportTest {
     }
 
     @Test
+    fun `放大后右拖画面跟着往右走`() {
+        viewport.setRemoteSize(1920, 1080)
+        val boxWidth = 1000.0
+        val boxHeight = 400.0
+        viewport.applyPinch(boxWidth, boxHeight, 500.0, 200.0, 2.0)
+        val before = viewport.fit(boxWidth, boxHeight)
+
+        assertTrue("放大态拖得动，必须报告几何变化", viewport.applyPan(boxWidth, boxHeight, 120.0, 0.0))
+
+        val after = viewport.fit(boxWidth, boxHeight)
+        // 内容跟手：手指右移多少，内容矩形就右移多少（1:1，不反向）。
+        // 这条断言是 2026-11-28 真机「双指往右拖，画面往左跑」的直接判据：
+        // 旧实现写的是 pan - 位移，这里会得到 before - 120。
+        assertEquals("手指右移 120px → 内容右边缘同步右移", before.offsetX + 120.0, after.offsetX, 1e-6)
+        assertEquals("横向拖动不该改内容尺寸", before.contentWidth, after.contentWidth, 1e-6)
+    }
+
+    @Test
+    fun `放大后下拖画面跟着往下走`() {
+        viewport.setRemoteSize(1920, 1080)
+        val boxWidth = 1000.0
+        val boxHeight = 400.0
+        viewport.applyPinch(boxWidth, boxHeight, 500.0, 200.0, 2.0)
+        val before = viewport.fit(boxWidth, boxHeight)
+
+        assertTrue(viewport.applyPan(boxWidth, boxHeight, 0.0, 80.0))
+
+        val after = viewport.fit(boxWidth, boxHeight)
+        assertEquals("手指下移 80px → 内容顶边同步下移", before.offsetY + 80.0, after.offsetY, 1e-6)
+        assertEquals("纵向拖动不该改内容尺寸", before.contentHeight, after.contentHeight, 1e-6)
+    }
+
+    @Test
+    fun `未放大时平移不生效`() {
+        viewport.setRemoteSize(1920, 1080)
+        // 1x 下画面完整可见，没有可挪的余量：返回 false，调用方据此省掉重排，
+        // 双指手势层也会继续走滚轮那条路。
+        assertTrue(!viewport.applyPan(1000.0, 400.0, 100.0, 100.0))
+        assertEquals(1.0, viewport.scale, 1e-9)
+    }
+
+    @Test
+    fun `撞到边界后往回拖立刻跟手`() {
+        viewport.setRemoteSize(1920, 1080)
+        val boxWidth = 1000.0
+        val boxHeight = 400.0
+        viewport.applyPinch(boxWidth, boxHeight, 500.0, 200.0, 2.0)
+        // 往右狂拖：夹在可动区间右端（夹的是目标值，不是增量）。
+        assertTrue(viewport.applyPan(boxWidth, boxHeight, 9999.0, 0.0))
+        val edge = viewport.fit(boxWidth, boxHeight).offsetX
+        // 再往回拖 50px：必须一步就跟手，而不是先把夹边界时"欠下"的位移还回去。
+        assertTrue(viewport.applyPan(boxWidth, boxHeight, -50.0, 0.0))
+        assertEquals(edge - 50.0, viewport.fit(boxWidth, boxHeight).offsetX, 1e-6)
+    }
+
+    @Test
     fun `零尺寸可视区与非法倍数不产生异常`() {
         viewport.setRemoteSize(null, null)
         assertTrue(viewport.fit(0.0, 0.0).isEmpty)

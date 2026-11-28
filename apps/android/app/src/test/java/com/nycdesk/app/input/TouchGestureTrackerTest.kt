@@ -45,6 +45,7 @@ class TouchGestureTrackerTest {
             events += "$button:${if (down) "down" else "up"}@($x,$y)"
         }
         tracker.onWheel = { delta, x, y -> events += "wheel($delta)@($x,$y)" }
+        tracker.onHWheel = { delta, x, y -> events += "hwheel($delta)@($x,$y)" }
         tracker.onPan = { dx, dy -> pans += "pan($dx,$dy)" }
         // 缩放倍数单独收集：浮点格式化进字符串会让断言变脆。
         tracker.onZoom = { x, y, factor ->
@@ -292,8 +293,68 @@ class TouchGestureTrackerTest {
         assertTrue("1x 下双指拖动不是平移", pans.isEmpty())
     }
 
+    // ---------- 双指横向滚动（schema_rev 11：1x 下横向终于有出口） ----------
+
+    @Test
+    fun twoFinger_horizontalDragRightEmitsPositiveHWheel() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(200f, 100f, 10L, 2)
+        // 中点往右滑：一段 50px + 一段 60px = 110px，越过 100px 一格。
+        tracker.move(250f, 100f, 2)
+        tracker.move(310f, 100f, 2)
+        tracker.up(310f, 100f, 120L, 1)
+        tracker.up(310f, 100f, 160L, 0)
+
+        // 方向：手指往右 = 内容往右 = 正 hwheel（与 wheel 的「正 = 内容下移」同口径，
+        // 宿主侧再按 Windows 的 HWHEEL 约定取反一次）。反了的表现就是用户报的「左右反了」。
+        assertTrue("横向拖动应发正 hwheel，实际 $events", events.contains("hwheel(120)@(310.0,100.0)"))
+        assertFalse("横向拖动不该同时发纵向滚轮", events.any { it.startsWith("wheel(") })
+        assertTrue("1x 下横向拖动不是平移视口", pans.isEmpty())
+    }
+
+    @Test
+    fun twoFinger_horizontalDragLeftEmitsNegativeHWheel() {
+        tracker.down(300f, 100f, 0L)
+        tracker.down(400f, 100f, 10L, 2)
+        // 两段 -50px、-60px：第一段不足一格，第二段跨过阈值那一帧才发，
+        // 同时钉住「发帧位置 = 跨阈值那一刻的中点」。
+        tracker.move(350f, 100f, 2)
+        tracker.move(290f, 100f, 2)
+        tracker.up(290f, 100f, 120L, 1)
+        tracker.up(290f, 100f, 160L, 0)
+
+        assertTrue("向左拖应发负 hwheel，实际 $events", events.contains("hwheel(-120)@(290.0,100.0)"))
+    }
+
+    @Test
+    fun twoFinger_diagonalDragEmitsBothAxesIndependently() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(200f, 100f, 10L, 2)
+        // 斜向：横向 +110px、纵向 +110px，两轴各自过一格，互不吞并。
+        tracker.move(250f, 150f, 2)
+        tracker.move(310f, 210f, 2)
+        tracker.up(310f, 210f, 120L, 1)
+        tracker.up(310f, 210f, 160L, 0)
+
+        assertTrue("纵向应有一格，实际 $events", events.any { it.startsWith("wheel(120)") })
+        assertTrue("横向也应有一格，实际 $events", events.any { it.startsWith("hwheel(120)") })
+    }
+
+    @Test
+    fun twoFinger_horizontalSubStepDoesNotEmitHWheel() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(200f, 100f, 10L, 2)
+        tracker.move(250f, 100f, 2)   // 只滑 50px，不足一格
+        tracker.move(290f, 100f, 2)   // 累计 90px，仍不足
+        tracker.up(290f, 100f, 120L, 1)
+        tracker.up(290f, 100f, 160L, 0)
+
+        assertFalse("不足一格不应发 hwheel，实际 $events", events.any { it.startsWith("hwheel(") })
+    }
+
     @Test
     fun twoFinger_scrollUpIsNegativeWheel() {
+
         tracker.down(100f, 200f, 0L)
         tracker.down(200f, 200f, 10L, 2)
         tracker.move(150f, 100f, 2)   // 向上滑 100px → 正好一格负向

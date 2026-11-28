@@ -109,6 +109,16 @@ bool HasAbsolute(const std::vector<LocalInputEvent>& events, std::uint16_t x_nor
   return false;
 }
 
+bool HasHWheel(const std::vector<LocalInputEvent>& events, std::int16_t hwheel) {
+  for (const LocalInputEvent& event : events) {
+    // 两轴各自成帧：横向事件必须带 hwheel，且 wheel 保持 0（一帧只表达一个轴）。
+    if (event.kind == InputKind::MouseWheel && event.hwheel == hwheel && event.wheel == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool HasWheel(const std::vector<LocalInputEvent>& events, std::int16_t wheel) {
   for (const LocalInputEvent& event : events) {
     if (event.kind == InputKind::MouseWheel && event.wheel == wheel) {
@@ -369,6 +379,7 @@ Input ToWire(const LocalInputEvent& event, std::uint32_t seq) {
   input.button = event.button;
   input.down = event.down;
   input.wheel = event.wheel;
+  input.hwheel = event.hwheel;
   input.scan_code = event.scan_code;
   input.modifiers = event.modifiers;
   return input;
@@ -377,7 +388,8 @@ Input ToWire(const LocalInputEvent& event, std::uint32_t seq) {
 bool SameEvent(const LocalInputEvent& a, const LocalInputEvent& b) {
   // timestamp 不参与比较：wire 不携带时间戳，回放时刻是 0（见 local_input_stub.cpp）。
   return a.kind == b.kind && a.x_norm == b.x_norm && a.y_norm == b.y_norm && a.dx == b.dx && a.dy == b.dy &&
-         a.button == b.button && a.down == b.down && a.wheel == b.wheel && a.scan_code == b.scan_code &&
+         a.button == b.button && a.down == b.down && a.wheel == b.wheel && a.hwheel == b.hwheel &&
+         a.scan_code == b.scan_code &&
          a.modifiers == b.modifiers;
 }
 
@@ -408,6 +420,10 @@ std::vector<LocalInputEvent> RunDeterministicLayer(LocalInputSource* source) {
   // 滚轮：WHEEL_DELTA=120 必须原样上报
   const RAWMOUSE wheel = MakeMouseButtons(RI_MOUSE_WHEEL, 120);
   CHECK(FeedRawMouseForTest(source, wheel));
+  // 横向滚轮（schema_rev 11）：Raw Input 的 usButtonData 正 = 向右转，
+  // 换算回协议口径要取反（正 = 内容右移），见 wheel_axis.hpp。
+  const RAWMOUSE hwheel = MakeMouseButtons(RI_MOUSE_HWHEEL, 120);
+  CHECK(FeedRawMouseForTest(source, hwheel));
 
   // 键盘：'A'(set-1 0x1E) 按下/抬起；Home(E0 0x47) 按下/抬起；E1(Pause) 与伪键必须被拒收
   const RAWKEYBOARD key_down = MakeKeyboard(0x1E, 0, 'A');
@@ -436,6 +452,7 @@ std::vector<LocalInputEvent> RunDeterministicLayer(LocalInputSource* source) {
   CHECK(HasButton(events, MouseButton::Right, true));
   CHECK(HasButton(events, MouseButton::X1, true));
   CHECK(HasWheel(events, 120));
+  CHECK(HasHWheel(events, -120));
   CHECK(HasKey(events, 0x1E, true));
   CHECK(HasKey(events, 0x1E, false));
   CHECK(HasKey(events, home_extended, true));

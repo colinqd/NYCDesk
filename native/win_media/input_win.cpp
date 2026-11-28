@@ -21,6 +21,8 @@
 
 #include "win_internal.hpp"
 
+#include "wheel_axis.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -414,7 +416,21 @@ Status WinInput::MouseWheel(std::int16_t delta) {
   input.mi.dwFlags = MOUSEEVENTF_WHEEL;
   // mouseData 是 DWORD 但语义是 **有符号** 的 WHEEL_DELTA 倍数：
   // 负数必须先符号扩展到 LONG 再转 DWORD，否则向上滚动会被当成 +65280。
-  input.mi.mouseData = static_cast<DWORD>(static_cast<LONG>(delta));
+  // 符号换算本身在 wheel_axis.hpp（纵向同向、横向取反），这里只负责注入。
+  input.mi.mouseData = static_cast<DWORD>(static_cast<LONG>(WheelMouseDataFromWire(delta)));
+  return Send(&input, 1);
+}
+
+Status WinInput::MouseWheelX(std::int16_t delta) {
+  if (delta == 0) {
+    return Status::InvalidArgument;
+  }
+  INPUT input{};
+  input.type = INPUT_MOUSE;
+  input.mi.dwFlags = MOUSEEVENTF_HWHEEL;
+  // 横向必须取反：协议正值 = 内容右移，而 HWHEEL 的 mouseData 正值 = 向右滚 = 内容左移。
+  // 这一处取反是**唯一**的一次，Android 侧发的是手指位移方向，不要再反。
+  input.mi.mouseData = static_cast<DWORD>(static_cast<LONG>(HWheelMouseDataFromWire(delta)));
   return Send(&input, 1);
 }
 

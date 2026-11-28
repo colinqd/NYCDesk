@@ -388,6 +388,15 @@ target_include_directories(session_wakelock_test PRIVATE ${CMAKE_CURRENT_SOURCE_
 target_compile_options(session_wakelock_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(session_wakelock_test PRIVATE nycdesk_win_media)
 add_test(NAME session_wakelock COMMAND session_wakelock_test)
+# 滚轮两轴的符号换算（纯 constexpr，不碰设备）
+# ---------------------------------------------------------------------------
+# 单独一条用例的理由：这两条换算（纵向恒等、横向取反）是「内容跟手」在宿主侧的唯一定义，
+# 而 SendInput 没法在 ctest 里断言。`input_win.cpp` 与 `local_input_win.cpp` 都只从这里取值，
+# 所以这条用例失败 = 两条轴里有一条会反向，且症状会出现在用户手上而不是日志里。
+add_executable(wheel_axis_test tests/wheel_axis_test.cpp)
+target_include_directories(wheel_axis_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(wheel_axis_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+add_test(NAME wheel_axis COMMAND wheel_axis_test)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制（host + client 合一，`--both` 同进程自连）

@@ -62,6 +62,9 @@ class InputPadView(context: Context) : View(context) {
     /** 滚轮：delta 为 120 的倍数（正 = 向上滚）；x/y 为滚轮发生时的归一化光标位置。 */
     var onWheel: ((delta: Int, x: Int, y: Int) -> Unit)? = null
 
+    /** 横向滚轮（schema_rev 11）：delta 为 120 的倍数（正 = 内容右移）；坐标口径同 [onWheel]。 */
+    var onHWheel: ((delta: Int, x: Int, y: Int) -> Unit)? = null
+
     /**
      * 双指平移本端视口的位移（本 View 像素，方向与手指一致）。
      *
@@ -181,6 +184,10 @@ class InputPadView(context: Context) : View(context) {
         tracker.onWheel = { delta, x, y ->
             val point = normalize(x, y)
             if (point != null) onWheel?.invoke(delta, point.first, point.second)
+        }
+        tracker.onHWheel = { delta, x, y ->
+            val point = normalize(x, y)
+            if (point != null) onHWheel?.invoke(delta, point.first, point.second)
         }
         tracker.onZoom = { x, y, factor ->
             onZoom?.invoke(x, y, factor)
