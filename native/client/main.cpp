@@ -41,10 +41,10 @@
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/relay.hpp"
 
-#if defined(_WIN32)
-// 设备身份密钥对（CNG ECDSA P-256 + DPAPI）只在 Windows 平台层实现。
-#include "device_identity.hpp"
-#endif
+// 设备身份是平台无关契约（声明在 common/platform，实现在平台层）：
+// Windows = CNG 容器，Linux = 本用户私有的 EC 密钥文件。主控端也要向信令服务
+// 出示自己的身份，所以这条 include 不能只在 Windows 分支里。
+#include "nycdesk/platform/device_identity.hpp"
 
 namespace {
 

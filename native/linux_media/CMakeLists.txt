@@ -66,6 +66,17 @@ set(NYCDESK_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../common")
 set(NYCDESK_TEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/native")
 set(NYCDESK_COMMON_INCLUDE "${NYCDESK_COMMON_DIR}/include")
 
+# 作为子工程被 native/host 构建时，父工程会先 add_subdirectory(native/common)，
+# 于是这里可以直接链接 nycdesk_common；独立构建（本工程自己的 CI 容器）时没有那个目标，
+# 就把需要的那几个 common 源文件编进本工程的库。
+# 为什么不能两边都编：同一个符号出现在两个静态库里，链接器会在「另一个符号也被需要」时
+# 报重复定义 —— 那种错误只在特定链接顺序下出现，比直接约定清楚要贵得多。
+if(TARGET nycdesk_common)
+  set(NYCDESK_LINUX_COMMON_LIB nycdesk_common)
+else()
+  set(NYCDESK_LINUX_COMMON_LIB "")
+endif()
+
 # 零告警是硬要求：-Werror 不能关，否则平台层的告警会随构建日志一起被忽略。
 set(NYCDESK_LINUX_FLAGS -Wall -Wextra -Wpedantic -Werror)
 
@@ -76,12 +87,18 @@ enable_testing()
 # ---------------------------------------------------------------------------
 # keymap.cpp 来自 native/common：本文件的合法性校验必须复用
 # input::ValidateScanCode（唯一权威），不能在这里复制一份位运算。
-add_library(nycdesk_linux_transport STATIC
-  socket_linux.cpp
+set(NYCDESK_LINUX_TRANSPORT_COMMON
   # 传输契约的唯一实现（与 Winsock 侧共用一份）：socket_linux.cpp 只是 net_platform.hpp 的表。
   ${NYCDESK_COMMON_DIR}/src/transport/net_socket.cpp
-  keymap_evdev.cpp
   ${NYCDESK_COMMON_DIR}/src/input/keymap.cpp
+)
+if(NYCDESK_LINUX_COMMON_LIB)
+  set(NYCDESK_LINUX_TRANSPORT_COMMON "")
+endif()
+add_library(nycdesk_linux_transport STATIC
+  socket_linux.cpp
+  ${NYCDESK_LINUX_TRANSPORT_COMMON}
+  keymap_evdev.cpp
 )
 target_include_directories(nycdesk_linux_transport
   PUBLIC ${NYCDESK_COMMON_INCLUDE}
@@ -104,6 +121,11 @@ target_include_directories(linux_media_tests
 )
 target_compile_options(linux_media_tests PRIVATE ${NYCDESK_LINUX_FLAGS})
 target_link_libraries(linux_media_tests PRIVATE nycdesk_linux_transport)
+if(NYCDESK_LINUX_COMMON_LIB)
+  # net_socket.cpp / keymap.cpp 在 nycdesk_common 里（作为子工程构建时）：
+  # 传输级用例要的是这两个实现，不是整层 common。
+  target_link_libraries(linux_media_tests PRIVATE ${NYCDESK_LINUX_COMMON_LIB})
+endif()
 
 add_test(NAME keymap_evdev COMMAND linux_media_tests --filter=keymap_evdev)
 add_test(NAME socket_linux COMMAND linux_media_tests --filter=socket_linux)
@@ -172,6 +194,27 @@ if(NYCDESK_LINUX_CAPTURE)
     message(STATUS "linux_media/openh264: ${NYCDESK_OPENH264_VERSION}")
   endif()
 
+  # 需要编进来的 common 源文件（独立构建时）。这些与 nycdesk_common 里的是同一批文件：
+  # 有 nycdesk_common 目标时链接它、这里清空，避免同一符号被两个静态库各编一份。
+  set(NYCDESK_LINUX_CAPTURE_COMMON
+    ${NYCDESK_COMMON_DIR}/src/clock.cpp
+    ${NYCDESK_COMMON_DIR}/src/media/bgra_to_nv12.cpp
+    # NV12 → RGBA8：Linux 的 CPU 渲染路径用（Flutter 的图像管线只吃 RGBA8888）。
+    ${NYCDESK_COMMON_DIR}/src/media/nv12_to_rgba.cpp
+    ${NYCDESK_COMMON_DIR}/src/media/quality.cpp
+    # 判黑（BlackFrameDetector）与「黑到什么程度算故障」的阈值（LadderPolicy）都在 common；
+    # 这里只链它们，不复制判据。annexb 是纯头文件，不需要源文件。
+    ${NYCDESK_COMMON_DIR}/src/black_frame.cpp
+    # CaptureLevelName（"x11_shm" 这类级别名）的唯一实现在这里 —— 日志与指标要读它，
+    # 平台层不许再写一份名字表（两份名字表迟早有一个是旧的）。
+    ${NYCDESK_COMMON_DIR}/src/capture_ladder.cpp
+    # 注入要按「目标屏」把归一坐标落到物理像素：那是 common 的 DisplayMap（与 Windows 同一份）。
+    ${NYCDESK_COMMON_DIR}/src/display_map.cpp
+  )
+  if(NYCDESK_LINUX_COMMON_LIB)
+    set(NYCDESK_LINUX_CAPTURE_COMMON "")
+  endif()
+
   add_library(nycdesk_linux_capture STATIC
     platform_caps_linux.cpp
     capture_toolchain_linux.cpp
@@ -185,18 +228,8 @@ if(NYCDESK_LINUX_CAPTURE)
     # 「需要第三方开发包」的那一半；transport 级必须保持零依赖。
     encoder_openh264.cpp
     media_engine_linux.cpp
-    # 帧时间戳与色彩转换（BGRA→NV12）都来自 common，不在这里另造一份。
-    ${NYCDESK_COMMON_DIR}/src/clock.cpp
-    ${NYCDESK_COMMON_DIR}/src/media/bgra_to_nv12.cpp
-    # NV12 → RGBA8：Linux 的 CPU 渲染路径用（Flutter 的图像管线只吃 RGBA8888）。
-    ${NYCDESK_COMMON_DIR}/src/media/nv12_to_rgba.cpp
-    ${NYCDESK_COMMON_DIR}/src/media/quality.cpp
-    # 判黑（BlackFrameDetector）与「黑到什么程度算故障」的阈值（LadderPolicy）都在 common；
-    # 这里只链它们，不复制判据。annexb 是纯头文件，不需要源文件。
-    ${NYCDESK_COMMON_DIR}/src/black_frame.cpp
-    # CaptureLevelName（"x11_shm" 这类级别名）的唯一实现在这里 —— 日志与指标要读它，
-    # 平台层不许再写一份名字表（两份名字表迟早有一个是旧的）。
-    ${NYCDESK_COMMON_DIR}/src/capture_ladder.cpp
+    # 帧时间戳、色彩转换、判黑与级别名都来自 common（见上面 NYCDESK_LINUX_CAPTURE_COMMON）。
+    ${NYCDESK_LINUX_CAPTURE_COMMON}
     # 主控端一侧：软件 H.264 解码、CPU 渲染器、本地输入采集（后者如实 NotSupported）。
     decoder_openh264.cpp
     render_cpu.cpp
@@ -205,8 +238,6 @@ if(NYCDESK_LINUX_CAPTURE)
     # 身份放在 capture 级：它依赖 OpenSSL，而 transport 级必须保持零外部依赖。
     tls_openssl.cpp
     device_identity_linux.cpp
-    # 注入要按「目标屏」把归一坐标落到物理像素：那是 common 的 DisplayMap（与 Windows 同一份）。
-    ${NYCDESK_COMMON_DIR}/src/display_map.cpp
   )
   target_include_directories(nycdesk_linux_capture
     PUBLIC ${NYCDESK_COMMON_INCLUDE}
@@ -219,6 +250,15 @@ if(NYCDESK_LINUX_CAPTURE)
             PkgConfig::NYCDESK_LIBVA_DRM nycdesk_openh264 nycdesk_linux_transport
             OpenSSL::SSL OpenSSL::Crypto
   )
+  if(NYCDESK_LINUX_COMMON_LIB)
+    target_link_libraries(nycdesk_linux_capture PRIVATE ${NYCDESK_LINUX_COMMON_LIB})
+  endif()
+  if(NYCDESK_LINUX_COMMON_LIB)
+    # 传输层与 common 是**互相引用**的（net_socket.cpp 调 PlatformNet，平台表在
+    # socket_linux.cpp；keymap.cpp 在 common、keymap_evdev.cpp 在这里）。PUBLIC 声明
+    # 让 CMake 在链接行上按依赖重复排列，否则纯静态链接会出现「符号明明存在却 undefined」。
+    target_link_libraries(nycdesk_linux_transport PUBLIC ${NYCDESK_LINUX_COMMON_LIB})
+  endif()
   target_compile_options(nycdesk_linux_capture PRIVATE ${NYCDESK_LINUX_FLAGS})
 
   add_executable(linux_media_capture_tests

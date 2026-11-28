@@ -36,6 +36,7 @@
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/tls.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 
 namespace nycdesk {
@@ -652,6 +653,44 @@ Status CreateTlsServerIdentity(const TlsServerIdentityOptions& options, TlsServe
     return loaded;
   }
   *out = identity.release();
+  return Status::Ok;
+}
+
+// 建连 + 握手的便捷入口（信令客户端与 relay 用它）。与 Windows 侧同名同语义：
+// 失败时 *out 保持 nullptr，错误码区分 PinMismatch / ChainIncomplete / IoError / Timeout。
+Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
+               Socket** out, std::string* negotiated_version, PeerPinSubject pin_subject) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  *out = nullptr;
+  if (spki_pin_sha256_hex.empty()) {
+    // 没有 pin 的 TLS 等于「信任任何能出示自签证书的对端」，对信令链路不可接受。
+    return Status::InvalidArgument;
+  }
+  Socket* tcp = nullptr;
+  const Status dialed = Dial(endpoint, timeout_ms, &tcp);
+  if (!IsOk(dialed) || tcp == nullptr) {
+    return IsOk(dialed) ? Status::IoError : dialed;
+  }
+  std::unique_ptr<Socket> guard(tcp);
+  TlsProvider* raw_provider = nullptr;
+  const Status created = CreateTlsProvider(&raw_provider);
+  if (!IsOk(created) || raw_provider == nullptr) {
+    return IsOk(created) ? Status::Internal : created;
+  }
+  std::unique_ptr<TlsProvider> provider(raw_provider);
+  // 建连与握手共用一个预算：慢的 TCP 建连不该把握手时间额外续上。
+  const Deadline deadline = Deadline::AfterMillis(timeout_ms);
+  const Status handshaked =
+      provider->Handshake(tcp, endpoint.host, spki_pin_sha256_hex, pin_subject, deadline.RemainingMs());
+  if (!IsOk(handshaked)) {
+    return handshaked;
+  }
+  if (negotiated_version != nullptr) {
+    *negotiated_version = std::string(provider->NegotiatedVersion());
+  }
+  *out = new TlsSocket(std::move(guard), std::move(provider));
   return Status::Ok;
 }
 
