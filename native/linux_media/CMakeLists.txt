@@ -174,6 +174,8 @@ if(NYCDESK_LINUX_CAPTURE)
     # 这里只产「根窗口里的矩形」和「主屏原点为基准的像素矩形」。
     display_enum.cpp
     x11_capture.cpp
+    # W3.8：XTest 注入后端（被控端把键鼠真正打进 X server）。
+    input_xtest.cpp
     # W3.4：软件 H.264 编码器 + 引擎装配。编码器放这一级是因为它和捕获一样属于
     # 「需要第三方开发包」的那一半；transport 级必须保持零依赖。
     encoder_openh264.cpp
@@ -188,14 +190,18 @@ if(NYCDESK_LINUX_CAPTURE)
     # CaptureLevelName（"x11_shm" 这类级别名）的唯一实现在这里 —— 日志与指标要读它，
     # 平台层不许再写一份名字表（两份名字表迟早有一个是旧的）。
     ${NYCDESK_COMMON_DIR}/src/capture_ladder.cpp
+    # 注入要按「目标屏」把归一坐标落到物理像素：那是 common 的 DisplayMap（与 Windows 同一份）。
+    ${NYCDESK_COMMON_DIR}/src/display_map.cpp
   )
   target_include_directories(nycdesk_linux_capture
     PUBLIC ${NYCDESK_COMMON_INCLUDE}
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
   )
+  # transport 级提供 keymap_evdev（set-1 扫描码 → evdev 键码）：注入必须复用它，
+  # 不能在这里再抄一张表（两张表迟早有一张是旧的）。
   target_link_libraries(nycdesk_linux_capture
     PRIVATE X11::X11 X11::Xext X11::Xtst X11::Xrandr PkgConfig::NYCDESK_LIBVA
-            PkgConfig::NYCDESK_LIBVA_DRM nycdesk_openh264
+            PkgConfig::NYCDESK_LIBVA_DRM nycdesk_openh264 nycdesk_linux_transport
   )
   target_compile_options(nycdesk_linux_capture PRIVATE ${NYCDESK_LINUX_FLAGS})
 
@@ -205,6 +211,7 @@ if(NYCDESK_LINUX_CAPTURE)
     tests/capture_toolchain_test.cpp
     tests/x11_display_test.cpp
     tests/x11_capture_test.cpp
+    tests/xtest_backend_test.cpp
     tests/h264_encoder_test.cpp
     tests/media_engine_test.cpp
     tests/x11_test_env.cpp
@@ -227,6 +234,8 @@ if(NYCDESK_LINUX_CAPTURE)
   # run-ci.sh 会设 NYCDESK_REQUIRE_X11=1，把「跳过」当失败 —— CI 里不许出现「绿但没跑」。
   add_test(NAME x11_display COMMAND linux_media_capture_tests --filter=x11_display)
   add_test(NAME x11_capture COMMAND linux_media_capture_tests --filter=x11_capture)
+  # 注入同样需要活的 X server（XTest 是 X 扩展），跳过口径与 x11_capture 一致。
+  add_test(NAME xtest COMMAND linux_media_capture_tests --filter=xtest)
   # W3.4：h264_encoder 不需要 X（合成输入），media_engine 需要活的 X server。
   add_test(NAME h264_encoder COMMAND linux_media_capture_tests --filter=h264_encoder)
   add_test(NAME media_engine COMMAND linux_media_capture_tests --filter=media_engine)

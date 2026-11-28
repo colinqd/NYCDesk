@@ -94,6 +94,12 @@ Display* OpenDisplayWithRetry(int attempts, int delay_ms, DisplayOpener opener) 
   return nullptr;
 }
 
+Display* OpenDisplayWithEnvRetry() {
+  const int attempts = ReadOpenEnv("NYCDESK_X11_OPEN_ATTEMPTS", kDefaultOpenAttempts, 1, 20);
+  const int delay_ms = ReadOpenEnv("NYCDESK_X11_OPEN_DELAY_MS", kDefaultOpenDelayMs, 0, 2000);
+  return OpenDisplayWithRetry(attempts, delay_ms, []() { return XOpenDisplay(nullptr); });
+}
+
 struct X11CaptureBackend::Impl {
   Display* display{nullptr};
   Window root{0};
@@ -226,9 +232,7 @@ Status X11CaptureBackend::Init(const media::CaptureRequest& request) {
   Shutdown();
 
   Impl& state = *impl_;
-  const int attempts = ReadOpenEnv("NYCDESK_X11_OPEN_ATTEMPTS", kDefaultOpenAttempts, 1, 20);
-  const int delay_ms = ReadOpenEnv("NYCDESK_X11_OPEN_DELAY_MS", kDefaultOpenDelayMs, 0, 2000);
-  state.display = OpenDisplayWithRetry(attempts, delay_ms, []() { return XOpenDisplay(nullptr); });
+  state.display = OpenDisplayWithEnvRetry();
   if (state.display == nullptr) {
     // DISPLAY 未设置、或 X server 在整个重试窗口内连续拒绝。
     // 两者都只能是 IoError：说不清是哪一种时也不能返回 Ok 让上层去抓一帧黑图。

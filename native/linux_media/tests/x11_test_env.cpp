@@ -72,6 +72,161 @@ ScreenSize QueryScreenSize() {
   return size;
 }
 
+void PointerPosition(int* root_x, int* root_y) {
+  if (root_x != nullptr) {
+    *root_x = -1;
+  }
+  if (root_y != nullptr) {
+    *root_y = -1;
+  }
+  Display* display = OpenForFixture();
+  if (display == nullptr) {
+    return;
+  }
+  Window root = RootWindow(display, DefaultScreen(display));
+  Window returned_root = 0;
+  Window child = 0;
+  int window_x = 0;
+  int window_y = 0;
+  int x = 0;
+  int y = 0;
+  unsigned mask = 0;
+  if (XQueryPointer(display, root, &returned_root, &child, &x, &y, &window_x, &window_y, &mask) != 0) {
+    if (root_x != nullptr) {
+      *root_x = x;
+    }
+    if (root_y != nullptr) {
+      *root_y = y;
+    }
+  }
+  XCloseDisplay(display);
+}
+
+struct EventWindow::Impl {
+  Display* display{nullptr};
+  Window window{0};
+  unsigned width{0};
+  unsigned height{0};
+
+  ~Impl() {
+    if (display == nullptr) {
+      return;
+    }
+    if (window != 0) {
+      XDestroyWindow(display, window);
+      XSync(display, False);
+    }
+    XCloseDisplay(display);
+  }
+
+  // 取下一个事件；没有就等 10ms 再试，直到超时。返回 false = 超时。
+  bool NextEvent(XEvent* out, int timeout_ms) {
+    const int step_ms = 10;
+    int waited = 0;
+    while (waited <= timeout_ms) {
+      if (XPending(display) > 0) {
+        XNextEvent(display, out);
+        return true;
+      }
+      ::usleep(static_cast<useconds_t>(step_ms) * 1000);
+      waited += step_ms;
+    }
+    return false;
+  }
+};
+
+EventWindow::EventWindow(unsigned width, unsigned height) : impl_(new Impl()) {
+  Impl& state = *impl_;
+  state.display = OpenForFixture();
+  if (state.display == nullptr || width < 2 || height < 2) {
+    return;
+  }
+  state.width = width;
+  state.height = height;
+  const int screen = DefaultScreen(state.display);
+  state.window = XCreateSimpleWindow(state.display, RootWindow(state.display, screen), 0, 0, width, height,
+                                     0, 0, 0);
+  if (state.window == 0) {
+    return;
+  }
+  XSetWindowAttributes attributes;
+  std::memset(&attributes, 0, sizeof(attributes));
+  attributes.override_redirect = True;
+  attributes.event_mask = ButtonPressMask | ButtonReleaseMask | KeyPressMask | KeyReleaseMask;
+  XChangeWindowAttributes(state.display, state.window, CWOverrideRedirect | CWEventMask, &attributes);
+  XMapWindow(state.display, state.window);
+  XSync(state.display, False);
+}
+
+EventWindow::~EventWindow() = default;
+
+bool EventWindow::ok() const {
+  return impl_ != nullptr && impl_->display != nullptr && impl_->window != 0;
+}
+
+void EventWindow::FocusAndCenter() {
+  if (!ok()) {
+    return;
+  }
+  Impl& state = *impl_;
+  XSetInputFocus(state.display, state.window, RevertToParent, CurrentTime);
+  XWarpPointer(state.display, 0, state.window, 0, 0, 0, 0, static_cast<int>(state.width / 2),
+               static_cast<int>(state.height / 2));
+  XSync(state.display, False);
+}
+
+bool EventWindow::WaitForButtonPress(int button, int timeout_ms) {
+  if (!ok()) {
+    return false;
+  }
+  XEvent event;
+  while (impl_->NextEvent(&event, timeout_ms)) {
+    if (event.type == ButtonPress && static_cast<int>(event.xbutton.button) == button) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool EventWindow::WaitForKeyPress(unsigned* keycode, char* text, std::size_t capacity, int timeout_ms) {
+  if (!ok()) {
+    return false;
+  }
+  XEvent event;
+  while (impl_->NextEvent(&event, timeout_ms)) {
+    if (event.type != KeyPress) {
+      continue;
+    }
+    if (keycode != nullptr) {
+      *keycode = event.xkey.keycode;
+    }
+    if (text != nullptr && capacity > 0) {
+      char buffer[16] = {0};
+      KeySym symbol = 0;
+      const int written = XLookupString(&event.xkey, buffer, sizeof(buffer), &symbol, nullptr);
+      const std::size_t length = written > 0 ? static_cast<std::size_t>(written) : 0;
+      const std::size_t copy = length < capacity - 1 ? length : capacity - 1;
+      std::memcpy(text, buffer, copy);
+      text[copy] = 0;
+    }
+    return true;
+  }
+  return false;
+}
+
+bool EventWindow::KeyIsDown(unsigned keycode) {
+  if (!ok() || keycode >= 256) {
+    return false;
+  }
+  char keys[32] = {0};
+  XQueryKeymap(impl_->display, keys);
+  return (keys[keycode / 8] & (1 << (keycode % 8))) != 0;
+}
+
+unsigned EventWindow::width() const { return impl_ == nullptr ? 0 : impl_->width; }
+
+unsigned EventWindow::height() const { return impl_ == nullptr ? 0 : impl_->height; }
+
 struct PatternWindow::Impl {
   Display* display{nullptr};
   Window window{0};
