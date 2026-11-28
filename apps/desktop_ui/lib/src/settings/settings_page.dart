@@ -1,0 +1,1063 @@
+// 设置页：把原本散在启动参数与配置文件里的东西摆到界面上。
+//
+// 四个分区各自有明确的"什么时候生效"，而且必须**写在界面上**：
+//   * 信令端点：保存即生效（下一次连接用它预填），写用户层 endpoint-user.json；
+//   * 被控端参数：下一次点「允许被控」时生效（宿主进程按这些参数启动）；
+//   * 身份：只能重新生成，不可编辑——它是一把密钥，不是一个名字；
+//   * 信任：导入并验签后才落盘，失败必须给出原因。
+//
+// 这里刻意不做"改了但没作用"的开关：每一项都能指到具体读取它的代码
+// （docs/desktop-settings.md 有逐项对照表）。
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../endpoint/endpoint_config.dart';
+import '../trust/desktop_trust.dart';
+import '../trust/manifest_trust.dart';
+import '../trust/trust_keys.dart';
+import 'desktop_settings.dart';
+import 'identity_probe.dart';
+import 'manifest_import.dart';
+
+/// 设置页。所有 IO 都是注入的（测试用临时目录 + 假验签器）。
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({
+    super.key,
+    this.endpointStore,
+    this.settingsStore,
+    this.trust,
+    this.identityProbe,
+    this.initialSettings = const DesktopSettings(),
+    this.onSettingsChanged,
+    this.onEndpointChanged,
+    this.inspectManifest,
+  });
+
+  final EndpointStore? endpointStore;
+  final SettingsStore? settingsStore;
+  final DesktopTrust? trust;
+  final IdentityProbe? identityProbe;
+  final DesktopSettings initialSettings;
+
+  /// 设置保存后通知壳（壳把它交给被控宿主启动器）。
+  final ValueChanged<DesktopSettings>? onSettingsChanged;
+
+  /// 端点保存后通知壳（配对页要重新读一次，否则表单还停在上一个地址）。
+  final VoidCallback? onEndpointChanged;
+
+  /// 导入验签的注入点：默认读文件并验签（真实 IO）；测试注入一个纯函数结果。
+  /// 抽成回调是为了让"验签失败要显示原因"这条能在 widget 测试里断言，
+  /// 而真实的验签数学仍由 `manifest_trust.dart` 的实现负责（见 manifest_import_test）。
+  final Future<ManifestInspection> Function(String path)? inspectManifest;
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  // ---- 端点 ----
+  final TextEditingController _host = TextEditingController();
+  final TextEditingController _port = TextEditingController();
+  late final List<TextEditingController> _pins =
+      List<TextEditingController>.generate(kMaxPins, (_) => TextEditingController());
+  ResolvedEndpoint? _resolved;
+  ResolvedEndpoint? _base;
+  String? _endpointError;
+  String? _endpointMessage;
+  bool _endpointAttempted = false;
+  List<String> _initialPins = const <String>[];
+  bool _endpointBusy = false;
+
+  // ---- 被控端参数 ----
+  late ControlledSettings _controlled = widget.initialSettings.controlled;
+  late final TextEditingController _listenPort =
+      TextEditingController(text: widget.initialSettings.controlled.listenPort.toString());
+  String? _controlledError;
+  String? _controlledMessage;
+  bool _controlledBusy = false;
+
+  // ---- 身份 ----
+  IdentitySnapshot? _identity;
+  String? _identityError;
+  bool _identityBusy = false;
+
+  // ---- 信任 ----
+  ResolvedTrust? _resolvedTrust;
+  String? _trustError;
+  bool _trustBusy = false;
+  final TextEditingController _manifestPath = TextEditingController();
+  ManifestInspection? _inspection;
+  bool _inspectionBusy = false;
+  String? _importMessage;
+
+  // ---- 诊断 ----
+  late bool _diagnosticsOverlay = widget.initialSettings.diagnosticsOverlay;
+  String? _settingsWarning;
+
+  @override
+  void initState() {
+    super.initState();
+    _settingsWarning = widget.initialSettings.loadWarning;
+    unawaited(_loadEndpoint());
+    unawaited(_loadTrust());
+    unawaited(_loadIdentity());
+  }
+
+  @override
+  void dispose() {
+    _host.dispose();
+    _port.dispose();
+    for (final TextEditingController controller in _pins) {
+      controller.dispose();
+    }
+    _listenPort.dispose();
+    _manifestPath.dispose();
+    super.dispose();
+  }
+
+  EndpointDraft get _draft => EndpointDraft(
+        host: _host.text,
+        port: _port.text,
+        pins: _pins.map((TextEditingController controller) => controller.text).toList(),
+      );
+
+  bool get _pinsEdited {
+    final List<String> current = _draft.effectivePins
+        .map((String value) => value.trim().toLowerCase())
+        .toList(growable: false);
+    final List<String> initial = _initialPins
+        .map((String value) => value.trim().toLowerCase())
+        .toList(growable: false);
+    return !_sameList(current, initial);
+  }
+
+  Future<void> _loadEndpoint() async {
+    final EndpointStore? store = widget.endpointStore;
+    if (store == null) {
+      return;
+    }
+    try {
+      final ResolvedEndpoint resolved = await store.load();
+      final ResolvedEndpoint? base = await _loadBase(store);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _resolved = resolved;
+        _base = base;
+        _endpointError = null;
+        _initialPins = List<String>.unmodifiable(resolved.spec.pins);
+        _host.text = resolved.spec.host;
+        _port.text = resolved.spec.port.toString();
+        for (int index = 0; index < _pins.length; index++) {
+          _pins[index].text = index < resolved.spec.pins.length ? resolved.spec.pins[index] : '';
+        }
+      });
+    } on EndpointConfigException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _endpointError = error.message);
+    }
+  }
+
+  Future<ResolvedEndpoint?> _loadBase(EndpointStore store) async {
+    try {
+      return await store.loadBase();
+    } on EndpointConfigException {
+      // 配置层坏掉时仍然允许保存用户层：用户可能正是在修一个坏掉的配置层之外的地址。
+      return null;
+    }
+  }
+
+  Future<void> _saveEndpoint() async {
+    final EndpointStore? store = widget.endpointStore;
+    setState(() {
+      _endpointAttempted = true;
+      _endpointMessage = null;
+    });
+    final EndpointDraft draft = _draft;
+    if (!draft.isValid) {
+      setState(() => _endpointMessage = '有字段不合法，未保存');
+      return;
+    }
+    if (store == null) {
+      setState(() => _endpointMessage = '当前没有配置来源，无法保存');
+      return;
+    }
+    final EndpointSpec spec = draft.spec!;
+    final ResolvedEndpoint? base = _base;
+    final bool sameAsConfig = base != null &&
+        base.spec.host == spec.host &&
+        base.spec.port == spec.port &&
+        !_pinsEdited;
+    // 先判"是否等于配置默认"：填回配置层的地址时，pin 本来就该是配置层那份，
+    // 这时提醒"pin 可能也要换"纯属噪音（它是同一个入口，不存在自相矛盾）。
+    final ResolvedEndpoint? current = _resolved;
+    if (!sameAsConfig &&
+        current != null &&
+        endpointPinsLikelyStale(current: current.spec, draft: draft)) {
+      final bool confirmed = await _confirmPinStale(current.spec, draft) ?? false;
+      if (!confirmed) {
+        setState(() => _endpointMessage = '已取消保存');
+        return;
+      }
+    }
+    setState(() => _endpointBusy = true);
+    try {
+      if (sameAsConfig) {
+        await store.clearUser();
+      } else {
+        await store.saveUser(
+          EndpointSpec(
+            host: spec.host,
+            port: spec.port,
+            // 只有用户真的改了 pin 才写进用户层（docs §4.2 的继承规则）。
+            pins: _pinsEdited ? spec.pins : const <String>[],
+          ),
+        );
+      }
+      await _loadEndpoint();
+      if (!mounted) {
+        return;
+      }
+      setState(() => _endpointMessage = sameAsConfig
+          ? '已恢复配置默认（用户层已删除）'
+          : '已保存：下次连接使用 ${spec.host}:${spec.port}');
+      widget.onEndpointChanged?.call();
+    } on FileSystemException catch (error) {
+      if (mounted) {
+        setState(() => _endpointMessage =
+            '保存失败：${error.osError?.message ?? error.message}（本次改动不会被记住）');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _endpointBusy = false);
+      }
+    }
+  }
+
+  /// 改地址而 pin 未动 → 保存前显式确认。
+  ///
+  /// 这条不是"多一步烦人"：endpoint_config 把 host/port/pins 绑成同一个对象，
+  /// 换服务器必然换证书。静默保存的结果是握手时报 `TLS_PIN_MISMATCH`，
+  /// 而用户看到的是"连不上"——他会去查网络，而不是回来看自己改过什么。
+  Future<bool?> _confirmPinStale(EndpointSpec current, EndpointDraft draft) {
+    return showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        key: const Key('settingsPinStaleDialog'),
+        title: const Text('地址改了，pin 没改'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text('地址：${current.addr} → ${draft.trimmedHost}:${draft.parsedPort}'),
+            const SizedBox(height: 12),
+            const Text('pin 是服务端证书公钥的指纹，换服务器通常必须同时换 pin。'
+                '只改地址会在握手时报 TLS_PIN_MISMATCH（表现为"连不上"）。'),
+            const SizedBox(height: 12),
+            const Text('如果这台服务器用的是同一张证书（例如只换了 IP），可以继续保存。'),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            key: const Key('settingsPinStaleCancel'),
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('settingsPinStaleConfirm'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('仍然保存'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _resetEndpoint() async {
+    final EndpointStore? store = widget.endpointStore;
+    if (store == null) {
+      return;
+    }
+    await store.clearUser();
+    await _loadEndpoint();
+    if (mounted) {
+      setState(() => _endpointMessage = '已删除用户层，恢复配置默认');
+    }
+    widget.onEndpointChanged?.call();
+  }
+
+  Future<void> _saveControlled() async {
+    setState(() {
+      _controlledError = null;
+      _controlledMessage = null;
+    });
+    final int? port = int.tryParse(_listenPort.text.trim());
+    if (port == null || port < 0 || port > 65535) {
+      setState(() => _controlledError = '监听端口必须是 0–65535（0 = 自动分配）');
+      return;
+    }
+    final DesktopSettings updated = DesktopSettings(
+      controlled: _controlled.copyWith(listenPort: port),
+      diagnosticsOverlay: _diagnosticsOverlay,
+    );
+    setState(() => _controlledBusy = true);
+    try {
+      final SettingsStore? store = widget.settingsStore;
+      await store?.save(updated);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _controlled = updated.controlled;
+        _settingsWarning = null;
+        _controlledMessage = '已保存：下次点「允许被控」时生效';
+      });
+      widget.onSettingsChanged?.call(updated);
+    } on FileSystemException catch (error) {
+      if (mounted) {
+        setState(() => _controlledError =
+            '保存失败：${error.osError?.message ?? error.message}');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _controlledBusy = false);
+      }
+    }
+  }
+
+  /// 诊断叠加层是**本端界面**开关，立即生效（不经过宿主进程），所以单独保存。
+  Future<void> _setDiagnosticsOverlay(bool value) async {
+    final DesktopSettings updated = DesktopSettings(
+      controlled: _controlled,
+      diagnosticsOverlay: value,
+    );
+    setState(() => _diagnosticsOverlay = value);
+    try {
+      await widget.settingsStore?.save(updated);
+    } on FileSystemException catch (error) {
+      if (mounted) {
+        setState(() => _settingsWarning =
+            '诊断叠加层未能保存：${error.osError?.message ?? error.message}');
+      }
+    }
+    widget.onSettingsChanged?.call(updated);
+  }
+
+  Future<void> _loadIdentity() async {
+    final IdentityProbe? probe = widget.identityProbe;
+    if (probe == null) {
+      return;
+    }
+    try {
+      final IdentitySnapshot snapshot = await probe.read();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _identity = snapshot;
+        _identityError = null;
+      });
+    } on IdentityProbeException catch (error) {
+      if (mounted) {
+        setState(() => _identityError = error.message);
+      }
+    }
+  }
+
+  /// 重新生成身份：两次确认，第二次把后果逐条写出来。
+  ///
+  /// 为什么这么重：身份一变，服务端的 TOFU 会把它当成**另一台设备**拒绝掉
+  /// （`IDENTITY_CHANGED`），用户必须重新配对。这不是"刷新一下"级别的动作。
+  Future<void> _resetIdentity() async {
+    final bool? understood = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        key: const Key('settingsIdentityResetDialog1'),
+        title: const Text('重新生成设备身份？'),
+        content: const Text('身份是这台机器的密钥对。重新生成后：\n\n'
+            '· 本机在服务端眼里是一台**新设备**；\n'
+            '· 之前配对的设备会因身份变化被拒绝，需要重新配对；\n'
+            '· 旧身份对应的密钥容器会被删除，无法恢复。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            key: const Key('settingsIdentityResetContinue'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('我已了解，继续'),
+          ),
+        ],
+      ),
+    );
+    if (understood != true || !mounted) {
+      return;
+    }
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        key: const Key('settingsIdentityResetDialog2'),
+        title: const Text('最后确认'),
+        content: const Text('现在删除当前身份并立即生成新的一对？'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('settingsIdentityResetConfirm'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('重新生成身份'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) {
+      return;
+    }
+    setState(() => _identityBusy = true);
+    try {
+      final IdentitySnapshot snapshot = await widget.identityProbe!.reset();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _identity = snapshot;
+        _identityError = snapshot.error;
+      });
+    } on IdentityProbeException catch (error) {
+      if (mounted) {
+        setState(() => _identityError = error.message);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _identityBusy = false);
+      }
+    }
+  }
+
+  Future<void> _loadTrust() async {
+    final DesktopTrust? trust = widget.trust;
+    if (trust == null) {
+      return;
+    }
+    try {
+      final ResolvedTrustAndEndpoint resolved = await trust.load();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _resolvedTrust = resolved.trust;
+        _trustError = null;
+      });
+    } on ManifestTrustException catch (error) {
+      if (mounted) {
+        setState(() {
+          _resolvedTrust = null;
+          _trustError = '${error.failure.label}：${error.detail}';
+        });
+      }
+    } on EndpointConfigException catch (error) {
+      if (mounted) {
+        setState(() {
+          _resolvedTrust = null;
+          _trustError = '端点配置不可用：${error.message}';
+        });
+      }
+    }
+  }
+
+  /// 导入：先验签，验过才允许写入本机配置。
+  Future<void> _inspectManifest() async {
+    final DesktopTrust? trust = widget.trust;
+    if (trust == null) {
+      setState(() => _inspection = const ManifestInspection(
+            failure: ManifestFailure.malformed,
+            detail: '当前入口没有验签能力（缺少 native DLL 或未注入信任来源）',
+          ));
+      return;
+    }
+    setState(() {
+      _inspectionBusy = true;
+      _importMessage = null;
+    });
+    final Future<ManifestInspection> Function(String) inspect =
+        widget.inspectManifest ??
+            (String path) => inspectManifestFile(
+                  path: path,
+                  keys: builtinKeySet(),
+                  verifier: trust.verifier,
+                  now: DateTime.now(),
+                );
+    try {
+      final ManifestInspection inspection = await inspect(_manifestPath.text);
+      if (mounted) {
+        setState(() => _inspection = inspection);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _inspectionBusy = false);
+      }
+    }
+  }
+
+  Future<void> _applyManifest() async {
+    final ManifestInspection? inspection = _inspection;
+    final EndpointStore? store = widget.endpointStore;
+    if (inspection == null || !inspection.ok || store == null) {
+      return;
+    }
+    setState(() => _trustBusy = true);
+    final String? error = await importVerifiedManifest(
+      sourcePath: _manifestPath.text,
+      destinationPath: store.paths.configPath,
+    );
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _trustBusy = false;
+      _importMessage = error ?? '已写入 ${store.paths.configPath}，重新读取生效';
+    });
+    if (error == null) {
+      await _loadTrust();
+      widget.onEndpointChanged?.call();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return SingleChildScrollView(
+      key: const Key('settingsPage'),
+      padding: const EdgeInsets.all(24),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 880),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text('设置', style: theme.textTheme.headlineSmall),
+              const SizedBox(height: 4),
+              Text('这些值都保存在本机，不需要重新安装或改启动参数。',
+                  style: theme.textTheme.bodySmall),
+              if (_settingsWarning != null) ...<Widget>[
+                const SizedBox(height: 12),
+                _Banner(
+                  key: const Key('settingsLoadWarning'),
+                  tone: _BannerTone.warning,
+                  text: _settingsWarning!,
+                ),
+              ],
+              const SizedBox(height: 20),
+              _section(
+                theme,
+                key: const Key('settingsEndpointSection'),
+                title: '信令端点',
+                subtitle: '地址与身份（pin）是同一个对象：换服务器通常要连 pin 一起换。'
+                    '保存后写入用户层，下一次连接用它预填。',
+                child: _buildEndpointSection(theme),
+              ),
+              const SizedBox(height: 16),
+              _section(
+                theme,
+                key: const Key('settingsControlledSection'),
+                title: '被控端参数',
+                subtitle: '下次点「允许被控」时生效（宿主进程按这些参数启动）。',
+                child: _buildControlledSection(theme),
+              ),
+              const SizedBox(height: 16),
+              _section(
+                theme,
+                key: const Key('settingsIdentitySection'),
+                title: '身份',
+                subtitle: '这台机器的设备身份（Windows CNG 密钥）。只显示，不可编辑。',
+                child: _buildIdentitySection(theme),
+              ),
+              const SizedBox(height: 16),
+              _section(
+                theme,
+                key: const Key('settingsTrustSection'),
+                title: '信任',
+                subtitle: '当前生效的 trust manifest，以及导入一份新的（导入前当场验签）。',
+                child: _buildTrustSection(theme),
+              ),
+              const SizedBox(height: 16),
+              _section(
+                theme,
+                key: const Key('settingsDiagnosticsSection'),
+                title: '诊断',
+                subtitle: '会话叠加层显示远端分辨率、传输方式与注入统计（本端显示，立即生效）。',
+                child: SwitchListTile(
+                  key: const Key('settingsDiagnosticsSwitch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('显示诊断叠加层'),
+                  subtitle: const Text('在会话画面上叠一层实时指标；关闭后恢复干净画面'),
+                  value: _diagnosticsOverlay,
+                  onChanged: _setDiagnosticsOverlay,
+                ),
+              ),
+              const SizedBox(height: 24),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _section(
+    ThemeData theme, {
+    required Key key,
+    required String title,
+    required String subtitle,
+    required Widget child,
+  }) {
+    return Card(
+      key: key,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text(title, style: theme.textTheme.titleLarge),
+            const SizedBox(height: 4),
+            Text(subtitle, style: theme.textTheme.bodySmall),
+            const SizedBox(height: 16),
+            child,
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEndpointSection(ThemeData theme) {
+    final ResolvedEndpoint? resolved = _resolved;
+    final String? error = _endpointError;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          key: const Key('settingsEndpointSource'),
+          error != null
+              ? '端点配置不可用：$error'
+              : resolved == null
+                  ? '读取中…'
+                  : '当前生效：${resolved.source.label} · 身份（pin）来源：${resolved.pinSource.label}'
+                      ' · ${resolved.spec.addr}',
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: error != null ? theme.colorScheme.error : null,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              flex: 3,
+              child: TextField(
+                key: const Key('settingsHostField'),
+                controller: _host,
+                decoration: InputDecoration(
+                  labelText: '主机地址（host）',
+                  hintText: 'signal.example.com 或 203.0.113.10',
+                  border: const OutlineInputBorder(),
+                  errorText: (_endpointAttempted || _host.text.isNotEmpty)
+                      ? _draft.hostError
+                      : null,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: TextField(
+                key: const Key('settingsPortField'),
+                controller: _port,
+                keyboardType: TextInputType.number,
+                inputFormatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(
+                  labelText: '端口',
+                  border: const OutlineInputBorder(),
+                  errorText: (_endpointAttempted || _port.text.isNotEmpty)
+                      ? _draft.portError
+                      : null,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Text('pin（最多 $kMaxPins 条，64 位 hex）', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 4),
+        Text(
+          '留空 = 继承配置层（推荐）。只有手改了才写进用户层——否则运维轮换 pin 时会被这条过期值压住。',
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        for (int index = 0; index < kMaxPins; index++) ...<Widget>[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: TextField(
+              key: Key('settingsPinField$index'),
+              controller: _pins[index],
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+              decoration: InputDecoration(
+                labelText: 'pin ${index + 1}',
+                border: const OutlineInputBorder(),
+                isDense: true,
+                errorText: _pins[index].text.trim().isEmpty
+                    ? null
+                    : pinEntryError(_pins[index].text),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+        ],
+        if (_draft.pinsError != null)
+          Text(
+            key: const Key('settingsPinsError'),
+            _draft.pinsError!,
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+          ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            FilledButton(
+              key: const Key('settingsSaveEndpointButton'),
+              onPressed: _endpointBusy ? null : _saveEndpoint,
+              child: Text(_endpointBusy ? '保存中…' : '保存端点'),
+            ),
+            OutlinedButton(
+              key: const Key('settingsResetEndpointButton'),
+              onPressed: _endpointBusy ? null : _resetEndpoint,
+              child: const Text('恢复配置默认'),
+            ),
+            if (_endpointMessage != null)
+              Text(
+                _endpointMessage!,
+                key: const Key('settingsEndpointMessage'),
+                style: theme.textTheme.bodySmall,
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildControlledSection(ThemeData theme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        DropdownButtonFormField<CapturePreference>(
+          key: const Key('settingsCaptureDropdown'),
+          value: _controlled.capture,
+          decoration: const InputDecoration(
+            labelText: '捕获级别',
+            border: OutlineInputBorder(),
+          ),
+          items: <DropdownMenuItem<CapturePreference>>[
+            for (final CapturePreference value in CapturePreference.values)
+              DropdownMenuItem<CapturePreference>(value: value, child: Text(value.label)),
+          ],
+          onChanged: (CapturePreference? value) {
+            if (value != null) {
+              setState(() => _controlled = _controlled.copyWith(capture: value));
+            }
+          },
+        ),
+        const SizedBox(height: 16),
+        Text('帧率', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 8),
+        SegmentedButton<int>(
+          key: const Key('settingsFpsSelector'),
+          segments: <ButtonSegment<int>>[
+            for (final int fps in kAllowedFps)
+              ButtonSegment<int>(value: fps, label: Text('$fps fps')),
+          ],
+          selected: <int>{_controlled.fps},
+          onSelectionChanged: (Set<int> selection) {
+            setState(() => _controlled = _controlled.copyWith(fps: selection.first));
+          },
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          key: const Key('settingsListenPortField'),
+          controller: _listenPort,
+          keyboardType: TextInputType.number,
+          inputFormatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly],
+          decoration: const InputDecoration(
+            labelText: '监听端口',
+            helperText: '0 = 由系统分配（推荐）；固定端口在端口被占用时会让被控启动失败',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          key: const Key('settingsAllowInputSwitch'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('允许远程输入（键鼠）'),
+          subtitle: const Text('关闭后只传画面：对方能看到屏幕，但点不动、也打不了字'),
+          value: _controlled.allowRemoteInput,
+          onChanged: (bool value) =>
+              setState(() => _controlled = _controlled.copyWith(allowRemoteInput: value)),
+        ),
+        SwitchListTile(
+          key: const Key('settingsTlsSwitch'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('会话通道使用 TLS'),
+          subtitle: const Text('默认开启。关闭意味着媒体与键鼠在网络上明文传输'),
+          value: _controlled.tls == SessionTlsMode.tls,
+          onChanged: (bool value) => setState(() => _controlled = _controlled.copyWith(
+                tls: value ? SessionTlsMode.tls : SessionTlsMode.plaintext,
+              )),
+        ),
+        if (_controlled.tls == SessionTlsMode.plaintext)
+          _Banner(
+            key: const Key('settingsPlaintextWarning'),
+            tone: _BannerTone.error,
+            text: '警告：明文模式没有任何加密与身份校验，同一网络里的任何人都能看到画面并注入输入。'
+                '仅限开发/联调，用完请改回 TLS。',
+          ),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            FilledButton(
+              key: const Key('settingsSaveControlledButton'),
+              onPressed: _controlledBusy ? null : _saveControlled,
+              child: Text(_controlledBusy ? '保存中…' : '保存被控端参数'),
+            ),
+            if (_controlledMessage != null)
+              Text(_controlledMessage!,
+                  key: const Key('settingsControlledMessage'), style: theme.textTheme.bodySmall),
+            if (_controlledError != null)
+              Text(_controlledError!,
+                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error)),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildIdentitySection(ThemeData theme) {
+    final IdentitySnapshot? identity = _identity;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _factRow(theme, '设备指纹（短）', identity?.shortFingerprint ?? '—',
+            key: const Key('settingsFingerprint')),
+        _factRow(theme, '设备 ID', identity?.deviceId ?? '—'),
+        _factRow(theme, '身份目录', identity?.directory ?? '—',
+            key: const Key('settingsIdentityDir')),
+        _factRow(theme, '密钥容器', identity?.containerName ?? '—',
+            key: const Key('settingsContainerName')),
+        if (_identityError != null)
+          Text(
+            _identityError!,
+            key: const Key('settingsIdentityError'),
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+          ),
+        if (identity == null && _identityError == null)
+          Text(
+            widget.identityProbe == null
+                ? '当前入口没有身份探针（测试/嵌入模式），无法读取本机身份'
+                : '读取中…',
+            key: const Key('settingsIdentityPending'),
+            style: theme.textTheme.bodySmall,
+          ),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            key: const Key('settingsResetIdentityButton'),
+            onPressed: _identityBusy ? null : _resetIdentity,
+            icon: const Icon(Icons.badge_outlined),
+            label: Text(_identityBusy ? '正在重新生成…' : '重新生成身份'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _factRow(ThemeData theme, String label, String value, {Key? key}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SizedBox(width: 112, child: Text(label, style: theme.textTheme.bodyMedium)),
+          Expanded(
+            child: SelectableText(
+              value,
+              key: key,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTrustSection(ThemeData theme) {
+    final ResolvedTrust? trust = _resolvedTrust;
+    final VerifiedManifest? verified = trust?.verified;
+    final ManifestInspection? inspection = _inspection;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (_trustError != null)
+          _Banner(
+            key: const Key('settingsTrustError'),
+            tone: _BannerTone.error,
+            text: '没有可用的身份：$_trustError',
+          )
+        else if (trust == null)
+          Text('读取中…', style: theme.textTheme.bodySmall)
+        else ...<Widget>[
+          _factRow(theme, '来源', trust.source.label,
+              key: const Key('settingsTrustSource')),
+          _factRow(theme, '内容版本', '${verified?.version ?? '—'}'),
+          _factRow(theme, '签名 key_id', verified?.keyId ?? '—'),
+          _factRow(
+            theme,
+            '有效期',
+            '${_isoDate(verified?.document.validFrom)} → ${_isoDate(verified?.document.validUntil)}',
+          ),
+          _factRow(theme, '信令 pin', trust.pins.isEmpty ? '—' : trust.pins.join('\n'),
+              key: const Key('settingsTrustPins')),
+          _factRow(
+            theme,
+            '会话 pin',
+            trust.sessionPins.isEmpty
+                ? '未配置（会话通道只能明文）'
+                : trust.sessionPins.join('\n'),
+          ),
+          if (trust.rejected != null)
+            _Banner(
+              tone: _BannerTone.warning,
+              text: '候选 manifest 被拒，当前用的是${trust.source.label}：'
+                  '${trust.rejected!.failure.label}（${trust.rejected!.detail}）',
+            ),
+        ],
+        const SizedBox(height: 16),
+        Text('导入 manifest', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 4),
+        Text(
+          '选择一份运维下发的 manifest 文件，先验签再写入 ${widget.endpointStore?.paths.configPath ?? '本机配置'}。',
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                key: const Key('settingsManifestPathField'),
+                controller: _manifestPath,
+                decoration: const InputDecoration(
+                  labelText: 'manifest 文件路径',
+                  hintText: r'D:\nycdesk\endpoint.json',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            FilledButton(
+              key: const Key('settingsImportManifestButton'),
+              onPressed: _inspectionBusy ? null : _inspectManifest,
+              child: Text(_inspectionBusy ? '验签中…' : '导入并验签'),
+            ),
+          ],
+        ),
+        if (inspection != null) ...<Widget>[
+          const SizedBox(height: 12),
+          _Banner(
+            key: const Key('settingsManifestResult'),
+            tone: inspection.ok ? _BannerTone.ok : _BannerTone.error,
+            text: inspection.ok
+                ? inspection.summary
+                : '验签失败 · ${inspection.summary}${inspection.hint == null ? '' : '\n${inspection.hint}'}',
+          ),
+          if (inspection.ok)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton(
+                  key: const Key('settingsApplyManifestButton'),
+                  onPressed: _trustBusy ? null : _applyManifest,
+                  child: Text(_trustBusy ? '写入中…' : '验签通过，写入本机配置'),
+                ),
+              ),
+            ),
+        ],
+        if (_importMessage != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(_importMessage!, key: const Key('settingsImportMessage')),
+          ),
+      ],
+    );
+  }
+}
+
+String _isoDate(DateTime? value) {
+  if (value == null) {
+    return '—';
+  }
+  final DateTime utc = value.toUtc();
+  return '${utc.year}-${utc.month.toString().padLeft(2, '0')}-'
+      '${utc.day.toString().padLeft(2, '0')}';
+}
+
+bool _sameList(List<String> a, List<String> b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  for (int index = 0; index < a.length; index++) {
+    if (a[index] != b[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+enum _BannerTone { ok, warning, error }
+
+class _Banner extends StatelessWidget {
+  const _Banner({super.key, required this.tone, required this.text});
+
+  final _BannerTone tone;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+    final (Color background, Color foreground) = switch (tone) {
+      _BannerTone.ok => (scheme.primaryContainer, scheme.onPrimaryContainer),
+      _BannerTone.warning => (scheme.tertiaryContainer, scheme.onTertiaryContainer),
+      _BannerTone.error => (scheme.errorContainer, scheme.onErrorContainer),
+    };
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(8)),
+      child: Text(text, style: theme.textTheme.bodySmall?.copyWith(color: foreground)),
+    );
+  }
+}

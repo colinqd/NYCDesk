@@ -11,6 +11,7 @@ import '../../native/desktop_native.dart';
 import '../../native/relative_pointer.dart';
 import '../../native/ffi.dart';
 import '../pairing/pairing_gateway.dart';
+import '../shell/diagnostics_overlay.dart';
 import 'ime_text_forwarder.dart';
 import 'input_pad_state.dart';
 import 'key_repeat.dart';
@@ -52,7 +53,15 @@ class SessionShellPage extends StatefulWidget {
     this.cursorClip,
     this.relativePointer,
     this.onSelectDisplay,
+    this.embedded = false,
+    this.showDiagnostics = false,
   });
+
+  /// 嵌在应用壳里：不画自己的 Scaffold/AppBar（壳负责导航与状态条）。
+  final bool embedded;
+
+  /// 画面上的诊断叠加层（设置页的「显示诊断叠加层」）。
+  final bool showDiagnostics;
 
   final SessionSummary session;
 
@@ -536,10 +545,25 @@ class _SessionShellPageState extends State<SessionShellPage>
       // （由页面排程、可随时取消），标记则只活到下一帧边界。
       WidgetsBinding.instance.addPostFrameCallback(_afterFrame);
     }
+    final Widget stacked = widget.showDiagnostics
+        ? Stack(
+            children: <Widget>[
+              Positioned.fill(child: body),
+              Positioned(
+                top: 8,
+                right: 8,
+                child: SessionDiagnosticsOverlay(session: session, live: widget.live),
+              ),
+            ],
+          )
+        : body;
+    if (widget.embedded) {
+      return KeyedSubtree(key: const Key('sessionShellPage'), child: stacked);
+    }
     return Scaffold(
       key: const Key('sessionShellPage'),
       appBar: AppBar(title: const Text('NYCDesk · 会话')),
-      body: body,
+      body: stacked,
     );
   }
 

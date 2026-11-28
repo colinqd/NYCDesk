@@ -16,6 +16,24 @@ const int kEndpointSchema = 1;
 /// pin 上限：与 `server/signaling/internal/secure/pin.go` 的 `MaxPins = 4` 一致，不许另造数字。
 const int kMaxPins = 4;
 
+/// 单条 pin 的形状：64 位 hex（大小写不敏感，内部归一化成小写）。
+///
+/// 提取成常量是因为设置页要做**逐条**就地提示：同一份正则被两处引用，
+/// 就不会出现"表单说合法、解析层说非法"的分裂。
+final RegExp kPinPattern = RegExp(r'^[0-9A-Fa-f]{64}$');
+
+/// 单条 pin 的格式校验；null = 合法。文案给用户看，不含字段名（调用方补上下文）。
+String? pinEntryError(String value) {
+  final String text = value.trim();
+  if (text.isEmpty) {
+    return '不能为空';
+  }
+  if (!kPinPattern.hasMatch(text)) {
+    return '必须是 64 位 hex（证书公钥 SPKI 的 SHA-256）';
+  }
+  return null;
+}
+
 /// 随包内置默认（三端逐字段相同）：**只有地址，没有身份**。
 ///
 /// 为什么这里不再有 pin（W1.5）：pin 是信任值，内嵌在源码里就要求"换证书=重新发版"，
@@ -302,7 +320,7 @@ List<String> _normalisePins(Object? raw, String field) {
     if (item is! String) {
       throw EndpointConfigException('endpoint 第 ${index + 1} 条 $field 必须是字符串');
     }
-    if (!RegExp(r'^[0-9A-Fa-f]{64}$').hasMatch(item)) {
+    if (!kPinPattern.hasMatch(item)) {
       throw EndpointConfigException('endpoint 第 ${index + 1} 条 $field 非法：必须是 64 位 hex');
     }
     final String normalised = item.toLowerCase();
@@ -479,14 +497,43 @@ class EndpointStore {
     }
   }
 
-  /// 持久化用户填写的地址（只存 host/port：pins 继承配置层，见 docs §4.2）。
+  /// 只解析**配置层**（内置默认 / endpoint.json），不含用户层。
+  ///
+  /// 设置页要用它回答一个问题：这次填的值是否等于"配置默认"？是的话应当删掉用户层，
+  /// 否则一条抄下来的用户层会永久压住运维之后下发的新地址。
+  Future<ResolvedEndpoint> loadBase() async {
+    final String? configText = await _readOptional(paths.configPath);
+    try {
+      return resolveEndpoint(
+        now: _clock(),
+        configText: configText,
+        configPath: paths.configPath,
+      );
+    } on FormatException catch (error) {
+      throw EndpointConfigException('端点配置 ${paths.configPath}：JSON 解析失败（${error.message}）');
+    }
+  }
+
+  /// 持久化用户填写的端点。
+  ///
+  /// pins / session_pins **只在非空时写入**：缺省 = 继承配置层（docs §4.2）。
+  /// 这条规则不是省事，是防止"用户层把当时的 pin 抄下来"——运维之后轮换 pin 时，
+  /// 那条过期的用户层会永久压住新配置，而用户完全不知道自己做过什么。
+  /// 设置页只有在用户**真的手改**了 pin 输入框时才传非空值。
   Future<void> saveUser(EndpointSpec spec) async {
     final File file = File(paths.userPath);
     await file.parent.create(recursive: true);
-    await file.writeAsString(
-      jsonEncode(<String, Object?>{'host': spec.host, 'port': spec.port}),
-      flush: true,
-    );
+    final Map<String, Object?> payload = <String, Object?>{
+      'host': spec.host,
+      'port': spec.port,
+    };
+    if (spec.pins.isNotEmpty) {
+      payload['pins'] = spec.pins;
+    }
+    if (spec.sessionPins.isNotEmpty) {
+      payload['session_pins'] = spec.sessionPins;
+    }
+    await file.writeAsString(jsonEncode(payload), flush: true);
   }
 
   /// 删除用户层 = 恢复配置默认。

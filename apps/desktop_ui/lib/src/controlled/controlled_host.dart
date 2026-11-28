@@ -9,6 +9,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../settings/desktop_settings.dart';
+
 /// 宿主 stdout 的一行里本层关心的信号；null 表示这一行与状态机无关。
 class ControlledHostSignal {
   const ControlledHostSignal({
@@ -136,16 +138,55 @@ String? resolveControlledHostExecutable({
   return null;
 }
 
+/// 被控宿主的启动参数。
+///
+/// 单独抽成纯函数：这些参数是设置页与被控能力之间**唯一的**接线，
+/// 一旦某个开关没有落到参数上，它就是一个"改了但没作用"的假开关。
+/// 单测逐项断言"设置 → 参数"，比在真机上点一遍可靠得多。
+List<String> controlledHostArguments({
+  required String pairCode,
+  required ControlledSettings settings,
+}) {
+  final List<String> arguments = <String>[
+    // 只在被控期间监听，而且只在这一段时间里绑定全部网卡：局域网里的主控端才连得进来。
+    '--listen', '0.0.0.0:${settings.listenPort}',
+    '--print-port',
+    // 视频是被控的默认体验；捕获失败只降级，不影响注入（host_state 会报 degraded）。
+    '--video',
+    '--fps', '${settings.fps}',
+    // 配对码由本机用户看到、转给对方：没有码就握不上手，注入路径不会启动。
+    '--require-code', pairCode,
+  ];
+  final String? capture = settings.capture.hostFlag;
+  if (capture != null) {
+    // 不传 = 宿主按平台档位表自己选（Windows: WGC→DXGI→GDI）。
+    arguments.addAll(<String>['--capture', capture]);
+  }
+  if (!settings.allowRemoteInput) {
+    arguments.add('--no-input');
+  }
+  if (settings.tls == SessionTlsMode.plaintext) {
+    // 不传 = TLS（宿主默认）。明文必须显式要求，绝不因为"忘了传"而降级。
+    arguments.add('--insecure-plaintext');
+  }
+  return arguments;
+}
+
 /// 真实启动器：起 `nycdesk_host.exe`，读它的 stdout/stderr。
 class ProcessControlledHostLauncher implements ControlledHostLauncher {
   ProcessControlledHostLauncher({
     this.appDirectory,
     Map<String, String>? environment,
-  }) : environment = environment ?? Platform.environment;
+    ControlledSettings Function()? settings,
+  })  : environment = environment ?? Platform.environment,
+        _settings = settings ?? (() => const ControlledSettings());
 
   /// null = 用 `Platform.resolvedExecutable` 所在目录。
   final String? appDirectory;
   final Map<String, String> environment;
+
+  /// 每次启动时读一次设置：用户改完参数后**下一次**允许被控就生效，不需要重启 App。
+  final ControlledSettings Function() _settings;
 
   @override
   Future<ControlledHostProcess> start({required String pairCode}) async {
@@ -161,15 +202,11 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
         environment: environment,
       ));
     }
-    final Process process = await Process.start(exe, <String>[
-      // 只在被控期间监听，而且只在这一段时间里绑定全部网卡：局域网里的主控端才连得进来。
-      '--listen', '0.0.0.0:0',
-      '--print-port',
-      // 视频是被控的默认体验；捕获失败只降级，不影响注入（host_state 会报 degraded）。
-      '--video',
-      // 配对码由本机用户看到、转给对方：没有码就握不上手，注入路径不会启动。
-      '--require-code', pairCode,
-    ]);
+    final Process process = await Process.start(
+      exe,
+      controlledHostArguments(pairCode: pairCode, settings: _settings()),
+      environment: environment,
+    );
     return _DartHostProcess(process);
   }
 }
