@@ -49,6 +49,7 @@ import com.nycdesk.app.input.ModeRouting
 import com.nycdesk.app.input.ModifierState
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.input.PointerMotionPlanner
+import com.nycdesk.app.input.RemoteKeyLatch
 import com.nycdesk.app.input.ScanCodes
 import com.nycdesk.app.input.SoftKeyboardBridge
 import com.nycdesk.app.input.TouchGestureTracker
@@ -167,6 +168,8 @@ class MainActivity : Activity() {
     private var controlDragging = false
     private var controlFoldButton: TextView? = null
     private var controlBody: View? = null
+    // COL-86：「发出过 down、还没 up」的远端按键账本。任何中断都靠它判断要不要清空远端。
+    private val remoteKeys = RemoteKeyLatch()
     private var diagInfoBlock: LinearLayout? = null
 
     /// 浮动工具条本体、拖动抓手、以及「收起时要藏起来的那一行按钮」。
@@ -455,6 +458,18 @@ class MainActivity : Activity() {
             endpointInfo.setTextColor(Color.parseColor("#F85149"))
             showError("${EndpointConfig.NO_ENDPOINT_MESSAGE}（${e.message}）")
         }
+    }
+
+    /**
+     * 退到后台：远端不能还留着一个按着的键（COL-86）。
+     *
+     * 切后台是个典型的中断口：用户按下某个键、App 被切走，那条 up 就再也没有人发。
+     * 这里不判断「是不是正在打字」—— 一次多余的 release_all 代价是一次空注入，
+     * 漏掉一次的代价是用户桌面一直被那个字符刷屏。
+     */
+    override fun onPause() {
+        releaseAllKeys("activity_pause")
+        super.onPause()
     }
 
     /**
@@ -1229,6 +1244,36 @@ class MainActivity : Activity() {
         }
 
     /** 浮动控制面板落位：与工具条、鼠标面板同一套 place（归一化中心 + 承边夹取）。 */
+    /**
+     * 抬起远端所有按键（COL-86）。
+     *
+     * 为什么要有这一个出口，而不是在各处「补发一条 up」：远端被按着的键会按系统自动重复
+     * 速率一直出字符（用户报的「连续 aaaa…」）。补 up 的做法要求每条中断路径都记得自己
+     * 漏了哪一条 up —— 漏掉一条就是无限重复。这里改成「什么都不问，全部抬起」：
+     * 失焦、面板收起/关闭、Activity 暂停、发送异常，全部走这里。
+     *
+     * 代价是这些时刻会顺带清掉远端锁存的修饰键与鼠标按键；那是**正确**的方向：
+     * 用户看不见面板时，任何「仍按着」的状态都只会在后端打字。
+     */
+    private fun releaseAllKeys(reason: String) {
+        val s = session
+        val hadKeys = remoteKeys.anyHeld()
+        remoteKeys.clear()
+        if (s == null) return
+        inputExecutor.execute {
+            try {
+                s.sendRelease()
+                Log.i("NYCDESK", "kb_release_all reason=" + reason + " had_keys=" + hadKeys)
+            } catch (e: Exception) {
+                Log.i("NYCDESK", "kb_release_all reason=" + reason + " failed=" + (e.message ?: "?"))
+            }
+        }
+        // 远端已经全抬了，本地的锁存显示必须跟着清，否则界面在骗人。
+        modifierState.releaseAll()
+        refreshModifierButtons()
+        refreshMouseButtons()
+    }
+
     private fun placeControlPanel() {
         if (!::controlSheet.isInitialized || !::stage.isInitialized) return
         if (controlDragging) return
@@ -1268,6 +1313,7 @@ class MainActivity : Activity() {
         if (collapsed) {
             softKeyboardField?.clearFocus()
             hideIme()
+            releaseAllKeys("panel_collapsed")
         }
         if (::controlSheet.isInitialized) controlSheet.post { placeControlPanel() }
         Log.i("NYCDESK", "control_panel_collapsed=" + collapsed)
@@ -1287,6 +1333,7 @@ class MainActivity : Activity() {
         } else if (was) {
             softKeyboardField?.clearFocus()
             hideIme()
+            releaseAllKeys("panel_closed")
         }
         applyPanelVisibility(persist = true)
         Log.i("NYCDESK", "control_panel_open=" + open)
@@ -2845,6 +2892,9 @@ class MainActivity : Activity() {
         val field = softKeyboardField ?: return
         val bridge = SoftKeyboardBridge(
             sendKey = { scanCode, down, modifiers ->
+                // COL-86 取证：每一条按键帧都留一行。App 到底发了什么，只能从这里看，
+                // 靠猜会得出「双投」这种听起来合理却查不下去的结论。
+                Log.i("NYCDESK", "kb_out key scan=0x" + scanCode.toString(16) + " down=" + down + " mod=" + modifiers)
                 val s = session
                 if (s == null) {
                     coordReadout.text = "键盘：扫描码 0x${scanCode.toString(16)} ${if (down) "down" else "up"}（未连接，未发包）"
@@ -2852,13 +2902,19 @@ class MainActivity : Activity() {
                     inputExecutor.execute {
                         try {
                             s.sendKey(scanCode, down, modifiers)
+                            remoteKeys.note(scanCode, down)
                         } catch (e: Exception) {
+                            // 一条发不出去就说明通道已经不可信：这条 down 可能已经到了、
+                            // 随后的 up 到不了。那一刻远端就开始无限重复 —— 必须整批抬掉。
                             runOnUiThread { coordReadout.text = "键盘发送失败：${e.message}" }
+                            releaseAllKeys("key_send_failed")
                         }
                     }
                 }
             },
             sendText = { text, replaceLen ->
+                // 同上：只记长度与回改长度，不把用户输入的内容写进日志。
+                Log.i("NYCDESK", "kb_out text len=" + text.length + " replace=" + replaceLen)
                 val s = session
                 if (s == null) {
                     coordReadout.text = "键盘：文本「${text.take(12)}」（未连接，未发包）"
@@ -2884,6 +2940,10 @@ class MainActivity : Activity() {
         )
         field.addTextChangedListener(bridge)
         softKeyboardBridge = bridge
+        // 失焦 = 用户已经不在打字了：远端不能还留着一个按着的键（COL-86）。
+        field.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) releaseAllKeys("keyboard_blur")
+        }
     }
 
     /**
