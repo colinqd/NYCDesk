@@ -27,8 +27,8 @@
 #include <utility>
 #include <vector>
 
-#include "../win_media/ecdsa_verify.hpp"
-#include "../win_media/win_internal.hpp"
+// 平台差异（共享纹理 / 解码 / 验签）只在这个头里分派，主文件两个平台同形。
+#include "ffi_platform.hpp"
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/input/local_input.hpp"
@@ -178,7 +178,7 @@ void EmitEvent(const std::shared_ptr<State>& state, int32_t kind, const uint8_t*
 // 黑屏」。成功落帧时会把原因清零（见 OnRendererFrameReady），所以同一原因再次出现仍会上报。
 void ReportFrameFailure(const std::shared_ptr<State>& state, void* renderer, std::uint16_t frame_width,
                         std::uint16_t frame_height) noexcept {
-  const int32_t reason = nycdesk::media::win::RendererLastFrameFailure(renderer);
+  const int32_t reason = nycdesk::ffi_platform::RendererLastFrameFailure(renderer);
   if (reason == NYCDESK_FRAME_REASON_NONE) {
     return;  // 渲染器没记到原因：拿不到原因的失败报给 UI 也只是噪音
   }
@@ -233,10 +233,16 @@ void CopyText(char* dest, std::size_t capacity, const char* source) noexcept {
   dest[length] = '\0';
 }
 
-// 读一个环境变量（ASCII）。为什么不用 std::getenv / _wgetenv：CRT 的这两个版本在
-// MSVC /W4 /WX 下被判成 C4996；这一层本来就只跑在 Windows 上，直接用 Win32 API
-// 既没有告警，也不受 CRT 宽窄字符设置影响。未设置时返回空串（= 调用方走默认）。
+// 读一个环境变量（ASCII）。未设置时返回空串（= 调用方走默认）。
+//
+// Windows 上不用 std::getenv：MSVC 在 /W4 /WX 下把它判成 C4996，而这一层只跑在 Windows 上，
+// 直接用 Win32 API 既没有告警，也不受 CRT 宽窄字符设置影响。Linux 上没有这个问题，
+// 用标准库即可（同一语义、同一处调用点）。
 std::string ReadEnvString(const char* name) noexcept {
+#if !defined(_WIN32)
+  const char* value = std::getenv(name);
+  return value == nullptr ? std::string() : std::string(value);
+#else
   const DWORD length = ::GetEnvironmentVariableA(name, nullptr, 0);
   if (length == 0) {
     return std::string();
@@ -248,6 +254,7 @@ std::string ReadEnvString(const char* name) noexcept {
   }
   value.resize(written);
   return value;
+#endif
 }
 
 bool ValidHost(const char* host) noexcept {
@@ -340,13 +347,13 @@ void DestroyRendererHandle(VideoRenderer* renderer) noexcept {
     return;
   }
   renderer->Shutdown();  // 幂等
-  DestroyRendererForTexture(renderer);
+  nycdesk::ffi_platform::DestroyRendererForTexture(renderer);
 }
 
 using RendererHandle = std::shared_ptr<VideoRenderer>;
 
 RendererHandle MakeRendererHandle(std::int64_t token) {
-  return RendererHandle(static_cast<VideoRenderer*>(CreateRendererForTexture(token)),
+  return RendererHandle(static_cast<VideoRenderer*>(nycdesk::ffi_platform::CreateRendererForTexture(token)),
                         DestroyRendererHandle);
 }
 
@@ -356,7 +363,7 @@ void ReleaseTexture(State* state) noexcept {
   }
   // 先摘掉落帧回调再释放：纹理已经交给引擎注销，此时再发 FRAME_READY 只会让 Dart 去
   // markFrame 一个已不存在的纹理。
-  nycdesk::media::win::SetRendererFrameReadyCallback(state->renderer.get(), nullptr, nullptr);
+  nycdesk::ffi_platform::SetRendererFrameReadyCallback(state->renderer.get(), nullptr, nullptr);
   state->frame_event_ctx.reset();
   // reset 只释放本实例持有的引用；会话线程若已复制一份，析构会延后到那份结束。
   state->renderer.reset();
@@ -754,16 +761,20 @@ int32_t nycdesk_verify_ecdsa_p256(const uint8_t* der_signature, size_t der_signa
   try {
     // 三态映射与 docs/desktop-ffi-v1.md §4 一致：签名不对是 AUTH（安全拒绝），
     // 参数/公钥不可用是 INVALID_ARGUMENT（调用方的错，处置方向完全不同）。
-    switch (nycdesk::platform::VerifyEcdsaP256Signature(der_signature, der_signature_len, digest32,
-                                               public_key_spki, public_key_spki_len)) {
-      case nycdesk::platform::EcdsaVerdict::kOk:
-        return NYCDESK_OK;
-      case nycdesk::platform::EcdsaVerdict::kInvalid:
-        return NYCDESK_ERR_AUTH;
-      case nycdesk::platform::EcdsaVerdict::kBadParams:
-        return NYCDESK_ERR_INVALID_ARGUMENT;
+    // 平台没有实现（Linux v1）时如实返回 UNSUPPORTED，不返回 AUTH —— 那会让 UI 把
+    // 「这个平台不会验签」显示成「清单被篡改」。
+    const Status verdict = nycdesk::ffi_platform::VerifyEcdsaP256Signature(
+        der_signature, der_signature_len, digest32, public_key_spki, public_key_spki_len);
+    if (IsOk(verdict)) {
+      return NYCDESK_OK;
     }
-    return NYCDESK_ERR_INTERNAL;
+    if (verdict == Status::PinMismatch) {
+      return NYCDESK_ERR_AUTH;
+    }
+    if (verdict == Status::NotSupported) {
+      return NYCDESK_ERR_UNSUPPORTED;
+    }
+    return NYCDESK_ERR_INVALID_ARGUMENT;
   } catch (...) {
     return NYCDESK_ERR_INTERNAL;
   }
@@ -885,6 +896,56 @@ int32_t nycdesk_frame_status(NycdeskInstance* instance, NycdeskFrameStatus* out)
     out->cursor_baked = instance->state->remote_cursor_baked;
   }
   return NYCDESK_OK;
+}
+
+int32_t nycdesk_frame_copy(NycdeskInstance* instance, uint8_t* out, uint32_t capacity,
+                           NycdeskFrameView* view) {
+  if (instance == nullptr || view == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  // 结构体只在末尾追加字段：调用方报自己的 size，太旧的布局直接拒（读越界比报错糟）。
+  constexpr std::size_t kMinimumSize = offsetof(NycdeskFrameView, stride) + sizeof(std::uint32_t);
+  if (view->struct_size < kMinimumSize) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    // 先取一份 renderer 的引用再放锁：Present 在会话线程上跑，长时间持锁会让落帧变慢。
+    RendererHandle renderer;
+    {
+      std::lock_guard<std::mutex> lock(instance->state->mutex);
+      renderer = instance->state->renderer;
+    }
+    if (renderer == nullptr) {
+      return NYCDESK_ERR_NOT_FOUND;  // 还没建纹理/渲染器
+    }
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t stride = 0;
+    std::uint64_t sequence = 0;
+    std::uint64_t timestamp_us = 0;
+    const Status status = nycdesk::ffi_platform::CopyLatestFrame(
+        renderer.get(), out, capacity, &width, &height, &stride, &sequence, &timestamp_us);
+    view->width = width;
+    view->height = height;
+    view->stride = stride;
+    view->sequence = sequence;
+    view->timestamp_us = timestamp_us;
+    if (IsOk(status)) {
+      return NYCDESK_OK;
+    }
+    if (status == Status::NotFound) {
+      return NYCDESK_ERR_NOT_FOUND;  // 还没有帧：调用方继续等，不是错误
+    }
+    if (status == Status::NotSupported) {
+      return NYCDESK_ERR_UNSUPPORTED;  // Windows：走共享纹理
+    }
+    if (status == Status::InvalidArgument) {
+      return NYCDESK_ERR_INVALID_ARGUMENT;  // 容量不够：按回填的尺寸扩容
+    }
+    return NYCDESK_ERR_INTERNAL;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
 }
 
 int32_t nycdesk_last_error_code(NycdeskInstance* instance) {
@@ -1068,8 +1129,8 @@ int64_t nycdesk_texture_create(NycdeskInstance* instance, int32_t width, int32_t
     auto frame_ctx = std::make_shared<FrameEventCtx>();
     frame_ctx->state = instance->state;
     instance->state->frame_event_ctx = std::move(frame_ctx);
-    nycdesk::media::win::SetRendererFrameReadyCallback(renderer.get(), OnRendererFrameReady,
-                                                       instance->state->frame_event_ctx.get());
+    nycdesk::ffi_platform::SetRendererFrameReadyCallback(renderer.get(), OnRendererFrameReady,
+                                                         instance->state->frame_event_ctx.get());
   } catch (...) {
     return NYCDESK_ERR_INTERNAL;
   }
@@ -1090,7 +1151,7 @@ uint64_t nycdesk_texture_shared_handle(NycdeskInstance* instance) {
     if (instance->state->renderer == nullptr) {
       return 0;
     }
-    return nycdesk::media::win::RendererSharedHandleForTest(instance->state->renderer.get());
+    return nycdesk::ffi_platform::RendererSharedHandleForTest(instance->state->renderer.get());
   } catch (...) {
     return 0;
   }
@@ -1176,7 +1237,7 @@ void nycdesk_renderer_destroy(NycdeskRenderer renderer) {
 
 NycdeskRenderer nycdesk_renderer_create_for_texture(int64_t texture_id) {
   try {
-    return reinterpret_cast<NycdeskRenderer>(CreateRendererForTexture(texture_id));
+    return reinterpret_cast<NycdeskRenderer>(nycdesk::ffi_platform::CreateRendererForTexture(texture_id));
   } catch (...) {
     return nullptr;
   }
@@ -1187,7 +1248,7 @@ void nycdesk_renderer_destroy_for_texture(NycdeskRenderer renderer) {
     return;
   }
   try {
-    DestroyRendererForTexture(renderer);
+    nycdesk::ffi_platform::DestroyRendererForTexture(reinterpret_cast<VideoRenderer*>(renderer));
   } catch (...) {
   }
 }
@@ -1212,7 +1273,7 @@ uint64_t nycdesk_renderer_shared_handle(NycdeskRenderer renderer) {
     return 0;
   }
   try {
-    return nycdesk::media::win::RendererSharedHandleForTest(
+    return nycdesk::ffi_platform::RendererSharedHandleForTest(
         reinterpret_cast<VideoRenderer*>(renderer));
   } catch (...) {
     return 0;

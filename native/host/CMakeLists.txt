@@ -25,6 +25,9 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# 静态库要被 libnycdesk_ffi.so 链接，所以必须整体编成位置无关代码（-fPIC）。
+# 只给 .so 目标加 -fPIC 不够：它链接的静态库里的重定位同样进不了共享对象。
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "构建类型（默认 Release）" FORCE)
 endif()
@@ -87,5 +90,29 @@ foreach(shell nycdesk_host nycdesk_client)
     OpenSSL::Crypto
   )
 endforeach()
+
+# ---------------------------------------------------------------------------
+# Flutter 的 C 边界：libnycdesk_ffi.so
+# ---------------------------------------------------------------------------
+# 与 Windows 侧同一个源文件（native/ffi/nycdesk_ffi.cpp），平台差异全在 ffi_platform.hpp。
+# 产物名固定为 libnycdesk_ffi.so：Dart 侧按这个文件名加载（见 apps/desktop_ui/lib/native/）。
+add_library(nycdesk_ffi SHARED ${CMAKE_CURRENT_SOURCE_DIR}/../ffi/nycdesk_ffi.cpp)
+target_include_directories(nycdesk_ffi PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../common/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/../linux_media
+)
+# 头文件里的 __attribute__((visibility("default"))) 由 NYCDESK_FFI_BUILD 决定。
+target_compile_definitions(nycdesk_ffi PRIVATE NYCDESK_FFI_BUILD)
+target_compile_options(nycdesk_ffi PRIVATE ${NYCDESK_LINUX_FLAGS} -fvisibility=hidden)
+target_link_libraries(nycdesk_ffi PRIVATE nycdesk_linux_runtime OpenSSL::SSL OpenSSL::Crypto)
+set_target_properties(nycdesk_ffi PROPERTIES OUTPUT_NAME nycdesk_ffi)
+
+# FFI 冒烟：直接链 .so（不是 dlopen），所以「Dart 要的符号没导出」在链接期就红。
+enable_testing()
+add_executable(ffi_linux_smoke ${CMAKE_CURRENT_SOURCE_DIR}/../ffi/tests/ffi_linux_smoke.cpp)
+target_include_directories(ffi_linux_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ffi)
+target_compile_options(ffi_linux_smoke PRIVATE ${NYCDESK_LINUX_FLAGS})
+target_link_libraries(ffi_linux_smoke PRIVATE nycdesk_ffi)
+add_test(NAME ffi_linux_smoke COMMAND ffi_linux_smoke)
 
 message(STATUS "linux host: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} / ${CMAKE_BUILD_TYPE}")
