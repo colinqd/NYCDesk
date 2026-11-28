@@ -142,6 +142,8 @@ add_library(nycdesk_win_media STATIC
   socket_win.cpp
   display_win.cpp
   media_engine.cpp
+  # 会话电源请求（RAII）：采集在的时候压住显示器省电与整机休眠，见 session_wakelock.hpp。
+  session_wakelock.cpp
   capture_wgc.cpp
   capture_dxgi.cpp
   capture_gdi.cpp
@@ -374,6 +376,18 @@ target_include_directories(cursor_capture_test PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 target_compile_options(cursor_capture_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(cursor_capture_test PRIVATE nycdesk_win_media)
 add_test(NAME cursor_capture COMMAND cursor_capture_test)
+
+# ---------------------------------------------------------------------------
+# 会话电源请求（构造置起 / 析构恢复 / 嵌套只降一层）
+# ---------------------------------------------------------------------------
+# 必须在 MSVC 下跑：SetThreadExecutionState 是线程级请求，探针就是它自己的返回值
+# （调用前状态），MinGW 侧没有这条语义可测。这条用例守的是「析构忘记还原」——
+# 它不会报错，只会让这台机器从此不再自动省电，几个月后才在功耗数据里显形。
+add_executable(session_wakelock_test tests/session_wakelock_test.cpp)
+target_include_directories(session_wakelock_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(session_wakelock_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(session_wakelock_test PRIVATE nycdesk_win_media)
+add_test(NAME session_wakelock COMMAND session_wakelock_test)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制（host + client 合一，`--both` 同进程自连）
