@@ -53,6 +53,10 @@ object DebugGestureProbe {
         resetProvider: (() -> Unit)? = null,
         toolbarProvider: () -> View? = { null },
         chipProvider: () -> View? = { null },
+        modeProvider: ((String) -> Unit)? = null,
+        zoomProvider: ((String) -> Unit)? = null,
+        sensitivityProvider: ((Int) -> Unit)? = null,
+        statsProvider: (() -> String)? = null,
     ) {
         if (!isDebuggable(activity)) return
         val receiver = object : BroadcastReceiver() {
@@ -136,6 +140,25 @@ object DebugGestureProbe {
                                 " alpha=${String.format(java.util.Locale.US, "%.2f", v.alpha)}",
                         )
                     }
+                    // 三指拖动 = 滚轮的**无歧义**通道：三指中点位移走同一套
+                    // 「40dp 一格 + 速度自适应 + 单轴优先」，间距变化一律忽略。
+                    "threefinger" -> padProvider()?.let {
+                        injectThreeFingerDrag(
+                            it,
+                            intent.getIntExtra("dx", 0),
+                            intent.getIntExtra("dy", 300),
+                            intent.getIntExtra("frames", 30),
+                            intent.getIntExtra("span_drift", 0),
+                        ) { reportDiag(it, "threefinger") }
+                    }
+                    // 交互模式（鼠标/导航）：两模式各自一整套清单要验，没有这条就只能靠人点。
+                    "mode" -> modeProvider?.invoke(intent.getStringExtra("value") ?: "")
+                    // 缩放档位：fit（适应屏幕）/ actual（100%）/ in / out。
+                    "zoom" -> zoomProvider?.invoke(intent.getStringExtra("value") ?: "")
+                    // 滚轮灵敏度（百分比：100 = 1.0×）。
+                    "sens" -> sensitivityProvider?.invoke(intent.getIntExtra("value", 100))
+                    // 会话发包计数：导航模式「一个鼠标事件都不发」只能靠这个差值证明。
+                    "stats" -> statsProvider?.let { Log.i("NYCDESK", "probe_stats ${it()}") }
                     "reset" -> resetProvider?.invoke()
                     // 双指捏合：间距从 span0 张到 span1，中点不动 → 手势层定性为缩放。
                     // 验收「放大之后单指滑动仍然移光标」必须先能放大，而 adb 只发单指。
@@ -545,6 +568,90 @@ object DebugGestureProbe {
         tap(holdMove = false)
         clock += gap
         tap(holdMove = true)
+    }
+
+    /**
+     * 三指拖动：三指中点沿 (dx, dy) 匀速走 [frames] 帧，间距同时按 [spanDriftPx] 匀速漂移。
+     *
+     * 为什么两件事要一起注入：三指通道的**卖点**就是「间距怎么变都不影响滚动」，
+     * 只测中点等于把这条通道最想解决的问题跳过去了。默认漂移 0 是纯平移，
+     * 给正值就是「三指一边张开一边划」——真机上最容易被误判成捏合的那种动作。
+     */
+    private fun injectThreeFingerDrag(
+        pad: InputPadView,
+        dx: Int,
+        dy: Int,
+        frames: Int,
+        spanDriftPx: Int,
+        onLive: () -> Unit,
+    ) {
+        val width = pad.width
+        val height = pad.height
+        if (width <= 0 || height <= 0) return
+        val centerX = width / 2f
+        val centerY = height / 2f
+        // 三指排成一条竖线：间距 120px 起步，落在同一列上，中点就是 centerX/centerY。
+        var span = height / 8f
+        val count = frames.coerceAtLeast(1)
+        var clock = SystemClock.uptimeMillis()
+        val downTime = clock
+
+        fun send(action: Int, pointerCount: Int, midX: Float, midY: Float, spanPx: Float, nextClock: Long) {
+            val properties = Array(pointerCount) { index ->
+                MotionEvent.PointerProperties().apply {
+                    id = index
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                }
+            }
+            val coords = Array(pointerCount) { index ->
+                MotionEvent.PointerCoords().apply {
+                    // 纵向等距排开，质心正好落在 midY。
+                    x = midX
+                    y = midY + spanPx * (index - (pointerCount - 1) / 2f)
+                    pressure = 1f
+                    size = 1f
+                }
+            }
+            val event = MotionEvent.obtain(
+                downTime, nextClock, action, pointerCount, properties, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            pad.dispatchTouchEvent(event)
+            event.recycle()
+        }
+
+        send(MotionEvent.ACTION_DOWN, 1, centerX, centerY, span, clock)
+        clock += 16
+        send(
+            MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            2, centerX, centerY, span, clock,
+        )
+        clock += 16
+        send(
+            MotionEvent.ACTION_POINTER_DOWN or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            3, centerX, centerY, span, clock,
+        )
+        val drift = spanDriftPx.toFloat()
+        for (i in 1..count) {
+            clock += 16
+            send(
+                MotionEvent.ACTION_MOVE, 3,
+                centerX + dx.toFloat() * i / count,
+                centerY + dy.toFloat() * i / count,
+                span + drift * i / count,
+                clock,
+            )
+        }
+        // 抬手指之前先报一次：三指通道的现场（通道=三指、触点=3、判定=滚动、格数）
+        // 只有手势进行中才看得到，抬手之后诊断层又回到「空」。
+        onLive()
+        clock += 16
+        send(
+            MotionEvent.ACTION_POINTER_UP or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            3, centerX + dx, centerY + dy, span + drift, clock,
+        )
+        clock += 16
+        send(MotionEvent.ACTION_UP, 1, centerX + dx, centerY + dy, span + drift, clock)
     }
 
     private fun injectPinch(pad: InputPadView, span0Px: Int, span1Px: Int) {

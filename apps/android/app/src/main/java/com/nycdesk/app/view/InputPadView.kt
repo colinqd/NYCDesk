@@ -86,6 +86,22 @@ class InputPadView(context: Context) : View(context) {
     /** 双击（本地缩放）：落点为本 View 像素。远端照常收到那一下点按，缩放只是额外效果。 */
     var onDoubleTap: ((x: Float, y: Float) -> Unit)? = null
 
+    /** 交互模式：决定单指/双指是操作远端还是平移本端视口（见 [com.nycdesk.app.input.ModeRouting]）。 */
+    var mode: com.nycdesk.app.input.InteractionMode
+        get() = tracker.mode
+        set(value) {
+            if (tracker.mode == value) return
+            tracker.mode = value
+            invalidate()
+        }
+
+    /** 滚轮灵敏度（0.5–3.0）；持久化在宿主侧，这里只做转发。 */
+    var wheelSensitivity: Float
+        get() = tracker.wheelSensitivity
+        set(value) {
+            tracker.wheelSensitivity = value
+        }
+
     /**
      * 手指全部离屏（正常抬手或手势被取消）：橡皮筋回弹要等到这一刻才开始收。
      *
@@ -134,17 +150,6 @@ class InputPadView(context: Context) : View(context) {
      */
     var showFingerFeedback: Boolean = false
 
-    /**
-     * 双指拖动是平移本端视口（true）还是滚远端页面（false），由会话层按「是否放大」同步。
-     *
-     * 判定器是纯 Kotlin，不知道 `RemoteViewport` 的存在；这里只做一个布尔转发。
-     */
-    var twoFingerPansViewport: Boolean = false
-        set(value) {
-            field = value
-            tracker.twoFingerPansViewport = value
-        }
-
     /** 外部按键状态（左键锁存）是否按住：按住时在指尖画环，告诉用户「现在拖就是拖动」。 */
     var externalButtonHeld: Boolean = false
         set(value) {
@@ -160,6 +165,7 @@ class InputPadView(context: Context) : View(context) {
         wheelStepPx = TouchGestureTracker.DEFAULT_WHEEL_STEP_DP * density,
         wheelUnit = TouchGestureTracker.DEFAULT_WHEEL_UNIT,
         pinchSlopPx = TouchGestureTracker.DEFAULT_PINCH_SLOP_DP * density,
+        pinchDeadZonePx = TouchGestureTracker.DEFAULT_PINCH_DEAD_ZONE_DP * density,
     )
 
     private val diagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -300,9 +306,14 @@ class InputPadView(context: Context) : View(context) {
         return fit.normalize(x.toDouble(), y.toDouble())
     }
 
-    /** 双指间距（像素）；不足两指时返回 [TouchGestureTracker.NO_SPAN]。 */
+    /**
+     * 双指间距（像素）；**只有恰好两指时**才给值。
+     *
+     * 三指以上不给：三指通道的输入是「三指中点」，间距对它没有意义，
+     * 喂进去只会让上一层的判定代码多一个「要不要看它」的分支。
+     */
     private fun spanOf(event: MotionEvent): Float {
-        if (event.pointerCount < 2) return TouchGestureTracker.NO_SPAN
+        if (event.pointerCount != 2) return TouchGestureTracker.NO_SPAN
         return hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1))
     }
 
@@ -338,11 +349,18 @@ class InputPadView(context: Context) : View(context) {
      * 「界面说滚动、判定其实是缩放」这种两处各自推算的漂移。
      */
     private fun drawDiag(canvas: Canvas) {
-        val text = tracker.diag().summary()
+        // 两行：第一行是「通道 + 判定」（我走的是哪条路、被判成什么），
+        // 第二行是依据与已发格数。挤成一行会超出半屏宽，反而更难读。
+        val diag = tracker.diag()
+        val lines = listOf(diag.channelLine(), diag.detailLine())
         diagPaint.textSize = dip(11f)
         val pad = dip(6f)
-        canvas.drawRect(0f, 0f, diagPaint.measureText(text) + pad * 2, diagPaint.textSize + pad * 2, diagBackground)
-        canvas.drawText(text, pad, pad + diagPaint.textSize, diagPaint)
+        val width = lines.maxOf { diagPaint.measureText(it) } + pad * 2
+        val lineHeight = diagPaint.textSize + dip(2f)
+        canvas.drawRect(0f, 0f, width, lineHeight * lines.size + pad * 2, diagBackground)
+        lines.forEachIndexed { index, line ->
+            canvas.drawText(line, pad, pad + lineHeight * (index + 1) - dip(2f), diagPaint)
+        }
     }
 
     private fun twoDecimals(value: Float): String = String.format(Locale.US, "%.2f", value)

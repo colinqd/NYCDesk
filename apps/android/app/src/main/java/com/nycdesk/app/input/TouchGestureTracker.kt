@@ -23,7 +23,20 @@ import kotlin.math.max
  *   - 双指滑动 —— 手指数 ≥ 2 且中点进度先到 1.0 → 平移本端视口（[onPan]）或滚远端页面
  *                 （纵向 [onWheel] / 横向 [onHWheel]，两轴独立成帧），由宿主按「是否放大」
  *                 二选一，见 [twoFingerPansViewport]
- *   - 双指捏合 —— 手指数 ≥ 2 且间距进度先到 1.0 → [onZoom]，**不**发滚轮
+ *   - 双指捏合 —— 手指数 = 2 且间距进度先到 1.0 → [onZoom]，**不**发滚轮
+ *   - 三指滑动 —— 手指数 ≥ 3 → **无条件**走滚轮通道（[State.ThreeFingerScrolling]），
+ *                 以三指中点为参考，换算是同一套「40dp 一格 + 速度自适应 + 单轴优先」，
+ *                 间距变化一律忽略。三指没有任何竞争意图（双指要同时表达捏合/滚动/平移），
+ *                 所以它不需要仲裁，也不会被仲裁掉。
+ *
+ * ## 三指为什么要独占一条通道
+ *
+ * 双指在 1x 下要区分「平行滚」与「捏合缩放」，放大态还要区分「平移视口」——
+ * 这三件事的输入几乎一样（两根手指），只能靠进度比去猜意图，猜错一次用户就受挫。
+ * 三指没有任何竞争意图，缩放也已经有双击那条无歧义入口，所以三指可以**明确**：
+ * 第三根手指一落下就撤销当前双指判定、改走滚轮，直到所有手指抬起。
+ * 中途剩两指也**不**重开双指判定（见 [threeFingerLatched]）：同一场手势里换通道
+ * 会让画面在手势中途跳变，用户读到的是「手没动，画面自己变了」。
  *
  * ## 长按为什么不再立刻按死右键
  *
@@ -87,6 +100,13 @@ class TouchGestureTracker(
     private val wheelUnit: Int = DEFAULT_WHEEL_UNIT,
     /** 两指间距变化多少像素才算「捏合」；同上，View 会传 dp×density。 */
     private val pinchSlopPx: Float = DEFAULT_PINCH_SLOP_DP,
+    /**
+     * 间距变化的**死区**（像素，生产路径是 5dp×density）：小于它的变化一律不算「在捏」。
+     *
+     * 手指落地/抬起时的沉降与手掌自然张开就有这个量级的抖动，而捏合是最贵的误判
+     * （它会把模式内所有双指拖动改写含义），所以先减掉再比进度，而不是拿原始变化量直接比。
+     */
+    private val pinchDeadZonePx: Float = DEFAULT_PINCH_DEAD_ZONE_DP,
 ) {
     /**
      * 单指拖动位移（**相对**增量，单位：本 View 像素，方向与手指一致）。
@@ -169,6 +189,10 @@ class TouchGestureTracker(
         Zooming,
         /** 双击成立（本地缩放）：抬手前继续上下拖 = 连续缩放，不产生任何光标/按键语义。 */
         DoubleTapZoom,
+        /** 三指滚轮：中点位移换算 wheel/hwheel，不看间距、不参与任何仲裁。 */
+        ThreeFingerScrolling,
+        /** 导航模式下的单指平移：位移交给 [onPan]，不发任何鼠标事件。 */
+        SingleFingerPan,
     }
 
     private var state = State.Idle
@@ -190,12 +214,32 @@ class TouchGestureTracker(
     private var leftButtonHeld = false
 
     /**
-     * 双指拖动是平移本端视口（true）还是滚远端页面（false）。
+     * 交互模式（鼠标 / 导航）：决定单指与双指的落点语义，见 [ModeRouting]。
      *
-     * 由宿主在几何变化时同步（放大 → 平移，1x → 滚页面）：判定器是纯 Kotlin，
-     * 不该知道 `RemoteViewport` 的存在，只接受这一个布尔。
+     * 判定器仍然是纯 Kotlin：它只知道「现在是什么模式」，不知道 `RemoteViewport`
+     * 或界面的存在。持久化与切换由宿主负责，模式变化改这一个字段即可。
      */
-    var twoFingerPansViewport: Boolean = false
+    var mode: InteractionMode = InteractionMode.MOUSE
+        set(value) {
+            if (field == value) return
+            field = value
+            // 切模式等于换语义：进行中的判定必须作废，否则「刚切过去的那一下」会用旧模式解释。
+            cancel()
+        }
+
+    /** 滚轮灵敏度（0.5–3.0，1.0 = 原始手感）：位移先乘它再换算格数，惯性跟着一起缩放。 */
+    var wheelSensitivity: Float = DEFAULT_WHEEL_SENSITIVITY
+        set(value) {
+            field = value.coerceIn(MIN_WHEEL_SENSITIVITY, MAX_WHEEL_SENSITIVITY)
+        }
+
+    /**
+     * 双指拖动在这一模式下是平移本端视口（导航）还是滚远端页面（鼠标）。
+     *
+     * 只读派生值：模式是唯一真相。宿主另外同步一个布尔必然会在某一帧与模式不一致，
+     * 而这一路的后果正是用户抱怨的「双指划了却不滚」。
+     */
+    val twoFingerPansViewport: Boolean get() = ModeRouting.twoFingerPansViewport(mode)
 
     /** 双指竖向位移累积（像素，>0 表示手指向下）。 */
     private var wheelAccumPx = 0f
@@ -243,14 +287,30 @@ class TouchGestureTracker(
      */
     private var scrollProgressPeak = 0f
 
-    /** 滚动阶段累计的两轴位移：单轴优先按它判（见 [accumulateWheel]）。 */
+    /** 滚动阶段累计的两轴位移：方向锁定按它判（见 [accumulateWheel]）。 */
     private var scrollTotalDx = 0f
     private var scrollTotalDy = 0f
+
+    /**
+     * 本场手势锁定的轴（null = 还没越过启动阈值）。
+     *
+     * 锁定一次到手势结束：每帧重算会让「斜着划一半」突然改轴，而手在运动中本来就会轻微转向。
+     */
+    private var lockedAxis: WheelFeel.Axis? = null
 
     /** 上一次 tap 的时间与落点：下一次按下若在窗口内且落在同一处，就是双击。 */
     private var lastTapTimeMs = NO_TIME
     private var lastTapX = 0f
     private var lastTapY = 0f
+
+    /**
+     * 本场手势里出现过三指（闩锁到所有手指抬起）。
+     *
+     * 为什么需要它：三指抬起一根变回两指时，若重新开始双指判定，同一场手势里就会
+     * 从「滚轮」切到「缩放/平移」—— 手指什么都没变，画面却跳了。闩锁让三指手势
+     * 只有一种结束方式：全部抬起。
+     */
+    private var threeFingerLatched = false
 
     /** 当前手指数（宿主用来判断「现在是不是单指在移动光标」，如边缘自动平移）。 */
     val pointerCount: Int get() = lastPointers
@@ -306,8 +366,14 @@ class TouchGestureTracker(
         scrollTotalDy = 0f
         if (pointers >= 2) {
             // 第二根手指落下：立刻作废单指阶段的意图像（未发的 tap/长按都不再补发）。
-            enterTwoFinger(x, y, span)
             lastTapTimeMs = NO_TIME
+            if (pointers >= 3 || threeFingerLatched) {
+                // 三指（或三指手势中途又落下一根）：直接进滚轮通道，不问间距。
+                threeFingerLatched = true
+                enterThreeFinger(x, y)
+            } else {
+                enterTwoFinger(x, y, span)
+            }
             return
         }
         // 双击：与上一 tap 同处（阈值沿用 tapSlop）且时间在窗口内 → 本地缩放。
@@ -324,8 +390,9 @@ class TouchGestureTracker(
             longPressArmed = false
             leftButtonHeld = false
             state = State.DoubleTapZoom
-            onTrack?.invoke(downX, downY)
-            onDoubleTap?.invoke(downX, downY)
+            // 导航模式连光标都不挪：它的单指没有任何远端语义，只有本地缩放。
+            if (ModeRouting.singleFingerEmitsPointer(mode)) onTrack?.invoke(downX, downY)
+            if (ModeRouting.doubleTapZooms(mode)) onDoubleTap?.invoke(downX, downY)
             return
         }
         lastTapTimeMs = NO_TIME
@@ -341,6 +408,11 @@ class TouchGestureTracker(
         hWheelAccumPx = 0f
         span0 = NO_SPAN
         lastSpan = NO_SPAN
+        // 导航模式：单指按下即进平移，不挪远端光标、不发任何键（避免误点远端）。
+        if (ModeRouting.singleFingerPansViewport(mode)) {
+            state = State.SingleFingerPan
+            return
+        }
         // 手指一落下就把位置交出去：绝对语义下「手指落在哪，光标就该在哪」。
         // 这一步同时保证了随后的 tap / 长按右键落在指尖处（按键帧本身不移动光标）。
         onTrack?.invoke(downX, downY)
@@ -354,6 +426,18 @@ class TouchGestureTracker(
      */
     fun move(x: Float, y: Float, pointers: Int = 1, span: Float = NO_SPAN, timeMs: Long = NO_TIME) {
         lastPointers = pointers
+        // 三指通道与它的闩锁排在最前：出现过三指的手势里，剩两指/一指的移动一律不上报，
+        // 既不重新判定，也不退化成光标移动（手指还按在屏幕上，光标不该跟着跑）。
+        if (pointers >= 3 || threeFingerLatched) {
+            if (pointers >= 3) {
+                if (state != State.ThreeFingerScrolling) {
+                    enterThreeFinger(x, y)
+                } else {
+                    accumulateWheel(x, y, NO_SPAN, timeMs, frameDeltaMs(timeMs))
+                }
+            }
+            return
+        }
         if (pointers >= 2) {
             lastSpanSeen = span
             // 瞬时速度 = 这一帧的位移 / 这一帧的时间。判定器不猜时间：没给时间就按慢速算。
@@ -376,6 +460,10 @@ class TouchGestureTracker(
         lastX = x
         lastY = y
         when (state) {
+            State.SingleFingerPan -> {
+                // 导航模式：单指拖动 = 平移视口，1:1 跟手（与双指平移走同一个宿主入口）。
+                if (x != beforeX || y != beforeY) onPan?.invoke(x - beforeX, y - beforeY)
+            }
             State.Pending -> {
                 if (longPressArmed) {
                     // 长按已成立、手指开始移动 = 按住拖（拖窗口/拖选/拖文件）。
@@ -434,11 +522,22 @@ class TouchGestureTracker(
     /** 手指抬起。pointers 为本次事件后仍留在屏上的手指数。 */
     fun up(x: Float, y: Float, timeMs: Long, pointers: Int = 0) {
         lastPointers = pointers
+        if (state == State.ThreeFingerScrolling || threeFingerLatched) {
+            // 三指手势只有一种结束方式：所有手指抬起（中途剩两指不重新判定，见 threeFingerLatched）。
+            if (pointers == 0) {
+                state = State.Idle
+                threeFingerLatched = false
+                wheelAccumPx = 0f
+                hWheelAccumPx = 0f
+            }
+            return
+        }
         if (state == State.Scrolling || state == State.Zooming || state == State.Panning) {
             if (pointers == 0) {
                 // 只有滚远端页面这一路有惯性：缩放/平移是本端几何，抬手就该停住。
                 if (state == State.Scrolling) startInertia(timeMs)
                 state = State.Idle
+                lockedAxis = null
                 wheelAccumPx = 0f
                 hWheelAccumPx = 0f
             }
@@ -451,7 +550,8 @@ class TouchGestureTracker(
         }
         if (state == State.DoubleTapZoom) {
             // 没拖动就抬手 = 这一下仍然是「点一下」：远端双击语义不许被本地缩放吃掉。
-            if (distanceFromDown(x, y) < tapSlopPx) {
+            // 导航模式例外：它的单指不碰远端，双击只做本地缩放。
+            if (ModeRouting.doubleTapClicksRemote(mode) && distanceFromDown(x, y) < tapSlopPx) {
                 onButton?.invoke(BUTTON_LEFT, downX, downY, true)
                 onButton?.invoke(BUTTON_LEFT, downX, downY, false)
             }
@@ -463,6 +563,18 @@ class TouchGestureTracker(
             if (leftButtonHeld) {
                 onButton?.invoke(BUTTON_LEFT, x, y, false)
                 leftButtonHeld = false
+            }
+            state = State.Idle
+            return
+        }
+        if (state == State.SingleFingerPan) {
+            // 导航模式：单指不产生任何鼠标语义，只记下这一下用于双击配对。
+            if (distanceFromDown(x, y) < tapSlopPx && timeMs != NO_TIME &&
+                timeMs - downTimeMs < MAX_TAP_DURATION_MS
+            ) {
+                lastTapTimeMs = timeMs
+                lastTapX = downX
+                lastTapY = downY
             }
             state = State.Idle
             return
@@ -481,7 +593,9 @@ class TouchGestureTracker(
 
         val stillWithinSlop = distanceFromDown(x, y) < tapSlopPx
         val elapsed = timeMs - downTimeMs
-        if (stillWithinSlop && elapsed < longPressTimeoutMs) {
+        // 单击上限 [MAX_TAP_DURATION_MS]（用户交互稿口径）：按得更久的算「按住」，
+        // 走下面的长按兜底（右键），否则「想按住拖」的起手会先被读成一次左键点击。
+        if (stillWithinSlop && elapsed < MAX_TAP_DURATION_MS) {
             // tap：落点已由 down() 的 onTrack 定位过，这里只补按键。
             onButton?.invoke(BUTTON_LEFT, downX, downY, true)
             onButton?.invoke(BUTTON_LEFT, downX, downY, false)
@@ -539,6 +653,13 @@ class TouchGestureTracker(
         leftButtonHeld = false
         longPressArmed = false
         state = State.Idle
+        threeFingerLatched = false
+        lockedAxis = null
+        // 手指数也要清：宿主拿它判断「还是不是单指在移光标」（边缘自动平移），
+        // 取消之后还报 1 会让边缘跟随继续推画面。
+        lastPointers = 0
+        // 上一次的定性也清：切模式/取消之后诊断层还挂着「平移」，会让人以为刚才那一下判成了平移。
+        lastVerdict = GestureVerdict.IDLE
         wheelAccumPx = 0f
         hWheelAccumPx = 0f
         span0 = NO_SPAN
@@ -567,9 +688,35 @@ class TouchGestureTracker(
         lastSpan = span
         lastSpanSeen = span
         pinchStreak = 0
+        lockedAxis = null
         // 不提供 span 的调用方无法判定捏合，直接进滚动（与改造前口径一致）。
         state = if (span >= 0f) State.TwoFingerPending else State.Scrolling
         wheelAccumPx = 0f
+        lastX = x
+        lastY = y
+    }
+
+    /**
+     * 进入三指滚轮：以三指中点为参考，清掉所有待定性意图。
+     *
+     * 与 [enterTwoFinger] 一样要先把可能按着的左键放掉（单指拖动中落下第三根手指的情形），
+     * 否则左键会粘在远端。这里**不发**位置帧：三指手势的意图是滚，不是「把光标挪到这儿」。
+     */
+    private fun enterThreeFinger(x: Float, y: Float) {
+        if (leftButtonHeld) {
+            onButton?.invoke(BUTTON_LEFT, downX, downY, false)
+            leftButtonHeld = false
+        }
+        longPressArmed = false
+        lastTapTimeMs = NO_TIME
+        state = State.ThreeFingerScrolling
+        wheelAccumPx = 0f
+        hWheelAccumPx = 0f
+        // 单轴优先的统计按「这一场三指手势」重新起算：双指阶段的余量不该带过来。
+        scrollTotalDx = 0f
+        scrollTotalDy = 0f
+        scrollProgressPeak = 0f
+        lockedAxis = null
         lastX = x
         lastY = y
     }
@@ -622,8 +769,11 @@ class TouchGestureTracker(
     }
 
     /** 间距进度：|Δspan| / pinchSlop，≥1.0 才算「在捏」。 */
-    private fun pinchProgressAt(span: Float): Float =
-        if (span >= 0f && span0 > 0f && pinchSlopPx > 0f) abs(span - span0) / pinchSlopPx else 0f
+    private fun pinchProgressAt(span: Float): Float {
+        if (span < 0f || span0 <= 0f || pinchSlopPx <= 0f) return 0f
+        // 先减死区再比 progress：5dp 手沉降不该被算成「在捏」，而捏合是最贵的误判。
+        return (abs(span - span0) - pinchDeadZonePx).coerceAtLeast(0f) / pinchSlopPx
+    }
 
     /** 中点进度：max(|Δmx|, |Δmy|) / tapSlop，≥1.0 才算「在划」。 */
     private fun scrollProgressAt(x: Float, y: Float): Float =
@@ -639,6 +789,7 @@ class TouchGestureTracker(
         val twoFinger = state == State.TwoFingerPending || state == State.Scrolling ||
             state == State.Panning || state == State.Zooming
         return GestureDiag(
+            channel = channelOf(),
             pointers = lastPointers,
             // 抬手之后 state 回到 Idle，但「这一下判成了什么」正是要看的东西。
             verdict = if (state == State.Idle) lastVerdict else verdictOf(),
@@ -649,6 +800,16 @@ class TouchGestureTracker(
         )
     }
 
+    /**
+     * 当前手势走的是哪条通道：三指闩锁期内一律报三指（否则「剩两指」看起来像在走双指判定）。
+     */
+    private fun channelOf(): GestureChannel = when {
+        threeFingerLatched || state == State.ThreeFingerScrolling -> GestureChannel.THREE
+        lastPointers >= 2 -> GestureChannel.TWO
+        lastPointers == 1 -> GestureChannel.SINGLE
+        else -> GestureChannel.NONE
+    }
+
     private fun verdictOf(): GestureVerdict = when (state) {
         State.Idle -> GestureVerdict.IDLE
         State.Pending, State.Dragging -> GestureVerdict.SINGLE
@@ -656,6 +817,8 @@ class TouchGestureTracker(
         State.Scrolling -> GestureVerdict.SCROLL
         State.Panning -> GestureVerdict.PAN
         State.Zooming, State.DoubleTapZoom -> GestureVerdict.ZOOM
+        State.ThreeFingerScrolling -> GestureVerdict.SCROLL
+        State.SingleFingerPan -> GestureVerdict.PAN
     }
 
     /** 进入滚动：从这里开始累积滚轮，中点已在此前定位过，不再补发 Move。 */
@@ -671,6 +834,7 @@ class TouchGestureTracker(
         scrollProgressPeak = scrollProgressAt(x, y)
         scrollTotalDx = 0f
         scrollTotalDy = 0f
+        lockedAxis = null
     }
 
     /**
@@ -735,8 +899,11 @@ class TouchGestureTracker(
      * 斜向拖动时两轴各走各的格数，不会互相吞并。
      */
     private fun accumulateWheel(x: Float, y: Float, span: Float, timeMs: Long, dtMs: Long) {
-        val dx = x - lastX
-        val dy = y - lastY
+        // 灵敏度乘在**位移**上（等价于 `WheelDelta = TouchDelta × Sensitivity`）：
+        // 乘在格数上会让余量按倍率跳变，慢速微调时出现「差一点点就是一格」的粘滞。
+        val sensitivity = wheelSensitivity
+        val dx = (x - lastX) * sensitivity
+        val dy = (y - lastY) * sensitivity
         lastX = x
         lastY = y
         if (dtMs > 0L) {
@@ -750,7 +917,8 @@ class TouchGestureTracker(
         if (step <= 0f) return
         scrollProgressPeak = max(scrollProgressPeak, scrollProgressAt(x, y))
         // 判定为滚动之后的短窗口内允许改判一次缩放（「先划一下发现不对、改成捏」）。
-        if (canReArbitrate(span, timeMs)) {
+        // 三指通道不参与任何仲裁：间距明确不是它的输入（见类注释）。
+        if (state != State.ThreeFingerScrolling && canReArbitrate(span, timeMs)) {
             reArbitrated = true
             wheelAccumPx = 0f
             hWheelAccumPx = 0f
@@ -763,12 +931,13 @@ class TouchGestureTracker(
         // 否则它会在中途某帧攒够一格突然补发一次横向滚动。
         scrollTotalDx += dx
         scrollTotalDy += dy
-        // 只在这一划已经走满**一格**之后才谈「哪一轴说了算」：在那之前两轴都还只是启动抖动，
-        // 按比值压轴会把「落手时横向偏了一点」的起始帧判成横向，把真正要滚的那一轴吃掉。
-        val axis = if (max(abs(scrollTotalDx), abs(scrollTotalDy)) < step) {
+        // 方向锁定：越过启动阈值（12dp）才锁，锁一次到手势结束。
+        // 阈值之前两轴都还只是落手抖动，按比值压轴会把「落手时横向偏了一点」判成横向，
+        // 把真正要滚的那一轴吃掉。
+        val axis = lockedAxis ?: if (max(abs(scrollTotalDx), abs(scrollTotalDy)) < tapSlopPx) {
             WheelFeel.Axis.BOTH
         } else {
-            WheelFeel.axisOf(scrollTotalDx, scrollTotalDy)
+            WheelFeel.axisOf(scrollTotalDx, scrollTotalDy).also { lockedAxis = it }
         }
         when (axis) {
             WheelFeel.Axis.HORIZONTAL -> {
@@ -945,6 +1114,22 @@ class TouchGestureTracker(
 
         /** 双击窗口（ms，从上一次抬手算起）：比长按阈值短，避免「按久了也算双击」。 */
         const val DOUBLE_TAP_WINDOW_MS: Long = 300L
+
+        /**
+         * 单击判定上限（ms）：按住超过它的那一下按「长按」处理（右键），不再算点击。
+         *
+         * 比长按阈值短，两者之间是一个明确的「按住」区间 —— 用户交互稿的口径，
+         * 好处是「想按住拖」的起手不会被先读成一次左键点击。
+         */
+        const val MAX_TAP_DURATION_MS: Long = 200L
+
+        /** 滚轮灵敏度默认值与上下限（用户交互稿：0.5–3.0，默认 1.0）。 */
+        const val DEFAULT_WHEEL_SENSITIVITY: Float = 1f
+        const val MIN_WHEEL_SENSITIVITY: Float = 0.5f
+        const val MAX_WHEEL_SENSITIVITY: Float = 3f
+
+        /** 捏合死区（dp）：小于它的间距变化不参与仲裁。 */
+        const val DEFAULT_PINCH_DEAD_ZONE_DP: Float = 5f
 
         /** Windows 一格滚轮 = 120。 */
         const val DEFAULT_WHEEL_UNIT: Int = 120

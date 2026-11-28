@@ -41,6 +41,10 @@ class TouchGestureTrackerTest {
             wheelStepPx = 100f,
             wheelUnit = 120,
             pinchSlopPx = 100f,
+            // 死区置 0：下面这些用例量的是**仲裁**（捏合 vs 滚动谁先到 1.0），
+            // 死区会让所有阈值平移 5px，把「阈值本身」的断言变成一团模糊。
+            // 5dp 死区有专门的用例（pinchDeadZone_delaysDecisionByFiveDp）。
+            pinchDeadZonePx = 0f,
         )
         // onMove 交的是**位移增量**（dx, dy），不是触点坐标。变量名用 d 提醒这一点，
         // 曾经这里写成 { x, y -> } 并在断言里填 60/120 这种绝对坐标，掩盖了真实缺陷。
@@ -438,8 +442,8 @@ class TouchGestureTrackerTest {
     // ---------- 双指平移（放大态：画面里有东西可挪） ----------
 
     @Test
-    fun twoFingerDrag_whenZoomed_pansViewportWithoutWheelOrTrack() {
-        tracker.twoFingerPansViewport = true
+    fun twoFingerDrag_inNavigateMode_pansViewportWithoutWheelOrTrack() {
+        tracker.mode = InteractionMode.NAVIGATE
         twoFingersDown()
         tracker.move(200f, 160f, 2, 200f)   // 中点下移 60px ≥ 50 → 定性为平移
         tracker.move(200f, 200f, 2, 200f)   // 再下移 40px
@@ -450,12 +454,13 @@ class TouchGestureTrackerTest {
         assertEquals(listOf("pan(0.0,60.0)", "pan(0.0,40.0)"), pans)
         assertFalse("放大态双指拖动不该再滚远端页面", events.any { it.startsWith("wheel(") })
         assertTrue(zoomFactors.isEmpty())
-        assertEquals("平移期间不许挪光标", listOf("track(100.0,100.0)"), tracks)
+        // 导航模式连第一根手指落下都不上报位置：单指在这模式下没有远端语义。
+        assertTrue("平移期间不许上报光标位置，实际 $tracks", tracks.isEmpty())
     }
 
     @Test
-    fun twoFingerDrag_whenZoomed_neverEmitsCursorMove() {
-        tracker.twoFingerPansViewport = true
+    fun twoFingerDrag_inNavigateMode_neverEmitsCursorMove() {
+        tracker.mode = InteractionMode.NAVIGATE
         twoFingersDown()
         tracker.move(200f, 160f, 2, 200f)
         tracker.move(260f, 200f, 2, 200f)
@@ -464,8 +469,8 @@ class TouchGestureTrackerTest {
     }
 
     @Test
-    fun twoFingerPinch_whenZoomed_stillZoomsNotPans() {
-        tracker.twoFingerPansViewport = true
+    fun twoFingerPinch_inNavigateMode_zoomsNotPans() {
+        tracker.mode = InteractionMode.NAVIGATE
         twoFingersDown()
         tracker.move(200f, 100f, 2, 300f)   // 间距 200→300，越过 100px 阈值
         tracker.move(200f, 100f, 2, 320f)   // 第二帧确认（捏合要连续两帧）
@@ -475,15 +480,39 @@ class TouchGestureTrackerTest {
     }
 
     @Test
-    fun singleFinger_whenZoomed_stillDrivesCursor() {
-        // 缺陷 A 的判定表：放大与否都只影响双指路由，单指永远是远端光标。
-        tracker.twoFingerPansViewport = true
+    fun singleFinger_inNavigateMode_pansViewportWithoutAnyCursorSemantics() {
+        // 交互体系 v2：导航模式的单指只平移本端视口，一个鼠标事件都不发（避免误点远端）。
+        tracker.mode = InteractionMode.NAVIGATE
         tracker.down(10f, 20f, 0L)
-        tracker.move(70f, 20f)   // 60px ≥ 50 → 拖动
+        tracker.move(70f, 20f)   // 60px
         tracker.move(90f, 30f)
         tracker.up(90f, 30f, 90L)
 
-        assertTrue("单指平移视口是旧行为（缩放后光标不跟随）", pans.isEmpty())
+        assertEquals(listOf("pan(60.0,0.0)", "pan(20.0,10.0)"), pans)
+        assertTrue("导航模式的单指不许挪远端光标", tracks.isEmpty())
+        assertTrue("也不许发位移/按键", events.isEmpty())
+    }
+
+    @Test
+    fun singleFinger_inNavigateMode_fastTapEmitsNothing() {
+        tracker.mode = InteractionMode.NAVIGATE
+        tracker.down(100f, 100f, 0L)
+        tracker.up(102f, 100f, 80L)
+
+        assertTrue("导航模式下轻触不发左键", events.isEmpty())
+        assertTrue(tracks.isEmpty())
+    }
+
+    @Test
+    fun singleFinger_inMouseMode_ignoresZoomState() {
+        // v2 之前单指路由还看「是否放大」；现在只看模式：鼠标模式的单指永远是光标。
+        tracker.mode = InteractionMode.MOUSE
+        tracker.down(10f, 20f, 0L)
+        tracker.move(70f, 20f)
+        tracker.move(90f, 30f)
+        tracker.up(90f, 30f, 90L)
+
+        assertTrue(pans.isEmpty())
         assertEquals(
             listOf("track(10.0,20.0)", "track(70.0,20.0)", "track(90.0,30.0)"),
             tracks,
@@ -493,7 +522,7 @@ class TouchGestureTrackerTest {
 
     @Test
     fun singleFinger_whenNotZoomed_drivesCursor() {
-        tracker.twoFingerPansViewport = false
+        tracker.mode = InteractionMode.MOUSE
         tracker.down(10f, 20f, 0L)
         tracker.move(70f, 20f)
         tracker.up(70f, 20f, 90L)
@@ -705,7 +734,9 @@ class TouchGestureTrackerTest {
      * 「已定性为滚动、只是还没滚够一格」会读成未定性（本表第一版就这么把自己骗过一次）。
      */
     private fun judgeTable(startSpan: Float, frames: List<Frame>): Verdict {
-        val t = TouchGestureTracker(wheelStepPx = 1f)
+        // 死区置 0：这张表写的是「动作的形状」，默认 5dp 死区会把每一行的阈值整体平移，
+        // 表里那些 6dp/24dp 的数字就不再对应「12dp 启动 + 24dp 捏合」这两个生产常量。
+        val t = TouchGestureTracker(wheelStepPx = 1f, pinchDeadZonePx = 0f)
         var wheel = false
         var zoom = false
         t.onWheel = { _, _, _ -> wheel = true }
@@ -915,7 +946,11 @@ class TouchGestureTrackerTest {
     fun speedAdaptive_fasterDragEmitsMoreNotchesOverSameDistance() {
         fun drag(framePx: Float, frameMs: Long): Int {
             events.clear()
-            val t = TouchGestureTracker(tapSlopPx = 12f, wheelStepPx = 40f, pinchSlopPx = 24f)
+            // 死区置 0：这张表的意义是「阈值与进度的比值」，死区会让每一行的阈值整体平移 5dp，
+            // 那样表里的数字就不再对应「12dp 启动阈值 + 24dp 捏合阈值」这两个生产常量。
+            val t = TouchGestureTracker(
+                tapSlopPx = 12f, wheelStepPx = 40f, pinchSlopPx = 24f, pinchDeadZonePx = 0f,
+            )
             var w = 0
             t.onWheel = { d, _, _ -> w += kotlin.math.abs(d) / 120 }
             var clock = 0L
@@ -1195,4 +1230,190 @@ class TouchGestureTrackerTest {
         assertTrue("落地抖动 ±3mm 下仍应判滚动，实际 $log", log.any { it.startsWith("wheel(") })
         assertTrue("落地瞬态不该把整条手势锁成缩放，实际 $log", log.none { it.startsWith("zoom(") })
     }
+    // ---------- 三指滚轮（2026-11-28：双指要同时表达缩放/滚动/平移，三指无歧义） ----------
+
+    /** 三指落下：中点 (200,100)，初始间距 200px（与双指夹具同一套数字）。 */
+    private fun threeFingersDown(spanPx: Float = 200f) {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(200f, 100f, 10L, 2, spanPx)
+        tracker.down(200f, 100f, 20L, 3, TouchGestureTracker.NO_SPAN)
+    }
+
+    /** 三指中点位移按「40dp 一格」换算成滚轮，而且走的是三指通道、判成滚动。 */
+    @Test
+    fun threeFinger_centroidMapsToWheelNotches() {
+        threeFingersDown()
+        // 中点匀速下移 100px：夹具一格 = 100px；不给时间戳 = 按慢速步长（1.0 倍）。
+        for (i in 1..10) {
+            tracker.move(200f, 100f + i * 10f, 3, TouchGestureTracker.NO_SPAN)
+        }
+        assertEquals(1, notches("wheel"))
+        assertEquals(0, notches("hwheel"))
+        assertTrue("三指手势不该产生缩放", zoomFactors.isEmpty())
+        val diag = tracker.diag()
+        assertEquals(GestureChannel.THREE, diag.channel)
+        assertEquals(GestureVerdict.SCROLL, diag.verdict)
+        assertEquals(1, diag.wheelNotches)
+    }
+
+    /** 三指时两指间距怎么变都不算捏合：间距不是这条通道的输入。 */
+    @Test
+    fun threeFinger_ignoresSpanChange() {
+        threeFingersDown(200f)
+        var clock = 20L
+        // 中点几乎不动（共 12px），间距从 200px 拉到 600px —— 在双指里那是 3 倍缩放。
+        for (i in 1..6) {
+            clock += 16L
+            tracker.move(200f, 100f + i * 2f, 3, 200f + i * 66f, clock)
+        }
+        assertTrue("三指的间距变化一律忽略", zoomFactors.isEmpty())
+        assertTrue("三指不平移视口", pans.isEmpty())
+        assertEquals("只走了 12px，不到一格", 0, notches("wheel"))
+    }
+
+    /** 三指抬起一根剩两指：本场手势内**不重开**双指判定，全抬之后才恢复。 */
+    @Test
+    fun threeFinger_dropToTwoDoesNotRestartTwoFingerDecision() {
+        threeFingersDown()
+        for (i in 1..10) {
+            tracker.move(200f, 100f + i * 10f, 3, TouchGestureTracker.NO_SPAN)
+        }
+        assertEquals(1, notches("wheel"))
+        val beforeCount = events.size
+
+        tracker.up(200f, 200f, 300L, 2)
+        // 两指中点跳到远处、间距也大变：若在这里重开双指判定，这一帧就会判成滚动或缩放。
+        tracker.move(600f, 700f, 2, 500f, 320L)
+        assertEquals("三指手势内不许重开双指判定", beforeCount, events.size)
+        assertTrue("更不许中途变成缩放", zoomFactors.isEmpty())
+
+        // 再抬一根剩单指：也不许退化成光标移动。
+        tracker.up(600f, 700f, 340L, 1)
+        tracker.move(600f, 700f, 1, TouchGestureTracker.NO_SPAN, 360L)
+        assertEquals(beforeCount, events.size)
+        assertEquals(GestureChannel.THREE, tracker.diag().channel)
+
+        // 全部抬起：闩锁清掉，新的一场双指手势恢复正常。
+        tracker.up(600f, 700f, 380L, 0)
+        assertEquals(GestureChannel.NONE, tracker.diag().channel)
+        tracker.down(100f, 100f, 500L)
+        tracker.down(200f, 100f, 510L, 2, 200f)
+        for (i in 1..12) {
+            tracker.move(200f, 100f + i * 10f, 2, 200f)
+        }
+        // 越过阈值那 50px 不计入滚动（双指本来就这样：定性当帧把起点重置到当前点），
+        // 所以 120px 里只有剩下的部分换格；这里要证的是「闩锁清掉了」，不是精确格数。
+        assertTrue("全抬之后双指滚动必须恢复（实际 ${notches("wheel")} 格）", notches("wheel") >= 1)
+    }
+
+    /** 三指同样单轴优先：横向为主的划动只发 hwheel。 */
+    @Test
+    fun threeFinger_horizontalDominantEmitsOnlyHWheel() {
+        threeFingersDown()
+        // 每帧横 10px、纵 1px：横 120px 纵 12px，比值 10 → 只走横向。
+        for (i in 1..12) {
+            tracker.move(200f + i * 10f, 100f + i, 3, TouchGestureTracker.NO_SPAN)
+        }
+        assertEquals(1, notches("hwheel"))
+        assertEquals("横向主导时纵向一个字都不发", 0, notches("wheel"))
+    }
+
+    // ---------- 交互体系 v2：方向锁定 / 灵敏度 / 死区 / 单击上限 ----------
+
+    /** 灵敏度乘在位移上：同样 50px，灵敏度 2.0 等于走了 100px（一格的量）。 */
+    @Test
+    fun wheelSensitivity_scalesDisplacementBeforeNotch() {
+        tracker.wheelSensitivity = 2f
+        twoFingersDown()
+        tracker.move(200f, 200f, 2, 200f)   // 中点下移 100px（≥50 判滚动）
+        tracker.move(200f, 250f, 2, 200f)   // 再 50px：×2 = 100px = 一格
+        assertEquals(1, notches("wheel"))
+    }
+
+    /** 灵敏度上下限被夹住：滑杆给到 10 也只会是 3.0。 */
+    @Test
+    fun wheelSensitivity_isClampedToRange() {
+        tracker.wheelSensitivity = 10f
+        assertEquals(TouchGestureTracker.MAX_WHEEL_SENSITIVITY, tracker.wheelSensitivity, 1e-6f)
+        tracker.wheelSensitivity = 0.1f
+        assertEquals(TouchGestureTracker.MIN_WHEEL_SENSITIVITY, tracker.wheelSensitivity, 1e-6f)
+    }
+
+    /** 方向锁定：偏离主轴 20° 以内（比值 > tan70°）锁单轴，锁定后不再翻盘。 */
+    @Test
+    fun directionLock_locksSingleAxisAndKeepsIt() {
+        twoFingersDown()
+        // 起步：横每帧 10px、纵每帧 1.7px（比值 6 > 2.75）→ 锁横向。
+        for (i in 1..24) tracker.move(200f + i * 10f, 100f + i * 1.7f, 2, 200f)
+        // 后半段纵向抖得更厉害（纵每帧 8px），锁定不该被翻掉。
+        for (i in 1..6) tracker.move(440f + i * 2f, 140f + i * 8f, 2, 200f)
+        assertEquals(0, notches("wheel"))
+        assertTrue("锁定横向之后纵向一格都不该发", notches("hwheel") >= 1)
+    }
+
+    /** 斜着划（比值接近 1）允许两轴同发：方向锁定的死区只拦「明显偏轴」的抖动。 */
+    @Test
+    fun directionLock_diagonalEmitsBothAxes() {
+        twoFingersDown()
+        // 横纵同量：比值 1 < 2.75 → 不锁单轴，两轴各走各的。
+        for (i in 1..24) tracker.move(200f + i * 10f, 100f + i * 10f, 2, 200f)
+        assertTrue("斜划应当两轴都发（实际 wheel=${notches("wheel")} hwheel=${notches("hwheel")}）",
+            notches("wheel") >= 1 && notches("hwheel") >= 1)
+    }
+
+    /** 5dp 死区：间距变化 4px 在死区里（进度 0），跨过 5px 才开始算进度。 */
+    @Test
+    fun pinchDeadZone_delaysDecision() {
+        val zoned = TouchGestureTracker(
+            tapSlopPx = 12f, wheelStepPx = 40f, pinchSlopPx = 24f, pinchDeadZonePx = 5f,
+        )
+        val zooms = mutableListOf<Float>()
+        zoned.onZoom = { _, _, f -> zooms += f }
+        zoned.down(0f, 0f, 0L)
+        zoned.down(0f, 0f, 10L, 2, 100f)
+        // 间距 100 → 104：变化 4 < 5 死区 → 进度 0，不该定性成捏合。
+        zoned.move(0f, 0f, 2, 104f)
+        zoned.move(0f, 0f, 2, 104f)
+        assertTrue("死区内的间距变化不算捏合", zooms.isEmpty())
+        // 100 → 140：变化 40，减掉死区 35 → 进度 35/24 > 1，连续两帧后定性。
+        zoned.move(0f, 0f, 2, 140f)
+        zoned.move(0f, 0f, 2, 140f)
+        assertFalse(zooms.isEmpty())
+    }
+
+    /** 缩放是**比值**：所有增量倍数连乘 = 末间距 / 起手间距（不是逐帧累加的位移）。 */
+    @Test
+    fun zoomFactors_multiplyToFinalRatio() {
+        twoFingersDown()
+        tracker.move(200f, 100f, 2, 300f)
+        tracker.move(200f, 100f, 2, 420f)
+        tracker.move(200f, 100f, 2, 500f)
+        val product = zoomFactors.fold(1f) { acc, f -> acc * f }
+        assertEquals(500f / 200f, product, 1e-4f)
+    }
+
+    /** 单击上限 200ms：250ms 的「按住」不再算点击（走右键兜底），用户交互稿口径。 */
+    @Test
+    fun tap_longerThanTwoHundredMsIsNotAClick() {
+        tracker.down(100f, 100f, 0L)
+        tracker.up(100f, 100f, 250L)
+        assertEquals(
+            listOf("Right:down@(100.0,100.0)", "Right:up@(100.0,100.0)"),
+            events,
+        )
+    }
+
+    /** 导航模式：双击只做本地缩放，第二下**不许**补发远端点击。 */
+    @Test
+    fun doubleTap_inNavigateMode_doesNotClickRemote() {
+        tracker.mode = InteractionMode.NAVIGATE
+        tracker.down(100f, 100f, 0L)
+        tracker.up(100f, 100f, 60L)
+        tracker.down(100f, 100f, 150L)
+        tracker.up(100f, 100f, 200L)
+
+        assertEquals(1, doubleTaps.size)
+        assertTrue("导航模式不许误点远端，实际 $events", events.isEmpty())
+    }
+
 }

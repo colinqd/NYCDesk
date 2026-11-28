@@ -313,4 +313,34 @@ class RemoteViewportTest {
         assertEquals(0.0, vp.overscrollDisplayY, 1e-6)
     }
 
+    // ---------- 缩放档位：100%（1 远端像素对 1 设备像素）与适应屏幕的换算 ----------
+
+    @Test
+    fun scaleForActualSize_mapsOneRemotePixelToOneDevicePixel() {
+        val vp = RemoteViewport()
+        vp.setRemoteSize(1920, 1080)
+        // 1080×2400 的竖屏里，适应屏幕（contain）时内容宽 1080 → 100% = 1920/1080。
+        val actual = vp.scaleForActualSize(1920, 1080.0, 2400.0)
+        assertEquals(1920.0 / 1080.0, actual!!, 1e-6)
+        // 按这个倍数算出来的内容宽度正好等于远端像素宽度（1:1）。
+        vp.applyPinch(1080.0, 2400.0, 540.0, 1200.0, actual)
+        assertEquals(1920.0, vp.fit(1080.0, 2400.0).contentWidth, 1e-3)
+    }
+
+    @Test
+    fun scaleForActualSize_returnsNullWithoutKnownRemoteSize() {
+        val vp = RemoteViewport()
+        // 远端尺寸未知时宁可什么都不做：按 16:9 兜底算出来的密度是错的。
+        assertEquals(null, vp.scaleForActualSize(null, 1080.0, 2400.0))
+        assertEquals(null, vp.scaleForActualSize(0, 1080.0, 2400.0))
+    }
+
+    @Test
+    fun scaleForActualSize_isClampedToZoomRange() {
+        val vp = RemoteViewport()
+        vp.setRemoteSize(7680, 4320)
+        // 8K 画面在 1080 宽的屏上「1:1」会是 7.1 倍，但本端缩放上限是 4 倍 —— 夹住而不是溢出。
+        assertEquals(RemoteViewport.MAX_SCALE, vp.scaleForActualSize(7680, 1080.0, 2400.0)!!, 1e-9)
+    }
+
 }

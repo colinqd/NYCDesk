@@ -25,11 +25,30 @@ enum class GestureVerdict(val label: String) {
 }
 
 /**
+ * 这场手势走的是哪条通道。
+ *
+ * 为什么要它：用户说「滚不动」时，第一个要排掉的就是「他以为在用三指，其实只落了两指」——
+ * 判定结果（滚动/缩放/平移）只说得清「判成了什么」，说不清「你用的是哪条路」。
+ */
+enum class GestureChannel(val label: String) {
+    /** 无手指。 */
+    NONE("空"),
+    /** 单指：光标/点击/拖动。 */
+    SINGLE("单指"),
+    /** 双指：滚动 / 捏合 / 放大态平移，由仲裁决定。 */
+    TWO("双指"),
+    /** 三指：无条件滚轮。 */
+    THREE("三指"),
+}
+
+/**
  * 手势现场快照：诊断叠加层（[com.nycdesk.app.view.InputPadView]）与判定日志读取的同一份数据。
  *
  * 只装「解释判定所需」的量，不装坐标/时间戳：它是给人看的，多一个数就多一份读错的机会。
  */
 data class GestureDiag(
+    /** 当前通道（单指/双指/三指）。 */
+    val channel: GestureChannel,
     /** 此刻屏上的手指数（0..2；3 根及以上按 2 记）。 */
     val pointers: Int,
     val verdict: GestureVerdict,
@@ -42,7 +61,18 @@ data class GestureDiag(
     val hWheelNotches: Int,
 ) {
     /** 叠加层上的一行：把「判定」和「凭什么这么判」摆在一起。 */
-    fun summary(): String = "触点 $pointers · 判定 ${verdict.label} · 间距${progress(pinchProgress)}/中点${progress(scrollProgress)} · 滚轮${wheelNotches}格/横${hWheelNotches}格"
+    fun summary(): String =
+        "通道 ${channel.label} · 触点 $pointers · 判定 ${verdict.label} · " +
+            "间距${progress(pinchProgress)}/中点${progress(scrollProgress)} · " +
+            "滚轮${wheelNotches}格/横${hWheelNotches}格"
+
+    /** 叠加层的第一行：通道与判定（用户最先要确认的就是「我走的是哪条路」）。 */
+    fun channelLine(): String = "通道 ${channel.label} · 触点 $pointers · 判定 ${verdict.label}"
+
+    /** 叠加层的第二行：判定依据与已发格数。 */
+    fun detailLine(): String =
+        "间距${progress(pinchProgress)}/中点${progress(scrollProgress)} · " +
+            "滚轮${wheelNotches}格/横${hWheelNotches}格"
 
     private fun progress(value: Float): String = String.format(Locale.US, "%.2f", value)
 }

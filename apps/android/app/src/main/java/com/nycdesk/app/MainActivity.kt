@@ -33,16 +33,20 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import com.nycdesk.app.crypto.DeviceIdentity
 import com.nycdesk.app.crypto.IdentityState
 import com.nycdesk.app.crypto.KeystoreIdentityProvider
+import com.nycdesk.app.input.InteractionMode
+import com.nycdesk.app.input.ModeRouting
 import com.nycdesk.app.input.ModifierState
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.input.PointerMotionPlanner
 import com.nycdesk.app.input.ScanCodes
 import com.nycdesk.app.input.SoftKeyboardBridge
+import com.nycdesk.app.input.TouchGestureTracker
 import com.nycdesk.app.input.TextDiffPlanner
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.VideoDecoder
@@ -144,6 +148,21 @@ class MainActivity : Activity() {
 
     /// 屏幕方向偏好（自动/强制横/强制竖 + 是否钉住当前）。落盘；按钮上直接显示当前规则。
     private var orientationState: OrientationState = OrientationState()
+
+    /// 交互模式（鼠标 / 导航）：决定单指与双指是操作远端还是平移本端视口。落盘，默认鼠标。
+    private var interactionMode: InteractionMode = InteractionMode.MOUSE
+
+    /// 滚轮灵敏度（0.5–3.0，1.0 = 原始手感）。落盘，滑杆在工具条的「更多」里。
+    private var wheelSensitivity: Float = TouchGestureTracker.DEFAULT_WHEEL_SENSITIVITY
+
+    /// 模式按钮（文案常显当前模式）与「更多」面板的开关/本体。
+    private lateinit var interactionModeButton: TextView
+    private var moreToggle: TextView? = null
+    private var morePanel: LinearLayout? = null
+
+    /// 灵敏度那一行的读数与滑杆（只在「更多」展开时可见）。
+    private lateinit var sensitivityLabel: TextView
+    private lateinit var sensitivityBar: SeekBar
 
     /// 边缘自动平移：当前推力与最近一次指尖上报时刻（手指停住就不推）。
     private var edgePanPush = EdgeAutoPan.Push()
@@ -652,6 +671,9 @@ class MainActivity : Activity() {
         toolbarAnchor = toolbarAnchor.withCollapsed(collapsed)
         toolbarActionsRow.visibility = if (collapsed) View.GONE else View.VISIBLE
         toolbarGrip.visibility = if (collapsed) View.GONE else View.VISIBLE
+        // 收起时「更多」跟着收；展开时回到收起态（否则一展开就顶出一个三行高的面板）。
+        morePanel?.visibility = View.GONE
+        moreToggle?.text = MORE_COLLAPSED_LABEL
         if (::toolbarExpand.isInitialized) {
             toolbarExpand.visibility = if (collapsed) View.VISIBLE else View.GONE
         }
@@ -922,6 +944,9 @@ class MainActivity : Activity() {
         }
         stage.addView(pad)
         inputPad = pad
+        // 判定器只认这两个字段：模式决定单指/双指的去向，灵敏度决定位移换算成几格。
+        pad.mode = interactionMode
+        pad.wheelSensitivity = wheelSensitivity
 
         // 常驻的缩放比例胶囊：既是读数，也是回 1x 的入口。放在**底部靠右**而不是状态条里 ——
         // 状态条随画面顶边走，转屏后位置会变；胶囊要一直待在同一个角落，用户才摸得到。
@@ -979,7 +1004,9 @@ class MainActivity : Activity() {
         // 所以它必须一直在、仍可拖动，而且**写明怎么展开**（上一版只留 `≡`，得靠猜）。
         toolbarAnchor = loadToolbarAnchor()
         val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            // 竖向：主条一行 + 「更多」面板（两行按钮 + 一行滑杆）。横着排不下这么多按钮，
+            // 而铺满一行的工具条正是用户抱怨「挡住画面」的形态。
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
             background = toolbarBackground(toolbarAnchor.collapsed)
             setPadding(dp(2), dp(2), dp(2), dp(2))
@@ -1004,17 +1031,97 @@ class MainActivity : Activity() {
                 dp(TOOLBAR_BUTTON_DP),
             )
         }
-        bar.addView(toolbarGrip)
-
-        // 按钮整行收在一个子容器里：收起只需藏这一行，各按钮自己的按需显隐
-        // （比如缩放没变时「复位」不出现）继续在这一行内部生效。
-        val actions = LinearLayout(this).apply {
+        // 主条：抓手 + 最常用的四个按钮（模式 / 适应屏幕 / 旋转 / 更多）。
+        // 收起只藏这一条与「更多」面板，各按钮自己的按需显隐继续在内部生效。
+        val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = if (toolbarAnchor.collapsed) View.GONE else View.VISIBLE
         }
-        toolbarActionsRow = actions
-        bar.addView(actions)
+        toolbarActionsRow = headerRow
+        headerRow.addView(toolbarGrip)
+        bar.addView(headerRow)
+
+        // 模式按钮：文案就是当前模式（常显），点一下在「鼠标 / 导航」之间切。
+        interactionModeButton = barButton("") { toggleInteractionMode() }
+        interactionModeButton.contentDescription = "交互模式（点一下在鼠标与导航之间切换）"
+        headerRow.addView(interactionModeButton)
+
+        // 「适应屏幕」是放大后最常用的一步：一个按钮回到完整可见并居中。
+        headerRow.addView(barButton(ZOOM_FIT_LABEL) { resetZoomToFit() }.apply {
+            contentDescription = "适应屏幕：整幅画面完整可见"
+        })
+
+        // 方向：用户机器上系统自动旋转是关的（`accelerometer_rotation=0`），「跟随系统」等于永远不转。
+        // 这个按钮是**目标**规则（自动/横屏/竖屏），点一下转一档；锁定在「更多」里。
+        rotateButton = barButton(orientationState.rotateLabel) { rotateOrientation() }
+        headerRow.addView(rotateButton)
+
+        val toggle = barButton(MORE_COLLAPSED_LABEL) { toggleMorePanel() }
+        toggle.contentDescription = "更多：缩放档位、方向锁定、输入设置、诊断"
+        moreToggle = toggle
+        headerRow.addView(toggle)
+
+        // 「更多」面板：两行按钮 + 一行灵敏度滑杆。这里的按钮都不是每秒要用一次的东西。
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        morePanel = panel
+        bar.addView(panel)
+        val zoomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val toggleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        panel.addView(zoomRow)
+        panel.addView(toggleRow)
+
+        zoomRow.addView(barButton(ZOOM_ACTUAL_LABEL) { zoomToActualSize() }.apply {
+            contentDescription = "100%：1 远端像素对 1 设备像素"
+        })
+        zoomRow.addView(barButton("＋") { zoomStep(ZOOM_STEP_FACTOR) }.apply {
+            contentDescription = "放大一级"
+        })
+        zoomRow.addView(barButton("−") { zoomStep(1.0 / ZOOM_STEP_FACTOR) }.apply {
+            contentDescription = "缩小一级"
+        })
+        lockOrientationButton = barButton(orientationState.lockLabel(currentDirection())) {
+            toggleOrientationLock()
+        }
+        zoomRow.addView(lockOrientationButton)
+        // 手势诊断（默认关）：复现「双指拖动滚不动」时，把通道/判定/进度/已发格数摆到画面左上角。
+        diagToggleButton = barButton(DIAG_OFF_LABEL) { toggleGestureDiag() }
+        diagToggleButton.contentDescription = "手势诊断叠加层开关（通道 / 判定 / 进度 / 已发格数）"
+        zoomRow.addView(diagToggleButton)
+
+        val sliderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        panel.addView(sliderRow)
+        sensitivityLabel = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#C9D1D9"))
+            setPadding(dp(6), 0, dp(6), 0)
+        }
+        sliderRow.addView(sensitivityLabel)
+        sensitivityBar = SeekBar(this).apply {
+            max = ((TouchGestureTracker.MAX_WHEEL_SENSITIVITY -
+                TouchGestureTracker.MIN_WHEEL_SENSITIVITY) * SENSITIVITY_STEPS_PER_UNIT).toInt()
+            layoutParams = LinearLayout.LayoutParams(dp(150), wrap)
+            contentDescription = "滚轮灵敏度"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    // fromUser 才落盘：程序化的 setProgress（进会话/还原）不该反过来改写配置。
+                    if (!fromUser) return
+                    setWheelSensitivity(
+                        TouchGestureTracker.MIN_WHEEL_SENSITIVITY +
+                            progress.toFloat() / SENSITIVITY_STEPS_PER_UNIT,
+                    )
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(bar: SeekBar?) = Unit
+            })
+        }
+        sliderRow.addView(sensitivityBar)
 
         modeToggle = barButton("") {
             setInputMode(
@@ -1025,31 +1132,22 @@ class MainActivity : Activity() {
                 }
             )
         }
-        actions.addView(modeToggle)
+        toggleRow.addView(modeToggle)
 
         // 左键锁存：「按住左键拖动」是移动窗口/拖选文本/拖文件的唯一途径。
         // 手势层表达不了持续按住（单击已占用「按下并立刻抬起」，长按被右键占用），
         // 所以给一个显式开关：按下它 → 在画面上滑 → 再按一次松开，与真实鼠标一致。
         leftLatchButton = barButton(LATCH_IDLE_LABEL) { toggleLeftLatch() }
-        actions.addView(leftLatchButton)
-
-        // 方向：用户机器上系统自动旋转是关的（`accelerometer_rotation=0`），「跟随系统」等于永远不转。
-        // 两个按钮把规则摆在明面上 —— `旋转·自动/横屏/竖屏` 是**目标**，`锁定` 是**不许它自己动**。
-        rotateButton = barButton(orientationState.rotateLabel) { rotateOrientation() }
-        actions.addView(rotateButton)
-        lockOrientationButton = barButton(orientationState.lockLabel(currentDirection())) {
-            toggleOrientationLock()
-        }
-        actions.addView(lockOrientationButton)
+        toggleRow.addView(leftLatchButton)
 
         val sheet = barButton("面板") { toggleControlSheet() }
         sheetToggle = sheet
-        actions.addView(sheet)
+        toggleRow.addView(sheet)
 
-        actions.addView(barButton("断开") { leaveSession() })
+        toggleRow.addView(barButton("断开") { leaveSession() })
 
         // 明确的最小化按钮：上一版「点抓手收起」是个要猜的交互，按钮上直接写清楚。
-        actions.addView(
+        toggleRow.addView(
             barButton("最小化") { setToolbarCollapsed(true) }.apply {
                 contentDescription = "最小化工具条（收起成一枚「展开」胶囊）"
             },
@@ -1078,6 +1176,11 @@ class MainActivity : Activity() {
         installToolbarDrag(toolbarGrip, tapTogglesCollapse = false)
         installToolbarDrag(bar, tapTogglesCollapse = false)
         installToolbarDrag(toolbarExpand, tapTogglesCollapse = true)
+
+        // 持久化的模式与灵敏度：文案/滑杆与判定器在这里对齐一次。
+        interactionMode = loadInteractionMode()
+        setInteractionMode(interactionMode, persist = false)
+        setWheelSensitivity(loadWheelSensitivity(), persist = false)
 
         // 控制面板：连接详情 / 目标屏 / 键盘。默认收起——会话期间这些都不是主线，
         // 而键盘一旦常驻就会把画面挤成一条缝。
@@ -1108,12 +1211,6 @@ class MainActivity : Activity() {
             setPadding(0, dp(4), 0, dp(4))
         }
         sheetCol.addView(coordReadout)
-
-        // 手势诊断（默认关）：复现「双指拖动滚不动」时，这一行把判定、两个进度和已发格数
-        // 摆到画面左上角。开关放在面板里而不是工具条上 —— 它是复现问题的工具，不是日常按钮。
-        diagToggleButton = barButton(DIAG_OFF_LABEL) { toggleGestureDiag() }
-        diagToggleButton.contentDescription = "手势诊断叠加层开关（判定 / 进度 / 已发格数）"
-        sheetCol.addView(diagToggleButton)
 
         // 目标屏选择器（多屏）：屏表 ≤1 时整行隐藏 —— 绝大多数用户是单屏，
         // 不该为了一个用不到的功能多出两行控件。芯片横向滚动，避免窄屏换行。
@@ -1597,7 +1694,9 @@ class MainActivity : Activity() {
                 // 边缘自动平移只认单指（双指手势不上报位置）且只认放大态：1x 画面完整可见，
                 // 没有可挪的余量，推它只会白改几何。
                 lastTrackAtMs = SystemClock.uptimeMillis()
-                edgePanPush = if (viewport.isPannable) {
+                // 边缘跟随是鼠标模式放大态的唯一可达性手段（双指恒滚轮，没有别的手势能挪视口）；
+                // 导航模式单指/双指都能直接平移，硬推会和手指抢。
+                edgePanPush = if (ModeRouting.edgeAutoPan(interactionMode) && viewport.isPannable) {
                     // 按**可见区**（内容 ∩ 控件）算，而不是整个控件：1x 时上下是黑边，
                     // 手指在黑边里推不该让画面动；放大后内容顶到屏幕边上，那边就是可见区的边。
                     val fit = viewport.fit(stage.width.toDouble(), stage.height.toDouble())
@@ -1739,6 +1838,28 @@ class MainActivity : Activity() {
             },
             { if (::toolbar.isInitialized) toolbar else null },
             { if (::zoomChip.isInitialized) zoomChip else null },
+            modeProvider = { value ->
+                when (value.lowercase(Locale.US)) {
+                    "mouse" -> setInteractionMode(InteractionMode.MOUSE)
+                    "navigate" -> setInteractionMode(InteractionMode.NAVIGATE)
+                    "toggle" -> toggleInteractionMode()
+                    else -> Log.i("NYCDESK", "probe_mode=invalid value=$value")
+                }
+            },
+            zoomProvider = { value ->
+                when (value.lowercase(Locale.US)) {
+                    "fit" -> resetZoomToFit()
+                    "actual", "100" -> zoomToActualSize()
+                    "in" -> zoomStep(ZOOM_STEP_FACTOR)
+                    "out" -> zoomStep(1.0 / ZOOM_STEP_FACTOR)
+                    else -> Log.i("NYCDESK", "probe_zoom=invalid value=$value")
+                }
+            },
+            sensitivityProvider = { percent -> setWheelSensitivity(percent / 100f) },
+            statsProvider = {
+                val s = session
+                if (s == null) "sent=- echo=- session=none" else "sent=${s.sentCount} echo=${s.echoCount}"
+            },
         )
     }
 
@@ -1773,6 +1894,24 @@ class MainActivity : Activity() {
 
         /// 橡皮筋每帧回收比例（9 帧 ≈ 150ms 收干净）。
         const val OVERSCROLL_SETTLE_STEP = 0.35
+
+        /// 交互模式（"MOUSE" / "NAVIGATE"）。
+        const val KEY_INTERACTION_MODE = "interaction_mode"
+
+        /// 滚轮灵敏度（Float，0.5–3.0）。
+        const val KEY_WHEEL_SENSITIVITY = "wheel_sensitivity"
+
+        /// 灵敏度滑杆每一单位对应几档（0.05 一档：0.5–3.0 是 50 档，手指够分）。
+        const val SENSITIVITY_STEPS_PER_UNIT = 20f
+
+        /// 主条与「更多」的文案。
+        const val MORE_COLLAPSED_LABEL = "更多"
+        const val MORE_EXPANDED_LABEL = "收起"
+        const val ZOOM_FIT_LABEL = "适应"
+        const val ZOOM_ACTUAL_LABEL = "100%"
+
+        /// 缩放按钮每一档的倍数（＋ / −）。
+        const val ZOOM_STEP_FACTOR = 1.25
 
         /// 手势诊断开关的两种文案（按钮本身就当状态指示用）。
         const val DIAG_ON_LABEL = "诊断：开"
@@ -2472,6 +2611,117 @@ class MainActivity : Activity() {
         Log.i("NYCDESK", "gesture_diag=$on")
     }
 
+    /** 持久化的交互模式；非法值回到默认（配置坏了不该让 App 起不来）。 */
+    private fun loadInteractionMode(): InteractionMode = InteractionMode.parse(
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_INTERACTION_MODE, null),
+    )
+
+    private fun loadWheelSensitivity(): Float = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        .getFloat(KEY_WHEEL_SENSITIVITY, TouchGestureTracker.DEFAULT_WHEEL_SENSITIVITY)
+
+    private fun toggleInteractionMode() {
+        setInteractionMode(interactionMode.toggled())
+    }
+
+    /**
+     * 切模式：判定器、按钮文案、边缘跟随、持久化四处一起改。
+     *
+     * 缩放**保留**：模式换的是「手势去哪里」，不是「画面多大」。用户放大到 2x 切到导航模式
+     * 继续平移是常见用法，把倍数清掉等于让他重新对位。
+     */
+    private fun setInteractionMode(mode: InteractionMode, persist: Boolean = true) {
+        interactionMode = mode
+        inputPad?.mode = mode
+        if (!ModeRouting.edgeAutoPan(mode)) {
+            // 导航模式不再有「光标顶到边缘」这回事，残留的推力必须清掉。
+            edgePanPush = EdgeAutoPan.Push()
+        }
+        if (::interactionModeButton.isInitialized) {
+            // 文案就是状态：用户不必先点一下才知道自己在哪个模式。
+            interactionModeButton.text = String.format(Locale.US, "模式·%s", mode.label)
+        }
+        if (persist) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putString(KEY_INTERACTION_MODE, mode.name)
+                .apply()
+        }
+        refreshGeometry()
+        Log.i("NYCDESK", "interaction_mode=${mode.name.lowercase(Locale.US)}")
+    }
+
+    private fun setWheelSensitivity(value: Float, persist: Boolean = true) {
+        wheelSensitivity = value.coerceIn(
+            TouchGestureTracker.MIN_WHEEL_SENSITIVITY,
+            TouchGestureTracker.MAX_WHEEL_SENSITIVITY,
+        )
+        inputPad?.wheelSensitivity = wheelSensitivity
+        if (::sensitivityLabel.isInitialized) {
+            sensitivityLabel.text = String.format(Locale.US, "灵敏度 %.2f×", wheelSensitivity)
+        }
+        if (::sensitivityBar.isInitialized) {
+            val progress = ((wheelSensitivity - TouchGestureTracker.MIN_WHEEL_SENSITIVITY) *
+                SENSITIVITY_STEPS_PER_UNIT).toInt()
+            if (sensitivityBar.progress != progress) sensitivityBar.progress = progress
+        }
+        if (persist) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putFloat(KEY_WHEEL_SENSITIVITY, wheelSensitivity)
+                .apply()
+            Log.i("NYCDESK", "wheel_sensitivity=${String.format(Locale.US, "%.2f", wheelSensitivity)}")
+        }
+    }
+
+    /** 「更多」面板展开/收起；展开后要重摆工具条（它变高了，贴底时会跑出屏幕）。 */
+    private fun toggleMorePanel() {
+        val panel = morePanel ?: return
+        val show = panel.visibility != View.VISIBLE
+        panel.visibility = if (show) View.VISIBLE else View.GONE
+        moreToggle?.text = if (show) MORE_EXPANDED_LABEL else MORE_COLLAPSED_LABEL
+        toolbar.post { placeToolbar() }
+        Log.i("NYCDESK", "toolbar_more=$show")
+    }
+
+    /** 「100%」：1 远端像素对 1 设备像素（不是 1.0x 的 contain 比例）。 */
+    private fun zoomToActualSize() {
+        val target = viewport.scaleForActualSize(
+            remoteVideoSize?.width, stage.width.toDouble(), stage.height.toDouble(),
+        )
+        if (target == null) {
+            Log.i("NYCDESK", "zoom_actual=skipped reason=unknown_remote_size")
+            return
+        }
+        applyAbsoluteScale(target, "actual")
+    }
+
+    /** 「＋ / −」：以画面中心为锚按档放大缩小。 */
+    private fun zoomStep(factor: Double) {
+        applyAbsoluteScale(viewport.scale * factor, "step")
+    }
+
+    /**
+     * 把倍数设成绝对值：换算成 applyPinch 需要的相对倍数，锚点取画面中心。
+     *
+     * 为什么不直接改 [RemoteViewport.scale]：那个字段是 private set，而且改倍数必须同时
+     * 处理锚点与平移夹取——绕过去就会出现「按 ＋ 画面往左上跑」。
+     */
+    private fun applyAbsoluteScale(target: Double, reason: String) {
+        val w = stage.width.toDouble()
+        val h = stage.height.toDouble()
+        if (w <= 0.0 || h <= 0.0 || viewport.scale <= 0.0) return
+        val factor = target / viewport.scale
+        if (factor == 1.0) {
+            Log.i("NYCDESK", "zoom_$reason=unchanged scale=${String.format(Locale.US, "%.2f", viewport.scale)}")
+            return
+        }
+        viewport.applyPinch(w, h, w / 2.0, h / 2.0, factor)
+        planner.reset()
+        refreshGeometry()
+        Log.i(
+            "NYCDESK",
+            "gesture_out=zoom_set reason=$reason scale=${String.format(Locale.US, "%.2f", viewport.scale)}",
+        )
+    }
+
     /** 重排画面 + 刷新几何读数（帧尺寸与缩放倍数）。 */
     private fun refreshGeometry() {
         applyVideoGeometry()
@@ -2489,11 +2739,11 @@ class MainActivity : Activity() {
             zoomChip.contentDescription =
                 String.format(Locale.US, "当前缩放 %.2fx（点一下回到 1x 并居中）", viewport.scale)
         }
-        // 双指拖动走哪条路由由「是否放大」决定：放大后有内容可挪 → 平移视口；
-        // 1x 时画面完整可见 → 继续滚远端页面（两者都不丢）。
-        // 用 isPannable 而不是 isZoomed：1% 的假缩放（手指落地抖一下）会让之后所有双指拖动
-        // 都去平移一个「几乎没余量」的视口，表现就是「双指怎么划都不动」。
-        inputPad?.twoFingerPansViewport = viewport.isPannable
+        // 双指拖动走哪条路由由**模式**决定（鼠标 = 恒滚轮，导航 = 恒平移视口）。
+        // 这里不再按「是否放大」推一个布尔：两个来源必然在切换的那一帧不一致，
+        // 而这一路的后果正是「双指划了却不滚」。
+        inputPad?.mode = interactionMode
+        inputPad?.wheelSensitivity = wheelSensitivity
         updatePointerGain()
         // 几何是输入路由的判据之一（双指拖动是平移还是滚页面）。真机上
         // 面板上看不到这行字时，logcat 里必须有据可查，否则「为什么不发滚轮包」只能靠猜。

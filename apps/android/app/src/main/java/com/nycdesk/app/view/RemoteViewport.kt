@@ -110,6 +110,23 @@ class RemoteViewport(
         aspectRatio = LetterboxFit.aspectRatioOf(width, height)
     }
 
+    /**
+     * 「100%」对应的缩放倍数：1 远端像素对 1 设备像素。
+     *
+     * 为什么不能用 1.0x 代替：1.0x 是**适应屏幕**（contain）的比例，1920 宽的远端画面
+     * 在 1080 宽的屏上只有 0.5625 的比例。用户点「100%」要看的是原始像素密度，
+     * 那个倍数 = 远端宽度 / 适应屏幕时内容的宽度。
+     *
+     * 远端尺寸未知（还没收到第一帧）时返回 null：宁可让按钮这一下什么都不做，
+     * 也不要按 16:9 兜底算出一个错的密度。
+     */
+    fun scaleForActualSize(remoteWidth: Int?, boxWidth: Double, boxHeight: Double): Double? {
+        if (remoteWidth == null || remoteWidth <= 0) return null
+        val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
+        if (base.isEmpty || base.contentWidth <= 0.0) return null
+        return (remoteWidth / base.contentWidth).coerceIn(minScale, maxScale)
+    }
+
     /** 给定可视区尺寸，算出**含缩放与平移后**的内容矩形。 */
     fun fit(boxWidth: Double, boxHeight: Double): LetterboxFit {
         val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)

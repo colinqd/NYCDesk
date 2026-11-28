@@ -54,13 +54,14 @@ object WheelFeel {
     const val INERTIA_MAX_NOTCHES: Int = 10
 
     /**
-     * 两轴「明显大于」的比值（1.5）。
+     * 两轴「明显大于」的比值：tan(70°) ≈ 2.75。
      *
-     * 45° 斜划的比值正好是 1.0，手不可能比它更准；1.5 留住了真实的斜滚，
-     * 又能拦住「本来想横滚、纵向漏了 15%」这种交叉污染 —— 远端 Chrome 会把两轴的
-     * 滚轮事件都吃下去，表现为画面斜着飘。
+     * 用户给的交互稿口径是「与主轴偏离 20° 以内算单轴」——距主轴 20° 时两轴位移之比
+     * 正好是 tan(70°)，所以这条线与「20° 死区」是同一件事的两种写法。
+     * 比原来的 1.5 更严：1.5 只要求偏离 34° 以内，斜着手划就会两轴同发，
+     * 而远端 Chrome 会把两轴滚轮都吃下去，表现为画面斜着飘。
      */
-    const val AXIS_DOMINANCE_RATIO: Float = 1.5f
+    const val AXIS_DOMINANCE_RATIO: Float = 2.75f
 
     /** 滚轮走哪条轴：单轴优先，真斜滚才两轴都走。 */
     enum class Axis { HORIZONTAL, VERTICAL, BOTH }
