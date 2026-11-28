@@ -88,6 +88,22 @@ class RemoteViewport(
     val panOffsetX: Double get() = panX
     val panOffsetY: Double get() = panY
 
+    /**
+     * 当前倍数下两轴各自的可拖动余量（控件像素）：`panX ∈ [-slackX, +slackX]`。
+     *
+     * 为什么要把它暴露出来：余量为 0 的轴「怎么推都不动」，这是几何事实而不是手势失灵 ——
+     * 边缘跟随的验收判据、日志与单测都必须能读到这个数，否则「推不动」只能靠猜。
+     */
+    fun panSlack(boxWidth: Double, boxHeight: Double): Pair<Double, Double> {
+        val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
+        if (base.isEmpty) return 0.0 to 0.0
+        val width = base.contentWidth * scale
+        val height = base.contentHeight * scale
+        val sx = if (width <= boxWidth) 0.0 else horizontalSlack(boxWidth, width)
+        val sy = if (height <= boxHeight) 0.0 else verticalSlack(boxHeight, height)
+        return sx to sy
+    }
+
     /** 当前的橡皮筋显示位移（控件像素）。 */
     val overscrollDisplayX: Double get() = overscrollX
     val overscrollDisplayY: Double get() = overscrollY

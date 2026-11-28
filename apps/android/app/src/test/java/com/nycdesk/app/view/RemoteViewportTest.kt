@@ -267,6 +267,67 @@ class RemoteViewportTest {
         applyPinch(1080.0, 2400.0, 540.0, 1200.0, 2.0)
     }
 
+    // ---------- 边缘跟随的余量（2026-11-28：4x 竖屏「只能拖到一边」的裁决依据） ----------
+
+    /**
+     * 余量必须**恰好够走完整个内容**：`2 × slack + 控件宽 = 内容宽`。
+     *
+     * 这条等式是「两边边界都够得到」的充要条件 —— 少了任何一点，那一侧的边缘就永远看不见；
+     * 多了则会把画面拖出内容外露黑边。真机 4x 竖屏实测 slack=(1620,15) 与这里逐位相同。
+     */
+    @Test
+    fun panSlack_coversTheWholeContentOnBothAxes() {
+        val vp = RemoteViewport().apply {
+            setRemoteSize(1920, 1080)
+            applyPinch(1080.0, 2400.0, 540.0, 1200.0, 4.0)
+        }
+        val (slackX, slackY) = vp.panSlack(1080.0, 2400.0)
+        val fit = vp.fit(1080.0, 2400.0)
+        assertEquals("横轴余量", 1620.0, slackX, 1e-6)
+        // 纵向只溢出 30px：4x 竖屏下上下几乎无余量，这是容器形状的事实，不是手势失灵。
+        assertEquals("纵轴余量", 15.0, slackY, 1e-6)
+        assertEquals("横轴：两倍余量 + 控件宽 = 内容宽", fit.contentWidth, 2 * slackX + 1080.0, 1e-6)
+        assertEquals("纵轴：同上", fit.contentHeight, 2 * slackY + 2400.0, 1e-6)
+    }
+
+    @Test
+    fun panSlack_isZeroWhenTheAxisDoesNotOverflow() {
+        // 2x 竖屏：内容 2160×1215，纵向比控件矮 → 纵向没有可挪余量（推也白推）。
+        val vp = zoomedViewport()
+        val (slackX, slackY) = vp.panSlack(1080.0, 2400.0)
+        assertEquals(540.0, slackX, 1e-6)
+        assertEquals(0.0, slackY, 1e-6)
+        // 1x：两轴都没有余量 —— 边缘跟随在 1x 必须推不动（用户口径：1x 不该有边缘推力）。
+        val flat = RemoteViewport()
+        val (fx, fy) = flat.panSlack(1080.0, 2400.0)
+        assertEquals(0.0, fx, 1e-6)
+        assertEquals(0.0, fy, 1e-6)
+    }
+
+    /**
+     * 推到余量尽头时，内容的两条边都必须**刚好**贴到控件边上。
+     *
+     * 这是「够得到另一侧边界」的直接判据：把 pan 顶到 ±slack，内容左边缘应落在 0、
+     * 右边缘应落在控件右边（误差 0）。反过来也说明夹取没有把任何一段内容关在门外。
+     */
+    @Test
+    fun applyPan_reachesBothContentEdgesAtTheSlackLimits() {
+        val vp = RemoteViewport().apply {
+            setRemoteSize(1920, 1080)
+            applyPinch(1080.0, 2400.0, 540.0, 1200.0, 4.0)
+        }
+        val (slackX, _) = vp.panSlack(1080.0, 2400.0)
+        // 内容左移到底（dx < 0）：看见的是内容**右**端，右边缘应贴住控件右边。
+        repeat(200) { vp.applyPan(1080.0, 2400.0, -100.0, 0.0) }
+        val rightPart = vp.fit(1080.0, 2400.0)
+        assertEquals("推到尽头：内容右边缘贴住控件右边", 1080.0, rightPart.offsetX + rightPart.contentWidth, 1e-6)
+        // 反向到底：看见内容**左**端，左边缘贴住控件左边。
+        repeat(400) { vp.applyPan(1080.0, 2400.0, 100.0, 0.0) }
+        val leftPart = vp.fit(1080.0, 2400.0)
+        assertEquals("反向推到尽头：内容左边缘贴住控件左边", 0.0, leftPart.offsetX, 1e-6)
+        assertEquals("两端的行程正好是 2×slack", 2 * slackX, leftPart.offsetX - rightPart.offsetX, 1e-6)
+    }
+
     @Test
     fun applyPan_pastBoundShowsRubberBandButKeepsGeometry() {
         val vp = zoomedViewport()

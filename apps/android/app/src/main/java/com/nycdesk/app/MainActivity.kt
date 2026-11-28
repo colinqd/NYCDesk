@@ -133,6 +133,8 @@ class MainActivity : Activity() {
     private lateinit var videoPlaceholder: TextView
     private lateinit var videoStats: TextView
     private lateinit var geometryLabel: TextView
+    /// 顶部状态条（帧尺寸/缩放 + 收帧计数）：**调试读数**，默认整条不占位，跟着诊断开关走。
+    private lateinit var statusStrip: LinearLayout
     /// 常驻的缩放比例胶囊（`1.4x`）：既是读数，也是一键回 1x/居中的入口。
     private lateinit var zoomChip: TextView
     private lateinit var coordReadout: TextView
@@ -169,17 +171,23 @@ class MainActivity : Activity() {
     private lateinit var sensitivityLabel: TextView
     private lateinit var sensitivityBar: SeekBar
 
-    /// 边缘自动平移：当前推力与最近一次指尖上报时刻（手指停住就不推）。
+    /// 边缘自动平移：当前推力（按 [lastTrackX]/[lastTrackY] 逐帧重算）。
     private var edgePanPush = EdgeAutoPan.Push()
-    private var lastTrackAtMs = 0L
     private var edgePanLastMs = 0L
     private var edgePanScheduled = false
     private var overscrollScheduled = false
+
+    /// 最近一次单指位置（输入面像素，即 stage 坐标）：诊断日志与「按指尖位置重算推力」都要它。
+    private var lastTrackX = 0f
+    private var lastTrackY = 0f
 
     /// 方向两个按钮与手势诊断开关（诊断在控制面板里，默认关）。
     private lateinit var rotateButton: TextView
     private lateinit var lockOrientationButton: TextView
     private lateinit var diagToggleButton: TextView
+
+    /// 手势诊断总开关（默认关）：一个状态管两处调试读数 —— 输入面的判定叠加层与顶部状态条。
+    private var gestureDiag = false
 
     /// 正在被手指拖动。拖动期间禁止按锚点重排 —— 否则 stage 的 layout 回调会
     /// 在每个 MOVE 之后把工具条拽回原位，手感是「怎么拖都不动」（真机踩过）。
@@ -481,10 +489,10 @@ class MainActivity : Activity() {
         autoConnect = intent.getBooleanExtra("auto_connect", false)
         // 可选：直连场景被控端开了 --require-code 时，用 srp_code 做会话层 SRP-6a 握手。
         intent.getStringExtra("srp_code")?.let { srpCode = it }
-        // 手势诊断叠加层（默认关）：`--ez diag_gesture true` 起会话，自动化就能直接录判定值。
+        // 手势诊断（默认关）：`--ez diag_gesture true` 起会话，自动化就能直接录判定值。
+        // 顶部状态条也一起打开 —— 自动化与真机验收都要这两处读数。
         if (intent.getBooleanExtra("diag_gesture", false)) {
-            inputPad?.showGestureDiag = true
-            diagToggleButton.text = DIAG_ON_LABEL
+            setGestureDiag(true)
         }
     }
 
@@ -583,7 +591,29 @@ class MainActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         background = roundedBox(Color.parseColor("#161B22"))
         setPadding(dp(16), dp(16), dp(16), dp(16))
-        addView(sectionTitle("连接到被控端"))
+        // 标题行右侧一颗 chevron：端点来源是**诊断信息**，常看它的人不需要，需要它的人才知道
+        // 去哪儿找。收起时整块走 GONE（不占位），错误提示不受这个开关影响。
+        val titleRow = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(
+            sectionTitle("连接到被控端"),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        endpointInfoToggle = TextView(this@MainActivity).apply {
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#8B949E"))
+            // 热区 ≥44dp：字形只有几个 dp，点得着靠的是这块最小尺寸（无障碍下限）。
+            minWidth = dp(44)
+            minHeight = dp(44)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { setEndpointInfoOpen(!endpointInfoOpen) }
+        }
+        titleRow.addView(endpointInfoToggle)
+        addView(titleRow)
         // 当前生效的端点来源（内置默认 / 本地 endpoint.json / 用户填写）。地址与 pin 来源分行说明：
         // 用户只改地址时 pin 仍来自配置层，这两者不同源正是「连不上」最难查的一类。
         endpointInfo = TextView(this@MainActivity).apply {
@@ -621,6 +651,39 @@ class MainActivity : Activity() {
         row.addView(connectButton, btnParams())
         row.addView(previewButton, btnParams())
         addView(row)
+        // 两个控件都建好之后再落状态：折叠偏好是上次退出时的那一个。
+        setEndpointInfoOpen(loadEndpointInfoOpen(), persist = false)
+    }
+
+    /** 端点信息来源那一块是否展开（持久化；默认展开 —— 新用户先看见「连的是谁」）。 */
+    private var endpointInfoOpen = true
+    private lateinit var endpointInfoToggle: TextView
+
+    private fun loadEndpointInfoOpen(): Boolean = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        .getBoolean(KEY_ENDPOINT_INFO_OPEN, true)
+
+    /**
+     * 展开/收起端点信息（标题行右侧那颗 chevron）。
+     *
+     * 只动 [endpointInfo] 一个控件：**错误提示 [errorText] 永远可见** —— 用户排查连不上时
+     * 最需要的是失败原因，而不是「这个地址是内置默认还是我填的」。把错误一起收进折叠区，
+     * 等于让最该看见的那行字跟着一个「信息」开关一起消失。
+     */
+    private fun setEndpointInfoOpen(open: Boolean, persist: Boolean = true) {
+        endpointInfoOpen = open
+        if (::endpointInfo.isInitialized) {
+            endpointInfo.visibility = if (open) View.VISIBLE else View.GONE
+        }
+        if (::endpointInfoToggle.isInitialized) {
+            endpointInfoToggle.text = if (open) "▾" else "▸"
+            endpointInfoToggle.contentDescription = if (open) "收起端点信息" else "展开端点信息"
+        }
+        if (persist) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putBoolean(KEY_ENDPOINT_INFO_OPEN, open)
+                .apply()
+        }
+        Log.i("NYCDESK", "endpoint_info_open=$open")
     }
 
     /**
@@ -809,7 +872,19 @@ class MainActivity : Activity() {
      * OnClickListener（可访问性也走同一条路），拖动 = 移动，两者用同一个位移阈值区分。
      * 展开态那一排按钮不装这条监听，于是「按钮可点、空白可拖」两者互不抢手势。
      */
-    private fun installFloatingDrag(view: View, target: FloatingTarget, tapTogglesCollapse: Boolean) {
+    /**
+     * 浮动控件的「拖动 + 轻点」处理。
+     *
+     * [onBackgroundTap] 是给「面板上有一颗不在视图里的热区」准备的（鼠标面板的关闭按钮）：
+     * 轻点（按下后没拖动就抬手）先问它一句，返回 true 就表示这一下已经被那个热区吃掉，
+     * 不再走 performClick。默认 null —— 工具条不传，行为与改造前逐字节一致。
+     */
+    private fun installFloatingDrag(
+        view: View,
+        target: FloatingTarget,
+        tapTogglesCollapse: Boolean,
+        onBackgroundTap: ((Float, Float) -> Boolean)? = null,
+    ) {
         var downRawX = 0f
         var downRawY = 0f
         var startLeft = 0
@@ -860,7 +935,7 @@ class MainActivity : Activity() {
                         )
                         persistFloatingAnchor(target)
                         placeFloating(target)
-                    } else {
+                    } else if (onBackgroundTap?.invoke(event.x, event.y) != true) {
                         // 轻点一律交回控件自己：状态切换只写在 OnClickListener 一处，
                         // 这里再切一次就会「点一下又弹回去」。
                         v.performClick()
@@ -894,7 +969,7 @@ class MainActivity : Activity() {
             contentDescription = "鼠标控制面板"
             visibility = if (panelAnchor.collapsed) View.GONE else View.VISIBLE
             onToggleButton = { button -> toggleMouseButton(button) }
-            onReleaseAll = { releaseMouseButtons("panel_release_all") }
+            onClose = { closeMousePanel() }
             onWheelNotch = { direction -> sendPanelWheel(direction) }
         }
         mousePanel = panel
@@ -903,7 +978,10 @@ class MainActivity : Activity() {
         // 拖动：三颗键与两个箭头各自吃点/吃按住，按在掌托与中缝空白处才移动面板
         // （子控件先拿到触摸，所以「控件可点、空白可拖」互不抢手势）。
         panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeMousePanel() }
-        installFloatingDrag(panel, FloatingTarget.MOUSE_PANEL, tapTogglesCollapse = false)
+        installFloatingDrag(
+            panel, FloatingTarget.MOUSE_PANEL, tapTogglesCollapse = false,
+            onBackgroundTap = { x, y -> panel.tryBackgroundTap(x, y) },
+        )
         panel.post { placeMousePanel() }
         return panel
     }
@@ -941,6 +1019,17 @@ class MainActivity : Activity() {
 
     private fun toggleMousePanel() {
         setMousePanelOpen(mousePanel?.visibility != View.VISIBLE)
+    }
+
+    /**
+     * 面板上的 ✕：**先松开所有被锁存的键，再收起面板**。
+     *
+     * 顺序不能反：面板一收起，锁存状态就没有任何界面能继续用它（工具条那两颗按钮还看得见，
+     * 但用户刚点的是「关掉」），远端会留着一个永远按着的键。松手是幂等的，没锁存时什么都不发。
+     */
+    private fun closeMousePanel() {
+        releaseMouseButtons("panel_close")
+        setMousePanelOpen(false)
     }
 
     /** 按锚点把面板摆进 stage（与工具条同一套几何，只是尺寸不同）。 */
@@ -1065,7 +1154,7 @@ class MainActivity : Activity() {
      *     ├ videoSurface     —— 按 contain 摆进「画面内容矩形」，黑边留在 stage 底色上
      *     ├ videoPlaceholder —— 首帧前的 PARTIAL 提示（不拦触摸）
      *     ├ inputPad         —— 透明输入面，铺满 stage，几何与视频共用同一个 viewport
-     *     ├ statusStrip      —— 顶部细条：画面尺寸/缩放 + 收帧计数（不拦触摸）
+     *     ├ statusStrip      —— 顶部细条：画面尺寸/缩放 + 收帧计数（调试读数，默认 GONE）
      *     ├ toolbar          —— 底部工具条：语义切换 / 按住左键 / 复位 / 控制面板 / 断开
      *     └ controlSheet     —— 控制面板：连接详情 / 目标屏 / 键盘，默认收起
      *
@@ -1178,6 +1267,12 @@ class MainActivity : Activity() {
         }
         strip.addView(geometryLabel, LinearLayout.LayoutParams(0, wrap, 1f))
         strip.addView(videoStats, LinearLayout.LayoutParams(wrap, wrap))
+        // 默认 GONE 而不是 INVISIBLE：这条只有调试价值（帧尺寸/缩放倍数/收帧与丢弃计数），
+        // 常驻会占掉画面最上面一条、还压着黑边；用户 2026-11-28 要求「取消或隐藏」。
+        // 跟手势诊断同一个开关 —— 两者都是「看判定与读数」，没有理由让用户分两处去找。
+        statusStrip = strip.apply {
+            visibility = if (gestureDiag) View.VISIBLE else View.GONE
+        }
         stage.addView(strip)
 
         // 浮动工具条：半透明、可拖到**任意位置**、可收起。
@@ -2000,26 +2095,13 @@ class MainActivity : Activity() {
             //    落点跟着画面一起放大，手指点哪儿光标就到哪儿。旧实现在放大态把单指滑动
             //    路由成平移视口，一个包都不发 —— 用户的原话是「缩放后不再能跟随」。
             pad.onTrack = { x, y ->
-                // 边缘自动平移只认单指（双指手势不上报位置）且只认放大态：1x 画面完整可见，
-                // 没有可挪的余量，推它只会白改几何。
-                lastTrackAtMs = SystemClock.uptimeMillis()
+                // 指尖位置是边缘跟随的唯一输入：按住不动时没有新上报，推力就靠这里存下的
+                // 最后一处位置在 runnable 里逐帧重算（见 edgePanRunnable 的说明）。
+                lastTrackX = x
+                lastTrackY = y
                 // 边缘跟随是鼠标模式放大态的唯一可达性手段（双指恒滚轮，没有别的手势能挪视口）；
                 // 导航模式单指/双指都能直接平移，硬推会和手指抢。
-                edgePanPush = if (ModeRouting.edgeAutoPan(interactionMode) && viewport.isPannable) {
-                    // 按**可见区**（内容 ∩ 控件）算，而不是整个控件：1x 时上下是黑边，
-                    // 手指在黑边里推不该让画面动；放大后内容顶到屏幕边上，那边就是可见区的边。
-                    val fit = viewport.fit(stage.width.toDouble(), stage.height.toDouble())
-                    EdgeAutoPan.pushIn(
-                        x, y,
-                        EdgeAutoPan.visibleBox(
-                            stage.width.toFloat(), stage.height.toFloat(),
-                            fit.offsetX.toFloat(), fit.offsetY.toFloat(),
-                            fit.contentWidth.toFloat(), fit.contentHeight.toFloat(),
-                        ),
-                    )
-                } else {
-                    EdgeAutoPan.Push()
-                }
+                edgePanPush = edgePushAt(x, y)
                 if (edgePanPush.active) scheduleEdgePan()
                 if (inputMode == PointerMotionPlanner.Mode.Absolute) {
                     val fit = viewport.fit(pad.width.toDouble(), pad.height.toDouble())
@@ -2202,14 +2284,14 @@ class MainActivity : Activity() {
         /// 屏幕方向偏好（"auto,0"：目标 + 是否锁定当前方向）。
         const val KEY_ORIENTATION = "orientation"
 
-        /// 边缘自动平移：多久没有指尖上报就认为「手指停住了」，停止推画面（ms）。
-        const val EDGE_PAN_IDLE_MS = 200L
-
         /// 橡皮筋每帧回收比例（9 帧 ≈ 150ms 收干净）。
         const val OVERSCROLL_SETTLE_STEP = 0.35
 
         /// 交互模式（"MOUSE" / "NAVIGATE"）。
         const val KEY_INTERACTION_MODE = "interaction_mode"
+
+        /// 连接页「端点信息来源」那一块是否展开（默认展开）。
+        const val KEY_ENDPOINT_INFO_OPEN = "endpoint_info_open"
 
         /// 滚轮灵敏度（Float，0.5–3.0）。
         const val KEY_WHEEL_SENSITIVITY = "wheel_sensitivity"
@@ -2823,44 +2905,131 @@ class MainActivity : Activity() {
     /**
      * 边缘自动平移的驱动：按帧把视口往光标顶出去的方向推，速度与「在带子里的深度」成正比。
      *
-     * 三条停下来的条件：推力归零（离开带子）、手指不再是单指（双指手势接管 / 已抬手）、
-     * 或超过 [EDGE_PAN_IDLE_MS] 没有新的指尖上报（手指停住了，内容不该自己一直滑）。
-     * 推到画面边界由 applyPan 的夹取自认停下（返回 false 就不再排下一帧），不需要额外判断。
+     * 三条停下来的条件：指尖不再是单指（双指手势接管 / 已抬手）、推力归零（离开带子）、
+     * 或**推到画面边界**（applyPan 的夹取返回 false）。
+     *
+     * 为什么推力要在这里逐帧重算，而不是沿用 onTrack 算好的那一份：手指压在屏幕物理边缘
+     * 时**不再产生新的位置上报**，而「顶到边之后继续往那边走」恰恰全靠按住不动的那段时间。
+     * 只按 onTrack 算的旧实现每按住一次只走 200ms 的量（真机 4x 竖屏实测：3240px 的行程
+     * 只走了 300px 就停，用户必须反复抖手指才挪得动，也就是他说的「到一边就到头」）。
+     *
+     * 为什么去掉「200ms 没有新上报就停」：那条规则原本防的是「手指停住画面自己一直滑」，
+     * 但平移量本来就夹在 [RemoteViewport.panSlack] 里，推到底自然停 —— 不需要再用超时代替
+     * 边界。代价是手指停在带子里不动时画面会一直走到边界，这与远端桌面软件的边缘滚动一致。
      */
     private val edgePanRunnable = object : Runnable {
         override fun run() {
             edgePanScheduled = false
-            val now = SystemClock.uptimeMillis()
-            if (!edgePanPush.active || (inputPad?.activePointers ?: 0) != 1 ||
-                now - lastTrackAtMs > EDGE_PAN_IDLE_MS
-            ) {
+            if ((inputPad?.activePointers ?: 0) != 1) {
+                if (gestureDiag) Log.i("NYCDESK", "edge_pan_stop why=not_single pan=" + fmtPan())
                 edgePanLastMs = 0L
                 return
             }
+            edgePanPush = edgePushAt(lastTrackX, lastTrackY)
+            if (!edgePanPush.active) {
+                if (gestureDiag) Log.i("NYCDESK", "edge_pan_stop why=push_zero pan=" + fmtPan())
+                edgePanLastMs = 0L
+                return
+            }
+            val now = SystemClock.uptimeMillis()
             val dtMs = if (edgePanLastMs == 0L) 16L else (now - edgePanLastMs).coerceIn(8L, 48L)
             edgePanLastMs = now
-            val (dx, dy) = EdgeAutoPan.perFrame(edgePanPush, dtMs, density)
+            val (dx, dy) = EdgeAutoPan.panStep(edgePanPush, dtMs, density)
             val moved = viewport.applyPan(
                 stage.width.toDouble(), stage.height.toDouble(),
                 dx.toDouble(), dy.toDouble(),
             )
-            if (moved) {
-                planner.reset()
-                refreshGeometry()
-                scheduleEdgePan()
-            } else {
-                // 推不动了：这一帧的橡皮筋值必须打出来，否则「到边有没有弹性」在日志里是空白
-                // （refreshGeometry 只在几何文本变化时打一行，而它正是这里的证据）。
+            if (gestureDiag) logEdgePan(dx, dy, moved)
+            if (!moved) {
+                // 到边了：夹取自己说这一帧一像素都挪不动。**不注销** —— 指尖位置一变，
+                // onTrack 会重新排帧，用户不必抬手重来。
                 refreshGeometry()
                 edgePanLastMs = 0L
+                return
             }
+            planner.reset()
+            refreshGeometry()
+            // 几何变了，同一个指尖位置对应的远端落点也变了：不重发的话画面滑走、光标留在原处
+            // （真机上表现为「光标跟着桌面一起滑，不再在手指底下」），按住不动也就永远走不到
+            // 另一半桌面 —— 而「按住不动把光标送过去」正是这个功能的全部意义。
+            followCursorToFinger()
+            scheduleEdgePan()
         }
+    }
+
+    /**
+     * 指尖 (x, y)（输入面像素）处的边缘推力：不在带子里、非鼠标模式、或还没放大到可平移时为零推力。
+     *
+     * 单指拖动与逐帧驱动共用这一份口径，否则「手指动了」和「手指按住」两条路会算出不同的推力。
+     */
+    private fun edgePushAt(x: Float, y: Float): EdgeAutoPan.Push {
+        if (!ModeRouting.edgeAutoPan(interactionMode) || !viewport.isPannable) {
+            return EdgeAutoPan.Push()
+        }
+        // 按**可见区**（内容 ∩ 控件）算，而不是整个控件：1x 时上下是黑边，
+        // 手指在黑边里推不该让画面动；放大后内容顶到屏幕边上，那边就是可见区的边。
+        val fit = viewport.fit(stage.width.toDouble(), stage.height.toDouble())
+        return EdgeAutoPan.pushIn(
+            x, y,
+            EdgeAutoPan.visibleBox(
+                stage.width.toFloat(), stage.height.toFloat(),
+                fit.offsetX.toFloat(), fit.offsetY.toFloat(),
+                fit.contentWidth.toFloat(), fit.contentHeight.toFloat(),
+            ),
+        )
+    }
+
+    /** 绝对语义下把远端光标重新落到指尖（几何变化后调用）。 */
+    private fun followCursorToFinger() {
+        if (inputMode != PointerMotionPlanner.Mode.Absolute) return
+        val pad = inputPad ?: return
+        val fit = viewport.fit(pad.width.toDouble(), pad.height.toDouble())
+        val point = planner.absolutePosition(fit, lastTrackX, lastTrackY) ?: return
+        lastPoint = point
+        sendAbsolute(point)
     }
 
     private fun scheduleEdgePan() {
         if (edgePanScheduled) return
         edgePanScheduled = true
         stage.postOnAnimation(edgePanRunnable)
+    }
+
+    /// `pan=(x,y)` 读数：诊断日志里凡是要证明「画面到底挪没挪」都靠它。
+    private fun fmtPan(): String = String.format(
+        Locale.US, "%.0f,%.0f", viewport.panOffsetX, viewport.panOffsetY,
+    )
+
+    /**
+     * 边缘跟随的逐帧证据（诊断开时才打）。
+     *
+     * 一行里放齐裁决所需的全部数字：推力（方向与深度）、指尖位置、可见区、两轴余量、
+     * 本帧位移与「几何到底动了没有」、以及此刻远端光标的归一化落点。
+     * 少任何一项，都会出现「推不动」说不清是没余量、方向反了、还是循环停了的情况。
+     */
+    private fun logEdgePan(dx: Float, dy: Float, moved: Boolean) {
+        val w = stage.width.toDouble()
+        val h = stage.height.toDouble()
+        val (slackX, slackY) = viewport.panSlack(w, h)
+        val fit = viewport.fit(w, h)
+        val box = EdgeAutoPan.visibleBox(
+            w.toFloat(), h.toFloat(),
+            fit.offsetX.toFloat(), fit.offsetY.toFloat(),
+            fit.contentWidth.toFloat(), fit.contentHeight.toFloat(),
+        )
+        val cursor = lastPoint
+        Log.i(
+            "NYCDESK",
+            String.format(
+                Locale.US,
+                "edge_pan push=%.2f,%.2f finger=%.0f,%.0f box=%.0f,%.0f %.0fx%.0f " +
+                    "pan=%s slack=%.0f,%.0f step=%.1f,%.1f moved=%b cur=%d,%d scale=%.2f",
+                edgePanPush.x, edgePanPush.y, lastTrackX, lastTrackY,
+                box.left, box.top, box.width, box.height,
+                fmtPan(), slackX, slackY, dx, dy, moved,
+                cursor.x, cursor.y, viewport.scale,
+            ),
+        )
     }
 
     /**
@@ -2930,11 +3099,23 @@ class MainActivity : Activity() {
         Log.i("NYCDESK", "orientation=${state.encode()} requested=$requested")
     }
 
-    /** 手势诊断叠加层开关：状态只在输入面上（它是唯一知道判定结果的地方）。 */
-    private fun toggleGestureDiag() {
-        val on = !(inputPad?.showGestureDiag ?: false)
+    /**
+     * 手势诊断开关。
+     *
+     * 一个开关管两处调试读数：输入面上的判定叠加层（它是唯一知道判定结果的地方），
+     * 以及顶部状态条（帧尺寸/缩放/收帧计数）。关掉时整条 [statusStrip] 走 GONE，一个像素都不占。
+     */
+    private fun toggleGestureDiag() = setGestureDiag(!gestureDiag)
+
+    private fun setGestureDiag(on: Boolean) {
+        gestureDiag = on
         inputPad?.showGestureDiag = on
-        diagToggleButton.text = if (on) DIAG_ON_LABEL else DIAG_OFF_LABEL
+        if (::statusStrip.isInitialized) {
+            statusStrip.visibility = if (on) View.VISIBLE else View.GONE
+        }
+        if (::diagToggleButton.isInitialized) {
+            diagToggleButton.text = if (on) DIAG_ON_LABEL else DIAG_OFF_LABEL
+        }
         Log.i("NYCDESK", "gesture_diag=$on")
     }
 
