@@ -1,4 +1,4 @@
-# 信令服务器部署与运维 runbook（Ubuntu 22.04）
+# 信令服务器部署与运维 runbook（Ubuntu 22.04 / 24.04）
 
 面向一台**已有其它服务在跑**的 Ubuntu 22 服务器。目标：把 `server/signaling` 以
 systemd 服务形态装上去（非 root 专用用户、只读根文件系统、TLS 1.3 + pin），
@@ -15,7 +15,7 @@ systemd 服务形态装上去（非 root 专用用户、只读根文件系统、
 | 角色 | 做什么 | 需要什么 |
 |---|---|---|
 | 打包机 | 构建二进制、生成证书、打部署包、跑 predeploy 自检 | Go、openssl、git |
-| 服务器 | 只负责安装与运行 | Ubuntu 22.04、systemd、openssl、curl |
+| 服务器 | 只负责安装与运行 | Ubuntu 22.04 或 24.04、systemd（≥249）、openssl、curl |
 | 客户端 | 用 `endpoint.json` 的 host/port/pins 连接 | pin 带外分发 |
 
 Windows 打包机上本文命令按 Git Bash 写：SSH 私钥用 `/d/llmkey.pem`，
@@ -54,7 +54,8 @@ bash dist/signaling-deploy/predeploy-check.sh --port "$PORT" --host "$HOST"
 ssh -i "$KEY" "$SSH_USER@$HOST" 'lsb_release -ds; uname -srm; systemctl --version | head -1'
 ```
 
-预期：`Ubuntu 22.04.x LTS` / `Linux 5.x x86_64`（或 `aarch64`）/ `systemd 249`。
+预期：`Ubuntu 22.04.x LTS` 或 `24.04.x LTS` / `Linux 5.x|7.x x86_64`（或 `aarch64`）/ `systemd 249+`。
+（首次实际部署验证在 **Ubuntu 24.04.5 / systemd 255 / x86_64** 上完成。）
 架构与部署包里的 `signaling-linux-amd64|arm64` 必须对应。
 
 ### ② 传包（不在 /tmp 里跑）

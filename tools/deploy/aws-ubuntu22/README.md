@@ -1,7 +1,8 @@
-# 信令服务器部署包（Ubuntu 22.04）
+# 信令服务器部署包（Ubuntu 22.04 / 24.04）
 
 这是一个**离线可搬运**的部署包：目标机不需要 Go、不需要网络、不需要编译，
-只需要 `systemd`、`openssl`、`curl`（Ubuntu 22.04 默认都有）。
+只需要 `systemd`（≥249）、`openssl`、`curl`（Ubuntu 22.04/24.04 默认都有）。
+首次实际部署验证：Ubuntu 24.04.5（systemd 255，x86_64）。
 
 完整操作手册（含升级/续证/回滚/排障/12 条交付命令）在
 `docs/signaling-deploy-runbook.md`；证书体系（自签 → Let's Encrypt / step-ca）在
