@@ -114,7 +114,7 @@ foreach ($f in @($hostLog, "${hostLog}.err", $clientLog, "${clientLog}.err", $fr
 }
 
 Write-Host ""
-Write-Host "== 真客户端冒烟：Windows host/client -> WSL 信令 $SignalHost`:$SignalPort（TLS 1.3 + pin） =="
+Write-Host "== 真客户端冒烟：Windows host/client -> 信令服务 $SignalHost`:$SignalPort（TLS 1.3 + pin） =="
 Write-Host "  host=$HostExe"
 Write-Host "  client=$ClientExe"
 Write-Host "  workdir=$WorkDir"
@@ -161,10 +161,10 @@ try {
     }
     if ($null -eq $pairCode) {
         $tail = if (Test-Path "${hostLog}.err") { (Get-Content "${hostLog}.err" -Tail 5 -Encoding UTF8) -join " / " } else { "" }
-        Add-Check "host 在 WSL 信令上完成 register" $false $tail
+        Add-Check "host 在信令服务上完成 register" $false $tail
         throw "host 未注册成功"
     }
-    Add-Check "host 在 WSL 信令上完成 register（pair_code=$pairCode）" $true ""
+    Add-Check "host 在信令服务上完成 register（pair_code=$pairCode）" $true ""
     Add-Check "host 会话通道 TLS 身份已建立（session_tls=on）" ($null -ne $hostSessionPin) $(if ($hostSessionPin) { "spki_pin=" + $hostSessionPin.Substring(0, 16) + "…" } else { "日志无 session_tls=on" })
 
     if ($null -eq $hostSessionPin) {
