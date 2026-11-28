@@ -1201,6 +1201,19 @@ Status RunHost(const HostConfig& config) {
     (void)session.Pump();
     pump_video();
 
+    // COL-86：stuck key 看门狗。被控端把 keydown 发出来却丢了 keyup 时（socket 抖动、
+    // 客户端那条发送异常被吃掉），系统会按自动重复速率一直出那个字符——用户看到的是
+    // 「连续 aaaa…」。这里是最后一道防线，与客户端自己的释放互为兜底：任何一侧漏了，
+    // 另一侧都能在 2 秒内把键抬起来。
+    std::vector<input::StuckKeyRelease> stuck_keys;
+    (void)pipeline.Tick(&stuck_keys);
+    for (const input::StuckKeyRelease& key : stuck_keys) {
+      std::printf("stuck_key_released scan=0x%X held_ms=%llu\n",
+                  static_cast<unsigned>(key.scan_code),
+                  static_cast<unsigned long long>(key.held_us / 1000));
+      std::fflush(stdout);
+    }
+
     // 锁状态变化在**每一拍**取一次：锁屏是个「按下去就生效」的动作，缓一个窗口再推
     // 就等于让客户端在那段时间里显示相反的状态。
     const int lock_state_change = pending_lock_state.exchange(-1);
