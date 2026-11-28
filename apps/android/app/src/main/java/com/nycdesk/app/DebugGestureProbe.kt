@@ -6,11 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.os.Build
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.TextView
 import java.security.KeyStore
 import android.util.Log
 import com.nycdesk.app.crypto.IdentityState
@@ -66,7 +69,28 @@ object DebugGestureProbe {
                             it, dx, dy,
                             intent.getIntExtra("jitter", 0),
                             intent.getIntExtra("spread", 0),
+                            intent.getIntExtra("step", 8).toFloat(),
+                            intent.getIntExtra("dt", 16).toLong(),
                         )
+                        reportDiag(it, "scroll")
+                    }
+                    // 带真实噪声的双指拖动：两根手指**各自独立**抖动（±jitter_mm 毫米）、
+                    // 间距另加 drift_dp 峰峰的缓慢漂移、中点匀速走 dy。60Hz 真实节奏。
+                    // 与 JVM 夹具（TouchGestureTrackerTest.noisyTwoFingerDrag）同一套噪声模型，
+                    // 这样「单测绿」与「真机绿」说的是同一件事。
+                    "noisy" -> padProvider()?.let {
+                        injectNoisyDrag(
+                            it,
+                            intent.getIntExtra("dx", 0),
+                            intent.getIntExtra("dy", 600),
+                            intent.getIntExtra("jitter_mm", 2).toFloat(),
+                            intent.getIntExtra("drift_dp", 8).toFloat(),
+                            intent.getIntExtra("frames", 40),
+                            // phase 挪一下两指噪声的相位：同一套噪声模型的不同「实现」，
+                            // 验收要的是分布（12 次里有几次判成缩放），不是某一次的运气。
+                            intent.getFloatExtra("phase", 0f),
+                        )
+                        reportDiag(it, "noisy")
                     }
                     // 复位缩放：几何是输入路由的判据（1x 走滚轮、放大走平移），
                     // 不给出复位入口就无法在同一段会话里分别量两条路。
@@ -79,6 +103,7 @@ object DebugGestureProbe {
                             intent.getIntExtra("span0", 0),
                             intent.getIntExtra("span1", 0),
                         )
+                        reportDiag(it, "pinch")
                     }
                     // 工具条的真实屏幕矩形。自动化脚本要「拖到中点」，而 placeToolbar 的日志
                     // 只在位置变化时打，拿它当当前值会瞄到上一次的位置（真机上瞄空过三次）。
@@ -90,6 +115,32 @@ object DebugGestureProbe {
                             "NYCDESK",
                             "probe_toolbar_rect=${loc[0]},${loc[1]},${v.width}x${v.height}",
                         )
+                    }
+                    // 工具条上每个按钮的**文字与屏幕矩形**：真机 30fps 视频下 `uiautomator dump`
+                    // 必然取不到 idle state（实测 ERROR: could not get idle state），
+                    // 自动化要点「旋转」「锁定」只能靠控件自己报坐标。
+                    "buttons" -> toolbarProvider()?.let { bar ->
+                        val group = bar as? ViewGroup
+                        val loc = IntArray(2)
+                        bar.getLocationOnScreen(loc)
+                        Log.i("NYCDESK", "probe_toolbar=${loc[0]},${loc[1]},${bar.width}x${bar.height}")
+                        // 两层：工具条 → 抓手/按钮行/胶囊；按钮行 → 各个按钮。
+                        fun dump(container: ViewGroup, prefix: String) {
+                            for (index in 0 until container.childCount) {
+                                val child = container.getChildAt(index)
+                                val at = IntArray(2)
+                                child.getLocationOnScreen(at)
+                                val label = (child as? TextView)?.text?.toString() ?: ""
+                                val state = if (child.visibility == View.VISIBLE) "" else "gone"
+                                Log.i(
+                                    "NYCDESK",
+                                    "probe_button#$prefix$index text=$label rect=${at[0]},${at[1]}," +
+                                        "${child.width}x${child.height} $state",
+                                )
+                                if (child is ViewGroup) dump(child, "$prefix$index.")
+                            }
+                        }
+                        if (group != null) dump(group, "")
                     }
                     "clear" -> fieldProvider()?.let { field ->
                         activity.runOnUiThread { field.setText("") }
@@ -108,8 +159,10 @@ object DebugGestureProbe {
                 }
             }
         }
-        @Suppress("UnspecifiedRegisterReceiverFlag")
-        activity.registerReceiver(receiver, IntentFilter(ACTION))
+        // targetSdk 34 上动态注册的接收者默认**不对外**：`adb shell am broadcast` 来自 shell（另一个 UID），
+        // 会被静默丢掉（记录里一个 receiver 都没有，日志一片空白 —— 2026-11-28 实测踩过）。
+        // 这里显式 RECEIVER_EXPORTED，把「调试通道能被 adb 触发」这件事写死；release 构建根本走不到这里。
+        registerExported(activity, receiver, ACTION)
 
         // 身份自检用独立 action：它不该和手势注入共用一条广播（一个发手势的脚本
         // 不应该顺手把身份删了重建）。
@@ -118,8 +171,23 @@ object DebugGestureProbe {
                 DebugIdentityProbe.run()
             }
         }
-        @Suppress("UnspecifiedRegisterReceiverFlag")
-        activity.registerReceiver(identityReceiver, IntentFilter(DebugIdentityProbe.ACTION))
+        registerExported(activity, identityReceiver, DebugIdentityProbe.ACTION)
+    }
+
+    /** API 33 起动态注册必须声明是否对外；更老的版本没有这个参数。 */
+    private fun registerExported(activity: Activity, receiver: BroadcastReceiver, action: String) {
+        val filter = IntentFilter(action)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            activity.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            activity.registerReceiver(receiver, filter)
+        }
+    }
+
+    /** 注入结束后把判定现场打一行日志：验收脚本按 verdict / 格数断言，不用截图数格子。 */
+    private fun reportDiag(pad: InputPadView, tag: String) {
+        Log.i("NYCDESK", "probe_gesture=$tag ${pad.currentDiag().summary()}")
     }
 
     private fun isDebuggable(context: Context): Boolean =
@@ -138,6 +206,8 @@ object DebugGestureProbe {
         dy: Int,
         spanJitterDp: Int = 0,
         spreadDp: Int = 0,
+        stepPx: Float = 8f,
+        frameMs: Long = 16L,
     ) {
         val width = pad.width
         val height = pad.height
@@ -153,7 +223,8 @@ object DebugGestureProbe {
         // 只能靠这一项（jitter 是围绕初值的摆动，均值不变）。
         val spreadHalf = spreadDp * pad.resources.displayMetrics.density / 2f
         var halfNow = halfSpan
-        val step = 8f
+        // 步长与帧间隔一起决定**瞬时速度**（滚轮手感自适应按速度换算步长），所以两者都要能调。
+        val step = stepPx.coerceAtLeast(1f)
         val totalDx = dx.toFloat()
         val totalDy = dy.toFloat()
         val distance = kotlin.math.hypot(totalDx, totalDy)
@@ -195,10 +266,10 @@ object DebugGestureProbe {
         }
 
         send(MotionEvent.ACTION_DOWN, 1, clock)
-        clock += 16
+        clock += frameMs
         send(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, clock)
         for (index in 0 until steps) {
-            clock += 16
+            clock += frameMs
             pathX += deltaX
             pathY += deltaY
             // 抖动逐帧换向（±jitterHalf）：间距围绕初值来回摆，模拟两根手指不同步；
@@ -207,10 +278,85 @@ object DebugGestureProbe {
             halfNow = halfSpan + spreadHalf * (index + 1) / steps + jitter
             send(MotionEvent.ACTION_MOVE, 2, clock)
         }
-        clock += 16
+        clock += frameMs
         send(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, clock)
-        clock += 16
+        clock += frameMs
         send(MotionEvent.ACTION_UP, 1, clock)
+    }
+
+    /**
+     * 带真实噪声的双指拖动（60Hz）：两根手指各自独立抖动、间距缓慢漂移、中点匀速。
+     *
+     * 为什么非要有这条：[injectTwoFingerDrag] 让两指严格对称、间距恒定，判据永远不会被
+     * 「间距」抢走，于是旧夹具 20/20 判滚动 —— 而用户真手一划就是滚不动。噪声的形状
+     * （幅度、频率、两指是否同相）决定仲裁会不会在头几帧锁成缩放，必须在真机的输入面上量。
+     */
+    private fun injectNoisyDrag(
+        pad: InputPadView,
+        dx: Int,
+        dy: Int,
+        jitterMm: Float,
+        driftDp: Float,
+        frames: Int,
+        phase: Float = 0f,
+    ) {
+        val width = pad.width
+        val height = pad.height
+        if (width <= 0 || height <= 0) return
+        val density = pad.resources.displayMetrics.density
+        // 1mm ≈ 6.299dp（1dp = 1/160 英寸）；换算成像素才与 View 坐标同单位。
+        val mmPx = jitterMm * 6.299f * density
+        val halfSpan = height / 4f
+        val cx = width / 2f
+        val cy = height / 2f
+        val count = frames.coerceAtLeast(2)
+
+        var clock = SystemClock.uptimeMillis()
+        val downTime = clock
+
+        fun send(action: Int, pointerCount: Int, x: Float, yA: Float, yB: Float, nextClock: Long) {
+            val properties = Array(pointerCount) { index ->
+                MotionEvent.PointerProperties().apply {
+                    id = index
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                }
+            }
+            val coords = Array(pointerCount) { index ->
+                MotionEvent.PointerCoords().apply {
+                    this.x = x
+                    this.y = if (pointerCount == 1 || index == 0) yA else yB
+                    pressure = 1f
+                    size = 1f
+                }
+            }
+            val event = MotionEvent.obtain(
+                downTime, nextClock, action, pointerCount, properties, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            pad.dispatchTouchEvent(event)
+            event.recycle()
+        }
+
+        send(MotionEvent.ACTION_DOWN, 1, cx, cy - halfSpan, cy + halfSpan, clock)
+        clock += 90L   // 第二根手指晚 ~90ms 落下：真人两只手不可能同时到
+        send(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, cx, cy - halfSpan, cy + halfSpan, clock)
+
+        for (i in 1..count) {
+            clock += 16L
+            val p = i.toFloat()
+            // 与 JVM 夹具同一组频率/相位：两根手指独立抖，幅度是正弦峰值。
+            val nA = (kotlin.math.sin(p * 0.55f + phase) * 0.6f +
+                kotlin.math.sin(p * 1.7f + 1.3f + phase) * 0.4f) * mmPx
+            val nB = (kotlin.math.sin(p * 0.47f + 2.1f + phase * 1.3f) * 0.6f +
+                kotlin.math.sin(p * 1.9f + phase * 0.7f) * 0.4f) * mmPx
+            val drift = kotlin.math.sin(p * 0.12f) * driftDp / 2f * density
+            val midY = cy + dy.toFloat() * i / count
+            val midX = cx + dx.toFloat() * i / count
+            send(MotionEvent.ACTION_MOVE, 2, midX + (nA + nB) * 0.15f, midY - halfSpan + nA + drift, midY + halfSpan + nB + drift, clock)
+        }
+        send(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, cx, cy + dy - halfSpan, cy + dy + halfSpan, clock)
+        clock += 16L
+        send(MotionEvent.ACTION_UP, 1, cx, cy + dy - halfSpan, cy + dy, clock)
     }
 
     /**

@@ -63,6 +63,17 @@ class RemoteViewport(
     val isZoomed: Boolean get() = abs(scale - 1.0) > SCALE_EPSILON
 
     /**
+     * 放大到「值得用双指平移」的程度了吗（5% 带宽）。
+     *
+     * 为什么不能直接用 [isZoomed]（1e-6 容差）当输入路由的判据：手指落地的一次抖动就可能
+     * 把倍数带到 1.004x —— 视觉上看不出来（界面读数按 %.1f 显示还是 1.0x），但 [isZoomed] 为真，
+     * 于是之后**所有**双指拖动都被路由成平移视口；而 1.004x 几乎没有可挪的余量，
+     * 表现就是「双指怎么划都不动，一个包都不发」（2026-11-28 真机实测复现）。
+     * 5% 以内没有可看的东西，按 1x 处理才符合用户感知：那时双指就该滚页面。
+     */
+    val isPannable: Boolean get() = abs(scale - 1.0) > PAN_SCALE_BAND
+
+    /**
      * 画面是否偏离了居中位置（缩放或平移过）。
      *
      * 与 [isZoomed] 分开：复位按钮的显示条件是这个（平移过也该能一键回中），
@@ -266,6 +277,9 @@ class RemoteViewport(
 
         /** 浮点往返后 scale 很难恰好回到 1.0，判定「未缩放」留一点容差。 */
         const val SCALE_EPSILON: Double = 1e-6
+
+        /** 双指平移的起效带宽：5% 以内视为「没放大」，那时双指拖动该滚远端页面。 */
+        const val PAN_SCALE_BAND: Double = 0.05
 
         /** 平移量小于该值视为 0（浮点残留）。 */
         const val PAN_EPSILON: Double = 1e-6

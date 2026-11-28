@@ -2,6 +2,7 @@ package com.nycdesk.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
@@ -58,6 +59,10 @@ import com.nycdesk.app.protocol.Candidate
 import com.nycdesk.app.protocol.RemoteDisplay
 import com.nycdesk.app.protocol.Reply
 import com.nycdesk.app.session.SessionForegroundService
+import com.nycdesk.app.view.OrientationChoice
+import com.nycdesk.app.view.OrientationState
+import com.nycdesk.app.view.RequestedOrientation
+import com.nycdesk.app.view.ScreenDirection
 import com.nycdesk.app.session.SessionLifecycle
 import com.nycdesk.app.view.FloatingToolbar
 import com.nycdesk.app.view.InputPadView
@@ -133,6 +138,14 @@ class MainActivity : Activity() {
 
     /// 工具条位置状态（两个轴的归一化位置 / 是否收起）。改它必同时落盘，下次进会话还在原位。
     private var toolbarAnchor: ToolbarAnchor = ToolbarAnchor.DEFAULT
+
+    /// 屏幕方向偏好（自动/强制横/强制竖 + 是否钉住当前）。落盘；按钮上直接显示当前规则。
+    private var orientationState: OrientationState = OrientationState()
+
+    /// 方向两个按钮与手势诊断开关（诊断在控制面板里，默认关）。
+    private lateinit var rotateButton: TextView
+    private lateinit var lockOrientationButton: TextView
+    private lateinit var diagToggleButton: TextView
 
     /// 正在被手指拖动。拖动期间禁止按锚点重排 —— 否则 stage 的 layout 回调会
     /// 在每个 MOVE 之后把工具条拽回原位，手感是「怎么拖都不动」（真机踩过）。
@@ -271,6 +284,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 方向偏好要在 buildRoot 之前读：按钮一建出来就得是上次那条规则，
+        // 否则会先闪一下「旋转·自动」再跳成「已锁定横」。
+        orientationState = loadOrientation()
         setContentView(buildRoot())
         loadEndpoint()
         prefillFromIntent()
@@ -278,6 +294,8 @@ class MainActivity : Activity() {
         renderState()
         // 首帧之前也要按 16:9 摆好画面（否则会先按 MATCH_PARENT 拉伸一帧再跳）。
         refreshGeometry()
+        // 把读完的方向偏好真正交给系统（自动 = UNSPECIFIED，等于没设过）。
+        applyOrientation(orientationState)
         if (autoConnect) attemptConnect(simulated = false)
     }
 
@@ -410,6 +428,11 @@ class MainActivity : Activity() {
         autoConnect = intent.getBooleanExtra("auto_connect", false)
         // 可选：直连场景被控端开了 --require-code 时，用 srp_code 做会话层 SRP-6a 握手。
         intent.getStringExtra("srp_code")?.let { srpCode = it }
+        // 手势诊断叠加层（默认关）：`--ez diag_gesture true` 起会话，自动化就能直接录判定值。
+        if (intent.getBooleanExtra("diag_gesture", false)) {
+            inputPad?.showGestureDiag = true
+            diagToggleButton.text = DIAG_ON_LABEL
+        }
     }
 
     // ---------- UI 构建 ----------
@@ -983,6 +1006,15 @@ class MainActivity : Activity() {
         }.apply { visibility = View.GONE }
         actions.addView(resetZoomButton)
 
+        // 方向：用户机器上系统自动旋转是关的（`accelerometer_rotation=0`），「跟随系统」等于永远不转。
+        // 两个按钮把规则摆在明面上 —— `旋转·自动/横屏/竖屏` 是**目标**，`锁定` 是**不许它自己动**。
+        rotateButton = barButton(orientationState.rotateLabel) { rotateOrientation() }
+        actions.addView(rotateButton)
+        lockOrientationButton = barButton(orientationState.lockLabel(currentDirection())) {
+            toggleOrientationLock()
+        }
+        actions.addView(lockOrientationButton)
+
         val sheet = barButton("面板") { toggleControlSheet() }
         sheetToggle = sheet
         actions.addView(sheet)
@@ -1049,6 +1081,12 @@ class MainActivity : Activity() {
             setPadding(0, dp(4), 0, dp(4))
         }
         sheetCol.addView(coordReadout)
+
+        // 手势诊断（默认关）：复现「双指拖动滚不动」时，这一行把判定、两个进度和已发格数
+        // 摆到画面左上角。开关放在面板里而不是工具条上 —— 它是复现问题的工具，不是日常按钮。
+        diagToggleButton = barButton(DIAG_OFF_LABEL) { toggleGestureDiag() }
+        diagToggleButton.contentDescription = "手势诊断叠加层开关（判定 / 进度 / 已发格数）"
+        sheetCol.addView(diagToggleButton)
 
         // 目标屏选择器（多屏）：屏表 ≤1 时整行隐藏 —— 绝大多数用户是单屏，
         // 不该为了一个用不到的功能多出两行控件。芯片横向滚动，避免窄屏换行。
@@ -1670,6 +1708,13 @@ class MainActivity : Activity() {
         /// 浮动工具条的位置状态（"right,0.9200,0" 这样一行：贴边 / 纵向归一化 / 是否收起）。
         const val KEY_TOOLBAR_ANCHOR = "toolbar_anchor"
 
+        /// 屏幕方向偏好（"auto,0"：目标 + 是否锁定当前方向）。
+        const val KEY_ORIENTATION = "orientation"
+
+        /// 手势诊断开关的两种文案（按钮本身就当状态指示用）。
+        const val DIAG_ON_LABEL = "诊断：开"
+        const val DIAG_OFF_LABEL = "诊断：关"
+
         /// 工具条与画面边缘的留白：贴边不等于压边，深色背景上留一点才看得出是浮起来的。
         const val TOOLBAR_MARGIN_DP = 6
 
@@ -2219,6 +2264,61 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 当前屏幕方向（只区分两极：锁定与重排都只需要这个）。 */
+    private fun currentDirection(): ScreenDirection =
+        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            ScreenDirection.LANDSCAPE
+        } else {
+            ScreenDirection.PORTRAIT
+        }
+
+    private fun loadOrientation(): OrientationState = OrientationState.decode(
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_ORIENTATION, null),
+    )
+
+    private fun rotateOrientation() = applyOrientation(orientationState.rotate())
+
+    private fun toggleOrientationLock() = applyOrientation(orientationState.toggleLock())
+
+    /**
+     * 落定方向偏好：按钮文案、落盘、把期望方向交给系统。
+     *
+     * 为什么文案要在这里刷：`onConfigurationChanged` 只在**真的转了**的时候来；
+     * 用户按了按钮而系统因故没转（例如已经在这一极），按钮也必须立刻反映他按到了什么。
+     */
+    private fun applyOrientation(state: OrientationState) {
+        orientationState = state
+        if (::rotateButton.isInitialized) {
+            rotateButton.text = state.rotateLabel
+            rotateButton.contentDescription =
+                "旋转屏幕方向（自动 → 横屏 → 竖屏 循环，当前 ${state.choice.label}）"
+            lockOrientationButton.text = state.lockLabel(currentDirection())
+            lockOrientationButton.contentDescription = if (state.locked) {
+                "当前方向已锁定，点一下解锁（回到 ${state.choice.label}）"
+            } else {
+                "锁定当前屏幕方向"
+            }
+        }
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_ORIENTATION, state.encode())
+            .apply()
+        val requested = when (state.requested(currentDirection())) {
+            RequestedOrientation.UNSPECIFIED -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            RequestedOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            RequestedOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        requestedOrientation = requested
+        Log.i("NYCDESK", "orientation=${state.encode()} requested=$requested")
+    }
+
+    /** 手势诊断叠加层开关：状态只在输入面上（它是唯一知道判定结果的地方）。 */
+    private fun toggleGestureDiag() {
+        val on = !(inputPad?.showGestureDiag ?: false)
+        inputPad?.showGestureDiag = on
+        diagToggleButton.text = if (on) DIAG_ON_LABEL else DIAG_OFF_LABEL
+        Log.i("NYCDESK", "gesture_diag=$on")
+    }
+
     /** 重排画面 + 刷新几何读数（帧尺寸与缩放倍数）。 */
     private fun refreshGeometry() {
         applyVideoGeometry()
@@ -2231,7 +2331,9 @@ class MainActivity : Activity() {
         resetZoomButton.visibility = if (viewport.isZoomed || viewport.isPanned) View.VISIBLE else View.GONE
         // 双指拖动走哪条路由由「是否放大」决定：放大后有内容可挪 → 平移视口；
         // 1x 时画面完整可见 → 继续滚远端页面（两者都不丢）。
-        inputPad?.twoFingerPansViewport = viewport.isZoomed
+        // 用 isPannable 而不是 isZoomed：1% 的假缩放（手指落地抖一下）会让之后所有双指拖动
+        // 都去平移一个「几乎没余量」的视口，表现就是「双指怎么划都不动」。
+        inputPad?.twoFingerPansViewport = viewport.isPannable
         updatePointerGain()
         // 几何是输入路由的判据之一（双指拖动是平移还是滚页面）。真机上
         // 面板上看不到这行字时，logcat 里必须有据可查，否则「为什么不发滚轮包」只能靠猜。
@@ -2510,6 +2612,10 @@ class MainActivity : Activity() {
         // 黑边、输入面的归一化基准、相对位移增益全都要跟着变。
         planner.reset()
         refreshGeometry()
+        // 锁定态下按钮写的是「锁定·横/竖」，转屏之后那一极也变了。
+        if (::lockOrientationButton.isInitialized) {
+            lockOrientationButton.text = orientationState.lockLabel(currentDirection())
+        }
         // 回调里读到的宽高可能还是旧值（布局在下一帧才落定），再补一次。
         sessionPane.post {
             refreshGeometry()

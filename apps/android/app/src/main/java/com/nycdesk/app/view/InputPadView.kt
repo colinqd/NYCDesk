@@ -6,7 +6,9 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.view.MotionEvent
 import android.view.View
+import com.nycdesk.app.input.GestureVerdict
 import com.nycdesk.app.input.TouchGestureTracker
+import java.util.Locale
 import kotlin.math.hypot
 
 /**
@@ -96,6 +98,20 @@ class InputPadView(context: Context) : View(context) {
     var viewport: RemoteViewport? = null
 
     /**
+     * 是否在画面左上角画手势诊断（默认关）。
+     *
+     * 为什么要它能开：用户能提供的只有一句「双指拖动滚不动」，而判定成缩放/平移/未定
+     * 与「判成滚动但格数一直是 0」是完全不同的三件事。把判定、两个进度和已发格数摆在
+     * 画面上，他复现一次截图就能把问题定位到层，不用来回猜「他是不是处在放大态」。
+     */
+    var showGestureDiag: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    /**
      * 是否在指尖处画一个按压提示环。
      *
      * 只在**绝对定位**语义下打开：那时指尖就是远端光标的位置，画出来是诚实的提示；
@@ -130,6 +146,14 @@ class InputPadView(context: Context) : View(context) {
         wheelUnit = TouchGestureTracker.DEFAULT_WHEEL_UNIT,
         pinchSlopPx = TouchGestureTracker.DEFAULT_PINCH_SLOP_DP * density,
     )
+
+    private val diagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#E6EDF3")
+        textSize = dip(11f)
+    }
+    private val diagBackground = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#CC0D1117")
+    }
 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#D29922")
@@ -194,6 +218,16 @@ class InputPadView(context: Context) : View(context) {
             invalidate()
         }
         tracker.onRelease = { onRelease?.invoke() }
+        // 定性那一刻落一行日志：onWheel/onZoom 只在真发帧时响，照不出「被判成缩放所以没有滚轮」
+        // 这一层，而这正是 2026-11-28 用户报「双指拖动滚不动」的最可能形态。
+        tracker.onDecide = { verdict, pinch, scroll ->
+            android.util.Log.i(
+                "NYCDESK",
+                "gesture_out=decide verdict=${verdict.name.lowercase(Locale.US)}" +
+                    " pinch=${twoDecimals(pinch)} scroll=${twoDecimals(scroll)}",
+            )
+            if (showGestureDiag) invalidate()
+        }
     }
 
     /**
@@ -233,12 +267,38 @@ class InputPadView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (showGestureDiag) drawDiag(canvas)
         // 输入面本身**不画任何框线**：画面就是它，多画一根线就是把「一块屏」又切回两块。
         // 唯一的绘制是按住状态下的指尖提示环（只在绝对定位语义下有意义）。
         if (!showFingerFeedback) return
         if (lastX < 0f || lastY < 0f) return
         if (!tracker.isButtonHeld && !externalButtonHeld) return
         canvas.drawCircle(lastX, lastY, dip(18f), ringPaint)
+    }
+
+    /**
+     * 诊断叠加层：一行字，左上角，深底浅字。
+     *
+     * 画在**输入面自己**身上而不是另加一个 View：它与手势判定同源同帧，不会出现
+     * 「界面说滚动、判定其实是缩放」这种两处各自推算的漂移。
+     */
+    private fun drawDiag(canvas: Canvas) {
+        val text = tracker.diag().summary()
+        diagPaint.textSize = dip(11f)
+        val pad = dip(6f)
+        canvas.drawRect(0f, 0f, diagPaint.measureText(text) + pad * 2, diagPaint.textSize + pad * 2, diagBackground)
+        canvas.drawText(text, pad, pad + diagPaint.textSize, diagPaint)
+    }
+
+    private fun twoDecimals(value: Float): String = String.format(Locale.US, "%.2f", value)
+
+    /** 判定现场快照：调试探针（[com.nycdesk.app.DebugGestureProbe]）与验收脚本读它，与叠加层同源。 */
+    fun currentDiag(): com.nycdesk.app.input.GestureDiag = tracker.diag()
+
+    /** 打开诊断时每一帧触摸都要重画：不然屏幕上的判定会停在上一根手指抬起时的样子。 */
+    private fun touchHandled(): Boolean {
+        if (showGestureDiag) invalidate()
+        return true
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -251,7 +311,7 @@ class InputPadView(context: Context) : View(context) {
                 // 锁存开关已经按着左键时，长按逻辑让位：那根手指的意图是「拖」，
                 // 再排一次长按定时器就会在拖动途中多出一次右键单击。
                 if (event.pointerCount == 1 && !externalButtonHeld) scheduleLongPress()
-                return true
+                return touchHandled()
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // 第二根手指落下：撤销长按定时器，交给判定器决定捏合还是滚动。
@@ -260,19 +320,20 @@ class InputPadView(context: Context) : View(context) {
                     centroidX(event), centroidY(event), event.eventTime,
                     event.pointerCount, spanOf(event),
                 )
-                return true
+                return touchHandled()
             }
             MotionEvent.ACTION_MOVE -> {
                 // 一旦移动，长按就不再成立（判定器自己也会按阈值复核）。
                 tracker.move(
                     centroidX(event), centroidY(event), event.pointerCount, spanOf(event),
+                    event.eventTime,
                 )
-                return true
+                return touchHandled()
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 // 抬起的是副指：剩余手指数交给判定器，≥1 时保持当前手势状态不误判成 tap。
                 tracker.up(event.x, event.y, event.eventTime, event.pointerCount - 1)
-                return true
+                return touchHandled()
             }
             MotionEvent.ACTION_UP -> {
                 cancelLongPressTimer()
@@ -280,7 +341,7 @@ class InputPadView(context: Context) : View(context) {
                 lastX = -1f
                 lastY = -1f
                 invalidate()
-                return true
+                return touchHandled()
             }
             MotionEvent.ACTION_CANCEL -> {
                 cancelLongPressTimer()
@@ -288,7 +349,7 @@ class InputPadView(context: Context) : View(context) {
                 lastX = -1f
                 lastY = -1f
                 invalidate()
-                return true
+                return touchHandled()
             }
         }
         return super.onTouchEvent(event)

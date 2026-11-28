@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import kotlin.math.sin
 
 /**
  * TouchGestureTracker 的 JVM 单测：不依赖 Android 框架、不依赖模拟器。
@@ -462,6 +463,7 @@ class TouchGestureTrackerTest {
         tracker.twoFingerPansViewport = true
         twoFingersDown()
         tracker.move(200f, 100f, 2, 300f)   // 间距 200→300，越过 100px 阈值
+        tracker.move(200f, 100f, 2, 320f)   // 第二帧确认（捏合要连续两帧）
 
         assertEquals(1, zoomFactors.size)
         assertTrue("捏合优先于平移", pans.isEmpty())
@@ -600,15 +602,17 @@ class TouchGestureTrackerTest {
     @Test
     fun pinch_emitsZoomAndNoWheel() {
         twoFingersDown()
-        tracker.move(200f, 100f, 2, 300f)   // 间距 200→300，越过 100px 阈值
-        tracker.move(200f, 100f, 2, 400f)   // 再放大 100px
+        tracker.move(200f, 100f, 2, 300f)   // 间距 200→300：进度 1.0，但捏合要连续两帧才定性
+        tracker.move(200f, 100f, 2, 400f)   // 第二帧确认 → 定性，并把「落手→此刻」的整段倍数补上
+        tracker.move(200f, 100f, 2, 500f)   // 定性之后的增量
         tracker.up(200f, 100f, 20L, 1)
         tracker.up(200f, 100f, 30L, 0)
 
         assertEquals(2, zoomFactors.size)
-        // 第一次要把「判定前已经发生的间距变化」一次性补上（否则画面会跳一下）。
-        assertEquals(1.5f, zoomFactors[0], 1e-4f)
-        assertEquals(400f / 300f, zoomFactors[1], 1e-4f)
+        // 第一次要把「定性前已经发生的间距变化」一次性补上（否则画面会跳一下）：
+        // 定性发生在 400px 那一帧，所以补的是 400/200，而不是越过阈值那一刻的 300/200。
+        assertEquals(2.0f, zoomFactors[0], 1e-4f)
+        assertEquals(500f / 400f, zoomFactors[1], 1e-4f)
         assertFalse("捏合期间不能发滚轮", events.any { it.startsWith("wheel(") })
     }
 
@@ -709,6 +713,12 @@ class TouchGestureTrackerTest {
         for (frame in frames) {
             t.move(cx + frame.dx, cy + frame.dy, 2, startSpan + frame.spanDelta)
             if (wheel || zoom) break
+        }
+        // 没定性就把最后一帧**再保持一帧**：判成捏合要连续两帧成立（[TouchGestureTracker.ZOOM_CONFIRM_FRAMES]，
+        // 防手指落地的间距尖峰），而这张表写的是「动作是什么形状」而不是「第几帧定性」。
+        if (!wheel && !zoom) {
+            val last = frames.last()
+            t.move(cx + last.dx, cy + last.dy, 2, startSpan + last.spanDelta)
         }
         return when {
             zoom -> Verdict.ZOOM
@@ -814,5 +824,117 @@ class TouchGestureTrackerTest {
         tracker.move(900f, 900f, 2, 300f)   // 中点位移进度远超 1.0
 
         assertFalse("锁定后翻盘会让缩放中途突然翻页", events.any { it.startsWith("wheel(") })
+    }
+
+    // ---------- 捏合要连续两帧才定性（2026-11-28 真机：落地瞬间的间距尖峰会锁成缩放） ----------
+
+    /**
+     * 第二根手指落地时手还在沉降：头一帧的间距变化可以远超捏合阈值，而中点还没走。
+     *
+     * 旧口径在这一帧就把整条手势锁成缩放 —— 真机上这比「这次没滚起来」严重得多：
+     * 倍数变成 1.0x 出头的某个值（界面按 %.1f 显示仍是 1.0x），随后 `isZoomed` 为真，
+     * 双指拖动被路由成平移视口，而 1.004x 没有可挪余量，于是**之后整场会话都滚不动**。
+     */
+    @Test
+    fun landingSpike_singleFramePinchDoesNotLockZoom() {
+        twoFingersDown()                       // 间距 200，阈值：捏合 100、中点 50
+        // 第一帧：间距瞬间 +120（进度 1.2）、中点只走 5（进度 0.1）—— 这就是落地那一压。
+        tracker.move(205f, 105f, 2, 320f)
+        // 之后手稳住了：间距不再变，中点匀速往下。
+        tracker.move(205f, 165f, 2, 320f)
+        tracker.move(205f, 265f, 2, 320f)
+        tracker.up(205f, 265f, 30L, 0)
+
+        assertTrue("落地尖峰不该锁成缩放", zoomFactors.isEmpty())
+        assertTrue("这一划应当判成滚动，实际 $events", events.any { it.startsWith("wheel(") })
+    }
+
+    /** 捏合确实要连续两帧成立才算数：一帧尖峰之后回到阈值内，就不该定性。 */
+    @Test
+    fun zoom_needsTwoConsecutiveFrames() {
+        twoFingersDown()
+        tracker.move(200f, 100f, 2, 320f)   // 间距进度 1.2（第 1 帧）
+        tracker.move(200f, 100f, 2, 230f)   // 退回到 0.3 → 连续帧中断
+        assertTrue("一帧尖峰不是捏合", zoomFactors.isEmpty())
+
+        tracker.move(200f, 100f, 2, 340f)   // 又回到 1.4（第 1 帧）
+        tracker.move(200f, 100f, 2, 350f)   // 连续第 2 帧 → 定性
+        assertEquals(1, zoomFactors.size)
+    }
+
+    // ---------- 真实噪声下的双指拖动（2026-11-28 用户报「双指拖动不出滚轮」） ----------
+
+    /**
+     * 真人双指拖动的注入夹具：60Hz、两指各自**独立**抖动、间距缓慢漂移、中点匀速前进。
+     *
+     * 为什么合成事件测不出来：NYCD-55 的夹具让两根手指对称、间距恒定，判据永远不会被间距抢走，
+     * 于是 20/20 判滚动。真人不是这样 —— 两根手指属于同一只手却不可能完全同步，
+     * 落地瞬间还会压一下；间距的变化和「刻意捏合」在头几帧长得一模一样。
+     *
+     * 噪声模型（全部确定性，无随机数，跑多少次都一样）：
+     *   * 每根手指两条不同频率的正弦叠加，幅度 [jitterMm]（±1–3mm 是手抖与落地压感的量级）；
+     *   * 间距另加 [driftDp] 峰峰的缓慢漂移（手指没刻意捏，但绝不会一丝不动）；
+     *   * 中点匀速 600px，60Hz。
+     */
+    private fun noisyTwoFingerDrag(
+        jitterMm: Float,
+        driftDp: Float = 8f,
+        density: Float = 2.75f,
+        frames: Int = 60,
+        travelPx: Float = 600f,
+    ): List<String> {
+        val mm = jitterMm * 6.299f * density
+        val dp = { v: Float -> v * density }
+        val halfSpan = dp(55f)
+        val cx = 540f
+        val cy = 1000f
+        val log = mutableListOf<String>()
+        val t = TouchGestureTracker(
+            tapSlopPx = dp(TouchGestureTracker.DEFAULT_TAP_SLOP_DP),
+            wheelStepPx = dp(TouchGestureTracker.DEFAULT_WHEEL_STEP_DP),
+            pinchSlopPx = dp(TouchGestureTracker.DEFAULT_PINCH_SLOP_DP),
+        )
+        t.onWheel = { d, _, _ -> log += "wheel($d)" }
+        t.onHWheel = { d, _, _ -> log += "hwheel($d)" }
+        t.onZoom = { _, _, f -> log += "zoom($f)" }
+
+        var clock = 0L
+        // 第一根手指先落，第二根 ~90ms 后才落下：真人两只手不可能同时到。
+        t.down(cx, cy - halfSpan, clock)
+        clock += 90L
+        t.down(cx, cy + halfSpan, clock, 2, 2f * halfSpan)
+        val perFrame = travelPx / frames
+        for (i in 1..frames) {
+            clock += 16L
+            val p = i.toFloat()
+            // 两根手指各自的抖动：频率/相位都不同，幅度是正弦的峰值。
+            val nA = (sin(p * 0.55f) * 0.6f + sin(p * 1.7f + 1.3f) * 0.4f) * mm
+            val nB = (sin(p * 0.47f + 2.1f) * 0.6f + sin(p * 1.9f) * 0.4f) * mm
+            val drift = sin(p * 0.12f) * dp(driftDp / 2f)
+            val midY = cy + perFrame * p
+            val yA = midY - halfSpan + nA + drift
+            val yB = midY + halfSpan + nB + drift
+            t.move(cx + (nA + nB) * 0.15f, (yA + yB) / 2f, 2, yB - yA, clock)
+        }
+        t.up(cx, cy + travelPx, clock, 0)
+        return log
+    }
+
+    /** 均匀抖动 ±1mm：手指在同一只手里，间隔最多抖一点，这种「正常手」必须判成滚动。 */
+    @Test
+    fun realNoise_jitterOneMillimetre_scrollsInsteadOfZooming() {
+        val log = noisyTwoFingerDrag(jitterMm = 1f)
+        assertTrue("真实抖动 ±1mm 下应判滚动，实际 $log", log.any { it.startsWith("wheel(") })
+        assertTrue("不该被判成缩放，实际 $log", log.none { it.startsWith("zoom(") })
+        // 600px 中点是 218dp，40dp 一格 → 5 格左右；前几帧被判定前的位移按旧口径不补。
+        assertTrue("600px 至少要出 3 格，实际 $log", log.count { it.startsWith("wheel(") } >= 3)
+    }
+
+    /** 落地压感 ±3mm：第二根手指落下时手还在沉降，头几帧的间距变化是噪声而不是捏合。 */
+    @Test
+    fun realNoise_jitterThreeMillimetres_scrollsInsteadOfZooming() {
+        val log = noisyTwoFingerDrag(jitterMm = 3f)
+        assertTrue("落地抖动 ±3mm 下仍应判滚动，实际 $log", log.any { it.startsWith("wheel(") })
+        assertTrue("落地瞬态不该把整条手势锁成缩放，实际 $log", log.none { it.startsWith("zoom(") })
     }
 }

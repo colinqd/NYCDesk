@@ -136,6 +136,14 @@ class TouchGestureTracker(
     /** 手势被取消等「需要全释放」的场合回调（对应协议 ReleaseAll）。 */
     var onRelease: (() -> Unit)? = null
 
+    /**
+     * 定性结果的回调（诊断用）：把「这一下被判成什么」连同两个进度交出去。
+     *
+     * 为什么不能靠 [onWheel]/[onZoom] 推断：那两者只在**真发帧**时响，而用户抱怨的形态
+     * 恰恰是「判成了缩放或平移，所以一个滚轮包都没有」。只有定性那一刻的回调能照出这一层。
+     */
+    var onDecide: ((verdict: GestureVerdict, pinchProgress: Float, scrollProgress: Float) -> Unit)? = null
+
     private enum class State {
         /** 无手指。 */
         Idle,
@@ -190,8 +198,34 @@ class TouchGestureTracker(
     private var twoFingerY = 0f
     private var span0 = NO_SPAN
 
+    /** 最近一帧看到的间距与手指数：诊断叠加层要显示「此刻」的两个进度，只能从这里取。 */
+    private var lastSpanSeen = NO_SPAN
+    private var lastPointers = 0
+
+    /** 本次手势已发出的格数（诊断与验收统计用，不参与任何判定）。 */
+    private var wheelNotchCount = 0
+    private var hWheelNotchCount = 0
+
+    /**
+     * 上一次手势的定性结果：抬手之后仍然保留，直到下一次按下。
+     *
+     * 验收要看的是「这一下判成了什么」，而判定完成时手指通常还按着；等抬手再读，
+     * 状态机已经回到 Idle。没有这个字段，就只能靠 onWheel 反推（判成缩放时它一声不响）。
+     */
+    private var lastVerdict = GestureVerdict.IDLE
+
     /** 上一次上报给 [onZoom] 时的两指间距，用于算增量倍数。 */
     private var lastSpan = NO_SPAN
+
+    /**
+     * 连续支持「捏合」的帧数：一帧尖峰不算数，见 [decideTwoFinger]。
+     *
+     * 只给捏合加这道闸、不给滚动加，是因为两者判错的代价不对称，而且**后果的性质不同**：
+     * 判错一次滚动只是多滚一格（用户往回滚一下就好，动作看得见）；判错一次缩放会先把本端画面
+     * 换个倍数，再通过 [twoFingerPansViewport] 把之后**所有**双指拖动的路由改成平移视口 ——
+     * 1x 画面上没有可挪的余量，于是「翻了倍之后双指怎么划都不动了」，而且没有任何提示。
+     */
+    private var pinchStreak = 0
 
     /**
      * 当前是否处于「按键生效或即将生效」状态，供上层做视觉提示。
@@ -209,6 +243,10 @@ class TouchGestureTracker(
      *             第二根手指落下即进滚动（只有不喂 span 的调用方会走到；生产路径始终提供）。
      */
     fun down(x: Float, y: Float, timeMs: Long, pointers: Int = 1, span: Float = NO_SPAN) {
+        lastPointers = pointers
+        wheelNotchCount = 0
+        hWheelNotchCount = 0
+        lastSpanSeen = span
         if (pointers >= 2) {
             // 第二根手指落下：立刻作废单指阶段的意图像（未发的 tap/长按都不再补发）。
             enterTwoFinger(x, y, span)
@@ -233,9 +271,14 @@ class TouchGestureTracker(
 
     /**
      * 手指移动。pointers 为当前手指数；双指时 x/y 为两指中点、span 为两指间距。
+     *
+     * [timeMs] 是事件时间戳（与 [down]/[up] 同一时钟）。不提供的调用方拿不到「瞬时速度」，
+     * 速度相关的换算一律按慢速处理（见 [WheelFeel]）——**不猜**时间，也让老夹具的断言保持不变。
      */
-    fun move(x: Float, y: Float, pointers: Int = 1, span: Float = NO_SPAN) {
+    fun move(x: Float, y: Float, pointers: Int = 1, span: Float = NO_SPAN, timeMs: Long = NO_TIME) {
+        lastPointers = pointers
         if (pointers >= 2) {
+            lastSpanSeen = span
             when (state) {
                 // 注意：这里不能先写 lastX/lastY，accumulateWheel 要靠「上一次的位置」算本次增量。
                 State.Scrolling -> accumulateWheel(x, y)
@@ -304,6 +347,7 @@ class TouchGestureTracker(
 
     /** 手指抬起。pointers 为本次事件后仍留在屏上的手指数。 */
     fun up(x: Float, y: Float, timeMs: Long, pointers: Int = 0) {
+        lastPointers = pointers
         if (state == State.Scrolling || state == State.Zooming || state == State.Panning) {
             if (pointers == 0) {
                 state = State.Idle
@@ -411,6 +455,8 @@ class TouchGestureTracker(
         twoFingerY = y
         span0 = span
         lastSpan = span
+        lastSpanSeen = span
+        pinchStreak = 0
         // 不提供 span 的调用方无法判定捏合，直接进滚动（与改造前口径一致）。
         state = if (span >= 0f) State.TwoFingerPending else State.Scrolling
         wheelAccumPx = 0f
@@ -439,18 +485,67 @@ class TouchGestureTracker(
      * 看 [twoFingerPansViewport]。
      */
     private fun decideTwoFinger(x: Float, y: Float, span: Float) {
-        val pinchProgress = if (span >= 0f && span0 > 0f && pinchSlopPx > 0f) {
-            abs(span - span0) / pinchSlopPx
-        } else 0f
-        val scrollProgress = if (tapSlopPx > 0f) {
-            max(abs(x - twoFingerX), abs(y - twoFingerY)) / tapSlopPx
-        } else 0f
+        val pinchProgress = pinchProgressAt(span)
+        val scrollProgress = scrollProgressAt(x, y)
+        // 捏合要**连续 [ZOOM_CONFIRM_FRAMES] 帧**都满足才定性：第二根手指落地那几帧，
+        // 两指间距会因为按下去的手感跳一下（真机实测 ±3mm 抖动/沉降时 8 次里有 7 次
+        // 在头一帧就被判成缩放），而这一次误判的后果是之后整场会话双指都滚不动。
+        // 滚动不加这道闸：它判错了只是多滚一格，代价与收益不成比例。
+        val pinchPending = pinchProgress >= 1f && pinchProgress >= scrollProgress
+        pinchStreak = if (pinchPending) pinchStreak + 1 else 0
         when {
-            pinchProgress >= 1f && pinchProgress >= scrollProgress -> startZooming(x, y, span)
-            scrollProgress >= 1f ->
+            pinchStreak >= ZOOM_CONFIRM_FRAMES -> {
+                startZooming(x, y, span)
+                lastVerdict = GestureVerdict.ZOOM
+                onDecide?.invoke(GestureVerdict.ZOOM, pinchProgress, scrollProgress)
+            }
+            // 捏合正在等第二帧时**不许**判滚动：同帧都到 1.0 按旧约定归捏合，
+            // 少了这一句，等确认的那一帧就会被滚动抢走，真捏合永远轮不到。
+            pinchPending -> Unit
+            scrollProgress >= 1f -> {
                 if (twoFingerPansViewport) startPanning(x, y) else startScrolling(x, y)
+                lastVerdict = if (twoFingerPansViewport) GestureVerdict.PAN else GestureVerdict.SCROLL
+                onDecide?.invoke(lastVerdict, pinchProgress, scrollProgress)
+            }
             else -> Unit
         }
+    }
+
+    /** 间距进度：|Δspan| / pinchSlop，≥1.0 才算「在捏」。 */
+    private fun pinchProgressAt(span: Float): Float =
+        if (span >= 0f && span0 > 0f && pinchSlopPx > 0f) abs(span - span0) / pinchSlopPx else 0f
+
+    /** 中点进度：max(|Δmx|, |Δmy|) / tapSlop，≥1.0 才算「在划」。 */
+    private fun scrollProgressAt(x: Float, y: Float): Float =
+        if (tapSlopPx > 0f) max(abs(x - twoFingerX), abs(y - twoFingerY)) / tapSlopPx else 0f
+
+    /**
+     * 判定现场快照：诊断叠加层与日志共用。
+     *
+     * 进度只在双指态下有意义（单指态里 [twoFingerX]/[twoFingerY] 还是上一轮的值，
+     * 拿它算出来的数会让人以为「单指也在划」）。
+     */
+    fun diag(): GestureDiag {
+        val twoFinger = state == State.TwoFingerPending || state == State.Scrolling ||
+            state == State.Panning || state == State.Zooming
+        return GestureDiag(
+            pointers = lastPointers,
+            // 抬手之后 state 回到 Idle，但「这一下判成了什么」正是要看的东西。
+            verdict = if (state == State.Idle) lastVerdict else verdictOf(),
+            pinchProgress = if (twoFinger) pinchProgressAt(lastSpanSeen) else 0f,
+            scrollProgress = if (twoFinger) scrollProgressAt(lastX, lastY) else 0f,
+            wheelNotches = wheelNotchCount,
+            hWheelNotches = hWheelNotchCount,
+        )
+    }
+
+    private fun verdictOf(): GestureVerdict = when (state) {
+        State.Idle -> GestureVerdict.IDLE
+        State.Pending, State.Dragging -> GestureVerdict.SINGLE
+        State.TwoFingerPending -> GestureVerdict.UNDECIDED
+        State.Scrolling -> GestureVerdict.SCROLL
+        State.Panning -> GestureVerdict.PAN
+        State.Zooming -> GestureVerdict.ZOOM
     }
 
     /** 进入滚动：从这里开始累积滚轮，中点已在此前定位过，不再补发 Move。 */
@@ -530,11 +625,13 @@ class TouchGestureTracker(
         val hNotches = (hWheelAccumPx / step).toInt()
         if (hNotches != 0) {
             hWheelAccumPx -= hNotches * step
+            hWheelNotchCount += abs(hNotches)
             onHWheel?.invoke(hNotches * wheelUnit, lastX, lastY)
         }
         val notches = (wheelAccumPx / step).toInt()
         if (notches != 0) {
             wheelAccumPx -= notches * step
+            wheelNotchCount += abs(notches)
             onWheel?.invoke(notches * wheelUnit, lastX, lastY)
         }
     }
@@ -568,6 +665,18 @@ class TouchGestureTracker(
 
         /** 调用方不提供两指间距时的哨兵值（此时无法判定捏合）。 */
         const val NO_SPAN: Float = -1f
+
+        /** 调用方不提供时间戳时的哨兵值（此时无法算速度/惯性，一律按慢速处理）。 */
+        const val NO_TIME: Long = Long.MIN_VALUE
+
+        /**
+         * 判成捏合需要连续几帧成立（60Hz 下 2 帧 ≈ 33ms，手感上察觉不到）。
+         *
+         * 为什么是 2：真机实测（`noisy` 注入，±3mm 独立抖动）一帧就定性的旧口径 8 次里
+         * 有 7 次被判成缩放或平移；2 帧之后整条瞬态被吃掉，而不动阈值 —— 阈值是真机调出来的，
+         * 靠放宽阈值换稳定会把「26dp 间距 + 15dp 中点」那类真实手势重新判错。
+         */
+        const val ZOOM_CONFIRM_FRAMES: Int = 2
 
         /** Windows 一格滚轮 = 120。 */
         const val DEFAULT_WHEEL_UNIT: Int = 120

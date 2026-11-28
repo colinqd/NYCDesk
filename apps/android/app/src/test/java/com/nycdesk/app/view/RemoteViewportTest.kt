@@ -1,6 +1,7 @@
 package com.nycdesk.app.view
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -236,4 +237,28 @@ class RemoteViewportTest {
         assertTrue("0 倍缩放非法", !viewport.applyPinch(1000.0, 400.0, 10.0, 10.0, 0.0))
         assertEquals(1.0, viewport.scale, 1e-9)
     }
+    // ---------- 双指平移的起效带宽（2026-11-28：1% 假缩放把滚动全吞了） ----------
+
+    @Test
+    fun isPannable_ignoresHairlineZoom() {
+        // 手指落地抖一下就能把倍数带到 1.004x：视觉上看不出来，但若按它改输入路由，
+        // 之后所有双指拖动都会去平移一个「几乎没有余量」的视口 —— 表现是「怎么划都不动」。
+        val vp = RemoteViewport()
+        assertFalse("1.004x 不该被当成放大态", vp.isPannable)
+        vp.applyPinch(1080.0, 2400.0, 540.0, 1200.0, 1.004)
+        assertFalse(vp.isPannable)
+        // isZoomed 的语义不变（1e-6 容差，复位按钮仍按它显示），只是**输入路由**改用 isPannable。
+        assertTrue(vp.isZoomed)
+    }
+
+    @Test
+    fun isPannable_trueWhenVisiblyZoomed() {
+        val vp = RemoteViewport()
+        vp.applyPinch(1080.0, 2400.0, 540.0, 1200.0, 1.2)
+        assertTrue("1.2x 有东西可挪，双指拖动应该平移视口", vp.isPannable)
+        vp.reset()
+        vp.applyPinch(1080.0, 2400.0, 540.0, 1200.0, 0.9)
+        assertTrue("缩到 0.9x 同样有可挪余量", vp.isPannable)
+    }
+
 }
