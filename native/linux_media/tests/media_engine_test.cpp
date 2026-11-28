@@ -43,10 +43,9 @@ namespace ts = nycdesk::linux_media::test_support;
 using ts::DecodeAnnexB;
 using ts::DecodedFrame;
 
-using nycdesk::linux_media::x11_test::PatternWindow;
-using nycdesk::linux_media::x11_test::QueryScreenSize;
-using nycdesk::linux_media::x11_test::RequireDisplay;
-using nycdesk::linux_media::x11_test::ScreenSize;
+// x11_test 的夹具（ScreenSize/RequireDisplay/PatternWindow/…）整组引入：
+// 四个套件都要其中三四项，逐个 using 会让每个文件都抄一份同样的清单。
+using namespace nycdesk::linux_media::x11_test;
 using nycdesk::media::MediaConfig;
 using nycdesk::media::MediaEngine;
 

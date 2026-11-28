@@ -22,11 +22,9 @@ namespace {
 using nycdesk::PixelFmt;
 using nycdesk::Status;
 using nycdesk::linux_media::X11CaptureBackend;
-using nycdesk::linux_media::x11_test::PatternWindow;
-using nycdesk::linux_media::x11_test::QueryScreenSize;
-using nycdesk::linux_media::x11_test::RequireDisplay;
-using nycdesk::linux_media::x11_test::ScreenSize;
-using nycdesk::linux_media::x11_test::TwoMonitorFixture;
+// x11_test 的夹具（ScreenSize/RequireDisplay/PatternWindow/…）整组引入：
+// 四个套件都要其中三四项，逐个 using 会让每个文件都抄一份同样的清单。
+using namespace nycdesk::linux_media::x11_test;
 using nycdesk::media::CaptureRequest;
 using nycdesk::media::FrameBuffer;
 
