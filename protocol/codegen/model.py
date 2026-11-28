@@ -46,7 +46,7 @@ BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 
 #     合成一条会让「这条是请求还是结果」变成靠字段猜，正是 protocol_dispatch.hpp 文件头
 #     记录过的那类判别漂移。为什么会话消息总数必须跟着改：validate() 用这里的计数拦
 #     「加了消息却忘了同步计数」，它本身就是这次改动的检查点。
-SESSION_COUNT = 18
+SESSION_COUNT = 19
 # 信令消息 id 101..112：7 条请求/推送（register/lookup/connect/candidate/relay/ping/error）
 # + 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/ping_reply）。
 # 数量只在这里声明一次：validate() 用它拦截「漏加 / 多加了消息但没改计数」的漂移。

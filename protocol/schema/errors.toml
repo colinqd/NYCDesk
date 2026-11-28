@@ -11,10 +11,10 @@
 # 禁止手写错误码常量（tools/ci/contract_check.py 校验条目数 = 本文件条目数）。
 
 [meta]
-# 与 protocol/schema/protocol.toml 的 schema_rev 同步推进（本轮 11 -> 12：会话控制族
-# lock_screen / privacy_screen 及其两条 ack）。本文件条目本身未变，同步只为让
-# 「同一版协议」在三个事实源里只有一个版本号。
-schema_rev = "12"
+# 与 protocol/schema/protocol.toml 的 schema_rev 同步推进（本轮 12 -> 13：会话锁状态
+# 推送 lock_state）。本文件条目本身未变，同步只为让「同一版协议」在三个事实源里只有
+# 一个版本号。
+schema_rev = "13"
 generator_version = "1"
 
 [error.AUTH_FAILED]

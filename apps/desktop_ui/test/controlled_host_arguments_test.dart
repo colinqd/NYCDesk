@@ -1,0 +1,79 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
+import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
+
+void main() {
+  List<String> argsFor(ControlledSettings settings) =>
+      controlledHostArguments(pairCode: '310002', settings: settings);
+
+  /// 取某个 flag 后面跟的值；不存在返回 null。
+  String? valueOf(List<String> args, String flag) {
+    final int index = args.indexOf(flag);
+    return index < 0 || index + 1 >= args.length ? null : args[index + 1];
+  }
+
+  test('默认设置：只传画面参数 + 配对码，不带任何"关掉安全"的开关', () {
+    final List<String> args = argsFor(const ControlledSettings());
+    expect(args, contains('--video'));
+    expect(valueOf(args, '--listen'), '0.0.0.0:0');
+    expect(valueOf(args, '--fps'), '30');
+    expect(valueOf(args, '--require-code'), '310002');
+    // 默认 TLS：不传 --insecure-plaintext 就是加密（宿主默认开）。
+    expect(args, isNot(contains('--insecure-plaintext')));
+    // 默认自动捕获：不传 --capture，交给宿主的平台档位表。
+    expect(args, isNot(contains('--capture')));
+    expect(args, isNot(contains('--no-input')));
+  });
+
+  test('捕获档位落到 --capture；auto 不传（宿主自己选档）', () {
+    for (final CapturePreference capture in <CapturePreference>[
+      CapturePreference.wgc,
+      CapturePreference.dxgi,
+      CapturePreference.gdi,
+    ]) {
+      expect(valueOf(argsFor(ControlledSettings(capture: capture)), '--capture'), capture.hostFlag);
+    }
+    expect(argsFor(const ControlledSettings()), isNot(contains('--capture')));
+  });
+
+  test('帧率三档原样传给宿主', () {
+    for (final int fps in kAllowedFps) {
+      expect(valueOf(argsFor(ControlledSettings(fps: fps)), '--fps'), '$fps');
+    }
+  });
+
+  test('固定监听端口：0 之外的值写进 --listen', () {
+    expect(valueOf(argsFor(const ControlledSettings(listenPort: 47000)), '--listen'), '0.0.0.0:47000');
+  });
+
+  test('关掉「允许远程输入」→ --no-input；开着不传', () {
+    expect(argsFor(const ControlledSettings(allowRemoteInput: false)), contains('--no-input'));
+    expect(argsFor(const ControlledSettings(allowRemoteInput: true)), isNot(contains('--no-input')));
+  });
+
+  test('明文是显式开关：只有选了明文才传 --insecure-plaintext', () {
+    expect(
+      argsFor(const ControlledSettings(tls: SessionTlsMode.plaintext)),
+      contains('--insecure-plaintext'),
+    );
+    expect(
+      argsFor(const ControlledSettings(tls: SessionTlsMode.tls)),
+      isNot(contains('--insecure-plaintext')),
+    );
+  });
+
+  test('每一项设置都能在参数里找到落点（防"改了但没作用"的假开关）', () {
+    final List<String> args = argsFor(const ControlledSettings(
+      capture: CapturePreference.dxgi,
+      fps: 15,
+      listenPort: 40123,
+      allowRemoteInput: false,
+      tls: SessionTlsMode.plaintext,
+    ));
+    expect(valueOf(args, '--capture'), 'dxgi');
+    expect(valueOf(args, '--fps'), '15');
+    expect(valueOf(args, '--listen'), '0.0.0.0:40123');
+    expect(args, contains('--no-input'));
+    expect(args, contains('--insecure-plaintext'));
+  });
+}

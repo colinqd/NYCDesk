@@ -34,6 +34,25 @@ enum ControlledPhase {
   failed,
 }
 
+/// 被控阶段的中文文案。托盘菜单与诊断叠加层共用一份：两处各写一套，
+/// 迟早出现「托盘说正在被控、叠加层说等待配对」这种自相矛盾的界面。
+String controlledPhaseLabel(ControlledPhase phase) {
+  switch (phase) {
+    case ControlledPhase.idle:
+      return '未被控';
+    case ControlledPhase.starting:
+      return '正在启动被控';
+    case ControlledPhase.waiting:
+      return '等待连接';
+    case ControlledPhase.controlling:
+      return '正在被控制';
+    case ControlledPhase.stopping:
+      return '正在断开';
+    case ControlledPhase.failed:
+      return '被控未启动';
+  }
+}
+
 class ControlledSessionController extends ChangeNotifier {
   ControlledSessionController({
     ControlledHostLauncher? launcher,

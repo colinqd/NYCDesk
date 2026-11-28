@@ -159,6 +159,16 @@ inline bool IsPrivacyScreenAckJson(const json::Value& root) noexcept {
          root.Find("ok") != nullptr;
 }
 
+// 会话锁状态推送（id=19，schema_rev 13）：被控端 → 主控端。
+// 判据是 action=LockState 且带 state —— **不**看 ok，因为它没有请求/应答之分（单向推送）。
+// 宿主侧也要认得它：客户端不会发这条，但认不得就会落到兜底分支回一条 VERSION_UNSUPPORTED，
+// 两端从此互刷错误。宁可安静地吃掉它。
+inline bool IsLockStateJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::LockState &&
+         root.Find("state") != nullptr;
+}
+
 // 只有 wire 文本、还没解析的消费方用这个入口。
 //
 // 代价是统计消息被解析两次（判别一次 + DecodeInputStats 一次）。这个取舍是刻意的：

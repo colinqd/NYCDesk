@@ -257,6 +257,10 @@ object Msg {
     // 界面上长得一模一样，而这正是本功能最容易出的误判（用户会以为断线了）。
     const val CONTROL_LOCK_SCREEN: String = "LockScreen"
     const val CONTROL_PRIVACY_SCREEN: String = "PrivacyScreen"
+    // schema_rev 13：被控端 → 主控端的单向推送。本端只解析、不构造（没有对应出站函数）。
+    const val CONTROL_LOCK_STATE: String = "LockState"
+    const val LOCK_STATE_LOCKED: String = "Locked"
+    const val LOCK_STATE_UNLOCKED: String = "Unlocked"
 
     /** `session.lock_screen`（裸 JSON，无信封）。[seq] 由状态机分配，ack 原样回显。 */
     fun lockScreen(seq: Long): String =

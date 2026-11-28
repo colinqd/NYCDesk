@@ -70,7 +70,16 @@ protocol_version = 2
 #   不支持」而不是让用户以为按钮坏了。老客户端根本不发，行为不变。
 # 为什么没有「远程解锁」：解锁要在 Winlogon 安全桌面上注入，普通会话做不到；任何
 #   远程解锁都得装系统级 Credential Provider。所以协议里只有 lock_screen，没有 unlock。
-schema_rev = "12"
+# schema_rev 13（会话锁状态推送）：新增 session.lock_state(19) 与 [enums].SessionLockState，
+#   并给 [enums].ControlAction 加一个取值 LockState。
+# 为什么必须有这条：锁屏之后「有人在本机解锁了」这件事只有被控端知道，主控端没有任何
+#   可信信号。用「画面又开始出帧」去猜会撒谎——远端前台跑一个全屏黑的应用，帧照样出，
+#   主控端就会把「已锁屏」清掉，然后用户点哪儿都没反应，比不猜更糟。所以让宿主说真话：
+#   它有 WTS_SESSION_LOCK/UNLOCK 通知，也拿得到 WTSSessionInfoEx 快照。
+# 为什么是单向推送（server_to_client）而不是请求/应答：状态变化由被控端发起（可能是本机
+#   键盘上的 Win+L，主控端根本不知道），没有「请求方」这个概念；客户端不需要回执，因为
+#   它唯一的动作就是更新界面状态。seq 只用于丢弃迟到的旧状态，不用于配对。
+schema_rev = "13"
 generator_version = "1"
 
 [constants]
@@ -123,7 +132,10 @@ MediaFlags = ["Keyframe", "EndOfFrame", "Fec", "Encrypted"]
 KeyframeReason = ["Start", "Gap", "Nack", "UserRequest", "Recovery"]
 # schema_rev 12：会话控制消息的动作名。它同时是**判别键的值**（见 [session.lock_screen]）。
 # 两个取值都是「被控端本机动作」，与主控端 UI 无关：谁有注入/观看权，谁就能请求。
-ControlAction = ["LockScreen", "PrivacyScreen"]
+ControlAction = ["LockScreen", "PrivacyScreen", "LockState"]
+# schema_rev 13：本机会话的锁状态。**零值 Locked 是危险的一侧**，这是刻意的：反序列化
+# 拿到一条没说清状态的帧时，客户端应当倾向于显示「已锁屏/控制不可用」，而不是假装可用。
+SessionLockState = ["Locked", "Unlocked"]
 
 # ---------------------------------------------------------------------------
 # 公共结构体（消息字段里以 list<Candidate> 引用）
@@ -508,6 +520,17 @@ enabled = { type = "bool", doc = "遮罩实际状态（失败时可能仍是原�
 capture_excluded = { type = "bool", doc = "遮罩是否已从本进程捕获中排除；false = 降级（远端也会看到黑屏）" }
 error_code = { type = "string", doc = "失败错误码（ErrorCode 名）；成功时缺省" }
 message = { type = "string", doc = "人类可读补充说明" }
+
+[session.lock_state]
+id = 19
+direction = "server_to_client"
+encoding = "json"
+doc = "LOCK_STATE：被控端把本机会话的锁状态变化推给主控端（宿主真话，不允许客户端靠出帧猜）"
+
+[session.lock_state.fields]
+action = { type = "enum:ControlAction", required = true, doc = "恒为 LockState：本消息的判别键（线上无 id，只能按键识别）" }
+seq = { type = "u32", required = true, doc = "宿主单调递增；客户端据此丢弃迟到的旧状态，不参与配对" }
+state = { type = "enum:SessionLockState", required = true, doc = "本机会话当前锁状态；Locked = 安全桌面上，注入的输入到不了原桌面" }
 
 # ---------------------------------------------------------------------------
 # 信令消息：id 101..112（与 session 共用同一 MsgID 空间）

@@ -1,0 +1,68 @@
+# 会话控制：锁屏 / 隐私屏 / 锁状态（schema_rev 12–13）
+
+这份文档回答三个问题：这族消息**能做什么**、**做不到什么**、以及做不到时界面**怎么如实说**。
+协议字段的权威定义在 `protocol/schema/protocol.toml`（`session.lock_screen` 15 /
+`session.lock_screen_ack` 16 / `session.privacy_screen` 17 / `session.privacy_screen_ack` 18 /
+`session.lock_state` 19）；这里只写取舍与边界。
+
+## 1. 能力与归属
+
+| 消息 | 方向 | 被控端实际动作 | 失败时告知方式 |
+|---|---|---|---|
+| `lock_screen` / `_ack` | 主控端 → 被控端 → 回 | `LockWorkStation()` | `ok=false` + `lock_error`（GetLastError）+ `error_code` |
+| `privacy_screen` / `_ack` | 同上 | 全屏置顶黑窗 + `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` | `ok` + `capture_excluded`（false = 降级）+ `error_code` |
+| `lock_state` | 被控端 → 主控端（单向推送） | 读 WTS 会话锁状态：`WTS_SESSION_LOCK/UNLOCK` 通知，拿不到通知时 500ms 轮询 | 无应答；拿不到就**不发**（见 §4） |
+
+判别键：每条带 `action`（线上无 id，只能按键识别）；请求另带 `seq`。`lock_screen` 没有业务
+参数，不带判别键时线上就是 `{}`，与任何未来的空参数消息无法区分。
+
+## 2. 架构事实：没有远程解锁
+
+锁屏之后登录界面在 **Winlogon 安全桌面**上。普通用户会话既截不到它，也注不进输入；
+任何远程解锁都必须装系统级 Credential Provider（本轮明确不做）。因此：
+
+- 协议里**只有** `lock_screen`，没有 `unlock`；
+- 客户端二次确认对话框与常驻提示条必须写明「解锁只能在被控端本机键盘上做」；
+- 「锁屏后输入无效」不是断线，界面不许把它说成断线（否则用户会去重连、再锁一次）。
+
+## 3. 隐私屏的验收陷阱
+
+`WDA_EXCLUDEFROMCAPTURE` 会把这个窗口从**所有**捕获里排除，包括截图 API。所以：
+
+- 「截一张本机黑屏的图」在原理上不可能；本机截图永远看到的是下面的桌面；
+- 能同时成立的证据只有三条：遮罩窗口自身像素是黑的（`PrintWindow`，与捕获无关）+
+  窗口属性确实是置顶/全屏/点击穿透/不抢焦点 + **同一时刻**远端捕获亮度与基线一致；
+- 验收标准如果写成「两张截图对照」，它永远红不了也永远绿不了 —— 那是设计使然，
+  不是失败（见 CREW.md「不做假验收」）。
+
+降级语义：`capture_excluded=false` 表示遮罩上屏了但排除失败（老系统）。此时**本机黑、
+远端也黑**，功能等于没用。界面必须显示「降级：远端也会黑」，不许显示成功。
+
+## 4. 已知边界：宿主没有通知能力时，按钮不自动复原
+
+`lock_state` 是客户端判断「可以恢复控制了吗」的**唯一**可信信号。它会因为下列原因缺席：
+
+| 情况 | 宿主行为 | 客户端表现 |
+|---|---|---|
+| 没有会话控制后端（FFI 路径、非 Windows 宿主） | `session_lock_watch watching=0 source=none` | 锁屏/隐私屏回 `CAPABILITY_UNSUPPORTED`；即使远端真的被本机键盘锁了，按钮也不复原 |
+| Windows 但 `WTSRegisterSessionNotification` 失败 | 退化成 500ms 轮询，日志 `source=poll`；状态仍然如实 | 正常（最多迟 500ms） |
+| Windows 但 `WTSQuerySessionInformation` 也失败 | 不启动观察，日志 `watching=0` | 同第一行：**保持「已锁屏」，不自动复原** |
+
+**保持现状比猜错强。** 绝不允许用「画面又开始出帧」推断解锁：远端前台跑一个全屏黑的
+应用时帧照样出，猜错的后果是界面说「可以控制了」，而用户点哪儿都没反应 —— 比一直显示
+「已锁屏」（用户知道要去本机解锁）更糟。这条不是实现偷懒，是 2026-11-28 由 Captain 拍板
+的取舍。
+
+同一方向上还有一条：`lock_state` 的未知取值（不是 `Locked`/`Unlocked`）在客户端一律
+**当成无关帧丢弃**，不许当成解锁。
+
+## 5. 验证入口
+
+- 假后端状态机：`tests/native/session_control_test.cpp`（隐私遮罩）、
+  `tests/native/session_lock_monitor_test.cpp`（锁状态去重/未知/注销幂等）；
+- 协议闭环：`tests/native/protocol_codec_test.cpp`（三条消息往返 + 判别 + 反例）、
+  `tests/native/peer_session_test.cpp`（分派、ack、推送、未知消息回 `VERSION_UNSUPPORTED`）；
+- 真窗口/真通知（MSVC）：`native/win_media/tests/session_control_test.cpp`；
+- 客户端：`apps/android/app/src/test/java/com/nycdesk/app/protocol/RemoteControlAckTest.kt`、
+  `.../session/RemoteControlStateTest.kt`；
+- 真机手工验收步骤与证据口径见报告 `reports/NYCD-60.md`（Captain 的 drive）。

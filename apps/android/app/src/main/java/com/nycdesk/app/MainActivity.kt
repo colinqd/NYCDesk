@@ -3574,7 +3574,7 @@ class MainActivity : Activity() {
             }
         }
         lockScreenButton?.let { button ->
-            button.text = if (snapshot.lockRequested) "已锁屏" else "锁屏"
+            button.text = snapshot.lockLabel
             button.isEnabled = !snapshot.lockRequested && !snapshot.lockBusy
             // 工具条按钮是自绘的 TextView，没有 disabled 态：不压透明度的话「按不动」
             // 和「按了没反应」在用户眼里是同一件事。
@@ -3600,6 +3600,13 @@ class MainActivity : Activity() {
             is RemoteControlInbound.PeerError -> {
                 remoteControl.onPeerError(inbound.error.code, inbound.error.message)
                 applyRemoteControlUi()
+                return
+            }
+            is RemoteControlInbound.LockState -> {
+                // 宿主说真话：这是「已锁屏」唯一能复原的地方（出帧不算，见 RemoteControlState）。
+                if (remoteControl.onPeerLockState(inbound.locked, inbound.seq)) {
+                    applyRemoteControlUi()
+                }
                 return
             }
             null -> Unit

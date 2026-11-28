@@ -219,6 +219,53 @@ class RemoteControlStateTest {
     }
 
     @Test
+    fun peerUnlock_clearsLockRequestedAndSaysControlIsBack() {
+        val state = RemoteControlState()
+        val lock = state.confirmLock()!!
+        state.onLockAck(lock, ok = true, errorCode = "", message = "", lockError = 0)
+        assertTrue(state.lockRequested)
+
+        // 宿主推来 unlocked：这是唯一能让按钮复原的信号。
+        assertTrue(state.onPeerLockState(locked = false, seq = 5L))
+        val snapshot = state.snapshot()
+        assertFalse(snapshot.lockRequested)
+        assertEquals("锁屏", snapshot.lockLabel)
+        assertNotNull(snapshot.banner)
+        assertTrue(snapshot.banner!!.contains("解锁"))
+        assertEquals(RemoteControlState.BannerKind.Info, snapshot.bannerKind)
+        // 复原之后可以再次请求锁屏（按钮不再被 lockRequested 挡住）。
+        assertEquals(RemoteControlState.LockTap.NeedsConfirm, state.lockTap())
+    }
+
+    @Test
+    fun peerLockState_isIdempotentAndMonotonic() {
+        val state = RemoteControlState()
+        assertTrue(state.onPeerLockState(locked = true, seq = 3L))
+        val bannerAfterFirst = state.snapshot().banner
+
+        // 轮询兜底会反复报同一个值：不许改界面、不许重新弹提示条。
+        assertFalse(state.onPeerLockState(locked = true, seq = 3L))
+        assertFalse(state.onPeerLockState(locked = true, seq = 4L))
+        assertEquals(bannerAfterFirst, state.snapshot().banner)
+
+        assertTrue(state.onPeerLockState(locked = false, seq = 5L))
+        assertFalse(state.lockRequested)
+        // 迟到的旧状态（seq 更小）必须丢弃：否则一条晚到的 unlocked 能把之后的 locked 抹掉。
+        assertFalse(state.onPeerLockState(locked = true, seq = 4L))
+        assertFalse(state.lockRequested)
+    }
+
+    @Test
+    fun peerLockState_localWinLShowsLockedWithoutAnyRequest() {
+        val state = RemoteControlState()
+        // 用户直接在被控端键盘上按 Win+L：App 什么都没请求过，也要如实显示「已锁屏」。
+        assertTrue(state.onPeerLockState(locked = true, seq = 1L))
+        val snapshot = state.snapshot()
+        assertTrue(snapshot.lockRequested)
+        assertEquals("已锁屏", snapshot.lockLabel)
+    }
+
+    @Test
     fun sessionEnd_resetsEverything() {
         val state = RemoteControlState()
         val on = state.privacyTap()!!

@@ -120,6 +120,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/capture_plan_test.cpp
   # schema_rev 12：隐私遮罩状态机（假后端；真窗口在 win_media 的 MSVC 单测里验）。
   ${NYCDESK_TEST_DIR}/session_control_test.cpp
+  # schema_rev 13：会话锁状态观察（去重 / 未知 vs 解锁 / 注销幂等；真通知在 win_media 单测里验）。
+  ${NYCDESK_TEST_DIR}/session_lock_monitor_test.cpp
   # 只含 static_assert + 取函数地址的编译门禁 TU（MSVC 侧由 win_media 的 CMake 编同一份文件）
   ${NYCDESK_TEST_DIR}/codec_compile_check.cpp
 )
