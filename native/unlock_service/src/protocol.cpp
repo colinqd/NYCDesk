@@ -1,0 +1,362 @@
+// 管道消息编解码与完整性校验（纯逻辑，MinGW/MSVC 同一份）。
+//
+// 所有字段都按小端显式写出：本机 IPC 不依赖结构体内存布局（结构体对齐是编译器的自由，
+// 两端一个是 MinGW 一个是 MSVC 时更是如此）。保留位必须为零，否则判 Malformed ——
+// 这样「谁把结构体加了个字段」会在解码处立刻暴露，而不是静默读错位置。
+
+#include "nycdesk/unlock/protocol.hpp"
+
+#include <algorithm>
+#include <cstring>
+
+#include "nycdesk/crypto/sha2.hpp"
+
+namespace nycdesk {
+namespace unlock {
+namespace {
+
+constexpr std::size_t kKeyEventBody = 8;
+// 动作1 + 键1 + 标志1 + 保留1 + x2 + y2 + 滚轮4 = 12 字节（不留对齐填充：
+// 结构体内存布局不是协议，显式逐字段写才是）。
+constexpr std::size_t kMouseEventBody = 12;
+constexpr std::size_t kAckPrefix = 2;
+
+void PushU16(std::vector<std::uint8_t>* out, std::uint16_t value) {
+  out->push_back(static_cast<std::uint8_t>(value & 0xFF));
+  out->push_back(static_cast<std::uint8_t>((value >> 8) & 0xFF));
+}
+
+void PushU32(std::vector<std::uint8_t>* out, std::uint32_t value) {
+  for (int shift = 0; shift < 32; shift += 8) {
+    out->push_back(static_cast<std::uint8_t>((value >> shift) & 0xFF));
+  }
+}
+
+void PushU64(std::vector<std::uint8_t>* out, std::uint64_t value) {
+  for (int shift = 0; shift < 64; shift += 8) {
+    out->push_back(static_cast<std::uint8_t>((value >> shift) & 0xFF));
+  }
+}
+
+std::uint16_t ReadU16(const std::uint8_t* p) {
+  return static_cast<std::uint16_t>(p[0] | (static_cast<std::uint16_t>(p[1]) << 8));
+}
+
+std::uint32_t ReadU32(const std::uint8_t* p) {
+  return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+         (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+std::uint64_t ReadU64(const std::uint8_t* p) {
+  std::uint64_t value = 0;
+  for (int index = 7; index >= 0; --index) {
+    value = (value << 8) | p[index];
+  }
+  return value;
+}
+
+bool IsRequestKind(Kind kind) {
+  return kind == Kind::Ping || kind == Kind::InjectKey || kind == Kind::InjectMouse;
+}
+
+bool IsResponseKind(Kind kind) {
+  return kind == Kind::Pong || kind == Kind::KeyAck || kind == Kind::MouseAck;
+}
+
+// 把「头 + 载荷 + MAC」拼成一帧。载荷内容由调用方先写进 scratch。
+Status Seal(const HmacKey& key, Kind kind, std::uint64_t seq, ByteSpan body,
+            std::vector<std::uint8_t>* out) {
+  if (out == nullptr || body.size > kMaxBodyBytes) {
+    return Status::InvalidArgument;
+  }
+  std::vector<std::uint8_t> frame;
+  frame.reserve(kHeaderBytes + body.size + kMacBytes);
+  PushU32(&frame, kMagic);
+  frame.push_back(kProtocolVersion);
+  frame.push_back(static_cast<std::uint8_t>(kind));
+  PushU16(&frame, 0);
+  PushU64(&frame, seq);
+  PushU32(&frame, static_cast<std::uint32_t>(body.size));
+  if (body.size > 0) {
+    frame.insert(frame.end(), body.data, body.data + body.size);
+  }
+  const crypto::Sha256Digest mac = crypto::HmacSha256(MakeSpan(key.bytes.data(), key.bytes.size()),
+                                                      MakeSpan(frame.data(), frame.size()));
+  frame.insert(frame.end(), mac.begin(), mac.end());
+  out->swap(frame);
+  return Status::Ok;
+}
+
+struct ParsedFrame {
+  Reject reject{Reject::None};
+  Kind kind{Kind::Ping};
+  std::uint64_t seq{0};
+  ByteSpan body;
+};
+
+// 解头 + 验 MAC。载荷内容由调用方按 kind 继续校验（两层分开，是为了让「哪些检查在
+// 验 MAC 之后」这件事一眼可见：**先认身份，再信内容**）。
+ParsedFrame OpenFrame(const HmacKey& key, ByteSpan frame) {
+  ParsedFrame parsed;
+  if (frame.size < kHeaderBytes + kMacBytes) {
+    parsed.reject = Reject::Truncated;
+    return parsed;
+  }
+  const std::uint8_t* head = frame.data;
+  if (ReadU32(head) != kMagic) {
+    parsed.reject = Reject::BadMagic;
+    return parsed;
+  }
+  if (head[4] != kProtocolVersion) {
+    parsed.reject = Reject::BadVersion;
+    return parsed;
+  }
+  const std::uint32_t body_len = ReadU32(head + 16);
+  if (body_len > kMaxBodyBytes) {
+    parsed.reject = Reject::BodyTooLarge;
+    return parsed;
+  }
+  const std::size_t expected = kHeaderBytes + body_len + kMacBytes;
+  if (frame.size != expected) {
+    parsed.reject = frame.size < expected ? Reject::Truncated : Reject::Malformed;
+    return parsed;
+  }
+  const std::size_t signed_bytes = kHeaderBytes + body_len;
+  const crypto::Sha256Digest mac =
+      crypto::HmacSha256(MakeSpan(key.bytes.data(), key.bytes.size()), MakeSpan(frame.data, signed_bytes));
+  crypto::Sha256Digest presented{};
+  std::memcpy(presented.data(), frame.data + signed_bytes, kMacBytes);
+  if (!crypto::ConstantTimeEqual(MakeSpan(mac.data(), mac.size()),
+                                 MakeSpan(presented.data(), presented.size()))) {
+    parsed.reject = Reject::BadMac;
+    return parsed;
+  }
+  parsed.kind = static_cast<Kind>(head[5]);
+  parsed.seq = ReadU64(head + 8);
+  parsed.body = MakeSpan(frame.data + kHeaderBytes, body_len);
+  return parsed;
+}
+
+bool EncodeKeyBody(const KeyEvent& key, std::vector<std::uint8_t>* body) {
+  if ((key.mods & static_cast<std::uint16_t>(~kModifierKnownMask)) != 0) {
+    return false;
+  }
+  PushU16(body, key.scan_code);
+  PushU16(body, key.mods);
+  body->push_back(static_cast<std::uint8_t>((key.down ? 0x01 : 0x00) | (key.extended ? 0x02 : 0x00)));
+  body->push_back(0);
+  PushU16(body, 0);
+  return true;
+}
+
+bool DecodeKeyBody(ByteSpan body, KeyEvent* key) {
+  if (body.size != kKeyEventBody || body.data[7] != 0 || (body.data[3] & 0xFC) != 0 ||
+      body.data[5] != 0) {
+    return false;
+  }
+  key->scan_code = ReadU16(body.data);
+  key->mods = ReadU16(body.data + 2);
+  if ((key->mods & static_cast<std::uint16_t>(~kModifierKnownMask)) != 0) {
+    return false;
+  }
+  key->down = (body.data[4] & 0x01) != 0;
+  key->extended = (body.data[4] & 0x02) != 0;
+  return true;
+}
+
+bool EncodeMouseBody(const MouseEvent& mouse, std::vector<std::uint8_t>* body) {
+  if (mouse.x_norm > 10000 || mouse.y_norm > 10000 || mouse.button > 4) {
+    return false;
+  }
+  std::uint8_t flags = 0;
+  if (mouse.down) flags |= 0x01;
+  if (mouse.absolute) flags |= 0x02;
+  if (mouse.horizontal) flags |= 0x04;
+  body->push_back(static_cast<std::uint8_t>(mouse.action));
+  body->push_back(mouse.button);
+  body->push_back(flags);
+  body->push_back(0);
+  PushU16(body, mouse.x_norm);
+  PushU16(body, mouse.y_norm);
+  PushU32(body, static_cast<std::uint32_t>(mouse.wheel));
+  return true;
+}
+
+bool DecodeMouseBody(ByteSpan body, MouseEvent* mouse) {
+  if (body.size != kMouseEventBody || body.data[3] != 0 || (body.data[2] & 0xF8) != 0) {
+    return false;
+  }
+  const std::uint8_t action = body.data[0];
+  if (action < 1 || action > 3 || body.data[1] > 4) {
+    return false;
+  }
+  mouse->action = static_cast<MouseEvent::Action>(action);
+  mouse->button = body.data[1];
+  mouse->down = (body.data[2] & 0x01) != 0;
+  mouse->absolute = (body.data[2] & 0x02) != 0;
+  mouse->horizontal = (body.data[2] & 0x04) != 0;
+  mouse->x_norm = ReadU16(body.data + 4);
+  mouse->y_norm = ReadU16(body.data + 6);
+  if (mouse->x_norm > 10000 || mouse->y_norm > 10000) {
+    return false;
+  }
+  mouse->wheel = static_cast<std::int32_t>(ReadU32(body.data + 8));
+  return true;
+}
+
+}  // namespace
+
+bool ParseHexKey(std::string_view hex, HmacKey* out) {
+  if (out == nullptr || hex.size() != 64) {
+    return false;
+  }
+  HmacKey parsed;
+  for (std::size_t index = 0; index < 32; ++index) {
+    int value = 0;
+    for (int half = 0; half < 2; ++half) {
+      const char c = hex[index * 2 + static_cast<std::size_t>(half)];
+      int digit = -1;
+      if (c >= '0' && c <= '9') {
+        digit = c - '0';
+      } else if (c >= 'a' && c <= 'f') {
+        digit = c - 'a' + 10;
+      } else if (c >= 'A' && c <= 'F') {
+        digit = c - 'A' + 10;
+      }
+      if (digit < 0) {
+        return false;
+      }
+      value = value * 16 + digit;
+    }
+    parsed.bytes[index] = static_cast<std::uint8_t>(value);
+  }
+  *out = parsed;
+  return true;
+}
+
+Status EncodeRequest(const HmacKey& key, const Request& request, std::vector<std::uint8_t>* out) {
+  if (out == nullptr || !IsRequestKind(request.kind) || request.seq == 0) {
+    return Status::InvalidArgument;
+  }
+  std::vector<std::uint8_t> body;
+  if (request.kind == Kind::InjectKey) {
+    if (!EncodeKeyBody(request.key, &body)) return Status::InvalidArgument;
+  } else if (request.kind == Kind::InjectMouse) {
+    if (!EncodeMouseBody(request.mouse, &body)) return Status::InvalidArgument;
+  }
+  return Seal(key, request.kind, request.seq, MakeSpan(body.data(), body.size()), out);
+}
+
+Status EncodeResponse(const HmacKey& key, const Response& response, std::vector<std::uint8_t>* out) {
+  if (out == nullptr || !IsResponseKind(response.kind) || response.detail.size() > kMaxDetailBytes) {
+    return Status::InvalidArgument;
+  }
+  std::vector<std::uint8_t> body;
+  body.push_back(static_cast<std::uint8_t>(response.status));
+  body.push_back(static_cast<std::uint8_t>(response.detail.size()));
+  body.insert(body.end(), response.detail.begin(), response.detail.end());
+  return Seal(key, response.kind, response.seq, MakeSpan(body.data(), body.size()), out);
+}
+
+Decoded DecodeRequest(const HmacKey& key, ByteSpan frame, Request* out) {
+  const ParsedFrame parsed = OpenFrame(key, frame);
+  if (parsed.reject != Reject::None) {
+    return Decoded{parsed.reject};
+  }
+  if (out == nullptr) {
+    return Decoded{Reject::Malformed};
+  }
+  Request request;
+  request.kind = parsed.kind;
+  request.seq = parsed.seq;
+  if (request.seq == 0) {
+    return Decoded{Reject::Malformed};
+  }
+  switch (parsed.kind) {
+    case Kind::Ping:
+      if (!IsEmpty(parsed.body)) return Decoded{Reject::Malformed};
+      break;
+    case Kind::InjectKey:
+      if (!DecodeKeyBody(parsed.body, &request.key)) return Decoded{Reject::Malformed};
+      break;
+    case Kind::InjectMouse:
+      if (!DecodeMouseBody(parsed.body, &request.mouse)) return Decoded{Reject::Malformed};
+      break;
+    default:
+      return Decoded{Reject::BadKind};
+  }
+  *out = request;
+  return Decoded{};
+}
+
+Decoded DecodeResponse(const HmacKey& key, ByteSpan frame, Response* out) {
+  const ParsedFrame parsed = OpenFrame(key, frame);
+  if (parsed.reject != Reject::None) {
+    return Decoded{parsed.reject};
+  }
+  if (out == nullptr || !IsResponseKind(parsed.kind)) {
+    return Decoded{Reject::BadKind};
+  }
+  if (parsed.body.size < kAckPrefix) {
+    return Decoded{Reject::Malformed};
+  }
+  const std::uint8_t status = parsed.body.data[0];
+  const std::size_t detail_len = parsed.body.data[1];
+  if (status > static_cast<std::uint8_t>(AckStatus::Internal) ||
+      detail_len > kMaxDetailBytes || parsed.body.size != kAckPrefix + detail_len) {
+    return Decoded{Reject::Malformed};
+  }
+  Response response;
+  response.kind = parsed.kind;
+  response.seq = parsed.seq;
+  response.status = static_cast<AckStatus>(status);
+  response.detail.assign(reinterpret_cast<const char*>(parsed.body.data + kAckPrefix), detail_len);
+  *out = response;
+  return Decoded{};
+}
+
+bool ReplayGuard::Accept(std::uint64_t seq) noexcept {
+  if (seq <= last_) {
+    return false;
+  }
+  last_ = seq;
+  return true;
+}
+
+namespace {
+
+// 修饰键扫描码 → mods 位。左右两份同属一个位：协议只表达「Ctrl 按着」，不表达按的哪一个，
+// 这与 session.input 的 modifiers 语义一致。
+std::uint16_t ModifierBitFor(std::uint16_t scan_code) noexcept {
+  switch (scan_code) {
+    case 0x1D:
+      return kModifierCtrl;
+    case 0x2A:
+    case 0x36:
+      return kModifierShift;
+    case 0x38:
+      return kModifierAlt;
+    case 0x5B:
+    case 0x5C:
+      return kModifierMeta;
+    default:
+      return 0;
+  }
+}
+
+}  // namespace
+
+bool ModifierLatch::Observe(const KeyEvent& event) noexcept {
+  const std::uint16_t bit = ModifierBitFor(event.scan_code);
+  if (bit != 0) {
+    if (event.down) {
+      held_ = static_cast<std::uint16_t>(held_ | bit);
+    } else {
+      held_ = static_cast<std::uint16_t>(held_ & static_cast<std::uint16_t>(~bit));
+    }
+  }
+  return (event.mods & kModifierKnownMask) == held_;
+}
+
+}  // namespace unlock
+}  // namespace nycdesk

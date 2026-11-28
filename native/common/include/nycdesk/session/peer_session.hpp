@@ -104,6 +104,16 @@ class PeerSession {
   using KeyframeRequestHandler = std::function<Status(const protocol::KeyframeRequest&)>;
   using KeyframeSentHandler = std::function<void(const protocol::KeyframeRequest&)>;
 
+  // 会话控制（schema_rev 12）：lock_screen(15) / privacy_screen(17)。
+  //
+  // 处理器直接**填好 ack 再返回**，而不是返回一个 Status 让会话层翻译：成功、失败、
+  // 降级三种结果的字段集不同（lock_error 只对锁屏失败有意义，capture_excluded 只对
+  // 隐私屏有意义），让翻译层去认这三件事就等于把平台语义搬回 common。
+  using LockScreenHandler =
+      std::function<void(const protocol::LockScreen& request, protocol::LockScreenAck* ack)>;
+  using PrivacyScreenHandler =
+      std::function<void(const protocol::PrivacyScreen& request, protocol::PrivacyScreenAck* ack)>;
+
   // CONFIG（session.config，id=5）能力判定：返回 NotSupported 表示本端不具备请求的
   // 编码能力组合，会话层据此回 CAPABILITY_UNSUPPORTED。
   //
@@ -139,6 +149,12 @@ class PeerSession {
   Status SendKeyframeRequest(protocol::KeyframeReason reason, std::uint32_t frame_id,
                              std::uint8_t stream_id = 0);
 
+  // 回一条控制应答（schema_rev 12）。为什么单独两个方法而不是 AcceptMessage：
+  // 两条 ack 的结构不同，合成一个「万能 ack」就得在会话层做字段裁剪，而裁剪规则
+  // 一旦与会话无关的调用点各写一份，线上就会出现「ack 缺 capature_excluded」这类事。
+  Status SendLockScreenAck(const protocol::LockScreenAck& ack);
+  Status SendPrivacyScreenAck(const protocol::PrivacyScreenAck& ack);
+
   // 发一条 session.error（id=10）。code 用生成物枚举，wire 名由 ErrorCodeName 给出。
   // 为什么这里只做「发出去」：错误码的**语义**判定分散在各自的业务分支里
   // （START 冲突、能力不足），集中到一处判断等于再造一张语义表。
@@ -160,6 +176,11 @@ class PeerSession {
   std::uint64_t keyframe_requests_sent() const noexcept { return keyframe_requests_sent_; }
   std::uint64_t keyframe_requests_received() const noexcept { return keyframe_requests_received_; }
   std::uint64_t errors_sent() const noexcept { return errors_sent_; }
+  // 会话控制（schema_rev 12）的计数器：请求数、收到的 ack 数、因「认不出的消息」
+  // 回过的 VERSION_UNSUPPORTED 数。第三个是「版本偏斜」唯一的线上证据。
+  std::uint64_t control_requests_handled() const noexcept { return control_requests_handled_; }
+  std::uint64_t control_acks_received() const noexcept { return control_acks_received_; }
+  std::uint64_t unsupported_messages() const noexcept { return unsupported_messages_; }
   const std::vector<ReleaseEvent>& releases() const noexcept { return releases_; }
   const std::vector<std::string>& roles() const noexcept { return roles_; }
   const std::string& active_direction() const noexcept { return active_direction_; }
@@ -179,6 +200,10 @@ class PeerSession {
     keyframe_sent_handler_ = std::move(handler);
   }
   void SetConfigHandler(ConfigHandler handler) { config_handler_ = std::move(handler); }
+  void SetLockScreenHandler(LockScreenHandler handler) { lock_screen_handler_ = std::move(handler); }
+  void SetPrivacyScreenHandler(PrivacyScreenHandler handler) {
+    privacy_screen_handler_ = std::move(handler);
+  }
 
   // 幂等：每个方向各发一次 LocalClose，然后关通道。
   void Close();
@@ -223,6 +248,8 @@ class PeerSession {
   KeyframeSentHandler keyframe_sent_handler_;
   ConfigHandler config_handler_;
   ReleaseHandler release_handler_;
+  LockScreenHandler lock_screen_handler_;
+  PrivacyScreenHandler privacy_screen_handler_;
 
   std::vector<std::uint8_t> incoming_;
   std::map<std::string, std::unique_ptr<media::VideoReceiver>> receivers_;
@@ -241,6 +268,9 @@ class PeerSession {
   std::uint64_t input_denied_{0};
   std::uint64_t dropped_messages_{0};
   std::uint64_t keyframe_requests_sent_{0};
+  std::uint64_t control_requests_handled_{0};
+  std::uint64_t control_acks_received_{0};
+  std::uint64_t unsupported_messages_{0};
   std::uint64_t keyframe_requests_received_{0};
   std::uint64_t errors_sent_{0};
 };

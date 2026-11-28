@@ -40,7 +40,13 @@ BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 
 #   * input_ack（schema_rev 7）：主控端要显示输入延迟就必须有往返载体。input_stats 是
 #     节流快照（1s/20 条），只能给 1s 粒度；ack 是事件，每 N 条回一次，够 20ms 量级。
 #     回显的是**主控端自己的 seq**，延迟由主控端用自己的发送时刻做差，避开两端时钟不同源。
-SESSION_COUNT = 14
+#   * 会话控制族（schema_rev 12）：lock_screen(15) / lock_screen_ack(16) /
+#     privacy_screen(17) / privacy_screen_ack(18)。为什么是四条而不是两条：请求与结果
+#     各自的字段集完全不同（请求只有 action+seq(+enabled)，结果要带 ok/失败码/降级位），
+#     合成一条会让「这条是请求还是结果」变成靠字段猜，正是 protocol_dispatch.hpp 文件头
+#     记录过的那类判别漂移。为什么会话消息总数必须跟着改：validate() 用这里的计数拦
+#     「加了消息却忘了同步计数」，它本身就是这次改动的检查点。
+SESSION_COUNT = 18
 # 信令消息 id 101..112：7 条请求/推送（register/lookup/connect/candidate/relay/ping/error）
 # + 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/ping_reply）。
 # 数量只在这里声明一次：validate() 用它拦截「漏加 / 多加了消息但没改计数」的漂移。

@@ -290,6 +290,18 @@ class SessionClient(
     fun requestKeyframe() = sendRaw(Msg.keyframeRequest())
 
     /**
+     * 请求被控端锁屏（`session.lock_screen`，schema_rev 12）。
+     *
+     * [seq] 由界面状态机分配（不是这里自增）：ack 要按 seq 对回**哪一次点击**，
+     * 而「同一时刻只允许一个在途请求」这条规则属于界面状态机，不属于传输层。
+     * 成功发出去只代表消息上路了，**不代表已经锁上** —— 结果以 ack 为准。
+     */
+    fun requestLockScreen(seq: Long) = sendRaw(Msg.lockScreen(seq))
+
+    /** 显示/撤掉被控端隐私遮罩（`session.privacy_screen`，schema_rev 12）。结果以 ack 为准。 */
+    fun setPrivacyScreen(seq: Long, enabled: Boolean) = sendRaw(Msg.privacyScreen(seq, enabled))
+
+    /**
      * 发送鼠标按键 down/up，**不移动远端光标**（触摸板模式用）。
      *
      * 与 [sendButton] 的差别只在语义表达，不在 host 行为：host 的 `input_pipeline.cpp`
