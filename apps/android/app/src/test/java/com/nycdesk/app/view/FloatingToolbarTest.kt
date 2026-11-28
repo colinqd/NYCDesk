@@ -231,6 +231,14 @@ class FloatingToolbarTest {
     }
 
     @Test
+    fun `描边是 1dp 的 30% 黑（浅底上不显脏，深底上也看得见边）`() {
+        assertEquals("描边宽度按 dp 给，密度不同才不会粗细不一", 1, FloatingToolbar.STROKE_DP)
+        val alpha = (FloatingToolbar.STROKE_COLOR_ARGB ushr 24) and 0xFF
+        assertEquals("30% 黑：纯黑在浅色底上显脏", 0x4D, alpha)
+        assertEquals("描边必须是不透明的黑，不能带色相", 0, FloatingToolbar.STROKE_COLOR_ARGB and 0xFFFFFF)
+    }
+
+    @Test
     fun `归一化值不是有限数时退回默认的右下角`() {
         val pos = FloatingToolbar.place(
             ToolbarAnchor(Double.NaN, Double.NEGATIVE_INFINITY),

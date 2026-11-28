@@ -600,6 +600,8 @@ class MainActivity : Activity() {
     private fun toolbarBackground(collapsed: Boolean): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         setColor(Color.parseColor("#A6161B22"))
+        // 描边跟着圆角走：同一张 drawable 的两个属性，分开设就不会出现「直角描边套圆角底」。
+        setStroke(dp(FloatingToolbar.STROKE_DP), FloatingToolbar.STROKE_COLOR_ARGB)
         cornerRadius = dp(if (collapsed) 24 else 12).toFloat()
     }
 
