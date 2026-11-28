@@ -14,7 +14,10 @@
 #ifndef NYCDESK_SESSION_SESSION_CONTROL_HPP_
 #define NYCDESK_SESSION_SESSION_CONTROL_HPP_
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
+#include <string>
 
 #include "nycdesk/common/status.hpp"
 
@@ -42,6 +45,41 @@ struct PrivacyScreenResult {
   std::uint32_t os_error{0};
 };
 
+// 远程解锁的结论（schema_rev 14）。与 Status 分开：这五种失败对用户的**下一步动作**
+// 完全不同，混成一个「失败」会让用户去重试一个永远不会成功的口令，而 Windows 的账户
+// 锁定策略会把这种重试变成事故。
+enum class UnlockResult : std::uint8_t {
+  Unlocked = 0,
+  WrongPassword = 1,
+  NotLocked = 2,
+  // 执行端不可用：服务没装/没起/不是 SYSTEM/没有交互会话。
+  Unavailable = 3,
+  // 用户在设置里关掉了「接受远程解锁请求」。
+  Disabled = 4,
+  // 助手进程起不来、桌面切换失败、等待超时这类内部失败。
+  Failed = 5,
+  // 本端根本没有远程解锁能力（非 Windows 平台、或没有会话控制后端）。
+  NotSupported = 6,
+};
+
+const char* UnlockResultName(UnlockResult result) noexcept;
+
+// 远程解锁开关的真值。**来自 SCM 实查**，不是会话层缓存，也不是服务进程里的一个标志。
+//
+// 为什么开关就是「服务跑没跑」：用户要管的是这件事——服务停着，命名管道上根本没人接，
+// 不会有人读口令、不会有人往登录界面输入。机器层面的关闭比任何进程内布尔量都硬。
+//
+// 两个维度必须分开：running（SCM 真值）与 available（此刻能不能真解锁：还需要有交互会话）。
+// 合成一个值，UI 就只能显示「已停止」或「不可用」中的一种，而两种情形的下一步动作不同
+// （去设置里打开 / 去登录）。
+struct UnlockServiceState {
+  bool installed{false};
+  bool running{false};
+  bool available{false};
+  // 人类可读补充说明（平台层从 SCM 拿到的原因，含「需要管理员权限」这类能照做的结论）。
+  std::string reason;
+};
+
 // 平台钩子。实现只在平台层；common 只认这个接口（与 InputBackend / CaptureBackend 同一模式）。
 class SessionControlBackend {
  public:
@@ -54,6 +92,38 @@ class SessionControlBackend {
 
   // 显示 / 撤掉隐私遮罩。必须幂等：同值重复调用不叠加窗口、不报错。
   virtual Status SetPrivacyScreen(bool enabled, PrivacyScreenResult* result) = 0;
+
+  // 「本机会话被锁/被解锁」的观察通道（schema_rev 13）。
+  //
+  // 平台层怎么知道这件事（Windows 是 WTSRegisterSessionNotification + WM_WTSSESSION_CHANGE，
+  // 拿不到通知时退化成轮询）是它的自由；会话层只要求两件事：
+  //   1. **进来时先报一次当前状态**（异步也行），否则客户端在收到第一次变化之前
+  //      不知道被控端此刻是锁着还是开着；
+  //   2. **同值重复报不许当成变化**（这条在 SessionLockMonitor 里也再兜一次，见下）。
+  //
+  // 返回 NotSupported = 本端没有这条能力。调用方**必须**据此如实打降级日志，并让客户端
+  // 保持「锁屏状态不自动复原」，而不是拿「画面又开始出帧了」去猜 —— 远端前台跑一个
+  // 全屏黑的应用，帧照样出，猜错的代价是用户以为能控制、实际点哪儿都没反应。
+  using LockStateListener = std::function<void(bool locked)>;
+  virtual Status WatchLockState(LockStateListener /*listener*/) { return Status::NotSupported; }
+  // 观察是否退化成轮询（没有通知能力时的兜底）。仅用于日志：排查「状态推送迟到」时，
+  // 「通知」与「500ms 轮询」是两条完全不同的时间线，日志里不写清楚就只能靠猜。
+  virtual bool LockStateWatchPolls() const { return false; }
+  virtual void UnwatchLockState() {}
+
+  // 远程解锁（schema_rev 14）。password 由调用方（会话层）清零其副本，实现方**不得**
+  // 保存、记录或转发到任何持久位置；返回时它已经不能再被使用。
+  // 默认 NotSupported：非 Windows 平台没有这条能力，如实回错比假装支持便宜。
+  virtual UnlockResult UnlockSession(const std::string& /*password*/, std::string* /*detail*/) {
+    return UnlockResult::NotSupported;
+  }
+  // 查 SCM 里的真状态。默认「未安装」：没有实现的平台不能说「开着」。
+  virtual UnlockServiceState QueryUnlockService() { return UnlockServiceState{}; }
+  // 启停服务。成功时把**实查**到的状态写进 *state（而不是回显入参）：启停可能超时、
+  // 可能被组策略挡回，回显入参就是一个假真值。
+  virtual Status SetUnlockServiceEnabled(bool /*enabled*/, UnlockServiceState* /*state*/) {
+    return Status::NotSupported;
+  }
 };
 
 // 隐私遮罩的会话级状态机。语义只有三条：
@@ -93,6 +163,47 @@ class PrivacyScreenControl {
   SessionControlBackend* backend_{nullptr};
   bool active_{false};
   bool capture_excluded_{false};
+};
+
+// 会话锁状态的会话级观察者（schema_rev 13）。
+//
+// 它只做三件事，每一件单独看都很小，合起来才是「不猜」这条纪律的全部分量：
+//   1. 把平台线程上到来的状态变化落成**原子量**（回调可能来自任意线程，会话线程不能
+//      为了读一个 bool 去加锁，那是每帧路径）；
+//   2. **同值去重**：平台层的轮询兜底会反复报同一个值，不去重就会把同一条状态每秒
+//      推一次给客户端，日志和网络都被刷满；
+//   3. 记住「一次都没报过」与「报过 false」的差别：未知时不许假装解锁，否则会话刚建立
+//      时客户端会先显示「控制可用」，等 500ms 后才变，看起来像闪一下。
+class SessionLockMonitor {
+ public:
+  using Listener = std::function<void(bool locked)>;
+
+  // backend 可空：空 = 本端没有会话控制能力，Start 必然返回 false。
+  explicit SessionLockMonitor(SessionControlBackend* backend);
+  ~SessionLockMonitor();
+
+  SessionLockMonitor(const SessionLockMonitor&) = delete;
+  SessionLockMonitor& operator=(const SessionLockMonitor&) = delete;
+
+  // 启动观察。true = 平台层接下了这条通道（返回时 known() 一定是 true：平台层必须在
+  // 接受观察时先报一次当前状态）；false = 没有能力，调用方据此打降级日志。
+  // listener 在**平台线程**上被调用，实现方自己负责线程安全。
+  bool Start(Listener listener);
+
+  // 停止观察。幂等；析构也会走这里（会话结束时没人该再往这条通道里写）。
+  void Stop();
+
+  bool watching() const noexcept { return watching_; }
+  // 最近一次已知状态。known()==false 表示平台层一次都没报过 —— 此时调用方不许猜。
+  bool known() const noexcept { return state_.load() >= 0; }
+  bool locked() const noexcept { return state_.load() == 1; }
+
+ private:
+  SessionControlBackend* backend_{nullptr};
+  bool watching_{false};
+  // -1 = 未知，0 = 解锁，1 = 锁定。不用 bool + 另一个 bool 是因为「未知」必须有独立表示，
+  // 否则「还没报过」会被读成「解锁」。
+  std::atomic<int> state_{-1};
 };
 
 }  // namespace session

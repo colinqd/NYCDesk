@@ -155,12 +155,14 @@ manifest = "protocol/gen/manifest.json"
 #           5（注入失败可观测：新增 session.input_stats 推送 id=13）;
 #           4（控制功能补齐：新增 session.text 文本注入通道 id=12）;
 #           3（三平台互控 W1 应有化：grant / 媒体头 20B / 归一化坐标）由 D-054 从 2 提到 3。
-# 12（远程锁屏 + 隐私屏）：新增会话控制族 lock_screen(15)/lock_screen_ack(16)/
-#   privacy_screen(17)/privacy_screen_ack(18) 与 [enums].ControlAction。四条都是**新增
-#   消息**，既有字段/取值一个没动；老宿主收到未认得的消息必须回 VERSION_UNSUPPORTED
-#   （客户端据此说「远端版本不支持」）。上限仍随 schema 走，不是质量线，dup/ratio/metrics
-#   三个阈值本轮一个都没动。
-schema_rev_max = 12
+# 13（会话锁状态推送）：新增 session.lock_state(19) 单向推送 + [enums].SessionLockState，
+#   并给 [enums].ControlAction 加取值 LockState。理由是「有人在本机解锁了」只有被控端
+#   知道，客户端靠出帧猜会撒谎（远端全屏黑应用照样出帧）。纯新增消息，既有字段/取值
+#   一个没动。上限随 schema 走，不是质量线。
+# 上一版 = 12（远程锁屏 + 隐私屏）：lock_screen(15)/lock_screen_ack(16)/privacy_screen(17)/
+#   privacy_screen_ack(18) 与 [enums].ControlAction；四条都是新增消息，老宿主收到未认得
+#   的消息必须回 VERSION_UNSUPPORTED。dup/ratio/metrics 三个阈值当时一个都没动。
+schema_rev_max = 15
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

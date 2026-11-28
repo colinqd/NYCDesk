@@ -43,6 +43,7 @@ import com.nycdesk.app.crypto.KeystoreIdentityProvider
 import com.nycdesk.app.input.ButtonChange
 import com.nycdesk.app.input.ButtonLatch
 import com.nycdesk.app.input.InteractionMode
+import com.nycdesk.app.session.PanelVisibility
 import com.nycdesk.app.input.MouseButtons
 import com.nycdesk.app.input.ModeRouting
 import com.nycdesk.app.input.ModifierState
@@ -72,6 +73,7 @@ import com.nycdesk.app.protocol.RemoteControlInbound
 import com.nycdesk.app.protocol.Reply
 import com.nycdesk.app.protocol.SessionControlAck
 import com.nycdesk.app.session.RemoteControlState
+import com.nycdesk.app.session.RemoteUnlockState
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.EdgeAutoPan
 import com.nycdesk.app.view.OrientationChoice
@@ -156,6 +158,13 @@ class MainActivity : Activity() {
     /// 会话控制面板（目标屏 / 键盘 / 连接详情）：默认收起，画面优先。
     private lateinit var controlSheet: View
     private var sheetToggle: TextView? = null
+    // COL-80：顶部诊断条与输入面板各自独立开关，状态跨会话记住。
+    private var panelVisibility = PanelVisibility.DEFAULT
+    // 容器是否被用户打开过（**不持久化**）：开关记住的是「哪块要显示」，不是「这次会话里
+    // 面板是否正展开着」。进会话一律收起 —— 面板 320dp 高，一进来就盖住画面是上一版
+    // 明确否定过的做法（"会话期间这些都不是主线"）。
+    private var panelOpen = false
+    private var diagInfoBlock: LinearLayout? = null
 
     /// 浮动工具条本体、拖动抓手、以及「收起时要藏起来的那一行按钮」。
     private lateinit var toolbar: LinearLayout
@@ -192,8 +201,19 @@ class MainActivity : Activity() {
     /// 有两处「看起来对」的错法——锁屏后让用户以为断线了、隐私屏降级却报成功——都只有把
     /// 判断从点击回调里挪出来才钉得住。
     private val remoteControl = RemoteControlState()
+
+    /**
+     * 远程解锁的界面状态机（`session/RemoteUnlockState.kt`，纯 Kotlin + JVM 单测）。
+     *
+     * 三者分开是刻意的：锁屏/隐私屏回答「远端现在是不是锁着」，解锁回答「这次口令的结论」，
+     * 服务开关回答「被执行端允许执行吗」。混成一个状态，界面就会出现「按钮写着可解锁、
+     * 实际服务已停」这种只能靠重连自愈的不一致。
+     */
+    private val remoteUnlock = RemoteUnlockState()
     private var remoteNotice: TextView? = null
     private var lockScreenButton: TextView? = null
+    private var unlockButton: TextView? = null
+    private var unlockServiceButton: TextView? = null
     private var privacyScreenButton: TextView? = null
 
     /// 边缘自动平移：当前推力与最近一次指尖上报时刻（手指停住就不推）。
@@ -543,9 +563,10 @@ class MainActivity : Activity() {
         // 可选：直连场景被控端开了 --require-code 时，用 srp_code 做会话层 SRP-6a 握手。
         intent.getStringExtra("srp_code")?.let { srpCode = it }
         // 手势诊断（默认关）：`--ez diag_gesture true` 起会话，自动化就能直接录判定值。
-        // 顶部状态条也一起打开 —— 自动化与真机验收都要这两处读数。
+        // 顶部诊断信息条不跟着开 —— 它有自己的按钮开关（COL-80）。
         if (intent.getBooleanExtra("diag_gesture", false)) {
-            setGestureDiag(true)
+            // 手势叠加层只给自动化/排查用；顶部那条信息条的开关是按钮的事，这里不动它。
+            inputPad?.showGestureDiag = true
         }
     }
 
@@ -1191,18 +1212,73 @@ class MainActivity : Activity() {
         }
 
     /** 展开/收起控制面板。收起时必须主动收键盘，否则输入法悬在一个已隐藏的输入框上。 */
-    private fun toggleControlSheet() {
-        val sheet = if (::controlSheet.isInitialized) controlSheet else return
-        val show = sheet.visibility != View.VISIBLE
-        sheet.visibility = if (show) View.VISIBLE else View.GONE
-        sheetToggle?.text = if (show) "收起" else "面板"
-        // 工具条是浮动的，可能正压在面板上：面板展开时把工具条提到最前面，
-        // 否则「收起面板」这个按钮会被面板自己盖住，用户就再也关不掉它了。
-        if (show && ::toolbar.isInitialized) toolbar.bringToFront()
-        if (!show) {
+    /**
+     * 面板可见性落地（COL-80）。两块面板各管各的：
+     *   * 诊断条（信令/IP/坐标/回包）走 [PanelVisibility.diag]；
+     *   * 输入面板（目标屏/软键盘/鼠标锁存）走 [PanelVisibility.input]。
+     * 只有「两个都收起」时外层容器才消失 —— 容器只是承载物，不是状态本身。
+     *
+     * 错误提示不在这里：连接失败在连接页、锁屏/降级在 `remoteNotice`，两者都在容器之外，
+     * 所以「两块面板都收起时错误仍然可见」是结构上成立的，不靠记得去显示它。
+     */
+    private fun applyPanelVisibility(persist: Boolean) {
+        if (persist) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putBoolean(KEY_DIAG_PANEL, panelVisibility.diag)
+                .putBoolean(KEY_INPUT_PANEL, panelVisibility.input)
+                .apply()
+        }
+        diagInfoBlock?.visibility = if (panelVisibility.diag) View.VISIBLE else View.GONE
+        val shown = panelOpen && panelVisibility.anyVisible
+        if (::controlSheet.isInitialized) {
+            controlSheet.visibility = if (shown) View.VISIBLE else View.GONE
+            if (shown && ::toolbar.isInitialized) {
+                // 工具条是浮动的，可能正压在面板上：展开时把它提到最前面，
+                // 否则「收起」按钮会被面板自己盖住，用户就再也关不掉它了。
+                toolbar.bringToFront()
+            }
+        }
+        sheetToggle?.text = if (panelVisibility.input) "收起" else "面板"
+        diagToggleButton?.text = if (panelVisibility.diag) DIAG_ON_LABEL else DIAG_OFF_LABEL
+        if (!panelVisibility.input) {
             softKeyboardField?.clearFocus()
             hideIme()
         }
+        Log.i(
+            "NYCDESK",
+            "panel_visibility diag=" + panelVisibility.diag + " input=" + panelVisibility.input,
+        )
+    }
+
+    /** 「面板」按钮：只切换输入面板，不动诊断条；打开任何一块时容器跟着展开。 */
+    private fun toggleInputPanel() {
+        panelVisibility = panelVisibility.toggledInput()
+        syncPanelOpen()
+        applyPanelVisibility(persist = true)
+    }
+
+    /** 「诊断」按钮：只切换顶部诊断条，不动输入面板。 */
+    private fun toggleDiagPanel() {
+        panelVisibility = panelVisibility.toggledDiag()
+        syncPanelOpen()
+        applyPanelVisibility(persist = true)
+    }
+
+    /**
+     * 容器开合跟随开关：打开任一块就展开容器；把最后一块关掉时容器跟着收起。
+     * 这样「收起」仍然是用户点得出来的一个动作，而不是被开关状态间接决定。
+     */
+    private fun syncPanelOpen() {
+        panelOpen = panelVisibility.anyVisible
+    }
+
+    /** 记住的开关状态；读坏了就回到默认（两个都开），不让界面因为一条坏配置起不来。 */
+    private fun loadPanelVisibility(): PanelVisibility {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        return PanelVisibility(
+            diag = prefs.getBoolean(KEY_DIAG_PANEL, PanelVisibility.DEFAULT.diag),
+            input = prefs.getBoolean(KEY_INPUT_PANEL, PanelVisibility.DEFAULT.input),
+        )
     }
 
     /**
@@ -1482,6 +1558,19 @@ class MainActivity : Activity() {
         }
         controlRow.addView(privacyScreenButton)
 
+        // 远程解锁（schema_rev 14）：只有被控端**确实锁着**时才可点（canAttempt 判的就是
+        // 「宿主说锁着」）。锁着的时候画面是黑的，用户只能靠这颗按钮回来。
+        unlockButton = barButton("解锁") { onUnlockTapped() }.apply {
+            contentDescription = "远程解锁：向被控端输入 Windows 口令（仅在其处于锁屏状态时可用）"
+        }
+        controlRow.addView(unlockButton)
+
+        // 服务开关（SCM 启停）：真值来自被控端实查，不可用就显示「未知/已停止」，不猜。
+        unlockServiceButton = barButton("解锁服务") { onUnlockServiceTapped() }.apply {
+            contentDescription = "启停被控端的远程解锁服务（需要安装时已授予该账户权限）"
+        }
+        controlRow.addView(unlockServiceButton)
+
         zoomRow.addView(barButton(ZOOM_ACTUAL_LABEL) { zoomToActualSize() }.apply {
             contentDescription = "100%：1 远端像素对 1 设备像素"
         })
@@ -1495,9 +1584,11 @@ class MainActivity : Activity() {
             toggleOrientationLock()
         }
         zoomRow.addView(lockOrientationButton)
-        // 手势诊断（默认关）：复现「双指拖动滚不动」时，把通道/判定/进度/已发格数摆到画面左上角。
-        diagToggleButton = barButton(DIAG_OFF_LABEL) { toggleGestureDiag() }
-        diagToggleButton.contentDescription = "手势诊断叠加层开关（通道 / 判定 / 进度 / 已发格数）"
+        // 诊断条开关（COL-80）：控制顶部那条信息（信令 / IP / 坐标 / 回包），与输入面板互不连动。
+        // 手势叠加层（判定 / 进度 / 已发格数）仍只由 `--ez diag_gesture true` 打开：它是自动化用的，
+        // 一个按钮同时管两件事正是上一版「诊断开关到底管哪块」的由来。
+        diagToggleButton = barButton(DIAG_ON_LABEL) { toggleDiagPanel() }
+        diagToggleButton.contentDescription = "诊断信息条开关（信令 / IP / 坐标 / 回包）"
         zoomRow.addView(diagToggleButton)
 
         val sliderRow = LinearLayout(this).apply {
@@ -1560,7 +1651,8 @@ class MainActivity : Activity() {
         mousePanelToggle = panelToggle
         toggleRow.addView(panelToggle)
 
-        val sheet = barButton("面板") { toggleControlSheet() }
+        val sheet = barButton("面板") { toggleInputPanel() }
+        sheet.contentDescription = "输入面板开关（目标屏 / 软键盘 / 鼠标锁存）"
         sheetToggle = sheet
         toggleRow.addView(sheet)
 
@@ -1614,6 +1706,10 @@ class MainActivity : Activity() {
         // 不存在「先写死文案、再被状态覆盖」的中间态。
         refreshMouseButtons()
         mousePanelToggle?.text = if (panelAnchor.collapsed) MOUSE_PANEL_LABEL else MOUSE_PANEL_OPEN_LABEL
+        // 开关状态跨会话记住（COL-80）：先读出来，等容器建好（controlSheet 赋值处）再应用。
+        // 容器本身一律从「收起」开始（panelOpen 不跨会话）。
+        panelVisibility = loadPanelVisibility()
+        panelOpen = false
 
         // 控制面板：连接详情 / 目标屏 / 键盘。默认收起——会话期间这些都不是主线，
         // 而键盘一旦常驻就会把画面挤成一条缝。
@@ -1631,11 +1727,15 @@ class MainActivity : Activity() {
         }
         sheetScroll.addView(sheetCol, LinearLayout.LayoutParams(matched, wrap))
 
+        // 诊断信息块（信令 / IP / 坐标 / 回包）：独立容器，因为它的开关与输入面板是两回事。
+        val infoBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        diagInfoBlock = infoBlock
+
         sessionMeta = TextView(this).apply {
             textSize = 11f
             setTextColor(Color.parseColor("#8B949E"))
         }
-        sheetCol.addView(sessionMeta)
+        infoBlock.addView(sessionMeta)
 
         coordReadout = TextView(this).apply {
             text = "坐标：—  ·  状态：未捕获"
@@ -1643,7 +1743,8 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#58A6FF"))
             setPadding(0, dp(4), 0, dp(4))
         }
-        sheetCol.addView(coordReadout)
+        infoBlock.addView(coordReadout)
+        sheetCol.addView(infoBlock)
 
         // 目标屏选择器（多屏）：屏表 ≤1 时整行隐藏 —— 绝大多数用户是单屏，
         // 不该为了一个用不到的功能多出两行控件。芯片横向滚动，避免窄屏换行。
@@ -1721,6 +1822,8 @@ class MainActivity : Activity() {
         sheetCol.addView(specialRow)
 
         controlSheet = sheetScroll
+        // 容器就位后才应用开关：早一步调用的那次只会设到子块，外层容器的可见性会漏。
+        applyPanelVisibility(persist = false)
         stage.addView(sheetScroll)
 
         // 断线浮层压在最上层：铺满 stage 并吃掉触摸 —— 会话已经死了，再往关闭的 socket 写
@@ -1911,7 +2014,8 @@ class MainActivity : Activity() {
                 try {
                     for (change in changes) {
                         if (absolute) {
-                            s.sendButton(lastPoint, change.button, change.down)
+                            // 绝对模式：落点先声明，再按键（不要依赖移动流的同级抑制）。
+                            s.sendClick(lastPoint, change.button, change.down)
                         } else {
                             s.sendButtonPreservingCursor(change.button, change.down)
                         }
@@ -2296,7 +2400,7 @@ class MainActivity : Activity() {
                     inputExecutor.execute {
                         try {
                             if (absolute) {
-                                s.sendButton(NormalizedPoint(x, y), button, down)
+                                s.sendClick(NormalizedPoint(x, y), button, down)
                             } else {
                                 s.sendButtonPreservingCursor(button, down)
                             }
@@ -2401,6 +2505,13 @@ class MainActivity : Activity() {
     private data class SpecialKey(val label: String, val scanCode: Int, val toggle: Boolean = false)
 
     private companion object {
+        /// 远程解锁等待上限：被控端给助手进程 30s（输入 + 等 WTS 判定），这里留 5s 余量。
+        /// 比远端预算短会把「其实解锁成功了」报成超时，而超时的处置里包含「已用掉一次机会」。
+        const val UNLOCK_TIMEOUT_MS = 35_000L
+
+        /// 服务启停的回包上限：SCM 换状态最长等 10s，再留 2s。
+        const val SERVICE_TIMEOUT_MS = 12_000L
+
         /// 用户层端点（用户填写的 host/port）落在自己的 SharedPreferences 里，删掉即「恢复配置默认」。
         const val PREFS_NAME = "nycdesk"
         const val KEY_USER_ENDPOINT = "endpoint_user"
@@ -2418,6 +2529,10 @@ class MainActivity : Activity() {
         const val OVERSCROLL_SETTLE_STEP = 0.35
 
         /// 交互模式（"MOUSE" / "NAVIGATE"）。
+        /** COL-80：两块面板各自的开关状态（跨会话记住）。 */
+        const val KEY_DIAG_PANEL = "panel_diag_visible"
+        const val KEY_INPUT_PANEL = "panel_input_visible"
+
         const val KEY_INTERACTION_MODE = "interaction_mode"
 
         /// 连接页「端点信息来源」那一块是否展开（默认展开）。
@@ -2772,7 +2887,14 @@ class MainActivity : Activity() {
                 sig.connectSession(sessionId, lookup.deviceId, pubKey)
 
                 // P2P 会话通道：身份来自配置里的 session_pins（被控端证书），不是信令那份 pins。
-                sess = connectSessionChannel(candidate, endpoint?.endpoint?.sessionPins.orEmpty())
+                // 会话身份的三级来源（schema_rev 15）：手填 > 签名 manifest/端点配置 > 信令下发。
+                // 最后一项就是「用户只输 6 位码」能成立的原因：被控端在注册时上报了它自己的
+                // 会话证书 pin，服务器在 lookup_reply 里回传。
+                sess = connectSessionChannel(
+                    candidate,
+                    endpoint?.endpoint?.sessionPins.orEmpty(),
+                    fromLookup = lookup.sessionPin,
+                )
 
                 // 可选 SRP-6a：仅当调用方显式提供 srp_code（对端开了 --require-code）才握手。
                 // 走信令的默认路径不握手——配对码已由 lookup 消费，native 客户端同样不握手。
@@ -2833,12 +2955,18 @@ class MainActivity : Activity() {
      *
      * 返回前把实际传输方式写进 [sessionTransportLabel]，界面直接显示它。
      */
-    private fun connectSessionChannel(candidate: Candidate, pins: List<String>): SessionClient {
-        // 判定不在 UI 里现推：三种结局（TLS / 调试明文 / 拒绝）各有测试，见 SessionTransport。
+    private fun connectSessionChannel(
+        candidate: Candidate,
+        pins: List<String>,
+        fromLookup: String,
+    ): SessionClient {
+        // 判定不在 UI 里现推：四种来源与三种结局（TLS / 调试明文 / 拒绝）都有测试，
+        // 见 SessionTransport.decide。
         val decision = SessionTransport.decide(
             configured = pins,
             typed = sessionPinInput.text.toString(),
             allowPlaintext = DevTrust.allowPlaintext(),
+            fromLookup = fromLookup,
         )
         sessionBadge = decision.badge
         when (decision.mode) {
@@ -3253,26 +3381,7 @@ class MainActivity : Activity() {
         Log.i("NYCDESK", "orientation=${state.encode()} requested=$requested")
     }
 
-    /**
-     * 手势诊断开关。
-     *
-     * 一个开关管两处调试读数：输入面上的判定叠加层（它是唯一知道判定结果的地方），
-     * 以及顶部状态条（帧尺寸/缩放/收帧计数）。关掉时整条 [statusStrip] 走 GONE，一个像素都不占。
-     */
-    private fun toggleGestureDiag() = setGestureDiag(!gestureDiag)
-
-    private fun setGestureDiag(on: Boolean) {
-        gestureDiag = on
-        inputPad?.showGestureDiag = on
-        if (::statusStrip.isInitialized) {
-            statusStrip.visibility = if (on) View.VISIBLE else View.GONE
-        }
-        if (::diagToggleButton.isInitialized) {
-            diagToggleButton.text = if (on) DIAG_ON_LABEL else DIAG_OFF_LABEL
-        }
-        Log.i("NYCDESK", "gesture_diag=$on")
-    }
-
+    /** 手势诊断叠加层开关：状态只在输入面上（它是唯一知道判定结果的地方）。 */
     /** 持久化的交互模式；非法值回到默认（配置坏了不该让 App 起不来）。 */
     private fun loadInteractionMode(): InteractionMode = InteractionMode.parse(
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_INTERACTION_MODE, null),
@@ -3444,6 +3553,167 @@ class MainActivity : Activity() {
         renderState()
     }
 
+    /** 最近一次由被控端回报的服务状态说明（仅用于对话框，不进状态机）。 */
+    private var remoteServiceReason: String = ""
+
+    /**
+     * 解锁入口：只有被控端确实锁着才允许走到这里；口令输入框一次性使用、不回填。
+     *
+     * 输入类型用 TYPE_CLASS_TEXT|TYPE_TEXT_VARIATION_PASSWORD：Windows 账户口令可能含字母
+     * 与符号，用数字键盘等于把一部分用户挡在门外；同时关掉自动纠错与建议（它们会把口令
+     * 写进输入法的候选/学习库 —— 那等于把口令落盘到第三方应用里）。
+     */
+    private fun onUnlockTapped() {
+        // 先看服务：已知停着的时候直接指路「开启服务」，比让用户输完口令再收到
+        // UNLOCK_DISABLED 少一次往返，也少一次毫无意义的凭据输入。
+        if (remoteUnlock.serviceRunning == false) {
+            showError("远程解锁服务已停止：先点「解锁服务」开启，再回来解锁")
+            return
+        }
+        if (!remoteUnlock.canAttempt) {
+            showError(remoteUnlock.blockedReason() ?: "当前不能解锁")
+            return
+        }
+        val input = EditText(this).apply {
+            inputType = 0x00000081 // TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
+            hint = "Windows 登录口令"
+            setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE)
+            // 关掉纠错/建议：口令不应进入输入法的学习库。
+            isSelected = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
+        AlertDialog.Builder(this)
+            .setTitle("远程解锁被控端")
+            .setMessage(
+                "将把下面这次输入的口令发送到被控端，由它在本机锁屏界面上输入（全程 TLS + pin，不落盘、不记录）。" +
+                    "剩余 ${remoteUnlock.attemptsLeft} 次尝试；若始终不成功，请在被控端本机键盘上解锁。",
+            )
+            .setView(input)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("解锁") { _, _ ->
+                val password = input.text.toString()
+                input.setText("")
+                if (password.isEmpty()) {
+                    showError("口令为空")
+                    return@setPositiveButton
+                }
+                sendUnlockAttempt(password)
+            }
+            .show()
+    }
+
+    private fun sendUnlockAttempt(password: String) {
+        val s = session
+        if (s == null) {
+            showError("尚未连接，无法解锁")
+            return
+        }
+        val seq = remoteUnlock.beginAttempt(password) ?: run {
+            showError(remoteUnlock.blockedReason() ?: "当前不能解锁")
+            return
+        }
+        remoteUnlock.noteAttemptSent(seq)
+        applyUnlockUi()
+        scheduleUnlockTimeout(seq)
+        inputExecutor.execute {
+            try {
+                s.requestUnlock(seq, password)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    // 异常消息里可能带请求内容：只取类型名，不回显 message。
+                    if (remoteUnlock.onSendFailed(seq, e.javaClass.simpleName)) {
+                        showError(remoteUnlock.lastMessage ?: "发送失败")
+                        applyUnlockUi()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun scheduleUnlockTimeout(seq: Long) {
+        // 比被控端自己的预算宽：宿主给助手 30s（含输入与 WTS 判定），这里再留 5s 余量。
+        stage.postDelayed({
+            if (remoteUnlock.onTimeout(seq)) {
+                showError(remoteUnlock.lastMessage ?: "解锁超时")
+                applyUnlockUi()
+            }
+        }, UNLOCK_TIMEOUT_MS)
+    }
+
+    /**
+     * 服务开关：先问真值，再让用户选「开启/停止」。
+     *
+     * 为什么不做一个直接取反的开关：真值可能是「未知」（还没查过 / 服务没装），取反在没有
+     * 真值的时候只是猜。先查一次、再让人选，代价是一次额外往返，换来的是界面上永远显示
+     * 实际状态。
+     */
+    private fun onUnlockServiceTapped() {
+        val s = session
+        if (s == null) {
+            showError("尚未连接，无法查询解锁服务")
+            return
+        }
+        if (remoteUnlock.serviceRunning == null) {
+            requestUnlockServiceState()
+            return
+        }
+        val running = remoteUnlock.serviceRunning == true
+        val detail = if (remoteUnlock.serviceReason.isNotEmpty()) {
+            "\n\n被控端：${remoteUnlock.serviceReason}"
+        } else {
+            ""
+        }
+        AlertDialog.Builder(this)
+            .setTitle("远程解锁服务")
+            .setMessage("当前状态：${remoteUnlock.serviceLabel().removePrefix("解锁服务：")}$detail")
+            .setPositiveButton(if (running) "停止" else "开启") { _, _ ->
+                setUnlockService(enabled = !running)
+            }
+            .setNeutralButton("刷新状态", { _, _ -> requestUnlockServiceState() })
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun requestUnlockServiceState() {
+        val s = session ?: return
+        val seq = remoteUnlock.beginServiceQuery()
+        applyUnlockUi()
+        scheduleServiceTimeout(seq)
+        inputExecutor.execute {
+            try {
+                s.requestUnlockService(seq)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (remoteUnlock.onServiceSendFailed(e.javaClass.simpleName)) applyUnlockUi()
+                }
+            }
+        }
+    }
+
+    private fun setUnlockService(enabled: Boolean) {
+        val s = session ?: return
+        val seq = remoteUnlock.beginServiceSet()
+        applyUnlockUi()
+        scheduleServiceTimeout(seq)
+        inputExecutor.execute {
+            try {
+                s.setUnlockService(seq, enabled)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (remoteUnlock.onServiceSendFailed(e.javaClass.simpleName)) applyUnlockUi()
+                }
+            }
+        }
+    }
+
+    private fun scheduleServiceTimeout(seq: Long) {
+        // 启停要等 SCM 真的换状态（最长 10s），超时给到 12s；回包与超时都只改这一颗按钮。
+        stage.postDelayed({
+            if (remoteUnlock.onServiceTimeout(seq)) applyUnlockUi()
+        }, SERVICE_TIMEOUT_MS)
+    }
+
     /**
      * 锁屏按钮：先二次确认，确认之后才发请求。
      *
@@ -3543,6 +3813,19 @@ class MainActivity : Activity() {
                 errorCode = ack.errorCode,
                 message = ack.message,
             )
+            is SessionControlAck.Unlock -> {
+                if (remoteUnlock.onAck(ack.seq, ack.ok, ack.errorCode, ack.message)) {
+                    // 口令的结论只在这里显示一次；**不重开对话框**，用户要再试必须自己再点
+                    // 一次入口（避免手滑连点把三次机会用完）。
+                    showError(remoteUnlock.lastMessage ?: "解锁失败")
+                    if (ack.ok) {
+                        // 解锁成功之后立刻向服务问一次真值：会话已解锁，开关的 available
+                        // 会从「无交互会话」翻成可用，界面不该等到下一次会话才更新。
+                        requestUnlockServiceState()
+                    }
+                }
+                applyUnlockUi()
+            }
         }
         applyRemoteControlUi()
     }
@@ -3574,7 +3857,7 @@ class MainActivity : Activity() {
             }
         }
         lockScreenButton?.let { button ->
-            button.text = if (snapshot.lockRequested) "已锁屏" else "锁屏"
+            button.text = snapshot.lockLabel
             button.isEnabled = !snapshot.lockRequested && !snapshot.lockBusy
             // 工具条按钮是自绘的 TextView，没有 disabled 态：不压透明度的话「按不动」
             // 和「按了没反应」在用户眼里是同一件事。
@@ -3583,6 +3866,34 @@ class MainActivity : Activity() {
         privacyScreenButton?.let { button ->
             button.text = snapshot.privacyLabel
             button.isEnabled = !snapshot.privacyBusy
+            button.alpha = if (button.isEnabled) 1f else 0.45f
+        }
+        applyUnlockUi()
+    }
+
+    /**
+     * 解锁相关的界面（入口 + 服务开关）。
+     *
+     * 入口的可用性只由 [RemoteUnlockState.canAttempt] 决定：状态未知、未锁屏、次数用尽、
+     * 有待回包，四种情况都必须压住按钮并说清原因 —— 一颗永远可点、点了什么都不发生的按钮
+     * 比没有按钮更让人以为软件坏了。
+     */
+    private fun applyUnlockUi() {
+        unlockButton?.let { button ->
+            val allowed = remoteUnlock.canAttempt
+            button.text = if (remoteUnlock.attemptsLeft < remoteUnlock.maxAttempts &&
+                remoteUnlock.peerLocked == true
+            ) {
+                "解锁（剩 ${remoteUnlock.attemptsLeft} 次）"
+            } else {
+                "解锁"
+            }
+            button.isEnabled = allowed
+            button.alpha = if (allowed) 1f else 0.45f
+        }
+        unlockServiceButton?.let { button ->
+            button.text = remoteUnlock.serviceLabel()
+            button.isEnabled = !remoteUnlock.serviceBusy
             button.alpha = if (button.isEnabled) 1f else 0.45f
         }
     }
@@ -3600,6 +3911,30 @@ class MainActivity : Activity() {
             is RemoteControlInbound.PeerError -> {
                 remoteControl.onPeerError(inbound.error.code, inbound.error.message)
                 applyRemoteControlUi()
+                return
+            }
+            is RemoteControlInbound.UnlockServiceStateInbound -> {
+                if (remoteUnlock.onServiceState(
+                        inbound.seq,
+                        inbound.running,
+                        inbound.available,
+                        inbound.reason,
+                    )
+                ) {
+                    applyUnlockUi()
+                    // 状态是从 SCM 实查来的，值得让用户看到「英文码之外的那一句」。
+                    if (inbound.reason.isNotEmpty()) remoteServiceReason = inbound.reason
+                }
+                return
+            }
+            is RemoteControlInbound.LockState -> {
+                // 宿主说真话：这是「已锁屏」唯一能复原的地方（出帧不算，见 RemoteControlState）。
+                if (remoteControl.onPeerLockState(inbound.locked, inbound.seq)) {
+                    applyRemoteControlUi()
+                }
+                if (remoteUnlock.onPeerLockState(inbound.locked, inbound.seq)) {
+                    applyUnlockUi()
+                }
                 return
             }
             null -> Unit
@@ -3790,9 +4125,11 @@ class MainActivity : Activity() {
         headerBar.visibility = View.VISIBLE
         tabBar.visibility = View.VISIBLE
         applyImmersive(false)
-        // 控制面板不能带到下一次会话：键盘还挂着、面板还开着，用户不知道该从哪下手。
-        if (::controlSheet.isInitialized && controlSheet.visibility == View.VISIBLE) {
-            toggleControlSheet()
+        // 面板的**显示**不能带到下一次会话（键盘还挂着、面板还开着，用户不知道该从哪下手），
+        // 但开关的**状态**要留着（COL-80：跨会话记住）。所以这里只隐藏容器，不改 panelVisibility ——
+        // 下一次进会话 applyPanelVisibility 会按记住的值重新摆一次。
+        if (::controlSheet.isInitialized) {
+            controlSheet.visibility = View.GONE
         }
     }
 

@@ -159,6 +159,54 @@ inline bool IsPrivacyScreenAckJson(const json::Value& root) noexcept {
          root.Find("ok") != nullptr;
 }
 
+// 会话锁状态推送（id=19，schema_rev 13）：被控端 → 主控端。
+// 判据是 action=LockState 且带 state —— **不**看 ok，因为它没有请求/应答之分（单向推送）。
+// 宿主侧也要认得它：客户端不会发这条，但认不得就会落到兜底分支回一条 VERSION_UNSUPPORTED，
+// 两端从此互刷错误。宁可安静地吃掉它。
+inline bool IsLockStateJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::LockState &&
+         root.Find("state") != nullptr;
+}
+
+// 远程解锁族（schema_rev 14）：unlock / unlock_ack / unlock_service_get /
+// unlock_service_set / unlock_service_state。
+//
+// 判别仍然只靠 action + 结构，不靠「有没有 password 键」：口令字段可以被空字符串顶掉，
+// 而 `ok` 是 required bool，三端生成器都必然写出来，请求与应答才能稳定分开。
+inline bool IsUnlockJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::Unlock &&
+         root.Find("seq") != nullptr && root.Find("ok") == nullptr;
+}
+
+inline bool IsUnlockAckJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::Unlock &&
+         root.Find("ok") != nullptr;
+}
+
+inline bool IsUnlockServiceGetJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::UnlockServiceGet &&
+         root.Find("seq") != nullptr;
+}
+
+inline bool IsUnlockServiceSetJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::UnlockServiceSet &&
+         root.Find("seq") != nullptr && root.Find("enabled") != nullptr;
+}
+
+// 状态回包：get 与 set 共用这一条，所以「谁问的」要看收到的 seq 与客户端自己记的请求，
+// 判定表在客户端（服务端只负责如实回）。带 running+available 才算状态，缺一不可：
+// 只有 running 的帧与 set 请求不可区分（镜像方向也不该被猜）。
+inline bool IsUnlockServiceStateJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::UnlockServiceState &&
+         root.Find("running") != nullptr && root.Find("available") != nullptr;
+}
+
 // 只有 wire 文本、还没解析的消费方用这个入口。
 //
 // 代价是统计消息被解析两次（判别一次 + DecodeInputStats 一次）。这个取舍是刻意的：

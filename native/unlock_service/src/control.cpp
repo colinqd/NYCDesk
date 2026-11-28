@@ -79,6 +79,37 @@ ControlRequest ParseClientArgs(const std::vector<std::string>& args) {
     request.command = ControlCommand::Keygen;
     return request;
   }
+  if (args[0] == "status") {
+    // status [--json]
+    request.command = ControlCommand::Status;
+    for (std::size_t index = 1; index < args.size(); ++index) {
+      if (args[index] == "--json") {
+        request.json = true;
+      } else {
+        return Invalid("status 的未知参数：" + args[index]);
+      }
+    }
+    return request;
+  }
+  if (args[0] == "service") {
+    // service <on|off>：真的启停 SCM 服务（这就是客户端设置里的那个开关）。
+    if (args.size() < 2) {
+      return Invalid("service 需要 <on|off>");
+    }
+    if (args[1] != "on" && args[1] != "off") {
+      return Invalid("service 的取值只能是 on 或 off");
+    }
+    request.command = ControlCommand::ServicePower;
+    request.service_enabled = args[1] == "on";
+    for (std::size_t index = 2; index < args.size(); ++index) {
+      if (args[index] == "--json") {
+        request.json = true;
+      } else {
+        return Invalid("service 的未知参数：" + args[index]);
+      }
+    }
+    return request;
+  }
   if (args[0] == "key") {
     // key <scan> <down|up> [--mods N] [--extended]
     if (args.size() < 3) {
@@ -215,6 +246,8 @@ ControlRequest ParseServiceArgs(const std::vector<std::string>& args) {
     request.command = ControlCommand::Query;
   } else if (command == "serve") {
     request.command = ControlCommand::Serve;
+  } else if (command == "helper") {
+    request.command = ControlCommand::Helper;
   } else {
     return Invalid("未知命令：" + command);
   }
@@ -263,6 +296,13 @@ std::vector<std::vector<std::string>> BuildInstallPlan(const std::string& exe_pa
   };
 }
 
+std::vector<std::vector<std::string>> BuildUpgradePlan(const std::string& exe_path) {
+  return {
+      {"config", kServiceName, "binPath=", exe_path},
+      {"config", kServiceName, "start=", "auto"},
+  };
+}
+
 std::vector<std::vector<std::string>> BuildUninstallPlan() {
   return {{"stop", kServiceName}, {"delete", kServiceName}};
 }
@@ -291,8 +331,13 @@ std::string ClientUsage() {
       "  nycdesk_unlock_ctl.exe [--session N] [--key <路径>] mouse move <x> <y>\n"
       "  nycdesk_unlock_ctl.exe [--session N] [--key <路径>] mouse button <left|right|middle|x1|x2> <down|up> [x y]\n"
       "  nycdesk_unlock_ctl.exe [--session N] [--key <路径>] mouse wheel <delta> [x y] [--horizontal]\n"
+      "  nycdesk_unlock_ctl.exe status [--json]\n"
+      "  nycdesk_unlock_ctl.exe service <on|off> [--json]\n"
       "\n"
-      "退出码：0 成功 / 2 用法错误 / 3 服务不可达 / 4 认证失败 / 5 请求被拒。\n";
+      "status 回的是 SCM 实查到的真值（running / available 两维），不是本地记忆值；\n"
+      "service on|off 直接启停服务。这两条不需要会话密钥：服务停着的时候也要能查、能拉起。\n"
+      "\n"
+      "退出码：0 成功 / 2 用法错误 / 3 服务不可达 / 4 认证失败或需要管理员权限 / 5 请求被拒。\n";
 }
 
 }  // namespace unlock

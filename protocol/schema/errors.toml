@@ -11,10 +11,11 @@
 # 禁止手写错误码常量（tools/ci/contract_check.py 校验条目数 = 本文件条目数）。
 
 [meta]
-# 与 protocol/schema/protocol.toml 的 schema_rev 同步推进（本轮 11 -> 12：会话控制族
-# lock_screen / privacy_screen 及其两条 ack）。本文件条目本身未变，同步只为让
-# 「同一版协议」在三个事实源里只有一个版本号。
-schema_rev = "12"
+# 与 protocol/schema/protocol.toml 的 schema_rev 同步推进（本轮 13 -> 14：远程解锁
+# 远程解锁）。本轮末尾新增 4 条 UNLOCK_* 错误码：解锁的四种失败对用户的下一步动作
+# 完全不同（改口令 / 等锁屏 / 装服务 / 看日志），复用 AUTH_FAILED 会把它们洗成一句
+# 「请重试」，而 Windows 账户锁定策略会把这种重试变成事故。
+schema_rev = "15"
 generator_version = "1"
 
 [error.AUTH_FAILED]
@@ -124,3 +125,39 @@ id = 18
 retryable = false
 added = true
 doc = "新增：设备身份已变更（注册/连接时的公钥与首次信任记录不一致，只能由运维显式重置后重新配对）"
+
+# 远程解锁的四个结果（schema_rev 14）。为什么不复用 AUTH_FAILED / INTERNAL 了事：
+# 这四种失败对用户的**下一步动作**完全不同 —— 口令被拒要改口令（而且绝不能再试，
+# Windows 账户锁定策略会把重试变成事故）、非锁屏态要等锁屏、执行端不可用要去装服务、
+# 助手内部失败要看日志。混成一条错误码，客户端就只能一律显示「解锁失败，请重试」。
+[error.UNLOCK_WRONG_PASSWORD]
+id = 19
+retryable = false
+added = true
+doc = "新增：解锁口令被拒（输错，或输入没有到达登录框——安全桌面上两者无法区分；绝不自动重试）"
+
+[error.UNLOCK_NOT_LOCKED]
+id = 20
+retryable = false
+added = true
+doc = "新增：会话当前不是锁屏态（此时不做任何注入；客户端应把状态改回未锁定）"
+
+[error.UNLOCK_UNAVAILABLE]
+id = 21
+retryable = false
+added = true
+doc = "新增：解锁执行端不可用（SYSTEM 助手服务未安装/未运行/不是 SYSTEM/会话无交互）"
+
+[error.UNLOCK_FAILED]
+id = 22
+retryable = false
+added = true
+doc = "新增：解锁过程内部失败（助手进程起不来、桌面切换失败、等待超时）"
+
+# 为什么会多出这一条而不是复用 UNLOCK_UNAVAILABLE：前者是**用户的决定**（去设置里打开），
+# 后者是机器/安装状态（去装服务或去登录）。混在一起，用户会以为服务坏了，反复装服务。
+[error.UNLOCK_DISABLED]
+id = 23
+retryable = false
+added = true
+doc = "新增：远程解锁在被控端设置中被关闭（用户在客户端设置里关掉了「接受远程解锁请求」；不要重试）"

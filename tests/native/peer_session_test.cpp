@@ -817,6 +817,43 @@ TEST(peer_session_lock_screen_without_handler_reports_unsupported) {
            std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported)));
 }
 
+// 会话锁状态推送（schema_rev 13）：宿主发得出去、客户端解得回来，而且**收到它不许当未知消息**。
+//
+// 为什么「吃掉」这一条值得单独立用例：这条推送本来只有被控端→主控端一个方向，宿主收到
+// 说明对端在回放或者版本错位。此时落进兜底分支回一条 VERSION_UNSUPPORTED，两端就会互刷
+// 错误包，日志看起来像协议坏了 —— 而这只是一个谁都没打算发的消息。
+TEST(peer_session_lock_state_is_pushed_and_swallowed_inbound) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  protocol::LockState state{};
+  state.action = protocol::ControlAction::LockState;
+  state.seq = 5;
+  state.state = protocol::SessionLockState::Locked;
+  CHECK_EQ(session.SendLockState(state), Status::Ok);
+  pair.b->Tick(0);
+
+  std::string wire;
+  CHECK(ReadPeerJson(*pair.a, session, &wire));
+  protocol::LockState decoded{};
+  CHECK(protocol::DecodeLockState(wire, &decoded));
+  CHECK(decoded.state == protocol::SessionLockState::Locked);
+  CHECK_EQ(decoded.seq, 5U);
+
+  // 反方向：宿主收到一条 lock_state，只计数、不回包。
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeLockState(state))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+  CHECK_EQ(static_cast<int>(session.control_acks_received()), 1);
+  std::string unexpected;
+  CHECK(!ReadPeerJson(*pair.a, session, &unexpected));
+  CHECK(unexpected.empty());
+}
+
 // 隐私屏：ack 必须带**实际**状态与降级位，而不是回显请求。
 TEST(peer_session_privacy_screen_ack_carries_effective_state) {
   FakeClock clock;

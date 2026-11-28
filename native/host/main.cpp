@@ -110,6 +110,8 @@ void PrintUsage() {
       "  --tls-cert-password <pw> PKCS#12 口令（默认空）\n"
       "  --tls-client-pin <64 hex> 要求客户端出示证书并 pin 住它的 SPKI（双向认证；默认不要客户端证书）\n"
       "  --insecure-plaintext  会话通道**明文 TCP**（仅开发/回环；启动时打印 session_tls=off 并告警）\n"
+      "  --no-input             只传画面、不注入键鼠（被控端设置里关掉「允许远程输入」时用）\n"
+      "  --reset-identity       删除本机设备身份后退出（下次运行会生成新身份）\n"
       "  --help                 显示本帮助\n");
 }
 
@@ -238,6 +240,10 @@ int main(int argc, char** argv) {
   bool relay_reauth = false;
   std::uint32_t relay_sessions = 4;
   bool print_identity = false;
+  // 只传画面、不注入：被控端设置页的「允许远程输入」关闭时由桌面壳传进来。
+  // 做成显式参数而不是环境变量：宿主是一份可独立运行的 CLI，参数就是它的契约。
+  bool no_input = false;
+  bool reset_identity = false;
   nycdesk::transport::TlsServerIdentityOptions session_identity_options;
   bool insecure_plaintext = false;
   char advertise_addr[64] = {0};
@@ -388,6 +394,14 @@ int main(int argc, char** argv) {
       print_identity = true;
       continue;
     }
+    if (is("--no-input")) {
+      no_input = true;
+      continue;
+    }
+    if (is("--reset-identity")) {
+      reset_identity = true;
+      continue;
+    }
     if (is("--tls-cert-pfx") && has_value) {
       session_identity_options.pfx_path = argv[++index];
       continue;
@@ -422,11 +436,39 @@ int main(int argc, char** argv) {
     config.capture_preferred = kPlatformCaptureLadder[0];
   }
 
+  // 重置身份：删除容器后**立刻退出**，不顺手新建。新建留给下一次正常启动——
+  // 这样"重置"这个动作的语义是单一的（删掉旧的），失败也不会留下半新半旧的状态。
+  if (reset_identity) {
+#if defined(_WIN32)
+    std::string reset_error;
+    if (!nycdesk::platform::DeleteDeviceIdentity(identity_dir, &reset_error)) {
+      std::printf("identity=reset-failed reason=%s\n", reset_error.c_str());
+      return 1;
+    }
+    std::printf("identity=reset\n");
+    return 0;
+#else
+    std::printf("identity=reset-failed reason=%s\n", "当前平台没有设备身份实现");
+    return 1;
+#endif
+  }
+
   // 诊断入口：只回答"这台机器的设备身份是什么"，不碰信令、不监听。
   // 为什么需要它：身份是否就位决定了 register 带的是真公钥还是占位串，而这条结论
   // 现在只有连上信令服务后才打得出来——排障与自动化断言都要先起一个服务器，太重。
   if (print_identity) {
 #if defined(_WIN32)
+    // 目录与容器名单独打两行，而不是塞进 identity=ready 那一行：
+    // 那一行被 tools/test/e2e/device-identity-e2e.sh 按 key=value 解析，动它有回归风险；
+    // 这两项是给人看的诊断信息，多两行没有任何脚本依赖。
+    const std::string identity_target_dir =
+        identity_dir.empty() ? nycdesk::platform::DefaultIdentityDirectory() : identity_dir;
+    std::printf("identity_dir=%s\n", identity_target_dir.c_str());
+    const std::string identity_container =
+        nycdesk::platform::ContainerNameForDirectory(identity_target_dir);
+    if (!identity_container.empty()) {
+      std::printf("identity_meta container=%s\n", identity_container.c_str());
+    }
     const nycdesk::platform::IdentityResult identity =
         nycdesk::platform::LoadOrCreateDeviceIdentity(identity_dir);
     if (identity.status == nycdesk::platform::IdentityStatus::kNotReady) {
@@ -534,8 +576,12 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "host: 媒体引擎初始化失败（%s）\n", nycdesk::StatusName(initialized));
       return 1;
     }
-    if (!config.echo_only) {
+    if (!config.echo_only && !no_input) {
       config.input = &engine->input();
+    }
+    if (no_input) {
+      // 不注入时也要说清：日志里"没有输入"与"输入被关了"是两件事。
+      std::fprintf(stderr, "host: 远程输入已禁用（--no-input），本次会话只传画面\n");
     }
     if (need_capture) {
       config.capture = &engine->capture();
@@ -669,6 +715,14 @@ int main(int argc, char** argv) {
     // 屏表（schema_rev 6）：主控端要靠它决定「往哪块屏注入」，也是 display_id 的取值依据。
     // 枚举失败（无桌面）时留空表，协议里「缺省 = 单屏」的语义仍然成立。
     request.displays = nycdesk::ToProtocolDisplays(nycdesk::platform::EnumerateDisplays());
+    // 会话通道身份（schema_rev 15）：把**本次会话证书**的 SPKI pin 一并上报，lookup_reply
+    // 原样回传给主控端。用户只输 6 位配对码时，身份只能从这条路过来——这张证书是每台机器、
+    // 每次换证书都不同的，内置一个全局默认根本不可能对。
+    // 只报**证书**的 pin，不报设备身份公钥：前者决定"连到的 TLS 对端是不是它"，
+    // 后者已经被 register.pub_key + TOFU 覆盖，混在一起会让两种信任被当成一件事。
+    if (config.tls_identity != nullptr) {
+      request.session_pin = std::string(config.tls_identity->SpkiPin());
+    }
 
     nycdesk::protocol::SignalingRegisterReply reply{};
     const nycdesk::Status registered = signaling->Register(request, &reply);

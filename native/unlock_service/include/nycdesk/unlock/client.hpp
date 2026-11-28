@@ -66,6 +66,9 @@ class UnlockClient {
   ClientResult Ping(std::uint32_t timeout_ms = 1000);
   ClientResult InjectKey(const KeyEvent& event, std::uint32_t timeout_ms = 1000);
   ClientResult InjectMouse(const MouseEvent& event, std::uint32_t timeout_ms = 1000);
+  // 远程解锁。timeout 覆盖「服务起助手进程 + 输入口令 + 等解锁结果」，必须比单条注入宽。
+  // password 由本函数自己清零其内部拷贝；调用方的字符串由调用方负责清零。
+  ClientResult Unlock(const std::string& password, std::uint32_t timeout_ms = 15000);
 
   std::uint64_t next_seq() const noexcept { return seq_ + 1; }
 
@@ -88,6 +91,9 @@ class RequestHandler {
     virtual Status SwitchToActiveDesktop(std::string* detail) = 0;
     virtual Status InjectKey(const KeyEvent& event, std::string* detail) = 0;
     virtual Status InjectMouse(const MouseEvent& event, std::string* detail) = 0;
+    // 解锁：把口令交给**目标会话**里的助手进程并等它的结论。
+    // 约定：实现**不得**保留口令副本，返回前自己处理掉（服务层已保证传进来的是唯一副本）。
+    virtual UnlockOutcome Unlock(const std::string& password, std::string* detail) = 0;
   };
 
   RequestHandler(Sink* sink, const HmacKey& key);
@@ -97,6 +103,9 @@ class RequestHandler {
 
   std::uint64_t applied() const noexcept { return applied_; }
   std::uint64_t rejected() const noexcept { return rejected_; }
+  // 处理过多少次解锁请求（只计数，不保留口令）。
+  std::uint64_t unlock_attempts() const noexcept { return unlock_attempts_; }
+  UnlockOutcome last_unlock_outcome() const noexcept { return last_unlock_outcome_; }
   bool mac_failed() const noexcept { return mac_failed_; }
   // 最近一次「宿主报的 mods 与本端记录不一致」的事件（诊断用，不影响注入）。
   bool modifier_mismatch() const noexcept { return modifier_mismatch_; }
@@ -108,6 +117,8 @@ class RequestHandler {
   ModifierLatch mods_;
   std::uint64_t applied_{0};
   std::uint64_t rejected_{0};
+  std::uint64_t unlock_attempts_{0};
+  UnlockOutcome last_unlock_outcome_{UnlockOutcome::Failed};
   bool mac_failed_{false};
   bool modifier_mismatch_{false};
 };

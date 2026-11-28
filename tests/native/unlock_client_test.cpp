@@ -49,10 +49,21 @@ class FakeSink : public RequestHandler::Sink {
     }
     return mouse_status;
   }
+  UnlockOutcome Unlock(const std::string& password, std::string* detail) override {
+    ++unlock_calls;
+    last_password = password;
+    if (unlock_outcome != UnlockOutcome::Ok && detail != nullptr) {
+      *detail = "不可用或口令被拒";
+    }
+    return unlock_outcome;
+  }
 
   Status desktop_status{Status::Ok};
   Status key_status{Status::Ok};
   Status mouse_status{Status::Ok};
+  UnlockOutcome unlock_outcome{UnlockOutcome::Ok};
+  int unlock_calls{0};
+  std::string last_password;
   int desktop_calls{0};
   int key_calls{0};
   int mouse_calls{0};
@@ -322,4 +333,83 @@ TEST(unlock_client_rejects_invalid_local_fields) {
   CHECK_EQ(result.status, Status::InvalidArgument);
   // 本地就拦住，一个字节都不发。
   CHECK_EQ(transport.exchange_calls, 0);
+}
+
+
+TEST(unlock_client_password_reaches_the_sink) {
+  const HmacKey key = KeyWithSeed(0x20);
+  FakeSink sink;
+  RequestHandler handler(&sink, key);
+  LoopbackTransport transport(&handler);
+  UnlockClient client(&transport, key);
+
+  const ClientResult result = client.Unlock("pw-测试-1234");
+  CHECK(result.outcome == ClientOutcome::Ok);
+  CHECK_EQ(sink.unlock_calls, 1);
+  // 口令逐字节到达注入后端（服务端处理完由 PasswordGuard 清零，见 client.cpp）。
+  CHECK(sink.last_password == "pw-测试-1234");
+  CHECK_EQ(handler.unlock_attempts(), static_cast<std::uint64_t>(1));
+  CHECK(handler.last_unlock_outcome() == UnlockOutcome::Ok);
+}
+
+TEST(unlock_client_wrong_password_is_not_retryable) {
+  const HmacKey key = KeyWithSeed(0x21);
+  FakeSink sink;
+  sink.unlock_outcome = UnlockOutcome::WrongPassword;
+  RequestHandler handler(&sink, key);
+  LoopbackTransport transport(&handler);
+  UnlockClient client(&transport, key);
+
+  const ClientResult result = client.Unlock("bad");
+  CHECK(result.outcome == ClientOutcome::Rejected);
+  CHECK_EQ(static_cast<int>(result.ack), static_cast<int>(AckStatus::WrongPassword));
+  // 口令被拒**不许自动重试**：Windows 账户锁定策略会把重试变成事故。
+  CHECK(!result.retryable());
+  CHECK(!result.detail.empty());
+}
+
+TEST(unlock_client_not_locked_is_refused_explicitly) {
+  const HmacKey key = KeyWithSeed(0x22);
+  FakeSink sink;
+  sink.unlock_outcome = UnlockOutcome::NotLocked;
+  RequestHandler handler(&sink, key);
+  LoopbackTransport transport(&handler);
+  UnlockClient client(&transport, key);
+
+  const ClientResult result = client.Unlock("pw");
+  CHECK_EQ(static_cast<int>(result.ack), static_cast<int>(AckStatus::NotLocked));
+  CHECK(!result.retryable());
+}
+
+TEST(unlock_client_unavailable_is_distinct_from_wrong_password) {
+  const HmacKey key = KeyWithSeed(0x23);
+  FakeSink sink;
+  sink.unlock_outcome = UnlockOutcome::Unavailable;
+  RequestHandler handler(&sink, key);
+  LoopbackTransport transport(&handler);
+  UnlockClient client(&transport, key);
+
+  const ClientResult result = client.Unlock("pw");
+  CHECK_EQ(static_cast<int>(result.ack), static_cast<int>(AckStatus::Unavailable));
+  // 「本端做不了」与「口令不对」是两种处置：前者要用户去装服务/换环境，
+  // 后者要用户检查密码。混成一个值会让用户一直重试口令。
+  CHECK(!result.degradable_to_local());
+  CHECK(!result.retryable());
+}
+
+TEST(unlock_client_refuses_empty_or_oversized_password_locally) {
+  const HmacKey key = KeyWithSeed(0x24);
+  FakeSink sink;
+  RequestHandler handler(&sink, key);
+  LoopbackTransport transport(&handler);
+  UnlockClient client(&transport, key);
+
+  const ClientResult empty = client.Unlock("");
+  CHECK(empty.outcome == ClientOutcome::BadResponse);
+  CHECK_EQ(transport.exchange_calls, 0);
+
+  const ClientResult huge = client.Unlock(std::string(kMaxPasswordBytes + 1, 'x'));
+  CHECK(huge.outcome == ClientOutcome::BadResponse);
+  CHECK_EQ(transport.exchange_calls, 0);
+  CHECK_EQ(sink.unlock_calls, 0);
 }

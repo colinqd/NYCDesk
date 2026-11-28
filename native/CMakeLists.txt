@@ -120,6 +120,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/capture_plan_test.cpp
   # schema_rev 12：隐私遮罩状态机（假后端；真窗口在 win_media 的 MSVC 单测里验）。
   ${NYCDESK_TEST_DIR}/session_control_test.cpp
+  # schema_rev 13：会话锁状态观察（去重 / 未知 vs 解锁 / 注销幂等；真通知在 win_media 单测里验）。
+  ${NYCDESK_TEST_DIR}/session_lock_monitor_test.cpp
   # 只含 static_assert + 取函数地址的编译门禁 TU（MSVC 侧由 win_media 的 CMake 编同一份文件）
   ${NYCDESK_TEST_DIR}/codec_compile_check.cpp
 )
@@ -207,7 +209,7 @@ add_test(NAME peer_args COMMAND peer_args_test)
 
 # 助手服务的纯逻辑用例（协议/控制命令/客户端分类/密钥文件）。
 # 单独一个二进制：它不依赖平台层，未来即便服务只剩 Windows 实现，这四组也能在任何机器上跑。
-foreach(suite unlock_protocol unlock_control unlock_client unlock_keyfile)
+foreach(suite unlock_protocol unlock_control unlock_client unlock_keyfile unlock_service_json)
   add_test(NAME ${suite} COMMAND unlock_service_tests --filter=${suite})
 endforeach()
 

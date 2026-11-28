@@ -404,6 +404,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 				Capabilities: message.Capabilities,
 				Profile:      message.Profile,
 				Displays:     message.Displays,
+				SessionPin:   message.SessionPin,
 			})
 			if regErr != nil {
 				replyRegistryError(conn, regErr, logger)
@@ -544,6 +545,11 @@ func deviceInfo(device registry.Device) protocol.DeviceInfo {
 		Capabilities: append([]string(nil), device.Capabilities...),
 		// 屏表原样回传（schema_rev 6）：主控端据此决定 display_id，服务器不解释坐标。
 		Displays: append([]protocol.Display(nil), device.Displays...),
+		// 会话通道身份（schema_rev 15）：**服务器只转发，不校验、不生成**。
+		// 这一跳的语义是「宿主说自己的证书是哪一个」，而客户端信任这一跳是因为信令通道
+		// 已按 CA pin 校验过。反过来说：能改这条回包的人能把客户端引到别的机器上，
+		// 所以这是「服务器可信」模型（docs/session-identity.md 写明了边界）。
+		SessionPin: device.SessionPin,
 	}
 }
 

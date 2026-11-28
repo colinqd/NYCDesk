@@ -257,6 +257,16 @@ object Msg {
     // 界面上长得一模一样，而这正是本功能最容易出的误判（用户会以为断线了）。
     const val CONTROL_LOCK_SCREEN: String = "LockScreen"
     const val CONTROL_PRIVACY_SCREEN: String = "PrivacyScreen"
+    // schema_rev 13：被控端 → 主控端的单向推送。本端只解析、不构造（没有对应出站函数）。
+    const val CONTROL_LOCK_STATE: String = "LockState"
+    // schema_rev 14：远程解锁（口令随请求走会话通道；通道本身是 TLS 1.3 + pin）与
+    // 「远程解锁服务」的启停（真值是 SCM，不是本地记忆值）。
+    const val CONTROL_UNLOCK: String = "Unlock"
+    const val CONTROL_UNLOCK_SERVICE_GET: String = "UnlockServiceGet"
+    const val CONTROL_UNLOCK_SERVICE_SET: String = "UnlockServiceSet"
+    const val CONTROL_UNLOCK_SERVICE_STATE: String = "UnlockServiceState"
+    const val LOCK_STATE_LOCKED: String = "Locked"
+    const val LOCK_STATE_UNLOCKED: String = "Unlocked"
 
     /** `session.lock_screen`（裸 JSON，无信封）。[seq] 由状态机分配，ack 原样回显。 */
     fun lockScreen(seq: Long): String =
@@ -279,6 +289,63 @@ object Msg {
                 "enabled" to enabled,
             ),
         )
+
+    /**
+     * `session.unlock`（id=20，schema_rev 14）：用远端口令解锁被控端会话。
+     *
+     * 口令只存在于这条 JSON 里：会话通道是 TLS 1.3 + pin 校验（明文通道在客户端侧被直接拒绝），
+     * 所以不另叠一层自研加密。**不落盘、不进日志**：任何调用点都不许把 password 拼进异常
+     * 消息或诊断串（这条约束在三端各有一处注释，见 protocol.toml 的同名字段）。
+     */
+    fun unlock(seq: Long, password: String): String =
+        Json.stringify(
+            linkedMapOf<String, Any?>(
+                "action" to CONTROL_UNLOCK,
+                "seq" to seq,
+                "password" to password,
+            ),
+        )
+
+    /** `session.unlock_service_get`（id=22）：查被控端服务的真状态（SCM 实查）。 */
+    fun unlockServiceGet(seq: Long): String =
+        Json.stringify(
+            linkedMapOf<String, Any?>(
+                "action" to CONTROL_UNLOCK_SERVICE_GET,
+                "seq" to seq,
+            ),
+        )
+
+    /** `session.unlock_service_set`（id=23）：启停被控端的远程解锁服务。 */
+    fun unlockServiceSet(seq: Long, enabled: Boolean): String =
+        Json.stringify(
+            linkedMapOf<String, Any?>(
+                "action" to CONTROL_UNLOCK_SERVICE_SET,
+                "seq" to seq,
+                "enabled" to enabled,
+            ),
+        )
+
+    /**
+     * 一次点击要发的两帧，**顺序即语义**：先绝对 `MouseMove` 声明落点，再 `MouseButton`。
+     *
+     * 为什么第一帧不是冗余：宿主从不读按钮帧里的坐标（见 `docs/contracts.md` §4.1.1 与
+     * `native/common/src/input/input_pipeline.cpp:113-126`），它只把「上一条 MouseMove」
+     * 落地再按键。少了这一帧，点击就落在远端光标的**旧位置**——人手一动鼠标，下一次点击
+     * 就落在人手那一点，表现是「点了没落在我点的地方」（2026-11-28 真机报的那个现象）。
+     *
+     * 为什么在这里而不是调用点各拼一次：两个调用点（手势点击 / 面板锁存点击）各写一遍，
+     * 迟早有一个漏掉；而这条顺序正是本功能唯一容易被「优化掉」的地方。
+     */
+    fun clickFrames(
+        seq: Long,
+        point: NormalizedPoint,
+        button: String,
+        down: Boolean,
+        displayId: Int = 0,
+    ): List<String> = listOf(
+        mouseMove(seq, point, displayId),
+        mouseButton(seq + 1, point, button, down, displayId),
+    )
 
     /** 相对移动：dx/dy 为相对位移，绝对坐标字段写 0（InputMode.Relative 语义）。 */
     fun mouseRelative(seq: Long, dx: Int, dy: Int): String =
@@ -385,6 +452,15 @@ sealed class Reply {
         val expiresAtMs: Long,
         /** 屏表（schema_rev 6）。空 = 旧版被控端未上报 = 单屏，界面不得给出选择入口。 */
         val displays: List<RemoteDisplay> = emptyList(),
+        /**
+         * 被控端会话证书的 SPKI pin（schema_rev 15）。空 = 旧版被控端未上报。
+         *
+         * 这条是「让用户只输 6 位码」的全部关键：会话 pin 是**每台被控端各自的证书**，
+         * 全局默认塞不进去，只能跟着配对码这条路过来。安全边界：这条回包走的是已 pin
+         * **信令 CA** 的 TLS 通道，所以传输可信；但**信令服务器本身能替换它**——它能借此
+         * 把客户端引到另一台机器上。这是「服务器可信」模型，不信任服务器就得走签名 manifest。
+         */
+        val sessionPin: String = "",
     ) : Reply()
 
     /** 注册应答：自己的 device_id + 一次性配对码（主控端注册后并不用它，但要对齐 wire）。 */
@@ -438,6 +514,8 @@ sealed class Reply {
                                 scale = d.dbl("scale") ?: 1.0,
                             )
                         } ?: emptyList(),
+                        // 会话通道身份（schema_rev 15）：宿主自报、服务器原样转发。
+                        sessionPin = device?.str("session_pin") ?: "",
                     )
                 }
 

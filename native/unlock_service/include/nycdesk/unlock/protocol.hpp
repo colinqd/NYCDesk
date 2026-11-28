@@ -35,9 +35,11 @@ inline constexpr std::uint8_t kProtocolVersion = 1;
 inline constexpr std::uint32_t kMagic = 0x4955594E;
 inline constexpr std::size_t kMacBytes = 32;
 inline constexpr std::size_t kHeaderBytes = 20;
-// 载荷上限刻意很小：三个命令最大的是鼠标事件（16 字节）。给到 256 是给「将来加一条
-// 读屏命令」留余量，同时保证恶意长度字段无法让服务去申请一大块内存。
-inline constexpr std::uint32_t kMaxBodyBytes = 256;
+// 载荷上限：最大的是 unlock（2 字节长度 + 口令）。口令上限 256 字节而不是「不限」：
+// Windows 账户口令本身不超过 127 个字符，给到 256 已经覆盖 UTF-16 编码后的极端情况，
+// 同时保证恶意长度字段无法让服务去申请一大块内存。
+inline constexpr std::uint32_t kMaxPasswordBytes = 256;
+inline constexpr std::uint32_t kMaxBodyBytes = kMaxPasswordBytes + 2;
 // 响应里的诊断串上限（只进日志/响应体，不进任何 UI 文案常量表）。
 inline constexpr std::size_t kMaxDetailBytes = 96;
 
@@ -52,9 +54,13 @@ enum class Kind : std::uint8_t {
   Ping = 1,
   InjectKey = 2,
   InjectMouse = 3,
+  // 远程解锁：口令随请求一起送进服务，服务再交给**目标会话里的助手进程**。
+  // 口令只存在于这条本机管道的帧里（HMAC + ACL），不落盘、不进日志、不进命令行。
+  Unlock = 4,
   Pong = 0x81,
   KeyAck = 0x82,
   MouseAck = 0x83,
+  UnlockAck = 0x84,
 };
 
 // 响应状态。**认证/重放失败必须与「暂时不可用」分开**：前者重试一万次也不会变对，
@@ -67,6 +73,29 @@ enum class AckStatus : std::uint8_t {
   UnsupportedDesktop = 4,
   InjectFailed = 5,
   Internal = 6,
+  // —— 解锁的三种失败必须各自成型（远程解锁验收的第一条就是「别把没解锁说成解锁」）——
+  // 口令被拒：用户该看到的是「密码不对」，不是「网络错误」，也不该被自动重试
+  //   （Windows 账户锁定策略会因重试把账户锁掉）。
+  WrongPassword = 7,
+  // 会话此刻不是锁屏态：**绝不能**继续注入——解锁口令会打到用户当前的桌面上。
+  NotLocked = 8,
+  // 本端做不了（没有交互会话、助手进程起不来、权限不足）。与「密码不对」分开，
+  // 否则用户会去重试一个根本不会成功的口令。
+  Unavailable = 9,
+};
+
+// 响应状态的上界：解码层用它判「这个字节是不是合法状态」。
+// 写成常量而不是散字面量——新增一个状态忘了改这里，症状是「错误码变成了格式错误」。
+inline constexpr std::uint8_t kMaxAckStatus = static_cast<std::uint8_t>(AckStatus::Unavailable);
+
+// 注入后端对一次解锁请求的结论。与 AckStatus 分开：前者是「服务怎么回话」，
+// 后者是「平台层发生了什么」，中间那层不该把两者混成一个值。
+enum class UnlockOutcome : std::uint8_t {
+  Ok = 0,
+  WrongPassword = 1,
+  NotLocked = 2,
+  Unavailable = 3,
+  Failed = 4,
 };
 
 // 拒绝原因（解码层）。只在进程内传递，不上线。
@@ -87,6 +116,11 @@ struct HmacKey {
 
 // 64 位 hex（大小写不敏感）。长度或字符不合规返回 false，不回退到「前 32 字节」这类猜测。
 bool ParseHexKey(std::string_view hex, HmacKey* out);
+
+// 把一段可能含秘密的缓冲清零。为什么不是 std::fill：编译器有权限把「写后没人读」的
+// 写入优化掉（memset 到即将释放的栈/堆内存就是这么消失的），清零必须走不会被动的那条路。
+void Zeroize(void* data, std::size_t size) noexcept;
+void ZeroizeString(std::string* value) noexcept;
 
 struct KeyEvent {
   std::uint16_t scan_code{0};
@@ -119,6 +153,9 @@ struct Request {
   std::uint64_t seq{0};
   KeyEvent key;
   MouseEvent mouse;
+  // 仅 Kind::Unlock。**这是整条协议里唯一的秘密**：处理完必须立刻清零
+  // （见 RequestHandler::Handle 的 ZeroizePassword），调用方不得拷贝它。
+  std::string password;
 };
 
 struct Response {

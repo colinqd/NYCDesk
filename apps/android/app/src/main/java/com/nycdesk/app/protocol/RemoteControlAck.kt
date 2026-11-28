@@ -35,6 +35,21 @@ sealed class SessionControlAck {
         override val message: String,
     ) : SessionControlAck()
 
+    /**
+     * `session.unlock_ack`（id=21，schema_rev 14）。
+     *
+     * ok=true **只**表示被控端以 WTSSessionInfoEx 确认会话已解锁；false 时 [errorCode] 决定
+     * 用户的下一步动作（见 [com.nycdesk.app.session.RemoteUnlockState.messageFor]）：
+     * 改密码 / 等解锁 / 去开启服务 / 看日志。合成一句「解锁失败」会让用户去重试一个
+     * 永远不会成功的口令，而 Windows 的账户锁定策略会把重试变成事故。
+     */
+    data class Unlock(
+        override val seq: Long,
+        override val ok: Boolean,
+        override val errorCode: String,
+        override val message: String,
+    ) : SessionControlAck()
+
     companion object {
         /**
          * 从已解析的 JSON 对象里取一条 ack；不是控制应答就返回 null。
@@ -62,6 +77,12 @@ sealed class SessionControlAck {
                     ok = ok,
                     enabled = root["enabled"] as? Boolean ?: false,
                     captureExcluded = root["capture_excluded"] as? Boolean ?: false,
+                    errorCode = errorCode,
+                    message = message,
+                )
+                Msg.CONTROL_UNLOCK -> Unlock(
+                    seq = seq,
+                    ok = ok,
                     errorCode = errorCode,
                     message = message,
                 )
@@ -101,6 +122,31 @@ sealed class RemoteControlInbound {
     data class Ack(val ack: SessionControlAck) : RemoteControlInbound()
     data class PeerError(val error: SessionErrorWire) : RemoteControlInbound()
 
+    /**
+     * `session.lock_state`（id=19，schema_rev 13）：被控端推来的**会话锁状态真话**。
+     *
+     * 为什么这条是「已解锁」的唯一可信信号：它来自宿主的 WTS 通知（拿不到通知时 500ms 轮询），
+     * 而「画面又开始出帧」不是 —— 远端前台跑一个全屏黑的应用，帧照样出，拿它当解锁会让
+     * 用户点哪儿都没反应，比一直显示「已锁屏」更糟。
+     */
+    data class LockState(val locked: Boolean, val seq: Long) : RemoteControlInbound()
+
+    /**
+     * `session.unlock_service_state`（id=24）：被控端服务的真状态（SCM 实查）。
+     *
+     * 两个维度分开：[running] 是 SCM 说服务跑没跑，[available] 是此刻能不能真解锁（还要
+     * 有人在登录）。合成一个值，界面就只能显示「已停止」或「不可用」中的一种，而两种情形
+     * 的下一步动作不同（去开启 / 去登录）。
+     *
+     * 没有 ok 字段（它是状态，不是应答），所以必须在 [SessionControlAck.parse] 之前判。
+     */
+    data class UnlockServiceStateInbound(
+        val seq: Long,
+        val running: Boolean,
+        val available: Boolean,
+        val reason: String,
+    ) : RemoteControlInbound()
+
     companion object {
         /**
          * 解析一帧会话 JSON。不是控制相关的帧返回 null（调用方继续按回显处理）。
@@ -116,9 +162,43 @@ sealed class RemoteControlInbound {
             } catch (_: Exception) {
                 return null
             }
+            parseLockState(root)?.let { return it }
+            parseUnlockServiceState(root)?.let { return it }
             SessionControlAck.parse(root)?.let { return Ack(it) }
             SessionErrorWire.parse(root)?.let { return PeerError(it) }
             return null
+        }
+
+        /**
+         * 锁状态推送。**不认识的 state 取值一律返回 null**（当成与本次功能无关的帧）：
+         * 把未知取值当成「解锁」，等于在真正锁着的机器上告诉用户「可以控制了」。
+         * 缺 seq 也拒绝 —— 没有序号就无法丢弃迟到的旧状态。
+         */
+        /**
+         * 服务状态。缺 running/available 一律不当状态处理（宁可当作无关帧，也不猜一个
+         * 「开着」——那会让用户以为开关有效）。
+         */
+        private fun parseUnlockServiceState(root: Map<*, *>): UnlockServiceStateInbound? {
+            if (root.str("action") != Msg.CONTROL_UNLOCK_SERVICE_STATE) return null
+            val seq = root.long("seq") ?: return null
+            val running = root["running"] as? Boolean ?: return null
+            val available = root["available"] as? Boolean ?: return null
+            return UnlockServiceStateInbound(
+                seq = seq,
+                running = running,
+                available = available,
+                reason = root.str("reason") ?: "",
+            )
+        }
+
+        private fun parseLockState(root: Map<*, *>): LockState? {
+            if (root.str("action") != Msg.CONTROL_LOCK_STATE) return null
+            val seq = root.long("seq") ?: return null
+            return when (root.str("state")) {
+                Msg.LOCK_STATE_LOCKED -> LockState(locked = true, seq = seq)
+                Msg.LOCK_STATE_UNLOCKED -> LockState(locked = false, seq = seq)
+                else -> null
+            }
         }
     }
 }

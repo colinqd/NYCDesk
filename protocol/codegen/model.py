@@ -46,13 +46,16 @@ BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 
 #     合成一条会让「这条是请求还是结果」变成靠字段猜，正是 protocol_dispatch.hpp 文件头
 #     记录过的那类判别漂移。为什么会话消息总数必须跟着改：validate() 用这里的计数拦
 #     「加了消息却忘了同步计数」，它本身就是这次改动的检查点。
-SESSION_COUNT = 18
+#   * 远程解锁（schema_rev 14）：unlock(20) / unlock_ack(21)。请求带口令、结果带
+#     ok+错误码；与 lock/privacy 同族但语义相反（那两条是「本机动作」，这条要执行端）。
+#     口令是整条协议里唯一的秘密字段，字段注释里写死了三条约束（不落盘/不进日志/用完清零）。
+SESSION_COUNT = 24
 # 信令消息 id 101..112：7 条请求/推送（register/lookup/connect/candidate/relay/ping/error）
 # + 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/ping_reply）。
 # 数量只在这里声明一次：validate() 用它拦截「漏加 / 多加了消息但没改计数」的漂移。
 SIGNALING_COUNT = 12
 MESSAGE_COUNT = SESSION_COUNT + SIGNALING_COUNT
-ERROR_COUNT = 18
+ERROR_COUNT = 23
 NEW_ERROR_NAMES = (
     "VERSION_UNSUPPORTED",
     "PAIR_CODE_INVALID",

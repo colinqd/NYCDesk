@@ -1,17 +1,27 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:window_manager/window_manager.dart';
 
 import 'native/ffi.dart';
+import 'src/controlled/controlled_host.dart';
 import 'src/controlled/controlled_page.dart';
 import 'src/controlled/controlled_session_controller.dart';
 import 'src/endpoint/endpoint_config.dart';
 import 'src/pairing/pairing_gateway.dart';
 import 'src/pairing/pairing_page.dart';
 import 'src/platform/platform_gateway.dart';
+import 'src/settings/desktop_settings.dart';
+import 'src/settings/identity_probe.dart';
+import 'src/settings/log_buffer.dart';
+import 'src/shell/app_shell.dart';
+import 'src/shell/theme.dart';
 import 'src/tray/app_tray.dart';
 import 'src/trust/desktop_trust.dart';
 import 'src/trust/dev_trust.dart';
+
+/// 窗口最小尺寸：低于这个宽度，左侧导航 + 内容区的两栏会开始互相挤压。
+const Size kMinimumWindowSize = Size(900, 640);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -37,8 +47,36 @@ Future<void> main() async {
   }
   final EndpointPaths paths = EndpointPaths.forCurrentPlatform();
 
+  // 日志：先装采集，后面每一步（含失败）都会进面板与文件。
+  final String logDirectory = defaultLogDirectory();
+  final LogBuffer log = installLogCapture(
+    buffer: LogBuffer(filePath: '$logDirectory${Platform.pathSeparator}desktop-ui.log'),
+  );
+  await log.rotateIfNeeded();
+
+  // 设置：读一次并缓存在 store 里；被控宿主启动时读的是缓存（改完下次允许被控即生效）。
+  final SettingsStore settingsStore = SettingsStore(paths: SettingsPaths.forCurrentPlatform());
+  final DesktopSettings settings = await settingsStore.load();
+  if (settings.loadWarning != null) {
+    debugPrint('[nycdesk] 设置：${settings.loadWarning}');
+  }
+
+  // 窗口最小尺寸：内容区在这个尺寸之下会开始重叠（导航栏 + 两栏卡片）。
+  if (Platform.isWindows || Platform.isLinux) {
+    try {
+      await windowManager.ensureInitialized();
+      await windowManager.setMinimumSize(kMinimumWindowSize);
+    } catch (error) {
+      debugPrint('设置窗口最小尺寸失败：$error');
+    }
+  }
+
   // 被控状态只活在这一次进程里：App 启动时一定是「未被控」，没有落盘、没有自动恢复。
-  final ControlledSessionController controlled = ControlledSessionController();
+  final ControlledSessionController controlled = ControlledSessionController(
+    launcher: ProcessControlledHostLauncher(
+      settings: () => settingsStore.current?.controlled ?? const ControlledSettings(),
+    ),
+  );
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
   AppTrayController? tray;
   if (Platform.isWindows || Platform.isLinux) {
@@ -66,6 +104,8 @@ Future<void> main() async {
     // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
     endpointStore: EndpointStore(paths: paths),
+    settingsStore: settingsStore,
+    initialSettings: settings,
     // 身份（pin）来源：只看签名 manifest（W1.5）。验签走 native DLL 的 v1.11 原语；
     // DLL 缺失时 verifier 返回 null，信任取值会以「本机无法验签」明确失败——
     // 绝不会因此"放行任意证书"。
@@ -74,6 +114,9 @@ Future<void> main() async {
       verifier: CallbackEcdsaVerifier(_loadVerifier()),
       devTrust: devTrustEnabled(),
     ),
+    identityProbe: IdentityProbe(),
+    logBuffer: log,
+    logDirectory: logDirectory,
     autoHost: autoHost,
     autoPort: autoPort,
     autoCode: autoCode,
@@ -102,7 +145,10 @@ VerifySignature _loadVerifier() {
   }
 }
 
-/// 应用壳：主题 + 连接页。默认网关显式表示原生后端未接入（测试/降级路径）。
+/// 应用壳：主题（跟随系统）+ 导航 + 状态条。
+///
+/// [controlled] 为 null 时保持旧行为（只有连接页）——widget 测试与旧的嵌入点靠这条路径，
+/// 真实进程入口一定传它，于是走带导航的 [AppShell]。
 class NycDeskApp extends StatelessWidget {
   const NycDeskApp({
     super.key,
@@ -111,6 +157,11 @@ class NycDeskApp extends StatelessWidget {
     this.autoPort,
     this.autoCode,
     this.endpointStore,
+    this.settingsStore,
+    this.initialSettings = const DesktopSettings(),
+    this.identityProbe,
+    this.logBuffer,
+    this.logDirectory,
     this.trust,
     this.controlled,
     this.navigatorKey,
@@ -125,6 +176,16 @@ class NycDeskApp extends StatelessWidget {
 
   /// 端点配置来源；null = 不读写配置（测试默认）。
   final EndpointStore? endpointStore;
+
+  /// 本机设置（被控参数 / 诊断开关）的读写与缓存。
+  final SettingsStore? settingsStore;
+  final DesktopSettings initialSettings;
+
+  /// 设备身份探针；null = 设置页不显示身份分区（widget 测试）。
+  final IdentityProbe? identityProbe;
+
+  final LogBuffer? logBuffer;
+  final String? logDirectory;
 
   /// 身份（pin）来源；null = 该入口不做信任取值（widget 测试默认）。
   final DesktopTrust? trust;
@@ -141,13 +202,10 @@ class NycDeskApp extends StatelessWidget {
       title: 'NYCDesk',
       debugShowCheckedModeBanner: false,
       navigatorKey: navigatorKey,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF2F81F7),
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
+      theme: nycDeskLightTheme,
+      darkTheme: nycDeskDarkTheme,
+      // 跟随系统：桌面 App 与系统设置并排看，不跟随会显得"这软件坏了"。
+      themeMode: ThemeMode.system,
       // 被控指示必须跨页面常驻：用户在会话页里也看得到「本机正在被控制」。
       builder: session == null
           ? null
@@ -155,15 +213,29 @@ class NycDeskApp extends StatelessWidget {
                 controller: session,
                 child: child ?? const SizedBox.shrink(),
               ),
-      home: PairingPage(
-        gateway: gateway,
-        endpointStore: endpointStore,
-        trust: trust,
-        autoHost: autoHost,
-        autoPort: autoPort,
-        autoCode: autoCode,
-        controlled: session,
-      ),
+      home: session == null
+          ? PairingPage(
+              gateway: gateway,
+              endpointStore: endpointStore,
+              trust: trust,
+              autoHost: autoHost,
+              autoPort: autoPort,
+              autoCode: autoCode,
+            )
+          : AppShell(
+              gateway: gateway,
+              controlled: session,
+              endpointStore: endpointStore,
+              settingsStore: settingsStore,
+              trust: trust,
+              identityProbe: identityProbe,
+              initialSettings: initialSettings,
+              autoHost: autoHost,
+              autoPort: autoPort,
+              autoCode: autoCode,
+              logBuffer: logBuffer,
+              logDirectory: logDirectory,
+            ),
     );
   }
 }

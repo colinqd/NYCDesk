@@ -12,6 +12,10 @@
 
 #include "session_control_win.hpp"
 
+#include "nycdesk/unlock/keyfile.hpp"
+#include "nycdesk/unlock/platform.hpp"
+#include "nycdesk/unlock/service_state.hpp"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -19,8 +23,12 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <wtsapi32.h>
 
 #include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
 #include <thread>
 
 namespace nycdesk {
@@ -196,6 +204,178 @@ bool EnsureOverlayWindow() {
   return true;
 }
 
+
+// ---------------------------------------------------------------------------
+// 会话锁状态观察（schema_rev 13）
+// ---------------------------------------------------------------------------
+//
+// 为什么优先用系统通知而不是轮询：WTS_SESSION_LOCK/UNLOCK 是系统在**切换的那一刻**推过来的，
+// 轮询最快也要等一个周期。而锁屏状态最怕的就是「迟一个周期」——客户端在错误的时刻给错提示，
+// 用户会照着提示去做一件做不到的事。
+// 为什么还必须留轮询：WTSRegisterSessionNotification 在某些会话/上下文里会失败，没有兜底
+// 就等于「不知道」，而「不知道」在会话层会被迫变成猜。宁可慢 500ms，也不能没有。
+// 为什么初始状态要查而不是等通知：通知只在**变化**时来，会话刚建立时没有变化，
+// 客户端拿到的第一个状态必须是查出来的真值。
+
+constexpr wchar_t kWatchClass[] = L"NYCDeskSessionWatchWindow";
+constexpr UINT_PTR kPollTimerId = 0x4C53;  // 'LS'
+constexpr UINT kPollIntervalMs = 500;
+
+struct LockWatch {
+  std::atomic<HWND> hwnd{nullptr};
+  std::atomic<DWORD> last_error{0};
+  std::atomic<bool> polling{false};
+  // 初始状态是否查成功了。查询失败时这条通道给不出真话，WatchLockState 据此退回
+  // NotSupported，而不是把「查不到」当成「解锁」推给客户端。
+  std::atomic<bool> initial_known{false};
+  HANDLE ready{nullptr};
+  std::thread thread;
+  std::mutex mutex;
+  std::shared_ptr<session::SessionControlBackend::LockStateListener> listener;
+};
+
+// 与遮罩窗口同一条纪律：这个对象里有 std::thread，作为全局对象析构会在进程收尾时
+// terminate 一条还活着的线程。走进程级泄漏，线程与窗口跟进程一起被 OS 收掉。
+LockWatch& g_watch = *new LockWatch();
+
+// 读一次「此刻这台机器的会话是不是锁着」。WTSSessionInfoEx 的 SessionFlags 是唯一权威回答：
+// 事件日志要看审计策略、LockApp 进程可能常驻、安全桌面是否在显示要靠眼睛——都不适合当判据。
+bool QuerySessionLocked(bool* locked, DWORD* os_error) {
+  const DWORD session_id = WTSGetActiveConsoleSessionId();
+  if (session_id == 0xFFFFFFFF) {
+    if (os_error != nullptr) {
+      *os_error = ERROR_NO_SUCH_LOGON_SESSION;
+    }
+    return false;
+  }
+  PWTSINFOEXW info = nullptr;
+  DWORD bytes = 0;
+  if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session_id, WTSSessionInfoEx,
+                                   reinterpret_cast<LPWSTR*>(&info), &bytes)) {
+    if (os_error != nullptr) {
+      *os_error = GetLastError();
+    }
+    return false;
+  }
+  bool known = false;
+  if (info != nullptr && info->Level == 1) {
+    *locked = info->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK;
+    known = true;
+  }
+  if (info != nullptr) {
+    WTSFreeMemory(info);
+  }
+  if (!known) {
+    if (os_error != nullptr) {
+      *os_error = ERROR_INVALID_DATA;
+    }
+    return false;
+  }
+  return true;
+}
+
+void ReportLocked(bool locked) {
+  std::shared_ptr<session::SessionControlBackend::LockStateListener> listener;
+  {
+    std::lock_guard<std::mutex> guard(g_watch.mutex);
+    listener = g_watch.listener;
+  }
+  // listener 可能在 Unwatch 时被清掉（观察者已经不要了），此时什么都不做：
+  // 回调一个空壳是安全的，回调一个已销毁的监视器才是崩溃。
+  if (listener && *listener) {
+    (*listener)(locked);
+  }
+}
+
+void ReportCurrentLocked() {
+  bool locked = false;
+  DWORD error = 0;
+  if (QuerySessionLocked(&locked, &error)) {
+    ReportLocked(locked);
+  } else {
+    g_watch.last_error.store(error);
+  }
+}
+
+LRESULT CALLBACK WatchProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+  switch (message) {
+    case WM_WTSSESSION_CHANGE:
+      if (wparam == WTS_SESSION_LOCK) {
+        ReportLocked(true);
+        return 0;
+      }
+      if (wparam == WTS_SESSION_UNLOCK) {
+        ReportLocked(false);
+        return 0;
+      }
+      return 0;
+    case WM_TIMER:
+      if (wparam == kPollTimerId) {
+        ReportCurrentLocked();
+        return 0;
+      }
+      break;
+    case WM_CLOSE:
+      PostQuitMessage(0);
+      return 0;
+    default:
+      break;
+  }
+  return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+void RunWatchThread() {
+  (void)SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  HINSTANCE instance = GetModuleHandleW(nullptr);
+  WNDCLASSEXW window_class{};
+  window_class.cbSize = sizeof(window_class);
+  window_class.lpfnWndProc = WatchProc;
+  window_class.hInstance = instance;
+  window_class.lpszClassName = kWatchClass;
+  RegisterClassExW(&window_class);  // 已注册（第二次进会话）返回 0，可忽略
+
+  // 隐藏的顶层窗口，不是 message-only：WTSRegisterSessionNotification 要一个属于当前会话
+  // 的窗口句柄，而 message-only 窗口不走系统广播路径（WM_WTSSESSION_CHANGE 由系统送进来），
+  // 拿它登记等于把通知通道建在一条不送信的地址上。
+  const HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kWatchClass, L"NYCDesk session watch",
+                                    WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
+  if (hwnd == nullptr) {
+    g_watch.last_error.store(GetLastError());
+    SetEvent(g_watch.ready);
+    return;
+  }
+  g_watch.hwnd.store(hwnd);
+
+  // 顺序刻意是先登记、再查初始状态：反过来会出现一个「登记还没生效、初始状态已经查完」的
+  // 空窗，恰好在这几毫秒里锁屏的话，客户端拿到的第一个状态就是错的，而且再也没有第二次
+  // 通知来纠正（那次变化已经被空窗吃掉了）。
+  if (!WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)) {
+    g_watch.last_error.store(GetLastError());
+    g_watch.polling.store(true);
+    SetTimer(hwnd, kPollTimerId, kPollIntervalMs, nullptr);
+  }
+
+  bool locked = false;
+  DWORD query_error = 0;
+  if (QuerySessionLocked(&locked, &query_error)) {
+    g_watch.initial_known.store(true);
+    ReportLocked(locked);
+  } else {
+    g_watch.last_error.store(query_error);
+  }
+  SetEvent(g_watch.ready);
+
+  MSG message{};
+  while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+    TranslateMessage(&message);
+    DispatchMessageW(&message);
+  }
+  WTSUnRegisterSessionNotification(hwnd);
+  KillTimer(hwnd, kPollTimerId);
+  DestroyWindow(hwnd);
+  g_watch.hwnd.store(nullptr);
+}
+
 class WinSessionControl final : public session::SessionControlBackend {
  public:
   Status LockScreen(std::uint32_t* os_error) override {
@@ -235,6 +415,206 @@ class WinSessionControl final : public session::SessionControlBackend {
     HideOverlayNow(hwnd);
     out->outcome = session::PrivacyScreenOutcome::Applied;
     return Status::Ok;
+  }
+
+  Status WatchLockState(session::SessionControlBackend::LockStateListener listener) override {
+    {
+      std::lock_guard<std::mutex> guard(g_watch.mutex);
+      g_watch.listener =
+          std::make_shared<session::SessionControlBackend::LockStateListener>(std::move(listener));
+    }
+    if (g_watch.hwnd.load() != nullptr) {
+      // 已经在看：只换监听者，不重开一条线程。两条消息循环抢同一个窗口类是最难查的一类
+      // 故障（症状是通知时有时无，且只在第二次进会话时出现）。
+      return Status::Ok;
+    }
+    if (g_watch.thread.joinable()) {
+      // 线程还在但窗口没了：不重开（理由同上），如实说没有通道。
+      return Status::Internal;
+    }
+    if (g_watch.ready == nullptr) {
+      g_watch.ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+      if (g_watch.ready == nullptr) {
+        g_watch.last_error.store(GetLastError());
+        return Status::Internal;
+      }
+    }
+    g_watch.initial_known.store(false);
+    g_watch.polling.store(false);
+    g_watch.thread = std::thread(RunWatchThread);
+    const DWORD waited = WaitForSingleObject(g_watch.ready, 5000);
+    const bool window_ready = waited == WAIT_OBJECT_0 && g_watch.hwnd.load() != nullptr;
+    if (!window_ready || !g_watch.initial_known.load()) {
+      // 建不出窗口、或者查不到初始状态 —— 两种都不许假装「有通道」：会话层会据此打降级，
+      // 客户端保持「不自动复原」。停掉线程，免得留下一条永远不上报的循环。
+      StopWatchThread();
+      return Status::NotSupported;
+    }
+    return Status::Ok;
+  }
+
+  bool LockStateWatchPolls() const override { return g_watch.polling.load(); }
+
+  void UnwatchLockState() override { StopWatchThread(); }
+
+  // 远程解锁（schema_rev 14）：宿主 -> 本机 SYSTEM 助手服务 -> 目标会话里的助手进程。
+  //
+  // 为什么这条路径不自己做输入：锁屏界面在 Winlogon 安全桌面上，普通会话进程既开不了
+  // 那个桌面也没有 SYSTEM 令牌。宿主在这里能做的最有价值的事，是**把口令锁在一条已经
+  // 认证过的本机管道里**（HMAC + 管道 ACL + 会话令牌校验），并且如实翻译结论。
+  session::UnlockResult UnlockSession(const std::string& password, std::string* detail) override {
+    using namespace session;
+    if (password.empty()) {
+      SetDetail(detail, "口令为空");
+      return UnlockResult::WrongPassword;
+    }
+    // 服务停着就没人接管道：这是「用户关掉了远程解锁」，不是链路故障，更不是口令问题。
+    // 必须在连接之前判掉——否则一次连接超时会被界面显示成「密码可能错了」。
+    const session::UnlockServiceState service = QueryUnlockService();
+    if (!service.installed) {
+      SetDetail(detail, "远程解锁服务未安装：以管理员运行一次 install-service.cmd");
+      return UnlockResult::Unavailable;
+    }
+    if (!service.running) {
+      // 原因原样带上 SCM 那一句：可能是「已停止」，也可能是「没有查询权限（需要管理员
+      // 重新授权）」——两者的下一步动作不同，用一句通用文案会把后者掩盖成前者。
+      SetDetail(detail, service.reason.empty()
+                            ? std::string("远程解锁服务未运行：在设置里打开「远程解锁」后重试")
+                            : std::string("远程解锁服务未运行：") + service.reason);
+      return UnlockResult::Disabled;
+    }
+    unlock::HmacKey key;
+    const int target = UnlockTargetSession();
+    if (target < 0) {
+      SetDetail(detail, "当前没有交互会话，远程解锁无处落地");
+      return UnlockResult::Unavailable;
+    }
+    if (!EnsureUnlockKey(target, &key, detail)) {
+      return UnlockResult::Unavailable;
+    }
+    std::unique_ptr<unlock::PipeTransport> transport = unlock::CreateNamedPipeTransport(target);
+    unlock::UnlockClient client(transport.get(), key);
+    // 超时覆盖「服务起助手进程 + 输入口令 + 等 WTS 报解锁」。助手内部自己等 9s，
+    // 这里留足余量：比助手早放弃只会把「其实解锁成功了」报成超时。
+    const unlock::ClientResult result = client.Unlock(password, 30000);
+    return TranslateUnlockResult(result, detail);
+  }
+
+  session::UnlockServiceState QueryUnlockService() override {
+    const unlock::ServiceStatusInfo info = unlock::QueryServiceState(unlock::kServiceName);
+    session::UnlockServiceState state;
+    state.installed = info.state != unlock::ServiceState::NotInstalled;
+    state.running = info.state == unlock::ServiceState::Running;
+    // 可用 = 在跑 + 有交互会话。服务在跑但没人登录时，解锁无处落地，如实说。
+    state.available = state.running && UnlockTargetSession() >= 0;
+    state.reason = info.reason;
+    if (state.running && !state.available) {
+      state.reason = "远程解锁服务在运行，但当前没有交互会话（无人登录）";
+    }
+    return state;
+  }
+
+  Status SetUnlockServiceEnabled(bool enabled, session::UnlockServiceState* state) override {
+    session::UnlockServiceState local;
+    session::UnlockServiceState* out = state != nullptr ? state : &local;
+    *out = session::UnlockServiceState{};
+    unlock::ServiceStatusInfo info;
+    const Status status = enabled ? unlock::StartService(unlock::kServiceName, &info)
+                                  : unlock::StopService(unlock::kServiceName, &info);
+    out->installed = info.state != unlock::ServiceState::NotInstalled;
+    out->running = info.state == unlock::ServiceState::Running;
+    out->available = out->running && UnlockTargetSession() >= 0;
+    out->reason = info.reason;
+    return status;
+  }
+
+ private:
+  // 解锁落到哪个会话：服务端按「当前活动控制台会话」建管道，宿主也必须用同一个号，
+  // 否则两边各自算出一个会话号，症状是「服务在跑但永远连不上」。
+  static int UnlockTargetSession() {
+    const int console_session = unlock::ActiveConsoleSession();
+    if (console_session >= 0) {
+      return console_session;
+    }
+    return unlock::CurrentProcessSession();
+  }
+
+  // 会话密钥由**宿主**生成、服务读取（服务以 SYSTEM 读得到，同机其它普通用户读不到）。
+  // 宿主这一侧缺文件时补建：不补，用户会在「服务装好了」的情况下一直看到「不可用」。
+  static bool EnsureUnlockKey(int target, unlock::HmacKey* key, std::string* detail) {
+    const std::string path = unlock::KeyPathForSession(target);
+    Status loaded = unlock::LoadSessionKey(path, key);
+    if (loaded == Status::NotFound) {
+      loaded = unlock::CreateSessionKey(path, key);
+    }
+    if (loaded != Status::Ok) {
+      SetDetail(detail, std::string("会话密钥不可用（") + StatusName(loaded) + "）：" + path);
+      return false;
+    }
+    return true;
+  }
+
+  // 服务端的结论 -> 协议结论。分类**按白名单**逐条对：任何一个新状态落到 default 里
+  // 都必须变成「失败」而不是「已解锁」（这里最贵的一种错法是把没解锁说成解锁）。
+  static session::UnlockResult TranslateUnlockResult(const unlock::ClientResult& result,
+                                                     std::string* detail) {
+    using namespace session;
+    SetDetail(detail, result.detail);
+    switch (result.outcome) {
+      case unlock::ClientOutcome::Ok:
+        return UnlockResult::Unlocked;
+      case unlock::ClientOutcome::ServiceUnavailable:
+        return UnlockResult::Unavailable;
+      case unlock::ClientOutcome::AuthenticationFailed:
+        // 密钥不一致：本机这条通道不可信，绝不能降级或重试。用户能做的只有重装/重配。
+        SetDetail(detail, "助手服务拒绝认证（会话密钥不一致）");
+        return UnlockResult::Failed;
+      case unlock::ClientOutcome::Rejected:
+        switch (result.ack) {
+          case unlock::AckStatus::WrongPassword:
+            return UnlockResult::WrongPassword;
+          case unlock::AckStatus::NotLocked:
+            return UnlockResult::NotLocked;
+          case unlock::AckStatus::Unavailable:
+          case unlock::AckStatus::UnsupportedDesktop:
+            return UnlockResult::Unavailable;
+          default:
+            return UnlockResult::Failed;
+        }
+      case unlock::ClientOutcome::BadResponse:
+        SetDetail(detail, "助手服务回了无法识别的响应");
+        return UnlockResult::Failed;
+      case unlock::ClientOutcome::TransportError:
+        // 链路在注入过程中断了：**结果未知**，不猜成已解锁（口令可能已经打进去了）。
+        SetDetail(detail, "解锁结果未知（与助手服务的链路中断）");
+        return UnlockResult::Failed;
+    }
+    return UnlockResult::Failed;
+  }
+
+  // 平台层各处都要写一句原因；写成一处，避免每个分支自己拼。
+  static void SetDetail(std::string* detail, const std::string& text) {
+    if (detail != nullptr) {
+      *detail = text;
+    }
+  }
+
+  // 停线程并等它退出。**必须 join**：Unwatch 返回后会话层就可能销毁监视器，而那条线程
+  // 手里还握着它的 this。少 join 一次 = 偶发的 use-after-free（只在锁屏那一刻爆发）。
+  static void StopWatchThread() {
+    if (g_watch.thread.joinable()) {
+      const HWND hwnd = g_watch.hwnd.load();
+      if (hwnd != nullptr) {
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+      }
+      g_watch.thread.join();
+    }
+    {
+      std::lock_guard<std::mutex> guard(g_watch.mutex);
+      g_watch.listener.reset();
+    }
+    g_watch.polling.store(false);
+    g_watch.initial_known.store(false);
   }
 };
 

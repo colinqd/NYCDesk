@@ -68,9 +68,55 @@ protocol_version = 2
 # 为什么升 rev 而不是塞成可选字段：新增了消息（不是给既有消息加可选字段），
 #   老宿主收到这四条**必须明确回错**（VERSION_UNSUPPORTED），客户端据此显示「远端版本
 #   不支持」而不是让用户以为按钮坏了。老客户端根本不发，行为不变。
-# 为什么没有「远程解锁」：解锁要在 Winlogon 安全桌面上注入，普通会话做不到；任何
-#   远程解锁都得装系统级 Credential Provider。所以协议里只有 lock_screen，没有 unlock。
-schema_rev = "12"
+# 为什么 rev 12 里没有「远程解锁」：那时还没有能在 Winlogon 安全桌面上输入的执行端。
+#   （schema_rev 14 补上了：session.unlock 走被控端安装的 SYSTEM 助手服务 + 会话内助手，
+#    不需要 Credential Provider，也不保存 Windows 口令。见下方 rev 14 段。）
+#   当时的判断只对「普通会话进程」成立——普通会话既到不了安全桌面，也没有 SYSTEM 令牌。
+# schema_rev 13（会话锁状态推送）：新增 session.lock_state(19) 与 [enums].SessionLockState，
+#   并给 [enums].ControlAction 加一个取值 LockState。
+# 为什么必须有这条：锁屏之后「有人在本机解锁了」这件事只有被控端知道，主控端没有任何
+#   可信信号。用「画面又开始出帧」去猜会撒谎——远端前台跑一个全屏黑的应用，帧照样出，
+#   主控端就会把「已锁屏」清掉，然后用户点哪儿都没反应，比不猜更糟。所以让宿主说真话：
+#   它有 WTS_SESSION_LOCK/UNLOCK 通知，也拿得到 WTSSessionInfoEx 快照。
+# 为什么是单向推送（server_to_client）而不是请求/应答：状态变化由被控端发起（可能是本机
+#   键盘上的 Win+L，主控端根本不知道），没有「请求方」这个概念；客户端不需要回执，因为
+#   它唯一的动作就是更新界面状态。seq 只用于丢弃迟到的旧状态，不用于配对。
+# schema_rev 14（远程解锁）：新增 session.unlock(20) / session.unlock_ack(21)，给
+#   [enums].ControlAction 加取值 Unlock，并给 session.start 加可选 unlock_available。
+# 为什么现在做得到、rev 12 时做不到：登录界面在 Winlogon 安全桌面上，**普通会话进程**
+#   既开不了那个桌面也没有 SYSTEM 令牌。所以执行端是被控端安装一次（管理员）的
+#   SYSTEM 助手服务：它把助手进程投放进交互会话（CreateProcessAsUser + TokenSessionId），
+#   由助手 OpenInputDesktop + SetThreadDesktop 到登录界面，用 KEYEVENTF_UNICODE 输入口令。
+#   不装 Credential Provider、不保存 Windows 口令、不用改系统策略。
+# 为什么口令随请求走明文 JSON 而不是单独一条加密通道：这条消息只在**会话通道**里流动，
+#   而会话通道自 schema_rev 之后就是 TLS 1.3 + pin 校验（明文一律拒绝，见 apps/android 的
+#   SessionTransport）。再叠一层自研加密只会多一份要审的密码学。
+# 但口令有三条硬约束，写在字段注释里并有三端实现守着：不落盘、不进日志、用完立刻清零。
+# 为什么不能用「ok=false 就算密码错」：口令被拒、会话不是锁屏态、执行端不可用是三种
+#   完全不同的处置（改密码 / 等锁屏 / 去装服务）。错误码必须分开，否则用户会一直重试
+#   一个根本不会成功的口令，而 Windows 账户锁定策略会把这种重试变成事故。
+# 同一 rev 补上 session.unlock_service_get(22) / unlock_service_set(23) /
+#   unlock_service_state(24)：用户要求「客户端设置里能开启或取消远程解锁」。
+#   开关语义是「是否接受远程解锁请求」，**不是 SCM 服务的启停**——服务是 AUTO_START +
+#   LocalSystem，启停它要管理员，用户点一下弹 UAC 不可接受。所以服务常驻、进程内一个开关，
+#   关着时解锁请求回 UNLOCK_DISABLED（不是超时、不是静默失败）。
+#   为什么状态要经协议往返而不是客户端记一个本地值：开关可能被另一台设备、另一台主控端或
+#   Windows 桌面端改过，服务也可能刚重启；客户端缓存只能是「最后一帧真值 + 失效标记」。
+#   为什么没有「unlock_service_state 的请求方」这一条：get 与 set 都回同一条状态消息，
+#   客户端要的永远是「现在到底是什么」，而不是「你收到我的设置没有」。
+# schema_rev 15（会话身份随配对码下发）：给 [struct.DeviceInfo] 与 signaling.register 各加一个
+#   可选字段 session_pin（宿主会话证书的 SPKI pin）。
+# 为什么必须加：用户只输 6 位配对码时，**会话 pin 是每台被控端各自的证书**，内置一个全局默认
+#   根本不可能对（每台机器、每次换证书都不同）。今天现场的表现就是「停在连接页，报没有可信的
+#   服务端身份」。所以把「宿主自报身份 → 服务器回传 → 客户端用作会话通道 pin」这条路打通。
+# 为什么可以信它：lookup_reply 走的是**客户端已 pin 信令 CA** 的 TLS 通道，所以这一跳传输可信；
+#   但**信令服务器本身能替换这个 pin**，等于它能把客户端引到另一台机器上 —— 这是「服务器可信」
+#   模型，必须在文档里写明。不信任服务器的那条路是既有 ManifestTrust，两条路都留，
+#   默认走 lookup 下发（手填 session_pin 仍然优先）。
+# 为什么是可选字段而不是新消息：它属于「设备公开信息」与「注册信息」的同一份事实，多开一条
+#   消息会让这两处的版本漂移变成两条消息之间的对不上。旧 host 不报 → 客户端手填或拒绝明文，
+#   行为与 rev 14 完全一致（纯新增字段，既有取值一个没动）。
+schema_rev = "15"
 generator_version = "1"
 
 [constants]
@@ -123,7 +169,10 @@ MediaFlags = ["Keyframe", "EndOfFrame", "Fec", "Encrypted"]
 KeyframeReason = ["Start", "Gap", "Nack", "UserRequest", "Recovery"]
 # schema_rev 12：会话控制消息的动作名。它同时是**判别键的值**（见 [session.lock_screen]）。
 # 两个取值都是「被控端本机动作」，与主控端 UI 无关：谁有注入/观看权，谁就能请求。
-ControlAction = ["LockScreen", "PrivacyScreen"]
+ControlAction = ["LockScreen", "PrivacyScreen", "LockState", "Unlock", "UnlockServiceGet", "UnlockServiceSet", "UnlockServiceState"]
+# schema_rev 13：本机会话的锁状态。**零值 Locked 是危险的一侧**，这是刻意的：反序列化
+# 拿到一条没说清状态的帧时，客户端应当倾向于显示「已锁屏/控制不可用」，而不是假装可用。
+SessionLockState = ["Locked", "Unlocked"]
 
 # ---------------------------------------------------------------------------
 # 公共结构体（消息字段里以 list<Candidate> 引用）
@@ -170,6 +219,13 @@ capabilities = { type = "list<string>", doc = "设备能力位" }
 # 决定「往哪块屏送坐标」，也是 display_id 合法性的唯一依据。可选：旧 host 不报，
 # 主控端按「只有一块屏」处理（display_id 一律按 0 解释）。
 displays = { type = "list<Display>", doc = "被控端显示器表；缺省视为单屏" }
+# 会话通道身份（schema_rev 15）：被控端会话证书的 SPKI pin（SHA-256，64 位小写 hex）。
+# 为什么由宿主上报、由服务器回传：会话 pin 是**每台被控端各自的证书**，全局默认塞不进去。
+# 用户只输 6 位配对码时，身份只能跟着配对码这条路过来。
+# 安全边界（必须写清）：**信令服务器能替换这个 pin**，也就是它能把客户端引到另一台机器上。
+# 这是「服务器可信」模型；不信任服务器就得走签名 manifest（ManifestTrust），两条路都要留。
+# 缺省 = 未上报：主控端必须手填，或按既有规则拒绝明文（绝不因为「没 pin」而放行明文）。
+session_pin = { type = "string", doc = "会话通道证书 SPKI pin（64 hex）；缺省 = 未上报" }
 
 # ---------------------------------------------------------------------------
 # 会话消息（控制协议 v2）：id 1..11
@@ -252,6 +308,10 @@ cursor_baked = { type = "bool", doc = "被控端采集是否把光标画进帧�
 displays = { type = "list<Display>", doc = "被控端显示器表（host→client START）；缺省视为单屏" }
 # SRP-6a（E2）：服务端证明 M2。客户端只有验过 M2 才打印 srp_ok，避免「假宿主收下 A/M1」。
 proof_m2 = { type = "bytes", doc = "SRP 服务端证明 M2 = H(A | M1 | K)；配对码会话必填" }
+# schema_rev 14：被控端是否具备远程解锁的执行端（SYSTEM 助手服务已安装并在跑）。
+# 缺省 = 未上报 = false：主控端据此把「远程解锁」显示成不可用并说明原因，而不是让用户
+# 输一遍口令再收到「不可用」。真正的判定仍以 unlock_ack 为准（服务可能刚好在这一刻停了）。
+unlock_available = { type = "bool", doc = "被控端是否具备远程解锁能力（助手服务在位）；缺省 false" }
 
 [session.config]
 id = 5
@@ -509,6 +569,96 @@ capture_excluded = { type = "bool", doc = "遮罩是否已从本进程捕获中�
 error_code = { type = "string", doc = "失败错误码（ErrorCode 名）；成功时缺省" }
 message = { type = "string", doc = "人类可读补充说明" }
 
+[session.unlock_service_get]
+id = 22
+direction = "both"
+encoding = "json"
+doc = "UNLOCK_SERVICE_GET：查被控端的远程解锁开关真值（客户端设置页/锁屏解锁面板打开时都先问这一条）"
+
+[session.unlock_service_get.fields]
+action = { type = "enum:ControlAction", required = true, doc = "恒为 UnlockServiceGet：本消息的判别键" }
+seq = { type = "u32", required = true, doc = "请求序号；回包的 seq 原样回显，用于丢弃迟到的状态" }
+
+[session.unlock_service_set]
+id = 23
+direction = "both"
+encoding = "json"
+doc = "UNLOCK_SERVICE_SET：启停被控端的远程解锁服务（true = 启动，false = 停止）"
+
+[session.unlock_service_set.fields]
+action = { type = "enum:ControlAction", required = true, doc = "恒为 UnlockServiceSet：本消息的判别键" }
+seq = { type = "u32", required = true, doc = "请求序号；回包原样回显" }
+# 为什么要落在 SCM 上而不是进程内一个标志：用户要管的是「服务本身停没停」。停掉服务后，
+# 那条命名管道上根本没人接——不会有人读口令、不会有人往登录界面输入。机器层面的关闭
+# 比任何进程内布尔量都硬，也不依赖服务进程里的某个变量被正确维护。
+# 被控端每次变更都必须留一条日志（改成什么、什么时候，不含任何凭据）。
+enabled = { type = "bool", required = true, doc = "true = 启动服务，false = 停止服务" }
+
+[session.unlock_service_state]
+id = 24
+direction = "both"
+encoding = "json"
+doc = "UNLOCK_SERVICE_STATE：服务真值（get 与 set 的统一回包；被控端实查 SCM 得到，不是会话层缓存）"
+
+[session.unlock_service_state.fields]
+action = { type = "enum:ControlAction", required = true, doc = "恒为 UnlockServiceState" }
+seq = { type = "u32", required = true, doc = "回显请求的 seq" }
+# 两个维度必须分开：
+#   running   —— SCM 说的真状态（服务跑没跑）；
+#   available —— 此刻能不能真的解锁（在跑 + 有交互会话）。
+# 合成一个字段，客户端就只能显示「已停止」或「不可用」中的一种，而两种情形的下一步动作
+# 完全不同（去设置里打开 / 去登录）。
+running = { type = "bool", required = true, doc = "SCM 真值：服务是否在运行" }
+available = { type = "bool", required = true, doc = "此刻可用（服务在运行 + 有交互会话）" }
+reason = { type = "string", doc = "人类可读补充说明（绝不含口令/密钥/管道名）" }
+
+[session.lock_state]
+id = 19
+direction = "server_to_client"
+encoding = "json"
+doc = "LOCK_STATE：被控端把本机会话的锁状态变化推给主控端（宿主真话，不允许客户端靠出帧猜）"
+
+[session.lock_state.fields]
+action = { type = "enum:ControlAction", required = true, doc = "恒为 LockState：本消息的判别键（线上无 id，只能按键识别）" }
+seq = { type = "u32", required = true, doc = "宿主单调递增；客户端据此丢弃迟到的旧状态，不参与配对" }
+state = { type = "enum:SessionLockState", required = true, doc = "本机会话当前锁状态；Locked = 安全桌面上，注入的输入到不了原桌面" }
+
+[session.unlock]
+id = 20
+direction = "both"
+encoding = "json"
+doc = "UNLOCK：用远端口令解锁被控端会话（被控端经 SYSTEM 助手服务在登录界面上输入）"
+
+[session.unlock.fields]
+# 判别键同 lock_screen：线上没有 id，带 action 的同族消息里，有 password 的是请求。
+action = { type = "enum:ControlAction", required = true, doc = "恒为 Unlock：本消息的判别键" }
+seq = { type = "u32", required = true, doc = "请求序号（客户端单调递增；ack 原样回显）" }
+# ⚠ 这是整条协议里唯一的秘密字段。三端实现都必须做到：
+#   1) 不进日志（任何 debug/panic/审计输出都不得带上它）；
+#   2) 不落盘（不写配置、不写临时文件、不进崩溃转储之外的任何持久位置）；
+#   3) 用完立刻清零（C++ 侧 ZeroizeString，Kotlin 侧 char[] 填充后丢弃）。
+# 传输安全由会话通道的 TLS 1.3 + pin 保证；明文会话通道在客户端侧被直接拒绝。
+password = { type = "string", required = true, doc = "远端口令（UTF-8；仅存在于内存，禁止记录/落盘）" }
+
+[session.unlock_ack]
+id = 21
+direction = "both"
+encoding = "json"
+doc = "UNLOCK_ACK：解锁结果（成功 / 口令被拒 / 非锁屏态 / 执行端不可用 必须能区分）"
+
+[session.unlock_ack.fields]
+action = { type = "enum:ControlAction", required = true, doc = "恒为 Unlock，与请求同值" }
+seq = { type = "u32", required = true, doc = "回显 unlock.seq" }
+ok = { type = "bool", required = true, doc = "true = 会话已解锁（被控端以 WTSSessionInfoEx 的 SessionFlags 为准，不看画面）" }
+# 错误码取值（与 native/unlock_service 的 AckStatus 一一对应）：
+#   UNLOCK_WRONG_PASSWORD —— 口令被拒，或输入没有到达登录框（安全桌面上两者不可区分）
+#   UNLOCK_NOT_LOCKED     —— 会话此刻不是锁屏态（此时绝不会注入）
+#   UNLOCK_UNAVAILABLE    —— 执行端不可用（服务没装/没跑/不是 SYSTEM/会话无交互）
+#   UNLOCK_FAILED         —— 助手进程内部失败
+# 成功时缺省。客户端**不得**用「重试」处理前三种中的任何一种。
+error_code = { type = "string", doc = "失败错误码（UNLOCK_* / INTERNAL）；成功时缺省" }
+message = { type = "string", doc = "人类可读补充说明（**绝不含口令**）" }
+
 # ---------------------------------------------------------------------------
 # 信令消息：id 101..112（与 session 共用同一 MsgID 空间）
 #
@@ -545,6 +695,13 @@ profile = { type = "string", doc = "当前 profile 名（office / cad）" }
 # 屏表（schema_rev 6）：被控端注册时把本机显示器表登记到信令服务器，lookup_reply
 # 原样回传给主控端。可选：不报等于「只有一块屏」，主控端的 display_id 一律按 0 解释。
 displays = { type = "list<Display>", doc = "被控端显示器表；缺省视为单屏" }
+# 会话通道身份（schema_rev 15）：被控端会话证书的 SPKI pin（SHA-256，64 位小写 hex）。
+# 为什么由宿主上报、由服务器回传：会话 pin 是**每台被控端各自的证书**，全局默认塞不进去。
+# 用户只输 6 位配对码时，身份只能跟着配对码这条路过来。
+# 安全边界（必须写清）：**信令服务器能替换这个 pin**，也就是它能把客户端引到另一台机器上。
+# 这是「服务器可信」模型；不信任服务器就得走签名 manifest（ManifestTrust），两条路都要留。
+# 缺省 = 未上报：主控端必须手填，或按既有规则拒绝明文（绝不因为「没 pin」而放行明文）。
+session_pin = { type = "string", doc = "会话通道证书 SPKI pin（64 hex）；缺省 = 未上报" }
 
 [signaling.lookup]
 id = 102

@@ -17,6 +17,26 @@ const char* PrivacyScreenOutcomeName(PrivacyScreenOutcome outcome) noexcept {
   return "unknown";
 }
 
+const char* UnlockResultName(UnlockResult result) noexcept {
+  switch (result) {
+    case UnlockResult::Unlocked:
+      return "unlocked";
+    case UnlockResult::WrongPassword:
+      return "wrong_password";
+    case UnlockResult::NotLocked:
+      return "not_locked";
+    case UnlockResult::Unavailable:
+      return "unavailable";
+    case UnlockResult::Disabled:
+      return "disabled";
+    case UnlockResult::Failed:
+      return "failed";
+    case UnlockResult::NotSupported:
+      return "not_supported";
+  }
+  return "unknown";
+}
+
 PrivacyScreenControl::PrivacyScreenControl(SessionControlBackend* backend) : backend_(backend) {}
 
 PrivacyScreenControl::~PrivacyScreenControl() {
@@ -60,6 +80,51 @@ PrivacyScreenControl::Update PrivacyScreenControl::Set(bool enabled) {
   update.enabled = active_;
   update.capture_excluded = capture_excluded_;
   return update;
+}
+
+SessionLockMonitor::SessionLockMonitor(SessionControlBackend* backend) : backend_(backend) {}
+
+SessionLockMonitor::~SessionLockMonitor() {
+  // 会话结束必须真的停止观察：平台线程还在回调一个已经销毁的监视器，是退出路径上
+  // 最典型的 use-after-free（它只在「锁屏/解锁」这种偶发时机爆发，平时测不出来）。
+  Stop();
+}
+
+bool SessionLockMonitor::Start(Listener listener) {
+  if (backend_ == nullptr) {
+    return false;
+  }
+  if (watching_) {
+    return true;
+  }
+  // 平台层的第一次上报可能在 WatchLockState 返回之前就打进来（Windows 的初始状态查询
+  // 是同步做掉的），所以这里不假设「先返回再回调」；state_ 由回调自己写。
+  const Status started = backend_->WatchLockState([this, listener](bool locked) {
+    const int next = locked ? 1 : 0;
+    // 同值重复不算变化：轮询兜底会反复报同一个值，不去重就是每秒往客户端推一条。
+    if (state_.exchange(next) == next) {
+      return;
+    }
+    if (listener) {
+      listener(locked);
+    }
+  });
+  if (!IsOk(started)) {
+    return false;
+  }
+  watching_ = true;
+  return true;
+}
+
+void SessionLockMonitor::Stop() {
+  if (!watching_ || backend_ == nullptr) {
+    watching_ = false;
+    return;
+  }
+  // UnwatchLockState 必须等到平台线程不再回调才能返回（这是本接口的约定，也是
+  // 析构安全的唯一保证）；实现方偷懒就会把「会话结束」变成偶发崩溃。
+  backend_->UnwatchLockState();
+  watching_ = false;
 }
 
 void PrivacyScreenControl::Shutdown() {

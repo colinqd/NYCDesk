@@ -177,7 +177,9 @@ add_library(nycdesk_win_media STATIC
 )
 target_include_directories(nycdesk_win_media
   PUBLIC ${NYCDESK_COMMON_INCLUDE}
-  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+  # unlock_service/include：session_control_win.cpp 要连本机助手服务的管道
+  # （远程解锁的 session.unlock 一族）。它只有 Windows 实现，所以不进 common。
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../unlock_service/include
 )
 target_compile_options(nycdesk_win_media PRIVATE ${NYCDESK_MSVC_FLAGS})
 
@@ -190,7 +192,14 @@ target_compile_options(nycdesk_win_media PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(nycdesk_win_media
   PUBLIC
     nycdesk_common
+    # nycdesk_unlock_platform：本机助手服务的管道客户端（远程解锁）。它是 STATIC 且只被
+    # 这个库用到，PUBLIC 是为了让两个薄壳与回环用例都拿到同一份定义。
+    nycdesk_unlock_platform
     d3d11 dxgi windowsapp user32 gdi32 shcore ole32 ws2_32
+    # wtsapi32：会话锁状态观察（WTSRegisterSessionNotification / WTSQuerySessionInformation）。
+    # 只有系统能回答「此刻这台机器的会话是不是锁着」——事件日志、LockApp 是否在跑都不算
+    # （LockApp 可以常驻），所以这条依赖不能换成 user32 里的近似。
+    wtsapi32
     # winmm：timeBeginPeriod —— WGC 帧池轮询的睡眠粒度（默认 Sleep(1) 实际睡 15.67ms，
     # 1ms 精度下 2.00ms；见 capture_wgc.cpp 里 kSessionTimerPeriodMs 的实测说明）。
     winmm
@@ -272,7 +281,11 @@ foreach(shell nycdesk_host nycdesk_client)
   target_compile_options(${shell} PRIVATE ${NYCDESK_MSVC_FLAGS})
   # socket_win.cpp 在 nycdesk_win_media 里，ws2_32 由它的 PUBLIC 链接带下来；
   # 这里显式写一遍，避免以后有人把 platform lib 拆开时静默失去链接依赖。
-  target_link_libraries(${shell} PRIVATE nycdesk_win_media nycdesk_common ws2_32)
+  # nycdesk_unlock_platform：宿主侧要连本机 SYSTEM 助手服务的命名管道（远程解锁的
+  # session.unlock 一族）。放在这里而不是 win_media 库里，是因为客户端壳不接这条能力，
+  # 但它与宿主共用同一个循环，多链一份是零成本的；缺链接的症状是 host 链接期缺符号。
+  target_link_libraries(${shell} PRIVATE nycdesk_win_media nycdesk_common nycdesk_unlock_platform
+    ws2_32)
 endforeach()
 
 # ---------------------------------------------------------------------------

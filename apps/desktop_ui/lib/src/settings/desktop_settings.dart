@@ -1,0 +1,365 @@
+// 桌面端本地设置：被控宿主启动参数 + 本端界面偏好。
+//
+// 为什么单独一个文件、单独一份 JSON：这些值**只属于这一台机器的这个用户**，
+// 与 `endpoint.json`（运维下发的地址与身份）是两种东西——混在一份文件里，运维下发
+// 新配置时会把用户改过的帧率/捕获档一起冲掉，反过来用户改设置也会污染签名范围。
+//
+// 读写策略刻意与 endpoint 配置不同：endpoint 配置坏了必须**报错并拒绝连接**（它是安全输入），
+// 而这里是本机偏好，坏值只影响体验，所以解析一律「回落到默认值 + 留一条可见的警告」，
+// 不让一个手滑编辑把用户挡在设置页外面。
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show listEquals;
+
+import '../endpoint/endpoint_config.dart';
+
+/// 本文件认识的 schema。不认识的版本整体回落到默认值（见 [DesktopSettings.decode]）。
+const int kDesktopSettingsSchema = 1;
+
+/// 帧率候选：与 `host_runner` 的 `video_fps` 语义一致，只开放三档。
+///
+/// 为什么不给自由输入：帧率不是越大越好（上行带宽与编码器负载都随它涨），
+/// 三档覆盖"省带宽 / 常规 / 顺滑"，而任意值只会让用户在 47 和 53 之间纠结。
+const List<int> kAllowedFps = <int>[15, 30, 60];
+
+/// 捕获档位。`auto` 不带 `--capture`，交给宿主的平台档位表决定（Windows: WGC→DXGI→GDI）。
+enum CapturePreference {
+  auto('自动（平台首选档位）', null),
+  wgc('WGC（Windows Graphics Capture）', 'wgc'),
+  dxgi('DXGI 桌面复制', 'dxgi'),
+  gdi('GDI（兼容兜底）', 'gdi');
+
+  const CapturePreference(this.label, this.hostFlag);
+
+  final String label;
+
+  /// 传给 `nycdesk_host.exe` 的 `--capture` 值；null = 不传，用宿主默认。
+  final String? hostFlag;
+
+  static CapturePreference parse(Object? raw) {
+    for (final CapturePreference value in CapturePreference.values) {
+      if (value.name == raw) {
+        return value;
+      }
+    }
+    return CapturePreference.auto;
+  }
+}
+
+/// 会话通道是否加密。
+///
+/// 默认 [tls]；[plaintext] 是**显式的开发选项**，不是"兼容模式"——它让媒体与键鼠
+/// 在局域网上裸奔，所以界面上必须带红字警告，而且它只在本次授权里生效、不会被静默选中。
+enum SessionTlsMode {
+  tls('TLS 1.3（默认）'),
+  plaintext('明文（仅开发/联调）');
+
+  const SessionTlsMode(this.label);
+
+  final String label;
+
+  static SessionTlsMode parse(Object? raw) {
+    for (final SessionTlsMode value in SessionTlsMode.values) {
+      if (value.name == raw) {
+        return value;
+      }
+    }
+    return SessionTlsMode.tls;
+  }
+}
+
+/// 被控端参数：全部映射到 `nycdesk_host.exe` 的启动参数，下次「允许被控」时生效。
+class ControlledSettings {
+  const ControlledSettings({
+    this.capture = CapturePreference.auto,
+    this.fps = 30,
+    this.listenPort = 0,
+    this.allowRemoteInput = true,
+    this.tls = SessionTlsMode.tls,
+  });
+
+  final CapturePreference capture;
+  final int fps;
+
+  /// 监听端口；0 = 由内核分配（宿主 `--print-port` 报回真实端口）。
+  ///
+  /// 默认 0 而不是固定端口：被控只在授权期间监听，固定端口会撞上"上次进程还没退干净"，
+  /// 而用户并不需要记住这个端口——配对码才是给对方的那一项。
+  final int listenPort;
+
+  /// 是否允许远端注入键鼠。false = 只传画面（看屏/演示场景）。
+  final bool allowRemoteInput;
+
+  final SessionTlsMode tls;
+
+  ControlledSettings copyWith({
+    CapturePreference? capture,
+    int? fps,
+    int? listenPort,
+    bool? allowRemoteInput,
+    SessionTlsMode? tls,
+  }) =>
+      ControlledSettings(
+        capture: capture ?? this.capture,
+        fps: fps ?? this.fps,
+        listenPort: listenPort ?? this.listenPort,
+        allowRemoteInput: allowRemoteInput ?? this.allowRemoteInput,
+        tls: tls ?? this.tls,
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'capture': capture.name,
+        'fps': fps,
+        'listen_port': listenPort,
+        'allow_remote_input': allowRemoteInput,
+        'tls': tls.name,
+      };
+
+  /// 逐字段宽松解析：缺字段 / 类型不对 / 取值越界都回落到默认值。
+  factory ControlledSettings.fromJson(Map<String, Object?> raw) {
+    const ControlledSettings defaults = ControlledSettings();
+    final Object? fps = raw['fps'];
+    final Object? port = raw['listen_port'];
+    final Object? input = raw['allow_remote_input'];
+    return ControlledSettings(
+      capture: CapturePreference.parse(raw['capture']),
+      fps: fps is int && kAllowedFps.contains(fps) ? fps : defaults.fps,
+      listenPort: port is int && port >= 0 && port <= 65535 ? port : defaults.listenPort,
+      allowRemoteInput: input is bool ? input : defaults.allowRemoteInput,
+      tls: SessionTlsMode.parse(raw['tls']),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ControlledSettings &&
+      other.capture == capture &&
+      other.fps == fps &&
+      other.listenPort == listenPort &&
+      other.allowRemoteInput == allowRemoteInput &&
+      other.tls == tls;
+
+  @override
+  int get hashCode => Object.hash(capture, fps, listenPort, allowRemoteInput, tls);
+}
+
+/// 一份完整的桌面端设置。
+class DesktopSettings {
+  const DesktopSettings({
+    this.schema = kDesktopSettingsSchema,
+    this.controlled = const ControlledSettings(),
+    this.diagnosticsOverlay = false,
+    this.loadWarning,
+  });
+
+  final int schema;
+  final ControlledSettings controlled;
+
+  /// 会话中的诊断叠加层（本端显示远端分辨率 / 传输 / 注入统计）。
+  final bool diagnosticsOverlay;
+
+  /// 解析时留下的可见警告（坏文件 / 未知 schema）；null = 正常。
+  ///
+  /// 不抛异常是刻意的：设置文件坏掉不该让用户连设置页都进不去——那正是他要去修它的地方。
+  final String? loadWarning;
+
+  DesktopSettings copyWith({
+    ControlledSettings? controlled,
+    bool? diagnosticsOverlay,
+  }) =>
+      DesktopSettings(
+        schema: schema,
+        controlled: controlled ?? this.controlled,
+        diagnosticsOverlay: diagnosticsOverlay ?? this.diagnosticsOverlay,
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'schema': kDesktopSettingsSchema,
+        'controlled': controlled.toJson(),
+        'diagnostics_overlay': diagnosticsOverlay,
+      };
+
+  String encode() => const JsonEncoder.withIndent('  ').convert(toJson());
+
+  /// 解析一份设置文本。任何结构问题都回落默认值并带一条 [loadWarning]。
+  factory DesktopSettings.decode(String text) {
+    Object? raw;
+    try {
+      raw = jsonDecode(text);
+    } on FormatException catch (error) {
+      return DesktopSettings(loadWarning: '设置文件不是合法 JSON（${error.message}），已使用默认值');
+    }
+    if (raw is! Map<String, Object?>) {
+      return const DesktopSettings(loadWarning: '设置文件根节点必须是 JSON 对象，已使用默认值');
+    }
+    final Object? schema = raw['schema'];
+    if (schema is! int || schema != kDesktopSettingsSchema) {
+      return DesktopSettings(
+        loadWarning: '设置文件 schema=$schema 不受支持（只认 $kDesktopSettingsSchema），已使用默认值',
+      );
+    }
+    final Object? controlled = raw['controlled'];
+    final Object? overlay = raw['diagnostics_overlay'];
+    return DesktopSettings(
+      controlled: controlled is Map<String, Object?>
+          ? ControlledSettings.fromJson(controlled)
+          : const ControlledSettings(),
+      diagnosticsOverlay: overlay is bool ? overlay : false,
+    );
+  }
+}
+
+/// 设置文件位置：`%APPDATA%\nycdesk\desktop-settings.json`（每个用户一份）。
+///
+/// 与 endpoint 用户层同目录，但**不是同一份文件**：那份是安全输入（pin/地址），
+/// 这份是体验偏好。运维换地址时不该顺手把用户的帧率设置也一起冲掉。
+class SettingsPaths {
+  const SettingsPaths({required this.path});
+
+  final String path;
+
+  factory SettingsPaths.forCurrentPlatform([Map<String, String>? environment]) {
+    final Map<String, String> env = environment ?? Platform.environment;
+    final String appData = env['APPDATA'] ?? '';
+    if (Platform.isWindows && appData.isNotEmpty) {
+      return SettingsPaths(path: '$appData\\nycdesk\\desktop-settings.json');
+    }
+    final String home = env['HOME'] ?? '';
+    final String xdg = env['XDG_CONFIG_HOME'] ?? '$home/.config';
+    return SettingsPaths(path: '$xdg/nycdesk/desktop-settings.json');
+  }
+}
+
+/// 设置文件的读写。解析永不抛异常（见 [DesktopSettings.decode]）；写入失败才抛。
+class SettingsStore {
+  SettingsStore({required this.paths});
+
+  final SettingsPaths paths;
+
+  DesktopSettings? _cached;
+
+  /// 最近一次 load/save 的结果。被控宿主启动时读它（null = 还没读，按默认值起）。
+  DesktopSettings? get current => _cached;
+
+  Future<DesktopSettings> load() async {
+    final File file = File(paths.path);
+    if (!await file.exists()) {
+      return _cached = const DesktopSettings();
+    }
+    final String text;
+    try {
+      text = await file.readAsString();
+    } on FileSystemException catch (error) {
+      return _cached = DesktopSettings(
+        loadWarning: '设置文件读取失败（${error.osError?.message ?? error.message}），已使用默认值',
+      );
+    }
+    return _cached = DesktopSettings.decode(text);
+  }
+
+  Future<void> save(DesktopSettings settings) async {
+    final File file = File(paths.path);
+    await file.parent.create(recursive: true);
+    await file.writeAsString(settings.encode(), flush: true);
+    _cached = settings;
+  }
+}
+
+/// 信令端点表单的草稿：三个字段各自的就地错误，以及"能不能存"。
+///
+/// 校验一律**委托给 endpoint_config 的既有判定**（[validateEndpoint] / [pinEntryError]），
+/// 这里只负责把异常拆成字段级提示。另写一套规则必然与解析层走样，而走样的表现是
+/// "界面说合法、存盘后连不上"。
+class EndpointDraft {
+  const EndpointDraft({
+    required this.host,
+    required this.port,
+    this.pins = const <String>[],
+  });
+
+  final String host;
+
+  /// 端口保持字符串形态：用户正在输入时 "3" / "" 都是中间态，先 parse 再判会丢掉这个信息。
+  final String port;
+
+  final List<String> pins;
+
+  String get trimmedHost => host.trim();
+
+  int? get parsedPort => int.tryParse(port.trim());
+
+  /// 去掉空行后的 pin（界面允许留空行）。
+  List<String> get effectivePins =>
+      pins.map((String value) => value.trim()).where((String value) => value.isNotEmpty).toList();
+
+  String? get hostError {
+    try {
+      validateEndpoint(EndpointSpec(host: trimmedHost, port: 1));
+      return null;
+    } on EndpointConfigException catch (error) {
+      return error.message;
+    }
+  }
+
+  String? get portError {
+    final int? value = parsedPort;
+    if (value == null) {
+      return '端口必须是数字';
+    }
+    try {
+      validateEndpoint(EndpointSpec(host: 'nycdesk.local', port: value));
+      return null;
+    } on EndpointConfigException catch (error) {
+      return error.message;
+    }
+  }
+
+  String? get pinsError {
+    final List<String> entries = effectivePins;
+    if (entries.length > kMaxPins) {
+      return '最多 $kMaxPins 条 pin，当前 ${entries.length} 条';
+    }
+    for (int index = 0; index < entries.length; index++) {
+      final String? error = pinEntryError(entries[index]);
+      if (error != null) {
+        return '第 ${index + 1} 条 pin $error';
+      }
+    }
+    return null;
+  }
+
+  bool get isValid => hostError == null && portError == null && pinsError == null;
+
+  /// 合法时给出可存盘的 [EndpointSpec]（pin 已归一化成小写）。
+  EndpointSpec? get spec {
+    if (!isValid) {
+      return null;
+    }
+    return EndpointSpec(
+      host: trimmedHost,
+      port: parsedPort!,
+      pins: effectivePins.map((String value) => value.toLowerCase()).toList(growable: false),
+    );
+  }
+}
+
+/// 改 host/port 时 pin 是否很可能也要换。
+///
+/// 依据是 `endpoint_config.dart` 开篇那条设计理由：host/port/pins 在配置里是**同一个对象**，
+/// 换服务器必然换证书（pin 是证书公钥的指纹）。所以地址变了而 pin 一个字都没动，
+/// 就是一个高概率的"自相矛盾配置"，保存前必须让用户显式确认，而不是静默写盘。
+bool endpointPinsLikelyStale({required EndpointSpec current, required EndpointDraft draft}) {
+  final bool addressChanged =
+      current.host != draft.trimmedHost || current.port != draft.parsedPort;
+  if (!addressChanged) {
+    return false;
+  }
+  // 用 listEquals 而不是 `==`：Dart 的 List 相等是同一性比较，两个内容相同的列表
+  // 会被判成"不同"，于是"pin 没改"这条永远不成立——提醒就永远弹不出来。
+  return listEquals(_normalised(draft.effectivePins), _normalised(current.pins));
+}
+
+List<String> _normalised(List<String> pins) =>
+    pins.map((String value) => value.trim().toLowerCase()).toList(growable: false);

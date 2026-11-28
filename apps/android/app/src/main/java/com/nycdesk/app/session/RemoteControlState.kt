@@ -35,7 +35,13 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         val privacyBusy: Boolean,
         val lockRequested: Boolean,
         val lockBusy: Boolean,
-    )
+    ) {
+        /**
+         * 锁屏按钮文案。放在这里而不是留在 Activity 里：它是**状态**的一部分
+         * （「已锁屏」是单程动作之后唯一诚实的说法），只有放进可测的类里，才有人钉住它。
+         */
+        val lockLabel: String get() = if (lockRequested) "已锁屏" else "锁屏"
+    }
 
     /** 锁屏：请求已发出但还没有 ack。 */
     var pendingLockSeq: Long? = null
@@ -56,6 +62,17 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
     /** 遮罩在，但没能从被控端捕获里排除 —— 远端也会黑。 */
     var privacyDegraded: Boolean = false
         private set
+
+    /**
+     * 宿主最近一次推送的会话锁状态（true = 此刻锁着）。null = 还没收到过。
+     *
+     * 「还没收到过」与「收到过 unlocked」必须分开：会话刚建立时宿主会先推一次当前状态，
+     * 在那之前界面不许自作主张显示「可控制」。
+     */
+    var peerLocked: Boolean? = null
+        private set
+
+    private var lastPeerLockSeq: Long = 0L
 
     private var banner: String? = null
     private var bannerKind: BannerKind = BannerKind.Info
@@ -135,6 +152,30 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         }
     }
 
+    /**
+     * 被控端推来的会话锁状态（schema_rev 13）。返回 true 表示界面需要重画。
+     *
+     * 三条规矩：
+     *   1. **只有 unlocked 能清 lockRequested**：出帧多少秒都不算（那条路会撒谎）；
+     *   2. 幂等：同一个值重复推送不改界面、不重新弹提示条（轮询兜底会反复报同一个值）；
+     *   3. seq 单调：迟到的旧状态直接丢（回包乱序时不能让「已锁屏」被一条旧 unlocked 抹掉）。
+     */
+    fun onPeerLockState(locked: Boolean, seq: Long): Boolean {
+        if (seq <= lastPeerLockSeq) return false
+        lastPeerLockSeq = seq
+        if (peerLocked == locked) return false
+        peerLocked = locked
+        if (locked) {
+            // 本机键盘按 Win+L 也会走到这里：远端确实锁着，按钮就该显示「已锁屏」。
+            lockRequested = true
+            showBanner("远端已锁屏（可能是本机键盘锁的）：需在本机解锁后恢复控制", BannerKind.Warning)
+        } else {
+            lockRequested = false
+            showBanner("远端已在本机解锁，控制已恢复", BannerKind.Info)
+        }
+        return true
+    }
+
     /** 远端明确回了错误（典型：老宿主收到不认识的 action，回 VERSION_UNSUPPORTED）。 */
     fun onPeerError(code: String, message: String) {
         val waiting = pendingLockSeq != null || pendingPrivacySeq != null
@@ -197,6 +238,8 @@ class RemoteControlState(private var nextSeq: Long = 1L) {
         pendingLockSeq = null
         pendingPrivacySeq = null
         lockRequested = false
+        peerLocked = null
+        lastPeerLockSeq = 0L
         privacyOn = false
         privacyDegraded = false
         banner = null
