@@ -31,11 +31,9 @@ void BgraToRgbaInPlace(std::uint8_t* data, std::size_t pixels) {
 struct CpuVideoRenderer::Impl {
   mutable std::mutex mutex;
   std::vector<std::uint8_t> rgba;
-  std::uint32_t width{0};
-  std::uint32_t height{0};
-  std::uint32_t stride{0};
-  std::uint64_t sequence{0};
-  std::uint64_t timestamp_us{0};
+  // 对外描述直接复用 CpuFrameInfo：字段各写一份迟早漂移，而漂移的表现是
+  // 「主控端读到的 stride 与帧实际 stride 不一致」—— 画面撕裂但没有任何报错。
+  CpuFrameInfo info;
   std::uint64_t presented{0};
   bool initialized{false};
   bool shutdown{false};
@@ -106,11 +104,11 @@ Status CpuVideoRenderer::Present(const media::FrameBuffer& decoded) {
     return Status::IoError;
   }
   impl_->rgba = std::move(converted);
-  impl_->width = width;
-  impl_->height = height;
-  impl_->stride = stride;
-  impl_->timestamp_us = decoded.timestamp_us;
-  ++impl_->sequence;
+  impl_->info.width = width;
+  impl_->info.height = height;
+  impl_->info.stride = stride;
+  impl_->info.timestamp_us = decoded.timestamp_us;
+  ++impl_->info.sequence;
   ++impl_->presented;
   return Status::Ok;
 }
@@ -127,19 +125,15 @@ void CpuVideoRenderer::Shutdown() {
   impl_->shutdown = true;
   impl_->initialized = false;
   impl_->rgba.clear();
-  impl_->sequence = 0;
+  impl_->info.sequence = 0;
 }
 
 Status CpuVideoRenderer::CopyLatestFrame(std::uint8_t* out, std::size_t capacity, CpuFrameInfo* info) const {
   std::lock_guard<std::mutex> guard(impl_->mutex);
   if (info != nullptr) {
-    info->width = impl_->width;
-    info->height = impl_->height;
-    info->stride = impl_->stride;
-    info->sequence = impl_->sequence;
-    info->timestamp_us = impl_->timestamp_us;
+    *info = impl_->info;
   }
-  if (impl_->sequence == 0) {
+  if (impl_->info.sequence == 0) {
     return Status::NotFound;
   }
   if (out == nullptr || capacity == 0) {

@@ -20,26 +20,16 @@ constexpr int kVB = -18;
 constexpr int kVG = -94;
 constexpr int kVR = 112;
 
-inline std::uint8_t ClampByte(int value) noexcept {
-  if (value < 0) {
-    return 0;
-  }
-  if (value > 255) {
-    return 255;
-  }
-  return static_cast<std::uint8_t>(value);
-}
-
 inline std::uint8_t Luma(int r, int g, int b) noexcept {
-  return ClampByte(((kYR * r + kYG * g + kYB * b + 128) >> 8) + 16);
+  return ClampChannel(((kYR * r + kYG * g + kYB * b + 128) >> 8) + 16);
 }
 
 inline std::uint8_t ChromaU(int r, int g, int b) noexcept {
-  return ClampByte(((kUR * r + kUG * g + kUB * b + 128) >> 8) + 128);
+  return ClampChannel(((kUR * r + kUG * g + kUB * b + 128) >> 8) + 128);
 }
 
 inline std::uint8_t ChromaV(int r, int g, int b) noexcept {
-  return ClampByte(((kVR * r + kVG * g + kVB * b + 128) >> 8) + 128);
+  return ClampChannel(((kVR * r + kVG * g + kVB * b + 128) >> 8) + 128);
 }
 
 }  // namespace

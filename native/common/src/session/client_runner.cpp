@@ -83,16 +83,6 @@ struct VideoDecoderOwner {
   }
 };
 
-std::uint8_t ClampByte(int value) noexcept {
-  if (value < 0) {
-    return 0;
-  }
-  if (value > 255) {
-    return 255;
-  }
-  return static_cast<std::uint8_t>(value);
-}
-
 // NV12 → BGRA8（BT.601 limited）。只为落盘 BMP：常量与 BgraToNv12 互逆。
 Status FrameToBgra(const media::DecodedFrame& frame, std::vector<std::uint8_t>* bgra) {
   if (frame.data == nullptr || frame.width == 0 || frame.height == 0 || bgra == nullptr) {
@@ -124,11 +114,11 @@ Status FrameToBgra(const media::DecodedFrame& frame, std::vector<std::uint8_t>* 
       const double pb = static_cast<double>(uv_row[chroma]) - 128.0;
       const double pr = static_cast<double>(uv_row[chroma + 1u]) - 128.0;
       target[static_cast<std::size_t>(col) * 4u + 2u] =
-          ClampByte(static_cast<int>(luma + 1.596 * pr));
+          media::ClampChannel(static_cast<int>(luma + 1.596 * pr));
       target[static_cast<std::size_t>(col) * 4u + 1u] =
-          ClampByte(static_cast<int>(luma - 0.391 * pb - 0.813 * pr));
+          media::ClampChannel(static_cast<int>(luma - 0.391 * pb - 0.813 * pr));
       target[static_cast<std::size_t>(col) * 4u + 0u] =
-          ClampByte(static_cast<int>(luma + 2.018 * pb));
+          media::ClampChannel(static_cast<int>(luma + 2.018 * pb));
       target[static_cast<std::size_t>(col) * 4u + 3u] = 0xFF;
     }
   }

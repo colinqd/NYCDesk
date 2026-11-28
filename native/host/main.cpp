@@ -660,12 +660,8 @@ int main(int argc, char** argv) {
     }
 
     signaling = std::make_unique<nycdesk::signaling::Client>();
-    nycdesk::signaling::DialOptions options{};
-    options.host = signaling_host;
-    options.port = signaling_port;
-    options.spki_pin_sha256_hex = tls_pin;
-    options.timeout_ms = 5000;
-    const nycdesk::Status dialed = signaling->Dial(options);
+    const nycdesk::Status dialed = nycdesk::signaling::DialSignaling(
+        signaling.get(), signaling_host, signaling_port, tls_pin, 5000);
     if (!nycdesk::IsOk(dialed)) {
       std::fprintf(stderr, "host: 连接信令服务失败（%s）\n", nycdesk::StatusName(dialed));
       return 1;
@@ -686,27 +682,19 @@ int main(int argc, char** argv) {
     // 拿不到身份时**如实说**（stderr + 结构化事件），并回退到既有占位串：那把字符串不是身份，
     // 只是让 schema 里 required 的字段仍有值；服务端的 TOFU 对固定字符串没有任何约束力，
     // 所以这条路径必须留下「身份未就位」的证据，不能静默。
-    std::string identity_fingerprint;
-    std::string identity_error;
-    std::vector<std::uint8_t> identity_public_key;
-    {
-      nycdesk::platform::HandshakeIdentity handshake =
-          nycdesk::platform::LoadHandshakeIdentity(identity_dir);
-      identity_public_key = std::move(handshake.public_key_spki);
-      identity_fingerprint = std::move(handshake.fingerprint_hex);
-      identity_error = std::move(handshake.error);
-    }
+    nycdesk::platform::HandshakeIdentity identity =
+        nycdesk::platform::LoadHandshakeIdentity(identity_dir);
     {
       nycdesk::log::Event identity_event("device.identity");
       identity_event.Role("host");
-      if (!identity_public_key.empty()) {
+      if (!identity.public_key_spki.empty()) {
         // 只打指纹前 8 字节：完整指纹与公钥都不是机密，但日志里没有它们的用途。
         identity_event.Text("status", "ready").Text(
-            "fingerprint", nycdesk::platform::ShortFingerprint(identity_fingerprint));
+            "fingerprint", nycdesk::platform::ShortFingerprint(identity.fingerprint_hex));
         std::printf("identity=ready fingerprint=%s\n",
-                    nycdesk::platform::ShortFingerprint(identity_fingerprint).c_str());
+                    nycdesk::platform::ShortFingerprint(identity.fingerprint_hex).c_str());
       } else {
-        identity_event.Text("status", "unavailable").Text("reason", identity_error);
+        identity_event.Text("status", "unavailable").Text("reason", identity.error);
         // 设计稿 §5：身份不可用时**降级成"没有身份"，绝不降级成"假装有身份"**。
         // 但 register.pub_key 在 schema 里是 required=true（rev 8），空值过不了生成物的
         // Validate()——所以这里仍写一个**明确不是密钥**的标记串，并在同一行日志里说清它是什么。
@@ -715,19 +703,19 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "host: 设备身份不可用（%s），本次注册不带真公钥，服务端 TOFU 不绑定身份；"
                      "排查后重启即可，无需重新配对\n",
-                     identity_error.c_str());
+                     identity.error.c_str());
         std::printf("identity=unavailable\n");
       }
       nycdesk::log::EventSink(std::cout).Write(identity_event);
     }
 
     nycdesk::protocol::SignalingRegister request{};
-    if (!identity_public_key.empty()) {
+    if (!identity.public_key_spki.empty()) {
       // device_id 由公钥指纹派生（schema 里它的 doc 就是「设备稳定标识」）：跨重启稳定、
       // 与身份同生共死。丢钥匙＝新设备，不需要再维护第二个持久字段。
       request.device_id =
-          nycdesk::platform::DeviceIdFromFingerprint("nycdesk-host", identity_fingerprint);
-      request.pub_key = identity_public_key;
+          nycdesk::platform::DeviceIdFromFingerprint("nycdesk-host", identity.fingerprint_hex);
+      request.pub_key = identity.public_key_spki;
     } else {
       // 老路径：占位串 + 每次运行随机的 device_id（P2.1 之前的原样行为）。
       request.device_id = "nycdesk-host-" +

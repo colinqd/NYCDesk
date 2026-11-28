@@ -21,6 +21,7 @@
 namespace {
 
 using nycdesk::Status;
+namespace ts = nycdesk::linux_media::test_support;
 using nycdesk::linux_media::CpuFrameInfo;
 using nycdesk::linux_media::CpuVideoRenderer;
 using nycdesk::media::DecodedFrame;
@@ -35,77 +36,39 @@ using nycdesk::media::VideoEncoder;
 constexpr std::uint32_t kWidth = 320;
 constexpr std::uint32_t kHeight = 240;
 
-std::vector<std::uint8_t> QuadrantBgra() {
-  static constexpr std::uint8_t kColors[2][2][3] = {
-      {{0x00, 0x00, 0xFF}, {0x00, 0xFF, 0x00}},
-      {{0xFF, 0x00, 0x00}, {0x00, 0xFF, 0xFF}}};
-  std::vector<std::uint8_t> pixels(static_cast<std::size_t>(kWidth) * kHeight * 4u);
-  for (std::uint32_t y = 0; y < kHeight; ++y) {
-    std::uint8_t* row = pixels.data() + static_cast<std::size_t>(y) * kWidth * 4u;
-    const std::uint8_t(*colors)[3] = kColors[(y < kHeight / 2) ? 0 : 1];
-    for (std::uint32_t x = 0; x < kWidth; ++x) {
-      const std::uint8_t* bgr = colors[(x < kWidth / 2) ? 0 : 1];
-      std::uint8_t* pixel = row + static_cast<std::size_t>(x) * 4u;
-      pixel[0] = bgr[0];
-      pixel[1] = bgr[1];
-      pixel[2] = bgr[2];
-      pixel[3] = 0xFF;
-    }
-  }
-  return pixels;
-}
-
 // 编码一帧四象限图，返回第一个码流包的**拷贝**。
 // 必须拷贝：EncodedPacket.data 指向编码器内部缓冲，只在下一次 Encode 之前有效；
 // 把编码器留在函数里、把指针带出去，拿到的是已释放内存（实测表现为解码器报
 // dsNoParamSets —— 一个完全指向「码流坏了」的假象）。
 bool EncodeOnePacket(const std::vector<std::uint8_t>& pixels, std::vector<std::uint8_t>* packet_bytes,
                      bool* keyframe, bool* has_sps_pps) {
-  EncoderConfig config;
-  config.width = kWidth;
-  config.height = kHeight;
-  config.fps = 30;
-  config.target_bitrate_kbps = 2000;
-  config.max_bitrate_kbps = 3000;
-  config.keyframe_interval = 60;
   VideoEncoder* raw = nullptr;
-  if (!nycdesk::IsOk(nycdesk::media::CreateVideoEncoder(config, &raw)) || raw == nullptr) {
+  if (!nycdesk::IsOk(
+          nycdesk::media::CreateVideoEncoder(ts::MakeEncoderConfig(kWidth, kHeight), &raw)) ||
+      raw == nullptr) {
     return false;
   }
   std::unique_ptr<VideoEncoder> encoder(raw);
-  for (int attempt = 0; attempt < 6; ++attempt) {
-    const std::uint64_t pts = static_cast<std::uint64_t>(attempt) * 33333u;
-    if (!nycdesk::IsOk(encoder->Encode(nycdesk::ByteSpan{pixels.data(), pixels.size()}, kWidth * 4u, pts))) {
-      return false;
-    }
-    EncodedPacket packet;
-    const Status taken = encoder->TakePacket(&packet);
-    if (nycdesk::IsOk(taken)) {
-      packet_bytes->assign(packet.data, packet.data + packet.size);
-      if (keyframe != nullptr) {
-        *keyframe = packet.keyframe;
-      }
-      if (has_sps_pps != nullptr) {
-        *has_sps_pps = packet.has_sps_pps;
-      }
-      return true;
-    }
-    if (taken != Status::NotFound) {
-      return false;
-    }
+  EncodedPacket packet;
+  if (!ts::EncodeFirstPacket(encoder.get(), pixels, kWidth, 0, &packet)) {
+    return false;
   }
-  return false;
+  packet_bytes->assign(packet.data, packet.data + packet.size);
+  if (keyframe != nullptr) {
+    *keyframe = packet.keyframe;
+  }
+  if (has_sps_pps != nullptr) {
+    *has_sps_pps = packet.has_sps_pps;
+  }
+  return true;
 }
 
-struct Rgb {
-  int r;
-  int g;
-  int b;
-};
+using ts::PrintQuadCorners;
+using ts::Rgb;
 
-Rgb ReadRgba(const std::vector<std::uint8_t>& rgba, std::uint32_t stride, std::uint32_t x, std::uint32_t y) {
-  const std::uint8_t* pixel = rgba.data() + static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x) * 4u;
-  return Rgb{pixel[0], pixel[1], pixel[2]};
+Rgb ReadRgba(const std::vector<std::uint8_t>& rgba, std::uint32_t stride, std::uint32_t x,
+             std::uint32_t y) {
+  return ts::ReadRgbPixel(rgba.data(), stride, x, y);
 }
 
 bool Near(int actual, int expected, int tolerance) { return actual >= expected - tolerance && actual <= expected + tolerance; }
@@ -113,7 +76,7 @@ bool Near(int actual, int expected, int tolerance) { return actual >= expected -
 }  // namespace
 
 TEST(viewer_cpu_decodes_and_presents_quadrants) {
-  const std::vector<std::uint8_t> pixels = QuadrantBgra();
+  const std::vector<std::uint8_t> pixels = ts::QuadrantBgra(kWidth, kHeight);
   std::vector<std::uint8_t> packet;
   bool packet_keyframe = false;
   bool packet_has_sps_pps = false;
@@ -189,9 +152,7 @@ TEST(viewer_cpu_decodes_and_presents_quadrants) {
   const Rgb top_right = ReadRgba(rgba, info.stride, kWidth * 3 / 4, kHeight / 4);
   const Rgb bottom_left = ReadRgba(rgba, info.stride, kWidth / 4, kHeight * 3 / 4);
   const Rgb bottom_right = ReadRgba(rgba, info.stride, kWidth * 3 / 4, kHeight * 3 / 4);
-  std::fprintf(stdout, "  TL=(%d,%d,%d) TR=(%d,%d,%d) BL=(%d,%d,%d) BR=(%d,%d,%d)\n", top_left.r,
-               top_left.g, top_left.b, top_right.r, top_right.g, top_right.b, bottom_left.r,
-               bottom_left.g, bottom_left.b, bottom_right.r, bottom_right.g, bottom_right.b);
+  PrintQuadCorners(top_left, top_right, bottom_left, bottom_right);
   CHECK(Near(top_left.r, 0xFF, 40) && Near(top_left.g, 0x00, 40) && Near(top_left.b, 0x00, 40));
   CHECK(Near(top_right.r, 0x00, 40) && Near(top_right.g, 0xFF, 40) && Near(top_right.b, 0x00, 40));
   CHECK(Near(bottom_left.r, 0x00, 40) && Near(bottom_left.g, 0x00, 40) && Near(bottom_left.b, 0xFF, 40));

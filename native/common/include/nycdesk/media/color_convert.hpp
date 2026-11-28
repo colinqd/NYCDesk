@@ -39,6 +39,19 @@ struct Nv12Layout {
 // 计算取偶后的布局。width/height 非法（取偶后为 0）或 out 为 nullptr 时返回 false。
 bool ComputeNv12Layout(std::uint32_t width, std::uint32_t height, Nv12Layout* out) noexcept;
 
+// 色彩转换的输出通道饱和。三个转换方向（BGRA→NV12、NV12→RGBA、落盘用的 NV12→BGRA）
+// 必须用同一个饱和规则：各写一份的后果不是编译错误，而是某一端颜色偏一点点，
+// 只有在纯色块对比时才看得出来 —— 所以只留这一份。
+inline std::uint8_t ClampChannel(int value) noexcept {
+  if (value < 0) {
+    return 0;
+  }
+  if (value > 255) {
+    return 255;
+  }
+  return static_cast<std::uint8_t>(value);
+}
+
 // 把 BGRA8 转成 NV12 写入 out（容量 out_capacity 字节）。
 // bgra_stride 是输入行字节数，必须 >= width*4（允许大于，padding 被跳过）。
 // 成功返回 Ok；参数/容量非法返回 InvalidArgument。不分配、不加锁、不抛异常。

@@ -9,25 +9,11 @@
 
 #include "nycdesk/media/color_convert.hpp"
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
 namespace nycdesk {
 namespace media {
-namespace {
-
-std::uint8_t Clamp8(int value) noexcept {
-  if (value < 0) {
-    return 0;
-  }
-  if (value > 255) {
-    return 255;
-  }
-  return static_cast<std::uint8_t>(value);
-}
-
-}  // namespace
 
 Status Nv12ToRgba(ByteSpan nv12, std::uint32_t nv12_stride, std::uint32_t width, std::uint32_t height,
                   std::uint8_t* rgba, std::size_t rgba_capacity, std::uint32_t rgba_stride) noexcept {
@@ -63,9 +49,9 @@ Status Nv12ToRgba(ByteSpan nv12, std::uint32_t nv12_stride, std::uint32_t width,
       const int d = static_cast<int>(uv_row[(column & ~1u)]) - 128;      // U
       const int e = static_cast<int>(uv_row[(column & ~1u) + 1u]) - 128;  // V
       const int scaled = 298 * c;
-      out_row[column * 4u + 0u] = Clamp8((scaled + 409 * e + 128) >> 8);
-      out_row[column * 4u + 1u] = Clamp8((scaled - 100 * d - 208 * e + 128) >> 8);
-      out_row[column * 4u + 2u] = Clamp8((scaled + 516 * d + 128) >> 8);
+      out_row[column * 4u + 0u] = ClampChannel((scaled + 409 * e + 128) >> 8);
+      out_row[column * 4u + 1u] = ClampChannel((scaled - 100 * d - 208 * e + 128) >> 8);
+      out_row[column * 4u + 2u] = ClampChannel((scaled + 516 * d + 128) >> 8);
       out_row[column * 4u + 3u] = 0xFF;
     }
   }

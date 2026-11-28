@@ -12,6 +12,7 @@
 // 三端（Windows / Linux / Android Keystore）在服务端 TOFU 里比对的就是这串字节。
 
 #include "nycdesk/platform/device_identity.hpp"
+#include "nycdesk/common/hex.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -27,6 +28,8 @@
 #include <cstring>
 #include <string>
 #include <vector>
+
+#include "openssl_internal.hpp"
 
 namespace nycdesk {
 namespace platform {
@@ -86,17 +89,6 @@ bool MakeDirectories(const std::string& path, std::string* error) {
   return true;
 }
 
-std::string HexLower(const unsigned char* data, std::size_t size) {
-  static const char kDigits[] = "0123456789abcdef";
-  std::string out;
-  out.reserve(size * 2);
-  for (std::size_t index = 0; index < size; ++index) {
-    out.push_back(kDigits[data[index] >> 4]);
-    out.push_back(kDigits[data[index] & 0x0F]);
-  }
-  return out;
-}
-
 // 从私钥导出 SPKI DER 与指纹。两者必须来自同一把钥匙（否则「日志里的指纹」与
 // 「服务端绑定的公钥」可能不是一对，那是最难查的一类不一致）。
 bool ExportSpki(EVP_PKEY* key, std::vector<std::uint8_t>* spki, std::string* fingerprint) {
@@ -109,16 +101,10 @@ bool ExportSpki(EVP_PKEY* key, std::vector<std::uint8_t>* spki, std::string* fin
     return false;
   }
   spki->assign(der, der + length);
-  unsigned char digest[SHA256_DIGEST_LENGTH] = {0};
-  unsigned int digest_len = 0;
-  const bool hashed = EVP_Digest(der, static_cast<std::size_t>(length), digest, &digest_len, EVP_sha256(),
-                                 nullptr) == 1;
+  const bool hashed =
+      openssl_detail::Sha256HexOfDer(MakeSpan(der, static_cast<std::size_t>(length)), fingerprint);
   OPENSSL_free(der);
-  if (!hashed || digest_len != SHA256_DIGEST_LENGTH) {
-    return false;
-  }
-  *fingerprint = HexLower(digest, digest_len);
-  return true;
+  return hashed;
 }
 
 bool IsP256(EVP_PKEY* key) {

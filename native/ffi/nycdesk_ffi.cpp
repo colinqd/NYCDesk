@@ -31,6 +31,7 @@
 #include "ffi_platform.hpp"
 
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/common/text.hpp"
 #include "nycdesk/input/local_input.hpp"
 #include "nycdesk/json/json.hpp"
 #include "nycdesk/media/decoder.hpp"
@@ -48,7 +49,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.12.0";
+constexpr char kVersionString[] = "1.13.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -215,22 +216,6 @@ int32_t Fail(const std::shared_ptr<State>& state, int32_t code, const char* mess
   EmitEvent(state, NYCDESK_EVENT_FAILED, reinterpret_cast<const uint8_t*>(message),
             static_cast<uint32_t>((message == nullptr) ? 0u : std::strlen(message)));
   return code;
-}
-
-void CopyText(char* dest, std::size_t capacity, const char* source) noexcept {
-  if (capacity == 0) {
-    return;
-  }
-  if (source == nullptr) {
-    dest[0] = '\0';
-    return;
-  }
-  std::size_t length = std::strlen(source);
-  if (length >= capacity) {
-    length = capacity - 1;
-  }
-  std::memcpy(dest, source, length);
-  dest[length] = '\0';
 }
 
 // 读一个环境变量（ASCII）。未设置时返回空串（= 调用方走默认）。
@@ -428,7 +413,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
   }
 
   nycdesk::session::ClientConfig config;
-  CopyText(config.endpoint.host, sizeof(config.endpoint.host), host);
+  nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host), host);
   config.endpoint.port = port;
   // 会话通道默认 TLS：只有调用方显式走老签名（无 pin）时才降级为明文，并且
   // DialSession 会打 session_tls=off + stderr 告警 —— 降级不允许静默。
@@ -628,7 +613,7 @@ int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_a
   }
 
   nycdesk::session::HostConfig config;
-  CopyText(config.bind_addr, sizeof(config.bind_addr), bind_addr);
+  nycdesk::CopyTextTruncated(config.bind_addr, sizeof(config.bind_addr), bind_addr);
   config.port = port;
   config.echo = true;
   config.echo_only = true;  // 自动化/桌面壳路径绝不注入本机键鼠
@@ -647,7 +632,7 @@ int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_a
     config.tls_identity = identity.get();
     if (out_pin != nullptr && out_pin_capacity > 0) {
       const std::string_view pin = identity->SpkiPin();
-      CopyText(out_pin, out_pin_capacity, std::string(pin).c_str());
+      nycdesk::CopyTextTruncated(out_pin, out_pin_capacity, std::string(pin).c_str());
     }
   }
 

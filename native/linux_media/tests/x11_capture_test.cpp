@@ -3,6 +3,7 @@
 // 关键点：断言的是**具体像素值**，不是「抓到了 N 字节」。四象限四色让行/列翻转、
 // 通道顺序错、抓错屏都能被三个通道同时抓出来；「不是全黑」那种断言对以上三种错全都会绿。
 
+#include "media_test_support.hpp"
 #include "mini_test.hpp"
 #include "x11_test_env.hpp"
 
@@ -29,17 +30,12 @@ using nycdesk::linux_media::x11_test::TwoMonitorFixture;
 using nycdesk::media::CaptureRequest;
 using nycdesk::media::FrameBuffer;
 
-struct Rgb {
-  int r;
-  int g;
-  int b;
-};
+using nycdesk::linux_media::test_support::PrintQuadCorners;
+using nycdesk::linux_media::test_support::Rgb;
 
 // BGRA8：字节序 B,G,R,X（X11 的 X 通道是未使用的填充字节，不参与断言）。
 Rgb ReadPixel(const FrameBuffer& frame, unsigned x, unsigned y) {
-  const std::uint8_t* pixel =
-      frame.data + static_cast<std::size_t>(y) * frame.stride + static_cast<std::size_t>(x) * 4u;
-  return Rgb{pixel[2], pixel[1], pixel[0]};
+  return nycdesk::linux_media::test_support::ReadBgrPixel(frame.data, frame.stride, x, y);
 }
 
 bool FrameCoversWholeScreen(const FrameBuffer& frame, const ScreenSize& screen) {
@@ -54,9 +50,7 @@ void CheckQuadrants(const FrameBuffer& frame, unsigned origin_x, unsigned origin
   const Rgb top_right = ReadPixel(frame, origin_x + 150, origin_y + 25);
   const Rgb bottom_left = ReadPixel(frame, origin_x + 50, origin_y + 75);
   const Rgb bottom_right = ReadPixel(frame, origin_x + 150, origin_y + 75);
-  std::fprintf(stdout, "  TL=(%d,%d,%d) TR=(%d,%d,%d) BL=(%d,%d,%d) BR=(%d,%d,%d)\n", top_left.r,
-               top_left.g, top_left.b, top_right.r, top_right.g, top_right.b, bottom_left.r,
-               bottom_left.g, bottom_left.b, bottom_right.r, bottom_right.g, bottom_right.b);
+  PrintQuadCorners(top_left, top_right, bottom_left, bottom_right);
   CHECK_EQ(top_left.r, 0xFF);
   CHECK_EQ(top_left.g, 0x00);
   CHECK_EQ(top_left.b, 0x00);

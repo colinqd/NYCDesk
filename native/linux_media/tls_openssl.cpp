@@ -34,34 +34,17 @@
 #include <vector>
 
 #include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/hex.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/tls.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 
+#include "openssl_internal.hpp"
+
 namespace nycdesk {
 namespace transport {
 namespace {
-
-std::string HexLower(const unsigned char* data, std::size_t size) {
-  static const char kDigits[] = "0123456789abcdef";
-  std::string out;
-  out.reserve(size * 2);
-  for (std::size_t index = 0; index < size; ++index) {
-    out.push_back(kDigits[data[index] >> 4]);
-    out.push_back(kDigits[data[index] & 0x0F]);
-  }
-  return out;
-}
-
-std::string Lowercase(std::string_view text) {
-  std::string out;
-  out.reserve(text.size());
-  for (const char ch : text) {
-    out.push_back(ch >= 'A' && ch <= 'F' ? static_cast<char>(ch - 'A' + 'a') : ch);
-  }
-  return out;
-}
 
 // 证书 SPKI 的 SHA-256（小写 hex）。与 Windows 侧 tls_detail::SpkiSha256 同一口径：
 // 哈希的是 DER 编码的 SubjectPublicKeyInfo，不是整张证书。
@@ -74,16 +57,10 @@ bool SpkiPinOfCert(X509* cert, std::string* out) {
   if (length <= 0 || der == nullptr) {
     return false;
   }
-  unsigned char digest[SHA256_DIGEST_LENGTH] = {0};
-  unsigned int digest_len = 0;
   const bool hashed =
-      EVP_Digest(der, static_cast<std::size_t>(length), digest, &digest_len, EVP_sha256(), nullptr) == 1;
+      openssl_detail::Sha256HexOfDer(MakeSpan(der, static_cast<std::size_t>(length)), out);
   OPENSSL_free(der);
-  if (!hashed || digest_len != SHA256_DIGEST_LENGTH) {
-    return false;
-  }
-  *out = HexLower(digest, digest_len);
-  return true;
+  return hashed;
 }
 
 std::string LastOpenSslError() {
@@ -257,7 +234,7 @@ class OpenSslStream : public TlsStream {
     if (ssl_ == nullptr) {
       return Status::Internal;
     }
-    const std::string expected = Lowercase(expected_hex);
+    const std::string expected = LowercaseAscii(expected_hex);
     if (expected.size() != 64) {
       return Status::InvalidArgument;
     }
@@ -600,7 +577,7 @@ class OpenSslServerIdentity final : public TlsServerIdentity {
       return Status::Internal;
     }
     pin_ = pin;
-    required_client_pin_ = Lowercase(options.require_client_pin_sha256_hex);
+    required_client_pin_ = LowercaseAscii(options.require_client_pin_sha256_hex);
 
     ctx_ = SSL_CTX_new(TLS_server_method());
     if (ctx_ == nullptr) {

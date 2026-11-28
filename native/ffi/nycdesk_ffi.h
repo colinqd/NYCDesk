@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 12
+#define NYCDESK_FFI_VERSION_MINOR 13
 /* major << 16 | minor；Dart 侧只比较 major。 */
 #define NYCDESK_FFI_ABI 0x0001000D
 
