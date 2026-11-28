@@ -17,6 +17,9 @@
 #include <array>
 #include <cstdio>
 #include <new>
+#include <optional>
+
+#include "session_wakelock.hpp"
 
 namespace nycdesk {
 namespace media {
@@ -570,6 +573,7 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
   Status Stop() override {
     running_ = false;
     capture_.Shutdown();
+    wake_lock_.reset();
     // Stop 之后必须保证「本地没有残留按键」：错误要上报，不能吞
     // （吞掉的表现是用户键盘一直粘着某个键，几乎无从排查）。
     return input_.ReleaseAll();
@@ -614,7 +618,20 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
   // ---- CaptureBackend（转发给内部门面，并在 Acquire 里记账）----
   CaptureLevel level() const noexcept override { return capture_.level(); }
 
-  Status Init(const CaptureRequest& request) override { return capture_.Init(request); }
+  Status Init(const CaptureRequest& request) override {
+    const Status status = capture_.Init(request);
+    // 采集真的起来了才持电源请求：显示器一进省电，DWM 就停合成，WGC 拿不到新帧，
+    // 远端看到的是「画面定格」而会话还活着（GDI 更隐蔽：它继续 BitBlt 那个冻结表面）。
+    // Init 失败时不持 —— 这一级马上会被阶梯换掉，没有画面要保。
+    if (IsOk(status) && !wake_lock_.has_value()) {
+      wake_lock_.emplace();
+      // 一行诊断：现场出现「屏幕灭了画面停了」时，必须能分清是「我们没请求」还是
+      // 「策略没遵守」—— 只靠代码审阅这两件事看起来一模一样。
+      std::fprintf(stderr, "session_wakelock held=%d\n", wake_lock_->active() ? 1 : 0);
+      std::fflush(stderr);
+    }
+    return status;
+  }
 
   Status Acquire(FrameBuffer* out) override {
     const Status status = capture_.Acquire(out);
@@ -626,7 +643,11 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
 
   std::vector<DisplayInfo> EnumerateDisplays() const override { return capture_.EnumerateDisplays(); }
 
-  void Shutdown() override { capture_.Shutdown(); }
+  void Shutdown() override {
+    capture_.Shutdown();
+    // 会话结束就还原：抬着的 ES_* 请求会一直阻止系统进低功耗，不能留到进程退出。
+    wake_lock_.reset();
+  }
 
   bool running() const noexcept { return running_; }
   KeyframeReason last_keyframe_reason() const noexcept { return last_keyframe_reason_; }
@@ -662,6 +683,9 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
   }
 
   SwitchableCapture capture_;
+  // 会话期的电源请求（显示器省电 / 整机休眠）。只在采集会话在的时候有值 ——
+  // optional 是刻意的：它同时表达「现在有没有持锁」，reset 就等于还原（见 session_wakelock.hpp）。
+  std::optional<SessionWakeLock> wake_lock_;
   WinInput input_;
   bool initialized_{false};
   bool running_{false};

@@ -18,6 +18,8 @@
 #include <cstdio>
 #include <vector>
 
+#include "win_test_support.hpp"
+
 namespace {
 
 using nycdesk::media::CompositeCursor;
@@ -25,16 +27,6 @@ using nycdesk::media::CursorPixelOp;
 using nycdesk::media::CursorShape;
 using nycdesk::media::win::ReadCursorShapeFromIcon;
 
-int g_failures = 0;
-
-void Check(bool condition, const char* what, int line) {
-  if (!condition) {
-    ++g_failures;
-    std::printf("  FAIL line %d: %s\n", line, what);
-  }
-}
-
-#define EXPECT(cond) Check((cond), #cond, __LINE__)
 
 CursorPixelOp OpAt(const CursorShape& shape, int x, int y) {
   return static_cast<CursorPixelOp>(
@@ -227,10 +219,5 @@ int main() {
     EXPECT(!shape.valid());
   }
 
-  if (g_failures == 0) {
-    std::printf("cursor_capture: 全部断言通过\n");
-    return 0;
-  }
-  std::printf("cursor_capture: %d 处断言失败\n", g_failures);
-  return 1;
+  return win_test::Finish("cursor_capture");
 }

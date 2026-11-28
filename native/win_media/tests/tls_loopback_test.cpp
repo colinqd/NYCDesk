@@ -61,6 +61,8 @@
 #include "nycdesk/transport/tls_provider.hpp"
 #include "tls_schannel_server_core.hpp"
 
+#include "win_test_support.hpp"
+
 namespace {
 
 using nycdesk::Status;
@@ -71,16 +73,6 @@ using nycdesk::transport::TlsSocket;
 
 namespace tls_core = nycdesk::transport::tls_core;
 
-int g_failures = 0;
-
-void Check(bool ok, const char* what, int line) {
-  if (!ok) {
-    std::fprintf(stderr, "FAIL line %d: %s\n", line, what);
-    ++g_failures;
-  }
-}
-
-#define CHECK(cond) Check((cond), #cond, __LINE__)
 
 std::uint32_t ElapsedMs(std::chrono::steady_clock::time_point start) {
   const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -709,8 +701,8 @@ int main() {
   }
 
   ::WSACleanup();
-  if (g_failures != 0) {
-    std::fprintf(stderr, "tls_loopback: FAIL failures=%d\n", g_failures);
+  if (win_test::Failures() != 0) {
+    std::fprintf(stderr, "tls_loopback: FAIL failures=%d\n", win_test::Failures());
     return 1;
   }
   std::printf("tls_loopback: PASS 11/11\n");

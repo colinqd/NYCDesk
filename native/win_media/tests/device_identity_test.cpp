@@ -25,6 +25,8 @@
 
 #include "device_identity.hpp"
 
+#include "win_test_support.hpp"
+
 namespace {
 
 using nycdesk::platform::ContainerNameForDirectory;
@@ -36,16 +38,6 @@ using nycdesk::platform::IdentityStatus;
 using nycdesk::platform::LoadOrCreateDeviceIdentity;
 using nycdesk::platform::ShortFingerprint;
 
-int g_failures = 0;
-
-void Check(bool ok, const char* what, int line) {
-  if (!ok) {
-    std::fprintf(stderr, "FAIL line %d: %s\n", line, what);
-    ++g_failures;
-  }
-}
-
-#define CHECK(cond) Check((cond), #cond, __LINE__)
 
 // 每个用例用一个独立的身份目录 → 一个独立的密钥容器，用例之间不会互相踩。
 // 名字里带 pid，多个 ctest 并发跑也不会撞。
@@ -182,8 +174,8 @@ int main() {
     (void)DeleteDeviceIdentity(TempIdentityDir(tag), &ignored);
   }
 
-  if (g_failures != 0) {
-    std::fprintf(stderr, "device_identity: %d 项失败\n", g_failures);
+  if (win_test::Failures() != 0) {
+    std::fprintf(stderr, "device_identity: %d 项失败\n", win_test::Failures());
     return 1;
   }
   std::printf("device_identity: 全部用例通过\n");
