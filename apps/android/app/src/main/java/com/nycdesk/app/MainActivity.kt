@@ -2887,7 +2887,14 @@ class MainActivity : Activity() {
                 sig.connectSession(sessionId, lookup.deviceId, pubKey)
 
                 // P2P 会话通道：身份来自配置里的 session_pins（被控端证书），不是信令那份 pins。
-                sess = connectSessionChannel(candidate, endpoint?.endpoint?.sessionPins.orEmpty())
+                // 会话身份的三级来源（schema_rev 15）：手填 > 签名 manifest/端点配置 > 信令下发。
+                // 最后一项就是「用户只输 6 位码」能成立的原因：被控端在注册时上报了它自己的
+                // 会话证书 pin，服务器在 lookup_reply 里回传。
+                sess = connectSessionChannel(
+                    candidate,
+                    endpoint?.endpoint?.sessionPins.orEmpty(),
+                    fromLookup = lookup.sessionPin,
+                )
 
                 // 可选 SRP-6a：仅当调用方显式提供 srp_code（对端开了 --require-code）才握手。
                 // 走信令的默认路径不握手——配对码已由 lookup 消费，native 客户端同样不握手。
@@ -2948,12 +2955,18 @@ class MainActivity : Activity() {
      *
      * 返回前把实际传输方式写进 [sessionTransportLabel]，界面直接显示它。
      */
-    private fun connectSessionChannel(candidate: Candidate, pins: List<String>): SessionClient {
-        // 判定不在 UI 里现推：三种结局（TLS / 调试明文 / 拒绝）各有测试，见 SessionTransport。
+    private fun connectSessionChannel(
+        candidate: Candidate,
+        pins: List<String>,
+        fromLookup: String,
+    ): SessionClient {
+        // 判定不在 UI 里现推：四种来源与三种结局（TLS / 调试明文 / 拒绝）都有测试，
+        // 见 SessionTransport.decide。
         val decision = SessionTransport.decide(
             configured = pins,
             typed = sessionPinInput.text.toString(),
             allowPlaintext = DevTrust.allowPlaintext(),
+            fromLookup = fromLookup,
         )
         sessionBadge = decision.badge
         when (decision.mode) {

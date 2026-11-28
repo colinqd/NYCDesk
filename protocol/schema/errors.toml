@@ -15,7 +15,7 @@
 # 远程解锁）。本轮末尾新增 4 条 UNLOCK_* 错误码：解锁的四种失败对用户的下一步动作
 # 完全不同（改口令 / 等锁屏 / 装服务 / 看日志），复用 AUTH_FAILED 会把它们洗成一句
 # 「请重试」，而 Windows 账户锁定策略会把这种重试变成事故。
-schema_rev = "14"
+schema_rev = "15"
 generator_version = "1"
 
 [error.AUTH_FAILED]

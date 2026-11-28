@@ -452,6 +452,15 @@ sealed class Reply {
         val expiresAtMs: Long,
         /** 屏表（schema_rev 6）。空 = 旧版被控端未上报 = 单屏，界面不得给出选择入口。 */
         val displays: List<RemoteDisplay> = emptyList(),
+        /**
+         * 被控端会话证书的 SPKI pin（schema_rev 15）。空 = 旧版被控端未上报。
+         *
+         * 这条是「让用户只输 6 位码」的全部关键：会话 pin 是**每台被控端各自的证书**，
+         * 全局默认塞不进去，只能跟着配对码这条路过来。安全边界：这条回包走的是已 pin
+         * **信令 CA** 的 TLS 通道，所以传输可信；但**信令服务器本身能替换它**——它能借此
+         * 把客户端引到另一台机器上。这是「服务器可信」模型，不信任服务器就得走签名 manifest。
+         */
+        val sessionPin: String = "",
     ) : Reply()
 
     /** 注册应答：自己的 device_id + 一次性配对码（主控端注册后并不用它，但要对齐 wire）。 */
@@ -505,6 +514,8 @@ sealed class Reply {
                                 scale = d.dbl("scale") ?: 1.0,
                             )
                         } ?: emptyList(),
+                        // 会话通道身份（schema_rev 15）：宿主自报、服务器原样转发。
+                        sessionPin = device?.str("session_pin") ?: "",
                     )
                 }
 
