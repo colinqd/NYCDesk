@@ -324,7 +324,33 @@ elif command -v ss >/dev/null 2>&1; then
   if [ -z "$BUSY" ]; then
     ok "端口空闲" "$PORT / $((PORT + 1))"
   else
-    bad "端口已被占用" "$BUSY"
+    # 升级场景：本服务已经装着并且在跑，端口当然被自己占着。这时报 FAIL 会训练运维忽略这条检查，
+    # 所以只在「监听者确实是 nycdesk-signaling」时降级为 WARN。
+    # 注意 ss -p 的行尾是 users:(("signaling-linux",...))，不能拿端口当行尾锚点。
+    OWNED=0
+    UNIT_ACTIVE=0
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "nycdesk-signaling" 2>/dev/null; then
+      UNIT_ACTIVE=1
+    fi
+    if [ "$UNIT_ACTIVE" -eq 1 ] \
+       && ss -ltnpH 2>/dev/null | grep -E "[:.]($PORT|$((PORT + 1))) " | grep 'signaling-linux' >/dev/null; then
+      OWNED=1
+    fi
+    # 非 root 时 `ss -p` 读不到进程名：这时用「单元在跑 + 两个端口都在监听且地址形态符合」推断，
+    # 并在告警文案里说清楚这是推断（不是"看到了进程"）。
+    if [ "$OWNED" -eq 0 ] && [ "$UNIT_ACTIVE" -eq 1 ] \
+       && printf '%s' "$BUSY" | grep -Eq "(^| )(\*|0\.0\.0\.0):$PORT " \
+       && printf '%s' "$BUSY" | grep -Eq "(^| )127\.0\.0\.1:$((PORT + 1)) " \
+       && [ "$(printf '%s' "$BUSY" | wc -w)" -eq 2 ]; then
+      OWNED=2
+    fi
+    if [ "$OWNED" -eq 1 ]; then
+      warn "端口由已安装的 nycdesk-signaling 占用（升级场景）" "$BUSY"
+    elif [ "$OWNED" -eq 2 ]; then
+      warn "端口形态与已安装服务一致，按升级场景处理" "$BUSY（非 root 看不到进程名，未能直接核对监听者）"
+    else
+      bad "端口已被占用" "$BUSY"
+    fi
   fi
 else
   skip "没有 ss（端口未检查）" "在目标服务器上重跑本脚本"
