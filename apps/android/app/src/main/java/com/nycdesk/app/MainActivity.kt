@@ -51,6 +51,7 @@ import com.nycdesk.app.input.ScanCodes
 import com.nycdesk.app.input.SoftKeyboardBridge
 import com.nycdesk.app.input.TouchGestureTracker
 import com.nycdesk.app.input.TextDiffPlanner
+import com.nycdesk.app.input.WheelFeel
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.VideoFrameAssembler
@@ -74,6 +75,7 @@ import com.nycdesk.app.view.RequestedOrientation
 import com.nycdesk.app.view.ScreenDirection
 import com.nycdesk.app.session.SessionLifecycle
 import com.nycdesk.app.view.FloatingToolbar
+import com.nycdesk.app.view.MousePanelView
 import com.nycdesk.app.view.InputPadView
 import com.nycdesk.app.view.RemoteViewport
 import com.nycdesk.app.view.ToolbarAnchor
@@ -236,11 +238,13 @@ class MainActivity : Activity() {
     private lateinit var leftLatchButton: TextView
     private lateinit var middleLatchButton: TextView
 
-    /// 浮动鼠标控制面板：三颗锁存键 + 全部释放 + 状态行。位置与展开态与工具条同一套归一化存储。
-    private var mousePanel: LinearLayout? = null
+    /// 浮动鼠标控制器（画成一只小鼠标）：三颗锁存键 + 中缝滚轮的 ▲/▼ + 全部释放。
+    /// 位置与展开态与工具条同一套归一化存储。
+    private var mousePanel: MousePanelView? = null
     private var mousePanelToggle: TextView? = null
-    private var mousePanelStatus: TextView? = null
-    private val mousePanelButtons: MutableMap<String, TextView> = LinkedHashMap()
+
+    /// 面板中缝箭头用的滚轮发送器：与手势滚轮是**同一个** handler（同一条 sendWheel、同一份日志）。
+    private val verticalWheel: (delta: Int, x: Int, y: Int) -> Unit by lazy { wheelHandler(horizontal = false) }
     private var panelAnchor: ToolbarAnchor = PANEL_ANCHOR_DEFAULT
     private var panelDragging = false
     private var panelWidth = 0
@@ -874,93 +878,50 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 浮动鼠标控制面板：左 / 中 / 右三颗可锁存的按钮 + 全部释放 + 一行状态。
+     * 浮动鼠标控制器：一只画出来的小鼠标（形状与面积见 [MousePanelLayout]）。
      *
-     * 三颗按钮走的是**同一个** [toggleMouseButton]（同一个 ButtonLatch），所以面板与工具条
+     * 三颗按键走的是**同一个** [toggleMouseButton]（同一个 ButtonLatch），所以面板与工具条
      * 上的锁存键天然一致：任何一边切换，[refreshMouseButtons] 一次刷新两边。
-     * 状态行读的是同一个 `held`，不是另存的一份文案。
+     * 中缝的 ▲/▼ 是滚轮，走 [SessionClient.sendWheel] —— 与手势滚轮同一条通道、同一份格宽
+     * （[WheelFeel.WHEEL_UNIT]），落点是光标当前所在的归一化坐标。
      */
-    private fun buildMousePanel(): LinearLayout {
-        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#D9161B22"))
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(FloatingToolbar.STROKE_DP), FloatingToolbar.STROKE_COLOR_ARGB)
-            }
-            setPadding(dp(8), dp(6), dp(8), dp(8))
-            layoutParams = FrameLayout.LayoutParams(wrap, wrap).apply {
-                gravity = Gravity.TOP or Gravity.START
-            }
+    private fun buildMousePanel(): MousePanelView {
+        val panel = MousePanelView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { gravity = Gravity.TOP or Gravity.START }
             contentDescription = "鼠标控制面板"
             visibility = if (panelAnchor.collapsed) View.GONE else View.VISIBLE
+            onToggleButton = { button -> toggleMouseButton(button) }
+            onReleaseAll = { releaseMouseButtons("panel_release_all") }
+            onWheelNotch = { direction -> sendPanelWheel(direction) }
         }
         mousePanel = panel
+        panel.renderLatched(mouseButtons.held)
 
-        // 标题行：既是名字，也是「拖这里可以挪」的抓手提示。
-        val titleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val title = TextView(this).apply {
-            text = MOUSE_PANEL_TITLE
-            textSize = 11f
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setPadding(dp(4), 0, dp(8), 0)
-        }
-        titleRow.addView(title, LinearLayout.LayoutParams(0, wrap, 1f))
-        val close = barButton("收起") { setMousePanelOpen(false) }
-        close.contentDescription = "收起鼠标控制面板"
-        titleRow.addView(close)
-        panel.addView(titleRow)
-
-        // 三颗大按钮：触摸目标要大（画面上的浮动块，手指要能盲按）。
-        val buttonRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        for (button in listOf(MouseButtons.LEFT, MouseButtons.MIDDLE, MouseButtons.RIGHT)) {
-            val view = TextView(this).apply {
-                text = MouseButtons.panelVisual(button, null).label
-                textSize = 15f
-                gravity = Gravity.CENTER
-                setTextColor(Color.parseColor("#E6EDF3"))
-                background = latchButtonBackground(false)
-                isClickable = true
-                isFocusable = true
-                layoutParams = LinearLayout.LayoutParams(dp(MOUSE_PANEL_BUTTON_DP), dp(MOUSE_PANEL_BUTTON_DP))
-                    .apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
-                setOnClickListener { toggleMouseButton(button) }
-            }
-            mousePanelButtons[button] = view
-            buttonRow.addView(view)
-        }
-        panel.addView(buttonRow)
-
-        val releaseRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val status = TextView(this).apply {
-            text = MouseButtons.statusLine(null)
-            textSize = 11f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(dp(4), dp(2), dp(8), 0)
-        }
-        mousePanelStatus = status
-        releaseRow.addView(status, LinearLayout.LayoutParams(0, wrap, 1f))
-        val releaseAll = barButton(MOUSE_PANEL_RELEASE_LABEL) { releaseMouseButtons("panel_release_all") }
-        releaseAll.contentDescription = "全部释放：松开所有被锁存的鼠标键"
-        releaseRow.addView(releaseAll)
-        panel.addView(releaseRow)
-
-        // 拖动：轻点按钮不动面板，按在面板空白处/标题上拖动才移动（按钮自己有点击监听，
-        // 子控件先吃到触摸，所以「按钮可点、空白可拖」两者互不抢手势）。
+        // 拖动：三颗键与两个箭头各自吃点/吃按住，按在掌托与中缝空白处才移动面板
+        // （子控件先拿到触摸，所以「控件可点、空白可拖」互不抢手势）。
         panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeMousePanel() }
         installFloatingDrag(panel, FloatingTarget.MOUSE_PANEL, tapTogglesCollapse = false)
         panel.post { placeMousePanel() }
         return panel
+    }
+
+    /**
+     * 中缝箭头出的一格滚轮：与手势滚轮同一条 [SessionClient.sendWheel]，只是方向由按钮给定。
+     *
+     * 落点用 [lastPoint]（输入面每次落点/移动都会更新它）—— 那正是「光标当前在哪」，
+     * 而滚轮的语义是「滚光标底下的那块内容」，不是滚面板。
+     */
+    private fun sendPanelWheel(direction: Int) {
+        val delta = WheelFeel.notchDelta(direction)
+        Log.i(
+            "NYCDESK",
+            "panel_out=wheel dir=" + (if (direction > 0) "up" else "down") +
+                " delta=" + delta + " at=" + lastPoint.x + "," + lastPoint.y,
+        )
+        verticalWheel(delta, lastPoint.x, lastPoint.y)
     }
 
     /** 面板的显示/隐藏：与工具条的收起态一样是持久化的（用户不想每次都重新打开）。 */
@@ -1782,13 +1743,8 @@ class MainActivity : Activity() {
             middleLatchButton.contentDescription =
                 if (visual.latched) "中键锁存中（点一下松开）" else "按住中键（点一下锁存）"
         }
-        for ((button, view) in mousePanelButtons) {
-            val visual = MouseButtons.panelVisual(button, mouseButtons.held)
-            view.background = latchButtonBackground(visual.latched)
-            view.contentDescription = MouseButtons.shortLabel(button) + "锁存" +
-                if (visual.latched) "（已按住，点一下松开）" else ""
-        }
-        mousePanelStatus?.text = MouseButtons.statusLine(mouseButtons.held)
+        // 面板上的亮灭与中缝指示只从同一个 held 投影出来（视图里没有第二份状态）。
+        mousePanel?.renderLatched(mouseButtons.held)
         // 锁存状态同时喂给输入面：按住时在指尖画环，用户才看得见「现在滑动就是拖动」。
         inputPad?.latchedButton = mouseButtons.held
         // 真机验收要的是「工具条与面板显示一致」的**现场**，而这只有刷新那一刻能取证：
@@ -1801,7 +1757,7 @@ class MainActivity : Activity() {
                 " panel_left_lit=" + MouseButtons.panelVisual(MouseButtons.LEFT, mouseButtons.held).latched +
                 " panel_middle_lit=" + MouseButtons.panelVisual(MouseButtons.MIDDLE, mouseButtons.held).latched +
                 " panel_right_lit=" + MouseButtons.panelVisual(MouseButtons.RIGHT, mouseButtons.held).latched +
-                " status=" + (mousePanelStatus?.text ?: "-"),
+                " status=" + MouseButtons.statusLine(mouseButtons.held),
         )
     }
 
@@ -2300,12 +2256,10 @@ class MainActivity : Activity() {
         const val LATCH_IDLE_LABEL = "按住左键"
         const val MIDDLE_LATCH_IDLE_LABEL = "按住中键"
 
-        /// 浮动鼠标面板：开关键文案、标题、全部释放、以及大按钮的边长（dp）。
+        /// 浮动鼠标面板在工具条上的开关键文案。
+        /// 面板本身没有标题行（形状与高亮已经说明它是什么），尺寸全在 [MousePanelLayout] 里。
         const val MOUSE_PANEL_LABEL = "鼠标面板"
         const val MOUSE_PANEL_OPEN_LABEL = "收起面板"
-        const val MOUSE_PANEL_TITLE = "鼠标按键（拖动此块可移动）"
-        const val MOUSE_PANEL_RELEASE_LABEL = "全部释放"
-        const val MOUSE_PANEL_BUTTON_DP = 60
 
         /// 鼠标面板的位置与展开态（与工具条同一套归一化格式）。
         const val KEY_MOUSE_PANEL_ANCHOR = "mouse_panel_anchor"

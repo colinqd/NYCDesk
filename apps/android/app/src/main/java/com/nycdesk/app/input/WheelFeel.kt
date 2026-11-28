@@ -19,6 +19,28 @@ import kotlin.math.floor
  * 抬手前那几帧的抖动就能让同一段动作时而两格时而五格，且没法在单测里钉住。
  */
 object WheelFeel {
+    /**
+     * 一格滚轮的协议增量（Windows 的 WHEEL_DELTA）。
+     *
+     * **只有这一个来源**：手势滚轮在 [TouchGestureTracker] 里取的是同一个常量，
+     * 中缝箭头的「点一下 = 一格」也走这里。各写一份 120，迟早会有一边改成 40 或 240，
+     * 表现为「手指划一格与箭头点一下，远端滚的距离不一样」——用户说不出哪里不对，只会觉得飘。
+     */
+    const val WHEEL_UNIT: Int = TouchGestureTracker.DEFAULT_WHEEL_UNIT
+
+    /**
+     * 中缝箭头的方向符号，与手势滚轮同一个约定：
+     * 手势里「手指向下 = 内容下移 = 正 delta」（见 [TouchGestureTracker.onWheel]），
+     * 所以「向上滚 = 内容下移」的 ▲ 是**正**号。
+     */
+    const val NOTCH_UP: Int = +1
+
+    /** ▼：内容上移（向下滚），与 [NOTCH_UP] 相反。 */
+    const val NOTCH_DOWN: Int = -1
+
+    /** 方向 × 格数 → 协议里的 delta（▲ 一格 = +120，▼ 两格 = −240）。 */
+    fun notchDelta(direction: Int, notches: Int = 1): Int = direction * notches * WHEEL_UNIT
+
     /** 慢速端步长：40dp 一格（改造前的唯一口径），速度 ≤ [SLOW_SPEED_DP_PER_SEC] 时沿用它。 */
     const val SLOW_STEP_DP: Float = 40f
 
