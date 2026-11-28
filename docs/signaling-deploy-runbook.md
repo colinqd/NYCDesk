@@ -1,0 +1,305 @@
+# 信令服务器部署与运维 runbook（Ubuntu 22.04 / 24.04）
+
+面向一台**已有其它服务在跑**的 Ubuntu 22 服务器。目标：把 `server/signaling` 以
+systemd 服务形态装上去（非 root 专用用户、只读根文件系统、TLS 1.3 + pin），
+可重复安装、可卸载、可回滚，并且**不碰 SSH、不关防火墙**。
+
+配套文档：
+
+- 证书体系（自签 / Let's Encrypt / step-ca）：`docs/signaling-pki.md`
+- 端点配置字段与三端校验：`docs/endpoint-config.md`
+- 轮换与应急（生产 PKI 版）：`docs/cert-rotation.md`
+
+## 0. 角色与本机准备
+
+| 角色 | 做什么 | 需要什么 |
+|---|---|---|
+| 打包机 | 构建二进制、生成证书、打部署包、跑 predeploy 自检 | Go、openssl、git |
+| 服务器 | 只负责安装与运行 | Ubuntu 22.04 或 24.04、systemd（≥249）、openssl、curl |
+| 客户端 | 用 `endpoint.json` 的 host/port/pins 连接 | pin 带外分发 |
+
+Windows 打包机上本文命令按 Git Bash 写：SSH 私钥用 `/d/llmkey.pem`，
+仓库在 `D:\MyProg\NYCDesk`（各线程工作树在 `~/.capy/worktrees/<jam>/repo`）。
+
+```bash
+# 变量（下文都按这组名字引用；换成实际值）
+export HOST=203.0.113.10            # 或 signal.example.com
+export SSH_USER=ubuntu
+export KEY=/d/llmkey.pem
+export PORT=8443
+```
+
+## 1. 打包（阶段 A，已在开发机完成）
+
+```bash
+bash tools/deploy/aws-ubuntu22/build-deploy.sh
+bash tools/deploy/aws-ubuntu22/gen-server-cert.sh \
+     --hosts "$HOST,127.0.0.1,localhost" --port "$PORT"
+bash dist/signaling-deploy/predeploy-check.sh --port "$PORT" --host "$HOST"
+```
+
+`gen-server-cert.sh` 会把 **pin**、**叶子 pin**、**证书有效期**、**manifest key_id** 打在最后。
+把 pin 记下来：它就是下面交付报告里要写的那条。
+
+> ⚠ 证书里的 SAN 必须包含客户端实际用来连接的地址。用 IP 直连就必须 `--hosts <IP>,127.0.0.1,localhost`；
+> 之后换域名 = 重新签发 = **pin 变化** = 所有客户端更新 `endpoint.json`。
+
+## 2. 拿到 IP 后的 12 条命令（逐条照做即可交付）
+
+每条都给了**预期输出**。任何一条不符合预期就停下来查 §8，不要继续往下装。
+
+### ① 确认目标机身份
+
+```bash
+ssh -i "$KEY" "$SSH_USER@$HOST" 'lsb_release -ds; uname -srm; systemctl --version | head -1'
+```
+
+预期：`Ubuntu 22.04.x LTS` 或 `24.04.x LTS` / `Linux 5.x|7.x x86_64`（或 `aarch64`）/ `systemd 249+`。
+（首次实际部署验证在 **Ubuntu 24.04.5 / systemd 255 / x86_64** 上完成。）
+架构与部署包里的 `signaling-linux-amd64|arm64` 必须对应。
+
+### ② 传包（不在 /tmp 里跑）
+
+```bash
+scp -i "$KEY" -r dist/signaling-deploy "$SSH_USER@$HOST:/tmp/"
+```
+
+预期：逐文件传输完成，无 `Permission denied`。
+
+### ③ 落位到 /opt
+
+```bash
+ssh -i "$KEY" "$SSH_USER@$HOST" \
+  'sudo mkdir -p /opt && sudo rm -rf /opt/signaling-deploy && sudo mv /tmp/signaling-deploy /opt/ && ls /opt/signaling-deploy'
+```
+
+预期：`README.md  SHA256SUMS  VERSION  bin  endpoint.json  healthcheck.sh  install-signaling.sh  pki  predeploy-check.sh  smoke-client.ps1  systemd  tls`
+
+### ④ 校验包完整性
+
+```bash
+ssh -i "$KEY" "$SSH_USER@$HOST" 'cd /opt/signaling-deploy && sha256sum -c SHA256SUMS | tail -3'
+```
+
+预期：最后几行都是 `OK`，没有任何 `FAILED`。
+
+### ⑤ 目标机上再跑一次 predeploy 自检（端口占用只有这里准）
+
+```bash
+ssh -i "$KEY" "$SSH_USER@$HOST" 'cd /opt/signaling-deploy && bash predeploy-check.sh --port 8443 --host <信令地址>'
+```
+
+预期：`predeploy-check: PASS（N 项通过）`，其中必须包含
+`PASS 端口空闲`、`PASS ca.pem 确实签发了 cert.pem 的叶子`、`PASS endpoint.json 的 pins 与 server.pin 一致`、
+`PASS 生产 signtool 二进制无 devcert 字符串`。
+
+### ⑥ 安装
+
+```bash
+ssh -i "$KEY" "$SSH_USER@$HOST" \
+  'cd /opt/signaling-deploy && sudo bash install-signaling.sh <信令地址> 8443 --production \
+     --cert tls/server.pem --key tls/server.key --ca tls/ca.pem'
+```
+
+预期（脚本自己做完三段自检才返回 0）：
+
+```
+healthz: {"devices":0,"sessions":0,"status":"ok"}
+启动日志 pin 核对通过: <64 hex>
+signtool ping 通过（TLS 1.3 + 签发 CA 校验 + pin）
+安装完成。
+  服务: systemctl status nycdesk-signaling
+  端口: TCP 8443（同时需在云安全组放行）
+  签发 CA pin: <64 hex>   （客户端 pins；续期换叶子时它不变）
+```
+
+### ⑦ 单元状态
+
+```bash
+ssh -i "$KEY" "$SSH_USER@$HOST" 'systemctl is-enabled nycdesk-signaling; systemctl is-active nycdesk-signaling'
+```
+
+预期：`enabled` 与 `active` 两行。
+
+### ⑧ 健康检查
+
+```bash
+ssh -i "$KEY" "$SSH_USER@$HOST" 'sudo /opt/nycdesk/signaling/bin/healthcheck.sh'
+```
+
+预期：最后一行 `healthcheck: PASS（N 项通过）`（可能有 WARN，但不能有 FAIL）。
+若出现 `TLS 被安全策略拒绝`，退出码是 3，属于证书/pin 问题，不是网络问题。
+
+### ⑨ 端口与进程
+
+```bash
+ssh -i "$KEY" "$SSH_USER@$HOST" 'sudo ss -ltnp | grep -E ":(8443|8444)\b"'
+```
+
+预期：两行都是 `users:(("signaling-linux",pid=...,fd=...))`，属主 `nycdesk`。
+不应出现 `0.0.0.0:22` 的改动，也不应出现别的进程占用 8443/8444。
+
+### ⑩ 日志（journald，不落文件）
+
+```bash
+ssh -i "$KEY" "$SSH_USER@$HOST" 'sudo journalctl -u nycdesk-signaling -n 20 --no-pager'
+```
+
+预期包含：`ready=0.0.0.0:8443`、`identity_store=/var/lib/nycdesk/signaling/device_identities.json entries=0`、
+`relay=off`、`tls_pin=<64 hex>`（与 ⑥ 打印的一致）。
+
+### ⑪ 防火墙：只开信令端口，不动 SSH
+
+```bash
+ssh -i "$KEY" "$SSH_USER@$HOST" 'sudo ufw status verbose || echo "ufw 未安装/未启用"'
+```
+
+预期：若 ufw 启用，应有 `8443/tcp ALLOW`（脚本自动加的），且 **22/tcp 仍在**。
+云安全组（AWS SG / 阿里云安全组）必须在控制台单独放行 `TCP 8443`——
+那一层脚本管不到，这是唯一需要人在网页上点一下的动作。**不要**为了排障去 disable 防火墙。
+
+### ⑫ 幂等复跑（证明升级不会无谓重启）
+
+```bash
+ssh -i "$KEY" "$SSH_USER@$HOST" \
+  'cd /opt/signaling-deploy && sudo bash install-signaling.sh <信令地址> 8443 --production \
+     --cert tls/server.pem --key tls/server.key --ca tls/ca.pem' | grep -E '无变化|安装完成|pin'
+```
+
+预期：`systemd 单元无变化`、`安装内容无变化：保持现有进程`、`安装完成`。
+（服务没有重启，pin 与 ⑥ 相同。）
+
+### ⑬ 客户端冒烟（Windows 打包机 / 开发机）
+
+脚本：`tools/deploy/aws-ubuntu22/smoke-client.ps1`（部署包里也带一份）。它起真实的
+`nycdesk_host.exe` + `nycdesk_client.exe`，经信令服务配对、建立会话、收若干帧视频。
+
+```bash
+# 本机对 WSL 的实例做冒烟（证书 SAN 里有 127.0.0.1）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/deploy/aws-ubuntu22/smoke-client.ps1 `
+  -SignalHost 127.0.0.1 -SignalPort 8443 -PinHex <⑥ 的 pin> `
+  -BinDir D:\MyProg\NYCDesk\build\win_media `
+  -WorkDir build/e2e/deploy-smoke
+
+# 对真实服务器（把 host 换成交付地址，证书 SAN 必须覆盖它）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/deploy/aws-ubuntu22/smoke-client.ps1 `
+  -SignalHost signal.example.com -SignalPort 8443 -PinHex <pin>
+```
+
+预期通过项：`host register`、`会话通道 TLS 身份已建立（session_tls=on）`、`client lookup`、
+`signaling connect`、`信令通道记录 tls_version=1.3（客户端/宿主）`、`client 收到视频帧并解码`。
+
+四个已知坑（都实测过，脚本已内置对应开关）：
+
+1. **WSL2 的 localhost 转发不总是可用**：Windows 侧连 `127.0.0.1:<port>` 可能
+   `connectex: actively refused`，而 `wsl hostname -I` 拿到的 IP 能连。用 `-SignalHost <WSL IP>`，
+   并且证书 SAN 必须包含它（`gen-server-cert.sh --hosts <WSL IP>,127.0.0.1,localhost`）。
+   从 WSL 里用 interop 启动脚本（`powershell.exe -File ...`）可以让 VM 在整轮冒烟期间保持运行。
+2. **旧客户端二进制钉的是叶子**：2026-11-27 之前构建的 `nycdesk_client.exe` 钉叶子证书，
+   之后（D-053）钉签发 CA。拿旧二进制做回归时用 `-ClientPinHex <server-leaf.pin>`；
+   两边都是同一条链上的合法 pin，但值不同。新构建应当两边都用 CA pin。
+3. **宿主端口被占**：开发机上常有另一个 host/桌面端占着固定端口，表现为 host
+   `监听失败（IoError）`。脚本默认 `-HostPort 0`，在 47800..47999 里 bind 一次再释放来挑端口
+   （只看 netstat 不够：Windows 的 Hyper-V 排除端口段里 bind 会失败，而 netstat 看不到占用者）。
+4. **本机 Schannel 拒绝 PFX 会话身份**（`AcquireCredentialsHandle 0x8009030D`，ECDSA 与 RSA 都试过）：
+   宿主因此无法建立会话通道的 TLS 身份。可用 `-SessionPfx <file.pfx>` 顶替进程内自签，
+   但在这类**机器级限制**下 PFX 同样会被拒；此时 `session_tls=on` 只能证明身份已加载，
+   握手要到另一台机器（或 Linux 侧 OpenSSL 栈）上验。生成 PFX：
+   `openssl req -x509 -newkey rsa:2048 -nodes -keyout s.key -out s.pem -days 825 -subj "/CN=nycdesk-session-host" -addext "keyUsage=digitalSignature,keyEncipherment" -addext "extendedKeyUsage=serverAuth" && openssl pkcs12 -export -out s.pfx -inkey s.key -in s.pem -passout pass:`
+
+> 冒烟证明的是"这套部署能被真实客户端用"。会话通道的两端都在客户端机器上，
+> 与服务端部署无关；服务端这边要看的证据是 ⑥（装完自检）与 ⑧（healthcheck）。
+
+## 3. 安装做了什么（可核对）
+
+| 动作 | 位置 |
+|---|---|
+| 建系统用户 | `nycdesk`（`--system --no-create-home --shell /usr/sbin/nologin`） |
+| 二进制 | `/opt/nycdesk/signaling/bin/signaling-linux-<arch>`、`signtool`、`healthcheck.sh` |
+| 证书 | `/opt/nycdesk/signaling/tls/{server.pem,server.key,ca.pem,server.pin,server-leaf.pin}`，`server.pem`/`server.key` 为 **0600 root:nycdesk**（服务用户直接读不到） |
+| 证书的运行时副本 | systemd `LoadCredential=server.pem/server.key`：进程从 `$CREDENTIALS_DIRECTORY` 读一份只属于本服务的只读副本（私有 tmpfs） |
+| identity store | `/var/lib/nycdesk/signaling/device_identities.json`（`StateDirectory`） |
+| 单元 | `/etc/systemd/system/nycdesk-signaling.service`（由包内模板渲染） |
+| 日志 | journald，`journalctl -u nycdesk-signaling` |
+| ufw | 仅在 ufw 已启用时追加 `allow 8443/tcp`，从不 disable |
+
+单元硬化项（`predeploy-check.sh` 会逐条断言）：`User=nycdesk`、`Restart=always` + `RestartSec=2s`、
+`LimitNOFILE=65535`、`NoNewPrivileges=yes`、`ProtectSystem=strict`、
+`ReadWritePaths=/opt/nycdesk/signaling/tls /var/lib/nycdesk/signaling`、
+`ProtectHome=yes`、`PrivateTmp=yes`、`RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`。
+端口 < 1024 时额外授予 `CAP_NET_BIND_SERVICE`（只授绑定能力，不用 root 跑进程）。
+
+## 4. 升级（二进制或配置变化）
+
+```bash
+scp -i "$KEY" -r dist/signaling-deploy/* "$SSH_USER@$HOST:/opt/signaling-deploy/"
+ssh -i "$KEY" "$SSH_USER@$HOST" \
+  'cd /opt/signaling-deploy && sudo bash install-signaling.sh <信令地址> 8443 --production \
+     --cert tls/server.pem --key tls/server.key --ca tls/ca.pem'
+```
+
+只有「二进制 / 证书 / 单元」内容变了才重启；没变就保持进程。
+会话是长连接，重启会断掉所有在线会话——**不要**用"多跑一次装脚本"来确保生效。
+
+## 5. 续期（同 CA 换叶子，pin 不变）
+
+1. 在签发机上用同一张 CA 签新叶子（step-ca / `tools/pki/issue-leaf.sh`），或对 devcert 方案重签
+   （注意：devcert 没有 CA 私钥，重签 = 换 CA = 换 pin，见 `docs/signaling-pki.md` §2）。
+2. 把新的 `server.pem`（叶子+CA）、`server.key` 放进部署包 `tls/`，`server.pin` 若 CA 未变应保持不变。
+3. 重跑安装脚本 → 只有证书变了才重启。
+4. 验证：`healthcheck.sh` 必须 `PASS`，且 `启动日志 pin 与 server.pin 一致`。
+5. 客户端**不需要**任何动作（pin 没变）。
+
+## 6. 换签发 CA（pin 变化）
+
+```bash
+# 1) 打包机：重新生成（--force 是显式确认"pin 要换"）
+bash tools/deploy/aws-ubuntu22/gen-server-cert.sh --hosts "$HOST,127.0.0.1,localhost" --port "$PORT" --force
+# 2) 记下新 pin 与新 endpoint.json
+# 3) 服务器：重装
+# 4) 客户端：把新的 host/port/pins 一起下发（不能只改一半）
+```
+
+切换窗口内旧客户端会 `TLS_PIN_MISMATCH`（这是设计：失败要显式，不能静默降级）。
+若必须平滑过渡，客户端 `pins` 支持多条：把新旧两个 CA pin 都放进去，切换完再删旧的。
+
+## 7. 回滚
+
+- **二进制回滚**：把上一版部署包（同一个 `tls/`）覆盖到 `/opt/signaling-deploy`，重跑安装脚本。
+  证书没变 ⇒ pin 没变 ⇒ 客户端无动作。
+- **证书回滚**：把上一版 `tls/` 三个文件放回部署包，重跑安装脚本，然后确认 pin 回到旧值
+  （`install-signaling.sh` 会打印，`healthcheck.sh` 会核对）。
+- **完全回滚**：`sudo bash install-signaling.sh --uninstall`。注意它会删掉
+  `/var/lib/nycdesk/signaling`（TOFU 身份库）：客户端下次连接会重新学习设备身份。
+
+## 8. 常见故障
+
+| 现象 | 最可能的原因 | 怎么确认 | 处置 |
+|---|---|---|---|
+| `bind: address already in use` / 单元反复重启 | 8443 或 8444 被占 | `sudo ss -ltnp \| grep -E ':(8443\|8444)'` | 换端口或停掉占用者；**不要**改 SSH 端口腾位置 |
+| 装完 `启动日志 pin … 与证书推导值不一致` | `server.pem` 与 `server.key` 不是一套；或 `ca.pem` 不是签发者 | `healthcheck.sh` 的「私钥与证书公钥匹配」 | 重签/换回配套的三个文件 |
+| 客户端 `TLS_CHAIN_INCOMPLETE` | `server.pem` 只有叶子 | `grep -c 'BEGIN CERTIFICATE' server.pem` 应 ≥2 | 用 `fullchain` / 叶子+CA |
+| 客户端 `TLS_PIN_MISMATCH` | 客户端 pins 还是旧值 | 服务端日志 `tls_pin=` vs 客户端 endpoint.json | 下发新 endpoint.json（不要关校验） |
+| `healthz` 无响应但 TLS 正常 | 8444 被占或 hook 未监听 | `journalctl -u nycdesk-signaling \| grep hook` | 改端口（安装脚本第二个参数）后重装 |
+| 服务起来就退出，日志有 `read-only file system` | identity store 路径不可写 | `ls -ld /var/lib/nycdesk/signaling` | 重新跑安装脚本重建目录（`StateDirectory` + `ReadWritePaths`） |
+| 公网连不上、本机 `signtool ping` 正常 | 云安全组没放行 | 控制台看 SG 入站规则 | 只放行 `TCP 8443`，**不要**为了省事放开全部 |
+| `systemctl status` 显示 `code=exited, status=2` | 参数错误（证书路径/端口） | `journalctl -u nycdesk-signaling -n 50` | 按日志改参数后重跑安装脚本 |
+
+排查顺序固定为：**单元状态 → journald → healthz → signtool ping → 端口 → 安全组**。
+先看服务端自证，再去客户端那边猜。
+
+## 9. 日志与留证
+
+- 服务日志：`journalctl -u nycdesk-signaling`（`-f` 跟踪，`-n 200` 回看，`--since` 按时间）。
+- 安装/自检输出：安装脚本打到 stdout；交付时把 ⑥⑧⑩ 三条命令的**原样输出**贴进报告。
+- 健康检查：`/opt/nycdesk/signaling/bin/healthcheck.sh`，退出码 `0` 正常 / `1` 运行期问题 /
+  `3` TLS 策略拒绝（重试无用，先核对证书与 pin）。
+
+## 10. 交付报告要写什么
+
+- 服务器地址与端口；实例规格与系统版本。
+- `签发 CA pin`（客户端 `endpoint.json` 的 `pins[0]`）与 `叶子 pin`。
+- 证书有效期（`openssl x509 -in server.pem -noout -dates`）。
+- `systemctl is-enabled/is-active` 的两行输出。
+- ⑧ 健康检查的完整输出；⑬ 客户端冒烟的 PASS/FAIL 计数。
+- 没做到的部分（例如安全组需要用户在控制台点、客户端还没接入）如实列出。

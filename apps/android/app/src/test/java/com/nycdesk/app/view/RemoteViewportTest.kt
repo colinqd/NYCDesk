@@ -267,6 +267,183 @@ class RemoteViewportTest {
         applyPinch(1080.0, 2400.0, 540.0, 1200.0, 2.0)
     }
 
+    // ---------- 边缘跟随的余量（2026-11-28：4x 竖屏「只能拖到一边」的裁决依据） ----------
+
+    /**
+     * 余量必须**恰好够走完整个内容**：`2 × slack + 控件宽 = 内容宽`。
+     *
+     * 这条等式是「两边边界都够得到」的充要条件 —— 少了任何一点，那一侧的边缘就永远看不见；
+     * 多了则会把画面拖出内容外露黑边。真机 4x 竖屏实测 slack=(1620,15) 与这里逐位相同。
+     */
+    @Test
+    fun panSlack_coversTheWholeContentOnBothAxes() {
+        val vp = RemoteViewport().apply {
+            setRemoteSize(1920, 1080)
+            applyPinch(1080.0, 2400.0, 540.0, 1200.0, 4.0)
+        }
+        val (slackX, slackY) = vp.panSlack(1080.0, 2400.0)
+        val fit = vp.fit(1080.0, 2400.0)
+        assertEquals("横轴余量", 1620.0, slackX, 1e-6)
+        // 纵向只溢出 30px：4x 竖屏下上下几乎无余量，这是容器形状的事实，不是手势失灵。
+        assertEquals("纵轴余量", 15.0, slackY, 1e-6)
+        assertEquals("横轴：两倍余量 + 控件宽 = 内容宽", fit.contentWidth, 2 * slackX + 1080.0, 1e-6)
+        assertEquals("纵轴：同上", fit.contentHeight, 2 * slackY + 2400.0, 1e-6)
+    }
+
+    @Test
+    fun panSlack_isZeroWhenTheAxisDoesNotOverflow() {
+        // 2x 竖屏：内容 2160×1215，纵向比控件矮 → 纵向没有可挪余量（推也白推）。
+        val vp = zoomedViewport()
+        val (slackX, slackY) = vp.panSlack(1080.0, 2400.0)
+        assertEquals(540.0, slackX, 1e-6)
+        assertEquals(0.0, slackY, 1e-6)
+        // 1x：两轴都没有余量 —— 边缘跟随在 1x 必须推不动（用户口径：1x 不该有边缘推力）。
+        val flat = RemoteViewport()
+        val (fx, fy) = flat.panSlack(1080.0, 2400.0)
+        assertEquals(0.0, fx, 1e-6)
+        assertEquals(0.0, fy, 1e-6)
+    }
+
+    /**
+     * 推到余量尽头时，内容的两条边都必须**刚好**贴到控件边上。
+     *
+     * 这是「够得到另一侧边界」的直接判据：把 pan 顶到 ±slack，内容左边缘应落在 0、
+     * 右边缘应落在控件右边（误差 0）。反过来也说明夹取没有把任何一段内容关在门外。
+     */
+    @Test
+    fun applyPan_reachesBothContentEdgesAtTheSlackLimits() {
+        val vp = RemoteViewport().apply {
+            setRemoteSize(1920, 1080)
+            applyPinch(1080.0, 2400.0, 540.0, 1200.0, 4.0)
+        }
+        val (slackX, _) = vp.panSlack(1080.0, 2400.0)
+        // 内容左移到底（dx < 0）：看见的是内容**右**端，右边缘应贴住控件右边。
+        repeat(200) { vp.applyPan(1080.0, 2400.0, -100.0, 0.0) }
+        val rightPart = vp.fit(1080.0, 2400.0)
+        assertEquals("推到尽头：内容右边缘贴住控件右边", 1080.0, rightPart.offsetX + rightPart.contentWidth, 1e-6)
+        // 反向到底：看见内容**左**端，左边缘贴住控件左边。
+        repeat(400) { vp.applyPan(1080.0, 2400.0, 100.0, 0.0) }
+        val leftPart = vp.fit(1080.0, 2400.0)
+        assertEquals("反向推到尽头：内容左边缘贴住控件左边", 0.0, leftPart.offsetX, 1e-6)
+        assertEquals("两端的行程正好是 2×slack", 2 * slackX, leftPart.offsetX - rightPart.offsetX, 1e-6)
+    }
+
+    // ---------- 可拖动余量与缩放锚点解耦（2026-11-28：边角双击放大后另一侧够不到） ----------
+
+    /**
+     * 同一倍数下，三个锚点算出的可拖动余量必须完全相同。
+     *
+     * 修前（31d1b13）：`slack = min(anchor, 1-anchor) × (内容 − 控件)`，锚点 0.1 时
+     * 横向只剩 45% 的行程 —— 这条会红。
+     */
+    @Test
+    fun panSlack_isAnchorIndependent() {
+        val boxWidth = 1000.0
+        val boxHeight = 600.0
+        val slacks = listOf(0.1, 0.5, 0.9).map { anchor ->
+            val vp = RemoteViewport()
+            vp.setRemoteSize(1920, 1080)
+            val base = vp.fit(boxWidth, boxHeight)
+            val focusX = base.offsetX + anchor * base.contentWidth
+            val focusY = base.offsetY + anchor * base.contentHeight
+            assertTrue("锚点 $anchor 捏合没有生效", vp.applyPinch(boxWidth, boxHeight, focusX, focusY, 2.0))
+            vp.panSlack(boxWidth, boxHeight)
+        }
+        assertEquals("横向余量与锚点无关", slacks[0].first, slacks[1].first, 1e-9)
+        assertEquals("横向余量与锚点无关", slacks[0].first, slacks[2].first, 1e-9)
+        assertEquals("纵向余量与锚点无关", slacks[0].second, slacks[1].second, 1e-9)
+        assertEquals("纵向余量与锚点无关", slacks[0].second, slacks[2].second, 1e-9)
+        // 余量恰好是溢出量的一半：2×slack + 控件 = 内容。
+        val fit = RemoteViewport().apply { setRemoteSize(1920, 1080); applyPinch(boxWidth, boxHeight, 500.0, 300.0, 2.0) }.fit(boxWidth, boxHeight)
+        assertEquals(fit.contentWidth, 2 * slacks[1].first + boxWidth, 1e-9)
+    }
+
+    /**
+     * 从任何一个锚点放大，四条边都必须能推到视口边上，且四向极值**逐一相同**。
+     *
+     * 这是「另一侧永远够不到」的直接判据：修前锚点 0.1 时横向只有 45% 内容可达，
+     * 推到尽头也看不到右侧边缘。
+     */
+    @Test
+    fun applyPan_reachesEveryContentEdgeFromEveryAnchor() {
+        val boxWidth = 1000.0
+        val boxHeight = 600.0
+        val extremes = listOf(0.1, 0.5, 0.9).map { anchor ->
+            val vp = RemoteViewport()
+            vp.setRemoteSize(1920, 1080)
+            val base = vp.fit(boxWidth, boxHeight)
+            val focusX = base.offsetX + anchor * base.contentWidth
+            val focusY = base.offsetY + anchor * base.contentHeight
+            assertTrue("锚点 $anchor 捏合没有生效", vp.applyPinch(boxWidth, boxHeight, focusX, focusY, 2.0))
+
+            fun pushTo(dx: Double, dy: Double): LetterboxFit {
+                repeat(400) { vp.applyPan(boxWidth, boxHeight, dx, dy) }
+                return vp.fit(boxWidth, boxHeight)
+            }
+
+            val rightEdge = pushTo(-100.0, 0.0)   // 内容右端贴住视口右边
+            val leftEdge = pushTo(100.0, 0.0)
+            val bottomEdge = pushTo(0.0, -100.0)
+            val topEdge = pushTo(0.0, 100.0)
+            assertEquals("锚点 $anchor：右边缘没贴住", boxWidth, rightEdge.offsetX + rightEdge.contentWidth, 1e-6)
+            assertEquals("锚点 $anchor：左边缘没贴住", 0.0, leftEdge.offsetX, 1e-6)
+            assertEquals("锚点 $anchor：下边缘没贴住", boxHeight, bottomEdge.offsetY + bottomEdge.contentHeight, 1e-6)
+            assertEquals("锚点 $anchor：上边缘没贴住", 0.0, topEdge.offsetY, 1e-6)
+            listOf(rightEdge.offsetX, leftEdge.offsetX, bottomEdge.offsetY, topEdge.offsetY)
+        }
+        assertEquals("四向极值必须与锚点 0.5 相同", extremes[1], extremes[0])
+        assertEquals("四向极值必须与锚点 0.5 相同", extremes[1], extremes[2])
+    }
+
+    /** 捏合锚点在任何锚点下都不漂移：焦点像素在缩放前后落在同一处（0 容差）。 */
+    @Test
+    fun applyPinch_keepsTheFocusPixelFixedForEveryAnchor() {
+        val boxWidth = 1000.0
+        val boxHeight = 600.0
+        for (anchor in listOf(0.1, 0.5, 0.9)) {
+            val vp = RemoteViewport()
+            vp.setRemoteSize(1920, 1080)
+            val before = vp.fit(boxWidth, boxHeight)
+            val focusX = before.offsetX + anchor * before.contentWidth
+            val focusY = before.offsetY + anchor * before.contentHeight
+            assertTrue("锚点 $anchor 捏合没有生效", vp.applyPinch(boxWidth, boxHeight, focusX, focusY, 2.0))
+            val after = vp.fit(boxWidth, boxHeight)
+            assertEquals("锚点 $anchor：焦点像素 x 漂移", focusX, after.offsetX + anchor * after.contentWidth, 1e-9)
+            assertEquals("锚点 $anchor：焦点像素 y 漂移", focusY, after.offsetY + anchor * after.contentHeight, 1e-9)
+        }
+    }
+
+    /**
+     * 用户实景：竖屏先在屏角双击放大 2x，再单指往两边推 —— 两侧都必须推到内容边缘。
+     *
+     * 修前真机实测（31d1b13，1080×2400，2x）：slack=(60,0)，远端光标只能到 0.37%–55.09%，
+     * 右边 45% 的桌面永远够不到；修后余量只看溢出量（540），两侧极值都贴边。
+     */
+    @Test
+    fun cornerDoubleTapZoom_thenPushingReachesBothContentEdges() {
+        val vp = RemoteViewport()
+        vp.setRemoteSize(1920, 1080)
+        val boxWidth = 1080.0
+        val boxHeight = 2400.0
+        // 屏角双击：1x 时左上角落在内容之外，锚点夹到内容左上角（u≈0, v=0）。
+        assertTrue(vp.applyPinch(boxWidth, boxHeight, 20.0, 300.0, 2.0))
+        assertEquals(2.0, vp.scale, 1e-9)
+        val (slackX, slackY) = vp.panSlack(boxWidth, boxHeight)
+        assertEquals("横向余量 = (2160-1080)/2", 540.0, slackX, 1e-6)
+        assertEquals("纵向 1215<2400：没有余量", 0.0, slackY, 1e-6)
+
+        repeat(200) { vp.applyPan(boxWidth, boxHeight, -100.0, 0.0) }
+        val right = vp.fit(boxWidth, boxHeight)
+        assertEquals("推到右端：内容右边缘贴住视口右边", boxWidth, right.offsetX + right.contentWidth, 1e-6)
+        assertFalse("到边后边缘跟随必须自停", vp.applyPan(boxWidth, boxHeight, -100.0, 0.0))
+
+        repeat(200) { vp.applyPan(boxWidth, boxHeight, 100.0, 0.0) }
+        val left = vp.fit(boxWidth, boxHeight)
+        assertEquals("推到左端：内容左边缘贴住视口左边", 0.0, left.offsetX, 1e-6)
+        assertFalse("到边后边缘跟随必须自停", vp.applyPan(boxWidth, boxHeight, 100.0, 0.0))
+        assertEquals("两端的行程正好是 2×slack", 2 * slackX, left.offsetX - right.offsetX, 1e-6)
+    }
+
     @Test
     fun applyPan_pastBoundShowsRubberBandButKeepsGeometry() {
         val vp = zoomedViewport()

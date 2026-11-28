@@ -81,3 +81,6 @@ DOC/visual-acceptance/**/*.png
 
 # 工具/代理本地状态
 .workbuddy/
+
+# --- 部署包（build-deploy.sh 生成；二进制/证书/私钥不入库） ---
+/dist/

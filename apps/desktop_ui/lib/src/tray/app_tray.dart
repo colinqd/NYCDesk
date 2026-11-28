@@ -52,22 +52,8 @@ List<MenuItem> controlledTrayMenuItems(
   ];
 }
 
-String _stateLabel(ControlledPhase phase) {
-  switch (phase) {
-    case ControlledPhase.idle:
-      return '当前状态：未被控';
-    case ControlledPhase.starting:
-      return '当前状态：正在启动被控';
-    case ControlledPhase.waiting:
-      return '当前状态：等待连接';
-    case ControlledPhase.controlling:
-      return '当前状态：正在被控制';
-    case ControlledPhase.stopping:
-      return '当前状态：正在断开';
-    case ControlledPhase.failed:
-      return '当前状态：被控未启动';
-  }
-}
+String _stateLabel(ControlledPhase phase) => '当前状态：${controlledPhaseLabel(phase)}';
+
 
 class AppTrayController with TrayListener, WindowListener {
   AppTrayController({
