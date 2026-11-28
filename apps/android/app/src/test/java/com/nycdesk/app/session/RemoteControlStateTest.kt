@@ -1,0 +1,241 @@
+package com.nycdesk.app.session
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 锁屏 / 隐私屏的界面状态机。
+ *
+ * 这一套用例盯的是三类会**骗过验收**的错：
+ *   1. 锁屏没有二次确认（误触代价是「这台机器在你回来之前一直是锁的」）；
+ *   2. 隐私屏降级被当成成功（远端也黑，用户以为被控端在正常运行）；
+ *   3. ack 的序号对错了请求（迟到的旧 ack 把新状态覆盖掉，界面开始撒谎）。
+ */
+class RemoteControlStateTest {
+
+    @Test
+    fun lock_needsSecondConfirmationBeforeSending() {
+        val state = RemoteControlState()
+
+        assertEquals(RemoteControlState.LockTap.NeedsConfirm, state.lockTap())
+        // 只点一次不许产生任何请求：确认之前 pending 必须还是空。
+        assertNull(state.pendingLockSeq)
+        assertTrue(state.snapshot().banner == null)
+
+        val seq = state.confirmLock()
+        assertNotNull(seq)
+        assertEquals(seq, state.pendingLockSeq)
+
+        // 同一次点击里连点两下（对话框弹了两次）也只发出一次请求。
+        assertNull(state.confirmLock())
+    }
+
+    @Test
+    fun lock_ackOk_keepsBannerSayingUnlockIsLocal() {
+        val state = RemoteControlState()
+        val seq = state.confirmLock()!!
+
+        state.onLockAck(seq, ok = true, errorCode = "", message = "", lockError = 0)
+
+        assertTrue(state.lockRequested)
+        assertNull(state.pendingLockSeq)
+        val snapshot = state.snapshot()
+        assertTrue(snapshot.lockRequested)
+        assertFalse(snapshot.lockBusy)
+        // 关键：提示条必须同时说清「已请求」与「要在本机解锁」——
+        // 只说「已锁屏」会让用户以为可以在 App 里解锁。
+        val banner = snapshot.banner ?: error("锁屏成功后必须有提示条")
+        assertTrue(banner.contains("已请求远端锁屏"))
+        assertTrue(banner.contains("本机解锁"))
+        assertEquals(RemoteControlState.BannerKind.Warning, snapshot.bannerKind)
+        // 已经锁了：按钮再点也不该再弹确认、再发请求。
+        assertEquals(RemoteControlState.LockTap.Ignored, state.lockTap())
+    }
+
+    @Test
+    fun lock_ackFailureUsesOsErrorCode() {
+        val state = RemoteControlState()
+        val seq = state.confirmLock()!!
+
+        state.onLockAck(seq, ok = false, errorCode = "INTERNAL", message = "LockWorkStation failed", lockError = 5)
+
+        assertFalse(state.lockRequested)
+        val banner = state.snapshot().banner ?: error("失败必须有提示条")
+        assertTrue(banner.contains("锁屏失败"))
+        assertTrue(banner.contains("5"))  // 具体错误码：排查方向只有它给得出来
+    }
+
+    @Test
+    fun lock_staleAckIsIgnored() {
+        val state = RemoteControlState()
+        val seq = state.confirmLock()!!
+
+        state.onLockAck(seq + 99, ok = true, errorCode = "", message = "", lockError = 0)
+
+        assertFalse("迟到的旧 ack 不许改写状态", state.lockRequested)
+        assertEquals(seq, state.pendingLockSeq)
+        assertTrue(state.snapshot().lockBusy)
+    }
+
+    @Test
+    fun lock_timeoutReportsNoResponse() {
+        val state = RemoteControlState()
+        val seq = state.confirmLock()!!
+
+        assertFalse(state.onTimeout(seq + 1))
+        assertTrue(state.onTimeout(seq))
+
+        assertNull(state.pendingLockSeq)
+        val banner = state.snapshot().banner ?: error("超时必须说出来")
+        assertTrue(banner.contains("没有响应"))
+        // 超时不是「已锁屏」：状态必须仍然允许用户再试一次。
+        assertFalse(state.lockRequested)
+        assertEquals(RemoteControlState.LockTap.NeedsConfirm, state.lockTap())
+    }
+
+    @Test
+    fun peerError_saysVersionUnsupportedWhileWaiting() {
+        val state = RemoteControlState()
+        state.confirmLock()!!
+
+        state.onPeerError("VERSION_UNSUPPORTED", "unsupported session message")
+
+        assertNull(state.pendingLockSeq)
+        val banner = state.snapshot().banner ?: error("版本不支持必须说出来")
+        assertTrue(banner.contains("版本"))
+        assertFalse(state.lockRequested)
+    }
+
+    @Test
+    fun peerError_isIgnoredWhenNothingIsPending() {
+        val state = RemoteControlState()
+
+        state.onPeerError("VERSION_UNSUPPORTED", "from some other subsystem")
+
+        // 与本次点击无关的会话错误不许抢提示条：否则别的问题会伪装成「锁屏坏了」。
+        assertNull(state.snapshot().banner)
+    }
+
+    @Test
+    fun privacy_tapTargetsInverseOfActualState() {
+        val state = RemoteControlState()
+
+        val first = state.privacyTap()!!
+        assertTrue(first.enabled)
+        assertTrue(state.snapshot().privacyBusy)
+        // 在途时再点不产生第二个请求（两条 ack 会把状态写上两次）。
+        assertNull(state.privacyTap())
+
+        state.onPrivacyAck(first.seq, ok = true, enabled = true, captureExcluded = true, errorCode = "", message = "")
+
+        val second = state.privacyTap()!!
+        assertFalse("当前是开，下一次点击必须关", second.enabled)
+        assertTrue(second.seq > first.seq)
+    }
+
+    @Test
+    fun privacy_ackOk_showsOnAndOff() {
+        val state = RemoteControlState()
+        val on = state.privacyTap()!!
+        state.onPrivacyAck(on.seq, ok = true, enabled = true, captureExcluded = true, errorCode = "", message = "")
+
+        assertTrue(state.privacyOn)
+        assertFalse(state.privacyDegraded)
+        assertEquals("隐私屏·开", state.snapshot().privacyLabel)
+        val banner = state.snapshot().banner ?: error("开启也要有状态说明")
+        assertTrue(banner.contains("远端画面照常"))
+
+        val off = state.privacyTap()!!
+        state.onPrivacyAck(off.seq, ok = true, enabled = false, captureExcluded = false, errorCode = "", message = "")
+
+        assertFalse(state.privacyOn)
+        assertEquals("隐私屏", state.snapshot().privacyLabel)
+        assertTrue((state.snapshot().banner ?: "").contains("已关闭"))
+    }
+
+    @Test
+    fun privacy_degradedIsNotReportedAsSuccess() {
+        val state = RemoteControlState()
+        val req = state.privacyTap()!!
+
+        state.onPrivacyAck(req.seq, ok = true, enabled = true, captureExcluded = false, errorCode = "", message = "")
+
+        // 遮罩确实在（本机黑），但没能从捕获里排除：远端也黑。两条都必须体现出来。
+        assertTrue(state.privacyOn)
+        assertTrue(state.privacyDegraded)
+        assertEquals("隐私屏·降级", state.snapshot().privacyLabel)
+        val banner = state.snapshot().banner ?: error("降级必须有提示")
+        assertTrue(banner.contains("降级"))
+        assertTrue(banner.contains("远端"))
+    }
+
+    @Test
+    fun privacy_failureKeepsActualState() {
+        val state = RemoteControlState()
+        val on = state.privacyTap()!!
+        state.onPrivacyAck(on.seq, ok = true, enabled = true, captureExcluded = true, errorCode = "", message = "")
+
+        val off = state.privacyTap()!!
+        state.onPrivacyAck(off.seq, ok = false, enabled = false, captureExcluded = false, errorCode = "INTERNAL", message = "cannot hide")
+
+        // 失败时界面必须继续显示**远端实际**的状态（还是开着的）。
+        assertTrue(state.privacyOn)
+        assertNull(state.pendingPrivacySeq)
+        val banner = state.snapshot().banner ?: error("失败必须有提示")
+        assertTrue(banner.contains("失败"))
+    }
+
+    @Test
+    fun dismissBanner_hidesUntilNextChange() {
+        val state = RemoteControlState()
+        val req = state.privacyTap()!!
+        state.onPrivacyAck(req.seq, ok = true, enabled = true, captureExcluded = true, errorCode = "", message = "")
+
+        state.dismissBanner()
+        assertNull(state.snapshot().banner)
+
+        val next = state.privacyTap()!!
+        state.onPrivacyAck(next.seq, ok = true, enabled = false, captureExcluded = false, errorCode = "", message = "")
+        assertNotNull("新的状态变化要重新显示提示", state.snapshot().banner)
+    }
+
+    @Test
+    fun sendFailure_isNotReportedAsTimeout() {
+        val state = RemoteControlState()
+        val seq = state.confirmLock()!!
+
+        state.onSendFailed(seq, "socket closed")
+
+        assertNull(state.pendingLockSeq)
+        val banner = state.snapshot().banner ?: error("发不出去必须说出来")
+        // 与「远端没响应」区分开：这次的下一步是重连，不是升级远端。
+        assertTrue(banner.contains("没有发出去"))
+        assertTrue(banner.contains("socket closed"))
+        assertFalse(state.lockRequested)
+    }
+
+    @Test
+    fun sessionEnd_resetsEverything() {
+        val state = RemoteControlState()
+        val on = state.privacyTap()!!
+        state.onPrivacyAck(on.seq, ok = true, enabled = true, captureExcluded = false, errorCode = "", message = "")
+        val lock = state.confirmLock()!!
+        state.onLockAck(lock, ok = true, errorCode = "", message = "", lockError = 0)
+
+        state.onSessionEnded()
+
+        val snapshot = state.snapshot()
+        // 宿主要在会话结束时自动撤遮罩，界面必须跟着回到「关」，否则它在描述一个不存在的状态。
+        assertFalse(snapshot.privacyOn)
+        assertFalse(snapshot.privacyDegraded)
+        assertFalse(snapshot.lockRequested)
+        assertNull(snapshot.banner)
+        assertEquals("隐私屏", snapshot.privacyLabel)
+        // 序号重新开始：新会话的 ack 不该被当成上一场的迟到应答。
+        assertEquals(1L, state.confirmLock())
+    }
+}

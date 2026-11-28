@@ -1007,6 +1007,79 @@ Status RunHost(const HostConfig& config) {
     return Status::Ok;
   });
 
+  // 会话控制（schema_rev 12）：锁屏与隐私遮罩。
+  //
+  // 为什么这两条落在 runner 而不是 PeerSession：PeerSession 只负责「这条消息归谁」，
+  // 平台后端与证据日志属于会话层。两边各自不知道自己不该知道的事，判断点就只有一处。
+  //
+  // 锁屏的证据日志刻意在**调用前后各一行**（requested / ok|failed err=）：
+  // 「点了没反应」时，用户能给的只有一句话，日志必须能直接回答是没收到、还是系统拒绝了、
+  // 还是被拒绝在别处（err= 就是 GetLastError 的原文）。
+  session.SetLockScreenHandler(
+      [&config](const protocol::LockScreen& request, protocol::LockScreenAck* ack) {
+        std::printf("session_lock requested seq=%u\n", request.seq);
+        std::fflush(stdout);
+        std::uint32_t os_error = 0;
+        const Status locked = config.session_control != nullptr
+                                  ? config.session_control->LockScreen(&os_error)
+                                  : Status::NotSupported;
+        ack->ok = IsOk(locked);
+        ack->lock_error = os_error;
+        if (IsOk(locked)) {
+          std::printf("session_lock ok seq=%u\n", request.seq);
+        } else {
+          ack->error_code = config.session_control == nullptr
+                                ? std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported))
+                                : std::string(protocol::ErrorCodeName(protocol::ErrorCode::Internal));
+          ack->message = config.session_control == nullptr
+                             ? "this host has no session-control backend"
+                             : "LockWorkStation failed on this host";
+          std::printf("session_lock failed err=%u status=%s\n", static_cast<unsigned>(os_error),
+                      StatusName(locked));
+        }
+        std::fflush(stdout);
+      });
+
+  // 隐私遮罩：状态机在 common（session_control.cpp），这里只做「协议 -> 状态机 -> ack」
+  // 的翻译，并把结果打进日志。capture_excluded=0 是**降级**（远端也会看到黑屏），
+  // 这一行是事后判断「那次隐私屏到底有没有用」的唯一证据。
+  PrivacyScreenControl privacy_control(config.session_control);
+  session.SetPrivacyScreenHandler(
+      [&config, &privacy_control](const protocol::PrivacyScreen& request,
+                                  protocol::PrivacyScreenAck* ack) {
+        const PrivacyScreenControl::Update update = privacy_control.Set(request.enabled);
+        ack->ok = update.ok;
+        ack->enabled = update.enabled;
+        ack->capture_excluded = update.capture_excluded;
+        if (!update.ok) {
+          ack->error_code = config.session_control == nullptr
+                                ? std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported))
+                                : std::string(protocol::ErrorCodeName(protocol::ErrorCode::Internal));
+          ack->message = config.session_control == nullptr
+                             ? "this host has no session-control backend"
+                             : "privacy screen could not be applied";
+        }
+        std::printf(
+            "privacy_screen requested enabled=%d ok=%d applied=%d capture_excluded=%d outcome=%s err=%u\n",
+            request.enabled ? 1 : 0, update.ok ? 1 : 0, update.enabled ? 1 : 0,
+            update.capture_excluded ? 1 : 0, PrivacyScreenOutcomeName(update.outcome),
+            static_cast<unsigned>(update.os_error));
+        std::fflush(stdout);
+      });
+  // 遮罩绝不许留在用户屏幕上：进程退出、收到 Bye、链路断掉、跑满消息数，四条路径
+  // 最后都从这里出去。用 RAII 而不是在四个 return 前各写一句 —— 那种写法漏一处就是
+  // 一层擦不掉的黑窗口，而且只有用户看得见。
+  struct PrivacyRevertOnExit {
+    PrivacyScreenControl* control{nullptr};
+    ~PrivacyRevertOnExit() {
+      if (control != nullptr && control->active()) {
+        control->Shutdown();
+        std::printf("privacy_screen session_end reverted=1\n");
+        std::fflush(stdout);
+      }
+    }
+  } privacy_revert{&privacy_control};
+
   // CONFIG（id=5）能力判定（F31 的消费侧，也是 CAPABILITY_UNSUPPORTED 的生产产出点）：
   // 判据是「平台 QueryCaps 的真值 vs 请求」，会话层只负责把结果翻译成错误码。
   session.SetConfigHandler([&config](const protocol::Config& requested) {
