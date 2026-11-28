@@ -43,6 +43,7 @@ import com.nycdesk.app.crypto.KeystoreIdentityProvider
 import com.nycdesk.app.input.ButtonChange
 import com.nycdesk.app.input.ButtonLatch
 import com.nycdesk.app.input.InteractionMode
+import com.nycdesk.app.session.PanelVisibility
 import com.nycdesk.app.input.MouseButtons
 import com.nycdesk.app.input.ModeRouting
 import com.nycdesk.app.input.ModifierState
@@ -143,6 +144,13 @@ class MainActivity : Activity() {
     /// 会话控制面板（目标屏 / 键盘 / 连接详情）：默认收起，画面优先。
     private lateinit var controlSheet: View
     private var sheetToggle: TextView? = null
+    // COL-80：顶部诊断条与输入面板各自独立开关，状态跨会话记住。
+    private var panelVisibility = PanelVisibility.DEFAULT
+    // 容器是否被用户打开过（**不持久化**）：开关记住的是「哪块要显示」，不是「这次会话里
+    // 面板是否正展开着」。进会话一律收起 —— 面板 320dp 高，一进来就盖住画面是上一版
+    // 明确否定过的做法（"会话期间这些都不是主线"）。
+    private var panelOpen = false
+    private var diagInfoBlock: LinearLayout? = null
 
     /// 浮动工具条本体、拖动抓手、以及「收起时要藏起来的那一行按钮」。
     private lateinit var toolbar: LinearLayout
@@ -497,8 +505,8 @@ class MainActivity : Activity() {
         intent.getStringExtra("srp_code")?.let { srpCode = it }
         // 手势诊断叠加层（默认关）：`--ez diag_gesture true` 起会话，自动化就能直接录判定值。
         if (intent.getBooleanExtra("diag_gesture", false)) {
+            // 手势叠加层只给自动化/排查用；顶部那条信息条的开关是按钮的事，这里不动它。
             inputPad?.showGestureDiag = true
-            diagToggleButton.text = DIAG_ON_LABEL
         }
     }
 
@@ -1056,18 +1064,73 @@ class MainActivity : Activity() {
         }
 
     /** 展开/收起控制面板。收起时必须主动收键盘，否则输入法悬在一个已隐藏的输入框上。 */
-    private fun toggleControlSheet() {
-        val sheet = if (::controlSheet.isInitialized) controlSheet else return
-        val show = sheet.visibility != View.VISIBLE
-        sheet.visibility = if (show) View.VISIBLE else View.GONE
-        sheetToggle?.text = if (show) "收起" else "面板"
-        // 工具条是浮动的，可能正压在面板上：面板展开时把工具条提到最前面，
-        // 否则「收起面板」这个按钮会被面板自己盖住，用户就再也关不掉它了。
-        if (show && ::toolbar.isInitialized) toolbar.bringToFront()
-        if (!show) {
+    /**
+     * 面板可见性落地（COL-80）。两块面板各管各的：
+     *   * 诊断条（信令/IP/坐标/回包）走 [PanelVisibility.diag]；
+     *   * 输入面板（目标屏/软键盘/鼠标锁存）走 [PanelVisibility.input]。
+     * 只有「两个都收起」时外层容器才消失 —— 容器只是承载物，不是状态本身。
+     *
+     * 错误提示不在这里：连接失败在连接页、锁屏/降级在 `remoteNotice`，两者都在容器之外，
+     * 所以「两块面板都收起时错误仍然可见」是结构上成立的，不靠记得去显示它。
+     */
+    private fun applyPanelVisibility(persist: Boolean) {
+        if (persist) {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putBoolean(KEY_DIAG_PANEL, panelVisibility.diag)
+                .putBoolean(KEY_INPUT_PANEL, panelVisibility.input)
+                .apply()
+        }
+        diagInfoBlock?.visibility = if (panelVisibility.diag) View.VISIBLE else View.GONE
+        val shown = panelOpen && panelVisibility.anyVisible
+        if (::controlSheet.isInitialized) {
+            controlSheet.visibility = if (shown) View.VISIBLE else View.GONE
+            if (shown && ::toolbar.isInitialized) {
+                // 工具条是浮动的，可能正压在面板上：展开时把它提到最前面，
+                // 否则「收起」按钮会被面板自己盖住，用户就再也关不掉它了。
+                toolbar.bringToFront()
+            }
+        }
+        sheetToggle?.text = if (panelVisibility.input) "收起" else "面板"
+        diagToggleButton?.text = if (panelVisibility.diag) DIAG_ON_LABEL else DIAG_OFF_LABEL
+        if (!panelVisibility.input) {
             softKeyboardField?.clearFocus()
             hideIme()
         }
+        Log.i(
+            "NYCDESK",
+            "panel_visibility diag=" + panelVisibility.diag + " input=" + panelVisibility.input,
+        )
+    }
+
+    /** 「面板」按钮：只切换输入面板，不动诊断条；打开任何一块时容器跟着展开。 */
+    private fun toggleInputPanel() {
+        panelVisibility = panelVisibility.toggledInput()
+        syncPanelOpen()
+        applyPanelVisibility(persist = true)
+    }
+
+    /** 「诊断」按钮：只切换顶部诊断条，不动输入面板。 */
+    private fun toggleDiagPanel() {
+        panelVisibility = panelVisibility.toggledDiag()
+        syncPanelOpen()
+        applyPanelVisibility(persist = true)
+    }
+
+    /**
+     * 容器开合跟随开关：打开任一块就展开容器；把最后一块关掉时容器跟着收起。
+     * 这样「收起」仍然是用户点得出来的一个动作，而不是被开关状态间接决定。
+     */
+    private fun syncPanelOpen() {
+        panelOpen = panelVisibility.anyVisible
+    }
+
+    /** 记住的开关状态；读坏了就回到默认（两个都开），不让界面因为一条坏配置起不来。 */
+    private fun loadPanelVisibility(): PanelVisibility {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        return PanelVisibility(
+            diag = prefs.getBoolean(KEY_DIAG_PANEL, PanelVisibility.DEFAULT.diag),
+            input = prefs.getBoolean(KEY_INPUT_PANEL, PanelVisibility.DEFAULT.input),
+        )
     }
 
     /**
@@ -1330,9 +1393,11 @@ class MainActivity : Activity() {
             toggleOrientationLock()
         }
         zoomRow.addView(lockOrientationButton)
-        // 手势诊断（默认关）：复现「双指拖动滚不动」时，把通道/判定/进度/已发格数摆到画面左上角。
-        diagToggleButton = barButton(DIAG_OFF_LABEL) { toggleGestureDiag() }
-        diagToggleButton.contentDescription = "手势诊断叠加层开关（通道 / 判定 / 进度 / 已发格数）"
+        // 诊断条开关（COL-80）：控制顶部那条信息（信令 / IP / 坐标 / 回包），与输入面板互不连动。
+        // 手势叠加层（判定 / 进度 / 已发格数）仍只由 `--ez diag_gesture true` 打开：它是自动化用的，
+        // 一个按钮同时管两件事正是上一版「诊断开关到底管哪块」的由来。
+        diagToggleButton = barButton(DIAG_ON_LABEL) { toggleDiagPanel() }
+        diagToggleButton.contentDescription = "诊断信息条开关（信令 / IP / 坐标 / 回包）"
         zoomRow.addView(diagToggleButton)
 
         val sliderRow = LinearLayout(this).apply {
@@ -1395,7 +1460,8 @@ class MainActivity : Activity() {
         mousePanelToggle = panelToggle
         toggleRow.addView(panelToggle)
 
-        val sheet = barButton("面板") { toggleControlSheet() }
+        val sheet = barButton("面板") { toggleInputPanel() }
+        sheet.contentDescription = "输入面板开关（目标屏 / 软键盘 / 鼠标锁存）"
         sheetToggle = sheet
         toggleRow.addView(sheet)
 
@@ -1449,6 +1515,10 @@ class MainActivity : Activity() {
         // 不存在「先写死文案、再被状态覆盖」的中间态。
         refreshMouseButtons()
         mousePanelToggle?.text = if (panelAnchor.collapsed) MOUSE_PANEL_LABEL else MOUSE_PANEL_OPEN_LABEL
+        // 开关状态跨会话记住（COL-80）：先读出来，等容器建好（controlSheet 赋值处）再应用。
+        // 容器本身一律从「收起」开始（panelOpen 不跨会话）。
+        panelVisibility = loadPanelVisibility()
+        panelOpen = false
 
         // 控制面板：连接详情 / 目标屏 / 键盘。默认收起——会话期间这些都不是主线，
         // 而键盘一旦常驻就会把画面挤成一条缝。
@@ -1466,11 +1536,15 @@ class MainActivity : Activity() {
         }
         sheetScroll.addView(sheetCol, LinearLayout.LayoutParams(matched, wrap))
 
+        // 诊断信息块（信令 / IP / 坐标 / 回包）：独立容器，因为它的开关与输入面板是两回事。
+        val infoBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        diagInfoBlock = infoBlock
+
         sessionMeta = TextView(this).apply {
             textSize = 11f
             setTextColor(Color.parseColor("#8B949E"))
         }
-        sheetCol.addView(sessionMeta)
+        infoBlock.addView(sessionMeta)
 
         coordReadout = TextView(this).apply {
             text = "坐标：—  ·  状态：未捕获"
@@ -1478,7 +1552,8 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#58A6FF"))
             setPadding(0, dp(4), 0, dp(4))
         }
-        sheetCol.addView(coordReadout)
+        infoBlock.addView(coordReadout)
+        sheetCol.addView(infoBlock)
 
         // 目标屏选择器（多屏）：屏表 ≤1 时整行隐藏 —— 绝大多数用户是单屏，
         // 不该为了一个用不到的功能多出两行控件。芯片横向滚动，避免窄屏换行。
@@ -1556,6 +1631,8 @@ class MainActivity : Activity() {
         sheetCol.addView(specialRow)
 
         controlSheet = sheetScroll
+        // 容器就位后才应用开关：早一步调用的那次只会设到子块，外层容器的可见性会漏。
+        applyPanelVisibility(persist = false)
         stage.addView(sheetScroll)
 
         // 断线浮层压在最上层：铺满 stage 并吃掉触摸 —— 会话已经死了，再往关闭的 socket 写
@@ -2267,6 +2344,10 @@ class MainActivity : Activity() {
         const val OVERSCROLL_SETTLE_STEP = 0.35
 
         /// 交互模式（"MOUSE" / "NAVIGATE"）。
+        /** COL-80：两块面板各自的开关状态（跨会话记住）。 */
+        const val KEY_DIAG_PANEL = "panel_diag_visible"
+        const val KEY_INPUT_PANEL = "panel_input_visible"
+
         const val KEY_INTERACTION_MODE = "interaction_mode"
 
         /// 滚轮灵敏度（Float，0.5–3.0）。
@@ -2989,13 +3070,6 @@ class MainActivity : Activity() {
     }
 
     /** 手势诊断叠加层开关：状态只在输入面上（它是唯一知道判定结果的地方）。 */
-    private fun toggleGestureDiag() {
-        val on = !(inputPad?.showGestureDiag ?: false)
-        inputPad?.showGestureDiag = on
-        diagToggleButton.text = if (on) DIAG_ON_LABEL else DIAG_OFF_LABEL
-        Log.i("NYCDESK", "gesture_diag=$on")
-    }
-
     /** 持久化的交互模式；非法值回到默认（配置坏了不该让 App 起不来）。 */
     private fun loadInteractionMode(): InteractionMode = InteractionMode.parse(
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_INTERACTION_MODE, null),
@@ -3517,9 +3591,11 @@ class MainActivity : Activity() {
         headerBar.visibility = View.VISIBLE
         tabBar.visibility = View.VISIBLE
         applyImmersive(false)
-        // 控制面板不能带到下一次会话：键盘还挂着、面板还开着，用户不知道该从哪下手。
-        if (::controlSheet.isInitialized && controlSheet.visibility == View.VISIBLE) {
-            toggleControlSheet()
+        // 面板的**显示**不能带到下一次会话（键盘还挂着、面板还开着，用户不知道该从哪下手），
+        // 但开关的**状态**要留着（COL-80：跨会话记住）。所以这里只隐藏容器，不改 panelVisibility ——
+        // 下一次进会话 applyPanelVisibility 会按记住的值重新摆一次。
+        if (::controlSheet.isInitialized) {
+            controlSheet.visibility = View.GONE
         }
     }
 
