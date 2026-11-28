@@ -1,0 +1,63 @@
+# NYCDesk 信令服务 systemd 单元（模板）。
+#
+# 这是**唯一**一份单元文件：install-signaling.sh 渲染 @...@ 占位符后落到
+# /etc/systemd/system/nycdesk-signaling.service。仓库里不再另存一份手抄的副本——
+# 「脚本生成的单元」和「仓库里给人看的单元」一旦分开，加固项迟早只加在一侧。
+#
+# 占位符：
+#   @INSTALL_DIR@   安装目录（默认 /opt/nycdesk/signaling）
+#   @STATE_DIR@     identity store 目录（默认 /var/lib/nycdesk/signaling）
+#   @BIN_NAME@      实际安装的二进制名（按架构选：signaling-linux-amd64 / -arm64）
+#   @SIGNALING_PORT@ 对外端口   @HOOK_PORT@ 本机健康检查端口（= 对外端口 + 1）
+#   @AMBIENT_CAPS@  端口 < 1024 时授予 CAP_NET_BIND_SERVICE，否则是一行注释
+#
+# 硬性设计：
+#   - Restart=always：进程正常退出（exit 0）也要拉起来。信令服务"自己决定退出"
+#     只可能是收到了 SIGTERM 之外的异常状态；一个悄悄退出的服务比一个崩溃循环更难发现。
+#   - ProtectSystem=strict + ReadWritePaths：整个根文件系统只读，只有证书目录
+#     （运维轮换时原子替换文件）与 identity store 目录可写。
+#   - 日志只走 journald（stdout/stderr 默认进 journal），不写本地文件，
+#     避免在 ProtectSystem=strict 下产生"日志写不进去服务却照跑"的半残状态。
+[Unit]
+Description=NYCDesk Signaling Server (TLS 1.3 / NDJSON)
+Documentation=https://github.com/colinqd/NYCDesk/blob/main/docs/signaling-deploy-runbook.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nycdesk
+Group=nycdesk
+WorkingDirectory=@INSTALL_DIR@
+# 证书与私钥的**磁盘副本保持 0600 root**（服务用户读不到），进程通过 systemd 的
+# LoadCredential 拿到一份只属于本服务的只读副本（私有 tmpfs，属主=服务用户）。
+# 为什么不用 0640 root:nycdesk：那样服务用户能读，但 0600 的语义就没了；
+# 而 0600 + 直接由 nycdesk 拥有，则服务被拿下后攻击者能替换自己的身份文件。
+# LoadCredential 同时满足"磁盘上只有 root 能读"与"服务能读"，与 relay 的密钥同一个做法。
+ExecStart=@INSTALL_DIR@/bin/@BIN_NAME@ -listen 0.0.0.0:@SIGNALING_PORT@ -transport ndjson -hook-addr 127.0.0.1:@HOOK_PORT@ -tls-cert ${CREDENTIALS_DIRECTORY}/server.pem -tls-key ${CREDENTIALS_DIRECTORY}/server.key -tls-min 1.3 -require-tls -identity-store @STATE_DIR@/device_identities.json -log-pin -log-level info
+LoadCredential=server.pem:@INSTALL_DIR@/tls/server.pem
+LoadCredential=server.key:@INSTALL_DIR@/tls/server.key
+
+Restart=always
+RestartSec=2s
+TimeoutStopSec=10
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=@INSTALL_DIR@/tls @STATE_DIR@
+StateDirectory=nycdesk/signaling
+StateDirectoryMode=0750
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+@AMBIENT_CAPS@
+LimitNOFILE=65535
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nycdesk-signaling
+
+[Install]
+WantedBy=multi-user.target

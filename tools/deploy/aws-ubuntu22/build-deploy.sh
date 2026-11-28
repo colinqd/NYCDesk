@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# 打 NYCDesk 信令服务器的**部署包**（不提交进仓库，产物在 dist/，已被 .gitignore 排除）。
+#
+# 用法（在开发机上跑，需要 Go 与 git）：
+#   bash tools/deploy/aws-ubuntu22/build-deploy.sh                # 两个架构都打（默认）
+#   bash tools/deploy/aws-ubuntu22/build-deploy.sh --arch amd64   # 只打一个架构
+#   OUT_DIR=/tmp/pkg bash tools/deploy/aws-ubuntu22/build-deploy.sh
+#
+# 产物布局（dist/signaling-deploy/）：
+#   bin/signaling-linux-{amd64,arm64}   服务端（静态、无 cgo）
+#   bin/signtool-linux-{amd64,arm64}    装完自检/冒烟用的客户端
+#   systemd/nycdesk-signaling.service.in  单元模板（安装脚本渲染）
+#   install-signaling.sh               幂等安装 / --uninstall
+#   healthcheck.sh                     服务器本地健康检查（服务自带一份）
+#   predeploy-check.sh                 上线前自检
+#   smoke-client.ps1                   阶段 A 的 Windows 真客户端冒烟（仅开发机用）
+#   tls/                               证书目录布局（由 gen-server-cert.sh 填充）
+#   pki/                               manifest 与验签公钥（由 gen-server-cert.sh 填充）
+#   VERSION / SHA256SUMS
+#
+# 纪律：
+#   - 部署包里**没有** devcert、没有开发信任开关、没有私钥生成工具；
+#   - 重新打包不清 tls/ 与 pki/ 里已有的证书（换证书是 gen-server-cert.sh 的显式动作，
+#     不是"重打一次包"的副作用 —— 静默换 pin 会让所有客户端连不上）。
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../../.." && pwd)"
+SIGNALING_DIR="$REPO/server/signaling"
+
+ARCHS="amd64 arm64"
+SKIP_BUILD=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --arch) ARCHS="${2:?--arch 需要 amd64|arm64|both}"; shift 2 ;;
+    # 改脚本/文档时不必每次重编 6MB 的二进制；产物存在才生效，不会拿旧二进制冒充新构建。
+    --skip-build) SKIP_BUILD=1; shift ;;
+    -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 0 ;;
+    *) echo "build-deploy: 未知选项 $1" >&2; exit 2 ;;
+  esac
+done
+case "$ARCHS" in
+  both|all) ARCHS="amd64 arm64" ;;
+esac
+for a in $ARCHS; do
+  case "$a" in
+    amd64|arm64) ;;
+    *) echo "build-deploy: --arch 只接受 amd64|arm64|both（收到 '$a'）" >&2; exit 2 ;;
+  esac
+done
+
+OUT_DIR="${OUT_DIR:-$REPO/dist/signaling-deploy}"
+case "$OUT_DIR" in
+  "$REPO/dist/"*) ;;
+  *) echo "build-deploy: OUT_DIR 必须在仓库的 dist/ 下（会被 rm -rf）：$OUT_DIR" >&2; exit 2 ;;
+esac
+
+command -v go >/dev/null 2>&1 || { echo "build-deploy: 需要 go 工具链" >&2; exit 1; }
+
+echo "== 打部署包 =="
+echo "  repo=$REPO"
+echo "  out=$OUT_DIR"
+echo "  arch=$ARCHS"
+
+# 保留已生成的证书：重打包不应该等于换身份。
+# 先把它们挪到临时目录，清完再把目录放回来。
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+for keep in tls pki; do
+  if [ -d "$OUT_DIR/$keep" ]; then
+    mkdir -p "$STAGE/$keep"
+    cp -a "$OUT_DIR/$keep/." "$STAGE/$keep/"
+  fi
+done
+# endpoint.json 与证书是同一套身份，属于"打包产物"里唯一需要跨打包保留的文件。
+if [ -f "$OUT_DIR/endpoint.json" ]; then cp -a "$OUT_DIR/endpoint.json" "$STAGE/endpoint.json"; fi
+# --skip-build 时保留上一轮的二进制，否则下面的"复用"检查永远看不到它们。
+if [ "$SKIP_BUILD" -eq 1 ] && [ -d "$OUT_DIR/bin" ]; then
+  mkdir -p "$STAGE/bin"
+  cp -a "$OUT_DIR/bin/." "$STAGE/bin/"
+fi
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR/bin" "$OUT_DIR/systemd" "$OUT_DIR/tls" "$OUT_DIR/pki"
+for keep in tls pki; do
+  if [ -d "$STAGE/$keep" ]; then
+    cp -a "$STAGE/$keep/." "$OUT_DIR/$keep/"
+  fi
+done
+if [ -f "$STAGE/endpoint.json" ]; then cp -a "$STAGE/endpoint.json" "$OUT_DIR/endpoint.json"; fi
+if [ -d "$STAGE/bin" ]; then cp -a "$STAGE/bin/." "$OUT_DIR/bin/"; fi
+
+# Windows 上的 go 是原生程序：`-o /c/Users/...` 会被它当成「当前盘符下的 c:\Users\...」，
+# 命令**退出码 0** 却什么都没写（实测：C:\c\Users\... 被建出来，目标路径是空的）。
+# 这类"成功了但没产物"的假绿必须在这一层挡住：先转原生路径，再断言产物真的存在且是 ELF。
+native_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
+}
+
+build_one() {  # <arch> <cmd包名> <输出路径>
+  local arch="$1" pkg="$2" out="$3"
+  ( cd "$SIGNALING_DIR" && \
+    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false \
+      -ldflags '-s -w' -o "$(native_path "$out")" "./cmd/$pkg" )
+  if [ ! -s "$out" ]; then
+    echo "FAIL: go build 没有产出 $out（路径转换问题？）" >&2
+    exit 1
+  fi
+  # 断言产物真的是 ELF：只有 GOOS=linux 生效才能过，比"文件存在"强一档。
+  if [ "$(head -c 4 "$out" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+    echo "FAIL: $out 不是 ELF 文件（GOOS=linux 没生效？）" >&2
+    exit 1
+  fi
+}
+
+for arch in $ARCHS; do
+  if [ "$SKIP_BUILD" -eq 1 ]; then
+    if [ ! -s "$OUT_DIR/bin/signaling-linux-$arch" ] || [ ! -s "$OUT_DIR/bin/signtool-linux-$arch" ]; then
+      echo "FAIL: --skip-build 但 $OUT_DIR/bin 里没有 $arch 的二进制" >&2
+      exit 1
+    fi
+    echo "  跳过构建 linux/$arch（复用现有二进制）"
+    continue
+  fi
+  echo "  构建 linux/$arch ..."
+  build_one "$arch" signaling-linux "$OUT_DIR/bin/signaling-linux-$arch"
+  build_one "$arch" signtool "$OUT_DIR/bin/signtool-linux-$arch"
+  ls -l "$OUT_DIR/bin/signaling-linux-$arch" "$OUT_DIR/bin/signtool-linux-$arch" | sed 's/^/    /'
+done
+
+install -m 0644 "$HERE/systemd/nycdesk-signaling.service.in" "$OUT_DIR/systemd/"
+for f in install-signaling.sh healthcheck.sh predeploy-check.sh; do
+  install -m 0755 "$HERE/$f" "$OUT_DIR/$f"
+done
+for f in smoke-client.ps1 README.md; do
+  if [ -f "$HERE/$f" ]; then install -m 0644 "$HERE/$f" "$OUT_DIR/$f"; fi
+done
+if [ -f "$HERE/tls-README.md" ]; then install -m 0644 "$HERE/tls-README.md" "$OUT_DIR/tls/README.md"; fi
+if [ -f "$HERE/pki-README.md" ]; then install -m 0644 "$HERE/pki-README.md" "$OUT_DIR/pki/README.md"; fi
+
+VERSION="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+{
+  echo "commit=$VERSION"
+  echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "go=$(go version | awk '{print $3}')"
+  echo "arch=$ARCHS"
+} > "$OUT_DIR/VERSION"
+
+# 校验和覆盖除自身以外的所有文件：包在传输/解压后被改动都能被发现。
+( cd "$OUT_DIR" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS )
+
+echo
+echo "== 产物 =="
+( cd "$OUT_DIR" && find . -maxdepth 2 -type f | sort | sed 's/^/  /' )
+echo
+echo "部署包: $OUT_DIR"
+echo "下一步: bash tools/deploy/aws-ubuntu22/gen-server-cert.sh --hosts <信令地址>,127.0.0.1,localhost --port 8443"
+echo "      然后: bash $OUT_DIR/predeploy-check.sh --port 8443"
