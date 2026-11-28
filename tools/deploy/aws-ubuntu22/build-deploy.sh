@@ -137,7 +137,9 @@ done
 if [ -f "$HERE/tls-README.md" ]; then install -m 0644 "$HERE/tls-README.md" "$OUT_DIR/tls/README.md"; fi
 if [ -f "$HERE/pki-README.md" ]; then install -m 0644 "$HERE/pki-README.md" "$OUT_DIR/pki/README.md"; fi
 
-VERSION="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+# git 是原生程序：`-C /c/...` 会被它当成「当前盘符下的 c\...」，直接报 not a git repository，
+# 然后 `|| echo unknown` 把失败洗成一个看起来正常的版本号。先转原生路径。
+VERSION="$(git -C "$(native_path "$REPO")" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 {
   echo "commit=$VERSION"
   echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
