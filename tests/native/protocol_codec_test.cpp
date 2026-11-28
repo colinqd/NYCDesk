@@ -889,6 +889,13 @@ TEST(protocol_codec_session_control_roundtrip) {
     CHECK(unlocked_wire.find("\"state\":\"Unlocked\"") != std::string::npos);
     // 推送没有请求/应答之分：线上不许出现 ok，否则会被 ack 判据抢走。
     CHECK(unlocked_wire.find("\"ok\"") == std::string::npos);
+    // 回声通道里它必须被判出来并跳过（2026-11-28：不判就会把整条会话判成
+    // 「回声无法解码」，ffi_smoke 因此间歇红）。
+    CHECK(LooksLikeLockState(unlocked_wire));
+    CHECK(!LooksLikeLockState(R"({"action":"LockScreen","seq":1})"));
+    CHECK(!LooksLikeLockState(R"({"action":"LockState","seq":1})"));  // 缺 state：不是推送
+    CHECK(!LooksLikeLockState("{}"));
+    CHECK(!LooksLikeLockState("not json at all"));
     LockState decoded{};
     CHECK(DecodeLockState(unlocked_wire, &decoded));
     CHECK(decoded.state == SessionLockState::Unlocked);

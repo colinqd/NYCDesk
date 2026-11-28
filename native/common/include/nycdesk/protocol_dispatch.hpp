@@ -169,6 +169,20 @@ inline bool IsLockStateJson(const json::Value& root) noexcept {
          root.Find("state") != nullptr;
 }
 
+// 同 LooksLikeInputStats 的文本入口：回声通道里它和统计、ack 一样会混进 rx 队列。
+//
+// 为什么这条必须存在（2026-11-28，ffi_smoke 实测）：会话一建立宿主就推一条
+// `{"action":"LockState","seq":1,"state":"Unlocked"}`（49 字节），而回声通道只会
+// DecodeInput。判别不出来时整条会话被判「回声无法解码」而失败——实测 8 次里红 2~3 次，
+// 是**间歇红**，正属于「日志看起来通过、其实靠运气」那一类。
+inline bool LooksLikeLockState(std::string_view text) {
+  json::Value root;
+  if (!IsOk(json::Parse(text, &root))) {
+    return false;
+  }
+  return IsLockStateJson(root);
+}
+
 // 只有 wire 文本、还没解析的消费方用这个入口。
 //
 // 代价是统计消息被解析两次（判别一次 + DecodeInputStats 一次）。这个取舍是刻意的：

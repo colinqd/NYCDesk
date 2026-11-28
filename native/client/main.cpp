@@ -260,6 +260,11 @@ EchoTally DrainInputs(Channel& channel, bool print_echo, std::vector<nycdesk::pr
       continue;
     }
 
+    // 会话锁状态推送（schema_rev 13）走同一条 rx 队列，但它不是回声：计入 undecodable
+    // 会让自检的 mismatches 断言假红，掩盖真正的问题。判别口径与统计/ack 一致。
+    if (nycdesk::protocol::LooksLikeLockState(body)) {
+      continue;
+    }
     nycdesk::protocol::Input echo{};
     if (!nycdesk::protocol::DecodeInput(body, &echo)) {
       ++tally.undecodable;
