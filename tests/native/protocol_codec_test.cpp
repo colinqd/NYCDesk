@@ -412,8 +412,8 @@ TEST(protocol_codec_input_scan_code_extended_is_exact) {
   left.scan_code = 0x014B;
   const std::string text = nycdesk::protocol::EncodeInput(left);
   const std::string expected = "{\"kind\":\"Key\",\"seq\":1,\"x_norm\":0,\"y_norm\":0,\"x\":0,\"y\":0,\"dx\":0,\"dy\":0,"
-                               "\"button\":\"None\",\"down\":false,\"wheel\":0,\"scan_code\":331,\"modifiers\":0,"
-                               "\"display_id\":0}";
+                               "\"button\":\"None\",\"down\":false,\"wheel\":0,\"hwheel\":0,"
+                               "\"scan_code\":331,\"modifiers\":0,\"display_id\":0}";
   CheckText(text, expected, "scan_code=0x014B 编码为 331");
 
   nycdesk::protocol::Input parsed;

@@ -249,6 +249,17 @@ class SessionClient(
     }
 
     /**
+     * 横向滚轮（schema_rev 11）：正 = 内容右移，与手指方向一致。
+     *
+     * 与 [sendWheel] 各占一条：协议里 wheel 与 hwheel 是两个字段，一帧只能表达一个轴
+     * （宿主对两轴同时非零按非法帧拒收）。
+     */
+    fun sendHWheel(hwheel: Int, point: NormalizedPoint? = null): Unit {
+        if (point != null) rememberCursor(point)
+        send(Msg.mouseHWheel(++seq, hwheel, point, displayId))
+    }
+
+    /**
      * 切到 [id] 这块屏：改本端输入的 display_id，并发一条 session.start 让被控端把采集
      * 目标换过去。
      *

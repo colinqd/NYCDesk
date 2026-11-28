@@ -2,7 +2,7 @@
 
 > 本文件由 `python tools/ci/metrics.py` 生成，**请勿手改**（下次运行会覆盖）。
 > 阈值来源：`tools/ci/rules.toml`；LOC 口径 = 非空非注释行；重复率口径 = `dupcheck.py` 的 token 窗口法。
-> 协议 schema_rev = `10`。
+> 协议 schema_rev = `11`。
 
 ## 1. 复用率（阈值 ≥ 60%）
 
@@ -10,38 +10,38 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/common` | 109 | 15851 |
-| `apps/desktop_ui/lib` | 32 | 8462 |
-| `server/signaling/internal` | 73 | 14467 |
-| `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 3 | 517 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 8 | 1413 |
+| `native/common` | 109 | 15870 |
+| `apps/desktop_ui/lib` | 32 | 8466 |
+| `server/signaling/internal` | 73 | 14468 |
+| `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 3 | 526 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 8 | 1417 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 |
 
-共享合计：**40949** 行。
+共享合计：**40986** 行。
 
 ### 1.2 平台适配层代码
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/win_media` | 36 | 10328 |
+| `native/win_media` | 38 | 10417 |
 | `native/linux_media` | 31 | 3576 |
-| `apps/android/app/src/main` | 23 | 3521 |
+| `apps/android/app/src/main` | 23 | 3551 |
 
-平台合计：**17425** 行。
+平台合计：**17544** 行。
 
-**复用率 = 40949 / (40949 + 17425) = 70.1%** → PASS（阈值 ≥ 60%）
+**复用率 = 40986 / (40986 + 17544) = 70.0%** → PASS（阈值 ≥ 60%）
 
-> 判定依据：平台层 LOC = 17425，分母可区分。
+> 判定依据：平台层 LOC = 17544，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：8948 / 606399，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。
+重复 token：9034 / 608523，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。
 
-诊断口径（额外纳入 Python 工具链）：13041 / 668054 token，**1.95%**。
+诊断口径（额外纳入 Python 工具链）：13127 / 670178 token，**1.96%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
-- Stage A：抽出 `tools/ci/gatelib.py`（rules/参数/输出骨架）、`model.py` 的三语言类型映射与 `banner_lines`、媒体包头读写表驱动化；工具链（Python）重复率由 15.98% 降至当前 1.95%。
+- Stage A：抽出 `tools/ci/gatelib.py`（rules/参数/输出骨架）、`model.py` 的三语言类型映射与 `banner_lines`、媒体包头读写表驱动化；工具链（Python）重复率由 15.98% 降至当前 1.96%。
 - Stage B（本阶段门禁从「扫不到文件」变成「扫 45 个文件」后暴露的真实重复，全部按消除重复处理、没有放宽阈值）：
   1. `cmd/signaling-{windows,linux}/main.go` 逐行同构（184 token）→ flag 与生命周期收进 `internal/app/launch.go` 的 `Main`，两个入口各剩 10 行；
   2. `internal/app` 集成测试与 `test/e2e` 各自抄了一份「起服务/连接/收发/解析」夹具（354 token）→ 抽出 `test/harness`（单文件、只被 _test.go 引用）；
@@ -63,18 +63,18 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 目录 | 文件数 | 代码行 | 归属 |
 |---|---|---|---|
-| `native/common` | 109 | 15851 | 共享 |
-| `apps/desktop_ui/lib` | 32 | 8462 | 共享 |
-| `server/signaling/internal` | 73 | 14467 | 共享 |
-| `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 3 | 517 | 共享 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 8 | 1413 | 共享 |
+| `native/common` | 109 | 15870 | 共享 |
+| `apps/desktop_ui/lib` | 32 | 8466 | 共享 |
+| `server/signaling/internal` | 73 | 14468 | 共享 |
+| `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 3 | 526 | 共享 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 8 | 1417 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 | 共享 |
-| `native/win_media` | 36 | 10328 | 平台 |
+| `native/win_media` | 38 | 10417 | 平台 |
 | `native/linux_media` | 31 | 3576 | 平台 |
-| `apps/android/app/src/main` | 23 | 3521 | 平台 |
-| `protocol` | 10 | 2741 | 工具/文档（不计入复用率） |
+| `apps/android/app/src/main` | 23 | 3551 | 平台 |
+| `protocol` | 10 | 2742 | 工具/文档（不计入复用率） |
 | `tools` | 56 | 10646 | 工具/文档（不计入复用率） |
-| `tests` | 87 | 12940 | 工具/文档（不计入复用率） |
+| `tests` | 87 | 12994 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录单目录上限 15000 行 → PASS。
@@ -83,10 +83,10 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 指标 | 实测 | 阈值 | 结论 |
 |---|---|---|---|
-| 复用率 | 70.1% | ≥ 60% | PASS |
+| 复用率 | 70.0% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.48% | ≤ 3% | PASS |
-| 重复率（含 Python 工具链，诊断） | 1.95% | — | 观测项 |
-| 平台目录 LOC | 17425 | ≤ 15000 | PASS |
+| 重复率（含 Python 工具链，诊断） | 1.96% | — | 观测项 |
+| 平台目录 LOC | 17544 | ≤ 15000 | PASS |
 
 ## 5. QA 缺陷修复（F1–F11）对本报告指标的影响
 

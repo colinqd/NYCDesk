@@ -45,6 +45,7 @@ LocalInputEvent ToLocalEvent(const protocol::Input& input) {
   event.button = input.button;
   event.down = input.down;
   event.wheel = input.wheel;
+  event.hwheel = input.hwheel;
   event.scan_code = input.scan_code;
   event.modifiers = input.modifiers;
   // 脚本没有时间戳（wire 里也没有）；0 = "回放时刻"，不许伪造顺序之外的时间。

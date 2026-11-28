@@ -120,6 +120,20 @@ class InputBackend {
   virtual Status MouseRelative(RelDelta delta) = 0;
   virtual Status MouseButton(MouseButton button, bool down) = 0;
   virtual Status MouseWheel(std::int16_t delta) = 0;
+  // 横向滚轮（schema_rev 11 的 session.input.hwheel）。
+  //
+  // delta 的口径与 MouseWheel 的**含义**一致：正值 = 内容向右移动（跟手），
+  // 平台把它换算成自己的约定（Windows 的 MOUSEEVENTF_HWHEEL 正值是「向右滚」= 内容左移，
+  // 所以那里要取反，见 native/win_media/wheel_axis.hpp）。
+  //
+  // 为什么给默认实现而不是纯虚：理由与下面 Text() 完全相同 —— InputBackend 有多个实现
+  // （WinInput / 各测试 Fake / host_runner 的 mock），一次协议扩展不该把「这个平台会不会
+  // 横向滚」变成「所有实现都得改一遍」的编译中断。默认 NotSupported = 该平台没有横向注入，
+  // 调用方据此如实上报，而不是静默丢掉。
+  virtual Status MouseWheelX(std::int16_t delta) {
+    (void)delta;
+    return Status::NotSupported;
+  }
   // code 是平台无关的 **PC 扫描码（set 1）**，低字节为扫描码、bit 0x0100 为 E0 扩展位
   // （例：A=0x001E、左方向键=0x014B、小键盘回车=0x011C）。编码约定与理由见
   // `docs/contracts.md` §4「输入编码约定」—— 那是唯一权威，本处只做指针。

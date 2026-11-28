@@ -721,6 +721,47 @@ class MainActivity : Activity() {
             .apply()
     }
 
+    /**
+     * 滚轮发送器：纵向与横向只差「走哪个字段」和日志里的方向文案。
+     *
+     * 抽出来是因为两条路的其余部分（写 socket、读 sent/echo 计数、失败提示）完全相同，
+     * 各写一份就是复制块，也会让「横向忘了捕捉异常」这种漏项悄悄活下来。
+     */
+    private fun wheelHandler(horizontal: Boolean): (delta: Int, x: Int, y: Int) -> Unit =
+        { delta, x, y ->
+            val s = session
+            val direction = when {
+                horizontal && delta > 0 -> "右滚"
+                horizontal -> "左滚"
+                delta > 0 -> "上滚"
+                else -> "下滚"
+            }
+            val label = if (horizontal) "横向滚轮" else "滚轮"
+            if (s == null) {
+                coordReadout.text = "坐标：($x, $y)  ·  $label $delta（$direction，模拟预览）"
+            } else {
+                inputExecutor.execute {
+                    try {
+                        if (horizontal) {
+                            s.sendHWheel(delta, NormalizedPoint(x, y))
+                        } else {
+                            s.sendWheel(delta, NormalizedPoint(x, y))
+                        }
+                        val sent = s.sentCount
+                        val echo = s.echoCount
+                        runOnUiThread {
+                            coordReadout.text =
+                                "坐标：($x, $y)  ·  $label $delta（$direction）·  已发送 $sent / 回显 $echo"
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            coordReadout.text = "坐标：($x, $y)  ·  $label 发送失败：${e.message}"
+                        }
+                    }
+                }
+            }
+        }
+
     /** 展开/收起控制面板。收起时必须主动收键盘，否则输入法悬在一个已隐藏的输入框上。 */
     private fun toggleControlSheet() {
         val sheet = if (::controlSheet.isInitialized) controlSheet else return
@@ -1494,29 +1535,9 @@ class MainActivity : Activity() {
                 }
             }
 
-            pad.onWheel = { delta, x, y ->
-                val s = session
-                val direction = if (delta > 0) "上滚" else "下滚"
-                if (s == null) {
-                    coordReadout.text = "坐标：($x, $y)  ·  滚轮 $delta（$direction，模拟预览）"
-                } else {
-                    inputExecutor.execute {
-                        try {
-                            s.sendWheel(delta, NormalizedPoint(x, y))
-                            val sent = s.sentCount
-                            val echo = s.echoCount
-                            runOnUiThread {
-                                coordReadout.text =
-                                    "坐标：($x, $y)  ·  滚轮 $delta（$direction）·  已发送 $sent / 回显 $echo"
-                            }
-                        } catch (e: Exception) {
-                            runOnUiThread {
-                                coordReadout.text = "坐标：($x, $y)  ·  滚轮发送失败：${e.message}"
-                            }
-                        }
-                    }
-                }
-            }
+            // 滚轮两条轴共用一条发送路径（协议里是两个字段，管道完全一样）。
+            pad.onWheel = wheelHandler(horizontal = false)
+            pad.onHWheel = wheelHandler(horizontal = true)
 
             pad.onRelease = {
                 // 语义已收窄：只有「手势被取消且当时确实按着键」才会走到这里（View 侧保证）。

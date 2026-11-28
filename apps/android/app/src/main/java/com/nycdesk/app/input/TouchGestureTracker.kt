@@ -20,7 +20,8 @@ import kotlin.math.hypot
  *                 * 之后开始移动  → 补一个左键按下 + 位移流，抬手补左键抬起（拖窗口/拖选/拖文件）。
  *   - 拖动     —— 位移超过 [tapSlopPx] → 持续 Move，**不**带任何按键
  *   - 双指滑动 —— 手指数 ≥ 2 且中点位移先越过阈值 → 平移本端视口（[onPan]）或滚远端页面
- *                 （[onWheel]），由宿主按「是否放大」二选一，见 [twoFingerPansViewport]
+ *                 （纵向 [onWheel] / 横向 [onHWheel]，两轴独立成帧），由宿主按「是否放大」
+ *                 二选一，见 [twoFingerPansViewport]
  *   - 双指捏合 —— 手指数 ≥ 2 且两指间距先越过阈值 → [onZoom]，**不**发滚轮
  *
  * ## 长按为什么不再立刻按死右键
@@ -110,6 +111,14 @@ class TouchGestureTracker(
     /** 滚轮：delta 为 [wheelUnit] 的整数倍，正值 = 向上滚（内容下移）。 */
     var onWheel: ((delta: Int, x: Float, y: Float) -> Unit)? = null
 
+    /**
+     * 横向滚轮（schema_rev 11 的 `session.input.hwheel`）：正值 = 内容右移（与手指同向）。
+     *
+     * 为什么单开一个回调而不是塞进 [onWheel]：两轴在协议里是**两个字段**，一帧只能表达
+     * 一个轴（宿主对「两轴同时非零」按非法帧拒收），所以两轴必须分别成帧。
+     */
+    var onHWheel: ((delta: Int, x: Float, y: Float) -> Unit)? = null
+
     /** 本地缩放：factor 是相对上一次的倍数，锚点为双指中点 (x, y)（本 View 像素）。 */
     var onZoom: ((x: Float, y: Float, factor: Float) -> Unit)? = null
 
@@ -170,6 +179,9 @@ class TouchGestureTracker(
     /** 双指竖向位移累积（像素，>0 表示手指向下）。 */
     private var wheelAccumPx = 0f
 
+    /** 双指横向位移累积（像素，>0 表示手指向右）。两轴各记各的，互不吞并。 */
+    private var hWheelAccumPx = 0f
+
     /** 双指落下时的中点与间距，用于判定「捏合」还是「平移」。 */
     private var twoFingerX = 0f
     private var twoFingerY = 0f
@@ -208,6 +220,7 @@ class TouchGestureTracker(
         longPressArmed = false
         leftButtonHeld = false
         wheelAccumPx = 0f
+        hWheelAccumPx = 0f
         span0 = NO_SPAN
         lastSpan = NO_SPAN
         // 手指一落下就把位置交出去：绝对语义下「手指落在哪，光标就该在哪」。
@@ -221,11 +234,8 @@ class TouchGestureTracker(
     fun move(x: Float, y: Float, pointers: Int = 1, span: Float = NO_SPAN) {
         if (pointers >= 2) {
             when (state) {
-                State.Scrolling -> {
-                    lastX = x
-                    // 注意：这里不能先写 lastY，accumulateWheel 要靠「上一次的 lastY」算本次增量。
-                    accumulateWheel(y)
-                }
+                // 注意：这里不能先写 lastX/lastY，accumulateWheel 要靠「上一次的位置」算本次增量。
+                State.Scrolling -> accumulateWheel(x, y)
                 State.Panning -> emitPan(x, y)
                 State.Zooming -> zoomStep(x, y, span)
                 State.TwoFingerPending -> decideTwoFinger(x, y, span)
@@ -295,6 +305,7 @@ class TouchGestureTracker(
             if (pointers == 0) {
                 state = State.Idle
                 wheelAccumPx = 0f
+                hWheelAccumPx = 0f
             }
             return
         }
@@ -372,6 +383,7 @@ class TouchGestureTracker(
         longPressArmed = false
         state = State.Idle
         wheelAccumPx = 0f
+        hWheelAccumPx = 0f
         span0 = NO_SPAN
         lastSpan = NO_SPAN
         if (hadLeftDown) onRelease?.invoke()
@@ -425,6 +437,7 @@ class TouchGestureTracker(
     private fun startScrolling(x: Float, y: Float) {
         state = State.Scrolling
         wheelAccumPx = 0f
+        hWheelAccumPx = 0f
         lastX = x
         lastY = y
     }
@@ -471,22 +484,39 @@ class TouchGestureTracker(
     }
 
     /**
-     * 双指竖向累积换算滚轮。
+     * 双指位移按轴累积换算滚轮（纵向 [onWheel] / 横向 [onHWheel]）。
      *
-     * 方向：手指向下滑 = 内容跟着往下走 = 视口上移 = Windows 的**正** WHEEL_DELTA。
-     * 依据 host 侧 `input_win.cpp:207` 直接把协议 wheel 塞进 `MOUSEEVENTF_WHEEL` 的 mouseData，
-     * 而 Win32 约定正 delta = 向上滚（内容下移）。所以这里 `+位移 → +delta`。
+     * 方向约定只有一句话：**内容跟着手指走**。
+     *   * 纵向：手指向下 = 内容下移 = Windows 的**正** WHEEL_DELTA（Win32 正 delta = 向上滚，
+     *     表现是内容下移），所以 `+dy → +delta`；
+     *   * 横向：手指向右 = 内容右移 = **正** hwheel（schema_rev 11 的定义，与纵向同口径）。
+     *     Windows 的 MOUSEEVENTF_HWHEEL 正值是「向右滚」= 内容**左**移，那一次取反在平台层
+     *     （native/win_media/wheel_axis.hpp）做，本类不做——两处各反一次就会正过来，
+     *     表现是「怎么拖都不动」。
+     *
+     * 两轴独立累积、独立成帧：协议里 wheel 与 hwheel 是两个字段，一帧只能表达一个轴。
+     * 斜向拖动时两轴各走各的格数，不会互相吞并。
      */
-    private fun accumulateWheel(y: Float) {
+    private fun accumulateWheel(x: Float, y: Float) {
+        val dx = x - lastX
         val dy = y - lastY
+        lastX = x
         lastY = y
+        hWheelAccumPx += dx
         wheelAccumPx += dy
         val step = wheelStepPx
         if (step <= 0f) return
-        val notches = (wheelAccumPx / step).toInt() // 向零截断：不足一格时不动
-        if (notches == 0) return
-        wheelAccumPx -= notches * step
-        onWheel?.invoke(notches * wheelUnit, lastX, lastY)
+        // 向零截断：不足一格时不动，余量留到下一帧（与纵向同一口径）。
+        val hNotches = (hWheelAccumPx / step).toInt()
+        if (hNotches != 0) {
+            hWheelAccumPx -= hNotches * step
+            onHWheel?.invoke(hNotches * wheelUnit, lastX, lastY)
+        }
+        val notches = (wheelAccumPx / step).toInt()
+        if (notches != 0) {
+            wheelAccumPx -= notches * step
+            onWheel?.invoke(notches * wheelUnit, lastX, lastY)
+        }
     }
 
     private fun distanceFromDown(x: Float, y: Float): Float = hypot(x - downX, y - downY)

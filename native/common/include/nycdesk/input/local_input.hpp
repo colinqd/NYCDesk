@@ -30,6 +30,8 @@ struct LocalInputEvent {
   protocol::MouseButton button{protocol::MouseButton::None};
   bool down{false};
   std::int16_t wheel{0};
+  // schema_rev 11：横向滚轮，口径与协议 hwheel 一致（正 = 内容右移）。
+  std::int16_t hwheel{0};
   std::uint16_t scan_code{0};
   std::uint16_t modifiers{0};
   std::uint64_t timestamp_us{0};

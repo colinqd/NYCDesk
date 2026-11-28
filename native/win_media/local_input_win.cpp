@@ -26,6 +26,8 @@
 
 #include "nycdesk/input/input_pipeline.hpp"
 #include "nycdesk/input/local_input.hpp"
+
+#include "wheel_axis.hpp"
 #include "nycdesk/media/scancode.hpp"
 
 namespace nycdesk {
@@ -293,12 +295,20 @@ class WinLocalInput final : public LocalInputSource {
     if ((flags & RI_MOUSE_BUTTON_5_UP) != 0) {
       EmitButton(protocol::MouseButton::X2, false, modifiers);
     }
-    // 横向滚轮（RI_MOUSE_HWHEEL）没有对应的 wire 字段，忽略而不是冒充纵向滚轮。
-    if ((flags & RI_MOUSE_WHEEL) != 0) {
+    // 滚轮两轴（schema_rev 11 起横向也有字段了）。共用 kind=MouseWheel，
+    // **一帧只表达一个轴**：另一个字段留 0，协议侧对「两轴同时非零」按非法帧拒收。
+    // 换算（横向取反）在 wheel_axis.hpp，与注入方向共用同一条规则。
+    if ((flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) != 0) {
+      const bool horizontal = (flags & RI_MOUSE_HWHEEL) != 0;
+      // usButtonData 是 USHORT 存的有符号增量；WHEEL_DELTA=120 的整数倍。
+      const SHORT raw = static_cast<SHORT>(mouse.usButtonData);
       LocalInputEvent event{};
       event.kind = protocol::InputKind::MouseWheel;
-      // usButtonData 是 USHORT 存的有符号增量；WHEEL_DELTA=120 的整数倍原样上报。
-      event.wheel = static_cast<std::int16_t>(static_cast<SHORT>(mouse.usButtonData));
+      if (horizontal) {
+        event.hwheel = win::HWheelWireFromRaw(raw);
+      } else {
+        event.wheel = win::WheelWireFromRaw(raw);
+      }
       event.modifiers = modifiers;
       event.timestamp_us = win::NowMicros();
       Emit(event);

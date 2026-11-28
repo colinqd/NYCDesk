@@ -139,7 +139,16 @@ Status InputPipeline::Apply(const protocol::Input& in) {
       if (!IsOk(flushed)) {
         return flushed;
       }
-      const Status status = backend_.MouseWheel(in.wheel);
+      // schema_rev 11：一帧只表达**一个轴**。两轴同时非零是非法帧 —— 猜哪个优先会让
+      // 「斜向滚」变成「一帧只生效一半」，而且两端各自的取舍还可能不同；宁可拒收。
+      if (in.wheel != 0 && in.hwheel != 0) {
+        ++stats_.rejected;
+        return Status::InvalidArgument;
+      }
+      // hwheel 缺省 0 就是「没有横向滚动」：老客户端不发这个键，解出来恒为 0，
+      // 于是继续走纵向那条路，行为与 schema_rev 10 逐字节一致。
+      const Status status =
+          in.hwheel != 0 ? backend_.MouseWheelX(in.hwheel) : backend_.MouseWheel(in.wheel);
       if (IsOk(status)) {
         ++stats_.applied;
       }

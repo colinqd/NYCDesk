@@ -109,8 +109,11 @@ object Msg {
      * envelope 帧被丢弃，回环永远只有 release_all 兜底。本版修正为裸 JSON。
      *
      * 字段全集固定（与 EncodeInput 一致，缺字段会被对端 DecodeInput 拒收）：
-     * kind / seq / x_norm / y_norm / x / y / dx / dy / button / down / wheel /
+     * kind / seq / x_norm / y_norm / x / y / dx / dy / button / down / wheel / hwheel /
      * scan_code / modifiers / display_id。物理像素 x/y 按 schema DEPRECATED，恒写 0。
+     *
+     * hwheel 是 schema_rev 11 新增的**横向滚轮**：与 wheel 同口径（正 = 内容右移 / 下移），
+     * 一帧只表达一个轴。写 0 等于「没有横向滚动」，老宿主解码忽略未知键，行为不变。
      *
      * @param kind InputKind wire 名；@param seq 单调序号；坐标 xNorm/yNorm 0..10000 来自 InputMapper。
      */
@@ -124,6 +127,7 @@ object Msg {
         button: String = BUTTON_NONE,
         down: Boolean = false,
         wheel: Int = 0,
+        hwheel: Int = 0,
         scanCode: Int = 0,
         modifiers: Int = 0,
         displayId: Int = 0,
@@ -142,6 +146,7 @@ object Msg {
             this["button"] = button
             this["down"] = down
             this["wheel"] = wheel
+            this["hwheel"] = hwheel
             this["scan_code"] = scanCode
             this["modifiers"] = modifiers
             this["display_id"] = displayId
@@ -174,13 +179,27 @@ object Msg {
             button = button, down = down, displayId = displayId,
         )
 
-    /** 滚轮：wheel 为 120 的整数倍（schema 口径）。 */
+    /** 纵向滚轮：wheel 为 120 的整数倍（schema 口径），正 = 内容下移。 */
     fun mouseWheel(seq: Long, wheel: Int, point: NormalizedPoint? = null, displayId: Int = 0): String =
         inputFrame(
             seq, KIND_MOUSE_WHEEL,
             xNorm = point?.x ?: InputMapper.NORM_MIN,
             yNorm = point?.y ?: InputMapper.NORM_MIN,
             wheel = wheel, displayId = displayId,
+        )
+
+    /**
+     * 横向滚轮（schema_rev 11）：hwheel 为 120 的整数倍，正 = 内容右移。
+     *
+     * 与 [mouseWheel] 分成两条而不是加个 axis 参数：协议里就是两个字段，
+     * 而且宿主对「两轴同时非零」按非法帧拒收 —— 接口上分开就没人能写出那种帧。
+     */
+    fun mouseHWheel(seq: Long, hwheel: Int, point: NormalizedPoint? = null, displayId: Int = 0): String =
+        inputFrame(
+            seq, KIND_MOUSE_WHEEL,
+            xNorm = point?.x ?: InputMapper.NORM_MIN,
+            yNorm = point?.y ?: InputMapper.NORM_MIN,
+            hwheel = hwheel, displayId = displayId,
         )
 
     /**

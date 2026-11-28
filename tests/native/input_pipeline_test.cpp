@@ -37,7 +37,7 @@ using ProtocolMouseButton = nycdesk::protocol::MouseButton;
 
 // 按调用顺序记录，用于验证「移动合并后仍保持 Button 顺序」这类时序契约。
 struct Call {
-  enum class Kind { Absolute, Relative, Button, Wheel, Key, ReleaseAll, Text };
+  enum class Kind { Absolute, Relative, Button, Wheel, HWheel, Key, ReleaseAll, Text };
   Kind kind{Kind::Absolute};
   float u{0.0f};
   float v{0.0f};
@@ -92,6 +92,14 @@ class FakeInputBackend final : public InputBackend {
   Status MouseWheel(std::int16_t delta) override {
     Call call;
     call.kind = Call::Kind::Wheel;
+    call.wheel = delta;
+    calls.push_back(call);
+    return Status::Ok;
+  }
+
+  Status MouseWheelX(std::int16_t delta) override {
+    Call call;
+    call.kind = Call::Kind::HWheel;
     call.wheel = delta;
     calls.push_back(call);
     return Status::Ok;
@@ -180,6 +188,14 @@ Input MakeWheel(std::uint32_t seq, std::int16_t delta) {
   in.kind = InputKind::MouseWheel;
   in.seq = seq;
   in.wheel = delta;
+  return in;
+}
+
+Input MakeHWheel(std::uint32_t seq, std::int16_t delta) {
+  Input in;
+  in.kind = InputKind::MouseWheel;
+  in.seq = seq;
+  in.hwheel = delta;
   return in;
 }
 
@@ -469,6 +485,59 @@ TEST(input_pipeline_wheel_passthrough) {
   CHECK_EQ(backend.calls.size(), std::size_t{2});
   CHECK_EQ(backend.calls[0].wheel, std::int16_t{-120});
   CHECK_EQ(backend.calls[1].wheel, std::int16_t{120});
+}
+
+// schema_rev 11：横向滚轮走同一条 MouseWheel kind，靠 hwheel 字段分轴。
+// 这条用例钉死三件事：值原样到达、**不**混进纵向路径、取 120 的倍数口径不变。
+TEST(input_pipeline_hwheel_passthrough) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeHWheel(1, 120)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeHWheel(2, -240)), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  // 横向帧绝不能落进 MouseWheel（否则远端会把横向手势当纵向滚动，方向还反着）。
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::HWheel);
+  CHECK_EQ(backend.calls[0].wheel, std::int16_t{120});
+  CHECK_EQ(backend.calls[1].kind, Call::Kind::HWheel);
+  CHECK_EQ(backend.calls[1].wheel, std::int16_t{-240});
+  CHECK_EQ(pipeline.stats().applied, std::uint64_t{2});
+}
+
+// 一帧只表达一个轴：两轴同时非零是非法帧，必须拒收而不是猜哪个优先。
+TEST(input_pipeline_rejects_two_wheel_axes) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  Input both;
+  both.kind = InputKind::MouseWheel;
+  both.seq = 1;
+  both.wheel = 120;
+  both.hwheel = 120;
+  CHECK_EQ(pipeline.Apply(both), Status::InvalidArgument);
+  CHECK_EQ(backend.calls.size(), std::size_t{0});
+  CHECK_EQ(pipeline.stats().rejected, std::uint64_t{1});
+}
+
+// 老客户端不发 hwheel：解出来恒为 0，必须继续走纵向那条路（rev 10 行为逐字节不变）。
+TEST(input_pipeline_wheel_with_zero_hwheel_stays_vertical) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  Input in;
+  in.kind = InputKind::MouseWheel;
+  in.seq = 1;
+  in.wheel = -120;
+  in.hwheel = 0;
+  CHECK_EQ(pipeline.Apply(in), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Wheel);
+  CHECK_EQ(backend.calls[0].wheel, std::int16_t{-120});
 }
 
 // ---------------------------------------------------------------------------

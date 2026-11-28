@@ -139,7 +139,13 @@ manifest = "protocol/gen/manifest.json"
 #   为什么必须进会话通道：屏表原先只挂在 signaling.register 上，只有经信令 lookup 的主控端
 #   拿得到，而桌面壳是直连会话端口的；会话通道是唯一每条客户端路径（直连/信令/中继）都有的
 #   通道。纯新增可选字段：老被控端不发（客户端按单屏处理），老主控端忽略未知键）。
-# 历史上限：9（服务端持久 TOFU：新增错误码 IDENTITY_CHANGED id=18，
+# 当前 schema_rev = "11"（横向滚动：session.input 增加可选 hwheel（i16，120 的倍数；
+#   正 = 内容右移，与 wheel 的「正 = 内容下移」同口径）。为什么必须进协议：原本只有纵向
+#   wheel，双指横向拖动在主控端没有出口，宽表格/时间轴/横向长行在远端滚不动；Windows 侧
+#   对应 WM_MOUSEHWHEEL，与 WM_MOUSEWHEEL 是两条独立注入路径。纯新增可选字段，kind 仍是
+#   MouseWheel，无既有取值改动。上限由 NYCD-54 经 Captain 拍板抬到 11（扩协议属拍板事项，
+#   不是「为凑绿放宽阈值」：这是一条必须随 schema 走的版本上限，不是质量线）。
+# 历史上限：10（多屏进会话通道，见上）; 9（服务端持久 TOFU：新增错误码 IDENTITY_CHANGED id=18，
 #   把「设备换过密钥」从 AUTH_FAILED 文案里的固定标记升成一等错误码）;
 #           8（F17 + F03 协议缺口收编：signaling.connect 增加可选 pub_key，signaling.relay 方向改 both
 #   并取消 addr/port/token 的 required —— 两处都是把服务端已有的入站路径收编回 schema，
@@ -148,7 +154,7 @@ manifest = "protocol/gen/manifest.json"
 #           5（注入失败可观测：新增 session.input_stats 推送 id=13）;
 #           4（控制功能补齐：新增 session.text 文本注入通道 id=12）;
 #           3（三平台互控 W1 应有化：grant / 媒体头 20B / 归一化坐标）由 D-054 从 2 提到 3。
-schema_rev_max = 10
+schema_rev_max = 11
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。
