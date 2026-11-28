@@ -48,6 +48,7 @@ object DebugGestureProbe {
         padProvider: () -> InputPadView?,
         fieldProvider: () -> EditText? = { null },
         resetProvider: (() -> Unit)? = null,
+        toolbarProvider: () -> View? = { null },
     ) {
         if (!isDebuggable(activity)) return
         val receiver = object : BroadcastReceiver() {
@@ -59,7 +60,13 @@ object DebugGestureProbe {
                     "scroll" -> padProvider()?.let {
                         val dx = intent.getIntExtra("dx", 0)
                         val dy = intent.getIntExtra("dy", if (dx == 0) 300 else 0)
-                        injectTwoFingerDrag(it, dx, dy)
+                        // jitter：两指间距的峰峰抖动（dp）。真人双指划动时两根手指不可能完全同步，
+                        // 把「间距不动」的理想轨迹当唯一验收口径，等于跳过了用户抱怨的那一段。
+                        injectTwoFingerDrag(
+                            it, dx, dy,
+                            intent.getIntExtra("jitter", 0),
+                            intent.getIntExtra("spread", 0),
+                        )
                     }
                     // 复位缩放：几何是输入路由的判据（1x 走滚轮、放大走平移），
                     // 不给出复位入口就无法在同一段会话里分别量两条路。
@@ -71,6 +78,17 @@ object DebugGestureProbe {
                             it,
                             intent.getIntExtra("span0", 0),
                             intent.getIntExtra("span1", 0),
+                        )
+                    }
+                    // 工具条的真实屏幕矩形。自动化脚本要「拖到中点」，而 placeToolbar 的日志
+                    // 只在位置变化时打，拿它当当前值会瞄到上一次的位置（真机上瞄空过三次）。
+                    // 这里报的是控件自己量到的屏幕坐标，不是任何一方的推算。
+                    "toolbar" -> toolbarProvider()?.let { v ->
+                        val loc = IntArray(2)
+                        v.getLocationOnScreen(loc)
+                        Log.i(
+                            "NYCDESK",
+                            "probe_toolbar_rect=${loc[0]},${loc[1]},${v.width}x${v.height}",
                         )
                     }
                     "clear" -> fieldProvider()?.let { field ->
@@ -114,7 +132,13 @@ object DebugGestureProbe {
      * 两指始终**上下**分开 height/4：横向拖动时它们的间距不变，捏合判据只看间距，
      * 所以横向拖不会被误判成缩放。
      */
-    private fun injectTwoFingerDrag(pad: InputPadView, dx: Int, dy: Int) {
+    private fun injectTwoFingerDrag(
+        pad: InputPadView,
+        dx: Int,
+        dy: Int,
+        spanJitterDp: Int = 0,
+        spreadDp: Int = 0,
+    ) {
         val width = pad.width
         val height = pad.height
 
@@ -122,6 +146,13 @@ object DebugGestureProbe {
         val centerX = width / 2f
         val centerY = height / 2f
         val halfSpan = height / 4f
+        // 间距抖动按「半程」增量给：两根手指对称外扩/内收 jitter，间距就变化 2j（= spanJitterDp dp）。
+        val jitterHalf = spanJitterDp * pad.resources.displayMetrics.density / 2f
+        // spread 是**单调**张开的总量（dp）：真人横划时两根手指常常是一路慢慢分开，
+        // 而不是每帧来回摆。要复现「间距涨得比中点快」这个让旧判据误判成缩放的形态，
+        // 只能靠这一项（jitter 是围绕初值的摆动，均值不变）。
+        val spreadHalf = spreadDp * pad.resources.displayMetrics.density / 2f
+        var halfNow = halfSpan
         val step = 8f
         val totalDx = dx.toFloat()
         val totalDy = dy.toFloat()
@@ -148,9 +179,9 @@ object DebugGestureProbe {
             val coords = Array(pointerCount) { index ->
                 MotionEvent.PointerCoords().apply {
                     x = pathX
-                    // 两根手指分别在中点上下 halfSpan 处：间距恒定，间距变化不会越过 pinch 阈值，
-                    // 手势层据此判定为「滚动」而不是「捏合」。
-                    y = if (index == 0) pathY - halfSpan else pathY + halfSpan
+                    // 两根手指对称分布在中点上下 halfNow 处：中点因此不受抖动影响，
+                    // 抖的只有间距（真人横划时正是这个形态）。jitter=0 时间距恒定。
+                    y = if (index == 0) pathY - halfNow else pathY + halfNow
                     pressure = 1f
                     size = 1f
                 }
@@ -170,6 +201,10 @@ object DebugGestureProbe {
             clock += 16
             pathX += deltaX
             pathY += deltaY
+            // 抖动逐帧换向（±jitterHalf）：间距围绕初值来回摆，模拟两根手指不同步；
+            // spread 则随进度单调累加，模拟手掌自然张开。
+            val jitter = if (jitterHalf == 0f) 0f else if (index % 2 == 0) jitterHalf else -jitterHalf
+            halfNow = halfSpan + spreadHalf * (index + 1) / steps + jitter
             send(MotionEvent.ACTION_MOVE, 2, clock)
         }
         clock += 16

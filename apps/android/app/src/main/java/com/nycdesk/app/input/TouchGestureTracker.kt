@@ -2,6 +2,7 @@ package com.nycdesk.app.input
 
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.max
 
 /**
  * 触摸手势 → 鼠标语义的纯 Kotlin 判定器。
@@ -19,10 +20,10 @@ import kotlin.math.hypot
  *                 * 之后抬起      → 右键单击（用户认可的「长按 = 右键」）；
  *                 * 之后开始移动  → 补一个左键按下 + 位移流，抬手补左键抬起（拖窗口/拖选/拖文件）。
  *   - 拖动     —— 位移超过 [tapSlopPx] → 持续 Move，**不**带任何按键
- *   - 双指滑动 —— 手指数 ≥ 2 且中点位移先越过阈值 → 平移本端视口（[onPan]）或滚远端页面
+ *   - 双指滑动 —— 手指数 ≥ 2 且中点进度先到 1.0 → 平移本端视口（[onPan]）或滚远端页面
  *                 （纵向 [onWheel] / 横向 [onHWheel]，两轴独立成帧），由宿主按「是否放大」
  *                 二选一，见 [twoFingerPansViewport]
- *   - 双指捏合 —— 手指数 ≥ 2 且两指间距先越过阈值 → [onZoom]，**不**发滚轮
+ *   - 双指捏合 —— 手指数 ≥ 2 且间距进度先到 1.0 → [onZoom]，**不**发滚轮
  *
  * ## 长按为什么不再立刻按死右键
  *
@@ -56,9 +57,11 @@ import kotlin.math.hypot
  * 一个触摸板手势要能稳定点中 20px 的目标，位移必须按**增益**换算，而不是按比例映射。
  *
  * 双指手势的优先级（旧清单 T3 的约束：两者不能互相抢占）：
- *   第二根手指落下后先进 [State.TwoFingerPending]，**第一次越过阈值的那一方定性，之后锁死**到
- *   全部手指抬起。两者同时越过阈值时按捏合处理——判错的代价不对称：误判成滚动会让远端页面
- *   翻动（用户得自己滚回来），误判成缩放只是本端画面换了个倍数，捏回去就恢复。
+ *   第二根手指落下后先进 [State.TwoFingerPending]，**归一化进度第一次到 1.0 的那一方定性，
+ *   之后锁死（迟滞）**到全部手指抬起——锁定之后另一维度再怎么越过 1.0 都不许翻盘，
+ *   否则滚动滚到一半会突然开始缩放。两者同帧到 1.0 时按捏合处理：判错的代价不对称——
+ *   误判成滚动会让远端页面翻动（用户得自己滚回来），误判成缩放只是本端画面换了个倍数，
+ *   捏回去就恢复。
  *
  * 关键纪律：同一根手指按下后，**只允许产生一个语义结果**（左键点击 / 右键 / 拖动 三选一），
  * 用 [state] 单向推进保证「长按触发后抬手不会再补一次左键」。
@@ -416,18 +419,35 @@ class TouchGestureTracker(
     }
 
     /**
-     * 双指手势定性：间距变化 vs 中点位移，谁先越过阈值谁说了算，定性后锁死到抬手。
+     * 双指手势定性：**归一化进度**先到 1.0 的一方说了算，定性后锁死到抬手。
      *
-     * 平移阈值沿用单指拖动阈值（[tapSlopPx]，12dp）：两处都是「手抖不算意图」的同一判据。
-     * 中点位移越阈值之后走哪条路由（平移视口 / 滚页面）看 [twoFingerPansViewport]。
+     * 两个进度各按自己的阈值量：
+     *   * `pinchProgress  = |span - span0| / pinchSlopPx`（24dp）
+     *   * `scrollProgress = max(|Δmx|, |Δmy|) / tapSlopPx`（12dp）
+     *
+     * 为什么不能比绝对位移：两指间距的抖动与中点位移**量纲不可比**。旧判据是
+     * 「间距越过 24dp 且不小于中点位移」，而双指横滑时手掌自然张开就能把间距带到 20~30dp，
+     * 一次正常横滑很容易先满足「26 ≥ 15」被锁成缩放 —— 用户看到的就是「滚轮很难触发」。
+     * 换成进度比之后，同样的 26dp 间距只值 1.08，而 15dp 中点已经是 1.25，滚动赢。
+     *
+     * 两轴取 [max] 而不是合成位移：横向进度必须能独立把「滚」推到 1.0，
+     * 否则横向划动只能靠纵向抖动帮忙（而这正是要修的症状）；取 max 也让两个进度
+     * 落在同一条轴上比较，不会被斜向抖动放大。
+     *
+     * 同帧同时到 1.0 时判捏合（见类注释的「代价不对称」：误判成滚动会翻远端页面，
+     * 误判成缩放捏回去就恢复）。中点位移越阈值之后走哪条路由（平移视口 / 滚页面）
+     * 看 [twoFingerPansViewport]。
      */
     private fun decideTwoFinger(x: Float, y: Float, span: Float) {
-        val spanDelta = if (span >= 0f && span0 >= 0f) abs(span - span0) else 0f
-        val moveDelta = hypot(x - twoFingerX, y - twoFingerY)
+        val pinchProgress = if (span >= 0f && span0 > 0f && pinchSlopPx > 0f) {
+            abs(span - span0) / pinchSlopPx
+        } else 0f
+        val scrollProgress = if (tapSlopPx > 0f) {
+            max(abs(x - twoFingerX), abs(y - twoFingerY)) / tapSlopPx
+        } else 0f
         when {
-            // 捏合优先（同阈值时）：见类注释里的「代价不对称」。
-            spanDelta >= pinchSlopPx && spanDelta >= moveDelta -> startZooming(x, y, span)
-            moveDelta >= tapSlopPx ->
+            pinchProgress >= 1f && pinchProgress >= scrollProgress -> startZooming(x, y, span)
+            scrollProgress >= 1f ->
                 if (twoFingerPansViewport) startPanning(x, y) else startScrolling(x, y)
             else -> Unit
         }
@@ -539,6 +559,10 @@ class TouchGestureTracker(
         /**
          * 24dp：双指滚动时两指间距天然有抖动（两根手指不可能完全同步），
          * 取 12dp 会把滚动误判成缩放；24dp 约等于一次明确的捏合动作。
+         *
+         * 这个数只决定「间距进度」的分母：与中点阈值（[DEFAULT_TAP_SLOP_DP]）之比 2:1 是
+         * 真机调出来的手感，仲裁按 `|Δspan|/24` vs `|Δmid|/12` 比进度，**不是**比绝对位移
+         * （见 [decideTwoFinger]：绝对值比较会让横滑时的间距抖动抢走判定）。
          */
         const val DEFAULT_PINCH_SLOP_DP: Float = 24f
 

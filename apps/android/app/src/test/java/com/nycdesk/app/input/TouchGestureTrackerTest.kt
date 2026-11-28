@@ -670,4 +670,149 @@ class TouchGestureTrackerTest {
         // 位置只有第一根手指落下那一次（单指语义），第二根落下之后不再上报。
         assertEquals(listOf("track(100.0,100.0)"), tracks)
     }
+
+    // ---------- 双指仲裁：归一化进度竞争（2026-11-28 真机反馈「滚轮难触发」） ----------
+
+    /**
+     * 判定表的一帧：中点相对落指时的位移 (dx, dy) 与两指间距变化 spanDelta，单位都是 dp。
+     *
+     * 用 dp 而不是像素：这张表要对应用户手上的动作（「间距抖 ±10dp」「中点走了 40dp」），
+     * 而阈值也是 dp 调出来的。
+     */
+    private data class Frame(val dx: Float, val dy: Float, val spanDelta: Float)
+
+    private enum class Verdict { NONE, SCROLL, ZOOM }
+
+    /** 判定表的一行：手势起点间距、逐帧动作、期望的定性结果。 */
+    private data class Case(val name: String, val startSpan: Float, val frames: List<Frame>, val expected: Verdict)
+
+    /**
+     * 按判定表驱动一次双指手势，返回**第一次定性**的结果。
+     *
+     * 坐标系：1dp = 1px，仲裁阈值取生产默认值（tapSlop 12dp、pinchSlop 24dp）。密度只影响绝对手感，
+     * 不改变「间距进度」与「中点进度」的比值，所以 density=1 不损失这一层的意义。
+     *
+     * 滚轮步长压到 1dp：这里要的是**定性结果**，不是「攒够一格没有」。按 40dp 一格的话
+     * 「已定性为滚动、只是还没滚够一格」会读成未定性（本表第一版就这么把自己骗过一次）。
+     */
+    private fun judgeTable(startSpan: Float, frames: List<Frame>): Verdict {
+        val t = TouchGestureTracker(wheelStepPx = 1f)
+        var wheel = false
+        var zoom = false
+        t.onWheel = { _, _, _ -> wheel = true }
+        t.onHWheel = { _, _, _ -> wheel = true }
+        t.onZoom = { _, _, _ -> zoom = true }
+        val cx = 500f
+        val cy = 500f
+        t.down(cx, cy, 0L)
+        t.down(cx, cy, 10L, 2, startSpan)
+        for (frame in frames) {
+            t.move(cx + frame.dx, cy + frame.dy, 2, startSpan + frame.spanDelta)
+            if (wheel || zoom) break
+        }
+        return when {
+            zoom -> Verdict.ZOOM
+            wheel -> Verdict.SCROLL
+            else -> Verdict.NONE
+        }
+    }
+
+    /**
+     * 仲裁判定表。注释给出定性那一刻的两个**归一化进度**
+     * （间距进度 = |Δspan|/24，中点进度 = max(|Δmx|,|Δmy|)/12），谁先到 1.0 谁赢。
+     *
+     * 滚动各行末尾多一帧「同向再走一点、间距不变」：定性之后要有一帧位移才会出格，
+     * 那一帧不改变判定，只是让本用例能看见「定性为滚动」这件事。
+     */
+    @Test
+    fun twoFingerArbitration_table() {
+        val rows = listOf(
+            // 纯横滑 + 两指间距 ±10dp 抖动：间距进度最高 10/24=0.42，中点第二帧 20/12=1.67 → 滚动。
+            Case(
+                "纯平移 + 间距抖动 ±10dp → 滚动",
+                200f,
+                listOf(
+                    Frame(10f, 0f, 10f),
+                    Frame(20f, 0f, -10f),
+                    Frame(30f, 0f, 10f),
+                    Frame(40f, 0f, -10f),
+                ),
+                Verdict.SCROLL,
+            ),
+            // 纯张开 + 中点 ±6dp 抖动：间距第 4 帧 24/24=1.0，中点同期只有 6/12=0.5 → 缩放。
+            Case(
+                "纯张开 + 中点抖动 ±6dp → 缩放",
+                200f,
+                listOf(
+                    Frame(0f, 6f, 6f),
+                    Frame(0f, 0f, 12f),
+                    Frame(0f, 6f, 18f),
+                    Frame(0f, 0f, 24f),
+                ),
+                Verdict.ZOOM,
+            ),
+            // 边平移边缓慢张开：间距进度 15/24=0.625，中点进度 40/12=3.33 → 滚动。
+            Case(
+                "边平移边张开（间距 15dp、中点 40dp）→ 按进度比判滚动",
+                200f,
+                listOf(Frame(40f, 0f, 15f), Frame(60f, 0f, 15f)),
+                Verdict.SCROLL,
+            ),
+            // 真正的捏合：间距先到 24dp 时中点才走 10dp（进度 1.0 vs 0.83）→ 缩放。
+            Case(
+                "间距 24dp、中点 10dp → 缩放",
+                200f,
+                listOf(Frame(10f, 0f, 24f)),
+                Verdict.ZOOM,
+            ),
+            // 用户的现场动作：横滑时手掌张开把间距带到 26dp，而中点才走 15dp。
+            // 进度 26/24=1.08 vs 15/12=1.25 → 滚动。旧判据按「间距 26 ≥ 中点 15」判成缩放，
+            // 这正是「滚轮很难触发」的机制。
+            Case(
+                "间距 26dp、中点 15dp（同帧都越阈值）→ 进度大的滚动赢",
+                200f,
+                listOf(Frame(15f, 0f, 26f), Frame(35f, 0f, 26f)),
+                Verdict.SCROLL,
+            ),
+            // 上面那行的逐帧版本：第 1 帧都不定性，第 2 帧两边同帧越阈值。
+            Case(
+                "两帧内间距涨到 26dp、中点走到 15dp → 滚动",
+                200f,
+                listOf(Frame(8f, 0f, 13f), Frame(15f, 0f, 26f), Frame(35f, 0f, 26f)),
+                Verdict.SCROLL,
+            ),
+            // 同帧恰好都到 1.0：按类注释的「判错代价不对称」判缩放（误判成滚动会翻远端页面，
+            // 误判成缩放捏回去就恢复）。
+            Case(
+                "同帧恰好都到 1.0（24dp / 12dp）→ 缩放",
+                200f,
+                listOf(Frame(12f, 0f, 24f)),
+                Verdict.ZOOM,
+            ),
+        )
+        for (case in rows) {
+            assertEquals(case.name, case.expected, judgeTable(case.startSpan, case.frames))
+        }
+    }
+
+    /** 迟滞：锁定滚动之后，间距再怎么变（哪怕进度远超 1.0）也不许翻盘成缩放。 */
+    @Test
+    fun lockScroll_laterPinchOverProgressDoesNotFlip() {
+        twoFingersDown()
+        tracker.move(200f, 160f, 2, 200f)   // 中点下移 60px（进度 1.2）→ 锁定滚动
+        tracker.move(200f, 280f, 2, 900f)   // 间距 200→900：进度 7.0，但已经迟滞锁死
+
+        assertTrue("锁定后翻盘会让滚动中途突然缩放", zoomFactors.isEmpty())
+        assertTrue("锁定的仍是滚动（这一帧还该照常出一格）", events.any { it.startsWith("wheel(") })
+    }
+
+    /** 迟滞：锁定缩放之后，中点再怎么走（哪怕进度远超 1.0）也不许翻盘成滚动。 */
+    @Test
+    fun lockZoom_laterScrollOverProgressDoesNotFlip() {
+        twoFingersDown()
+        tracker.move(200f, 100f, 2, 300f)   // 间距 +100px（进度 1.0）→ 锁定缩放
+        tracker.move(900f, 900f, 2, 300f)   // 中点位移进度远超 1.0
+
+        assertFalse("锁定后翻盘会让缩放中途突然翻页", events.any { it.startsWith("wheel(") })
+    }
 }

@@ -3,28 +3,35 @@ package com.nycdesk.app.view
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** 工具条贴哪一侧：松手后吸附到最近的左/右边缘（上下不吸附，纵向由用户自己选高度）。 */
-enum class ToolbarSide { LEFT, RIGHT }
-
 /**
- * 浮动工具条的位置状态：贴哪一边 + 纵向落点（归一化）+ 是否收起。
+ * 浮动工具条的位置状态：落在可视区里的**归一化中心**（两个轴各 0..1）+ 是否收起。
  *
- * 为什么纵向存**归一化**而不是像素：像素位置只在当次的屏幕方向里成立。存成「工具条中心
- * 在可用纵向行程里的第几成」之后，转屏、换分辨率、进出沉浸式（状态栏高度会变）都只需要
- * 重新乘一次，不需要另存一份横屏坐标。这对同一台手机横竖切换是常态。
+ * 为什么存归一化而不是像素：像素位置只在当次的屏幕方向里成立。存成「工具条中心在可用行程里的
+ * 第几成」之后，转屏、换分辨率、进出沉浸式（状态栏高度会变）都只需要重新乘一次，不需要另存
+ * 一份横屏坐标。这对同一台手机横竖切换是常态。
  *
- * 为什么存**中心**而不是顶边：收起时工具条会缩成一个抓手，高度变了；按中心记，展开/收起
- * 之间那一点不会跳，用户感觉是「同一个地方的东西变成/变回一条」。
+ * 为什么两个轴都归一化：工具条要能停在**任意位置**（用户拿它避开正在看的那一块画面），
+ * 所以横向也不能再用「贴左/贴右」两个取值表达。
+ *
+ * 为什么存**中心**而不是左上角：收起时工具条缩成一个小胶囊，尺寸变了；按中心记，
+ * 展开/收起之间那一点不会跳，用户感觉是「同一个地方的东西变成/变回一条」。
  */
 data class ToolbarAnchor(
-    val side: ToolbarSide = ToolbarSide.RIGHT,
-    val centerFraction: Double = 1.0,
+    val xFraction: Double = 1.0,
+    val yFraction: Double = 1.0,
     val collapsed: Boolean = false,
 ) {
     /** 落成 SharedPreferences 里的一个字符串（键少、可读、坏值可回落）。 */
     fun encode(): String =
-        "${side.name.lowercase(Locale.US)},${String.format(Locale.US, "%.4f", centerFraction)}," +
-            (if (collapsed) "1" else "0")
+        String.format(Locale.US, "%.4f,%.4f,", xFraction, yFraction) + (if (collapsed) "1" else "0")
+
+    /**
+     * 最小化 / 展开的唯一状态迁移入口。
+     *
+     * UI 只说「切到收起态」或「切一下」，不自己 `copy(collapsed = …)`：这个标志同时决定
+     * 哪几个控件可见、工具条尺寸、以及落盘值，散在各处 copy 迟早出现「按钮藏了但状态没变」。
+     */
+    fun withCollapsed(collapsed: Boolean): ToolbarAnchor = copy(collapsed = collapsed)
 
     companion object {
         /** 默认贴右侧、贴底：单手拇指够得到，也不挡画面中间。 */
@@ -33,26 +40,35 @@ data class ToolbarAnchor(
         /**
          * 解析持久化的锚点。任何一段坏掉都退回该段的默认值而不是整条作废 ——
          * 用户不该因为一个被手改坏的 prefs 值丢掉「工具条收起」这个状态。
+         *
+         * 兼容上一版格式（`left|right,y,0|1`，只吸左右边）：老用户升级后工具条不该跳回默认位置，
+         * 于是把「贴左/贴右」读成 x=0 / x=1，纵向那一段照原样用。
          */
         fun decode(raw: String?): ToolbarAnchor {
             if (raw.isNullOrBlank()) return DEFAULT
             val parts = raw.split(',')
-            val side = when (parts.getOrNull(0)?.trim()?.lowercase(Locale.US)) {
-                "left" -> ToolbarSide.LEFT
-                "right" -> ToolbarSide.RIGHT
-                else -> DEFAULT.side
+            val legacyX = when (parts.getOrNull(0)?.trim()?.lowercase(Locale.US)) {
+                "left" -> 0.0
+                "right" -> 1.0
+                else -> null
             }
-            val fraction = parts.getOrNull(1)?.trim()?.toDoubleOrNull()
-                ?.takeIf { it.isFinite() }
-                ?.coerceIn(0.0, 1.0)
-                ?: DEFAULT.centerFraction
+            // 两种格式的纵向都在第 2 段，只有横向的表示不同（side 名字 vs 归一化值）。
+            val x = legacyX ?: fractionAt(parts, 0, DEFAULT.xFraction)
+            val y = fractionAt(parts, 1, DEFAULT.yFraction)
             val collapsed = when (parts.getOrNull(2)?.trim()) {
                 "1", "true" -> true
                 "0", "false" -> false
                 else -> DEFAULT.collapsed
             }
-            return ToolbarAnchor(side, fraction, collapsed)
+            return ToolbarAnchor(x, y, collapsed)
         }
+
+        /** 取第 [index] 段当 0..1 的归一化值；缺段、非数、非有限值一律回落默认。 */
+        private fun fractionAt(parts: List<String>, index: Int, fallback: Double): Double =
+            parts.getOrNull(index)?.trim()?.toDoubleOrNull()
+                ?.takeIf { it.isFinite() }
+                ?.coerceIn(0.0, 1.0)
+                ?: fallback
     }
 }
 
@@ -60,50 +76,51 @@ data class ToolbarAnchor(
 data class ToolbarPosition(val left: Int, val top: Int)
 
 /**
- * 浮动工具条的摆放规则：吸附、坐标解析、合法区夹取。纯数学、零 `android.*` 依赖，
- * JVM 单测可以把「拖到左上角松手」「转屏后还是否在屏内」这些只能靠手点才发现的问题钉死。
+ * 浮动工具条的摆放规则：松手处解析成归一化锚点、锚点反解成像素、合法区夹取。
+ * 纯数学、零 `android.*` 依赖，JVM 单测可以把「拖到屏幕正中松手」「转屏后还是否在屏内」
+ * 这些只能靠手点才发现的问题钉死。
  *
  * 两条不变量：
  *  1. 结果永远落在可视区内（四周留 [place] 的边距），哪怕工具条比可视区还宽/还高；
- *  2. 纵向归一化与解析是**互逆**的（`place(snapToEdge(...))` 落在松手的那一点），
- *     否则每次松手工具条都会往上/往下跳一小段。
+ *  2. 归一化与反解是**互逆**的（`place(normalize(...))` 落在松手的那一点，只差取整误差），
+ *     否则每次松手工具条都会跳一小段。
  */
 object FloatingToolbar {
     /**
-     * 松手后吸附：按工具条**中心**落在可视区的哪一半决定贴左还是贴右，纵向按中心归一化。
+     * 松手处 → 锚点。**不再强制吸左右边**：工具条停在用户放手的地方，
+     * 只有在离边缘不到 [snapPx] 时才吸到边（那是「我到边了」的意图，不是「随便停」）。
      *
-     * 只吸左右、不吸上下：左右吸边是为了「贴边不挡中间」，上下吸边会把工具条钉在状态条或
-     * 控制面板上，反而挡住用户想看的那一块。纵向完全交给用户。
+     * 上一版按工具条中心落在哪一半决定贴左还是贴右，等于把浮条钉死在两条边上 ——
+     * 而用户要的正是「把它挪到不挡画面的地方」，中间区域才是常用位置。
      *
-     * 归一化的分母是**可用行程**（[centerRange]）而不是整个高度：这样 `place` 用同一段行程
-     * 反解就能精确回到松手的位置。
+     * 收起态不是「这次拖动」决定的：拖动只改位置，不改用户的展开/收起选择。
      */
-    fun snapToEdge(
+    fun normalize(
         centerX: Int,
         centerY: Int,
+        barWidth: Int,
         barHeight: Int,
         boxWidth: Int,
         boxHeight: Int,
         marginPx: Int,
+        snapPx: Int,
         current: ToolbarAnchor,
     ): ToolbarAnchor {
-        val side = if (boxWidth > 0 && centerX < boxWidth / 2) ToolbarSide.LEFT else ToolbarSide.RIGHT
-        val (low, high) = centerRange(barHeight, boxHeight, marginPx)
-        val fraction = if (high > low) {
-            ((centerY - low).toDouble() / (high - low)).coerceIn(0.0, 1.0)
-        } else {
-            current.centerFraction
-        }
-        // 收起态不是「这次拖动」决定的：拖动只改位置，不改用户的展开/收起选择。
-        return ToolbarAnchor(side, fraction, current.collapsed)
+        val margin = marginPx.coerceAtLeast(0)
+        val x = axisFraction(centerX, barWidth, boxWidth, margin)
+        val y = axisFraction(centerY, barHeight, boxHeight, margin)
+        return ToolbarAnchor(
+            xFraction = snapFraction(x, barWidth, boxWidth, margin, snapPx),
+            yFraction = snapFraction(y, barHeight, boxHeight, margin, snapPx),
+            collapsed = current.collapsed,
+        )
     }
 
     /**
-     * 锚点 → 像素左上角。
+     * 锚点 → 像素左上角（两个轴各自按中心反解，再夹进合法区）。
      *
-     * 纵向按中心反解：fraction = 0 时中心贴可视区上边距，= 1 时贴下边距；
-     * 工具条比分给它的高度还高时（横屏 + 展开），顶边落在上边距，宁可压住一点画面
-     * 也不许把工具条推到屏幕外（那等于用户再也点不到它）。
+     * 工具条比分给它的行程还大时（横屏 + 展开），退回上/左边距：宁可压住一点画面，
+     * 也不许把工具条推到屏幕外——那等于用户再也点不到它。
      */
     fun place(
         anchor: ToolbarAnchor,
@@ -114,32 +131,60 @@ object FloatingToolbar {
         marginPx: Int,
     ): ToolbarPosition {
         val margin = marginPx.coerceAtLeast(0)
-        val fraction = if (anchor.centerFraction.isFinite()) {
-            anchor.centerFraction.coerceIn(0.0, 1.0)
-        } else {
-            1.0
-        }
-        val (low, high) = centerRange(barHeight, boxHeight, margin)
-        val top = if (high > low) {
-            val center = low + fraction * (high - low)
-            (center.roundToInt() - barHeight / 2).coerceIn(low - barHeight / 2, high - barHeight / 2)
-        } else {
-            margin
-        }
-        // 工具条比可视区宽时也退回左边距：右边距那条会算出负数，等于把它推出屏幕左侧。
-        val maxLeft = boxWidth - barWidth - margin
-        val left = when (anchor.side) {
-            ToolbarSide.LEFT -> margin
-            ToolbarSide.RIGHT -> maxLeft.coerceAtLeast(margin)
-        }
-        return ToolbarPosition(left, top)
+        return ToolbarPosition(
+            left = axisLeft(anchor.xFraction, barWidth, boxWidth, margin),
+            top = axisLeft(anchor.yFraction, barHeight, boxHeight, margin),
+        )
     }
 
-    /** 工具条中心允许的纵向行程：两端各留边距与半个工具条高。 */
-    private fun centerRange(barHeight: Int, boxHeight: Int, marginPx: Int): Pair<Int, Int> {
-        val margin = marginPx.coerceAtLeast(0)
-        val low = margin + barHeight / 2
-        val high = boxHeight - margin - barHeight / 2
+    /** 中心坐标 → 该轴的归一化位置（0 = 贴起始边距，1 = 贴另一侧边距）。 */
+    private fun axisFraction(center: Int, barSize: Int, boxSize: Int, margin: Int): Double {
+        val (low, high) = centerRange(barSize, boxSize, margin)
+        // 行程为零（工具条比可视区还大）：位置由 place 夹取决定，取中点最不容易让相邻两次计算跳。
+        if (high <= low) return 0.5
+        return ((center - low).toDouble() / (high - low)).coerceIn(0.0, 1.0)
+    }
+
+    /**
+     * 离边缘不到 [snapPx] 时把该轴吸到边上，其余位置原样保留。
+     *
+     * 判据用**像素**而不是归一化值：8dp 在长屏和短屏上对应的比例不同，用户感觉到的却是同一个
+     * 「到边了」的余量。
+     */
+    private fun snapFraction(
+        fraction: Double,
+        barSize: Int,
+        boxSize: Int,
+        margin: Int,
+        snapPx: Int,
+    ): Double {
+        if (snapPx <= 0) return fraction
+        val (low, high) = centerRange(barSize, boxSize, margin)
+        if (high <= low) return fraction
+        val maxLeft = (boxSize - margin - barSize).coerceAtLeast(margin)
+        val left = (low + fraction * (high - low)).roundToInt() - barSize / 2
+        return when {
+            left - margin <= snapPx -> 0.0
+            maxLeft - left <= snapPx -> 1.0
+            else -> fraction
+        }
+    }
+
+    /** 单轴：归一化位置 → 左上角像素（夹在 [margin, box - margin - bar] 之间）。 */
+    private fun axisLeft(fraction: Double, barSize: Int, boxSize: Int, margin: Int): Int {
+        val (low, high) = centerRange(barSize, boxSize, margin)
+        if (high <= low) return margin
+        val clamped = if (fraction.isFinite()) fraction.coerceIn(0.0, 1.0) else 1.0
+        val center = low + clamped * (high - low)
+        val maxLeft = (boxSize - margin - barSize).coerceAtLeast(margin)
+        return (center.roundToInt() - barSize / 2).coerceIn(margin, maxLeft)
+    }
+
+    /** 工具条中心允许的行程：两端各留边距与半个工具条尺寸。 */
+    private fun centerRange(barSize: Int, boxSize: Int, margin: Int): Pair<Int, Int> {
+        val safeMargin = margin.coerceAtLeast(0)
+        val low = safeMargin + barSize / 2
+        val high = boxSize - safeMargin - barSize / 2
         return low to high
     }
 }
