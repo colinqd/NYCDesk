@@ -52,6 +52,7 @@ object DebugGestureProbe {
         fieldProvider: () -> EditText? = { null },
         resetProvider: (() -> Unit)? = null,
         toolbarProvider: () -> View? = { null },
+        chipProvider: () -> View? = { null },
     ) {
         if (!isDebuggable(activity)) return
         val receiver = object : BroadcastReceiver() {
@@ -92,8 +93,49 @@ object DebugGestureProbe {
                         )
                         reportDiag(it, "noisy")
                     }
-                    // 复位缩放：几何是输入路由的判据（1x 走滚轮、放大走平移），
+                    // 单指拖动（可选「按住不动」）：边缘自动平移只能用单指测 —— 双指手势
+                    // 根本不上报指尖位置，而边缘跟随的判据就是指尖进了带子还在往外推。
+                    // hold_ms 是**真实的墙钟时间**：边缘自动平移靠的是「指尖停在带子里、
+                    // 每帧还有新的 move 上报」这两个条件同时成立。一次性把 move 全灌进去再抬手
+                    // 用的是假时钟，帧回调还没来得及跑就已经没手指了 —— 那样测不出平移。
+                    "drag" -> padProvider()?.let {
+                        injectSingleDrag(
+                            it,
+                            intent.getIntExtra("dx", 0),
+                            intent.getIntExtra("dy", 0),
+                            intent.getIntExtra("frames", 20),
+                            intent.getIntExtra("hold_ms", 0),
+                        ) { reportDiag(it, "drag") }
+                    }
+                    // 复位缩放：几何是输入路由的判据（1x 走滚轮、放大后走平移），
                     // 不给出复位入口就无法在同一段会话里分别量两条路。
+                    // 双击：两下点按落在 300ms 窗口内、同一处。它是本地缩放（1x↔2x）的唯一入口，
+                    // 而 adb 发不出「两下都在窗口内」这种时序 —— 只能进程内造。
+                    // dy：第二下按下之后**不抬手**继续上下拖 = 连续缩放（负值向上拖 = 放大）。
+                    // 纯双击时 dy=0，走的是同一段代码，只是中间没有位移。
+                    "doubletap" -> padProvider()?.let {
+                        injectDoubleTap(
+                            it,
+                            intent.getIntExtra("x", 0),
+                            intent.getIntExtra("y", 0),
+                            intent.getIntExtra("gap_ms", 100),
+                            intent.getIntExtra("dy", 0),
+                            intent.getIntExtra("frames", 15),
+                        )
+                    }
+                    // 缩放胶囊的**真实读数与矩形**：瓣囊是「当前倍数」的唯一常驻证据，
+                    // 也是回 1x 的入口。它挂在画面上而不是工具条里（工具条会随定位点跑）。
+                    "chip" -> chipProvider()?.let { v ->
+                        val loc = IntArray(2)
+                        v.getLocationOnScreen(loc)
+                        val label = (v as? TextView)?.text?.toString() ?: ""
+                        Log.i(
+                            "NYCDESK",
+                            "probe_chip text=$label rect=${loc[0]},${loc[1]},${v.width}x${v.height}" +
+                                " visibility=${if (v.visibility == View.VISIBLE) "visible" else "gone"}" +
+                                " alpha=${String.format(java.util.Locale.US, "%.2f", v.alpha)}",
+                        )
+                    }
                     "reset" -> resetProvider?.invoke()
                     // 双指捏合：间距从 span0 张到 span1，中点不动 → 手势层定性为缩放。
                     // 验收「放大之后单指滑动仍然移光标」必须先能放大，而 adb 只发单指。
@@ -285,6 +327,84 @@ object DebugGestureProbe {
     }
 
     /**
+     * 单指拖动：从画面中心线性走到 center+(dx,dy)，然后（可选）按住不动 [holdMs]。
+     *
+     * 「按住」那一段每帧带 ±1px 抖动：真人手指不会真的绝对静止，而边缘自动平移正是靠
+     * 「还有没有新的指尖上报」判断手指有没有停下 —— 绝对静止的夹具会把这项功能测死。
+     */
+    private fun injectSingleDrag(
+        pad: InputPadView,
+        dx: Int,
+        dy: Int,
+        frames: Int,
+        holdMs: Int,
+        onDone: () -> Unit,
+    ) {
+        val width = pad.width
+        val height = pad.height
+        if (width <= 0 || height <= 0) return
+        val startX = width / 2f
+        val startY = height / 2f
+        val count = frames.coerceAtLeast(1)
+        var clock = SystemClock.uptimeMillis()
+        val downTime = clock
+
+        fun send(action: Int, x: Float, y: Float, nextClock: Long) {
+            val properties = arrayOf(MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            })
+            val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+                pressure = 1f
+                size = 1f
+            })
+            val event = MotionEvent.obtain(
+                downTime, nextClock, action, 1, properties, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            pad.dispatchTouchEvent(event)
+            event.recycle()
+        }
+
+        send(MotionEvent.ACTION_DOWN, startX, startY, clock)
+        var x = startX
+        var y = startY
+        for (i in 1..count) {
+            clock += 16L
+            x = startX + dx.toFloat() * i / count
+            y = startY + dy.toFloat() * i / count
+            send(MotionEvent.ACTION_MOVE, x, y, clock)
+        }
+        if (holdMs <= 0) {
+            clock += 16L
+            send(MotionEvent.ACTION_UP, x, y, clock)
+            onDone()
+            return
+        }
+        // 按住：每 16ms 一条 ±1px 的 move，持续 holdMs 墙钟毫秒后才抬手。
+        // ±1px 是「手指还在」的最小信号：真手指停住时面板照样持续上报，而坐标不动就
+        // 够不上拖动阈值，也不会把光标推出边缘带。
+        val until = SystemClock.uptimeMillis() + holdMs
+        var tick = 0
+        val hold = object : Runnable {
+            override fun run() {
+                val now = SystemClock.uptimeMillis()
+                if (now >= until) {
+                    send(MotionEvent.ACTION_UP, x, y, now)
+                    onDone()
+                    return
+                }
+                tick++
+                send(MotionEvent.ACTION_MOVE, x + if (tick % 2 == 0) 1f else 0f, y, now)
+                pad.postDelayed(this, 16L)
+            }
+        }
+        pad.postDelayed(hold, 16L)
+    }
+
+    /**
      * 带真实噪声的双指拖动（60Hz）：两根手指各自独立抖动、间距缓慢漂移、中点匀速。
      *
      * 为什么非要有这条：[injectTwoFingerDrag] 让两指严格对称、间距恒定，判据永远不会被
@@ -367,6 +487,66 @@ object DebugGestureProbe {
      *
      * span0/span1 传 0 时按屏幕高度取默认值（h/8 → h/4，正好 2 倍 → 2.0x）。
      */
+    /**
+     * 双击：同一处按两下，两下之间的抬起→按下间隔 [gapMs]（默认 100ms，必须小于手势层的 300ms 窗口）。
+     *
+     * 每一对 down/up 自成一次点按，第二下的 down 才会被手势层认成双击 —— 所以这里刻意
+     * 用两段独立的 downTime，跟真人手指一样。
+     */
+    private fun injectDoubleTap(
+        pad: InputPadView,
+        xPx: Int,
+        yPx: Int,
+        gapMs: Int,
+        dyPx: Int,
+        frames: Int,
+    ) {
+        val width = pad.width
+        val height = pad.height
+        if (width <= 0 || height <= 0) return
+        val x = if (xPx > 0) xPx.toFloat() else width / 2f
+        val y = if (yPx > 0) yPx.toFloat() else height / 2f
+        val gap = gapMs.coerceIn(16, 280).toLong()
+        var clock = SystemClock.uptimeMillis()
+
+        fun tap(holdMove: Boolean) {
+            val downTime = clock
+            fun send(action: Int, nextClock: Long, atY: Float = y) {
+                val properties = arrayOf(MotionEvent.PointerProperties().apply {
+                    id = 0
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                })
+                val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                    this.x = x
+                    this.y = atY
+                    pressure = 1f
+                    size = 1f
+                })
+                val event = MotionEvent.obtain(
+                    downTime, nextClock, action, 1, properties, coords,
+                    0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+                )
+                pad.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            send(MotionEvent.ACTION_DOWN, clock)
+            clock += 16L
+            if (holdMove && dyPx != 0) {
+                val count = frames.coerceAtLeast(1)
+                for (i in 1..count) {
+                    clock += 16L
+                    send(MotionEvent.ACTION_MOVE, clock, y + dyPx.toFloat() * i / count)
+                }
+            }
+            clock += 16L
+            send(MotionEvent.ACTION_UP, clock, if (holdMove) y + dyPx else y)
+        }
+
+        tap(holdMove = false)
+        clock += gap
+        tap(holdMove = true)
+    }
+
     private fun injectPinch(pad: InputPadView, span0Px: Int, span1Px: Int) {
         val width = pad.width
         val height = pad.height

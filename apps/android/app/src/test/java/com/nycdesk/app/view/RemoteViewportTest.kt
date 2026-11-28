@@ -261,4 +261,56 @@ class RemoteViewportTest {
         assertTrue("缩到 0.9x 同样有可挪余量", vp.isPannable)
     }
 
+    // ---------- 边界橡皮筋（2026-11-28：拖到边界继续拖有弹性，松手弹回，几何不变） ----------
+
+    private fun zoomedViewport(): RemoteViewport = RemoteViewport().apply {
+        applyPinch(1080.0, 2400.0, 540.0, 1200.0, 2.0)
+    }
+
+    @Test
+    fun applyPan_pastBoundShowsRubberBandButKeepsGeometry() {
+        val vp = zoomedViewport()
+        val maxRubber = 66.0   // 24dp × 2.75
+        // 一路往上拖到顶边，再多拖 300px：几何到边界就停住，显示位移按 1/3 折进橡皮筋。
+        var rubberSeen = 0.0
+        repeat(30) {
+            vp.applyPan(1080.0, 2400.0, 0.0, 200.0, maxRubber)
+        }
+        val panAtBound = vp.panOffsetY
+        repeat(5) { vp.applyPan(1080.0, 2400.0, 0.0, 60.0, maxRubber) }
+        assertEquals("到边界之后几何一个字都不该动", panAtBound, vp.panOffsetY, 1e-6)
+        rubberSeen = vp.overscrollDisplayY
+        assertTrue("应当有橡皮筋位移（实际 $rubberSeen）", rubberSeen != 0.0)
+        assertTrue("橡皮筋不许超过 24dp×density（实际 $rubberSeen）", kotlin.math.abs(rubberSeen) <= maxRubber + 1e-6)
+    }
+
+    @Test
+    fun settleOverscroll_returnsToZeroAndLeavesPanAlone() {
+        val vp = zoomedViewport()
+        repeat(40) { vp.applyPan(1080.0, 2400.0, 0.0, 200.0, 66.0) }
+        val pan = vp.panOffsetY
+        assertTrue(vp.overscrollDisplayY != 0.0)
+        // 约 150ms（9 帧 × 35%）：收干净，且不改 pan。
+        var more = true
+        var frames = 0
+        while (more && frames < 60) {
+            more = vp.settleOverscroll(0.35)
+            frames++
+        }
+        assertFalse("橡皮筋必须能收干净", more)
+        assertEquals(0.0, vp.overscrollDisplayY, 1e-6)
+        assertEquals("回弹只影响显示", pan, vp.panOffsetY, 1e-6)
+        assertTrue("回弹应当在 150ms 量级（实际 $frames 帧）", frames <= 20)
+    }
+
+    @Test
+    fun applyPinch_clearsRubberBand() {
+        val vp = zoomedViewport()
+        repeat(40) { vp.applyPan(1080.0, 2400.0, 0.0, 200.0, 66.0) }
+        assertTrue(vp.overscrollDisplayY != 0.0)
+        // 开始缩放就把这条一次性的视觉位移收掉：否则捏合时画面会先带着一段假偏移。
+        vp.applyPinch(1080.0, 2400.0, 540.0, 1200.0, 1.1)
+        assertEquals(0.0, vp.overscrollDisplayY, 1e-6)
+    }
+
 }

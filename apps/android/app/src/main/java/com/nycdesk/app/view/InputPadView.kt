@@ -83,6 +83,20 @@ class InputPadView(context: Context) : View(context) {
      */
     var onZoom: ((focusX: Float, focusY: Float, factor: Float) -> Unit)? = null
 
+    /** 双击（本地缩放）：落点为本 View 像素。远端照常收到那一下点按，缩放只是额外效果。 */
+    var onDoubleTap: ((x: Float, y: Float) -> Unit)? = null
+
+    /**
+     * 手指全部离屏（正常抬手或手势被取消）：橡皮筋回弹要等到这一刻才开始收。
+     *
+     * 拖动途中由位移驱动收，会和手指抢同一段位移（手指每帧加 1/3、回弹每帧收 35%），
+     * 结果是「拖到边也看不到弹性、抬手只闪一下」——弹簧语义本来就该在松手那一刻开始。
+     */
+    var onGestureEnd: (() -> Unit)? = null
+
+    /** 此刻屏上的手指数（边缘自动平移用它判断「还是不是单指在移光标」）。 */
+    val activePointers: Int get() = tracker.pointerCount
+
     /**
      * 「全释放」回调：仅在手势被系统取消（ACTION_CANCEL）且当时确实按着键时触发。
      *
@@ -258,6 +272,7 @@ class InputPadView(context: Context) : View(context) {
             invalidate()
         }
         tracker.onRelease = { onRelease?.invoke() }
+        tracker.onDoubleTap = { x, y -> onDoubleTap?.invoke(x, y) }
         // 定性那一刻落一行日志：onWheel/onZoom 只在真发帧时响，照不出「被判成缩放所以没有滚轮」
         // 这一层，而这正是 2026-11-28 用户报「双指拖动滚不动」的最可能形态。
         tracker.onDecide = { verdict, pinch, scroll ->
@@ -382,6 +397,7 @@ class InputPadView(context: Context) : View(context) {
                 tracker.up(event.x, event.y, event.eventTime, 0)
                 // 抬手有可能甩出惯性（判定器自己按末速度决定发不发）。
                 if (tracker.isInertiaActive) scheduleInertia()
+                onGestureEnd?.invoke()
                 lastX = -1f
                 lastY = -1f
                 invalidate()

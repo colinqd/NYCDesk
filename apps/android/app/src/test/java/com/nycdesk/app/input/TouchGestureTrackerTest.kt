@@ -25,12 +25,16 @@ class TouchGestureTrackerTest {
     /// 双指平移视口的位移单独收集：它与 onMove 方向/含义都不同（见 RemoteViewport.applyPan）。
     private val pans = mutableListOf<String>()
 
+    /// 双击（本地缩放）单独收集：它不产生任何输入帧，混进 events 就没法断言「远端仍收到点按」。
+    private val doubleTaps = mutableListOf<String>()
+
     @Before
     fun setUp() {
         events.clear()
         tracks.clear()
         zoomFactors.clear()
         pans.clear()
+        doubleTaps.clear()
         tracker = TouchGestureTracker(
             longPressTimeoutMs = 400L,
             tapSlopPx = 50f,
@@ -54,6 +58,7 @@ class TouchGestureTrackerTest {
             events += "zoom@($x,$y)"
         }
         tracker.onRelease = { events += "release" }
+        tracker.onDoubleTap = { x, y -> doubleTaps += "double($x,$y)" }
     }
 
     // ---------- tap ----------
@@ -824,6 +829,73 @@ class TouchGestureTrackerTest {
         tracker.move(900f, 900f, 2, 300f)   // 中点位移进度远超 1.0
 
         assertFalse("锁定后翻盘会让缩放中途突然翻页", events.any { it.startsWith("wheel(") })
+    }
+
+    // ---------- 双击缩放（放大态导航：双击 1x↔2x，双击后拖动连续缩放） ----------
+
+    /** 双击：第二下落在窗口内且同一处 → 触发本地缩放；远端**照样**收到那一下点按。 */
+    @Test
+    fun doubleTap_emitsZoomIntentAndStillClicks() {
+        tracker.down(100f, 100f, 0L)
+        tracker.up(102f, 101f, 60L)                 // 第一下 tap
+        assertEquals(2, events.size)                 // Left down/up
+        events.clear()
+
+        tracker.down(103f, 100f, 200L)               // 240ms 内、4px 内 → 双击
+        tracker.up(103f, 100f, 250L)
+
+        assertEquals("应当只在第二下按下的那一刻触发一次", listOf("double(103.0,100.0)"), doubleTaps)
+        assertTrue("远端的点按语义不许被本地缩放吃掉", events.contains("Left:down@(103.0,100.0)"))
+    }
+
+    /** 太慢或太远就不是双击：仍然只是一次普通点击。 */
+    @Test
+    fun doubleTap_tooSlowOrTooFarIsJustAClick() {
+        tracker.down(100f, 100f, 0L)
+        tracker.up(100f, 100f, 60L)
+        events.clear()
+        // 500ms 之后：超过 300ms 窗口。
+        tracker.down(100f, 100f, 560L)
+        tracker.up(100f, 100f, 600L)
+        assertEquals(
+            listOf("Left:down@(100.0,100.0)", "Left:up@(100.0,100.0)"),
+            events,
+        )
+
+        events.clear()
+        // 80px 之外（> tapSlop 50）：不是双击。
+        tracker.down(300f, 300f, 0L)
+        tracker.up(300f, 300f, 40L)
+        events.clear()
+        tracker.down(300f, 300f, 100L)
+        tracker.up(300f, 300f, 140L)
+        assertEquals(2, events.size)
+    }
+
+    /** 双击之后不抬手继续上下拖 = 连续缩放（向上放大），而且不产生点击。 */
+    @Test
+    fun doubleTap_thenDragZoomsContinuouslyWithoutClick() {
+        tracker.down(200f, 200f, 0L)
+        tracker.up(200f, 200f, 50L)
+        events.clear()
+        zoomFactors.clear()
+
+        tracker.down(200f, 200f, 150L)      // 双击成立
+        events.clear()
+        // 不抬手往上拖：每帧 dy=-8px（夹具 tapSlop=50，超过阈值后才开始缩放）。
+        var y = 200f
+        var clock = 150L
+        for (i in 1..10) {
+            clock += 16
+            y -= 8f
+            tracker.move(200f, y, 1, TouchGestureTracker.NO_SPAN, clock)
+        }
+        tracker.up(200f, y, clock, 0)
+
+        assertEquals("双击本身要报给宿主（1x↔2x 的切换在宿主侧）", 1, doubleTaps.size)
+        assertTrue("双击后拖动应当持续放大，实际 $zoomFactors", zoomFactors.isNotEmpty())
+        assertTrue("连乘应当 > 1（向上拖 = 放大）", zoomFactors.fold(1f) { acc, f -> acc * f } > 1f)
+        assertFalse("拖成了缩放就不该再补一次点击", events.any { it.startsWith("Left:") })
     }
 
     // ---------- 滚轮手感：速度自适应 / 抬手惯性 / 重新仲裁 / 单轴优先（2026-11-28） ----------

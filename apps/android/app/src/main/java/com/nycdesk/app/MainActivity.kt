@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
@@ -59,6 +60,7 @@ import com.nycdesk.app.protocol.Candidate
 import com.nycdesk.app.protocol.RemoteDisplay
 import com.nycdesk.app.protocol.Reply
 import com.nycdesk.app.session.SessionForegroundService
+import com.nycdesk.app.view.EdgeAutoPan
 import com.nycdesk.app.view.OrientationChoice
 import com.nycdesk.app.view.OrientationState
 import com.nycdesk.app.view.RequestedOrientation
@@ -122,7 +124,8 @@ class MainActivity : Activity() {
     private lateinit var videoPlaceholder: TextView
     private lateinit var videoStats: TextView
     private lateinit var geometryLabel: TextView
-    private lateinit var resetZoomButton: TextView
+    /// 常驻的缩放比例胶囊（`1.4x`）：既是读数，也是一键回 1x/居中的入口。
+    private lateinit var zoomChip: TextView
     private lateinit var coordReadout: TextView
     /// 会话控制面板（目标屏 / 键盘 / 连接详情）：默认收起，画面优先。
     private lateinit var controlSheet: View
@@ -141,6 +144,13 @@ class MainActivity : Activity() {
 
     /// 屏幕方向偏好（自动/强制横/强制竖 + 是否钉住当前）。落盘；按钮上直接显示当前规则。
     private var orientationState: OrientationState = OrientationState()
+
+    /// 边缘自动平移：当前推力与最近一次指尖上报时刻（手指停住就不推）。
+    private var edgePanPush = EdgeAutoPan.Push()
+    private var lastTrackAtMs = 0L
+    private var edgePanLastMs = 0L
+    private var edgePanScheduled = false
+    private var overscrollScheduled = false
 
     /// 方向两个按钮与手势诊断开关（诊断在控制面板里，默认关）。
     private lateinit var rotateButton: TextView
@@ -913,6 +923,26 @@ class MainActivity : Activity() {
         stage.addView(pad)
         inputPad = pad
 
+        // 常驻的缩放比例胶囊：既是读数，也是回 1x 的入口。放在**底部靠右**而不是状态条里 ——
+        // 状态条随画面顶边走，转屏后位置会变；胶囊要一直待在同一个角落，用户才摸得到。
+        zoomChip = TextView(this).apply {
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#E6EDF3"))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = barButtonBackground()
+            isClickable = true
+            isFocusable = true
+            contentDescription = "缩放比例（点一下回到 1x 并居中）"
+            layoutParams = FrameLayout.LayoutParams(wrap, wrap).apply {
+                gravity = Gravity.BOTTOM or Gravity.START
+                leftMargin = dp(8)
+                bottomMargin = dp(96)
+            }
+            setOnClickListener { resetZoomToFit() }
+        }
+        stage.addView(zoomChip)
+
         // 顶部状态条：把「真实帧尺寸」和「本地缩放」摆在明面上——这两项是几何验收的对象，
         // 不能只靠目测。做成细条且不拦触摸，压的一般是黑边。
         val strip = LinearLayout(this).apply {
@@ -1002,13 +1032,6 @@ class MainActivity : Activity() {
         // 所以给一个显式开关：按下它 → 在画面上滑 → 再按一次松开，与真实鼠标一致。
         leftLatchButton = barButton(LATCH_IDLE_LABEL) { toggleLeftLatch() }
         actions.addView(leftLatchButton)
-
-        resetZoomButton = barButton("复位") {
-            viewport.reset()
-            planner.reset()
-            refreshGeometry()
-        }.apply { visibility = View.GONE }
-        actions.addView(resetZoomButton)
 
         // 方向：用户机器上系统自动旋转是关的（`accelerometer_rotation=0`），「跟随系统」等于永远不转。
         // 两个按钮把规则摆在明面上 —— `旋转·自动/横屏/竖屏` 是**目标**，`锁定` 是**不许它自己动**。
@@ -1571,6 +1594,25 @@ class MainActivity : Activity() {
             //    落点跟着画面一起放大，手指点哪儿光标就到哪儿。旧实现在放大态把单指滑动
             //    路由成平移视口，一个包都不发 —— 用户的原话是「缩放后不再能跟随」。
             pad.onTrack = { x, y ->
+                // 边缘自动平移只认单指（双指手势不上报位置）且只认放大态：1x 画面完整可见，
+                // 没有可挪的余量，推它只会白改几何。
+                lastTrackAtMs = SystemClock.uptimeMillis()
+                edgePanPush = if (viewport.isPannable) {
+                    // 按**可见区**（内容 ∩ 控件）算，而不是整个控件：1x 时上下是黑边，
+                    // 手指在黑边里推不该让画面动；放大后内容顶到屏幕边上，那边就是可见区的边。
+                    val fit = viewport.fit(stage.width.toDouble(), stage.height.toDouble())
+                    EdgeAutoPan.pushIn(
+                        x, y,
+                        EdgeAutoPan.visibleBox(
+                            stage.width.toFloat(), stage.height.toFloat(),
+                            fit.offsetX.toFloat(), fit.offsetY.toFloat(),
+                            fit.contentWidth.toFloat(), fit.contentHeight.toFloat(),
+                        ),
+                    )
+                } else {
+                    EdgeAutoPan.Push()
+                }
+                if (edgePanPush.active) scheduleEdgePan()
                 if (inputMode == PointerMotionPlanner.Mode.Absolute) {
                     val fit = viewport.fit(pad.width.toDouble(), pad.height.toDouble())
                     val point = planner.absolutePosition(fit, x, y)
@@ -1599,6 +1641,7 @@ class MainActivity : Activity() {
                 val moved = viewport.applyPan(
                     pad.width.toDouble(), pad.height.toDouble(),
                     dx.toDouble(), dy.toDouble(),
+                    RemoteViewport.MAX_OVERSCROLL_DP * density,
                 )
                 // 几何变了，绝对落点的换算基准也就变了：余量与去重基准必须一起作废。
                 if (moved) {
@@ -1606,6 +1649,15 @@ class MainActivity : Activity() {
                     refreshGeometry()
                 }
             }
+
+            // 松手才回弹（见 InputPadView.onGestureEnd 的说明）：拖动途中收回和手指抢位移。
+            pad.onGestureEnd = {
+                edgePanPush = EdgeAutoPan.Push()
+                if (viewport.hasOverscroll) scheduleOverscrollSettle()
+            }
+
+            // 双击：1x ↔ 2x（以落点为中心），双击后不抬手接着上下拖 = 连续缩放。
+            pad.onDoubleTap = { x, y -> toggleZoomAt(x, y) }
 
             // 鼠标按键：tap→左键，长按→右键。Button 名称来自 InputPadView（协议 MouseButton 口径）。
             //
@@ -1686,6 +1738,7 @@ class MainActivity : Activity() {
                 refreshGeometry()
             },
             { if (::toolbar.isInitialized) toolbar else null },
+            { if (::zoomChip.isInitialized) zoomChip else null },
         )
     }
 
@@ -1714,6 +1767,12 @@ class MainActivity : Activity() {
 
         /// 屏幕方向偏好（"auto,0"：目标 + 是否锁定当前方向）。
         const val KEY_ORIENTATION = "orientation"
+
+        /// 边缘自动平移：多久没有指尖上报就认为「手指停住了」，停止推画面（ms）。
+        const val EDGE_PAN_IDLE_MS = 200L
+
+        /// 橡皮筋每帧回收比例（9 帧 ≈ 150ms 收干净）。
+        const val OVERSCROLL_SETTLE_STEP = 0.35
 
         /// 手势诊断开关的两种文案（按钮本身就当状态指示用）。
         const val DIAG_ON_LABEL = "诊断：开"
@@ -2268,6 +2327,96 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 屏上每个 dp 多少像素：手势的手感参数（24dp 橡皮筋、600dp/s 边缘平移）都是 dp 口径。 */
+    private val density: Float get() = resources.displayMetrics.density
+
+    /** 双击缩放：1x ↔ 2x。放大态双击先回 1x（用户的心理模型是「再点一下收回来」）。 */
+    private fun toggleZoomAt(x: Float, y: Float) {
+        if (viewport.isPannable) {
+            viewport.reset()
+        } else {
+            viewport.applyPinch(
+                stage.width.toDouble(), stage.height.toDouble(),
+                x.toDouble(), y.toDouble(),
+                2.0 / viewport.scale,
+            )
+        }
+        planner.reset()
+        refreshGeometry()
+        Log.i("NYCDESK", "gesture_out=double_tap zoom=${String.format(Locale.US, "%.2f", viewport.scale)}")
+    }
+
+    /** 一键回 1x 并居中（胶囊的点击目标，与双击缩回的语义一致）。 */
+    private fun resetZoomToFit() {
+        viewport.reset()
+        planner.reset()
+        refreshGeometry()
+        Log.i("NYCDESK", "gesture_out=zoom_reset")
+    }
+
+    /**
+     * 边缘自动平移的驱动：按帧把视口往光标顶出去的方向推，速度与「在带子里的深度」成正比。
+     *
+     * 三条停下来的条件：推力归零（离开带子）、手指不再是单指（双指手势接管 / 已抬手）、
+     * 或超过 [EDGE_PAN_IDLE_MS] 没有新的指尖上报（手指停住了，内容不该自己一直滑）。
+     * 推到画面边界由 applyPan 的夹取自认停下（返回 false 就不再排下一帧），不需要额外判断。
+     */
+    private val edgePanRunnable = object : Runnable {
+        override fun run() {
+            edgePanScheduled = false
+            val now = SystemClock.uptimeMillis()
+            if (!edgePanPush.active || (inputPad?.activePointers ?: 0) != 1 ||
+                now - lastTrackAtMs > EDGE_PAN_IDLE_MS
+            ) {
+                edgePanLastMs = 0L
+                return
+            }
+            val dtMs = if (edgePanLastMs == 0L) 16L else (now - edgePanLastMs).coerceIn(8L, 48L)
+            edgePanLastMs = now
+            val (dx, dy) = EdgeAutoPan.perFrame(edgePanPush, dtMs, density)
+            val moved = viewport.applyPan(
+                stage.width.toDouble(), stage.height.toDouble(),
+                dx.toDouble(), dy.toDouble(),
+            )
+            if (moved) {
+                planner.reset()
+                refreshGeometry()
+                scheduleEdgePan()
+            } else {
+                // 推不动了：这一帧的橡皮筋值必须打出来，否则「到边有没有弹性」在日志里是空白
+                // （refreshGeometry 只在几何文本变化时打一行，而它正是这里的证据）。
+                refreshGeometry()
+                edgePanLastMs = 0L
+            }
+        }
+    }
+
+    private fun scheduleEdgePan() {
+        if (edgePanScheduled) return
+        edgePanScheduled = true
+        stage.postOnAnimation(edgePanRunnable)
+    }
+
+    /**
+     * 橡皮筋回弹：松手/到边之后把显示位移收回去（约 150ms）。
+     *
+     * 每帧收 35%：0.65^9 ≈ 0.02，9 帧（≈150ms）就看不见了；一口气归零会显得「咯噔」一下。
+     */
+    private val overscrollRunnable = object : Runnable {
+        override fun run() {
+            overscrollScheduled = false
+            val more = viewport.settleOverscroll(OVERSCROLL_SETTLE_STEP)
+            refreshGeometry()
+            if (more) scheduleOverscrollSettle()
+        }
+    }
+
+    private fun scheduleOverscrollSettle() {
+        if (overscrollScheduled) return
+        overscrollScheduled = true
+        stage.postOnAnimation(overscrollRunnable)
+    }
+
     /** 当前屏幕方向（只区分两极：锁定与重排都只需要这个）。 */
     private fun currentDirection(): ScreenDirection =
         if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
@@ -2332,7 +2481,14 @@ class MainActivity : Activity() {
             Locale.US, "画面 %s · 缩放 %.1fx%s", size, viewport.scale,
             if (viewport.isPanned) " · 已偏移" else "",
         )
-        resetZoomButton.visibility = if (viewport.isZoomed || viewport.isPanned) View.VISIBLE else View.GONE
+        if (::zoomChip.isInitialized) {
+            // 常驻显示倍数：.2f 才看得见 1.00x 与 1.40x 的差别（.1f 会把 1.004 显示成 1.0x，
+            // 而那种「看不见的放大」正是 2026-11-28 双指拖不动事件的放大器）。
+            zoomChip.text = String.format(Locale.US, "%.2fx", viewport.scale)
+            zoomChip.alpha = if (viewport.isPanned) 1f else 0.72f
+            zoomChip.contentDescription =
+                String.format(Locale.US, "当前缩放 %.2fx（点一下回到 1x 并居中）", viewport.scale)
+        }
         // 双指拖动走哪条路由由「是否放大」决定：放大后有内容可挪 → 平移视口；
         // 1x 时画面完整可见 → 继续滚远端页面（两者都不丢）。
         // 用 isPannable 而不是 isZoomed：1% 的假缩放（手指落地抖一下）会让之后所有双指拖动
@@ -2341,10 +2497,18 @@ class MainActivity : Activity() {
         updatePointerGain()
         // 几何是输入路由的判据之一（双指拖动是平移还是滚页面）。真机上
         // 面板上看不到这行字时，logcat 里必须有据可查，否则「为什么不发滚轮包」只能靠猜。
-        val text = "${geometryLabel.text}|${stage.width}x${stage.height}"
+        val text = String.format(
+            Locale.US,
+            "%s|%dx%d|pan=%.0f,%.0f|rubber=%.0f,%.0f",
+            geometryLabel.text, stage.width, stage.height,
+            viewport.panOffsetX, viewport.panOffsetY,
+            viewport.overscrollDisplayX, viewport.overscrollDisplayY,
+        )
         if (text != loggedGeometry) {
             loggedGeometry = text
-            Log.i("NYCDESK", "geometry=${geometryLabel.text} stage=${stage.width}x${stage.height} gain=${planner.gain}")
+            // 打的是 text 而不是 geometryLabel.text：pan/rubber 只在这一行里，
+            // 少了它「画面到底挪没挪」在日志上就只剩一句「已偏移」。
+            Log.i("NYCDESK", "geometry=$text gain=${planner.gain}")
         }
     }
 

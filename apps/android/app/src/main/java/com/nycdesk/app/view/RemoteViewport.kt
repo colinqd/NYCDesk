@@ -53,6 +53,17 @@ class RemoteViewport(
     private var panY = 0.0
 
     /**
+     * 橡皮筋位移（控件像素，**只影响显示**）：拖到边界继续拖时最多让出
+     * [MAX_OVERSCROLL_DP]×density，松手后用约 150ms 弹回。
+     *
+     * 为什么不改几何状态：用户的拖动意图已经到边界了，把它记进 pan 里会出现
+     * 「往回拖一小段画面先不动」的假死；夹取逻辑（[clampedPan]）也不该被一次性视觉反馈污染。
+     * 所以它只加在 [fit] 的输出上，[panOffsetX]/[panOffsetY] 保持不变。
+     */
+    private var overscrollX = 0.0
+    private var overscrollY = 0.0
+
+    /**
      * 是否处于**缩放**状态（倍数 ≠ 1），UI 据此显示复位入口。
      *
      * 刻意把「平移过」排除在外：这个属性是输入路由的判据 —— 单指拖动是**挪视口**还是
@@ -72,6 +83,14 @@ class RemoteViewport(
      * 5% 以内没有可看的东西，按 1x 处理才符合用户感知：那时双指就该滚页面。
      */
     val isPannable: Boolean get() = abs(scale - 1.0) > PAN_SCALE_BAND
+
+    /** 平移量（控件像素）：验收脚本拿它证明「边界上继续拖不改几何」。 */
+    val panOffsetX: Double get() = panX
+    val panOffsetY: Double get() = panY
+
+    /** 当前的橡皮筋显示位移（控件像素）。 */
+    val overscrollDisplayX: Double get() = overscrollX
+    val overscrollDisplayY: Double get() = overscrollY
 
     /**
      * 画面是否偏离了居中位置（缩放或平移过）。
@@ -99,7 +118,8 @@ class RemoteViewport(
         val height = base.contentHeight * scale
         val offsetX = clampOffsetX(boxWidth, width, base, panX)
         val offsetY = clampOffsetY(boxHeight, height, base, panY)
-        return LetterboxFit(width, height, offsetX, offsetY)
+        // 橡皮筋只在这里生效：画面上跟着手指多走一段，松手弹回，几何状态一个字节都不动。
+        return LetterboxFit(width, height, offsetX + overscrollX, offsetY + overscrollY)
     }
 
     /**
@@ -205,6 +225,9 @@ class RemoteViewport(
         factor: Double,
     ): Boolean {
         if (!factor.isFinite() || factor <= 0.0) return false
+        // 捏合与橡皮筋是两回事：开始缩放就把那条一次性的视觉位移收掉。
+        overscrollX = 0.0
+        overscrollY = 0.0
         // 注意：**不清**平移。pan 是用户拖出来的位移，捏合不应把它抹掉；
         // 而锚点本身也只表达「这一点不动」，不携带位移量。两者互不干涉，各管一个自由度。
         val before = fit(boxWidth, boxHeight)
@@ -238,7 +261,13 @@ class RemoteViewport(
      * 夹的是**目标**而不是**增量**：先把「加上位移后想去的位置」算出来再夹，用夹紧后的
      * 结果反解平移量，因此在边界上继续拖不会累计出一个假的平移量（否则往回拖时画面会先不动一段）。
      */
-    fun applyPan(boxWidth: Double, boxHeight: Double, dxPx: Double, dyPx: Double): Boolean {
+    fun applyPan(
+        boxWidth: Double,
+        boxHeight: Double,
+        dxPx: Double,
+        dyPx: Double,
+        maxOverscrollPx: Double = 0.0,
+    ): Boolean {
         if (!dxPx.isFinite() || !dyPx.isFinite()) return false
         if (dxPx == 0.0 && dyPx == 0.0) return false
         if (!isZoomed) return false
@@ -253,14 +282,50 @@ class RemoteViewport(
         val targetY = clampOffsetY(boxHeight, height, base, panY + dyPx)
         val nextX = targetX - clampOffsetX(boxWidth, width, base, 0.0)
         val nextY = targetY - clampOffsetY(boxHeight, height, base, 0.0)
-        if (abs(nextX - panX) < PAN_EPSILON && abs(nextY - panY) < PAN_EPSILON) return false
+        val consumedX = nextX - panX
+        val consumedY = nextY - panY
         panX = nextX
         panY = nextY
-        return true
+        // 被边界吃掉的那部分位移按 1/3 折进「显示用」橡皮筋：手指继续拖还能看见一点反馈，
+        // 说明「到边了」；但最多 [maxOverscrollPx]（24dp），再多就成能拽出黑边了。
+        var rubberMoved = false
+        if (maxOverscrollPx > 0.0) {
+            val wantX = (overscrollX + (dxPx - consumedX) / 3.0)
+                .coerceIn(-maxOverscrollPx, maxOverscrollPx)
+            val wantY = (overscrollY + (dyPx - consumedY) / 3.0)
+                .coerceIn(-maxOverscrollPx, maxOverscrollPx)
+            rubberMoved = abs(wantX - overscrollX) >= PAN_EPSILON ||
+                abs(wantY - overscrollY) >= PAN_EPSILON
+            overscrollX = wantX
+            overscrollY = wantY
+        }
+        val geometryMoved = consumedX != 0.0 || consumedY != 0.0
+        return geometryMoved || rubberMoved
+    }
+
+    /**
+     * 橡皮筋回弹一步：按 [fraction]（0..1）把显示位移往 0 收，返回「是否还没归零」。
+     *
+     * 由宿主按帧驱动（约 150ms 收完）：几何状态完全不知道这条动画存在。
+     */
+    /** 是否还挂着橡皮筋位移（松手后要不要启动回弹，就看这一条）。 */
+    val hasOverscroll: Boolean
+        get() = overscrollX != 0.0 || overscrollY != 0.0
+
+    fun settleOverscroll(fraction: Double): Boolean {
+        val keep = 1.0 - fraction.coerceIn(0.0, 1.0)
+        overscrollX *= keep
+        overscrollY *= keep
+        // 亚像素就算收干净：按 PAN_EPSILON（1e-6）判会多转三十多帧，回弹尾巴拖得肉眼可见。
+        if (abs(overscrollX) < SUBPIXEL) overscrollX = 0.0
+        if (abs(overscrollY) < SUBPIXEL) overscrollY = 0.0
+        return overscrollX != 0.0 || overscrollY != 0.0
     }
 
     /** 复位到 1.0x（居中、无缩放、无平移）。 */
     fun reset() {
+        overscrollX = 0.0
+        overscrollY = 0.0
         scale = 1.0
         anchorU = 0.5
         anchorV = 0.5
@@ -280,6 +345,12 @@ class RemoteViewport(
 
         /** 双指平移的起效带宽：5% 以内视为「没放大」，那时双指拖动该滚远端页面。 */
         const val PAN_SCALE_BAND: Double = 0.05
+
+        /** 橡皮筋最大位移（dp）：超过 24dp 就像「画面被拽出来了」，不像弹性。 */
+        const val MAX_OVERSCROLL_DP: Double = 24.0
+
+        /** 回弹收尾阈值（控件像素）：小于半个像素就当已经回到原位。 */
+        private const val SUBPIXEL: Double = 0.5
 
         /** 平移量小于该值视为 0（浮点残留）。 */
         const val PAN_EPSILON: Double = 1e-6
