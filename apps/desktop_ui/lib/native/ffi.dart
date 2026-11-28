@@ -445,13 +445,18 @@ class NycdeskFfi {
     _bind();
   }
 
-  /// 仅在 Windows 桌面进程里调用；测试不要走这里（用注入的假实现）。
+  /// 仅在 Windows / Linux 桌面进程里调用；测试不要走这里（用注入的假实现）。
   factory NycdeskFfi.open([String name = 'nycdesk_ffi.dll']) {
     return NycdeskFfi(DynamicLibrary.open(name));
   }
 
   // ignore: unused_field
   final DynamicLibrary _library;
+
+  /// 已加载的库句柄。给可选符号绑定（如 Linux 的 `nycdesk_frame_copy`）复用：
+  /// 同一实例指针必须与同一份代码段配对，不能再按文件名 dlopen 一次。
+  DynamicLibrary get library => _library;
+
   late final _Int32VoidDart _abiVersion;
 
   /// v1.11 验签原语；null = 本机 DLL 没有这条导出（老版本）。

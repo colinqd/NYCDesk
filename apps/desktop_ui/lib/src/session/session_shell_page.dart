@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
@@ -55,6 +56,7 @@ class SessionShellPage extends StatefulWidget {
     this.onSelectDisplay,
     this.embedded = false,
     this.showDiagnostics = false,
+    this.cpuFrames,
   });
 
   /// 嵌在应用壳里：不画自己的 Scaffold/AppBar（壳负责导航与状态条）。
@@ -95,6 +97,12 @@ class SessionShellPage extends StatefulWidget {
   /// 选屏入口（FFI v1.12）。null = 当前网关没有多屏通道（预览/测试/老 DLL）：
   /// 会话页据此**不显示**选择入口，而不是给一个按下去只会失败的菜单。
   final int Function(int displayId)? onSelectDisplay;
+
+  /// Linux 的 CPU 上屏帧（`FramePull.frames`）。
+  ///
+  /// null = 走原有纹理/占位路径：Windows 的共享纹理行为一个字节都不变。
+  /// Linux embedder 没有外部纹理接口，只能把解码后的 [ui.Image] 画进 RawImage。
+  final ValueListenable<ui.Image?>? cpuFrames;
 
   @override
   State<SessionShellPage> createState() => _SessionShellPageState();
@@ -485,6 +493,7 @@ class _SessionShellPageState extends State<SessionShellPage>
                   displays: _displays,
                   selectedDisplayId: _selectedDisplayId,
                   onSelectDisplay: widget.onSelectDisplay,
+                  cpuFrames: widget.cpuFrames,
                 ),
                 const SizedBox(height: 16),
                 SessionInputPad(
@@ -982,6 +991,7 @@ class SessionVideoDock extends StatefulWidget {
     this.displays = const <RemoteDisplay>[],
     this.selectedDisplayId = 0,
     this.onSelectDisplay,
+    this.cpuFrames,
   });
 
   final int? textureId;
@@ -1023,6 +1033,9 @@ class SessionVideoDock extends StatefulWidget {
 
   /// 选屏回调；null = 当前网关没有多屏通道（预览/测试/老 DLL），同样不给入口。
   final int Function(int displayId)? onSelectDisplay;
+
+  /// CPU 上屏帧（Linux）。null = 没有这条通道，画面按纹理/占位显示（Windows 默认）。
+  final ValueListenable<ui.Image?>? cpuFrames;
 
   @override
   State<SessionVideoDock> createState() => _SessionVideoDockState();
@@ -1399,24 +1412,50 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
 
   Widget _buildVideo(ThemeData theme) {
     final int? id = widget.textureId;
-    if (id == null) {
-      return Container(
-        key: const Key('videoPlaceholder'),
-        alignment: Alignment.center,
-        color: theme.colorScheme.surfaceContainerHighest,
-        child: const Padding(
-          padding: EdgeInsets.all(16),
-          child: Text(
-            '原生纹理尚未创建（FFI 已就绪；远端画面待会话落帧）',
-            textAlign: TextAlign.center,
-          ),
-        ),
+    if (id != null) {
+      return Texture(
+        key: const Key('sessionTexture'),
+        textureId: id,
+        filterQuality: FilterQuality.low,
       );
     }
-    return Texture(
-      key: const Key('sessionTexture'),
-      textureId: id,
-      filterQuality: FilterQuality.low,
+    final ValueListenable<ui.Image?>? frames = widget.cpuFrames;
+    if (frames == null) {
+      // 没有纹理也没有 CPU 帧源：保持原占位（Windows 的既有行为）。
+      return _buildVideoPlaceholder(theme);
+    }
+    // 还没有帧时仍显示原占位：这块地方在首帧到达前就存在，用户看到的是
+    // 「等帧」而不是一块突然出现的黑。
+    return ValueListenableBuilder<ui.Image?>(
+      valueListenable: frames,
+      builder: (BuildContext context, ui.Image? image, Widget? _) {
+        if (image == null) {
+          return _buildVideoPlaceholder(theme);
+        }
+        return RawImage(
+          key: const Key('sessionCpuFrame'),
+          image: image,
+          // 与 Texture 路径同口径：画面不拉伸（contentRect 已按远端比例算好），
+          // 低过滤质量换来逐像素清晰度，远端文字才看得清。
+          fit: BoxFit.contain,
+          filterQuality: FilterQuality.low,
+        );
+      },
+    );
+  }
+
+  Widget _buildVideoPlaceholder(ThemeData theme) {
+    return Container(
+      key: const Key('videoPlaceholder'),
+      alignment: Alignment.center,
+      color: theme.colorScheme.surfaceContainerHighest,
+      child: const Padding(
+        padding: EdgeInsets.all(16),
+        child: Text(
+          '原生纹理尚未创建（FFI 已就绪；远端画面待会话落帧）',
+          textAlign: TextAlign.center,
+        ),
+      ),
     );
   }
 

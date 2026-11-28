@@ -8,20 +8,12 @@ import 'package:nycdesk_desktop_ui/src/session/input_pad_state.dart'
     show inputModifierCtrl;
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 
+import 'support/session_page.dart';
+
 /// 「真实连接中」的会话摘要：`inputEnabled` 要求 nativeBacked + sessionRunning + onInput
 /// 三者同时成立，缺一个键盘转发就是关的，测不到修饰键。
 SessionSummary liveSession(String deviceName, {bool running = true}) =>
-    SessionSummary(
-      host: '127.0.0.1',
-      port: 3389,
-      deviceName: deviceName,
-      transport: SessionTransport.tls,
-      pinSourceLabel: '本地配置',
-      nativeBacked: true,
-      textureId: 42,
-      textureRegistered: true,
-      sessionRunning: running,
-    );
+    sessionSummaryForTests(deviceName: deviceName, running: running);
 
 /// 挂载会话页（**文本通道开启**：onText 非 null 才有 IME 落点），并把 post-frame
 /// 里的焦点请求跑到落地。
@@ -31,22 +23,16 @@ Future<void> pumpTextChannelPage(
   required int Function(String text, int replaceLen) onText,
   bool running = true,
 }) async {
-  tester.view.devicePixelRatio = 1.0;
-  tester.view.physicalSize = const Size(1280, 2000);
-  addTearDown(tester.view.reset);
-  await tester.pumpWidget(MaterialApp(
-    home: SessionShellPage(
-      session: liveSession('设备 A', running: running),
-      onDisconnect: () {},
-      onInput: (DesktopInputEvent event) {
-        events.add(event);
-        return 0;
-      },
-      onText: onText,
-    ),
-  ));
-  await tester.pump();
-  await tester.pump();
+  await pumpSessionShellPage(
+    tester,
+    session: liveSession('设备 A', running: running),
+    onInput: (DesktopInputEvent event) {
+      events.add(event);
+      return 0;
+    },
+    onText: onText,
+    pumps: 2,
+  );
 }
 
 TextField imeField(WidgetTester tester) =>

@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'ffi.dart';
+import 'frame_pull.dart';
 
 /// 主控端输入事件（与 `session.input` 同口径，坐标 0..10000 归一）。
 ///
@@ -102,6 +103,52 @@ const int desktopButtonNone = 0;
 const int desktopButtonLeft = 1;
 const int desktopButtonRight = 2;
 const int desktopButtonMiddle = 3;
+
+/// 当前平台的 FFI 原生库文件名；null = 本平台没有对应的平台层实现（macOS 等）。
+///
+/// 库名不能写死 `nycdesk_ffi.dll`：Linux 上是同一个 C ABI 的 `libnycdesk_ffi.so`，
+/// 只是视频通道改成 CPU 拷帧（Linux embedder 没有外部纹理接口）。
+String? defaultDesktopNativeLibraryName() {
+  if (Platform.isWindows) {
+    return 'nycdesk_ffi.dll';
+  }
+  if (Platform.isLinux) {
+    return 'libnycdesk_ffi.so';
+  }
+  return null;
+}
+
+/// 原生库查找顺序：`NYCDESK_FFI_PATH` 覆盖 → 可执行文件同目录 → 系统库名。
+///
+/// 为什么要「可执行文件同目录」这一跳：Flutter 的 Linux bundle 把可执行文件放在
+/// bundle 根、把依赖库放在 bundle/lib，而 dlopen 的搜索路径既不含 exe 目录也不含
+/// 相对的 lib，所以打包后 exe 旁边那份 .so 不会被自动找到。Windows 本来就先搜 exe
+/// 目录，这一跳在那边与传统行为等价。
+///
+/// 抽成纯函数是为了可单测：真正加载需要 .so/.dll，测试机上不一定有。
+String resolveNativeLibraryPath({
+  required String libraryName,
+  required String? envPath,
+  required String? resolvedExecutable,
+  String? pathSeparator,
+  bool Function(String path)? exists,
+}) {
+  final String separator = pathSeparator ?? Platform.pathSeparator;
+  final String override = (envPath ?? '').trim();
+  if (override.isNotEmpty) {
+    return override;
+  }
+  final String executable = resolvedExecutable ?? '';
+  final int cut = executable.lastIndexOf(separator);
+  if (cut > 0) {
+    final String candidate =
+        '${executable.substring(0, cut)}$separator$libraryName';
+    if (exists?.call(candidate) ?? File(candidate).existsSync()) {
+      return candidate;
+    }
+  }
+  return libraryName;
+}
 
 /// 桌面原生桥的抽象。所有 UI/网关只依赖这个接口；真实 DLL 只在
 /// [FfiDesktopNative.open] 里加载，widget 测试注入假实现即可。
@@ -255,29 +302,54 @@ class FfiDesktopNative implements DesktopNative {
     }
   }
 
-  /// 只在 Windows 桌面进程里成功；DLL 缺失、ABI 不匹配都会抛异常。
-  factory FfiDesktopNative.open([String name = 'nycdesk_ffi.dll']) {
-    if (!Platform.isWindows) {
-      throw UnsupportedError('nycdesk_ffi.dll 仅支持 Windows');
+  /// 只在 Windows / Linux 桌面进程里成功；库缺失、ABI 不匹配都会抛异常。
+  /// macOS 等平台仍拒绝：那边的 FFI 平台层没有对应实现，假装加载只会拖到运行期。
+  factory FfiDesktopNative.open([String? name]) {
+    final String? library = name ?? defaultDesktopNativeLibraryName();
+    if (library == null) {
+      throw UnsupportedError(
+          'nycdesk_ffi 仅支持 Windows/Linux（当前平台：${Platform.operatingSystem}）');
     }
-    final NycdeskFfi ffi = NycdeskFfi.open(name);
+    // 显式传入名字（测试/特殊部署）时按给定值打开，不再套查找链：调用方给了准确路径，
+    // 环境变量就不该偷偷把它换掉。
+    final String path = name != null
+        ? library
+        : resolveNativeLibraryPath(
+            libraryName: library,
+            envPath: Platform.environment['NYCDESK_FFI_PATH'],
+            resolvedExecutable: Platform.resolvedExecutable,
+          );
+    final NycdeskFfi ffi = NycdeskFfi.open(path);
     if (!ffi.isCompatible) {
       throw UnsupportedError(
-          'nycdesk_ffi.dll ABI ${ffi.abiVersion} 与 Dart 绑定的主版本 $kNycdeskFfiVersionMajor 不匹配');
+          '$library ABI ${ffi.abiVersion} 与 Dart 绑定的主版本 $kNycdeskFfiVersionMajor 不匹配');
     }
     return FfiDesktopNative._(ffi);
   }
 
   /// UI 启动时的容错入口：任何失败都返回 null，由调用方回退到「后端未接入」。
-  static FfiDesktopNative? tryOpen([String name = 'nycdesk_ffi.dll']) {
-    if (!Platform.isWindows) {
-      return null;
-    }
+  static FfiDesktopNative? tryOpen([String? name]) {
     try {
       return FfiDesktopNative.open(name);
     } catch (_) {
       return null;
     }
+  }
+
+  /// Linux 的 CPU 上屏通道；Windows 走共享纹理，返回 null。
+  ///
+  /// 必须复用**已加载的同一个库句柄**：按文件名再 dlopen 一次，Linux 上可能解析到
+  /// 另一个路径下的同名 .so，实例指针来自 A 库而代码段来自 B 库，是最难查的一类崩溃。
+  FramePull? createCpuFramePull({Duration interval = FramePull.defaultInterval}) {
+    if (!Platform.isLinux) {
+      return null;
+    }
+    final FfiFrameSource source = FfiFrameSource(_ffi.library, _instance);
+    if (!source.available) {
+      // 老库没有 nycdesk_frame_copy：保持「没有 CPU 帧源」，界面回落到占位，不伪造画面。
+      return null;
+    }
+    return FramePull(source: source, interval: interval);
   }
 
   final NycdeskFfi _ffi;

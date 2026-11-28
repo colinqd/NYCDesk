@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
@@ -277,6 +278,12 @@ abstract class PairingGateway {
   /// null = 当前网关没有原生后端（预览/测试）或 DLL 太老：会话页据此**隐藏**锁定入口，
   /// 而不是给一个按下去只会失败的按钮。
   RelativePointerTransport? get relativePointer => null;
+
+  /// Linux 的 CPU 上屏帧（Flutter Linux embedder 没有外部纹理接口）。
+  ///
+  /// null = 当前平台/后端不走 CPU 路径：Windows 用共享纹理，预览网关没有画面。
+  /// 会话页据此回落到原有纹理/占位行为，Windows 的渲染路径不受影响。
+  ValueListenable<ui.Image?>? get cpuFrames => null;
 }
 
 /// 生产默认：原生配对后端尚未接入。

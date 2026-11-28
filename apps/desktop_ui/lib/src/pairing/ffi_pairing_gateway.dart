@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
 import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 import '../../native/ffi_error_map.dart';
+import '../../native/frame_pull.dart';
 import '../../native/relative_pointer.dart';
 import '../../native/texture_registrar.dart';
 import 'pairing_gateway.dart';
@@ -73,8 +75,14 @@ class FfiPairingGateway implements PairingGateway {
   final ValueNotifier<SessionLiveState> _live =
       ValueNotifier<SessionLiveState>(const SessionLiveState());
 
+  /// Linux 的 CPU 帧拉取；null = 本次会话不走 CPU 路径（Windows / 老库 / 假后端）。
+  FramePull? _cpuFrames;
+
   @override
   ValueListenable<SessionLiveState> get liveState => _live;
+
+  @override
+  ValueListenable<ui.Image?>? get cpuFrames => _cpuFrames?.frames;
 
   @override
   RelativePointerTransport? get relativePointer => NativeRelativePointer(native);
@@ -110,6 +118,10 @@ class FfiPairingGateway implements PairingGateway {
     if (attempt != _attempt) {
       return const PairingCancelled();
     }
+    // Linux 没有共享纹理，视频走 CPU 拷帧；必须放在建纹理之前 —— Linux 的
+    // texture_create 会失败，但 CPU 通道的成败与纹理无关。Windows 上这里恒为无操作，
+    // 既有纹理路径一个字节都不变。
+    _startCpuFrames();
     final int token = native.createTexture(
       width: textureWidth,
       height: textureHeight,
@@ -170,6 +182,30 @@ class FfiPairingGateway implements PairingGateway {
         remoteHeight: _frameHeight ?? (hasTexture ? textureHeight : null),
       ),
     );
+  }
+
+  /// 起 CPU 帧拉取（仅 Linux，且库确有 `nycdesk_frame_copy`）。
+  ///
+  /// 建不起来就保持 null：会话页回落到原占位，不伪造画面。同时复用帧就绪事件流
+  /// 只为拿到真实分辨率（letterbox 与点击落点都按它算）；Linux 上没有引擎纹理，
+  /// `_resizeToFrame` 会自己空转，不会去动不存在的共享句柄。
+  void _startCpuFrames() {
+    _cpuFrames?.dispose();
+    _cpuFrames = null;
+    final DesktopNative backend = native;
+    if (backend is! FfiDesktopNative) {
+      return; // 假后端（测试/预览）没有原生实例指针
+    }
+    final FramePull? pull = backend.createCpuFramePull();
+    if (pull == null) {
+      return;
+    }
+    _cpuFrames = pull;
+    _frameSubscription?.cancel();
+    _frameSubscription = native.frameReadyEvents.listen(_onFrameReady);
+    _frameFailureSubscription?.cancel();
+    _frameFailureSubscription = native.frameFailures.listen(_onFrameFailure);
+    pull.start();
   }
 
   /// 必须走明文的原因；null = 可以（也应该）走 TLS。
@@ -405,6 +441,15 @@ class FfiPairingGateway implements PairingGateway {
     }
     _frameWidth = frame.width;
     _frameHeight = frame.height;
+    if (_cpuFrames != null && _engineTextureId == null) {
+      // CPU 上屏（Linux）没有引擎纹理要重建，但比例必须跟着真实帧走：
+      // 否则 letterbox 与点击落点会一直按配对时的猜测尺寸算。
+      _live.value = _live.value.copyWith(
+        remoteWidth: frame.width,
+        remoteHeight: frame.height,
+      );
+      return;
+    }
     unawaited(_resizeToFrame(frame.width, frame.height));
   }
 
@@ -488,6 +533,10 @@ class FfiPairingGateway implements PairingGateway {
     await _frameFailureSubscription?.cancel();
     _frameFailureSubscription = null;
     _stopStatsPolling();
+    // CPU 帧拉取的 Timer 与图必须随会话一起结束：不解码到已断开的实例上，
+    // 也不把一个 ui.Image 留在页面手里（RawImage 会继续画一张冻结的旧画面）。
+    _cpuFrames?.dispose();
+    _cpuFrames = null;
     _frameWidth = null;
     _frameHeight = null;
     _live.value = const SessionLiveState();
