@@ -243,35 +243,36 @@ class _AppShellState extends State<AppShell> {
   }
 
   Widget _buildContent() {
+    // 每页先算成一个局部变量再交给 IndexedStack：四个页面的构造参数都很长，
+    // 直接嵌在 children 里会变成一坨看不出结构的嵌套调用。
+    final Widget controlPage = PairingPage(
+      gateway: widget.gateway,
+      controller: _pairing,
+      embedded: true,
+      endpointStore: widget.endpointStore,
+      trust: widget.trust,
+      controlled: widget.controlled,
+      autoHost: widget.autoHost,
+      autoPort: widget.autoPort,
+      autoCode: widget.autoCode,
+      showDiagnostics: _settings.diagnosticsOverlay,
+      endpointRevision: _endpointRevision,
+    );
+    final Widget controlledPage = ControlledPage(controller: widget.controlled, embedded: true);
+    final Widget settingsPage = SettingsPage(
+      endpointStore: widget.endpointStore,
+      settingsStore: widget.settingsStore,
+      trust: widget.trust,
+      identityProbe: widget.identityProbe,
+      initialSettings: _settings,
+      onSettingsChanged: _onSettingsChanged,
+      onEndpointChanged: () => setState(() => _endpointRevision++),
+    );
+    final Widget logsPage = LogsPage(buffer: widget.logBuffer, directory: widget.logDirectory);
     // IndexedStack 而不是按需构建：切到设置再切回来，配对表单不该被清空。
     return IndexedStack(
       index: _tab.index,
-      children: <Widget>[
-        PairingPage(
-          gateway: widget.gateway,
-          controller: _pairing,
-          embedded: true,
-          endpointStore: widget.endpointStore,
-          trust: widget.trust,
-          controlled: widget.controlled,
-          autoHost: widget.autoHost,
-          autoPort: widget.autoPort,
-          autoCode: widget.autoCode,
-          showDiagnostics: _settings.diagnosticsOverlay,
-          endpointRevision: _endpointRevision,
-        ),
-        ControlledPage(controller: widget.controlled, embedded: true),
-        SettingsPage(
-          endpointStore: widget.endpointStore,
-          settingsStore: widget.settingsStore,
-          trust: widget.trust,
-          identityProbe: widget.identityProbe,
-          initialSettings: _settings,
-          onSettingsChanged: _onSettingsChanged,
-          onEndpointChanged: () => setState(() => _endpointRevision++),
-        ),
-        LogsPage(buffer: widget.logBuffer, directory: widget.logDirectory),
-      ],
+      children: <Widget>[controlPage, controlledPage, settingsPage, logsPage],
     );
   }
 }

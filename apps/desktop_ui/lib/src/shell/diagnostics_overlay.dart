@@ -52,7 +52,7 @@ class AppDiagnosticsOverlay extends StatelessWidget {
       listenable: controlled,
       builder: (BuildContext context, Widget? _) {
         final List<(String, String)> rows = <(String, String)>[
-          ('被控', _phaseLabel(controlled.phase)),
+          ('被控', controlledPhaseLabel(controlled.phase)),
           ('被控端口', controlled.port?.toString() ?? '—'),
           ('注入条数', '${controlled.appliedInputs}'),
           if (controlled.sessionPin != null)
@@ -63,23 +63,6 @@ class AppDiagnosticsOverlay extends StatelessWidget {
         return IgnorePointer(child: DiagnosticsPanel(rows: rows));
       },
     );
-  }
-}
-
-String _phaseLabel(ControlledPhase phase) {
-  switch (phase) {
-    case ControlledPhase.idle:
-      return '未被控';
-    case ControlledPhase.starting:
-      return '启动中';
-    case ControlledPhase.waiting:
-      return '等待配对';
-    case ControlledPhase.controlling:
-      return '正在被控';
-    case ControlledPhase.stopping:
-      return '正在断开';
-    case ControlledPhase.failed:
-      return '失败';
   }
 }
 

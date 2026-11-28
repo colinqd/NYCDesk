@@ -56,20 +56,20 @@ IdentitySnapshot parseIdentityOutput(Iterable<String> lines) {
       continue;
     }
     if (line.startsWith('identity_meta ')) {
-      container = _valueOf(line, 'container');
+      container = hostLineValue(line, 'container');
       continue;
     }
     if (line.startsWith('identity=ready')) {
-      fingerprint = _valueOf(line, 'fingerprint');
-      deviceId = _valueOf(line, 'device_id');
+      fingerprint = hostLineValue(line, 'fingerprint');
+      deviceId = hostLineValue(line, 'device_id');
       continue;
     }
     if (line.startsWith('identity=absent')) {
-      error = _valueOf(line, 'reason') ?? '宿主没有给出原因';
+      error = hostLineValue(line, 'reason') ?? '宿主没有给出原因';
       continue;
     }
     if (line.startsWith('identity=reset-failed')) {
-      error = _valueOf(line, 'reason') ?? '重置失败（宿主没有给出原因）';
+      error = hostLineValue(line, 'reason') ?? '重置失败（宿主没有给出原因）';
     }
   }
   return IdentitySnapshot(
@@ -79,17 +79,6 @@ IdentitySnapshot parseIdentityOutput(Iterable<String> lines) {
     containerName: container,
     error: fingerprint == null ? (error ?? '宿主没有返回身份信息') : null,
   );
-}
-
-String? _valueOf(String line, String key) {
-  final int at = line.indexOf('$key=');
-  if (at < 0) {
-    return null;
-  }
-  final int start = at + key.length + 1;
-  final int end = line.indexOf(' ', start);
-  final String value = end < 0 ? line.substring(start) : line.substring(start, end);
-  return value.isEmpty ? null : value;
 }
 
 /// 身份查询/重置失败（宿主缺失或输出不可解析）。

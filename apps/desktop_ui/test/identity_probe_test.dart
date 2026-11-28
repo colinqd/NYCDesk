@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'support/fixtures.dart';
+
 import 'package:nycdesk_desktop_ui/src/settings/identity_probe.dart';
 import 'package:nycdesk_desktop_ui/src/settings/log_buffer.dart';
 
@@ -67,7 +69,7 @@ void main() {
     });
 
     test('落盘时每行一条，读回来的内容与面板一致', () async {
-      final Directory dir = Directory.systemTemp.createTempSync('nycdesk-log-');
+      final Directory dir = tempDir('nycdesk-log-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final LogBuffer buffer = LogBuffer(filePath: '${dir.path}/desktop-ui.log');
       buffer.add('a');

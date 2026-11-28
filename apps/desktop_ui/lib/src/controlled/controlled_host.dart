@@ -42,14 +42,14 @@ ControlledHostSignal? parseControlledHostLine(String line) {
     return ControlledHostSignal(port: int.tryParse(text.substring(5).trim()));
   }
   if (text.startsWith('session_tls=on ')) {
-    final String? pin = _valueOf(text, 'spki_pin');
+    final String? pin = hostLineValue(text, 'spki_pin');
     return pin == null ? null : ControlledHostSignal(spkiPin: pin);
   }
   if (text.startsWith('srp_ok ')) {
     return const ControlledHostSignal(srpOk: true);
   }
   if (text.startsWith('input_stats ')) {
-    final String? applied = _valueOf(text, 'applied');
+    final String? applied = hostLineValue(text, 'applied');
     return applied == null
         ? null
         : ControlledHostSignal(appliedInputs: int.tryParse(applied));
@@ -67,7 +67,11 @@ ControlledHostSignal? parseControlledHostLine(String line) {
   return null;
 }
 
-String? _valueOf(String line, String key) {
+/// 取 `key=value` 里的值（value 到下一个空格或行尾为止）。
+///
+/// 宿主的两类输出（启动横幅 `port=` / `spki_pin=`、身份诊断 `fingerprint=` / `device_id=`）
+/// 都是这个形状；身份探针复用它，免得同一段解析写两遍、改一处漏一处。
+String? hostLineValue(String line, String key) {
   final int at = line.indexOf('$key=');
   if (at < 0) {
     return null;

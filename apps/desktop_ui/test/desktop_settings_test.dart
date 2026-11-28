@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'support/fixtures.dart';
+
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
@@ -79,7 +81,7 @@ void main() {
     });
 
     test('写盘后另一个 store 实例读到同一份（跨进程口径：两个独立实例）', () async {
-      final Directory dir = Directory.systemTemp.createTempSync('nycdesk-settings-');
+      final Directory dir = tempDir('nycdesk-settings-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final SettingsStore writer = SettingsStore(paths: SettingsPaths(path: '${dir.path}/s.json'));
       const DesktopSettings settings = DesktopSettings(
@@ -97,7 +99,7 @@ void main() {
     });
 
     test('文件不存在 = 默认值，不报错也不留警告', () async {
-      final Directory dir = Directory.systemTemp.createTempSync('nycdesk-settings-');
+      final Directory dir = tempDir('nycdesk-settings-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final SettingsStore store =
           SettingsStore(paths: SettingsPaths(path: '${dir.path}/missing.json'));
@@ -189,7 +191,7 @@ void main() {
 
   group('端点用户层写盘', () {
     test('没改 pin 时用户层只有 host/port（继承配置层）', () async {
-      final Directory dir = Directory.systemTemp.createTempSync('nycdesk-user-');
+      final Directory dir = tempDir('nycdesk-user-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final EndpointStore store = EndpointStore(
         paths: EndpointPaths(
@@ -205,7 +207,7 @@ void main() {
     });
 
     test('手改过 pin 时才写 pins，且能被解析回同一份（往返）', () async {
-      final Directory dir = Directory.systemTemp.createTempSync('nycdesk-user-');
+      final Directory dir = tempDir('nycdesk-user-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final EndpointStore store = EndpointStore(
         paths: EndpointPaths(
