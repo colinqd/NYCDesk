@@ -1,0 +1,124 @@
+package com.nycdesk.app.protocol
+
+/**
+ * 入站会话控制相关消息（schema_rev 12）：两条 ack + session.error。
+ *
+ * 判别与 native `protocol_dispatch.hpp` 用**同一条**判据：`action` 决定是哪一族，
+ * `ok` 是否出现决定是请求还是应答。两端各写一份不同的判据，就是「一条消息在两边被
+ * 解释成两件事」的起点 —— 而这里判错的后果是「把 ack 当未知消息回错」，两端互刷错误。
+ *
+ * 为什么这些类不在 Msg 对象里：Msg 负责**出站**（构造线上 JSON），这里负责**入站**
+ * （把一帧 JSON 解成类型）。混在一起后，任何一次出站字段改动都会让人顺手改到解析路径。
+ */
+sealed class SessionControlAck {
+    abstract val seq: Long
+    abstract val ok: Boolean
+    abstract val errorCode: String
+    abstract val message: String
+
+    /** `session.lock_screen_ack`（id=16）。 */
+    data class LockScreen(
+        override val seq: Long,
+        override val ok: Boolean,
+        val lockError: Long,
+        override val errorCode: String,
+        override val message: String,
+    ) : SessionControlAck()
+
+    /** `session.privacy_screen_ack`（id=18）。[captureExcluded] 为 false 且 [ok] 时是**降级**。 */
+    data class PrivacyScreen(
+        override val seq: Long,
+        override val ok: Boolean,
+        val enabled: Boolean,
+        val captureExcluded: Boolean,
+        override val errorCode: String,
+        override val message: String,
+    ) : SessionControlAck()
+
+    companion object {
+        /**
+         * 从已解析的 JSON 对象里取一条 ack；不是控制应答就返回 null。
+         *
+         * `ok` 必须真的是布尔值：C++ 生成物把 required bool 无条件写出去，所以缺 ok 的
+         * 对象一定是**请求**（对端在向我们请求锁屏/隐私屏），不能当应答吃进来。
+         */
+        fun parse(root: Map<*, *>): SessionControlAck? {
+            val action = root.str("action") ?: return null
+            val ok = root["ok"] as? Boolean ?: return null
+            val seq = root.long("seq") ?: return null
+            val errorCode = root.str("error_code") ?: ""
+            val message = root.str("message") ?: ""
+            return when (action) {
+                Msg.CONTROL_LOCK_SCREEN -> LockScreen(
+                    seq = seq,
+                    ok = ok,
+                    lockError = root.long("lock_error") ?: 0L,
+                    errorCode = errorCode,
+                    message = message,
+                )
+                // capture_excluded 缺省按 false：宁可显示「降级」也不要假装远端画面没事。
+                Msg.CONTROL_PRIVACY_SCREEN -> PrivacyScreen(
+                    seq = seq,
+                    ok = ok,
+                    enabled = root["enabled"] as? Boolean ?: false,
+                    captureExcluded = root["capture_excluded"] as? Boolean ?: false,
+                    errorCode = errorCode,
+                    message = message,
+                )
+                else -> null
+            }
+        }
+    }
+}
+
+/**
+ * `session.error`（id=10）里本端用得上的字段。
+ *
+ * 只为一件事存在：老宿主收到不认识的 `session.lock_screen` / `session.privacy_screen`
+ * 时会回一条 `VERSION_UNSUPPORTED`（「明确回错，不静默丢弃」），界面要据此说
+ * 「远端版本不支持」而不是让用户以为按钮坏了。
+ */
+data class SessionErrorWire(
+    val code: String,
+    val message: String,
+    val fatal: Boolean,
+) {
+    companion object {
+        fun parse(root: Map<*, *>): SessionErrorWire? {
+            if (root.containsKey("action")) return null  // 控制族自己的消息，不是 error
+            val code = root.str("code") ?: return null
+            return SessionErrorWire(
+                code = code,
+                message = root.str("message") ?: "",
+                fatal = root["fatal"] as? Boolean ?: false,
+            )
+        }
+    }
+}
+
+/** 一帧入站 JSON 解出来的「与远端控制有关的事」。其余帧（输入回显、统计）不是它。 */
+sealed class RemoteControlInbound {
+    data class Ack(val ack: SessionControlAck) : RemoteControlInbound()
+    data class PeerError(val error: SessionErrorWire) : RemoteControlInbound()
+
+    companion object {
+        /**
+         * 解析一帧会话 JSON。不是控制相关的帧返回 null（调用方继续按回显处理）。
+         *
+         * 先做字符串预筛再 parse：这条函数在输入回显通道上（拖动时 60–120 帧/秒），
+         * 每帧都完整解一遍 JSON 是白烧 CPU，而 ack/error 一秒钟最多几条。
+         */
+        fun parse(text: String): RemoteControlInbound? {
+            if (!text.startsWith("{")) return null
+            if (!text.contains("\"action\"") && !text.contains("\"code\"")) return null
+            val root = try {
+                Json.parse(text) as? Map<*, *> ?: return null
+            } catch (_: Exception) {
+                return null
+            }
+            SessionControlAck.parse(root)?.let { return Ack(it) }
+            SessionErrorWire.parse(root)?.let { return PeerError(it) }
+            return null
+        }
+    }
+}

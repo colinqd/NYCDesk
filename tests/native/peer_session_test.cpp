@@ -728,3 +728,213 @@ TEST(peer_session_capability_unsupported_on_config) {
   std::vector<std::uint8_t> unexpected;
   CHECK(pair.a->PollMessage(&unexpected) == Status::NotFound);
 }
+
+// schema_rev 12：锁屏请求必须真的落到注入点（handler），并把 ack 原样写回给对端。
+//
+// 这里用假 handler 而不是真后端：本用例要证明的是**分派链**（线上 JSON → 判别 →
+// 解码 → handler → ack 编码 → 发回），不是 LockWorkStation 能不能成功——那件事在
+// 无人值守的 CI 上根本不能测（会真的把机器锁掉）。
+TEST(peer_session_lock_screen_dispatched_and_acked) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  int calls = 0;
+  std::uint32_t seen_seq = 0;
+  bool throw_inside = false;
+  session.SetLockScreenHandler([&](const protocol::LockScreen& request,
+                                   protocol::LockScreenAck* ack) {
+    ++calls;
+    seen_seq = request.seq;
+    ack->action = protocol::ControlAction::LockScreen;
+    ack->seq = request.seq;
+    ack->ok = true;
+    ack->lock_error = 0;
+    if (throw_inside) {
+      throw 1;
+    }
+  });
+
+  protocol::LockScreen request{};
+  request.action = protocol::ControlAction::LockScreen;
+  request.seq = 42;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeLockScreen(request))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(calls, 1);
+  CHECK_EQ(seen_seq, static_cast<std::uint32_t>(42));
+  CHECK_EQ(session.control_requests_handled(), static_cast<std::uint64_t>(1));
+  CHECK_EQ(session.dropped_messages(), static_cast<std::uint64_t>(0));
+
+  std::string wire;
+  CHECK(ReadPeerJson(*pair.a, session, &wire));
+  protocol::LockScreenAck ack{};
+  CHECK(protocol::DecodeLockScreenAck(wire, &ack));
+  CHECK(ack.action == protocol::ControlAction::LockScreen);
+  CHECK_EQ(ack.seq, static_cast<std::uint32_t>(42));
+  CHECK(ack.ok);
+  CHECK_EQ(ack.lock_error, 0U);
+
+  // handler 抛异常也必须回一条「失败」而不是把会话打死：锁屏失败时对端要保持可用
+  // （它还要显示失败原因、还要继续发别的消息）。
+  throw_inside = true;
+  request.seq = 43;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeLockScreen(request))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+  CHECK_EQ(calls, 2);
+  CHECK(!session.peer_bye());
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+}
+
+// 没有后端时**不许**回 ok=true：主控端会显示「已锁屏」而本机毫无反应 ——
+// 那是最坏的一种错法（用户以为锁上了，转身就走）。
+TEST(peer_session_lock_screen_without_handler_reports_unsupported) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  protocol::LockScreen request{};
+  request.action = protocol::ControlAction::LockScreen;
+  request.seq = 7;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeLockScreen(request))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  std::string wire;
+  CHECK(ReadPeerJson(*pair.a, session, &wire));
+  protocol::LockScreenAck ack{};
+  CHECK(protocol::DecodeLockScreenAck(wire, &ack));
+  CHECK(!ack.ok);
+  CHECK_EQ(ack.error_code,
+           std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported)));
+}
+
+// 隐私屏：ack 必须带**实际**状态与降级位，而不是回显请求。
+TEST(peer_session_privacy_screen_ack_carries_effective_state) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  session.SetPrivacyScreenHandler([](const protocol::PrivacyScreen& request,
+                                     protocol::PrivacyScreenAck* ack) {
+    ack->action = protocol::ControlAction::PrivacyScreen;
+    ack->seq = request.seq;
+    // 模拟「要求开，但排除失败」的降级：ok=true、enabled=true、capture_excluded=false。
+    ack->ok = true;
+    ack->enabled = true;
+    ack->capture_excluded = false;
+  });
+
+  protocol::PrivacyScreen request{};
+  request.action = protocol::ControlAction::PrivacyScreen;
+  request.seq = 5;
+  request.enabled = true;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodePrivacyScreen(request))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  std::string wire;
+  CHECK(ReadPeerJson(*pair.a, session, &wire));
+  protocol::PrivacyScreenAck ack{};
+  CHECK(protocol::DecodePrivacyScreenAck(wire, &ack));
+  CHECK(ack.ok);
+  CHECK(ack.enabled);
+  CHECK(!ack.capture_excluded);
+  CHECK_EQ(ack.seq, static_cast<std::uint32_t>(5));
+}
+
+// 认不出的消息必须**明确回错**（schema_rev 12）：客户端据此显示「远端版本不支持」，
+// 而不是让用户以为按钮坏了 / 断线了。
+TEST(peer_session_unknown_message_gets_explicit_error) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  CHECK_EQ(pair.a->SendMessage(SpanOf(std::string(R"js({"future_message":true})js"))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(session.dropped_messages(), static_cast<std::uint64_t>(1));
+  CHECK_EQ(session.unsupported_messages(), static_cast<std::uint64_t>(1));
+
+  std::string wire;
+  CHECK(ReadPeerJson(*pair.a, session, &wire));
+  protocol::Error error{};
+  CHECK(protocol::DecodeError(wire, &error));
+  CHECK(error.code ==
+        std::string(protocol::ErrorCodeName(protocol::ErrorCode::VersionUnsupported)));
+  CHECK(!error.fatal);
+  // 回错之后会话仍然可用（这不是致命错误）。
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+  CHECK(!session.peer_bye());
+}
+
+// 反方向：对端发回来的 ack 必须被认出来并吃掉。
+// 落进兜底分支的话，两端会互刷 VERSION_UNSUPPORTED —— 一条正常 ack 被当成未知消息。
+TEST(peer_session_control_ack_is_accepted_not_answered) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  protocol::LockScreenAck ack{};
+  ack.action = protocol::ControlAction::LockScreen;
+  ack.seq = 9;
+  ack.ok = true;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeLockScreenAck(ack))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(session.control_acks_received(), static_cast<std::uint64_t>(1));
+  CHECK_EQ(session.unsupported_messages(), static_cast<std::uint64_t>(0));
+  CHECK_EQ(session.errors_sent(), static_cast<std::uint64_t>(0));
+  CHECK_EQ(session.dropped_messages(), static_cast<std::uint64_t>(0));
+}
+
+// 控制族的失败 ack 带 error_code / message 两个自由文本键，而 bye 的判据是
+// 「有 code 或 reason 键」—— 名字相近，misroute 的后果是「点一下隐私屏，会话就断了」。
+TEST(peer_session_control_messages_do_not_end_session) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+  session.SetPrivacyScreenHandler([](const protocol::PrivacyScreen& request,
+                                     protocol::PrivacyScreenAck* ack) {
+    ack->action = protocol::ControlAction::PrivacyScreen;
+    ack->seq = request.seq;
+    ack->ok = false;
+    ack->enabled = false;
+    ack->error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::Internal));
+    ack->message = "privacy screen could not be applied";
+  });
+
+  protocol::PrivacyScreen request{};
+  request.action = protocol::ControlAction::PrivacyScreen;
+  request.seq = 1;
+  request.enabled = true;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodePrivacyScreen(request))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK(!session.peer_bye());
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+  CHECK_EQ(session.dropped_messages(), static_cast<std::uint64_t>(0));
+}

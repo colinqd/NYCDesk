@@ -820,3 +820,97 @@ TEST(protocol_codec_error_code_role_conflict_capability_roundtrip) {
     CHECK(!ParseErrorCode("NOT_A_CODE", &parsed));
   }
 }
+
+// schema_rev 12：会话控制族（lock_screen / privacy_screen + 两条 ack）的编解码与形状判别。
+//
+// 这里同时钉住两件容易一起坏掉的事：
+//   1. 字段口径（seq 必填、action 必填、bool 不省略）—— 线上少一个键，对端就认不出消息；
+//   2. 判别函数（请求 vs ack）—— 判错了的后果不是「一条消息读不出」，而是把请求当 ack
+//      回一条 ack、或把 ack 当未知消息回错，两端互刷错误。
+TEST(protocol_codec_session_control_roundtrip) {
+  using namespace nycdesk::protocol;
+
+  LockScreen lock;
+  lock.action = ControlAction::LockScreen;
+  lock.seq = 42;
+  CheckRoundTrip(MsgID::LockScreen, lock, "LockScreen");
+
+  LockScreenAck lock_ack;
+  lock_ack.action = ControlAction::LockScreen;
+  lock_ack.seq = 42;
+  lock_ack.ok = false;
+  lock_ack.lock_error = 5;  // ERROR_ACCESS_DENIED：会话不可交互时的典型值
+  lock_ack.error_code = "INTERNAL";
+  lock_ack.message = "LockWorkStation failed on this host";
+  CheckRoundTrip(MsgID::LockScreenAck, lock_ack, "LockScreenAck");
+
+  PrivacyScreen privacy;
+  privacy.action = ControlAction::PrivacyScreen;
+  privacy.seq = 7;
+  privacy.enabled = true;
+  CheckRoundTrip(MsgID::PrivacyScreen, privacy, "PrivacyScreen");
+
+  PrivacyScreenAck privacy_ack;
+  privacy_ack.action = ControlAction::PrivacyScreen;
+  privacy_ack.seq = 7;
+  privacy_ack.ok = true;
+  privacy_ack.enabled = true;
+  privacy_ack.capture_excluded = false;  // 降级：远端也会黑
+  CheckRoundTrip(MsgID::PrivacyScreenAck, privacy_ack, "PrivacyScreenAck");
+
+  // 成功路径的可选字符串缺省：error_code / message 都不落键（与其它消息同一条判据）。
+  LockScreenAck ok_ack;
+  ok_ack.action = ControlAction::LockScreen;
+  ok_ack.seq = 1;
+  ok_ack.ok = true;
+  const std::string ok_wire = EncodeLockScreenAck(ok_ack);
+  CHECK(ok_wire.find("error_code") == std::string::npos);
+  CHECK(ok_wire.find("message") == std::string::npos);
+  // bool / 整数必须**无条件**落键：ack 的判别靠 ok 是否出现（见 protocol_dispatch.hpp），
+  // 省略一个 false 就会让一条 ack 变成「请求」。
+  CHECK(ok_wire.find("\"ok\":true") != std::string::npos);
+  CHECK(ok_wire.find("\"lock_error\":0") != std::string::npos);
+
+  // ---- 判别：action 决定是哪一族，ok 决定是请求还是 ack ----
+  nycdesk::json::Value node;
+  CHECK(nycdesk::IsOk(nycdesk::json::Parse(EncodeLockScreen(lock), &node)));
+  CHECK(IsLockScreenJson(node));
+  CHECK(!IsLockScreenAckJson(node));
+  CHECK(!IsPrivacyScreenJson(node));
+
+  CHECK(nycdesk::IsOk(nycdesk::json::Parse(EncodeLockScreenAck(lock_ack), &node)));
+  CHECK(IsLockScreenAckJson(node));
+  CHECK(!IsLockScreenJson(node));
+  CHECK(!IsPrivacyScreenAckJson(node));
+
+  CHECK(nycdesk::IsOk(nycdesk::json::Parse(EncodePrivacyScreen(privacy), &node)));
+  CHECK(IsPrivacyScreenJson(node));
+  CHECK(!IsPrivacyScreenAckJson(node));
+  CHECK(!IsLockScreenJson(node));
+
+  CHECK(nycdesk::IsOk(nycdesk::json::Parse(EncodePrivacyScreenAck(privacy_ack), &node)));
+  CHECK(IsPrivacyScreenAckJson(node));
+  CHECK(!IsPrivacyScreenJson(node));
+  CHECK(!IsLockScreenAckJson(node));
+
+  // 空对象既不是请求也不是 ack：会话层的兜底分支靠这条判据保证「{} 不会被当成锁屏」。
+  CHECK(nycdesk::IsOk(nycdesk::json::Parse("{}", &node)));
+  CHECK(!IsLockScreenJson(node));
+  CHECK(!IsLockScreenAckJson(node));
+  CHECK(!IsPrivacyScreenJson(node));
+  CHECK(!IsPrivacyScreenAckJson(node));
+
+  // ---- 必填与非法取值 ----
+  {
+    LockScreen missing_seq{};
+    // 少了 seq：必填键缺失必须拒绝。放过它的后果是 ack 回显一个 0，
+    // 客户端把「第 0 号请求的应答」对上一条早就不存在的请求。
+    CHECK(!DecodeLockScreen(R"({"action":"LockScreen"})", &missing_seq));
+    LockScreen missing_action{};
+    CHECK(!DecodeLockScreen(R"({"seq":1})", &missing_action));
+    LockScreen bad_action{};
+    CHECK(!DecodeLockScreen(R"({"action":"Reboot","seq":1})", &bad_action));
+    PrivacyScreen missing_enabled{};
+    CHECK(!DecodePrivacyScreen(R"({"action":"PrivacyScreen","seq":1})", &missing_enabled));
+  }
+}

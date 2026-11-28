@@ -2,6 +2,7 @@ package com.nycdesk.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -66,7 +67,10 @@ import com.nycdesk.app.net.TrustKeys
 import com.nycdesk.app.net.TrustResolver
 import com.nycdesk.app.protocol.Candidate
 import com.nycdesk.app.protocol.RemoteDisplay
+import com.nycdesk.app.protocol.RemoteControlInbound
 import com.nycdesk.app.protocol.Reply
+import com.nycdesk.app.protocol.SessionControlAck
+import com.nycdesk.app.session.RemoteControlState
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.EdgeAutoPan
 import com.nycdesk.app.view.OrientationChoice
@@ -168,6 +172,16 @@ class MainActivity : Activity() {
     /// 灵敏度那一行的读数与滑杆（只在「更多」展开时可见）。
     private lateinit var sensitivityLabel: TextView
     private lateinit var sensitivityBar: SeekBar
+
+    /// 远端锁屏 / 隐私屏（schema_rev 12）。
+    ///
+    /// 状态机单独成类（`session/RemoteControlState.kt`，纯 Kotlin + JVM 单测）：这个功能
+    /// 有两处「看起来对」的错法——锁屏后让用户以为断线了、隐私屏降级却报成功——都只有把
+    /// 判断从点击回调里挪出来才钉得住。
+    private val remoteControl = RemoteControlState()
+    private var remoteNotice: TextView? = null
+    private var lockScreenButton: TextView? = null
+    private var privacyScreenButton: TextView? = null
 
     /// 边缘自动平移：当前推力与最近一次指尖上报时刻（手指停住就不推）。
     private var edgePanPush = EdgeAutoPan.Push()
@@ -1161,7 +1175,6 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor("#99010409"))
             setPadding(dp(10), dp(2), dp(10), dp(2))
-            layoutParams = FrameLayout.LayoutParams(matched, wrap).apply { gravity = Gravity.TOP }
             isClickable = false
             isFocusable = false
         }
@@ -1178,7 +1191,38 @@ class MainActivity : Activity() {
         }
         strip.addView(geometryLabel, LinearLayout.LayoutParams(0, wrap, 1f))
         strip.addView(videoStats, LinearLayout.LayoutParams(wrap, wrap))
-        stage.addView(strip)
+
+        // 远端控制状态条（锁屏 / 隐私屏，schema_rev 12）：贴在顶部状态条**下面**一行。
+        //
+        // 为什么必须有这一条：锁屏之后被控端画面会变黑、输入也会失效，而这**不是断线**。
+        // 没有这句话，用户会把「远端黑了」判成连接坏了，去重连、再锁一次，反复折腾——
+        // 而重连之后远端仍然是锁的（锁屏是 Winlogon 桌面的事实，不是本连接的）。
+        // 点一下收起：提示条长期压在画面上会挡内容，但它会在下一次状态变化时回来。
+        remoteNotice = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#F0F6FC"))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            contentDescription = "远端锁屏/隐私屏状态（点一下收起这条提示）"
+            setOnClickListener {
+                remoteControl.dismissBanner()
+                applyRemoteControlUi()
+            }
+        }
+
+        // 顶部竖排：几何状态条 + 远端控制提示。分成一列而不是两块各自绝对定位，
+        // 否则提示条出现时会压在状态条上（高度是文字撑出来的，写死 dp 迟早对不齐）。
+        val topStack = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(matched, wrap).apply { gravity = Gravity.TOP }
+            isClickable = false
+            isFocusable = false
+        }
+        topStack.addView(strip, LinearLayout.LayoutParams(matched, wrap))
+        topStack.addView(remoteNotice, LinearLayout.LayoutParams(matched, wrap))
+        stage.addView(topStack)
 
         // 浮动工具条：半透明、可拖到**任意位置**、可收起。
         //
@@ -1257,8 +1301,21 @@ class MainActivity : Activity() {
         bar.addView(panel)
         val zoomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val toggleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val controlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         panel.addView(zoomRow)
         panel.addView(toggleRow)
+        panel.addView(controlRow)
+
+        // 锁屏 / 隐私屏（schema_rev 12）。放在「更多」里而不是主条：两者都不是每秒用一次
+        // 的动作，而锁屏更是「点了就回不去」的那一类（解锁只能在被控端的本机键盘上做）。
+        lockScreenButton = barButton("锁屏") { onLockScreenTapped() }.apply {
+            contentDescription = "锁屏远端：二次确认后执行；解锁只能在被控端本机键盘上做"
+        }
+        controlRow.addView(lockScreenButton)
+        privacyScreenButton = barButton("隐私屏") { onPrivacyScreenTapped() }.apply {
+            contentDescription = "隐私屏开关：被控端屏幕变黑、远端画面不受影响"
+        }
+        controlRow.addView(privacyScreenButton)
 
         zoomRow.addView(barButton(ZOOM_ACTUAL_LABEL) { zoomToActualSize() }.apply {
             contentDescription = "100%：1 远端像素对 1 设备像素"
@@ -3109,8 +3166,166 @@ class MainActivity : Activity() {
         renderState()
     }
 
+    /**
+     * 锁屏按钮：先二次确认，确认之后才发请求。
+     *
+     * 为什么必须二次确认：这一步点下去就回不去了 —— 被控端锁上之后，登录界面在 Winlogon
+     * 安全桌面上，远端既截不到画面也注不进输入，**只能有人在本机键盘上解锁**。
+     * 误触的代价是「对方机器在你回来之前一直是锁的」，比多一次点击贵得多。
+     */
+    private fun onLockScreenTapped() {
+        if (remoteControl.lockTap() != RemoteControlState.LockTap.NeedsConfirm) return
+        val s = session
+        if (s == null) {
+            showError("尚未连接，无法请求远端锁屏")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("锁屏远端？")
+            .setMessage(
+                """
+                远端会立刻锁屏：画面变黑、输入失效。
+
+                解锁只能在被控端的本机键盘上做 —— 远程没有解锁通道（登录界面在系统安全桌面上）。
+                确认对方机器就在手边，再继续。
+                """.trimIndent(),
+            )
+            .setNegativeButton("取消", null)
+            .setPositiveButton("锁屏") { _, _ -> sendLockScreenRequest(s) }
+            .show()
+    }
+
+    private fun sendLockScreenRequest(s: SessionClient) {
+        if (session !== s) return
+        // 序号由状态机分配：同一时刻只允许一个在途请求，否则两条 ack 会先后改写同一个状态。
+        val seq = remoteControl.confirmLock() ?: return
+        applyRemoteControlUi()
+        scheduleRemoteControlTimeout(seq)
+        inputExecutor.execute {
+            try {
+                s.requestLockScreen(seq)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    remoteControl.onSendFailed(seq, e.message ?: e.javaClass.simpleName)
+                    applyRemoteControlUi()
+                }
+            }
+        }
+    }
+
+    /** 隐私屏开关：开关类操作不需要二次确认，点一下切一次。 */
+    private fun onPrivacyScreenTapped() {
+        val s = session
+        if (s == null) {
+            showError("尚未连接，无法切换远端隐私屏")
+            return
+        }
+        val request = remoteControl.privacyTap() ?: return
+        applyRemoteControlUi()
+        scheduleRemoteControlTimeout(request.seq)
+        inputExecutor.execute {
+            try {
+                s.setPrivacyScreen(request.seq, request.enabled)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    remoteControl.onSendFailed(request.seq, e.message ?: e.javaClass.simpleName)
+                    applyRemoteControlUi()
+                }
+            }
+        }
+    }
+
+    /**
+     * ack 没有按时回来。
+     *
+     * 3s 是「一个局域网往返都嫌多」的量级：超时的处置与失败不同 —— 失败说明远端收到了
+     * 并且拒绝了，超时更可能是**远端版本太旧**（还把这条消息当未知内容）或链路断了。
+     * 两种情况的下一步完全不同，所以提示语也必须不同。
+     */
+    private fun scheduleRemoteControlTimeout(seq: Long) {
+        stage.postDelayed({
+            if (remoteControl.onTimeout(seq)) applyRemoteControlUi()
+        }, RemoteControlState.CONTROL_TIMEOUT_MS)
+    }
+
+    private fun handleControlAck(ack: SessionControlAck) {
+        when (ack) {
+            is SessionControlAck.LockScreen -> remoteControl.onLockAck(
+                seq = ack.seq,
+                ok = ack.ok,
+                errorCode = ack.errorCode,
+                message = ack.message,
+                lockError = ack.lockError,
+            )
+            is SessionControlAck.PrivacyScreen -> remoteControl.onPrivacyAck(
+                seq = ack.seq,
+                ok = ack.ok,
+                enabled = ack.enabled,
+                captureExcluded = ack.captureExcluded,
+                errorCode = ack.errorCode,
+                message = ack.message,
+            )
+        }
+        applyRemoteControlUi()
+    }
+
+    /**
+     * 把状态机的快照刷到控件上（提示条 + 两颗按钮的文案/可用性）。
+     *
+     * 只在这里改这些控件：状态机是唯一的判断点，界面只读它的结论。散在各处 `.text =` 的写法
+     * 迟早出现「按钮写着开、远端其实已经关了」这种只能靠重连才自愈的不一致。
+     */
+    private fun applyRemoteControlUi() {
+        val snapshot = remoteControl.snapshot()
+        remoteNotice?.let { notice ->
+            val text = snapshot.banner
+            if (text == null) {
+                notice.visibility = View.GONE
+            } else {
+                notice.text = text
+                // 警告（锁屏中 / 降级 / 失败）用暖色，普通状态用冷色：这一条要能被一眼看见，
+                // 又不能和画面上那条蓝色的几何读数混在一起。
+                notice.setBackgroundColor(
+                    if (snapshot.bannerKind == RemoteControlState.BannerKind.Warning) {
+                        Color.parseColor("#CC5A3200")
+                    } else {
+                        Color.parseColor("#CC12365E")
+                    },
+                )
+                notice.visibility = View.VISIBLE
+            }
+        }
+        lockScreenButton?.let { button ->
+            button.text = if (snapshot.lockRequested) "已锁屏" else "锁屏"
+            button.isEnabled = !snapshot.lockRequested && !snapshot.lockBusy
+            // 工具条按钮是自绘的 TextView，没有 disabled 态：不压透明度的话「按不动」
+            // 和「按了没反应」在用户眼里是同一件事。
+            button.alpha = if (button.isEnabled) 1f else 0.45f
+        }
+        privacyScreenButton?.let { button ->
+            button.text = snapshot.privacyLabel
+            button.isEnabled = !snapshot.privacyBusy
+            button.alpha = if (button.isEnabled) 1f else 0.45f
+        }
+    }
+
     private fun onEchoReceived(text: String) {
         val s = session ?: return
+        // 这条读循环收的是「除媒体之外的一切 JSON」：输入回显、统计、以及 schema_rev 12 的
+        // 控制应答与 session.error。控制相关的先交给状态机，别混进回显读数里 ——
+        // 用户看到的「回包：{...}」对排查没有价值，而它们对状态是有意义的事实。
+        when (val inbound = RemoteControlInbound.parse(text)) {
+            is RemoteControlInbound.Ack -> {
+                handleControlAck(inbound.ack)
+                return
+            }
+            is RemoteControlInbound.PeerError -> {
+                remoteControl.onPeerError(inbound.error.code, inbound.error.message)
+                applyRemoteControlUi()
+                return
+            }
+            null -> Unit
+        }
         coordReadout.text =
             "坐标：—  ·  已连接  ·  已发送 ${s.sentCount} / 回显 ${s.echoCount}\n回包：${text.take(90)}"
     }
@@ -3163,6 +3378,16 @@ class MainActivity : Activity() {
      * 主动断开的路径上再触发一次「断线」处理，界面先弹一个假断线再退出。
      */
     private fun closeSessionResources() {
+        // 会话结束：宿主那边已经自动撤掉隐私遮罩，界面必须跟着回到「关」——
+        // 继续显示「隐私屏·开」就是在描述一个不存在的状态，而下一个被控端也不该继承它。
+        // 放在这里而不是 leaveSession：断线（sessionDropped）与主动断开都必须走这一条。
+        if (remoteControl.snapshot().banner != null ||
+            remoteControl.privacyOn ||
+            remoteControl.lockRequested
+        ) {
+            remoteControl.onSessionEnded()
+            applyRemoteControlUi()
+        }
         connected = false
         echoThread?.interrupt()
         session?.close()
