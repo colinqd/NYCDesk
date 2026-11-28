@@ -1429,4 +1429,171 @@ class TouchGestureTrackerTest {
         assertTrue("导航模式不许误点远端，实际 $events", events.isEmpty())
     }
 
+    // ---------- 三指轻触 = 中键单击（2026-11-28） ----------
+
+    /**
+     * 三指落下后原地全部抬起（阈值内）= 中键单击。
+     *
+     * 落点取**抬起时的三指中点**：三指手势的位置输入本来就只有中点这一个量，
+     * 拿某一根手指的坐标会让「中键点到哪儿」取决于哪根手指先落。
+     */
+    @Test
+    fun threeFingerTap_emitsMiddleClick() {
+        threeFingersDown()
+        // 三指全部抬起：3 → 2 → 1 → 0，第三指落下 20ms、全抬 170ms，远在 400ms 之内。
+        tracker.up(200f, 100f, 150L, 2)
+        tracker.up(200f, 100f, 160L, 1)
+        tracker.up(200f, 100f, 170L, 0)
+
+        assertEquals(
+            listOf("Middle:down@(200.0,100.0)", "Middle:up@(200.0,100.0)"),
+            events,
+        )
+    }
+
+    /**
+     * 轻触期间那点微动也算「中点位移」，落点跟着走到抬起时的中点（仍远在 12dp 阈值内）。
+     *
+     * 这一条同时钉住「阈值之内不转滚轮」：走了 5px 一个滚轮格都不该发。
+     */
+    @Test
+    fun threeFingerTap_landsAtCentroidWhenLifted() {
+        threeFingersDown()
+        tracker.move(205f, 100f, 3, TouchGestureTracker.NO_SPAN, 60L)
+        tracker.up(205f, 100f, 200L, 0)
+
+        assertEquals(
+            listOf("Middle:down@(205.0,100.0)", "Middle:up@(205.0,100.0)"),
+            events,
+        )
+    }
+
+    /**
+     * 三指拖动一旦越过启动阈值就转滚轮，抬手**不再**补一次中键单击。
+     *
+     * 这是三指轻触与「三指滚轮」共存的那条线：位移是唯一的判据，
+     * 越过之后这场手势只剩滚轮一种结局（与双指定性后锁死同一个道理）。
+     */
+    @Test
+    fun threeFingerDragBeyondSlop_emitsWheelAndNoMiddle() {
+        threeFingersDown()
+        // 中点下移 100px > 50px 阈值：越过之后每帧都进滚动通道。
+        for (i in 1..10) tracker.move(200f, 100f + i * 10f, 3, TouchGestureTracker.NO_SPAN)
+        tracker.up(200f, 200f, 300L, 0)
+
+        assertTrue("三指拖动必须照旧滚轮（实际 $events）", notches("wheel") >= 1)
+        assertTrue("越过阈值之后不许再补中键", events.none { it.startsWith("Middle:") })
+    }
+
+    /**
+     * 三指按住超过长按阈值（400ms）再抬起：**不发**中键。
+     *
+     * 「轻触」这个词本身就有时长含义：按住三指半秒是「按住」而不是「点一下」，
+     * 上限沿用长按阈值（判定器里只有这一个时间常量，不另造一个）。
+     */
+    @Test
+    fun threeFingerHoldBeyondLongPress_emitsNothing() {
+        threeFingersDown()
+        tracker.up(200f, 100f, 500L, 2)
+        tracker.up(200f, 100f, 520L, 1)
+        tracker.up(200f, 100f, 540L, 0)
+
+        assertTrue("按过 400ms 就不算轻触，实际 $events", events.isEmpty())
+    }
+
+    /**
+     * 导航模式下三指轻触**照样发中键** —— 这是有意例外。
+     *
+     * 导航模式的规则是「单指/双指不碰远端」，但三指既不平移视口也不产生单指语义，
+     * 它唯一的远端语义就是这条捷径；用户明确要求三指轻触在任何模式下都是中键。
+     * 规则一旦被这条例外破坏，改动的人应该先看到这条用例再决定。
+     */
+    @Test
+    fun threeFingerTap_inNavigateMode_stillEmitsMiddle() {
+        tracker.mode = InteractionMode.NAVIGATE
+        threeFingersDown()
+        tracker.up(200f, 100f, 150L, 2)
+        tracker.up(200f, 100f, 160L, 1)
+        tracker.up(200f, 100f, 170L, 0)
+
+        assertEquals(
+            listOf("Middle:down@(200.0,100.0)", "Middle:up@(200.0,100.0)"),
+            events,
+        )
+    }
+
+    /** 手势被取消（ACTION_CANCEL）时三指轻触作废：不许在取消路径上补发中键。 */
+    @Test
+    fun threeFingerTap_cancelledEmitsNothing() {
+        threeFingersDown()
+        tracker.cancel()
+        assertTrue("取消不许补中键，实际 $events", events.isEmpty())
+    }
+
+    // ---------- 锁存键下的单指拖动（工具条「按住中键」） ----------
+
+    /**
+     * 中键锁存期间：单指拖动**不再补发第二个 Middle down**，只发位移。
+     *
+     * 为什么不能再发一次：锁存按钮按下时已经把 Middle down 发出去了，远端此刻就是「按住中键」。
+     * 拖动手势要的是「按住的那个键 + 位移」，再补一对 down/up 会让远端收到两个 down 一个 up
+     * （键位计数对不上），而且 during-drag 的 up 会把用户正按着的键提前放掉。
+     * 所以拖动只负责「位移跟随」，键由锁存那一份状态持有 —— 与左键锁存的现有行为同构。
+     */
+    @Test
+    fun middleLatch_dragEmitsMovesAndNoSecondMiddleDown() {
+        tracker.latchedButton = TouchGestureTracker.BUTTON_MIDDLE
+        tracker.down(100f, 100f, 0L)
+        tracker.move(200f, 100f, 1, TouchGestureTracker.NO_SPAN, 16L)   // 越过 50px → 拖动
+        tracker.move(250f, 100f, 1, TouchGestureTracker.NO_SPAN, 32L)
+        tracker.up(250f, 100f, 48L, 0)
+
+        assertEquals("拖动只发位移，不发任何按键帧", listOf("move(100.0,0.0)", "move(50.0,0.0)"), events)
+        assertTrue("位移必须跟随手指（实际 $tracks）", tracks.size >= 3)
+        assertEquals(
+            "拖动挂在锁存的那个键上（不是自己另按一个）",
+            TouchGestureTracker.BUTTON_MIDDLE,
+            tracker.latchedButton,
+        )
+    }
+
+    /** 中键锁存期间的单指轻触仍然发**左键**单击（与「按住左键」锁存的现有行为对齐）。 */
+    @Test
+    fun middleLatch_tapStillClicksLeft() {
+        tracker.latchedButton = TouchGestureTracker.BUTTON_MIDDLE
+        tracker.down(100f, 100f, 0L)
+        tracker.up(100f, 100f, 100L, 0)
+
+        assertEquals(listOf("Left:down@(100.0,100.0)", "Left:up@(100.0,100.0)"), events)
+    }
+
+    /**
+     * 锁存期间**不武装长按**：长按那套语义（抬手右键 / 移动补左键）会按出第二个键。
+     *
+     * 远端已经有一个键被锁住时再按一个，就是「不许出现两个键同时被锁」的另一面 ——
+     * 锁存状态下的慢手拖动必须仍然是那个锁存键的拖动。
+     */
+    @Test
+    fun middleLatch_longPressDoesNotArmSecondButton() {
+        tracker.latchedButton = TouchGestureTracker.BUTTON_MIDDLE
+        tracker.down(100f, 100f, 0L)
+        assertFalse("锁存按住时长按不许成立", tracker.longPressFired())
+
+        tracker.move(200f, 100f, 1, TouchGestureTracker.NO_SPAN, 16L)
+        tracker.up(200f, 100f, 32L, 0)
+        assertTrue("不许补左键按下/抬起，实际 $events", events.none { it.startsWith("Left:") })
+        assertTrue("更不许补右键", events.none { it.startsWith("Right:") })
+    }
+
+    /** 解除锁存后长按语义恢复：同一套输入又回到「右键单击」。 */
+    @Test
+    fun latchReleased_longPressStillClicksRight() {
+        tracker.latchedButton = TouchGestureTracker.BUTTON_MIDDLE
+        tracker.latchedButton = null
+        tracker.down(100f, 100f, 0L)
+        assertTrue(tracker.longPressFired())
+        tracker.up(100f, 100f, 500L, 0)
+        assertEquals(listOf("Right:down@(100.0,100.0)", "Right:up@(100.0,100.0)"), events)
+    }
+
 }

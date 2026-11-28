@@ -238,6 +238,46 @@ class FloatingToolbarTest {
         assertEquals("描边必须是不透明的黑，不能带色相", 0, FloatingToolbar.STROKE_COLOR_ARGB and 0xFFFFFF)
     }
 
+    // ---------- 浮动鼠标面板：与工具条同一套归一化存储 ----------
+
+    /**
+     * 鼠标面板是**另一块**浮动控件，但位置规则必须与工具条逐条相同：
+     * 拖到哪儿停哪儿、转屏后夹回屏内、收起（= 隐藏）不改位置。
+     *
+     * 面板比工具条小得多（三个大按钮），尺寸不同 -> 同一个锚点解出的像素位置也不同，
+     * 所以这里按面板自己的尺寸再走一遍，而不是假设「工具条对了面板就一定对」。
+     */
+    @Test
+    fun `鼠标面板转屏后仍落在合法区域内`() {
+        val panelWidth = 360
+        val panelHeight = 260
+        val anchor = releaseAt(900, 2100, width = panelWidth, height = panelHeight)
+        val landscapeWidth = portraitHeight
+        val landscapeHeight = portraitWidth
+        val pos = placeAt(anchor, landscapeWidth, landscapeHeight, panelWidth, panelHeight)
+
+        assertTrue("面板横向越界：left=${pos.left}", pos.left >= margin)
+        assertTrue(
+            "面板右边越界：${pos.left + panelWidth} > ${landscapeWidth - margin}",
+            pos.left + panelWidth <= landscapeWidth - margin,
+        )
+        assertTrue("面板纵向越界：top=${pos.top}", pos.top >= margin)
+        assertTrue(
+            "面板底边越界：${pos.top + panelHeight} > ${landscapeHeight - margin}",
+            pos.top + panelHeight <= landscapeHeight - margin,
+        )
+    }
+
+    /** 面板的展开/收起（显示/隐藏）与位置一起持久化，读回来原样：收起不该把位置丢掉。 */
+    @Test
+    fun `鼠标面板的隐藏状态与位置一起持久化`() {
+        val hidden = ToolbarAnchor(0.25, 0.5, collapsed = true)
+        val restored = ToolbarAnchor.decode(hidden.encode())
+        assertTrue("隐藏态要读回来", restored.collapsed)
+        assertEquals(0.25, restored.xFraction, 1e-4)
+        assertEquals(0.5, restored.yFraction, 1e-4)
+    }
+
     @Test
     fun `归一化值不是有限数时退回默认的右下角`() {
         val pos = FloatingToolbar.place(

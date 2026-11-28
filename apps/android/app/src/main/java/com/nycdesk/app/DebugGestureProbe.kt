@@ -53,6 +53,7 @@ object DebugGestureProbe {
         resetProvider: (() -> Unit)? = null,
         toolbarProvider: () -> View? = { null },
         chipProvider: () -> View? = { null },
+        panelProvider: () -> View? = { null },
         modeProvider: ((String) -> Unit)? = null,
         zoomProvider: ((String) -> Unit)? = null,
         sensitivityProvider: ((Int) -> Unit)? = null,
@@ -140,6 +141,24 @@ object DebugGestureProbe {
                                 " alpha=${String.format(java.util.Locale.US, "%.2f", v.alpha)}",
                         )
                     }
+                    // 三指轻触 = 中键单击：三指落下、原地全抬（阈值内）。
+                    // adb 只能发单指，而这条判据的两个量（时长、中点位移）都要求三根真手指，
+                    // 所以只能在进程内造 MotionEvent —— 进 View 之后走的手势判定与归一化
+                    // 与真人手指完全同一条。
+                    "threefingertap" -> padProvider()?.let {
+                        injectThreeFingerTap(
+                            it,
+                            intent.getIntExtra("x", 0),
+                            intent.getIntExtra("y", 0),
+                            intent.getIntExtra("hold_ms", 40),
+                        )
+                        reportDiag(it, "threefingertap")
+                    }
+                    // 鼠标面板的真实屏幕矩形与各按钮矩形：自动化要把面板拖到别处、
+                    // 要点面板上的锁存按钮，而 uiautomator 在 30fps 视频下取不到 idle state。
+                    "panel" -> panelProvider()?.let { v ->
+                        dumpView(v, "panel")
+                    }
                     // 三指拖动 = 滚轮的**无歧义**通道：三指中点位移走同一套
                     // 「40dp 一格 + 速度自适应 + 单轴优先」，间距变化一律忽略。
                     "threefinger" -> padProvider()?.let {
@@ -185,27 +204,10 @@ object DebugGestureProbe {
                     // 必然取不到 idle state（实测 ERROR: could not get idle state），
                     // 自动化要点「旋转」「锁定」只能靠控件自己报坐标。
                     "buttons" -> toolbarProvider()?.let { bar ->
-                        val group = bar as? ViewGroup
                         val loc = IntArray(2)
                         bar.getLocationOnScreen(loc)
                         Log.i("NYCDESK", "probe_toolbar=${loc[0]},${loc[1]},${bar.width}x${bar.height}")
-                        // 两层：工具条 → 抓手/按钮行/胶囊；按钮行 → 各个按钮。
-                        fun dump(container: ViewGroup, prefix: String) {
-                            for (index in 0 until container.childCount) {
-                                val child = container.getChildAt(index)
-                                val at = IntArray(2)
-                                child.getLocationOnScreen(at)
-                                val label = (child as? TextView)?.text?.toString() ?: ""
-                                val state = if (child.visibility == View.VISIBLE) "" else "gone"
-                                Log.i(
-                                    "NYCDESK",
-                                    "probe_button#$prefix$index text=$label rect=${at[0]},${at[1]}," +
-                                        "${child.width}x${child.height} $state",
-                                )
-                                if (child is ViewGroup) dump(child, "$prefix$index.")
-                            }
-                        }
-                        if (group != null) dump(group, "")
+                        dumpView(bar, "toolbar")
                     }
                     "clear" -> fieldProvider()?.let { field ->
                         activity.runOnUiThread { field.setText("") }
@@ -248,6 +250,38 @@ object DebugGestureProbe {
             @Suppress("UnspecifiedRegisterReceiverFlag")
             activity.registerReceiver(receiver, filter)
         }
+    }
+
+    /**
+     * 把一块控件树连同屏幕矩形打进日志：真机 30fps 视频下 `uiautomator dump` 取不到 idle
+     * state（实测 ERROR: could not get idle state），自动化要点某个按钮只能靠控件自己报坐标。
+     *
+     * 递归两层就够：这些浮动块都是「一块 + 若干行 + 每行若干按钮」的形状。
+     */
+    private fun dumpView(root: View, label: String) {
+        val loc = IntArray(2)
+        root.getLocationOnScreen(loc)
+        Log.i(
+            "NYCDESK",
+            "probe_$label=${loc[0]},${loc[1]},${root.width}x${root.height} " +
+                "visibility=${if (root.visibility == View.VISIBLE) "visible" else "gone"}",
+        )
+        fun dump(container: ViewGroup, prefix: String) {
+            for (index in 0 until container.childCount) {
+                val child = container.getChildAt(index)
+                val at = IntArray(2)
+                child.getLocationOnScreen(at)
+                val text = (child as? TextView)?.text?.toString() ?: ""
+                val state = if (child.visibility == View.VISIBLE) "" else "gone"
+                Log.i(
+                    "NYCDESK",
+                    "probe_button#$prefix$index text=$text rect=${at[0]},${at[1]}," +
+                        "${child.width}x${child.height} $state",
+                )
+                if (child is ViewGroup) dump(child, "$prefix$index.")
+            }
+        }
+        (root as? ViewGroup)?.let { dump(it, label + ".") }
     }
 
     /** 注入结束后把判定现场打一行日志：验收脚本按 verdict / 格数断言，不用截图数格子。 */
@@ -568,6 +602,61 @@ object DebugGestureProbe {
         tap(holdMove = false)
         clock += gap
         tap(holdMove = true)
+    }
+
+    /**
+     * 三指轻触：三指在画面中心竖排落下，原地停 [holdMs] 后逐根抬起。
+     *
+     * 两个判据都要真实：**时长**从第三指落下算起（<400ms 才算轻触），**中点位移**为 0
+     * （不能靠「反正没动」假定，事件序列里确实没有一条 MOVE）。
+     * 三指排成一条竖线是为了让中点正好落在 centerX/centerY —— 中键的落点断言才有确定值。
+     */
+    private fun injectThreeFingerTap(pad: InputPadView, xPx: Int, yPx: Int, holdMs: Int) {
+        val width = pad.width
+        val height = pad.height
+        if (width <= 0 || height <= 0) return
+        val centerX = if (xPx > 0) xPx.toFloat() else width / 2f
+        val centerY = if (yPx > 0) yPx.toFloat() else height / 2f
+        val span = height / 8f
+        var clock = SystemClock.uptimeMillis()
+        val downTime = clock
+
+        fun send(action: Int, pointerCount: Int, nextClock: Long) {
+            val properties = Array(pointerCount) { index ->
+                MotionEvent.PointerProperties().apply {
+                    id = index
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                }
+            }
+            val coords = Array(pointerCount) { index ->
+                MotionEvent.PointerCoords().apply {
+                    this.x = centerX
+                    // 纵向等距排开，质心正好落在 centerY（与三指拖动同一套排布）。
+                    this.y = centerY + span * (index - (pointerCount - 1) / 2f)
+                    pressure = 1f
+                    size = 1f
+                }
+            }
+            val event = MotionEvent.obtain(
+                downTime, nextClock, action, pointerCount, properties, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            pad.dispatchTouchEvent(event)
+            event.recycle()
+        }
+
+        send(MotionEvent.ACTION_DOWN, 1, clock)
+        clock += 16
+        send(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, clock)
+        clock += 16
+        send(MotionEvent.ACTION_POINTER_DOWN or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 3, clock)
+        clock += holdMs.coerceAtLeast(0)
+        clock += 16
+        send(MotionEvent.ACTION_POINTER_UP or (2 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 3, clock)
+        clock += 16
+        send(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, clock)
+        clock += 16
+        send(MotionEvent.ACTION_UP, 1, clock)
     }
 
     /**

@@ -39,7 +39,10 @@ import android.widget.Toast
 import com.nycdesk.app.crypto.DeviceIdentity
 import com.nycdesk.app.crypto.IdentityState
 import com.nycdesk.app.crypto.KeystoreIdentityProvider
+import com.nycdesk.app.input.ButtonChange
+import com.nycdesk.app.input.ButtonLatch
 import com.nycdesk.app.input.InteractionMode
+import com.nycdesk.app.input.MouseButtons
 import com.nycdesk.app.input.ModeRouting
 import com.nycdesk.app.input.ModifierState
 import com.nycdesk.app.input.NormalizedPoint
@@ -216,15 +219,32 @@ class MainActivity : Activity() {
     private var displayChipRow: LinearLayout? = null
     private val displayChips: MutableMap<Int, Button> = mutableMapOf()
 
-    /// 左键锁存状态。单击/长按只能表达「按一下左键」「按住右键」，而**移动窗口、拖选文本、
-    /// 拖文件**都必须「按住左键再移动」；单指拖动在这套手势里被刻意定义为「只移动光标」。
-    /// 所以另给一个显式的「按住左键」开关，而不是改拖动语义（改了会让日常移动光标变成拖拽）。
-    private var leftButtonLatched = false
+    /// 鼠标按键锁存（左/中/右，同一时刻只锁一个）。
+    ///
+    /// 单击/长按只能表达「按一下左键」「按住右键」，而**移动窗口、拖选文本、拖文件**
+    /// 都必须「按住左键再移动」，3D 视图旋转/画布拖拽则要「按住中键再移动」；
+    /// 单指拖动在这套手势里被刻意定义为「只移动光标」。所以另给显式的锁存开关，
+    /// 而不是改拖动语义（改了会让日常移动光标变成拖拽）。
+    ///
+    /// **唯一真相**：工具条上的锁存键与浮动面板上的三颗按钮都读这一份，
+    /// 不存在「面板说按住、工具条说松开」的可能（见 ButtonLatch / MouseButtons）。
+    private val mouseButtons = ButtonLatch()
 
     /// 最近一次上报给远端的归一化坐标。锁存左键时就按这个点按下，避免「按下」与「光标所在处」不一致。
     private var lastPoint = NormalizedPoint(5000, 5000)
 
     private lateinit var leftLatchButton: TextView
+    private lateinit var middleLatchButton: TextView
+
+    /// 浮动鼠标控制面板：三颗锁存键 + 全部释放 + 状态行。位置与展开态与工具条同一套归一化存储。
+    private var mousePanel: LinearLayout? = null
+    private var mousePanelToggle: TextView? = null
+    private var mousePanelStatus: TextView? = null
+    private val mousePanelButtons: MutableMap<String, TextView> = LinkedHashMap()
+    private var panelAnchor: ToolbarAnchor = PANEL_ANCHOR_DEFAULT
+    private var panelDragging = false
+    private var panelWidth = 0
+    private var panelHeight = 0
 
     /// 输入语义（绝对定位 / 相对位移）。
     ///
@@ -724,7 +744,56 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 工具条拖动：按下后跟手移动，松手**停在放手的地方**（离边缘 8dp 以内才吸边）。
+     * 浮动块的种类：位置语义完全相同（归一化锚点 + 夹取 + 吸边），只有所属控件与存储键不同。
+     *
+     * 用一个枚举而不是布尔参数，是为了让「拖动哪一块」在两个调用点上都读得出意思；
+     * 下面的 [floatingView] / [floatingAnchor] 等访问器把所有分支集中在一处，
+     * 拖动实现本身不必知道自己在拖谁。
+     */
+    private enum class FloatingTarget { TOOLBAR, MOUSE_PANEL }
+
+    private fun floatingView(target: FloatingTarget): View? = when (target) {
+        FloatingTarget.TOOLBAR -> if (::toolbar.isInitialized) toolbar else null
+        FloatingTarget.MOUSE_PANEL -> mousePanel
+    }
+
+    private fun floatingAnchor(target: FloatingTarget): ToolbarAnchor =
+        if (target == FloatingTarget.TOOLBAR) toolbarAnchor else panelAnchor
+
+    private fun setFloatingAnchor(target: FloatingTarget, anchor: ToolbarAnchor) {
+        if (target == FloatingTarget.TOOLBAR) toolbarAnchor = anchor else panelAnchor = anchor
+    }
+
+    private fun persistFloatingAnchor(target: FloatingTarget) {
+        if (target == FloatingTarget.TOOLBAR) persistToolbarAnchor() else persistPanelAnchor()
+    }
+
+    private fun placeFloating(target: FloatingTarget) {
+        if (target == FloatingTarget.TOOLBAR) placeToolbar() else placeMousePanel()
+    }
+
+    private fun floatingSize(target: FloatingTarget): Pair<Int, Int> =
+        if (target == FloatingTarget.TOOLBAR) toolbarWidth to toolbarHeight else panelWidth to panelHeight
+
+    /** 量一次「上一帧真实尺寸」：0 尺寸（转屏瞬时）不覆盖已有值，否则会算出屏外位置。 */
+    private fun rememberFloatingSize(target: FloatingTarget) {
+        if (target == FloatingTarget.TOOLBAR) {
+            rememberToolbarSize()
+            return
+        }
+        val panel = mousePanel ?: return
+        if (panel.width > 0 && panel.height > 0) {
+            panelWidth = panel.width
+            panelHeight = panel.height
+        }
+    }
+
+    private fun setFloatingDragging(target: FloatingTarget, dragging: Boolean) {
+        if (target == FloatingTarget.TOOLBAR) toolbarDragging = dragging else panelDragging = dragging
+    }
+
+    /**
+     * 浮动块拖动：按下后跟手移动，松手**停在放手的地方**（离边缘 8dp 以内才吸边）。
      *
      * 上一版松手一律吸到最近的左右边，等于把浮条钉死在两条边上；用户要的是把它挪到
      * 不挡画面的位置，中间区域才是常用位置，所以吸附收窄成「真的到边了」这一种意图。
@@ -736,7 +805,7 @@ class MainActivity : Activity() {
      * OnClickListener（可访问性也走同一条路），拖动 = 移动，两者用同一个位移阈值区分。
      * 展开态那一排按钮不装这条监听，于是「按钮可点、空白可拖」两者互不抢手势。
      */
-    private fun installToolbarDrag(view: View, tapTogglesCollapse: Boolean) {
+    private fun installFloatingDrag(view: View, target: FloatingTarget, tapTogglesCollapse: Boolean) {
         var downRawX = 0f
         var downRawY = 0f
         var startLeft = 0
@@ -744,7 +813,8 @@ class MainActivity : Activity() {
         var moving = false
         val slop = dp(TOOLBAR_DRAG_SLOP_DP).toFloat()
         view.setOnTouchListener { v, event ->
-            val lp = toolbar.layoutParams as? FrameLayout.LayoutParams
+            val host = floatingView(target) ?: return@setOnTouchListener false
+            val lp = host.layoutParams as? FrameLayout.LayoutParams
                 ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
@@ -753,7 +823,7 @@ class MainActivity : Activity() {
                     startLeft = lp.leftMargin
                     startTop = lp.topMargin
                     moving = false
-                    toolbarDragging = true
+                    setFloatingDragging(target, true)
                     true
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
@@ -766,22 +836,26 @@ class MainActivity : Activity() {
                             .coerceIn(0, (stage.width - v.width).coerceAtLeast(0))
                         lp.topMargin = (startTop + dy).roundToInt()
                             .coerceIn(0, (stage.height - v.height).coerceAtLeast(0))
-                        toolbar.layoutParams = lp
+                        host.layoutParams = lp
                     }
                     true
                 }
                 android.view.MotionEvent.ACTION_UP -> {
-                    toolbarDragging = false
+                    setFloatingDragging(target, false)
                     if (moving) {
-                        rememberToolbarSize()
-                        toolbarAnchor = FloatingToolbar.normalize(
-                            lp.leftMargin + toolbarWidth / 2,
-                            lp.topMargin + toolbarHeight / 2,
-                            toolbarWidth, toolbarHeight, stage.width, stage.height,
-                            dp(TOOLBAR_MARGIN_DP), dp(TOOLBAR_SNAP_DP), toolbarAnchor,
+                        rememberFloatingSize(target)
+                        val (width, height) = floatingSize(target)
+                        setFloatingAnchor(
+                            target,
+                            FloatingToolbar.normalize(
+                                lp.leftMargin + width / 2,
+                                lp.topMargin + height / 2,
+                                width, height, stage.width, stage.height,
+                                dp(TOOLBAR_MARGIN_DP), dp(TOOLBAR_SNAP_DP), floatingAnchor(target),
+                            ),
                         )
-                        persistToolbarAnchor()
-                        placeToolbar()
+                        persistFloatingAnchor(target)
+                        placeFloating(target)
                     } else {
                         // 轻点一律交回控件自己：状态切换只写在 OnClickListener 一处，
                         // 这里再切一次就会「点一下又弹回去」。
@@ -790,13 +864,162 @@ class MainActivity : Activity() {
                     true
                 }
                 android.view.MotionEvent.ACTION_CANCEL -> {
-                    toolbarDragging = false
-                    if (moving) placeToolbar()
+                    setFloatingDragging(target, false)
+                    if (moving) placeFloating(target)
                     true
                 }
                 else -> false
             }
         }
+    }
+
+    /**
+     * 浮动鼠标控制面板：左 / 中 / 右三颗可锁存的按钮 + 全部释放 + 一行状态。
+     *
+     * 三颗按钮走的是**同一个** [toggleMouseButton]（同一个 ButtonLatch），所以面板与工具条
+     * 上的锁存键天然一致：任何一边切换，[refreshMouseButtons] 一次刷新两边。
+     * 状态行读的是同一个 `held`，不是另存的一份文案。
+     */
+    private fun buildMousePanel(): LinearLayout {
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#D9161B22"))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(FloatingToolbar.STROKE_DP), FloatingToolbar.STROKE_COLOR_ARGB)
+            }
+            setPadding(dp(8), dp(6), dp(8), dp(8))
+            layoutParams = FrameLayout.LayoutParams(wrap, wrap).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            contentDescription = "鼠标控制面板"
+            visibility = if (panelAnchor.collapsed) View.GONE else View.VISIBLE
+        }
+        mousePanel = panel
+
+        // 标题行：既是名字，也是「拖这里可以挪」的抓手提示。
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val title = TextView(this).apply {
+            text = MOUSE_PANEL_TITLE
+            textSize = 11f
+            setTextColor(Color.parseColor("#C9D1D9"))
+            setPadding(dp(4), 0, dp(8), 0)
+        }
+        titleRow.addView(title, LinearLayout.LayoutParams(0, wrap, 1f))
+        val close = barButton("收起") { setMousePanelOpen(false) }
+        close.contentDescription = "收起鼠标控制面板"
+        titleRow.addView(close)
+        panel.addView(titleRow)
+
+        // 三颗大按钮：触摸目标要大（画面上的浮动块，手指要能盲按）。
+        val buttonRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        for (button in listOf(MouseButtons.LEFT, MouseButtons.MIDDLE, MouseButtons.RIGHT)) {
+            val view = TextView(this).apply {
+                text = MouseButtons.panelVisual(button, null).label
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#E6EDF3"))
+                background = latchButtonBackground(false)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(dp(MOUSE_PANEL_BUTTON_DP), dp(MOUSE_PANEL_BUTTON_DP))
+                    .apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
+                setOnClickListener { toggleMouseButton(button) }
+            }
+            mousePanelButtons[button] = view
+            buttonRow.addView(view)
+        }
+        panel.addView(buttonRow)
+
+        val releaseRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val status = TextView(this).apply {
+            text = MouseButtons.statusLine(null)
+            textSize = 11f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(dp(4), dp(2), dp(8), 0)
+        }
+        mousePanelStatus = status
+        releaseRow.addView(status, LinearLayout.LayoutParams(0, wrap, 1f))
+        val releaseAll = barButton(MOUSE_PANEL_RELEASE_LABEL) { releaseMouseButtons("panel_release_all") }
+        releaseAll.contentDescription = "全部释放：松开所有被锁存的鼠标键"
+        releaseRow.addView(releaseAll)
+        panel.addView(releaseRow)
+
+        // 拖动：轻点按钮不动面板，按在面板空白处/标题上拖动才移动（按钮自己有点击监听，
+        // 子控件先吃到触摸，所以「按钮可点、空白可拖」两者互不抢手势）。
+        panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeMousePanel() }
+        installFloatingDrag(panel, FloatingTarget.MOUSE_PANEL, tapTogglesCollapse = false)
+        panel.post { placeMousePanel() }
+        return panel
+    }
+
+    /** 面板的显示/隐藏：与工具条的收起态一样是持久化的（用户不想每次都重新打开）。 */
+    private fun setMousePanelOpen(open: Boolean) {
+        val panel = mousePanel ?: return
+        if (panelAnchor.collapsed == !open) return
+        panelAnchor = panelAnchor.withCollapsed(!open)
+        panel.visibility = if (open) View.VISIBLE else View.GONE
+        persistPanelAnchor()
+        if (open) {
+            // 展开要等下一帧量到尺寸再摆，否则用旧尺寸算位置（与工具条同一个坑）。
+            panel.post { placeMousePanel() }
+        }
+        mousePanelToggle?.text = if (open) MOUSE_PANEL_OPEN_LABEL else MOUSE_PANEL_LABEL
+        Log.i("NYCDESK", "mouse_panel=$open")
+    }
+
+    private fun toggleMousePanel() {
+        setMousePanelOpen(mousePanel?.visibility != View.VISIBLE)
+    }
+
+    /** 按锚点把面板摆进 stage（与工具条同一套几何，只是尺寸不同）。 */
+    private fun placeMousePanel() {
+        val panel = mousePanel ?: return
+        if (!::stage.isInitialized) return
+        if (panelDragging) return
+        if (panel.width > 0 && panel.height > 0) {
+            panelWidth = panel.width
+            panelHeight = panel.height
+        }
+        if (panelWidth <= 0 || panelHeight <= 0) return
+        if (stage.width <= 0 || stage.height <= 0) return
+        val pos = FloatingToolbar.place(
+            panelAnchor, panelWidth, panelHeight,
+            stage.width, stage.height, dp(TOOLBAR_MARGIN_DP),
+        )
+        val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
+        lp.leftMargin = pos.left
+        lp.topMargin = pos.top
+        panel.layoutParams = lp
+        Log.i(
+            "NYCDESK",
+            "panel_rect=" + pos.left + "," + pos.top + "," + panelWidth + "x" + panelHeight +
+                " anchor=" + panelAnchor.xFraction + "," + panelAnchor.yFraction +
+                " open=" + !panelAnchor.collapsed + " stage=" + stage.width + "x" + stage.height,
+        )
+    }
+
+    private fun loadPanelAnchor(): ToolbarAnchor {
+        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_MOUSE_PANEL_ANCHOR, null)
+            ?: return PANEL_ANCHOR_DEFAULT
+        return ToolbarAnchor.decode(raw)
+    }
+
+    private fun persistPanelAnchor() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_MOUSE_PANEL_ANCHOR, panelAnchor.encode())
+            .apply()
     }
 
     private fun loadToolbarAnchor(): ToolbarAnchor = ToolbarAnchor.decode(
@@ -904,6 +1127,8 @@ class MainActivity : Activity() {
         stage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             applyVideoGeometry()
             placeToolbar()
+            // 面板与工具条同一套归一化位置：转屏/换尺寸都要按新行程重新夹一次，否则会跑到屏外。
+            placeMousePanel()
         }
 
         videoSurface = SurfaceView(this).apply {
@@ -1137,8 +1362,20 @@ class MainActivity : Activity() {
         // 左键锁存：「按住左键拖动」是移动窗口/拖选文本/拖文件的唯一途径。
         // 手势层表达不了持续按住（单击已占用「按下并立刻抬起」，长按被右键占用），
         // 所以给一个显式开关：按下它 → 在画面上滑 → 再按一次松开，与真实鼠标一致。
-        leftLatchButton = barButton(LATCH_IDLE_LABEL) { toggleLeftLatch() }
+        leftLatchButton = barButton(LATCH_IDLE_LABEL) { toggleMouseButton(MouseButtons.LEFT) }
         toggleRow.addView(leftLatchButton)
+
+        // 中键锁存：3D 视图旋转、画布拖拽、「在新标签打开链接」这类中键动作同样需要
+        // 「按住中键移动」。与左键互斥（同一个状态机），所以两颗按钮不会同时亮。
+        middleLatchButton = barButton(MIDDLE_LATCH_IDLE_LABEL) { toggleMouseButton(MouseButtons.MIDDLE) }
+        toggleRow.addView(middleLatchButton)
+
+        // 浮动鼠标面板：三颗大按钮 + 全部释放。它是**独立**的一块（不是把工具条撑长），
+        // 因为工具条已经在画面边上占了一行，再加三颗大按钮会把画面挤掉一条。
+        val panelToggle = barButton(MOUSE_PANEL_LABEL) { toggleMousePanel() }
+        panelToggle.contentDescription = "鼠标控制面板（左/中/右锁存 + 全部释放）"
+        mousePanelToggle = panelToggle
+        toggleRow.addView(panelToggle)
 
         val sheet = barButton("面板") { toggleControlSheet() }
         sheetToggle = sheet
@@ -1173,14 +1410,27 @@ class MainActivity : Activity() {
         stage.addView(bar)
         // 拖动有三处入口：抓手、工具条空白处、收起态那枚胶囊（轻点是展开、拖动是移动）。
         // 展开态那一排按钮不装监听，点击与拖动因此互不抢手势。
-        installToolbarDrag(toolbarGrip, tapTogglesCollapse = false)
-        installToolbarDrag(bar, tapTogglesCollapse = false)
-        installToolbarDrag(toolbarExpand, tapTogglesCollapse = true)
+        installFloatingDrag(toolbarGrip, FloatingTarget.TOOLBAR, tapTogglesCollapse = false)
+        installFloatingDrag(bar, FloatingTarget.TOOLBAR, tapTogglesCollapse = false)
+        installFloatingDrag(toolbarExpand, FloatingTarget.TOOLBAR, tapTogglesCollapse = true)
+
+        // 浮动鼠标控制面板：**独立**的一块，不是工具条的一行。
+        //
+        // 用户的原话是「点中键 → 进入按下态 → 去拖动或点击远程桌面 → 再点一次 → 释放」。
+        // 所以它必须是浮动的、可拖到任意位置、可收起：它盖住的那一小块之外，触摸照常
+        // 传给下面的输入面（FrameLayout 的子控件只吃自己矩形内的触摸）。
+        // 位置与展开态和工具条同一套归一化存储（ToolbarAnchor），转屏后夹回屏内。
+        panelAnchor = loadPanelAnchor()
+        stage.addView(buildMousePanel())
 
         // 持久化的模式与灵敏度：文案/滑杆与判定器在这里对齐一次。
         interactionMode = loadInteractionMode()
         setInteractionMode(interactionMode, persist = false)
         setWheelSensitivity(loadWheelSensitivity(), persist = false)
+        // 锁存键与面板按钮的初值：都从 mouseButtons.held（此刻必然是 null）推出来，
+        // 不存在「先写死文案、再被状态覆盖」的中间态。
+        refreshMouseButtons()
+        mousePanelToggle?.text = if (panelAnchor.collapsed) MOUSE_PANEL_LABEL else MOUSE_PANEL_OPEN_LABEL
 
         // 控制面板：连接详情 / 目标屏 / 键盘。默认收起——会话期间这些都不是主线，
         // 而键盘一旦常驻就会把画面挤成一条缝。
@@ -1431,46 +1681,154 @@ class MainActivity : Activity() {
         (value * resources.displayMetrics.density).toInt()
 
     /**
-     * 左键锁存开关：按下 → 在画面上滑动 → 再按一次松开。
+     * 锁存键的唯一入口（工具条「按住左键 / 按住中键」，以及浮动面板上的左/中/右）。
      *
-     * 这是**重度用户**的显式档，不再是拖窗口的唯一途径：按住不动 400ms 后直接移动
-     * 就是拖动（见 `TouchGestureTracker`）。保留它是因为「先按死左键、再慢慢点/滑」
-     * 在某些操作里更稳（比如精确拖选框），而且长按手势对触摸屏的抖动更敏感。
+     * 状态只在 [mouseButtons] 里，这里只做三件事：把状态机算出的帧**按序**发出去、
+     * 刷新两个界面、以及在没有会话时拒绝改状态 —— 否则界面会显示「已按住」而远端
+     * 什么都没收到，用户下一次点击就会变成拖拽。
      *
-     * 两者不能互相打架：锁存按住时输入面不再排长按定时器（长按逻辑让位），
-     * 否则拖动途中会多出一次右键单击。
+     * 互斥（先松开另一个键）由 [ButtonLatch.toggle] 负责：界面不该自己判断顺序。
      */
-    private fun toggleLeftLatch() {
-        val press = !leftButtonLatched
+    private fun toggleMouseButton(button: String) {
         val s = session
         if (s == null) {
-            coordReadout.text = "左键锁存：未连接（未发包）"
+            coordReadout.text = MouseButtons.shortLabel(button) + "锁存：未连接（未发包）"
             return
         }
-        inputExecutor.execute {
-            try {
-                s.sendButton(lastPoint, "Left", press)
-                runOnUiThread {
-                    leftButtonLatched = press
-                    refreshLatchLabel()
-                    coordReadout.text =
-                        if (press) "左键已按住（按住后在画面上滑动即可拖窗口/拖选/拖文件）" else "左键已松开"
-                }
-            } catch (e: Exception) {
-                runOnUiThread { coordReadout.text = "左键锁存失败：${e.message}" }
-            }
+        val changes = mouseButtons.toggle(button)
+        refreshMouseButtons()
+        sendButtonChanges(changes, "toggle")
+        coordReadout.text = if (mouseButtons.isHeld(button)) {
+            MouseButtons.shortLabel(button) + "已按住（在画面上滑动即为拖动）"
+        } else {
+            MouseButtons.shortLabel(button) + "已松开"
         }
     }
 
-    private fun resetLeftLatch() {
-        if (!leftButtonLatched) return
-        leftButtonLatched = false
-        refreshLatchLabel()
+    /**
+     * 安全释放：断开 / 断线 / 切后台 / 进导航模式 / 换输入语义 / 页面销毁都走这里。
+     *
+     * 顺序是「先落状态、再发 up」：up 可能发不出去（socket 已经没了），但本地状态绝不能
+     * 停在「按住」—— 下次会话一开始远端就会带着一个按下的键，用户看到的是「一点就变成拖」。
+     * 宿主侧 ReleaseAll 是兜底，不依赖它。
+     */
+    private fun releaseMouseButtons(reason: String) {
+        val changes = mouseButtons.release()
+        refreshMouseButtons()
+        if (changes.isNotEmpty()) sendButtonChanges(changes, reason)
     }
 
-    /// 锁存状态同时喂给输入面：按住时在指尖画一个环，用户才看得见「现在滑动就是拖动」。
-    private fun refreshLatchIndicator() {
-        inputPad?.externalButtonHeld = leftButtonLatched
+    /** 按序发出状态机算出的帧；一个 runnable 发完整串，顺序不靠线程调度保证。 */
+    private fun sendButtonChanges(changes: List<ButtonChange>, reason: String) {
+        if (changes.isEmpty()) return
+        val s = session ?: return
+        val absolute = inputMode == PointerMotionPlanner.Mode.Absolute
+        try {
+            inputExecutor.execute {
+                try {
+                    for (change in changes) {
+                        if (absolute) {
+                            s.sendButton(lastPoint, change.button, change.down)
+                        } else {
+                            s.sendButtonPreservingCursor(change.button, change.down)
+                        }
+                        // 真机验收要「host 收到的 down 数 = up 数」，两侧各自的留痕缺一不可。
+                        Log.i(
+                            "NYCDESK",
+                            "latch button=" + change.button + " down=" + change.down + " reason=" + reason,
+                        )
+                    }
+                    val sent = s.sentCount
+                    val echo = s.echoCount
+                    runOnUiThread {
+                        coordReadout.text =
+                            "坐标：(" + lastPoint.x + ", " + lastPoint.y + ")  ·  " +
+                                MouseButtons.statusLine(mouseButtons.held) + "  ·  已发送 " + sent +
+                                " / 回显 " + echo
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        // 发不出去就不能假装按住了：状态一并释放，并如实报错。
+                        mouseButtons.release()
+                        refreshMouseButtons()
+                        coordReadout.text = "按键发送失败：" + e.message
+                    }
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            // 输入线程已关（正在退出/销毁）：状态已经清过了，这里只需要留痕。
+            Log.w(TAG, "latch 发送跳过：输入线程已关闭 reason=" + reason)
+        }
+    }
+
+    /**
+     * 两个界面的刷新只有这一处。
+     *
+     * 工具条的两颗锁存键与面板的三颗按钮都从 [mouseButtons.held] 推出自己的亮灭 ——
+     * 各写一份布尔就会出现「面板说按住了、工具条说松开了」，而那正是用户最先看到的矛盾。
+     */
+    private fun refreshMouseButtons() {
+        if (::leftLatchButton.isInitialized) {
+            val visual = MouseButtons.toolbarVisual(MouseButtons.LEFT, mouseButtons.held)
+            leftLatchButton.text = visual.label
+            leftLatchButton.background = latchButtonBackground(visual.latched)
+            leftLatchButton.contentDescription =
+                if (visual.latched) "左键锁存中（点一下松开）" else "按住左键（点一下锁存）"
+        }
+        if (::middleLatchButton.isInitialized) {
+            val visual = MouseButtons.toolbarVisual(MouseButtons.MIDDLE, mouseButtons.held)
+            middleLatchButton.text = visual.label
+            middleLatchButton.background = latchButtonBackground(visual.latched)
+            middleLatchButton.contentDescription =
+                if (visual.latched) "中键锁存中（点一下松开）" else "按住中键（点一下锁存）"
+        }
+        for ((button, view) in mousePanelButtons) {
+            val visual = MouseButtons.panelVisual(button, mouseButtons.held)
+            view.background = latchButtonBackground(visual.latched)
+            view.contentDescription = MouseButtons.shortLabel(button) + "锁存" +
+                if (visual.latched) "（已按住，点一下松开）" else ""
+        }
+        mousePanelStatus?.text = MouseButtons.statusLine(mouseButtons.held)
+        // 锁存状态同时喂给输入面：按住时在指尖画环，用户才看得见「现在滑动就是拖动」。
+        inputPad?.latchedButton = mouseButtons.held
+        // 真机验收要的是「工具条与面板显示一致」的**现场**，而这只有刷新那一刻能取证：
+        // 两边的文案与亮灭都从同一个 held 推出来，日志里把它们并排摆着，读的人不必信代码。
+        Log.i(
+            "NYCDESK",
+            "latch_state held=" + mouseButtons.held +
+                " toolbar_left=" + (if (::leftLatchButton.isInitialized) leftLatchButton.text else "-") +
+                " toolbar_middle=" + (if (::middleLatchButton.isInitialized) middleLatchButton.text else "-") +
+                " panel_left_lit=" + MouseButtons.panelVisual(MouseButtons.LEFT, mouseButtons.held).latched +
+                " panel_middle_lit=" + MouseButtons.panelVisual(MouseButtons.MIDDLE, mouseButtons.held).latched +
+                " panel_right_lit=" + MouseButtons.panelVisual(MouseButtons.RIGHT, mouseButtons.held).latched +
+                " status=" + (mousePanelStatus?.text ?: "-"),
+        )
+    }
+
+    /**
+     * 锁存键的底色：锁住时是实心强调色，没锁时是工具条按钮那种几乎透明的底。
+     *
+     * 只靠文字变化不够：面板上三颗按钮的底字永远是键名（要用来认「点哪个」），
+     * 工具条那两颗在画面上只有 11sp，余光扫过去只看得到颜色。
+     */
+    private fun latchButtonBackground(latched: Boolean): Drawable {
+        val solid = GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat()
+            setColor(Color.parseColor(if (latched) "#CC2F81F7" else "#14FFFFFF"))
+            if (latched) setStroke(dp(1), Color.parseColor("#7DC4FF"))
+        }
+        return StateListDrawable().apply {
+            if (!latched) {
+                addState(
+                    intArrayOf(android.R.attr.state_pressed),
+                    GradientDrawable().apply {
+                        setColor(Color.parseColor("#40FFFFFF"))
+                        cornerRadius = dp(8).toFloat()
+                    },
+                )
+            }
+            addState(intArrayOf(), solid)
+        }
     }
 
     // ---------- 目标屏（多屏） ----------
@@ -1543,12 +1901,6 @@ class MainActivity : Activity() {
         coordReadout.text = "坐标：—  ·  目标屏切换为 $label  ·  已发送 ${session?.sentCount ?: 0} / 回显 ${session?.echoCount ?: 0}"
     }
 
-    private fun refreshLatchLabel() {
-        if (!::leftLatchButton.isInitialized) return
-        leftLatchButton.text = if (leftButtonLatched) LATCH_HELD_LABEL else LATCH_IDLE_LABEL
-        refreshLatchIndicator()
-    }
-
     /**
      * 切换输入语义（绝对定位 ⇄ 相对位移）。
      *
@@ -1563,7 +1915,8 @@ class MainActivity : Activity() {
     private fun setInputMode(mode: PointerMotionPlanner.Mode) {
         if (inputMode == mode) return
         inputMode = mode
-        resetLeftLatch()
+        // 换输入语义 = 换按键帧的落点口径，此刻按着的键继续按着只会在新口径下点错地方。
+        releaseMouseButtons("input_mode")
         inputPad?.let { pad ->
             pad.cancelGesture()
             pad.invalidate()
@@ -1766,6 +2119,9 @@ class MainActivity : Activity() {
             //     都会先把光标拽到手指处再按，用户看到的是「一点就偏」。
             pad.onButton = { button, x, y, down ->
                 lastPoint = NormalizedPoint(x, y)
+                // 按键帧单独留痕：真机验收要按 host 日志数 down/up 的配对，
+                // 而「谁发的这一帧」（手势 / 三指轻触 / 锁存）只有这一侧说得清。
+                Log.i("NYCDESK", "gesture_out=button button=" + button + " down=" + down + " at=" + x + "," + y)
                 val s = session
                 val action = if (down) "按下" else "抬起"
                 if (s == null) {
@@ -1801,8 +2157,8 @@ class MainActivity : Activity() {
             pad.onRelease = {
                 // 语义已收窄：只有「手势被取消且当时确实按着键」才会走到这里（View 侧保证）。
                 // 普通抬手不再发 ReleaseAll，否则每点一下就撤销远端全部按键状态。
-                // 锁存状态必须跟着清：ReleaseAll 已经在远端抬起了左键，本地再显示「按住」就是假状态。
-                resetLeftLatch()
+                // 锁存状态必须跟着清：ReleaseAll 已经在远端抬起了所有键，本地再显示「按住」就是假状态。
+                releaseMouseButtons("gesture_cancel")
                 planner.reset()
                 val s = session
                 if (s == null) {
@@ -1838,6 +2194,7 @@ class MainActivity : Activity() {
             },
             { if (::toolbar.isInitialized) toolbar else null },
             { if (::zoomChip.isInitialized) zoomChip else null },
+            panelProvider = { mousePanel },
             modeProvider = { value ->
                 when (value.lowercase(Locale.US)) {
                     "mouse" -> setInteractionMode(InteractionMode.MOUSE)
@@ -1941,7 +2298,23 @@ class MainActivity : Activity() {
         /// 拖动判定阈值：小于它算轻点（抓手用来收起/展开）。
         const val TOOLBAR_DRAG_SLOP_DP = 8
         const val LATCH_IDLE_LABEL = "按住左键"
-        const val LATCH_HELD_LABEL = "左键按住中"
+        const val MIDDLE_LATCH_IDLE_LABEL = "按住中键"
+
+        /// 浮动鼠标面板：开关键文案、标题、全部释放、以及大按钮的边长（dp）。
+        const val MOUSE_PANEL_LABEL = "鼠标面板"
+        const val MOUSE_PANEL_OPEN_LABEL = "收起面板"
+        const val MOUSE_PANEL_TITLE = "鼠标按键（拖动此块可移动）"
+        const val MOUSE_PANEL_RELEASE_LABEL = "全部释放"
+        const val MOUSE_PANEL_BUTTON_DP = 60
+
+        /// 鼠标面板的位置与展开态（与工具条同一套归一化格式）。
+        const val KEY_MOUSE_PANEL_ANCHOR = "mouse_panel_anchor"
+
+        /**
+         * 面板默认落在右侧中下、**收起**：它盖住画面的面积比工具条大得多，
+         * 用户第一次进会话该看到的是画面，而不是一块挡在中间的控制块。
+         */
+        val PANEL_ANCHOR_DEFAULT = ToolbarAnchor(1.0, 0.62, collapsed = true)
 
         /// 绝对定位语义的按钮文案（默认档）：手指落在画面哪一点，远端光标就去哪一点。
         const val MODE_ABSOLUTE_LABEL = "绝对定位"
@@ -2632,6 +3005,10 @@ class MainActivity : Activity() {
     private fun setInteractionMode(mode: InteractionMode, persist: Boolean = true) {
         interactionMode = mode
         inputPad?.mode = mode
+        // 导航模式的规矩是「单指/双指不碰远端」：锁存着的键在导航模式下没有任何操作入口
+        // 能继续用它（拖动会被解释成平移视口），留着就是远端一个永远按着的键。
+        // 三指轻触的例外（仍发中键）是一次性的单击，不需要锁存。
+        if (mode == InteractionMode.NAVIGATE) releaseMouseButtons("navigate")
         if (!ModeRouting.edgeAutoPan(mode)) {
             // 导航模式不再有「光标顶到边缘」这回事，残留的推力必须清掉。
             edgePanPush = EdgeAutoPan.Push()
@@ -2800,7 +3177,8 @@ class MainActivity : Activity() {
         hideIme()
 
         closeSessionResources()
-        resetLeftLatch()
+        // 断开：先清状态再发 up（socket 已经关掉了，up 发不出去也必须把状态清掉）。
+        releaseMouseButtons("disconnect")
         resetModifierLatch()
         decoderSlot.release()
         firstFrameRendered = false
@@ -2849,6 +3227,8 @@ class MainActivity : Activity() {
      */
     private fun sessionDropped(reason: String) {
         closeSessionResources()
+        // 断线：远端可能还按着我们锁住的键，本地状态必须回到「什么都没按」。
+        releaseMouseButtons("dropped")
         decoderSlot.release()
         firstFrameRendered = false
         droppedReason.text = reason
@@ -3058,6 +3438,9 @@ class MainActivity : Activity() {
     override fun onStop() {
         // 切到后台：界面不再更新，但会话必须保住。前台服务在连接开始时就起来了，
         // 这里只记状态，不停服务 —— 停了就等于把会话交给系统随时掐断。
+        // 锁存的鼠标键必须在切后台前放掉：用户在别的应用里没法松开它，回来时远端
+        // 会一直处于「按住」——「一点就变成拖」且找不到原因。
+        releaseMouseButtons("background")
         applyEffects(lifecycle.appBackgrounded())
         super.onStop()
     }
@@ -3067,6 +3450,8 @@ class MainActivity : Activity() {
         // 只收网络资源，不碰界面 —— 此刻界面正在销毁。
         if (isFinishing) {
             applyEffects(lifecycle.userDisconnect())
+            // 页面销毁前把锁存的键放掉，别把「按住」留给下一个进程。
+            releaseMouseButtons("destroy")
             closeSessionResources()
         }
         decoderSlot.release()

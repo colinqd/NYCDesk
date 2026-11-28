@@ -150,11 +150,18 @@ class InputPadView(context: Context) : View(context) {
      */
     var showFingerFeedback: Boolean = false
 
-    /** 外部按键状态（左键锁存）是否按住：按住时在指尖画环，告诉用户「现在拖就是拖动」。 */
-    var externalButtonHeld: Boolean = false
+    /**
+     * 外部锁存的鼠标键（工具条锁存键 / 浮动面板）："Left"/"Middle"/"Right"，null = 没有。
+     *
+     * 它有两个用途，都不是「告诉界面按钮亮不亮」那种纯装饰：
+     *   * 判定器据此**不补发第二个 down**（键已经由锁存按住，拖动只发位移）；
+     *   * 按住时在指尖画环，告诉用户「现在拖就是那个键的拖动」。
+     */
+    var latchedButton: String? = null
         set(value) {
             if (field == value) return
             field = value
+            tracker.latchedButton = value
             invalidate()
         }
 
@@ -338,7 +345,7 @@ class InputPadView(context: Context) : View(context) {
         // 唯一的绘制是按住状态下的指尖提示环（只在绝对定位语义下有意义）。
         if (!showFingerFeedback) return
         if (lastX < 0f || lastY < 0f) return
-        if (!tracker.isButtonHeld && !externalButtonHeld) return
+        if (!tracker.isButtonHeld) return
         canvas.drawCircle(lastX, lastY, dip(18f), ringPaint)
     }
 
@@ -383,9 +390,10 @@ class InputPadView(context: Context) : View(context) {
                 // 手指一落下就掐掉惯性：用户的手已经在画面上了，内容还在自己走会「抢」不动。
                 cancelInertia()
                 tracker.down(event.x, event.y, event.eventTime, event.pointerCount)
-                // 锁存开关已经按着左键时，长按逻辑让位：那根手指的意图是「拖」，
-                // 再排一次长按定时器就会在拖动途中多出一次右键单击。
-                if (event.pointerCount == 1 && !externalButtonHeld) scheduleLongPress()
+                // 锁存开关已经按着某个键时，长按逻辑让位：那根手指的意图是「拖那个键」，
+                // 再排一次长按定时器就会在拖动途中多出一次右键单击（判定器还会再拦一次，
+                // 两道都在是有意的：定时器没必要空转）。
+                if (event.pointerCount == 1 && latchedButton == null) scheduleLongPress()
                 return touchHandled()
             }
             MotionEvent.ACTION_POINTER_DOWN -> {

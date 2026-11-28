@@ -24,9 +24,12 @@ import kotlin.math.max
  *                 （纵向 [onWheel] / 横向 [onHWheel]，两轴独立成帧），由宿主按「是否放大」
  *                 二选一，见 [twoFingerPansViewport]
  *   - 双指捏合 —— 手指数 = 2 且间距进度先到 1.0 → [onZoom]，**不**发滚轮
- *   - 三指滑动 —— 手指数 ≥ 3 → **无条件**走滚轮通道（[State.ThreeFingerScrolling]），
- *                 以三指中点为参考，换算是同一套「40dp 一格 + 速度自适应 + 单轴优先」，
- *                 间距变化一律忽略。三指没有任何竞争意图（双指要同时表达捏合/滚动/平移），
+ *   - 三指轻触 —— 三指落下后**在阈值内全部抬起、且中点位移没越过 [tapSlopPx]**
+ *                 → 中键单击（[BUTTON_MIDDLE] down + up，落点 = 抬起时的三指中点）。
+ *   - 三指滑动 —— 手指数 ≥ 3 且中点越过 [tapSlopPx] → **无条件**走滚轮通道
+ *                 （[State.ThreeFingerScrolling]），以三指中点为参考，换算是同一套
+ *                 「40dp 一格 + 速度自适应 + 单轴优先」，间距变化一律忽略。
+ *                 三指没有任何竞争意图（双指要同时表达捏合/滚动/平移），
  *                 所以它不需要仲裁，也不会被仲裁掉。
  *
  * ## 三指为什么要独占一条通道
@@ -37,6 +40,19 @@ import kotlin.math.max
  * 第三根手指一落下就撤销当前双指判定、改走滚轮，直到所有手指抬起。
  * 中途剩两指也**不**重开双指判定（见 [threeFingerLatched]）：同一场手势里换通道
  * 会让画面在手势中途跳变，用户读到的是「手没动，画面自己变了」。
+ *
+ * ## 三指为什么还多一个「轻触 = 中键」
+ *
+ * 滚轮只在**位移**上成立，于是「三指点一下」过去什么都没有发生 —— 而中键（3D 视图旋转、
+ * 画布拖拽、新标签打开链接）在触屏上刚好缺一个入口。轻触判据与单指 tap 同源：
+ * 位移 < [tapSlopPx]、时长 < [longPressTimeoutMs]（不另造阈值）。
+ * 越过位移阈值就转滚轮、抬手不再补中键，两条语义由**位移**这一个量唯一分开，
+ * 不存在「既要滚又要点」的中间态。
+ *
+ * **导航模式例外（有意）**：导航模式的总原则是「单指/双指不碰远端」，但三指轻触仍然发中键。
+ * 三指在导航模式里既不平移视口也不产生光标语义，它唯一的远端含义就是这条捷径；
+ * 用户明确要求它在两种模式下都可用（2026-11-28）。改这条规则前先看
+ * `TouchGestureTrackerTest.threeFingerTap_inNavigateMode_stillEmitsMiddle`。
  *
  * ## 长按为什么不再立刻按死右键
  *
@@ -189,6 +205,14 @@ class TouchGestureTracker(
         Zooming,
         /** 双击成立（本地缩放）：抬手前继续上下拖 = 连续缩放，不产生任何光标/按键语义。 */
         DoubleTapZoom,
+        /**
+         * 三指落下但还没越过启动阈值：可能是轻触（中键单击），也可能是滚轮。
+         *
+         * 与 [ThreeFingerScrolling] 分成两态，是「三指轻触 = 中键」与「三指拖动 = 滚轮」
+         * 共存的唯一办法：轻触必须是抬手时才成立的结论，而一旦先发过滚轮就不能再补中键。
+         * 越阈值的**那一帧**把阈值之前的位移一次性补进滚动累积，手感与改造前逐帧等价。
+         */
+        ThreeFingerPending,
         /** 三指滚轮：中点位移换算 wheel/hwheel，不看间距、不参与任何仲裁。 */
         ThreeFingerScrolling,
         /** 导航模式下的单指平移：位移交给 [onPan]，不发任何鼠标事件。 */
@@ -312,6 +336,33 @@ class TouchGestureTracker(
      */
     private var threeFingerLatched = false
 
+    /** 三指落下的中点（像素）与时刻：轻触判据的两个参照（位移起点、时长起点）。 */
+    private var threeFingerX = 0f
+    private var threeFingerY = 0f
+    private var threeFingerDownTimeMs = NO_TIME
+
+    /**
+     * 外部锁存的鼠标键（"Left"/"Middle"/"Right"，null = 没有）。
+     *
+     * 锁存是**宿主**的概念（工具条上的锁存键、浮动面板），判定器只读它，不拥有它：
+     * 键的按下/抬起由宿主发，判定器负责两件事 ——
+     *   * 单指拖动时**不再补发第二个 down**（那个键已经被锁存按住了，拖动只发位移）；
+     *   * 锁存期间**不武装长按**（长按那套语义会按出第二个键，见 [longPressFired]）。
+     * 与「左键锁存」的既有行为同构：锁存按着左键时，单指拖动就是左键拖动。
+     */
+    var latchedButton: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            // 锁存一变，进行中的按键意图就作废：已武装的长按（抬手补右键）不许再兑现。
+            longPressArmed = false
+            // 拖动途中自己按下的左键也要放掉：否则远端会有两个键同时按住。
+            if (value != null && leftButtonHeld) {
+                onButton?.invoke(BUTTON_LEFT, lastX, lastY, false)
+                leftButtonHeld = false
+            }
+        }
+
     /** 当前手指数（宿主用来判断「现在是不是单指在移动光标」，如边缘自动平移）。 */
     val pointerCount: Int get() = lastPointers
 
@@ -340,9 +391,9 @@ class TouchGestureTracker(
      * 当前是否处于「按键生效或即将生效」状态，供上层做视觉提示。
      *
      * 三种情况都算：长按已成立（接下来不是右键就是拖动）、拖动中按着左键、
-     * 以及锁存开关按住（那由上层自己叠加，不在这里）。
+     * 以及外部锁存按着某个键（[latchedButton] —— 那个键的按下/抬起由宿主发）。
      */
-    val isButtonHeld: Boolean get() = longPressArmed || leftButtonHeld
+    val isButtonHeld: Boolean get() = longPressArmed || leftButtonHeld || latchedButton != null
 
     /**
      * 手指按下。pointers 为本次事件后的手指数（含新按下的这根）。
@@ -368,9 +419,9 @@ class TouchGestureTracker(
             // 第二根手指落下：立刻作废单指阶段的意图像（未发的 tap/长按都不再补发）。
             lastTapTimeMs = NO_TIME
             if (pointers >= 3 || threeFingerLatched) {
-                // 三指（或三指手势中途又落下一根）：直接进滚轮通道，不问间距。
+                // 三指（或三指手势中途又落下一根）：先进「未定性」，等位移回答是轻触还是滚轮。
                 threeFingerLatched = true
-                enterThreeFinger(x, y)
+                enterThreeFingerPending(x, y, timeMs)
             } else {
                 enterTwoFinger(x, y, span)
             }
@@ -430,10 +481,26 @@ class TouchGestureTracker(
         // 既不重新判定，也不退化成光标移动（手指还按在屏幕上，光标不该跟着跑）。
         if (pointers >= 3 || threeFingerLatched) {
             if (pointers >= 3) {
-                if (state != State.ThreeFingerScrolling) {
-                    enterThreeFinger(x, y)
-                } else {
-                    accumulateWheel(x, y, NO_SPAN, timeMs, frameDeltaMs(timeMs))
+                when (state) {
+                    State.ThreeFingerPending -> {
+                        // 位置照常更新：轻触的落点要用「抬起时的中点」，没越过阈值时它也得跟着手指走
+                        // （否则指下抖了 5px、中键却点在起手那一点）。
+                        lastX = x
+                        lastY = y
+                        // 未越过启动阈值：还可能是「三指轻触」，一个滚轮格都不发。
+                        if (hypot(x - threeFingerX, y - threeFingerY) < tapSlopPx) return
+                        // 越过阈值 → 定性为滚轮，并把位移起点退回三指落点：阈值之前那一段也要
+                        // 计入累积，否则三指滚轮会凭空少掉最多一个启动阈值的行程
+                        // （改造前是逐帧从落点开始累积的，手感必须保持逐帧等价）。
+                        startThreeFingerScroll()
+                        lastX = threeFingerX
+                        lastY = threeFingerY
+                        accumulateWheel(x, y, NO_SPAN, timeMs, frameDeltaMs(timeMs))
+                    }
+                    State.ThreeFingerScrolling ->
+                        accumulateWheel(x, y, NO_SPAN, timeMs, frameDeltaMs(timeMs))
+                    // 其它状态（双指中途落第三根、或三指手势中途又落一根）：重新起一段未定性。
+                    else -> enterThreeFingerPending(x, y, timeMs)
                 }
             }
             return
@@ -522,6 +589,12 @@ class TouchGestureTracker(
     /** 手指抬起。pointers 为本次事件后仍留在屏上的手指数。 */
     fun up(x: Float, y: Float, timeMs: Long, pointers: Int = 0) {
         lastPointers = pointers
+        if (state == State.ThreeFingerPending) {
+            // 未定性就抬手：这是「三指轻触」，抬手那一刻才成立（见 [finishThreeFingerPending]）。
+            // 中途抬一根（pointers > 0）不算结束，继续等最后那根手指。
+            if (pointers == 0) finishThreeFingerPending(timeMs)
+            return
+        }
         if (state == State.ThreeFingerScrolling || threeFingerLatched) {
             // 三指手势只有一种结束方式：所有手指抬起（中途剩两指不重新判定，见 threeFingerLatched）。
             if (pointers == 0) {
@@ -626,6 +699,10 @@ class TouchGestureTracker(
      */
     fun longPressFired(): Boolean {
         if (state != State.Pending) return false
+        // 外部锁存按着某个键时不武装长按：长按的两条出口（抬手右键 / 移动补左键）都会
+        // 在远端再按下一个键，而「同一时刻只锁一个键」是锁存自己的硬规则。
+        // 此时用户要的是「按住那个锁存键拖动」，慢手拖动必须仍然是同一场拖动。
+        if (latchedButton != null) return false
         // 已经成立过：重复触发没有意义（View 侧本来就只排一次定时器）。
         if (longPressArmed) return false
         if (distanceFromDown(lastX, lastY) >= tapSlopPx) return false
@@ -656,6 +733,8 @@ class TouchGestureTracker(
         longPressArmed = false
         state = State.Idle
         threeFingerLatched = false
+        // 取消不许补中键（[finishThreeFingerPending] 是唯一出口，这里直接作废）。
+        threeFingerDownTimeMs = NO_TIME
         lockedAxis = null
         // 手指数也要清：宿主拿它判断「还是不是单指在移光标」（边缘自动平移），
         // 取消之后还报 1 会让边缘跟随继续推画面。
@@ -699,19 +778,26 @@ class TouchGestureTracker(
     }
 
     /**
-     * 进入三指滚轮：以三指中点为参考，清掉所有待定性意图。
+     * 进入三指「未定性」：以三指中点为参考，清掉所有待定性意图。
      *
      * 与 [enterTwoFinger] 一样要先把可能按着的左键放掉（单指拖动中落下第三根手指的情形），
-     * 否则左键会粘在远端。这里**不发**位置帧：三指手势的意图是滚，不是「把光标挪到这儿」。
+     * 否则左键会粘在远端。这里**不发**位置帧：三指手势的意图是滚或中键单击，
+     * 都不是「把光标挪到这儿」。
+     *
+     * 三个参照量在这里一次定下：中点（位移起点）、时刻（时长起点）、以及「三指已出现」的闩锁。
+     * 之后由 [move] 用位移、[up] 用时长把这一场手势收敛到唯一结局。
      */
-    private fun enterThreeFinger(x: Float, y: Float) {
+    private fun enterThreeFingerPending(x: Float, y: Float, timeMs: Long) {
         if (leftButtonHeld) {
             onButton?.invoke(BUTTON_LEFT, downX, downY, false)
             leftButtonHeld = false
         }
         longPressArmed = false
         lastTapTimeMs = NO_TIME
-        state = State.ThreeFingerScrolling
+        state = State.ThreeFingerPending
+        threeFingerX = x
+        threeFingerY = y
+        threeFingerDownTimeMs = timeMs
         wheelAccumPx = 0f
         hWheelAccumPx = 0f
         // 单轴优先的统计按「这一场三指手势」重新起算：双指阶段的余量不该带过来。
@@ -721,6 +807,52 @@ class TouchGestureTracker(
         lockedAxis = null
         lastX = x
         lastY = y
+    }
+
+    /**
+     * 未定性的三指抬手了：在时长之内就是中键单击，否则（按住太久）什么都不发。
+     *
+     * 位移判据已经由 [move] 承担（越过阈值的当场就转成滚轮了），所以到这里只剩时长。
+     * 没有时间戳的调用方拿不到时长 —— 与单指 tap 同一个口径：按「够快」处理，
+     * 不猜时间，也不让老夹具（不给时间戳）的断言漂移。
+     *
+     * 位置用 [lastX]/[lastY]（三指中点的最新一次上报），**不是** up 事件里那根手指的坐标：
+     * 三指手势的位置输入本来就只有中点这一个量。
+     */
+    private fun finishThreeFingerPending(timeMs: Long) {
+        val elapsed = if (timeMs == NO_TIME || threeFingerDownTimeMs == NO_TIME) {
+            0L
+        } else {
+            timeMs - threeFingerDownTimeMs
+        }
+        val quick = elapsed < longPressTimeoutMs
+        state = State.Idle
+        threeFingerLatched = false
+        threeFingerDownTimeMs = NO_TIME
+        wheelAccumPx = 0f
+        hWheelAccumPx = 0f
+        if (!quick) return
+        // 三指轻触 = 中键单击。**两模式都发**（导航模式的唯一例外，见类注释）。
+        onButton?.invoke(BUTTON_MIDDLE, lastX, lastY, true)
+        onButton?.invoke(BUTTON_MIDDLE, lastX, lastY, false)
+    }
+
+    /**
+     * 越过启动阈值：未定性 → 三指滚轮。
+     *
+     * 刻意**不**把 lastX/lastY 重置到当前点：越阈值那一帧由调用方紧接着补一次
+     * [accumulateWheel]，阈值之前的位移要一起计入累积（手感与逐帧累积等价）。
+     */
+    private fun startThreeFingerScroll() {
+        state = State.ThreeFingerScrolling
+        wheelAccumPx = 0f
+        hWheelAccumPx = 0f
+        scrollTotalDx = 0f
+        scrollTotalDy = 0f
+        scrollProgressPeak = 0f
+        lockedAxis = null
+        scrollDecidedAtMs = NO_TIME
+        reArbitrated = false
     }
 
     /**
@@ -806,7 +938,8 @@ class TouchGestureTracker(
      * 当前手势走的是哪条通道：三指闩锁期内一律报三指（否则「剩两指」看起来像在走双指判定）。
      */
     private fun channelOf(): GestureChannel = when {
-        threeFingerLatched || state == State.ThreeFingerScrolling -> GestureChannel.THREE
+        threeFingerLatched || state == State.ThreeFingerScrolling ||
+            state == State.ThreeFingerPending -> GestureChannel.THREE
         lastPointers >= 2 -> GestureChannel.TWO
         lastPointers == 1 -> GestureChannel.SINGLE
         else -> GestureChannel.NONE
@@ -819,6 +952,8 @@ class TouchGestureTracker(
         State.Scrolling -> GestureVerdict.SCROLL
         State.Panning -> GestureVerdict.PAN
         State.Zooming, State.DoubleTapZoom -> GestureVerdict.ZOOM
+        // 未定性的三指：可能是轻触也可能是滚轮，还没到能说的时候。
+        State.ThreeFingerPending -> GestureVerdict.UNDECIDED
         State.ThreeFingerScrolling -> GestureVerdict.SCROLL
         State.SingleFingerPan -> GestureVerdict.PAN
     }
@@ -1130,5 +1265,8 @@ class TouchGestureTracker(
 
         const val BUTTON_LEFT: String = "Left"
         const val BUTTON_RIGHT: String = "Right"
+
+        /** 中键（三指轻触 / 工具栏锁存 / 浮动面板共用同一个 wire 名）。 */
+        const val BUTTON_MIDDLE: String = "Middle"
     }
 }
