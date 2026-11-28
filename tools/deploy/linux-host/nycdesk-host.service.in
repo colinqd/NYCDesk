@@ -1,0 +1,57 @@
+# NYCDesk 被控端（Linux）—— systemd **系统级**单元模板
+#
+# 什么时候用这一份：机器上没人登录图形会话也要被控（例如开机后停在登录界面、或由 kiosk
+# 账号自动登录）。它的代价是：抓屏依赖一个真实的 X 会话，所以 Environment=DISPLAY 必须
+# 指向那台机器的 X server（`:0` 最常见）。
+#
+# 什么时候用 nycdesk-host-user.service：被控端就是当前登录用户的桌面会话 —— 那种情况下
+# 用户级单元能直接继承 DISPLAY 与 Xauthority，不需要在这里猜。
+#
+# 为什么不写日志文件：输出全走 journald（`journalctl -u nycdesk-host -f`）。自己滚日志
+# 会在长驻场景里变成第二个必须维护的东西（轮转、权限、磁盘配额）。
+#
+# 注入授权默认**关**：这里没有 --allow-input。要允许远程键鼠，安装时加 `--allow-input`，
+# 它会写一个 drop-in 追加该参数 —— 授权是一个显式动作，不是安装的副作用。
+
+[Unit]
+Description=NYCDesk 被控端（远程桌面主机）
+Documentation=https://github.com/colinqd/NYCDesk
+# 抓屏要等 X server 起来；network-online 是因为走信令注册时要能出网。
+After=network-online.target graphical.target
+Wants=network-online.target
+# 连续 5 次在 10 秒内失败就停手：说明是配置错（端口占用/证书路径错），重启一万次也没用。
+# 注意 StartLimit* 属于 [Unit] 而不是 [Service]（systemd 229 起），放错段会被静默忽略。
+StartLimitIntervalSec=10
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+# 长驻：一条会话结束后继续监听（--serve）。端口必须固定，否则信令里登记的候选地址会失效。
+ExecStart=@BIN@ @EXEC_ARGS@
+Environment=DISPLAY=@DISPLAY@
+Environment=HOME=@SERVICE_HOME@
+# 崩溃自愈：Restart=always 覆盖「被 OOM/段错误杀掉」，RestartSec 给 X server 与端口
+# 一点恢复时间（0 秒会在端口还处于半关闭时反复失败，日志刷屏且没有进展）。
+Restart=always
+RestartSec=2
+# 退出信号：SIGTERM 让宿主把已按下的键抬起来再退（避免远端卡键）。
+KillSignal=SIGTERM
+TimeoutStopSec=10
+# journald 是唯一日志出口（`journalctl -u nycdesk-host -o cat`）。
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nycdesk-host
+# 加固：只允许写自己的状态目录与 /dev（X11 需要 /dev/shm 与 /tmp/.X11-unix）。
+NoNewPrivileges=yes
+PrivateTmp=no
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@STATE_DIR@ /dev/shm
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+# 注入需要写 X server（XTest），因此不能开 PrivateDevices/ProtectClock 这类会切断 X 的选项。
+
+[Install]
+WantedBy=graphical.target
