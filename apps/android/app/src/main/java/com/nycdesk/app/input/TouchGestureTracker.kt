@@ -116,8 +116,8 @@ class TouchGestureTracker(
     /**
      * 双指平移视口的位移（本 View 像素，**方向与手指一致**）。
      *
-     * 交的是手指走了多少而不是视口该走多少：方向换算（手指右移 = 内容左移）由
-     * `RemoteViewport.applyPan` 一处负责，两处各反一次向就会「越拖越偏」。
+     * 交的是手指走了多少而不是视口该走多少：把「手指位移 → 内容位移」的换算收在
+     * `RemoteViewport.applyPan` 一处（内容跟手，1:1），两者各反一次向就会「越拖越偏」。
      */
     var onPan: ((dx: Float, dy: Float) -> Unit)? = null
 

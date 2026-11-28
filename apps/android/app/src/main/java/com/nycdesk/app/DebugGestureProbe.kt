@@ -47,13 +47,23 @@ object DebugGestureProbe {
         activity: Activity,
         padProvider: () -> InputPadView?,
         fieldProvider: () -> EditText? = { null },
+        resetProvider: (() -> Unit)? = null,
     ) {
         if (!isDebuggable(activity)) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.getStringExtra("gesture")) {
                     // 双指拖动：1x 下是滚远端页面，放大后是平移本端视口（路由在会话层）。
-                    "scroll" -> padProvider()?.let { injectTwoFingerVertical(it, intent.getIntExtra("dy", 300)) }
+                    // dx 走横向、dy 走纵向，两个默认值互斥：只给一个轴时另一个不许带噪声，
+                    // 否则「横向拖动」会被纵向位移污染，方向问题就说不清是哪条轴。
+                    "scroll" -> padProvider()?.let {
+                        val dx = intent.getIntExtra("dx", 0)
+                        val dy = intent.getIntExtra("dy", if (dx == 0) 300 else 0)
+                        injectTwoFingerDrag(it, dx, dy)
+                    }
+                    // 复位缩放：几何是输入路由的判据（1x 走滚轮、放大走平移），
+                    // 不给出复位入口就无法在同一段会话里分别量两条路。
+                    "reset" -> resetProvider?.invoke()
                     // 双指捏合：间距从 span0 张到 span1，中点不动 → 手势层定性为缩放。
                     // 验收「放大之后单指滑动仍然移光标」必须先能放大，而 adb 只发单指。
                     "pinch" -> padProvider()?.let {
@@ -98,10 +108,13 @@ object DebugGestureProbe {
         (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     /**
-     * 双指竖向滑动：两指同时向下移动 dy 像素，中点位移超过拖动阈值后由手势层按
-     * 「双指滚动」定性，累积换算成滚轮 notch（阈值见 TouchGestureTracker 的常量）。
+     * 双指平移：两指同时沿 (dx, dy) 移动，中点位移超过拖动阈值后由手势层定性为
+     * 「双指滚动」（1x）或「双指平移」（放大，见会话层的路由）。
+     *
+     * 两指始终**上下**分开 height/4：横向拖动时它们的间距不变，捏合判据只看间距，
+     * 所以横向拖不会被误判成缩放。
      */
-    private fun injectTwoFingerVertical(pad: InputPadView, dy: Int) {
+    private fun injectTwoFingerDrag(pad: InputPadView, dx: Int, dy: Int) {
         val width = pad.width
         val height = pad.height
 
@@ -110,15 +123,19 @@ object DebugGestureProbe {
         val centerY = height / 2f
         val halfSpan = height / 4f
         val step = 8f
-        val total = dy.toFloat()
-        val steps = (kotlin.math.abs(total) / step).toInt().coerceAtLeast(1)
-        val delta = total / steps
+        val totalDx = dx.toFloat()
+        val totalDy = dy.toFloat()
+        val distance = kotlin.math.hypot(totalDx, totalDy)
+        val steps = (distance / step).toInt().coerceAtLeast(1)
+        val deltaX = totalDx / steps
+        val deltaY = totalDy / steps
 
         var clock = SystemClock.uptimeMillis()
         val downTime = clock
         // 名字不能叫 y：在 PointerCoords 的 apply 块里，裸写 y 会解析成
         // PointerCoords.y（接收者成员优先于外层局部变量），于是 x 对、y 恒为 0，
         // 手势永远没有位移 —— 滚轮一个 notch 都发不出来（踩过一次）。
+        var pathX = centerX
         var pathY = centerY
 
         fun send(action: Int, pointerCount: Int, nextClock: Long) {
@@ -130,7 +147,7 @@ object DebugGestureProbe {
             }
             val coords = Array(pointerCount) { index ->
                 MotionEvent.PointerCoords().apply {
-                    x = centerX
+                    x = pathX
                     // 两根手指分别在中点上下 halfSpan 处：间距恒定，间距变化不会越过 pinch 阈值，
                     // 手势层据此判定为「滚动」而不是「捏合」。
                     y = if (index == 0) pathY - halfSpan else pathY + halfSpan
@@ -151,7 +168,8 @@ object DebugGestureProbe {
         send(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 2, clock)
         for (index in 0 until steps) {
             clock += 16
-            pathY += delta
+            pathX += deltaX
+            pathY += deltaY
             send(MotionEvent.ACTION_MOVE, 2, clock)
         }
         clock += 16

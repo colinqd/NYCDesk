@@ -5,6 +5,9 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
@@ -56,13 +59,17 @@ import com.nycdesk.app.protocol.RemoteDisplay
 import com.nycdesk.app.protocol.Reply
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.session.SessionLifecycle
+import com.nycdesk.app.view.FloatingToolbar
 import com.nycdesk.app.view.InputPadView
 import com.nycdesk.app.view.RemoteViewport
+import com.nycdesk.app.view.ToolbarAnchor
+import com.nycdesk.app.view.ToolbarSide
 import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private const val TAG = "NycDeskMain"
@@ -111,11 +118,23 @@ class MainActivity : Activity() {
     private lateinit var videoPlaceholder: TextView
     private lateinit var videoStats: TextView
     private lateinit var geometryLabel: TextView
-    private lateinit var resetZoomButton: Button
+    private lateinit var resetZoomButton: TextView
     private lateinit var coordReadout: TextView
     /// 会话控制面板（目标屏 / 键盘 / 连接详情）：默认收起，画面优先。
     private lateinit var controlSheet: View
-    private var sheetToggle: Button? = null
+    private var sheetToggle: TextView? = null
+
+    /// 浮动工具条本体、抓手、以及「收起时要藏起来的那一行按钮」。
+    private lateinit var toolbar: LinearLayout
+    private lateinit var toolbarGrip: TextView
+    private lateinit var toolbarActionsRow: LinearLayout
+
+    /// 工具条位置状态（贴哪边 / 纵向归一化 / 是否收起）。改它必同时落盘，下次进会话还在原位。
+    private var toolbarAnchor: ToolbarAnchor = ToolbarAnchor.DEFAULT
+
+    /// 正在被手指拖动。拖动期间禁止按锚点重排 —— 否则 stage 的 layout 回调会
+    /// 在每个 MOVE 之后把工具条拽回原位，手感是「怎么拖都不动」（真机踩过）。
+    private var toolbarDragging = false
 
     /// 顶栏与页签：进入会话时隐藏，让画面占满整块屏幕；退出时恢复。
     private lateinit var headerBar: View
@@ -152,7 +171,7 @@ class MainActivity : Activity() {
     /// 最近一次上报给远端的归一化坐标。锁存左键时就按这个点按下，避免「按下」与「光标所在处」不一致。
     private var lastPoint = NormalizedPoint(5000, 5000)
 
-    private lateinit var leftLatchButton: Button
+    private lateinit var leftLatchButton: TextView
 
     /// 输入语义（绝对定位 / 相对位移）。
     ///
@@ -164,7 +183,7 @@ class MainActivity : Activity() {
     /// 只有相对位移能靠「多次短扫」慢慢逼近。切换见 [setInputMode]。
     private var inputMode: PointerMotionPlanner.Mode = PointerMotionPlanner.Mode.Absolute
 
-    private var modeToggle: Button? = null
+    private var modeToggle: TextView? = null
 
     /// 粘滞锁存的修饰键（Ctrl/Alt）。软键盘输入与特殊键共用这一份状态，不各算各的，
     /// 否则一边锁着 Ctrl、另一边按掩码 0 发键，远端会把 Ctrl 掐掉。
@@ -522,14 +541,184 @@ class MainActivity : Activity() {
      *
      * 不做成独立的控制面板行：那些行会把画面挤成一条缝，而画面才是这一页的主体。
      */
-    private fun barButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
+    private fun barButton(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
         textSize = 11f
-        isAllCaps = false
-        minimumWidth = 0
-        setPadding(dp(2), 0, dp(2), 0)
-        layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
+        gravity = Gravity.CENTER
+        setTextColor(Color.parseColor("#E6EDF3"))
+        setPadding(dp(7), 0, dp(7), 0)
+        // 用 TextView + 自绘底，而不是 Button：平台 Button 的主题里带着 88dp 的最小宽度，
+        // wrap_content 于是变成「每个按钮 88dp」——四颗按钮 968px，工具条又被撑回 1038px，
+        // 和改造前那条铺满底边的底栏一模一样（真机实测，`minWidth`/`minimumWidth` 都压不住：
+        // 主题给的是 View 那一层的最小宽度，Button 量尺寸时照样取最大值）。
+        // 工具栏要的是「宽度由文字决定」，所以换成没有这套主题约束的 TextView。
+        background = barButtonBackground()
+        isClickable = true
+        isFocusable = true
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            dp(TOOLBAR_BUTTON_DP),
+        )
         setOnClickListener { onClick() }
+    }
+
+    /** 工具条按钮底：常态几乎透明、按下时亮一点。没有最小宽度，宽度完全由文字决定。 */
+    private fun barButtonBackground(): Drawable = StateListDrawable().apply {
+        addState(
+            intArrayOf(android.R.attr.state_pressed),
+            GradientDrawable().apply {
+                setColor(Color.parseColor("#40FFFFFF"))
+                cornerRadius = dp(8).toFloat()
+            },
+        )
+        addState(
+            intArrayOf(),
+            GradientDrawable().apply {
+                setColor(Color.parseColor("#14FFFFFF"))
+                cornerRadius = dp(8).toFloat()
+            },
+        )
+    }
+
+    /**
+     * 工具条底色：半透明圆角（展开）/ 半透明大圆角（收起）。
+     *
+     * 65% 不透明（0xA6）是有意的：按钮文字要读得清，下面的画面也要透得出来 ——
+     * 旧版是 0xB3 压满整条底边，把画面数据整个遮掉一行。
+     */
+    private fun toolbarBackground(collapsed: Boolean): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        setColor(Color.parseColor("#A6161B22"))
+        cornerRadius = dp(if (collapsed) 24 else 12).toFloat()
+    }
+
+    /** 收起/展开工具条。收起后只剩抓手，位置与「收起」状态一起落盘。 */
+    private fun setToolbarCollapsed(collapsed: Boolean) {
+        if (!::toolbar.isInitialized || !::toolbarActionsRow.isInitialized) return
+        if (toolbarAnchor.collapsed == collapsed) return
+        toolbarAnchor = toolbarAnchor.copy(collapsed = collapsed)
+        toolbarActionsRow.visibility = if (collapsed) View.GONE else View.VISIBLE
+        toolbarGrip.textSize = if (collapsed) 16f else 12f
+        val edge = dp(if (collapsed) TOOLBAR_GRIP_COLLAPSED_DP else TOOLBAR_GRIP_DP)
+        val height = dp(if (collapsed) TOOLBAR_GRIP_COLLAPSED_DP else TOOLBAR_BUTTON_DP)
+        toolbarGrip.layoutParams = LinearLayout.LayoutParams(edge, height)
+        toolbar.background = toolbarBackground(collapsed)
+        toolbar.contentDescription =
+            if (collapsed) "会话工具条（已收起，点抓手展开）" else "会话工具条"
+        persistToolbarAnchor()
+        // 收起会改变工具条尺寸：必须等下一帧量过新尺寸再夹取，
+        // 否则按旧尺寸算出的位置会让它半个身子出屏。
+        toolbar.post { placeToolbar() }
+    }
+
+    /**
+     * 按锚点把工具条摆进 stage。
+     *
+     * 未测量（宽高还是 0）时直接返回，由 layout 回调再进来一次 —— 在 0 尺寸上算位置
+     * 会得到 0，工具条就贴在左上角，看起来像「位置没记住」。
+     */
+    private fun placeToolbar() {
+        if (!::toolbar.isInitialized || !::stage.isInitialized) return
+        if (toolbarDragging) return
+        if (toolbar.width <= 0 || toolbar.height <= 0) return
+        if (stage.width <= 0 || stage.height <= 0) return
+        val pos = FloatingToolbar.place(
+            toolbarAnchor, toolbar.width, toolbar.height,
+            stage.width, stage.height, dp(TOOLBAR_MARGIN_DP),
+        )
+        val lp = toolbar.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
+        lp.leftMargin = pos.left
+        lp.topMargin = pos.top
+        toolbar.layoutParams = lp
+        // 工具条的位置与收起态都要在 logcat 里可查：真机上「它到底贴在哪一侧、有没有出屏」
+        // 没法靠 uiautomator（30fps 视频下 dump 取不到 idle），只能由控件自己报。
+        Log.i(
+            "NYCDESK",
+            "toolbar_rect=${pos.left},${pos.top},${toolbar.width}x${toolbar.height} " +
+                "side=${toolbarAnchor.side} fraction=${toolbarAnchor.centerFraction} " +
+                "collapsed=${toolbarAnchor.collapsed} stage=${stage.width}x${stage.height}",
+        )
+    }
+
+    /**
+     * 工具条拖动：按下后跟手移动，松手吸到最近的左/右边缘。
+     *
+     * 位移按 rawX/rawY 算（屏幕坐标），不按 View 内坐标：拖动过程中 View 自己在动，
+     * 用它自己的坐标系算会让「手指不动、工具条自己滑走」—— 位移与位置互为参照的经典自激。
+     *
+     * [tapTogglesCollapse] 只有抓手给 true：轻点抓手收起/展开，拖动则是移动。
+     * 两者用同一个位移阈值区分，避免「想点一下却挪了两像素」被当成拖动。
+     */
+    private fun installToolbarDrag(view: View, tapTogglesCollapse: Boolean) {
+        var downRawX = 0f
+        var downRawY = 0f
+        var startLeft = 0
+        var startTop = 0
+        var moving = false
+        val slop = dp(TOOLBAR_DRAG_SLOP_DP).toFloat()
+        view.setOnTouchListener { v, event ->
+            val lp = toolbar.layoutParams as? FrameLayout.LayoutParams
+                ?: return@setOnTouchListener false
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startLeft = lp.leftMargin
+                    startTop = lp.topMargin
+                    moving = false
+                    toolbarDragging = true
+                    true
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!moving && hypot(dx, dy) > slop) moving = true
+                    if (moving) {
+                        // 拖动过程中只夹在 stage 内（允许暂时离开吸附边），松手再吸边。
+                        lp.leftMargin = (startLeft + dx).roundToInt()
+                            .coerceIn(0, (stage.width - toolbar.width).coerceAtLeast(0))
+                        lp.topMargin = (startTop + dy).roundToInt()
+                            .coerceIn(0, (stage.height - toolbar.height).coerceAtLeast(0))
+                        toolbar.layoutParams = lp
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP -> {
+                    toolbarDragging = false
+                    if (moving) {
+                        toolbarAnchor = FloatingToolbar.snapToEdge(
+                            lp.leftMargin + toolbar.width / 2,
+                            lp.topMargin + toolbar.height / 2,
+                            toolbar.height, stage.width, stage.height,
+                            dp(TOOLBAR_MARGIN_DP), toolbarAnchor,
+                        )
+                        persistToolbarAnchor()
+                        placeToolbar()
+                    } else if (tapTogglesCollapse) {
+                        setToolbarCollapsed(!toolbarAnchor.collapsed)
+                    }
+                    v.performClick()
+                    true
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    toolbarDragging = false
+                    if (moving) placeToolbar()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun loadToolbarAnchor(): ToolbarAnchor = ToolbarAnchor.decode(
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_TOOLBAR_ANCHOR, null),
+    )
+
+    private fun persistToolbarAnchor() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_TOOLBAR_ANCHOR, toolbarAnchor.encode())
+            .apply()
     }
 
     /** 展开/收起控制面板。收起时必须主动收键盘，否则输入法悬在一个已隐藏的输入框上。 */
@@ -538,6 +727,9 @@ class MainActivity : Activity() {
         val show = sheet.visibility != View.VISIBLE
         sheet.visibility = if (show) View.VISIBLE else View.GONE
         sheetToggle?.text = if (show) "收起" else "面板"
+        // 工具条是浮动的，可能正压在面板上：面板展开时把工具条提到最前面，
+        // 否则「收起面板」这个按钮会被面板自己盖住，用户就再也关不掉它了。
+        if (show && ::toolbar.isInitialized) toolbar.bringToFront()
         if (!show) {
             softKeyboardField?.clearFocus()
             hideIme()
@@ -571,8 +763,12 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#010409"))
         }
         this.stage = stage
-        // 尺寸一变（转屏 / 缩放 / 分辨率变化）就重算画面内容矩形，否则黑边会停在旧比例上。
-        stage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyVideoGeometry() }
+        // 尺寸一变（转屏 / 缩放 / 分辨率变化）就重算画面内容矩形，否则黑边会停在旧比例上；
+        // 工具条的位置是归一化的，每次重排都要按新尺寸重新夹一次（转屏后不许跑出屏幕）。
+        stage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applyVideoGeometry()
+            placeToolbar()
+        }
 
         videoSurface = SurfaceView(this).apply {
             layoutParams = FrameLayout.LayoutParams(matched, matched)
@@ -639,14 +835,50 @@ class MainActivity : Activity() {
         strip.addView(videoStats, LinearLayout.LayoutParams(wrap, wrap))
         stage.addView(strip)
 
-        // 底部工具条。语义切换与「按住左键」都必须留在手边：一个是操作模型，一个是拖动的唯一入口。
+        // 浮动工具条：半透明、可拖、贴左右边、可收起。
+        //
+        // 为什么不再是一条铺满宽度的底栏：MATCH_PARENT 的底栏压住整个画面下沿，
+        // 用户的原话是「挡住画面」。改成 wrap_content + 绝对定位之后，工具条只占自己那一块，
+        // 它以外的每一寸画面都还是输入面（触摸不会被它吃掉）。
+        //
+        // 收起态只留下抓手（一个圆点状的小方块），点一下展开：收起是为了「看画面」，
+        // 不是为了「关掉功能」——所以抓手必须一直在，且仍可拖动。
+        toolbarAnchor = loadToolbarAnchor()
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#B3010409"))
-            setPadding(dp(4), dp(2), dp(4), dp(2))
-            layoutParams = FrameLayout.LayoutParams(matched, wrap).apply { gravity = Gravity.BOTTOM }
+            background = toolbarBackground(toolbarAnchor.collapsed)
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            layoutParams = FrameLayout.LayoutParams(wrap, wrap).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            contentDescription = "会话工具条"
         }
+        toolbar = bar
+
+        toolbarGrip = TextView(this).apply {
+            text = TOOLBAR_GRIP
+            textSize = if (toolbarAnchor.collapsed) 16f else 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#C9D1D9"))
+            contentDescription = "工具条抓手：拖动移动，点一下收起或展开"
+            layoutParams = LinearLayout.LayoutParams(
+                dp(if (toolbarAnchor.collapsed) TOOLBAR_GRIP_COLLAPSED_DP else TOOLBAR_GRIP_DP),
+                dp(if (toolbarAnchor.collapsed) TOOLBAR_GRIP_COLLAPSED_DP else TOOLBAR_BUTTON_DP),
+            )
+        }
+        bar.addView(toolbarGrip)
+
+        // 按钮整行收在一个子容器里：收起只需藏这一行，各按钮自己的按需显隐
+        // （比如缩放没变时「复位」不出现）继续在这一行内部生效。
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = if (toolbarAnchor.collapsed) View.GONE else View.VISIBLE
+        }
+        toolbarActionsRow = actions
+        bar.addView(actions)
+
         modeToggle = barButton("") {
             setInputMode(
                 if (inputMode == PointerMotionPlanner.Mode.Absolute) {
@@ -656,28 +888,31 @@ class MainActivity : Activity() {
                 }
             )
         }
-        bar.addView(modeToggle)
+        actions.addView(modeToggle)
 
         // 左键锁存：「按住左键拖动」是移动窗口/拖选文本/拖文件的唯一途径。
         // 手势层表达不了持续按住（单击已占用「按下并立刻抬起」，长按被右键占用），
         // 所以给一个显式开关：按下它 → 在画面上滑 → 再按一次松开，与真实鼠标一致。
         leftLatchButton = barButton(LATCH_IDLE_LABEL) { toggleLeftLatch() }
-        bar.addView(leftLatchButton)
+        actions.addView(leftLatchButton)
 
         resetZoomButton = barButton("复位") {
             viewport.reset()
             planner.reset()
             refreshGeometry()
         }.apply { visibility = View.GONE }
-        bar.addView(resetZoomButton)
+        actions.addView(resetZoomButton)
 
         val sheet = barButton("面板") { toggleControlSheet() }
         sheetToggle = sheet
-        bar.addView(sheet)
+        actions.addView(sheet)
 
-        bar.addView(barButton("断开") { leaveSession() })
+        actions.addView(barButton("断开") { leaveSession() })
 
         stage.addView(bar)
+        // 抓手：拖动移动工具条，轻点收起/展开。工具条空白处也能拖（见下面的 OnTouchListener）。
+        installToolbarDrag(toolbarGrip, tapTogglesCollapse = true)
+        installToolbarDrag(bar, tapTogglesCollapse = false)
 
         // 控制面板：连接详情 / 目标屏 / 键盘。默认收起——会话期间这些都不是主线，
         // 而键盘一旦常驻就会把画面挤成一条缝。
@@ -1312,7 +1547,11 @@ class MainActivity : Activity() {
         }
         // 双指手势无法从 adb 表达（见 DebugGestureProbe 的说明），调试变体才注册这条注入通道；
         // release 构建里 attach 立即返回，不存在可被外部触发的输入路径。
-        DebugGestureProbe.attach(this, { inputPad }, { softKeyboardField })
+        DebugGestureProbe.attach(this, { inputPad }, { softKeyboardField }) {
+            viewport.reset()
+            planner.reset()
+            refreshGeometry()
+        }
     }
 
     /**
@@ -1334,6 +1573,27 @@ class MainActivity : Activity() {
         /// 用户层端点（用户填写的 host/port）落在自己的 SharedPreferences 里，删掉即「恢复配置默认」。
         const val PREFS_NAME = "nycdesk"
         const val KEY_USER_ENDPOINT = "endpoint_user"
+
+        /// 浮动工具条的位置状态（"right,0.9200,0" 这样一行：贴边 / 纵向归一化 / 是否收起）。
+        const val KEY_TOOLBAR_ANCHOR = "toolbar_anchor"
+
+        /// 工具条与画面边缘的留白：贴边不等于压边，深色背景上留一点才看得出是浮起来的。
+        const val TOOLBAR_MARGIN_DP = 6
+
+        /// 工具条按钮高度（与改造前的 36dp 一致，避免手感变化）。
+        const val TOOLBAR_BUTTON_DP = 36
+
+        /// 展开态抓手宽度（高度与按钮同高）。
+        const val TOOLBAR_GRIP_DP = 22
+
+        /// 收起态抓手边长：44dp 是 Android 的最小可点尺寸，再小就点不准。
+        const val TOOLBAR_GRIP_COLLAPSED_DP = 44
+
+        /// 抓手上的图形。用「≡」而不是图标：零资源依赖，深浅色下都看得清。
+        const val TOOLBAR_GRIP = "≡"
+
+        /// 拖动判定阈值：小于它算轻点（抓手用来收起/展开）。
+        const val TOOLBAR_DRAG_SLOP_DP = 8
         const val LATCH_IDLE_LABEL = "按住左键"
         const val LATCH_HELD_LABEL = "左键按住中"
 
@@ -2063,6 +2323,8 @@ class MainActivity : Activity() {
         sessionPane.postDelayed({ if (connected) applyImmersive(true) }, 300)
         planner.reset()
         refreshGeometry()
+        // 第一次进会话时工具条可能还没测量过（会话层之前是 GONE）：布局落定后补一次摆位。
+        sessionPane.post { placeToolbar() }
     }
 
     private fun exitSessionUi() {
@@ -2150,7 +2412,10 @@ class MainActivity : Activity() {
         planner.reset()
         refreshGeometry()
         // 回调里读到的宽高可能还是旧值（布局在下一帧才落定），再补一次。
-        sessionPane.post { refreshGeometry() }
+        sessionPane.post {
+            refreshGeometry()
+            placeToolbar()
+        }
     }
 
     /** 收起系统软键盘（断开/切页时用，避免键盘悬在一个已关闭的会话上）。 */

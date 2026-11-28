@@ -217,10 +217,15 @@ class RemoteViewport(
      *
      * 返回 true 表示平移量真的变了（已夹到边界时连续拖动返回 false，调用方据此省掉重排）。
      *
-     * 方向：入参是**手指的位移**，内容要往相反方向走才能露出另一侧，所以目标偏移是
-     * `当前偏移 - 手指位移`。这里先把「加上位移后想去的位置」算出来，再夹到可动区间里，
-     * 用夹紧后的结果反解平移量 —— 夹的是**目标**而不是**增量**，
-     * 因此在边界上继续拖不会累计出一个假的平移量（否则往回拖时画面会先不动一段）。
+     * 方向：**内容跟着手指走** —— 手指往右，画面往右；手指往下，画面往下。这正是用户对
+     * 「拖一块图」的直觉，也与 1x 时双指滚动的手感一致（滚轮正 delta = 内容下移 = 跟手），
+     * 两条路不该有相反的方向。旧实现写的是 `pan - 位移`（当时按「拖动露出另一侧」的
+     * 滚动条直觉推的），真机上表现就是「双指往右拖，画面往左跑」——用户 2026-11-28 报的
+     * 「左右方向反了」。当时 `RemoteViewportTest` 里一条平移用例都没有，所以这个反向
+     * 从改造那天起就没被任何断言盯住；现在由 `右拖画面往右走` / `下拖画面往下走` 钉死。
+     *
+     * 夹的是**目标**而不是**增量**：先把「加上位移后想去的位置」算出来再夹，用夹紧后的
+     * 结果反解平移量，因此在边界上继续拖不会累计出一个假的平移量（否则往回拖时画面会先不动一段）。
      */
     fun applyPan(boxWidth: Double, boxHeight: Double, dxPx: Double, dyPx: Double): Boolean {
         if (!dxPx.isFinite() || !dyPx.isFinite()) return false
@@ -233,8 +238,8 @@ class RemoteViewport(
 
         // 夹到合法区间，再换算回「相对基准位的偏移」。夹的是目标值而非增量，
         // 所以撞到边界后继续拖不会在状态里累计出一个假的偏移量。
-        val targetX = clampOffsetX(boxWidth, width, base, panX - dxPx)
-        val targetY = clampOffsetY(boxHeight, height, base, panY - dyPx)
+        val targetX = clampOffsetX(boxWidth, width, base, panX + dxPx)
+        val targetY = clampOffsetY(boxHeight, height, base, panY + dyPx)
         val nextX = targetX - clampOffsetX(boxWidth, width, base, 0.0)
         val nextY = targetY - clampOffsetY(boxHeight, height, base, 0.0)
         if (abs(nextX - panX) < PAN_EPSILON && abs(nextY - panY) < PAN_EPSILON) return false
