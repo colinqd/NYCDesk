@@ -1080,6 +1080,45 @@ Status RunHost(const HostConfig& config) {
     }
   } privacy_revert{&privacy_control};
 
+  // 会话锁状态推送（schema_rev 13）：宿主说真话，客户端不猜。
+  //
+  // 为什么把「平台线程报变化」与「会话线程发消息」拆成两段：平台回调来自它自己的消息循环
+  // 线程，在它上面直接发消息会跨线程动 channel（那是单线程对象，客户端与宿主都只有一条）。
+  // 所以回调只落一个原子量，由会话主循环每拍取走 —— 与 input_stats 的节流推送同一条路。
+  SessionLockMonitor lock_monitor(config.session_control);
+  std::atomic<int> pending_lock_state{-1};
+  std::uint32_t lock_state_seq = 0;
+  const bool lock_watch = lock_monitor.Start(
+      [&pending_lock_state](bool locked) { pending_lock_state.store(locked ? 1 : 0); });
+  // source 一列必须在：通知与 500ms 轮询是两条时间线，出问题时先看这里，
+  // 否则「状态推送迟到」只能靠猜是哪一种通道。
+  std::printf("session_lock_watch watching=%d source=%s\n", lock_watch ? 1 : 0,
+              !lock_watch ? "none"
+                          : (config.session_control != nullptr && config.session_control->LockStateWatchPolls()
+                                 ? "poll"
+                                 : "notification"));
+  std::fflush(stdout);
+
+  auto push_lock_state = [&](bool locked) {
+    protocol::LockState message{};
+    message.action = protocol::ControlAction::LockState;
+    message.state =
+        locked ? protocol::SessionLockState::Locked : protocol::SessionLockState::Unlocked;
+    message.seq = ++lock_state_seq;
+    const Status sent = session.SendLockState(message);
+    std::printf("lock_state pushed state=%s seq=%u sent=%s\n",
+                std::string(protocol::SessionLockStateName(message.state)).c_str(), message.seq,
+                IsOk(sent) ? "ok" : StatusName(sent));
+    std::fflush(stdout);
+  };
+  if (lock_watch && lock_monitor.known()) {
+    // 会话一建立就先报当前状态：客户端据此决定「已锁屏 / 可控制」。
+    // 拿不到 initial（known()==false）时**不发**：猜一个 false 会让客户端在真正锁着的
+    // 被控端上显示「控制可用」，而那正是这条消息要消灭的那种谎。
+    push_lock_state(lock_monitor.locked());
+    pending_lock_state.store(-1);  // 初值已经发过，别在下一拍重复
+  }
+
   // CONFIG（id=5）能力判定（F31 的消费侧，也是 CAPABILITY_UNSUPPORTED 的生产产出点）：
   // 判据是「平台 QueryCaps 的真值 vs 请求」，会话层只负责把结果翻译成错误码。
   session.SetConfigHandler([&config](const protocol::Config& requested) {
@@ -1161,6 +1200,13 @@ Status RunHost(const HostConfig& config) {
   while (config.max_messages == 0 || handled < config.max_messages) {
     (void)session.Pump();
     pump_video();
+
+    // 锁状态变化在**每一拍**取一次：锁屏是个「按下去就生效」的动作，缓一个窗口再推
+    // 就等于让客户端在那段时间里显示相反的状态。
+    const int lock_state_change = pending_lock_state.exchange(-1);
+    if (lock_state_change >= 0) {
+      push_lock_state(lock_state_change == 1);
+    }
 
     if (!IsOk(echo_status)) {
       release_all("回声失败", input::ReleaseReason::ChannelLost);

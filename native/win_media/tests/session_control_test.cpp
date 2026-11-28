@@ -22,6 +22,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdint>
 #include <vector>
@@ -94,7 +95,37 @@ int main() {
   auto* control = nycdesk::platform::WindowSessionControl();
   EXPECT(control != nullptr);
   if (control == nullptr) {
-    return win_test::Finish("session_control_win");
+    // ---- 会话锁状态观察（schema_rev 13） ----
+  //
+  // 这里同样**不调用 LockScreen()**（理由见文件头）：锁住跑用例的机器，用例自己就收不了尾。
+  // 要钉住的是这条通道的四件事：
+  //   * 真通知/轮询**建得起来**（WatchLockState 回 Ok，而回 Ok 的充要条件是初始状态查到了）；
+  //   * 初始状态是**查出来的真话**：这台机器此刻没锁 → false，不等通知；
+  //   * Unwatch 之后一个周期（500ms 轮询）内不许再有回调 —— 会话结束时漏掉这条就是
+  //     回调一个已经销毁的监视器（偶发崩溃，只在锁屏那一刻爆发）；
+  //   * 重复 Unwatch 无害（会话收尾与析构可能各走一次）。
+  {
+    std::atomic<int> reports{0};
+    std::atomic<int> last_locked{-1};
+    const nycdesk::Status watching = control->WatchLockState([&](bool locked) {
+      last_locked.store(locked ? 1 : 0);
+      reports.fetch_add(1);
+    });
+    EXPECT(nycdesk::IsOk(watching));
+    EXPECT(last_locked.load() == 0);  // 跑用例的人正坐在这台机器前
+    std::printf("  lock_state_watch source=%s\n",
+                control->LockStateWatchPolls() ? "poll" : "notification");
+
+    const int before = reports.load();
+    control->UnwatchLockState();
+    Sleep(700);
+    EXPECT(reports.load() == before);
+    EXPECT(!control->LockStateWatchPolls());
+    control->UnwatchLockState();  // 幂等
+    EXPECT(reports.load() == before);
+  }
+
+  return win_test::Finish("session_control_win");
   }
 
   // ---- 开启 ----

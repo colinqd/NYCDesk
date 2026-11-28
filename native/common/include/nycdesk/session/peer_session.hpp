@@ -154,6 +154,8 @@ class PeerSession {
   // 一旦与会话无关的调用点各写一份，线上就会出现「ack 缺 capature_excluded」这类事。
   Status SendLockScreenAck(const protocol::LockScreenAck& ack);
   Status SendPrivacyScreenAck(const protocol::PrivacyScreenAck& ack);
+  // 会话锁状态推送（schema_rev 13）：单向，不期望回执。
+  Status SendLockState(const protocol::LockState& state);
 
   // 发一条 session.error（id=10）。code 用生成物枚举，wire 名由 ErrorCodeName 给出。
   // 为什么这里只做「发出去」：错误码的**语义**判定分散在各自的业务分支里

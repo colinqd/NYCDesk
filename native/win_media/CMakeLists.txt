@@ -191,6 +191,10 @@ target_link_libraries(nycdesk_win_media
   PUBLIC
     nycdesk_common
     d3d11 dxgi windowsapp user32 gdi32 shcore ole32 ws2_32
+    # wtsapi32：会话锁状态观察（WTSRegisterSessionNotification / WTSQuerySessionInformation）。
+    # 只有系统能回答「此刻这台机器的会话是不是锁着」——事件日志、LockApp 是否在跑都不算
+    # （LockApp 可以常驻），所以这条依赖不能换成 user32 里的近似。
+    wtsapi32
     # winmm：timeBeginPeriod —— WGC 帧池轮询的睡眠粒度（默认 Sleep(1) 实际睡 15.67ms，
     # 1ms 精度下 2.00ms；见 capture_wgc.cpp 里 kSessionTimerPeriodMs 的实测说明）。
     winmm

@@ -101,6 +101,15 @@ sealed class RemoteControlInbound {
     data class Ack(val ack: SessionControlAck) : RemoteControlInbound()
     data class PeerError(val error: SessionErrorWire) : RemoteControlInbound()
 
+    /**
+     * `session.lock_state`（id=19，schema_rev 13）：被控端推来的**会话锁状态真话**。
+     *
+     * 为什么这条是「已解锁」的唯一可信信号：它来自宿主的 WTS 通知（拿不到通知时 500ms 轮询），
+     * 而「画面又开始出帧」不是 —— 远端前台跑一个全屏黑的应用，帧照样出，拿它当解锁会让
+     * 用户点哪儿都没反应，比一直显示「已锁屏」更糟。
+     */
+    data class LockState(val locked: Boolean, val seq: Long) : RemoteControlInbound()
+
     companion object {
         /**
          * 解析一帧会话 JSON。不是控制相关的帧返回 null（调用方继续按回显处理）。
@@ -116,9 +125,25 @@ sealed class RemoteControlInbound {
             } catch (_: Exception) {
                 return null
             }
+            parseLockState(root)?.let { return it }
             SessionControlAck.parse(root)?.let { return Ack(it) }
             SessionErrorWire.parse(root)?.let { return PeerError(it) }
             return null
+        }
+
+        /**
+         * 锁状态推送。**不认识的 state 取值一律返回 null**（当成与本次功能无关的帧）：
+         * 把未知取值当成「解锁」，等于在真正锁着的机器上告诉用户「可以控制了」。
+         * 缺 seq 也拒绝 —— 没有序号就无法丢弃迟到的旧状态。
+         */
+        private fun parseLockState(root: Map<*, *>): LockState? {
+            if (root.str("action") != Msg.CONTROL_LOCK_STATE) return null
+            val seq = root.long("seq") ?: return null
+            return when (root.str("state")) {
+                Msg.LOCK_STATE_LOCKED -> LockState(locked = true, seq = seq)
+                Msg.LOCK_STATE_UNLOCKED -> LockState(locked = false, seq = seq)
+                else -> null
+            }
         }
     }
 }

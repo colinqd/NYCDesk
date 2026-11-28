@@ -871,6 +871,30 @@ TEST(protocol_codec_session_control_roundtrip) {
   CHECK(ok_wire.find("\"ok\":true") != std::string::npos);
   CHECK(ok_wire.find("\"lock_error\":0") != std::string::npos);
 
+  // 锁状态推送（schema_rev 13）：单向、无 ok。两个方向各跑一遍 ——
+  // Locked 与 Unlocked 都必须能原样往返，否则客户端要么永远显示「已锁屏」，
+  // 要么永远显示「可控制」，而这两种错法在界面上都只表现为「按钮不对」。
+  LockState unlocked_state;
+  {
+    LockState locked_state;
+    locked_state.action = ControlAction::LockState;
+    locked_state.seq = 3;
+    locked_state.state = SessionLockState::Locked;
+    CheckRoundTrip(MsgID::LockState, locked_state, "LockState");
+
+    unlocked_state.action = ControlAction::LockState;
+    unlocked_state.seq = 4;
+    unlocked_state.state = SessionLockState::Unlocked;
+    const std::string unlocked_wire = EncodeLockState(unlocked_state);
+    CHECK(unlocked_wire.find("\"state\":\"Unlocked\"") != std::string::npos);
+    // 推送没有请求/应答之分：线上不许出现 ok，否则会被 ack 判据抢走。
+    CHECK(unlocked_wire.find("\"ok\"") == std::string::npos);
+    LockState decoded{};
+    CHECK(DecodeLockState(unlocked_wire, &decoded));
+    CHECK(decoded.state == SessionLockState::Unlocked);
+    CHECK_EQ(decoded.seq, 4U);
+  }
+
   // ---- 判别：action 决定是哪一族，ok 决定是请求还是 ack ----
   nycdesk::json::Value node;
   CHECK(nycdesk::IsOk(nycdesk::json::Parse(EncodeLockScreen(lock), &node)));
@@ -893,12 +917,22 @@ TEST(protocol_codec_session_control_roundtrip) {
   CHECK(!IsPrivacyScreenJson(node));
   CHECK(!IsLockScreenAckJson(node));
 
+  CHECK(nycdesk::IsOk(nycdesk::json::Parse(EncodeLockState(unlocked_state), &node)));
+  CHECK(IsLockStateJson(node));
+  // 反向必须全假：锁状态推送一旦被读成 lock_screen，宿主会把一条状态当成「请锁屏」，
+  // 用户点开界面就被锁一次。
+  CHECK(!IsLockScreenJson(node));
+  CHECK(!IsLockScreenAckJson(node));
+  CHECK(!IsPrivacyScreenJson(node));
+  CHECK(!IsPrivacyScreenAckJson(node));
+
   // 空对象既不是请求也不是 ack：会话层的兜底分支靠这条判据保证「{} 不会被当成锁屏」。
   CHECK(nycdesk::IsOk(nycdesk::json::Parse("{}", &node)));
   CHECK(!IsLockScreenJson(node));
   CHECK(!IsLockScreenAckJson(node));
   CHECK(!IsPrivacyScreenJson(node));
   CHECK(!IsPrivacyScreenAckJson(node));
+  CHECK(!IsLockStateJson(node));
 
   // ---- 必填与非法取值 ----
   {
@@ -912,5 +946,11 @@ TEST(protocol_codec_session_control_roundtrip) {
     CHECK(!DecodeLockScreen(R"({"action":"Reboot","seq":1})", &bad_action));
     PrivacyScreen missing_enabled{};
     CHECK(!DecodePrivacyScreen(R"({"action":"PrivacyScreen","seq":1})", &missing_enabled));
+    // 锁状态推送：缺 state / 未知 state 一律拒绝。放过未知取值的后果是把「本端不认识的状态」
+    // 当成解锁，客户端会在真正锁着的机器上显示「控制可用」。
+    LockState missing_state{};
+    CHECK(!DecodeLockState(R"({"action":"LockState","seq":1})", &missing_state));
+    LockState bad_state{};
+    CHECK(!DecodeLockState(R"({"action":"LockState","seq":1,"state":"Sleeping"})", &bad_state));
   }
 }

@@ -95,6 +95,31 @@ class RemoteControlAckTest {
     }
 
     @Test
+    fun lockState_parsesBothDirections() {
+        // 真实的线上字节（native 侧 EncodeLockState 的输出形状）：没有 ok —— 它是单向推送，
+        // 不是请求/应答。若哪天线上多出 ok，它会被 ack 判据抢走，这里就会红。
+        val locked = RemoteControlInbound.parse("""{"action":"LockState","seq":9,"state":"Locked"}""")
+        val unlocked = RemoteControlInbound.parse("""{"action":"LockState","seq":10,"state":"Unlocked"}""")
+        assertTrue(locked is RemoteControlInbound.LockState)
+        assertTrue(unlocked is RemoteControlInbound.LockState)
+        assertTrue((locked as RemoteControlInbound.LockState).locked)
+        assertEquals(9L, locked.seq)
+        assertFalse((unlocked as RemoteControlInbound.LockState).locked)
+        assertEquals(10L, unlocked.seq)
+    }
+
+    @Test
+    fun lockState_unknownValueIsNotTreatedAsUnlocked() {
+        // 这条是「不猜」的底线：不认识的取值必须当成无关帧。
+        // 猜成 unlocked 的后果是——真正锁着的被控端上，界面显示「可以控制了」。
+        assertNull(RemoteControlInbound.parse("""{"action":"LockState","seq":1,"state":"Sleeping"}"""))
+        assertNull(RemoteControlInbound.parse("""{"action":"LockState","seq":1,"state":"locked"}"""))
+        assertNull(RemoteControlInbound.parse("""{"action":"LockState","seq":1}"""))
+        // 缺 seq 也拒绝：没有序号就无法丢弃迟到的旧状态。
+        assertNull(RemoteControlInbound.parse("""{"action":"LockState","state":"Unlocked"}"""))
+    }
+
+    @Test
     fun unknownActionIsNotAnAck() {
         // 未来版本可能加新 action：认不出就当无关帧，绝不猜成锁屏/隐私屏。
         assertNull(RemoteControlInbound.parse("""{"action":"Reboot","seq":1,"ok":true}"""))

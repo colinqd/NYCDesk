@@ -233,6 +233,14 @@ Status PeerSession::SendPrivacyScreenAck(const protocol::PrivacyScreenAck& ack) 
   return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
+Status PeerSession::SendLockState(const protocol::LockState& state) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeLockState(state);
+  return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
 Status PeerSession::SendError(protocol::ErrorCode code, std::string_view message, bool fatal) {
   protocol::Error error{};
   error.code = std::string(protocol::ErrorCodeName(code));
@@ -447,6 +455,12 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
   // 所以只计数、不回调。**必须在这里吃掉**：落到兜底分支会把一条正常 ack 当未知消息
   // 回一条 VERSION_UNSUPPORTED，两端从此互刷错误，看起来像协议坏了。
   if (protocol::IsLockScreenAckJson(root) || protocol::IsPrivacyScreenAckJson(root)) {
+    ++control_acks_received_;
+    return;
+  }
+  // 锁状态推送同理：它本来就只有被控端→主控端这一个方向，宿主收到说明对端在回放或者
+  // 版本错位。吃掉、计数，不回调、不报错。
+  if (protocol::IsLockStateJson(root)) {
     ++control_acks_received_;
     return;
   }
