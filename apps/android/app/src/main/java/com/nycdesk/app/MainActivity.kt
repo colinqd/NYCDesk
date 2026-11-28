@@ -795,7 +795,11 @@ class MainActivity : Activity() {
             val label = if (horizontal) "横向滚轮" else "滚轮"
             // 定性结果的落点必须可查：真机上「这一划被判成滚动还是缩放」只有控件自己知道，
             // 而它正是用户唯一能感知的判据（双侧画面都在动，光看截图分不清）。
-            Log.i("NYCDESK", "gesture_out=wheel axis=${if (horizontal) "h" else "v"} delta=$delta")
+            // 落点也要能查：验收要的是「格数 + 落在远端的哪一点」，只报格数说不清滚的是哪块内容。
+            Log.i(
+                "NYCDESK",
+                "gesture_out=wheel axis=${if (horizontal) "h" else "v"} delta=$delta at=$x,$y",
+            )
             if (s == null) {
                 coordReadout.text = "坐标：($x, $y)  ·  $label $delta（$direction，模拟预览）"
             } else {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import com.nycdesk.app.input.GestureVerdict
@@ -167,6 +168,44 @@ class InputPadView(context: Context) : View(context) {
     private var longPressScheduled = false
 
     /**
+     * 抬手惯性驱动：每帧问判定器「到此刻一共该发多少格」，由它自己补齐增量。
+     *
+     * 用 postOnAnimation 而不是固定 sleep：掉帧时下一次调用会把差额一次补上，
+     * 而固定间隔的定时器在掉帧时会算错时间轴（内容一卡一卡地走）。
+     */
+    private val inertiaTicker = object : Runnable {
+        override fun run() {
+            inertiaScheduled = false
+            if (tracker.advanceInertia(SystemClock.uptimeMillis())) {
+                scheduleInertia()
+            } else {
+                // 惯性收尾：打一行总账。验收要的是「这一甩一共滚了几格」，而惯性发生在抬手之后，
+                // 探针那条注入摘要读不到它 —— 只有这里能给出完整数字。
+                val d = tracker.diag()
+                android.util.Log.i(
+                    "NYCDESK",
+                    "gesture_out=inertia_done wheel=${d.wheelNotches} hwheel=${d.hWheelNotches}",
+                )
+                if (showGestureDiag) invalidate()
+            }
+        }
+    }
+    private var inertiaScheduled = false
+
+    private fun scheduleInertia() {
+        if (inertiaScheduled) return
+        inertiaScheduled = true
+        postOnAnimation(inertiaTicker)
+    }
+
+    /** 停掉惯性并撤掉驱动：再次触摸、手势取消、控件离开窗口时都要走这里。 */
+    private fun cancelInertia() {
+        inertiaScheduled = false
+        removeCallbacks(inertiaTicker)
+        tracker.stopInertia()
+    }
+
+    /**
      * 丢弃进行中的手势（切模式/断连时调用）。
      *
      * 为什么要这个：用户是按着手指去点模式切换按钮的，切换那一刻这根手指仍在输入面上。
@@ -175,6 +214,7 @@ class InputPadView(context: Context) : View(context) {
      */
     fun cancelGesture() {
         cancelLongPressTimer()
+        cancelInertia()
         tracker.cancel()
         lastX = -1f
         lastY = -1f
@@ -307,6 +347,8 @@ class InputPadView(context: Context) : View(context) {
                 // 输入面铺在整块会话区域上，父容器不许中途拦截：一旦被抢走，手势会收到
                 // ACTION_CANCEL，光标挪一下就断，手指还在动却没反应。
                 parent?.requestDisallowInterceptTouchEvent(true)
+                // 手指一落下就掐掉惯性：用户的手已经在画面上了，内容还在自己走会「抢」不动。
+                cancelInertia()
                 tracker.down(event.x, event.y, event.eventTime, event.pointerCount)
                 // 锁存开关已经按着左键时，长按逻辑让位：那根手指的意图是「拖」，
                 // 再排一次长按定时器就会在拖动途中多出一次右键单击。
@@ -338,6 +380,8 @@ class InputPadView(context: Context) : View(context) {
             MotionEvent.ACTION_UP -> {
                 cancelLongPressTimer()
                 tracker.up(event.x, event.y, event.eventTime, 0)
+                // 抬手有可能甩出惯性（判定器自己按末速度决定发不发）。
+                if (tracker.isInertiaActive) scheduleInertia()
                 lastX = -1f
                 lastY = -1f
                 invalidate()
@@ -345,6 +389,7 @@ class InputPadView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_CANCEL -> {
                 cancelLongPressTimer()
+                cancelInertia()
                 tracker.cancel()
                 lastX = -1f
                 lastY = -1f
@@ -369,6 +414,7 @@ class InputPadView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         cancelLongPressTimer()
+        cancelInertia()
         super.onDetachedFromWindow()
     }
 }

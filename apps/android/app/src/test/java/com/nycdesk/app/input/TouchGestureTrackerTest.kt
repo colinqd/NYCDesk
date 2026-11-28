@@ -826,6 +826,190 @@ class TouchGestureTrackerTest {
         assertFalse("锁定后翻盘会让缩放中途突然翻页", events.any { it.startsWith("wheel(") })
     }
 
+    // ---------- 滚轮手感：速度自适应 / 抬手惯性 / 重新仲裁 / 单轴优先（2026-11-28） ----------
+
+    /** 数「格」而不是数事件：一帧可以带多格（delta=240 就是两格）。 */
+    private fun notches(prefix: String): Int = events
+        .filter { it.startsWith("$prefix(") }
+        .sumOf { kotlin.math.abs(it.substringAfter("(").substringBefore(")").toInt()) / 120 }
+
+    /**
+     * 同一段距离，划得越快、格数越多（速度自适应）。
+     *
+     * 慢：每帧 4px / 50ms = 80px/s；快：每帧 10px / 2ms = 5000px/s。
+     * 阈值按生产默认（36/72 那种像素值会让比值失真，这里用 density=1 的 12/24/40）。
+     */
+    @Test
+    fun speedAdaptive_fasterDragEmitsMoreNotchesOverSameDistance() {
+        fun drag(framePx: Float, frameMs: Long): Int {
+            events.clear()
+            val t = TouchGestureTracker(tapSlopPx = 12f, wheelStepPx = 40f, pinchSlopPx = 24f)
+            var w = 0
+            t.onWheel = { d, _, _ -> w += kotlin.math.abs(d) / 120 }
+            var clock = 0L
+            t.down(100f, 100f, clock)
+            clock += 20
+            t.down(100f, 100f, clock, 2, 200f)
+            var y = 100f
+            val frames = (200f / framePx).toInt()
+            for (i in 1..frames) {
+                clock += frameMs
+                y += framePx
+                t.move(100f, y, 2, 200f, clock)
+            }
+            t.up(100f, y, clock, 0)
+            return w
+        }
+        val slow = drag(framePx = 4f, frameMs = 50L)
+        val fast = drag(framePx = 10f, frameMs = 2L)
+        assertTrue("慢划至少要出一格（实际 $slow）", slow >= 1)
+        assertTrue("同样 200px，快划（$fast 格）必须明显多于慢划（$slow 格）", fast > slow * 2)
+    }
+
+    /** 抬手惯性：末速度够快 → 抬手后继续出格，并在 600ms 内自己停住。 */
+    @Test
+    fun inertia_afterQuickFlickKeepsEmittingThenStops() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(100f, 100f, 10L, 2, 200f)
+        tracker.move(100f, 160f, 2, 200f, 26L)    // 中点 +60 > 50 → 定性为滚动
+        tracker.move(100f, 200f, 2, 200f, 42L)    // 40px/16ms = 2500px/s
+        tracker.move(100f, 240f, 2, 200f, 58L)
+        val beforeUp = notches("wheel")
+        tracker.up(100f, 240f, 58L, 0)
+
+        assertTrue("末速度 2500px/s 应当甩出惯性", tracker.isInertiaActive)
+        assertTrue("第一次推进就该补齐格数", tracker.advanceInertia(158L))
+        val afterAdvance = notches("wheel")
+        assertTrue("惯性必须真的发出格数（抬手前 $beforeUp，100ms 后 $afterAdvance）", afterAdvance > beforeUp)
+        // 600ms 上限：到点必须自己停住，否则表现是「内容自己在那儿滚」。
+        tracker.advanceInertia(58L + WheelFeel.INERTIA_MAX_DURATION_MS + 5L)
+        assertFalse("超过 600ms 不该还在走", tracker.isInertiaActive)
+        assertFalse("停下之后不再发格", tracker.advanceInertia(58L + 5_000L))
+    }
+
+    /** 抬手惯性不许超过一屏（10 格）。 */
+    @Test
+    fun inertia_cappedAtOneScreen() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(100f, 100f, 10L, 2, 200f)
+        tracker.move(100f, 160f, 2, 200f, 26L)    // 定性为滚动
+        tracker.move(100f, 260f, 2, 200f, 42L)    // 100px/16ms = 6250px/s
+        tracker.up(100f, 260f, 42L, 0)
+        val beforeInertia = notches("wheel")
+        tracker.advanceInertia(42L + WheelFeel.INERTIA_MAX_DURATION_MS)
+        // 只数**惯性**这一段：手势本身那一甩也会出格，混在一起就说不清上限管的是谁。
+        assertEquals(
+            WheelFeel.INERTIA_MAX_NOTCHES,
+            notches("wheel") - beforeInertia,
+        )
+    }
+
+    /** 慢速挪完抬手：不该有惯性（轻放手指，内容应当立刻停住）。 */
+    @Test
+    fun inertia_notTriggeredBySlowRelease() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(100f, 100f, 10L, 2, 200f)
+        tracker.move(100f, 160f, 2, 200f, 26L)    // 定性为滚动
+        tracker.move(100f, 165f, 2, 200f, 76L)    // 5px/50ms = 100px/s < 400
+        tracker.up(100f, 165f, 76L, 0)
+
+        assertFalse("慢速抬手不该继续滚", tracker.isInertiaActive)
+    }
+
+    /** 抬手后再次触摸立刻停止惯性：手已经在画面上，内容还在走会「抢」不动。 */
+    @Test
+    fun inertia_stopsOnNextTouch() {
+        tracker.down(100f, 100f, 0L)
+        tracker.down(100f, 100f, 10L, 2, 200f)
+        tracker.move(100f, 160f, 2, 200f, 26L)    // 定性为滚动
+        tracker.move(100f, 240f, 2, 200f, 42L)    // 80px/16ms = 5000px/s
+        tracker.up(100f, 240f, 42L, 0)
+        assertTrue(tracker.isInertiaActive)
+
+        tracker.down(300f, 300f, 70L)
+        assertFalse("再次按下必须掐掉惯性", tracker.isInertiaActive)
+        assertFalse("掐掉之后推进不发格", tracker.advanceInertia(500L))
+    }
+
+    /** 重新仲裁：判定为滚动后 200ms 内张开两指 → 改判缩放（不用抬手重来）。 */
+    @Test
+    fun reArbitration_withinWindowFlipsToZoom() {
+        tracker.down(500f, 500f, 0L)
+        tracker.down(500f, 500f, 10L, 2, 200f)
+        tracker.move(500f, 560f, 2, 200f, 26L)     // 中点进度 1.2 → 定性滚动
+        // 94ms 之后把两指张开到 600：间距进度 4.0，超过中点峰值 1.2 的两倍。
+        tracker.move(500f, 560f, 2, 600f, 120L)
+
+        assertEquals("应当改判为缩放（倍数 = 600/200）", 1, zoomFactors.size)
+        assertEquals(3f, zoomFactors[0], 1e-4f)
+        val afterFlip = events.size
+        tracker.move(500f, 700f, 2, 600f, 140L)
+        assertTrue("改判之后不许再发滚轮", events.drop(afterFlip).none { it.startsWith("wheel(") })
+    }
+
+    /** 重新仲裁的窗口是 200ms：超过之后即使张得再开也不许翻盘。 */
+    @Test
+    fun reArbitration_afterWindowStaysScroll() {
+        tracker.down(500f, 500f, 0L)
+        tracker.down(500f, 500f, 10L, 2, 200f)
+        tracker.move(500f, 560f, 2, 200f, 26L)     // t=26 定性滚动
+        tracker.move(500f, 560f, 2, 600f, 300L)    // 274ms 之后才张开
+
+        assertTrue("超窗之后不该改判", zoomFactors.isEmpty())
+    }
+
+    /** 改判只给一次：翻过去之后再怎么变也不回来。 */
+    @Test
+    fun reArbitration_happensAtMostOnce() {
+        tracker.down(500f, 500f, 0L)
+        tracker.down(500f, 500f, 10L, 2, 200f)
+        tracker.move(500f, 560f, 2, 200f, 26L)
+        tracker.move(500f, 560f, 2, 600f, 120L)    // 改判为缩放
+        assertEquals(1, zoomFactors.size)
+        // 再缩回原来的间距并大幅平移中点：状态已是缩放，不许再回到滚动。
+        tracker.move(500f, 900f, 2, 200f, 160L)
+        assertFalse("改判过一次就锁死", events.any { it.startsWith("wheel(") })
+    }
+
+    /** 横向明显大于纵向：只发 hwheel，纵向一格都不许发。 */
+    @Test
+    fun axisDominant_horizontalDragEmitsNoVerticalWheel() {
+        tracker.down(200f, 500f, 0L)
+        tracker.down(200f, 500f, 10L, 2, 200f)
+        tracker.move(215f, 500f, 2, 200f, 26L)     // 先定性为滚动（横向）
+        // 之后横向一路走、纵向只漏 5px/帧：远端 Chrome 会把两轴都吃掉，纵向这一格就是「斜着飘」。
+        var x = 215f
+        var y = 500f
+        var clock = 26L
+        for (i in 1..10) {
+            clock += 16
+            x += 30f
+            y += 5f
+            tracker.move(x, y, 2, 200f, clock)
+        }
+        assertTrue("横向应当出格", notches("hwheel") > 0)
+        assertEquals("横向明显占优时纵向一格都不该发", 0, notches("wheel"))
+    }
+
+    /** 纵向明显大于纵向：只发 wheel，横向一格都不许发。 */
+    @Test
+    fun axisDominant_verticalDragEmitsNoHWheel() {
+        tracker.down(500f, 200f, 0L)
+        tracker.down(500f, 200f, 10L, 2, 200f)
+        tracker.move(500f, 215f, 2, 200f, 26L)
+        var x = 500f
+        var y = 215f
+        var clock = 26L
+        for (i in 1..10) {
+            clock += 16
+            x += 5f
+            y += 30f
+            tracker.move(x, y, 2, 200f, clock)
+        }
+        assertTrue("纵向应当出格", notches("wheel") > 0)
+        assertEquals("纵向明显占优时横向一格都不该发", 0, notches("hwheel"))
+    }
+
     // ---------- 捏合要连续两帧才定性（2026-11-28 真机：落地瞬间的间距尖峰会锁成缩放） ----------
 
     /**
@@ -902,7 +1086,9 @@ class TouchGestureTrackerTest {
         // 第一根手指先落，第二根 ~90ms 后才落下：真人两只手不可能同时到。
         t.down(cx, cy - halfSpan, clock)
         clock += 90L
-        t.down(cx, cy + halfSpan, clock, 2, 2f * halfSpan)
+        // 第二根手指落下时传**两指中点**（真机就是这么算的）：曾经这里传成 cy+halfSpan，
+        // 于是「中点位移」多了一个 151px 的常数偏移，滚动进度一路虚高，判据与真机不是一回事。
+        t.down(cx, cy, clock, 2, 2f * halfSpan)
         val perFrame = travelPx / frames
         for (i in 1..frames) {
             clock += 16L

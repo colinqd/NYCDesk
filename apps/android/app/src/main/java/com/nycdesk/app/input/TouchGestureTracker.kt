@@ -206,6 +206,37 @@ class TouchGestureTracker(
     private var wheelNotchCount = 0
     private var hWheelNotchCount = 0
 
+    /** 上一帧双指移动的时间戳，用来算瞬时速度（[NO_TIME] = 调用方没给时间）。 */
+    private var lastMoveTimeMs = NO_TIME
+
+    /** 上一帧的滚动速度（px/s，屏幕坐标系）：抬手时用它决定要不要接着走惯性。 */
+    private var scrollVelocityX = 0f
+    private var scrollVelocityY = 0f
+
+    /** 惯性：起点时间（[NO_TIME] = 没有惯性）、抬手速度、走哪条轴与方向、已发格数。 */
+    private var inertiaStartMs = NO_TIME
+    private var inertiaSpeedDpPerSec = 0f
+    private var inertiaHorizontal = false
+    private var inertiaSign = 1
+    private var inertiaEmitted = 0
+
+    /** 判定为滚动的时间点与「是否已经改判过一次」：仅服务 [RE_ARBITRATION_WINDOW_MS] 窗口。 */
+    private var scrollDecidedAtMs = NO_TIME
+    private var reArbitrated = false
+
+    /**
+     * 滚动过程中「中点进度」达到过的最大值（单调不减）。
+     *
+     * 改判窗口拿它比，而不是拿当前净位移：净位移会随着用户**往回划**而缩小，
+     * 于是「先往下划 200px、再往回划 150px」会让滚动侧看起来只走了 50px，
+     * 间距一点点抖动（0.8 的进度）就够 2 倍 → 一次正常的反向滚动会被改判成缩放。
+     */
+    private var scrollProgressPeak = 0f
+
+    /** 滚动阶段累计的两轴位移：单轴优先按它判（见 [accumulateWheel]）。 */
+    private var scrollTotalDx = 0f
+    private var scrollTotalDy = 0f
+
     /**
      * 上一次手势的定性结果：抬手之后仍然保留，直到下一次按下。
      *
@@ -247,6 +278,14 @@ class TouchGestureTracker(
         wheelNotchCount = 0
         hWheelNotchCount = 0
         lastSpanSeen = span
+        lastMoveTimeMs = timeMs
+        // 抬手后再次触摸必须立刻停住惯性：用户的手已经在画面上了，内容还在走会「抢」不动。
+        stopInertia()
+        reArbitrated = false
+        scrollDecidedAtMs = NO_TIME
+        scrollProgressPeak = 0f
+        scrollTotalDx = 0f
+        scrollTotalDy = 0f
         if (pointers >= 2) {
             // 第二根手指落下：立刻作废单指阶段的意图像（未发的 tap/长按都不再补发）。
             enterTwoFinger(x, y, span)
@@ -279,12 +318,14 @@ class TouchGestureTracker(
         lastPointers = pointers
         if (pointers >= 2) {
             lastSpanSeen = span
+            // 瞬时速度 = 这一帧的位移 / 这一帧的时间。判定器不猜时间：没给时间就按慢速算。
+            val dtMs = frameDeltaMs(timeMs)
             when (state) {
                 // 注意：这里不能先写 lastX/lastY，accumulateWheel 要靠「上一次的位置」算本次增量。
-                State.Scrolling -> accumulateWheel(x, y)
+                State.Scrolling -> accumulateWheel(x, y, span, timeMs, dtMs)
                 State.Panning -> emitPan(x, y)
                 State.Zooming -> zoomStep(x, y, span)
-                State.TwoFingerPending -> decideTwoFinger(x, y, span)
+                State.TwoFingerPending -> decideTwoFinger(x, y, span, timeMs)
                 // 单指拖到一半又落下一根手指：放弃拖动语义，转成双指（转之前已把按住的键放掉）。
                 else -> enterTwoFinger(x, y, span)
             }
@@ -350,6 +391,8 @@ class TouchGestureTracker(
         lastPointers = pointers
         if (state == State.Scrolling || state == State.Zooming || state == State.Panning) {
             if (pointers == 0) {
+                // 只有滚远端页面这一路有惯性：缩放/平移是本端几何，抬手就该停住。
+                if (state == State.Scrolling) startInertia(timeMs)
                 state = State.Idle
                 wheelAccumPx = 0f
                 hWheelAccumPx = 0f
@@ -422,6 +465,10 @@ class TouchGestureTracker(
      * 只有真正按着键时才发 onRelease，避免把远端「用户自己按住的键」一并撤掉。
      */
     fun cancel() {
+        stopInertia()
+        reArbitrated = false
+        scrollDecidedAtMs = NO_TIME
+        lastMoveTimeMs = NO_TIME
         val hadLeftDown = leftButtonHeld
         if (hadLeftDown) {
             onButton?.invoke(BUTTON_LEFT, lastX, lastY, false)
@@ -484,7 +531,7 @@ class TouchGestureTracker(
      * 误判成缩放捏回去就恢复）。中点位移越阈值之后走哪条路由（平移视口 / 滚页面）
      * 看 [twoFingerPansViewport]。
      */
-    private fun decideTwoFinger(x: Float, y: Float, span: Float) {
+    private fun decideTwoFinger(x: Float, y: Float, span: Float, timeMs: Long) {
         val pinchProgress = pinchProgressAt(span)
         val scrollProgress = scrollProgressAt(x, y)
         // 捏合要**连续 [ZOOM_CONFIRM_FRAMES] 帧**都满足才定性：第二根手指落地那几帧，
@@ -503,7 +550,7 @@ class TouchGestureTracker(
             // 少了这一句，等确认的那一帧就会被滚动抢走，真捏合永远轮不到。
             pinchPending -> Unit
             scrollProgress >= 1f -> {
-                if (twoFingerPansViewport) startPanning(x, y) else startScrolling(x, y)
+                if (twoFingerPansViewport) startPanning(x, y) else startScrolling(x, y, timeMs)
                 lastVerdict = if (twoFingerPansViewport) GestureVerdict.PAN else GestureVerdict.SCROLL
                 onDecide?.invoke(lastVerdict, pinchProgress, scrollProgress)
             }
@@ -549,12 +596,18 @@ class TouchGestureTracker(
     }
 
     /** 进入滚动：从这里开始累积滚轮，中点已在此前定位过，不再补发 Move。 */
-    private fun startScrolling(x: Float, y: Float) {
+    private fun startScrolling(x: Float, y: Float, timeMs: Long) {
         state = State.Scrolling
         wheelAccumPx = 0f
         hWheelAccumPx = 0f
         lastX = x
         lastY = y
+        // 重新仲裁窗口的起点：只有调用方给了真实时间戳才有窗口（没有时间就不许改判）。
+        scrollDecidedAtMs = timeMs
+        reArbitrated = false
+        scrollProgressPeak = scrollProgressAt(x, y)
+        scrollTotalDx = 0f
+        scrollTotalDy = 0f
     }
 
     /**
@@ -599,7 +652,13 @@ class TouchGestureTracker(
     }
 
     /**
-     * 双指位移按轴累积换算滚轮（纵向 [onWheel] / 横向 [onHWheel]）。
+     * 双指位移按轴累积换算滚轮（纵向 [onWheel] / 横向 [onHWheel]），并处理两件手感问题：
+     *
+     * 1. **速度自适应**：每帧按瞬时速度把步长在 40dp（慢）与 10dp（快）之间缩（见 [WheelFeel]）。
+     *    慢速微调一格仍是 40dp，快速一划一屏只划几厘米。
+     * 2. **单轴优先**：横向位移明显大于纵向时只发 hwheel，纵向明显大时只发 wheel；
+     *    只有真正的斜划（两轴比值 < 1.5）才两轴都发。远端 Chrome 会把两轴的滚轮都吃下去，
+     *    15% 的交叉污染就足以让画面斜着飘。
      *
      * 方向约定只有一句话：**内容跟着手指走**。
      *   * 纵向：手指向下 = 内容下移 = Windows 的**正** WHEEL_DELTA（Win32 正 delta = 向上滚，
@@ -612,15 +671,56 @@ class TouchGestureTracker(
      * 两轴独立累积、独立成帧：协议里 wheel 与 hwheel 是两个字段，一帧只能表达一个轴。
      * 斜向拖动时两轴各走各的格数，不会互相吞并。
      */
-    private fun accumulateWheel(x: Float, y: Float) {
+    private fun accumulateWheel(x: Float, y: Float, span: Float, timeMs: Long, dtMs: Long) {
         val dx = x - lastX
         val dy = y - lastY
         lastX = x
         lastY = y
-        hWheelAccumPx += dx
-        wheelAccumPx += dy
-        val step = wheelStepPx
+        if (dtMs > 0L) {
+            // 只在这一帧有时间差时才更新末速度：抬手惯性用的就是最后一次真实采样。
+            scrollVelocityX = dx * 1000f / dtMs
+            scrollVelocityY = dy * 1000f / dtMs
+        }
+        // 速度决定这一帧的步长（慢则 40dp 一格，快则细到 10dp），见 [WheelFeel.stepMultiplier]。
+        val speedPxPerSec = if (dtMs > 0L) hypot(dx, dy) * 1000f / dtMs else 0f
+        val step = wheelStepPx * WheelFeel.stepMultiplier(speedPxPerSec, wheelStepPx)
         if (step <= 0f) return
+        scrollProgressPeak = max(scrollProgressPeak, scrollProgressAt(x, y))
+        // 判定为滚动之后的短窗口内允许改判一次缩放（「先划一下发现不对、改成捏」）。
+        if (canReArbitrate(span, timeMs)) {
+            reArbitrated = true
+            wheelAccumPx = 0f
+            hWheelAccumPx = 0f
+            startZooming(x, y, span)
+            lastVerdict = GestureVerdict.ZOOM
+            onDecide?.invoke(GestureVerdict.ZOOM, pinchProgressAt(span), scrollProgressAt(x, y))
+            return
+        }
+        // 两轴各自的累积量随「哪一轴说了算」增删：被压住的那一轴不攒余量，
+        // 否则它会在中途某帧攒够一格突然补发一次横向滚动。
+        scrollTotalDx += dx
+        scrollTotalDy += dy
+        // 只在这一划已经走满**一格**之后才谈「哪一轴说了算」：在那之前两轴都还只是启动抖动，
+        // 按比值压轴会把「落手时横向偏了一点」的起始帧判成横向，把真正要滚的那一轴吃掉。
+        val axis = if (max(abs(scrollTotalDx), abs(scrollTotalDy)) < step) {
+            WheelFeel.Axis.BOTH
+        } else {
+            WheelFeel.axisOf(scrollTotalDx, scrollTotalDy)
+        }
+        when (axis) {
+            WheelFeel.Axis.HORIZONTAL -> {
+                hWheelAccumPx += dx
+                wheelAccumPx = 0f
+            }
+            WheelFeel.Axis.VERTICAL -> {
+                wheelAccumPx += dy
+                hWheelAccumPx = 0f
+            }
+            WheelFeel.Axis.BOTH -> {
+                hWheelAccumPx += dx
+                wheelAccumPx += dy
+            }
+        }
         // 向零截断：不足一格时不动，余量留到下一帧（与纵向同一口径）。
         val hNotches = (hWheelAccumPx / step).toInt()
         if (hNotches != 0) {
@@ -634,6 +734,94 @@ class TouchGestureTracker(
             wheelNotchCount += abs(notches)
             onWheel?.invoke(notches * wheelUnit, lastX, lastY)
         }
+    }
+
+    /**
+     * 判定为滚动之后的 200ms 内，若间距进度超过中点进度 2 倍，改判为缩放。
+     *
+     * 为什么允许改判：真机上常见「先划了一下，发现想放大，于是两指分开」——锁定到抬手意味着
+     * 他必须先松手再捏，而松手这一下会把已经滚出去的内容留在原地。窗口给 200ms：
+     * 超过它还在划，就说明他确实在滚；改判过一次就不再改（来回翻会让画面又滚又缩放）。
+     */
+    private fun canReArbitrate(span: Float, timeMs: Long): Boolean {
+        if (reArbitrated) return false
+        if (timeMs == NO_TIME || scrollDecidedAtMs == NO_TIME) return false
+        if (timeMs - scrollDecidedAtMs > RE_ARBITRATION_WINDOW_MS) return false
+        if (span <= 0f || span0 <= 0f) return false
+        // 比「这一划走过的最远处」而不是当前净位移：往回划会让净位移变小，见 [scrollProgressPeak]。
+        return pinchProgressAt(span) > scrollProgressPeak * RE_ARBITRATION_PINCH_RATIO
+    }
+
+    /**
+     * 抬手惯性：末速度够快就按指数衰减继续发格（见 [WheelFeel.inertiaNotches]）。
+     *
+     * 方向取末速度的**主导轴**：斜着甩不该同时滚两轴（与滚轮的单轴优先同一口径）。
+     * 没有时间戳就不发惯性 —— 惯性完全建立在「过了多久」上，猜时间只会发出一串乱格。
+     */
+    private fun startInertia(timeMs: Long) {
+        if (timeMs == NO_TIME) return
+        val pxPerDp = wheelStepPx / WheelFeel.SLOW_STEP_DP
+        if (pxPerDp <= 0f) return
+        val speedDpPerSec = hypot(scrollVelocityX, scrollVelocityY) / pxPerDp
+        if (speedDpPerSec < WheelFeel.INERTIA_MIN_SPEED_DP_PER_SEC) return
+        inertiaHorizontal = abs(scrollVelocityX) >= abs(scrollVelocityY)
+        val component = if (inertiaHorizontal) scrollVelocityX else scrollVelocityY
+        if (component == 0f) return
+        inertiaSign = if (component > 0f) 1 else -1
+        inertiaSpeedDpPerSec = speedDpPerSec
+        inertiaStartMs = timeMs
+        inertiaEmitted = 0
+    }
+
+    /** 惯性是否还在走（宿主据此决定要不要继续按帧驱动 [advanceInertia]）。 */
+    val isInertiaActive: Boolean get() = inertiaStartMs != NO_TIME
+
+    /**
+     * 推进惯性：把「从甩出到 [timeMs]」应发的累计格数补发出去，返回是否还要继续驱动。
+     *
+     * 累计口径（而不是「这次该发多少」）让调用方**以任何节奏**轮询都不会多发：
+     * 宿主用 postOnAnimation 每帧调一次，掉帧了下次自动补上。
+     */
+    fun advanceInertia(timeMs: Long): Boolean {
+        val startMs = inertiaStartMs
+        if (startMs == NO_TIME || timeMs == NO_TIME) return false
+        val elapsed = timeMs - startMs
+        val target = WheelFeel.inertiaNotches(inertiaSpeedDpPerSec, elapsed)
+        val pending = target - inertiaEmitted
+        if (pending > 0) {
+            inertiaEmitted = target
+            val delta = pending * wheelUnit * inertiaSign
+            if (inertiaHorizontal) {
+                hWheelNotchCount += pending
+                onHWheel?.invoke(delta, lastX, lastY)
+            } else {
+                wheelNotchCount += pending
+                onWheel?.invoke(delta, lastX, lastY)
+            }
+        }
+        val done = elapsed >= WheelFeel.INERTIA_MAX_DURATION_MS ||
+            target >= WheelFeel.INERTIA_MAX_NOTCHES
+        if (done) stopInertia()
+        return !done
+    }
+
+    /** 取消惯性（再次触摸、手势取消、宿主销毁时）。 */
+    fun stopInertia() {
+        inertiaStartMs = NO_TIME
+        inertiaSpeedDpPerSec = 0f
+        inertiaEmitted = 0
+    }
+
+    /**
+     * 这一帧与上一帧的时间差；调用方没给时间就返回 0（速度按 0 = 慢速处理）。
+     *
+     * 双指手势期间每帧都要调用一次：它同时负责推进 [lastMoveTimeMs]。
+     */
+    private fun frameDeltaMs(timeMs: Long): Long {
+        val previous = lastMoveTimeMs
+        if (timeMs != NO_TIME) lastMoveTimeMs = timeMs
+        if (timeMs == NO_TIME || previous == NO_TIME) return 0L
+        return (timeMs - previous).coerceAtLeast(0L)
     }
 
     private fun distanceFromDown(x: Float, y: Float): Float = hypot(x - downX, y - downY)
@@ -677,6 +865,12 @@ class TouchGestureTracker(
          * 靠放宽阈值换稳定会把「26dp 间距 + 15dp 中点」那类真实手势重新判错。
          */
         const val ZOOM_CONFIRM_FRAMES: Int = 2
+
+        /** 判定为滚动之后允许改判缩放的窗口（ms）：见 [canReArbitrate]。 */
+        const val RE_ARBITRATION_WINDOW_MS: Long = 200L
+
+        /** 改判要求间距进度至少是中点进度的几倍：单纯「手张开一点」不该翻盘。 */
+        const val RE_ARBITRATION_PINCH_RATIO: Float = 2f
 
         /** Windows 一格滚轮 = 120。 */
         const val DEFAULT_WHEEL_UNIT: Int = 120
