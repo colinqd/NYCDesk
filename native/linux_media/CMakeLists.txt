@@ -140,6 +140,11 @@ if(NYCDESK_LINUX_CAPTURE)
   # 编码能力探测必须走渲染节点：它不该依赖「有没有 DISPLAY」，容器里的 CI 没有 X 也要能判。
   pkg_check_modules(NYCDESK_LIBVA_DRM REQUIRED IMPORTED_TARGET libva-drm>=1.0)
 
+  # TLS：Windows 用 Schannel（SSPI），Linux 用 OpenSSL 3.x。宿主的会话通道与信令客户端
+  # 都走 transport::CreateTlsProvider / CreateTlsServerIdentity，所以这一层缺了
+  # 「Linux 能当被控端跑起来」就不成立（见 native/linux_media/README.md 的阻塞项）。
+  find_package(OpenSSL REQUIRED)
+
   # 软件 H.264：OpenH264（BSD）。为什么不是 x264（GPL）见 encoder_openh264.hpp。
   #
   # 常规路径走 pkg-config（容器/系统包）。NYCDESK_OPENH264_ROOT 给「库装在私有前缀里」的
@@ -183,6 +188,8 @@ if(NYCDESK_LINUX_CAPTURE)
     # 帧时间戳与色彩转换（BGRA→NV12）都来自 common，不在这里另造一份。
     ${NYCDESK_COMMON_DIR}/src/clock.cpp
     ${NYCDESK_COMMON_DIR}/src/media/bgra_to_nv12.cpp
+    # NV12 → RGBA8：Linux 的 CPU 渲染路径用（Flutter 的图像管线只吃 RGBA8888）。
+    ${NYCDESK_COMMON_DIR}/src/media/nv12_to_rgba.cpp
     ${NYCDESK_COMMON_DIR}/src/media/quality.cpp
     # 判黑（BlackFrameDetector）与「黑到什么程度算故障」的阈值（LadderPolicy）都在 common；
     # 这里只链它们，不复制判据。annexb 是纯头文件，不需要源文件。
@@ -190,6 +197,14 @@ if(NYCDESK_LINUX_CAPTURE)
     # CaptureLevelName（"x11_shm" 这类级别名）的唯一实现在这里 —— 日志与指标要读它，
     # 平台层不许再写一份名字表（两份名字表迟早有一个是旧的）。
     ${NYCDESK_COMMON_DIR}/src/capture_ladder.cpp
+    # 主控端一侧：软件 H.264 解码、CPU 渲染器、本地输入采集（后者如实 NotSupported）。
+    decoder_openh264.cpp
+    render_cpu.cpp
+    local_input_linux.cpp
+    # TLS（客户端 provider + 服务端 provider + 服务端身份）与设备身份。
+    # 身份放在 capture 级：它依赖 OpenSSL，而 transport 级必须保持零外部依赖。
+    tls_openssl.cpp
+    device_identity_linux.cpp
     # 注入要按「目标屏」把归一坐标落到物理像素：那是 common 的 DisplayMap（与 Windows 同一份）。
     ${NYCDESK_COMMON_DIR}/src/display_map.cpp
   )
@@ -202,6 +217,7 @@ if(NYCDESK_LINUX_CAPTURE)
   target_link_libraries(nycdesk_linux_capture
     PRIVATE X11::X11 X11::Xext X11::Xtst X11::Xrandr PkgConfig::NYCDESK_LIBVA
             PkgConfig::NYCDESK_LIBVA_DRM nycdesk_openh264 nycdesk_linux_transport
+            OpenSSL::SSL OpenSSL::Crypto
   )
   target_compile_options(nycdesk_linux_capture PRIVATE ${NYCDESK_LINUX_FLAGS})
 
@@ -212,6 +228,8 @@ if(NYCDESK_LINUX_CAPTURE)
     tests/x11_display_test.cpp
     tests/x11_capture_test.cpp
     tests/xtest_backend_test.cpp
+    tests/tls_openssl_test.cpp
+    tests/viewer_cpu_test.cpp
     tests/h264_encoder_test.cpp
     tests/media_engine_test.cpp
     tests/x11_test_env.cpp
@@ -236,6 +254,10 @@ if(NYCDESK_LINUX_CAPTURE)
   add_test(NAME x11_capture COMMAND linux_media_capture_tests --filter=x11_capture)
   # 注入同样需要活的 X server（XTest 是 X 扩展），跳过口径与 x11_capture 一致。
   add_test(NAME xtest COMMAND linux_media_capture_tests --filter=xtest)
+  # TLS 用例只要 127.0.0.1，不需要 X：容器里也能跑。
+  add_test(NAME tls_openssl COMMAND linux_media_capture_tests --filter=tls_openssl)
+  # 解码 + CPU 渲染：不需要 X server，合成输入。
+  add_test(NAME viewer_cpu COMMAND linux_media_capture_tests --filter=viewer_cpu)
   # W3.4：h264_encoder 不需要 X（合成输入），media_engine 需要活的 X server。
   add_test(NAME h264_encoder COMMAND linux_media_capture_tests --filter=h264_encoder)
   add_test(NAME media_engine COMMAND linux_media_capture_tests --filter=media_engine)

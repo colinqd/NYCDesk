@@ -45,6 +45,15 @@ bool ComputeNv12Layout(std::uint32_t width, std::uint32_t height, Nv12Layout* ou
 Status BgraToNv12(ByteSpan bgra, std::uint32_t bgra_stride, std::uint32_t width, std::uint32_t height,
                   std::uint8_t* out, std::size_t out_capacity) noexcept;
 
+// NV12 → RGBA8（小端字节序 R,G,B,A）。Linux 的软件解码器输出 NV12，而 Flutter 的
+// `decodeImageFromPixels` 只吃 RGBA8888，所以这一步必须在**共用层**做一份 —— 平台层
+// 各写一份公式，迟早会出现两端颜色不一致。
+//
+// 与 BgraToNv12 同一套色彩口径（BT.601 limited），取偶规则也一致：奇数宽/高先向下取偶。
+// rgba_stride 是输出行字节数，必须 >= width*4。零分配、不抛异常。
+Status Nv12ToRgba(ByteSpan nv12, std::uint32_t nv12_stride, std::uint32_t width, std::uint32_t height,
+                  std::uint8_t* rgba, std::size_t rgba_capacity, std::uint32_t rgba_stride) noexcept;
+
 }  // namespace media
 }  // namespace nycdesk
 
