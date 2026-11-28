@@ -288,6 +288,15 @@ target_compile_options(nycdesk_transport_compile_check PRIVATE ${NYCDESK_MSVC_FL
 # 之所以要进 ctest 而不是只留脚本：记录层分片是 TLS 客户端最容易回归的地方，
 # 必须和产品代码同一条构建/告警口径（/W4 /WX）一起被跑到。
 enable_testing()
+
+# ---------------------------------------------------------------------------
+# SYSTEM 助手服务（远程解锁阶段 1）：在 MSVC /W4 /WX 下再编一遍
+# ---------------------------------------------------------------------------
+# 服务本身是 Windows-only 产品代码，发布构建走 MSVC；MinGW 绿不等于发布构建绿，
+# 所以同一份源码在这里再编一次，并用一台 ctest 把纯逻辑用例跑在 /W4 /WX 的产物上。
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../unlock_service ${CMAKE_BINARY_DIR}/unlock_service)
+add_test(NAME unlock_service COMMAND unlock_service_tests)
+
 add_executable(tls_loopback_test tests/tls_loopback_test.cpp)
 # 平台私有头（tls_schannel_server_core.hpp）：用例与产品服务端跑同一套握手序列。
 target_include_directories(tls_loopback_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})

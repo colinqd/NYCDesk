@@ -60,6 +60,7 @@ import com.nycdesk.app.net.DevTrust
 import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
 import com.nycdesk.app.net.SessionClient
+import com.nycdesk.app.net.SessionTransport
 import com.nycdesk.app.net.SignalingClient
 import com.nycdesk.app.net.TlsPin
 import com.nycdesk.app.net.TrustKeys
@@ -119,6 +120,14 @@ class MainActivity : Activity() {
     private lateinit var endpointInfo: TextView
     private lateinit var codeInput: EditText
     private lateinit var pinInput: EditText
+
+    /**
+     * 会话通道的服务端 pin（被控端叶子证书 SPKI）。
+     *
+     * 与信令那条 pin 分开是刻意的：生产里信令服务器与被控端各一张证书，合成一个输入框
+     * 就只能覆盖其中一跳，而缺的那一跳正是媒体与键鼠所在的通道。
+     */
+    private lateinit var sessionPinInput: EditText
     private lateinit var connectButton: Button
     private lateinit var previewButton: Button
     private lateinit var errorText: TextView
@@ -127,6 +136,8 @@ class MainActivity : Activity() {
     private lateinit var connectPane: View
     private lateinit var sessionPane: View
     private lateinit var sessionMeta: TextView
+    /// 常驻的「未加密」标识（仅调试明文会话可见，见 connectSessionChannel）。
+    private lateinit var unencryptedBadge: TextView
     /// 画面 + 输入面合成一体的舞台：既是显示区，也是触摸面。
     private lateinit var stage: FrameLayout
     private lateinit var videoSurface: SurfaceView
@@ -294,6 +305,14 @@ class MainActivity : Activity() {
      * 那时也要能如实显示"明文"而不是留空让人猜。
      */
     private var sessionTransportLabel: String = ""
+
+    /**
+     * 会话页必须**持续可见**的未加密标识；null = 这条会话是加密的（没有要提醒的）。
+     *
+     * 单独一个字段而不是从 [sessionTransportLabel] 里现推：状态条那行会被后续的统计文案
+     * 整行覆盖，靠它兜底的提醒等于没有。
+     */
+    private var sessionBadge: String? = null
     private var session: SessionClient? = null
     private var echoThread: Thread? = null
     // 解码器与 Surface 的绑定交给 DecoderSlot（见 media/DecoderSlot.kt）。
@@ -349,6 +368,11 @@ class MainActivity : Activity() {
         // 否则会先闪一下「旋转·自动」再跳成「已锁定横」。
         orientationState = loadOrientation()
         setContentView(buildRoot())
+        // 先回填用户上次手填的会话 pin，再解析端点：顺序反了会让配置层的值覆盖掉手填值。
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(KEY_SESSION_PIN, null)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { sessionPinInput.setText(it) }
         loadEndpoint()
         prefillFromIntent()
         wireEvents()
@@ -391,6 +415,10 @@ class MainActivity : Activity() {
             hostInput.setText(resolved.endpoint.host)
             portInput.setText(resolved.endpoint.port.toString())
             if (resolved.endpoint.pins.isNotEmpty()) pinInput.setText(resolved.endpoint.pins.first())
+            // 会话 pin 同理：用户手填过就尊重手填，否则用配置层给的第一条。
+            if (sessionPinInput.text.isNullOrBlank()) {
+                resolved.endpoint.sessionPins.firstOrNull()?.let { sessionPinInput.setText(it) }
+            }
         } catch (e: Exception) {
             endpoint = null
             configLayerAddr = null
@@ -448,6 +476,14 @@ class MainActivity : Activity() {
                 EndpointConfig.encodeUserLayer(EndpointConfig.Endpoint(host, port)),
             )
         }
+        // 会话 pin 跟地址一起存：只存地址而 pin 留在内存里，重装/重启后就会出现
+        // 「地址对、身份没了」，表现为一条看不懂的「会话通道没有可信身份」。
+        val typedSessionPin = sessionPinInput.text.toString().trim()
+        if (typedSessionPin.isEmpty()) {
+            editor.remove(KEY_SESSION_PIN)
+        } else {
+            editor.putString(KEY_SESSION_PIN, typedSessionPin)
+        }
         editor.apply()
         val base = endpoint
         if (base != null) {
@@ -486,6 +522,9 @@ class MainActivity : Activity() {
         if (port in 1..65535) portInput.setText(port.toString())
         intent.getStringExtra("code")?.let { codeInput.setText(it) }
         intent.getStringExtra("pin")?.let { pinInput.setText(it) }
+        // 会话通道的服务端 pin：真机联调时用 `--es session_pin <64 hex>` 传，
+        // 免得在手机上逐个字符敲 64 位 hex（敲错的表现只是 TLS_PIN_MISMATCH）。
+        intent.getStringExtra("session_pin")?.let { sessionPinInput.setText(it) }
         autoConnect = intent.getBooleanExtra("auto_connect", false)
         // 可选：直连场景被控端开了 --require-code 时，用 srp_code 做会话层 SRP-6a 握手。
         intent.getStringExtra("srp_code")?.let { srpCode = it }
@@ -629,6 +668,13 @@ class MainActivity : Activity() {
         portInput = labeledInput(this, "信令端口", "来自端点配置")
         codeInput = labeledInput(this, "配对码（6 位）", "123456")
         pinInput = labeledInput(this, "TLS pin（叶子 SPKI SHA-256，64 位 hex）", "来自端点配置")
+        // 会话通道的身份：留空时优先用端点配置的 session_pins；两者都没有就**拒绝明文**
+        // （见 SessionTransport），不是静默降级。界面文案要点明「不留空会怎样」。
+        sessionPinInput = labeledInput(
+            this,
+            "会话 pin（被控端证书 SPKI SHA-256，64 位 hex）",
+            "来自端点的 session_pins；留空回落到配置，两者都没有则拒绝明文",
+        )
 
         errorText = TextView(this@MainActivity).apply {
             textSize = 13f
@@ -638,7 +684,7 @@ class MainActivity : Activity() {
         addView(errorText)
 
         val note = TextView(this@MainActivity).apply {
-            text = "连接走真实 TLS 1.3 + pin + 配对握手；失败会在此显示原因"
+            text = "连接走真实 TLS 1.3 + pin + 配对握手；会话通道缺少 pin 时**不会**降级为明文"
             textSize = 12f
             setTextColor(Color.parseColor("#484F58"))
             setPadding(0, 0, 0, dp(10))
@@ -1274,6 +1320,30 @@ class MainActivity : Activity() {
             visibility = if (gestureDiag) View.VISIBLE else View.GONE
         }
         stage.addView(strip)
+
+        // 「未加密」常驻标识：只在调试明文会话里显示。
+        //
+        // 为什么必须常驻而不是一条状态文案：状态条那一行会被收帧/坐标等统计整行覆盖，
+        // 而来解锁用的那次会话里，用户输入的是 Windows 密码 —— 这条提醒一旦被冲掉，
+        // 就等于没有任何人告诉过他「密码正以明文流过去」。
+        // 不拦触摸（非 clickable/focusable），否则它会吃掉画面下半部的单指手势。
+        unencryptedBadge = TextView(this).apply {
+            text = ""
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#0D1117"))
+            setBackgroundColor(Color.parseColor("#F85149"))
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+            contentDescription = "传输未加密提示"
+            layoutParams = FrameLayout.LayoutParams(wrap, wrap).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                topMargin = dp(26)
+            }
+        }
+        stage.addView(unencryptedBadge)
 
         // 浮动工具条：半透明、可拖到**任意位置**、可收起。
         //
@@ -2278,6 +2348,9 @@ class MainActivity : Activity() {
         const val PREFS_NAME = "nycdesk"
         const val KEY_USER_ENDPOINT = "endpoint_user"
 
+        /// 用户手填的会话通道 pin（空 = 用端点配置的 session_pins）。
+        const val KEY_SESSION_PIN = "session_pin"
+
         /// 浮动工具条的位置状态（"right,0.9200,0" 这样一行：贴边 / 纵向归一化 / 是否收起）。
         const val KEY_TOOLBAR_ANCHOR = "toolbar_anchor"
 
@@ -2545,6 +2618,17 @@ class MainActivity : Activity() {
             showError(EndpointConfig.NO_TRUST_MESSAGE)
             return
         }
+        // 会话通道的身份在**发起连接前**就判一次：否则用户要等信令握手、注册、查配对码全部
+        // 走完，才在最后一步看到「缺少会话 pin」——那时配对码已经被消费掉了，重连要重新要码。
+        val sessionDecision = SessionTransport.decide(
+            configured = endpoint?.endpoint?.sessionPins.orEmpty(),
+            typed = sessionPinInput.text.toString(),
+            allowPlaintext = DevTrust.allowPlaintext(),
+        )
+        if (sessionDecision.mode == SessionTransport.Mode.Refused) {
+            showError(sessionDecision.error ?: "会话通道没有可信身份")
+            return
+        }
         persistUserLayer(host, port!!)
         startRealConnect(host, port, code, pins)
     }
@@ -2693,13 +2777,24 @@ class MainActivity : Activity() {
      * 返回前把实际传输方式写进 [sessionTransportLabel]，界面直接显示它。
      */
     private fun connectSessionChannel(candidate: Candidate, pins: List<String>): SessionClient {
-        if (pins.isEmpty()) {
-            Log.w(TAG, "会话身份未配置：endpoint 缺少 session_pins，会话通道走明文（无法校验被控端）")
-            sessionTransportLabel = "明文（会话身份未配置）"
-            return SessionClient(candidate.addr, candidate.port).also { it.connect() }
+        // 判定不在 UI 里现推：三种结局（TLS / 调试明文 / 拒绝）各有测试，见 SessionTransport。
+        val decision = SessionTransport.decide(
+            configured = pins,
+            typed = sessionPinInput.text.toString(),
+            allowPlaintext = DevTrust.allowPlaintext(),
+        )
+        sessionBadge = decision.badge
+        when (decision.mode) {
+            SessionTransport.Mode.Refused -> throw IOException(decision.error ?: "会话通道没有可信身份")
+            SessionTransport.Mode.PlaintextDev -> {
+                Log.w(TAG, "会话通道明文：调试开关显式打开（仅联调），界面会常驻未加密标识")
+                sessionTransportLabel = decision.label
+                return SessionClient(candidate.addr, candidate.port).also { it.connect() }
+            }
+            SessionTransport.Mode.Tls -> Unit
         }
         var lastPinError: Exception? = null
-        for (pin in pins) {
+        for (pin in decision.pins) {
             val client = SessionClient(candidate.addr, candidate.port, pinHex = pin)
             try {
                 client.connect()
@@ -2746,6 +2841,8 @@ class MainActivity : Activity() {
         }
         // 两段传输各自如实报：信令（TLS+链+pin）与会话通道（TLS+pin）。
         // 会话通道的协议版本取自这次握手的实际结果，不是写死的"TLS"字样。
+        unencryptedBadge.text = sessionBadge ?: ""
+        unencryptedBadge.visibility = if (sessionBadge != null) View.VISIBLE else View.GONE
         sessionMeta.text =
             "$host:$port · 信令 TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
             "设备 ${lookup.deviceId} · P2P $sessionTransportLabel ${candidate.addr}:${candidate.port} · RTT ${rtt}ms" +
@@ -3462,6 +3559,9 @@ class MainActivity : Activity() {
     }
 
     private fun exitSessionUi() {
+        // 标识只对「这一次会话」成立：会话结束就撤掉，下一次重新判定。
+        sessionBadge = null
+        if (::unencryptedBadge.isInitialized) unencryptedBadge.visibility = View.GONE
         headerBar.visibility = View.VISIBLE
         tabBar.visibility = View.VISIBLE
         applyImmersive(false)

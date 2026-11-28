@@ -1,0 +1,118 @@
+// 宿主侧的管道客户端 + 服务端请求处理器。
+//
+// 为什么宿主侧要有「结论分类」而不是直接回 Status：宿主对这三类失败的反应完全不同，
+// 混成一个值就会出现 NYCD-34 那种病（把「身份不对」洗成「连接超时」）。
+//   * ServiceUnavailable：服务没装、没起、会话不对 → 未锁屏时可以降级到直连 WinInput；
+//   * AuthenticationFailed：密钥不一致 → **绝不重试**，它在锁屏路径上意味着「这条通道
+//     不可信」，继续重试只会把错误无限推后；
+//   * Rejected：服务明确拒绝（桌面不可用/注入失败）→ 如实上报，不重试。
+//
+// 传输层用一个极小的接口隔开：Windows 侧是命名管道，单测里是内存假管道。这样
+// 「错 key 必拒」「重放必拒」「不可达即降级」都能在没有服务的机器上跑。
+
+#ifndef NYCDESK_UNLOCK_CLIENT_HPP_
+#define NYCDESK_UNLOCK_CLIENT_HPP_
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/unlock/protocol.hpp"
+
+namespace nycdesk {
+namespace unlock {
+
+class PipeTransport {
+ public:
+  virtual ~PipeTransport() = default;
+  // 连接目标。NotFound = 服务/会话不存在（可降级），其余按传输故障计。
+  virtual Status Connect(std::uint32_t timeout_ms) = 0;
+  // 一次请求-响应。实现必须按消息边界收发（管道字节流 + 本文件的帧长自描述）。
+  virtual Status Exchange(ByteSpan request, std::vector<std::uint8_t>* response,
+                          std::uint32_t timeout_ms) = 0;
+  virtual void Close() = 0;
+};
+
+enum class ClientOutcome {
+  Ok,
+  ServiceUnavailable,
+  AuthenticationFailed,
+  Rejected,
+  TransportError,
+  BadResponse,
+};
+
+struct ClientResult {
+  ClientOutcome outcome{ClientOutcome::TransportError};
+  Status status{Status::IoError};
+  AckStatus ack{AckStatus::Ok};
+  std::string detail;
+
+  // 只有「服务暂时不可达」与「链路故障」值得重试；认证失败与明确拒绝**永不重试**。
+  bool retryable() const noexcept {
+    return outcome == ClientOutcome::ServiceUnavailable || outcome == ClientOutcome::TransportError;
+  }
+  // 未锁屏时可以降级到直连 WinInput 的情形：服务没装/没起。认证失败不在其中。
+  bool degradable_to_local() const noexcept { return outcome == ClientOutcome::ServiceUnavailable; }
+};
+
+class UnlockClient {
+ public:
+  UnlockClient(PipeTransport* transport, const HmacKey& key);
+  UnlockClient(const UnlockClient&) = delete;
+  UnlockClient& operator=(const UnlockClient&) = delete;
+
+  ClientResult Ping(std::uint32_t timeout_ms = 1000);
+  ClientResult InjectKey(const KeyEvent& event, std::uint32_t timeout_ms = 1000);
+  ClientResult InjectMouse(const MouseEvent& event, std::uint32_t timeout_ms = 1000);
+
+  std::uint64_t next_seq() const noexcept { return seq_ + 1; }
+
+ private:
+  ClientResult Send(const Request& request, Kind expected_response, std::uint32_t timeout_ms);
+
+  PipeTransport* transport_;
+  HmacKey key_;
+  std::uint64_t seq_{0};
+};
+
+// 服务端：把一条已收到的帧变成一帧响应。**编码/解码都在这里做**，调用方只负责读写字节。
+// 返回非 Ok 表示这条连接已经不可继续（解码层拒绝或写响应失败），调用方应断开。
+class RequestHandler {
+ public:
+  class Sink {
+   public:
+    virtual ~Sink() = default;
+    // 切换到当前活动输入桌面。stage 1 只做 SetThreadDesktop（未锁屏时等价于默认桌面）。
+    virtual Status SwitchToActiveDesktop(std::string* detail) = 0;
+    virtual Status InjectKey(const KeyEvent& event, std::string* detail) = 0;
+    virtual Status InjectMouse(const MouseEvent& event, std::string* detail) = 0;
+  };
+
+  RequestHandler(Sink* sink, const HmacKey& key);
+
+  // 处理一条帧。任何拒绝都回一帧带状态码的响应（不返回细节给对端，只记本地日志由调用方做）。
+  Status Handle(ByteSpan frame, std::vector<std::uint8_t>* response);
+
+  std::uint64_t applied() const noexcept { return applied_; }
+  std::uint64_t rejected() const noexcept { return rejected_; }
+  bool mac_failed() const noexcept { return mac_failed_; }
+  // 最近一次「宿主报的 mods 与本端记录不一致」的事件（诊断用，不影响注入）。
+  bool modifier_mismatch() const noexcept { return modifier_mismatch_; }
+
+ private:
+  Sink* sink_;
+  HmacKey key_;
+  ReplayGuard replay_;
+  ModifierLatch mods_;
+  std::uint64_t applied_{0};
+  std::uint64_t rejected_{0};
+  bool mac_failed_{false};
+  bool modifier_mismatch_{false};
+};
+
+}  // namespace unlock
+}  // namespace nycdesk
+
+#endif  // NYCDESK_UNLOCK_CLIENT_HPP_

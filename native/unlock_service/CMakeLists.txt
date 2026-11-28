@@ -1,0 +1,89 @@
+# native/unlock_service —— SYSTEM 助手服务（Windows 服务 + 命名管道 IPC + 活动桌面注入）
+#
+# 为什么这里同时有纯逻辑库和平台库：
+#   * nycdesk_unlock_core 只有 C++17 标准库与 native/common（无 windows.h），所以 MinGW 与 MSVC
+#     都能编，全部协议/编码/HMAC/控制命令用例都跑在这一层；
+#   * nycdesk_unlock_platform 才碰 windows.h（管道 ACL / SCM / SendInput）。它不进纯逻辑单测，
+#     所以「没有管理员权限、没有交互会话」的机器也能把逻辑验完。
+#
+# 目标名前缀统一 nycdesk_unlock_：父工程里还有 nycdesk_common / nycdesk_win_media，重名会让
+# add_subdirectory 在第二个父工程里直接报错。
+#
+# 被两个父工程 add_subdirectory：
+#   * native/CMakeLists.txt（MinGW，编纯逻辑 + 服务 exe + 单测）
+#   * native/win_media/CMakeLists.txt（MSVC，同一份源码在 /W4 /WX 下再编一遍）
+# 父工程负责 add_test（见各自的 CMakeLists），本文件只负责目标。
+
+add_library(nycdesk_unlock_core STATIC
+  src/protocol.cpp
+  src/control.cpp
+  src/client.cpp
+  src/keyfile.cpp
+)
+target_include_directories(nycdesk_unlock_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(nycdesk_unlock_core PUBLIC nycdesk_common)
+
+# 告警口径跟随父工程：MSVC 侧用 /W4 /WX（与 win_media 同一套），MinGW 侧用三道 -W。
+# 两边都要求零告警，但不共用同一个开关列表——cl 会把 -Wall 当 /Wall，混用必然出事。
+if(MSVC)
+  set(NYCDESK_UNLOCK_WARNINGS /W4 /WX /permissive- /utf-8 /EHsc)
+else()
+  set(NYCDESK_UNLOCK_WARNINGS -Wall -Wextra -Wpedantic)
+  if(NYCDESK_WERROR)
+    list(APPEND NYCDESK_UNLOCK_WARNINGS -Werror)
+  endif()
+endif()
+target_compile_options(nycdesk_unlock_core PRIVATE ${NYCDESK_UNLOCK_WARNINGS})
+
+if(WIN32)
+  add_library(nycdesk_unlock_platform STATIC
+    src/pipe_win.cpp
+    src/inject_win.cpp
+    src/service_win.cpp
+  )
+  target_link_libraries(nycdesk_unlock_platform PUBLIC nycdesk_unlock_core
+    # advapi32：SCM 与安全描述符；user32：SendInput/桌面；wtsapi32：会话令牌与活动会话查询；
+    # bcrypt：crypto/random 的 BCryptGenRandom（win_media 那份 nycdesk_common 不公开它）。
+    advapi32 user32 wtsapi32 bcrypt
+  )
+  target_compile_definitions(nycdesk_unlock_platform PRIVATE
+    # PIPE_REJECT_REMOTE_CLIENTS / GetNamedPipeClientSessionId 都是 Vista+ 的接口，
+    # 而 MinGW 的默认 _WIN32_WINNT 比那更老；不显式抬高就是编译期看不见这些名字。
+    _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX
+  )
+  target_compile_options(nycdesk_unlock_platform PRIVATE ${NYCDESK_UNLOCK_WARNINGS})
+
+  add_executable(nycdesk_unlock_service src/service_main.cpp)
+  target_link_libraries(nycdesk_unlock_service PRIVATE nycdesk_unlock_platform)
+  add_executable(nycdesk_unlock_ctl src/ctl_main.cpp)
+  target_link_libraries(nycdesk_unlock_ctl PRIVATE nycdesk_unlock_platform)
+  foreach(executable nycdesk_unlock_service nycdesk_unlock_ctl)
+    target_compile_options(${executable} PRIVATE ${NYCDESK_UNLOCK_WARNINGS})
+    target_compile_definitions(${executable} PRIVATE _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
+    # MinGW 侧静态链 C++ 运行时（与其它 exe 同一条理由：不能依赖 PATH 里谁的 libstdc++）。
+    if(TARGET nycdesk_mingw_static_runtime)
+      target_link_libraries(${executable} PRIVATE nycdesk_mingw_static_runtime)
+    endif()
+  endforeach()
+endif()
+
+# 纯逻辑单测：一个二进制跑全部 unlock_ 用例，CTest 按 --filter 拆成多个套件。
+# run_tests.cpp 是仓库既有的单测入口（不重复实现 main）。
+set(NYCDESK_UNLOCK_TEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/native")
+add_executable(unlock_service_tests
+  ${NYCDESK_UNLOCK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_protocol_test.cpp
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_control_test.cpp
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_client_test.cpp
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_keyfile_test.cpp
+)
+target_include_directories(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_TEST_DIR})
+target_link_libraries(unlock_service_tests PRIVATE nycdesk_unlock_core)
+if(WIN32)
+  # 密钥生成走 BCryptGenRandom、原子写的 DACL 走 advapi32：两个系统库都只在这条路径上需要。
+  target_link_libraries(unlock_service_tests PRIVATE bcrypt advapi32)
+endif()
+target_compile_options(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_WARNINGS})
+if(TARGET nycdesk_mingw_static_runtime)
+  target_link_libraries(unlock_service_tests PRIVATE nycdesk_mingw_static_runtime)
+endif()
