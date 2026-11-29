@@ -765,6 +765,92 @@ TEST(protocol_codec_candidate_address_explicit_advertise_wins) {
   CHECK(none.needs_explicit_advertise);
 }
 
+// --advertise host:port：给端口就是**登记端口的覆盖值**（走中继/隧道时用）。
+// 事故：`--advertise 100.27.204.28:8443` 被整串当成 host，登记出去是
+// {addr:"100.27.204.28:8443", port:47777}，主控端拿它建 InetSocketAddress 直接抛
+// UnknownHostException——包都没发出去，看起来却像"服务器没回"。
+TEST(protocol_codec_candidate_address_advertise_splits_host_and_port) {
+  const std::vector<std::string> probed{"192.168.110.228"};
+  const nycdesk::host::CandidateAddressPlan plan =
+      nycdesk::host::PlanCandidateAddress("127.0.0.1", "100.27.204.28:8443", probed);
+  CheckText(plan.candidate_addr, "100.27.204.28", "advertise 里的 host");
+}
+
+TEST(protocol_codec_candidate_address_advertise_plain_ip_unchanged) {
+  const std::vector<std::string> probed{"192.168.110.228"};
+  const nycdesk::host::CandidateAddressPlan plan =
+      nycdesk::host::PlanCandidateAddress("127.0.0.1", "192.168.1.7", probed);
+  CheckText(plan.candidate_addr, "192.168.1.7", "纯 IP 保持原样");
+  CHECK_EQ(plan.candidate_port, static_cast<std::uint16_t>(0));  // 0 = 沿用监听端口
+  CHECK(plan.error.empty());
+}
+
+TEST(protocol_codec_candidate_address_advertise_port_is_a_separate_field) {
+  const std::vector<std::string> probed{"192.168.110.228"};
+  const nycdesk::host::CandidateAddressPlan plan =
+      nycdesk::host::PlanCandidateAddress("127.0.0.1", "100.27.204.28:8443", probed);
+  CheckText(plan.candidate_addr, "100.27.204.28", "host 与端口必须分开");
+  // 端口单独成字段，调用方才有机会"登记 8443 但监听 47777"。
+  CHECK_EQ(plan.candidate_port, static_cast<std::uint16_t>(8443));
+  CHECK(plan.error.empty());
+  // 监听地址不受 advertise 的端口影响。
+  CheckText(plan.listen_addr, "0.0.0.0", "监听仍在本地端口");
+
+  // 真正发到信令上的那条候选：addr 是纯 host、port 是覆盖值。
+  // 这是手机拿到的东西，比"决策对象对不对"更接近现场。
+  nycdesk::protocol::SignalingRegister reg{};
+  nycdesk::protocol::Candidate candidate{};
+  candidate.addr = plan.candidate_addr;
+  candidate.port = plan.candidate_port != 0 ? plan.candidate_port : 47777;
+  candidate.proto = "tcp";
+  candidate.kind = "host";
+  candidate.priority = 100;
+  reg.candidates.push_back(candidate);
+  reg.device_id = "dev-tunnel";
+  reg.pub_key = {0x10, 0x20, 0x30};
+  reg.capabilities = {"input", "video"};
+  reg.profile = "office";
+
+  Message decoded;
+  CHECK(nycdesk::IsOk(DecodeMessage(MsgID::SignalingRegister, EncodeMessage(Message{reg}), &decoded)));
+  const auto* parsed = std::get_if<nycdesk::protocol::SignalingRegister>(&decoded);
+  CHECK(parsed != nullptr);
+  if (parsed != nullptr && !parsed->candidates.empty()) {
+    CheckText(parsed->candidates[0].addr, "100.27.204.28", "wire 中的候选 host");
+    CHECK_EQ(parsed->candidates[0].port, static_cast<std::uint16_t>(8443));
+  }
+}
+
+TEST(protocol_codec_candidate_address_advertise_rejects_bad_port) {
+  const std::vector<std::string> probed{"192.168.110.228"};
+  // 打错的 --advertise 必须**报出来**：静默忽略会让被控端登记一个连不上的候选，
+  // 现场只表现为「手机连不上」，没人会想到是启动参数被吃了。
+  for (const char* bad : {"100.27.204.28:0", "100.27.204.28:70000", "100.27.204.28:abc",
+                          "100.27.204.28:", ":8443", "100.27.204.28:+8443"}) {
+    const nycdesk::host::CandidateAddressPlan plan =
+        nycdesk::host::PlanCandidateAddress("127.0.0.1", bad, probed);
+    CHECK(!plan.error.empty());
+    CHECK(plan.candidate_addr.empty());
+    CHECK_EQ(plan.candidate_port, static_cast<std::uint16_t>(0));
+  }
+  // 多个冒号 = IPv6 字面量：暂不支持，按现状原样透传（端口沿用监听端口），不报错。
+  const nycdesk::host::CandidateAddressPlan v6 =
+      nycdesk::host::PlanCandidateAddress("127.0.0.1", "fe80::1", probed);
+  CHECK(v6.error.empty());
+  CheckText(v6.candidate_addr, "fe80::1", "IPv6 字面量原样透传");
+  CHECK_EQ(v6.candidate_port, static_cast<std::uint16_t>(0));
+}
+
+TEST(protocol_codec_candidate_address_advertise_loopback_with_port) {
+  const std::vector<std::string> probed{"192.168.110.228"};
+  const nycdesk::host::CandidateAddressPlan plan =
+      nycdesk::host::PlanCandidateAddress("127.0.0.1", "127.0.0.1:9", probed);
+  // 拆出来的是纯 IP，所以仍然被认成回环：监听地址不该被改成 0.0.0.0。
+  CHECK(nycdesk::host::IsLoopbackAddress(plan.candidate_addr));
+  CheckText(plan.listen_addr, "127.0.0.1", "回环自测不改监听");
+  CHECK_EQ(plan.candidate_port, static_cast<std::uint16_t>(9));
+}
+
 TEST(protocol_codec_candidate_address_select_lan_ipv4) {
   const std::vector<std::string> probed{"10.0.0.5", "172.16.1.9", "192.168.110.228", "127.0.0.1"};
   CheckText(nycdesk::host::SelectLanIPv4(probed), "192.168.110.228", "私网网段优先级");
