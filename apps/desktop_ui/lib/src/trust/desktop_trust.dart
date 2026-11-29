@@ -106,7 +106,9 @@ class DesktopTrust {
         verifier: verifier,
         bundled: bundled,
         devTrust: devTrust,
-        devDocument: devTrust ? kDevDocument : null,
+        // 开发身份的来源：显式文件覆盖（联调/验收用）优先，其次随包的开发身份。
+        // release 构建里 devTrust 恒为 false（见 dev_trust.dart），这条分支根本走不到。
+        devDocument: devTrust ? (devTrustDocumentOverride() ?? kDevDocument) : null,
       ),
     );
     if (trust.source == TrustSource.devTrust) {
