@@ -49,7 +49,11 @@ TEST(ffi_linux_abi_matches_header) {
   const int32_t abi = nycdesk_abi_version();
   std::printf("  abi=0x%08x version=%s\n", static_cast<unsigned>(abi), nycdesk_version());
   CHECK_EQ(abi, NYCDESK_FFI_ABI);
-  CHECK(nycdesk_version() != nullptr);
+  // 版本串精确比对，与 MSVC 的 ffi_smoke 同口径：`abi == NYCDESK_FFI_ABI` 只证明
+  // 实现与头文件一致，两边一起忘了升的时候它照样绿；而字面量是第二个独立的说法，
+  // 升 ABI 漏改测试就在这里红。2026-11-29 那次（v1.13）正是漏在只有 MSVC 会编译的
+  // 那份 smoke 里，Linux 侧没有第二处能发现它。
+  CHECK(std::strcmp(nycdesk_version(), "1.14.0") == 0);
 }
 
 TEST(ffi_linux_frame_copy_without_frame_is_not_found) {
