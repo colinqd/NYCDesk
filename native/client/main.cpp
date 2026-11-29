@@ -26,6 +26,7 @@
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/common/text.hpp"
 #include "nycdesk/crypto/session_pin.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
@@ -41,10 +42,10 @@
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/relay.hpp"
 
-#if defined(_WIN32)
-// 设备身份密钥对（CNG ECDSA P-256 + DPAPI）只在 Windows 平台层实现。
-#include "device_identity.hpp"
-#endif
+// 设备身份是平台无关契约（声明在 common/platform，实现在平台层）：
+// Windows = CNG 容器，Linux = 本用户私有的 EC 密钥文件。主控端也要向信令服务
+// 出示自己的身份，所以这条 include 不能只在 Windows 分支里。
+#include "nycdesk/platform/device_identity.hpp"
 
 namespace {
 
@@ -149,20 +150,6 @@ void PrintUsage() {
       "  --help                 显示本帮助\n");
 }
 
-// 手写而不是 strncpy：MSVC 的 C4996 会把 strncpy 当错误（/WX 下直接编译失败），
-// 而 strncpy_s 是 MSVC 私有扩展（MinGW 上没有）。这段逻辑两边都能编，且**总是**补 '\0'。
-void CopyHost(char* dest, std::size_t capacity, const char* source) {
-  if (capacity == 0) {
-    return;
-  }
-  std::size_t length = std::strlen(source);
-  if (length >= capacity) {
-    length = capacity - 1;
-  }
-  std::memcpy(dest, source, length);
-  dest[length] = '\0';
-}
-
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
 
 std::unique_ptr<Channel> DialChannel(const nycdesk::session::ClientConfig& config, Clock& clock) {
@@ -260,6 +247,11 @@ EchoTally DrainInputs(Channel& channel, bool print_echo, std::vector<nycdesk::pr
       continue;
     }
 
+    // 会话锁状态推送（schema_rev 13）走同一条 rx 队列，但它不是回声：计入 undecodable
+    // 会让自检的 mismatches 断言假红，掩盖真正的问题。判别口径与统计/ack 一致。
+    if (nycdesk::protocol::LooksLikeLockState(body)) {
+      continue;
+    }
     nycdesk::protocol::Input echo{};
     if (!nycdesk::protocol::DecodeInput(body, &echo)) {
       ++tally.undecodable;
@@ -752,7 +744,7 @@ Status RunInputMode(const nycdesk::session::ClientConfig& config, const InputMod
 
 int main(int argc, char** argv) {
   nycdesk::session::ClientConfig config;
-  CopyHost(config.endpoint.host, sizeof(config.endpoint.host), "127.0.0.1");
+  nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host), "127.0.0.1");
   config.endpoint.port = 0;
   InputMode input_mode;
   bool keyframe_selftest = false;
@@ -780,7 +772,7 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (std::strcmp(flag, "--host") == 0 && index + 1 < argc) {
-      CopyHost(config.endpoint.host, sizeof(config.endpoint.host), argv[++index]);
+      nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host), argv[++index]);
       continue;
     }
     if (std::strcmp(flag, "--port") == 0 && index + 1 < argc) {
@@ -849,7 +841,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--via-signaling 需要 <addr:port>，收到: %s\n", text);
         return 2;
       }
-      CopyHost(signaling_host, sizeof(signaling_host), std::string(text, colon - text).c_str());
+      nycdesk::CopyTextTruncated(signaling_host, sizeof(signaling_host), std::string(text, colon - text).c_str());
       const long value = std::strtol(colon + 1, nullptr, 10);
       if (value <= 0 || value > 65535) {
         std::fprintf(stderr, "--via-signaling 端口非法: %s\n", text);
@@ -966,12 +958,8 @@ int main(int argc, char** argv) {
   }
   std::function<Status()> obtain_relay_grant = [&]() -> Status {
     nycdesk::signaling::Client client;
-    nycdesk::signaling::DialOptions options{};
-    options.host = signaling_host;
-    options.port = signaling_port;
-    options.spki_pin_sha256_hex = tls_pin;
-    options.timeout_ms = 5000;
-    const nycdesk::Status dialed = client.Dial(options);
+    const nycdesk::Status dialed =
+        nycdesk::signaling::DialSignaling(&client, signaling_host, signaling_port, tls_pin, 5000);
     if (!nycdesk::IsOk(dialed)) {
       std::fprintf(stderr, "client: 连接信令服务失败（%s）\n", nycdesk::StatusName(dialed));
       return dialed;
@@ -1014,7 +1002,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "pairing_failed code=NO_CANDIDATE device=%s\n", reply.device.device_id.c_str());
         return Status::NotFound;
       }
-      CopyHost(config.endpoint.host, sizeof(config.endpoint.host), best->addr.c_str());
+      nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host), best->addr.c_str());
       config.endpoint.port = best->port;
       std::printf("pairing_ok pair_code=%s device_id=%s candidate=%s:%u tls=%s\n", pair_code.c_str(),
                   reply.device.device_id.c_str(), config.endpoint.host,
@@ -1054,33 +1042,25 @@ int main(int argc, char** argv) {
     //
     // 顺序刻意是 lookup → register → connect：register 会新建一条设备记录（TTL 很短，约 9s
     // 无心跳即被清理），把它压在 connect 之前可以把「注册记录过期」这个窗口压到最小。
-    std::string identity_fingerprint;
-    std::string identity_error;
-    std::vector<std::uint8_t> identity_public_key;
-    {
-      nycdesk::platform::HandshakeIdentity handshake =
-          nycdesk::platform::LoadHandshakeIdentity(identity_dir);
-      identity_public_key = std::move(handshake.public_key_spki);
-      identity_fingerprint = std::move(handshake.fingerprint_hex);
-      identity_error = std::move(handshake.error);
-    }
+    nycdesk::platform::HandshakeIdentity identity =
+        nycdesk::platform::LoadHandshakeIdentity(identity_dir);
 
     bool identity_bound = false;
-    if (!identity_public_key.empty()) {
+    if (!identity.public_key_spki.empty()) {
       nycdesk::protocol::SignalingRegister self{};
       self.device_id =
-          nycdesk::platform::DeviceIdFromFingerprint("nycdesk-viewer", identity_fingerprint);
-      self.pub_key = identity_public_key;
+          nycdesk::platform::DeviceIdFromFingerprint("nycdesk-viewer", identity.fingerprint_hex);
+      self.pub_key = identity.public_key_spki;
       nycdesk::protocol::SignalingRegisterReply self_reply{};
       const nycdesk::Status registered = client.Register(self, &self_reply);
       if (nycdesk::IsOk(registered)) {
         identity_bound = true;
         std::printf("identity=ready fingerprint=%s binding=registered\n",
-                    nycdesk::platform::ShortFingerprint(identity_fingerprint).c_str());
+                    nycdesk::platform::ShortFingerprint(identity.fingerprint_hex).c_str());
       } else {
         // 注册失败不能让整条会话失败：主控端的老路径本来就是「不带 pub_key」。
         // 但必须说清为什么没绑上，否则日志里看不出「这次会话没有身份绑定」。
-        identity_error = "主控端注册失败：" + client.last_error().code;
+        identity.error = "主控端注册失败：" + client.last_error().code;
         std::fprintf(stderr,
                      "client: 设备身份已就位但注册被拒（code=%s），本次 connect 不带 pub_key，"
                      "服务端不做 TOFU 绑定\n",
@@ -1088,7 +1068,7 @@ int main(int argc, char** argv) {
       }
     } else {
       std::fprintf(stderr, "client: 设备身份不可用（%s），本次 connect 不带 pub_key\n",
-                   identity_error.c_str());
+                   identity.error.c_str());
     }
     if (!identity_bound) {
       std::printf("identity=unavailable\n");
@@ -1103,7 +1083,7 @@ int main(int argc, char** argv) {
     connect.session_id = config.session_id;
     connect.device_id = target_device_id;
     if (identity_bound) {
-      connect.pub_key = identity_public_key;
+      connect.pub_key = identity.public_key_spki;
     }
     nycdesk::protocol::SignalingConnectReply connect_reply{};
     if (!nycdesk::IsOk(client.Connect(connect, &connect_reply))) {

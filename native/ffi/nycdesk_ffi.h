@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 12
+#define NYCDESK_FFI_VERSION_MINOR 14
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x0001000C
+#define NYCDESK_FFI_ABI 0x0001000E
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -160,6 +160,29 @@ NYCDESK_FFI_API int32_t nycdesk_last_error_code(NycdeskInstance* instance);
 NYCDESK_FFI_API int32_t nycdesk_frame_status(NycdeskInstance* instance,
                                              NycdeskFrameStatus* out);
 
+/* v1.14（Linux 视频路径）：把最近一帧以 **RGBA8888** 拷进调用方缓冲。
+   为什么 Linux 需要它：Flutter 的 Linux embedder 不对外暴露外部纹理（没有
+   TextureRegistrar 的像素纹理接口），所以远端画面只能走 CPU：解码 → NV12→RGBA →
+   Dart 的 decodeImageFromPixels。Windows 上这个函数返回 NYCDESK_ERR_UNSUPPORTED，
+   那边走共享纹理。
+
+   view 必填，调用方先置 struct_size。语义：
+     * out == NULL 或 capacity == 0 → 只回填 view（先问尺寸再分配）；
+     * 还没有帧 → NYCDESK_ERR_NOT_FOUND；
+     * capacity 不够 → NYCDESK_ERR_INVALID_ARGUMENT，view 仍回填真实尺寸；
+     * sequence 与调用方上次读到的相同 = 没有新帧（调用方据此跳过上屏）。 */
+typedef struct NycdeskFrameView {
+  uint32_t struct_size;
+  uint32_t width;
+  uint32_t height;
+  uint32_t stride;      /* RGBA8 行字节数 = width * 4 */
+  uint64_t sequence;    /* 每次落帧 +1 */
+  uint64_t timestamp_us;
+} NycdeskFrameView;
+
+NYCDESK_FFI_API int32_t nycdesk_frame_copy(NycdeskInstance* instance, uint8_t* out,
+                                           uint32_t capacity, NycdeskFrameView* view);
+
 /* ------------------------------------------------------------------------- */
 /* §3.3 会话（复用 RunHost / RunClient，不在 FFI 里重写会话逻辑）               */
 /* ------------------------------------------------------------------------- */
@@ -242,6 +265,14 @@ NYCDESK_FFI_API int32_t nycdesk_listen_tls(NycdeskInstance* instance, const char
 NYCDESK_FFI_API void nycdesk_disconnect(NycdeskInstance* instance);
 /* 1 = 会话线程在跑，0 = 空闲。 */
 NYCDESK_FFI_API int32_t nycdesk_session_running(NycdeskInstance* instance);
+
+/* 会话是否**真的建立**：1 = 通道已 Open 且（配置了配对码时）SRP 已通过；0 = 还没到
+   那一步（含线程没起、拨号中、握手失败）。
+   与 nycdesk_session_running 的区别就是 COL-77 的病根：后者在拨号前就置 1，失败要等
+   超时才收敛（SRP 10s），壳拿它当「已连接」就会在配对失败后仍显示「会话进行中」。
+   新会话开始时清零；失败与显式断开后保持 0；**成功跑完**的会话保留 1，直到下一次
+   连接或断开（一次性会话返回 Ok 就收尾，若此时清零，壳在读到之前就看不到结果了）。 */
+NYCDESK_FFI_API int32_t nycdesk_session_established(NycdeskInstance* instance);
 
 /* ------------------------------------------------------------------------- */
 /* §3.4 纹理 / 渲染器                                                         */

@@ -19,7 +19,7 @@ const int kNycdeskFfiVersionMajor = 1;
 // v1.4：FRAME_READY 携带真实帧宽高 + FRAME_FAILED + nycdesk_frame_status；只比较 major。
 // 当前数值 = 本绑定写就时的 ABI（v1.10 加入 NYCDESK_ERR_TLS_PIN_MISMATCH）。能力探测一律走
 // 符号查找（[NycdeskFfi.supportsSessionTls]），不要拿这个常量当"有没有某功能"的判据。
-const int kNycdeskFfiAbi = 0x0001000A;
+const int kNycdeskFfiAbi = 0x0001000E;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -445,13 +445,18 @@ class NycdeskFfi {
     _bind();
   }
 
-  /// 仅在 Windows 桌面进程里调用；测试不要走这里（用注入的假实现）。
+  /// 仅在 Windows / Linux 桌面进程里调用；测试不要走这里（用注入的假实现）。
   factory NycdeskFfi.open([String name = 'nycdesk_ffi.dll']) {
     return NycdeskFfi(DynamicLibrary.open(name));
   }
 
   // ignore: unused_field
   final DynamicLibrary _library;
+
+  /// 已加载的库句柄。给可选符号绑定（如 Linux 的 `nycdesk_frame_copy`）复用：
+  /// 同一实例指针必须与同一份代码段配对，不能再按文件名 dlopen 一次。
+  DynamicLibrary get library => _library;
+
   late final _Int32VoidDart _abiVersion;
 
   /// v1.11 验签原语；null = 本机 DLL 没有这条导出（老版本）。
@@ -475,6 +480,9 @@ class NycdeskFfi {
   late final _ListenDart _listen;
   late final _VoidInstanceDart _disconnect;
   late final _Int32InstanceDart _sessionRunning;
+  // v1.13（COL-77）：会话是否真的建立（通道 Open + 配对通过）。老 DLL 缺失 →
+  // null，调用方必须退回旧判据（固定宽限期），绝不能把"不知道"当成"已建立"。
+  _Int32InstanceDart? _sessionEstablished;
   late final _TextureCreateDart _textureCreate;
   late final _Uint64InstanceDart _textureSharedHandle;
   late final _TextureResizeDart _textureResize;
@@ -567,6 +575,13 @@ class NycdeskFfi {
     _sessionRunning = _library
         .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
             'nycdesk_session_running');
+    try {
+      _sessionEstablished = _library
+          .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
+              'nycdesk_session_established');
+    } on Object {
+      _sessionEstablished = null;
+    }
     _textureCreate = _library
         .lookupFunction<_TextureCreateNative, _TextureCreateDart>(
             'nycdesk_texture_create');
@@ -859,6 +874,12 @@ class NycdeskFfi {
 
   void disconnect(Pointer<Void> instance) => _disconnect(instance);
   int sessionRunning(Pointer<Void> instance) => _sessionRunning(instance);
+
+  /// 会话是否真的建立（v1.13+）；null = 本机 DLL 没有这条导出。
+  bool? sessionEstablished(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _sessionEstablished;
+    return bind == null ? null : bind(instance) != 0;
+  }
 
   /// 成功返回正 token；失败返回负错误码。
   int textureCreate(Pointer<Void> instance, int width, int height) =>

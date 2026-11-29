@@ -27,6 +27,34 @@ const String kDevDocument =
     '"valid_from":"2026-11-26T00:00:00Z","valid_until":"2099-12-31T00:00:00Z",'
     '"signing_key_id":null,"signature":null}';
 
+/// 开发身份文档的**文件覆盖**（`NYCDESK_DEVTRUST_FILE=<path>`）。
+///
+/// 为什么需要它：本机联调时被控端的会话 TLS 身份是每次运行现生成的自签证书，
+/// 它的 pin 只在那次运行的启动横幅里。写死的 [kDevDocument] 不可能对上它，
+/// 于是"devtrust=on"在真实联调里只能退到明文——而阶段 0-1 之后明文是要被拒绝的方向。
+/// 有了这个入口，验收脚本可以把「这一次的 pin」写进一份临时文档再启动 App。
+///
+/// 约束（与 devtrust 本体同一条）：只在**非 release 构建**里、且显式请求 devtrust 时才会读；
+/// 读了会打一行醒目日志。它不比 `NYCDESK_DEVTRUST=on` 多给任何权限——那一个本身就已经是
+/// "接受任意开发身份"的开关。
+String? devTrustDocumentOverride({Map<String, String>? environment}) {
+  final Map<String, String> env = environment ?? Platform.environment;
+  final String path = env['NYCDESK_DEVTRUST_FILE'] ?? '';
+  if (path.trim().isEmpty) {
+    return null;
+  }
+  try {
+    final File file = File(path.trim());
+    if (!file.existsSync()) {
+      return null;
+    }
+    debugPrint('[nycdesk] devtrust 身份文档来自文件：${file.path}（仅限开发构建）');
+    return file.readAsStringSync();
+  } on FileSystemException {
+    return null;
+  }
+}
+
 /// `--dart-define=NYCDESK_DEVTRUST=on` 的编译期值（默认空）。
 const String _defineValue = String.fromEnvironment('NYCDESK_DEVTRUST');
 

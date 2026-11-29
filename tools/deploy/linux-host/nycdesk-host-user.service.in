@@ -1,0 +1,36 @@
+# NYCDesk 被控端（Linux）—— systemd **用户级**单元模板
+#
+# 为什么优先用用户级：被控端要抓的屏是**当前登录用户**的 X 会话，注入也要落进那个会话。
+# 用户级单元天然继承 DISPLAY / XAUTHORITY / DBUS_SESSION_BUS_ADDRESS，不需要 root，
+# 也不需要在系统单元里猜「这台机器的 X server 是 :0 还是 :1」。
+#
+# 装机方式：`systemctl --user enable --now nycdesk-host`，并且要让它在**没有登录会话**时
+# 也能起来就得开 linger（`loginctl enable-linger <user>`）—— 那是运维的显式决定，
+# install.sh 只提示不代劳（开 linger 会让该用户的进程在登出后继续运行）。
+#
+# 注入授权默认**关**：这里没有 --allow-input（见系统级单元的同一条理由）。
+
+[Unit]
+Description=NYCDesk 被控端（远程桌面主机，用户会话）
+Documentation=https://github.com/colinqd/NYCDesk
+# 用户级单元没有 graphical.target；用 default.target 保证随用户会话起来。
+After=default.target
+# 连续失败 5 次/10s 就停手等人工（[Unit] 段，不是 [Service]）。
+StartLimitIntervalSec=10
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=@BIN@ @EXEC_ARGS@
+# 崩溃自愈（与系统级同口径）：always + 2s。
+Restart=always
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nycdesk-host
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

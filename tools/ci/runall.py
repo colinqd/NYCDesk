@@ -8,7 +8,7 @@
 用法：
     python tools/ci/runall.py                     # 七道门禁（人读，7 行 PASS/FAIL）
     python tools/ci/runall.py --json              # 机读结果（供上层流水线）
-    python tools/ci/runall.py --only dup,boundary # 只跑指定门禁（可选 dup,boundary,contract,scancode,secret,trustpin,metrics）
+    python tools/ci/runall.py --only dup,boundary # 只跑指定门禁（可选 dup,boundary,common_sync,contract,scancode,secret,trustpin,metrics）
     python tools/ci/runall.py --selftest          # 违规夹具反向断言（EXPECTED_FIXTURES 全中）
 """
 
@@ -37,6 +37,10 @@ REPO_ROOT_DEFAULT = _HERE.parents[1]
 GATES: tuple[tuple[str, str], ...] = (
     ("dup", "dupcheck.py"),
     ("boundary", "boundary_check.py"),
+    # 2026-11-29：两份手写的 common 源清单（native/common 与 native/win_media）必须对账。
+    # 漏编的表现是 MSVC 全量构建里的 LNK2019，而 MinGW 那套根本不编译 win_media，
+    # 所以「MinGW 绿 + 门禁绿」在当时不构成证据。
+    ("common_sync", "common_source_sync.py"),
     ("contract", "contract_check.py"),
     ("scancode", "check_scancodes.py"),
     ("secret", "secret_leak_check.py"),
@@ -135,6 +139,12 @@ def _summarise(name: str, payload: dict | None, stdout: str) -> str:
         return (
             f"files={payload.get('files')} violations={len(payload.get('violations', []))} "
             f"platform_loc={payload.get('platform_loc')}"
+        )
+    if name == "common_sync":
+        return (
+            f"common={payload.get('common')} win={payload.get('win')} "
+            f"excluded={payload.get('excluded')} missing={len(payload.get('missing', []))} "
+            f"stale={len(payload.get('stale_exclusions', []))}"
         )
     if name == "contract":
         return (
@@ -262,7 +272,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--only",
         default="",
-        help="只跑逗号分隔的门禁（dup,boundary,contract,scancode,secret,trustpin,metrics）",
+        help="只跑逗号分隔的门禁（dup,boundary,common_sync,contract,scancode,secret,trustpin,metrics）",
     )
     parser.add_argument("--selftest", action="store_true", help="违规夹具反向断言（数量见 EXPECTED_FIXTURES，全部命中才 OK）")
     args = parser.parse_args(argv)

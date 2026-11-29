@@ -18,6 +18,7 @@
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "platform_caps.hpp"
+#include "input_xtest.hpp"
 #include "x11_capture.hpp"
 
 namespace nycdesk {
@@ -27,33 +28,15 @@ namespace {
 constexpr std::uint64_t kRateWindowUs = 1'000'000;
 constexpr std::size_t kRateRingSize = 120;  // 120 帧 > 1s@60fps，够覆盖统计窗口
 
-// XTest 注入属 W3.8，本引擎还没有注入后端。这里如实报 NotSupported 而不是「假装注入成功」：
-// 假 Ok 会让上层把「按键没到」当成链路问题查很久（NYCD-34 的教训）。
-class UnsupportedInput final : public media::InputBackend {
- public:
-  Status MouseAbsolute(NormPoint /*point*/, std::uint32_t /*display_id*/) override {
-    return Status::NotSupported;
-  }
-  Status MouseRelative(RelDelta /*delta*/) override { return Status::NotSupported; }
-  Status MouseButton(protocol::MouseButton /*button*/, bool /*down*/) override {
-    return Status::NotSupported;
-  }
-  Status MouseWheel(std::int16_t /*delta*/) override { return Status::NotSupported; }
-  Status Key(ScanCode /*code*/, bool /*down*/, Modifiers /*modifiers*/) override {
-    return Status::NotSupported;
-  }
-  // ReleaseAll 返回 Ok 是**事实**而不是宽容：本后端从未按下过任何键，没有残留可释放。
-  // 返回 NotSupported 会让 Stop() 在正常退出时报错，把「没实现注入」伪装成关停失败。
-  Status ReleaseAll() override { return Status::Ok; }
-};
-
 }  // namespace
 
 struct LinuxMediaEngine::Impl {
   Impl() : ladder_policy() {}
 
   X11CaptureBackend capture;
-  UnsupportedInput input;
+  // 注入后端与捕获各自持一条 X 连接：Xlib 的连接不是线程安全的，两条连接让
+  // 「抓帧线程」与「注入线程」互不阻塞（宿主目前同线程，但这条边界不该由调用顺序决定）。
+  XTestInputBackend input;
   SteadyClock clock;
   BlackFrameDetector detector;  // 默认配置；判据全在 common
   LadderPolicy ladder_policy;   // 只取 black_frames_to_fallback 这一条阈值
@@ -188,6 +171,10 @@ Status LinuxMediaEngine::Init(const media::MediaConfig& config) {
   state.encoder.reset(raw);
   state.encoder_config = encoder_config;
   state.config = config;
+  // 注入后端的建连结果**不**让 Init 失败：抓不到屏是致命，注入不可用只是「这台机器
+  // 只能看不能操作」，而引擎的 QueryCaps/捕获仍应可用。失败原因留在 input().detail()
+  // 里，宿主启动时据此在日志里说明「本次会话只传画面」。
+  (void)state.input.Init();
   state.initialized = true;
   state.running = false;
   return Status::Ok;
@@ -214,8 +201,8 @@ Status LinuxMediaEngine::Stop() {
   state.capture.Shutdown();
   state.black_streak = 0;
   state.black_exhausted = false;
-  // Stop 之后必须保证「本地没有残留按键」：这里的答案是「从来没有按下过」
-  // （注入属 W3.8），所以 Ok 是事实，不是吞错误。
+  // Stop 之后必须保证「本地没有残留按键」：ReleaseAll 抬起本后端按下的所有键与按钮，
+  // 没按下过时返回 Ok（事实，不是吞错误）。
   return state.input.ReleaseAll();
 }
 
@@ -224,7 +211,7 @@ media::CaptureBackend& LinuxMediaEngine::capture() { return *this; }
 media::InputBackend& LinuxMediaEngine::input() {
   // impl_ 在构造失败（new 失败）时为 nullptr；input() 的契约不能返回空引用，
   // 用一个静态实例兜底，它同样是诚实的 NotSupported。
-  static UnsupportedInput fallback;
+  static XTestInputBackend fallback;
   return impl_ != nullptr ? static_cast<media::InputBackend&>(impl_->input) : fallback;
 }
 

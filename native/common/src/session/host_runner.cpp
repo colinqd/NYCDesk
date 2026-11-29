@@ -198,6 +198,11 @@ Status RunHost(const HostConfig& config) {
   bool video_done = false;
   std::uint64_t video_tx_frames = 0;
   std::uint64_t video_tx_bytes = 0;
+  // 被控端 GUI 的「帧率 / 码率」心跳（每秒一行）。为什么要在这里发而不是让 GUI 猜：
+  // 这两个量只有宿主自己知道（编码器产出多少帧、多少字节），界面拿不到就不该编一个出来。
+  std::uint64_t video_live_last_us = 0;
+  std::uint64_t video_live_last_frames = 0;
+  std::uint64_t video_live_last_bytes = 0;
   std::uint64_t video_tx_keyframes = 0;
   std::uint32_t encoder_width = 0;
   std::uint32_t encoder_height = 0;
@@ -653,6 +658,25 @@ Status RunHost(const HostConfig& config) {
       last_tx_us = clock.NowUs();
       ++video_tx_frames;
       video_tx_bytes += packet.size;
+      // 心跳：首帧建立基线，之后每满 1 秒打一行。数值是「这一秒内」的量，
+      // 不是累计值——累计值的差分要 GUI 自己做，而 GUI 断线重连后就对不上了。
+      const std::uint64_t live_now_us = last_tx_us;
+      if (video_live_last_us == 0) {
+        video_live_last_us = live_now_us;
+        video_live_last_frames = video_tx_frames;
+        video_live_last_bytes = video_tx_bytes;
+      } else if (live_now_us - video_live_last_us >= 1000000ull) {
+        const double window_s = static_cast<double>(live_now_us - video_live_last_us) / 1e6;
+        const double fps = static_cast<double>(video_tx_frames - video_live_last_frames) / window_s;
+        const double kbps = static_cast<double>(video_tx_bytes - video_live_last_bytes) * 8.0 /
+                            (window_s * 1000.0);
+        std::printf("video_live fps=%.1f kbps=%.1f display_id=%u\n", fps, kbps,
+                    static_cast<unsigned>(capture_display_id));
+        std::fflush(stdout);
+        video_live_last_us = live_now_us;
+        video_live_last_frames = video_tx_frames;
+        video_live_last_bytes = video_tx_bytes;
+      }
       if (packet.keyframe) {
         ++video_tx_keyframes;
         // 自证：对端请求之后，编码器真的在**这一帧**给出了 IDR。
@@ -1308,6 +1332,19 @@ Status RunHost(const HostConfig& config) {
   while (config.max_messages == 0 || handled < config.max_messages) {
     (void)session.Pump();
     pump_video();
+
+    // COL-86：stuck key 看门狗。被控端把 keydown 发出来却丢了 keyup 时（socket 抖动、
+    // 客户端那条发送异常被吃掉），系统会按自动重复速率一直出那个字符——用户看到的是
+    // 「连续 aaaa…」。这里是最后一道防线，与客户端自己的释放互为兜底：任何一侧漏了，
+    // 另一侧都能在 2 秒内把键抬起来。
+    std::vector<input::StuckKeyRelease> stuck_keys;
+    (void)pipeline.Tick(&stuck_keys);
+    for (const input::StuckKeyRelease& key : stuck_keys) {
+      std::printf("stuck_key_released scan=0x%X held_ms=%llu\n",
+                  static_cast<unsigned>(key.scan_code),
+                  static_cast<unsigned long long>(key.held_us / 1000));
+      std::fflush(stdout);
+    }
 
     // 锁状态变化在**每一拍**取一次：锁屏是个「按下去就生效」的动作，缓一个窗口再推
     // 就等于让客户端在那段时间里显示相反的状态。

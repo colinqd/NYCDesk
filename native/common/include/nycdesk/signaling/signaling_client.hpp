@@ -117,6 +117,21 @@ class Client {
   std::uint32_t rpc_timeout_ms_{10000};
 };
 
+// 建连的「填参 → Dial」这一步：host 与 client 两个壳都要做，各写一份的后果是某处漏填
+// timeout 或 pin，而症状只是「偶发连不上」—— 排查方向会先跑到网络去。
+inline Status DialSignaling(Client* client, const char* host, std::uint16_t port,
+                            std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms) {
+  if (client == nullptr) {
+    return Status::InvalidArgument;
+  }
+  DialOptions options{};
+  options.host = host;
+  options.port = port;
+  options.spki_pin_sha256_hex = spki_pin_sha256_hex;
+  options.timeout_ms = timeout_ms;
+  return client->Dial(options);
+}
+
 }  // namespace signaling
 }  // namespace nycdesk
 

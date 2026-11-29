@@ -1,0 +1,562 @@
+// 会话浮动控制面板：目标屏 / 连接详情 / 键盘输入三合一。
+//
+// 为什么是浮动的，而不是会话页里再占一栏：会话页的主体是远端画面，任何固定栏都在抢
+// 画面像素；而「现在连的是哪台、切到哪块屏、给对面打一段字」这三件事又随时要用。
+// 浮层能同时满足两边，代价是它必须自己解决三件事——可拖动、可收起、位置能记住。
+//
+// 位置用**归一化坐标**（0..1 的视口比例）而不是像素：窗口大小、显示器不同时，
+// 像素坐标会让面板跑到屏幕外；比例坐标在缩放窗口后仍然落在「左上角附近」。
+//
+// 默认放在左上角：会话页右上角是画面工具栏（缩放/锁定/重置），两个浮层叠在同一角
+// 只会互相挡住——用户第一次打开面板就点不到锁定按钮，这不是"可拖动"能解释的。
+// 记住的是左上角（不是中心）：面板高度随内容变化，用中心对齐会在收起/展开时跳一下。
+//
+// 拖动与收起的落盘是本机体验偏好，坏了只影响体验：解析失败一律回默认值并留一条日志
+// （与 desktop-settings.json 同一条纪律），绝不因此挡住会话页。
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+import '../../native/ffi.dart';
+import '../pairing/pairing_gateway.dart';
+import '../settings/desktop_settings.dart';
+
+/// 面板布局文件的 schema。不认识的版本整体回默认值。
+const int kControlPanelSchema = 1;
+
+/// 面板在视口里的位置（左上角，归一化 0..1）与是否收起。
+class ControlPanelLayout {
+  const ControlPanelLayout({this.x = 0.02, this.y = 0.04, this.collapsed = false});
+
+  /// 左上角 x / 视口宽度；0 = 紧贴左缘。
+  final double x;
+
+  /// 左上角 y / 视口高度；0 = 紧贴上缘。
+  final double y;
+
+  /// 收起后只剩标题栏（保留拖动把手与状态一行）。
+  final bool collapsed;
+
+  ControlPanelLayout copyWith({double? x, double? y, bool? collapsed}) => ControlPanelLayout(
+        x: x ?? this.x,
+        y: y ?? this.y,
+        collapsed: collapsed ?? this.collapsed,
+      );
+
+  /// 夹进 0..1。越界值来自手改文件或窗口剧烈缩放，不能让它把面板画到看不见的地方。
+  ControlPanelLayout clamped() => ControlPanelLayout(
+        x: x.isFinite ? x.clamp(0.0, 1.0) : 0.02,
+        y: y.isFinite ? y.clamp(0.0, 1.0) : 0.04,
+        collapsed: collapsed,
+      );
+
+  /// 落盘键名用 `left`/`top` 而不是 `x`/`y`：`x`/`y` 是本仓库协议里已废弃的
+  /// 未归一化坐标键名（见 input_pipeline 那次事故），门禁与人都容易把两者混为一谈。
+  Map<String, Object?> toJson() => <String, Object?>{
+        'schema': kControlPanelSchema,
+        'left': x,
+        'top': y,
+        'collapsed': collapsed,
+      };
+
+  /// 宽松解析：任何一处不合法都回到默认布局（并说明原因）。
+  static ControlPanelLayout decode(String? text, {void Function(String reason)? onProblem}) {
+    if (text == null || text.trim().isEmpty) {
+      return const ControlPanelLayout();
+    }
+    try {
+      final Object? raw = jsonDecode(text);
+      if (raw is! Map<String, Object?>) {
+        onProblem?.call('面板布局不是 JSON 对象，已用默认位置');
+        return const ControlPanelLayout();
+      }
+      final Object? schema = raw['schema'];
+      if (schema is int && schema > kControlPanelSchema) {
+        onProblem?.call('面板布局 schema=$schema 比本版本新，已用默认位置');
+        return const ControlPanelLayout();
+      }
+      final Object? x = raw['left'];
+      final Object? y = raw['top'];
+      final Object? collapsed = raw['collapsed'];
+      return ControlPanelLayout(
+        x: x is num ? x.toDouble() : 0.02,
+        y: y is num ? y.toDouble() : 0.04,
+        collapsed: collapsed is bool ? collapsed : false,
+      ).clamped();
+    } on FormatException {
+      onProblem?.call('面板布局不是合法 JSON，已用默认位置');
+      return const ControlPanelLayout();
+    }
+  }
+
+  String encode() => jsonEncode(toJson());
+}
+
+/// 面板布局的读写面。测试注入内存实现，真实进程注入文件实现。
+abstract class ControlPanelLayoutStore {
+  Future<ControlPanelLayout> load();
+  Future<void> save(ControlPanelLayout layout);
+}
+
+/// 纯内存实现：没有可写目录时用它，行为与"记住了但只在这次进程里"一致。
+class MemoryControlPanelLayoutStore implements ControlPanelLayoutStore {
+  MemoryControlPanelLayoutStore([this._layout = const ControlPanelLayout()]);
+
+  ControlPanelLayout _layout;
+
+  @override
+  Future<ControlPanelLayout> load() async => _layout;
+
+  @override
+  Future<void> save(ControlPanelLayout layout) async {
+    _layout = layout;
+  }
+}
+
+/// 文件实现：与 desktop-settings.json 同目录的 `session-panel.json`。
+///
+/// 为什么不塞进 desktop-settings.json：那份是"设置页显示的偏好"，被设置页整体读写；
+/// 面板位置每拖动一次就写一次，混在一起会让设置页的保存把位置冲掉（反过来也是）。
+class FileControlPanelLayoutStore implements ControlPanelLayoutStore {
+  FileControlPanelLayoutStore({required SettingsPaths settings})
+      : _path = _siblingPath(settings.path);
+
+  final String _path;
+
+  String get path => _path;
+
+  static String _siblingPath(String settingsPath) {
+    final int separator = settingsPath.lastIndexOf(Platform.pathSeparator);
+    final String dir = separator <= 0 ? '.' : settingsPath.substring(0, separator);
+    return '$dir${Platform.pathSeparator}session-panel.json';
+  }
+
+  @override
+  Future<ControlPanelLayout> load() async {
+    final File file = File(_path);
+    if (!await file.exists()) {
+      return const ControlPanelLayout();
+    }
+    try {
+      return ControlPanelLayout.decode(await file.readAsString(), onProblem: debugPrint);
+    } on FileSystemException catch (error) {
+      debugPrint('[nycdesk] 面板布局读取失败：${error.message}');
+      return const ControlPanelLayout();
+    }
+  }
+
+  @override
+  Future<void> save(ControlPanelLayout layout) async {
+    try {
+      final File file = File(_path);
+      await file.parent.create(recursive: true);
+      await file.writeAsString(layout.encode(), flush: true);
+    } on FileSystemException catch (error) {
+      // 写不进去不是会话的错：位置不记得而已，不打断用户正在做的事。
+      debugPrint('[nycdesk] 面板布局保存失败：${error.message}');
+    }
+  }
+}
+
+/// 浮动面板本体。
+///
+/// 全部状态由外部给：布局（位置/收起）由会话页持有并落盘，连接与输入由网关/控制器给。
+/// 面板自己不持有任何会话状态，重连、重建都只是换一次入参。
+class ControlPanel extends StatefulWidget {
+  const ControlPanel({
+    super.key,
+    required this.layout,
+    required this.onLayoutChanged,
+    required this.session,
+    this.live,
+    this.displays = const <RemoteDisplay>[],
+    this.selectedDisplayId = 0,
+    this.onSelectDisplay,
+    this.onText,
+    this.textEnabled = false,
+    required this.diagnosticsVisible,
+    required this.onDiagnosticsChanged,
+    this.inputPadVisible = true,
+    this.onInputPadChanged,
+    this.onDisconnect,
+  });
+
+  /// 当前布局（左上角归一化 + 收起）。
+  final ControlPanelLayout layout;
+
+  /// 拖动/收起之后回调；会话页负责落盘。
+  final ValueChanged<ControlPanelLayout> onLayoutChanged;
+
+  final SessionSummary session;
+  final SessionLiveState? live;
+
+  final List<RemoteDisplay> displays;
+  final int selectedDisplayId;
+
+  /// 切屏入口；null = 当前网关没有多屏通道（不给一个按下去只会失败的菜单）。
+  final ValueChanged<int>? onSelectDisplay;
+
+  /// 文本注入（`session.text`）；null = 本会话没有文本通道。
+  final void Function(String text, int replaceLen)? onText;
+
+  /// 文本通道此刻是否可用（会话在跑、不是模拟会话）。
+  final bool textEnabled;
+
+  final bool diagnosticsVisible;
+  final ValueChanged<bool> onDiagnosticsChanged;
+
+  /// 按键板（14 个常用键）是否显示。与面板里的文本框不是一回事：
+  /// 文本框走 Unicode 文本通道，按键板走扫描码。
+  final bool inputPadVisible;
+  final ValueChanged<bool>? onInputPadChanged;
+
+  final VoidCallback? onDisconnect;
+
+  /// 面板宽度。窄于 260 时三行详情会开始折行，宽于 380 又白占画面。
+  static const double width = 312;
+
+  @override
+  State<ControlPanel> createState() => _ControlPanelState();
+}
+
+class _ControlPanelState extends State<ControlPanel> {
+  final TextEditingController _text = TextEditingController();
+  final FocusNode _textFocus = FocusNode();
+
+  @override
+  void dispose() {
+    _text.dispose();
+    _textFocus.dispose();
+    super.dispose();
+  }
+
+  /// 发送文本框里的内容。发送成功后清空：失败时保留（用户可以直接再点一次）。
+  void _sendText() {
+    final void Function(String, int)? send = widget.onText;
+    if (send == null) {
+      return;
+    }
+    final String text = _text.text;
+    if (text.isEmpty) {
+      return;
+    }
+    send(text, 0);
+    _text.clear();
+  }
+
+  /// 拖动起点与累计位移。
+  ///
+  /// 为什么不用"每次 onPanUpdate 在当前布局上加一点"：调用方可能不立即把新布局回灌
+  /// （页面要 setState、还要落盘），于是同一帧里的多个 move 事件都基于同一个旧值，
+  /// 位移被吃掉大半。以起点为基准累计，任何一方丢帧都不影响最终位置。
+  ControlPanelLayout? _dragOrigin;
+  Offset _dragTotal = Offset.zero;
+
+  void _beginDrag() {
+    _dragOrigin = widget.layout;
+    _dragTotal = Offset.zero;
+  }
+
+  void _drag(Offset delta, Size viewport) {
+    if (viewport.width <= 0 || viewport.height <= 0) {
+      return;
+    }
+    final ControlPanelLayout origin = _dragOrigin ?? widget.layout;
+    _dragTotal += delta;
+    final double x = (origin.x + _dragTotal.dx / viewport.width).clamp(0.0, 1.0);
+    final double y = (origin.y + _dragTotal.dy / viewport.height).clamp(0.0, 1.0);
+    widget.onLayoutChanged(origin.copyWith(x: x, y: y));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final Size viewport = Size(constraints.maxWidth, constraints.maxHeight);
+        // 位置按归一化比例落到像素；再夹一次"至少留一块在视口里"，
+        // 保证拖到边角、或窗口变小之后标题栏（唯一的拖动把手）仍然够得着。
+        final double left = (widget.layout.x * viewport.width)
+            .clamp(0.0, (viewport.width - 140).clamp(0.0, double.infinity));
+        final double top = (widget.layout.y * viewport.height)
+            .clamp(0.0, (viewport.height - 48).clamp(0.0, double.infinity));
+        return Stack(
+          children: <Widget>[
+            Positioned(
+              left: left,
+              top: top,
+              width: ControlPanel.width.clamp(200.0, viewport.width),
+              child: Material(
+                key: const Key('controlPanel'),
+                elevation: 8,
+                borderRadius: BorderRadius.circular(10),
+                color: theme.colorScheme.surface,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    _buildHeader(theme, viewport),
+                    if (!widget.layout.collapsed) ...<Widget>[
+                      const Divider(height: 1),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: <Widget>[
+                              _buildDisplaySection(theme),
+                              const SizedBox(height: 10),
+                              _buildDetailsSection(theme),
+                              const SizedBox(height: 10),
+                              _buildTextSection(theme),
+                              const SizedBox(height: 6),
+                              _buildSwitches(),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildHeader(ThemeData theme, Size viewport) {
+    final bool collapsed = widget.layout.collapsed;
+    return GestureDetector(
+      key: const Key('controlPanelDragHandle'),
+      behavior: HitTestBehavior.opaque,
+      onPanStart: (DragStartDetails _) => _beginDrag(),
+      onPanUpdate: (DragUpdateDetails details) => _drag(details.delta, viewport),
+      onPanEnd: (DragEndDetails _) => _dragOrigin = null,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+        child: Row(
+          children: <Widget>[
+            Icon(Icons.drag_indicator, size: 16, color: theme.colorScheme.outline),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                collapsed ? _collapsedLabel() : '控制面板',
+                key: const Key('controlPanelTitle'),
+                style: theme.textTheme.titleSmall,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            IconButton(
+              key: const Key('controlPanelCollapse'),
+              tooltip: collapsed ? '展开控制面板' : '收起控制面板',
+              iconSize: 18,
+              visualDensity: VisualDensity.compact,
+              onPressed: () => widget
+                  .onLayoutChanged(widget.layout.copyWith(collapsed: !collapsed)),
+              icon: Icon(collapsed ? Icons.expand_more : Icons.expand_less),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 收起时标题里保留最要紧的两个信息：连没连上、目标是哪块屏。
+  /// 「收起了就什么都看不见」会让用户以为面板没在工作。
+  String _collapsedLabel() {
+    final String transport = widget.session.transportLabel;
+    final String display = _currentDisplay()?.label ?? '单屏';
+    return '控制面板 · $transport · $display';
+  }
+
+  RemoteDisplay? _currentDisplay() {
+    for (final RemoteDisplay display in widget.displays) {
+      if (display.value == widget.selectedDisplayId) {
+        return display;
+      }
+    }
+    return widget.displays.isEmpty ? null : widget.displays.first;
+  }
+
+  Widget _buildDisplaySection(ThemeData theme) {
+    final RemoteDisplay? current = _currentDisplay();
+    final bool switchable = widget.displays.length > 1 && widget.onSelectDisplay != null;
+    // 值一侧一律放进 Expanded：屏表标签长度不受控（"屏2 2560×1440 · 125%"），
+    // 固定宽度下会让整行溢出——面板宽度是固定的，溢出只会被画成黄黑条。
+    final Widget value = switchable
+        ? PopupMenuButton<int>(
+            key: const Key('sessionDisplayMenu'),
+            tooltip: '目标屏：${current?.label ?? ''}',
+            onSelected: (int value) => widget.onSelectDisplay!.call(value),
+            itemBuilder: (BuildContext context) => <PopupMenuEntry<int>>[
+              for (final RemoteDisplay display in widget.displays)
+                PopupMenuItem<int>(value: display.value, child: Text(display.label)),
+            ],
+            child: Text(
+              current?.label ?? '—',
+              key: const Key('sessionDisplayLabel'),
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                decoration: TextDecoration.underline,
+                decorationStyle: TextDecorationStyle.dotted,
+              ),
+            ),
+          )
+        : Text(
+            widget.displays.isEmpty ? '主屏（对端未上报屏表）' : (current?.label ?? '主屏'),
+            key: const Key('sessionDisplayLabel'),
+            style: theme.textTheme.bodySmall,
+            overflow: TextOverflow.ellipsis,
+          );
+    return Row(
+      children: <Widget>[
+        Icon(Icons.monitor, size: 16, color: theme.colorScheme.outline),
+        const SizedBox(width: 6),
+        Text('目标屏', style: theme.textTheme.labelLarge),
+        const SizedBox(width: 8),
+        Expanded(child: Align(alignment: Alignment.centerRight, child: value)),
+      ],
+    );
+  }
+
+  /// 连接详情。
+  ///
+  /// 措辞与原来那张统计卡逐字一致（`输入延迟：7 ms` / `注入被拒：3`）：这些数字是用户
+  /// 在一次「点了没反应」之后唯一能对着排查的东西，换个写法等于让老的排查笔记失效。
+  /// 地址与帧级错误**不在这里重复**：页面上的会话卡与画面上的错误提示已经各自显示了，
+  /// 同一句话出现两次会让"到底哪个是主"变成新的困惑。
+  Widget _buildDetailsSection(ThemeData theme) {
+    final SessionLiveState? live = widget.live;
+    final int rtt = live?.inputRttMs ?? 0;
+    final int rejected = live?.inputRejected ?? 0;
+    final int deliveryErrors = live?.inputDeliveryErrors ?? 0;
+    final int? width = live?.remoteWidth ?? widget.session.remoteWidth;
+    final int? height = live?.remoteHeight ?? widget.session.remoteHeight;
+    final int fps = live?.receivedFps ?? 0;
+    final bool blocked = rejected + deliveryErrors > 0;
+    final TextStyle? warn = blocked
+        ? theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.error, fontWeight: FontWeight.w600)
+        : theme.textTheme.bodySmall;
+    final bool tls = widget.session.transport == SessionTransport.tls;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text('连接详情', style: theme.textTheme.labelLarge),
+        const SizedBox(height: 2),
+        Text(
+          tls
+              ? 'TLS 1.3 · 服务端 pin 已校验'
+              : '明文（未加密）· pin 未校验',
+          key: const Key('controlPanelTransport'),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: tls ? null : theme.colorScheme.error,
+          ),
+        ),
+        Text(
+          width == null ? '画面：等待首帧' : '画面：$width×$height',
+          key: const Key('controlPanelFrame'),
+          style: theme.textTheme.bodySmall,
+        ),
+        Text(fps > 0 ? '帧率：$fps fps' : '帧率：—',
+            key: const Key('controlPanelFps'), style: theme.textTheme.bodySmall),
+        Text(rtt > 0 ? '输入延迟：$rtt ms' : '输入延迟：—',
+            key: const Key('sessionInputRtt'), style: theme.textTheme.bodySmall),
+        Text('注入被拒：$rejected',
+            key: const Key('sessionInputRejected'), style: warn),
+        Text('投递失败：$deliveryErrors',
+            key: const Key('sessionInputDeliveryErrors'), style: warn),
+        if (blocked)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              '可能因权限被系统拦截（UIPI）：被控端目标窗口以管理员权限运行时，'
+              '非提权的主控端注入会被 Windows 静默丢弃',
+              key: const Key('sessionInputBlockedHint'),
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildTextSection(ThemeData theme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text('键盘输入', style: theme.textTheme.labelLarge),
+        const SizedBox(height: 4),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                key: const Key('controlPanelText'),
+                controller: _text,
+                focusNode: _textFocus,
+                enabled: widget.textEnabled,
+                style: theme.textTheme.bodyMedium,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: widget.textEnabled ? '输入文本（Unicode 注入）' : '文本通道不可用',
+                  border: const OutlineInputBorder(),
+                ),
+                onSubmitted: (String _) => _sendText(),
+              ),
+            ),
+            const SizedBox(width: 6),
+            IconButton(
+              key: const Key('controlPanelSend'),
+              tooltip: '发送这段文本',
+              onPressed: widget.textEnabled ? _sendText : null,
+              icon: const Icon(Icons.send, size: 18),
+            ),
+          ],
+        ),
+        Text(
+          '文本框每次点击发送一段；物理键盘与输入法在会话页获得焦点时直接生效',
+          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSwitches() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        SwitchListTile(
+          key: const Key('controlPanelDiagnostics'),
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          value: widget.diagnosticsVisible,
+          onChanged: widget.onDiagnosticsChanged,
+          title: const Text('诊断叠加层'),
+        ),
+        if (widget.onInputPadChanged != null)
+          SwitchListTile(
+            key: const Key('controlPanelInputPad'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            value: widget.inputPadVisible,
+            onChanged: widget.onInputPadChanged,
+            title: const Text('显示按键板'),
+          ),
+        if (widget.onDisconnect != null)
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              key: const Key('controlPanelDisconnect'),
+              onPressed: widget.onDisconnect,
+              icon: const Icon(Icons.link_off, size: 16),
+              label: const Text('断开连接'),
+            ),
+          ),
+      ],
+    );
+  }
+
+}

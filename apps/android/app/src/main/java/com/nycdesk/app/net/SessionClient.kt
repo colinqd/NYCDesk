@@ -18,7 +18,11 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
+import android.os.Build
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SNIServerName
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
 import java.math.BigInteger
 import java.util.ArrayDeque
@@ -49,10 +53,22 @@ class SessionClient(
      * null 只允许出现在单测里（假 host 没有证书）。生产路径必须给值：null 意味着明文。
      */
     private val pinHex: String? = null,
+    /**
+     * 中继授权（信令 105 推送）。null = 直连候选，**既有路径一行未改**。
+     *
+     * 非 null 时唯一的差别是"谁先说话"：直连是 TCP 之后立刻 TLS；中继是 TCP 之后先跑
+     * [RelayPrelude]（一次性票据 + 配对），配上了才轮到 TLS。TLS 与 pin 校验本身完全复用
+     * 下面同一段代码——中继只换传输，不换身份判据。
+     */
+    private val relay: RelayEndpoint? = null,
 ) : Closeable {
     private var socket: Socket? = null
     private var output: OutputStream? = null
     private var input: InputStream? = null
+
+    /** 本次会话是否真的经中继建立（界面据此显示"中继"，而不是把直连谎报成中继）。 */
+    var viaRelay: Boolean = false
+        private set
     private val sendLock = Any()
     private val frameReader = FrameReader()
     private val pending = ArrayDeque<String>()
@@ -102,6 +118,9 @@ class SessionClient(
 
     /** 实际协商到的 TLS 版本（"TLSv1.3"）；明文测试路径为 null。界面据此如实显示传输方式。 */
     var negotiatedProtocol: String? = null
+
+    /** 握手后实际协商到的 ALPN；null = 这条连接没被 8443 分流（见 [negotiatedAlpnOf]）。 */
+    var negotiatedAlpn: String? = null
         private set
 
     /** 握手内校验通过的叶子 SPKI pin（与配置一致）；明文路径为 null。 */
@@ -130,14 +149,16 @@ class SessionClient(
     /**
      * 建立到被控端候选地址的连接（TLS 1.3 + pin 固定），并立即启动心跳（含 SRP 握手等待期）。
      *
+     * 有中继授权时先跑中继前导（[openTransport]），之后的 TLS 与 pin 校验**完全不变**：
+     * 中继只搬字节，身份判据仍是"对端出示的证书链 pin 与配置一致"。
+     *
      * pin 不符时 `startHandshake` 抛 CertificateException（消息里带 `TLS_PIN_MISMATCH`），
-     * 上层照原样报给用户——**不重试、不降级**：重连不会让错的 pin 变对。
+     * 上层照原样报给用户——**不重试、不降级**：重连不会让错的 pin 变对。中继路径同理：
+     * [RelayPrelude.dial] 抛出的 [RelayException] 也不许被任何重连循环吃掉。
      */
     fun connect() {
         val pin = pinHex
-        val raw = Socket()
-        raw.connect(InetSocketAddress(host, port), timeoutMs)
-        raw.soTimeout = timeoutMs
+        val raw = openTransport()
         if (pin == null) {
             // 明文：只有单测会走到这里（假 host 没有证书），调用方必须自己知道它在测什么。
             socket = raw
@@ -154,8 +175,17 @@ class SessionClient(
             // 被控端只接受 TLS 1.3（服务端显式拒绝 1.2 及以下），这里也只开 1.3：
             // 开着 1.2 只会让"协商降级"变成一个没人处理的中间态。
             ssl.enabledProtocols = arrayOf("TLSv1.3")
+            // ALPN 与 SNI 都必须在 startHandshake 之前设：ClientHello 一旦发出去就改不了了。
+            val routePath = applySessionRoute(ssl)
+            if (routePath == ROUTE_UNAVAILABLE) {
+                android.util.Log.w(
+                    "nycdesk",
+                    "session ALPN 未能设置（API ${Build.VERSION.SDK_INT}）：8443 只能靠 SNI 分流",
+                )
+            }
             ssl.startHandshake()
             negotiatedProtocol = ssl.session.protocol
+            negotiatedAlpn = negotiatedAlpnOf(ssl)
             verifiedPin = TlsPin.pinOf(ssl.session.peerCertificates)
             socket = ssl
             output = ssl.outputStream
@@ -166,6 +196,29 @@ class SessionClient(
             throw e
         }
         startHeartbeat()
+    }
+
+    /**
+     * 取一条"可以开始会话 TLS"的原始流。
+     *
+     * 两条路只差这一步：
+     *   * 直连（[relay] == null）：TCP 到候选地址，立刻交给 TLS —— 与中继支持之前逐字节相同；
+     *   * 中继：TCP 到中继地址，先跑完前导（票据 + 配对），拿回同一条流再交给 TLS。
+     *
+     * 为什么必须返回**同一条** socket 而不是"连两次"：中继按 (session_id, role) 把两条 TCP
+     * 接起来，换一条连接等于换了一个配对槽，票据也已经用掉了。
+     */
+    private fun openTransport(): Socket {
+        val grant = relay
+        if (grant != null) {
+            val relayed = RelayPrelude.dial(grant, timeoutMs)
+            viaRelay = true
+            return relayed
+        }
+        val raw = Socket()
+        raw.connect(InetSocketAddress(host, port), timeoutMs)
+        raw.soTimeout = timeoutMs
+        return raw
     }
 
     /**
@@ -201,6 +254,77 @@ class SessionClient(
     companion object {
         /** 空载荷：Framing.appendFrame 后恰好 4 字节 [0,0,0,0]。 */
         private val EMPTY_FRAME_PAYLOAD = ByteArray(0)
+
+        /**
+         * 会话通道的 ALPN 标识。8443 上的 muxd 按 TLS ClientHello 分流：命中这个标识走
+         * SSH 反向隧道到被控端，否则交给信令。**信令通道绝不能带它**——带上了会被分到隧道
+         * 后端，握手在对面直接失败，而表现只是「连不上」。
+         */
+        const val ALPN_SESSION = "nycdesk/session"
+
+        /**
+         * 会话通道的 SNI。与 ALPN 是**两条独立的分流通道**，muxd 任一命中即走隧道。
+         *
+         * 之所以两条都要：`SSLParameters.applicationProtocols` 只有 API 29+ 才真的发送，
+         * 24–28 上它只写不发（Conscrypt 那时只有隐藏的 `setAlpnProtocols`，P+ 的 hidden API
+         * 限制还会把反射挡掉——真机上实测就是 `alpn=[]`）。SNI 走的是 API 24+ 的公开属性，
+         * 不受这个限制。
+         *
+         * SNI 只是 ClientHello 里的一个字段，**不需要 DNS 能解析**，也不参与证书校验
+         * （我们连的是 IP，校验靠 [TlsPin] 的 pin 固定）。所以它可以是纯约定值。
+         */
+        const val SNI_TUNNEL_HOST = "nycdesk-tunnel.local"
+
+        /** [applySessionRoute] 的返回值：ALPN 这条没设上（SNI 可能仍然生效）。 */
+        const val ROUTE_UNAVAILABLE = "unavailable"
+
+        /**
+         * 握手前给会话连接打上 SNI + ALPN，返回实际生效的路径（打进日志与界面）。
+         *
+         * 顺序与失败处理都只有一条原则：**两条通道路径尽量都设上，任何一条设不上都不许影响握手**——
+         * 因为握手本身是另一件事（pin 校验 + TLS 1.3），它不该被分流元数据拖死。
+         * 真正「有没有分流成功」由握手后的 [negotiatedAlpnOf] 自证，不由这里猜。
+         */
+        internal fun applySessionRoute(ssl: SSLSocket): String {
+            val params = ssl.sslParameters ?: SSLParameters()
+            params.applicationProtocols = arrayOf(ALPN_SESSION)
+            params.serverNames = listOf<SNIServerName>(SNIHostName(SNI_TUNNEL_HOST))
+            ssl.sslParameters = params
+            // minSdk = 24（app/build.gradle.kts），`serverNames` 恰好是 API 24 起可用，
+            // 所以这里没有「低于 24 用反射」的分支——那会是一段永远执行不到的代码。
+            if (Build.VERSION.SDK_INT >= 29) return "sslParameters"
+            return try {
+                ssl.javaClass.getMethod("setAlpnProtocols", ByteArray::class.java)
+                    .invoke(ssl, ALPN_SESSION.toByteArray(StandardCharsets.US_ASCII))
+                "reflection"
+            } catch (e: Exception) {
+                ROUTE_UNAVAILABLE
+            }
+        }
+
+        /**
+         * 握手后**实际协商到的** ALPN；null = 对面没选中（也就是这条连接没被分流）。
+         *
+         * 这是唯一能自证「分流生效了」的信号：设进去的参数可能是只写不发的。
+         * API 29+ 用公开的 `SSLSocket.applicationProtocol`；24–28 反射 `getAlpnSelectedProtocol`
+         * （读比写容易过 hidden API 限制，但失败仍按「没协商到」处理，不猜）。
+         */
+        internal fun negotiatedAlpnOf(ssl: SSLSocket): String? {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val negotiated = try {
+                    ssl.applicationProtocol
+                } catch (e: Exception) {
+                    null
+                }
+                return negotiated?.takeIf { it.isNotEmpty() }
+            }
+            return try {
+                val bytes = ssl.javaClass.getMethod("getAlpnSelectedProtocol").invoke(ssl) as ByteArray?
+                bytes?.let { String(it, StandardCharsets.US_ASCII).takeIf { name -> name.isNotEmpty() } }
+            } catch (e: Exception) {
+                null
+            }
+        }
     }
 
     /** 持锁写一帧（含长度前缀），供输入/SRP/心跳共用，保证帧不交错。 */

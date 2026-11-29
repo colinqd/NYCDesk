@@ -367,6 +367,44 @@ TEST(protocol_codec_input_stats_discriminator) {
   CHECK(DecodeInputStats("{}", &swallowed));
 }
 
+// 整族判别的**unlock 分支**：`IsSessionControlJson` 已经把 schema_rev 14 的 unlock 族
+// 算进整族（lock_screen/privacy_screen/lock_state 那几条由上面那条用例覆盖），但没有任何
+// 用例走过这一支 —— 少一个 `||` 时仍然全绿，而线上 `unlock_service_state` 是被控端主动
+// 推给主控端的，漏判的表现和 2026-11-29 那次 lock_state 一模一样：回声会话被判成
+// 「回声无法解码」提前失败，而错 pin 那条用例还是绿的。
+TEST(protocol_codec_session_control_covers_unlock_family) {
+  using namespace nycdesk::protocol;
+
+  Unlock unlock{};
+  unlock.seq = 3;
+  unlock.password = "123456";
+  CHECK(LooksLikeSessionControl(EncodeUnlock(unlock)));
+
+  UnlockAck unlock_ack{};
+  unlock_ack.seq = 3;
+  unlock_ack.ok = true;
+  CHECK(LooksLikeSessionControl(EncodeUnlockAck(unlock_ack)));
+
+  UnlockServiceGet service_get{};
+  service_get.seq = 4;
+  CHECK(LooksLikeSessionControl(EncodeUnlockServiceGet(service_get)));
+
+  UnlockServiceSet service_set{};
+  service_set.seq = 5;
+  service_set.enabled = true;
+  CHECK(LooksLikeSessionControl(EncodeUnlockServiceSet(service_set)));
+
+  UnlockServiceState service_state{};
+  service_state.seq = 6;
+  service_state.running = true;
+  service_state.available = true;
+  CHECK(LooksLikeSessionControl(EncodeUnlockServiceState(service_state)));
+
+  // 有 action 但取值不在枚举里：不是控制族（ParseControlAction 失败），
+  // 也不能被当成已知消息静默吃掉。
+  CHECK(!LooksLikeSessionControl(R"({"action":"NotARealAction","seq":7})"));
+}
+
 TEST(protocol_codec_input_field_by_field) {
   // round-trip 幂等只能证明「编解码互逆」，不能证明「每个字段都真的传了」：
   // 编码器若整个丢掉 x，两次编码照样相同。所以这里逐字段对拍。
@@ -727,6 +765,92 @@ TEST(protocol_codec_candidate_address_explicit_advertise_wins) {
   CHECK(none.needs_explicit_advertise);
 }
 
+// --advertise host:port：给端口就是**登记端口的覆盖值**（走中继/隧道时用）。
+// 事故：`--advertise 100.27.204.28:8443` 被整串当成 host，登记出去是
+// {addr:"100.27.204.28:8443", port:47777}，主控端拿它建 InetSocketAddress 直接抛
+// UnknownHostException——包都没发出去，看起来却像"服务器没回"。
+TEST(protocol_codec_candidate_address_advertise_splits_host_and_port) {
+  const std::vector<std::string> probed{"192.168.110.228"};
+  const nycdesk::host::CandidateAddressPlan plan =
+      nycdesk::host::PlanCandidateAddress("127.0.0.1", "100.27.204.28:8443", probed);
+  CheckText(plan.candidate_addr, "100.27.204.28", "advertise 里的 host");
+}
+
+TEST(protocol_codec_candidate_address_advertise_plain_ip_unchanged) {
+  const std::vector<std::string> probed{"192.168.110.228"};
+  const nycdesk::host::CandidateAddressPlan plan =
+      nycdesk::host::PlanCandidateAddress("127.0.0.1", "192.168.1.7", probed);
+  CheckText(plan.candidate_addr, "192.168.1.7", "纯 IP 保持原样");
+  CHECK_EQ(plan.candidate_port, static_cast<std::uint16_t>(0));  // 0 = 沿用监听端口
+  CHECK(plan.error.empty());
+}
+
+TEST(protocol_codec_candidate_address_advertise_port_is_a_separate_field) {
+  const std::vector<std::string> probed{"192.168.110.228"};
+  const nycdesk::host::CandidateAddressPlan plan =
+      nycdesk::host::PlanCandidateAddress("127.0.0.1", "100.27.204.28:8443", probed);
+  CheckText(plan.candidate_addr, "100.27.204.28", "host 与端口必须分开");
+  // 端口单独成字段，调用方才有机会"登记 8443 但监听 47777"。
+  CHECK_EQ(plan.candidate_port, static_cast<std::uint16_t>(8443));
+  CHECK(plan.error.empty());
+  // 监听地址不受 advertise 的端口影响。
+  CheckText(plan.listen_addr, "0.0.0.0", "监听仍在本地端口");
+
+  // 真正发到信令上的那条候选：addr 是纯 host、port 是覆盖值。
+  // 这是手机拿到的东西，比"决策对象对不对"更接近现场。
+  nycdesk::protocol::SignalingRegister reg{};
+  nycdesk::protocol::Candidate candidate{};
+  candidate.addr = plan.candidate_addr;
+  candidate.port = plan.candidate_port != 0 ? plan.candidate_port : 47777;
+  candidate.proto = "tcp";
+  candidate.kind = "host";
+  candidate.priority = 100;
+  reg.candidates.push_back(candidate);
+  reg.device_id = "dev-tunnel";
+  reg.pub_key = {0x10, 0x20, 0x30};
+  reg.capabilities = {"input", "video"};
+  reg.profile = "office";
+
+  Message decoded;
+  CHECK(nycdesk::IsOk(DecodeMessage(MsgID::SignalingRegister, EncodeMessage(Message{reg}), &decoded)));
+  const auto* parsed = std::get_if<nycdesk::protocol::SignalingRegister>(&decoded);
+  CHECK(parsed != nullptr);
+  if (parsed != nullptr && !parsed->candidates.empty()) {
+    CheckText(parsed->candidates[0].addr, "100.27.204.28", "wire 中的候选 host");
+    CHECK_EQ(parsed->candidates[0].port, static_cast<std::uint16_t>(8443));
+  }
+}
+
+TEST(protocol_codec_candidate_address_advertise_rejects_bad_port) {
+  const std::vector<std::string> probed{"192.168.110.228"};
+  // 打错的 --advertise 必须**报出来**：静默忽略会让被控端登记一个连不上的候选，
+  // 现场只表现为「手机连不上」，没人会想到是启动参数被吃了。
+  for (const char* bad : {"100.27.204.28:0", "100.27.204.28:70000", "100.27.204.28:abc",
+                          "100.27.204.28:", ":8443", "100.27.204.28:+8443"}) {
+    const nycdesk::host::CandidateAddressPlan plan =
+        nycdesk::host::PlanCandidateAddress("127.0.0.1", bad, probed);
+    CHECK(!plan.error.empty());
+    CHECK(plan.candidate_addr.empty());
+    CHECK_EQ(plan.candidate_port, static_cast<std::uint16_t>(0));
+  }
+  // 多个冒号 = IPv6 字面量：暂不支持，按现状原样透传（端口沿用监听端口），不报错。
+  const nycdesk::host::CandidateAddressPlan v6 =
+      nycdesk::host::PlanCandidateAddress("127.0.0.1", "fe80::1", probed);
+  CHECK(v6.error.empty());
+  CheckText(v6.candidate_addr, "fe80::1", "IPv6 字面量原样透传");
+  CHECK_EQ(v6.candidate_port, static_cast<std::uint16_t>(0));
+}
+
+TEST(protocol_codec_candidate_address_advertise_loopback_with_port) {
+  const std::vector<std::string> probed{"192.168.110.228"};
+  const nycdesk::host::CandidateAddressPlan plan =
+      nycdesk::host::PlanCandidateAddress("127.0.0.1", "127.0.0.1:9", probed);
+  // 拆出来的是纯 IP，所以仍然被认成回环：监听地址不该被改成 0.0.0.0。
+  CHECK(nycdesk::host::IsLoopbackAddress(plan.candidate_addr));
+  CheckText(plan.listen_addr, "127.0.0.1", "回环自测不改监听");
+  CHECK_EQ(plan.candidate_port, static_cast<std::uint16_t>(9));
+}
+
 TEST(protocol_codec_candidate_address_select_lan_ipv4) {
   const std::vector<std::string> probed{"10.0.0.5", "172.16.1.9", "192.168.110.228", "127.0.0.1"};
   CheckText(nycdesk::host::SelectLanIPv4(probed), "192.168.110.228", "私网网段优先级");
@@ -889,6 +1013,13 @@ TEST(protocol_codec_session_control_roundtrip) {
     CHECK(unlocked_wire.find("\"state\":\"Unlocked\"") != std::string::npos);
     // 推送没有请求/应答之分：线上不许出现 ok，否则会被 ack 判据抢走。
     CHECK(unlocked_wire.find("\"ok\"") == std::string::npos);
+    // 回声通道里它必须被判出来并跳过（2026-11-28：不判就会把整条会话判成
+    // 「回声无法解码」，ffi_smoke 因此间歇红）。
+    CHECK(LooksLikeLockState(unlocked_wire));
+    CHECK(!LooksLikeLockState(R"({"action":"LockScreen","seq":1})"));
+    CHECK(!LooksLikeLockState(R"({"action":"LockState","seq":1})"));  // 缺 state：不是推送
+    CHECK(!LooksLikeLockState("{}"));
+    CHECK(!LooksLikeLockState("not json at all"));
     LockState decoded{};
     CHECK(DecodeLockState(unlocked_wire, &decoded));
     CHECK(decoded.state == SessionLockState::Unlocked);
@@ -925,6 +1056,28 @@ TEST(protocol_codec_session_control_roundtrip) {
   CHECK(!IsLockScreenAckJson(node));
   CHECK(!IsPrivacyScreenJson(node));
   CHECK(!IsPrivacyScreenAckJson(node));
+
+  // ---- 整族判别（回声通道用它跳过控制消息，见 protocol_dispatch.hpp）----
+  // 正例：三种控制消息与两种 ack 都必须被认出来。回声会话收到其中任何一条都不该失败。
+  CHECK(LooksLikeSessionControl(EncodeLockScreen(lock)));
+  CHECK(LooksLikeSessionControl(EncodeLockScreenAck(lock_ack)));
+  CHECK(LooksLikeSessionControl(EncodePrivacyScreen(privacy)));
+  CHECK(LooksLikeSessionControl(EncodePrivacyScreenAck(privacy_ack)));
+  CHECK(LooksLikeSessionControl(EncodeLockState(unlocked_state)));
+  // 反例：Input 回声、诊断统计、bye、空对象、非 JSON 一律不算控制消息 ——
+  // 否则回声通道会把真正的输入当成"控制消息"吞掉，会话看起来通过、一条输入都没落地。
+  nycdesk::protocol::Input echo_input;
+  echo_input.kind = nycdesk::protocol::InputKind::Key;
+  echo_input.seq = 9;
+  echo_input.scan_code = 0x1E;
+  echo_input.down = true;
+  CHECK(!LooksLikeSessionControl(EncodeInput(echo_input)));
+  InputStats dispatch_stats{};
+  dispatch_stats.applied = 1;
+  CHECK(!LooksLikeSessionControl(EncodeInputStats(dispatch_stats)));
+  CHECK(!LooksLikeSessionControl(R"({"code":"done","reason":"peer finished"})"));
+  CHECK(!LooksLikeSessionControl("{}"));
+  CHECK(!LooksLikeSessionControl("not json at all"));
 
   // 空对象既不是请求也不是 ack：会话层的兜底分支靠这条判据保证「{} 不会被当成锁屏」。
   CHECK(nycdesk::IsOk(nycdesk::json::Parse("{}", &node)));

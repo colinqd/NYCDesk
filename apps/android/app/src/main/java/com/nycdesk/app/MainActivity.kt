@@ -49,6 +49,7 @@ import com.nycdesk.app.input.ModeRouting
 import com.nycdesk.app.input.ModifierState
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.input.PointerMotionPlanner
+import com.nycdesk.app.input.RemoteKeyLatch
 import com.nycdesk.app.input.ScanCodes
 import com.nycdesk.app.input.SoftKeyboardBridge
 import com.nycdesk.app.input.TouchGestureTracker
@@ -61,6 +62,8 @@ import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.net.DevTrust
 import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
+import com.nycdesk.app.net.RelayEndpoint
+import com.nycdesk.app.net.RelayPolicy
 import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.net.SessionTransport
 import com.nycdesk.app.net.SignalingClient
@@ -155,15 +158,21 @@ class MainActivity : Activity() {
     /// 常驻的缩放比例胶囊（`1.4x`）：既是读数，也是一键回 1x/居中的入口。
     private lateinit var zoomChip: TextView
     private lateinit var coordReadout: TextView
-    /// 会话控制面板（目标屏 / 键盘 / 连接详情）：默认收起，画面优先。
-    private lateinit var controlSheet: View
+    /// 会话控制面板（目标屏 / 键盘 / 连接详情）：COL-81 起是**一块浮动窗口**，默认收起成胶囊。
+    private lateinit var controlSheet: LinearLayout
     private var sheetToggle: TextView? = null
     // COL-80：顶部诊断条与输入面板各自独立开关，状态跨会话记住。
     private var panelVisibility = PanelVisibility.DEFAULT
-    // 容器是否被用户打开过（**不持久化**）：开关记住的是「哪块要显示」，不是「这次会话里
-    // 面板是否正展开着」。进会话一律收起 —— 面板 320dp 高，一进来就盖住画面是上一版
-    // 明确否定过的做法（"会话期间这些都不是主线"）。
-    private var panelOpen = false
+    // COL-81：整个控制面板（连接详情 / 目标屏 / 键盘输入）是**一个浮动窗口**。
+    // 位置与收起态走 ToolbarAnchor（归一化中心），转屏/分辨率/沉浸式都不用另存。
+    private var controlAnchor = ToolbarAnchor(CONTROL_DEFAULT_X, CONTROL_DEFAULT_Y, collapsed = true)
+    private var controlWidth = 0
+    private var controlHeight = 0
+    private var controlDragging = false
+    private var controlFoldButton: TextView? = null
+    private var controlBody: View? = null
+    // COL-86：「发出过 down、还没 up」的远端按键账本。任何中断都靠它判断要不要清空远端。
+    private val remoteKeys = RemoteKeyLatch()
     private var diagInfoBlock: LinearLayout? = null
 
     /// 浮动工具条本体、拖动抓手、以及「收起时要藏起来的那一行按钮」。
@@ -341,6 +350,14 @@ class MainActivity : Activity() {
     private var sessionTransportLabel: String = ""
 
     /**
+     * 本次会话实际连的目标（直连候选 `addr:port`，或 `中继 addr:port（中继）`）。
+     *
+     * 单独一个字段而不是在状态条里现拼 [Candidate]：走中继时候选地址**不是**连上的地址，
+     * 状态条上写候选就是在撒谎，而用户排查"为什么这么慢"时第一眼看的就是这一行。
+     */
+    private var sessionChannelTarget: String = ""
+
+    /**
      * 会话页必须**持续可见**的未加密标识；null = 这条会话是加密的（没有要提醒的）。
      *
      * 单独一个字段而不是从 [sessionTransportLabel] 里现推：状态条那行会被后续的统计文案
@@ -466,6 +483,18 @@ class MainActivity : Activity() {
     }
 
     /**
+     * 退到后台：远端不能还留着一个按着的键（COL-86）。
+     *
+     * 切后台是个典型的中断口：用户按下某个键、App 被切走，那条 up 就再也没有人发。
+     * 这里不判断「是不是正在打字」—— 一次多余的 release_all 代价是一次空注入，
+     * 漏掉一次的代价是用户桌面一直被那个字符刷屏。
+     */
+    override fun onPause() {
+        releaseAllKeys("activity_pause")
+        super.onPause()
+    }
+
+    /**
      * 取服务端身份（W1.5）：只认验签通过的 manifest。
      *
      * 失败时**不填任何 pin**：开发里那条"内置 devcert pin"已经不在了，
@@ -476,12 +505,21 @@ class MainActivity : Activity() {
         // release 源集里这是空实现，生产不受影响。
         DevTrust.requestFromIntent(intent)
         val devTrust = DevTrust.enabled()
+        // 随包内置的 manifest 是「运维没下发之前」的身份来源（`pki/manifest.json` 的副本）。
+        // 读不到就是没有内置身份，不是错误——候选/副本两条路仍然可用，最终由 ManifestTrust 报因。
+        val bundled = try {
+            assets.open(TrustKeys.BUNDLED_MANIFEST_ASSET).use { it.readBytes() }
+        } catch (e: IOException) {
+            Log.w(TAG, "trust.bundled.missing " + TrustKeys.BUNDLED_MANIFEST_ASSET + ": " + e.message)
+            null
+        }
         return try {
             val resolved = TrustResolver.resolve(
                 filesDir = filesDir,
                 nowMs = System.currentTimeMillis(),
                 keys = TrustKeys.keySet(),
                 devTrust = devTrust,
+                bundled = bundled,
             )
             if (resolved.source == ManifestTrust.Source.DEV_TRUST) {
                 DevTrust.announce("没有可用的签名 manifest（devtrust 开关已显式打开）")
@@ -898,46 +936,77 @@ class MainActivity : Activity() {
      * 下面的 [floatingView] / [floatingAnchor] 等访问器把所有分支集中在一处，
      * 拖动实现本身不必知道自己在拖谁。
      */
-    private enum class FloatingTarget { TOOLBAR, MOUSE_PANEL }
+    private enum class FloatingTarget { TOOLBAR, MOUSE_PANEL, CONTROL_PANEL }
 
     private fun floatingView(target: FloatingTarget): View? = when (target) {
         FloatingTarget.TOOLBAR -> if (::toolbar.isInitialized) toolbar else null
         FloatingTarget.MOUSE_PANEL -> mousePanel
+        FloatingTarget.CONTROL_PANEL -> if (::controlSheet.isInitialized) controlSheet else null
     }
 
-    private fun floatingAnchor(target: FloatingTarget): ToolbarAnchor =
-        if (target == FloatingTarget.TOOLBAR) toolbarAnchor else panelAnchor
+    private fun floatingAnchor(target: FloatingTarget): ToolbarAnchor = when (target) {
+        FloatingTarget.TOOLBAR -> toolbarAnchor
+        FloatingTarget.MOUSE_PANEL -> panelAnchor
+        FloatingTarget.CONTROL_PANEL -> controlAnchor
+    }
 
     private fun setFloatingAnchor(target: FloatingTarget, anchor: ToolbarAnchor) {
-        if (target == FloatingTarget.TOOLBAR) toolbarAnchor = anchor else panelAnchor = anchor
+        when (target) {
+            FloatingTarget.TOOLBAR -> toolbarAnchor = anchor
+            FloatingTarget.MOUSE_PANEL -> panelAnchor = anchor
+            FloatingTarget.CONTROL_PANEL -> controlAnchor = anchor
+        }
     }
 
     private fun persistFloatingAnchor(target: FloatingTarget) {
-        if (target == FloatingTarget.TOOLBAR) persistToolbarAnchor() else persistPanelAnchor()
+        when (target) {
+            FloatingTarget.TOOLBAR -> persistToolbarAnchor()
+            FloatingTarget.MOUSE_PANEL -> persistPanelAnchor()
+            FloatingTarget.CONTROL_PANEL -> persistControlAnchor()
+        }
     }
 
     private fun placeFloating(target: FloatingTarget) {
-        if (target == FloatingTarget.TOOLBAR) placeToolbar() else placeMousePanel()
+        when (target) {
+            FloatingTarget.TOOLBAR -> placeToolbar()
+            FloatingTarget.MOUSE_PANEL -> placeMousePanel()
+            FloatingTarget.CONTROL_PANEL -> placeControlPanel()
+        }
     }
 
-    private fun floatingSize(target: FloatingTarget): Pair<Int, Int> =
-        if (target == FloatingTarget.TOOLBAR) toolbarWidth to toolbarHeight else panelWidth to panelHeight
+    private fun floatingSize(target: FloatingTarget): Pair<Int, Int> = when (target) {
+        FloatingTarget.TOOLBAR -> toolbarWidth to toolbarHeight
+        FloatingTarget.MOUSE_PANEL -> panelWidth to panelHeight
+        FloatingTarget.CONTROL_PANEL -> controlWidth to controlHeight
+    }
 
     /** 量一次「上一帧真实尺寸」：0 尺寸（转屏瞬时）不覆盖已有值，否则会算出屏外位置。 */
     private fun rememberFloatingSize(target: FloatingTarget) {
-        if (target == FloatingTarget.TOOLBAR) {
-            rememberToolbarSize()
-            return
-        }
-        val panel = mousePanel ?: return
-        if (panel.width > 0 && panel.height > 0) {
-            panelWidth = panel.width
-            panelHeight = panel.height
+        when (target) {
+            FloatingTarget.TOOLBAR -> rememberToolbarSize()
+            FloatingTarget.MOUSE_PANEL -> {
+                val panel = mousePanel ?: return
+                if (panel.width > 0 && panel.height > 0) {
+                    panelWidth = panel.width
+                    panelHeight = panel.height
+                }
+            }
+            FloatingTarget.CONTROL_PANEL -> {
+                if (!::controlSheet.isInitialized) return
+                if (controlSheet.width > 0 && controlSheet.height > 0) {
+                    controlWidth = controlSheet.width
+                    controlHeight = controlSheet.height
+                }
+            }
         }
     }
 
     private fun setFloatingDragging(target: FloatingTarget, dragging: Boolean) {
-        if (target == FloatingTarget.TOOLBAR) toolbarDragging = dragging else panelDragging = dragging
+        when (target) {
+            FloatingTarget.TOOLBAR -> toolbarDragging = dragging
+            FloatingTarget.MOUSE_PANEL -> panelDragging = dragging
+            FloatingTarget.CONTROL_PANEL -> controlDragging = dragging
+        }
     }
 
     /**
@@ -949,11 +1018,6 @@ class MainActivity : Activity() {
      * 位移按 rawX/rawY 算（屏幕坐标），不按 View 内坐标：拖动过程中 View 自己在动，
      * 用它自己的坐标系算会让「手指不动、工具条自己滑走」—— 位移与位置互为参照的经典自激。
      *
-     * [tapTogglesCollapse] 给收起态那块胶囊（它的整块面积都是点击目标）：轻点 = 走它自己的
-     * OnClickListener（可访问性也走同一条路），拖动 = 移动，两者用同一个位移阈值区分。
-     * 展开态那一排按钮不装这条监听，于是「按钮可点、空白可拖」两者互不抢手势。
-     */
-    /**
      * 浮动控件的「拖动 + 轻点」处理。
      *
      * [onBackgroundTap] 是给「面板上有一颗不在视图里的热区」准备的（鼠标面板的关闭按钮）：
@@ -963,7 +1027,6 @@ class MainActivity : Activity() {
     private fun installFloatingDrag(
         view: View,
         target: FloatingTarget,
-        tapTogglesCollapse: Boolean,
         onBackgroundTap: ((Float, Float) -> Boolean)? = null,
     ) {
         var downRawX = 0f
@@ -1060,7 +1123,7 @@ class MainActivity : Activity() {
         // （子控件先拿到触摸，所以「控件可点、空白可拖」互不抢手势）。
         panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeMousePanel() }
         installFloatingDrag(
-            panel, FloatingTarget.MOUSE_PANEL, tapTogglesCollapse = false,
+            panel, FloatingTarget.MOUSE_PANEL,
             onBackgroundTap = { x, y -> panel.tryBackgroundTap(x, y) },
         )
         panel.post { placeMousePanel() }
@@ -1211,15 +1274,128 @@ class MainActivity : Activity() {
             }
         }
 
-    /** 展开/收起控制面板。收起时必须主动收键盘，否则输入法悬在一个已隐藏的输入框上。 */
+    /** 浮动控制面板落位：与工具条、鼠标面板同一套 place（归一化中心 + 承边夹取）。 */
     /**
-     * 面板可见性落地（COL-80）。两块面板各管各的：
-     *   * 诊断条（信令/IP/坐标/回包）走 [PanelVisibility.diag]；
-     *   * 输入面板（目标屏/软键盘/鼠标锁存）走 [PanelVisibility.input]。
-     * 只有「两个都收起」时外层容器才消失 —— 容器只是承载物，不是状态本身。
+     * 抬起远端所有按键（COL-86）。
      *
-     * 错误提示不在这里：连接失败在连接页、锁屏/降级在 `remoteNotice`，两者都在容器之外，
-     * 所以「两块面板都收起时错误仍然可见」是结构上成立的，不靠记得去显示它。
+     * 为什么要有这一个出口，而不是在各处「补发一条 up」：远端被按着的键会按系统自动重复
+     * 速率一直出字符（用户报的「连续 aaaa…」）。补 up 的做法要求每条中断路径都记得自己
+     * 漏了哪一条 up —— 漏掉一条就是无限重复。这里改成「什么都不问，全部抬起」：
+     * 失焦、面板收起/关闭、Activity 暂停、发送异常，全部走这里。
+     *
+     * 代价是这些时刻会顺带清掉远端锁存的修饰键与鼠标按键；那是**正确**的方向：
+     * 用户看不见面板时，任何「仍按着」的状态都只会在后端打字。
+     */
+    private fun releaseAllKeys(reason: String) {
+        val s = session
+        val hadKeys = remoteKeys.anyHeld()
+        remoteKeys.clear()
+        if (s == null) return
+        inputExecutor.execute {
+            try {
+                s.sendRelease()
+                Log.i("NYCDESK", "kb_release_all reason=" + reason + " had_keys=" + hadKeys)
+            } catch (e: Exception) {
+                Log.i("NYCDESK", "kb_release_all reason=" + reason + " failed=" + (e.message ?: "?"))
+            }
+        }
+        // 远端已经全抬了，本地的锁存显示必须跟着清，否则界面在骗人。
+        modifierState.releaseAll()
+        refreshModifierButtons()
+        refreshMouseButtons()
+    }
+
+    private fun placeControlPanel() {
+        if (!::controlSheet.isInitialized || !::stage.isInitialized) return
+        if (controlDragging) return
+        if (controlSheet.width > 0 && controlSheet.height > 0) {
+            controlWidth = controlSheet.width
+            controlHeight = controlSheet.height
+        }
+        if (controlWidth <= 0 || controlHeight <= 0) return
+        if (stage.width <= 0 || stage.height <= 0) return
+        val pos = FloatingToolbar.place(
+            controlAnchor, controlWidth, controlHeight,
+            stage.width, stage.height, dp(TOOLBAR_MARGIN_DP),
+        )
+        val lp = controlSheet.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
+        lp.leftMargin = pos.left
+        lp.topMargin = pos.top
+        controlSheet.layoutParams = lp
+        Log.i(
+            "NYCDESK",
+            "control_panel_rect=" + pos.left + "," + pos.top + "," + controlWidth + "x" + controlHeight +
+                " anchor=" + controlAnchor.xFraction + "," + controlAnchor.yFraction +
+                " collapsed=" + controlAnchor.collapsed,
+        )
+    }
+
+    /**
+     * 收起 / 展开整块控制面板。收起时**必须**主动收掉软键盘并清焦点：输入框已经不可见，
+     * 留着 IME 既占屏又会把点击吃掉（用户会以为面板卡住了）。
+     */
+    private fun setControlCollapsed(collapsed: Boolean) {
+        if (controlAnchor.collapsed == collapsed) return
+        controlAnchor = controlAnchor.withCollapsed(collapsed)
+        controlBody?.visibility = if (collapsed) View.GONE else View.VISIBLE
+        controlFoldButton?.text = if (collapsed) CONTROL_EXPAND_LABEL else CONTROL_COLLAPSE_LABEL
+        persistControlAnchor()
+        if (collapsed) {
+            softKeyboardField?.clearFocus()
+            hideIme()
+            releaseAllKeys("panel_collapsed")
+        }
+        if (::controlSheet.isInitialized) controlSheet.post { placeControlPanel() }
+        Log.i("NYCDESK", "control_panel_collapsed=" + collapsed)
+    }
+
+    /** 显示 / 隐藏整块控制面板（「面板」按钮与窗口上的 ✕ 都走这里）。 */
+    private fun setControlPanelOpen(open: Boolean) {
+        val was = panelVisibility.input
+        panelVisibility = PanelVisibility(diag = panelVisibility.diag, input = open)
+        if (open) {
+            // 打开就是「要看内容」：顺手从胶囊展开，否则用户点开却只看到一条表头。
+            controlAnchor = controlAnchor.withCollapsed(false)
+            controlBody?.visibility = View.VISIBLE
+            controlFoldButton?.text = CONTROL_COLLAPSE_LABEL
+            persistControlAnchor()
+            if (::controlSheet.isInitialized) controlSheet.post { placeControlPanel() }
+        } else if (was) {
+            softKeyboardField?.clearFocus()
+            hideIme()
+            releaseAllKeys("panel_closed")
+        }
+        applyPanelVisibility(persist = true)
+        Log.i("NYCDESK", "control_panel_open=" + open)
+    }
+
+    private fun persistControlAnchor() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_CONTROL_ANCHOR, controlAnchor.encode())
+            .apply()
+    }
+
+    /**
+     * 读记住的位置/收起态。第一次进会话用 [CONTROL_DEFAULT_X] / [CONTROL_DEFAULT_Y] 且收起：
+     * 默认收起成胶囊、位置避开画面中心，理由写在常量注释与报告里。
+     */
+    private fun loadControlAnchor(): ToolbarAnchor {
+        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_CONTROL_ANCHOR, null)
+        return if (raw.isNullOrBlank()) controlAnchor else ToolbarAnchor.decode(raw)
+    }
+
+    /**
+     * 面板可见性落地（COL-80 的开关 + COL-81 的浮动窗口）。
+     *
+     * 两块内容各管各的开关：
+     *   * 连接详情（信令/IP/坐标/回包）走 [PanelVisibility.diag]；
+     *   * 窗口本身（目标屏/软键盘/鼠标锁存）走 [PanelVisibility.input]。
+     * COL-81 之后窗口就是「输入面板」那件东西，所以 `input` 直接决定窗口显隐；
+     * 诊断条只是窗口里的一块，不跟着它把整个窗口拖出来或收掉。
+     *
+     * 错误提示不在这里：连接失败在连接页、锁屏/降级在 `remoteNotice`，两者都在窗口之外，
+     * 所以「面板收起时错误仍然可见」是结构上成立的，不靠记得去显示它。
      */
     private fun applyPanelVisibility(persist: Boolean) {
         if (persist) {
@@ -1229,9 +1405,11 @@ class MainActivity : Activity() {
                 .apply()
         }
         diagInfoBlock?.visibility = if (panelVisibility.diag) View.VISIBLE else View.GONE
-        val shown = panelOpen && panelVisibility.anyVisible
+        // COL-81：窗口显隐就是「输入面板」开关；诊断条是窗口里的一块，不再拖着容器走。
+        val shown = panelVisibility.input
         if (::controlSheet.isInitialized) {
             controlSheet.visibility = if (shown) View.VISIBLE else View.GONE
+            if (shown) controlSheet.post { placeControlPanel() }
             if (shown && ::toolbar.isInitialized) {
                 // 工具条是浮动的，可能正压在面板上：展开时把它提到最前面，
                 // 否则「收起」按钮会被面板自己盖住，用户就再也关不掉它了。
@@ -1250,26 +1428,26 @@ class MainActivity : Activity() {
         )
     }
 
-    /** 「面板」按钮：只切换输入面板，不动诊断条；打开任何一块时容器跟着展开。 */
+    /**
+     * 「面板」按钮：显示/隐藏整个浮动控制面板。
+     *
+     * COL-81 之后容器与输入面板是同一件事（窗口本身），所以这里不再是「切开关再让容器跟」。
+     */
     private fun toggleInputPanel() {
-        panelVisibility = panelVisibility.toggledInput()
-        syncPanelOpen()
-        applyPanelVisibility(persist = true)
-    }
-
-    /** 「诊断」按钮：只切换顶部诊断条，不动输入面板。 */
-    private fun toggleDiagPanel() {
-        panelVisibility = panelVisibility.toggledDiag()
-        syncPanelOpen()
-        applyPanelVisibility(persist = true)
+        setControlPanelOpen(!panelVisibility.input)
     }
 
     /**
-     * 容器开合跟随开关：打开任一块就展开容器；把最后一块关掉时容器跟着收起。
-     * 这样「收起」仍然是用户点得出来的一个动作，而不是被开关状态间接决定。
+     * 「诊断」按钮：只切换连接详情那一块，不动窗口本身 —— 但只有窗口在才看得见，
+     * 所以「打开诊断」顺带把窗口打开（否则这个按钮按下去什么都没发生，是最糟的一种交互）。
      */
-    private fun syncPanelOpen() {
-        panelOpen = panelVisibility.anyVisible
+    private fun toggleDiagPanel() {
+        panelVisibility = panelVisibility.toggledDiag()
+        if (panelVisibility.diag && !panelVisibility.input) {
+            setControlPanelOpen(true)
+        } else {
+            applyPanelVisibility(persist = true)
+        }
     }
 
     /** 记住的开关状态；读坏了就回到默认（两个都开），不让界面因为一条坏配置起不来。 */
@@ -1292,7 +1470,10 @@ class MainActivity : Activity() {
      *     ├ inputPad         —— 透明输入面，铺满 stage，几何与视频共用同一个 viewport
      *     ├ statusStrip      —— 顶部细条：画面尺寸/缩放 + 收帧计数（调试读数，默认 GONE）
      *     ├ toolbar          —— 底部工具条：语义切换 / 按住左键 / 复位 / 控制面板 / 断开
-     *     └ controlSheet     —— 控制面板：连接详情 / 目标屏 / 键盘，默认收起
+     *     └ controlSheet     —— 控制面板（浮动覆盖层）：连接详情 / 目标屏 / 键盘输入
+     *
+     * 浮动覆盖层的两条约束：它的测量不参与 stage 的尺寸，所以**不影响**视频内容矩形与黑边；
+     * 位置按 stage 的归一化中心算，转屏/换分辨率后重新夹进可视区。
      *
      * 为什么输入面铺满 stage 而不是只铺内容矩形：几何上完全等价（归一化以内容矩形为基准，
      * 黑边里的点夹到边缘），但省掉了「每次几何变化都要同步改输入面 layoutParams」这条
@@ -1685,9 +1866,9 @@ class MainActivity : Activity() {
         stage.addView(bar)
         // 拖动有三处入口：抓手、工具条空白处、收起态那枚胶囊（轻点是展开、拖动是移动）。
         // 展开态那一排按钮不装监听，点击与拖动因此互不抢手势。
-        installFloatingDrag(toolbarGrip, FloatingTarget.TOOLBAR, tapTogglesCollapse = false)
-        installFloatingDrag(bar, FloatingTarget.TOOLBAR, tapTogglesCollapse = false)
-        installFloatingDrag(toolbarExpand, FloatingTarget.TOOLBAR, tapTogglesCollapse = true)
+        installFloatingDrag(toolbarGrip, FloatingTarget.TOOLBAR)
+        installFloatingDrag(bar, FloatingTarget.TOOLBAR)
+        installFloatingDrag(toolbarExpand, FloatingTarget.TOOLBAR)
 
         // 浮动鼠标控制面板：**独立**的一块，不是工具条的一行。
         //
@@ -1706,26 +1887,70 @@ class MainActivity : Activity() {
         // 不存在「先写死文案、再被状态覆盖」的中间态。
         refreshMouseButtons()
         mousePanelToggle?.text = if (panelAnchor.collapsed) MOUSE_PANEL_LABEL else MOUSE_PANEL_OPEN_LABEL
-        // 开关状态跨会话记住（COL-80）：先读出来，等容器建好（controlSheet 赋值处）再应用。
-        // 容器本身一律从「收起」开始（panelOpen 不跨会话）。
+        // 开关状态跨会话记住（COL-80 / COL-81）：位置、收起态、窗口是否显示都从配置读回来，
+        // 等容器建好（controlSheet 赋值处）再应用。
         panelVisibility = loadPanelVisibility()
-        panelOpen = false
+        controlAnchor = loadControlAnchor()
 
-        // 控制面板：连接详情 / 目标屏 / 键盘。默认收起——会话期间这些都不是主线，
-        // 而键盘一旦常驻就会把画面挤成一条缝。
-        val sheetScroll = ScrollView(this).apply {
+        // 控制面板（COL-81）：连接详情 / 目标屏 / 键盘输入合起来是**一个浮动窗口**。
+        //
+        // 为什么不再贴底：固定贴底等于用画面高度换输入区（上一版一展开就把画面挤掉一条），
+        // 而远程操作里最常做的是「一边看画面一边敲键盘/切目标屏」。浮动之后可以拖到任意角落，
+        // 也能缩成一颗胶囊让位给画面；位置用归一化中心存，转屏/换分辨率/沉浸式都不用另存。
+        // 它是 stage 里的覆盖层，测量不改 stage，所以不参与视频区域尺寸与 letterbox 计算。
+        val panelWindow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#F0161B22"))
             visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(matched, dp(320)).apply {
-                gravity = Gravity.BOTTOM
-                bottomMargin = dp(40)
+            layoutParams = FrameLayout.LayoutParams(dp(CONTROL_PANEL_WIDTH_DP), wrap).apply {
+                gravity = Gravity.TOP or Gravity.START
             }
+            contentDescription = "控制面板（连接详情 / 目标屏 / 键盘输入）"
         }
         val sheetCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(6), dp(12), dp(12))
+            setPadding(dp(12), 0, dp(12), dp(12))
+        }
+        // 表头常驻：收起成胶囊时，拖动 / 展开 / 关闭三件事必须都还够得着，
+        // 否则缩下去就再也放不大。
+        val panelHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), 0)
+        }
+        panelHeader.addView(TextView(this).apply {
+            text = TOOLBAR_GRIP
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#C9D1D9"))
+            layoutParams = LinearLayout.LayoutParams(dp(TOOLBAR_GRIP_DP), dp(TOOLBAR_BUTTON_DP))
+            contentDescription = "控制面板拖动抓手"
+        })
+        panelHeader.addView(TextView(this).apply {
+            text = "控制面板"
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(dp(6), 0, dp(6), 0)
+            layoutParams = LinearLayout.LayoutParams(0, wrap, 1f)
+        })
+        val foldButton = barButton(CONTROL_COLLAPSE_LABEL) { setControlCollapsed(!controlAnchor.collapsed) }
+        foldButton.contentDescription = "控制面板最小化 / 展开"
+        controlFoldButton = foldButton
+        panelHeader.addView(foldButton)
+        val closeButton = barButton("✕") { setControlPanelOpen(false) }
+        closeButton.contentDescription = "关闭控制面板"
+        panelHeader.addView(closeButton)
+        panelWindow.addView(panelHeader)
+
+        val sheetScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(matched, dp(CONTROL_PANEL_BODY_DP))
         }
         sheetScroll.addView(sheetCol, LinearLayout.LayoutParams(matched, wrap))
+        panelWindow.addView(sheetScroll)
+        controlBody = sheetScroll
+        // 读回来的收起态落到视图上：胶囊就是「表头在、内容不在」。
+        sheetScroll.visibility = if (controlAnchor.collapsed) View.GONE else View.VISIBLE
+        foldButton.text = if (controlAnchor.collapsed) CONTROL_EXPAND_LABEL else CONTROL_COLLAPSE_LABEL
 
         // 诊断信息块（信令 / IP / 坐标 / 回包）：独立容器，因为它的开关与输入面板是两回事。
         val infoBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1821,10 +2046,16 @@ class MainActivity : Activity() {
         refreshModifierButtons()
         sheetCol.addView(specialRow)
 
-        controlSheet = sheetScroll
+        controlSheet = panelWindow
+        installFloatingDrag(panelWindow, FloatingTarget.CONTROL_PANEL)
+        panelWindow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeControlPanel() }
+        panelWindow.setOnClickListener {
+            // 收起态下轻点整块 = 展开（与工具条胶囊同一条可访问性路径）。
+            if (controlAnchor.collapsed) setControlCollapsed(false)
+        }
         // 容器就位后才应用开关：早一步调用的那次只会设到子块，外层容器的可见性会漏。
         applyPanelVisibility(persist = false)
-        stage.addView(sheetScroll)
+        stage.addView(panelWindow)
 
         // 断线浮层压在最上层：铺满 stage 并吃掉触摸 —— 会话已经死了，再往关闭的 socket 写
         // 输入只会抛异常；它同时也是「画面为什么停住」的唯一解释。
@@ -2533,6 +2764,18 @@ class MainActivity : Activity() {
         const val KEY_DIAG_PANEL = "panel_diag_visible"
         const val KEY_INPUT_PANEL = "panel_input_visible"
 
+        /** COL-81：浮动控制面板的位置 + 收起态（跨会话记住）。 */
+        const val KEY_CONTROL_ANCHOR = "control_panel_anchor"
+
+        // 默认落在**右上方**（x=0.78、y=0.30）：避开画面中心（远程操作最常看的地方），
+        // 也避开工具条与鼠标面板的默认位置，三块浮动件一进会话不会叠在一起。
+        const val CONTROL_DEFAULT_X = 0.78
+        const val CONTROL_DEFAULT_Y = 0.30
+        const val CONTROL_PANEL_WIDTH_DP = 300
+        const val CONTROL_PANEL_BODY_DP = 300
+        const val CONTROL_COLLAPSE_LABEL = "最小化"
+        const val CONTROL_EXPAND_LABEL = "展开"
+
         const val KEY_INTERACTION_MODE = "interaction_mode"
 
         /// 连接页「端点信息来源」那一块是否展开（默认展开）。
@@ -2700,6 +2943,9 @@ class MainActivity : Activity() {
         val field = softKeyboardField ?: return
         val bridge = SoftKeyboardBridge(
             sendKey = { scanCode, down, modifiers ->
+                // COL-86 取证：每一条按键帧都留一行。App 到底发了什么，只能从这里看，
+                // 靠猜会得出「双投」这种听起来合理却查不下去的结论。
+                Log.i("NYCDESK", "kb_out key scan=0x" + scanCode.toString(16) + " down=" + down + " mod=" + modifiers)
                 val s = session
                 if (s == null) {
                     coordReadout.text = "键盘：扫描码 0x${scanCode.toString(16)} ${if (down) "down" else "up"}（未连接，未发包）"
@@ -2707,13 +2953,19 @@ class MainActivity : Activity() {
                     inputExecutor.execute {
                         try {
                             s.sendKey(scanCode, down, modifiers)
+                            remoteKeys.note(scanCode, down)
                         } catch (e: Exception) {
+                            // 一条发不出去就说明通道已经不可信：这条 down 可能已经到了、
+                            // 随后的 up 到不了。那一刻远端就开始无限重复 —— 必须整批抬掉。
                             runOnUiThread { coordReadout.text = "键盘发送失败：${e.message}" }
+                            releaseAllKeys("key_send_failed")
                         }
                     }
                 }
             },
             sendText = { text, replaceLen ->
+                // 同上：只记长度与回改长度，不把用户输入的内容写进日志。
+                Log.i("NYCDESK", "kb_out text len=" + text.length + " replace=" + replaceLen)
                 val s = session
                 if (s == null) {
                     coordReadout.text = "键盘：文本「${text.take(12)}」（未连接，未发包）"
@@ -2739,6 +2991,10 @@ class MainActivity : Activity() {
         )
         field.addTextChangedListener(bridge)
         softKeyboardBridge = bridge
+        // 失焦 = 用户已经不在打字了：远端不能还留着一个按着的键（COL-86）。
+        field.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) releaseAllKeys("keyboard_blur")
+        }
     }
 
     /**
@@ -2792,10 +3048,14 @@ class MainActivity : Activity() {
         }
         // 会话通道的身份在**发起连接前**就判一次：否则用户要等信令握手、注册、查配对码全部
         // 走完，才在最后一步看到「缺少会话 pin」——那时配对码已经被消费掉了，重连要重新要码。
+        // 但这一次判定必须带上 lookupPending：会话身份本来就只能由宿主注册时上报、在 lookup_reply
+        // 里回传，预检时它必然还没有。把它当「缺身份」拒绝，等于把「用户只输 6 位码」这条正常路径
+        // 变成永远走不通。真正的拒绝发生在 connectSessionChannel（那时 lookup 已经回来了）。
         val sessionDecision = SessionTransport.decide(
             configured = endpoint?.endpoint?.sessionPins.orEmpty(),
             typed = sessionPinInput.text.toString(),
             allowPlaintext = DevTrust.allowPlaintext(),
+            lookupPending = true,
         )
         if (sessionDecision.mode == SessionTransport.Mode.Refused) {
             showError(sessionDecision.error ?: "会话通道没有可信身份")
@@ -2886,6 +3146,18 @@ class MainActivity : Activity() {
                 }
                 sig.connectSession(sessionId, lookup.deviceId, pubKey)
 
+                // 中继（schema_rev 16）：会话已经建起来，才能申请中继授权（服务器按会话两端
+                // 各签一张票）。拿到授权就走中继，没拿到（本服务器没配中继 → RELAY_REQUIRED）
+                // 就保持直连候选这条既有路径。授权过期/被拒是明确失败，不回落 —— 那会把
+                // 「中继为什么没生效」变成一次静默降级，用户在外面只会看到直连超时。
+                val relayDecision = RelayPolicy.decide(requestRelayGrant(sig, sessionId), System.currentTimeMillis())
+                val relayEndpoint = (relayDecision as? RelayPolicy.Decision.ViaRelay)?.endpoint
+                sessionChannelTarget = if (relayEndpoint != null) {
+                    "${relayEndpoint.addr}:${relayEndpoint.port}（中继）"
+                } else {
+                    "${candidate.addr}:${candidate.port}"
+                }
+
                 // P2P 会话通道：身份来自配置里的 session_pins（被控端证书），不是信令那份 pins。
                 // 会话身份的三级来源（schema_rev 15）：手填 > 签名 manifest/端点配置 > 信令下发。
                 // 最后一项就是「用户只输 6 位码」能成立的原因：被控端在注册时上报了它自己的
@@ -2894,6 +3166,7 @@ class MainActivity : Activity() {
                     candidate,
                     endpoint?.endpoint?.sessionPins.orEmpty(),
                     fromLookup = lookup.sessionPin,
+                    relay = relayEndpoint,
                 )
 
                 // 可选 SRP-6a：仅当调用方显式提供 srp_code（对端开了 --require-code）才握手。
@@ -2950,6 +3223,35 @@ class MainActivity : Activity() {
     }
 
     /**
+     * 向信令申请中继授权；返回 null = **本服务器没有启用中继**（RELAY_REQUIRED，或旧服务端
+     * 不认识 105 → VERSION_UNSUPPORTED），调用方按既有行为走直连候选。
+     *
+     * 为什么把"服务器没中继"和"中继失败"分开：前者是部署事实（这台服务器不提供这条路），
+     * 后者是故障（票过期/被拒/连不上）。前者必须静默走直连，后者必须报出来 ——
+     * 把后者也当成"那就直连吧"，用户在 NAT 后面只会看到一次莫名其妙的超时。
+     * "没有授权"这一支的判定在 [SignalingClient.requestRelay] 里（它认识那两个错误码），
+     * 这里只负责记一行日志并交回 null。
+     */
+    private fun requestRelayGrant(sig: SignalingClient, sessionId: String): RelayEndpoint? {
+        val grant = sig.requestRelay(sessionId) ?: run {
+            Log.i(TAG, "relay not offered by server: falling back to direct candidates")
+            return null
+        }
+        // 票据内容不进日志：只记"授权到了、给到哪、什么时候过期"。票据是一次性凭据，
+        // 写进 logcat 等于把"再连一次"的能力留在设备上（与 native relay_prelude 同一纪律）。
+        Log.i(TAG, "relay grant received addr=${grant.addr}:${grant.port} expires_at_ms=${grant.expiresAtMs}")
+        return RelayEndpoint(
+            addr = grant.addr,
+            port = grant.port,
+            token = grant.token,
+            // 服务器按会话填 session_id；缺省时用本次申请的，避免"空 session_id"变成
+            // 一个到中继才暴露的 role/session 不匹配。
+            sessionId = grant.sessionId.ifBlank { sessionId },
+            expiresAtMs = grant.expiresAtMs,
+        )
+    }
+
+    /**
      * 建立 P2P 会话通道：有 session_pins 就走 TLS 1.3 + pin（轮换期逐条试），
      * 没有就**显式明文**——不拿信令的 pins 顶替（那是另一张证书，用它校验等于没校验）。
      *
@@ -2959,6 +3261,7 @@ class MainActivity : Activity() {
         candidate: Candidate,
         pins: List<String>,
         fromLookup: String,
+        relay: RelayEndpoint? = null,
     ): SessionClient {
         // 判定不在 UI 里现推：四种来源与三种结局（TLS / 调试明文 / 拒绝）都有测试，
         // 见 SessionTransport.decide。
@@ -2971,19 +3274,34 @@ class MainActivity : Activity() {
         sessionBadge = decision.badge
         when (decision.mode) {
             SessionTransport.Mode.Refused -> throw IOException(decision.error ?: "会话通道没有可信身份")
+            // 连接时 lookup 已经回来：这里再出现 Deferred 说明调用方没把 lookup 的结果带进来，
+            // 那是接线错误，不是「身份还没到」。
+            SessionTransport.Mode.Deferred ->
+                throw IOException("会话通道身份尚未判定：连接时缺少 lookup 结果")
             SessionTransport.Mode.PlaintextDev -> {
                 Log.w(TAG, "会话通道明文：调试开关显式打开（仅联调），界面会常驻未加密标识")
                 sessionTransportLabel = decision.label
-                return SessionClient(candidate.addr, candidate.port).also { it.connect() }
+                return SessionClient(candidate.addr, candidate.port, relay = relay).also { it.connect() }
             }
             SessionTransport.Mode.Tls -> Unit
         }
         var lastPinError: Exception? = null
         for (pin in decision.pins) {
-            val client = SessionClient(candidate.addr, candidate.port, pinHex = pin)
+            val client = SessionClient(candidate.addr, candidate.port, pinHex = pin, relay = relay)
             try {
                 client.connect()
-                sessionTransportLabel = "TLS ${client.negotiatedProtocol ?: "?"} · pin 已校验"
+                // 「有没有真的被 8443 分流」只能由**协商结果**自证，不能由「参数设上了」推断：
+                // 用户念一句 on screen 的这句，比去翻 logcat 快一个数量级。
+                //
+                // 中继路径例外：那条连接是 muxd 按**前导首字节**（非 0x16）分到中继后端的，
+                // 与 ALPN/SNI 无关；再报一句「通道未分流(ALPN 空)」只会让用户以为分流坏了。
+                sessionTransportLabel = (if (client.viaRelay) "中继 · " else "") +
+                    "TLS ${client.negotiatedProtocol ?: "?"} · pin 已校验" +
+                    when {
+                        client.viaRelay -> ""
+                        client.negotiatedAlpn == SessionClient.ALPN_SESSION -> " · ALPN ${client.negotiatedAlpn}"
+                        else -> " · 通道未分流(ALPN 空)"
+                    }
                 return client
             } catch (e: Exception) {
                 try { client.close() } catch (_: Exception) { }
@@ -3030,7 +3348,7 @@ class MainActivity : Activity() {
         unencryptedBadge.visibility = if (sessionBadge != null) View.VISIBLE else View.GONE
         sessionMeta.text =
             "$host:$port · 信令 TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
-            "设备 ${lookup.deviceId} · P2P $sessionTransportLabel ${candidate.addr}:${candidate.port} · RTT ${rtt}ms" +
+            "设备 ${lookup.deviceId} · P2P $sessionTransportLabel ${sessionChannelTarget.ifBlank { "${candidate.addr}:${candidate.port}" }} · RTT ${rtt}ms" +
             "$srpLabel$identityLabel"
         // 屏表：空/单屏时选择器整行隐藏，输入 display_id 保持 0（与既有行为一致）；
         // 多屏时把上次的选择下发给被控端，并让每条输入带上同一个 id。
