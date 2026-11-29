@@ -15,6 +15,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../controlled/autostart.dart';
 import '../endpoint/endpoint_config.dart';
 import '../trust/desktop_trust.dart';
 import '../trust/manifest_trust.dart';
@@ -22,6 +23,7 @@ import '../trust/trust_keys.dart';
 import 'desktop_settings.dart';
 import 'identity_probe.dart';
 import 'manifest_import.dart';
+import 'unlock_service_control.dart';
 
 /// 设置页。所有 IO 都是注入的（测试用临时目录 + 假验签器）。
 class SettingsPage extends StatefulWidget {
@@ -35,6 +37,8 @@ class SettingsPage extends StatefulWidget {
     this.onSettingsChanged,
     this.onEndpointChanged,
     this.inspectManifest,
+    this.autostart,
+    this.unlockService,
   });
 
   final EndpointStore? endpointStore;
@@ -53,6 +57,15 @@ class SettingsPage extends StatefulWidget {
   /// 抽成回调是为了让"验签失败要显示原因"这条能在 widget 测试里断言，
   /// 而真实的验签数学仍由 `manifest_trust.dart` 的实现负责（见 manifest_import_test）。
   final Future<ManifestInspection> Function(String path)? inspectManifest;
+
+  /// 登录自启的查询/开关；null = 不显示这一格（widget 测试默认）。
+  final AutostartController? autostart;
+
+  /// 远程解锁服务（SCM）的查询/启停；null = 不显示这一格。
+  ///
+  /// 与「被控端参数」是**两件事**：这里管的是系统服务，被控端授权管的是本机键鼠注入。
+  /// 界面上分成两节，就是为了不让用户以为关掉这个就等于停止被控。
+  final UnlockServiceControl? unlockService;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -98,6 +111,12 @@ class _SettingsPageState extends State<SettingsPage> {
   late bool _diagnosticsOverlay = widget.initialSettings.diagnosticsOverlay;
   String? _settingsWarning;
 
+  // ---- 启动与远程服务 ----
+  AutostartStatus? _autostartStatus;
+  UnlockServiceStatus? _unlockStatus;
+  String? _unlockMessage;
+  bool _serviceBusy = false;
+
   @override
   void initState() {
     super.initState();
@@ -105,6 +124,8 @@ class _SettingsPageState extends State<SettingsPage> {
     unawaited(_loadEndpoint());
     unawaited(_loadTrust());
     unawaited(_loadIdentity());
+    unawaited(_loadAutostart());
+    unawaited(_loadUnlockService());
   }
 
   @override
@@ -605,12 +626,192 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: _setDiagnosticsOverlay,
                 ),
               ),
+              if (widget.autostart != null || widget.unlockService != null) ...<Widget>[
+                const SizedBox(height: 16),
+                _section(
+                  theme,
+                  key: const Key('settingsStartupSection'),
+                  title: '启动与远程服务',
+                  subtitle: '登录自启让被控端重启后还会回来；远程解锁服务是独立的一个系统服务'
+                      '（与「被控端参数」不是一回事）。两项都不弹 UAC：权限在安装时授予。',
+                  child: _buildStartupSection(theme),
+                ),
+              ],
               const SizedBox(height: 24),
             ],
           ),
         ),
       ),
     );
+  }
+
+  /// 启动与远程服务：两行开关，值都**实查**（注册表 / SCM），不缓存、不假装。
+  Widget _buildStartupSection(ThemeData theme) {
+    final AutostartStatus? autostart = _autostartStatus;
+    final UnlockServiceStatus? unlock = _unlockStatus;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (widget.autostart != null) ...<Widget>[
+          SwitchListTile(
+            key: const Key('settingsAutostartSwitch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('登录时自动启动'),
+            subtitle: Text(
+              autostart == null
+                  ? '查询中…'
+                  : (autostart.owner == AutostartOwner.scheduledTask
+                      ? '${autostart.owner.label}：由安装脚本注册，改它需要管理员'
+                      : '${autostart.owner.label}${autostart.detail == null ? '' : ' · ${autostart.detail}'}'),
+              key: const Key('settingsAutostartStatus'),
+            ),
+            value: autostart?.enabled ?? false,
+            // 计划任务在管时禁用：从这里写 Run 键会变成"登录起两份进程"。
+            onChanged: autostart == null || autostart.owner == AutostartOwner.scheduledTask
+                ? null
+                : (bool value) => _setAutostart(value),
+          ),
+          const Divider(height: 24),
+        ],
+        Row(
+          children: <Widget>[
+            Expanded(child: Text('远程解锁服务（SCM）', style: theme.textTheme.titleSmall)),
+            IconButton(
+              key: const Key('settingsUnlockServiceRefresh'),
+              tooltip: '重新查询服务状态',
+              onPressed: _serviceBusy ? null : () => unawaited(_loadUnlockService()),
+              icon: const Icon(Icons.refresh, size: 18),
+            ),
+          ],
+        ),
+        Text(
+          unlock == null ? '查询中…' : '状态：${unlock.label}',
+          key: const Key('settingsUnlockServiceStatus'),
+          style: theme.textTheme.bodyMedium,
+        ),
+        if (unlock != null && !unlock.manageable)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              unlock.state == UnlockServiceState.notInstalled
+                  ? '这一版安装包里没有这个服务，或它还没被安装。'
+                  : 'SCM 拒绝了查询；可尝试下面的「以管理员重新查询」。',
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+        SwitchListTile(
+          key: const Key('settingsUnlockServiceSwitch'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('接受远程解锁请求'),
+          subtitle: const Text('开启 = 启动服务；关闭 = 停止服务。只影响解锁，不影响被控端授权。'),
+          value: unlock?.running ?? false,
+          onChanged: unlock == null || !unlock.manageable || _serviceBusy
+              ? null
+              : (bool value) => _setUnlockService(value),
+        ),
+        if (_unlockMessage != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              _unlockMessage!,
+              key: const Key('settingsUnlockServiceMessage'),
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
+          ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: const Key('settingsUnlockServiceElevate'),
+            onPressed: _serviceBusy ? null : () => unawaited(_elevateUnlockService()),
+            icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
+            label: const Text('以管理员重新授权（运行安装脚本，弹一次 UAC）'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _loadAutostart() async {
+    final AutostartController? controller = widget.autostart;
+    if (controller == null) {
+      return;
+    }
+    final AutostartStatus status = await controller.query();
+    if (mounted) {
+      setState(() => _autostartStatus = status);
+    }
+  }
+
+  Future<void> _setAutostart(bool enable) async {
+    final AutostartController? controller = widget.autostart;
+    if (controller == null) {
+      return;
+    }
+    setState(() => _autostartStatus = null);
+    final AutostartStatus status = enable ? await controller.enable() : await controller.disable();
+    if (mounted) {
+      setState(() => _autostartStatus = status);
+    }
+  }
+
+  Future<void> _loadUnlockService() async {
+    final UnlockServiceControl? controller = widget.unlockService;
+    if (controller == null) {
+      return;
+    }
+    final UnlockServiceStatus status = await controller.query();
+    if (mounted) {
+      setState(() => _unlockStatus = status);
+    }
+  }
+
+  Future<void> _setUnlockService(bool enable) async {
+    final UnlockServiceControl? controller = widget.unlockService;
+    if (controller == null) {
+      return;
+    }
+    setState(() {
+      _serviceBusy = true;
+      _unlockMessage = null;
+    });
+    final UnlockServiceResult result = enable ? await controller.start() : await controller.stop();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _serviceBusy = false;
+      _unlockStatus = result.status;
+      if (result.ok) {
+        _unlockMessage = null;
+      } else if (result.needsAdmin) {
+        _unlockMessage = '${result.message}；点下面的「以管理员重新授权」，'
+            '或用安装脚本的 sc sdset 授权。';
+      } else {
+        _unlockMessage = result.message;
+      }
+    });
+  }
+
+  /// 一次性提权：以管理员运行安装脚本补上服务控制权限（会弹一次 UAC）。
+  ///
+  /// 为什么不直接提权跑 `sc start`：权限不是 sc 能自己给的，安装脚本里那一步才是；
+  /// 提权跑一个注定没权限的命令只会让用户白弹一次 UAC。
+  Future<void> _elevateUnlockService() async {
+    setState(() {
+      _serviceBusy = true;
+      _unlockMessage = null;
+    });
+    final String? error = await widget.unlockService?.elevateAndGrant();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _serviceBusy = false;
+      if (error != null) {
+        _unlockMessage = error;
+      }
+    });
+    await _loadUnlockService();
   }
 
   Widget _section(

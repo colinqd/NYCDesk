@@ -367,48 +367,42 @@ TEST(protocol_codec_input_stats_discriminator) {
   CHECK(DecodeInputStats("{}", &swallowed));
 }
 
-// 回声通道跳过整族控制消息的判据（2026-11-29，MSVC ffi_smoke 第 10 节实测）。
-//
-// 事故形态：被控端在会话一建立就推一条 LockState（`{"action":"LockState","seq":1,
-// "state":"Locked"}`，47 字节），回声客户端只跳过 input_stats / input_ack，于是把它当成
-// 坏回声，整条会话以 Status::Internal 结束 —— ffi_smoke 里「pin 对得上时必须建起会话」
-// 那条正对照因此必红，而错 pin 那条仍然是绿的，看上去像 pin 机制的问题。
-//
-// 判据必须是「带 action 且能解析成 ControlAction」，不是消息名清单：控制族已经加过三次，
-// 每次都要回来补一份跳过名单，漏一次就复现同一个故障。
-TEST(protocol_codec_control_discriminator) {
+// 整族判别的**unlock 分支**：`IsSessionControlJson` 已经把 schema_rev 14 的 unlock 族
+// 算进整族（lock_screen/privacy_screen/lock_state 那几条由上面那条用例覆盖），但没有任何
+// 用例走过这一支 —— 少一个 `||` 时仍然全绿，而线上 `unlock_service_state` 是被控端主动
+// 推给主控端的，漏判的表现和 2026-11-29 那次 lock_state 一模一样：回声会话被判成
+// 「回声无法解码」提前失败，而错 pin 那条用例还是绿的。
+TEST(protocol_codec_session_control_covers_unlock_family) {
   using namespace nycdesk::protocol;
-
-  LockState locked{};
-  locked.action = ControlAction::LockState;
-  locked.state = SessionLockState::Locked;
-  locked.seq = 1;
-  CHECK(LooksLikeControl(EncodeLockState(locked)));
-
-  LockScreen lock_screen{};
-  lock_screen.seq = 2;
-  CHECK(LooksLikeControl(EncodeLockScreen(lock_screen)));
 
   Unlock unlock{};
   unlock.seq = 3;
   unlock.password = "123456";
-  CHECK(LooksLikeControl(EncodeUnlock(unlock)));
+  CHECK(LooksLikeSessionControl(EncodeUnlock(unlock)));
 
-  // 反向：回声本身与 bye / {} / 非 JSON 都不是控制消息，否则输入回显会被整条吃掉。
-  Input input{};
-  input.kind = InputKind::Key;
-  input.seq = 1;
-  input.scan_code = 0x1E;
-  input.down = true;
-  CHECK(!LooksLikeControl(EncodeInput(input)));
-  Bye bye{};
-  bye.code = "done";
-  CHECK(!LooksLikeControl(EncodeBye(bye)));
-  CHECK(!LooksLikeControl("{}"));
-  CHECK(!LooksLikeControl("not json at all"));
+  UnlockAck unlock_ack{};
+  unlock_ack.seq = 3;
+  unlock_ack.ok = true;
+  CHECK(LooksLikeSessionControl(EncodeUnlockAck(unlock_ack)));
+
+  UnlockServiceGet service_get{};
+  service_get.seq = 4;
+  CHECK(LooksLikeSessionControl(EncodeUnlockServiceGet(service_get)));
+
+  UnlockServiceSet service_set{};
+  service_set.seq = 5;
+  service_set.enabled = true;
+  CHECK(LooksLikeSessionControl(EncodeUnlockServiceSet(service_set)));
+
+  UnlockServiceState service_state{};
+  service_state.seq = 6;
+  service_state.running = true;
+  service_state.available = true;
+  CHECK(LooksLikeSessionControl(EncodeUnlockServiceState(service_state)));
+
   // 有 action 但取值不在枚举里：不是控制族（ParseControlAction 失败），
   // 也不能被当成已知消息静默吃掉。
-  CHECK(!LooksLikeControl(R"({"action":"NotARealAction","seq":4})"));
+  CHECK(!LooksLikeSessionControl(R"({"action":"NotARealAction","seq":7})"));
 }
 
 TEST(protocol_codec_input_field_by_field) {
@@ -969,6 +963,28 @@ TEST(protocol_codec_session_control_roundtrip) {
   CHECK(!IsLockScreenAckJson(node));
   CHECK(!IsPrivacyScreenJson(node));
   CHECK(!IsPrivacyScreenAckJson(node));
+
+  // ---- 整族判别（回声通道用它跳过控制消息，见 protocol_dispatch.hpp）----
+  // 正例：三种控制消息与两种 ack 都必须被认出来。回声会话收到其中任何一条都不该失败。
+  CHECK(LooksLikeSessionControl(EncodeLockScreen(lock)));
+  CHECK(LooksLikeSessionControl(EncodeLockScreenAck(lock_ack)));
+  CHECK(LooksLikeSessionControl(EncodePrivacyScreen(privacy)));
+  CHECK(LooksLikeSessionControl(EncodePrivacyScreenAck(privacy_ack)));
+  CHECK(LooksLikeSessionControl(EncodeLockState(unlocked_state)));
+  // 反例：Input 回声、诊断统计、bye、空对象、非 JSON 一律不算控制消息 ——
+  // 否则回声通道会把真正的输入当成"控制消息"吞掉，会话看起来通过、一条输入都没落地。
+  nycdesk::protocol::Input echo_input;
+  echo_input.kind = nycdesk::protocol::InputKind::Key;
+  echo_input.seq = 9;
+  echo_input.scan_code = 0x1E;
+  echo_input.down = true;
+  CHECK(!LooksLikeSessionControl(EncodeInput(echo_input)));
+  InputStats dispatch_stats{};
+  dispatch_stats.applied = 1;
+  CHECK(!LooksLikeSessionControl(EncodeInputStats(dispatch_stats)));
+  CHECK(!LooksLikeSessionControl(R"({"code":"done","reason":"peer finished"})"));
+  CHECK(!LooksLikeSessionControl("{}"));
+  CHECK(!LooksLikeSessionControl("not json at all"));
 
   // 空对象既不是请求也不是 ack：会话层的兜底分支靠这条判据保证「{} 不会被当成锁屏」。
   CHECK(nycdesk::IsOk(nycdesk::json::Parse("{}", &node)));

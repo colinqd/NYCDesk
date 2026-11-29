@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../controlled/autostart.dart';
 import '../controlled/controlled_session_controller.dart';
 
 const String kTrayIconIdle = 'assets/tray/tray_idle.ico';
@@ -25,6 +26,8 @@ List<MenuItem> controlledTrayMenuItems(
   required void Function() onAllow,
   required void Function() onDeny,
   required void Function() onQuit,
+  bool? autostartEnabled,
+  void Function()? onToggleAutostart,
 }) {
   final bool active = phase == ControlledPhase.waiting || phase == ControlledPhase.controlling;
   return <MenuItem>[
@@ -47,8 +50,15 @@ List<MenuItem> controlledTrayMenuItems(
       disabled: !active,
       onClick: (_) => onDeny(),
     ),
+    if (autostartEnabled != null && onToggleAutostart != null)
+      MenuItem(
+        key: 'autostart',
+        label: autostartEnabled ? '开机自启：已开启' : '开机自启：未开启',
+        onClick: (_) => onToggleAutostart(),
+      ),
     MenuItem.separator(),
-    MenuItem(key: 'quit', label: '退出 NYCDesk', onClick: (_) => onQuit()),
+    // 两个"离开"必须写清区别：关上窗口仍然在托盘里被控，退出才真的停了服务。
+    MenuItem(key: 'quit', label: '退出 NYCDesk（停止被控）', onClick: (_) => onQuit()),
   ];
 }
 
@@ -59,12 +69,16 @@ class AppTrayController with TrayListener, WindowListener {
   AppTrayController({
     required this.session,
     this.openControlledPage,
+    this.autostart,
   });
 
   final ControlledSessionController session;
 
   /// 「允许被控…」菜单项把窗口叫回来并跳到被控页：授权只在本机用户看着它的时候发生。
   final void Function()? openControlledPage;
+
+  /// 托盘里的「开机自启」开关。null = 托盘不显示这一项（测试/非 Windows）。
+  final AutostartController? autostart;
 
   bool _initialized = false;
   bool _quitting = false;
@@ -109,6 +123,15 @@ class AppTrayController with TrayListener, WindowListener {
     }
     _lastPhase = session.phase;
     final bool active = session.isListening || session.phase == ControlledPhase.starting;
+    final AutostartController? autostart = this.autostart;
+    AutostartStatus? autostartStatus;
+    if (autostart != null) {
+      try {
+        autostartStatus = await autostart.query();
+      } catch (error) {
+        debugPrint('自启查询失败：$error');
+      }
+    }
     try {
       await trayManager.setIcon(active ? kTrayIconControlled : kTrayIconIdle);
       await trayManager.setToolTip(active ? 'NYCDesk · 本机可被远程控制' : 'NYCDesk · 未被控');
@@ -122,11 +145,22 @@ class AppTrayController with TrayListener, WindowListener {
           },
           onDeny: () => unawaited(session.deny()),
           onQuit: () => unawaited(quit()),
+          autostartEnabled: autostartStatus?.enabled,
+          onToggleAutostart: autostart == null
+              ? null
+              : () => unawaited(_toggleAutostart(autostart, autostartStatus?.enabled ?? false)),
         ),
       ));
     } catch (error) {
       debugPrint('tray 同步失败：$error');
     }
+  }
+
+  /// 托盘里切换自启：开→关、关→开，结果下一次同步托盘时如实显示。
+  Future<void> _toggleAutostart(AutostartController controller, bool enabled) async {
+    final AutostartStatus status = enabled ? await controller.disable() : await controller.enable();
+    debugPrint('[nycdesk] 开机自启：${status.owner.label}');
+    await _syncTray();
   }
 
   Future<void> _showWindow() async {

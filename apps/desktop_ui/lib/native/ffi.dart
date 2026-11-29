@@ -480,6 +480,9 @@ class NycdeskFfi {
   late final _ListenDart _listen;
   late final _VoidInstanceDart _disconnect;
   late final _Int32InstanceDart _sessionRunning;
+  // v1.13（COL-77）：会话是否真的建立（通道 Open + 配对通过）。老 DLL 缺失 →
+  // null，调用方必须退回旧判据（固定宽限期），绝不能把"不知道"当成"已建立"。
+  _Int32InstanceDart? _sessionEstablished;
   late final _TextureCreateDart _textureCreate;
   late final _Uint64InstanceDart _textureSharedHandle;
   late final _TextureResizeDart _textureResize;
@@ -572,6 +575,13 @@ class NycdeskFfi {
     _sessionRunning = _library
         .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
             'nycdesk_session_running');
+    try {
+      _sessionEstablished = _library
+          .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
+              'nycdesk_session_established');
+    } on Object {
+      _sessionEstablished = null;
+    }
     _textureCreate = _library
         .lookupFunction<_TextureCreateNative, _TextureCreateDart>(
             'nycdesk_texture_create');
@@ -864,6 +874,12 @@ class NycdeskFfi {
 
   void disconnect(Pointer<Void> instance) => _disconnect(instance);
   int sessionRunning(Pointer<Void> instance) => _sessionRunning(instance);
+
+  /// 会话是否真的建立（v1.13+）；null = 本机 DLL 没有这条导出。
+  bool? sessionEstablished(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _sessionEstablished;
+    return bind == null ? null : bind(instance) != 0;
+  }
 
   /// 成功返回正 token；失败返回负错误码。
   int textureCreate(Pointer<Void> instance, int width, int height) =>

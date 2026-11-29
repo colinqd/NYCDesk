@@ -16,7 +16,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 14`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立通知 `nycdesk_session_established`（由 NYCD-66 提供，不在 Linux 分支上）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`） |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 14`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`） |
 | 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001000E` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
@@ -385,7 +385,25 @@ Flutter 桌面端要么引第三方加密库（违反「不许新增第三方加
 
 ---
 
-### 3.7 多屏目标选择（v1.12）
+### 3.7 会话建立信号（v1.13）
+
+```c
+/* 1 = 通道已 Open 且（配置了配对码时）SRP 已通过；0 = 还没到那一步。 */
+NYCDESK_FFI_API int32_t nycdesk_session_established(NycdeskInstance* instance);
+```
+
+**为什么需要它（COL-77）**：`nycdesk_session_running` 在**拨号之前**就置 1，而失败要等
+SRP 超时（10s）才收敛。桌面壳拿「线程在跑」当「已连接」，于是配对码错了也先显示
+「已连接」，失败只落在日志里。这个导出只在成功路径置 1：`RunVideoClient` 等到通道
+Open（且 SRP 已过）之后回调 `ClientConfig::on_session_ready`，FFI 把它落成原子量。
+
+语义边界：
+* 新会话开始时清零；失败、断开（`nycdesk_disconnect`）、会话线程收尾都保持/回到 0。
+* **不**表示"画面已经在出帧"（那要看 `FRAME_READY`），只表示"链路与身份握手都过了"。
+* 老 DLL 没有这条导出：Dart 绑定拿到 `null`，网关退回旧的"固定宽限期"判据并在日志里
+  写明这件事——绝不把"不知道"当成"已建立"。
+
+### 3.8 多屏目标选择（v1.12）
 
 ```c
 int32_t nycdesk_select_display(NycdeskInstance* instance, uint32_t display_id);
@@ -570,9 +588,10 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` / `nycdesk_simulate_frame` / `nycdesk_frame_copy` |
 | §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` / `nycdesk_input_forward_relative` / `nycdesk_input_stats` |
 | §3.6 | `nycdesk_verify_ecdsa_p256` |
-| §3.7 | `nycdesk_select_display` / `nycdesk_displays` |
+| §3.7 | `nycdesk_session_established` |
+| §3.8 | `nycdesk_select_display` / `nycdesk_displays` |
 
-共 42 个导出函数（本分支头文件是 41 个：v1.14 加了 Linux CPU 上屏取帧；第 42 个是 v1.13 的 `nycdesk_session_established`，由 NYCD-66 提供，两个分支合并后到位。**合并顺序变了就要一起改号**：v1.13/v1.14 的归属是先占先得，不是内容绑定；v1.12 加了多屏目标选择与屏表快照；v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
+共 42 个导出函数（v1.14 加了 Linux CPU 上屏取帧 `nycdesk_frame_copy`；v1.13 加了会话建立信号 `nycdesk_session_established`（COL-77）；v1.12 加了多屏目标选择与屏表快照；v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
 `native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 **v1.9 会话通道 TLS 的语义**（`nycdesk_ffi.h` §3.3 有完整注释）：`nycdesk_connect_tls` /

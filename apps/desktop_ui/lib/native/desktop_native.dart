@@ -208,6 +208,13 @@ abstract class DesktopNative {
   int simulateFrame({required int width, required int height});
 
   bool get sessionRunning;
+
+  /// 会话是否**真的**建立（v1.13，COL-77）：通道已 Open 且（带码时）配对已通过。
+  ///
+  /// null = 本机 DLL 没有这条导出：调用方必须退回旧判据（固定宽限期），
+  /// 不能把"不知道"当成"已建立"——那正是 COL-77 的形态。
+  bool? get sessionEstablished;
+
   int get lastErrorCode;
   String get lastError;
 
@@ -455,6 +462,12 @@ class FfiDesktopNative implements DesktopNative {
   bool get sessionRunning {
     _ensureAlive();
     return _ffi.sessionRunning(_instance) != 0;
+  }
+
+  @override
+  bool? get sessionEstablished {
+    _ensureAlive();
+    return _ffi.sessionEstablished(_instance);
   }
 
   @override

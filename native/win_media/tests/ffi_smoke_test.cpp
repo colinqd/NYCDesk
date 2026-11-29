@@ -310,9 +310,10 @@ int main() {
   // 与"连接失败"分开）；v1.11 追加了 nycdesk_verify_ecdsa_p256（manifest 验签原语：
   // Dart 没有标准库 ECDSA，只能到原生验）；v1.12 追加了 nycdesk_select_display（多屏
   // 目标选择：改输入的 display_id 并发一条 session.start 换采集目标）；v1.13 追加了
-  // nycdesk_session_established（NYCD-66）；v1.14 追加了 nycdesk_frame_copy（Linux 的
-  // CPU 上屏取帧：Windows 没有外部纹理以外的问题，调它返回 NYCDESK_ERR_UNSUPPORTED）。
-  // major 仍是 1，老调用方按 major 判兼容，次版本用来做能力探测。
+  // nycdesk_session_established（会话是否真的建立：通道 Open + 配对通过，COL-77）；
+  // v1.14 追加了 nycdesk_frame_copy（Linux 的 CPU 上屏取帧：Windows 没有外部纹理
+  // 以外的问题，调它返回 NYCDESK_ERR_UNSUPPORTED）。major 仍是 1，老调用方按 major
+  // 判兼容，次版本用来做能力探测。
   //
   // 这两个断言在 2026-11-29 之前一直写死 1.12.0：Linux 分支把次版本升到 13 时没人改它，
   // 而这条用例只在 MSVC 下跑，MinGW 那套根本不编译 win_media —— 于是「升了 ABI 但没升
@@ -512,6 +513,8 @@ int main() {
                       message != nullptr ? message : "(null)");
           CHECK(code == NYCDESK_ERR_TLS_PIN_MISMATCH);
           CHECK(message != nullptr && std::strstr(message, "TLS_PIN_MISMATCH") != nullptr);
+          // v1.13（COL-77）：失败会话绝不许被壳当成「已建立」。
+          CHECK(nycdesk_session_established(wrong_inst) == 0);
           nycdesk_disconnect(wrong_inst);
           nycdesk_destroy(wrong_inst);
         }
@@ -547,10 +550,43 @@ int main() {
           CHECK(code == 0);
           CHECK(good.output.find("session_tls=1.3") != std::string::npos);
           CHECK(good.output.find("srp_ok") != std::string::npos);
+          // v1.13（COL-77）：握手成功的会话必须报出「已建立」。没有这一半，
+          // 上面那条「失败时为 0」也可能是「这个导出永远返回 0」。
+          std::int32_t established = 0;
+          for (int i = 0; i < 100 && established == 0; ++i) {
+            established = nycdesk_session_established(ok_inst);
+            if (established == 0) {
+              ::Sleep(20);
+            }
+          }
+          CHECK(established == 1);
           nycdesk_disconnect(ok_inst);
           nycdesk_destroy(ok_inst);
         }
         StopHost(&good);
+      }
+
+      // 配对码错（不是 pin 错）：会话线程要报失败，而「已建立」必须保持 0。
+      // 这条正是 COL-77 的真机形态——宿主拒绝配对，壳却仍在显示「已连接」。
+      HostProc bad_code;
+      bool bad_missing = false;
+      const bool bad_ready = StartHost(host_exe, "123456", 1, &bad_code, &bad_missing);
+      if (bad_ready) {
+        NycdeskInstance* bad_inst = nycdesk_create();
+        CHECK(bad_inst != nullptr);
+        if (bad_inst != nullptr) {
+          const int32_t rc = nycdesk_connect_tls(bad_inst, "127.0.0.1", bad_code.port, "999999",
+                                                 bad_code.pin.c_str(), 1, 5000);
+          const std::int32_t code = PollLastError(bad_inst, 5000);
+          std::printf("bad_code rc=%d last_error_code=%d\n", rc, code);
+          CHECK(code != 0);
+          CHECK(nycdesk_session_established(bad_inst) == 0);
+          nycdesk_disconnect(bad_inst);
+          nycdesk_destroy(bad_inst);
+        }
+        StopHost(&bad_code);
+      } else {
+        CHECK(bad_missing);
       }
     }
   }

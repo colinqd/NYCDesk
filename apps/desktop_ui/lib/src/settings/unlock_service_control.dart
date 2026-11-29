@@ -1,0 +1,261 @@
+// 远程解锁服务的开关：查 SCM 真状态、调 SCM 启停。
+//
+// 口径（2026-11-28 用户与 Captain 定稿，两次修正后的版本）：
+//   * 开关管的是**服务启停**（SCM StartService / ControlService(STOP)），不是内部标志；
+//   * 显示值从 SCM 实查，查不到就显示「不可用（服务未运行/未安装）」，绝不拿本地偏好假装；
+//   * **不弹 UAC**：安装在提权的那一次里给安装者本人 SID 授了 START/STOP/QUERY 权限
+//     （NYCD-61 的 install-service.cmd），之后启停都是普通权限调用；
+//   * 万一没有权限，必须回「需要管理员权限」并给一次性重新授权入口，绝不静默失败。
+//
+// 为什么走 `nycdesk_unlock_ctl.exe status --json` / `service on|off --json` 而不是自己调 sc：
+// 命令行的契约由 NYCD-61 定（`{"service","running","available","reason"}` + 退出码 0/3/4/5），
+// 已在真机上装过服务实测。自己再实现一遍 SCM 调用 = 两份权限判断、两份错误码翻译，
+// 而它们分叉的表现是"界面说开了、服务没开"。
+//
+// 这条通道与被控端授权是**两件事**：这里管系统服务（解锁），被控端授权管本机键鼠注入。
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import '../platform/command_runner.dart';
+import '../platform/executable_paths.dart';
+
+/// ctl 的退出码（NYCD-61 定稿）。
+const int kUnlockExitOk = 0;
+const int kUnlockExitUnavailable = 3;
+const int kUnlockExitNeedsAdmin = 4;
+const int kUnlockExitOtherFailure = 5;
+
+/// 服务此刻的状态。
+enum UnlockServiceState {
+  running('运行中'),
+  stopped('已安装，未启动'),
+  notInstalled('未安装'),
+  inaccessible('需要管理员权限'),
+  unknown('状态未知');
+
+  const UnlockServiceState(this.label);
+
+  final String label;
+}
+
+class UnlockServiceStatus {
+  const UnlockServiceStatus({
+    required this.state,
+    this.reason,
+    this.available = false,
+  });
+
+  final UnlockServiceState state;
+
+  /// ctl 给的 reason（原样显示：它已经是给人看的一句话）。
+  final String? reason;
+
+  /// 服务可被启停（= ctl 回的 `available`）。未安装/无权限时 false。
+  final bool available;
+
+  bool get running => state == UnlockServiceState.running;
+
+  bool get manageable =>
+      state == UnlockServiceState.running || state == UnlockServiceState.stopped;
+
+  /// 设置页那行文字。**不可用必须说明是哪一种**：未安装与没权限是两件事。
+  String get label => manageable ? state.label : '不可用（${state.label}）';
+}
+
+class UnlockServiceResult {
+  const UnlockServiceResult({required this.status, this.needsAdmin = false, this.message});
+
+  final UnlockServiceStatus status;
+
+  /// true = ctl 回了 4（需要管理员）：界面给一次性重新授权入口。
+  final bool needsAdmin;
+
+  /// 失败原因（成功时为 null）。
+  final String? message;
+
+  bool get ok => message == null;
+}
+
+/// ctl 可执行文件的候选位置（与 `nycdesk_host.exe` 同一条三层解析纪律）。
+List<String> unlockCtlCandidates({
+  required String appDirectory,
+  Map<String, String>? environment,
+  String exe = 'nycdesk_unlock_ctl.exe',
+}) =>
+    executableCandidates(
+      appDirectory: appDirectory,
+      environment: environment,
+      envVariable: 'NYCDESK_UNLOCK_CTL_EXE',
+      executable: exe,
+      // 构建树与 portable 包把 ctl 放在 `unlock_service/` 子目录里。
+      subdirectory: 'unlock_service',
+    );
+
+String? resolveUnlockCtl({
+  required String appDirectory,
+  Map<String, String>? environment,
+  bool Function(String path)? exists,
+}) =>
+    resolveFirstExisting(
+      unlockCtlCandidates(appDirectory: appDirectory, environment: environment),
+      exists: exists,
+    );
+
+/// 解析 ctl 的单行 JSON。坏 JSON / 缺 `running` 一律 null —— 不猜状态。
+Map<String, Object?>? parseUnlockJson(String output) {
+  for (final String raw in output.split('\n')) {
+    final String line = raw.trim();
+    if (!line.startsWith('{')) {
+      continue;
+    }
+    try {
+      final Object? decoded = jsonDecode(line);
+      if (decoded is Map<String, Object?>) {
+        return decoded;
+      }
+    } on FormatException {
+      continue;
+    }
+  }
+  return null;
+}
+
+/// 远程解锁服务的查询与启停（不弹 UAC，权限在安装时授予）。
+class UnlockServiceControl {
+  UnlockServiceControl({
+    CommandRunner commands = const ProcessCommandRunner(),
+    String? ctlPath,
+    Map<String, String>? environment,
+    bool? isWindows,
+  })  : _commands = commands,
+        _ctlPath = ctlPath,
+        _environment = environment ?? Platform.environment,
+        _isWindows = isWindows ?? Platform.isWindows;
+
+  final CommandRunner _commands;
+  final String? _ctlPath;
+  final Map<String, String> _environment;
+  final bool _isWindows;
+
+  /// ctl 的绝对路径；找不到返回 null（界面据此说「本机没有 ctl」，而不是"服务未安装"）。
+  String? get ctlPath =>
+      _ctlPath ?? resolveUnlockCtl(appDirectory: _appDirectory, environment: _environment);
+
+  String get _appDirectory => File(Platform.resolvedExecutable).parent.path;
+
+  /// 提权入口脚本：与 ctl 同目录的 `install-service.cmd`。找不到就 null。
+  String? get installScriptPath {
+    final String? ctl = ctlPath;
+    if (ctl == null) {
+      return null;
+    }
+    final String script = '${File(ctl).parent.path}${Platform.pathSeparator}install-service.cmd';
+    return File(script).existsSync() ? script : null;
+  }
+
+  Future<CommandResult> _run(List<String> tail) async {
+    final String? ctl = ctlPath;
+    if (ctl == null) {
+      return (code: -1, output: '找不到 nycdesk_unlock_ctl.exe');
+    }
+    return _commands.run(ctl, tail);
+  }
+
+  /// 市场口径下状态与"能不能操作"分开：退出码 3 在「未安装」和「装了没启动」都会出现，
+  /// 区别只在 `available` 与 `running` 两个字段里。
+  UnlockServiceStatus _statusFrom(int code, Map<String, Object?>? json) {
+    final bool running = json?['running'] == true;
+    final bool available = json?['available'] == true;
+    final String? reason = json?['reason'] is String ? json!['reason'] as String : null;
+    if (code == kUnlockExitNeedsAdmin && (json == null || !running)) {
+      // 没权限**且**服务没在跑：如实说「需要管理员」。如果服务其实在跑（只是停不掉），
+      // 下面按运行中报——界面上把在跑的服务显示成"不可用"比没权限更误导。
+      return UnlockServiceStatus(
+        state: UnlockServiceState.inaccessible,
+        reason: reason,
+        available: false,
+      );
+    }
+    if (json == null) {
+      return UnlockServiceStatus(
+        state: UnlockServiceState.unknown,
+        reason: code == -1 ? '找不到 nycdesk_unlock_ctl.exe' : 'ctl 输出不是 JSON',
+      );
+    }
+    if (!available && !running) {
+      return UnlockServiceStatus(
+        state: UnlockServiceState.notInstalled,
+        reason: reason,
+        available: false,
+      );
+    }
+    if (running) {
+      return UnlockServiceStatus(
+        state: UnlockServiceState.running,
+        reason: reason,
+        available: true,
+      );
+    }
+    return UnlockServiceStatus(
+      state: UnlockServiceState.stopped,
+      reason: reason,
+      available: true,
+    );
+  }
+
+  /// 实查状态。**永远不要**用本地缓存回答：用户可能在服务管理器里手动停了它。
+  Future<UnlockServiceStatus> query() async {
+    if (!_isWindows) {
+      return const UnlockServiceStatus(
+          state: UnlockServiceState.notInstalled, reason: '仅 Windows 提供远程解锁服务');
+    }
+    final CommandResult result = await _run(<String>['status', '--json']);
+    return _statusFrom(result.code, parseUnlockJson(result.output));
+  }
+
+  Future<UnlockServiceResult> start() => _apply('on');
+
+  Future<UnlockServiceResult> stop() => _apply('off');
+
+  Future<UnlockServiceResult> _apply(String verb) async {
+    final CommandResult result = await _run(<String>['service', verb, '--json']);
+    final Map<String, Object?>? json = parseUnlockJson(result.output);
+    final UnlockServiceStatus status = _statusFrom(result.code, json);
+    if (result.code == kUnlockExitOk) {
+      // 成功之后仍要实查一次：ctl 回的是"动作之后的值"，但界面显示的必须是 SCM 的真状态。
+      return UnlockServiceResult(status: status);
+    }
+    final String action = verb == 'on' ? '启动' : '停止';
+    return UnlockServiceResult(
+      status: status,
+      needsAdmin: result.code == kUnlockExitNeedsAdmin,
+      message: status.reason ?? '$action远程解锁服务失败（退出码 ${result.code}）',
+    );
+  }
+
+  /// 一次性重新授权：以管理员运行安装脚本（它会补上服务控制权限）。
+  ///
+  /// 为什么不是"以管理员 sc start"：权限不是 sc 能自己给的，安装脚本里那一步
+  /// `sc sdset` 才是。把它包装成一次 UAC，是这条链上唯一有效的补救动作。
+  Future<String?> elevateAndGrant() async {
+    final String? script = installScriptPath;
+    if (script == null) {
+      return '找不到 install-service.cmd：请以管理员身份重新运行安装包里的安装脚本';
+    }
+    try {
+      final ProcessResult result = await Process.run('powershell', <String>[
+        '-NoProfile',
+        '-Command',
+        'Start-Process -Verb RunAs -FilePath cmd.exe -ArgumentList '
+            "'/c \"\"$script\"\"' -Wait -WindowStyle Hidden",
+      ]);
+      return result.exitCode == 0 ? null : '提权失败（退出码 ${result.exitCode}）';
+    } on ProcessException catch (error) {
+      debugPrint('[nycdesk] 提权失败：${error.message}');
+      return '提权失败：${error.message}';
+    }
+  }
+}

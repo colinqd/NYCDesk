@@ -207,6 +207,20 @@ inline bool IsUnlockServiceStateJson(const json::Value& root) noexcept {
          root.Find("running") != nullptr && root.Find("available") != nullptr;
 }
 
+// 会话控制族整体判别（schema_rev 12 的 lock_screen/privacy_screen + 13 的 lock_state
+// + 14 的 unlock 族）。
+//
+// 为什么要有"整族"这一层：回声通道（RunClient 的 count 模式）只关心 Input 回声，
+// 而宿主会在会话一开始就推一条 lock_state。逐条加白名单的话，每加一条控制消息都会
+// 让回声会话红一次（实测：schema_rev 13 落地后 ffi_smoke 的 count 用例被这条推送
+// 判成"回声无法解码"并提前结束）。判据归一到这里，以后新增控制消息只需要改这一处。
+inline bool IsSessionControlJson(const json::Value& root) noexcept {
+  return IsLockScreenJson(root) || IsLockScreenAckJson(root) || IsPrivacyScreenJson(root) ||
+         IsPrivacyScreenAckJson(root) || IsLockStateJson(root) || IsUnlockJson(root) ||
+         IsUnlockAckJson(root) || IsUnlockServiceGetJson(root) || IsUnlockServiceSetJson(root) ||
+         IsUnlockServiceStateJson(root);
+}
+
 // 只有 wire 文本、还没解析的消费方用这个入口。
 //
 // 代价是统计消息被解析两次（判别一次 + DecodeInputStats 一次）。这个取舍是刻意的：
@@ -231,22 +245,13 @@ inline bool LooksLikeInputAck(std::string_view text) {
   return IsInputAckJson(root);
 }
 
-// 控制族的**整族**文本入口：带 action 且能解析成 ControlAction 就是控制消息。
-//
-// 回声通道（RunClient 的 count 模式）用它一次挡掉整族，而不是逐个枚举已实现的那几条。
-// 起因是实测：被控端在会话一建立就推一条 LockState（host_runner.cpp 的
-// `lock_watch && known()` 分支），回声客户端只认得 input_stats / input_ack，于是把这条
-// 47 字节的推送判成「回声无法解码」，整条会话以 Status::Internal 结束 —— 错 pin 用例
-// 的正对照（ffi_smoke 第 10 节）因此在 MSVC 上必红。判据用 action 而不是消息名清单：
-// 控制族每加一条（schema_rev 12/13/14 已经各加过一次），清单式跳过就得回去补一次，
-// 而漏补的表现永远是「会话莫名其妙失败」。
-inline bool LooksLikeControl(std::string_view text) {
+// 同上，用于整族会话控制消息（lock_screen / privacy_screen / lock_state 及其 ack）。
+inline bool LooksLikeSessionControl(std::string_view text) {
   json::Value root;
   if (!IsOk(json::Parse(text, &root))) {
     return false;
   }
-  ControlAction action{};
-  return ControlActionOf(root, &action);
+  return IsSessionControlJson(root);
 }
 
 }  // namespace protocol

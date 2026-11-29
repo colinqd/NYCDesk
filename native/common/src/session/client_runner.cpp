@@ -43,6 +43,34 @@ constexpr std::uint32_t kMaxInFlight = 64;
 
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
 
+// 「会话已建立」只报一次。
+//
+// 为什么需要一次性（COL-77）：回声循环每拍都 Tick，通道 Open 之后每拍都会经过同一条
+// 判断；直接把回调挂在判断上会让壳收到成百上千次「已建立」，界面上的状态灯会闪。
+// 视频路径在 Open 循环之后只走一次，但两条路径共用同一个口径，免得将来再加一条路径时
+// 又各写一份"要不要报"的判断。
+class SessionReadySignal {
+ public:
+  explicit SessionReadySignal(const std::function<void()>& callback) : callback_(callback) {}
+
+  // 通道进入 Open 时调用；重复调用无副作用。
+  void Fire() {
+    if (fired_ || !callback_) {
+      return;
+    }
+    fired_ = true;
+    try {
+      callback_();
+    } catch (...) {
+      // 壳的回调异常不能把会话弄死：它只影响「界面知不知道」，不影响链路。
+    }
+  }
+
+ private:
+  bool fired_ = false;
+  std::function<void()> callback_;
+};
+
 struct RttSamples {
   std::vector<std::uint32_t> values_us;
 
@@ -147,6 +175,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
+
+  // 走到这里才叫「连上了」：通道已 Open，且（配置了码时）SRP 已在 RunClient 里通过。
+  // 位置必须在这里而不是 RunClient 开头——开头只是把拨号排进队列，通道还没 Open。
+  SessionReadySignal ready(config.on_session_ready);
+  ready.Fire();
 
   media::DecoderConfig decoder_config;
   decoder_config.prefer_hardware = false;
@@ -709,6 +742,7 @@ Status RunClient(const ClientConfig& config) {
   }
 
   const std::uint64_t start_ms = NowMs(clock);
+  SessionReadySignal ready(config.on_session_ready);
   std::vector<std::uint64_t> sent_us(config.count, 0);
   RttSamples rtt;
   std::uint32_t next_to_send = 0;
@@ -738,6 +772,12 @@ Status RunClient(const ClientConfig& config) {
     }
 
     // 补足在途窗口。
+    // 回声路径也要报「已建立」：`nycdesk_connect_tls` 这类非常驻会话走的就是这里
+    // （见 ffi 的 config.receive_sec 分支），不报的话壳永远等不到握手结果。
+    if (channel->state() == transport::ChannelState::Open) {
+      ready.Fire();
+    }
+
     while (next_to_send < config.count && next_to_send - received < kMaxInFlight) {
       protocol::Input message{};
       message.kind = protocol::InputKind::Key;
@@ -774,10 +814,8 @@ Status RunClient(const ClientConfig& config) {
         // 诊断通道（input_stats / input_ack）与回声共用同一条 rx 队列。它们不是回声，
         // 却被 DecodeInput 拒绝；早先这里直接判失败，于是"host 每 kAckSample 条推一条 ack"
         // 就让 count 过百的会话一律红（2026-11-26 在 main 的产物上复现过）。
-        // 控制族（lock_screen / privacy_screen / LockState / unlock 全族）也会走这条队列：
-        // 被控端在会话建立时就推一条 LockState，漏判的表现是整条回声会话失败。
         if (protocol::LooksLikeInputStats(body) || protocol::LooksLikeInputAck(body) ||
-            protocol::LooksLikeControl(body)) {
+            protocol::LooksLikeSessionControl(body)) {
           continue;
         }
         std::fprintf(stderr, "client: 回声无法解码（%zu 字节）\n", incoming.size());

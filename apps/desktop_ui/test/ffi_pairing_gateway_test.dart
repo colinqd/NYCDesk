@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,16 @@ import 'package:nycdesk_desktop_ui/protocol/gen/errors_gen.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/ffi_pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_error_text.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
+import 'package:nycdesk_desktop_ui/src/trust/dev_trust.dart';
+import 'package:nycdesk_desktop_ui/src/trust/manifest_trust.dart';
+
+import 'support/fixtures.dart';
+
+/// 恒通过的假验签器（空 keyring 用例里根本不会被调用，只为满足 TrustOptions 的签名）。
+class _AlwaysValidVerifier implements EcdsaVerifier {
+  @override
+  bool? verify(Uint8List signatureDer, Uint8List digest32, Uint8List publicKeySpki) => true;
+}
 
 /// 不加载 DLL 的假原生桥；只模拟 FFI 返回的标量。
 class FakeDesktopNative implements DesktopNative {
@@ -144,6 +155,13 @@ class FakeDesktopNative implements DesktopNative {
 
   @override
   bool get sessionRunning => running;
+
+  /// v1.13 会话建立信号。null 默认 = "老 DLL 没有这条导出"，既有用例因此仍走
+  /// 旧判据（固定宽限期）；新用例显式设置它来验 COL-77。
+  bool? established;
+
+  @override
+  bool? get sessionEstablished => established;
 
   @override
   int get lastErrorCode => errorCode;
@@ -410,6 +428,49 @@ void main() {
     expect(fake.tlsPins, <String>[oldPin, newPin]);
     final SessionSummary session = (result as PairingSuccess).session;
     expect(session.pinUsed, newPin);
+  });
+
+  // COL-78：本机构建没有内置验签公钥（builtinKeySet 为空），devtrust 是唯一能给出
+  // session_pins 的来源。这条把"信任取值 → 拨号那一跳"连起来验：取到 devtrust 的
+  // 身份后必须走 TLS，而不是降级明文。
+  test('COL-78：空 keyring 下 devtrust 的 session_pins 真的进到 TLS 拨号', () async {
+    final Directory dir = tempDirForTest('nycd-col78-');
+    final ResolvedTrust trust = resolveTrust(
+      DateTime.now(),
+      TrustOptions(
+        manifestPath: '${dir.path}${Platform.pathSeparator}endpoint.json',
+        storePath: '${dir.path}${Platform.pathSeparator}last-good.json',
+        keys: ManifestKeySet(<ManifestKey>[]),
+        // 空 keyring 下验签器根本不会被调用；给一个"恒通过"的假实现也不改变结论。
+        verifier: _AlwaysValidVerifier(),
+        devTrust: true,
+        devDocument: kDevDocument,
+      ),
+    );
+    expect(trust.source, TrustSource.devTrust);
+
+    final FakeDesktopNative fake = FakeDesktopNative()..expectedPin = trust.sessionPins.first;
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+    );
+
+    final Future<PairingResult> future = gateway.pair(PairingRequest(
+      host: '127.0.0.1',
+      port: 3389,
+      code: '123456',
+      sessionPins: trust.sessionPins,
+      sessionPinSourceLabel: trust.source.label,
+    ));
+    fake.running = false;
+    final PairingResult result = await future;
+
+    expect(fake.tlsConnectCalls, 1);
+    expect(fake.connectCalls, 0, reason: '有 devtrust 的 session_pins 就不该退回明文');
+    final SessionSummary session = (result as PairingSuccess).session;
+    expect(session.transport, SessionTransport.tls);
+    expect(session.pinSourceLabel, contains('开发信任值'));
   });
 
   test('会话通道 TLS：老 DLL 缺导出 → 显式明文并写明原因（绝不静默）', () async {
@@ -701,6 +762,73 @@ void main() {
     expect(session.sessionRunning, isTrue);
     expect(session.persistent, isTrue);
     expect(fake.textureCreates, 1);
+  });
+
+  // COL-77：握手结果驱动连接判定。
+  test('COL-77：握手失败（配对码错/超时）不再显示已连接，状态机拿到原因与错误码', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..running = true
+      ..established = false;
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+      handshakeTimeout: const Duration(milliseconds: 200),
+      persistentSession: true,
+    );
+
+    final Future<PairingResult> future = gateway.pair(kRequest);
+    // 模拟真实时序：拨号已返回、会话线程在跑，SRP 几拍之后才失败。
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    fake.errorCode = nycdeskErrAuth;
+    final PairingResult result = await future;
+
+    expect(result, isA<PairingFailure>());
+    expect((result as PairingFailure).wire, ProtocolErrorCode.pairCodeInvalid.wire);
+    expect(fake.textureCreates, 0, reason: '握手失败绝不能建纹理/进入会话页');
+  });
+
+  test('COL-77：会话建立信号为真才算连上（不等宽限期结束）', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..running = true
+      ..established = false;
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+      handshakeTimeout: const Duration(seconds: 5),
+      // 宽限期远大于本次耗时：成功路径必须由 establish 信号给出，而不是宽限期。
+      handshakeGrace: const Duration(seconds: 30),
+      persistentSession: true,
+    );
+
+    final Future<PairingResult> future = gateway.pair(kRequest);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    fake.established = true;
+    final PairingResult result = await future;
+
+    expect(result, isA<PairingSuccess>());
+    expect(fake.textureCreates, 1);
+  });
+
+  test('COL-77：握手期内既没连上也没失败 → 明确超时并收掉会话线程', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()
+      ..running = true
+      ..established = false;
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+      handshakeTimeout: const Duration(milliseconds: 40),
+      persistentSession: true,
+    );
+
+    final PairingResult result = await gateway.pair(kRequest);
+
+    expect(result, isA<PairingFailure>());
+    expect((result as PairingFailure).wire, ProtocolErrorCode.timeout.wire);
+    expect(fake.disconnected, isTrue, reason: '超时后必须收掉会话线程，不能留下一个在跑的句柄');
+    expect(fake.textureCreates, 0);
   });
 
   test('常驻模式：宽限期内捕获原生早期错误', () async {
