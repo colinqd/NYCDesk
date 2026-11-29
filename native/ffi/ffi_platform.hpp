@@ -60,12 +60,14 @@ inline std::uint64_t RendererSharedHandleForTest(media::VideoRenderer* renderer)
 }
 
 inline media::VideoRenderer* CreateRendererForTexture(std::int64_t token) noexcept {
-  return CreateRendererForTexture(token);
+  // 全局 extern "C" 那个入口返回 void*；必须写 `::` —— 不限定会解析到本函数自己（无限递归）。
+  return static_cast<media::VideoRenderer*>(::CreateRendererForTexture(token));
 }
 
 // 最近一帧的 CPU 拷贝。Windows 走共享纹理，不需要这条；Linux 是唯一路径。
-inline Status CopyLatestFrame(media::VideoRenderer* renderer, std::uint8_t* out, std::size_t capacity,
-                              std::uint32_t* width, std::uint32_t* height, std::uint32_t* stride,
+inline Status CopyLatestFrame(media::VideoRenderer* /*renderer*/, std::uint8_t* /*out*/,
+                              std::size_t /*capacity*/, std::uint32_t* width, std::uint32_t* height,
+                              std::uint32_t* stride,
                               std::uint64_t* sequence, std::uint64_t* timestamp_us) noexcept {
   if (width != nullptr) {
     *width = 0;
@@ -92,9 +94,9 @@ inline Status VerifyEcdsaP256Signature(const std::uint8_t* signature, std::size_
                                              public_key_spki_len)) {
     case platform::EcdsaVerdict::kOk:
       return Status::Ok;
-    case platform::EcdsaVerdict::kBadSignature:
+    case platform::EcdsaVerdict::kInvalid:
       return Status::PinMismatch;  // 签名不符 = 安全拒绝（与 Windows 侧同一映射）
-    case platform::EcdsaVerdict::kInvalidArgument:
+    case platform::EcdsaVerdict::kBadParams:
       break;
   }
   return Status::InvalidArgument;

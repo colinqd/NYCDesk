@@ -86,6 +86,9 @@ add_library(nycdesk_common STATIC
   # 传输契约的唯一实现：OpenListener/Dial/Socket/Listener 的契约逻辑（与 Linux 共用一份），
   # 平台侧只填 net_platform.hpp 的那张表（socket_win.cpp）。
   ${NYCDESK_COMMON_DIR}/src/transport/net_socket.cpp
+  # getaddrinfo 骨架（与 POSIX 侧同一份实现）：socket_win.cpp 的 ListenTcp/ConnectTcp 调它。
+  # 少这一行就是 LNK2019 —— MinGW 那套 CMake 收进 nycdesk_common 了，这份清单是手写的。
+  ${NYCDESK_COMMON_DIR}/src/transport/net_bsd.cpp
   ${NYCDESK_COMMON_DIR}/src/fault_backoff.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/relay_grant.cpp
@@ -117,6 +120,9 @@ add_library(nycdesk_common STATIC
   # P1-4 加固：原子写/ACL（secure_file）与 verifier 落盘（verifier_store）也在产品构建里编。
   ${NYCDESK_COMMON_DIR}/src/crypto/secure_file.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/verifier_store.cpp
+  # 设备标识派生（device_id / 日志用短指纹）：纯字符串，两端同一份；
+  # host/client 的 main 直接调它，缺这一行同样是 LNK2019。
+  ${NYCDESK_COMMON_DIR}/src/platform/device_identity_common.cpp
   # P1-5 会话端到端：媒体线上格式/BMP/画质指标；VideoReceiver 复用 FrameAssembler，
   # 因此这里必须一并编入 frame_assembler.cpp（否则 host/client 链接缺符号）。
   ${NYCDESK_COMMON_DIR}/src/frame_assembler.cpp
