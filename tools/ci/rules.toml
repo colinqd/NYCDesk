@@ -162,7 +162,7 @@ manifest = "protocol/gen/manifest.json"
 # 上一版 = 12（远程锁屏 + 隐私屏）：lock_screen(15)/lock_screen_ack(16)/privacy_screen(17)/
 #   privacy_screen_ack(18) 与 [enums].ControlAction；四条都是新增消息，老宿主收到未认得
 #   的消息必须回 VERSION_UNSUPPORTED。dup/ratio/metrics 三个阈值当时一个都没动。
-schema_rev_max = 13
+schema_rev_max = 15
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

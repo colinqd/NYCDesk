@@ -19,7 +19,14 @@ package com.nycdesk.app.net
  */
 object SessionTransport {
 
-    enum class Mode { Tls, PlaintextDev, Refused }
+    enum class Mode {
+        Tls,
+        PlaintextDev,
+        Refused,
+
+        /** 本地没有任何身份，但 lookup 还没发生：**不是拒绝**，到了连接时再判（见 [decide] 的 lookupPending）。 */
+        Deferred,
+    }
 
     data class Decision(
         val mode: Mode,
@@ -38,6 +45,7 @@ object SessionTransport {
 
     const val PLAINTEXT_BADGE = "未加密 · 明文传输（仅联调）"
     const val PLAINTEXT_LABEL = "明文（联调模式）"
+    const val DEFERRED_LABEL = "TLS · 身份待配对码下发"
 
     /**
      * 判定本次会话通道怎么连。
@@ -45,8 +53,23 @@ object SessionTransport {
      * @param configured 端点配置/签名 manifest 里的 `session_pins`（可空 = 没有会话身份）
      * @param typed 用户在连接页手填的 pin（已 trim；空串按 null 处理）
      * @param allowPlaintext 调试构建 + 显式请求才为 true（见 [DevTrust] 的说明）
+     * @param fromLookup 信令 lookup 回包里的 `device.session_pin`（schema_rev 15）
+     * @param lookupPending lookup **还没发生**（用户才刚填完码、还没查配对码）。这一位只区分
+     *   「以后可能会到」和「到了但是空的」：前者给 [Mode.Deferred] 让流程继续走，
+     *   后者照样拒绝。没有这一位，连上之前的预检会把「用户只输 6 位码」这条正常路径判成缺身份。
+     *
+     * 优先级：**手填 > 签名 manifest/端点配置 > lookup 下发 > 拒绝**。
+     * 为什么 manifest 排在 lookup 前面：manifest 是**签名**过的（`ManifestTrust` 验过链），
+     * 而 lookup 那条只能保证「传过来的时候没被改」——它来自信令服务器，服务器本身可以替换它。
+     * 两者都缺时才拒绝，并且错误信息要说清两条路（手填 / 让被控端上报）。
      */
-    fun decide(configured: List<String>, typed: String?, allowPlaintext: Boolean): Decision {
+    fun decide(
+        configured: List<String>,
+        typed: String?,
+        allowPlaintext: Boolean,
+        fromLookup: String? = null,
+        lookupPending: Boolean = false,
+    ): Decision {
         val manual = typed?.trim()?.takeIf { it.isNotEmpty() }
         if (manual != null) {
             val normalized = try {
@@ -68,6 +91,18 @@ object SessionTransport {
         if (pins.isNotEmpty()) {
             return tls(pins)
         }
+        // lookup 下发只在「本地没有任何身份」时生效：它是**服务器转述**的身份，
+        // 不该盖过用户手填或签名 manifest 给的更可信来源。
+        val forwarded = fromLookup?.trim()?.takeIf { it.isNotEmpty() }?.let { pin ->
+            try {
+                TlsPin.normalizePin(pin)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+        if (forwarded != null) {
+            return tls(listOf(forwarded))
+        }
         if (allowPlaintext) {
             return Decision(
                 mode = Mode.PlaintextDev,
@@ -77,9 +112,21 @@ object SessionTransport {
                 error = null,
             )
         }
+        if (lookupPending) {
+            // 身份只能靠宿主注册时上报、信令在 lookup_reply 里回传——那就是连接时才有的事。
+            return Decision(
+                mode = Mode.Deferred,
+                pins = emptyList(),
+                label = DEFERRED_LABEL,
+                badge = null,
+                error = null,
+            )
+        }
         return refused(
-            "会话通道没有可信身份：请在连接页填写「会话 pin」（被控端叶子证书的 SPKI，64 位 hex），" +
-                "或由端点配置提供 session_pins。未加密的连接会被拒绝。",
+            "会话通道没有可信身份：被控端没有上报会话证书 pin（旧版本）。" +
+                "请在连接页手填「会话 pin」（被控端叶子证书的 SPKI，64 位 hex），" +
+                "或在端点配置里填 session_pins；也可以请升级被控端后重试。" +
+                "未加密的连接会被拒绝。",
         )
     }
 

@@ -15,7 +15,7 @@
 [meta]
 # 与 protocol/schema/protocol.toml 同一个版本号（生成器要求三个事实源逐字一致）。
 # 本轮 12 -> 13 只是随「会话锁状态推送」上移版本，profile 参数一个都没动。
-schema_rev = "13"
+schema_rev = "15"
 generator_version = "1"
 
 [profile.office]

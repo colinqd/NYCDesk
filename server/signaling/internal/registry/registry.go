@@ -50,6 +50,10 @@ type Device struct {
 	Displays     []Display
 	Addr         string
 	LastSeen     time.Time
+	// SessionPin 是宿主会话通道证书的 SPKI pin（64 hex，schema_rev 15）。**由宿主自报**，
+	// 服务器只做转发：它决定客户端的会话通道信任哪个身份。空 = 宿主没报（旧版本），
+	// 客户端必须手填或拒绝明文——服务器绝不为它编一个值。
+	SessionPin string
 }
 
 // RegisterRequest 注册入参。
@@ -60,6 +64,8 @@ type RegisterRequest struct {
 	Capabilities []string
 	Profile      string
 	Displays     []Display
+	// SessionPin 同上：注册时带上来，lookup 原样回传。
+	SessionPin string
 }
 
 // RegisterReply 注册结果（含一次性配对码）。
@@ -369,7 +375,11 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 			Profile:      req.Profile,
 			// 深拷贝：注册请求与 registry 内部状态不能共享底层数组（并发下会被改）。
 			Displays: append([]Display(nil), req.Displays...),
-			LastSeen: now,
+			// 会话通道身份（schema_rev 15）：只存宿主自报的那一份，lookup 原样回传。
+			// 服务器不校验也不补造——它没有能力判断这个 pin 对不对，而"替宿主编一个"
+			// 会让客户端的 pin 校验失去意义。
+			SessionPin: req.SessionPin,
+			LastSeen:   now,
 		},
 		code:        code,
 		codeExpires: now.Add(r.opts.PairCodeTTL),

@@ -12,6 +12,10 @@
 
 #include "session_control_win.hpp"
 
+#include "nycdesk/unlock/keyfile.hpp"
+#include "nycdesk/unlock/platform.hpp"
+#include "nycdesk/unlock/service_state.hpp"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -24,6 +28,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 
 namespace nycdesk {
@@ -452,7 +457,148 @@ class WinSessionControl final : public session::SessionControlBackend {
 
   void UnwatchLockState() override { StopWatchThread(); }
 
+  // 远程解锁（schema_rev 14）：宿主 -> 本机 SYSTEM 助手服务 -> 目标会话里的助手进程。
+  //
+  // 为什么这条路径不自己做输入：锁屏界面在 Winlogon 安全桌面上，普通会话进程既开不了
+  // 那个桌面也没有 SYSTEM 令牌。宿主在这里能做的最有价值的事，是**把口令锁在一条已经
+  // 认证过的本机管道里**（HMAC + 管道 ACL + 会话令牌校验），并且如实翻译结论。
+  session::UnlockResult UnlockSession(const std::string& password, std::string* detail) override {
+    using namespace session;
+    if (password.empty()) {
+      SetDetail(detail, "口令为空");
+      return UnlockResult::WrongPassword;
+    }
+    // 服务停着就没人接管道：这是「用户关掉了远程解锁」，不是链路故障，更不是口令问题。
+    // 必须在连接之前判掉——否则一次连接超时会被界面显示成「密码可能错了」。
+    const session::UnlockServiceState service = QueryUnlockService();
+    if (!service.installed) {
+      SetDetail(detail, "远程解锁服务未安装：以管理员运行一次 install-service.cmd");
+      return UnlockResult::Unavailable;
+    }
+    if (!service.running) {
+      // 原因原样带上 SCM 那一句：可能是「已停止」，也可能是「没有查询权限（需要管理员
+      // 重新授权）」——两者的下一步动作不同，用一句通用文案会把后者掩盖成前者。
+      SetDetail(detail, service.reason.empty()
+                            ? std::string("远程解锁服务未运行：在设置里打开「远程解锁」后重试")
+                            : std::string("远程解锁服务未运行：") + service.reason);
+      return UnlockResult::Disabled;
+    }
+    unlock::HmacKey key;
+    const int target = UnlockTargetSession();
+    if (target < 0) {
+      SetDetail(detail, "当前没有交互会话，远程解锁无处落地");
+      return UnlockResult::Unavailable;
+    }
+    if (!EnsureUnlockKey(target, &key, detail)) {
+      return UnlockResult::Unavailable;
+    }
+    std::unique_ptr<unlock::PipeTransport> transport = unlock::CreateNamedPipeTransport(target);
+    unlock::UnlockClient client(transport.get(), key);
+    // 超时覆盖「服务起助手进程 + 输入口令 + 等 WTS 报解锁」。助手内部自己等 9s，
+    // 这里留足余量：比助手早放弃只会把「其实解锁成功了」报成超时。
+    const unlock::ClientResult result = client.Unlock(password, 30000);
+    return TranslateUnlockResult(result, detail);
+  }
+
+  session::UnlockServiceState QueryUnlockService() override {
+    const unlock::ServiceStatusInfo info = unlock::QueryServiceState(unlock::kServiceName);
+    session::UnlockServiceState state;
+    state.installed = info.state != unlock::ServiceState::NotInstalled;
+    state.running = info.state == unlock::ServiceState::Running;
+    // 可用 = 在跑 + 有交互会话。服务在跑但没人登录时，解锁无处落地，如实说。
+    state.available = state.running && UnlockTargetSession() >= 0;
+    state.reason = info.reason;
+    if (state.running && !state.available) {
+      state.reason = "远程解锁服务在运行，但当前没有交互会话（无人登录）";
+    }
+    return state;
+  }
+
+  Status SetUnlockServiceEnabled(bool enabled, session::UnlockServiceState* state) override {
+    session::UnlockServiceState local;
+    session::UnlockServiceState* out = state != nullptr ? state : &local;
+    *out = session::UnlockServiceState{};
+    unlock::ServiceStatusInfo info;
+    const Status status = enabled ? unlock::StartService(unlock::kServiceName, &info)
+                                  : unlock::StopService(unlock::kServiceName, &info);
+    out->installed = info.state != unlock::ServiceState::NotInstalled;
+    out->running = info.state == unlock::ServiceState::Running;
+    out->available = out->running && UnlockTargetSession() >= 0;
+    out->reason = info.reason;
+    return status;
+  }
+
  private:
+  // 解锁落到哪个会话：服务端按「当前活动控制台会话」建管道，宿主也必须用同一个号，
+  // 否则两边各自算出一个会话号，症状是「服务在跑但永远连不上」。
+  static int UnlockTargetSession() {
+    const int console_session = unlock::ActiveConsoleSession();
+    if (console_session >= 0) {
+      return console_session;
+    }
+    return unlock::CurrentProcessSession();
+  }
+
+  // 会话密钥由**宿主**生成、服务读取（服务以 SYSTEM 读得到，同机其它普通用户读不到）。
+  // 宿主这一侧缺文件时补建：不补，用户会在「服务装好了」的情况下一直看到「不可用」。
+  static bool EnsureUnlockKey(int target, unlock::HmacKey* key, std::string* detail) {
+    const std::string path = unlock::KeyPathForSession(target);
+    Status loaded = unlock::LoadSessionKey(path, key);
+    if (loaded == Status::NotFound) {
+      loaded = unlock::CreateSessionKey(path, key);
+    }
+    if (loaded != Status::Ok) {
+      SetDetail(detail, std::string("会话密钥不可用（") + StatusName(loaded) + "）：" + path);
+      return false;
+    }
+    return true;
+  }
+
+  // 服务端的结论 -> 协议结论。分类**按白名单**逐条对：任何一个新状态落到 default 里
+  // 都必须变成「失败」而不是「已解锁」（这里最贵的一种错法是把没解锁说成解锁）。
+  static session::UnlockResult TranslateUnlockResult(const unlock::ClientResult& result,
+                                                     std::string* detail) {
+    using namespace session;
+    SetDetail(detail, result.detail);
+    switch (result.outcome) {
+      case unlock::ClientOutcome::Ok:
+        return UnlockResult::Unlocked;
+      case unlock::ClientOutcome::ServiceUnavailable:
+        return UnlockResult::Unavailable;
+      case unlock::ClientOutcome::AuthenticationFailed:
+        // 密钥不一致：本机这条通道不可信，绝不能降级或重试。用户能做的只有重装/重配。
+        SetDetail(detail, "助手服务拒绝认证（会话密钥不一致）");
+        return UnlockResult::Failed;
+      case unlock::ClientOutcome::Rejected:
+        switch (result.ack) {
+          case unlock::AckStatus::WrongPassword:
+            return UnlockResult::WrongPassword;
+          case unlock::AckStatus::NotLocked:
+            return UnlockResult::NotLocked;
+          case unlock::AckStatus::Unavailable:
+          case unlock::AckStatus::UnsupportedDesktop:
+            return UnlockResult::Unavailable;
+          default:
+            return UnlockResult::Failed;
+        }
+      case unlock::ClientOutcome::BadResponse:
+        SetDetail(detail, "助手服务回了无法识别的响应");
+        return UnlockResult::Failed;
+      case unlock::ClientOutcome::TransportError:
+        // 链路在注入过程中断了：**结果未知**，不猜成已解锁（口令可能已经打进去了）。
+        SetDetail(detail, "解锁结果未知（与助手服务的链路中断）");
+        return UnlockResult::Failed;
+    }
+    return UnlockResult::Failed;
+  }
+
+  // 平台层各处都要写一句原因；写成一处，避免每个分支自己拼。
+  static void SetDetail(std::string* detail, const std::string& text) {
+    if (detail != nullptr) {
+      *detail = text;
+    }
+  }
+
   // 停线程并等它退出。**必须 join**：Unwatch 返回后会话层就可能销毁监视器，而那条线程
   // 手里还握着它的 this。少 join 一次 = 偶发的 use-after-free（只在锁屏那一刻爆发）。
   static void StopWatchThread() {

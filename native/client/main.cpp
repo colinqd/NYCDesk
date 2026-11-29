@@ -1010,6 +1010,16 @@ int main(int argc, char** argv) {
           .Count("port", config.endpoint.port);
       nycdesk::log::EventSink(std::cout).Write(paired);
       target_device_id = reply.device.device_id;
+      // 会话身份（schema_rev 15）：被控端在 register 时上报了它自己会话证书的 SPKI pin，
+      // 服务器在 lookup_reply 里原样回传。这里在**任何本地来源之前**用它——它是本次配对
+      // 的目标身份，而 store 里可能是上一台机器/上一次换证书之前的记录。
+      // 前提：这一跳走的是已按 CA pin 校验的信令 TLS 通道（`options.spki_pin_sha256_hex`），
+      // 所以「传过来的时候没被改」成立；但信令服务器本身可以替换它——这是服务器可信模型。
+      if (!reply.device.session_pin.empty()) {
+        config.tls.peer_spki_pin_sha256_hex = reply.device.session_pin;
+        std::fprintf(stderr, "client: session_pin_source=lookup device=%s\n",
+                     reply.device.device_id.c_str());
+      }
       remote_displays = reply.device.displays;
       remote_displays_known = true;
       if (!remote_displays.empty()) {

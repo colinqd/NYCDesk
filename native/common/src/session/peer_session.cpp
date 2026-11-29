@@ -233,6 +233,22 @@ Status PeerSession::SendPrivacyScreenAck(const protocol::PrivacyScreenAck& ack) 
   return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
+Status PeerSession::SendUnlockAck(const protocol::UnlockAck& ack) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeUnlockAck(ack);
+  return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
+Status PeerSession::SendUnlockServiceState(const protocol::UnlockServiceState& state) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeUnlockServiceState(state);
+  return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
 Status PeerSession::SendLockState(const protocol::LockState& state) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -451,10 +467,84 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     (void)SendPrivacyScreenAck(ack);
     return;
   }
+  // 远程解锁（schema_rev 14）。口令在这个作用域里就地消亡：request 析构时清零
+  // （std::string 的缓冲区在析构里被释放，但**内容仍可能留在已释放内存里**，所以下面
+  // 处理完显式 Zeroize）。这一条是本文件唯一必须如此小心的地方。
+  if (protocol::IsUnlockJson(root)) {
+    protocol::Unlock request{};
+    if (!protocol::DecodeUnlock(body, &request)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++control_requests_handled_;
+    protocol::UnlockAck ack{};
+    ack.action = protocol::ControlAction::Unlock;
+    ack.seq = request.seq;
+    if (unlock_handler_) {
+      try {
+        unlock_handler_(request, &ack);
+      } catch (...) {
+        ack.ok = false;
+        ack.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::Internal));
+        ack.message = "host unlock handler threw";
+      }
+    } else {
+      // 没有后端时如实说「本端没有这条能力」：回 ok=false + CAPABILITY_UNSUPPORTED，
+      // 客户端据此显示「远端版本/平台不支持」，而不是让用户对着一个永远失败的按钮试密码。
+      ack.ok = false;
+      ack.error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
+      ack.message = "this host has no remote-unlock backend";
+    }
+    // 口令用过就抹掉：请求结构的生命周期到这里为止。
+    if (!request.password.empty()) {
+      std::fill(request.password.begin(), request.password.end(), '\0');
+    }
+    (void)SendUnlockAck(ack);
+    return;
+  }
+  if (protocol::IsUnlockServiceGetJson(root) || protocol::IsUnlockServiceSetJson(root)) {
+    const bool set = protocol::IsUnlockServiceSetJson(root);
+    protocol::UnlockServiceState state{};
+    state.action = protocol::ControlAction::UnlockServiceState;
+    bool enabled = false;
+    if (set) {
+      protocol::UnlockServiceSet request{};
+      if (!protocol::DecodeUnlockServiceSet(body, &request)) {
+        ++dropped_messages_;
+        return;
+      }
+      state.seq = request.seq;
+      enabled = request.enabled;
+    } else {
+      protocol::UnlockServiceGet request{};
+      if (!protocol::DecodeUnlockServiceGet(body, &request)) {
+        ++dropped_messages_;
+        return;
+      }
+      state.seq = request.seq;
+    }
+    ++control_requests_handled_;
+    if (unlock_service_handler_) {
+      try {
+        unlock_service_handler_(set, enabled, &state);
+      } catch (...) {
+        state.running = false;
+        state.available = false;
+        state.reason = "host unlock-service handler threw";
+      }
+    } else {
+      state.running = false;
+      state.available = false;
+      state.reason = "this host has no remote-unlock backend";
+    }
+    (void)SendUnlockServiceState(state);
+    return;
+  }
   // 收到对端的控制应答：本端没有控制面板消费者（控制端是 Android / 桌面 Dart），
   // 所以只计数、不回调。**必须在这里吃掉**：落到兜底分支会把一条正常 ack 当未知消息
   // 回一条 VERSION_UNSUPPORTED，两端从此互刷错误，看起来像协议坏了。
-  if (protocol::IsLockScreenAckJson(root) || protocol::IsPrivacyScreenAckJson(root)) {
+  if (protocol::IsLockScreenAckJson(root) || protocol::IsPrivacyScreenAckJson(root) ||
+      protocol::IsUnlockAckJson(root) || protocol::IsUnlockServiceStateJson(root)) {
     ++control_acks_received_;
     return;
   }

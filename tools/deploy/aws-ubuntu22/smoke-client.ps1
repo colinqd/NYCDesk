@@ -30,7 +30,10 @@ param(
     # 可选：客户端用的信令 pin。默认与 -PinHex 相同（正常情况下就该相同）。
     # 只有拿旧版客户端二进制做回归时才需要分开：2026-11-27 之前构建的客户端钉的是**叶子**，
     # 之后（D-053）钉的是**签发 CA**。两种都是这条链上的合法对象，但值不同。
-    [string]$ClientPinHex = ""
+    [string]$ClientPinHex = "",
+    # schema_rev 15 起宿主注册时上报会话证书 SPKI pin、lookup_reply 下发。带上这个开关就不给
+    # --peer-tls-pin，验证"客户端从信令拿到 pin"这条新链路（就是"只输 6 位配对码"的场景）。
+    [switch]$NoPeerTlsPin
 )
 
 $ErrorActionPreference = "Stop"
@@ -173,16 +176,17 @@ try {
         throw "缺少宿主会话 pin"
     }
 
-    $clientProc = Start-Process -FilePath $ClientExe -PassThru -WindowStyle Hidden `
-        -RedirectStandardOutput $clientLog -RedirectStandardError "${clientLog}.err" -ArgumentList @(
+    $clientArgs = @(
         "--via-signaling", "$($SignalHost):$SignalPort",
         "--tls-pin", $ClientPin,
-        "--peer-tls-pin", $hostSessionPin,
         "--code", $pairCode,
         "--frames", "$Frames",
         "--timeout-ms", "$TimeoutMs",
         "--save-frame", $framePath
     )
+    if (-not $NoPeerTlsPin) { $clientArgs += @("--peer-tls-pin", $hostSessionPin) }
+    $clientProc = Start-Process -FilePath $ClientExe -PassThru -WindowStyle Hidden `
+        -RedirectStandardOutput $clientLog -RedirectStandardError "${clientLog}.err" -ArgumentList $clientArgs
     $done = $clientProc.WaitForExit($TimeoutMs + 20000)
     if (-not $done) { Stop-Quiet $clientProc }
 
@@ -195,6 +199,9 @@ try {
     Add-Check "信令通道记录 tls_version=1.3（客户端）" ($out -match '"tls_version":"1\.3"') $errTail
     Add-Check "信令通道记录 tls_version=1.3（宿主）" ($hostOut -match '"tls_version":"1\.3"') ""
     Add-Check "会话通道 TLS 1.3 建立（client session_tls=1.3）" ($out -match "session_tls=1\.3") $errTail
+    if ($NoPeerTlsPin) {
+        Add-Check "客户端从信令下发拿到会话 pin（未传 --peer-tls-pin）" ($out -match "session_tls=1\.3") $errTail
+    }
     $video = [regex]::Match($out, "video_rx frames=(\d+) bytes=(\d+) fps=([0-9\.]+)")
     Add-Check "client 收到视频帧并解码" ($video.Success -and [int]$video.Groups[1].Value -gt 0) `
         $(if ($video.Success) { "frames=$($video.Groups[1].Value) bytes=$($video.Groups[2].Value) fps=$($video.Groups[3].Value)" } else { "无 video_rx" })

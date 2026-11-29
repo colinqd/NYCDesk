@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <string>
 
 #include "nycdesk/common/status.hpp"
 
@@ -42,6 +43,41 @@ struct PrivacyScreenResult {
   // 平台层的原始错误码（Windows 是 GetLastError；其它平台 0）。
   // 单独带出来是因为「排除失败」在日志里不加这个数字就只剩一句「降级了」。
   std::uint32_t os_error{0};
+};
+
+// 远程解锁的结论（schema_rev 14）。与 Status 分开：这五种失败对用户的**下一步动作**
+// 完全不同，混成一个「失败」会让用户去重试一个永远不会成功的口令，而 Windows 的账户
+// 锁定策略会把这种重试变成事故。
+enum class UnlockResult : std::uint8_t {
+  Unlocked = 0,
+  WrongPassword = 1,
+  NotLocked = 2,
+  // 执行端不可用：服务没装/没起/不是 SYSTEM/没有交互会话。
+  Unavailable = 3,
+  // 用户在设置里关掉了「接受远程解锁请求」。
+  Disabled = 4,
+  // 助手进程起不来、桌面切换失败、等待超时这类内部失败。
+  Failed = 5,
+  // 本端根本没有远程解锁能力（非 Windows 平台、或没有会话控制后端）。
+  NotSupported = 6,
+};
+
+const char* UnlockResultName(UnlockResult result) noexcept;
+
+// 远程解锁开关的真值。**来自 SCM 实查**，不是会话层缓存，也不是服务进程里的一个标志。
+//
+// 为什么开关就是「服务跑没跑」：用户要管的是这件事——服务停着，命名管道上根本没人接，
+// 不会有人读口令、不会有人往登录界面输入。机器层面的关闭比任何进程内布尔量都硬。
+//
+// 两个维度必须分开：running（SCM 真值）与 available（此刻能不能真解锁：还需要有交互会话）。
+// 合成一个值，UI 就只能显示「已停止」或「不可用」中的一种，而两种情形的下一步动作不同
+// （去设置里打开 / 去登录）。
+struct UnlockServiceState {
+  bool installed{false};
+  bool running{false};
+  bool available{false};
+  // 人类可读补充说明（平台层从 SCM 拿到的原因，含「需要管理员权限」这类能照做的结论）。
+  std::string reason;
 };
 
 // 平台钩子。实现只在平台层；common 只认这个接口（与 InputBackend / CaptureBackend 同一模式）。
@@ -74,6 +110,20 @@ class SessionControlBackend {
   // 「通知」与「500ms 轮询」是两条完全不同的时间线，日志里不写清楚就只能靠猜。
   virtual bool LockStateWatchPolls() const { return false; }
   virtual void UnwatchLockState() {}
+
+  // 远程解锁（schema_rev 14）。password 由调用方（会话层）清零其副本，实现方**不得**
+  // 保存、记录或转发到任何持久位置；返回时它已经不能再被使用。
+  // 默认 NotSupported：非 Windows 平台没有这条能力，如实回错比假装支持便宜。
+  virtual UnlockResult UnlockSession(const std::string& /*password*/, std::string* /*detail*/) {
+    return UnlockResult::NotSupported;
+  }
+  // 查 SCM 里的真状态。默认「未安装」：没有实现的平台不能说「开着」。
+  virtual UnlockServiceState QueryUnlockService() { return UnlockServiceState{}; }
+  // 启停服务。成功时把**实查**到的状态写进 *state（而不是回显入参）：启停可能超时、
+  // 可能被组策略挡回，回显入参就是一个假真值。
+  virtual Status SetUnlockServiceEnabled(bool /*enabled*/, UnlockServiceState* /*state*/) {
+    return Status::NotSupported;
+  }
 };
 
 // 隐私遮罩的会话级状态机。语义只有三条：

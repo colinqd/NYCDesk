@@ -40,6 +40,20 @@ Status ReadFrameFromPipe(HANDLE pipe, std::vector<std::uint8_t>* frame, std::uin
 // 写一整帧（一次写不完就返回 IoError：帧很小，部分写在本地管道上意味着链路已坏）。
 Status WriteFrameToPipe(HANDLE pipe, ByteSpan frame);
 
+// 会话锁状态：WTSSessionInfoEx 的 SessionFlags 是唯一权威回答（事件日志取决于审计策略、
+// LockApp 可能常驻、安全桌面是否可见靠眼睛）。返回 false = 查不到，**不是**「未锁」。
+bool IsSessionLocked(int session_id, bool* locked, std::string* detail);
+
+// 在**目标会话**里以 SYSTEM 起助手进程，口令经匿名管道交给它（绝不进命令行、不落盘）。
+// 返回助手退出码（0 成功 / 2 口令被拒或无法判定 / 3 非锁屏态 / 4 权限或桌面不可用），
+// -1 = 进程起不来（权限、路径、CreateProcessAsUser 失败）。
+int LaunchUnlockHelper(int session_id, const std::string& exe_path, const std::string& password,
+                       std::uint32_t timeout_ms);
+
+// 助手进程入口（同一个 exe 的 `helper --session N`）：从 stdin 读口令，在锁屏安全桌面上输入，
+// 轮询到解锁或超时。**任何情况下都不打印口令**。
+int RunUnlockHelper(int session_id);
+
 // 服务主循环 / 前台模式下跑同一套循环。
 struct ServiceOptions {
   int session_id{-1};
@@ -50,7 +64,10 @@ int RunService(const ServiceOptions& options);
 
 // 服务端：在当前线程切到活动输入桌面并注入。每个连接处理线程各持一个实例
 // （SendInput 作用在**调用线程**的输入桌面上，共用实例就会跨线程抢桌面）。
-std::unique_ptr<RequestHandler::Sink> CreateSystemInputSink();
+// target_session 是这条连接对应的会话：解锁要往**那个**会话里投放助手进程。
+// 「开不开」不在这里判：服务停着就没人接这条管道，进程内再放一个标志只会让
+// 「服务在跑但什么都不干」这种状态变得合法。
+std::unique_ptr<RequestHandler::Sink> CreateSystemInputSink(int target_session);
 
 // 宿主侧：连到 `\\.\pipe\nycdesk-input-<session>` 的传输实现。
 std::unique_ptr<PipeTransport> CreateNamedPipeTransport(int session_id);

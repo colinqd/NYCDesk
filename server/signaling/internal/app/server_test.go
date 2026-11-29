@@ -311,3 +311,43 @@ func TestMainFlagsAreSharedBetweenPlatforms(t *testing.T) {
 		t.Fatalf("-h 应返回 0，实际 %d", code)
 	}
 }
+
+// schema_rev 15：宿主注册时上报的会话证书 pin，必须原样出现在 lookup_reply.device 里。
+//
+// 这是「用户只输 6 位配对码」能否成立的那一跳：会话 pin 是每台被控端各自的证书，
+// 客户端拿不到就只能让用户抄 64 位 hex。服务器在这里的职责只有一条——转发，不校验、不补造。
+func TestLookupReplyCarriesSessionPin(t *testing.T) {
+	addr, _ := harness.StartServer(t, nil)
+	host := harness.Dial(t, addr)
+	client := harness.Dial(t, addr)
+
+	const pin = "b4dda2d562468a1ef4bace50bd49b6cc7d7bcafc5aa009c22d6512cd683d5d9f"
+	request := harness.RegisterRequest("dev-session-pin")
+	request.SessionPin = pin
+	host.Send(protocol.MsgSignalingRegister, request)
+	reply := harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
+
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: reply.PairCode})
+	lookupEnvelope := client.Recv()
+	lookup := harness.Decode[protocol.SignalingLookupReply](t, lookupEnvelope)
+	if lookup.Device.SessionPin != pin {
+		t.Fatalf("lookup_reply.device.session_pin 应为 %s，实际 %q", pin, lookup.Device.SessionPin)
+	}
+}
+
+// 旧宿主不报 session_pin：回包里必须是空串。**服务器不许替它编一个**——
+// 客户端拿到假 pin 的去向是「握手失败」，而空串会让它走「手填 / 拒绝明文」这条明确路径。
+func TestLookupReplyWithoutSessionPinStaysEmpty(t *testing.T) {
+	addr, _ := harness.StartServer(t, nil)
+	host := harness.Dial(t, addr)
+	client := harness.Dial(t, addr)
+
+	host.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("dev-no-pin"))
+	reply := harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
+
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: reply.PairCode})
+	lookup := harness.Decode[protocol.SignalingLookupReply](t, client.Recv())
+	if lookup.Device.SessionPin != "" {
+		t.Fatalf("宿主未上报时 session_pin 必须为空，实际 %q", lookup.Device.SessionPin)
+	}
+}

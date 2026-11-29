@@ -738,6 +738,14 @@ int main(int argc, char** argv) {
     // 屏表（schema_rev 6）：主控端要靠它决定「往哪块屏注入」，也是 display_id 的取值依据。
     // 枚举失败（无桌面）时留空表，协议里「缺省 = 单屏」的语义仍然成立。
     request.displays = nycdesk::ToProtocolDisplays(nycdesk::platform::EnumerateDisplays());
+    // 会话通道身份（schema_rev 15）：把**本次会话证书**的 SPKI pin 一并上报，lookup_reply
+    // 原样回传给主控端。用户只输 6 位配对码时，身份只能从这条路过来——这张证书是每台机器、
+    // 每次换证书都不同的，内置一个全局默认根本不可能对。
+    // 只报**证书**的 pin，不报设备身份公钥：前者决定"连到的 TLS 对端是不是它"，
+    // 后者已经被 register.pub_key + TOFU 覆盖，混在一起会让两种信任被当成一件事。
+    if (config.tls_identity != nullptr) {
+      request.session_pin = std::string(config.tls_identity->SpkiPin());
+    }
 
     nycdesk::protocol::SignalingRegisterReply reply{};
     const nycdesk::Status registered = signaling->Register(request, &reply);

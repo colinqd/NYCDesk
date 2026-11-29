@@ -112,6 +112,11 @@ class SessionGuardSink : public RequestHandler::Sink {
     }
     return inner_->InjectMouse(event, detail);
   }
+  // 解锁**不受**同会话限制：它的执行者是投放进目标会话的助手进程，而服务本身仍在会话 0。
+  // 这正是阶段 2 把「跨会话」这件事做出来的地方，所以这里直接转调内层实现。
+  UnlockOutcome Unlock(const std::string& password, std::string* detail) override {
+    return inner_->Unlock(password, detail);
+  }
 
  private:
   Status CrossSession(std::string* detail) {
@@ -145,7 +150,7 @@ void HandleConnection(HANDLE pipe, int session_id, const ServiceOptions& options
     LogLine(std::string("会话密钥不可用（") + StatusName(loaded) + "）：" + key_path);
     return;
   }
-  std::unique_ptr<RequestHandler::Sink> inner = CreateSystemInputSink();
+  std::unique_ptr<RequestHandler::Sink> inner = CreateSystemInputSink(session_id);
   SessionGuardSink sink(inner.get(), CurrentProcessSession() == session_id,
                         CurrentProcessSession(), session_id);
   RequestHandler handler(&sink, key);
