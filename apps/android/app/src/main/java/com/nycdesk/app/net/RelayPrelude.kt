@@ -39,6 +39,13 @@ object RelayPrelude {
     /** 中继的应答行最长也就几十字节；长过这个数说明对面不是中继（与 native 的 4096 同口径）。 */
     private const val MAX_LINE_BYTES = 4 * 1024
 
+    /**
+     * 等 `PAIRED` 的预算。必须**长于**中继自己的配对窗口（`relaycmd` 的 `-pair-timeout`
+     * 默认 10s），否则客户端会在中继还在等对端的时候先判"对端没出现"——那是一个错误的
+     * 结论，而且会把"被控端晚到 8 秒"变成一次假的失败。12s = 10s + 2s 网络余量。
+     */
+    private const val PAIR_BUDGET_MS = 12_000
+
     /** 前导行：`NYCDESK-RELAY/1 <role> <session_id> <token>\n`（字段顺序与中继解析一致）。 */
     fun format(endpoint: RelayEndpoint): String =
         "$MAGIC ${endpoint.role} ${endpoint.sessionId} ${endpoint.token}\n"
@@ -105,7 +112,11 @@ object RelayPrelude {
                 flush()
             }
             val input = socket.getInputStream()
-            val deadline = System.currentTimeMillis() + timeoutMs
+            // 鉴权之后的等待用中继自己的窗口（见 PAIR_BUDGET_MS）：这一段是"等对端出现"，
+            // 不是"等一条应答"，用会话握手那 6 秒会抢在中继之前下结论。
+            val pairBudgetMs = maxOf(timeoutMs, PAIR_BUDGET_MS)
+            socket.soTimeout = pairBudgetMs
+            val deadline = System.currentTimeMillis() + pairBudgetMs
             var authenticated = false
             while (true) {
                 if (System.currentTimeMillis() > deadline) {
