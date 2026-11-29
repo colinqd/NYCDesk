@@ -105,4 +105,84 @@ class SessionTransportTest {
         val decision = SessionTransport.decide(listOf(pinA, pinA), null, allowPlaintext = false)
         assertEquals(listOf(pinA), decision.pins)
     }
+
+    // —— schema_rev 15：身份随配对码下发 ——
+    //
+    // 这一组守的是「用户只输 6 位码」这件事能成立，同时不许它盖过更可信的来源。
+
+    private val pinFromServer = "c".repeat(64)
+
+    @Test
+    fun lookupPinIsUsedWhenNothingElseIsConfigured() {
+        // 没有任何本地身份时，服务器转述的会话 pin 就是唯一来源——这正是普通用户的路径。
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = null,
+            allowPlaintext = false,
+            fromLookup = pinFromServer,
+        )
+        assertEquals(SessionTransport.Mode.Tls, decision.mode)
+        assertEquals(listOf(pinFromServer), decision.pins)
+    }
+
+    @Test
+    fun manifestPinsBeatLookupPin() {
+        // manifest 是**签名**过的，lookup 只是服务器转述：前者更可信，不能被后者顶掉。
+        val decision = SessionTransport.decide(
+            configured = listOf(pinA),
+            typed = null,
+            allowPlaintext = false,
+            fromLookup = pinFromServer,
+        )
+        assertEquals(listOf(pinA), decision.pins)
+    }
+
+    @Test
+    fun typedPinBeatsLookupPin() {
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = pinB,
+            allowPlaintext = false,
+            fromLookup = pinFromServer,
+        )
+        assertEquals(listOf(pinB), decision.pins)
+    }
+
+    @Test
+    fun lookupPinIsNormalized() {
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = null,
+            allowPlaintext = false,
+            fromLookup = pinFromServer.uppercase(),
+        )
+        assertEquals(listOf(pinFromServer), decision.pins)
+    }
+
+    @Test
+    fun invalidLookupPinFallsThroughToRefusal() {
+        // 服务器给了个格式不对的串：**不能**拿它去握手（会变成一次 TLS 失败），
+        // 也不能因此放行明文；如实拒绝并说清缺什么。
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = null,
+            allowPlaintext = false,
+            fromLookup = "not-a-pin",
+        )
+        assertEquals(SessionTransport.Mode.Refused, decision.mode)
+        assertTrue(decision.error!!.contains("会话证书 pin"))
+    }
+
+    @Test
+    fun missingLookupPinStillRefusesAndMentionsUpgrade() {
+        // 旧被控端不报 session_pin：拒绝，并且提示「升级被控端 / 手填」。
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = null,
+            allowPlaintext = false,
+            fromLookup = "",
+        )
+        assertEquals(SessionTransport.Mode.Refused, decision.mode)
+        assertTrue(decision.error!!.contains("升级被控端"))
+    }
 }

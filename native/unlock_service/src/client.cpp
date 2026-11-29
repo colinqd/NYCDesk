@@ -14,10 +14,40 @@ Kind ResponseKindFor(Kind kind) {
       return Kind::KeyAck;
     case Kind::InjectMouse:
       return Kind::MouseAck;
+    case Kind::Unlock:
+      return Kind::UnlockAck;
     default:
       return Kind::Pong;
   }
 }
+
+AckStatus AckFor(UnlockOutcome outcome) {
+  switch (outcome) {
+    case UnlockOutcome::Ok:
+      return AckStatus::Ok;
+    case UnlockOutcome::WrongPassword:
+      return AckStatus::WrongPassword;
+    case UnlockOutcome::NotLocked:
+      return AckStatus::NotLocked;
+    case UnlockOutcome::Unavailable:
+      return AckStatus::Unavailable;
+    default:
+      return AckStatus::Internal;
+  }
+}
+
+// 口令在 Request 里的生命周期由这一小段守卫兜住：无论是正常返回、早退还是异常路径，
+// 离开作用域都会清零。手写在不同分支里清，漏一条就是一个长期驻留的秘密。
+class PasswordGuard {
+ public:
+  explicit PasswordGuard(std::string* value) : value_(value) {}
+  ~PasswordGuard() { ZeroizeString(value_); }
+  PasswordGuard(const PasswordGuard&) = delete;
+  PasswordGuard& operator=(const PasswordGuard&) = delete;
+
+ private:
+  std::string* value_;
+};
 
 AckStatus AckFor(Status status) {
   switch (status) {
@@ -156,6 +186,23 @@ ClientResult UnlockClient::InjectMouse(const MouseEvent& event, std::uint32_t ti
   return Send(request, Kind::MouseAck, timeout_ms);
 }
 
+ClientResult UnlockClient::Unlock(const std::string& password, std::uint32_t timeout_ms) {
+  if (password.empty() || password.size() > kMaxPasswordBytes) {
+    ClientResult result;
+    result.outcome = ClientOutcome::BadResponse;
+    result.status = Status::InvalidArgument;
+    result.detail = password.empty() ? "口令为空" : "口令过长";
+    return result;
+  }
+  Request request;
+  request.kind = Kind::Unlock;
+  request.seq = ++seq_;
+  request.password = password;
+  const ClientResult result = Send(request, Kind::UnlockAck, timeout_ms);
+  ZeroizeString(&request.password);
+  return result;
+}
+
 RequestHandler::RequestHandler(Sink* sink, const HmacKey& key) : sink_(sink), key_(key) {}
 
 Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* response) {
@@ -185,11 +232,30 @@ Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* respons
                ? Status::Ok
                : Status::Internal;
   }
+  // 从这一行起口令已经在手里了：守卫保证它在本函数任何出口都被清零。
+  PasswordGuard password_guard(&request.password);
   std::string detail;
   Status outcome = Status::Ok;
   switch (request.kind) {
     case Kind::Ping:
       break;
+    case Kind::Unlock: {
+      ++unlock_attempts_;
+      // 口令**不进入 detail**：那条字符串会被写回对端并进日志，口令进去就等于落盘。
+      const UnlockOutcome unlock = sink_ == nullptr ? UnlockOutcome::Unavailable
+                                                    : sink_->Unlock(request.password, &detail);
+      last_unlock_outcome_ = unlock;
+      if (unlock == UnlockOutcome::Ok) {
+        ++applied_;
+      } else {
+        ++rejected_;
+      }
+      if (!WriteResponse(response, key_, Kind::UnlockAck, request.seq, AckFor(unlock),
+                         unlock == UnlockOutcome::Ok ? std::string() : detail)) {
+        return Status::Internal;
+      }
+      return Status::Ok;
+    }
     case Kind::InjectKey:
       modifier_mismatch_ = !mods_.Observe(request.key);
       outcome = sink_->SwitchToActiveDesktop(&detail);

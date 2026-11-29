@@ -56,11 +56,13 @@ std::uint64_t ReadU64(const std::uint8_t* p) {
 }
 
 bool IsRequestKind(Kind kind) {
-  return kind == Kind::Ping || kind == Kind::InjectKey || kind == Kind::InjectMouse;
+  return kind == Kind::Ping || kind == Kind::InjectKey || kind == Kind::InjectMouse ||
+         kind == Kind::Unlock;
 }
 
 bool IsResponseKind(Kind kind) {
-  return kind == Kind::Pong || kind == Kind::KeyAck || kind == Kind::MouseAck;
+  return kind == Kind::Pong || kind == Kind::KeyAck || kind == Kind::MouseAck ||
+         kind == Kind::UnlockAck;
 }
 
 // 把「头 + 载荷 + MAC」拼成一帧。载荷内容由调用方先写进 scratch。
@@ -204,7 +206,50 @@ bool DecodeMouseBody(ByteSpan body, MouseEvent* mouse) {
   return true;
 }
 
+// 口令体：u16 长度 + UTF-8 字节。长度是显式的而不是靠「剩下的都是口令」：
+// 解码层要能在不猜的前提下判断「这条帧里到底有没有多余字节」。
+bool EncodePasswordBody(const std::string& password, std::vector<std::uint8_t>* body) {
+  if (password.empty() || password.size() > kMaxPasswordBytes) {
+    return false;
+  }
+  PushU16(body, static_cast<std::uint16_t>(password.size()));
+  body->insert(body->end(), password.begin(), password.end());
+  return true;
+}
+
+bool DecodePasswordBody(ByteSpan body, std::string* password) {
+  if (body.size < 2) {
+    return false;
+  }
+  const std::size_t length = ReadU16(body.data);
+  if (length == 0 || length > kMaxPasswordBytes || body.size != 2 + length) {
+    return false;
+  }
+  password->assign(reinterpret_cast<const char*>(body.data + 2), length);
+  return true;
+}
+
 }  // namespace
+
+void Zeroize(void* data, std::size_t size) noexcept {
+  if (data == nullptr || size == 0) {
+    return;
+  }
+  // volatile 指针：让每一次写都必须发生（std::fill/PageZero 都可能被优化掉）。
+  volatile std::uint8_t* bytes = static_cast<volatile std::uint8_t*>(data);
+  while (size-- > 0) {
+    *bytes++ = 0;
+  }
+}
+
+void ZeroizeString(std::string* value) noexcept {
+  if (value == nullptr || value->empty()) {
+    return;
+  }
+  Zeroize(value->data(), value->size());
+  value->clear();
+  value->shrink_to_fit();
+}
 
 bool ParseHexKey(std::string_view hex, HmacKey* out) {
   if (out == nullptr || hex.size() != 64) {
@@ -243,6 +288,8 @@ Status EncodeRequest(const HmacKey& key, const Request& request, std::vector<std
     if (!EncodeKeyBody(request.key, &body)) return Status::InvalidArgument;
   } else if (request.kind == Kind::InjectMouse) {
     if (!EncodeMouseBody(request.mouse, &body)) return Status::InvalidArgument;
+  } else if (request.kind == Kind::Unlock) {
+    if (!EncodePasswordBody(request.password, &body)) return Status::InvalidArgument;
   }
   return Seal(key, request.kind, request.seq, MakeSpan(body.data(), body.size()), out);
 }
@@ -282,6 +329,12 @@ Decoded DecodeRequest(const HmacKey& key, ByteSpan frame, Request* out) {
     case Kind::InjectMouse:
       if (!DecodeMouseBody(parsed.body, &request.mouse)) return Decoded{Reject::Malformed};
       break;
+    case Kind::Unlock:
+      if (!DecodePasswordBody(parsed.body, &request.password)) {
+        ZeroizeString(&request.password);
+        return Decoded{Reject::Malformed};
+      }
+      break;
     default:
       return Decoded{Reject::BadKind};
   }
@@ -302,7 +355,7 @@ Decoded DecodeResponse(const HmacKey& key, ByteSpan frame, Response* out) {
   }
   const std::uint8_t status = parsed.body.data[0];
   const std::size_t detail_len = parsed.body.data[1];
-  if (status > static_cast<std::uint8_t>(AckStatus::Internal) ||
+  if (status > kMaxAckStatus ||
       detail_len > kMaxDetailBytes || parsed.body.size != kAckPrefix + detail_len) {
     return Decoded{Reject::Malformed};
   }

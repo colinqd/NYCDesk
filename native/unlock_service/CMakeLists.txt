@@ -19,6 +19,9 @@ add_library(nycdesk_unlock_core STATIC
   src/control.cpp
   src/client.cpp
   src/keyfile.cpp
+  # 服务状态名与 ctl 的 --json 输出（纯逻辑：单测钉住 service/running 一致性）。
+  src/service_state.cpp
+  src/service_json.cpp
 )
 target_include_directories(nycdesk_unlock_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(nycdesk_unlock_core PUBLIC nycdesk_common)
@@ -40,6 +43,10 @@ if(WIN32)
     src/pipe_win.cpp
     src/inject_win.cpp
     src/service_win.cpp
+    # 服务的 SCM 真状态与启停：客户端设置里的「远程解锁」开关就是它，不是进程内标志。
+    src/service_state_win.cpp
+    # 会话内助手：唯一在锁屏安全桌面上输入口令的地方（CreateProcessAsUser 投放 + 匿名管道送口令）。
+    src/helper_win.cpp
   )
   target_link_libraries(nycdesk_unlock_platform PUBLIC nycdesk_unlock_core
     # advapi32：SCM 与安全描述符；user32：SendInput/桌面；wtsapi32：会话令牌与活动会话查询；
@@ -76,6 +83,7 @@ add_executable(unlock_service_tests
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_control_test.cpp
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_client_test.cpp
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_keyfile_test.cpp
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_service_json_test.cpp
 )
 target_include_directories(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_TEST_DIR})
 target_link_libraries(unlock_service_tests PRIVATE nycdesk_unlock_core)

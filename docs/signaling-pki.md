@@ -119,7 +119,21 @@ sudo bash install-signaling.sh signal.example.com 8443 \
 换 CA 的完整步骤见 `docs/signaling-deploy-runbook.md` §6；`gen-server-cert.sh --force`
 与 `install-signaling.sh` 都会在 pin 变化时打印新旧值。
 
-## 6. 禁止清单
+## 6. manifest：让客户端不用手抄 pin
+
+`pki/manifest.json` 是**签名后的端点配置**（`docs/pin-manifest.md`），`pki/manifest-pub.pem` 是它的
+验签公钥，两者都随客户端发布（客户端把前者的内容打进 assets、把后者的 SPKI 内置进 `TrustKeys`）。
+签名私钥不进仓库，见 `pki/README.md`。
+
+与本文的关系只有三条：
+
+1. manifest 里的 `pins` 就是第 1 节那个 **签发 CA 的 SPKI pin**；换 CA 才换它。
+2. `session_pins` **故意留空**：会话通道对端（Windows 宿主）用进程内一次性自签证书，没有稳定 pin。
+   要把它写进 manifest，得先给宿主配固定 PFX（运维部署的身份），那本身是一次 pin 变更。
+3. 换 pin ⇒ 重签 manifest（`version` 递增）⇒ **重新发版客户端**。这是冷签名的固有代价，
+   所以「换地址/换 CA」要当成一次发布动作，而不是运维随手一改。
+
+## 7. 禁止清单
 
 - **不要**在客户端保留"跳过校验"的开关（`--tls-insecure` 之类）：`signtool` 刻意没有这个参数，
   要连自签服务端就 `--tls-ca` + `--tls-pin`。

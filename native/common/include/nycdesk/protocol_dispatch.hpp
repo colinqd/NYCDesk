@@ -181,6 +181,42 @@ inline bool LooksLikeLockState(std::string_view text) {
     return false;
   }
   return IsLockStateJson(root);
+// 远程解锁族（schema_rev 14）：unlock / unlock_ack / unlock_service_get /
+// unlock_service_set / unlock_service_state。
+//
+// 判别仍然只靠 action + 结构，不靠「有没有 password 键」：口令字段可以被空字符串顶掉，
+// 而 `ok` 是 required bool，三端生成器都必然写出来，请求与应答才能稳定分开。
+inline bool IsUnlockJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::Unlock &&
+         root.Find("seq") != nullptr && root.Find("ok") == nullptr;
+}
+
+inline bool IsUnlockAckJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::Unlock &&
+         root.Find("ok") != nullptr;
+}
+
+inline bool IsUnlockServiceGetJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::UnlockServiceGet &&
+         root.Find("seq") != nullptr;
+}
+
+inline bool IsUnlockServiceSetJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::UnlockServiceSet &&
+         root.Find("seq") != nullptr && root.Find("enabled") != nullptr;
+}
+
+// 状态回包：get 与 set 共用这一条，所以「谁问的」要看收到的 seq 与客户端自己记的请求，
+// 判定表在客户端（服务端只负责如实回）。带 running+available 才算状态，缺一不可：
+// 只有 running 的帧与 set 请求不可区分（镜像方向也不该被猜）。
+inline bool IsUnlockServiceStateJson(const json::Value& root) noexcept {
+  ControlAction action{};
+  return ControlActionOf(root, &action) && action == ControlAction::UnlockServiceState &&
+         root.Find("running") != nullptr && root.Find("available") != nullptr;
 }
 
 // 只有 wire 文本、还没解析的消费方用这个入口。

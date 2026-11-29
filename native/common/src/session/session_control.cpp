@@ -17,6 +17,26 @@ const char* PrivacyScreenOutcomeName(PrivacyScreenOutcome outcome) noexcept {
   return "unknown";
 }
 
+const char* UnlockResultName(UnlockResult result) noexcept {
+  switch (result) {
+    case UnlockResult::Unlocked:
+      return "unlocked";
+    case UnlockResult::WrongPassword:
+      return "wrong_password";
+    case UnlockResult::NotLocked:
+      return "not_locked";
+    case UnlockResult::Unavailable:
+      return "unavailable";
+    case UnlockResult::Disabled:
+      return "disabled";
+    case UnlockResult::Failed:
+      return "failed";
+    case UnlockResult::NotSupported:
+      return "not_supported";
+  }
+  return "unknown";
+}
+
 PrivacyScreenControl::PrivacyScreenControl(SessionControlBackend* backend) : backend_(backend) {}
 
 PrivacyScreenControl::~PrivacyScreenControl() {

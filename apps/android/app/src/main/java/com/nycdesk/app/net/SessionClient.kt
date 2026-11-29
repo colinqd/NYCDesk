@@ -308,6 +308,18 @@ class SessionClient(
      */
     fun requestLockScreen(seq: Long) = sendRaw(Msg.lockScreen(seq))
 
+    /**
+     * 发一条解锁请求。口令**不进日志**：这里不打印、不抛含口令的异常。
+     */
+    fun requestUnlock(seq: Long, password: String) = sendRaw(Msg.unlock(seq, password))
+
+    /** 查被控端解锁服务的真状态（SCM 实查），回包是 unlock_service_state。 */
+    fun requestUnlockService(seq: Long) = sendRaw(Msg.unlockServiceGet(seq))
+
+    /** 启停被控端的解锁服务（true = 启动）。 */
+    fun setUnlockService(seq: Long, enabled: Boolean) =
+        sendRaw(Msg.unlockServiceSet(seq, enabled))
+
     /** 显示/撤掉被控端隐私遮罩（`session.privacy_screen`，schema_rev 12）。结果以 ack 为准。 */
     fun setPrivacyScreen(seq: Long, enabled: Boolean) = sendRaw(Msg.privacyScreen(seq, enabled))
 

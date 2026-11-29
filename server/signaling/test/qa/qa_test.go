@@ -1166,11 +1166,12 @@ func TestProcessFullChain(t *testing.T) {
 	if !ok {
 		t.Fatalf("lookup_reply.device 缺失或不是对象：%v", lookupBody)
 	}
-	// DeviceInfo 只允许 device_id / pub_key / profile / capabilities / displays
-	// （schema 明令禁止 addr / last_seen；displays 是 schema_rev 6 的多屏上报字段）
+	// DeviceInfo 只允许 device_id / pub_key / profile / capabilities / displays / session_pin
+	// （schema 明令禁止 addr / last_seen；displays 是 schema_rev 6 的多屏上报字段；
+	//  session_pin 是 schema_rev 15 的会话通道身份，由宿主自报、服务器原样转发）
 	assertKeys(t, "DeviceInfo", dev,
 		[]string{"device_id"},
-		[]string{"pub_key", "profile", "capabilities", "displays"})
+		[]string{"pub_key", "profile", "capabilities", "displays", "session_pin"})
 	for _, forbidden := range []string{"addr", "last_seen", "LastSeen", "Addr", "ID", "PairCode"} {
 		if _, hit := dev[forbidden]; hit {
 			t.Fatalf("DeviceInfo 泄漏服务器内部字段 %q：%v", forbidden, dev)
