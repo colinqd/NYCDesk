@@ -10,14 +10,14 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/common` | 118 | 17771 |
+| `native/common` | 118 | 17852 |
 | `apps/desktop_ui/lib` | 48 | 13048 |
 | `server/signaling/internal` | 73 | 14816 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 4 | 711 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 9 | 1529 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 9 | 1552 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 |
 
-共享合计：**48114** 行。
+共享合计：**48218** 行。
 
 ### 1.2 平台适配层代码
 
@@ -25,19 +25,19 @@
 |---|---|---|
 | `native/win_media` | 46 | 11135 |
 | `native/linux_media` | 43 | 6055 |
-| `apps/android/app/src/main` | 37 | 6874 |
+| `apps/android/app/src/main` | 38 | 7061 |
 
-平台合计：**24064** 行。
+平台合计：**24251** 行。
 
-**复用率 = 48114 / (48114 + 24064) = 66.7%** → PASS（阈值 ≥ 60%）
+**复用率 = 48218 / (48218 + 24251) = 66.5%** → PASS（阈值 ≥ 60%）
 
-> 判定依据：平台层 LOC = 24064，分母可区分。
+> 判定依据：平台层 LOC = 24251，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：11234 / 770531，重复率 **1.46%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。
+重复 token：11234 / 773756，重复率 **1.45%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。
 
-诊断口径（额外纳入 Python 工具链）：15602 / 837411 token，**1.86%**。
+诊断口径（额外纳入 Python 工具链）：15602 / 840636 token，**1.86%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -52,7 +52,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
   2. `harness.Dial` 与 `harness.DialWS` 的「拨号 + 失败即 Fatal」同构 → `harness.dialTCP`；
   3. 收尾轮（F10/F11）新增 ws 客户端 + 真子进程 e2e 后一度冲到 2.87%，继续按消除重复处理：
      三处「关闭幂等」→ `assertCloseIsIdempotent`、四处「协议错误 + 文案」→ `assertBadFrameMentions`、两处「跳握手 + 读帧」→ `readClientFrame`、两处 126/127 扩展长度 → `decodeTestFrameLength`（测试侧独立实现）、两处半关闭断言 → `assertServerClosedAfterHalfClose`、三处配对码失效 → `assertPairCodeInvalid`、生产侧帧组装 → `ws_frame.go`（`appendFrame`/`frameWriter`）。
-  净效果：重复率由修复前的 1.83% 降到 **1.46%**（没有排除文件、没有调阈值）。
+  净效果：重复率由修复前的 1.83% 降到 **1.45%**（没有排除文件、没有调阈值）。
 
 剩余重复（约 1.5%）的主体是 `ws.go` ↔ `ws_client.go` 的**镜像**代码（`readFrame` / `ReadMessage`：掩码校验方向相反、错误文案不同）。硬合成一份只会引入一个「角色开关」，比两份 20 行更难读，也更容易在 F2 的校验位置上出错，故保留并在代码注释里写明理由；其余是 Go 测试的断言样板（`if err := ...; !errors.Is(...) { t.Fatalf(...) }`），再抽 helper 会把期望值与上下文藏进参数。
 
@@ -63,18 +63,18 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 目录 | 文件数 | 代码行 | 归属 |
 |---|---|---|---|
-| `native/common` | 118 | 17771 | 共享 |
+| `native/common` | 118 | 17852 | 共享 |
 | `apps/desktop_ui/lib` | 48 | 13048 | 共享 |
 | `server/signaling/internal` | 73 | 14816 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 4 | 711 | 共享 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 9 | 1529 | 共享 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 9 | 1552 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 | 共享 |
 | `native/win_media` | 46 | 11135 | 平台 |
 | `native/linux_media` | 43 | 6055 | 平台 |
-| `apps/android/app/src/main` | 37 | 6874 | 平台 |
+| `apps/android/app/src/main` | 38 | 7061 | 平台 |
 | `protocol` | 10 | 2871 | 工具/文档（不计入复用率） |
 | `tools` | 67 | 12020 | 工具/文档（不计入复用率） |
-| `tests` | 95 | 14564 | 工具/文档（不计入复用率） |
+| `tests` | 95 | 14649 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录单目录上限 15000 行 → PASS。
@@ -83,10 +83,10 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 指标 | 实测 | 阈值 | 结论 |
 |---|---|---|---|
-| 复用率 | 66.7% | ≥ 60% | PASS |
-| 重复率（门禁口径） | 1.46% | ≤ 3% | PASS |
+| 复用率 | 66.5% | ≥ 60% | PASS |
+| 重复率（门禁口径） | 1.45% | ≤ 3% | PASS |
 | 重复率（含 Python 工具链，诊断） | 1.86% | — | 观测项 |
-| 平台目录 LOC | 24064 | ≤ 15000 | PASS |
+| 平台目录 LOC | 24251 | ≤ 15000 | PASS |
 
 ## 5. QA 缺陷修复（F1–F11）对本报告指标的影响
 
@@ -101,7 +101,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | 新增 `tests/native/protocol_header_test.cpp`（F10） | — | 8 个用例覆盖媒体头字节序/越界/非对齐/布局 | 不影响本报告的代码规模指标（测试不计入共享 LOC） |
 | 协议元数据：`lookup_reply.device` 标 `required = true`（生成器暂不消费） | 无 | 元数据已立、校验未自动生效 | 不影响生成物结构与门禁项（`checks=18` 不变）；e2e 兜底 |
 | 平台层 LOC（未变） | 0 | 0 | 复用率仍然 `n/a`（分母为零，不判定） |
-| 重复率（收尾轮） | 2.87%（新增 ws 客户端与真进程用例后） | **1.46%** | 靠抽 7 组 helper 真消除，未排除文件、未调阈值（见 §2 第 3 条） |
+| 重复率（收尾轮） | 2.87%（新增 ws 客户端与真进程用例后） | **1.45%** | 靠抽 7 组 helper 真消除，未排除文件、未调阈值（见 §2 第 3 条） |
 
 结论：本轮修复没有放宽任何阈值，也没有把文件加进排除列表；重复率与共享代码量都是真实变化。
 
