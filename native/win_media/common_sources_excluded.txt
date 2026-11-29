@@ -1,0 +1,14 @@
+# native/common 里编过、但 win_media 那份 nycdesk_common 清单不编的文件。
+#
+# 为什么需要这张表（2026-11-29 的事故）：两份清单都是手写的，而只有 native/common 那份
+# 被 MinGW 全量构建 + ctest 覆盖。从 common 搬一个文件进产品路径、却忘了同步 win_media
+# 清单时，MinGW 46/46 与门禁 7/7 全绿，直到 MSVC 全量构建才炸出 LNK2019。
+# 有了这张表，`tools/ci/common_source_sync.py` 就能把「漏编」和「有意不编」分开。
+#
+# 格式：`<相对 native/common/src 的路径>  # <理由>`。理由必填，理由过期的排除要删掉。
+# 新增一条排除 = 一次决定；不写理由的排除与漏编无法区分，门禁会判失败。
+
+capture_ladder.cpp          # Windows 的采集阶梯在平台层自己实现（DXGI/WGC/GDI），本文件在 win_media 里只有注释引用
+media/nv12_to_rgba.cpp      # Linux CPU 上屏的 NV12→RGBA；Windows 走 D3D11 共享纹理，不需要 CPU 转换
+profile_config.cpp          # Windows 侧没有消费方（配置读取在被控端宿主壳里走平台实现）
+session_state.cpp           # win_internal.hpp 明确不允许 include 它；Windows 侧没有消费方
