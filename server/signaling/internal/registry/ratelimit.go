@@ -59,6 +59,12 @@ func limiterKey(addr string) string {
 
 // allow 报告当前是否允许再尝试；不允许时给出建议的重试等待。
 func (l *ipLimiter) allow(addr string, now time.Time) (bool, time.Duration) {
+	// max <= 0 = 关闭限流（联调开关）。判定放在最前面、且 fail 也据此不记账：
+	// "关掉"如果只是不拦截而照旧计数，等于关了一半 —— 内存照涨，而且打开开关的瞬间
+	// 会把调试期间的失败一次性兑现成封禁。
+	if l.max <= 0 {
+		return true, 0
+	}
 	key := limiterKey(addr)
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -79,6 +85,9 @@ func (l *ipLimiter) allow(addr string, now time.Time) (bool, time.Duration) {
 
 // fail 记一次失败。
 func (l *ipLimiter) fail(addr string, now time.Time) {
+	if l.max <= 0 {
+		return
+	}
 	key := limiterKey(addr)
 	l.mu.Lock()
 	defer l.mu.Unlock()

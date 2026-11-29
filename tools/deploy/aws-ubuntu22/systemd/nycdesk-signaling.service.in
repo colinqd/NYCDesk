@@ -34,7 +34,10 @@ WorkingDirectory=@INSTALL_DIR@
 # 为什么不用 0640 root:nycdesk：那样服务用户能读，但 0600 的语义就没了；
 # 而 0600 + 直接由 nycdesk 拥有，则服务被拿下后攻击者能替换自己的身份文件。
 # LoadCredential 同时满足"磁盘上只有 root 能读"与"服务能读"，与 relay 的密钥同一个做法。
-ExecStart=@INSTALL_DIR@/bin/@BIN_NAME@ -listen 0.0.0.0:@SIGNALING_PORT@ -transport ndjson -hook-addr 127.0.0.1:@HOOK_PORT@ -tls-cert ${CREDENTIALS_DIRECTORY}/server.pem -tls-key ${CREDENTIALS_DIRECTORY}/server.key -tls-min 1.3 -require-tls -identity-store @STATE_DIR@/device_identities.json -log-pin -log-level info
+# @RELAXED_ARGS@ 由安装脚本填充「临时放行」参数（--pair-code-ttl / --lookup-fail-limit），
+# 常态为空。放在这里而不是让运维手改单元：手改会在下次安装时被模板覆盖，
+# 而覆盖得悄无声息 —— 放行开关被关掉没人知道，比没开更糟。
+ExecStart=@INSTALL_DIR@/bin/@BIN_NAME@ -listen 0.0.0.0:@SIGNALING_PORT@ -transport ndjson -hook-addr 127.0.0.1:@HOOK_PORT@ -tls-cert ${CREDENTIALS_DIRECTORY}/server.pem -tls-key ${CREDENTIALS_DIRECTORY}/server.key -tls-min 1.3 -require-tls -identity-store @STATE_DIR@/device_identities.json -log-pin -log-level info@RELAXED_ARGS@
 LoadCredential=server.pem:@INSTALL_DIR@/tls/server.pem
 LoadCredential=server.key:@INSTALL_DIR@/tls/server.key
 
