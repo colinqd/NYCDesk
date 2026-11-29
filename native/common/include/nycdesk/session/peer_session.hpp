@@ -114,6 +114,16 @@ class PeerSession {
   using PrivacyScreenHandler =
       std::function<void(const protocol::PrivacyScreen& request, protocol::PrivacyScreenAck* ack)>;
 
+  // 远程解锁（schema_rev 14）。与 lock_screen 同一形态：处理器直接填好 ack 再返回。
+  // 为什么 unlock 不返回 Status：它的四种失败（口令被拒/非锁屏态/执行端不可用/被用户关闭）
+  // 是**业务结论**，不是错误传播；让会话层去翻译就得在 common 里再判一遍平台语义。
+  using UnlockHandler =
+      std::function<void(const protocol::Unlock& request, protocol::UnlockAck* ack)>;
+  // 开关族。get 与 set 共用同一个处理器：两者的结果都是「现在的真值」，
+  // 分成两个 handler 会让「set 之后立刻 get 到旧值」这类竞态多一处可写代码的地方。
+  using UnlockServiceHandler =
+      std::function<void(bool set, bool enabled, protocol::UnlockServiceState* state)>;
+
   // CONFIG（session.config，id=5）能力判定：返回 NotSupported 表示本端不具备请求的
   // 编码能力组合，会话层据此回 CAPABILITY_UNSUPPORTED。
   //
@@ -154,6 +164,8 @@ class PeerSession {
   // 一旦与会话无关的调用点各写一份，线上就会出现「ack 缺 capature_excluded」这类事。
   Status SendLockScreenAck(const protocol::LockScreenAck& ack);
   Status SendPrivacyScreenAck(const protocol::PrivacyScreenAck& ack);
+  Status SendUnlockAck(const protocol::UnlockAck& ack);
+  Status SendUnlockServiceState(const protocol::UnlockServiceState& state);
   // 会话锁状态推送（schema_rev 13）：单向，不期望回执。
   Status SendLockState(const protocol::LockState& state);
 
@@ -206,6 +218,10 @@ class PeerSession {
   void SetPrivacyScreenHandler(PrivacyScreenHandler handler) {
     privacy_screen_handler_ = std::move(handler);
   }
+  void SetUnlockHandler(UnlockHandler handler) { unlock_handler_ = std::move(handler); }
+  void SetUnlockServiceHandler(UnlockServiceHandler handler) {
+    unlock_service_handler_ = std::move(handler);
+  }
 
   // 幂等：每个方向各发一次 LocalClose，然后关通道。
   void Close();
@@ -252,6 +268,8 @@ class PeerSession {
   ReleaseHandler release_handler_;
   LockScreenHandler lock_screen_handler_;
   PrivacyScreenHandler privacy_screen_handler_;
+  UnlockHandler unlock_handler_;
+  UnlockServiceHandler unlock_service_handler_;
 
   std::vector<std::uint8_t> incoming_;
   std::map<std::string, std::unique_ptr<media::VideoReceiver>> receivers_;

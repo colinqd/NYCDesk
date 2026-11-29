@@ -255,3 +255,45 @@ TEST(unlock_protocol_hex_key_parsing) {
   CHECK(!ParseHexKey(std::string(63, 'a'), &key));
   CHECK(!ParseHexKey(std::string(64, 'z'), &key));
 }
+
+
+TEST(unlock_protocol_roundtrip_password) {
+  const HmacKey key = KeyWithSeed(0xA0);
+  Request request;
+  request.kind = Kind::Unlock;
+  request.seq = 11;
+  request.password = "正确口令-123";
+  std::vector<std::uint8_t> frame;
+  CHECK(EncodeRequest(key, request, &frame) == Status::Ok);
+  // 载荷 = u16 长度 + 口令字节，没有别的填充。
+  CHECK_EQ(frame.size(), kHeaderBytes + 2 + request.password.size() + kMacBytes);
+
+  Request decoded;
+  CHECK(DecodeRequest(key, MakeSpan(frame.data(), frame.size()), &decoded).ok());
+  CHECK_EQ(static_cast<int>(decoded.kind), static_cast<int>(Kind::Unlock));
+  CHECK(decoded.password == request.password);
+  ZeroizeString(&decoded.password);
+  CHECK(decoded.password.empty());
+}
+
+TEST(unlock_protocol_rejects_bad_password_bodies) {
+  const HmacKey key = KeyWithSeed(0xA1);
+  Request request;
+  request.kind = Kind::Unlock;
+  request.seq = 12;
+  request.password = "pw";
+  std::vector<std::uint8_t> frame;
+  CHECK(EncodeRequest(key, request, &frame) == Status::Ok);
+
+  // 长度字段声明 5 但只带 2 个字节：解码层必须拒绝，而不是把后面的 MAC 当成口令的一部分。
+  std::vector<std::uint8_t> lying = frame;
+  lying[kHeaderBytes] = 5;
+  Request decoded;
+  CHECK_EQ(static_cast<int>(DecodeRequest(key, MakeSpan(lying.data(), lying.size()), &decoded).reject),
+           static_cast<int>(Reject::BadMac));
+
+  // 空口令在编码层就被拒绝（「解锁」必须有口令；空串只可能是调用方 bug）。
+  request.password.clear();
+  std::vector<std::uint8_t> empty_frame;
+  CHECK(EncodeRequest(key, request, &empty_frame) == Status::InvalidArgument);
+}

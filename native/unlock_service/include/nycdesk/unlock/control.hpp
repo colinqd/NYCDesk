@@ -33,10 +33,17 @@ enum class ControlCommand {
   Stop,
   Query,
   Serve,
+  // 助手进程入口（由服务在目标会话里拉起，参数只有会话号；口令走 stdin 管道）。
+  Helper,
   // 宿主侧客户端（ctl）
   Ping,
   Key,
   Mouse,
+  // 远程解锁服务的真状态查询 / 启停（客户端设置项与桌面端设置页都走这两条）。
+  // 为什么在 ctl 上再开一对面而不是只留宿主内部接口：桌面端（Dart）不自己发管道帧，
+  // 用子进程调 ctl 是最小面；诊断时人也需要一条命令行能看到同一份真值。
+  Status,
+  ServicePower,
   // 生成本会话的密钥文件。宿主进程自己会调 CreateSessionKey；这条给联调/诊断用，
   // 让「服务装好了但没人写过密钥」这个状态可以一条命令跨过去。
   Keygen,
@@ -47,12 +54,16 @@ struct ControlRequest {
   // 目标会话号。-1 = 由调用方按「当前控制台会话」解析（服务端/客户端都用这一条），
   // 显式给出时用于联调多会话机器。
   int session_id{-1};
-  // 空 = 默认路径（%LOCALAPPDATA%\NYCDesk\NYCDeskInput\session-<id>.key）。
+  // 空 = 默认路径（%ProgramData%\NYCDesk\NYCDeskInput\session-<id>.key）。
   std::string key_path;
   // 仅 Serve：true = 前台控制台模式（不接 SCM）。
   bool console{false};
   // 仅 Install：要登记进 SCM 的可执行文件路径；空 = 当前进程映像路径。
   std::string exe_path;
+  // 仅 Status：输出单行 JSON（给桌面端解析；人类读直接看文本）。
+  bool json{false};
+  // 仅 ServicePower：目标状态（true = 启动服务）。
+  bool service_enabled{false};
   KeyEvent key;
   MouseEvent mouse;
   // command == Invalid 时的可读原因（直接给用户看，不复述用法全文）。
@@ -67,6 +78,8 @@ ControlRequest ParseControlArgs(int argc, const char* const* argv, bool service)
 // `sc.exe` 的参数计划（不含 "sc" 本身，逐条按顺序执行）。
 // 用 `<vector<string>>` 而不是拼一整条命令行：路径里有空格时，拼串是最常见的安装失败原因。
 std::vector<std::vector<std::string>> BuildInstallPlan(const std::string& exe_path);
+// 服务已存在时的「改成现在该有的样子」：改 binPath + 确保自启（不重建、不删配置）。
+std::vector<std::vector<std::string>> BuildUpgradePlan(const std::string& exe_path);
 std::vector<std::vector<std::string>> BuildUninstallPlan();
 std::vector<std::vector<std::string>> BuildStartPlan();
 std::vector<std::vector<std::string>> BuildStopPlan();

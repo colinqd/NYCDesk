@@ -124,7 +124,7 @@ class EndpointConfigTest {
         // 这条断言的用途是防止有人"顺手"把开发 pin 又写回内置层——那会让
         // "没有下发配置"与"下发了开发配置"在客户端眼里变成同一件事。
         val bundled = EndpointConfig.resolve(now, null)
-        assertEquals("signal.aisvr.asia", bundled.endpoint.host)
+        assertEquals("100.27.204.28", bundled.endpoint.host)
         assertTrue(bundled.endpoint.pins.isEmpty())
         assertTrue(bundled.endpoint.sessionPins.isEmpty())
         assertEquals(EndpointConfig.Source.BUNDLED, bundled.sessionPinSource)
@@ -170,12 +170,42 @@ class EndpointConfigTest {
         EndpointConfig.checkWindow(EndpointConfig.parse(expired), now)
     }
 
+    /**
+     * 内置默认必须是**生产**端点（NYCD-62 部署：100.27.204.28:8443）。用户装完只需输 6 位
+     * 配对码，端点/端口不该再手填。
+     *
+     * 为什么这条要钉死：内置地址写错时的表现是「连不上」，与「服务端没起/网络不通」完全
+     * 分不开；而换地址/换证书（换 pin）都要同步改这里并留痕，否则用户看到的是
+     * `TLS_PIN_MISMATCH`。**内置的仍然只有地址，没有身份**：pin 只能来自验签 manifest。
+     */
+    @Test
+    fun bundled_default_is_production_endpoint() {
+        val bundled = EndpointConfig.resolve(now, null)
+        assertEquals(EndpointConfig.Source.BUNDLED, bundled.source)
+        assertEquals("100.27.204.28", bundled.endpoint.host)
+        assertEquals(8443, bundled.endpoint.port)
+        assertEquals("100.27.204.28:8443", bundled.endpoint.addr)
+        assertTrue(bundled.endpoint.pins.isEmpty())
+        // 内置文档自己也要在有效窗口内，否则"出厂即过期"——用户装完就报「没有可用端点」。
+        EndpointConfig.checkWindow(EndpointConfig.parseBundled(), now)
+    }
+
+    // 用户手填覆盖优先于内置（高级用户的逃生口）：地址与端口都跟着用户走。
+    @Test
+    fun user_override_beats_bundled_default() {
+        val overridden = EndpointConfig.resolve(
+            now, null, EndpointConfig.CONFIG_FILE_NAME, EndpointConfig.Endpoint("10.0.0.9", 9000),
+        )
+        assertEquals(EndpointConfig.Source.USER, overridden.source)
+        assertEquals("10.0.0.9:9000", overridden.endpoint.addr)
+    }
+
     // 三级优先级：内置默认 < 本地配置 < 用户填写；用户省略 pins 时继承配置层。
     @Test
     fun resolve_prefersFileThenUserAndInheritsPins() {
         val fromBundled = EndpointConfig.resolve(now, null)
         assertEquals(EndpointConfig.Source.BUNDLED, fromBundled.source)
-        assertEquals("signal.aisvr.asia:3000", fromBundled.endpoint.addr)
+        assertEquals("100.27.204.28:8443", fromBundled.endpoint.addr)
 
         val fileText = doc(ep("file.example.com", 4000, listOf(pinB)))
         val fromFile = EndpointConfig.resolve(now, fileText, "endpoint.json")

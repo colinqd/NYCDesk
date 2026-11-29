@@ -219,3 +219,32 @@ func TestSendLogsEncodeFailure(t *testing.T) {
 		t.Fatalf("编码失败必须留日志，实际日志 %q", logs.String())
 	}
 }
+
+// schema_rev 15：会话通道身份随 deviceInfo 回传给主控端。
+//
+// 为什么这条必须有：用户只输 6 位码时，会话 pin 是**每台被控端各自的证书**，内置默认不可能对。
+// 服务器这一端唯一的职责是「宿主说什么就转什么」——不校验、不补造、不猜测。
+func TestDeviceInfoCarriesSessionPin(t *testing.T) {
+	pin := "b4dda2d562468a1ef4bace50bd49b6cc7d7bcafc5aa009c22d6512cd683d5d9f"
+	device := registry.Device{ID: "dev-pin", SessionPin: pin}
+	if got := deviceInfo(device).SessionPin; got != pin {
+		t.Fatalf("session_pin 必须原样回传，实际 %q", got)
+	}
+	// 宿主没报（旧版本）时必须是空串，而不是服务器编一个值出来：
+	// 「客户端拿到一个假的 pin」比「客户端没有 pin」危险得多（后者会手填或拒绝）。
+	if got := deviceInfo(registry.Device{ID: "dev-nopin"}).SessionPin; got != "" {
+		t.Fatalf("宿主未上报时 session_pin 必须为空，实际 %q", got)
+	}
+	// 内部状态泄漏的同一道闸：session_pin 不是 addr/last_seen，但要确认它没把这些带出去。
+	raw, err := json.Marshal(deviceInfo(registry.Device{
+		ID: "dev-pin2", SessionPin: pin, Addr: "203.0.113.9", LastSeen: time.UnixMilli(1712345678901),
+	}))
+	if err != nil {
+		t.Fatalf("序列化失败：%v", err)
+	}
+	for _, forbidden := range []string{"203.0.113.9", "last_seen"} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Fatalf("回包泄漏了内部字段 %q：%s", forbidden, raw)
+		}
+	}
+}

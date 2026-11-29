@@ -48,7 +48,15 @@ bool EnsureParentDirectory(const std::string& path) {
 
 std::string DefaultKeyDirectory() {
 #ifdef _WIN32
-  const char* base = std::getenv("LOCALAPPDATA");
+  // 必须是**机器级**目录，不能是 %LOCALAPPDATA%：密钥由宿主（普通用户）生成、由服务
+  // （SYSTEM）读取，而 SYSTEM 的 %LOCALAPPDATA% 是 systemprofile 那一份——两边根本
+  // 不是同一个文件。表现是服务在跑、管道也建得起来，但每一帧都验签失败，日志里只写
+  // 「会话密钥不一致」。%ProgramData% 是这台机器上两者认定为同一路径的地方，DACL 由
+  // crypto::WriteFileAtomically 收成「所有者 + SYSTEM」。
+  const char* base = std::getenv("ProgramData");
+  if (base == nullptr || base[0] == '\0') {
+    base = std::getenv("LOCALAPPDATA");  // 极简镜像里可能没有 ProgramData
+  }
   const std::string root = (base != nullptr && base[0] != '\0') ? std::string(base) : std::string(".");
   return JoinPath(JoinPath(root, "NYCDesk"), "NYCDeskInput");
 #else

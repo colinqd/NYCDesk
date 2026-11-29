@@ -34,12 +34,19 @@ export PORT=8443
 ```bash
 bash tools/deploy/aws-ubuntu22/build-deploy.sh
 bash tools/deploy/aws-ubuntu22/gen-server-cert.sh \
-     --hosts "$HOST,127.0.0.1,localhost" --port "$PORT"
+     --hosts "$HOST,127.0.0.1,localhost" --port "$PORT" --publish-repo
 bash dist/signaling-deploy/predeploy-check.sh --port "$PORT" --host "$HOST"
 ```
 
 `gen-server-cert.sh` 会把 **pin**、**叶子 pin**、**证书有效期**、**manifest key_id** 打在最后。
 把 pin 记下来：它就是下面交付报告里要写的那条。
+
+`--publish-repo` 把客户端要内置的两份公开物同步进仓库：`pki/manifest.json`（签名端点配置）与
+`pki/manifest-pub.pem`（验签公钥）。**签名私钥永远不进仓库**（留在 `dist/signaling-secrets/`，
+`/dist/` 已 gitignore）。`predeploy-check.sh` 会断言「仓库 pki/manifest.json = 部署包 pki/manifest.json」，
+两边分叉就报红——分叉的表现是客户端全员 `TLS_PIN_MISMATCH`。
+
+> manifest 与 pin 的关系、轮换规则、私钥现状（过渡期在本机，目标是离线介质）见 `pki/README.md`。
 
 > ⚠ 证书里的 SAN 必须包含客户端实际用来连接的地址。用 IP 直连就必须 `--hosts <IP>,127.0.0.1,localhost`；
 > 之后换域名 = 重新签发 = **pin 变化** = 所有客户端更新 `endpoint.json`。

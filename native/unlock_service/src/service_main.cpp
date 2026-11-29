@@ -9,6 +9,7 @@
 
 #include "nycdesk/unlock/control.hpp"
 #include "nycdesk/unlock/platform.hpp"
+#include "nycdesk/unlock/service_state.hpp"
 
 int main(int argc, char** argv) {
   using namespace nycdesk::unlock;
@@ -35,9 +36,37 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "取不到当前可执行文件路径，请用 --exe 指定\n");
         return 2;
       }
-      const int code = RunScPlan(BuildInstallPlan(exe));
+      // 重跑 install 的语义是「把服务改成这台机器现在该有的样子」：已经装过就换 binPath
+      // （升级到新构建）+ 确保自启，而不是让 sc create 报「已存在」把整条安装路径打断。
+      // 判据先问 SCM 再决定用哪套计划 —— 不依赖 sc.exe 的失败码（那是字符串/退出码口径，
+      // 换一个 Windows 版本就可能变，而「服务在不在」是可查的事实）。
+      const bool installed =
+          QueryServiceState(kServiceName).state != ServiceState::NotInstalled;
+      int code = RunScPlan(installed ? BuildUpgradePlan(exe) : BuildInstallPlan(exe));
+      if (!installed && code == 1073) {
+        code = RunScPlan(BuildUpgradePlan(exe));
+      }
       if (code == 0) {
-        std::printf("已登记服务 %s 并尝试启动：sc query %s\n", kServiceName, kServiceName);
+        // 安装即默认开启：把启动也做掉，并对**安装者本人**授予启停权限。
+        // 这一步是「一次授权换以后不再弹 UAC」的全部内容，所以它必须发生在提权上下文里
+        // （install 本身就需要管理员），失败也必须说清楚——否则用户以后每次点开关都会
+        // 撞上 ERROR_ACCESS_DENIED，而安装时没人告诉他。
+        const std::string service_name = kServiceName;
+        (void)RunScPlan(BuildStartPlan());
+        std::string grant_detail;
+        const nycdesk::Status granted =
+            GrantServiceControlToCurrentUser(service_name, &grant_detail);
+        const ServiceStatusInfo info = QueryServiceState(service_name);
+        std::printf("service=%s state=%s auto_start=%d grant_user_control=%s\n", kServiceName,
+                    ServiceStateName(info.state), info.auto_start ? 1 : 0,
+                    nycdesk::IsOk(granted) ? "ok" : nycdesk::StatusName(granted));
+        if (!nycdesk::IsOk(granted)) {
+          std::fprintf(stderr,
+                       "警告：未能把启停权限授予当前账户（%s）。客户端设置里的开关届时会要求"
+                       "管理员权限。\n",
+                       grant_detail.c_str());
+        }
+        std::printf("已登记服务 %s 并已启动：sc query %s\n", kServiceName, kServiceName);
         return 0;
       }
       std::fprintf(stderr,
@@ -61,6 +90,11 @@ int main(int argc, char** argv) {
     case ControlCommand::Query: {
       const int code = RunScPlan(BuildQueryPlan());
       return code == 0 ? 0 : 1;
+    }
+    case ControlCommand::Helper: {
+      // 口令从 stdin 来，**不在 argv 里**：进程列表对同机所有用户可见，
+      // 一个出现在命令行里的口令等于公开。
+      return RunUnlockHelper(request.session_id);
     }
     case ControlCommand::Serve: {
       ServiceOptions options;
