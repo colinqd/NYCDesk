@@ -1,0 +1,58 @@
+// getaddrinfo 的唯一实现（POSIX / Winsock 同源）。
+//
+// 本文件是 common 里第三个（也是最后一个）用 `#if` 分派平台头的例外 —— 前两个是
+// crypto/random.cpp（系统 CSPRNG）与 crypto/secure_file.cpp（文件 ACL/原子替换）。
+// 理由相同：这件事**没有平台中立的实现**，而两端各写一份的代价是「同一段解析骨架
+// 维护两处」，其中一处改了 flags 另一处没改，表现是「某个地址在 Linux 上能连、
+// Windows 上连不上」—— 排查方向会先跑到网络配置去。
+//
+// 对外接口只交出 POD（见 net_bsd.hpp），平台类型不出这个文件。
+
+#include "nycdesk/transport/net_bsd.hpp"
+
+#include <cstdio>
+#include <cstring>
+
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
+
+namespace nycdesk {
+namespace transport {
+
+Status ResolveTcpAddress(const char* host, std::uint16_t port, bool passive, ResolvedTcp* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+  hints.ai_flags = passive ? AI_PASSIVE : 0;
+  addrinfo* found = nullptr;
+  char service[8] = {0};
+  std::snprintf(service, sizeof(service), "%u", static_cast<unsigned>(port));
+  if (::getaddrinfo(host, service, &hints, &found) != 0 || found == nullptr) {
+    return Status::InvalidArgument;
+  }
+  if (found->ai_addrlen > sizeof(out->bytes)) {
+    ::freeaddrinfo(found);
+    return Status::InvalidArgument;
+  }
+  std::memset(out->bytes, 0, sizeof(out->bytes));
+  std::memcpy(out->bytes, found->ai_addr, found->ai_addrlen);
+  out->length = static_cast<unsigned int>(found->ai_addrlen);
+  out->family = found->ai_family;
+  out->type = found->ai_socktype;
+  out->protocol = found->ai_protocol;
+  ::freeaddrinfo(found);
+  return Status::Ok;
+}
+
+}  // namespace transport
+}  // namespace nycdesk

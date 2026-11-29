@@ -10,7 +10,7 @@ TLS 1.3 + SPKI pin 校验；没有可信身份时的正确行为是**拒绝**，
 | 优先级 | 来源 | 可信到什么程度 | 谁写进去 |
 |---|---|---|---|
 | 1 | 用户在连接页手填的「会话 pin」 | 用户当面核对过的值 | 人 |
-| 2 | 签名 manifest / 端点配置的 `session_pins` | **签名验过**（`ManifestTrust`） | 运维下发 |
+| 2 | 签名 manifest / 端点配置的 `session_pins`（含**随包内置**的 `assets/endpoint.manifest.json`） | **签名验过**（`ManifestTrust`） | 运维下发 / 发版 |
 | 3 | `lookup_reply.device.session_pin`（本 rev 新增） | 传输可信、**内容由信令服务器转述** | 被控端注册时自报 |
 | — | 都没有 | — | 拒绝连接（绝不退回明文） |
 
@@ -39,9 +39,20 @@ TLS 1.3 + SPKI pin 校验；没有可信身份时的正确行为是**拒绝**，
 | 被控端（Windows host） | `native/host/main.cpp` 注册块 | 把 `config.tls_identity->SpkiPin()` 写进 `signaling.register.session_pin` |
 | 信令服务器 | `internal/app/server.go`、`internal/registry` | 只存、只转发：不校验、不补造（宿主没报就是空串） |
 | 主控端（Android） | `SessionTransport.decide`、`MainActivity.connectSessionChannel` | 按上表优先级选 pin；空串 → `Refused` 并提示「升级被控端 / 手填」 |
+| 主控端（Android） | `TrustKeys` + `MainActivity.loadTrust()` | 内置 `pki/manifest-pub.pem` 的 SPKI；启动读 asset `endpoint.manifest.json` 传 `TrustResolver.resolve(bundled=…)`，来源 `随包内置` |
 | 主控端（C++ CLI） | `native/client/main.cpp` lookup 块 | `session_pin_source=lookup` 一行日志，随后仍可被 `--peer-tls-pin` 覆盖 |
 
-## 4. 换证书 = 换 pin
+## 4. 连接前的预检不能把 lookup 判成拒绝
+
+用户点「连接」时，`MainActivity` 会先判一次会话身份（`SessionTransport.decide(..., lookupPending = true)`）。
+这次判定时 lookup **还没发生**——会话 pin 本来就只能由宿主注册时上报、在 `lookup_reply` 里回传，
+所以「此刻没有 pin」是**正常的中间状态**，给 `Mode.Deferred`（界面：`TLS · 身份待配对码下发`），
+流程继续走；真正的判定发生在 `connectSessionChannel`，那时 lookup 已经回来，空值就照旧 `Refused`。
+
+例外仍然要拦：用户手填了一个**格式错误**的 pin，那是现在就确定的事实，`lookupPending` 盖不掉它。
+明文调试开关也排在 `Deferred` 前面，因为「未加密」这句话要早点让用户看见。
+
+## 5. 换证书 = 换 pin
 
 任何一次换证书（自签 → LE → step-ca，或重装服务端）都会换 pin。规则的落点是：
 
@@ -50,9 +61,11 @@ TLS 1.3 + SPKI pin 校验；没有可信身份时的正确行为是**拒绝**，
    这是刻意的：手填代表用户当面核对过那个值，不该被静默覆盖；
 3. 若走签名 manifest（第 2 优先级），必须重新下发 manifest；内置 manifest 的客户端要发版。
 
-## 5. 已知缺口
+## 6. 已知缺口
 
 - 第 3 条来源**没有 TOFU 记录**：每次配对都接受服务器说的 pin。要做到「换 pin 必须显式
   确认」，需要把上一次的 pin 记进 `last-good`（`ManifestTrust` 已有这份设施，尚未接这条路径）。
-- 内置的生产端点地址见 `EndpointConfig.BUNDLED_JSON`（`100.27.204.28:8443`）；内置的
-  仍然只有地址，身份必须来自上面三个来源之一。
+- manifest 里的 `pins` 是**信令服务签发 CA** 的 pin，不是会话 pin；`session_pins` 目前**故意留空**
+  （宿主会话证书是进程内自签，每次启动都换）。宿主改成固定 PFX 之后才写进 manifest，那时要重签。
+- 内置的 manifest 有到期日（`valid_until=2029-03-02`）。到期后客户端如果没有运维下发的更新版本、
+  也没有 `last-good` 副本，会明确报「没有可信身份」——这是刻意的：一个永不过期的内置身份等于没有轮换。

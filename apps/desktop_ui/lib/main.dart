@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'native/ffi.dart';
+import 'src/controlled/autostart.dart';
 import 'src/controlled/controlled_host.dart';
 import 'src/controlled/controlled_page.dart';
 import 'src/controlled/controlled_session_controller.dart';
@@ -13,7 +14,9 @@ import 'src/pairing/pairing_page.dart';
 import 'src/platform/platform_gateway.dart';
 import 'src/settings/desktop_settings.dart';
 import 'src/settings/identity_probe.dart';
+import 'src/session/control_panel.dart';
 import 'src/settings/log_buffer.dart';
+import 'src/settings/unlock_service_control.dart';
 import 'src/shell/app_shell.dart';
 import 'src/shell/theme.dart';
 import 'src/tray/app_tray.dart';
@@ -76,6 +79,11 @@ Future<void> main() async {
     launcher: ProcessControlledHostLauncher(
       settings: () => settingsStore.current?.controlled ?? const ControlledSettings(),
     ),
+    // 自愈：宿主异常退出时在同一授权内重启（配对码不变），最多 3 次。
+    // 这条只在真实进程里打开：widget 测试拿到的是"一次失败就是一次失败"。
+    //
+    // **它不等于授权**：重启沿用用户点过的那一次授权，永远不会自己发起授权。
+    restart: const ControlledRestartPolicy(),
   );
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
   AppTrayController? tray;
@@ -99,6 +107,15 @@ Future<void> main() async {
     }
   }
 
+  // 登录自启：`--autostart` 表示这次是自启拉起来的 —— 直接停在托盘，不抢前台。
+  // 只有显式开关（设置页）会写这个入口，且它只影响"谁把进程叫起来"，不影响授权。
+  final bool startedByAutostart = Platform.environment['NYCDESK_AUTOSTART'] == '1' ||
+      (Platform.executableArguments.contains('--autostart'));
+  if (startedByAutostart && tray != null) {
+    debugPrint('[nycdesk] 登录自启：窗口保持隐藏，停在托盘');
+    await windowManager.hide();
+  }
+
   runApp(NycDeskApp(
     gateway: createPlatformPairingGateway(),
     // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
@@ -115,6 +132,9 @@ Future<void> main() async {
       devTrust: devTrustEnabled(),
     ),
     identityProbe: IdentityProbe(),
+    autostart: AutostartController(),
+    unlockService: UnlockServiceControl(),
+    panelLayoutStore: FileControlPanelLayoutStore(settings: SettingsPaths.forCurrentPlatform()),
     logBuffer: log,
     logDirectory: logDirectory,
     autoHost: autoHost,
@@ -165,6 +185,9 @@ class NycDeskApp extends StatelessWidget {
     this.trust,
     this.controlled,
     this.navigatorKey,
+    this.autostart,
+    this.unlockService,
+    this.panelLayoutStore,
   });
 
   final PairingGateway gateway;
@@ -194,6 +217,13 @@ class NycDeskApp extends StatelessWidget {
   final ControlledSessionController? controlled;
 
   final GlobalKey<NavigatorState>? navigatorKey;
+
+  /// 设置页「启动与远程服务」的两个控制器（null = 不显示那一节，测试默认）。
+  final AutostartController? autostart;
+  final UnlockServiceControl? unlockService;
+
+  /// 会话浮动面板的布局落盘；null = 只在这一次会话里记住位置。
+  final ControlPanelLayoutStore? panelLayoutStore;
 
   @override
   Widget build(BuildContext context) {
@@ -235,6 +265,9 @@ class NycDeskApp extends StatelessWidget {
               autoCode: autoCode,
               logBuffer: logBuffer,
               logDirectory: logDirectory,
+              autostart: autostart,
+              unlockService: unlockService,
+              panelLayoutStore: panelLayoutStore,
             ),
     );
   }

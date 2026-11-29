@@ -185,4 +185,59 @@ class SessionTransportTest {
         assertEquals(SessionTransport.Mode.Refused, decision.mode)
         assertTrue(decision.error!!.contains("升级被控端"))
     }
+
+    @Test
+    fun noLocalIdentityIsDeferredWhileTheLookupIsStillPending() {
+        // 连上之前的预检：会话身份只能由宿主注册时上报、lookup_reply 里回传，此刻必然还没有。
+        // 判成 Refused 就等于把「用户只输 6 位码」这条正常路径永久堵死。
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = null,
+            allowPlaintext = false,
+            lookupPending = true,
+        )
+        assertEquals(SessionTransport.Mode.Deferred, decision.mode)
+        assertNull("Deferred 不是错误，别给用户看拒绝文案", decision.error)
+        assertTrue(decision.pins.isEmpty())
+        assertNull(decision.badge)
+    }
+
+    @Test
+    fun aMalformedTypedPinIsStillRefusedWhileTheLookupIsPending() {
+        // 用户手填了一个坏值：那是**现在**就确定的事实，不能拿「等 lookup」把它盖掉。
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = "not-a-pin",
+            allowPlaintext = false,
+            lookupPending = true,
+        )
+        assertEquals(SessionTransport.Mode.Refused, decision.mode)
+        assertNotNull(decision.error)
+    }
+
+    @Test
+    fun plaintextDevWinsOverDeferredSoTheBadgeShowsEarly() {
+        // 联调构建里「明文」这句话要早点让用户看见，不能等到连接时才出现。
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = null,
+            allowPlaintext = true,
+            lookupPending = true,
+        )
+        assertEquals(SessionTransport.Mode.PlaintextDev, decision.mode)
+        assertNotNull(decision.badge)
+    }
+
+    @Test
+    fun deferredDoesNotSurviveConnectTimeWithoutARealPin() {
+        // 到了连接时 lookup 已回来且是空的：这时候必须拒绝，而不是继续 Deferred。
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = null,
+            allowPlaintext = false,
+            fromLookup = "",
+        )
+        assertEquals(SessionTransport.Mode.Refused, decision.mode)
+        assertNotNull(decision.error)
+    }
 }

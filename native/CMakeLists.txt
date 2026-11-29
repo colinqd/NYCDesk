@@ -113,6 +113,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/input_grant_test.cpp
   ${NYCDESK_TEST_DIR}/peer_session_test.cpp
   ${NYCDESK_TEST_DIR}/transport_contract_test.cpp
+  # 真 socket 的回环用例：需要平台 net 实现，见下面的 socket_win.cpp。
+  ${NYCDESK_TEST_DIR}/socket_loopback_test.cpp
   ${NYCDESK_TEST_DIR}/viewer_contract_test.cpp
   ${NYCDESK_TEST_DIR}/log_event_test.cpp
   ${NYCDESK_TEST_DIR}/receive_sec_test.cpp
@@ -130,8 +132,11 @@ add_executable(nycdesk_tests ${NYCDESK_TEST_SOURCES})
 target_include_directories(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR})
 # pin_store 的并发首连用例用 std::thread 制造竞争；POSIX 线程模型下需要 -pthread。
 find_package(Threads REQUIRED)
+# 平台 net 实现（socket_win.cpp）要一起编进测试二进制：socket_loopback 用例验的是
+# listen/connect/accept 的真实行为，而 transport_contract 只覆盖假后端上的契约逻辑。
+target_sources(nycdesk_tests PRIVATE win_media/socket_win.cpp)
 target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads
-  nycdesk_mingw_static_runtime)
+  nycdesk_mingw_static_runtime ws2_32)
 # 三端共用的协议样本目录（P1-10 会拿同一批文件喂 Go / Dart）；
 # 传绝对路径是为了让 ctest 在任何工作目录下都能跑。
 target_compile_definitions(nycdesk_tests PRIVATE

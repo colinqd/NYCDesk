@@ -34,6 +34,27 @@ void main() {
       );
     });
 
+    test('video_live 心跳给出帧率/码率（被控端界面的唯一来源）', () {
+      final ControlledHostSignal? signal =
+          parseControlledHostLine('video_live fps=29.7 kbps=812.3 display_id=0');
+      expect(signal?.framesPerSecond, closeTo(29.7, 0.001));
+      expect(signal?.kilobitsPerSecond, closeTo(812.3, 0.001));
+      // 缺数字就不认（不猜一个 0 出来）。
+      expect(parseControlledHostLine('video_live display_id=0'), isNull);
+    });
+
+    test('srp_ok 的 peer= 带出对端设备名；peer=null 视为未自报', () {
+      expect(
+        parseControlledHostLine('srp_ok method=SRP-6a group=3072 role=host peer=colin-win')
+            ?.peerName,
+        'colin-win',
+      );
+      expect(
+        parseControlledHostLine('srp_ok method=SRP-6a group=3072 role=host peer=null')?.peerName,
+        isNull,
+      );
+    });
+
     test('session.done 的 JSON 事件被识别，其它事件不误判', () {
       expect(
         parseControlledHostLine('{"event":"session.done","role":"host","timestamp":"x"}')
@@ -188,6 +209,75 @@ void main() {
       expect(controller.phase, ControlledPhase.failed);
       expect(controller.failureMessage, contains(r'C:\a\nycdesk_host.exe'));
       expect(controller.isListening, isFalse);
+      controller.dispose();
+    });
+
+    test('宿主日志尾部保留最近 200 行，stdout/stderr 都进（带前缀）', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final ControlledSessionController controller =
+          ControlledSessionController(launcher: launcher);
+      await controller.allow();
+      final FakeHostProcess process = launcher.started.single;
+      await process.emit('port=52001');
+      process.err.add('host: 媒体引擎初始化失败');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(controller.hostLog, contains('port=52001'));
+      expect(controller.hostLog.any((String line) => line.startsWith('[stderr] ')), isTrue,
+          reason: 'stderr 与 stdout 混在一份日志里时，必须能分清哪一行是报错');
+      controller.dispose();
+    });
+
+    test('自愈：宿主异常退出时在同一授权内重启，配对码不变', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final ControlledSessionController controller = ControlledSessionController(
+        launcher: launcher,
+        generatePairCode: () => '135790',
+        restart: const ControlledRestartPolicy(
+          maxAttempts: 1,
+          delay: Duration.zero,
+        ),
+      );
+      await controller.allow();
+      final FakeHostProcess first = launcher.started.single;
+      await first.emit('port=52001');
+      expect(controller.phase, ControlledPhase.waiting);
+
+      first.finish(1);
+      // delay 是零，但重启仍是异步的（Future.delayed(0)）——让出一拍。
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(launcher.started.length, 2, reason: '异常退出后必须真的再起一个宿主');
+      expect(launcher.codes, <String>['135790', '135790'],
+          reason: '重启不能换配对码：用户可能不在旁边，码变了等于让他口头转的数字作废');
+      expect(controller.restartCount, 1);
+      expect(controller.hostLog.any((String line) => line.contains('重启第 1/1 次')), isTrue);
+
+      final FakeHostProcess second = launcher.started[1];
+      await second.emit('port=52002');
+      expect(controller.phase, ControlledPhase.waiting);
+      expect(controller.pairCode, '135790');
+      controller.dispose();
+    });
+
+    test('自愈次数用尽后如实报失败（不再无限重启）', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final ControlledSessionController controller = ControlledSessionController(
+        launcher: launcher,
+        restart: const ControlledRestartPolicy(maxAttempts: 1, delay: Duration.zero),
+      );
+      await controller.allow();
+      launcher.started.single.finish(1);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(launcher.started.length, 2);
+
+      launcher.started[1].finish(2);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(launcher.started.length, 2, reason: '上限到了就不再有第三次');
+      expect(controller.phase, ControlledPhase.failed);
       controller.dispose();
     });
 

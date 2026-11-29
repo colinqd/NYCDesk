@@ -53,18 +53,45 @@ String controlledPhaseLabel(ControlledPhase phase) {
   }
 }
 
+/// 宿主异常退出后的自愈策略：同一条授权内**重启宿主**，配对码不变（远端可以照旧重连）。
+///
+/// 为什么默认关、由进程入口显式打开：重启会让"这次失败"从界面上消失（状态回到
+/// 「正在启动」），那是个产品选择，不该由构造默认值偷偷决定。测试与临时验证拿到的
+/// 是"一次失败就是一次失败"，行为最可预测。
+///
+/// 为什么配对码不变：变了等于让用户口头转给对面的那六位数当场作废，而重启恰恰发生在
+/// 用户不在旁边的时候（那才是需要自愈的场景）。
+class ControlledRestartPolicy {
+  const ControlledRestartPolicy({
+    this.maxAttempts = 3,
+    this.delay = const Duration(seconds: 2),
+  });
+
+  /// 一条授权内最多重启几次。0 = 不自愈。
+  final int maxAttempts;
+
+  /// 两次尝试之间的等待（给"端口还没释放/驱动还在初始化"一点时间）。
+  final Duration delay;
+
+  /// 关掉自愈（测试与诊断用）。
+  static const ControlledRestartPolicy off = ControlledRestartPolicy(maxAttempts: 0);
+}
+
 class ControlledSessionController extends ChangeNotifier {
   ControlledSessionController({
     ControlledHostLauncher? launcher,
     String Function()? generatePairCode,
     DateTime Function()? now,
+    ControlledRestartPolicy restart = ControlledRestartPolicy.off,
   })  : _launcher = launcher ?? ProcessControlledHostLauncher(),
         _generatePairCode = generatePairCode ?? _randomPairCode,
-        _now = now ?? DateTime.now;
+        _now = now ?? DateTime.now,
+        _restart = restart;
 
   final ControlledHostLauncher _launcher;
   final String Function() _generatePairCode;
   final DateTime Function() _now;
+  final ControlledRestartPolicy _restart;
 
   ControlledPhase _phase = ControlledPhase.idle;
   String? _pairCode;
@@ -74,6 +101,21 @@ class ControlledSessionController extends ChangeNotifier {
   DateTime? _controllingSince;
   String? _failureMessage;
   String? _lastHostError;
+  double? _framesPerSecond;
+  double? _kilobitsPerSecond;
+  String? _peerName;
+
+  /// 本次授权内已自愈重启的次数（deny/会话正常结束即清零）。
+  int _restartCount = 0;
+
+  /// 宿主 stdout/stderr 的尾部环形缓冲（最多 [kHostLogLines] 行）。
+  ///
+  /// 为什么由控制器持有而不是读全局日志：这份日志是**这一个被控进程**说的话，
+  /// 用户排查"为什么没连上"时要的是它，而不是整个 App 的 debugPrint 流水。
+  final List<String> _hostLog = <String>[];
+
+  /// 保留的宿主日志行数：够看清一次启动 + 一次失败，又不至于把内存当日志盘用。
+  static const int kHostLogLines = 200;
 
   ControlledHostProcess? _process;
   StreamSubscription<String>? _stdout;
@@ -97,6 +139,19 @@ class ControlledSessionController extends ChangeNotifier {
   /// 最近一行宿主 stderr：失败排查用，不当作成功证据。
   String? get lastHostError => _lastHostError;
 
+  /// 本秒的编码帧率 / 码率（宿主 `video_live` 心跳）；null = 还没收到样本。
+  double? get framesPerSecond => _framesPerSecond;
+  double? get kilobitsPerSecond => _kilobitsPerSecond;
+
+  /// 对端自报的设备名（谁连着我）；null = 没报。
+  String? get peerName => _peerName;
+
+  /// 本次授权内已重启几次（0 = 没重启过）。
+  int get restartCount => _restartCount;
+
+  /// 宿主日志尾部（只读快照，最新在后）。
+  List<String> get hostLog => List<String>.unmodifiable(_hostLog);
+
   /// 宿主是否在监听（= 远端此刻有可能连进来）。
   bool get isListening =>
       _phase == ControlledPhase.waiting || _phase == ControlledPhase.controlling;
@@ -117,11 +172,23 @@ class ControlledSessionController extends ChangeNotifier {
     _sessionPin = null;
     _appliedInputs = 0;
     _controllingSince = null;
+    _framesPerSecond = null;
+    _kilobitsPerSecond = null;
+    _peerName = null;
+    _restartCount = 0;
+    _hostLog.clear();
     _setPhase(ControlledPhase.starting);
+    await _startHost(generation, _pairCode!);
+  }
 
+  /// 起宿主进程并把它的三条流接上状态机。
+  ///
+  /// 单独一层是为了自愈：重启与首次启动必须走**同一段**接线，否则"重启用尽"与
+  /// "首次启动失败"迟早长出两套不同的收尾（一套记得清日志，一套忘了）。
+  Future<void> _startHost(int generation, String pairCode) async {
     final ControlledHostProcess process;
     try {
-      process = await _launcher.start(pairCode: _pairCode!);
+      process = await _launcher.start(pairCode: pairCode);
     } on ControlledHostExecutableMissing catch (error) {
       if (generation == _generation) {
         _fail(error.toString());
@@ -165,6 +232,7 @@ class ControlledSessionController extends ChangeNotifier {
       }
     }
     _resetSessionFields();
+    _restartCount = 0;
     _setPhase(ControlledPhase.idle);
   }
 
@@ -172,6 +240,7 @@ class ControlledSessionController extends ChangeNotifier {
     if (generation != _generation) {
       return;
     }
+    _appendLog(line);
     final ControlledHostSignal? signal = parseControlledHostLine(line);
     if (signal == null) {
       return;
@@ -184,6 +253,15 @@ class ControlledSessionController extends ChangeNotifier {
     }
     if (signal.appliedInputs != null) {
       _appliedInputs = signal.appliedInputs!;
+    }
+    if (signal.framesPerSecond != null) {
+      _framesPerSecond = signal.framesPerSecond;
+    }
+    if (signal.kilobitsPerSecond != null) {
+      _kilobitsPerSecond = signal.kilobitsPerSecond;
+    }
+    if (signal.peerName != null) {
+      _peerName = signal.peerName;
     }
     if (signal.srpOk) {
       // 配对通过 = 注入路径已开：从这一刻起本机真的能被操作。
@@ -204,6 +282,20 @@ class ControlledSessionController extends ChangeNotifier {
       return;
     }
     _lastHostError = line.trim();
+    // stderr 也进日志区并加前缀：用户把这段贴给运维时，得能分清哪一行是报错。
+    _appendLog('[stderr] ${line.trim()}');
+  }
+
+  /// 追加一行宿主日志（保留尾部 [kHostLogLines] 行）。
+  void _appendLog(String line) {
+    final String text = line.trimRight();
+    if (text.isEmpty) {
+      return;
+    }
+    _hostLog.add(text);
+    if (_hostLog.length > kHostLogLines) {
+      _hostLog.removeRange(0, _hostLog.length - kHostLogLines);
+    }
   }
 
   void _onExit(int generation, ControlledHostProcess process, int code) {
@@ -212,12 +304,37 @@ class ControlledSessionController extends ChangeNotifier {
     }
     _process = null;
     _cancelStreams();
+    final bool abnormal = code != 0 && _phase != ControlledPhase.stopping;
+    if (abnormal && _restartCount < _restart.maxAttempts && _pairCode != null) {
+      // 自愈：同一条授权内重启宿主，配对码不变（远端可以照旧重连）。
+      // 只清"这条会话"的量，不动授权本身——授权仍然是用户点的那一次。
+      _restartCount++;
+      _appendLog('── 宿主异常退出（退出码 $code），重启第 $_restartCount/'
+          '${_restart.maxAttempts} 次（配对码不变）──');
+      _failureMessage = null;
+      _port = null;
+      _sessionPin = null;
+      _appliedInputs = 0;
+      _controllingSince = null;
+      _framesPerSecond = null;
+      _kilobitsPerSecond = null;
+      _peerName = null;
+      _setPhase(ControlledPhase.starting);
+      final String restartCode = _pairCode!;
+      Future<void>.delayed(_restart.delay, () {
+        if (generation == _generation) {
+          unawaited(_startHost(generation, restartCode));
+        }
+      });
+      return;
+    }
     _resetSessionFields();
-    if (code != 0 && _phase != ControlledPhase.stopping) {
+    if (abnormal) {
       _fail(_lastHostError ?? '被控宿主异常退出（退出码 $code）');
       return;
     }
     // 正常退出 = 会话结束或宿主被停：两种都回到未授权，不留在「等待」。
+    _restartCount = 0;
     _setPhase(ControlledPhase.idle);
   }
 
@@ -233,6 +350,9 @@ class ControlledSessionController extends ChangeNotifier {
     _sessionPin = null;
     _appliedInputs = 0;
     _controllingSince = null;
+    _framesPerSecond = null;
+    _kilobitsPerSecond = null;
+    _peerName = null;
   }
 
   /// 取消对宿主输出的订阅。

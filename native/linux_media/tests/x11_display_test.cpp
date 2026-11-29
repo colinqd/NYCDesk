@@ -10,8 +10,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <string>
 #include <vector>
 
 #include "display_enum.hpp"
@@ -23,10 +21,9 @@ using nycdesk::DisplayInfo;
 using nycdesk::linux_media::EnumerateMonitors;
 using nycdesk::linux_media::FindMonitor;
 using nycdesk::linux_media::MonitorGeometry;
-using nycdesk::linux_media::x11_test::QueryScreenSize;
-using nycdesk::linux_media::x11_test::RequireDisplay;
-using nycdesk::linux_media::x11_test::ScreenSize;
-using nycdesk::linux_media::x11_test::TwoMonitorFixture;
+// x11_test 的夹具（ScreenSize/RequireDisplay/PatternWindow/…）整组引入：
+// 四个套件都要其中三四项，逐个 using 会让每个文件都抄一份同样的清单。
+using namespace nycdesk::linux_media::x11_test;
 using nycdesk::platform::EnumerateDisplays;
 
 void PrintDisplays(const std::vector<DisplayInfo>& displays) {
@@ -196,14 +193,8 @@ TEST(x11_display_find_monitor_semantics) {
 
 TEST(x11_display_without_display_is_empty_table) {
   // 平台门面的契约是「枚举失败返回空表、不抛异常」：DISPLAY 不可用时正是这条路径。
-  const char* previous = std::getenv("DISPLAY");
-  const std::string saved = previous != nullptr ? std::string(previous) : std::string();
-  unsetenv("DISPLAY");
+  const ScopedEnv no_display("DISPLAY");
 
   CHECK(EnumerateMonitors().empty());
   CHECK(EnumerateDisplays().empty());
-
-  if (!saved.empty()) {
-    setenv("DISPLAY", saved.c_str(), 1);
-  }
 }

@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <cstdio>
 
+#include "nycdesk/transport/net_bsd.hpp"
 #include "nycdesk/transport/net_platform.hpp"
 
 namespace nycdesk {
@@ -88,35 +89,26 @@ void SetOption(int fd, int level, int name, int value) {
 
 Status ListenTcp(const char* bind_addr, std::uint16_t port, NetHandle* out,
                  std::uint16_t* real_port) {
-  addrinfo hints{};
-  hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  hints.ai_protocol = IPPROTO_TCP;
-  hints.ai_flags = AI_PASSIVE;
-  addrinfo* found = nullptr;
-  char service[8] = {0};
-  std::snprintf(service, sizeof(service), "%u", static_cast<unsigned>(port));
-  if (::getaddrinfo(bind_addr, service, &hints, &found) != 0 || found == nullptr) {
-    return Status::InvalidArgument;
+  ResolvedTcp address;
+  const Status resolved = ResolveTcpAddress(bind_addr, port, true, &address);
+  if (!IsOk(resolved)) {
+    return resolved;
   }
-  const int fd = ::socket(found->ai_family, found->ai_socktype, found->ai_protocol);
+  const sockaddr* target = reinterpret_cast<const sockaddr*>(address.bytes);
+  const int fd = ::socket(address.family, address.type, address.protocol);
   if (fd < 0) {
-    ::freeaddrinfo(found);
     return Status::IoError;
   }
   // 见文件头第 1 点：POSIX 的 REUSEADDR 只解决 TIME_WAIT 重绑，不开放端口抢占。
   SetOption(fd, SOL_SOCKET, SO_REUSEADDR, 1);
   if (!SetNonBlocking(fd)) {
-    ::freeaddrinfo(found);
     ::close(fd);
     return Status::IoError;
   }
-  if (::bind(fd, found->ai_addr, found->ai_addrlen) != 0) {
-    ::freeaddrinfo(found);
+  if (::bind(fd, target, address.length) != 0) {
     ::close(fd);
     return Status::IoError;
   }
-  ::freeaddrinfo(found);
   if (::listen(fd, SOMAXCONN) != 0) {
     ::close(fd);
     return Status::IoError;
@@ -132,28 +124,21 @@ Status ListenTcp(const char* bind_addr, std::uint16_t port, NetHandle* out,
 }
 
 Status ConnectTcp(const char* host, std::uint16_t port, std::uint32_t timeout_ms, NetHandle* out) {
-  addrinfo hints{};
-  hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  hints.ai_protocol = IPPROTO_TCP;
-  addrinfo* found = nullptr;
-  char service[8] = {0};
-  std::snprintf(service, sizeof(service), "%u", static_cast<unsigned>(port));
-  if (::getaddrinfo(host, service, &hints, &found) != 0 || found == nullptr) {
-    return Status::InvalidArgument;
+  ResolvedTcp address;
+  const Status resolved = ResolveTcpAddress(host, port, false, &address);
+  if (!IsOk(resolved)) {
+    return resolved;
   }
-  const int fd = ::socket(found->ai_family, found->ai_socktype, found->ai_protocol);
+  const sockaddr* target = reinterpret_cast<const sockaddr*>(address.bytes);
+  const int fd = ::socket(address.family, address.type, address.protocol);
   if (fd < 0) {
-    ::freeaddrinfo(found);
     return Status::IoError;
   }
   if (!SetNonBlocking(fd)) {
-    ::freeaddrinfo(found);
     ::close(fd);
     return Status::IoError;
   }
-  const int rc = ::connect(fd, found->ai_addr, found->ai_addrlen);
-  ::freeaddrinfo(found);
+  const int rc = ::connect(fd, target, address.length);
   if (rc != 0) {
     const int code = errno;
     // EINTR 时内核仍在异步建连，按 EINPROGRESS 处理；真正的结果由 SO_ERROR 给出。

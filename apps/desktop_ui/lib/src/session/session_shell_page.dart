@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
@@ -12,6 +13,7 @@ import '../../native/relative_pointer.dart';
 import '../../native/ffi.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/diagnostics_overlay.dart';
+import 'control_panel.dart';
 import 'ime_text_forwarder.dart';
 import 'input_pad_state.dart';
 import 'key_repeat.dart';
@@ -55,13 +57,21 @@ class SessionShellPage extends StatefulWidget {
     this.onSelectDisplay,
     this.embedded = false,
     this.showDiagnostics = false,
+    this.cpuFrames,
+    this.panelLayoutStore,
   });
 
   /// 嵌在应用壳里：不画自己的 Scaffold/AppBar（壳负责导航与状态条）。
   final bool embedded;
 
-  /// 画面上的诊断叠加层（设置页的「显示诊断叠加层」）。
+  /// 画面上的诊断叠加层**初值**（设置页的「显示诊断叠加层」）。
+  ///
+  /// 会话页自己还有一个开关（浮动面板里），它是本次会话的独立开关：改了设置页的默认值
+  /// 不会在会话中途把用户刚关掉的叠加层又打开。
   final bool showDiagnostics;
+
+  /// 浮动控制面板的布局（位置/收起）落盘；null = 只活在这一次页面里（测试默认）。
+  final ControlPanelLayoutStore? panelLayoutStore;
 
   final SessionSummary session;
 
@@ -95,6 +105,12 @@ class SessionShellPage extends StatefulWidget {
   /// 选屏入口（FFI v1.12）。null = 当前网关没有多屏通道（预览/测试/老 DLL）：
   /// 会话页据此**不显示**选择入口，而不是给一个按下去只会失败的菜单。
   final int Function(int displayId)? onSelectDisplay;
+
+  /// Linux 的 CPU 上屏帧（`FramePull.frames`）。
+  ///
+  /// null = 走原有纹理/占位路径：Windows 的共享纹理行为一个字节都不变。
+  /// Linux embedder 没有外部纹理接口，只能把解码后的 [ui.Image] 画进 RawImage。
+  final ValueListenable<ui.Image?>? cpuFrames;
 
   @override
   State<SessionShellPage> createState() => _SessionShellPageState();
@@ -164,12 +180,31 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 下一次重试是否已排到帧回调（定时器只负责造一帧，真正重试在帧回调里）。
   bool _imeRetryArmed = false;
 
+  /// 浮动控制面板：位置/收起（归一化，落盘见 [ControlPanelLayoutStore]）。
+  ControlPanelLayout _panelLayout = const ControlPanelLayout();
+
+  /// 诊断叠加层在**本次会话**里的开关；初值来自设置页。
+  late bool _diagnosticsVisible = widget.showDiagnostics;
+
+  /// 按键板是否显示。面板收起时也保留这一位：用户关掉的是按键板，不是整个面板。
+  bool _inputPadVisible = true;
+
   @override
   void initState() {
     super.initState();
     _modifiers = widget.modifierState ?? SharedModifierState();
     _createMouseLock();
     WidgetsBinding.instance.addObserver(this);
+    final ControlPanelLayoutStore? store = widget.panelLayoutStore;
+    if (store != null) {
+      // 异步读盘：先按默认位置画出来，读到之后只更新位置。不阻塞首帧。
+      unawaited(store.load().then((ControlPanelLayout layout) {
+        if (!mounted) {
+          return;
+        }
+        setState(() => _panelLayout = layout.clamped());
+      }));
+    }
   }
 
   @override
@@ -207,6 +242,12 @@ class _SessionShellPageState extends State<SessionShellPage>
     _mouseLock?.dispose();
     _mouseLock = null;
     super.dispose();
+  }
+
+  /// 面板布局变化：先更新界面，再落盘（写失败只影响"记不记得住"，见 store 实现）。
+  void _onPanelLayoutChanged(ControlPanelLayout layout) {
+    setState(() => _panelLayout = layout.clamped());
+    unawaited(widget.panelLayoutStore?.save(_panelLayout));
   }
 
   /// 待发文本出现/清空（来自 [ImeTextForwarder]）。
@@ -482,19 +523,17 @@ class _SessionShellPageState extends State<SessionShellPage>
                   remoteCursorBaked: live?.remoteCursorBaked ?? false,
                   onToggleMouseLock: _toggleMouseLock,
                   onSurfaceRect: _onSurfaceRect,
-                  displays: _displays,
-                  selectedDisplayId: _selectedDisplayId,
-                  onSelectDisplay: widget.onSelectDisplay,
+                  cpuFrames: widget.cpuFrames,
                 ),
-                const SizedBox(height: 16),
-                SessionInputPad(
-                  enabled: inputEnabled,
-                  modifiers: _modifiers,
-                  onInput:
-                      widget.onInput ?? (DesktopInputEvent _) => nycdeskErrUnsupported,
-                ),
-                const SizedBox(height: 16),
-                _buildStatsCard(theme),
+                if (_inputPadVisible) ...<Widget>[
+                  const SizedBox(height: 16),
+                  SessionInputPad(
+                    enabled: inputEnabled,
+                    modifiers: _modifiers,
+                    onInput:
+                        widget.onInput ?? (DesktopInputEvent _) => nycdeskErrUnsupported,
+                  ),
+                ],
                 const SizedBox(height: 24),
                 Align(
                   alignment: Alignment.centerRight,
@@ -545,18 +584,38 @@ class _SessionShellPageState extends State<SessionShellPage>
       // （由页面排程、可随时取消），标记则只活到下一帧边界。
       WidgetsBinding.instance.addPostFrameCallback(_afterFrame);
     }
-    final Widget stacked = widget.showDiagnostics
-        ? Stack(
-            children: <Widget>[
-              Positioned.fill(child: body),
-              Positioned(
-                top: 8,
-                right: 8,
-                child: SessionDiagnosticsOverlay(session: session, live: widget.live),
-              ),
-            ],
-          )
-        : body;
+    // 叠层顺序：画面与输入在最下，诊断条其次，控制面板最上（它要能一直被点到）。
+    // 诊断条挪到左上：右上角归面板，两者叠在一起会互相挡。
+    final Widget stacked = Stack(
+      children: <Widget>[
+        Positioned.fill(child: body),
+        Positioned.fill(
+          child: ControlPanel(
+            layout: _panelLayout,
+            onLayoutChanged: _onPanelLayoutChanged,
+            session: session,
+            live: widget.live,
+            displays: _displays,
+            selectedDisplayId: _selectedDisplayId,
+            onSelectDisplay: widget.onSelectDisplay,
+            onText: widget.onText,
+            textEnabled: textEnabled,
+            diagnosticsVisible: _diagnosticsVisible,
+            onDiagnosticsChanged: (bool value) =>
+                setState(() => _diagnosticsVisible = value),
+            inputPadVisible: _inputPadVisible,
+            onInputPadChanged: (bool value) => setState(() => _inputPadVisible = value),
+            onDisconnect: widget.onDisconnect,
+          ),
+        ),
+        if (_diagnosticsVisible)
+          Positioned(
+            left: 8,
+            bottom: 8,
+            child: SessionDiagnosticsOverlay(session: session, live: widget.live),
+          ),
+      ],
+    );
     if (widget.embedded) {
       return KeyedSubtree(key: const Key('sessionShellPage'), child: stacked);
     }
@@ -577,65 +636,6 @@ class _SessionShellPageState extends State<SessionShellPage>
   int? get _remoteWidth => live?.remoteWidth ?? session.remoteWidth;
 
   int? get _remoteHeight => live?.remoteHeight ?? session.remoteHeight;
-
-  /// 统计卡：媒体指标暂为占位，注入统计是真数据（Q1）。
-  ///
-  /// 为什么把「注入被拒 / 投递失败」摆在这里：用户遇到「点了没反应」时，三种原因
-  /// （被系统拦了、网络卡了、点错位置）在界面上长得一模一样。这两个数是被控端
-  /// `session.input_stats` 里唯一能区分「被拦」的量，摆出来用户至少知道自己不是没点上。
-  Widget _buildStatsCard(ThemeData theme) {
-    final int rejected = live?.inputRejected ?? 0;
-    final int deliveryErrors = live?.inputDeliveryErrors ?? 0;
-    final int rttMs = live?.inputRttMs ?? 0;
-    final bool blocked = rejected + deliveryErrors > 0;
-    final TextStyle? warn = blocked
-        ? TextStyle(color: theme.colorScheme.error, fontWeight: FontWeight.w600)
-        : null;
-    return Card(
-      key: const Key('sessionStatsCard'),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Wrap(
-              spacing: 24,
-              runSpacing: 8,
-              children: <Widget>[
-                const Text('帧率：—'),
-                const Text('码率：—'),
-                // RTT 是真数据（Q2）：主控端自己记录的发送时刻 → 被控端 input_ack 回来，
-                // 一次真实往返。0 = 还没测到样本，显示成「—」而不是「0 ms」。
-                Text(rttMs > 0 ? '输入延迟：$rttMs ms' : '输入延迟：—',
-                    key: const Key('sessionInputRtt')),
-                const Text('丢帧：—'),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 24,
-              runSpacing: 8,
-              children: <Widget>[
-                Text('注入被拒：$rejected',
-                    key: const Key('sessionInputRejected'), style: warn),
-                Text('投递失败：$deliveryErrors',
-                    key: const Key('sessionInputDeliveryErrors'), style: warn),
-              ],
-            ),
-            if (blocked) ...<Widget>[
-              const SizedBox(height: 8),
-              Text(
-                '可能因权限被系统拦截（UIPI）：被控端目标窗口以管理员权限运行时，'
-                '非提权的主控端注入会被 Windows 静默丢弃',
-                key: const Key('sessionInputBlockedHint'),
-                style: TextStyle(color: theme.colorScheme.error, fontSize: 12),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
 
   String _textureSummary() {
     if (!widget.session.nativeBacked) {
@@ -979,9 +979,7 @@ class SessionVideoDock extends StatefulWidget {
     this.remoteCursorBaked = false,
     this.onToggleMouseLock,
     this.onSurfaceRect,
-    this.displays = const <RemoteDisplay>[],
-    this.selectedDisplayId = 0,
-    this.onSelectDisplay,
+    this.cpuFrames,
   });
 
   final int? textureId;
@@ -1015,14 +1013,8 @@ class SessionVideoDock extends StatefulWidget {
   /// 滚动偏移三层几何，只有这里同时知道三者；页面只用它去夹取光标。
   final ValueChanged<Rect>? onSurfaceRect;
 
-  /// 对端屏表（被控端 START 回报，schema_rev 10）。空 = 单屏/老被控端：不给选屏入口。
-  final List<RemoteDisplay> displays;
-
-  /// 当前选中的目标屏（0 = 主屏）。
-  final int selectedDisplayId;
-
-  /// 选屏回调；null = 当前网关没有多屏通道（预览/测试/老 DLL），同样不给入口。
-  final int Function(int displayId)? onSelectDisplay;
+  /// CPU 上屏帧（Linux）。null = 没有这条通道，画面按纹理/占位显示（Windows 默认）。
+  final ValueListenable<ui.Image?>? cpuFrames;
 
   @override
   State<SessionVideoDock> createState() => _SessionVideoDockState();
@@ -1244,10 +1236,8 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                 spacing: 4,
                 runSpacing: 2,
                 children: <Widget>[
-                  // 多屏选择：只有真的多于一块屏、且网关有切屏通道时才出现。
-                  // 单屏是绝大多数用户的场景，多一个「只能选一项」的菜单纯属噪音。
-                  if (widget.displays.length > 1 && widget.onSelectDisplay != null)
-                    _buildDisplayMenu(),
+                  // 目标屏选择在浮动控制面板里（与连接详情、键盘输入放在一起）：
+                  // 它属于"这次会话连的是哪块屏"，不属于"画面怎么缩放/平移"。
                   for (final SessionZoomMode mode in SessionZoomMode.values)
                     _buildModeButton(theme, mode),
                   Text(
@@ -1300,43 +1290,6 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
               ),
             ),
           ),
-        ),
-      ),
-    );
-  }
-
-  /// 目标屏下拉：紧凑一行（图标 + 当前屏标签），点开是完整屏表。
-  ///
-  /// 切换动作交给网关（Rust… 不，是 FFI）：它同时改输入的 display_id 并让被控端换采集
-  /// 目标。这里不自己维护选中态——选中态来自实时状态，网关返回失败时界面不会假成功。
-  Widget _buildDisplayMenu() {
-    final List<RemoteDisplay> displays = widget.displays;
-    final int selected = widget.selectedDisplayId;
-    final RemoteDisplay current = displays.firstWhere(
-      (RemoteDisplay display) => display.value == selected,
-      orElse: () => displays.first,
-    );
-    return PopupMenuButton<int>(
-      key: const Key('sessionDisplayMenu'),
-      tooltip: '目标屏：${current.label}',
-      onSelected: (int value) => widget.onSelectDisplay!.call(value),
-      itemBuilder: (BuildContext context) => <PopupMenuEntry<int>>[
-        for (final RemoteDisplay display in displays)
-          PopupMenuItem<int>(value: display.value, child: Text(display.label)),
-      ],
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const Icon(Icons.monitor, size: 14, color: Colors.white70),
-            const SizedBox(width: 4),
-            Text(
-              current.label,
-              key: const Key('sessionDisplayLabel'),
-              style: const TextStyle(color: Colors.white, fontSize: 12),
-            ),
-          ],
         ),
       ),
     );
@@ -1399,24 +1352,50 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
 
   Widget _buildVideo(ThemeData theme) {
     final int? id = widget.textureId;
-    if (id == null) {
-      return Container(
-        key: const Key('videoPlaceholder'),
-        alignment: Alignment.center,
-        color: theme.colorScheme.surfaceContainerHighest,
-        child: const Padding(
-          padding: EdgeInsets.all(16),
-          child: Text(
-            '原生纹理尚未创建（FFI 已就绪；远端画面待会话落帧）',
-            textAlign: TextAlign.center,
-          ),
-        ),
+    if (id != null) {
+      return Texture(
+        key: const Key('sessionTexture'),
+        textureId: id,
+        filterQuality: FilterQuality.low,
       );
     }
-    return Texture(
-      key: const Key('sessionTexture'),
-      textureId: id,
-      filterQuality: FilterQuality.low,
+    final ValueListenable<ui.Image?>? frames = widget.cpuFrames;
+    if (frames == null) {
+      // 没有纹理也没有 CPU 帧源：保持原占位（Windows 的既有行为）。
+      return _buildVideoPlaceholder(theme);
+    }
+    // 还没有帧时仍显示原占位：这块地方在首帧到达前就存在，用户看到的是
+    // 「等帧」而不是一块突然出现的黑。
+    return ValueListenableBuilder<ui.Image?>(
+      valueListenable: frames,
+      builder: (BuildContext context, ui.Image? image, Widget? _) {
+        if (image == null) {
+          return _buildVideoPlaceholder(theme);
+        }
+        return RawImage(
+          key: const Key('sessionCpuFrame'),
+          image: image,
+          // 与 Texture 路径同口径：画面不拉伸（contentRect 已按远端比例算好），
+          // 低过滤质量换来逐像素清晰度，远端文字才看得清。
+          fit: BoxFit.contain,
+          filterQuality: FilterQuality.low,
+        );
+      },
+    );
+  }
+
+  Widget _buildVideoPlaceholder(ThemeData theme) {
+    return Container(
+      key: const Key('videoPlaceholder'),
+      alignment: Alignment.center,
+      color: theme.colorScheme.surfaceContainerHighest,
+      child: const Padding(
+        padding: EdgeInsets.all(16),
+        child: Text(
+          '原生纹理尚未创建（FFI 已就绪；远端画面待会话落帧）',
+          textAlign: TextAlign.center,
+        ),
+      ),
     );
   }
 

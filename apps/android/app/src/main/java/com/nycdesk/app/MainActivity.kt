@@ -495,12 +495,21 @@ class MainActivity : Activity() {
         // release 源集里这是空实现，生产不受影响。
         DevTrust.requestFromIntent(intent)
         val devTrust = DevTrust.enabled()
+        // 随包内置的 manifest 是「运维没下发之前」的身份来源（`pki/manifest.json` 的副本）。
+        // 读不到就是没有内置身份，不是错误——候选/副本两条路仍然可用，最终由 ManifestTrust 报因。
+        val bundled = try {
+            assets.open(TrustKeys.BUNDLED_MANIFEST_ASSET).use { it.readBytes() }
+        } catch (e: IOException) {
+            Log.w(TAG, "trust.bundled.missing " + TrustKeys.BUNDLED_MANIFEST_ASSET + ": " + e.message)
+            null
+        }
         return try {
             val resolved = TrustResolver.resolve(
                 filesDir = filesDir,
                 nowMs = System.currentTimeMillis(),
                 keys = TrustKeys.keySet(),
                 devTrust = devTrust,
+                bundled = bundled,
             )
             if (resolved.source == ManifestTrust.Source.DEV_TRUST) {
                 DevTrust.announce("没有可用的签名 manifest（devtrust 开关已显式打开）")
@@ -3029,10 +3038,14 @@ class MainActivity : Activity() {
         }
         // 会话通道的身份在**发起连接前**就判一次：否则用户要等信令握手、注册、查配对码全部
         // 走完，才在最后一步看到「缺少会话 pin」——那时配对码已经被消费掉了，重连要重新要码。
+        // 但这一次判定必须带上 lookupPending：会话身份本来就只能由宿主注册时上报、在 lookup_reply
+        // 里回传，预检时它必然还没有。把它当「缺身份」拒绝，等于把「用户只输 6 位码」这条正常路径
+        // 变成永远走不通。真正的拒绝发生在 connectSessionChannel（那时 lookup 已经回来了）。
         val sessionDecision = SessionTransport.decide(
             configured = endpoint?.endpoint?.sessionPins.orEmpty(),
             typed = sessionPinInput.text.toString(),
             allowPlaintext = DevTrust.allowPlaintext(),
+            lookupPending = true,
         )
         if (sessionDecision.mode == SessionTransport.Mode.Refused) {
             showError(sessionDecision.error ?: "会话通道没有可信身份")
@@ -3208,6 +3221,10 @@ class MainActivity : Activity() {
         sessionBadge = decision.badge
         when (decision.mode) {
             SessionTransport.Mode.Refused -> throw IOException(decision.error ?: "会话通道没有可信身份")
+            // 连接时 lookup 已经回来：这里再出现 Deferred 说明调用方没把 lookup 的结果带进来，
+            // 那是接线错误，不是「身份还没到」。
+            SessionTransport.Mode.Deferred ->
+                throw IOException("会话通道身份尚未判定：连接时缺少 lookup 结果")
             SessionTransport.Mode.PlaintextDev -> {
                 Log.w(TAG, "会话通道明文：调试开关显式打开（仅联调），界面会常驻未加密标识")
                 sessionTransportLabel = decision.label

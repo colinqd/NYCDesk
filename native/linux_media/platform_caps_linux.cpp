@@ -125,9 +125,27 @@ Status ProbeVaapiEncoder() noexcept {
 }
 
 Status ProbeXTestInjection() noexcept {
-  // 注入属 W3.8：XTest 扩展在这里能查到（容器里有 libXtst），但「扩展存在」不等于
-  // 「能往活动会话里注入事件」——那需要真实输入焦点与安全策略。宁可报 NotSupported。
-  return Status::NotSupported;
+  // 真的开一条 X 连接去问扩展：容器里 libXtst 链上了不代表这台机器的 X server 有它
+  // （远程 X、最小化 Xvfb、部分 Wayland 转发的 X 都没有）。
+  Display* display = XOpenDisplay(nullptr);
+  if (display == nullptr) {
+    NoteDetail("XOpenDisplay failed (no DISPLAY / server refused)");
+    return Status::NotSupported;
+  }
+  int event_base = 0;
+  int error_base = 0;
+  int major = 0;
+  int minor = 0;
+  const int present = XTestQueryExtension(display, &event_base, &error_base, &major, &minor);
+  XCloseDisplay(display);
+  if (present == 0) {
+    NoteDetail("XTest extension missing on this X server");
+    return Status::NotSupported;
+  }
+  char ok[96] = {0};
+  std::snprintf(ok, sizeof(ok), "xtest ok (%d.%d)", major, minor);
+  NoteDetail(ok);
+  return Status::Ok;
 }
 
 const char* ProbeDetail() noexcept { return g_detail; }

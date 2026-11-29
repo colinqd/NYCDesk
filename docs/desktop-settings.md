@@ -55,6 +55,8 @@
 | 诊断叠加层 | `SessionShellPage.showDiagnostics` / `AppDiagnosticsOverlay` | 立即（本端界面，不经过宿主进程） |
 | 重新生成身份 | `nycdesk_host.exe --reset-identity`（删除 CNG 密钥容器） | 立即 |
 | 导入 manifest | 验签通过后复制到 `%PROGRAMDATA%\nycdesk\endpoint.json` | 立即（重新读取信任） |
+| 登录时自动启动 | HKCU `...\CurrentVersion\Run\NYCDesk`（值 = `"<exe>" --autostart`） | 立即（下次登录生效） |
+| 远程解锁服务（SCM） | `nycdesk_unlock_ctl.exe status --json` / `service on\|off --json`（NYCD-61 定的契约） | 立即（实查 SCM，不缓存） |
 
 **没有"重启生效"的开关**：上表每一项都能指到读取它的代码。宿主进程的参数在每次 `allow()` 时重新读设置
 （`ProcessControlledHostLauncher` 持有 `ControlledSettings Function()`，而不是构造时快照），
@@ -69,6 +71,25 @@
 反方向的规则来自 `docs/endpoint-config.md` §4.2：**用户层只有在用户真的手改了 pin 时才写 `pins`**，
 否则一条抄下来的旧 pin 会永久压住运维之后轮换的新 pin。设置页用"pin 输入框与预填值逐条比对"实现这条规则；
 填成与配置层完全相同的值时，直接删除用户层（恢复配置默认）。
+
+### 3.2 启动与远程服务（两个都**实查**，都不弹 UAC）
+
+| 界面项 | 真值来自 | 为什么这么设计 |
+|---|---|---|
+| 登录时自动启动 | 计划任务 `NYCDesk` 是否存在（`schtasks /Query`），否则 HKCU Run 键 | 计划任务带"崩溃后自动重启"，Run 键只能登录起一次。两种同时存在 = 登录起两份进程，所以**看见计划任务就禁用开关**，并在副标题写明"由安装脚本注册"。 |
+| 远程解锁服务 | `nycdesk_unlock_ctl.exe status --json` 的 `running` / `available`（真值来自 SCM `QueryServiceStatus`） | 开关管的是**服务启停**，不是内部标志。退出码 3 = 未安装或未运行（用 `available` 区分），4 = 需要管理员。 |
+
+- **不弹 UAC 的前提**：安装时（提权的那一次）对安装者本人 SID 授了
+  `SERVICE_START|SERVICE_STOP|SERVICE_QUERY_STATUS|SERVICE_INTERROGATE`（NYCD-61 的
+  `install-service.cmd` 里的 `grant_user_control`）。之后启停都是普通权限调用。
+- 万一没有权限：界面显示 ctl 给的 `reason`，并给一个「以管理员重新授权」按钮——它跑的是
+  **安装脚本**（权限是安装脚本给的；提权跑 `sc start` 只会白弹一次 UAC 且注定失败）。
+- 这条与「被控端参数」无关：**关掉远程解锁服务不会停止被控**，反过来也一样。界面上分两节写，
+  就是为了不让用户把两件事当成一件。
+- 安装口径（用户 2026-11-28 要求）：安装包默认按"启用远程解锁服务 + 被控端入口"的样子装，
+  **装机时需要一次管理员授权**把服务装上并授权；此后每次启动仍然停在"未被控"，
+  必须由本机用户亲手点「允许被控」——自启/安装都不等于授权。
+  安装脚本必须把这句话打给用户看（`packaging/windows/install-autostart.ps1` 的注释与输出）。
 
 ## 4. 身份与信任
 

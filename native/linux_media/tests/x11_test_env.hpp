@@ -16,6 +16,7 @@
 #define NYCDESK_LINUX_MEDIA_TESTS_X11_TEST_ENV_HPP_
 
 #include <memory>
+#include <string>
 
 namespace nycdesk {
 namespace linux_media {
@@ -50,6 +51,46 @@ class PatternWindow {
   std::unique_ptr<Impl> impl_;
 };
 
+// 指针在根坐标里的当前位置（XQueryPointer）。注入类断言必须问服务端「光标现在在哪」，
+// 而不是相信 XTestFakeMotionEvent 的返回值。
+void PointerPosition(int* root_x, int* root_y);
+
+// 接收输入事件的窗口：把「注入」这件事验到 X 服务端的**投递结果**上。
+//
+// 为什么不能只断言 `XTestFake* 返回非 0`：那只是「请求被服务端收下」，与「目标窗口真的
+// 收到一个 button 4」是两件事。本仓库在这条上踩过坑（注入计数正常、目标窗口零 keydown），
+// 所以这里的断言口径是：窗口拿到的事件、以及 XLookupString 解出的**字符**。
+class EventWindow {
+ public:
+  EventWindow(unsigned width, unsigned height);
+  ~EventWindow();
+
+  EventWindow(const EventWindow&) = delete;
+  EventWindow& operator=(const EventWindow&) = delete;
+
+  bool ok() const;
+
+  // 让窗口拿到键盘焦点并把指针挪到窗口中心（Xvfb 没有窗口管理器，焦点必须显式要）。
+  void FocusAndCenter();
+
+  // 等一个指定按钮的 ButtonPress；超时返回 false。滚轮的 4/5/6/7 也走这条。
+  bool WaitForButtonPress(int button, int timeout_ms);
+
+  // 等一个 KeyPress：把 X 的 keycode 抄进 *keycode，把 XLookupString 解出的文本抄进 text。
+  // 文本为空（这个 keycode 在当前 keymap 下不产生字符）时 text 是空串。
+  bool WaitForKeyPress(unsigned* keycode, char* text, std::size_t capacity, int timeout_ms);
+
+  // X 服务端视角：这个 keycode 当前是否处于按下状态（XQueryKeymap）。
+  bool KeyIsDown(unsigned keycode);
+
+  unsigned width() const;
+  unsigned height() const;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
 // 用 RandR 1.5 的 SetMonitor 把一块根窗口切成左右两块「屏」，模拟真实双屏布局。
 //
 // 为什么能这样模拟：SetMonitor 是 RandR 扩展在 X server 核心里的功能，不依赖驱动/DRI，
@@ -71,6 +112,25 @@ class TwoMonitorFixture {
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
+};
+
+// 作用域内改一个环境变量，出作用域自动还原。
+//
+// 为什么必须有：负向用例（没有 DISPLAY 时必须返回 IoError / 空屏表）要「真的不可用」，
+// 于是先 unsetenv 再断言。手写的「保存 → 改 → 恢复」在断言失败提前 return 时就不会执行，
+// 之后的用例全部跑在一个没有 DISPLAY 的进程里，失败信息指向完全无关的地方。
+// value 为 nullptr 表示删除该变量。
+class ScopedEnv {
+ public:
+  ScopedEnv(const char* name, const char* value = nullptr);
+  ~ScopedEnv();
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+ private:
+  std::string name_;
+  std::string saved_;
+  bool had_value_{false};
 };
 
 }  // namespace x11_test

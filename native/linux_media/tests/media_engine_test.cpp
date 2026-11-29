@@ -43,10 +43,9 @@ namespace ts = nycdesk::linux_media::test_support;
 using ts::DecodeAnnexB;
 using ts::DecodedFrame;
 
-using nycdesk::linux_media::x11_test::PatternWindow;
-using nycdesk::linux_media::x11_test::QueryScreenSize;
-using nycdesk::linux_media::x11_test::RequireDisplay;
-using nycdesk::linux_media::x11_test::ScreenSize;
+// x11_test 的夹具（ScreenSize/RequireDisplay/PatternWindow/…）整组引入：
+// 四个套件都要其中三四项，逐个 using 会让每个文件都抄一份同样的清单。
+using namespace nycdesk::linux_media::x11_test;
 using nycdesk::media::MediaConfig;
 using nycdesk::media::MediaEngine;
 
@@ -190,18 +189,9 @@ TEST(media_engine_captures_pattern_and_encodes_real_frame) {
   const std::vector<std::uint8_t> bitstream(packet.data, packet.data + packet.size);
 
   // ---- 第 3 跳：码流真的解回这张图 ----
-  const std::vector<std::uint8_t> reference = ts::ReferenceY(
-      captured, pump.frame.stride, screen.width, screen.height);
-  CHECK_EQ(reference.size(), static_cast<std::size_t>(screen.width) * screen.height);
   // 容忍 12 级：屏幕内容编码 + 4:2:0 色度采样，图案窗口比编码器契约用例更大。
-  const ts::RoundTrip trip =
-      ts::RoundTripCheck(bitstream.data(), bitstream.size(),
-                                                        reference, screen.width, screen.width,
-                                                        screen.height, 12);
-  CHECK(trip.decoded);
-  CHECK(trip.Matches(screen.width, screen.height));
-  CHECK(trip.quadrants_ok);
-  CHECK(trip.psnr_db >= 35.0);
+  ts::RequireRoundTripOfPixels(bitstream.data(), bitstream.size(), captured, pump.frame.stride,
+                               screen.width, screen.height, 12);
 
   // ---- 统计：报的是「发生了多少」，不是估的 ----
   const nycdesk::media::MediaStats stats = engine.Stats();

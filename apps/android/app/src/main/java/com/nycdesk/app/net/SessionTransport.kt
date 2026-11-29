@@ -19,7 +19,14 @@ package com.nycdesk.app.net
  */
 object SessionTransport {
 
-    enum class Mode { Tls, PlaintextDev, Refused }
+    enum class Mode {
+        Tls,
+        PlaintextDev,
+        Refused,
+
+        /** 本地没有任何身份，但 lookup 还没发生：**不是拒绝**，到了连接时再判（见 [decide] 的 lookupPending）。 */
+        Deferred,
+    }
 
     data class Decision(
         val mode: Mode,
@@ -38,6 +45,7 @@ object SessionTransport {
 
     const val PLAINTEXT_BADGE = "未加密 · 明文传输（仅联调）"
     const val PLAINTEXT_LABEL = "明文（联调模式）"
+    const val DEFERRED_LABEL = "TLS · 身份待配对码下发"
 
     /**
      * 判定本次会话通道怎么连。
@@ -46,6 +54,9 @@ object SessionTransport {
      * @param typed 用户在连接页手填的 pin（已 trim；空串按 null 处理）
      * @param allowPlaintext 调试构建 + 显式请求才为 true（见 [DevTrust] 的说明）
      * @param fromLookup 信令 lookup 回包里的 `device.session_pin`（schema_rev 15）
+     * @param lookupPending lookup **还没发生**（用户才刚填完码、还没查配对码）。这一位只区分
+     *   「以后可能会到」和「到了但是空的」：前者给 [Mode.Deferred] 让流程继续走，
+     *   后者照样拒绝。没有这一位，连上之前的预检会把「用户只输 6 位码」这条正常路径判成缺身份。
      *
      * 优先级：**手填 > 签名 manifest/端点配置 > lookup 下发 > 拒绝**。
      * 为什么 manifest 排在 lookup 前面：manifest 是**签名**过的（`ManifestTrust` 验过链），
@@ -57,6 +68,7 @@ object SessionTransport {
         typed: String?,
         allowPlaintext: Boolean,
         fromLookup: String? = null,
+        lookupPending: Boolean = false,
     ): Decision {
         val manual = typed?.trim()?.takeIf { it.isNotEmpty() }
         if (manual != null) {
@@ -97,6 +109,16 @@ object SessionTransport {
                 pins = emptyList(),
                 label = PLAINTEXT_LABEL,
                 badge = PLAINTEXT_BADGE,
+                error = null,
+            )
+        }
+        if (lookupPending) {
+            // 身份只能靠宿主注册时上报、信令在 lookup_reply 里回传——那就是连接时才有的事。
+            return Decision(
+                mode = Mode.Deferred,
+                pins = emptyList(),
+                label = DEFERRED_LABEL,
+                badge = null,
                 error = null,
             )
         }

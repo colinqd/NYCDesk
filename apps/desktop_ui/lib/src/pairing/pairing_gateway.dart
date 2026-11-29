@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
@@ -163,6 +164,7 @@ class SessionLiveState {
     this.inputRejected = 0,
     this.inputDeliveryErrors = 0,
     this.inputRttMs = 0,
+    this.receivedFps = 0,
     this.displays = const <RemoteDisplay>[],
     this.selectedDisplayId = 0,
   });
@@ -192,6 +194,11 @@ class SessionLiveState {
   /// 输入往返延迟（毫秒，Q2）；0 = 还没测到样本。
   final int inputRttMs;
 
+  /// 本端**实际收到**的帧率（整数，按统计轮询间隔折算）。与"被控端编码帧率"不是一回事：
+  /// 它把链路丢帧、解码失败都算进去，正好是用户看到的那个数。
+  /// 0 = 还没测到（首个采样窗口未满）。
+  final int receivedFps;
+
   /// 对端屏表（schema_rev 10，来自被控端 `session.start.displays`）。
   ///
   /// 空列表 = 旧被控端未上报 / 单屏 / 还没收到 START —— 三种情况界面处置相同：
@@ -211,6 +218,7 @@ class SessionLiveState {
     int? inputRejected,
     int? inputDeliveryErrors,
     int? inputRttMs,
+    int? receivedFps,
     List<RemoteDisplay>? displays,
     int? selectedDisplayId,
   }) {
@@ -223,6 +231,7 @@ class SessionLiveState {
       inputRejected: inputRejected ?? this.inputRejected,
       inputDeliveryErrors: inputDeliveryErrors ?? this.inputDeliveryErrors,
       inputRttMs: inputRttMs ?? this.inputRttMs,
+      receivedFps: receivedFps ?? this.receivedFps,
       displays: displays ?? this.displays,
       selectedDisplayId: selectedDisplayId ?? this.selectedDisplayId,
     );
@@ -277,6 +286,12 @@ abstract class PairingGateway {
   /// null = 当前网关没有原生后端（预览/测试）或 DLL 太老：会话页据此**隐藏**锁定入口，
   /// 而不是给一个按下去只会失败的按钮。
   RelativePointerTransport? get relativePointer => null;
+
+  /// Linux 的 CPU 上屏帧（Flutter Linux embedder 没有外部纹理接口）。
+  ///
+  /// null = 当前平台/后端不走 CPU 路径：Windows 用共享纹理，预览网关没有画面。
+  /// 会话页据此回落到原有纹理/占位行为，Windows 的渲染路径不受影响。
+  ValueListenable<ui.Image?>? get cpuFrames => null;
 }
 
 /// 生产默认：原生配对后端尚未接入。

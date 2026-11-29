@@ -188,6 +188,14 @@ class TrustOptions {
 ///  3. 其余情况失败，错误里带上三处原因。
 ResolvedTrust resolveTrust(DateTime now, TrustOptions options) {
   if (options.keys.length == 0) {
+    // 没有验签公钥 = 本构建**验不了**候选、副本、内置中的任何一份。
+    // devtrust 的存在理由就是「用内嵌开发身份，不依赖系统 keyring」，所以这条分支
+    // 必须排在 keyring 闸门之前（COL-78：排在后面时它在桌面构建里永远不可达，
+    // 结果是只能明文会话，与阶段 0-1「默认拒绝明文」的口径冲突）。
+    final ResolvedTrust? dev = _devTrustValue(options, null);
+    if (dev != null) {
+      return dev;
+    }
     throw ManifestTrustException(
         ManifestFailure.noKeyring, '本构建没有内置 manifest 验签公钥（生产构建需随版本填入）');
   }
@@ -235,23 +243,37 @@ ResolvedTrust resolveTrust(DateTime now, TrustOptions options) {
       options.bundled == null &&
       (storePath == null || !File(storePath).existsSync());
   if (devAllowed) {
-    final String? document = options.devDocument;
-    if (document == null) {
-      throw ManifestTrustException(ManifestFailure.malformed, '开发信任值为空');
+    final ResolvedTrust? dev = _devTrustValue(options, rejected);
+    if (dev != null) {
+      return dev;
     }
-    final EndpointDocument parsed;
-    try {
-      parsed = parseEndpointDocument(document);
-    } on EndpointConfigException catch (error) {
-      throw ManifestTrustException(ManifestFailure.malformed, '开发信任值解析失败：${error.message}');
-    }
-    return ResolvedTrust(VerifiedManifest(parsed, ''), TrustSource.devTrust, rejected);
   }
   throw ManifestTrustException(
     ManifestFailure.noVerifiedManifest,
     '候选：${rejected.toString()}；副本：${_lastGoodProblem(options)}；内置：'
     '${options.bundled == null ? '没有随包内置的 manifest' : '见上'}',
   );
+}
+
+/// 取开发信任值；不可用（没请求 / 没有文档）时返回 null。
+///
+/// 两处调用：空 keyring 的早退（[resolveTrust] 开头）与"什么都验不过"的兜底。
+/// **只写一份**：这两处的解析与失败分类必须完全一致，各写一份迟早一边改一边漏。
+ResolvedTrust? _devTrustValue(TrustOptions options, ManifestTrustException? rejected) {
+  if (!options.devTrust) {
+    return null;
+  }
+  final String? document = options.devDocument;
+  if (document == null) {
+    throw ManifestTrustException(ManifestFailure.malformed, '开发信任值为空');
+  }
+  final EndpointDocument parsed;
+  try {
+    parsed = parseEndpointDocument(document);
+  } on EndpointConfigException catch (error) {
+    throw ManifestTrustException(ManifestFailure.malformed, '开发信任值解析失败：${error.message}');
+  }
+  return ResolvedTrust(VerifiedManifest(parsed, ''), TrustSource.devTrust, rejected);
 }
 
 /// 对一段 manifest 字节验签（契约 §6 的顺序：结构 → 签名 → 时间）。

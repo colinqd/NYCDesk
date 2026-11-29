@@ -3,14 +3,13 @@
 // 关键点：断言的是**具体像素值**，不是「抓到了 N 字节」。四象限四色让行/列翻转、
 // 通道顺序错、抓错屏都能被三个通道同时抓出来；「不是全黑」那种断言对以上三种错全都会绿。
 
+#include "media_test_support.hpp"
 #include "mini_test.hpp"
 #include "x11_test_env.hpp"
 
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <string>
 #include <vector>
 
 #include "x11_capture.hpp"
@@ -21,25 +20,18 @@ namespace {
 using nycdesk::PixelFmt;
 using nycdesk::Status;
 using nycdesk::linux_media::X11CaptureBackend;
-using nycdesk::linux_media::x11_test::PatternWindow;
-using nycdesk::linux_media::x11_test::QueryScreenSize;
-using nycdesk::linux_media::x11_test::RequireDisplay;
-using nycdesk::linux_media::x11_test::ScreenSize;
-using nycdesk::linux_media::x11_test::TwoMonitorFixture;
+// x11_test 的夹具（ScreenSize/RequireDisplay/PatternWindow/…）整组引入：
+// 四个套件都要其中三四项，逐个 using 会让每个文件都抄一份同样的清单。
+using namespace nycdesk::linux_media::x11_test;
 using nycdesk::media::CaptureRequest;
 using nycdesk::media::FrameBuffer;
 
-struct Rgb {
-  int r;
-  int g;
-  int b;
-};
+using nycdesk::linux_media::test_support::PrintQuadCorners;
+using nycdesk::linux_media::test_support::Rgb;
 
 // BGRA8：字节序 B,G,R,X（X11 的 X 通道是未使用的填充字节，不参与断言）。
 Rgb ReadPixel(const FrameBuffer& frame, unsigned x, unsigned y) {
-  const std::uint8_t* pixel =
-      frame.data + static_cast<std::size_t>(y) * frame.stride + static_cast<std::size_t>(x) * 4u;
-  return Rgb{pixel[2], pixel[1], pixel[0]};
+  return nycdesk::linux_media::test_support::ReadBgrPixel(frame.data, frame.stride, x, y);
 }
 
 bool FrameCoversWholeScreen(const FrameBuffer& frame, const ScreenSize& screen) {
@@ -54,9 +46,7 @@ void CheckQuadrants(const FrameBuffer& frame, unsigned origin_x, unsigned origin
   const Rgb top_right = ReadPixel(frame, origin_x + 150, origin_y + 25);
   const Rgb bottom_left = ReadPixel(frame, origin_x + 50, origin_y + 75);
   const Rgb bottom_right = ReadPixel(frame, origin_x + 150, origin_y + 75);
-  std::fprintf(stdout, "  TL=(%d,%d,%d) TR=(%d,%d,%d) BL=(%d,%d,%d) BR=(%d,%d,%d)\n", top_left.r,
-               top_left.g, top_left.b, top_right.r, top_right.g, top_right.b, bottom_left.r,
-               bottom_left.g, bottom_left.b, bottom_right.r, bottom_right.g, bottom_right.b);
+  PrintQuadCorners(top_left, top_right, bottom_left, bottom_right);
   CHECK_EQ(top_left.r, 0xFF);
   CHECK_EQ(top_left.g, 0x00);
   CHECK_EQ(top_left.b, 0x00);
@@ -202,14 +192,12 @@ TEST(x11_capture_acquire_before_init_is_not_found) {
 }
 
 TEST(x11_capture_without_display_is_io_error) {
-  const char* previous = std::getenv("DISPLAY");
-  const std::string saved = previous != nullptr ? std::string(previous) : std::string();
   // 负向用例要的是「真的不可用」，不是「偶发不可用」：DISPLAY 直接取消设置。
   // 同时把重试间隔压到 1ms —— 这条断言的是「最终返回 IoError」，没必要真等 1.5s。
-  const char* previous_delay = std::getenv("NYCDESK_X11_OPEN_DELAY_MS");
-  const std::string saved_delay = previous_delay != nullptr ? std::string(previous_delay) : std::string();
-  unsetenv("DISPLAY");
-  setenv("NYCDESK_X11_OPEN_DELAY_MS", "1", 1);
+  // 两个变量都用作用域守卫：断言失败提前 return 时也必须还原，否则后面的用例
+  // 会跑在一个没有 DISPLAY 的进程里（失败信息指向完全无关的地方）。
+  const ScopedEnv no_display("DISPLAY");
+  const ScopedEnv fast_retry("NYCDESK_X11_OPEN_DELAY_MS", "1");
 
   X11CaptureBackend backend(true);
   CaptureRequest request;
@@ -217,15 +205,6 @@ TEST(x11_capture_without_display_is_io_error) {
   CHECK_EQ(backend.Init(request), Status::IoError);
   CHECK(!backend.shm_active());
   backend.Shutdown();
-
-  if (!saved.empty()) {
-    setenv("DISPLAY", saved.c_str(), 1);
-  }
-  if (!saved_delay.empty()) {
-    setenv("NYCDESK_X11_OPEN_DELAY_MS", saved_delay.c_str(), 1);
-  } else {
-    unsetenv("NYCDESK_X11_OPEN_DELAY_MS");
-  }
 }
 
 namespace {
