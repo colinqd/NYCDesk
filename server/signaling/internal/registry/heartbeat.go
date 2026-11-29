@@ -60,7 +60,7 @@ func (r *registry) sweepLocked(now time.Time) int {
 	// 设备还在但码已过期：删码即可（设备本身由心跳判定）。
 	for code, deviceID := range r.codes {
 		state, ok := r.devices[deviceID]
-		if !ok || !now.Before(state.codeExpires) {
+		if !ok || r.codeExpired(state, now) {
 			delete(r.codes, code)
 		}
 	}

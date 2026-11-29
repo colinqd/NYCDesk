@@ -314,3 +314,55 @@ bash tools/deploy/aws-ubuntu22/gen-server-cert.sh --hosts "$HOST,127.0.0.1,local
 - `systemctl is-enabled/is-active` 的两行输出。
 - ⑧ 健康检查的完整输出；⑬ 客户端冒烟的 PASS/FAIL 计数。
 - 没做到的部分（例如安全组需要用户在控制台点、客户端还没接入）如实列出。
+
+## 11. 临时放行开关（配对码有效期 / 尝试限流）
+
+两个开关只用于联调、现场排障和客服复现问题。**默认值就是生产值**，改动要留痕（谁开的、为什么、什么时候关）。
+
+| 开关 | 默认 | 放行值 | 打开后的后果 |
+|---|---|---|---|
+| `-pair-code-ttl` | `10m` | `0` = 码永不过期 | 配对码一经发出就一直有效：屏幕上贴过的码、截图里的码、录屏里的码，事后都能被人拿去配对。 |
+| `-lookup-fail-limit` | `10`（次 / 窗口，窗口由 `-fail-window` 控制，默认 1 分钟） | `0` = 关闭单来源失败限流 | 同一个来源可以无限次试码。6 位空间只有 10⁶ 个值，脚本单线程几分钟就能扫完，等于把这台服务器变成"知道设备 ID 就能连"。 |
+
+### 打开
+
+用安装脚本的参数传入（脚本会把它们填进单元的 `ExecStart=`，模板里对应 `@RELAXED_ARGS@`）。
+**不要手改单元文件**：下次安装会按模板重写，手改会被静默覆盖 —— 而"放行被关掉"这件事没人会发现。
+
+```bash
+cd /opt/signaling-deploy
+sudo bash install-signaling.sh 100.27.204.28 8443 \
+  --cert tls/server.pem --key tls/server.key --ca tls/ca.pem \
+  --pair-code-ttl 0 --lookup-fail-limit 0
+sudo systemctl restart nycdesk-signaling
+```
+
+装完先确认**日志真的承认了**这两个值 —— 这是唯一可信的证据（flag 拼错时服务器会照常启动）：
+
+```bash
+journalctl -u nycdesk-signaling --since '1 min ago' | grep -E 'code_ttl|fail_limit'
+# 放行生效：code_ttl=0 (never expires, INSECURE) lookup_fail_limit=0 (disabled, INSECURE)
+# 收紧常态：code_ttl=10m lookup_fail_limit=10
+```
+
+巡逻可以直接 `grep -i INSECURE`：命中的机器都处在放行状态。
+
+### 改回
+
+```bash
+cd /opt/signaling-deploy
+sudo bash install-signaling.sh 100.27.204.28 8443 \
+  --cert tls/server.pem --key tls/server.key --ca tls/ca.pem
+sudo systemctl restart nycdesk-signaling
+journalctl -u nycdesk-signaling --since '1 min ago' | grep code_ttl   # 必须回到 10m / 10
+```
+
+### 注意事项
+
+- 日志里这两个键叫 `code_ttl` / `lookup_fail_limit`（配对码的 TTL 打在 `code_ttl` 里；
+  用 `pair_code_ttl` 作键名会被仓库的 secret 门禁当成"把配对码写进日志"）。
+- 两个开关**都只影响服务端判定**，不改变协议：`register_reply.expires_at_ms` 在永不过期时发 `0`
+  （协议里 0 已约定为"无到期"），客户端不需要跟着改。
+- `-lookup-fail-limit` 只关**单来源失败限流**。单码节流（同一码值 5 次失败后锁定 10 分钟）仍然生效，
+  它由 `-max-attempts-per-code` / `-code-lock` 控制；联调时要连续试同一个码，得一起放开。
+- 关闭有效期不等于"配对码可以重复用"：码依然是一次性的，查一次就销毁。

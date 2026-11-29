@@ -124,11 +124,21 @@ func (o RelayOptions) Enabled() bool { return o.Addr != "" || o.Port != 0 }
 
 // Options 可注入配置。零值含义见 New 里的默认值表。
 type Options struct {
-	Now              func() time.Time
-	PairCodeTTL      time.Duration
+	Now func() time.Time
+	// PairCodeTTL 配对码有效期（0 = 用 DefaultPairCodeTTL）。
+	PairCodeTTL time.Duration
+	// PairCodeNoExpiry 关闭配对码有效期（联调/现场排障用的临时放行）。
+	//
+	// 为什么不复用 PairCodeTTL = 0：那个零值在这里的语义已经是"用默认 10 分钟"。
+	// 让同一个零值再表示"永不过期"，就是把两种相反的含义压在一位上 ——
+	// 调用方漏填一个字段就静默变成永不失效。安全开关不能靠猜。
+	PairCodeNoExpiry bool
 	HeartbeatTimeout time.Duration
 	MaxDevices       int
 	MaxFailPerIP     int
+	// DisableFailLimit 关闭单来源失败限流（0 次上限；联调/现场排障用）。
+	// 关掉之后同一个来源可以无限次试 6 位码：单线程几分钟就能扫完一整个码空间。
+	DisableFailLimit bool
 	FailWindow       time.Duration
 	// MaxFailPerIPEntries ipLimiter 的条目上界（默认 0 → defaultMaxFailPerIPEntries）。
 	// 上界是安全需求而不是调优项：限流键来自连接来源，攻击者换址就能让表无限增长。
@@ -214,9 +224,13 @@ func newError(code protocol.ErrorCode, format string, args ...any) *Error {
 
 // 默认值。心跳超时来自协议生成物（3s × 3 次），不在这里写死 9s。
 const (
-	defaultPairCodeTTL  = 10 * time.Minute
-	defaultMaxDevices   = 10000
-	defaultMaxFailPerIP = 10
+	// DefaultPairCodeTTL 配对码默认有效期。
+	// 导出是为了让命令行默认值与这里同源：launch.go 的 -pair-code-ttl 直接拿它当默认值，
+	// 不在第二处再写一遍 10 分钟（写两遍就迟早只改一处）。
+	DefaultPairCodeTTL = 10 * time.Minute
+	defaultMaxDevices  = 10000
+	// DefaultMaxFailPerIP 单来源失败默认上限（次 / 窗口）。
+	DefaultMaxFailPerIP = 10
 	defaultFailWindow   = time.Minute
 	// defaultMaxFailPerIPEntries ipLimiter 同时跟踪的来源地址上限。
 	// 取与 MaxDevices 同量级（1 万条，单条约 60 字节 ≈ 1 MB）：正常情况下计的是
@@ -275,7 +289,7 @@ func New(opts Options) (Registry, error) {
 		opts.Rand = rand.Reader
 	}
 	if opts.PairCodeTTL <= 0 {
-		opts.PairCodeTTL = defaultPairCodeTTL
+		opts.PairCodeTTL = DefaultPairCodeTTL
 	}
 	if opts.HeartbeatTimeout <= 0 {
 		opts.HeartbeatTimeout = heartbeatTimeoutFromProtocol()
@@ -283,8 +297,9 @@ func New(opts Options) (Registry, error) {
 	if opts.MaxDevices <= 0 {
 		opts.MaxDevices = defaultMaxDevices
 	}
-	if opts.MaxFailPerIP <= 0 {
-		opts.MaxFailPerIP = defaultMaxFailPerIP
+	// 关闭限流时保留 0：ipLimiter 把 0 当"不设上限"，而不是"默认值"。
+	if opts.MaxFailPerIP <= 0 && !opts.DisableFailLimit {
+		opts.MaxFailPerIP = DefaultMaxFailPerIP
 	}
 	if opts.FailWindow <= 0 {
 		opts.FailWindow = defaultFailWindow
@@ -382,12 +397,35 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 			LastSeen:   now,
 		},
 		code:        code,
-		codeExpires: now.Add(r.opts.PairCodeTTL),
+		codeExpires: r.codeExpiryDeadline(now),
 	}
 	r.devices[req.DeviceID] = state
 	r.codes[code] = req.DeviceID
 
 	return RegisterReply{DeviceID: req.DeviceID, PairCode: code, ExpiresAt: state.codeExpires}, nil
+}
+
+// codeExpiryDeadline 算出新码的失效时刻。零值 = 永不过期（PairCodeNoExpiry）。
+//
+// 用零值而不是"很远的未来"：ExpiresAt 会原样发给客户端当倒计时显示，
+// 而 0 在既有协议里已经约定为"未设置/无到期"（native/common/src/session/input_grant.cpp）。
+func (r *registry) codeExpiryDeadline(now time.Time) time.Time {
+	if r.opts.PairCodeNoExpiry {
+		return time.Time{}
+	}
+	return now.Add(r.opts.PairCodeTTL)
+}
+
+// codeExpired 报告配对码是否已失效。零值 codeExpires = 永不过期。
+//
+// 发放（Register）、查找（Lookup）、清扫（Sweep）三处共用这一个判据：
+// 三处各写一遍 `now.Before` 就会在改语义时漏掉一处 —— 漏在 Sweep 上是"码被悄悄删掉"，
+// 漏在 Lookup 上是"放行开关只在写路径生效"。
+func (r *registry) codeExpired(state *deviceState, now time.Time) bool {
+	if state.codeExpires.IsZero() {
+		return false
+	}
+	return !now.Before(state.codeExpires)
 }
 
 // newPairCodeLocked 生成一个当前未被占用的 6 位码。调用方必须持锁。
@@ -445,7 +483,7 @@ func (r *registry) Lookup(ctx context.Context, req LookupRequest) (LookupReply, 
 		r.rejectCodeLocked(req.Code, req.RemoteAddr, now)
 		return LookupReply{}, newError(protocol.ErrorPairCodeInvalid, invalidPairCodeMessage)
 	}
-	if !now.Before(state.codeExpires) {
+	if r.codeExpired(state, now) {
 		delete(r.codes, req.Code)
 		r.rejectCodeLocked(req.Code, req.RemoteAddr, now)
 		// 例外说明：PAIR_CODE_EXPIRED 是 protocol.toml 冻结的错误码，语义是
