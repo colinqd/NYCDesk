@@ -95,12 +95,9 @@ TEST(h264_encoder_roundtrip_quadrant_colors) {
   // 码流只保活到下一次 Encode：先拷出来再解，别指望 packet.data 一直在。
   std::vector<std::uint8_t> bitstream(packet.data, packet.data + packet.size);
 
-  const std::vector<std::uint8_t> reference =
-      ts::ReferenceY(pixels, kWidth * 4u, kWidth, kHeight);
-  CHECK_EQ(reference.size(), static_cast<std::size_t>(kWidth) * kHeight);
-
   // 解回去：尺寸、四象限中心点、整帧 PSNR 都在这个函数里判（门槛与 Windows 侧同口径 35 dB）。
-  ts::RequireRoundTrip(bitstream.data(), bitstream.size(), reference, kWidth, kWidth, kHeight, 8);
+  ts::RequireRoundTripOfPixels(bitstream.data(), bitstream.size(), pixels, kWidth * 4u, kWidth,
+                               kHeight, 8);
 
   encoder->Shutdown();
   delete encoder;

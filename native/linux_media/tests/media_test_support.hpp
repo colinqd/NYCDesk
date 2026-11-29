@@ -326,6 +326,18 @@ inline void RequireRoundTrip(const std::uint8_t* bitstream, std::size_t size,
   CHECK(trip.psnr_db >= 35.0);
 }
 
+// 「参考 Y + 尺寸 + 解回去」三件事一次做完。
+// 两个套件（编码器契约、引擎端到端）都按这个顺序验；各写一遍的后果是参考图的 stride
+// 参数迟早在一处写错 —— 而写错的表现只是 PSNR 偏低，看不出是哪一步错的。
+inline void RequireRoundTripOfPixels(const std::uint8_t* bitstream, std::size_t size,
+                                     const std::vector<std::uint8_t>& pixels,
+                                     std::uint32_t pixel_stride, std::uint32_t width,
+                                     std::uint32_t height, int tolerance) {
+  const std::vector<std::uint8_t> reference = ReferenceY(pixels, pixel_stride, width, height);
+  CHECK_EQ(reference.size(), static_cast<std::size_t>(width) * height);
+  RequireRoundTrip(bitstream, size, reference, width, width, height, tolerance);
+}
+
 }  // namespace test_support
 }  // namespace linux_media
 }  // namespace nycdesk

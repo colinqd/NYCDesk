@@ -189,12 +189,9 @@ TEST(media_engine_captures_pattern_and_encodes_real_frame) {
   const std::vector<std::uint8_t> bitstream(packet.data, packet.data + packet.size);
 
   // ---- 第 3 跳：码流真的解回这张图 ----
-  const std::vector<std::uint8_t> reference = ts::ReferenceY(
-      captured, pump.frame.stride, screen.width, screen.height);
-  CHECK_EQ(reference.size(), static_cast<std::size_t>(screen.width) * screen.height);
   // 容忍 12 级：屏幕内容编码 + 4:2:0 色度采样，图案窗口比编码器契约用例更大。
-  ts::RequireRoundTrip(bitstream.data(), bitstream.size(), reference, screen.width,
-                       screen.width, screen.height, 12);
+  ts::RequireRoundTripOfPixels(bitstream.data(), bitstream.size(), captured, pump.frame.stride,
+                               screen.width, screen.height, 12);
 
   // ---- 统计：报的是「发生了多少」，不是估的 ----
   const nycdesk::media::MediaStats stats = engine.Stats();
