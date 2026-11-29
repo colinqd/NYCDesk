@@ -14,10 +14,10 @@
 | `apps/desktop_ui/lib` | 48 | 13048 |
 | `server/signaling/internal` | 73 | 14816 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 4 | 711 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 9 | 1552 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 9 | 1575 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 |
 
-共享合计：**48218** 行。
+共享合计：**48241** 行。
 
 ### 1.2 平台适配层代码
 
@@ -25,19 +25,19 @@
 |---|---|---|
 | `native/win_media` | 46 | 11135 |
 | `native/linux_media` | 43 | 6055 |
-| `apps/android/app/src/main` | 38 | 7061 |
+| `apps/android/app/src/main` | 38 | 7066 |
 
-平台合计：**24251** 行。
+平台合计：**24256** 行。
 
-**复用率 = 48218 / (48218 + 24251) = 66.5%** → PASS（阈值 ≥ 60%）
+**复用率 = 48241 / (48241 + 24256) = 66.5%** → PASS（阈值 ≥ 60%）
 
-> 判定依据：平台层 LOC = 24251，分母可区分。
+> 判定依据：平台层 LOC = 24256，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：11234 / 774743，重复率 **1.45%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。
+重复 token：11234 / 775101，重复率 **1.45%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。
 
-诊断口径（额外纳入 Python 工具链）：15602 / 841623 token，**1.85%**。
+诊断口径（额外纳入 Python 工具链）：15602 / 841981 token，**1.85%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -54,7 +54,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
      三处「关闭幂等」→ `assertCloseIsIdempotent`、四处「协议错误 + 文案」→ `assertBadFrameMentions`、两处「跳握手 + 读帧」→ `readClientFrame`、两处 126/127 扩展长度 → `decodeTestFrameLength`（测试侧独立实现）、两处半关闭断言 → `assertServerClosedAfterHalfClose`、三处配对码失效 → `assertPairCodeInvalid`、生产侧帧组装 → `ws_frame.go`（`appendFrame`/`frameWriter`）。
   净效果：重复率由修复前的 1.83% 降到 **1.45%**（没有排除文件、没有调阈值）。
 
-剩余重复（约 1.5%）的主体是 `ws.go` ↔ `ws_client.go` 的**镜像**代码（`readFrame` / `ReadMessage`：掩码校验方向相反、错误文案不同）。硬合成一份只会引入一个「角色开关」，比两份 20 行更难读，也更容易在 F2 的校验位置上出错，故保留并在代码注释里写明理由；其余是 Go 测试的断言样板（`if err := ...; !errors.Is(...) { t.Fatalf(...) }`），再抽 helper 会把期望值与上下文藏进参数。
+剩余重复（约 1.4%）的主体是 `ws.go` ↔ `ws_client.go` 的**镜像**代码（`readFrame` / `ReadMessage`：掩码校验方向相反、错误文案不同）。硬合成一份只会引入一个「角色开关」，比两份 20 行更难读，也更容易在 F2 的校验位置上出错，故保留并在代码注释里写明理由；其余是 Go 测试的断言样板（`if err := ...; !errors.Is(...) { t.Fatalf(...) }`），再抽 helper 会把期望值与上下文藏进参数。
 
 > 生成物（`*_gen.*`、`protocol/gen/**`）与违规夹具（`tests/fixtures/**`）按 `rules.toml` 排除：
 > 协议只有一份源，生成物重复不构成「抄两份」；夹具是故意重复，用于门禁自测。
@@ -67,11 +67,11 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `apps/desktop_ui/lib` | 48 | 13048 | 共享 |
 | `server/signaling/internal` | 73 | 14816 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 4 | 711 | 共享 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 9 | 1552 | 共享 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 9 | 1575 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 | 共享 |
 | `native/win_media` | 46 | 11135 | 平台 |
 | `native/linux_media` | 43 | 6055 | 平台 |
-| `apps/android/app/src/main` | 38 | 7061 | 平台 |
+| `apps/android/app/src/main` | 38 | 7066 | 平台 |
 | `protocol` | 10 | 2871 | 工具/文档（不计入复用率） |
 | `tools` | 67 | 12020 | 工具/文档（不计入复用率） |
 | `tests` | 95 | 14716 | 工具/文档（不计入复用率） |
@@ -86,7 +86,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | 复用率 | 66.5% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.45% | ≤ 3% | PASS |
 | 重复率（含 Python 工具链，诊断） | 1.85% | — | 观测项 |
-| 平台目录 LOC | 24251 | ≤ 15000 | PASS |
+| 平台目录 LOC | 24256 | ≤ 15000 | PASS |
 
 ## 5. QA 缺陷修复（F1–F11）对本报告指标的影响
 
