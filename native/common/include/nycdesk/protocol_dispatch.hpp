@@ -181,6 +181,8 @@ inline bool LooksLikeLockState(std::string_view text) {
     return false;
   }
   return IsLockStateJson(root);
+}
+
 // 远程解锁族（schema_rev 14）：unlock / unlock_ack / unlock_service_get /
 // unlock_service_set / unlock_service_state。
 //
