@@ -97,6 +97,35 @@ class MsgTest {
     }
 
     @Test
+    fun relayRequest_carriesOnlySessionId() {
+        // 申请中继只发 session_id：addr/port/token/expires_at_ms 由服务器签发后填满
+        // （schema 里它们不 required 正是为了这条入站路径能走同一条 validate）。
+        val root = Json.parse(Msg.relayRequest("sess-42")) as Map<*, *>
+        assertEquals(105L, root.long("id"))
+        val body = root.obj("body")!!
+        assertEquals("sess-42", body.str("session_id"))
+        assertEquals(null, body.str("addr"))
+        assertEquals(null, body.str("token"))
+        assertEquals(null, body.long("expires_at_ms"))
+    }
+
+    @Test
+    fun relayGrant_parsesPushedAuthorization() {
+        // 105 的推送形态（服务器填满四个字段）。字段名逐字取自 schema：addr/port/token/expires_at_ms。
+        val grant = Reply.parse(
+            """{"id":105,"body":{"session_id":"sess-42","addr":"100.27.204.28","port":8443,""" +
+                """"token":"nrt1.payload.sig","expires_at_ms":1700000000000}}""",
+        )
+        assertTrue(grant is Reply.Relay)
+        grant as Reply.Relay
+        assertEquals("sess-42", grant.sessionId)
+        assertEquals("100.27.204.28", grant.addr)
+        assertEquals(8443, grant.port)
+        assertEquals("nrt1.payload.sig", grant.token)
+        assertEquals(1700000000000L, grant.expiresAtMs)
+    }
+
+    @Test
     fun register_carriesPubKeyAsBase64() {
         // pub_key 在 wire 上是 base64（Go []byte 的编码口径）。用一段已知的 4 字节做往返，
         // 断言"发出去的字符串解回来就是原字节"——否则服务端 TOFU 比的是另一串东西。

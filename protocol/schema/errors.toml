@@ -15,7 +15,11 @@
 # 远程解锁）。本轮末尾新增 4 条 UNLOCK_* 错误码：解锁的四种失败对用户的下一步动作
 # 完全不同（改口令 / 等锁屏 / 装服务 / 看日志），复用 AUTH_FAILED 会把它们洗成一句
 # 「请重试」，而 Windows 账户锁定策略会把这种重试变成事故。
-schema_rev = "15"
+# rev 16（中继授权在客户端侧的三条失败）：新增 RELAY_GRANT_EXPIRED / RELAY_UNAVAILABLE /
+# RELAY_REJECTED。它们对应中继前导协议里三个**不同**的断点 —— 票在本地就已过期（还没拨号）、
+# 拨号/配对阶段链路不通、中继明确回了 ERR。三者都不许落到通用超时文案上：票据是一次性的，
+# "请重试"对第一种和第三种都是错的处置（要重新申请授权，不是重连同一张票）。
+schema_rev = "16"
 generator_version = "1"
 
 [error.AUTH_FAILED]
@@ -161,3 +165,29 @@ id = 23
 retryable = false
 added = true
 doc = "新增：远程解锁在被控端设置中被关闭（用户在客户端设置里关掉了「接受远程解锁请求」；不要重试）"
+
+# 中继授权在客户端侧的三条失败（schema_rev 16）。
+#
+# 为什么要三条：中继票据是**一次性**的，所以「重试」这个词在这里有三种完全不同的含义 ——
+#   * 票已过期：同一张票永远进不去，必须重新申请授权（服务端按代数 +1 重签）；
+#   * 中继不可达：链路问题，可重试（换网络、等运维）；
+#   * 中继拒票：这张票已经用过，或已被同会话的新授权顶掉（replay / superseded）。
+# 压成 TIMEOUT 一条，App 只能显示「连接失败，请重试」，而第一、三种情况下用户会一直
+# 重试一张废票，每次都被中继立刻拒绝。
+[error.RELAY_GRANT_EXPIRED]
+id = 24
+retryable = false
+added = true
+doc = "新增：中继授权已过期（本地按 expires_at_ms 判，或中继回 ERR expired；必须重新申请授权，不许重试同一张票）"
+
+[error.RELAY_UNAVAILABLE]
+id = 25
+retryable = true
+added = true
+doc = "新增：中继暂不可用（TCP 拨号被拒/超时/DNS 失败；链路层问题，可换网络后重试）"
+
+[error.RELAY_REJECTED]
+id = 26
+retryable = false
+added = true
+doc = "新增：中继拒绝了本次授权（ERR bad_token / replay / superseded / role_taken / pair_timeout；同票重试无意义）"

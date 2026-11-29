@@ -18,6 +18,7 @@ object Msg {
     const val SIGNALING_REGISTER: Int = 101
     const val SIGNALING_LOOKUP: Int = 102
     const val SIGNALING_CONNECT: Int = 103
+    const val SIGNALING_RELAY: Int = 105
     const val SIGNALING_PING: Int = 106
     const val SIGNALING_ERROR: Int = 107
     const val SIGNALING_REGISTER_REPLY: Int = 108
@@ -92,6 +93,16 @@ object Msg {
         if (pubKey != null) body["pub_key"] = Base64.encode(pubKey)
         return envelope(SIGNALING_CONNECT, body)
     }
+
+    /**
+     * 申请中继授权（`signaling.relay`，id 105，方向 both）。
+     *
+     * 只发 session_id：addr / port / token / expires_at_ms 全部由服务器填，而且**没有独立
+     * reply** —— 授权是推送语义，服务器按会话两端各签一张票后把填满的 105 推回同一条连接。
+     * 所以调用方要在信令连接上等那条 105 回来（见 SignalingClient.requestRelay）。
+     */
+    fun relayRequest(sessionId: String): String =
+        envelope(SIGNALING_RELAY, Json.obj("session_id" to sessionId))
 
     /** register 的线格式（public 以便单测直接断言键集合）。 */
     fun registerBody(deviceId: String, pubKey: ByteArray?): Map<String, Any?> {
@@ -469,6 +480,21 @@ sealed class Reply {
     /** 建会话应答。 */
     data class Connect(val sessionId: String, val deviceId: String) : Reply()
 
+    /**
+     * 中继授权（`signaling.relay` 105 的推送形态，schema_rev 8 起方向为 both）。
+     *
+     * 与请求的区别只在"字段是否填满"：申请时只有 session_id，推送时服务器把
+     * addr / port / token / expires_at_ms 全部填上。`token` 是一次性凭据，**不进日志、
+     * 不进界面**；过期判定见 [com.nycdesk.app.net.RelayEndpoint.isExpired]。
+     */
+    data class Relay(
+        val sessionId: String,
+        val addr: String,
+        val port: Int,
+        val token: String,
+        val expiresAtMs: Long,
+    ) : Reply()
+
     data class Error(
         val code: String,
         val message: String,
@@ -522,6 +548,14 @@ sealed class Reply {
                 Msg.SIGNALING_REGISTER_REPLY.toLong() -> Register(
                     deviceId = body.str("device_id") ?: "",
                     pairCode = body.str("pair_code") ?: "",
+                )
+
+                Msg.SIGNALING_RELAY.toLong() -> Relay(
+                    sessionId = body.str("session_id") ?: "",
+                    addr = body.str("addr") ?: "",
+                    port = (body.long("port") ?: 0L).toInt(),
+                    token = body.str("token") ?: "",
+                    expiresAtMs = body.long("expires_at_ms") ?: 0L,
                 )
 
                 Msg.SIGNALING_CONNECT_REPLY.toLong() -> Connect(

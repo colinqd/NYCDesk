@@ -53,10 +53,22 @@ class SessionClient(
      * null 只允许出现在单测里（假 host 没有证书）。生产路径必须给值：null 意味着明文。
      */
     private val pinHex: String? = null,
+    /**
+     * 中继授权（信令 105 推送）。null = 直连候选，**既有路径一行未改**。
+     *
+     * 非 null 时唯一的差别是"谁先说话"：直连是 TCP 之后立刻 TLS；中继是 TCP 之后先跑
+     * [RelayPrelude]（一次性票据 + 配对），配上了才轮到 TLS。TLS 与 pin 校验本身完全复用
+     * 下面同一段代码——中继只换传输，不换身份判据。
+     */
+    private val relay: RelayEndpoint? = null,
 ) : Closeable {
     private var socket: Socket? = null
     private var output: OutputStream? = null
     private var input: InputStream? = null
+
+    /** 本次会话是否真的经中继建立（界面据此显示"中继"，而不是把直连谎报成中继）。 */
+    var viaRelay: Boolean = false
+        private set
     private val sendLock = Any()
     private val frameReader = FrameReader()
     private val pending = ArrayDeque<String>()
@@ -137,14 +149,16 @@ class SessionClient(
     /**
      * 建立到被控端候选地址的连接（TLS 1.3 + pin 固定），并立即启动心跳（含 SRP 握手等待期）。
      *
+     * 有中继授权时先跑中继前导（[openTransport]），之后的 TLS 与 pin 校验**完全不变**：
+     * 中继只搬字节，身份判据仍是"对端出示的证书链 pin 与配置一致"。
+     *
      * pin 不符时 `startHandshake` 抛 CertificateException（消息里带 `TLS_PIN_MISMATCH`），
-     * 上层照原样报给用户——**不重试、不降级**：重连不会让错的 pin 变对。
+     * 上层照原样报给用户——**不重试、不降级**：重连不会让错的 pin 变对。中继路径同理：
+     * [RelayPrelude.dial] 抛出的 [RelayException] 也不许被任何重连循环吃掉。
      */
     fun connect() {
         val pin = pinHex
-        val raw = Socket()
-        raw.connect(InetSocketAddress(host, port), timeoutMs)
-        raw.soTimeout = timeoutMs
+        val raw = openTransport()
         if (pin == null) {
             // 明文：只有单测会走到这里（假 host 没有证书），调用方必须自己知道它在测什么。
             socket = raw
@@ -182,6 +196,29 @@ class SessionClient(
             throw e
         }
         startHeartbeat()
+    }
+
+    /**
+     * 取一条"可以开始会话 TLS"的原始流。
+     *
+     * 两条路只差这一步：
+     *   * 直连（[relay] == null）：TCP 到候选地址，立刻交给 TLS —— 与中继支持之前逐字节相同；
+     *   * 中继：TCP 到中继地址，先跑完前导（票据 + 配对），拿回同一条流再交给 TLS。
+     *
+     * 为什么必须返回**同一条** socket 而不是"连两次"：中继按 (session_id, role) 把两条 TCP
+     * 接起来，换一条连接等于换了一个配对槽，票据也已经用掉了。
+     */
+    private fun openTransport(): Socket {
+        val grant = relay
+        if (grant != null) {
+            val relayed = RelayPrelude.dial(grant, timeoutMs)
+            viaRelay = true
+            return relayed
+        }
+        val raw = Socket()
+        raw.connect(InetSocketAddress(host, port), timeoutMs)
+        raw.soTimeout = timeoutMs
+        return raw
     }
 
     /**
