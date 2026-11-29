@@ -121,4 +121,83 @@ class VideoFrameAssemblerTest {
         assertNull(a.onPacket("not a media frame".toByteArray(), 0))
         assertNull(a.onPacket(byteArrayOf(2, 0), 0)) // 太短
     }
+
+    // —— 现场故障（2026-11-29）：4G + 反向隧道下，169 KB / 141 片的关键帧不可能在 120ms
+    // 内收齐，于是**每一个关键帧**都被判超时丢掉，KeyframeGate 永远等不到关键帧，
+    // 界面永久停在「等待远端 H.264 画面」。判据必须从「本帧活了多久」改成「还在不在收」。
+    @Test
+    fun aSlowKeyframeOfOneHundredFortyOneFragmentsStillAssembles() {
+        val a = VideoFrameAssembler()
+        val total = 141
+        val payload = ByteArray(1200) { 7 }
+        var now = 0L
+        var complete: VideoFrameAssembler.CompleteFrame? = null
+        for (i in 0 until total) {
+            val flags = if (i == 0) MediaHeader.FLAG_KEYFRAME else 0
+            complete = a.onPacket(pkt(1, i, total, payload, flags = flags), now) ?: complete
+            assertEquals("收到第 $i 片时不该判整帧超时", 0, a.droppedTimeoutCount)
+            now += 20
+        }
+        assertNotNull("141 片 × 20ms 必须能拼出完整帧", complete)
+        assertTrue(complete!!.keyframe)
+        assertEquals(total * payload.size, complete.annexB.size)
+    }
+
+    @Test
+    fun aSlowKeyframeArrivingOutOfOrderStillAssembles() {
+        val a = VideoFrameAssembler()
+        val total = 141
+        val payload = ByteArray(64) { 3 }
+        var now = 0L
+        var complete: VideoFrameAssembler.CompleteFrame? = null
+        for (i in (0 until total).reversed()) {
+            val flags = if (i == 0) MediaHeader.FLAG_KEYFRAME else 0
+            complete = a.onPacket(pkt(2, i, total, payload, flags = flags), now) ?: complete
+            now += 20
+        }
+        assertNotNull(complete)
+        // 拼接必须按 frag_index 原始顺序，不是到达顺序。
+        assertEquals(payload[0], complete!!.annexB[0])
+    }
+
+    @Test
+    fun aStalledFrameIsStillDropped() {
+        // 「还在收」不等于「永不超时」：同一帧静默超过 idle 超时，仍然要丢，否则内存被僵尸帧占住。
+        val a = VideoFrameAssembler(timeoutMs = 120)
+        a.onPacket(pkt(3, 0, 5, byteArrayOf(1)), 0)
+        a.onPacket(pkt(3, 1, 5, byteArrayOf(2)), 100)
+        assertEquals(0, a.droppedTimeoutCount)
+        a.onPacket(pkt(3, 2, 5, byteArrayOf(3)), 260) // 距上一片 160ms > 120ms
+        assertEquals(1, a.droppedTimeoutCount)
+    }
+
+    @Test
+    fun aFrameThatTricklesForeverIsCappedByAbsoluteAge() {
+        // 对端一直以「刚好不超时」的节奏挤牙膏：绝对上限必须兜住，否则一帧能挂一整场会话。
+        val a = VideoFrameAssembler(timeoutMs = 120, maxFrameAgeMs = 500)
+        var now = 0L
+        var dropped = 0
+        for (i in 0 until 40) {
+            a.onPacket(pkt(4, i % 8, 8, byteArrayOf(9)), now)
+            now += 100
+            dropped = a.droppedTimeoutCount
+            if (dropped > 0) break
+        }
+        assertEquals("超过 maxFrameAge 必须丢", 1, dropped)
+    }
+
+    @Test
+    fun overflowDropsTheOldestFrameAndCountsIt() {
+        // 4 个并发帧 × 169KB 之上还有余量；上限只兜意外，不参与正常路径。
+        val a = VideoFrameAssembler(maxInFlightFrames = 2)
+        a.onPacket(pkt(10, 0, 4, byteArrayOf(1)), 0)
+        a.onPacket(pkt(11, 0, 4, byteArrayOf(2)), 1)
+        a.onPacket(pkt(12, 0, 4, byteArrayOf(3)), 2)
+        assertEquals(2, a.inFlightCount)
+        assertEquals(1, a.droppedOverflowCount)
+        // 最旧的（frame 10）被丢，新的两帧还在。
+        a.onPacket(pkt(11, 1, 4, byteArrayOf(4)), 3)
+        a.onPacket(pkt(12, 1, 4, byteArrayOf(5)), 4)
+        assertEquals(1, a.droppedOverflowCount)
+    }
 }
