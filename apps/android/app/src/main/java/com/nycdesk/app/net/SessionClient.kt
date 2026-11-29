@@ -19,6 +19,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import android.os.Build
+import android.os.SystemClock
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SNIServerName
 import javax.net.ssl.SSLContext
@@ -133,7 +134,8 @@ class SessionClient(
     /** 分流一条完整帧：媒体包喂重组器，JSON 进 pending。 */
     private fun dispatchFrame(frame: ByteArray) {
         if (MediaHeader.isMedia(frame)) {
-            val complete = assembler.onPacket(frame, System.currentTimeMillis()) ?: return
+            // 单调时钟：装配超时是纯粹的时间间隔问题，墙上时钟被 NTP 拨一下就成批误判。
+            val complete = assembler.onPacket(frame, SystemClock.elapsedRealtime()) ?: return
             frameCount++
             onFrame?.invoke(complete)
         } else {
@@ -670,4 +672,11 @@ class SessionClient(
     }
 
     val droppedFrames: Int get() = assembler.droppedTimeoutCount + assembler.droppedMismatchCount
+
+    // 分类暴露：用户说"没画面"时，一眼就能分辨是丢关键帧（超时）、串帧（错片）
+    // 还是流号越界（流），别再靠猜。
+    val droppedTimeout: Int get() = assembler.droppedTimeoutCount
+    val droppedMismatch: Int get() = assembler.droppedMismatchCount
+    val droppedStream: Int get() = assembler.droppedStreamCount
+    val droppedOverflow: Int get() = assembler.droppedOverflowCount
 }

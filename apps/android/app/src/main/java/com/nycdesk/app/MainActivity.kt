@@ -3379,7 +3379,10 @@ class MainActivity : Activity() {
             if (n == 1 || n % 10 == 0) {
                 runOnUiThread {
                     videoStats.visibility = View.VISIBLE
-                    videoStats.text = "收帧 $n · 丢弃 ${sess.droppedFrames}"
+                    // 分类显示：现场判断"没画面"时，是丢关键帧还是串帧/流号越界，
+                    // 一眼可分（用户念一句就够，不用翻 logcat）。
+                    videoStats.text = "收帧 $n · drop 超时=${sess.droppedTimeout} " +
+                        "错片=${sess.droppedMismatch} 流=${sess.droppedStream} 溢出=${sess.droppedOverflow}"
                 }
             }
         }
