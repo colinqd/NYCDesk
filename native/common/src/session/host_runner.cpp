@@ -184,6 +184,11 @@ Status RunHost(const HostConfig& config) {
   bool video_done = false;
   std::uint64_t video_tx_frames = 0;
   std::uint64_t video_tx_bytes = 0;
+  // 被控端 GUI 的「帧率 / 码率」心跳（每秒一行）。为什么要在这里发而不是让 GUI 猜：
+  // 这两个量只有宿主自己知道（编码器产出多少帧、多少字节），界面拿不到就不该编一个出来。
+  std::uint64_t video_live_last_us = 0;
+  std::uint64_t video_live_last_frames = 0;
+  std::uint64_t video_live_last_bytes = 0;
   std::uint64_t video_tx_keyframes = 0;
   std::uint32_t encoder_width = 0;
   std::uint32_t encoder_height = 0;
@@ -639,6 +644,25 @@ Status RunHost(const HostConfig& config) {
       last_tx_us = clock.NowUs();
       ++video_tx_frames;
       video_tx_bytes += packet.size;
+      // 心跳：首帧建立基线，之后每满 1 秒打一行。数值是「这一秒内」的量，
+      // 不是累计值——累计值的差分要 GUI 自己做，而 GUI 断线重连后就对不上了。
+      const std::uint64_t live_now_us = last_tx_us;
+      if (video_live_last_us == 0) {
+        video_live_last_us = live_now_us;
+        video_live_last_frames = video_tx_frames;
+        video_live_last_bytes = video_tx_bytes;
+      } else if (live_now_us - video_live_last_us >= 1000000ull) {
+        const double window_s = static_cast<double>(live_now_us - video_live_last_us) / 1e6;
+        const double fps = static_cast<double>(video_tx_frames - video_live_last_frames) / window_s;
+        const double kbps = static_cast<double>(video_tx_bytes - video_live_last_bytes) * 8.0 /
+                            (window_s * 1000.0);
+        std::printf("video_live fps=%.1f kbps=%.1f display_id=%u\n", fps, kbps,
+                    static_cast<unsigned>(capture_display_id));
+        std::fflush(stdout);
+        video_live_last_us = live_now_us;
+        video_live_last_frames = video_tx_frames;
+        video_live_last_bytes = video_tx_bytes;
+      }
       if (packet.keyframe) {
         ++video_tx_keyframes;
         // 自证：对端请求之后，编码器真的在**这一帧**给出了 IDR。
