@@ -104,6 +104,7 @@ TEST(frame_assembler_total_mismatch_drops_and_requests_keyframe) {
   const AssemblyResult result = Feed(assembler, 20, 1, 3, 0x66, 2);  // 同帧 total 变了
   CHECK_EQ(result.status, AssemblyStatus::Dropped);
   CHECK_EQ(result.reason, DropReason::TotalMismatch);
+  CHECK_EQ(assembler.drop_counters().mismatch, static_cast<std::uint64_t>(1));
   CHECK(!assembler.has_open_frame());
 
   const std::optional<std::uint32_t> keyframe = assembler.PollKeyframeRequest();
@@ -196,6 +197,7 @@ TEST(frame_assembler_rejects_oversized_frame) {
   const AssemblyResult result = Feed(assembler, 50, 0, 5, 0x99, 2);
   CHECK_EQ(result.status, AssemblyStatus::Dropped);
   CHECK_EQ(result.reason, DropReason::Overflow);
+  CHECK_EQ(assembler.drop_counters().overflow, static_cast<std::uint64_t>(1));
   CHECK(assembler.PollKeyframeRequest().has_value());
 }
 
@@ -270,4 +272,177 @@ TEST(frame_assembler_drop_reason_names_are_stable) {
   CHECK_EQ(std::string(nycdesk::DropReasonName(DropReason::Timeout)), std::string("Timeout"));
   CHECK_EQ(std::string(nycdesk::DropReasonName(DropReason::TotalMismatch)), std::string("TotalMismatch"));
   CHECK_EQ(std::string(nycdesk::DropReasonName(DropReason::NoData)), std::string("NoData"));
+  CHECK_EQ(std::string(nycdesk::DropReasonName(DropReason::UnknownStream)), std::string("UnknownStream"));
+}
+
+// ---------------------------------------------------------------------------
+// 真实关键帧的形状（NYCD-61 2026-11-29 抓包实测）：
+//   每 30 帧一个关键帧、约 169KB、切成 **141 片**；P 帧单片约 416B。
+// 下面三条用例都按这个形状喂数据，而不是用 2 片的小帧自欺欺人 —— 141 片正是
+// 默认 max_fragments=64 会整帧拒收、120ms 帧龄超时会整帧判死的那个尺寸。
+// ---------------------------------------------------------------------------
+constexpr std::uint16_t kRealKeyframeFragments = 141;
+constexpr std::size_t kRealKeyframeFragmentBytes = 1200;  // = protocol::kMaxFragmentPayload
+constexpr std::uint64_t kRealFragmentGapUs = 8000;        // 141 片 × 8ms ≈ 1.13s（4G + 隧道）
+
+TEST(frame_assembler_real_keyframe_of_141_fragments_assembles) {
+  FakeClock clock;
+  FrameAssembler assembler(DefaultConfig(), clock);  // 默认配置就是真实路径之外的那条路
+
+  AssemblyResult last;
+  for (std::uint16_t index = 0; index < kRealKeyframeFragments; ++index) {
+    last = Feed(assembler, 300, index, kRealKeyframeFragments, static_cast<std::uint8_t>(index & 0xFFu),
+                kRealKeyframeFragmentBytes);
+    if (index + 1 < kRealKeyframeFragments) {
+      CHECK_EQ(last.status, AssemblyStatus::Incomplete);
+      clock.AdvanceUs(kRealFragmentGapUs);
+    }
+  }
+
+  CHECK_EQ(last.status, AssemblyStatus::Complete);
+  CHECK(last.keyframe);
+  const std::optional<AssembledFrame> frame = assembler.TakeFrame();
+  CHECK(frame.has_value());
+  if (frame.has_value()) {
+    CHECK_EQ(frame->payload.size(), static_cast<std::size_t>(kRealKeyframeFragments) * kRealKeyframeFragmentBytes);
+    CHECK_EQ(frame->payload[0], static_cast<std::uint8_t>(0));
+    CHECK_EQ(frame->payload[kRealKeyframeFragmentBytes * 140u], static_cast<std::uint8_t>(140 & 0xFF));
+  }
+}
+
+TEST(frame_assembler_real_keyframe_out_of_order_assembles) {
+  FakeClock clock;
+  FrameAssembler assembler(DefaultConfig(), clock);
+
+  // 倒序到达：拼出来的顺序仍必须是 frag_index 升序，不是到达顺序。
+  AssemblyResult last;
+  for (std::uint16_t step = 0; step < kRealKeyframeFragments; ++step) {
+    const std::uint16_t index = static_cast<std::uint16_t>(kRealKeyframeFragments - 1u - step);
+    last = Feed(assembler, 301, index, kRealKeyframeFragments, static_cast<std::uint8_t>(index & 0xFFu),
+                kRealKeyframeFragmentBytes);
+    if (step + 1 < kRealKeyframeFragments) {
+      CHECK_EQ(last.status, AssemblyStatus::Incomplete);
+      clock.AdvanceUs(kRealFragmentGapUs);
+    }
+  }
+
+  CHECK_EQ(last.status, AssemblyStatus::Complete);
+  const std::optional<AssembledFrame> frame = assembler.TakeFrame();
+  CHECK(frame.has_value());
+  if (frame.has_value()) {
+    CHECK_EQ(frame->payload.size(), static_cast<std::size_t>(kRealKeyframeFragments) * kRealKeyframeFragmentBytes);
+    CHECK_EQ(frame->payload[0], static_cast<std::uint8_t>(0));
+    CHECK_EQ(frame->payload[kRealKeyframeFragmentBytes * 140u], static_cast<std::uint8_t>(140 & 0xFF));
+  }
+}
+
+// 放松超时判据**不许**把超时取消：链路真的不吭声了，这一帧必须被清掉并要关键帧。
+// 同帧分片之间 8ms 一路收得住，收了一半静默 121ms —— 判的是「静默」，不是「帧龄」。
+TEST(frame_assembler_idle_silence_still_drops_frame) {
+  FakeClock clock;
+  FrameAssembler assembler(DefaultConfig(), clock);
+  for (std::uint16_t index = 0; index < 10; ++index) {
+    CHECK_EQ(Feed(assembler, 302, index, kRealKeyframeFragments, 0x5A, kRealKeyframeFragmentBytes).status,
+             AssemblyStatus::Incomplete);
+    clock.AdvanceUs(kRealFragmentGapUs);
+  }
+  CHECK(assembler.has_open_frame());
+
+  clock.AdvanceUs(121000);
+  CHECK(!assembler.PollNack(clock.NowUs()).has_value());
+  CHECK(!assembler.has_open_frame());
+  const std::optional<std::uint32_t> keyframe = assembler.PollKeyframeRequest();
+  CHECK(keyframe.has_value());
+  if (keyframe.has_value()) {
+    CHECK_EQ(*keyframe, static_cast<std::uint32_t>(302));
+  }
+  CHECK_EQ(assembler.drop_counters().timeout, static_cast<std::uint64_t>(1));
+}
+
+// 默认上限要能被钉住：分片上限由帧长上限**推导**（2MiB / 1200B = 1748 片），不是魔数。
+// 这条用例是防回退的：谁把 1748 改回 64（或换成另一个说不出来源的数），它就红。
+TEST(frame_assembler_default_fragment_limit_derives_from_frame_bytes) {
+  const AssemblerConfig config;
+  CHECK_EQ(config.max_frame_bytes, static_cast<std::uint32_t>(2u * 1024u * 1024u));
+  CHECK_EQ(config.max_fragments, static_cast<std::uint16_t>(1748));
+  CHECK(config.max_fragments > static_cast<std::uint16_t>(kRealKeyframeFragments * 10u));
+  // 推导关系本身：上限片数 × 单片上限 ≈ 帧长上限（向上取整最多多一片）。
+  CHECK(static_cast<std::uint32_t>(config.max_fragments) * 1200u <= config.max_frame_bytes + 1200u);
+}
+
+// 绝对寿命上限：每 100ms 一片（「刚好不超时」），但一帧从首片算起超过 5s → 必须丢。
+// 没有这条，一个挤牙膏的对端能永远占着组帧状态、一片都不丢（内存常驻）。
+TEST(frame_assembler_frame_age_ceiling_drops_dribbled_frame) {
+  FakeClock clock;
+  FrameAssembler assembler(DefaultConfig(), clock);  // idle 120ms / age 5s
+
+  for (int index = 0; index < 51; ++index) {
+    CHECK_EQ(Feed(assembler, 303, static_cast<std::uint16_t>(index), kRealKeyframeFragments, 0x11, 1000).status,
+             AssemblyStatus::Incomplete);
+    clock.AdvanceUs(100000);  // 100ms < 120ms 静默阈值：只看静默的话永远不会超时
+  }
+  CHECK_EQ(assembler.drop_counters().timeout, static_cast<std::uint64_t>(1));
+
+  // 之后彻底静默 121ms：新开的那帧也该按静默超时被丢 —— 两条判据都在。
+  clock.AdvanceUs(121000);
+  CHECK(!assembler.PollNack(clock.NowUs()).has_value());
+  CHECK(!assembler.has_open_frame());
+  CHECK_EQ(assembler.drop_counters().timeout, static_cast<std::uint64_t>(2));
+}
+
+// 在飞预算：上层没取走的 ready_ 占着字节，新帧进来时把它挤掉 —— 丢**最旧**的、保留新的、
+// 并且计数。实时视频里旧帧留着没有意义，画面要跟上最新那帧。
+TEST(frame_assembler_in_flight_budget_drops_oldest_frame) {
+  FakeClock clock;
+  AssemblerConfig config;
+  config.max_frame_bytes = 3000;       // → max_fragments = 3 片
+  config.max_in_flight_bytes = 3000;   // 一帧 2400B 放得下，两帧放不下
+  FrameAssembler assembler(config, clock);
+
+  CHECK_EQ(Feed(assembler, 400, 0, 2, 0xAA, 1200).status, AssemblyStatus::Incomplete);
+  CHECK_EQ(Feed(assembler, 400, 1, 2, 0xBB, 1200).status, AssemblyStatus::Complete);  // ready_ = 2400B
+  CHECK_EQ(Feed(assembler, 401, 0, 2, 0xCC, 1200).status, AssemblyStatus::Incomplete);  // 2400 + 1200 > 3000
+
+  CHECK_EQ(assembler.drop_counters().overflow, static_cast<std::uint64_t>(1));
+  CHECK(!assembler.TakeFrame().has_value());  // 旧帧真的被丢掉了，不是只记了个数
+  CHECK(assembler.has_open_frame());          // 新帧还在拼
+
+  CHECK_EQ(Feed(assembler, 401, 1, 2, 0xDD, 1200).status, AssemblyStatus::Complete);
+  const std::optional<AssembledFrame> frame = assembler.TakeFrame();
+  CHECK(frame.has_value());
+  if (frame.has_value()) {
+    CHECK_EQ(frame->frame_id, static_cast<std::uint32_t>(401));
+    CHECK_EQ(frame->payload.size(), static_cast<std::size_t>(2400));
+    CHECK_EQ(frame->payload[0], static_cast<std::uint8_t>(0xCC));
+    CHECK_EQ(frame->payload[2399], static_cast<std::uint8_t>(0xDD));
+  }
+}
+
+// 未知流：协议只定义 0/1（host→client）与 2（client→host）。别的流号直接丢并计数，
+// 既不建组帧状态，也不请求关键帧（那不是链路坏了）。
+TEST(frame_assembler_unknown_stream_is_dropped_and_counted) {
+  FakeClock clock;
+  FrameAssembler assembler(DefaultConfig(), clock);
+
+  MediaHeader header = MakeHeader(500, 0, 1, true);
+  header.stream_id = 7;
+  const std::vector<std::uint8_t> payload = Payload(0x77, 16);
+  const AssemblyResult result = assembler.OnPacket(header, MakeSpan(payload.data(), payload.size()));
+
+  CHECK_EQ(result.status, AssemblyStatus::Dropped);
+  CHECK_EQ(result.reason, DropReason::UnknownStream);
+  CHECK(!assembler.has_open_frame());
+  CHECK(!assembler.PollKeyframeRequest().has_value());
+  CHECK_EQ(assembler.drop_counters().stream, static_cast<std::uint64_t>(1));
+  CHECK_EQ(assembler.drop_counters().overflow, static_cast<std::uint64_t>(0));
+
+  // 已知流照收：0/1/2 三路都不该被这条闸误伤。
+  for (std::uint8_t stream = 0; stream <= 2; ++stream) {
+    MediaHeader known = MakeHeader(static_cast<std::uint32_t>(510 + stream), 0, 1, false);
+    known.stream_id = stream;
+    CHECK_EQ(assembler.OnPacket(known, MakeSpan(payload.data(), payload.size())).status,
+             AssemblyStatus::Complete);
+    CHECK(assembler.TakeFrame().has_value());
+  }
+  CHECK_EQ(assembler.drop_counters().stream, static_cast<std::uint64_t>(1));
 }

@@ -21,17 +21,11 @@ constexpr std::uint16_t FlagBit(protocol::MediaFlags flag) noexcept {
 constexpr int kBusyRetries = 5;
 constexpr std::chrono::milliseconds kBusyBackoff{1};
 
-// 组帧上限必须按**最大帧**而不是默认值来定：
-// FrameAssembler 的默认 64 片 × 1200B = 76.8KB，只够合成图这种可预测内容；
-// 真实桌面 1080p 的首个 IDR 常在 100–300KB（8Mbps、2s GOP 理论上限约 2MB），
-// 用默认值会把关键帧整帧判 Overflow 丢掉 —— 之后所有 P 帧都没有参考，
-// 解码器一帧也出不来（现象：frames=0、decode_errors=0、assemble_errors 暴涨）。
-// 2048 片 ≈ 2.4MB，覆盖 1080p/8Mbps/2s GOP 的上限，同时仍是防超大帧的硬边界。
-AssemblerConfig MakeAssemblerConfig() {
-  AssemblerConfig config;
-  config.max_fragments = 2048;
-  return config;
-}
+// 组帧上限不再在媒体路径上单独调大：FrameAssembler 的默认配置已按**帧长上限推导**
+// 分片上限（2MiB / 1200B = 1748 片，见 frame_assembler.hpp 的 AssemblerConfig），
+// 真实关键帧实测 141 片 / 约 169KB（NYCD-61 2026-11-29 抓包）有 12 倍余量。
+// 这里曾经写死 max_fragments = 2048 来救 1080p 首个 IDR，而默认值仍是 64 ——
+// 同一个事实两处口径，谁改谁不知道，正是「默认值对真实路径不成立」的典型。
 
 }  // namespace
 
@@ -94,7 +88,7 @@ Status SendEncodedFrame(transport::Channel& channel, const EncodedPacket& packet
   return Status::Ok;
 }
 
-VideoReceiver::VideoReceiver() : assembler_(MakeAssemblerConfig(), clock_) {}
+VideoReceiver::VideoReceiver() : assembler_(AssemblerConfig{}, clock_) {}
 
 Status VideoReceiver::Push(ByteSpan packet) {
   if (!LooksLikeMediaPacket(packet)) {
@@ -117,6 +111,13 @@ Status VideoReceiver::Push(ByteSpan packet) {
       ++stats_.assemble_errors;
     }
   }
+  // 四类丢弃计数直接搬组帧器那一份：组帧器是唯一真相，这里不另攒一份。
+  // 上层要能一眼分清「链路把片丢了」还是「我们拒收了」，两者的处置方向完全不同。
+  const AssemblyDropCounters& drops = assembler_.drop_counters();
+  stats_.dropped_overflow = drops.overflow;
+  stats_.dropped_timeout = drops.timeout;
+  stats_.dropped_mismatch = drops.mismatch;
+  stats_.dropped_stream = drops.stream;
   return Status::Ok;
 }
 

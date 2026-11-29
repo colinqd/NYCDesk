@@ -393,11 +393,16 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       const transport::ChannelStats live_channel = channel.stats();
       std::printf(
           "video_progress elapsed_s=%.1f interval_frames=%llu interval_fps=%.1f frames_total=%llu "
-          "dropped=%llu decode_errors=%llu assemble_errors=%llu reconnects=%llu\n",
+          "dropped=%llu drop_overflow=%llu drop_timeout=%llu drop_mismatch=%llu drop_stream=%llu "
+          "decode_errors=%llu assemble_errors=%llu reconnects=%llu\n",
           static_cast<double>(elapsed_ms) / 1000.0,
           static_cast<unsigned long long>(interval_frames), interval_fps,
           static_cast<unsigned long long>(frames_done),
           static_cast<unsigned long long>(live.dropped),
+          static_cast<unsigned long long>(live.dropped_overflow),
+          static_cast<unsigned long long>(live.dropped_timeout),
+          static_cast<unsigned long long>(live.dropped_mismatch),
+          static_cast<unsigned long long>(live.dropped_stream),
           static_cast<unsigned long long>(decode_errors),
           static_cast<unsigned long long>(live.assemble_errors),
           static_cast<unsigned long long>(live_channel.reconnects));
@@ -409,6 +414,10 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           .Number("interval_fps", interval_fps)
           .Count("frames_total", frames_done)
           .Count("dropped", live.dropped)
+          .Count("drop_overflow", live.dropped_overflow)
+          .Count("drop_timeout", live.dropped_timeout)
+          .Count("drop_mismatch", live.dropped_mismatch)
+          .Count("drop_stream", live.dropped_stream)
           .Count("decode_errors", decode_errors)
           .Count("assemble_errors", live.assemble_errors)
           .Count("reconnects", live_channel.reconnects)
@@ -545,10 +554,15 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   const media::VideoRecvStats& rx = rx_stats();
   const transport::ChannelStats rx_channel = channel.stats();
   std::printf(
-      "video_rx frames=%llu bytes=%llu fps=%.1f keyframes=%llu dropped=%llu decode_errors=%llu "
+      "video_rx frames=%llu bytes=%llu fps=%.1f keyframes=%llu dropped=%llu drop_overflow=%llu "
+      "drop_timeout=%llu drop_mismatch=%llu drop_stream=%llu decode_errors=%llu "
       "assemble_errors=%llu reconnects=%llu\n",
       static_cast<unsigned long long>(frames_done), static_cast<unsigned long long>(rx.bytes), fps,
       static_cast<unsigned long long>(rx.keyframes), static_cast<unsigned long long>(rx.dropped),
+      static_cast<unsigned long long>(rx.dropped_overflow),
+      static_cast<unsigned long long>(rx.dropped_timeout),
+      static_cast<unsigned long long>(rx.dropped_mismatch),
+      static_cast<unsigned long long>(rx.dropped_stream),
       static_cast<unsigned long long>(decode_errors),
       static_cast<unsigned long long>(rx.assemble_errors),
       static_cast<unsigned long long>(rx_channel.reconnects));
@@ -562,6 +576,10 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       .Number("fps", fps)
       .Count("keyframes", rx.keyframes)
       .Count("dropped", rx.dropped)
+      .Count("drop_overflow", rx.dropped_overflow)
+      .Count("drop_timeout", rx.dropped_timeout)
+      .Count("drop_mismatch", rx.dropped_mismatch)
+      .Count("drop_stream", rx.dropped_stream)
       .Count("decode_errors", decode_errors)
       .Count("assemble_errors", rx.assemble_errors)
       .Count("reconnects", rx_channel.reconnects)

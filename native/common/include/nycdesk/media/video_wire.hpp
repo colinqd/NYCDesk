@@ -47,6 +47,13 @@ struct VideoRecvStats {
   std::uint64_t dropped{0};         // 组帧器判定丢弃的次数（丢片/超时/串帧）
   std::uint64_t keyframes{0};       // 整帧中标记为关键帧的数量
   std::uint64_t assemble_errors{0}; // 包头非法或分片自相矛盾的次数
+  // 组帧器的四类**累计**丢弃计数（见 common/frame_assembler.hpp 的 AssemblyDropCounters）：
+  // 溢出 / 超时 / 错片 / 未知流。分开是有用的 —— 「超时」说明链路把片丢了（该降码率/等
+  // 关键帧），「溢出」「未知流」说明对端或配置有问题（该查源头），混成一个 dropped 就只能靠猜。
+  std::uint64_t dropped_overflow{0};
+  std::uint64_t dropped_timeout{0};
+  std::uint64_t dropped_mismatch{0};
+  std::uint64_t dropped_stream{0};
 };
 
 // 收包 → 组帧的薄封装：内部就是 FrameAssembler + 计数，**不重写组帧**。
