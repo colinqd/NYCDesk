@@ -1,0 +1,85 @@
+package com.nycdesk.app.view
+
+/**
+ * 信息面板的文案拼装（纯逻辑，零 `android.*`）。
+ *
+ * 用户的原话是「我没有看到你需要的信息，控制面板里面没有」——所以这里的每一行都按
+ * **他想知道什么**排，不按内部字段名排：
+ *   1. 画面：分辨率 / 帧率 / 码率 / 已收完整帧数；
+ *   2. 链路：传输方式（TLS 版本）/ 是否分流成功 / pin 是否校验通过；
+ *   3. 丢弃：超时 / 错片 / 流 / 溢出 —— **全 0 也要显示**，因为「没丢」本身就是用户要的答案；
+ *   4. 目标屏与被控端设备短指纹。
+ *
+ * 「未连接」与「连了但没数据」必须长得不一样：前者说「没连」，后者把 0 如实印出来，
+ * 混在一起就会变成「看不出到底卡在哪」。
+ */
+data class SessionInfoState(
+    val connected: Boolean,
+    /** 目标屏分辨率；0 表示还没拿到屏表。 */
+    val width: Int = 0,
+    val height: Int = 0,
+    /** 帧率×10：纯函数里不用浮点，免得单测为 0.1 的表示差抖动。 */
+    val fpsTenths: Int = 0,
+    val kbps: Int = 0,
+    val frames: Int = 0,
+    /** 协商到的 TLS 版本（"TLSv1.3"）；null = 明文或未连接。 */
+    val tls: String? = null,
+    /** ALPN 是否命中分流标识（`nycdesk/session`）。 */
+    val alpnHit: Boolean = false,
+    /** 会话 pin 是否校验通过。 */
+    val pinVerified: Boolean = false,
+    val dropTimeout: Int = 0,
+    val dropMismatch: Int = 0,
+    val dropStream: Int = 0,
+    val dropOverflow: Int = 0,
+    /** 目标屏的展示名（"主屏" / "屏 1"）；null = 屏表还没到。 */
+    val displayLabel: String? = null,
+    /** 被控端设备 id（完整）；面板只显示短指纹。 */
+    val deviceId: String? = null,
+)
+
+object SessionInfoText {
+
+    /** 设备 id 的短指纹：前 6 位 + 后 4 位，够区分两台机器又不占一整行。 */
+    fun shortDeviceId(deviceId: String?): String? {
+        if (deviceId.isNullOrBlank()) return null
+        if (deviceId.length <= 12) return deviceId
+        return deviceId.substring(0, 6) + "…" + deviceId.substring(deviceId.length - 4)
+    }
+
+    /**
+     * 拼成面板正文（逐行）。未连接时只回一行「未连接」：把一堆 0 印出来会让人以为
+     * 「连上了但画面是 0」，那是另一种误判。
+     */
+    fun compose(state: SessionInfoState): String {
+        if (!state.connected) {
+            return "未连接\n连上之后这里会显示画面、链路与丢弃的真实数字。"
+        }
+        val lines = ArrayList<String>(8)
+
+        val resolution = if (state.width > 0 && state.height > 0) {
+            state.width.toString() + "×" + state.height
+        } else {
+            "未知"
+        }
+        val fps = state.fpsTenths / 10.0
+        val fpsText = String.format(java.util.Locale.US, "%.1f", fps)
+        lines.add("画面：" + resolution + " · " + fpsText + " fps · " + state.kbps + " kbps")
+        lines.add("已收完整帧：" + state.frames)
+
+        val tls = state.tls ?: "明文/未知"
+        val route = if (state.alpnHit) "已分流" else "未分流（直连信令）"
+        val pin = if (state.pinVerified) "pin 已校验" else "pin 未校验"
+        lines.add("链路：" + tls + " · " + route + " · " + pin)
+
+        lines.add(
+            "丢弃：超时 " + state.dropTimeout + " · 错片 " + state.dropMismatch +
+                " · 流 " + state.dropStream + " · 溢出 " + state.dropOverflow,
+        )
+
+        val display = state.displayLabel ?: "未知"
+        val device = shortDeviceId(state.deviceId) ?: "未知"
+        lines.add("目标屏：" + display + " · 被控端：" + device)
+        return lines.joinToString("\n")
+    }
+}

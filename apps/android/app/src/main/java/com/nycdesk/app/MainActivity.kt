@@ -7,11 +7,14 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
@@ -88,6 +91,9 @@ import com.nycdesk.app.view.FloatingToolbar
 import com.nycdesk.app.view.MousePanelView
 import com.nycdesk.app.view.InputPadView
 import com.nycdesk.app.view.RemoteViewport
+import com.nycdesk.app.view.LinkRate
+import com.nycdesk.app.view.SessionInfoState
+import com.nycdesk.app.view.SessionInfoText
 import com.nycdesk.app.view.ToolbarAnchor
 import java.io.File
 import java.io.IOException
@@ -171,6 +177,20 @@ class MainActivity : Activity() {
     private var controlDragging = false
     private var controlFoldButton: TextView? = null
     private var controlBody: View? = null
+
+    // 信息面板：用户 2026-11-30 的原话是「控制面板里面没有我需要的信息」——
+    // 画面/链路/丢弃这些读数原先藏在「手势诊断」总开关后面（默认关），他根本找不到。
+    // 现在它是**一块独立的浮动窗口**，有自己的锚点与开关，与键盘输入面板互不遮挡。
+    private var infoPanel: LinearLayout? = null
+    private var infoText: TextView? = null
+    private var infoAnchor = ToolbarAnchor(INFO_DEFAULT_X, INFO_DEFAULT_Y, collapsed = false)
+    private var infoWidth = 0
+    private var infoHeight = 0
+    private var infoDragging = false
+    private val infoRate = LinkRate()
+    private val infoTicker = Handler(Looper.getMainLooper())
+    // 被控端设备 id（短指纹显示用）：扫码/配对回包里拿到，断开就清。
+    private var peerDeviceId: String? = null
     // COL-86：「发出过 down、还没 up」的远端按键账本。任何中断都靠它判断要不要清空远端。
     private val remoteKeys = RemoteKeyLatch()
     private var diagInfoBlock: LinearLayout? = null
@@ -936,18 +956,20 @@ class MainActivity : Activity() {
      * 下面的 [floatingView] / [floatingAnchor] 等访问器把所有分支集中在一处，
      * 拖动实现本身不必知道自己在拖谁。
      */
-    private enum class FloatingTarget { TOOLBAR, MOUSE_PANEL, CONTROL_PANEL }
+    private enum class FloatingTarget { TOOLBAR, MOUSE_PANEL, CONTROL_PANEL, INFO_PANEL }
 
     private fun floatingView(target: FloatingTarget): View? = when (target) {
         FloatingTarget.TOOLBAR -> if (::toolbar.isInitialized) toolbar else null
         FloatingTarget.MOUSE_PANEL -> mousePanel
         FloatingTarget.CONTROL_PANEL -> if (::controlSheet.isInitialized) controlSheet else null
+        FloatingTarget.INFO_PANEL -> infoPanel
     }
 
     private fun floatingAnchor(target: FloatingTarget): ToolbarAnchor = when (target) {
         FloatingTarget.TOOLBAR -> toolbarAnchor
         FloatingTarget.MOUSE_PANEL -> panelAnchor
         FloatingTarget.CONTROL_PANEL -> controlAnchor
+        FloatingTarget.INFO_PANEL -> infoAnchor
     }
 
     private fun setFloatingAnchor(target: FloatingTarget, anchor: ToolbarAnchor) {
@@ -955,6 +977,7 @@ class MainActivity : Activity() {
             FloatingTarget.TOOLBAR -> toolbarAnchor = anchor
             FloatingTarget.MOUSE_PANEL -> panelAnchor = anchor
             FloatingTarget.CONTROL_PANEL -> controlAnchor = anchor
+            FloatingTarget.INFO_PANEL -> infoAnchor = anchor
         }
     }
 
@@ -963,6 +986,7 @@ class MainActivity : Activity() {
             FloatingTarget.TOOLBAR -> persistToolbarAnchor()
             FloatingTarget.MOUSE_PANEL -> persistPanelAnchor()
             FloatingTarget.CONTROL_PANEL -> persistControlAnchor()
+            FloatingTarget.INFO_PANEL -> persistInfoAnchor()
         }
     }
 
@@ -971,6 +995,7 @@ class MainActivity : Activity() {
             FloatingTarget.TOOLBAR -> placeToolbar()
             FloatingTarget.MOUSE_PANEL -> placeMousePanel()
             FloatingTarget.CONTROL_PANEL -> placeControlPanel()
+            FloatingTarget.INFO_PANEL -> placeInfoPanel()
         }
     }
 
@@ -978,6 +1003,7 @@ class MainActivity : Activity() {
         FloatingTarget.TOOLBAR -> toolbarWidth to toolbarHeight
         FloatingTarget.MOUSE_PANEL -> panelWidth to panelHeight
         FloatingTarget.CONTROL_PANEL -> controlWidth to controlHeight
+        FloatingTarget.INFO_PANEL -> infoWidth to infoHeight
     }
 
     /** 量一次「上一帧真实尺寸」：0 尺寸（转屏瞬时）不覆盖已有值，否则会算出屏外位置。 */
@@ -998,6 +1024,13 @@ class MainActivity : Activity() {
                     controlHeight = controlSheet.height
                 }
             }
+            FloatingTarget.INFO_PANEL -> {
+                val panel = infoPanel ?: return
+                if (panel.width > 0 && panel.height > 0) {
+                    infoWidth = panel.width
+                    infoHeight = panel.height
+                }
+            }
         }
     }
 
@@ -1006,6 +1039,7 @@ class MainActivity : Activity() {
             FloatingTarget.TOOLBAR -> toolbarDragging = dragging
             FloatingTarget.MOUSE_PANEL -> panelDragging = dragging
             FloatingTarget.CONTROL_PANEL -> controlDragging = dragging
+            FloatingTarget.INFO_PANEL -> infoDragging = dragging
         }
     }
 
@@ -1273,6 +1307,122 @@ class MainActivity : Activity() {
                 }
             }
         }
+
+    /** 信息面板落位：与其余浮动件同一套 place（归一化中心 + 承边夹取）。 */
+    private fun placeInfoPanel() {
+        val panel = infoPanel ?: return
+        if (!::stage.isInitialized || infoDragging) return
+        if (panel.width > 0 && panel.height > 0) {
+            infoWidth = panel.width
+            infoHeight = panel.height
+        }
+        if (infoWidth <= 0 || infoHeight <= 0) return
+        if (stage.width <= 0 || stage.height <= 0) return
+        val pos = FloatingToolbar.place(
+            infoAnchor, infoWidth, infoHeight,
+            stage.width, stage.height, dp(TOOLBAR_MARGIN_DP),
+        )
+        val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
+        lp.leftMargin = pos.left
+        lp.topMargin = pos.top
+        panel.layoutParams = lp
+        Log.i(
+            "NYCDESK",
+            "info_panel_rect=" + pos.left + "," + pos.top + "," + infoWidth + "x" + infoHeight +
+                " anchor=" + infoAnchor.xFraction + "," + infoAnchor.yFraction,
+        )
+    }
+
+    /**
+     * 信息面板开合。打开时立刻刷一次并起 1Hz 心跳：
+     *
+     * **不跟帧走**是刻意的 —— 没帧的时候（黑屏、卡死、断流）恰恰是最需要看读数的时候，
+     * 而「跟帧刷新」在那时一行都不会更新，看起来像界面死了。
+     */
+    private fun setInfoPanelOpen(open: Boolean) {
+        val panel = infoPanel ?: return
+        panel.visibility = if (open) View.VISIBLE else View.GONE
+        if (open) {
+            refreshInfoPanel()
+            startInfoTicker()
+            panel.post { placeInfoPanel() }
+        } else {
+            stopInfoTicker()
+            hideImeIfInfoFocusLost()
+        }
+        Log.i("NYCDESK", "info_panel=" + open)
+    }
+
+    /** 关面板时顺手收键盘：面板上的按钮不抢焦点，但拖过输入框再点 ✕ 时会留下 IME。 */
+    private fun hideImeIfInfoFocusLost() {
+        if (infoPanel == null) return
+        softKeyboardField?.clearFocus()
+        hideIme()
+    }
+
+    private fun toggleInfoPanel() {
+        setInfoPanelOpen(infoPanel?.visibility != View.VISIBLE)
+    }
+
+    private val infoTickTask = object : Runnable {
+        override fun run() {
+            if (infoPanel?.visibility != View.VISIBLE) return
+            refreshInfoPanel()
+            infoTicker.postDelayed(this, INFO_REFRESH_MS)
+        }
+    }
+
+    private fun startInfoTicker() {
+        infoTicker.removeCallbacks(infoTickTask)
+        infoTicker.postDelayed(infoTickTask, INFO_REFRESH_MS)
+    }
+
+    private fun stopInfoTicker() {
+        infoTicker.removeCallbacks(infoTickTask)
+    }
+
+    /** 把当前会话的真实数字拼进面板。所有字段都取自会话对象，不猜、不留上一次的值。 */
+    private fun refreshInfoPanel() {
+        infoText?.text = SessionInfoText.compose(infoState())
+    }
+
+    private fun infoState(): SessionInfoState {
+        val sess = session
+        val display = displays.firstOrNull {
+            (if (it.isPrimary) 0 else it.id) == selectedDisplayId
+        } ?: displays.firstOrNull().takeIf { selectedDisplayId == 0 }
+        return SessionInfoState(
+            connected = sess != null,
+            width = display?.width ?: 0,
+            height = display?.height ?: 0,
+            fpsTenths = (infoRate.fps() * 10).roundToInt(),
+            kbps = infoRate.kbps().roundToInt(),
+            frames = sess?.frameCount ?: 0,
+            tls = sess?.negotiatedProtocol,
+            alpnHit = sess?.negotiatedAlpn == SessionClient.ALPN_SESSION,
+            pinVerified = sess?.verifiedPin != null,
+            dropTimeout = sess?.droppedTimeout ?: 0,
+            dropMismatch = sess?.droppedMismatch ?: 0,
+            dropStream = sess?.droppedStream ?: 0,
+            dropOverflow = sess?.droppedOverflow ?: 0,
+            displayLabel = display?.let {
+                if (it.isPrimary) "主屏" else "屏 " + it.id + "（" + it.width + "×" + it.height + "）"
+            },
+            deviceId = peerDeviceId,
+        )
+    }
+
+    private fun persistInfoAnchor() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_INFO_ANCHOR, infoAnchor.encode())
+            .apply()
+    }
+
+    private fun loadInfoAnchor(): ToolbarAnchor {
+        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_INFO_ANCHOR, null)
+        return if (raw.isNullOrBlank()) infoAnchor else ToolbarAnchor.decode(raw)
+    }
 
     /** 浮动控制面板落位：与工具条、鼠标面板同一套 place（归一化中心 + 承边夹取）。 */
     /**
@@ -1768,6 +1918,11 @@ class MainActivity : Activity() {
         // 诊断条开关（COL-80）：控制顶部那条信息（信令 / IP / 坐标 / 回包），与输入面板互不连动。
         // 手势叠加层（判定 / 进度 / 已发格数）仍只由 `--ez diag_gesture true` 打开：它是自动化用的，
         // 一个按钮同时管两件事正是上一版「诊断开关到底管哪块」的由来。
+        // 信息面板开关（ⓘ）：这是用户要看的**真数字**入口，与「诊断」分开 ——
+        // 诊断管的是顶部那条调试读数（信令/IP/坐标/回包），而这块是画面/链路/丢弃。
+        zoomRow.addView(barButton(INFO_TOGGLE_LABEL) { toggleInfoPanel() }.apply {
+            contentDescription = "信息面板：画面 / 链路 / 丢弃 / 目标屏"
+        })
         diagToggleButton = barButton(DIAG_ON_LABEL) { toggleDiagPanel() }
         diagToggleButton.contentDescription = "诊断信息条开关（信令 / IP / 坐标 / 回包）"
         zoomRow.addView(diagToggleButton)
@@ -1891,6 +2046,7 @@ class MainActivity : Activity() {
         // 等容器建好（controlSheet 赋值处）再应用。
         panelVisibility = loadPanelVisibility()
         controlAnchor = loadControlAnchor()
+        infoAnchor = loadInfoAnchor()
 
         // 控制面板（COL-81）：连接详情 / 目标屏 / 键盘输入合起来是**一个浮动窗口**。
         //
@@ -1905,7 +2061,7 @@ class MainActivity : Activity() {
             layoutParams = FrameLayout.LayoutParams(dp(CONTROL_PANEL_WIDTH_DP), wrap).apply {
                 gravity = Gravity.TOP or Gravity.START
             }
-            contentDescription = "控制面板（连接详情 / 目标屏 / 键盘输入）"
+            contentDescription = "键盘输入面板（目标屏 / 键盘）"
         }
         val sheetCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1927,7 +2083,7 @@ class MainActivity : Activity() {
             contentDescription = "控制面板拖动抓手"
         })
         panelHeader.addView(TextView(this).apply {
-            text = "控制面板"
+            text = "键盘输入"
             textSize = 12f
             setTextColor(Color.parseColor("#8B949E"))
             setPadding(dp(6), 0, dp(6), 0)
@@ -2056,6 +2212,58 @@ class MainActivity : Activity() {
         // 容器就位后才应用开关：早一步调用的那次只会设到子块，外层容器的可见性会漏。
         applyPanelVisibility(persist = false)
         stage.addView(panelWindow)
+
+        // 信息面板：与键盘输入面板**分开**的一块浮动窗口（用户 2026-11-30 要求）。
+        // 为什么单独一块而不是加 tab：tab 只有一个能显示，而「一边打字一边看帧率」正是
+        // 排查卡顿时最常见的动作 —— 两个入口必须能同时开着、互不遮挡。
+        val infoWindow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#F0161B22"))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(dp(INFO_PANEL_WIDTH_DP), wrap).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            contentDescription = "信息面板（画面 / 链路 / 丢弃 / 目标屏）"
+        }
+        val infoHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), 0)
+        }
+        infoHeader.addView(TextView(this).apply {
+            text = TOOLBAR_GRIP
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#C9D1D9"))
+            layoutParams = LinearLayout.LayoutParams(dp(TOOLBAR_GRIP_DP), dp(TOOLBAR_BUTTON_DP))
+            contentDescription = "信息面板拖动抓手"
+        })
+        infoHeader.addView(TextView(this).apply {
+            text = "信息"
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(dp(6), 0, dp(6), 0)
+            layoutParams = LinearLayout.LayoutParams(0, wrap, 1f)
+        })
+        val infoClose = barButton("✕") { setInfoPanelOpen(false) }
+        infoClose.contentDescription = "关闭信息面板"
+        infoHeader.addView(infoClose)
+        infoWindow.addView(infoHeader)
+
+        infoText = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#C9D1D9"))
+            setPadding(dp(12), dp(4), dp(12), dp(10))
+            // 逐行读数对齐；等宽字体让「fps / kbps / 丢弃」三行一眼扫得下来。
+            typeface = Typeface.MONOSPACE
+            text = SessionInfoText.compose(SessionInfoState(connected = false))
+        }
+        infoWindow.addView(infoText)
+        infoPanel = infoWindow
+        installFloatingDrag(infoWindow, FloatingTarget.INFO_PANEL)
+        infoWindow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeInfoPanel() }
+        infoWindow.post { placeInfoPanel() }
+        stage.addView(infoWindow)
 
         // 断线浮层压在最上层：铺满 stage 并吃掉触摸 —— 会话已经死了，再往关闭的 socket 写
         // 输入只会抛异常；它同时也是「画面为什么停住」的唯一解释。
@@ -2767,6 +2975,19 @@ class MainActivity : Activity() {
         /** COL-81：浮动控制面板的位置 + 收起态（跨会话记住）。 */
         const val KEY_CONTROL_ANCHOR = "control_panel_anchor"
 
+        /** 信息面板的位置（跨会话记住）。 */
+        const val KEY_INFO_ANCHOR = "info_panel_anchor"
+
+        // 信息面板默认落在**左上**（x=0.24、y=0.30）：右下是工具条、右上是键盘输入面板，
+        // 三块浮动件一进会话不会叠在一起。默认关：用户不打开就不占画面。
+        const val INFO_DEFAULT_X = 0.24
+        const val INFO_DEFAULT_Y = 0.30
+        const val INFO_PANEL_WIDTH_DP = 260
+        const val INFO_TOGGLE_LABEL = "ⓘ"
+        // 1 秒一次：读数要「现在」的值，比这更快只是在刷屏（没有帧时也不会更新，因为
+        // 帧率本来就来自帧）。
+        const val INFO_REFRESH_MS = 1000L
+
         // 默认落在**右上方**（x=0.78、y=0.30）：避开画面中心（远程操作最常看的地方），
         // 也避开工具条与鼠标面板的默认位置，三块浮动件一进会话不会叠在一起。
         const val CONTROL_DEFAULT_X = 0.78
@@ -3353,6 +3574,8 @@ class MainActivity : Activity() {
         // 屏表：空/单屏时选择器整行隐藏，输入 display_id 保持 0（与既有行为一致）；
         // 多屏时把上次的选择下发给被控端，并让每条输入带上同一个 id。
         applyDisplays(lookup.displays)
+        // 信息面板要显示「被控端是谁」：完整 id 太长，面板里按短指纹显示（见 SessionInfoText）。
+        peerDeviceId = lookup.deviceId
         session?.displayId = selectedDisplayId
         if (selectedDisplayId != 0) {
             session?.requestDisplay(selectedDisplayId)
@@ -3375,6 +3598,9 @@ class MainActivity : Activity() {
             // 解码器可能正在重建（surface 刚回来）：这一帧直接丢，等新解码器起来后由下一个
             // IDR 接上，而不是把帧塞进一个已经不存在的解码器。
             decoderSlot.current()?.submit(frame)
+            // 帧率与码率都从这一条事件流算（同一个时钟）：两条时钟混用会让读数在
+            // 转屏/回后台之后跳一段。窗口 1 秒，用户看的是「现在流畅吗」。
+            infoRate.sample(SystemClock.elapsedRealtime(), frame.annexB.size)
             val n = sess.frameCount
             if (n == 1 || n % 10 == 0) {
                 runOnUiThread {
@@ -4286,6 +4512,11 @@ class MainActivity : Activity() {
         decoderSlot.release()
         firstFrameRendered = false
         droppedOverlay.visibility = View.GONE
+        // 信息面板随会话一起收：里面全是这条会话的读数，留着就是过期的真话。
+        stopInfoTicker()
+        infoRate.reset()
+        peerDeviceId = null
+        setInfoPanelOpen(false)
         // 断开会话就清掉几何：下一个被控端的分辨率与本次无关，留着旧比例会先摆错一帧。
         remoteVideoSize = null
         // 屏表同理：下一个被控端可能有完全不同的屏，留着旧的会让芯片指向不存在的屏。
