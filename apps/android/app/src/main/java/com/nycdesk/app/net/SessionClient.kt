@@ -18,7 +18,9 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
+import android.os.Build
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
 import java.math.BigInteger
 import java.util.ArrayDeque
@@ -154,6 +156,14 @@ class SessionClient(
             // 被控端只接受 TLS 1.3（服务端显式拒绝 1.2 及以下），这里也只开 1.3：
             // 开着 1.2 只会让"协商降级"变成一个没人处理的中间态。
             ssl.enabledProtocols = arrayOf("TLSv1.3")
+            // ALPN 必须在 startHandshake 之前设：ClientHello 一旦发出去就改不了了。
+            val alpnPath = applySessionAlpn(ssl)
+            if (alpnPath == "unavailable") {
+                android.util.Log.w(
+                    "nycdesk",
+                    "session ALPN 未能设置（API ${Build.VERSION.SDK_INT}）：8443 分流会认不出这条连接",
+                )
+            }
             ssl.startHandshake()
             negotiatedProtocol = ssl.session.protocol
             verifiedPin = TlsPin.pinOf(ssl.session.peerCertificates)
@@ -201,6 +211,35 @@ class SessionClient(
     companion object {
         /** 空载荷：Framing.appendFrame 后恰好 4 字节 [0,0,0,0]。 */
         private val EMPTY_FRAME_PAYLOAD = ByteArray(0)
+
+        /**
+         * 会话通道的 ALPN 标识。8443 上的 muxd 按 TLS ClientHello 分流：命中这个标识走
+         * SSH 反向隧道到被控端，否则交给信令。**信令通道绝不能带它**——带上了会被分到隧道
+         * 后端，握手在对面直接失败，而表现只是「连不上」。
+         */
+        const val ALPN_SESSION = "nycdesk/session"
+
+        /**
+         * 给会话连接打上 ALPN，返回实际生效的那条路径（打进日志用）。
+         *
+         * 为什么需要反射兜底：`SSLParameters.applicationProtocols` 在 API 29+ 才是**真的发送**；
+         * 24–28 上它只写不发（那时 Conscrypt 只有隐藏的 `SSLSocket.setAlpnProtocols(byte[])`）。
+         * 静默不发是最坏的结果——连接会成功，但被分到信令后端，用户看到的是「会话握手失败」。
+         * 所以低版本上补一条反射，失败就如实回 `unavailable` 让上层留痕。
+         */
+        internal fun applySessionAlpn(ssl: SSLSocket): String {
+            val params = ssl.sslParameters ?: SSLParameters()
+            params.applicationProtocols = arrayOf(ALPN_SESSION)
+            ssl.sslParameters = params
+            if (Build.VERSION.SDK_INT >= 29) return "sslParameters"
+            return try {
+                ssl.javaClass.getMethod("setAlpnProtocols", ByteArray::class.java)
+                    .invoke(ssl, ALPN_SESSION.toByteArray(StandardCharsets.US_ASCII))
+                "reflection"
+            } catch (e: Exception) {
+                "unavailable"
+            }
+        }
     }
 
     /** 持锁写一帧（含长度前缀），供输入/SRP/心跳共用，保证帧不交错。 */
