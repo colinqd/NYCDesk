@@ -90,6 +90,8 @@ enable_testing()
 set(NYCDESK_LINUX_TRANSPORT_COMMON
   # 传输契约的唯一实现（与 Winsock 侧共用一份）：socket_linux.cpp 只是 net_platform.hpp 的表。
   ${NYCDESK_COMMON_DIR}/src/transport/net_socket.cpp
+  # getaddrinfo 骨架（与 Winsock 侧同一份）：socket_linux.cpp 只填 socket/bind/connect。
+  ${NYCDESK_COMMON_DIR}/src/transport/net_bsd.cpp
   ${NYCDESK_COMMON_DIR}/src/input/keymap.cpp
 )
 if(NYCDESK_LINUX_COMMON_LIB)
@@ -272,6 +274,7 @@ if(NYCDESK_LINUX_CAPTURE)
     tests/viewer_cpu_test.cpp
     tests/h264_encoder_test.cpp
     tests/media_engine_test.cpp
+    ${NYCDESK_TEST_DIR}/socket_loopback_test.cpp
     tests/x11_test_env.cpp
   )
   target_include_directories(linux_media_capture_tests
