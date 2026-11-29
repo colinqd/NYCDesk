@@ -21,6 +21,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "nycdesk/transport/net_bsd.hpp"
 #include "nycdesk/transport/net_platform.hpp"
 
 namespace nycdesk {
@@ -76,30 +77,22 @@ void SetOption(SOCKET handle, int level, int name, int value) {
 
 Status ListenTcp(const char* bind_addr, std::uint16_t port, NetHandle* out,
                  std::uint16_t* real_port) {
-  addrinfo hints{};
-  hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  hints.ai_protocol = IPPROTO_TCP;
-  hints.ai_flags = AI_PASSIVE;
-  addrinfo* found = nullptr;
-  char service[8] = {0};
-  std::snprintf(service, sizeof(service), "%u", static_cast<unsigned>(port));
-  if (::getaddrinfo(bind_addr, service, &hints, &found) != 0 || found == nullptr) {
-    return Status::InvalidArgument;
+  ResolvedTcp address;
+  const Status resolved = ResolveTcpAddress(bind_addr, port, true, &address);
+  if (!IsOk(resolved)) {
+    return resolved;
   }
-  SOCKET handle = ::socket(found->ai_family, found->ai_socktype, found->ai_protocol);
+  const sockaddr* target = reinterpret_cast<const sockaddr*>(address.bytes);
+  const SOCKET handle = ::socket(address.family, address.type, address.protocol);
   if (handle == INVALID_SOCKET) {
-    ::freeaddrinfo(found);
     return Status::IoError;
   }
   // 见文件头第 2 点：Windows 上必须用 EXCLUSIVEADDRUSE，否则端口可被别的进程抢绑。
   SetOption(handle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
-  if (::bind(handle, found->ai_addr, static_cast<int>(found->ai_addrlen)) != 0) {
-    ::freeaddrinfo(found);
+  if (::bind(handle, target, static_cast<int>(address.length)) != 0) {
     ::closesocket(handle);
     return Status::IoError;
   }
-  ::freeaddrinfo(found);
   if (::listen(handle, SOMAXCONN) != 0) {
     ::closesocket(handle);
     return Status::IoError;
@@ -115,25 +108,19 @@ Status ListenTcp(const char* bind_addr, std::uint16_t port, NetHandle* out,
 }
 
 Status ConnectTcp(const char* host, std::uint16_t port, std::uint32_t timeout_ms, NetHandle* out) {
-  addrinfo hints{};
-  hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  hints.ai_protocol = IPPROTO_TCP;
-  addrinfo* found = nullptr;
-  char service[8] = {0};
-  std::snprintf(service, sizeof(service), "%u", static_cast<unsigned>(port));
-  if (::getaddrinfo(host, service, &hints, &found) != 0 || found == nullptr) {
-    return Status::InvalidArgument;
+  ResolvedTcp address;
+  const Status resolved = ResolveTcpAddress(host, port, false, &address);
+  if (!IsOk(resolved)) {
+    return resolved;
   }
-  SOCKET handle = ::socket(found->ai_family, found->ai_socktype, found->ai_protocol);
+  const sockaddr* target = reinterpret_cast<const sockaddr*>(address.bytes);
+  const SOCKET handle = ::socket(address.family, address.type, address.protocol);
   if (handle == INVALID_SOCKET) {
-    ::freeaddrinfo(found);
     return Status::IoError;
   }
   u_long nonblocking = 1;
   ::ioctlsocket(handle, FIONBIO, &nonblocking);
-  const int rc = ::connect(handle, found->ai_addr, static_cast<int>(found->ai_addrlen));
-  ::freeaddrinfo(found);
+  const int rc = ::connect(handle, target, static_cast<int>(address.length));
   if (rc != 0) {
     const int code = WSAGetLastError();
     if (code != WSAEWOULDBLOCK) {

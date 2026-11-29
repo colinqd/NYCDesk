@@ -3,8 +3,9 @@
 #
 # 平台无关性自检（B4 验收）：在 native/common 下 grep 平台头与图形 API 的三个关键字，
 # 必须零命中。注意本文件也不能出现那三个字面量，否则自检会命中自己。
-# 例外只有两处（均用 #if 分派、对外接口不暴露平台类型）：src/crypto/random.cpp（系统 CSPRNG）
-# 与 src/crypto/secure_file.cpp（文件 ACL/原子替换）——这两件事没有平台中立的实现。
+# 例外只有三处（均用 #if 分派、对外接口不暴露平台类型）：src/crypto/random.cpp（系统 CSPRNG）、
+# src/crypto/secure_file.cpp（文件 ACL/原子替换）、src/transport/net_bsd.cpp（getaddrinfo）——
+# 这三件事没有平台中立的实现，而各写两份的代价是同一段骨架维护两处。
 
 add_library(nycdesk_common STATIC
   src/clock.cpp
@@ -22,6 +23,8 @@ add_library(nycdesk_common STATIC
   src/transport/channel.cpp
   # 传输契约的唯一实现（全量发送/空轮询/幂等关闭）；平台侧只提供 net_platform.hpp 的那张表。
   src/transport/net_socket.cpp
+  # getaddrinfo 的骨架（两端逐行相同）：第三个用 #if 分派平台头的例外，理由见文件头。
+  src/transport/net_bsd.cpp
   # 会话通道的 TLS 建链（客户端 Dial / 服务端 Accept）：媒体与输入的加密入口。
   src/transport/session_tls.cpp
   # 中继前导协议的纯逻辑（格式化/解析）：无平台依赖，所以能进 MinGW 的 ctest。
