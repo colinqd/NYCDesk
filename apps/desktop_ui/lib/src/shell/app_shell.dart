@@ -11,6 +11,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../controlled/autostart.dart';
+import '../session/control_panel.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
@@ -22,6 +24,7 @@ import '../settings/identity_probe.dart';
 import '../settings/log_buffer.dart';
 import '../settings/logs_page.dart';
 import '../settings/settings_page.dart';
+import '../settings/unlock_service_control.dart';
 import '../trust/desktop_trust.dart';
 import 'diagnostics_overlay.dart';
 import 'status_bar.dart';
@@ -44,6 +47,9 @@ class AppShell extends StatefulWidget {
     this.autoCode,
     this.logBuffer,
     this.logDirectory,
+    this.autostart,
+    this.unlockService,
+    this.panelLayoutStore,
     this.initialTab = ShellTab.control,
   });
 
@@ -62,6 +68,13 @@ class AppShell extends StatefulWidget {
 
   final LogBuffer? logBuffer;
   final String? logDirectory;
+
+  /// 登录自启与远程解锁服务的查询/开关（设置页「启动与远程服务」）。
+  final AutostartController? autostart;
+  final UnlockServiceControl? unlockService;
+
+  /// 会话浮动面板的布局落盘（位置/收起）。
+  final ControlPanelLayoutStore? panelLayoutStore;
 
   final ShellTab initialTab;
 
@@ -257,8 +270,13 @@ class _AppShellState extends State<AppShell> {
       autoCode: widget.autoCode,
       showDiagnostics: _settings.diagnosticsOverlay,
       endpointRevision: _endpointRevision,
+      panelLayoutStore: widget.panelLayoutStore,
     );
-    final Widget controlledPage = ControlledPage(controller: widget.controlled, embedded: true);
+    final Widget controlledPage = ControlledPage(
+      controller: widget.controlled,
+      embedded: true,
+      identityProbe: widget.identityProbe,
+    );
     final Widget settingsPage = SettingsPage(
       endpointStore: widget.endpointStore,
       settingsStore: widget.settingsStore,
@@ -267,6 +285,8 @@ class _AppShellState extends State<AppShell> {
       initialSettings: _settings,
       onSettingsChanged: _onSettingsChanged,
       onEndpointChanged: () => setState(() => _endpointRevision++),
+      autostart: widget.autostart,
+      unlockService: widget.unlockService,
     );
     final Widget logsPage = LogsPage(buffer: widget.logBuffer, directory: widget.logDirectory);
     // IndexedStack 而不是按需构建：切到设置再切回来，配对表单不该被清空。
