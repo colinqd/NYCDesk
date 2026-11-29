@@ -220,7 +220,6 @@ inline bool IsSessionControlJson(const json::Value& root) noexcept {
          IsUnlockAckJson(root) || IsUnlockServiceGetJson(root) || IsUnlockServiceSetJson(root) ||
          IsUnlockServiceStateJson(root);
 }
-}
 
 // 只有 wire 文本、还没解析的消费方用这个入口。
 //
