@@ -41,6 +41,8 @@ add_library(nycdesk_common STATIC
   # NV12 → RGBA8：Linux 主控端的 CPU 渲染路径用（Flutter 的图像管线只吃 RGBA8888）。
   # 放 common 是因为它是跨平台的颜色口径，平台层不许各写一份。
   src/media/nv12_to_rgba.cpp
+  # 设备标识的派生（device_id / 日志用的短指纹）：纯字符串，两端各写一份迟早写歪。
+  src/platform/device_identity_common.cpp
   # 光标合成（GDI/DXGI 两条不含指针的捕获路径共用）：纯像素运算，与 BGRA→NV12 同性质。
   src/media/cursor_bake.cpp
   src/media/video_wire.cpp

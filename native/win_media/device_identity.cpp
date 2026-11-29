@@ -321,11 +321,6 @@ std::string ContainerNameForDirectory(const std::string& directory) {
   return "NYCDesk.DeviceIdentity." + digest.substr(0, 16);
 }
 
-std::string DeviceIdFromFingerprint(const std::string& prefix, const std::string& fingerprint_hex) {
-  const std::size_t take = fingerprint_hex.size() < 16 ? fingerprint_hex.size() : 16;
-  return prefix + "-" + fingerprint_hex.substr(0, take);
-}
-
 HandshakeIdentity LoadHandshakeIdentity(const std::string& directory) {
   HandshakeIdentity out;
 #if defined(_WIN32)
@@ -341,10 +336,6 @@ HandshakeIdentity LoadHandshakeIdentity(const std::string& directory) {
   out.error = "当前平台没有设备身份实现";
 #endif
   return out;
-}
-
-std::string ShortFingerprint(const std::string& fingerprint_hex) {
-  return fingerprint_hex.substr(0, 16);
 }
 
 IdentityResult LoadOrCreateDeviceIdentity(const std::string& directory) {

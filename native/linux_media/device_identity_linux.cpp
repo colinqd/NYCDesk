@@ -336,11 +336,6 @@ bool DeleteDeviceIdentity(const std::string& directory, std::string* error) {
   return false;
 }
 
-std::string DeviceIdFromFingerprint(const std::string& prefix, const std::string& fingerprint_hex) {
-  const std::size_t take = fingerprint_hex.size() < 16 ? fingerprint_hex.size() : 16;
-  return prefix + "-" + fingerprint_hex.substr(0, take);
-}
-
 HandshakeIdentity LoadHandshakeIdentity(const std::string& directory) {
   HandshakeIdentity handshake;
   const IdentityResult identity = LoadOrCreateDeviceIdentity(directory);
@@ -351,10 +346,6 @@ HandshakeIdentity LoadHandshakeIdentity(const std::string& directory) {
   handshake.fingerprint_hex = identity.identity.fingerprint_sha256_hex;
   handshake.public_key_spki = identity.identity.public_key_spki;
   return handshake;
-}
-
-std::string ShortFingerprint(const std::string& fingerprint_hex) {
-  return fingerprint_hex.substr(0, fingerprint_hex.size() < 16 ? fingerprint_hex.size() : 16);
 }
 
 }  // namespace platform
