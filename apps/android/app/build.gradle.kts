@@ -16,8 +16,8 @@ android {
         applicationId = "com.nycdesk.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.1.0-w7-video"
+        versionCode = 4
+        versionName = "0.1.0-w8-diag"
     }
 
     buildTypes {
