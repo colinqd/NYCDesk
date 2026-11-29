@@ -564,7 +564,8 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | §3.4 | `nycdesk_texture_create` / `nycdesk_texture_shared_handle` / `nycdesk_texture_resize` / `nycdesk_texture_release` / `nycdesk_texture_set_engine_id` / `nycdesk_renderer_create` / `nycdesk_renderer_destroy` / `nycdesk_renderer_create_for_texture` / `nycdesk_renderer_destroy_for_texture` / `nycdesk_renderer_init` / `nycdesk_renderer_shared_handle` / `nycdesk_simulate_frame` |
 | §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` / `nycdesk_input_forward_relative` / `nycdesk_input_stats` |
 | §3.6 | `nycdesk_verify_ecdsa_p256` |
-| §3.7 | `nycdesk_select_display` / `nycdesk_displays` |
+| §3.7 | `nycdesk_session_established` |
+| §3.8 | `nycdesk_select_display` / `nycdesk_displays` |
 
 共 41 个导出函数（v1.13 加了会话建立信号；v1.12 加了多屏目标选择与屏表快照；v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
 `native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
