@@ -10,6 +10,7 @@
 #define NYCDESK_HOST_LAN_ADDRESS_HPP_
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -116,9 +117,14 @@ inline std::string SelectLanIPv4(const std::vector<std::string>& addresses) {
 
 // register 候选地址的决策结果。
 struct CandidateAddressPlan {
-  std::string candidate_addr;             // 写进 register 的 candidate.addr
+  std::string candidate_addr;             // 写进 register 的 candidate.addr（纯 host）
+  std::uint16_t candidate_port{0};        // 0 = 未指定，登记时沿用监听端口
   std::string listen_addr;                // 传给 RunHost 的 bind_addr
   bool needs_explicit_advertise{false};   // 通配监听且探测不到 LAN IP
+  // 非空 = 用户输入非法，调用方必须**报错退出**而不是退回默认值：
+  // 悄悄忽略一个打错的 --advertise，会让被控端登记一个连不上的候选，
+  // 而现场表现只是「手机连不上」，没人会想到是启动参数被吃了。
+  std::string error;
 };
 
 // 纯决策：显式 --advertise 优先（包括显式 127.0.0.1 的回环自测）；
@@ -134,7 +140,36 @@ inline CandidateAddressPlan PlanCandidateAddress(std::string_view bind_addr,
 
   if (!advertise_addr.empty()) {
     // 用户显式指定就是权威：--advertise 127.0.0.1 保留为回环测试入口。
-    plan.candidate_addr = std::string(advertise_addr);
+    // 地址里可以带端口（`1.2.3.4:8443`），那是**登记端口的覆盖值**：走中继/隧道时，
+    // 被控端的可达入口不是它的监听端口。端口必须拆出来单独登记——整串当地址会让
+    // 主控端解析出 "1.2.3.4:8443" 这样的「带冒号的 host」，连包都发不出去。
+    const std::size_t first_colon = advertise_addr.find(':');
+    const std::size_t last_colon = advertise_addr.rfind(':');
+    if (first_colon != std::string_view::npos && first_colon == last_colon) {
+      const std::string_view host = advertise_addr.substr(0, first_colon);
+      const std::string_view port_text = advertise_addr.substr(first_colon + 1);
+      // 只认 1..5 位纯十进制：`+8443`、` 8443`、`0x1f` 都不算「用户写对了」。
+      bool digits = !port_text.empty() && port_text.size() <= 5;
+      unsigned long value = 0;
+      for (const char c : port_text) {
+        if (c < '0' || c > '9') {
+          digits = false;
+          break;
+        }
+        value = value * 10 + static_cast<unsigned long>(c - '0');
+      }
+      if (host.empty() || !digits || value == 0 || value > 65535) {
+        plan.error = "无效的 --advertise '" + std::string(advertise_addr) +
+                     "'：端口必须是 1..65535 的十进制（形如 1.2.3.4:8443）；不带端口则沿用监听端口";
+        return plan;
+      }
+      plan.candidate_addr = std::string(host);
+      plan.candidate_port = static_cast<std::uint16_t>(value);
+    } else {
+      // 多个冒号 = IPv6 字面量。暂不支持（方括号解析半吊子比不支持更危险），
+      // 原样透传并在 --help 里写明。
+      plan.candidate_addr = std::string(advertise_addr);
+    }
   } else {
     const std::string lan = SelectLanIPv4(local_ipv4);
     if (!lan.empty()) {

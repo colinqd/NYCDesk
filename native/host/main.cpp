@@ -103,7 +103,8 @@ void PrintUsage() {
       "  --capture <wgc|dxgi|gdi> 强制捕获后端（默认按阶梯选 wgc）\n"
       "  --print-caps           探测并打印本机编码能力（QueryCaps）后退出（不监听）\n"
       "  --drop-video-frames <start>:<count> 故障注入：跳过这些帧不发送（配合 client --keyframe-selftest）\n"
-      "  --advertise <addr>     登记到信令服务的候选地址（默认自动探测 LAN IPv4；显式给 127.0.0.1 即回环自测）\n"
+      "  --advertise <addr[:port]> 登记到信令服务的候选地址（默认自动探测 LAN IPv4；显式给 127.0.0.1\n"
+      "                         即回环自测；带端口 = 登记端口的覆盖值，走中继/隧道时用；暂不支持 IPv6 字面量）\n"
       "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
       "  --identity-dir <dir>   设备身份密钥目录（默认 %%LOCALAPPDATA%%/NYCDesk/identity）\n"
@@ -511,6 +512,10 @@ int main(int argc, char** argv) {
   if (signaling_host[0] != '\0') {
     address_plan = nycdesk::host::PlanCandidateAddress(config.bind_addr, advertise_addr,
                                                        ProbeLocalIPv4());
+    if (!address_plan.error.empty()) {
+      std::fprintf(stderr, "host: %s\n", address_plan.error.c_str());
+      return 2;
+    }
     if (address_plan.needs_explicit_advertise) {
       std::fprintf(stderr,
                    "host: 未探测到本机 LAN IPv4；--listen 为通配地址时必须给 --advertise <本机可达 IP>\n");
@@ -728,7 +733,9 @@ int main(int argc, char** argv) {
     // 自己；address_plan 已优先选 LAN IPv4（显式 --advertise 仍可强制回环自测）。
     const char* const candidate_addr = address_plan.candidate_addr.c_str();
     candidate.addr = candidate_addr;
-    candidate.port = config.port;
+    // 登记端口可以与监听端口不同：走中继/隧道时，被控端对外的入口是 8443，
+    // 本地仍在 config.port 上监听。0 = 用户没指定，沿用监听端口。
+    candidate.port = address_plan.candidate_port != 0 ? address_plan.candidate_port : config.port;
     candidate.proto = "tcp";
     candidate.kind = "host";
     candidate.priority = 100;
@@ -756,7 +763,8 @@ int main(int argc, char** argv) {
     }
     std::printf("pair_code=%s device_id=%s candidate=%s:%u signaling=%s:%u tls=%s\n",
                 reply.pair_code.c_str(), reply.device_id.c_str(), candidate_addr,
-                static_cast<unsigned>(config.port), signaling_host, static_cast<unsigned>(signaling_port),
+                static_cast<unsigned>(candidate.port), signaling_host,
+                static_cast<unsigned>(signaling_port),
                 signaling->tls_version().c_str());
     std::fflush(stdout);
     nycdesk::log::Event registered_event("signaling.registered");
