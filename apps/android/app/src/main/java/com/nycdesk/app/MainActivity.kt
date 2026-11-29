@@ -12,6 +12,8 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
@@ -87,8 +89,11 @@ import com.nycdesk.app.session.SessionLifecycle
 import com.nycdesk.app.view.FloatingToolbar
 import com.nycdesk.app.view.MousePanelView
 import com.nycdesk.app.view.InputPadView
+import com.nycdesk.app.view.PARTIAL_HEADER
 import com.nycdesk.app.view.RemoteViewport
 import com.nycdesk.app.view.ToolbarAnchor
+import com.nycdesk.app.view.VideoDiagSnapshot
+import com.nycdesk.app.view.videoPlaceholderText
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -372,6 +377,23 @@ class MainActivity : Activity() {
     // 之后它不报错，只把帧渲染到没人显示的地方，用户看到的是**永久黑屏**。
     private val decoderSlot = DecoderSlot<VideoDecoder> { decoder -> decoder.close() }
     private var firstFrameRendered = false
+
+    /// 解码器最近一次 `onError` 的原文；null = 没报过错。
+    /// 为什么要留着：用户看不到 logcat，而「解码器为什么没起来」只有这句话能回答。
+    /// 首帧前它显示在 PARTIAL 占位里，上屏后随占位一起隐藏。
+    private var decoderErrorText: String? = null
+
+    /// PARTIAL 占位文案的刷新节拍：**1 秒一次**，不跟帧走。
+    ///
+    /// 不按帧刷的理由：帧率未知（远端可能 5fps 也可能 60fps），按帧刷会把 UI 线程拖进
+    /// 无谓的布局；更要紧的是帧**不来**时按帧刷就永远不更新，而那正是最需要读数的时候。
+    private val videoDiagHandler = Handler(Looper.getMainLooper())
+    private val videoDiagTick = object : Runnable {
+        override fun run() {
+            updateVideoPlaceholder()
+            if (connected) videoDiagHandler.postDelayed(this, VIDEO_DIAG_TICK_MS)
+        }
+    }
 
     /**
      * 会话生命周期状态机：切后台要不要保活、回来该重绘还是报断开、断线后界面显示什么。
@@ -1515,7 +1537,8 @@ class MainActivity : Activity() {
         stage.addView(videoSurface)
 
         videoPlaceholder = TextView(this).apply {
-            text = "PARTIAL：等待远端 H.264 画面\n（收到完整帧并解码上屏后自动撤掉此提示）"
+            // 未连接时就是原文；会话建立后由 updateVideoPlaceholder() 每秒补一行读数。
+            text = PARTIAL_HEADER
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#D29922"))
@@ -2743,6 +2766,9 @@ class MainActivity : Activity() {
         /// 服务启停的回包上限：SCM 换状态最长等 10s，再留 2s。
         const val SERVICE_TIMEOUT_MS = 12_000L
 
+        /// PARTIAL 占位诊断读数的刷新间隔：一秒一次，够用户念，也不每帧折腾 UI。
+        const val VIDEO_DIAG_TICK_MS = 1_000L
+
         /// 用户层端点（用户填写的 host/port）落在自己的 SharedPreferences 里，删掉即「恢复配置默认」。
         const val PREFS_NAME = "nycdesk"
         const val KEY_USER_ENDPOINT = "endpoint_user"
@@ -3357,11 +3383,46 @@ class MainActivity : Activity() {
         if (selectedDisplayId != 0) {
             session?.requestDisplay(selectedDisplayId)
         }
-        // PARTIAL 文案已由 buildSessionPane 设置，首帧真正上屏前保持不动。
+        // PARTIAL 占位在首帧真正上屏前一直显示，期间由 videoDiagTick 每秒补一行读数。
         coordReadout.text = "坐标：—  ·  已连接  ·  已发送 0 / 回显 0"
         startVideoDecoder()
+        // 首帧前那块占位要能自证：立刻写一次，之后每秒刷一次（不跟帧走，见 videoDiagTick）。
+        videoDiagHandler.removeCallbacks(videoDiagTick)
+        updateVideoPlaceholder()
+        videoDiagHandler.postDelayed(videoDiagTick, VIDEO_DIAG_TICK_MS)
         renderState()
         Toast.makeText(this, "已连接（真实握手）", Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * 把「为什么还没画面」的读数写进 PARTIAL 占位。
+     *
+     * 三类原因必须能分开，否则现场只能猜：帧没到（收帧 0）、帧到了但解码器没起来
+     * （解码器: 未启动）、解码器报错（解码器: 错误: …）。旧版这些只在 logcat 里，
+     * 用户拿不到，等于没有——而这块占位是没画面时唯一确定会显示的东西。
+     *
+     * 只在占位可见时写：首帧上屏后它已经 GONE，再改文本没有意义。
+     */
+    private fun updateVideoPlaceholder() {
+        if (videoPlaceholder.visibility != View.VISIBLE) return
+        val sess = session
+        if (sess == null) {
+            videoPlaceholder.text = PARTIAL_HEADER
+            return
+        }
+        videoPlaceholder.text = videoPlaceholderText(
+            VideoDiagSnapshot(
+                frameCount = sess.frameCount,
+                firstFrameRendered = firstFrameRendered,
+                droppedTimeout = sess.droppedTimeout,
+                droppedMismatch = sess.droppedMismatch,
+                droppedStream = sess.droppedStream,
+                droppedOverflow = sess.droppedOverflow,
+                decoderStarted = decoderSlot.current() != null,
+                size = remoteVideoSize,
+                error = decoderErrorText,
+            )
+        )
     }
 
     /**
@@ -3407,16 +3468,28 @@ class MainActivity : Activity() {
             // key 直接用 surface 对象本身：同一块 surface 稳定，系统重建后一定不同，
             // 且没有哈希碰撞风险。acquire 只在「没有解码器」或「换了 surface」时真正创建。
             if (decoderSlot.acquire(surface) {
+                // 新解码器 = 上一次的错误不再代表当前状态，先清掉再显示「已启动」。
+                decoderErrorText = null
                 VideoDecoder(
                     surface = surface,
                     onFirstFrame = {
                         runOnUiThread {
                             firstFrameRendered = true
                             videoPlaceholder.visibility = View.GONE
+                            // 首帧上屏后占位不再显示，节拍也就没有意义了。
+                            videoDiagHandler.removeCallbacks(videoDiagTick)
                             sessionMeta.text = (sessionMeta.text.toString() + " · 画面已上屏")
                         }
                     },
-                    onError = { msg -> runOnUiThread { showError("画面解码失败：$msg") } },
+                    onError = { msg ->
+                        runOnUiThread {
+                            // 原文写进占位：用户念一句就能说清解码器为什么没起来，
+                            // 比让他翻 logcat 快一个数量级。
+                            decoderErrorText = msg
+                            updateVideoPlaceholder()
+                            showError("画面解码失败：$msg")
+                        }
+                    },
                     // 真实尺寸由解码器从输出格式里取（含 crop），这里只负责喂给几何状态。
                     onVideoSizeChanged = { size -> runOnUiThread { onRemoteVideoSize(size) } },
                 ).also { it.start() }
@@ -4294,7 +4367,7 @@ class MainActivity : Activity() {
         planner.reset()
         refreshGeometry()
         videoPlaceholder.visibility = View.VISIBLE
-        videoPlaceholder.text = "PARTIAL：等待远端 H.264 画面\n（收到完整帧并解码上屏后自动撤掉此提示）"
+        updateVideoPlaceholder()
         videoStats.visibility = View.GONE
         videoStats.text = ""
         connectPane.visibility = View.VISIBLE
@@ -4323,6 +4396,9 @@ class MainActivity : Activity() {
             applyRemoteControlUi()
         }
         connected = false
+        // 会话没了，占位读数也就没有刷新对象：节拍必须停，否则每秒空转一次。
+        videoDiagHandler.removeCallbacks(videoDiagTick)
+        decoderErrorText = null
         echoThread?.interrupt()
         session?.close()
         signaling?.close()
@@ -4573,6 +4649,7 @@ class MainActivity : Activity() {
             closeSessionResources()
         }
         decoderSlot.release()
+        videoDiagHandler.removeCallbacks(videoDiagTick)
         inputExecutor.shutdownNow()
         super.onDestroy()
     }
