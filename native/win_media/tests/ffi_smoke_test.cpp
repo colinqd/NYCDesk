@@ -309,13 +309,19 @@ int main() {
   // nycdesk_listen_tls）；v1.10 追加了 NYCDESK_ERR_TLS_PIN_MISMATCH（把"证书不匹配"
   // 与"连接失败"分开）；v1.11 追加了 nycdesk_verify_ecdsa_p256（manifest 验签原语：
   // Dart 没有标准库 ECDSA，只能到原生验）；v1.12 追加了 nycdesk_select_display（多屏
-  // 目标选择：改输入的 display_id 并发一条 session.start 换采集目标）。major 仍是 1，
-  // 老调用方按 major 判兼容，次版本用来做能力探测。
-  CHECK(NYCDESK_FFI_ABI == 0x0001000C);
+  // 目标选择：改输入的 display_id 并发一条 session.start 换采集目标）；v1.13 追加了
+  // nycdesk_session_established（NYCD-66）；v1.14 追加了 nycdesk_frame_copy（Linux 的
+  // CPU 上屏取帧：Windows 没有外部纹理以外的问题，调它返回 NYCDESK_ERR_UNSUPPORTED）。
+  // major 仍是 1，老调用方按 major 判兼容，次版本用来做能力探测。
+  //
+  // 这两个断言在 2026-11-29 之前一直写死 1.12.0：Linux 分支把次版本升到 13 时没人改它，
+  // 而这条用例只在 MSVC 下跑，MinGW 那套根本不编译 win_media —— 于是「升了 ABI 但没升
+  // 断言」这件事在唯一能发现它的地方之外，谁也看不见。改 ABI 就要连这里一起改。
+  CHECK(NYCDESK_FFI_ABI == 0x0001000E);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.12.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.14.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1b) v1.11 manifest 验签导出：符号必须真的从 DLL 导出，三态映射必须与文档一致。

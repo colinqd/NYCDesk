@@ -27,9 +27,9 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 13
+#define NYCDESK_FFI_VERSION_MINOR 14
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x0001000D
+#define NYCDESK_FFI_ABI 0x0001000E
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -160,7 +160,7 @@ NYCDESK_FFI_API int32_t nycdesk_last_error_code(NycdeskInstance* instance);
 NYCDESK_FFI_API int32_t nycdesk_frame_status(NycdeskInstance* instance,
                                              NycdeskFrameStatus* out);
 
-/* v1.13（Linux 视频路径）：把最近一帧以 **RGBA8888** 拷进调用方缓冲。
+/* v1.14（Linux 视频路径）：把最近一帧以 **RGBA8888** 拷进调用方缓冲。
    为什么 Linux 需要它：Flutter 的 Linux embedder 不对外暴露外部纹理（没有
    TextureRegistrar 的像素纹理接口），所以远端画面只能走 CPU：解码 → NV12→RGBA →
    Dart 的 decodeImageFromPixels。Windows 上这个函数返回 NYCDESK_ERR_UNSUPPORTED，

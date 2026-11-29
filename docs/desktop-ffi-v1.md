@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 13`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001000D` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 14`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立通知 `nycdesk_session_established`（由 NYCD-66 提供，不在 Linux 分支上）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001000E` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,7 +30,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.13 = `"1.13.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.14 = `"1.14.0"`），
    只用于显示，不参与比较。
 6. **错误码只追加不改义**：v1.10 追加 `-11` 时没有动 `-5`（`NYCDESK_ERR_IO`）的含义，
    只是把"TLS 握手内 pin 不符"从 IO 里分出来（见 §4）。
@@ -238,7 +238,7 @@ int32_t         nycdesk_simulate_frame(NycdeskInstance*, int32_t width, int32_t 
   符合“帧不得进入 Flutter 图像管线”的纪律）。需要离线灌帧时用 C++ 侧测试探针。
 
 ```c
-/* v1.13：Linux 的 CPU 上屏取帧（RGBA8888）。Windows 返回 NYCDESK_ERR_UNSUPPORTED。 */
+/* v1.14：Linux 的 CPU 上屏取帧（RGBA8888）。Windows 返回 NYCDESK_ERR_UNSUPPORTED。 */
 typedef struct NycdeskFrameView {
   uint32_t struct_size;
   uint32_t width;
@@ -572,7 +572,7 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | §3.6 | `nycdesk_verify_ecdsa_p256` |
 | §3.7 | `nycdesk_select_display` / `nycdesk_displays` |
 
-共 41 个导出函数（v1.13 加了 Linux CPU 上屏取帧；v1.12 加了多屏目标选择与屏表快照；v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
+共 42 个导出函数（本分支头文件是 41 个：v1.14 加了 Linux CPU 上屏取帧；第 42 个是 v1.13 的 `nycdesk_session_established`，由 NYCD-66 提供，两个分支合并后到位。**合并顺序变了就要一起改号**：v1.13/v1.14 的归属是先占先得，不是内容绑定；v1.12 加了多屏目标选择与屏表快照；v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
 `native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 **v1.9 会话通道 TLS 的语义**（`nycdesk_ffi.h` §3.3 有完整注释）：`nycdesk_connect_tls` /
