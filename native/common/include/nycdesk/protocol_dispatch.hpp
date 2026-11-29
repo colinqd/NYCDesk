@@ -169,6 +169,17 @@ inline bool IsLockStateJson(const json::Value& root) noexcept {
          root.Find("state") != nullptr;
 }
 
+// 会话控制族整体判别（schema_rev 12 的 lock_screen/privacy_screen + 13 的 lock_state）。
+//
+// 为什么要有"整族"这一层：回声通道（RunClient 的 count 模式）只关心 Input 回声，
+// 而宿主会在会话一开始就推一条 lock_state。逐条加白名单的话，每加一条控制消息都会
+// 让回声会话红一次（实测：schema_rev 13 落地后 ffi_smoke 的 count 用例被这条推送
+// 判成"回声无法解码"并提前结束）。判据归一到这里，以后新增控制消息只需要改这一处。
+inline bool IsSessionControlJson(const json::Value& root) noexcept {
+  return IsLockScreenJson(root) || IsLockScreenAckJson(root) || IsPrivacyScreenJson(root) ||
+         IsPrivacyScreenAckJson(root) || IsLockStateJson(root);
+}
+
 // 只有 wire 文本、还没解析的消费方用这个入口。
 //
 // 代价是统计消息被解析两次（判别一次 + DecodeInputStats 一次）。这个取舍是刻意的：
@@ -191,6 +202,15 @@ inline bool LooksLikeInputAck(std::string_view text) {
     return false;
   }
   return IsInputAckJson(root);
+}
+
+// 同上，用于整族会话控制消息（lock_screen / privacy_screen / lock_state 及其 ack）。
+inline bool LooksLikeSessionControl(std::string_view text) {
+  json::Value root;
+  if (!IsOk(json::Parse(text, &root))) {
+    return false;
+  }
+  return IsSessionControlJson(root);
 }
 
 }  // namespace protocol

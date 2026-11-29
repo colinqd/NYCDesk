@@ -309,13 +309,14 @@ int main() {
   // nycdesk_listen_tls）；v1.10 追加了 NYCDESK_ERR_TLS_PIN_MISMATCH（把"证书不匹配"
   // 与"连接失败"分开）；v1.11 追加了 nycdesk_verify_ecdsa_p256（manifest 验签原语：
   // Dart 没有标准库 ECDSA，只能到原生验）；v1.12 追加了 nycdesk_select_display（多屏
-  // 目标选择：改输入的 display_id 并发一条 session.start 换采集目标）。major 仍是 1，
-  // 老调用方按 major 判兼容，次版本用来做能力探测。
-  CHECK(NYCDESK_FFI_ABI == 0x0001000C);
+  // 目标选择：改输入的 display_id 并发一条 session.start 换采集目标）；v1.13 追加了
+  // nycdesk_session_established（会话是否真的建立：通道 Open + 配对通过，COL-77）。
+  // major 仍是 1，老调用方按 major 判兼容，次版本用来做能力探测。
+  CHECK(NYCDESK_FFI_ABI == 0x0001000D);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.12.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.13.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1b) v1.11 manifest 验签导出：符号必须真的从 DLL 导出，三态映射必须与文档一致。
@@ -506,6 +507,8 @@ int main() {
                       message != nullptr ? message : "(null)");
           CHECK(code == NYCDESK_ERR_TLS_PIN_MISMATCH);
           CHECK(message != nullptr && std::strstr(message, "TLS_PIN_MISMATCH") != nullptr);
+          // v1.13（COL-77）：失败会话绝不许被壳当成「已建立」。
+          CHECK(nycdesk_session_established(wrong_inst) == 0);
           nycdesk_disconnect(wrong_inst);
           nycdesk_destroy(wrong_inst);
         }
@@ -541,10 +544,43 @@ int main() {
           CHECK(code == 0);
           CHECK(good.output.find("session_tls=1.3") != std::string::npos);
           CHECK(good.output.find("srp_ok") != std::string::npos);
+          // v1.13（COL-77）：握手成功的会话必须报出「已建立」。没有这一半，
+          // 上面那条「失败时为 0」也可能是「这个导出永远返回 0」。
+          std::int32_t established = 0;
+          for (int i = 0; i < 100 && established == 0; ++i) {
+            established = nycdesk_session_established(ok_inst);
+            if (established == 0) {
+              ::Sleep(20);
+            }
+          }
+          CHECK(established == 1);
           nycdesk_disconnect(ok_inst);
           nycdesk_destroy(ok_inst);
         }
         StopHost(&good);
+      }
+
+      // 配对码错（不是 pin 错）：会话线程要报失败，而「已建立」必须保持 0。
+      // 这条正是 COL-77 的真机形态——宿主拒绝配对，壳却仍在显示「已连接」。
+      HostProc bad_code;
+      bool bad_missing = false;
+      const bool bad_ready = StartHost(host_exe, "123456", 1, &bad_code, &bad_missing);
+      if (bad_ready) {
+        NycdeskInstance* bad_inst = nycdesk_create();
+        CHECK(bad_inst != nullptr);
+        if (bad_inst != nullptr) {
+          const int32_t rc = nycdesk_connect_tls(bad_inst, "127.0.0.1", bad_code.port, "999999",
+                                                 bad_code.pin.c_str(), 1, 5000);
+          const std::int32_t code = PollLastError(bad_inst, 5000);
+          std::printf("bad_code rc=%d last_error_code=%d\n", rc, code);
+          CHECK(code != 0);
+          CHECK(nycdesk_session_established(bad_inst) == 0);
+          nycdesk_disconnect(bad_inst);
+          nycdesk_destroy(bad_inst);
+        }
+        StopHost(&bad_code);
+      } else {
+        CHECK(bad_missing);
       }
     }
   }

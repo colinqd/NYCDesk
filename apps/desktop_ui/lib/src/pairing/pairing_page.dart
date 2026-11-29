@@ -12,6 +12,7 @@ import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
 import '../trust/desktop_trust.dart';
 import '../trust/manifest_trust.dart';
+import '../session/control_panel.dart';
 import '../session/session_shell_page.dart';
 import 'pairing_controller.dart';
 import 'pairing_error_text.dart';
@@ -34,6 +35,7 @@ class PairingPage extends StatefulWidget {
     this.controller,
     this.embedded = false,
     this.showDiagnostics = false,
+    this.panelLayoutStore,
     this.endpointRevision = 0,
   });
 
@@ -48,6 +50,9 @@ class PairingPage extends StatefulWidget {
 
   /// 会话里是否叠加诊断层（来自设置页的开关）。
   final bool showDiagnostics;
+
+  /// 会话浮动面板的布局落盘；null = 只活在这一次页面里（测试默认）。
+  final ControlPanelLayoutStore? panelLayoutStore;
 
   /// 端点设置变更时由壳自增；本页据此重新读一次配置。
   final int endpointRevision;
@@ -303,6 +308,7 @@ class _PairingPageState extends State<PairingPage> {
             relativePointer: widget.gateway.relativePointer,
             embedded: widget.embedded,
             showDiagnostics: widget.showDiagnostics,
+            panelLayoutStore: widget.panelLayoutStore,
           );
         }
         return _buildForm(context);

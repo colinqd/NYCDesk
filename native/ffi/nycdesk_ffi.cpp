@@ -48,7 +48,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.12.0";
+constexpr char kVersionString[] = "1.13.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -111,6 +111,9 @@ struct State {
   std::thread session;
   bool session_finished{true};
   std::atomic<bool> session_running{false};
+  // v1.13（COL-77）：会话**真的**建立（通道 Open + 配对通过）。session_running 是
+  // 「线程在跑」，它在拨号前就置 1，失败要等超时才收敛；壳不能拿它当已连接。
+  std::atomic<bool> session_established{false};
   // 常驻会话的取消标志：nycdesk_disconnect 置位，worker 在每轮之间检查。
   std::atomic<bool> cancel_requested{false};
   std::condition_variable session_done;
@@ -207,6 +210,8 @@ void SetError(const std::shared_ptr<State>& state, int32_t code, const char* mes
     std::lock_guard<std::mutex> lock(state->mutex);
     state->last_error_code = code;
     state->last_error = (message == nullptr) ? "" : message;
+    // 失败一定把「已建立」按回 0：一次握手失败之后，壳不能还看到上一次的成功值。
+    state->session_established.store(false);
   }
 }
 
@@ -384,6 +389,9 @@ void FinishSession(const std::shared_ptr<State>& state) noexcept {
     std::lock_guard<std::mutex> lock(state->mutex);
     state->session_finished = true;
     state->session_running.store(false);
+    // 这里**不**清「已建立」：成功跑完的会话要留下「这次握手真的成了」这条结果，
+    // 否则一次性会话（RunClient 返回 Ok 即收尾）在壳读到之前就把值抹掉了。
+    // 失败由 SetError 清零，显式断开由 nycdesk_disconnect 清零，新会话开始时也清零。
   }
   state->session_done.notify_all();
 }
@@ -412,6 +420,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     }
     state->session_finished = false;
     state->session_running.store(true);
+    state->session_established.store(false);
     state->cancel_requested.store(false);
     // 新会话必须清掉上一次的失败码，否则“失败后重试成功”会被旧错误码判成失败。
     state->last_error_code = NYCDESK_OK;
@@ -525,6 +534,14 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     owner->input_rtt_ms = rtt_ms;
   };
 
+  config.on_session_ready = [weak_state]() {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    owner->session_established.store(true);
+  };
+
   config.on_session_start = [weak_state](const nycdesk::protocol::Start& start) {
     const std::shared_ptr<State> owner = weak_state.lock();
     if (!owner) {
@@ -565,6 +582,10 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
         const char* message = "会话失败";
         if (code_value == NYCDESK_ERR_AUTH) {
           message = "配对认证失败";
+        } else if (code_value == NYCDESK_ERR_TIMEOUT && !config.srp_code.empty()) {
+          // 带码却等到超时 = 对端没有应答配对（码错/旧宿主/端口不对）。说「会话超时」
+          // 会把人指向网络，而真正要找的是对面那份配对码。
+          message = "配对超时（对端没有应答配对请求）";
         } else if (code_value == NYCDESK_ERR_TLS_PIN_MISMATCH) {
           // 用户看到的是"证书不匹配"，而不是"连接失败"：前者指向配置，后者指向网络。
           message = "服务器证书与配置的 pin 不匹配（TLS_PIN_MISMATCH）";
@@ -1019,6 +1040,9 @@ void nycdesk_disconnect(NycdeskInstance* instance) {
   // RunClient 内部的阻塞仍要等它自己的 timeout_ms 收敛。
   instance->state->cancel_requested.store(true);
   instance->state->session_running.store(false);
+  // 「已建立」必须在断开这一刻就落地：会话线程可能还卡在阻塞的 dial 里，
+  // 而壳会立刻读这个值决定界面上是不是「已连接」。
+  instance->state->session_established.store(false);
   instance->state->session_done.notify_all();
 }
 
@@ -1027,6 +1051,13 @@ int32_t nycdesk_session_running(NycdeskInstance* instance) {
     return 0;
   }
   return instance->state->session_running.load() ? 1 : 0;
+}
+
+int32_t nycdesk_session_established(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  return instance->state->session_established.load() ? 1 : 0;
 }
 
 int64_t nycdesk_texture_create(NycdeskInstance* instance, int32_t width, int32_t height) {

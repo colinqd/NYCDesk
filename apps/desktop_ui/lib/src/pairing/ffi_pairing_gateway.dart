@@ -25,6 +25,7 @@ class FfiPairingGateway implements PairingGateway {
     this.timeout = const Duration(seconds: 15),
     this.persistentSession = false,
     this.handshakeGrace = const Duration(milliseconds: 400),
+    this.handshakeTimeout = const Duration(seconds: 12),
     this.statsPollInterval = const Duration(seconds: 1),
   });
 
@@ -39,8 +40,17 @@ class FfiPairingGateway implements PairingGateway {
   /// 一轮握手 runner（nycdesk_connect_ex）。默认 false 保持既有行为与测试。
   final bool persistentSession;
 
-  /// 常驻模式下等待原生报出早期错误（如配对码错误）的宽限期。
+  /// 老 DLL（没有 `nycdesk_session_established`）下等待早期错误的宽限期。
+  ///
+  /// 新 DLL 不再用它：见 [handshakeTimeout]。留着是为了兼容"只换 App 不换 DLL"。
   final Duration handshakeGrace;
+
+  /// 握手判定的总时限（v1.13）：等"真的连上"或"真的失败"，两者都不来就判超时。
+  ///
+  /// 12s = SRP 超时（10s，srp_handshake.hpp 的 kSrpTimeoutMs）+ TLS 握手（5s）的
+  /// 量级之上留一点余量。**不能更短**：短于 SRP 超时就会把"配对失败"错判成"超时"，
+  /// 那正是 COL-77 之前的形态（固定 400ms 宽限期，SRP 还没出结果就宣布成功）。
+  final Duration handshakeTimeout;
 
   /// 注入统计轮询间隔（Q1）。被控端本身按 1s/20 条节流推送，产品用 1s 足够；
   /// 测试注入更短的间隔以便确定性断言。
@@ -55,6 +65,10 @@ class FfiPairingGateway implements PairingGateway {
 
   /// DLL 返回的纹理 token（重建引擎纹理时 register 需要它，token 本身不变）。
   int _lastTextureToken = 0;
+
+  /// 帧率采样的分子/窗口起点（见 [_pollReceivedFps]）。
+  int _framesSinceSample = 0;
+  DateTime _fpsSampleStart = DateTime.now();
 
   /// 本次配对实际走上的传输方式与所用 pin（由拨号路径写入，供会话摘要如实显示）。
   SessionTransport _transport = SessionTransport.plaintext;
@@ -214,7 +228,7 @@ class FfiPairingGateway implements PairingGateway {
       if (rc != nycdeskOk) {
         return _StartFailed(wireForFfiError(rc));
       }
-      final _EarlyOutcome early = await _awaitEarlyError(attempt);
+      final _EarlyOutcome early = await _awaitHandshake(attempt);
       switch (early) {
         case _EarlyCancelled():
           return const _StartCancelled();
@@ -264,11 +278,13 @@ class FfiPairingGateway implements PairingGateway {
     if (rc != nycdeskOk) {
       return _StartFailed(wireForFfiError(rc));
     }
-    final _EarlyOutcome early = await _awaitEarlyError(attempt);
+    final _EarlyOutcome early = await _awaitHandshake(attempt);
     switch (early) {
       case _EarlyCancelled():
         return const _StartCancelled();
       case _EarlyError(code: final int code):
+        // 握手没成：先把会话线程收掉，否则它会带着一个"正在跑"的句柄留到下一次 pair。
+        native.disconnect();
         return _StartFailed(wireForFfiError(code));
       case _EarlyNone():
         _transport = SessionTransport.plaintext;
@@ -278,30 +294,39 @@ class FfiPairingGateway implements PairingGateway {
     }
   }
 
-  /// 等早期结果：常驻会话只在宽限期内抓早期失败（真正的运行中错误由会话页轮询呈现）；
-  /// 一次性会话等它整轮跑完。
-  Future<_EarlyOutcome> _awaitEarlyError(int attempt) async {
-    if (persistentSession) {
-      final DateTime deadline = DateTime.now().add(handshakeGrace);
-      while (DateTime.now().isBefore(deadline)) {
-        if (attempt != _attempt) {
-          return const _EarlyCancelled();
-        }
-        final int early = native.lastErrorCode;
-        if (early != 0) {
-          return _EarlyError(early);
-        }
-        await Future<void>.delayed(pollInterval);
-      }
+  /// 等握手的**结果**：连上（established）或失败（错误码），两者都不来就等到
+  /// [handshakeTimeout] 再判超时。
+  ///
+  /// 为什么要等到结果（COL-77）：`pair()` 一旦返回成功，状态条就写「已连接」。
+  /// 旧实现只在 400ms 宽限期里看一眼错误码——而 SRP 要 10s 才出结论，于是配对码
+  /// 错了也先显示「已连接」，失败只落在日志里。这里改成：**没有结果就不算连上**。
+  Future<_EarlyOutcome> _awaitHandshake(int attempt) async {
+    final DateTime started = DateTime.now();
+    final DateTime deadline = started.add(handshakeTimeout);
+    while (DateTime.now().isBefore(deadline)) {
       if (attempt != _attempt) {
         return const _EarlyCancelled();
       }
-      final int error = native.lastErrorCode;
-      return error == 0 ? const _EarlyNone() : _EarlyError(error);
-    }
-    while (native.sessionRunning) {
-      if (attempt != _attempt) {
-        return const _EarlyCancelled();
+      final int early = native.lastErrorCode;
+      if (early != 0) {
+        return _EarlyError(early);
+      }
+      final bool? established = native.sessionEstablished;
+      if (established == true) {
+        return const _EarlyNone();
+      }
+      if (established == null) {
+        // 老 DLL 没有这条导出：退回旧判据。一次性会话等整轮跑完；常驻会话只能按
+        // 宽限期假设成功，并把这件事写进日志（否则"已连接但实际没连上"无从追）。
+        if (!persistentSession && !native.sessionRunning) {
+          final int stopped = native.lastErrorCode;
+          return stopped == 0 ? const _EarlyNone() : _EarlyError(stopped);
+        }
+        if (persistentSession && DateTime.now().difference(started) >= handshakeGrace) {
+          debugPrint('[nycdesk] 本机 DLL 没有 nycdesk_session_established，'
+              '按 ${handshakeGrace.inMilliseconds}ms 宽限期假定会话已建立');
+          return const _EarlyNone();
+        }
       }
       await Future<void>.delayed(pollInterval);
     }
@@ -309,7 +334,14 @@ class FfiPairingGateway implements PairingGateway {
       return const _EarlyCancelled();
     }
     final int error = native.lastErrorCode;
-    return error == 0 ? const _EarlyNone() : _EarlyError(error);
+    if (error != 0) {
+      return _EarlyError(error);
+    }
+    // 到点还没结果 = 这次握手不会有了。把会话线程收掉再报超时，否则它会带着一个
+    // "正在跑"的句柄留到下一次 pair（那时用户会看到上一条会话的残留状态）。
+    debugPrint('[nycdesk] 握手在 ${handshakeTimeout.inMilliseconds}ms 内没有结果，按超时处理');
+    native.disconnect();
+    return const _EarlyError(nycdeskErrTimeout);
   }
 
   /// 起注入统计轮询；已有轮询先停掉（重连后不要留两个）。
@@ -324,6 +356,7 @@ class FfiPairingGateway implements PairingGateway {
 
   /// 拉一次快照，只有数字变了才通知（否则每秒都会重建整块状态条）。
   void _pollInputStats() {
+    _pollReceivedFps();
     _pollDisplays();
     final InputStatsSnapshot? stats = native.inputStats;
     if (stats == null) {
@@ -339,6 +372,25 @@ class FfiPairingGateway implements PairingGateway {
       inputDeliveryErrors: stats.deliveryErrors,
       inputRttMs: stats.rttMs,
     );
+  }
+
+  /// 把"自上次采样以来收到的帧数"折算成本端接收帧率。
+  ///
+  /// 为什么在被控端不报帧率时也要算：**用户看到的是本端收到的帧**，链路丢帧、
+  /// 解码失败都会让它低于被控端编码的帧率；报编码帧率等于告诉用户一个他没看到的数。
+  /// 窗口不到 500ms 就先不算（采样太短会把抖动放大成 60→0 的跳变）。
+  void _pollReceivedFps() {
+    final DateTime now = DateTime.now();
+    final int elapsedMs = now.difference(_fpsSampleStart).inMilliseconds;
+    if (elapsedMs < 500) {
+      return;
+    }
+    final int fps = ((_framesSinceSample * 1000) / elapsedMs).round();
+    _framesSinceSample = 0;
+    _fpsSampleStart = now;
+    if (fps != _live.value.receivedFps) {
+      _live.value = _live.value.copyWith(receivedFps: fps);
+    }
   }
 
   /// 拉一次屏表（schema_rev 10）。屏表只在会话建立后由被控端的 START 送一次，
@@ -383,6 +435,7 @@ class FfiPairingGateway implements PairingGateway {
   }
 
   void _onFrameReady(DesktopFrame frame) {
+    _framesSinceSample++;
     final int? engineId = _engineTextureId;
     if (engineId != null) {
       unawaited(textureRegistrar.markFrame(engineId));
@@ -490,6 +543,8 @@ class FfiPairingGateway implements PairingGateway {
     _stopStatsPolling();
     _frameWidth = null;
     _frameHeight = null;
+    _framesSinceSample = 0;
+    _fpsSampleStart = DateTime.now();
     _live.value = const SessionLiveState();
     // 先注销引擎纹理，再让 DLL 关闭共享句柄，避免引擎仍持有失效 handle。
     final int? engineId = _engineTextureId;

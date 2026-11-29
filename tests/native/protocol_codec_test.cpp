@@ -926,6 +926,28 @@ TEST(protocol_codec_session_control_roundtrip) {
   CHECK(!IsPrivacyScreenJson(node));
   CHECK(!IsPrivacyScreenAckJson(node));
 
+  // ---- 整族判别（回声通道用它跳过控制消息，见 protocol_dispatch.hpp）----
+  // 正例：三种控制消息与两种 ack 都必须被认出来。回声会话收到其中任何一条都不该失败。
+  CHECK(LooksLikeSessionControl(EncodeLockScreen(lock)));
+  CHECK(LooksLikeSessionControl(EncodeLockScreenAck(lock_ack)));
+  CHECK(LooksLikeSessionControl(EncodePrivacyScreen(privacy)));
+  CHECK(LooksLikeSessionControl(EncodePrivacyScreenAck(privacy_ack)));
+  CHECK(LooksLikeSessionControl(EncodeLockState(unlocked_state)));
+  // 反例：Input 回声、诊断统计、bye、空对象、非 JSON 一律不算控制消息 ——
+  // 否则回声通道会把真正的输入当成"控制消息"吞掉，会话看起来通过、一条输入都没落地。
+  nycdesk::protocol::Input echo_input;
+  echo_input.kind = nycdesk::protocol::InputKind::Key;
+  echo_input.seq = 9;
+  echo_input.scan_code = 0x1E;
+  echo_input.down = true;
+  CHECK(!LooksLikeSessionControl(EncodeInput(echo_input)));
+  InputStats dispatch_stats{};
+  dispatch_stats.applied = 1;
+  CHECK(!LooksLikeSessionControl(EncodeInputStats(dispatch_stats)));
+  CHECK(!LooksLikeSessionControl(R"({"code":"done","reason":"peer finished"})"));
+  CHECK(!LooksLikeSessionControl("{}"));
+  CHECK(!LooksLikeSessionControl("not json at all"));
+
   // 空对象既不是请求也不是 ack：会话层的兜底分支靠这条判据保证「{} 不会被当成锁屏」。
   CHECK(nycdesk::IsOk(nycdesk::json::Parse("{}", &node)));
   CHECK(!IsLockScreenJson(node));
