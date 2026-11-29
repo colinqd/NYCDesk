@@ -62,6 +62,8 @@ import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.net.DevTrust
 import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
+import com.nycdesk.app.net.RelayEndpoint
+import com.nycdesk.app.net.RelayPolicy
 import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.net.SessionTransport
 import com.nycdesk.app.net.SignalingClient
@@ -346,6 +348,14 @@ class MainActivity : Activity() {
      * 那时也要能如实显示"明文"而不是留空让人猜。
      */
     private var sessionTransportLabel: String = ""
+
+    /**
+     * 本次会话实际连的目标（直连候选 `addr:port`，或 `中继 addr:port（中继）`）。
+     *
+     * 单独一个字段而不是在状态条里现拼 [Candidate]：走中继时候选地址**不是**连上的地址，
+     * 状态条上写候选就是在撒谎，而用户排查"为什么这么慢"时第一眼看的就是这一行。
+     */
+    private var sessionChannelTarget: String = ""
 
     /**
      * 会话页必须**持续可见**的未加密标识；null = 这条会话是加密的（没有要提醒的）。
@@ -3136,6 +3146,18 @@ class MainActivity : Activity() {
                 }
                 sig.connectSession(sessionId, lookup.deviceId, pubKey)
 
+                // 中继（schema_rev 16）：会话已经建起来，才能申请中继授权（服务器按会话两端
+                // 各签一张票）。拿到授权就走中继，没拿到（本服务器没配中继 → RELAY_REQUIRED）
+                // 就保持直连候选这条既有路径。授权过期/被拒是明确失败，不回落 —— 那会把
+                // 「中继为什么没生效」变成一次静默降级，用户在外面只会看到直连超时。
+                val relayDecision = RelayPolicy.decide(requestRelayGrant(sig, sessionId), System.currentTimeMillis())
+                val relayEndpoint = (relayDecision as? RelayPolicy.Decision.ViaRelay)?.endpoint
+                sessionChannelTarget = if (relayEndpoint != null) {
+                    "${relayEndpoint.addr}:${relayEndpoint.port}（中继）"
+                } else {
+                    "${candidate.addr}:${candidate.port}"
+                }
+
                 // P2P 会话通道：身份来自配置里的 session_pins（被控端证书），不是信令那份 pins。
                 // 会话身份的三级来源（schema_rev 15）：手填 > 签名 manifest/端点配置 > 信令下发。
                 // 最后一项就是「用户只输 6 位码」能成立的原因：被控端在注册时上报了它自己的
@@ -3144,6 +3166,7 @@ class MainActivity : Activity() {
                     candidate,
                     endpoint?.endpoint?.sessionPins.orEmpty(),
                     fromLookup = lookup.sessionPin,
+                    relay = relayEndpoint,
                 )
 
                 // 可选 SRP-6a：仅当调用方显式提供 srp_code（对端开了 --require-code）才握手。
@@ -3200,6 +3223,35 @@ class MainActivity : Activity() {
     }
 
     /**
+     * 向信令申请中继授权；返回 null = **本服务器没有启用中继**（RELAY_REQUIRED，或旧服务端
+     * 不认识 105 → VERSION_UNSUPPORTED），调用方按既有行为走直连候选。
+     *
+     * 为什么把"服务器没中继"和"中继失败"分开：前者是部署事实（这台服务器不提供这条路），
+     * 后者是故障（票过期/被拒/连不上）。前者必须静默走直连，后者必须报出来 ——
+     * 把后者也当成"那就直连吧"，用户在 NAT 后面只会看到一次莫名其妙的超时。
+     * "没有授权"这一支的判定在 [SignalingClient.requestRelay] 里（它认识那两个错误码），
+     * 这里只负责记一行日志并交回 null。
+     */
+    private fun requestRelayGrant(sig: SignalingClient, sessionId: String): RelayEndpoint? {
+        val grant = sig.requestRelay(sessionId) ?: run {
+            Log.i(TAG, "relay not offered by server: falling back to direct candidates")
+            return null
+        }
+        // 票据内容不进日志：只记"授权到了、给到哪、什么时候过期"。票据是一次性凭据，
+        // 写进 logcat 等于把"再连一次"的能力留在设备上（与 native relay_prelude 同一纪律）。
+        Log.i(TAG, "relay grant received addr=${grant.addr}:${grant.port} expires_at_ms=${grant.expiresAtMs}")
+        return RelayEndpoint(
+            addr = grant.addr,
+            port = grant.port,
+            token = grant.token,
+            // 服务器按会话填 session_id；缺省时用本次申请的，避免"空 session_id"变成
+            // 一个到中继才暴露的 role/session 不匹配。
+            sessionId = grant.sessionId.ifBlank { sessionId },
+            expiresAtMs = grant.expiresAtMs,
+        )
+    }
+
+    /**
      * 建立 P2P 会话通道：有 session_pins 就走 TLS 1.3 + pin（轮换期逐条试），
      * 没有就**显式明文**——不拿信令的 pins 顶替（那是另一张证书，用它校验等于没校验）。
      *
@@ -3209,6 +3261,7 @@ class MainActivity : Activity() {
         candidate: Candidate,
         pins: List<String>,
         fromLookup: String,
+        relay: RelayEndpoint? = null,
     ): SessionClient {
         // 判定不在 UI 里现推：四种来源与三种结局（TLS / 调试明文 / 拒绝）都有测试，
         // 见 SessionTransport.decide。
@@ -3228,22 +3281,26 @@ class MainActivity : Activity() {
             SessionTransport.Mode.PlaintextDev -> {
                 Log.w(TAG, "会话通道明文：调试开关显式打开（仅联调），界面会常驻未加密标识")
                 sessionTransportLabel = decision.label
-                return SessionClient(candidate.addr, candidate.port).also { it.connect() }
+                return SessionClient(candidate.addr, candidate.port, relay = relay).also { it.connect() }
             }
             SessionTransport.Mode.Tls -> Unit
         }
         var lastPinError: Exception? = null
         for (pin in decision.pins) {
-            val client = SessionClient(candidate.addr, candidate.port, pinHex = pin)
+            val client = SessionClient(candidate.addr, candidate.port, pinHex = pin, relay = relay)
             try {
                 client.connect()
                 // 「有没有真的被 8443 分流」只能由**协商结果**自证，不能由「参数设上了」推断：
                 // 用户念一句 on screen 的这句，比去翻 logcat 快一个数量级。
-                sessionTransportLabel = "TLS ${client.negotiatedProtocol ?: "?"} · pin 已校验" +
-                    if (client.negotiatedAlpn == SessionClient.ALPN_SESSION) {
-                        " · ALPN ${client.negotiatedAlpn}"
-                    } else {
-                        " · 通道未分流(ALPN 空)"
+                //
+                // 中继路径例外：那条连接是 muxd 按**前导首字节**（非 0x16）分到中继后端的，
+                // 与 ALPN/SNI 无关；再报一句「通道未分流(ALPN 空)」只会让用户以为分流坏了。
+                sessionTransportLabel = (if (client.viaRelay) "中继 · " else "") +
+                    "TLS ${client.negotiatedProtocol ?: "?"} · pin 已校验" +
+                    when {
+                        client.viaRelay -> ""
+                        client.negotiatedAlpn == SessionClient.ALPN_SESSION -> " · ALPN ${client.negotiatedAlpn}"
+                        else -> " · 通道未分流(ALPN 空)"
                     }
                 return client
             } catch (e: Exception) {
@@ -3291,7 +3348,7 @@ class MainActivity : Activity() {
         unencryptedBadge.visibility = if (sessionBadge != null) View.VISIBLE else View.GONE
         sessionMeta.text =
             "$host:$port · 信令 TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
-            "设备 ${lookup.deviceId} · P2P $sessionTransportLabel ${candidate.addr}:${candidate.port} · RTT ${rtt}ms" +
+            "设备 ${lookup.deviceId} · P2P $sessionTransportLabel ${sessionChannelTarget.ifBlank { "${candidate.addr}:${candidate.port}" }} · RTT ${rtt}ms" +
             "$srpLabel$identityLabel"
         // 屏表：空/单屏时选择器整行隐藏，输入 display_id 保持 0（与既有行为一致）；
         // 多屏时把上次的选择下发给被控端，并让每条输入带上同一个 id。

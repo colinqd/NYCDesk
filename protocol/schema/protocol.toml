@@ -116,7 +116,20 @@ protocol_version = 2
 # 为什么是可选字段而不是新消息：它属于「设备公开信息」与「注册信息」的同一份事实，多开一条
 #   消息会让这两处的版本漂移变成两条消息之间的对不上。旧 host 不报 → 客户端手填或拒绝明文，
 #   行为与 rev 14 完全一致（纯新增字段，既有取值一个没动）。
-schema_rev = "15"
+# schema_rev 16（中继授权在客户端侧的三种失败）：**没有新增消息，也没有改任何 wire 字段**，
+#   只新增三条错误码（RELAY_GRANT_EXPIRED / RELAY_UNAVAILABLE / RELAY_REJECTED，见 errors.toml）。
+# 为什么错误码也要升 schema_rev：错误码是协议的一部分（三端同名同值、由 codegen 产出），
+#   加一条就是协议多了一个取值。不升版本，三端生成物会在"同一个 rev"下装两套错误码表，
+#   contract 门禁比的就是 rev 与条目数是否自洽。
+# 为什么需要这三条而不是复用 TIMEOUT / NETWORK_UNREACHABLE / RELAY_REQUIRED：
+#   用户对它们的**下一步动作**完全不同 —— 授权过期要重新发起连接（同一张票永远进不去）、
+#   中继不可达要换网络或等运维（可重试）、中继拒票说明这张票已经被人用过或被新授权顶掉
+#   （重试同一张票只会得到 replay）。压成一条，App 就只能显示"连接失败，请重试"，
+#   而 relay 票据是一次性的，"重试"这个词在这里是错的。
+# 中继前导协议本身（`NYCDESK-RELAY/1 <role> <session_id> <token>\n`）不进 schema：
+#   它是**部署形态**的控制面，不是会话消息；它已经在 native 与 Go 两侧各有一份实现与单测，
+#   见 docs/relay.md。把它塞进 protocol.toml 会让"会话协议"认识部署拓扑。
+schema_rev = "16"
 generator_version = "1"
 
 [constants]

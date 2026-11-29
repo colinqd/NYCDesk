@@ -137,6 +137,37 @@ class SignalingClient(
         throw IOException("未收到 connect_reply")
     }
 
+    /**
+     * 申请中继授权（`signaling.relay` 105）。返回 null = **本服务器没有启用中继**。
+     *
+     * 为什么 null 而不是抛异常：服务器没配中继（回 RELAY_REQUIRED）是"这台服务器不提供
+     * 这条路"，调用方应当回落到直连候选 —— 那是中继支持之前的既有行为，一行未改。
+     * 其余失败一律抛出，因为授权过期/被拒**不许**悄悄退回直连：用户在外面看到的就会是
+     * 一次莫名其妙的直连超时，而真正的原因（票废了）被吞掉了。
+     *
+     * 授权是推送语义（105 由服务器按会话两端各签一张票后推回），没有独立 reply，所以这里
+     * 与 [lookup] 用同一套"忽略无关消息、继续找目标"的循环。
+     */
+    fun requestRelay(sessionId: String): Reply.Relay? {
+        send(Msg.relayRequest(sessionId))
+        repeat(8) {
+            when (val reply = receiveReply()) {
+                is Reply.Relay ->
+                    if (reply.addr.isNotBlank() && reply.port in 1..65535 && reply.token.isNotEmpty()) {
+                        return reply
+                    }
+                is Reply.Error -> {
+                    if (reply.code == ERROR_RELAY_REQUIRED || reply.code == ERROR_VERSION_UNSUPPORTED) {
+                        return null
+                    }
+                    throw SignalingException(reply.code, "中继申请被拒 [${reply.code}] ${reply.message}")
+                }
+                else -> Unit
+            }
+        }
+        throw IOException("未收到中继授权（relay 105）")
+    }
+
     private fun send(line: String) {
         val w = writer ?: throw IOException("信令未连接")
         w.write(line)
@@ -161,4 +192,30 @@ class SignalingClient(
         reader = null
         writer = null
     }
+
+    companion object {
+        /**
+         * `errors.toml` 的 RELAY_REQUIRED（id 8，既有错误码）：服务器没有配置中继
+         * （`--relay-addr/--relay-port` 未给），客户端应回落到直连候选。
+         */
+        const val ERROR_RELAY_REQUIRED = "RELAY_REQUIRED"
+
+        /**
+         * `errors.toml` 的 VERSION_UNSUPPORTED（id 10）：服务端不认识 105。
+         *
+         * 对"申请中继"这个动作来说，它与 RELAY_REQUIRED 是同一件事（这台服务器没有中继这条路），
+         * 只是原因不同（旧版本 vs 没配置）。按"没有授权 → 直连"处理，而不是让整条会话失败 ——
+         * 中继支持之前的服务端必须继续能连。
+         */
+        const val ERROR_VERSION_UNSUPPORTED = "VERSION_UNSUPPORTED"
+    }
 }
+
+/**
+ * 信令服务器回了一条带 code 的 error，且调用方需要按 code 分支。
+ *
+ * 目前只有中继申请用它（RELAY_REQUIRED = 没有中继，其余 = 真失败）。其余方法保持既有
+ * 口径（把 code 拼进 IOException 文案）：统一改掉会让所有既有调用点的 catch 语义一起变，
+ * 那不是这次要解决的事。
+ */
+class SignalingException(val code: String, message: String) : IOException(message)

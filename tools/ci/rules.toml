@@ -162,7 +162,10 @@ manifest = "protocol/gen/manifest.json"
 # 上一版 = 12（远程锁屏 + 隐私屏）：lock_screen(15)/lock_screen_ack(16)/privacy_screen(17)/
 #   privacy_screen_ack(18) 与 [enums].ControlAction；四条都是新增消息，老宿主收到未认得
 #   的消息必须回 VERSION_UNSUPPORTED。dup/ratio/metrics 三个阈值当时一个都没动。
-schema_rev_max = 15
+# 16（中继授权在客户端侧的三条失败）：没有新增消息、没有改 wire 字段，只加三条错误码
+#   （RELAY_GRANT_EXPIRED / RELAY_UNAVAILABLE / RELAY_REJECTED）。上限随 schema 走，
+#   不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
+schema_rev_max = 16
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。
