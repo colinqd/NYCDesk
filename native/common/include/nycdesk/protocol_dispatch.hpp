@@ -231,6 +231,24 @@ inline bool LooksLikeInputAck(std::string_view text) {
   return IsInputAckJson(root);
 }
 
+// 控制族的**整族**文本入口：带 action 且能解析成 ControlAction 就是控制消息。
+//
+// 回声通道（RunClient 的 count 模式）用它一次挡掉整族，而不是逐个枚举已实现的那几条。
+// 起因是实测：被控端在会话一建立就推一条 LockState（host_runner.cpp 的
+// `lock_watch && known()` 分支），回声客户端只认得 input_stats / input_ack，于是把这条
+// 47 字节的推送判成「回声无法解码」，整条会话以 Status::Internal 结束 —— 错 pin 用例
+// 的正对照（ffi_smoke 第 10 节）因此在 MSVC 上必红。判据用 action 而不是消息名清单：
+// 控制族每加一条（schema_rev 12/13/14 已经各加过一次），清单式跳过就得回去补一次，
+// 而漏补的表现永远是「会话莫名其妙失败」。
+inline bool LooksLikeControl(std::string_view text) {
+  json::Value root;
+  if (!IsOk(json::Parse(text, &root))) {
+    return false;
+  }
+  ControlAction action{};
+  return ControlActionOf(root, &action);
+}
+
 }  // namespace protocol
 }  // namespace nycdesk
 

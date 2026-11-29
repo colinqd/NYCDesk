@@ -774,7 +774,10 @@ Status RunClient(const ClientConfig& config) {
         // 诊断通道（input_stats / input_ack）与回声共用同一条 rx 队列。它们不是回声，
         // 却被 DecodeInput 拒绝；早先这里直接判失败，于是"host 每 kAckSample 条推一条 ack"
         // 就让 count 过百的会话一律红（2026-11-26 在 main 的产物上复现过）。
-        if (protocol::LooksLikeInputStats(body) || protocol::LooksLikeInputAck(body)) {
+        // 控制族（lock_screen / privacy_screen / LockState / unlock 全族）也会走这条队列：
+        // 被控端在会话建立时就推一条 LockState，漏判的表现是整条回声会话失败。
+        if (protocol::LooksLikeInputStats(body) || protocol::LooksLikeInputAck(body) ||
+            protocol::LooksLikeControl(body)) {
           continue;
         }
         std::fprintf(stderr, "client: 回声无法解码（%zu 字节）\n", incoming.size());

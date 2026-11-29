@@ -367,6 +367,50 @@ TEST(protocol_codec_input_stats_discriminator) {
   CHECK(DecodeInputStats("{}", &swallowed));
 }
 
+// 回声通道跳过整族控制消息的判据（2026-11-29，MSVC ffi_smoke 第 10 节实测）。
+//
+// 事故形态：被控端在会话一建立就推一条 LockState（`{"action":"LockState","seq":1,
+// "state":"Locked"}`，47 字节），回声客户端只跳过 input_stats / input_ack，于是把它当成
+// 坏回声，整条会话以 Status::Internal 结束 —— ffi_smoke 里「pin 对得上时必须建起会话」
+// 那条正对照因此必红，而错 pin 那条仍然是绿的，看上去像 pin 机制的问题。
+//
+// 判据必须是「带 action 且能解析成 ControlAction」，不是消息名清单：控制族已经加过三次，
+// 每次都要回来补一份跳过名单，漏一次就复现同一个故障。
+TEST(protocol_codec_control_discriminator) {
+  using namespace nycdesk::protocol;
+
+  LockState locked{};
+  locked.action = ControlAction::LockState;
+  locked.state = SessionLockState::Locked;
+  locked.seq = 1;
+  CHECK(LooksLikeControl(EncodeLockState(locked)));
+
+  LockScreen lock_screen{};
+  lock_screen.seq = 2;
+  CHECK(LooksLikeControl(EncodeLockScreen(lock_screen)));
+
+  Unlock unlock{};
+  unlock.seq = 3;
+  unlock.password = "123456";
+  CHECK(LooksLikeControl(EncodeUnlock(unlock)));
+
+  // 反向：回声本身与 bye / {} / 非 JSON 都不是控制消息，否则输入回显会被整条吃掉。
+  Input input{};
+  input.kind = InputKind::Key;
+  input.seq = 1;
+  input.scan_code = 0x1E;
+  input.down = true;
+  CHECK(!LooksLikeControl(EncodeInput(input)));
+  Bye bye{};
+  bye.code = "done";
+  CHECK(!LooksLikeControl(EncodeBye(bye)));
+  CHECK(!LooksLikeControl("{}"));
+  CHECK(!LooksLikeControl("not json at all"));
+  // 有 action 但取值不在枚举里：不是控制族（ParseControlAction 失败），
+  // 也不能被当成已知消息静默吃掉。
+  CHECK(!LooksLikeControl(R"({"action":"NotARealAction","seq":4})"));
+}
+
 TEST(protocol_codec_input_field_by_field) {
   // round-trip 幂等只能证明「编解码互逆」，不能证明「每个字段都真的传了」：
   // 编码器若整个丢掉 x，两次编码照样相同。所以这里逐字段对拍。
