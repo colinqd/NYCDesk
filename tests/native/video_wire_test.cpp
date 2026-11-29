@@ -3,9 +3,12 @@
 // 不引入 socket：用一个记录型 Channel 把 SendEncodedFrame 的输出原样收集，
 // 再喂给 VideoReceiver —— 这正好覆盖「发出去的字节能被自己收回来」这一层。
 
-#include <vector>
-#include <cstring>
+#include <array>
+#include <chrono>
 #include <cstdint>
+#include <cstring>
+#include <thread>
+#include <vector>
 
 #include "mini_test.hpp"
 #include "nycdesk/common/bytes.hpp"
@@ -190,4 +193,66 @@ TEST(video_wire_receiver_rejects_non_media) {
   truncated[10] = 1;  // frag_total = 1（frag_index 默认 0），但载荷为空 → NoData
   CHECK_EQ(receiver.Push(MakeSpan(truncated.data(), truncated.size())), Status::Ok);
   CHECK_EQ(receiver.stats().assemble_errors, static_cast<std::uint64_t>(1));
+}
+
+// 真实关键帧按真实节奏进 **媒体路径**（VideoReceiver，max_fragments 已放大到 2048）：
+// 169KB / 141 片、每片间隔 2ms。判据若是「本帧活了多久 > 120ms」，这一帧必然在
+// 第 60 片前后被整帧判死（收不齐 → 关键帧永远等不到 → 界面永久黑屏，2026-11-29 现场）。
+// 这里用真的 SteadyClock（VideoReceiver 自带），所以节奏是真的时间。
+TEST(video_wire_receiver_slow_keyframe_at_real_pace_assembles) {
+  RecordingChannel channel;
+  std::vector<std::uint8_t> payload(169000, 0x5A);  // 141 片 × 1200B（末片 800B）
+  EncodedPacket packet{};
+  packet.data = payload.data();
+  packet.size = payload.size();
+  packet.keyframe = true;
+  CHECK_EQ(SendEncodedFrame(channel, packet, 12, 7, 0), Status::Ok);
+  CHECK_EQ(channel.messages.size(), static_cast<std::size_t>(141));
+
+  VideoReceiver receiver;
+  for (const std::vector<std::uint8_t>& message : channel.messages) {
+    CHECK_EQ(receiver.Push(MakeSpan(message.data(), message.size())), Status::Ok);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+
+  std::vector<std::uint8_t> assembled;
+  MediaHeader header{};
+  CHECK(receiver.TakeFrame(&assembled, &header));
+  CHECK_EQ(assembled.size(), payload.size());
+  CHECK_EQ(header.frame_id, static_cast<std::uint32_t>(12));
+  CHECK_EQ(receiver.stats().dropped, static_cast<std::uint64_t>(0));
+  CHECK_EQ(receiver.stats().assemble_errors, static_cast<std::uint64_t>(0));
+}
+
+// 四类丢弃计数必须**从媒体路径读得到**（诊断行读的是 VideoRecvStats，不是组帧器）。
+// 这里用未知流走一遍：改的是 stream_id，其余字节全是真的 MediaHeader。
+TEST(video_wire_receiver_exposes_drop_counters) {
+  VideoReceiver receiver;
+
+  MediaHeader header{};
+  header.version = static_cast<std::uint8_t>(nycdesk::protocol::kProtocolVersion);
+  header.kind = static_cast<std::uint8_t>(MediaKind::Video);
+  header.frag_total = 1;
+  header.stream_id = 9;  // 协议只定义 0/1/2
+  std::vector<std::uint8_t> message(kMediaHeaderSize + 8, 0x11);
+  const std::array<std::uint8_t, kMediaHeaderSize> packed = PackMediaHeader(header);
+  std::memcpy(message.data(), packed.data(), kMediaHeaderSize);
+
+  CHECK_EQ(receiver.Push(MakeSpan(message.data(), message.size())), Status::Ok);
+  CHECK_EQ(receiver.stats().dropped_stream, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stats().dropped_overflow, static_cast<std::uint64_t>(0));
+  CHECK_EQ(receiver.stats().dropped_timeout, static_cast<std::uint64_t>(0));
+  CHECK_EQ(receiver.stats().dropped_mismatch, static_cast<std::uint64_t>(0));
+  CHECK_EQ(receiver.stats().dropped, static_cast<std::uint64_t>(1));
+
+  // 已知流照收，计数不动 —— 「没有坏东西」必须配「好东西确实存在」。
+  header.stream_id = 1;
+  const std::array<std::uint8_t, kMediaHeaderSize> packed_known = PackMediaHeader(header);
+  std::memcpy(message.data(), packed_known.data(), kMediaHeaderSize);
+  CHECK_EQ(receiver.Push(MakeSpan(message.data(), message.size())), Status::Ok);
+  std::vector<std::uint8_t> assembled;
+  MediaHeader taken{};
+  CHECK(receiver.TakeFrame(&assembled, &taken));
+  CHECK_EQ(assembled.size(), static_cast<std::size_t>(8));
+  CHECK_EQ(receiver.stats().dropped_stream, static_cast<std::uint64_t>(1));
 }

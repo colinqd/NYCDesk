@@ -38,6 +38,8 @@ const char* DropReasonName(DropReason reason) noexcept {
       return "TotalMismatch";
     case DropReason::NoData:
       return "NoData";
+    case DropReason::UnknownStream:
+      return "UnknownStream";
   }
   return "Unknown";
 }
@@ -45,7 +47,7 @@ const char* DropReasonName(DropReason reason) noexcept {
 FrameAssembler::FrameAssembler(AssemblerConfig config, Clock& clock) : config_(config), clock_(clock) {}
 
 std::uint64_t FrameAssembler::NackIntervalUs() const {
-  const std::uint64_t quarter = config_.reassembly_timeout_us / 4u;
+  const std::uint64_t quarter = config_.idle_timeout_us / 4u;
   return quarter == 0 ? 1u : quarter;
 }
 
@@ -59,14 +61,49 @@ void FrameAssembler::ExpireIfStale(std::uint64_t now_us) {
   if (!current_.has_value()) {
     return;
   }
-  if (now_us < current_->open_us) {
+  if (now_us < current_->open_us || now_us < current_->last_progress_us) {
     return;  // 时钟被外部重置（FakeClock SetUs）时不误判超时
   }
-  if (now_us - current_->open_us < config_.reassembly_timeout_us) {
+  // 两条判据：**静默**（同一帧两片之间多久没动静）或**绝对寿命**（从首片算起）。
+  // 只看寿命会把慢链路的大关键帧全部判死（169KB / 141 片要 0.5~1.5s）；只看静默挡不住
+  // 「刚好不超时地挤牙膏」的对端 —— 它会永远卡在最后一两片，内存常驻。
+  const std::uint64_t idle_us = now_us - current_->last_progress_us;
+  const std::uint64_t age_us = now_us - current_->open_us;
+  if (idle_us < config_.idle_timeout_us && age_us < config_.max_frame_age_us) {
     return;
   }
   RequestKeyframe(current_->frame_id);
+  ++drop_counters_.timeout;
   current_.reset();
+}
+
+std::uint64_t FrameAssembler::HeldBytes() const noexcept {
+  std::uint64_t held = ready_.has_value() ? static_cast<std::uint64_t>(ready_->payload.size()) : 0u;
+  if (current_.has_value()) {
+    held += current_->bytes;
+  }
+  return held;
+}
+
+// 在飞预算：手上最多两帧（ready_ 已拼好未取走、current_ 正在拼）。超了丢**最旧**的
+// —— ready_ 比 current_ 旧，先丢它；还装不下就丢 current_ 并要关键帧。
+// 为什么丢最旧而不是拒新的：新帧才是用户正在看的画面，留旧帧只会让画面更落后。
+void FrameAssembler::EnforceBudget() {
+  for (;;) {
+    if (HeldBytes() <= config_.max_in_flight_bytes) {
+      return;
+    }
+    ++drop_counters_.overflow;
+    if (ready_.has_value()) {
+      ready_.reset();
+      continue;
+    }
+    if (!current_.has_value()) {
+      return;
+    }
+    RequestKeyframe(current_->frame_id);
+    current_.reset();
+  }
 }
 
 void FrameAssembler::StartFrame(const protocol::MediaHeader& header, std::uint64_t now_us) {
@@ -76,6 +113,7 @@ void FrameAssembler::StartFrame(const protocol::MediaHeader& header, std::uint64
   frame.frag_total = header.frag_total;
   frame.received = 0;
   frame.open_us = now_us;
+  frame.last_progress_us = now_us;
   frame.have.assign(header.frag_total, false);
   frame.parts.assign(header.frag_total, std::vector<std::uint8_t>{});
   current_ = std::move(frame);
@@ -92,11 +130,18 @@ AssemblyResult FrameAssembler::OnPacket(const protocol::MediaHeader& header, Byt
   if (payload.data == nullptr || payload.size == 0) {
     return MakeDropped(header.frame_id, keyframe, DropReason::NoData);
   }
+  // 未知流：协议只定义 0/1（host→client）与 2（client→host）。放它进组帧状态，
+  // 会让会话层为一个乱发的流号建出独立组帧器 —— 先拒，并把计数交给诊断行。
+  if (header.stream_id > config_.max_known_stream_id) {
+    ++drop_counters_.stream;
+    return MakeDropped(header.frame_id, keyframe, DropReason::UnknownStream);
+  }
   if (header.frag_total == 0 || header.frag_index >= header.frag_total) {
     return MakeDropped(header.frame_id, keyframe, DropReason::NoData);
   }
   if (header.frag_total > config_.max_fragments) {
     RequestKeyframe(header.frame_id);
+    ++drop_counters_.overflow;
     return MakeDropped(header.frame_id, keyframe, DropReason::Overflow);
   }
 
@@ -134,9 +179,14 @@ AssemblyResult FrameAssembler::OnPacket(const protocol::MediaHeader& header, Byt
   // 同一帧内 total 变了：对端串帧/重编码，当前帧不可信。
   if (header.frag_total != current_->frag_total) {
     RequestKeyframe(header.frame_id);
+    ++drop_counters_.mismatch;
     current_.reset();
     return MakeDropped(header.frame_id, keyframe, DropReason::TotalMismatch);
   }
+
+  // 收到分片就说明「对端还在为这一帧送数据」，重复分片也算 —— 静默超时判的是
+  // 对端还动不动，不是「有没有新片」。
+  current_->last_progress_us = now_us;
 
   // 重复分片：幂等返回 Incomplete（不重复计数、不重复拼接）。
   if (current_->have[header.frag_index]) {
@@ -149,9 +199,23 @@ AssemblyResult FrameAssembler::OnPacket(const protocol::MediaHeader& header, Byt
 
   current_->parts[header.frag_index].assign(payload.data, payload.data + payload.size);
   current_->have[header.frag_index] = true;
+  current_->bytes += payload.size;
   ++current_->received;
 
+  // 单帧字节预算：真实关键帧 169KB 离 2MiB 有 12 倍余量，走到这里说明对端造了一帧
+  // 不该存在的东西（或调用方把上限压小了），整帧丢并要关键帧。
+  if (current_->bytes > config_.max_frame_bytes) {
+    RequestKeyframe(current_->frame_id);
+    ++drop_counters_.overflow;
+    current_.reset();
+    return MakeDropped(header.frame_id, keyframe, DropReason::Overflow);
+  }
+
   if (current_->received < current_->frag_total) {
+    EnforceBudget();
+    if (!current_.has_value()) {
+      return MakeDropped(header.frame_id, keyframe, DropReason::Overflow);  // 已在 EnforceBudget 计数
+    }
     AssemblyResult partial;
     partial.status = AssemblyStatus::Incomplete;
     partial.frame_id = header.frame_id;
@@ -180,6 +244,7 @@ AssemblyResult FrameAssembler::OnPacket(const protocol::MediaHeader& header, Byt
   has_completed_ = true;
   ready_ = std::move(assembled);
   current_.reset();
+  EnforceBudget();
   return result;
 }
 

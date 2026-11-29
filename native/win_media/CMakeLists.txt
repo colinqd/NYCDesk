@@ -321,6 +321,21 @@ enable_testing()
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../unlock_service ${CMAKE_BINARY_DIR}/unlock_service)
 add_test(NAME unlock_service COMMAND unlock_service_tests)
 
+# ---------------------------------------------------------------------------
+# 帧分片重组（common 的纯逻辑）：在 MSVC /W4 /WX 下再编一遍并进 ctest
+# ---------------------------------------------------------------------------
+# 组帧器决定「这一帧要不要交给解码器」，是视频路径上唯一会静默丢画面的一层；
+# 它此前只在 MinGW 的 nycdesk_tests 里被 ctest 跑到。发布构建走 MSVC（/W4 与 -Wall
+# 不是一套告警口径），而 frame_assembler.cpp 又被 host/client 两个 exe 链接 ——
+# 用一台 ctest 把它跑在 /W4 /WX 的产物上，比「MinGW 绿」多一层证据。
+add_executable(frame_assembler_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/frame_assembler_test.cpp)
+target_include_directories(frame_assembler_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(frame_assembler_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(frame_assembler_tests PRIVATE nycdesk_common)
+add_test(NAME frame_assembler COMMAND frame_assembler_tests)
+
 add_executable(tls_loopback_test tests/tls_loopback_test.cpp)
 # 平台私有头（tls_schannel_server_core.hpp）：用例与产品服务端跑同一套握手序列。
 target_include_directories(tls_loopback_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
