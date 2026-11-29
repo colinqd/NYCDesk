@@ -19,6 +19,8 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import android.os.Build
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SNIServerName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
@@ -104,6 +106,9 @@ class SessionClient(
 
     /** 实际协商到的 TLS 版本（"TLSv1.3"）；明文测试路径为 null。界面据此如实显示传输方式。 */
     var negotiatedProtocol: String? = null
+
+    /** 握手后实际协商到的 ALPN；null = 这条连接没被 8443 分流（见 [negotiatedAlpnOf]）。 */
+    var negotiatedAlpn: String? = null
         private set
 
     /** 握手内校验通过的叶子 SPKI pin（与配置一致）；明文路径为 null。 */
@@ -156,16 +161,17 @@ class SessionClient(
             // 被控端只接受 TLS 1.3（服务端显式拒绝 1.2 及以下），这里也只开 1.3：
             // 开着 1.2 只会让"协商降级"变成一个没人处理的中间态。
             ssl.enabledProtocols = arrayOf("TLSv1.3")
-            // ALPN 必须在 startHandshake 之前设：ClientHello 一旦发出去就改不了了。
-            val alpnPath = applySessionAlpn(ssl)
-            if (alpnPath == "unavailable") {
+            // ALPN 与 SNI 都必须在 startHandshake 之前设：ClientHello 一旦发出去就改不了了。
+            val routePath = applySessionRoute(ssl)
+            if (routePath == ROUTE_UNAVAILABLE) {
                 android.util.Log.w(
                     "nycdesk",
-                    "session ALPN 未能设置（API ${Build.VERSION.SDK_INT}）：8443 分流会认不出这条连接",
+                    "session ALPN 未能设置（API ${Build.VERSION.SDK_INT}）：8443 只能靠 SNI 分流",
                 )
             }
             ssl.startHandshake()
             negotiatedProtocol = ssl.session.protocol
+            negotiatedAlpn = negotiatedAlpnOf(ssl)
             verifiedPin = TlsPin.pinOf(ssl.session.peerCertificates)
             socket = ssl
             output = ssl.outputStream
@@ -220,24 +226,66 @@ class SessionClient(
         const val ALPN_SESSION = "nycdesk/session"
 
         /**
-         * 给会话连接打上 ALPN，返回实际生效的那条路径（打进日志用）。
+         * 会话通道的 SNI。与 ALPN 是**两条独立的分流通道**，muxd 任一命中即走隧道。
          *
-         * 为什么需要反射兜底：`SSLParameters.applicationProtocols` 在 API 29+ 才是**真的发送**；
-         * 24–28 上它只写不发（那时 Conscrypt 只有隐藏的 `SSLSocket.setAlpnProtocols(byte[])`）。
-         * 静默不发是最坏的结果——连接会成功，但被分到信令后端，用户看到的是「会话握手失败」。
-         * 所以低版本上补一条反射，失败就如实回 `unavailable` 让上层留痕。
+         * 之所以两条都要：`SSLParameters.applicationProtocols` 只有 API 29+ 才真的发送，
+         * 24–28 上它只写不发（Conscrypt 那时只有隐藏的 `setAlpnProtocols`，P+ 的 hidden API
+         * 限制还会把反射挡掉——真机上实测就是 `alpn=[]`）。SNI 走的是 API 24+ 的公开属性，
+         * 不受这个限制。
+         *
+         * SNI 只是 ClientHello 里的一个字段，**不需要 DNS 能解析**，也不参与证书校验
+         * （我们连的是 IP，校验靠 [TlsPin] 的 pin 固定）。所以它可以是纯约定值。
          */
-        internal fun applySessionAlpn(ssl: SSLSocket): String {
+        const val SNI_TUNNEL_HOST = "nycdesk-tunnel.local"
+
+        /** [applySessionRoute] 的返回值：ALPN 这条没设上（SNI 可能仍然生效）。 */
+        const val ROUTE_UNAVAILABLE = "unavailable"
+
+        /**
+         * 握手前给会话连接打上 SNI + ALPN，返回实际生效的路径（打进日志与界面）。
+         *
+         * 顺序与失败处理都只有一条原则：**两条通道路径尽量都设上，任何一条设不上都不许影响握手**——
+         * 因为握手本身是另一件事（pin 校验 + TLS 1.3），它不该被分流元数据拖死。
+         * 真正「有没有分流成功」由握手后的 [negotiatedAlpnOf] 自证，不由这里猜。
+         */
+        internal fun applySessionRoute(ssl: SSLSocket): String {
             val params = ssl.sslParameters ?: SSLParameters()
             params.applicationProtocols = arrayOf(ALPN_SESSION)
+            params.serverNames = listOf<SNIServerName>(SNIHostName(SNI_TUNNEL_HOST))
             ssl.sslParameters = params
+            // minSdk = 24（app/build.gradle.kts），`serverNames` 恰好是 API 24 起可用，
+            // 所以这里没有「低于 24 用反射」的分支——那会是一段永远执行不到的代码。
             if (Build.VERSION.SDK_INT >= 29) return "sslParameters"
             return try {
                 ssl.javaClass.getMethod("setAlpnProtocols", ByteArray::class.java)
                     .invoke(ssl, ALPN_SESSION.toByteArray(StandardCharsets.US_ASCII))
                 "reflection"
             } catch (e: Exception) {
-                "unavailable"
+                ROUTE_UNAVAILABLE
+            }
+        }
+
+        /**
+         * 握手后**实际协商到的** ALPN；null = 对面没选中（也就是这条连接没被分流）。
+         *
+         * 这是唯一能自证「分流生效了」的信号：设进去的参数可能是只写不发的。
+         * API 29+ 用公开的 `SSLSocket.applicationProtocol`；24–28 反射 `getAlpnSelectedProtocol`
+         * （读比写容易过 hidden API 限制，但失败仍按「没协商到」处理，不猜）。
+         */
+        internal fun negotiatedAlpnOf(ssl: SSLSocket): String? {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val negotiated = try {
+                    ssl.applicationProtocol
+                } catch (e: Exception) {
+                    null
+                }
+                return negotiated?.takeIf { it.isNotEmpty() }
+            }
+            return try {
+                val bytes = ssl.javaClass.getMethod("getAlpnSelectedProtocol").invoke(ssl) as ByteArray?
+                bytes?.let { String(it, StandardCharsets.US_ASCII).takeIf { name -> name.isNotEmpty() } }
+            } catch (e: Exception) {
+                null
             }
         }
     }

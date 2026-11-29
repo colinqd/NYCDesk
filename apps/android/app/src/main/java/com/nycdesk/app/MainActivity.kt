@@ -3237,7 +3237,14 @@ class MainActivity : Activity() {
             val client = SessionClient(candidate.addr, candidate.port, pinHex = pin)
             try {
                 client.connect()
-                sessionTransportLabel = "TLS ${client.negotiatedProtocol ?: "?"} · pin 已校验"
+                // 「有没有真的被 8443 分流」只能由**协商结果**自证，不能由「参数设上了」推断：
+                // 用户念一句 on screen 的这句，比去翻 logcat 快一个数量级。
+                sessionTransportLabel = "TLS ${client.negotiatedProtocol ?: "?"} · pin 已校验" +
+                    if (client.negotiatedAlpn == SessionClient.ALPN_SESSION) {
+                        " · ALPN ${client.negotiatedAlpn}"
+                    } else {
+                        " · 通道未分流(ALPN 空)"
+                    }
                 return client
             } catch (e: Exception) {
                 try { client.close() } catch (_: Exception) { }
