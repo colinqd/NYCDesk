@@ -1,0 +1,293 @@
+// 浮动控制面板：目标屏 / 连接详情 / 键盘输入 / 两个独立开关。
+//
+// 这里守四类契约：
+//   1. 目标屏与 dock 时代同一套判据（单屏不出入口、主屏下发 0、副屏下发真实 id）；
+//   2. 面板可拖、可收，位置以**归一化**坐标交回给页面（页面负责落盘）；
+//   3. 键盘输入走 `session.text`（Unicode），不是扫描码；
+//   4. 诊断叠加层的开关是会话级的独立开关，初值来自设置页但不与之联动。
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/native/ffi.dart';
+import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
+import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
+
+const RemoteDisplay kPrimary = RemoteDisplay(
+  id: 1, x: 0, y: 0, width: 1920, height: 1080, scale: 1.0,
+);
+const RemoteDisplay kSide = RemoteDisplay(
+  id: 2, x: 1920, y: 0, width: 2560, height: 1440, scale: 1.25,
+);
+
+const SessionSummary kSession = SessionSummary(
+  host: '127.0.0.1',
+  port: 47777,
+  deviceName: '原生会话（FFI v1）',
+  transport: SessionTransport.tls,
+  pinSourceLabel: '开发信任值',
+  nativeBacked: true,
+  textureId: 7,
+  textureRegistered: true,
+  sessionRunning: true,
+  persistent: true,
+  remoteWidth: 1920,
+  remoteHeight: 1080,
+);
+
+/// 把面板放进一个固定尺寸的视口里（拖动/折行都依赖真实约束）。
+Future<void> pumpPanel(
+  WidgetTester tester, {
+  ControlPanelLayout layout = const ControlPanelLayout(),
+  List<RemoteDisplay> displays = const <RemoteDisplay>[],
+  int selectedDisplayId = 0,
+  ValueChanged<int>? onSelectDisplay,
+  ValueChanged<ControlPanelLayout>? onLayoutChanged,
+  void Function(String text, int replaceLen)? onText,
+  bool textEnabled = false,
+  bool diagnosticsVisible = false,
+  ValueChanged<bool>? onDiagnosticsChanged,
+  VoidCallback? onDisconnect,
+  Size size = const Size(1000, 700),
+}) async {
+  tester.view.devicePixelRatio = 1.0;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: size.width,
+          height: size.height,
+          child: Stack(
+            children: <Widget>[
+              ControlPanel(
+                layout: layout,
+                onLayoutChanged: onLayoutChanged ?? (ControlPanelLayout _) {},
+                session: kSession,
+                displays: displays,
+                selectedDisplayId: selectedDisplayId,
+                onSelectDisplay: onSelectDisplay,
+                onText: onText,
+                textEnabled: textEnabled,
+                diagnosticsVisible: diagnosticsVisible,
+                onDiagnosticsChanged: onDiagnosticsChanged ?? (bool _) {},
+                onDisconnect: onDisconnect,
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+}
+
+void main() {
+  // -------------------------------------------------------------------------
+  // 目标屏（从 dock 迁到面板，判据不变）
+  // -------------------------------------------------------------------------
+  group('目标屏', () {
+    testWidgets('单屏与空屏表都不显示选择入口', (WidgetTester tester) async {
+      await pumpPanel(tester);
+      expect(find.byKey(const Key('sessionDisplayMenu')), findsNothing);
+
+      await pumpPanel(tester, displays: const <RemoteDisplay>[kPrimary]);
+      expect(find.byKey(const Key('sessionDisplayMenu')), findsNothing);
+    });
+
+    testWidgets('两块屏时出现入口，标签是当前屏；选副屏下发真实 id', (WidgetTester tester) async {
+      final List<int> picked = <int>[];
+      await pumpPanel(
+        tester,
+        displays: const <RemoteDisplay>[kPrimary, kSide],
+        onSelectDisplay: picked.add,
+      );
+      expect(find.byKey(const Key('sessionDisplayMenu')), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('sessionDisplayLabel'))).data,
+        '主屏 1920×1080',
+      );
+
+      await tester.tap(find.byKey(const Key('sessionDisplayMenu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('屏2 2560×1440 · 125%'));
+      await tester.pumpAndSettle();
+      expect(picked, <int>[2]);
+    });
+
+    testWidgets('已选副屏时标签跟着变，选回主屏下发 0', (WidgetTester tester) async {
+      final List<int> picked = <int>[];
+      await pumpPanel(
+        tester,
+        displays: const <RemoteDisplay>[kPrimary, kSide],
+        selectedDisplayId: 2,
+        onSelectDisplay: picked.add,
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const Key('sessionDisplayLabel'))).data,
+        '屏2 2560×1440 · 125%',
+      );
+
+      await tester.tap(find.byKey(const Key('sessionDisplayMenu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('主屏 1920×1080'));
+      await tester.pumpAndSettle();
+      expect(picked, <int>[0]);
+    });
+
+    testWidgets('网关没有切屏通道（老 DLL）时不给入口', (WidgetTester tester) async {
+      await pumpPanel(tester, displays: const <RemoteDisplay>[kPrimary, kSide]);
+      expect(find.byKey(const Key('sessionDisplayMenu')), findsNothing);
+      // 「没有坏东西」的断言必须配「好东西存在」：面板本身必须在。
+      expect(find.byKey(const Key('controlPanel')), findsOneWidget);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 拖动 / 收起 / 归一化位置
+  // -------------------------------------------------------------------------
+  group('拖动与收起', () {
+    testWidgets('拖动把手把位移折算成视口比例交回页面', (WidgetTester tester) async {
+      ControlPanelLayout? latest;
+      await pumpPanel(tester, onLayoutChanged: (ControlPanelLayout value) => latest = value);
+
+      final Offset before = tester.getTopLeft(find.byKey(const Key('controlPanel')));
+      // 往右下拖：面板默认在左上角，向左拖会被 0..1 的夹取吃掉（那是另一条断言）。
+      await tester.drag(find.byKey(const Key('controlPanelDragHandle')), const Offset(100, 70));
+      await tester.pump();
+
+      expect(latest, isNotNull);
+      // 1000×700 视口：+100px → +0.1，+70px → +0.1。
+      expect(latest!.x, closeTo(0.02 + 0.1, 0.001));
+      expect(latest!.y, closeTo(0.04 + 0.1, 0.001));
+      expect(latest!.collapsed, isFalse);
+
+      // 位置真的变了（不是只回调没画）：面板向左下移动。
+      await pumpPanel(tester, layout: latest!);
+      final Offset after = tester.getTopLeft(find.byKey(const Key('controlPanel')));
+      expect(after.dx, greaterThan(before.dx));
+      expect(after.dy, greaterThan(before.dy));
+    });
+
+    testWidgets('收起后只剩标题栏，且标题仍报传输与目标屏', (WidgetTester tester) async {
+      ControlPanelLayout? latest;
+      await pumpPanel(
+        tester,
+        displays: const <RemoteDisplay>[kPrimary],
+        onLayoutChanged: (ControlPanelLayout value) => latest = value,
+      );
+      expect(find.text('连接详情'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('controlPanelCollapse')));
+      await tester.pump();
+      expect(latest!.collapsed, isTrue);
+
+      await pumpPanel(
+        tester,
+        layout: latest!,
+        displays: const <RemoteDisplay>[kPrimary],
+      );
+      expect(find.text('连接详情'), findsNothing);
+      final String title =
+          tester.widget<Text>(find.byKey(const Key('controlPanelTitle'))).data ?? '';
+      expect(title, contains('TLS 1.3'));
+      expect(title, contains('主屏 1920×1080'));
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 键盘输入（session.text）
+  // -------------------------------------------------------------------------
+  group('键盘输入', () {
+    testWidgets('点发送把整段文本交给文本通道，并清空输入框', (WidgetTester tester) async {
+      final List<({String text, int replaceLen})> sent = <({String text, int replaceLen})>[];
+      await pumpPanel(
+        tester,
+        textEnabled: true,
+        onText: (String text, int replaceLen) => sent.add((text: text, replaceLen: replaceLen)),
+      );
+
+      await tester.enterText(find.byKey(const Key('controlPanelText')), '你好，远端');
+      await tester.tap(find.byKey(const Key('controlPanelSend')));
+      await tester.pump();
+
+      expect(sent, <({String text, int replaceLen})>[(text: '你好，远端', replaceLen: 0)]);
+      expect(find.text('你好，远端'), findsNothing, reason: '发送成功后清空，避免重复发送');
+    });
+
+    testWidgets('文本通道不可用时输入框与发送按钮都禁用', (WidgetTester tester) async {
+      await pumpPanel(tester);
+      final TextField field =
+          tester.widget<TextField>(find.byKey(const Key('controlPanelText')));
+      expect(field.enabled, isFalse);
+      final IconButton send =
+          tester.widget<IconButton>(find.byKey(const Key('controlPanelSend')));
+      expect(send.onPressed, isNull);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 诊断开关与断开
+  // -------------------------------------------------------------------------
+  testWidgets('诊断叠加层开关是面板自己的独立开关', (WidgetTester tester) async {
+    final List<bool> changes = <bool>[];
+    await pumpPanel(tester, onDiagnosticsChanged: changes.add);
+    await tester.tap(find.byKey(const Key('controlPanelDiagnostics')));
+    await tester.pump();
+    expect(changes, <bool>[true]);
+  });
+
+  testWidgets('断开按钮走会话回调', (WidgetTester tester) async {
+    int disconnects = 0;
+    await pumpPanel(tester, onDisconnect: () => disconnects++);
+    await tester.tap(find.byKey(const Key('controlPanelDisconnect')));
+    await tester.pump();
+    expect(disconnects, 1);
+  });
+
+  // -------------------------------------------------------------------------
+  // 布局持久化（纯值逻辑）
+  // -------------------------------------------------------------------------
+  group('布局解析', () {
+    test('往返：encode/decode 保持归一化位置与收起态', () {
+      const ControlPanelLayout layout = ControlPanelLayout(x: 0.25, y: 0.5, collapsed: true);
+      final ControlPanelLayout back = ControlPanelLayout.decode(layout.encode());
+      expect(back.x, 0.25);
+      expect(back.y, 0.5);
+      expect(back.collapsed, isTrue);
+    });
+
+    test('越界/手改值夹回 0..1，坏 JSON 回默认位置并报原因', () {
+      final ControlPanelLayout clamped = ControlPanelLayout.decode(
+          '{"schema":1,"left":-2,"top":9,"collapsed":false}');
+      expect(clamped.x, 0.0);
+      expect(clamped.y, 1.0);
+
+      String? reason;
+      final ControlPanelLayout broken = ControlPanelLayout.decode('{oops', onProblem: (String r) => reason = r);
+      expect(broken.x, 0.02);
+      expect(broken.y, 0.04);
+      expect(reason, isNotNull);
+    });
+
+    test('更新版本的布局文件整体回默认（不猜字段含义）', () {
+      String? reason;
+      final ControlPanelLayout layout = ControlPanelLayout.decode(
+        '{"schema":99,"left":0.1,"top":0.1,"collapsed":true}',
+        onProblem: (String r) => reason = r,
+      );
+      expect(layout.collapsed, isFalse);
+      expect(reason, contains('schema'));
+    });
+
+    test('内存 store 记住最近一次布局', () async {
+      final MemoryControlPanelLayoutStore store = MemoryControlPanelLayoutStore();
+      expect((await store.load()).x, 0.02);
+      await store.save(const ControlPanelLayout(x: 0.3, y: 0.2, collapsed: true));
+      final ControlPanelLayout loaded = await store.load();
+      expect(loaded.x, 0.3);
+      expect(loaded.y, 0.2);
+      expect(loaded.collapsed, isTrue);
+    });
+  });
+}

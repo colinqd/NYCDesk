@@ -9,6 +9,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../platform/executable_paths.dart';
 import '../settings/desktop_settings.dart';
 
 /// 宿主 stdout 的一行里本层关心的信号；null 表示这一行与状态机无关。
@@ -19,6 +20,9 @@ class ControlledHostSignal {
     this.srpOk = false,
     this.appliedInputs,
     this.sessionDone = false,
+    this.framesPerSecond,
+    this.kilobitsPerSecond,
+    this.peerName,
   });
 
   final int? port;
@@ -26,6 +30,13 @@ class ControlledHostSignal {
   final bool srpOk;
   final int? appliedInputs;
   final bool sessionDone;
+
+  /// `video_live` 心跳：这一秒的编码帧率 / 码率（被控端 GUI 显示，不参与任何判定）。
+  final double? framesPerSecond;
+  final double? kilobitsPerSecond;
+
+  /// `srp_ok ... peer=`：对端自报的设备名（谁连着我）。空串/`null` 不报。
+  final String? peerName;
 }
 
 /// 解析被控宿主的 stdout 行。
@@ -46,13 +57,28 @@ ControlledHostSignal? parseControlledHostLine(String line) {
     return pin == null ? null : ControlledHostSignal(spkiPin: pin);
   }
   if (text.startsWith('srp_ok ')) {
-    return const ControlledHostSignal(srpOk: true);
+    final String? peer = hostLineValue(text, 'peer');
+    // `peer=null` 是宿主的缺省占位（对端没报设备名），当成"没报"而不是一个叫 null 的设备。
+    return ControlledHostSignal(
+      srpOk: true,
+      peerName: (peer == null || peer == 'null' || peer.isEmpty) ? null : peer,
+    );
   }
   if (text.startsWith('input_stats ')) {
     final String? applied = hostLineValue(text, 'applied');
     return applied == null
         ? null
         : ControlledHostSignal(appliedInputs: int.tryParse(applied));
+  }
+  if (text.startsWith('video_live ')) {
+    // 每秒一行的心跳：「帧率 / 码率」只有宿主自己知道（编码器产出），
+    // 界面拿不到就不该编一个出来。解析失败返回 null，不猜。
+    final double? fps = double.tryParse(hostLineValue(text, 'fps') ?? '');
+    final double? kbps = double.tryParse(hostLineValue(text, 'kbps') ?? '');
+    if (fps == null && kbps == null) {
+      return null;
+    }
+    return ControlledHostSignal(framesPerSecond: fps, kilobitsPerSecond: kbps);
   }
   if (text.startsWith('{')) {
     try {
@@ -114,33 +140,23 @@ class ControlledHostExecutableMissing implements Exception {
 List<String> controlledHostCandidates({
   required String appDirectory,
   Map<String, String>? environment,
-}) {
-  const String exe = 'nycdesk_host.exe';
-  final List<String> candidates = <String>[];
-  final String? override = (environment ?? const <String, String>{})['NYCDESK_HOST_EXE'];
-  if (override != null && override.trim().isNotEmpty) {
-    candidates.add(override.trim());
-  }
-  final Directory app = Directory(appDirectory);
-  candidates.add('${app.path}${Platform.pathSeparator}$exe');
-  candidates.add('${app.parent.path}${Platform.pathSeparator}$exe');
-  return candidates;
-}
+}) =>
+    executableCandidates(
+      appDirectory: appDirectory,
+      environment: environment,
+      envVariable: 'NYCDESK_HOST_EXE',
+      executable: 'nycdesk_host.exe',
+    );
 
 String? resolveControlledHostExecutable({
   required String appDirectory,
   Map<String, String>? environment,
   bool Function(String path)? exists,
-}) {
-  final bool Function(String) present = exists ?? (String path) => File(path).existsSync();
-  for (final String candidate in controlledHostCandidates(
-      appDirectory: appDirectory, environment: environment)) {
-    if (present(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
-}
+}) =>
+    resolveFirstExisting(
+      controlledHostCandidates(appDirectory: appDirectory, environment: environment),
+      exists: exists,
+    );
 
 /// 被控宿主的启动参数。
 ///

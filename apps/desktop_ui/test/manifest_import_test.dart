@@ -96,8 +96,7 @@ void main() {
 
   group('读文件', () {
     test('文件不存在：给原因而不是抛异常', () async {
-      final Directory dir = Directory.systemTemp.createTempSync('nycdesk-import-');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      final Directory dir = tempDirForTest('nycdesk-import-');
       final ManifestInspection inspection = await inspectManifestFile(
         path: '${dir.path}/nope.json',
         keys: fakeKeySet(),
@@ -120,8 +119,7 @@ void main() {
     });
 
     test('验签通过后写入目标路径，内容逐字节一致', () async {
-      final Directory dir = Directory.systemTemp.createTempSync('nycdesk-import-');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      final Directory dir = tempDirForTest('nycdesk-import-');
       final File source = File('${dir.path}/incoming.json')..writeAsStringSync(manifestText());
       final String destination = '${dir.path}/programdata/nycdesk/endpoint.json';
       final String? error =

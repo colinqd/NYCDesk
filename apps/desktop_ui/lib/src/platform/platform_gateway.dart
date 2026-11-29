@@ -2,11 +2,13 @@ import '../../native/desktop_native.dart';
 import '../pairing/ffi_pairing_gateway.dart';
 import '../pairing/pairing_gateway.dart';
 
-/// 生产入口：Windows 上尝试加载 `nycdesk_ffi.dll`；失败则降级为显式的
-/// 「原生后端未接入」网关（页面会显示 `NATIVE_BACKEND_UNAVAILABLE`，不伪造成功）。
+/// 生产入口：Windows/Linux 上尝试加载对应平台的原生库（`nycdesk_ffi.dll` /
+/// `libnycdesk_ffi.so`）；失败则降级为显式的「原生后端未接入」网关
+/// （页面会显示 `NATIVE_BACKEND_UNAVAILABLE`，不伪造成功）。
 ///
+/// [libraryName] 只用于测试/特殊部署注入准确路径；缺省按平台给库名。
 /// 这个函数只在 `main()` 调用，widget 测试不要调用它。
-PairingGateway createPlatformPairingGateway({String libraryName = 'nycdesk_ffi.dll'}) {
+PairingGateway createPlatformPairingGateway({String? libraryName}) {
   final DesktopNative? native = FfiDesktopNative.tryOpen(libraryName);
   if (native == null) {
     return const NativeUnavailablePairingGateway();

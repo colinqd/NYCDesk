@@ -26,6 +26,9 @@ namespace ts = nycdesk::linux_media::test_support;
 
 using nycdesk::linux_media::ProbeOpenH264Caps;
 using ts::DecodeAnnexB;
+using ts::EncodeFirstPacket;
+using ts::MakeEncoderConfig;
+using ts::QuadrantBgra;
 using ts::DecodedFrame;
 using nycdesk::media::EncoderConfig;
 using nycdesk::media::EncodedPacket;
@@ -34,62 +37,6 @@ using nycdesk::media::VideoEncoder;
 
 constexpr std::uint32_t kWidth = 320;
 constexpr std::uint32_t kHeight = 240;
-
-EncoderConfig MakeConfig() {
-  EncoderConfig config;
-  config.width = kWidth;
-  config.height = kHeight;
-  config.fps = 30;
-  config.target_bitrate_kbps = 2000;
-  config.max_bitrate_kbps = 3000;
-  config.keyframe_interval = 60;
-  return config;
-}
-
-// 四象限四色（B,G,R 顺序写入 BGRA）：红/绿/蓝/黄。四个 Y 值互不相同且相距很远，
-// 所以「行/列翻转」「通道顺序错」「全黑」都能被逐块断言抓出来。
-std::vector<std::uint8_t> QuadrantBgra(std::uint32_t width, std::uint32_t height) {
-  // 上排：红/绿；下排：蓝/黄（B,G,R 顺序）。
-  static constexpr std::uint8_t kColors[2][2][3] = {
-      {{0x00, 0x00, 0xFF}, {0x00, 0xFF, 0x00}},
-      {{0xFF, 0x00, 0x00}, {0x00, 0xFF, 0xFF}}};
-  std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4u);
-  for (std::uint32_t y = 0; y < height; ++y) {
-    std::uint8_t* row = pixels.data() + static_cast<std::size_t>(y) * width * 4u;
-    const std::uint8_t(*colors)[3] = kColors[(y < height / 2) ? 0 : 1];
-    for (std::uint32_t x = 0; x < width; ++x) {
-      const std::uint8_t* bgr = colors[(x < width / 2) ? 0 : 1];
-      std::uint8_t* pixel = row + static_cast<std::size_t>(x) * 4u;
-      pixel[0] = bgr[0];
-      pixel[1] = bgr[1];
-      pixel[2] = bgr[2];
-      pixel[3] = 0xFF;
-    }
-  }
-  return pixels;
-}
-
-// 喂最多 6 帧直到编码器出包。为什么不能假设「一喂一包」：openh264 在 VBV 压力下会跳帧
-// （Encode 返回 Ok 但 eFrameType == videoFrameTypeSkip），这是它的码控手段，见实现文件头。
-bool EncodeUntilPacket(VideoEncoder* encoder, const std::vector<std::uint8_t>& pixels,
-                       std::uint64_t pts_base, EncodedPacket* packet) {
-  for (int attempt = 0; attempt < 6; ++attempt) {
-    const std::uint64_t pts = pts_base + static_cast<std::uint64_t>(attempt) * 33333u;
-    const Status encoded =
-        encoder->Encode(nycdesk::ByteSpan{pixels.data(), pixels.size()}, kWidth * 4u, pts);
-    if (!nycdesk::IsOk(encoded)) {
-      return false;
-    }
-    const Status taken = encoder->TakePacket(packet);
-    if (nycdesk::IsOk(taken)) {
-      return true;
-    }
-    if (taken != Status::NotFound) {
-      return false;
-    }
-  }
-  return false;
-}
 
 }  // namespace
 
@@ -105,7 +52,8 @@ TEST(h264_encoder_caps_are_software_only) {
 
 TEST(h264_encoder_first_packet_is_idr_with_parameter_sets) {
   VideoEncoder* encoder = nullptr;
-  CHECK_EQ(nycdesk::media::CreateVideoEncoder(MakeConfig(), &encoder), Status::Ok);
+  CHECK_EQ(nycdesk::media::CreateVideoEncoder(MakeEncoderConfig(kWidth, kHeight), &encoder),
+           Status::Ok);
   if (encoder == nullptr) {
     return;
   }
@@ -136,28 +84,20 @@ TEST(h264_encoder_first_packet_is_idr_with_parameter_sets) {
 
 TEST(h264_encoder_roundtrip_quadrant_colors) {
   VideoEncoder* encoder = nullptr;
-  CHECK_EQ(nycdesk::media::CreateVideoEncoder(MakeConfig(), &encoder), Status::Ok);
+  CHECK_EQ(nycdesk::media::CreateVideoEncoder(MakeEncoderConfig(kWidth, kHeight), &encoder),
+           Status::Ok);
   if (encoder == nullptr) {
     return;
   }
   const std::vector<std::uint8_t> pixels = QuadrantBgra(kWidth, kHeight);
   EncodedPacket packet;
-  CHECK(EncodeUntilPacket(encoder, pixels, 0, &packet));
+  CHECK(EncodeFirstPacket(encoder, pixels, kWidth, 0, &packet));
   // 码流只保活到下一次 Encode：先拷出来再解，别指望 packet.data 一直在。
   std::vector<std::uint8_t> bitstream(packet.data, packet.data + packet.size);
 
-  const std::vector<std::uint8_t> reference =
-      ts::ReferenceY(pixels, kWidth * 4u, kWidth, kHeight);
-  CHECK_EQ(reference.size(), static_cast<std::size_t>(kWidth) * kHeight);
-
   // 解回去：尺寸、四象限中心点、整帧 PSNR 都在这个函数里判（门槛与 Windows 侧同口径 35 dB）。
-  const ts::RoundTrip trip =
-      ts::RoundTripCheck(bitstream.data(), bitstream.size(),
-                                                        reference, kWidth, kWidth, kHeight, 8);
-  CHECK(trip.decoded);
-  CHECK(trip.Matches(kWidth, kHeight));
-  CHECK(trip.quadrants_ok);
-  CHECK(trip.psnr_db >= 35.0);
+  ts::RequireRoundTripOfPixels(bitstream.data(), bitstream.size(), pixels, kWidth * 4u, kWidth,
+                               kHeight, 8);
 
   encoder->Shutdown();
   delete encoder;
@@ -165,22 +105,23 @@ TEST(h264_encoder_roundtrip_quadrant_colors) {
 
 TEST(h264_encoder_keyframe_request_is_honoured) {
   VideoEncoder* encoder = nullptr;
-  CHECK_EQ(nycdesk::media::CreateVideoEncoder(MakeConfig(), &encoder), Status::Ok);
+  CHECK_EQ(nycdesk::media::CreateVideoEncoder(MakeEncoderConfig(kWidth, kHeight), &encoder),
+           Status::Ok);
   if (encoder == nullptr) {
     return;
   }
   const std::vector<std::uint8_t> pixels = QuadrantBgra(kWidth, kHeight);
   EncodedPacket packet;
-  CHECK(EncodeUntilPacket(encoder, pixels, 0, &packet));
+  CHECK(EncodeFirstPacket(encoder, pixels, kWidth, 0, &packet));
   CHECK(packet.keyframe);  // 首帧必 IDR
 
-  CHECK(EncodeUntilPacket(encoder, pixels, 33333 * 2, &packet));
+  CHECK(EncodeFirstPacket(encoder, pixels, kWidth, 33333 * 2, &packet));
   std::printf("  second packet keyframe=%d sps_pps=%d\n", packet.keyframe ? 1 : 0,
               packet.has_sps_pps ? 1 : 0);
   CHECK(!packet.keyframe);  // 同画面第二帧不该是关键帧（否则 GOP 形同虚设）
 
   CHECK_EQ(encoder->RequestKeyframe(), Status::Ok);
-  CHECK(EncodeUntilPacket(encoder, pixels, 33333 * 8, &packet));
+  CHECK(EncodeFirstPacket(encoder, pixels, kWidth, 33333 * 8, &packet));
   std::printf("  forced packet keyframe=%d sps_pps=%d\n", packet.keyframe ? 1 : 0,
               packet.has_sps_pps ? 1 : 0);
   CHECK(packet.keyframe);  // 请求了就必须给：假 Ok 会让花屏永不恢复
@@ -191,14 +132,15 @@ TEST(h264_encoder_keyframe_request_is_honoured) {
 }
 
 TEST(h264_encoder_rejects_bad_input_and_after_shutdown) {
-  EncoderConfig unsupported = MakeConfig();
+  EncoderConfig unsupported = MakeEncoderConfig(kWidth, kHeight);
   unsupported.codec = nycdesk::protocol::Codec::H265;
   VideoEncoder* rejected = nullptr;
   CHECK_EQ(nycdesk::media::CreateVideoEncoder(unsupported, &rejected), Status::NotSupported);
   CHECK(rejected == nullptr);  // 失败时不许交出一个半死的实例
 
   VideoEncoder* encoder = nullptr;
-  CHECK_EQ(nycdesk::media::CreateVideoEncoder(MakeConfig(), &encoder), Status::Ok);
+  CHECK_EQ(nycdesk::media::CreateVideoEncoder(MakeEncoderConfig(kWidth, kHeight), &encoder),
+           Status::Ok);
   if (encoder == nullptr) {
     return;
   }
@@ -223,7 +165,7 @@ TEST(h264_encoder_rejects_bad_input_and_after_shutdown) {
 // 只要 kind 报对了，日志就不可能再出现 mf_*；反过来若只钉字符串，换实现时没人会发现名字没跟上。
 TEST(h264_encoder_reports_openh264_kind) {
   VideoEncoder* raw = nullptr;
-  CHECK_EQ(nycdesk::media::CreateVideoEncoder(MakeConfig(), &raw), Status::Ok);
+  CHECK_EQ(nycdesk::media::CreateVideoEncoder(MakeEncoderConfig(kWidth, kHeight), &raw), Status::Ok);
   if (raw == nullptr) {
     return;
   }

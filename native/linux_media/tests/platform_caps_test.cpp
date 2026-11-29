@@ -64,7 +64,19 @@ TEST(platform_caps_vaapi_follows_render_node) {
   }
 }
 
-TEST(platform_caps_xtest_is_still_deferred) {
-  // 注入属 W3.8：XTest 扩展在容器里存在，但「扩展存在」不等于「能往活动会话注入」。
-  CHECK_EQ(ProbeXTestInjection(), Status::NotSupported);
+TEST(platform_caps_xtest_follows_display) {
+  // 注入实现落地后（W3.8），这条探测的语义是「这台机器现在能不能注入」：有 DISPLAY 且
+  // X server 有 XTest 扩展 → Ok，没有 DISPLAY → NotSupported。与 ProbeX11Capture 同口径。
+  //
+  // 它**不是**「能注入进活动会话」的证明：那需要一条活的会话、焦点与真实桌面，属真机验证。
+  const char* display = std::getenv("DISPLAY");
+  const bool has_display = display != nullptr && display[0] != 0;
+  const Status probed = ProbeXTestInjection();
+  std::printf("  DISPLAY=%s xtest=%s detail=%s\n", has_display ? display : "(unset)",
+              nycdesk::StatusName(probed), ProbeDetail());
+  if (has_display) {
+    CHECK_EQ(probed, Status::Ok);
+  } else {
+    CHECK_EQ(probed, Status::NotSupported);
+  }
 }

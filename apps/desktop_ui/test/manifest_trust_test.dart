@@ -250,6 +250,18 @@ void main() {
       );
     });
 
+    // COL-78：devtrust 的意义就是"不依赖系统 keyring 的开发身份"，所以空 keyring 下
+    // 它必须仍然可达——否则本机构建永远拿不到会话身份，只能明文会话。
+    test('COL-78：空 keyring + devtrust → 取到开发身份（含 session_pins）', () {
+      final Directory dir = _tempDir();
+      final ResolvedTrust resolved = resolveTrust(_now,
+          _options(dir, keys: ManifestKeySet(<ManifestKey>[]), devTrust: true));
+      expect(resolved.source, TrustSource.devTrust);
+      expect(resolved.pins, isNotEmpty);
+      expect(resolved.sessionPins, isNotEmpty,
+          reason: '没有 session_pins 就只能明文会话，等于 devtrust 白开');
+    });
+
     test('没有内置公钥表 → 取值阶段明确失败（noKeyring）', () {
       final Directory dir = _tempDir();
       expect(
@@ -327,6 +339,27 @@ void main() {
         () => resolveTrust(_now, _options(dir, devTrust: true)),
         throwsA(isA<ManifestTrustException>()),
       );
+    });
+  });
+
+  group('开发身份的文件覆盖（NYCDESK_DEVTRUST_FILE）', () {
+    test('给了存在的文件 → 读它的内容；缺失/空变量 → null（不静默换成别的文档）', () {
+      final Directory dir = _tempDir();
+      final File file = File('${dir.path}${Platform.pathSeparator}dev.json');
+      file.writeAsStringSync(kDevDocument);
+      expect(
+        devTrustDocumentOverride(environment: <String, String>{
+          'NYCDESK_DEVTRUST_FILE': file.path,
+        }),
+        kDevDocument,
+      );
+      expect(
+        devTrustDocumentOverride(environment: <String, String>{
+          'NYCDESK_DEVTRUST_FILE': '${dir.path}${Platform.pathSeparator}missing.json',
+        }),
+        isNull,
+      );
+      expect(devTrustDocumentOverride(environment: const <String, String>{}), isNull);
     });
   });
 

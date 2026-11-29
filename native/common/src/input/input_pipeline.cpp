@@ -168,6 +168,12 @@ Status InputPipeline::Apply(const protocol::Input& in) {
       const Status status = backend_.Key(in.scan_code, in.down, ToModifiers(in.modifiers));
       if (IsOk(status)) {
         ++stats_.applied;
+        // 只有真的注入成功才记账：被后端拒掉的 down 不会让系统进入「按住」状态。
+        if (in.down) {
+          NoteKeyDown(in.scan_code, clock_.NowUs());
+        } else {
+          NoteKeyUp(in.scan_code);
+        }
       }
       return status;
     }
@@ -179,6 +185,9 @@ Status InputPipeline::Apply(const protocol::Input& in) {
       if (IsOk(status)) {
         ++stats_.applied;
         ++stats_.release_all_count;
+        // 全抬成功之后账本一定干净；不清的话看门狗会对着已经抬起的键再补 up
+        // （线上 ReleaseAll 走这条分支，不经过 ReleaseAll(reason) 那个出口）。
+        held_keys_.clear();
       }
       return status;
     }
@@ -285,12 +294,64 @@ Status InputPipeline::ReleaseAll(ReleaseReason why) {
   if (IsOk(status)) {
     ++stats_.applied;
     ++stats_.release_all_count;
+    // 全抬成功之后账本一定干净；不清的话看门狗会对着已经抬起的键再补 up。
+    held_keys_.clear();
   }
   // 会话/通道结束意味着下一条流可能从 seq=0 重新开始；重置窗口才不会全判 stale。
   if (why == ReleaseReason::SessionClosed || why == ReleaseReason::ChannelLost) {
     ResetSequenceWindow();
   }
   return status;
+}
+
+void InputPipeline::NoteKeyDown(std::uint16_t code, std::uint64_t now_us) {
+  for (const HeldKey& held : held_keys_) {
+    if (held.code == code) {
+      // 同一键的重复 down 不刷新起点：重复本身就是「卡住」的症状，
+      // 每次重复都刷新会让看门狗永远等不到超时。
+      return;
+    }
+  }
+  held_keys_.push_back(HeldKey{code, now_us});
+}
+
+void InputPipeline::NoteKeyUp(std::uint16_t code) noexcept {
+  for (auto it = held_keys_.begin(); it != held_keys_.end(); ++it) {
+    if (it->code == code) {
+      held_keys_.erase(it);
+      return;
+    }
+  }
+}
+
+Status InputPipeline::Tick(std::vector<StuckKeyRelease>* released) {
+  if (held_keys_.empty()) {
+    return Status::Ok;
+  }
+  const std::uint64_t now_us = clock_.NowUs();
+  Status result = Status::Ok;
+  for (auto it = held_keys_.begin(); it != held_keys_.end();) {
+    const std::uint64_t held_us = now_us >= it->since_us ? now_us - it->since_us : 0;
+    if (held_us < kStuckKeyTimeoutUs) {
+      ++it;
+      continue;
+    }
+    const StuckKeyRelease key{it->code, held_us};
+    // 补一条不带修饰键的 keyup：卡住的若是 Shift/Ctrl，带着它们抬会把修饰键再按回去。
+    const Status status = backend_.Key(it->code, false, Modifiers{});
+    if (!IsOk(status)) {
+      // 抬不起来就留到下一拍再试（UIPI 之类可能是暂时的）；不计入已释放。
+      result = status;
+      ++it;
+      continue;
+    }
+    ++stuck_key_released_;
+    if (released != nullptr) {
+      released->push_back(key);
+    }
+    it = held_keys_.erase(it);
+  }
+  return result;
 }
 
 }  // namespace input

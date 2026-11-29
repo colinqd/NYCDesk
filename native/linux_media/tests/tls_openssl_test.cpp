@@ -1,0 +1,294 @@
+// TLS（OpenSSL）套件：握手、pin 校验、版本纪律、双向认证与设备身份。
+//
+// 口径：断言的是**调用方看到的结果**（Status 与能不能读到字节），不是 OpenSSL 的内部状态。
+// 三条必须验到的：
+//   1. pin 不符 → PinMismatch（不是 IoError，也不是「连上了再说」）；
+//   2. 钉签发 CA 但服务端只发叶子 → ChainIncomplete（**不**退化成钉叶子）；
+//   3. 握手成功后两端读到同一段字节，且版本是 1.3。
+//
+// 身份用例只碰临时目录（mkdtemp），不往用户 HOME 里写任何东西。
+
+#include "mini_test.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/platform/device_identity.hpp"
+#include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/tls_provider.hpp"
+
+namespace {
+
+using nycdesk::ByteSpan;
+using nycdesk::MakeSpan;
+using nycdesk::Status;
+using nycdesk::platform::DeleteDeviceIdentity;
+using nycdesk::platform::LoadOrCreateDeviceIdentity;
+using nycdesk::platform::LoadHandshakeIdentity;
+using nycdesk::transport::CreateTlsProvider;
+using nycdesk::transport::CreateTlsServerIdentity;
+using nycdesk::transport::Dial;
+using nycdesk::transport::Endpoint;
+using nycdesk::transport::OpenListener;
+using nycdesk::transport::PeerPinSubject;
+using nycdesk::transport::TlsProvider;
+using nycdesk::transport::TlsServerIdentity;
+using nycdesk::transport::TlsServerIdentityOptions;
+using nycdesk::transport::TlsServerProvider;
+using nycdesk::transport::TlsStream;
+using nycdesk::transport::TlsSocket;
+
+// 一次握手的服务端：监听 → 接受 → 握手 → 回一段字节。结果通过 shared_ptr 交回主线程。
+struct ServerOutcome {
+  Status accepted{Status::IoError};
+  Status handshaked{Status::IoError};
+  std::string version;
+  std::string peer_pin;
+  std::string received;
+  Status write_status{Status::IoError};
+};
+
+// 监听器由主线程先建好再交给服务端线程：先「占端口→关掉→再开」会有竞态，
+// 客户端可能赶在服务端 bind 之前 Dial，得到的是一次莫名其妙的连接拒绝。
+std::shared_ptr<ServerOutcome> RunServerOnce(std::shared_ptr<nycdesk::transport::Listener> listener,
+                                             TlsServerIdentity* identity, const std::string& echo) {
+  auto outcome = std::make_shared<ServerOutcome>();
+  if (listener == nullptr) {
+    outcome->accepted = Status::InvalidArgument;
+    return outcome;
+  }
+  nycdesk::transport::Socket* raw = nullptr;
+  outcome->accepted = listener->Accept(&raw, 5000);
+  if (!nycdesk::IsOk(outcome->accepted) || raw == nullptr) {
+    return outcome;
+  }
+  std::unique_ptr<nycdesk::transport::Socket> tcp(raw);
+  TlsServerProvider* provider = nullptr;
+  const Status made = identity->MakeProvider(&provider);
+  if (!nycdesk::IsOk(made) || provider == nullptr) {
+    outcome->handshaked = made;
+    return outcome;
+  }
+  std::unique_ptr<TlsServerProvider> provider_guard(provider);
+  TlsStream* stream = nullptr;
+  outcome->handshaked = provider->HandshakeServer(tcp.get(), 5000, &stream);
+  if (!nycdesk::IsOk(outcome->handshaked) || stream == nullptr) {
+    return outcome;
+  }
+  std::unique_ptr<TlsStream> stream_guard(stream);
+  outcome->version = std::string(stream->NegotiatedVersion());
+  outcome->peer_pin = std::string(stream->PeerPin());
+
+  // 读客户端发来的 "ping"，回 "pong"。
+  char buffer[32] = {0};
+  std::size_t got = 0;
+  (void)stream->SetTimeout(2000, 2000);
+  const Status read_status = stream->Read(buffer, sizeof(buffer), &got);
+  if (nycdesk::IsOk(read_status) && got > 0) {
+    outcome->received.assign(buffer, got);
+  }
+  outcome->write_status = stream->Write(MakeSpan(reinterpret_cast<const std::uint8_t*>(echo.data()), echo.size()));
+  return outcome;
+}
+
+Endpoint MakeEndpoint(std::uint16_t port) {
+  Endpoint endpoint;
+  std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
+  endpoint.port = port;
+  return endpoint;
+}
+
+// port=0 让内核分配端口（避免与别的进程抢固定端口），监听器本身交给服务端线程用。
+std::shared_ptr<nycdesk::transport::Listener> MakeListener(std::uint16_t* port) {
+  nycdesk::transport::Listener* raw = nullptr;
+  if (!nycdesk::IsOk(OpenListener("127.0.0.1", 0, &raw)) || raw == nullptr) {
+    return nullptr;
+  }
+  if (port != nullptr) {
+    *port = raw->bound_port();
+  }
+  return std::shared_ptr<nycdesk::transport::Listener>(raw);
+}
+
+TEST(tls_openssl_handshake_round_trip_with_pin) {
+  TlsServerIdentity* raw_identity = nullptr;
+  TlsServerIdentityOptions options;
+  const Status created = CreateTlsServerIdentity(options, &raw_identity);
+  CHECK_EQ(created, Status::Ok);
+  if (!nycdesk::IsOk(created) || raw_identity == nullptr) {
+    return;
+  }
+  std::unique_ptr<TlsServerIdentity> identity(raw_identity);
+  const std::string pin(identity->SpkiPin());
+  std::fprintf(stdout, "  server spki pin: %s\n", pin.c_str());
+  CHECK_EQ(pin.size(), static_cast<std::size_t>(64));
+
+  std::uint16_t port = 0;
+  const auto listener = MakeListener(&port);
+  CHECK(listener != nullptr);
+  CHECK(port != 0);
+  std::shared_ptr<ServerOutcome> outcome;
+  std::thread server([&]() { outcome = RunServerOnce(listener, identity.get(), "pong"); });
+
+  // 客户端：连上 → 握手（钉叶子）→ 发 "ping" → 读回 "pong"。
+  const Endpoint endpoint = MakeEndpoint(port);
+  nycdesk::transport::Socket* raw_socket = nullptr;
+  const Status dialed = Dial(endpoint, 5000, &raw_socket);
+  CHECK_EQ(dialed, Status::Ok);
+  if (!nycdesk::IsOk(dialed) || raw_socket == nullptr) {
+    server.join();
+    return;
+  }
+  std::unique_ptr<nycdesk::transport::Socket> socket(raw_socket);
+  TlsProvider* raw_provider = nullptr;
+  CHECK_EQ(CreateTlsProvider(&raw_provider), Status::Ok);
+  std::unique_ptr<TlsProvider> provider(raw_provider);
+  const Status handshaked = provider->Handshake(socket.get(), "127.0.0.1", pin, PeerPinSubject::kLeaf, 5000);
+  CHECK_EQ(handshaked, Status::Ok);
+  std::fprintf(stdout, "  client version=%s peer_pin=%.16s...\n",
+               std::string(provider->NegotiatedVersion()).c_str(), std::string(provider->PeerPin()).c_str());
+  CHECK(std::string(provider->NegotiatedVersion()) == "1.3");
+  CHECK(std::string(provider->PeerPin()) == pin);
+
+  const std::string ping = "ping";
+  CHECK_EQ(provider->Write(MakeSpan(reinterpret_cast<const std::uint8_t*>(ping.data()), ping.size())), Status::Ok);
+  char buffer[32] = {0};
+  std::size_t got = 0;
+  (void)provider->SetTimeout(2000, 2000);
+  Status read_status = Status::Timeout;
+  for (int attempt = 0; attempt < 20 && got == 0; ++attempt) {
+    read_status = provider->Read(buffer, sizeof(buffer), &got);
+    if (!nycdesk::IsOk(read_status)) {
+      break;
+    }
+  }
+  CHECK_EQ(read_status, Status::Ok);
+  std::fprintf(stdout, "  client received=\"%s\"\n", buffer);
+  CHECK(std::string(buffer, got) == "pong");
+  provider->Close();
+  server.join();
+
+  CHECK_EQ(outcome->handshaked, Status::Ok);
+  CHECK(std::string(outcome->version) == "1.3");
+  CHECK(outcome->received == "ping");
+  CHECK_EQ(outcome->write_status, Status::Ok);
+}
+
+TEST(tls_openssl_pin_mismatch_is_reported_as_pin_mismatch) {
+  TlsServerIdentity* raw_identity = nullptr;
+  TlsServerIdentityOptions options;
+  CHECK_EQ(CreateTlsServerIdentity(options, &raw_identity), Status::Ok);
+  if (raw_identity == nullptr) {
+    return;
+  }
+  std::unique_ptr<TlsServerIdentity> identity(raw_identity);
+  std::uint16_t port = 0;
+  const auto listener = MakeListener(&port);
+  CHECK(listener != nullptr);
+  std::shared_ptr<ServerOutcome> outcome;
+  std::thread server([&]() { outcome = RunServerOnce(listener, identity.get(), "pong"); });
+
+  const Endpoint endpoint = MakeEndpoint(port);
+  nycdesk::transport::Socket* raw_socket = nullptr;
+  if (!nycdesk::IsOk(Dial(endpoint, 5000, &raw_socket)) || raw_socket == nullptr) {
+    server.join();
+    CHECK(false);
+    return;
+  }
+  std::unique_ptr<nycdesk::transport::Socket> socket(raw_socket);
+  TlsProvider* raw_provider = nullptr;
+  CHECK_EQ(CreateTlsProvider(&raw_provider), Status::Ok);
+  std::unique_ptr<TlsProvider> provider(raw_provider);
+  const std::string wrong_pin(64, 'a');
+  const Status handshaked = provider->Handshake(socket.get(), "127.0.0.1", wrong_pin, PeerPinSubject::kLeaf, 5000);
+  // 必须是 PinMismatch：IoError 会把「连错了服务端」报成「连不上」，排查方向完全相反。
+  CHECK_EQ(handshaked, Status::PinMismatch);
+  // 失败后不许留下可读写的流。
+  char buffer[8] = {0};
+  std::size_t got = 1;
+  CHECK_EQ(provider->Read(buffer, sizeof(buffer), &got), Status::IoError);
+  provider->Close();
+  server.join();
+}
+
+TEST(tls_openssl_ca_pin_without_chain_is_chain_incomplete) {
+  TlsServerIdentity* raw_identity = nullptr;
+  TlsServerIdentityOptions options;
+  CHECK_EQ(CreateTlsServerIdentity(options, &raw_identity), Status::Ok);
+  if (raw_identity == nullptr) {
+    return;
+  }
+  std::unique_ptr<TlsServerIdentity> identity(raw_identity);
+  std::uint16_t port = 0;
+  const auto listener = MakeListener(&port);
+  CHECK(listener != nullptr);
+  std::shared_ptr<ServerOutcome> outcome;
+  std::thread server([&]() { outcome = RunServerOnce(listener, identity.get(), "pong"); });
+
+  const Endpoint endpoint = MakeEndpoint(port);
+  nycdesk::transport::Socket* raw_socket = nullptr;
+  if (!nycdesk::IsOk(Dial(endpoint, 5000, &raw_socket)) || raw_socket == nullptr) {
+    server.join();
+    CHECK(false);
+    return;
+  }
+  std::unique_ptr<nycdesk::transport::Socket> socket(raw_socket);
+  TlsProvider* raw_provider = nullptr;
+  CHECK_EQ(CreateTlsProvider(&raw_provider), Status::Ok);
+  std::unique_ptr<TlsProvider> provider(raw_provider);
+  // 自签服务端只发叶子：要求钉 CA 时必须报 ChainIncomplete，而不是「pin 不符」，
+  // 更不是「退化去比叶子」。
+  const Status handshaked =
+      provider->Handshake(socket.get(), "127.0.0.1", identity->SpkiPin(), PeerPinSubject::kIssuerCA, 5000);
+  CHECK_EQ(handshaked, Status::ChainIncomplete);
+  provider->Close();
+  server.join();
+}
+
+TEST(tls_openssl_identity_is_stable_and_deletable) {
+  // 临时目录：不碰用户 HOME（与「测试不许在用户机器上留持久状态」同一条纪律）。
+  char pattern[] = "/tmp/nycdesk-identity-XXXXXX";
+  const char* created_dir = ::mkdtemp(pattern);
+  CHECK(created_dir != nullptr);
+  if (created_dir == nullptr) {
+    return;
+  }
+  const std::string directory(created_dir);
+
+  const auto first = LoadOrCreateDeviceIdentity(directory);
+  CHECK_EQ(static_cast<int>(first.status), static_cast<int>(nycdesk::platform::IdentityStatus::kCreated));
+  CHECK_EQ(first.identity.public_key_spki.size(), static_cast<std::size_t>(91));
+  CHECK_EQ(first.identity.fingerprint_sha256_hex.size(), static_cast<std::size_t>(64));
+  std::fprintf(stdout, "  fingerprint=%.16s...\n", first.identity.fingerprint_sha256_hex.c_str());
+
+  // 第二次必须读回同一把（跨进程稳定的前提）。
+  const auto second = LoadOrCreateDeviceIdentity(directory);
+  CHECK_EQ(static_cast<int>(second.status), static_cast<int>(nycdesk::platform::IdentityStatus::kLoaded));
+  CHECK(second.identity.fingerprint_sha256_hex == first.identity.fingerprint_sha256_hex);
+  CHECK(second.identity.public_key_spki == first.identity.public_key_spki);
+
+  // 删除后重建：指纹必须变（身份换了的判据）。
+  std::string error;
+  CHECK(DeleteDeviceIdentity(directory, &error));
+  const auto third = LoadOrCreateDeviceIdentity(directory);
+  CHECK_EQ(static_cast<int>(third.status), static_cast<int>(nycdesk::platform::IdentityStatus::kCreated));
+  CHECK(third.identity.fingerprint_sha256_hex != first.identity.fingerprint_sha256_hex);
+
+  // 收尾：删掉自己建的文件与目录（失败路径也要走到）。
+  (void)DeleteDeviceIdentity(directory, &error);
+  ::rmdir(directory.c_str());
+
+  // 拿不到目录时必须如实报 kNotReady（不是空密钥）。
+  const auto missing = LoadOrCreateDeviceIdentity("/proc/nycdesk-should-fail");
+  CHECK_EQ(static_cast<int>(missing.status), static_cast<int>(nycdesk::platform::IdentityStatus::kNotReady));
+  CHECK(!missing.error.empty());
+}
+
+}  // namespace

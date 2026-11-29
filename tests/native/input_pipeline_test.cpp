@@ -115,7 +115,7 @@ class FakeInputBackend final : public InputBackend {
     call.alt = modifiers.alt;
     call.meta = modifiers.meta;
     calls.push_back(call);
-    return Status::Ok;
+    return fail_key;
   }
 
   Status ReleaseAll() override {
@@ -138,6 +138,8 @@ class FakeInputBackend final : public InputBackend {
   // 注入失败用；默认 Ok。
   Status fail_absolute{Status::Ok};
   Status fail_release_all{Status::Ok};
+  // 看门狗用例：模拟 keyup 注入被系统临时拒绝（UIPI / 桌面切换），看是否会留到下一拍再试。
+  Status fail_key{Status::Ok};
   Status fail_text{Status::Ok};
   // 该 display_id 返回 NotFound（模拟对端报了本机不存在的屏）；默认值不会命中任何 id。
   std::uint32_t missing_display_id{0xFFFFFFFFu};
@@ -742,4 +744,113 @@ TEST(input_pipeline_unknown_display_falls_back_to_primary) {
   CHECK_EQ(pipeline.stats().display_fallback, std::uint64_t{1});
   CHECK_EQ(pipeline.stats().applied, std::uint64_t{1});
   CHECK_EQ(pipeline.stats().delivery_errors, std::uint64_t{0});
+}
+
+// ---- COL-86：stuck key 看门狗 ----
+//
+// 现场：主控端发出一条 keydown，keyup 在半路丢了（socket 抖动 / 客户端那条发送异常被
+// 吃掉）。宿主这边计数正常、日志干净，而系统按自动重复速率一直出那个字符 —— 用户报的
+// 「连续 aaaa…」就是这个。看门狗是最后一道防线：按下超过 kStuckKeyTimeoutUs 还没抬，
+// 就地补一条 keyup。
+
+TEST(input_pipeline_watchdog_releases_stuck_key) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(0, 0x001E, true)), Status::Ok);  // 'a' down
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+
+  // 超时之前不许动手：真正在打字时 down/up 之间也可能有几百毫秒。
+  clock.AdvanceMs(1500);
+  std::vector<nycdesk::input::StuckKeyRelease> released;
+  CHECK_EQ(pipeline.Tick(&released), Status::Ok);
+  CHECK(released.empty());
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+
+  // 超过 2 秒：补一条 keyup，并且把「按了多久」报出来。
+  clock.AdvanceMs(700);
+  CHECK_EQ(pipeline.Tick(&released), Status::Ok);
+  CHECK_EQ(released.size(), std::size_t{1});
+  CHECK_EQ(released[0].scan_code, static_cast<std::uint16_t>(0x001E));
+  CHECK_EQ(released[0].held_us, static_cast<std::uint64_t>(2200000));
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  CHECK_EQ(backend.calls[1].kind, Call::Kind::Key);
+  CHECK_EQ(backend.calls[1].scan, static_cast<ScanCode>(0x001E));
+  CHECK_EQ(backend.calls[1].key_down, false);
+  // 补的 up 不带修饰键：卡住的若是 Shift，带着它抬会把修饰键再按回去。
+  CHECK_EQ(backend.calls[1].shift, false);
+  CHECK_EQ(pipeline.stuck_key_released(), std::uint64_t{1});
+
+  // 释放过就出账本，下一拍不会再补一次。
+  CHECK_EQ(pipeline.Tick(nullptr), Status::Ok);
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+}
+
+TEST(input_pipeline_watchdog_ignores_paired_key_up) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(0, 0x001E, true)), Status::Ok);
+  clock.AdvanceMs(40);
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, false)), Status::Ok);
+
+  clock.AdvanceMs(5000);
+  std::vector<nycdesk::input::StuckKeyRelease> released;
+  CHECK_EQ(pipeline.Tick(&released), Status::Ok);
+  CHECK(released.empty());
+  CHECK_EQ(pipeline.stuck_key_released(), std::uint64_t{0});
+}
+
+TEST(input_pipeline_watchdog_keeps_earliest_press_on_repeat) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  // 连打同一个键（用户按住不放 / 客户端连发 down）：每次都刷新起点的话，
+  // 看门狗永远追不上「一直按着」这个正是要修的状态。
+  CHECK_EQ(pipeline.Apply(MakeKey(0, 0x001E, true)), Status::Ok);
+  clock.AdvanceMs(1500);
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, true)), Status::Ok);
+  clock.AdvanceMs(600);
+
+  std::vector<nycdesk::input::StuckKeyRelease> released;
+  CHECK_EQ(pipeline.Tick(&released), Status::Ok);
+  CHECK_EQ(released.size(), std::size_t{1});
+  CHECK_EQ(released[0].held_us, static_cast<std::uint64_t>(2100000));
+}
+
+TEST(input_pipeline_watchdog_cleared_by_release_all) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(0, 0x001E, true)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeReleaseAll(1)), Status::Ok);
+
+  clock.AdvanceMs(5000);
+  std::vector<nycdesk::input::StuckKeyRelease> released;
+  CHECK_EQ(pipeline.Tick(&released), Status::Ok);
+  CHECK(released.empty());
+  CHECK_EQ(pipeline.stuck_key_released(), std::uint64_t{0});
+}
+
+TEST(input_pipeline_watchdog_retries_when_backend_refuses) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(0, 0x001E, true)), Status::Ok);
+  clock.AdvanceMs(2500);
+  backend.fail_key = Status::Busy;  // 注入被系统拒（UIPI）：留到下一拍再试
+  std::vector<nycdesk::input::StuckKeyRelease> released;
+  CHECK_EQ(pipeline.Tick(&released), Status::Busy);
+  CHECK(released.empty());
+  CHECK_EQ(pipeline.stuck_key_released(), std::uint64_t{0});
+
+  backend.fail_key = Status::Ok;
+  CHECK_EQ(pipeline.Tick(&released), Status::Ok);
+  CHECK_EQ(released.size(), std::size_t{1});
+  CHECK_EQ(pipeline.stuck_key_released(), std::uint64_t{1});
 }

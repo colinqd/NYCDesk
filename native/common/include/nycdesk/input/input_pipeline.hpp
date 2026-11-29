@@ -24,6 +24,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
@@ -37,11 +38,26 @@ namespace input {
 inline constexpr std::uint32_t kSeqWindowSize = 256;
 // `Input.x / Input.y` 的归一化满量程：0 → 0.0，kAbsoluteNormScale → 1.0。
 inline constexpr std::int32_t kAbsoluteNormScale = 10000;
+// COL-86：stuck key 看门狗的超时。
+//
+// 客户端把 keydown 发出来、keyup 丢了（socket 抖动、发送异常被吃掉），系统就会按自动
+// 重复速率一直出这个字符——用户看到的是「连续 aaaa…」，而宿主这边计数一切正常。
+// 2 秒取的是「系统重复延迟（默认 500ms）的 4 倍」：正常情况下 down/up 相隔是毫秒级，
+// 真正在打字的连打也不会让同一个键按下超过 2 秒而不抬。
+inline constexpr std::uint64_t kStuckKeyTimeoutUs = 2'000'000;
+
 // `Input.modifiers` 的位定义（与 schema 字段注释 Ctrl/Alt/Shift/Meta 的顺序一致）。
 inline constexpr std::uint16_t kInputModifierCtrl = 0x0001;
 inline constexpr std::uint16_t kInputModifierAlt = 0x0002;
 inline constexpr std::uint16_t kInputModifierShift = 0x0004;
 inline constexpr std::uint16_t kInputModifierMeta = 0x0008;
+
+// 一次看门狗释放的结果：给宿主打日志用（scan + 按住了多久），不参与 input_stats 线上口径 ——
+// 加字段就要动 schema，而这条纯属宿主侧自保，主控端不需要知道。
+struct StuckKeyRelease {
+  std::uint16_t scan_code{};
+  std::uint64_t held_us{};
+};
 
 struct InputStats {
   std::uint64_t applied{};
@@ -90,7 +106,17 @@ class InputPipeline {
   // （新会话从 seq=0 重新开始时不会被旧窗口判成 stale）。
   Status ReleaseAll(ReleaseReason why);
 
+  // 看门狗：某键按下超过 [kStuckKeyTimeoutUs] 仍没有 up，就地补一条 keyup（含修饰键同步），
+  // 并把 [released] 填成「本次释放了哪些键、各自按住了多久」。宿主主循环每拍调一次。
+  //
+  // 为什么放在策略层而不是平台层：注入是 OS 调用，但「多久算卡住」是策略；平台层里没有
+  // 时钟，也没有办法在没有 SendInput 的机器（MinGW / CI）上被测到。
+  Status Tick(std::vector<StuckKeyRelease>* released = nullptr);
+
   const InputStats& stats() const noexcept { return stats_; }
+
+  /** 看门狗累计释放次数（宿主侧自保计数，不上线，不进 input_stats）。 */
+  std::uint64_t stuck_key_released() const noexcept { return stuck_key_released_; }
 
  private:
   Status ApplyMove(const protocol::Input& in);
@@ -115,6 +141,18 @@ class InputPipeline {
   bool logged_display_fallback_{false};
 
   std::uint64_t last_event_us_{0};
+
+  // 本管道按下过、还没抬起的键。同一个键重复 down 不刷新起点：重复正是「卡住」的表现，
+  // 刷新起点会让看门狗永远追不上。
+  struct HeldKey {
+    std::uint16_t code{};
+    std::uint64_t since_us{};
+  };
+  std::vector<HeldKey> held_keys_;
+  std::uint64_t stuck_key_released_{0};
+
+  void NoteKeyDown(std::uint16_t code, std::uint64_t now_us);
+  void NoteKeyUp(std::uint16_t code) noexcept;
 };
 
 }  // namespace input

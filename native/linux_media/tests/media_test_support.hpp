@@ -27,7 +27,10 @@
 
 #include <wels/codec_api.h>
 
+#include "mini_test.hpp"
+
 #include "nycdesk/media/color_convert.hpp"
+#include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/quality.hpp"
 
 namespace nycdesk {
@@ -170,6 +173,93 @@ inline bool QuadrantYWithin(const DecodedFrame& decoded, const std::vector<std::
   return ok;
 }
 
+// 编码器参数：两个套件（编码器契约、主控端 CPU 渲染）必须用同一份 —— 参数不同会让
+// 「A 套件绿、B 套件红」被误读成产品问题，而不是夹具差异。
+inline nycdesk::media::EncoderConfig MakeEncoderConfig(std::uint32_t width, std::uint32_t height) {
+  nycdesk::media::EncoderConfig config;
+  config.width = width;
+  config.height = height;
+  config.fps = 30;
+  config.target_bitrate_kbps = 2000;
+  config.max_bitrate_kbps = 3000;
+  config.keyframe_interval = 60;
+  return config;
+}
+
+// 四象限四色（B,G,R 顺序写入 BGRA）：红/绿/蓝/黄。四个 Y 值互不相同且相距很远，
+// 所以「行/列翻转」「通道顺序错」「全黑」都能被逐块断言抓出来。
+inline std::vector<std::uint8_t> QuadrantBgra(std::uint32_t width, std::uint32_t height) {
+  // 上排：红/绿；下排：蓝/黄（B,G,R 顺序）。
+  static constexpr std::uint8_t kColors[2][2][3] = {
+      {{0x00, 0x00, 0xFF}, {0x00, 0xFF, 0x00}},
+      {{0xFF, 0x00, 0x00}, {0x00, 0xFF, 0xFF}}};
+  std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4u);
+  for (std::uint32_t y = 0; y < height; ++y) {
+    std::uint8_t* row = pixels.data() + static_cast<std::size_t>(y) * width * 4u;
+    const std::uint8_t(*colors)[3] = kColors[(y < height / 2) ? 0 : 1];
+    for (std::uint32_t x = 0; x < width; ++x) {
+      const std::uint8_t* bgr = colors[(x < width / 2) ? 0 : 1];
+      std::uint8_t* pixel = row + static_cast<std::size_t>(x) * 4u;
+      pixel[0] = bgr[0];
+      pixel[1] = bgr[1];
+      pixel[2] = bgr[2];
+      pixel[3] = 0xFF;
+    }
+  }
+  return pixels;
+}
+
+// 喂最多 6 帧直到编码器出包。为什么不能假设「一喂一包」：openh264 在 VBV 压力下会跳帧
+// （Encode 返回 Ok 但 eFrameType == videoFrameTypeSkip），这是它的码控手段，见实现文件头。
+inline bool EncodeFirstPacket(nycdesk::media::VideoEncoder* encoder,
+                              const std::vector<std::uint8_t>& pixels, std::uint32_t width,
+                              std::uint64_t pts_base, nycdesk::media::EncodedPacket* packet) {
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    const std::uint64_t pts = pts_base + static_cast<std::uint64_t>(attempt) * 33333u;
+    const nycdesk::Status encoded =
+        encoder->Encode(nycdesk::ByteSpan{pixels.data(), pixels.size()}, width * 4u, pts);
+    if (!nycdesk::IsOk(encoded)) {
+      return false;
+    }
+    const nycdesk::Status taken = encoder->TakePacket(packet);
+    if (nycdesk::IsOk(taken)) {
+      return true;
+    }
+    if (taken != nycdesk::Status::NotFound) {
+      return false;
+    }
+  }
+  return false;
+}
+
+// 单像素读取：BGRA8 与 RGBA8 的字节序不同，读错的症状是「红蓝互换」——
+// 而它不会被「不是全黑」这类断言抓到，所以两个套件都走这里，口径只写一次。
+struct Rgb {
+  int r;
+  int g;
+  int b;
+};
+
+inline Rgb ReadBgrPixel(const std::uint8_t* data, std::uint32_t stride, unsigned x, unsigned y) {
+  const std::uint8_t* pixel =
+      data + static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x) * 4u;
+  return Rgb{pixel[2], pixel[1], pixel[0]};
+}
+
+inline Rgb ReadRgbPixel(const std::uint8_t* data, std::uint32_t stride, unsigned x, unsigned y) {
+  const std::uint8_t* pixel =
+      data + static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x) * 4u;
+  return Rgb{pixel[0], pixel[1], pixel[2]};
+}
+
+// 四象限读数按固定格式打印：两份日志能逐字对照，比各自一行更省事。
+inline void PrintQuadCorners(const Rgb& top_left, const Rgb& top_right, const Rgb& bottom_left,
+                             const Rgb& bottom_right) {
+  std::printf("  TL=(%d,%d,%d) TR=(%d,%d,%d) BL=(%d,%d,%d) BR=(%d,%d,%d)\n", top_left.r,
+              top_left.g, top_left.b, top_right.r, top_right.g, top_right.b, bottom_left.r,
+              bottom_left.g, bottom_left.b, bottom_right.r, bottom_right.g, bottom_right.b);
+}
+
 // 本机有没有 DRM 渲染节点。VA-API 探针的断言必须按这个事实分档，而不是按机器写死结论。
 inline bool HasRenderNode() {
   for (int index = 128; index < 192; ++index) {
@@ -221,6 +311,31 @@ inline RoundTrip RoundTripCheck(const std::uint8_t* bitstream, std::size_t size,
   trip.psnr_db = nycdesk::media::PsnrY(quality);
   std::printf("  psnr_y_db=%.3f\n", trip.psnr_db);
   return trip;
+}
+
+// 「解回去必须过」的断言：尺寸、四象限、整帧 PSNR 三条一次判完。
+// 为什么要有这一层：两个套件（编码器契约、引擎端到端）各自抄一遍四条 CHECK 时，
+// PSNR 门槛就会在某一次改动里从 35 悄悄变成 30，而没人看得出。
+inline void RequireRoundTrip(const std::uint8_t* bitstream, std::size_t size,
+                             const std::vector<std::uint8_t>& reference, std::uint32_t ref_stride,
+                             std::uint32_t width, std::uint32_t height, int tolerance) {
+  const RoundTrip trip = RoundTripCheck(bitstream, size, reference, ref_stride, width, height, tolerance);
+  CHECK(trip.decoded);
+  CHECK(trip.Matches(width, height));
+  CHECK(trip.quadrants_ok);
+  CHECK(trip.psnr_db >= 35.0);
+}
+
+// 「参考 Y + 尺寸 + 解回去」三件事一次做完。
+// 两个套件（编码器契约、引擎端到端）都按这个顺序验；各写一遍的后果是参考图的 stride
+// 参数迟早在一处写错 —— 而写错的表现只是 PSNR 偏低，看不出是哪一步错的。
+inline void RequireRoundTripOfPixels(const std::uint8_t* bitstream, std::size_t size,
+                                     const std::vector<std::uint8_t>& pixels,
+                                     std::uint32_t pixel_stride, std::uint32_t width,
+                                     std::uint32_t height, int tolerance) {
+  const std::vector<std::uint8_t> reference = ReferenceY(pixels, pixel_stride, width, height);
+  CHECK_EQ(reference.size(), static_cast<std::size_t>(width) * height);
+  RequireRoundTrip(bitstream, size, reference, width, width, height, tolerance);
 }
 
 }  // namespace test_support

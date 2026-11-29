@@ -39,11 +39,33 @@ struct Nv12Layout {
 // 计算取偶后的布局。width/height 非法（取偶后为 0）或 out 为 nullptr 时返回 false。
 bool ComputeNv12Layout(std::uint32_t width, std::uint32_t height, Nv12Layout* out) noexcept;
 
+// 色彩转换的输出通道饱和。三个转换方向（BGRA→NV12、NV12→RGBA、落盘用的 NV12→BGRA）
+// 必须用同一个饱和规则：各写一份的后果不是编译错误，而是某一端颜色偏一点点，
+// 只有在纯色块对比时才看得出来 —— 所以只留这一份。
+inline std::uint8_t ClampChannel(int value) noexcept {
+  if (value < 0) {
+    return 0;
+  }
+  if (value > 255) {
+    return 255;
+  }
+  return static_cast<std::uint8_t>(value);
+}
+
 // 把 BGRA8 转成 NV12 写入 out（容量 out_capacity 字节）。
 // bgra_stride 是输入行字节数，必须 >= width*4（允许大于，padding 被跳过）。
 // 成功返回 Ok；参数/容量非法返回 InvalidArgument。不分配、不加锁、不抛异常。
 Status BgraToNv12(ByteSpan bgra, std::uint32_t bgra_stride, std::uint32_t width, std::uint32_t height,
                   std::uint8_t* out, std::size_t out_capacity) noexcept;
+
+// NV12 → RGBA8（小端字节序 R,G,B,A）。Linux 的软件解码器输出 NV12，而 Flutter 的
+// `decodeImageFromPixels` 只吃 RGBA8888，所以这一步必须在**共用层**做一份 —— 平台层
+// 各写一份公式，迟早会出现两端颜色不一致。
+//
+// 与 BgraToNv12 同一套色彩口径（BT.601 limited），取偶规则也一致：奇数宽/高先向下取偶。
+// rgba_stride 是输出行字节数，必须 >= width*4。零分配、不抛异常。
+Status Nv12ToRgba(ByteSpan nv12, std::uint32_t nv12_stride, std::uint32_t width, std::uint32_t height,
+                  std::uint8_t* rgba, std::size_t rgba_capacity, std::uint32_t rgba_stride) noexcept;
 
 }  // namespace media
 }  // namespace nycdesk

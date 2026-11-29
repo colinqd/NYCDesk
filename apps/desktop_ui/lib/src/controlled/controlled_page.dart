@@ -8,15 +8,62 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../settings/identity_probe.dart';
 import 'controlled_session_controller.dart';
 
-class ControlledPage extends StatelessWidget {
-  const ControlledPage({super.key, required this.controller, this.embedded = false});
+class ControlledPage extends StatefulWidget {
+  const ControlledPage({
+    super.key,
+    required this.controller,
+    this.embedded = false,
+    this.identityProbe,
+  });
 
   final ControlledSessionController controller;
 
   /// 嵌在应用壳里：不画自己的 Scaffold/AppBar（壳负责导航与状态条）。
   final bool embedded;
+
+  /// 设备身份探针：被控端要把"对方凭什么相信这台机器"摆出来（指纹），
+  /// null = 不显示这一格（widget 测试）。
+  final IdentityProbe? identityProbe;
+
+  @override
+  State<ControlledPage> createState() => _ControlledPageState();
+}
+
+class _ControlledPageState extends State<ControlledPage> {
+  ControlledSessionController get controller => widget.controller;
+
+  IdentitySnapshot? _identity;
+  bool _identityBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadIdentity();
+  }
+
+  Future<void> _loadIdentity() async {
+    final IdentityProbe? probe = widget.identityProbe;
+    if (probe == null || _identityBusy) {
+      return;
+    }
+    setState(() => _identityBusy = true);
+    IdentitySnapshot snapshot;
+    try {
+      snapshot = await probe.read();
+    } on IdentityProbeException catch (error) {
+      snapshot = IdentitySnapshot(error: error.message);
+    }
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _identity = snapshot;
+      _identityBusy = false;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -34,13 +81,14 @@ class ControlledPage extends StatelessWidget {
                     _StatusCard(controller: controller),
                     const SizedBox(height: 16),
                     _buildSessionCard(context),
+                    if (widget.identityProbe != null) ...<Widget>[
+                      const SizedBox(height: 16),
+                      _buildIdentityCard(context),
+                    ],
                     const SizedBox(height: 16),
-                    Text(
-                      '被控只能由你在这里发起：App 启动时不会被控、远端也无法唤起它。'
-                      '授权不做持久化——重启 App 即回到未被控。断开后宿主进程立即结束，'
-                      '本机不再监听任何端口。',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
+                    _buildLogCard(context),
+                    const SizedBox(height: 16),
+                    _buildSemantics(context),
                   ],
                 ),
               ),
@@ -48,7 +96,7 @@ class ControlledPage extends StatelessWidget {
           );
         },
     );
-    if (embedded) {
+    if (widget.embedded) {
       return body;
     }
     return Scaffold(
@@ -84,9 +132,211 @@ class ControlledPage extends StatelessWidget {
             const SizedBox(height: 8),
             _valueRow(context, '会话 pin', controller.sessionPin ?? '（等待证书就绪）',
                 const Key('controlledPin')),
+            const SizedBox(height: 16),
+            Text('连接详情', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 20,
+              runSpacing: 6,
+              children: <Widget>[
+                Text(
+                  '对端：${controller.peerName ?? (controller.isBeingControlled ? '已连接（未自报名称）' : '尚未接入')}',
+                  key: const Key('controlledPeer'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                Text(
+                  '持续：${_elapsedText(controller)}',
+                  key: const Key('controlledElapsed'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                Text(
+                  '已注入：${controller.appliedInputs} 条',
+                  key: const Key('controlledApplied'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                Text(
+                  controller.framesPerSecond == null
+                      ? '帧率：—'
+                      : '帧率：${controller.framesPerSecond!.toStringAsFixed(1)} fps',
+                  key: const Key('controlledFps'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                Text(
+                  controller.kilobitsPerSecond == null
+                      ? '码率：—'
+                      : '码率：${controller.kilobitsPerSecond!.toStringAsFixed(0)} kbps',
+                  key: const Key('controlledBitrate'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+            if (controller.restartCount > 0) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                '宿主异常退出后已自动重启 ${controller.restartCount} 次（配对码不变）',
+                key: const Key('controlledRestarts'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
           ],
         ),
       ),
+    );
+  }
+
+  /// 身份卡片：对方凭什么相信"这台机器就是上次那台"。
+  ///
+  /// 为什么必须显示：被控端最容易出的误解是"我允许了，所以对面一定是我以为的人"。
+  /// 指纹是用户唯一能自己核对的东西（对方念出来、你对着看），会话 pin 只是本次会话的。
+  Widget _buildIdentityCard(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final IdentitySnapshot? identity = _identity;
+    return Card(
+      key: const Key('controlledIdentityCard'),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Text('设备身份', style: theme.textTheme.titleMedium),
+                const Spacer(),
+                IconButton(
+                  key: const Key('controlledIdentityRefresh'),
+                  tooltip: '重新读取身份',
+                  onPressed: _identityBusy ? null : () => _loadIdentity(),
+                  icon: const Icon(Icons.refresh, size: 18),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            if (identity == null)
+              Text(
+                _identityBusy ? '读取中…' : '还没有读到身份',
+                key: const Key('controlledIdentityPending'),
+                style: theme.textTheme.bodySmall,
+              )
+            else if (!identity.ready)
+              Text(
+                '身份不可用：${identity.error ?? '未知原因'}',
+                key: const Key('controlledIdentityError'),
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+              )
+            else ...<Widget>[
+              _valueRow(context, '指纹', identity.shortFingerprint ?? '',
+                  const Key('controlledIdentityFingerprint'), mono: true),
+              const SizedBox(height: 8),
+              _valueRow(context, '设备 ID', identity.deviceId ?? '',
+                  const Key('controlledIdentityDeviceId')),
+              if (identity.containerName != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    '密钥容器：${identity.containerName}',
+                    key: const Key('controlledIdentityContainer'),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 宿主日志区：这一台宿主进程说的话。
+  ///
+  /// 为什么按行原样显示而不是"整理成错误列表"：被控失败的原因几乎总是宿主的某一行
+  /// （证书/端口/捕获档位），整理过程只会把关键行丢掉；用户把这段贴给运维时也要原文。
+  Widget _buildLogCard(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final List<String> lines = controller.hostLog;
+    return Card(
+      key: const Key('controlledLogCard'),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Text('宿主日志', style: theme.textTheme.titleMedium),
+                const SizedBox(width: 8),
+                Text('最近 ${lines.length} 行', style: theme.textTheme.bodySmall),
+                const Spacer(),
+                IconButton(
+                  key: const Key('controlledLogCopy'),
+                  tooltip: '复制日志',
+                  onPressed: lines.isEmpty
+                      ? null
+                      : () => Clipboard.setData(ClipboardData(text: lines.join('\n'))),
+                  icon: const Icon(Icons.copy, size: 18),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (lines.isEmpty)
+              Text('还没有宿主日志（未被控时宿主进程不存在）',
+                  key: const Key('controlledLogEmpty'), style: theme.textTheme.bodySmall)
+            else
+              Container(
+                constraints: const BoxConstraints(maxHeight: 220),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: SingleChildScrollView(
+                  key: const Key('controlledLogScroll'),
+                  reverse: true,
+                  child: SelectableText(
+                    lines.join('\n'),
+                    key: const Key('controlledLogText'),
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 关闭 / 最小化 / 退出的语义，写在页面上而不是只写在文档里。
+  ///
+  /// 三种"离开"在被控端是完全不同的事，含糊一句就会留下一个还在注入的进程：
+  ///   关窗 = 最小化到托盘（仍在等待/被控，托盘图标变红点）；
+  ///   托盘退出 = 先断开（杀宿主）再退出进程；
+  ///   一键断开 = 只结束这一次授权，进程留着。
+  Widget _buildSemantics(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      key: const Key('controlledSemantics'),
+      children: <Widget>[
+        Text(
+          '被控只能由你在这里发起：App 启动时不会被控、远端也无法唤起它。'
+          '授权不做持久化——重启 App 即回到未被控。断开后宿主进程立即结束，'
+          '本机不再监听任何端口。',
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '关闭窗口 = 最小化到托盘（仍在等待/被控，托盘图标为红点）；'
+          '托盘菜单的「退出 NYCDesk」= 先断开被控再退出进程；'
+          '「一键断开」= 只结束这一次授权，App 继续运行。',
+          key: const Key('controlledCloseSemantics'),
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '登录自启（设置 → 启动与远程服务）只决定"重启后进程会不会回来"，'
+          '**不会**替你授权：每次启动都停在未被控，仍然要你亲手点一次允许。',
+          key: const Key('controlledAutostartSemantics'),
+          style: theme.textTheme.bodySmall,
+        ),
+      ],
     );
   }
 

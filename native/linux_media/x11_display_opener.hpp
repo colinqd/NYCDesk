@@ -22,6 +22,11 @@ using DisplayOpener = Display* (*)();
 // 让运维看到 IoError 时能分清「X 真没了」和「等得不够久」。返回值只保证是「成功打开时的连接」。
 Display* OpenDisplayWithRetry(int attempts, int delay_ms, DisplayOpener opener);
 
+// 产品路径用这一个：尝试次数/间隔取自 NYCDESK_X11_OPEN_ATTEMPTS / NYCDESK_X11_OPEN_DELAY_MS，
+// 非法值退回默认并打一行日志。捕获与注入共用同一份「等多久、试几次」的口径 ——
+// 两条路径各读一套环境变量，运维调一个不生效是最容易踩的坑。
+Display* OpenDisplayWithEnvRetry();
+
 }  // namespace linux_media
 }  // namespace nycdesk
 

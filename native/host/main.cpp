@@ -43,11 +43,13 @@
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/net.hpp"
 
+// 设备身份是**平台无关契约**（声明在 common/platform，实现在平台层）：
+// Windows = CNG 容器 + 不可导出策略，Linux = 本用户私有的 EC 密钥文件。
+// 放在这里而不是 #if _WIN32 里面，是因为「Linux 宿主没有身份」正是本交付要消掉的缺口。
+#include "nycdesk/platform/device_identity.hpp"
+
 #if defined(_WIN32)
-// 设备身份密钥对（CNG ECDSA P-256 + DPAPI）只在 Windows 平台层实现；
-// 非 Windows 分支没有这层，走「身份未就位」的老路径。
-#include "device_identity.hpp"
-// 会话控制（锁屏 + 隐私遮罩）同样只有 Windows 实现。非 Windows 宿主不注入后端，
+// 会话控制（锁屏 + 隐私遮罩）只有 Windows 实现。非 Windows 宿主不注入后端，
 // 收到请求一律回 CAPABILITY_UNSUPPORTED —— 如实说不支持，不假装做了。
 #include "session_control_win.hpp"
 #endif
@@ -111,6 +113,9 @@ void PrintUsage() {
       "  --tls-client-pin <64 hex> 要求客户端出示证书并 pin 住它的 SPKI（双向认证；默认不要客户端证书）\n"
       "  --insecure-plaintext  会话通道**明文 TCP**（仅开发/回环；启动时打印 session_tls=off 并告警）\n"
       "  --no-input             只传画面、不注入键鼠（被控端设置里关掉「允许远程输入」时用）\n"
+      "  --allow-input          显式授权远程注入（Linux 默认**不授权**：长驻不等于默认放权）\n"
+      "  --serve                长驻：一条会话结束后继续监听同一端口（需固定 --listen 端口）\n"
+      "  --serve-backoff-max <ms> 长驻时连续失败的最大退避（默认 5000）\n"
       "  --reset-identity       删除本机设备身份后退出（下次运行会生成新身份）\n"
       "  --help                 显示本帮助\n");
 }
@@ -243,6 +248,15 @@ int main(int argc, char** argv) {
   // 只传画面、不注入：被控端设置页的「允许远程输入」关闭时由桌面壳传进来。
   // 做成显式参数而不是环境变量：宿主是一份可独立运行的 CLI，参数就是它的契约。
   bool no_input = false;
+  // 注入授权：**默认拒绝**。Linux 侧（本交付新增）必须显式 --allow-input；
+  // Windows 侧保持既有行为（默认允许），否则历史脚本与真机验收会静默变成「只传画面」。
+  bool allow_input = false;
+  // Windows 侧用它区分「没给 --allow-input」与「显式给了」；Linux 侧只看 allow_input。
+  [[maybe_unused]] bool allow_input_explicit = false;
+  // 长驻：一条会话结束后继续监听。systemd 的 Restart=always 兜的是**进程崩溃**，
+  // 这个循环兜的是「会话正常结束」—— 两者不是一回事，缺一个就会表现为「连一次就再也连不上」。
+  bool serve_forever = false;
+  std::uint32_t serve_backoff_max_ms = 5000;
   bool reset_identity = false;
   nycdesk::transport::TlsServerIdentityOptions session_identity_options;
   bool insecure_plaintext = false;
@@ -398,6 +412,19 @@ int main(int argc, char** argv) {
       no_input = true;
       continue;
     }
+    if (is("--allow-input")) {
+      allow_input = true;
+      allow_input_explicit = true;
+      continue;
+    }
+    if (is("--serve")) {
+      serve_forever = true;
+      continue;
+    }
+    if (is("--serve-backoff-max") && has_value) {
+      serve_backoff_max_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
     if (is("--reset-identity")) {
       reset_identity = true;
       continue;
@@ -439,7 +466,6 @@ int main(int argc, char** argv) {
   // 重置身份：删除容器后**立刻退出**，不顺手新建。新建留给下一次正常启动——
   // 这样"重置"这个动作的语义是单一的（删掉旧的），失败也不会留下半新半旧的状态。
   if (reset_identity) {
-#if defined(_WIN32)
     std::string reset_error;
     if (!nycdesk::platform::DeleteDeviceIdentity(identity_dir, &reset_error)) {
       std::printf("identity=reset-failed reason=%s\n", reset_error.c_str());
@@ -447,17 +473,12 @@ int main(int argc, char** argv) {
     }
     std::printf("identity=reset\n");
     return 0;
-#else
-    std::printf("identity=reset-failed reason=%s\n", "当前平台没有设备身份实现");
-    return 1;
-#endif
   }
 
   // 诊断入口：只回答"这台机器的设备身份是什么"，不碰信令、不监听。
   // 为什么需要它：身份是否就位决定了 register 带的是真公钥还是占位串，而这条结论
   // 现在只有连上信令服务后才打得出来——排障与自动化断言都要先起一个服务器，太重。
   if (print_identity) {
-#if defined(_WIN32)
     // 目录与容器名单独打两行，而不是塞进 identity=ready 那一行：
     // 那一行被 tools/test/e2e/device-identity-e2e.sh 按 key=value 解析，动它有回归风险；
     // 这两项是给人看的诊断信息，多两行没有任何脚本依赖。
@@ -481,11 +502,8 @@ int main(int argc, char** argv) {
                                                            identity.identity.fingerprint_sha256_hex)
                     .c_str());
     return 0;
-#else
-    std::printf("identity=absent reason=%s\n", "当前平台没有设备身份实现");
-    return 1;
-#endif
   }
+
 
   // 走信令时把「监听地址」与「对外公布地址」分开决策。纯逻辑在 lan_address.hpp
   // （可单测），这里只负责喂入本机探测到的 IPv4；显式 --advertise 优先。
@@ -576,12 +594,29 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "host: 媒体引擎初始化失败（%s）\n", nycdesk::StatusName(initialized));
       return 1;
     }
-    if (!config.echo_only && !no_input) {
+    // 注入授权：Linux 侧默认**拒绝**（长驻不等于默认放权），必须显式 --allow-input；
+    // Windows 侧保持既有行为（默认允许），否则历史脚本会静默退化成「只传画面」。
+#if defined(_WIN32)
+    const bool input_authorized = !no_input && (allow_input_explicit ? allow_input : true);
+#else
+    const bool input_authorized = allow_input && !no_input;
+#endif
+    if (!config.echo_only && input_authorized) {
       config.input = &engine->input();
     }
     if (no_input) {
       // 不注入时也要说清：日志里"没有输入"与"输入被关了"是两件事。
       std::fprintf(stderr, "host: 远程输入已禁用（--no-input），本次会话只传画面\n");
+    } else if (!input_authorized) {
+      // 这条必须打：运维看到「点了没反应」时，第一件事是确认被控端到底授没授权。
+      std::fprintf(stderr,
+                   "host: 远程输入未授权（Linux 默认拒绝；需要注入请显式 --allow-input），"
+                   "本次会话只传画面\n");
+      std::printf("input_authorization=denied reason=no-allow-input\n");
+      std::fflush(stdout);
+    } else {
+      std::printf("input_authorization=granted\n");
+      std::fflush(stdout);
     }
     if (need_capture) {
       config.capture = &engine->capture();
@@ -625,12 +660,8 @@ int main(int argc, char** argv) {
     }
 
     signaling = std::make_unique<nycdesk::signaling::Client>();
-    nycdesk::signaling::DialOptions options{};
-    options.host = signaling_host;
-    options.port = signaling_port;
-    options.spki_pin_sha256_hex = tls_pin;
-    options.timeout_ms = 5000;
-    const nycdesk::Status dialed = signaling->Dial(options);
+    const nycdesk::Status dialed = nycdesk::signaling::DialSignaling(
+        signaling.get(), signaling_host, signaling_port, tls_pin, 5000);
     if (!nycdesk::IsOk(dialed)) {
       std::fprintf(stderr, "host: 连接信令服务失败（%s）\n", nycdesk::StatusName(dialed));
       return 1;
@@ -651,27 +682,19 @@ int main(int argc, char** argv) {
     // 拿不到身份时**如实说**（stderr + 结构化事件），并回退到既有占位串：那把字符串不是身份，
     // 只是让 schema 里 required 的字段仍有值；服务端的 TOFU 对固定字符串没有任何约束力，
     // 所以这条路径必须留下「身份未就位」的证据，不能静默。
-    std::string identity_fingerprint;
-    std::string identity_error;
-    std::vector<std::uint8_t> identity_public_key;
-    {
-      nycdesk::platform::HandshakeIdentity handshake =
-          nycdesk::platform::LoadHandshakeIdentity(identity_dir);
-      identity_public_key = std::move(handshake.public_key_spki);
-      identity_fingerprint = std::move(handshake.fingerprint_hex);
-      identity_error = std::move(handshake.error);
-    }
+    nycdesk::platform::HandshakeIdentity identity =
+        nycdesk::platform::LoadHandshakeIdentity(identity_dir);
     {
       nycdesk::log::Event identity_event("device.identity");
       identity_event.Role("host");
-      if (!identity_public_key.empty()) {
+      if (!identity.public_key_spki.empty()) {
         // 只打指纹前 8 字节：完整指纹与公钥都不是机密，但日志里没有它们的用途。
         identity_event.Text("status", "ready").Text(
-            "fingerprint", nycdesk::platform::ShortFingerprint(identity_fingerprint));
+            "fingerprint", nycdesk::platform::ShortFingerprint(identity.fingerprint_hex));
         std::printf("identity=ready fingerprint=%s\n",
-                    nycdesk::platform::ShortFingerprint(identity_fingerprint).c_str());
+                    nycdesk::platform::ShortFingerprint(identity.fingerprint_hex).c_str());
       } else {
-        identity_event.Text("status", "unavailable").Text("reason", identity_error);
+        identity_event.Text("status", "unavailable").Text("reason", identity.error);
         // 设计稿 §5：身份不可用时**降级成"没有身份"，绝不降级成"假装有身份"**。
         // 但 register.pub_key 在 schema 里是 required=true（rev 8），空值过不了生成物的
         // Validate()——所以这里仍写一个**明确不是密钥**的标记串，并在同一行日志里说清它是什么。
@@ -680,19 +703,19 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "host: 设备身份不可用（%s），本次注册不带真公钥，服务端 TOFU 不绑定身份；"
                      "排查后重启即可，无需重新配对\n",
-                     identity_error.c_str());
+                     identity.error.c_str());
         std::printf("identity=unavailable\n");
       }
       nycdesk::log::EventSink(std::cout).Write(identity_event);
     }
 
     nycdesk::protocol::SignalingRegister request{};
-    if (!identity_public_key.empty()) {
+    if (!identity.public_key_spki.empty()) {
       // device_id 由公钥指纹派生（schema 里它的 doc 就是「设备稳定标识」）：跨重启稳定、
       // 与身份同生共死。丢钥匙＝新设备，不需要再维护第二个持久字段。
       request.device_id =
-          nycdesk::platform::DeviceIdFromFingerprint("nycdesk-host", identity_fingerprint);
-      request.pub_key = identity_public_key;
+          nycdesk::platform::DeviceIdFromFingerprint("nycdesk-host", identity.fingerprint_hex);
+      request.pub_key = identity.public_key_spki;
     } else {
       // 老路径：占位串 + 每次运行随机的 device_id（P2.1 之前的原样行为）。
       request.device_id = "nycdesk-host-" +
@@ -803,7 +826,40 @@ int main(int argc, char** argv) {
   if (via_relay) {
     config.link_lost = &link_lost;
   }
-  status = nycdesk::session::RunHost(config);
+
+  // 长驻：一条会话结束后**继续监听同一端口**。与 systemd 的 Restart=always 是两件事 ——
+  // 后者兜进程崩溃，这里兜「会话正常结束」（对端 Bye、max_messages 到点、握手失败）。
+  // 端口必须固定：端口 0 会让每次重启换一个端口，而信令服务里登记的候选地址就作废了。
+  if (serve_forever && config.port == 0) {
+    std::fprintf(stderr, "host: --serve 需要固定端口（--listen <addr>:<port>），端口 0 会每次换端口\n");
+    return 2;
+  }
+  if (serve_forever) {
+    std::uint32_t backoff_ms = 200;
+    std::uint32_t session_index = 0;
+    while (true) {
+      status = nycdesk::session::RunHost(config);
+      if (config.stop_requested != nullptr && config.stop_requested->load()) {
+        break;
+      }
+      ++session_index;
+      std::printf("serve_session_end index=%u status=%s\n", session_index,
+                  nycdesk::StatusName(status));
+      std::fflush(stdout);
+      // 正常收工就立刻回到监听；连续失败才退避（否则一个坏掉的端口会把 CPU 打满）。
+      if (nycdesk::IsOk(status)) {
+        backoff_ms = 200;
+        continue;
+      }
+      std::fprintf(stderr, "host: 会话以 %s 结束，%ums 后重新监听（长驻模式）\n",
+                   nycdesk::StatusName(status), backoff_ms);
+      std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
+      backoff_ms = backoff_ms * 2 > serve_backoff_max_ms ? serve_backoff_max_ms : backoff_ms * 2;
+      status = nycdesk::Status::Ok;  // 重试本身不算失败
+    }
+  } else {
+    status = nycdesk::session::RunHost(config);
+  }
   // 重新授权：一条中继会话结束后再等下一张票。
   //
   // 票据一次性，所以"接着跑"只可能是新票 + 新会话 —— 旧连接在中继侧已经随它作废。
