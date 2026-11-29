@@ -27,6 +27,8 @@
 
 #include <wels/codec_api.h>
 
+#include "mini_test.hpp"
+
 #include "nycdesk/media/color_convert.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/quality.hpp"
@@ -309,6 +311,19 @@ inline RoundTrip RoundTripCheck(const std::uint8_t* bitstream, std::size_t size,
   trip.psnr_db = nycdesk::media::PsnrY(quality);
   std::printf("  psnr_y_db=%.3f\n", trip.psnr_db);
   return trip;
+}
+
+// 「解回去必须过」的断言：尺寸、四象限、整帧 PSNR 三条一次判完。
+// 为什么要有这一层：两个套件（编码器契约、引擎端到端）各自抄一遍四条 CHECK 时，
+// PSNR 门槛就会在某一次改动里从 35 悄悄变成 30，而没人看得出。
+inline void RequireRoundTrip(const std::uint8_t* bitstream, std::size_t size,
+                             const std::vector<std::uint8_t>& reference, std::uint32_t ref_stride,
+                             std::uint32_t width, std::uint32_t height, int tolerance) {
+  const RoundTrip trip = RoundTripCheck(bitstream, size, reference, ref_stride, width, height, tolerance);
+  CHECK(trip.decoded);
+  CHECK(trip.Matches(width, height));
+  CHECK(trip.quadrants_ok);
+  CHECK(trip.psnr_db >= 35.0);
 }
 
 }  // namespace test_support

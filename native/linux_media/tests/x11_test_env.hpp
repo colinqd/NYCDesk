@@ -16,6 +16,7 @@
 #define NYCDESK_LINUX_MEDIA_TESTS_X11_TEST_ENV_HPP_
 
 #include <memory>
+#include <string>
 
 namespace nycdesk {
 namespace linux_media {
@@ -111,6 +112,25 @@ class TwoMonitorFixture {
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
+};
+
+// 作用域内改一个环境变量，出作用域自动还原。
+//
+// 为什么必须有：负向用例（没有 DISPLAY 时必须返回 IoError / 空屏表）要「真的不可用」，
+// 于是先 unsetenv 再断言。手写的「保存 → 改 → 恢复」在断言失败提前 return 时就不会执行，
+// 之后的用例全部跑在一个没有 DISPLAY 的进程里，失败信息指向完全无关的地方。
+// value 为 nullptr 表示删除该变量。
+class ScopedEnv {
+ public:
+  ScopedEnv(const char* name, const char* value = nullptr);
+  ~ScopedEnv();
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+ private:
+  std::string name_;
+  std::string saved_;
+  bool had_value_{false};
 };
 
 }  // namespace x11_test

@@ -100,13 +100,7 @@ TEST(h264_encoder_roundtrip_quadrant_colors) {
   CHECK_EQ(reference.size(), static_cast<std::size_t>(kWidth) * kHeight);
 
   // 解回去：尺寸、四象限中心点、整帧 PSNR 都在这个函数里判（门槛与 Windows 侧同口径 35 dB）。
-  const ts::RoundTrip trip =
-      ts::RoundTripCheck(bitstream.data(), bitstream.size(),
-                                                        reference, kWidth, kWidth, kHeight, 8);
-  CHECK(trip.decoded);
-  CHECK(trip.Matches(kWidth, kHeight));
-  CHECK(trip.quadrants_ok);
-  CHECK(trip.psnr_db >= 35.0);
+  ts::RequireRoundTrip(bitstream.data(), bitstream.size(), reference, kWidth, kWidth, kHeight, 8);
 
   encoder->Shutdown();
   delete encoder;

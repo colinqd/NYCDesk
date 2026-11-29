@@ -10,8 +10,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <string>
 #include <vector>
 
 #include "display_enum.hpp"
@@ -195,14 +193,8 @@ TEST(x11_display_find_monitor_semantics) {
 
 TEST(x11_display_without_display_is_empty_table) {
   // 平台门面的契约是「枚举失败返回空表、不抛异常」：DISPLAY 不可用时正是这条路径。
-  const char* previous = std::getenv("DISPLAY");
-  const std::string saved = previous != nullptr ? std::string(previous) : std::string();
-  unsetenv("DISPLAY");
+  const ScopedEnv no_display("DISPLAY");
 
   CHECK(EnumerateMonitors().empty());
   CHECK(EnumerateDisplays().empty());
-
-  if (!saved.empty()) {
-    setenv("DISPLAY", saved.c_str(), 1);
-  }
 }

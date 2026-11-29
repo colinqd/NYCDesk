@@ -50,6 +50,7 @@ Future<void> pumpSessionShellPage(
   ValueListenable<ui.Image?>? cpuFrames,
   int Function(DesktopInputEvent event)? onInput,
   int Function(String text, int replaceLen)? onText,
+  SessionLiveState? live,
   int pumps = 1,
 }) async {
   tester.view.devicePixelRatio = 1.0;
@@ -62,6 +63,7 @@ Future<void> pumpSessionShellPage(
       cpuFrames: cpuFrames,
       onInput: onInput,
       onText: onText,
+      live: live,
     ),
   ));
   for (int index = 0; index < pumps; ++index) {

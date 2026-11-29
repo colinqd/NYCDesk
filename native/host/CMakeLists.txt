@@ -110,7 +110,9 @@ set_target_properties(nycdesk_ffi PROPERTIES OUTPUT_NAME nycdesk_ffi)
 # FFI 冒烟：直接链 .so（不是 dlopen），所以「Dart 要的符号没导出」在链接期就红。
 enable_testing()
 add_executable(ffi_linux_smoke ${CMAKE_CURRENT_SOURCE_DIR}/../ffi/tests/ffi_linux_smoke.cpp)
-target_include_directories(ffi_linux_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ffi)
+# 用例骨架复用 tests/native 的 mini_test（与 Windows 侧同一套 CHECK/TEST 口径）。
+target_include_directories(ffi_linux_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ffi
+                                                  ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/native)
 target_compile_options(ffi_linux_smoke PRIVATE ${NYCDESK_LINUX_FLAGS})
 target_link_libraries(ffi_linux_smoke PRIVATE nycdesk_ffi)
 add_test(NAME ffi_linux_smoke COMMAND ffi_linux_smoke)

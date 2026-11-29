@@ -10,8 +10,6 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <string>
 #include <vector>
 
 #include "x11_capture.hpp"
@@ -194,14 +192,12 @@ TEST(x11_capture_acquire_before_init_is_not_found) {
 }
 
 TEST(x11_capture_without_display_is_io_error) {
-  const char* previous = std::getenv("DISPLAY");
-  const std::string saved = previous != nullptr ? std::string(previous) : std::string();
   // 负向用例要的是「真的不可用」，不是「偶发不可用」：DISPLAY 直接取消设置。
   // 同时把重试间隔压到 1ms —— 这条断言的是「最终返回 IoError」，没必要真等 1.5s。
-  const char* previous_delay = std::getenv("NYCDESK_X11_OPEN_DELAY_MS");
-  const std::string saved_delay = previous_delay != nullptr ? std::string(previous_delay) : std::string();
-  unsetenv("DISPLAY");
-  setenv("NYCDESK_X11_OPEN_DELAY_MS", "1", 1);
+  // 两个变量都用作用域守卫：断言失败提前 return 时也必须还原，否则后面的用例
+  // 会跑在一个没有 DISPLAY 的进程里（失败信息指向完全无关的地方）。
+  const ScopedEnv no_display("DISPLAY");
+  const ScopedEnv fast_retry("NYCDESK_X11_OPEN_DELAY_MS", "1");
 
   X11CaptureBackend backend(true);
   CaptureRequest request;
@@ -209,15 +205,6 @@ TEST(x11_capture_without_display_is_io_error) {
   CHECK_EQ(backend.Init(request), Status::IoError);
   CHECK(!backend.shm_active());
   backend.Shutdown();
-
-  if (!saved.empty()) {
-    setenv("DISPLAY", saved.c_str(), 1);
-  }
-  if (!saved_delay.empty()) {
-    setenv("NYCDESK_X11_OPEN_DELAY_MS", saved_delay.c_str(), 1);
-  } else {
-    unsetenv("NYCDESK_X11_OPEN_DELAY_MS");
-  }
 }
 
 namespace {

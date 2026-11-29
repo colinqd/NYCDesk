@@ -370,6 +370,34 @@ bool TwoMonitorFixture::ok() const { return impl_ != nullptr && impl_->applied; 
 
 unsigned TwoMonitorFixture::half() const { return impl_ != nullptr ? impl_->half : 0; }
 
+ScopedEnv::ScopedEnv(const char* name, const char* value) : name_(name == nullptr ? "" : name) {
+  if (name_.empty()) {
+    return;
+  }
+  const char* previous = std::getenv(name_.c_str());
+  if (previous != nullptr) {
+    saved_ = previous;
+    had_value_ = true;
+  }
+  if (value == nullptr) {
+    unsetenv(name_.c_str());
+  } else {
+    setenv(name_.c_str(), value, 1);
+  }
+}
+
+ScopedEnv::~ScopedEnv() {
+  if (name_.empty()) {
+    return;
+  }
+  // 只还原自己动过的变量：调用方在作用域里再改同一变量时，这里仍按进入时的值还原。
+  if (had_value_) {
+    setenv(name_.c_str(), saved_.c_str(), 1);
+  } else {
+    unsetenv(name_.c_str());
+  }
+}
+
 }  // namespace x11_test
 }  // namespace linux_media
 }  // namespace nycdesk
