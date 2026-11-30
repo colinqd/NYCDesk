@@ -67,6 +67,104 @@ List<MenuItem> controlledTrayMenuItems(
 
 String _stateLabel(ControlledPhase phase) => '当前状态：${controlledPhaseLabel(phase)}';
 
+/// 托盘插件的可注入缝。产品实现只转发给 tray_manager（见 [PluginTraySink]）。
+///
+/// 为什么要这层：App 关窗＝最小化到托盘、进程继续跑，所以「有没有真的装上图标」
+/// 决定用户还能不能找回程序 —— 少了图标就是不可恢复状态。这个事实必须能在
+/// 没有 Windows shell 的 CI 里断言，否则顺序写错也一路绿。
+abstract class TraySink {
+  void addListener(TrayListener listener);
+
+  Future<void> setIcon(String iconPath);
+
+  Future<void> setToolTip(String toolTip);
+
+  Future<void> setContextMenu(Menu menu);
+
+  /// 右键时把菜单弹出来（插件不会自动弹，必须显式调用）。
+  Future<void> popUpContextMenu();
+
+  Future<void> destroy();
+}
+
+class PluginTraySink implements TraySink {
+  const PluginTraySink();
+
+  @override
+  void addListener(TrayListener listener) => trayManager.addListener(listener);
+
+  @override
+  Future<void> setIcon(String iconPath) => trayManager.setIcon(iconPath);
+
+  @override
+  Future<void> setToolTip(String toolTip) => trayManager.setToolTip(toolTip);
+
+  @override
+  Future<void> setContextMenu(Menu menu) => trayManager.setContextMenu(menu);
+
+  @override
+  Future<void> popUpContextMenu() => trayManager.popUpContextMenu();
+
+  @override
+  Future<void> destroy() => trayManager.destroy();
+}
+
+/// 窗口侧的可注入缝（建窗、进出托盘、退出）。CI 没有真实窗口，同样要能在测试里断言。
+abstract class TrayWindowSink {
+  /// 建窗 + 显示 + 拦住关闭按钮（关闭＝隐藏到托盘）。
+  Future<void> prepare();
+
+  void addListener(WindowListener listener);
+
+  void removeListener(WindowListener listener);
+
+  Future<void> show();
+
+  Future<void> focus();
+
+  Future<void> hide();
+
+  Future<void> destroy();
+}
+
+class PluginWindowSink implements TrayWindowSink {
+  const PluginWindowSink();
+
+  @override
+  Future<void> prepare() async {
+    await windowManager.ensureInitialized();
+    const WindowOptions options = WindowOptions(
+      size: Size(1280, 820),
+      minimumSize: Size(900, 600),
+      center: true,
+      title: 'NYCDesk',
+    );
+    await windowManager.waitUntilReadyToShow(options, () async {
+      await windowManager.show();
+      await windowManager.focus();
+    });
+    await windowManager.setPreventClose(true);
+  }
+
+  @override
+  void addListener(WindowListener listener) => windowManager.addListener(listener);
+
+  @override
+  void removeListener(WindowListener listener) => windowManager.removeListener(listener);
+
+  @override
+  Future<void> show() => windowManager.show();
+
+  @override
+  Future<void> focus() => windowManager.focus();
+
+  @override
+  Future<void> hide() => windowManager.hide();
+
+  @override
+  Future<void> destroy() => windowManager.destroy();
+}
+
 
 class AppTrayController with TrayListener, WindowListener {
   AppTrayController({
@@ -76,7 +174,13 @@ class AppTrayController with TrayListener, WindowListener {
     this.autostart,
     this.onCloseRequested,
     this.onFirstMinimize,
-  });
+    TraySink? tray,
+    TrayWindowSink? window,
+  })  : _tray = tray ?? const PluginTraySink(),
+        _window = window ?? const PluginWindowSink();
+
+  final TraySink _tray;
+  final TrayWindowSink _window;
 
   final ControlledSessionController session;
 
@@ -106,24 +210,17 @@ class AppTrayController with TrayListener, WindowListener {
 
   /// 托盘/窗口管理器失败不应让 App 起不来（例如 Linux 上没有 AppIndicator 实现）。
   Future<void> init() async {
-    await windowManager.ensureInitialized();
-    const WindowOptions options = WindowOptions(
-      size: Size(1280, 820),
-      minimumSize: Size(900, 600),
-      center: true,
-      title: 'NYCDesk',
-    );
-    await windowManager.waitUntilReadyToShow(options, () async {
-      await windowManager.show();
-      await windowManager.focus();
-    });
-    // 关窗 = 最小化到托盘；只有菜单里的「退出」才真的退出。
-    await windowManager.setPreventClose(true);
-    windowManager.addListener(this);
+    // 关窗 = 最小化到托盘；只有菜单里的「退出」才真的退出（拦住关闭是 prepare 的活）。
+    await _window.prepare();
+    _window.addListener(this);
     try {
-      trayManager.addListener(this);
-      await _syncTray();
+      _tray.addListener(this);
+      // 顺序在这里是语义的一部分：_syncTray 首行 `if (!_initialized) return;`，
+      // 标志位晚于它设置，启动那次同步就整条被吞掉 —— setIcon 从没被调用，
+      // 闲置态永远没有托盘图标（只有 phase 变化才补上）。而关窗只是隐藏窗口，
+      // 于是用户既找不到窗口也找不到图标。
       _initialized = true;
+      await _syncTray();
     } catch (error) {
       debugPrint('tray 不可用：$error');
     }
@@ -153,9 +250,9 @@ class AppTrayController with TrayListener, WindowListener {
       }
     }
     try {
-      await trayManager.setIcon(active ? kTrayIconControlled : kTrayIconIdle);
-      await trayManager.setToolTip(_toolTip());
-      await trayManager.setContextMenu(Menu(
+      await _tray.setIcon(active ? kTrayIconControlled : kTrayIconIdle);
+      await _tray.setToolTip(_toolTip());
+      await _tray.setContextMenu(Menu(
         items: controlledTrayMenuItems(
           session.phase,
           onShow: () => unawaited(_showWindow()),
@@ -224,8 +321,8 @@ class AppTrayController with TrayListener, WindowListener {
   }
 
   Future<void> _showWindow() async {
-    await windowManager.show();
-    await windowManager.focus();
+    await _window.show();
+    await _window.focus();
   }
 
   /// 退出前先断开：否则宿主进程会留在后台继续监听，而 GUI 已经不在了。
@@ -236,13 +333,13 @@ class AppTrayController with TrayListener, WindowListener {
     _quitting = true;
     await session.deny();
     session.removeListener(_onSessionChanged);
-    windowManager.removeListener(this);
+    _window.removeListener(this);
     try {
-      await trayManager.destroy();
+      await _tray.destroy();
     } catch (error) {
       debugPrint('tray 销毁失败：$error');
     }
-    await windowManager.destroy();
+    await _window.destroy();
   }
 
   @override
@@ -265,26 +362,45 @@ class AppTrayController with TrayListener, WindowListener {
       unawaited(ask());
       return;
     }
-    unawaited(windowManager.hide());
+    unawaited(_window.hide());
   }
 
   /// 托盘图标**双击**＝显示主页面（Windows 的常规预期）；右键才出菜单。
   ///
-  /// 插件只给 mouseUp/mouseDown，不区分双击，所以自己按时间窗判定：
-  /// 两次抬起在 [kDoubleClickWindow] 内算双击。单击不做任何事——托盘图标是常驻指示，
+  /// 插件不区分单击/双击，只把点击回调上来，所以自己按时间窗判定：
+  /// 两次点击在 [kDoubleClickWindow] 内算双击。单击不做任何事——托盘图标是常驻指示，
   /// 点一下就弹出窗口会让"只想看一眼状态"变成打断手上的活。
   static const Duration kDoubleClickWindow = Duration(milliseconds: 400);
+
+  /// 一次点击在插件里可能拆成两条回调：macOS 分 mouseDown + mouseUp，
+  /// Windows 只在抬起时发一条（名字却叫 MouseDown）。不去重的话 macOS 上
+  /// 每次单击都会被自己配成"双击"，窗口被点一下就弹出来。
+  static const Duration kSameClickWindow = Duration(milliseconds: 60);
   DateTime? _lastTrayClick;
 
-  @override
-  void onTrayIconMouseUp() {
+  void _trayClicked() {
     final DateTime now = DateTime.now();
     final DateTime? last = _lastTrayClick;
+    if (last != null && now.difference(last) < kSameClickWindow) {
+      return;
+    }
     _lastTrayClick = now;
     if (last != null && now.difference(last) <= kDoubleClickWindow) {
       unawaited(_showWindow());
     }
   }
+
+  @override
+  void onTrayIconMouseDown() => _trayClicked();
+
+  @override
+  void onTrayIconMouseUp() => _trayClicked();
+
+  /// 右键＝菜单。插件只负责告诉我们"右键了"，弹菜单要自己调 ——
+  /// 不调的话右键什么都不发生，而窗口此时可能已经藏在托盘里，
+  /// 用户没有别的入口去"显示主页面"或"退出"。
+  @override
+  void onTrayIconRightMouseDown() => unawaited(_tray.popUpContextMenu());
 
   @override
   void onTrayMenuItemClick(MenuItem menuItem) {
