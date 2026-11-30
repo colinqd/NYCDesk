@@ -232,16 +232,22 @@ std::string ResolveDirectory(const std::string& directory) {
 
 }  // namespace
 
-std::string DefaultIdentityDirectory() {
+std::string DefaultAppDataDirectory() {
   const char* xdg = std::getenv("XDG_CONFIG_HOME");
   if (xdg != nullptr && xdg[0] != '\0') {
-    return JoinPath(std::string(xdg), "nycdesk/identity");
+    return JoinPath(std::string(xdg), "nycdesk");
   }
   const std::string home = HomeDirectory();
   if (home.empty()) {
     return std::string();
   }
-  return JoinPath(home, ".config/nycdesk/identity");
+  return JoinPath(JoinPath(home, ".config"), "nycdesk");
+}
+
+std::string DefaultIdentityDirectory() {
+  // 与设置文件同族：两者都是"只属于这个用户"的状态（见头文件）。
+  const std::string base = DefaultAppDataDirectory();
+  return base.empty() ? std::string() : JoinPath(base, "identity");
 }
 
 std::string ContainerNameForDirectory(const std::string& directory) {

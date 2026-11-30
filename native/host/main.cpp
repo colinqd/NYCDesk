@@ -33,6 +33,7 @@
 #include "lan_address.hpp"
 #include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/host_settings.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/platform/display.hpp"
@@ -47,6 +48,7 @@
 // Windows = CNG 容器 + 不可导出策略，Linux = 本用户私有的 EC 密钥文件。
 // 放在这里而不是 #if _WIN32 里面，是因为「Linux 宿主没有身份」正是本交付要消掉的缺口。
 #include "nycdesk/platform/device_identity.hpp"
+#include "nycdesk/platform/app_data_directory.hpp"
 
 #if defined(_WIN32)
 // 会话控制（锁屏 + 隐私遮罩）只有 Windows 实现。非 Windows 宿主不注入后端，
@@ -62,7 +64,10 @@ constexpr const char* kSignalingHelp =
     "  --via-relay           不监听本地端口：等信令推送中继授权后向中继拨号（需 --via-signaling）\n"
     "  --relay-wait-ms <n>   等中继授权的预算（默认 20000）\n"
     "  --relay-reauth        中继会话结束后继续等下一张票（默认关：一条会话就退）\n"
-    "  --relay-sessions <n>  --relay-reauth 时最多服务几条会话（默认 4）\n";
+    "  --relay-sessions <n>  --relay-reauth 时最多服务几条会话（默认 4）\n"
+    "  --pair-code <6 位数字> 自设配对码：长期有效，直到下次改码（缺省 = 服务器随机生成一次性码）\n"
+    "  --settings-file <path> 自设配对码的保存位置（默认 %LOCALAPPDATA%\\NYCDesk\\host-settings.json）\n"
+    "  --reset-pair-code      清除本机保存的自设配对码后退出（下次运行回到随机码）\n";
 
 // 通用 addr:port 解析（--via-signaling 用；--listen 已有自己的 ParseListen）。
 bool ParseEndpoint(const char* text, char* host, std::size_t host_capacity, std::uint16_t* port) {
@@ -259,6 +264,12 @@ int main(int argc, char** argv) {
   bool serve_forever = false;
   std::uint32_t serve_backoff_max_ms = 5000;
   bool reset_identity = false;
+  // 自设配对码（schema_rev 17）：空 = 沿用服务器随机码（老行为）。
+  // 两个来源：CLI 显式给的（--pair-code）优先，其次是本机保存的那一份。
+  std::string preset_pair_code;
+  std::string settings_file;
+  bool pair_code_from_cli = false;
+  bool reset_pair_code = false;
   nycdesk::transport::TlsServerIdentityOptions session_identity_options;
   bool insecure_plaintext = false;
   char advertise_addr[64] = {0};
@@ -430,6 +441,30 @@ int main(int argc, char** argv) {
       reset_identity = true;
       continue;
     }
+    if (is("--pair-code") && has_value) {
+      preset_pair_code = argv[++index];
+      // 格式在这里就拒：服务端也会拒（协议是公开的，本地校验不算数），但宿主先拒能给出
+      // 一条"改 --pair-code"的提示，而不是连上服务器拿一句 PAIR_CODE_INVALID。
+      // 不回显收到的值：用户可能把别的凭证粘到了这个参数上。
+      if (!nycdesk::host::ValidPresetPairCode(preset_pair_code)) {
+        std::fprintf(stderr, "--pair-code 需要 6 位十进制数字（收到的不是）\n");
+        return 2;
+      }
+      pair_code_from_cli = true;
+      continue;
+    }
+    if (is("--settings-file") && has_value) {
+      settings_file = argv[++index];
+      if (settings_file.empty()) {
+        std::fprintf(stderr, "--settings-file 需要非空路径\n");
+        return 2;
+      }
+      continue;
+    }
+    if (is("--reset-pair-code")) {
+      reset_pair_code = true;
+      continue;
+    }
     if (is("--tls-cert-pfx") && has_value) {
       session_identity_options.pfx_path = argv[++index];
       continue;
@@ -474,6 +509,41 @@ int main(int argc, char** argv) {
     }
     std::printf("identity=reset\n");
     return 0;
+  }
+
+  // 设置文件的位置只解析一次：显式 --settings-file 优先，否则用平台默认目录
+  // （与设备身份同目录，见 docs/pairing-codes.md）。空串 = 这台机器上没有私有目录，
+  // 后面的读/写会各自报"无法持久化"，不会退化成写到当前目录。
+  std::string settings_target = settings_file;
+  if (settings_target.empty()) {
+    // 文件名在这里拼而不是在平台层：平台层只回答"本用户的私有目录在哪"，
+    // 具体文件叫什么属于这个薄壳的产品决定（boundary 规则 ③ 也不许平台层出现格式字样）。
+    const std::string app_data = nycdesk::platform::DefaultAppDataDirectory();
+    if (!app_data.empty()) {
+      settings_target = app_data + "/host-settings.json";
+    }
+  }
+
+  // 清除自设配对码：与 --reset-identity 同一口气（删掉就退出，不顺手重建）。
+  // 它是「回到随机码」的唯一合法入口 —— 用户忘了自己设过什么，或者码泄漏要作废。
+  if (reset_pair_code) {
+    const nycdesk::Status cleared = nycdesk::host::ClearHostSettings(settings_target);
+    if (!nycdesk::IsOk(cleared)) {
+      std::printf("pair_code=reset-failed reason=%s path=%s\n", nycdesk::StatusName(cleared),
+                  settings_target.c_str());
+      return 1;
+    }
+    std::printf("pair_code=reset\n");
+    return 0;
+  }
+
+  // 自设码只对信令注册有意义：直连模式（--listen）没有「码 → 设备」这一跳。
+  // 不告警就忽略它，用户会以为设上了 —— 于是主控端拿着一个不存在的码一直连不上。
+  if (!preset_pair_code.empty() && signaling_host[0] == '\0') {
+    std::fprintf(stderr,
+                 "host: --pair-code 只影响信令注册（需要 --via-signaling）；"
+                 "直连模式不使用配对码\n");
+    return 2;
   }
 
   // 诊断入口：只回答"这台机器的设备身份是什么"，不碰信令、不监听。
@@ -647,6 +717,29 @@ int main(int argc, char** argv) {
   std::atomic<bool> heartbeat_stop{false};
   std::thread heartbeat;
   if (signaling_host[0] != '\0') {
+    // 自设配对码的来源决议：CLI 显式给的优先；否则读本机保存的那一份。
+    //
+    // 为什么读不到就只告警、不退出：设置文件坏了不该让用户**连**都连不上。
+    // 退回去的行为是随机码（老行为），但必须大声说出来 —— 用户会以为自设码还在生效，
+    // 然后拿着它去主控端输，得到的是 PAIR_CODE_INVALID，而屏幕上什么提示都没有。
+    if (!pair_code_from_cli) {
+      const nycdesk::host::HostSettingsResult loaded =
+          nycdesk::host::LoadHostSettings(settings_target);
+      switch (loaded.status) {
+        case nycdesk::host::HostSettingsLoad::kLoaded:
+          preset_pair_code = loaded.settings.pair_code;
+          break;
+        case nycdesk::host::HostSettingsLoad::kMissing:
+          break;
+        case nycdesk::host::HostSettingsLoad::kUnreadable:
+          std::fprintf(stderr,
+                       "host: 自设配对码的设置文件不可用（%s），本次回到服务器随机码。\n"
+                       "host: 文件位置：%s（修好或用 --reset-pair-code 清掉后重启）\n",
+                       loaded.error.c_str(), settings_target.c_str());
+          std::printf("pair_code_settings=unreadable\n");
+          break;
+      }
+    }
     if (tls_pin.empty()) {
       std::fprintf(stderr, "host: --via-signaling 必须同时给 --tls-pin（TLS 1.3 SPKI pin）\n");
       return 2;
@@ -753,19 +846,59 @@ int main(int argc, char** argv) {
     if (config.tls_identity != nullptr) {
       request.session_pin = std::string(config.tls_identity->SpkiPin());
     }
+    // 自设配对码（schema_rev 17）：空 = 服务器随机生成（老行为，wire 上也不发这个键）。
+    request.pair_code = preset_pair_code;
 
     nycdesk::protocol::SignalingRegisterReply reply{};
     const nycdesk::Status registered = signaling->Register(request, &reply);
     if (!nycdesk::IsOk(registered)) {
+      const std::string error_code = signaling->last_error().code;
+      if (error_code == "PAIR_CODE_TAKEN") {
+        // 明确拒绝，**不**静默换成随机码：用户会以为自设码生效了，实际主控端输进去的
+        // 是另一个码，于是"连不上"没有任何线索。这里的处置只有两个 —— 换码，或把占用
+        // 这个码的那台被控端停掉。
+        std::fprintf(stderr,
+                     "host: 自设配对码 %s 已被另一台**在线**被控端占用（服务端 PAIR_CODE_TAKEN）。\n"
+                     "host: 换一个码重试：--pair-code <6 位数字>；查看本机保存的位置：%s\n"
+                     "host: 本次启动已终止，没有注册，也不会改成随机码。\n",
+                     preset_pair_code.c_str(), settings_target.c_str());
+        std::printf("pair_code_conflict code=PAIR_CODE_TAKEN\n");
+        std::fflush(stdout);
+        return 2;
+      }
       std::fprintf(stderr, "host: 注册信令失败（%s code=%s）\n", nycdesk::StatusName(registered),
-                   signaling->last_error().code.c_str());
+                   error_code.c_str());
       return 1;
     }
+
+    // 只有服务端确认了才落盘：注册失败（含 PAIR_CODE_TAKEN）不该覆盖本机已经能用的旧码。
+    // 写失败同样不许静默 —— 用户以为设上了，重启后却回到随机码。
+    if (!preset_pair_code.empty() && pair_code_from_cli) {
+      const nycdesk::Status saved = nycdesk::host::SaveHostSettings(
+          settings_target, nycdesk::host::HostSettings{preset_pair_code});
+      if (!nycdesk::IsOk(saved)) {
+        std::fprintf(stderr,
+                     "host: 自设配对码已生效，但保存失败（%s）—— 重启后会回到随机码。\n"
+                     "host: 目标路径：%s\n",
+                     nycdesk::StatusName(saved), settings_target.c_str());
+        std::printf("pair_code_persist=failed reason=%s\n", nycdesk::StatusName(saved));
+      } else {
+        std::printf("pair_code_persist=saved path=%s\n", settings_target.c_str());
+      }
+    }
+
     std::printf("pair_code=%s device_id=%s candidate=%s:%u signaling=%s:%u tls=%s\n",
                 reply.pair_code.c_str(), reply.device_id.c_str(), candidate_addr,
                 static_cast<unsigned>(candidate.port), signaling_host,
                 static_cast<unsigned>(signaling_port),
                 signaling->tls_version().c_str());
+    if (preset_pair_code.empty()) {
+      std::printf("pair_code_source=random\n");
+    } else {
+      // 长期有效：不跟 TTL，也不随一次连接失效。打印出来是为了让"这次到底用的哪个码、
+      // 会不会过期"在日志里能直接读到，而不是靠读代码推断。
+      std::printf("pair_code_source=preset expires=never\n");
+    }
     std::fflush(stdout);
     nycdesk::log::Event registered_event("signaling.registered");
     registered_event.Role("host")
