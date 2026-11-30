@@ -58,17 +58,6 @@
 
 namespace {
 
-constexpr const char* kSignalingHelp =
-    "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
-    "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
-    "  --via-relay           不监听本地端口：等信令推送中继授权后向中继拨号（需 --via-signaling）\n"
-    "  --relay-wait-ms <n>   等中继授权的预算（默认 20000）\n"
-    "  --relay-reauth        中继会话结束后继续等下一张票（默认关：一条会话就退）\n"
-    "  --relay-sessions <n>  --relay-reauth 时最多服务几条会话（默认 4）\n"
-    "  --pair-code <6 位数字> 自设配对码：长期有效，直到下次改码（缺省 = 服务器随机生成一次性码）\n"
-    "  --settings-file <path> 自设配对码的保存位置（默认 %LOCALAPPDATA%\\NYCDesk\\host-settings.json）\n"
-    "  --reset-pair-code      清除本机保存的自设配对码后退出（下次运行回到随机码）\n";
-
 // 通用 addr:port 解析（--via-signaling 用；--listen 已有自己的 ParseListen）。
 bool ParseEndpoint(const char* text, char* host, std::size_t host_capacity, std::uint16_t* port) {
   const char* colon = std::strrchr(text, ':');
@@ -123,6 +112,9 @@ void PrintUsage() {
       "  --serve                长驻：一条会话结束后继续监听同一端口（需固定 --listen 端口）\n"
       "  --serve-backoff-max <ms> 长驻时连续失败的最大退避（默认 5000）\n"
       "  --reset-identity       删除本机设备身份后退出（下次运行会生成新身份）\n"
+      "  --pair-code <6 位数字> 自设配对码：长期有效，直到下次改码（缺省 = 服务器随机生成一次性码）\n"
+      "  --settings-file <path> 自设配对码的保存位置（默认 %%LOCALAPPDATA%%\\NYCDesk\\host-settings.json）\n"
+      "  --reset-pair-code      清除本机保存的自设配对码后退出（下次运行回到随机码）\n"
       "  --help                 显示本帮助\n");
 }
 
