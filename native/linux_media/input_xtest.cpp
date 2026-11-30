@@ -3,9 +3,11 @@
 #include "input_xtest.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "display_enum.hpp"
@@ -66,7 +68,79 @@ constexpr int kWheelDown = 5;
 constexpr int kWheelLeft = 6;
 constexpr int kWheelRight = 7;
 
+// 字符之间的 settle：X 客户端处理 KeyPress 时按**当前**映射查 keysym，而本实现打完就要
+// 把映射还原。留给接收端的时间太短会丢字（xdotool 的 --delay 就是这件事），太长则把
+// 宿主会话线程的注入周期拖成瓶颈。6ms 是 xdotool 默认 12ms 的一半：本后端一次注入
+// 一整段文本，而不是每次调用一个字。
+constexpr int kTextCharSettleMs = 6;
+// 打完最后一个字到还原映射之间的等待：接收端此刻可能还没把最后那个事件读完。
+constexpr int kTextFlushSettleMs = 25;
+
+void SleepMs(int milliseconds) {
+  std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+}
+
 }  // namespace
+
+
+bool DecodeUtf8(std::string_view text, std::vector<std::uint32_t>* out) {
+  if (out == nullptr) {
+    return false;
+  }
+  out->clear();
+  std::size_t index = 0;
+  while (index < text.size()) {
+    const std::uint32_t lead = static_cast<unsigned char>(text[index]);
+    std::uint32_t codepoint = 0;
+    std::size_t extra = 0;
+    if (lead < 0x80) {
+      codepoint = lead;
+    } else if ((lead & 0xE0) == 0xC0) {
+      codepoint = lead & 0x1Fu;
+      extra = 1;
+    } else if ((lead & 0xF0) == 0xE0) {
+      codepoint = lead & 0x0Fu;
+      extra = 2;
+    } else if ((lead & 0xF8) == 0xF0) {
+      codepoint = lead & 0x07u;
+      extra = 3;
+    } else {
+      return false;  // 首字节不合法：孤立的续字节 0x80..0xBF、以及 0xF8..0xFF
+    }
+    if (index + extra >= text.size() && extra > 0) {
+      return false;  // 截断：声明的续字节比实际剩下的多
+    }
+    for (std::size_t offset = 1; offset <= extra; ++offset) {
+      const std::uint32_t continuation = static_cast<unsigned char>(text[index + offset]);
+      if ((continuation & 0xC0) != 0x80) {
+        return false;
+      }
+      codepoint = (codepoint << 6) | (continuation & 0x3Fu);
+    }
+    // 长度与码点必须自洽：拒绝超长编码（用两个字节表示 ASCII）与代理区。
+    if ((extra == 1 && codepoint < 0x80) || (extra == 2 && codepoint < 0x800) ||
+        (extra == 3 && codepoint < 0x10000) || codepoint > 0x10FFFF ||
+        (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
+      return false;
+    }
+    out->push_back(codepoint);
+    index += extra + 1;
+  }
+  return true;
+}
+
+std::uint32_t KeysymForCodepoint(std::uint32_t codepoint) {
+  if (codepoint == 0 || codepoint > 0x10FFFF) {
+    return 0;
+  }
+  if (codepoint >= 0xD800 && codepoint <= 0xDFFF) {
+    return 0;  // 代理区码点不是字符，没有 keysym
+  }
+  if (codepoint < 0x100) {
+    return codepoint;  // Latin-1 段：keysym 值等于码点（keysymdef.h 的规定）
+  }
+  return 0x01000000u | codepoint;  // Unicode keysym 段
+}
 
 struct XTestInputBackend::Impl {
   Display* display{nullptr};
@@ -81,6 +155,11 @@ struct XTestInputBackend::Impl {
   DisplayMap map;
   std::vector<int> pressed_keys;
   std::vector<int> pressed_buttons;
+  // 文本注入借用的空闲 keycode（0 = 还没找过；-1 = 这台机器没有可借的）。
+  int spare_keycode{0};
+  // 服务端当前的 keysyms-per-keycode。改映射时必须按这个宽度填数组，
+  // 填 1 会把整张键盘表的宽度压成 1，用户的 Shift 层当场消失。
+  int keysyms_per_code{0};
   Status open_status{Status::NotFound};
   char detail[160]{"not initialized"};
 
@@ -143,6 +222,69 @@ struct XTestInputBackend::Impl {
     }
     return Status::Ok;
   }
+
+  // 找一个**完全没有映射**的 keycode 借来用：从高往低扫，Xvfb 与主流 X 服务端
+  // 在 200 以上都留着大片空位。找不到就如实说这台机器不支持文本注入。
+  Status EnsureSpareKeycode() {
+    if (spare_keycode > 0) {
+      return Status::Ok;
+    }
+    if (spare_keycode < 0) {
+      return Status::NotSupported;
+    }
+    int min_keycode = 0;
+    int max_keycode = 0;
+    XDisplayKeycodes(display, &min_keycode, &max_keycode);
+    if (max_keycode <= 0) {
+      spare_keycode = -1;
+      Note("XDisplayKeycodes returned no keycode range");
+      return Status::NotSupported;
+    }
+    // 映射宽度从任意一个已映射的键上取（keycode 9 = Esc，任何布局都有）。
+    int per_code = 0;
+    KeySym* reference = XGetKeyboardMapping(display, static_cast<KeyCode>(min_keycode), 1, &per_code);
+    if (reference == nullptr || per_code <= 0) {
+      if (reference != nullptr) {
+        XFree(reference);
+      }
+      Note("XGetKeyboardMapping failed while measuring keysyms_per_keycode");
+      return Status::IoError;
+    }
+    XFree(reference);
+    keysyms_per_code = per_code;
+
+    for (int candidate = max_keycode; candidate > min_keycode; --candidate) {
+      int candidate_per = 0;
+      KeySym* row = XGetKeyboardMapping(display, static_cast<KeyCode>(candidate), 1, &candidate_per);
+      if (row == nullptr) {
+        continue;
+      }
+      bool all_unmapped = true;
+      for (int index = 0; index < candidate_per; ++index) {
+        if (row[index] != NoSymbol) {
+          all_unmapped = false;
+          break;
+        }
+      }
+      XFree(row);
+      if (all_unmapped) {
+        spare_keycode = candidate;
+        return Status::Ok;
+      }
+    }
+    spare_keycode = -1;
+    Note("no unmapped keycode available for text injection");
+    return Status::NotSupported;
+  }
+
+  Status SetSpareKeysym(KeySym symbol) {
+    std::vector<KeySym> row(static_cast<std::size_t>(keysyms_per_code), NoSymbol);
+    row[0] = symbol;
+    XChangeKeyboardMapping(display, spare_keycode, keysyms_per_code, row.data(), 1);
+    return Flush();
+  }
+
+  Status RestoreSpareKeysym() { return SetSpareKeysym(static_cast<KeySym>(NoSymbol)); }
 
   bool ButtonHeld(int button) const noexcept {
     return std::find(pressed_buttons.begin(), pressed_buttons.end(), button) != pressed_buttons.end();
@@ -378,6 +520,62 @@ Status XTestInputBackend::Key(ScanCode code, bool down, Modifiers modifiers) {
                              state.pressed_keys.end());
   }
   return state.Flush();
+}
+
+Status XTestInputBackend::Text(std::string_view utf8) {
+  Impl& state = *impl_;
+  const Status open = state.EnsureOpen();
+  if (!IsOk(open)) {
+    return open;
+  }
+  if (utf8.empty()) {
+    return Status::Ok;
+  }
+
+  std::vector<std::uint32_t> codepoints;
+  if (!DecodeUtf8(utf8, &codepoints)) {
+    state.Note("session.text is not valid UTF-8");
+    return Status::InvalidArgument;
+  }
+  const Status spare = state.EnsureSpareKeycode();
+  if (!IsOk(spare)) {
+    return spare;
+  }
+
+  for (std::size_t index = 0; index < codepoints.size(); ++index) {
+    const std::uint32_t symbol = KeysymForCodepoint(codepoints[index]);
+    if (symbol == 0) {
+      state.Note("codepoint has no X keysym (surrogate or out of range)");
+      state.RestoreSpareKeysym();
+      return Status::NotSupported;
+    }
+    const Status mapped = state.SetSpareKeysym(static_cast<KeySym>(symbol));
+    if (!IsOk(mapped)) {
+      state.RestoreSpareKeysym();
+      return mapped;
+    }
+    Status step = state.FakeKey(state.spare_keycode, true);
+    if (IsOk(step)) {
+      step = state.FakeKey(state.spare_keycode, false);
+    }
+    if (IsOk(step)) {
+      step = state.Flush();
+    }
+    if (!IsOk(step)) {
+      state.RestoreSpareKeysym();
+      return step;
+    }
+    SleepMs(index + 1 < codepoints.size() ? kTextCharSettleMs : kTextFlushSettleMs);
+  }
+
+  // 还原是**义务**：没还原等于悄悄改了用户的键盘布局，下一个字会打在错的映射上。
+  const Status restored = state.RestoreSpareKeysym();
+  if (!IsOk(restored)) {
+    state.Note("failed to restore the borrowed keycode mapping");
+    return restored;
+  }
+  state.Note("text injected via borrowed keycode; mapping restored");
+  return Status::Ok;
 }
 
 Status XTestInputBackend::ReleaseAll() {

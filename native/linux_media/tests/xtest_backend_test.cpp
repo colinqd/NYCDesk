@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "input_xtest.hpp"
 #include "platform_caps.hpp"
@@ -26,6 +27,8 @@ using nycdesk::NormPoint;
 using nycdesk::RelDelta;
 using nycdesk::ScanCode;
 using nycdesk::Status;
+using nycdesk::linux_media::DecodeUtf8;
+using nycdesk::linux_media::KeysymForCodepoint;
 using nycdesk::linux_media::ProbeDetail;
 using nycdesk::linux_media::ProbeXTestInjection;
 using nycdesk::linux_media::XTestInputBackend;
@@ -252,6 +255,72 @@ TEST(xtest_without_display_reports_io_error) {
   CHECK_EQ(backend.MouseRelative(RelDelta{1, 1}), Status::IoError);
   // 没有连接就没有按下过任何键：ReleaseAll 是 Ok（事实），不是 NotSupported。
   CHECK_EQ(backend.ReleaseAll(), Status::Ok);
+}
+
+
+// ---- 文本注入（session.text）----
+//
+// 字符级断言在这里做不了：X 客户端处理 KeyPress 时按**当时**的映射查 keysym，而本后端
+// 打完就还原映射，事后再 XLookupString 只能看到 NoSymbol。所以这一层钉三件事：
+//   1) 事件真的到了目标窗口（不是「XTestFake* 返回非 0」）；
+//   2) 两次注入用的是同一只借来的空闲 keycode（每次都换会把 keymap 改得更碎）；
+//   3) 打完映射已还原 —— 用户的键盘布局没被悄悄改掉。
+// 字符级（中文/ASCII 究竟打出什么字）由 E2E 的 xprobe 见证，见 reports/NYCD-61.md。
+
+TEST(utf8_decoder_rejects_malformed_input) {
+  std::vector<std::uint32_t> out;
+  CHECK(DecodeUtf8("abc123", &out));
+  CHECK_EQ(out.size(), static_cast<std::size_t>(6));
+  CHECK_EQ(out[0], static_cast<std::uint32_t>('a'));
+  // "中" = E4 B8 AD
+  CHECK(DecodeUtf8("\xE4\xB8\xAD", &out));
+  CHECK_EQ(out.size(), static_cast<std::size_t>(1));
+  CHECK_EQ(out[0], static_cast<std::uint32_t>(0x4E2D));
+  // 孤立续字节
+  CHECK(!DecodeUtf8("\x80", &out));
+  // 截断的多字节序列
+  CHECK(!DecodeUtf8("\xE4\xB8", &out));
+  // 超长编码（C0 AF 表示 '/'）
+  CHECK(!DecodeUtf8("\xC0\xAF", &out));
+  // 代理区（ED A0 80 = U+D800）
+  CHECK(!DecodeUtf8("\xED\xA0\x80", &out));
+}
+
+TEST(keysym_mapping_covers_latin1_and_unicode) {
+  CHECK_EQ(KeysymForCodepoint('a'), static_cast<std::uint32_t>(0x61));
+  CHECK_EQ(KeysymForCodepoint(0xE9), static_cast<std::uint32_t>(0xE9));  // é：Latin-1 段
+  CHECK_EQ(KeysymForCodepoint(0x4E2D), static_cast<std::uint32_t>(0x01004E2D));  // 中
+  CHECK_EQ(KeysymForCodepoint(0x1F600), static_cast<std::uint32_t>(0x0101F600));  // emoji
+  CHECK_EQ(KeysymForCodepoint(0), static_cast<std::uint32_t>(0));
+  CHECK_EQ(KeysymForCodepoint(0xD800), static_cast<std::uint32_t>(0));  // 代理区
+  CHECK_EQ(KeysymForCodepoint(0x110000), static_cast<std::uint32_t>(0));  // 越界
+}
+
+TEST(xtest_text_injects_keys_and_restores_the_borrowed_keycode) {
+  if (!RequireDisplay("xtest_text_injects_keys_and_restores_the_borrowed_keycode")) {
+    return;
+  }
+  EventWindow window(240, 160);
+  CHECK(window.ok());
+  window.FocusAndCenter();
+
+  XTestInputBackend backend;
+  CHECK_EQ(backend.Init(), Status::Ok);
+  CHECK_EQ(backend.Text("ab"), Status::Ok);
+
+  unsigned first = 0;
+  unsigned second = 0;
+  char text[16] = {0};
+  CHECK(window.WaitForKeyPress(&first, text, sizeof(text), 1000));
+  CHECK(window.WaitForKeyPress(&second, text, sizeof(text), 1000));
+  CHECK_EQ(first, second);
+  // 借的必须是空闲 keycode：注入完还原成「没有任何 keysym」。
+  CHECK(KeycodeIsUnmapped(first));
+
+  // 非法的 UTF-8 不能被当成「已经打完了」：必须明确拒绝，否则对端以为发出去了。
+  CHECK_EQ(backend.Text(std::string("\xE4\xB8", 2)), Status::InvalidArgument);
+  // 打完仍然没有残留。
+  CHECK(KeycodeIsUnmapped(first));
 }
 
 }  // namespace

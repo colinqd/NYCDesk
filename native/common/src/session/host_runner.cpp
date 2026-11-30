@@ -163,12 +163,15 @@ Status RunHost(const HostConfig& config) {
   const auto print_input_stats = [&pipeline, &event_sink]() {
     const input::InputStats& stats = pipeline.stats();
     std::printf(
-        "input_stats applied=%llu dropped_stale=%llu merged_moves=%llu rejected=%llu release_all=%llu\n",
+        "input_stats applied=%llu dropped_stale=%llu merged_moves=%llu rejected=%llu release_all=%llu "
+        "text_applied=%llu text_rejected=%llu\n",
         static_cast<unsigned long long>(stats.applied),
         static_cast<unsigned long long>(stats.dropped_stale),
         static_cast<unsigned long long>(stats.merged_moves),
         static_cast<unsigned long long>(stats.rejected),
-        static_cast<unsigned long long>(stats.release_all_count));
+        static_cast<unsigned long long>(stats.release_all_count),
+        static_cast<unsigned long long>(stats.text_applied),
+        static_cast<unsigned long long>(stats.text_rejected));
     std::fflush(stdout);
     log::Event event("input.stats");
     event.Role("host")
@@ -176,7 +179,9 @@ Status RunHost(const HostConfig& config) {
         .Count("dropped_stale", stats.dropped_stale)
         .Count("merged_moves", stats.merged_moves)
         .Count("rejected", stats.rejected)
-        .Count("release_all", stats.release_all_count);
+        .Count("release_all", stats.release_all_count)
+        .Count("text_applied", stats.text_applied)
+        .Count("text_rejected", stats.text_rejected);
     event_sink.Write(event);
   };
 
