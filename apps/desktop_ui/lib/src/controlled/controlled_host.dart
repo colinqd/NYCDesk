@@ -23,6 +23,8 @@ class ControlledHostSignal {
     this.framesPerSecond,
     this.kilobitsPerSecond,
     this.peerName,
+    this.pairCode,
+    this.signalingRegistered = false,
   });
 
   final int? port;
@@ -37,6 +39,14 @@ class ControlledHostSignal {
 
   /// `srp_ok ... peer=`：对端自报的设备名（谁连着我）。空串/`null` 不报。
   final String? peerName;
+
+  /// `pair_code=<码> ... signaling=<addr>:<port>`：走信令注册成功后宿主报回的码。
+  /// 走信令时码由服务端发（或本机预设后由服务端确认），界面必须显示**这一个**，
+  /// 而不是界面上自己生成的随机码——两者不一致时用户拿着界面的码永远连不上。
+  final String? pairCode;
+
+  /// 这一行是信令注册成功后的回报：只有它为真才算「在线」（能被远端通过信令找到）。
+  final bool signalingRegistered;
 }
 
 /// 解析被控宿主的 stdout 行。
@@ -55,6 +65,14 @@ ControlledHostSignal? parseControlledHostLine(String line) {
   if (text.startsWith('session_tls=on ')) {
     final String? pin = hostLineValue(text, 'spki_pin');
     return pin == null ? null : ControlledHostSignal(spkiPin: pin);
+  }
+  if (text.startsWith('pair_code=')) {
+    final String? code = hostLineValue(text, 'pair_code');
+    // 只认 6 位数字：服务端的随机码与预设码都是这个形态，其它一律当成"没报"。
+    if (code == null || !RegExp(r'^[0-9]{6}$').hasMatch(code)) {
+      return null;
+    }
+    return ControlledHostSignal(pairCode: code, signalingRegistered: text.contains('signaling='));
   }
   if (text.startsWith('srp_ok ')) {
     final String? peer = hostLineValue(text, 'peer');
@@ -144,13 +162,24 @@ class ControlledHostExecutableMissing implements Exception {
 List<String> controlledHostCandidates({
   required String appDirectory,
   Map<String, String>? environment,
-}) =>
-    executableCandidates(
-      appDirectory: appDirectory,
-      environment: environment,
-      envVariable: 'NYCDESK_HOST_EXE',
-      executable: 'nycdesk_host.exe',
-    );
+}) {
+  // 顺序：显式环境变量 → exe 同目录 → 上一级 → exe 同目录 \bin → 上一级 \bin。
+  // \bin 那两层是给"把依赖收进子目录"的发布布局用的；构建输出目录与三件平铺的打包布局
+  // 都命中前两条，用户不需要知道自己在哪个布局里跑。
+  final List<String> flat = executableCandidates(
+    appDirectory: appDirectory,
+    environment: environment,
+    envVariable: 'NYCDESK_HOST_EXE',
+    executable: 'nycdesk_host.exe',
+  );
+  final String separator = Platform.pathSeparator;
+  final String parent = Directory(appDirectory).parent.path;
+  return <String>[
+    ...flat,
+    '$appDirectory${separator}bin${separator}nycdesk_host.exe',
+    '$parent${separator}bin${separator}nycdesk_host.exe',
+  ];
+}
 
 String? resolveControlledHostExecutable({
   required String appDirectory,
@@ -213,6 +242,10 @@ List<String> controlledHostArguments({
       '${settings.signalingHost}:${settings.signalingPort}',
       '--tls-pin',
       settings.signalingPin,
+      // 走信令时码由服务端登记，而会话 SRP 用的仍是同一个码：两个参数必须同值，
+      // 否则远端从信令查到码、连上来却被宿主的另一个码拒掉（现象是配对失败）。
+      '--pair-code',
+      pairCode,
     ]);
   }
   return arguments;

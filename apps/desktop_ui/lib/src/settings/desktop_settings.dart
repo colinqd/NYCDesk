@@ -11,6 +11,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'signaling_file.dart';
+
 import 'package:flutter/foundation.dart' show listEquals;
 
 import '../endpoint/endpoint_config.dart';
@@ -79,14 +81,10 @@ class ControlledSettings {
     this.allowRemoteInput = true,
     this.tls = SessionTlsMode.tls,
     this.pairCode = '',
-    this.signalingHost = kDefaultSignalingHost,
-    this.signalingPort = kDefaultSignalingPort,
+    this.signalingHost = '',
+    this.signalingPort = 0,
     this.signalingPin = '',
   });
-
-  /// 生产信令地址（公开信息，不是秘密）。默认填好，用户可改。
-  static const String kDefaultSignalingHost = '100.27.204.28';
-  static const int kDefaultSignalingPort = 8443;
 
   final CapturePreference capture;
   final int fps;
@@ -109,8 +107,9 @@ class ControlledSettings {
 
   /// 信令地址与 pin：三者齐备才会给宿主加 `--via-signaling`/`--tls-pin`。
   ///
-  /// pin **不写进代码**（默认空）：它是信令中间 CA 的 SPKI，硬编码会被 trustpin 门禁判红，
-  /// 而且按设计它来自运维下发的签名 manifest。地址是公开信息，所以默认填好。
+  /// **默认全空，值来自产物目录的 `signaling.json`**（见 `signaling_file.dart`）：换服务器
+  /// 就换那个文件，不必重新发版；写进源码会被 trustpin 门禁判成硬编码 pin。
+  /// 高级设置里手填的值优先级更高，用于临时指向别处。
   final String signalingHost;
   final int signalingPort;
   final String signalingPin;
@@ -118,6 +117,18 @@ class ControlledSettings {
   /// 是否给宿主挂信令（宿主会 `--via-signaling` 注册，拿到配对码后由信令回传设备信息）。
   bool get signalingEnabled =>
       signalingHost.isNotEmpty && signalingPort > 0 && signalingPin.isNotEmpty;
+
+  /// 用产物目录里的 `signaling.json` 补齐空字段：手填值优先，文件只补空位。
+  ControlledSettings withSignalingDefaults(SignalingConfig? config) {
+    if (config == null) {
+      return this;
+    }
+    return copyWith(
+      signalingHost: signalingHost.isEmpty ? config.host : signalingHost,
+      signalingPort: signalingPort > 0 ? signalingPort : config.port,
+      signalingPin: signalingPin.isEmpty ? config.caPin : signalingPin,
+    );
+  }
 
   ControlledSettings copyWith({
     CapturePreference? capture,

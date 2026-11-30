@@ -97,15 +97,27 @@ if(EXISTS "${NYCDESK_FFI_DLL}")
 endif()
 
 # 被控宿主：主控端与被控端是**同一个应用**的两个角色，宿主由壳以子进程拉起，
-# 必须和 exe 放在同一目录（Dart 侧 resolveControlledHostExecutable 只按相对目录找）。
-# 缺失时跳过：干净环境仍可构建，但真到点「允许被控」时会明确报"宿主可执行文件缺失"，
-# 不会静默起不来。
+# 必须和 GUI 同目录（Dart 侧按相对目录找）。构建后拷进构建输出目录，install 时再装一次，
+# 两条路径都自洽——用户从 `build\windows\...\Release\` 直接双击也能跑。
 set(NYCDESK_HOST_EXE "${CMAKE_CURRENT_SOURCE_DIR}/../../../build/win_media/nycdesk_host.exe")
 if(EXISTS "${NYCDESK_HOST_EXE}")
   install(FILES "${NYCDESK_HOST_EXE}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
+
+# 信令端点：打包时把 `signaling.json`（地址 + 服务端 CA 的 pin）放到 exe 同目录。
+# 文件由发布流程生成，不进仓库（模板见 `signaling.json.example`）；缺了它应用会显示
+# "未配置信令（缺 signaling.json）"并给一个打开目录的入口，不会静默连不上。
+set(NYCDESK_SIGNALING_JSON "${CMAKE_CURRENT_SOURCE_DIR}/../signaling.json")
+if(EXISTS "${NYCDESK_SIGNALING_JSON}")
+  install(FILES "${NYCDESK_SIGNALING_JSON}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../signaling.json.example"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  COMPONENT Runtime)
 
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")

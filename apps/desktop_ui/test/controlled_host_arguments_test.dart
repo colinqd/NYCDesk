@@ -77,4 +77,20 @@ void main() {
     expect(args, contains('--no-input'));
     expect(args, contains('--insecure-plaintext'));
   });
+  test('走信令：注册码与会话码同值，两个参数都出现（否则远端查到的码和 SRP 用的不是同一个）', () {
+    const ControlledSettings settings = ControlledSettings(
+      signalingHost: '100.27.204.28',
+      signalingPort: 8443,
+      signalingPin: 'b4dda2d562468a1ef4bace50bd49b6cc7d7bcafc5aa009c22d6512cd683d5d9f',
+    );
+    final List<String> args = controlledHostArguments(pairCode: '739214', settings: settings);
+    expect(args, contains('--via-signaling'));
+    expect(valueOf(args, '--via-signaling'), '100.27.204.28:8443');
+    expect(valueOf(args, '--require-code'), '739214');
+    expect(valueOf(args, '--pair-code'), '739214');
+  });
+
+  test('端口 0 在 --serve 下落到固定 7812（宿主拒绝端口 0）', () {
+    expect(valueOf(argsFor(const ControlledSettings()), '--listen'), '0.0.0.0:7812');
+  });
 }

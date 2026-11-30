@@ -53,7 +53,7 @@ void main() {
     final StatusBarSnapshot snapshot = snapshotOf(tester);
     expect(snapshot.linkPhase, LinkPhase.idle);
     expect(snapshot.linkValue, '未连接');
-    expect(snapshot.controlledValue, '未被控');
+    expect(snapshot.controlledValue, '未启动');
     expect(snapshot.pairCode, isNull);
   });
 

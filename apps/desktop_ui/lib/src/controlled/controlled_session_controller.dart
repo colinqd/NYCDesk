@@ -12,6 +12,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../settings/signaling_file.dart';
 import 'controlled_host.dart';
 
 enum ControlledPhase {
@@ -39,13 +40,13 @@ enum ControlledPhase {
 String controlledPhaseLabel(ControlledPhase phase) {
   switch (phase) {
     case ControlledPhase.idle:
-      return '未被控';
+      return '未启动';
     case ControlledPhase.starting:
-      return '正在启动被控';
+      return '注册中';
     case ControlledPhase.waiting:
-      return '等待连接';
+      return '在线';
     case ControlledPhase.controlling:
-      return '正在被控制';
+      return '有会话';
     case ControlledPhase.stopping:
       return '正在断开';
     case ControlledPhase.failed:
@@ -84,8 +85,12 @@ class ControlledSessionController extends ChangeNotifier {
     DateTime Function()? now,
     ControlledRestartPolicy restart = ControlledRestartPolicy.off,
     String Function()? fixedPairCode,
+    SignalingFileResult? signaling,
+    String? signalingAddress,
   })  : _launcher = launcher ?? ProcessControlledHostLauncher(),
         _fixedPairCode = fixedPairCode,
+        _signaling = signaling,
+        _signalingAddress = signalingAddress,
         _generatePairCode = generatePairCode ?? _randomPairCode,
         _now = now ?? DateTime.now,
         _restart = restart;
@@ -97,6 +102,16 @@ class ControlledSessionController extends ChangeNotifier {
   /// 为什么允许固定：用户可能把码写进了自己的备注/贴给了对方；每次自动换会让人
   /// "照上次的码输"必然失败，而失败现象与"码错"完全一样，很难自查。
   final String Function()? _fixedPairCode;
+
+  /// 产物目录里 `signaling.json` 的读取结果：界面上要显示"当前信令地址"，
+  /// 缺失时还要说清"缺 signaling.json"并给一个打开目录的入口。
+  final SignalingFileResult? _signaling;
+  final String? _signalingAddress;
+
+  SignalingFileResult? get signaling => _signaling;
+
+  /// 本次真正会传给宿主的信令地址（手填覆盖优先，其次 signaling.json）。
+  String? get signalingAddress => _signalingAddress ?? _signaling?.config?.address;
   final String Function() _generatePairCode;
   final DateTime Function() _now;
   final ControlledRestartPolicy _restart;
@@ -113,6 +128,10 @@ class ControlledSessionController extends ChangeNotifier {
   double? _framesPerSecond;
   double? _kilobitsPerSecond;
   String? _peerName;
+
+  /// 宿主是否已向信令注册成功（"在线"的口径）。直连模式下恒为 false：
+  /// 端口开了只说明本机在听，远端找不到它——两件事不能混成一个"在线"。
+  bool _signalingOnline = false;
 
   /// 本次授权内已自愈重启的次数（deny/会话正常结束即清零）。
   int _restartCount = 0;
@@ -138,6 +157,11 @@ class ControlledSessionController extends ChangeNotifier {
   ControlledPhase get phase => _phase;
 
   /// 仅本次授权有效；idle 时为 null。
+  bool get signalingOnline => _signalingOnline;
+
+  /// 界面上那句"信令"的来源：产物目录的 signaling.json（缺失时 error 说明缺什么）。
+  SignalingFileResult? get signalingFile => _signaling;
+
   String? get pairCode => _pairCode;
   int? get port => _port;
   String? get sessionPin => _sessionPin;
@@ -264,6 +288,13 @@ class ControlledSessionController extends ChangeNotifier {
     if (signal.port != null) {
       _port = signal.port;
     }
+    if (signal.signalingRegistered) {
+      // 信令注册成功＝这个码是服务端认可的码，界面显示它（不是本机生成的另一个）。
+      _signalingOnline = true;
+      if (signal.pairCode != null) {
+        _pairCode = signal.pairCode;
+      }
+    }
     if (signal.spkiPin != null) {
       _sessionPin = signal.spkiPin;
     }
@@ -361,6 +392,7 @@ class ControlledSessionController extends ChangeNotifier {
   }
 
   void _resetSessionFields() {
+    _signalingOnline = false;
     _pairCode = null;
     _port = null;
     _sessionPin = null;

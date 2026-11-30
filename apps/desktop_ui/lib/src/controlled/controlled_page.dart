@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../settings/identity_probe.dart';
+import '../settings/signaling_file.dart';
 import '../settings/log_buffer.dart';
 import 'controlled_session_controller.dart';
 
@@ -105,6 +106,8 @@ class _ControlledPageState extends State<ControlledPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
                     _StatusCard(controller: controller),
+                    const SizedBox(height: 12),
+                    _buildSignalingCard(context),
                     const SizedBox(height: 16),
                     _buildSessionCard(context),
                     if (widget.identityProbe != null) ...<Widget>[
@@ -129,6 +132,70 @@ class _ControlledPageState extends State<ControlledPage> {
       appBar: AppBar(title: const Text('NYCDesk · 被控端')),
       body: body,
     );
+  }
+
+  /// 当前信令端点：正文一行，不进设置折叠区。
+  ///
+  /// 为什么必须在正文里：用户点「允许被控」后最想知道的是"我这台机器现在被谁找得到"，
+  /// 而这一步完全取决于信令有没有配上。藏在高级设置里，症状就是"点了允许被控、远端找不到我"。
+  Widget _buildSignalingCard(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final SignalingFileResult? file = controller.signalingFile;
+    final bool configured = controller.signalingAddress != null;
+    final String? error = file?.error;
+    return Card(
+      key: const Key('controlledSignalingCard'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              configured ? Icons.cloud_done_outlined : Icons.cloud_off_outlined,
+              size: 20,
+              color: configured ? theme.colorScheme.primary : theme.colorScheme.error,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                controller.signalingAddress != null
+                    ? '信令：${controller.signalingAddress}'
+                        '${controller.signalingOnline ? '（已注册）' : ''}'
+                    : (error ?? '未配置信令'),
+                key: const Key('controlledSignaling'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: configured ? null : theme.colorScheme.error,
+                ),
+              ),
+            ),
+            if (!configured && file != null)
+              TextButton(
+                key: const Key('controlledSignalingOpenDir'),
+                onPressed: () => _openAppDirectory(file.appDirectory),
+                child: const Text('打开目录'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 打开产物目录：用户往里放 `signaling.json`（打包时已生成的文件就在这儿）。
+  Future<void> _openAppDirectory(String directory) async {
+    try {
+      if (Platform.isWindows) {
+        await Process.start('explorer.exe', <String>[directory], mode: ProcessStartMode.detached);
+        return;
+      }
+      final String? opened = await openLogDirectory(directory);
+      if (opened != null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(opened)));
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('打开目录失败：$error')));
+      }
+    }
   }
 
   Widget _buildSessionCard(BuildContext context) {
@@ -522,7 +589,7 @@ _StatusStyle _styleFor(ThemeData theme, ControlledPhase phase) {
   switch (phase) {
     case ControlledPhase.idle:
       return _StatusStyle(
-        title: '未被控',
+        title: '未启动',
         detail: '本机不监听任何端口，也不接受远程控制。',
         icon: Icons.shield_outlined,
         background: theme.cardColor,
@@ -530,7 +597,7 @@ _StatusStyle _styleFor(ThemeData theme, ControlledPhase phase) {
       );
     case ControlledPhase.starting:
       return _StatusStyle(
-        title: '正在启动被控能力',
+        title: '注册中',
         detail: '宿主进程正在启动；在这一步之前没有任何端口被打开。',
         icon: Icons.hourglass_top,
         background: theme.cardColor,
@@ -539,15 +606,15 @@ _StatusStyle _styleFor(ThemeData theme, ControlledPhase phase) {
     case ControlledPhase.waiting:
       // 走主题的 container 角色：写死的浅绿字在浅色主题下等于看不见。
       return _StatusStyle(
-        title: '等待连接（已授权）',
-        detail: '端口已打开，还没有主控端接入。不需要了就一键断开。',
+        title: '在线',
+        detail: '已授权：端口已打开，还没有主控端接入。不需要了就一键断开。',
         icon: Icons.wifi_tethering,
         background: theme.colorScheme.secondaryContainer,
         foreground: theme.colorScheme.onSecondaryContainer,
       );
     case ControlledPhase.controlling:
       return _StatusStyle(
-        title: '正在被控制',
+        title: '有会话',
         detail: '主控端已经接入并可以操作本机的鼠标与键盘。',
         icon: Icons.warning_amber_rounded,
         background: theme.colorScheme.errorContainer,

@@ -84,3 +84,6 @@ DOC/visual-acceptance/**/*.png
 
 # --- 部署包（build-deploy.sh 生成；二进制/证书/私钥不入库） ---
 /dist/
+
+# 信令端点（发布时生成，含服务端 CA pin）：只提交 .example 模板
+apps/desktop_ui/signaling.json

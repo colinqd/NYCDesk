@@ -395,7 +395,7 @@ void main() {
       // "下发了开发配置"在客户端眼里变成同一件事。
       expect(bundled.spec.pins, isEmpty);
       expect(bundled.spec.sessionPins, isEmpty);
-      expect(bundled.spec.host, 'signal.aisvr.asia');
+      expect(bundled.spec.host, '100.27.204.28');
       expect(bundled.sessionPinSource, EndpointSource.bundled);
     });
 
@@ -433,7 +433,7 @@ void main() {
     test('内置默认 < 本地配置 < 用户填写，用户省略 pins 时身份继承配置层', () {
       final ResolvedEndpoint bundled = resolveEndpoint(now: endpointNow);
       expect(bundled.source, EndpointSource.bundled);
-      expect(bundled.spec.addr, 'signal.aisvr.asia:3000');
+      expect(bundled.spec.addr, '100.27.204.28:8443');
 
       final String fileText = endpointDoc(endpointEntry('file.example.com', 4000, <String>[pinB],
           sessionPins: <String>[pinB]));
