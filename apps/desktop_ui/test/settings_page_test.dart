@@ -240,9 +240,12 @@ void main() {
     expect(find.byKey(const Key('settingsPlaintextWarning')), findsOneWidget);
 
     await tester.enterText(find.byKey(const Key('settingsListenPortField')), '47000');
+    // 配对码现在是必填项（服务端不再下发随机码），不填就保存不了。
+    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123456');
     await tapKey(tester, 'settingsSaveControlledButton');
 
     expect(settingsStore.savedSettings?.controlled.tls, SessionTlsMode.plaintext);
+    expect(settingsStore.savedSettings?.controlled.pairCode, '123456');
     expect(settingsStore.savedSettings?.controlled.listenPort, 47000);
     expect(pushed?.controlled.listenPort, 47000);
     expect(

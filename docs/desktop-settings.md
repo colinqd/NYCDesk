@@ -35,6 +35,9 @@
 | `controlled.capture` | `auto` \| `wgc` \| `dxgi` \| `gdi` | `auto` | 捕获档位；`auto` = 不传 `--capture`，由宿主的平台档位表选（Windows: WGC→DXGI→GDI） |
 | `controlled.fps` | `15` \| `30` \| `60` | `30` | 视频帧率，映射到 `--fps` |
 | `controlled.listen_port` | `0..65535` | `0` | 被控宿主监听端口。**`--serve` 下 0 不成立**：宿主报「需要固定端口」并以 `exit code=2` 退出（2026-11-30 真机），所以 0 由 `controlledHostArguments()` 落到固定值 `7812`（`kControlledServeListenPort`），界面显示宿主报回的 `port=` |
+| `controlled.pair_code` | 6 位数字（**必填**） | 空 | 唯一凭证：主控端靠它找到并接入这台被控端。空码时「允许被控」不可点（服务端也会用 `PAIR_CODE_REQUIRED` 拒掉不带码的注册）。改码后旧码立即失效 |
+| `controlled.max_width` | `0` / `1280` / `960` / `640` | `0` | 画面宽度上限，映射到 `--max-width`；`0` = 不缩放（不传参数） |
+| `controlled.bitrate_kbps` | `0` / `3000` / `1500` / `800` / `300` | `0` | 目标码率，映射到 `--bitrate`；`0` = 不限制（**不传**该参数，宿主默认 8000） |
 | `controlled.allow_remote_input` | bool | `true` | `false` 时给宿主传 `--no-input`：只传画面，不注入键鼠 |
 | `controlled.tls` | `tls` \| `plaintext` | `tls` | `plaintext` 时给宿主传 `--insecure-plaintext`（**开发选项**，界面带红字警告） |
 | `diagnostics_overlay` | bool | `false` | 会话画面上叠一层诊断指标（本端显示，立即生效） |
@@ -100,6 +103,15 @@
   导入时**先验签再落盘**，失败显示分类 + 细节（`ManifestFailure.label` + `detail`），并说明文件未导入。
   本构建的内置验签公钥表为空（`lib/src/trust/trust_keys.dart` 的 `kProductionKeys`），
   所以导入的真实结果是「本构建没有内置 manifest 验签公钥」——这条如实显示，不伪装成验签通过。
+
+### 4.0 配对码是唯一凭证
+
+- **来源只有用户自己设定**：壳不再生成随机码，也不接受「留空自动编一个」。服务端即将删除随机码下发，
+  `register` 不带 `pair_code` 会回 `PAIR_CODE_REQUIRED`。
+- 没设码时被控端页的「允许被控」**不可点**，旁边写明「需要先在设置里设定 6 位配对码」。
+- `ControlledSessionController.allow()` 同样会拒绝（不只是界面禁用）：`fixedPairCode` 不是 6 位数字就
+  直接 `failed`，不会起宿主。两层都拦是因为界面禁用挡不住托盘菜单那条入口。
+- **换码＝换凭证**：改码后旧码立即失效；正在连着的主控端不会自动切换，需要重新输新码。
 
 ### 4.1 三种 pin 与信令端点（别混）
 

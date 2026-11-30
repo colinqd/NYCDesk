@@ -49,7 +49,10 @@ BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 
 #   * 远程解锁（schema_rev 14）：unlock(20) / unlock_ack(21)。请求带口令、结果带
 #     ok+错误码；与 lock/privacy 同族但语义相反（那两条是「本机动作」，这条要执行端）。
 #     口令是整条协议里唯一的秘密字段，字段注释里写死了三条约束（不落盘/不进日志/用完清零）。
-SESSION_COUNT = 24
+#   * 拥塞自适应（schema_rev 18）：video_feedback(25)。为什么是**新消息**而不是给 stats
+#     加字段：stats 是状态快照（被控端→主控端「我现在怎样」），它是测量（主控端→被控端
+#     「我实际收到多少」）。方向、频率、语义都不同，塞进一条会让「谁在说」不可判。
+SESSION_COUNT = 25
 # 信令消息 id 101..112：7 条请求/推送（register/lookup/connect/candidate/relay/ping/error）
 # + 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/ping_reply）。
 # 数量只在这里声明一次：validate() 用它拦截「漏加 / 多加了消息但没改计数」的漂移。

@@ -19,7 +19,7 @@ void main() {
 
   setUp(() {
     launcher = FakeLauncher();
-    controller = ControlledSessionController(launcher: launcher, generatePairCode: () => '246810');
+    controller = ControlledSessionController(launcher: launcher, fixedPairCode: () => '246810');
   });
 
   tearDown(() {
@@ -145,4 +145,21 @@ void main() {
       expect(controller.phase, ControlledPhase.idle);
     });
   });
+  testWidgets('没设配对码时「允许被控」不可点，并在旁边说明要先设码', (WidgetTester tester) async {
+    final FakeLauncher noCodeLauncher = FakeLauncher();
+    final ControlledSessionController noCodeController = ControlledSessionController(
+      launcher: noCodeLauncher,
+      fixedPairCode: () => '',
+    );
+    await tester.pumpWidget(MaterialApp(home: ControlledPage(controller: noCodeController)));
+
+    final FilledButton button = tester.widget<FilledButton>(
+      find.byKey(const Key('controlledAllowButton')),
+    );
+    expect(button.onPressed, isNull, reason: '没有码就不该能点下去');
+    expect(find.byKey(const Key('controlledPairCodeRequired')), findsOneWidget);
+    expect(noCodeLauncher.started, isEmpty);
+    noCodeController.dispose();
+  });
+
 }

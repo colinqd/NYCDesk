@@ -93,6 +93,12 @@ class PeerSession {
   // 收到被控端 INPUT_ACK 时回调（schema_rev 7 / Q2）：主控端用自己记录的发送时刻
   // 算往返延迟。会话层只负责把协议事件交出去，不持有时钟差、也不认识 UI。
   using InputAckHandler = std::function<void(const protocol::InputAck&)>;
+  // 收到对端 VIDEO_FEEDBACK（schema_rev 18）时回调：被控端据此做拥塞自适应。
+  // 为什么是回调而不是在会话层直接调控制器：这一层不认识编码器，也不该替编码器决定
+  // 「降多少」——它只负责把测量交出去（与 InputStatsHandler 同一条纪律）。
+  using VideoFeedbackHandler = std::function<void(const protocol::VideoFeedback&)>;
+  // 收到对端 STATS（schema_rev 18 起被控端每秒发一次，带自适应目标）时回调。
+  using StatsHandler = std::function<void(const protocol::Stats&)>;
   using ReleaseHandler = std::function<void(const ReleaseEvent&)>;
 
   // keyframe_request（session.keyframe_request，id=7）。
@@ -159,6 +165,12 @@ class PeerSession {
   Status SendKeyframeRequest(protocol::KeyframeReason reason, std::uint32_t frame_id,
                              std::uint8_t stream_id = 0);
 
+  // 发一条 session.video_feedback（id=25，schema_rev 18）：接收端每秒一次，告诉被控端
+  // 「我实际收到多少」。被控端没收到过它就保持固定码率 —— 这就是老客户端兼容的落地点。
+  Status SendVideoFeedback(const protocol::VideoFeedback& feedback);
+  // 发一条 session.stats（id=8）。被控端用它把自己的自适应目标回报给主控端。
+  Status SendStats(const protocol::Stats& stats);
+
   // 回一条控制应答（schema_rev 12）。为什么单独两个方法而不是 AcceptMessage：
   // 两条 ack 的结构不同，合成一个「万能 ack」就得在会话层做字段裁剪，而裁剪规则
   // 一旦与会话无关的调用点各写一份，线上就会出现「ack 缺 capature_excluded」这类事。
@@ -189,6 +201,8 @@ class PeerSession {
   std::uint64_t dropped_messages() const noexcept { return dropped_messages_; }
   std::uint64_t keyframe_requests_sent() const noexcept { return keyframe_requests_sent_; }
   std::uint64_t keyframe_requests_received() const noexcept { return keyframe_requests_received_; }
+  std::uint64_t video_feedback_sent() const noexcept { return video_feedback_sent_; }
+  std::uint64_t video_feedback_received() const noexcept { return video_feedback_received_; }
   std::uint64_t errors_sent() const noexcept { return errors_sent_; }
   // 会话控制（schema_rev 12）的计数器：请求数、收到的 ack 数、因「认不出的消息」
   // 回过的 VERSION_UNSUPPORTED 数。第三个是「版本偏斜」唯一的线上证据。
@@ -204,6 +218,10 @@ class PeerSession {
   void SetInputStatsHandler(InputStatsHandler handler) {
     input_stats_handler_ = std::move(handler);
   }
+  void SetVideoFeedbackHandler(VideoFeedbackHandler handler) {
+    video_feedback_handler_ = std::move(handler);
+  }
+  void SetStatsHandler(StatsHandler handler) { stats_handler_ = std::move(handler); }
   void SetReleaseHandler(ReleaseHandler handler) { release_handler_ = std::move(handler); }
   void SetStartHandler(StartHandler handler) { start_handler_ = std::move(handler); }
   void SetInputAckHandler(InputAckHandler handler) { input_ack_handler_ = std::move(handler); }
@@ -260,6 +278,8 @@ class PeerSession {
   InputHandler input_handler_;
   TextHandler text_handler_;
   InputStatsHandler input_stats_handler_;
+  VideoFeedbackHandler video_feedback_handler_;
+  StatsHandler stats_handler_;
   StartHandler start_handler_;
   InputAckHandler input_ack_handler_;
   KeyframeRequestHandler keyframe_handler_;
@@ -292,6 +312,10 @@ class PeerSession {
   std::uint64_t control_acks_received_{0};
   std::uint64_t unsupported_messages_{0};
   std::uint64_t keyframe_requests_received_{0};
+  // 拥塞自适应的两条计数（schema_rev 18）：发/收各一。被控端用它判断「有没有接到反馈」
+  // ——这正是 congestion_control=on|off 的唯一判据，不猜。
+  std::uint64_t video_feedback_sent_{0};
+  std::uint64_t video_feedback_received_{0};
   std::uint64_t errors_sent_{0};
 };
 

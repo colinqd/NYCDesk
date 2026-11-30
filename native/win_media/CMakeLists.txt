@@ -112,6 +112,7 @@ add_library(nycdesk_common STATIC
   # 降规格：host 壳按 --max-width/--scale 调用它，缺这一行就是 LNK2019（common_sync 门禁
   # 盯的正是这类「MinGW 绿、发布构建炸」）。
   ${NYCDESK_COMMON_DIR}/src/media/frame_scale.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/adaptive_rate.cpp
   ${NYCDESK_COMMON_DIR}/src/media/capture_plan.cpp
   # 静止检测 / 文字区检测 / 区域处理：host_runner 在发布构建里直接调用它们，
   # 少一行就是 LNK2019（common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。

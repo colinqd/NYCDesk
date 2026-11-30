@@ -144,6 +144,8 @@ void PrintUsage() {
       "  --frames <N>           收满 N 帧视频后打印 video_rx 并发 Bye 退出\n"
       "  --receive-sec <N>      按时长收视频（长稳用；0 = 不限，默认 0），到点打印 video_rx 退出\n"
       "  --stats-interval <sec> 每 N 秒打印一行 video_progress（长稳采样用；0 = 不打，默认 0）\n"
+      "  --max-recv-kbps <kbps> 弱网复现：按这个速率读 socket（真回压；0 = 不限，默认 0）\n"
+      "  --no-video-feedback    不发 video_feedback（模拟老客户端：被控端回落固定码率）\n"
       "  --save-frame <path>    把收到的第一帧写成 BMP\n"
       "  --save-frame-last      改为保存最后一帧（配合 --save-frame）\n"
       "  --reference-bmp <path> 与解码帧比较并打印 video_quality\n"
@@ -909,6 +911,16 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--receive-sec") == 0 && index + 1 < argc) {
       config.receive_sec = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--no-video-feedback") == 0) {
+      // 模拟老客户端：不发 video_feedback，被控端必须回落到固定码率。
+      config.video_feedback = false;
+      continue;
+    }
+    if (std::strcmp(flag, "--max-recv-kbps") == 0 && index + 1 < argc) {
+      // 弱网复现：按这个速率读 socket（真回压，不是丢包模拟）。0 = 不限。
+      config.max_recv_kbps = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;
     }
     if (std::strcmp(flag, "--stats-interval") == 0 && index + 1 < argc) {

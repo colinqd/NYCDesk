@@ -8,7 +8,6 @@
 //     「对方掉线了但东西还开着」这种状态在这里不存在。
 
 import 'dart:async';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -82,7 +81,6 @@ class ControlledRestartPolicy {
 class ControlledSessionController extends ChangeNotifier {
   ControlledSessionController({
     ControlledHostLauncher? launcher,
-    String Function()? generatePairCode,
     DateTime Function()? now,
     ControlledRestartPolicy restart = ControlledRestartPolicy.off,
     String Function()? fixedPairCode,
@@ -96,7 +94,6 @@ class ControlledSessionController extends ChangeNotifier {
         _signalingAddress = signalingAddress,
         _findForeignHosts = findForeignHosts ?? _noForeignHosts,
         _qualitySummary = qualitySummary,
-        _generatePairCode = generatePairCode ?? _randomPairCode,
         _now = now ?? DateTime.now,
         _restart = restart;
 
@@ -116,6 +113,16 @@ class ControlledSessionController extends ChangeNotifier {
   /// 被控页那行「画质：≤640 宽 · ≤300 kbps · 15 fps」的数据源（读当前设置）。
   final String Function()? _qualitySummary;
 
+  /// 设置里有没有一个合法的 6 位配对码。没有就**不让点**「允许被控」：
+  /// 码是唯一凭证，点下去只会得到一个服务端错误。null = 没有设置源（测试里恒真）。
+  bool get hasPairCode {
+    final String? code = _fixedPairCode?.call();
+    if (code == null) {
+      return true;
+    }
+    return RegExp(r'^[0-9]{6}$').hasMatch(code.trim());
+  }
+
   /// 当前画质档位的一句话；null = 没有设置源（widget 测试）。
   String? get qualitySummary => _qualitySummary?.call();
 
@@ -132,7 +139,6 @@ class ControlledSessionController extends ChangeNotifier {
 
   /// 本次真正会传给宿主的信令地址（手填覆盖优先，其次 signaling.json）。
   String? get signalingAddress => _signalingAddress ?? _signaling?.config?.address;
-  final String Function() _generatePairCode;
   final DateTime Function() _now;
   final ControlledRestartPolicy _restart;
 
@@ -222,7 +228,11 @@ class ControlledSessionController extends ChangeNotifier {
     }
     // 先确认本机没有别人的宿主：两个宿主用同一个设备身份同时注册会互相顶掉，
     // 表现是"先前那条在线注册静默死掉"，比直接报错难查得多。
-    final List<RunningHostProcess> foreign = await _findForeignHosts();
+    // 只算「会抢本机默认设备身份」的那些：别人用 --echo-only 或自己的 --identity-dir
+    // 起的宿主跟本机注册无关，拦住它们只会让用户点不动。
+    final List<RunningHostProcess> foreign = (await _findForeignHosts())
+        .where((RunningHostProcess p) => p.usesDefaultIdentity)
+        .toList();
     if (foreign.isNotEmpty) {
       _fail('本机已有另一个被控端在运行（${foreign.join('、')}）：'
           '同一设备身份同时注册会互相顶掉，请先停掉它再点「允许被控」');
@@ -231,10 +241,15 @@ class ControlledSessionController extends ChangeNotifier {
     final int generation = ++_generation;
     _failureMessage = null;
     _lastHostError = null;
+    // 配对码是**唯一凭证**且只能由用户设定：服务端不再下发随机码，
+    // 不带码的注册会被 PAIR_CODE_REQUIRED 拒掉。所以这里不生成随机码——
+    // 自动编一个别处看不到的码，等于把「谁在用这台机器」变成没人知道的事。
     final String? fixed = _fixedPairCode?.call();
-    _pairCode = (fixed != null && RegExp(r'^[0-9]{6}$').hasMatch(fixed))
-        ? fixed
-        : _generatePairCode();
+    if (fixed == null || !RegExp(r'^[0-9]{6}$').hasMatch(fixed.trim())) {
+      _fail('还没有设定 6 位配对码：先到设置里设一个（长期有效，直到你修改），再点「允许被控」');
+      return;
+    }
+    _pairCode = fixed.trim();
     _port = null;
     _sessionPin = null;
     _appliedInputs = 0;
@@ -465,7 +480,3 @@ class ControlledSessionController extends ChangeNotifier {
   }
 }
 
-String _randomPairCode() {
-  final Random random = Random.secure();
-  return List<String>.generate(6, (_) => random.nextInt(10).toString()).join();
-}

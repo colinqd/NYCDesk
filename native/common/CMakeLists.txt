@@ -59,6 +59,9 @@ add_library(nycdesk_common STATIC
   # 降规格的尺寸决策（--max-width / --scale）：纯数学 + 偶数对齐，平台层只负责 Stretch
   # 那一步；两个平台必须得出同一个目标尺寸，所以判定只能在 common。
   src/media/frame_scale.cpp
+  # 拥塞自适应（schema_rev 18）：接收端反馈 → 目标码率/帧率/分辨率。纯逻辑，
+  # 判据（降级顺序、迟滞、升档上限）必须两个平台同一份。
+  src/media/adaptive_rate.cpp
   src/media/capture_plan.cpp
   # 静止检测（降采样亮度格 + 脏块）与文字区检测/区域处理：纯像素运算，无平台依赖。
   # 静止判据必须在 common：整帧哈希那一版就是因为「噪声永不相等」而永远进不去静止，

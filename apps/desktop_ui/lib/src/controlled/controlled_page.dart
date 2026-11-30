@@ -645,6 +645,15 @@ class _StatusCard extends StatelessWidget {
             ],
             const SizedBox(height: 16),
             _buildAction(context, phase),
+            if (!controller.hasPairCode &&
+                (phase == ControlledPhase.idle || phase == ControlledPhase.failed)) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                '需要先在「设置」里设定 6 位配对码（长期有效，直到你修改）——它是唯一的进门凭证。',
+                key: const Key('controlledPairCodeRequired'),
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+            ],
           ],
         ),
       ),
@@ -660,7 +669,8 @@ class _StatusCard extends StatelessWidget {
           icon: const Icon(Icons.screen_share),
           // 显式入口：点它之前本机不接受任何远程控制。
           label: const Text('允许被控（开始等待连接）'),
-          onPressed: () => unawaited(controller.allow()),
+          // 没设配对码就点不下去：码是唯一凭证，点下去只会拿回一个服务端错误。
+          onPressed: controller.hasPairCode ? () => unawaited(controller.allow()) : null,
         );
       case ControlledPhase.starting:
         return const Row(

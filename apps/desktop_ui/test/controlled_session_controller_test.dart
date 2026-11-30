@@ -102,7 +102,7 @@ void main() {
     test('默认是未被控：不起进程、没有端口', () {
       final FakeLauncher launcher = FakeLauncher();
       final ControlledSessionController controller =
-          ControlledSessionController(launcher: launcher);
+          ControlledSessionController(launcher: launcher, fixedPairCode: () => '246810');
       expect(controller.phase, ControlledPhase.idle);
       expect(controller.isListening, isFalse);
       expect(controller.pairCode, isNull);
@@ -114,7 +114,7 @@ void main() {
       final FakeLauncher launcher = FakeLauncher();
       final ControlledSessionController controller = ControlledSessionController(
         launcher: launcher,
-        generatePairCode: () => '135790',
+        fixedPairCode: () => '135790',
       );
       await controller.allow();
       expect(controller.phase, ControlledPhase.starting);
@@ -134,7 +134,7 @@ void main() {
     test('配对通过后进入 controlling，注入计数跟着 input_stats 走', () async {
       final FakeLauncher launcher = FakeLauncher();
       final ControlledSessionController controller =
-          ControlledSessionController(launcher: launcher, now: () => DateTime(2026, 11, 26, 12));
+          ControlledSessionController(launcher: launcher, now: () => DateTime(2026, 11, 26, 12), fixedPairCode: () => '246810');
       await controller.allow();
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=52001');
@@ -152,7 +152,7 @@ void main() {
     test('deny 会真的杀进程，并等到它退出才回到 idle', () async {
       final FakeLauncher launcher = FakeLauncher();
       final ControlledSessionController controller =
-          ControlledSessionController(launcher: launcher);
+          ControlledSessionController(launcher: launcher, fixedPairCode: () => '246810');
       await controller.allow();
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=52001');
@@ -171,7 +171,7 @@ void main() {
     test('会话自然结束（宿主退出）回到 idle，授权不残留', () async {
       final FakeLauncher launcher = FakeLauncher();
       final ControlledSessionController controller =
-          ControlledSessionController(launcher: launcher);
+          ControlledSessionController(launcher: launcher, fixedPairCode: () => '246810');
       await controller.allow();
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=52001');
@@ -187,7 +187,7 @@ void main() {
     test('宿主异常退出且拿不到启动原因时报 failed，并保留 stderr 文案', () async {
       final FakeLauncher launcher = FakeLauncher();
       final ControlledSessionController controller =
-          ControlledSessionController(launcher: launcher);
+          ControlledSessionController(launcher: launcher, fixedPairCode: () => '246810');
       await controller.allow();
       final FakeHostProcess process = launcher.started.single;
       process.err.add('host: 媒体引擎初始化失败（Internal）');
@@ -204,7 +204,7 @@ void main() {
         error: const ControlledHostExecutableMissing(<String>[r'C:\a\nycdesk_host.exe']),
       );
       final ControlledSessionController controller =
-          ControlledSessionController(launcher: launcher);
+          ControlledSessionController(launcher: launcher, fixedPairCode: () => '246810');
       await controller.allow();
       expect(controller.phase, ControlledPhase.failed);
       expect(controller.failureMessage, contains(r'C:\a\nycdesk_host.exe'));
@@ -215,7 +215,7 @@ void main() {
     test('宿主日志尾部保留最近 200 行，stdout/stderr 都进（带前缀）', () async {
       final FakeLauncher launcher = FakeLauncher();
       final ControlledSessionController controller =
-          ControlledSessionController(launcher: launcher);
+          ControlledSessionController(launcher: launcher, fixedPairCode: () => '246810');
       await controller.allow();
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=52001');
@@ -232,7 +232,7 @@ void main() {
       final FakeLauncher launcher = FakeLauncher();
       final ControlledSessionController controller = ControlledSessionController(
         launcher: launcher,
-        generatePairCode: () => '135790',
+        fixedPairCode: () => '135790',
         restart: const ControlledRestartPolicy(
           maxAttempts: 1,
           delay: Duration.zero,
@@ -265,6 +265,7 @@ void main() {
       final FakeLauncher launcher = FakeLauncher();
       final ControlledSessionController controller = ControlledSessionController(
         launcher: launcher,
+        fixedPairCode: () => '246810',
         restart: const ControlledRestartPolicy(maxAttempts: 1, delay: Duration.zero),
       );
       await controller.allow();
@@ -285,7 +286,7 @@ void main() {
       final Completer<ControlledHostProcess> pending = Completer<ControlledHostProcess>();
       final _SlowLauncher launcher = _SlowLauncher(pending);
       final ControlledSessionController controller =
-          ControlledSessionController(launcher: launcher);
+          ControlledSessionController(launcher: launcher, fixedPairCode: () => '246810');
       final Future<void> allowing = controller.allow();
       await Future<void>.delayed(Duration.zero);
       expect(controller.phase, ControlledPhase.starting);
@@ -299,6 +300,20 @@ void main() {
       expect(controller.phase, ControlledPhase.idle);
       controller.dispose();
     });
+    test('没有配对码就不起宿主：码是唯一凭证，自动编一个等于没人知道凭证是什么', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final ControlledSessionController controller = ControlledSessionController(
+        launcher: launcher,
+        fixedPairCode: () => '',
+      );
+      expect(controller.hasPairCode, isFalse);
+      await controller.allow();
+      expect(controller.phase, ControlledPhase.failed);
+      expect(controller.failureMessage, contains('6 位配对码'));
+      expect(launcher.started, isEmpty);
+      controller.dispose();
+    });
+
   });
 }
 
