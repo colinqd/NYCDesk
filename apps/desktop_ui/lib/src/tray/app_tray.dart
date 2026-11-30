@@ -174,6 +174,7 @@ class AppTrayController with TrayListener, WindowListener {
     this.autostart,
     this.onCloseRequested,
     this.onFirstMinimize,
+    this.onTrayUnavailable,
     TraySink? tray,
     TrayWindowSink? window,
   })  : _tray = tray ?? const PluginTraySink(),
@@ -201,11 +202,26 @@ class AppTrayController with TrayListener, WindowListener {
   /// 第一次最小化到托盘时的系统通知（壳提供，失败不影响最小化）。
   final Future<void> Function()? onFirstMinimize;
 
+  /// 托盘不可用时关窗会退出程序 —— 退出前用这个告诉用户一声。
+  ///
+  /// 为什么必须有这句话：用户点的是"关闭窗口"，得到的是"程序没了"。
+  /// 不说一声，下一次他会以为程序崩了。
+  final Future<void> Function()? onTrayUnavailable;
+
   /// 通知只发一次：用户要的是一条"它去哪了"的提示，不是每次最小化都弹。
   bool _minimizeNotified = false;
 
   bool _initialized = false;
   bool _quitting = false;
+
+  bool _trayReady = false;
+  bool _trayReadyLogged = false;
+
+  /// 托盘是否**真的**能用：图标装上、菜单也装上，两件都成功才算。
+  ///
+  /// 只有图标没有菜单时，右键什么都不发生 —— 用户看得见图标却点不开，
+  /// 窗口一关就再也回不来。所以这是"能不能把窗口藏起来"的前提，不是装饰信息。
+  bool get trayReady => _trayReady;
   ControlledPhase? _lastPhase;
 
   /// 托盘/窗口管理器失败不应让 App 起不来（例如 Linux 上没有 AppIndicator 实现）。
@@ -223,6 +239,7 @@ class AppTrayController with TrayListener, WindowListener {
       await _syncTray();
     } catch (error) {
       debugPrint('tray 不可用：$error');
+      _setTrayReady(false);
     }
     session.addListener(_onSessionChanged);
   }
@@ -249,9 +266,21 @@ class AppTrayController with TrayListener, WindowListener {
         debugPrint('自启查询失败：$error');
       }
     }
+    // 三项分开记：图标装上但菜单没装上，等于"看得见点不开"，必须算不可用。
+    bool iconOk = false;
+    bool menuOk = false;
     try {
       await _tray.setIcon(active ? kTrayIconControlled : kTrayIconIdle);
+      iconOk = true;
+    } catch (error) {
+      debugPrint('tray 装图标失败：$error');
+    }
+    try {
       await _tray.setToolTip(_toolTip());
+    } catch (error) {
+      debugPrint('tray 悬停提示失败：$error');
+    }
+    try {
       await _tray.setContextMenu(Menu(
         items: controlledTrayMenuItems(
           session.phase,
@@ -274,9 +303,21 @@ class AppTrayController with TrayListener, WindowListener {
               : () => unawaited(_toggleAutostart(autostart, autostartStatus?.enabled ?? false)),
         ),
       ));
+      menuOk = true;
     } catch (error) {
-      debugPrint('tray 同步失败：$error');
+      debugPrint('tray 装菜单失败：$error');
     }
+    _setTrayReady(iconOk && menuOk);
+  }
+
+  /// 只在状态翻转时打日志：这条日志是「图标在但点不动」时唯一能看出被判成不可用的地方。
+  void _setTrayReady(bool ready) {
+    if (_trayReady == ready && _trayReadyLogged) {
+      return;
+    }
+    _trayReadyLogged = true;
+    _trayReady = ready;
+    debugPrint('[nycdesk] 托盘可用=$ready');
   }
 
   /// 悬停就能看到的状态：谁连着、配对码是多少、画面多少帧。
@@ -345,7 +386,8 @@ class AppTrayController with TrayListener, WindowListener {
   @override
   void onWindowMinimize() {
     final Future<void> Function()? notify = onFirstMinimize;
-    if (notify == null || _minimizeNotified) {
+    // 托盘不可用还发"已最小化到托盘"就是假话：用户会照着提示去找托盘图标。
+    if (notify == null || _minimizeNotified || !_trayReady) {
       return;
     }
     _minimizeNotified = true;
@@ -357,12 +399,30 @@ class AppTrayController with TrayListener, WindowListener {
     if (_quitting) {
       return;
     }
+    // 托盘是唯一的回家路径。它坏掉时把窗口藏起来不是"最小化"，是"程序消失"：
+    // 没有图标可点、没有菜单可开，用户只能去任务管理器。所以这种时候宁可退出。
+    if (!_trayReady) {
+      unawaited(_quitBecauseTrayUnavailable());
+      return;
+    }
     final Future<void> Function()? ask = onCloseRequested;
     if (ask != null) {
       unawaited(ask());
       return;
     }
     unawaited(_window.hide());
+  }
+
+  Future<void> _quitBecauseTrayUnavailable() async {
+    final Future<void> Function()? notify = onTrayUnavailable;
+    if (notify != null) {
+      try {
+        await notify();
+      } catch (error) {
+        debugPrint('托盘不可用提示失败：$error');
+      }
+    }
+    await quit();
   }
 
   /// 托盘图标**双击**＝显示主页面（Windows 的常规预期）；右键才出菜单。
