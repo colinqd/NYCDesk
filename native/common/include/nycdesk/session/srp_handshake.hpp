@@ -52,6 +52,14 @@ enum class SrpOutcome : std::uint8_t {
   // 建链阶段对端只发了叶子、没有中间 CA。与 PinMismatch 分开报：一个是"连错了服务端"，
   // 一个是"服务端换了 pin 口径但证书没带链"，处置动作不同。
   ChainIncomplete = 7,
+  // 对端**没有要求**配对码：握手期间先收到了业务消息（视频/统计）。
+  //
+  // 为什么必须与 Timeout 分开：要求配对的宿主在握手完成前不发任何业务消息
+  // （host_runner 的顺序：先 RunHostHandshake，再想视频/输入），所以"收到业务帧"就是
+  // "这个宿主没开 --require-code"的证据；而一声不响到超时仍然是 Timeout。
+  // 把两者混成一个分支，要么把正常会话拖成 10s 超时（Android P0 的形态），
+  // 要么让真正的认证失败走进会话（静默降级）。
+  NotRequired = 8,
 };
 
 const char* SrpOutcomeName(SrpOutcome outcome) noexcept;

@@ -116,6 +116,8 @@ const char* SrpOutcomeName(SrpOutcome outcome) noexcept {
       return "PinMismatch";
     case SrpOutcome::ChainIncomplete:
       return "ChainIncomplete";
+    case SrpOutcome::NotRequired:
+      return "NotRequired";
   }
   return "Unknown";
 }
@@ -473,7 +475,11 @@ SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::st
 
     if (!proof_sent) {
       if (!HasField(body, "server_B")) {
-        continue;
+        // 还没收到挑战就先来了业务消息（视频/统计/输入回声）＝ 这个宿主根本没开
+        // --require-code。以前这里 `continue`，于是对端不配对的会话要空等满 10s 才报
+        // SRP_TIMEOUT（Android 主控端 P0 就是这个形状）。判据是"对端已经在说业务话"，
+        // 不是"看起来像"：要求配对的宿主在认证通过前一条业务消息都不会发。
+        return SrpOutcome::NotRequired;
       }
       protocol::AuthChallenge challenge{};
       if (!protocol::DecodeAuthChallenge(body, &challenge)) {
