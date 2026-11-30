@@ -4,11 +4,13 @@
 // 一键断开。不做设置、不做白名单、不做常驻开关 —— 默认关闭才是安全默认。
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../settings/identity_probe.dart';
+import '../settings/log_buffer.dart';
 import 'controlled_session_controller.dart';
 
 class ControlledPage extends StatefulWidget {
@@ -34,6 +36,30 @@ class ControlledPage extends StatefulWidget {
 
 class _ControlledPageState extends State<ControlledPage> {
   ControlledSessionController get controller => widget.controller;
+
+  /// 打开宿主日志文件（Windows 上是资源管理器选中该文件；其它平台打开所在目录）。
+  Future<void> _openHostLog() async {
+    final String? path = controller.hostLogPath;
+    if (path == null) {
+      return;
+    }
+    try {
+      if (Platform.isWindows) {
+        await Process.start('explorer.exe', <String>['/select,', path],
+            mode: ProcessStartMode.detached);
+        return;
+      }
+      final String? opened = await openLogDirectory(File(path).parent.path);
+      if (opened != null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(opened)));
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('打开日志失败：$error')));
+      }
+    }
+  }
 
   IdentitySnapshot? _identity;
   bool _identityBusy = false;
@@ -265,6 +291,16 @@ class _ControlledPageState extends State<ControlledPage> {
                 const SizedBox(width: 8),
                 Text('最近 ${lines.length} 行', style: theme.textTheme.bodySmall),
                 const Spacer(),
+                IconButton(
+                  key: const Key('controlledLogOpen'),
+                  tooltip: controller.hostLogPath == null
+                      ? '还没有日志文件（先点「允许被控」起一次宿主）'
+                      : '打开日志文件',
+                  onPressed: controller.hostLogPath == null
+                      ? null
+                      : () => unawaited(_openHostLog()),
+                  icon: const Icon(Icons.folder_open, size: 18),
+                ),
                 IconButton(
                   key: const Key('controlledLogCopy'),
                   tooltip: '复制日志',

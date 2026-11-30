@@ -87,6 +87,14 @@ class _SettingsPageState extends State<SettingsPage> {
 
   // ---- 被控端参数 ----
   late ControlledSettings _controlled = widget.initialSettings.controlled;
+  late final TextEditingController _pairCode =
+      TextEditingController(text: _controlled.pairCode);
+  late final TextEditingController _signalingHost =
+      TextEditingController(text: _controlled.signalingHost);
+  late final TextEditingController _signalingPort =
+      TextEditingController(text: _controlled.signalingPort.toString());
+  late final TextEditingController _signalingPin =
+      TextEditingController(text: _controlled.signalingPin);
   late final TextEditingController _listenPort =
       TextEditingController(text: widget.initialSettings.controlled.listenPort.toString());
   String? _controlledError;
@@ -136,6 +144,10 @@ class _SettingsPageState extends State<SettingsPage> {
       controller.dispose();
     }
     _listenPort.dispose();
+    _pairCode.dispose();
+    _signalingHost.dispose();
+    _signalingPort.dispose();
+    _signalingPin.dispose();
     _manifestPath.dispose();
     super.dispose();
   }
@@ -324,8 +336,32 @@ class _SettingsPageState extends State<SettingsPage> {
       setState(() => _controlledError = '监听端口必须是 0–65535（0 = 自动分配）');
       return;
     }
+    final String pairCode = _pairCode.text.trim();
+    if (pairCode.isNotEmpty && !RegExp(r'^[0-9]{6}$').hasMatch(pairCode)) {
+      setState(() => _controlledError = '固定配对码必须是 6 位数字（留空 = 每次授权现生成）');
+      return;
+    }
+    final String signalingHost = _signalingHost.text.trim();
+    final int? signalingPort = int.tryParse(_signalingPort.text.trim());
+    final String signalingPin = _signalingPin.text.trim();
+    if (signalingPin.isNotEmpty && !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(signalingPin)) {
+      setState(() => _controlledError = '信令 pin 必须是 64 位十六进制（留空 = 不挂信令）');
+      return;
+    }
+    if (signalingPin.isNotEmpty &&
+        (signalingHost.isEmpty || signalingPort == null || signalingPort <= 0 ||
+            signalingPort > 65535)) {
+      setState(() => _controlledError = '挂了信令 pin 就必须同时给信令地址与端口');
+      return;
+    }
     final DesktopSettings updated = DesktopSettings(
-      controlled: _controlled.copyWith(listenPort: port),
+      controlled: _controlled.copyWith(
+        listenPort: port,
+        pairCode: pairCode,
+        signalingHost: signalingHost,
+        signalingPort: signalingPort ?? _controlled.signalingPort,
+        signalingPin: signalingPin.toLowerCase(),
+      ),
       diagnosticsOverlay: _diagnosticsOverlay,
     );
     setState(() => _controlledBusy = true);
@@ -1005,6 +1041,90 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         const SizedBox(height: 8),
+        // 折叠起来：这两项是可选的高级项，展开会把「保存被控端参数」顶到屏幕外，
+        // 而用户日常只改帧率/端口/开关。默认收起，需要时再展开。
+        ExpansionTile(
+          key: const Key('settingsAdvancedControlledTile'),
+          tilePadding: EdgeInsets.zero,
+          title: Text('高级：固定配对码与信令', style: theme.textTheme.titleSmall),
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+        const SizedBox(height: 16),
+                  TextField(
+                    key: const Key('settingsPairCodeField'),
+                    controller: _pairCode,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: <TextInputFormatter>[
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(6),
+                    ],
+                    decoration: const InputDecoration(
+                      labelText: '固定配对码（可选）',
+                      helperText: '留空 = 每次授权现生成一个；填了就一直用这六位（方便写在备注里）',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text('信令（可选）', style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 4),
+                  Text(
+                    '给宿主挂 --via-signaling 后，被控端会注册到信令服务器，主控端凭配对码就能查到它。'
+                    'pin 是信令中间 CA 的 SPKI（64 位 hex），按设计来自运维下发的签名 manifest——'
+                    '不写进代码里。',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        flex: 3,
+                        child: TextField(
+                          key: const Key('settingsSignalingHostField'),
+                          controller: _signalingHost,
+                          decoration: const InputDecoration(
+                            labelText: '信令地址',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      SizedBox(
+                        width: 120,
+                        child: TextField(
+                          key: const Key('settingsSignalingPortField'),
+                          controller: _signalingPort,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: <TextInputFormatter>[
+                            FilteringTextInputFormatter.digitsOnly,
+                            LengthLimitingTextInputFormatter(5),
+                          ],
+                          decoration: const InputDecoration(
+                            labelText: '端口',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const Key('settingsSignalingPinField'),
+                    controller: _signalingPin,
+                    decoration: const InputDecoration(
+                      labelText: '信令 CA pin（64 位 hex，留空 = 不挂信令）',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ),
+            ),
+          ],
+        ),
         SwitchListTile(
           key: const Key('settingsAllowInputSwitch'),
           contentPadding: EdgeInsets.zero,

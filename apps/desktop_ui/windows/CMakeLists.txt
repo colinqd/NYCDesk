@@ -96,6 +96,17 @@ if(EXISTS "${NYCDESK_FFI_DLL}")
     COMPONENT Runtime)
 endif()
 
+# 被控宿主：主控端与被控端是**同一个应用**的两个角色，宿主由壳以子进程拉起，
+# 必须和 exe 放在同一目录（Dart 侧 resolveControlledHostExecutable 只按相对目录找）。
+# 缺失时跳过：干净环境仍可构建，但真到点「允许被控」时会明确报"宿主可执行文件缺失"，
+# 不会静默起不来。
+set(NYCDESK_HOST_EXE "${CMAKE_CURRENT_SOURCE_DIR}/../../../build/win_media/nycdesk_host.exe")
+if(EXISTS "${NYCDESK_HOST_EXE}")
+  install(FILES "${NYCDESK_HOST_EXE}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

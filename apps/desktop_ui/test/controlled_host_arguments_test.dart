@@ -15,7 +15,8 @@ void main() {
   test('默认设置：只传画面参数 + 配对码，不带任何"关掉安全"的开关', () {
     final List<String> args = argsFor(const ControlledSettings());
     expect(args, contains('--video'));
-    expect(valueOf(args, '--listen'), '0.0.0.0:0');
+    // 0（内核分配）在 --serve 下不成立：宿主会直接拒绝，故落固定端口。
+    expect(valueOf(args, '--listen'), '0.0.0.0:7812');
     expect(valueOf(args, '--fps'), '30');
     expect(valueOf(args, '--require-code'), '310002');
     // 默认 TLS：不传 --insecure-plaintext 就是加密（宿主默认开）。
