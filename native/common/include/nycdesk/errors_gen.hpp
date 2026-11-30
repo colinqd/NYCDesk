@@ -34,7 +34,7 @@ enum class ErrorCode : std::uint8_t {
   Internal = 9,
   // 新增：协议版本不受支持（HELLO/AUTH_RESPONSE 的 version 超出服务端范围）
   VersionUnsupported = 10,
-  // 新增：配对码无效（不存在或已被使用，配对码一次性）
+  // 新增：配对码无效（不存在，或随机码已被使用）。自设配对码（--pair-code）长期有效，可重复使用
   PairCodeInvalid = 11,
   // 新增：配对码已过期（默认 TTL 10 分钟）
   PairCodeExpired = 12,
@@ -204,7 +204,7 @@ inline constexpr std::string_view ErrorDescription(ErrorCode code) noexcept {
     case ErrorCode::VersionUnsupported:
       return "新增：协议版本不受支持（HELLO/AUTH_RESPONSE 的 version 超出服务端范围）";
     case ErrorCode::PairCodeInvalid:
-      return "新增：配对码无效（不存在或已被使用，配对码一次性）";
+      return "新增：配对码无效（不存在，或随机码已被使用）。自设配对码（--pair-code）长期有效，可重复使用";
     case ErrorCode::PairCodeExpired:
       return "新增：配对码已过期（默认 TTL 10 分钟）";
     case ErrorCode::RateLimited:

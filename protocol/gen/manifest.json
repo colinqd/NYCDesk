@@ -1,16 +1,16 @@
 {
   "error_count": 27,
   "files": {
-    "apps/desktop_ui/lib/protocol/gen/errors_gen.dart": "fc17ff2b8cf6027efc1f18fc3af1dc371fec59136dba56bca8e825da0c4f6b95",
+    "apps/desktop_ui/lib/protocol/gen/errors_gen.dart": "1c2e47756beae539ea48494fbddca7e014acc4f2e9b7de4b6f34621b4b96796d",
     "apps/desktop_ui/lib/protocol/gen/messages_gen.dart": "a23a0a1c169e9bf580dabc1c5e48c49f5ded657e280fbcf2a38d27a2dbb2b19a",
     "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart": "61794b82970b8164e81f8d397d93e1eed4f7226d8c3bcd395d3f4d2d2de8ab3c",
-    "native/common/include/nycdesk/errors_gen.hpp": "8aa7ee58876d17dfa67265989963e87be22d2cd171d0391b6ecbc0c06d3ec78f",
+    "native/common/include/nycdesk/errors_gen.hpp": "b7e34f9ac50e78446add084942650f1c4a248b0d5cb060205d113ba2134351a1",
     "native/common/include/nycdesk/profiles_gen.hpp": "0911892b671b85704c2cf090957531d7e91649c71594c541fbf087011cdc9761",
     "native/common/include/nycdesk/protocol_codec_gen.hpp": "9273990136ea6d42ee29afa72114b852774f8ffedb196c65e89b0e702f104ee3",
     "native/common/include/nycdesk/protocol_gen.hpp": "9fa523aeb92b0b29a98820f04b9f74025b69cc3a332f74242fc8773f12f97c01",
     "server/signaling/internal/protocol/consts_gen.go": "4e1e803a277231f1f31cc5c591142786f7a0977f4a81026827cc748ec5dcb514",
     "server/signaling/internal/protocol/enums_gen.go": "37b60143cae77d644bdcab92cd7e74e15cd462fb67ade3823870303f81c4b450",
-    "server/signaling/internal/protocol/errors_gen.go": "497e590425584ef370f5a6c4d599a99ddb31a8689bc585e4bb7e108f14f3e641",
+    "server/signaling/internal/protocol/errors_gen.go": "be93039de29f4c2266898b29e2e5db5382f35e9b30833ecb4500289c645a97fa",
     "server/signaling/internal/protocol/messages_gen.go": "37e9bf14d459cb6a22056f55f8728da42a14a5c18ffc747e545a4d9520fba4b9"
   },
   "generator_version": "1",
@@ -21,7 +21,7 @@
   "schema_rev": "17",
   "source_hashes": {
     "protocol/profiles.toml": "0206f4f4007f92871ba7f2fb7e5dbd8a2f6450cdb19749b542d896473514398f",
-    "protocol/schema/errors.toml": "aa8488f4d0ea107a06f2e0195dee298fbdb38265cd4f9bd7a0101f386beec8b9",
+    "protocol/schema/errors.toml": "c3f4cc8225a0b7fc72b1e28aae7b8e262e74c08957c4b0dccd8d576350d94c02",
     "protocol/schema/protocol.toml": "6a0059d493a41ddee8550cc9e5e9a2402b21b62be07e46ee831cd581a2e0713f"
   }
 }
