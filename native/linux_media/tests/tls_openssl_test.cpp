@@ -10,6 +10,12 @@
 
 #include "mini_test.hpp"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <openssl/ssl.h>
+#include <sys/socket.h>
+
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +31,9 @@
 #include "nycdesk/transport/tls_provider.hpp"
 
 namespace {
+
+// 裸 OpenSSL 客户端收到的握后票据条数（回调里累加，测试主体断言它为 0）。
+int g_tickets_seen = 0;
 
 using nycdesk::ByteSpan;
 using nycdesk::MakeSpan;
@@ -290,5 +299,107 @@ TEST(tls_openssl_identity_is_stable_and_deletable) {
   CHECK_EQ(static_cast<int>(missing.status), static_cast<int>(nycdesk::platform::IdentityStatus::kNotReady));
   CHECK(!missing.error.empty());
 }
+
+// 回归：服务端握手后**不得**发 TLS 1.3 NewSessionTicket。
+//
+// 为什么这条必须单独钉住：Windows Schannel 收到握后票据会把连接判成非法消息
+// （0x80090317 «消息意外或格式错误»），现象是「TLS 1.3 握手成功、pin 也验过，然后
+// 一帧都收不到、reconnects 一路涨」—— Linux 宿主 + Windows 主控的跨平台组合 100% 撞上。
+// 而「服务端发不发票据」在两端都看不见：OpenSSL 不打印，Schannel 只给一个错误码。
+//
+// 断言口径是**线上字节**：客户端开 session cache，收到票据时 OpenSSL 会回调
+// new_session_cb；未修复时握手后立刻会来两条，修好之后一条都没有。
+TEST(tls_server_sends_no_post_handshake_session_ticket) {
+  g_tickets_seen = 0;
+  TlsServerIdentity* raw_identity = nullptr;
+  TlsServerIdentityOptions options;
+  const Status created = CreateTlsServerIdentity(options, &raw_identity);
+  CHECK_EQ(created, Status::Ok);
+  if (!nycdesk::IsOk(created) || raw_identity == nullptr) {
+    return;
+  }
+  std::unique_ptr<TlsServerIdentity> identity(raw_identity);
+
+  std::uint16_t port = 0;
+  const auto listener = MakeListener(&port);
+  CHECK(listener != nullptr);
+  if (listener == nullptr) {
+    return;
+  }
+
+  // 服务端：握手完成后**什么都不发**，把连接挂住一小会儿让握后消息有机会落地，然后关。
+  std::thread server([&]() {
+    nycdesk::transport::Socket* raw = nullptr;
+    if (!nycdesk::IsOk(listener->Accept(&raw, 5000)) || raw == nullptr) {
+      return;
+    }
+    std::unique_ptr<nycdesk::transport::Socket> tcp(raw);
+    TlsServerProvider* provider = nullptr;
+    if (!nycdesk::IsOk(identity->MakeProvider(&provider)) || provider == nullptr) {
+      return;
+    }
+    std::unique_ptr<TlsServerProvider> provider_guard(provider);
+    TlsStream* stream = nullptr;
+    if (!nycdesk::IsOk(provider->HandshakeServer(tcp.get(), 5000, &stream)) || stream == nullptr) {
+      return;
+    }
+    std::unique_ptr<TlsStream> stream_guard(stream);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  });
+
+  // 客户端用**裸 OpenSSL**：本产品的 TlsProvider 不暴露「收到过票据」这件事，
+  // 而这条缺陷恰恰是「两端都看不见」。session cache 打开，票据一到就回调。
+  SSL_CTX* client_ctx = SSL_CTX_new(TLS_client_method());
+  CHECK(client_ctx != nullptr);
+  if (client_ctx == nullptr) {
+    server.join();
+    return;
+  }
+  SSL_CTX_set_min_proto_version(client_ctx, TLS1_3_VERSION);
+  SSL_CTX_set_max_proto_version(client_ctx, TLS1_3_VERSION);
+  SSL_CTX_set_verify(client_ctx, SSL_VERIFY_NONE, nullptr);
+  SSL_CTX_set_session_cache_mode(client_ctx, SSL_SESS_CACHE_CLIENT);
+  SSL_CTX_sess_set_new_cb(client_ctx, [](SSL* /*ssl*/, SSL_SESSION* session) -> int {
+    if (session != nullptr) {
+      SSL_SESSION_free(session);  // 回调拿到的是引用计数 +1 的副本，必须自己释放
+    }
+    ++g_tickets_seen;
+    return 1;  // 1 = 已自行接管该 session
+  });
+
+  // 裸 BSD socket：本产品的 Socket 抽象不暴露原生 fd，而这条用例要比的是线上字节。
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  CHECK(fd >= 0);
+  int connected = -1;
+  if (fd >= 0) {
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    connected = ::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+  }
+  CHECK_EQ(connected, 0);
+  SSL* ssl = SSL_new(client_ctx);
+  CHECK(ssl != nullptr);
+  if (ssl != nullptr) {
+    SSL_set_fd(ssl, fd);
+    const int ok = SSL_connect(ssl);
+    std::fprintf(stdout, "  raw client handshake ok=%d version=%s\n", ok, SSL_get_version(ssl));
+    CHECK_EQ(ok, 1);
+    // 读一下：握后票据只有读的时候才会被 OpenSSL 处理掉。超时/对端关闭都算正常。
+    char buffer[16];
+    (void)SSL_read(ssl, buffer, sizeof(buffer));
+    std::fprintf(stdout, "  tickets seen=%d\n", g_tickets_seen);
+    SSL_free(ssl);
+  }
+  if (fd >= 0) {
+    ::close(fd);
+  }
+  SSL_CTX_free(client_ctx);
+  server.join();
+  // 0 = 服务端没有发握后票据（跨平台要求）；非 0 会在 Schannel 上把整条链路判死。
+  CHECK_EQ(g_tickets_seen, 0);
+}
+
 
 }  // namespace

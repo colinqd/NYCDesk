@@ -585,6 +585,17 @@ class OpenSslServerIdentity final : public TlsServerIdentity {
     }
     SSL_CTX_set_min_proto_version(ctx_, TLS1_3_VERSION);
     SSL_CTX_set_max_proto_version(ctx_, TLS1_3_VERSION);
+    // 握手后**不发** TLS 1.3 NewSessionTicket。这不是性能选项，是跨平台互操作要求：
+    // Windows Schannel 收到握后票据会把整条连接判成「消息意外或格式错误」
+    // （SEC_E_ILLEGAL_MESSAGE 0x80090317），现象是握手成功、pin 也验过，然后一帧都收不到。
+    //
+    // 两条缺一不可：TLS 1.3 下 SSL_OP_NO_TICKET 只影响「复用状态票据」，真正决定服务端
+    // 发几条的是 SSL_CTX_set_num_tickets —— 只设前者仍然会看到票数 > 0
+    // （2026-11-30 实测：只加 NO_TICKET 时 tickets seen=2，加了 num_tickets(0) 才是 0）。
+    // 本产品每次会话都完整握手，票据没有收益。任何用 OpenSSL 当服务端的平台都要这么做，
+    // 否则 Windows 主控连不上（见 docs/linux-host.md 的「TLS 1.3 与 Windows 主控互操作」）。
+    SSL_CTX_set_options(ctx_, SSL_OP_NO_TICKET);
+    SSL_CTX_set_num_tickets(ctx_, 0);
     if (SSL_CTX_use_certificate(ctx_, cert_) != 1 || SSL_CTX_use_PrivateKey(ctx_, key_) != 1) {
       return Status::Internal;
     }
