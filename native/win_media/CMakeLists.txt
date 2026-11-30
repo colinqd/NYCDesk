@@ -393,24 +393,21 @@ target_link_libraries(render_win_test PRIVATE nycdesk_win_media d3d11 d3dcompile
 add_test(NAME render_win COMMAND render_win_test)
 
 # ---------------------------------------------------------------------------
-# W2.2 本地输入采集测试（绝对轴归一化 / Raw Input 注入 / 录制回放 / 状态机）
+# W2.2 本地输入采集测试（绝对轴归一化 / Raw Input 映射 / 录制回放 / 状态机）
 # ---------------------------------------------------------------------------
-# 必须在 MSVC + 真实桌面会话里跑：用例用 SendInput 注入真实事件再经 Raw Input 收回，
-# 无头 CI（Session 0）没有交互桌面，这份用例在那种环境下的失败是环境性的，不是代码问题。
+# 这条用例**只走假后端**：RAWMOUSE/RAWKEYBOARD 直接喂进映射逻辑，不需要交互桌面，也不往
+# 系统里注入任何事件，所以在无头 runner 与开发者机器上行为一致。
 #
-# 所以「在无头 runner 上跳过的机制」属于 CTest 侧契约的一部分：测试自己探测到不可注入时
-# 以 77 退出，SKIP_RETURN_CODE 把它记成 Skipped 而不是 Failed。**不许**改成
-# `if(NOT CI) add_test(...)` 那种排除法 —— 排除之后就再没有人验它了。
-# 确定性映射层在任何会话里照跑，所以映射回归不会因为 Skip 被漏掉。
-# （探测阈值本身在 local_input_test.cpp 里，与这条属性是同一件事的两半。）
+# 这里原先还有一层「真注入 → Raw Input 回收」的尽力而为测试，并用 SKIP_RETURN_CODE 77 在无头
+# 会话里记 Skipped。2026-11-30 整段删除：它的能力探测本身就会真往用户桌面打字（滚轮 + Shift），
+# 两次把 `a` / `Shift+A` 打进用户正在打字的窗口。测试不该有能力打扰用户桌面，所以是删掉而不是
+# 加闸门——`SKIP_RETURN_CODE` 也随之删掉，这条用例正常 Passed。
+# 真实投递链路只能在用户同意的窗口里手工验，见 docs/test-injection-gate.md。
 add_executable(local_input_test tests/local_input_test.cpp)
 target_include_directories(local_input_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(local_input_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(local_input_test PRIVATE nycdesk_win_media user32)
 add_test(NAME local_input COMMAND local_input_test)
-# 探测不到注入权限的会话（锁屏 / Session 0 / 服务 / 受管桌面）以 77 退出，ctest 记为 Skipped。
-# 这类红是环境能力缺失，不是映射实现缺陷；不加这条，CI 无交互桌面时它会稳定红、把真失败淹没。
-set_tests_properties(local_input PROPERTIES SKIP_RETURN_CODE 77)
 
 # 注入闸门（2026-11-30 事故后）：没开 NYCDESK_ALLOW_INJECT 时，键盘/文本/鼠标三条路径
 # 必须一律返回 NotSupported，且**一个事件都不发**（闸门在 Send() 第一行，所以这份用例

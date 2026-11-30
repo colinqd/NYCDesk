@@ -31,11 +31,6 @@
 #define NOMINMAX
 #endif
 
-// MSVC /W4 /WX 下 std::getenv 是 C4996（"unsafe" CRT 函数）；本文件只读一个开关。
-#ifdef _MSC_VER
-#define _CRT_SECURE_NO_WARNINGS
-#endif
-
 #include <windows.h>
 #include <shellapi.h>
 
@@ -233,29 +228,9 @@ struct Options {
   bool stimulus{true};
   bool allow_cursor{true};
   bool diagnose{false};
-  bool wake{false};
   bool selftest{false};
   bool handle_test{false};
 };
-
-// 显示休眠时 DWM 会**停止为用户桌面合成**：此时 GDI 抓到全黑、WGC 只给一帧黑、
-// DXGI 的 DuplicateOutput 直接失败 —— 三条路径同时「坏掉」，看起来像实现有问题。
-// 实测过：同一台机器上先 bitblt（non_black=0.0000），一次 +1/-1 像素的相对鼠标微动后
-// 再 bitblt 就变成 non_black=0.4703 —— 差别只是屏幕被唤醒。
-// --wake 就是把这个前置条件显式化：一次微动 + 显示常亮请求，不点击、不移动窗口、不改设置。
-void WakeDisplay() {
-  ::SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
-  INPUT inputs[2] = {};
-  inputs[0].type = INPUT_MOUSE;
-  inputs[0].mi.dx = 1;
-  inputs[0].mi.dy = 0;
-  inputs[0].mi.dwFlags = MOUSEEVENTF_MOVE;
-  inputs[1] = inputs[0];
-  inputs[1].mi.dx = -1;  // 立刻回退，净位移为 0
-  const UINT sent = ::SendInput(2, inputs, sizeof(INPUT));
-  (void)sent;
-  ::Sleep(600);  // 等 DWM 恢复合成（实测 600ms 足够；少于 200ms 时偶尔还是黑）
-}
 
 void PrintUsage() {
   std::printf(
@@ -267,7 +242,6 @@ void PrintUsage() {
       "  --no-stimulus    不创建激励动画窗（用于验证「静止桌面 = NoFrame」）\n"
       "  --no-cursor      不请求光标合成\n"
       "  --diagnose       只打印会话/桌面自检 JSON（不采集），用于解释「为什么全黑」\n"
-      "  --wake           采集前先唤醒显示器（屏幕休眠时 DWM 停止合成，三条路径都会全黑）\n"
       "  --selftest       跑自检：①切级动作链 ②输入绝对坐标归一化（不需要画面有内容）\n"
       "  --handle-test    句柄稳态回归：Init/Acquire/Shutdown 反复跑，稳态句柄增量必须为 0\n");
 }
@@ -292,8 +266,6 @@ bool ParseOptions(int argc, wchar_t** argv, Options* options) {
       options->allow_cursor = false;
     } else if (Equals(flag, L"--diagnose")) {
       options->diagnose = true;
-    } else if (Equals(flag, L"--wake")) {
-      options->wake = true;
     } else if (Equals(flag, L"--selftest")) {
       options->selftest = true;
     } else if (Equals(flag, L"--handle-test")) {
@@ -443,7 +415,7 @@ void PrintJson(const char* level, int width, int height, int frames, double fps,
 //     切一遍，每一步都要求：Init 返回 Ok 时必须能取到帧；Init 失败时必须给出明确 Status。
 //     为什么重要：切级不彻底（旧后端没关）会让 GPU 上同时挂两份复制会话，
 //     DXGI 的上限是 4 个 —— 切几次就把自己锁死在 ACCESS_LOST 里。
-//  B) 输入绝对坐标归一化。SendInput 的 0..65535 是**整块虚拟桌面**的比例，不是主屏比例；
+//  B) 输入绝对坐标归一化。系统输入 API 的 0..65535 是**整块虚拟桌面**的比例，不是主屏比例；
 //     u=1.0 必须落在最后一个像素（width-1）而不是屏外。这两条错了就是「远端鼠标整体偏移」，
 //     而且只在多屏/缩放时才暴露 —— 所以必须用 GetCursorPos 读回来对齐，不能靠看。
 //     ⚠ 只发移动事件，不点击、不按键（点击会真的操作窗口）；结束后把光标还原。
@@ -758,19 +730,6 @@ int main(int argc, char** argv) {
   if (options.handle_test) {
     return RunHandleTest(options);
   }
-  if (options.wake) {
-    // 与 native/win_media/tests/local_input_test.cpp 的 InjectionGate 同一条规矩：真往系统里
-    // 注入（哪怕只是 1 像素微动）必须由人显式开闸。默认不发，免得把「手工探针」变成悄悄
-    // 动用户鼠标的东西。
-    const char* allow = std::getenv("NYCDESK_ALLOW_INJECT");
-    if (allow != nullptr && std::string(allow) == "1") {
-      WakeDisplay();
-    } else {
-      std::printf("WAKE=SKIPPED reason=no_allow_inject（--wake 需要真注入一次鼠标微动；"
-                  "设 NYCDESK_ALLOW_INJECT=1 再跑）\n");
-    }
-  }
-
   nycdesk::CaptureLevel level = nycdesk::CaptureLevel::WgcDisplay;
   bool window_mode = false;
   if (!ResolveLevel(options.level, &level, &window_mode)) {
