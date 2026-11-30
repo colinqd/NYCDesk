@@ -220,6 +220,34 @@ Future<void> main() async {
           ),
         );
       },
+      onMissingPairCode: () async {
+        // 用户是从托盘点「允许被控」进来的，窗口刚回来；只在被控页留一行红字
+        // 等于让他再找一次。直接说清 + 给一个去设置的入口。
+        final BuildContext? context = navigatorKey.currentContext;
+        if (context == null) {
+          return;
+        }
+        final bool? goSettings = await showDialog<bool>(
+          context: context,
+          builder: (BuildContext dialogContext) => AlertDialog(
+            key: const Key('trayMissingPairCodeDialog'),
+            title: const Text('需要先设定 6 位配对码'),
+            content: const Text('配对码是唯一的进门凭证，没设码就没法被控。'
+                '它长期有效，直到你修改——设好之后把六位数告诉对方即可。'),
+            actions: <Widget>[
+              TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('知道了')),
+              FilledButton(
+                key: const Key('trayMissingPairCodeGoSettings'),
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('去设置'),
+              ),
+            ],
+          ),
+        );
+        if (goSettings == true) {
+          tabRequest.request(ShellTab.settings);
+        }
+      },
       openSettingsPage: () => tabRequest.request(ShellTab.settings),
       openControlledPage: () {
         navigatorKey.currentState?.push(

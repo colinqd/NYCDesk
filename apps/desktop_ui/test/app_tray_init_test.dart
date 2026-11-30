@@ -64,6 +64,8 @@ class RecordingTraySink implements TraySink {
 class RecordingWindowSink implements TrayWindowSink {
   int prepares = 0;
   int shows = 0;
+  int restores = 0;
+  final List<String> events = <String>[];
   int destroys = 0;
   bool hidden = false;
 
@@ -77,7 +79,16 @@ class RecordingWindowSink implements TrayWindowSink {
   void removeListener(WindowListener listener) {}
 
   @override
-  Future<void> show() async => shows++;
+  Future<void> show() async {
+    shows++;
+    events.add('show');
+  }
+
+  @override
+  Future<void> restore() async {
+    restores++;
+    events.add('restore');
+  }
 
   @override
   Future<void> focus() async {}
