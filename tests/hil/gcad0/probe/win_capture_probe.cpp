@@ -31,6 +31,11 @@
 #define NOMINMAX
 #endif
 
+// MSVC /W4 /WX 下 std::getenv 是 C4996（"unsafe" CRT 函数）；本文件只读一个开关。
+#ifdef _MSC_VER
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include <windows.h>
 #include <shellapi.h>
 
@@ -754,7 +759,16 @@ int main(int argc, char** argv) {
     return RunHandleTest(options);
   }
   if (options.wake) {
-    WakeDisplay();
+    // 与 native/win_media/tests/local_input_test.cpp 的 InjectionGate 同一条规矩：真往系统里
+    // 注入（哪怕只是 1 像素微动）必须由人显式开闸。默认不发，免得把「手工探针」变成悄悄
+    // 动用户鼠标的东西。
+    const char* allow = std::getenv("NYCDESK_ALLOW_INJECT");
+    if (allow != nullptr && std::string(allow) == "1") {
+      WakeDisplay();
+    } else {
+      std::printf("WAKE=SKIPPED reason=no_allow_inject（--wake 需要真注入一次鼠标微动；"
+                  "设 NYCDESK_ALLOW_INJECT=1 再跑）\n");
+    }
   }
 
   nycdesk::CaptureLevel level = nycdesk::CaptureLevel::WgcDisplay;
