@@ -222,6 +222,15 @@ List<String> controlledHostArguments({
     // 配对码由本机用户看到、转给对方：没有码就握不上手，注入路径不会启动。
     '--require-code', pairCode,
   ];
+  // 降规格：弱网（家里 24 KB/s 那种）下 1080p 关键帧 121.8 KB，光这一帧就够堵死了。
+  // 0 一律不传：宿主 --max-width 只收 1..7680、--bitrate 是目标值，
+  // 传 0 要么被拒要么语义未定义，而不传本来就是宿主的默认行为。
+  if (settings.maxWidth > 0) {
+    arguments.addAll(<String>['--max-width', '${settings.maxWidth}']);
+  }
+  if (settings.bitrateKbps > 0) {
+    arguments.addAll(<String>['--bitrate', '${settings.bitrateKbps}']);
+  }
   final String? capture = settings.capture.hostFlag;
   if (capture != null) {
     // 不传 = 宿主按平台档位表自己选（Windows: WGC→DXGI→GDI）。

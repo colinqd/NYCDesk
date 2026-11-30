@@ -49,7 +49,10 @@ void main() {
     );
 
     expect(find.textContaining('未开启'), findsWidgets);
-    await tester.tap(find.byKey(const Key('settingsAutostartSwitch')));
+    // 设置页多了「画面质量」分区后这一节更靠下：先滚到可见再点（断言不变）。
+    final Finder autostartSwitch = find.byKey(const Key('settingsAutostartSwitch'));
+    await tester.scrollUntilVisible(autostartSwitch, 200, scrollable: find.byType(Scrollable).first);
+    await tester.tap(autostartSwitch);
     await tester.pumpAndSettle();
 
     expect(
@@ -126,7 +129,11 @@ void main() {
         tester.widget<SwitchListTile>(find.byKey(const Key('settingsUnlockServiceSwitch')));
     expect(before.value, isTrue);
 
-    await tester.tap(find.byKey(const Key('settingsUnlockServiceSwitch')));
+    // 设置页加了「画面质量」分区后这一项在折叠区更下面了：先滚到可见再点，
+    // 断言本身没变（还是在问"开关是否真的调了 SCM"）。
+    final Finder unlockSwitch = find.byKey(const Key('settingsUnlockServiceSwitch'));
+    await tester.scrollUntilVisible(unlockSwitch, 200, scrollable: find.byType(Scrollable).first);
+    await tester.tap(unlockSwitch);
     await tester.pumpAndSettle();
 
     expect(

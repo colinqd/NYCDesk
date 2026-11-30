@@ -93,4 +93,14 @@ void main() {
   test('端口 0 在 --serve 下落到固定 7812（宿主拒绝端口 0）', () {
     expect(valueOf(argsFor(const ControlledSettings()), '--listen'), '0.0.0.0:7812');
   });
+  test('降规格：给了才传 --max-width / --bitrate；0 一律不传（宿主会拒或语义未定）', () {
+    final List<String> plain = argsFor(const ControlledSettings());
+    expect(plain, isNot(contains('--max-width')));
+    expect(plain, isNot(contains('--bitrate')));
+
+    final List<String> scaled = argsFor(const ControlledSettings(maxWidth: 640, bitrateKbps: 300, fps: 15));
+    expect(valueOf(scaled, '--max-width'), '640');
+    expect(valueOf(scaled, '--bitrate'), '300');
+    expect(valueOf(scaled, '--fps'), '15');
+  });
 }

@@ -137,4 +137,31 @@ void main() {
       expect(missing.summary, contains('nycdesk_client.exe'));
     });
   });
+  group('画质档位', () {
+    test('JSON 往返保留 max_width / bitrate_kbps，越界值回落默认', () {
+      const ControlledSettings settings = ControlledSettings(maxWidth: 640, bitrateKbps: 300, fps: 15);
+      final ControlledSettings decoded =
+          ControlledSettings.fromJson(settings.toJson());
+      expect(decoded.maxWidth, 640);
+      expect(decoded.bitrateKbps, 300);
+      expect(decoded.fps, 15);
+
+      final ControlledSettings bogus = ControlledSettings.fromJson(<String, Object?>{
+        'max_width': 1920,
+        'bitrate_kbps': 12000,
+        'fps': 47,
+      });
+      expect(bogus.maxWidth, 0);
+      expect(bogus.bitrateKbps, 0);
+      expect(bogus.fps, 30);
+    });
+
+    test('被控页那行文案：不限制时说的是人话，不是 0', () {
+      expect(describeControlledQuality(const ControlledSettings()), '不缩放 · 码率不限 · 30 fps');
+      expect(
+        describeControlledQuality(const ControlledSettings(maxWidth: 640, bitrateKbps: 300, fps: 15)),
+        '≤ 640 宽 · ≤ 300 kbps · 15 fps',
+      );
+    });
+  });
 }
