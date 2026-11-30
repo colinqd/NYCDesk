@@ -66,9 +66,15 @@ type RegisterRequest struct {
 	Displays     []Display
 	// SessionPin 同上：注册时带上来，lookup 原样回传。
 	SessionPin string
+	// PairCode 是宿主请求的**自设**配对码（schema_rev 17，可选）。
+	//
+	// 空 = 服务器随机生成一次性码（与 rev 16 完全一致）；非空 = 用这个码，且它长期有效：
+	// 不随 TTL 过期、不因一次 lookup 被消费，只有该设备换码或离线才失效。
+	// 格式校验放在 Register 里（而不是让调用方各自判断），保证「什么算合法码」只有一处。
+	PairCode PairCode
 }
 
-// RegisterReply 注册结果（含一次性配对码）。
+// RegisterReply 注册结果（含本次生效的配对码）。
 type RegisterReply struct {
 	DeviceID  DeviceID
 	PairCode  PairCode
@@ -243,7 +249,14 @@ type deviceState struct {
 	device      Device
 	code        PairCode
 	codeExpires time.Time
-	codeUsed    bool
+	// codePersistent 表示这个码是宿主自设的（schema_rev 17）。
+	//
+	// 与 codeExpires 的零值**不是一回事**：--pair-code-ttl=0 也会让随机码不过期，
+	// 但那个码查一次仍然销毁（运维开关只关掉时间闸）；自设码的语义是「一直用」，
+	// 所以它必须同时免于过期与免于消费。写成一位而不是两条零值判断，
+	// 是为了让 Lookup / Sweep / Register 三处读同一个事实。
+	codePersistent bool
+	codeUsed       bool
 	// peerID 指向当前承载这台设备的连接（AttachPeer 时写入，DetachPeer 时清空）。
 	peerID string
 }
@@ -371,12 +384,36 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 		return RegisterReply{}, newError(protocol.ErrorInternal, "设备表已满（上限 %d）", r.opts.MaxDevices)
 	}
 
-	code, err := r.newPairCodeLocked()
-	if err != nil {
-		return RegisterReply{}, newError(protocol.ErrorInternal, "配对码生成失败：%v", err)
+	requested := req.PairCode
+	if requested != "" && !ValidPairCode(requested) {
+		// 格式错与被占用必须分开报：前者是宿主的参数问题（改 --pair-code 就能过），
+		// 后者要去改码或者把另一台机器停掉。混成一条，用户只会反复试同一个码。
+		return RegisterReply{}, newError(protocol.ErrorPairCodeInvalid,
+			"自设配对码格式不合法（需要 %d 位十进制数字）", PairCodeDigits)
+	}
+	persistent := requested != ""
+
+	var code PairCode
+	if persistent {
+		// 冲突 = 这个码正被**另一台**在线设备占着。同一台设备重复注册自己的码
+		// （重连、心跳恢复、改完监听参数重来）必须成功：那是最常见的一条路，
+		// 判成冲突会让宿主再也起不来。判据因此是「映射到的 device_id 是不是自己」，
+		// 而不是「码在不在表里」。
+		if owner, taken := r.codes[requested]; taken && owner != req.DeviceID {
+			return RegisterReply{}, newError(protocol.ErrorPairCodeTaken,
+				"配对码 %s 已被另一台在线被控端占用", requested)
+		}
+		code = requested
+	} else {
+		var err error
+		code, err = r.newPairCodeLocked()
+		if err != nil {
+			return RegisterReply{}, newError(protocol.ErrorInternal, "配对码生成失败：%v", err)
+		}
 	}
 
 	// 重复注册：撤销旧码（旧码必须立即失效，否则会留下两条入场券），但**不动已有会话**。
+	// 换自设码也走这里：用户改了码，旧码立即作废，正是「有效期到下次修改为止」。
 	if previous, ok := r.devices[req.DeviceID]; ok && previous.code != "" {
 		delete(r.codes, previous.code)
 	}
@@ -396,8 +433,9 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 			SessionPin: req.SessionPin,
 			LastSeen:   now,
 		},
-		code:        code,
-		codeExpires: r.codeExpiryDeadline(now),
+		code:           code,
+		codeExpires:    r.codeExpiryDeadline(now, persistent),
+		codePersistent: persistent,
 	}
 	r.devices[req.DeviceID] = state
 	r.codes[code] = req.DeviceID
@@ -405,12 +443,15 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 	return RegisterReply{DeviceID: req.DeviceID, PairCode: code, ExpiresAt: state.codeExpires}, nil
 }
 
-// codeExpiryDeadline 算出新码的失效时刻。零值 = 永不过期（PairCodeNoExpiry）。
+// codeExpiryDeadline 算出新码的失效时刻。零值 = 永不过期。
+//
+// 两种永不过期：宿主自设码（persistent，schema_rev 17）与运维开关 PairCodeNoExpiry。
+// 区别在 Lookup：自设码可重复使用，运维开关下的随机码仍然一次性。
 //
 // 用零值而不是"很远的未来"：ExpiresAt 会原样发给客户端当倒计时显示，
 // 而 0 在既有协议里已经约定为"未设置/无到期"（native/common/src/session/input_grant.cpp）。
-func (r *registry) codeExpiryDeadline(now time.Time) time.Time {
-	if r.opts.PairCodeNoExpiry {
+func (r *registry) codeExpiryDeadline(now time.Time, persistent bool) time.Time {
+	if persistent || r.opts.PairCodeNoExpiry {
 		return time.Time{}
 	}
 	return now.Add(r.opts.PairCodeTTL)
@@ -494,9 +535,13 @@ func (r *registry) Lookup(ctx context.Context, req LookupRequest) (LookupReply, 
 		return LookupReply{}, newError(protocol.ErrorPairCodeExpired, "配对码已过期（TTL %s）", r.opts.PairCodeTTL)
 	}
 
-	// 一次性：查询成功即销毁，第二次必然 PAIR_CODE_INVALID。
-	delete(r.codes, req.Code)
-	state.codeUsed = true
+	// 自设码长期有效：查询**不消费**它。消费 = 码失效，与「自己定一个一直用」直接冲突，
+	// 而用户第二次连接时看到的就是 PAIR_CODE_INVALID（正是"连不上但不知道为什么"）。
+	// 随机码保持一次性：查成功即焚，第二次必然 PAIR_CODE_INVALID。
+	if !state.codePersistent {
+		delete(r.codes, req.Code)
+		state.codeUsed = true
+	}
 	r.codeGuard.reset(req.Code)
 	r.limiter.success(req.RemoteAddr)
 

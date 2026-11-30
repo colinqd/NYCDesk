@@ -405,6 +405,8 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 				Profile:      message.Profile,
 				Displays:     message.Displays,
 				SessionPin:   message.SessionPin,
+				// 自设配对码（schema_rev 17）：空 = 服务器随机生成（老行为）。
+				PairCode: registry.PairCode(message.PairCode),
 			})
 			if regErr != nil {
 				replyRegistryError(conn, regErr, logger)
@@ -415,7 +417,15 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			if attachErr := reg.AttachPeer(ctx, peer); attachErr != nil {
 				errorf(logger, "attach_peer device=%s err=%v", reply.DeviceID, attachErr)
 			}
-			logger.Printf("register device=%s", reply.DeviceID)
+			// 注册日志不带码值（它是凭证），但要说清这一次是"自设码"还是"随机码"：
+			// 用户报"我设了码但主控端说无效"时，第一件事就是确认这次注册用的是哪种来源。
+			// 来源先算进局部变量再进日志：日志语句里不出现码字段名，也不出现码值 ——
+			// 这是 secret 门禁的口径，也是"凭证不进日志"唯一靠得住的做法。
+			codeOrigin := "random"
+			if message.PairCode != "" {
+				codeOrigin = "preset"
+			}
+			logger.Printf("register device=%s code_source=%s", reply.DeviceID, codeOrigin)
 			out(protocol.MsgSignalingRegisterReply, protocol.SignalingRegisterReply{
 				DeviceID:    string(reply.DeviceID),
 				PairCode:    string(reply.PairCode),

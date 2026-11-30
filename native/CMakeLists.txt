@@ -103,6 +103,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/crypto_kdf_test.cpp
   ${NYCDESK_TEST_DIR}/replay_window_test.cpp
   ${NYCDESK_TEST_DIR}/pin_store_test.cpp
+  # 被控端自设配对码的本地存储：缺失/损坏/格式三种失败必须能被区分（宿主据此决定告警）。
+  ${NYCDESK_TEST_DIR}/host_settings_test.cpp
   ${NYCDESK_TEST_DIR}/session_pin_test.cpp
   ${NYCDESK_TEST_DIR}/verifier_store_test.cpp
   ${NYCDESK_TEST_DIR}/input_pipeline_test.cpp
@@ -175,6 +177,7 @@ foreach(suite
     crypto_kdf
     replay_window
     pin_store
+    host_settings
     verifier_store
     input_pipeline
     input_injector

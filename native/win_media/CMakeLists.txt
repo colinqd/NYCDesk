@@ -90,6 +90,9 @@ add_library(nycdesk_common STATIC
   # 少这一行就是 LNK2019 —— MinGW 那套 CMake 收进 nycdesk_common 了，这份清单是手写的。
   ${NYCDESK_COMMON_DIR}/src/transport/net_bsd.cpp
   ${NYCDESK_COMMON_DIR}/src/fault_backoff.cpp
+  # host_settings：被控端自设配对码的本地存储。host 的主壳直接调它，
+  # 少这一行就是 LNK2019（MinGW 那套收在 native/common 的清单里，这份是手写的）。
+  ${NYCDESK_COMMON_DIR}/src/host_settings.cpp
   ${NYCDESK_COMMON_DIR}/src/session/host_runner.cpp
   ${NYCDESK_COMMON_DIR}/src/session/relay_grant.cpp
   ${NYCDESK_COMMON_DIR}/src/session/client_runner.cpp

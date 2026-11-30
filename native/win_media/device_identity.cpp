@@ -15,6 +15,8 @@
 
 #include "device_identity.hpp"
 
+#include "nycdesk/platform/app_data_directory.hpp"
+
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -283,24 +285,46 @@ bool OpenOrCreate(ProviderHandle* provider, KeyHandle* key, const std::wstring& 
 
 }  // namespace
 
-std::string DefaultIdentityDirectory() {
+namespace {
+
+// 环境变量 → UTF-8。为什么不用 getenv：它走 ANSI 代码页，用户名里有非当前代码页的字符时
+// （中文用户名 + 英文系统）会把 %LOCALAPPDATA% 读成带 '?' 的路径，于是身份与设置都被写到
+// 一个谁也找不到的地方，而日志里一切正常。宽字符 API 是唯一不会静默写错位置的做法。
+std::string Utf8FromWide(const std::wstring& value) {
+  if (value.empty()) {
+    return {};
+  }
+  const int utf8_length = ::WideCharToMultiByte(CP_UTF8, 0, value.data(),
+                                                static_cast<int>(value.size()), nullptr, 0,
+                                                nullptr, nullptr);
+  if (utf8_length <= 0) {
+    return {};
+  }
+  std::string text(static_cast<std::size_t>(utf8_length), '\0');
+  ::WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), text.data(),
+                        utf8_length, nullptr, nullptr);
+  return text;
+}
+
+}  // namespace
+
+// 本用户的应用私有目录（`%LOCALAPPDATA%\\NYCDesk`）。拿不到就返回空串，由调用方决定怎么报。
+std::string DefaultAppDataDirectory() {
   wchar_t buffer[MAX_PATH] = {};
   const DWORD length = ::GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, MAX_PATH);
   if (length == 0 || length >= MAX_PATH) {
     return {};
   }
   std::wstring directory(buffer);
-  directory += L"\\NYCDesk\\identity";
-  const int utf8_length = ::WideCharToMultiByte(CP_UTF8, 0, directory.data(),
-                                                static_cast<int>(directory.size()), nullptr, 0,
-                                                nullptr, nullptr);
-  if (utf8_length <= 0) {
-    return {};
-  }
-  std::string text(static_cast<std::size_t>(utf8_length), '\0');
-  ::WideCharToMultiByte(CP_UTF8, 0, directory.data(), static_cast<int>(directory.size()),
-                        text.data(), utf8_length, nullptr, nullptr);
-  return text;
+  directory += L"\\NYCDesk";
+  return Utf8FromWide(directory);
+}
+
+std::string DefaultIdentityDirectory() {
+  // 与设置文件同族：两者都是"只属于这个用户、只属于这台机器"的状态，
+  // 分到两个目录只会让"哪些文件该一起备份/一起删"变成一道没有答案的题。
+  const std::string base = DefaultAppDataDirectory();
+  return base.empty() ? std::string() : base + "\\identity";
 }
 
 std::string ContainerNameForDirectory(const std::string& directory) {

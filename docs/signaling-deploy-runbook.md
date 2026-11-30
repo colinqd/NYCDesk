@@ -365,4 +365,7 @@ journalctl -u nycdesk-signaling --since '1 min ago' | grep code_ttl   # 必须�
   （协议里 0 已约定为"无到期"），客户端不需要跟着改。
 - `-lookup-fail-limit` 只关**单来源失败限流**。单码节流（同一码值 5 次失败后锁定 10 分钟）仍然生效，
   它由 `-max-attempts-per-code` / `-code-lock` 控制；联调时要连续试同一个码，得一起放开。
-- 关闭有效期不等于"配对码可以重复用"：码依然是一次性的，查一次就销毁。
+- 关闭有效期不等于"配对码可以重复用"：运维关掉的只是**时间闸**，随机码仍然是一次性的，查一次就销毁。
+- 被控端**自设**的配对码（`nycdesk_host --pair-code`，schema_rev 17）不归这两个开关管：
+  它不带 TTL，也不被一次 lookup 消费，只有该被控端换码或离线才失效。语义、持久化位置与安全口径见
+  `docs/pairing-codes.md`。运维侧能看到的区别只有一行注册日志：`code_source=preset` / `code_source=random`。

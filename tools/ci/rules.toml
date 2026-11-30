@@ -165,7 +165,10 @@ manifest = "protocol/gen/manifest.json"
 # 16（中继授权在客户端侧的三条失败）：没有新增消息、没有改 wire 字段，只加三条错误码
 #   （RELAY_GRANT_EXPIRED / RELAY_UNAVAILABLE / RELAY_REJECTED）。上限随 schema 走，
 #   不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
-schema_rev_max = 16
+# 17（被控端自设配对码）：signaling.register 增加可选字段 pair_code，errors 增加
+#   PAIR_CODE_TAKEN(27)。没有新增消息、没有改任何既有字段的 wire 名或类型 —— 上限同样
+#   随 schema 走，不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
+schema_rev_max = 17
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

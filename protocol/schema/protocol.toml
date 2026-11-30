@@ -129,7 +129,19 @@ protocol_version = 2
 # 中继前导协议本身（`NYCDESK-RELAY/1 <role> <session_id> <token>\n`）不进 schema：
 #   它是**部署形态**的控制面，不是会话消息；它已经在 native 与 Go 两侧各有一份实现与单测，
 #   见 docs/relay.md。把它塞进 protocol.toml 会让"会话协议"认识部署拓扑。
-schema_rev = "16"
+# schema_rev 17（被控端自设配对码）：[signaling.register] 增加可选字段 pair_code（请求由
+#   服务器使用的自设码），errors.toml 增加 PAIR_CODE_TAKEN（27）。
+# 为什么必须进协议：用户要的是「自己定一个码，一直用，直到自己改」。随机码是服务器**下发**的，
+#   客户端没有表达「我就要这个码」的位置；而冲突（同一码两台在线被控端）必须让宿主看见
+#   一个可识别的失败，否则它只能静默换随机码 —— 那正是「连不上但不知道为什么」的来源。
+# 为什么不是新消息：自设码是「这次注册想用什么码」，与注册的其余事实同一时刻、同一条连接上
+#   产生；另开一条消息会凭空造出「注册成功但码还没生效」这个可观测的中间态。
+# 为什么不是破坏性变更：字段可选，老客户端不发 → 服务器照旧随机生成、TTL 不变；老服务端不认
+#   这个键（解码忽略未知键）→ 客户端行为与 rev 16 完全一致。错误码新增同理（未知码落回失败分支）。
+# 同一 rev 补上 register_reply / lookup / lookup_reply 的文档口径：自设码**长期有效、可重复
+#   查询**（一次性码不变），expires_at_ms = 0 表示无到期。取值格式（6 位十进制）三端同源，
+#   理由写在 pair_code 字段上。
+schema_rev = "17"
 generator_version = "1"
 
 [constants]
@@ -697,11 +709,18 @@ message = { type = "string", doc = "人类可读补充说明（**绝不含口令
 id = 101
 direction = "client_to_server"
 encoding = "json"
-doc = "REGISTER：设备向信令服务器注册，返回一次性配对码"
+doc = "REGISTER：设备向信令服务器注册，返回配对码（缺省一次性，自设码长期有效）"
 
 [signaling.register.fields]
 device_id = { type = "string", required = true, doc = "设备稳定标识" }
 pub_key = { type = "bytes", required = true, doc = "设备公钥（P1 起用于 PAKE 绑定）" }
+# schema_rev 17（被控端自设配对码）：可选。给了就用它注册，不给 = 服务器随机生成（老行为）。
+#
+# 为什么是 6 位十进制而不是更长：主控端的输入框（Android 与桌面壳）与 SRP 口令都按 6 位设计，
+# 服务端放长只会产出主控端**打不进去**的码 —— 那不是"更安全"，是"永远连不上"。
+# 为什么长期有效必须由服务器知道：码→设备的映射在服务器，一次性语义（查完即焚）也在服务器；
+# 宿主自己"记得这个码"不足以让它可重复使用。
+pair_code = { type = "string", doc = "请求自设的 6 位数字配对码；缺省 = 服务器随机生成一次性码" }
 candidates = { type = "list<Candidate>", doc = "本机候选地址列表" }
 capabilities = { type = "list<string>", doc = "设备能力位" }
 profile = { type = "string", doc = "当前 profile 名（office / cad）" }
@@ -720,7 +739,7 @@ session_pin = { type = "string", doc = "会话通道证书 SPKI pin（64 hex）�
 id = 102
 direction = "client_to_server"
 encoding = "json"
-doc = "LOOKUP：凭配对码查询被控设备（配对码一次性，10 分钟后过期）"
+doc = "LOOKUP：凭配对码查询被控设备（一次性码用后即焚、默认 10 分钟过期；自设码长期有效、可重复查询）"
 
 [signaling.lookup.fields]
 code = { type = "string", required = true, doc = "6 位数字配对码" }
@@ -809,12 +828,12 @@ retry_after_ms = { type = "u32", doc = "建议重试间隔（RATE_LIMITED 必填
 id = 108
 direction = "server_to_client"
 encoding = "json"
-doc = "REGISTER_REPLY：注册成功，下发一次性配对码与过期时间"
+doc = "REGISTER_REPLY：注册成功，回传生效的配对码与过期时间"
 
 [signaling.register_reply.fields]
 device_id = { type = "string", required = true, doc = "服务器确认的设备标识（与请求一致）" }
-pair_code = { type = "string", required = true, doc = "一次性 6 位数字配对码" }
-expires_at_ms = { type = "u64", doc = "配对码过期时间（Unix 毫秒）" }
+pair_code = { type = "string", required = true, doc = "本次生效的 6 位数字配对码（自设码长期有效）" }
+expires_at_ms = { type = "u64", doc = "配对码过期时间（Unix 毫秒；0 = 无到期，自设码恒为 0）" }
 
 [signaling.lookup_reply]
 id = 109
@@ -830,7 +849,7 @@ doc = "LOOKUP_REPLY：配对码查询成功，返回被控设备的公开信息�
 #   兜底位置见 protocol/README.md 第 7 节「已知缺口」。
 device = { type = "DeviceInfo", required = true, doc = "被控设备公开信息（不含 addr / last_seen）" }
 candidates = { type = "list<Candidate>", doc = "被控设备候选地址列表" }
-expires_at_ms = { type = "u64", doc = "配对码/绑定过期时间（Unix 毫秒）" }
+expires_at_ms = { type = "u64", doc = "配对码/绑定过期时间（Unix 毫秒；0 = 无到期，自设码恒为 0）" }
 
 [signaling.connect_reply]
 id = 110

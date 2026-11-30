@@ -3,9 +3,11 @@
 #
 # 平台无关性自检（B4 验收）：在 native/common 下 grep 平台头与图形 API 的三个关键字，
 # 必须零命中。注意本文件也不能出现那三个字面量，否则自检会命中自己。
-# 例外只有三处（均用 #if 分派、对外接口不暴露平台类型）：src/crypto/random.cpp（系统 CSPRNG）、
-# src/crypto/secure_file.cpp（文件 ACL/原子替换）、src/transport/net_bsd.cpp（getaddrinfo）——
-# 这三件事没有平台中立的实现，而各写两份的代价是同一段骨架维护两处。
+# 例外只有四处（均用 #if 分派、对外接口不暴露平台类型）：src/crypto/random.cpp（系统 CSPRNG）、
+# src/crypto/secure_file.cpp（文件 ACL/原子替换）、src/transport/net_bsd.cpp（getaddrinfo）、
+# src/host_settings.cpp（读一个**宽字符**环境变量定位私有目录 —— getenv 走 ANSI 代码页，
+# 遇到非当前代码页的用户名会静默拼出错误路径）——这四件事没有平台中立的实现，
+# 而各写两份的代价是同一段骨架维护两处。
 
 add_library(nycdesk_common STATIC
   src/clock.cpp
@@ -17,6 +19,8 @@ add_library(nycdesk_common STATIC
   src/frame_assembler.cpp
   src/session_state.cpp
   src/profile_config.cpp
+  # 被控端本地设置（自设配对码）：与身份同目录的私有文件，写入走 secure_file 的 ACL/原子替换。
+  src/host_settings.cpp
   src/json/json.cpp
   src/log/event.cpp
   src/transport/framing.cpp
