@@ -52,6 +52,13 @@ inline constexpr std::uint64_t kStuckKeyTimeoutUs = 2'000'000;
 // 再早的字符早已不在焦点窗口里，留着只是让状态无界增长。
 inline constexpr std::size_t kInjectedTailChars = 4096;
 
+// session.text.covered_key 的去重窗口：一条 Key 帧与「它产生的那个字符」之间允许的最大间隔。
+//
+// 主控端在按键帧之后**立刻**发上屏文本，两者在路上只差几毫秒到几十毫秒；250ms 覆盖最坏的
+// 移动网络抖动。窗口不能开大：开大了会把「用户先按了 A，半秒后真的又打了一个 a（走文本通道）」
+// 也当成重复吞掉——宁可多一个字符，不可少一个字。
+inline constexpr std::uint64_t kKeyEchoWindowUs = 250'000;
+
 // `Input.modifiers` 的位定义（与 schema 字段注释 Ctrl/Alt/Shift/Meta 的顺序一致）。
 inline constexpr std::uint16_t kInputModifierCtrl = 0x0001;
 inline constexpr std::uint16_t kInputModifierAlt = 0x0002;
@@ -131,6 +138,9 @@ class InputPipeline {
   /** `replace_len` 累计删掉的 UTF-16 码元数（宿主侧自保计数，同上：不上线）。 */
   std::uint64_t text_units_deleted() const noexcept { return text_units_deleted_; }
 
+  /** 按 covered_key 判为「同一物理键的副本」而丢弃的文本条数（宿主侧自保计数，不上线）。 */
+  std::uint64_t text_dedup_dropped() const noexcept { return text_dedup_dropped_; }
+
  private:
   Status ApplyMove(const protocol::Input& in);
   Status DeliverPendingMove();
@@ -180,6 +190,14 @@ class InputPipeline {
   // 早就不在焦点窗口里了），留更长只会让这段状态无界增长。
   std::deque<std::uint8_t> injected_tail_;
   std::uint64_t text_units_deleted_{0};
+
+  // 最近一次**真注入成功**的按键：covered_key 的去重要拿它比对「这段上屏是不是这条键的副本」。
+  // 记「最近一条」而不是一张表：主控端发上屏时，最后一条 Key 帧就是产生这个字符的那条。
+  ScanCode last_key_code_{0};
+  std::uint64_t last_key_us_{0};
+  bool has_last_key_{false};
+  std::uint64_t text_dedup_dropped_{0};
+  bool logged_text_dedup_{false};
 
   void NoteKeyDown(std::uint16_t code, std::uint64_t now_us);
   void NoteKeyUp(std::uint16_t code) noexcept;

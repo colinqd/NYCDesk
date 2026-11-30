@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 14`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001000E` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 15`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 19）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001000F` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,7 +30,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.14 = `"1.14.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.15 = `"1.15.0"`），
    只用于显示，不参与比较。
 6. **错误码只追加不改义**：v1.10 追加 `-11` 时没有动 `-5`（`NYCDESK_ERR_IO`）的含义，
    只是把"TLS 握手内 pin 不符"从 IO 里分出来（见 §4）。

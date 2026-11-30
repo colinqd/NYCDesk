@@ -49,7 +49,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.14.0";
+constexpr char kVersionString[] = "1.15.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -1591,7 +1591,7 @@ int32_t nycdesk_displays(NycdeskInstance* instance, NycdeskDisplayInfo* out, uin
 }
 
 int32_t nycdesk_send_text(NycdeskInstance* instance, const char* utf8, uint32_t utf8_len,
-                          uint32_t replace_len) {
+                          uint32_t replace_len, uint32_t covered_key) {
   if (instance == nullptr) {
     return NYCDESK_ERR_NO_INSTANCE;
   }
@@ -1623,6 +1623,12 @@ int32_t nycdesk_send_text(NycdeskInstance* instance, const char* utf8, uint32_t 
     event.text.assign(utf8, utf8_len);
   }
   event.replace_len = replace_len;
+  // 去重凭据是扫描码（u16）。超出范围说明调用方算错了字段，宁可直接拒收也不截断成
+  // 另一个键的扫描码 —— 截断后的去重会拿错键比对，误判的后果是吞掉用户真正要的字。
+  if (covered_key > 0xFFFFu) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  event.covered_key = static_cast<std::uint16_t>(covered_key);
   // 队满不丢旧项：文本没有配对语义，丢一次就是永久缺字。返回 BUSY 让调用方重试
   // （复用既有错误码而不是新造一个：语义就是"暂时忙，稍后再试"，Dart 侧已有映射，
   // 不需要为一条错误路径扩散改动面）。

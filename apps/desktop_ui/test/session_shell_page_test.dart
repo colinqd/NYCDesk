@@ -20,7 +20,7 @@ SessionSummary liveSession(String deviceName, {bool running = true}) =>
 Future<void> pumpTextChannelPage(
   WidgetTester tester, {
   required List<DesktopInputEvent> events,
-  required int Function(String text, int replaceLen) onText,
+  required int Function(String text, int replaceLen, int coveredKey) onText,
   bool running = true,
 }) async {
   await pumpSessionShellPage(
@@ -150,7 +150,7 @@ void main() {
       await pumpTextChannelPage(
         tester,
         events: <DesktopInputEvent>[],
-        onText: (String _, int __) => 0,
+        onText: (String _, int __, int ___) => 0,
       );
 
       final FocusNode node = imeField(tester).focusNode!;
@@ -173,7 +173,7 @@ void main() {
       await pumpTextChannelPage(
         tester,
         events: events,
-        onText: (String _, int __) => 0,
+        onText: (String _, int __, int ___) => 0,
       );
 
       events.clear();
@@ -192,14 +192,14 @@ void main() {
       await pumpTextChannelPage(
         tester,
         events: events,
-        onText: (String _, int __) => 0,
+        onText: (String _, int __, int ___) => 0,
       );
 
       // 会话结束：落点不可用，焦点被系统拿走。
       await pumpTextChannelPage(
         tester,
         events: events,
-        onText: (String _, int __) => 0,
+        onText: (String _, int __, int ___) => 0,
         running: false,
       );
       FocusManager.instance.primaryFocus?.unfocus();
@@ -209,7 +209,7 @@ void main() {
       await pumpTextChannelPage(
         tester,
         events: events,
-        onText: (String _, int __) => 0,
+        onText: (String _, int __, int ___) => 0,
       );
       await tester.pump();
 
@@ -229,7 +229,7 @@ void main() {
       await pumpTextChannelPage(
         tester,
         events: events,
-        onText: (String _, int __) => 0,
+        onText: (String _, int __, int ___) => 0,
       );
 
       await imeUpdate(tester, 'nihao', composing: true);
@@ -261,7 +261,7 @@ void main() {
       await pumpTextChannelPage(
         tester,
         events: <DesktopInputEvent>[],
-        onText: (String text, int _) {
+        onText: (String text, int _, int __) {
           sent.add(text);
           return 0;
         },
@@ -299,7 +299,7 @@ void main() {
       await pumpTextChannelPage(
         tester,
         events: <DesktopInputEvent>[],
-        onText: (String text, int _) {
+        onText: (String text, int _, int __) {
           sent.add(text);
           return 0;
         },
@@ -320,7 +320,7 @@ void main() {
       await pumpTextChannelPage(
         tester,
         events: <DesktopInputEvent>[],
-        onText: (String _, int __) {
+        onText: (String _, int __, int ___) {
           calls++;
           return nycdeskErrBusy;
         },
@@ -355,7 +355,7 @@ void main() {
       await pumpTextChannelPage(
         tester,
         events: <DesktopInputEvent>[],
-        onText: (String _, int __) {
+        onText: (String _, int __, int ___) {
           calls++;
           // 头两次 BUSY，第三次成功。
           return calls <= 2 ? nycdeskErrBusy : 0;
@@ -385,7 +385,7 @@ void main() {
     await pumpTextChannelPage(
       tester,
       events: <DesktopInputEvent>[],
-      onText: (String text, int _) {
+      onText: (String text, int _, int __) {
         sent.add(text);
         return rc;
       },

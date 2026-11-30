@@ -37,6 +37,7 @@ class ImeTextForwarder extends StatefulWidget {
     this.onPendingChanged,
     this.composing,
     this.takePhysicalKeyMark,
+    this.dedupKeyEchoOnHost = false,
   });
 
   /// 会话可操作时为 true；false 时不接收输入、并清空本地已发记录。
@@ -45,7 +46,11 @@ class ImeTextForwarder extends StatefulWidget {
   /// 文本发送回调。返回 FFI 错误码：0 表示成功入队。
   ///
   /// **返回 BUSY 时本 widget 会重试**：文本丢一次就是永久缺字，不能静默丢弃。
-  final int Function(String text, int replaceLen) onText;
+  ///
+  /// 第三个参数是 coveredKey（这段上屏是哪个物理键的副本，0 = 不是按键产生的）：
+  /// 由被控端据此丢掉「同一个键在两条通道上各来一遍」的那一份。网关不支持时传 0，
+  /// 本 widget 退回「自己丢副本」的老做法。
+  final int Function(String text, int replaceLen, int coveredKey) onText;
 
   /// 页面上要显示的内容；本 widget 只负责在它上面叠一个透明的输入落点。
   final Widget? child;
@@ -63,13 +68,21 @@ class ImeTextForwarder extends StatefulWidget {
   /// 远端灌（否则远端先收到一串拼音，再收到选中的汉字）。
   final ValueNotifier<bool>? composing;
 
-  /// 询问「这一拍有没有物理按键已经走了扫描码通道」，问一次消耗一次。
+  /// 询问「这一拍有没有物理按键已经走了扫描码通道」，问一次消耗一次；返回那条键的扫描码。
   ///
   /// 物理键在 Windows 上会产生**两条**消息：`WM_KEYDOWN`（→ 扫描码转发）和
   /// `WM_CHAR`（→ 落点文本框里的字符 → 文本通道）。两个通道都发，远端就是
-  /// 「aa」。落点收到字符时问一下这个标记：是物理键产生的就丢掉并回退，
-  /// 因为那一个字符已经由扫描码送到了。
-  final bool Function()? takePhysicalKeyMark;
+  /// 「aa」。落点收到字符时问一下这个标记拿扫描码，再决定这一份怎么处理：
+  ///   * 网关支持 coveredKey（DLL ABI ≥ v1.15）：**照发**并带上扫描码，由被控端按
+  ///     「这条键真的注入成功过」去重。判据在被控端是事实，不会因为帧边界猜错；
+  ///     万一那条 Key 帧丢了，文本这一份正好补上，一个字都不少。
+  ///   * 网关不支持：[_revertToSent] 自己丢（老做法，唯一能做的）。
+  final int? Function()? takePhysicalKeyMark;
+
+  /// true = 副本带 coveredKey 交给被控端去重（DLL ABI ≥ v1.15）。
+  ///
+  /// false 时只能由客户端自己丢：那个字符已经由扫描码送到远端了，再经文本通道发一遍就是「aa」。
+  final bool dedupKeyEchoOnHost;
 
   @override
   State<ImeTextForwarder> createState() => ImeTextForwarderState();
@@ -155,9 +168,18 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
     if (current == _sent) {
       return; // 无变化（例如只移动了光标）
     }
-    if (widget.takePhysicalKeyMark?.call() ?? false) {
+    final int? keyEcho = widget.takePhysicalKeyMark?.call();
+    if (keyEcho != null) {
       // 这一拍有物理按键刚走过扫描码通道，落点里的这个字符是它的副本（WM_CHAR）。
-      // 文本通道再发一遍就是双份；回退到远端基准，否则下一拍差分会把它补发出去。
+      // 能交给被控端去重时（且形态是「正好多出一个字符」）带凭据照发：即使那条 Key 帧
+      // 丢了，这一份也补得上，一个字都不少。其余情况退回「自己丢」。
+      if (widget.dedupKeyEchoOnHost &&
+          current.length == _sent.length + 1 &&
+          current.startsWith(_sent)) {
+        _send(current.substring(_sent.length), 0, coveredKey: keyEcho);
+        return;
+      }
+      // 回退到远端基准，否则下一拍差分会把副本补发出去。
       _revertToSent();
       return;
     }
@@ -200,8 +222,8 @@ class ImeTextForwarderState extends State<ImeTextForwarder> {
   }
 
   /// 发送并更新基准；遇 BUSY 记下来等下一拍重试。
-  void _send(String text, int replaceLen, {bool notifyPending = true}) {
-    final int code = widget.onText(text, replaceLen);
+  void _send(String text, int replaceLen, {int coveredKey = 0, bool notifyPending = true}) {
+    final int code = widget.onText(text, replaceLen, coveredKey);
     if (code == 0) {
       // 成功：基准推进到「新内容」。用 controller 的当前值作为新基准，
       // 而不是 _sent + text —— 回改时 _sent + text 不等于新内容。

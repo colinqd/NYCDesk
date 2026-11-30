@@ -49,7 +49,7 @@ Future<void> pumpSessionShellPage(
   required SessionSummary session,
   ValueListenable<ui.Image?>? cpuFrames,
   int Function(DesktopInputEvent event)? onInput,
-  int Function(String text, int replaceLen)? onText,
+  int Function(String text, int replaceLen, int coveredKey)? onText,
   SessionLiveState? live,
   bool initialLocalImeEnabled = false,
   int pumps = 1,

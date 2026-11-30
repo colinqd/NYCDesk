@@ -4,22 +4,26 @@ import 'package:nycdesk_desktop_ui/src/session/ime_text_forwarder.dart';
 
 /// 记录每次发送的 (text, replaceLen)。
 class Sent {
-  final List<({String text, int replaceLen})> items =
-      <({String text, int replaceLen})>[];
+  final List<({String text, int replaceLen, int coveredKey})> items =
+      <({String text, int replaceLen, int coveredKey})>[];
 
   /// 前 N 次调用返回 BUSY，模拟队列满。0 表示总是成功。
   int busyTimes = 0;
 
-  int call(String text, int replaceLen) {
+  int call(String text, int replaceLen, [int coveredKey = 0]) {
     if (busyTimes > 0) {
       busyTimes--;
       return nycdeskErrBusyStub;
     }
-    items.add((text: text, replaceLen: replaceLen));
+    items.add((text: text, replaceLen: replaceLen, coveredKey: coveredKey));
     return 0;
   }
 
-  String get joined => items.map((({String text, int replaceLen}) e) => e.text).join();
+  String get joined =>
+      items.map((({String text, int replaceLen, int coveredKey}) e) => e.text).join();
+
+  /// 最近一条的 coveredKey（0 = 没带凭据）。
+  int get lastCoveredKey => items.isEmpty ? 0 : items.last.coveredKey;
 }
 
 /// FFI 的 BUSY 错误码（与 nycdesk_ffi.h `NYCDESK_ERR_BUSY` 一致）。
@@ -29,6 +33,8 @@ Future<TextEditingController> pumpForwarder(
   WidgetTester tester, {
   required Sent sent,
   bool enabled = true,
+  int? Function()? takePhysicalKeyMark,
+  bool dedupKeyEchoOnHost = false,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -36,6 +42,8 @@ Future<TextEditingController> pumpForwarder(
         body: ImeTextForwarder(
           enabled: enabled,
           onText: sent.call,
+          takePhysicalKeyMark: takePhysicalKeyMark,
+          dedupKeyEchoOnHost: dedupKeyEchoOnHost,
           child: const SizedBox.expand(),
         ),
       ),
@@ -268,6 +276,80 @@ void main() {
 
       expect(sent.items.length, 2);
       expect(sent.items[1].text, '新内容');
+    });
+  });
+
+  // ---- 同一物理键：副本带凭据交给被控端去重（schema_rev 18）----
+  //
+  // Windows 上一次按键既有 WM_KEYDOWN（→ 扫描码）也有 WM_CHAR（→ 落点里的字符）。
+  // 过去这里由客户端把副本丢掉，判据只有「两帧之间」这一条时间线；现在改成照发并带上
+  // 扫描码，由被控端按「这条键真的注入过」去重——即使那条 Key 帧丢了，这一份也补得上。
+  group('同一物理键：副本带 coveredKey 照发，由被控端去重', () {
+    testWidgets('标记命中且正好多一个字符：带凭据发出，不在客户端丢', (
+      WidgetTester tester,
+    ) async {
+      final Sent sent = Sent();
+      await pumpForwarder(
+        tester,
+        sent: sent,
+        takePhysicalKeyMark: () => 0x1E, // A
+        dedupKeyEchoOnHost: true,
+      );
+
+      await commit(tester, 'a');
+
+      expect(sent.items.length, 1, reason: '副本要发出去，去重是被控端的事');
+      expect(sent.items.single.text, 'a');
+      expect(sent.items.single.coveredKey, 0x1E);
+    });
+
+    testWidgets('老 DLL（不支持凭据）时仍由客户端丢副本，不发第二份', (
+      WidgetTester tester,
+    ) async {
+      final Sent sent = Sent();
+      await pumpForwarder(
+        tester,
+        sent: sent,
+        takePhysicalKeyMark: () => 0x1E,
+        // dedupKeyEchoOnHost 默认 false：DLL ABI < v1.15，被控端不认识 covered_key。
+      );
+
+      await commit(tester, 'a');
+
+      expect(sent.items, isEmpty, reason: '扫描码已经把 a 送到了，文本再发一遍就是 aa');
+      final TextField field = tester.widget<TextField>(
+        find.byKey(const Key('sessionImeField')),
+      );
+      expect(
+        field.controller!.text,
+        isEmpty,
+        reason: '副本要从落点里回退掉，否则下一拍差分会补发',
+      );
+    });
+
+    testWidgets('没有标记的上屏不带凭据', (WidgetTester tester) async {
+      final Sent sent = Sent();
+      await pumpForwarder(tester, sent: sent);
+
+      await commit(tester, '你好');
+
+      expect(sent.items.single.coveredKey, 0);
+    });
+
+    testWidgets('标记命中但多出不止一个字符：形态无法归因，退回自己丢', (
+      WidgetTester tester,
+    ) async {
+      final Sent sent = Sent();
+      await pumpForwarder(
+        tester,
+        sent: sent,
+        takePhysicalKeyMark: () => 0x1E,
+        dedupKeyEchoOnHost: true,
+      );
+
+      await commit(tester, 'ab'); // 标记只对应一个键，不能拿它解释两个字符
+
+      expect(sent.items, isEmpty, reason: '归因不了就不发，避免把副本留在远端');
     });
   });
 }
