@@ -1859,6 +1859,15 @@ class MainActivity : Activity() {
         rotateButton = barButton(orientationState.rotateLabel) { rotateOrientation() }
         headerRow.addView(rotateButton)
 
+        // 信息面板（画面 / 链路 / 丢弃 / 目标屏）：**放在常显的这一行**，不放进「更多」。
+        //
+        // 上一版把它塞进了「更多」面板里的缩放行，于是工具条上只有 ≡ 模式 适应 旋转 更多 五样，
+        // 用户 2026-11-30 的原话是「还是看不到面板的开关」——功能做了但入口在两层后面，
+        // 等于没做。同理不用纯符号 ⓘ：符号要猜，而且某些字体的 fallback 里根本没有这个码位。
+        headerRow.addView(barButton(INFO_TOGGLE_LABEL) { toggleInfoPanel() }.apply {
+            contentDescription = "信息面板：画面 / 链路 / 丢弃 / 目标屏 / 被控端"
+        })
+
         val toggle = barButton(MORE_COLLAPSED_LABEL) { toggleMorePanel() }
         toggle.contentDescription = "更多：缩放档位、方向锁定、输入设置、诊断"
         moreToggle = toggle
@@ -1918,11 +1927,6 @@ class MainActivity : Activity() {
         // 诊断条开关（COL-80）：控制顶部那条信息（信令 / IP / 坐标 / 回包），与输入面板互不连动。
         // 手势叠加层（判定 / 进度 / 已发格数）仍只由 `--ez diag_gesture true` 打开：它是自动化用的，
         // 一个按钮同时管两件事正是上一版「诊断开关到底管哪块」的由来。
-        // 信息面板开关（ⓘ）：这是用户要看的**真数字**入口，与「诊断」分开 ——
-        // 诊断管的是顶部那条调试读数（信令/IP/坐标/回包），而这块是画面/链路/丢弃。
-        zoomRow.addView(barButton(INFO_TOGGLE_LABEL) { toggleInfoPanel() }.apply {
-            contentDescription = "信息面板：画面 / 链路 / 丢弃 / 目标屏"
-        })
         diagToggleButton = barButton(DIAG_ON_LABEL) { toggleDiagPanel() }
         diagToggleButton.contentDescription = "诊断信息条开关（信令 / IP / 坐标 / 回包）"
         zoomRow.addView(diagToggleButton)
@@ -2983,7 +2987,7 @@ class MainActivity : Activity() {
         const val INFO_DEFAULT_X = 0.24
         const val INFO_DEFAULT_Y = 0.30
         const val INFO_PANEL_WIDTH_DP = 260
-        const val INFO_TOGGLE_LABEL = "ⓘ"
+        const val INFO_TOGGLE_LABEL = "信息"
         // 1 秒一次：读数要「现在」的值，比这更快只是在刷屏（没有帧时也不会更新，因为
         // 帧率本来就来自帧）。
         const val INFO_REFRESH_MS = 1000L
