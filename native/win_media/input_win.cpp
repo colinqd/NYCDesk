@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "nycdesk/media/scancode.hpp"
+#include "nycdesk/session/inject_gate.hpp"
 
 namespace nycdesk {
 namespace media {
@@ -231,9 +232,29 @@ WinInput::~WinInput() {
   (void)status;
 }
 
+// 注入环境闸门（2026-11-30 事故后定）：**任何**注入都必须显式 NYCDESK_ALLOW_INJECT=1。
+//
+// 为什么闸门放在这个最底层函数：host、各测试夹具、将来任何调用方都从这一点过；放在 CLI 层
+// 只保护一条入口，而事故恰恰是「我以为那个入口没开注入」。事故经过：本机跑压测时宿主带着
+// 真实注入后端起来，客户端发的一条输入落进了用户当时的焦点窗口（Chrome），他看到屏幕上
+// 自己冒出一个 a。压测不该有注入能力。
+//
+// 判定本身在 common（host/client 两个薄壳用的是同一份，别在这里再写一遍）。
+
 Status WinInput::Send(const INPUT* inputs, UINT count) noexcept {
   if (inputs == nullptr || count == 0) {
     return Status::InvalidArgument;
+  }
+  if (!nycdesk::session::AllowInjectEnv()) {
+    // 只报一次：注入热路径上逐次刷屏会把真正的首因埋掉。
+    static bool reported = false;
+    if (!reported) {
+      reported = true;
+      std::fprintf(stderr,
+                   "input_injection=gated reason=no-allow-inject-env（需要 NYCDESK_ALLOW_INJECT=1）\n");
+      std::fflush(stderr);
+    }
+    return Status::NotSupported;
   }
   // 诊断关闭时只多一次静态 bool 判断：这条路径是输入热路径，不能为了日志改变行为。
   const bool diag = DiagEnabled();
