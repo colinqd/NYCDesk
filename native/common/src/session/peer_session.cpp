@@ -142,6 +142,37 @@ Status PeerSession::Pump() {
   return Status::Ok;
 }
 
+Status PeerSession::SendVideoFeedback(const protocol::VideoFeedback& feedback) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeVideoFeedback(feedback);
+  const Status sent = channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    // 反馈发不出去不是会话错误（通道下一刻会自己判死），但必须留一行：否则「自适应
+    // 一直不生效」会被当成算法问题去查，而真因是这条上行被堵住了。
+    std::fprintf(stderr, "peer_session: video_feedback send failed (%s)\n", StatusName(sent));
+    return sent;
+  }
+  ++video_feedback_sent_;
+  return Status::Ok;
+}
+
+Status PeerSession::SendStats(const protocol::Stats& stats) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeStats(stats);
+  const Status sent = channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: stats send failed (%s)\n", StatusName(sent));
+    return sent;
+  }
+  return Status::Ok;
+}
+
 void PeerSession::PumpReceiverKeyframeRequests() {
   for (auto& item : receivers_) {
     for (;;) {
@@ -382,6 +413,39 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
   //
   // 为什么不走租约门控：统计是只读诊断，不产生任何注入动作，用租约拦它只会
   // 让「没有注入权的一方」看不到自己被拦了多少次。
+  // session.video_feedback（id=25，schema_rev 18）：专有键 recv_bytes + interval_ms，
+  // 与任何既有消息不相交（input_stats 用 applied/dropped_stale，stats 用 fps/bitrate_kbps）。
+  if (protocol::IsVideoFeedbackJson(root)) {
+    protocol::VideoFeedback feedback{};
+    if (!protocol::DecodeVideoFeedback(body, &feedback)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++video_feedback_received_;
+    if (video_feedback_handler_) {
+      try {
+        video_feedback_handler_(feedback);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+  // session.stats（id=8）：schema_rev 18 起被控端每秒发一次（带自适应目标）。
+  // 判别必须排除 input_stats（它带 applied/dropped_stale），见 IsStatsJson 的注释。
+  if (protocol::IsStatsJson(root)) {
+    protocol::Stats stats{};
+    if (!protocol::DecodeStats(body, &stats)) {
+      ++dropped_messages_;
+      return;
+    }
+    if (stats_handler_) {
+      try {
+        stats_handler_(stats);
+      } catch (...) {
+      }
+    }
+    return;
+  }
   if (protocol::IsInputStatsJson(root)) {
     protocol::InputStats stats{};
     if (!protocol::DecodeInputStats(body, &stats)) {

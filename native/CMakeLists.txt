@@ -100,6 +100,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/cursor_bake_test.cpp
   # 降规格的尺寸决策（--max-width / --scale）：奇数宽高、极端长条、倍率夹取都在这里钉住。
   ${NYCDESK_TEST_DIR}/frame_scale_test.cpp
+  # 拥塞自适应的 AIMD 判据（降级顺序 / 迟滞带 / 升档上限）。
+  ${NYCDESK_TEST_DIR}/adaptive_rate_test.cpp
   ${NYCDESK_TEST_DIR}/srp6a_test.cpp
   ${NYCDESK_TEST_DIR}/srp_handshake_test.cpp
   ${NYCDESK_TEST_DIR}/crypto_kdf_test.cpp
@@ -175,6 +177,7 @@ foreach(suite
     color_convert
     cursor_bake
     frame_scale
+    adaptive_rate
     srp6a
     srp_handshake
     crypto_kdf

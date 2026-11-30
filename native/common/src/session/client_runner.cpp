@@ -241,8 +241,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   // 为什么不用 ack 里的 host_recv_us：两端单调时钟不同源，相减得到的是「时钟差 + 延迟」。
   // 128 条足够覆盖 16:1 采样下最坏的分片乱序，超出就从最旧的开始丢。
   std::map<std::uint32_t, std::uint64_t> input_sent_at;
+  // 最近一次往返延迟估计（0 = 未知）。视频反馈里要带上它：被控端将来可以据此判"排队"
+  // 而不是"带宽不够"，但那要真机数据，现在只如实上报。
+  std::uint16_t observed_rtt_ms = 0;
   if (config.on_input_rtt_ms) {
-    session.SetInputAckHandler([&config, &clock, &input_sent_at](const protocol::InputAck& ack) {
+    session.SetInputAckHandler([&config, &clock, &input_sent_at, &observed_rtt_ms](const protocol::InputAck& ack) {
       const auto it = input_sent_at.find(ack.seq);
       if (it == input_sent_at.end()) {
         return;  // 已被裁剪，或不是本端发的 seq（老对端/回显）
@@ -251,6 +254,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       const std::uint64_t rtt_us = now_us > it->second ? now_us - it->second : 0;
       // 四舍五入到毫秒：截断会让 0.9ms 显示成 0，看起来像「没有延迟」。
       const std::uint32_t rtt_ms = static_cast<std::uint32_t>((rtt_us + 500u) / 1000u);
+      observed_rtt_ms = static_cast<std::uint16_t>(rtt_ms > 65535u ? 65535u : rtt_ms);
       try {
         config.on_input_rtt_ms(rtt_ms);
       } catch (...) {
@@ -275,6 +279,15 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       }
     }
   });
+  // 被控端的自适应目标（schema_rev 18）：没有这条就只剩"画面变糊了"这一个观感。
+  session.SetStatsHandler([](const protocol::Stats& stats) {
+    std::printf("video_target kbps=%u fps=%u width=%u height=%u\n",
+                static_cast<unsigned>(stats.target_kbps), static_cast<unsigned>(stats.target_fps),
+                static_cast<unsigned>(stats.target_width),
+                static_cast<unsigned>(stats.target_height));
+    std::fflush(stdout);
+  });
+
   std::vector<std::uint8_t> incoming;  // 仅用于退出前的 Bye drain
   const media::VideoRecvStats empty_rx_stats{};
   const auto rx_stats = [&session, &empty_rx_stats]() -> const media::VideoRecvStats& {
@@ -373,6 +386,10 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   std::uint64_t last_report_frames = 0;
 
   const std::uint64_t start_ms = NowMs(clock);
+  // 视频反馈（schema_rev 18）：每秒一次「我实际收到多少」。不发反馈的对端（旧版被控端）
+  // 完全不受影响；而认它的被控端据此做自适应 —— 这条上行是拥塞控制的唯一输入。
+  std::uint64_t last_feedback_ms = 0;
+  media::VideoRecvStats last_feedback_stats{};
   while (!has_frame_target || frames_done < config.frames) {
     const std::uint64_t now_ms = NowMs(clock);
     if (now_ms - start_ms > run_budget_ms) {
@@ -430,7 +447,50 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       last_report_ms = elapsed_ms;
       last_report_frames = frames_done;
     }
+    // ---- 拥塞自适应（schema_rev 18）----
+    // 1) 每秒把「实收」报给被控端。区间用真实时长，不用固定 1000：主循环会被解码/落盘
+    //    拖慢，写死 1000 会把"慢"算成"带宽低"，于是被控端降得比实际更低。
+    if (config.video_feedback && now_ms - start_ms >= last_feedback_ms + 1000ull) {
+      const media::VideoRecvStats& live = rx_stats();
+      protocol::VideoFeedback feedback{};
+      feedback.recv_bytes = live.bytes >= last_feedback_stats.bytes
+                                ? live.bytes - last_feedback_stats.bytes
+                                : 0;
+      feedback.recv_frames = static_cast<std::uint32_t>(
+          live.frames >= last_feedback_stats.frames ? live.frames - last_feedback_stats.frames : 0);
+      feedback.lost_frames = static_cast<std::uint32_t>(
+          live.dropped >= last_feedback_stats.dropped ? live.dropped - last_feedback_stats.dropped
+                                                      : 0);
+      feedback.interval_ms =
+          static_cast<std::uint32_t>(now_ms - start_ms - last_feedback_ms);
+      feedback.rtt_ms = observed_rtt_ms;
+      last_feedback_stats = live;
+      last_feedback_ms = now_ms - start_ms;
+      (void)session.SendVideoFeedback(feedback);
+    }
+
+
     (void)session.Pump();
+
+    // 2) 弱网复现（--max-recv-kbps）：按欠账睡眠，把**平均**接收速率压到预算附近。
+    //    语义要说清：它压的是"本端读取速度"，不是真正的 TCP 窗口整形 —— 每次 Pump 会把
+    //    内核缓冲里已到的数据一次读完，所以瞬时吞吐仍可能高于预算，长期平均才收敛。
+    //    它不是丢包模拟，也不伪造任何数字：反馈上报的永远是真的收到了多少。
+    if (config.max_recv_kbps > 0) {
+      const std::uint64_t elapsed_ms = now_ms - start_ms;
+      const std::uint64_t consumed = rx_stats().bytes;
+      const std::uint64_t allowed_bytes =
+          static_cast<std::uint64_t>(config.max_recv_kbps) * 1000ull / 8ull * elapsed_ms / 1000ull;
+      if (consumed > allowed_bytes) {
+        const std::uint64_t over_bytes = consumed - allowed_bytes;
+        const std::uint64_t sleep_ms =
+            over_bytes * 8ull / static_cast<std::uint64_t>(config.max_recv_kbps);
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(sleep_ms > 100ull ? 100ull : sleep_ms));
+      }
+    }
+
+
     // 多屏：切屏请求走 session.start（协议里 display_id 的既定承载），被控端据此
     // 重建采集。先于输入泵出——用户切屏后第一批点击必须落在已切换的那块屏上。
     if (config.display_target != nullptr) {
