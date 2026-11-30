@@ -99,6 +99,40 @@ inline bool IsConfigJson(const json::Value& root) noexcept {
   return root.Find("profile") != nullptr;
 }
 
+// video_feedback（id=25，schema_rev 18）的判别：专有键 `recv_bytes` + `interval_ms`。
+//
+// 为什么两个键都要：`recv_bytes` 单独出现在未来的统计消息里是可能的，而
+// `interval_ms` + `recv_bytes` 的组合表达的是「一段区间里我收到多少字节」这个
+// 只有接收端反馈才有的语义。判据必须是**结构**，不是「看起来像」。
+inline bool IsVideoFeedbackJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("kind") != nullptr) {
+    return false;
+  }
+  return root.Find("recv_bytes") != nullptr && root.Find("interval_ms") != nullptr;
+}
+
+// stats（id=8）的判别：`fps` + `bitrate_kbps` 同现，且**排除** input_stats
+// （后者带 applied / dropped_stale，见 IsInputStatsJson）与视频反馈。
+//
+// 为什么要排除 input_stats：它的历史形态是 `{"applied":..}`，但老版本也发过
+// fps/bitrate；两条都带统计味儿的消息一旦按「像统计」判，就会互相吃。
+inline bool IsStatsJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("kind") != nullptr) {
+    return false;
+  }
+  if (IsVideoFeedbackJson(root) || IsInputStatsJson(root)) {
+    return false;
+  }
+  // 必须排除 session.config（id=5）：它也带 fps 与 bitrate_kbps，而且是在会话建立时发的
+  // —— 漏这条的话，主控端第一次 CONFIG 会被当成一条统计吃掉，能力协商随之永不发生
+  // （peer_session_capability_unsupported_on_config 就是这么红起来的）。
+  if (root.Find("profile") != nullptr || root.Find("session_id") != nullptr ||
+      root.Find("role") != nullptr) {
+    return false;
+  }
+  return root.Find("fps") != nullptr && root.Find("bitrate_kbps") != nullptr;
+}
+
 // 同上的文本入口（与 LooksLikeInputStats 同形，便于还没解析 JSON 的调用方）。
 inline bool LooksLikeKeyframeRequest(std::string_view text) {
   json::Value root;

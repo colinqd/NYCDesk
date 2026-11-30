@@ -1,0 +1,189 @@
+#include "nycdesk/media/adaptive_rate.hpp"
+
+namespace nycdesk {
+namespace media {
+namespace {
+
+/** 帧率档位：必须先降到 15 再到 10。再低就不是"能用"，而是"看不出在动"。 */
+constexpr std::uint16_t kFpsLadder[] = {30, 15, 10};
+/** 分辨率档位（宽的绝对值）：1080p → 720p → 540p。 */
+constexpr std::uint32_t kWidthLadder[] = {1920, 1280, 960};
+constexpr std::uint32_t kFpsLevels = sizeof(kFpsLadder) / sizeof(kFpsLadder[0]);
+constexpr std::uint32_t kWidthLevels = sizeof(kWidthLadder) / sizeof(kWidthLadder[0]);
+
+/** 实测低于目标的 85% 就降：留 15% 余量，避免正常抖动被当成拥塞。 */
+constexpr std::uint32_t kDegradeRatioPercent = 85;
+/** 实测高于目标的 115% 才考虑升：与降档留同样的迟滞带，消灭抖动。 */
+constexpr std::uint32_t kImproveRatioPercent = 115;
+/** 升档观察窗：连续 3 秒有余量才动一次（Captain 定的下限）。 */
+constexpr std::uint64_t kImproveHoldMs = 3000;
+/** 升档幅度与上限：目标不超过上次失败峰值的 80%。 */
+constexpr std::uint32_t kImproveStepPercent = 125;
+/** 预热样本数：头 2 个反馈周期只记账不下判断（理由见 OnFeedback 里的注释）。 */
+constexpr std::uint32_t kMinSamplesBeforeJudge = 2;
+constexpr std::uint32_t kPeakCapPercent = 80;
+
+}  // namespace
+
+AdaptiveRateController::AdaptiveRateController(const AdaptiveLimits& limits) : limits_(limits) {
+  if (limits_.min_kbps == 0) {
+    limits_.min_kbps = 200;
+  }
+  if (limits_.max_kbps < limits_.min_kbps) {
+    limits_.max_kbps = limits_.min_kbps;
+  }
+  if (limits_.max_fps == 0) {
+    limits_.max_fps = 30;
+  }
+  BuildResolutionLadder();
+  target_.kbps = limits_.max_kbps;
+  target_.fps = limits_.max_fps;
+  target_.width = widths_[0];
+}
+
+void AdaptiveRateController::BuildResolutionLadder() {
+  // 起点：CLI 给的 --max-width（有就它，没有就是源宽度）。源宽度未知时不降分辨率——
+  // 不知道源多大就"猜一个档位"等于凭空改变用户看到的画面。
+  const std::uint32_t base = limits_.max_width > 0
+                                 ? limits_.max_width
+                                 : (limits_.source_width > 0 ? limits_.source_width : 0);
+  if (base == 0) {
+    widths_[0] = 0;
+    width_count_ = 1;
+    return;
+  }
+  width_count_ = 0;
+  widths_[width_count_++] = base;
+  for (std::uint32_t index = 0; index < kWidthLevels; ++index) {
+    if (kWidthLadder[index] >= base) {
+      continue;   // 不比起点更小：这一档在本次会话里没有意义
+    }
+    if (width_count_ < kWidthLevels) {
+      widths_[width_count_++] = kWidthLadder[index];
+    }
+  }
+}
+
+void AdaptiveRateController::NoteChange(AdaptiveStepKind kind, std::uint32_t from, std::uint32_t to,
+                                        const char* reason, std::uint64_t now_ms) {
+  last_step_ = kind;
+  last_from_ = from;
+  last_to_ = to;
+  last_reason_ = reason;
+  last_change_ms_ = now_ms;
+}
+
+bool AdaptiveRateController::Degrade(std::uint64_t now_ms, const char* reason) {
+  // 顺序是写死的：码率 → 帧率 → 分辨率。理由见头注释第 1 条。
+  //
+  // 但**帧率与分辨率只在"真的丢东西"时才降**（lost_frames > 0，含被控端自己丢的旧帧）：
+  // 实测码率低本身不能说明链路挤 —— 桌面静止时编码器就是只产出几十 kbps，拿它降帧率
+  // 会把一条好链路的画面从 30fps 打到 10fps（session_recovery 用例就是这么红的）。
+  // 这也是 Captain 2026-11-30 那条口径的落地点：积压/丢帧比带宽更早暴露问题。
+  const std::uint32_t next_kbps = measured_kbps_ * 8u / 10u;
+  if (next_kbps < target_.kbps && target_.kbps > limits_.min_kbps) {
+    const std::uint32_t clamped = next_kbps < limits_.min_kbps ? limits_.min_kbps : next_kbps;
+    if (clamped < target_.kbps) {
+      peer_peak_kbps_ = target_.kbps;   // 这一档失败了，记下来：升档不许超过它的 80%
+      const std::uint32_t from = target_.kbps;
+      target_.kbps = clamped;
+      NoteChange(AdaptiveStepKind::Bitrate, from, target_.kbps, reason, now_ms);
+      return true;
+    }
+  }
+  if (last_lost_frames_ == 0) {
+    return false;   // 没丢东西：码率已经降了，帧率/分辨率不动（见上面的注释）
+  }
+  if (fps_level_ + 1 < kFpsLevels) {
+    const std::uint32_t from = target_.fps;
+    ++fps_level_;
+    target_.fps = kFpsLadder[fps_level_];
+    NoteChange(AdaptiveStepKind::Fps, from, target_.fps, reason, now_ms);
+    return true;
+  }
+  if (resolution_level_ + 1 < width_count_) {
+    const std::uint32_t from = target_.width;
+    ++resolution_level_;
+    target_.width = widths_[resolution_level_];
+    NoteChange(AdaptiveStepKind::Resolution, from, target_.width, reason, now_ms);
+    return true;
+  }
+  return false;   // 已经在最低档：再降就是"没画面"，那不是自适应该做的事
+}
+
+bool AdaptiveRateController::Improve(std::uint64_t now_ms) {
+  if (now_ms - last_change_ms_ < kImproveHoldMs) {
+    return false;
+  }
+  // 升档顺序与降档相反：先把分辨率还回去（用户最先感知的是清晰度），再帧率，再码率。
+  if (resolution_level_ > 0) {
+    const std::uint32_t from = target_.width;
+    --resolution_level_;
+    target_.width = widths_[resolution_level_];
+    NoteChange(AdaptiveStepKind::Resolution, from, target_.width, "recover", now_ms);
+    return true;
+  }
+  if (fps_level_ > 0) {
+    const std::uint32_t from = target_.fps;
+    --fps_level_;
+    target_.fps = kFpsLadder[fps_level_];
+    NoteChange(AdaptiveStepKind::Fps, from, target_.fps, "recover", now_ms);
+    return true;
+  }
+  if (target_.kbps < limits_.max_kbps) {
+    std::uint32_t next = target_.kbps * kImproveStepPercent / 100u;
+    if (next > limits_.max_kbps) {
+      next = limits_.max_kbps;
+    }
+    if (peer_peak_kbps_ > 0) {
+      const std::uint32_t cap = peer_peak_kbps_ * kPeakCapPercent / 100u;
+      if (next > cap) {
+        next = cap;
+      }
+    }
+    if (next > target_.kbps) {
+      const std::uint32_t from = target_.kbps;
+      target_.kbps = next;
+      NoteChange(AdaptiveStepKind::Bitrate, from, target_.kbps, "recover", now_ms);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool AdaptiveRateController::OnFeedback(std::uint64_t recv_bytes, std::uint32_t interval_ms,
+                                        std::uint32_t recv_frames, std::uint32_t lost_frames,
+                                        std::uint16_t rtt_ms, std::uint64_t now_ms) {
+  (void)rtt_ms;   // 暂时只进日志：RTT 的判据阈值要先有真机数据才敢定，不拍脑袋降档
+  if (interval_ms == 0) {
+    return false;   // 畸形样本：算出来是 0 kbps，会把码率永久压到地板
+  }
+  // 启动预热：会话刚建立的头两秒样本没有代表性（首个关键帧还没拼完、SRP/start 往返占掉
+  // 大半区间），拿它当"链路只有 40 kbps"会把码率一上来就按到地板。
+  if (samples_ < kMinSamplesBeforeJudge) {
+    ++samples_;
+    return false;
+  }
+  if (recv_bytes == 0 && recv_frames == 0) {
+    // 一整秒什么都没收到：这**不是**"链路只有 0 带宽"，而是"这一秒没有画面"（桌面静止、
+    // 帧率已降到 10、或本端正好在解上一帧）。拿它当样本会让控制器自己把自己按到地板，
+    // 然后每次都从地板往上试探 —— 用户看到的是反复糊/清。样本必须带信息才用。
+    return false;
+  }
+  // kbps = 字节 × 8 / 毫秒 —— 注意**不是** ×1000：乘了 1000 的话 250 KB/s 会被算成
+  // 200 万 kbps，自适应会认为链路宽得没边，永远不降档（这条单测先红过一次）。
+  measured_kbps_ = static_cast<std::uint32_t>(recv_bytes * 8ull /
+                                              static_cast<std::uint64_t>(interval_ms));
+  last_lost_frames_ = lost_frames;
+  const char* reason = lost_frames > 0 ? "loss" : "rate";
+  if (measured_kbps_ * 100u < target_.kbps * kDegradeRatioPercent) {
+    return Degrade(now_ms, reason);
+  }
+  if (measured_kbps_ * 100u > target_.kbps * kImproveRatioPercent) {
+    return Improve(now_ms);
+  }
+  return false;
+}
+
+}  // namespace media
+}  // namespace nycdesk
