@@ -318,11 +318,21 @@ int main() {
   // 这两个断言在 2026-11-29 之前一直写死 1.12.0：Linux 分支把次版本升到 13 时没人改它，
   // 而这条用例只在 MSVC 下跑，MinGW 那套根本不编译 win_media —— 于是「升了 ABI 但没升
   // 断言」这件事在唯一能发现它的地方之外，谁也看不见。改 ABI 就要连这里一起改。
-  CHECK(NYCDESK_FFI_ABI == 0x0001000E);
+  //
+  // ABI 次版本 ←→ schema 变更对照（抬次版本时**同时**改这里与 docs/desktop-ffi-v1.md 的表格；
+  // 同一批里既有协议变更又有导出变更时，按「导出 → 次版本」记账，协议变更由 schema_rev 记）：
+  //   v1.15 / schema_rev 20：session.text 增 covered_key → nycdesk_send_text 增第 5 参
+  //   v1.14 / 无协议变更   ：nycdesk_frame_copy（Linux CPU 上屏取帧）
+  //   v1.13 / 无协议变更   ：nycdesk_session_established（COL-77 会话建立信号）
+  //   v1.12 / schema_rev 10：nycdesk_select_display（多屏目标选择 + 屏表快照）
+  //   v1.11 / 无协议变更   ：nycdesk_verify_ecdsa_p256（manifest 验签原语）
+  //   v1.10 / 无协议变更   ：NYCDESK_ERR_TLS_PIN_MISMATCH（把「证书不匹配」与「连接失败」分开）
+  //   v1.9  / schema_rev 9 ：三个会话通道 TLS 入口（IDENTITY_CHANGED 同时进错误码表）
+  CHECK(NYCDESK_FFI_ABI == 0x0001000F);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.14.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.15.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1b) v1.11 manifest 验签导出：符号必须真的从 DLL 导出，三态映射必须与文档一致。
@@ -579,6 +589,13 @@ int main() {
                                                  bad_code.pin.c_str(), 1, 5000);
           const std::int32_t code = PollLastError(bad_inst, 5000);
           std::printf("bad_code rc=%d last_error_code=%d\n", rc, code);
+          // rc 与 last_error_code 回答的是**两个不同问题**，同时成立不算矛盾：
+          //   rc       = 「会话线程起来了吗」—— nycdesk_connect* 不阻塞，起线程成功就是 0；
+          //   code     = 「会话为什么没建立」—— 配对码错时由会话线程回填 SRP 的失败码。
+          // 之所以要在这里把两个字段都钉住：桌面壳曾把 rc==0 当成「已连接」，于是对方拒绝配对时
+          // 界面照样显示已连接（COL-77）。正确的判据是 nycdesk_session_established，rc 只回答
+          // 「线程有没有起来」—— rc != 0 说明连线程都没起来（参数/重入错误），不是配对失败。
+          CHECK(rc == NYCDESK_OK);
           CHECK(code != 0);
           CHECK(nycdesk_session_established(bad_inst) == 0);
           nycdesk_disconnect(bad_inst);

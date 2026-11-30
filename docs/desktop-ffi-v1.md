@@ -16,7 +16,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 15`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 19）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」） |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 15`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改） |
 | 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001000F` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
@@ -596,7 +596,10 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 
 **v1.9 会话通道 TLS 的语义**（`nycdesk_ffi.h` §3.3 有完整注释）：`nycdesk_connect_tls` /
 `nycdesk_connect_persistent_tls` 只比老入口多一个 `peer_spki_pin_sha256_hex`；空 pin 直接
-`NYCDESK_ERR_INVALID_ARGUMENT`。老签名 `nycdesk_connect*` **保持明文语义不变**（ABI 兼容），
+`NYCDESK_ERR_INVALID_ARGUMENT`。**返回值只说「会话线程起来了」**（这三个入口都不阻塞）：配对码
+错时 `rc=0`、`last_error_code` 非 0、`session_established=0` 会同时成立，这不是矛盾而是三个字段
+各答一个问题（线程起来了吗 / 为什么没建立 / 到底建立了吗）；判「已连接」只能看
+`nycdesk_session_established`（COL-77）。老签名 `nycdesk_connect*` **保持明文语义不变**（ABI 兼容），
 桌面壳应迁移到 TLS 入口——迁移后的降级路径（老 DLL 缺符号）必须在界面上显式可见，
 见 `apps/desktop_ui/lib/src/pairing/ffi_pairing_gateway.dart` 的 `_plaintextReason`。
 

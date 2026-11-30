@@ -206,6 +206,11 @@ NYCDESK_FFI_API int32_t nycdesk_connect_persistent(NycdeskInstance* instance, co
    out_spki_pin）相同。pin 不符时握手**在内部**失败：连接建立不起来，不存在
    "连上了再校验"的中间态。空 pin 直接返回 NYCDESK_ERR_INVALID_ARGUMENT。
 
+   返回值只说「会话线程起来了」（本函数不阻塞）：配对/握手的结果稍后由
+   nycdesk_last_error_code（为什么失败）与 nycdesk_session_established（到底建没建立）
+   回答。判「已连接」必须看后者——rc==0 曾经被当成已连接，于是对方拒绝配对时界面仍然
+   显示已连接（COL-77）。rc != 0 说明线程都没起来（参数错/重入），不是配对失败。
+
    老签名保持明文语义不变（ABI 兼容），桌面壳应迁移到本组入口。 */
 NYCDESK_FFI_API int32_t nycdesk_connect_tls(NycdeskInstance* instance, const char* host, uint16_t port,
                                             const char* code, const char* peer_spki_pin_sha256_hex,
