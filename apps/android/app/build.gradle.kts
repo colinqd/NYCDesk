@@ -16,8 +16,8 @@ android {
         applicationId = "com.nycdesk.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.1.0-w10-info"
+        versionCode = 7
+        versionName = "0.1.0-w11-idr"
     }
 
     buildTypes {

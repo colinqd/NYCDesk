@@ -9,10 +9,10 @@ package com.nycdesk.app.media
  * 大概率是 delta（真机实测 `first input queued: bytes=515 keyframe=false frameId=654`），
  * 于是新解码器一起来就在解一张不存在的画面，画面继续黑到下一个 IDR 为止。
  *
- * 为什么不向对端要一个 IDR：协议里 `session.keyframe_request` 存在，但 Android 侧还没有
- * 这条消息的生成物与发送入口（`protocol/gen` 的 Kotlin 输出里没有它），加它要动协议生成，
- * 超出本次改动的范围。被控端的 GOP 上限是 2s（`keyframe_interval` 60 @ 30fps），所以
- * 「丢 delta 直到 IDR」最多多黑 2s，且不需要任何协议改动。
+ * 现在**会**向对端要一个 IDR：闸门每丢一个 delta 就回调一次，由
+ * `SessionClient.onDecoderWaitingForIdr()` 经 `KeyframeResync` 限频后发
+ * `session.keyframe_request`（协议里早就有这条，被控端会立刻强制一个 IDR）。
+ * 不再干等：被控端 GOP 上限 3s，等满一个 GOP 的画面就是用户看到的「卡住」。
  *
  * 为什么要有放弃阈值：如果对端某个版本从不产生 IDR，无条件等下去就是永黑。丢过
  * [maxSkip] 帧之后照旧喂进去 —— 退化成本次改动之前的行为（可能花屏，但不会比原来更坏）。

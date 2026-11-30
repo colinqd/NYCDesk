@@ -449,6 +449,17 @@ class MainActivity : Activity() {
     /// 把配置层的值抄进用户层，会让运维后来下发的新地址被这条过期的用户层永久压住。
     private var configLayerAddr: String? = null
 
+    /// 上次解析/持久化时的端点地址（host:port）。换被控端就是它变了——会话 pin 跟着端点走，
+    /// 变了就必须清掉旧 pin，否则用户会看到一条他无法理解的 TLS_PIN_MISMATCH。
+    private var lastEndpointAddr: String? = null
+
+    /// 当前输入框里的会话 pin 是否是**自动填进去的**（预填/配置层）。只有自动填的值才会在
+    /// 换端点时被清掉；用户当场手敲的新 pin 不动——他刚刚才为这台机器敲进去。
+    private var autoSessionPin: String? = null
+
+    /// 本次连接允许使用的配置层会话 pin（只在「当前地址就是配置层地址」时非空）。
+    private var sessionPinsForConnect: List<String> = emptyList()
+
     // 可选 SRP 配对码：仅在被控端开启 --require-code 时提供；走信令的默认路径留空（配对码只做 lookup）。
     // 这是 native/client/main.cpp:536-539 的口径——信令路径与直连 SRP 路径互斥。
     private var srpCode: String? = null
@@ -463,7 +474,10 @@ class MainActivity : Activity() {
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .getString(KEY_SESSION_PIN, null)
             ?.takeIf { it.isNotBlank() }
-            ?.let { sessionPinInput.setText(it) }
+            ?.let {
+                sessionPinInput.setText(it)
+                autoSessionPin = it.trim()
+            }
         loadEndpoint()
         prefillFromIntent()
         wireEvents()
@@ -501,14 +515,29 @@ class MainActivity : Activity() {
             }
             val resolved = if (user != null) EndpointConfig.resolve(now, configText, configFile.path, user) else base
             endpoint = resolved
-            endpointInfo.text = resolved.originLabel
+            lastEndpointAddr = resolved.endpoint.addr
+            // 旧版本把 pin 与地址分开存，换被控端之后留下了「地址新、pin 旧」，现场表现
+            // 就是一条看不出该做什么的 TLS_PIN_MISMATCH。这里按地址对账，对不上就清。
+            val pinnedAddr = prefs.getString(KEY_SESSION_PIN_ADDR, null)
+            val storedPin = sessionPinInput.text?.toString()?.trim().orEmpty()
+            val migratedStalePin = storedPin.isNotEmpty() && pinnedAddr != null &&
+                pinnedAddr != resolved.endpoint.addr
+            if (migratedStalePin) clearSavedSessionPin(notify = false)
+            endpointInfo.text = if (migratedStalePin) {
+                resolved.originLabel + " · 已清除上一台被控端的会话 pin（换被控端必须重新取身份）"
+            } else {
+                resolved.originLabel
+            }
             endpointInfo.setTextColor(Color.parseColor("#8B949E"))
             hostInput.setText(resolved.endpoint.host)
             portInput.setText(resolved.endpoint.port.toString())
             if (resolved.endpoint.pins.isNotEmpty()) pinInput.setText(resolved.endpoint.pins.first())
             // 会话 pin 同理：用户手填过就尊重手填，否则用配置层给的第一条。
             if (sessionPinInput.text.isNullOrBlank()) {
-                resolved.endpoint.sessionPins.firstOrNull()?.let { sessionPinInput.setText(it) }
+                resolved.endpoint.sessionPins.firstOrNull()?.let {
+                    sessionPinInput.setText(it)
+                    autoSessionPin = it.trim()
+                }
             }
         } catch (e: Exception) {
             endpoint = null
@@ -575,6 +604,36 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * 清掉会话 pin（输入框 + 持久化）。
+     *
+     * 这是「换了被控端」唯一正确的动作：会话证书的 pin 跟着机器走，换机器必然对不上；
+     * 而让用户去长按清空一个 64 位 hex 输入框，是没人会做的事（真机上就是这么卡住的）。
+     * 清完之后这条会话由 lookup 下发的 pin 兜底（schema_rev 15），不需要用户再抄。
+     */
+    private fun clearSavedSessionPin(notify: Boolean) {
+        sessionPinInput.setText("")
+        autoSessionPin = null
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .remove(KEY_SESSION_PIN)
+            .remove(KEY_SESSION_PIN_ADDR)
+            .apply()
+        if (notify) {
+            Toast.makeText(this, "已清除会话 pin：重连时由被控端重新下发", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * 本次连接允许使用的配置层会话 pin。
+     *
+     * 只在「当前地址就是配置层地址」时生效：`session_pins` 描述的是**那台**被控端的证书，
+     * 用户改了地址还拿旧 pin 去校验，只会得到一条 TLS_PIN_MISMATCH。
+     */
+    private fun configuredSessionPins(addr: String): List<String> {
+        val pins = endpoint?.endpoint?.sessionPins.orEmpty()
+        return if (pins.isNotEmpty() && addr == configLayerAddr) pins else emptyList()
+    }
+
     /// 只有用户**真的改了地址**才写用户层；改回配置层的值就删掉用户层（让运维下发的地址重新生效）。
     private fun persistUserLayer(host: String, port: Int) {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -590,13 +649,30 @@ class MainActivity : Activity() {
         }
         // 会话 pin 跟地址一起存：只存地址而 pin 留在内存里，重装/重启后就会出现
         // 「地址对、身份没了」，表现为一条看不懂的「会话通道没有可信身份」。
+        // 反过来，换了地址却留着旧 pin 更糟：那是「身份对不上」，报的是 TLS_PIN_MISMATCH，
+        // 而用户不可能想到要去清一个 64 位 hex 输入框。
+        val addrChanged = lastEndpointAddr != null && addr != lastEndpointAddr
         val typedSessionPin = sessionPinInput.text.toString().trim()
-        if (typedSessionPin.isEmpty()) {
+        val clearedStalePin = addrChanged && typedSessionPin.isNotEmpty() && typedSessionPin == autoSessionPin
+        if (clearedStalePin) {
+            // 只有「自动填进来的旧值」才清；用户当场手敲的新 pin 是他为这台机器准备的。
+            sessionPinInput.setText("")
+            autoSessionPin = null
             editor.remove(KEY_SESSION_PIN)
+            editor.remove(KEY_SESSION_PIN_ADDR)
+        } else if (typedSessionPin.isEmpty()) {
+            editor.remove(KEY_SESSION_PIN)
+            editor.remove(KEY_SESSION_PIN_ADDR)
         } else {
             editor.putString(KEY_SESSION_PIN, typedSessionPin)
+            editor.putString(KEY_SESSION_PIN_ADDR, addr)
+            autoSessionPin = typedSessionPin
         }
         editor.apply()
+        lastEndpointAddr = addr
+        if (clearedStalePin) {
+            Toast.makeText(this, "已清除上一台被控端的会话 pin：重连时由被控端重新下发", Toast.LENGTH_LONG).show()
+        }
         val base = endpoint
         if (base != null) {
             val shown = if (addr == configLayerAddr) base.pinSource else EndpointConfig.Source.USER
@@ -788,6 +864,13 @@ class MainActivity : Activity() {
             "会话 pin（被控端证书 SPKI SHA-256，64 位 hex）",
             "来自端点的 session_pins；留空回落到配置，两者都没有则拒绝明文",
         )
+        // 一键清掉：换被控端之后旧 pin 必然对不上，而让用户去清空一个 64 位 hex 输入框
+        // 是没人会做的事。清完之后由 lookup 下发的 pin 兜底（schema_rev 15）。
+        addView(Button(this@MainActivity).apply {
+            text = "清除会话 pin"
+            isAllCaps = false
+            setOnClickListener { clearSavedSessionPin(notify = true) }
+        })
 
         errorText = TextView(this@MainActivity).apply {
             textSize = 13f
@@ -2986,6 +3069,9 @@ class MainActivity : Activity() {
         /// 用户手填的会话通道 pin（空 = 用端点配置的 session_pins）。
         const val KEY_SESSION_PIN = "session_pin"
 
+        /// 上面那条 pin 属于哪个端点（host:port）。换被控端必须换 pin，对账靠它。
+        const val KEY_SESSION_PIN_ADDR = "session_pin_addr"
+
         /// 浮动工具条的位置状态（"right,0.9200,0" 这样一行：贴边 / 纵向归一化 / 是否收起）。
         const val KEY_TOOLBAR_ANCHOR = "toolbar_anchor"
 
@@ -3300,8 +3386,9 @@ class MainActivity : Activity() {
         // 但这一次判定必须带上 lookupPending：会话身份本来就只能由宿主注册时上报、在 lookup_reply
         // 里回传，预检时它必然还没有。把它当「缺身份」拒绝，等于把「用户只输 6 位码」这条正常路径
         // 变成永远走不通。真正的拒绝发生在 connectSessionChannel（那时 lookup 已经回来了）。
+        sessionPinsForConnect = configuredSessionPins("$host:$port")
         val sessionDecision = SessionTransport.decide(
-            configured = endpoint?.endpoint?.sessionPins.orEmpty(),
+            configured = sessionPinsForConnect,
             typed = sessionPinInput.text.toString(),
             allowPlaintext = DevTrust.allowPlaintext(),
             lookupPending = true,
@@ -3345,6 +3432,10 @@ class MainActivity : Activity() {
         Thread {
             var sig: SignalingClient? = null
             var sess: SessionClient? = null
+            // 失败发生在哪一跳：同样一条 TLS_PIN_MISMATCH，信令那份 pin 来自运维下发的
+            // manifest（用户清不清都一样），会话那份是**这台被控端**的证书（换机器就会变，
+            // 清掉让它重发才是正确动作）。不分开就只会给出一句谁都用不上的统一提示。
+            var phase = "信令"
             try {
                 sig = SignalingClient(host, port, pins)
                 sig.connect()                       // TCP + TLS 1.3 + CA 链校验 + pin 固定
@@ -3411,9 +3502,10 @@ class MainActivity : Activity() {
                 // 会话身份的三级来源（schema_rev 15）：手填 > 签名 manifest/端点配置 > 信令下发。
                 // 最后一项就是「用户只输 6 位码」能成立的原因：被控端在注册时上报了它自己的
                 // 会话证书 pin，服务器在 lookup_reply 里回传。
+                phase = "会话通道"
                 sess = connectSessionChannel(
                     candidate,
-                    endpoint?.endpoint?.sessionPins.orEmpty(),
+                    sessionPinsForConnect,
                     fromLookup = lookup.sessionPin,
                     relay = relayEndpoint,
                 )
@@ -3464,7 +3556,20 @@ class MainActivity : Activity() {
                     val detail = e.message ?: e.javaClass.simpleName
                     // 界面文案之外补一行日志：UI 在锁屏/无人值守时看不到，事后排查只能靠 logcat。
                     Log.w(TAG, "connect failed: $detail")
-                    showError("连接失败：$detail${mismatchHint(host, port)}")
+                    showError(
+                        when {
+                            !detail.contains("TLS_PIN_MISMATCH") ->
+                                "连接失败：$detail${mismatchHint(host, port)}"
+                            phase == "会话通道" ->
+                                "连接失败：这台被控端的会话证书 pin 变了（换机器、换证书、重装都会换）。" +
+                                    "点下面的「清除会话 pin」后重连 —— 会话身份会由被控端重新下发；" +
+                                    "手填过 pin 的话也要先清掉。"
+                            else ->
+                                "连接失败：信令服务器的证书与配置里的 pin 不一致（服务器换了证书或地址）。" +
+                                    "这是运维下发值的问题，清会话 pin 解决不了 —— 需要更新配置里的 pins。" +
+                                    mismatchHint(host, port)
+                        }
+                    )
                     renderState()
                 }
             }
@@ -3720,6 +3825,9 @@ class MainActivity : Activity() {
                     },
                     // 真实尺寸由解码器从输出格式里取（含 crop），这里只负责喂给几何状态。
                     onVideoSizeChanged = { size -> runOnUiThread { onRemoteVideoSize(size) } },
+                    // 闸门等 IDR 时主动向被控端要一个（限频在 SessionClient 的 KeyframeResync 里）：
+                    // 干等下一个 GOP 是 3 秒白卡，要一个通常几百毫秒就回来。
+                    onWaitingForIdr = { session?.onDecoderWaitingForIdr() },
                 ).also { it.start() }
             }) {
                 Log.i(TAG, "video decoder created for new surface")
