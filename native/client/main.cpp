@@ -600,6 +600,12 @@ Status ConnectAndPair(const nycdesk::session::ClientConfig& config, Channel& cha
   }
   const nycdesk::session::SrpOutcome outcome = nycdesk::session::RunClientHandshake(
       channel, clock, config.srp_code, nycdesk::session::kSrpTimeoutMs);
+  if (outcome == nycdesk::session::SrpOutcome::NotRequired) {
+    // 对端没要求配对：必须在 stdout 留一行。静默继续会让"这次会话没做认证"变得看不出来。
+    std::printf("srp=not_required reason=host_business_frame_before_challenge\n");
+    std::fflush(stdout);
+    return Status::Ok;
+  }
   if (outcome != nycdesk::session::SrpOutcome::Ok) {
     const char* code = outcome == nycdesk::session::SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
     std::printf("srp_failed code=%s reason=%s\n", code, nycdesk::session::SrpOutcomeName(outcome));
@@ -988,9 +994,17 @@ int main(int argc, char** argv) {
     }
   }
 
-  // 直连 + --code：本进程就是 SRP 客户端。走信令时配对码归 lookup 用，
-  // 原有 E7 路径（宿主未开 --require-code）保持不动。
-  if (!pair_code.empty() && signaling_host[0] == '\0') {
+  // 只要手上有码，本进程就是 SRP 客户端 —— **直连与信令同一条规则**（2026-11-30 P0）。
+  //
+  // 以前这里写着「走信令时配对码归 lookup 用」，于是信令路径永远不设 srp_code；而被控端
+  // GUI 启动时**永远**带 --require-code，且 --require-code 与 --pair-code 取同一个值。
+  // 结果就是「主控端 + 信令 + GUI 起的被控端」每次连都等满 10s、报 SRP_TIMEOUT
+  // （Android 侧同一个病根，2026-11-30 16:14 的现场）。
+  //
+  // 宿主没开 --require-code 时不配对的前提是"对端先说了业务话"：RunClientHandshake 在
+  // 收到业务帧而还没收到 auth_challenge 时返回 NotRequired，本进程据此继续会话并在
+  // stdout 留一行 srp=not_required。一声不响仍然是 SRP_TIMEOUT。
+  if (!pair_code.empty()) {
     config.srp_code = pair_code;
   }
   // 取一张中继票（首次建链与重新授权共用这一段）。

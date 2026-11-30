@@ -804,7 +804,12 @@ Status RunClient(const ClientConfig& config) {
     if (outcome == SrpOutcome::ChainIncomplete) {
       return Status::ChainIncomplete;
     }
-    if (outcome != SrpOutcome::Ok) {
+    if (outcome == SrpOutcome::NotRequired) {
+      // 对端没要求配对（握手期间先发了业务帧）。必须留一行日志：静默继续会让
+      // "这次会话没有做配对码认证"在事后完全看不出来。
+      std::printf("srp=not_required reason=host_business_frame_before_challenge\n");
+      std::fflush(stdout);
+    } else if (outcome != SrpOutcome::Ok) {
       return FailHandshake(*channel, outcome, "client", event_sink);
     }
     std::printf("srp_ok method=%s group=%s role=client\n", kSrpMethod, kSrpGroup);
