@@ -109,7 +109,27 @@ tools/deploy/linux-host/uninstall.sh --user        # 等价于 install.sh --unin
 主控端会打印 `video_rx frames=10 ... decode_errors=0`；`/tmp/frame.bmp` 用图片查看器
 打开必须是真实桌面（不是全黑）。
 
-## 6. 已知缺口（如实记录，不要当成"已验收"）
+## 6. TLS 1.3 与 Windows 主控的互操作：服务端必须关掉握后票据
+
+Linux 宿主默认在进程内生成一次性自签身份，走 TLS 1.3。**服务端必须不发
+`NewSessionTicket`**，否则 Windows 主控（Schannel）在握手成功、pin 校验通过之后，
+把第一条握后票据判成「消息意外或格式错误」（`SEC_E_ILLEGAL_MESSAGE` `0x80090317`），
+整条连接当场被判死 —— 现象是 `frames=0 reconnects=28`，日志里只有一句
+`tls: 对端发来 TLS 1.3 NewSessionTicket（0x80090317）`。
+
+实现上两条缺一不可（`native/linux_media/tls_openssl.cpp` 的 server ctx 里）：
+
+```c
+SSL_CTX_set_options(ctx_, SSL_OP_NO_TICKET);   /* 只关「复用状态票据」 */
+SSL_CTX_set_num_tickets(ctx_, 0);              /* TLS 1.3 真正决定发几条的是这个 */
+```
+
+只加第一条实测仍会发 2 条票据（回归用例 `linux_media/tests/tls_openssl_test.cpp`
+的 `tls_server_sends_no_post_handshake_session_ticket` 会红）。本产品每次会话都完整
+握手，票据没有任何收益，所以任何拿 OpenSSL 当服务端的平台（Linux 被控端、将来的
+macOS）都要照此处理，否则 Windows 主控连不上。
+
+## 7. 已知缺口（如实记录，不要当成"已验收"）
 
 | 项 | 状态 | 说明 |
 |---|---|---|
