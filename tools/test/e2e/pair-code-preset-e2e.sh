@@ -392,4 +392,4 @@ assert_contains "$WORK_DIR/host-badcode-direct.log" '--pair-code 需要 6 位十
 assert_contains "$WORK_DIR/host-badcode-signaling.log" '--pair-code 需要 6 位十进制数字' "信令模式要给格式提示"
 step "非法码：两种模式都 exit 2"
 
-echo "PASS: 自设配对码端到端 8 组场景全部通过（服务端 $ADDR）"
+echo "PASS: 自设配对码端到端 13 组场景全部通过（服务端 $ADDR）"
