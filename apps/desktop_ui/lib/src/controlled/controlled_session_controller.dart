@@ -83,12 +83,20 @@ class ControlledSessionController extends ChangeNotifier {
     String Function()? generatePairCode,
     DateTime Function()? now,
     ControlledRestartPolicy restart = ControlledRestartPolicy.off,
+    String Function()? fixedPairCode,
   })  : _launcher = launcher ?? ProcessControlledHostLauncher(),
+        _fixedPairCode = fixedPairCode,
         _generatePairCode = generatePairCode ?? _randomPairCode,
         _now = now ?? DateTime.now,
         _restart = restart;
 
   final ControlledHostLauncher _launcher;
+
+  /// 用户在本机固定下来的配对码（设置里填了才非空）。空 = 每次授权现生成。
+  ///
+  /// 为什么允许固定：用户可能把码写进了自己的备注/贴给了对方；每次自动换会让人
+  /// "照上次的码输"必然失败，而失败现象与"码错"完全一样，很难自查。
+  final String Function()? _fixedPairCode;
   final String Function() _generatePairCode;
   final DateTime Function() _now;
   final ControlledRestartPolicy _restart;
@@ -101,6 +109,7 @@ class ControlledSessionController extends ChangeNotifier {
   DateTime? _controllingSince;
   String? _failureMessage;
   String? _lastHostError;
+  String? _hostLogPath;
   double? _framesPerSecond;
   double? _kilobitsPerSecond;
   String? _peerName;
@@ -152,6 +161,9 @@ class ControlledSessionController extends ChangeNotifier {
   /// 宿主日志尾部（只读快照，最新在后）。
   List<String> get hostLog => List<String>.unmodifiable(_hostLog);
 
+  /// 本轮宿主日志的落盘路径；null = 还没起过 / 替身没有落盘。
+  String? get hostLogPath => _hostLogPath;
+
   /// 宿主是否在监听（= 远端此刻有可能连进来）。
   bool get isListening =>
       _phase == ControlledPhase.waiting || _phase == ControlledPhase.controlling;
@@ -167,7 +179,10 @@ class ControlledSessionController extends ChangeNotifier {
     final int generation = ++_generation;
     _failureMessage = null;
     _lastHostError = null;
-    _pairCode = _generatePairCode();
+    final String? fixed = _fixedPairCode?.call();
+    _pairCode = (fixed != null && RegExp(r'^[0-9]{6}$').hasMatch(fixed))
+        ? fixed
+        : _generatePairCode();
     _port = null;
     _sessionPin = null;
     _appliedInputs = 0;
@@ -206,6 +221,7 @@ class ControlledSessionController extends ChangeNotifier {
       return;
     }
     _process = process;
+    _hostLogPath = process.logPath;
     _stdout = process.stdoutLines.listen((String line) => _onStdout(generation, line));
     _stderr = process.stderrLines.listen((String line) => _onStderr(generation, line));
     unawaited(process.exitCode.then((int code) => _onExit(generation, process, code)));

@@ -78,7 +78,15 @@ class ControlledSettings {
     this.listenPort = 0,
     this.allowRemoteInput = true,
     this.tls = SessionTlsMode.tls,
+    this.pairCode = '',
+    this.signalingHost = kDefaultSignalingHost,
+    this.signalingPort = kDefaultSignalingPort,
+    this.signalingPin = '',
   });
+
+  /// 生产信令地址（公开信息，不是秘密）。默认填好，用户可改。
+  static const String kDefaultSignalingHost = '100.27.204.28';
+  static const int kDefaultSignalingPort = 8443;
 
   final CapturePreference capture;
   final int fps;
@@ -94,12 +102,33 @@ class ControlledSettings {
 
   final SessionTlsMode tls;
 
+  /// 配对码：空 = 每次启动由本机生成（默认）；非空 = 用这一个，方便"固定码"场景。
+  ///
+  /// 码不是秘密，但它是**进门凭证**：所以只存在本机设置里，不写日志、不进报告。
+  final String pairCode;
+
+  /// 信令地址与 pin：三者齐备才会给宿主加 `--via-signaling`/`--tls-pin`。
+  ///
+  /// pin **不写进代码**（默认空）：它是信令中间 CA 的 SPKI，硬编码会被 trustpin 门禁判红，
+  /// 而且按设计它来自运维下发的签名 manifest。地址是公开信息，所以默认填好。
+  final String signalingHost;
+  final int signalingPort;
+  final String signalingPin;
+
+  /// 是否给宿主挂信令（宿主会 `--via-signaling` 注册，拿到配对码后由信令回传设备信息）。
+  bool get signalingEnabled =>
+      signalingHost.isNotEmpty && signalingPort > 0 && signalingPin.isNotEmpty;
+
   ControlledSettings copyWith({
     CapturePreference? capture,
     int? fps,
     int? listenPort,
     bool? allowRemoteInput,
     SessionTlsMode? tls,
+    String? pairCode,
+    String? signalingHost,
+    int? signalingPort,
+    String? signalingPin,
   }) =>
       ControlledSettings(
         capture: capture ?? this.capture,
@@ -107,6 +136,10 @@ class ControlledSettings {
         listenPort: listenPort ?? this.listenPort,
         allowRemoteInput: allowRemoteInput ?? this.allowRemoteInput,
         tls: tls ?? this.tls,
+        pairCode: pairCode ?? this.pairCode,
+        signalingHost: signalingHost ?? this.signalingHost,
+        signalingPort: signalingPort ?? this.signalingPort,
+        signalingPin: signalingPin ?? this.signalingPin,
       );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -115,6 +148,10 @@ class ControlledSettings {
         'listen_port': listenPort,
         'allow_remote_input': allowRemoteInput,
         'tls': tls.name,
+        'pair_code': pairCode,
+        'signaling_host': signalingHost,
+        'signaling_port': signalingPort,
+        'signaling_pin': signalingPin,
       };
 
   /// 逐字段宽松解析：缺字段 / 类型不对 / 取值越界都回落到默认值。
@@ -123,12 +160,28 @@ class ControlledSettings {
     final Object? fps = raw['fps'];
     final Object? port = raw['listen_port'];
     final Object? input = raw['allow_remote_input'];
+    final Object? pairCode = raw['pair_code'];
+    final Object? signalingHost = raw['signaling_host'];
+    final Object? signalingPort = raw['signaling_port'];
+    final Object? signalingPin = raw['signaling_pin'];
     return ControlledSettings(
       capture: CapturePreference.parse(raw['capture']),
       fps: fps is int && kAllowedFps.contains(fps) ? fps : defaults.fps,
       listenPort: port is int && port >= 0 && port <= 65535 ? port : defaults.listenPort,
       allowRemoteInput: input is bool ? input : defaults.allowRemoteInput,
       tls: SessionTlsMode.parse(raw['tls']),
+      // 配对码只认 6 位数字：别的形态宿主会拒（--require-code 的解析），
+      // 与其在这里"清洗"成看似合法的串，不如回落默认让用户重新输。
+      pairCode: pairCode is String && RegExp(r'^[0-9]{6}$').hasMatch(pairCode)
+          ? pairCode
+          : defaults.pairCode,
+      signalingHost: signalingHost is String ? signalingHost : defaults.signalingHost,
+      signalingPort: signalingPort is int && signalingPort > 0 && signalingPort <= 65535
+          ? signalingPort
+          : defaults.signalingPort,
+      signalingPin: signalingPin is String && RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(signalingPin)
+          ? signalingPin.toLowerCase()
+          : defaults.signalingPin,
     );
   }
 

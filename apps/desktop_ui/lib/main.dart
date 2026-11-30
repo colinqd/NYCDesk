@@ -26,6 +26,46 @@ import 'src/trust/dev_trust.dart';
 /// 窗口最小尺寸：低于这个宽度，左侧导航 + 内容区的两栏会开始互相挤压。
 const Size kMinimumWindowSize = Size(900, 640);
 
+/// 单实例锁：`%LOCALAPPDATA%/NYCDesk/.instance.lock` 上的排他锁。
+///
+/// 返回 null = 已有实例持有这把锁。进程退出时句柄随系统关闭，残留的锁文件不会挡住下次启动
+/// （文件锁是内核对象，不是"文件存在即锁"那种会留死的做法）。
+_SingleInstance _acquireSingleInstanceLock() {
+  try {
+    final String base = Platform.environment['LOCALAPPDATA'] ??
+        Platform.environment['XDG_STATE_HOME'] ??
+        Directory.systemTemp.path;
+    final Directory dir = Directory('$base${Platform.pathSeparator}NYCDesk');
+    dir.createSync(recursive: true);
+    final RandomAccessFile handle =
+        File('${dir.path}${Platform.pathSeparator}.instance.lock').openSync(mode: FileMode.write);
+    try {
+      handle.lockSync(FileLock.exclusive);
+    } on FileSystemException {
+      handle.closeSync();
+      return const _SingleInstance(null, alreadyRunning: true);
+    }
+    return _SingleInstance(handle, alreadyRunning: false);
+  } on Object catch (error) {
+    // 锁机制本身不可用时**不拦启动**：宁可少一层保护，也不要让用户完全打不开应用。
+    // 这条与"已有实例"必须分开——把"锁坏了"当成"已在运行"会让应用彻底打不开。
+    debugPrint('[nycdesk] 单实例锁不可用（$error），继续启动');
+    return const _SingleInstance(null, alreadyRunning: false);
+  }
+}
+
+/// 持有单实例锁的那个句柄：必须是库级引用，不能让 GC 回收（见 main()）。
+_SingleInstance? _instanceGuard;
+
+/// 单实例探测结果：`alreadyRunning` 与"锁不可用"是两件事，不能混成一个 null。
+class _SingleInstance {
+  const _SingleInstance(this.handle, {required this.alreadyRunning});
+
+  /// 持有到进程结束（不主动 close）：句柄活着锁才成立。
+  final RandomAccessFile? handle;
+  final bool alreadyRunning;
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 只有真实进程入口尝试加载 DLL；widget 测试构造 NycDeskApp 时不触发。
@@ -48,6 +88,17 @@ Future<void> main() async {
     autoPort = parts.length > 1 ? parts[1] : null;
     autoCode = parts.length > 2 ? parts[2] : null;
   }
+  // 单实例：被控端是"一个常驻角色"，第二个实例会让同一个监听端口、同一份设备身份
+  // 互相踩（症状是随机失败，最难查）。所以第二个实例直接退出，不建窗口。
+  // 挂到库级变量上：RandomAccessFile 没人引用时会被 finalizer close，
+  // 内核锁随句柄一起消失——实测第二个实例照样起来了（2026-11-30 真机）。
+  _instanceGuard = _acquireSingleInstanceLock();
+  final _SingleInstance instance = _instanceGuard!;
+  if (instance.alreadyRunning) {
+    debugPrint('[nycdesk] 已有实例在运行，本进程退出（单实例）');
+    exit(0);
+  }
+
   final EndpointPaths paths = EndpointPaths.forCurrentPlatform();
 
   // 日志：先装采集，后面每一步（含失败）都会进面板与文件。
@@ -79,6 +130,8 @@ Future<void> main() async {
     launcher: ProcessControlledHostLauncher(
       settings: () => settingsStore.current?.controlled ?? const ControlledSettings(),
     ),
+    // 用户在设置里固定过配对码就用它；没填（空）则每次授权现生成。
+    fixedPairCode: () => settingsStore.current?.controlled.pairCode ?? '',
     // 自愈：宿主异常退出时在同一授权内重启（配对码不变），最多 3 次。
     // 这条只在真实进程里打开：widget 测试拿到的是"一次失败就是一次失败"。
     //

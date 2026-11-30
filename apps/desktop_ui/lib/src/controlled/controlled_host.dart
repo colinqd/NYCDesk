@@ -114,6 +114,10 @@ abstract class ControlledHostProcess {
   Stream<String> get stderrLines;
   Future<int> get exitCode;
 
+  /// 宿主这一轮的日志文件（stdout/stderr 逐行落盘）；null = 没有落盘（测试替身）。
+  /// 界面的「打开日志」用它：被控端出问题时用户能自己把文件发过来，不必远程读内存。
+  String? get logPath;
+
   /// 立刻终止（Windows 上是 TerminateProcess，不等对端断开）。
   void kill();
 }
@@ -163,13 +167,25 @@ String? resolveControlledHostExecutable({
 /// 单独抽成纯函数：这些参数是设置页与被控能力之间**唯一的**接线，
 /// 一旦某个开关没有落到参数上，它就是一个"改了但没作用"的假开关。
 /// 单测逐项断言"设置 → 参数"，比在真机上点一遍可靠得多。
+/// `--serve` 缺省监听端口：宿主**拒绝端口 0**（"端口每次换"等于对方记不住地址），
+/// 设置里留 0 时由本层补这个固定值。真机 2026-11-30 实测：`--listen 0.0.0.0:0` 让宿主
+/// `exit code=2`（"需要固定端口"），界面永远停在"注册中"。
+const int kControlledServeListenPort = 7812;
+
 List<String> controlledHostArguments({
   required String pairCode,
   required ControlledSettings settings,
 }) {
+  // 0 在设置里是"随便给个端口"的旧语义（一次性会话用 --print-port 报回），
+  // --serve 下没有这个自由度，落到固定值。
+  final int listenPort =
+      settings.listenPort > 0 ? settings.listenPort : kControlledServeListenPort;
   final List<String> arguments = <String>[
+    // --serve：长驻。应用把被控端当"角色的开关"，不是"一次会话"——
+    // 一次会话结束后进程就退，界面会在用户什么都没做的时候掉回"未启动"。
+    '--serve',
     // 只在被控期间监听，而且只在这一段时间里绑定全部网卡：局域网里的主控端才连得进来。
-    '--listen', '0.0.0.0:${settings.listenPort}',
+    '--listen', '0.0.0.0:$listenPort',
     '--print-port',
     // 视频是被控的默认体验；捕获失败只降级，不影响注入（host_state 会报 degraded）。
     '--video',
@@ -188,6 +204,16 @@ List<String> controlledHostArguments({
   if (settings.tls == SessionTlsMode.plaintext) {
     // 不传 = TLS（宿主默认）。明文必须显式要求，绝不因为"忘了传"而降级。
     arguments.add('--insecure-plaintext');
+  }
+  if (settings.signalingEnabled) {
+    // 三样齐备才挂信令：地址由用户/配置给，pin 来自运维下发的 manifest（不写进代码）。
+    // 缺任何一样都不加这两个参数 —— 半个配置等于"以为注册了其实没有"。
+    arguments.addAll(<String>[
+      '--via-signaling',
+      '${settings.signalingHost}:${settings.signalingPort}',
+      '--tls-pin',
+      settings.signalingPin,
+    ]);
   }
   return arguments;
 }
@@ -222,23 +248,87 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
         environment: environment,
       ));
     }
+    final File logFile = _newLogFile();
     final Process process = await Process.start(
       exe,
       controlledHostArguments(pairCode: pairCode, settings: _settings()),
       environment: environment,
     );
-    return _DartHostProcess(process);
+    return _DartHostProcess(process, logFile: logFile);
   }
 }
 
+/// 本轮宿主的日志文件：`%LOCALAPPDATA%/NYCDesk/host-<时间戳>.log`。
+///
+/// 每次启动一个新文件而不是续写同一个：被控端"上一次为什么挂"与"这一次"是两件事，
+/// 续写会把两次的 stderr 糊在一起，用户贴过来的最后几行常常已经不是这次的。
+File _newLogFile() {
+  final String base = Platform.environment['LOCALAPPDATA'] ??
+      Platform.environment['XDG_STATE_HOME'] ??
+      Directory.systemTemp.path;
+  final Directory dir = Directory('$base${Platform.pathSeparator}NYCDesk');
+  try {
+    dir.createSync(recursive: true);
+  } on Object {
+    // 目录都建不出来时退回临时目录：宁可日志落到临时目录，也不要因此起不了被控。
+  }
+  final DateTime now = DateTime.now();
+  String two(int value) => value.toString().padLeft(2, '0');
+  final String stamp =
+      '${now.year}${two(now.month)}${two(now.day)}-${two(now.hour)}${two(now.minute)}${two(now.second)}';
+  final Directory target = dir.existsSync() ? dir : Directory.systemTemp;
+  return File('${target.path}${Platform.pathSeparator}host-$stamp.log');
+}
+
 class _DartHostProcess implements ControlledHostProcess {
-  _DartHostProcess(this._process);
+  _DartHostProcess(this._process, {File? logFile})
+      : logPath = logFile?.path,
+        _sink = logFile?.openWrite() {
+    // 逐行 tee：界面照旧拿实时行（状态机靠它们），同时落盘给"打开日志"。
+    // 落盘是旁路：写失败只吞掉，绝不影响被控本身。
+    _stdout = _process.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .map((String line) {
+      _write('out', line);
+      return line;
+    });
+    _stderr = _process.stderr
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .map((String line) {
+      _write('err', line);
+      return line;
+    });
+    _process.exitCode.then((int code) {
+      _write('meta', 'host exited code=$code');
+      final IOSink? sink = _sink;
+      if (sink != null) {
+        unawaited(sink.flush().then((_) => sink.close()).catchError((Object _) {}));
+      }
+    });
+  }
 
   final Process _process;
-  late final Stream<String> _stdout =
-      _process.stdout.transform(utf8.decoder).transform(const LineSplitter());
-  late final Stream<String> _stderr =
-      _process.stderr.transform(utf8.decoder).transform(const LineSplitter());
+  final IOSink? _sink;
+
+  @override
+  final String? logPath;
+
+  late final Stream<String> _stdout;
+  late final Stream<String> _stderr;
+
+  void _write(String channel, String line) {
+    final IOSink? sink = _sink;
+    if (sink == null) {
+      return;
+    }
+    try {
+      sink.writeln('${DateTime.now().toIso8601String()} $channel $line');
+    } on Object {
+      // 磁盘满/句柄失效：日志旁路断了，被控继续跑。
+    }
+  }
 
   @override
   Stream<String> get stdoutLines => _stdout;

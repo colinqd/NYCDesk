@@ -34,7 +34,7 @@
 | `schema` | 整数，目前只认 `1` | 1 | 不认识的版本整体回落默认值并留警告（不猜新格式） |
 | `controlled.capture` | `auto` \| `wgc` \| `dxgi` \| `gdi` | `auto` | 捕获档位；`auto` = 不传 `--capture`，由宿主的平台档位表选（Windows: WGC→DXGI→GDI） |
 | `controlled.fps` | `15` \| `30` \| `60` | `30` | 视频帧率，映射到 `--fps` |
-| `controlled.listen_port` | `0..65535` | `0` | 被控宿主监听端口；`0` = 内核分配（宿主 `--print-port` 报回） |
+| `controlled.listen_port` | `0..65535` | `0` | 被控宿主监听端口。**`--serve` 下 0 不成立**：宿主报「需要固定端口」并以 `exit code=2` 退出（2026-11-30 真机），所以 0 由 `controlledHostArguments()` 落到固定值 `7812`（`kControlledServeListenPort`），界面显示宿主报回的 `port=` |
 | `controlled.allow_remote_input` | bool | `true` | `false` 时给宿主传 `--no-input`：只传画面，不注入键鼠 |
 | `controlled.tls` | `tls` \| `plaintext` | `tls` | `plaintext` 时给宿主传 `--insecure-plaintext`（**开发选项**，界面带红字警告） |
 | `diagnostics_overlay` | bool | `false` | 会话画面上叠一层诊断指标（本端显示，立即生效） |
@@ -48,7 +48,7 @@
 |---|---|---|
 | 捕获级别 | `controlledHostArguments()` → `nycdesk_host.exe --capture <wgc\|dxgi\|gdi>` | 下一次点「允许被控」 |
 | 帧率 | 同上 → `--fps <15\|30\|60>` | 同上 |
-| 监听端口 | 同上 → `--listen 0.0.0.0:<port>` | 同上 |
+| 监听端口 | 同上 → `--listen 0.0.0.0:<port>`（0 → 7812，见上表） | 同上 |
 | 允许远程输入 | 同上 → `--no-input`（宿主 `native/host/main.cpp` 据此不创建注入后端） | 同上 |
 | 会话通道 TLS | 同上 → 不传（TLS，宿主默认）/ `--insecure-plaintext` | 同上 |
 | 信令端点 host/port/pins | `EndpointStore.saveUser()` → `endpoint-user.json` | 立即（配对页下一次连接用它预填） |
