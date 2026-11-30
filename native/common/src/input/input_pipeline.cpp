@@ -17,6 +17,10 @@ namespace {
 
 constexpr std::size_t kSeqWords = kSeqWindowSize / 64u;
 
+// 主动按一下退格用的 set-1 扫描码。这里不查 keymap.cpp 的表：那张表是 VK → 扫描码（反方向），
+// 而这里是「按一个已知的物理键」。值必须与 Android ScanCodes.BACKSPACE、Dart 扫描码表一致（都是 0x0E）。
+constexpr ScanCode kBackspaceScanCode = 0x000E;
+
 // 把 256 位窗口左移 count 位（bit k ↔ seq_max - k，seq_max 增大 count 后旧 bit k 落到 k+count）。
 void ShiftBitsLeft(std::array<std::uint64_t, kSeqWords>* bits, std::uint32_t count) noexcept {
   if (count == 0) {
@@ -188,6 +192,9 @@ Status InputPipeline::Apply(const protocol::Input& in) {
         // 全抬成功之后账本一定干净；不清的话看门狗会对着已经抬起的键再补 up
         // （线上 ReleaseAll 走这条分支，不经过 ReleaseAll(reason) 那个出口）。
         held_keys_.clear();
+        // 文本尾巴同理：对端已经把这个会话的文本尾巴清掉了，再拿它算 replace_len
+        // 只会去删下一个会话里跟它无关的字符。
+        injected_tail_.clear();
       }
       return status;
     }
@@ -201,9 +208,15 @@ Status InputPipeline::Apply(const protocol::Input& in) {
 Status InputPipeline::ApplyText(const protocol::Text& text) {
   last_event_us_ = clock_.NowUs();
 
-  // 空文本是合法但无意义的包（schema 允许，发送方本应避免）：不计 rejected，
+  // 空文本 + 没有回改长度 = 合法但无意义的包（schema 允许，发送方本应避免）：不计 rejected，
   // 否则一个行为不当的客户端会把统计刷成「大量拒绝」，掩盖真实问题。
-  if (text.text.empty()) {
+  //
+  // ⚠ 反过来「空文本 + replace_len>0」是**纯删除**，必须照做。主控端把输入法落点里的内容
+  // 删掉时发的就是这一条（ime_text_forwarder.dart 的差分只对文本通道的字符用 replace_len；
+  // ASCII 走按键通道，退格由客户端自己发）。早先这里按「空串 = 无操作」一律早退，于是每一次
+  // 删除都在远端静默丢失：本地以为删掉了（基准照常推进），远端还留着。用户看到的是
+  // 「远端凭空多出一个字符」——典型是输入法回改后残留的那个字母 a——而两端日志都正常。
+  if (text.text.empty() && text.replace_len == 0) {
     return Status::Ok;
   }
 
@@ -214,15 +227,97 @@ Status InputPipeline::ApplyText(const protocol::Text& text) {
     return flushed;
   }
 
+  if (text.replace_len != 0) {
+    std::uint32_t remaining = 0;
+    const Status deleted = DeleteInjectedTail(text.replace_len, &remaining);
+    if (!IsOk(deleted)) {
+      ++stats_.text_rejected;
+      return deleted;
+    }
+  }
+
+  if (text.text.empty()) {
+    // 纯删除：这条消息要的目标状态已经达成，按「文本操作生效」计一次。
+    ++stats_.text_applied;
+    return Status::Ok;
+  }
+
   const Status status = backend_.Text(text.text);
   if (IsOk(status)) {
     ++stats_.text_applied;
+    // 只有真注入成功才记账：被后端拒掉的文本没进远端，记下来只会让下一次 replace_len
+    // 去删一段根本不存在的文本。
+    NoteInjectedText(text.text);
   } else {
     // NotSupported 也算 rejected：对端必须知道「这段文本没打出去」，
     // 否则用户看到输入框没反应却无从判断。
     ++stats_.text_rejected;
   }
   return status;
+}
+
+void InputPipeline::NoteInjectedText(std::string_view utf8) {
+  for (const char raw : utf8) {
+    const auto byte = static_cast<unsigned char>(raw);
+    if ((byte & 0xC0u) == 0x80u) {
+      continue;  // UTF-8 续字节：它属于上一个字符，不是独立的字符
+    }
+    // 4 字节序列是基本平面之外的字符（emoji、扩展区汉字），在 UTF-16 里占两个码元；
+    // 其余（1..3 字节）都占一个。replace_len 数的是码元，所以这里必须区分。
+    injected_tail_.push_back(byte >= 0xF0u ? 2u : 1u);
+  }
+  while (injected_tail_.size() > kInjectedTailChars) {
+    injected_tail_.pop_front();
+  }
+}
+
+Status InputPipeline::DeleteInjectedTail(std::uint32_t units, std::uint32_t* remaining) {
+  std::uint32_t left = units;
+  while (left > 0 && !injected_tail_.empty()) {
+    const std::uint32_t width = injected_tail_.back();
+    if (width > left) {
+      // replace_len 把代理对劈成了两半。宁可少删一个字符：多按的那一次退格删掉的是远端
+      // 别处的**用户正文**，而少删一格最多留一个字符，下一次差分就会对齐回来。
+      break;
+    }
+    const Status status = PressBackspace();
+    if (!IsOk(status)) {
+      if (remaining != nullptr) {
+        *remaining = left;
+      }
+      return status;
+    }
+    injected_tail_.pop_back();
+    left -= width;
+    text_units_deleted_ += width;
+  }
+  if (remaining != nullptr) {
+    *remaining = left;
+  }
+  if (left != 0) {
+    // 要删的内容不在本会话注入的文本里（走按键通道打进去的，或上一个会话留下的）。如实记下来，
+    // 不凭猜测补退格：往远端按一次空格键就是删用户的正文，而这里的证据不足以判断该不该删。
+    std::fprintf(stderr,
+                 "input: replace_len=%u 超出本会话已注入的文本，还差 %u 个码元未删（不补猜测性退格）\n",
+                 static_cast<unsigned>(units), static_cast<unsigned>(left));
+  }
+  return Status::Ok;
+}
+
+Status InputPipeline::PressBackspace() {
+  const Status down = backend_.Key(kBackspaceScanCode, true, Modifiers{});
+  if (!IsOk(down)) {
+    return down;
+  }
+  // 记账走与真实按键同一条路：up 若注入失败（UIPI / 桌面切换），这条键会留在 held_keys_ 里，
+  // 由 Tick 的看门狗在 kStuckKeyTimeoutUs 内补抬并记日志。
+  NoteKeyDown(kBackspaceScanCode, clock_.NowUs());
+  const Status up = backend_.Key(kBackspaceScanCode, false, Modifiers{});
+  if (IsOk(up)) {
+    NoteKeyUp(kBackspaceScanCode);
+    ++stats_.applied;
+  }
+  return up;
 }
 
 Status InputPipeline::ApplyMove(const protocol::Input& in) {
@@ -296,6 +391,9 @@ Status InputPipeline::ReleaseAll(ReleaseReason why) {
     ++stats_.release_all_count;
     // 全抬成功之后账本一定干净；不清的话看门狗会对着已经抬起的键再补 up。
     held_keys_.clear();
+    // 文本尾巴跨会话不成立（远端那段文本随会话一起没了）：留着会让下一条 replace_len
+    // 去删用户正文。
+    injected_tail_.clear();
   }
   // 会话/通道结束意味着下一条流可能从 seq=0 重新开始；重置窗口才不会全判 stale。
   if (why == ReleaseReason::SessionClosed || why == ReleaseReason::ChannelLost) {

@@ -141,7 +141,14 @@ protocol_version = 2
 # 同一 rev 补上 register_reply / lookup / lookup_reply 的文档口径：自设码**长期有效、可重复
 #   查询**（一次性码不变），expires_at_ms = 0 表示无到期。取值格式（6 位十进制）三端同源，
 #   理由写在 pair_code 字段上。
-schema_rev = "17"
+# schema_rev 18（拥塞自适应）：新增 session.video_feedback（id=25，接收端每秒上报实收），
+# session.stats 追加 target_kbps/target_fps/target_width/target_height。
+# 为什么必须是新消息而不是复用 session.stats：stats 是**状态快照**（被控端→主控端的"我现在
+# 怎样"），反馈是**测量**（主控端→被控端的"我实际收到多少"）。两者的方向、频率与语义都不同，
+# 合在一起会让"谁在说"变得不可判。
+# 为什么不发反馈就等于老行为：字段全可选、消息缺省不发；被控端只有在**收到过反馈**之后才进入
+# 自适应，否则保持固定码率（rev 17 的行为）。这就是"老客户端逐字节一致"的落地方式。
+schema_rev = "18"
 generator_version = "1"
 
 [constants]
@@ -410,6 +417,13 @@ dropped_frames = { type = "u32", doc = "累计丢帧数" }
 ladder_level = { type = "u8", doc = "当前捕获阶梯级别（0=WGC 显示器 … 3=GDI）" }
 black_frames = { type = "u32", doc = "累计判定黑帧数" }
 misses = { type = "u8", doc = "连续未收到心跳次数" }
+# schema_rev 18：拥塞自适应的**当前目标**。为什么要从被控端发回主控端：用户要能看出
+# 「系统在自动降」，而目标码率/目标分辨率是被控端的状态，主控端自己推不出来。
+# 全部可选、缺省 0 = 未启用自适应（老被控端照旧不发，主控端显示"未启用"而不是 0 kbps）。
+target_kbps = { type = "u32", doc = "当前目标码率（0 = 未启用拥塞自适应）" }
+target_fps = { type = "u16", doc = "当前目标帧率（0 = 未启用）" }
+target_width = { type = "u16", doc = "当前目标画面宽度（0 = 未缩放，按源分辨率发）" }
+target_height = { type = "u16", doc = "当前目标画面高度（0 = 未缩放）" }
 
 [session.bye]
 id = 9
@@ -683,6 +697,20 @@ ok = { type = "bool", required = true, doc = "true = 会话已解锁（被控端
 # 成功时缺省。客户端**不得**用「重试」处理前三种中的任何一种。
 error_code = { type = "string", doc = "失败错误码（UNLOCK_* / INTERNAL）；成功时缺省" }
 message = { type = "string", doc = "人类可读补充说明（**绝不含口令**）" }
+
+[session.video_feedback]
+id = 25
+direction = "both"
+encoding = "json"
+doc = "VIDEO_FEEDBACK：接收端每秒上报一次「实收」，被控端据此做拥塞自适应（AIMD）；不发反馈 = 固定码率，行为与 rev 17 逐字节相同"
+
+[session.video_feedback.fields]
+recv_bytes = { type = "u64", doc = "本区间收到的媒体字节数（Annex-B 整帧字节，按通道实测）" }
+interval_ms = { type = "u32", doc = "本区间时长（毫秒）；0 = 非法样本，被控端必须忽略而不是当成 0 速率" }
+recv_frames = { type = "u32", doc = "本区间收到的完整帧数" }
+lost_frames = { type = "u32", doc = "本区间判定丢弃的帧数（组帧器四类丢弃之和）" }
+rtt_ms = { type = "u16", doc = "本端估计的往返时延；0 = 未知（无输入通道时为 0，不许当成 0ms）" }
+stream_id = { type = "u8", doc = "媒体流标识（schema v3 起区分多路流；0 为默认流）" }
 
 # ---------------------------------------------------------------------------
 # 信令消息：id 101..112（与 session 共用同一 MsgID 空间）

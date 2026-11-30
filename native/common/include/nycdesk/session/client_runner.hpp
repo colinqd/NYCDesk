@@ -261,6 +261,13 @@ struct ClientConfig {
   // >0 时改按时长收（E6 长稳）：与 frames 同时给时以「先到者」为准。
   // 长稳期间客户端不进注入路径，只收帧、只打进度行。
   std::uint32_t receive_sec{0};
+  // 接收端限速（kbps，0 = 不限）：只服务弱网复现。它不是"丢包模拟"——本端按这个速率
+  // 读 socket，TCP 流控会把压力真的传回被控端，于是「队列堆积 → 丢旧帧 → 降档」整条链
+  // 都是真的（2026-11-30 用 24 KB/s ≈ 192 kbps 复现用户家里的链路）。
+  std::uint32_t max_recv_kbps{0};
+  // 是否上报 video_feedback（默认 true）。关掉 = 模拟"老客户端"：被控端必须回落到
+  // 固定码率（schema_rev 17 的行为），这条是兼容性回归的开关。
+  bool video_feedback{true};
   // 长稳进度行 `video_progress ...` 的间隔（秒）。0 = 不打进度行（普通冒烟保持安静）。
   std::uint32_t stats_interval_sec{0};
   // 非空时把第一帧（save_frame_last 时最后一帧）写成 BMP。

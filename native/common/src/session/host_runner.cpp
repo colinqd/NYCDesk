@@ -17,6 +17,7 @@
 #include "nycdesk/input/input_pipeline.hpp"
 #include "nycdesk/input/input_stats_throttle.hpp"
 #include "nycdesk/log/event.hpp"
+#include "nycdesk/media/adaptive_rate.hpp"
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/video_wire.hpp"
@@ -215,6 +216,80 @@ Status RunHost(const HostConfig& config) {
   // 对端刚请求过关键帧、还没看到首个 IDR：用于 keyframe_idr 那行自证。
   bool forced_keyframe_pending = false;
   std::uint64_t keyframe_forces = 0;
+  // 帧节拍（微秒）：拥塞自适应会改它，所以不能是 const。
+  std::uint64_t frame_interval_us =
+      config.video_fps > 0 ? 1000000ull / static_cast<std::uint64_t>(config.video_fps) : 33333ull;
+  // ---- 拥塞自适应（schema_rev 18）----
+  // 接收端每秒一次 video_feedback；这里据此改目标，降级顺序写死：
+  // 码率 → 帧率 → 分辨率（理由见 media/adaptive_rate.hpp 头注释）。
+  // 没有反馈 = 老客户端：目标恒为上限，行为与 schema_rev 17 逐字节一致。
+  media::ScaleRequest active_scale = config.scale;
+  media::AdaptiveLimits adaptive_limits;
+  adaptive_limits.max_kbps = config.video_bitrate_kbps;
+  adaptive_limits.max_fps = config.video_fps;
+  adaptive_limits.source_width =
+      source_width > 0 ? static_cast<std::uint32_t>(source_width) : 0;
+  adaptive_limits.max_width = config.scale.max_width;
+  media::AdaptiveRateController adaptive(adaptive_limits);
+  bool congestion_reported = false;
+  std::uint64_t frames_dropped_stale = 0;
+  std::uint64_t video_submitted = 0;
+  // 编码器已经交出来的包数。它与 video_submitted 的差就是**队列深度**（喂进去但还没
+  // 出来的帧）。用它而不是"已发送数"：发送失败时（对端已断）已发送数永远不涨，
+  // 差值就再也回不到 0 —— 那会把"对端断了"变成"本端永久丢帧"。
+  std::uint64_t video_packets_out = 0;
+
+  // 把控制器的新目标落到编码器/节拍/缩放上。三件事必须同一次做完：
+  // 分开做会出现「码率降了但 fps 还是 30」这种半档状态，日志里查不出来。
+  const auto apply_adaptive = [&]() {
+    const media::AdaptiveTarget& target = adaptive.target();
+    const char* kind = "bitrate";
+    switch (adaptive.last_step()) {
+      case media::AdaptiveStepKind::Bitrate:
+        kind = "bitrate";
+        break;
+      case media::AdaptiveStepKind::Fps:
+        kind = "fps";
+        break;
+      case media::AdaptiveStepKind::Resolution:
+        kind = "resolution";
+        break;
+      case media::AdaptiveStepKind::None:
+        kind = "none";
+        break;
+    }
+    active_scale.max_width = target.width;
+    if (target.fps > 0 && target.fps != config.video_fps) {
+      frame_interval_us = 1000000ull / static_cast<std::uint64_t>(target.fps);
+    } else {
+      frame_interval_us = config.video_fps > 0
+                              ? 1000000ull / static_cast<std::uint64_t>(config.video_fps)
+                              : 33333ull;
+    }
+    if (video_encoder.encoder != nullptr && encoder_config.target_bitrate_kbps != target.kbps) {
+      encoder_config.target_bitrate_kbps = target.kbps;
+      encoder_config.max_bitrate_kbps = target.kbps * 3u / 2u;
+      const Status reconfigured = video_encoder.encoder->Configure(encoder_config);
+      if (!IsOk(reconfigured)) {
+        std::fprintf(stderr, "host: 自适应重配码率失败（%s）\n", StatusName(reconfigured));
+      }
+    }
+    // 降档之后立刻要一个 IDR：不请求的话，新目标要等下一个 GOP（最长 2 秒）才见效，
+    // 而这两秒正是用户看着花屏的那两秒。
+    if (video_encoder.encoder != nullptr) {
+      (void)video_encoder.encoder->RequestKeyframe();
+      forced_keyframe_pending = true;
+    }
+    std::printf("adaptive step=%s from=%u to=%u reason=%s target_kbps=%u target_fps=%u "
+                "target_width=%u measured_kbps=%u\n",
+                kind, static_cast<unsigned>(adaptive.last_from()),
+                static_cast<unsigned>(adaptive.last_to()), adaptive.last_reason(),
+                static_cast<unsigned>(target.kbps), static_cast<unsigned>(target.fps),
+                static_cast<unsigned>(target.width),
+                static_cast<unsigned>(adaptive.measured_kbps()));
+    std::fflush(stdout);
+  };
+
 
   // ---- 会话中途故障的恢复（捕获/编码两条通道）----
   //
@@ -469,6 +544,13 @@ Status RunHost(const HostConfig& config) {
         static_cast<unsigned long long>(encoder_recoveries),
         static_cast<unsigned long long>(encoder_rebuild_failures));
     std::fflush(stdout);
+    // 「最新帧优先」丢了多少、以及拥塞自适应到底有没有接上。老客户端（不发反馈）就是 off，
+    // 行为与 schema_rev 17 逐字节一致 —— 这条结论必须能一眼看到，不靠推断。
+    std::printf("video_stale dropped=%llu submitted=%llu\n",
+                static_cast<unsigned long long>(frames_dropped_stale),
+                static_cast<unsigned long long>(video_submitted));
+    std::printf("congestion_control=%s\n", congestion_reported ? "on" : "off");
+    std::fflush(stdout);
     log::Event event("video.tx");
     event.Role("host")
         .Count("frames", video_tx_frames)
@@ -630,6 +712,7 @@ Status RunHost(const HostConfig& config) {
         }
         break;
       }
+      ++video_packets_out;
       if (video_done) {
         continue;
       }
@@ -675,8 +758,14 @@ Status RunHost(const HostConfig& config) {
         const double fps = static_cast<double>(video_tx_frames - video_live_last_frames) / window_s;
         const double kbps = static_cast<double>(video_tx_bytes - video_live_last_bytes) * 8.0 /
                             (window_s * 1000.0);
-        std::printf("video_live fps=%.1f kbps=%.1f display_id=%u\n", fps, kbps,
-                    static_cast<unsigned>(capture_display_id));
+        // 目标三个数是"系统在自动降"的唯一证据：画面变糊时，这一行要能回答降到了多少。
+        std::printf(
+            "video_live fps=%.1f kbps=%.1f target_kbps=%u fps_target=%u width_target=%u "
+            "display_id=%u\n",
+            fps, kbps, static_cast<unsigned>(adaptive.target().kbps),
+            static_cast<unsigned>(adaptive.target().fps),
+            static_cast<unsigned>(adaptive.target().width),
+            static_cast<unsigned>(capture_display_id));
         std::fflush(stdout);
         video_live_last_us = live_now_us;
         video_live_last_frames = video_tx_frames;
@@ -705,9 +794,9 @@ Status RunHost(const HostConfig& config) {
     }
   };
 
-  const std::uint64_t frame_interval_us =
-      config.video_fps > 0 ? 1000000ull / static_cast<std::uint64_t>(config.video_fps) : 33333ull;
+
   std::uint64_t next_frame_us = clock.NowUs();
+
 
   // 缩放状态：缩放后的帧归平台后端所有（下一次 Scale 前有效），这里只是引用。
   media::FrameBuffer scaled_frame{};
@@ -838,7 +927,7 @@ Status RunHost(const HostConfig& config) {
 
     // 降规格：放在几何校验**之后**——那一步比对的是采集源尺寸与显示器尺寸，
     // 拿缩放后的尺寸去比会永远不符，于是每秒重建一次采集。
-    if (config.scale.requested()) {
+    if (active_scale.requested()) {
       std::uint32_t target_width = 0;
       std::uint32_t target_height = 0;
       if (config.frame_scaler == nullptr) {
@@ -850,7 +939,7 @@ Status RunHost(const HostConfig& config) {
           std::printf("video_scale available=0\n");
           std::fflush(stdout);
         }
-      } else if (media::ComputeScaledSize(width, height, config.scale, &target_width,
+      } else if (media::ComputeScaledSize(width, height, active_scale, &target_width,
                                           &target_height)) {
         const std::uint32_t scaled_from_width = width;
         const std::uint32_t scaled_from_height = height;
@@ -872,7 +961,7 @@ Status RunHost(const HostConfig& config) {
                         static_cast<unsigned>(scaled_from_width),
                         static_cast<unsigned>(scaled_from_height), static_cast<unsigned>(width),
                         static_cast<unsigned>(height),
-                        static_cast<unsigned>(config.scale.max_width), config.scale.factor);
+                        static_cast<unsigned>(active_scale.max_width), active_scale.factor);
             std::fflush(stdout);
           }
         } else if (!scale_failed_reported) {
@@ -919,8 +1008,26 @@ Status RunHost(const HostConfig& config) {
       encoder_height = height;
     }
 
+    // 最新帧优先：编码器/发送队列里已压着 2 帧以上时，这一帧**直接丢**。弱网下排队只会
+    // 把延迟越推越大，而用户要的是最新的一帧，不是每一帧。单独计数：这和"链路丢包"是两件事。
+    // 先 drain 再看积压。
+    drain_encoded();
+    // 判据是**通道发送队列**的深度，不是"喂进去多少帧还没出来"：编码器（MF）本来就有
+    // 一帧左右的流水线延迟，而它内部要等下一帧才吐出上一帧 —— 拿提交/产出差判积压会
+    // 永久停在 2，于是每帧都被丢、编码器再也收不到输入，画面直接停死（session_recovery
+    // 连红两次都是这个）。发送队列才是真正的队头：那里积压说明链路写不出去。
+    const std::size_t send_queue_frames = channel->stats().send_queue_frames;
+    if (send_queue_frames >= 2) {
+      ++frames_dropped_stale;
+      if (from_capture) {
+        (void)capture->Release(&frame);
+      }
+      return;
+    }
+
     const std::size_t bytes = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
     const std::uint64_t pts_us = video_frame_index * frame_interval_us;
+    ++video_submitted;
     Status encoded = video_encoder.encoder->Encode(MakeSpan(pixels, bytes), stride, pts_us);
     for (int retry = 0; encoded == Status::Busy && retry < 5; ++retry) {
       drain_encoded();
@@ -1121,6 +1228,28 @@ Status RunHost(const HostConfig& config) {
     ++keyframe_forces;
     forced_keyframe_pending = true;
     return Status::Ok;
+  });
+
+  // 拥塞自适应（schema_rev 18）：接收端每秒一次 video_feedback，落到控制器上。
+  // 第一条反馈到达 = congestion_control 真的启用；老客户端永远不发这条，于是这里一次
+  // 都不会进，目标也永远停在上限上 —— 这就是"老客户端逐字节一致"的落地点。
+  session.SetVideoFeedbackHandler([&](const protocol::VideoFeedback& feedback) {
+    if (!congestion_reported) {
+      congestion_reported = true;
+      std::printf("congestion_control=on\n");
+      std::fflush(stdout);
+    }
+    // 队列深度（发送队列里压着的视频帧）也算"证据"：它比接收端回报的速率更早暴露问题
+    // （Captain 2026-11-30 的口径）。有积压就按 lost 处理，于是帧率/分辨率才允许降档。
+    const std::uint32_t queue_frames =
+        static_cast<std::uint32_t>(channel->stats().send_queue_frames);
+    const std::uint32_t lost =
+        feedback.lost_frames > queue_frames ? feedback.lost_frames : queue_frames;
+    if (!adaptive.OnFeedback(feedback.recv_bytes, feedback.interval_ms, feedback.recv_frames,
+                             lost, feedback.rtt_ms, clock.NowUs() / 1000ull)) {
+      return;
+    }
+    apply_adaptive();
   });
 
   // 会话控制（schema_rev 12）：锁屏与隐私遮罩。
@@ -1407,9 +1536,34 @@ Status RunHost(const HostConfig& config) {
                 bye ? input::ReleaseReason::SessionClosed : input::ReleaseReason::ChannelLost);
   });
 
+  // 自适应目标的回报节拍（schema_rev 18）：1s 一次，且**只在自适应真的启用后**才发。
+  // 固定码率的老客户端场景线上一字节都不多，与 rev 17 完全一致。
+  std::uint64_t last_stats_push_ms = 0;
+
   while (config.max_messages == 0 || handled < config.max_messages) {
     (void)session.Pump();
     pump_video();
+    if (config.video && congestion_reported) {
+      const std::uint64_t stats_now_ms = clock.NowUs() / 1000ull;
+      if (stats_now_ms - last_stats_push_ms >= 1000ull) {
+        last_stats_push_ms = stats_now_ms;
+        protocol::Stats stats{};
+        const media::AdaptiveTarget& target = adaptive.target();
+        stats.fps = target.fps;
+        stats.bitrate_kbps = target.kbps;
+        stats.dropped_frames = static_cast<std::uint32_t>(frames_dropped_stale);
+        stats.target_kbps = target.kbps;
+        stats.target_fps = target.fps;
+        stats.target_width = static_cast<std::uint16_t>(target.width <= 65535u ? target.width : 0u);
+        if (target.width > 0 && source_width > 0 && source_height > 0) {
+          const std::uint32_t scaled_height =
+              static_cast<std::uint32_t>(source_height) * target.width /
+              static_cast<std::uint32_t>(source_width);
+          stats.target_height = static_cast<std::uint16_t>(scaled_height & ~1u);
+        }
+        (void)session.SendStats(stats);
+      }
+    }
 
     // COL-86：stuck key 看门狗。被控端把 keydown 发出来却丢了 keyup 时（socket 抖动、
     // 客户端那条发送异常被吃掉），系统会按自动重复速率一直出那个字符——用户看到的是

@@ -24,6 +24,8 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
+#include <string_view>
 #include <vector>
 
 #include "nycdesk/common/clock.hpp"
@@ -45,6 +47,10 @@ inline constexpr std::int32_t kAbsoluteNormScale = 10000;
 // 2 秒取的是「系统重复延迟（默认 500ms）的 4 倍」：正常情况下 down/up 相隔是毫秒级，
 // 真正在打字的连打也不会让同一个键按下超过 2 秒而不抬。
 inline constexpr std::uint64_t kStuckKeyTimeoutUs = 2'000'000;
+
+// 「已注入文本尾巴」的记录上限（字符数）。取一屏以内：replace_len 能触及的范围最多到这里，
+// 再早的字符早已不在焦点窗口里，留着只是让状态无界增长。
+inline constexpr std::size_t kInjectedTailChars = 4096;
 
 // `Input.modifiers` 的位定义（与 schema 字段注释 Ctrl/Alt/Shift/Meta 的顺序一致）。
 inline constexpr std::uint16_t kInputModifierCtrl = 0x0001;
@@ -98,6 +104,10 @@ class InputPipeline {
   // 文本注入（session.text）。与 Apply 分开的原因是 seq 空间独立：
   // protocol.text.seq 与 protocol.input.seq 各自单调（schema 已如此定义），
   // 若共用同一个序号窗口，文本会把输入的 seq 推高，导致随后到达的输入被判 stale 丢弃。
+  //
+  // replace_len 按 schema 的语义**真的执行**：先从本会话已注入的文本尾部删掉这么多 UTF-16
+  // 码元，再注入 text；text 为空时就是纯删除。忽略它会让主控端每一次删除都在远端静默丢失
+  // （详见实现处的注释）。
   Status ApplyText(const protocol::Text& text);
   // 把被合并的 MouseMove 立即下发（周期结束 / 调用方要求实时性时调用）。
   // 返回下发结果；失败时已计数（`delivery_errors`），调用方不得当成成功。
@@ -118,11 +128,20 @@ class InputPipeline {
   /** 看门狗累计释放次数（宿主侧自保计数，不上线，不进 input_stats）。 */
   std::uint64_t stuck_key_released() const noexcept { return stuck_key_released_; }
 
+  /** `replace_len` 累计删掉的 UTF-16 码元数（宿主侧自保计数，同上：不上线）。 */
+  std::uint64_t text_units_deleted() const noexcept { return text_units_deleted_; }
+
  private:
   Status ApplyMove(const protocol::Input& in);
   Status DeliverPendingMove();
   bool AcceptSequence(std::uint32_t seq);
   void ResetSequenceWindow() noexcept;
+  // 记录一段刚注入成功的文本（只留「每个字符占几个 UTF-16 码元」的宽度）。
+  void NoteInjectedText(std::string_view utf8);
+  // 按 replace_len 删掉已注入文本的尾巴；返回删不掉的剩余码元数（0 = 全删）。
+  Status DeleteInjectedTail(std::uint32_t units, std::uint32_t* remaining);
+  // 一次完整的退格（down + up）；up 失败时把这条键留给看门狗兜底。
+  Status PressBackspace();
 
   media::InputBackend& backend_;
   Clock& clock_;
@@ -150,6 +169,17 @@ class InputPipeline {
   };
   std::vector<HeldKey> held_keys_;
   std::uint64_t stuck_key_released_{0};
+
+  // 本会话里已经交给**文本通道**的字符，每个字符占几个 UTF-16 码元（1 = 基本平面，2 = 代理对）。
+  //
+  // 只记宽度不记正文：`replace_len` 的单位是 UTF-16 码元，而退格删一格是「一个字符」，
+  // 两者换算只需要宽度。把用户输入的正文留在注入层既没必要（一份不该被留存的副本），
+  // 也会让「清空尾部」这类动作变成对敏感内容的操作。
+  //
+  // 上限按「一屏文本」取：`replace_len` 超出的部分本来也无从追溯（那时远端那段文本
+  // 早就不在焦点窗口里了），留更长只会让这段状态无界增长。
+  std::deque<std::uint8_t> injected_tail_;
+  std::uint64_t text_units_deleted_{0};
 
   void NoteKeyDown(std::uint16_t code, std::uint64_t now_us);
   void NoteKeyUp(std::uint16_t code) noexcept;
