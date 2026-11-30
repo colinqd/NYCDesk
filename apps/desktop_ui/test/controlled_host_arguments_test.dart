@@ -103,4 +103,10 @@ void main() {
     expect(valueOf(scaled, '--bitrate'), '300');
     expect(valueOf(scaled, '--fps'), '15');
   });
+  test('直连模式也带 --pair-code：用户在两条路径上只记一套参数', () {
+    final List<String> args = argsFor(const ControlledSettings());
+    expect(valueOf(args, '--pair-code'), '310002');
+    expect(valueOf(args, '--require-code'), '310002');
+    expect(args, isNot(contains('--via-signaling')));
+  });
 }

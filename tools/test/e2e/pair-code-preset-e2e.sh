@@ -361,4 +361,35 @@ assert_contains "$DEFAULT_SETTINGS" '"pair_code":"445566"' "默认位置的设�
 step "默认位置 = $(cygpath -w "$DEFAULT_SETTINGS")"
 stop_host "$HOST_D_PID" || fail "无法停掉默认路径场景的宿主"
 
+
+# 8) 直连模式下 --pair-code 收下但不参与鉴权（GUI 的"参数始终带码"依赖这条）。
+#    不再 exit 2，而是明确打一行 pair_code_ignored mode=direct —— 不说话的忽略会让用户
+#    以为码生效了，然后拿着它去主控端连不上。
+echo "pair-code-preset-e2e: 8) 直连带码：收下、忽略、明说"
+DIRECT_PORT=$(pick_port)
+ID_E="$(w "$WORK_DIR/identity-e")"
+"$HOST_BIN" --listen "127.0.0.1:$DIRECT_PORT" --identity-dir "$ID_E" --echo-only --no-input   --pair-code 778899 >"$WORK_DIR/host-direct-code.log" 2>&1 &
+HOST_E_PID=$!
+HOST_PIDS+=("$HOST_E_PID")
+wait_for_pattern "$WORK_DIR/host-direct-code.log" 'pair_code_ignored mode=direct' 300 ||
+  fail "直连带码时必须打 pair_code_ignored mode=direct"
+kill -0 "$HOST_E_PID" 2>/dev/null || fail "直连带码不该退出（参数校验拦的是格式，不是模式）"
+assert_not_contains "$WORK_DIR/host-direct-code.log" 'PAIR_CODE' "直连模式不该出现任何信令侧的错误码"
+stop_host "$HOST_E_PID" || fail "无法停掉直连带码的宿主"
+step "直连带码：接受并忽略（mode=direct）"
+
+# 8.5) 码格式非法：两种模式都必须在解析参数时就 exit 2（本地先拒，不浪费一次注册）。
+echo "pair-code-preset-e2e: 8.5) 非法码格式：直连与信令都必须 exit 2"
+set +e
+"$HOST_BIN" --listen "127.0.0.1:$(pick_port)" --identity-dir "$(w "$WORK_DIR/identity-f")"   --echo-only --no-input --pair-code 12345 >"$WORK_DIR/host-badcode-direct.log" 2>&1
+BAD_DIRECT=$?
+"$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" --listen "127.0.0.1:$(pick_port)"   --advertise 127.0.0.1 --identity-dir "$(w "$WORK_DIR/identity-g")" --echo-only --no-input   --pair-code abcdef >"$WORK_DIR/host-badcode-signaling.log" 2>&1
+BAD_SIGNALING=$?
+set -e
+[ "$BAD_DIRECT" -eq 2 ] || fail "直连模式的非法码必须 exit 2（实际 $BAD_DIRECT）"
+[ "$BAD_SIGNALING" -eq 2 ] || fail "信令模式的非法码必须 exit 2（实际 $BAD_SIGNALING）"
+assert_contains "$WORK_DIR/host-badcode-direct.log" '--pair-code 需要 6 位十进制数字' "直连模式要给格式提示"
+assert_contains "$WORK_DIR/host-badcode-signaling.log" '--pair-code 需要 6 位十进制数字' "信令模式要给格式提示"
+step "非法码：两种模式都 exit 2"
+
 echo "PASS: 自设配对码端到端 8 组场景全部通过（服务端 $ADDR）"

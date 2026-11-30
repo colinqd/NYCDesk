@@ -567,13 +567,14 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  // 自设码只对信令注册有意义：直连模式（--listen）没有「码 → 设备」这一跳。
-  // 不告警就忽略它，用户会以为设上了 —— 于是主控端拿着一个不存在的码一直连不上。
+  // 直连模式下 --pair-code 收下但不参与鉴权。
+  //
+  // 为什么不再 exit 2：桌面壳的参数是「用户设定的码始终带上」，两套启动路径只记一套参数。
+  // 参数校验去拦一个无害但无用的组合，是拿用户的简单换实现的洁癖。
+  // 但**必须打一行日志**：不说话的忽略会让用户以为码生效了，然后拿着它去主控端连不上。
   if (!preset_pair_code.empty() && signaling_host[0] == '\0') {
-    std::fprintf(stderr,
-                 "host: --pair-code 只影响信令注册（需要 --via-signaling）；"
-                 "直连模式不使用配对码\n");
-    return 2;
+    std::printf("pair_code_ignored mode=direct\n");
+    std::fflush(stdout);
   }
 
   // 诊断入口：只回答"这台机器的设备身份是什么"，不碰信令、不监听。

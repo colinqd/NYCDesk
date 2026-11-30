@@ -221,6 +221,10 @@ List<String> controlledHostArguments({
     '--fps', '${settings.fps}',
     // 配对码由本机用户看到、转给对方：没有码就握不上手，注入路径不会启动。
     '--require-code', pairCode,
+    // 码在两条启动路径上**都带上**：用户的心智模型是「码是唯一凭证」，不该让他记住
+    // "直连不用带、信令才要带"。直连模式下宿主收下并打 pair_code_ignored mode=direct，
+    // 不参与鉴权（鉴权仍由 --require-code 的 SRP 承担）。
+    '--pair-code', pairCode,
   ];
   // 降规格：弱网（家里 24 KB/s 那种）下 1080p 关键帧 121.8 KB，光这一帧就够堵死了。
   // 0 一律不传：宿主 --max-width 只收 1..7680、--bitrate 是目标值，
@@ -251,10 +255,6 @@ List<String> controlledHostArguments({
       '${settings.signalingHost}:${settings.signalingPort}',
       '--tls-pin',
       settings.signalingPin,
-      // 走信令时码由服务端登记，而会话 SRP 用的仍是同一个码：两个参数必须同值，
-      // 否则远端从信令查到码、连上来却被宿主的另一个码拒掉（现象是配对失败）。
-      '--pair-code',
-      pairCode,
     ]);
   }
   return arguments;
