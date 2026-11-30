@@ -636,6 +636,156 @@ TEST(input_pipeline_text_seq_does_not_affect_input_window) {
   CHECK_EQ(pipeline.stats().applied, std::uint64_t{2});
 }
 
+
+// ---- replace_len：回改与纯删除（schema [session.text] 的硬语义）----
+//
+// 这一组盯的是一个真实故障形态：主控端把本地删掉的字符用 replace_len 表达，宿主如果
+// 忽略它，远端就会**留着用户已经删掉的字符**（典型是输入法回改后残留的一个字母 a）。
+// 表现是「远端凭空多出一个字符」，而两端日志都干净——所以只能在这里钉死。
+
+namespace {
+
+nycdesk::protocol::Text MakeText(std::uint32_t seq, std::string body, std::uint32_t replace_len) {
+  nycdesk::protocol::Text text;
+  text.seq = seq;
+  text.text = std::move(body);
+  text.replace_len = replace_len;
+  return text;
+}
+
+constexpr ScanCode kExpectedBackspace = 0x000E;
+
+// 只数「退格 down/up 对」的条数，并把它们的扫描码统一校验一遍。
+std::size_t BackspacePresses(const std::vector<Call>& calls) {
+  std::size_t presses = 0;
+  for (const Call& call : calls) {
+    if (call.kind != Call::Kind::Key) {
+      continue;
+    }
+    if (call.scan != kExpectedBackspace) {
+      return 0xFFFFu;  // 出现别的键就是实现错了，让断言直接失败得显眼
+    }
+    if (call.key_down) {
+      ++presses;
+    }
+  }
+  return presses;
+}
+
+}  // namespace
+
+// 纯删除：text 为空 + replace_len>0 时必须真的退格。
+// 这正是「本地删了一个字符、远端还留着」的那条路：REG 的起点。
+TEST(input_pipeline_text_pure_delete_is_not_a_noop) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0)), Status::Ok);
+  CHECK_EQ(pipeline.ApplyText(MakeText(2, "", 1)), Status::Ok);  // 删掉刚注入的那个 a
+
+  CHECK_EQ(backend.calls.size(), std::size_t{3});  // Text("a") + 退格 down/up
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Text);
+  CHECK_EQ(backend.calls[1].kind, Call::Kind::Key);
+  CHECK_EQ(backend.calls[1].scan, kExpectedBackspace);
+  CHECK_EQ(backend.calls[1].key_down, true);
+  CHECK_EQ(backend.calls[2].kind, Call::Kind::Key);
+  CHECK_EQ(backend.calls[2].scan, kExpectedBackspace);
+  CHECK_EQ(backend.calls[2].key_down, false);
+  CHECK_EQ(pipeline.stats().text_applied, std::uint64_t{2});
+  CHECK_EQ(pipeline.stats().text_rejected, std::uint64_t{0});
+  CHECK_EQ(pipeline.text_units_deleted(), std::uint64_t{1});
+}
+
+// 回改：先退格再注入，顺序不能反（反了远端会出现「你拟」）。
+TEST(input_pipeline_text_replace_len_deletes_before_insert) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "你", 0)), Status::Ok);
+  CHECK_EQ(pipeline.ApplyText(MakeText(2, "拟", 1)), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{4});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Text);
+  CHECK_EQ(backend.calls[0].text, std::string("你"));
+  CHECK_EQ(backend.calls[1].scan, kExpectedBackspace);
+  CHECK_EQ(backend.calls[1].key_down, true);
+  CHECK_EQ(backend.calls[2].key_down, false);
+  CHECK_EQ(backend.calls[3].kind, Call::Kind::Text);
+  CHECK_EQ(backend.calls[3].text, std::string("拟"));
+}
+
+// 代理对（emoji / 扩展区汉字）：UTF-16 占两个码元，但退格删的是**一个字符**。
+// 若按码元数按退格，replace_len=2 会删掉两个字符 —— 多删一个，正是「远端少一个字」的成因。
+TEST(input_pipeline_text_replace_len_counts_codepoints_not_units) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "\xF0\x9F\x98\x80", 0)), Status::Ok);  // 😀 = 2 个码元
+  CHECK_EQ(pipeline.ApplyText(MakeText(2, "", 2)), Status::Ok);
+
+  CHECK_EQ(BackspacePresses(backend.calls), std::size_t{1});
+  CHECK_EQ(pipeline.text_units_deleted(), std::uint64_t{2});
+}
+
+// 没有可回改的文本时不许猜：宁可不删，也不往远端按一个会删掉用户正文的退格。
+TEST(input_pipeline_text_replace_len_without_injected_text_clamps) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "", 3)), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{0});
+  CHECK_EQ(pipeline.stats().text_rejected, std::uint64_t{0});
+  CHECK_EQ(pipeline.text_units_deleted(), std::uint64_t{0});
+}
+
+// 被后端拒掉的文本不许记账：否则下一次 replace_len 会去删一段根本没进远端的文本。
+TEST(input_pipeline_text_rejected_does_not_extend_tail) {
+  FakeInputBackend backend;
+  backend.fail_text = Status::NotSupported;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0)), Status::NotSupported);
+  backend.fail_text = Status::Ok;
+  backend.calls.clear();
+
+  CHECK_EQ(pipeline.ApplyText(MakeText(2, "", 1)), Status::Ok);
+  CHECK_EQ(backend.calls.size(), std::size_t{0});
+  CHECK_EQ(pipeline.stats().text_rejected, std::uint64_t{1});
+}
+
+// 会话结束（ReleaseAll）必须清掉文本尾巴：跨会话残留会让第一条 replace_len 删错东西。
+TEST(input_pipeline_release_all_resets_text_tail) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeReleaseAll(1)), Status::Ok);
+  backend.calls.clear();
+
+  CHECK_EQ(pipeline.ApplyText(MakeText(2, "", 1)), Status::Ok);
+  CHECK_EQ(backend.calls.size(), std::size_t{0});
+  CHECK_EQ(pipeline.text_units_deleted(), std::uint64_t{0});
+}
+
+// 退格中途失败必须如实上报（上层据此计 text_rejected），不许当成删成功。
+TEST(input_pipeline_text_delete_failure_is_reported) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "ab", 0)), Status::Ok);
+  backend.fail_key = Status::IoError;
+  CHECK_EQ(pipeline.ApplyText(MakeText(2, "", 1)), Status::IoError);
+  CHECK_EQ(pipeline.stats().text_rejected, std::uint64_t{1});
+  CHECK_EQ(pipeline.text_units_deleted(), std::uint64_t{0});
+}
 // ---- input_stats 推送节奏（Q1 诊断通道，host_runner 用）----
 //
 // 这些用例替代「跑一遍 host + client 数推送条数」的端到端验证：节奏是纯函数，
