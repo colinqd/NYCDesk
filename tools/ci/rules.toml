@@ -173,7 +173,7 @@ manifest = "protocol/gen/manifest.json"
 #   老客户端不发反馈 → 被控端保持固定码率，行为与 rev 17 逐字节一致（有专用开关
 #   --no-video-feedback 做回归）。上限**随 schema 走**，不是质量线：dup / ratio /
 #   metrics 三个阈值本轮一个都没动。
-schema_rev_max = 18
+schema_rev_max = 19
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。
