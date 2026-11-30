@@ -120,6 +120,9 @@ abstract class TrayWindowSink {
 
   Future<void> show();
 
+  /// 最小化（iconic）状态下 `show()` 不会把它拉回来 —— 必须先 restore。
+  Future<void> restore();
+
   Future<void> focus();
 
   Future<void> hide();
@@ -156,6 +159,9 @@ class PluginWindowSink implements TrayWindowSink {
   Future<void> show() => windowManager.show();
 
   @override
+  Future<void> restore() => windowManager.restore();
+
+  @override
   Future<void> focus() => windowManager.focus();
 
   @override
@@ -175,6 +181,7 @@ class AppTrayController with TrayListener, WindowListener {
     this.onCloseRequested,
     this.onFirstMinimize,
     this.onTrayUnavailable,
+    this.onMissingPairCode,
     TraySink? tray,
     TrayWindowSink? window,
   })  : _tray = tray ?? const PluginTraySink(),
@@ -201,6 +208,12 @@ class AppTrayController with TrayListener, WindowListener {
 
   /// 第一次最小化到托盘时的系统通知（壳提供，失败不影响最小化）。
   final Future<void> Function()? onFirstMinimize;
+
+  /// 托盘里点了「允许被控」但设置里还没有合法配对码：壳负责当面说清。
+  ///
+  /// 被控页上那行红字只有在窗口回来之后才看得见；用户是从托盘点进来的，
+  /// 不说一声他会以为"点了没反应"。
+  final Future<void> Function()? onMissingPairCode;
 
   /// 托盘不可用时关窗会退出程序 —— 退出前用这个告诉用户一声。
   ///
@@ -291,10 +304,7 @@ class AppTrayController with TrayListener, WindowListener {
                   unawaited(_showWindow());
                   openSettingsPage!();
                 },
-          onAllow: () {
-            unawaited(_showWindow());
-            openControlledPage?.call();
-          },
+          onAllow: () => unawaited(_allowFromTray()),
           onDeny: () => unawaited(session.deny()),
           onQuit: () => unawaited(quit()),
           autostartEnabled: autostartStatus?.enabled,
@@ -361,7 +371,27 @@ class AppTrayController with TrayListener, WindowListener {
     await _syncTray();
   }
 
+  /// 托盘「允许被控…」＝真的开始被控：窗口回来 → 切到被控页 → 直接进入监听。
+  ///
+  /// 只把窗口叫回来、让用户再点一次页面上的按钮，等于菜单项在骗人
+  /// （菜单上写的是"允许被控"，做的是"打开被控页"）。码没设时不能静默：
+  /// 先给出明确说法，再让用户去设置里设。
+  Future<void> _allowFromTray() async {
+    await _showWindow();
+    openControlledPage?.call();
+    if (!session.hasPairCode) {
+      final Future<void> Function()? notify = onMissingPairCode;
+      if (notify != null) {
+        await notify();
+      }
+      return;
+    }
+    await session.allow();
+  }
+
   Future<void> _showWindow() async {
+    // 最小化之后 `show()` 是空操作：窗口仍是 iconic，用户看到的还是"点了没反应"。
+    await _window.restore();
     await _window.show();
     await _window.focus();
   }
