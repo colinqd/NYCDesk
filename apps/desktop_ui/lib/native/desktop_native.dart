@@ -264,7 +264,10 @@ abstract class DesktopNative {
   ///
   /// 返回 0 = 已入队；[nycdeskErrUnsupported] = 当前 DLL 无文本通道；
   /// [nycdeskErrBusy] = 队列满需重试（文本丢一次就永久缺字，不可静默丢弃）。
-  int sendText(String text, {int replaceLen = 0});
+  int sendText(String text, {int replaceLen = 0, int coveredKey = 0});
+
+  /// 文本通道能否携带 coveredKey 去重凭据（DLL ABI ≥ v1.15）。
+  bool get supportsTextKeyDedup;
 
   void disconnect();
   void dispose();
@@ -567,10 +570,14 @@ class FfiDesktopNative implements DesktopNative {
   }
 
   @override
-  int sendText(String text, {int replaceLen = 0}) {
+  int sendText(String text, {int replaceLen = 0, int coveredKey = 0}) {
     _ensureAlive();
-    return _ffi.sendText(_instance, utf8: text, replaceLen: replaceLen);
+    return _ffi.sendText(_instance,
+        utf8: text, replaceLen: replaceLen, coveredKey: coveredKey);
   }
+
+  @override
+  bool get supportsTextKeyDedup => _ffi.abiVersion >= 0x0001000F;
 
   @override
   void disconnect() {

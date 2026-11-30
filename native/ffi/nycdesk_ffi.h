@@ -27,9 +27,11 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 14
+#define NYCDESK_FFI_VERSION_MINOR 15
 /* major << 16 | minor；Dart 侧只比较 major。 */
-#define NYCDESK_FFI_ABI 0x0001000E
+/* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
+   旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。 */
+#define NYCDESK_FFI_ABI 0x0001000F
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -237,6 +239,10 @@ NYCDESK_FFI_API int32_t nycdesk_send_input(NycdeskInstance* instance, int32_t ki
      replace_len      —— 从**已注入文本末尾**删除多少个 UTF-16 码元后再追加（拼音回改
                          用）。0 表示纯追加。注意这里是 UTF-16 码元数，不是 UTF-8 字节数，
                          也不是「字符数」（emoji 占 2 个码元）。
+     covered_key      —— v1.15：这段上屏是**哪个物理键的副本**（set-1 扫描码；0 = 不是按键
+                         产生的）。Windows 上一次物理按键既有 WM_KEYDOWN（→ send_input 的
+                         扫描码）也有 WM_CHAR（→ 这段文本），两条都送远端就是「aa」。
+                         由被控端在窗口内比对「刚注入过这个键」后丢弃文本副本，见 schema_rev 18。
    不阻塞。seq 由 native 单调分配，且与 session.input 的 seq **各自独立编号**——共用一个
    序列会让文本把输入窗口推高，导致后续输入被判 stale 丢弃。
    仅 nycdesk_connect_persistent 建立的会话可用；会话未运行 -> NYCDESK_ERR_NOT_FOUND；
@@ -245,7 +251,8 @@ NYCDESK_FFI_API int32_t nycdesk_send_input(NycdeskInstance* instance, int32_t ki
    队列满时与 send_input 同策略丢弃，但**文本永不整段丢弃**：它没有「抬起」配对语义，
    丢一次就是永久缺字，所以队列满时返回 NYCDESK_ERR_BUSY，由调用方稍后重试。 */
 NYCDESK_FFI_API int32_t nycdesk_send_text(NycdeskInstance* instance, const char* utf8,
-                                         uint32_t utf8_len, uint32_t replace_len);
+                                         uint32_t utf8_len, uint32_t replace_len,
+                                         uint32_t covered_key);
 /* v1 跑 RunHost(echo_only=1)；allow_control != 0 返回 NYCDESK_ERR_UNSUPPORTED。不阻塞。 */
 NYCDESK_FFI_API int32_t nycdesk_listen(NycdeskInstance* instance, const char* bind_addr,
                                        uint16_t port, int32_t allow_control);

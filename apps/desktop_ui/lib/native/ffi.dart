@@ -274,8 +274,9 @@ typedef _SendInputDart = int Function(
     Pointer<Void>, int, int, int, int, int, int, int, int, int, int);
 
 /// v1.4 主控端文本注入：与 C 签名 nycdesk_send_text 一一对应。
-typedef _SendTextNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32, Uint32);
-typedef _SendTextDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int);
+typedef _SendTextNative = Int32 Function(
+    Pointer<Void>, Pointer<Utf8>, Uint32, Uint32, Uint32);
+typedef _SendTextDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, int);
 
 typedef _ListenNative = Int32 Function(
     Pointer<Void>, Pointer<Utf8>, Uint16, Int32);
@@ -1002,7 +1003,11 @@ class NycdeskFfi {
   /// 返回 0 表示已入队；负数见 [ffi_error_map]。
   /// `nycdeskErrUnsupported` 表示当前 DLL 没有文本通道（老版本）。
   /// `nycdeskErrBusy` 表示队列已满，**必须重试**——文本没有配对语义，丢一次就永久缺字。
-  int sendText(Pointer<Void> instance, {required String utf8, int replaceLen = 0}) {
+  /// [coveredKey]：这段上屏是哪个物理键的副本（set-1 扫描码；0 = 不是按键产生的）。
+  /// 被控端据此丢掉「同一个键在两条通道上各来一遍」的那一份（schema_rev 18 / ABI v1.15）。
+  /// 老 DLL（v1.14-）会忽略这个入参，去重退化成客户端自己丢，行为与升级前一致。
+  int sendText(Pointer<Void> instance,
+      {required String utf8, int replaceLen = 0, int coveredKey = 0}) {
     final _SendTextDart? bind = _sendText;
     if (bind == null) {
       return nycdeskErrUnsupported;
@@ -1016,7 +1021,7 @@ class NycdeskFfi {
       if (bytes.isNotEmpty) {
         buffer.asTypedList(bytes.length).setAll(0, bytes);
       }
-      return bind(instance, buffer.cast<Utf8>(), bytes.length, replaceLen);
+      return bind(instance, buffer.cast<Utf8>(), bytes.length, replaceLen, coveredKey);
     });
   }
 

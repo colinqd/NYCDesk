@@ -54,6 +54,7 @@ class SessionShellPage extends StatefulWidget {
     this.onInput,
     this.onText,
     this.initialLocalImeEnabled = false,
+    this.supportsTextKeyDedup = false,
     this.modifierState,
     this.cursorClip,
     this.relativePointer,
@@ -90,7 +91,13 @@ class SessionShellPage extends StatefulWidget {
   ///
   /// 与 [onInput] 是两条不相同的通道：按键走扫描码（受远端键盘布局约束，打不出
   /// 中文），文本走 Unicode 注入。输入法必须用这一条。
-  final int Function(String text, int replaceLen)? onText;
+  final int Function(String text, int replaceLen, int coveredKey)? onText;
+
+  /// 文本通道能否携带 coveredKey 去重凭据（DLL ABI ≥ v1.15）。
+  ///
+  /// false 时退回老做法：物理键在落点里产生的那一份由客户端自己丢（[_takePhysicalKeyMark]
+  /// 返回 null 的替代路径见 [_physicalKeyMarksSupported]）。
+  final bool supportsTextKeyDedup;
 
   /// 本机输入法在页面挂载时是否已启用。生产默认 false（物理按键原样下发）；
   /// widget 测试验文本通道时显式传 true，避免测试去点面板开关。
@@ -140,7 +147,7 @@ class _SessionShellPageState extends State<SessionShellPage>
   SessionSummary get session => widget.session;
   SessionLiveState? get live => widget.live;
   int Function(DesktopInputEvent)? get onInput => widget.onInput;
-  int Function(String text, int replaceLen)? get onText => widget.onText;
+  int Function(String text, int replaceLen, int coveredKey)? get onText => widget.onText;
   VoidCallback get onDisconnect => widget.onDisconnect;
 
   /// 为什么不能写成 `modifierState ?? SharedModifierState()` 放在 build 里：那样每次
@@ -198,9 +205,15 @@ class _SessionShellPageState extends State<SessionShellPage>
 
   /// 本帧内「已走扫描码通道、还会在落点里产生字符」的物理按键数。
   ///
+  /// 队列里是「刚走过扫描码通道、还会在落点里产生字符」的物理键扫描码。
+  ///
   /// 只在两帧之间有效（[_afterFrame] 清零）：Windows 的 `WM_KEYDOWN` 与它对应的
   /// `WM_CHAR` 在同一轮消息里相邻到达，跨帧的标记只会在下一拍误伤真正的上屏。
-  int _physicalKeyMarks = 0;
+  final List<int> _pendingKeyEcho = <int>[];
+
+  /// 去重凭据交给谁：true = 被控端按 coveredKey 去重（DLL ABI ≥ v1.15）；
+  /// false = 老 DLL，沿用「客户端自己丢副本」。
+  late final bool _keyDedupByHost = widget.supportsTextKeyDedup;
 
   /// 待发文本的重试定时器（一次一拍，重试节奏见 [_armImeRetry]）。
   Timer? _imeRetryTimer;
@@ -303,12 +316,12 @@ class _SessionShellPageState extends State<SessionShellPage>
   }
 
   /// 文本下发的唯一出口（IME 上屏与面板发送都走这里），失败就显示出来。
-  int _sendText(String text, int replaceLen) {
-    final int Function(String, int)? send = widget.onText;
+  int _sendText(String text, int replaceLen, [int coveredKey = 0]) {
+    final int Function(String, int, int)? send = widget.onText;
     if (send == null) {
       return 0;
     }
-    final int rc = send(text, replaceLen);
+    final int rc = send(text, replaceLen, coveredKey);
     if (rc != 0) {
       debugPrint('[nycdesk] send_text 失败 rc=$rc（${text.length} 个字符未送达）');
       if (mounted && _textErrorCode != rc) {
@@ -357,7 +370,7 @@ class _SessionShellPageState extends State<SessionShellPage>
 
   /// 帧回调：清本帧的物理按键标记，并（若已排程）重试一次待发文本。
   void _afterFrame(Duration _) {
-    _physicalKeyMarks = 0;
+    _pendingKeyEcho.clear();
     if (!mounted || !_imeRetryArmed) {
       return;
     }
@@ -389,13 +402,15 @@ class _SessionShellPageState extends State<SessionShellPage>
     );
   }
 
-  /// 这一拍有没有物理按键已经走过扫描码通道（见 [ImeTextForwarder.takePhysicalKeyMark]）。
-  bool _takePhysicalKeyMark() {
-    if (_physicalKeyMarks == 0) {
-      return false;
+  /// 这一拍有没有物理按键已经走过扫描码通道，是哪一条（见 [ImeTextForwarder.takePhysicalKeyMark]）。
+  ///
+  /// 返回扫描码而不是 bool：去重凭据要能指认「是哪个键的副本」，被控端才敢按它去重。
+  /// 网关不支持凭据时返回 null —— 调用方据此退回「自己丢副本」。
+  int? _takePhysicalKeyMark() {
+    if (_pendingKeyEcho.isEmpty) {
+      return null;
     }
-    _physicalKeyMarks--;
-    return true;
+    return _pendingKeyEcho.removeAt(0);
   }
 
   /// 建锁定状态机，并把三条「无条件清除」路径接上：应用失焦、前台看门狗、dispose。
@@ -635,8 +650,10 @@ class _SessionShellPageState extends State<SessionShellPage>
       onEscape: _onEscape,
       imeComposing: textEnabled ? _imeComposing : null,
       onTextEditingKey: textEnabled
-          ? () {
-              _physicalKeyMarks++;
+          ? (int scanCode) {
+              // 两种情况都要记账：能交给被控端去重时带上扫描码照发；不能时（老 DLL）
+              // 由客户端自己丢副本。两种都不能让同一个字符出现两次。
+              _pendingKeyEcho.add(scanCode);
             }
           : null,
       child: textEnabled
@@ -647,6 +664,7 @@ class _SessionShellPageState extends State<SessionShellPage>
               onPendingChanged: _onImePendingChanged,
               composing: _imeComposing,
               takePhysicalKeyMark: _takePhysicalKeyMark,
+              dedupKeyEchoOnHost: _keyDedupByHost,
               child: content,
             )
           : content,
@@ -809,8 +827,9 @@ class KeyboardForwarder extends StatefulWidget {
   final ValueListenable<bool>? imeComposing;
 
   /// 一条「本地文本框也会跟着变」的按键被转发了（物理按键在 Windows 上会同时
-  /// 产生扫描码与 `WM_CHAR`）。文本通道据此丢弃落点里的重复字符。
-  final VoidCallback? onTextEditingKey;
+  /// 产生扫描码与 `WM_CHAR`）。带上扫描码：文本通道据此把「这份副本是哪个键的」告诉
+  /// 被控端，由它按实际注入过的键去重（见 [ImeTextForwarder.takePhysicalKeyMark]）。
+  final void Function(int scanCode)? onTextEditingKey;
 
   @override
   State<KeyboardForwarder> createState() => _KeyboardForwarderState();
@@ -997,7 +1016,7 @@ class _KeyboardForwarderState extends State<KeyboardForwarder>
     if (isDown && _changesLocalText(event)) {
       // 这一条键在本地落点文本框里也会留下痕迹（WM_CHAR/退格），文本通道必须
       // 知道，否则同一个字符/同一次删除会在远端发生两次。
-      widget.onTextEditingKey?.call();
+      widget.onTextEditingKey?.call(scanCode);
     }
     // 始终返回 ignored：键已经转发，但不阻止 Flutter/系统继续处理。
     // 理由见类注释「为什么不拦截系统快捷键」。

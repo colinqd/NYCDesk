@@ -173,7 +173,13 @@ manifest = "protocol/gen/manifest.json"
 #   老客户端不发反馈 → 被控端保持固定码率，行为与 rev 17 逐字节一致（有专用开关
 #   --no-video-feedback 做回归）。上限**随 schema 走**，不是质量线：dup / ratio /
 #   metrics 三个阈值本轮一个都没动。
-schema_rev_max = 19
+# 19（配对码只由用户设定，NYCD-62）：**破坏性**变更——signaling.register.pair_code 由可选改为
+#   业务必填，signaling.register_reply 删除 pair_code。该次合入只改了 schema_rev，漏了这里的上限，
+#   main 上这道门禁一度是红的（19 > max 18）；本分支顺手补齐这一笔。
+# 20（session.text 增可选 covered_key：同一物理键在两条通道上的去重凭据，由被控端执行）。
+#   没有新增消息、没有改任何既有字段的 wire 名或类型；字段缺省 0 = 不去重 = rev 19 行为 ——
+#   上限随 schema 走，不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
+schema_rev_max = 20
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

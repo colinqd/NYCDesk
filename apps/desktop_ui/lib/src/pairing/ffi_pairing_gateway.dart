@@ -625,8 +625,11 @@ class FfiPairingGateway implements PairingGateway {
   }
 
   @override
-  int sendText(String text, {int replaceLen = 0}) =>
-      native.sendText(text, replaceLen: replaceLen);
+  int sendText(String text, {int replaceLen = 0, int coveredKey = 0}) =>
+      native.sendText(text, replaceLen: replaceLen, coveredKey: coveredKey);
+
+  @override
+  bool get supportsTextKeyDedup => native.supportsTextKeyDedup;
 }
 
 /// 拨号结果：成功 / 失败（带 wire 错误码）/ 被取消。

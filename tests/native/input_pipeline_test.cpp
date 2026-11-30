@@ -645,11 +645,13 @@ TEST(input_pipeline_text_seq_does_not_affect_input_window) {
 
 namespace {
 
-nycdesk::protocol::Text MakeText(std::uint32_t seq, std::string body, std::uint32_t replace_len) {
+nycdesk::protocol::Text MakeText(std::uint32_t seq, std::string body, std::uint32_t replace_len,
+                                 std::uint16_t covered_key = 0) {
   nycdesk::protocol::Text text;
   text.seq = seq;
   text.text = std::move(body);
   text.replace_len = replace_len;
+  text.covered_key = covered_key;
   return text;
 }
 
@@ -785,6 +787,82 @@ TEST(input_pipeline_text_delete_failure_is_reported) {
   CHECK_EQ(pipeline.ApplyText(MakeText(2, "", 1)), Status::IoError);
   CHECK_EQ(pipeline.stats().text_rejected, std::uint64_t{1});
   CHECK_EQ(pipeline.text_units_deleted(), std::uint64_t{0});
+}
+
+// ---- covered_key：同一物理键不许在两条通道上各送一遍（schema_rev 18）----
+//
+// Windows 上一次物理按键产生 WM_KEYDOWN（→ 扫描码）与 WM_CHAR（→ 文本通道的字符）。
+// 两条都到，远端就是「aa」。去重凭据判定放在被控端：只有它知道那条 Key 帧到底注入成功没有。
+
+TEST(input_pipeline_text_covered_key_drops_key_echo) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, true)), Status::Ok);   // A down
+  CHECK_EQ(pipeline.Apply(MakeKey(2, 0x001E, false)), Status::Ok);  // A up
+  clock.AdvanceMs(12);                                              // 上屏文本紧跟着到
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0, 0x001E)), Status::Ok);
+
+  // 只有两条按键，没有第二条 Text：字符已经在远端出现过了。
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{1});
+  CHECK_EQ(pipeline.stats().text_applied, std::uint64_t{0});
+}
+
+// 没有对应的按键帧（那条 Key 丢了，或者这个字符根本不是按键产生的）：文本必须照打。
+// 少一个字比多一个字符更糟 —— 宁可重复也不要静默吞掉用户输入。
+TEST(input_pipeline_text_covered_key_without_key_still_injects) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0, 0x001E)), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Text);
+  CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{0});
+}
+
+// 窗口外不判重复：用户先按了 A，过一会儿真的又打了一个 a，那是两回事。
+TEST(input_pipeline_text_covered_key_window_expires) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, false)), Status::Ok);
+  clock.AdvanceMs(400);  // 超过 kKeyEchoWindowUs=250ms
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0, 0x001E)), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  CHECK_EQ(backend.calls[1].kind, Call::Kind::Text);
+}
+
+// 凭据对不上（上屏说的是 A，最近按下的却是 B）时不判重：宁可多一个字符也不要错杀。
+TEST(input_pipeline_text_covered_key_must_match_last_key) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x0030, false)), Status::Ok);  // B
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0, 0x001E)), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{2});
+  CHECK_EQ(backend.calls[1].kind, Call::Kind::Text);
+}
+
+// ReleaseAll 之后凭据作废：下一个会话的第一条文本不该跟上一个会话的按键扯上关系。
+TEST(input_pipeline_text_covered_key_cleared_by_release_all) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, false)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeReleaseAll(2)), Status::Ok);
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0, 0x001E)), Status::Ok);
+
+  CHECK_EQ(backend.calls.back().kind, Call::Kind::Text);
+  CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{0});
 }
 // ---- input_stats 推送节奏（Q1 诊断通道，host_runner 用）----
 //

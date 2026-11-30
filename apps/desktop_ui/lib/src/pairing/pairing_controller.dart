@@ -96,8 +96,14 @@ class PairingController extends ChangeNotifier {
   int sendInput(DesktopInputEvent event) => (_activeGateway ?? gateway).sendInput(event);
 
   /// 会话页文本入口（输入法上屏）；同样只转发，不碰 FFI。
-  int sendText(String text, int replaceLen) =>
-      (_activeGateway ?? gateway).sendText(text, replaceLen: replaceLen);
+  ///
+  /// [coveredKey] 见 [PairingGateway.sendText]：同一物理键在按键通道已经送过时，
+  /// 文本这一份由被控端丢掉（schema_rev 18）。网关不支持这个凭据时调用方应传 0。
+  int sendText(String text, int replaceLen, {int coveredKey = 0}) =>
+      (_activeGateway ?? gateway).sendText(text, replaceLen: replaceLen, coveredKey: coveredKey);
+
+  /// 文本通道是否支持 coveredKey 去重（DLL ABI ≥ v1.15）。
+  bool get supportsTextKeyDedup => (_activeGateway ?? gateway).supportsTextKeyDedup;
 
   /// 会话页选屏入口（v1.12 多屏）。只转发，不碰 FFI。
   int selectDisplay(int displayId) => (_activeGateway ?? gateway).selectDisplay(displayId);

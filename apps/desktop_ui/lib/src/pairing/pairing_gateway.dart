@@ -279,7 +279,15 @@ abstract class PairingGateway {
   ///
   /// 与 [sendInput] 是两条不同通道：按键走扫描码（受远端布局约束，打不出中文），
   /// 文本走 Unicode 注入。输入法必须用这一条。
-  int sendText(String text, {int replaceLen = 0}) => nycdeskErrUnsupported;
+  /// [coveredKey]：这段上屏是哪个物理键的副本（set-1 扫描码；0 = 不是按键产生的）。
+  /// 被控端据此丢掉「同一物理键在两条通道上各来一遍」的重复（见 schema_rev 18）。
+  int sendText(String text, {int replaceLen = 0, int coveredKey = 0}) => nycdeskErrUnsupported;
+
+  /// 文本通道能否携带 [sendText] 的 coveredKey 去重凭据（DLL ABI ≥ v1.15）。
+  ///
+  /// 不能时不发凭据、由客户端自己丢副本 —— 换句话说，这时 [sendText] 的 coveredKey
+  /// 必须当成 0 处理，否则同一个字符会在远端出现两次。
+  bool get supportsTextKeyDedup => false;
 
   /// 鼠标锁定态的相对位移通道（FFI v1.5）。
   ///

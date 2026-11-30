@@ -245,8 +245,12 @@ class FakeDesktopNative implements DesktopNative {
   }
 
   /// 文本通道的假实现：记录 (text, replaceLen) 供断言用。
-  final List<({String text, int replaceLen})> texts =
-      <({String text, int replaceLen})>[];
+  final List<({String text, int replaceLen, int coveredKey})> texts =
+      <({String text, int replaceLen, int coveredKey})>[];
+
+  /// 模拟 DLL 的诊断能力：ABI ≥ v1.15 才支持把去重凭据交给被控端。
+  @override
+  bool supportsTextKeyDedup = true;
 
   /// 设为非零时模拟队列满（BUSY），用于验证调用方确实重试而不是静默丢弃。
   int textBusyTimes = 0;
@@ -255,7 +259,7 @@ class FakeDesktopNative implements DesktopNative {
   bool textUnsupported = false;
 
   @override
-  int sendText(String text, {int replaceLen = 0}) {
+  int sendText(String text, {int replaceLen = 0, int coveredKey = 0}) {
     if (textUnsupported) {
       return nycdeskErrUnsupported;
     }
@@ -263,7 +267,7 @@ class FakeDesktopNative implements DesktopNative {
       textBusyTimes--;
       return nycdeskErrBusy;
     }
-    texts.add((text: text, replaceLen: replaceLen));
+    texts.add((text: text, replaceLen: replaceLen, coveredKey: coveredKey));
     return nycdeskOk;
   }
 

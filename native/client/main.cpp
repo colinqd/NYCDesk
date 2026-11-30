@@ -9,6 +9,13 @@
 // ⚠ P1 的 CLI client 没有窗口，因此没有「真实失焦事件」；`--on-focus-lost` 是手动触发路径，
 //   只发送一条 ReleaseAll 消息（注入只发生在宿主侧）。
 
+// MSVC 把 std::getenv 标成「不安全」（C4996，/W4 /WX 下直接失败）。本文件只用它读一个只读的
+// 开关（NYCDESK_ALLOW_INJECT），读完立刻比较、不保存指针；换成 _dupenv_s 等于为一个环境变量
+// 把平台分支塞进 CLI。抑制只在这一个 TU 生效（与 native/unlock_service/src/keyfile.cpp 同一处理）。
+#ifdef _MSC_VER
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -117,6 +124,8 @@ void PrintUsage() {
       "  --oversize             反证：发一条超上限消息，必须被本地拒收\n"
       "  --print-state          打印通道统计\n"
       "  --input-selftest       发送 9 组绝对 MouseMove + A/左方向/小键盘回车，打印回声\n"
+      "                         需要 NYCDESK_ALLOW_INJECT=1（它会往当前前台窗口打一个真实的 A）；\n"
+      "                         对端没有回声时只发鼠标、一条键都不发，退出码 3\n"
       "  --input-echo-wait <ms> 自检后等待宿主回声的时长（默认 300，配合 host --echo-input）\n"
       "  --display-id <n>       目标显示器 ID（0 = 主屏，默认）。给了就写进每条输入，并\n"
       "                         发一条 session.start(display_id) 请宿主换采集目标；id 不在\n"
@@ -327,6 +336,23 @@ Status SendSelftest(Channel& channel, Clock& clock, const nycdesk::session::Clie
     }
   }
 
+  // 发键之前先证明对端是**测试宿主**：9 条绝对 MouseMove 已经发出去了，如果一条回声都收不到，
+  // 说明这台宿主没开 --echo-input（用户自己用的宿主不会开），接下来那 6 条 Key 帧就会打进
+  // 用户当前的焦点窗口。宿主一次只服务一条会话，正在服务别人时我们连握手都完不成，所以
+  // 「有回声」是「可以安全按键」的充分判据，而「没回声」一律按拒绝处理，一条键都不发。
+  std::vector<nycdesk::protocol::Input> echoes;
+  std::uint32_t echoed = 0;
+  DrainFor(channel, clock, echo_wait_ms, true, &echoes, &echoed);
+  if (echoed == 0) {
+    std::fprintf(stderr,
+                 "--input-selftest 已停在鼠标阶段：对端没有任何回声（宿主没开 --echo-input）。\n"
+                 "  那不是测试宿主，可能是用户正在用的那台；按键帧一条都没发。\n"
+                 "  这会往当前焦点窗口打字，请先断开会话、改用测试宿主（host --echo-input）再试。\n");
+    std::printf("input_selftest refused reason=host_did_not_echo_any_input\n");
+    std::fflush(stdout);
+    return Status::NotSupported;
+  }
+
   const SelftestKey keys[6] = {
       {0x001E, true},   // A down
       {0x001E, false},  // A up
@@ -348,8 +374,7 @@ Status SendSelftest(Channel& channel, Clock& clock, const nycdesk::session::Clie
     }
   }
 
-  std::vector<nycdesk::protocol::Input> echoes;
-  std::uint32_t echoed = 0;
+  // 第二批：键帧的回声接在鼠标回声后面（echoed 累加，expected 仍是 15 条）。
   DrainFor(channel, clock, echo_wait_ms, true, &echoes, &echoed);
 
   std::uint32_t mismatches = 0;
@@ -943,6 +968,21 @@ int main(int argc, char** argv) {
     return 2;
   }
 
+  // 自检的真实注入必须显式开闸，而且要**在任何连接/配置校验之前**就判掉：
+  // --input-selftest 会往被控端**当前前台窗口**打一个真实的 A。这个工具的本意是验证注入
+  // 链路，不是往用户桌面上打字（2026-11-28 与 11-30 两次「远端莫名多出一个 a」都追到这条路上）。
+  // 放在这里而不是连接之后：没开闸时连一次 TLS 握手、动一下鼠标都不该发生。
+  if (input_mode.selftest) {
+    const char* allow = std::getenv("NYCDESK_ALLOW_INJECT");
+    if (allow == nullptr || std::string_view(allow) != "1") {
+      std::fprintf(stderr,
+                   "--input-selftest 会往当前前台窗口注入真实按键（一个 A），已拒绝执行。\n"
+                   "  确认这台机器上没有正在用它的人、焦点窗口可以安全打字，再设 NYCDESK_ALLOW_INJECT=1 重跑。\n"
+                   "  只验链路不碰键盘：用 --input-script / --text-script 配合 host --echo-input，或 --count。\n");
+      return 3;  // 3 = 被安全策略拒（与 errors.toml 的退出码口径一致，不是网络故障）
+    }
+  }
+
   // 直连 + --code：本进程就是 SRP 客户端。走信令时配对码归 lookup 用，
   // 原有 E7 路径（宿主未开 --require-code）保持不动。
   if (!pair_code.empty() && signaling_host[0] == '\0') {
@@ -1312,6 +1352,11 @@ int main(int argc, char** argv) {
   if (attempt > 1) {
     std::printf("relay_reauth role=viewer attempts=%u status=%s\n", attempt, nycdesk::StatusName(status));
     std::fflush(stdout);
+  }
+  // 自检在对端没有回声时主动放弃（一条键都没发）：那是**策略拒绝**，不是故障。
+  // 归到 1 会让运维脚本去重试一个「对端不是测试宿主」的状态，重试永远不会成功。
+  if (input_mode.selftest && status == nycdesk::Status::NotSupported) {
+    return 3;
   }
   return nycdesk::IsOk(status) ? 0 : 1;
 }

@@ -172,6 +172,10 @@ Status InputPipeline::Apply(const protocol::Input& in) {
       const Status status = backend_.Key(in.scan_code, in.down, ToModifiers(in.modifiers));
       if (IsOk(status)) {
         ++stats_.applied;
+        // 记下来给 covered_key 用：上屏文本到达时，靠它判「这段字符是不是这条键的副本」。
+        last_key_code_ = in.scan_code;
+        last_key_us_ = clock_.NowUs();
+        has_last_key_ = true;
         // 只有真的注入成功才记账：被后端拒掉的 down 不会让系统进入「按住」状态。
         if (in.down) {
           NoteKeyDown(in.scan_code, clock_.NowUs());
@@ -195,6 +199,8 @@ Status InputPipeline::Apply(const protocol::Input& in) {
         // 文本尾巴同理：对端已经把这个会话的文本尾巴清掉了，再拿它算 replace_len
         // 只会去删下一个会话里跟它无关的字符。
         injected_tail_.clear();
+        // 全抬之后「最近按下的键」也不再是事实（远端已经没有任何键了），去重凭据一并作废。
+        has_last_key_ = false;
       }
       return status;
     }
@@ -217,6 +223,23 @@ Status InputPipeline::ApplyText(const protocol::Text& text) {
   // 删除都在远端静默丢失：本地以为删掉了（基准照常推进），远端还留着。用户看到的是
   // 「远端凭空多出一个字符」——典型是输入法回改后残留的那个字母 a——而两端日志都正常。
   if (text.text.empty() && text.replace_len == 0) {
+    return Status::Ok;
+  }
+
+  // covered_key：这条上屏是「刚才那个物理键的副本」（Windows 上一次按键既有 WM_KEYDOWN 也有
+  // WM_CHAR）。判据放在被控端是有意的 —— 只有这里知道那条 Key 帧**真的注入成功了**；
+  // 客户端按帧边界猜，漏判就是远端多一个字符（用户看到的"莫名其妙多一个 a"），
+  // 误判就是把用户真要的字吞掉。两者都不可接受，所以把事实留给能看见事实的一端。
+  if (text.covered_key != 0 && has_last_key_ && last_key_code_ == text.covered_key &&
+      last_event_us_ >= last_key_us_ && last_event_us_ - last_key_us_ <= kKeyEchoWindowUs) {
+    ++text_dedup_dropped_;
+    if (!logged_text_dedup_) {
+      logged_text_dedup_ = true;
+      std::fprintf(stderr,
+                   "input: 上屏文本与 0x%X 的按键是同一物理键（%llums 内），已丢弃文本副本\n",
+                   static_cast<unsigned>(text.covered_key),
+                   static_cast<unsigned long long>((last_event_us_ - last_key_us_) / 1000));
+    }
     return Status::Ok;
   }
 
@@ -396,6 +419,8 @@ Status InputPipeline::ReleaseAll(ReleaseReason why) {
     injected_tail_.clear();
   }
   // 会话/通道结束意味着下一条流可能从 seq=0 重新开始；重置窗口才不会全判 stale。
+  // 去重凭据随释放一起作废：下一个会话的第一条文本不该跟上一个会话的按键扯上关系。
+  has_last_key_ = false;
   if (why == ReleaseReason::SessionClosed || why == ReleaseReason::ChannelLost) {
     ResetSequenceWindow();
   }

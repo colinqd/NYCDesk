@@ -302,7 +302,11 @@ class _PairingPageState extends State<PairingPage> {
             live: _controller.live,
             onDisconnect: _controller.disconnect,
             onInput: _controller.sendInput,
-            onText: _controller.sendText,
+            // coveredKey 会一路传到 FFI 与被控端（schema_rev 18）；网关不支持时页面
+            // 会退回「客户端自己丢副本」，不会让同一个字符在远端出现两次。
+            onText: (String text, int replaceLen, int coveredKey) =>
+                _controller.sendText(text, replaceLen, coveredKey: coveredKey),
+            supportsTextKeyDedup: _controller.supportsTextKeyDedup,
             onSelectDisplay: _controller.selectDisplay,
             cpuFrames: widget.gateway.cpuFrames,
             cursorClip: widget.cursorClip,
