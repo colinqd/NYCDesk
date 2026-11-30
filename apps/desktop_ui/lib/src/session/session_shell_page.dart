@@ -156,6 +156,13 @@ class _SessionShellPageState extends State<SessionShellPage>
   Timer? _focusWatchdog;
 
   /// IME 落点的 State 句柄：BUSY 重试必须由页面排程（见 [_armImeRetry]）。
+  /// 最近一次文本下发失败的错误码；null = 没有失败。
+  ///
+  /// 为什么要有它：`send_text` 的返回值以前被整条链路丢掉了——用户敲字、远端没反应，
+  /// 界面上什么都不显示（Linux 宿主缺 Text() 时就是这样被瞒了一整天）。文本是整段下发的，
+  /// 失败就是整段没到，必须看得见。
+  int? _textErrorCode;
+
   final GlobalKey<ImeTextForwarderState> _imeKey =
       GlobalKey<ImeTextForwarderState>();
 
@@ -251,6 +258,24 @@ class _SessionShellPageState extends State<SessionShellPage>
   }
 
   /// 待发文本出现/清空（来自 [ImeTextForwarder]）。
+  /// 文本下发的唯一出口（IME 上屏与面板发送都走这里），失败就显示出来。
+  int _sendText(String text, int replaceLen) {
+    final int Function(String, int)? send = widget.onText;
+    if (send == null) {
+      return 0;
+    }
+    final int rc = send(text, replaceLen);
+    if (rc != 0) {
+      debugPrint('[nycdesk] send_text 失败 rc=$rc（${text.length} 个字符未送达）');
+      if (mounted && _textErrorCode != rc) {
+        setState(() => _textErrorCode = rc);
+      }
+    } else if (_textErrorCode != null && mounted) {
+      setState(() => _textErrorCode = null);
+    }
+    return rc;
+  }
+
   void _onImePendingChanged(bool pending) {
     if (!mounted) {
       return;
@@ -571,7 +596,7 @@ class _SessionShellPageState extends State<SessionShellPage>
           ? ImeTextForwarder(
               key: _imeKey,
               enabled: textEnabled,
-              onText: widget.onText!,
+              onText: _sendText,
               onPendingChanged: _onImePendingChanged,
               composing: _imeComposing,
               takePhysicalKeyMark: _takePhysicalKeyMark,
@@ -598,7 +623,7 @@ class _SessionShellPageState extends State<SessionShellPage>
             displays: _displays,
             selectedDisplayId: _selectedDisplayId,
             onSelectDisplay: widget.onSelectDisplay,
-            onText: widget.onText,
+            onText: _sendText,
             textEnabled: textEnabled,
             diagnosticsVisible: _diagnosticsVisible,
             onDiagnosticsChanged: (bool value) =>
@@ -608,6 +633,36 @@ class _SessionShellPageState extends State<SessionShellPage>
             onDisconnect: widget.onDisconnect,
           ),
         ),
+        if (_textErrorCode != null)
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            child: Material(
+              key: const Key('sessionTextErrorBanner'),
+              color: theme.colorScheme.errorContainer,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: Row(
+                  children: <Widget>[
+                    Icon(Icons.keyboard_alt_outlined, color: theme.colorScheme.onErrorContainer),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        '文本没有送达远端（错误码 ${_textErrorCode!}）。键鼠仍可用，可重试输入。',
+                        style: TextStyle(color: theme.colorScheme.onErrorContainer),
+                      ),
+                    ),
+                    TextButton(
+                      key: const Key('sessionTextErrorDismiss'),
+                      onPressed: () => setState(() => _textErrorCode = null),
+                      child: const Text('知道了'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         if (_diagnosticsVisible)
           Positioned(
             left: 8,
