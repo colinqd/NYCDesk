@@ -49,7 +49,18 @@ class VideoFrameAssembler(
     )
 
     private val inFlight = HashMap<Long, InFlight>()
+
+    /**
+     * 关键帧被判超时丢弃时的回调（由 [net.SessionClient] 接成 keyframe_request）。
+     *
+     * 为什么要这个钩子：丢了关键帧之后 App 只能干等下一个 GOP（被控端 3s），
+     * 那 3 秒就是用户看到的「画面卡住」。主动要一个 IDR 比等快得多，
+     * 而「要不要限频、什么时候发」不属于组帧器，所以这里只报事实。
+     */
+    var onKeyframeDropped: (() -> Unit)? = null
+
     private var droppedTimeouts = 0
+    private var droppedKeyframes = 0
     private var droppedMismatch = 0
     private var droppedStream = 0
     private var droppedOverflow = 0
@@ -60,6 +71,9 @@ class VideoFrameAssembler(
 
     /** 超出在飞预算被丢的最旧帧数（兜意外，不参与正常路径）。 */
     val droppedOverflowCount: Int get() = droppedOverflow
+
+    /** 超时被丢的帧里有多少是**关键帧**——这几个才会触发 keyframe_request。 */
+    val droppedKeyframeCount: Int get() = droppedKeyframes
 
     /**
      * 喂一条媒体帧（含 20B 头），收齐则返回 [CompleteFrame]，否则 null。
@@ -145,6 +159,12 @@ class VideoFrameAssembler(
                 it.remove()
                 droppedTimeouts++
                 count++
+                if (slot.keyframe) {
+                    // 所有分片都带 Keyframe 标志（video_wire.cpp 逐片写 flags），
+                    // 所以只要收到过任意一片就知道这帧是不是关键帧。
+                    droppedKeyframes++
+                    onKeyframeDropped?.invoke()
+                }
             }
         }
         return count

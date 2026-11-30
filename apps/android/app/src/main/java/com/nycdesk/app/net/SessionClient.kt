@@ -2,6 +2,7 @@ package com.nycdesk.app.net
 
 import com.nycdesk.app.crypto.Srp6a
 import com.nycdesk.app.input.NormalizedPoint
+import com.nycdesk.app.media.KeyframeResync
 import com.nycdesk.app.media.MediaHeader
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.protocol.Base64
@@ -20,6 +21,7 @@ import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import android.os.Build
 import android.os.SystemClock
+import android.util.Log
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SNIServerName
 import javax.net.ssl.SSLContext
@@ -28,6 +30,8 @@ import javax.net.ssl.SSLSocket
 import java.math.BigInteger
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
+
+private const val TAG = "NycDeskSession"
 
 /**
  * P2P 会话通道：TLS 1.3（pin 固定服务端身份）+ `[u32 LE 长度][payload]` 帧，对接被控端 host_runner。
@@ -74,6 +78,22 @@ class SessionClient(
     private val frameReader = FrameReader()
     private val pending = ArrayDeque<String>()
     private val assembler = VideoFrameAssembler()
+
+    /**
+     * 「要不要向对端要一个 IDR」的判定与限频。
+     *
+     * 组帧器判出关键帧超时（丢了整帧，只能等下一个 GOP）与解码闸门在等 IDR（新解码器/
+     * 换 Surface）都从这里过一遍：两条路径共用同一个 1s 窗口，弱网时不会把上行打满。
+     */
+    private val keyframeResync = KeyframeResync()
+
+    init {
+        assembler.onKeyframeDropped = {
+            if (keyframeResync.onKeyframeDropped(SystemClock.elapsedRealtime())) {
+                sendKeyframeRequest("dropped")
+            }
+        }
+    }
     private var seq = 0L
 
     /**
@@ -424,6 +444,27 @@ class SessionClient(
      * 混进 input 的 seq 窗口只会让宿主的 stale 判定算错。
      */
     fun requestKeyframe() = sendRaw(Msg.keyframeRequest())
+
+    /**
+     * 解码闸门在等 IDR（每丢一个 delta 调一次）：第一次立刻要，之后每满一秒再要。
+     *
+     * 由 [com.nycdesk.app.media.VideoDecoder] 的解码线程调；限频与判断都在
+     * [keyframeResync] 里，所以这里每帧被调也只是一次布尔判断。
+     */
+    fun onDecoderWaitingForIdr() {
+        if (keyframeResync.whileWaitingForIdr(SystemClock.elapsedRealtime())) {
+            sendKeyframeRequest("waiting-idr")
+        }
+    }
+
+    /** 真的发一条 keyframe_request 并留痕（发送本身在写锁里，任意线程可调）。 */
+    private fun sendKeyframeRequest(reason: String) {
+        Log.i(TAG, "keyframe_request sent reason=$reason count=${keyframeResync.requestCount}")
+        requestKeyframe()
+    }
+
+    /** 关键帧被丢的次数（含未触发请求的），供诊断读数。 */
+    val droppedKeyframes: Int get() = assembler.droppedKeyframeCount
 
     /**
      * 请求被控端锁屏（`session.lock_screen`，schema_rev 12）。

@@ -27,6 +27,14 @@ class VideoDecoder(
     private val onFirstFrame: () -> Unit,
     private val onError: (String) -> Unit,
     private val onVideoSizeChanged: (VideoSize) -> Unit = {},
+    /**
+     * 闸门在等 IDR 时回调（每丢一个 delta 调一次）。
+     *
+     * 为什么要回调：等下一个 GOP（3s）的代价是画面白卡三秒，而协议里有
+     * `session.keyframe_request` —— 主动要一个 IDR 通常几百毫秒就有。
+     * 限频不在这一层（这里每帧都可能被调），由 [com.nycdesk.app.media.KeyframeResync] 决定发不发。
+     */
+    private val onWaitingForIdr: () -> Unit = {},
 ) : AutoCloseable {
     private val queue = LinkedBlockingQueue<VideoFrameAssembler.CompleteFrame>()
     private var codec: MediaCodec? = null
@@ -72,6 +80,8 @@ class VideoDecoder(
             while (running || !queue.isEmpty()) {
                 val frame = queue.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
                 if (!keyframeGate.allows(frame.keyframe)) {
+                    // 丢 delta 等 IDR：顺手向对端要一个，别让用户干等下一个 GOP。
+                    onWaitingForIdr()
                     continue
                 }
                 if (queuedInputs == 0 && keyframeGate.dropped() > 0) {
