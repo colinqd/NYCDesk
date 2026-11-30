@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import '../settings/identity_probe.dart';
 import '../settings/signaling_file.dart';
+import '../settings/signaling_probe.dart';
 import '../settings/log_buffer.dart';
 import 'controlled_session_controller.dart';
 
@@ -46,24 +47,31 @@ class _ControlledPageState extends State<ControlledPage> {
     }
     try {
       if (Platform.isWindows) {
-        await Process.start('explorer.exe', <String>['/select,', path],
-            mode: ProcessStartMode.detached);
+        await Process.start('explorer.exe', <String>[
+          '/select,',
+          path,
+        ], mode: ProcessStartMode.detached);
         return;
       }
       final String? opened = await openLogDirectory(File(path).parent.path);
       if (opened != null && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(opened)));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(opened)));
       }
     } on Object catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('打开日志失败：$error')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('打开日志失败：$error')));
       }
     }
   }
 
   IdentitySnapshot? _identity;
   bool _identityBusy = false;
+  bool _probeBusy = false;
+  SignalingProbeResult? _probeResult;
 
   @override
   void initState() {
@@ -95,35 +103,35 @@ class _ControlledPageState extends State<ControlledPage> {
   @override
   Widget build(BuildContext context) {
     final Widget body = ListenableBuilder(
-        listenable: controller,
-        builder: (BuildContext context, Widget? _) {
-          return SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 760),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    _StatusCard(controller: controller),
-                    const SizedBox(height: 12),
-                    _buildSignalingCard(context),
+      listenable: controller,
+      builder: (BuildContext context, Widget? _) {
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  _StatusCard(controller: controller),
+                  const SizedBox(height: 12),
+                  _buildSignalingCard(context),
+                  const SizedBox(height: 16),
+                  _buildSessionCard(context),
+                  if (widget.identityProbe != null) ...<Widget>[
                     const SizedBox(height: 16),
-                    _buildSessionCard(context),
-                    if (widget.identityProbe != null) ...<Widget>[
-                      const SizedBox(height: 16),
-                      _buildIdentityCard(context),
-                    ],
-                    const SizedBox(height: 16),
-                    _buildLogCard(context),
-                    const SizedBox(height: 16),
-                    _buildSemantics(context),
+                    _buildIdentityCard(context),
                   ],
-                ),
+                  const SizedBox(height: 16),
+                  _buildLogCard(context),
+                  const SizedBox(height: 16),
+                  _buildSemantics(context),
+                ],
               ),
             ),
-          );
-        },
+          ),
+        );
+      },
     );
     if (widget.embedded) {
       return body;
@@ -147,31 +155,62 @@ class _ControlledPageState extends State<ControlledPage> {
       key: const Key('controlledSignalingCard'),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Icon(
-              configured ? Icons.cloud_done_outlined : Icons.cloud_off_outlined,
-              size: 20,
-              color: configured ? theme.colorScheme.primary : theme.colorScheme.error,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                controller.signalingAddress != null
-                    ? '信令：${controller.signalingAddress}'
-                        '${controller.signalingOnline ? '（已注册）' : ''}'
-                    : (error ?? '未配置信令'),
-                key: const Key('controlledSignaling'),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: configured ? null : theme.colorScheme.error,
+            Row(
+              children: <Widget>[
+                Icon(
+                  configured
+                      ? Icons.cloud_done_outlined
+                      : Icons.cloud_off_outlined,
+                  size: 20,
+                  color:
+                      configured
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.error,
                 ),
-              ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    controller.signalingAddress != null
+                        ? '信令：${controller.signalingAddress}'
+                            '${controller.signalingOnline ? '（已注册）' : ''}'
+                        : (error ?? '未配置信令'),
+                    key: const Key('controlledSignaling'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: configured ? null : theme.colorScheme.error,
+                    ),
+                  ),
+                ),
+                if (!configured && file != null)
+                  TextButton(
+                    key: const Key('controlledSignalingOpenDir'),
+                    onPressed: () => _openAppDirectory(file.appDirectory),
+                    child: const Text('打开目录'),
+                  ),
+                if (file?.config != null)
+                  TextButton(
+                    key: const Key('controlledSignalingProbe'),
+                    onPressed:
+                        _probeBusy ? null : () => _runSignalingProbe(file!),
+                    child: Text(_probeBusy ? '自检中…' : '测试信令连通性'),
+                  ),
+              ],
             ),
-            if (!configured && file != null)
-              TextButton(
-                key: const Key('controlledSignalingOpenDir'),
-                onPressed: () => _openAppDirectory(file.appDirectory),
-                child: const Text('打开目录'),
+            if (_probeResult != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 30, top: 6),
+                child: Text(
+                  _probeResult!.summary,
+                  key: const Key('controlledSignalingProbeResult'),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color:
+                        _probeResult!.ok
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.error,
+                  ),
+                ),
               ),
           ],
         ),
@@ -179,28 +218,62 @@ class _ControlledPageState extends State<ControlledPage> {
     );
   }
 
+  /// 只连不注册的自检：用一个必然无效的码做一次 lookup。
+  ///
+  /// 为什么不是"起一次注册来试一试"：同一台机器的设备身份若已经在线注册，
+  /// 再注册一次会把那条在线注册顶掉，正在远控的用户当场掉线。收到业务错误码
+  /// （PAIR_CODE_INVALID）已经证明 TLS 1.3 + pin 校验 + 协议往返全通。
+  Future<void> _runSignalingProbe(SignalingFileResult file) async {
+    final SignalingConfig? config = file.config;
+    if (config == null) {
+      return;
+    }
+    setState(() {
+      _probeBusy = true;
+      _probeResult = null;
+    });
+    final SignalingProbeResult result = await probeSignaling(
+      appDirectory: file.appDirectory,
+      address: config.address,
+      caPin: config.caPin,
+    );
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _probeBusy = false;
+      _probeResult = result;
+    });
+  }
+
   /// 打开产物目录：用户往里放 `signaling.json`（打包时已生成的文件就在这儿）。
   Future<void> _openAppDirectory(String directory) async {
     try {
       if (Platform.isWindows) {
-        await Process.start('explorer.exe', <String>[directory], mode: ProcessStartMode.detached);
+        await Process.start('explorer.exe', <String>[
+          directory,
+        ], mode: ProcessStartMode.detached);
         return;
       }
       final String? opened = await openLogDirectory(directory);
       if (opened != null && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(opened)));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(opened)));
       }
     } on Object catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('打开目录失败：$error')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('打开目录失败：$error')));
       }
     }
   }
 
   Widget _buildSessionCard(BuildContext context) {
     final ControlledPhase phase = controller.phase;
-    if (phase != ControlledPhase.waiting && phase != ControlledPhase.controlling) {
+    if (phase != ControlledPhase.waiting &&
+        phase != ControlledPhase.controlling) {
       return const SizedBox.shrink();
     }
     return Card(
@@ -217,14 +290,28 @@ class _ControlledPageState extends State<ControlledPage> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
-            _valueRow(context, '配对码', controller.pairCode ?? '', const Key('controlledPairCode'),
-                mono: true),
+            _valueRow(
+              context,
+              '配对码',
+              controller.pairCode ?? '',
+              const Key('controlledPairCode'),
+              mono: true,
+            ),
             const SizedBox(height: 8),
-            _valueRow(context, '端口', '${controller.port ?? ''}', const Key('controlledPort'),
-                copyable: false),
+            _valueRow(
+              context,
+              '端口',
+              '${controller.port ?? ''}',
+              const Key('controlledPort'),
+              copyable: false,
+            ),
             const SizedBox(height: 8),
-            _valueRow(context, '会话 pin', controller.sessionPin ?? '（等待证书就绪）',
-                const Key('controlledPin')),
+            _valueRow(
+              context,
+              '会话 pin',
+              controller.sessionPin ?? '（等待证书就绪）',
+              const Key('controlledPin'),
+            ),
             const SizedBox(height: 16),
             Text('连接详情', style: Theme.of(context).textTheme.titleSmall),
             const SizedBox(height: 4),
@@ -314,14 +401,25 @@ class _ControlledPageState extends State<ControlledPage> {
               Text(
                 '身份不可用：${identity.error ?? '未知原因'}',
                 key: const Key('controlledIdentityError'),
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
               )
             else ...<Widget>[
-              _valueRow(context, '指纹', identity.shortFingerprint ?? '',
-                  const Key('controlledIdentityFingerprint'), mono: true),
+              _valueRow(
+                context,
+                '指纹',
+                identity.shortFingerprint ?? '',
+                const Key('controlledIdentityFingerprint'),
+                mono: true,
+              ),
               const SizedBox(height: 8),
-              _valueRow(context, '设备 ID', identity.deviceId ?? '',
-                  const Key('controlledIdentityDeviceId')),
+              _valueRow(
+                context,
+                '设备 ID',
+                identity.deviceId ?? '',
+                const Key('controlledIdentityDeviceId'),
+              ),
               if (identity.containerName != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
@@ -360,28 +458,36 @@ class _ControlledPageState extends State<ControlledPage> {
                 const Spacer(),
                 IconButton(
                   key: const Key('controlledLogOpen'),
-                  tooltip: controller.hostLogPath == null
-                      ? '还没有日志文件（先点「允许被控」起一次宿主）'
-                      : '打开日志文件',
-                  onPressed: controller.hostLogPath == null
-                      ? null
-                      : () => unawaited(_openHostLog()),
+                  tooltip:
+                      controller.hostLogPath == null
+                          ? '还没有日志文件（先点「允许被控」起一次宿主）'
+                          : '打开日志文件',
+                  onPressed:
+                      controller.hostLogPath == null
+                          ? null
+                          : () => unawaited(_openHostLog()),
                   icon: const Icon(Icons.folder_open, size: 18),
                 ),
                 IconButton(
                   key: const Key('controlledLogCopy'),
                   tooltip: '复制日志',
-                  onPressed: lines.isEmpty
-                      ? null
-                      : () => Clipboard.setData(ClipboardData(text: lines.join('\n'))),
+                  onPressed:
+                      lines.isEmpty
+                          ? null
+                          : () => Clipboard.setData(
+                            ClipboardData(text: lines.join('\n')),
+                          ),
                   icon: const Icon(Icons.copy, size: 18),
                 ),
               ],
             ),
             const SizedBox(height: 8),
             if (lines.isEmpty)
-              Text('还没有宿主日志（未被控时宿主进程不存在）',
-                  key: const Key('controlledLogEmpty'), style: theme.textTheme.bodySmall)
+              Text(
+                '还没有宿主日志（未被控时宿主进程不存在）',
+                key: const Key('controlledLogEmpty'),
+                style: theme.textTheme.bodySmall,
+              )
             else
               Container(
                 constraints: const BoxConstraints(maxHeight: 220),
@@ -396,7 +502,10 @@ class _ControlledPageState extends State<ControlledPage> {
                   child: SelectableText(
                     lines.join('\n'),
                     key: const Key('controlledLogText'),
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 11,
+                    ),
                   ),
                 ),
               ),
@@ -462,9 +571,14 @@ class _ControlledPageState extends State<ControlledPage> {
           child: SelectableText(
             value,
             key: key,
-            style: mono
-                ? const TextStyle(fontFamily: 'monospace', fontSize: 22, letterSpacing: 6)
-                : const TextStyle(fontFamily: 'monospace', fontSize: 13),
+            style:
+                mono
+                    ? const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 22,
+                      letterSpacing: 6,
+                    )
+                    : const TextStyle(fontFamily: 'monospace', fontSize: 13),
           ),
         ),
         if (copyable)
@@ -503,7 +617,9 @@ class _StatusCard extends StatelessWidget {
                   child: Text(
                     style.title,
                     key: const Key('controlledPhaseLabel'),
-                    style: theme.textTheme.titleLarge?.copyWith(color: style.foreground),
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      color: style.foreground,
+                    ),
                   ),
                 ),
               ],
@@ -540,7 +656,11 @@ class _StatusCard extends StatelessWidget {
       case ControlledPhase.starting:
         return const Row(
           children: <Widget>[
-            SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
             SizedBox(width: 12),
             Text('正在启动被控能力…'),
           ],
@@ -554,13 +674,19 @@ class _StatusCard extends StatelessWidget {
             foregroundColor: Theme.of(context).colorScheme.onError,
           ),
           icon: const Icon(Icons.stop_circle),
-          label: Text(phase == ControlledPhase.controlling ? '立即断开' : '一键断开（取消等待）'),
+          label: Text(
+            phase == ControlledPhase.controlling ? '立即断开' : '一键断开（取消等待）',
+          ),
           onPressed: () => unawaited(controller.deny()),
         );
       case ControlledPhase.stopping:
         return const Row(
           children: <Widget>[
-            SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
             SizedBox(width: 12),
             Text('正在断开…'),
           ],
@@ -644,7 +770,11 @@ _StatusStyle _styleFor(ThemeData theme, ControlledPhase phase) {
 /// 为什么放在 `MaterialApp.builder` 里而不是某个页面：被控与页面路由无关，
 /// 「看不见自己正在被操作」是最危险的状态，不能因为用户在别的页面就消失。
 class ControlledIndicator extends StatelessWidget {
-  const ControlledIndicator({super.key, required this.controller, required this.child});
+  const ControlledIndicator({
+    super.key,
+    required this.controller,
+    required this.child,
+  });
 
   final ControlledSessionController controller;
   final Widget child;
@@ -661,15 +791,23 @@ class ControlledIndicator extends StatelessWidget {
           children: <Widget>[
             if (waiting || controlling)
               Material(
-                color: controlling ? const Color(0xFFB3261E) : const Color(0xFF5D4200),
+                color:
+                    controlling
+                        ? const Color(0xFFB3261E)
+                        : const Color(0xFF5D4200),
                 child: SizedBox(
                   width: double.infinity,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
                     child: Row(
                       children: <Widget>[
                         Icon(
-                          controlling ? Icons.warning_amber_rounded : Icons.wifi_tethering,
+                          controlling
+                              ? Icons.warning_amber_rounded
+                              : Icons.wifi_tethering,
                           size: 16,
                           color: Colors.white,
                         ),
@@ -680,17 +818,26 @@ class ControlledIndicator extends StatelessWidget {
                                 ? '本机正在被远程控制 · 已注入 ${controller.appliedInputs} 条输入 · '
                                     '${_elapsedText(controller)}'
                                 : '本机已允许被控，等待控制端接入',
-                            key: controller.isBeingControlled
-                                ? const Key('controlledIndicatorControlling')
-                                : const Key('controlledIndicatorWaiting'),
-                            style: const TextStyle(color: Colors.white, fontSize: 12),
+                            key:
+                                controller.isBeingControlled
+                                    ? const Key(
+                                      'controlledIndicatorControlling',
+                                    )
+                                    : const Key('controlledIndicatorWaiting'),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                            ),
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
                         TextButton(
                           key: const Key('controlledIndicatorStop'),
                           onPressed: () => unawaited(controller.deny()),
-                          child: const Text('断开', style: TextStyle(color: Colors.white)),
+                          child: const Text(
+                            '断开',
+                            style: TextStyle(color: Colors.white),
+                          ),
                         ),
                       ],
                     ),
