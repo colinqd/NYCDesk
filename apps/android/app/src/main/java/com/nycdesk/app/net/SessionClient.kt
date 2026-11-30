@@ -83,6 +83,16 @@ class SessionClient(
     /** 被控端回报的自适应目标（session.stats 的 target_*）：全 0 = 未启用。 */
     private var targets: SessionTargets = SessionTargets()
 
+    /**
+     * 收到的帧总数（媒体 + 控制）。
+     *
+     * 存在的理由只有一个：SRP 等待期要能分辨"对端在正常说话"与"对端一声不响"。
+     * 要求配对的宿主在握手完成前**不发任何业务消息**（host_runner 的顺序：先 RunHostHandshake，
+     * 再想视频/输入），所以"收到帧"本身就是"这个宿主没开 --require-code"的证据。
+     */
+    @Volatile
+    private var framesReceived: Int = 0
+
     private val feedbackStop = AtomicBoolean(false)
     private var feedbackThread: Thread? = null
     private var feedbackLastAtMs: Long = 0
@@ -176,6 +186,7 @@ class SessionClient(
 
     /** 分流一条完整帧：媒体包喂重组器，JSON 进 pending。 */
     private fun dispatchFrame(frame: ByteArray) {
+        framesReceived++
         if (MediaHeader.isMedia(frame)) {
             // 反馈口径与 native client_runner 一致：整包字节（含媒体头），不是解出来的载荷。
             mediaBytes += frame.size.toLong()
@@ -204,7 +215,7 @@ class SessionClient(
     private fun consumeStatsIfAny(text: String): Boolean {
         // 快筛：没有 target_* 就不可能是 rev18 的自适应目标回报，不必解析。
         // 绝大多数控制消息（输入回显）走到这一行就返回。
-        if (!text.startsWith("{") || !text.contains("\"target_\"")) return false
+        if (!text.startsWith("{") || !text.contains("\"target_kbps\"")) return false
         val body = try {
             Json.parse(text) as? Map<*, *> ?: return false
         } catch (_: RuntimeException) {
@@ -666,6 +677,16 @@ class SessionClient(
     /** 握手结果；成功前不得进入输入/视频路径（对齐 host_runner 的安全纪律）。 */
     sealed class SrpResult {
         object Ok : SrpResult()
+
+        /**
+         * 对端**没有要求**配对码（已经在发业务消息了）。
+         *
+         * 为什么要单独一个状态而不是"失败后继续"：把"宿主没开 --require-code"和
+         * "宿主开了但握手出错"混成一个分支，等于让真正的认证失败也能走到会话里
+         * —— 那正是本仓库三令五申不许的静默降级。调用方拿到 NotRequired 必须在日志里
+         * 明写一行，让事后能看出"这次会话没有做配对码认证"。
+         */
+        object NotRequired : SrpResult()
         data class Failed(val reason: String) : SrpResult()
     }
 
@@ -698,11 +719,37 @@ class SessionClient(
             return SrpResult.Failed("hello 发送失败：${e.message}")
         }
 
-        // 拍 2：读 AUTH_CHALLENGE（必须有 server_B）
-        val challengeWire = readFrameTimeout(timeoutMs)
+        // 拍 2：读 AUTH_CHALLENGE（必须有 server_B）。
+        //
+        // 为什么不是一次 readFrameTimeout(timeoutMs)：要求配对的宿主在握手完成前不发任何业务
+        // 消息，而不配对的宿主会立刻推视频/统计 —— 一次阻塞读会把"对端根本没开配对"拖成
+        // 整整 10 秒的空等，然后报一句"超时"。切片轮询让我们在收到**任何**业务帧时立刻
+        // 判定 NotRequired，会话照常继续（用户看到的是画面，不是超时）。
+        val framesBefore = framesReceived
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var challengeWire: String? = null
+        while (challengeWire == null) {
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0) break
+            val wire = try {
+                readFrameTimeout(minOf(250L, remaining).toInt())
+            } catch (e: EOFException) {
+                // 对端已经先发过业务帧（= 它没要求配对），随后才关链路：那说明它**不要** SRP，
+                // 不是握手失败。这条顺序在真机上也会出现（宿主发完一帧就被用户关掉），
+                // 判成 Failed 会把一次正常的"对端不需要配对"报成认证问题。
+                if (framesReceived > framesBefore) return SrpResult.NotRequired
+                return SrpResult.Failed("握手期间通道被对端关闭：${e.message}")
+            }
+            if (wire == null) {
+                if (framesReceived > framesBefore) return SrpResult.NotRequired
+                continue
+            }
+            if (isAuthChallenge(wire)) challengeWire = wire else return SrpResult.NotRequired
+        }
+        val challengeText = challengeWire
             ?: return SrpResult.Failed("等待 auth_challenge 超时（对端可能未开启 --require-code）")
         val challenge = try {
-            parseChallenge(challengeWire)
+            parseChallenge(challengeText)
         } catch (e: Exception) {
             return SrpResult.Failed("auth_challenge 解析失败：${e.message}")
         }
@@ -749,6 +796,23 @@ class SessionClient(
         }
         srpAuthenticated = true
         return SrpResult.Ok
+    }
+
+    /**
+     * 这一帧是不是 `session.auth_challenge`（id=2）。
+     *
+     * 判据取"有 salt 且有 server_B"：会话消息线上是裸 JSON，没有 id 字段，只能按键判
+     * （与 native `protocol_dispatch.hpp` 的 Is*Json 同一套做法）。要求配对码的宿主在建链后
+     * 发的第一条消息就是它，所以这里判错方向的代价是"该配对的会话被当成不需要配对"，
+     * 必须判成结构而不是"看起来像"。
+     */
+    private fun isAuthChallenge(wire: String): Boolean {
+        val root = try {
+            Json.parse(wire) as? Map<*, *> ?: return false
+        } catch (_: RuntimeException) {
+            return false
+        }
+        return root["salt"] != null && root["server_B"] != null
     }
 
     private fun parseChallenge(wire: String): Srp6a.Challenge {

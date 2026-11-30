@@ -67,6 +67,7 @@ import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
 import com.nycdesk.app.net.RelayEndpoint
 import com.nycdesk.app.net.RelayPolicy
+import com.nycdesk.app.net.ControllerAuth
 import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.net.SessionTransport
 import com.nycdesk.app.net.SignalingClient
@@ -3461,18 +3462,20 @@ class MainActivity : Activity() {
                     it.addr.isNotBlank() && it.port in 1..65535
                 } ?: throw IOException("lookup_reply 未返回可用候选（被控端未注册或配对码已用）")
 
-                // 设备身份（P2.1）。顺序不能反：服务端的 TOFU 要求 connect 携带的公钥与
-                // **这条连接上**注册过的值逐字节相同（registry/peer.go），所以必须先 register 自己。
-                // 身份不可用时**绝不**发占位公钥——那把字符串会让服务端以为比对过了（设计稿 §5）。
+                // 设备身份（P2.1）。本地身份照旧加载并显示指纹（它是这台手机的稳定标识），
+                // 但**不再**用它去 signaling.register —— 见下面那段（rev 19 的语义变更）。
+                // 身份不可用时**绝不**发占位公钥：那把字符串会让服务端以为比对过了（设计稿 §5）。
                 identityLabel = ""
                 var pubKey: ByteArray? = null
+                var identityShort = ""
                 when (val identity = KeystoreIdentityProvider().loadOrCreate()) {
                     is IdentityState.Ready -> {
                         pubKey = identity.identity.publicKeySpki
                         Log.i(TAG, "device.identity ready fingerprint=" +
                             identity.identity.shortFingerprint +
                             " tee=" + identity.identity.hardwareBacked)
-                        identityLabel = " · 身份 " + identity.identity.shortFingerprint + "…"
+                        identityShort = identity.identity.shortFingerprint
+                        identityLabel = " · 身份 " + identityShort + "…"
                     }
                     is IdentityState.Absent -> {
                         // 降级成"没有身份"，日志与界面都要说清，否则事后无从判断这次没绑定。
@@ -3481,26 +3484,22 @@ class MainActivity : Activity() {
                     }
                 }
                 val sessionId = "android-" + System.currentTimeMillis()
-                val spki = pubKey
-                if (spki != null) {
-                    try {
-                        val registered: Reply.Register = sig.register(
-                            DeviceIdentity.deviceIdFor(
-                                DeviceIdentity.FINGERPRINT_PREFIX,
-                                DeviceIdentity.fingerprintOf(spki),
-                            ),
-                            spki,
-                        )
-                        Log.i(TAG, "device.identity registered device_id=" + registered.deviceId)
-                    } catch (e: IOException) {
-                        // 注册失败不能让整条会话失败（老路径本来就不带 pub_key），
-                        // 但必须留痕并放弃在 connect 上带它，否则必然 AUTH_FAILED。
-                        Log.w(TAG, "device.identity register failed: " + e.message)
-                        pubKey = null
-                        identityLabel += "·未注册"
-                    }
+                // 主控端**不发** signaling.register（2026-11-30 P0）。
+                //
+                // 那条消息的语义是「被控端把自己登记给服务器」：candidates / session_pin /
+                // pair_code 全是被控端的东西。schema_rev 19 把 pair_code 变成所有注册必填
+                // 之后，主控端走这条消息只能塞进**别人的**配对码，服务端必然回
+                // PAIR_CODE_REQUIRED —— 主控端与该消息不是"参数没填对"，是"根本不该发"。
+                //
+                // 代价说清楚：不带 pub_key 就意味着这次会话**不参与 TOFU 绑定**。这是
+                // 老路径的既有行为（一直能连），而不是新引入的降级；真正的"主控端身份绑定"
+                // 需要协议先有面向主控端的登记消息，不在本批范围。
+                if (pubKey != null && !ControllerAuth.SHOULD_REGISTER_IDENTITY) {
+                    Log.i(TAG, ControllerAuth.SKIP_LOG + " fingerprint=" + identityShort)
+                    identityLabel += "·未绑定（协议无主控端登记消息）"
                 }
-                sig.connectSession(sessionId, lookup.deviceId, pubKey)
+                val boundPubKey: ByteArray? = if (ControllerAuth.bindOnConnect) pubKey else null
+                sig.connectSession(sessionId, lookup.deviceId, boundPubKey)
 
                 // 中继（schema_rev 16）：会话已经建起来，才能申请中继授权（服务器按会话两端
                 // 各签一张票）。拿到授权就走中继，没拿到（本服务器没配中继 → RELAY_REQUIRED）
@@ -3526,15 +3525,25 @@ class MainActivity : Activity() {
                     relay = relayEndpoint,
                 )
 
-                // 可选 SRP-6a：仅当调用方显式提供 srp_code（对端开了 --require-code）才握手。
-                // 走信令的默认路径不握手——配对码已由 lookup 消费，native 客户端同样不握手。
-                val codeForSrp = srpCode
-                if (!codeForSrp.isNullOrEmpty()) {
+                // SRP-6a：只要手上有码就跑（2026-11-30 P0）。
+                //
+                // 以前只在自动化传了 srp_code 时才握手，于是**普通用户在界面上敲的码从来没进过
+                // SRP**；而被控端 GUI 启动时永远带 --require-code —— 每次连都是 SRP_TIMEOUT，
+                // 用户看到的是"没画面然后断开"。码本来就在手上（同一个 6 位数字），
+                // 会话层与信令 lookup 用同一个值，这是 GUI 启动参数里就定下的口径。
+                val codeForSrp = ControllerAuth.srpCode(code, srpCode)
+                if (codeForSrp != null) {
                     when (val result = sess.srpHandshake(codeForSrp)) {
-                        is SessionClient.SrpResult.Ok -> { /* 握手通过，才允许进入输入路径 */ }
+                        is SessionClient.SrpResult.Ok ->
+                            Log.i(TAG, "srp_ok role=client")
+                        // 对端没要求配对码：必须在日志里明写，别让"这次没做认证"变得看不出来。
+                        is SessionClient.SrpResult.NotRequired ->
+                            Log.w(TAG, "srp=not_required reason=host_sent_traffic_before_challenge")
                         is SessionClient.SrpResult.Failed ->
                             throw IOException("SRP 握手失败：${result.reason}")
                     }
+                } else {
+                    Log.w(TAG, "srp=skipped reason=no_pair_code")
                 }
 
                 val sessionRef = sess
