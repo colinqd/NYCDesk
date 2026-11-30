@@ -9,6 +9,7 @@
 #include "win32_window.h"
 
 class CursorClipBridge;
+class ImeBridge;
 class NativeTextureBridge;
 
 // A window that does nothing but host a Flutter view.
@@ -43,6 +44,9 @@ class FlutterWindow : public Win32Window {
   // Native half of mouse lock (ClipCursor). Destroyed before the engine; its
   // destructor clears any active clip.
   std::unique_ptr<CursorClipBridge> cursor_clip_bridge_;
+
+  // Session page IME switch (nycdesk/ime). Default off: physical keys go raw.
+  std::unique_ptr<ImeBridge> ime_bridge_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

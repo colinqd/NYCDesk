@@ -6,6 +6,7 @@
 
 #include "cursor_clip_bridge.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "ime_bridge.h"
 #include "native_texture_bridge.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project, bool hidden)
@@ -48,6 +49,9 @@ bool FlutterWindow::OnCreate() {
   // the runner is the only place that knows where the window sits on screen.
   cursor_clip_bridge_ = std::make_unique<CursorClipBridge>(
       flutter_controller_->engine()->messenger(), GetHandle());
+  // IME channel: session page disables the local IME by default so physical keys
+  // reach the remote unchanged (see ime_bridge.h for why Flutter cannot do this).
+  ime_bridge_ = std::make_unique<ImeBridge>(flutter_controller_->engine()->messenger());
 
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
@@ -67,6 +71,11 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  // Restore the user's input method before the engine goes away: leaving TSF
+  // deactivated affects the whole desktop, not just this app.
+  if (ime_bridge_) {
+    ime_bridge_ = nullptr;
+  }
   // Stop the bridge (drop channel handler, unregister engine textures) before
   // tearing down the engine.
   if (native_texture_bridge_) {
