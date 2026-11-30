@@ -14,6 +14,7 @@ import 'package:flutter/foundation.dart';
 
 import '../settings/signaling_file.dart';
 import 'controlled_host.dart';
+import 'duplicate_host_probe.dart';
 
 enum ControlledPhase {
   /// 未被控、不可连接（App 启动后的默认态）。
@@ -87,10 +88,12 @@ class ControlledSessionController extends ChangeNotifier {
     String Function()? fixedPairCode,
     SignalingFileResult? signaling,
     String? signalingAddress,
+    Future<List<RunningHostProcess>> Function()? findForeignHosts,
   })  : _launcher = launcher ?? ProcessControlledHostLauncher(),
         _fixedPairCode = fixedPairCode,
         _signaling = signaling,
         _signalingAddress = signalingAddress,
+        _findForeignHosts = findForeignHosts ?? _noForeignHosts,
         _generatePairCode = generatePairCode ?? _randomPairCode,
         _now = now ?? DateTime.now,
         _restart = restart;
@@ -107,6 +110,15 @@ class ControlledSessionController extends ChangeNotifier {
   /// 缺失时还要说清"缺 signaling.json"并给一个打开目录的入口。
   final SignalingFileResult? _signaling;
   final String? _signalingAddress;
+
+  /// 起宿主前先看本机有没有**别人的**宿主在跑（同一设备身份互相顶掉见 duplicate_host_probe.dart）。
+  ///
+  /// 默认什么都不查：这条要 shell 出去跑 tasklist，widget 测试每点一次「允许被控」
+  /// 都等一个进程等于把测试拖成分钟级。真实进程入口（main.dart）显式注入真探针。
+  final Future<List<RunningHostProcess>> Function() _findForeignHosts;
+
+  static Future<List<RunningHostProcess>> _noForeignHosts() async =>
+      const <RunningHostProcess>[];
 
   SignalingFileResult? get signaling => _signaling;
 
@@ -198,6 +210,14 @@ class ControlledSessionController extends ChangeNotifier {
   /// 显式授权：起一个只服务一条会话的宿主进程。
   Future<void> allow() async {
     if (_phase != ControlledPhase.idle && _phase != ControlledPhase.failed) {
+      return;
+    }
+    // 先确认本机没有别人的宿主：两个宿主用同一个设备身份同时注册会互相顶掉，
+    // 表现是"先前那条在线注册静默死掉"，比直接报错难查得多。
+    final List<RunningHostProcess> foreign = await _findForeignHosts();
+    if (foreign.isNotEmpty) {
+      _fail('本机已有另一个被控端在运行（${foreign.join('、')}）：'
+          '同一设备身份同时注册会互相顶掉，请先停掉它再点「允许被控」');
       return;
     }
     final int generation = ++_generation;
