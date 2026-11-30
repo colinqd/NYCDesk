@@ -16,21 +16,39 @@
 // 再加偏移；**不**用 XStringToKeysym 反查 —— 那受当前布局影响，远端看到的字符会随
 // 被控端的键盘布局变化。
 //
-// 文本注入（session.text）本后端不实现：XTest 只能按 keycode 注入物理键，要打中文得
-// 临时改 keymap 再还原，那会把被控端用户的键盘布局弄乱。接口的默认实现如实返回
-// NotSupported，由上层提示用户改用剪贴板/扫描码路径。
+// 文本注入（session.text）：X11 **没有** Unicode 注入原语（XTest 只能按 keycode 注入
+// 物理键），所以走「借一个没有映射的空闲 keycode → 临时把它映射成目标 keysym →
+// XTest 按下抬起 → 全部打完后还原成 NoSymbol」这条路，这是 xdotool type 用的同一套办法。
+//
+// 为什么必须还原：被控端的键盘布局属于用户，注入完还留着一个映射到「中」的 keycode，
+// 等于悄悄改了别人的键盘。还原前要留一个短暂的 settle 窗口，否则接收端处理事件时
+// 映射已经变回 NoSymbol，用户看到的就是丢字（xdotool 的 --delay 就是这件事）。
+//
+// 布局里没有对应 keysym 的字符、以及找不到空闲 keycode 的情况，如实返回 NotSupported，
+// 由上层计数并告知对端；绝不「报告成功但一个字都没打出去」。
 //
 // 线程模型与 X11CaptureBackend 一致：一个实例一条 X 连接，只在创建它的线程里用。
 
 #ifndef NYCDESK_LINUX_MEDIA_INPUT_XTEST_HPP_
 #define NYCDESK_LINUX_MEDIA_INPUT_XTEST_HPP_
 
+#include <cstdint>
 #include <memory>
+#include <string_view>
+#include <vector>
 
 #include "nycdesk/media/interfaces.hpp"
 
 namespace nycdesk {
 namespace linux_media {
+
+// UTF-8 → 码点（RFC 3629 严格解码：拒绝代理区、超长编码、0x110000 以上）。
+// 单独暴露成自由函数是为了能在没有 X server 的机器上钉住解码边界。
+bool DecodeUtf8(std::string_view text, std::vector<std::uint32_t>* out);
+
+// 码点 → X keysym。Latin-1 段（< 0x100）的 keysym 值就等于码点，其余走
+// Unicode keysym 段 0x01000000 | 码点（X11 的 keysymdef.h 定义）。返回 0 = 不可注入。
+std::uint32_t KeysymForCodepoint(std::uint32_t codepoint);
 
 class XTestInputBackend final : public media::InputBackend {
  public:
@@ -52,6 +70,9 @@ class XTestInputBackend final : public media::InputBackend {
   Status MouseWheel(std::int16_t delta) override;
   Status MouseWheelX(std::int16_t delta) override;
   Status Key(ScanCode code, bool down, Modifiers modifiers) override;
+  // 文本注入。整段要么全打出去、要么在**第一个失败的字符**上返回错误（已打出去的不回滚：
+  // 回滚只能靠退格，那会把焦点窗口里的内容改第二次）。
+  Status Text(std::string_view utf8) override;
   Status ReleaseAll() override;
 
   // 已建连且 XTest 可用。未 Init 时为 false（不会隐式建连：见 Init 的理由）。

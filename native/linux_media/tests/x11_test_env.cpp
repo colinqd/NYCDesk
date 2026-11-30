@@ -72,6 +72,27 @@ ScreenSize QueryScreenSize() {
   return size;
 }
 
+bool KeycodeIsUnmapped(unsigned keycode) {
+  Display* display = OpenForFixture();
+  if (display == nullptr) {
+    return false;
+  }
+  int per_code = 0;
+  KeySym* row = XGetKeyboardMapping(display, static_cast<KeyCode>(keycode), 1, &per_code);
+  bool unmapped = row != nullptr && per_code > 0;
+  if (row != nullptr) {
+    for (int index = 0; index < per_code; ++index) {
+      if (row[index] != NoSymbol) {
+        unmapped = false;
+        break;
+      }
+    }
+    XFree(row);
+  }
+  XCloseDisplay(display);
+  return unmapped;
+}
+
 void PointerPosition(int* root_x, int* root_y) {
   if (root_x != nullptr) {
     *root_x = -1;

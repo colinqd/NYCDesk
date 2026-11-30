@@ -51,6 +51,10 @@ class PatternWindow {
   std::unique_ptr<Impl> impl_;
 };
 
+// 这个 keycode 现在是不是「没有任何 keysym」。文本注入借空闲 keycode 打完必须还原，
+// 断言的正是还原这件事：留着映射等于悄悄改了用户的键盘布局。
+bool KeycodeIsUnmapped(unsigned keycode);
+
 // 指针在根坐标里的当前位置（XQueryPointer）。注入类断言必须问服务端「光标现在在哪」，
 // 而不是相信 XTestFakeMotionEvent 的返回值。
 void PointerPosition(int* root_x, int* root_y);
