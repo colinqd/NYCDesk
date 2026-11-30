@@ -17,7 +17,10 @@
 #include <vector>
 
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/media/frame_change.hpp"
 #include "nycdesk/media/frame_scale.hpp"
+#include "nycdesk/media/region_filter.hpp"
+#include "nycdesk/media/text_mask.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/session/session_control.hpp"
 #include "nycdesk/transport/channel.hpp"
@@ -88,6 +91,37 @@ struct HostConfig {
   std::uint32_t video_frames{0};
   // 激励图：非空时每帧重复使用这张 BMP（不需要真实桌面捕获，用于离线/CI）。
   std::string stimulus_bmp;
+  // 激励帧序列（--stimulus-seq）：按会话时间轮流播放，用于复现「窗口在动」的场景。
+  // 为什么按**时间**取帧而不是按「发出去的帧号」：静止跳帧生效时发帧节奏由内容决定，
+  // 按帧号取会让「内容的变化速度」跟着跳帧策略一起变 —— 那样测出来的就不是同一段内容了。
+  std::vector<std::vector<std::uint8_t>> stimulus_frames;
+  int stimulus_frame_width{0};
+  int stimulus_frame_height{0};
+  std::uint16_t stimulus_frame_interval_ms{33};
+  // ---- 静止画面检测（2026-11-30 四件套之一）----
+  //
+  // 画面没有真实变化时**不编码、不发帧**。判据是「降采样亮度格的脏块数」，不是整帧哈希：
+  // 真实桌面每帧都有 ±1..3 的抖动，整帧哈希永远不相等，静止检测就永远进不去 ——
+  // 用户那条 24 KB/s 的链路上一半带宽就是这么烧在「什么都没变」的画面上。
+  //
+  // 为什么放在 runner 而不是采集后端：GDI 每拍都返回一帧、WGC 桌面静止时返回 Timeout，
+  // 两个后端对「有没有新内容」的回答完全不同（capture_gdi.cpp 文件头写明了这条差异）。
+  // 把判据放在拿到像素之后，两个后端就是同一条产品路径。
+  bool static_skip{true};
+  // 静止时的心跳帧率：1 = 每秒补一帧（主控端信息面板不会显示 0 fps），0 = 一帧都不发。
+  std::uint16_t static_heartbeat_fps{1};
+  // 判据参数（脏块阈值/进静止的连续帧数/ROI 宏块对齐），默认值见 common/media/frame_change.hpp。
+  media::ChangeConfig change;
+  // ---- 文字区域保护（同一批）----
+  //
+  // 打开后：文字/边缘块做非锐化掩模（抵消量化对细笔画的侵蚀），其余块可选平滑。
+  // 默认全 0 = 一个字节都不动。为什么不默认开：它有意改动像素外观，属于带宽档位的取舍，
+  // 由启动参数决定，而不是替用户默认打开（那会让「画质变差」变成一个看不见的默认值）。
+  media::RegionFilterConfig region_filter{};
+  media::TextMaskConfig text_mask{};
+  // 视频发满这么多毫秒就收工（0 = 不限）。测量用：`--frames N` 是「发满 N 帧」，
+  // 而在静止跳帧生效时帧数由内容决定，用时长才卡得住一段固定窗口的观测。
+  std::uint32_t video_duration_ms{0};
   std::uint16_t display_id{0};
   // 捕获后端（可空）。非空且 stimulus_bmp 为空时走真实捕获；由平台层注入。
   media::CaptureBackend* capture{nullptr};

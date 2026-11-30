@@ -16,6 +16,7 @@
 
 #include "win_detail.hpp"
 
+#include "nycdesk/unlock/inject_guard.hpp"
 #include "nycdesk/unlock/platform.hpp"
 
 #include <windows.h>
@@ -206,6 +207,24 @@ int RunUnlockHelper(int session_id) {
     LogHelper(detail::Win32Text("SetThreadDesktop 失败", ::GetLastError()));
     ::CloseDesktop(desktop);
     return kExitUnavailable;
+  }
+
+  // 桌面名必须是 Winlogon：**能打开输入桌面**与会话"报告为锁定"两件事同时为真时，
+  // 落点仍然可能不是登录框（UAC 安全桌面顶替、会话在两次查询之间切换）。
+  // 这一条与 IsSessionLocked 是各自的证据，缺一条都可能把口令打进别人的窗口。
+  {
+    wchar_t name_buffer[128] = {};
+    DWORD needed = 0;
+    std::string desktop_name;
+    if (::GetUserObjectInformationW(desktop, UOI_NAME, name_buffer, sizeof(name_buffer), &needed)) {
+      desktop_name = Narrow(std::wstring(name_buffer));
+    }
+    if (!IsSecureDesktopName(desktop_name)) {
+      LogHelper("活动桌面不是 Winlogon（而是 '" + (desktop_name.empty() ? "?" : desktop_name) +
+                "'），拒绝注入");
+      ::CloseDesktop(desktop);
+      return kExitNotLocked;
+    }
   }
 
   // 锁屏界面通常要先有一次输入才显示口令框。用 Enter 而不是空格/字母：

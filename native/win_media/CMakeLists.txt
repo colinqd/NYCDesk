@@ -114,6 +114,11 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/media/frame_scale.cpp
   ${NYCDESK_COMMON_DIR}/src/media/adaptive_rate.cpp
   ${NYCDESK_COMMON_DIR}/src/media/capture_plan.cpp
+  # 静止检测 / 文字区检测 / 区域处理：host_runner 在发布构建里直接调用它们，
+  # 少一行就是 LNK2019（common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。
+  ${NYCDESK_COMMON_DIR}/src/media/frame_change.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/text_mask.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/region_filter.cpp
   ${NYCDESK_COMMON_DIR}/src/input/input_pipeline.cpp
   ${NYCDESK_COMMON_DIR}/src/input/keymap.cpp
   ${NYCDESK_COMMON_DIR}/src/crypto/bignum_vendor.cpp

@@ -126,6 +126,11 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/receive_sec_test.cpp
   ${NYCDESK_TEST_DIR}/relay_prelude_test.cpp
   ${NYCDESK_TEST_DIR}/capture_plan_test.cpp
+  # 静止检测 / 文字保护区 / 区域处理：都是产品判据（噪声不误判、脏区宏块对齐、
+  # 强度为 0 时逐字节不变），用合成帧钉住。
+  ${NYCDESK_TEST_DIR}/frame_change_test.cpp
+  ${NYCDESK_TEST_DIR}/text_mask_test.cpp
+  ${NYCDESK_TEST_DIR}/region_filter_test.cpp
   # schema_rev 12：隐私遮罩状态机（假后端；真窗口在 win_media 的 MSVC 单测里验）。
   ${NYCDESK_TEST_DIR}/session_control_test.cpp
   # schema_rev 13：会话锁状态观察（去重 / 未知 vs 解锁 / 注销幂等；真通知在 win_media 单测里验）。
@@ -199,6 +204,9 @@ foreach(suite
     receive_sec
     relay_prelude
     capture_plan
+    frame_change
+    text_mask
+    region_filter
     session_control
   )
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
@@ -223,7 +231,7 @@ add_test(NAME peer_args COMMAND peer_args_test)
 
 # 助手服务的纯逻辑用例（协议/控制命令/客户端分类/密钥文件）。
 # 单独一个二进制：它不依赖平台层，未来即便服务只剩 Windows 实现，这四组也能在任何机器上跑。
-foreach(suite unlock_protocol unlock_control unlock_client unlock_keyfile unlock_service_json)
+foreach(suite unlock_protocol unlock_control unlock_client unlock_keyfile unlock_service_json unlock_inject_guard)
   add_test(NAME ${suite} COMMAND unlock_service_tests --filter=${suite})
 endforeach()
 

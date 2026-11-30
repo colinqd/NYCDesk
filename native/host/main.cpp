@@ -19,8 +19,10 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +37,7 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/host_settings.hpp"
 #include "nycdesk/log/event.hpp"
+#include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/frame_scale.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/platform/display.hpp"
@@ -96,6 +99,7 @@ void PrintUsage() {
       "  --scale <0.25..1.0>    降规格：等比缩小系数（与 --max-width 二选一）\n"
       "  --frames <N>           发满 N 帧停发并打印 video_tx（0 = 不限，默认 0）\n"
       "  --stimulus-bmp <path>  用一张 BMP 作为每帧内容（不需要真实桌面捕获）\n"
+      "  --stimulus-frame-ms <N>  --stimulus-seq 的每帧时长（默认 33ms ≈ 30fps）\n"
       "  --display <id>         捕获显示器编号（默认 0）\n"
       "  --capture <wgc|dxgi|gdi> 强制捕获后端（默认按阶梯选 wgc）\n"
       "  --print-caps           探测并打印本机编码能力（QueryCaps）后退出（不监听）\n"
@@ -384,8 +388,93 @@ int main(int argc, char** argv) {
       config.video_frames = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;
     }
+    if (is("--duration-ms") && has_value) {
+      config.video_duration_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (is("--no-static-skip")) {
+      // 对照测量开关：同一段内容在「改前/改后」两种行为下各跑一次，
+      // 数字才有可比性（谁也别拿两棵树上的旧数字来比）。
+      config.static_skip = false;
+      continue;
+    }
+    if (is("--static-heartbeat-fps") && has_value) {
+      config.static_heartbeat_fps =
+          static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (is("--static-cell-threshold") && has_value) {
+      const unsigned long value = std::strtoul(argv[++index], nullptr, 10);
+      config.change.cell_threshold = static_cast<std::uint8_t>(value > 255 ? 255 : value);
+      continue;
+    }
+    if (is("--text-protect") && has_value) {
+      const unsigned long value = std::strtoul(argv[++index], nullptr, 10);
+      if (value > 2) {
+        std::fprintf(stderr, "--text-protect 只接受 0|1|2，收到: %s\n", argv[index]);
+        return 2;
+      }
+      config.region_filter.text_sharpen = static_cast<std::uint8_t>(value);
+      continue;
+    }
+    if (is("--region-smooth") && has_value) {
+      const unsigned long value = std::strtoul(argv[++index], nullptr, 10);
+      if (value > 2) {
+        std::fprintf(stderr, "--region-smooth 只接受 0|1|2，收到: %s\n", argv[index]);
+        return 2;
+      }
+      config.region_filter.background_smooth = static_cast<std::uint8_t>(value);
+      continue;
+    }
     if (is("--stimulus-bmp") && has_value) {
       config.stimulus_bmp = argv[++index];
+      continue;
+    }
+    if (is("--stimulus-seq") && has_value) {
+      // 帧序列激励（复现「窗口在动」的一条可控、可重复的内容）：
+      // 目录里按文件名排序的 *.bmp 轮流播放，索引由**会话时间**决定（见 HostConfig 的说明）。
+      const std::string directory = argv[++index];
+      std::error_code error;
+      std::vector<std::string> paths;
+      for (const auto& entry : std::filesystem::directory_iterator(directory, error)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".bmp") {
+          paths.push_back(entry.path().string());
+        }
+      }
+      std::sort(paths.begin(), paths.end());
+      if (paths.empty()) {
+        std::fprintf(stderr, "--stimulus-seq 目录里没有 .bmp：%s\n", directory.c_str());
+        return 2;
+      }
+      for (const std::string& path : paths) {
+        std::vector<std::uint8_t> pixels;
+        int width = 0;
+        int height = 0;
+        const nycdesk::Status loaded = nycdesk::media::ReadBmpBgra32(path, &pixels, &width, &height);
+        if (!IsOk(loaded)) {
+          std::fprintf(stderr, "读取激励帧 %s 失败（%s）\n", path.c_str(),
+                       nycdesk::StatusName(loaded));
+          return 2;
+        }
+        if (!config.stimulus_frames.empty() &&
+            (width != config.stimulus_frame_width || height != config.stimulus_frame_height)) {
+          std::fprintf(stderr, "激励帧尺寸不一致：%s 是 %dx%d，前面的是 %dx%d\n",
+                       path.c_str(), width, height, config.stimulus_frame_width,
+                       config.stimulus_frame_height);
+          return 2;
+        }
+        config.stimulus_frame_width = width;
+        config.stimulus_frame_height = height;
+        config.stimulus_frames.push_back(std::move(pixels));
+      }
+      std::printf("stimulus_seq frames=%zu size=%dx%d\n", config.stimulus_frames.size(),
+                  config.stimulus_frame_width, config.stimulus_frame_height);
+      std::fflush(stdout);
+      continue;
+    }
+    if (is("--stimulus-frame-ms") && has_value) {
+      config.stimulus_frame_interval_ms =
+          static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;
     }
     if (is("--display") && has_value) {

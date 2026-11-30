@@ -21,6 +21,9 @@ add_library(nycdesk_unlock_core STATIC
   src/keyfile.cpp
   # 服务状态名与 ctl 的 --json 输出（纯逻辑：单测钉住 service/running 一致性）。
   src/service_state.cpp
+  # 注入前的前置条件（锁态 / 安全桌面名 / 活动会话 / 单机注入者互斥）：纯逻辑，
+  # 所以四条拒绝路径能在 MinGW 单测里跑，不需要在用户桌面上做真注入去"验证"闸门。
+  src/inject_guard.cpp
   src/service_json.cpp
 )
 target_include_directories(nycdesk_unlock_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -84,6 +87,7 @@ add_executable(unlock_service_tests
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_client_test.cpp
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_keyfile_test.cpp
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_service_json_test.cpp
+  ${NYCDESK_UNLOCK_TEST_DIR}/unlock_inject_guard_test.cpp
 )
 target_include_directories(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_TEST_DIR})
 target_link_libraries(unlock_service_tests PRIVATE nycdesk_unlock_core)
