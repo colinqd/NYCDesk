@@ -30,7 +30,48 @@ const List<int> kAllowedFps = <int>[10, 15, 20, 30, 60];
 const List<int> kAllowedMaxWidths = <int>[0, 1280, 960, 640];
 
 /// 目标码率候选（0 = 不限制 = 不传 --bitrate）。
-const List<int> kAllowedBitrates = <int>[0, 3000, 1500, 800, 300];
+const List<int> kAllowedBitrates = <int>[0, 4000, 3000, 2000, 1500, 800, 300];
+
+/// 画质预设：**分辨率和码率合起来才是"清晰度"**，所以一次给两个值。
+///
+/// 为什么不是两个下拉框：用户看到「分辨率上限 / 目标码率」两个独立控件时，
+/// 只会改其中一个，然后得到"640 宽 + 4000 kbps"（糊）或"不缩放 + 300 kbps"（一动就花）。
+/// 实测就是这么被困在糊画质里的：设置里留着 640 / 300，他自己并不知道这两个数合起来做了什么。
+enum QualityPreset {
+  sharp('清晰（推荐）', 0, 4000),
+  balanced('均衡', 1280, 2000),
+  economy('流畅 / 省流', 960, 800),
+  custom('自定义（高级）', null, null);
+
+  const QualityPreset(this.label, this.maxWidth, this.bitrateKbps);
+
+  final String label;
+
+  /// null 只出现在 [custom]：那两个值由高级区自己决定。
+  final int? maxWidth;
+  final int? bitrateKbps;
+
+  bool get isPreset => this != custom;
+}
+
+/// 当前设置落在哪一档；两个值都不等于任何预设时是 [QualityPreset.custom]。
+QualityPreset qualityPresetFor(ControlledSettings settings) {
+  for (final QualityPreset preset in QualityPreset.values) {
+    if (preset.isPreset &&
+        preset.maxWidth == settings.maxWidth &&
+        preset.bitrateKbps == settings.bitrateKbps) {
+      return preset;
+    }
+  }
+  return QualityPreset.custom;
+}
+
+/// 「低于均衡」的旧值：`--max-width` 压到 640 及以下、码率 500 及以下。
+///
+/// 这批值只会来自两类人：早期的省流默认值，或者被"分辨率/码率各调一半"绕进去的人。
+/// 两种情况都该被纠正一次并告知——但只纠正**一次**（见 `qualityMigrationApplied`）。
+bool isLegacyLowQuality(int maxWidth, int bitrateKbps) =>
+    maxWidth > 0 && maxWidth <= 640 && bitrateKbps > 0 && bitrateKbps <= 500;
 
 /// 捕获档位。`auto` 不带 `--capture`，交给宿主的平台档位表决定（Windows: WGC→DXGI→GDI）。
 enum CapturePreference {
@@ -96,6 +137,16 @@ class ControlledSettings {
 
   final CapturePreference capture;
   final int fps;
+
+  QualityPreset get qualityPreset => qualityPresetFor(this);
+
+  /// 选一个预设 = 同时改分辨率与码率（自定义档不动现值）。
+  ControlledSettings withQualityPreset(QualityPreset preset) {
+    if (!preset.isPreset) {
+      return this;
+    }
+    return copyWith(maxWidth: preset.maxWidth, bitrateKbps: preset.bitrateKbps);
+  }
 
   /// 画面宽度上限（0 = 不缩放），映射到 --max-width。弱网下这是唯一能让 1080p 出画的旋钮。
   final int maxWidth;
@@ -259,6 +310,8 @@ class DesktopSettings {
     this.diagnosticsOverlay = false,
     this.closeToTrayNoticeDisabled = false,
     this.loadWarning,
+    this.qualityMigrationNotice,
+    this.qualityMigrationApplied = false,
   });
 
   final int schema;
@@ -278,16 +331,27 @@ class DesktopSettings {
   /// 不抛异常是刻意的：设置文件坏掉不该让用户连设置页都进不去——那正是他要去修它的地方。
   final String? loadWarning;
 
+  /// 本次启动把旧的低画质设置挪到了均衡档；null = 没挪。
+  ///
+  /// 为什么要留一句：用户以为"我是这么设的"，程序却改了。不说一声，下次他会以为是 bug。
+  final String? qualityMigrationNotice;
+
+  /// 画质迁移是否已经做过。**迁移只做一次**：用户后来自己把码率调回 300、
+  /// 宽度调回 640（高级区确实允许），不该每次启动都被改回去。
+  final bool qualityMigrationApplied;
+
   DesktopSettings copyWith({
     ControlledSettings? controlled,
     bool? diagnosticsOverlay,
     bool? closeToTrayNoticeDisabled,
+    bool? qualityMigrationApplied,
   }) =>
       DesktopSettings(
         schema: schema,
         controlled: controlled ?? this.controlled,
         diagnosticsOverlay: diagnosticsOverlay ?? this.diagnosticsOverlay,
         closeToTrayNoticeDisabled: closeToTrayNoticeDisabled ?? this.closeToTrayNoticeDisabled,
+        qualityMigrationApplied: qualityMigrationApplied ?? this.qualityMigrationApplied,
       );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -295,6 +359,7 @@ class DesktopSettings {
         'controlled': controlled.toJson(),
         'diagnostics_overlay': diagnosticsOverlay,
         'close_to_tray_notice_disabled': closeToTrayNoticeDisabled,
+        'quality_migration': qualityMigrationApplied,
       };
 
   String encode() => const JsonEncoder.withIndent('  ').convert(toJson());
@@ -319,12 +384,30 @@ class DesktopSettings {
     final Object? controlled = raw['controlled'];
     final Object? overlay = raw['diagnostics_overlay'];
     final Object? notice = raw['close_to_tray_notice_disabled'];
+    final Object? migrated = raw['quality_migration'];
+    ControlledSettings settings = controlled is Map<String, Object?>
+        ? ControlledSettings.fromJson(controlled)
+        : const ControlledSettings();
+    if (!(migrated is bool && migrated) &&
+        isLegacyLowQuality(settings.maxWidth, settings.bitrateKbps)) {
+      final int oldWidth = settings.maxWidth;
+      final int oldKbps = settings.bitrateKbps;
+      settings = settings.withQualityPreset(QualityPreset.balanced);
+      return DesktopSettings(
+        controlled: settings,
+        diagnosticsOverlay: overlay is bool ? overlay : false,
+        closeToTrayNoticeDisabled: notice is bool ? notice : false,
+        qualityMigrationApplied: true,
+        qualityMigrationNotice: '检测到旧的省流设置（≤ $oldWidth 宽 · $oldKbps kbps），'
+            '已切到「均衡」（≤ ${QualityPreset.balanced.maxWidth} 宽 · '
+            '${QualityPreset.balanced.bitrateKbps} kbps）。想在弱网下省流量可到设置里改回「流畅 / 省流」。',
+      );
+    }
     return DesktopSettings(
-      controlled: controlled is Map<String, Object?>
-          ? ControlledSettings.fromJson(controlled)
-          : const ControlledSettings(),
+      controlled: settings,
       diagnosticsOverlay: overlay is bool ? overlay : false,
       closeToTrayNoticeDisabled: notice is bool ? notice : false,
+      qualityMigrationApplied: migrated is bool && migrated,
     );
   }
 }
@@ -397,11 +480,20 @@ class SettingsStore {
     final DesktopSettings decoded = DesktopSettings.decode(text);
     final (ControlledSettings migrated, String? cleared) =
         migrateLegacySignalingHost(decoded.controlled);
-    if (cleared == null) {
-      return _cached = decoded;
+    final DesktopSettings result =
+        cleared == null ? decoded : decoded.copyWith(controlled: migrated);
+    if (cleared != null) {
+      debugPrint('[nycdesk] settings.migrate cleared signaling_host=$cleared');
     }
-    debugPrint('[nycdesk] settings.migrate cleared signaling_host=$cleared');
-    return _cached = decoded.copyWith(controlled: migrated);
+    if (result.qualityMigrationNotice != null) {
+      // 画质迁移必须**落盘**：只在内存里改，下次启动又会读到旧值并再提示一次；
+      // 而且用户随后在高级区把值调回 640/300 时，没有这面旗子就会被再次覆盖。
+      debugPrint('[nycdesk] settings.migrate quality='
+          '${result.controlled.maxWidth}/${result.controlled.bitrateKbps}');
+      await save(result);
+      return result;
+    }
+    return _cached = result;
   }
 
   Future<void> save(DesktopSettings settings) async {
