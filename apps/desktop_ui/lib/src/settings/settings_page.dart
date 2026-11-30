@@ -337,8 +337,10 @@ class _SettingsPageState extends State<SettingsPage> {
       return;
     }
     final String pairCode = _pairCode.text.trim();
-    if (pairCode.isNotEmpty && !RegExp(r'^[0-9]{6}$').hasMatch(pairCode)) {
-      setState(() => _controlledError = '固定配对码必须是 6 位数字（留空 = 每次授权现生成）');
+    // 必填：服务端不再下发随机码，空码的注册会被 PAIR_CODE_REQUIRED 拒掉。
+    // 与其让用户在「允许被控」上撞一个服务端错误，不如在这里当场拦住。
+    if (!RegExp(r'^[0-9]{6}$').hasMatch(pairCode)) {
+      setState(() => _controlledError = '配对码必填：6 位数字（长期有效，改码后旧码立即失效）');
       return;
     }
     final String signalingHost = _signalingHost.text.trim();
@@ -1102,6 +1104,28 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         const SizedBox(height: 8),
+        const SizedBox(height: 16),
+        // 配对码是**唯一凭证**：服务端不再下发随机码，没有码就起不了被控端，
+        // 所以它不能藏在折叠区里——服务端拒的是 "没带码的注册"，用户却会以为是网络问题。
+        TextField(
+          key: const Key('settingsPairCodeField'),
+          controller: _pairCode,
+          keyboardType: TextInputType.number,
+          inputFormatters: <TextInputFormatter>[
+            FilteringTextInputFormatter.digitsOnly,
+            LengthLimitingTextInputFormatter(6),
+          ],
+          decoration: InputDecoration(
+            labelText: '配对码（必填，6 位数字）',
+            helperText: '长期有效，直到你修改；改码后旧码立即失效。没有码不能启动被控端。',
+            errorText: _pairCode.text.trim().isEmpty || _pairCode.text.trim().length != 6
+                ? "需要 6 位数字"
+                : null,
+            border: const OutlineInputBorder(),
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 8),
         // 折叠起来：这两项是可选的高级项，展开会把「保存被控端参数」顶到屏幕外，
         // 而用户日常只改帧率/端口/开关。默认收起，需要时再展开。
         ExpansionTile(
@@ -1114,22 +1138,6 @@ class _SettingsPageState extends State<SettingsPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-        const SizedBox(height: 16),
-                  TextField(
-                    key: const Key('settingsPairCodeField'),
-                    controller: _pairCode,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: <TextInputFormatter>[
-                      FilteringTextInputFormatter.digitsOnly,
-                      LengthLimitingTextInputFormatter(6),
-                    ],
-                    decoration: const InputDecoration(
-                      labelText: '固定配对码（可选）',
-                      helperText: '留空 = 每次授权现生成一个；填了就一直用这六位（方便写在备注里）',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
                   Text('信令（可选）', style: theme.textTheme.titleSmall),
                   const SizedBox(height: 4),
                   Text(

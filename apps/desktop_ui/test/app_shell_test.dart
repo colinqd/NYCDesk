@@ -15,7 +15,7 @@ void main() {
     launcher = FakeLauncher();
     controlled = ControlledSessionController(
       launcher: launcher,
-      generatePairCode: () => '310002',
+      fixedPairCode: () => '310002',
     );
   });
 
