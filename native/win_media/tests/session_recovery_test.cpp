@@ -24,6 +24,16 @@
 //
 // 三个用例都断言同一件事：**故障窗口过去之后，客户端还能继续收到（新）帧**。
 // 修复前它们全红 —— 这正是用户报的「连上之后会话中途画面丢失，日志里什么都没有」。
+//
+// 激励内容必须**每帧整屏都变**，这不是为了「给编码器点活干」：静止判定按 16px 格的
+// 平均亮度差分（frame_change.hpp），只动一个字节在格子里会被平均成 0，于是 30fps 的
+// 「会动的桌面」被判成静止，跳帧后客户端每 3 秒只剩 1 帧心跳 —— 恢复用例会假红（2026-11-30
+// 在 MSVC ctest 上实测：`after_3s=3`、`video_static leave skipped=16`）。要验的是
+// 「故障之后帧能回来」，激励就得先真的是一段在动的画面。
+//
+// 第四个用例反过来：真静止画面（像素一个都不变）遇到同样的粘性故障，恢复之后心跳帧
+// 必须重新到达，且恢复后的第一帧必须是关键帧 —— 否则主控端在静默期后没有参考帧，
+// 收到的心跳也解不出来。
 
 #define WIN32_LEAN_AND_MEAN
 
@@ -98,6 +108,9 @@ struct CaptureScript {
   // 会话的画面永久停掉」的那条路径。
   std::uint32_t bad_stride_from{0};
   std::uint32_t bad_stride_count{0};
+  // 激励是「会动的桌面」还是「真静止桌面」。恢复用例要用前者（否则静止判定会接管），
+  // 心跳用例要用后者（它验的正是静止画面下恢复后还能不能出画）。
+  bool vary_content{true};
 };
 
 class ScriptedCapture final : public nycdesk::media::CaptureBackend {
@@ -182,9 +195,14 @@ class ScriptedCapture final : public nycdesk::media::CaptureBackend {
     if (buffer_.size() < bytes) {
       buffer_.assign(bytes, 0x40);
     }
-    // 内容每帧变一点：编码器要真的有东西可编（全同帧在静止桌面检测上没有意义，且
-    // 会让「帧有没有在动」这类断言失去分辨力）。
-    buffer_[0] = static_cast<std::uint8_t>(frames_);
+    // 逐行填一次（不是逐像素算），但「会动的桌面」**整屏每帧都在变**：静止判定按 16px 格取
+    // 平均亮度，一格里改一个字节等于没改；扫描线每帧下移 8 行，任何一格的平均亮度都变。
+    for (std::uint32_t y = 0; y < height; ++y) {
+      const std::uint8_t value = script_.vary_content
+                                     ? static_cast<std::uint8_t>(y + frames_ * 8u)
+                                     : static_cast<std::uint8_t>(0x40);
+      std::memset(buffer_.data() + static_cast<std::size_t>(y) * stride, value, stride);
+    }
     out->data = buffer_.data();
     out->capacity = buffer_.size();
     out->size = bytes;
@@ -210,14 +228,23 @@ class ScriptedCapture final : public nycdesk::media::CaptureBackend {
   std::uint64_t fault_at_ms_{0};
 };
 
-// 客户端观测点：每收到一帧解出来的画面就记一条（时间 + 尺寸）。
+// 客户端观测点：每收到一帧解出来的画面就记一条（时间 + 尺寸 + 是不是关键帧）。
+// 关键帧要单独记：静默期之后主控端的参考链已经断了，收到一帧 P frame 也解不出来，
+// 所以「恢复后出画」的真正判据是「恢复后收到过 IDR」。
 struct FrameLog {
+  struct Entry {
+    std::uint64_t ms;
+    std::uint16_t width;
+    std::uint16_t height;
+    bool keyframe;
+  };
+
   mutable std::mutex mutex;
-  std::vector<std::pair<std::uint64_t, std::pair<std::uint16_t, std::uint16_t>>> frames;
+  std::vector<Entry> frames;
 
   void Add(const nycdesk::media::DecodedFrame& frame) {
     std::lock_guard<std::mutex> lock(mutex);
-    frames.emplace_back(NowMs(), std::make_pair(frame.width, frame.height));
+    frames.push_back(Entry{NowMs(), frame.width, frame.height, frame.keyframe});
   }
 
   std::size_t Count() const {
@@ -229,7 +256,18 @@ struct FrameLog {
     std::lock_guard<std::mutex> lock(mutex);
     std::size_t count = 0;
     for (const auto& item : frames) {
-      if (item.first >= since_ms) {
+      if (item.ms >= since_ms) {
+        ++count;
+      }
+    }
+    return count;
+  }
+
+  std::size_t CountKeyframesAfter(std::uint64_t since_ms) const {
+    std::lock_guard<std::mutex> lock(mutex);
+    std::size_t count = 0;
+    for (const auto& item : frames) {
+      if (item.ms >= since_ms && item.keyframe) {
         ++count;
       }
     }
@@ -238,7 +276,10 @@ struct FrameLog {
 
   std::pair<std::uint16_t, std::uint16_t> LastSize() const {
     std::lock_guard<std::mutex> lock(mutex);
-    return frames.empty() ? std::make_pair<std::uint16_t, std::uint16_t>(0, 0) : frames.back().second;
+    if (frames.empty()) {
+      return std::make_pair<std::uint16_t, std::uint16_t>(0, 0);
+    }
+    return std::make_pair(frames.back().width, frames.back().height);
   }
 };
 
@@ -382,6 +423,42 @@ void RunEncoderFaultCase() {
               capture.frames());
 }
 
+// 用例 4：静止桌面 + 粘性捕获失效（同一个故障，另一种内容）。
+//
+// 为什么必须单独有用例：静止判定会把「一段时间没人碰」的桌面按 1fps 心跳发帧，
+// 于是一条恢复链路即使完全修好，客户端在 3 秒窗口里也只该看到 2~3 帧 —— 拿用例 1 的
+// 「≥20 帧」去套静止画面，要么逼着实现放弃跳帧，要么逼着把断言改小，两者都是错的方向。
+// 这里验的是静止画面下恢复链路的**两条**真实要求：心跳要重新开始（画面不再永久定格），
+// 而且恢复后必须补一个 IDR（静默期之后主控端的参考链已经断了，只发 P frame 等于没恢复）。
+void RunStaticHeartbeatCase() {
+  CaptureScript script;
+  script.break_at_frame = 20;
+  script.vary_content = false;
+  ScriptedCapture capture(script);
+  const std::uint16_t port = ReserveFreePort();
+  CHECK(port != 0);
+
+  auto host = StartHost(&capture, port, 30);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+  FrameLog log;
+  const std::uint64_t fault_seen_ms = NowMs();
+  const Status client_status = RunVideoClientFor(port, 6, &log);
+  // 故障在第 20 帧（≈0.7s）出现，break_ms=1500 之后才允许恢复；IDR 在恢复那一拍发出，
+  // 所以关键帧从「故障 + 1.5s」开始数。心跳按默认 1fps，后 3 秒至少 2 帧。
+  const std::size_t resumed = log.CountAfter(fault_seen_ms + 3000);
+  const std::size_t keyframes = log.CountKeyframesAfter(fault_seen_ms + 1500);
+
+  StopHost(host);
+
+  CHECK(nycdesk::IsOk(client_status));
+  CHECK(capture.inits() >= 2);
+  CHECK(resumed >= 2);
+  CHECK(keyframes >= 1);
+  std::printf("[static] decoded=%zu after_3s=%zu keyframes=%zu inits=%u frames=%u\n", log.Count(),
+              resumed, keyframes, capture.inits(), capture.frames());
+}
+
 int main() {
   WSADATA wsa{};
   if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -391,6 +468,7 @@ int main() {
   RunStickyCaptureCase();
   RunResizeCase();
   RunEncoderFaultCase();
+  RunStaticHeartbeatCase();
   ::WSACleanup();
   if (g_failures == 0) {
     std::printf("session_recovery: PASS\n");
