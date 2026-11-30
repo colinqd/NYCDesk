@@ -242,6 +242,11 @@ List<String> controlledHostArguments({
   }
   if (!settings.allowRemoteInput) {
     arguments.add('--no-input');
+  } else {
+    // 显式授权（2026-11-30 事故后）：宿主两个平台都要求 --allow-input，且进程环境里
+    // 必须有 NYCDESK_ALLOW_INJECT=1 —— 平台层还有一道同样的闸门。用户关掉「允许远程
+    // 输入」时这条不加，注入后端根本不会被创建。
+    arguments.add('--allow-input');
   }
   if (settings.tls == SessionTlsMode.plaintext) {
     // 不传 = TLS（宿主默认）。明文必须显式要求，绝不因为"忘了传"而降级。
@@ -291,10 +296,17 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
       ));
     }
     final File logFile = _newLogFile();
+    final ControlledSettings current = _settings();
+    // 只有用户明确允许远程输入时，才把注入闸门打开给这个子进程；其余情况环境里
+    // 没有这个变量，平台层的 Send() 会直接拒绝（双保险，任何一侧漏了都不会注入）。
+    final Map<String, String> childEnvironment = <String, String>{
+      ...environment,
+      if (current.allowRemoteInput) 'NYCDESK_ALLOW_INJECT': '1',
+    };
     final Process process = await Process.start(
       exe,
-      controlledHostArguments(pairCode: pairCode, settings: _settings()),
-      environment: environment,
+      controlledHostArguments(pairCode: pairCode, settings: current),
+      environment: childEnvironment,
     );
     return _DartHostProcess(process, logFile: logFile);
   }

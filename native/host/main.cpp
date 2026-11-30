@@ -43,6 +43,7 @@
 #include "nycdesk/platform/display.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/host_runner.hpp"
+#include "nycdesk/session/inject_gate.hpp"
 #include "nycdesk/session/relay_grant.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
@@ -791,12 +792,19 @@ int main(int argc, char** argv) {
     }
     // 注入授权：Linux 侧默认**拒绝**（长驻不等于默认放权），必须显式 --allow-input；
     // Windows 侧保持既有行为（默认允许），否则历史脚本会静默退化成「只传画面」。
-#if defined(_WIN32)
-    const bool input_authorized = !no_input && (allow_input_explicit ? allow_input : true);
-#else
+    // 2026-11-30 事故后统一口径：**两个平台都必须显式 --allow-input**，而且平台层还有
+    // 一道 NYCDESK_ALLOW_INJECT=1 的闸门（见 win_media/input_win.cpp）。原因：本机压测
+    // 起宿主时默认带上了注入后端，一条输入落进了用户当时的焦点窗口。
+    // "长驻"不等于"默认授权"，Windows 也不再例外。
     const bool input_authorized = allow_input && !no_input;
-#endif
-    if (!config.echo_only && input_authorized) {
+    const bool inject_env_ok = nycdesk::session::AllowInjectEnv();
+    if (input_authorized && !inject_env_ok) {
+      std::fprintf(stderr,
+                   "host: 远程输入需要 NYCDESK_ALLOW_INJECT=1（环境闸门），本次只传画面\n");
+      std::printf("input_authorization=denied reason=no-allow-inject-env\n");
+      std::fflush(stdout);
+    }
+    if (!config.echo_only && input_authorized && inject_env_ok) {
       config.input = &engine->input();
     }
     if (no_input) {
@@ -809,7 +817,9 @@ int main(int argc, char** argv) {
                    "本次会话只传画面\n");
       std::printf("input_authorization=denied reason=no-allow-input\n");
       std::fflush(stdout);
-    } else {
+    } else if (inject_env_ok) {
+      // 三段条件齐了才算 granted：显式 --allow-input + 没被 --no-input 关掉 + 环境闸门开着。
+      // 少了最后一档还打 granted，日志就成了"授权了却没生效"的假证据（rebase 到新 main 时踩到过）。
       std::printf("input_authorization=granted\n");
       std::fflush(stdout);
     }

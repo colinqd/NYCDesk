@@ -50,6 +50,15 @@ void main() {
   test('关掉「允许远程输入」→ --no-input；开着不传', () {
     expect(argsFor(const ControlledSettings(allowRemoteInput: false)), contains('--no-input'));
     expect(argsFor(const ControlledSettings(allowRemoteInput: true)), isNot(contains('--no-input')));
+    // 2026-11-30 事故后：开着必须**显式** --allow-input（宿主两个平台都不再默认放权）。
+    expect(
+      argsFor(const ControlledSettings(allowRemoteInput: true)),
+      contains('--allow-input'),
+    );
+    expect(
+      argsFor(const ControlledSettings(allowRemoteInput: false)),
+      isNot(contains('--allow-input')),
+    );
   });
 
   test('明文是显式开关：只有选了明文才传 --insecure-plaintext', () {
