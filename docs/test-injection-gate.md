@@ -1,72 +1,45 @@
-# 测试套件的真实注入门（`NYCDESK_ALLOW_INJECT`）
-
-## 为什么有这条规则
-
-`ctest` 是**在用户自己的工作机上**跑的，不是只在 CI 的无头会话里跑。而 `local_input_test`
-的第 4 层「真实投递层」要验证 `SendInput → Raw Input → 采集器`，它在**探测阶段**就会真注入：
-
-- 一条滚轮（`MOUSEEVENTF_WHEEL`，会滚用户当时前台窗口的内容）；
-- 一对 `Left Shift`（键盘注入通道的探测，刻意选不产生字符的键）。
-
-在无头/锁屏会话里这些会被系统拒掉（`ERROR_ACCESS_DENIED` 或 `inserted=0`），所以 CI 上看不出问题。
-但在用户自己的桌面上它们会**成功**——于是每跑一次 `ctest`，用户当时的前台窗口就可能多出几个按键。
-
-2026-11-30 的现场就是这么来的：`15:52:10.664` 的 `INJECTED Shift+A` 与跑 ctest 的时刻对得上，
-用户把它当成了「远端莫名多出一个 a」的产品 bug。
+# 测试与工具不许向用户桌面注入输入（2026-11-30 定）
 
 ## 规则
 
-**任何往系统里真注入事件的测试/探针，默认零注入。** 判据两条，任一不满足就整层不跑（连探测也不跑）：
+**`native/win_media/tests`、`tests/`、`tools/` 下的任何代码都不许调用 `SendInput` /
+`keybd_event` / `mouse_event` / `SendKeys`。** 不是「加闸门默认关」，是**不得存在**。
 
-| 判据 | 取值 | 说明 |
+理由不是洁癖：`ctest` 跑在**用户自己的工作机**上。一条「默认关闭、开个环境变量才跑」的注入路径，
+在用户机器上只要有人误开一次、或者某个脚本替你设了那个变量，就会再往他正在打字的窗口里打进去一个字。
+一个默认关闭的坏路径仍然是坏路径——所以 2026-11-30 我们把它**删掉**了，而不是继续加条件。
+
+要验注入链路，用假后端（`FeedRawMouseForTest` / `FeedRawKeyboardForTest`、`FakeInputBackend`）。
+要验真实投递，只能在**用户同意的窗口**里手工做，验收证据是全局钩子日志零注入，不是测试变绿。
+
+## 2026-11-30 删掉了什么
+
+| 位置 | 删掉的 | 为什么 |
 |---|---|---|
-| `NYCDESK_ALLOW_INJECT` | 必须是 `1` | 注入是**运维动作**：跑测试的人显式声明「这台机器现在可以被打字/滚动」。没声明 → `reason=no_allow_inject` |
-| 前台窗口归属 | pid 必须是**本进程** | `GetForegroundWindow` 的 pid ≠ 本进程 → 说明有人正在用桌面，注入会落进别人的窗口 → `reason=foreground_owned_by_other` |
+| `native/win_media/tests/local_input_test.cpp` | 整条「真实投递层」：`SessionProbe`/`QuerySessionProbe`、`InjectionProbe`/`ProbeInjection`、`SendOne`、`SendMouseMoveRelative`/`SendWheel`/`SendKeyScan`、`WaitUntil`、环境能力门与 77 退出（约 380 行） | 它的**能力探测本身**就会真注入一条滚轮（会滚用户前台窗口的内容）加一对 `Left Shift`。15:52 与 16:24 两次 `a` / `Shift+A` 都落在用户正在打字的 Capy 窗口里 |
+| `native/win_media/CMakeLists.txt` | `set_tests_properties(local_input PROPERTIES SKIP_RETURN_CODE 77)` 与「无头会话跳过」那段说明 | 没有注入层之后不再有「环境不支持」这种跳过，`local_input` 正常 `Passed` |
+| `tests/hil/gcad0/probe/win_capture_probe.cpp` | `--wake` 开关与 `WakeDisplay()`（一次 1 像素鼠标微动 + `ES_DISPLAY_REQUIRED`） | 唤醒效应无法用假输入替代，按「做不到就删掉这个开关」处理；显示器休眠时请直接看 `--diagnose` 输出判断，而不是靠一次微动把它叫醒 |
 
-两条都过才允许注入；允许之后原来的会话探测（桌面身份 + 逐类试注入）与断言一条都不放宽。
+删掉的两层**不是**没被别的东西覆盖：映射、状态机、录放一致性全部由假后端断言；`local_input`
+仍然覆盖 `Start/Stop/ReleaseAll`、「停止后不再回调」。
 
-## 行为
-
-```
-# 默认（没设环境变量）
-INJECT_GATE=BLOCKED reason=no_allow_inject detail=<none>
-REAL_RAW_INPUT=SKIPPED reason=no_allow_inject
-...
-SKIPPED: local_input（能力层 1~3、5 已全部通过；第 4 层真实投递未验证：注入门未开：no_allow_inject ...）
-# 退出码 77 → ctest 记 **Skipped**（不是 Passed，也不是 Failed）
-```
-
-`SKIP_RETURN_CODE 77` 是 `native/win_media/CMakeLists.txt` 里给 `local_input` 设的属性。
-**77 必须配这条属性**：ctest 只认这个属性，否则 77 会被记成 Failed——「护栏生效」就会表现成一片红。
-
-要真的验投递层，先确认没人用这台机器（或者先让被测程序自己占住前台），再：
-
-```powershell
-$env:NYCDESK_ALLOW_INJECT = "1"
-ctest -R local_input --output-on-failure
-```
-
-跑完把变量清掉（`Remove-Item Env:NYCDESK_ALLOW_INJECT`），别留在用户的环境里。
-
-## 适用面（本仓库全部真注入点）
-
-| 位置 | 性质 | 门 |
-|---|---|---|
-| `native/win_media/tests/local_input_test.cpp` | ctest `local_input`，探测 + 投递层真注入 | 已加（本文件描述的两条判据） |
-| `tests/hil/gcad0/probe/win_capture_probe.cpp` 的 `--wake` | 手工探针，`SendInput` 一次 1 像素微动（唤醒显示合成） | 已加（同一条环境变量；未开闸打印 `WAKE=SKIPPED reason=no_allow_inject`） |
-| `native/unlock_service/src/{helper_win,inject_win}.cpp` | **产品代码**（解锁时真的打口令） | 不适用：不是测试路径；它的调用方是用户显式触发的解锁动作 |
-| `native/win_media/input_win.cpp` | **产品代码**（被控端注入后端） | 不适用：同上，由会话驱动 |
-| `tests/native/*` | 纯逻辑 | 不注入：`SendInput` 只出现在注释与 `ToSendInputAbsolute`（坐标数学）里 |
-
-判断方法（改完/新增测试时自查）：
+## 自查（改完测试/工具就跑这一条）
 
 ```bash
-grep -rn "SendInput\|keybd_event\|mouse_event" native/win_media/tests tests/ | grep -v '//'
+grep -rn "SendInput\|keybd_event\|mouse_event" native/win_media/tests tests tools
 ```
 
-凡命中且**真调用**的，必须有这条门；纯注释与命名（`ToSendInputAbsolute`）不算。
+期望输出是**空**。（`grep` 会命中 `tests/native/display_map_test.cpp` 里的
+`ToSendInputAbsolute` 这类**纯数学函数名**，它是「归一化到 0..65535」的换算，不调用任何注入 API；
+命中它属于命名噪声，不算违规。）
+
+产品代码不在此列：`native/win_media/input_win.cpp`（被控端注入后端）与
+`native/unlock_service/{inject_win,helper_win}.cpp`（解锁时真打口令）是**产品能力**，保留；
+但它们必须有显式入口与闸门，并且在文档里写清什么情况下闸门会被绕过。
 
 ## 相关
 
-- `docs/input-selftest.md`：CLI 侧 `--input-selftest` 的同一套规矩（环境变量开闸 + 回声门）。
-  两处用**同一个** `NYCDESK_ALLOW_INJECT` 名字，理由相同：往用户桌面上打字必须由人显式同意一次。
+- `docs/input-selftest.md`：CLI 侧 `--input-selftest` 的护栏（环境变量开闸 + 回声门）。那是产品
+  CLI 的一次性自检，不是测试套件；它保留闸门，因为用户可能真的要用它验链路。
+- 事故链：2026-11-30 的「幽灵 a」绕了五轮（bench → SYSTEM 服务 → 托盘脚本 → ctest 真实投递层 →
+  Android 注册失败），每一轮都在处理表面。**同一个症状第二次出现时，停止打补丁，回头做归因。**

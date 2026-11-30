@@ -47,5 +47,8 @@ nycdesk_client.exe --host 127.0.0.1 --port 47777 --input-script tests/fixtures/i
 
 ## 相关
 
-测试套件里的同一套规矩（`ctest` 默认零注入、`NYCDESK_ALLOW_INJECT=1` 才允许真实投递）见
-`docs/test-injection-gate.md`。两处用同一个变量名，因为它们是同一件事：往用户桌面上打字必须由人显式同意一次。
+测试与工具侧**已经没有注入能力**：2026-11-30 把 ctest 的真实投递层与 HIL 探针的 `--wake` 整段删除了
+（不是加闸门——默认关闭的坏路径仍然是坏路径）。规矩与自查命令见 `docs/test-injection-gate.md`。
+
+本文件这一侧（产品 CLI 的一次性自检）保留 `NYCDESK_ALLOW_INJECT` 闸门：它由人显式发起、只服务
+「我要验一次链路」这件事，而不是每次跑测试都替用户做决定。
