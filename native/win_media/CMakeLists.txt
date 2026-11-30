@@ -407,6 +407,16 @@ add_test(NAME local_input COMMAND local_input_test)
 # 这类红是环境能力缺失，不是映射实现缺陷；不加这条，CI 无交互桌面时它会稳定红、把真失败淹没。
 set_tests_properties(local_input PROPERTIES SKIP_RETURN_CODE 77)
 
+# 注入闸门（2026-11-30 事故后）：没开 NYCDESK_ALLOW_INJECT 时，键盘/文本/鼠标三条路径
+# 必须一律返回 NotSupported，且**一个事件都不发**（闸门在 Send() 第一行，所以这份用例
+# 永远不会碰到真实投递）。环境里已经开闸时以 77 退出 = Skipped，绝不在开了闸的桌面上跑。
+add_executable(inject_gate_test tests/inject_gate_test.cpp)
+target_include_directories(inject_gate_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(inject_gate_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(inject_gate_test PRIVATE nycdesk_win_media user32)
+add_test(NAME inject_gate COMMAND inject_gate_test)
+set_tests_properties(inject_gate PROPERTIES SKIP_RETURN_CODE 77)
+
 # 设备身份：生成/持久化/重载同一公钥、DPAPI 密文、损坏文件隔离、文件 DACL。
 # 必须链接 nycdesk_win_media（device_identity.cpp 在里面）而不是只编源码：
 # 这样「DACL 是 secure_file 设的」这条被测性质与产品代码是同一份实现。
