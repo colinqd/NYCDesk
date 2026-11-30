@@ -45,6 +45,13 @@ data class SessionInfoState(
     val displayLabel: String? = null,
     /** 被控端设备 id（完整）；面板只显示短指纹。 */
     val deviceId: String? = null,
+    /**
+     * 被控端的自适应目标（`session.stats` 的 target_*，schema_rev 18）。
+     *
+     * 默认全 0 = **未启用**。这个 0 不许说成"目标码率 0 kbps"：那是"对方打算发零字节"，
+     * 与"没有自适应"是两件事，用户看到前者会以为链路彻底坏了。
+     */
+    val target: com.nycdesk.app.net.SessionTargets = com.nycdesk.app.net.SessionTargets(),
 )
 
 object SessionInfoText {
@@ -75,6 +82,22 @@ object SessionInfoText {
         val fpsText = String.format(java.util.Locale.US, "%.1f", fps)
         lines.add("画面：" + resolution + " · " + fpsText + " fps · " + state.kbps + " kbps")
         lines.add("已收完整帧：" + state.frames)
+
+        // 自适应三项（schema_rev 18）：目标码率 / 实测接收 / 目标分辨率。
+        // 「目标」是被控端的状态、「实测」是本端数出来的，两者并排放才看得出降档有没有生效：
+        // 目标从 8000 掉到 512 而实测仍贴着 8000，说明反馈没送到；反之实测跟着掉才是正常降档。
+        val target = state.target
+        if (target.active) {
+            lines.add("目标码率：" + target.kbps + " kbps · 目标 " + target.fps + " fps")
+        } else {
+            lines.add("目标码率：未启用（被控端未做自适应，按固定码率发）")
+        }
+        lines.add("实测接收：" + state.kbps + " kbps")
+        if (target.width > 0 && target.height > 0) {
+            lines.add("目标分辨率：" + target.width + "×" + target.height)
+        } else {
+            lines.add("目标分辨率：未缩放（按源分辨率 " + resolution + " 发）")
+        }
 
         val tls = state.tls ?: "明文/未知"
         // 这一段只陈述本端确实知道的事实，措辞见 SessionRoute.label 的头注释：

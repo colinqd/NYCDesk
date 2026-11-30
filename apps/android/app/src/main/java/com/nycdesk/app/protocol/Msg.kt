@@ -15,6 +15,13 @@ object Msg {
     const val HELLO: Int = 1
     const val INPUT: Int = 6
     const val TEXT: Int = 12
+
+    /**
+     * session.video_feedback（id=25，schema_rev 18）。会话消息线上是**裸 JSON**（无 envelope），
+     * 对端按「有 recv_bytes + interval_ms」判别，所以这里的键集合就是判据的一部分，
+     * 少一个键对端就认不出来（它会当未知消息忽略，表现为"自适应一直不启用"）。
+     */
+    const val VIDEO_FEEDBACK: Int = 25
     const val SIGNALING_REGISTER: Int = 101
     const val SIGNALING_LOOKUP: Int = 102
     const val SIGNALING_CONNECT: Int = 103
@@ -252,6 +259,34 @@ object Msg {
                 "reason" to reason,
                 "frame_id" to frameId,
                 "stream_id" to streamId,
+            ),
+        )
+
+    /**
+     * 接收端每秒上报「本区间实收」（`session.video_feedback`，id=25，schema_rev 18）。
+     *
+     * 全部是区间增量而不是累计值：被控端只关心"这一段链路上过去了多少"，累计值在重连后
+     * 无法区分"真的多收了"和"计数器被重建了"。
+     *
+     * `interval_ms` 必须是**真实时长**且不得为 0 —— schema 明文规定 0 是非法样本、被控端
+     * 必须忽略；用固定 1000 会把"本端慢"算成"链路带宽低"，于是被控端降得比实际更低。
+     */
+    fun videoFeedback(
+        recvBytes: Long,
+        intervalMs: Long,
+        recvFrames: Long,
+        lostFrames: Long,
+        rttMs: Int = 0,
+        streamId: Int = 0,
+    ): String =
+        Json.stringify(
+            linkedMapOf<String, Any?>(
+                "recv_bytes" to recvBytes.coerceAtLeast(0L),
+                "interval_ms" to intervalMs.coerceAtLeast(1L),
+                "recv_frames" to recvFrames.coerceAtLeast(0L),
+                "lost_frames" to lostFrames.coerceAtLeast(0L),
+                "rtt_ms" to rttMs.coerceAtLeast(0),
+                "stream_id" to streamId.coerceIn(0, 255),
             ),
         )
 

@@ -1526,6 +1526,7 @@ class MainActivity : Activity() {
                 if (it.isPrimary) "主屏" else "屏 " + it.id + "（" + it.width + "×" + it.height + "）"
             },
             deviceId = peerDeviceId,
+            target = sess?.adaptiveTargets ?: com.nycdesk.app.net.SessionTargets(),
         )
     }
 

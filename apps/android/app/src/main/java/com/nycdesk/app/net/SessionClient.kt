@@ -76,6 +76,19 @@ class SessionClient(
         private set
     private val sendLock = Any()
     private val frameReader = FrameReader()
+
+    /** 收到的媒体字节累计（Annex-B 整包，含媒体头）——video_feedback 的 recv_bytes 来源。 */
+    private var mediaBytes: Long = 0
+
+    /** 被控端回报的自适应目标（session.stats 的 target_*）：全 0 = 未启用。 */
+    private var targets: SessionTargets = SessionTargets()
+
+    private val feedbackStop = AtomicBoolean(false)
+    private var feedbackThread: Thread? = null
+    private var feedbackLastAtMs: Long = 0
+    private var feedbackLastBytes: Long = 0
+    private var feedbackLastFrames: Long = 0
+    private var feedbackLastLost: Long = 0
     private val pending = ArrayDeque<String>()
     private val assembler = VideoFrameAssembler()
 
@@ -164,14 +177,48 @@ class SessionClient(
     /** 分流一条完整帧：媒体包喂重组器，JSON 进 pending。 */
     private fun dispatchFrame(frame: ByteArray) {
         if (MediaHeader.isMedia(frame)) {
+            // 反馈口径与 native client_runner 一致：整包字节（含媒体头），不是解出来的载荷。
+            mediaBytes += frame.size.toLong()
             // 单调时钟：装配超时是纯粹的时间间隔问题，墙上时钟被 NTP 拨一下就成批误判。
             val complete = assembler.onPacket(frame, SystemClock.elapsedRealtime()) ?: return
             frameCount++
             onFrame?.invoke(complete)
         } else {
             // 控制消息是 UTF-8 JSON（首字节 '{'）；非媒体一律按字符串处理，保持既有 echo/SRP 口径。
-            pending.add(String(frame, StandardCharsets.UTF_8))
+            val text = String(frame, StandardCharsets.UTF_8)
+            // session.stats 是每秒一条的**推送**，不是谁在等它。原来一律塞进 pending，
+            // 而 pending 只在等回包时被取走 —— 一场没人回包的会话里它会一直涨。
+            // 这里就地消费：更新自适应目标，不再入队。
+            if (consumeStatsIfAny(text)) return
+            pending.add(text)
         }
+    }
+
+    /**
+     * 若 [text] 是一条 `session.stats`，更新自适应目标并返回 true（**不入队**）。
+     *
+     * 判据照抄 native `protocol_dispatch.hpp:IsStatsJson`：有 `fps` + `bitrate_kbps`，
+     * 且没有 `kind` / `recv_bytes` / `applied` / `profile` / `session_id` / `role` ——
+     * 少排任何一条都会互相吃：input_stats 也带 fps，session.config 也带 fps+bitrate_kbps。
+     */
+    private fun consumeStatsIfAny(text: String): Boolean {
+        // 快筛：没有 target_* 就不可能是 rev18 的自适应目标回报，不必解析。
+        // 绝大多数控制消息（输入回显）走到这一行就返回。
+        if (!text.startsWith("{") || !text.contains("\"target_\"")) return false
+        val body = try {
+            Json.parse(text) as? Map<*, *> ?: return false
+        } catch (_: RuntimeException) {
+            return false // 解析不了的照旧入队，交给既有的 echo 路径去暴露问题
+        }
+        if (body["kind"] != null || body["recv_bytes"] != null || body["applied"] != null ||
+            body["profile"] != null || body["session_id"] != null || body["role"] != null
+        ) {
+            return false
+        }
+        if (body["fps"] == null || body["bitrate_kbps"] == null) return false
+        @Suppress("UNCHECKED_CAST")
+        targets = SessionTargets.fromStatsBody(body as Map<String, Any?>)
+        return true
     }
 
     /** 是否已经通过 SRP-6a 握手（null=未握手/无需握手，true=通过，false=不应出现）。 */
@@ -197,6 +244,7 @@ class SessionClient(
             output = raw.getOutputStream()
             input = raw.getInputStream()
             startHeartbeat()
+            startVideoFeedback()
             return
         }
         val context = SSLContext.getInstance("TLS").apply {
@@ -229,6 +277,7 @@ class SessionClient(
             throw e
         }
         startHeartbeat()
+        startVideoFeedback()
     }
 
     /**
@@ -283,6 +332,77 @@ class SessionClient(
         heartbeatThread = thread
         thread.start()
     }
+
+    /**
+     * 每秒把「本端实收」报给被控端（`session.video_feedback`，id=25，schema_rev 18）。
+     *
+     * 为什么必须在主控端而不是被控端自己算：被控端只知道自己**压了多少**，不知道链路上
+     * 掉了多少。没有这条反馈，被控端只能按固定码率发（老客户端行为），弱网里就是"卡住"。
+     *
+     * 区间用**真实时长**（[SystemClock.elapsedRealtime] 差值）而不是写死 1000：主线程被
+     * 解码/渲染拖慢时，写死 1000 会把"慢"算成"带宽低"，被控端于是降得比实际更低 ——
+     * 这正是 native 侧踩过的坑（client_runner.cpp 那段注释）。
+     *
+     * 拿不到 RTT 时上报 0 = 未知（schema 明文规定不许当成 0ms）。
+     */
+    fun startVideoFeedback(intervalMs: Long = 1_000) {
+        if (feedbackThread != null) return
+        feedbackStop.set(false)
+        feedbackLastAtMs = SystemClock.elapsedRealtime()
+        feedbackLastBytes = mediaBytes
+        feedbackLastFrames = frameCount.toLong()
+        feedbackLastLost = lostCount()
+        val thread = Thread {
+            try {
+                while (!Thread.currentThread().isInterrupted && !feedbackStop.get()) {
+                    try {
+                        Thread.sleep(intervalMs)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    if (feedbackStop.get()) break
+                    sendVideoFeedbackNow()
+                }
+            } catch (_: Exception) {
+                // 反馈是尽力而为：写失败即静默退出，读线程会感知断链并上报。
+            }
+        }
+        thread.name = "nycdesk-video-feedback"
+        thread.isDaemon = true
+        feedbackThread = thread
+        thread.start()
+    }
+
+    /** 立即采一个区间样本并发出去（定时线程调用；单测也用它钉住 JSON 口径）。 */
+    fun sendVideoFeedbackNow(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val bytes = mediaBytes
+        val frames = frameCount.toLong()
+        val lost = lostCount()
+        val interval = (now - feedbackLastAtMs).coerceAtLeast(1L)
+        val feedback = Msg.videoFeedback(
+            recvBytes = (bytes - feedbackLastBytes).coerceAtLeast(0L),
+            intervalMs = interval,
+            recvFrames = (frames - feedbackLastFrames).coerceAtLeast(0L),
+            lostFrames = (lost - feedbackLastLost).coerceAtLeast(0L),
+            rttMs = 0,
+        )
+        feedbackLastAtMs = now
+        feedbackLastBytes = bytes
+        feedbackLastFrames = frames
+        feedbackLastLost = lost
+        return try {
+            sendRaw(feedback)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** 丢弃总数（组帧器四类之和），与面板上那四个数字同源。 */
+    private fun lostCount(): Long =
+        (assembler.droppedTimeoutCount + assembler.droppedMismatchCount +
+            assembler.droppedStreamCount + assembler.droppedOverflowCount).toLong()
 
     companion object {
         /** 空载荷：Framing.appendFrame 后恰好 4 字节 [0,0,0,0]。 */
@@ -714,6 +834,9 @@ class SessionClient(
         heartbeatStop.set(true)
         heartbeatThread?.interrupt()
         heartbeatThread = null
+        feedbackStop.set(true)
+        feedbackThread?.interrupt()
+        feedbackThread = null
         try { socket?.close() } catch (_: Exception) { }
         socket = null
         output = null
@@ -731,4 +854,10 @@ class SessionClient(
     val droppedMismatch: Int get() = assembler.droppedMismatchCount
     val droppedStream: Int get() = assembler.droppedStreamCount
     val droppedOverflow: Int get() = assembler.droppedOverflowCount
+
+    /** 被控端当前的自适应目标（全 0 = 未启用自适应）。 */
+    val adaptiveTargets: SessionTargets get() = targets
+
+    /** 累计收到的媒体字节（video_feedback 与面板「实测接收」共用同一口径）。 */
+    val receivedBytes: Long get() = mediaBytes
 }
