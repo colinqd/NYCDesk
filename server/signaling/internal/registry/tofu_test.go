@@ -97,6 +97,7 @@ func (f *tofuFixture) register(t *testing.T, id DeviceID, pubKey []byte) (Regist
 		DeviceID:   id,
 		PubKey:     pubKey,
 		Profile:    "office",
+		PairCode:   testPairCode(id),
 		Candidates: []Candidate{{Addr: "192.168.1.10", Port: 24801, Proto: "udp", Kind: "host", Priority: 10}},
 	})
 }
@@ -149,12 +150,11 @@ func TestRegisterSameKeyIsMatched(t *testing.T) {
 // 攻击者只要拿一个换过钥的 device_id 注册一次，就能把合法设备的配对码打掉。
 func TestRegisterRejectsChangedIdentity(t *testing.T) {
 	f := newTOFUFixture(t, 0)
-	first, err := f.register(t, "dev-a", tofuKeyA)
-	if err != nil {
+	if _, err := f.register(t, "dev-a", tofuKeyA); err != nil {
 		t.Fatalf("首次注册失败：%v", err)
 	}
 
-	_, err = f.register(t, "dev-a", tofuKeyB)
+	_, err := f.register(t, "dev-a", tofuKeyB)
 	if !errors.Is(err, protocol.ErrorIdentityChanged) {
 		t.Fatalf("换钥注册应返回 IDENTITY_CHANGED，实际 %v", err)
 	}
@@ -165,7 +165,7 @@ func TestRegisterRejectsChangedIdentity(t *testing.T) {
 
 	// 旧码仍然有效，且解析出来的公钥还是 A（记录没被覆盖）。
 	reply, lookupErr := f.reg.Lookup(context.Background(), LookupRequest{
-		Code: first.PairCode, RemoteAddr: "203.0.113.7:9000",
+		Code: testPairCode("dev-a"), RemoteAddr: "203.0.113.7:9000",
 	})
 	if lookupErr != nil {
 		t.Fatalf("拒绝之后旧配对码应仍有效，实际 %v", lookupErr)

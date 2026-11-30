@@ -405,7 +405,8 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 				Profile:      message.Profile,
 				Displays:     message.Displays,
 				SessionPin:   message.SessionPin,
-				// 自设配对码（schema_rev 17）：空 = 服务器随机生成（老行为）。
+				// 自设配对码（schema_rev 19 起必填）：服务端不再生成任何码，
+				// 空值由 registry.Register 直接拒成 PAIR_CODE_REQUIRED。
 				PairCode: registry.PairCode(message.PairCode),
 			})
 			if regErr != nil {
@@ -417,19 +418,14 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			if attachErr := reg.AttachPeer(ctx, peer); attachErr != nil {
 				errorf(logger, "attach_peer device=%s err=%v", reply.DeviceID, attachErr)
 			}
-			// 注册日志不带码值（它是凭证），但要说清这一次是"自设码"还是"随机码"：
-			// 用户报"我设了码但主控端说无效"时，第一件事就是确认这次注册用的是哪种来源。
-			// 来源先算进局部变量再进日志：日志语句里不出现码字段名，也不出现码值 ——
-			// 这是 secret 门禁的口径，也是"凭证不进日志"唯一靠得住的做法。
-			codeOrigin := "random"
-			if message.PairCode != "" {
-				codeOrigin = "preset"
-			}
-			logger.Printf("register device=%s code_source=%s", reply.DeviceID, codeOrigin)
+			// 注册日志不带码值（它是凭证）。码的来源只剩一种：用户自设 ——
+			// 这一行保留 code_source 是为了让老运维的 grep 继续有东西可看。
+			logger.Printf("register device=%s code_source=preset", reply.DeviceID)
 			out(protocol.MsgSignalingRegisterReply, protocol.SignalingRegisterReply{
-				DeviceID:    string(reply.DeviceID),
-				PairCode:    string(reply.PairCode),
-				ExpiresAtMs: unixMilli(reply.ExpiresAt),
+				DeviceID: string(reply.DeviceID),
+				// expires_at_ms 恒为 0：配对码没有到期时间（协议里 0 = 无到期）。
+				// 字段留着是为了老客户端仍旧解析得到"无到期"，不必为新旧混跑加分支。
+				ExpiresAtMs: 0,
 			})
 
 		case protocol.MsgSignalingLookup:
@@ -456,7 +452,7 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			out(protocol.MsgSignalingLookupReply, protocol.SignalingLookupReply{
 				Device:      deviceInfo(reply.Device),
 				Candidates:  reply.Candidates,
-				ExpiresAtMs: unixMilli(reply.ExpiresAt),
+				ExpiresAtMs: 0, // 配对码无到期时间
 			})
 
 		case protocol.MsgSignalingConnect:

@@ -774,6 +774,17 @@ int main(int argc, char** argv) {
           break;
       }
     }
+    // 配对码必填（rev 19）：服务端已经不再生成随机码，没码的注册一定失败。
+    // 在连信令**之前**就拒，用户拿到的是一条能照做的提示，而不是一条网络错误。
+    if (preset_pair_code.empty()) {
+      std::fprintf(stderr,
+                   "host: 走信令必须自设配对码：--pair-code <6 位数字>\n"
+                   "host: （设过一次会存到 %s，以后不用再带；服务端不会再替你生成随机码）\n",
+                   settings_target.c_str());
+      std::printf("pair_code_required reason=missing-preset\n");
+      std::fflush(stdout);
+      return 2;
+    }
     if (tls_pin.empty()) {
       std::fprintf(stderr, "host: --via-signaling 必须同时给 --tls-pin（TLS 1.3 SPKI pin）\n");
       return 2;
@@ -900,6 +911,20 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
         return 2;
       }
+      if (error_code == "PAIR_CODE_REQUIRED") {
+        // 服务端配了 preset-only：它不再替被控端发码。这里唯一正确的处置是告诉用户
+        // 「去设一个码」，绝不落回随机码 —— 那条路在 preset-only 下已经不存在，硬塞一个
+        // 只会让主控端输的码与服务器认的码不是同一个，表现为"码填对了却连不上"。
+        std::fprintf(stderr,
+                     "host: 这台信令服务器要求被控端自己设配对码（服务端 PAIR_CODE_REQUIRED）。\n"
+                     "host: 设一个 6 位数字的码再来：--pair-code <6 位数字>"
+                     "（设过一次就会存进 %s，以后不用再带）\n"
+                     "host: 本次启动已终止，没有注册，也没有改用随机码。\n",
+                     settings_target.c_str());
+        std::printf("pair_code_required code=PAIR_CODE_REQUIRED\n");
+        std::fflush(stdout);
+        return 2;
+      }
       std::fprintf(stderr, "host: 注册信令失败（%s code=%s）\n", nycdesk::StatusName(registered),
                    error_code.c_str());
       return 1;
@@ -921,18 +946,14 @@ int main(int argc, char** argv) {
       }
     }
 
+    // 码来自本机设置（服务端已不再回传它）。打出来是为了让"这次到底用的哪个码"能在
+    // 日志里直接读到，而不是靠读代码推断。
     std::printf("pair_code=%s device_id=%s candidate=%s:%u signaling=%s:%u tls=%s\n",
-                reply.pair_code.c_str(), reply.device_id.c_str(), candidate_addr,
+                preset_pair_code.c_str(), reply.device_id.c_str(), candidate_addr,
                 static_cast<unsigned>(candidate.port), signaling_host,
                 static_cast<unsigned>(signaling_port),
                 signaling->tls_version().c_str());
-    if (preset_pair_code.empty()) {
-      std::printf("pair_code_source=random\n");
-    } else {
-      // 长期有效：不跟 TTL，也不随一次连接失效。打印出来是为了让"这次到底用的哪个码、
-      // 会不会过期"在日志里能直接读到，而不是靠读代码推断。
-      std::printf("pair_code_source=preset expires=never\n");
-    }
+    std::printf("pair_code_source=preset expires=never\n");
     std::fflush(stdout);
     nycdesk::log::Event registered_event("signaling.registered");
     registered_event.Role("host")

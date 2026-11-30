@@ -66,19 +66,21 @@ type RegisterRequest struct {
 	Displays     []Display
 	// SessionPin 同上：注册时带上来，lookup 原样回传。
 	SessionPin string
-	// PairCode 是宿主请求的**自设**配对码（schema_rev 17，可选）。
+	// PairCode 是宿主的**自设**配对码（schema_rev 17 引入，rev 19 起必填）。
 	//
-	// 空 = 服务器随机生成一次性码（与 rev 16 完全一致）；非空 = 用这个码，且它长期有效：
+	// 服务器不再生成任何码：空值一律 PAIR_CODE_REQUIRED。码长期有效 ——
 	// 不随 TTL 过期、不因一次 lookup 被消费，只有该设备换码或离线才失效。
 	// 格式校验放在 Register 里（而不是让调用方各自判断），保证「什么算合法码」只有一处。
 	PairCode PairCode
 }
 
-// RegisterReply 注册结果（含本次生效的配对码）。
+// RegisterReply 注册结果。
+//
+// 刻意**没有** PairCode：码是请求方自己设的，服务端再回一个只会让"这个码到底是谁的"
+// 变成一道歧义题（rev 19 直接把字段从协议里删了）。也刻意没有 ExpiresAt：
+// 配对码没有到期时间，wire 上那个 expires_at_ms 恒为 0。
 type RegisterReply struct {
-	DeviceID  DeviceID
-	PairCode  PairCode
-	ExpiresAt time.Time
+	DeviceID DeviceID
 }
 
 // LookupRequest 配对码查询入参。
@@ -90,11 +92,10 @@ type LookupRequest struct {
 	RemoteAddr string
 }
 
-// LookupReply 查询结果。
+// LookupReply 查询结果。无 ExpiresAt：配对码不过期（见 RegisterReply 的说明）。
 type LookupReply struct {
 	Device     Device
 	Candidates []Candidate
-	ExpiresAt  time.Time
 }
 
 // RelayGrant 是中继授权：两端各自拿到**只属于自己的**一张票（W2.3）。
@@ -130,15 +131,7 @@ func (o RelayOptions) Enabled() bool { return o.Addr != "" || o.Port != 0 }
 
 // Options 可注入配置。零值含义见 New 里的默认值表。
 type Options struct {
-	Now func() time.Time
-	// PairCodeTTL 配对码有效期（0 = 用 DefaultPairCodeTTL）。
-	PairCodeTTL time.Duration
-	// PairCodeNoExpiry 关闭配对码有效期（联调/现场排障用的临时放行）。
-	//
-	// 为什么不复用 PairCodeTTL = 0：那个零值在这里的语义已经是"用默认 10 分钟"。
-	// 让同一个零值再表示"永不过期"，就是把两种相反的含义压在一位上 ——
-	// 调用方漏填一个字段就静默变成永不失效。安全开关不能靠猜。
-	PairCodeNoExpiry bool
+	Now              func() time.Time
 	HeartbeatTimeout time.Duration
 	MaxDevices       int
 	MaxFailPerIP     int
@@ -230,11 +223,7 @@ func newError(code protocol.ErrorCode, format string, args ...any) *Error {
 
 // 默认值。心跳超时来自协议生成物（3s × 3 次），不在这里写死 9s。
 const (
-	// DefaultPairCodeTTL 配对码默认有效期。
-	// 导出是为了让命令行默认值与这里同源：launch.go 的 -pair-code-ttl 直接拿它当默认值，
-	// 不在第二处再写一遍 10 分钟（写两遍就迟早只改一处）。
-	DefaultPairCodeTTL = 10 * time.Minute
-	defaultMaxDevices  = 10000
+	defaultMaxDevices = 10000
 	// DefaultMaxFailPerIP 单来源失败默认上限（次 / 窗口）。
 	DefaultMaxFailPerIP = 10
 	defaultFailWindow   = time.Minute
@@ -246,17 +235,8 @@ const (
 )
 
 type deviceState struct {
-	device      Device
-	code        PairCode
-	codeExpires time.Time
-	// codePersistent 表示这个码是宿主自设的（schema_rev 17）。
-	//
-	// 与 codeExpires 的零值**不是一回事**：--pair-code-ttl=0 也会让随机码不过期，
-	// 但那个码查一次仍然销毁（运维开关只关掉时间闸）；自设码的语义是「一直用」，
-	// 所以它必须同时免于过期与免于消费。写成一位而不是两条零值判断，
-	// 是为了让 Lookup / Sweep / Register 三处读同一个事实。
-	codePersistent bool
-	codeUsed       bool
+	device Device
+	code   PairCode
 	// peerID 指向当前承载这台设备的连接（AttachPeer 时写入，DetachPeer 时清空）。
 	peerID string
 }
@@ -300,9 +280,6 @@ func New(opts Options) (Registry, error) {
 	}
 	if opts.Rand == nil {
 		opts.Rand = rand.Reader
-	}
-	if opts.PairCodeTTL <= 0 {
-		opts.PairCodeTTL = DefaultPairCodeTTL
 	}
 	if opts.HeartbeatTimeout <= 0 {
 		opts.HeartbeatTimeout = heartbeatTimeoutFromProtocol()
@@ -367,6 +344,15 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 		return RegisterReply{}, newError(protocol.ErrorAuthFailed, "device_id 不能为空")
 	}
 
+	// 配对码必填（schema_rev 19：服务端不再生成任何码）—— 校验放在**最前面**，
+	// 尤其要在 bindIdentity 之前：被拒的注册不该在 TOFU 库里留下一条身份绑定，
+	// 那是磁盘上的持久副作用（用户会因为一次从未成功的注册看到 IDENTITY_CHANGED）。
+	// 也不建立任何内存记录：不留半条注册、不占码表。
+	if req.PairCode == "" {
+		return RegisterReply{}, newError(protocol.ErrorPairCodeRequired,
+			"本服务器要求被控端自设配对码（%d 位十进制数字）：在被控端指定后再注册", PairCodeDigits)
+	}
+
 	// 持久 TOFU 先于内存记录：被拒的注册不能撤掉既有设备的配对码（下面重复注册会撤旧码）。
 	// 它自己带锁且做文件 IO，所以在大锁之外，见 identity.go 的说明。
 	if err := r.bindIdentity(string(req.DeviceID), req.PubKey); err != nil {
@@ -384,32 +370,18 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 		return RegisterReply{}, newError(protocol.ErrorInternal, "设备表已满（上限 %d）", r.opts.MaxDevices)
 	}
 
-	requested := req.PairCode
-	if requested != "" && !ValidPairCode(requested) {
-		// 格式错与被占用必须分开报：前者是宿主的参数问题（改 --pair-code 就能过），
-		// 后者要去改码或者把另一台机器停掉。混成一条，用户只会反复试同一个码。
+	code := req.PairCode
+	if !ValidPairCode(code) {
 		return RegisterReply{}, newError(protocol.ErrorPairCodeInvalid,
 			"自设配对码格式不合法（需要 %d 位十进制数字）", PairCodeDigits)
 	}
-	persistent := requested != ""
-
-	var code PairCode
-	if persistent {
-		// 冲突 = 这个码正被**另一台**在线设备占着。同一台设备重复注册自己的码
-		// （重连、心跳恢复、改完监听参数重来）必须成功：那是最常见的一条路，
-		// 判成冲突会让宿主再也起不来。判据因此是「映射到的 device_id 是不是自己」，
-		// 而不是「码在不在表里」。
-		if owner, taken := r.codes[requested]; taken && owner != req.DeviceID {
-			return RegisterReply{}, newError(protocol.ErrorPairCodeTaken,
-				"配对码 %s 已被另一台在线被控端占用", requested)
-		}
-		code = requested
-	} else {
-		var err error
-		code, err = r.newPairCodeLocked()
-		if err != nil {
-			return RegisterReply{}, newError(protocol.ErrorInternal, "配对码生成失败：%v", err)
-		}
+	// 冲突 = 这个码正被**另一台**在线设备占着。同一台设备重复注册自己的码
+	// （重连、心跳恢复、改完监听参数重来）必须成功：那是最常见的一条路，
+	// 判成冲突会让宿主再也起不来。判据因此是「映射到的 device_id 是不是自己」，
+	// 而不是「码在不在表里」。
+	if owner, taken := r.codes[code]; taken && owner != req.DeviceID {
+		return RegisterReply{}, newError(protocol.ErrorPairCodeTaken,
+			"配对码 %s 已被另一台在线被控端占用", code)
 	}
 
 	// 重复注册：撤销旧码（旧码必须立即失效，否则会留下两条入场券），但**不动已有会话**。
@@ -433,54 +405,12 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 			SessionPin: req.SessionPin,
 			LastSeen:   now,
 		},
-		code:           code,
-		codeExpires:    r.codeExpiryDeadline(now, persistent),
-		codePersistent: persistent,
+		code: code,
 	}
 	r.devices[req.DeviceID] = state
 	r.codes[code] = req.DeviceID
 
-	return RegisterReply{DeviceID: req.DeviceID, PairCode: code, ExpiresAt: state.codeExpires}, nil
-}
-
-// codeExpiryDeadline 算出新码的失效时刻。零值 = 永不过期。
-//
-// 两种永不过期：宿主自设码（persistent，schema_rev 17）与运维开关 PairCodeNoExpiry。
-// 区别在 Lookup：自设码可重复使用，运维开关下的随机码仍然一次性。
-//
-// 用零值而不是"很远的未来"：ExpiresAt 会原样发给客户端当倒计时显示，
-// 而 0 在既有协议里已经约定为"未设置/无到期"（native/common/src/session/input_grant.cpp）。
-func (r *registry) codeExpiryDeadline(now time.Time, persistent bool) time.Time {
-	if persistent || r.opts.PairCodeNoExpiry {
-		return time.Time{}
-	}
-	return now.Add(r.opts.PairCodeTTL)
-}
-
-// codeExpired 报告配对码是否已失效。零值 codeExpires = 永不过期。
-//
-// 发放（Register）、查找（Lookup）、清扫（Sweep）三处共用这一个判据：
-// 三处各写一遍 `now.Before` 就会在改语义时漏掉一处 —— 漏在 Sweep 上是"码被悄悄删掉"，
-// 漏在 Lookup 上是"放行开关只在写路径生效"。
-func (r *registry) codeExpired(state *deviceState, now time.Time) bool {
-	if state.codeExpires.IsZero() {
-		return false
-	}
-	return !now.Before(state.codeExpires)
-}
-
-// newPairCodeLocked 生成一个当前未被占用的 6 位码。调用方必须持锁。
-func (r *registry) newPairCodeLocked() (PairCode, error) {
-	for attempt := 0; attempt < 32; attempt++ {
-		code, err := GeneratePairCode(r.opts.Rand)
-		if err != nil {
-			return "", err
-		}
-		if _, taken := r.codes[code]; !taken {
-			return code, nil
-		}
-	}
-	return "", errors.New("pair code 空间冲突过多")
+	return RegisterReply{DeviceID: req.DeviceID}, nil
 }
 
 // invalidPairCodeMessage 配对码「无效/不可用」的**唯一**文案（P1-1 硬化）。
@@ -524,31 +454,15 @@ func (r *registry) Lookup(ctx context.Context, req LookupRequest) (LookupReply, 
 		r.rejectCodeLocked(req.Code, req.RemoteAddr, now)
 		return LookupReply{}, newError(protocol.ErrorPairCodeInvalid, invalidPairCodeMessage)
 	}
-	if r.codeExpired(state, now) {
-		delete(r.codes, req.Code)
-		r.rejectCodeLocked(req.Code, req.RemoteAddr, now)
-		// 例外说明：PAIR_CODE_EXPIRED 是 protocol.toml 冻结的错误码，语义是
-		// "码存在但已过期，请重新注册"。它确实泄漏"该码曾注册过"，但
-		// ① 改动会让三端错误码表与既有 QA 用例同时失效（协议不兼容）；
-		// ② 泄漏面仅限"曾经存在"，攻击者拿不到任何可用信息。
-		// 结论：保留该码，并把它写进 reports/p1-1-tls.md 的"已知信息泄漏"清单。
-		return LookupReply{}, newError(protocol.ErrorPairCodeExpired, "配对码已过期（TTL %s）", r.opts.PairCodeTTL)
-	}
-
-	// 自设码长期有效：查询**不消费**它。消费 = 码失效，与「自己定一个一直用」直接冲突，
-	// 而用户第二次连接时看到的就是 PAIR_CODE_INVALID（正是"连不上但不知道为什么"）。
-	// 随机码保持一次性：查成功即焚，第二次必然 PAIR_CODE_INVALID。
-	if !state.codePersistent {
-		delete(r.codes, req.Code)
-		state.codeUsed = true
-	}
+	// 自设码长期有效：查询**不消费**它，也不做过期判定（码没有到期时间）。
+	// 消费 = 码失效，与「自己定一个一直用」直接冲突，用户第二次连接看到的就是
+	// PAIR_CODE_INVALID（正是"连不上但不知道为什么"）。
 	r.codeGuard.reset(req.Code)
 	r.limiter.success(req.RemoteAddr)
 
 	return LookupReply{
 		Device:     state.device,
 		Candidates: append([]Candidate(nil), state.device.Candidates...),
-		ExpiresAt:  state.codeExpires,
 	}, nil
 }
 

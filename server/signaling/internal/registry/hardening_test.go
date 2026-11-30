@@ -95,39 +95,6 @@ func TestLookupPerCodeLimitAppliesToRepeatedSameValue(t *testing.T) {
 	}
 }
 
-// TestLookupExpiredCodeIsDestroyedAndLocked 覆盖"已过期但尚未清理的码"这条路径。
-//
-// 这条路径是最容易泄漏信息的地方：码已过期但仍在 r.codes 里时，
-// 攻击者能拿到 PAIR_CODE_EXPIRED（= "这个码存在过"）。硬化后的行为：
-// 第一次命中过期就把码删除，并计入单码失败；继续探同一个值得 RATE_LIMITED。
-func TestLookupExpiredCodeIsDestroyedAndLocked(t *testing.T) {
-	reg, clock := newTestRegistry(t, func(o *Options) {
-		o.PairCodeTTL = time.Minute
-		o.MaxAttemptsPerCode = 2
-		o.CodeLock = time.Hour
-		o.MaxFailPerIP = 1000
-		o.FailWindow = time.Hour
-	})
-	ctx := context.Background()
-	reply := registerDevice(t, reg, "dev-expired")
-	clock.Advance(2 * time.Minute) // 过期
-
-	_, err := reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.30:1"})
-	if got := tupleOf(t, err).code; got != string(protocol.ErrorPairCodeExpired) {
-		t.Fatalf("过期的码应回 PAIR_CODE_EXPIRED，实际 %s", got)
-	}
-	// 码已被删除：第二次探测只能拿到统一文案的 PAIR_CODE_INVALID。
-	_, err = reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.30:2"})
-	if got := tupleOf(t, err).code; got != string(protocol.ErrorPairCodeInvalid) {
-		t.Fatalf("过期码第二次探测应回 PAIR_CODE_INVALID，实际 %s", got)
-	}
-	// 达到单码上限后转为限流（此时码已不存在，锁定的是这个值）。
-	_, err = reg.Lookup(ctx, LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.30:3"})
-	if got := tupleOf(t, err).code; got != string(protocol.ErrorRateLimited) {
-		t.Fatalf("反复探测同一个已销毁的码值应被限流，实际 %s", got)
-	}
-}
-
 // TestLookupLockDoesNotLeakAcrossRequests 证明单码锁定不会误伤其他码/其他来源。
 func TestLookupLockDoesNotLeakAcrossRequests(t *testing.T) {
 	reg, _ := newTestRegistry(t, func(o *Options) {
@@ -169,11 +136,16 @@ func TestLookupUnusableCodeErrorsAreIndistinguishable(t *testing.T) {
 	regUnknown, _ := newTestRegistry(t, nil)
 	_, unknownErr := regUnknown.Lookup(ctx, LookupRequest{Code: "000000", RemoteAddr: "203.0.113.12:1"})
 
-	// 场景 2：码已经被用过（一次性）。
+	// 场景 2：设备改过码，旧码已失效（rev 19 删掉了"一次性消费"，码失效只剩换码/离线两条路）。
 	regUsed, _ := newTestRegistry(t, nil)
 	usedReply := registerDevice(t, regUsed, "dev-used")
 	if _, err := regUsed.Lookup(ctx, LookupRequest{Code: usedReply.PairCode, RemoteAddr: "203.0.113.12:2"}); err != nil {
 		t.Fatalf("首次查询应成功：%v", err)
+	}
+	if _, err := regUsed.Register(ctx, RegisterRequest{
+		DeviceID: "dev-used", PubKey: []byte{0x01, 0x02}, PairCode: "654321",
+	}); err != nil {
+		t.Fatalf("改码注册失败：%v", err)
 	}
 	_, usedErr := regUsed.Lookup(ctx, LookupRequest{Code: usedReply.PairCode, RemoteAddr: "203.0.113.12:3"})
 
@@ -194,7 +166,7 @@ func TestLookupUnusableCodeErrorsAreIndistinguishable(t *testing.T) {
 	offline := tupleOf(t, offlineErr)
 
 	if unknown != used || unknown != offline {
-		t.Fatalf("三种不可用情形必须完全不可区分：\n 不存在 = %+v\n 已使用 = %+v\n 已离线 = %+v", unknown, used, offline)
+		t.Fatalf("三种不可用情形必须完全不可区分：\n 不存在 = %+v\n 已换码 = %+v\n 已离线 = %+v", unknown, used, offline)
 	}
 	if unknown.code != string(protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("统一错误码应为 PAIR_CODE_INVALID，实际 %s", unknown.code)
@@ -351,11 +323,11 @@ func TestConcurrentLookupStillExactlyOneWinnerWithThrottle(t *testing.T) {
 	close(start)
 	waitGroup.Wait()
 
-	if wins != 1 {
-		t.Fatalf("并发查询成功 %d 次，期望恰好 1 次（一次性被破坏）；other=%v", wins, other)
-	}
-	if invalid+limited != workers-1 {
-		t.Fatalf("失败计数 %d+%d != %d；other=%v", invalid, limited, workers-1, other)
+	// 自设码长期有效（rev 19 删掉了一次性消费）：并发查询必须**全部**成功，
+	// 而且没有任何一条被判成"码已失效"或被限流误伤。
+	if wins != workers {
+		t.Fatalf("并发查询成功 %d 次，期望全部 %d 次（自设码可重复查询）；invalid=%d limited=%d other=%v",
+			wins, workers, invalid, limited, other)
 	}
 	if len(other) != 0 {
 		t.Fatalf("出现意料之外的错误：%v", other)

@@ -279,7 +279,8 @@ func main() {
 	endpointConfigPath := flags.String("endpoint-config", "",
 		"端点配置文件路径（省略则用内置默认 signal.aisvr.asia:3000）")
 	deviceID := flags.String("device-id", "signtool-device", "设备标识")
-	code := flags.String("code", "", "配对码")
+	code := flags.String("code", "", "配对码（lookup / connect 用）")
+	pairCode := flags.String("pair-code", "", "自设配对码（register 用；schema_rev 19 起必填，缺失会被服务端拒）")
 	sessionID := flags.String("session-id", "sess-signtool", "会话标识")
 	port := flags.Int("port", 5000, "候选端口")
 	proto := flags.String("proto", "udp", "候选传输协议")
@@ -370,6 +371,7 @@ func main() {
 		}
 		body = protocol.SignalingRegister{
 			DeviceID:     *deviceID,
+			PairCode:     *pairCode,
 			PubKey:       key,
 			Candidates:   []protocol.Candidate{{Addr: "127.0.0.1", Port: uint16(*port), Proto: *proto, Kind: "host", Priority: uint32(*priority)}},
 			Capabilities: []string{"h264"},

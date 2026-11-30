@@ -15,7 +15,7 @@ import (
 //  1. 自设码长期有效：不随 TTL 过期、不被一次 lookup 消费；
 //  2. 冲突必须明确拒绝（PAIR_CODE_TAKEN），且**不许**静默落回随机码；
 //  3. 同一台设备重复注册自己的码是成功（重连/心跳恢复走这条路）；
-//  4. 不传码时一切照旧（随机码 + 一次性），老客户端/老宿主不受影响。
+//  4. 不传码的注册被**明确拒绝**（rev 19：服务端已彻底删除随机生成）。
 
 const presetTestCode = PairCode("123456")
 
@@ -44,11 +44,10 @@ func TestPresetPairCodeSurvivesTTLAndRepeatedLookup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("带自设码注册失败：%v", err)
 	}
-	if reply.PairCode != presetTestCode {
-		t.Fatalf("生效的码不是请求的码：%q", reply.PairCode)
-	}
-	if !reply.ExpiresAt.IsZero() {
-		t.Fatalf("自设码不应有过期时间（expires_at_ms 必须是 0），实际 %v", reply.ExpiresAt)
+	// 回执里不再有码（rev 19 删了字段）：这里能验的是"请求的码确实生效了"，
+	// 也就是下面紧接着的那次 lookup。reply.PairCode 已经不存在，写它才是回归。
+	if reply.DeviceID != "dev-preset" {
+		t.Fatalf("回执的 device_id 不对：%q", reply.DeviceID)
 	}
 
 	first, err := lookupCode(t, reg, presetTestCode, "203.0.113.201:9101")
@@ -67,8 +66,8 @@ func TestPresetPairCodeSurvivesTTLAndRepeatedLookup(t *testing.T) {
 		t.Fatalf("第二次查询到错误的设备：%q", second.Device.ID)
 	}
 
-	// 越过默认 TTL（10 分钟）很远：长期有效不依赖运维把 TTL 调长。
-	clock.Advance(DefaultPairCodeTTL + 24*time.Hour)
+	// 越过一整天：长期有效不依赖任何 TTL 配置（rev 19 已经没有 TTL 这回事）。
+	clock.Advance(24 * time.Hour)
 	if _, err := lookupCode(t, reg, presetTestCode, "203.0.113.201:9103"); err != nil {
 		t.Fatalf("跨过 TTL 后自设码失效了：%v", err)
 	}
@@ -120,12 +119,8 @@ func TestPresetPairCodeSameDeviceReregisterSucceeds(t *testing.T) {
 	if _, err := registerWithCode(t, reg, "dev-same", presetTestCode); err != nil {
 		t.Fatalf("首次注册失败：%v", err)
 	}
-	reply, err := registerWithCode(t, reg, "dev-same", presetTestCode)
-	if err != nil {
+	if _, err := registerWithCode(t, reg, "dev-same", presetTestCode); err != nil {
 		t.Fatalf("同一台设备重复注册自己的码必须是成功：%v", err)
-	}
-	if reply.PairCode != presetTestCode {
-		t.Fatalf("重复注册后码变了：%q", reply.PairCode)
 	}
 	if _, err := lookupCode(t, reg, presetTestCode, "203.0.113.203:9301"); err != nil {
 		t.Fatalf("重复注册后查询失败：%v", err)
@@ -151,39 +146,27 @@ func TestPresetPairCodeChangeInvalidatesOldCode(t *testing.T) {
 	}
 }
 
-// 用户改回"不设码"（比如删掉设置文件）：退回随机码，且旧的自设码作废。
-func TestPresetPairCodeClearedFallsBackToRandom(t *testing.T) {
+// 不带码注册（比如用户删了设置文件）现在只会被拒：服务端不再替它生成码。
+func TestPresetPairCodeMissingIsRejected(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
 
 	if _, err := registerWithCode(t, reg, "dev-back", presetTestCode); err != nil {
 		t.Fatalf("首次注册失败：%v", err)
 	}
-	reply, err := registerWithCode(t, reg, "dev-back", "")
-	if err != nil {
-		t.Fatalf("不带码重新注册失败：%v", err)
+	_, err := registerWithCode(t, reg, "dev-back", "")
+	if !errors.Is(err, protocol.ErrorPairCodeRequired) {
+		t.Fatalf("不带码注册应被 PAIR_CODE_REQUIRED 拒绝，实际 %v", err)
 	}
-	if reply.PairCode == presetTestCode {
-		t.Fatal("不传码时应重新随机生成，实际沿用了旧的自设码")
-	}
-	if !ValidPairCode(reply.PairCode) {
-		t.Fatalf("回退后的码不是 6 位数字：%q", reply.PairCode)
-	}
-	if !reply.ExpiresAt.After(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("随机码必须带 TTL，实际 expires=%v", reply.ExpiresAt)
-	}
-	if _, err := lookupCode(t, reg, presetTestCode, "203.0.113.205:9501"); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
-		t.Fatalf("旧的自设码必须失效，实际 %v", err)
+	// 旧的自设码不受影响：被拒的注册不该动既有状态。
+	if _, err := lookupCode(t, reg, presetTestCode, "203.0.113.205:9501"); err != nil {
+		t.Fatalf("被拒的注册不该让既有码失效：%v", err)
 	}
 }
 
-// 格式不合法的自设码在服务端也要拒（宿主的本地校验不算数：协议是公开的）。
 func TestPresetPairCodeFormatIsValidated(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
 
-	for _, bad := range []PairCode{"12345", "1234567", "12a456", " 12345", ""} {
-		if bad == "" {
-			continue // 空 = 不设码，是合法输入（走随机码分支）
-		}
+	for _, bad := range []PairCode{"12345", "1234567", "12a456", " 12345"} {
 		_, err := registerWithCode(t, reg, "dev-bad", bad)
 		if !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 			t.Fatalf("码 %q 应被 PAIR_CODE_INVALID 拒绝，实际 %v", bad, err)
@@ -191,38 +174,6 @@ func TestPresetPairCodeFormatIsValidated(t *testing.T) {
 	}
 }
 
-// 不传 --pair-code 时的老行为必须逐条保持：6 位随机、有 TTL、查一次即焚。
-//
-// 这条是防止「加了新分支顺手改了默认路径」的回归钉子：老客户端/老宿主不知道
-// schema_rev 17 的存在，它们看到的必须与 rev 16 一模一样。
-func TestRandomPairCodeStaysOneShotWithoutPreset(t *testing.T) {
-	reg, clock := newTestRegistry(t, nil)
-
-	reply := registerDevice(t, reg, "dev-random")
-	if !ValidPairCode(reply.PairCode) {
-		t.Fatalf("随机码不是 6 位数字：%q", reply.PairCode)
-	}
-	if reply.ExpiresAt.IsZero() {
-		t.Fatal("随机码必须带 TTL（自设码才是 0）")
-	}
-	if _, err := lookupCode(t, reg, reply.PairCode, "203.0.113.206:9601"); err != nil {
-		t.Fatalf("第一次查询应成功：%v", err)
-	}
-	if _, err := lookupCode(t, reg, reply.PairCode, "203.0.113.206:9602"); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
-		t.Fatalf("随机码必须一次性（第二次 PAIR_CODE_INVALID），实际 %v", err)
-	}
-
-	// TTL 仍然生效：未消费的新码过了 TTL 就是 PAIR_CODE_EXPIRED。
-	second := registerDevice(t, reg, "dev-random-2")
-	clock.Advance(DefaultPairCodeTTL + time.Second)
-	if _, err := lookupCode(t, reg, second.PairCode, "203.0.113.206:9603"); !errors.Is(err, protocol.ErrorPairCodeExpired) {
-		t.Fatalf("随机码过了 TTL 应 PAIR_CODE_EXPIRED，实际 %v", err)
-	}
-}
-
-// 被控端离线（Sweep 清掉）之后，它的自设码可以给另一台接管 —— 冲突判定只针对
-// **在线**被控端。这条不是"顺手放行"，而是冲突语义的定义：离线设备没有会话可抢，
-// 却永久占住一个用户想用的码，会让"换一台机器继续用这个码"变得不可能。
 func TestPresetPairCodeReleasedWhenDeviceGoesOffline(t *testing.T) {
 	reg, clock := newTestRegistry(t, nil)
 

@@ -315,57 +315,85 @@ bash tools/deploy/aws-ubuntu22/gen-server-cert.sh --hosts "$HOST,127.0.0.1,local
 - ⑧ 健康检查的完整输出；⑬ 客户端冒烟的 PASS/FAIL 计数。
 - 没做到的部分（例如安全组需要用户在控制台点、客户端还没接入）如实列出。
 
-## 11. 临时放行开关（配对码有效期 / 尝试限流）
+## 11. 临时放行开关（单来源失败限流）
 
-两个开关只用于联调、现场排障和客服复现问题。**默认值就是生产值**，改动要留痕（谁开的、为什么、什么时候关）。
+只剩一个开关用于联调/现场排障。**默认值就是生产值**，改动要留痕（谁开的、为什么、什么时候关）。
 
 | 开关 | 默认 | 放行值 | 打开后的后果 |
 |---|---|---|---|
-| `-pair-code-ttl` | `10m` | `0` = 码永不过期 | 配对码一经发出就一直有效：屏幕上贴过的码、截图里的码、录屏里的码，事后都能被人拿去配对。 |
-| `-lookup-fail-limit` | `10`（次 / 窗口，窗口由 `-fail-window` 控制，默认 1 分钟） | `0` = 关闭单来源失败限流 | 同一个来源可以无限次试码。6 位空间只有 10⁶ 个值，脚本单线程几分钟就能扫完，等于把这台服务器变成"知道设备 ID 就能连"。 |
+| `-lookup-fail-limit` | `10` 次 / 窗口（窗口由 `-fail-window` 控制，默认 1 分钟） | `0` = 关闭单来源失败限流 | 同一个来源可以无限次试码。6 位空间只有 10⁶ 个值，脚本单线程几分钟就能扫完。 |
+
+（配对码有效期那个开关已随随机码一起删除：码由用户自设、没有到期时间，留一个只能设成"永不"的
+TTL 旋钮等于给运维一个骗人的开关。）
 
 ### 打开
 
-用安装脚本的参数传入（脚本会把它们填进单元的 `ExecStart=`，模板里对应 `@RELAXED_ARGS@`）。
+用安装脚本的参数传入（脚本把它填进单元的 `ExecStart=`，模板里对应 `@RELAXED_ARGS@`）。
 **不要手改单元文件**：下次安装会按模板重写，手改会被静默覆盖 —— 而"放行被关掉"这件事没人会发现。
 
 ```bash
 cd /opt/signaling-deploy
-sudo bash install-signaling.sh 100.27.204.28 8443 \
-  --cert tls/server.pem --key tls/server.key --ca tls/ca.pem \
-  --pair-code-ttl 0 --lookup-fail-limit 0
+sudo bash install-signaling.sh 100.27.204.28 8443   --cert tls/server.pem --key tls/server.key --ca tls/ca.pem   --lookup-fail-limit 0
 sudo systemctl restart nycdesk-signaling
 ```
 
-装完先确认**日志真的承认了**这两个值 —— 这是唯一可信的证据（flag 拼错时服务器会照常启动）：
+装完先确认**日志真的承认了**这个值 —— 这是唯一可信的证据（flag 拼错时服务器会照常启动）：
 
 ```bash
-journalctl -u nycdesk-signaling --since '1 min ago' | grep -E 'code_ttl|fail_limit'
-# 放行生效：code_ttl=0 (never expires, INSECURE) lookup_fail_limit=0 (disabled, INSECURE)
-# 收紧常态：code_ttl=10m lookup_fail_limit=10
+journalctl -u nycdesk-signaling --since '1 min ago' | grep -E 'code_source|fail_limit'
+# 常态：  pair_code_source=preset (server does not generate codes) lookup_fail_limit=10
+# 放行中：… lookup_fail_limit=0 (disabled, INSECURE)
 ```
 
 巡逻可以直接 `grep -i INSECURE`：命中的机器都处在放行状态。
 
 ### 改回
 
-```bash
-cd /opt/signaling-deploy
-sudo bash install-signaling.sh 100.27.204.28 8443 \
-  --cert tls/server.pem --key tls/server.key --ca tls/ca.pem
-sudo systemctl restart nycdesk-signaling
-journalctl -u nycdesk-signaling --since '1 min ago' | grep code_ttl   # 必须回到 10m / 10
-```
+同一条命令去掉 `--lookup-fail-limit` 再跑一次，然后确认日志回到 `lookup_fail_limit=10`。
 
 ### 注意事项
 
-- 日志里这两个键叫 `code_ttl` / `lookup_fail_limit`（配对码的 TTL 打在 `code_ttl` 里；
-  用 `pair_code_ttl` 作键名会被仓库的 secret 门禁当成"把配对码写进日志"）。
-- 两个开关**都只影响服务端判定**，不改变协议：`register_reply.expires_at_ms` 在永不过期时发 `0`
-  （协议里 0 已约定为"无到期"），客户端不需要跟着改。
-- `-lookup-fail-limit` 只关**单来源失败限流**。单码节流（同一码值 5 次失败后锁定 10 分钟）仍然生效，
-  它由 `-max-attempts-per-code` / `-code-lock` 控制；联调时要连续试同一个码，得一起放开。
-- 关闭有效期不等于"配对码可以重复用"：运维关掉的只是**时间闸**，随机码仍然是一次性的，查一次就销毁。
-- 被控端**自设**的配对码（`nycdesk_host --pair-code`，schema_rev 17）不归这两个开关管：
-  它不带 TTL，也不被一次 lookup 消费，只有该被控端换码或离线才失效。语义、持久化位置与安全口径见
-  `docs/pairing-codes.md`。运维侧能看到的区别只有一行注册日志：`code_source=preset` / `code_source=random`。
+- 只关**单来源**失败限流。单码节流（同一码值 5 次失败后锁定 10 分钟）仍然生效，
+  它由 `-max-attempts-per-code` / `-code-lock` 控制；联调要连续试同一个码，得一起放开。
+- 关掉以后不要再对外网开放这台服务器 —— 它等于把"猜码"这件事的成本降到零。
+
+## 12. 配对码只由用户设定（没有开关可切）
+
+**行为是固定的**：服务端不生成、也不下发配对码。`register` 请求必须带 `pair_code`
+（被控端自设的 6 位数字），没带就回 `PAIR_CODE_REQUIRED`，**且不建立任何注册**（不留半条记录、
+不占码表、不写 TOFU 库）。`register_reply` 里也没有 `pair_code` 字段。
+
+为什么不再提供开关：用户要求码 100% 由他自己定。留一个"服务端也能发码"的开关，
+就总有一条路径能让屏幕上的码与用户设的码不是同一个 —— 那种故障在客户端表现为
+"码明明填对了却连不上"，而服务端日志一切正常。要恢复老行为等于回退 schema_rev 19。
+
+### 升级顺序（写死）
+
+**先升级被控端并设好码，再升级服务端。**
+
+- 新被控端 → 旧服务端：兼容（`pair_code` 字段 rev 17 就有），随时可以升。
+- 旧被控端 → 新服务端：旧被控端注册会收到 `PAIR_CODE_REQUIRED`，宿主打一句中文提示后退出码 2。
+  这是**有意**的明确失败；若先升服务端，就等于在升级窗口里让老被控端全部注册不上。
+
+### 部署后自查
+
+```bash
+journalctl -u nycdesk-signaling --since '5 min ago' | grep code_source
+# 必须是：pair_code_source=preset (server does not generate codes)
+```
+
+被控端侧的对应证据（宿主启动日志）：
+
+```
+pair_code=123456 device_id=… candidate=… signaling=… tls=1.3
+pair_code_source=preset expires=never
+```
+
+### 常见故障
+
+| 现象 | 原因 | 处置 |
+|---|---|---|
+| 宿主退出码 2、`pair_code_required reason=missing-preset` | 被控端没设码（或设置文件被清掉/损坏） | `--pair-code <6 位数字>` 设一个 |
+| 注册收到 `PAIR_CODE_REQUIRED` | 该被控端版本还在走无码注册 | 升级被控端并设码 |
+| 主控端输码 `PAIR_CODE_INVALID` | 输的不是被控端设的那个码 | 看宿主日志 `pair_code=…` 那一行 |
+| 宿主 `PAIR_CODE_TAKEN` | 这个码被另一台**在线**被控端占着 | 换码，或把占用的那台停掉 |

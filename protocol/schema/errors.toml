@@ -25,7 +25,7 @@
 # 服务器拒绝的原因；混用会让宿主在日志里看到一句"配对码无效"，然后按"码不存在"处理，
 # 而它真正该做的是换一个码 —— 或者把"为什么这个码不能用"讲给用户听。
 # 这条也刻意不允许客户端"落回随机码"：静默降级会把冲突变成"连不上但不知道为什么"。
-schema_rev = "18"
+schema_rev = "19"
 generator_version = "1"
 
 [error.AUTH_FAILED]
@@ -211,3 +211,9 @@ id = 27
 retryable = false
 added = true
 doc = "新增：请求的自设配对码已被另一台在线被控端占用（换一个码重试；不许静默改成随机码）"
+
+[error.PAIR_CODE_REQUIRED]
+id = 28
+retryable = false
+added = true
+doc = "新增：本服务器要求被控端自设配对码，注册请求未带 pair_code（去被控端设码后重试）"

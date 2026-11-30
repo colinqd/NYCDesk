@@ -217,10 +217,10 @@ class MsgTest {
 
     @Test
     fun replyParse_registerAndConnect() {
-        val register = Reply.parse("""{"id":108,"body":{"device_id":"v-1","pair_code":"123456","expires_at_ms":9}}""")
+        // schema_rev 19：register_reply 不再带 pair_code（服务器不下发配对码）。
+        val register = Reply.parse("""{"id":108,"body":{"device_id":"v-1","expires_at_ms":0}}""")
         assertTrue(register is Reply.Register)
         assertEquals("v-1", (register as Reply.Register).deviceId)
-        assertEquals("123456", register.pairCode)
 
         val connect = Reply.parse("""{"id":110,"body":{"session_id":"s-9","device_id":"h-1"}}""")
         assertTrue(connect is Reply.Connect)

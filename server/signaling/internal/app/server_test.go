@@ -34,10 +34,9 @@ func TestLookupReplyCarriesDisplays(t *testing.T) {
 		{ID: 2, X: -1920, Y: 0, Width: 1920, Height: 1080, Scale: 1},
 	}
 	host.Send(protocol.MsgSignalingRegister, request)
-	registerEnvelope := host.Recv()
-	reply := harness.Decode[protocol.SignalingRegisterReply](t, registerEnvelope)
+	harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
 
-	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: reply.PairCode})
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: request.PairCode})
 	lookupEnvelope := client.Recv()
 	harness.AssertWireKeys(t, lookupEnvelope, &protocol.SignalingLookupReply{})
 	lookup := harness.Decode[protocol.SignalingLookupReply](t, lookupEnvelope)
@@ -58,19 +57,17 @@ func TestServerFullSignalingFlow(t *testing.T) {
 	client := harness.Dial(t, addr)
 
 	// 1) register：回包是 register_reply（108），键集合必须等于 schema 字段表。
-	host.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("dev-host"))
+	// rev 19 起回执里没有 pair_code（服务端不再下发码），码由请求自己带着。
+	request := harness.RegisterRequest("dev-host")
+	host.Send(protocol.MsgSignalingRegister, request)
 	registerReply := host.Recv()
 	if registerReply.ID != protocol.MsgSignalingRegisterReply {
 		t.Fatalf("register 回包 id 不对：%d", registerReply.ID)
 	}
 	harness.AssertWireKeys(t, registerReply, &protocol.SignalingRegisterReply{})
-	reply := harness.Decode[protocol.SignalingRegisterReply](t, registerReply)
-	if len(reply.PairCode) != 6 {
-		t.Fatalf("配对码应为 6 位，实际 %q", reply.PairCode)
-	}
 
 	// 2) lookup（另一条连接，模拟主控端）：回包是 lookup_reply（109）。
-	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: reply.PairCode, RequesterAddr: "10.0.0.5"})
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: request.PairCode, RequesterAddr: "10.0.0.5"})
 	lookupEnvelope := client.Recv()
 	if lookupEnvelope.ID != protocol.MsgSignalingLookupReply {
 		t.Fatalf("lookup 回包 id 不对：%d", lookupEnvelope.ID)
@@ -325,9 +322,9 @@ func TestLookupReplyCarriesSessionPin(t *testing.T) {
 	request := harness.RegisterRequest("dev-session-pin")
 	request.SessionPin = pin
 	host.Send(protocol.MsgSignalingRegister, request)
-	reply := harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
+	harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
 
-	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: reply.PairCode})
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: request.PairCode})
 	lookupEnvelope := client.Recv()
 	lookup := harness.Decode[protocol.SignalingLookupReply](t, lookupEnvelope)
 	if lookup.Device.SessionPin != pin {
@@ -342,10 +339,11 @@ func TestLookupReplyWithoutSessionPinStaysEmpty(t *testing.T) {
 	host := harness.Dial(t, addr)
 	client := harness.Dial(t, addr)
 
-	host.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("dev-no-pin"))
-	reply := harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
+	request := harness.RegisterRequest("dev-no-pin")
+	host.Send(protocol.MsgSignalingRegister, request)
+	harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
 
-	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: reply.PairCode})
+	client.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: request.PairCode})
 	lookup := harness.Decode[protocol.SignalingLookupReply](t, client.Recv())
 	if lookup.Device.SessionPin != "" {
 		t.Fatalf("宿主未上报时 session_pin 必须为空，实际 %q", lookup.Device.SessionPin)
