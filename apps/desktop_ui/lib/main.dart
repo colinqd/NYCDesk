@@ -195,6 +195,31 @@ Future<void> main() async {
         }
         await windowManager.hide();
       },
+      onTrayUnavailable: () async {
+        // 托盘坏掉时关窗会退出程序：必须当面说清，否则用户点"关闭"得到的是"程序没了"。
+        final BuildContext? context = navigatorKey.currentContext;
+        if (context == null) {
+          return;
+        }
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (BuildContext dialogContext) => AlertDialog(
+            key: const Key('trayUnavailableDialog'),
+            title: const Text('本机托盘不可用，本次关闭将退出程序'),
+            content: const Text('这台机器上放不了托盘图标（Windows 托盘被系统或安全软件挡住），'
+                '窗口一关就没有任何入口把它找回来，所以关闭等于退出。\n\n'
+                '要接着用：重新打开 NYCDesk 即可，被控状态不会因为关闭而保留。'),
+            actions: <Widget>[
+              TextButton(
+                key: const Key('trayUnavailableConfirm'),
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('退出 NYCDesk'),
+              ),
+            ],
+          ),
+        );
+      },
       openSettingsPage: () => tabRequest.request(ShellTab.settings),
       openControlledPage: () {
         navigatorKey.currentState?.push(
@@ -211,6 +236,8 @@ Future<void> main() async {
       debugPrint('托盘初始化失败：$error');
       tray = null;
     }
+    // 「图标在但点不动」这类现象，先看这行日志判它是不是被判成不可用（关窗会退出而不是隐藏）。
+    debugPrint('[nycdesk] 托盘可用=${tray?.trayReady}');
   }
 
   // 登录自启：`--autostart` 表示这次是自启拉起来的 —— 直接停在托盘，不抢前台。

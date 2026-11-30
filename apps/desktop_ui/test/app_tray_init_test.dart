@@ -19,6 +19,12 @@ import 'support/controlled_fakes.dart';
 
 /// 记录每一次托盘调用。真实插件在 CI 里不存在，这里既是替身也是观测点。
 class RecordingTraySink implements TraySink {
+  RecordingTraySink({this.iconError, this.menuError});
+
+  /// 非 null 时对应调用抛异常，用来模拟"系统里放不了托盘图标/菜单"。
+  final Object? iconError;
+  final Object? menuError;
+
   final List<String> icons = <String>[];
   final List<String> toolTips = <String>[];
   final List<Menu> menus = <Menu>[];
@@ -30,13 +36,23 @@ class RecordingTraySink implements TraySink {
   void addListener(TrayListener listener) => listeners++;
 
   @override
-  Future<void> setIcon(String iconPath) async => icons.add(iconPath);
+  Future<void> setIcon(String iconPath) async {
+    if (iconError != null) {
+      throw iconError!;
+    }
+    icons.add(iconPath);
+  }
 
   @override
   Future<void> setToolTip(String toolTip) async => toolTips.add(toolTip);
 
   @override
-  Future<void> setContextMenu(Menu menu) async => menus.add(menu);
+  Future<void> setContextMenu(Menu menu) async {
+    if (menuError != null) {
+      throw menuError!;
+    }
+    menus.add(menu);
+  }
 
   @override
   Future<void> popUpContextMenu() async => popUps++;
@@ -48,6 +64,7 @@ class RecordingTraySink implements TraySink {
 class RecordingWindowSink implements TrayWindowSink {
   int prepares = 0;
   int shows = 0;
+  int destroys = 0;
   bool hidden = false;
 
   @override
@@ -69,7 +86,7 @@ class RecordingWindowSink implements TrayWindowSink {
   Future<void> hide() async => hidden = true;
 
   @override
-  Future<void> destroy() async {}
+  Future<void> destroy() async => destroys++;
 }
 
 void main() {
@@ -149,5 +166,74 @@ void main() {
     controller.onTrayIconMouseUp();
     await Future<void>.delayed(Duration.zero);
     expect(window.shows, 1);
+  });
+
+  group('托盘坏掉时不许把窗口藏起来', () {
+    late RecordingWindowSink badWindow;
+    late AppTrayController bad;
+    late int unavailableNotices;
+    late int minimizeNotices;
+
+    Future<void> initWithBadTray(RecordingTraySink sink) async {
+      badWindow = RecordingWindowSink();
+      unavailableNotices = 0;
+      minimizeNotices = 0;
+      bad = AppTrayController(
+        session: session,
+        tray: sink,
+        window: badWindow,
+        onTrayUnavailable: () async => unavailableNotices++,
+        onFirstMinimize: () async => minimizeNotices++,
+      );
+      await bad.init();
+    }
+
+    test('setIcon 失败 → trayReady=false', () async {
+      await initWithBadTray(RecordingTraySink(iconError: StateError('no shell')));
+
+      expect(bad.trayReady, isFalse);
+      await bad.quit();
+    });
+
+    test('setContextMenu 失败 → trayReady=false（有图标没菜单等于点不开）', () async {
+      await initWithBadTray(RecordingTraySink(menuError: StateError('no menu')));
+
+      expect(bad.trayReady, isFalse);
+      await bad.quit();
+    });
+
+    test('trayReady=false 时关窗必须 quit，不许 hide', () async {
+      await initWithBadTray(RecordingTraySink(iconError: StateError('no shell')));
+      expect(bad.trayReady, isFalse);
+
+      bad.onWindowClose();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      // hide 之后用户没有任何入口回来 —— 那不是最小化，是程序消失，比退出更糟。
+      expect(badWindow.hidden, isFalse, reason: '托盘坏掉还 hide，窗口就再也回不来了');
+      expect(badWindow.destroys, 1, reason: '必须走真正的退出路径');
+      expect(unavailableNotices, 1, reason: '用户点的是关闭，得到的是退出：必须当面说清');
+    });
+
+    test('trayReady=false 时不许发"已最小化到托盘"', () async {
+      await initWithBadTray(RecordingTraySink(iconError: StateError('no shell')));
+
+      bad.onWindowMinimize();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(minimizeNotices, 0, reason: '托盘坏掉时这句提示是假话，用户会照着它去找图标');
+      await bad.quit();
+    });
+
+    test('托盘正常时关窗仍然是隐藏到托盘（对照组）', () async {
+      await controller.init();
+      expect(controller.trayReady, isTrue);
+
+      controller.onWindowClose();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(window.hidden, isTrue);
+      expect(window.destroys, 0);
+    });
   });
 }
