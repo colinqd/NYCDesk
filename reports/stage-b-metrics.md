@@ -14,10 +14,10 @@
 | `apps/desktop_ui/lib` | 48 | 13060 |
 | `server/signaling/internal` | 75 | 15187 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 4 | 728 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 11 | 1812 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 11 | 1833 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 |
 
-共享合计：**49149** 行。
+共享合计：**49170** 行。
 
 ### 1.2 平台适配层代码
 
@@ -25,19 +25,19 @@
 |---|---|---|
 | `native/win_media` | 46 | 11156 |
 | `native/linux_media` | 43 | 6059 |
-| `apps/android/app/src/main` | 41 | 7472 |
+| `apps/android/app/src/main` | 42 | 7577 |
 
-平台合计：**24687** 行。
+平台合计：**24792** 行。
 
-**复用率 = 49149 / (49149 + 24687) = 66.6%** → PASS（阈值 ≥ 60%）
+**复用率 = 49170 / (49170 + 24792) = 66.5%** → PASS（阈值 ≥ 60%）
 
-> 判定依据：平台层 LOC = 24687，分母可区分。
+> 判定依据：平台层 LOC = 24792，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：11718 / 792412，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。
+重复 token：11718 / 793537，重复率 **1.48%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。
 
-诊断口径（额外纳入 Python 工具链）：16086 / 859664 token，**1.87%**。
+诊断口径（额外纳入 Python 工具链）：16086 / 860789 token，**1.87%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -67,11 +67,11 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `apps/desktop_ui/lib` | 48 | 13060 | 共享 |
 | `server/signaling/internal` | 75 | 15187 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 4 | 728 | 共享 |
-| `apps/android/app/src/main/java/com/nycdesk/app/net` | 11 | 1812 | 共享 |
+| `apps/android/app/src/main/java/com/nycdesk/app/net` | 11 | 1833 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 | 共享 |
 | `native/win_media` | 46 | 11156 | 平台 |
 | `native/linux_media` | 43 | 6059 | 平台 |
-| `apps/android/app/src/main` | 41 | 7472 | 平台 |
+| `apps/android/app/src/main` | 42 | 7577 | 平台 |
 | `protocol` | 10 | 2896 | 工具/文档（不计入复用率） |
 | `tools` | 68 | 12118 | 工具/文档（不计入复用率） |
 | `tests` | 96 | 15021 | 工具/文档（不计入复用率） |
@@ -83,10 +83,10 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 指标 | 实测 | 阈值 | 结论 |
 |---|---|---|---|
-| 复用率 | 66.6% | ≥ 60% | PASS |
+| 复用率 | 66.5% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.48% | ≤ 3% | PASS |
 | 重复率（含 Python 工具链，诊断） | 1.87% | — | 观测项 |
-| 平台目录 LOC | 24687 | ≤ 15000 | PASS |
+| 平台目录 LOC | 24792 | ≤ 15000 | PASS |
 
 ## 5. QA 缺陷修复（F1–F11）对本报告指标的影响
 
