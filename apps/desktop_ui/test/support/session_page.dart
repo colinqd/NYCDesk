@@ -51,6 +51,7 @@ Future<void> pumpSessionShellPage(
   int Function(DesktopInputEvent event)? onInput,
   int Function(String text, int replaceLen)? onText,
   SessionLiveState? live,
+  bool initialLocalImeEnabled = false,
   int pumps = 1,
 }) async {
   tester.view.devicePixelRatio = 1.0;
@@ -58,6 +59,7 @@ Future<void> pumpSessionShellPage(
   addTearDown(tester.view.reset);
   await tester.pumpWidget(MaterialApp(
     home: SessionShellPage(
+      initialLocalImeEnabled: initialLocalImeEnabled,
       session: session,
       onDisconnect: () {},
       cpuFrames: cpuFrames,

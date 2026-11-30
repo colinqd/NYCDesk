@@ -31,6 +31,7 @@ Future<void> pumpTextChannelPage(
       return 0;
     },
     onText: onText,
+    initialLocalImeEnabled: true,
     pumps: 2,
   );
 }

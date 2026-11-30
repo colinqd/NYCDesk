@@ -180,6 +180,8 @@ class ControlPanel extends StatefulWidget {
     required this.onDiagnosticsChanged,
     this.inputPadVisible = true,
     this.onInputPadChanged,
+    this.localImeEnabled = false,
+    this.onLocalImeChanged,
     this.onDisconnect,
   });
 
@@ -211,6 +213,11 @@ class ControlPanel extends StatefulWidget {
   /// 文本框走 Unicode 文本通道，按键板走扫描码。
   final bool inputPadVisible;
   final ValueChanged<bool>? onInputPadChanged;
+
+  /// 主控端是否启用**本机**输入法。默认 false：物理按键原样下发，远端用自己的输入法。
+  /// true 时本地输入法可以组合中文，上屏结果走文本通道（`session.text`）。
+  final bool localImeEnabled;
+  final ValueChanged<bool>? onLocalImeChanged;
 
   final VoidCallback? onDisconnect;
 
@@ -544,6 +551,16 @@ class _ControlPanelState extends State<ControlPanel> {
             value: widget.inputPadVisible,
             onChanged: widget.onInputPadChanged,
             title: const Text('显示按键板'),
+          ),
+        if (widget.onLocalImeChanged != null)
+          SwitchListTile(
+            key: const Key('controlPanelLocalIme'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            value: widget.localImeEnabled,
+            onChanged: widget.onLocalImeChanged,
+            title: const Text('使用本机输入法'),
+            subtitle: const Text('关闭时按键原样发给远端（默认）', style: TextStyle(fontSize: 11)),
           ),
         if (widget.onDisconnect != null)
           Align(

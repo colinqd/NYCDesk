@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -9,6 +10,7 @@ import 'package:flutter/services.dart';
 
 import '../../native/cursor_clip.dart';
 import '../../native/desktop_native.dart';
+import '../../native/local_ime.dart';
 import '../../native/relative_pointer.dart';
 import '../../native/ffi.dart';
 import '../pairing/pairing_gateway.dart';
@@ -51,6 +53,7 @@ class SessionShellPage extends StatefulWidget {
     this.live,
     this.onInput,
     this.onText,
+    this.initialLocalImeEnabled = false,
     this.modifierState,
     this.cursorClip,
     this.relativePointer,
@@ -89,6 +92,10 @@ class SessionShellPage extends StatefulWidget {
   /// 中文），文本走 Unicode 注入。输入法必须用这一条。
   final int Function(String text, int replaceLen)? onText;
 
+  /// 本机输入法在页面挂载时是否已启用。生产默认 false（物理按键原样下发）；
+  /// widget 测试验文本通道时显式传 true，避免测试去点面板开关。
+  final bool initialLocalImeEnabled;
+
   /// 两条输入通道共用的修饰键状态。
   ///
   /// 由调用方注入以便在页面重建、重连之间保持连续；不传时本页自己持有一份
@@ -114,6 +121,13 @@ class SessionShellPage extends StatefulWidget {
 
   @override
   State<SessionShellPage> createState() => _SessionShellPageState();
+}
+
+bool _localImeDefaultEnabled() {
+  if (!Platform.isWindows) {
+    return false;
+  }
+  return Platform.environment['NYCDESK_LOCAL_IME'] == '1';
 }
 
 class _SessionShellPageState extends State<SessionShellPage>
@@ -163,6 +177,16 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 失败就是整段没到，必须看得见。
   int? _textErrorCode;
 
+  /// 本机输入法是否启用。默认 false：物理按键原样下发，远端用自己的输入法。
+  ///
+  /// `NYCDESK_LOCAL_IME=1` 只给自动化验收用（与 `NYCDESK_AUTOCONNECT` 同一个约定）：
+  /// 面板里的开关要靠点，脚本点不到时用它把初始态摆成「用户打开了本机输入法」。
+  late bool _localImeEnabled =
+      widget.initialLocalImeEnabled || _localImeDefaultEnabled();
+
+  /// 本机输入法切换是否可用；false = 平台做不到（非 Windows / 插件缺失）。
+  bool _localImeAvailable = true;
+
   final GlobalKey<ImeTextForwarderState> _imeKey =
       GlobalKey<ImeTextForwarderState>();
 
@@ -199,6 +223,7 @@ class _SessionShellPageState extends State<SessionShellPage>
   @override
   void initState() {
     super.initState();
+    unawaited(_applyLocalIme(_localImeEnabled));
     _modifiers = widget.modifierState ?? SharedModifierState();
     _createMouseLock();
     WidgetsBinding.instance.addObserver(this);
@@ -239,6 +264,8 @@ class _SessionShellPageState extends State<SessionShellPage>
 
   @override
   void dispose() {
+    // 离开会话页必须把本机输入法还回去：TSF 被停用影响的是整个桌面。
+    unawaited(const LocalImeControl().setEnabled(true));
     WidgetsBinding.instance.removeObserver(this);
     _focusWatchdog?.cancel();
     _focusWatchdog = null;
@@ -258,6 +285,23 @@ class _SessionShellPageState extends State<SessionShellPage>
   }
 
   /// 待发文本出现/清空（来自 [ImeTextForwarder]）。
+  /// 切本机输入法。默认关（物理按键原样下发）；用户想用本机输入法打中文时再开。
+  Future<void> _applyLocalIme(bool enabled) async {
+    final bool ok = await const LocalImeControl().setEnabled(enabled);
+    if (!mounted) {
+      return;
+    }
+    if (!ok) {
+      // 做不到就说做不到：静默失败会让用户以为「已经是原始按键」，实际还在被
+      // 本机输入法改写，症状和修之前一模一样。
+      setState(() => _localImeAvailable = false);
+      return;
+    }
+    if (_localImeEnabled != enabled) {
+      setState(() => _localImeEnabled = enabled);
+    }
+  }
+
   /// 文本下发的唯一出口（IME 上屏与面板发送都走这里），失败就显示出来。
   int _sendText(String text, int replaceLen) {
     final int Function(String, int)? send = widget.onText;
@@ -462,7 +506,10 @@ class _SessionShellPageState extends State<SessionShellPage>
         session.nativeBacked &&
         session.sessionRunning &&
         widget.onInput != null;
-    final bool textEnabled = inputEnabled && widget.onText != null;
+    // 本机输入法关着的时候，文本通道整个不启用：IME 落点不拿焦点，
+    // 焦点交给 KeyboardForwarder，按键就走扫描码（远端用它自己的输入法）。
+    // 打开本机输入法才让落点接管键盘，上屏结果走 session.text。
+    final bool textEnabled = inputEnabled && widget.onText != null && _localImeEnabled;
     // 页面内容本体：视频区 + 输入板 + 统计卡。1×1 的 IME 探测框不在这一支里
     // （放进 Column 会挤出一行空白），它在 [ImeTextForwarder] 自己的 Stack 里。
     final Widget content = Center(
@@ -625,6 +672,10 @@ class _SessionShellPageState extends State<SessionShellPage>
             onSelectDisplay: widget.onSelectDisplay,
             onText: _sendText,
             textEnabled: textEnabled,
+            localImeEnabled: _localImeEnabled,
+            onLocalImeChanged: _localImeAvailable
+                ? (bool value) => unawaited(_applyLocalIme(value))
+                : null,
             diagnosticsVisible: _diagnosticsVisible,
             onDiagnosticsChanged: (bool value) =>
                 setState(() => _diagnosticsVisible = value),
