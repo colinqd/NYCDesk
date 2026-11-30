@@ -119,6 +119,10 @@ class _SettingsPageState extends State<SettingsPage> {
   late bool _diagnosticsOverlay = widget.initialSettings.diagnosticsOverlay;
   String? _settingsWarning;
 
+  /// 本次启动把旧的低画质设置挪到均衡档了；用户改一下档位就撤掉这句。
+  late String? _qualityMigrationNotice = widget.initialSettings.qualityMigrationNotice;
+  late final bool _qualityMigrationApplied = widget.initialSettings.qualityMigrationApplied;
+
   // ---- 启动与远程服务 ----
   AutostartStatus? _autostartStatus;
   UnlockServiceStatus? _unlockStatus;
@@ -365,6 +369,7 @@ class _SettingsPageState extends State<SettingsPage> {
         signalingPin: signalingPin.toLowerCase(),
       ),
       diagnosticsOverlay: _diagnosticsOverlay,
+      qualityMigrationApplied: _qualityMigrationApplied,
     );
     setState(() => _controlledBusy = true);
     try {
@@ -396,6 +401,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final DesktopSettings updated = DesktopSettings(
       controlled: _controlled,
       diagnosticsOverlay: value,
+      qualityMigrationApplied: _qualityMigrationApplied,
     );
     setState(() => _diagnosticsOverlay = value);
     try {
@@ -1027,55 +1033,101 @@ class _SettingsPageState extends State<SettingsPage> {
           },
         ),
         const SizedBox(height: 16),
-        Text('画面质量（弱网用）', style: theme.textTheme.titleSmall),
+        Text('画面质量', style: theme.textTheme.titleSmall),
         const SizedBox(height: 4),
         Text(
-          '分辨率上限直接决定关键帧大小：1080p 关键帧约 121.8 KB，640 宽只要 19.6 KB。'
-          '家里链路只有几十 KB/s 时，把宽度压到 640、码率压到 300 kbps 才有画面。'
-          '改完需重启被控端生效。',
+          '分辨率和码率各管一件事：宽度决定"糊不糊"，码率决定"动起来之后糊不糊"。'
+          '两个都压低就是又糊又卡，只压一个是半吊子。所以下面一次给一档。',
           style: theme.textTheme.bodySmall,
         ),
+        if (_qualityMigrationNotice != null) ...<Widget>[
+          const SizedBox(height: 8),
+          Container(
+            key: const Key('settingsQualityMigrationNotice'),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(_qualityMigrationNotice!, style: theme.textTheme.bodySmall),
+          ),
+        ],
         const SizedBox(height: 8),
-        DropdownButtonFormField<int>(
-          key: const Key('settingsMaxWidthDropdown'),
-          value: _controlled.maxWidth,
-          decoration: const InputDecoration(
-            labelText: '分辨率上限',
-            border: OutlineInputBorder(),
-          ),
-          items: <DropdownMenuItem<int>>[
-            for (final int width in kAllowedMaxWidths)
-              DropdownMenuItem<int>(
-                value: width,
-                child: Text(width == 0 ? '不缩放（原分辨率）' : '≤ $width 宽'),
+        Wrap(
+          spacing: 8,
+          children: <Widget>[
+            for (final QualityPreset preset in QualityPreset.values)
+              ChoiceChip(
+                key: Key('settingsQualityPreset_${preset.name}'),
+                label: Text(preset.label),
+                selected: _controlled.qualityPreset == preset,
+                onSelected: (bool selected) {
+                  if (!selected) {
+                    return;
+                  }
+                  setState(() {
+                    _controlled = _controlled.withQualityPreset(preset);
+                    _qualityMigrationNotice = null;
+                  });
+                },
               ),
           ],
-          onChanged: (int? value) {
-            if (value != null) {
-              setState(() => _controlled = _controlled.copyWith(maxWidth: value));
-            }
-          },
         ),
-        const SizedBox(height: 16),
-        DropdownButtonFormField<int>(
-          key: const Key('settingsBitrateDropdown'),
-          value: _controlled.bitrateKbps,
-          decoration: const InputDecoration(
-            labelText: '目标码率',
-            border: OutlineInputBorder(),
-          ),
-          items: <DropdownMenuItem<int>>[
-            for (final int kbps in kAllowedBitrates)
-              DropdownMenuItem<int>(
-                value: kbps,
-                child: Text(kbps == 0 ? '不限制' : '$kbps kbps'),
+        const SizedBox(height: 8),
+        Text(
+          '当前生效：${describeControlledQuality(_controlled)}',
+          key: const Key('settingsQualityEffective'),
+          style: theme.textTheme.bodySmall,
+        ),
+        ExpansionTile(
+          key: const Key('settingsQualityAdvanced'),
+          tilePadding: EdgeInsets.zero,
+          initiallyExpanded: _controlled.qualityPreset == QualityPreset.custom,
+          title: const Text('高级：单独调分辨率与码率'),
+          subtitle: const Text('只在预设都不合适时用；两个值分开调很容易调出"又糊又卡"'),
+          children: <Widget>[
+            DropdownButtonFormField<int>(
+              key: const Key('settingsMaxWidthDropdown'),
+              value: _controlled.maxWidth,
+              decoration: const InputDecoration(
+                labelText: '分辨率上限',
+                border: OutlineInputBorder(),
               ),
+              items: <DropdownMenuItem<int>>[
+                for (final int width in kAllowedMaxWidths)
+                  DropdownMenuItem<int>(
+                    value: width,
+                    child: Text(width == 0 ? '不缩放（原分辨率）' : '≤ $width 宽'),
+                  ),
+              ],
+              onChanged: (int? value) {
+                if (value != null) {
+                  setState(() => _controlled = _controlled.copyWith(maxWidth: value));
+                }
+              },
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<int>(
+              key: const Key('settingsBitrateDropdown'),
+              value: _controlled.bitrateKbps,
+              decoration: const InputDecoration(
+                labelText: '目标码率',
+                border: OutlineInputBorder(),
+              ),
+              items: <DropdownMenuItem<int>>[
+                for (final int kbps in kAllowedBitrates)
+                  DropdownMenuItem<int>(
+                    value: kbps,
+                    child: Text(kbps == 0 ? '不限制' : '$kbps kbps'),
+                  ),
+              ],
+              onChanged: (int? value) {
+                if (value != null) {
+                  setState(() => _controlled = _controlled.copyWith(bitrateKbps: value));
+                }
+              },
+            ),
           ],
-          onChanged: (int? value) {
-            if (value != null) {
-              setState(() => _controlled = _controlled.copyWith(bitrateKbps: value));
-            }
-          },
         ),
         const SizedBox(height: 16),
         Text('帧率', style: theme.textTheme.titleSmall),
