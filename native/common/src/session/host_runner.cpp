@@ -684,6 +684,12 @@ Status RunHost(const HostConfig& config) {
       }
       if (packet.keyframe) {
         ++video_tx_keyframes;
+        // 关键帧字节数单独打一行：弱网下"关键帧多大"是判断这条链路能不能出画的第一手数字
+        // （2026-11-30 的现场是 1080p/169 KB 对 24 KB/s 的链路）。GOP 60 帧，一行/2 秒，不吵。
+        std::printf("video_keyframe frame_id=%u bytes=%u\n", packet.frame_id,
+                    static_cast<unsigned>(packet.size));
+        std::fflush(stdout);
+
         // 自证：对端请求之后，编码器真的在**这一帧**给出了 IDR。
         // 只打印第一个，避免长稳日志被每 60 帧一次的常规 GOP 灌满。
         if (forced_keyframe_pending) {
@@ -702,6 +708,25 @@ Status RunHost(const HostConfig& config) {
   const std::uint64_t frame_interval_us =
       config.video_fps > 0 ? 1000000ull / static_cast<std::uint64_t>(config.video_fps) : 33333ull;
   std::uint64_t next_frame_us = clock.NowUs();
+
+  // 缩放状态：缩放后的帧归平台后端所有（下一次 Scale 前有效），这里只是引用。
+  media::FrameBuffer scaled_frame{};
+  std::uint32_t scaled_src_width = 0;
+  std::uint32_t scaled_src_height = 0;
+  std::uint32_t scaled_dst_width = 0;
+  std::uint32_t scaled_dst_height = 0;
+  // 「没有后端」「后端失败」各自只报一次：弱网下每帧都会走到这里，逐帧打印会把
+  // 30min 长稳的 stderr 灌满，也会把真正的首因埋掉。
+  bool scale_unavailable_reported = false;
+  bool scale_failed_reported = false;
+  if (config.scale.requested()) {
+    // 启动就说清「请求了缩放、本平台有没有」。运维读这一行就能判断：
+    // 弱网还是不出画，到底是我们没缩，还是缩了也不够。
+    std::printf("video_scale_request max_width=%u scale=%.2f backend=%d\n",
+                static_cast<unsigned>(config.scale.max_width), config.scale.factor,
+                config.frame_scaler != nullptr ? 1 : 0);
+    std::fflush(stdout);
+  }
 
   // 停滞观测：链路活着却一秒都没出帧，就是用户眼里的「画面定格」。留一行日志，
   // 事后才有东西可查（否则只有「画面没了」这句描述）。
@@ -809,6 +834,54 @@ Status RunHost(const HostConfig& config) {
       }
       note_stall(now_geometry_us);
       return;
+    }
+
+    // 降规格：放在几何校验**之后**——那一步比对的是采集源尺寸与显示器尺寸，
+    // 拿缩放后的尺寸去比会永远不符，于是每秒重建一次采集。
+    if (config.scale.requested()) {
+      std::uint32_t target_width = 0;
+      std::uint32_t target_height = 0;
+      if (config.frame_scaler == nullptr) {
+        if (!scale_unavailable_reported) {
+          scale_unavailable_reported = true;
+          std::fprintf(stderr,
+                       "host: 本平台没有缩放后端（--max-width/--scale 不生效），仍按 %ux%u 发送\n",
+                       static_cast<unsigned>(width), static_cast<unsigned>(height));
+          std::printf("video_scale available=0\n");
+          std::fflush(stdout);
+        }
+      } else if (media::ComputeScaledSize(width, height, config.scale, &target_width,
+                                          &target_height)) {
+        const std::uint32_t scaled_from_width = width;
+        const std::uint32_t scaled_from_height = height;
+        const Status scaled = config.frame_scaler->Scale(
+            pixels, width, height, stride, target_width, target_height, &scaled_frame);
+        if (IsOk(scaled) && scaled_frame.data != nullptr) {
+          pixels = scaled_frame.data;
+          stride = scaled_frame.stride;
+          width = scaled_frame.width;
+          height = scaled_frame.height;
+          // 只在尺寸变化时打一行：长稳日志里每帧一行没有信息量。
+          if (scaled_from_width != scaled_src_width || scaled_from_height != scaled_src_height ||
+              width != scaled_dst_width || height != scaled_dst_height) {
+            scaled_src_width = scaled_from_width;
+            scaled_src_height = scaled_from_height;
+            scaled_dst_width = width;
+            scaled_dst_height = height;
+            std::printf("video_scale src=%ux%u dst=%ux%u max_width=%u scale=%.2f\n",
+                        static_cast<unsigned>(scaled_from_width),
+                        static_cast<unsigned>(scaled_from_height), static_cast<unsigned>(width),
+                        static_cast<unsigned>(height),
+                        static_cast<unsigned>(config.scale.max_width), config.scale.factor);
+            std::fflush(stdout);
+          }
+        } else if (!scale_failed_reported) {
+          scale_failed_reported = true;
+          std::fprintf(stderr, "host: 缩放失败（%s），仍按原尺寸发送\n", StatusName(scaled));
+          std::printf("video_scale failed=%s\n", StatusName(scaled));
+          std::fflush(stdout);
+        }
+      }
     }
 
     if (video_encoder.encoder == nullptr) {

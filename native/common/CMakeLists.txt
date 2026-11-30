@@ -56,6 +56,9 @@ add_library(nycdesk_common STATIC
   src/media/bmp.cpp
   src/media/quality.cpp
   # 捕获计划（选适配器 / 单帧等待预算）：纯数据规则，平台层只喂数据，单测钉住判定。
+  # 降规格的尺寸决策（--max-width / --scale）：纯数学 + 偶数对齐，平台层只负责 Stretch
+  # 那一步；两个平台必须得出同一个目标尺寸，所以判定只能在 common。
+  src/media/frame_scale.cpp
   src/media/capture_plan.cpp
   src/input/input_pipeline.cpp
   src/input/keymap.cpp

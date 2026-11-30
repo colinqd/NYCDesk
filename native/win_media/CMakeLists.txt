@@ -109,6 +109,9 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/media/cursor_bake.cpp
   # 捕获计划（选适配器 / 单帧等待预算）：WGC 与 DXGI 两条路径都问它，
   # 因此发布构建也必须编同一份 —— 只编到 MinGW 单测里等于没在这一侧验过。
+  # 降规格：host 壳按 --max-width/--scale 调用它，缺这一行就是 LNK2019（common_sync 门禁
+  # 盯的正是这类「MinGW 绿、发布构建炸」）。
+  ${NYCDESK_COMMON_DIR}/src/media/frame_scale.cpp
   ${NYCDESK_COMMON_DIR}/src/media/capture_plan.cpp
   ${NYCDESK_COMMON_DIR}/src/input/input_pipeline.cpp
   ${NYCDESK_COMMON_DIR}/src/input/keymap.cpp
@@ -160,6 +163,9 @@ add_library(nycdesk_win_media STATIC
   session_control_win.cpp
   capture_wgc.cpp
   capture_dxgi.cpp
+  # 降规格的 Windows 实现（GDI StretchDIBits）：平台层只做光栅化，尺寸决策在 common/
+  # media/frame_scale.cpp。分离的理由见 interfaces.hpp 的 FrameScaler 头注释。
+  frame_scaler_gdi.cpp
   capture_gdi.cpp
   # 系统光标读取：GDI/DXGI 两条路径共用的「把光标读成 CursorShape」（合成在 common）。
   capture_cursor.cpp

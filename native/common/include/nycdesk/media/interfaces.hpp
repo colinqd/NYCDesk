@@ -108,6 +108,27 @@ class CaptureBackend {
   virtual bool cursor_baked() const { return false; }
 };
 
+// 帧缩放后端（降规格）：把采集/激励图的一帧缩到更小的分辨率再送编码器。
+//
+// 为什么需要它：2026-11-30 用户的家里 WiFi 只给出约 24 KB/s，而被控端在推 1080p
+// （关键帧 169 KB）。链路带宽是外部事实、改不了；能改的只有"发多少像素"。
+// 缩小分辨率是唯一能把关键帧塞进这条链路的办法——降码率只能让关键帧更糊，不能让它更小。
+//
+// 为什么尺寸决策不在这里：`ComputeScaledSize`（common/media/frame_scale.hpp）负责
+// "缩到多大"，这里只管"把字节缩过去"。平台层只认识 OS 调用（Windows 是 StretchBlt），
+// 让它去判宽高比与偶数对齐，两个平台迟早会得出不同的答案。
+class FrameScaler {
+ public:
+  virtual ~FrameScaler() = default;
+  // 把一张 top-down BGRA8 图像缩放到 out_width×out_height。
+  // *out 指向后端**自己持有**的缓冲，下一次 Scale 之前有效（不转移所有权，不要求调用方释放）。
+  // 参数非法或后端失败必须返回错误：静默返回原图会让"缩了但其实没缩"变成看不见的事实。
+  virtual Status Scale(const std::uint8_t* src, std::uint32_t src_width, std::uint32_t src_height,
+                       std::uint32_t src_stride, std::uint32_t out_width, std::uint32_t out_height,
+                       FrameBuffer* out) = 0;
+  virtual void Shutdown() = 0;
+};
+
 class InputBackend {
  public:
   virtual ~InputBackend() = default;
@@ -171,6 +192,12 @@ class MediaEngine {
   virtual Status Stop() = 0;
   virtual CaptureBackend& capture() = 0;
   virtual InputBackend& input() = 0;
+  // 帧缩放后端；nullptr = 本平台没有实现（Linux 目前如此）。
+  // 调用方必须如实报"没有缩放"（`video_scale available=0`），不许假装缩了：
+  // 弱网下用户看到的仍然是 1080p 的关键帧，而日志里写着 640 —— 这类谎最难查。
+  // 给默认实现而不是纯虚：MediaEngine 有多个实现（两个平台 + 各测试夹具），
+  // 一次能力扩展不该把"这个平台会不会缩放"变成"所有实现都得改一遍"的编译中断。
+  virtual FrameScaler* scaler() { return nullptr; }
   virtual EncoderCaps QueryCaps() const = 0;
   virtual Status RequestKeyframe(KeyframeReason reason) = 0;
   virtual MediaStats Stats() const = 0;

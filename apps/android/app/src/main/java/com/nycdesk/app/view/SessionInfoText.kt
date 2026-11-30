@@ -1,5 +1,8 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.net.SessionRoute
+import com.nycdesk.app.net.SessionRouteKind
+
 /**
  * 信息面板的文案拼装（纯逻辑，零 `android.*`）。
  *
@@ -24,8 +27,14 @@ data class SessionInfoState(
     val frames: Int = 0,
     /** 协商到的 TLS 版本（"TLSv1.3"）；null = 明文或未连接。 */
     val tls: String? = null,
-    /** ALPN 是否命中分流标识（`nycdesk/session`）。 */
-    val alpnHit: Boolean = false,
+    /**
+     * 这条连接走上的路由（分流 / 直连 / 中继 / 未设标识），由 `SessionRoute.classify` 判定。
+     *
+     * 为什么不是一个 `alpnHit: Boolean`：那条判据读的是**协商回来的** ALPN，而我们的 muxd
+     * 不回选（只窥探 ClientHello 后原样转发），于是它恒为 false，用户在隧道里也会看到
+     * 「未分流」。状态有四种，用一个布尔表达必然至少说错一种。
+     */
+    val route: SessionRouteKind = SessionRouteKind.NO_META,
     /** 会话 pin 是否校验通过。 */
     val pinVerified: Boolean = false,
     val dropTimeout: Int = 0,
@@ -68,7 +77,10 @@ object SessionInfoText {
         lines.add("已收完整帧：" + state.frames)
 
         val tls = state.tls ?: "明文/未知"
-        val route = if (state.alpnHit) "已分流" else "未分流（直连信令）"
+        // 这一段只陈述本端确实知道的事实，措辞见 SessionRoute.label 的头注释：
+        // 说「未分流」会让用户以为分流坏了，而真正的判据（对端回选 ALPN）在我们这套
+        // 架构里根本不会发生。
+        val route = SessionRoute.label(state.route)
         val pin = if (state.pinVerified) "pin 已校验" else "pin 未校验"
         lines.add("链路：" + tls + " · " + route + " · " + pin)
 

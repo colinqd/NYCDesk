@@ -16,6 +16,7 @@
 // （MSDN ICONINFO 原文 "the AND mask in the upper half and the XOR mask in the lower half"）。
 // 按 height 读会只拿到 AND 掩码，XOR 全丢 —— 表现为白色描边的光标变成纯黑一坨。
 
+#include "dib_bgra.hpp"
 #include "win_internal.hpp"
 
 #include <algorithm>
@@ -53,13 +54,8 @@ struct IconInfoHolder {
 bool ReadBitmapBgra32(HDC dc, HBITMAP bitmap, std::int32_t width, std::int32_t height,
                       std::vector<std::uint8_t>* out) {
   out->assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u, 0);
-  BITMAPINFO info{};
-  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  info.bmiHeader.biWidth = width;
-  info.bmiHeader.biHeight = -height;
-  info.bmiHeader.biPlanes = 1;
-  info.bmiHeader.biBitCount = 32;
-  info.bmiHeader.biCompression = BI_RGB;
+  BITMAPINFO info = TopDownBgraInfo(static_cast<std::uint32_t>(width),
+                                         static_cast<std::uint32_t>(height));
   const int lines = ::GetDIBits(dc, bitmap, 0, static_cast<UINT>(height), out->data(), &info, DIB_RGB_COLORS);
   // GetDIBits 返回实际扫描行数：少于 height 说明位图比声明的小，按它去读越界。
   return lines == height;

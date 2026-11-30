@@ -19,6 +19,7 @@
 #include <new>
 #include <optional>
 
+#include "frame_scaler_gdi.hpp"
 #include "session_wakelock.hpp"
 
 namespace nycdesk {
@@ -581,6 +582,9 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
 
   CaptureBackend& capture() override { return *this; }
   InputBackend& input() override { return input_; }
+  // 降规格（--max-width / --scale）的 Windows 实现。GDI 句柄在第一次 Scale 时才建：
+  // 不缩放的会话（绝大多数）一个 GDI 表面都不该多出来。
+  FrameScaler* scaler() override { return &scaler_; }
 
   EncoderCaps QueryCaps() const override {
     // F31：报**实测**能力，不再一律 false/0。
@@ -683,6 +687,7 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
   }
 
   SwitchableCapture capture_;
+  GdiFrameScaler scaler_;
   // 会话期的电源请求（显示器省电 / 整机休眠）。只在采集会话在的时候有值 ——
   // optional 是刻意的：它同时表达「现在有没有持锁」，reset 就等于还原（见 session_wakelock.hpp）。
   std::optional<SessionWakeLock> wake_lock_;
