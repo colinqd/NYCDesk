@@ -164,13 +164,16 @@ Future<void> main() async {
     restart: const ControlledRestartPolicy(),
   );
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+  // 托盘菜单「设置」用它把壳切到设置页（壳自己不去够托盘）。
+  final ShellTabRequest tabRequest = ShellTabRequest();
   AppTrayController? tray;
   if (Platform.isWindows || Platform.isLinux) {
     tray = AppTrayController(
       session: controlled,
       onFirstMinimize: () => showSystemNotification(
         title: 'NYCDesk 已最小化到托盘',
-        body: '托盘图标可显示窗口 / 停止被控 / 退出；图标可能收在任务栏的「隐藏的图标」里。',
+        // 文案必须和右键菜单一致：菜单上叫「显示主页面」就别说成「显示窗口」。
+        body: '双击托盘图标显示主页面；右键可设置 / 停止被控 / 退出。图标可能收在任务栏的「隐藏的图标」里。',
       ),
       onCloseRequested: () async {
         // 关闭≠退出：先明确告诉用户"它去哪了、怎么回来、怎么真退出"，
@@ -189,6 +192,7 @@ Future<void> main() async {
         }
         await windowManager.hide();
       },
+      openSettingsPage: () => tabRequest.request(ShellTab.settings),
       openControlledPage: () {
         navigatorKey.currentState?.push(
           MaterialPageRoute<void>(
@@ -216,6 +220,7 @@ Future<void> main() async {
   }
 
   runApp(NycDeskApp(
+    tabRequest: tabRequest,
     gateway: createPlatformPairingGateway(),
     // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
@@ -287,7 +292,11 @@ class NycDeskApp extends StatelessWidget {
     this.autostart,
     this.unlockService,
     this.panelLayoutStore,
+    this.tabRequest,
   });
+
+  /// 托盘菜单「设置」把壳切到设置页用的请求通道；null = 外部不切页（测试）。
+  final ShellTabRequest? tabRequest;
 
   final PairingGateway gateway;
 
@@ -352,6 +361,7 @@ class NycDeskApp extends StatelessWidget {
               autoCode: autoCode,
             )
           : AppShell(
+              tabRequest: tabRequest,
               gateway: gateway,
               controlled: session,
               endpointStore: endpointStore,

@@ -23,6 +23,7 @@ const String kTrayIconControlled = 'assets/tray/tray_controlled.ico';
 List<MenuItem> controlledTrayMenuItems(
   ControlledPhase phase, {
   required void Function() onShow,
+  void Function()? onOpenSettings,
   required void Function() onAllow,
   required void Function() onDeny,
   required void Function() onQuit,
@@ -31,7 +32,9 @@ List<MenuItem> controlledTrayMenuItems(
 }) {
   final bool active = phase == ControlledPhase.waiting || phase == ControlledPhase.controlling;
   return <MenuItem>[
-    MenuItem(key: 'show', label: '显示主窗口', onClick: (_) => onShow()),
+    MenuItem(key: 'show', label: '显示主页面', onClick: (_) => onShow()),
+    if (onOpenSettings != null)
+      MenuItem(key: 'settings', label: '设置', onClick: (_) => onOpenSettings()),
     MenuItem.separator(),
     MenuItem(
       key: 'state',
@@ -69,6 +72,7 @@ class AppTrayController with TrayListener, WindowListener {
   AppTrayController({
     required this.session,
     this.openControlledPage,
+    this.openSettingsPage,
     this.autostart,
     this.onCloseRequested,
     this.onFirstMinimize,
@@ -78,6 +82,9 @@ class AppTrayController with TrayListener, WindowListener {
 
   /// 「允许被控…」菜单项把窗口叫回来并跳到被控页：授权只在本机用户看着它的时候发生。
   final void Function()? openControlledPage;
+
+  /// 菜单「设置」：把窗口叫回来并切到设置页。
+  final void Function()? openSettingsPage;
 
   /// 托盘里的「开机自启」开关。null = 托盘不显示这一项（测试/非 Windows）。
   final AutostartController? autostart;
@@ -152,6 +159,12 @@ class AppTrayController with TrayListener, WindowListener {
         items: controlledTrayMenuItems(
           session.phase,
           onShow: () => unawaited(_showWindow()),
+          onOpenSettings: openSettingsPage == null
+              ? null
+              : () {
+                  unawaited(_showWindow());
+                  openSettingsPage!();
+                },
           onAllow: () {
             unawaited(_showWindow());
             openControlledPage?.call();
@@ -255,9 +268,22 @@ class AppTrayController with TrayListener, WindowListener {
     unawaited(windowManager.hide());
   }
 
+  /// 托盘图标**双击**＝显示主页面（Windows 的常规预期）；右键才出菜单。
+  ///
+  /// 插件只给 mouseUp/mouseDown，不区分双击，所以自己按时间窗判定：
+  /// 两次抬起在 [kDoubleClickWindow] 内算双击。单击不做任何事——托盘图标是常驻指示，
+  /// 点一下就弹出窗口会让"只想看一眼状态"变成打断手上的活。
+  static const Duration kDoubleClickWindow = Duration(milliseconds: 400);
+  DateTime? _lastTrayClick;
+
   @override
-  void onTrayIconMouseDown() {
-    unawaited(_showWindow());
+  void onTrayIconMouseUp() {
+    final DateTime now = DateTime.now();
+    final DateTime? last = _lastTrayClick;
+    _lastTrayClick = now;
+    if (last != null && now.difference(last) <= kDoubleClickWindow) {
+      unawaited(_showWindow());
+    }
   }
 
   @override

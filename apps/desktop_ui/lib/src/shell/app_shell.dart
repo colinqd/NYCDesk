@@ -32,6 +32,24 @@ import 'status_bar.dart';
 /// 导航项。顺序就是用户的心智顺序：先连（控制端），再被控，然后配置，最后取证。
 enum ShellTab { control, controlled, settings, logs }
 
+/// 外部（托盘菜单）请求切到某一页：壳监听它，页面自己不去够托盘。
+///
+/// 用"请求 + 版本号"而不是直接暴露 State：同一个页连点两次也要生效，
+/// 而 ValueNotifier 对相同值不通知。
+class ShellTabRequest extends ChangeNotifier {
+  ShellTab _tab = ShellTab.control;
+  int _revision = 0;
+
+  ShellTab get tab => _tab;
+  int get revision => _revision;
+
+  void request(ShellTab tab) {
+    _tab = tab;
+    _revision++;
+    notifyListeners();
+  }
+}
+
 class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
@@ -51,7 +69,11 @@ class AppShell extends StatefulWidget {
     this.unlockService,
     this.panelLayoutStore,
     this.initialTab = ShellTab.control,
+    this.tabRequest,
   });
+
+  /// 托盘菜单「设置」用它把壳切到设置页；null = 没人从外部切页（测试）。
+  final ShellTabRequest? tabRequest;
 
   final PairingGateway gateway;
   final ControlledSessionController controlled;
@@ -100,13 +122,23 @@ class _AppShellState extends State<AppShell> {
     super.initState();
     _settings = widget.initialSettings;
     _tab = widget.initialTab;
+    widget.tabRequest?.addListener(_onTabRequested);
     _pairing = PairingController(gateway: widget.gateway);
     _pairing.addListener(_onPairingChanged);
     widget.controlled.addListener(_onControlledChanged);
   }
 
+  void _onTabRequested() {
+    final ShellTabRequest? request = widget.tabRequest;
+    if (request == null || !mounted) {
+      return;
+    }
+    setState(() => _tab = request.tab);
+  }
+
   @override
   void dispose() {
+    widget.tabRequest?.removeListener(_onTabRequested);
     _ticker?.cancel();
     _pairing.removeListener(_onPairingChanged);
     widget.controlled.removeListener(_onControlledChanged);
