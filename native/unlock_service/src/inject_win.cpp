@@ -14,11 +14,13 @@
 
 #include "win_detail.hpp"
 
+#include "nycdesk/unlock/inject_guard.hpp"
 #include "nycdesk/unlock/platform.hpp"
 
 #include <windows.h>
 
 #include <cstdio>
+#include <functional>
 #include <string>
 
 namespace nycdesk {
@@ -36,6 +38,57 @@ LONG ToAbsolute(std::uint16_t norm) {
   return static_cast<LONG>((static_cast<std::uint32_t>(norm) * 65535u + 5000u) / 10000u);
 }
 
+// 桌面的 UI 名（UOI_NAME）。OpenInputDesktop 成功**不代表**落在安全桌面上：未锁屏时它给的是
+// "Default"，而 SendInput 照样成功 —— 字符就进了用户正在打字的窗口（2026-11-30 事故）。
+std::string DesktopName(HDESK desktop) {
+  wchar_t buffer[128] = {};
+  DWORD needed = 0;
+  if (desktop == nullptr ||
+      !::GetUserObjectInformationW(desktop, UOI_NAME, buffer, sizeof(buffer), &needed)) {
+    return std::string();
+  }
+  return Narrow(std::wstring(buffer));
+}
+
+// 单机注入者互斥：同一时刻只允许一个注入者，**抢不到就拒绝**（不排队）。
+// 为什么用 Global 名字：服务在会话 0、宿主在用户会话，Local\ 前缀两边看不到同一个对象。
+class InjectorSlot {
+ public:
+  InjectorSlot() = default;
+  InjectorSlot(const InjectorSlot&) = delete;
+  InjectorSlot& operator=(const InjectorSlot&) = delete;
+  ~InjectorSlot() { Release(); }
+
+  bool TryAcquire() {
+    if (held_) {
+      return true;
+    }
+    if (handle_ == nullptr) {
+      handle_ = ::CreateMutexW(nullptr, FALSE, L"Global\\NYCDeskInjectorSlot");
+      // 打不开（权限不足）时按「拿不到通道」处理：宁可不打字，也不能两个进程一起打。
+      if (handle_ == nullptr) {
+        return false;
+      }
+    }
+    if (::WaitForSingleObject(handle_, 0) != WAIT_OBJECT_0) {
+      return false;
+    }
+    held_ = true;
+    return true;
+  }
+
+  void Release() {
+    if (held_ && handle_ != nullptr) {
+      ::ReleaseMutex(handle_);
+    }
+    held_ = false;
+  }
+
+ private:
+  HANDLE handle_{nullptr};
+  bool held_{false};
+};
+
 class SystemInputSink : public RequestHandler::Sink {
  public:
   explicit SystemInputSink(int target_session) : target_session_(target_session) {}
@@ -45,8 +98,37 @@ class SystemInputSink : public RequestHandler::Sink {
     }
   }
 
+  // 注入前的三重校验（会话锁态 / 桌面名 / 活动会话）。每次请求都判一次：锁态与会话归属
+  // 都可能在两条请求之间变化，缓存"上次通过了"等于把闸门变成一个一次性开关。
+  InjectRefusal CheckPreconditions(std::string* detail) {
+    InjectPreconditions facts{};
+    facts.target_session = target_session_;
+    facts.active_session = ActiveConsoleSession();
+    bool locked = false;
+    std::string locked_detail;
+    // 查不到锁态 → locked 保持 false → 拒绝（安全侧默认）。
+    (void)IsSessionLocked(target_session_, &locked, &locked_detail);
+    facts.session_locked = locked;
+    facts.desktop_name = DesktopName(desktop_);
+    const InjectRefusal refusal = EvaluateInjectPreconditions(facts);
+    if (refusal != InjectRefusal::None) {
+      // 拒绝路径必须留一行机读日志：没有它，下次还是查不出「谁在往哪打字」。
+      std::fprintf(stderr, "inject_refused reason=%s target_session=%d active_session=%d desktop=%s locked=%d\n",
+                   InjectRefusalReason(refusal), facts.target_session, facts.active_session,
+                   facts.desktop_name.empty() ? "?" : facts.desktop_name.c_str(), locked ? 1 : 0);
+      std::fflush(stderr);
+      SetDetail(detail, InjectRefusalMessage(refusal));
+    }
+    return refusal;
+  }
+
   Status SwitchToActiveDesktop(std::string* detail) override {
     if (desktop_ != nullptr) {
+      // 桌面缓存只省 OpenInputDesktop 的系统调用，不省闸门。
+      if (CheckPreconditions(detail) != InjectRefusal::None) {
+        ResetDesktop();
+        return Status::NotSupported;
+      }
       return Status::Ok;
     }
     // 访问掩码必须给全（0x000F01FF = DESKTOP_ALL_ACCESS；MinGW 的 winuser.h 不导出这个名字，
@@ -64,10 +146,23 @@ class SystemInputSink : public RequestHandler::Sink {
       return Status::NotSupported;
     }
     desktop_ = desktop;
+    if (CheckPreconditions(detail) != InjectRefusal::None) {
+      ResetDesktop();
+      return Status::NotSupported;
+    }
     return Status::Ok;
   }
 
   Status InjectKey(const KeyEvent& event, std::string* detail) override {
+    if (!slot_.TryAcquire()) {
+      RefuseBusy(detail);
+      return Status::NotSupported;
+    }
+    const auto release_slot = [this]() { slot_.Release(); };
+    struct SlotGuard {
+      std::function<void()> fn;
+      ~SlotGuard() { fn(); }
+    } slot_guard{release_slot};
     INPUT input{};
     input.type = INPUT_KEYBOARD;
     input.ki.wVk = 0;
@@ -89,6 +184,14 @@ class SystemInputSink : public RequestHandler::Sink {
   }
 
   Status InjectMouse(const MouseEvent& event, std::string* detail) override {
+    if (!slot_.TryAcquire()) {
+      RefuseBusy(detail);
+      return Status::NotSupported;
+    }
+    struct SlotGuard {
+      std::function<void()> fn;
+      ~SlotGuard() { fn(); }
+    } slot_guard{[this]() { slot_.Release(); }};
     INPUT inputs[2]{};
     UINT count = 0;
     if (event.absolute) {
@@ -147,6 +250,18 @@ class SystemInputSink : public RequestHandler::Sink {
   // 解锁是**跨会话**的能力：服务在会话 0，锁屏界面在会话 N。本进程自己到不了那个桌面，
   // 所以把助手进程投放进目标会话（见 helper_win.cpp），由它去 OpenInputDesktop。
   UnlockOutcome Unlock(const std::string& password, std::string* detail) override {
+    // 解锁是"替用户打字"，同样要走三重校验：未锁屏时的口令字符会直接落进用户窗口。
+    if (desktop_ != nullptr && CheckPreconditions(detail) != InjectRefusal::None) {
+      return UnlockOutcome::NotLocked;
+    }
+    if (!slot_.TryAcquire()) {
+      RefuseBusy(detail);
+      return UnlockOutcome::Unavailable;
+    }
+    struct SlotGuard {
+      std::function<void()> fn;
+      ~SlotGuard() { fn(); }
+    } slot_guard{[this]() { slot_.Release(); }};
     const int code =
         LaunchUnlockHelper(target_session_, CurrentProcessImagePath(), password, 25000);
     switch (code) {
@@ -169,7 +284,15 @@ class SystemInputSink : public RequestHandler::Sink {
   }
 
  private:
+  void RefuseBusy(std::string* detail) {
+    std::fprintf(stderr, "inject_refused reason=%s target_session=%d\n", InjectRefusalReason(InjectRefusal::InjectorBusy),
+                 target_session_);
+    std::fflush(stderr);
+    SetDetail(detail, InjectRefusalMessage(InjectRefusal::InjectorBusy));
+  }
+
   int target_session_{-1};
+  InjectorSlot slot_;
 
   // 失败后丢掉桌面缓存：下一次请求重新 OpenInputDesktop，能跟上「桌面刚切走/切回」。
   void ResetDesktop() {

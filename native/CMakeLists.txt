@@ -228,7 +228,7 @@ add_test(NAME peer_args COMMAND peer_args_test)
 
 # 助手服务的纯逻辑用例（协议/控制命令/客户端分类/密钥文件）。
 # 单独一个二进制：它不依赖平台层，未来即便服务只剩 Windows 实现，这四组也能在任何机器上跑。
-foreach(suite unlock_protocol unlock_control unlock_client unlock_keyfile unlock_service_json)
+foreach(suite unlock_protocol unlock_control unlock_client unlock_keyfile unlock_service_json unlock_inject_guard)
   add_test(NAME ${suite} COMMAND unlock_service_tests --filter=${suite})
 endforeach()
 
