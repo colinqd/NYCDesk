@@ -23,6 +23,7 @@ const String kTrayIconControlled = 'assets/tray/tray_controlled.ico';
 List<MenuItem> controlledTrayMenuItems(
   ControlledPhase phase, {
   required void Function() onShow,
+  void Function()? onOpenSettings,
   required void Function() onAllow,
   required void Function() onDeny,
   required void Function() onQuit,
@@ -31,7 +32,9 @@ List<MenuItem> controlledTrayMenuItems(
 }) {
   final bool active = phase == ControlledPhase.waiting || phase == ControlledPhase.controlling;
   return <MenuItem>[
-    MenuItem(key: 'show', label: '显示主窗口', onClick: (_) => onShow()),
+    MenuItem(key: 'show', label: '显示主页面', onClick: (_) => onShow()),
+    if (onOpenSettings != null)
+      MenuItem(key: 'settings', label: '设置', onClick: (_) => onOpenSettings()),
     MenuItem.separator(),
     MenuItem(
       key: 'state',
@@ -69,7 +72,10 @@ class AppTrayController with TrayListener, WindowListener {
   AppTrayController({
     required this.session,
     this.openControlledPage,
+    this.openSettingsPage,
     this.autostart,
+    this.onCloseRequested,
+    this.onFirstMinimize,
   });
 
   final ControlledSessionController session;
@@ -77,8 +83,22 @@ class AppTrayController with TrayListener, WindowListener {
   /// 「允许被控…」菜单项把窗口叫回来并跳到被控页：授权只在本机用户看着它的时候发生。
   final void Function()? openControlledPage;
 
+  /// 菜单「设置」：把窗口叫回来并切到设置页。
+  final void Function()? openSettingsPage;
+
   /// 托盘里的「开机自启」开关。null = 托盘不显示这一项（测试/非 Windows）。
   final AutostartController? autostart;
+
+  /// 点窗口关闭按钮时先问一句（首次）：关闭＝最小化到托盘，不是退出。
+  ///
+  /// null = 直接隐藏（测试/非 Windows）。壳负责弹提示、记"不再提示"，托盘只管转发。
+  final Future<void> Function()? onCloseRequested;
+
+  /// 第一次最小化到托盘时的系统通知（壳提供，失败不影响最小化）。
+  final Future<void> Function()? onFirstMinimize;
+
+  /// 通知只发一次：用户要的是一条"它去哪了"的提示，不是每次最小化都弹。
+  bool _minimizeNotified = false;
 
   bool _initialized = false;
   bool _quitting = false;
@@ -134,11 +154,17 @@ class AppTrayController with TrayListener, WindowListener {
     }
     try {
       await trayManager.setIcon(active ? kTrayIconControlled : kTrayIconIdle);
-      await trayManager.setToolTip(active ? 'NYCDesk · 本机可被远程控制' : 'NYCDesk · 未被控');
+      await trayManager.setToolTip(_toolTip());
       await trayManager.setContextMenu(Menu(
         items: controlledTrayMenuItems(
           session.phase,
           onShow: () => unawaited(_showWindow()),
+          onOpenSettings: openSettingsPage == null
+              ? null
+              : () {
+                  unawaited(_showWindow());
+                  openSettingsPage!();
+                },
           onAllow: () {
             unawaited(_showWindow());
             openControlledPage?.call();
@@ -154,6 +180,40 @@ class AppTrayController with TrayListener, WindowListener {
     } catch (error) {
       debugPrint('tray 同步失败：$error');
     }
+  }
+
+  /// 悬停就能看到的状态：谁连着、配对码是多少、画面多少帧。
+  ///
+  /// 为什么把配对码放进 tooltip：用户要把它念给/贴给对方，而窗口可能躲在托盘里；
+  /// 让他先「显示主窗口」再看一眼，等于把一步操作变成三步。
+  String _toolTip() {
+    final StringBuffer buffer = StringBuffer();
+    switch (session.phase) {
+      case ControlledPhase.idle:
+        buffer.write('NYCDesk · 未启动（本机不监听端口）');
+      case ControlledPhase.starting:
+        buffer.write('NYCDesk · 注册中…');
+      case ControlledPhase.waiting:
+        buffer.write('NYCDesk · 在线（等待连接）');
+      case ControlledPhase.controlling:
+        buffer.write('NYCDesk · 正在被控制');
+      case ControlledPhase.stopping:
+        buffer.write('NYCDesk · 正在断开…');
+      case ControlledPhase.failed:
+        buffer.write('NYCDesk · 被控未启动');
+    }
+    final String? code = session.pairCode;
+    if (code != null) {
+      buffer.write(' · 配对码 $code');
+    }
+    if (session.isBeingControlled) {
+      buffer.write(' · 对端 ${session.peerName ?? '未知设备'}');
+      final double? fps = session.framesPerSecond;
+      if (fps != null) {
+        buffer.write(' · ${fps.toStringAsFixed(0)} fps');
+      }
+    }
+    return buffer.toString();
   }
 
   /// 托盘里切换自启：开→关、关→开，结果下一次同步托盘时如实显示。
@@ -186,16 +246,44 @@ class AppTrayController with TrayListener, WindowListener {
   }
 
   @override
+  void onWindowMinimize() {
+    final Future<void> Function()? notify = onFirstMinimize;
+    if (notify == null || _minimizeNotified) {
+      return;
+    }
+    _minimizeNotified = true;
+    unawaited(notify());
+  }
+
+  @override
   void onWindowClose() {
     if (_quitting) {
+      return;
+    }
+    final Future<void> Function()? ask = onCloseRequested;
+    if (ask != null) {
+      unawaited(ask());
       return;
     }
     unawaited(windowManager.hide());
   }
 
+  /// 托盘图标**双击**＝显示主页面（Windows 的常规预期）；右键才出菜单。
+  ///
+  /// 插件只给 mouseUp/mouseDown，不区分双击，所以自己按时间窗判定：
+  /// 两次抬起在 [kDoubleClickWindow] 内算双击。单击不做任何事——托盘图标是常驻指示，
+  /// 点一下就弹出窗口会让"只想看一眼状态"变成打断手上的活。
+  static const Duration kDoubleClickWindow = Duration(milliseconds: 400);
+  DateTime? _lastTrayClick;
+
   @override
-  void onTrayIconMouseDown() {
-    unawaited(_showWindow());
+  void onTrayIconMouseUp() {
+    final DateTime now = DateTime.now();
+    final DateTime? last = _lastTrayClick;
+    _lastTrayClick = now;
+    if (last != null && now.difference(last) <= kDoubleClickWindow) {
+      unawaited(_showWindow());
+    }
   }
 
   @override

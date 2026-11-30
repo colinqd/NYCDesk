@@ -8,10 +8,13 @@ import 'src/controlled/autostart.dart';
 import 'src/controlled/controlled_host.dart';
 import 'src/controlled/controlled_page.dart';
 import 'src/controlled/controlled_session_controller.dart';
+import 'src/controlled/duplicate_host_probe.dart';
 import 'src/endpoint/endpoint_config.dart';
 import 'src/pairing/pairing_gateway.dart';
 import 'src/pairing/pairing_page.dart';
 import 'src/platform/platform_gateway.dart';
+import 'src/platform/system_notification.dart';
+import 'src/platform/window_activation.dart';
 import 'src/settings/desktop_settings.dart';
 import 'src/settings/identity_probe.dart';
 import 'src/session/control_panel.dart';
@@ -96,7 +99,9 @@ Future<void> main() async {
   _instanceGuard = _acquireSingleInstanceLock();
   final _SingleInstance instance = _instanceGuard!;
   if (instance.alreadyRunning) {
-    debugPrint('[nycdesk] 已有实例在运行，本进程退出（单实例）');
+    // 静默退出＝用户看到"双击没反应"。先把已有窗口（可能正躲在托盘里）叫到前台再退。
+    final bool activated = activateExistingWindow();
+    debugPrint('[nycdesk] 已有实例在运行（窗口${activated ? '已置前' : '没找到'}），本进程退出（单实例）');
     exit(0);
   }
 
@@ -145,6 +150,8 @@ Future<void> main() async {
           .withSignalingDefaults(signalingFile.config),
     ),
     signaling: signalingFile,
+    // 只在真实进程里查本机已有另一个被控端：这条要跑一次 tasklist，测试里不值得。
+    findForeignHosts: findRunningHostProcesses,
     signalingAddress: controlledSettings.signalingEnabled
         ? '${controlledSettings.signalingHost}:${controlledSettings.signalingPort}'
         : null,
@@ -157,10 +164,35 @@ Future<void> main() async {
     restart: const ControlledRestartPolicy(),
   );
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+  // 托盘菜单「设置」用它把壳切到设置页（壳自己不去够托盘）。
+  final ShellTabRequest tabRequest = ShellTabRequest();
   AppTrayController? tray;
   if (Platform.isWindows || Platform.isLinux) {
     tray = AppTrayController(
       session: controlled,
+      onFirstMinimize: () => showSystemNotification(
+        title: 'NYCDesk 已最小化到托盘',
+        // 文案必须和右键菜单一致：菜单上叫「显示主页面」就别说成「显示窗口」。
+        body: '双击托盘图标显示主页面；右键可设置 / 停止被控 / 退出。图标可能收在任务栏的「隐藏的图标」里。',
+      ),
+      onCloseRequested: () async {
+        // 关闭≠退出：先明确告诉用户"它去哪了、怎么回来、怎么真退出"，
+        // 首次允许勾选"不再提示"。不解释就最小化，用户会以为程序坏了。
+        final bool quiet = settingsStore.current?.closeToTrayNoticeDisabled ?? false;
+        final BuildContext? context = navigatorKey.currentContext;
+        if (!quiet && context != null) {
+          final bool? dontAsk = await showDialog<bool>(
+            context: context,
+            builder: (BuildContext dialogContext) => _CloseToTrayDialog(),
+          );
+          if (dontAsk == true) {
+            final DesktopSettings current = settingsStore.current ?? const DesktopSettings();
+            await settingsStore.save(current.copyWith(closeToTrayNoticeDisabled: true));
+          }
+        }
+        await windowManager.hide();
+      },
+      openSettingsPage: () => tabRequest.request(ShellTab.settings),
       openControlledPage: () {
         navigatorKey.currentState?.push(
           MaterialPageRoute<void>(
@@ -188,6 +220,7 @@ Future<void> main() async {
   }
 
   runApp(NycDeskApp(
+    tabRequest: tabRequest,
     gateway: createPlatformPairingGateway(),
     // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
@@ -259,7 +292,11 @@ class NycDeskApp extends StatelessWidget {
     this.autostart,
     this.unlockService,
     this.panelLayoutStore,
+    this.tabRequest,
   });
+
+  /// 托盘菜单「设置」把壳切到设置页用的请求通道；null = 外部不切页（测试）。
+  final ShellTabRequest? tabRequest;
 
   final PairingGateway gateway;
 
@@ -324,6 +361,7 @@ class NycDeskApp extends StatelessWidget {
               autoCode: autoCode,
             )
           : AppShell(
+              tabRequest: tabRequest,
               gateway: gateway,
               controlled: session,
               endpointStore: endpointStore,
@@ -340,6 +378,53 @@ class NycDeskApp extends StatelessWidget {
               unlockService: unlockService,
               panelLayoutStore: panelLayoutStore,
             ),
+    );
+  }
+}
+
+/// 首次关闭窗口时的提示：关闭＝最小化到托盘，不是退出。
+///
+/// 为什么需要它：Windows 11 默认把新托盘图标收进「隐藏的图标」溢出区，
+/// 用户点了关闭之后在任务栏上找不到任何痕迹，看起来就是程序自己消失了。
+class _CloseToTrayDialog extends StatefulWidget {
+  @override
+  State<_CloseToTrayDialog> createState() => _CloseToTrayDialogState();
+}
+
+class _CloseToTrayDialogState extends State<_CloseToTrayDialog> {
+  bool _dontAsk = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const Key('closeToTrayDialog'),
+      title: const Text('已最小化到托盘'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Text('关闭窗口不会退出程序：被控状态仍然有效，托盘图标在任务栏右下角，'
+              'Windows 11 上可能收在「隐藏的图标」里。'),
+          const SizedBox(height: 8),
+          const Text('要真正退出：右键托盘图标 →「退出 NYCDesk」——它会先停掉被控端再退出。'),
+          const SizedBox(height: 12),
+          CheckboxListTile(
+            key: const Key('closeToTrayDontAsk'),
+            value: _dontAsk,
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('不再提示'),
+            onChanged: (bool? value) => setState(() => _dontAsk = value ?? false),
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          key: const Key('closeToTrayConfirm'),
+          onPressed: () => Navigator.of(context).pop(_dontAsk),
+          child: const Text('知道了'),
+        ),
+      ],
     );
   }
 }

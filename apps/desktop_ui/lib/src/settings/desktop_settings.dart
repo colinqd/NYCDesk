@@ -215,6 +215,7 @@ class DesktopSettings {
     this.schema = kDesktopSettingsSchema,
     this.controlled = const ControlledSettings(),
     this.diagnosticsOverlay = false,
+    this.closeToTrayNoticeDisabled = false,
     this.loadWarning,
   });
 
@@ -224,6 +225,12 @@ class DesktopSettings {
   /// 会话中的诊断叠加层（本端显示远端分辨率 / 传输 / 注入统计）。
   final bool diagnosticsOverlay;
 
+  /// 用户勾过"关闭＝最小化到托盘，不再提示"。
+  ///
+  /// 为什么不默认静默最小化：点了关闭按钮的程序在用户眼里就该退出，
+  /// 改成最小化而不说一声，第二天他会以为程序坏了，或者根本不知道自己还在被远处找得到。
+  final bool closeToTrayNoticeDisabled;
+
   /// 解析时留下的可见警告（坏文件 / 未知 schema）；null = 正常。
   ///
   /// 不抛异常是刻意的：设置文件坏掉不该让用户连设置页都进不去——那正是他要去修它的地方。
@@ -232,17 +239,20 @@ class DesktopSettings {
   DesktopSettings copyWith({
     ControlledSettings? controlled,
     bool? diagnosticsOverlay,
+    bool? closeToTrayNoticeDisabled,
   }) =>
       DesktopSettings(
         schema: schema,
         controlled: controlled ?? this.controlled,
         diagnosticsOverlay: diagnosticsOverlay ?? this.diagnosticsOverlay,
+        closeToTrayNoticeDisabled: closeToTrayNoticeDisabled ?? this.closeToTrayNoticeDisabled,
       );
 
   Map<String, Object?> toJson() => <String, Object?>{
         'schema': kDesktopSettingsSchema,
         'controlled': controlled.toJson(),
         'diagnostics_overlay': diagnosticsOverlay,
+        'close_to_tray_notice_disabled': closeToTrayNoticeDisabled,
       };
 
   String encode() => const JsonEncoder.withIndent('  ').convert(toJson());
@@ -266,11 +276,13 @@ class DesktopSettings {
     }
     final Object? controlled = raw['controlled'];
     final Object? overlay = raw['diagnostics_overlay'];
+    final Object? notice = raw['close_to_tray_notice_disabled'];
     return DesktopSettings(
       controlled: controlled is Map<String, Object?>
           ? ControlledSettings.fromJson(controlled)
           : const ControlledSettings(),
       diagnosticsOverlay: overlay is bool ? overlay : false,
+      closeToTrayNoticeDisabled: notice is bool ? notice : false,
     );
   }
 }
