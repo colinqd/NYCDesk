@@ -375,4 +375,34 @@ void main() {
       expect(calls, 3);
     });
   });
+
+  // 文本下发失败必须看得见。以前 `send_text` 的返回值被整条链路丢掉：用户敲字、
+  // 远端没反应、界面一片安静——Linux 宿主缺 Text() 时这层静默把缺陷瞒了一整天。
+  testWidgets('文本下发失败时会话页显示错误码，恢复后自动收起', (WidgetTester tester) async {
+    int rc = -3;
+    final List<String> sent = <String>[];
+    await pumpTextChannelPage(
+      tester,
+      events: <DesktopInputEvent>[],
+      onText: (String text, int _) {
+        sent.add(text);
+        return rc;
+      },
+    );
+    expect(find.byKey(const Key('sessionTextErrorBanner')), findsNothing,
+        reason: '还没发过文本就不该有错误条');
+
+    await imeUpdate(tester, '你好');
+    expect(sent, <String>['你好']);
+    expect(find.byKey(const Key('sessionTextErrorBanner')), findsOneWidget,
+        reason: '失败必须显示，不能静默吞掉');
+    expect(find.textContaining('错误码 -3'), findsOneWidget,
+        reason: '要给出具体错误码，否则排查不知道卡在哪一层');
+
+    // 恢复：下一次成功下发就收起错误条（不让用户永远看着一条过期告警）。
+    rc = 0;
+    await imeUpdate(tester, '你好啊');
+    await tester.pump();
+    expect(find.byKey(const Key('sessionTextErrorBanner')), findsNothing);
+  });
 }
