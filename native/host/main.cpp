@@ -728,7 +728,9 @@ int main(int argc, char** argv) {
                    "本次会话只传画面\n");
       std::printf("input_authorization=denied reason=no-allow-input\n");
       std::fflush(stdout);
-    } else {
+    } else if (inject_env_ok) {
+      // 三段条件齐了才算 granted：显式 --allow-input + 没被 --no-input 关掉 + 环境闸门开着。
+      // 少了最后一档还打 granted，日志就成了"授权了却没生效"的假证据（rebase 到新 main 时踩到过）。
       std::printf("input_authorization=granted\n");
       std::fflush(stdout);
     }
