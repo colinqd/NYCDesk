@@ -60,6 +60,12 @@ add_library(nycdesk_common STATIC
   # 那一步；两个平台必须得出同一个目标尺寸，所以判定只能在 common。
   src/media/frame_scale.cpp
   src/media/capture_plan.cpp
+  # 静止检测（降采样亮度格 + 脏块）与文字区检测/区域处理：纯像素运算，无平台依赖。
+  # 静止判据必须在 common：整帧哈希那一版就是因为「噪声永不相等」而永远进不去静止，
+  # 而这四个数字（脏块/总面积/包围盒/覆盖率）同时决定发不发帧、ROI 在哪。
+  src/media/frame_change.cpp
+  src/media/text_mask.cpp
+  src/media/region_filter.cpp
   src/input/input_pipeline.cpp
   src/input/keymap.cpp
   src/crypto/bignum_vendor.cpp

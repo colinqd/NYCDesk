@@ -1,0 +1,96 @@
+// 文字区域检测用例：算法只认「块级梯度 + 亮度对比 + 连通域」，这里把四条边界钉住 ——
+// 字要检出来、平涂/渐变不能误报、孤立块要剔掉、非法输入要有确定的空结果。
+
+#include <cstdint>
+#include <vector>
+
+#include "mini_test.hpp"
+#include "test_bitmap.hpp"
+#include "nycdesk/media/text_mask.hpp"
+
+namespace {
+
+using nycdesk::media::DetectText;
+using nycdesk::media::TextMask;
+using nycdesk::media::TextMaskConfig;
+using nycdesk::test::PaintTextStripes;
+using nycdesk::test::TestBitmap;
+
+}  // namespace
+
+TEST(text_mask_detects_glyph_stripes) {
+  TestBitmap frame(320, 240, 236);
+  PaintTextStripes(&frame, 40, 40, 240, 96);
+  TextMask mask;
+  DetectText(frame.data(), frame.width, frame.height, frame.stride(), TextMaskConfig{}, &mask);
+
+  CHECK_EQ(mask.cols(), 40u);
+  CHECK_EQ(mask.rows(), 30u);
+  CHECK(mask.coverage() > 0.05);
+  CHECK(mask.coverage() < 0.6);  // 只有那一带是字，不该整屏都是
+  CHECK(!mask.regions().empty());
+
+  // 文字带中心必须有文字块；右下角空白区不能有。
+  CHECK(mask.cell_is_text(20, 10));  // 像素 (160, 80)
+  CHECK(!mask.cell_is_text(35, 25));
+  const auto& region = mask.regions().front();
+  CHECK(region.width > 0u);
+  CHECK(region.height > 0u);
+}
+
+TEST(text_mask_ignores_flat_and_gentle_gradient) {
+  TestBitmap flat(320, 240, 128);
+  TextMask flat_mask;
+  DetectText(flat.data(), flat.width, flat.height, flat.stride(), TextMaskConfig{}, &flat_mask);
+  CHECK_EQ(flat_mask.coverage(), 0.0);
+
+  // 每列 +1 的缓变（0..319 → 128..447 会被截断，所以用 +1/8）：这是桌面渐变壁纸的典型样子。
+  TestBitmap gradient(320, 240, 128);
+  for (std::uint32_t y = 0; y < gradient.height; ++y) {
+    for (std::uint32_t x = 0; x < gradient.width; ++x) {
+      gradient.Set(x, y, static_cast<std::uint8_t>(64 + x / 8));
+    }
+  }
+  TextMask gradient_mask;
+  DetectText(gradient.data(), gradient.width, gradient.height, gradient.stride(), TextMaskConfig{},
+             &gradient_mask);
+  CHECK_EQ(gradient_mask.coverage(), 0.0);
+}
+
+TEST(text_mask_rejects_isolated_block) {
+  TestBitmap frame(320, 240, 236);
+  // 一个 8x8 的黑块 = 恰好一个梯度块，连通域只有 1 块 < min_component_cells(3)。
+  for (std::uint32_t y = 16; y < 24; ++y) {
+    for (std::uint32_t x = 16; x < 24; ++x) {
+      frame.Set(x, y, 0);
+    }
+  }
+  TextMask mask;
+  DetectText(frame.data(), frame.width, frame.height, frame.stride(), TextMaskConfig{}, &mask);
+  CHECK_EQ(mask.coverage(), 0.0);
+  CHECK(mask.regions().empty());
+}
+
+TEST(text_mask_invalid_input_clears_mask) {
+  TestBitmap frame(64, 64, 200);
+  TextMask mask;
+  DetectText(frame.data(), frame.width, frame.height, frame.stride(), TextMaskConfig{}, &mask);
+  CHECK(mask.cols() > 0u);
+
+  DetectText(nullptr, frame.width, frame.height, frame.stride(), TextMaskConfig{}, &mask);
+  CHECK_EQ(mask.cols(), 0u);
+  CHECK_EQ(mask.coverage(), 0.0);
+  DetectText(frame.data(), frame.width, frame.height, 8, TextMaskConfig{}, &mask);  // stride 不足
+  CHECK_EQ(mask.rows(), 0u);
+}
+
+TEST(text_mask_manual_grid_lookup) {
+  TextMask mask;
+  std::vector<std::uint8_t> cells = {0, 1, 0, 0};
+  mask.SetGrid(2, 2, 8, cells);
+  CHECK_EQ(mask.cols(), 2u);
+  CHECK(mask.cell_is_text(1, 0));
+  CHECK(!mask.cell_is_text(0, 0));
+  CHECK(!mask.cell_is_text(2, 0));  // 越界一律 false，不崩
+  CHECK_EQ(mask.coverage(), 0.25);
+}

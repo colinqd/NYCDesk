@@ -19,6 +19,9 @@
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/encoder.hpp"
+#include "nycdesk/media/frame_change.hpp"
+#include "nycdesk/media/region_filter.hpp"
+#include "nycdesk/media/text_mask.hpp"
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/peer_session.hpp"
@@ -215,6 +218,23 @@ Status RunHost(const HostConfig& config) {
   // 对端刚请求过关键帧、还没看到首个 IDR：用于 keyframe_idr 那行自证。
   bool forced_keyframe_pending = false;
   std::uint64_t keyframe_forces = 0;
+  // ---- 静止检测（四件套之一）----
+  //
+  // 判据在 common（frame_change.cpp），这里只做会话策略：跳不跳、心跳什么时候补。
+  // 为什么基线跟着「发送」走而不是跟着「采集」走：主控端屏幕上现在是什么，取决于最后
+  // 一次**发出去**的帧；把没发的帧记进基线，下一刻的差异就以客户端从没见过的画面为参照，
+  // 画面会在两者之间来回跳。（Commit 只在 Encode 成功之后调用。）
+  media::FrameChangeDetector change_detector(config.change);
+  std::uint64_t video_skipped_frames = 0;
+  std::uint64_t static_enter_us = 0;
+  std::uint64_t static_report_us = 0;
+  bool static_active = false;
+  // 文字保护区：掩码每帧重新检测（只在对要发的帧上做），强度由启动参数决定。
+  media::TextMask text_mask;
+  std::vector<std::uint8_t> stimulus_filtered;
+  double text_coverage_sum = 0.0;
+  std::uint64_t text_filter_frames = 0;
+  std::uint64_t video_started_us = 0;
 
   // ---- 会话中途故障的恢复（捕获/编码两条通道）----
   //
@@ -460,14 +480,24 @@ Status RunHost(const HostConfig& config) {
     }
     std::printf(
         "video_tx frames=%llu bytes=%llu keyframes=%llu forced_idr=%llu "
-        "capture_recoveries=%llu encoder_recoveries=%llu encoder_rebuild_failures=%llu\n",
+        "capture_recoveries=%llu encoder_recoveries=%llu encoder_rebuild_failures=%llu "
+        "skipped=%llu\n",
         static_cast<unsigned long long>(video_tx_frames),
         static_cast<unsigned long long>(video_tx_bytes),
         static_cast<unsigned long long>(video_tx_keyframes),
         static_cast<unsigned long long>(keyframe_forces),
         static_cast<unsigned long long>(capture_recoveries),
         static_cast<unsigned long long>(encoder_recoveries),
-        static_cast<unsigned long long>(encoder_rebuild_failures));
+        static_cast<unsigned long long>(encoder_rebuild_failures),
+        static_cast<unsigned long long>(video_skipped_frames));
+    // 静止检测与文字保护各自的账：跳了多少帧、文字区平均占比多少。
+    // 与 video_tx 分开一行 —— 老脚本按 "video_tx frames=" 前缀解析，多一个字段已经够冒险，
+    // 不该再把两种口径塞进同一行。
+    std::printf("video_quality skipped=%llu text_frames=%llu text_coverage_avg=%.3f region_filter=%d\n",
+                static_cast<unsigned long long>(video_skipped_frames),
+                static_cast<unsigned long long>(text_filter_frames),
+                text_filter_frames == 0 ? 0.0 : text_coverage_sum / static_cast<double>(text_filter_frames),
+                config.region_filter.active() ? 1 : 0);
     std::fflush(stdout);
     log::Event event("video.tx");
     event.Role("host")
@@ -731,7 +761,9 @@ Status RunHost(const HostConfig& config) {
   // 停滞观测：链路活着却一秒都没出帧，就是用户眼里的「画面定格」。留一行日志，
   // 事后才有东西可查（否则只有「画面没了」这句描述）。
   const auto note_stall = [&](std::uint64_t now_us) {
-    if (!config.video || video_done || capture_idle) {
+    // 静止跳帧是**产品行为**，不是停滞：链路好好的，只是画面真的没变。
+    // 不排除掉它，用户开着一屏静止文档时日志会每 2 秒刷一条 video_stall，把真故障埋掉。
+    if (!config.video || video_done || capture_idle || static_active) {
       return;
     }
     const std::uint64_t reference = last_tx_us != 0 ? last_tx_us : next_frame_us;
@@ -759,6 +791,17 @@ Status RunHost(const HostConfig& config) {
       return;
     }
     const std::uint64_t now_us = clock.NowUs();
+    if (video_started_us == 0) {
+      video_started_us = now_us;
+    }
+    // --duration-ms：按**时长**收工。帧数（--frames）在静止跳帧生效之后由内容决定，
+    // 想量一段固定窗口（例如「静止 60 秒发多少字节」）只能用时长卡。
+    if (config.video_duration_ms > 0 &&
+        now_us - video_started_us >= static_cast<std::uint64_t>(config.video_duration_ms) * 1000ull) {
+      video_done = true;
+      print_video_stats();
+      return;
+    }
     if (now_us < next_frame_us) {
       note_stall(now_us);
       return;
@@ -773,8 +816,21 @@ Status RunHost(const HostConfig& config) {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     bool from_capture = false;
+    bool from_stimulus = false;
     media::FrameBuffer frame{};
-    if (!stimulus.empty()) {
+    if (!config.stimulus_frames.empty()) {
+      // 序列激励：按会话时间取帧，循环播放。索引由时间决定，跳帧策略不会改变内容进度。
+      const std::uint64_t interval_ms =
+          config.stimulus_frame_interval_ms == 0 ? 33u : config.stimulus_frame_interval_ms;
+      const std::size_t index = static_cast<std::size_t>((now_us / 1000ull) / interval_ms) %
+                                config.stimulus_frames.size();
+      from_stimulus = true;
+      pixels = config.stimulus_frames[index].data();
+      width = static_cast<std::uint32_t>(config.stimulus_frame_width);
+      height = static_cast<std::uint32_t>(config.stimulus_frame_height);
+      stride = width * 4u;
+    } else if (!stimulus.empty()) {
+      from_stimulus = true;
       pixels = stimulus.data();
       width = static_cast<std::uint32_t>(source_width);
       height = static_cast<std::uint32_t>(source_height);
@@ -884,6 +940,95 @@ Status RunHost(const HostConfig& config) {
       }
     }
 
+    // ---- 静止判定：没有真实变化就不编码、不发帧 ----
+    //
+    // 为什么在缩放之后判：判据必须作用在**真正要发出去的那张图**上。在原始分辨率上
+    // 「变了」、缩完其实一模一样的情况并不少见（缩放本身就会抹平细小差异），
+    // 拿原始图判就是白白多发一帧。
+    //
+    // 为什么首帧必须发：主控端此刻还没有任何画面。为什么对端请求的关键帧必须发：
+    // 那是它解码器参考链断掉之后的唯一恢复手段，跳过它等于让画面永久定格。
+    media::ChangeResult change{};
+    if (config.static_skip && video_encoder.encoder != nullptr) {
+      change = change_detector.Analyze(pixels, width, height, stride);
+      const std::uint64_t heartbeat_interval_us =
+          config.static_heartbeat_fps == 0 ? 0 : 1000000ull / config.static_heartbeat_fps;
+      const std::uint64_t gate_now_us = clock.NowUs();
+      const bool heartbeat_due =
+          heartbeat_interval_us == 0
+              ? false
+              : (last_tx_us == 0 || (gate_now_us > last_tx_us &&
+                                     gate_now_us - last_tx_us >= heartbeat_interval_us));
+      const bool must_send = change.changed || !change_detector.static_mode() || heartbeat_due ||
+                             forced_keyframe_pending || video_tx_frames == 0;
+      if (!must_send) {
+        if (from_capture) {
+          (void)capture->Release(&frame);
+        }
+        ++video_skipped_frames;
+        const std::uint64_t skip_now_us = gate_now_us;
+        if (!static_active) {
+          // 进静止是**事件**：一行日志，事后才能回答「这 60 秒为什么一个字节没发」。
+          static_active = true;
+          static_enter_us = skip_now_us;
+          static_report_us = skip_now_us;
+          std::printf("video_static enter streak=%u cell_threshold=%u after_frames=%llu\n",
+                      static_cast<unsigned>(change_detector.static_streak()),
+                      static_cast<unsigned>(change_detector.config().cell_threshold),
+                      static_cast<unsigned long long>(video_tx_frames));
+          std::fflush(stdout);
+        } else if (skip_now_us - static_report_us >= 5000000ull) {
+          // 每 5 秒一行心跳：长稳日志里能看出「静止了多久」，又不至于每秒刷屏。
+          static_report_us = skip_now_us;
+          std::printf("video_static skipped=%llu silent_ms=%llu\n",
+                      static_cast<unsigned long long>(video_skipped_frames),
+                      static_cast<unsigned long long>((skip_now_us - last_tx_us) / 1000ull));
+          std::fflush(stdout);
+        }
+        return;  // 既不编码也不发：这才是「不烧带宽」
+      }
+      if (static_active) {
+        static_active = false;
+        const std::uint64_t silent_ms =
+            last_tx_us == 0 ? 0 : (clock.NowUs() - last_tx_us) / 1000ull;
+        std::printf(
+            "video_static leave skipped=%llu silent_ms=%llu dirty_blocks=%u ratio=%.4f "
+            "roi=%ux%u@%u,%u\n",
+            static_cast<unsigned long long>(video_skipped_frames),
+            static_cast<unsigned long long>(silent_ms), static_cast<unsigned>(change.dirty_blocks),
+            change.dirty_ratio, static_cast<unsigned>(change.roi_width),
+            static_cast<unsigned>(change.roi_height), static_cast<unsigned>(change.roi_x),
+            static_cast<unsigned>(change.roi_y));
+        std::fflush(stdout);
+      }
+    }
+
+    // ---- 文字区域保护 ----
+    //
+    // 改的是「编码器将要看到的像素」：文字/边缘块锐化，其余块按档位平滑。
+    // 为什么必须写进一份可变缓冲：激励图（--stimulus-bmp）是每帧重复使用的同一块内存，
+    // 原地锐化会逐帧叠加，几十帧后画面会变成浮雕 —— 这类缺陷在只看一帧的测试里看不见。
+    if (config.region_filter.active()) {
+      std::uint8_t* mutable_pixels = nullptr;
+      if (from_capture) {
+        mutable_pixels = frame.data;
+      } else if (pixels == scaled_frame.data) {
+        mutable_pixels = scaled_frame.data;
+      } else if (from_stimulus) {
+        // 激励图是每帧重复使用的**同一块**内存：先拷一份再改，否则锐化会逐帧叠加。
+        stimulus_filtered.assign(pixels, pixels + static_cast<std::size_t>(stride) * height);
+        mutable_pixels = stimulus_filtered.data();
+        pixels = mutable_pixels;
+      }
+      if (mutable_pixels != nullptr) {
+        media::DetectText(mutable_pixels, width, height, stride, config.text_mask, &text_mask);
+        text_coverage_sum += text_mask.coverage();
+        ++text_filter_frames;
+        (void)media::ApplyRegionFilter(text_mask, config.region_filter, mutable_pixels, width, height,
+                                       stride);
+      }
+    }
+
     if (video_encoder.encoder == nullptr) {
       // 编码器已经坏了（或从没建起来）：每来一帧都算一次故障，退避窗口到了才重建。
       if (encoder_backoff.NoteFault()) {
@@ -940,6 +1085,12 @@ Status RunHost(const HostConfig& config) {
       return;
     }
     encoder_backoff.NoteHealthy();
+    // 这一帧真的编码了（并且马上要发出去）：把它的亮度格记为基线。
+    // 注意顺序 —— 必须在 Encode 成功之后，否则「编码失败被跳过」的那些帧会污染基线，
+    // 下次明明该发的变化会被判成没变。
+    if (config.static_skip) {
+      change_detector.Commit();
+    }
     ++video_frame_index;
     drain_encoded();
   };
