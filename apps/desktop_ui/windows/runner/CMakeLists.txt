@@ -42,5 +42,17 @@ target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "d3d11.lib" "dxgi.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
+# 被控宿主 / FFI DLL / signaling.json 铺到 exe 同目录（Debug 与 Release 都走这一份）。
+# 必须在 target 所在的目录里声明 POST_BUILD；放在上层会报
+# "TARGET 'nycdesk_desktop_ui' was not created in this directory"。
+# 只装到 install 前缀不够：用户常常直接双击 build\windows\x64\runner\Release\ 里的 exe。
+add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
+  COMMAND ${CMAKE_COMMAND}
+    -DTARGET_DIR="$<TARGET_FILE_DIR:${BINARY_NAME}>"
+    -DAPP_DIR="${CMAKE_SOURCE_DIR}/.."
+    -DNATIVE_BUILD="${CMAKE_SOURCE_DIR}/../../../build/win_media"
+    -P "${CMAKE_SOURCE_DIR}/copy_runtime_deps.cmake"
+  COMMENT "拷贝被控宿主 / FFI DLL / signaling.json 到可执行文件目录")
+
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)

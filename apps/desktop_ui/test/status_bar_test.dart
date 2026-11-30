@@ -128,7 +128,7 @@ void main() {
   group('被控端状态', () {
     test('未被控：明说本机不监听任何端口', () {
       final StatusBarSnapshot snapshot = build();
-      expect(snapshot.controlledValue, '未被控');
+      expect(snapshot.controlledValue, '未启动');
       expect(snapshot.controlledDetail, contains('不监听任何端口'));
       expect(snapshot.pairCode, isNull);
     });

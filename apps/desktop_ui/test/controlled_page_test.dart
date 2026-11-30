@@ -28,7 +28,7 @@ void main() {
 
   testWidgets('默认页面显示未被控，并且只有「允许被控」一个入口', (WidgetTester tester) async {
     await _pumpPage(tester, controller);
-    expect(find.text('未被控'), findsOneWidget);
+    expect(find.text('未启动'), findsOneWidget);
     expect(find.byKey(const Key('controlledAllowButton')), findsOneWidget);
     expect(find.byKey(const Key('controlledStopButton')), findsNothing);
     // 默认态不该出现任何「怎么连进来」的信息。
@@ -45,7 +45,7 @@ void main() {
     await process.emit('session_tls=on spki_pin=${'ef' * 32}');
     await tester.pump();
 
-    expect(find.text('等待连接（已授权）'), findsOneWidget);
+    expect(find.text('在线'), findsOneWidget);
     expect(find.text('246810'), findsOneWidget);
     expect(find.text('52001'), findsOneWidget);
     expect(find.text('ef' * 32), findsOneWidget);
@@ -61,7 +61,7 @@ void main() {
     await process.emit('srp_ok method=SRP-6a group=3072 role=host peer=null');
     await tester.pump();
 
-    expect(find.text('正在被控制'), findsOneWidget);
+    expect(find.text('有会话'), findsOneWidget);
     expect(find.text('立即断开'), findsOneWidget);
     expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
   });
@@ -79,7 +79,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(process.killed, isTrue);
-    expect(find.text('未被控'), findsOneWidget);
+    expect(find.text('未启动'), findsOneWidget);
     expect(find.byKey(const Key('controlledConnectionCard')), findsNothing);
   });
 

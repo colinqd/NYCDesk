@@ -171,7 +171,7 @@ _Controlled _controlled({
   final String portText = port == null ? '端口待分配' : '端口 $port';
   switch (phase) {
     case ControlledPhase.idle:
-      return const _Controlled('未被控', StatusTone.neutral, detail: '本机不监听任何端口');
+      return const _Controlled('未启动', StatusTone.neutral, detail: '本机不监听任何端口');
     case ControlledPhase.starting:
       return const _Controlled('启动被控中…', StatusTone.progress);
     case ControlledPhase.waiting:

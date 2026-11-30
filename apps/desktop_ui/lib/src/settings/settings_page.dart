@@ -936,9 +936,19 @@ class _SettingsPageState extends State<SettingsPage> {
         Text('pin（最多 $kMaxPins 条，64 位 hex）', style: theme.textTheme.titleSmall),
         const SizedBox(height: 4),
         Text(
-          '留空 = 继承配置层（推荐）。只有手改了才写进用户层——否则运维轮换 pin 时会被这条过期值压住。',
+          '留空 = 继承配置层（推荐）。只有手改了才写进用户层——否则运维轮换 pin 时会被这条过期值压住。\n'
+          '$kMaxPins 是**容量上限**（与服务端 pin.go 的 MaxPins 同值）：证书轮换时新旧 pin 并存用得上，'
+          '不是要求填满 $kMaxPins 条。',
           style: theme.textTheme.bodySmall,
         ),
+        if (_draft.effectivePins.isEmpty) ...<Widget>[
+          const SizedBox(height: 6),
+          Text(
+            '当前生效：0 条 pin —— 身份尚未配置，连不上（连接会明确报错，不会退回明文）。',
+            key: const Key('settingsPinsEmptyNotice'),
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+          ),
+        ],
         const SizedBox(height: 8),
         for (int index = 0; index < kMaxPins; index++) ...<Widget>[
           Padding(

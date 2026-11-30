@@ -28,7 +28,7 @@ void main() {
 
   test('未被控时：状态可读、允许可点、断开不可点', () {
     final List<MenuItem> items = menuFor(ControlledPhase.idle);
-    expect(item(items, 'state').label, '当前状态：未被控');
+    expect(item(items, 'state').label, '当前状态：未启动');
     expect(item(items, 'state').disabled, isTrue);
     expect(item(items, 'allow').disabled, isFalse);
     expect(item(items, 'deny').disabled, isTrue);
@@ -43,7 +43,7 @@ void main() {
       expect(item(items, 'allow').disabled, isTrue);
       expect(item(items, 'deny').disabled, isFalse);
     }
-    expect(item(menuFor(ControlledPhase.controlling), 'state').label, '当前状态：正在被控制');
+    expect(item(menuFor(ControlledPhase.controlling), 'state').label, '当前状态：有会话');
   });
 
   test('菜单回调接到对应动作上', () {

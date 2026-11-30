@@ -16,6 +16,7 @@ import 'src/settings/desktop_settings.dart';
 import 'src/settings/identity_probe.dart';
 import 'src/session/control_panel.dart';
 import 'src/settings/log_buffer.dart';
+import 'src/settings/signaling_file.dart';
 import 'src/settings/unlock_service_control.dart';
 import 'src/shell/app_shell.dart';
 import 'src/shell/theme.dart';
@@ -115,6 +116,16 @@ Future<void> main() async {
     debugPrint('[nycdesk] 设置：${settings.loadWarning}');
   }
 
+  // 信令端点来自产物目录的 signaling.json（打包时生成，不写进源码）：
+  // 换服务器就换文件，用户不必去高级设置里填 64 位 pin。
+  final String appDirectory = File(Platform.resolvedExecutable).parent.path;
+  final SignalingFileResult signalingFile = loadSignalingFile(appDirectory);
+  if (signalingFile.error != null) {
+    debugPrint('[nycdesk] 信令：${signalingFile.error}（${signalingFile.path}）');
+  }
+  final ControlledSettings controlledSettings =
+      settingsStore.current!.controlled.withSignalingDefaults(signalingFile.config);
+
   // 窗口最小尺寸：内容区在这个尺寸之下会开始重叠（导航栏 + 两栏卡片）。
   if (Platform.isWindows || Platform.isLinux) {
     try {
@@ -128,8 +139,15 @@ Future<void> main() async {
   // 被控状态只活在这一次进程里：App 启动时一定是「未被控」，没有落盘、没有自动恢复。
   final ControlledSessionController controlled = ControlledSessionController(
     launcher: ProcessControlledHostLauncher(
-      settings: () => settingsStore.current?.controlled ?? const ControlledSettings(),
+      // 信令默认值只在这条闭包里补齐，**不写回设置文件**：文件里的 pin 是运维给的，
+      // 把它抄进用户设置就成了"静默认的持久覆盖"，换服务器时旧的会一直赢。
+      settings: () => (settingsStore.current?.controlled ?? const ControlledSettings())
+          .withSignalingDefaults(signalingFile.config),
     ),
+    signaling: signalingFile,
+    signalingAddress: controlledSettings.signalingEnabled
+        ? '${controlledSettings.signalingHost}:${controlledSettings.signalingPort}'
+        : null,
     // 用户在设置里固定过配对码就用它；没填（空）则每次授权现生成。
     fixedPairCode: () => settingsStore.current?.controlled.pairCode ?? '',
     // 自愈：宿主异常退出时在同一授权内重启（配对码不变），最多 3 次。

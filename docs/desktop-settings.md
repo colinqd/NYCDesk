@@ -101,6 +101,49 @@
   本构建的内置验签公钥表为空（`lib/src/trust/trust_keys.dart` 的 `kProductionKeys`），
   所以导入的真实结果是「本构建没有内置 manifest 验签公钥」——这条如实显示，不伪装成验签通过。
 
+### 4.1 三种 pin 与信令端点（别混）
+
+| 是什么 | 谁的证书 | 从哪来 | 作用 |
+|---|---|---|---|
+| 端点（addr） | —— | 内置默认 `100.27.204.28:8443` < 本地 `endpoint.json` < 界面手填；被控端另走 `signaling.json` | 撮合服务器地址：主控端与被控端在这里互相找到 |
+| `pins`（服务端 CA pin） | 信令服务**证书链**的 SPKI | 验签 manifest / 界面手填 / 被控端 `signaling.json` 的 `ca_pin` | 证明"我连到的信令服务就是它" |
+| `session_pins`（会话 pin） | **每台被控端各自**的会话证书 SPKI | 服务端注册回报 / 运维下发 | 证明"我连到的被控端就是它" |
+
+- `MaxPins = 4` 是**容量上限**（与 `server/signaling/internal/secure/pin.go` 同值），用于证书轮换时新旧 pin 并存，
+  **不是要求填 4 个**。用户界面上四个空槽各有标签，并在生效 pin 为 0 时显式写明
+  「0 条 pin = 身份尚未配置，连不上（不会退回明文）」，不让人对着空槽猜。
+- 内置默认端点 `100.27.204.28:8443` 指向**这套部署实际在用的服务器**；早期计划稿里的
+  `signal.aisvr.asia:3000` 那台从未部署，已从内置默认移除。
+
+### 4.2 被控端的 `signaling.json`（发布时生成，不进仓库）
+
+产物目录里与被控 exe 同级放一个 `signaling.json`：
+
+```json
+{"addr": "100.27.204.28:8443", "ca_pin": "<信令服务证书 SPKI 的 SHA-256>"}
+```
+
+- **谁写它**：打包步骤。仓库里只有模板 `apps/desktop_ui/signaling.json.example`，真实值不进 git
+  （也就不会撞 `trustpin` 门禁）。
+- **何时读**：`main()` 启动时读一次（`loadSignalingFile()`）；手填的高级设置优先，文件只补空位，
+  **不回写**设置文件——回写等于"静默认的持久覆盖"，换服务器时旧值会一直赢。
+- **缺了会怎样**：被控端页正文显示「未配置信令（缺 signaling.json）」并给出「打开目录」按钮，
+  同时宿主不挂 `--via-signaling`（本机在听、远端找不到）。绝不静默降级。
+- **换了服务器**：换文件即可，不需要重新发版；`ca_pin` 是**服务端证书**的 pin，换服务器就随之换。
+
+### 4.3 两个交付位置都必须自洽
+
+| 位置 | 用途 | 怎么保证完整 |
+|---|---|---|
+| `apps/desktop_ui/build/windows/x64/runner/Release\` | 开发/验收：直接双击跑 | `windows/runner/CMakeLists.txt` 的 **POST_BUILD** 把 `nycdesk_host.exe`、`nycdesk_ffi.dll`、`signaling.json` 拷到 `$<TARGET_FILE_DIR>`（Debug 与 Release 同一份逻辑） |
+| 打包目录（如 `unified-release/`） | 拷给别人 | 同一次 POST_BUILD 的产物整目录拷贝；`cmake --install` 也会再装一次 |
+
+- 宿主 exe 的来源是 `native/win_media` 的构建产物（默认 `<repo>/build/win_media/nycdesk_host.exe`，
+  可用 `NYCDESK_HOST_EXE` 覆盖）。**找不到时构建期直接 `FATAL_ERROR`** 并给出构建命令——
+  留到运行期才报"找不到被控宿主程序"，用户拿着一句无从下手的错误，而修法只有构建者知道。
+- 运行时候选顺序：`NYCDESK_HOST_EXE` → exe 同目录 → 上一级 → exe 同目录 `bin\` → 上一级 `bin\`；
+  全部候选都写进错误信息，用户复制那段就能定位。
+
 ## 5. 日志
 
 - 采集点：`debugPrint`（`installLogCapture()` 在 `main()` 里装），保留最近 500 行，逐行落盘到

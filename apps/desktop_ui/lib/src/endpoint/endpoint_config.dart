@@ -41,8 +41,12 @@ String? pinEntryError(String value) {
 /// **身份只能来自一份验签通过的 manifest**（`src/trust/manifest_trust.dart`）；
 /// 没有任何 manifest 时客户端明确报错，而不是拿一个编译进来的开发 pin 连上去。
 /// 开发态需要连 devcert 时走显式开关（dev_trust.dart + 非 release 构建）。
+///
+/// 地址为什么是 `100.27.204.28:8443`：内置默认应当指向**这套部署实际在用的服务器**，
+/// 而不是生产化计划稿里的占位域名 `signal.aisvr.asia:3000`（那台从来没部署过）。
+/// 换个服务器不需要重新发版：产物目录里的 `signaling.json` 会覆盖这一项。
 const String kBundledEndpointJson =
-    '{"schema":1,"version":20261126,"endpoints":[{"host":"signal.aisvr.asia","port":3000,'
+    '{"schema":1,"version":20261126,"endpoints":[{"host":"100.27.204.28","port":8443,'
     '"pins":[]}],'
     '"valid_from":"2026-11-26T00:00:00Z","valid_until":"2027-02-26T00:00:00Z",'
     '"signing_key_id":null,"signature":null}';
