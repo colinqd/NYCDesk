@@ -12,6 +12,7 @@
 #   3. 第二台不同身份的被控端用同一个码 → 服务端 PAIR_CODE_TAKEN、宿主退出码 2、
 #      不打印 pair_code= 行（绝不静默换随机码），原设备的码不受影响；
 #   4. 重启宿主**不传** --pair-code → 沿用本机保存的码（长期有效的前提）；
+#   4.5 改码 → 新码可用、旧码立即 PAIR_CODE_INVALID（"有效期到下次修改为止"的后半句）；
 #   5. 设置文件损坏 → 大声告警并回到随机码（pair_code_settings=unreadable + source=random），
 #      且旧码立即失效；
 #   6. `--reset-pair-code` 清除后，不传码启动 → 随机码（老行为回归）；
@@ -273,6 +274,17 @@ assert_contains "$WORK_DIR/host-a2.log" 'pair_code_source=preset expires=never' 
 assert_not_contains "$WORK_DIR/host-a2.log" 'pair_code_persist=saved' "从文件读出的码不需要再写一遍"
 step "重启后仍用 123456（持久化生效）"
 
+echo "pair-code-preset-e2e: 3.5) 改码：新码生效、旧码立即失效"
+stop_host "$HOST_PID" || fail "无法停掉宿主"
+start_host "$ID_A" "$SETTINGS_A" "host-a-changed.log" --pair-code 654321
+wait_for_pattern "$WORK_DIR/host-a-changed.log" 'pair_code_source=' 300 || fail "改码后没有完成注册"
+assert_contains "$WORK_DIR/host-a-changed.log" 'pair_code=654321 ' "改码后生效的不是新码"
+CHANGED_LOOKUP=$(lookup 654321)
+[ "$(json_string "$CHANGED_LOOKUP" device_id)" = "$DEVICE_A" ] || fail "新码查询失败：$CHANGED_LOOKUP"
+OLD_LOOKUP=$(lookup 123456)
+grep -q 'PAIR_CODE_INVALID' <<<"$OLD_LOOKUP" || fail "改码后旧码必须立即失效：$OLD_LOOKUP"
+step "改码 123456 → 654321：新码可用，旧码 PAIR_CODE_INVALID"
+
 echo "pair-code-preset-e2e: 4) 设置文件损坏必须大声告警并回到随机码"
 stop_host "$HOST_PID" || fail "无法停掉宿主"
 printf '{"version":1,"pair_code":"12' >"$(cygpath -u "$SETTINGS_A")"
@@ -349,4 +361,4 @@ assert_contains "$DEFAULT_SETTINGS" '"pair_code":"445566"' "默认位置的设�
 step "默认位置 = $(cygpath -w "$DEFAULT_SETTINGS")"
 stop_host "$HOST_D_PID" || fail "无法停掉默认路径场景的宿主"
 
-echo "PASS: 自设配对码端到端 7 组场景全部通过（服务端 $ADDR）"
+echo "PASS: 自设配对码端到端 8 组场景全部通过（服务端 $ADDR）"
