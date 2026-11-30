@@ -198,6 +198,15 @@ class _ControlledPageState extends State<ControlledPage> {
                   ),
               ],
             ),
+            if (controller.qualitySummary != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 30, top: 4),
+                child: Text(
+                  '画质：${controller.qualitySummary}（改设置后需重启被控端生效）',
+                  key: const Key('controlledQuality'),
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
             if (_probeResult != null)
               Padding(
                 padding: const EdgeInsets.only(left: 30, top: 6),

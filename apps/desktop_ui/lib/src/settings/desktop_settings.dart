@@ -24,7 +24,13 @@ const int kDesktopSettingsSchema = 1;
 ///
 /// 为什么不给自由输入：帧率不是越大越好（上行带宽与编码器负载都随它涨），
 /// 三档覆盖"省带宽 / 常规 / 顺滑"，而任意值只会让用户在 47 和 53 之间纠结。
-const List<int> kAllowedFps = <int>[15, 30, 60];
+const List<int> kAllowedFps = <int>[10, 15, 20, 30, 60];
+
+/// 画面宽度上限候选（0 = 不缩放）。弱网下 1080p 关键帧 121.8 KB，640 宽只要 19.6 KB。
+const List<int> kAllowedMaxWidths = <int>[0, 1280, 960, 640];
+
+/// 目标码率候选（0 = 不限制 = 不传 --bitrate）。
+const List<int> kAllowedBitrates = <int>[0, 3000, 1500, 800, 300];
 
 /// 捕获档位。`auto` 不带 `--capture`，交给宿主的平台档位表决定（Windows: WGC→DXGI→GDI）。
 enum CapturePreference {
@@ -84,10 +90,21 @@ class ControlledSettings {
     this.signalingHost = '',
     this.signalingPort = 0,
     this.signalingPin = '',
+    this.maxWidth = 0,
+    this.bitrateKbps = 0,
   });
 
   final CapturePreference capture;
   final int fps;
+
+  /// 画面宽度上限（0 = 不缩放），映射到 --max-width。弱网下这是唯一能让 1080p 出画的旋钮。
+  final int maxWidth;
+
+  /// 目标码率（0 = 不限制），映射到 --bitrate。
+  ///
+  /// 0 时**不传这个参数**：宿主的 --bitrate 是目标值，传 0 既不是不限也没有明确语义，
+  /// 与其赌实现，不如不传（宿主默认 8000）。
+  final int bitrateKbps;
 
   /// 监听端口；0 = 由内核分配（宿主 `--print-port` 报回真实端口）。
   ///
@@ -140,6 +157,8 @@ class ControlledSettings {
     String? signalingHost,
     int? signalingPort,
     String? signalingPin,
+    int? maxWidth,
+    int? bitrateKbps,
   }) =>
       ControlledSettings(
         capture: capture ?? this.capture,
@@ -151,6 +170,8 @@ class ControlledSettings {
         signalingHost: signalingHost ?? this.signalingHost,
         signalingPort: signalingPort ?? this.signalingPort,
         signalingPin: signalingPin ?? this.signalingPin,
+        maxWidth: maxWidth ?? this.maxWidth,
+        bitrateKbps: bitrateKbps ?? this.bitrateKbps,
       );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -163,6 +184,8 @@ class ControlledSettings {
         'signaling_host': signalingHost,
         'signaling_port': signalingPort,
         'signaling_pin': signalingPin,
+        'max_width': maxWidth,
+        'bitrate_kbps': bitrateKbps,
       };
 
   /// 逐字段宽松解析：缺字段 / 类型不对 / 取值越界都回落到默认值。
@@ -175,6 +198,8 @@ class ControlledSettings {
     final Object? signalingHost = raw['signaling_host'];
     final Object? signalingPort = raw['signaling_port'];
     final Object? signalingPin = raw['signaling_pin'];
+    final Object? maxWidth = raw['max_width'];
+    final Object? bitrate = raw['bitrate_kbps'];
     return ControlledSettings(
       capture: CapturePreference.parse(raw['capture']),
       fps: fps is int && kAllowedFps.contains(fps) ? fps : defaults.fps,
@@ -193,6 +218,13 @@ class ControlledSettings {
       signalingPin: signalingPin is String && RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(signalingPin)
           ? signalingPin.toLowerCase()
           : defaults.signalingPin,
+      // 只认候选值：界面给的是固定档位，手改文件塞进来的怪值不该变成宿主的未知参数。
+      maxWidth: maxWidth is int && kAllowedMaxWidths.contains(maxWidth)
+          ? maxWidth
+          : defaults.maxWidth,
+      bitrateKbps: bitrate is int && kAllowedBitrates.contains(bitrate)
+          ? bitrate
+          : defaults.bitrateKbps,
     );
   }
 
@@ -207,6 +239,16 @@ class ControlledSettings {
 
   @override
   int get hashCode => Object.hash(capture, fps, listenPort, allowRemoteInput, tls);
+}
+
+/// 被控端页上那一行「画质：…」的文案（纯函数，便于单测）。
+String describeControlledQuality(ControlledSettings settings) {
+  final List<String> parts = <String>[
+    settings.maxWidth > 0 ? '≤ ${settings.maxWidth} 宽' : '不缩放',
+    settings.bitrateKbps > 0 ? '≤ ${settings.bitrateKbps} kbps' : '码率不限',
+    '${settings.fps} fps',
+  ];
+  return parts.join(' · ');
 }
 
 /// 一份完整的桌面端设置。

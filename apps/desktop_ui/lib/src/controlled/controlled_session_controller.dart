@@ -89,11 +89,13 @@ class ControlledSessionController extends ChangeNotifier {
     SignalingFileResult? signaling,
     String? signalingAddress,
     Future<List<RunningHostProcess>> Function()? findForeignHosts,
+    String Function()? qualitySummary,
   })  : _launcher = launcher ?? ProcessControlledHostLauncher(),
         _fixedPairCode = fixedPairCode,
         _signaling = signaling,
         _signalingAddress = signalingAddress,
         _findForeignHosts = findForeignHosts ?? _noForeignHosts,
+        _qualitySummary = qualitySummary,
         _generatePairCode = generatePairCode ?? _randomPairCode,
         _now = now ?? DateTime.now,
         _restart = restart;
@@ -110,6 +112,12 @@ class ControlledSessionController extends ChangeNotifier {
   /// 缺失时还要说清"缺 signaling.json"并给一个打开目录的入口。
   final SignalingFileResult? _signaling;
   final String? _signalingAddress;
+
+  /// 被控页那行「画质：≤640 宽 · ≤300 kbps · 15 fps」的数据源（读当前设置）。
+  final String Function()? _qualitySummary;
+
+  /// 当前画质档位的一句话；null = 没有设置源（widget 测试）。
+  String? get qualitySummary => _qualitySummary?.call();
 
   /// 起宿主前先看本机有没有**别人的**宿主在跑（同一设备身份互相顶掉见 duplicate_host_probe.dart）。
   ///

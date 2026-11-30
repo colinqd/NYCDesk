@@ -1025,6 +1025,57 @@ class _SettingsPageState extends State<SettingsPage> {
           },
         ),
         const SizedBox(height: 16),
+        Text('画面质量（弱网用）', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 4),
+        Text(
+          '分辨率上限直接决定关键帧大小：1080p 关键帧约 121.8 KB，640 宽只要 19.6 KB。'
+          '家里链路只有几十 KB/s 时，把宽度压到 640、码率压到 300 kbps 才有画面。'
+          '改完需重启被控端生效。',
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<int>(
+          key: const Key('settingsMaxWidthDropdown'),
+          value: _controlled.maxWidth,
+          decoration: const InputDecoration(
+            labelText: '分辨率上限',
+            border: OutlineInputBorder(),
+          ),
+          items: <DropdownMenuItem<int>>[
+            for (final int width in kAllowedMaxWidths)
+              DropdownMenuItem<int>(
+                value: width,
+                child: Text(width == 0 ? '不缩放（原分辨率）' : '≤ $width 宽'),
+              ),
+          ],
+          onChanged: (int? value) {
+            if (value != null) {
+              setState(() => _controlled = _controlled.copyWith(maxWidth: value));
+            }
+          },
+        ),
+        const SizedBox(height: 16),
+        DropdownButtonFormField<int>(
+          key: const Key('settingsBitrateDropdown'),
+          value: _controlled.bitrateKbps,
+          decoration: const InputDecoration(
+            labelText: '目标码率',
+            border: OutlineInputBorder(),
+          ),
+          items: <DropdownMenuItem<int>>[
+            for (final int kbps in kAllowedBitrates)
+              DropdownMenuItem<int>(
+                value: kbps,
+                child: Text(kbps == 0 ? '不限制' : '$kbps kbps'),
+              ),
+          ],
+          onChanged: (int? value) {
+            if (value != null) {
+              setState(() => _controlled = _controlled.copyWith(bitrateKbps: value));
+            }
+          },
+        ),
+        const SizedBox(height: 16),
         Text('帧率', style: theme.textTheme.titleSmall),
         const SizedBox(height: 8),
         SegmentedButton<int>(
