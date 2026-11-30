@@ -12,17 +12,29 @@
 //      跳过时打印 `REAL_RAW_INPUT=SKIPPED`，且整个二进制以 77 退出（ctest 记 Skipped）；
 //      打印了 SKIP 却 exit 0 等于把没验过的东西算成通过，这条口径与本文件第 0 步一致。
 //
+//      **这一层默认不跑**：注入是运维动作，不是单测动作。跑之前必须显式设
+//      `NYCDESK_ALLOW_INJECT=1`，且前台窗口必须属于本进程（详见 InjectionGate 的注释）；
+//      否则 `SendInput` 一次都不发，直接记 77。原因很具体：探测本身就会真注入一条滚轮 +
+//      一对 Left Shift，而 ctest 是**在用户自己的工作机上**跑的。
+//
 // 注入能力本身也要先探测（第 0 步），判据两条：桌面身份（`OpenInputDesktop` 拿到的是不是本线程
 // 所在桌面、前台是不是锁屏进程）＋ 逐类试注入（移动/滚轮/键盘各一条，第 4 层断言的就是这三类）。
 // 锁屏的 LockApp 阶段 `SendInput` 返回成功却没人收，只测一类会漏判；实测 GetLastError=5 的现场
 // 是安全桌面接管输入。这是会话属性，不是映射实现的缺陷，所以探测失败时整个二进制以 77 退出
 // （ctest 记 **Skipped**），不许当通过；探测成功则第 4 层一条断言都不放宽。
 
+// MSVC /W4 /WX 下 std::getenv 是 C4996（"unsafe" CRT 函数）。本 TU 只用它读一个开关，
+// 读完立刻与 "1" 比较，不做任何字符串操作 —— 与 native/unlock_service/src/keyfile.cpp 同一做法。
+#ifdef _MSC_VER
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include "win_internal.hpp"
 
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -241,6 +253,44 @@ std::string ProcessImageName(DWORD pid) {
   }
   ::CloseHandle(process);
   return image;
+}
+
+// ---- 环境能力门：任何 SendInput 之前的第一道闸 ----
+//
+// 为什么必须有这道门（2026-11-30 现场）：这份用例的**能力探测本身**就会真注入——一条滚轮
+// 加一对 Left Shift。它在无头会话里会被系统拒掉，但在用户自己的工作机上会成功：于是每跑
+// 一次 `ctest`，用户当时的前台窗口就可能多出几个按键。当天 15:52:10.664 的
+// `INJECTED Shift+A` 与跑 ctest 的时刻对得上，用户把它当成了产品 bug。
+//
+// 判据两条，任一不满足就整层不跑（连探测也不跑）：
+//   ① `NYCDESK_ALLOW_INJECT=1`。注入是**运维动作**：跑测试的人必须显式声明「这台机器现在
+//      可以被打字/滚动」。没声明就是零注入。
+//   ② 前台窗口属于本进程。`GetForegroundWindow` 的 pid ≠ 本进程 pid 时，说明有人正在用
+//      桌面，注入会落进别人的窗口；只有自己占着前台才允许（探针自己建窗口、自己打字）。
+struct InjectionGate {
+  bool allowed = false;
+  std::string reason;  // 机器可读：no_allow_inject / foreground_owned_by_other
+  std::string detail;  // 人可读：前台窗口的 pid 与映像名
+};
+
+InjectionGate QueryInjectionGate() {
+  InjectionGate gate;
+  const char* allow = std::getenv("NYCDESK_ALLOW_INJECT");
+  if (allow == nullptr || std::string(allow) != "1") {
+    gate.reason = "no_allow_inject";
+    return gate;
+  }
+  if (HWND foreground = ::GetForegroundWindow()) {
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(foreground, &pid);
+    if (pid != ::GetCurrentProcessId()) {
+      gate.reason = "foreground_owned_by_other";
+      gate.detail = "pid=" + std::to_string(pid) + " image=" + ProcessImageName(pid);
+      return gate;
+    }
+  }
+  gate.allowed = true;
+  return gate;
 }
 
 SessionProbe QuerySessionProbe() {
@@ -488,27 +538,43 @@ int main() {
   using namespace nycdesk;
   using namespace nycdesk::media;
 
-  // 0) 会话能力探测：先确定本会话能不能真的把事件投到用户桌面，再决定第 4 层跑不跑。
-  //    判据两条、顺序不能换（理由见 QuerySessionProbe 上方的注释）：先看桌面身份，再逐类试注入。
-  //    锁屏的 LockApp 阶段 SendInput 会返回成功，只靠试注入会把锁屏判成可注入——NYCD-38 就是这么
-  //    撞出 CHECK(injected) 硬失败的。
-  //    探测失败只跳**投递层**，1~3、5 层照跑——映射/回放/状态机的回归在任何会话里都会红，
-  //    不会被 SKIP 吃掉。探测成功则第 4 层一个字都不放宽。
-  const SessionProbe session = QuerySessionProbe();
-  std::printf("SESSION_STATE input_desktop=%s open_err=%lu thread_desktop=%s foreground=%s\n",
-              session.input_desktop_open ? session.input_desktop.c_str() : "<none>", session.input_desktop_error,
-              session.thread_desktop.empty() ? "<none>" : session.thread_desktop.c_str(),
-              session.foreground_image.empty() ? "<none>" : session.foreground_image.c_str());
+  // 0) 环境能力门（在任何 SendInput 之前）：先问「跑测试的人是否显式允许注入」，再问
+  //    「桌面是不是别人在用」。两条都过才往下走；不过就一条事件都不发，后面几层照跑，
+  //    最后以 77 退出（ctest 记 Skipped —— 见 CMakeLists 的 SKIP_RETURN_CODE）。
+  const InjectionGate gate = QueryInjectionGate();
+  if (gate.allowed) {
+    std::printf("INJECT_GATE=ALLOWED reason=NYCDESK_ALLOW_INJECT=1 foreground=self\n");
+  } else {
+    std::printf("INJECT_GATE=BLOCKED reason=%s detail=%s\n", gate.reason.c_str(),
+                gate.detail.empty() ? "<none>" : gate.detail.c_str());
+  }
 
-  std::string skip_reason;  // 非空 = 第 4 层无法验证，且原因是环境能力
+  std::string skip_reason;  // 非空 = 第 4 层无法验证
   DWORD skip_error = ERROR_SUCCESS;
-  if (!session.input_desktop_open) {
-    skip_reason = "打不开当前输入桌面（OpenInputDesktop 失败）：锁屏安全桌面 / 服务会话 / 无交互桌面";
-    skip_error = session.input_desktop_error;
-  } else if (!session.on_input_desktop) {
-    skip_reason = "本线程不在当前输入桌面上：注入会落到看不见的桌面，没人收";
-  } else if (session.lock_screen_foreground) {
-    skip_reason = "前台是锁屏进程（" + session.foreground_image + "）：工作站已锁屏，注入虽被收下但没人收";
+  if (!gate.allowed) {
+    skip_reason = "注入门未开：" + gate.reason + (gate.detail.empty() ? std::string() : "（" + gate.detail + "）");
+    // 机器可读的一行，脚本与钩子日志按它对齐（reason 只有两个取值，见 InjectionGate）。
+    std::printf("REAL_RAW_INPUT=SKIPPED reason=%s\n", gate.reason.c_str());
+  } else {
+    // 1) 会话能力探测：判据两条、顺序不能换（理由见 QuerySessionProbe 上方的注释）：先看桌面
+    //    身份，再逐类试注入。锁屏的 LockApp 阶段 SendInput 会返回成功，只靠试注入会把锁屏判成
+    //    可注入——NYCD-38 就是这么撞出 CHECK(injected) 硬失败的。
+    //    探测失败只跳**投递层**，1~3、5 层照跑——映射/回放/状态机的回归在任何会话里都会红，
+    //    不会被 SKIP 吃掉。探测成功则第 4 层一个字都不放宽。
+    const SessionProbe session = QuerySessionProbe();
+    std::printf("SESSION_STATE input_desktop=%s open_err=%lu thread_desktop=%s foreground=%s\n",
+                session.input_desktop_open ? session.input_desktop.c_str() : "<none>", session.input_desktop_error,
+                session.thread_desktop.empty() ? "<none>" : session.thread_desktop.c_str(),
+                session.foreground_image.empty() ? "<none>" : session.foreground_image.c_str());
+
+    if (!session.input_desktop_open) {
+      skip_reason = "打不开当前输入桌面（OpenInputDesktop 失败）：锁屏安全桌面 / 服务会话 / 无交互桌面";
+      skip_error = session.input_desktop_error;
+    } else if (!session.on_input_desktop) {
+      skip_reason = "本线程不在当前输入桌面上：注入会落到看不见的桌面，没人收";
+    } else if (session.lock_screen_foreground) {
+      skip_reason = "前台是锁屏进程（" + session.foreground_image + "）：工作站已锁屏，注入虽被收下但没人收";
+    }
   }
 
   InjectionProbe injection;
@@ -528,6 +594,9 @@ int main() {
   if (can_inject) {
     std::printf("INJECTION_PROBE=OK classes=mouse_move,wheel,keyboard\n");
   } else {
+    if (probed) {
+      std::printf("REAL_RAW_INPUT=SKIPPED reason=injection_rejected\n");
+    }
     std::printf("INJECTION_PROBE=UNAVAILABLE reason=%s GetLastError=%lu rejected_class=%s\n",
                 skip_reason.c_str(), skip_error, probed ? RejectedClass(injection) : "not-probed");
     if (probed) {
@@ -591,7 +660,8 @@ int main() {
   //    收到部分事件却不是期望集合 = 映射错误，判失败；一个都没收到 = 环境不投递，记跳过（77）。
   //    本会话没有注入权限时整层不执行——探测已在第 0 步给出结论，这里不重复试。
   if (!can_inject) {
-    std::printf("REAL_RAW_INPUT=SKIPPED（第 0 步探测已确认本会话无注入权限，未执行投递层）\n");
+    // 第 0 步已经打过 REAL_RAW_INPUT=SKIPPED 那一行（reason 要么是 gate 的，要么是 injection_rejected），
+    // 这里不再重复，只保持「投递层没跑」这个事实在报告里可见。
   } else {
     LocalInputSource* real = nullptr;
     CHECK(IsOk(CreateLocalInputSource(&real)));
@@ -668,7 +738,8 @@ int main() {
     // 第 4 层无法验证；1~3、5 层已经全过（失败会先在上面返回 1，不会被这条吃掉）。
     std::fprintf(stderr,
                  "SKIPPED: local_input（能力层 1~3、5 已全部通过；第 4 层真实投递未验证：%s，"
-                 "GetLastError=%lu。环境能力缺失，不是用例失败）\n",
+                 "GetLastError=%lu。环境能力缺失或注入门未开，不是用例失败；要验真实投递层请先"
+                 "确认没人用这台机器，再设 NYCDESK_ALLOW_INJECT=1 重跑）\n",
                  skip_reason.c_str(), skip_error);
     return 77;
   }

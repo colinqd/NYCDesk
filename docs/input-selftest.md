@@ -44,3 +44,8 @@ nycdesk_client.exe --host 127.0.0.1 --port 47777 --input-script tests/fixtures/i
   自检仍会往那个桌面打字——这是 `NYCDESK_ALLOW_INJECT=1` 要挡的人为判断。
 - 多屏 / 锁屏 / 前台窗口是 UIPI 高完整性进程时，按键仍然可能落不到目标上（宿主 `input_stats`
   会记 `delivery_errors`，自检的 `ok:` 判定不看它——那条判定只看回声，见上）。
+
+## 相关
+
+测试套件里的同一套规矩（`ctest` 默认零注入、`NYCDESK_ALLOW_INJECT=1` 才允许真实投递）见
+`docs/test-injection-gate.md`。两处用同一个变量名，因为它们是同一件事：往用户桌面上打字必须由人显式同意一次。
