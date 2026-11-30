@@ -38,7 +38,7 @@ const (
 	// ErrorVersionUnsupported 新增：协议版本不受支持（HELLO/AUTH_RESPONSE 的 version 超出服务端范围）
 	ErrorVersionUnsupported ErrorCode = "VERSION_UNSUPPORTED"
 
-	// ErrorPairCodeInvalid 新增：配对码无效（不存在或已被使用，配对码一次性）
+	// ErrorPairCodeInvalid 新增：配对码无效（不存在，或随机码已被使用）。自设配对码（--pair-code）长期有效，可重复使用
 	ErrorPairCodeInvalid ErrorCode = "PAIR_CODE_INVALID"
 
 	// ErrorPairCodeExpired 新增：配对码已过期（默认 TTL 10 分钟）
@@ -162,7 +162,7 @@ var errorMessages = map[ErrorCode]string{
 	ErrorRelayRequired:         "需要中继：打洞失败，等待 RELAY 授权",
 	ErrorInternal:              "内部错误：不变量被破坏，需带日志上报",
 	ErrorVersionUnsupported:    "新增：协议版本不受支持（HELLO/AUTH_RESPONSE 的 version 超出服务端范围）",
-	ErrorPairCodeInvalid:       "新增：配对码无效（不存在或已被使用，配对码一次性）",
+	ErrorPairCodeInvalid:       "新增：配对码无效（不存在，或随机码已被使用）。自设配对码（--pair-code）长期有效，可重复使用",
 	ErrorPairCodeExpired:       "新增：配对码已过期（默认 TTL 10 分钟）",
 	ErrorRateLimited:           "新增：请求频率超限（按 IP 失败次数窗口限流），需按 retry_after_ms 重试",
 	ErrorRoleConflict:          "新增：角色冲突（START.roles 与对端声明不相容，双方同时声明同一独占角色）",

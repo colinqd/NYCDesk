@@ -86,6 +86,7 @@ import com.nycdesk.app.view.OrientationChoice
 import com.nycdesk.app.view.OrientationState
 import com.nycdesk.app.view.RequestedOrientation
 import com.nycdesk.app.view.ScreenDirection
+import com.nycdesk.app.session.SessionDropNotice
 import com.nycdesk.app.session.SessionLifecycle
 import com.nycdesk.app.view.FloatingToolbar
 import com.nycdesk.app.view.MousePanelView
@@ -427,7 +428,9 @@ class MainActivity : Activity() {
 
     /// 断线浮层：会话死了但界面还停在会话页时，用它明确告诉用户发生了什么、下一步做什么。
     private lateinit var droppedOverlay: View
+    private lateinit var droppedTitle: TextView
     private lateinit var droppedReason: TextView
+    private lateinit var droppedGuidance: TextView
 
     // 触摸回调在 UI 线程触发，socket 写必须切后台线程（否则 NetworkOnMainThreadException）。
     // 单线程保证输入帧顺序与 seq 一致。
@@ -2400,24 +2403,26 @@ class MainActivity : Activity() {
                 setMargins(dp(20), dp(20), dp(20), dp(20))
             }
         }
-        panel.addView(TextView(this).apply {
+        droppedTitle = TextView(this).apply {
             text = "会话已断开"
             textSize = 18f
             setTextColor(Color.parseColor("#F85149"))
-        })
+        }
+        panel.addView(droppedTitle)
         droppedReason = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.parseColor("#C9D1D9"))
             setPadding(0, dp(8), 0, 0)
         }
         panel.addView(droppedReason)
-        panel.addView(TextView(this).apply {
-            text = "宿主一次只服务一条会话，配对码也只能用一次：断开之后需要在宿主端重新发起配对，" +
-                "拿到新的配对码再回来连接。"
+        // 「接下来怎么办」按断线原因分开写（见 SessionDropNotice）：一句通稿在这个产品里
+        // 必然至少对一半用户是错的，而错的处置建议比没有建议更贵。
+        droppedGuidance = TextView(this).apply {
             textSize = 12f
             setTextColor(Color.parseColor("#8B949E"))
             setPadding(0, dp(10), 0, dp(12))
-        })
+        }
+        panel.addView(droppedGuidance)
         panel.addView(Button(this).apply {
             text = "返回连接页"
             isAllCaps = false
@@ -3440,7 +3445,7 @@ class MainActivity : Activity() {
                 sig = SignalingClient(host, port, pins)
                 sig.connect()                       // TCP + TLS 1.3 + CA 链校验 + pin 固定
                 val ping = sig.ping()               // 协议握手往返（nonce 回显）
-                val lookup = sig.lookup(code)       // 配对码查被控端（一次性）
+                val lookup = sig.lookup(code)       // 配对码查被控端（随机码用后失效；自设码可重复查）
                 val candidate = lookup.candidates.firstOrNull {
                     it.addr.isNotBlank() && it.port in 1..65535
                 } ?: throw IOException("lookup_reply 未返回可用候选（被控端未注册或配对码已用）")
@@ -3528,8 +3533,9 @@ class MainActivity : Activity() {
                         // 读循环死了 = 这条会话结束了（socket 被中止、对端消失、系统在后台
                         // 掐断网络）。这里不能直接把人踢回连接页：用户切出去看一眼消息回来，
                         // 看到的应该是一句「会话断了、为什么、怎么重连」，而不是画面凭空消失。
-                        // 保活前台服务能避免绝大部分这类断线（见 SessionForegroundService），
-                        // 但宿主单会话、配对码一次性，断了就只能重新配对 —— 这条事实必须说出来。
+                        // 保活前台服务能避免绝大部分这类断线（见 SessionForegroundService）。
+                        // 文案按原因分开（SessionDropNotice）：宿主单会话是真的，但「配对码只能用
+                        // 一次」只对服务器随机码成立，自设配对码长期有效、断开重连不需要换码。
                         val detail = e.message ?: e.javaClass.simpleName
                         Log.w(TAG, "session read loop died: ${e.javaClass.simpleName}: $detail")
                         runOnUiThread {
@@ -3558,6 +3564,12 @@ class MainActivity : Activity() {
                     Log.w(TAG, "connect failed: $detail")
                     showError(
                         when {
+                            // 码相关失败单独给口径：随机码一次性、自设码长期有效。
+                            // 混进「连接失败：<原始异常>」里，用户只会看到一串码。
+                            detail.contains("PAIR_CODE") -> {
+                                val notice = SessionDropNotice.forConnectFailure(detail)
+                                "${notice.title}：${notice.guidance}"
+                            }
                             !detail.contains("TLS_PIN_MISMATCH") ->
                                 "连接失败：$detail${mismatchHint(host, port)}"
                             phase == "会话通道" ->
@@ -4761,7 +4773,10 @@ class MainActivity : Activity() {
         releaseMouseButtons("dropped")
         decoderSlot.release()
         firstFrameRendered = false
+        val notice = SessionDropNotice.forSessionDrop(reason)
+        droppedTitle.text = notice.title
         droppedReason.text = reason
+        droppedGuidance.text = notice.guidance
         droppedOverlay.visibility = View.VISIBLE
     }
 

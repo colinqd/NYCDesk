@@ -92,7 +92,7 @@ doc = "新增：协议版本不受支持（HELLO/AUTH_RESPONSE 的 version 超�
 id = 11
 retryable = false
 added = true
-doc = "新增：配对码无效（不存在或已被使用，配对码一次性）"
+doc = "新增：配对码无效（不存在，或随机码已被使用）。自设配对码（--pair-code）长期有效，可重复使用"
 
 [error.PAIR_CODE_EXPIRED]
 id = 12

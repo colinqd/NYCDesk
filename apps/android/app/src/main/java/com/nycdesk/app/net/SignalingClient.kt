@@ -88,7 +88,7 @@ class SignalingClient(
         }
     }
 
-    /** 凭配对码查被控端；成功后返回含 candidates 的应答（配对码一次性，用完即销毁）。 */
+    /** 凭配对码查被控端；成功后返回含 candidates 的应答（随机码用后失效，自设码可重复查询）。 */
     fun lookup(code: String): Reply.Lookup {
         send(Msg.lookup(code, localAddress()))
         repeat(8) {
