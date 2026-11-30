@@ -140,8 +140,18 @@ class SessionClient(
     /** 实际协商到的 TLS 版本（"TLSv1.3"）；明文测试路径为 null。界面据此如实显示传输方式。 */
     var negotiatedProtocol: String? = null
 
-    /** 握手后实际协商到的 ALPN；null = 这条连接没被 8443 分流（见 [negotiatedAlpnOf]）。 */
+    /** 握手后实际协商到的 ALPN；null = 对端没有回选（我们这套 muxd 刻意不回选，属设计如此）。 */
     var negotiatedAlpn: String? = null
+        private set
+
+    /**
+     * 本端是否真的在 ClientHello 里设了 ALPN/SNI。明文调试路径恒为 false。
+     *
+     * 为什么要单独暴露：界面原来只读 [negotiatedAlpn]，而它在我们这套架构里恒为 null
+     * （muxd 只窥探 ClientHello 后原样转发，被控端从不回选）。结果就是用户明明走在隧道里，
+     * 面板却写「未分流」。「本端发了什么」和「对端选了什么」是两件事，必须分开说。
+     */
+    var routeMetaSent: Boolean = false
         private set
 
     /** 握手内校验通过的叶子 SPKI pin（与配置一致）；明文路径为 null。 */
@@ -199,6 +209,7 @@ class SessionClient(
             ssl.enabledProtocols = arrayOf("TLSv1.3")
             // ALPN 与 SNI 都必须在 startHandshake 之前设：ClientHello 一旦发出去就改不了了。
             val routePath = applySessionRoute(ssl)
+            routeMetaSent = true
             if (routePath == ROUTE_UNAVAILABLE) {
                 android.util.Log.w(
                     "nycdesk",

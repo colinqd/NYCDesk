@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/media/frame_scale.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/session/session_control.hpp"
 #include "nycdesk/transport/channel.hpp"
@@ -116,6 +117,15 @@ struct HostConfig {
   bool encoder_caps_known{false};
   // --print-caps：探测并打印本机编码能力后退出的诊断入口（F31 的证据出口）。
   bool print_caps{false};
+
+  // ---- 降规格：把帧缩到更小的分辨率再编码 ----
+  // 为什么在**会话层**决定：链路带宽是外部事实（2026-11-30 用户的家里 WiFi 只有约
+  // 24 KB/s，而 1080p 关键帧 169 KB，拼帧必超时 → 画面永远出不来）。能改的只有"发多少
+  // 像素"，而"缩到多大"是策略，不是 OS 调用 —— 平台层只提供 StretchBlt。
+  media::ScaleRequest scale;
+  // 缩放后端（可空）。空 + scale.requested() = 本平台没有实现：必须如实打一行
+  // `video_scale available=0` 并**照原尺寸发**，不许假装缩了。
+  media::FrameScaler* frame_scaler{nullptr};
 
   // ---- 故障注入：跳过 [from, from+count) 这些帧不发送 ----
   // 只服务 --keyframe-selftest：要证明「组帧器请求 → 线上 keyframe_request → 编码器强制

@@ -20,6 +20,7 @@
 // 而指针是唯一的视觉反馈，没有它就无从确认点击落点。
 // 代价是每帧多两次 GetCursorInfo/GetIconInfo + 一块 ≤32x32 的位图读回，与一次全屏 BitBlt 相比可忽略。
 
+#include "dib_bgra.hpp"
 #include "win_internal.hpp"
 
 #include <algorithm>
@@ -99,14 +100,8 @@ Status GdiCapture::RecreateSurface(std::uint32_t width, std::uint32_t height) {
     bits_ = nullptr;
   }
 
-  BITMAPINFO info{};
-  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  info.bmiHeader.biWidth = static_cast<LONG>(width);
   // 负数 = top-down：行 0 就是屏幕最上面一行，直接和 FrameBuffer 的行主序对齐。
-  info.bmiHeader.biHeight = -static_cast<LONG>(height);
-  info.bmiHeader.biPlanes = 1;
-  info.bmiHeader.biBitCount = 32;
-  info.bmiHeader.biCompression = BI_RGB;
+  BITMAPINFO info = TopDownBgraInfo(width, height);
 
   void* bits = nullptr;
   HBITMAP bitmap = ::CreateDIBSection(screen_dc_, &info, DIB_RGB_COLORS, &bits, nullptr, 0);

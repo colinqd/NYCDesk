@@ -16,8 +16,8 @@ android {
         applicationId = "com.nycdesk.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.1.0-w12-reconnect"
+        versionCode = 9
+        versionName = "0.1.0-w13-scale"
     }
 
     buildTypes {

@@ -86,6 +86,8 @@ import com.nycdesk.app.view.OrientationChoice
 import com.nycdesk.app.view.OrientationState
 import com.nycdesk.app.view.RequestedOrientation
 import com.nycdesk.app.view.ScreenDirection
+import com.nycdesk.app.net.SessionRoute
+import com.nycdesk.app.net.SessionRouteKind
 import com.nycdesk.app.session.SessionDropNotice
 import com.nycdesk.app.session.SessionLifecycle
 import com.nycdesk.app.view.FloatingToolbar
@@ -372,6 +374,14 @@ class MainActivity : Activity() {
      * 那时也要能如实显示"明文"而不是留空让人猜。
      */
     private var sessionTransportLabel: String = ""
+
+    /**
+     * 这条会话实际走上的路由（分流 / 直连 / 中继 / 未设标识），由 [connectSessionChannel] 写。
+     *
+     * 与 [sessionTransportLabel] 分开：那行是给人看的整句，这里面是**一种状态**，
+     * 信息面板与状态条要按同一种状态各自拼句子，不能各判一次（判错一次就多一处谎）。
+     */
+    private var sessionRouteKind: SessionRouteKind = SessionRouteKind.NO_META
 
     /**
      * 本次会话实际连的目标（直连候选 `addr:port`，或 `中继 addr:port（中继）`）。
@@ -1506,7 +1516,7 @@ class MainActivity : Activity() {
             kbps = infoRate.kbps().roundToInt(),
             frames = sess?.frameCount ?: 0,
             tls = sess?.negotiatedProtocol,
-            alpnHit = sess?.negotiatedAlpn == SessionClient.ALPN_SESSION,
+            route = sessionRouteKind,
             pinVerified = sess?.verifiedPin != null,
             dropTimeout = sess?.droppedTimeout ?: 0,
             dropMismatch = sess?.droppedMismatch ?: 0,
@@ -3647,6 +3657,12 @@ class MainActivity : Activity() {
             SessionTransport.Mode.PlaintextDev -> {
                 Log.w(TAG, "会话通道明文：调试开关显式打开（仅联调），界面会常驻未加密标识")
                 sessionTransportLabel = decision.label
+                sessionRouteKind = SessionRoute.classify(
+                    viaRelay = relay != null,
+                    candidateKind = candidate.kind,
+                    addr = candidate.addr,
+                    metaSent = false,
+                )
                 return SessionClient(candidate.addr, candidate.port, relay = relay).also { it.connect() }
             }
             SessionTransport.Mode.Tls -> Unit
@@ -3656,18 +3672,19 @@ class MainActivity : Activity() {
             val client = SessionClient(candidate.addr, candidate.port, pinHex = pin, relay = relay)
             try {
                 client.connect()
-                // 「有没有真的被 8443 分流」只能由**协商结果**自证，不能由「参数设上了」推断：
-                // 用户念一句 on screen 的这句，比去翻 logcat 快一个数量级。
-                //
-                // 中继路径例外：那条连接是 muxd 按**前导首字节**（非 0x16）分到中继后端的，
-                // 与 ALPN/SNI 无关；再报一句「通道未分流(ALPN 空)」只会让用户以为分流坏了。
+                // 路由的判据在 SessionRoute：这里只把**本端确实知道的三件事**交过去 ——
+                // 是否走了中继前导、候选是不是被控端自己的本机地址、本端有没有真的设 ALPN/SNI。
+                // 不再用「协商回来的 ALPN 为空」判"未分流"：muxd 只窥探 ClientHello 后原样
+                // 转发，被控端从不回选，那条判据在这套架构里恒为「未分流」，是纯粹的误报。
+                sessionRouteKind = SessionRoute.classify(
+                    viaRelay = client.viaRelay,
+                    candidateKind = candidate.kind,
+                    addr = candidate.addr,
+                    metaSent = client.routeMetaSent,
+                )
                 sessionTransportLabel = (if (client.viaRelay) "中继 · " else "") +
-                    "TLS ${client.negotiatedProtocol ?: "?"} · pin 已校验" +
-                    when {
-                        client.viaRelay -> ""
-                        client.negotiatedAlpn == SessionClient.ALPN_SESSION -> " · ALPN ${client.negotiatedAlpn}"
-                        else -> " · 通道未分流(ALPN 空)"
-                    }
+                    "TLS ${client.negotiatedProtocol ?: "?"} · pin 已校验 · " +
+                    SessionRoute.label(sessionRouteKind)
                 return client
             } catch (e: Exception) {
                 try { client.close() } catch (_: Exception) { }

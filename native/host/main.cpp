@@ -35,6 +35,7 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/host_settings.hpp"
 #include "nycdesk/log/event.hpp"
+#include "nycdesk/media/frame_scale.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/platform/display.hpp"
 #include "nycdesk/protocol_gen.hpp"
@@ -91,6 +92,8 @@ void PrintUsage() {
       "  --video                开启视频发送（捕获或激励图 → 编码 → 分片发送）\n"
       "  --fps <N>              视频帧率（默认 30）\n"
       "  --bitrate <kbps>       目标码率（默认 8000）\n"
+      "  --max-width <px>       降规格：宽度缩到这么小、高度等比（弱网出不来画面时用；默认不缩）\n"
+      "  --scale <0.25..1.0>    降规格：等比缩小系数（与 --max-width 二选一）\n"
       "  --frames <N>           发满 N 帧停发并打印 video_tx（0 = 不限，默认 0）\n"
       "  --stimulus-bmp <path>  用一张 BMP 作为每帧内容（不需要真实桌面捕获）\n"
       "  --display <id>         捕获显示器编号（默认 0）\n"
@@ -340,6 +343,41 @@ int main(int argc, char** argv) {
     }
     if (is("--bitrate") && has_value) {
       config.video_bitrate_kbps = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (is("--max-width") && has_value) {
+      // 降规格：把宽度缩到这么大，高度等比。带宽是外部事实（2026-11-30 用户家里 WiFi
+      // 约 24 KB/s），1080p 关键帧 169 KB 在这种链路上永远拼不起来——能改的只有像素数。
+      char* end = nullptr;
+      const char* text = argv[++index];
+      const unsigned long pixels = std::strtoul(text, &end, 10);
+      if (end == text || *end != '\0' || pixels == 0 || pixels > 7680) {
+        std::fprintf(stderr, "--max-width 需要 1..7680 的整数（像素），收到: %s\n", text);
+        return 2;
+      }
+      if (config.scale.factor > 0.0) {
+        std::fprintf(stderr, "--max-width 与 --scale 只能给一个（两者同时给时缩到哪一档没有正确答案）\n");
+        return 2;
+      }
+      config.scale.max_width = static_cast<std::uint32_t>(pixels);
+      continue;
+    }
+    if (is("--scale") && has_value) {
+      // 倍率上下限与 ComputeScaledSize 的夹取一致：0.25 以下用 --max-width 表达，
+      // 1.0 等于不缩（允许，脚本里做开关比删参数方便，但会如实打印"未缩"）。
+      char* end = nullptr;
+      const char* text = argv[++index];
+      const double factor = std::strtod(text, &end);
+      if (end == text || *end != '\0' || factor < nycdesk::media::kMinScaleFactor ||
+          factor > nycdesk::media::kMaxScaleFactor) {
+        std::fprintf(stderr, "--scale 需要 0.25..1.0 之间的数，收到: %s\n", text);
+        return 2;
+      }
+      if (config.scale.max_width > 0) {
+        std::fprintf(stderr, "--scale 与 --max-width 只能给一个\n");
+        return 2;
+      }
+      config.scale.factor = factor;
       continue;
     }
     if (is("--frames") && has_value) {
@@ -688,6 +726,9 @@ int main(int argc, char** argv) {
     if (need_capture) {
       config.capture = &engine->capture();
     }
+    // 降规格后端：平台层实现（Windows = GDI StretchDIBits），拿不到就留空 ——
+    // runner 会打印 `video_scale available=0` 并照原尺寸发，绝不假装缩过。
+    config.frame_scaler = engine->scaler();
     // 能力真值随会话配置下传：会话层（common）用它判定 CONFIG 请求，
     // 平台层只负责探测（F31：报真值，查不到就报 0/false，不猜）。
     config.encoder_caps = engine->QueryCaps();

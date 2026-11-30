@@ -1,5 +1,6 @@
 package com.nycdesk.app.view
 
+import com.nycdesk.app.net.SessionRouteKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -32,7 +33,7 @@ class SessionInfoTextTest {
                 kbps = 1200,
                 frames = 42,
                 tls = "TLSv1.3",
-                alpnHit = false,
+                route = SessionRouteKind.NO_META,
                 pinVerified = true,
                 displayLabel = "主屏",
                 deviceId = "nycdesk-host-64d9bfcfcb50a269",
@@ -43,7 +44,7 @@ class SessionInfoTextTest {
         assertTrue(text.contains("1200 kbps"))
         assertTrue(text.contains("已收完整帧：42"))
         assertTrue(text.contains("TLSv1.3"))
-        assertTrue(text.contains("未分流"))
+        assertTrue(text.contains("未分流（本端未设 ALPN/SNI）"))
         assertTrue(text.contains("pin 已校验"))
         // 丢弃四项全 0 也必须印出来，用户才知道「没丢」。
         assertTrue(text.contains("超时 0"))
@@ -58,9 +59,9 @@ class SessionInfoTextTest {
     @Test
     fun connectedWithRouteSplit() {
         val text = SessionInfoText.compose(
-            SessionInfoState(connected = true, tls = "TLSv1.3", alpnHit = true, pinVerified = true),
+            SessionInfoState(connected = true, tls = "TLSv1.3", route = SessionRouteKind.TUNNEL, pinVerified = true),
         )
-        assertTrue(text.contains("已分流"))
+        assertTrue(text.contains("已分流（本端已发 ALPN/SNI；对端未回选，属设计如此）"))
         assertEquals(false, text.contains("未分流"))
     }
 

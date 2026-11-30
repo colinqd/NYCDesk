@@ -98,6 +98,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/channel_test.cpp
   ${NYCDESK_TEST_DIR}/color_convert_test.cpp
   ${NYCDESK_TEST_DIR}/cursor_bake_test.cpp
+  # 降规格的尺寸决策（--max-width / --scale）：奇数宽高、极端长条、倍率夹取都在这里钉住。
+  ${NYCDESK_TEST_DIR}/frame_scale_test.cpp
   ${NYCDESK_TEST_DIR}/srp6a_test.cpp
   ${NYCDESK_TEST_DIR}/srp_handshake_test.cpp
   ${NYCDESK_TEST_DIR}/crypto_kdf_test.cpp
@@ -172,6 +174,7 @@ foreach(suite
     channel
     color_convert
     cursor_bake
+    frame_scale
     srp6a
     srp_handshake
     crypto_kdf
