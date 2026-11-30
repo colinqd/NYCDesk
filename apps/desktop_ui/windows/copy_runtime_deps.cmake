@@ -38,6 +38,22 @@ endif()
 message(STATUS "被控宿主：${_host_found} → ${TARGET_DIR}")
 file(COPY "${_host_found}" DESTINATION "${TARGET_DIR}")
 
+# 信令自检用的客户端 CLI：只做一次 lookup（不会注册、不会建会话），
+# 让"换服务器后配得对不对"在界面上一键可验。
+set(_client_candidates
+  "$ENV{NYCDESK_CLIENT_EXE}"
+  "${NATIVE_BUILD}/nycdesk_client.exe"
+  "${NATIVE_BUILD}/Release/nycdesk_client.exe"
+  "${NATIVE_BUILD}/Debug/nycdesk_client.exe"
+)
+foreach(_candidate IN LISTS _client_candidates)
+  if(_candidate AND EXISTS "${_candidate}")
+    message(STATUS "信令自检客户端：${_candidate} → ${TARGET_DIR}")
+    file(COPY "${_candidate}" DESTINATION "${TARGET_DIR}")
+    break()
+  endif()
+endforeach()
+
 set(_ffi_candidates
   "$ENV{NYCDESK_FFI_DLL}"
   "${NATIVE_BUILD}/nycdesk_ffi.dll"

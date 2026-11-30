@@ -13,7 +13,7 @@ import 'dart:io';
 
 import 'signaling_file.dart';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show debugPrint, listEquals;
 
 import '../endpoint/endpoint_config.dart';
 
@@ -297,6 +297,26 @@ class SettingsPaths {
 }
 
 /// 设置文件的读写。解析永不抛异常（见 [DesktopSettings.decode]）；写入失败才抛。
+/// 历史默认值：这些值曾经写死在源码里当默认，用户设置里出现它们**不代表**他真选过。
+const Set<String> kLegacySignalingHosts = <String>{
+  '100.27.204.28',
+  'signal.aisvr.asia',
+  '127.0.0.1',
+};
+
+/// 一次性迁移：把"当年默认值"从设置里清掉，让产物目录的 `signaling.json` 生效。
+///
+/// 为什么只清这三个值：它们是发布版默认填进去的，用户从没编辑过；而换过服务器、
+/// 主动填过别的地址的人必须保留——把"我配过的东西"清掉，比不迁移更糟。
+/// 返回 (迁移后的设置, 被清掉的旧值)；第二项为 null 表示没动。
+(ControlledSettings, String?) migrateLegacySignalingHost(ControlledSettings settings) {
+  final String host = settings.signalingHost.trim();
+  if (!kLegacySignalingHosts.contains(host)) {
+    return (settings, null);
+  }
+  return (settings.copyWith(signalingHost: '', signalingPort: 0, signalingPin: ''), host);
+}
+
 class SettingsStore {
   SettingsStore({required this.paths});
 
@@ -320,7 +340,14 @@ class SettingsStore {
         loadWarning: '设置文件读取失败（${error.osError?.message ?? error.message}），已使用默认值',
       );
     }
-    return _cached = DesktopSettings.decode(text);
+    final DesktopSettings decoded = DesktopSettings.decode(text);
+    final (ControlledSettings migrated, String? cleared) =
+        migrateLegacySignalingHost(decoded.controlled);
+    if (cleared == null) {
+      return _cached = decoded;
+    }
+    debugPrint('[nycdesk] settings.migrate cleared signaling_host=$cleared');
+    return _cached = decoded.copyWith(controlled: migrated);
   }
 
   Future<void> save(DesktopSettings settings) async {
