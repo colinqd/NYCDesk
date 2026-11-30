@@ -176,7 +176,7 @@ func TestConnectWithPeerPubKeyTOFU(t *testing.T) {
 	// 观众用自己的公钥注册，形成 TOFU 绑定。
 	requesterPubKey := []byte{0xAA, 0xBB, 0xCC}
 	if _, err := reg.Register(ctx, RegisterRequest{
-		DeviceID: "dev-viewer", PubKey: requesterPubKey,
+		DeviceID: "dev-viewer", PubKey: requesterPubKey, PairCode: testPairCode("dev-viewer"),
 	}); err != nil {
 		t.Fatalf("Register viewer: %v", err)
 	}

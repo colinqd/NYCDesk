@@ -95,12 +95,15 @@ func driveMainPath(t *testing.T, addr string, tr transport) {
 	viewer := tr.dial(t, addr)
 
 	// 1) register：回包必须是 register_reply（108），不是借用请求 id。
+	// 配对码由宿主自设（rev 19 起必填）：测试自己记着这个码，服务端不会回传它。
+	const hostPairCode = "135791"
 	host.Send(protocol.MsgSignalingRegister, protocol.SignalingRegister{
 		DeviceID:     "e2e-host",
 		PubKey:       []byte("pubkey"),
 		Candidates:   []protocol.Candidate{{Addr: "192.168.0.2", Port: 24801, Proto: "udp", Kind: "host", Priority: 7}},
 		Capabilities: []string{"h264", "h265"},
 		Profile:      "cad",
+		PairCode:     hostPairCode,
 	})
 	registeredEnvelope := host.Recv()
 	if registeredEnvelope.ID != protocol.MsgSignalingRegisterReply {
@@ -109,23 +112,23 @@ func driveMainPath(t *testing.T, addr string, tr transport) {
 	}
 	body := harness.AssertWireKeys(t, registeredEnvelope, &protocol.SignalingRegisterReply{})
 	registered := harness.Decode[protocol.SignalingRegisterReply](t, registeredEnvelope)
-	if len(registered.PairCode) != registry.PairCodeDigits {
-		t.Fatalf("配对码应为 %d 位，实际 %q", registry.PairCodeDigits, registered.PairCode)
-	}
 	if registered.DeviceID != "e2e-host" {
 		t.Fatalf("register_reply.device_id 应回显请求值，实际 %q", registered.DeviceID)
 	}
-	if registered.ExpiresAtMs == 0 {
-		t.Fatal("register_reply.expires_at_ms 不能为 0（配对码有 TTL）")
+	// rev 19：回执里没有 pair_code（服务端不再下发码），expires_at_ms 恒为 0（码无到期）。
+	if _, leaked := body["pair_code"]; leaked {
+		t.Fatalf("register_reply 不得携带 pair_code：%v", body)
+	}
+	if registered.ExpiresAtMs != 0 {
+		t.Fatalf("配对码无到期时间，expires_at_ms 应为 0，实际 %d", registered.ExpiresAtMs)
 	}
 	if _, leaked := body["addr"]; leaked {
 		t.Fatal("register_reply 不允许携带 addr")
 	}
-	t.Logf("pair_code=%s expires_at_ms=%d", registered.PairCode, registered.ExpiresAtMs)
 
 	// 2) lookup：回包必须是 lookup_reply（109），device 用 DeviceInfo（无 addr/last_seen）。
 	viewer.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{
-		Code: registered.PairCode, RequesterAddr: "192.168.0.3",
+		Code: hostPairCode, RequesterAddr: "192.168.0.3",
 	})
 	lookupEnvelope := viewer.Recv()
 	if lookupEnvelope.ID != protocol.MsgSignalingLookupReply {
@@ -152,10 +155,10 @@ func driveMainPath(t *testing.T, addr string, tr transport) {
 	}
 	t.Logf("lookup_ok device=%s candidates=%d", found.Device.DeviceID, len(found.Candidates))
 
-	// 一次性：第二次查询必须失败
-	viewer.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: registered.PairCode})
-	if errBody := harness.Decode[protocol.SignalingError](t, viewer.Recv()); errBody.Code != string(protocol.ErrorPairCodeInvalid) {
-		t.Fatalf("配对码应一次性，第二次应 PAIR_CODE_INVALID，实际 %q", errBody.Code)
+	// 自设码长期有效：第二次查询必须照样成功（rev 19 删掉了一次性消费）。
+	viewer.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: hostPairCode})
+	if second := viewer.Recv(); second.ID != protocol.MsgSignalingLookupReply {
+		t.Fatalf("自设码第二次查询应仍是 lookup_reply，实际 id=%d", second.ID)
 	}
 
 	// 3) connect：回包是 connect_reply（110），带 session_id。
@@ -242,6 +245,7 @@ func TestHeartbeatTimeoutCleansDevice(t *testing.T) {
 	host.Send(protocol.MsgSignalingRegister, protocol.SignalingRegister{
 		DeviceID: "e2e-ghost",
 		PubKey:   []byte("pubkey"),
+		PairCode: harness.PairCodeFor("e2e-ghost"),
 	})
 	harness.AssertWireKeys(t, host.Recv(), &protocol.SignalingRegisterReply{})
 

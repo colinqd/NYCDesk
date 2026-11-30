@@ -141,7 +141,14 @@ protocol_version = 2
 # 同一 rev 补上 register_reply / lookup / lookup_reply 的文档口径：自设码**长期有效、可重复
 #   查询**（一次性码不变），expires_at_ms = 0 表示无到期。取值格式（6 位十进制）三端同源，
 #   理由写在 pair_code 字段上。
-schema_rev = "17"
+# rev 19（配对码只由用户设定）：**破坏性**变更，服务端与被控端必须同批升级。
+#   * signaling.register.pair_code 由可选改为必填（服务端不再生成随机码）；
+#   * signaling.register_reply 删除 pair_code 字段（服务端不再下发配对码）。
+# 为什么允许破坏兼容：用户要求"码只能由自己定"。留着老路径的代价是"屏幕上那个码到底是
+# 谁的"永远说不清，而它正是最难查的一类故障（码看着对、就是连不上）。半兼容比不兼容更糟。
+# 升级顺序因此写死：服务端与被控端同批；先升服务端会让旧被控端收到 PAIR_CODE_REQUIRED，
+# 那是**有意**的明确失败，不是回归。dup / ratio / metrics 三个阈值本轮一个都没动。
+schema_rev = "19"
 generator_version = "1"
 
 [constants]
@@ -714,13 +721,16 @@ doc = "REGISTER：设备向信令服务器注册，返回配对码（缺省一�
 [signaling.register.fields]
 device_id = { type = "string", required = true, doc = "设备稳定标识" }
 pub_key = { type = "bytes", required = true, doc = "设备公钥（P1 起用于 PAKE 绑定）" }
-# schema_rev 17（被控端自设配对码）：可选。给了就用它注册，不给 = 服务器随机生成（老行为）。
+# schema_rev 17（被控端自设配对码）→ rev 19：**业务上必填**。服务端已彻底删除随机生成与下发，
+# 没带码的注册一律 PAIR_CODE_REQUIRED。配对码从此刻起只有一个来源：用户自己设定。
+# 为什么这里不写 required = true：生成物的 Validate() 会先把它判成 INTERNAL，
+# 客户端拿到的就是一句"内部错误"，而不是能照做的 PAIR_CODE_REQUIRED。
 #
 # 为什么是 6 位十进制而不是更长：主控端的输入框（Android 与桌面壳）与 SRP 口令都按 6 位设计，
 # 服务端放长只会产出主控端**打不进去**的码 —— 那不是"更安全"，是"永远连不上"。
 # 为什么长期有效必须由服务器知道：码→设备的映射在服务器，一次性语义（查完即焚）也在服务器；
 # 宿主自己"记得这个码"不足以让它可重复使用。
-pair_code = { type = "string", doc = "请求自设的 6 位数字配对码；缺省 = 服务器随机生成一次性码" }
+pair_code = { type = "string", doc = "自设的 6 位数字配对码（业务上必填；缺失由服务端回 PAIR_CODE_REQUIRED）" }
 candidates = { type = "list<Candidate>", doc = "本机候选地址列表" }
 capabilities = { type = "list<string>", doc = "设备能力位" }
 profile = { type = "string", doc = "当前 profile 名（office / cad）" }
@@ -828,12 +838,15 @@ retry_after_ms = { type = "u32", doc = "建议重试间隔（RATE_LIMITED 必填
 id = 108
 direction = "server_to_client"
 encoding = "json"
-doc = "REGISTER_REPLY：注册成功，回传生效的配对码与过期时间"
+doc = "REGISTER_REPLY：注册成功（服务端不回传配对码——码是请求方自己设的）"
 
 [signaling.register_reply.fields]
 device_id = { type = "string", required = true, doc = "服务器确认的设备标识（与请求一致）" }
-pair_code = { type = "string", required = true, doc = "本次生效的 6 位数字配对码（自设码长期有效）" }
-expires_at_ms = { type = "u64", doc = "配对码过期时间（Unix 毫秒；0 = 无到期，自设码恒为 0）" }
+# rev 19 删除了 pair_code：服务端不再生成、也不再下发配对码。留着这个字段就给了客户端
+# 「码可能是服务器给的」这个歧义，而那正是本轮要消灭的东西。
+# expires_at_ms 保留但恒为 0：配对码没有到期时间（协议里 0 = 无到期），
+# 老客户端读到的也是"无到期"，不必为新旧混跑加分支。
+expires_at_ms = { type = "u64", doc = "恒为 0：配对码无到期时间（0 = 无到期）" }
 
 [signaling.lookup_reply]
 id = 109

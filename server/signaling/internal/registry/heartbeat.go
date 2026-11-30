@@ -31,7 +31,7 @@ func (r *registry) touchLocked(id DeviceID, now time.Time) error {
 	return nil
 }
 
-// sweepLocked 清理超时设备与过期配对码，返回被清理的设备数。调用方必须持锁。
+// sweepLocked 清理超时设备（连同它的配对码），返回被清理的设备数。调用方必须持锁。
 func (r *registry) sweepLocked(now time.Time) int {
 	removed := 0
 	for id, state := range r.devices {
@@ -57,12 +57,7 @@ func (r *registry) sweepLocked(now time.Time) int {
 		}
 	}
 
-	// 设备还在但码已过期：删码即可（设备本身由心跳判定）。
-	for code, deviceID := range r.codes {
-		state, ok := r.devices[deviceID]
-		if !ok || r.codeExpired(state, now) {
-			delete(r.codes, code)
-		}
-	}
+	// 配对码不再过期（rev 19：码只由用户设、长期有效），所以这里只剩"设备没了就删码"。
+	// 悬空索引的清理放在 deviceForCodeLocked 里做，两处都写会变成两套判据。
 	return removed
 }

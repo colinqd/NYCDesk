@@ -71,25 +71,42 @@ func newTestRegistry(t *testing.T, mutate func(*Options)) (Registry, *fakeClock)
 	return reg, clock
 }
 
-func registerDevice(t *testing.T, reg Registry, id DeviceID) RegisterReply {
+// registeredDevice 测试侧的注册结果。
+//
+// 服务端不再回传配对码（rev 19：码由宿主自设、服务端也删掉了下发字段），
+// 所以测试必须自己记着**发出去**的那个码。字段名与旧的 RegisterReply 保持一致，
+// 用例不用改取值方式。
+type registeredDevice struct {
+	DeviceID DeviceID
+	PairCode PairCode
+}
+
+// testPairCode 由设备标识派生一个稳定的 6 位码（同一设备每次得到同一个码）。
+func testPairCode(id DeviceID) PairCode {
+	sum := 0
+	for _, r := range string(id) {
+		sum = (sum*31 + int(r)) % 1000000
+	}
+	return PairCode(fmt.Sprintf("%06d", sum))
+}
+
+func registerDevice(t *testing.T, reg Registry, id DeviceID) registeredDevice {
 	t.Helper()
+	code := testPairCode(id)
 	reply, err := reg.Register(context.Background(), RegisterRequest{
 		DeviceID:     id,
 		PubKey:       []byte{0x01, 0x02},
 		Candidates:   []Candidate{{Addr: "192.168.1.10", Port: 24801, Proto: "udp", Kind: "host", Priority: 10}},
 		Capabilities: []string{"h264", "clipboard"},
 		Profile:      "office",
+		PairCode:     code,
 	})
 	if err != nil {
 		t.Fatalf("Register(%s) 失败：%v", id, err)
 	}
-	return reply
+	return registeredDevice{DeviceID: reply.DeviceID, PairCode: code}
 }
 
-// assertPairCodeInvalid 断言配对码已失效（三个出口共用：被消费 / 被 Sweep 清理 / 自然过期）。
-//
-// 为什么要抽：这三条路径是配对码生命周期的三个出口，行为必须完全一致；
-// 各写一份断言，改了其中一处就会出现「过期后失效、清理后还能用」这类不对称 bug。
 func assertPairCodeInvalid(t *testing.T, reg Registry, code PairCode, why string) {
 	t.Helper()
 	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: code, RemoteAddr: "203.0.113.102:9000"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
@@ -101,7 +118,7 @@ func assertPairCodeInvalid(t *testing.T, reg Registry, code PairCode, why string
 // 注册
 // ---------------------------------------------------------------------------
 
-func TestRegisterReturnsSixDigitPairCode(t *testing.T) {
+func TestRegisterAcceptsPresetPairCode(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
 	reply := registerDevice(t, reg, "dev-a")
 
@@ -111,8 +128,9 @@ func TestRegisterReturnsSixDigitPairCode(t *testing.T) {
 	if reply.DeviceID != "dev-a" {
 		t.Fatalf("DeviceID 不一致：%q", reply.DeviceID)
 	}
-	if !reply.ExpiresAt.After(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("过期时间必须晚于当前时间：%v", reply.ExpiresAt)
+	// 注册后码必须真能用（不是"回执好看"）。
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.200:9000"}); err != nil {
+		t.Fatalf("自设码注册后应可查询：%v", err)
 	}
 }
 
@@ -127,7 +145,7 @@ func TestRegisterEmptyDeviceIDIsRejected(t *testing.T) {
 	}
 }
 
-func TestRegisterAgainRotatesPairCodeAndKeepsSession(t *testing.T) {
+func TestRegisterAgainKeepsSessionAndReplacesOldCode(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
 	first := registerDevice(t, reg, "dev-a")
 
@@ -135,14 +153,24 @@ func TestRegisterAgainRotatesPairCodeAndKeepsSession(t *testing.T) {
 		t.Fatalf("Connect 失败：%v", err)
 	}
 
-	second := registerDevice(t, reg, "dev-a")
-	if second.PairCode == first.PairCode {
-		t.Fatalf("重复注册必须换新码，仍然是 %q", first.PairCode)
+	// 同一台设备用同一个码重连：必须成功（这是最常见的一条路），码不变。
+	same := registerDevice(t, reg, "dev-a")
+	if same.PairCode != first.PairCode {
+		t.Fatalf("重连不该换码：%q -> %q", first.PairCode, same.PairCode)
 	}
 
-	// 旧码立即失效
+	// 用户改码：旧码立即失效，新码生效。
+	const changed = PairCode("135790")
+	if _, err := reg.Register(context.Background(), RegisterRequest{
+		DeviceID: "dev-a", PubKey: []byte{0x01, 0x02}, PairCode: changed,
+	}); err != nil {
+		t.Fatalf("改码注册失败：%v", err)
+	}
 	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: first.PairCode, RemoteAddr: "203.0.113.103:9000"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("旧码应失效（PAIR_CODE_INVALID），实际 %v", err)
+	}
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: changed, RemoteAddr: "203.0.113.103:9001"}); err != nil {
+		t.Fatalf("新码应可用：%v", err)
 	}
 
 	// 会话不能被「重新注册」解绑
@@ -151,11 +179,7 @@ func TestRegisterAgainRotatesPairCodeAndKeepsSession(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 配对码查询
-// ---------------------------------------------------------------------------
-
-func TestLookupIsOneShot(t *testing.T) {
+func TestLookupIsReusable(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
 	reply := registerDevice(t, reg, "dev-a")
 
@@ -170,9 +194,10 @@ func TestLookupIsOneShot(t *testing.T) {
 		t.Fatalf("应带回注册时的候选，实际 %d 个", len(lookup.Candidates))
 	}
 
-	// 一次性：第二次必须 PAIR_CODE_INVALID
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "10.0.0.9"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
-		t.Fatalf("第二次 Lookup 应返回 PAIR_CODE_INVALID，实际 %v", err)
+	// 自设码长期有效：第二次（以及第 n 次）必须照样能查。
+	// 一次性语义在 rev 19 已随随机码一起删除 —— 它和「自己定一个一直用」直接冲突。
+	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "10.0.0.9"}); err != nil {
+		t.Fatalf("自设码应可重复查询：%v", err)
 	}
 }
 
@@ -183,24 +208,6 @@ func TestLookupRejectsUnknownAndEmptyCode(t *testing.T) {
 	}
 	if _, err := reg.Lookup(context.Background(), LookupRequest{RemoteAddr: "203.0.113.105:9000"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 		t.Fatalf("空码应返回 PAIR_CODE_INVALID，实际 %v", err)
-	}
-}
-
-func TestLookupExpiresAfterTTL(t *testing.T) {
-	reg, clock := newTestRegistry(t, func(options *Options) {
-		options.PairCodeTTL = 2 * time.Minute
-	})
-	reply := registerDevice(t, reg, "dev-a")
-
-	clock.Advance(90 * time.Second)
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.106:9000"}); err != nil {
-		t.Fatalf("TTL 内应可查询：%v", err)
-	}
-
-	second := registerDevice(t, reg, "dev-b")
-	clock.Advance(3 * time.Minute)
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: second.PairCode, RemoteAddr: "203.0.113.107:9000"}); !errors.Is(err, protocol.ErrorPairCodeExpired) {
-		t.Fatalf("超时后应返回 PAIR_CODE_EXPIRED，实际 %v", err)
 	}
 }
 
@@ -439,11 +446,13 @@ func TestDeviceLimitIsEnforced(t *testing.T) {
 	})
 	registerDevice(t, reg, "dev-a")
 	registerDevice(t, reg, "dev-b")
-	if _, err := reg.Register(context.Background(), RegisterRequest{DeviceID: "dev-c"}); err == nil {
+	if _, err := reg.Register(context.Background(), RegisterRequest{DeviceID: "dev-c", PairCode: "777777"}); err == nil {
 		t.Fatal("超过设备上限必须被拒绝")
 	}
 	// 已存在设备重新注册不受上限影响
-	if _, err := reg.Register(context.Background(), RegisterRequest{DeviceID: "dev-a"}); err != nil {
+	if _, err := reg.Register(context.Background(), RegisterRequest{
+		DeviceID: "dev-a", PairCode: testPairCode("dev-a"),
+	}); err != nil {
 		t.Fatalf("已存在设备重新注册不该被上限拦住：%v", err)
 	}
 }
@@ -459,14 +468,16 @@ func TestConcurrentRegistrationsAreRaceFree(t *testing.T) {
 	for index := 0; index < workers; index++ {
 		go func(id int) {
 			defer wg.Done()
-			reply, err := reg.Register(context.Background(), RegisterRequest{
-				DeviceID: DeviceID(fmt.Sprintf("dev-%03d", id)),
-			})
-			if err != nil {
+			deviceID := DeviceID(fmt.Sprintf("dev-%03d", id))
+			code := testPairCode(deviceID)
+			if _, err := reg.Register(context.Background(), RegisterRequest{
+				DeviceID: deviceID,
+				PairCode: code,
+			}); err != nil {
 				errs <- err
 				return
 			}
-			codes <- reply.PairCode
+			codes <- code
 		}(index)
 	}
 	wg.Wait()

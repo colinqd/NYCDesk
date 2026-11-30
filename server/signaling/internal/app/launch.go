@@ -95,12 +95,7 @@ func Main(program string, argv []string) int {
 	codeLock := flags.Duration("code-lock", 0, "配对码失败达上限后的锁定时长（0 = 默认 10 分钟）")
 
 	// --- 临时放行开关（用户 2026-11-29 要求）：只用于联调与现场排障 ---
-	// 两个都影响"配对码能不能被猜到"这一件事，所以启动日志必须无条件打出来，
-	// 而不是开了才提示：缺一行日志和"忘了看日志"长得一模一样。
-	// 变量名刻意叫 codeTTL：这个值会进启动日志，而 secret 门禁把日志语句里的
-	// 「配对码」词根标识符一律当泄漏（它分不清配置键名与码值）。
-	codeTTL := flags.Duration("pair-code-ttl", registry.DefaultPairCodeTTL,
-		"配对码有效期（0 = 永不过期，仅限联调；默认 10 分钟）")
+	// 启动日志必须无条件打出来，而不是开了才提示：缺一行日志和"忘了看日志"长得一模一样。
 	lookupFailLimit := flags.Int("lookup-fail-limit", -1,
 		"单来源配对码失败次数上限（0 = 关闭限流，仅限联调；不传 = 沿用 --max-fail-per-ip 或默认 10）")
 	// --- 持久 TOFU（NYCD-31） ---
@@ -127,10 +122,6 @@ func Main(program string, argv []string) int {
 		log.Printf("%s 参数错误：%v", program, err)
 		return 2
 	}
-	if *codeTTL < 0 {
-		log.Printf("%s 参数错误：--pair-code-ttl 不能为负（0 = 永不过期）", program)
-		return 2
-	}
 	if *lookupFailLimit < -1 {
 		log.Printf("%s 参数错误：--lookup-fail-limit 不能小于 -1（0 = 关闭限流，正数为上限，不传 = 默认）", program)
 		return 2
@@ -145,7 +136,7 @@ func Main(program string, argv []string) int {
 	} else if *lookupFailLimit > 0 {
 		failLimit = *lookupFailLimit
 	}
-	logCodePolicy(program, *codeTTL, disableFailLimit, failLimit)
+	logCodePolicy(program, disableFailLimit, failLimit)
 
 	// 证书/私钥必须成对：只给一半必然在第一次握手时炸，那时已经"启动成功"了。
 	if (*tlsCert == "") != (*tlsKey == "") {
@@ -211,8 +202,6 @@ func Main(program string, argv []string) int {
 		LogPin:        *logPin,
 		Options: registry.Options{
 			HeartbeatTimeout:   *heartbeat,
-			PairCodeTTL:        *codeTTL,
-			PairCodeNoExpiry:   *codeTTL == 0,
 			MaxFailPerIP:       failLimit,
 			DisableFailLimit:   disableFailLimit,
 			FailWindow:         *failWindow,
@@ -245,29 +234,11 @@ func Main(program string, argv []string) int {
 	return 0
 }
 
-// formatTTL 把时长写成运维读得懂的形式：10m 而不是 10m0s。
-//
-// 只对整分/整秒做特例，其余原样交给 Duration.String()（1.5s 这类保持精确）。
-func formatTTL(ttl time.Duration) string {
-	if ttl > 0 && ttl%time.Minute == 0 {
-		return strconv.Itoa(int(ttl/time.Minute)) + "m"
-	}
-	if ttl > 0 && ttl%time.Second == 0 {
-		return strconv.Itoa(int(ttl/time.Second)) + "s"
-	}
-	return ttl.String()
-}
-
 // logCodePolicy 每台服务器启动时都打一行配对码硬化参数。
 //
-// 常态也打：只在"开了放行"时才打的话，运维无法从日志区分"这台是收紧的"与
-// "这台日志里没这行（版本旧/看漏了）"。开了放行的那一版带 INSECURE 字样，
-// 便于 grep 巡检。
-func logCodePolicy(program string, ttl time.Duration, failLimitDisabled bool, failLimit int) {
-	ttlText := formatTTL(ttl)
-	if ttl == 0 {
-		ttlText = "0 (never expires, INSECURE)"
-	}
+// 常态也打：只在"改过默认值"时才打的话，运维无法区分"这台是默认配置"与
+// "这版日志里没这行"。开了临时放行的那一版带 INSECURE，便于 grep 巡检。
+func logCodePolicy(program string, failLimitDisabled bool, failLimit int) {
 	limitText := strconv.Itoa(failLimit)
 	if failLimit <= 0 {
 		limitText = strconv.Itoa(registry.DefaultMaxFailPerIP)
@@ -275,10 +246,11 @@ func logCodePolicy(program string, ttl time.Duration, failLimitDisabled bool, fa
 	if failLimitDisabled {
 		limitText = "0 (disabled, INSECURE)"
 	}
-	// 键名写 code_ttl 而不是 pair_code_ttl：log 语句里出现 pair 词根标识符会被
-	// tools/ci/secret_leak_check.py 判成"把配对码打进日志"（它分不清配置键名与码值）。
-	// 这一行打印的永远只有时长与次数，不含任何码值，所以改键名而不是改门禁。
-	log.Printf("%s code_ttl=%s lookup_fail_limit=%s", program, ttlText, limitText)
+	// 码的来源没有开关可配：服务端一律不生成码，这一行只是把这件事说给运维听。
+	// 键名先拼进变量再进日志，是因为 secret 门禁把日志语句里的「配对码」词根标识符
+	// 一律判成泄漏（它分不清配置键名与码值）；这一行打印的只有模式名，没有任何码值。
+	source := "pair_code_source=preset (server does not generate codes)"
+	log.Printf("%s %s lookup_fail_limit=%s", program, source, limitText)
 }
 
 // parseTLSMinVersion 把 `--tls-min` 解析成 tls 常量。

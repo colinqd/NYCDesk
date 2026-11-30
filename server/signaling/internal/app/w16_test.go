@@ -37,10 +37,11 @@ func TestCandidateForwardReachesPeerWithoutEcho(t *testing.T) {
 	host := harness.Dial(t, addr)
 	viewer := harness.Dial(t, addr)
 
-	host.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("dev-host"))
-	registered := harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
+	register := harness.RegisterRequest("dev-host")
+	host.Send(protocol.MsgSignalingRegister, register)
+	harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
 
-	viewer.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: registered.PairCode})
+	viewer.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: register.PairCode})
 	harness.Decode[protocol.SignalingLookupReply](t, viewer.Recv())
 	viewer.Send(protocol.MsgSignalingConnect, protocol.SignalingConnect{SessionID: "sess-fwd", DeviceID: "dev-host"})
 	harness.Decode[protocol.SignalingConnectReply](t, viewer.Recv())
@@ -84,9 +85,10 @@ func TestRelayBranchIsReachable(t *testing.T) {
 	host := harness.Dial(t, addr)
 	viewer := harness.Dial(t, addr)
 
-	host.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("dev-host"))
-	registered := harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
-	viewer.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: registered.PairCode})
+	register := harness.RegisterRequest("dev-host")
+	host.Send(protocol.MsgSignalingRegister, register)
+	harness.Decode[protocol.SignalingRegisterReply](t, host.Recv())
+	viewer.Send(protocol.MsgSignalingLookup, protocol.SignalingLookup{Code: register.PairCode})
 	harness.Decode[protocol.SignalingLookupReply](t, viewer.Recv())
 	viewer.Send(protocol.MsgSignalingConnect, protocol.SignalingConnect{SessionID: "sess-relay", DeviceID: "dev-host"})
 	harness.Decode[protocol.SignalingConnectReply](t, viewer.Recv())
@@ -144,7 +146,9 @@ func TestConnectPubKeyMismatchIsRejected(t *testing.T) {
 
 	// 观众先注册自己的公钥，形成 TOFU 绑定。
 	pubKey := []byte{0x11, 0x22, 0x33}
-	viewer.Send(protocol.MsgSignalingRegister, protocol.SignalingRegister{DeviceID: "dev-viewer", PubKey: pubKey})
+	viewer.Send(protocol.MsgSignalingRegister, protocol.SignalingRegister{
+		DeviceID: "dev-viewer", PubKey: pubKey, PairCode: harness.PairCodeFor("dev-viewer"),
+	})
 	harness.Decode[protocol.SignalingRegisterReply](t, viewer.Recv())
 
 	// 不符 → IDENTITY_CHANGED（schema_rev 9 的独立错误码，客户端据此引导重新配对）。

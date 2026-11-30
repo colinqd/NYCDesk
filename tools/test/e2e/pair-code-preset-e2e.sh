@@ -8,15 +8,14 @@
 # 断言链（失败时打印对应的日志尾巴）：
 #   1. `--pair-code 123456` 注册成功：pair_code=123456、pair_code_source=preset expires=never、
 #      服务端日志 code_source=preset；
-#   2. 自设码可重复查询，且**跨过服务端 TTL** 仍然有效（服务端 -pair-code-ttl 5s，睡 6s 再查）；
+#   2. 自设码可重复查询（服务端没有 TTL 概念，码活到下次改码为止）；
 #   3. 第二台不同身份的被控端用同一个码 → 服务端 PAIR_CODE_TAKEN、宿主退出码 2、
-#      不打印 pair_code= 行（绝不静默换随机码），原设备的码不受影响；
-#   4. 重启宿主**不传** --pair-code → 沿用本机保存的码（长期有效的前提）；
-#   4.5 改码 → 新码可用、旧码立即 PAIR_CODE_INVALID（"有效期到下次修改为止"的后半句）；
-#   5. 设置文件损坏 → 大声告警并回到随机码（pair_code_settings=unreadable + source=random），
-#      且旧码立即失效；
-#   6. `--reset-pair-code` 清除后，不传码启动 → 随机码（老行为回归）；
-#   7. 老行为逐条回归：不传码 = 6 位随机、查一次即焚、过了 TTL 就是 PAIR_CODE_EXPIRED。
+#      不打印 pair_code= 行，原设备的码不受影响；
+#   4. 重启宿主**不传** --pair-code → 沿用本机保存的码；
+#   5. 改码 → 新码可用、旧码立即 PAIR_CODE_INVALID；
+#   6. 设置文件损坏 → 大声告警并**退出码 2**（rev 19：没有随机码可退），旧码仍有效；
+#   7. `--reset-pair-code` 清除后不传码启动 → 退出码 2 + 中文提示（服务端不会替你发码）；
+#   8. 不带 pair_code 直接注册 → 服务端 PAIR_CODE_REQUIRED，且不留注册。
 #
 # 用法：
 #   bash tools/test/e2e/pair-code-preset-e2e.sh [--host <nycdesk_host.exe>]
@@ -172,11 +171,10 @@ TLS_PIN=$(sed -n 's/^pin=//p' <<<"$DEVCERT_OUT")
 [ -n "$TLS_CA" ] && [ -n "$TLS_CERT" ] && [ -n "$TLS_KEY" ] && [ -n "$TLS_PIN" ] ||
   fail "devcert 输出不完整：$DEVCERT_OUT"
 
-# -pair-code-ttl 5s：把「自设码不受 TTL 约束」和「随机码仍然受 TTL 约束」放进同一次运行里验。
 # 心跳超时给 30s：断言期间设备不该被判离线（那会把"码失效"和"设备被清理"混成一团）。
 echo "pair-code-preset-e2e: 起信令服务端（TTL 5s，心跳超时 30s）"
 "$SERVER_BIN" -listen 127.0.0.1:0 -transport ndjson -heartbeat-timeout 30s -sweep-interval 200ms \
-  -pair-code-ttl 5s -identity-store "$(w "$WORK_DIR/device_identities.json")" \
+  -identity-store "$(w "$WORK_DIR/device_identities.json")" \
   -tls-cert "$(w "$TLS_CERT")" -tls-key "$(w "$TLS_KEY")" -tls-min 1.3 -require-tls \
   >"$WORK_DIR/server.log" 2>&1 &
 SERVER_PID=$!
@@ -190,7 +188,7 @@ for _ in $(seq 1 100); do
   sleep 0.1
 done
 [ -n "$ADDR" ] || fail "10s 内没等到 listen= 日志"
-step "服务端 $ADDR（tls=on，ttl=5s）"
+step "服务端 $ADDR（tls=on，配对码无到期）"
 
 # 一个被控端实例 = 独立身份目录 + 独立设置文件 + 独立监听端口。
 # 独立身份是必须的：同一身份重复注册会被当成"同一台设备重连"，测不出冲突。
@@ -236,11 +234,11 @@ SECOND_LOOKUP=$(lookup 123456)
 [ -n "$(json_string "$SECOND_LOOKUP" device_id)" ] || fail "自设码第二次查询失败：$SECOND_LOOKUP"
 echo "  自设码可重复查询（1/2）"
 
-sleep 6  # 跨过服务端 TTL=5s
+sleep 2
 THIRD_LOOKUP=$(lookup 123456)
 [ "$(json_string "$THIRD_LOOKUP" device_id)" = "$DEVICE_A" ] ||
-  fail "跨过 TTL 后自设码失效或指向了别的设备：$THIRD_LOOKUP"
-step "跨过 TTL（5s）后仍有效，仍指向 $DEVICE_A"
+  fail "重复查询后自设码失效或指向了别的设备：$THIRD_LOOKUP"
+step "重复查询仍有效，仍指向 $DEVICE_A"
 
 echo "pair-code-preset-e2e: 2) 另一台被控端用同一个码必须被明确拒绝"
 ID_B="$(w "$WORK_DIR/identity-b")"
@@ -285,59 +283,50 @@ OLD_LOOKUP=$(lookup 123456)
 grep -q 'PAIR_CODE_INVALID' <<<"$OLD_LOOKUP" || fail "改码后旧码必须立即失效：$OLD_LOOKUP"
 step "改码 123456 → 654321：新码可用，旧码 PAIR_CODE_INVALID"
 
-echo "pair-code-preset-e2e: 4) 设置文件损坏必须大声告警并回到随机码"
+echo "pair-code-preset-e2e: 4) 设置文件损坏 → 告警 + 退出码 2（rev 19 没有随机码可退）"
 stop_host "$HOST_PID" || fail "无法停掉宿主"
 printf '{"version":1,"pair_code":"12' >"$(cygpath -u "$SETTINGS_A")"
-start_host "$ID_A" "$SETTINGS_A" "host-a3.log"
-wait_for_pattern "$WORK_DIR/host-a3.log" 'pair_code_source=' 300 || fail "损坏设置后没有完成注册"
+HOST_E_PORT=$(pick_port)
+"$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN"   --listen "127.0.0.1:$HOST_E_PORT" --advertise 127.0.0.1   --identity-dir "$ID_A" --settings-file "$SETTINGS_A"   --echo-only --no-input --serve >"$WORK_DIR/host-a3.log" 2>&1 &
+HOST_E_PID=$!
+wait_for_exit "$HOST_E_PID" 300 || fail "设置文件损坏时宿主必须自己退出（不许带着空码去注册）"
+wait "$HOST_E_PID"
+HOST_E_STATUS=$?
+[ "$HOST_E_STATUS" -eq 2 ] || fail "设置文件损坏时退出码必须是 2，实际 $HOST_E_STATUS"
 assert_contains "$WORK_DIR/host-a3.log" 'pair_code_settings=unreadable' "损坏的设置文件必须有可断言的告警行"
 assert_contains "$WORK_DIR/host-a3.log" '设置文件不可用' "损坏的设置文件必须有人读告警"
-assert_contains "$WORK_DIR/host-a3.log" 'pair_code_source=random' "损坏时应回到随机码"
-assert_not_contains "$WORK_DIR/host-a3.log" 'pair_code=123456 ' "损坏后不该再用旧码"
-CORRUPT_LOOKUP=$(lookup 123456)
-grep -q 'PAIR_CODE_INVALID' <<<"$CORRUPT_LOOKUP" ||
-  fail "回到随机码后旧码必须失效，实际：$CORRUPT_LOOKUP"
-step "损坏 → 告警 + 随机码，旧码立即失效"
+assert_not_contains "$WORK_DIR/host-a3.log" 'pair_code_source=' "退出前不该完成注册"
+CORRUPT_LOOKUP=$(lookup 654321)
+[ "$(json_string "$CORRUPT_LOOKUP" device_id)" = "$DEVICE_A" ] ||
+  fail "宿主没注册，服务端上原来的码不该受影响：$CORRUPT_LOOKUP"
+step "损坏 → 告警 + exit=2，服务端上的旧码仍有效"
 
-echo "pair-code-preset-e2e: 5) --reset-pair-code 清除后回到随机码"
-stop_host "$HOST_PID" || fail "无法停掉宿主"
+echo "pair-code-preset-e2e: 5) --reset-pair-code 清除后不传码启动 → exit=2 + 中文提示"
 RESET_OUT=$("$HOST_BIN" --reset-pair-code --settings-file "$SETTINGS_A" 2>&1) || fail "--reset-pair-code 失败：$RESET_OUT"
 grep -q 'pair_code=reset' <<<"$RESET_OUT" || fail "--reset-pair-code 没有打印成功：$RESET_OUT"
 [ ! -f "$(cygpath -u "$SETTINGS_A")" ] || fail "--reset-pair-code 之后设置文件仍然存在"
-start_host "$ID_A" "$SETTINGS_A" "host-a4.log"
-wait_for_pattern "$WORK_DIR/host-a4.log" 'pair_code_source=' 300 || fail "清除后没有完成注册"
-assert_contains "$WORK_DIR/host-a4.log" 'pair_code_source=random' "清除后必须回到随机码"
-RANDOM_CODE=$(sed -n 's/^pair_code=\([0-9]*\) .*/\1/p' "$WORK_DIR/host-a4.log" | head -1)
-[ "${#RANDOM_CODE}" -eq 6 ] || fail "随机码不是 6 位：'$RANDOM_CODE'"
-step "清除后随机码=$RANDOM_CODE"
+HOST_F_PORT=$(pick_port)
+"$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN"   --listen "127.0.0.1:$HOST_F_PORT" --advertise 127.0.0.1   --identity-dir "$ID_A" --settings-file "$SETTINGS_A"   --echo-only --no-input --serve >"$WORK_DIR/host-a4.log" 2>&1 &
+HOST_F_PID=$!
+wait_for_exit "$HOST_F_PID" 300 || fail "清除后无码启动必须自己退出（服务端不会替你发码）"
+wait "$HOST_F_PID"
+HOST_F_STATUS=$?
+[ "$HOST_F_STATUS" -eq 2 ] || fail "无码启动退出码必须是 2，实际 $HOST_F_STATUS"
+assert_contains "$WORK_DIR/host-a4.log" '走信令必须自设配对码' "无码启动必须给出能照做的中文提示"
+assert_contains "$WORK_DIR/host-a4.log" 'pair_code_required reason=missing-preset' "必须有可断言的输出行"
+step "清除后无码启动 → exit=2（中文提示）"
 
-echo "pair-code-preset-e2e: 6) 老行为回归：不传码 = 随机 + 一次性 + 受 TTL 约束"
-stop_host "$HOST_PID" || fail "无法停掉宿主"
-ID_C="$(w "$WORK_DIR/identity-c")"
-SETTINGS_C="$(w "$WORK_DIR/settings-c.json")"
-start_host "$ID_C" "$SETTINGS_C" "host-c.log"
-wait_for_pattern "$WORK_DIR/host-c.log" 'pair_code_source=' 300 || fail "老路径没有完成注册"
-assert_contains "$WORK_DIR/host-c.log" 'pair_code_source=random' "不传码必须是随机码"
-assert_not_contains "$WORK_DIR/host-c.log" 'pair_code=123456 ' "不传码不该复用别人的码"
-LEGACY_CODE=$(sed -n 's/^pair_code=\([0-9]*\) .*/\1/p' "$WORK_DIR/host-c.log" | head -1)
-[ "${#LEGACY_CODE}" -eq 6 ] || fail "老路径的码不是 6 位：'$LEGACY_CODE'"
-FIRST=$(lookup "$LEGACY_CODE")
-[ -n "$(json_string "$FIRST" device_id)" ] || fail "老路径第一次查询失败：$FIRST"
-SECOND=$(lookup "$LEGACY_CODE")
-grep -q 'PAIR_CODE_INVALID' <<<"$SECOND" || fail "随机码必须一次性（第二次应 PAIR_CODE_INVALID）：$SECOND"
-step "随机码 $LEGACY_CODE 查一次即焚"
-
-# 新的随机码 + 越过 TTL：随机码必须仍然过期（自设码那套"长期有效"没有泄漏到老路径）。
-RANDOM_CODE2=$(sed -n 's/^pair_code=\([0-9]*\) .*/\1/p' "$WORK_DIR/host-a4.log" | head -1)
-sleep 6
-EXPIRED=$(lookup "$RANDOM_CODE2")
-# 过 TTL 之后码不可用，但**报哪个码取决于断言落在清理循环的哪一侧**：
-# Sweep（每 200ms）会先把它从码表删掉，之后再查就是 PAIR_CODE_INVALID；
-# 只有落在"已过期、还没被扫"那个窗口里才看得到 PAIR_CODE_EXPIRED。
-# 这里断言的是用户能感知的契约"码不可用了"，而不是这两条内部路径的先后。
-grep -qE 'PAIR_CODE_EXPIRED|PAIR_CODE_INVALID' <<<"$EXPIRED" ||
-  fail "随机码过了 TTL 应不可用（EXPIRED/INVALID），实际：$EXPIRED"
-step "随机码 $RANDOM_CODE2 过了 TTL 即不可用"
+echo "pair-code-preset-e2e: 6) 服务端自己也不收无码注册（PAIR_CODE_REQUIRED）"
+# 用 signtool 直接发一条不带 pair_code 的 register：绕过宿主的本地校验，
+# 证明这道拒绝不依赖宿主配合 —— 宿主校验只影响提示体验，不是安全边界。
+REJECT=$("$TOOL_BIN" register -addr "$ADDR" -tls-ca "$(w "$TLS_CA")" -tls-pin "$TLS_PIN" 2>&1 || true)
+grep -q 'PAIR_CODE_REQUIRED' <<<"$REJECT" || fail "无码注册应被服务端 PAIR_CODE_REQUIRED 拒绝：$REJECT"
+NO_RESIDUE=$(lookup 654321)
+# 用 grep 而不是 json_string：signtool 在 stdout 上还会打一行端点横幅，
+# json_string 取第一个匹配可能取到横幅里的字。
+grep -q "\"device_id\":\"$DEVICE_A\"" <<<"$NO_RESIDUE" ||
+  fail "无码注册被拒之后，已有设备的码不该受影响：$NO_RESIDUE"
+step "无码注册 → PAIR_CODE_REQUIRED，且没有留下新注册"
 
 echo "pair-code-preset-e2e: 7) 不传 --settings-file 时必须落在应用私有目录"
 stop_host "$HOST_PID" || fail "无法停掉宿主"

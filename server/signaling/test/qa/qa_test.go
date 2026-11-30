@@ -155,76 +155,71 @@ func lookupByCode(reg registry.Registry, remote string, code registry.PairCode) 
 	return reg.Lookup(context.Background(), registry.LookupRequest{Code: code, RemoteAddr: remote})
 }
 
-func register(t *testing.T, reg registry.Registry, id string) registry.RegisterReply {
+// qaRegistered 测试侧的注册结果。
+//
+// 服务端不再生成、也不再回传配对码（schema_rev 19），所以用例必须自己记住**发出去的**
+// 那个码。字段名与旧的 registry.RegisterReply 保持一致，用例取值方式不用改。
+type qaRegistered struct {
+	DeviceID registry.DeviceID
+	PairCode registry.PairCode
+}
+
+// qaPairCode 由设备标识派生一个稳定的 6 位码（同一台设备每次得到同一个码）。
+func qaPairCode(id string) registry.PairCode {
+	sum := 0
+	for _, r := range id {
+		sum = (sum*31 + int(r)) % 1000000
+	}
+	return registry.PairCode(fmt.Sprintf("%06d", sum))
+}
+
+func register(t *testing.T, reg registry.Registry, id string) qaRegistered {
 	t.Helper()
+	code := qaPairCode(id)
 	reply, err := reg.Register(context.Background(), registry.RegisterRequest{
 		DeviceID:     registry.DeviceID(id),
 		Candidates:   []registry.Candidate{{Addr: "10.0.0.1", Port: 24801, Proto: "udp", Kind: "host", Priority: 1}},
 		Capabilities: []string{"h264"},
 		Profile:      "office",
+		PairCode:     code,
 	})
 	if err != nil {
 		t.Fatalf("Register(%s): %v", id, err)
 	}
-	return reply
+	return qaRegistered{DeviceID: reply.DeviceID, PairCode: code}
 }
 
 // ---------------------------------------------------------------------------
 // 1. 配对码：格式 / TTL 边界 / 一次性
 // ---------------------------------------------------------------------------
 
-func TestPairCodeFormatAndTTLBoundary(t *testing.T) {
+func TestPairCodeFormatAndReuse(t *testing.T) {
 	now, advance := newMovableClock()
-	reg := newRegistry(t, registry.Options{Now: now, PairCodeTTL: 10 * time.Minute})
+	reg := newRegistry(t, registry.Options{Now: now})
 
 	reply := register(t, reg, "dev-ttl")
-	if len(reply.PairCode) != 6 {
-		t.Fatalf("配对码长度 = %d，期望 6（%q）", len(reply.PairCode), reply.PairCode)
+	if len(reply.PairCode) != registry.PairCodeDigits {
+		t.Fatalf("配对码长度 = %d，期望 %d（%q）", len(reply.PairCode), registry.PairCodeDigits, reply.PairCode)
 	}
 	for i := 0; i < len(reply.PairCode); i++ {
 		if reply.PairCode[i] < '0' || reply.PairCode[i] > '9' {
 			t.Fatalf("配对码含非数字：%q", reply.PairCode)
 		}
 	}
-	if got := reply.ExpiresAt.Sub(now()); got != 10*time.Minute {
-		t.Fatalf("TTL = %v，期望 10m", got)
-	}
 
-	// TTL 前 1ms：必须成功
-	advance(10*time.Minute - time.Millisecond)
 	lookup, err := lookupByCode(reg, "203.0.113.10:1000", reply.PairCode)
 	if err != nil {
-		t.Fatalf("TTL-1ms 查询失败：%v", err)
+		t.Fatalf("查询失败：%v", err)
 	}
 	requireLookupShape(t, lookup, "dev-ttl", 24801)
-	// 一次性：成功即销毁，第二次必须 PAIR_CODE_INVALID（不是 EXPIRED）
-	_, again := lookupByCode(reg, "203.0.113.10:1001", reply.PairCode)
-	if again == nil {
-		t.Fatalf("同一配对码被用了两次：一次性语义失效")
-	}
-	if got := codeOf(t, again); got != protocol.ErrorPairCodeInvalid {
-		t.Fatalf("重复查询错误码 = %v，期望 PAIR_CODE_INVALID", got)
-	}
-}
 
-func TestPairCodeExpiresExactlyAtTTL(t *testing.T) {
-	now, advance := newMovableClock()
-	reg := newRegistry(t, registry.Options{Now: now, PairCodeTTL: time.Minute})
-	reply := register(t, reg, "dev-exp")
-
-	advance(time.Minute) // 恰好到期（实现用 now.Before(expires) 判定，到期瞬间即过期）
-	_, err := lookupByCode(reg, "203.0.113.11:1000", reply.PairCode)
-	if err == nil {
-		t.Fatal("恰好到期的配对码仍然可用（TTL 边界错误）")
+	// 长期有效：时间推很远之后仍然可用，而且可以重复查询（rev 19 删掉了一次性消费）。
+	advance(30 * 24 * time.Hour)
+	second, err := lookupByCode(reg, "203.0.113.10:1001", reply.PairCode)
+	if err != nil {
+		t.Fatalf("自设码第二次查询失败（不该一次性、也不该过期）：%v", err)
 	}
-	if code := codeOf(t, err); code != protocol.ErrorPairCodeExpired {
-		t.Fatalf("到期错误码 = %s，期望 PAIR_CODE_EXPIRED", code)
-	}
-	// 过期后再查：码已被删除 → PAIR_CODE_INVALID（错误码语义在两次查询间会变，记录之）
-	_, err = lookupByCode(reg, "203.0.113.11:1001", reply.PairCode)
-	if err == nil || codeOf(t, err) != protocol.ErrorPairCodeInvalid {
-		t.Fatalf("过期后第二次查询 = %v，期望 PAIR_CODE_INVALID", err)
-	}
+	requireLookupShape(t, second, "dev-ttl", 24801)
 }
 
 func TestPairCodeInvalidInputs(t *testing.T) {
@@ -245,7 +240,7 @@ func TestPairCodeInvalidInputs(t *testing.T) {
 // 2. 并发：100 goroutine 抢同一配对码；100 goroutine 各自注册
 // ---------------------------------------------------------------------------
 
-func TestConcurrentLookupSameCodeExactlyOneWinner(t *testing.T) {
+func TestConcurrentLookupSameCodeAllSucceed(t *testing.T) {
 	reg := newRegistry(t, registry.Options{})
 	reply := register(t, reg, "dev-race")
 
@@ -253,9 +248,7 @@ func TestConcurrentLookupSameCodeExactlyOneWinner(t *testing.T) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	wins := 0
-	invalid := 0
-	limited := 0
-	other := []string{}
+	failures := []string{}
 
 	start := make(chan struct{})
 	for i := 0; i < workers; i++ {
@@ -263,46 +256,35 @@ func TestConcurrentLookupSameCodeExactlyOneWinner(t *testing.T) {
 		go func(worker int) {
 			defer wg.Done()
 			<-start
-			// 每个 goroutine 一个独立的固定来源地址：本用例只验证"一次性"语义，
-			// 不能因为共享来源地址被限流而变成 RATE_LIMITED（空地址已不再豁免，见 P0-1）。
+			// 每个 goroutine 一个独立的固定来源地址：本用例验的是"码可重复查询"，
+			// 不能因为共享来源地址被限流而变成 RATE_LIMITED（空地址不豁免，见 P0-1）。
 			_, err := lookupByCode(reg, fmt.Sprintf("198.51.100.%d:2000", worker+1), reply.PairCode)
 			mu.Lock()
 			defer mu.Unlock()
-			switch {
-			case err == nil:
-				wins++
-			case errors.Is(err, protocol.ErrorPairCodeInvalid):
-				invalid++
-			case errors.Is(err, protocol.ErrorRateLimited):
-				// 100 个并发全怼同一个码：单码节流在 5 次失败后落锁（P1-1），
-				// 余下的请求必须是 RATE_LIMITED。这是安全行为，不是回归。
-				limited++
-			default:
-				other = append(other, err.Error())
+			if err != nil {
+				failures = append(failures, err.Error())
+				return
 			}
+			wins++
 		}(i)
 	}
 	close(start)
 	wg.Wait()
 
-	if wins != 1 {
-		t.Fatalf("并发查询同一配对码成功 %d 次，期望恰好 1 次（一次性被破坏）", wins)
-	}
-	if invalid+limited != workers-1 {
-		t.Fatalf("失败次数 %d（INVALID %d + RATE_LIMITED %d），期望 %d；其它错误 %v",
-			invalid+limited, invalid, limited, workers-1, other)
-	}
-	if limited == 0 {
-		t.Fatal("同一码 100 次并发失败里一次限流都没有：单码节流没生效")
+	// 自设码是可重复使用的：并发 100 次查询必须全部成功。
+	// 任何一次失败都说明实现里还留着"查完即焚"的老逻辑。
+	if wins != workers {
+		t.Fatalf("并发查询同一自设码成功 %d 次，期望全部 %d 次；失败样例 %v", wins, workers, failures)
 	}
 }
 
-func TestConcurrentRegisterUniqueCodes(t *testing.T) {
+func TestConcurrentRegisterEachDeviceOwnCode(t *testing.T) {
 	reg := newRegistry(t, registry.Options{})
+
 	const workers = 100
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	codes := make(map[registry.PairCode]int)
+	codes := make(map[string]int)
 	errs := []error{}
 
 	start := make(chan struct{})
@@ -311,8 +293,13 @@ func TestConcurrentRegisterUniqueCodes(t *testing.T) {
 		go func(index int) {
 			defer wg.Done()
 			<-start
-			reply, err := reg.Register(context.Background(), registry.RegisterRequest{
-				DeviceID: registry.DeviceID(fmt.Sprintf("dev-%03d", index)),
+			deviceID := fmt.Sprintf("dev-%03d", index)
+			// 码由设备自己定（rev 19：服务端不再生成）。这里验的是"并发注册各归各位"，
+			// 不是随机性 —— 随机性这条路径已经不存在了。
+			code := qaPairCode(deviceID)
+			_, err := reg.Register(context.Background(), registry.RegisterRequest{
+				DeviceID: registry.DeviceID(deviceID),
+				PairCode: code,
 			})
 			mu.Lock()
 			defer mu.Unlock()
@@ -320,7 +307,7 @@ func TestConcurrentRegisterUniqueCodes(t *testing.T) {
 				errs = append(errs, err)
 				return
 			}
-			codes[reply.PairCode]++
+			codes[string(code)]++
 		}(i)
 	}
 	close(start)
@@ -330,11 +317,17 @@ func TestConcurrentRegisterUniqueCodes(t *testing.T) {
 		t.Fatalf("并发注册失败：%v", errs)
 	}
 	if len(codes) != workers {
-		t.Fatalf("配对码唯一数 = %d，期望 %d（存在冲突）", len(codes), workers)
+		t.Fatalf("生效的码唯一数 = %d，期望 %d（各自的码必须各归各的）", len(codes), workers)
 	}
-	for code, count := range codes {
-		if count != 1 || len(code) != 6 {
-			t.Fatalf("配对码 %q 出现 %d 次 / 长度 %d", code, count, len(code))
+	// 每台设备都必须能用自己的码查到 —— 只数唯一性不够，码可能挂到了别人身上。
+	for index := 0; index < workers; index++ {
+		deviceID := fmt.Sprintf("dev-%03d", index)
+		lookup, err := lookupByCode(reg, fmt.Sprintf("203.0.113.%d:3000", 1+index%200), qaPairCode(deviceID))
+		if err != nil {
+			t.Fatalf("%s 的码查不到自己的设备：%v", deviceID, err)
+		}
+		if string(lookup.Device.ID) != deviceID {
+			t.Fatalf("码 %s 查到的是 %s，期望 %s", qaPairCode(deviceID), lookup.Device.ID, deviceID)
 		}
 	}
 }
@@ -346,36 +339,30 @@ func TestConcurrentRegisterUniqueCodes(t *testing.T) {
 func TestReRegisterReplacesCandidatesKeepsSession(t *testing.T) {
 	reg := newRegistry(t, registry.Options{})
 	ctx := context.Background()
+	code := qaPairCode("dev-re")
 
-	first, err := reg.Register(ctx, registry.RegisterRequest{
+	if _, err := reg.Register(ctx, registry.RegisterRequest{
 		DeviceID:   "dev-re",
+		PairCode:   code,
 		Candidates: []registry.Candidate{{Addr: "10.0.0.1", Port: 1111, Proto: "udp", Kind: "host", Priority: 1}},
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("首次注册：%v", err)
 	}
 	if err := reg.Connect(ctx, "sid-1", "dev-re", "10.0.0.9:5555"); err != nil {
 		t.Fatalf("Connect：%v", err)
 	}
 
-	second, err := reg.Register(ctx, registry.RegisterRequest{
+	// 同一台设备用同一个码重连（最常见的一条路）：必须成功，码不变。
+	if _, err := reg.Register(ctx, registry.RegisterRequest{
 		DeviceID:   "dev-re",
+		PairCode:   code,
 		Candidates: []registry.Candidate{{Addr: "10.0.0.2", Port: 2222, Proto: "tcp", Kind: "srflx", Priority: 9}},
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("重复注册：%v", err)
 	}
-	if second.PairCode == first.PairCode {
-		t.Fatalf("重复注册沿用了旧配对码 %q", first.PairCode)
-	}
-	// 旧码必须立即失效
-	if _, err := reg.Lookup(ctx, registry.LookupRequest{Code: first.PairCode, RemoteAddr: "203.0.113.41:1000"}); err == nil {
-		t.Fatal("重复注册后旧配对码仍可用（两条入场券）")
-	}
-	// 新码必须带新候选
-	lookup, err := reg.Lookup(ctx, registry.LookupRequest{Code: second.PairCode, RemoteAddr: "203.0.113.41:1001"})
+	lookup, err := reg.Lookup(ctx, registry.LookupRequest{Code: code, RemoteAddr: "203.0.113.41:1001"})
 	if err != nil {
-		t.Fatalf("新码查询：%v", err)
+		t.Fatalf("查询：%v", err)
 	}
 	if len(lookup.Candidates) != 1 || lookup.Candidates[0].Addr != "10.0.0.2" {
 		t.Fatalf("候选未替换：%+v", lookup.Candidates)
@@ -1129,26 +1116,30 @@ func TestProcessFullChain(t *testing.T) {
 
 	// 1) register —— F1：回包必须是独立的 register_reply（id=108），字段 snake_case
 	device := dialNDJSON(t, server.addr)
+	// 配对码由被控端自设（schema_rev 19 起必填，服务端不再生成、也不再回传）。
+	const processPairCode = "515253"
 	registerReply := device.send(t, protocol.MsgSignalingRegister, map[string]any{
 		"device_id":    "qa-proc-dev",
 		"candidates":   []map[string]any{{"addr": "192.168.1.5", "port": 24801, "proto": "udp", "kind": "host", "priority": 3}},
 		"profile":      "cad",
 		"pub_key":      []byte{1, 2, 3},
 		"capabilities": []string{},
+		"pair_code":    processPairCode,
 	})
 	if got, want := int(registerReply["id"].(float64)), int(protocol.MsgSignalingRegisterReply); got != want {
 		t.Fatalf("register 回包 id=%d，期望 register_reply=%d（F1：请求/应答必须成对）", got, want)
 	}
 	registerBody := bodyOf(t, registerReply)
+	// rev 19：回执里**不再有** pair_code（服务端不下发码）。这条断言是回归钉子 ——
+	// 只要有人把字段加回去，客户端就又有"码可能是服务器给的"这个歧义。
 	assertKeys(t, "register_reply", registerBody,
-		[]string{"device_id", "pair_code"},
+		[]string{"device_id"},
 		[]string{"expires_at_ms"})
 	assertNoPascalCase(t, "register_reply", registerBody)
-	code, _ := registerBody["pair_code"].(string)
-	if len(code) != 6 {
-		t.Fatalf("pair_code=%v（期望 6 位数字串），body=%v", registerBody["pair_code"], registerBody)
+	if _, leaked := registerBody["pair_code"]; leaked {
+		t.Fatalf("register_reply 不得携带 pair_code：%v", registerBody)
 	}
-	assertDigits(t, "pair_code", code)
+	code := processPairCode
 
 	// 2) lookup —— lookup_reply(id=109) + DeviceInfo 字段收敛（F1 的核心）
 	controller := dialNDJSON(t, server.addr)
@@ -1181,12 +1172,10 @@ func TestProcessFullChain(t *testing.T) {
 		t.Fatalf("DeviceInfo.device_id=%v", dev["device_id"])
 	}
 
-	// 3) 配对码一次性
+	// 3) 自设码可重复查询（rev 19 删掉了一次性消费）
 	second := controller.send(t, protocol.MsgSignalingLookup, map[string]any{"code": code})
-	errorBody := bodyOf(t, second)
-	assertKeys(t, "error", errorBody, []string{"code"}, []string{"message", "retry_after_ms"})
-	if errorBody["code"] != string(protocol.ErrorPairCodeInvalid) {
-		t.Fatalf("第二次 lookup code=%v，期望 PAIR_CODE_INVALID", errorBody["code"])
+	if got, want := int(second["id"].(float64)), int(protocol.MsgSignalingLookupReply); got != want {
+		t.Fatalf("自设码第二次 lookup 回包 id=%d，期望 lookup_reply=%d（一次性语义已删除）", got, want)
 	}
 
 	// 4) connect → connect_reply(id=110)
@@ -1395,13 +1384,4 @@ func assertNoPascalCase(t *testing.T, what string, value any) {
 		}
 	}
 	walk(what, value)
-}
-
-func assertDigits(t *testing.T, what, s string) {
-	t.Helper()
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			t.Fatalf("%s=%q 含非数字字符", what, s)
-		}
-	}
 }

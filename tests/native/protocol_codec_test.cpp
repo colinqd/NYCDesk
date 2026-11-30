@@ -244,8 +244,8 @@ TEST(protocol_codec_roundtrip_core_messages) {
 
   SignalingRegisterReply register_reply;
   register_reply.device_id = "dev-1";
-  register_reply.pair_code = "123456";
-  register_reply.expires_at_ms = 1700000600000ULL;
+  // schema_rev 19 删掉了 pair_code：服务端不再下发配对码，expires_at_ms 恒为 0。
+  register_reply.expires_at_ms = 0;
   CheckRoundTrip(MsgID::SignalingRegisterReply, register_reply, "SignalingRegisterReply");
 
   SignalingLookupReply lookup_reply;
@@ -568,8 +568,9 @@ TEST(protocol_codec_required_empty_string_fails) {
   // pub_key 是必填 bytes：空 base64（""）解出 0 字节 -> 必须失败
   CHECK_EQ(DecodeMessage(MsgID::SignalingRegister, R"({"device_id":"d","pub_key":""})", &message),
            Status::InvalidArgument);
-  // 必填 list 不得为空
-  CHECK_EQ(DecodeMessage(MsgID::SignalingRegisterReply, R"({"device_id":"d","pair_code":""})", &message),
+  // 必填 string 不得为空（rev 19 之后 register_reply 里只剩 device_id 一个必填字段；
+  // pair_code 已从协议删除，不能再拿它当夹具）。
+  CHECK_EQ(DecodeMessage(MsgID::SignalingRegisterReply, R"({"device_id":""})", &message),
            Status::InvalidArgument);
 }
 

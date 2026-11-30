@@ -77,10 +77,10 @@ func TestPlaintextRegressionWithoutCertificate(t *testing.T) {
 	client := harness.Dial(t, addr)
 	client.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("e2e-plain-regression"))
 	registered := harness.Decode[protocol.SignalingRegisterReply](t, client.Recv())
-	if len(registered.PairCode) != 6 {
-		t.Fatalf("明文模式下配对码应为 6 位，实际 %q", registered.PairCode)
+	if registered.DeviceID != "e2e-plain-regression" {
+		t.Fatalf("明文模式下注册应成功并回显 device_id，实际 %q", registered.DeviceID)
 	}
-	t.Logf("plaintext_regression_ok pair_code_len=6")
+	t.Logf("plaintext_regression_ok device=%s", registered.DeviceID)
 }
 
 // TestRealProcessTLSMode 是"真子进程 + 真 TLS"的验收（P1-1 第 6 类测试）。

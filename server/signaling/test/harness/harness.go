@@ -11,6 +11,8 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"hash/fnv"
 	"io"
 	"log"
 	"net"
@@ -245,7 +247,11 @@ func Decode[T any](t *testing.T, envelope app.Envelope) T {
 	return value
 }
 
-// RegisterRequest 一个字段齐全的注册请求（含 1 个候选），供各层测试复用。
+// RegisterRequest 一个字段齐全的注册请求（含 1 个候选与自设配对码），供各层测试复用。
+//
+// 配对码（schema_rev 19）已变成必填，而且服务端不再回传它 —— 所以测试只能自己记着
+// 发出去的那个码。用 PairCodeFor(deviceID) 派生，同一台设备每次得到同一个码，
+// 用例里重连/重复注册的场景不用另外记账。
 func RegisterRequest(deviceID string) protocol.SignalingRegister {
 	return protocol.SignalingRegister{
 		DeviceID:     deviceID,
@@ -253,5 +259,16 @@ func RegisterRequest(deviceID string) protocol.SignalingRegister {
 		Candidates:   []protocol.Candidate{{Addr: "192.168.1.20", Port: 24801, Proto: "udp", Kind: "host", Priority: 5}},
 		Capabilities: []string{"h264"},
 		Profile:      "office",
+		PairCode:     PairCodeFor(deviceID),
 	}
+}
+
+// PairCodeFor 由设备标识派生一个稳定的 6 位配对码（测试用）。
+//
+// 不用递增计数器：同一设备在同一个用例里多次注册时必须拿到同一个码
+// （重连不该被当成"换码"），按 id 派生天然满足。
+func PairCodeFor(deviceID string) string {
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(deviceID))
+	return fmt.Sprintf("%06d", hash.Sum32()%1000000)
 }

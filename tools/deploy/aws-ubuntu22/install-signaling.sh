@@ -59,8 +59,6 @@ usage() {
   --arch amd64|arm64    选择二进制架构（默认按 uname -m 探测）
   --uninstall           停止并移除服务与安装目录（保留 nycdesk 用户与证书副本？不保留：见下方说明）
   --purge-user          配合 --uninstall：连 nycdesk 用户一起删（确认没有其它 nycdesk 服务再用它）
-  --pair-code-ttl <dur>       临时放行：配对码有效期（0 = 永不过期；默认 10m）。
-                              仅限联调/现场排障，启动日志会打 INSECURE 字样。
   --lookup-fail-limit <n>     临时放行：单来源失败次数上限（0 = 关闭限流；默认 10）。
                               仅限联调/现场排障，同上。
   --dry-run             只校验参数并打印计划，不改动系统
@@ -76,7 +74,6 @@ DRY_RUN=0
 UNINSTALL=0
 PURGE_USER=0
 ARCH=""
-PAIR_CODE_TTL_ARG=""
 LOOKUP_FAIL_LIMIT_ARG=""
 POSITIONAL=()
 
@@ -87,15 +84,6 @@ while [ "$#" -gt 0 ]; do
     --key) KEY_SRC="${2:?--key 需要一个路径}"; shift 2 ;;
     --ca) CA_SRC="${2:?--ca 需要一个路径}"; shift 2 ;;
     --arch) ARCH="${2:?--arch 需要 amd64 或 arm64}"; shift 2 ;;
-    --pair-code-ttl)
-      PAIR_CODE_TTL_ARG="${2:?--pair-code-ttl 需要一个时长（如 10m；0 = 永不过期）}"
-      # 只接受 Go duration 会接受的形态里的安全子集：纯数字 + 单位，不许空格/分号/引号，
-      # 因为它的最终去处是 systemd 单元里的 ExecStart —— 那就是一个 shell 词法边界。
-      if ! printf '%s' "$PAIR_CODE_TTL_ARG" | grep -Eq '^[0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h)?$'; then
-        echo "FAIL: --pair-code-ttl 只接受 <数字>[单位] 形式（如 10m、0），收到：$PAIR_CODE_TTL_ARG" >&2
-        exit 2
-      fi
-      shift 2 ;;
     --lookup-fail-limit)
       LOOKUP_FAIL_LIMIT_ARG="${2:?--lookup-fail-limit 需要次数（0 = 关闭限流）}"
       if ! printf '%s' "$LOOKUP_FAIL_LIMIT_ARG" | grep -Eq '^[0-9]+$'; then
@@ -453,13 +441,8 @@ else
 fi
 # 临时放行参数拼进 ExecStart：常态为空串（不留尾随空格）。
 RELAXED_ARGS=""
-if [ -n "$PAIR_CODE_TTL_ARG" ]; then
-  RELAXED_ARGS="$RELAXED_ARGS -pair-code-ttl $PAIR_CODE_TTL_ARG"
-fi
 if [ -n "$LOOKUP_FAIL_LIMIT_ARG" ]; then
   RELAXED_ARGS="$RELAXED_ARGS -lookup-fail-limit $LOOKUP_FAIL_LIMIT_ARG"
-fi
-if [ -n "$RELAXED_ARGS" ]; then
   echo "WARN: 本次安装带临时放行参数：$RELAXED_ARGS（联调专用，用完请重跑安装去掉）"
 fi
 
@@ -470,7 +453,8 @@ sed -e "s|@INSTALL_DIR@|$INSTALL_DIR|g" \
     -e "s|@BIN_NAME@|$SIGNALING_BIN|g" \
     -e "s|@SIGNALING_PORT@|$PORT|g" \
     -e "s|@HOOK_PORT@|$HOOK_PORT|g" \
-    -e "s|@AMBIENT_CAPS@|$AMBIENT_CAPS|g"     -e "s|@RELAXED_ARGS@|$RELAXED_ARGS|g" \
+    -e "s|@AMBIENT_CAPS@|$AMBIENT_CAPS|g" \
+    -e "s|@RELAXED_ARGS@|$RELAXED_ARGS|g" \
     "$UNIT_TEMPLATE" > "$RENDERED_UNIT"
 
 if [ -f "$UNIT_PATH" ] && cmp -s "$RENDERED_UNIT" "$UNIT_PATH"; then

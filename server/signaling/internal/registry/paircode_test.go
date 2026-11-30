@@ -1,7 +1,6 @@
 package registry
 
 import (
-	"context"
 	"errors"
 	"io"
 	"math/rand"
@@ -9,7 +8,7 @@ import (
 	"testing"
 )
 
-// deterministicReader 返回可复现的随机字节流（固定种子），让配对码用例稳定。
+// deterministicReader 返回可复现的随机字节流（固定种子），让中继令牌用例稳定。
 func deterministicReader(seed int64) io.Reader {
 	return rand.New(rand.NewSource(seed))
 }
@@ -18,36 +17,6 @@ func deterministicReader(seed int64) io.Reader {
 type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("随机源故障") }
-
-func TestGeneratePairCodeIsSixDigits(t *testing.T) {
-	source := deterministicReader(20260101)
-	seen := make(map[PairCode]bool)
-	for index := 0; index < 100; index++ {
-		code, err := GeneratePairCode(source)
-		if err != nil {
-			t.Fatalf("GeneratePairCode 失败：%v", err)
-		}
-		if !ValidPairCode(code) {
-			t.Fatalf("生成了非法配对码：%q", code)
-		}
-		seen[code] = true
-	}
-	if len(seen) < 90 {
-		t.Fatalf("100 次生成只得到 %d 个不同值，随机性可疑", len(seen))
-	}
-}
-
-func TestGeneratePairCodeRejectsNilReader(t *testing.T) {
-	if _, err := GeneratePairCode(nil); err == nil {
-		t.Fatal("nil 随机源必须报错")
-	}
-}
-
-func TestGeneratePairCodeReportsReaderError(t *testing.T) {
-	if _, err := GeneratePairCode(failingReader{}); err == nil {
-		t.Fatal("随机源读取失败必须向上报错")
-	}
-}
 
 func TestValidPairCodeBoundaries(t *testing.T) {
 	cases := []struct {
@@ -86,18 +55,4 @@ func TestRelayTokenIsHex32(t *testing.T) {
 	if _, err := relayToken(failingReader{}); err == nil {
 		t.Fatal("随机源失败时 relayToken 必须报错")
 	}
-}
-
-func TestPairCodeIsNotReusedAfterLookup(t *testing.T) {
-	reg, _ := newTestRegistry(t, nil)
-	reply := registerDevice(t, reg, "dev-a")
-	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.101:9000"}); err != nil {
-		t.Fatalf("首次查询失败：%v", err)
-	}
-	// 再次注册同一设备应拿到不同的码（不会复用已消费的码）
-	again := registerDevice(t, reg, "dev-a")
-	if again.PairCode == reply.PairCode {
-		t.Fatalf("已消费的配对码不应被复用：%q", again.PairCode)
-	}
-	assertPairCodeInvalid(t, reg, reply.PairCode, "已消费的码")
 }

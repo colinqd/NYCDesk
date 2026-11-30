@@ -55,8 +55,8 @@ func TestTLSModeServesSignalingAndLogsOn(t *testing.T) {
 	client := harness.DialTLSClient(t, addr, fixture.ClientTLSConfig(t))
 	client.Send(protocol.MsgSignalingRegister, harness.RegisterRequest("app-tls-host"))
 	registered := harness.Decode[protocol.SignalingRegisterReply](t, client.Recv())
-	if len(registered.PairCode) == 0 {
-		t.Fatal("TLS 模式下的 register 必须返回配对码")
+	if registered.DeviceID == "" {
+		t.Fatal("TLS 模式下的 register 必须成功并回 device_id")
 	}
 	if !logs.Contains("tls_session") || !logs.Contains("ver=1.3") {
 		t.Fatalf("每条连接都应当留下 ver=1.3 的证据行，实际：\n%s", logs.String())

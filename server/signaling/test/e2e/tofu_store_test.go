@@ -26,7 +26,7 @@ import (
 	"nycdesk/signaling/test/harness"
 )
 
-// registerOutcome 是一次 register 的结果：成功时带配对码，失败时带错误码。
+// registerOutcome 是一次 register 的结果：成功时说明注册成立（服务端不再回传配对码），失败时带错误码。
 type registerOutcome struct {
 	DeviceID string
 	PairCode string
@@ -43,6 +43,7 @@ func registerWithKey(t *testing.T, addr, deviceID string, pubKey []byte) registe
 		Candidates:   []protocol.Candidate{{Addr: "192.168.1.30", Port: 24801, Proto: "udp", Kind: "host", Priority: 5}},
 		Capabilities: []string{"h264"},
 		Profile:      "office",
+		PairCode:     harness.PairCodeFor(deviceID),
 	})
 	envelope := client.Recv()
 	client.Close()
@@ -51,7 +52,7 @@ func registerWithKey(t *testing.T, addr, deviceID string, pubKey []byte) registe
 		return registerOutcome{Code: body.Code, Message: body.Message}
 	}
 	reply := harness.Decode[protocol.SignalingRegisterReply](t, envelope)
-	return registerOutcome{DeviceID: reply.DeviceID, PairCode: reply.PairCode}
+	return registerOutcome{DeviceID: reply.DeviceID, PairCode: harness.PairCodeFor(deviceID)}
 }
 
 // stopRealServer 让子进程真正退出（Windows 上没有 SIGTERM，Kill = TerminateProcess）。

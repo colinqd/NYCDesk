@@ -168,7 +168,9 @@ manifest = "protocol/gen/manifest.json"
 # 17（被控端自设配对码）：signaling.register 增加可选字段 pair_code，errors 增加
 #   PAIR_CODE_TAKEN(27)。没有新增消息、没有改任何既有字段的 wire 名或类型 —— 上限同样
 #   随 schema 走，不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
-schema_rev_max = 17
+# 19（配对码只由用户设定）：register.pair_code 改必填、register_reply 删 pair_code。
+#   没有新增消息。上限随 schema 走，不是质量线：dup / ratio / metrics 一个都没动。
+schema_rev_max = 19
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

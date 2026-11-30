@@ -1,27 +1,27 @@
 {
-  "error_count": 27,
+  "error_count": 28,
   "files": {
-    "apps/desktop_ui/lib/protocol/gen/errors_gen.dart": "1c2e47756beae539ea48494fbddca7e014acc4f2e9b7de4b6f34621b4b96796d",
-    "apps/desktop_ui/lib/protocol/gen/messages_gen.dart": "a23a0a1c169e9bf580dabc1c5e48c49f5ded657e280fbcf2a38d27a2dbb2b19a",
-    "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart": "61794b82970b8164e81f8d397d93e1eed4f7226d8c3bcd395d3f4d2d2de8ab3c",
-    "native/common/include/nycdesk/errors_gen.hpp": "b7e34f9ac50e78446add084942650f1c4a248b0d5cb060205d113ba2134351a1",
-    "native/common/include/nycdesk/profiles_gen.hpp": "0911892b671b85704c2cf090957531d7e91649c71594c541fbf087011cdc9761",
-    "native/common/include/nycdesk/protocol_codec_gen.hpp": "9273990136ea6d42ee29afa72114b852774f8ffedb196c65e89b0e702f104ee3",
-    "native/common/include/nycdesk/protocol_gen.hpp": "9fa523aeb92b0b29a98820f04b9f74025b69cc3a332f74242fc8773f12f97c01",
-    "server/signaling/internal/protocol/consts_gen.go": "4e1e803a277231f1f31cc5c591142786f7a0977f4a81026827cc748ec5dcb514",
-    "server/signaling/internal/protocol/enums_gen.go": "37b60143cae77d644bdcab92cd7e74e15cd462fb67ade3823870303f81c4b450",
-    "server/signaling/internal/protocol/errors_gen.go": "be93039de29f4c2266898b29e2e5db5382f35e9b30833ecb4500289c645a97fa",
-    "server/signaling/internal/protocol/messages_gen.go": "37e9bf14d459cb6a22056f55f8728da42a14a5c18ffc747e545a4d9520fba4b9"
+    "apps/desktop_ui/lib/protocol/gen/errors_gen.dart": "3038e52fc11fcf17625a0d44d3b88d8dbce9d869e34035475e11f10637c24c67",
+    "apps/desktop_ui/lib/protocol/gen/messages_gen.dart": "0839888972ce78c87cd6794738249f206f9242b50bedb6642835eb98534c14ef",
+    "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart": "72a2c1085038c368929d3870e04fe86597cdfe7e39e06e7f833b6dec9a013e46",
+    "native/common/include/nycdesk/errors_gen.hpp": "b3f88dd911967e231d2c0a046a0535d3e067c14afdf4b57d19553b7f0fe3a226",
+    "native/common/include/nycdesk/profiles_gen.hpp": "17d547f5d88134af0c289fcfb3f8cd5ada3c07406201be3cc0a477a23820163d",
+    "native/common/include/nycdesk/protocol_codec_gen.hpp": "c3968c58125ab368e98acda28abdcd99961631470513c3d545d3a188dcddc077",
+    "native/common/include/nycdesk/protocol_gen.hpp": "cc9cdb9cb6be2ee9c92dbb513d8cefe3436dc7edd7bcce3993605de32e4cc882",
+    "server/signaling/internal/protocol/consts_gen.go": "1e613f17a7ccaef05132ac61bebc6f966db961aea526664a0870966aebd0e933",
+    "server/signaling/internal/protocol/enums_gen.go": "dc652f81c12416d7bc61432bae92a8292aad35c1eb23f590b4d42ef76ecc946b",
+    "server/signaling/internal/protocol/errors_gen.go": "40d6a1bff6f092e61a25ac99ffe0950e365d574504dc65b5ab63d798e7822aa6",
+    "server/signaling/internal/protocol/messages_gen.go": "b3573a0ceba33aafe61ad0579fd1168819e407079052beee365440d9a586aa86"
   },
   "generator_version": "1",
   "media_header_size": 20,
   "message_count": 36,
   "profile_count": 2,
   "protocol_version": 2,
-  "schema_rev": "17",
+  "schema_rev": "19",
   "source_hashes": {
-    "protocol/profiles.toml": "0206f4f4007f92871ba7f2fb7e5dbd8a2f6450cdb19749b542d896473514398f",
-    "protocol/schema/errors.toml": "c3f4cc8225a0b7fc72b1e28aae7b8e262e74c08957c4b0dccd8d576350d94c02",
-    "protocol/schema/protocol.toml": "6a0059d493a41ddee8550cc9e5e9a2402b21b62be07e46ee831cd581a2e0713f"
+    "protocol/profiles.toml": "5ac802394d690f25a574484de677bf7cb1a16428a8f557e1e970c71eb6861950",
+    "protocol/schema/errors.toml": "aecc1f383e5b4f11793f4ccddbde52cae3f698b1216bf5c8b91f562744cbde4e",
+    "protocol/schema/protocol.toml": "5408ae50ebd01c60528b887c941436cd389bb9a7365e280ed017c03e449c34ec"
   }
 }

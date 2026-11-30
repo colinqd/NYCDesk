@@ -147,5 +147,5 @@ TEST(types_protocol_constants_come_from_generated_header) {
   // 27 = 原有 9 条 + rev 3/8 的 8 条 + rev 9 的 IDENTITY_CHANGED + rev 14 的 5 条 UNLOCK_*
   // （口令被拒 / 非锁屏态 / 执行端不可用 / 内部失败 / 服务被关闭）+ rev 16 的 3 条中继
   // （授权过期 / 中继不可达 / 中继拒票）+ rev 17 的 PAIR_CODE_TAKEN（自设码被占）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 27);
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 28);
 }

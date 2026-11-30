@@ -474,8 +474,13 @@ sealed class Reply {
         val sessionPin: String = "",
     ) : Reply()
 
-    /** 注册应答：自己的 device_id + 一次性配对码（主控端注册后并不用它，但要对齐 wire）。 */
-    data class Register(val deviceId: String, val pairCode: String) : Reply()
+    /**
+     * 注册应答（schema_rev 19）：只有 device_id。
+     *
+     * 配对码不再由服务器下发 —— 它是被控端自己设的，服务器既不生成也不回传。
+     * 留着这个字段就会让上层再次出现"码可能是服务器给的"这条歧义路径。
+     */
+    data class Register(val deviceId: String) : Reply()
 
     /** 建会话应答。 */
     data class Connect(val sessionId: String, val deviceId: String) : Reply()
@@ -547,7 +552,6 @@ sealed class Reply {
 
                 Msg.SIGNALING_REGISTER_REPLY.toLong() -> Register(
                     deviceId = body.str("device_id") ?: "",
-                    pairCode = body.str("pair_code") ?: "",
                 )
 
                 Msg.SIGNALING_RELAY.toLong() -> Relay(

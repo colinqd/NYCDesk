@@ -11,7 +11,7 @@
 #
 # 覆盖（每条承载各跑一遍：ndjson 与 ws，QA F11）：
 #   第一段（长心跳超时，主链路不能被 Sweep 干扰）
-#     1. register    -> register_reply(108) 带 6 位配对码（pair_code）
+#     1. register    -> register_reply(108)（配对码由调用方自设，回执里没有 pair_code）
 #     2. lookup      -> lookup_reply(109) 一次性配对码查出设备与候选（打印 lookup_ok）
 #     3. lookup #2   -> PAIR_CODE_INVALID（一次性语义）
 #     4. connect     -> connect_reply(110) 会话建立
@@ -35,7 +35,7 @@
 #   证书参数 + 客户端多两个 TLS 参数」。另写一份 = 断言迟早漂移，而漂移的那份
 #   通常是没人看的那份（此处是 TLS 那份）——这与 QA F4 抽 driveMainPath 的理由一致。
 #
-# ⚠ 回包键名是 snake_case（协议生成物决定）：pair_code / device_id / expires_at_ms。
+# ⚠ 回包键名是 snake_case（协议生成物决定）：device_id / expires_at_ms。
 #   第一版这里断言的是 PairCode（registry 内部结构体直接序列化的产物），QA F1 修复后
 #   回包统一走生成类型，键名随之改变——脚本必须跟着改，否则它验的就不是 wire 上的协议。
 #
@@ -237,16 +237,14 @@ run_round() {
   echo "smoke-signaling: [$TRANSPORT/$MODE] 第一段 · 主链路（心跳超时 30s，排除 Sweep 干扰）"
   start_server 30s 200ms "main-$TRANSPORT.log"
 
-  # 1. register：拿一次性配对码（回包是 register_reply，键名 snake_case）
-  REPLY=$(call register -device-id smoke-host -port 24801) || exit 1
-  PAIR_CODE=$(json_string "$REPLY" pair_code)
-  case "$PAIR_CODE" in
-    [0-9][0-9][0-9][0-9][0-9][0-9]) step "register 成功，pair_code=$PAIR_CODE" ;;
-    *) fail "register 回包没有 6 位配对码：$REPLY" ;;
-  esac
-  grep -q '"expires_at_ms":[1-9]' <<<"$REPLY" || fail "register 回包缺 expires_at_ms：$REPLY"
+  # 1. register：自设配对码（schema_rev 19：服务端不再生成、也不回传码）
+  PAIR_CODE=424242
+  REPLY=$(call register -device-id smoke-host -port 24801 -pair-code "$PAIR_CODE") || exit 1
+  grep -q '"device_id":"smoke-host"' <<<"$REPLY" || fail "register 回包没有 device_id：$REPLY"
+  grep -q '"pair_code"' <<<"$REPLY" && fail "register 回包不得再带 pair_code（rev 19 已删字段）：$REPLY"
+  step "register 成功，自设码 $PAIR_CODE（服务端不回传）"
 
-  # 2. lookup：一次性配对码查出设备 + 候选
+  # 2. lookup：用自设码查出设备 + 候选
   REPLY=$(call lookup -code "$PAIR_CODE" -device-id smoke-viewer) || exit 1
   grep -q '"device_id":"smoke-host"' <<<"$REPLY" || fail "lookup 没有带回 smoke-host：$REPLY"
   # 候选字段在生成物里是小写命名（addr/port/proto/kind）；回包里只有顶层 candidates 一份，
@@ -319,7 +317,7 @@ run_round() {
   echo "smoke-signaling: [$TRANSPORT/$MODE] 第二段 · 心跳超时清理（心跳 400ms / Sweep 30ms）"
   start_server 400ms 30ms "ghost-$TRANSPORT.log"
 
-  call register -device-id smoke-ghost -port 24802 >/dev/null || exit 1
+  call register -device-id smoke-ghost -port 24802 -pair-code 515151 >/dev/null || exit 1
   CLEAN_OK=0
   for _ in $(seq 1 120); do
     REPLY=$(call connect -session-id sess-ghost -device-id smoke-ghost 2>/dev/null) || true
