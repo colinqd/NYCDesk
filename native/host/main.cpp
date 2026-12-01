@@ -807,6 +807,7 @@ int main(int argc, char** argv) {
                     .c_str());
     std::fflush(stdout);
     config.video_bitrate_kbps = bitrate_floor.effective_kbps;
+  }
 
   // 档位（--profile test）：测试台与生产必须用**两套身份**。
   // NYCD-75 现场的根因不是"另一个宿主"，而是"另一个宿主用的是同一份设备身份"——
