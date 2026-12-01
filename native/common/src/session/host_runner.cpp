@@ -2581,15 +2581,7 @@ Status RunHost(const HostConfig& config) {
     // 两个方向的数字分开打：e2e 要能一眼看出"发出去多少 / 收下来多少"。
     const FileSendStats& out = file_sender.stats();
     const FileRecvStats& in = file_receiver.stats();
-    std::printf(
-        "file_transfer_result send_ok=%d send_chunks=%llu send_bytes=%llu recv_files=%llu "
-        "recv_chunks=%llu recv_bytes=%llu recv_resumed=%llu\n",
-        file_send_ok ? 1 : 0, static_cast<unsigned long long>(out.chunks_sent),
-        static_cast<unsigned long long>(out.bytes_sent),
-        static_cast<unsigned long long>(in.accepted), static_cast<unsigned long long>(in.chunks),
-        static_cast<unsigned long long>(in.bytes),
-        static_cast<unsigned long long>(in.resumed));
-    std::fflush(stdout);
+    LogFileTransferSummary(file_send_ok, true, out, in);  // 宿主这一路只发不收
   }
   channel->Close();
   if (file_send_requested && !file_send_ok) {
