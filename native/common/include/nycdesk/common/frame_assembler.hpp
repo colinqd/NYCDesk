@@ -102,6 +102,9 @@ struct AssemblyDropCounters {
 
 struct AssemblyResult {
   AssemblyStatus status{AssemblyStatus::Incomplete};
+  // 这次判定的流号：丢弃计数要能按路归账（摄像头流的一次超时不该被当成桌面丢帧，
+  // 那会让被控端在用户只是开摄像头时把桌面降档）。
+  std::uint8_t stream_id{0};
   std::uint32_t frame_id{0};
   bool keyframe{false};
   DropReason reason{DropReason::None};
@@ -148,6 +151,9 @@ class FrameAssembler {
   // 生命周期内累计的四类丢弃次数（Reset 不清零：这是诊断量，不是会话状态）。
   const AssemblyDropCounters& drop_counters() const noexcept { return drop_counters_; }
 
+  // 单路流自己的四类丢弃次数。未知流的丢弃没有归属，只记在总量里。
+  const AssemblyDropCounters& drop_counters(std::uint8_t stream_id) const noexcept;
+
  private:
   struct Frame {
     std::uint32_t frame_id{0};
@@ -172,9 +178,13 @@ class FrameAssembler {
     std::uint32_t last_completed_frame_id{0};
     bool has_completed{false};
     std::uint64_t next_nack_us{0};
+    // 这一路自己的丢弃账本（总量是各路之和 + 未知流）。
+    AssemblyDropCounters drops;
   };
 
   void RequestKeyframe(std::uint8_t stream_id, std::uint32_t frame_id);
+  // 一次丢弃同时记进全量与（若属某一路）该路账本。nullptr = 没有归属（未知流）。
+  void RecordDrop(DropReason reason, StreamState* stream);
   void ExpireIfStale(std::uint64_t now_us);
   void StartFrame(StreamState& stream, const protocol::MediaHeader& header, std::uint64_t now_us);
   void EnforceBudget();

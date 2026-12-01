@@ -342,6 +342,14 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     const media::VideoRecvStats* stats = session.MediaStats(kDirectionHostToClient);
     return stats == nullptr ? empty_rx_stats : *stats;
   };
+  // 单路流的接收计数（0 = 桌面，1 = 摄像头）。码率反馈和 video_rx 行只认桌面这一路：
+  // 用全量会把摄像头流量算成「桌面实收带宽」，被控端的自适应据此判断——开个摄像头就
+  // 等于凭空告诉它链路变宽了，该降档时反而不降。
+  const auto stream_rx_stats = [&session, &empty_rx_stats](
+                                   std::uint8_t stream_id) -> const media::VideoRecvStats& {
+    const media::VideoRecvStats* stats = session.MediaStats(kDirectionHostToClient, stream_id);
+    return stats == nullptr ? empty_rx_stats : *stats;
+  };
   media::YPlaneQuality quality;
   std::vector<std::uint8_t> last_frame;
   std::uint32_t last_stride = 0;
@@ -581,7 +589,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     // 1) 每秒把「实收」报给被控端。区间用真实时长，不用固定 1000：主循环会被解码/落盘
     //    拖慢，写死 1000 会把"慢"算成"带宽低"，于是被控端降得比实际更低。
     if (config.video_feedback && now_ms - start_ms >= last_feedback_ms + 1000ull) {
-      const media::VideoRecvStats& live = rx_stats();
+      const media::VideoRecvStats& live = stream_rx_stats(0);
       protocol::VideoFeedback feedback{};
       feedback.recv_bytes = live.bytes >= last_feedback_stats.bytes
                                 ? live.bytes - last_feedback_stats.bytes
@@ -830,7 +838,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   const double fps = elapsed_ms > 0 ? static_cast<double>(frames_done) * 1000.0 /
                                           static_cast<double>(elapsed_ms)
                                     : 0.0;
-  const media::VideoRecvStats& rx = rx_stats();
+  const media::VideoRecvStats& rx = stream_rx_stats(0);
   const transport::ChannelStats rx_channel = channel.stats();
   std::printf(
       "video_rx frames=%llu bytes=%llu fps=%.1f keyframes=%llu dropped=%llu drop_overflow=%llu "

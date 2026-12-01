@@ -254,3 +254,65 @@ TEST(video_wire_receiver_exposes_drop_counters) {
   CHECK_EQ(assembled.size(), static_cast<std::size_t>(8));
   CHECK_EQ(receiver.stats().dropped_stream, static_cast<std::uint64_t>(1));
 }
+
+// 接收统计必须按流分开：客户端的 rate feedback 决定被控端**桌面**码率，把摄像头流量
+// 算进 recv_bytes 等于告诉被控端"链路凭空变宽了"，桌面该降档时反而不降。
+//
+// 这条用例同时钉住"全量 = 各路之和"（除未知流）：只改单路忘了全量，会让既有诊断行变哑。
+TEST(video_wire_receiver_stats_are_per_stream) {
+  VideoReceiver receiver;
+
+  const auto push_complete = [&receiver](std::uint8_t stream_id, std::uint32_t frame_id,
+                                         std::size_t bytes) {
+    MediaHeader header{};
+    header.version = static_cast<std::uint8_t>(nycdesk::protocol::kProtocolVersion);
+    header.kind = static_cast<std::uint8_t>(MediaKind::Video);
+    header.flags = FlagBit(MediaFlags::Keyframe);
+    header.frag_total = 1;
+    header.frame_id = frame_id;
+    header.stream_id = stream_id;
+    std::vector<std::uint8_t> message(kMediaHeaderSize + bytes, 0x22);
+    const std::array<std::uint8_t, kMediaHeaderSize> packed = PackMediaHeader(header);
+    std::memcpy(message.data(), packed.data(), kMediaHeaderSize);
+    return receiver.Push(MakeSpan(message.data(), message.size()));
+  };
+
+  CHECK_EQ(push_complete(0, 1, 100), Status::Ok);
+  CHECK_EQ(push_complete(1, 2, 40), Status::Ok);
+
+  std::vector<std::uint8_t> assembled;
+  MediaHeader taken{};
+  CHECK(receiver.TakeFrame(&assembled, &taken));
+  CHECK_EQ(taken.stream_id, static_cast<std::uint8_t>(0));
+  CHECK_EQ(assembled.size(), static_cast<std::size_t>(100));
+  CHECK(receiver.TakeFrame(&assembled, &taken));
+  CHECK_EQ(taken.stream_id, static_cast<std::uint8_t>(1));
+  CHECK_EQ(assembled.size(), static_cast<std::size_t>(40));
+
+  // 单路：各自的帧数/字节/关键帧，互不串账。
+  CHECK_EQ(receiver.stream_stats(0).frames, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stream_stats(0).bytes, static_cast<std::uint64_t>(100));
+  CHECK_EQ(receiver.stream_stats(0).keyframes, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stream_stats(1).frames, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stream_stats(1).bytes, static_cast<std::uint64_t>(40));
+  CHECK_EQ(receiver.stream_stats(1).keyframes, static_cast<std::uint64_t>(1));
+
+  // 全量：两路之和。
+  CHECK_EQ(receiver.stats().frames, static_cast<std::uint64_t>(2));
+  CHECK_EQ(receiver.stats().bytes, static_cast<std::uint64_t>(140));
+
+  // 未知流没有归属：只进全量。查单路时退回全量（回调方本来也不该拿它的账本）。
+  MediaHeader unknown{};
+  unknown.version = static_cast<std::uint8_t>(nycdesk::protocol::kProtocolVersion);
+  unknown.kind = static_cast<std::uint8_t>(MediaKind::Video);
+  unknown.frag_total = 1;
+  unknown.stream_id = 9;
+  std::vector<std::uint8_t> message(kMediaHeaderSize + 8, 0x33);
+  const std::array<std::uint8_t, kMediaHeaderSize> packed = PackMediaHeader(unknown);
+  std::memcpy(message.data(), packed.data(), kMediaHeaderSize);
+  CHECK_EQ(receiver.Push(MakeSpan(message.data(), message.size())), Status::Ok);
+  CHECK_EQ(receiver.stats().dropped_stream, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stream_stats(0).dropped_stream, static_cast<std::uint64_t>(0));
+  CHECK_EQ(receiver.stream_stats(1).dropped_stream, static_cast<std::uint64_t>(0));
+  CHECK_EQ(&receiver.stream_stats(9), &receiver.stats());
+}

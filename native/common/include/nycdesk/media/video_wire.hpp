@@ -10,7 +10,9 @@
 #define NYCDESK_MEDIA_VIDEO_WIRE_HPP_
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
+#include <cstddef>
 #include <optional>
 #include <vector>
 
@@ -44,6 +46,9 @@ Status SendEncodedFrame(transport::Channel& /*channel*/, const EncodedPacket& /*
                         std::uint32_t /*frame_id*/, std::uint32_t /*timestamp_ms*/,
                         std::uint16_t /*display_id*/, std::uint8_t /*stream_id*/);
 
+// 每路流各一份接收计数。为什么必须分路：客户端上报的 rate feedback 决定被控端**桌面**
+// 码率，把摄像头流量算进 recv_bytes 等于告诉被控端"链路凭空变宽了"——桌面该降档时不降，
+// 反过来摄像头把链路吃满时桌面也降不下来。两路流的诊断行同理，混在一起就没法读。
 struct VideoRecvStats {
   std::uint64_t frames{0};          // 成功取出并交给解码器的整帧数
   std::uint64_t bytes{0};           // 上述整帧的 Annex-B 字节数
@@ -97,7 +102,15 @@ class VideoReceiver {
 
   const VideoRecvStats& stats() const noexcept { return stats_; }
 
+  // 单路流的统计。流号超出槽位（协议只定义 0/1/2）时退回全量：那种流号本来就会被
+  // 组帧器判成未知流丢弃，不该让调用方拿到一份"看起来正常"的空账本。
+  const VideoRecvStats& stream_stats(std::uint8_t /*stream_id*/) const noexcept;
+
  private:
+  static constexpr std::size_t kStreamSlots = 4;
+
+  VideoRecvStats& StreamSlots(std::uint8_t /*stream_id*/) noexcept;
+
   SteadyClock clock_;
   FrameAssembler assembler_;
   VideoRecvStats stats_;
@@ -112,6 +125,7 @@ class VideoReceiver {
    * "序号重新计数"造成的天文数字误差。1 秒的跳空（30）远在阈值内，真丢包照常被记。
    */
   static constexpr std::uint32_t kMaxPlausibleGap = 300;
+  std::array<VideoRecvStats, kStreamSlots> stream_stats_{};
 };
 
 }  // namespace media

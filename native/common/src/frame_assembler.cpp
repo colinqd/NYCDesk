@@ -17,13 +17,38 @@ bool IsKeyframe(std::uint16_t flags) noexcept {
   return (flags & bit) != 0;
 }
 
-AssemblyResult MakeDropped(std::uint32_t frame_id, bool keyframe, DropReason reason) {
+AssemblyResult MakeDropped(std::uint8_t stream_id, std::uint32_t frame_id, bool keyframe,
+                          DropReason reason) {
   AssemblyResult result;
   result.status = AssemblyStatus::Dropped;
+  result.stream_id = stream_id;
   result.frame_id = frame_id;
   result.keyframe = keyframe;
   result.reason = reason;
   return result;
+}
+
+// 四类丢弃各自搬进一份账本。传 nullptr 表示这次丢弃没有归属（未知流）。
+void BumpDrop(AssemblyDropCounters* counters, DropReason reason) noexcept {
+  if (counters == nullptr) {
+    return;
+  }
+  switch (reason) {
+    case DropReason::Overflow:
+      ++counters->overflow;
+      break;
+    case DropReason::Timeout:
+      ++counters->timeout;
+      break;
+    case DropReason::TotalMismatch:
+      ++counters->mismatch;
+      break;
+    case DropReason::UnknownStream:
+      ++counters->stream;
+      break;
+    default:
+      break;
+  }
 }
 
 }  // namespace
@@ -100,7 +125,7 @@ void FrameAssembler::ExpireIfStale(std::uint64_t now_us) {
       continue;
     }
     RequestKeyframe(static_cast<std::uint8_t>(index), current.frame_id);
-    ++drop_counters_.timeout;
+    RecordDrop(DropReason::Timeout, &stream);
     stream.current.reset();
   }
 }
@@ -126,8 +151,12 @@ void FrameAssembler::EnforceBudget() {
     if (HeldBytes() <= config_.max_in_flight_bytes) {
       return;
     }
-    ++drop_counters_.overflow;
     if (!ready_.empty()) {
+      // ready_ 里的帧带着自己的 stream_id，丢掉时能准确记到那一路的账上。
+      const std::uint8_t dropped_stream = ready_.front().header.stream_id;
+      RecordDrop(DropReason::Overflow, dropped_stream < streams_.size()
+                                            ? &streams_[dropped_stream]
+                                            : nullptr);
       ready_.pop_front();
       continue;
     }
@@ -146,6 +175,7 @@ void FrameAssembler::EnforceBudget() {
     }
     RequestKeyframe(static_cast<std::uint8_t>(oldest_index),
                     streams_[oldest_index].current->frame_id);
+    RecordDrop(DropReason::Overflow, &streams_[oldest_index]);
     streams_[oldest_index].current.reset();
   }
 }
@@ -174,33 +204,33 @@ AssemblyResult FrameAssembler::OnPacket(const protocol::MediaHeader& header, Byt
   ExpireIfStale(now_us);
 
   if (payload.data == nullptr || payload.size == 0) {
-    return MakeDropped(header.frame_id, keyframe, DropReason::NoData);
+    return MakeDropped(header.stream_id, header.frame_id, keyframe, DropReason::NoData);
   }
   // 未知流：协议只定义 0/1（host→client）与 2（client→host）。放它进组帧状态，
   // 会让会话层为一个乱发的流号建出独立组帧器 —— 先拒，并把计数交给诊断行。
   if (header.stream_id > config_.max_known_stream_id ||
       header.stream_id >= streams_.size()) {
-    ++drop_counters_.stream;
-    return MakeDropped(header.frame_id, keyframe, DropReason::UnknownStream);
+    RecordDrop(DropReason::UnknownStream, nullptr);
+    return MakeDropped(header.stream_id, header.frame_id, keyframe, DropReason::UnknownStream);
   }
   if (header.frag_total == 0 || header.frag_index >= header.frag_total) {
-    return MakeDropped(header.frame_id, keyframe, DropReason::NoData);
+    return MakeDropped(header.stream_id, header.frame_id, keyframe, DropReason::NoData);
   }
   if (header.frag_total > config_.max_fragments) {
     RequestKeyframe(header.stream_id, header.frame_id);
-    ++drop_counters_.overflow;
-    return MakeDropped(header.frame_id, keyframe, DropReason::Overflow);
+    RecordDrop(DropReason::Overflow, &StateFor(header.stream_id));
+    return MakeDropped(header.stream_id, header.frame_id, keyframe, DropReason::Overflow);
   }
 
   StreamState& stream = StateFor(header.stream_id);
 
   // 迟到的旧帧不许顶掉正在重组的新帧；已交付帧的迟到分片也不许重新拼一遍。
   if (stream.current.has_value() && header.frame_id < stream.current->frame_id) {
-    return MakeDropped(header.frame_id, keyframe, DropReason::TooOld);
+    return MakeDropped(header.stream_id, header.frame_id, keyframe, DropReason::TooOld);
   }
   if (!stream.current.has_value() && stream.has_completed &&
       header.frame_id <= stream.last_completed_frame_id) {
-    return MakeDropped(header.frame_id, keyframe, DropReason::TooOld);
+    return MakeDropped(header.stream_id, header.frame_id, keyframe, DropReason::TooOld);
   }
 
   // 新帧开始：必要时先把旧帧判掉。
@@ -229,9 +259,9 @@ AssemblyResult FrameAssembler::OnPacket(const protocol::MediaHeader& header, Byt
   // 同一帧内 total 变了：对端串帧/重编码，当前帧不可信。
   if (header.frag_total != stream.current->frag_total) {
     RequestKeyframe(header.stream_id, header.frame_id);
-    ++drop_counters_.mismatch;
+    RecordDrop(DropReason::TotalMismatch, &stream);
     stream.current.reset();
-    return MakeDropped(header.frame_id, keyframe, DropReason::TotalMismatch);
+    return MakeDropped(header.stream_id, header.frame_id, keyframe, DropReason::TotalMismatch);
   }
 
   // 收到分片就说明「对端还在为这一帧送数据」，重复分片也算 —— 静默超时判的是
@@ -256,15 +286,16 @@ AssemblyResult FrameAssembler::OnPacket(const protocol::MediaHeader& header, Byt
   // 不该存在的东西（或调用方把上限压小了），整帧丢并要关键帧。
   if (stream.current->bytes > config_.max_frame_bytes) {
     RequestKeyframe(header.stream_id, stream.current->frame_id);
-    ++drop_counters_.overflow;
+    RecordDrop(DropReason::Overflow, &stream);
     stream.current.reset();
-    return MakeDropped(header.frame_id, keyframe, DropReason::Overflow);
+    return MakeDropped(header.stream_id, header.frame_id, keyframe, DropReason::Overflow);
   }
 
   if (stream.current->received < stream.current->frag_total) {
     EnforceBudget();
     if (!stream.current.has_value()) {
-      return MakeDropped(header.frame_id, keyframe, DropReason::Overflow);  // 已在 EnforceBudget 计数
+      // 已在 EnforceBudget 计数（它知道被丢的是哪一路）
+      return MakeDropped(header.stream_id, header.frame_id, keyframe, DropReason::Overflow);
     }
     AssemblyResult partial;
     partial.status = AssemblyStatus::Incomplete;
@@ -339,6 +370,20 @@ std::optional<AssembledFrame> FrameAssembler::TakeFrame() {
   AssembledFrame frame = std::move(ready_.front());
   ready_.pop_front();
   return frame;
+}
+
+void FrameAssembler::RecordDrop(DropReason reason, StreamState* stream) {
+  BumpDrop(&drop_counters_, reason);
+  if (stream != nullptr) {
+    BumpDrop(&stream->drops, reason);
+  }
+}
+
+const AssemblyDropCounters& FrameAssembler::drop_counters(std::uint8_t stream_id) const noexcept {
+  if (stream_id >= streams_.size()) {
+    return drop_counters_;  // 未知流只记在总量里
+  }
+  return streams_[stream_id].drops;
 }
 
 void FrameAssembler::Reset(DropReason reason) {

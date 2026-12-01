@@ -525,3 +525,49 @@ TEST(frame_assembler_stream_gap_requests_stream_scoped_keyframe) {
     CHECK_EQ(request->frame_id, static_cast<std::uint32_t>(13));
   }
 }
+
+// 丢弃计数必须按流归账：摄像头流的一次超时/错片，不能被读成「桌面在丢帧」。
+//
+// 为什么这条单测重要：被控端的码率自适应和客户端的 rate feedback 都拿桌面流的
+// 丢帧当信号。混在一起时，用户一开摄像头（自己的相机偶尔超时）桌面就跟着降档，
+// 而日志上看起来"是链路丢了桌面帧"——归因会彻底走偏。
+TEST(frame_assembler_drop_counters_are_attributed_per_stream) {
+  FakeClock clock;
+  FrameAssembler assembler(DefaultConfig(), clock);
+
+  // 摄像头流（1）开着一帧不收尾，静默超时：只该记到 stream 1 头上。
+  MediaHeader camera = MakeHeader(700, 0, 4, true);
+  camera.stream_id = 1;
+  const std::vector<std::uint8_t> payload = Payload(0x33, 32);
+  CHECK_EQ(assembler.OnPacket(camera, MakeSpan(payload.data(), payload.size())).status,
+           AssemblyStatus::Incomplete);
+  clock.AdvanceUs(121000);
+  (void)assembler.PollNack(clock.NowUs());  // 超时结算发生在 Pump 上，不是靠时间自己走
+  CHECK_EQ(assembler.drop_counters().timeout, static_cast<std::uint64_t>(1));
+  CHECK_EQ(assembler.drop_counters(1).timeout, static_cast<std::uint64_t>(1));
+  CHECK_EQ(assembler.drop_counters(0).timeout, static_cast<std::uint64_t>(0));
+
+  // 桌面流（0）分片数超上限：只记到 stream 0 的 overflow 上。
+  MediaHeader too_many = MakeHeader(701, 0, static_cast<std::uint16_t>(DefaultConfig().max_fragments + 1), false);
+  const AssemblyResult dropped = assembler.OnPacket(too_many, MakeSpan(payload.data(), payload.size()));
+  CHECK_EQ(dropped.status, AssemblyStatus::Dropped);
+  CHECK_EQ(dropped.reason, DropReason::Overflow);
+  CHECK_EQ(dropped.stream_id, static_cast<std::uint8_t>(0));
+  CHECK_EQ(assembler.drop_counters(0).overflow, static_cast<std::uint64_t>(1));
+  CHECK_EQ(assembler.drop_counters(1).overflow, static_cast<std::uint64_t>(0));
+
+  // 未知流没有归属：只进全量，不进任何一路。
+  MediaHeader unknown = MakeHeader(702, 0, 1, false);
+  unknown.stream_id = 7;
+  CHECK_EQ(assembler.OnPacket(unknown, MakeSpan(payload.data(), payload.size())).reason,
+           DropReason::UnknownStream);
+  CHECK_EQ(assembler.drop_counters().stream, static_cast<std::uint64_t>(1));
+  CHECK_EQ(assembler.drop_counters(0).stream, static_cast<std::uint64_t>(0));
+  CHECK_EQ(assembler.drop_counters(1).stream, static_cast<std::uint64_t>(0));
+
+  // 全量等于各路之和（未知流除外）：这条断言挡住「单路记了、全量漏记」这类漂移。
+  CHECK_EQ(assembler.drop_counters().timeout,
+           assembler.drop_counters(0).timeout + assembler.drop_counters(1).timeout);
+  CHECK_EQ(assembler.drop_counters().overflow,
+           assembler.drop_counters(0).overflow + assembler.drop_counters(1).overflow);
+}

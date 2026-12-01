@@ -233,7 +233,11 @@ class PeerSession {
 
   bool TakeFrame(const std::string& direction, std::vector<std::uint8_t>* assembled,
                  protocol::MediaHeader* header);
+  // 全量（两路流之和）与单路（0 桌面 / 1 摄像头）各一个入口：码率反馈与诊断行要用
+  // 单路口径，否则摄像头流量会被当成桌面的实收带宽。
   const media::VideoRecvStats* MediaStats(const std::string& direction) const;
+  const media::VideoRecvStats* MediaStats(const std::string& direction,
+                                          std::uint8_t stream_id) const;
 
   InputGrant& grant() noexcept { return grant_; }
   const InputGrant& grant() const noexcept { return grant_; }

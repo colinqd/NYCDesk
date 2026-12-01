@@ -442,6 +442,12 @@ const media::VideoRecvStats* PeerSession::MediaStats(const std::string& directio
   return item == receivers_.end() ? nullptr : &item->second->stats();
 }
 
+const media::VideoRecvStats* PeerSession::MediaStats(const std::string& direction,
+                                                     std::uint8_t stream_id) const {
+  const auto item = receivers_.find(direction);
+  return item == receivers_.end() ? nullptr : &item->second->stream_stats(stream_id);
+}
+
 void PeerSession::Close() {
   if (local_closed_) {
     return;
