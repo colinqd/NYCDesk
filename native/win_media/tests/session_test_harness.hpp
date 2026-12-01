@@ -91,6 +91,9 @@ inline std::unique_ptr<RunningHost> StartHost(const HostOptions& options, std::u
   config.tls_identity = options.tls_identity;
   config.tls_info = &host->info;
   config.stop_requested = &host->stop;
+  // 夹具不认证，且必须显式声明（2026-12-01，NYCD-82）：空 require_code 不再自动等于
+  // "跳过认证"。这些用例验的是会话/媒体/传输，不是身份，所以这里直说"我知道我在做什么"。
+  config.allow_unauthenticated = true;
   RunningHost* raw = host.get();
   raw->thread = std::thread([raw, config]() { raw->status = session::RunHost(config); });
   return host;

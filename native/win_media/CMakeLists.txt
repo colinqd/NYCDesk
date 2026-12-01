@@ -426,6 +426,14 @@ target_compile_options(session_recovery_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(session_recovery_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME session_recovery COMMAND session_recovery_test)
 
+# 认证闸门（2026-12-01，NYCD-82）：空配对码不再等于"跳过 SRP"。
+# 归在平台工程的理由同上：拒绝发生在 RunHost 里，而 RunHost 要真的 OpenListener。
+add_executable(host_auth_test tests/host_auth_test.cpp)
+target_include_directories(host_auth_test PRIVATE ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(host_auth_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(host_auth_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+add_test(NAME host_auth COMMAND host_auth_test)
+
 # ---------------------------------------------------------------------------
 # W2.1 渲染器回环测试（共享纹理句柄 / BGRA 往返 / NV12 60 帧 SSIM / Resize / 坏帧）
 # ---------------------------------------------------------------------------

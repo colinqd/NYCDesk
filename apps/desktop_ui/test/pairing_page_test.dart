@@ -159,6 +159,24 @@ void main() {
     expect(fake.calls, 1);
   });
 
+  // 2026-12-01（NYCD-82）：没有会话 pin 不再是"悄悄走明文"，而是一条用户看得懂的错误。
+  // 网关层已经钉住"连一次都不拨"（ffi_pairing_gateway_test），这里钉住"那句话真的上了屏"。
+  testWidgets('没有会话 pin：界面给出明确错误，不进入会话壳', (WidgetTester tester) async {
+    final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
+      () async => const PairingFailure(kSessionPinMissingWire),
+    ]);
+    await pumpPage(tester, fake);
+    await fillValid(tester);
+    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('pairingErrorText')), findsOneWidget);
+    expect(find.textContaining('本端没有该设备的会话 pin/证书'), findsOneWidget);
+    expect(find.textContaining('不会退回明文'), findsOneWidget);
+    expect(find.byKey(const Key('sessionShellPage')), findsNothing);
+    expect(fake.calls, 1);
+  });
+
   testWidgets('超时后重试成功', (WidgetTester tester) async {
     final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
       () async => const PairingTimeout(),

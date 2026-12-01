@@ -292,6 +292,8 @@ std::unique_ptr<RunningHost> StartHost(nycdesk::media::CaptureBackend* capture, 
   config.capture_preferred = CaptureLevel::GdiDesktop;
   config.capture_ladder.push_back(CaptureLevel::GdiDesktop);
   config.stop_requested = &host->stop;
+  // 同 session_test_harness.hpp：夹具不认证，显式声明（2026-12-01，NYCD-82）。
+  config.allow_unauthenticated = true;
   if (tweak) {
     tweak(config);
   }

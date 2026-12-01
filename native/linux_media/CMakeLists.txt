@@ -242,6 +242,9 @@ if(NYCDESK_LINUX_CAPTURE)
     device_identity_linux.cpp
     # 本用户标准目录（下载目录）：文件互传的默认落盘位置。
     user_dirs_linux.cpp
+    # 摄像头：本版如实报 NotSupported。没有它，host 的 --allow-camera 路径在 Linux 上
+    # 链接失败（符号以前只存在于 win_media/camera_mf.cpp）。
+    camera_linux.cpp
   )
   target_include_directories(nycdesk_linux_capture
     PUBLIC ${NYCDESK_COMMON_INCLUDE}

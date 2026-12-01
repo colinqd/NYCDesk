@@ -88,3 +88,27 @@ String _requestedValue() {
     return '';
   }
 }
+
+/// 会话通道**明文**开关（桌面主控端）。
+///
+/// 与 devtrust 同一条纪律：release 构建硬关闭 + 显式请求（`NYCDESK_ALLOW_PLAINTEXT=1`）。
+///
+/// 为什么是独立开关而不是复用 devtrust：devtrust 决定"身份值从哪来"，明文决定"没有身份时
+/// 是不是干脆不加密"。合成一个会让"想用开发 pin"顺手变成"顺便允许明文"，而这正是最不该
+/// 被顺带打开的东西（Android 侧 `DevTrust.allowPlaintext` 是同一个理由拆开的）。
+///
+/// 默认关，且关着的时候"没有 pin"是**拒绝**而不是明文（见 FfiPairingGateway）。
+bool allowInsecurePlaintext({
+  bool releaseBuild = kReleaseMode,
+  Map<String, String>? environment,
+}) {
+  if (releaseBuild) {
+    return false;
+  }
+  try {
+    final Map<String, String> env = environment ?? Platform.environment;
+    return env['NYCDESK_ALLOW_PLAINTEXT'] == '1';
+  } on Object {
+    return false;
+  }
+}

@@ -3535,16 +3535,21 @@ class MainActivity : Activity() {
                 val codeForSrp = ControllerAuth.srpCode(code, srpCode)
                 if (codeForSrp != null) {
                     when (val result = sess.srpHandshake(codeForSrp)) {
-                        is SessionClient.SrpResult.Ok ->
+                        is SessionClient.SrpResult.Ok -> {
                             Log.i(TAG, "srp_ok role=client")
+                            Log.i(TAG, "auth mode=srp role=client")
+                        }
                         // 对端没要求配对码：必须在日志里明写，别让"这次没做认证"变得看不出来。
-                        is SessionClient.SrpResult.NotRequired ->
+                        is SessionClient.SrpResult.NotRequired -> {
                             Log.w(TAG, "srp=not_required reason=host_sent_traffic_before_challenge")
+                            Log.w(TAG, "auth mode=unauthenticated reason=host_sent_traffic_before_challenge")
+                        }
                         is SessionClient.SrpResult.Failed ->
                             throw IOException("SRP 握手失败：${result.reason}")
                     }
                 } else {
                     Log.w(TAG, "srp=skipped reason=no_pair_code")
+                    Log.w(TAG, "auth mode=unauthenticated reason=no_pair_code")
                 }
 
                 val sessionRef = sess
@@ -3640,8 +3645,9 @@ class MainActivity : Activity() {
 
     /**
      * 建立 P2P 会话通道：有 session_pins 就走 TLS 1.3 + pin（轮换期逐条试），
-     * 没有就**显式明文**——不拿信令的 pins 顶替（那是另一张证书，用它校验等于没校验）。
+     * 没有就**拒绝**——不拿信令的 pins 顶替（那是另一张证书，用它校验等于没校验）。
      *
+     * 明文只剩调试构建 + 显式 intent 那一条（[SessionTransport.Mode.PlaintextDev]）。
      * 返回前把实际传输方式写进 [sessionTransportLabel]，界面直接显示它。
      */
     private fun connectSessionChannel(
@@ -3660,7 +3666,12 @@ class MainActivity : Activity() {
         )
         sessionBadge = decision.badge
         when (decision.mode) {
-            SessionTransport.Mode.Refused -> throw IOException(decision.error ?: "会话通道没有可信身份")
+            SessionTransport.Mode.Refused -> {
+                // 审计口径与宿主/桌面壳对齐（2026-12-01，NYCD-82）：一条会话有没有身份证据，
+                // 日志里必须能直接读出来，而不是从"没看到 srp_ok"里反推。
+                Log.w(TAG, "auth mode=refused reason=session_identity_missing")
+                throw IOException(decision.error ?: "会话通道没有可信身份")
+            }
             // 连接时 lookup 已经回来：这里再出现 Deferred 说明调用方没把 lookup 的结果带进来，
             // 那是接线错误，不是「身份还没到」。
             SessionTransport.Mode.Deferred ->

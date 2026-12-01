@@ -202,7 +202,7 @@ start_host() {  # <identity-dir> <settings-file> <log> [--pair-code <n> | 其它
   "$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" \
     --listen "127.0.0.1:$port" --advertise 127.0.0.1 \
     --identity-dir "$identity_dir" --settings-file "$settings_file" \
-    --echo-only --no-input --serve "$@" >"$WORK_DIR/$log" 2>&1 &
+    --echo-only --no-input --serve --allow-unauthenticated "$@" >"$WORK_DIR/$log" 2>&1 &
   HOST_PID=$!
   HOST_PIDS+=("$HOST_PID")
 }
@@ -247,7 +247,7 @@ HOST_B_PORT=$(pick_port)
 "$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" \
   --listen "127.0.0.1:$HOST_B_PORT" --advertise 127.0.0.1 \
   --identity-dir "$ID_B" --settings-file "$SETTINGS_B" \
-  --echo-only --no-input --serve --pair-code 123456 >"$WORK_DIR/host-b.log" 2>&1 &
+  --echo-only --no-input --serve --allow-unauthenticated --pair-code 123456 >"$WORK_DIR/host-b.log" 2>&1 &
 HOST_B_PID=$!
 wait_for_exit "$HOST_B_PID" 600 || fail "冲突的宿主没有自己退出（应 return 2，不许静默改随机码）"
 wait "$HOST_B_PID"
@@ -287,7 +287,7 @@ echo "pair-code-preset-e2e: 4) 设置文件损坏 → 告警 + 退出码 2（rev
 stop_host "$HOST_PID" || fail "无法停掉宿主"
 printf '{"version":1,"pair_code":"12' >"$(cygpath -u "$SETTINGS_A")"
 HOST_E_PORT=$(pick_port)
-"$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN"   --listen "127.0.0.1:$HOST_E_PORT" --advertise 127.0.0.1   --identity-dir "$ID_A" --settings-file "$SETTINGS_A"   --echo-only --no-input --serve >"$WORK_DIR/host-a3.log" 2>&1 &
+"$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN"   --listen "127.0.0.1:$HOST_E_PORT" --advertise 127.0.0.1   --identity-dir "$ID_A" --settings-file "$SETTINGS_A"   --echo-only --no-input --serve --allow-unauthenticated >"$WORK_DIR/host-a3.log" 2>&1 &
 HOST_E_PID=$!
 wait_for_exit "$HOST_E_PID" 300 || fail "设置文件损坏时宿主必须自己退出（不许带着空码去注册）"
 wait "$HOST_E_PID"
@@ -306,7 +306,7 @@ RESET_OUT=$("$HOST_BIN" --reset-pair-code --settings-file "$SETTINGS_A" 2>&1) ||
 grep -q 'pair_code=reset' <<<"$RESET_OUT" || fail "--reset-pair-code 没有打印成功：$RESET_OUT"
 [ ! -f "$(cygpath -u "$SETTINGS_A")" ] || fail "--reset-pair-code 之后设置文件仍然存在"
 HOST_F_PORT=$(pick_port)
-"$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN"   --listen "127.0.0.1:$HOST_F_PORT" --advertise 127.0.0.1   --identity-dir "$ID_A" --settings-file "$SETTINGS_A"   --echo-only --no-input --serve >"$WORK_DIR/host-a4.log" 2>&1 &
+"$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN"   --listen "127.0.0.1:$HOST_F_PORT" --advertise 127.0.0.1   --identity-dir "$ID_A" --settings-file "$SETTINGS_A"   --echo-only --no-input --serve --allow-unauthenticated >"$WORK_DIR/host-a4.log" 2>&1 &
 HOST_F_PID=$!
 wait_for_exit "$HOST_F_PID" 300 || fail "清除后无码启动必须自己退出（服务端不会替你发码）"
 wait "$HOST_F_PID"
@@ -338,7 +338,7 @@ ID_D="$(w "$WORK_DIR/identity-d")"
 HOST_D_PORT=$(pick_port)
 LOCALAPPDATA="$(w "$LOCALAPPDATA_DIR")" "$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" \
   --listen "127.0.0.1:$HOST_D_PORT" --advertise 127.0.0.1 \
-  --identity-dir "$ID_D" --echo-only --no-input --serve --pair-code 445566 \
+  --identity-dir "$ID_D" --echo-only --no-input --serve --allow-unauthenticated --pair-code 445566 \
   >"$WORK_DIR/host-d.log" 2>&1 &
 HOST_D_PID=$!
 HOST_PIDS+=("$HOST_D_PID")
@@ -357,7 +357,7 @@ stop_host "$HOST_D_PID" || fail "无法停掉默认路径场景的宿主"
 echo "pair-code-preset-e2e: 8) 直连带码：收下、忽略、明说"
 DIRECT_PORT=$(pick_port)
 ID_E="$(w "$WORK_DIR/identity-e")"
-"$HOST_BIN" --listen "127.0.0.1:$DIRECT_PORT" --identity-dir "$ID_E" --echo-only --no-input   --pair-code 778899 >"$WORK_DIR/host-direct-code.log" 2>&1 &
+"$HOST_BIN" --listen "127.0.0.1:$DIRECT_PORT" --identity-dir "$ID_E" --echo-only --no-input --allow-unauthenticated   --pair-code 778899 >"$WORK_DIR/host-direct-code.log" 2>&1 &
 HOST_E_PID=$!
 HOST_PIDS+=("$HOST_E_PID")
 wait_for_pattern "$WORK_DIR/host-direct-code.log" 'pair_code_ignored mode=direct' 300 ||

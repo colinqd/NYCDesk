@@ -61,6 +61,14 @@ TLS 1.3 + SPKI pin 校验；没有可信身份时的正确行为是**拒绝**，
    这是刻意的：手填代表用户当面核对过那个值，不该被静默覆盖；
 3. 若走签名 manifest（第 2 优先级），必须重新下发 manifest；内置 manifest 的客户端要发版。
 
+### 5.1 桌面壳的对齐（2026-12-01，NYCD-82）
+
+桌面主控端曾经是这张表里唯一的例外：`FfiPairingGateway` 在 `sessionPins` 为空时**静默降级为明文**
+（`ffi_pairing_gateway.dart`），对 TLS 宿主表现为 `SRP_TIMEOUT`、界面翻成「配对超时」。
+现在它和 Android 同口径：空 pin → `SESSION_PIN_MISSING`，老 DLL 没有 TLS 导出 → `SESSION_TLS_UNSUPPORTED`，
+两者都**不拨号**。明文只剩显式开发开关（`NYCDESK_ALLOW_PLAINTEXT=1`，release 构建恒为 false），
+打开时打一行刺眼告警。
+
 ## 6. 已知缺口
 
 - 第 3 条来源**没有 TOFU 记录**：每次配对都接受服务器说的 pin。要做到「换 pin 必须显式

@@ -67,6 +67,7 @@ fi
 # --echo-only：自动化绝不劫持真实键鼠。视频仍走真实「编码 → 分片 → 发送」路径。
 "$HOST_EXE" --listen 127.0.0.1:0 --print-port --video --fps 30 --bitrate 4000 --frames 400 \
   --stimulus-bmp "$(cygpath -w "$STIMULUS")" --echo-only --no-static-skip --drop-video-frames 15:3 \
+  --allow-unauthenticated \
   > "$HOST_LOG" 2>&1 &
 HOST_PID=$!
 

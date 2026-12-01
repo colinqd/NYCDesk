@@ -107,7 +107,7 @@ class _PairingPageState extends State<PairingPage> {
     _codeController = TextEditingController(text: _controller.code);
     if (widget.endpointStore != null) {
       // 即使走 NYCDESK_AUTOCONNECT，也必须先把配置里的 pin 读进来：地址可以被命令行覆盖，
-      // 身份（pin）不行——没有 pin 的会话通道只能退回明文，那不是自动连接的合理代价。
+      // 身份（pin）不行——没有 pin 就没有身份证据，连接会被拒绝（2026-12-01 起不再退回明文）。
       unawaited(_bootstrap());
     } else if (widget.autoHost != null && widget.autoPort != null) {
       _applyAutoConnect();
@@ -557,7 +557,7 @@ class _PairingPageState extends State<PairingPage> {
         '——换服务器必须同时换 pin（pin 是叶子证书公钥的指纹）。';
   }
 
-  /// 连接前能说清的**会话身份**事实：有几条、来自哪一层。没有时明说只能明文。
+  /// 连接前能说清的**会话身份**事实：有几条、来自哪一层。没有时明说连不上。
   ///
   /// 这里只报 `session_pins`：信令的 `pins` 证明不了会话对端是谁（两张不同的证书）。
   String _pinSummary() {
@@ -566,7 +566,7 @@ class _PairingPageState extends State<PairingPage> {
       return '读取端点配置中…';
     }
     if (resolved.spec.sessionPins.isEmpty) {
-      return '会话身份未配置（缺 session_pins）：会话通道将退回明文，无法校验被控端证书';
+      return '会话身份未配置（缺 session_pins）：无法建立 TLS 会话通道，连接会被拒绝';
     }
     return '${resolved.spec.sessionPins.length} 条 · 来源：${resolved.sessionPinSource.label}';
   }

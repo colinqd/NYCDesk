@@ -99,6 +99,8 @@ void PrintUsage() {
       "  --echo-only            只回声/只统计，不创建注入后端（自动化测试必用）\n"
       "  --max-messages <N>     处理 N 条后退出（0 = 不限，默认 0）\n"
       "  --require-code <6 位配对码> 会话前强制 SRP-6a 配对（客户端须给 --code）\n"
+      "  --allow-unauthenticated 显式声明本会话**不认证**（任何能连上端口的人都能看画面、发输入）。\n"
+      "                         不给 --require-code 也不给这一位时宿主拒绝启动（2026-12-01）\n"
       "  --print-state          每轮打印通道状态（诊断用）\n"
       "  --video                开启视频发送（捕获或激励图 → 编码 → 分片发送）\n"
       "  --fps <N>              视频帧率（默认 30）\n"
@@ -329,6 +331,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--require-code 不能为空\n");
         return 2;
       }
+      continue;
+    }
+    if (is("--allow-unauthenticated")) {
+      config.allow_unauthenticated = true;
       continue;
     }
     if (is("--print-state")) {
@@ -712,6 +718,18 @@ int main(int argc, char** argv) {
     }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);
     return 2;
+  }
+
+  // ---- 认证闸门（2026-12-01，NYCD-82）----
+  //
+  // 与 RunHost 里那道判据同一个函数，放在这里只是为了**早于任何副作用**：读设置文件、
+  // 建会话 TLS 身份、连信令注册都会让这台机器先"露面"，然后才被拒绝。
+  // 诊断类入口（--print-caps / --print-identity / --reset-*）不建立会话，因此不受约束。
+  const bool session_entry =
+      !config.print_caps && !print_identity && !reset_identity && !reset_pair_code;
+  if (session_entry && !nycdesk::session::HostAuthConfigured(config)) {
+    nycdesk::session::ReportHostAuthRefusal();
+    return 3;  // 3 = 被安全策略拒（不是网络故障，也不是参数拼错）
   }
 
   // ---- 分辨率 × 码率的硬地板（2026-12-01）----

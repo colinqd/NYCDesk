@@ -74,8 +74,17 @@ struct HostConfig {
   bool* link_lost{nullptr};
 
   // E2：非空时在会话主循环前强制 SRP-6a 配对，客户端必须持有同一 6 位配对码。
-  // 空 = 保持原有「无认证」行为，旧脚本/长稳不受影响。
   std::string require_code;
+  // 「本次会话不认证」的显式授权（2026-12-01，NYCD-82）。
+  //
+  // 空 require_code 以前等价于「跳过 SRP 并照常跑业务消息」——于是只要启动时不带
+  // --require-code，任何能连上端口的人都能看画面、发输入，而日志里看不出来。现在空码
+  // **不再**是一个可用的默认值：没有 require_code 就必须显式置这一位，否则 RunHost
+  // 直接拒绝启动（Status::InvalidArgument）。
+  //
+  // 这一位只能由**调用方在知道自己要什么**的时候置：宿主壳的 --allow-unauthenticated、
+  // 回环自测（peer --both）、协议单测的夹具。任何产品路径都不该把它当成默认值传。
+  bool allow_unauthenticated{false};
   // 注入后端（可空）。非空且 `echo_only == false` 时，收到的 Input 会经 InputPipeline 真正注入；
   // 以下三种情况调用 ReleaseAll()，避免远端断开后本地卡键：
   //   * 收到 Bye（立即）；
@@ -220,6 +229,16 @@ struct HostConfig {
   std::uint32_t drop_video_burst_period{0};
   std::uint32_t drop_video_burst_length{0};
 };
+
+// 本次配置是否说清了「怎么认证」：有配对码（SRP），或显式声明不认证。
+//
+// 抽成函数是因为它有两个调用点、判据必须完全一致：宿主壳用它**在副作用之前**拒绝启动
+// （建 TLS 身份、连信令、注册端口都算副作用），RunHost 用它兜底（FFI/peer/单测这些
+// 不经过壳的入口）。两处各写一份的话，迟早出现"壳放行、runner 拒绝"这种只有日志能看出来的分歧。
+bool HostAuthConfigured(const HostConfig& config) noexcept;
+
+// 打印「拒绝启动」的审计行与可照做的提示。壳与 RunHost 共用，避免两处文案漂移。
+void ReportHostAuthRefusal();
 
 // 返回 Ok = 正常跑完（或对端正常关闭）；其余为致命错误。
 Status RunHost(const HostConfig& config);

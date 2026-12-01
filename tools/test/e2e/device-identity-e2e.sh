@@ -141,7 +141,7 @@ start_host() {
   local log=$2
   shift 2
   "$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" --listen 127.0.0.1:0 \
-    --advertise 127.0.0.1 --identity-dir "$identity_dir" "$@" \
+    --advertise 127.0.0.1 --identity-dir "$identity_dir" --allow-unauthenticated "$@" \
     >"$WORK_DIR/$log" 2>&1 &
   local pid=$!
   for _ in $(seq 1 150); do
@@ -223,7 +223,7 @@ echo "device-identity-e2e: 5) 降级路径：身份拿不到时仍能注册，�
 #  文件系统故障不再影响身份，那条用例已经失去意义——它验的其实是旧实现的落盘失败。）
 env -u LOCALAPPDATA \
   "$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" --listen 127.0.0.1:0 \
-  --advertise 127.0.0.1 \
+  --advertise 127.0.0.1 --allow-unauthenticated \
   >"$WORK_DIR/host3.log" 2>&1 &
 HOST3_PID=$!
 for _ in $(seq 1 150); do
