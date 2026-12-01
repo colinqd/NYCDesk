@@ -437,6 +437,10 @@ class WinInput final : public InputBackend {
   Status MouseWheel(std::int16_t delta) override;
   Status MouseWheelX(std::int16_t delta) override;
   Status Key(ScanCode code, bool down, Modifiers modifiers) override;
+  // 这条键在当前布局下产不产字符（见 interfaces.hpp 该函数的注释）。
+  // 判据是「翻译」而不是「猜」：MapVirtualKey 拿虚拟键、ToUnicodeEx 拿字符，
+  // 两者都取**前台窗口所属线程的布局**——注入的键落在那儿，我们的线程布局可能已过期。
+  bool KeyProducesCharacter(ScanCode code, Modifiers modifiers) override;
   Status ReleaseAll() override;
   // 文本注入（session.text）：UTF-8 → UTF-16 → KEYEVENTF_UNICODE 逐码元注入。
   // 与 Key() 是两条不相交的通道：Key 走扫描码（受键盘布局约束），Text 走 Unicode

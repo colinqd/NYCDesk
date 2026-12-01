@@ -26,6 +26,7 @@ using nycdesk::RelDelta;
 using nycdesk::ScanCode;
 using nycdesk::Status;
 using nycdesk::input::InputPipeline;
+using nycdesk::input::kInputModifierShift;
 using nycdesk::input::ReleaseReason;
 using nycdesk::media::InputBackend;
 using nycdesk::protocol::Input;
@@ -133,6 +134,20 @@ class FakeInputBackend final : public InputBackend {
     calls.push_back(call);
     return fail_text;
   }
+
+  // 「这条键在这台机器的布局下产不产字符」。夹具默认 true（普通键盘上的普通键），
+  // 需要模拟死键 / 输入法组合 / 无字符键时置 false —— 那是文本那一份唯一能落地的情形。
+  bool KeyProducesCharacter(ScanCode code, Modifiers modifiers) override {
+    last_character_query_code = code;
+    last_character_query_modifiers = modifiers;
+    ++character_queries;
+    return key_produces_character;
+  }
+
+  bool key_produces_character{true};
+  ScanCode last_character_query_code{0};
+  Modifiers last_character_query_modifiers{};
+  std::uint64_t character_queries{0};
 
   std::vector<Call> calls;
   // 注入失败用；默认 Ok。
@@ -822,6 +837,57 @@ TEST(input_pipeline_text_covered_key_without_key_still_injects) {
   CHECK_EQ(backend.calls.size(), std::size_t{1});
   CHECK_EQ(backend.calls[0].kind, Call::Kind::Text);
   CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{0});
+}
+
+// 键注入过、但平台说它此刻**不产字符**（死键在等第二个键 / 前台挂着输入法 / 无字符键）：
+// 这时字符只在文本那一份里，丢掉它就是吞用户真打的字。判据必须是这个事实，
+// 不能退回「SendInput 收下了」——那正是死键与 IME 组合态下唯一出错的地方。
+TEST(input_pipeline_text_covered_key_kept_when_key_produces_no_character) {
+  FakeInputBackend backend;
+  backend.key_produces_character = false;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, true)), Status::Ok);   // A down 注入成功
+  CHECK_EQ(pipeline.Apply(MakeKey(2, 0x001E, false)), Status::Ok);  // A up 注入成功
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0, 0x001E)), Status::Ok);
+
+  // 文本必须真的注入：这条键没有产出字符。
+  CHECK_EQ(backend.calls.size(), std::size_t{3});
+  CHECK_EQ(backend.calls.back().kind, Call::Kind::Text);
+  CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{0});
+  CHECK_EQ(pipeline.text_kept_no_character(), std::uint64_t{1});
+}
+
+// 判「产不产字符」必须按**那条键注入时的修饰状态**翻译：Ctrl/AltGr 会改变结果，
+// 事后拿空修饰键去猜就会猜错（猜错的方向取决于键，两个方向都不可接受）。
+TEST(input_pipeline_text_covered_key_asks_with_injected_modifiers) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, true, kInputModifierShift)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeKey(2, 0x001E, false, kInputModifierShift)), Status::Ok);
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "A", 0, 0x001E)), Status::Ok);
+
+  CHECK(backend.character_queries >= 1u);
+  CHECK_EQ(backend.last_character_query_code, static_cast<ScanCode>(0x001E));
+  CHECK(backend.last_character_query_modifiers.shift);
+  CHECK(!backend.last_character_query_modifiers.ctrl);
+  CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{1});
+}
+
+// 没有凭据的文本（不是按键产生的）不该去问平台「这条键产不产字符」：那是一次无意义的
+// 系统调用，而且答案会被误当成凭据。
+TEST(input_pipeline_text_without_covered_key_never_queries_character) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0)), Status::Ok);
+
+  CHECK_EQ(backend.character_queries, std::uint64_t{0});
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
 }
 
 // 晚到的副本仍然是副本：Key 帧与上屏文本之间没有时间上界（发送队列背压、一次重连、

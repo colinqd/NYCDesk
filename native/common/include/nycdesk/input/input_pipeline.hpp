@@ -142,6 +142,9 @@ class InputPipeline {
   /** 按 covered_key 判为「同一物理键的副本」而丢弃的文本条数（宿主侧自保计数，不上线）。 */
   std::uint64_t text_dedup_dropped() const noexcept { return text_dedup_dropped_; }
 
+  /** 键注入过、但平台说「当时不产字符」而保留文本的次数（同上，不上线）。 */
+  std::uint64_t text_kept_no_character() const noexcept { return text_kept_no_character_; }
+
  private:
   Status ApplyMove(const protocol::Input& in);
   Status DeliverPendingMove();
@@ -192,18 +195,29 @@ class InputPipeline {
   std::deque<std::uint8_t> injected_tail_;
   std::uint64_t text_units_deleted_{0};
 
-  // 本会话内**真注入成功过**的按键（`ReleaseAll` 清空）。
+  // 本会话内**真注入成功过**的按键（`ReleaseAll` 清空），连同当时的修饰键状态。
   //
   // 记**集合**而不是「最近一条」：covered_key 说的是「这段上屏是 0x1E 这个物理键的副本」，
   // 而 0x1E 可能在本会话里注入过很多次。只记最近一条时，「按 A、再按 B、随后 A 的上屏
   // 副本才到」就判不出来（最近一条是 B），副本照打，远端多一个字符。集合记的是事实：
   // 这条键注入过没有，与它是不是「刚才那条」无关。
-  std::vector<ScanCode> injected_keys_;
+  //
+  // 修饰键跟着一起记：判「这条键产不产字符」要按**当时的**修饰状态翻译（Ctrl/AltGr
+  // 会改变结果），事后再猜就只能猜。
+  struct InjectedKey {
+    ScanCode code{};
+    Modifiers modifiers{};
+  };
+  std::vector<InjectedKey> injected_keys_;
   std::uint64_t text_dedup_dropped_{0};
+  // 键注入过、但平台说「这条键在当时的布局下不产字符」（死键 / 输入法组合 / 无字符键）
+  // 而**保留**了文本那一份的次数。没有这个计数，「为什么这次多了一个字符」就只能靠猜。
+  std::uint64_t text_kept_no_character_{0};
   bool logged_text_dedup_{false};
+  bool logged_text_kept_{false};
 
-  void NoteInjectedKey(ScanCode code);
-  bool WasKeyInjected(ScanCode code) const noexcept;
+  void NoteInjectedKey(ScanCode code, Modifiers modifiers);
+  const InjectedKey* FindInjectedKey(ScanCode code) const noexcept;
 
   void NoteKeyDown(std::uint16_t code, std::uint64_t now_us);
   void NoteKeyUp(std::uint16_t code) noexcept;

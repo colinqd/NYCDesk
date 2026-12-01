@@ -23,9 +23,12 @@
 
 #include "wheel_axis.hpp"
 
+#include <imm.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -219,6 +222,22 @@ bool IsScanCodeStillDown(ScanCode code) noexcept {
   }
   const UINT virtual_key = ::MapVirtualKeyW(virtual_scancode, MAPVK_VSC_TO_VK_EX);
   return IsVirtualKeyStillDown(static_cast<WORD>(virtual_key));
+}
+
+// 注入的键落在**焦点窗口**，所以翻译字符时要用那个窗口所属线程的布局：本线程的布局是
+// 进程创建时继承来的，用户切过输入法之后它就不再等于前台的实际布局。取不到就退回本线程。
+HKL ForegroundKeyboardLayout() noexcept {
+  const HWND foreground = ::GetForegroundWindow();
+  if (foreground != nullptr) {
+    const DWORD thread = ::GetWindowThreadProcessId(foreground, nullptr);
+    if (thread != 0) {
+      const HKL layout = ::GetKeyboardLayout(thread);
+      if (layout != nullptr) {
+        return layout;
+      }
+    }
+  }
+  return ::GetKeyboardLayout(0);
 }
 
 }  // namespace
@@ -511,6 +530,57 @@ Status WinInput::Key(ScanCode code, bool down, Modifiers modifiers) {
     pressed_keys_.erase(std::remove(pressed_keys_.begin(), pressed_keys_.end(), code), pressed_keys_.end());
   }
   return Status::Ok;
+}
+
+bool WinInput::KeyProducesCharacter(ScanCode code, Modifiers modifiers) {
+  if (!IsValidScanCode(code)) {
+    return false;
+  }
+  UINT virtual_scancode = ScanCodeByte(code);
+  if (IsExtendedScanCode(code)) {
+    virtual_scancode |= 0xE000u;
+  }
+  const UINT virtual_key = ::MapVirtualKeyW(virtual_scancode, MAPVK_VSC_TO_VK_EX);
+  if (virtual_key == 0) {
+    return false;  // 这个布局里没有这个扫描码：注入出去也不会出字符
+  }
+
+  const HKL layout = ForegroundKeyboardLayout();
+  // 前台挂着输入法时一律按「说不准」处理：注入的键会先被 IME 的组合缓冲接走，此刻不出
+  // WM_CHAR，字符要等用户选词时才上屏。这时若把文本那一份判成重复丢掉，就是吞用户的字。
+  if (::ImmIsIME(layout) != FALSE) {
+    return false;
+  }
+
+  // 修饰键按**本次事件声明**的状态置位；锁定键（CapsLock/NumLock）与其余位沿用本线程
+  // 当前状态 —— ToUnicodeEx 的翻译受它们影响，而协议不携带它们。
+  BYTE key_state[256] = {};
+  ::GetKeyboardState(key_state);
+  const auto set = [&key_state](int virtual_key_state, bool down) {
+    key_state[virtual_key_state] = down ? 0x80 : 0;
+  };
+  set(VK_SHIFT, modifiers.shift);
+  set(VK_CONTROL, modifiers.ctrl);
+  set(VK_MENU, modifiers.alt);
+  // 左右分开的那几项也要跟着走：某些布局按 VK_LSHIFT/VK_RCONTROL 判断状态。
+  set(VK_LSHIFT, modifiers.shift);
+  set(VK_RSHIFT, false);
+  set(VK_LCONTROL, modifiers.ctrl);
+  set(VK_RCONTROL, false);
+  set(VK_LMENU, modifiers.alt);
+  set(VK_RMENU, false);
+  set(VK_LWIN, modifiers.meta);
+  set(VK_RWIN, false);
+
+  wchar_t produced[8] = {};
+  // 返回值 < 0 是死键（在等第二个键），0 是「不产字符」。两者都按「还没产出字符」处理：
+  // 死键组合出来的那个字符只存在文本通道里，丢掉那一份就等于吞字。
+  //
+  // 副作用：ToUnicodeEx 会改写**本线程**的死键缓冲。宿主 worker 线程自己从不打字，
+  // 而注入落在前台窗口的输入队列里，所以这条副作用碰不到用户。
+  const int count = ::ToUnicodeEx(virtual_key, static_cast<UINT>(ScanCodeByte(code)), key_state,
+                                  produced, static_cast<int>(std::size(produced)), 0, layout);
+  return count > 0;
 }
 
 Status WinInput::Text(std::string_view utf8) {

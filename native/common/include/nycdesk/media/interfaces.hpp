@@ -163,6 +163,22 @@ class InputBackend {
   // 0xE04B 是错误写法（把 E0 前缀当高字节），实现必须拒收，不能静默注入成小键盘 4。
   // modifiers 描述**事件发生时**的修饰键状态，平台层只能抬起自己按下的修饰键。
   virtual Status Key(ScanCode code, bool down, Modifiers modifiers) = 0;
+  // 注入这条键，**这台机器当前的键盘布局会不会真的产出一个字符**。
+  //
+  // 为什么需要它：`SendInput` 的返回值只说明「系统收下了这批 INPUT」。死键（在等第二个键）、
+  // 无字符键（方向键 / F 键 / 小键盘锁住时的数字键）、以及前台窗口挂着输入法（注入的键进了
+  // IME 的组合缓冲，此刻不出 `WM_CHAR`）都会让「收下了」与「产出了字符」分成两件事。
+  // 被控端拿它判「这条上屏文本是不是那条按键的重复投递」——判错了要么远端多一个字符，
+  // 要么把用户真正打的字吞掉，所以判据必须是这个事实，不能是时间窗口。
+  //
+  // 默认实现返回 false（= 本平台说不准），这是**有意的方向**：调用方拿到 false 时保留文本
+  // 那一份，最坏结果是多一个字符；反过来才会吞掉用户输入。未适配的平台因此与改动前逐字节
+  // 一致（去重不发生），不会因为一次接口扩展把一个「能力探测」变成「所有实现都得改」。
+  virtual bool KeyProducesCharacter(ScanCode code, Modifiers modifiers) {
+    (void)code;
+    (void)modifiers;
+    return false;
+  }
   virtual Status ReleaseAll() = 0;
 
   // 文本注入（session.text 消费）：把一段**已上屏确定**的 UTF-8 文本注入当前焦点窗口。

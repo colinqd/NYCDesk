@@ -227,7 +227,9 @@ target_link_libraries(nycdesk_win_media
     # nycdesk_unlock_platform：本机助手服务的管道客户端（远程解锁）。它是 STATIC 且只被
     # 这个库用到，PUBLIC 是为了让两个薄壳与回环用例都拿到同一份定义。
     nycdesk_unlock_platform
-    d3d11 dxgi windowsapp user32 gdi32 shcore ole32 ws2_32
+    # imm32：ImmIsIME —— 前台挂着输入法时，注入的扫描码先进 IME 组合缓冲、此刻不出
+    # WM_CHAR；判断「这条键产不产字符」必须把这个事实算进去（见 input_win.cpp）。
+    d3d11 dxgi windowsapp user32 gdi32 shcore ole32 ws2_32 imm32
     # wtsapi32：会话锁状态观察（WTSRegisterSessionNotification / WTSQuerySessionInformation）。
     # 只有系统能回答「此刻这台机器的会话是不是锁着」——事件日志、LockApp 是否在跑都不算
     # （LockApp 可以常驻），所以这条依赖不能换成 user32 里的近似。
