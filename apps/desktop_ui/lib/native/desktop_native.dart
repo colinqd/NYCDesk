@@ -275,7 +275,7 @@ abstract class DesktopNative {
 }
 
 /// `nycdesk_ffi.dll` 上的实现。
-class FfiDesktopNative implements DesktopNative {
+class FfiDesktopNative implements DesktopNative, TransferChannel {
   FfiDesktopNative._(this._ffi) {
     _instance = _ffi.create();
     if (_instance == nullptr) {
@@ -291,15 +291,20 @@ class FfiDesktopNative implements DesktopNative {
   // 需要的数据一律用 nycdesk_frame_status 取快照。
 
   /// 文件通道是否可用（常驻会话 + 会话线程在跑）。0/false 时界面禁用入口。
+  @override
   bool get transferAvailable => _ffi.transferAvailable(_instance) != 0;
 
   /// 发起发送；返回原生事件 id（0 = 失败，原因在 lastError）。
+  @override
   int transferSend(String path) => _ffi.transferSend(_instance, path);
 
+  @override
   int transferAccept(int id, String directory) => _ffi.transferAccept(_instance, id, directory);
 
+  @override
   int transferReject(int id) => _ffi.transferReject(_instance, id);
 
+  @override
   int transferCancel(int id) => _ffi.transferCancel(_instance, id);
 
   void _onNativeEvent(Pointer<Void> ctx, int kind, Pointer<Uint8> payload, int len) {
@@ -407,6 +412,7 @@ class FfiDesktopNative implements DesktopNative {
   /// 这里的流在 Dart isolate 上派发 —— 与帧流同一条路。
   final StreamController<FfiTransferEvent> _transferEvents =
       StreamController<FfiTransferEvent>.broadcast();
+  @override
   Stream<FfiTransferEvent> get transferEvents => _transferEvents.stream;
   bool _disposed = false;
 

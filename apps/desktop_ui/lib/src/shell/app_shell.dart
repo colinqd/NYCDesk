@@ -25,6 +25,7 @@ import '../settings/log_buffer.dart';
 import '../settings/logs_page.dart';
 import '../settings/settings_page.dart';
 import '../settings/unlock_service_control.dart';
+import '../transfer/file_transfer.dart';
 import '../trust/desktop_trust.dart';
 import 'diagnostics_overlay.dart';
 import 'status_bar.dart';
@@ -70,6 +71,7 @@ class AppShell extends StatefulWidget {
     this.panelLayoutStore,
     this.initialTab = ShellTab.control,
     this.tabRequest,
+    this.fileTransfer,
   });
 
   /// 托盘菜单「设置」用它把壳切到设置页；null = 没人从外部切页（测试）。
@@ -77,6 +79,9 @@ class AppShell extends StatefulWidget {
 
   final PairingGateway gateway;
   final ControlledSessionController controlled;
+
+  /// 文件互传通道；null = 原生库没有 transfer 导出（或测试没注入），会话页禁用入口。
+  final FileTransferGateway? fileTransfer;
 
   final EndpointStore? endpointStore;
   final SettingsStore? settingsStore;
@@ -292,6 +297,7 @@ class _AppShellState extends State<AppShell> {
     // 直接嵌在 children 里会变成一坨看不出结构的嵌套调用。
     final Widget controlPage = PairingPage(
       gateway: widget.gateway,
+      fileTransfer: widget.fileTransfer,
       controller: _pairing,
       embedded: true,
       endpointStore: widget.endpointStore,
