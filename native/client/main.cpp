@@ -788,9 +788,14 @@ namespace {
 //
 // 为什么需要它：CRT 的 __fastfail（堆损坏、__security_check_cookie 失败、非法参数）**绕过 SEH**，
 // 进程会在不打印任何东西的情况下消失 —— 现场表现是「日志停在中途一行，没有 Bye、没有错误行，
-// netstat 显示连接仍然 ESTABLISHED」。VEH 在 fastfail 真正收尸之前**仍会被调用**，所以在这里把
-// 异常码、fastfail 子码、故障地址与所属模块写进 stderr：事后至少能回答「哪个 DLL 的哪一段」，
-// 而这正是没有 dump 时最先要回答的问题。
+// netstat 显示连接仍然 ESTABLISHED」。
+//
+// 这个处理器**只覆盖普通异常**：__fastfail 走 `int 29h` 直接交内核收尸，不通知 VEH、也不通知 SEH，
+// 所以 fastfail 那一类崩溃（含 MSVC 的 _invalid_parameter_handler）连这里也不会被调用。
+// 反过来说，**「stderr 里没有 fatal_exception 行」不能推出「不是崩溃」** —— 只有退出码
+// 0xC0000409（STATUS_STACK_BUFFER_OVERRUN，int 29h 的固定报告码，具体子码在 ExceptionInformation[0]）
+// 才是 fastfail 的指纹。普通异常则在这里把异常码、fastfail 子码、故障地址与所属模块写进 stderr：
+// 事后至少能回答「哪个 DLL 的哪一段」，而这正是没有 dump 时最先要回答的问题。
 // 只记录、不改变控制流：写完之后原样交回下一级处理（EXCEPTION_CONTINUE_SEARCH）。
 LONG CALLBACK LogFatalException(EXCEPTION_POINTERS* info) noexcept {
   if (info == nullptr || info->ExceptionRecord == nullptr) {
