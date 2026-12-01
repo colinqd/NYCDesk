@@ -988,6 +988,43 @@ int main(int argc, char** argv) {
       config.reference_bmp = argv[++index];
       continue;
     }
+    if (std::strcmp(flag, "--request-camera") == 0) {
+      config.request_camera = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-id") == 0 && index + 1 < argc) {
+      config.camera_id = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-size") == 0 && index + 1 < argc) {
+      unsigned width = 0;
+      unsigned height = 0;
+      if (std::sscanf(argv[++index], "%ux%u", &width, &height) != 2 || width < 16 || height < 16 ||
+          width > 1920 || height > 1080) {
+        std::fprintf(stderr, "--camera-size 需要 <W>x<H>（16..1920 / 16..1080），收到: %s",
+                     argv[index]);
+        return 2;
+      }
+      config.camera_width = static_cast<std::uint16_t>(width & ~1u);
+      config.camera_height = static_cast<std::uint16_t>(height & ~1u);
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-fps") == 0 && index + 1 < argc) {
+      config.camera_fps = static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-kbps") == 0 && index + 1 < argc) {
+      config.camera_kbps = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-frames") == 0 && index + 1 < argc) {
+      config.camera_frames = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--save-camera-frame") == 0 && index + 1 < argc) {
+      config.save_camera_frame = argv[++index];
+      continue;
+    }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);
     return 2;
   }

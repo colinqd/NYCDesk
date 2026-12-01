@@ -66,7 +66,7 @@ TEST(video_wire_send_fragments_carry_header_fields) {
   packet.frame_id = 7;
   packet.pts_us = 66000;
 
-  const Status sent = SendEncodedFrame(channel, packet, 7, 66, 0);
+  const Status sent = SendEncodedFrame(channel, packet, 7, 66, 0, 0);
   CHECK_EQ(sent, Status::Ok);
   CHECK_EQ(channel.messages.size(), static_cast<std::size_t>(3));
 
@@ -92,10 +92,34 @@ TEST(video_wire_send_fragments_carry_header_fields) {
   }
 }
 
+// 第二路流（摄像头）：发送侧必须把 stream_id 原样写进每一个分片，接收侧必须逐帧带回来。
+// 这条链断了的现象是「客户端把摄像头帧送进桌面解码器」—— 桌面流随之花屏。
+TEST(video_wire_stream_id_roundtrips) {
+  RecordingChannel channel;
+  std::vector<std::uint8_t> payload(100, 0x33);
+  EncodedPacket packet{};
+  packet.data = payload.data();
+  packet.size = payload.size();
+  packet.keyframe = true;
+  CHECK_EQ(SendEncodedFrame(channel, packet, 5, 10, 0, 1), Status::Ok);
+  CHECK_EQ(channel.messages.size(), static_cast<std::size_t>(1));
+
+  VideoReceiver receiver;
+  for (const std::vector<std::uint8_t>& message : channel.messages) {
+    CHECK_EQ(receiver.Push(MakeSpan(message.data(), message.size())), Status::Ok);
+  }
+  std::vector<std::uint8_t> assembled;
+  nycdesk::protocol::MediaHeader header{};
+  CHECK(receiver.TakeFrame(&assembled, &header));
+  CHECK_EQ(header.stream_id, static_cast<std::uint8_t>(1));
+  CHECK_EQ(header.frame_id, static_cast<std::uint32_t>(5));
+  CHECK_EQ(assembled.size(), payload.size());
+}
+
 TEST(video_wire_send_rejects_empty_packet) {
   nycdesk_test::RecordingChannel channel;
   EncodedPacket packet{};
-  CHECK_EQ(SendEncodedFrame(channel, packet, 0, 0, 0), Status::InvalidArgument);
+  CHECK_EQ(SendEncodedFrame(channel, packet, 0, 0, 0, 0), Status::InvalidArgument);
   CHECK(channel.messages.empty());
 }
 
@@ -109,7 +133,7 @@ TEST(video_wire_receiver_roundtrip) {
   packet.data = payload.data();
   packet.size = payload.size();
   packet.keyframe = true;
-  CHECK_EQ(SendEncodedFrame(channel, packet, 3, 99, 0), Status::Ok);
+  CHECK_EQ(SendEncodedFrame(channel, packet, 3, 99, 0, 0), Status::Ok);
 
   VideoReceiver receiver;
   for (const std::vector<std::uint8_t>& message : channel.messages) {
@@ -138,7 +162,7 @@ TEST(video_wire_receiver_assembles_large_keyframe) {
   packet.data = payload.data();
   packet.size = payload.size();
   packet.keyframe = true;
-  CHECK_EQ(SendEncodedFrame(channel, packet, 11, 5, 0), Status::Ok);
+  CHECK_EQ(SendEncodedFrame(channel, packet, 11, 5, 0, 0), Status::Ok);
   CHECK_EQ(channel.messages.size(), static_cast<std::size_t>(100));
 
   VideoReceiver receiver;
@@ -180,7 +204,7 @@ TEST(video_wire_receiver_slow_keyframe_at_real_pace_assembles) {
   packet.data = payload.data();
   packet.size = payload.size();
   packet.keyframe = true;
-  CHECK_EQ(SendEncodedFrame(channel, packet, 12, 7, 0), Status::Ok);
+  CHECK_EQ(SendEncodedFrame(channel, packet, 12, 7, 0, 0), Status::Ok);
   CHECK_EQ(channel.messages.size(), static_cast<std::size_t>(141));
 
   VideoReceiver receiver;

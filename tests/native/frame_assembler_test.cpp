@@ -18,6 +18,7 @@ using nycdesk::AssemblyStatus;
 using nycdesk::DropReason;
 using nycdesk::FakeClock;
 using nycdesk::FrameAssembler;
+using nycdesk::KeyframeRequest;
 using nycdesk::MakeSpan;
 using nycdesk::protocol::MediaHeader;
 
@@ -107,9 +108,9 @@ TEST(frame_assembler_total_mismatch_drops_and_requests_keyframe) {
   CHECK_EQ(assembler.drop_counters().mismatch, static_cast<std::uint64_t>(1));
   CHECK(!assembler.has_open_frame());
 
-  const std::optional<std::uint32_t> keyframe = assembler.PollKeyframeRequest();
+  const std::optional<KeyframeRequest> keyframe = assembler.PollKeyframeRequest();
   CHECK(keyframe.has_value());
-  CHECK_EQ(*keyframe, static_cast<std::uint32_t>(20));
+  CHECK_EQ(keyframe->frame_id, static_cast<std::uint32_t>(20));
   CHECK(!assembler.PollKeyframeRequest().has_value());  // 只报一次
 }
 
@@ -119,9 +120,9 @@ TEST(frame_assembler_large_gap_requests_keyframe) {
   CHECK_EQ(Feed(assembler, 10, 0, 2, 0x01, 2).status, AssemblyStatus::Incomplete);
   CHECK_EQ(Feed(assembler, 13, 0, 2, 0x02, 2).status, AssemblyStatus::Incomplete);  // 跳跃 3 > 2
 
-  const std::optional<std::uint32_t> keyframe = assembler.PollKeyframeRequest();
+  const std::optional<KeyframeRequest> keyframe = assembler.PollKeyframeRequest();
   CHECK(keyframe.has_value());
-  CHECK_EQ(*keyframe, static_cast<std::uint32_t>(13));
+  CHECK_EQ(keyframe->frame_id, static_cast<std::uint32_t>(13));
   CHECK(assembler.has_open_frame());
 }
 
@@ -137,10 +138,10 @@ TEST(frame_assembler_gap_after_completed_frame_requests_keyframe) {
   // 11/12 整帧丢失（一个分片都没到），13 到达。
   CHECK_EQ(Feed(assembler, 13, 0, 1, 0x02, 2).status, AssemblyStatus::Complete);
 
-  const std::optional<std::uint32_t> keyframe = assembler.PollKeyframeRequest();
+  const std::optional<KeyframeRequest> keyframe = assembler.PollKeyframeRequest();
   CHECK(keyframe.has_value());
   if (keyframe.has_value()) {
-    CHECK_EQ(*keyframe, static_cast<std::uint32_t>(13));
+    CHECK_EQ(keyframe->frame_id, static_cast<std::uint32_t>(13));
   }
   CHECK(!assembler.PollKeyframeRequest().has_value());  // 只报一次
 }
@@ -351,10 +352,10 @@ TEST(frame_assembler_idle_silence_still_drops_frame) {
   clock.AdvanceUs(121000);
   CHECK(!assembler.PollNack(clock.NowUs()).has_value());
   CHECK(!assembler.has_open_frame());
-  const std::optional<std::uint32_t> keyframe = assembler.PollKeyframeRequest();
+  const std::optional<KeyframeRequest> keyframe = assembler.PollKeyframeRequest();
   CHECK(keyframe.has_value());
   if (keyframe.has_value()) {
-    CHECK_EQ(*keyframe, static_cast<std::uint32_t>(302));
+    CHECK_EQ(keyframe->frame_id, static_cast<std::uint32_t>(302));
   }
   CHECK_EQ(assembler.drop_counters().timeout, static_cast<std::uint64_t>(1));
 }
@@ -445,4 +446,82 @@ TEST(frame_assembler_unknown_stream_is_dropped_and_counted) {
     CHECK(assembler.TakeFrame().has_value());
   }
   CHECK_EQ(assembler.drop_counters().stream, static_cast<std::uint64_t>(1));
+}
+
+// 两路流交错：桌面（0）与摄像头（1）共用一条通道，分片会交替到达。
+//
+// 这条用例守的是「多路流必须各有独立重组状态」：单槽实现会把后到的那一路的分片
+// 判成「同帧 frag_total 突变」（TotalMismatch）或「迟到的旧帧」（TooOld），
+// 现象是两路同时花屏，而 dropped 计数只在 mismatch/timeout 上涨 —— 事后极难归因。
+TEST(frame_assembler_interleaved_streams_do_not_mix) {
+  FakeClock clock;
+  FrameAssembler assembler(DefaultConfig(), clock);
+
+  // 两路都用 frame_id=900（同一时刻的两路帧号相同是最自然的形态）。
+  MediaHeader desktop = MakeHeader(900, 0, 2, false);
+  desktop.stream_id = 0;
+  MediaHeader camera = MakeHeader(900, 0, 2, true);
+  camera.stream_id = 1;
+  const std::vector<std::uint8_t> desktop_first = Payload(0x11, 40);
+  const std::vector<std::uint8_t> camera_first = Payload(0x22, 40);
+  CHECK_EQ(assembler.OnPacket(desktop, MakeSpan(desktop_first.data(), desktop_first.size())).status,
+           AssemblyStatus::Incomplete);
+  CHECK_EQ(assembler.OnPacket(camera, MakeSpan(camera_first.data(), camera_first.size())).status,
+           AssemblyStatus::Incomplete);
+  CHECK_EQ(assembler.drop_counters().mismatch, static_cast<std::uint64_t>(0));
+
+  MediaHeader desktop2 = MakeHeader(900, 1, 2, false);
+  desktop2.stream_id = 0;
+  const std::vector<std::uint8_t> desktop_second = Payload(0x33, 40);
+  CHECK_EQ(assembler.OnPacket(desktop2, MakeSpan(desktop_second.data(), desktop_second.size())).status,
+           AssemblyStatus::Complete);
+
+  MediaHeader camera2 = MakeHeader(900, 1, 2, true);
+  camera2.stream_id = 1;
+  const std::vector<std::uint8_t> camera_second = Payload(0x44, 40);
+  CHECK_EQ(assembler.OnPacket(camera2, MakeSpan(camera_second.data(), camera_second.size())).status,
+           AssemblyStatus::Complete);
+
+  // 两帧都必须完整交付，且各自带上自己的 stream_id（客户端据此选解码器）。
+  const std::optional<AssembledFrame> first = assembler.TakeFrame();
+  const std::optional<AssembledFrame> second = assembler.TakeFrame();
+  CHECK(first.has_value());
+  CHECK(second.has_value());
+  if (first.has_value() && second.has_value()) {
+    CHECK_EQ(first->header.stream_id, static_cast<std::uint8_t>(0));
+    CHECK_EQ(second->header.stream_id, static_cast<std::uint8_t>(1));
+    CHECK_EQ(first->payload.size(), static_cast<std::size_t>(80));
+    CHECK_EQ(second->payload.size(), static_cast<std::size_t>(80));
+    CHECK_EQ(first->payload[0], static_cast<std::uint8_t>(0x11));
+    CHECK_EQ(second->payload[0], static_cast<std::uint8_t>(0x22));
+    CHECK_EQ(first->payload[79], static_cast<std::uint8_t>(0x33));
+    CHECK_EQ(second->payload[79], static_cast<std::uint8_t>(0x44));
+    CHECK(second->keyframe);
+  }
+  CHECK(!assembler.TakeFrame().has_value());
+}
+
+// 跨帧跳跃的关键帧请求必须带上**那一**路的 stream_id：对桌面流请求 IDR 救不了摄像头流。
+TEST(frame_assembler_stream_gap_requests_stream_scoped_keyframe) {
+  FakeClock clock;
+  FrameAssembler assembler(DefaultConfig(), clock);  // frame_gap_drop = 2
+  const std::vector<std::uint8_t> payload = Payload(0x55, 32);
+
+  MediaHeader camera = MakeHeader(10, 0, 1, true);
+  camera.stream_id = 1;
+  CHECK_EQ(assembler.OnPacket(camera, MakeSpan(payload.data(), payload.size())).status,
+           AssemblyStatus::Complete);
+  CHECK(assembler.TakeFrame().has_value());
+
+  // 摄像头流整帧丢失 11/12，13 到达 → 请求关键帧，且必须是 stream 1。
+  MediaHeader camera_gap = MakeHeader(13, 0, 1, false);
+  camera_gap.stream_id = 1;
+  CHECK_EQ(assembler.OnPacket(camera_gap, MakeSpan(payload.data(), payload.size())).status,
+           AssemblyStatus::Complete);
+  const std::optional<KeyframeRequest> request = assembler.PollKeyframeRequest();
+  CHECK(request.has_value());
+  if (request.has_value()) {
+    CHECK_EQ(request->stream_id, static_cast<std::uint8_t>(1));
+    CHECK_EQ(request->frame_id, static_cast<std::uint32_t>(13));
+  }
 }

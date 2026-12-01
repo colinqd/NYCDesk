@@ -6,6 +6,7 @@
 //   顺带把 TCP 流量控制真正跑起来。
 
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/camera_wire.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -178,6 +179,31 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   decoder_owner.decoder = raw_decoder;
   media::VideoDecoder& decoder = *raw_decoder;
 
+  // 摄像头（schema_rev 21）：独立解码器 + 独立计数。request_camera=false 时整段不建，
+  // 老路径（含所有既有脚本）的行为逐字节不变。
+  VideoDecoderOwner camera_decoder_owner;
+  std::uint64_t camera_frames_done = 0;
+  std::uint64_t camera_bytes = 0;
+  std::uint64_t camera_decode_errors = 0;
+  std::uint64_t camera_fps_window_frames = 0;
+  std::uint64_t camera_first_frame_ms = 0;
+  std::uint64_t camera_start_sent_ms = 0;
+  bool camera_first_saved = false;
+  bool camera_streaming = false;
+  protocol::CameraState camera_last_state{};
+  if (config.request_camera) {
+    media::VideoDecoder* raw_camera_decoder = nullptr;
+    const Status camera_decoder_status =
+        media::CreateVideoDecoder(decoder_config, &raw_camera_decoder);
+    if (!IsOk(camera_decoder_status) || raw_camera_decoder == nullptr) {
+      // 摄像头解码器建不起来**不能**拖垮桌面会话：报出来、继续收桌面帧。
+      std::printf("camera_decoder ok=0 reason=%s\n", StatusName(camera_decoder_status));
+      std::fflush(stdout);
+    } else {
+      camera_decoder_owner.decoder = raw_camera_decoder;
+    }
+  }
+
   std::vector<std::uint8_t> reference_bgra;
   std::vector<std::uint8_t> reference_nv12;
   media::Nv12Layout reference_layout{};
@@ -260,6 +286,33 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     if (config.on_session_start) {
       try {
         config.on_session_start(start);
+      } catch (...) {
+      }
+    }
+  });
+  // 摄像头（schema_rev 21）：设备表与状态。状态行必须**无条件**打印 ——
+  // denied 是最需要被看见的一条，而它恰恰是最容易被"只处理成功"的代码吞掉的。
+  session.SetCameraListHandler([&config](const protocol::CameraList& list) {
+    PrintCameraListLine(list);
+    for (const protocol::CameraDevice& device : list.cameras) {
+      std::printf("camera_device id=%s name=%s formats=%u\n", device.camera_id.c_str(),
+                  device.name.c_str(), static_cast<unsigned>(device.formats.size()));
+    }
+    std::fflush(stdout);
+    if (config.on_camera_list) {
+      try {
+        config.on_camera_list(list);
+      } catch (...) {
+      }
+    }
+  });
+  session.SetCameraStateHandler([&config, &camera_last_state, &camera_streaming](const protocol::CameraState& state) {
+    camera_last_state = state;
+    camera_streaming = state.state == protocol::CameraStreamState::Streaming;
+    PrintCameraStateLine(state);
+    if (config.on_camera_state) {
+      try {
+        config.on_camera_state(state);
       } catch (...) {
       }
     }
@@ -372,6 +425,47 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     }
   };
 
+  // 摄像头帧的排空：与桌面 drain 分开，因为两者的「目标帧数 / 落盘 / 质量比较」语义不同
+  // （摄像头没有参考图与质量指标，也不该占桌面的 frames 计数）。
+  const auto drain_camera_decoded = [&]() {
+    if (camera_decoder_owner.decoder == nullptr) {
+      return;
+    }
+    for (;;) {
+      media::DecodedFrame frame{};
+      const Status taken = camera_decoder_owner.decoder->TakeFrame(&frame);
+      if (taken == Status::NotFound) {
+        break;
+      }
+      if (!IsOk(taken)) {
+        ++camera_decode_errors;
+        break;
+      }
+      if (camera_first_frame_ms == 0 && camera_start_sent_ms != 0) {
+        // 「camera_start 到首帧」是验收里唯一能被时钟量出来的延迟：起点是本端发请求，
+        // 终点是本端**解出**第一帧像素（不是收到第一个分片）。
+        const std::uint64_t now = NowMs(clock);
+        camera_first_frame_ms = now >= camera_start_sent_ms ? now - camera_start_sent_ms : 0;
+      }
+      ++camera_frames_done;
+      ++camera_fps_window_frames;
+      if (config.on_camera_frame) {
+        try {
+          config.on_camera_frame(frame);
+        } catch (...) {
+        }
+      }
+      if (!config.save_camera_frame.empty() && !camera_first_saved) {
+        const Status written = write_frame(frame, config.save_camera_frame);
+        if (!IsOk(written)) {
+          std::fprintf(stderr, "client: 写摄像头 BMP %s 失败（%s）\n",
+                       config.save_camera_frame.c_str(), StatusName(written));
+        }
+        camera_first_saved = true;
+      }
+    }
+  };
+
   const std::uint64_t run_budget_ms =
       config.receive_sec > 0 ? static_cast<std::uint64_t>(config.receive_sec) * 1000ull
                              : static_cast<std::uint64_t>(config.timeout_ms);
@@ -394,6 +488,25 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   std::uint64_t idle_accum_us = 0;
   std::uint64_t last_feedback_idle_us = 0;
   std::uint64_t idle_seen_frames = 0;
+  if (config.request_camera && camera_decoder_owner.decoder != nullptr) {
+    protocol::CameraStart request{};
+    request.camera_id = config.camera_id;
+    request.width = config.camera_width;
+    request.height = config.camera_height;
+    request.fps = config.camera_fps;
+    request.kbps = config.camera_kbps;
+    if (IsOk(session.SendCameraStart(request))) {
+      camera_start_sent_ms = NowMs(clock);
+      std::printf("camera_start_sent camera_id=%s width=%u height=%u fps=%u kbps=%u\n",
+                  request.camera_id.c_str(), static_cast<unsigned>(request.width),
+                  static_cast<unsigned>(request.height), static_cast<unsigned>(request.fps),
+                  static_cast<unsigned>(request.kbps));
+      std::fflush(stdout);
+    } else {
+      std::fprintf(stderr, "client: camera_start 发送失败\n");
+    }
+  }
+
   while (!has_frame_target || frames_done < config.frames) {
     const std::uint64_t now_ms = NowMs(clock);
     {
@@ -604,6 +717,29 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
                              1u << static_cast<unsigned>(protocol::MediaFlags::Keyframe))) != 0
               ? 1
               : 0;
+      if (header.stream_id == 1) {
+        // 第二路流（摄像头）：独立解码器，独立计数。没有摄像头解码器（未请求）时直接丢，
+        // 绝不能送进桌面解码器 —— 那会把桌面参考链打断，表现是「开了摄像头桌面就花屏」。
+        if (camera_decoder_owner.decoder == nullptr) {
+          continue;
+        }
+        Status camera_status = camera_decoder_owner.decoder->Decode(annexb, pts_us);
+        for (int retry = 0; camera_status == Status::Busy && retry < 100; ++retry) {
+          drain_camera_decoded();
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          camera_status = camera_decoder_owner.decoder->Decode(annexb, pts_us);
+        }
+        if (!IsOk(camera_status)) {
+          ++camera_decode_errors;
+          continue;
+        }
+        camera_bytes += annexb.size;
+        drain_camera_decoded();
+        if (config.camera_frames > 0 && camera_frames_done >= config.camera_frames) {
+          break;
+        }
+        continue;
+      }
       Status decoded_status = decoder.Decode(annexb, pts_us);
       for (int retry = 0; decoded_status == Status::Busy && retry < 100; ++retry) {
         drain_decoded();
@@ -654,6 +790,35 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       break;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  // 主动关摄像头：被控端的设备是独占资源，客户端退出必须让它立刻释放。
+  if (camera_streaming && !camera_last_state.camera_id.empty()) {
+    // 只在真的在推流且知道具体设备时发 stop：camera_id 必填（判别键），
+    // 空 id 会让这条消息在线上根本不成立。设备释放还有被控端会话结束这条兜底。
+    protocol::CameraStop stop{};
+    stop.camera_id = camera_last_state.camera_id;
+    stop.detail = "client closing";
+    (void)session.SendCameraStop(stop);
+    camera_streaming = false;
+  }
+  if (camera_decoder_owner.decoder != nullptr) {
+    (void)camera_decoder_owner.decoder->Flush();
+    drain_camera_decoded();
+    std::printf(
+        "camera_rx frames=%llu bytes=%llu first_frame_ms=%llu decode_errors=%llu state=%.*s "
+        "width=%u height=%u fps=%u kbps=%u\n",
+        static_cast<unsigned long long>(camera_frames_done),
+        static_cast<unsigned long long>(camera_bytes),
+        static_cast<unsigned long long>(camera_first_frame_ms),
+        static_cast<unsigned long long>(camera_decode_errors),
+        static_cast<int>(protocol::CameraStreamStateName(camera_last_state.state).size()),
+        protocol::CameraStreamStateName(camera_last_state.state).data(),
+        static_cast<unsigned>(camera_last_state.width),
+        static_cast<unsigned>(camera_last_state.height),
+        static_cast<unsigned>(camera_last_state.fps),
+        static_cast<unsigned>(camera_last_state.kbps));
+    std::fflush(stdout);
   }
 
   // Flush 可能再吐出一帧（MF 的 1 帧延迟），别把它丢掉。

@@ -70,9 +70,15 @@ enum class ErrorCode : std::uint8_t {
   PairCodeTaken = 27,
   // 新增：本服务器要求被控端自设配对码，注册请求未带 pair_code（去被控端设码后重试）
   PairCodeRequired = 28,
+  // 新增：本机没有可用摄像头（或请求的 camera_id 不存在）
+  CameraNoDevice = 29,
+  // 新增：摄像头被占用/初始化失败（设备被其它程序独占时可重试）
+  CameraBusy = 30,
+  // 新增：被控端未授权摄像头（默认拒绝；需被控端显式 --allow-camera，重试无意义）
+  CameraDenied = 31,
 };
 
-inline constexpr std::size_t kErrorCount = 28;
+inline constexpr std::size_t kErrorCount = 31;
 
 // ErrorCodeName 返回 wire 名（AUTH_FAILED 等，与 JSON 一致）。
 inline constexpr std::string_view ErrorCodeName(ErrorCode code) noexcept {
@@ -133,6 +139,12 @@ inline constexpr std::string_view ErrorCodeName(ErrorCode code) noexcept {
       return "PAIR_CODE_TAKEN";
     case ErrorCode::PairCodeRequired:
       return "PAIR_CODE_REQUIRED";
+    case ErrorCode::CameraNoDevice:
+      return "CAMERA_NO_DEVICE";
+    case ErrorCode::CameraBusy:
+      return "CAMERA_BUSY";
+    case ErrorCode::CameraDenied:
+      return "CAMERA_DENIED";
   }
   return "unknown";
 }
@@ -151,6 +163,7 @@ inline constexpr bool IsRetryable(ErrorCode code) noexcept {
     case ErrorCode::GrantDenied:
     case ErrorCode::LeaseExpired:
     case ErrorCode::RelayUnavailable:
+    case ErrorCode::CameraBusy:
       return true;
     default:
       return false;
@@ -179,6 +192,9 @@ inline constexpr bool IsAddedError(ErrorCode code) noexcept {
     case ErrorCode::RelayRejected:
     case ErrorCode::PairCodeTaken:
     case ErrorCode::PairCodeRequired:
+    case ErrorCode::CameraNoDevice:
+    case ErrorCode::CameraBusy:
+    case ErrorCode::CameraDenied:
       return true;
     default:
       return false;
@@ -244,13 +260,19 @@ inline constexpr std::string_view ErrorDescription(ErrorCode code) noexcept {
       return "新增：请求的自设配对码已被另一台在线被控端占用（换一个码重试；不许静默改成随机码）";
     case ErrorCode::PairCodeRequired:
       return "新增：本服务器要求被控端自设配对码，注册请求未带 pair_code（去被控端设码后重试）";
+    case ErrorCode::CameraNoDevice:
+      return "新增：本机没有可用摄像头（或请求的 camera_id 不存在）";
+    case ErrorCode::CameraBusy:
+      return "新增：摄像头被占用/初始化失败（设备被其它程序独占时可重试）";
+    case ErrorCode::CameraDenied:
+      return "新增：被控端未授权摄像头（默认拒绝；需被控端显式 --allow-camera，重试无意义）";
   }
   return "unknown";
 }
 
 // ParseErrorCode 解析 wire 名；未知取值返回 false。
 inline constexpr bool ParseErrorCode(std::string_view text, ErrorCode* out) noexcept {
-  constexpr std::array<std::string_view, 28> kNames{
+  constexpr std::array<std::string_view, 31> kNames{
       "AUTH_FAILED",
       "DEVICE_OFFLINE",
       "BUSY",
@@ -279,6 +301,9 @@ inline constexpr bool ParseErrorCode(std::string_view text, ErrorCode* out) noex
       "RELAY_REJECTED",
       "PAIR_CODE_TAKEN",
       "PAIR_CODE_REQUIRED",
+      "CAMERA_NO_DEVICE",
+      "CAMERA_BUSY",
+      "CAMERA_DENIED",
   };
   for (std::size_t index = 0; index < kNames.size(); ++index) {
     if (kNames[index] == text) {

@@ -34,7 +34,10 @@ enum ProtocolErrorCode {
   relayUnavailable('RELAY_UNAVAILABLE', retryable: true, added: true),
   relayRejected('RELAY_REJECTED', retryable: false, added: true),
   pairCodeTaken('PAIR_CODE_TAKEN', retryable: false, added: true),
-  pairCodeRequired('PAIR_CODE_REQUIRED', retryable: false, added: true);
+  pairCodeRequired('PAIR_CODE_REQUIRED', retryable: false, added: true),
+  cameraNoDevice('CAMERA_NO_DEVICE', retryable: false, added: true),
+  cameraBusy('CAMERA_BUSY', retryable: true, added: true),
+  cameraDenied('CAMERA_DENIED', retryable: false, added: true);
 
   const ProtocolErrorCode(this.wire, {required this.retryable, required this.added});
 
@@ -90,5 +93,8 @@ enum ProtocolErrorCode {
     ProtocolErrorCode.relayRejected: '新增：中继拒绝了本次授权（ERR bad_token / replay / superseded / role_taken / pair_timeout；同票重试无意义）',
     ProtocolErrorCode.pairCodeTaken: '新增：请求的自设配对码已被另一台在线被控端占用（换一个码重试；不许静默改成随机码）',
     ProtocolErrorCode.pairCodeRequired: '新增：本服务器要求被控端自设配对码，注册请求未带 pair_code（去被控端设码后重试）',
+    ProtocolErrorCode.cameraNoDevice: '新增：本机没有可用摄像头（或请求的 camera_id 不存在）',
+    ProtocolErrorCode.cameraBusy: '新增：摄像头被占用/初始化失败（设备被其它程序独占时可重试）',
+    ProtocolErrorCode.cameraDenied: '新增：被控端未授权摄像头（默认拒绝；需被控端显式 --allow-camera，重试无意义）',
       };
 }

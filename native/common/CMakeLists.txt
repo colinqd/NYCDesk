@@ -53,6 +53,11 @@ add_library(nycdesk_common STATIC
   src/session/file_transfer_client.cpp
   # CRC32C（文件块早失败）：纯查表实现，无平台依赖。
   src/crc32c.cpp
+  # 摄像头会话状态机（schema_rev 21）：同意判定 + 起停 + 带宽从属策略。纯逻辑，
+  # 平台后端由壳注入 —— MinGW 单测用合成后端把拒绝/无设备/被占用三条路径钉住。
+  src/session/camera_session.cpp
+  # 合成摄像头：没有镜头的机器也能跑第二路流的端到端验证（宿主 --camera-synthetic 显式选择）。
+  src/media/camera_synthetic.cpp
   src/media/bgra_to_nv12.cpp
   # NV12 → RGBA8：Linux 主控端的 CPU 渲染路径用（Flutter 的图像管线只吃 RGBA8888）。
   # 放 common 是因为它是跨平台的颜色口径，平台层不许各写一份。

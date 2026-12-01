@@ -37,9 +37,12 @@ bool LooksLikeMediaPacket(ByteSpan /*bytes*/) noexcept;
 //   * Busy（发送队列满）做 ≤5 次、间隔 1ms 的有限重试；仍失败则**原样返回 Busy**，
 //     由调用方决定丢弃并计入丢帧统计（本函数不吞错误，也不无限阻塞）。
 // display_id 自 schema v3 起进入 MediaHeader（offset 18），随每个分片一起发送。
+// stream_id 自 schema_rev 21 起必须由调用方**显式**给出：0 = 桌面，1 = 摄像头。
+// 不给默认值是有意的 —— 第二路流忘记填时，默认 0 会让摄像头帧混进桌面流，客户端
+// 拿它去解桌面解码器，画面不是花屏就是整个断掉，而线上没有任何字段能指认这个错误。
 Status SendEncodedFrame(transport::Channel& /*channel*/, const EncodedPacket& /*packet*/,
                         std::uint32_t /*frame_id*/, std::uint32_t /*timestamp_ms*/,
-                        std::uint16_t /*display_id*/);
+                        std::uint16_t /*display_id*/, std::uint8_t /*stream_id*/);
 
 struct VideoRecvStats {
   std::uint64_t frames{0};          // 成功取出并交给解码器的整帧数
@@ -83,14 +86,14 @@ class VideoReceiver {
   Status Push(ByteSpan /*packet*/);
 
   // 取一帧已拼好的 Annex-B；没有返回 false。
-  // header 回填该帧的包头（timestamp_ms 供解码器 pts 使用，frame_id/keyframe 供对账）。
+  // header 回填**该帧自己的**包头（stream_id 决定解到哪一路，timestamp_ms 供解码器 pts 使用）。
   bool TakeFrame(std::vector<std::uint8_t>* /*assembled*/, protocol::MediaHeader* /*header*/);
 
-  // 组帧器要求「立刻重同步」时返回触发请求的帧号（0 = 无具体帧号，例如会话重置）。
+  // 组帧器要求「立刻重同步」时返回触发请求的流号与帧号（frame_id 0 = 无具体帧号，例如会话重置）。
   // 为什么暴露在收包封装上而不是让上层自己拿 FrameAssembler：组帧器的判定必须只有一份，
   // 而把它变成线上消息的那一层（PeerSession）只认识 VideoReceiver。
   // 组帧器不认识协议消息 —— 它只说「要重同步」，说什么话由会话层决定。
-  std::optional<std::uint32_t> PollKeyframeRequest();
+  std::optional<KeyframeRequest> PollKeyframeRequest();
 
   const VideoRecvStats& stats() const noexcept { return stats_; }
 

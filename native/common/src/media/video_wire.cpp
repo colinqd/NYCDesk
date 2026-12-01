@@ -37,7 +37,7 @@ bool LooksLikeMediaPacket(ByteSpan bytes) noexcept {
 
 Status SendEncodedFrame(transport::Channel& channel, const EncodedPacket& packet,
                         std::uint32_t frame_id, std::uint32_t timestamp_ms,
-                        std::uint16_t display_id) {
+                        std::uint16_t display_id, std::uint8_t stream_id) {
   if (packet.data == nullptr || packet.size == 0) {
     return Status::InvalidArgument;
   }
@@ -69,6 +69,7 @@ Status SendEncodedFrame(transport::Channel& channel, const EncodedPacket& packet
     header.frag_total = static_cast<std::uint16_t>(total);
     header.timestamp_ms = timestamp_ms;
     header.display_id = display_id;
+    header.stream_id = stream_id;
 
     const std::array<std::uint8_t, protocol::kMediaHeaderSize> packed =
         protocol::PackMediaHeader(header);
@@ -140,7 +141,7 @@ Status VideoReceiver::Push(ByteSpan packet) {
   return Status::Ok;
 }
 
-std::optional<std::uint32_t> VideoReceiver::PollKeyframeRequest() {
+std::optional<KeyframeRequest> VideoReceiver::PollKeyframeRequest() {
   return assembler_.PollKeyframeRequest();
 }
 
@@ -153,7 +154,7 @@ bool VideoReceiver::TakeFrame(std::vector<std::uint8_t>* assembled, protocol::Me
     return false;
   }
   *assembled = std::move(frame->payload);
-  *header = completed_header_;
+  *header = frame->header;
   ++stats_.frames;
   stats_.bytes += assembled->size();
   if (frame->keyframe) {
