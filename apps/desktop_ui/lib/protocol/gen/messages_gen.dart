@@ -1076,6 +1076,9 @@ class Stats {
     this.rxDecodeFrames = 0,
     this.rxRenderFrames = 0,
     this.partialFrameDrops = 0,
+    this.lost = 0,
+    this.lateDropped = 0,
+    this.superseded = 0,
     this.idleMs = 0,
     this.adaptiveFloorKbps = 0,
   });
@@ -1170,6 +1173,15 @@ class Stats {
   /// `partial_frame_drops`（`u32`）：可选。接收侧主动丢弃的残帧数/秒（不是链路丢包）
   final int partialFrameDrops;
 
+  /// `lost`（`u32`）：可选。接收侧按序号跳空判定的真丢帧数/秒（唯一参与自适应的丢包量）
+  final int lost;
+
+  /// `late_dropped`（`u32`）：可选。接收侧开始收但没收完的帧数/秒（慢，不是丢）
+  final int lateDropped;
+
+  /// `superseded`（`u32`）：可选。接收侧被更新帧取代而丢弃的旧帧数/秒
+  final int superseded;
+
   /// `idle_ms`（`u32`）：可选。接收侧一帧整帧都没收到的时长（毫秒）
   final int idleMs;
 
@@ -1207,6 +1219,9 @@ class Stats {
         rxDecodeFrames: (json['rx_decode_frames'] as num?)?.toInt() ?? 0,
         rxRenderFrames: (json['rx_render_frames'] as num?)?.toInt() ?? 0,
         partialFrameDrops: (json['partial_frame_drops'] as num?)?.toInt() ?? 0,
+        lost: (json['lost'] as num?)?.toInt() ?? 0,
+        lateDropped: (json['late_dropped'] as num?)?.toInt() ?? 0,
+        superseded: (json['superseded'] as num?)?.toInt() ?? 0,
         idleMs: (json['idle_ms'] as num?)?.toInt() ?? 0,
         adaptiveFloorKbps: (json['adaptive_floor_kbps'] as num?)?.toInt() ?? 0,
       );
@@ -1242,6 +1257,9 @@ class Stats {
         'rx_decode_frames': rxDecodeFrames,
         'rx_render_frames': rxRenderFrames,
         'partial_frame_drops': partialFrameDrops,
+        'lost': lost,
+        'late_dropped': lateDropped,
+        'superseded': superseded,
         'idle_ms': idleMs,
         'adaptive_floor_kbps': adaptiveFloorKbps,
       };
@@ -2009,6 +2027,8 @@ class VideoFeedback {
     this.lostFrames = 0,
     this.idleMs = 0,
     this.partialFrameDrops = 0,
+    this.lateDropped = 0,
+    this.superseded = 0,
     this.rttMs = 0,
     this.streamId = 0,
   });
@@ -2034,6 +2054,12 @@ class VideoFeedback {
   /// `partial_frame_drops`（`u32`）：可选。本端**主动**丢弃的残帧数（在飞预算溢出）；是接收侧策略，不是链路丢包
   final int partialFrameDrops;
 
+  /// `late_dropped`（`u32`）：可选。本区间开始接收但未收完的帧数（组帧静默超时/分片错配）：慢，不是丢
+  final int lateDropped;
+
+  /// `superseded`（`u32`）：可选。本区间被更新帧取代而丢弃的旧帧数（在飞预算溢出）
+  final int superseded;
+
   /// `rtt_ms`（`u16`）：可选。本端估计的往返时延；0 = 未知（无输入通道时为 0，不许当成 0ms）
   final int rttMs;
 
@@ -2048,6 +2074,8 @@ class VideoFeedback {
         lostFrames: (json['lost_frames'] as num?)?.toInt() ?? 0,
         idleMs: (json['idle_ms'] as num?)?.toInt() ?? 0,
         partialFrameDrops: (json['partial_frame_drops'] as num?)?.toInt() ?? 0,
+        lateDropped: (json['late_dropped'] as num?)?.toInt() ?? 0,
+        superseded: (json['superseded'] as num?)?.toInt() ?? 0,
         rttMs: (json['rtt_ms'] as num?)?.toInt() ?? 0,
         streamId: (json['stream_id'] as num?)?.toInt() ?? 0,
       );
@@ -2060,6 +2088,8 @@ class VideoFeedback {
         'lost_frames': lostFrames,
         'idle_ms': idleMs,
         'partial_frame_drops': partialFrameDrops,
+        'late_dropped': lateDropped,
+        'superseded': superseded,
         'rtt_ms': rttMs,
         'stream_id': streamId,
       };

@@ -108,10 +108,9 @@ struct HostConfig {
   // 两个后端对「有没有新内容」的回答完全不同（capture_gdi.cpp 文件头写明了这条差异）。
   // 把判据放在拿到像素之后，两个后端就是同一条产品路径。
   bool static_skip{true};
-  // 静止时的心跳帧率：1 = 每秒补一帧（主控端信息面板不会显示 0 fps），0 = 一帧都不发。
-  std::uint16_t static_heartbeat_fps{1};
-  // 判据参数（脏块阈值/进静止的连续帧数/脏区包围盒宏块对齐），默认值见
-  // common/media/frame_change.hpp。
+  // 静止心跳（每秒补一帧）已删除（2026-12-01）：那一帧几乎总是 IDR，低码率下直接吃预算。
+  // 静止期的活性由 session.stats 与 TCP 本身承担，媒体帧只在画面真变了时发。
+  // 判据参数（脏块阈值/进静止的连续帧数/ROI 宏块对齐），默认值见 common/media/frame_change.hpp。
   media::ChangeConfig change;
   // ---- 文字区域保护（同一批）----
   //

@@ -54,6 +54,19 @@ struct VideoRecvStats {
   std::uint64_t dropped_timeout{0};
   std::uint64_t dropped_mismatch{0};
   std::uint64_t dropped_stream{0};
+
+  // ---- QoS 五类的接收侧口径（2026-12-01 P0：丢包判据重做）----
+  //
+  // 上面四类是**组帧器自己的**失败分类，回答"这一帧为什么没拼出来"。下面三类回答一个
+  // 完全不同的问题："这一帧到底是被链路丢了，还是"本来就没发"/"我们主动扔了"？
+  // adaptive 只认 `lost` —— 前两版把"这一秒收到的帧比期望少"当丢包，而期望值是编出来的
+  // （见 FeedbackGate 头注释），于是静止桌面被自己的心跳判成拥塞。
+  //
+  // 判据只来自**事实**：帧头里的 frame_id 是发送端给的单调序号，只有"收到了后继帧、
+  // 看到序号跳空"才说明中间那些帧真的没到。
+  std::uint64_t lost{0};           // 序号跳空（真丢）：收到了 12 号而上一帧是 9 号 → 丢 2
+  std::uint64_t late_dropped{0};   // 开始收但没收完（组帧静默超时 / 分片错配）—— 慢，不是丢
+  std::uint64_t superseded{0};     // 被更新的帧取代（在飞预算溢出，本端主动丢旧帧）
 };
 
 // 收包 → 组帧的薄封装：内部就是 FrameAssembler + 计数，**不重写组帧**。
@@ -86,6 +99,16 @@ class VideoReceiver {
   FrameAssembler assembler_;
   VideoRecvStats stats_;
   protocol::MediaHeader completed_header_{};
+  /** 上一个**拼成功**的帧序号，以及"是否已经有过一帧"（跳空判定的基线）。 */
+  std::uint32_t last_frame_id_{0};
+  bool have_last_frame_id_{false};
+  /**
+   * 序号跳空超过这个数就当"不连续"而不是"丢包"。
+   *
+   * 3 秒 × 30fps = 90；给到 300（10 秒 30fps）已经足够宽松，同时挡住重连/换源那种
+   * "序号重新计数"造成的天文数字误差。1 秒的跳空（30）远在阈值内，真丢包照常被记。
+   */
+  static constexpr std::uint32_t kMaxPlausibleGap = 300;
 };
 
 }  // namespace media

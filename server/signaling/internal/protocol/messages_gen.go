@@ -495,6 +495,9 @@ type Stats struct {
 	RxDecodeFrames     uint32  `json:"rx_decode_frames"`
 	RxRenderFrames     uint32  `json:"rx_render_frames"`
 	PartialFrameDrops  uint32  `json:"partial_frame_drops"`
+	Lost               uint32  `json:"lost"`
+	LateDropped        uint32  `json:"late_dropped"`
+	Superseded         uint32  `json:"superseded"`
 	IdleMs             uint32  `json:"idle_ms"`
 	AdaptiveFloorKbps  uint32  `json:"adaptive_floor_kbps"`
 }
@@ -872,6 +875,8 @@ type VideoFeedback struct {
 	LostFrames        uint32 `json:"lost_frames"`
 	IdleMs            uint32 `json:"idle_ms"`
 	PartialFrameDrops uint32 `json:"partial_frame_drops"`
+	LateDropped       uint32 `json:"late_dropped"`
+	Superseded        uint32 `json:"superseded"`
 	RTTMs             uint16 `json:"rtt_ms"`
 	StreamID          uint8  `json:"stream_id"`
 }

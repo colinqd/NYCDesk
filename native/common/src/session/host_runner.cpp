@@ -18,6 +18,7 @@
 #include "nycdesk/input/input_stats_throttle.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/adaptive_rate.hpp"
+#include "nycdesk/media/config_trace.hpp"
 #include "nycdesk/media/feedback_gate.hpp"
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/encoder.hpp"
@@ -241,11 +242,19 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t feedback_tx_mark = 0;
   bool feedback_skip_reported = false;
   bool adaptive_width_known = false;
+  // IDR 策略（2026-12-01）：静止期不许周期出 IDR。实测改前是 10 颗 / 5 分钟
+  // （每 30 帧一颗，1fps 心跳下约 30 秒一颗，1080p 每颗 11.7 KB）。
+  bool long_gop_active = false;
+  std::uint64_t last_idr_us = 0;
+  std::uint8_t base_keyframe_interval = 60;
   // 最近一条反馈里「接收侧」的几个数：stats 要转述给主控端（面板上要能分清谁丢的）。
   std::uint32_t last_rx_frames = 0;
   std::uint32_t last_rx_partial_drops = 0;
   std::uint32_t last_rx_idle_ms = 0;
   std::uint16_t last_rx_rtt_ms = 0;
+  std::uint32_t last_rx_lost = 0;
+  std::uint32_t last_rx_late_dropped = 0;
+  std::uint32_t last_rx_superseded = 0;
   std::uint64_t frames_dropped_stale = 0;
   std::uint64_t video_submitted = 0;
   // 编码器已经交出来的包数。它与 video_submitted 的差就是**队列深度**（喂进去但还没
@@ -311,6 +320,26 @@ Status RunHost(const HostConfig& config) {
     // 地板日志（Captain 2026-11-30）：只打「不降了」看不出为什么降不动。分成两行是因为
     // 「到了地板」与「本来就要降」是两种状态：前者需要人去调 --max-width 或查链路，
     // 后者是自适应正常干活。
+    // 三级诊断（Captain 2026-12-01 第 5 条）：每次生效值变化都把"设置值 → 生效值 →
+    // 实际输出"打出来，不一致就带原因。用户定位"200 kbps"时缺的就是这一行。
+    // 参数顺序按 ParamTrace 的声明序（C++17 没有指定初始化器）。
+    std::printf("%s\n", media::FormatParamTrace(media::ParamTrace{
+                            "bitrate_kbps", config.video_bitrate_kbps, target.kbps,
+                            adaptive.measured_kbps() == 0
+                                ? -1
+                                : static_cast<std::int64_t>(adaptive.measured_kbps()),
+                            "adaptive"})
+                            .c_str());
+    std::printf("%s\n", media::FormatParamTrace(media::ParamTrace{
+                            "fps", config.video_fps, target.fps, -1, "adaptive"})
+                            .c_str());
+    std::printf("%s\n",
+                media::FormatParamTrace(media::ParamTrace{
+                    "width",
+                    config.scale.max_width == 0 ? source_width : config.scale.max_width,
+                    target.width == 0 ? source_width : target.width, -1, "adaptive_resolution"})
+                    .c_str());
+    std::fflush(stdout);
     if (adaptive.last_floor_hit()) {
       std::printf("adaptive floor=%u reason=resolution_floor width_target=%u target_kbps=%u\n",
                   static_cast<unsigned>(adaptive.bitrate_floor_kbps()),
@@ -451,6 +480,7 @@ Status RunHost(const HostConfig& config) {
     encoder_config.target_bitrate_kbps = config.video_bitrate_kbps;
     encoder_config.max_bitrate_kbps = config.video_bitrate_kbps * 3u / 2u;
     encoder_config.keyframe_interval = 60;
+    base_keyframe_interval = encoder_config.keyframe_interval;
     media::VideoEncoder* raw_encoder = nullptr;
     const Status created = media::CreateVideoEncoder(encoder_config, &raw_encoder);
     if (IsOk(created) && raw_encoder != nullptr) {
@@ -848,6 +878,7 @@ Status RunHost(const HostConfig& config) {
       }
       if (packet.keyframe) {
         ++video_tx_keyframes;
+        last_idr_us = last_tx_us;
         // 关键帧字节数单独打一行：弱网下"关键帧多大"是判断这条链路能不能出画的第一手数字
         // （2026-11-30 的现场是 1080p/169 KB 对 24 KB/s 的链路）。GOP 60 帧，一行/2 秒，不吵。
         std::printf("video_keyframe frame_id=%u bytes=%u\n", packet.frame_id,
@@ -1102,15 +1133,16 @@ Status RunHost(const HostConfig& config) {
           ++edge_changed_frames;
         }
       }
-      const std::uint64_t heartbeat_interval_us =
-          config.static_heartbeat_fps == 0 ? 0 : 1000000ull / config.static_heartbeat_fps;
       const std::uint64_t gate_now_us = clock.NowUs();
-      const bool heartbeat_due =
-          heartbeat_interval_us == 0
-              ? false
-              : (last_tx_us == 0 || (gate_now_us > last_tx_us &&
-                                     gate_now_us - last_tx_us >= heartbeat_interval_us));
-      const bool must_send = change.changed || !change_detector.static_mode() || heartbeat_due ||
+      // 静止**不发媒体帧**（Captain 2026-12-01 第 4 条「静止心跳不再发全帧」）。
+      //
+      // 原来每秒补一帧"心跳"是为了让对端知道我还活着 —— 但这一帧几乎总是被编码器当成 IDR：
+      // 实测 5 分钟静止桌面出了 10–11 颗，每颗 11.7 KB（1080p 合成图；真实桌面按用户实测
+      // 是 60–120 KB）。在旧地板 200 kbps 下每颗就是 0.5–4.8 秒的预算 —— 这正是"画面糊 +
+      // 帧率塌到 4.3"的一半。活性改由会话层承担：`session.stats` 每秒一条、TCP 自身的
+      // 存活判定、主控端每秒的 video_feedback 都是双向的。媒体帧只在**画面真的变了**
+      // （或对端要 IDR、或首帧）时发。
+      const bool must_send = change.changed || !change_detector.static_mode() ||
                              forced_keyframe_pending || video_tx_frames == 0;
       if (!must_send) {
         if (from_capture) {
@@ -1128,6 +1160,20 @@ Status RunHost(const HostConfig& config) {
                       static_cast<unsigned>(change_detector.config().cell_threshold),
                       static_cast<unsigned long long>(video_tx_frames));
           std::fflush(stdout);
+          // IDR 按需（Captain 2026-12-01 第 4 条）：静止期的心跳只是"我还活着"，不是新画面，
+          // 一颗 1080p IDR 在 1200 kbps 下要吃掉近 0.1 秒的预算、在 200 kbps 下是 0.5 秒。
+          // 做法是把关键帧间距拉到上限 250 帧（1fps 心跳下 ≈ 4 分钟），退出静止时恢复；
+          // 恢复那一下本身会出 IDR，正好是"场景变了要重同步"想要的那一颗。
+          if (!long_gop_active && video_encoder.encoder != nullptr) {
+            media::EncoderConfig relaxed = encoder_config;
+            relaxed.keyframe_interval = 250;
+            if (IsOk(video_encoder.encoder->Configure(relaxed))) {
+              long_gop_active = true;
+              encoder_config.keyframe_interval = relaxed.keyframe_interval;
+              std::printf("keyframe_policy mode=static_manual interval=250\n");
+              std::fflush(stdout);
+            }
+          }
         } else if (skip_now_us - static_report_us >= 5000000ull) {
           // 每 5 秒一行心跳：长稳日志里能看出「静止了多久」，又不至于每秒刷屏。
           static_report_us = skip_now_us;
@@ -1146,6 +1192,17 @@ Status RunHost(const HostConfig& config) {
           change.changed || forced_keyframe_pending || !change_detector.static_mode();
       if (static_active && static_really_ended) {
         static_active = false;
+        if (long_gop_active && video_encoder.encoder != nullptr) {
+          media::EncoderConfig restored = encoder_config;
+          restored.keyframe_interval = base_keyframe_interval;
+          if (IsOk(video_encoder.encoder->Configure(restored))) {
+            long_gop_active = false;
+            encoder_config.keyframe_interval = restored.keyframe_interval;
+            std::printf("keyframe_policy mode=normal interval=%u\n",
+                        static_cast<unsigned>(restored.keyframe_interval));
+            std::fflush(stdout);
+          }
+        }
         const std::uint64_t silent_ms =
             last_tx_us == 0 ? 0 : (clock.NowUs() - last_tx_us) / 1000ull;
         // 字段名按产品口径写全（dirty_*）：这行是「静止了多久 + 哪里在变」的唯一现场，
@@ -1548,6 +1605,9 @@ Status RunHost(const HostConfig& config) {
     last_rx_partial_drops = feedback.partial_frame_drops;
     last_rx_idle_ms = feedback.idle_ms;
     last_rx_rtt_ms = feedback.rtt_ms;
+    last_rx_lost = feedback.lost_frames;
+    last_rx_late_dropped = feedback.late_dropped;
+    last_rx_superseded = feedback.superseded;
     media::FeedbackGateInput gate_input{};
     gate_input.static_active = static_active;
     gate_input.skipped_in_window = video_skipped_frames - feedback_skipped_mark;
@@ -1872,6 +1932,28 @@ Status RunHost(const HostConfig& config) {
   // 自适应目标的回报节拍（schema_rev 18）：1s 一次，且**只在自适应真的启用后**才发。
   // 固定码率的老客户端场景线上一字节都不多，与 rev 17 完全一致。
   std::uint64_t last_stats_push_ms = 0;
+  // 会话开始时的三级诊断（一次）：静止场景可能整场没有一次自适应变化，这几行是唯一的依据。
+  {
+    const media::AdaptiveTarget& t = adaptive.target();
+    std::printf("%s\n", media::FormatParamTrace(media::ParamTrace{
+                            "bitrate_kbps", config.video_bitrate_kbps, t.kbps, -1, nullptr})
+                            .c_str());
+    std::printf("%s\n", media::FormatParamTrace(media::ParamTrace{
+                            "fps", config.video_fps, t.fps, -1, nullptr})
+                            .c_str());
+    std::printf("%s\n",
+                media::FormatParamTrace(media::ParamTrace{
+                    "max_width",
+                    config.scale.max_width == 0 ? source_width : config.scale.max_width,
+                    t.width == 0 ? source_width : t.width, -1, nullptr})
+                    .c_str());
+    // 静止心跳不再是"每秒一帧"：现在是 0（完全不发媒体帧，活性交给会话层），
+    // 三级诊断照实说这件事，省得下一个人看日志时以为参数丢了。
+    std::printf("%s\n", media::FormatParamTrace(media::ParamTrace{
+                            "static_media_heartbeat_fps", 0, 0, -1, nullptr})
+                            .c_str());
+    std::fflush(stdout);
+  }
   std::uint64_t qos_last_push_ms = 0;
   std::uint64_t qos_last_capture = 0;
   std::uint64_t qos_last_submit = 0;
@@ -1927,6 +2009,9 @@ Status RunHost(const HostConfig& config) {
         stats.rx_frames = last_rx_frames;
         stats.rx_decode_frames = last_rx_frames;
         stats.partial_frame_drops = last_rx_partial_drops;
+        stats.lost = last_rx_lost;
+        stats.late_dropped = last_rx_late_dropped;
+        stats.superseded = last_rx_superseded;
         stats.idle_ms = last_rx_idle_ms;
         stats.rtt_ms = last_rx_rtt_ms;
         stats.adaptive_floor_kbps = adaptive.bitrate_floor_kbps();

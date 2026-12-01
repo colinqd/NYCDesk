@@ -469,6 +469,9 @@ rx_frames = { type = "u32", doc = "接收侧实测收到的整帧数/秒" }
 rx_decode_frames = { type = "u32", doc = "接收侧解码成功帧数/秒" }
 rx_render_frames = { type = "u32", doc = "接收侧实际上屏帧数/秒" }
 partial_frame_drops = { type = "u32", doc = "接收侧主动丢弃的残帧数/秒（不是链路丢包）" }
+lost = { type = "u32", doc = "接收侧按序号跳空判定的真丢帧数/秒（唯一参与自适应的丢包量）" }
+late_dropped = { type = "u32", doc = "接收侧开始收但没收完的帧数/秒（慢，不是丢）" }
+superseded = { type = "u32", doc = "接收侧被更新帧取代而丢弃的旧帧数/秒" }
 idle_ms = { type = "u32", doc = "接收侧一帧整帧都没收到的时长（毫秒）" }
 # 自适应：
 adaptive_floor_kbps = { type = "u32", doc = "当前分辨率档位的码率地板（0 = 未启用自适应）；目标码率停在这里说明是地板而不是链路" }
@@ -772,6 +775,12 @@ recv_frames = { type = "u32", doc = "本区间收到的完整帧数" }
 lost_frames = { type = "u32", doc = "本区间**已经开始但没收完**的帧数（组帧静默超时 + 分片错配）；空闲不计" }
 idle_ms = { type = "u32", doc = "本区间内一帧整帧都没收到的累计时长（毫秒）；被控端据此判断样本是否无信息" }
 partial_frame_drops = { type = "u32", doc = "本端**主动**丢弃的残帧数（在飞预算溢出）；是接收侧策略，不是链路丢包" }
+# QoS 五类（2026-12-01）：sent / received / late_dropped / lost / superseded。
+# 只有 lost 参与自适应；其余三类是给人看的（面板上要分得清"慢""我们扔了""真丢了"）。
+# 为什么 lost 必须由接收端的**序号跳空**判定：期望值不能由本端时钟推（本端不知道这一秒
+# 发送端打算发几帧），只有"收到了 12 号、上一帧是 9 号"这件事同时含发送端与接收端的事实。
+late_dropped = { type = "u32", doc = "本区间开始接收但未收完的帧数（组帧静默超时/分片错配）：慢，不是丢" }
+superseded = { type = "u32", doc = "本区间被更新帧取代而丢弃的旧帧数（在飞预算溢出）" }
 rtt_ms = { type = "u16", doc = "本端估计的往返时延；0 = 未知（无输入通道时为 0，不许当成 0ms）" }
 stream_id = { type = "u8", doc = "媒体流标识（schema v3 起区分多路流；0 为默认流）" }
 

@@ -399,11 +399,6 @@ int main(int argc, char** argv) {
       config.static_skip = false;
       continue;
     }
-    if (is("--static-heartbeat-fps") && has_value) {
-      config.static_heartbeat_fps =
-          static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 10));
-      continue;
-    }
     if (is("--static-cell-threshold") && has_value) {
       const unsigned long value = std::strtoul(argv[++index], nullptr, 10);
       config.change.cell_threshold = static_cast<std::uint8_t>(value > 255 ? 255 : value);

@@ -289,11 +289,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     // 往那一行里塞字段会让既有解析器在字段数对不上时静默丢整行。
     std::printf(
         "video_content dirty_block_count=%u dirty_area_ratio=%.4f dirty_bbox_area_ratio=%.4f "
-        "dirty_regions_count=%u dirty_motion_score=%.3f skipped_frames=%u bytes_saved=%llu\n",
+        "dirty_regions_count=%u dirty_motion_score=%.3f content_skip=%u bytes_saved=%llu\n",
         static_cast<unsigned>(stats.dirty_block_count), static_cast<double>(stats.dirty_area_ratio),
         static_cast<double>(stats.dirty_bbox_area_ratio),
         static_cast<unsigned>(stats.dirty_regions_count),
-        static_cast<double>(stats.dirty_motion_score), static_cast<unsigned>(stats.skipped_frames),
+        static_cast<double>(stats.dirty_motion_score), static_cast<unsigned>(stats.content_skip),
         static_cast<unsigned long long>(stats.bytes_saved));
     std::fflush(stdout);
   });
@@ -496,14 +496,18 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       //     会让被控端为一个不存在的拥塞降码率；
       //   * dropped_overflow（在飞预算溢出）：那是本端主动丢的残帧（解码跟不上/内存保护），
       //     归 partial_frame_drops，让面板上能分清"链路丢的"和"我们丢的"。
-      const std::uint64_t lost_now = live.dropped_timeout + live.dropped_mismatch;
-      const std::uint64_t lost_prev =
-          last_feedback_stats.dropped_timeout + last_feedback_stats.dropped_mismatch;
-      feedback.lost_frames = static_cast<std::uint32_t>(lost_now >= lost_prev ? lost_now - lost_prev : 0);
-      feedback.partial_frame_drops = static_cast<std::uint32_t>(
-          live.dropped_overflow >= last_feedback_stats.dropped_overflow
-              ? live.dropped_overflow - last_feedback_stats.dropped_overflow
+      // 五类口径（2026-12-01）：只有 lost（序号跳空）参与自适应。
+      feedback.lost_frames = static_cast<std::uint32_t>(
+          live.lost >= last_feedback_stats.lost ? live.lost - last_feedback_stats.lost : 0);
+      feedback.late_dropped = static_cast<std::uint32_t>(
+          live.late_dropped >= last_feedback_stats.late_dropped
+              ? live.late_dropped - last_feedback_stats.late_dropped
               : 0);
+      feedback.superseded = static_cast<std::uint32_t>(
+          live.superseded >= last_feedback_stats.superseded
+              ? live.superseded - last_feedback_stats.superseded
+              : 0);
+      feedback.partial_frame_drops = feedback.superseded;
       feedback.idle_ms = static_cast<std::uint32_t>((idle_accum_us - last_feedback_idle_us) / 1000ull);
       last_feedback_idle_us = idle_accum_us;
       feedback.interval_ms =
@@ -660,14 +664,17 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   const transport::ChannelStats rx_channel = channel.stats();
   std::printf(
       "video_rx frames=%llu bytes=%llu fps=%.1f keyframes=%llu dropped=%llu drop_overflow=%llu "
-      "drop_timeout=%llu drop_mismatch=%llu drop_stream=%llu decode_errors=%llu "
-      "assemble_errors=%llu reconnects=%llu\n",
+      "drop_timeout=%llu drop_mismatch=%llu drop_stream=%llu lost=%llu late_dropped=%llu "
+      "superseded=%llu decode_errors=%llu assemble_errors=%llu reconnects=%llu\n",
       static_cast<unsigned long long>(frames_done), static_cast<unsigned long long>(rx.bytes), fps,
       static_cast<unsigned long long>(rx.keyframes), static_cast<unsigned long long>(rx.dropped),
       static_cast<unsigned long long>(rx.dropped_overflow),
       static_cast<unsigned long long>(rx.dropped_timeout),
       static_cast<unsigned long long>(rx.dropped_mismatch),
       static_cast<unsigned long long>(rx.dropped_stream),
+      static_cast<unsigned long long>(rx.lost),
+      static_cast<unsigned long long>(rx.late_dropped),
+      static_cast<unsigned long long>(rx.superseded),
       static_cast<unsigned long long>(decode_errors),
       static_cast<unsigned long long>(rx.assemble_errors),
       static_cast<unsigned long long>(rx_channel.reconnects));
@@ -907,12 +914,15 @@ Status RunClient(const ClientConfig& config) {
     }
 
     while (next_to_send < config.count && next_to_send - received < kMaxInFlight) {
-      protocol::Input message{};
-      message.kind = protocol::InputKind::Key;
+      // 探针**不许是输入**（CREW.md 硬规则）：这里原来发的是真实 `Key A` 的输入消息，
+      // 宿主一旦带着真实注入后端起来，这个探针就会往用户当前的焦点窗口里打一个 a
+      // （2026-11-30「幽灵 a」事故的一条路径）。改成查「远程解锁服务真值」：
+      // 客户端发 UNLOCK_SERVICE_GET(22)、宿主回 UNLOCK_SERVICE_STATE(24) 并回显 seq，
+      // 一次问答照样证明控制通道双向可用，而且**不产生任何注入**。
+      protocol::UnlockServiceGet message{};
+      message.action = protocol::ControlAction::UnlockServiceGet;
       message.seq = next_to_send;
-      message.down = true;
-      message.scan_code = static_cast<std::uint16_t>(0x001Eu);  // A 键：契约 §4 的非扩展例子
-      const std::string encoded = protocol::EncodeInput(message);
+      const std::string encoded = protocol::EncodeUnlockServiceGet(message);
       const Status sent = channel->SendMessage(
           MakeSpan(reinterpret_cast<const std::uint8_t*>(encoded.data()), encoded.size()));
       if (sent == Status::Busy) {
@@ -937,24 +947,23 @@ Status RunClient(const ClientConfig& config) {
         return polled;
       }
       const std::string_view body(reinterpret_cast<const char*>(incoming.data()), incoming.size());
-      protocol::Input echo{};
-      if (!protocol::DecodeInput(body, &echo)) {
-        // 诊断通道（input_stats / input_ack）与回声共用同一条 rx 队列。它们不是回声，
-        // 却被 DecodeInput 拒绝；早先这里直接判失败，于是"host 每 kAckSample 条推一条 ack"
-        // 就让 count 过百的会话一律红（2026-11-26 在 main 的产物上复现过）。
+      protocol::UnlockServiceState reply{};
+      if (!protocol::DecodeUnlockServiceState(body, &reply)) {
+        // 会话通道上还有别的推送（锁状态、解锁服务状态变更、诊断通道）。它们不是本探针的
+        // 回包，跳过；早先这里一律判失败，于是"宿主每秒推一条状态"就把长会话打成红。
         if (protocol::LooksLikeInputStats(body) || protocol::LooksLikeInputAck(body) ||
-            protocol::LooksLikeSessionControl(body)) {
+            protocol::LooksLikeSessionControl(body) || protocol::LooksLikeLockState(body)) {
           continue;
         }
-        std::fprintf(stderr, "client: 回声无法解码（%zu 字节）\n", incoming.size());
+        std::fprintf(stderr, "client: 探针回包无法解码（%zu 字节）\n", incoming.size());
         return Status::Internal;
       }
-      if (echo.seq != expected_seq) {
+      if (reply.seq != expected_seq) {
         ordered = false;
-        std::fprintf(stderr, "client: 顺序错乱（期望 seq=%u，实际 %u）\n", expected_seq, echo.seq);
+        std::fprintf(stderr, "client: 顺序错乱（期望 seq=%u，实际 %u）\n", expected_seq, reply.seq);
       }
-      if (static_cast<std::size_t>(echo.seq) < sent_us.size()) {
-        rtt.Add(sent_us[echo.seq], clock.NowUs());
+      if (static_cast<std::size_t>(reply.seq) < sent_us.size()) {
+        rtt.Add(sent_us[reply.seq], clock.NowUs());
       }
       ++expected_seq;
       ++received;

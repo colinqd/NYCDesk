@@ -1085,6 +1085,9 @@ struct Stats {
   std::uint32_t rx_decode_frames{};
   std::uint32_t rx_render_frames{};
   std::uint32_t partial_frame_drops{};
+  std::uint32_t lost{};
+  std::uint32_t late_dropped{};
+  std::uint32_t superseded{};
   std::uint32_t idle_ms{};
   std::uint32_t adaptive_floor_kbps{};
   static constexpr MsgID kMessageId = MsgID::Stats;
@@ -1241,6 +1244,8 @@ struct VideoFeedback {
   std::uint32_t lost_frames{};
   std::uint32_t idle_ms{};
   std::uint32_t partial_frame_drops{};
+  std::uint32_t late_dropped{};
+  std::uint32_t superseded{};
   std::uint16_t rtt_ms{};
   std::uint8_t stream_id{};
   static constexpr MsgID kMessageId = MsgID::VideoFeedback;

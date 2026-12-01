@@ -30,7 +30,7 @@ class MsgVideoFeedbackTest {
         assertEquals(
             setOf(
                 "recv_bytes", "interval_ms", "recv_frames", "lost_frames", "rtt_ms", "stream_id",
-                "idle_ms", "partial_frame_drops",
+                "idle_ms", "partial_frame_drops", "late_dropped",
             ),
             map.keys.map { it.toString() }.toSet(),
         )

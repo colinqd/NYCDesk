@@ -1280,15 +1280,33 @@ inline Status DecodeStatsEx(std::string_view text, Stats* out) {
       return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
     }
   }
-  const json::Value* node30 = root.Find("idle_ms");
+  const json::Value* node30 = root.Find("lost");
   if (node30 != nullptr && !node30->IsNull()) {
-    if (!node30->AsU32(&value.idle_ms)) {
+    if (!node30->AsU32(&value.lost)) {
       return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
     }
   }
-  const json::Value* node31 = root.Find("adaptive_floor_kbps");
+  const json::Value* node31 = root.Find("late_dropped");
   if (node31 != nullptr && !node31->IsNull()) {
-    if (!node31->AsU32(&value.adaptive_floor_kbps)) {
+    if (!node31->AsU32(&value.late_dropped)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node32 = root.Find("superseded");
+  if (node32 != nullptr && !node32->IsNull()) {
+    if (!node32->AsU32(&value.superseded)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node33 = root.Find("idle_ms");
+  if (node33 != nullptr && !node33->IsNull()) {
+    if (!node33->AsU32(&value.idle_ms)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node34 = root.Find("adaptive_floor_kbps");
+  if (node34 != nullptr && !node34->IsNull()) {
+    if (!node34->AsU32(&value.adaptive_floor_kbps)) {
       return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
     }
   }
@@ -1333,6 +1351,9 @@ inline std::string EncodeStats(const Stats& value) {
   root.Set("rx_decode_frames", json::Value::MakeU64(static_cast<std::uint64_t>(value.rx_decode_frames)));
   root.Set("rx_render_frames", json::Value::MakeU64(static_cast<std::uint64_t>(value.rx_render_frames)));
   root.Set("partial_frame_drops", json::Value::MakeU64(static_cast<std::uint64_t>(value.partial_frame_drops)));
+  root.Set("lost", json::Value::MakeU64(static_cast<std::uint64_t>(value.lost)));
+  root.Set("late_dropped", json::Value::MakeU64(static_cast<std::uint64_t>(value.late_dropped)));
+  root.Set("superseded", json::Value::MakeU64(static_cast<std::uint64_t>(value.superseded)));
   root.Set("idle_ms", json::Value::MakeU64(static_cast<std::uint64_t>(value.idle_ms)));
   root.Set("adaptive_floor_kbps", json::Value::MakeU64(static_cast<std::uint64_t>(value.adaptive_floor_kbps)));
   return json::Write(root);
@@ -2426,15 +2447,27 @@ inline Status DecodeVideoFeedbackEx(std::string_view text, VideoFeedback* out) {
       return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
     }
   }
-  const json::Value* node7 = root.Find("rtt_ms");
+  const json::Value* node7 = root.Find("late_dropped");
   if (node7 != nullptr && !node7->IsNull()) {
-    if (!node7->AsU16(&value.rtt_ms)) {
+    if (!node7->AsU32(&value.late_dropped)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node8 = root.Find("superseded");
+  if (node8 != nullptr && !node8->IsNull()) {
+    if (!node8->AsU32(&value.superseded)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node9 = root.Find("rtt_ms");
+  if (node9 != nullptr && !node9->IsNull()) {
+    if (!node9->AsU16(&value.rtt_ms)) {
       return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
     }
   }
-  const json::Value* node8 = root.Find("stream_id");
-  if (node8 != nullptr && !node8->IsNull()) {
-    if (!node8->AsU8(&value.stream_id)) {
+  const json::Value* node10 = root.Find("stream_id");
+  if (node10 != nullptr && !node10->IsNull()) {
+    if (!node10->AsU8(&value.stream_id)) {
       return Status::InvalidArgument;  // u8 取值失败（类型不符 / 越界）
     }
   }
@@ -2456,6 +2489,8 @@ inline std::string EncodeVideoFeedback(const VideoFeedback& value) {
   root.Set("lost_frames", json::Value::MakeU64(static_cast<std::uint64_t>(value.lost_frames)));
   root.Set("idle_ms", json::Value::MakeU64(static_cast<std::uint64_t>(value.idle_ms)));
   root.Set("partial_frame_drops", json::Value::MakeU64(static_cast<std::uint64_t>(value.partial_frame_drops)));
+  root.Set("late_dropped", json::Value::MakeU64(static_cast<std::uint64_t>(value.late_dropped)));
+  root.Set("superseded", json::Value::MakeU64(static_cast<std::uint64_t>(value.superseded)));
   root.Set("rtt_ms", json::Value::MakeU64(static_cast<std::uint64_t>(value.rtt_ms)));
   root.Set("stream_id", json::Value::MakeU64(static_cast<std::uint64_t>(value.stream_id)));
   return json::Write(root);

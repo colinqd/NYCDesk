@@ -113,6 +113,7 @@ add_library(nycdesk_common STATIC
   # 盯的正是这类「MinGW 绿、发布构建炸」）。
   ${NYCDESK_COMMON_DIR}/src/media/frame_scale.cpp
   ${NYCDESK_COMMON_DIR}/src/media/feedback_gate.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/config_trace.cpp
   ${NYCDESK_COMMON_DIR}/src/session/inject_gate.cpp
   ${NYCDESK_COMMON_DIR}/src/media/adaptive_rate.cpp
   ${NYCDESK_COMMON_DIR}/src/media/capture_plan.cpp

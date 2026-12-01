@@ -280,6 +280,7 @@ object Msg {
         streamId: Int = 0,
         idleMs: Long = 0,
         partialFrameDrops: Long = 0,
+        lateDropped: Long = 0,
     ): String =
         Json.stringify(
             linkedMapOf<String, Any?>(
@@ -293,6 +294,7 @@ object Msg {
                 "stream_id" to streamId.coerceIn(0, 255),
                 "idle_ms" to idleMs.coerceAtLeast(0L),
                 "partial_frame_drops" to partialFrameDrops.coerceAtLeast(0L),
+                "late_dropped" to lateDropped.coerceAtLeast(0L),
             ),
         )
 
