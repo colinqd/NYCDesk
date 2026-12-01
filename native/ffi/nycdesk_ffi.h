@@ -31,10 +31,10 @@ extern "C" {
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
+   v1.16：文件互传（事件 8/9/10 + 快照 + send/accept/reject/cancel），见 §3.x。
    v1.17：被控端监听必须表态认证方式（NYCDESK-83）。新增 nycdesk_listen_auth /
    nycdesk_listen_tls_auth 两个导出，老的 nycdesk_listen / nycdesk_listen_tls **保留符号
-   但恒拒绝**（NYCDESK_ERR_UNSUPPORTED）—— 见下面 listen_auth 的注释。
-   次版本 16 由并行的文件互传批次（NYCD-66）占用，本批直接取 17。 */
+   但恒拒绝**（NYCDESK_ERR_UNSUPPORTED）—— 见下面 listen_auth 的注释。 */
 #define NYCDESK_FFI_ABI 0x00010011
 
 /* ------------------------------------------------------------------------- */
@@ -70,6 +70,12 @@ extern "C" {
    payload = 12 字节：小端 int32 原因码（下表）+ uint32 帧宽 + uint32 帧高。
    只在原因**变化**时发一次，成功落帧后原因清零，下一次失败会重新上报。 */
 #define NYCDESK_EVENT_FRAME_FAILED 7
+/* v1.16 文件互传（schema_rev 21）。payload = 4 字节小端 transfer id；真正的字节数 / 名字 /
+   路径在快照里取（nycdesk_transfer_snapshot 与 _name/_peer/_path/_detail）——与 FRAME_READY
+   同一条纪律：Dart 侧回调是异步派发的，payload 指针那时早已失效。 */
+#define NYCDESK_EVENT_FILE_INCOMING 8   /* 对端要发文件：等你接受/拒绝（默认拒绝） */
+#define NYCDESK_EVENT_FILE_PROGRESS 9   /* 真实字节进度 */
+#define NYCDESK_EVENT_FILE_RESULT 10    /* 结束：成功 / 失败 / 被拒 / 取消 */
 
 /* NYCDESK_EVENT_FRAME_FAILED 的原因码（与 win_media 的 FrameFailure 一一对应）。
    为什么要区分：这几类失败对用户的意义完全不同 —— 尺寸/格式要换配置，
@@ -410,6 +416,27 @@ NYCDESK_FFI_API int32_t nycdesk_verify_ecdsa_p256(const uint8_t* der_signature,
    坐标是**虚拟桌面**坐标：副屏在主屏左侧/上方时为负。id 是 host 分配的真实 id（从 1 起），
    不是数组下标；`session.input.display_id` 的 0 是「主屏」别名，与 primary=1 那项的 id 等价。
    primary 没有线上字段：三端一律以「虚拟桌面原点 (0,0)」判定主屏（Windows 上恒成立）。 */
+/* v1.16 一次文件传输的结局。FILE_RESULT 之后读 outcome；失败原因原文在
+   nycdesk_transfer_detail（Dart 侧按白名单分类，原生不猜）。 */
+#define NYCDESK_TRANSFER_NONE 0
+#define NYCDESK_TRANSFER_SENT 1
+#define NYCDESK_TRANSFER_RECEIVED 2
+#define NYCDESK_TRANSFER_FAILED 3
+#define NYCDESK_TRANSFER_DECLINED 4
+#define NYCDESK_TRANSFER_CANCELLED 5
+
+/* v1.16 文件传输快照。调用方先置 struct_size = sizeof(NycdeskTransferInfo)。
+   total/transferred 是真实字节数（0 = 还不知道）；outgoing 非 0 = 本端在发。 */
+typedef struct NycdeskTransferInfo {
+  uint32_t struct_size;
+  uint32_t id;
+  int32_t event;    /* NYCDESK_EVENT_FILE_* */
+  int32_t outcome;  /* NYCDESK_TRANSFER_* */
+  int32_t outgoing;
+  uint64_t total;
+  uint64_t transferred;
+} NycdeskTransferInfo;
+
 typedef struct NycdeskDisplayInfo {
   uint32_t id;
   int32_t x;
@@ -447,6 +474,32 @@ NYCDESK_FFI_API int32_t nycdesk_select_display(NycdeskInstance* instance, uint32
    永不因「没有屏表」返回错误：空表是合法状态（单屏 / 老被控端），调用方不需要为它分支。 */
 NYCDESK_FFI_API int32_t nycdesk_displays(NycdeskInstance* instance, NycdeskDisplayInfo* out,
                                         uint32_t capacity, uint32_t* count);
+
+/* ------------------------------------------------------------------------- */
+/* §3.x 文件互传（v1.16）                                                     */
+/* ------------------------------------------------------------------------- */
+/* 是否已挂载文件通道（常驻会话 + 会话线程在跑）。0 = 现在发不了：界面据此禁用入口，
+   而不是给一个按下去永远失败的按钮。 */
+NYCDESK_FFI_API int32_t nycdesk_transfer_available(NycdeskInstance* instance);
+/* 发送本机文件。只入队，真正的网络动作在会话线程；结果经 FILE_* 事件回来。 */
+NYCDESK_FFI_API int32_t nycdesk_transfer_send(NycdeskInstance* instance, const char* path,
+                                              uint32_t* out_id);
+/* 接受对端发来的文件：directory 是用户选的落盘**目录**（重名自动加 " (1)"）。 */
+NYCDESK_FFI_API int32_t nycdesk_transfer_accept(NycdeskInstance* instance, uint32_t id,
+                                                const char* directory);
+/* 拒绝：立刻回 file_reject，对端当场停发，不留 .part。 */
+NYCDESK_FFI_API int32_t nycdesk_transfer_reject(NycdeskInstance* instance, uint32_t id);
+/* 取消一条在途传输（发送或接收）。 */
+NYCDESK_FFI_API int32_t nycdesk_transfer_cancel(NycdeskInstance* instance, uint32_t id);
+/* 最近一次传输事件的快照。 */
+NYCDESK_FFI_API int32_t nycdesk_transfer_snapshot(NycdeskInstance* instance,
+                                                  NycdeskTransferInfo* out);
+/* 快照里的字符串（文件名 / 来源设备 / 落盘路径 / 失败原文）。线程私有副本，
+   下次同线程调用或 destroy 后失效；UTF-8、只读、不得 free。 */
+NYCDESK_FFI_API const char* nycdesk_transfer_name(NycdeskInstance* instance);
+NYCDESK_FFI_API const char* nycdesk_transfer_peer(NycdeskInstance* instance);
+NYCDESK_FFI_API const char* nycdesk_transfer_path(NycdeskInstance* instance);
+NYCDESK_FFI_API const char* nycdesk_transfer_detail(NycdeskInstance* instance);
 
 #ifdef __cplusplus
 } /* extern "C" */
