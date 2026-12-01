@@ -38,6 +38,7 @@
 #include "nycdesk/host_settings.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/bmp.hpp"
+#include "nycdesk/platform/user_directories.hpp"
 #include "nycdesk/media/frame_scale.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/platform/display.hpp"
@@ -257,6 +258,11 @@ int main(int argc, char** argv) {
   // 注入授权：**默认拒绝**。Linux 侧（本交付新增）必须显式 --allow-input；
   // Windows 侧保持既有行为（默认允许），否则历史脚本与真机验收会静默变成「只传画面」。
   bool allow_input = false;
+  // 文件通道：默认关闭（与 --allow-input 同一哲学）。--send-file 也要求它，因为
+  // "文件通道"是一条通道，不该出现"能发不能收"的半开状态。
+  bool allow_file_transfer = false;
+  std::string file_recv_dir_flag;
+  std::string send_file_flag;
   // Windows 侧用它区分「没给 --allow-input」与「显式给了」；Linux 侧只看 allow_input。
   [[maybe_unused]] bool allow_input_explicit = false;
   // 长驻：一条会话结束后继续监听。systemd 的 Restart=always 兜的是**进程崩溃**，
@@ -549,6 +555,18 @@ int main(int argc, char** argv) {
       allow_input_explicit = true;
       continue;
     }
+    if (is("--allow-file-transfer")) {
+      allow_file_transfer = true;
+      continue;
+    }
+    if (is("--file-recv-dir") && has_value) {
+      file_recv_dir_flag = argv[++index];
+      continue;
+    }
+    if (is("--send-file") && has_value) {
+      send_file_flag = argv[++index];
+      continue;
+    }
     if (is("--serve")) {
       serve_forever = true;
       continue;
@@ -606,6 +624,27 @@ int main(int argc, char** argv) {
       continue;
     }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);
+    return 2;
+  }
+
+  // 文件通道（schema_rev 21）：默认关闭，--allow-file-transfer 是唯一的开关（连 --send-file
+  // 也要它：一条通道不该出现"能发不能收"的半开状态）。
+  config.allow_file_transfer = allow_file_transfer;
+  config.send_file = send_file_flag;
+  config.file_recv_dir = file_recv_dir_flag;
+  if (config.allow_file_transfer && config.file_recv_dir.empty()) {
+    const std::string downloads = nycdesk::platform::DefaultDownloadsDirectory();
+    if (!downloads.empty()) {
+      std::filesystem::path path(downloads);
+      path /= "NYCDesk";
+      config.file_recv_dir = path.u8string();
+    } else {
+      std::fprintf(stderr,
+                   "host: 拿不到用户下载目录，文件通道将拒绝接收（用 --file-recv-dir 指定）\n");
+    }
+  }
+  if (!config.send_file.empty() && !config.allow_file_transfer) {
+    std::fprintf(stderr, "host: --send-file 需要同时给 --allow-file-transfer（文件通道默认关闭）\n");
     return 2;
   }
 

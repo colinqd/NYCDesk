@@ -1218,6 +1218,49 @@ Status RunHost(const HostConfig& config) {
   session_config.grant_required = false;
   PeerSession session(*channel, clock, session_config);
 
+  // ---- 文件互传（schema_rev 21）----
+  //
+  // 所有出站控制消息与视频/文件块都经过同一个分级队列：Input.reliable 插在最前，
+  // 文件块每 8 块让一次视频（口径见 transport/send_queue.hpp）。
+  transport::SendQueue send_queue(*channel, clock, transport::SendQueueConfig{});
+  session.SetSendQueue(&send_queue);
+
+  FileReceivePolicy file_policy;
+  file_policy.enabled = config.allow_file_transfer;
+  file_policy.directory = config.file_recv_dir;
+  file_policy.max_bytes = config.file_max_bytes;
+  FileTransferReceiver file_receiver(send_queue, clock, file_policy);
+  std::uint64_t file_recv_reported = 0;
+  file_receiver.set_progress_handler([&](std::uint64_t received, std::uint64_t /*total*/) {
+    LogFileProgress("recv", received, &file_recv_reported);
+  });
+  file_receiver.set_result_handler([](const FileReceiveResult& result) {
+    LogFileReceiveResult(result);
+  });
+
+  FileTransferSender file_sender(send_queue, clock);
+  const bool file_send_requested = !config.send_file.empty();
+  bool file_offer_sent = false;
+  bool file_send_finished = false;
+  bool file_send_ok = false;
+  std::uint64_t file_send_reported = 0;
+  file_sender.set_progress_handler([&](std::uint64_t sent, std::uint64_t /*total*/) {
+    LogFileProgress("send", sent, &file_send_reported);
+  });
+  file_sender.set_result_handler([&](const FileSendResult& result) {
+    file_send_finished = true;
+    file_send_ok = result.ok;
+    LogFileSendResult(result);
+  });
+
+  WireFileTransferHandlers(session, file_sender, file_receiver);
+
+  // 证据行：宿主对文件通道的态度必须是可查的，而不是"看代码才知道默认拒绝"。
+  std::printf("file_transfer=%s recv_dir=%s send_file=%s\n",
+              config.allow_file_transfer ? "enabled" : "disabled",
+              config.file_recv_dir.c_str(), config.send_file.c_str());
+  std::fflush(stdout);
+
   // 多屏：主控端在会话中用 session.start(display_id) 请求换采集目标 —— 这是「观看目标」
   // 唯一的重定向入口。只切输入不切采集的话，点击会落到一块**画面里看不见**的屏上，
   // 用户看不到自己点到哪，比不切更糟。
@@ -1722,6 +1765,28 @@ Status RunHost(const HostConfig& config) {
   while (config.max_messages == 0 || handled < config.max_messages) {
     (void)session.Pump();
     pump_video();
+    if (file_send_requested && !file_offer_sent &&
+        channel->state() == transport::ChannelState::Open) {
+      const Status offered = file_sender.Offer(config.send_file, FileDirection::HostToClient);
+      if (IsOk(offered)) {
+        file_offer_sent = true;
+        std::printf("file_offer name=%s direction=host_to_client\n", file_sender.name().c_str());
+        std::fflush(stdout);
+      } else if (offered != Status::Busy) {
+        // 打不开/读不了：立刻定性失败，不要每拍重试同一个坏路径。
+        std::fprintf(stderr, "host: --send-file 无法发送 %s（%s）\n", config.send_file.c_str(),
+                     StatusName(offered));
+        file_offer_sent = true;
+        file_send_finished = true;
+        file_send_ok = false;
+      }
+    }
+    (void)file_sender.Pump();
+    (void)send_queue.Pump();
+    if (file_send_requested && file_send_finished) {
+      // --send-file 的 CLI 口径：这一份文件传完（成功或失败）就收工。常驻宿主不会走这里。
+      break;
+    }
     if (config.video && congestion_reported) {
       const std::uint64_t stats_now_ms = clock.NowUs() / 1000ull;
       if (stats_now_ms - last_stats_push_ms >= 1000ull) {
@@ -1827,7 +1892,24 @@ Status RunHost(const HostConfig& config) {
       .Count("send_rejected", stats.send_rejected)
       .Count("timeouts", stats.timeouts);
   event_sink.Write(done);
+  if (file_send_requested) {
+    // 两个方向的数字分开打：e2e 要能一眼看出"发出去多少 / 收下来多少"。
+    const FileSendStats& out = file_sender.stats();
+    const FileRecvStats& in = file_receiver.stats();
+    std::printf(
+        "file_transfer_result send_ok=%d send_chunks=%llu send_bytes=%llu recv_files=%llu "
+        "recv_chunks=%llu recv_bytes=%llu recv_resumed=%llu\n",
+        file_send_ok ? 1 : 0, static_cast<unsigned long long>(out.chunks_sent),
+        static_cast<unsigned long long>(out.bytes_sent),
+        static_cast<unsigned long long>(in.accepted), static_cast<unsigned long long>(in.chunks),
+        static_cast<unsigned long long>(in.bytes),
+        static_cast<unsigned long long>(in.resumed));
+    std::fflush(stdout);
+  }
   channel->Close();
+  if (file_send_requested && !file_send_ok) {
+    return Status::IoError;  // 文件没发成功：退出码必须与"正常收工"分开
+  }
   return Status::Ok;
 }
 

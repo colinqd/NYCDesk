@@ -111,6 +111,53 @@ inline bool IsVideoFeedbackJson(const json::Value& root) noexcept {
   return root.Find("recv_bytes") != nullptr && root.Find("interval_ms") != nullptr;
 }
 
+// 文件互传族（schema_rev 21）：六条消息共用 `transfer_id`，其余键互斥。
+//
+// 为什么判别必须放在一个函数里：六条消息全是"一次传输的一部分"，按出现顺序猜 = 同一个
+// 会话里 offer 与 done 只差一个 ok 键，判错一次就是"把结束当成开始"（再传一遍）或
+// "把开始当成结束"（直接删 .part）。键集合是唯一稳定的结构判据。
+enum class FileMessageKind : std::uint8_t {
+  None = 0,
+  Offer,
+  Accept,
+  Reject,
+  Chunk,
+  Done,
+  Cancel,
+};
+
+inline FileMessageKind ClassifyFileMessage(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("transfer_id") == nullptr) {
+    return FileMessageKind::None;
+  }
+  // chunk 的 crc32c、done 的 ok、accept 的 window_bytes 都是各自独有；先判它们，
+  // 再判 offer（direction+name），最后才是靠 reason 区分 reject / cancel。
+  if (root.Find("crc32c") != nullptr) {
+    return FileMessageKind::Chunk;
+  }
+  if (root.Find("ok") != nullptr) {
+    return FileMessageKind::Done;
+  }
+  if (root.Find("window_bytes") != nullptr) {
+    return FileMessageKind::Accept;
+  }
+  if (root.Find("direction") != nullptr && root.Find("name") != nullptr) {
+    return FileMessageKind::Offer;
+  }
+  const json::Value* reason = root.Find("reason");
+  if (reason != nullptr) {
+    std::string_view text;
+    if (reason->AsString(&text)) {
+      FileRejectReason parsed{};
+      if (ParseFileRejectReason(text, &parsed)) {
+        return FileMessageKind::Reject;
+      }
+      return FileMessageKind::Cancel;
+    }
+  }
+  return FileMessageKind::None;
+}
+
 // stats（id=8）的判别：`fps` + `bitrate_kbps` 同现，且**排除** input_stats
 // （后者带 applied / dropped_stale，见 IsInputStatsJson）与视频反馈。
 //

@@ -306,10 +306,33 @@ Digest Hmac(ByteSpan key, ByteSpan message, HashFunction hash) {
 
 }  // namespace
 
-Sha256Digest Sha256(ByteSpan input) {
+// 增量哈希的持有体：Sha256Stream 留在这个 TU 的匿名命名空间里，头文件不出现它的形状。
+struct Sha256Hasher::Impl {
   Sha256Stream stream;
-  stream.Update(input.data, input.size);
-  return stream.Finish();
+};
+
+Sha256Hasher::Sha256Hasher() : impl_(new Impl()) {}
+
+Sha256Hasher::~Sha256Hasher() = default;
+
+Sha256Hasher::Sha256Hasher(Sha256Hasher&& other) noexcept = default;
+
+Sha256Hasher& Sha256Hasher::operator=(Sha256Hasher&& other) noexcept = default;
+
+void Sha256Hasher::Update(ByteSpan input) {
+  if (impl_ != nullptr) {
+    impl_->stream.Update(input.data, input.size);
+  }
+}
+
+Sha256Digest Sha256Hasher::Finish() {
+  return impl_ == nullptr ? Sha256Digest{} : impl_->stream.Finish();
+}
+
+Sha256Digest Sha256(ByteSpan input) {
+  Sha256Hasher hasher;
+  hasher.Update(input);
+  return hasher.Finish();
 }
 
 Sha1Digest Sha1(ByteSpan input) {

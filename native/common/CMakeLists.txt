@@ -25,6 +25,8 @@ add_library(nycdesk_common STATIC
   src/log/event.cpp
   src/transport/framing.cpp
   src/transport/channel.cpp
+  # 分级发送队列（Input.reliable > File > Video）：文件互传的「不挡输入」就落在这一层。
+  src/transport/send_queue.cpp
   # 传输契约的唯一实现（全量发送/空轮询/幂等关闭）；平台侧只提供 net_platform.hpp 的那张表。
   src/transport/net_socket.cpp
   # getaddrinfo 的骨架（两端逐行相同）：第三个用 #if 分派平台头的例外，理由见文件头。
@@ -44,6 +46,13 @@ add_library(nycdesk_common STATIC
   # 所以这一份在 MinGW 单测里也能编、能用假后端钉住「会话结束一定撤掉」这条不变量。
   src/session/session_control.cpp
   src/session/srp_handshake.cpp
+  # 双向文件互传（schema_rev 21）：发送端/接收端与传输层解耦（只依赖 MessageSink），
+  # 窗口、CRC32C、续传、原子改名这些判据必须在 common 且有单测。
+  src/session/file_transfer.cpp
+  # 主控端的文件模式循环（--send-file / --recv-dir）：与视频接收互斥，单独成 TU。
+  src/session/file_transfer_client.cpp
+  # CRC32C（文件块早失败）：纯查表实现，无平台依赖。
+  src/crc32c.cpp
   src/media/bgra_to_nv12.cpp
   # NV12 → RGBA8：Linux 主控端的 CPU 渲染路径用（Flutter 的图像管线只吃 RGBA8888）。
   # 放 common 是因为它是跨平台的颜色口径，平台层不许各写一份。

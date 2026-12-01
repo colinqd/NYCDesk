@@ -1,0 +1,945 @@
+// 双向文件互传实现。口径与理由见头文件。
+
+#include "nycdesk/session/file_transfer.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "nycdesk/common/crc32c.hpp"
+#include "nycdesk/crypto/random.hpp"
+#include "nycdesk/crypto/sha2.hpp"
+#include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/session/peer_session.hpp"
+
+namespace nycdesk {
+namespace session {
+namespace {
+
+namespace fs = std::filesystem;
+
+fs::path PathFromUtf8(const std::string& text) { return fs::u8path(text); }
+
+std::string PathToUtf8(const fs::path& path) { return path.u8string(); }
+
+std::string HexDigest(ByteSpan digest) {
+  static const char kHex[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(digest.size * 2);
+  for (std::size_t index = 0; index < digest.size; ++index) {
+    out.push_back(kHex[digest.data[index] >> 4]);
+    out.push_back(kHex[digest.data[index] & 0x0Fu]);
+  }
+  return out;
+}
+
+bool ParseHexDigest(std::string_view hex, std::array<std::uint8_t, 32>* out) {
+  if (hex.size() != out->size() * 2) {
+    return false;
+  }
+  auto nibble = [](char character) -> int {
+    if (character >= '0' && character <= '9') {
+      return character - '0';
+    }
+    if (character >= 'a' && character <= 'f') {
+      return character - 'a' + 10;
+    }
+    if (character >= 'A' && character <= 'F') {
+      return character - 'A' + 10;
+    }
+    return -1;
+  };
+  for (std::size_t index = 0; index < out->size(); ++index) {
+    const int high = nibble(hex[index * 2]);
+    const int low = nibble(hex[index * 2 + 1]);
+    if (high < 0 || low < 0) {
+      return false;
+    }
+    (*out)[index] = static_cast<std::uint8_t>((high << 4) | low);
+  }
+  return true;
+}
+
+// UUID v4 文本。用 CSPRNG 而不是自增/时间：撞号的表现是"对方的块写进我的文件"，
+// 是数据损坏而不是一个错误码，而这个代价远大于 122 bit 随机数。
+std::string NewTransferId() {
+  std::array<std::uint8_t, 16> bytes{};
+  if (!IsOk(crypto::RandomBytes(bytes.data(), bytes.size()))) {
+    // 拿不到 CSPRNG 时不能退回弱随机：宁可整条传输失败（Offer 返回 Internal），
+    // 也不要在撞号上赌一把。这里返回空串，调用方会拒绝启动传输。
+    return std::string();
+  }
+  bytes[6] = static_cast<std::uint8_t>((bytes[6] & 0x0Fu) | 0x40u);
+  bytes[8] = static_cast<std::uint8_t>((bytes[8] & 0x3Fu) | 0x80u);
+  static const char kHex[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(36);
+  for (std::size_t index = 0; index < bytes.size(); ++index) {
+    if (index == 4 || index == 6 || index == 8 || index == 10) {
+      out.push_back('-');
+    }
+    out.push_back(kHex[bytes[index] >> 4]);
+    out.push_back(kHex[bytes[index] & 0x0Fu]);
+  }
+  return out;
+}
+
+bool IsReservedBaseName(std::string_view stem) {
+  std::string upper;
+  upper.reserve(stem.size());
+  for (const char character : stem) {
+    upper.push_back(static_cast<char>(character >= 'a' && character <= 'z' ? character - 32
+                                                                          : character));
+  }
+  if (upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL") {
+    return true;
+  }
+  if (upper.size() == 4 && (upper.rfind("COM", 0) == 0 || upper.rfind("LPT", 0) == 0) &&
+      upper[3] >= '1' && upper[3] <= '9') {
+    return true;
+  }
+  return false;
+}
+
+std::string StemOf(const std::string& name) {
+  const std::size_t dot = name.find_last_of('.');
+  if (dot == std::string::npos || dot == 0) {
+    return name;
+  }
+  return name.substr(0, dot);
+}
+
+std::string ExtensionOf(const std::string& name) {
+  const std::size_t dot = name.find_last_of('.');
+  if (dot == std::string::npos || dot == 0) {
+    return std::string();
+  }
+  return name.substr(dot);
+}
+
+class DiskPartFileSink final : public PartFileSink {
+ public:
+  Status Open(const std::string& path, std::uint64_t* size) override {
+    Close();
+    const fs::path target = PathFromUtf8(path);
+    std::error_code error;
+    std::uint64_t existing = 0;
+    if (fs::exists(target, error) && !error) {
+      const std::uintmax_t file_size = fs::file_size(target, error);
+      if (error) {
+        return Status::IoError;
+      }
+      existing = static_cast<std::uint64_t>(file_size);
+    }
+    if (existing == 0) {
+      stream_.open(target, std::ios::binary | std::ios::out | std::ios::trunc);
+    } else {
+      stream_.open(target, std::ios::binary | std::ios::in | std::ios::out);
+    }
+    if (!stream_.is_open()) {
+      return Status::IoError;
+    }
+    if (existing != 0) {
+      stream_.seekp(static_cast<std::streamoff>(existing), std::ios::beg);
+      if (!stream_) {
+        stream_.close();
+        return Status::IoError;
+      }
+    }
+    if (size != nullptr) {
+      *size = existing;
+    }
+    return Status::Ok;
+  }
+
+  Status Write(ByteSpan data) override {
+    if (!stream_.is_open() || IsEmpty(data)) {
+      return Status::IoError;
+    }
+    stream_.write(reinterpret_cast<const char*>(data.data), static_cast<std::streamsize>(data.size));
+    // 每块 flush：磁盘满必须在**这一块**失败，而不是等到 Close 才露出一句"写失败"，
+    // 那时已经白传了几十 MB。
+    stream_.flush();
+    if (!stream_) {
+      return Status::IoError;
+    }
+    return Status::Ok;
+  }
+
+  void Close() override {
+    if (stream_.is_open()) {
+      stream_.flush();
+      stream_.close();
+    }
+    stream_.clear();
+  }
+
+  void Remove(const std::string& path) override {
+    Close();
+    std::error_code error;
+    fs::remove(PathFromUtf8(path), error);
+  }
+
+ private:
+  std::fstream stream_;
+};
+
+}  // namespace
+
+const char* FileDirectionWireName(FileDirection direction) noexcept {
+  switch (direction) {
+    case FileDirection::ClientToHost:
+      return "client_to_host";
+    case FileDirection::HostToClient:
+      return "host_to_client";
+  }
+  return "client_to_host";
+}
+
+bool ParseFileDirection(std::string_view text, FileDirection* out) noexcept {
+  if (text == "client_to_host") {
+    if (out != nullptr) {
+      *out = FileDirection::ClientToHost;
+    }
+    return true;
+  }
+  if (text == "host_to_client") {
+    if (out != nullptr) {
+      *out = FileDirection::HostToClient;
+    }
+    return true;
+  }
+  return false;
+}
+
+std::unique_ptr<PartFileSink> MakeDiskPartFileSink() {
+  return std::unique_ptr<PartFileSink>(new DiskPartFileSink());
+}
+
+bool IsSafeFileName(std::string_view name) {
+  if (name.empty() || name.size() > 255) {
+    return false;
+  }
+  if (name == "." || name == "..") {
+    return false;
+  }
+  for (const char character : name) {
+    const unsigned char value = static_cast<unsigned char>(character);
+    if (value < 0x20 || value == 0x7F) {
+      return false;  // 控制字符：会把日志与终端的呈现弄坏
+    }
+    if (character == '/' || character == '\\' || character == ':') {
+      return false;  // 路径成分（盘符也算）：只允许基名
+    }
+    if (character == '*' || character == '?' || character == '"' || character == '<' ||
+        character == '>' || character == '|') {
+      return false;  // Windows 非法字符：留着只会让 rename 在最后一刻失败
+    }
+  }
+  if (name.back() == ' ' || name.back() == '.') {
+    return false;  // Windows 会静默去掉尾部空格/点，结果与日志里的名字不一致
+  }
+  return !IsReservedBaseName(StemOf(std::string(name)));
+}
+
+std::string ResolveUniquePath(const std::string& directory, const std::string& name,
+                              const std::string& transfer_id) {
+  const fs::path dir = PathFromUtf8(directory);
+  const std::string stem = StemOf(name);
+  const std::string extension = ExtensionOf(name);
+  std::error_code error;
+  for (int index = 0; index < 10000; ++index) {
+    const std::string candidate =
+        index == 0 ? name : stem + " (" + std::to_string(index) + ")" + extension;
+    const fs::path path = dir / PathFromUtf8(candidate);
+    if (!fs::exists(path, error)) {
+      return PathToUtf8(path);
+    }
+  }
+  // 9999 个同名文件之后不再尝试：带上 transfer_id 保证唯一且可追（transfer_id 是 hex+dash）。
+  return PathToUtf8(dir / PathFromUtf8(stem + "-" + transfer_id + extension));
+}
+
+void LogFileProgress(const char* direction, std::uint64_t done, std::uint64_t* reported) {
+  if (reported == nullptr) {
+    return;
+  }
+  if (done != 0 && done < *reported + 4u * 1024u * 1024u) {
+    return;
+  }
+  *reported = done;
+  std::printf("file_progress dir=%s bytes=%llu\n", direction,
+              static_cast<unsigned long long>(done));
+  std::fflush(stdout);
+}
+
+void LogFileSendResult(const FileSendResult& result) {
+  if (result.ok) {
+    std::printf("file_send_done name=%s size=%llu sha256=%s\n", result.name.c_str(),
+                static_cast<unsigned long long>(result.size), result.sha256_hex.c_str());
+  } else {
+    std::printf("file_send_failed name=%s error=%s\n", result.name.c_str(),
+                result.error.c_str());
+  }
+  std::fflush(stdout);
+}
+
+void LogFileReceiveResult(const FileReceiveResult& result) {
+  if (result.ok) {
+    std::printf("file_recv_done name=%s path=%s size=%llu sha256=%s resume_from=%llu\n",
+                result.name.c_str(), result.path.c_str(),
+                static_cast<unsigned long long>(result.size), result.sha256_hex.c_str(),
+                static_cast<unsigned long long>(result.resume_from));
+  } else if (result.error.rfind("rejected:", 0) == 0) {
+    // 拒绝必须留一行：这是"宿主没有 --allow-file-transfer"与"磁盘满/名字非法"的线上证据。
+    std::printf("file_reject name=%s detail=%s\n", result.name.c_str(),
+                result.error.c_str());
+  } else {
+    std::printf("file_recv_failed name=%s error=%s\n", result.name.c_str(),
+                result.error.c_str());
+  }
+  std::fflush(stdout);
+}
+
+void WireFileTransferHandlers(PeerSession& session, FileTransferSender& sender,
+                              FileTransferReceiver& receiver) {
+  session.SetFileOfferHandler([&receiver](const protocol::FileOffer& offer) { receiver.OnOffer(offer); });
+  session.SetFileChunkHandler([&receiver](const protocol::FileChunk& chunk) { receiver.OnChunk(chunk); });
+  session.SetFileDoneHandler([&receiver](const protocol::FileDone& done) { receiver.OnDone(done); });
+  session.SetFileAcceptHandler([&sender](const protocol::FileAccept& accept) { sender.OnAccept(accept); });
+  session.SetFileRejectHandler([&sender](const protocol::FileReject& reject) { sender.OnReject(reject); });
+  session.SetFileCancelHandler([&receiver, &sender](const protocol::FileCancel& cancel) {
+    // cancel 可能属于任一方向的传输：两端各自按 transfer_id 忽略不属于自己的。
+    receiver.OnCancel(cancel);
+    sender.OnCancel(cancel);
+  });
+}
+
+Status HashFileSha256(const std::string& path, std::string* sha256_hex, std::uint64_t* size) {
+  std::ifstream stream(PathFromUtf8(path), std::ios::binary);
+  if (!stream.is_open()) {
+    return Status::NotFound;
+  }
+  crypto::Sha256Hasher hasher;
+  std::vector<std::uint8_t> buffer(1024u * 1024u);
+  std::uint64_t total = 0;
+  for (;;) {
+    stream.read(reinterpret_cast<char*>(buffer.data()),
+                static_cast<std::streamsize>(buffer.size()));
+    const std::streamsize got = stream.gcount();
+    if (got <= 0) {
+      break;
+    }
+    hasher.Update(MakeSpan(buffer.data(), static_cast<std::size_t>(got)));
+    total += static_cast<std::uint64_t>(got);
+    if (stream.eof()) {
+      break;
+    }
+    if (!stream) {
+      return Status::IoError;
+    }
+  }
+  const crypto::Sha256Digest digest = hasher.Finish();
+  if (sha256_hex != nullptr) {
+    *sha256_hex = HexDigest(MakeSpan(digest.data(), digest.size()));
+  }
+  if (size != nullptr) {
+    *size = total;
+  }
+  return Status::Ok;
+}
+
+// ---------------------------------------------------------------------------
+// 发送端
+// ---------------------------------------------------------------------------
+
+FileTransferSender::FileTransferSender(transport::MessageSink& sink, Clock& clock)
+    : sink_(sink), clock_(clock) {}
+
+FileTransferSender::~FileTransferSender() {
+  if (file_.is_open()) {
+    file_.close();
+  }
+}
+
+Status FileTransferSender::Offer(const std::string& path, FileDirection direction) {
+  if (state_ != State::Idle) {
+    return Status::InvalidArgument;
+  }
+  std::error_code error;
+  const fs::path source = PathFromUtf8(path);
+  if (!fs::is_regular_file(source, error) || error) {
+    return Status::NotFound;
+  }
+  std::string hex;
+  std::uint64_t size = 0;
+  const Status hashed = HashFileSha256(path, &hex, &size);
+  if (!IsOk(hashed)) {
+    return hashed;
+  }
+  std::array<std::uint8_t, 32> digest{};
+  if (!ParseHexDigest(hex, &digest)) {
+    return Status::Internal;
+  }
+  std::string transfer_id = NewTransferId();
+  if (transfer_id.empty()) {
+    return Status::Internal;  // 拿不到 CSPRNG：绝不退回弱随机
+  }
+  file_.open(source, std::ios::binary);
+  if (!file_.is_open()) {
+    return Status::IoError;
+  }
+
+  transfer_id_ = std::move(transfer_id);
+  path_ = path;
+  name_ = PathToUtf8(source.filename());
+  size_ = size;
+  sha256_hex_ = hex;
+  sha256_bytes_.assign(digest.begin(), digest.end());
+  next_offset_ = 0;
+  credit_from_ = 0;
+  credit_window_ = 0;
+  stats_ = FileSendStats{};
+
+  protocol::FileOffer offer{};
+  offer.transfer_id = transfer_id_;
+  offer.direction = FileDirectionWireName(direction);
+  offer.name = name_;
+  offer.size = size_;
+  offer.sha256 = sha256_bytes_;
+  offer.resume_from = 0;
+
+  const std::string body = protocol::EncodeFileOffer(offer);
+  // offer 走 Reliable：它必须排在本次传输的块之前，而 File 类在队列里排在 Reliable 之后。
+  const Status sent = sink_.Send(transport::SendClass::Reliable,
+                                 MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                          body.size()));
+  if (!IsOk(sent)) {
+    file_.close();
+    transfer_id_.clear();
+    return sent;
+  }
+  state_ = State::Offering;
+  return Status::Ok;
+}
+
+void FileTransferSender::OnAccept(const protocol::FileAccept& accept) {
+  if (transfer_id_.empty() || accept.transfer_id != transfer_id_) {
+    return;
+  }
+  if (state_ == State::AwaitVerify) {
+    // window_bytes == 0 是接收端"已校验并落盘"的唯一标记（正常信用窗口恒 >= 1）。
+    if (accept.window_bytes == 0 && accept.resume_from >= size_) {
+      Finish(true, std::string());
+    }
+    return;
+  }
+  if (state_ != State::Offering && state_ != State::Streaming) {
+    return;
+  }
+  // Offering 阶段的 resume_from 是**合法的前移**（接收端 .part 里已有更多字节）；
+  // 一旦进入 Streaming，再往前跳就意味着中间有缺口，继续只会写出错位的文件。
+  if (state_ == State::Streaming && accept.resume_from > next_offset_) {
+    Cancel("peer resume offset beyond sent bytes");
+    return;
+  }
+  if (state_ == State::Offering && accept.resume_from > 0) {
+    next_offset_ = accept.resume_from;
+    file_.clear();
+    file_.seekg(static_cast<std::streamoff>(next_offset_), std::ios::beg);
+    if (!file_) {
+      Finish(false, "seek to resume offset failed");
+      return;
+    }
+  }
+  credit_from_ = accept.resume_from;
+  credit_window_ = accept.window_bytes;
+  state_ = State::Streaming;
+}
+
+void FileTransferSender::OnReject(const protocol::FileReject& reject) {
+  if (transfer_id_.empty() || reject.transfer_id != transfer_id_) {
+    return;
+  }
+  Finish(false, std::string("rejected:") + std::string(protocol::FileRejectReasonName(reject.reason)));
+}
+
+void FileTransferSender::OnCancel(const protocol::FileCancel& cancel) {
+  if (transfer_id_.empty() || cancel.transfer_id != transfer_id_) {
+    return;
+  }
+  Finish(false, "peer_cancel:" + cancel.reason);
+}
+
+void FileTransferSender::Cancel(std::string_view reason) {
+  if (state_ != State::Offering && state_ != State::Streaming && state_ != State::AwaitVerify) {
+    return;
+  }
+  protocol::FileCancel cancel{};
+  cancel.transfer_id = transfer_id_;
+  cancel.reason = std::string(reason.empty() ? "cancelled" : reason);
+  const std::string body = protocol::EncodeFileCancel(cancel);
+  (void)sink_.Send(transport::SendClass::Reliable,
+                   MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (file_.is_open()) {
+    file_.close();
+  }
+  Finish(false, cancel.reason);
+}
+
+bool FileTransferSender::WindowOpen() const {
+  return next_offset_ < credit_from_ + credit_window_;
+}
+
+Status FileTransferSender::Pump() {
+  if (state_ == State::AwaitVerify) {
+    // 接收端在这段时间里算整文件 sha256 并改名；大文件在慢盘上要走几十秒，所以宽限 60s。
+    const std::uint64_t now_ms = clock_.NowUs() / 1000u;
+    if (now_ms >= verify_deadline_ms_) {
+      Finish(false, "verify ack timeout");
+    }
+    return Status::Ok;
+  }
+  if (state_ != State::Streaming) {
+    return Status::Ok;
+  }
+  for (;;) {
+    if (next_offset_ >= size_) {
+      protocol::FileDone done{};
+      done.transfer_id = transfer_id_;
+      done.size = size_;
+      done.sha256 = sha256_bytes_;
+      done.ok = true;
+      const std::string body = protocol::EncodeFileDone(done);
+      const Status sent = sink_.Send(
+          transport::SendClass::File,
+          MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+      if (sent == Status::Busy) {
+        ++stats_.sink_busy;
+        return Status::Ok;
+      }
+      if (!IsOk(sent)) {
+        Finish(false, std::string("file_done send failed:") + StatusName(sent));
+        return sent;
+      }
+      state_ = State::AwaitVerify;
+      verify_deadline_ms_ = clock_.NowUs() / 1000u + kFileVerifyTimeoutMs;
+      return Status::Ok;
+    }
+    if (!WindowOpen()) {
+      ++stats_.window_waits;
+      return Status::Ok;
+    }
+    const Status sent = SendChunk();
+    if (sent == Status::Busy) {
+      ++stats_.sink_busy;
+      return Status::Ok;
+    }
+    if (!IsOk(sent)) {
+      Finish(false, std::string("chunk send failed:") + StatusName(sent));
+      return sent;
+    }
+  }
+}
+
+Status FileTransferSender::SendChunk() {
+  const std::uint64_t remaining = size_ - next_offset_;
+  const std::size_t want = static_cast<std::size_t>(
+      std::min<std::uint64_t>(remaining, static_cast<std::uint64_t>(kFileChunkBytes)));
+  std::vector<std::uint8_t> data(want);
+  file_.clear();
+  file_.seekg(static_cast<std::streamoff>(next_offset_), std::ios::beg);
+  if (!file_) {
+    return Status::IoError;
+  }
+  file_.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(want));
+  const std::streamsize got = file_.gcount();
+  if (got <= 0) {
+    return Status::IoError;  // 文件在传输中被截断：如实失败，不补零
+  }
+  data.resize(static_cast<std::size_t>(got));
+
+  protocol::FileChunk chunk{};
+  chunk.transfer_id = transfer_id_;
+  chunk.offset = next_offset_;
+  chunk.data = data;
+  chunk.crc32c = Crc32c(MakeSpan(data.data(), data.size()));
+  const std::string body = protocol::EncodeFileChunk(chunk);
+  const Status sent = sink_.Send(
+      transport::SendClass::File,
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (sent == Status::Busy) {
+    return Status::Busy;  // 位置不前进，下一拍重读同一块
+  }
+  if (!IsOk(sent)) {
+    return sent;
+  }
+  next_offset_ += static_cast<std::uint64_t>(data.size());
+  ++stats_.chunks_sent;
+  stats_.bytes_sent += static_cast<std::uint64_t>(data.size());
+  if (progress_handler_) {
+    try {
+      progress_handler_(next_offset_, size_);
+    } catch (...) {
+    }
+  }
+  return Status::Ok;
+}
+
+bool FileTransferSender::active() const noexcept {
+  return state_ == State::Offering || state_ == State::Streaming ||
+         state_ == State::AwaitVerify;
+}
+
+void FileTransferSender::Finish(bool ok, std::string error) {
+  if (file_.is_open()) {
+    file_.close();
+  }
+  state_ = ok ? State::Completed : (error.rfind("peer_cancel", 0) == 0 || error == "cancelled"
+                                        ? State::Cancelled
+                                        : State::Failed);
+  if (result_handler_) {
+    FileSendResult result;
+    result.ok = ok;
+    result.name = name_;
+    result.size = size_;
+    result.sha256_hex = sha256_hex_;
+    result.error = std::move(error);
+    try {
+      result_handler_(result);
+    } catch (...) {
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 接收端
+// ---------------------------------------------------------------------------
+
+FileTransferReceiver::FileTransferReceiver(transport::MessageSink& sink, Clock& clock,
+                                           FileReceivePolicy policy,
+                                           std::unique_ptr<PartFileSink> part_sink)
+    : sink_(sink),
+      clock_(clock),
+      policy_(std::move(policy)),
+      part_sink_(part_sink != nullptr ? std::move(part_sink) : MakeDiskPartFileSink()) {
+  if (policy_.window_bytes == 0) {
+    policy_.window_bytes = kFileWindowBytes;
+  }
+}
+
+FileTransferReceiver::~FileTransferReceiver() {
+  if (part_sink_ != nullptr) {
+    part_sink_->Close();
+  }
+}
+
+void FileTransferReceiver::OnOffer(const protocol::FileOffer& offer) {
+  ++stats_.offers;
+  if (!policy_.enabled) {
+    Reject(offer, protocol::FileRejectReason::Denied,
+           "file transfer is not enabled on this host");
+    return;
+  }
+  if (state_ == State::Receiving) {
+    Reject(offer, protocol::FileRejectReason::Busy, "another transfer is already active");
+    return;
+  }
+  if (!ParseFileDirection(offer.direction, nullptr)) {
+    Reject(offer, protocol::FileRejectReason::Unsupported, "unknown direction");
+    return;
+  }
+  if (!IsSafeFileName(offer.name)) {
+    // 含路径成分/非法字符/设备名：拒绝，不改写。改写会把"对方想写别人家目录"
+    // 变成"我们替他挑了个名字"，日志里再也看不出这是攻击尝试。
+    Reject(offer, protocol::FileRejectReason::Denied, "unsafe file name");
+    return;
+  }
+  if (offer.sha256.size() != 32) {
+    Reject(offer, protocol::FileRejectReason::Unsupported, "sha256 must be 32 bytes");
+    return;
+  }
+  if (offer.size > policy_.max_bytes) {
+    Reject(offer, protocol::FileRejectReason::TooLarge, "file exceeds the receive limit");
+    return;
+  }
+  if (policy_.directory.empty()) {
+    Reject(offer, protocol::FileRejectReason::Unsupported,
+           "this host has no download directory");
+    return;
+  }
+  const fs::path directory = PathFromUtf8(policy_.directory);
+  std::error_code error;
+  fs::create_directories(directory, error);
+  if (error) {
+    Reject(offer, protocol::FileRejectReason::Unsupported,
+           "cannot create the download directory");
+    return;
+  }
+
+  const std::string part_path = PathToUtf8(directory / PathFromUtf8(offer.name + ".part"));
+  std::uint64_t existing = 0;
+  if (fs::exists(PathFromUtf8(part_path), error) && !error) {
+    const std::uintmax_t file_size = fs::file_size(PathFromUtf8(part_path), error);
+    if (!error) {
+      existing = static_cast<std::uint64_t>(file_size);
+    }
+  }
+  if (existing > offer.size) {
+    // 比目标还大：上一轮的 .part 已经不可信（同一文件变小了），删掉从头来。
+    part_sink_->Remove(part_path);
+    existing = 0;
+  }
+  const std::uint64_t needed = offer.size - existing;
+  const fs::space_info space = fs::space(directory, error);
+  if (!error && space.available < needed) {
+    Reject(offer, protocol::FileRejectReason::NoSpace,
+           "not enough free space in the download directory");
+    return;
+  }
+
+  std::uint64_t part_size = 0;
+  const Status opened = part_sink_->Open(part_path, &part_size);
+  if (!IsOk(opened)) {
+    Reject(offer, protocol::FileRejectReason::NoSpace, "cannot open the temporary file");
+    return;
+  }
+  if (part_size > offer.size) {
+    part_sink_->Remove(part_path);
+    part_size = 0;
+  }
+
+  transfer_id_ = offer.transfer_id;
+  name_ = offer.name;
+  part_path_ = part_path;
+  size_ = offer.size;
+  expected_ = part_size;
+  resume_from_ = part_size;
+  credit_from_ = part_size;
+  offer_sha256_hex_ = HexDigest(MakeSpan(offer.sha256.data(), offer.sha256.size()));
+  state_ = State::Receiving;
+  ++stats_.accepted;
+  if (part_size > 0) {
+    ++stats_.resumed;
+  }
+  SendAccept();
+}
+
+void FileTransferReceiver::OnChunk(const protocol::FileChunk& chunk) {
+  if (state_ != State::Receiving || chunk.transfer_id != transfer_id_) {
+    return;  // 不认识/已结束的传输：忽略，绝不影响会话
+  }
+  if (chunk.offset != expected_) {
+    ++stats_.offset_errors;
+    Abort("offset mismatch");
+    return;
+  }
+  if (chunk.data.size() > kFileChunkBytes) {
+    Abort("chunk exceeds 64 KB");
+    return;
+  }
+  if (expected_ + chunk.data.size() > size_) {
+    Abort("chunk beyond declared file size");
+    return;
+  }
+  const std::uint32_t crc = Crc32c(MakeSpan(chunk.data.data(), chunk.data.size()));
+  if (crc != chunk.crc32c) {
+    ++stats_.crc_errors;
+    Abort("crc32c mismatch");
+    return;
+  }
+  const Status written =
+      part_sink_->Write(MakeSpan(chunk.data.data(), chunk.data.size()));
+  if (!IsOk(written)) {
+    ++stats_.written_errors;
+    Abort("write failed");
+    return;
+  }
+  expected_ += static_cast<std::uint64_t>(chunk.data.size());
+  ++stats_.chunks;
+  stats_.bytes += static_cast<std::uint64_t>(chunk.data.size());
+  if (progress_handler_) {
+    try {
+      progress_handler_(expected_, size_);
+    } catch (...) {
+    }
+  }
+  // 半个窗口发一次信用：太少会让发送端等往返，太多等于没有窗口。
+  if (expected_ < size_ && expected_ - credit_from_ >= policy_.window_bytes / 2u) {
+    SendAccept();
+  }
+}
+
+void FileTransferReceiver::OnDone(const protocol::FileDone& done) {
+  if (state_ != State::Receiving || done.transfer_id != transfer_id_) {
+    return;
+  }
+  if (!done.ok) {
+    Abort("sender reported failure");
+    return;
+  }
+  if (done.size != size_ || expected_ != size_) {
+    Abort("size mismatch");
+    return;
+  }
+  Complete(done);
+}
+
+void FileTransferReceiver::OnCancel(const protocol::FileCancel& cancel) {
+  if (state_ != State::Receiving || cancel.transfer_id != transfer_id_) {
+    return;
+  }
+  part_sink_->Close();
+  part_sink_->Remove(part_path_);
+  state_ = State::Idle;
+  FileReceiveResult result;
+  result.ok = false;
+  result.name = name_;
+  result.error = "peer_cancel:" + cancel.reason;
+  Deliver(std::move(result));
+}
+
+void FileTransferReceiver::Reject(const protocol::FileOffer& offer,
+                                  protocol::FileRejectReason reason, std::string_view detail) {
+  protocol::FileReject reject{};
+  reject.transfer_id = offer.transfer_id;
+  reject.reason = reason;
+  const std::string body = protocol::EncodeFileReject(reject);
+  (void)sink_.Send(transport::SendClass::Reliable,
+                   MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  ++stats_.rejected;
+  FileReceiveResult result;
+  result.ok = false;
+  result.name = offer.name;
+  result.error = std::string("rejected:") +
+                 std::string(protocol::FileRejectReasonName(reason)) + " (" + std::string(detail) +
+                 ")";
+  Deliver(std::move(result));
+}
+
+void FileTransferReceiver::Abort(std::string_view reason) {
+  if (state_ != State::Receiving) {
+    return;
+  }
+  protocol::FileCancel cancel{};
+  cancel.transfer_id = transfer_id_;
+  cancel.reason = std::string(reason);
+  const std::string body = protocol::EncodeFileCancel(cancel);
+  (void)sink_.Send(transport::SendClass::Reliable,
+                   MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  part_sink_->Close();
+  part_sink_->Remove(part_path_);
+  state_ = State::Idle;
+  FileReceiveResult result;
+  result.ok = false;
+  result.name = name_;
+  result.error = std::string(reason);
+  Deliver(std::move(result));
+}
+
+void FileTransferReceiver::SendAccept() {
+  protocol::FileAccept accept{};
+  accept.transfer_id = transfer_id_;
+  accept.resume_from = expected_;
+  accept.window_bytes = policy_.window_bytes;
+  const std::string body = protocol::EncodeFileAccept(accept);
+  (void)sink_.Send(transport::SendClass::Reliable,
+                   MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  credit_from_ = expected_;
+}
+
+void FileTransferReceiver::Complete(const protocol::FileDone& done) {
+  part_sink_->Close();
+  std::string sha_hex;
+  std::uint64_t file_size = 0;
+  const Status hashed = HashFileSha256(part_path_, &sha_hex, &file_size);
+  if (!IsOk(hashed) || file_size != size_) {
+    ++stats_.sha_errors;
+    part_sink_->Remove(part_path_);
+    state_ = State::Idle;
+    FileReceiveResult result;
+    result.ok = false;
+    result.name = name_;
+    result.error = "cannot re-read the temporary file for verification";
+    Deliver(std::move(result));
+    return;
+  }
+  const std::string done_hex =
+      done.sha256.size() == 32 ? HexDigest(MakeSpan(done.sha256.data(), done.sha256.size()))
+                               : std::string();
+  if (sha_hex != offer_sha256_hex_ || (!done_hex.empty() && done_hex != offer_sha256_hex_)) {
+    ++stats_.sha_errors;
+    part_sink_->Remove(part_path_);
+    state_ = State::Idle;
+    FileReceiveResult result;
+    result.ok = false;
+    result.name = name_;
+    result.size = size_;
+    result.sha256_hex = sha_hex;
+    result.error = "sha256 mismatch";
+    Deliver(std::move(result));
+    return;
+  }
+
+  const std::string final_path = ResolveUniquePath(policy_.directory, name_, transfer_id_);
+  std::error_code error;
+  fs::rename(PathFromUtf8(part_path_), PathFromUtf8(final_path), error);
+  if (error) {
+    part_sink_->Remove(part_path_);
+    state_ = State::Idle;
+    FileReceiveResult result;
+    result.ok = false;
+    result.name = name_;
+    result.size = size_;
+    result.error = "cannot rename the temporary file into place";
+    Deliver(std::move(result));
+    return;
+  }
+
+  // 校验通过 + 已改名：回一条 window_bytes = 0 的 file_accept 当作"已收妥"的确认。
+  // 发送端收到它才算成功；少了这一条，主控端只能看到"我发完了"，对端是否落盘无从得知。
+  protocol::FileAccept ack{};
+  ack.transfer_id = transfer_id_;
+  ack.resume_from = size_;
+  ack.window_bytes = 0;
+  const std::string ack_body = protocol::EncodeFileAccept(ack);
+  (void)sink_.Send(transport::SendClass::Reliable,
+                   MakeSpan(reinterpret_cast<const std::uint8_t*>(ack_body.data()),
+                            ack_body.size()));
+  state_ = State::Idle;
+  FileReceiveResult result;
+  result.ok = true;
+  result.name = name_;
+  result.path = final_path;
+  result.size = file_size;
+  result.resume_from = resume_from_;
+  result.sha256_hex = sha_hex;
+  Deliver(std::move(result));
+}
+
+void FileTransferReceiver::Deliver(FileReceiveResult result) {
+  transfer_id_.clear();
+  part_path_.clear();
+  name_.clear();
+  size_ = 0;
+  expected_ = 0;
+  credit_from_ = 0;
+  resume_from_ = 0;
+  offer_sha256_hex_.clear();
+  if (result_handler_) {
+    try {
+      result_handler_(result);
+    } catch (...) {
+    }
+  }
+}
+
+}  // namespace session
+}  // namespace nycdesk

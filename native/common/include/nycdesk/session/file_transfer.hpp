@@ -1,0 +1,296 @@
+// 双向文件互传的核心（schema_rev 21 的六条会话消息）：发送端 / 接收端。
+//
+// 边界（与 transport 解耦）：
+//   * 本文件不认识 TLS、socket、Channel：只通过 MessageSink 把**已编码的消息**以某个
+//     优先级交给发送口。生产实现是 transport::SendQueue（分级队列 → Channel），
+//     单测实现是一个把消息解回字段的收集器。这样"窗口/CRC/续传"这些纯逻辑不需要起网络。
+//   * 落盘只做"临时文件 → 整文件校验 → 原子改名"这一条路；不执行、不打开任何收到的文件
+//     （可执行文件、快捷方式、脚本都不碰）。这是安全边界，不是体验取舍。
+//
+// 线程模型：单线程（会话循环）。发送端由 Pump 驱动，接收端由 PeerSession 的消息回调驱动，
+// 两者共用同一个 sink；sink 自身（SendQueue）也只在会话线程上使用。
+//
+// 窗口流控（没有独立 ack 消息时的口径）：
+//   * file_accept 同时是"开始"与"信用更新"：resume_from = 接收端已写到的偏移，
+//     window_bytes = 还能再收多少字节；
+//   * 发送端只在 [credit_from, credit_from + window) 里发块，用完就等下一次 accept；
+//   * 接收端每消费半个窗口重发一次 accept，于是 100 MB 的传输是 ~400 次信用更新，
+//     每次 100 多字节，协议开销约 0.05%；
+//   * **最后一条 accept 是"已校验并落盘"的确认**：接收端在 .part 通过 sha256 校验并
+//     原子改名之后，回一条 resume_from = 文件大小、window_bytes = 0 的 file_accept。
+//     正常信用更新的 window_bytes 永远 >= 1（策略里 0 会被补成默认窗口），所以「0 窗口」
+//     只能是这一条确认。发送端收到它才算发送成功 —— 否则 file_done 之后直接报「已发送」，
+//     会把"对端还没收全"（甚至"对端校验失败"）显示成成功。
+//
+// 断点续传（进程内）：
+//   * 接收端把数据写进 `<目标名>.part`；同一文件的第二次 offer 会拿 .part 的大小当起点；
+//   * 发送端只认 file_accept 里的 resume_from（它自己 offer 里那个只是请求）；
+//   * 失败/取消删除 .part；进程被杀留下的 .part 会被下一次同名 offer 续上。
+
+#ifndef NYCDESK_SESSION_FILE_TRANSFER_HPP_
+#define NYCDESK_SESSION_FILE_TRANSFER_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/protocol_gen.hpp"
+#include "nycdesk/transport/send_queue.hpp"
+
+namespace nycdesk {
+namespace session {
+
+// 单块大小：64 KB。base64 后约 87 KB，加上 JSON 字段仍远低于 max_message_bytes(1 MiB)。
+// 同时它也是"让路粒度"：发送队列每轮最多连发 8 块（512 KB）就必须给视频一次机会。
+inline constexpr std::size_t kFileChunkBytes = 64u * 1024u;
+// 初始信用窗口：512 KB（= 8 块）。取 8 块的倍数是为了让一个窗口正好等于发送队列的一轮，
+// 这样"窗口耗尽"与"让出一次"在同一拍发生，不会出现半轮悬空。
+inline constexpr std::uint32_t kFileWindowBytes = 8u * 64u * 1024u;
+// 默认拒收上限：4 GiB。传大文件是产品目标，但"无上限"意味着一个远端 bug 能填满磁盘；
+// 4 GiB 覆盖绝大多数单文件场景，需要的用户改配置即可。
+inline constexpr std::uint64_t kFileMaxBytes = 4ull * 1024ull * 1024ull * 1024ull;
+// 等「接收端校验并落盘」确认的上限。file_done 只是"我发完了"，主控端此刻还没有任何
+// 证据说明对端收全了 —— 界面上的「已发送」必须等接收端把 .part 校验完、原子改名之后
+// 的确认。超时即判失败：接收端崩了/磁盘慢到超出这一步的时间，用户看到的是失败而不是
+// 一个假的绿勾。
+inline constexpr std::uint32_t kFileVerifyTimeoutMs = 60000;
+
+enum class FileDirection : std::uint8_t {
+  ClientToHost = 0,
+  HostToClient = 1,
+};
+
+// wire 值与 session.start.active_direction / direction_hint 同一套小写名字。
+const char* FileDirectionWireName(FileDirection direction) noexcept;
+bool ParseFileDirection(std::string_view text, FileDirection* out) noexcept;
+
+struct FileSendResult {
+  bool ok{false};
+  std::string name;
+  std::uint64_t size{0};
+  std::string sha256_hex;
+  std::string error;  // 失败原因（人类可读；成功时为空）
+};
+
+struct FileReceiveResult {
+  bool ok{false};
+  std::string name;
+  std::string path;  // 成功时的最终路径（重名时带 " (1)" 后缀）
+  std::uint64_t size{0};
+  std::uint64_t resume_from{0};
+  std::string sha256_hex;
+  std::string error;
+};
+
+struct FileSendStats {
+  std::uint64_t chunks_sent{0};
+  std::uint64_t bytes_sent{0};
+  std::uint64_t sink_busy{0};      // 发送口满导致这一拍没发出去的次数
+  std::uint64_t window_waits{0};   // 窗口耗尽等信用的次数
+};
+
+struct FileRecvStats {
+  std::uint64_t offers{0};
+  std::uint64_t accepted{0};
+  std::uint64_t rejected{0};
+  std::uint64_t chunks{0};
+  std::uint64_t bytes{0};
+  std::uint64_t crc_errors{0};
+  std::uint64_t offset_errors{0};
+  std::uint64_t sha_errors{0};
+  std::uint64_t written_errors{0};
+  std::uint64_t resumed{0};
+};
+
+// 接收策略：宿主默认拒绝（enabled=false），必须显式 --allow-file-transfer 才打开。
+// directory 为空 = 这台机器上没有可用的下载目录 → 回 unsupported，绝不写到当前目录。
+struct FileReceivePolicy {
+  bool enabled{false};
+  std::string directory;
+  std::uint64_t max_bytes{kFileMaxBytes};
+  std::uint32_t window_bytes{kFileWindowBytes};
+};
+
+// 临时文件的落盘后端。抽成接口只为一件事：**磁盘满必须能在单测里真的发生**，
+// 而不是靠"把真磁盘填满"。生产实现是 std::FILE（MakeDiskPartFileSink）。
+class PartFileSink {
+ public:
+  virtual ~PartFileSink() = default;
+  // 打开/创建 path。已存在时保留内容，*size 回填已有字节数（续传起点）。
+  virtual Status Open(const std::string& path, std::uint64_t* size) = 0;
+  virtual Status Write(ByteSpan data) = 0;
+  virtual void Close() = 0;
+  virtual void Remove(const std::string& path) = 0;
+};
+
+std::unique_ptr<PartFileSink> MakeDiskPartFileSink();
+
+// 文件名安检：只接受"基名"。路径成分、控制字符、Windows 设备名（CON/NUL/COM1…）一律拒绝。
+// 返回 false = 这次 offer 必须被拒（denied），而不是截断/改写——静默改写会把
+// "对端想写别人家目录"变成"我们帮他挑了个名字"，日志里再也看不出攻击尝试。
+bool IsSafeFileName(std::string_view name);
+
+// 重名后缀：`report.pdf` → `report (1).pdf` → `report (2).pdf`。最多试 9999 次，
+// 之后退回带 transfer_id 的名字（避免无限循环，也让结果可追）。目标必须不存在。
+std::string ResolveUniquePath(const std::string& directory, const std::string& name,
+                              const std::string& transfer_id);
+
+class FileTransferSender {
+ public:
+  using ResultHandler = std::function<void(const FileSendResult&)>;
+  using ProgressHandler = std::function<void(std::uint64_t sent, std::uint64_t total)>;
+
+  FileTransferSender(transport::MessageSink& sink, Clock& clock);
+  ~FileTransferSender();
+
+  FileTransferSender(const FileTransferSender&) = delete;
+  FileTransferSender& operator=(const FileTransferSender&) = delete;
+
+  // 打开文件、算整文件 SHA-256、发 file_offer。此时还不知道接收端认不认，状态是 Offering。
+  Status Offer(const std::string& path, FileDirection direction);
+
+  // 对端消息入口（由 PeerSession 回调转发；transfer_id 不符的消息一律忽略）。
+  void OnAccept(const protocol::FileAccept& accept);
+  void OnReject(const protocol::FileReject& reject);
+  void OnCancel(const protocol::FileCancel& cancel);
+
+  // 本端取消：发 file_cancel、关文件、回调 Result(ok=false)。
+  void Cancel(std::string_view reason);
+
+  // 按窗口把块读出来、编码、入队。每拍调用一次（会话循环）。
+  Status Pump();
+
+  bool active() const noexcept;
+  bool completed() const noexcept { return state_ == State::Completed; }
+  bool failed() const noexcept { return state_ == State::Failed || state_ == State::Cancelled; }
+  const std::string& transfer_id() const noexcept { return transfer_id_; }
+  const std::string& name() const noexcept { return name_; }
+  const FileSendStats& stats() const noexcept { return stats_; }
+  void set_result_handler(ResultHandler handler) { result_handler_ = std::move(handler); }
+  void set_progress_handler(ProgressHandler handler) { progress_handler_ = std::move(handler); }
+
+ private:
+  enum class State : std::uint8_t {
+    Idle,
+    Offering,
+    Streaming,
+    // file_done 已发出，等接收端"校验并落盘"的确认（见头文件窗口流控最后一条）。
+    AwaitVerify,
+    Completed,
+    Failed,
+    Cancelled
+  };
+
+  void Finish(bool ok, std::string error);
+  Status SendChunk();
+  bool WindowOpen() const;
+
+  transport::MessageSink& sink_;
+  Clock& clock_;
+  State state_{State::Idle};
+  std::string transfer_id_;
+  std::string path_;
+  std::string name_;
+  std::uint64_t size_{0};
+  std::string sha256_hex_;
+  std::vector<std::uint8_t> sha256_bytes_;
+  std::ifstream file_;
+  // 文件读取位置（绝对偏移）。只增不减：accept 可能把起点前移（续传），但永不回退。
+  std::uint64_t next_offset_{0};
+  // AwaitVerify 的截止时刻（毫秒，来自注入的 Clock）。
+  std::uint64_t verify_deadline_ms_{0};
+  std::uint64_t credit_from_{0};
+  std::uint64_t credit_window_{0};
+  FileSendStats stats_{};
+  ResultHandler result_handler_;
+  ProgressHandler progress_handler_;
+};
+
+class FileTransferReceiver {
+ public:
+  using ResultHandler = std::function<void(const FileReceiveResult&)>;
+  using ProgressHandler = std::function<void(std::uint64_t received, std::uint64_t total)>;
+
+  // part_sink 为空时用磁盘实现；单测注入假实现来模拟磁盘满。
+  FileTransferReceiver(transport::MessageSink& sink, Clock& clock, FileReceivePolicy policy,
+                       std::unique_ptr<PartFileSink> part_sink = nullptr);
+  ~FileTransferReceiver();
+
+  FileTransferReceiver(const FileTransferReceiver&) = delete;
+  FileTransferReceiver& operator=(const FileTransferReceiver&) = delete;
+
+  void OnOffer(const protocol::FileOffer& offer);
+  void OnChunk(const protocol::FileChunk& chunk);
+  void OnDone(const protocol::FileDone& done);
+  void OnCancel(const protocol::FileCancel& cancel);
+
+  bool active() const noexcept { return state_ == State::Receiving; }
+  const std::string& transfer_id() const noexcept { return transfer_id_; }
+  const FileRecvStats& stats() const noexcept { return stats_; }
+  void set_result_handler(ResultHandler handler) { result_handler_ = std::move(handler); }
+  void set_progress_handler(ProgressHandler handler) { progress_handler_ = std::move(handler); }
+
+ private:
+  enum class State : std::uint8_t { Idle, Receiving };
+
+  void Reject(const protocol::FileOffer& offer, protocol::FileRejectReason reason,
+              std::string_view detail);
+  void Abort(std::string_view reason);
+  void Complete(const protocol::FileDone& done);
+  void SendAccept();
+  void Deliver(FileReceiveResult result);
+
+  transport::MessageSink& sink_;
+  Clock& clock_;
+  FileReceivePolicy policy_;
+  std::unique_ptr<PartFileSink> part_sink_;
+  State state_{State::Idle};
+  std::string transfer_id_;
+  std::string name_;
+  std::string part_path_;
+  std::uint64_t size_{0};
+  std::uint64_t expected_{0};
+  std::uint64_t credit_from_{0};
+  std::uint64_t resume_from_{0};
+  std::string offer_sha256_hex_;
+  FileRecvStats stats_{};
+  ResultHandler result_handler_;
+  ProgressHandler progress_handler_;
+};
+
+// 从文件流式算 SHA-256 与大小（发送端 offer、接收端 done 校验共用一份）。
+Status HashFileSha256(const std::string& path, std::string* sha256_hex, std::uint64_t* size);
+
+// ---------------------------------------------------------------------------
+// 两个 runner（host 与 client）共用的接线与日志。
+//
+// 为什么放在这里而不是各 runner 里写一份：同一件事（"收到 offer 交给接收端"、
+// "进度每 4 MB 一行"、"拒绝时打 file_reject name=... detail=..."）在两处各写一遍，
+// 一旦有一处改了格式，e2e 的断言就会只覆盖到其中一侧。这也是本轮 dup 门禁盯的东西。
+// ---------------------------------------------------------------------------
+
+class PeerSession;
+
+// 进度日志节流：每 4 MB（或首个非零进度）一行。*reported 由调用方持有（每方向一个）。
+void LogFileProgress(const char* direction, std::uint64_t done, std::uint64_t* reported);
+
+void LogFileSendResult(const FileSendResult& result);
+void LogFileReceiveResult(const FileReceiveResult& result);
+
+// 六条消息的接线（offer/chunk/done → 接收端；accept/reject → 发送端；cancel → 两端）。
+// 传 nullptr 的 handler 会在 PeerSession 里被忽略，所以调用方必须两个状态机都传进来。
+void WireFileTransferHandlers(PeerSession& session, FileTransferSender& sender,
+                              FileTransferReceiver& receiver);
+
+}  // namespace session
+}  // namespace nycdesk
+
+#endif  // NYCDESK_SESSION_FILE_TRANSFER_HPP_

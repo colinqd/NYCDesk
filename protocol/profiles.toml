@@ -17,7 +17,9 @@
 # 本轮 12 -> 13 只是随「会话锁状态推送」上移版本，profile 参数一个都没动。
 # 15 -> 16 同理：只随中继三条错误码上移版本号，profile 参数依旧一个都没动。
 # 16 -> 17 同理：只随「被控端自设配对码」的字段与 PAIR_CODE_TAKEN 上移，profile 参数没动。
-schema_rev = "20"
+# 20 -> 21 同理：只随「双向文件互传」的六条消息与 FileRejectReason 上移版本号，
+# profile 参数一个都没动（文件传输与画质档位无关）。
+schema_rev = "21"
 generator_version = "1"
 
 [profile.office]

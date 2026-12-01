@@ -160,7 +160,37 @@ protocol_version = 2
 #   与消息到达顺序都不保证；判据错一次就是多一个字符或少一个用户真想打的字。被控端知道那条
 #   扫描码有没有真的落进桌面，判据是事实。
 # 为什么不是破坏性变更：字段可选，缺省 0 = 无凭据 = 不去重，行为与 rev 19 逐字节一致。
-schema_rev = "20"
+# ⚠ id 26..31 是**本分支内的相对编号**（本分支 session 消息连续 1..31）；合并时由 Captain
+#   统一平移：摄像头占 26..29，文件平移成 30..35。实现代码不得对具体 id 做假设。
+# schema_rev 21（双向文件互传）：新增会话消息 file_offer(26) / file_accept(27) /
+# file_reject(28) / file_chunk(29) / file_done(30) / file_cancel(31) 与枚举 FileRejectReason，
+# 能力位 `file_transfer`（裸名，与宿主既有的 input / video 同一种写法）。
+#
+# 为什么是第六条逻辑通道而不是塞进 session.text / 视频分片：文件字节与输入、视频共享同一条
+# TLS/TCP 流，它的**优先级**必须能被发送端单独调度（Input.reliable > File > Video）。
+# 塞进既有消息类型等于让调度器从载荷内容猜优先级，而那正是「传大文件时鼠标卡住」的来源。
+# 反过来，文件也不能走视频分片：视频分片允许丢、按帧重组，文件一个字节都不能丢。
+#
+# 为什么六个消息都是 both 方向而不是复制一套 `_upload` / `_download`：方向由 offer.direction
+# 表达，其余五个消息的字段与语义完全对称。复制一份的代价是「某一侧改了重传字段、另一侧没改」，
+# 而这种偏差在单机回环测试里永远看不出来。
+#
+# 为什么 window_bytes 的信用（credit）用 file_accept 重发而不是新增一条 ack：滑动窗口需要
+# 接收端持续告诉发送端「还能收多少」。协议里没有独立的 ack 消息，而 file_accept 的
+# resume_from + window_bytes 恰好就是这条信息（起点 + 可用额度）。接收端每消费半个窗口
+# 就重发一次 file_accept，语义是「累计确认到 resume_from，再给你 window_bytes 额度」。
+# 备用字段、老对端不认：收到不认识的 transfer_id 一律忽略，绝不影响会话。
+#
+# 为什么拒绝原因用枚举而不是字符串：主控端要据此决定**下一步动作**（no_space 换目录、
+# denied 去开 --allow-file-transfer、busy 稍后重试、too_large 不再重试），字符串匹配会把
+# 「驱动用户做正确的事」变成字符串漂移的赌博。枚举成员在 wire 上就是成员名本身
+# （NoSpace / Denied / Busy / TooLarge / Unsupported）——三语言生成器共用同一套命名规则，
+# 不为了大小写另开一套 wire 名字典。
+#
+# 为什么不是破坏性变更：全部是新增消息与新增枚举，既有消息一个字节没动；老对端收到
+# transfer_id 开头的 JSON 会走「未知消息」分支（回来一条 VERSION_UNSUPPORTED 或直接忽略），
+# 而文件通道默认关闭（宿主必须显式 --allow-file-transfer），所以老宿主连拒绝包都不必发。
+schema_rev = "21"
 generator_version = "1"
 
 [constants]
@@ -217,6 +247,9 @@ ControlAction = ["LockScreen", "PrivacyScreen", "LockState", "Unlock", "UnlockSe
 # schema_rev 13：本机会话的锁状态。**零值 Locked 是危险的一侧**，这是刻意的：反序列化
 # 拿到一条没说清状态的帧时，客户端应当倾向于显示「已锁屏/控制不可用」，而不是假装可用。
 SessionLockState = ["Locked", "Unlocked"]
+# schema_rev 21：file_reject 的原因。零值 NoSpace 是"磁盘满"而不是"未知"——这条消息只在
+# 拒绝时发出，不存在"没有原因"的合法帧，因此按仓库惯例不加 None 哨兵（与 KeyframeReason 同）。
+FileRejectReason = ["NoSpace", "Denied", "Busy", "TooLarge", "Unsupported"]
 
 # ---------------------------------------------------------------------------
 # 公共结构体（消息字段里以 list<Candidate> 引用）
@@ -732,6 +765,103 @@ recv_frames = { type = "u32", doc = "本区间收到的完整帧数" }
 lost_frames = { type = "u32", doc = "本区间判定丢弃的帧数（组帧器四类丢弃之和）" }
 rtt_ms = { type = "u16", doc = "本端估计的往返时延；0 = 未知（无输入通道时为 0，不许当成 0ms）" }
 stream_id = { type = "u8", doc = "媒体流标识（schema v3 起区分多路流；0 为默认流）" }
+
+# ---------------------------------------------------------------------------
+# 文件互传（schema_rev 21）：第六条逻辑通道，优先级 Input.reliable > File > Video。
+# 设计理由与窗口信用口径见 [meta] 上方 rev 21 段。
+# ---------------------------------------------------------------------------
+
+[session.file_offer]
+id = 26
+direction = "both"
+encoding = "json"
+doc = "FILE_OFFER：发起一次文件传输（双向共用；direction 说明谁发给谁）"
+
+[session.file_offer.fields]
+# transfer_id 由发送端生成（uuid v4 字符串），整条传输内不变；接收端按它匹配后续消息。
+# 为什么用 uuid 而不是自增整数：两端各自有发送队列，自增整数会在两个方向撞号，
+# 而撞号的表现是「对方的块写进了我的文件」，是数据损坏而不是错误码。
+transfer_id = { type = "string", required = true, doc = "本次传输标识（UUID 字符串，发送端生成）" }
+# 为什么 direction 是字符串而不是枚举：wire 值与既有 direction_hint 完全一致
+# （client_to_host / host_to_client），不新增一套大小写规则；取值非法由接收端拒绝。
+direction = { type = "string", required = true, doc = "传输方向：client_to_host / host_to_client" }
+# 只允许文件名，不允许路径：接收端必须自己丢掉任何目录成分并落到自己的下载目录。
+# 允许对端指定路径等于把「远端想写哪就写哪」做成协议能力，那是本功能最贵的一种错法。
+name = { type = "string", required = true, doc = "文件名（仅基名；含路径成分的 offer 必须被拒绝）" }
+size = { type = "u64", required = true, doc = "文件总字节数（0 = 空文件，合法）" }
+sha256 = { type = "bytes", required = true, doc = "整文件 SHA-256（32B）；接收端收完后逐字节比对" }
+# resume_from 是**发送端请求**的起点（0 = 从头）；接收端在 file_accept 里给出它认可的起点。
+# 两者分开是因为只有接收端知道 .part 文件已经有多少字节。
+resume_from = { type = "u64", doc = "发送端请求的起始偏移（0 = 从头；缺省 0）" }
+
+[session.file_accept]
+id = 27
+direction = "both"
+encoding = "json"
+doc = "FILE_ACCEPT：接收端同意接传，并给出滑动窗口的起点与额度（也用作后续信用更新）"
+
+[session.file_accept.fields]
+transfer_id = { type = "string", required = true, doc = "回显 file_offer.transfer_id" }
+# 接收端认可的起点：等于 .part 当前字节数（断点续传）或 0。发送端必须从**这里**开始读文件，
+# 而不是从自己 offer 里的 resume_from——后者只是请求，只有接收端知道半截文件有多长。
+resume_from = { type = "u64", required = true, doc = "接收端认可的起点（.part 已有字节数；0 = 从头）" }
+# 窗口是"还能再收多少字节"，不是"总大小"。接收端每消费半个窗口就再发一条 file_accept，
+# resume_from 前移、window_bytes 复位——这就是没有独立 ack 消息时的累计确认。
+window_bytes = { type = "u32", required = true, doc = "流控窗口（还能接收的字节数；0 = 暂停，等下一次信用）" }
+
+[session.file_reject]
+id = 28
+direction = "both"
+encoding = "json"
+doc = "FILE_REJECT：拒绝一次传输（原因必须可区分：换目录 / 开授权 / 重试 / 放弃）"
+
+[session.file_reject.fields]
+transfer_id = { type = "string", required = true, doc = "回显 file_offer.transfer_id" }
+# 五种原因对应五种**不同的用户动作**，压成一条字符串会让 UI 只能说"失败"。
+reason = { type = "enum:FileRejectReason", required = true, doc = "拒绝原因；取值见 [enums].FileRejectReason" }
+
+[session.file_chunk]
+id = 29
+direction = "both"
+encoding = "json"
+doc = "FILE_CHUNK：一段文件数据（≤64 KB，按 offset 严格递增，携带 CRC32C）"
+
+[session.file_chunk.fields]
+transfer_id = { type = "string", required = true, doc = "所属传输" }
+# offset 必须等于接收端已写入的字节数：TCP 保序，所以乱序就是协议违约，直接取消传输，
+# 不尝试重排（重排需要把整份文件缓存进内存，而大文件正是这条通道存在的理由）。
+offset = { type = "u64", required = true, doc = "本块在文件内的偏移（必须等于已接收字节数）" }
+# 64 KB 上限由发送端常量保证（file_transfer.hpp 的 kFileChunkBytes）；base64 后约 87 KB，
+# 远低于 max_message_bytes 的 1 MiB，不需要为文件通道单独放大帧上限。
+data = { type = "bytes", required = true, doc = "块数据（≤64 KB；JSON 上为 base64）" }
+# 每块 CRC32C 的作用不是"防篡改"（有 TLS），而是**早失败**：整文件 sha256 要到最后一刻
+# 才知道，出错的 .part 会让用户白等一整份文件的传输时间。
+crc32c = { type = "u32", required = true, doc = "本块 CRC32C（Castagnoli）；不符必须取消整次传输" }
+
+[session.file_done]
+id = 30
+direction = "both"
+encoding = "json"
+doc = "FILE_DONE：发送完毕（整文件大小与 SHA-256；接收端据此校验并原子改名）"
+
+[session.file_done.fields]
+transfer_id = { type = "string", required = true, doc = "所属传输" }
+size = { type = "u64", required = true, doc = "实际发送的总字节数（必须等于 offer.size）" }
+sha256 = { type = "bytes", required = true, doc = "整文件 SHA-256（与 offer 同一值；接收端逐个比对）" }
+# ok=true = 发送端认为字节都按顺序发出去了。接收端**不因此**跳过校验：ok 只说明发送端没出错。
+ok = { type = "bool", required = true, doc = "发送端是否完整发出（false = 中断；接收端必须删除 .part）" }
+
+[session.file_cancel]
+id = 31
+direction = "both"
+encoding = "json"
+doc = "FILE_CANCEL：任一端中止传输（原因只用于日志；接收端必须删除 .part）"
+
+[session.file_cancel.fields]
+transfer_id = { type = "string", required = true, doc = "所属传输" }
+# reason 是人类可读文本，**不做机器分支**：所有中止的处置都一样（删临时文件、报错），
+# 分类没有消费者，多一层枚举只会多一份要维护的映射表。
+reason = { type = "string", required = true, doc = "中止原因（人类可读；仅日志用途）" }
 
 # ---------------------------------------------------------------------------
 # 信令消息：id 101..112（与 session 共用同一 MsgID 空间）

@@ -22,6 +22,7 @@
 #include "nycdesk/media/region_filter.hpp"
 #include "nycdesk/media/text_mask.hpp"
 #include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/session/session_control.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/relay.hpp"
@@ -160,6 +161,18 @@ struct HostConfig {
   // 缩放后端（可空）。空 + scale.requested() = 本平台没有实现：必须如实打一行
   // `video_scale available=0` 并**照原尺寸发**，不许假装缩了。
   media::FrameScaler* frame_scaler{nullptr};
+
+  // ---- 文件互传（schema_rev 21）----
+  // 与 --allow-input 同一哲学：**默认拒绝接收**。没有这个开关时收到的 file_offer 一律
+  // 回 file_reject reason=Denied 并打日志，绝不因为"协议里有这条消息"就默默收下文件。
+  bool allow_file_transfer{false};
+  // 落盘目录。空 = 壳没有可用目录（平台拿不到下载目录），此时拒绝并说明原因，
+  // 绝不退化成"写到当前目录"。CLI 默认填 <下载目录>/NYCDesk。
+  std::string file_recv_dir;
+  std::uint64_t file_max_bytes{session::kFileMaxBytes};
+  // 非空：会话建立后主动把这份文件发给主控端（host → client）。传完就收工退出，
+  // 这是 e2e 与诊断的口径（常驻宿主不会自己发文件）。
+  std::string send_file;
 
   // ---- 故障注入：跳过 [from, from+count) 这些帧不发送 ----
   // 只服务 --keyframe-selftest：要证明「组帧器请求 → 线上 keyframe_request → 编码器强制
