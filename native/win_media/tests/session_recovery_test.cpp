@@ -425,11 +425,14 @@ void RunEncoderFaultCase() {
 
 // 用例 4：静止桌面 + 粘性捕获失效（同一个故障，另一种内容）。
 //
-// 为什么必须单独有用例：静止判定会把「一段时间没人碰」的桌面按 1fps 心跳发帧，
-// 于是一条恢复链路即使完全修好，客户端在 3 秒窗口里也只该看到 2~3 帧 —— 拿用例 1 的
-// 「≥20 帧」去套静止画面，要么逼着实现放弃跳帧，要么逼着把断言改小，两者都是错的方向。
-// 这里验的是静止画面下恢复链路的**两条**真实要求：心跳要重新开始（画面不再永久定格），
-// 而且恢复后必须补一个 IDR（静默期之后主控端的参考链已经断了，只发 P frame 等于没恢复）。
+// 为什么必须单独有用例：静止桌面上被控端**一帧都不发**（2026-12-01：每秒那颗"心跳"
+// 几乎总是 IDR，低码率下直接吃预算，改为靠 session.stats/TCP 维持活性）。所以拿用例 1 的
+// 「≥20 帧」去套静止画面必然是错的，而把断言改小到"0 也行"又会把真正的故障（画面永久定格）
+// 放过去。
+// 这里验的是静止画面下恢复链路的**两条**真实要求：
+//   1. 故障修好后必须**补一帧**（不是零帧就结束）—— 靠的是"捕获重建/对端要 IDR 时即使
+//      内容没变也必须发"，这条是新契约里唯一的"解冻"手段；
+//   2. 那一帧必须是 IDR（静默期之后主控端的参考链已经断了，只发 P frame 等于没恢复）。
 void RunStaticHeartbeatCase() {
   CaptureScript script;
   script.break_at_frame = 20;
@@ -445,16 +448,19 @@ void RunStaticHeartbeatCase() {
   const std::uint64_t fault_seen_ms = NowMs();
   const Status client_status = RunVideoClientFor(port, 6, &log);
   // 故障在第 20 帧（≈0.7s）出现，break_ms=1500 之后才允许恢复；IDR 在恢复那一拍发出，
-  // 所以关键帧从「故障 + 1.5s」开始数。心跳按默认 1fps，后 3 秒至少 2 帧。
-  const std::size_t resumed = log.CountAfter(fault_seen_ms + 3000);
+  // 所以关键帧从「故障 + 1.5s」开始数。静止期没有心跳，恢复后那一**帧**就是全部（不是 2 帧）。
+  const std::size_t resumed = log.CountAfter(fault_seen_ms + 1500);
   const std::size_t keyframes = log.CountKeyframesAfter(fault_seen_ms + 1500);
 
   StopHost(host);
 
   CHECK(nycdesk::IsOk(client_status));
   CHECK(capture.inits() >= 2);
-  CHECK(resumed >= 2);
+  // 新契约：恢复后至少补一帧（旧契约是"1fps 心跳至少 2 帧"，心跳已按 Captain 决定删除）。
+  CHECK(resumed >= 1);
   CHECK(keyframes >= 1);
+  // 反面断言：静止桌面不许变成"一直在发"—— 否则这条用例就不再盯着跳帧了。
+  CHECK(log.Count() < 20);
   std::printf("[static] decoded=%zu after_3s=%zu keyframes=%zu inits=%u frames=%u\n", log.Count(),
               resumed, keyframes, capture.inits(), capture.frames());
 }
