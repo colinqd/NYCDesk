@@ -78,7 +78,7 @@ void main() {
     window = _Window();
     pageOpens = <String>[];
     missingCodeNotices = 0;
-    final ControlledSessionController session = ControlledSessionController(
+    final ControlledSessionController session = ControlledSessionController(hostInstances: FakeHostInstanceService(), 
       launcher: launcher,
       fixedPairCode: () => pairCode,
       restart: restart,

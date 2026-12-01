@@ -182,6 +182,9 @@ _Controlled _controlled({
           detail: '$portText · 远端正在操作本机键鼠', pairCode: pairCode);
     case ControlledPhase.stopping:
       return const _Controlled('正在断开…', StatusTone.progress);
+    case ControlledPhase.conflict:
+      return _Controlled('被控端被占用', StatusTone.warning,
+          detail: failure ?? '本机已有被控端在运行，可在被控页一键重启');
     case ControlledPhase.failed:
       return _Controlled('被控未启动', StatusTone.error,
           detail: failure ?? '原因未上报（详见日志）');

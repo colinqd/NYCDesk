@@ -59,6 +59,9 @@ add_library(nycdesk_common STATIC
   src/media/nv12_to_rgba.cpp
   # 设备标识的派生（device_id / 日志用的短指纹）：纯字符串，两端各写一份迟早写歪。
   src/platform/device_identity_common.cpp
+  # 宿主单实例的命名与元数据格式：锁名/参数摘要必须与桌面壳逐字节一致，
+  # 两份实现里只要一份写歪，接管就永远不成立（表现为"每次都提示版本不符"）。
+  src/platform/host_instance_meta.cpp
   # 光标合成（GDI/DXGI 两条不含指针的捕获路径共用）：纯像素运算，与 BGRA→NV12 同性质。
   src/media/cursor_bake.cpp
   src/media/video_wire.cpp

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -6,102 +5,402 @@ import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
 
+import 'support/controlled_fakes.dart';
+
 void main() {
-  test('解析 PID|命令行；没有宿主时是空表', () async {
-    final List<RunningHostProcess> found = await findRunningHostProcesses(
-      run: (String exe, List<String> args) async => ProcessResult(
-        0,
-        0,
-        r'4102|C:\app\nycdesk_host.exe --serve --listen 0.0.0.0:7812' '\r\n',
-        '',
-      ),
-    );
-    expect(found.single.pid, 4102);
-    expect(found.single.usesDefaultIdentity, isTrue);
+  group('进程盘点', () {
+    test('解析 PID|创建时间|镜像|命令行；没有宿主时是空表', () async {
+      final List<RunningHostProcess> found = await findRunningHostProcesses(
+        run: (String exe, List<String> args) async => ProcessResult(
+          0,
+          0,
+          r'4102|133456789012345678|C:\app\nycdesk_host.exe|'
+              r'C:\app\nycdesk_host.exe --serve --listen 0.0.0.0:7812' '\r\n',
+          '',
+        ),
+      );
+      expect(found.single.pid, 4102);
+      expect(found.single.startFileTime, 133456789012345678);
+      expect(found.single.exePath, r'C:\app\nycdesk_host.exe');
+      expect(found.single.commandLine, contains('--serve'));
+      expect(found.single.usesDefaultIdentity, isTrue);
 
-    final List<RunningHostProcess> none = await findRunningHostProcesses(
-      run: (String exe, List<String> args) async => ProcessResult(0, 0, '', ''),
-    );
-    expect(none, isEmpty);
+      final List<RunningHostProcess> none = await findRunningHostProcesses(
+        run: (String exe, List<String> args) async => ProcessResult(0, 0, '', ''),
+      );
+      expect(none, isEmpty);
+    });
+
+    test('别人的宿主不算冲突：--echo-only、自带 --identity-dir、--profile test 都跟本机身份无关', () {
+      expect(hostCommandUsesDefaultIdentity('nycdesk_host.exe --serve --listen 0.0.0.0:7812'), isTrue);
+      expect(hostCommandUsesDefaultIdentity('nycdesk_host.exe --echo-only --video'), isFalse);
+      expect(
+        hostCommandUsesDefaultIdentity(r'nycdesk_host.exe --identity-dir C:\tmp\id-a --serve'),
+        isFalse,
+      );
+      expect(
+        hostCommandUsesDefaultIdentity('nycdesk_host.exe --profile test --listen 127.0.0.1:25591'),
+        isFalse,
+      );
+    });
   });
 
-  test('别人的宿主不算冲突：--echo-only 与自带 --identity-dir 都跟本机身份无关', () {
-    expect(hostCommandUsesDefaultIdentity('nycdesk_host.exe --serve --listen 0.0.0.0:7812'), isTrue);
-    expect(hostCommandUsesDefaultIdentity('nycdesk_host.exe --echo-only --video'), isFalse);
-    expect(
-      hostCommandUsesDefaultIdentity(r'nycdesk_host.exe --identity-dir C:\tmp\id-a --serve'),
-      isFalse,
-    );
+  group('实例记录', () {
+    test('键值行解析出全部身份字段；schema/pid/档位不对一律不认', () {
+      final HostInstanceRecord? record = parseHostInstanceRecord(
+        'schema=1\nprofile=prod\npid=4321\nstart_time=133456789012345678\n'
+        'scope_key=abcdef0123456789\nexe=C:\\pkg\\nycdesk_host.exe\nexe_size=12345678\n'
+        'exe_mtime=1764500000123\nport=7812\nargs_sha256=${'a' * 64}\n',
+      );
+      expect(record, isNotNull);
+      expect(record!.pid, 4321);
+      expect(record.startFileTime, 133456789012345678);
+      expect(record.exePath, r'C:\pkg\nycdesk_host.exe');
+      expect(record.port, 7812);
+
+      expect(parseHostInstanceRecord('schema=2\nprofile=prod\npid=1\n'), isNull);
+      expect(parseHostInstanceRecord('schema=1\nprofile=camera\npid=1\n'), isNull);
+      expect(parseHostInstanceRecord('schema=1\nprofile=prod\n'), isNull);
+      expect(parseHostInstanceRecord(''), isNull);
+    });
+
+    test('CRLF 也认（Windows 上手写/替换过文件的常见形态）', () {
+      final HostInstanceRecord? record = parseHostInstanceRecord(
+        'schema=1\r\nprofile=test\r\npid=7\r\nport=25591\r\n',
+      );
+      expect(record?.isTest, isTrue);
+    });
   });
 
-  test('真有同身份宿主时，allow() 直接失败并说清原因，不起自己的进程', () async {
-    final _FakeLauncher launcher = _FakeLauncher();
-    final ControlledSessionController controller = ControlledSessionController(
-      launcher: launcher,
-      fixedPairCode: () => '246810',
-      findForeignHosts: () async => const <RunningHostProcess>[RunningHostProcess(pid: 4242)],
-    );
-    addTearDown(controller.dispose);
+  group('分类', () {
+    late Directory directory;
+    late File exe;
+    late FileStat stat;
+    late HostLaunchDescriptor descriptor;
 
-    await controller.allow();
+    setUp(() {
+      directory = Directory.systemTemp.createTempSync('nycdesk_probe_');
+      exe = File('${directory.path}${Platform.pathSeparator}nycdesk_host.exe')
+        ..writeAsBytesSync(List<int>.filled(4096, 7));
+      stat = exe.statSync();
+      descriptor = HostLaunchDescriptor(
+        executable: exe.path,
+        arguments: <String>['--serve', '--listen', '0.0.0.0:7812'],
+      );
+    });
 
-    expect(controller.phase, ControlledPhase.failed);
-    expect(controller.failureMessage, contains('已有另一个被控端'));
-    expect(controller.failureMessage, contains('4242'));
-    expect(launcher.started, isEmpty);
+    tearDown(() {
+      directory.deleteSync(recursive: true);
+    });
+
+    HostInstanceRecord recordFor({
+      int pid = 10,
+      String profile = 'prod',
+      int port = 7812,
+      String? argsDigest,
+      int? mtime,
+    }) =>
+        HostInstanceRecord(
+          pid: pid,
+          startFileTime: 99,
+          profile: profile,
+          scopeKey: 'abc',
+          exePath: exe.path,
+          exeSize: stat.size,
+          exeMtimeMs: mtime ?? stat.modified.millisecondsSinceEpoch,
+          port: port,
+          argsSha256: argsDigest ?? descriptor.argumentsDigest,
+        );
+
+    RunningHostProcess processFor({int pid = 10, String commandLine = 'nycdesk_host.exe --serve'}) =>
+        RunningHostProcess(pid: pid, startFileTime: 99, commandLine: commandLine);
+
+    test('本版本、同配置 → adoptable（不新起）', () {
+      final HostInstanceSurvey survey = classifyHostInstances(
+        HostInstanceSources(processes: <RunningHostProcess>[processFor()], records: <HostInstanceRecord>[recordFor()]),
+        expected: descriptor,
+        expectedStat: stat,
+      );
+      expect(survey.adoptable?.pid, 10);
+      expect(survey.blocking, isEmpty);
+    });
+
+    test('参数或二进制不同 → blocking(mismatched)，不能接管', () {
+      final HostInstanceSurvey survey = classifyHostInstances(
+        HostInstanceSources(
+          processes: <RunningHostProcess>[processFor()],
+          records: <HostInstanceRecord>[recordFor(argsDigest: 'f' * 64)],
+        ),
+        expected: descriptor,
+        expectedStat: stat,
+      );
+      expect(survey.adoptable, isNull);
+      expect(survey.blocking.single.kind, HostConflictKind.mismatched);
+    });
+
+    test('端口未知（listen 0）→ 不可接管', () {
+      final HostInstanceSurvey survey = classifyHostInstances(
+        HostInstanceSources(
+          processes: <RunningHostProcess>[processFor()],
+          records: <HostInstanceRecord>[recordFor(port: 0)],
+        ),
+        expected: descriptor,
+        expectedStat: stat,
+      );
+      expect(survey.adoptable, isNull);
+      expect(survey.blocking, isNotEmpty);
+    });
+
+    test('没有记录但占着默认身份（旧版本/别的测试台残留）→ blocking(unmanaged)', () {
+      final HostInstanceSurvey survey = classifyHostInstances(
+        HostInstanceSources(
+          processes: <RunningHostProcess>[
+            processFor(commandLine: 'nycdesk_host.exe --video --duration-ms 320000'),
+          ],
+          records: <HostInstanceRecord>[],
+        ),
+        expected: descriptor,
+        expectedStat: stat,
+      );
+      expect(survey.blocking.single.kind, HostConflictKind.unmanaged);
+      expect(survey.blocking.single.pid, 10);
+    });
+
+    test('测试档位只提示、不阻止（身份隔离生效）', () {
+      final HostInstanceSurvey survey = classifyHostInstances(
+        HostInstanceSources(
+          processes: <RunningHostProcess>[
+            processFor(commandLine: 'nycdesk_host.exe --profile test --listen 127.0.0.1:25591'),
+          ],
+          records: <HostInstanceRecord>[recordFor(profile: 'test', port: 25591)],
+        ),
+        expected: descriptor,
+        expectedStat: stat,
+      );
+      expect(survey.notices.single.kind, HostConflictKind.testProcess);
+      expect(survey.blocking, isEmpty);
+      expect(survey.adoptable, isNull);
+    });
+
+    test('记录在、进程没了 → stale（下一个宿主接管，不需要用户动作）', () {
+      final HostInstanceSurvey survey = classifyHostInstances(
+        HostInstanceSources(
+          processes: <RunningHostProcess>[],
+          records: <HostInstanceRecord>[recordFor()],
+        ),
+        expected: descriptor,
+        expectedStat: stat,
+      );
+      expect(survey.stale.single.pid, 10);
+      expect(survey.blocking, isEmpty);
+    });
+
+    test('PID 被复用（创建时间对不上）→ 当成 stale，绝不按 PID 认进程', () {
+      final HostInstanceSurvey survey = classifyHostInstances(
+        HostInstanceSources(
+          processes: <RunningHostProcess>[
+            RunningHostProcess(
+              pid: 10,
+              startFileTime: 133400000000000000,
+              commandLine: 'other.exe',
+            ),
+          ],
+          records: <HostInstanceRecord>[recordFor()],
+        ),
+        expected: descriptor,
+        expectedStat: stat,
+      );
+      expect(survey.stale.single.pid, 10);
+      expect(survey.adoptable, isNull);
+    });
   });
 
-  test('只有 echo-only 的宿主在跑 → 照常放行', () async {
-    final _FakeLauncher launcher = _FakeLauncher();
-    final ControlledSessionController controller = ControlledSessionController(
-      launcher: launcher,
-      fixedPairCode: () => '246810',
-      findForeignHosts: () async => const <RunningHostProcess>[
-        RunningHostProcess(pid: 777, usesDefaultIdentity: false),
-      ],
-    );
-    addTearDown(controller.dispose);
+  group('控制器的三级处置', () {
+    HostInstanceConflict adoptableConflict({int pid = 4242, int port = 52001}) =>
+        HostInstanceConflict(
+          kind: HostConflictKind.adoptable,
+          pid: pid,
+          record: HostInstanceRecord(
+            pid: pid,
+            startFileTime: 99,
+            profile: 'prod',
+            scopeKey: 'abc',
+            exePath: r'C:\pkg\nycdesk_host.exe',
+            exeSize: 1,
+            exeMtimeMs: 1,
+            port: port,
+            argsSha256: 'a' * 64,
+          ),
+        );
 
-    await controller.allow();
-    expect(launcher.started.single.pairCode, '246810');
+    test('同版本同配置：接管，不起第二个宿主，界面显示 PID/端口', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final FakeHostInstanceService hostInstances = FakeHostInstanceService(
+        surveyResult: HostInstanceSurvey(adoptable: adoptableConflict()),
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.allow();
+
+      expect(controller.phase, ControlledPhase.waiting);
+      expect(controller.isAdopted, isTrue);
+      expect(controller.adoptedHostPid, 4242);
+      expect(launcher.started, isEmpty, reason: '接管就是不起第二个宿主');
+      expect(controller.failureMessage, isNull);
+      expect(controller.port, 52001, reason: '端口来自锁记录，不靠连一次去猜');
+    });
+
+    test('有同身份宿主但不能接管：进入 conflict，给出一键重启，而不是红字死路', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final FakeHostInstanceService hostInstances = FakeHostInstanceService(
+        surveyResult: const HostInstanceSurvey(
+          blocking: <HostInstanceConflict>[
+            HostInstanceConflict(kind: HostConflictKind.mismatched, pid: 4242),
+          ],
+        ),
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+      );
+      addTearDown(controller.dispose);
+
+      await controller.allow();
+
+      expect(controller.phase, ControlledPhase.conflict);
+      expect(controller.conflicts.single.pid, 4242);
+      expect(controller.failureMessage, isNull, reason: '可处理的事不该显示成失败');
+      expect(launcher.started, isEmpty);
+    });
+
+    test('一键重启：停掉冲突进程后起自己的宿主', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final FakeHostInstanceService hostInstances = FakeHostInstanceService(
+        surveyResult: const HostInstanceSurvey(
+          blocking: <HostInstanceConflict>[
+            HostInstanceConflict(kind: HostConflictKind.unmanaged, pid: 4242),
+          ],
+        ),
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+      );
+      addTearDown(controller.dispose);
+
+      await controller.allow();
+      expect(controller.phase, ControlledPhase.conflict);
+
+      await controller.resolveConflict();
+
+      expect(hostInstances.stopped.single.$1, 4242);
+      expect(launcher.codes.single, '246810');
+      expect(controller.phase, ControlledPhase.starting);
+    });
+
+    test('停不掉旧的：如实报失败（这一条才是红字该出现的地方）', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final FakeHostInstanceService hostInstances = FakeHostInstanceService(
+        surveyResult: const HostInstanceSurvey(
+          blocking: <HostInstanceConflict>[
+            HostInstanceConflict(kind: HostConflictKind.unmanaged, pid: 4242),
+          ],
+        ),
+        stopResult: false,
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+      );
+      addTearDown(controller.dispose);
+
+      await controller.allow();
+      await controller.resolveConflict();
+
+      expect(controller.phase, ControlledPhase.failed);
+      expect(controller.failureMessage, contains('4242'));
+      expect(launcher.started, isEmpty);
+    });
+
+    test('测试进程只提示：照常启动，一键停止后提示消失', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final FakeHostInstanceService hostInstances = FakeHostInstanceService(
+        surveyResult: const HostInstanceSurvey(
+          notices: <HostInstanceConflict>[
+            HostInstanceConflict(kind: HostConflictKind.testProcess, pid: 777),
+          ],
+        ),
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+      );
+      addTearDown(controller.dispose);
+
+      await controller.allow();
+      expect(launcher.codes.single, '246810');
+      expect(controller.hostNotices.single.pid, 777);
+
+      await controller.stopTestHosts();
+      expect(hostInstances.stopped.single.$1, 777);
+      expect(controller.hostNotices, isEmpty);
+      expect(controller.phase, ControlledPhase.starting);
+    });
+
+    test('接管后一键断开：按 PID 停掉那个宿主，再回到 idle', () async {
+      final FakeHostInstanceService hostInstances = FakeHostInstanceService(
+        surveyResult: HostInstanceSurvey(adoptable: adoptableConflict()),
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: FakeLauncher(),
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.allow();
+      await controller.deny();
+
+      expect(hostInstances.stopped.single.$1, 4242);
+      expect(controller.phase, ControlledPhase.idle);
+      expect(controller.isAdopted, isFalse);
+    });
+
+    test('宿主以 exit 3 退出（锁被别人抢先）：改走接管判定，而不是自愈重启', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final FakeHostInstanceService hostInstances = FakeHostInstanceService()
+        ..queue.addAll(<HostInstanceSurvey>[
+          const HostInstanceSurvey(),
+          HostInstanceSurvey(adoptable: adoptableConflict(pid: 5150, port: 52002)),
+        ]);
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+        restart: const ControlledRestartPolicy(maxAttempts: 3, delay: Duration.zero),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.allow();
+      launcher.started.single.finish(3);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(controller.isAdopted, isTrue);
+      expect(controller.adoptedHostPid, 5150);
+      expect(launcher.started.length, 1, reason: 'exit 3 不是异常，不该再起一个');
+    });
   });
-}
-
-class _FakeLauncher implements ControlledHostLauncher {
-  final List<_FakeHostProcess> started = <_FakeHostProcess>[];
-
-  @override
-  Future<ControlledHostProcess> start({required String pairCode}) async {
-    final _FakeHostProcess fake = _FakeHostProcess(pairCode);
-    started.add(fake);
-    return fake;
-  }
-}
-
-class _FakeHostProcess implements ControlledHostProcess {
-  _FakeHostProcess(this.pairCode);
-
-  final String pairCode;
-  final StreamController<String> _out = StreamController<String>.broadcast();
-  final StreamController<String> _err = StreamController<String>.broadcast();
-  final Completer<int> _exit = Completer<int>();
-
-  @override
-  Stream<String> get stdoutLines => _out.stream;
-
-  @override
-  Stream<String> get stderrLines => _err.stream;
-
-  @override
-  Future<int> get exitCode => _exit.future;
-
-  @override
-  String? get logPath => null;
-
-  @override
-  void kill() {
-    if (!_exit.isCompleted) {
-      _exit.complete(0);
-    }
-  }
 }
