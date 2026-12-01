@@ -22,6 +22,7 @@ New-Item -ItemType Directory -Path $inst | Out-Null
 $prodIdentity = Join-Path $root 'id-prod'
 $testIdentity = Join-Path $root 'id-test'
 $procs = New-Object System.Collections.ArrayList
+$portsByPid = @{}
 $failures = New-Object System.Collections.ArrayList
 $threw = $false
 
@@ -30,12 +31,29 @@ function Assert-True([bool]$ok, [string]$what) {
   else { Write-Output "FAIL  $what"; [void]$failures.Add($what) }
 }
 
-function Start-Host([string[]]$argv, [string]$name) {
+function Start-Host([string[]]$argv, [string]$name, [int]$port) {
   $out = Join-Path $root "$name.log"
   $p = Start-Process -FilePath $HostExe -ArgumentList $argv -PassThru -NoNewWindow `
        -RedirectStandardOutput $out -RedirectStandardError "$out.err"
   [void]$procs.Add($p)
+  $portsByPid[$p.Id] = $port
   return $p
+}
+
+# 停之前再确认一次"这个 PID 现在确实还听着这个端口"：PID 会被复用，
+# 只凭一个十几分钟前记下的 PID 去 Stop-Process，杀错的对象可能与本产品无关。
+function Stop-OwnHost($p) {
+  if ($p.HasExited) { return }
+  $expected = $portsByPid[$p.Id]
+  if ($expected -and (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue)) {
+    $owner = Get-NetTCPConnection -LocalPort $expected -State Listen -ErrorAction SilentlyContinue |
+             Select-Object -First 1 -ExpandProperty OwningProcess
+    if ($owner -and $owner -ne $p.Id) {
+      Write-Output ("SKIP  pid=$($p.Id) 端口 $expected 现在属于 pid=$owner，不按旧 PID 杀")
+      return
+    }
+  }
+  Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 }
 
 function Wait-Line([string]$file, [string]$pattern, [int]$seconds = 20) {
@@ -73,7 +91,7 @@ $testArgs = @('--profile', 'test', '--serve', '--listen', '127.0.0.1:47852', '--
 
 try {
   Write-Output '== 1) 正常启动：lock=acquired =='
-  $a = Start-Host $prodArgs 'a'
+  $a = Start-Host $prodArgs 'a' 47851
   $line = Wait-Line (Join-Path $root 'a.log') 'lock=acquired'
   Assert-True ($line -match 'profile=prod') "生产宿主取锁（$line）"
 
@@ -96,21 +114,21 @@ try {
   Write-Output '== 2b) 生产停了之后，测试档位能起来（同端口、独立锁名） =='
   Stop-Process -Id $a.Id -Force
   $a.WaitForExit(10000) | Out-Null
-  $t2 = Start-Host $testArgs 't2'
+  $t2 = Start-Host $testArgs 't2' 47852
   $testLine = Wait-Line (Join-Path $root 't2.log') 'lock=acquired'
   Assert-True ($testLine -match 'profile=test') '测试档位取到自己的锁'
 
   Write-Output '== 4) 强杀生产宿主留下无主记录：下一个宿主接管并打 stale_owner =='
   $staleArgs = @('--serve', '--listen', '127.0.0.1:47853', '--print-port', '--echo-only',
                  '--instance-dir', $inst, '--identity-dir', $prodIdentity)
-  $victim = Start-Host $staleArgs 'a2'
+  $victim = Start-Host $staleArgs 'a2' 47853
   # 上一轮被强杀的那个 prod 宿主留下了记录 → 这一轮本来就会走 adopted；两种都算"起来了"。
   $null = Wait-Line (Join-Path $root 'a2.log') 'lock=(acquired|adopted)'
   $victimPid = $victim.Id
   Stop-Process -Id $victimPid -Force
   $victim.WaitForExit(10000) | Out-Null
   Start-Sleep -Milliseconds 500
-  $adopter = Start-Host $staleArgs 'a3'
+  $adopter = Start-Host $staleArgs 'a3' 47853
   $adopted = Wait-Line (Join-Path $root 'a3.log') 'lock=adopted'
   Assert-True ($adopted -match "stale_owner=$victimPid") "接管行带 stale_owner=$victimPid"
 }
@@ -120,9 +138,7 @@ catch {
 }
 finally {
   # 只停自己起的进程（PID 来自本脚本），不按名字杀。
-  foreach ($p in $procs) {
-    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-  }
+  foreach ($p in $procs) { Stop-OwnHost $p }
   foreach ($p in $procs) { try { $p.WaitForExit(5000) | Out-Null } catch { } }
 
   Write-Output '== 5) 收工：本脚本起的进程一个不剩 =='
