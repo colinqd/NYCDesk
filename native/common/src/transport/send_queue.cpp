@@ -110,8 +110,46 @@ Status SendQueue::Send(SendClass cls, ByteSpan payload) {
   return Status::Ok;
 }
 
+std::uint64_t SendQueue::link_bytes_per_second() const { return rate_bytes_per_second_; }
+
+std::size_t SendQueue::inflight_allowance() const {
+  // 速率未知时用最小值起步：宁可先慢一点，也不要一上来就往慢链路里灌 256 KB。
+  if (rate_bytes_per_second_ == 0) {
+    return config_.channel_queue_min_bytes;
+  }
+  const std::uint64_t bytes = rate_bytes_per_second_ * config_.channel_queue_budget_ms / 1000u;
+  if (bytes < config_.channel_queue_min_bytes) {
+    return config_.channel_queue_min_bytes;
+  }
+  if (bytes > config_.channel_queue_limit_bytes) {
+    return config_.channel_queue_limit_bytes;
+  }
+  return static_cast<std::size_t>(bytes);
+}
+
+void SendQueue::UpdateRateEstimate(std::uint64_t now_us) {
+  const std::uint64_t sent_bytes = channel_.stats().bytes_sent;
+  if (rate_sample_us_ == 0) {
+    rate_sample_us_ = now_us;
+    rate_sample_bytes_ = sent_bytes;
+    return;
+  }
+  const std::uint64_t elapsed_us = now_us - rate_sample_us_;
+  const std::uint64_t sample_us = static_cast<std::uint64_t>(config_.rate_sample_ms) * 1000u;
+  if (elapsed_us < sample_us) {
+    return;
+  }
+  const std::uint64_t delta = sent_bytes >= rate_sample_bytes_ ? sent_bytes - rate_sample_bytes_ : 0;
+  rate_sample_us_ = now_us;
+  rate_sample_bytes_ = sent_bytes;
+  const std::uint64_t sample = delta * 1000000ull / elapsed_us;
+  // EMA 0.7/0.3：既跟上链路变化（拥塞、限速），又不被单个样本的抖动带偏。
+  rate_bytes_per_second_ = rate_bytes_per_second_ == 0 ? sample
+                                                       : (rate_bytes_per_second_ * 7u + sample * 3u) / 10u;
+}
+
 bool SendQueue::ChannelBackedUp() const {
-  return channel_.stats().send_queue_bytes >= config_.channel_queue_limit_bytes;
+  return channel_.stats().send_queue_bytes >= inflight_allowance();
 }
 
 Status SendQueue::SendFront(Lane& lane, SendClass cls) {
@@ -149,6 +187,7 @@ void SendQueue::RecomputeDelayStats(Lane& lane) const {
 
 Status SendQueue::Pump() {
   ++stats_.pumps;
+  UpdateRateEstimate(clock_.NowUs());
   std::size_t budget = config_.max_bytes_per_pump;
   for (;;) {
     bool sent_any = false;

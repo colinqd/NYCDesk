@@ -280,7 +280,10 @@ class MessageChannel final : public Channel {
 
   // 从 socket 读一批字节并解析成帧；完整帧进 rx 队列，空帧当心跳吞掉。
   Status PumpLocked() {
-    std::uint8_t scratch[4096];
+    // 读缓冲从 4 KB 提到 64 KB：一条文件块消息 base64 后约 87 KB，4 KB 的 scratch 意味着
+    // 每块要 22 次 select+recv 才攒齐，接收端一半时间花在系统调用上（实测宿主→客户端
+    // 每 64 KB 摊到 ~9.5 ms）。64 KB 与 TCP 发送缓冲同量级，一次就能吞掉大半个消息。
+    std::uint8_t scratch[65536];
     std::size_t got = 0;
     const Status status = socket_->Recv(scratch, sizeof(scratch), &got);
     if (status == Status::Timeout) {

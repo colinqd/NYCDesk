@@ -51,9 +51,17 @@ namespace session {
 // 单块大小：64 KB。base64 后约 87 KB，加上 JSON 字段仍远低于 max_message_bytes(1 MiB)。
 // 同时它也是"让路粒度"：发送队列每轮最多连发 8 块（512 KB）就必须给视频一次机会。
 inline constexpr std::size_t kFileChunkBytes = 64u * 1024u;
+// 块大小的下限与"每块占多少链路时间"的预算。
+//
+// 为什么块大小要跟着带宽变：慢链路上一个 64 KB 块本身就要 2.7 s（24 KB/s），输入排在
+// 一个块后面就已经不可接受 —— 让路粒度是"一字节数"还是"一段时间"在这里是同一件事。
+// 发送端按发送口给出的链路速率估计把块折成 50 ms 的字节数（clamp 到 [1 KiB, 64 KiB]）。
+// 50 ms 与发送队列的 channel_queue_budget_ms 同源：两者加起来才是输入实际要等的上界。
+inline constexpr std::size_t kFileMinChunkBytes = 1024u;
+inline constexpr std::uint32_t kFileChunkBudgetMs = 50;
 // 初始信用窗口：512 KB（= 8 块）。取 8 块的倍数是为了让一个窗口正好等于发送队列的一轮，
 // 这样"窗口耗尽"与"让出一次"在同一拍发生，不会出现半轮悬空。
-inline constexpr std::uint32_t kFileWindowBytes = 8u * 64u * 1024u;
+inline constexpr std::uint32_t kFileWindowBytes = 4u * 1024u * 1024u;
 // 默认拒收上限：4 GiB。传大文件是产品目标，但"无上限"意味着一个远端 bug 能填满磁盘；
 // 4 GiB 覆盖绝大多数单文件场景，需要的用户改配置即可。
 inline constexpr std::uint64_t kFileMaxBytes = 4ull * 1024ull * 1024ull * 1024ull;
@@ -95,6 +103,14 @@ struct FileSendStats {
   std::uint64_t bytes_sent{0};
   std::uint64_t sink_busy{0};      // 发送口满导致这一拍没发出去的次数
   std::uint64_t window_waits{0};   // 窗口耗尽等信用的次数
+  // 信用轮数 = 收到多少条 file_accept。吞吐 / 轮数 = 每一轮（RTT）实际搬了多少字节，
+  // 这是"RTT 受限还是带宽受限"的判据，不靠推理。
+  std::uint64_t credit_rounds{0};
+  // Pump 被调用多少次（= 会话循环跑多快）。它决定"每拍能不能塞满一个窗口"，
+  // 是"发送端节拍受限还是带宽受限"的直接证据。
+  std::uint64_t pumps{0};
+  // Pump 里真正花在"读盘 + 编码 + 入队"上的时间。它与总时长之比回答"发送端是不是瓶颈"。
+  std::uint64_t busy_us{0};
 };
 
 struct FileRecvStats {
@@ -108,6 +124,17 @@ struct FileRecvStats {
   std::uint64_t sha_errors{0};
   std::uint64_t written_errors{0};
   std::uint64_t resumed{0};
+  // 落盘与收尾校验各自花的时间。分开记的理由：磁盘慢（含杀毒实时扫描）与整文件
+  // 复算 sha256 是两个完全不同的瓶颈，混在一起就分不出该治哪一个。
+  std::uint64_t write_us{0};
+  std::uint64_t verify_us{0};
+  // 发出去多少条 file_accept（信用窗口的节拍）。
+  std::uint64_t accepts_sent{0};
+  // 相邻两块之间的间隔总和/最大值：接收端"一块一块来"还是"一次来一批"，
+  // 看平均间隔与发送端每拍块数的比值就够了。
+  std::uint64_t chunk_gap_us_sum{0};
+  std::uint64_t chunk_gap_us_max{0};
+  std::uint64_t last_chunk_us{0};
 };
 
 // 接收策略：宿主默认拒绝（enabled=false），必须显式 --allow-file-transfer 才打开。
@@ -191,6 +218,8 @@ class FileTransferSender {
 
   void Finish(bool ok, std::string error);
   Status SendChunk();
+  // 这一块切多大：由发送口的链路速率估计折算（见 kFileChunkBudgetMs）。
+  std::size_t ChunkBytes() const;
   bool WindowOpen() const;
 
   transport::MessageSink& sink_;

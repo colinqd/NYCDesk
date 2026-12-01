@@ -434,6 +434,7 @@ void FileTransferSender::OnAccept(const protocol::FileAccept& accept) {
   if (transfer_id_.empty() || accept.transfer_id != transfer_id_) {
     return;
   }
+  ++stats_.credit_rounds;
   if (state_ == State::AwaitVerify) {
     // window_bytes == 0 是接收端"已校验并落盘"的唯一标记（正常信用窗口恒 >= 1）。
     if (accept.window_bytes == 0 && accept.resume_from >= size_) {
@@ -499,6 +500,16 @@ bool FileTransferSender::WindowOpen() const {
 }
 
 Status FileTransferSender::Pump() {
+  // 只统计真正干活的那一段（读盘 + 编码 + 入队）。它与总时长的比值就是"发送端有多忙"，
+  // 是"瓶颈在发送端还是链路"的直接证据。
+  ++stats_.pumps;
+  const std::uint64_t pump_start_us = clock_.NowUs();
+  struct BusyScope {
+    Clock& clock;
+    std::uint64_t start_us;
+    FileSendStats& stats;
+    ~BusyScope() { stats.busy_us += clock.NowUs() - start_us; }
+  } busy_scope{clock_, pump_start_us, stats_};
   if (state_ == State::AwaitVerify) {
     // 接收端在这段时间里算整文件 sha256 并改名；大文件在慢盘上要走几十秒，所以宽限 60s。
     const std::uint64_t now_ms = clock_.NowUs() / 1000u;
@@ -549,10 +560,23 @@ Status FileTransferSender::Pump() {
   }
 }
 
+std::size_t FileTransferSender::ChunkBytes() const {
+  const std::uint64_t rate = sink_.link_bytes_per_second();
+  if (rate == 0) {
+    return kFileChunkBytes;  // 还不知道速率：按上限切，别让慢链路也付小块的编码开销
+  }
+  const std::uint64_t by_budget = rate * kFileChunkBudgetMs / 1000u;
+  if (by_budget < kFileMinChunkBytes) {
+    return kFileMinChunkBytes;
+  }
+  return static_cast<std::size_t>(
+      (std::min<std::uint64_t>)(by_budget, static_cast<std::uint64_t>(kFileChunkBytes)));
+}
+
 Status FileTransferSender::SendChunk() {
   const std::uint64_t remaining = size_ - next_offset_;
   const std::size_t want = static_cast<std::size_t>(
-      std::min<std::uint64_t>(remaining, static_cast<std::uint64_t>(kFileChunkBytes)));
+      (std::min<std::uint64_t>)(remaining, static_cast<std::uint64_t>(ChunkBytes())));
   std::vector<std::uint8_t> data(want);
   file_.clear();
   file_.seekg(static_cast<std::streamoff>(next_offset_), std::ios::beg);
@@ -755,8 +779,18 @@ void FileTransferReceiver::OnChunk(const protocol::FileChunk& chunk) {
     Abort("crc32c mismatch");
     return;
   }
+  if (stats_.last_chunk_us != 0) {
+    const std::uint64_t gap_us = clock_.NowUs() - stats_.last_chunk_us;
+    stats_.chunk_gap_us_sum += gap_us;
+    if (gap_us > stats_.chunk_gap_us_max) {
+      stats_.chunk_gap_us_max = gap_us;
+    }
+  }
+  stats_.last_chunk_us = clock_.NowUs();
+  const std::uint64_t write_start_us = clock_.NowUs();
   const Status written =
       part_sink_->Write(MakeSpan(chunk.data.data(), chunk.data.size()));
+  stats_.write_us += clock_.NowUs() - write_start_us;
   if (!IsOk(written)) {
     ++stats_.written_errors;
     Abort("write failed");
@@ -850,12 +884,23 @@ void FileTransferReceiver::SendAccept() {
   accept.resume_from = expected_;
   accept.window_bytes = policy_.window_bytes;
   const std::string body = protocol::EncodeFileAccept(accept);
-  (void)sink_.Send(transport::SendClass::Reliable,
-                   MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  const Status accept_sent = sink_.Send(
+      transport::SendClass::Reliable,
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (IsOk(accept_sent)) {
+    ++stats_.accepts_sent;
+  }
   credit_from_ = expected_;
 }
 
 void FileTransferReceiver::Complete(const protocol::FileDone& done) {
+  const std::uint64_t verify_start_us = clock_.NowUs();
+  struct VerifyScope {
+    Clock& clock;
+    std::uint64_t start_us;
+    FileRecvStats& stats;
+    ~VerifyScope() { stats.verify_us += clock.NowUs() - start_us; }
+  } verify_scope{clock_, verify_start_us, stats_};
   part_sink_->Close();
   std::string sha_hex;
   std::uint64_t file_size = 0;

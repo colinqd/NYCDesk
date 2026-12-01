@@ -520,12 +520,21 @@ struct LoadMetrics {
   std::uint64_t load_seconds{0};
   bool file_done{false};
   bool file_ok{false};
+  bool cancelled{false};
   std::string file_error;
 };
 
 // 客户端循环刻意照抄 RunFileClient 的形状（Pump -> sender.Pump -> queue.Pump -> 睡 1 ms）：
 // "输入会不会被文件块堵住"取决于这个循环的真实节拍，而不是某个理想的调度器。
-LoadMetrics RunLoadedClient(std::uint16_t port, const std::string& source) {
+struct LoadRun {
+  // 负载窗口多久（0 = 一直跑到传完）。限速链路上 100 MB 要跑一个多小时，所以那条用例
+  // 只取一个固定窗口的样本，然后主动取消 —— 判据本来就是"传输期间"的排队行为。
+  std::uint64_t load_window_ms{0};
+  // 窗口结束时主动取消传输（限速链路用例要顺带验"取消不留 .part"）。
+  bool cancel_at_end{false};
+};
+
+LoadMetrics RunLoadedClient(std::uint16_t port, const std::string& source, const LoadRun& run) {
   LoadMetrics metrics;
   nycdesk::SteadyClock clock;
   nycdesk::transport::Endpoint endpoint;
@@ -634,7 +643,9 @@ LoadMetrics RunLoadedClient(std::uint16_t port, const std::string& source) {
     return metrics;
   }
   const std::uint64_t load_start_ms = NowMs();
-  while (!metrics.file_done && NowMs() - load_start_ms < kInterferenceBudgetMs) {
+  const std::uint64_t load_limit_ms =
+      run.load_window_ms != 0 ? run.load_window_ms : kInterferenceBudgetMs;
+  while (!metrics.file_done && NowMs() - load_start_ms < load_limit_ms) {
     (void)session.Pump();
     (void)sender.Pump();
     (void)load_queue.Pump();
@@ -650,6 +661,11 @@ LoadMetrics RunLoadedClient(std::uint16_t port, const std::string& source) {
     }
   }
   metrics.load_seconds = (NowMs() - load_start_ms) / 1000u;
+  metrics.cancelled = metrics.file_done && run.cancel_at_end;
+  if (run.cancel_at_end && !metrics.file_done) {
+    sender.Cancel("window_done");
+    metrics.cancelled = true;
+  }
   metrics.load_input_p95_us = load_queue.stats().reliable.delay_p95_us;
   metrics.load_inputs = load_queue.stats().reliable.messages_sent;
   metrics.load_file_p95_us = load_queue.stats().file.delay_p95_us;
@@ -704,7 +720,7 @@ void RunFileInterferenceCase() {
   });
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-  const LoadMetrics metrics = RunLoadedClient(port, source);
+  const LoadMetrics metrics = RunLoadedClient(port, source, LoadRun{});
   StopHost(host);
   fs::remove_all(root, error);
 
@@ -740,6 +756,223 @@ void RunFileInterferenceCase() {
       static_cast<unsigned long long>(metrics.load_frame_p95_ms));
 }
 
+// ---------------------------------------------------------------------------
+// 限速链路：把真实链路速率压到 24 KB/s，验"传大文件时输入还跟得上"
+// ---------------------------------------------------------------------------
+//
+// 为什么必须在这条链路上量：回环上清空几百 KB 是毫秒级，任何"让路粒度"都能过；
+// 用户那条 24 KB/s 的链路差三个数量级，同样的字节数变成十几秒的队头延迟。
+// 这里用一个进程内的令牌桶 TCP 代理，速率可注入、可复现，不拿真实 WiFi 凑数。
+//
+// 代理把两个方向都压到同一个速率（回执/信用也是真实链路的一部分），因此
+// "发送端灌多快"完全由链路决定 —— 被测的是发送端的让路策略，不是内存带宽。
+
+class ThrottledRelay {
+ public:
+  // rate_bytes_per_second：每个方向的令牌速率。
+  bool Start(std::uint16_t target_port, std::uint64_t rate_bytes_per_second) {
+    target_port_ = target_port;
+    rate_ = rate_bytes_per_second == 0 ? 1 : rate_bytes_per_second;
+    listener_ = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (listener_ == INVALID_SOCKET) {
+      return false;
+    }
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;
+    if (::bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+      return false;
+    }
+    int length = sizeof(address);
+    if (::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+      return false;
+    }
+    listen_port_ = ::ntohs(address.sin_port);
+    if (::listen(listener_, 1) != 0) {
+      return false;
+    }
+    thread_ = std::thread([this]() { AcceptLoop(); });
+    return true;
+  }
+
+  std::uint16_t listen_port() const { return listen_port_; }
+
+  void Stop() {
+    stop_.store(true);
+    if (listener_ != INVALID_SOCKET) {
+      ::closesocket(listener_);
+      listener_ = INVALID_SOCKET;
+    }
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+    for (std::thread& worker : workers_) {
+      if (worker.joinable()) {
+        worker.join();
+      }
+    }
+  }
+
+ private:
+  void AcceptLoop() {
+    // 监听 socket 必须非阻塞：Stop() 要能从另一个线程把它收掉，而阻塞的 accept
+    // 在 Windows 上不保证被 closesocket 唤醒（第一版就因此挂死过 15 分钟）。
+    u_long nonblocking = 1;
+    ::ioctlsocket(listener_, FIONBIO, &nonblocking);
+    SOCKET client = INVALID_SOCKET;
+    while (!stop_.load()) {
+      client = ::accept(listener_, nullptr, nullptr);
+      if (client != INVALID_SOCKET) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (client == INVALID_SOCKET) {
+      return;
+    }
+    const SOCKET host = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+    address.sin_port = ::htons(target_port_);
+    if (host == INVALID_SOCKET ||
+        ::connect(host, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+      ::closesocket(client);
+      if (host != INVALID_SOCKET) {
+        ::closesocket(host);
+      }
+      return;
+    }
+    // 两个方向都设读超时：没有超时的阻塞 recv 会让 JoinWorker 永远等不到 stop_。
+    DWORD timeout_ms = 100;
+    ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms),
+                 sizeof(timeout_ms));
+    ::setsockopt(host, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout_ms),
+                 sizeof(timeout_ms));
+    workers_.push_back(std::thread([this, client, host]() { Forward(client, host); }));
+    workers_.push_back(std::thread([this, host, client]() { Forward(host, client); }));
+  }
+
+  // 令牌桶转发：先按时间攒够令牌，再从源 socket 读、往目标 socket 写。
+  // 读被限速 = TCP 窗口把压力一路传回发送端，这正是真实慢链路的行为。
+  void Forward(SOCKET from, SOCKET to) {
+    std::vector<char> buffer(4096);
+    double tokens = 0.0;
+    std::uint64_t last_us = NowMs() * 1000u;
+    while (!stop_.load()) {
+      const std::uint64_t now_us = NowMs() * 1000u;
+      tokens += static_cast<double>(now_us - last_us) * static_cast<double>(rate_) / 1e6;
+      last_us = now_us;
+      if (tokens < 1.0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        continue;
+      }
+      const std::size_t want =
+          static_cast<std::size_t>((std::min)(tokens, static_cast<double>(buffer.size())));
+      const int got = ::recv(from, buffer.data(), static_cast<int>(want), 0);
+      if (got < 0) {
+        continue;  // 读超时：回到循环顶部检查 stop_（不是链路错误）
+      }
+      if (got == 0) {
+        ::shutdown(to, SD_SEND);
+        return;
+      }
+      tokens -= static_cast<double>(got);
+      int offset = 0;
+      while (offset < got && !stop_.load()) {
+        const int written = ::send(to, buffer.data() + offset, got - offset, 0);
+        if (written <= 0) {
+          return;
+        }
+        offset += written;
+      }
+    }
+  }
+
+  SOCKET listener_{INVALID_SOCKET};
+  SOCKET host_socket_{INVALID_SOCKET};
+  std::uint16_t listen_port_{0};
+  std::uint16_t target_port_{0};
+  std::uint64_t rate_{24000};
+  std::atomic<bool> stop_{false};
+  std::thread thread_;
+  std::vector<std::thread> workers_;
+};
+
+void RunLimitedLinkCase() {
+  constexpr std::uint64_t kLimitedRateBytesPerSecond = 24000;  // 用户那条链路的实测速率
+  constexpr std::uint64_t kLimitedLoadWindowMs = 20000;
+
+  std::error_code error;
+  const fs::path root =
+      fs::temp_directory_path(error) / "nycdesk-ft-limited" /
+      std::to_string(static_cast<unsigned long long>(
+          std::chrono::steady_clock::now().time_since_epoch().count()));
+  const fs::path recv_dir = root / "recv";
+  fs::create_directories(recv_dir, error);
+  const std::string source = (root / "source.bin").u8string();
+  WritePatternFile(source, kInterferenceFileBytes);
+
+  CaptureScript script;
+  ScriptedCapture capture(script);
+  const std::uint16_t host_port = ReserveFreePort();
+  CHECK(host_port != 0);
+  if (host_port == 0) {
+    fs::remove_all(root, error);
+    return;
+  }
+  auto host = StartHost(&capture, host_port, 30, [&](nycdesk::session::HostConfig& config) {
+    config.allow_file_transfer = true;
+    config.file_recv_dir = recv_dir.u8string();
+  });
+  ThrottledRelay relay;
+  const bool relay_ok = relay.Start(host_port, kLimitedRateBytesPerSecond);
+  CHECK(relay_ok);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+  LoadRun run;
+  run.load_window_ms = kLimitedLoadWindowMs;
+  run.cancel_at_end = true;
+  const LoadMetrics metrics =
+      relay_ok ? RunLoadedClient(relay.listen_port(), source, run) : LoadMetrics{};
+  relay.Stop();
+  StopHost(host);
+
+  // 取消之后 .part 必须被删掉（这是"取消"与"进程被杀"的区别：前者清理，后者留半成品）。
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  std::size_t leftover_parts = 0;
+  for (const auto& entry : fs::directory_iterator(recv_dir, error)) {
+    if (!error && entry.path().extension() == ".part") {
+      ++leftover_parts;
+    }
+  }
+  fs::remove_all(root, error);
+
+  CHECK(metrics.cancelled);
+  CHECK(leftover_parts == 0);
+  CHECK(metrics.idle_inputs > 50);
+  CHECK(metrics.load_inputs > 50);
+  const std::uint64_t budget_us =
+      (std::max)(metrics.idle_input_p95_us * 12u / 10u, kInterferenceInputFloorUs);
+  CHECK(metrics.load_input_p95_us <= budget_us);
+  std::printf(
+      "[limited] rate_bytes_per_s=%llu window_ms=%llu cancelled=%d parts_left=%llu "
+      "input_p95_us idle=%llu load=%llu budget=%llu file_p95_us=%llu inputs idle=%llu load=%llu "
+      "load_seconds=%llu\n",
+      static_cast<unsigned long long>(kLimitedRateBytesPerSecond),
+      static_cast<unsigned long long>(kLimitedLoadWindowMs), metrics.cancelled ? 1 : 0,
+      static_cast<unsigned long long>(leftover_parts),
+      static_cast<unsigned long long>(metrics.idle_input_p95_us),
+      static_cast<unsigned long long>(metrics.load_input_p95_us),
+      static_cast<unsigned long long>(budget_us),
+      static_cast<unsigned long long>(metrics.load_file_p95_us),
+      static_cast<unsigned long long>(metrics.idle_inputs),
+      static_cast<unsigned long long>(metrics.load_inputs),
+      static_cast<unsigned long long>(metrics.load_seconds));
+  std::fflush(stdout);
+}
+
 int main(int argc, char** argv) {
   WSADATA wsa{};
   if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -749,13 +982,19 @@ int main(int argc, char** argv) {
   // --only=interference：让"传文件时的劣化"在 ctest 里是一条独立证据，
   // 而不是混在四个捕获恢复用例的输出里（默认跑前四条，与既有 ctest 的耗时一致）。
   bool only_interference = false;
+  bool only_limited = false;
   for (int index = 1; index < argc; ++index) {
     if (std::strcmp(argv[index], "--only=interference") == 0) {
       only_interference = true;
     }
+    if (std::strcmp(argv[index], "--only=limited-link") == 0) {
+      only_limited = true;
+    }
   }
   if (only_interference) {
     RunFileInterferenceCase();
+  } else if (only_limited) {
+    RunLimitedLinkCase();
   } else {
     RunStickyCaptureCase();
     RunResizeCase();

@@ -44,6 +44,10 @@ class MessageSink {
  public:
   virtual ~MessageSink() = default;
   virtual Status Send(SendClass cls, ByteSpan payload) = 0;
+  // 链路速率的当前估计（字节/秒），0 = 还不知道。文件传输用它决定"一块切多大"：
+  // 慢链路上一个 64 KB 块本身就要好几秒，输入排在一个块后面就已经不可接受了，
+  // 所以块大小必须跟着带宽走，而不是写死 64 KB。
+  virtual std::uint64_t link_bytes_per_second() const { return 0; }
 };
 
 struct SendQueueConfig {
@@ -58,8 +62,21 @@ struct SendQueueConfig {
   std::size_t file_chunk_bytes{64u * 1024u};
   // 一次 Pump 最多写多少字节：调用方在热循环里每拍调一次，这里必须有界。
   std::size_t max_bytes_per_pump{2u * 1024u * 1024u};
-  // Channel 发送缓冲里允许积压的字节。超过它就不再入队 File/Video（Reliable 永远放行）。
+  // ★ 让路粒度是**时间**，不是字节数。
+  //
+  // 固定 256 KB 在回环上看不出问题（清空这些字节是毫秒级），但在用户那条 24 KB/s 的链路上
+  // 就是十几秒的输入队头延迟 —— 同一份"字节预算"在快慢链路上对应的时间差三个数量级。
+  // 所以这里的判据是"信道缓冲里压着的字节 ≈ 多少毫秒的链路时间"，字节数由实测速率折算：
+  //   allowance = clamp(rate × channel_queue_budget_ms, min, limit)
+  // Reliable（输入）永远放行：它只在 allowance 之外受"物理上一拍只能写这么多"的限制。
+  std::uint32_t channel_queue_budget_ms{50};
+  // 折算结果的绝对夹子：再快也不许把信道缓冲堆过 limit；再慢也至少给 min，
+  // 否则一条消息都塞不进去，链路会彻底停住。
   std::size_t channel_queue_limit_bytes{256u * 1024u};
+  std::size_t channel_queue_min_bytes{16u * 1024u};
+  // 速率估计的采样周期与 EMA 系数。200 ms 一个样本：更短会被单拍抖动放大，
+  // 更长则慢链路要很久才能收敛到真实速率。
+  std::uint32_t rate_sample_ms{200};
   // 各类队列自身的容量上限（字节）。Reliable 不用这个上限：可靠消息丢了就是功能缺陷，
   // 宁可让 Send 返回 Busy 让调用方重试，也不要静默丢弃。
   std::size_t max_file_queue_bytes{8u * 1024u * 1024u};
@@ -111,6 +128,10 @@ class SendQueue final : public MessageSink {
   void DropQueued(SendClass cls);
 
   const SendQueueStats& stats() const noexcept;
+  // 见 MessageSink::link_bytes_per_second。未知时返回 0。
+  std::uint64_t link_bytes_per_second() const override;
+  // 按当前速率折算出的"信道缓冲允许积压多少字节"（诊断/测试用）。
+  std::size_t inflight_allowance() const;
 
  private:
   struct Queued {
@@ -124,6 +145,7 @@ class SendQueue final : public MessageSink {
     std::size_t queued_bytes{0};
   };
 
+  void UpdateRateEstimate(std::uint64_t now_us);
   Lane& LaneFor(SendClass cls) noexcept;
   const Lane& LaneFor(SendClass cls) const noexcept;
   bool ChannelBackedUp() const;
@@ -137,6 +159,11 @@ class SendQueue final : public MessageSink {
   Lane reliable_;
   Lane file_;
   Lane video_;
+  // 链路速率估计（EMA，字节/秒）。样本来自 Channel::stats().bytes_sent 的差分 ——
+  // 那是唯一同时包含三条通道真实出流量的事实来源。
+  std::uint64_t rate_bytes_per_second_{0};
+  std::uint64_t rate_sample_us_{0};
+  std::uint64_t rate_sample_bytes_{0};
   mutable SendQueueStats stats_;
 };
 
