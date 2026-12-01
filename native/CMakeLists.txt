@@ -127,6 +127,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/input_injector_test.cpp
   ${NYCDESK_TEST_DIR}/keymap_test.cpp
   ${NYCDESK_TEST_DIR}/video_wire_test.cpp
+  # 摄像头会话状态机（schema_rev 21）：拒绝/无设备/被占用三条失败路径 + 降档顺序。
+  ${NYCDESK_TEST_DIR}/camera_session_test.cpp
   ${NYCDESK_TEST_DIR}/quality_test.cpp
   ${NYCDESK_TEST_DIR}/input_grant_test.cpp
   ${NYCDESK_TEST_DIR}/peer_session_test.cpp

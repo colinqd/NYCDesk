@@ -67,7 +67,8 @@ inline void EncodeSingleFragmentFrame(RecordingChannel* channel, std::uint32_t f
   packet.keyframe = keyframe;
   packet.frame_id = frame_id;
   packet.pts_us = static_cast<std::uint64_t>(frame_id) * 33000ull;
-  (void)nycdesk::media::SendEncodedFrame(*channel, packet, frame_id, frame_id * 33u, 0);
+  // 桌面流固定走 stream_id 0：这份夹具只服务桌面链路的用例，第二路流另有专门的用例。
+  (void)nycdesk::media::SendEncodedFrame(*channel, packet, frame_id, frame_id * 33u, 0, 0);
 }
 
 }  // namespace nycdesk_test

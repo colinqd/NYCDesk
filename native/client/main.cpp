@@ -16,6 +16,10 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -777,7 +781,71 @@ Status RunInputMode(const nycdesk::session::ClientConfig& config, const InputMod
 
 }  // namespace
 
+#ifdef _WIN32
+namespace {
+
+// 进程级致命异常的最后一句话。
+//
+// 为什么需要它：CRT 的 __fastfail（堆损坏、__security_check_cookie 失败、非法参数）**绕过 SEH**，
+// 进程会在不打印任何东西的情况下消失 —— 现场表现是「日志停在中途一行，没有 Bye、没有错误行，
+// netstat 显示连接仍然 ESTABLISHED」。
+//
+// 这个处理器**只覆盖普通异常**：__fastfail 走 `int 29h` 直接交内核收尸，不通知 VEH、也不通知 SEH，
+// 所以 fastfail 那一类崩溃（含 MSVC 的 _invalid_parameter_handler）连这里也不会被调用。
+// 反过来说，**「stderr 里没有 fatal_exception 行」不能推出「不是崩溃」** —— 只有退出码
+// 0xC0000409（STATUS_STACK_BUFFER_OVERRUN，int 29h 的固定报告码，具体子码在 ExceptionInformation[0]）
+// 才是 fastfail 的指纹。普通异常则在这里把异常码、fastfail 子码、故障地址与所属模块写进 stderr：
+// 事后至少能回答「哪个 DLL 的哪一段」，而这正是没有 dump 时最先要回答的问题。
+// 只记录、不改变控制流：写完之后原样交回下一级处理（EXCEPTION_CONTINUE_SEARCH）。
+LONG CALLBACK LogFatalException(EXCEPTION_POINTERS* info) noexcept {
+  if (info == nullptr || info->ExceptionRecord == nullptr) {
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
+  const EXCEPTION_RECORD* record = info->ExceptionRecord;
+  // 0xE06D7363（C++ 抛出）不是崩溃；其余都记。
+  if (record->ExceptionCode == 0xE06D7363u) {
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
+  const auto address = reinterpret_cast<std::uintptr_t>(record->ExceptionAddress);
+  char module_path[MAX_PATH] = {};
+  const char* module = "?";
+  std::uintptr_t module_rva = address;
+  HMODULE handle = nullptr;
+  if (::GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(record->ExceptionAddress), &handle) &&
+      handle != nullptr) {
+    if (::GetModuleFileNameA(handle, module_path, MAX_PATH) > 0) {
+      module = module_path;
+    }
+    module_rva = address - reinterpret_cast<std::uintptr_t>(handle);
+  }
+  // fastfail 的委屈在 ExceptionInformation[0]：0=非法参数 2=栈 cookie 7=致命退出…
+  // 这个子码本身就是结论的一半（「栈被踩了」与「堆坏了」处置方向完全不同）。
+  std::fprintf(stderr,
+               "client: fatal_exception code=0x%08lX fastfail=%llu address=0x%llX module=%s rva=0x%llX\n",
+               static_cast<unsigned long>(record->ExceptionCode),
+               static_cast<unsigned long long>(record->NumberParameters > 0
+                                                   ? record->ExceptionInformation[0]
+                                                   : 0ull),
+               static_cast<unsigned long long>(address), module,
+               static_cast<unsigned long long>(module_rva));
+  std::fflush(stderr);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// 装在最前面：fastfail 之前必须已经在列表里。
+void InstallFatalExceptionLogger() noexcept {
+  ::AddVectoredExceptionHandler(1, &LogFatalException);
+}
+
+}  // namespace
+#endif
+
 int main(int argc, char** argv) {
+#ifdef _WIN32
+  InstallFatalExceptionLogger();
+#endif
   // 2026-11-30 事故后：客户端的输入/文本回放同样要过环境闸门（它会把输入发给一台
   // 真实宿主，而宿主可能在用户自己的机器上）。没有 NYCDESK_ALLOW_INJECT=1 就拒绝。
   const bool inject_env_ok = nycdesk::session::AllowInjectEnv();
@@ -986,6 +1054,43 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--reference-bmp") == 0 && index + 1 < argc) {
       config.reference_bmp = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--request-camera") == 0) {
+      config.request_camera = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-id") == 0 && index + 1 < argc) {
+      config.camera_id = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-size") == 0 && index + 1 < argc) {
+      unsigned width = 0;
+      unsigned height = 0;
+      if (std::sscanf(argv[++index], "%ux%u", &width, &height) != 2 || width < 16 || height < 16 ||
+          width > 1920 || height > 1080) {
+        std::fprintf(stderr, "--camera-size 需要 <W>x<H>（16..1920 / 16..1080），收到: %s",
+                     argv[index]);
+        return 2;
+      }
+      config.camera_width = static_cast<std::uint16_t>(width & ~1u);
+      config.camera_height = static_cast<std::uint16_t>(height & ~1u);
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-fps") == 0 && index + 1 < argc) {
+      config.camera_fps = static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-kbps") == 0 && index + 1 < argc) {
+      config.camera_kbps = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-frames") == 0 && index + 1 < argc) {
+      config.camera_frames = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--save-camera-frame") == 0 && index + 1 < argc) {
+      config.save_camera_frame = argv[++index];
       continue;
     }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);

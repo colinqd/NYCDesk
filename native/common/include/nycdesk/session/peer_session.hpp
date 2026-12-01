@@ -150,6 +150,20 @@ class PeerSession {
   // 所以这里只留一个「问一句能不能」的钩子。
   using ConfigHandler = std::function<Status(const protocol::Config&)>;
 
+  // 摄像头族（schema_rev 21）。
+  //
+  // 为什么 start/stop 的处理器**直接填一条 camera_state**而不是返回 Status：
+  //   「拒绝 / 无设备 / 被占用 / 隐私开关禁用」这四种结果对客户端的下一步动作完全不同，
+  //   而它们只能靠 CameraState 的 state + error_code 表达。让会话层从 Status 反推这几条
+  //   等于把业务语义搬到会话层再写一份 —— 而这份副本一定会在下一版与真实原因漂移。
+  //   list/state 两个方向的处理器是只读消费（客户端 UI 更新），回调即可。
+  using CameraListHandler = std::function<void(const protocol::CameraList&)>;
+  using CameraStateHandler = std::function<void(const protocol::CameraState&)>;
+  using CameraStartHandler =
+      std::function<void(const protocol::CameraStart&, protocol::CameraState* response)>;
+  using CameraStopHandler =
+      std::function<void(const protocol::CameraStop&, protocol::CameraState* response)>;
+
   // 可视区（schema_rev 22）：主控端上报「在看哪一块」，被控端回报「实际裁了哪一块」。
   //
   // 为什么是两个独立回调而不是一个双向 handler：两条消息的消费者完全不同 —— 被控端拿
@@ -191,6 +205,11 @@ class PeerSession {
   Status SendVideoFeedback(const protocol::VideoFeedback& feedback);
   // 发一条 session.stats（id=8）。被控端用它把自己的自适应目标回报给主控端。
   Status SendStats(const protocol::Stats& stats);
+  // 摄像头族（schema_rev 21）。
+  Status SendCameraList(const protocol::CameraList& list);
+  Status SendCameraStart(const protocol::CameraStart& start);
+  Status SendCameraStop(const protocol::CameraStop& stop);
+  Status SendCameraState(const protocol::CameraState& state);
 
   // 回一条控制应答（schema_rev 12）。为什么单独两个方法而不是 AcceptMessage：
   // 两条 ack 的结构不同，合成一个「万能 ack」就得在会话层做字段裁剪，而裁剪规则
@@ -230,7 +249,11 @@ class PeerSession {
 
   bool TakeFrame(const std::string& direction, std::vector<std::uint8_t>* assembled,
                  protocol::MediaHeader* header);
+  // 全量（两路流之和）与单路（0 桌面 / 1 摄像头）各一个入口：码率反馈与诊断行要用
+  // 单路口径，否则摄像头流量会被当成桌面的实收带宽。
   const media::VideoRecvStats* MediaStats(const std::string& direction) const;
+  const media::VideoRecvStats* MediaStats(const std::string& direction,
+                                          std::uint8_t stream_id) const;
 
   InputGrant& grant() noexcept { return grant_; }
   const InputGrant& grant() const noexcept { return grant_; }
@@ -253,6 +276,7 @@ class PeerSession {
   // 会话控制（schema_rev 12）的计数器：请求数、收到的 ack 数、因「认不出的消息」
   // 回过的 VERSION_UNSUPPORTED 数。第三个是「版本偏斜」唯一的线上证据。
   std::uint64_t control_requests_handled() const noexcept { return control_requests_handled_; }
+  std::uint64_t camera_requests_handled() const noexcept { return camera_requests_handled_; }
   std::uint64_t control_acks_received() const noexcept { return control_acks_received_; }
   std::uint64_t unsupported_messages() const noexcept { return unsupported_messages_; }
   const std::vector<ReleaseEvent>& releases() const noexcept { return releases_; }
@@ -287,6 +311,16 @@ class PeerSession {
   void SetViewportHandler(ViewportHandler handler) { viewport_handler_ = std::move(handler); }
   void SetViewportAckHandler(ViewportAckHandler handler) {
     viewport_ack_handler_ = std::move(handler);
+  }
+  void SetCameraListHandler(CameraListHandler handler) { camera_list_handler_ = std::move(handler); }
+  void SetCameraStateHandler(CameraStateHandler handler) {
+    camera_state_handler_ = std::move(handler);
+  }
+  void SetCameraStartHandler(CameraStartHandler handler) {
+    camera_start_handler_ = std::move(handler);
+  }
+  void SetCameraStopHandler(CameraStopHandler handler) {
+    camera_stop_handler_ = std::move(handler);
   }
   void SetLockScreenHandler(LockScreenHandler handler) { lock_screen_handler_ = std::move(handler); }
   void SetPrivacyScreenHandler(PrivacyScreenHandler handler) {
@@ -358,10 +392,15 @@ class PeerSession {
   FileDoneHandler file_done_handler_;
   FileCancelHandler file_cancel_handler_;
   transport::SendQueue* send_queue_{nullptr};
+  CameraListHandler camera_list_handler_;
+  CameraStateHandler camera_state_handler_;
+  CameraStartHandler camera_start_handler_;
+  CameraStopHandler camera_stop_handler_;
+  std::uint64_t camera_requests_handled_{0};
 
   std::vector<std::uint8_t> incoming_;
   std::map<std::string, std::unique_ptr<media::VideoReceiver>> receivers_;
-  // VideoReceiver 只保留「最近一帧」的 ready 槽；一次 Pump 可能收多帧，
+  // VideoReceiver 内部按流各留一帧 ready；一次 Pump 可能收多帧，
   // 这里按方向先把已完成的帧搬进队列，避免快消费者场景下帧被下一帧覆盖。
   struct PendingFrame {
     std::vector<std::uint8_t> bytes;

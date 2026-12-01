@@ -34,6 +34,10 @@ namespace nycdesk::protocol {
 //   * 类型不符 / 数值越界 / 未知枚举值 -> 失败，绝不静默取 0。
 
 // 结构体编解码的前向声明（结构体按名字排序，前向引用必须有声明）。
+inline Status DecodeCameraDevice(const json::Value& node, CameraDevice* out);
+inline json::Value EncodeCameraDevice(const CameraDevice& value);
+inline Status DecodeCameraFormat(const json::Value& node, CameraFormat* out);
+inline json::Value EncodeCameraFormat(const CameraFormat& value);
 inline Status DecodeCandidate(const json::Value& node, Candidate* out);
 inline json::Value EncodeCandidate(const Candidate& value);
 inline Status DecodeDeviceInfo(const json::Value& node, DeviceInfo* out);
@@ -42,6 +46,109 @@ inline Status DecodeDisplay(const json::Value& node, Display* out);
 inline json::Value EncodeDisplay(const Display& value);
 
 // ---- 公共结构体编解码 ----
+
+// DecodeCameraDevice 从 JSON 对象解出 CameraDevice；非对象 / 类型不符返回失败。
+inline Status DecodeCameraDevice(const json::Value& node, CameraDevice* out) {
+  if (out == nullptr || !node.IsObject()) {
+    return Status::InvalidArgument;  // 结构体必须是 JSON 对象
+  }
+  CameraDevice value{};
+  const json::Value* node1 = node.Find("camera_id");
+  if (node1 == nullptr) {
+    return Status::InvalidArgument;  // 必填键 camera_id 缺失
+  }
+  std::string_view text1;
+  if (!node1->AsString(&text1)) {
+    return Status::InvalidArgument;  // string 类型不符
+  }
+  value.camera_id.assign(text1);
+  if (value.camera_id.empty()) {
+    return Status::InvalidArgument;  // 必填字段 camera_id 不得为空
+  }
+  const json::Value* node2 = node.Find("name");
+  if (node2 != nullptr && !node2->IsNull()) {
+    std::string_view text2;
+    if (!node2->AsString(&text2)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    value.name.assign(text2);
+  }
+  const json::Value* node3 = node.Find("formats");
+  if (node3 != nullptr && !node3->IsNull()) {
+    if (!node3->IsArray()) {
+      return Status::InvalidArgument;  // list 必须是数组
+    }
+    value.formats.clear();
+    for (std::size_t index1 = 0; index1 < node3->size(); ++index1) {
+      const json::Value* element1 = nullptr;
+      if (!node3->TryAt(index1, &element1) || element1 == nullptr) {
+        return Status::InvalidArgument;  // 数组下标越界（不可达）
+      }
+      CameraFormat item1{};
+      if (!IsOk(DecodeCameraFormat(*element1, &item1))) {
+        return Status::InvalidArgument;  // 数组元素 CameraFormat 解码失败
+      }
+      value.formats.push_back(std::move(item1));
+    }
+  }
+  *out = std::move(value);
+  return Status::Ok;
+}
+
+// EncodeCameraDevice 把 CameraDevice 写成 JSON（键顺序 = schema 字段顺序）。
+inline json::Value EncodeCameraDevice(const CameraDevice& value) {
+  json::Value root = json::Value::MakeObject();
+  root.Set("camera_id", json::Value::MakeString(value.camera_id));
+  if (!value.name.empty()) {
+    root.Set("name", json::Value::MakeString(value.name));
+  }
+  json::Value items1 = json::Value::MakeArray();
+  for (const auto& entry1 : value.formats) {
+    items1.Push(EncodeCameraFormat(entry1));
+  }
+  root.Set("formats", items1);
+  return root;
+}
+
+// DecodeCameraFormat 从 JSON 对象解出 CameraFormat；非对象 / 类型不符返回失败。
+inline Status DecodeCameraFormat(const json::Value& node, CameraFormat* out) {
+  if (out == nullptr || !node.IsObject()) {
+    return Status::InvalidArgument;  // 结构体必须是 JSON 对象
+  }
+  CameraFormat value{};
+  const json::Value* node1 = node.Find("width");
+  if (node1 == nullptr) {
+    return Status::InvalidArgument;  // 必填键 width 缺失
+  }
+  if (!node1->AsU16(&value.width)) {
+    return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+  }
+  const json::Value* node2 = node.Find("height");
+  if (node2 == nullptr) {
+    return Status::InvalidArgument;  // 必填键 height 缺失
+  }
+  if (!node2->AsU16(&value.height)) {
+    return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+  }
+  const json::Value* node3 = node.Find("max_fps");
+  if (node3 == nullptr) {
+    return Status::InvalidArgument;  // 必填键 max_fps 缺失
+  }
+  if (!node3->AsU16(&value.max_fps)) {
+    return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+  }
+  *out = std::move(value);
+  return Status::Ok;
+}
+
+// EncodeCameraFormat 把 CameraFormat 写成 JSON（键顺序 = schema 字段顺序）。
+inline json::Value EncodeCameraFormat(const CameraFormat& value) {
+  json::Value root = json::Value::MakeObject();
+  root.Set("width", json::Value::MakeU64(static_cast<std::uint64_t>(value.width)));
+  root.Set("height", json::Value::MakeU64(static_cast<std::uint64_t>(value.height)));
+  root.Set("max_fps", json::Value::MakeU64(static_cast<std::uint64_t>(value.max_fps)));
+  return root;
+}
 
 // DecodeCandidate 从 JSON 对象解出 Candidate；非对象 / 类型不符返回失败。
 inline Status DecodeCandidate(const json::Value& node, Candidate* out) {
@@ -2901,7 +3008,285 @@ inline std::string EncodeFileCancel(const FileCancel& value) {
   return json::Write(root);
 }
 
-// Viewport：session.viewport（id=32，both）。
+// CameraList：session.camera_list（id=32，server_to_client）。
+inline Status DecodeCameraListEx(std::string_view text, CameraList* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;  // out 为空
+  }
+  json::Value root;
+  if (!IsOk(json::Parse(text, &root))) {
+    return Status::InvalidArgument;  // JSON 语法错误
+  }
+  if (!root.IsObject()) {
+    return Status::InvalidArgument;  // 消息体必须是 JSON 对象
+  }
+  CameraList value{};
+  const json::Value* node1 = root.Find("allowed");
+  if (node1 != nullptr && !node1->IsNull()) {
+    if (!node1->AsBool(&value.allowed)) {
+      return Status::InvalidArgument;  // bool 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node2 = root.Find("cameras");
+  if (node2 != nullptr && !node2->IsNull()) {
+    if (!node2->IsArray()) {
+      return Status::InvalidArgument;  // list 必须是数组
+    }
+    value.cameras.clear();
+    for (std::size_t index1 = 0; index1 < node2->size(); ++index1) {
+      const json::Value* element1 = nullptr;
+      if (!node2->TryAt(index1, &element1) || element1 == nullptr) {
+        return Status::InvalidArgument;  // 数组下标越界（不可达）
+      }
+      CameraDevice item1{};
+      if (!IsOk(DecodeCameraDevice(*element1, &item1))) {
+        return Status::InvalidArgument;  // 数组元素 CameraDevice 解码失败
+      }
+      value.cameras.push_back(std::move(item1));
+    }
+  }
+  *out = std::move(value);
+  return Status::Ok;
+}
+
+// DecodeCameraList 只关心「成功/失败」的调用方用这个薄壳。
+inline bool DecodeCameraList(std::string_view text, CameraList* out) {
+  return IsOk(DecodeCameraListEx(text, out));
+}
+
+// EncodeCameraList 序列化为 wire JSON。
+inline std::string EncodeCameraList(const CameraList& value) {
+  json::Value root = json::Value::MakeObject();
+  root.Set("allowed", json::Value::MakeBool(value.allowed));
+  json::Value items1 = json::Value::MakeArray();
+  for (const auto& entry1 : value.cameras) {
+    items1.Push(EncodeCameraDevice(entry1));
+  }
+  root.Set("cameras", items1);
+  return json::Write(root);
+}
+
+// CameraStart：session.camera_start（id=33，client_to_server）。
+inline Status DecodeCameraStartEx(std::string_view text, CameraStart* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;  // out 为空
+  }
+  json::Value root;
+  if (!IsOk(json::Parse(text, &root))) {
+    return Status::InvalidArgument;  // JSON 语法错误
+  }
+  if (!root.IsObject()) {
+    return Status::InvalidArgument;  // 消息体必须是 JSON 对象
+  }
+  CameraStart value{};
+  const json::Value* node1 = root.Find("camera_id");
+  if (node1 != nullptr && !node1->IsNull()) {
+    std::string_view text1;
+    if (!node1->AsString(&text1)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    value.camera_id.assign(text1);
+  }
+  const json::Value* node2 = root.Find("width");
+  if (node2 != nullptr && !node2->IsNull()) {
+    if (!node2->AsU16(&value.width)) {
+      return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node3 = root.Find("height");
+  if (node3 != nullptr && !node3->IsNull()) {
+    if (!node3->AsU16(&value.height)) {
+      return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node4 = root.Find("fps");
+  if (node4 != nullptr && !node4->IsNull()) {
+    if (!node4->AsU16(&value.fps)) {
+      return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node5 = root.Find("kbps");
+  if (node5 != nullptr && !node5->IsNull()) {
+    if (!node5->AsU32(&value.kbps)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  *out = std::move(value);
+  return Status::Ok;
+}
+
+// DecodeCameraStart 只关心「成功/失败」的调用方用这个薄壳。
+inline bool DecodeCameraStart(std::string_view text, CameraStart* out) {
+  return IsOk(DecodeCameraStartEx(text, out));
+}
+
+// EncodeCameraStart 序列化为 wire JSON。
+inline std::string EncodeCameraStart(const CameraStart& value) {
+  json::Value root = json::Value::MakeObject();
+  if (!value.camera_id.empty()) {
+    root.Set("camera_id", json::Value::MakeString(value.camera_id));
+  }
+  root.Set("width", json::Value::MakeU64(static_cast<std::uint64_t>(value.width)));
+  root.Set("height", json::Value::MakeU64(static_cast<std::uint64_t>(value.height)));
+  root.Set("fps", json::Value::MakeU64(static_cast<std::uint64_t>(value.fps)));
+  root.Set("kbps", json::Value::MakeU64(static_cast<std::uint64_t>(value.kbps)));
+  return json::Write(root);
+}
+
+// CameraStop：session.camera_stop（id=34，both）。
+inline Status DecodeCameraStopEx(std::string_view text, CameraStop* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;  // out 为空
+  }
+  json::Value root;
+  if (!IsOk(json::Parse(text, &root))) {
+    return Status::InvalidArgument;  // JSON 语法错误
+  }
+  if (!root.IsObject()) {
+    return Status::InvalidArgument;  // 消息体必须是 JSON 对象
+  }
+  CameraStop value{};
+  const json::Value* node1 = root.Find("camera_id");
+  if (node1 == nullptr) {
+    return Status::InvalidArgument;  // 必填键 camera_id 缺失
+  }
+  std::string_view text1;
+  if (!node1->AsString(&text1)) {
+    return Status::InvalidArgument;  // string 类型不符
+  }
+  value.camera_id.assign(text1);
+  if (value.camera_id.empty()) {
+    return Status::InvalidArgument;  // 必填字段 camera_id 不得为空
+  }
+  const json::Value* node2 = root.Find("detail");
+  if (node2 != nullptr && !node2->IsNull()) {
+    std::string_view text2;
+    if (!node2->AsString(&text2)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    value.detail.assign(text2);
+  }
+  *out = std::move(value);
+  return Status::Ok;
+}
+
+// DecodeCameraStop 只关心「成功/失败」的调用方用这个薄壳。
+inline bool DecodeCameraStop(std::string_view text, CameraStop* out) {
+  return IsOk(DecodeCameraStopEx(text, out));
+}
+
+// EncodeCameraStop 序列化为 wire JSON。
+inline std::string EncodeCameraStop(const CameraStop& value) {
+  json::Value root = json::Value::MakeObject();
+  root.Set("camera_id", json::Value::MakeString(value.camera_id));
+  if (!value.detail.empty()) {
+    root.Set("detail", json::Value::MakeString(value.detail));
+  }
+  return json::Write(root);
+}
+
+// CameraState：session.camera_state（id=35，server_to_client）。
+inline Status DecodeCameraStateEx(std::string_view text, CameraState* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;  // out 为空
+  }
+  json::Value root;
+  if (!IsOk(json::Parse(text, &root))) {
+    return Status::InvalidArgument;  // JSON 语法错误
+  }
+  if (!root.IsObject()) {
+    return Status::InvalidArgument;  // 消息体必须是 JSON 对象
+  }
+  CameraState value{};
+  const json::Value* node1 = root.Find("state");
+  if (node1 == nullptr) {
+    return Status::InvalidArgument;  // 必填键 state 缺失
+  }
+  std::string_view text1;
+  if (!node1->AsString(&text1)) {
+    return Status::InvalidArgument;  // enum:CameraStreamState 必须是字符串 wire 名
+  }
+  if (!ParseCameraStreamState(text1, &value.state)) {
+    return Status::InvalidArgument;  // 未知枚举值（禁止静默取 0）
+  }
+  const json::Value* node2 = root.Find("camera_id");
+  if (node2 != nullptr && !node2->IsNull()) {
+    std::string_view text2;
+    if (!node2->AsString(&text2)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    value.camera_id.assign(text2);
+  }
+  const json::Value* node3 = root.Find("error_code");
+  if (node3 != nullptr && !node3->IsNull()) {
+    std::string_view text3;
+    if (!node3->AsString(&text3)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    value.error_code.assign(text3);
+  }
+  const json::Value* node4 = root.Find("message");
+  if (node4 != nullptr && !node4->IsNull()) {
+    std::string_view text4;
+    if (!node4->AsString(&text4)) {
+      return Status::InvalidArgument;  // string 类型不符
+    }
+    value.message.assign(text4);
+  }
+  const json::Value* node5 = root.Find("width");
+  if (node5 != nullptr && !node5->IsNull()) {
+    if (!node5->AsU16(&value.width)) {
+      return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node6 = root.Find("height");
+  if (node6 != nullptr && !node6->IsNull()) {
+    if (!node6->AsU16(&value.height)) {
+      return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node7 = root.Find("fps");
+  if (node7 != nullptr && !node7->IsNull()) {
+    if (!node7->AsU16(&value.fps)) {
+      return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node8 = root.Find("kbps");
+  if (node8 != nullptr && !node8->IsNull()) {
+    if (!node8->AsU32(&value.kbps)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  *out = std::move(value);
+  return Status::Ok;
+}
+
+// DecodeCameraState 只关心「成功/失败」的调用方用这个薄壳。
+inline bool DecodeCameraState(std::string_view text, CameraState* out) {
+  return IsOk(DecodeCameraStateEx(text, out));
+}
+
+// EncodeCameraState 序列化为 wire JSON。
+inline std::string EncodeCameraState(const CameraState& value) {
+  json::Value root = json::Value::MakeObject();
+  root.Set("state", json::Value::MakeString(CameraStreamStateName(value.state)));
+  if (!value.camera_id.empty()) {
+    root.Set("camera_id", json::Value::MakeString(value.camera_id));
+  }
+  if (!value.error_code.empty()) {
+    root.Set("error_code", json::Value::MakeString(value.error_code));
+  }
+  if (!value.message.empty()) {
+    root.Set("message", json::Value::MakeString(value.message));
+  }
+  root.Set("width", json::Value::MakeU64(static_cast<std::uint64_t>(value.width)));
+  root.Set("height", json::Value::MakeU64(static_cast<std::uint64_t>(value.height)));
+  root.Set("fps", json::Value::MakeU64(static_cast<std::uint64_t>(value.fps)));
+  root.Set("kbps", json::Value::MakeU64(static_cast<std::uint64_t>(value.kbps)));
+  return json::Write(root);
+}
+
+// Viewport：session.viewport（id=36，both）。
 inline Status DecodeViewportEx(std::string_view text, Viewport* out) {
   if (out == nullptr) {
     return Status::InvalidArgument;  // out 为空
@@ -2994,7 +3379,7 @@ inline std::string EncodeViewport(const Viewport& value) {
   return json::Write(root);
 }
 
-// ViewportAck：session.viewport_ack（id=33，both）。
+// ViewportAck：session.viewport_ack（id=37，both）。
 inline Status DecodeViewportAckEx(std::string_view text, ViewportAck* out) {
   if (out == nullptr) {
     return Status::InvalidArgument;  // out 为空
@@ -3919,7 +4304,7 @@ inline std::string EncodeSignalingPingReply(const SignalingPingReply& value) {
 
 // Message 是全部 22 条消息的统一载体。`std::variant` 保证「要么是某条消息，要么什么都不是」
 // 之外的第三种状态不存在——比 `void* + id` 少一类未定义行为。
-using Message = std::variant<Hello, AuthChallenge, AuthResponse, Start, Config, Input, KeyframeRequest, Stats, Bye, Error, Grant, Text, InputStats, InputAck, LockScreen, LockScreenAck, PrivacyScreen, PrivacyScreenAck, LockState, Unlock, UnlockAck, UnlockServiceGet, UnlockServiceSet, UnlockServiceState, VideoFeedback, FileOffer, FileAccept, FileReject, FileChunk, FileDone, FileCancel, Viewport, ViewportAck, SignalingRegister, SignalingLookup, SignalingConnect, SignalingCandidate, SignalingRelay, SignalingPing, SignalingError, SignalingRegisterReply, SignalingLookupReply, SignalingConnectReply, SignalingCandidateReply, SignalingPingReply>;
+using Message = std::variant<Hello, AuthChallenge, AuthResponse, Start, Config, Input, KeyframeRequest, Stats, Bye, Error, Grant, Text, InputStats, InputAck, LockScreen, LockScreenAck, PrivacyScreen, PrivacyScreenAck, LockState, Unlock, UnlockAck, UnlockServiceGet, UnlockServiceSet, UnlockServiceState, VideoFeedback, FileOffer, FileAccept, FileReject, FileChunk, FileDone, FileCancel, CameraList, CameraStart, CameraStop, CameraState, Viewport, ViewportAck, SignalingRegister, SignalingLookup, SignalingConnect, SignalingCandidate, SignalingRelay, SignalingPing, SignalingError, SignalingRegisterReply, SignalingLookupReply, SignalingConnectReply, SignalingCandidateReply, SignalingPingReply>;
 
 // DecodeMessage 按 id 解码；id 未知或字段非法返回 InvalidArgument。
 inline Status DecodeMessage(MsgID id, std::string_view text, Message* out) {
@@ -4206,6 +4591,42 @@ inline Status DecodeMessage(MsgID id, std::string_view text, Message* out) {
       *out = std::move(value);
       return Status::Ok;
     }
+    case MsgID::CameraList: {
+      CameraList value{};
+      const Status status = DecodeCameraListEx(text, &value);
+      if (!IsOk(status)) {
+        return status;
+      }
+      *out = std::move(value);
+      return Status::Ok;
+    }
+    case MsgID::CameraStart: {
+      CameraStart value{};
+      const Status status = DecodeCameraStartEx(text, &value);
+      if (!IsOk(status)) {
+        return status;
+      }
+      *out = std::move(value);
+      return Status::Ok;
+    }
+    case MsgID::CameraStop: {
+      CameraStop value{};
+      const Status status = DecodeCameraStopEx(text, &value);
+      if (!IsOk(status)) {
+        return status;
+      }
+      *out = std::move(value);
+      return Status::Ok;
+    }
+    case MsgID::CameraState: {
+      CameraState value{};
+      const Status status = DecodeCameraStateEx(text, &value);
+      if (!IsOk(status)) {
+        return status;
+      }
+      *out = std::move(value);
+      return Status::Ok;
+    }
     case MsgID::Viewport: {
       Viewport value{};
       const Status status = DecodeViewportEx(text, &value);
@@ -4430,6 +4851,18 @@ inline std::string EncodeMessage(const Message& message) {
   }
   if (const auto* found = std::get_if<FileCancel>(&message)) {
     return EncodeFileCancel(*found);
+  }
+  if (const auto* found = std::get_if<CameraList>(&message)) {
+    return EncodeCameraList(*found);
+  }
+  if (const auto* found = std::get_if<CameraStart>(&message)) {
+    return EncodeCameraStart(*found);
+  }
+  if (const auto* found = std::get_if<CameraStop>(&message)) {
+    return EncodeCameraStop(*found);
+  }
+  if (const auto* found = std::get_if<CameraState>(&message)) {
+    return EncodeCameraState(*found);
   }
   if (const auto* found = std::get_if<Viewport>(&message)) {
     return EncodeViewport(*found);

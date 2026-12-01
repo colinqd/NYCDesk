@@ -92,6 +92,9 @@ TEST(send_queue_backpressure_defers_file_and_video) {
   RecordingChannel channel;
   FakeClock clock;
   SendQueueConfig config;
+  // 让路判据是「通道积压 >= allowance」，而速率未知时 allowance 取探测值
+  // （channel_queue_min_bytes）——所以夹具要压的是探测值，不是通道硬上限。
+  config.channel_queue_min_bytes = 1024;
   config.channel_queue_limit_bytes = 1024;
   SendQueue queue(channel, clock, config);
 

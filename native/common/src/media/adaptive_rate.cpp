@@ -35,6 +35,24 @@ std::uint32_t ResolutionBitrateFloor(std::uint32_t target_width) noexcept {
   return 400;                              // 540p 及更小的 --max-width
 }
 
+BitrateFloorDecision EnforceBitrateFloor(std::uint32_t target_width,
+                                         std::uint32_t requested_kbps) noexcept {
+  BitrateFloorDecision decision;
+  decision.requested_kbps = requested_kbps;
+  decision.effective_kbps = requested_kbps;
+  // 0 = 不限：CLI 没给 --bitrate 时另有默认（8000），把"不限"抬成一个具体上限是反义。
+  if (requested_kbps == 0) {
+    return decision;
+  }
+  const std::uint32_t floor = ResolutionBitrateFloor(target_width);
+  if (requested_kbps >= floor) {
+    return decision;
+  }
+  decision.effective_kbps = floor;
+  decision.corrected = true;
+  return decision;
+}
+
 std::uint32_t KeyframeIntervalForKbps(std::uint32_t kbps) noexcept {
   if (kbps >= 1500) {
     return 60;

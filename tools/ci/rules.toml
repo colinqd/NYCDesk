@@ -190,6 +190,10 @@ manifest = "protocol/gen/manifest.json"
 #      文件通道默认关闭（宿主必须 --allow-file-transfer）。
 #   全部可选字段缺省 0，老对端行为逐字节不变。上限随 schema 走，不是质量线：dup / ratio /
 #   metrics 三个阈值本轮一个都没动。
+#   d) 被控端摄像头（NYCD-75）：新增五条会话消息（id 32..35）与三条 CAMERA_* 错误码，
+#      摄像头默认拒绝，宿主必须 --allow-camera。
+#   e) 可视区驱动编码（NYCD-80）：新增两条会话消息（id 36..37）与枚举 ViewportReason；
+#      老被控端收到 viewport 走「未知消息」分支，不改任何既有消息。
 schema_rev_max = 22
 
 [secret]

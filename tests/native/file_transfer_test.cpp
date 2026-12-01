@@ -100,6 +100,11 @@ class CollectSink final : public MessageSink {
     return Status::Ok;
   }
 
+  // 夹具代表一条"快链路"：块大小不在这些用例的判据里（cancel/resume 只关心 offset 与
+  // .part），而真实 sink 一定会报速率。不报速率的话发送端按最小块起步（1 KiB），
+  // 「3 块 = 3x64 KB」这类断言就会变成 3 KiB —— 那是夹具假设变了，不是产品行为变了。
+  std::uint64_t link_bytes_per_second() const override { return 256ull * 1024ull * 1024ull; }
+
   std::vector<Item> Take() {
     std::vector<Item> out = std::move(items);
     items.clear();
@@ -468,7 +473,11 @@ TEST(file_transfer_sha256_mismatch_fails_done) {
 TEST(file_transfer_cancel_removes_part) {
   TempDirectory temp("cancel");
   const fs::path source = temp.path() / "cancel.bin";
-  WriteFile(source, Pattern(nycdesk::session::kFileChunkBytes * 12u, 0x55));
+  // 一次 Pump 会把「信用窗口内」的块全部发完（窗口 4 MB），所以源文件必须大于窗口，
+  // 否则取消发生在传输已经结束之后 —— 那条断言就变成在测「取消已完成的任务」。
+  WriteFile(source, Pattern(nycdesk::session::kFileWindowBytes +
+                                nycdesk::session::kFileChunkBytes * 3u,
+                            0x55));
   const std::string directory = temp.string() + "/recv";
   FakeClock clock;
   CollectSink to_receiver;

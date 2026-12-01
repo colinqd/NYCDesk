@@ -165,7 +165,8 @@ protocol_version = 2
 #   与消息到达顺序都不保证；判据错一次就是多一个字符或少一个用户真想打的字。被控端知道那条
 #   扫描码有没有真的落进桌面，判据是事实。
 # 为什么不是破坏性变更：字段可选，缺省 0 = 无凭据 = 不去重，行为与 rev 19 逐字节一致。
-# id 26..31 为文件族的**最终编号**（本分支先合入，占 26..31）；随后落地的摄像头族占 32..35。
+# id 26..31 为文件族的**最终编号**；摄像头族（NYCD-75）随后合入，占 32..35；
+# 可视区（schema_rev 22）再往后，占 36..37。会话 id 必须从 1 连续，「谁先合谁占号」。
 #   实现代码不得对具体 id 做假设，一律走判别键。
 # schema_rev 21（双向文件互传）：新增会话消息 file_offer(26) / file_accept(27) /
 # file_reject(28) / file_chunk(29) / file_done(30) / file_cancel(31) 与枚举 FileRejectReason，
@@ -195,8 +196,8 @@ protocol_version = 2
 # 为什么不是破坏性变更：全部是新增消息与新增枚举，既有消息一个字节没动；老对端收到
 # transfer_id 开头的 JSON 会走「未知消息」分支（回来一条 VERSION_UNSUPPORTED 或直接忽略），
 # 而文件通道默认关闭（宿主必须显式 --allow-file-transfer），所以老宿主连拒绝包都不必发。
-# schema_rev 22（可视区驱动编码）：新增 session.viewport(32，主控端→被控端) 与
-# session.viewport_ack(33，被控端→主控端) 与枚举 ViewportReason。
+# schema_rev 22（可视区驱动编码）：新增 session.viewport(36，主控端→被控端) 与
+# session.viewport_ack(37，被控端→主控端) 与枚举 ViewportReason。
 # 为什么必须进协议而不是复用 session.config：config 表达的是「整帧最多输出多宽」，它对
 # 「裁哪一块」没有位置可填；而 feedback 那条方向相反（接收端→发送端的测量）。三者的
 # 频率也不同：config 是会话级、feedback 是 1 Hz 测量、viewport 是手势结束时的几何事件。
@@ -270,6 +271,10 @@ FileRejectReason = ["NoSpace", "Denied", "Busy", "TooLarge", "Unsupported"]
 # Static：本次请求与上一份已生效的视口逐字节相同，没有重配编码器（拖动抖动会被合并到这里）。
 ViewportReason = ["Normal", "Bandwidth", "Geometry", "Static"]
 
+# schema_rev 21（被控端摄像头）：相机这一路的状态。**不能**叫 CameraState —— 那已经是
+# session.camera_state 的 struct 名，同名 enum 会让 C++ 生成物直接冲突。
+CameraStreamState = ["Starting", "Streaming", "Stopped", "Denied", "Error"]
+
 # ---------------------------------------------------------------------------
 # 公共结构体（消息字段里以 list<Candidate> 引用）
 # ---------------------------------------------------------------------------
@@ -302,6 +307,24 @@ height = { type = "u32", required = true, doc = "物理像素高度（DPI 感知
 # scale 是 DPI 缩放（1.0 = 96dpi / 100%，1.5 = 150%）。主控端用它把相对位移换算成物理像素；
 # 缺省视为 1.0（旧 host 不报）。
 scale = { type = "f32", doc = "DPI 缩放倍率（1.0 = 96dpi）；缺省按 1.0 处理" }
+
+[struct.CameraFormat]
+doc = "摄像头支持的一种输出格式（宽高 + 该尺寸下的最大帧率）"
+
+[struct.CameraFormat.fields]
+width = { type = "u16", required = true, doc = "输出宽度（像素，偶数）" }
+height = { type = "u16", required = true, doc = "输出高度（像素，偶数）" }
+max_fps = { type = "u16", required = true, doc = "该尺寸下设备支持的最大帧率" }
+
+[struct.CameraDevice]
+doc = "一台可用摄像头（设备表项；被控端只在已授权时上报）"
+
+[struct.CameraDevice.fields]
+# camera_id 是设备稳定标识（Windows 设备符号链接的摘要），不是数组下标：下标会随插拔顺序漂移，
+# 主控端把它记进设置之后就对不上了。
+camera_id = { type = "string", required = true, doc = "设备稳定标识（同一台设备跨启动不变）" }
+name = { type = "string", doc = "人类可读设备名（缺失时主控端显示 camera_id）" }
+formats = { type = "list<CameraFormat>", doc = "可用格式表（空 = 设备只接受默认格式，按 640x480@15）" }
 
 [struct.DeviceInfo]
 doc = "设备公开信息：**只含对端建连必需的字段**（禁止 addr / last_seen 等服务器内部状态）"
@@ -929,6 +952,84 @@ transfer_id = { type = "string", required = true, doc = "所属传输" }
 reason = { type = "string", required = true, doc = "中止原因（人类可读；仅日志用途）" }
 
 # ---------------------------------------------------------------------------
+# 被控端摄像头（schema_rev 21）：id 32..35。
+#
+# 为什么这一族排在文件互传之后：会话 id 必须 1..N 连续（gen.py 的硬校验），
+# 文件互传先占了 26..31，摄像头这一批只能接在后面。id 大小不代表优先级。
+# 为什么 camera_state 靠 state 的**枚举取值**判别：线上没有 id 字段，消费方只能按"有哪些键"
+#   区分消息，而它的 state 只会落进 CameraStreamState（Starting/Streaming/Stopped/Denied/Error），
+#   与 lock_state 的 Locked/Unlocked 不相交，所以「能按 CameraStreamState 解析」是充分判据。
+# 为什么不是破坏性变更：纯新增消息与枚举；老主控端根本不发 camera_*，老被控端收到
+#   camera_start 会回一条明确的拒绝（camera_state.state=Denied + CAMERA_NO_DEVICE），不静默。
+# ---------------------------------------------------------------------------
+
+[session.camera_list]
+id = 32
+direction = "server_to_client"
+encoding = "json"
+doc = "CAMERA_LIST：被控端可用摄像头设备表（会话建立时推一次；未授权时 allowed=false 且表为空）"
+
+[session.camera_list.fields]
+# allowed 与 cameras 分开而不是"空表就是没授权"：空表有两种成因 —— 本机没有摄像头，与本机
+# 拒绝授权。主控端对这两种要给完全不同的提示（"这台机器没有摄像头" vs "对方没有允许摄像头"），
+# 合成就永远说不清。allowed=false 时 cameras 必为空，但反之不成立。
+allowed = { type = "bool", doc = "本机是否已授权摄像头（--allow-camera）；缺省 false = 拒绝" }
+cameras = { type = "list<CameraDevice>", doc = "可用摄像头表（allowed=false 时为空）" }
+
+[session.camera_start]
+id = 33
+direction = "client_to_server"
+encoding = "json"
+doc = "CAMERA_START：请被控端开始推某台摄像头的画面（是否接受由被控端的显式授权决定）"
+
+[session.camera_start.fields]
+# 可选：空 = 任选第一台。**不能设为必填** —— 生成器对必填 string 会拒收空串，而
+# 「任选第一台」正是主控端在拿到设备表之前最自然的请求形态（也会让 denied 路径根本发不出去）。
+camera_id = { type = "string", doc = "目标摄像头（取自 camera_list；缺省/空串 = 任选第一台）" }
+# 下面四个都是**期望值**，不是命令：被控端必须夹到设备能力之内，并在 camera_state 里如实回报
+# 实际使用的分辨率/帧率。主控端按实际值显示，不许拿请求值冒充结果。
+width = { type = "u16", doc = "期望宽度（缺省 640）" }
+height = { type = "u16", doc = "期望高度（缺省 480）" }
+fps = { type = "u16", doc = "期望帧率（缺省 15）" }
+kbps = { type = "u32", doc = "期望码率（缺省 800）" }
+
+[session.camera_stop]
+id = 34
+direction = "both"
+encoding = "json"
+doc = "CAMERA_STOP：停止摄像头推流（双向：主控端关窗、被控端本机取消都能发）"
+
+[session.camera_stop.fields]
+# 必填且非空：判别键与 Bye 的边界都在它身上。
+#   * 判别：stop 与 start 都带 camera_id，start 另有 width/height，所以这里只要能
+#     「不带 width/height」就可判；
+#   * 与 session.bye 的边界：bye 的判据是「有 code 或 reason」。因此 stop 的原因字段
+#     必须叫 detail 而不是 reason —— 叫 reason 的一条停流消息会被当成 BYE，会话直接被关掉。
+camera_id = { type = "string", required = true, doc = "要停的摄像头（必填；客户端从 camera_state 里拿到实际 id）" }
+detail = { type = "string", doc = "停止原因（人类可读；本机取消时用于日志）" }
+
+[session.camera_state]
+id = 35
+direction = "server_to_client"
+encoding = "json"
+doc = "CAMERA_STATE：摄像头这一路的状态与实测参数（拒绝/错误也走这条，绝不静默）"
+
+[session.camera_state.fields]
+# 枚举名刻意不叫 CameraState：session.camera_state 这条消息已经占用 CameraState 这个类型名，
+# 同名 enum 与 struct 在 C++ 生成物里直接冲突（与 SessionLockState 避开 lock_state 同一处理）。
+state = { type = "enum:CameraStreamState", required = true, doc = "starting / streaming / stopped / denied / error" }
+# 可选：软化后允许空串（「任选第一台」被拒时没有具体设备可报）。
+# 判别键不是它，而是 state 的**取值**：lock_state 用 Locked/Unlocked，摄像头用
+# Starting/Streaming/Stopped/Denied/Error，两组 wire 名不相交（见 protocol_dispatch.hpp）。
+camera_id = { type = "string", doc = "本条状态对应的摄像头（缺省 = 尚未选定）" }
+# 错误码取自 errors.toml 的 CAMERA_*（字符串 wire 名），成功/正常停止时缺省。
+error_code = { type = "string", doc = "失败错误码（CAMERA_NO_DEVICE / CAMERA_BUSY / CAMERA_DENIED）" }
+message = { type = "string", doc = "人类可读补充说明（不含任何本机路径之外的信息）" }
+# 实际值：被控端把请求夹到设备能力之后的结果。starting/denied/error 时可能缺省。
+width = { type = "u16", doc = "实际输出宽度" }
+height = { type = "u16", doc = "实际输出高度" }
+fps = { type = "u16", doc = "实际帧率上限" }
+kbps = { type = "u32", doc = "实际目标码率" }
 # 可视区（schema_rev 22）：主控端把自己「正在看哪一块、放大了几倍」告诉被控端。
 #
 # 为什么必须有这两条消息：被控端决定编码分辨率的输入原先只有静态 --max-width 与自适应
@@ -947,12 +1048,12 @@ reason = { type = "string", required = true, doc = "中止原因（人类可读�
 # 为什么不是破坏性变更：两条都是新增消息；被控端不发 ack 就等于主控端按老行为显示，
 # 老被控端收到 viewport 会走「未知消息」分支（回一条 VERSION_UNSUPPORTED，不致命）。
 #
-# id 取 32/33：会话 id 必须从 1 连续（codegen/model.py 的硬约束）。摄像头族（NYCD-75）
-# 合并时按 protocol/README.md §5.1 的约定统一平移，本族不预留空号。
+# id 取 36/37：会话 id 必须从 1 连续（codegen/model.py 的硬约束）。摄像头族（NYCD-75）
+# 先合入占了 32..35，本族随之平移 —— "谁先合谁占号"是这条硬约束下唯一可行的规则。
 # ---------------------------------------------------------------------------
 
 [session.viewport]
-id = 32
+id = 36
 direction = "both"
 encoding = "json"
 doc = "VIEWPORT：主控端上报「可视区在采集帧里的位置 + 本地缩放倍数」，被控端据此裁剪并原生采样编码"
@@ -974,7 +1075,7 @@ device_px_height = { type = "u16", required = true, doc = "可视区在主控端
 scale = { type = "f32", doc = "主控端本地缩放倍数（1.0 = 适应窗口）；仅诊断" }
 
 [session.viewport_ack]
-id = 33
+id = 37
 direction = "both"
 encoding = "json"
 doc = "VIEWPORT_ACK：被控端回报实际采用的裁剪窗口与输出尺寸；主控端据此决定是否零缩放直出"

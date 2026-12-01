@@ -260,19 +260,72 @@ Status PeerSession::SendStats(const protocol::Stats& stats) {
   return Status::Ok;
 }
 
+Status PeerSession::SendCameraList(const protocol::CameraList& list) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeCameraList(list);
+  const Status sent = channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: camera_list send failed (%s)\n", StatusName(sent));
+  }
+  return sent;
+}
+
+Status PeerSession::SendCameraStart(const protocol::CameraStart& start) {
+  if (phase_ != SessionPhase::Active) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeCameraStart(start);
+  const Status sent = channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: camera_start send failed (%s)\n", StatusName(sent));
+  }
+  return sent;
+}
+
+Status PeerSession::SendCameraStop(const protocol::CameraStop& stop) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeCameraStop(stop);
+  const Status sent = channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: camera_stop send failed (%s)\n", StatusName(sent));
+  }
+  return sent;
+}
+
+Status PeerSession::SendCameraState(const protocol::CameraState& state) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeCameraState(state);
+  const Status sent = channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: camera_state send failed (%s)\n", StatusName(sent));
+  }
+  return sent;
+}
+
 void PeerSession::PumpReceiverKeyframeRequests() {
   for (auto& item : receivers_) {
     for (;;) {
-      const std::optional<std::uint32_t> frame_id = item.second->PollKeyframeRequest();
-      if (!frame_id.has_value()) {
+      const std::optional<KeyframeRequest> request = item.second->PollKeyframeRequest();
+      if (!request.has_value()) {
         break;
       }
-      // 组帧器只知道「哪一帧把链路弄断了」，reason 是给人看的信息：
-      // 0 = 会话重置（没有具体帧号）→ Recovery；否则是跨帧跳跃 → Gap。
-      const protocol::KeyframeReason reason = *frame_id == 0
+      // 组帧器只知道「哪一路的哪一帧把链路弄断了」，reason 是给人看的信息：
+      // frame_id 0 = 会话重置（没有具体帧号）→ Recovery；否则是跨帧跳跃 → Gap。
+      // stream_id 必须原样带走：摄像头流（1）断了参考链，光给桌面流要 IDR 救不回来。
+      const protocol::KeyframeReason reason = request->frame_id == 0
                                                   ? protocol::KeyframeReason::Recovery
                                                   : protocol::KeyframeReason::Gap;
-      (void)SendKeyframeRequest(reason, *frame_id);
+      (void)SendKeyframeRequest(reason, request->frame_id, request->stream_id);
     }
   }
 }
@@ -417,6 +470,12 @@ bool PeerSession::TakeFrame(const std::string& direction, std::vector<std::uint8
 const media::VideoRecvStats* PeerSession::MediaStats(const std::string& direction) const {
   const auto item = receivers_.find(direction);
   return item == receivers_.end() ? nullptr : &item->second->stats();
+}
+
+const media::VideoRecvStats* PeerSession::MediaStats(const std::string& direction,
+                                                     std::uint8_t stream_id) const {
+  const auto item = receivers_.find(direction);
+  return item == receivers_.end() ? nullptr : &item->second->stream_stats(stream_id);
 }
 
 void PeerSession::Close() {
@@ -685,6 +744,87 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     if (input_ack_handler_) {
       input_ack_handler_(ack);
     }
+    return;
+  }
+  // 摄像头族（schema_rev 21）。位置必须在锁状态/控制族之前：
+  //   * camera_state 也带 state 键（与 session.lock_state 同键），判别必须是
+  //     state + camera_id 的组合，且要抢在 lock_state 分支之前；
+  //   * camera_start / camera_stop 都带 camera_id，靠「有没有 width/height/fps/kbps」
+  //     区分 —— stop 先判会让每一条 start 都变成 stop。
+  if (protocol::IsCameraListJson(root)) {
+    protocol::CameraList list{};
+    if (!protocol::DecodeCameraList(body, &list)) {
+      ++dropped_messages_;
+      return;
+    }
+    if (camera_list_handler_) {
+      try {
+        camera_list_handler_(list);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+  if (protocol::IsCameraStateJson(root)) {
+    protocol::CameraState state{};
+    if (!protocol::DecodeCameraState(body, &state)) {
+      ++dropped_messages_;
+      return;
+    }
+    if (camera_state_handler_) {
+      try {
+        camera_state_handler_(state);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+  if (protocol::IsCameraStartJson(root)) {
+    protocol::CameraStart request{};
+    if (!protocol::DecodeCameraStart(body, &request)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++camera_requests_handled_;
+    protocol::CameraState response{};
+    response.camera_id = request.camera_id;
+    if (camera_start_handler_) {
+      try {
+        camera_start_handler_(request, &response);
+      } catch (...) {
+        response.state = protocol::CameraStreamState::Error;
+        response.error_code =
+            std::string(protocol::ErrorCodeName(protocol::ErrorCode::Internal));
+        response.message = "host camera handler threw";
+      }
+    } else {
+      // 没有处理器 = 本端不是被控端或本构建没有摄像头能力：如实说「不支持」，
+      // 不冒充 denied（denied 的处置是"去被控端开授权"，不支持则只能换端/升级）。
+      response.state = protocol::CameraStreamState::Error;
+      response.error_code =
+          std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
+      response.message = "this endpoint has no camera support";
+    }
+    (void)SendCameraState(response);
+    return;
+  }
+  if (protocol::IsCameraStopJson(root)) {
+    protocol::CameraStop request{};
+    if (!protocol::DecodeCameraStop(body, &request)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++camera_requests_handled_;
+    protocol::CameraState response{};
+    response.camera_id = request.camera_id;
+    response.state = protocol::CameraStreamState::Stopped;
+    if (camera_stop_handler_) {
+      try {
+        camera_stop_handler_(request, &response);
+      } catch (...) {
+      }
+    }
+    (void)SendCameraState(response);
     return;
   }
   // 会话控制族（schema_rev 12）：lock_screen / privacy_screen。

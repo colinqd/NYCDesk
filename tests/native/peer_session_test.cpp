@@ -1103,3 +1103,122 @@ TEST(peer_session_bye_still_ends_session_after_viewport) {
   CHECK(session.peer_bye());
   CHECK_EQ(session.phase(), SessionPhase::Closed);
 }
+
+// 摄像头族（schema_rev 21）：start 必须被分派到被控端的处理器，且回一条 camera_state。
+//
+// 守的是「判别键」这一层：camera_start 与 camera_stop 都带 camera_id，start 靠
+// width/height/fps/kbps 区分。判反了的表现是「点了开摄像头，宿主以为是在关摄像头」，
+// 而两边日志都只有一行状态，看起来像用户操作失误。
+TEST(peer_session_camera_start_dispatched_and_state_returned) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSession host(*pair.b, clock, PeerSessionConfig{});
+  PeerSession client(*pair.a, clock, PeerSessionConfig{});
+  host.ActivateLegacy();
+  client.ActivateLegacy();
+
+  bool host_called = false;
+  std::string seen_camera_id;
+  host.SetCameraStartHandler([&](const protocol::CameraStart& request, protocol::CameraState* response) {
+    host_called = true;
+    seen_camera_id = request.camera_id;
+    response->state = protocol::CameraStreamState::Streaming;
+    response->camera_id = request.camera_id;
+    response->width = 640;
+    response->height = 480;
+    response->fps = 15;
+    response->kbps = 800;
+  });
+
+  bool client_saw_state = false;
+  protocol::CameraStreamState client_state = protocol::CameraStreamState::Stopped;
+  client.SetCameraStateHandler([&](const protocol::CameraState& state) {
+    client_saw_state = true;
+    client_state = state.state;
+  });
+
+  protocol::CameraStart request{};
+  request.camera_id = "cam-1";
+  request.width = 640;
+  request.height = 480;
+  request.fps = 15;
+  request.kbps = 800;
+  CHECK_EQ(client.SendCameraStart(request), Status::Ok);
+
+  for (int step = 0; step < 4; ++step) {
+    (void)client.Pump();
+    (void)host.Pump();
+  }
+
+  CHECK(host_called);
+  CHECK_EQ(seen_camera_id, std::string("cam-1"));
+  CHECK(client_saw_state);
+  CHECK_EQ(static_cast<int>(client_state), static_cast<int>(protocol::CameraStreamState::Streaming));
+  CHECK_EQ(host.camera_requests_handled(), static_cast<std::uint64_t>(1));
+}
+
+// camera_stop 与 start 的判别互斥：带 camera_id 但没有任何期望值时，必须是 stop。
+TEST(peer_session_camera_stop_not_mistaken_for_start) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSession host(*pair.b, clock, PeerSessionConfig{});
+  PeerSession client(*pair.a, clock, PeerSessionConfig{});
+  host.ActivateLegacy();
+  client.ActivateLegacy();
+
+  bool start_called = false;
+  bool stop_called = false;
+  host.SetCameraStartHandler([&](const protocol::CameraStart&, protocol::CameraState* response) {
+    start_called = true;
+    response->state = protocol::CameraStreamState::Streaming;
+    response->camera_id = "x";
+  });
+  host.SetCameraStopHandler([&](const protocol::CameraStop&, protocol::CameraState* response) {
+    stop_called = true;
+    response->state = protocol::CameraStreamState::Stopped;
+  });
+
+  protocol::CameraStop stop{};
+  stop.camera_id = "cam-1";
+  stop.detail = "test";
+  CHECK_EQ(client.SendCameraStop(stop), Status::Ok);
+  for (int step = 0; step < 4; ++step) {
+    (void)client.Pump();
+    (void)host.Pump();
+  }
+  CHECK(stop_called);
+  CHECK(!start_called);
+}
+
+// 未授权路径：宿主处理器把状态填成 denied，客户端必须原样看到（不是超时、不是静默）。
+TEST(peer_session_camera_denied_reaches_client) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSession host(*pair.b, clock, PeerSessionConfig{});
+  PeerSession client(*pair.a, clock, PeerSessionConfig{});
+  host.ActivateLegacy();
+  client.ActivateLegacy();
+
+  host.SetCameraStartHandler([&](const protocol::CameraStart&, protocol::CameraState* response) {
+    response->state = protocol::CameraStreamState::Denied;
+    response->camera_id = "cam-1";
+    response->error_code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::CameraDenied));
+  });
+
+  std::string client_error;
+  bool client_saw = false;
+  client.SetCameraStateHandler([&](const protocol::CameraState& state) {
+    client_saw = true;
+    client_error = state.error_code;
+  });
+
+  protocol::CameraStart request{};
+  request.camera_id = "cam-1";
+  CHECK_EQ(client.SendCameraStart(request), Status::Ok);
+  for (int step = 0; step < 4; ++step) {
+    (void)client.Pump();
+    (void)host.Pump();
+  }
+  CHECK(client_saw);
+  CHECK_EQ(client_error, std::string("CAMERA_DENIED"));
+}

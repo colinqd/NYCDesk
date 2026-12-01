@@ -21,11 +21,11 @@ class ProtocolConstants {
   /// 生成器版本。
   static const String generatorVersion = '1';
 
-  /// 消息总数（33 会话 + 12 信令）。
-  static const int messageCount = 45;
+  /// 消息总数（37 会话 + 12 信令）。
+  static const int messageCount = 49;
 
   /// 错误码总数。
-  static const int errorCount = 28;
+  static const int errorCount = 31;
 
   /// capability_prefixes（字符串列表常量）。
   static const List<String> capabilityPrefixes = <String>['role:', 'codec:', 'render:', 'input:', 'tls:'];
@@ -60,6 +60,30 @@ class ProtocolConstants {
   /// signaling_port。
   static const int signalingPort = 3000;
 
+}
+
+/// CameraStreamState 协议枚举（wire 值为枚举名，与 Go/C++ 完全一致）。
+enum CameraStreamState {
+  starting('Starting'),
+  streaming('Streaming'),
+  stopped('Stopped'),
+  denied('Denied'),
+  error('Error');
+
+  const CameraStreamState(this.wire);
+
+  /// wire 值（JSON 上的字符串）。
+  final String wire;
+
+  /// parse 解析 wire 值；未知取值返回 null（调用方决定报错或回落）。
+  static CameraStreamState? parse(String? value) {
+    for (final CameraStreamState item in CameraStreamState.values) {
+      if (item.wire == value) {
+        return item;
+      }
+    }
+    return null;
+  }
 }
 
 /// Chroma 协议枚举（wire 值为枚举名，与 Go/C++ 完全一致）。
@@ -399,6 +423,83 @@ enum ViewportReason {
         return item;
       }
     }
+    return null;
+  }
+}
+
+/// 一台可用摄像头（设备表项；被控端只在已授权时上报）
+class CameraDevice {
+  const CameraDevice({
+    this.cameraId = '',
+    this.name = '',
+    this.formats = const <CameraFormat>[],
+  });
+
+  /// `camera_id`（`string`）：必填。设备稳定标识（同一台设备跨启动不变）
+  final String cameraId;
+
+  /// `name`（`string`）：可选。人类可读设备名（缺失时主控端显示 camera_id）
+  final String name;
+
+  /// `formats`（`list<CameraFormat>`）：可选。可用格式表（空 = 设备只接受默认格式，按 640x480@15）
+  final List<CameraFormat> formats;
+
+  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
+  factory CameraDevice.fromJson(Map<String, dynamic> json) => CameraDevice(
+        cameraId: json['camera_id'] as String? ?? '',
+        name: json['name'] as String? ?? '',
+        formats: (json['formats'] as List<dynamic>?)?.map((dynamic e) => CameraFormat.fromJson(e as Map<String, dynamic>)).toList() ?? const <CameraFormat>[],
+      );
+
+  /// toJson 转 wire JSON（字段名与 schema 一致）。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'camera_id': cameraId,
+        'name': name,
+        'formats': formats.map((CameraFormat e) => e.toJson()).toList(),
+      };
+
+  /// validate 校验必填字段；返回错误说明，null 表示通过。
+  String? validate() {
+    if (cameraId.isEmpty) {
+      return 'field camera_id is required';
+    }
+    return null;
+  }
+}
+
+/// 摄像头支持的一种输出格式（宽高 + 该尺寸下的最大帧率）
+class CameraFormat {
+  const CameraFormat({
+    this.width = 0,
+    this.height = 0,
+    this.maxFps = 0,
+  });
+
+  /// `width`（`u16`）：必填。输出宽度（像素，偶数）
+  final int width;
+
+  /// `height`（`u16`）：必填。输出高度（像素，偶数）
+  final int height;
+
+  /// `max_fps`（`u16`）：必填。该尺寸下设备支持的最大帧率
+  final int maxFps;
+
+  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
+  factory CameraFormat.fromJson(Map<String, dynamic> json) => CameraFormat(
+        width: (json['width'] as num?)?.toInt() ?? 0,
+        height: (json['height'] as num?)?.toInt() ?? 0,
+        maxFps: (json['max_fps'] as num?)?.toInt() ?? 0,
+      );
+
+  /// toJson 转 wire JSON（字段名与 schema 一致）。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'width': width,
+        'height': height,
+        'max_fps': maxFps,
+      };
+
+  /// validate 校验必填字段；返回错误说明，null 表示通过。
+  String? validate() {
     return null;
   }
 }
@@ -2441,6 +2542,199 @@ class FileCancel {
   }
 }
 
+/// CameraList 对应 session.camera_list（server_to_client）。CAMERA_LIST：被控端可用摄像头设备表（会话建立时推一次；未授权时 allowed=false 且表为空）
+class CameraList {
+  const CameraList({
+    this.allowed = false,
+    this.cameras = const <CameraDevice>[],
+  });
+
+  /// 消息 ID（schema 中该消息的 id）。
+  static const int messageId = 32;
+
+  /// `allowed`（`bool`）：可选。本机是否已授权摄像头（--allow-camera）；缺省 false = 拒绝
+  final bool allowed;
+
+  /// `cameras`（`list<CameraDevice>`）：可选。可用摄像头表（allowed=false 时为空）
+  final List<CameraDevice> cameras;
+
+  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
+  factory CameraList.fromJson(Map<String, dynamic> json) => CameraList(
+        allowed: json['allowed'] as bool? ?? false,
+        cameras: (json['cameras'] as List<dynamic>?)?.map((dynamic e) => CameraDevice.fromJson(e as Map<String, dynamic>)).toList() ?? const <CameraDevice>[],
+      );
+
+  /// toJson 转 wire JSON（字段名与 schema 一致）。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'allowed': allowed,
+        'cameras': cameras.map((CameraDevice e) => e.toJson()).toList(),
+      };
+
+  /// validate 校验必填字段；返回错误说明，null 表示通过。
+  String? validate() {
+    return null;
+  }
+}
+
+/// CameraStart 对应 session.camera_start（client_to_server）。CAMERA_START：请被控端开始推某台摄像头的画面（是否接受由被控端的显式授权决定）
+class CameraStart {
+  const CameraStart({
+    this.cameraId = '',
+    this.width = 0,
+    this.height = 0,
+    this.fps = 0,
+    this.kbps = 0,
+  });
+
+  /// 消息 ID（schema 中该消息的 id）。
+  static const int messageId = 33;
+
+  /// `camera_id`（`string`）：可选。目标摄像头（取自 camera_list；缺省/空串 = 任选第一台）
+  final String cameraId;
+
+  /// `width`（`u16`）：可选。期望宽度（缺省 640）
+  final int width;
+
+  /// `height`（`u16`）：可选。期望高度（缺省 480）
+  final int height;
+
+  /// `fps`（`u16`）：可选。期望帧率（缺省 15）
+  final int fps;
+
+  /// `kbps`（`u32`）：可选。期望码率（缺省 800）
+  final int kbps;
+
+  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
+  factory CameraStart.fromJson(Map<String, dynamic> json) => CameraStart(
+        cameraId: json['camera_id'] as String? ?? '',
+        width: (json['width'] as num?)?.toInt() ?? 0,
+        height: (json['height'] as num?)?.toInt() ?? 0,
+        fps: (json['fps'] as num?)?.toInt() ?? 0,
+        kbps: (json['kbps'] as num?)?.toInt() ?? 0,
+      );
+
+  /// toJson 转 wire JSON（字段名与 schema 一致）。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'camera_id': cameraId,
+        'width': width,
+        'height': height,
+        'fps': fps,
+        'kbps': kbps,
+      };
+
+  /// validate 校验必填字段；返回错误说明，null 表示通过。
+  String? validate() {
+    return null;
+  }
+}
+
+/// CameraStop 对应 session.camera_stop（both）。CAMERA_STOP：停止摄像头推流（双向：主控端关窗、被控端本机取消都能发）
+class CameraStop {
+  const CameraStop({
+    this.cameraId = '',
+    this.detail = '',
+  });
+
+  /// 消息 ID（schema 中该消息的 id）。
+  static const int messageId = 34;
+
+  /// `camera_id`（`string`）：必填。要停的摄像头（必填；客户端从 camera_state 里拿到实际 id）
+  final String cameraId;
+
+  /// `detail`（`string`）：可选。停止原因（人类可读；本机取消时用于日志）
+  final String detail;
+
+  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
+  factory CameraStop.fromJson(Map<String, dynamic> json) => CameraStop(
+        cameraId: json['camera_id'] as String? ?? '',
+        detail: json['detail'] as String? ?? '',
+      );
+
+  /// toJson 转 wire JSON（字段名与 schema 一致）。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'camera_id': cameraId,
+        'detail': detail,
+      };
+
+  /// validate 校验必填字段；返回错误说明，null 表示通过。
+  String? validate() {
+    if (cameraId.isEmpty) {
+      return 'field camera_id is required';
+    }
+    return null;
+  }
+}
+
+/// CameraState 对应 session.camera_state（server_to_client）。CAMERA_STATE：摄像头这一路的状态与实测参数（拒绝/错误也走这条，绝不静默）
+class CameraState {
+  const CameraState({
+    this.state = CameraStreamState.starting,
+    this.cameraId = '',
+    this.errorCode = '',
+    this.message = '',
+    this.width = 0,
+    this.height = 0,
+    this.fps = 0,
+    this.kbps = 0,
+  });
+
+  /// 消息 ID（schema 中该消息的 id）。
+  static const int messageId = 35;
+
+  /// `state`（`enum:CameraStreamState`）：必填。starting / streaming / stopped / denied / error
+  final CameraStreamState state;
+
+  /// `camera_id`（`string`）：可选。本条状态对应的摄像头（缺省 = 尚未选定）
+  final String cameraId;
+
+  /// `error_code`（`string`）：可选。失败错误码（CAMERA_NO_DEVICE / CAMERA_BUSY / CAMERA_DENIED）
+  final String errorCode;
+
+  /// `message`（`string`）：可选。人类可读补充说明（不含任何本机路径之外的信息）
+  final String message;
+
+  /// `width`（`u16`）：可选。实际输出宽度
+  final int width;
+
+  /// `height`（`u16`）：可选。实际输出高度
+  final int height;
+
+  /// `fps`（`u16`）：可选。实际帧率上限
+  final int fps;
+
+  /// `kbps`（`u32`）：可选。实际目标码率
+  final int kbps;
+
+  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
+  factory CameraState.fromJson(Map<String, dynamic> json) => CameraState(
+        state: CameraStreamState.parse(json['state'] as String?) ?? CameraStreamState.starting,
+        cameraId: json['camera_id'] as String? ?? '',
+        errorCode: json['error_code'] as String? ?? '',
+        message: json['message'] as String? ?? '',
+        width: (json['width'] as num?)?.toInt() ?? 0,
+        height: (json['height'] as num?)?.toInt() ?? 0,
+        fps: (json['fps'] as num?)?.toInt() ?? 0,
+        kbps: (json['kbps'] as num?)?.toInt() ?? 0,
+      );
+
+  /// toJson 转 wire JSON（字段名与 schema 一致）。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'state': state.wire,
+        'camera_id': cameraId,
+        'error_code': errorCode,
+        'message': message,
+        'width': width,
+        'height': height,
+        'fps': fps,
+        'kbps': kbps,
+      };
+
+  /// validate 校验必填字段；返回错误说明，null 表示通过。
+  String? validate() {
+    return null;
+  }
+}
+
 /// Viewport 对应 session.viewport（both）。VIEWPORT：主控端上报「可视区在采集帧里的位置 + 本地缩放倍数」，被控端据此裁剪并原生采样编码
 class Viewport {
   const Viewport({
@@ -2455,7 +2749,7 @@ class Viewport {
   });
 
   /// 消息 ID（schema 中该消息的 id）。
-  static const int messageId = 32;
+  static const int messageId = 36;
 
   /// `seq`（`u32`）：必填。单调递增序号，ack 原样回显
   final int seq;
@@ -2527,7 +2821,7 @@ class ViewportAck {
   });
 
   /// 消息 ID（schema 中该消息的 id）。
-  static const int messageId = 33;
+  static const int messageId = 37;
 
   /// `seq`（`u32`）：必填。回显 viewport.seq
   final int seq;

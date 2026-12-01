@@ -306,6 +306,27 @@ struct ClientConfig {
   // 用途：Flutter 桌面壳把 NV12 帧 Present 到 FFI 持有的共享纹理。
   std::function<void(const media::DecodedFrame&)> on_decoded_frame;
 
+  // ---- 摄像头（schema_rev 21）：被控端第二路流（stream_id = 1）----
+  //
+  // 摄像头的帧与桌面帧走**同一条**通道、同一个 PeerSession，靠 MediaHeader.stream_id 分流。
+  // 客户端用**独立的**解码器实例：H.264 解码器的参考链是每路一份，混用一个实例会让两路
+  // 互相顶掉参考帧（现象是两边同时花屏，而不是只坏一路）。
+  bool request_camera{false};
+  std::string camera_id;  // 空 = 让被控端任选第一台
+  std::uint16_t camera_width{640};
+  std::uint16_t camera_height{480};
+  std::uint16_t camera_fps{15};
+  std::uint32_t camera_kbps{800};
+  // 收满 N 帧摄像头帧后主动停流（0 = 不限）。CLI 验收靠它证明"画面真的出来了"。
+  std::uint32_t camera_frames{0};
+  // 第一帧摄像头画面落盘（BMP）。BMP 是唯一能被既有工具读的中间态，证明的不是
+  // "收到字节"而是"解码出了像素"。
+  std::string save_camera_frame;
+  // 设备表与状态（denied/error 也走状态回调，UI 据此显示原因）。
+  std::function<void(const protocol::CameraList&)> on_camera_list;
+  std::function<void(const protocol::CameraState&)> on_camera_state;
+  std::function<void(const media::DecodedFrame&)> on_camera_frame;
+
   // 运行时输入注入（可选，常驻会话由 FFI 挂载）：非空时 RunVideoClient 每拍把
   // 队列里的输入以裸 JSON session.input 发出。CLI/一次性会话留空，行为不变。
   std::shared_ptr<InputInjector> injector;

@@ -5,6 +5,8 @@
 // 这里只做「命令行 → 配置结构体」的翻译，坏了也只是参数错。
 // 唯一例外：走信令时要把「对外公布的候选地址」和「监听地址」分开决策，
 // 否则默认 127.0.0.1 会被登记成 candidate.addr，手机主控连回自己。
+// 另外一处同样是**入参规范化**而不是会话策略：`--bitrate` 不得低于该分辨率档位的码率地板，
+// 参数定型后立刻纠正并留 reason=below_floor（见下面 bitrate_floor 那段）。
 
 // Winsock2 必须在任何 windows.h 之前；这里只用到 socket/connect/getsockname，
 // 库由 win_media 目标已有的 ws2_32 提供，不需要引入新的链接依赖。
@@ -37,9 +39,12 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/host_settings.hpp"
 #include "nycdesk/log/event.hpp"
+#include "nycdesk/media/adaptive_rate.hpp"
 #include "nycdesk/media/bmp.hpp"
+#include "nycdesk/media/config_trace.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/platform/user_directories.hpp"
+#include "nycdesk/media/camera.hpp"
 #include "nycdesk/media/frame_scale.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/platform/display.hpp"
@@ -269,6 +274,9 @@ int main(int argc, char** argv) {
   std::string send_file_flag;
   // Windows 侧用它区分「没给 --allow-input」与「显式给了」；Linux 侧只看 allow_input。
   [[maybe_unused]] bool allow_input_explicit = false;
+  // 摄像头默认拒绝：--allow-camera 是唯一放行入口（与 --allow-input 同一条纪律）。
+  bool allow_camera = false;
+  bool camera_synthetic = false;
   // 长驻：一条会话结束后继续监听。systemd 的 Restart=always 兜的是**进程崩溃**，
   // 这个循环兜的是「会话正常结束」—— 两者不是一回事，缺一个就会表现为「连一次就再也连不上」。
   bool serve_forever = false;
@@ -638,6 +646,14 @@ int main(int argc, char** argv) {
       send_file_flag = argv[++index];
       continue;
     }
+    if (is("--allow-camera")) {
+      allow_camera = true;
+      continue;
+    }
+    if (is("--camera-synthetic")) {
+      camera_synthetic = true;
+      continue;
+    }
     if (is("--serve")) {
       serve_forever = true;
       continue;
@@ -696,6 +712,25 @@ int main(int argc, char** argv) {
     }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);
     return 2;
+  }
+
+  // ---- 分辨率 × 码率的硬地板（2026-12-01）----
+  // 设置层已经不允许「不缩放 + 300 kbps」这种必然糊的组合（desktop_settings.dart 的
+  // fixQualityFloor 与这里共用同一张表），但宿主还会被脚本、旧配置文件、手改参数的运维
+  // 直接启动。所以启动时兜一次：把码率抬到该分辨率档位的地板上，留下 reason=below_floor。
+  // 位置不能往后挪：自适应上限、编码器目标、stats 上报（客户端信息面板读的就是它）
+  // 全部读 config.video_bitrate_kbps，晚一步客户端看到的还是 300。
+  const nycdesk::media::BitrateFloorDecision bitrate_floor =
+      nycdesk::media::EnforceBitrateFloor(config.scale.max_width, config.video_bitrate_kbps);
+  if (bitrate_floor.corrected) {
+    std::printf("%s\n",
+                nycdesk::media::FormatParamTrace(nycdesk::media::ParamTrace{
+                    "bitrate_kbps", static_cast<std::int64_t>(bitrate_floor.requested_kbps),
+                    static_cast<std::int64_t>(bitrate_floor.effective_kbps), -1,
+                    "below_floor"})
+                    .c_str());
+    std::fflush(stdout);
+    config.video_bitrate_kbps = bitrate_floor.effective_kbps;
   }
 
   // 文件通道（schema_rev 21）：默认关闭，--allow-file-transfer 是唯一的开关（连 --send-file
@@ -883,6 +918,31 @@ int main(int argc, char** argv) {
   // --print-caps 只是问能力：它不需要注入，也不需要捕获，但必须建引擎（QueryCaps 在引擎上）。
   const bool need_engine = !config.echo_only || need_capture || config.print_caps;
   std::unique_ptr<nycdesk::media::MediaEngine> engine;
+  std::unique_ptr<nycdesk::media::CameraBackend> camera_backend;
+  if (allow_camera) {
+    nycdesk::media::CameraBackend* raw_camera = nullptr;
+    const nycdesk::Status camera_created =
+        camera_synthetic ? nycdesk::media::CreateSyntheticCameraBackend(&raw_camera)
+                         : nycdesk::media::CreateCameraBackend(&raw_camera);
+    if (!nycdesk::IsOk(camera_created) || raw_camera == nullptr) {
+      // 创建失败不是"拒绝"：仍然把 allow_camera 置真（会话层据此回 denied/error 的差别），
+      // 但明确说清本进程没有可用后端 —— 静默降级会让客户端以为对方没有摄像头。
+      std::fprintf(stderr, "host: 摄像头后端创建失败（%s），本机摄像头不可用\n",
+                   nycdesk::StatusName(camera_created));
+      std::printf("camera_backend ok=0 reason=%s\n", nycdesk::StatusName(camera_created));
+      std::fflush(stdout);
+    } else {
+      camera_backend.reset(raw_camera);
+      std::printf("camera_backend ok=1 synthetic=%d\n", camera_synthetic ? 1 : 0);
+      std::fflush(stdout);
+    }
+  } else {
+    std::printf("camera_authorization=denied reason=no-allow-camera\n");
+    std::fflush(stdout);
+  }
+  config.allow_camera = allow_camera;
+  config.camera_backend = camera_backend.get();
+
   if (need_engine) {
     nycdesk::media::MediaEngine* raw_engine = nullptr;
     const nycdesk::Status created = nycdesk::media::CreateMediaEngine(&raw_engine);
@@ -1092,7 +1152,8 @@ int main(int argc, char** argv) {
     candidate.kind = "host";
     candidate.priority = 100;
     request.candidates.push_back(candidate);
-    request.capabilities = {"input", "video"};
+    request.capabilities = allow_camera ? std::vector<std::string>{"input", "video", "camera"}
+                                        : std::vector<std::string>{"input", "video"};
     request.profile = "office";
     // 屏表（schema_rev 6）：主控端要靠它决定「往哪块屏注入」，也是 display_id 的取值依据。
     // 枚举失败（无桌面）时留空表，协议里「缺省 = 单屏」的语义仍然成立。

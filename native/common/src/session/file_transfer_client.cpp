@@ -120,7 +120,12 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
                    recv_done ? 1 : 0);
       return Status::Timeout;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    // 传输进行中**不睡**：Windows 上 sleep(1ms) 实际是 15.6ms（默认计时器粒度），
+    // 而这条链路的节拍就是"一拍搬多少字节" —— 睡一次等于把吞吐压到 64 KB/15.6 ms
+    // （实测宿主→客户端因此只有 1.6 MiB/s）。空闲等对端时仍然睡 1 ms，不为等消息烧核。
+    if (!sender.active() && !receiver.active()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
   }
 
   // 收尾：把队列里剩下的字节真的写出去（file_done 就在里面），再返回。
@@ -152,14 +157,7 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
 
   const FileSendStats& out = sender.stats();
   const FileRecvStats& in = receiver.stats();
-  std::printf(
-      "file_transfer_result send_ok=%d send_chunks=%llu send_bytes=%llu recv_ok=%d "
-      "recv_files=%llu recv_chunks=%llu recv_bytes=%llu recv_resumed=%llu\n",
-      send_ok ? 1 : 0, static_cast<unsigned long long>(out.chunks_sent),
-      static_cast<unsigned long long>(out.bytes_sent), recv_ok ? 1 : 0,
-      static_cast<unsigned long long>(in.accepted), static_cast<unsigned long long>(in.chunks),
-      static_cast<unsigned long long>(in.bytes), static_cast<unsigned long long>(in.resumed));
-  std::fflush(stdout);
+  LogFileTransferSummary(send_ok, recv_ok, out, in);
 
   const bool ok = (!send_requested || send_ok) && (!recv_requested || recv_ok);
   return ok ? Status::Ok : Status::IoError;

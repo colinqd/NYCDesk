@@ -14,11 +14,11 @@ const (
 	// GeneratorVersion 生成器版本。
 	GeneratorVersion = "1"
 
-	// MessageCount 已定义消息总数（33 会话 + 12 信令）。
-	MessageCount = 45
+	// MessageCount 已定义消息总数（37 会话 + 12 信令）。
+	MessageCount = 49
 
 	// ErrorCount 已定义错误码总数。
-	ErrorCount = 28
+	ErrorCount = 31
 )
 
 const (

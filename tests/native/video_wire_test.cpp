@@ -66,7 +66,7 @@ TEST(video_wire_send_fragments_carry_header_fields) {
   packet.frame_id = 7;
   packet.pts_us = 66000;
 
-  const Status sent = SendEncodedFrame(channel, packet, 7, 66, 0);
+  const Status sent = SendEncodedFrame(channel, packet, 7, 66, 0, 0);
   CHECK_EQ(sent, Status::Ok);
   CHECK_EQ(channel.messages.size(), static_cast<std::size_t>(3));
 
@@ -92,10 +92,34 @@ TEST(video_wire_send_fragments_carry_header_fields) {
   }
 }
 
+// 第二路流（摄像头）：发送侧必须把 stream_id 原样写进每一个分片，接收侧必须逐帧带回来。
+// 这条链断了的现象是「客户端把摄像头帧送进桌面解码器」—— 桌面流随之花屏。
+TEST(video_wire_stream_id_roundtrips) {
+  nycdesk_test::RecordingChannel channel;
+  std::vector<std::uint8_t> payload(100, 0x33);
+  EncodedPacket packet{};
+  packet.data = payload.data();
+  packet.size = payload.size();
+  packet.keyframe = true;
+  CHECK_EQ(SendEncodedFrame(channel, packet, 5, 10, 0, 1), Status::Ok);
+  CHECK_EQ(channel.messages.size(), static_cast<std::size_t>(1));
+
+  VideoReceiver receiver;
+  for (const std::vector<std::uint8_t>& message : channel.messages) {
+    CHECK_EQ(receiver.Push(MakeSpan(message.data(), message.size())), Status::Ok);
+  }
+  std::vector<std::uint8_t> assembled;
+  nycdesk::protocol::MediaHeader header{};
+  CHECK(receiver.TakeFrame(&assembled, &header));
+  CHECK_EQ(header.stream_id, static_cast<std::uint8_t>(1));
+  CHECK_EQ(header.frame_id, static_cast<std::uint32_t>(5));
+  CHECK_EQ(assembled.size(), payload.size());
+}
+
 TEST(video_wire_send_rejects_empty_packet) {
   nycdesk_test::RecordingChannel channel;
   EncodedPacket packet{};
-  CHECK_EQ(SendEncodedFrame(channel, packet, 0, 0, 0), Status::InvalidArgument);
+  CHECK_EQ(SendEncodedFrame(channel, packet, 0, 0, 0, 0), Status::InvalidArgument);
   CHECK(channel.messages.empty());
 }
 
@@ -109,7 +133,7 @@ TEST(video_wire_receiver_roundtrip) {
   packet.data = payload.data();
   packet.size = payload.size();
   packet.keyframe = true;
-  CHECK_EQ(SendEncodedFrame(channel, packet, 3, 99, 0), Status::Ok);
+  CHECK_EQ(SendEncodedFrame(channel, packet, 3, 99, 0, 0), Status::Ok);
 
   VideoReceiver receiver;
   for (const std::vector<std::uint8_t>& message : channel.messages) {
@@ -138,7 +162,7 @@ TEST(video_wire_receiver_assembles_large_keyframe) {
   packet.data = payload.data();
   packet.size = payload.size();
   packet.keyframe = true;
-  CHECK_EQ(SendEncodedFrame(channel, packet, 11, 5, 0), Status::Ok);
+  CHECK_EQ(SendEncodedFrame(channel, packet, 11, 5, 0, 0), Status::Ok);
   CHECK_EQ(channel.messages.size(), static_cast<std::size_t>(100));
 
   VideoReceiver receiver;
@@ -180,7 +204,7 @@ TEST(video_wire_receiver_slow_keyframe_at_real_pace_assembles) {
   packet.data = payload.data();
   packet.size = payload.size();
   packet.keyframe = true;
-  CHECK_EQ(SendEncodedFrame(channel, packet, 12, 7, 0), Status::Ok);
+  CHECK_EQ(SendEncodedFrame(channel, packet, 12, 7, 0, 0), Status::Ok);
   CHECK_EQ(channel.messages.size(), static_cast<std::size_t>(141));
 
   VideoReceiver receiver;
@@ -229,4 +253,66 @@ TEST(video_wire_receiver_exposes_drop_counters) {
   CHECK(receiver.TakeFrame(&assembled, &taken));
   CHECK_EQ(assembled.size(), static_cast<std::size_t>(8));
   CHECK_EQ(receiver.stats().dropped_stream, static_cast<std::uint64_t>(1));
+}
+
+// 接收统计必须按流分开：客户端的 rate feedback 决定被控端**桌面**码率，把摄像头流量
+// 算进 recv_bytes 等于告诉被控端"链路凭空变宽了"，桌面该降档时反而不降。
+//
+// 这条用例同时钉住"全量 = 各路之和"（除未知流）：只改单路忘了全量，会让既有诊断行变哑。
+TEST(video_wire_receiver_stats_are_per_stream) {
+  VideoReceiver receiver;
+
+  const auto push_complete = [&receiver](std::uint8_t stream_id, std::uint32_t frame_id,
+                                         std::size_t bytes) {
+    MediaHeader header{};
+    header.version = static_cast<std::uint8_t>(nycdesk::protocol::kProtocolVersion);
+    header.kind = static_cast<std::uint8_t>(MediaKind::Video);
+    header.flags = FlagBit(MediaFlags::Keyframe);
+    header.frag_total = 1;
+    header.frame_id = frame_id;
+    header.stream_id = stream_id;
+    std::vector<std::uint8_t> message(kMediaHeaderSize + bytes, 0x22);
+    const std::array<std::uint8_t, kMediaHeaderSize> packed = PackMediaHeader(header);
+    std::memcpy(message.data(), packed.data(), kMediaHeaderSize);
+    return receiver.Push(MakeSpan(message.data(), message.size()));
+  };
+
+  CHECK_EQ(push_complete(0, 1, 100), Status::Ok);
+  CHECK_EQ(push_complete(1, 2, 40), Status::Ok);
+
+  std::vector<std::uint8_t> assembled;
+  MediaHeader taken{};
+  CHECK(receiver.TakeFrame(&assembled, &taken));
+  CHECK_EQ(taken.stream_id, static_cast<std::uint8_t>(0));
+  CHECK_EQ(assembled.size(), static_cast<std::size_t>(100));
+  CHECK(receiver.TakeFrame(&assembled, &taken));
+  CHECK_EQ(taken.stream_id, static_cast<std::uint8_t>(1));
+  CHECK_EQ(assembled.size(), static_cast<std::size_t>(40));
+
+  // 单路：各自的帧数/字节/关键帧，互不串账。
+  CHECK_EQ(receiver.stream_stats(0).frames, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stream_stats(0).bytes, static_cast<std::uint64_t>(100));
+  CHECK_EQ(receiver.stream_stats(0).keyframes, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stream_stats(1).frames, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stream_stats(1).bytes, static_cast<std::uint64_t>(40));
+  CHECK_EQ(receiver.stream_stats(1).keyframes, static_cast<std::uint64_t>(1));
+
+  // 全量：两路之和。
+  CHECK_EQ(receiver.stats().frames, static_cast<std::uint64_t>(2));
+  CHECK_EQ(receiver.stats().bytes, static_cast<std::uint64_t>(140));
+
+  // 未知流没有归属：只进全量。查单路时退回全量（回调方本来也不该拿它的账本）。
+  MediaHeader unknown{};
+  unknown.version = static_cast<std::uint8_t>(nycdesk::protocol::kProtocolVersion);
+  unknown.kind = static_cast<std::uint8_t>(MediaKind::Video);
+  unknown.frag_total = 1;
+  unknown.stream_id = 9;
+  std::vector<std::uint8_t> message(kMediaHeaderSize + 8, 0x33);
+  const std::array<std::uint8_t, kMediaHeaderSize> packed = PackMediaHeader(unknown);
+  std::memcpy(message.data(), packed.data(), kMediaHeaderSize);
+  CHECK_EQ(receiver.Push(MakeSpan(message.data(), message.size())), Status::Ok);
+  CHECK_EQ(receiver.stats().dropped_stream, static_cast<std::uint64_t>(1));
+  CHECK_EQ(receiver.stream_stats(0).dropped_stream, static_cast<std::uint64_t>(0));
+  CHECK_EQ(receiver.stream_stats(1).dropped_stream, static_cast<std::uint64_t>(0));
+  CHECK_EQ(&receiver.stream_stats(9), &receiver.stats());
 }

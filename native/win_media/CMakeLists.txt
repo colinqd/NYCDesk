@@ -108,6 +108,10 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/session/file_transfer.cpp
   ${NYCDESK_COMMON_DIR}/src/session/file_transfer_client.cpp
   ${NYCDESK_COMMON_DIR}/src/crc32c.cpp
+  # schema_rev 21：摄像头会话状态机 + 合成后端。host 壳直接调它们，少一行就是 LNK2019
+  # （common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。
+  ${NYCDESK_COMMON_DIR}/src/session/camera_session.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/camera_synthetic.cpp
   # P1-4/P1-5/P1-6 起加入：密码学原语、媒体转换、输入策略都是**产品代码**，
   # 同样必须在 MSVC /W4 /WX 下编过（MinGW 绿不等于发布构建绿）。
   ${NYCDESK_COMMON_DIR}/src/media/bgra_to_nv12.cpp
@@ -191,6 +195,8 @@ add_library(nycdesk_win_media STATIC
   encoder_mf.cpp
   encoder_probe.cpp
   decoder_mf.cpp
+  # schema_rev 21：摄像头采集（MF SourceReader，独立采集线程 + 最新帧槽）。
+  camera_mf.cpp
   tls_schannel.cpp
   # 会话通道的服务端 TLS（Schannel INBOUND + 服务端身份）：被控端不再接受明文对端。
   tls_schannel_server.cpp
@@ -241,7 +247,9 @@ target_link_libraries(nycdesk_win_media
     winmm
     # Media Foundation（P1-5 软编）：mfplat 提供 MFStartup/MFTEnumEx，mfuuid 是 CLSID/GUID，
     # oleaut32 供 ICodecAPI 的 VARIANT 使用。
-    mfplat mfuuid oleaut32
+    # mf（schema_rev 21）：MFEnumDeviceSources 与 MFCreateSourceReaderFromMediaSource 都在
+    # mf.lib 里，不在 mfplat —— 摄像头的设备枚举与 SourceReader 就是这条依赖的唯一用户。
+    mfplat mfuuid oleaut32 mf
     # E7 TLS 1.3：secur32 是 SSPI/Schannel 的入口（AcquireCredentialsHandleW 等），
     # crypt32 提供 X509_PUBLIC_KEY_INFO 的 DER 编码（SPKI pin 计算）。
     secur32 crypt32
@@ -391,6 +399,11 @@ add_test(NAME send_queue COMMAND file_transfer_tests --filter=send_queue_)
 # 这样既能在汇总里看见它自己的数字，又不必为它复制一份夹具（dup 门禁按文件比对）。
 add_test(NAME file_transfer_interference
          COMMAND session_recovery_test --only=interference)
+
+# 真限速链路上的让路验收（用户那条 24 KB/s）：进程内 TCP 中继按令牌桶双向限速，
+# 与回环用例是同一份夹具、不同的链路条件。跑一轮约 35 s，所以单独一条用例。
+add_test(NAME file_transfer_limited
+         COMMAND session_recovery_test --only=limited-link)
 
 add_executable(tls_loopback_test tests/tls_loopback_test.cpp)
 # 平台私有头（tls_schannel_server_core.hpp）：用例与产品服务端跑同一套握手序列。

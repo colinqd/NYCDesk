@@ -28,13 +28,16 @@ using nycdesk::protocol::kMessageCount;
 using nycdesk::protocol::Message;
 using nycdesk::protocol::MsgID;
 
-static_assert(kMessageCount == 45,
-              "消息数应为 33 会话 + 12 信令 = 45（13 = input_stats，14 = input_ack，"
+static_assert(kMessageCount == 49,
+              "消息数应为 37 会话 + 12 信令 = 49（13 = input_stats，14 = input_ack，"
               "15..18 = lock_screen / lock_screen_ack / privacy_screen / privacy_screen_ack，"
               "19 = lock_state，20/21 = unlock / unlock_ack，"
               "22..24 = unlock_service_get / unlock_service_set / unlock_service_state，"
               "25 = video_feedback，26..31 = file_offer / file_accept / file_reject / "
-              "file_chunk / file_done / file_cancel，32/33 = viewport / viewport_ack）");
+              "file_chunk / file_done / file_cancel，"
+              "32..35 = camera_list / camera_start / camera_stop / camera_state，"
+              "36/37 = viewport / viewport_ack）");
+
 static_assert(nycdesk::protocol::kScancodeExtendedBit == 256, "E0 扩展位必须是 bit8");
 static_assert(sizeof(nycdesk::protocol::MediaHeader) == 20, "媒体包头固定 20 字节");
 
