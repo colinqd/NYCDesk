@@ -3,8 +3,6 @@
 // 每条都在守一个"用户会因此做错决定"的点：假进度、糊弄的失败原因、不问就收文件、
 // 吞掉"对方拒绝"、以及诊断里把设置值当成实际生效值。
 
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
@@ -13,52 +11,7 @@ import 'package:nycdesk_desktop_ui/src/shell/diagnostics_overlay.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer_ui.dart';
 
-/// 事件驱动的假网关：进度与结局都从一条流上来，与真实链路同形。
-class _FakeTransfer implements FileTransferGateway {
-  _FakeTransfer({this.available = true});
-
-  @override
-  bool available;
-
-  final StreamController<TransferProgress> progressCtl =
-      StreamController<TransferProgress>.broadcast();
-  final StreamController<IncomingFileRequest> incomingCtl =
-      StreamController<IncomingFileRequest>.broadcast();
-
-  final List<String> accepted = <String>[];
-  final List<String> rejected = <String>[];
-  final List<String> cancelled = <String>[];
-  final List<String> sentPaths = <String>[];
-
-  /// 下一次 startSend 返回的 id；null = 当场失败。
-  String? nextSendId = 'n-1';
-
-  @override
-  Stream<TransferProgress> get progress => progressCtl.stream;
-
-  @override
-  Stream<IncomingFileRequest> get incomingRequests => incomingCtl.stream;
-
-  @override
-  Future<String?> startSend(String path) async {
-    sentPaths.add(path);
-    return nextSendId;
-  }
-
-  @override
-  Future<void> accept(String id, {required String directory}) async =>
-      accepted.add('$id|$directory');
-
-  @override
-  Future<void> reject(String id) async => rejected.add(id);
-
-  @override
-  Future<void> cancel(String id) async => cancelled.add(id);
-
-  void emit(TransferProgress event) => progressCtl.add(event);
-
-  void incoming(IncomingFileRequest request) => incomingCtl.add(request);
-}
+import 'support/transfer_fakes.dart';
 
 class _FakeCamera implements CameraGateway {
   _FakeCamera({this.deny = false});
@@ -92,7 +45,7 @@ const PickedFile kPicked = PickedFile(path: r'C:\tmp\big.bin', name: 'big.bin', 
 void main() {
   group('文件互传', () {
     testWidgets('发送：进度来自事件里的真实字节，完成后显示已完成', (WidgetTester tester) async {
-      final _FakeTransfer gateway = _FakeTransfer();
+      final FakeTransferGateway gateway = FakeTransferGateway();
       final FileTransferController controller =
           FileTransferController(gateway: gateway, picker: () async => kPicked);
       await _pump(tester, SingleChildScrollView(child: FileTransferSection(controller: controller)));
@@ -128,7 +81,7 @@ void main() {
     });
 
     testWidgets('进度不许回退：旧事件把进度条拖回去就是骗人', (WidgetTester tester) async {
-      final _FakeTransfer gateway = _FakeTransfer();
+      final FakeTransferGateway gateway = FakeTransferGateway();
       final FileTransferController controller =
           FileTransferController(gateway: gateway, picker: () async => kPicked);
       await controller.sendFile();
@@ -142,7 +95,7 @@ void main() {
     });
 
     testWidgets('失败要给出具体原因，不是"传输失败"四个字', (WidgetTester tester) async {
-      final _FakeTransfer gateway = _FakeTransfer();
+      final FakeTransferGateway gateway = FakeTransferGateway();
       final FileTransferController controller =
           FileTransferController(gateway: gateway, picker: () async => kPicked);
       await _pump(tester, SingleChildScrollView(child: FileTransferSection(controller: controller)));
@@ -167,7 +120,7 @@ void main() {
 
     testWidgets('后端未接入时不显示一个按下去必失败的按钮', (WidgetTester tester) async {
       final FileTransferController controller =
-          FileTransferController(gateway: _FakeTransfer(available: false));
+          FileTransferController(gateway: FakeTransferGateway(available: false));
       await _pump(tester, SingleChildScrollView(child: FileTransferSection(controller: controller)));
 
       expect(find.byKey(const Key('sendFileButton')), findsNothing);
@@ -230,7 +183,7 @@ void main() {
     });
 
     test('接收请求挂成"等待你确认"；拒绝回网关，状态如实', () async {
-      final _FakeTransfer gateway = _FakeTransfer();
+      final FakeTransferGateway gateway = FakeTransferGateway();
       final FileTransferController controller = FileTransferController(gateway: gateway);
       gateway.incoming(const IncomingFileRequest(
         id: 'recv-2',
@@ -253,7 +206,7 @@ void main() {
     });
 
     test('接受时把用户选的目录交给网关', () async {
-      final _FakeTransfer gateway = _FakeTransfer();
+      final FakeTransferGateway gateway = FakeTransferGateway();
       final FileTransferController controller = FileTransferController(gateway: gateway);
       controller.handleIncoming(const IncomingFileRequest(
         id: 'recv-3',
