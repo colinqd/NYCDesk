@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -43,6 +44,21 @@ using transport::Channel;
 constexpr std::uint32_t kMaxInFlight = 64;
 
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
+
+// 最近秩（nearest-rank）百分位：排序后取 ceil(p/100 * n) - 1。
+// 不用插值：帧间隔本来就是整数毫秒，插出来的"小数毫秒"会让人以为量到了亚毫秒精度。
+std::uint32_t PercentileMs(std::vector<std::uint32_t> values, double percent) {
+  if (values.empty()) {
+    return 0;
+  }
+  std::sort(values.begin(), values.end());
+  const double rank = percent / 100.0 * static_cast<double>(values.size());
+  std::size_t index = rank <= 0.0 ? 0u : static_cast<std::size_t>(std::ceil(rank)) - 1u;
+  if (index >= values.size()) {
+    index = values.size() - 1u;
+  }
+  return values[index];
+}
 
 // 「会话已建立」只报一次。
 //
@@ -243,6 +259,56 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   // 文件互传桥（可选）。null 时下面每一处都空跑 —— CLI 与一次性会话逐字节不变。
   // 用作用域守卫收尾：这个函数有一串提前 return，逐个补 Shutdown 迟早漏一处，
   // 而漏掉的那一处会让对端一直等一个不会来的 file_done。
+  //
+  // CLI 口径：--video/--receive-sec 与 --send-file/--recv-dir 同时给出时，由本函数
+  // 自己建桥。老口径把这两个组合判成互斥（RunFileClient 优先），于是"传文件时画面
+  // 卡不卡"在 CLI 上根本测不到 —— 而那正是要证明的事。桌面 App 仍然由外部注入
+  // config.file_transfer，两条路走的是同一个桥、同一段产品代码。
+  std::shared_ptr<FileTransferBridge> cli_bridge;
+  if (config.file_transfer == nullptr &&
+      (!config.send_file.empty() || !config.recv_dir.empty())) {
+    cli_bridge = std::make_shared<FileTransferBridge>("host");
+    const std::string cli_recv_dir = config.recv_dir;
+    cli_bridge->set_event_sink([&cli_bridge, cli_recv_dir](const FileTransferBridge::Event& event) {
+      switch (event.kind) {
+        case FileTransferBridge::EventKind::kIncoming:
+          // 默认拒绝：没给 --recv-dir 就立刻回 file_reject，且**留下日志**。
+          std::printf("file_offer id=%u name=%s size=%llu direction=host_to_client auto=%s\n",
+                      event.id, event.name.c_str(),
+                      static_cast<unsigned long long>(event.total),
+                      cli_recv_dir.empty() ? "reject" : "accept");
+          if (cli_recv_dir.empty()) {
+            (void)cli_bridge->RequestReject(event.id);
+          } else {
+            (void)cli_bridge->RequestAccept(event.id, cli_recv_dir);
+          }
+          break;
+        case FileTransferBridge::EventKind::kProgress:
+          std::printf("file_progress id=%u dir=%s bytes=%llu/%llu\n", event.id,
+                      event.outgoing ? "send" : "recv",
+                      static_cast<unsigned long long>(event.transferred),
+                      static_cast<unsigned long long>(event.total));
+          break;
+        case FileTransferBridge::EventKind::kResult:
+          std::printf(
+              "file_result id=%u outcome=%s dir=%s transferred=%llu total=%llu name=%s path=%s "
+              "detail=%s\n",
+                      event.id,
+                      event.outcome == FileTransferBridge::Outcome::kSent        ? "sent"
+                      : event.outcome == FileTransferBridge::Outcome::kReceived  ? "received"
+                      : event.outcome == FileTransferBridge::Outcome::kFailed    ? "failed"
+                      : event.outcome == FileTransferBridge::Outcome::kDeclined  ? "declined"
+                      : event.outcome == FileTransferBridge::Outcome::kCancelled ? "cancelled"
+                                                                                : "none",
+                      event.outgoing ? "send" : "recv",
+                      static_cast<unsigned long long>(event.transferred),
+                      static_cast<unsigned long long>(event.total), event.name.c_str(),
+                      event.path.c_str(), event.detail.c_str());
+          break;
+      }
+      std::fflush(stdout);
+    });
+  }
   struct FileBridgeGuard {
     std::shared_ptr<FileTransferBridge> bridge;
     ~FileBridgeGuard() {
@@ -250,9 +316,16 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         bridge->Shutdown("session closed");
       }
     }
-  } file_bridge_guard{config.file_transfer};
-  if (config.file_transfer != nullptr) {
-    config.file_transfer->Attach(session, channel, clock);
+  } file_bridge_guard{config.file_transfer != nullptr ? config.file_transfer : cli_bridge};
+  const std::shared_ptr<FileTransferBridge> bridge = file_bridge_guard.bridge;
+  if (bridge != nullptr) {
+    bridge->Attach(session, channel, clock);
+    if (!config.send_file.empty()) {
+      const std::uint32_t send_id = bridge->RequestSend(config.send_file);
+      std::printf("file_offer id=%u name=%s direction=client_to_host\n", send_id,
+                  config.send_file.c_str());
+      std::fflush(stdout);
+    }
   }
   // 注入统计转给上层（Q1）。不挂载时整条分支空跑，CLI/一次性会话行为不变。
   if (config.on_input_stats) {
@@ -373,6 +446,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   PixelFmt last_format{PixelFmt::NV12};
   std::uint64_t frames_done = 0;
   std::uint64_t decode_errors = 0;
+  // 真实帧到帧间隔（毫秒），采样点是"解码完成、这一帧被取出"的那一刻。
+  // 为什么不用 fps 反算：fps 是窗口平均值，一段 200 ms 的停顿会被平均掉，
+  // 而那正是用户能看见的卡顿。上限 10 万条（30 fps 约 55 分钟）防止长稳跑爆内存。
+  std::vector<std::uint32_t> frame_gaps_ms;
+  std::uint64_t last_frame_taken_us = 0;
   bool size_mismatch = false;
   bool quality_unsupported = false;
   bool save_error = false;
@@ -408,6 +486,14 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           config.on_decoded_frame(frame);
         } catch (...) {
         }
+      }
+      {
+        const std::uint64_t taken_us = clock.NowUs();
+        if (last_frame_taken_us != 0 && frame_gaps_ms.size() < 100000u) {
+          frame_gaps_ms.push_back(
+              static_cast<std::uint32_t>((taken_us - last_frame_taken_us) / 1000ull));
+        }
+        last_frame_taken_us = taken_us;
       }
       if (has_frame_target && frames_done >= config.frames) {
         continue;  // 已够目标帧数：只排空解码器，不再落盘/比较
@@ -561,13 +647,19 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
                                   : 0.0;
       const media::VideoRecvStats& live = rx_stats();
       const transport::ChannelStats live_channel = channel.stats();
+      // 帧间隔 p50/p95/max：采样点是「解码完成、这一帧被取出」的那一刻，
+      // 覆盖"从上一帧解出来到这一帧解出来"的真实间隔（不含上屏合成）。
       std::printf(
           "video_progress elapsed_s=%.1f interval_frames=%llu interval_fps=%.1f frames_total=%llu "
+          "frame_gap_p50_ms=%u frame_gap_p95_ms=%u frame_gap_max_ms=%u frame_gap_samples=%llu "
           "dropped=%llu drop_overflow=%llu drop_timeout=%llu drop_mismatch=%llu drop_stream=%llu "
           "decode_errors=%llu assemble_errors=%llu reconnects=%llu\n",
           static_cast<double>(elapsed_ms) / 1000.0,
           static_cast<unsigned long long>(interval_frames), interval_fps,
           static_cast<unsigned long long>(frames_done),
+          PercentileMs(frame_gaps_ms, 50.0), PercentileMs(frame_gaps_ms, 95.0),
+          frame_gaps_ms.empty() ? 0u : *std::max_element(frame_gaps_ms.begin(), frame_gaps_ms.end()),
+          static_cast<unsigned long long>(frame_gaps_ms.size()),
           static_cast<unsigned long long>(live.dropped),
           static_cast<unsigned long long>(live.dropped_overflow),
           static_cast<unsigned long long>(live.dropped_timeout),
@@ -644,8 +736,8 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
 
     // 1.5) 文件互传：每拍给 2 ms 上限。放在 session.Pump 之后、喂帧之前，
     //      这样文件块只会推迟视频一拍，而不会与解码抢同一拍的时间。
-    if (config.file_transfer != nullptr) {
-      config.file_transfer->Pump(FileTransferBridge::kPumpBudgetUs);
+    if (bridge != nullptr) {
+      bridge->Pump(FileTransferBridge::kPumpBudgetUs);
     }
 
     // 2) 弱网复现（--max-recv-kbps）：按欠账睡眠，把**平均**接收速率压到预算附近。
@@ -864,7 +956,8 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   std::printf(
       "video_rx frames=%llu bytes=%llu fps=%.1f keyframes=%llu dropped=%llu drop_overflow=%llu "
       "drop_timeout=%llu drop_mismatch=%llu drop_stream=%llu lost=%llu late_dropped=%llu "
-      "superseded=%llu decode_errors=%llu assemble_errors=%llu reconnects=%llu\n",
+      "superseded=%llu decode_errors=%llu assemble_errors=%llu reconnects=%llu "
+      "frame_gap_p50_ms=%u frame_gap_p95_ms=%u frame_gap_max_ms=%u frame_gap_samples=%llu\n",
       static_cast<unsigned long long>(frames_done), static_cast<unsigned long long>(rx.bytes), fps,
       static_cast<unsigned long long>(rx.keyframes), static_cast<unsigned long long>(rx.dropped),
       static_cast<unsigned long long>(rx.dropped_overflow),
@@ -876,7 +969,10 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       static_cast<unsigned long long>(rx.superseded),
       static_cast<unsigned long long>(decode_errors),
       static_cast<unsigned long long>(rx.assemble_errors),
-      static_cast<unsigned long long>(rx_channel.reconnects));
+      static_cast<unsigned long long>(rx_channel.reconnects),
+      PercentileMs(frame_gaps_ms, 50.0), PercentileMs(frame_gaps_ms, 95.0),
+      frame_gaps_ms.empty() ? 0u : *std::max_element(frame_gaps_ms.begin(), frame_gaps_ms.end()),
+      static_cast<unsigned long long>(frame_gaps_ms.size()));
   std::fflush(stdout);
   log::Event rx_event("video.rx");
   rx_event.Role("client")
@@ -1092,9 +1188,13 @@ Status RunClient(const ClientConfig& config) {
     event_sink.Write(started);
   }
 
-  // 文件互传模式（schema_rev 21）：--send-file / --recv-dir 是显式请求，优先于视频接收与回声。
-  // 三者都是"这条会话接下来做什么"的选择，同时给出时按这个顺序取，不静默叠加行为。
-  if (!config.send_file.empty() || !config.recv_dir.empty()) {
+  // 文件互传模式（schema_rev 21）：--send-file / --recv-dir 是显式请求。
+  // 与视频接收同时给出时**不再互斥**：那条组合走 RunVideoClient，文件通道由它内部
+  // 建的桥挂在同一条会话上 —— 互斥的老口径只能测"纯传文件"，测不到"传文件时画面
+  // 卡不卡"。纯文件（不带视频参数）仍然走一次性模式，行为与以前逐字节相同。
+  const bool wants_file = !config.send_file.empty() || !config.recv_dir.empty();
+  const bool wants_video = config.frames > 0 || config.receive_sec > 0;
+  if (wants_file && !wants_video) {
     return RunFileClient(config, *channel, clock);
   }
 
