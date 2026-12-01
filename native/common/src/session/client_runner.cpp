@@ -599,6 +599,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     while (session.TakeFrame(kDirectionHostToClient, &assembled, &header)) {
       const ByteSpan annexb = MakeSpan(assembled.data(), assembled.size());
       const std::uint64_t pts_us = static_cast<std::uint64_t>(header.timestamp_ms) * 1000ull;
+      const int trace_keyframe =
+          (header.flags & static_cast<std::uint16_t>(
+                             1u << static_cast<unsigned>(protocol::MediaFlags::Keyframe))) != 0
+              ? 1
+              : 0;
       Status decoded_status = decoder.Decode(annexb, pts_us);
       for (int retry = 0; decoded_status == Status::Busy && retry < 100; ++retry) {
         drain_decoded();
@@ -610,10 +615,25 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           std::fprintf(stderr, "client: 首次解码失败（%s），frame_id=%u size=%zu\n",
                        StatusName(decoded_status), header.frame_id, annexb.size);
         }
+        if (config.trace_frames) {
+          std::printf("video_frame frame_id=%u ok=0 keyframe=%d status=%s\n",
+                      static_cast<unsigned>(header.frame_id), trace_keyframe,
+                      StatusName(decoded_status));
+          std::fflush(stdout);
+        }
         ++decode_errors;
         continue;
       }
       drain_decoded();
+      if (config.trace_frames) {
+        // t_us 是会话内相对时刻（SteadyClock 刻度），只用于与同一条 stdout 上的其它行
+        // 相互对齐；跨进程对齐由采样脚本按收行时刻打的时间戳负责。
+        std::printf("video_frame frame_id=%u ok=1 keyframe=%d bytes=%zu decoded=%llu t_us=%llu\n",
+                    static_cast<unsigned>(header.frame_id), trace_keyframe, annexb.size,
+                    static_cast<unsigned long long>(frames_done),
+                    static_cast<unsigned long long>(clock.NowUs() - start_ms * 1000ull));
+        std::fflush(stdout);
+      }
       if ((has_frame_target && frames_done >= config.frames) || size_mismatch ||
           quality_unsupported) {
         break;

@@ -271,6 +271,10 @@ struct ClientConfig {
   bool video_feedback{true};
   // 长稳进度行 `video_progress ...` 的间隔（秒）。0 = 不打进度行（普通冒烟保持安静）。
   std::uint32_t stats_interval_sec{0};
+  // 逐帧跟踪（验收/诊断用）：每收到一帧打一行 `video_frame`，给毫秒级时间轴。
+  // 关键帧策略的验收量的是「注入 → 第 3 帧解码成功」这类**亚秒**指标，进度行的
+  // 1 秒粒度量不出来。默认关，普通冒烟与生产路径零影响。
+  bool trace_frames{false};
   // 非空时把第一帧（save_frame_last 时最后一帧）写成 BMP。
   std::string save_frame;
   bool save_frame_last{false};

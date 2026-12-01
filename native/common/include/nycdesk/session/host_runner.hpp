@@ -192,6 +192,12 @@ struct HostConfig {
   // （PeerSession 拥有通道），所以在发送侧跳过。count=0 = 关闭（默认，生产路径零影响）。
   std::uint32_t drop_video_from{0};
   std::uint32_t drop_video_count{0};
+
+  // ---- 故障注入：按概率丢帧（验收用，默认 0 = 关闭）----
+  // 连续性丢包（上面那对字段）只能造一次突发；「5% 持续丢包 30 秒」这种场景需要
+  // 逐帧采样。判定必须是 (frame_id, seed) 的纯函数，否则同一份数字复现不出来。
+  std::uint32_t drop_video_rate_percent{0};
+  std::uint32_t drop_video_rate_seed{0};
 };
 
 // 返回 Ok = 正常跑完（或对端正常关闭）；其余为致命错误。

@@ -62,6 +62,17 @@ const char* CaptureLevelLabel(CaptureLevel level) noexcept {
   return index < (sizeof(kNames) / sizeof(kNames[0])) ? kNames[index] : "unknown";
 }
 
+// 概率丢帧的采样器：判定只依赖 (frame_id, seed)，同一个 seed 永远丢同一批帧。
+// 刻意不用 <random>：验收数字要能复现，而 std::uniform_int_distribution 的实现是
+// 库内定的，换编译器/换版本就可能换序列。
+bool DropByRate(std::uint32_t frame_id, std::uint32_t seed, std::uint32_t percent) noexcept {
+  std::uint32_t x = frame_id * 2654435761u ^ (seed == 0u ? 0x9e3779b9u : seed);
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  return (x % 100u) < percent;
+}
+
 // 编码器生命周期：Shutdown 必须显式调用（MF 的 MFT 要释放），而 unique_ptr 只析构。
 struct VideoEncoderOwner {
   media::VideoEncoder* encoder{nullptr};
@@ -833,9 +844,15 @@ Status RunHost(const HostConfig& config) {
       // 故障注入：模拟链路整帧丢失（诊断/自测专用，默认关闭）。
       // 为什么在上层丢而不是在 SendEncodedFrame 里丢：分片是线上事实，丢帧是会话策略，
       // 把注入点放在策略层才不会污染 wire 层。
-      if (config.drop_video_count > 0 && packet.frame_id >= config.drop_video_from &&
-          packet.frame_id - config.drop_video_from < config.drop_video_count) {
-        std::printf("video_drop frame_id=%u\n", packet.frame_id);
+      const bool dropped_by_range =
+          config.drop_video_count > 0 && packet.frame_id >= config.drop_video_from &&
+          packet.frame_id - config.drop_video_from < config.drop_video_count;
+      const bool dropped_by_rate =
+          config.drop_video_rate_percent > 0 &&
+          DropByRate(packet.frame_id, config.drop_video_rate_seed, config.drop_video_rate_percent);
+      if (dropped_by_range || dropped_by_rate) {
+        std::printf("video_drop frame_id=%u reason=%s\n", packet.frame_id,
+                    dropped_by_range ? "range" : "rate");
         std::fflush(stdout);
         continue;
       }
