@@ -10,14 +10,14 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/common` | 145 | 23008 |
+| `native/common` | 145 | 23071 |
 | `apps/desktop_ui/lib` | 59 | 16036 |
 | `server/signaling/internal` | 76 | 15241 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 4 | 752 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 15 | 2122 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 |
 
-共享合计：**57398** 行。
+共享合计：**57461** 行。
 
 ### 1.2 平台适配层代码
 
@@ -29,15 +29,15 @@
 
 平台合计：**25511** 行。
 
-**复用率 = 57398 / (57398 + 25511) = 69.2%** → PASS（阈值 ≥ 60%）
+**复用率 = 57461 / (57461 + 25511) = 69.3%** → PASS（阈值 ≥ 60%）
 
 > 判定依据：平台层 LOC = 25511，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：12523 / 882354，重复率 **1.42%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。
+重复 token：12523 / 883290，重复率 **1.42%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。
 
-诊断口径（额外纳入 Python 工具链）：16891 / 949310 token，**1.78%**。
+诊断口径（额外纳入 Python 工具链）：16891 / 950253 token，**1.78%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -63,7 +63,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 目录 | 文件数 | 代码行 | 归属 |
 |---|---|---|---|
-| `native/common` | 145 | 23008 | 共享 |
+| `native/common` | 145 | 23071 | 共享 |
 | `apps/desktop_ui/lib` | 59 | 16036 | 共享 |
 | `server/signaling/internal` | 76 | 15241 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 4 | 752 | 共享 |
@@ -83,7 +83,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 指标 | 实测 | 阈值 | 结论 |
 |---|---|---|---|
-| 复用率 | 69.2% | ≥ 60% | PASS |
+| 复用率 | 69.3% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.42% | ≤ 3% | PASS |
 | 重复率（含 Python 工具链，诊断） | 1.78% | — | 观测项 |
 | 平台目录 LOC | 25511 | ≤ 15000 | PASS |
