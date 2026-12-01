@@ -533,6 +533,8 @@ struct LoadMetrics {
   // 输入就要等多久。用队列自己的 delay_p95 量不到这件事 —— 入队和发出发生在同一拍里。
   std::uint64_t idle_iter_period_p95_us{0};
   std::uint64_t load_iter_period_p95_us{0};
+  std::uint64_t load_iter_period_first_p95_us{0};
+  std::uint64_t load_iter_period_second_p95_us{0};
   std::uint64_t load_seconds{0};
   bool file_done{false};
   bool file_ok{false};
@@ -718,6 +720,12 @@ LoadMetrics RunLoadedClient(std::uint16_t port, const std::string& source, const
       periods.push_back(load_iter_starts[index] - load_iter_starts[index - 1]);
     }
     metrics.load_iter_period_p95_us = Percentile95(periods);
+    // 窗口对半分：判据里"不随传输量增长"那一半就靠这两个数，别只报全窗口 P95。
+    const std::size_t half = periods.size() / 2;
+    metrics.load_iter_period_first_p95_us = Percentile95(std::vector<std::uint64_t>(
+        periods.begin(), periods.begin() + static_cast<std::ptrdiff_t>(half)));
+    metrics.load_iter_period_second_p95_us = Percentile95(std::vector<std::uint64_t>(
+        periods.begin() + static_cast<std::ptrdiff_t>(half), periods.end()));
   }
   metrics.load_rate_bps = load_queue.link_bytes_per_second();
   // 取消之后 .part 必须消失。慢链路上取消消息自己也要排队（Reliable 优先，但通道里
@@ -1058,23 +1066,38 @@ void RunLimitedLinkCase() {
   // 取消要**有界地**清干净：等不到就是失败，不是"没测到"（实测 24 KB/s 上要 8-11 s，
   // 因为取消消息排在内核/中继缓冲里那两三百 KB 之后）。
   CHECK(metrics.cancel_drain_ms <= 30000);
-  // 「没有坏东西」必须配「好东西存在」：输入真的一直在产生、而且没有被静默丢弃。
-  // 注意：本用例的注入者是会话循环自己，所以 load_inputs 与回合数同量级 —— 循环被写阻塞
-  // 拖慢到什么程度，看 iters / iter_period_p95_us 两栏，不要用 input_p95_us 下结论。
+  // 判据（Captain 2026-12-01 定，甲口径 + 输入不丢）：输入的真实等待是**消费者回合周期**，
+  // 不是队列自己的 enqueue->send 延迟 —— 注入方与消费者是同一拍时，后者恒为 1 us（假绿）。
+  //   load 回合周期 P95 <= idle 回合周期 P95 + 一个最小区块的序列化时间，且不随传输量增长。
+  // 为什么不是"劣化 <= 20%"：一块 kFileMinChunkBytes 编码后 ≈ payload*4/3 + 200 B，
+  // 在 24 KB/s 上是 41 ms 量级，而 idle P95 只有 1 us —— 分母太小，任何"输入与文件共用
+  // 一条 TCP 字节流"的设计都做不到 20%。这是判据错，不是实现妥协。
+  const std::uint64_t chunk_wire_bytes =
+      static_cast<std::uint64_t>(nycdesk::session::kFileMinChunkBytes) * 4u / 3u + 200u;
+  const std::uint64_t rate = metrics.load_rate_bps != 0 ? metrics.load_rate_bps
+                                                        : kLimitedRateBytesPerSecond;
+  const std::uint64_t one_chunk_us = chunk_wire_bytes * 1000000u / rate;
+  const std::uint64_t iter_budget_us = metrics.idle_iter_period_p95_us + one_chunk_us;
   CHECK(metrics.idle_inputs_enqueued > 50);
   CHECK(metrics.load_inputs_enqueued > 50);
-  CHECK(metrics.load_inputs * 10 >= metrics.load_inputs_enqueued * 9);
-  CHECK(metrics.load_iters >= 100);
-  // ★ P95 判据**故意不断言**：24 KB/s 上输入排在同一个 TCP 字节流里，一个 1 KiB 块的
-  // 序列化时间就是 41 ms，而 idle 只有 1 us —— "劣化不超过 20%"这条在这条链路上做不到。
-  // 数字照实打印，判据措辞由 Captain 定（见报告）。
+  CHECK(metrics.load_iter_period_p95_us <= iter_budget_us);
+  // "不随传输量增长"：后半窗口的 P95 不许比前半差出整整一个块的时间。
+  CHECK(metrics.load_iter_period_second_p95_us <=
+        metrics.load_iter_period_first_p95_us + one_chunk_us);
+  // "输入不丢"：入队多少就该发出多少（Reliable 车道不设字节上限，丢了就是实现缺陷）。
+  CHECK(metrics.load_inputs == metrics.load_inputs_enqueued);
   std::fprintf(stderr,
-               "[limited-criterion-pending] input_p95_us idle=%llu load=%llu "
-               "iter_period_p95_us idle=%llu load=%llu\n",
-               static_cast<unsigned long long>(metrics.idle_input_p95_us),
-               static_cast<unsigned long long>(metrics.load_input_p95_us),
+               "[limited-criterion] iter_period_p95_us idle=%llu load=%llu budget=%llu "
+               "first=%llu second=%llu chunk_wire=%llu rate_bps=%llu inputs enq=%llu sent=%llu\n",
                static_cast<unsigned long long>(metrics.idle_iter_period_p95_us),
-               static_cast<unsigned long long>(metrics.load_iter_period_p95_us));
+               static_cast<unsigned long long>(metrics.load_iter_period_p95_us),
+               static_cast<unsigned long long>(iter_budget_us),
+               static_cast<unsigned long long>(metrics.load_iter_period_first_p95_us),
+               static_cast<unsigned long long>(metrics.load_iter_period_second_p95_us),
+               static_cast<unsigned long long>(chunk_wire_bytes),
+               static_cast<unsigned long long>(rate),
+               static_cast<unsigned long long>(metrics.load_inputs_enqueued),
+               static_cast<unsigned long long>(metrics.load_inputs));
   std::printf(
       "[limited] rate_bytes_per_s=%llu window_ms=%llu cancelled=%d parts_left=%llu "
       "input_p95_us idle=%llu load=%llu file_p95_us=%llu inputs idle=%llu load=%llu "
