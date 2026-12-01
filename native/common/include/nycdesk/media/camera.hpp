@@ -150,8 +150,13 @@ class CameraBackend {
   virtual bool running() const = 0;
 };
 
-// Windows 平台实现入口（native/win_media/camera_mf.cpp）。没有可用摄像头时返回 Ok + nullptr，
-// 由调用方决定要不要把「本机没有摄像头」报给主控端（而不是让创建失败变成启动失败）。
+// 平台实现入口。**两个平台都必须给一份**：native/host/main.cpp 无条件调用它，
+// 少一个平台就是链接期 undefined reference（不是运行期降级）。
+//   * Windows：native/win_media/camera_mf.cpp（Media Foundation）；
+//   * Linux  ：native/linux_media/camera_backend_linux.cpp（v4l2 未接，如实 NotSupported）。
+// 没有可用摄像头时返回 Ok + nullptr，由调用方决定要不要把「本机没有摄像头」报给主控端
+// （而不是让创建失败变成启动失败）；**平台根本没实现**这一层能力时返回 NotSupported，
+// 两者语义不同，别拿空表混过去。
 Status CreateCameraBackend(CameraBackend** out);
 
 // 合成摄像头（common 内实现，native/common/src/media/camera_synthetic.cpp）。
