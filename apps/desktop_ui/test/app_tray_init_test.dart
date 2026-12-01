@@ -107,7 +107,7 @@ void main() {
   late AppTrayController controller;
 
   setUp(() {
-    session = ControlledSessionController(
+    session = ControlledSessionController(hostInstances: FakeHostInstanceService(), 
       launcher: FakeLauncher(),
       fixedPairCode: () => '246810',
     );

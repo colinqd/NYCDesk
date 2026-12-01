@@ -243,6 +243,8 @@ if(NYCDESK_LINUX_CAPTURE)
     # 身份放在 capture 级：它依赖 OpenSSL，而 transport 级必须保持零外部依赖。
     tls_openssl.cpp
     device_identity_linux.cpp
+    # 宿主单实例（flock + 记录 + 进程核对）：与 Windows 版同一套语义。
+    host_instance_linux.cpp
     # 本用户标准目录（下载目录）：文件互传的默认落盘位置。
     user_dirs_linux.cpp
   )

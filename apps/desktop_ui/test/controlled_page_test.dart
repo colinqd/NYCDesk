@@ -19,7 +19,7 @@ void main() {
 
   setUp(() {
     launcher = FakeLauncher();
-    controller = ControlledSessionController(launcher: launcher, fixedPairCode: () => '246810');
+    controller = ControlledSessionController(hostInstances: FakeHostInstanceService(), launcher: launcher, fixedPairCode: () => '246810');
   });
 
   tearDown(() {
@@ -85,7 +85,7 @@ void main() {
 
   testWidgets('启动失败时把原因写在页面上，仍保持未被控', (WidgetTester tester) async {
     controller.dispose();
-    controller = ControlledSessionController(
+    controller = ControlledSessionController(hostInstances: FakeHostInstanceService(), 
       launcher: FakeLauncher(
         error: const ControlledHostExecutableMissing(<String>[r'C:\pkg\nycdesk_host.exe']),
       ),
@@ -147,7 +147,7 @@ void main() {
   });
   testWidgets('没设配对码时「允许被控」不可点，并在旁边说明要先设码', (WidgetTester tester) async {
     final FakeLauncher noCodeLauncher = FakeLauncher();
-    final ControlledSessionController noCodeController = ControlledSessionController(
+    final ControlledSessionController noCodeController = ControlledSessionController(hostInstances: FakeHostInstanceService(), 
       launcher: noCodeLauncher,
       fixedPairCode: () => '',
     );

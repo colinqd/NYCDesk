@@ -9,6 +9,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' as crypto;
+
 import '../platform/executable_paths.dart';
 import '../settings/desktop_settings.dart';
 
@@ -143,6 +145,44 @@ abstract class ControlledHostProcess {
 abstract class ControlledHostLauncher {
   /// 启动一个**只在本次授权内有效**的宿主；pairCode 是本地用户看到、口头转给主控端的 6 位码。
   Future<ControlledHostProcess> start({required String pairCode});
+
+  /// 这次授权**会**用哪份二进制、哪串参数。null = 说不上来（测试替身），此时一律不接管：
+  /// 接管的前提是"在跑的那个与我要起的那个逐字节同源"，猜不得。
+  HostLaunchDescriptor? describe({required String pairCode}) => null;
+}
+
+/// 一次授权会发起的宿主启动：可执行文件 + 参数。
+///
+/// 影子锁记录里存的是宿主**自己**读到的 argv 摘要；桌面壳必须用同一段规则
+/// （0x1F 连接 + SHA-256）算出它会传的参数，才能判断"在跑的那个是不是本版本、同配置"。
+class HostLaunchDescriptor {
+  const HostLaunchDescriptor({
+    required this.executable,
+    required this.arguments,
+  });
+
+  final String executable;
+  final List<String> arguments;
+
+  /// 监听端口（从 `--listen` 参数里读；0/未知 = 无法接管）。
+  int get listenPort {
+    for (int index = 0; index + 1 < arguments.length; ++index) {
+      if (arguments[index] != '--listen') {
+        continue;
+      }
+      final String value = arguments[index + 1];
+      final int colon = value.lastIndexOf(':');
+      if (colon < 0) {
+        return 0;
+      }
+      return int.tryParse(value.substring(colon + 1)) ?? 0;
+    }
+    return 0;
+  }
+
+  /// 与 native/common 的 `HostInstanceArgumentsDigest` 同一段规则。
+  String get argumentsDigest =>
+      crypto.sha256.convert(utf8.encode(arguments.join('\u001f'))).toString();
 }
 
 /// 找不到宿主可执行文件：把找过的路径原样交给调用方，不做「假装能起」。
@@ -280,6 +320,23 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
 
   /// 每次启动时读一次设置：用户改完参数后**下一次**允许被控就生效，不需要重启 App。
   final ControlledSettings Function() _settings;
+
+  /// 解析本次会用的二进制与参数。找不到宿主时返回 null（`start` 会抛出更具体的错误）。
+  @override
+  HostLaunchDescriptor? describe({required String pairCode}) {
+    final String appDir = appDirectory ?? File(Platform.resolvedExecutable).parent.path;
+    final String? exe = resolveControlledHostExecutable(
+      appDirectory: appDir,
+      environment: environment,
+    );
+    if (exe == null) {
+      return null;
+    }
+    return HostLaunchDescriptor(
+      executable: exe,
+      arguments: controlledHostArguments(pairCode: pairCode, settings: _settings()),
+    );
+  }
 
   @override
   Future<ControlledHostProcess> start({required String pairCode}) async {
