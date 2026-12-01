@@ -54,6 +54,27 @@ void TextMask::SetGrid(std::uint32_t cols, std::uint32_t rows, std::uint32_t cel
   regions_.clear();
 }
 
+TextCoverageGate::TextCoverageGate(double enter_ratio, double exit_ratio) noexcept
+    : enter_ratio_(enter_ratio), exit_ratio_(exit_ratio) {
+  // 阈值颠倒（enter < exit）只有一种合理解释：写反了。交换而不是报错 —— 运行期行为要确定。
+  if (enter_ratio_ < exit_ratio_) {
+    const double swap = enter_ratio_;
+    enter_ratio_ = exit_ratio_;
+    exit_ratio_ = swap;
+  }
+}
+
+bool TextCoverageGate::Update(double coverage) noexcept {
+  if (active_) {
+    if (coverage < exit_ratio_) {
+      active_ = false;
+    }
+  } else if (coverage >= enter_ratio_) {
+    active_ = true;
+  }
+  return active_;
+}
+
 void DetectText(const std::uint8_t* bgra, std::uint32_t width, std::uint32_t height,
                 std::uint32_t stride, const TextMaskConfig& config, TextMask* out) noexcept {
   if (out == nullptr) {

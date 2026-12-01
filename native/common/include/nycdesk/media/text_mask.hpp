@@ -53,6 +53,32 @@ struct TextRegion {
   std::uint32_t cells{0};
 };
 
+// 文字覆盖率（文字块占全帧的比例）的双阈值滞回：进入用**高**阈值、退出用**低**阈值。
+//
+// 为什么要它而不是「覆盖率 > 0 就保护」：单阈值下，一帧覆盖率 4.9%、下一帧 5.1% 的抖动会让
+// 「改编码器输入像素」这条路径逐帧开关 —— 主控端看到的是字一会儿锐、一会儿糊，比一直
+// 不保护更糟。滞回把这段抖动吃进中间带：≥ enter 才开，< exit 才关，中间保持。
+//
+// 阈值怎么定的（实测覆盖率，1920x1080，见报告）：密排文字页 12.7%、彩色小字页 16.3%、
+// 照片页 0.0%（新掩码把纹理挡住了）。所以 4% 进入、1.5% 退出：普通 UI（标签/工具栏）
+// 落在 2~8%，能进；纯图/桌面在 0%，进不来。
+class TextCoverageGate {
+ public:
+  explicit TextCoverageGate(double enter_ratio = 0.04, double exit_ratio = 0.015) noexcept;
+
+  // 喂这一帧的文字覆盖率，返回「这一帧该不该做区域处理」。
+  bool Update(double coverage) noexcept;
+  bool active() const noexcept { return active_; }
+  void Reset() noexcept { active_ = false; }
+  double enter_ratio() const noexcept { return enter_ratio_; }
+  double exit_ratio() const noexcept { return exit_ratio_; }
+
+ private:
+  double enter_ratio_{0.04};
+  double exit_ratio_{0.015};
+  bool active_{false};
+};
+
 class TextMask {
  public:
   // 1 = 文字/边缘块，0 = 其余。尺寸 = cols() x rows()。

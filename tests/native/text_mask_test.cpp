@@ -126,3 +126,36 @@ TEST(text_mask_rejects_photo_texture) {
   CHECK(with_text.coverage() > 0.01);
   CHECK(with_text.coverage() < 0.4);
 }
+
+// 覆盖率双阈值滞回：进入用高阈值、退出用低阈值，中间保持。
+TEST(text_coverage_gate_enters_high_exits_low) {
+  nycdesk::media::TextCoverageGate gate(0.04, 0.015);
+  CHECK(!gate.Update(0.01));   // 几乎没有字：不保护
+  CHECK(gate.Update(0.045));   // 越过进入阈值：开
+  CHECK(gate.Update(0.020));   // 落进中间带：保持开（单阈值会在这里误关）
+  CHECK(!gate.Update(0.014));  // 低于退出阈值：关
+  CHECK(!gate.Update(0.030));  // 中间带：保持关
+  CHECK(gate.Update(0.040));   // 等于进入阈值：开
+}
+
+// 覆盖率在阈值上下抖：只允许一次真实迁移。
+TEST(text_coverage_gate_does_not_flap_on_jitter) {
+  nycdesk::media::TextCoverageGate gate(0.04, 0.015);
+  int transitions = 0;
+  bool previous = gate.active();
+  for (int index = 0; index < 20; ++index) {
+    const double coverage = (index % 2 == 0) ? 0.039 : 0.041;
+    const bool on = gate.Update(coverage);
+    if (on != previous) {
+      ++transitions;
+      previous = on;
+    }
+  }
+  CHECK_EQ(transitions, 1);
+  CHECK(gate.active());
+}
+
+TEST(text_coverage_gate_swaps_inverted_thresholds) {
+  const nycdesk::media::TextCoverageGate gate(0.01, 0.05);
+  CHECK(gate.enter_ratio() > gate.exit_ratio());
+}

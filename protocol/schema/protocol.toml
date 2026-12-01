@@ -16,6 +16,11 @@
 #   u8 u16 u32 u64 i16 i32 f32 bool string bytes
 #   enum:<EnumName>      生成语言原生枚举（wire 值为枚举名）
 #   list<<ElemType>>     元素可为标量 / enum:X / struct:X
+#
+# schema_rev 21（画质四件套的可观测面）：session.stats 增加编码侧内容判定的指标
+# （dirty_block_count / dirty_area_ratio / dirty_bbox_area_ratio / dirty_regions_count /
+# dirty_motion_score / skipped_frames / bytes_saved）。全部可选、缺省 0，rev ≤ 20 的
+# 对端与老客户端行为逐字节不变；只由被控端在启用拥塞自适应后随每秒一次 stats 推。
 
 [meta]
 protocol_version = 2
@@ -160,7 +165,7 @@ protocol_version = 2
 #   与消息到达顺序都不保证；判据错一次就是多一个字符或少一个用户真想打的字。被控端知道那条
 #   扫描码有没有真的落进桌面，判据是事实。
 # 为什么不是破坏性变更：字段可选，缺省 0 = 无凭据 = 不去重，行为与 rev 19 逐字节一致。
-schema_rev = "20"
+schema_rev = "21"
 generator_version = "1"
 
 [constants]
@@ -436,6 +441,16 @@ target_kbps = { type = "u32", doc = "当前目标码率（0 = 未启用拥塞自
 target_fps = { type = "u16", doc = "当前目标帧率（0 = 未启用）" }
 target_width = { type = "u16", doc = "当前目标画面宽度（0 = 未缩放，按源分辨率发）" }
 target_height = { type = "u16", doc = "当前目标画面高度（0 = 未缩放）" }
+# schema_rev 21：编码侧内容判定的可观测指标。为什么必须进协议而不是只打日志：诊断面板
+# （NYCD-66）要回答「现在到底省了多少、静止判定有没有误判」，而这些数字只存在于被控端
+# 的主循环里。全部可选、缺省 0 = 未启用静止判定（老被控端照旧不发）。
+dirty_block_count = { type = "u32", doc = "最近一帧判为脏的 16px 块数（静止判定口径）" }
+dirty_area_ratio = { type = "f32", doc = "最近一帧脏块覆盖面积 / 整帧面积（0..1）" }
+dirty_bbox_area_ratio = { type = "f32", doc = "脏区包围盒面积 / 整帧面积（0..1；脏块分散时按 1.0 报）" }
+dirty_regions_count = { type = "u16", doc = "脏块 8 邻域连通域数（几处地方在变）" }
+dirty_motion_score = { type = "f32", doc = "脏块变化幅度的加权平均 / 255（0..1）" }
+skipped_frames = { type = "u32", doc = "累计因静止跳过的帧数（未编码、未发送）" }
+bytes_saved = { type = "u64", doc = "累计因跳帧未发出的字节数（按已发帧平均大小估算）" }
 
 [session.bye]
 id = 9

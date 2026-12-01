@@ -278,3 +278,37 @@ TEST(frame_change_metrics_match_edited_area) {
   CHECK(result.dirty_area_ratio > 0.039 && result.dirty_area_ratio < 0.041);
   CHECK(result.dirty_motion_score > 0.6 && result.dirty_motion_score < 0.8);  // (220-40)/255
 }
+
+// 任务栏时钟走一秒不能算静止：用户看到的是「屏幕卡死」，实际只是画面里 40x16 的一块在变。
+// 这里跑 60 帧：两次跳秒，其余帧完全不动 —— 断言「跳秒那两帧判在变、其余帧判静止」。
+// （更刁钻的「小字换色 / 细线移位」由上面两条用例钉住，它们格级一个脏块都没有。）
+TEST(frame_change_taskbar_clock_tick_is_not_static) {
+  TestBitmap base(320, 240, 40);
+  base.FillRect(0, 216, 320, 24, 60);           // 任务栏
+  const auto paint_clock = [](TestBitmap* frame, int tick) {
+    frame->FillRect(272, 220, 40, 16, 60);      // 先擦掉上一秒
+    for (int index = 0; index < 4; ++index) {
+      frame->FillRect(static_cast<std::uint32_t>(274 + index * 9 + tick * 2), 222, 3, 12, 240);
+    }
+  };
+
+  paint_clock(&base, 0);
+  FrameChangeDetector detector(ChangeConfig{16, 6, 2, 3, 16, 24, 2, 3, 3.0});
+  (void)detector.Analyze(base.data(), base.width, base.height, base.stride());
+  detector.Commit();
+
+  int changed_frames = 0;
+  for (int frame_index = 0; frame_index < 60; ++frame_index) {
+    const int tick = (frame_index >= 20) ? (frame_index >= 40 ? 2 : 1) : 0;
+    TestBitmap frame = base;
+    paint_clock(&frame, tick);
+    const auto result = detector.Analyze(frame.data(), frame.width, frame.height, frame.stride());
+    if (result.changed) {
+      ++changed_frames;
+      CHECK(frame_index == 20 || frame_index == 40);  // 只有跳秒那两帧
+      CHECK(result.dirty_regions_count >= 1u);
+      detector.Commit();
+    }
+  }
+  CHECK_EQ(changed_frames, 2);
+}

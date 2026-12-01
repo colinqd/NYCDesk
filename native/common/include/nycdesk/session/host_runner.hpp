@@ -127,6 +127,10 @@ struct HostConfig {
   bool text_protect_auto{true};
   std::uint16_t text_protect_enter_kbps{800};
   std::uint16_t text_protect_exit_kbps{1200};
+  // 内层门：文字覆盖率（文字块/全帧）的进入与退出阈值。实测覆盖率：密排文字页 0.127、
+  // 彩色小字页 0.163、照片页 0.000。4% 进入、1.5% 退出，普通 UI 标签落在 2~8% 能进。
+  double text_protect_enter_ratio{0.04};
+  double text_protect_exit_ratio{0.015};
   media::TextMaskConfig text_mask{};
   // 视频发满这么多毫秒就收工（0 = 不限）。测量用：`--frames N` 是「发满 N 帧」，
   // 而在静止跳帧生效时帧数由内容决定，用时长才卡得住一段固定窗口的观测。
