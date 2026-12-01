@@ -278,15 +278,21 @@ object Msg {
         lostFrames: Long,
         rttMs: Int = 0,
         streamId: Int = 0,
+        idleMs: Long = 0,
+        partialFrameDrops: Long = 0,
     ): String =
         Json.stringify(
             linkedMapOf<String, Any?>(
                 "recv_bytes" to recvBytes.coerceAtLeast(0L),
                 "interval_ms" to intervalMs.coerceAtLeast(1L),
                 "recv_frames" to recvFrames.coerceAtLeast(0L),
+                // lost_frames 的口径（schema_rev 20 修正）：只算"已经开始但没收完"
+                // （组帧超时 + 分片错配）。空闲与在飞预算溢出都不是链路丢包。
                 "lost_frames" to lostFrames.coerceAtLeast(0L),
                 "rtt_ms" to rttMs.coerceAtLeast(0),
                 "stream_id" to streamId.coerceIn(0, 255),
+                "idle_ms" to idleMs.coerceAtLeast(0L),
+                "partial_frame_drops" to partialFrameDrops.coerceAtLeast(0L),
             ),
         )
 

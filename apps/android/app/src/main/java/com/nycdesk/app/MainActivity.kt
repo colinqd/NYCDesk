@@ -1528,6 +1528,7 @@ class MainActivity : Activity() {
             },
             deviceId = peerDeviceId,
             target = sess?.adaptiveTargets ?: com.nycdesk.app.net.SessionTargets(),
+            qos = sess?.sessionQos ?: com.nycdesk.app.net.SessionQos(),
         )
     }
 

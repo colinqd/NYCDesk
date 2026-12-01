@@ -400,8 +400,30 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   // 完全不受影响；而认它的被控端据此做自适应 —— 这条上行是拥塞控制的唯一输入。
   std::uint64_t last_feedback_ms = 0;
   media::VideoRecvStats last_feedback_stats{};
+  // 空闲计时（2026-11-30 P0 根因之一）：`lost_frames` 以前报的是组帧器四类丢弃之和，
+  // 空闲期一次组帧静默超时就被当成"链路丢了帧"，于是静止桌面被降档。
+  // 这里如实记两件事：本区间**一帧整帧都没收到**的累计时长（idle），以及真·残帧数。
+  // 判据放在主循环里累计而不是区间末尾相减：区间末尾只能看到"最后有没有帧"，
+  // 看不到窗口中间那 800ms 的静默。
+  std::uint64_t last_complete_frame_us = clock.NowUs();
+  std::uint64_t idle_accum_us = 0;
+  std::uint64_t last_feedback_idle_us = 0;
+  std::uint64_t idle_seen_frames = 0;
   while (!has_frame_target || frames_done < config.frames) {
     const std::uint64_t now_ms = NowMs(clock);
+    {
+      // 空闲累计：相邻两帧之间超过 100ms 的那部分算空闲。100ms 远大于任何正常帧间隔
+      // （30fps=33ms、10fps=100ms 的下限），所以它只在"我们没在收帧"时才涨。
+      const std::uint64_t loop_us = clock.NowUs();
+      const std::uint64_t frames_received = rx_stats().frames;
+      if (frames_received != idle_seen_frames) {
+        idle_seen_frames = frames_received;
+        last_complete_frame_us = loop_us;
+      } else if (loop_us > last_complete_frame_us + 100000ull) {
+        idle_accum_us += loop_us - last_complete_frame_us;
+        last_complete_frame_us = loop_us;
+      }
+    }
     if (now_ms - start_ms > run_budget_ms) {
       std::fprintf(stderr, "client: 到达接收时长上限（已收 %llu 帧）\n",
                    static_cast<unsigned long long>(frames_done));
@@ -468,9 +490,22 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
                                 : 0;
       feedback.recv_frames = static_cast<std::uint32_t>(
           live.frames >= last_feedback_stats.frames ? live.frames - last_feedback_stats.frames : 0);
-      feedback.lost_frames = static_cast<std::uint32_t>(
-          live.dropped >= last_feedback_stats.dropped ? live.dropped - last_feedback_stats.dropped
-                                                      : 0);
+      // 只有"已经开始、没收完"的帧算丢帧：组帧静默超时 + 分片错配。
+      // 排除的两类各有原因：
+      //   * dropped_stream（未知流）：那是别的流的数据，我们本来就不该收 —— 报成丢包
+      //     会让被控端为一个不存在的拥塞降码率；
+      //   * dropped_overflow（在飞预算溢出）：那是本端主动丢的残帧（解码跟不上/内存保护），
+      //     归 partial_frame_drops，让面板上能分清"链路丢的"和"我们丢的"。
+      const std::uint64_t lost_now = live.dropped_timeout + live.dropped_mismatch;
+      const std::uint64_t lost_prev =
+          last_feedback_stats.dropped_timeout + last_feedback_stats.dropped_mismatch;
+      feedback.lost_frames = static_cast<std::uint32_t>(lost_now >= lost_prev ? lost_now - lost_prev : 0);
+      feedback.partial_frame_drops = static_cast<std::uint32_t>(
+          live.dropped_overflow >= last_feedback_stats.dropped_overflow
+              ? live.dropped_overflow - last_feedback_stats.dropped_overflow
+              : 0);
+      feedback.idle_ms = static_cast<std::uint32_t>((idle_accum_us - last_feedback_idle_us) / 1000ull);
+      last_feedback_idle_us = idle_accum_us;
       feedback.interval_ms =
           static_cast<std::uint32_t>(now_ms - start_ms - last_feedback_ms);
       feedback.rtt_ms = observed_rtt_ms;

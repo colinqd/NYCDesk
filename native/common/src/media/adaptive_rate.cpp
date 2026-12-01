@@ -25,6 +25,26 @@ constexpr std::uint32_t kPeakCapPercent = 80;
 
 }  // namespace
 
+std::uint32_t ResolutionBitrateFloor(std::uint32_t target_width) noexcept {
+  // 宽度未知（0）按最高档算。判据是"猜错哪边代价大"：猜成 1080p 只会在小屏会话里多留
+  // 一点码率（还有 max_kbps 夹着）；猜成 540p 就是用户现场看到的"1080p 被压到 400 kbps，
+  // 糊成一团"。宽高一旦可知，会话层会用 SetSourceWidth 把它换成真实档位。
+  if (target_width == 0) return 1200;
+  if (target_width >= 1600) return 1200;   // 1080p 档
+  if (target_width >= 1100) return 700;    // 720p 档
+  return 400;                              // 540p 及更小的 --max-width
+}
+
+void AdaptiveRateController::SetSourceWidth(std::uint32_t width) noexcept {
+  // 只在"不知道源宽度"时补一次：第一帧到达之前控制器没有档位表，降分辨率这一步是空转的
+  // （会话层建控制器时几何还没取到）。补上之后档位表才与真实分辨率对齐。
+  if (width == 0 || limits_.source_width == width) {
+    return;
+  }
+  limits_.source_width = width;
+  BuildResolutionLadder();
+}
+
 AdaptiveRateController::AdaptiveRateController(const AdaptiveLimits& limits) : limits_(limits) {
   if (limits_.min_kbps == 0) {
     limits_.min_kbps = 200;
@@ -39,6 +59,17 @@ AdaptiveRateController::AdaptiveRateController(const AdaptiveLimits& limits) : l
   target_.kbps = limits_.max_kbps;
   target_.fps = limits_.max_fps;
   target_.width = widths_[0];
+}
+
+std::uint32_t AdaptiveRateController::bitrate_floor_kbps() const noexcept {
+  const std::uint32_t width = target_.width == 0 ? widths_[0] : target_.width;
+  // 地板不许高于用户设的码率上限：用 --bitrate 300 起的会话里，"地板 400" 会把码率
+  // 反向抬高，那就不是地板而是下限抬升了。
+  const std::uint32_t raw = ResolutionBitrateFloor(width);
+  const std::uint32_t floor = raw < limits_.max_kbps ? raw : limits_.max_kbps;
+  // 地板与全局下限取大者：用户用 --max-width 640 起会话时，全局 min_kbps 可能比地板还低，
+  // 那时以地板为准（模糊不是"能用"）；反过来 CLI 把 min_kbps 抬高时以它为准。
+  return floor > limits_.min_kbps ? floor : limits_.min_kbps;
 }
 
 void AdaptiveRateController::BuildResolutionLadder() {
@@ -80,16 +111,25 @@ bool AdaptiveRateController::Degrade(std::uint64_t now_ms, const char* reason) {
   // 实测码率低本身不能说明链路挤 —— 桌面静止时编码器就是只产出几十 kbps，拿它降帧率
   // 会把一条好链路的画面从 30fps 打到 10fps（session_recovery 用例就是这么红的）。
   // 这也是 Captain 2026-11-30 那条口径的落地点：积压/丢帧比带宽更早暴露问题。
+  // 地板按**当前分辨率**算（Captain 2026-11-30 现场：1080p 被降到 200 kbps，画面糊成一团）。
+  // 到了地板就停在板上并记 last_floor_hit_，让会话层能打一行
+  // `adaptive floor=<kbps> reason=resolution_floor` —— 不然日志里只有"不降了"，看不出为什么。
+  const std::uint32_t floor_kbps = bitrate_floor_kbps();
   const std::uint32_t next_kbps = measured_kbps_ * 8u / 10u;
-  if (next_kbps < target_.kbps && target_.kbps > limits_.min_kbps) {
-    const std::uint32_t clamped = next_kbps < limits_.min_kbps ? limits_.min_kbps : next_kbps;
+  if (next_kbps < target_.kbps && target_.kbps > floor_kbps) {
+    const std::uint32_t clamped = next_kbps < floor_kbps ? floor_kbps : next_kbps;
     if (clamped < target_.kbps) {
+      last_floor_hit_ = clamped == floor_kbps;
       peer_peak_kbps_ = target_.kbps;   // 这一档失败了，记下来：升档不许超过它的 80%
       const std::uint32_t from = target_.kbps;
       target_.kbps = clamped;
       NoteChange(AdaptiveStepKind::Bitrate, from, target_.kbps, reason, now_ms);
       return true;
     }
+  } else if (target_.kbps <= floor_kbps && next_kbps < target_.kbps) {
+    // 已经在板上：这一次降档被地板挡住。记下来，会话层据此打日志（不打的话运维只能看到
+    // "目标码率不动"，猜不出是链路好了还是被地板挡住了）。
+    last_floor_hit_ = true;
   }
   if (last_lost_frames_ == 0) {
     return false;   // 没丢东西：码率已经降了，帧率/分辨率不动（见上面的注释）

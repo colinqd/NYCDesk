@@ -102,6 +102,9 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/frame_scale_test.cpp
   # 拥塞自适应的 AIMD 判据（降级顺序 / 迟滞带 / 升档上限）。
   ${NYCDESK_TEST_DIR}/adaptive_rate_test.cpp
+  # 反馈样本要不要当真（2026-11-30 P0）：静止态/空闲窗口的样本一律无信息，否则静止桌面
+  # 会被自己的心跳反馈一路降档。判据抽成纯函数就是为了能在这里被钉住。
+  ${NYCDESK_TEST_DIR}/feedback_gate_test.cpp
   ${NYCDESK_TEST_DIR}/srp6a_test.cpp
   ${NYCDESK_TEST_DIR}/srp_handshake_test.cpp
   # 传输层的"对端要不要配对"判别（2026-11-30 P0）：先收到业务帧 → NotRequired，

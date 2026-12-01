@@ -89,10 +89,10 @@ class SessionInfoTextTest {
         assertTrue(text.contains("0.0 fps"))
         assertTrue(text.contains("明文/未知"))
         assertTrue(text.contains("目标屏：未知 · 被控端：未知"))
-        // 8 行 = 画面 / 已收完整帧 / 目标码率 / 实测接收 / 目标分辨率 / 链路 / 丢弃 / 目标屏。
-        // 数量本身是断言的一部分：这三项是 Captain 2026-11-30 要的「面板三项」，
-        // 少一行说明有人把它们删了或拼进了别的行。
-        assertEquals(8, text.split("\n").size)
+        // 9 行 = 画面 / 已收完整帧 / 目标码率 / 实测接收 / 目标分辨率 / 链路 / 丢弃 /
+        // QoS（第 8 行：未上报时一行说明）/ 目标屏。数量本身是断言的一部分：少了说明有人
+        // 把 QoS 那行删了或拼进了别的行（用户评审第 2 条要的就是它单独成行）。
+        assertEquals(9, text.split("\n").size)
     }
 
     @Test
@@ -147,5 +147,59 @@ class SessionInfoTextTest {
         assertNull(SessionInfoText.shortDeviceId("   "))
         assertEquals("nycdesk-abc", SessionInfoText.shortDeviceId("nycdesk-abc"))
         assertEquals("abcdef…wxyz", SessionInfoText.shortDeviceId("abcdef-0123456789-wxyz"))
+    }
+
+    @Test
+    fun floorIsSpelledOutSoUsersKnowWhyBitrateStops() {
+        val text = SessionInfoText.compose(
+            SessionInfoState(
+                connected = true,
+                width = 1920,
+                height = 1080,
+                kbps = 1180,
+                target = com.nycdesk.app.net.SessionTargets(
+                    kbps = 1200, fps = 30, width = 1920, height = 1080, floorKbps = 1200,
+                ),
+            ),
+        )
+        // 现场（2026-11-30）：目标码率 200 kbps 的 1080p。现在停在地板上，面板必须说清
+        // 「不再降码率」是设计，而不是链路好了 —— 否则用户只会看到"还是糊"。
+        assertTrue(text.contains("已到 1200 kbps 地板"))
+    }
+
+    @Test
+    fun qosCountersAreShownWhenReported() {
+        val text = SessionInfoText.compose(
+            SessionInfoState(
+                connected = true,
+                width = 1920,
+                height = 1080,
+                qos = com.nycdesk.app.net.SessionQos(
+                    reported = true,
+                    captureFps = 30,
+                    encoderSubmitFps = 30,
+                    encodeLatencyP95Ms = 4,
+                    encoderQueueDepth = 1,
+                    encodedKbps = 1400,
+                    contentSkip = 900,
+                    txFrames = 12000,
+                    rxFrames = 30,
+                    partialFrameDrops = 2,
+                    idleMs = 0,
+                ),
+            ),
+        )
+        assertTrue(text.contains("采集 30 fps"))
+        assertTrue(text.contains("编码耗时 p95 4 ms"))
+        assertTrue(text.contains("静止跳过 900 帧"))
+        // 「本端残帧」与「链路丢帧」必须分开：用户评审第 2 条原文是「禁止再合并成一个 dropped」。
+        assertTrue(text.contains("本端残帧 2"))
+    }
+
+    @Test
+    fun qosNotReportedSaysSoInsteadOfZeroes() {
+        val text = SessionInfoText.compose(SessionInfoState(connected = true))
+        assertTrue(text.contains("被控端 QoS：未上报"))
+        assertEquals(false, text.contains("采集 0 fps"))
     }
 }
