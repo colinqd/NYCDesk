@@ -385,6 +385,11 @@ add_test(NAME send_queue COMMAND file_transfer_tests --filter=send_queue_)
 add_test(NAME file_transfer_interference
          COMMAND session_recovery_test --only=interference)
 
+# 真限速链路上的让路验收（用户那条 24 KB/s）：进程内 TCP 中继按令牌桶双向限速，
+# 与回环用例是同一份夹具、不同的链路条件。跑一轮约 35 s，所以单独一条用例。
+add_test(NAME file_transfer_limited
+         COMMAND session_recovery_test --only=limited-link)
+
 add_executable(tls_loopback_test tests/tls_loopback_test.cpp)
 # 平台私有头（tls_schannel_server_core.hpp）：用例与产品服务端跑同一套握手序列。
 target_include_directories(tls_loopback_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})

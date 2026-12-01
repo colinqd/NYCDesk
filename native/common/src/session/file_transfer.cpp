@@ -280,6 +280,28 @@ void LogFileProgress(const char* direction, std::uint64_t done, std::uint64_t* r
   std::fflush(stdout);
 }
 
+void LogFileTransferSummary(bool send_ok, bool recv_ok, const FileSendStats& sent,
+                            const FileRecvStats& received) {
+  std::printf(
+      "file_transfer_result send_ok=%d send_chunks=%llu send_bytes=%llu recv_ok=%d "
+      "recv_files=%llu recv_chunks=%llu recv_bytes=%llu recv_resumed=%llu "
+      "send_rounds=%llu send_pumps=%llu send_busy_ms=%llu recv_accepts=%llu recv_write_ms=%llu "
+      "recv_verify_ms=%llu\n",
+      send_ok ? 1 : 0, static_cast<unsigned long long>(sent.chunks_sent),
+      static_cast<unsigned long long>(sent.bytes_sent), recv_ok ? 1 : 0,
+      static_cast<unsigned long long>(received.accepted),
+      static_cast<unsigned long long>(received.chunks),
+      static_cast<unsigned long long>(received.bytes),
+      static_cast<unsigned long long>(received.resumed),
+      static_cast<unsigned long long>(sent.credit_rounds),
+      static_cast<unsigned long long>(sent.pumps),
+      static_cast<unsigned long long>(sent.busy_us / 1000u),
+      static_cast<unsigned long long>(received.accepts_sent),
+      static_cast<unsigned long long>(received.write_us / 1000u),
+      static_cast<unsigned long long>(received.verify_us / 1000u));
+  std::fflush(stdout);
+}
+
 void LogFileSendResult(const FileSendResult& result) {
   if (result.ok) {
     std::printf("file_send_done name=%s size=%llu sha256=%s\n", result.name.c_str(),
@@ -563,7 +585,11 @@ Status FileTransferSender::Pump() {
 std::size_t FileTransferSender::ChunkBytes() const {
   const std::uint64_t rate = sink_.link_bytes_per_second();
   if (rate == 0) {
-    return kFileChunkBytes;  // 还不知道速率：按上限切，别让慢链路也付小块的编码开销
+    // 还不知道速率时**按最小块起步**，不是按上限。上限起步的代价实测过：24 KB/s 的链路上
+    // 第一个 64 KB 块编码成 87 KB，一次 `FlushLocked` 就阻塞 3.6 s，整条会话循环冻住
+    // （20 s 窗口里只跑了 13 拍、注入 14 条输入）。快链路上多付几个小块的编码开销
+    // 只要 200 ms 就能被速率估计纠正，慢链路上却要一直冻结到窗口结束。
+    return kFileMinChunkBytes;
   }
   const std::uint64_t by_budget = rate * kFileChunkBudgetMs / 1000u;
   if (by_budget < kFileMinChunkBytes) {
@@ -779,14 +805,6 @@ void FileTransferReceiver::OnChunk(const protocol::FileChunk& chunk) {
     Abort("crc32c mismatch");
     return;
   }
-  if (stats_.last_chunk_us != 0) {
-    const std::uint64_t gap_us = clock_.NowUs() - stats_.last_chunk_us;
-    stats_.chunk_gap_us_sum += gap_us;
-    if (gap_us > stats_.chunk_gap_us_max) {
-      stats_.chunk_gap_us_max = gap_us;
-    }
-  }
-  stats_.last_chunk_us = clock_.NowUs();
   const std::uint64_t write_start_us = clock_.NowUs();
   const Status written =
       part_sink_->Write(MakeSpan(chunk.data.data(), chunk.data.size()));

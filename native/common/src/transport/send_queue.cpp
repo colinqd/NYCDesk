@@ -113,13 +113,15 @@ Status SendQueue::Send(SendClass cls, ByteSpan payload) {
 std::uint64_t SendQueue::link_bytes_per_second() const { return rate_bytes_per_second_; }
 
 std::size_t SendQueue::inflight_allowance() const {
-  // 速率未知时用最小值起步：宁可先慢一点，也不要一上来就往慢链路里灌 256 KB。
+  // 速率未知时用探测值起步：宁可先慢一点，也不要一上来就往慢链路里灌 256 KB。
   if (rate_bytes_per_second_ == 0) {
     return config_.channel_queue_min_bytes;
   }
   const std::uint64_t bytes = rate_bytes_per_second_ * config_.channel_queue_budget_ms / 1000u;
-  if (bytes < config_.channel_queue_min_bytes) {
-    return config_.channel_queue_min_bytes;
+  // 速率已知之后下限换成 floor：这里如果继续用 16 KB，24 KB/s 的链路上预算恒等于
+  // 683 ms，"时间预算"就只是个说法。
+  if (bytes < config_.channel_queue_floor_bytes) {
+    return config_.channel_queue_floor_bytes;
   }
   if (bytes > config_.channel_queue_limit_bytes) {
     return config_.channel_queue_limit_bytes;
@@ -128,24 +130,24 @@ std::size_t SendQueue::inflight_allowance() const {
 }
 
 void SendQueue::UpdateRateEstimate(std::uint64_t now_us) {
-  const std::uint64_t sent_bytes = channel_.stats().bytes_sent;
-  if (rate_sample_us_ == 0) {
-    rate_sample_us_ = now_us;
-    rate_sample_bytes_ = sent_bytes;
-    return;
-  }
-  const std::uint64_t elapsed_us = now_us - rate_sample_us_;
   const std::uint64_t sample_us = static_cast<std::uint64_t>(config_.rate_sample_ms) * 1000u;
-  if (elapsed_us < sample_us) {
+  if (!rate_samples_.empty() && now_us - rate_samples_.back().first < sample_us) {
     return;
   }
-  const std::uint64_t delta = sent_bytes >= rate_sample_bytes_ ? sent_bytes - rate_sample_bytes_ : 0;
-  rate_sample_us_ = now_us;
-  rate_sample_bytes_ = sent_bytes;
-  const std::uint64_t sample = delta * 1000000ull / elapsed_us;
-  // EMA 0.7/0.3：既跟上链路变化（拥塞、限速），又不被单个样本的抖动带偏。
-  rate_bytes_per_second_ = rate_bytes_per_second_ == 0 ? sample
-                                                       : (rate_bytes_per_second_ * 7u + sample * 3u) / 10u;
+  rate_samples_.emplace_back(now_us, channel_.stats().bytes_sent);
+  const std::size_t keep = config_.rate_window_samples < 2u ? 2u : config_.rate_window_samples;
+  while (rate_samples_.size() > keep) {
+    rate_samples_.pop_front();
+  }
+  if (rate_samples_.size() < keep) {
+    return;  // 窗口还没攒满：继续用探测值，别拿两个样本当结论
+  }
+  const std::uint64_t span_us = rate_samples_.back().first - rate_samples_.front().first;
+  const std::uint64_t bytes = rate_samples_.back().second - rate_samples_.front().second;
+  if (span_us == 0) {
+    return;
+  }
+  rate_bytes_per_second_ = bytes * 1000000ull / span_us;
 }
 
 bool SendQueue::ChannelBackedUp() const {
@@ -214,8 +216,10 @@ Status SendQueue::Pump() {
 
     // 2) File：最多 file_burst_chunks 块，然后让出。通道缓冲已满就整段跳过（下一拍再来）。
     if (!ChannelBackedUp()) {
+      // 每块之前都复核一次：一轮 8 个块是"让路粒度"，不是"可以超发的许可证"。
+      // 只在循环外查一次，实测积压会冲到 allowance + 8 块（24 KB/s 上多压出 200 ms）。
       for (std::size_t index = 0; index < config_.file_burst_chunks && budget > 0 &&
-                                  !file_.queue.empty();
+                                  !file_.queue.empty() && !ChannelBackedUp();
            ++index) {
         const std::size_t size = file_.queue.front().payload.size();
         const Status sent = SendFront(file_, SendClass::File);

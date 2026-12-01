@@ -2204,26 +2204,7 @@ Status RunHost(const HostConfig& config) {
     // 两个方向的数字分开打：e2e 要能一眼看出"发出去多少 / 收下来多少"。
     const FileSendStats& out = file_sender.stats();
     const FileRecvStats& in = file_receiver.stats();
-    std::printf(
-        "file_transfer_result send_ok=%d send_chunks=%llu send_bytes=%llu recv_files=%llu "
-        "recv_chunks=%llu recv_bytes=%llu recv_resumed=%llu "
-        "send_rounds=%llu send_pumps=%llu send_busy_ms=%llu recv_accepts=%llu recv_write_ms=%llu "
-        "recv_chunk_gap_ms=%llu"
-        "recv_verify_ms=%llu\n",
-        file_send_ok ? 1 : 0, static_cast<unsigned long long>(out.chunks_sent),
-        static_cast<unsigned long long>(out.bytes_sent),
-        static_cast<unsigned long long>(in.accepted), static_cast<unsigned long long>(in.chunks),
-        static_cast<unsigned long long>(in.bytes),
-        static_cast<unsigned long long>(in.resumed),
-        static_cast<unsigned long long>(out.credit_rounds),
-        static_cast<unsigned long long>(out.pumps),
-        static_cast<unsigned long long>(out.busy_us / 1000u),
-        static_cast<unsigned long long>(in.accepts_sent),
-        static_cast<unsigned long long>(in.write_us / 1000u),
-        static_cast<unsigned long long>(in.verify_us / 1000u),
-        static_cast<unsigned long long>(
-            in.chunks > 1 ? (in.chunk_gap_us_sum / (in.chunks - 1)) / 1000u : 0u));
-    std::fflush(stdout);
+    LogFileTransferSummary(file_send_ok, true, out, in);  // 宿主这一路只发不收
   }
   channel->Close();
   if (file_send_requested && !file_send_ok) {
