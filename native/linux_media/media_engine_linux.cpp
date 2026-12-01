@@ -485,5 +485,15 @@ Status CreateMediaEngine(MediaEngine** out) {
   return Status::Ok;
 }
 
+// 编码器候选清单（Linux 侧）。这里只有 OpenH264 一条：本平台没有"枚举编码器"这回事，
+// 库在就是能用、不在就是编不出来。所以这一行不是探测结果，而是**把本平台的事实写下来**——
+// 让 `encoder_cap` 在两个平台上是同一份日志格式，A/B 报告可以直接横向比。
+// 硬编（VAAPI）在本交付里没有接：探测通过不等于能用，负优化不如不做（P1 决策）。
+void LogEncoderCandidates() {
+  std::printf("encoder_cap name=openh264 hardware=0 usable=1 kind=openh264 gop_ctl=0"
+              " low_latency=1 bframes_ctl=0\n");
+  std::fflush(stdout);
+}
+
 }  // namespace media
 }  // namespace nycdesk

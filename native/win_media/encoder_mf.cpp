@@ -168,6 +168,15 @@ const GUID kCodecApiLowLatency = CODECAPI_AVEncCommonLowLatency;
 const GUID kCodecApiBPictureCount = CODECAPI_AVEncMPVDefaultBPictureCount;
 const GUID kCodecApiRealTime = CODECAPI_AVEncCommonRealTime;
 const GUID kCodecApiGopSize = CODECAPI_AVEncMPVGOPSize;
+const GUID kCodecApiRateControlMode = CODECAPI_AVEncCommonRateControlMode;
+const GUID kCodecApiMeanBitRate = CODECAPI_AVEncCommonMeanBitRate;
+const GUID kCodecApiMaxBitRate = CODECAPI_AVEncCommonMaxBitRate;
+
+// eAVEncCommonRateControlMode 的取值（codecapi.h 里的枚举，写成常量避免跨 SDK 名字差异）。
+// 1 = PeakConstrainedVBR：平均码率钉在 mean、峰值不超过 max —— 这正是 EncoderConfig 里
+// target/max 两个字段的语义。0 = CBR 是退化选择（网络抖动时画质全押在同一个数上）。
+constexpr std::uint32_t kRateControlPeakConstrainedVbr = 1;
+constexpr std::uint32_t kRateControlCbr = 0;
 
 // ---------------------------------------------------------------------------
 // 编码器实现
@@ -196,12 +205,15 @@ class MfH264Encoder final : public VideoEncoder {
   Status RequestKeyframe() override;
   // 品牌真名由编码器自己报：日志里的 encoder= 从 kind 拼出来，不再靠调用方写死
   // "mf_software"（那一份字面量在 Linux 上就是谎话，NYCD-47）。
-  EncoderKind kind() const override { return EncoderKind::MfSoftware; }
+  EncoderKind kind() const override {
+    return hardware_ ? EncoderKind::MfHardware : EncoderKind::MfSoftware;
+  }
   EncoderCaps caps() const override;
   void Shutdown() override;
 
  private:
   Status Open();
+  Status OpenTransform(bool hardware);
   Status ApplyTypes();
   Status EnsureInputSample();
   Status ReadSequenceHeader();
@@ -210,6 +222,7 @@ class MfH264Encoder final : public VideoEncoder {
   Status AppendPacket(const std::uint8_t* data, std::size_t size, IMFSample* sample);
   void ApplyCodecSettings();
   void ApplyGopApi();
+  void ApplyRateControl(std::uint32_t bitrate_kbps);
   void SetCodecApiBool(const GUID& api, bool value);
   void SetCodecApiUInt32(const GUID& api, std::uint32_t value);
   void DrainOutputs();
@@ -233,6 +246,10 @@ class MfH264Encoder final : public VideoEncoder {
 
   bool configured_{false};
   bool shutdown_{false};
+  // 这个实例到底是硬件 MFT 还是软件 MFT：由枚举标志决定，kind()/caps() 必须跟着它走，
+  // 否则日志会拿"配置想要什么"当"实际拿到了什么"（NYCD-47 的病根）。
+  bool hardware_{false};
+  std::string friendly_name_;
   std::uint32_t next_frame_id_{0};
   std::uint64_t last_pts_us_{0};
   long last_hresult_{0};
@@ -243,9 +260,25 @@ void MfH264Encoder::NoteHr(const char* stage, long hr) {
   mf_detail::NoteHr("encoder_mf", stage, hr, &last_hresult_);
 }
 
-Status MfH264Encoder::Open() {
-  Status status = mf_detail::ActivateSyncTransform(MFT_CATEGORY_VIDEO_ENCODER, MFVideoFormat_NV12,
-                                                   MFVideoFormat_H264, &transform_);
+// 打开一个同步 MFT。hardware=true 时只接受 MFT_ENUM_FLAG_HARDWARE 枚举出来的实现。
+// 关键是**失败要能被上层区分**：Configure 失败时硬编的失败原因与软编不同（前者多半是
+// 驱动/会话限制），所以回退与报错的分叉发生在调用方，不在这里静默吞掉。
+Status MfH264Encoder::OpenTransform(bool hardware) {
+  Status status;
+  if (hardware) {
+    status = mf_detail::ActivateSyncTransformWithFlags(
+        MFT_CATEGORY_VIDEO_ENCODER, MFVideoFormat_NV12, MFVideoFormat_H264,
+        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, &transform_);
+    if (!IsOk(status)) {
+      // SORTANDFILTER 不能与 ALL 组合，所以硬件侧只有这一档回退：去掉排序再枚举一次。
+      status = mf_detail::ActivateSyncTransformWithFlags(
+          MFT_CATEGORY_VIDEO_ENCODER, MFVideoFormat_NV12, MFVideoFormat_H264,
+          MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT, &transform_);
+    }
+  } else {
+    status = mf_detail::ActivateSyncTransform(MFT_CATEGORY_VIDEO_ENCODER, MFVideoFormat_NV12,
+                                              MFVideoFormat_H264, &transform_);
+  }
   if (!IsOk(status)) {
     return status;
   }
@@ -254,6 +287,33 @@ Status MfH264Encoder::Open() {
     // 解锁失败就不能当同步用，直接判不可用，避免后续 ProcessOutput 永久 NEED_MORE_INPUT。
     transform_.Reset();
     return status;
+  }
+  hardware_ = hardware;
+  return Status::Ok;
+}
+
+Status MfH264Encoder::Open() {
+  const bool want_hardware = config_.prefer_hardware || config_.require_hardware;
+  Status status = Status::NotSupported;
+  if (want_hardware) {
+    status = OpenTransform(true);
+    if (!IsOk(status) && config_.require_hardware) {
+      // 用户点名要硬编：不许悄悄换软编，否则"我选了硬件"和"我看的是硬件"之间出现缺口。
+      std::printf("encoder_fallback reason=hardware_required_unavailable status=%s\n",
+                  StatusName(status));
+      std::fflush(stdout);
+      return status;
+    }
+    if (!IsOk(status)) {
+      std::printf("encoder_fallback reason=hardware_unavailable status=%s\n", StatusName(status));
+      std::fflush(stdout);
+    }
+  }
+  if (!IsOk(status)) {
+    status = OpenTransform(false);
+    if (!IsOk(status)) {
+      return status;
+    }
   }
 
   ComPtr<ICodecAPI> codec_api;
@@ -343,6 +403,38 @@ void MfH264Encoder::ApplyGopApi() {
               static_cast<unsigned long>(get_hr),
               (SUCCEEDED(set_hr) && SUCCEEDED(get_hr) && stored == config_.keyframe_interval) ? 1
                                                                                             : 0);
+  std::fflush(stdout);
+}
+
+// 码控：硬件 MFT **不认**媒体类型上的 MF_MT_AVG_BITRATE。
+// 2026-12-01 实测：目标 4000 kbps，NVENC 实发 1386 kbps（长稳时 1141）。也就是说在补这段之前，
+// 「同码率比 SSIM」是在拿两份花销完全不同的码流比较，结论必然是错的。
+// 为什么用 PeakConstrainedVBR 而不是 CBR：EncoderConfig 本来就有 target 与 max 两个数
+// （会话层按 1.5 倍给 max），这个模式正好一一对应；CBR 是设置失败时的退化选择。
+void MfH264Encoder::ApplyRateControl(std::uint32_t bitrate_kbps) {
+  if (codec_api_ == nullptr) {
+    return;
+  }
+  const std::uint32_t max_kbps =
+      config_.max_bitrate_kbps > bitrate_kbps ? config_.max_bitrate_kbps : bitrate_kbps;
+  // 顺序有意义：先模式、再 mean/max。部分 MFT 在模式未设时会把 mean 当建议值忽略掉。
+  SetCodecApiUInt32(kCodecApiRateControlMode, kRateControlPeakConstrainedVbr);
+  SetCodecApiUInt32(kCodecApiMeanBitRate, bitrate_kbps * 1000u);
+  SetCodecApiUInt32(kCodecApiMaxBitRate, max_kbps * 1000u);
+  // 回读：设了不等于生效，这条日志是"HDR 式"的证据，也是 A/B 里 kbps_avg 的解释。
+  VARIANT readback;
+  ::VariantInit(&readback);
+  std::uint32_t stored = 0;
+  const HRESULT get_hr = codec_api_->GetValue(&kCodecApiMeanBitRate, &readback);
+  if (SUCCEEDED(get_hr) && readback.vt == VT_UI4) {
+    stored = readback.ulVal / 1000u;
+  }
+  ::VariantClear(&readback);
+  std::printf("encoder_mf rate_control mode=peak_vbr target_kbps=%u max_kbps=%u stored_kbps=%u"
+              " verified=%d hardware=%d\n",
+              static_cast<unsigned>(bitrate_kbps), static_cast<unsigned>(max_kbps),
+              static_cast<unsigned>(stored),
+              (SUCCEEDED(get_hr) && stored == bitrate_kbps) ? 1 : 0, hardware_ ? 1 : 0);
   std::fflush(stdout);
 }
 
@@ -513,6 +605,13 @@ Status MfH264Encoder::Configure(const EncoderConfig& config) {
     return Status::Ok;  // 幂等
   }
 
+  // config_ 必须在 Open() **之前**落地：Open() 要靠 prefer_hardware/require_hardware 决定
+  // 枚举哪一组 MFT。先前这两行放在 Open() 之后，于是 config_ 还是默认值，"要硬编"这件事
+  // 在平台层根本没被看见（日志上表现为 requested=mf_hardware actual=mf_software 且没有回退原因）。
+  config_ = normalized;
+  width_ = normalized.width;
+  height_ = normalized.height;
+
   if (transform_ == nullptr) {
     const Status opened = Open();
     if (!IsOk(opened)) {
@@ -526,18 +625,24 @@ Status MfH264Encoder::Configure(const EncoderConfig& config) {
     pending_ids_.clear();
   }
 
-  config_ = normalized;
-  width_ = normalized.width;
-  height_ = normalized.height;
-
   const Status status = ApplyTypes();
   if (!IsOk(status)) {
+    // 失败时把 HRESULT 打出来：公共 Status 只有 8 个值，"Internal" 背后可能是
+    // MF_E_INVALIDMEDIATYPE / E_FAIL / 驱动专属码，不回看 hr 就只能猜是哪一跳断的。
+    std::printf("encoder_mf apply_types failed status=%s hr=0x%08lX size=%ux%u fps=%u kbps=%u"
+                " hardware=%d\n",
+                StatusName(status), static_cast<unsigned long>(last_hresult_),
+                static_cast<unsigned>(width_), static_cast<unsigned>(height_),
+                static_cast<unsigned>(config_.fps),
+                static_cast<unsigned>(config_.target_bitrate_kbps), hardware_ ? 1 : 0);
+    std::fflush(stdout);
     configured_ = false;
     return status;
   }
   configured_ = true;
-  // SetOutputType 之后才设 GOP：之前设的属性会被这次 SetOutputType 覆盖掉。
+  // SetOutputType 之后才设 GOP 与码控：之前设的属性会被这次 SetOutputType 覆盖掉。
   ApplyGopApi();
+  ApplyRateControl(config_.target_bitrate_kbps);
   return Status::Ok;
 }
 
@@ -784,6 +889,8 @@ Status MfH264Encoder::SetTargetBitrate(std::uint32_t kbps) {
     return restarted;
   }
 
+  // 重配后码控也要重设：ConfigureOutputType 换掉输出类型会清掉 CodecAPI 里的码率。
+  ApplyRateControl(kbps);
   // 重配后解码器需要重新同步：能强制就强制，不能只当作「关键帧能力不足」，不影响码率已生效。
   RequestKeyframe();
   return Status::Ok;
@@ -818,7 +925,10 @@ EncoderCaps MfH264Encoder::caps() const {
   if (shutdown_ || !configured_) {
     return EncoderCaps{};
   }
-  return mf_detail::SoftwareCaps(width_, height_);  // P1 明确只用软件 MFT，不谎报硬编
+  EncoderCaps result = mf_detail::SoftwareCaps(width_, height_);
+  // 只有真的拿到硬编 MFT 才报 hardware=1：上层据此决定要不要进一步协商 4K/H.265。
+  result.hardware = hardware_;
+  return result;
 }
 
 void MfH264Encoder::Shutdown() {

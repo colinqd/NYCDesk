@@ -164,6 +164,10 @@ struct HostConfig {
   bool encoder_caps_known{false};
   // --print-caps：探测并打印本机编码能力后退出的诊断入口（F31 的证据出口）。
   bool print_caps{false};
+  // --encoder：编码器选择。默认 MfSoftware —— 硬件 MFT 只有在 A/B 数字证明更好之后才改默认
+  // （用户 2026-12-01 明确：不要做负优化）。Auto = 优先硬编、拿不到就回退软编，每次回退都打日志。
+  enum class EncoderChoice : std::uint8_t { MfSoftware, MfHardware, Auto };
+  EncoderChoice encoder_choice{EncoderChoice::MfSoftware};
 
   // ---- 降规格：把帧缩到更小的分辨率再编码 ----
   // 为什么在**会话层**决定：链路带宽是外部事实（2026-11-30 用户的家里 WiFi 只有约
