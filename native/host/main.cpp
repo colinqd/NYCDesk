@@ -945,7 +945,7 @@ int main(int argc, char** argv) {
     if (!nycdesk::IsOk(camera_created) || raw_camera == nullptr) {
       // 创建失败不是"拒绝"：仍然把 allow_camera 置真（会话层据此回 denied/error 的差别），
       // 但明确说清本进程没有可用后端 —— 静默降级会让客户端以为对方没有摄像头。
-      std::fprintf(stderr, "host: 摄像头后端创建失败（%s），本机摄像头不可用",
+      std::fprintf(stderr, "host: 摄像头后端创建失败（%s），本机摄像头不可用\n",
                    nycdesk::StatusName(camera_created));
       std::printf("camera_backend ok=0 reason=%s\n", nycdesk::StatusName(camera_created));
       std::fflush(stdout);

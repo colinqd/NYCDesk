@@ -236,15 +236,15 @@ if(NYCDESK_LINUX_CAPTURE)
     decoder_openh264.cpp
     render_cpu.cpp
     local_input_linux.cpp
+    # 被控端摄像头：v4l2 未接，如实 NotSupported（同 local_input_linux.cpp 的处理口径）。
+    # 这一份不是可选件：host/main.cpp 无条件调 CreateCameraBackend，缺了它 Linux 宿主链接不过。
+    camera_backend_linux.cpp
     # TLS（客户端 provider + 服务端 provider + 服务端身份）与设备身份。
     # 身份放在 capture 级：它依赖 OpenSSL，而 transport 级必须保持零外部依赖。
     tls_openssl.cpp
     device_identity_linux.cpp
     # 本用户标准目录（下载目录）：文件互传的默认落盘位置。
     user_dirs_linux.cpp
-    # 摄像头：本版如实报 NotSupported。没有它，host 的 --allow-camera 路径在 Linux 上
-    # 链接失败（符号以前只存在于 win_media/camera_mf.cpp）。
-    camera_linux.cpp
   )
   target_include_directories(nycdesk_linux_capture
     PUBLIC ${NYCDESK_COMMON_INCLUDE}
