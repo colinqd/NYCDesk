@@ -190,6 +190,8 @@ manifest = "protocol/gen/manifest.json"
 #      文件通道默认关闭（宿主必须 --allow-file-transfer）。
 #   全部可选字段缺省 0，老对端行为逐字节不变。上限随 schema 走，不是质量线：dup / ratio /
 #   metrics 三个阈值本轮一个都没动。
+#   d) 被控端摄像头（NYCD-75）：新增五条会话来消息（id 32..35）与三条 CAMERA_* 错误码，
+#      摄像头默认拒绝，宿主必须 --allow-camera。
 schema_rev_max = 21
 
 [secret]

@@ -20,6 +20,52 @@ import "encoding/json"
 // 非法非空值（如 "Foo"）**不做纠正**，原样写出：那是调用方的 bug，不该被悄悄改写。
 // 将来若给枚举加显式 0 值（如 MouseButton 首位加 None），这里会自动写 None，规则不变。
 
+// CameraStreamState 协议枚举（源 [enums].CameraStreamState）。
+type CameraStreamState string
+
+const (
+	// CameraStreamStateStarting Starting
+	CameraStreamStateStarting CameraStreamState = "Starting"
+
+	// CameraStreamStateStreaming Streaming
+	CameraStreamStateStreaming CameraStreamState = "Streaming"
+
+	// CameraStreamStateStopped Stopped
+	CameraStreamStateStopped CameraStreamState = "Stopped"
+
+	// CameraStreamStateDenied Denied
+	CameraStreamStateDenied CameraStreamState = "Denied"
+
+	// CameraStreamStateError Error
+	CameraStreamStateError CameraStreamState = "Error"
+)
+
+// CameraStreamStateValues 按 schema 声明顺序列出全部取值。
+var CameraStreamStateValues = [...]CameraStreamState{CameraStreamStateStarting, CameraStreamStateStreaming, CameraStreamStateStopped, CameraStreamStateDenied, CameraStreamStateError}
+
+// Valid 报告取值是否属于 CameraStreamState（零值 "" 不合法）。
+func (v CameraStreamState) Valid() bool {
+	switch v {
+	case CameraStreamStateStarting, CameraStreamStateStreaming, CameraStreamStateStopped, CameraStreamStateDenied, CameraStreamStateError:
+		return true
+	}
+	return false
+}
+
+// ParseCameraStreamState 把 wire 字符串解析为 CameraStreamState；未知取值返回 false。
+func ParseCameraStreamState(s string) (CameraStreamState, bool) {
+	v := CameraStreamState(s)
+	return v, v.Valid()
+}
+
+// MarshalJSON 把零值写成首个声明成员（CameraStreamStateStarting），保证 wire 上永远是合法枚举值。
+func (v CameraStreamState) MarshalJSON() ([]byte, error) {
+	if v == "" {
+		v = CameraStreamStateStarting
+	}
+	return json.Marshal(string(v))
+}
+
 // Chroma 协议枚举（源 [enums].Chroma）。
 type Chroma string
 

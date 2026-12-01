@@ -222,3 +222,26 @@ id = 28
 retryable = false
 added = true
 doc = "新增：本服务器要求被控端自设配对码，注册请求未带 pair_code（去被控端设码后重试）"
+
+# 被控端摄像头（schema_rev 21）。三条对应三种**完全不同的用户动作**：
+#   NO_DEVICE = 这台机器没有摄像头（换设备或用虚拟摄像头）；
+#   BUSY      = 设备被别的进程占着（关掉那个进程再试，可以重试）；
+#   DENIED    = 被控端没给摄像头授权（去被控端开开关，重试一万次也不会变）。
+# 压成一条 CAMERA_FAILED 会让主控端只能显示"失败"，而这三件事的下一步动作没有任何共同点。
+[error.CAMERA_NO_DEVICE]
+id = 29
+retryable = false
+added = true
+doc = "新增：本机没有可用摄像头（或指定的 camera_id 不存在）"
+
+[error.CAMERA_BUSY]
+id = 30
+retryable = true
+added = true
+doc = "新增：摄像头被占用（MF 打不开设备；关掉占用它的进程后重试可能成功）"
+
+[error.CAMERA_DENIED]
+id = 31
+retryable = false
+added = true
+doc = "新增：被控端未授权摄像头（--allow-camera）；不是链路故障，不许按可重试处理"

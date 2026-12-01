@@ -9,7 +9,7 @@ import (
 	"errors"
 )
 
-// MsgID 协议消息 ID（会话 1..31 与信令 101..112 共享同一空间，全局唯一）。
+// MsgID 协议消息 ID（会话 1..35 与信令 101..112 共享同一空间，全局唯一）。
 type MsgID uint16
 
 const (
@@ -106,6 +106,18 @@ const (
 	// MsgFileCancel FILE_CANCEL：任一端中止传输（原因只用于日志；接收端必须删除 .part）（id=31）
 	MsgFileCancel MsgID = 31
 
+	// MsgCameraList CAMERA_LIST：被控端可用摄像头设备表（会话建立时推一次；未授权时 allowed=false 且表为空）（id=32）
+	MsgCameraList MsgID = 32
+
+	// MsgCameraStart CAMERA_START：请被控端开始推某台摄像头的画面（是否接受由被控端的显式授权决定）（id=33）
+	MsgCameraStart MsgID = 33
+
+	// MsgCameraStop CAMERA_STOP：停止摄像头推流（双向：主控端关窗、被控端本机取消都能发）（id=34）
+	MsgCameraStop MsgID = 34
+
+	// MsgCameraState CAMERA_STATE：摄像头这一路的状态与实测参数（拒绝/错误也走这条，绝不静默）（id=35）
+	MsgCameraState MsgID = 35
+
 	// MsgSignalingRegister REGISTER：设备向信令服务器注册，返回配对码（缺省一次性，自设码长期有效）（id=101）
 	MsgSignalingRegister MsgID = 101
 
@@ -185,6 +197,10 @@ var messageTable = map[MsgID]MessageMeta{
 	MsgFileChunk:               {ID: MsgFileChunk, Name: "file_chunk", Namespace: "session", Direction: "both", Encoding: "json", Doc: "FILE_CHUNK：一段文件数据（≤64 KB，按 offset 严格递增，携带 CRC32C）"},
 	MsgFileDone:                {ID: MsgFileDone, Name: "file_done", Namespace: "session", Direction: "both", Encoding: "json", Doc: "FILE_DONE：发送完毕（整文件大小与 SHA-256；接收端据此校验并原子改名）"},
 	MsgFileCancel:              {ID: MsgFileCancel, Name: "file_cancel", Namespace: "session", Direction: "both", Encoding: "json", Doc: "FILE_CANCEL：任一端中止传输（原因只用于日志；接收端必须删除 .part）"},
+	MsgCameraList:              {ID: MsgCameraList, Name: "camera_list", Namespace: "session", Direction: "server_to_client", Encoding: "json", Doc: "CAMERA_LIST：被控端可用摄像头设备表（会话建立时推一次；未授权时 allowed=false 且表为空）"},
+	MsgCameraStart:             {ID: MsgCameraStart, Name: "camera_start", Namespace: "session", Direction: "client_to_server", Encoding: "json", Doc: "CAMERA_START：请被控端开始推某台摄像头的画面（是否接受由被控端的显式授权决定）"},
+	MsgCameraStop:              {ID: MsgCameraStop, Name: "camera_stop", Namespace: "session", Direction: "both", Encoding: "json", Doc: "CAMERA_STOP：停止摄像头推流（双向：主控端关窗、被控端本机取消都能发）"},
+	MsgCameraState:             {ID: MsgCameraState, Name: "camera_state", Namespace: "session", Direction: "server_to_client", Encoding: "json", Doc: "CAMERA_STATE：摄像头这一路的状态与实测参数（拒绝/错误也走这条，绝不静默）"},
 	MsgSignalingRegister:       {ID: MsgSignalingRegister, Name: "register", Namespace: "signaling", Direction: "client_to_server", Encoding: "json", Doc: "REGISTER：设备向信令服务器注册，返回配对码（缺省一次性，自设码长期有效）"},
 	MsgSignalingLookup:         {ID: MsgSignalingLookup, Name: "lookup", Namespace: "signaling", Direction: "client_to_server", Encoding: "json", Doc: "LOOKUP：凭配对码查询被控设备（一次性码用后即焚、默认 10 分钟过期；自设码长期有效、可重复查询）"},
 	MsgSignalingConnect:        {ID: MsgSignalingConnect, Name: "connect", Namespace: "signaling", Direction: "both", Encoding: "json", Doc: "CONNECT：请求在两端之间建立会话（服务器分配 session_id）"},
@@ -232,6 +248,10 @@ var messageOrder = [...]MsgID{
 	MsgFileChunk,
 	MsgFileDone,
 	MsgFileCancel,
+	MsgCameraList,
+	MsgCameraStart,
+	MsgCameraStop,
+	MsgCameraState,
 	MsgSignalingRegister,
 	MsgSignalingLookup,
 	MsgSignalingConnect,
@@ -266,6 +286,20 @@ func AllMessages() []MessageMeta {
 // Message 是所有协议消息的公共接口：能拿到自己的 MsgID 才能进同一条编解码管线。
 type Message interface {
 	MessageID() MsgID
+}
+
+// CameraDevice 一台可用摄像头（设备表项；被控端只在已授权时上报）
+type CameraDevice struct {
+	CameraID string         `json:"camera_id"`
+	Name     string         `json:"name,omitempty"`
+	Formats  []CameraFormat `json:"formats"`
+}
+
+// CameraFormat 摄像头支持的一种输出格式（宽高 + 该尺寸下的最大帧率）
+type CameraFormat struct {
+	Width  uint16 `json:"width"`
+	Height uint16 `json:"height"`
+	MaxFPS uint16 `json:"max_fps"`
 }
 
 // Candidate 候选地址（ICE-like）：信令交换的直连候选，主控端按 priority 降序尝试
@@ -1072,6 +1106,89 @@ func (m *FileCancel) Validate() error {
 	return nil
 }
 
+// CameraList 对应 session.camera_list（id=32，direction=server_to_client，encoding=json）。
+type CameraList struct {
+	Allowed bool           `json:"allowed"`
+	Cameras []CameraDevice `json:"cameras"`
+}
+
+// MessageID 实现 Message 接口。
+func (m *CameraList) MessageID() MsgID { return MsgCameraList }
+
+// Validate 校验必填字段（schema 中 required=true 的字段）。
+func (m *CameraList) Validate() error {
+	if m == nil {
+		return errors.New("camera_list: nil message")
+	}
+	return nil
+}
+
+// CameraStart 对应 session.camera_start（id=33，direction=client_to_server，encoding=json）。
+type CameraStart struct {
+	CameraID string `json:"camera_id,omitempty"`
+	Width    uint16 `json:"width"`
+	Height   uint16 `json:"height"`
+	FPS      uint16 `json:"fps"`
+	Kbps     uint32 `json:"kbps"`
+}
+
+// MessageID 实现 Message 接口。
+func (m *CameraStart) MessageID() MsgID { return MsgCameraStart }
+
+// Validate 校验必填字段（schema 中 required=true 的字段）。
+func (m *CameraStart) Validate() error {
+	if m == nil {
+		return errors.New("camera_start: nil message")
+	}
+	return nil
+}
+
+// CameraStop 对应 session.camera_stop（id=34，direction=both，encoding=json）。
+type CameraStop struct {
+	CameraID string `json:"camera_id"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+// MessageID 实现 Message 接口。
+func (m *CameraStop) MessageID() MsgID { return MsgCameraStop }
+
+// Validate 校验必填字段（schema 中 required=true 的字段）。
+func (m *CameraStop) Validate() error {
+	if m == nil {
+		return errors.New("camera_stop: nil message")
+	}
+	if m.CameraID == "" {
+		return errors.New("camera_stop: field camera_id is required")
+	}
+	return nil
+}
+
+// CameraState 对应 session.camera_state（id=35，direction=server_to_client，encoding=json）。
+type CameraState struct {
+	State     CameraStreamState `json:"state"`
+	CameraID  string            `json:"camera_id,omitempty"`
+	ErrorCode string            `json:"error_code,omitempty"`
+	Message   string            `json:"message,omitempty"`
+	Width     uint16            `json:"width"`
+	Height    uint16            `json:"height"`
+	FPS       uint16            `json:"fps"`
+	Kbps      uint32            `json:"kbps"`
+}
+
+// MessageID 实现 Message 接口。
+func (m *CameraState) MessageID() MsgID { return MsgCameraState }
+
+// Validate 校验必填字段（schema 中 required=true 的字段）。
+func (m *CameraState) Validate() error {
+	if m == nil {
+		return errors.New("camera_state: nil message")
+	}
+	if !m.State.Valid() {
+		return errors.New("camera_state: field state must be a valid CameraStreamState")
+	}
+	return nil
+}
+
 // SignalingRegister 对应 signaling.register（id=101，direction=client_to_server，encoding=json）。
 type SignalingRegister struct {
 	DeviceID     string      `json:"device_id"`
@@ -1391,6 +1508,14 @@ func NewMessage(id MsgID) Message {
 		return &FileDone{}
 	case MsgFileCancel:
 		return &FileCancel{}
+	case MsgCameraList:
+		return &CameraList{}
+	case MsgCameraStart:
+		return &CameraStart{}
+	case MsgCameraStop:
+		return &CameraStop{}
+	case MsgCameraState:
+		return &CameraState{}
 	case MsgSignalingRegister:
 		return &SignalingRegister{}
 	case MsgSignalingLookup:

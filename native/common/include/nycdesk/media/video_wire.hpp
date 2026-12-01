@@ -10,7 +10,9 @@
 #define NYCDESK_MEDIA_VIDEO_WIRE_HPP_
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
+#include <cstddef>
 #include <optional>
 #include <vector>
 
@@ -37,10 +39,16 @@ bool LooksLikeMediaPacket(ByteSpan /*bytes*/) noexcept;
 //   * Busy（发送队列满）做 ≤5 次、间隔 1ms 的有限重试；仍失败则**原样返回 Busy**，
 //     由调用方决定丢弃并计入丢帧统计（本函数不吞错误，也不无限阻塞）。
 // display_id 自 schema v3 起进入 MediaHeader（offset 18），随每个分片一起发送。
+// stream_id 自 schema_rev 21 起必须由调用方**显式**给出：0 = 桌面，1 = 摄像头。
+// 不给默认值是有意的 —— 第二路流忘记填时，默认 0 会让摄像头帧混进桌面流，客户端
+// 拿它去解桌面解码器，画面不是花屏就是整个断掉，而线上没有任何字段能指认这个错误。
 Status SendEncodedFrame(transport::Channel& /*channel*/, const EncodedPacket& /*packet*/,
                         std::uint32_t /*frame_id*/, std::uint32_t /*timestamp_ms*/,
-                        std::uint16_t /*display_id*/);
+                        std::uint16_t /*display_id*/, std::uint8_t /*stream_id*/);
 
+// 每路流各一份接收计数。为什么必须分路：客户端上报的 rate feedback 决定被控端**桌面**
+// 码率，把摄像头流量算进 recv_bytes 等于告诉被控端"链路凭空变宽了"——桌面该降档时不降，
+// 反过来摄像头把链路吃满时桌面也降不下来。两路流的诊断行同理，混在一起就没法读。
 struct VideoRecvStats {
   std::uint64_t frames{0};          // 成功取出并交给解码器的整帧数
   std::uint64_t bytes{0};           // 上述整帧的 Annex-B 字节数
@@ -83,18 +91,26 @@ class VideoReceiver {
   Status Push(ByteSpan /*packet*/);
 
   // 取一帧已拼好的 Annex-B；没有返回 false。
-  // header 回填该帧的包头（timestamp_ms 供解码器 pts 使用，frame_id/keyframe 供对账）。
+  // header 回填**该帧自己的**包头（stream_id 决定解到哪一路，timestamp_ms 供解码器 pts 使用）。
   bool TakeFrame(std::vector<std::uint8_t>* /*assembled*/, protocol::MediaHeader* /*header*/);
 
-  // 组帧器要求「立刻重同步」时返回触发请求的帧号（0 = 无具体帧号，例如会话重置）。
+  // 组帧器要求「立刻重同步」时返回触发请求的流号与帧号（frame_id 0 = 无具体帧号，例如会话重置）。
   // 为什么暴露在收包封装上而不是让上层自己拿 FrameAssembler：组帧器的判定必须只有一份，
   // 而把它变成线上消息的那一层（PeerSession）只认识 VideoReceiver。
   // 组帧器不认识协议消息 —— 它只说「要重同步」，说什么话由会话层决定。
-  std::optional<std::uint32_t> PollKeyframeRequest();
+  std::optional<KeyframeRequest> PollKeyframeRequest();
 
   const VideoRecvStats& stats() const noexcept { return stats_; }
 
+  // 单路流的统计。流号超出槽位（协议只定义 0/1/2）时退回全量：那种流号本来就会被
+  // 组帧器判成未知流丢弃，不该让调用方拿到一份"看起来正常"的空账本。
+  const VideoRecvStats& stream_stats(std::uint8_t /*stream_id*/) const noexcept;
+
  private:
+  static constexpr std::size_t kStreamSlots = 4;
+
+  VideoRecvStats& StreamSlots(std::uint8_t /*stream_id*/) noexcept;
+
   SteadyClock clock_;
   FrameAssembler assembler_;
   VideoRecvStats stats_;
@@ -109,6 +125,7 @@ class VideoReceiver {
    * "序号重新计数"造成的天文数字误差。1 秒的跳空（30）远在阈值内，真丢包照常被记。
    */
   static constexpr std::uint32_t kMaxPlausibleGap = 300;
+  std::array<VideoRecvStats, kStreamSlots> stream_stats_{};
 };
 
 }  // namespace media

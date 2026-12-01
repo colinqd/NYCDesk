@@ -37,7 +37,7 @@ bool LooksLikeMediaPacket(ByteSpan bytes) noexcept {
 
 Status SendEncodedFrame(transport::Channel& channel, const EncodedPacket& packet,
                         std::uint32_t frame_id, std::uint32_t timestamp_ms,
-                        std::uint16_t display_id) {
+                        std::uint16_t display_id, std::uint8_t stream_id) {
   if (packet.data == nullptr || packet.size == 0) {
     return Status::InvalidArgument;
   }
@@ -69,6 +69,7 @@ Status SendEncodedFrame(transport::Channel& channel, const EncodedPacket& packet
     header.frag_total = static_cast<std::uint16_t>(total);
     header.timestamp_ms = timestamp_ms;
     header.display_id = display_id;
+    header.stream_id = stream_id;
 
     const std::array<std::uint8_t, protocol::kMediaHeaderSize> packed =
         protocol::PackMediaHeader(header);
@@ -89,6 +90,20 @@ Status SendEncodedFrame(transport::Channel& channel, const EncodedPacket& packet
 }
 
 VideoReceiver::VideoReceiver() : assembler_(AssemblerConfig{}, clock_) {}
+
+VideoRecvStats& VideoReceiver::StreamSlots(std::uint8_t stream_id) noexcept {
+  if (stream_id >= kStreamSlots) {
+    return stats_;  // 未知流号：组帧器会拒收，这里也不给它造账本
+  }
+  return stream_stats_[stream_id];
+}
+
+const VideoRecvStats& VideoReceiver::stream_stats(std::uint8_t stream_id) const noexcept {
+  if (stream_id >= kStreamSlots) {
+    return stats_;
+  }
+  return stream_stats_[stream_id];
+}
 
 Status VideoReceiver::Push(ByteSpan packet) {
   if (!LooksLikeMediaPacket(packet)) {
@@ -119,6 +134,9 @@ Status VideoReceiver::Push(ByteSpan packet) {
     have_last_frame_id_ = true;
   } else if (result.status == AssemblyStatus::Dropped) {
     ++stats_.dropped;
+    if (header.stream_id < kStreamSlots) {
+      ++stream_stats_[header.stream_id].dropped;  // 未知流没有归属，只记全量
+    }
     if (result.reason == DropReason::NoData || result.reason == DropReason::Overflow ||
         result.reason == DropReason::TotalMismatch) {
       ++stats_.assemble_errors;
@@ -126,6 +144,8 @@ Status VideoReceiver::Push(ByteSpan packet) {
   }
   // 四类丢弃计数直接搬组帧器那一份：组帧器是唯一真相，这里不另攒一份。
   // 上层要能一眼分清「链路把片丢了」还是「我们拒收了」，两者的处置方向完全不同。
+  // 四类丢弃照搬组帧器那一份：组帧器是唯一真相，这里不另攒一份。全量与单路都搬，
+  // 因为组帧器按流分了账（摄像头的一次超时不该显示成桌面丢帧）。
   const AssemblyDropCounters& drops = assembler_.drop_counters();
   stats_.dropped_overflow = drops.overflow;
   stats_.dropped_timeout = drops.timeout;
@@ -137,10 +157,20 @@ Status VideoReceiver::Push(ByteSpan packet) {
   //   dropped_stream 不进任何一类：那是别的流的数据，本来就不该收。
   stats_.late_dropped = drops.timeout + drops.mismatch;
   stats_.superseded = drops.overflow;
+  for (std::size_t i = 0; i < kStreamSlots; ++i) {
+    const AssemblyDropCounters& one = assembler_.drop_counters(static_cast<std::uint8_t>(i));
+    stream_stats_[i].dropped_overflow = one.overflow;
+    stream_stats_[i].dropped_timeout = one.timeout;
+    stream_stats_[i].dropped_mismatch = one.mismatch;
+    stream_stats_[i].dropped_stream = one.stream;
+    // 单路口径也要有同样的五类归口，否则「开摄像头后桌面 late_dropped 变了」无从判断。
+    stream_stats_[i].late_dropped = one.timeout + one.mismatch;
+    stream_stats_[i].superseded = one.overflow;
+  }
   return Status::Ok;
 }
 
-std::optional<std::uint32_t> VideoReceiver::PollKeyframeRequest() {
+std::optional<KeyframeRequest> VideoReceiver::PollKeyframeRequest() {
   return assembler_.PollKeyframeRequest();
 }
 
@@ -153,11 +183,15 @@ bool VideoReceiver::TakeFrame(std::vector<std::uint8_t>* assembled, protocol::Me
     return false;
   }
   *assembled = std::move(frame->payload);
-  *header = completed_header_;
+  *header = frame->header;
+  VideoRecvStats& stream = StreamSlots(header->stream_id);
   ++stats_.frames;
   stats_.bytes += assembled->size();
+  ++stream.frames;
+  stream.bytes += assembled->size();
   if (frame->keyframe) {
     ++stats_.keyframes;
+    ++stream.keyframes;
   }
   return true;
 }

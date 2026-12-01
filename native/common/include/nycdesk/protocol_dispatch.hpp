@@ -158,6 +158,60 @@ inline FileMessageKind ClassifyFileMessage(const json::Value& root) noexcept {
   return FileMessageKind::None;
 }
 
+// 摄像头族（schema_rev 21）。四条消息的判别键刻意不重叠，而且都**不依赖可选键存在**：
+//   * camera_list  —— `cameras`（本协议里唯一的摄像头表键）；
+//   * camera_state —— `state` 的**取值**能按 CameraStreamState 解析。session.lock_state 也带
+//     `state`，但两组 wire 名不相交（Locked/Unlocked vs Starting/Streaming/Stopped/Denied/
+//     Error），所以这不是"看起来像"，而是穷举后的唯一解释；
+//   * camera_start —— `width` + `height` 同现，且**排除 session.start**（它同样带 width/height，
+//     是会话建立时描述采集尺寸）。漏了这条排除，START 会被当 camera_start 吃掉，
+//     主控端从此收不到 cursor_baked/屏表，摄像头请求也根本没有处理器 —— 两边都静默。
+//   * camera_stop  —— 带 `camera_id` 且**没有** width/height。判据与 start 互斥。
+//
+// 为什么 camera_start.camera_id 不能参与判别：它是可选的（空 = 任选第一台），而生成器
+// 对空字符串**直接省略该键**。用「有没有 camera_id」判会让「任选第一台」这条最常见的
+// 请求在线上消失（宿主侧表现为收到了却又"不是任何消息"）。
+inline bool IsCameraListJson(const json::Value& root) noexcept {
+  return root.IsObject() && root.Find("cameras") != nullptr;
+}
+
+inline bool IsCameraStateJson(const json::Value& root) noexcept {
+  if (!root.IsObject()) {
+    return false;
+  }
+  const json::Value* state = root.Find("state");
+  if (state == nullptr) {
+    return false;
+  }
+  // state 必须是 CameraStreamState 的 wire 名：自由文本（未来某条别的状态消息）留在别处。
+  std::string_view text;
+  if (!state->AsString(&text)) {
+    return false;
+  }
+  CameraStreamState parsed{};
+  return ParseCameraStreamState(text, &parsed);
+}
+
+inline bool IsCameraStartJson(const json::Value& root) noexcept {
+  if (!root.IsObject()) {
+    return false;
+  }
+  // session.start 也带 width/height（会话建立时描述采集尺寸）：必须按它的必填键排除，
+  // 否则 START 会被这条吃掉（实测：主控端再也收不到 cursor_baked 与屏表）。
+  if (root.Find("session_id") != nullptr || root.Find("role") != nullptr ||
+      root.Find("profile") != nullptr) {
+    return false;
+  }
+  return root.Find("width") != nullptr && root.Find("height") != nullptr;
+}
+
+inline bool IsCameraStopJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("camera_id") == nullptr) {
+    return false;
+  }
+  return root.Find("width") == nullptr && root.Find("height") == nullptr;
+}
+
 // stats（id=8）的判别：`fps` + `bitrate_kbps` 同现，且**排除** input_stats
 // （后者带 applied / dropped_stale，见 IsInputStatsJson）与视频反馈。
 //

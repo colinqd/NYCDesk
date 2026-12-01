@@ -57,7 +57,7 @@ BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 
 #     "file" 消息：六个动作的必填字段完全不同（offer 要 size+sha、chunk 要 offset+data+crc、
 #     accept 要窗口），合成一条会让「这条到底是请求还是数据」靠字段是否存在来猜 —— 正是
 #     protocol_dispatch.hpp 文件头记录过的那种判别漂移。
-SESSION_COUNT = 31
+SESSION_COUNT = 35
 # 信令消息 id 101..112：7 条请求/推送（register/lookup/connect/candidate/relay/ping/error）
 # + 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/ping_reply）。
 # 数量只在这里声明一次：validate() 用它拦截「漏加 / 多加了消息但没改计数」的漂移。
@@ -69,7 +69,7 @@ MESSAGE_COUNT = SESSION_COUNT + SIGNALING_COUNT
 # 客户端要报一个码就必须在这里登记，否则 App 只能自己编字符串。
 # schema_rev 17 起 27 条：PAIR_CODE_TAKEN（register 的拒绝原因，被控端据此换码而不是静默降级）。
 # schema_rev 18 起 28 条：PAIR_CODE_REQUIRED（服务端不再替被控端生成随机码时，无码注册的拒绝原因）。
-ERROR_COUNT = 28
+ERROR_COUNT = 31
 NEW_ERROR_NAMES = (
     "VERSION_UNSUPPORTED",
     "PAIR_CODE_INVALID",

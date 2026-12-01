@@ -10,6 +10,9 @@
 //     另有一条绝对寿命上限兜住「刚好不超时地挤牙膏」的对端；
 //   * 上限：分片数上限由单帧字节上限**推导**（AssemblerConfig::max_fragments），
 //     在飞字节超预算时丢最旧的那一帧（见 frame_assembler.cpp 的 EnforceBudget）；
+//   * 多流并行：每个已知 stream_id 有**独立的**重组状态（当前帧 / 已交付帧号 / NACK 节拍）。
+//     桌面（0）与摄像头（1）走同一条通道，两路帧交错到达；单槽状态会把它们判成
+//     「同帧 frag_total 突变」或 TooOld，两路同时花屏。这不是前瞻设计，是第二路流的前提；
 //   * 未知流：stream_id 超出协议定义的流号，直接丢弃并计数 —— 否则一个乱发流号的对端
 //     会在会话层造出无数组帧器；
 //   * TooOld：迟到的旧帧不许顶掉正在重组的新帧；
@@ -21,6 +24,7 @@
 #define NYCDESK_COMMON_FRAME_ASSEMBLER_HPP_
 
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <vector>
 
@@ -60,8 +64,9 @@ struct AssemblerConfig {
   // 这道闸只兜「上层长期不取帧」的意外，正常路径永远碰不到。
   std::uint32_t max_in_flight_bytes{2u * max_frame_bytes};
 
-  // 已知媒体流的序号上限：协议只定义 0/1（host→client）与 2（client→host），见
+  // 已知媒体流的序号上限：协议只定义 0/1（host→client 桌面 0 / 摄像头 1）与 2（client→host），见
   // session/peer_session.hpp:40。更大的 stream_id 属于未知流，丢弃并计数。
+  // 每个流一份重组状态，所以这个数字同时是状态数组的上限（实现里另夹到 255）。
   std::uint8_t max_known_stream_id{2};
 };
 
@@ -97,6 +102,9 @@ struct AssemblyDropCounters {
 
 struct AssemblyResult {
   AssemblyStatus status{AssemblyStatus::Incomplete};
+  // 这次判定的流号：丢弃计数要能按路归账（摄像头流的一次超时不该被当成桌面丢帧，
+  // 那会让被控端在用户只是开摄像头时把桌面降档）。
+  std::uint8_t stream_id{0};
   std::uint32_t frame_id{0};
   bool keyframe{false};
   DropReason reason{DropReason::None};
@@ -105,7 +113,18 @@ struct AssemblyResult {
 struct AssembledFrame {
   std::uint32_t frame_id{0};
   bool keyframe{false};
+  // 整帧的包头（末片的那一份）：stream_id 决定这帧属于哪一路（0 桌面 / 1 摄像头），
+  // timestamp_ms 是解码器 pts 的唯一来源。两者都**不能**由调用方另存一份「最近一次包头」——
+  // 两路交错时那份「最近」会属于另一路。
+  protocol::MediaHeader header{};
   std::vector<std::uint8_t> payload;
+};
+
+// 上层应请求关键帧时返回的内容。stream_id 必须在线上原样带走（session.keyframe_request
+// 有 stream_id 字段）：对桌面流请求 IDR，救不了断掉参考链的摄像头流。
+struct KeyframeRequest {
+  std::uint8_t stream_id{0};
+  std::uint32_t frame_id{0};
 };
 
 class FrameAssembler {
@@ -117,8 +136,8 @@ class FrameAssembler {
   // 缺片列表（同一帧内按 index 升序）；无需 NACK 时返回 nullopt。
   std::optional<std::vector<std::uint16_t>> PollNack(std::uint64_t now_us);
 
-  // 上层应请求关键帧时返回 frame_id（随后清空）。
-  std::optional<std::uint32_t> PollKeyframeRequest();
+  // 上层应请求关键帧时返回 (stream_id, frame_id)（随后清空）；同一路只保留一条待发请求。
+  std::optional<KeyframeRequest> PollKeyframeRequest();
 
   // 取走已拼好的完整帧；没有则 nullopt。
   std::optional<AssembledFrame> TakeFrame();
@@ -127,15 +146,20 @@ class FrameAssembler {
   void Reset(DropReason reason);
 
   DropReason last_reset_reason() const noexcept { return last_reset_reason_; }
-  bool has_open_frame() const noexcept { return current_.has_value(); }
+  bool has_open_frame() const noexcept { return HasOpenFrame(); }
 
   // 生命周期内累计的四类丢弃次数（Reset 不清零：这是诊断量，不是会话状态）。
   const AssemblyDropCounters& drop_counters() const noexcept { return drop_counters_; }
+
+  // 单路流自己的四类丢弃次数。未知流的丢弃没有归属，只记在总量里。
+  const AssemblyDropCounters& drop_counters(std::uint8_t stream_id) const noexcept;
 
  private:
   struct Frame {
     std::uint32_t frame_id{0};
     bool keyframe{false};
+    // 首片带来的包头：拼完之后随 AssembledFrame 一起交给上层（stream_id/timestamp_ms）。
+    protocol::MediaHeader header{};
     std::uint16_t frag_total{0};
     std::uint16_t received{0};
     std::uint64_t open_us{0};
@@ -145,25 +169,39 @@ class FrameAssembler {
     std::vector<std::vector<std::uint8_t>> parts;
   };
 
-  void RequestKeyframe(std::uint32_t frame_id);
+  // 每路流一份状态。为什么不是一张 map：流号空间是协议的封闭小整数（0..max_known_stream_id），
+  // 数组既没有分配抖动，也让「未知流」这件事在入口一次判掉。
+  struct StreamState {
+    std::optional<Frame> current;
+    // 记住已交付的最大 frame_id：帧已拼完但还有分片迟到时，必须能判 TooOld 而不是
+    // 把它当成「新帧」重新拼一遍（否则同一帧会被交付两次，上层花屏）。
+    std::uint32_t last_completed_frame_id{0};
+    bool has_completed{false};
+    std::uint64_t next_nack_us{0};
+    // 这一路自己的丢弃账本（总量是各路之和 + 未知流）。
+    AssemblyDropCounters drops;
+  };
+
+  void RequestKeyframe(std::uint8_t stream_id, std::uint32_t frame_id);
+  // 一次丢弃同时记进全量与（若属某一路）该路账本。nullptr = 没有归属（未知流）。
+  void RecordDrop(DropReason reason, StreamState* stream);
   void ExpireIfStale(std::uint64_t now_us);
-  void StartFrame(const protocol::MediaHeader& header, std::uint64_t now_us);
+  void StartFrame(StreamState& stream, const protocol::MediaHeader& header, std::uint64_t now_us);
   void EnforceBudget();
   std::uint64_t HeldBytes() const noexcept;
   std::uint64_t NackIntervalUs() const;
+  bool HasOpenFrame() const noexcept;
+  StreamState& StateFor(std::uint8_t stream_id) { return streams_[stream_id]; }
 
   AssemblerConfig config_;
   Clock& clock_;
-  std::optional<Frame> current_;
-  std::optional<AssembledFrame> ready_;
-  std::optional<std::uint32_t> pending_keyframe_;
-  std::uint64_t next_nack_us_{0};
+  std::vector<StreamState> streams_;
+  // 已拼好待取走的帧。队列（不是单槽）：两路流可能在同一次 Pump 里先后拼完，
+  // 单槽会让后完成的那一帧把前一帧顶掉，而前一帧已经计入「完成」计数。
+  std::deque<AssembledFrame> ready_;
+  std::deque<KeyframeRequest> pending_keyframes_;
   DropReason last_reset_reason_{DropReason::None};
   AssemblyDropCounters drop_counters_;
-  // 记住已交付的最大 frame_id：帧已拼完但还有分片迟到时，必须能判 TooOld 而不是
-  // 把它当成「新帧」重新拼一遍（否则同一帧会被交付两次，上层花屏）。
-  std::uint32_t last_completed_frame_id_{0};
-  bool has_completed_{false};
 };
 
 }  // namespace nycdesk

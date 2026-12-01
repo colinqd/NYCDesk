@@ -21,6 +21,7 @@
 #include "nycdesk/media/frame_scale.hpp"
 #include "nycdesk/media/region_filter.hpp"
 #include "nycdesk/media/text_mask.hpp"
+#include "nycdesk/media/camera.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/session/session_control.hpp"
@@ -189,6 +190,14 @@ struct HostConfig {
   // 非空：会话建立后主动把这份文件发给主控端（host → client）。传完就收工退出，
   // 这是 e2e 与诊断的口径（常驻宿主不会自己发文件）。
   std::string send_file;
+  // ---- 摄像头（schema_rev 21）：被控端第二路流 ----
+  //
+  // 默认**拒绝**。摄像头是隐私设备：用户没有显式 --allow-camera 时，宿主要在收到
+  // camera_start 时回 denied、打一行 camera_denied，并且**连设备表都不枚举**
+  // （设备表本身就是「这台机器有几台摄像头」这条隐私）。
+  bool allow_camera{false};
+  // 平台后端（由壳注入）。空 = 本平台没有摄像头实现；--camera-synthetic 时壳注入合成后端。
+  media::CameraBackend* camera_backend{nullptr};
 
   // ---- 故障注入：跳过 [from, from+count) 这些帧不发送 ----
   // 只服务 --keyframe-selftest：要证明「组帧器请求 → 线上 keyframe_request → 编码器强制
