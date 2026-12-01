@@ -167,6 +167,7 @@ const GUID kCodecApiForceKeyFrame = CODECAPI_AVEncVideoForceKeyFrame;
 const GUID kCodecApiLowLatency = CODECAPI_AVEncCommonLowLatency;
 const GUID kCodecApiBPictureCount = CODECAPI_AVEncMPVDefaultBPictureCount;
 const GUID kCodecApiRealTime = CODECAPI_AVEncCommonRealTime;
+const GUID kCodecApiGopSize = CODECAPI_AVEncMPVGOPSize;
 
 // ---------------------------------------------------------------------------
 // 编码器实现
@@ -208,6 +209,7 @@ class MfH264Encoder final : public VideoEncoder {
   Status PumpOutput();
   Status AppendPacket(const std::uint8_t* data, std::size_t size, IMFSample* sample);
   void ApplyCodecSettings();
+  void ApplyGopApi();
   void SetCodecApiBool(const GUID& api, bool value);
   void SetCodecApiUInt32(const GUID& api, std::uint32_t value);
   void DrainOutputs();
@@ -301,6 +303,47 @@ void MfH264Encoder::ApplyCodecSettings() {
   SetCodecApiBool(kCodecApiLowLatency, true);
   SetCodecApiUInt32(kCodecApiBPictureCount, 0);
   SetCodecApiBool(kCodecApiRealTime, true);
+}
+
+// GOP 只能通过 CodecAPI 设，而且必须在 SetOutputType **之后**、ProcessInput 之前：
+// 媒体类型上的 MF_MT_MAX_KEYFRAME_SPACING 实测无效（2026-12-01 现场：设 250 后仍每 30 帧
+// 一颗 IDR），说明这条 MFT 只认 CodecAPI。设完必须回读确认，再回读失败也照样往下走 ——
+// 「设了就当成了」会让"IDR 开销"这类结论全建立在假象上。
+void MfH264Encoder::ApplyGopApi() {
+  if (codec_api_ == nullptr) {
+    std::printf("encoder_mf gop_api=no_codec_api interval=%u\n",
+                static_cast<unsigned>(config_.keyframe_interval));
+    return;
+  }
+  const GUID api = kCodecApiGopSize;
+  if (FAILED(codec_api_->IsSupported(&api))) {
+    std::printf("encoder_mf gop_api=unsupported interval=%u\n",
+                static_cast<unsigned>(config_.keyframe_interval));
+    return;
+  }
+  VARIANT variant;
+  ::VariantInit(&variant);
+  variant.vt = VT_UI4;
+  variant.ulVal = config_.keyframe_interval;
+  const HRESULT set_hr = codec_api_->SetValue(&api, &variant);
+  ::VariantClear(&variant);
+  // 回读：SetValue 返回 S_OK 不代表生效（很多 MFT 对不认识的属性也回 S_OK）。
+  VARIANT readback;
+  ::VariantInit(&readback);
+  const HRESULT get_hr = codec_api_->GetValue(&api, &readback);
+  std::uint32_t stored = 0;
+  if (SUCCEEDED(get_hr) && readback.vt == VT_UI4) {
+    stored = readback.ulVal;
+  }
+  ::VariantClear(&readback);
+  std::printf("encoder_mf gop_api=set interval=%u set_hr=0x%08lX stored=%u get_hr=0x%08lX "
+              "verified=%d\n",
+              static_cast<unsigned>(config_.keyframe_interval),
+              static_cast<unsigned long>(set_hr), static_cast<unsigned>(stored),
+              static_cast<unsigned long>(get_hr),
+              (SUCCEEDED(set_hr) && SUCCEEDED(get_hr) && stored == config_.keyframe_interval) ? 1
+                                                                                            : 0);
+  std::fflush(stdout);
 }
 
 Status MfH264Encoder::ConfigureOutputType(std::uint32_t bitrate_kbps) {
@@ -493,6 +536,8 @@ Status MfH264Encoder::Configure(const EncoderConfig& config) {
     return status;
   }
   configured_ = true;
+  // SetOutputType 之后才设 GOP：之前设的属性会被这次 SetOutputType 覆盖掉。
+  ApplyGopApi();
   return Status::Ok;
 }
 

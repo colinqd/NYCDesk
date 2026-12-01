@@ -59,6 +59,8 @@ add_library(nycdesk_common STATIC
   # 降规格的尺寸决策（--max-width / --scale）：纯数学 + 偶数对齐，平台层只负责 Stretch
   # 那一步；两个平台必须得出同一个目标尺寸，所以判定只能在 common。
   src/media/frame_scale.cpp
+  src/media/feedback_gate.cpp
+  src/media/config_trace.cpp
   src/session/inject_gate.cpp
   # 拥塞自适应（schema_rev 18）：接收端反馈 → 目标码率/帧率/分辨率。纯逻辑，
   # 判据（降级顺序、迟滞、升档上限）必须两个平台同一份。

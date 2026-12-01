@@ -102,6 +102,13 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/frame_scale_test.cpp
   # 拥塞自适应的 AIMD 判据（降级顺序 / 迟滞带 / 升档上限）。
   ${NYCDESK_TEST_DIR}/adaptive_rate_test.cpp
+  # 反馈样本要不要当真（2026-11-30 P0）：静止态/空闲窗口的样本一律无信息，否则静止桌面
+  # 会被自己的心跳反馈一路降档。判据抽成纯函数就是为了能在这里被钉住。
+  ${NYCDESK_TEST_DIR}/feedback_gate_test.cpp
+  # 确定性丢包（2%）：不用 netem，丢包注入只活在测试二进制里。
+  ${NYCDESK_TEST_DIR}/loss_injection_test.cpp
+  # 生效参数的三级诊断（设置值 → 生效值 → 实际输出）：用户定位"200 kbps"时缺的那一行。
+  ${NYCDESK_TEST_DIR}/config_trace_test.cpp
   ${NYCDESK_TEST_DIR}/srp6a_test.cpp
   ${NYCDESK_TEST_DIR}/srp_handshake_test.cpp
   # 传输层的"对端要不要配对"判别（2026-11-30 P0）：先收到业务帧 → NotRequired，
@@ -143,7 +150,7 @@ set(NYCDESK_TEST_SOURCES
 )
 
 add_executable(nycdesk_tests ${NYCDESK_TEST_SOURCES})
-target_include_directories(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR})
+target_include_directories(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support)
 # pin_store 的并发首连用例用 std::thread 制造竞争；POSIX 线程模型下需要 -pthread。
 find_package(Threads REQUIRED)
 # 平台 net 实现（socket_win.cpp）要一起编进测试二进制：socket_loopback 用例验的是

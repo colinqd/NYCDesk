@@ -17,6 +17,14 @@ data class SessionTargets(
     val fps: Int = 0,
     val width: Int = 0,
     val height: Int = 0,
+    /**
+     * 当前分辨率档位的**码率地板**（schema_rev 20 追加的 `adaptive_floor_kbps`）。
+     *
+     * 为什么要在面板上说这件事：目标码率停在 1200 时用户分不清"链路好了"还是"被地板挡着"，
+     * 而这两者的处置完全不同（前者不用管，后者要降分辨率或换 --max-width）。
+     * 0 = 老被控端没报这个字段。
+     */
+    val floorKbps: Int = 0,
 ) {
     /** 有任何一个维度非 0 就说明被控端真的在做自适应（全 0 = 未启用）。 */
     val active: Boolean get() = kbps > 0 || fps > 0 || width > 0 || height > 0
@@ -34,13 +42,20 @@ data class SessionTargets(
             fps = clampU16(body["target_fps"]),
             width = clampU16(body["target_width"]),
             height = clampU16(body["target_height"]),
+            floorKbps = clampU32(body["adaptive_floor_kbps"]),
         )
 
-        private fun clampU16(value: Any?): Int = clampNumber(value, 65_535)
+        private fun clampU16(value: Any?): Int = clampStatNumber(value, 65_535)
 
-        private fun clampU32(value: Any?): Int = clampNumber(value, Int.MAX_VALUE)
+        private fun clampU32(value: Any?): Int = clampStatNumber(value, Int.MAX_VALUE)
 
-        private fun clampNumber(value: Any?, max: Int): Int {
+        /**
+         * 把 wire 上任意 JSON 数字收敛到 [0, max]。
+         *
+         * 刻意宽容：一个 `ClassCastException` 会让整条 stats 丢掉，面板就永远停在旧值。
+         * 放在这里而不是各字段类里各写一份 —— 两个类各抄一遍就是 dup 门禁的净增负担。
+         */
+        internal fun clampStatNumber(value: Any?, max: Int): Int {
             val n = when (value) {
                 is Int -> value.toLong()
                 is Long -> value

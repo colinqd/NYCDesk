@@ -21,11 +21,17 @@ class MsgVideoFeedbackTest {
     }
 
     @Test
-    fun feedback_carriesExactlyTheSixContractKeys() {
+    fun feedback_carriesExactlyTheContractKeys() {
+        // schema_rev 20 起多了两个**可选**字段：`idle_ms` 与 `partial_frame_drops`。
+        // 有了它们，被控端才能分清"我们没发"与"链路丢了"（2026-11-30 P0 的根因就在这一条）。
+        // 契约键仍是 recv_bytes + interval_ms（对端按这两个键判别消息类型）。
         val map = body(Msg.videoFeedback(recvBytes = 12_345L, intervalMs = 1_004L,
             recvFrames = 30L, lostFrames = 2L, rttMs = 41, streamId = 0))
         assertEquals(
-            setOf("recv_bytes", "interval_ms", "recv_frames", "lost_frames", "rtt_ms", "stream_id"),
+            setOf(
+                "recv_bytes", "interval_ms", "recv_frames", "lost_frames", "rtt_ms", "stream_id",
+                "idle_ms", "partial_frame_drops", "late_dropped",
+            ),
             map.keys.map { it.toString() }.toSet(),
         )
         assertEquals(12_345L, (map["recv_bytes"] as Number).toLong())

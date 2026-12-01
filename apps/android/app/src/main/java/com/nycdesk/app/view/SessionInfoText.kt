@@ -52,6 +52,11 @@ data class SessionInfoState(
      * 与"没有自适应"是两件事，用户看到前者会以为链路彻底坏了。
      */
     val target: com.nycdesk.app.net.SessionTargets = com.nycdesk.app.net.SessionTargets(),
+    /**
+     * 被控端上报的 QoS 五类计数（schema_rev 20）。[com.nycdesk.app.net.SessionQos.reported]
+     * 为 false = 老被控端没这些字段，面板写「未上报」，不写 0。
+     */
+    val qos: com.nycdesk.app.net.SessionQos = com.nycdesk.app.net.SessionQos(),
 )
 
 object SessionInfoText {
@@ -88,7 +93,11 @@ object SessionInfoText {
         // 目标从 8000 掉到 512 而实测仍贴着 8000，说明反馈没送到；反之实测跟着掉才是正常降档。
         val target = state.target
         if (target.active) {
-            lines.add("目标码率：" + target.kbps + " kbps · 目标 " + target.fps + " fps")
+            // 码率停在地板上时要明说「为什么不再降」：用户看到「1200 kbps」分不清是链路好了
+            // 还是被挡住，而两者的处置完全不同（后者要降分辨率或换 --max-width）。
+            val atFloor = target.floorKbps > 0 && target.kbps <= target.floorKbps
+            val floorNote = if (atFloor) "（已到 " + target.floorKbps + " kbps 地板，不再降码率）" else ""
+            lines.add("目标码率：" + target.kbps + " kbps · 目标 " + target.fps + " fps" + floorNote)
         } else {
             lines.add("目标码率：未启用（被控端未做自适应，按固定码率发）")
         }
@@ -111,6 +120,23 @@ object SessionInfoText {
             "丢弃：超时 " + state.dropTimeout + " · 错片 " + state.dropMismatch +
                 " · 流 " + state.dropStream + " · 溢出 " + state.dropOverflow,
         )
+
+        // QoS 五类（schema_rev 20，用户评审第 2 条）：把「我们没发」「编码跟不上」「链路丢了」
+        // 「本端丢了」并排写开。合成一个 dropped 的时候，画面糊了根本判断不了是谁的问题。
+        val qos = state.qos
+        if (qos.reported) {
+            lines.add(
+                "被控端发送：采集 " + qos.captureFps + " fps · 编码 " + qos.encoderSubmitFps +
+                    " fps · 编码耗时 p95 " + qos.encodeLatencyP95Ms + " ms · 队列 " +
+                    qos.encoderQueueDepth + " 帧 · 发出 " + qos.encodedKbps + " kbps",
+            )
+            lines.add(
+                "计数：累计发出 " + qos.txFrames + " 帧 · 静止跳过 " + qos.contentSkip +
+                    " 帧 · 本端残帧 " + qos.partialFrameDrops + " · 空闲 " + qos.idleMs + " ms",
+            )
+        } else {
+            lines.add("被控端 QoS：未上报（老被控端不发这些字段）")
+        }
 
         val display = state.displayLabel ?: "未知"
         val device = shortDeviceId(state.deviceId) ?: "未知"

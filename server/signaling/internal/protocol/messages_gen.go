@@ -34,7 +34,7 @@ const (
 	// MsgKeyframeRequest KEYFRAME_REQUEST：请求立即关键帧（丢包/回退/重连后；双向互控下任一方向都可请求）（id=7）
 	MsgKeyframeRequest MsgID = 7
 
-	// MsgStats STATS：会话统计，用于长稳日志与门禁指标（fps/rtt/frame_gap_p95/ladder_level/misses）（id=8）
+	// MsgStats STATS：会话统计，用于长稳日志与门禁指标（fps/rtt/frame_gap_p95/ladder_level/misses；schema_rev 20 起追加 QoS 五类计数）（id=8）
 	MsgStats MsgID = 8
 
 	// MsgBye BYE：正常结束会话（对端应释放资源且不再重连）（id=9）
@@ -143,7 +143,7 @@ var messageTable = map[MsgID]MessageMeta{
 	MsgConfig:                  {ID: MsgConfig, Name: "config", Namespace: "session", Direction: "both", Encoding: "json", Doc: "CONFIG：profile 参数表下发（分辨率/码率/编码器/输入模式），运行中可重协商"},
 	MsgInput:                   {ID: MsgInput, Name: "input", Namespace: "session", Direction: "both", Encoding: "json", Doc: "INPUT：输入事件（鼠标绝对/相对、按键、滚轮、修饰键）"},
 	MsgKeyframeRequest:         {ID: MsgKeyframeRequest, Name: "keyframe_request", Namespace: "session", Direction: "both", Encoding: "json", Doc: "KEYFRAME_REQUEST：请求立即关键帧（丢包/回退/重连后；双向互控下任一方向都可请求）"},
-	MsgStats:                   {ID: MsgStats, Name: "stats", Namespace: "session", Direction: "both", Encoding: "json", Doc: "STATS：会话统计，用于长稳日志与门禁指标（fps/rtt/frame_gap_p95/ladder_level/misses）"},
+	MsgStats:                   {ID: MsgStats, Name: "stats", Namespace: "session", Direction: "both", Encoding: "json", Doc: "STATS：会话统计，用于长稳日志与门禁指标（fps/rtt/frame_gap_p95/ladder_level/misses；schema_rev 20 起追加 QoS 五类计数）"},
 	MsgBye:                     {ID: MsgBye, Name: "bye", Namespace: "session", Direction: "both", Encoding: "json", Doc: "BYE：正常结束会话（对端应释放资源且不再重连）"},
 	MsgError:                   {ID: MsgError, Name: "error", Namespace: "session", Direction: "both", Encoding: "json", Doc: "ERROR：会话内错误回报（fatal=true 表示会话不可继续）"},
 	MsgGrant:                   {ID: MsgGrant, Name: "grant", Namespace: "session", Direction: "both", Encoding: "json", Doc: "GRANT：输入注入租约（每个方向任一时刻只有一个活跃注入者）"},
@@ -483,8 +483,23 @@ type Stats struct {
 	DirtyBboxAreaRatio float32 `json:"dirty_bbox_area_ratio"`
 	DirtyRegionsCount  uint16  `json:"dirty_regions_count"`
 	DirtyMotionScore   float32 `json:"dirty_motion_score"`
-	SkippedFrames      uint32  `json:"skipped_frames"`
 	BytesSaved         uint64  `json:"bytes_saved"`
+	CaptureFPS         uint16  `json:"capture_fps"`
+	ContentSkip        uint32  `json:"content_skip"`
+	EncoderSubmitFPS   uint16  `json:"encoder_submit_fps"`
+	EncodeLatencyP95Ms uint16  `json:"encode_latency_p95_ms"`
+	EncoderQueueDepth  uint32  `json:"encoder_queue_depth"`
+	EncodedKbps        uint32  `json:"encoded_kbps"`
+	TxFrames           uint32  `json:"tx_frames"`
+	RxFrames           uint32  `json:"rx_frames"`
+	RxDecodeFrames     uint32  `json:"rx_decode_frames"`
+	RxRenderFrames     uint32  `json:"rx_render_frames"`
+	PartialFrameDrops  uint32  `json:"partial_frame_drops"`
+	Lost               uint32  `json:"lost"`
+	LateDropped        uint32  `json:"late_dropped"`
+	Superseded         uint32  `json:"superseded"`
+	IdleMs             uint32  `json:"idle_ms"`
+	AdaptiveFloorKbps  uint32  `json:"adaptive_floor_kbps"`
 }
 
 // MessageID 实现 Message 接口。
@@ -854,12 +869,16 @@ func (m *UnlockServiceState) Validate() error {
 
 // VideoFeedback 对应 session.video_feedback（id=25，direction=both，encoding=json）。
 type VideoFeedback struct {
-	RecvBytes  uint64 `json:"recv_bytes"`
-	IntervalMs uint32 `json:"interval_ms"`
-	RecvFrames uint32 `json:"recv_frames"`
-	LostFrames uint32 `json:"lost_frames"`
-	RTTMs      uint16 `json:"rtt_ms"`
-	StreamID   uint8  `json:"stream_id"`
+	RecvBytes         uint64 `json:"recv_bytes"`
+	IntervalMs        uint32 `json:"interval_ms"`
+	RecvFrames        uint32 `json:"recv_frames"`
+	LostFrames        uint32 `json:"lost_frames"`
+	IdleMs            uint32 `json:"idle_ms"`
+	PartialFrameDrops uint32 `json:"partial_frame_drops"`
+	LateDropped       uint32 `json:"late_dropped"`
+	Superseded        uint32 `json:"superseded"`
+	RTTMs             uint16 `json:"rtt_ms"`
+	StreamID          uint8  `json:"stream_id"`
 }
 
 // MessageID 实现 Message 接口。

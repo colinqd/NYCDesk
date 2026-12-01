@@ -19,7 +19,7 @@
 #
 # schema_rev 21（画质四件套的可观测面）：session.stats 增加编码侧内容判定的指标
 # （dirty_block_count / dirty_area_ratio / dirty_bbox_area_ratio / dirty_regions_count /
-# dirty_motion_score / skipped_frames / bytes_saved）。全部可选、缺省 0，rev ≤ 20 的
+# dirty_motion_score / content_skip / bytes_saved）。全部可选、缺省 0，rev ≤ 20 的
 # 对端与老客户端行为逐字节不变；只由被控端在启用拥塞自适应后随每秒一次 stats 推。
 
 [meta]
@@ -423,11 +423,14 @@ stream_id = { type = "u8", doc = "媒体流标识（schema v3 起区分多路流
 id = 8
 direction = "both"
 encoding = "json"
-doc = "STATS：会话统计，用于长稳日志与门禁指标（fps/rtt/frame_gap_p95/ladder_level/misses）"
+doc = "STATS：会话统计，用于长稳日志与门禁指标（fps/rtt/frame_gap_p95/ladder_level/misses；schema_rev 20 起追加 QoS 五类计数）"
 
 [session.stats.fields]
-fps = { type = "u16", doc = "实测帧率" }
-bitrate_kbps = { type = "u32", doc = "实测码率" }
+# 注意语义（2026-12-01 定）：fps / bitrate_kbps 表示**目标值**（rev 18 起就是如此）。
+# 静默改义是最难查的不兼容 —— 线上 rev 18+ 的客户端已按"目标"解读它们，所以这两个字段
+# 保持原义，实测值走 encoded_kbps / capture_fps / encoder_submit_fps。
+fps = { type = "u16", doc = "目标帧率（不是实测值；实测见 encoder_submit_fps）" }
+bitrate_kbps = { type = "u32", doc = "目标码率（不是实测值；实测见 encoded_kbps）" }
 rtt_ms = { type = "u16", doc = "往返时延" }
 frame_gap_p95_ms = { type = "u16", doc = "帧间隔 p95" }
 dropped_frames = { type = "u32", doc = "累计丢帧数" }
@@ -449,8 +452,29 @@ dirty_area_ratio = { type = "f32", doc = "最近一帧脏块覆盖面积 / 整�
 dirty_bbox_area_ratio = { type = "f32", doc = "脏区包围盒面积 / 整帧面积（0..1；脏块分散时按 1.0 报）" }
 dirty_regions_count = { type = "u16", doc = "脏块 8 邻域连通域数（几处地方在变）" }
 dirty_motion_score = { type = "f32", doc = "脏块变化幅度的加权平均 / 255（0..1）" }
-skipped_frames = { type = "u32", doc = "累计因静止跳过的帧数（未编码、未发送）" }
 bytes_saved = { type = "u64", doc = "累计因跳帧未发出的字节数（按已发帧平均大小估算）" }
+# QoS 五类计数分离（2026-11-30，用户评审第 2 条）。此前只有一个 dropped_frames，
+# 「我们没发」「编码器跟不上」「链路丢了」「接收侧策略丢了」全混在一个数里，现场只能靠猜。
+# 全部可选、缺省 0 = 老被控端没这些计数（主控端显示"未上报"而不是 0）。
+# 发送侧：
+capture_fps = { type = "u16", doc = "采集侧实测帧率（在静止判定之前）" }
+content_skip = { type = "u32", doc = "累计被静止跳帧跳过的帧数（内容没变，我们主动不发）" }
+encoder_submit_fps = { type = "u16", doc = "编码器实测提交帧率（喂进编码器的帧/秒）" }
+encode_latency_p95_ms = { type = "u16", doc = "单帧编码耗时 p95（毫秒）" }
+encoder_queue_depth = { type = "u32", doc = "已提交但尚未吐出包的帧数（编码器积压）" }
+encoded_kbps = { type = "u32", doc = "实测发送码率（编码后字节/秒）" }
+tx_frames = { type = "u32", doc = "累计成功发出的帧数" }
+# 接收侧（被控端从 video_feedback 转述，供主控端面板显示）：
+rx_frames = { type = "u32", doc = "接收侧实测收到的整帧数/秒" }
+rx_decode_frames = { type = "u32", doc = "接收侧解码成功帧数/秒" }
+rx_render_frames = { type = "u32", doc = "接收侧实际上屏帧数/秒" }
+partial_frame_drops = { type = "u32", doc = "接收侧主动丢弃的残帧数/秒（不是链路丢包）" }
+lost = { type = "u32", doc = "接收侧按序号跳空判定的真丢帧数/秒（唯一参与自适应的丢包量）" }
+late_dropped = { type = "u32", doc = "接收侧开始收但没收完的帧数/秒（慢，不是丢）" }
+superseded = { type = "u32", doc = "接收侧被更新帧取代而丢弃的旧帧数/秒" }
+idle_ms = { type = "u32", doc = "接收侧一帧整帧都没收到的时长（毫秒）" }
+# 自适应：
+adaptive_floor_kbps = { type = "u32", doc = "当前分辨率档位的码率地板（0 = 未启用自适应）；目标码率停在这里说明是地板而不是链路" }
 
 [session.bye]
 id = 9
@@ -744,7 +768,19 @@ doc = "VIDEO_FEEDBACK：接收端每秒上报一次「实收」，被控端据�
 recv_bytes = { type = "u64", doc = "本区间收到的媒体字节数（Annex-B 整帧字节，按通道实测）" }
 interval_ms = { type = "u32", doc = "本区间时长（毫秒）；0 = 非法样本，被控端必须忽略而不是当成 0 速率" }
 recv_frames = { type = "u32", doc = "本区间收到的完整帧数" }
-lost_frames = { type = "u32", doc = "本区间判定丢弃的帧数（组帧器四类丢弃之和）" }
+# 口径修正（2026-11-30，P0「静止桌面被降成 200 kbps」）：lost_frames 只统计**已经开始但没收完**
+# 的帧（组帧静默超时 + 分片错配）。空闲期「没等到新帧」不是丢帧 —— 以前把组帧器四类丢弃
+# 之和（含未知流、在飞预算溢出）直接当丢帧上报，静止桌面上客户端一次超时就让被控端
+# 按"链路拥塞"降档，于是什么都没动画面却越来越糊。
+lost_frames = { type = "u32", doc = "本区间**已经开始但没收完**的帧数（组帧静默超时 + 分片错配）；空闲不计" }
+idle_ms = { type = "u32", doc = "本区间内一帧整帧都没收到的累计时长（毫秒）；被控端据此判断样本是否无信息" }
+partial_frame_drops = { type = "u32", doc = "本端**主动**丢弃的残帧数（在飞预算溢出）；是接收侧策略，不是链路丢包" }
+# QoS 五类（2026-12-01）：sent / received / late_dropped / lost / superseded。
+# 只有 lost 参与自适应；其余三类是给人看的（面板上要分得清"慢""我们扔了""真丢了"）。
+# 为什么 lost 必须由接收端的**序号跳空**判定：期望值不能由本端时钟推（本端不知道这一秒
+# 发送端打算发几帧），只有"收到了 12 号、上一帧是 9 号"这件事同时含发送端与接收端的事实。
+late_dropped = { type = "u32", doc = "本区间开始接收但未收完的帧数（组帧静默超时/分片错配）：慢，不是丢" }
+superseded = { type = "u32", doc = "本区间被更新帧取代而丢弃的旧帧数（在飞预算溢出）" }
 rtt_ms = { type = "u16", doc = "本端估计的往返时延；0 = 未知（无输入通道时为 0，不许当成 0ms）" }
 stream_id = { type = "u8", doc = "媒体流标识（schema v3 起区分多路流；0 为默认流）" }
 

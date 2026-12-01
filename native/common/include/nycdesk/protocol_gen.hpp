@@ -575,7 +575,7 @@ enum class MsgID : std::uint16_t {
   Input = 6,
   // KEYFRAME_REQUEST：请求立即关键帧（丢包/回退/重连后；双向互控下任一方向都可请求）
   KeyframeRequest = 7,
-  // STATS：会话统计，用于长稳日志与门禁指标（fps/rtt/frame_gap_p95/ladder_level/misses）
+  // STATS：会话统计，用于长稳日志与门禁指标（fps/rtt/frame_gap_p95/ladder_level/misses；schema_rev 20 起追加 QoS 五类计数）
   Stats = 8,
   // BYE：正常结束会话（对端应释放资源且不再重连）
   Bye = 9,
@@ -1073,8 +1073,23 @@ struct Stats {
   float dirty_bbox_area_ratio{};
   std::uint16_t dirty_regions_count{};
   float dirty_motion_score{};
-  std::uint32_t skipped_frames{};
   std::uint64_t bytes_saved{};
+  std::uint16_t capture_fps{};
+  std::uint32_t content_skip{};
+  std::uint16_t encoder_submit_fps{};
+  std::uint16_t encode_latency_p95_ms{};
+  std::uint32_t encoder_queue_depth{};
+  std::uint32_t encoded_kbps{};
+  std::uint32_t tx_frames{};
+  std::uint32_t rx_frames{};
+  std::uint32_t rx_decode_frames{};
+  std::uint32_t rx_render_frames{};
+  std::uint32_t partial_frame_drops{};
+  std::uint32_t lost{};
+  std::uint32_t late_dropped{};
+  std::uint32_t superseded{};
+  std::uint32_t idle_ms{};
+  std::uint32_t adaptive_floor_kbps{};
   static constexpr MsgID kMessageId = MsgID::Stats;
 };
 
@@ -1227,6 +1242,10 @@ struct VideoFeedback {
   std::uint32_t interval_ms{};
   std::uint32_t recv_frames{};
   std::uint32_t lost_frames{};
+  std::uint32_t idle_ms{};
+  std::uint32_t partial_frame_drops{};
+  std::uint32_t late_dropped{};
+  std::uint32_t superseded{};
   std::uint16_t rtt_ms{};
   std::uint8_t stream_id{};
   static constexpr MsgID kMessageId = MsgID::VideoFeedback;

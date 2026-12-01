@@ -1044,7 +1044,7 @@ class KeyframeRequest {
   }
 }
 
-/// Stats 对应 session.stats（both）。STATS：会话统计，用于长稳日志与门禁指标（fps/rtt/frame_gap_p95/ladder_level/misses）
+/// Stats 对应 session.stats（both）。STATS：会话统计，用于长稳日志与门禁指标（fps/rtt/frame_gap_p95/ladder_level/misses；schema_rev 20 起追加 QoS 五类计数）
 class Stats {
   const Stats({
     this.fps = 0,
@@ -1064,17 +1064,32 @@ class Stats {
     this.dirtyBboxAreaRatio = 0,
     this.dirtyRegionsCount = 0,
     this.dirtyMotionScore = 0,
-    this.skippedFrames = 0,
     this.bytesSaved = 0,
+    this.captureFps = 0,
+    this.contentSkip = 0,
+    this.encoderSubmitFps = 0,
+    this.encodeLatencyP95Ms = 0,
+    this.encoderQueueDepth = 0,
+    this.encodedKbps = 0,
+    this.txFrames = 0,
+    this.rxFrames = 0,
+    this.rxDecodeFrames = 0,
+    this.rxRenderFrames = 0,
+    this.partialFrameDrops = 0,
+    this.lost = 0,
+    this.lateDropped = 0,
+    this.superseded = 0,
+    this.idleMs = 0,
+    this.adaptiveFloorKbps = 0,
   });
 
   /// 消息 ID（schema 中该消息的 id）。
   static const int messageId = 8;
 
-  /// `fps`（`u16`）：可选。实测帧率
+  /// `fps`（`u16`）：可选。目标帧率（不是实测值；实测见 encoder_submit_fps）
   final int fps;
 
-  /// `bitrate_kbps`（`u32`）：可选。实测码率
+  /// `bitrate_kbps`（`u32`）：可选。目标码率（不是实测值；实测见 encoded_kbps）
   final int bitrateKbps;
 
   /// `rtt_ms`（`u16`）：可选。往返时延
@@ -1122,11 +1137,56 @@ class Stats {
   /// `dirty_motion_score`（`f32`）：可选。脏块变化幅度的加权平均 / 255（0..1）
   final double dirtyMotionScore;
 
-  /// `skipped_frames`（`u32`）：可选。累计因静止跳过的帧数（未编码、未发送）
-  final int skippedFrames;
-
   /// `bytes_saved`（`u64`）：可选。累计因跳帧未发出的字节数（按已发帧平均大小估算）
   final int bytesSaved;
+
+  /// `capture_fps`（`u16`）：可选。采集侧实测帧率（在静止判定之前）
+  final int captureFps;
+
+  /// `content_skip`（`u32`）：可选。累计被静止跳帧跳过的帧数（内容没变，我们主动不发）
+  final int contentSkip;
+
+  /// `encoder_submit_fps`（`u16`）：可选。编码器实测提交帧率（喂进编码器的帧/秒）
+  final int encoderSubmitFps;
+
+  /// `encode_latency_p95_ms`（`u16`）：可选。单帧编码耗时 p95（毫秒）
+  final int encodeLatencyP95Ms;
+
+  /// `encoder_queue_depth`（`u32`）：可选。已提交但尚未吐出包的帧数（编码器积压）
+  final int encoderQueueDepth;
+
+  /// `encoded_kbps`（`u32`）：可选。实测发送码率（编码后字节/秒）
+  final int encodedKbps;
+
+  /// `tx_frames`（`u32`）：可选。累计成功发出的帧数
+  final int txFrames;
+
+  /// `rx_frames`（`u32`）：可选。接收侧实测收到的整帧数/秒
+  final int rxFrames;
+
+  /// `rx_decode_frames`（`u32`）：可选。接收侧解码成功帧数/秒
+  final int rxDecodeFrames;
+
+  /// `rx_render_frames`（`u32`）：可选。接收侧实际上屏帧数/秒
+  final int rxRenderFrames;
+
+  /// `partial_frame_drops`（`u32`）：可选。接收侧主动丢弃的残帧数/秒（不是链路丢包）
+  final int partialFrameDrops;
+
+  /// `lost`（`u32`）：可选。接收侧按序号跳空判定的真丢帧数/秒（唯一参与自适应的丢包量）
+  final int lost;
+
+  /// `late_dropped`（`u32`）：可选。接收侧开始收但没收完的帧数/秒（慢，不是丢）
+  final int lateDropped;
+
+  /// `superseded`（`u32`）：可选。接收侧被更新帧取代而丢弃的旧帧数/秒
+  final int superseded;
+
+  /// `idle_ms`（`u32`）：可选。接收侧一帧整帧都没收到的时长（毫秒）
+  final int idleMs;
+
+  /// `adaptive_floor_kbps`（`u32`）：可选。当前分辨率档位的码率地板（0 = 未启用自适应）；目标码率停在这里说明是地板而不是链路
+  final int adaptiveFloorKbps;
 
   /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
   factory Stats.fromJson(Map<String, dynamic> json) => Stats(
@@ -1147,8 +1207,23 @@ class Stats {
         dirtyBboxAreaRatio: (json['dirty_bbox_area_ratio'] as num?)?.toDouble() ?? 0,
         dirtyRegionsCount: (json['dirty_regions_count'] as num?)?.toInt() ?? 0,
         dirtyMotionScore: (json['dirty_motion_score'] as num?)?.toDouble() ?? 0,
-        skippedFrames: (json['skipped_frames'] as num?)?.toInt() ?? 0,
         bytesSaved: (json['bytes_saved'] as num?)?.toInt() ?? 0,
+        captureFps: (json['capture_fps'] as num?)?.toInt() ?? 0,
+        contentSkip: (json['content_skip'] as num?)?.toInt() ?? 0,
+        encoderSubmitFps: (json['encoder_submit_fps'] as num?)?.toInt() ?? 0,
+        encodeLatencyP95Ms: (json['encode_latency_p95_ms'] as num?)?.toInt() ?? 0,
+        encoderQueueDepth: (json['encoder_queue_depth'] as num?)?.toInt() ?? 0,
+        encodedKbps: (json['encoded_kbps'] as num?)?.toInt() ?? 0,
+        txFrames: (json['tx_frames'] as num?)?.toInt() ?? 0,
+        rxFrames: (json['rx_frames'] as num?)?.toInt() ?? 0,
+        rxDecodeFrames: (json['rx_decode_frames'] as num?)?.toInt() ?? 0,
+        rxRenderFrames: (json['rx_render_frames'] as num?)?.toInt() ?? 0,
+        partialFrameDrops: (json['partial_frame_drops'] as num?)?.toInt() ?? 0,
+        lost: (json['lost'] as num?)?.toInt() ?? 0,
+        lateDropped: (json['late_dropped'] as num?)?.toInt() ?? 0,
+        superseded: (json['superseded'] as num?)?.toInt() ?? 0,
+        idleMs: (json['idle_ms'] as num?)?.toInt() ?? 0,
+        adaptiveFloorKbps: (json['adaptive_floor_kbps'] as num?)?.toInt() ?? 0,
       );
 
   /// toJson 转 wire JSON（字段名与 schema 一致）。
@@ -1170,8 +1245,23 @@ class Stats {
         'dirty_bbox_area_ratio': dirtyBboxAreaRatio,
         'dirty_regions_count': dirtyRegionsCount,
         'dirty_motion_score': dirtyMotionScore,
-        'skipped_frames': skippedFrames,
         'bytes_saved': bytesSaved,
+        'capture_fps': captureFps,
+        'content_skip': contentSkip,
+        'encoder_submit_fps': encoderSubmitFps,
+        'encode_latency_p95_ms': encodeLatencyP95Ms,
+        'encoder_queue_depth': encoderQueueDepth,
+        'encoded_kbps': encodedKbps,
+        'tx_frames': txFrames,
+        'rx_frames': rxFrames,
+        'rx_decode_frames': rxDecodeFrames,
+        'rx_render_frames': rxRenderFrames,
+        'partial_frame_drops': partialFrameDrops,
+        'lost': lost,
+        'late_dropped': lateDropped,
+        'superseded': superseded,
+        'idle_ms': idleMs,
+        'adaptive_floor_kbps': adaptiveFloorKbps,
       };
 
   /// validate 校验必填字段；返回错误说明，null 表示通过。
@@ -1935,6 +2025,10 @@ class VideoFeedback {
     this.intervalMs = 0,
     this.recvFrames = 0,
     this.lostFrames = 0,
+    this.idleMs = 0,
+    this.partialFrameDrops = 0,
+    this.lateDropped = 0,
+    this.superseded = 0,
     this.rttMs = 0,
     this.streamId = 0,
   });
@@ -1951,8 +2045,20 @@ class VideoFeedback {
   /// `recv_frames`（`u32`）：可选。本区间收到的完整帧数
   final int recvFrames;
 
-  /// `lost_frames`（`u32`）：可选。本区间判定丢弃的帧数（组帧器四类丢弃之和）
+  /// `lost_frames`（`u32`）：可选。本区间**已经开始但没收完**的帧数（组帧静默超时 + 分片错配）；空闲不计
   final int lostFrames;
+
+  /// `idle_ms`（`u32`）：可选。本区间内一帧整帧都没收到的累计时长（毫秒）；被控端据此判断样本是否无信息
+  final int idleMs;
+
+  /// `partial_frame_drops`（`u32`）：可选。本端**主动**丢弃的残帧数（在飞预算溢出）；是接收侧策略，不是链路丢包
+  final int partialFrameDrops;
+
+  /// `late_dropped`（`u32`）：可选。本区间开始接收但未收完的帧数（组帧静默超时/分片错配）：慢，不是丢
+  final int lateDropped;
+
+  /// `superseded`（`u32`）：可选。本区间被更新帧取代而丢弃的旧帧数（在飞预算溢出）
+  final int superseded;
 
   /// `rtt_ms`（`u16`）：可选。本端估计的往返时延；0 = 未知（无输入通道时为 0，不许当成 0ms）
   final int rttMs;
@@ -1966,6 +2072,10 @@ class VideoFeedback {
         intervalMs: (json['interval_ms'] as num?)?.toInt() ?? 0,
         recvFrames: (json['recv_frames'] as num?)?.toInt() ?? 0,
         lostFrames: (json['lost_frames'] as num?)?.toInt() ?? 0,
+        idleMs: (json['idle_ms'] as num?)?.toInt() ?? 0,
+        partialFrameDrops: (json['partial_frame_drops'] as num?)?.toInt() ?? 0,
+        lateDropped: (json['late_dropped'] as num?)?.toInt() ?? 0,
+        superseded: (json['superseded'] as num?)?.toInt() ?? 0,
         rttMs: (json['rtt_ms'] as num?)?.toInt() ?? 0,
         streamId: (json['stream_id'] as num?)?.toInt() ?? 0,
       );
@@ -1976,6 +2086,10 @@ class VideoFeedback {
         'interval_ms': intervalMs,
         'recv_frames': recvFrames,
         'lost_frames': lostFrames,
+        'idle_ms': idleMs,
+        'partial_frame_drops': partialFrameDrops,
+        'late_dropped': lateDropped,
+        'superseded': superseded,
         'rtt_ms': rttMs,
         'stream_id': streamId,
       };

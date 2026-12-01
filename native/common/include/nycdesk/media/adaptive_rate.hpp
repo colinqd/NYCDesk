@@ -44,6 +44,29 @@ struct AdaptiveTarget {
   std::uint32_t width{0};
 };
 
+/**
+ * 每个分辨率档位的**码率地板**（Captain 2026-11-30 现场定的数）。
+ *
+ * 200 kbps 配 1920×1080 本身就不该存在：手机上那张 1080p 画面在 200 kbps 下是"糊成一团"，
+ * 而用户看到的却是"目标码率 200"，会以为是链路问题。地板的含义是：**宁可停在某个分辨率
+ * 不再往下降码率**，也不许为省带宽把画面糊成那样；真要更省，该降的是分辨率（那是有序的
+ * 降档，用户能看出"变糊是因为降了分辨率"）。
+ *
+ * 按目标宽度取：≥1600 → 1080p 档 1200；≥1100 → 720p 档 700；其余（540 及更小的
+ * --max-width）→ 400。三个数直接来自 Captain 的口径。
+ */
+std::uint32_t ResolutionBitrateFloor(std::uint32_t target_width) noexcept;
+
+/**
+ * 按目标码率给的关键帧间距（帧），Captain 2026-12-01 定的三档。
+ *
+ * 依据是"一颗 IDR 值多少秒预算"：1080p 一颗关键帧 60–120 KB。码率越高，同样一颗 IDR
+ * 占的比例越小，可以放得更疏；码率低到 800 kbps 以下时，一颗 100 KB 的 IDR 就是 1 秒预算，
+ * 间距必须收紧到 25 帧，否则恢复延迟和码率抖动都会很难看。
+ * 场景切换/丢包恢复/显式请求仍然**立刻**出 IDR，这个间距只管"周期性那一颗"。
+ */
+std::uint32_t KeyframeIntervalForKbps(std::uint32_t kbps) noexcept;
+
 enum class AdaptiveStepKind : std::uint8_t {
   None = 0,
   Bitrate = 1,
@@ -73,6 +96,26 @@ class AdaptiveRateController {
   /** 最近一次实测码率（kbps），日志用。 */
   std::uint32_t measured_kbps() const { return measured_kbps_; }
 
+  /**
+   * 当前分辨率档位的码率地板（kbps）。
+   *
+   * 会话层拿它回答"为什么目标码率不再往下走了"：到底是到了全局下限（min_kbps），
+   * 还是到了这块分辨率的地板（resolution_floor）—— 两者的处置完全不同。
+   */
+  std::uint32_t bitrate_floor_kbps() const noexcept;
+
+  /** 最近一次降档是否被地板挡住（日志用；下一次变化会覆盖）。 */
+  bool last_floor_hit() const { return last_floor_hit_; }
+
+  /**
+   * 补上源宽度（会话层拿到第一帧几何之后调）。
+   *
+   * 不补的后果是静默的：控制器建出来时 `source_width` 还是 0，分辨率档位表为空
+   * （`widths_[0] == 0`），于是「降分辨率」这一步永远不生效，而地板的档位也按未知档算。
+   * 宽高与给定值相同时是空操作。
+   */
+  void SetSourceWidth(std::uint32_t width) noexcept;
+
  private:
   /** 分辨率档位（宽的绝对值）：下标越大越低。0 表示"按源分辨率"。 */
   void BuildResolutionLadder();
@@ -86,6 +129,7 @@ class AdaptiveRateController {
   std::uint32_t resolution_level_{0};
   std::uint32_t fps_level_{0};
   std::uint32_t measured_kbps_{0};
+  bool last_floor_hit_{false};
   /** 已收到的反馈样本数（前几个只记账，不做判断）。 */
   std::uint32_t samples_{0};
   /** 最近一个样本里的丢帧数（含被控端自己丢的旧帧）：帧率/分辨率降档的唯一前提。 */

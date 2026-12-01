@@ -104,6 +104,19 @@ Status VideoReceiver::Push(ByteSpan packet) {
   const AssemblyResult result = assembler_.OnPacket(header, payload);
   if (result.status == AssemblyStatus::Complete) {
     completed_header_ = header;
+    // 真丢只由**序号跳空**判定（2026-12-01 P0）：收到 12 号而上一帧是 9 号，中间两个
+    // 才叫丢。空闲时没有后继帧，序号不跳 —— 于是静止桌面不产生任何 loss 事件，
+    // 这正是"期望值从哪来"那个错误的根：期望值不能由本端时钟推，只有发送端的序号算数。
+    if (have_last_frame_id_ && header.frame_id > last_frame_id_ + 1) {
+      const std::uint32_t gap = header.frame_id - last_frame_id_ - 1;
+      // 跳得离谱（重连后序号重新开始、或对端换了源）就当成不连续，不当成丢包：
+      // 把 40000 记成"丢了 4 万帧"会让自适应把码率按到地板，而它其实只是重新计数。
+      if (gap <= kMaxPlausibleGap) {
+        stats_.lost += gap;
+      }
+    }
+    last_frame_id_ = header.frame_id;
+    have_last_frame_id_ = true;
   } else if (result.status == AssemblyStatus::Dropped) {
     ++stats_.dropped;
     if (result.reason == DropReason::NoData || result.reason == DropReason::Overflow ||
@@ -118,6 +131,12 @@ Status VideoReceiver::Push(ByteSpan packet) {
   stats_.dropped_timeout = drops.timeout;
   stats_.dropped_mismatch = drops.mismatch;
   stats_.dropped_stream = drops.stream;
+  // 五类口径（同一份组帧器计数，换了归口）：
+  //   late_dropped —— 开始收了但没收完（静默超时 / 分片错配）：慢，不是丢；
+  //   superseded   —— 在飞预算溢出：被更新的帧取代，本端主动丢的；
+  //   dropped_stream 不进任何一类：那是别的流的数据，本来就不该收。
+  stats_.late_dropped = drops.timeout + drops.mismatch;
+  stats_.superseded = drops.overflow;
   return Status::Ok;
 }
 

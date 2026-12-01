@@ -1208,16 +1208,106 @@ inline Status DecodeStatsEx(std::string_view text, Stats* out) {
     }
     value.dirty_motion_score = static_cast<float>(number3);
   }
-  const json::Value* node18 = root.Find("skipped_frames");
+  const json::Value* node18 = root.Find("bytes_saved");
   if (node18 != nullptr && !node18->IsNull()) {
-    if (!node18->AsU32(&value.skipped_frames)) {
+    if (!node18->AsU64(&value.bytes_saved)) {
+      return Status::InvalidArgument;  // u64 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node19 = root.Find("capture_fps");
+  if (node19 != nullptr && !node19->IsNull()) {
+    if (!node19->AsU16(&value.capture_fps)) {
+      return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node20 = root.Find("content_skip");
+  if (node20 != nullptr && !node20->IsNull()) {
+    if (!node20->AsU32(&value.content_skip)) {
       return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
     }
   }
-  const json::Value* node19 = root.Find("bytes_saved");
-  if (node19 != nullptr && !node19->IsNull()) {
-    if (!node19->AsU64(&value.bytes_saved)) {
-      return Status::InvalidArgument;  // u64 取值失败（类型不符 / 越界）
+  const json::Value* node21 = root.Find("encoder_submit_fps");
+  if (node21 != nullptr && !node21->IsNull()) {
+    if (!node21->AsU16(&value.encoder_submit_fps)) {
+      return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node22 = root.Find("encode_latency_p95_ms");
+  if (node22 != nullptr && !node22->IsNull()) {
+    if (!node22->AsU16(&value.encode_latency_p95_ms)) {
+      return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node23 = root.Find("encoder_queue_depth");
+  if (node23 != nullptr && !node23->IsNull()) {
+    if (!node23->AsU32(&value.encoder_queue_depth)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node24 = root.Find("encoded_kbps");
+  if (node24 != nullptr && !node24->IsNull()) {
+    if (!node24->AsU32(&value.encoded_kbps)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node25 = root.Find("tx_frames");
+  if (node25 != nullptr && !node25->IsNull()) {
+    if (!node25->AsU32(&value.tx_frames)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node26 = root.Find("rx_frames");
+  if (node26 != nullptr && !node26->IsNull()) {
+    if (!node26->AsU32(&value.rx_frames)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node27 = root.Find("rx_decode_frames");
+  if (node27 != nullptr && !node27->IsNull()) {
+    if (!node27->AsU32(&value.rx_decode_frames)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node28 = root.Find("rx_render_frames");
+  if (node28 != nullptr && !node28->IsNull()) {
+    if (!node28->AsU32(&value.rx_render_frames)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node29 = root.Find("partial_frame_drops");
+  if (node29 != nullptr && !node29->IsNull()) {
+    if (!node29->AsU32(&value.partial_frame_drops)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node30 = root.Find("lost");
+  if (node30 != nullptr && !node30->IsNull()) {
+    if (!node30->AsU32(&value.lost)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node31 = root.Find("late_dropped");
+  if (node31 != nullptr && !node31->IsNull()) {
+    if (!node31->AsU32(&value.late_dropped)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node32 = root.Find("superseded");
+  if (node32 != nullptr && !node32->IsNull()) {
+    if (!node32->AsU32(&value.superseded)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node33 = root.Find("idle_ms");
+  if (node33 != nullptr && !node33->IsNull()) {
+    if (!node33->AsU32(&value.idle_ms)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node34 = root.Find("adaptive_floor_kbps");
+  if (node34 != nullptr && !node34->IsNull()) {
+    if (!node34->AsU32(&value.adaptive_floor_kbps)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
     }
   }
   *out = std::move(value);
@@ -1249,8 +1339,23 @@ inline std::string EncodeStats(const Stats& value) {
   root.Set("dirty_bbox_area_ratio", json::Value::MakeDouble(value.dirty_bbox_area_ratio));
   root.Set("dirty_regions_count", json::Value::MakeU64(static_cast<std::uint64_t>(value.dirty_regions_count)));
   root.Set("dirty_motion_score", json::Value::MakeDouble(value.dirty_motion_score));
-  root.Set("skipped_frames", json::Value::MakeU64(static_cast<std::uint64_t>(value.skipped_frames)));
   root.Set("bytes_saved", json::Value::MakeU64(static_cast<std::uint64_t>(value.bytes_saved)));
+  root.Set("capture_fps", json::Value::MakeU64(static_cast<std::uint64_t>(value.capture_fps)));
+  root.Set("content_skip", json::Value::MakeU64(static_cast<std::uint64_t>(value.content_skip)));
+  root.Set("encoder_submit_fps", json::Value::MakeU64(static_cast<std::uint64_t>(value.encoder_submit_fps)));
+  root.Set("encode_latency_p95_ms", json::Value::MakeU64(static_cast<std::uint64_t>(value.encode_latency_p95_ms)));
+  root.Set("encoder_queue_depth", json::Value::MakeU64(static_cast<std::uint64_t>(value.encoder_queue_depth)));
+  root.Set("encoded_kbps", json::Value::MakeU64(static_cast<std::uint64_t>(value.encoded_kbps)));
+  root.Set("tx_frames", json::Value::MakeU64(static_cast<std::uint64_t>(value.tx_frames)));
+  root.Set("rx_frames", json::Value::MakeU64(static_cast<std::uint64_t>(value.rx_frames)));
+  root.Set("rx_decode_frames", json::Value::MakeU64(static_cast<std::uint64_t>(value.rx_decode_frames)));
+  root.Set("rx_render_frames", json::Value::MakeU64(static_cast<std::uint64_t>(value.rx_render_frames)));
+  root.Set("partial_frame_drops", json::Value::MakeU64(static_cast<std::uint64_t>(value.partial_frame_drops)));
+  root.Set("lost", json::Value::MakeU64(static_cast<std::uint64_t>(value.lost)));
+  root.Set("late_dropped", json::Value::MakeU64(static_cast<std::uint64_t>(value.late_dropped)));
+  root.Set("superseded", json::Value::MakeU64(static_cast<std::uint64_t>(value.superseded)));
+  root.Set("idle_ms", json::Value::MakeU64(static_cast<std::uint64_t>(value.idle_ms)));
+  root.Set("adaptive_floor_kbps", json::Value::MakeU64(static_cast<std::uint64_t>(value.adaptive_floor_kbps)));
   return json::Write(root);
 }
 
@@ -2330,15 +2435,39 @@ inline Status DecodeVideoFeedbackEx(std::string_view text, VideoFeedback* out) {
       return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
     }
   }
-  const json::Value* node5 = root.Find("rtt_ms");
+  const json::Value* node5 = root.Find("idle_ms");
   if (node5 != nullptr && !node5->IsNull()) {
-    if (!node5->AsU16(&value.rtt_ms)) {
+    if (!node5->AsU32(&value.idle_ms)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node6 = root.Find("partial_frame_drops");
+  if (node6 != nullptr && !node6->IsNull()) {
+    if (!node6->AsU32(&value.partial_frame_drops)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node7 = root.Find("late_dropped");
+  if (node7 != nullptr && !node7->IsNull()) {
+    if (!node7->AsU32(&value.late_dropped)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node8 = root.Find("superseded");
+  if (node8 != nullptr && !node8->IsNull()) {
+    if (!node8->AsU32(&value.superseded)) {
+      return Status::InvalidArgument;  // u32 取值失败（类型不符 / 越界）
+    }
+  }
+  const json::Value* node9 = root.Find("rtt_ms");
+  if (node9 != nullptr && !node9->IsNull()) {
+    if (!node9->AsU16(&value.rtt_ms)) {
       return Status::InvalidArgument;  // u16 取值失败（类型不符 / 越界）
     }
   }
-  const json::Value* node6 = root.Find("stream_id");
-  if (node6 != nullptr && !node6->IsNull()) {
-    if (!node6->AsU8(&value.stream_id)) {
+  const json::Value* node10 = root.Find("stream_id");
+  if (node10 != nullptr && !node10->IsNull()) {
+    if (!node10->AsU8(&value.stream_id)) {
       return Status::InvalidArgument;  // u8 取值失败（类型不符 / 越界）
     }
   }
@@ -2358,6 +2487,10 @@ inline std::string EncodeVideoFeedback(const VideoFeedback& value) {
   root.Set("interval_ms", json::Value::MakeU64(static_cast<std::uint64_t>(value.interval_ms)));
   root.Set("recv_frames", json::Value::MakeU64(static_cast<std::uint64_t>(value.recv_frames)));
   root.Set("lost_frames", json::Value::MakeU64(static_cast<std::uint64_t>(value.lost_frames)));
+  root.Set("idle_ms", json::Value::MakeU64(static_cast<std::uint64_t>(value.idle_ms)));
+  root.Set("partial_frame_drops", json::Value::MakeU64(static_cast<std::uint64_t>(value.partial_frame_drops)));
+  root.Set("late_dropped", json::Value::MakeU64(static_cast<std::uint64_t>(value.late_dropped)));
+  root.Set("superseded", json::Value::MakeU64(static_cast<std::uint64_t>(value.superseded)));
   root.Set("rtt_ms", json::Value::MakeU64(static_cast<std::uint64_t>(value.rtt_ms)));
   root.Set("stream_id", json::Value::MakeU64(static_cast<std::uint64_t>(value.stream_id)));
   return json::Write(root);

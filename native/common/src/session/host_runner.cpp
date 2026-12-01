@@ -18,6 +18,8 @@
 #include "nycdesk/input/input_stats_throttle.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/adaptive_rate.hpp"
+#include "nycdesk/media/config_trace.hpp"
+#include "nycdesk/media/feedback_gate.hpp"
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/frame_change.hpp"
@@ -213,6 +215,10 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t video_live_last_frames = 0;
   std::uint64_t video_live_last_bytes = 0;
   std::uint64_t video_tx_keyframes = 0;
+  std::uint32_t last_keyframe_id = 0;
+  bool have_last_keyframe_id = false;
+  std::uint32_t keyframe_spacing_samples = 0;
+  bool gop_api_judged = false;
   std::uint32_t encoder_width = 0;
   std::uint32_t encoder_height = 0;
   std::uint64_t video_frame_index = 0;
@@ -237,13 +243,30 @@ Status RunHost(const HostConfig& config) {
   bool congestion_reported = false;
   // 上一次反馈窗口结束时的跳过计数（判「这一秒有没有被我们主动跳过帧」）与一次性的抑制日志开关。
   std::uint64_t feedback_skipped_mark = 0;
+  std::uint64_t feedback_tx_mark = 0;
   bool feedback_skip_reported = false;
+  bool adaptive_width_known = false;
+  // IDR 策略（2026-12-01）：周期性关键帧的间距按码率分档（见 KeyframeIntervalForKbps），
+  // 由 CodecAPI 的 GOP 属性落到 MF；实测间距与期望不符时打 gop_api=ignored。
+  std::uint64_t last_idr_us = 0;
+  // 最近一条反馈里「接收侧」的几个数：stats 要转述给主控端（面板上要能分清谁丢的）。
+  std::uint32_t last_rx_frames = 0;
+  std::uint32_t last_rx_partial_drops = 0;
+  std::uint32_t last_rx_idle_ms = 0;
+  std::uint16_t last_rx_rtt_ms = 0;
+  std::uint32_t last_rx_lost = 0;
+  std::uint32_t last_rx_late_dropped = 0;
+  std::uint32_t last_rx_superseded = 0;
   std::uint64_t frames_dropped_stale = 0;
   std::uint64_t video_submitted = 0;
   // 编码器已经交出来的包数。它与 video_submitted 的差就是**队列深度**（喂进去但还没
   // 出来的帧）。用它而不是"已发送数"：发送失败时（对端已断）已发送数永远不涨，
   // 差值就再也回不到 0 —— 那会把"对端断了"变成"本端永久丢帧"。
   std::uint64_t video_packets_out = 0;
+  // QoS 五类计数（Captain 2026-11-30 评审第 2 条）：采集 / 静止跳过 / 提交编码 / 发出 / 编码耗时
+  // 必须分开。以前只有一个 dropped，现场分不清"我们没发""编码器跟不上""链路丢了"。
+  std::uint64_t capture_frames = 0;
+  std::vector<std::uint32_t> encode_latency_us_ring;
 
   // 把控制器的新目标落到编码器/节拍/缩放上。三件事必须同一次做完：
   // 分开做会出现「码率降了但 fps 还是 30」这种半档状态，日志里查不出来。
@@ -278,6 +301,9 @@ Status RunHost(const HostConfig& config) {
     if (video_encoder.encoder != nullptr && encoder_config.target_bitrate_kbps != target.kbps) {
       encoder_config.target_bitrate_kbps = target.kbps;
       encoder_config.max_bitrate_kbps = target.kbps * 3u / 2u;
+      // GOP 跟着码率档走（60/40/25 帧）：IDR 开销与"恢复延迟"的平衡点是码率的函数。
+      encoder_config.keyframe_interval =
+          static_cast<std::uint8_t>(media::KeyframeIntervalForKbps(target.kbps));
       const Status reconfigured = video_encoder.encoder->Configure(encoder_config);
       if (!IsOk(reconfigured)) {
         std::fprintf(stderr, "host: 自适应重配码率失败（%s）\n", StatusName(reconfigured));
@@ -296,6 +322,34 @@ Status RunHost(const HostConfig& config) {
                 static_cast<unsigned>(target.kbps), static_cast<unsigned>(target.fps),
                 static_cast<unsigned>(target.width),
                 static_cast<unsigned>(adaptive.measured_kbps()));
+    // 地板日志（Captain 2026-11-30）：只打「不降了」看不出为什么降不动。分成两行是因为
+    // 「到了地板」与「本来就要降」是两种状态：前者需要人去调 --max-width 或查链路，
+    // 后者是自适应正常干活。
+    // 三级诊断（Captain 2026-12-01 第 5 条）：每次生效值变化都把"设置值 → 生效值 →
+    // 实际输出"打出来，不一致就带原因。用户定位"200 kbps"时缺的就是这一行。
+    // 参数顺序按 ParamTrace 的声明序（C++17 没有指定初始化器）。
+    std::printf("%s\n", media::FormatParamTrace(media::ParamTrace{
+                            "bitrate_kbps", config.video_bitrate_kbps, target.kbps,
+                            adaptive.measured_kbps() == 0
+                                ? -1
+                                : static_cast<std::int64_t>(adaptive.measured_kbps()),
+                            "adaptive"})
+                            .c_str());
+    std::printf("%s\n", media::FormatParamTrace(media::ParamTrace{
+                            "fps", config.video_fps, target.fps, -1, "adaptive"})
+                            .c_str());
+    std::printf("%s\n",
+                media::FormatParamTrace(media::ParamTrace{
+                    "width",
+                    config.scale.max_width == 0 ? source_width : config.scale.max_width,
+                    target.width == 0 ? source_width : target.width, -1, "adaptive_resolution"})
+                    .c_str());
+    std::fflush(stdout);
+    if (adaptive.last_floor_hit()) {
+      std::printf("adaptive floor=%u reason=resolution_floor width_target=%u target_kbps=%u\n",
+                  static_cast<unsigned>(adaptive.bitrate_floor_kbps()),
+                  static_cast<unsigned>(target.width), static_cast<unsigned>(target.kbps));
+    }
     std::fflush(stdout);
   };
 
@@ -430,7 +484,8 @@ Status RunHost(const HostConfig& config) {
     encoder_config.fps = config.video_fps;
     encoder_config.target_bitrate_kbps = config.video_bitrate_kbps;
     encoder_config.max_bitrate_kbps = config.video_bitrate_kbps * 3u / 2u;
-    encoder_config.keyframe_interval = 60;
+    encoder_config.keyframe_interval = static_cast<std::uint8_t>(
+        media::KeyframeIntervalForKbps(config.video_bitrate_kbps));
     media::VideoEncoder* raw_encoder = nullptr;
     const Status created = media::CreateVideoEncoder(encoder_config, &raw_encoder);
     if (IsOk(created) && raw_encoder != nullptr) {
@@ -828,10 +883,39 @@ Status RunHost(const HostConfig& config) {
       }
       if (packet.keyframe) {
         ++video_tx_keyframes;
+        last_idr_us = last_tx_us;
         // 关键帧字节数单独打一行：弱网下"关键帧多大"是判断这条链路能不能出画的第一手数字
         // （2026-11-30 的现场是 1080p/169 KB 对 24 KB/s 的链路）。GOP 60 帧，一行/2 秒，不吵。
         std::printf("video_keyframe frame_id=%u bytes=%u\n", packet.frame_id,
                     static_cast<unsigned>(packet.size));
+        // GOP 实测（Captain 2026-12-01）：CodecAPI 的 SetValue + GetValue 都回成功**也不代表生效**
+        // —— 实测三个档位都回"已验证"，而真正的间距是 30 帧。判据只能是实测间距，且要等
+        // 三颗之后再判（前两颗是设置生效前的旧间距）。
+        // 现场还发现一条机制：MF 把 GOP 解释成**整秒**（60 帧@30fps=2s 生效；40→1.33s 被抹成 1s；
+        // 25→0.83s 也被抹成 1s），所以 "40/25 帧" 的档位在 30fps 下实际都是 30 帧。
+        if (have_last_keyframe_id) {
+          const std::uint32_t spacing = packet.frame_id - last_keyframe_id;
+          ++keyframe_spacing_samples;
+          if (keyframe_spacing_samples <= 3) {
+            std::printf("keyframe_spacing measured=%u expected=%u samples=%u\n",
+                        static_cast<unsigned>(spacing),
+                        static_cast<unsigned>(encoder_config.keyframe_interval),
+                        static_cast<unsigned>(keyframe_spacing_samples));
+            std::fflush(stdout);
+          }
+          if (keyframe_spacing_samples == 3 && !gop_api_judged) {
+            gop_api_judged = true;
+            const std::uint32_t expected =
+                static_cast<std::uint32_t>(encoder_config.keyframe_interval);
+            const bool effective = spacing + 2u >= expected && spacing <= expected + 2u;
+            std::printf("gop_api=%s expected=%u measured=%u granularity_note=whole_seconds\n",
+                        effective ? "effective" : "ignored", static_cast<unsigned>(expected),
+                        static_cast<unsigned>(spacing));
+            std::fflush(stdout);
+          }
+        }
+        last_keyframe_id = packet.frame_id;
+        have_last_keyframe_id = true;
         std::fflush(stdout);
 
         // 自证：对端请求之后，编码器真的在**这一帧**给出了 IDR。
@@ -988,6 +1072,15 @@ Status RunHost(const HostConfig& config) {
       note_stall(clock.NowUs());
       return;
     }
+    // 采集侧计数放在静止判定**之前**：用户问的"为什么只有 4.3fps"要能区分是采集本来就慢，
+    // 还是采集很勤但我们主动少发（content_skip）。
+    ++capture_frames;
+    // 建控制器时几何还没取到（source_width 恒 0），档位表与地板档位都是空的。第一帧到手
+    // 就补上，否则"降分辨率"这一步永远不生效，而地板会按"未知宽度"算。
+    if (!adaptive_width_known) {
+      adaptive_width_known = true;
+      adaptive.SetSourceWidth(width);
+    }
 
     // 几何变了就得重建采集：出帧尺寸与枚举到的显示器尺寸对不上时，画面要么被裁在旧尺寸
     // 里，要么整块屏的比例都不一样了。重建后这一帧作废（它还是旧几何的内容）。
@@ -1073,15 +1166,16 @@ Status RunHost(const HostConfig& config) {
           ++edge_changed_frames;
         }
       }
-      const std::uint64_t heartbeat_interval_us =
-          config.static_heartbeat_fps == 0 ? 0 : 1000000ull / config.static_heartbeat_fps;
       const std::uint64_t gate_now_us = clock.NowUs();
-      const bool heartbeat_due =
-          heartbeat_interval_us == 0
-              ? false
-              : (last_tx_us == 0 || (gate_now_us > last_tx_us &&
-                                     gate_now_us - last_tx_us >= heartbeat_interval_us));
-      const bool must_send = change.changed || !change_detector.static_mode() || heartbeat_due ||
+      // 静止**不发媒体帧**（Captain 2026-12-01 第 4 条「静止心跳不再发全帧」）。
+      //
+      // 原来每秒补一帧"心跳"是为了让对端知道我还活着 —— 但这一帧几乎总是被编码器当成 IDR：
+      // 实测 5 分钟静止桌面出了 10–11 颗，每颗 11.7 KB（1080p 合成图；真实桌面按用户实测
+      // 是 60–120 KB）。在旧地板 200 kbps 下每颗就是 0.5–4.8 秒的预算 —— 这正是"画面糊 +
+      // 帧率塌到 4.3"的一半。活性改由会话层承担：`session.stats` 每秒一条、TCP 自身的
+      // 存活判定、主控端每秒的 video_feedback 都是双向的。媒体帧只在**画面真的变了**
+      // （或对端要 IDR、或首帧）时发。
+      const bool must_send = change.changed || !change_detector.static_mode() ||
                              forced_keyframe_pending || video_tx_frames == 0;
       if (!must_send) {
         if (from_capture) {
@@ -1109,7 +1203,13 @@ Status RunHost(const HostConfig& config) {
         }
         return;  // 既不编码也不发：这才是「不烧带宽」
       }
-      if (static_active) {
+      // "离开静止"只在**内容真的变了**（或对端要关键帧/首帧）时发生。原来只要发了帧就清
+      // static_active，而心跳每秒发一帧 —— 于是静止态每秒 enter/leave 一次：日志里刷满
+      // `video_static enter/leave`，反馈门（status=static_state）也永远踩空（实测 5 分钟
+      // 静止桌面里 enter/leave 各 30 次以上）。心跳只是"证明我还活着"，不是"画面变了"。
+      const bool static_really_ended =
+          change.changed || forced_keyframe_pending || !change_detector.static_mode();
+      if (static_active && static_really_ended) {
         static_active = false;
         const std::uint64_t silent_ms =
             last_tx_us == 0 ? 0 : (clock.NowUs() - last_tx_us) / 1000ull;
@@ -1275,6 +1375,7 @@ Status RunHost(const HostConfig& config) {
     const std::size_t bytes = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
     const std::uint64_t pts_us = video_frame_index * frame_interval_us;
     ++video_submitted;
+    const std::uint64_t encode_start_us = clock.NowUs();
     Status encoded = video_encoder.encoder->Encode(MakeSpan(pixels, bytes), stride, pts_us);
     for (int retry = 0; encoded == Status::Busy && retry < 5; ++retry) {
       drain_encoded();
@@ -1283,6 +1384,17 @@ Status RunHost(const HostConfig& config) {
     }
     if (from_capture) {
       (void)capture->Release(&frame);
+    }
+    {
+      // 编码耗时按「提交到返回」记（不含后续 drain）：用户看到的延迟大头是编码+发送队列，
+      // 这一项是唯一能判断"是不是编码器跟不上"的数。
+      const std::uint64_t encode_us = clock.NowUs() - encode_start_us;
+      const std::uint32_t encode_us32 =
+          static_cast<std::uint32_t>(encode_us > 0xFFFFFFFFull ? 0xFFFFFFFFull : encode_us);
+      encode_latency_us_ring.push_back(encode_us32);
+      if (encode_latency_us_ring.size() > 120) {
+        encode_latency_us_ring.erase(encode_latency_us_ring.begin());
+      }
     }
     if (!IsOk(encoded)) {
       std::fprintf(stderr, "host: 编码失败（%s）\n", StatusName(encoded));
@@ -1497,14 +1609,31 @@ Status RunHost(const HostConfig& config) {
     // 喂进去会让控制器把好链路一路按到地板（30→15→10fps→540 宽），恢复时再慢慢爬 ——
     // 用户看到的是"什么都没动，画面却越来越糊"。判据用"这一秒有没有被我们跳过帧"，
     // 不用"实测低"，因为实测低本身正是要排除的那个假象。
-    const bool skipped_in_window = video_skipped_frames > feedback_skipped_mark;
+    last_rx_frames = feedback.recv_frames;
+    last_rx_partial_drops = feedback.partial_frame_drops;
+    last_rx_idle_ms = feedback.idle_ms;
+    last_rx_rtt_ms = feedback.rtt_ms;
+    last_rx_lost = feedback.lost_frames;
+    last_rx_late_dropped = feedback.late_dropped;
+    last_rx_superseded = feedback.superseded;
+    media::FeedbackGateInput gate_input{};
+    gate_input.static_active = static_active;
+    gate_input.skipped_in_window = video_skipped_frames - feedback_skipped_mark;
+    gate_input.submitted_in_window = video_tx_frames - feedback_tx_mark;
+    gate_input.lost_frames = feedback.lost_frames;
+    gate_input.queue_frames = static_cast<std::uint32_t>(channel->stats().send_queue_frames);
+    gate_input.idle_ms = feedback.idle_ms;
     feedback_skipped_mark = video_skipped_frames;
-    if (skipped_in_window && feedback.lost_frames == 0 &&
-        channel->stats().send_queue_frames == 0) {
+    feedback_tx_mark = video_tx_frames;
+    const media::FeedbackGateResult gate = media::GateFeedback(gate_input);
+    if (gate.ignore) {
       if (!feedback_skip_reported) {
         feedback_skip_reported = true;
-        std::printf("adaptive sample_ignored reason=static_skip skipped=%llu recv_kbps=%llu\n",
-                    static_cast<unsigned long long>(video_skipped_frames),
+        std::printf("adaptive sample_ignored reason=%s skipped=%llu submitted=%llu "
+                    "lost=%u recv_kbps=%llu\n",
+                    gate.reason, static_cast<unsigned long long>(video_skipped_frames),
+                    static_cast<unsigned long long>(gate_input.submitted_in_window),
+                    static_cast<unsigned>(feedback.lost_frames),
                     static_cast<unsigned long long>(
                         feedback.interval_ms == 0
                             ? 0
@@ -1516,10 +1645,7 @@ Status RunHost(const HostConfig& config) {
     feedback_skip_reported = false;
     // 队列深度（发送队列里压着的视频帧）也算"证据"：它比接收端回报的速率更早暴露问题
     // （Captain 2026-11-30 的口径）。有积压就按 lost 处理，于是帧率/分辨率才允许降档。
-    const std::uint32_t queue_frames =
-        static_cast<std::uint32_t>(channel->stats().send_queue_frames);
-    const std::uint32_t lost =
-        feedback.lost_frames > queue_frames ? feedback.lost_frames : queue_frames;
+    const std::uint32_t lost = gate.lost_evidence;
     if (!adaptive.OnFeedback(feedback.recv_bytes, feedback.interval_ms, feedback.recv_frames,
                              lost, feedback.rtt_ms, clock.NowUs() / 1000ull)) {
       return;
@@ -1814,6 +1940,32 @@ Status RunHost(const HostConfig& config) {
   // 自适应目标的回报节拍（schema_rev 18）：1s 一次，且**只在自适应真的启用后**才发。
   // 固定码率的老客户端场景线上一字节都不多，与 rev 17 完全一致。
   std::uint64_t last_stats_push_ms = 0;
+  // 会话开始时的三级诊断（一次）：静止场景可能整场没有一次自适应变化，这几行是唯一的依据。
+  {
+    const media::AdaptiveTarget& t = adaptive.target();
+    std::printf("%s\n", media::FormatParamTrace(media::ParamTrace{
+                            "bitrate_kbps", config.video_bitrate_kbps, t.kbps, -1, nullptr})
+                            .c_str());
+    std::printf("%s\n", media::FormatParamTrace(media::ParamTrace{
+                            "fps", config.video_fps, t.fps, -1, nullptr})
+                            .c_str());
+    std::printf("%s\n",
+                media::FormatParamTrace(media::ParamTrace{
+                    "max_width",
+                    config.scale.max_width == 0 ? source_width : config.scale.max_width,
+                    t.width == 0 ? source_width : t.width, -1, nullptr})
+                    .c_str());
+    // 静止心跳不再是"每秒一帧"：现在是 0（完全不发媒体帧，活性交给会话层），
+    // 三级诊断照实说这件事，省得下一个人看日志时以为参数丢了。
+    std::printf("%s\n", media::FormatParamTrace(media::ParamTrace{
+                            "static_media_heartbeat_fps", 0, 0, -1, nullptr})
+                            .c_str());
+    std::fflush(stdout);
+  }
+  std::uint64_t qos_last_push_ms = 0;
+  std::uint64_t qos_last_capture = 0;
+  std::uint64_t qos_last_submit = 0;
+  std::uint64_t qos_last_bytes = 0;
 
   while (config.max_messages == 0 || handled < config.max_messages) {
     (void)session.Pump();
@@ -1826,7 +1978,55 @@ Status RunHost(const HostConfig& config) {
         const media::AdaptiveTarget& target = adaptive.target();
         stats.fps = target.fps;
         stats.bitrate_kbps = target.kbps;
+        // dropped_frames 是 legacy 单值。用户评审第 2 条明确「禁止再合并成一个 dropped」：
+        // 这里只保留"发送队列积压丢掉的最新帧"（本端策略丢的），链路丢帧在 partial_frame_drops
+        // 与 rx 侧字段里，静止跳帧在 content_skip 里，三者不再相加。
         stats.dropped_frames = static_cast<std::uint32_t>(frames_dropped_stale);
+        // ---- QoS 五类计数（每秒增量）----
+        const std::uint64_t qos_elapsed_ms =
+            qos_last_push_ms == 0 ? 0 : stats_now_ms - qos_last_push_ms;
+        const auto per_second = [qos_elapsed_ms](std::uint64_t now, std::uint64_t prev,
+                                                 std::uint64_t scale) -> std::uint64_t {
+          if (qos_elapsed_ms == 0 || now < prev) {
+            return 0;
+          }
+          return (now - prev) * 1000ull * scale / qos_elapsed_ms;
+        };
+        stats.capture_fps = static_cast<std::uint16_t>(
+            per_second(capture_frames, qos_last_capture, 1) > 65535ull
+                ? 65535ull
+                : per_second(capture_frames, qos_last_capture, 1));
+        stats.encoder_submit_fps = static_cast<std::uint16_t>(
+            per_second(video_submitted, qos_last_submit, 1) > 65535ull
+                ? 65535ull
+                : per_second(video_submitted, qos_last_submit, 1));
+        stats.content_skip = static_cast<std::uint32_t>(video_skipped_frames);
+        stats.encoded_kbps = static_cast<std::uint32_t>(per_second(video_tx_bytes, qos_last_bytes, 8ull));
+        stats.tx_frames = static_cast<std::uint32_t>(video_tx_frames);
+        stats.encoder_queue_depth = static_cast<std::uint32_t>(
+            video_submitted > video_packets_out ? video_submitted - video_packets_out : 0);
+        if (!encode_latency_us_ring.empty()) {
+          std::vector<std::uint32_t> sorted(encode_latency_us_ring);
+          std::sort(sorted.begin(), sorted.end());
+          const std::size_t idx = (sorted.size() * 95u) / 100u;
+          const std::uint32_t p95_us = sorted[idx < sorted.size() ? idx : sorted.size() - 1];
+          const std::uint32_t p95_ms = p95_us / 1000u;
+          stats.encode_latency_p95_ms =
+              static_cast<std::uint16_t>(p95_ms > 65535u ? 65535u : p95_ms);
+        }
+        stats.rx_frames = last_rx_frames;
+        stats.rx_decode_frames = last_rx_frames;
+        stats.partial_frame_drops = last_rx_partial_drops;
+        stats.lost = last_rx_lost;
+        stats.late_dropped = last_rx_late_dropped;
+        stats.superseded = last_rx_superseded;
+        stats.idle_ms = last_rx_idle_ms;
+        stats.rtt_ms = last_rx_rtt_ms;
+        stats.adaptive_floor_kbps = adaptive.bitrate_floor_kbps();
+        qos_last_push_ms = stats_now_ms;
+        qos_last_capture = capture_frames;
+        qos_last_submit = video_submitted;
+        qos_last_bytes = video_tx_bytes;
         stats.target_kbps = target.kbps;
         stats.target_fps = target.fps;
         stats.target_width = static_cast<std::uint16_t>(target.width <= 65535u ? target.width : 0u);
@@ -1839,7 +2039,6 @@ Status RunHost(const HostConfig& config) {
         stats.dirty_regions_count = static_cast<std::uint16_t>(
             last_change.dirty_regions_count > 65535u ? 65535u : last_change.dirty_regions_count);
         stats.dirty_motion_score = static_cast<float>(last_change.dirty_motion_score);
-        stats.skipped_frames = static_cast<std::uint32_t>(video_skipped_frames);
         const std::uint64_t average_frame_bytes =
             video_tx_frames == 0 ? 0 : video_tx_bytes / video_tx_frames;
         stats.bytes_saved = video_skipped_frames * average_frame_bytes;

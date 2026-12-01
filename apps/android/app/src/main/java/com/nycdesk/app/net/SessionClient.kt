@@ -83,6 +83,9 @@ class SessionClient(
     /** 被控端回报的自适应目标（session.stats 的 target_*）：全 0 = 未启用。 */
     private var targets: SessionTargets = SessionTargets()
 
+    /** 被控端上报的 QoS 五类计数（schema_rev 20 追加；未上报时 reported=false）。 */
+    private var qos: SessionQos = SessionQos()
+
     /**
      * 收到的帧总数（媒体 + 控制）。
      *
@@ -99,6 +102,10 @@ class SessionClient(
     private var feedbackLastBytes: Long = 0
     private var feedbackLastFrames: Long = 0
     private var feedbackLastLost: Long = 0
+    private var feedbackLastPartial: Long = 0
+    private var feedbackLastLate: Long = 0
+    /** 最近一次收到**完整帧**的时刻（空闲时长的来源）。0 = 还没收到过。 */
+    private var lastCompleteFrameAtMs: Long = 0
     private val pending = ArrayDeque<String>()
     private val assembler = VideoFrameAssembler()
 
@@ -193,6 +200,8 @@ class SessionClient(
             // 单调时钟：装配超时是纯粹的时间间隔问题，墙上时钟被 NTP 拨一下就成批误判。
             val complete = assembler.onPacket(frame, SystemClock.elapsedRealtime()) ?: return
             frameCount++
+            lastCompleteFrameAtMs = SystemClock.elapsedRealtime()
+            trackGapLost(complete.frameId)
             onFrame?.invoke(complete)
         } else {
             // 控制消息是 UTF-8 JSON（首字节 '{'）；非媒体一律按字符串处理，保持既有 echo/SRP 口径。
@@ -228,7 +237,9 @@ class SessionClient(
         }
         if (body["fps"] == null || body["bitrate_kbps"] == null) return false
         @Suppress("UNCHECKED_CAST")
-        targets = SessionTargets.fromStatsBody(body as Map<String, Any?>)
+        val statsBody = body as Map<String, Any?>
+        targets = SessionTargets.fromStatsBody(statsBody)
+        qos = SessionQos.fromStatsBody(statsBody)
         return true
     }
 
@@ -363,6 +374,8 @@ class SessionClient(
         feedbackLastBytes = mediaBytes
         feedbackLastFrames = frameCount.toLong()
         feedbackLastLost = lostCount()
+        feedbackLastPartial = partialDropCount()
+        feedbackLastLate = lateDroppedCount()
         val thread = Thread {
             try {
                 while (!Thread.currentThread().isInterrupted && !feedbackStop.get()) {
@@ -390,18 +403,33 @@ class SessionClient(
         val bytes = mediaBytes
         val frames = frameCount.toLong()
         val lost = lostCount()
+        val partial = partialDropCount()
+        val late = lateDroppedCount()
         val interval = (now - feedbackLastAtMs).coerceAtLeast(1L)
+        val recvDelta = (frames - feedbackLastFrames).coerceAtLeast(0L)
+        // 空闲时长 = 距上一整帧多久，上限就是本区间：窗口中间那段静默会被算进去，
+        // 而"上一帧在窗口开头"这种情况已经由「距现在多久」覆盖了。一帧都没收到过 = 整个窗口。
+        val idle = if (lastCompleteFrameAtMs == 0L) {
+            interval
+        } else {
+            (now - lastCompleteFrameAtMs).coerceIn(0L, interval)
+        }
         val feedback = Msg.videoFeedback(
             recvBytes = (bytes - feedbackLastBytes).coerceAtLeast(0L),
             intervalMs = interval,
-            recvFrames = (frames - feedbackLastFrames).coerceAtLeast(0L),
+            recvFrames = recvDelta,
             lostFrames = (lost - feedbackLastLost).coerceAtLeast(0L),
             rttMs = 0,
+            idleMs = idle,
+            partialFrameDrops = (partial - feedbackLastPartial).coerceAtLeast(0L),
+            lateDropped = (late - feedbackLastLate).coerceAtLeast(0L),
         )
         feedbackLastAtMs = now
         feedbackLastBytes = bytes
         feedbackLastFrames = frames
         feedbackLastLost = lost
+        feedbackLastPartial = partial
+        feedbackLastLate = late
         return try {
             sendRaw(feedback)
             true
@@ -410,12 +438,47 @@ class SessionClient(
         }
     }
 
-    /** 丢弃总数（组帧器四类之和），与面板上那四个数字同源。 */
-    private fun lostCount(): Long =
-        (assembler.droppedTimeoutCount + assembler.droppedMismatchCount +
-            assembler.droppedStreamCount + assembler.droppedOverflowCount).toLong()
+    /**
+     * 真正算「链路丢帧」的数：组帧静默超时 + 分片错配（已经开始、没收完）。
+     *
+     * 以前这里是组帧器四类之和 —— 其中 `stream`（未知流）根本不该收、`overflow`
+     * （在飞预算溢出）是本端主动丢的残帧。把它们算成链路丢包，被控端就会为一个不存在
+     * 的拥塞一路降码率：这正是用户报的「静止桌面自动变糊」的来源之一。
+     */
+    private fun lostCount(): Long = gapLost
+
+    /** 开始收但没收完（组帧静默超时 / 分片错配）：慢，不是丢。 */
+    private fun lateDroppedCount(): Long =
+        (assembler.droppedTimeoutCount + assembler.droppedMismatchCount).toLong()
+
+    /** 本端主动丢弃的残帧数（在飞预算溢出）—— 是接收侧策略，不是链路丢包。 */
+    private fun partialDropCount(): Long = assembler.droppedOverflowCount.toLong()
+
+    /** 序号跳空累计（真丢）：只在"收到后继帧、看到跳号"时增长。 */
+    private var gapLost: Long = 0
+    private var lastFrameId: Long = -1
+
+    /**
+     * 记录一次序号跳空（2026-12-01 P0：丢包判据重做）。
+     *
+     * 只有"收到了 12 号、上一帧是 9 号"这种事实才说明中间两帧真的没到。空闲期没有后继帧、
+     * 序号不跳，于是静止桌面不产生任何 loss 事件 —— 旧口径按本端时钟推算"这一秒该收多少帧"，
+     * 而本端根本不知道发送端打算发几帧。
+     *
+     * 跳得超过 [MAX_PLAUSIBLE_GAP] 就当不连续（重连/换源重新计数），不当丢包：把几万帧的
+     * 跳变记成"丢了"会让被控端把码率一路按到地板，而它其实什么都没发生。
+     */
+    private fun trackGapLost(frameId: Long) {
+        if (lastFrameId >= 0 && frameId > lastFrameId + 1) {
+            val gap = frameId - lastFrameId - 1
+            if (gap <= MAX_PLAUSIBLE_GAP) gapLost += gap
+        }
+        lastFrameId = frameId
+    }
 
     companion object {
+        /** 序号跳空的"不合理"阈值：300 帧 ≈ 10 秒 @30fps，远大于真实抖动、远小于重连跳变。 */
+        private const val MAX_PLAUSIBLE_GAP = 300L
         /** 空载荷：Framing.appendFrame 后恰好 4 字节 [0,0,0,0]。 */
         private val EMPTY_FRAME_PAYLOAD = ByteArray(0)
 
@@ -921,6 +984,9 @@ class SessionClient(
 
     /** 被控端当前的自适应目标（全 0 = 未启用自适应）。 */
     val adaptiveTargets: SessionTargets get() = targets
+
+    /** 被控端上报的 QoS 计数（面板据此分开「我们没发」「编码跟不上」「链路丢了」）。 */
+    val sessionQos: SessionQos get() = qos
 
     /** 累计收到的媒体字节（video_feedback 与面板「实测接收」共用同一口径）。 */
     val receivedBytes: Long get() = mediaBytes
