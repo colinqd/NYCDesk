@@ -10,12 +10,79 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 /// 点击落点会整体偏移一段黑边的宽度，离中心越远误差越大（四角最明显）。
 /// 把这段换算隔离出来，才能用纯 Dart 单测把边界（0/中心/1、极端窄、零尺寸）
 /// 全部钉死，而不是靠「跑起来看着差不多」。
+/// 当前帧覆盖桌面上的哪一块（归一化 0..1，相对被控端的采集帧）。
+///
+/// 为什么主控端需要它：被控端按可视区裁剪之后（schema_rev 22），手里的帧只代表桌面
+/// 的一小块。触摸点先落到帧上、再落到桌面 —— 少了这一层，放大后的点击会整体偏一段
+/// 裁剪偏移，而偏多少取决于裁在哪儿，看起来毫无规律。
+class SourceFrame {
+  const SourceFrame({
+    required this.left,
+    required this.top,
+    required this.width,
+    required this.height,
+  });
+
+  /// 整帧（没有裁剪）：改之前的唯一形态。
+  static const SourceFrame full = SourceFrame(left: 0, top: 0, width: 1, height: 1);
+
+  final double left;
+  final double top;
+  final double width;
+  final double height;
+
+  bool get isFull => left == 0 && top == 0 && width == 1 && height == 1;
+
+  /// 帧内比例 u/v（0..1）→ 桌面归一比例（夹到 0..1）。
+  (double, double) toDesktop(double u, double v) {
+    final double du = u.isNaN ? 0 : u.clamp(0.0, 1.0);
+    final double dv = v.isNaN ? 0 : v.clamp(0.0, 1.0);
+    return (
+      (left + du * width).clamp(0.0, 1.0),
+      (top + dv * height).clamp(0.0, 1.0),
+    );
+  }
+
+  /// 桌面归一比例 → 帧内比例（[toDesktop] 的反解，画光标叠加层要用）。
+  (double, double) toFrame(double xRatio, double yRatio) {
+    final double u = width > 0 ? (xRatio - left) / width : 0;
+    final double v = height > 0 ? (yRatio - top) / height : 0;
+    return (
+      u.isNaN ? 0.0 : u.clamp(0.0, 1.0),
+      v.isNaN ? 0.0 : v.clamp(0.0, 1.0),
+    );
+  }
+
+  /// 由被控端回报的裁剪窗口还原（crop / source，像素）；退化输入回整帧。
+  factory SourceFrame.fromCrop({
+    required int sourceWidth,
+    required int sourceHeight,
+    required int cropX,
+    required int cropY,
+    required int cropWidth,
+    required int cropHeight,
+  }) {
+    if (sourceWidth <= 0 || sourceHeight <= 0 || cropWidth <= 0 || cropHeight <= 0) {
+      return full;
+    }
+    final double left = cropX / sourceWidth;
+    final double top = cropY / sourceHeight;
+    final double width = cropWidth / sourceWidth;
+    final double height = cropHeight / sourceHeight;
+    if (left < 0 || top < 0 || left + width > 1.0001 || top + height > 1.0001) {
+      return full;
+    }
+    return SourceFrame(left: left, top: top, width: width, height: height);
+  }
+}
+
 class LetterboxFit {
   const LetterboxFit({
     required this.contentWidth,
     required this.contentHeight,
     required this.offsetX,
     required this.offsetY,
+    this.source = SourceFrame.full,
   });
 
   /// 在 [boxWidth] × [boxHeight] 的可视区内，按远端画面的 [aspectRatio]
@@ -72,6 +139,12 @@ class LetterboxFit {
   final double offsetX;
   final double offsetY;
 
+  /// 这一帧覆盖桌面上的哪一块（schema_rev 22 裁剪之后不再是整屏）。
+  ///
+  /// 归一化出口只有 [normalize] 一个，把它拆成"先算帧内比例、再套 source"两步，就一定会有
+  /// 调用点漏掉第二步 —— 漏掉的表现是"裁剪后点击偏到左上角"，而本端自测看不出来。
+  final SourceFrame source;
+
   bool get isEmpty => contentWidth <= 0 || contentHeight <= 0;
 
   /// 把控件盒内的本地坐标换算成 0..10000 的归一化坐标。
@@ -85,16 +158,20 @@ class LetterboxFit {
     }
     final double u = (local.dx - offsetX) / contentWidth;
     final double v = (local.dy - offsetY) / contentHeight;
+    // 先落到**帧内** 0..1，再经 source 换成桌面 0..1。夹紧在 SourceFrame.toDesktop 里做：
+    // 黑边里的点击要落到桌面边缘，不能因为 source 有偏移就落到别处去。
+    final (double desktopU, double desktopV) = source.toDesktop(u, v);
     return (
-      xNorm: _toNorm(u),
-      yNorm: _toNorm(v),
+      xNorm: _toNorm(desktopU),
+      yNorm: _toNorm(desktopV),
     );
   }
 
   /// 归一化坐标反算回控件盒内的本地坐标（画准星、光标叠加层要用）。
   Offset denormalize({required int xNorm, required int yNorm}) {
-    final double u = xNorm.clamp(0, 10000) / 10000.0;
-    final double v = yNorm.clamp(0, 10000) / 10000.0;
+    final double desktopU = xNorm.clamp(0, 10000) / 10000.0;
+    final double desktopV = yNorm.clamp(0, 10000) / 10000.0;
+    final (double u, double v) = source.toFrame(desktopU, desktopV);
     return Offset(
       offsetX + u * contentWidth,
       offsetY + v * contentHeight,
@@ -225,6 +302,7 @@ class SessionViewGeometry {
     required this.viewAnchor,
     required this.contentSize,
     required this.contentOrigin,
+    this.source = SourceFrame.full,
   });
 
   /// 按当前视口、远端分辨率、档位、系数与锚点算出内容矩形。
@@ -238,6 +316,9 @@ class SessionViewGeometry {
     double zoomFactor = kSessionZoomDefault,
     Offset viewAnchor = kSessionDefaultViewAnchor,
     double devicePixelRatio = 1.0,
+    // 这一帧覆盖桌面上的哪一块（schema_rev 22 裁剪之后不再是整屏）。缺省整帧 =
+    // 改之前的行为，既有调用点一个都不用改。
+    SourceFrame source = SourceFrame.full,
   }) {
     final Size remote =
         remoteSize.width > 0 && remoteSize.height > 0 && remoteSize.width.isFinite && remoteSize.height.isFinite
@@ -270,6 +351,7 @@ class SessionViewGeometry {
         _axisOrigin(viewport: vw, content: content.width, anchor: viewAnchor.dx),
         _axisOrigin(viewport: vh, content: content.height, anchor: viewAnchor.dy),
       ),
+      source: source,
     );
   }
 
@@ -290,11 +372,15 @@ class SessionViewGeometry {
   /// 内容矩形（视口坐标）：渲染位置与落点换算都以它为准。
   Rect get contentRect => contentOrigin & contentSize;
 
+  /// 这一帧覆盖桌面上的哪一块（归一化）。裁剪模式之外恒为整帧。
+  final SourceFrame source;
+
   LetterboxFit get fit => LetterboxFit(
         contentWidth: contentSize.width,
         contentHeight: contentSize.height,
         offsetX: contentOrigin.dx,
         offsetY: contentOrigin.dy,
+        source: source,
       );
 
   /// 沿用本对象的其余输入，只换系数与锚点重算一份。
@@ -312,6 +398,9 @@ class SessionViewGeometry {
         zoomFactor: zoomFactor,
         viewAnchor: viewAnchor,
         devicePixelRatio: devicePixelRatio,
+        // source 必须跟着走：换缩放系数不该把"这一帧是桌面哪一块"丢掉，
+        // 丢掉了裁剪模式下每一次滚轮缩放都会让落点整体偏一段裁剪偏移。
+        source: source,
       );
 
   bool get overflowsX => contentSize.width > viewport.width + _kOverflowEpsilon;

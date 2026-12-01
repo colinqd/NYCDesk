@@ -118,6 +118,9 @@ add_library(nycdesk_common STATIC
   # 降规格：host 壳按 --max-width/--scale 调用它，缺这一行就是 LNK2019（common_sync 门禁
   # 盯的正是这类「MinGW 绿、发布构建炸」）。
   ${NYCDESK_COMMON_DIR}/src/media/frame_scale.cpp
+  # 可视区裁剪（schema_rev 22）：先 crop 后 scale 的几何判定。host_runner 依赖它，
+  # 而 host_runner 在这里编 —— 漏这一行的表现是 MSVC 上的 LNK2019（不是 MinGW 能发现的）。
+  ${NYCDESK_COMMON_DIR}/src/media/viewport_crop.cpp
   ${NYCDESK_COMMON_DIR}/src/media/feedback_gate.cpp
   ${NYCDESK_COMMON_DIR}/src/media/config_trace.cpp
   ${NYCDESK_COMMON_DIR}/src/session/inject_gate.cpp

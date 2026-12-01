@@ -159,3 +159,21 @@ TEST(viewport_crop_is_deterministic) {
   CHECK(first == second);
   CHECK(reason_a == reason_b);
 }
+
+// 放大态落进整帧分支（几何退化）时**不许**按可视区像素数压低整帧：用户正盯着细节看，
+// 压成可视区像素数等于把 2x 上采样变成 4.8x —— 比改之前还糊。
+TEST(viewport_crop_zoomed_in_degenerate_keeps_source_width) {
+  CropPlan plan{};
+  ViewportReason reason{};
+  CHECK(ComputeViewportCrop(3840, 2160, Rect(0.0, 0.0, 0.0, 0.0), 800, 600, 2.4, 800, &plan,
+                            &reason));
+  CHECK(!plan.cropped);
+  CHECK_EQ(plan.out_width, 3840u);
+  CHECK(reason == ViewportReason::Geometry);
+
+  // 缩小态（<=1）仍然按上限压：那时整块桌面都在可视区里，多发是纯浪费。
+  CHECK(ComputeViewportCrop(3840, 2160, Rect(0.0, 0.0, 1.0, 1.0), 800, 600, 0.5, 800, &plan,
+                            &reason));
+  CHECK_EQ(plan.out_width, 800u);
+  CHECK(reason == ViewportReason::Bandwidth);
+}

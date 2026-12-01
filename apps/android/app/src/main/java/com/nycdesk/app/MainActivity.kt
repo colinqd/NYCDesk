@@ -72,6 +72,7 @@ import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.net.SessionTransport
 import com.nycdesk.app.net.SignalingClient
 import com.nycdesk.app.net.TlsPin
+import com.nycdesk.app.net.ViewportAck
 import com.nycdesk.app.net.TrustKeys
 import com.nycdesk.app.net.TrustResolver
 import com.nycdesk.app.protocol.Candidate
@@ -99,6 +100,8 @@ import com.nycdesk.app.view.RemoteViewport
 import com.nycdesk.app.view.LinkRate
 import com.nycdesk.app.view.SessionInfoState
 import com.nycdesk.app.view.SessionInfoText
+import com.nycdesk.app.view.SourceRect
+import com.nycdesk.app.view.ViewportReporter
 import com.nycdesk.app.view.ToolbarAnchor
 import com.nycdesk.app.view.VideoDiagSnapshot
 import com.nycdesk.app.view.videoPlaceholderText
@@ -295,6 +298,14 @@ class MainActivity : Activity() {
 
     /// 解码器上报的真实画面尺寸；null 表示还没收到（此时按 16:9 摆放）。
     private var remoteVideoSize: VideoSize? = null
+    // ---- 可视区上报（schema_rev 22）----
+    // 上报的是「可视区在桌面上的位置 + 本机设备上的像素尺寸」，被控端据此裁剪并原生采样。
+    // 节流与防抖在 ViewportReporter 里（纯逻辑、有单测），这里只负责取几何与发。
+    private val viewportReporter = ViewportReporter()
+    private val viewportHandler = Handler(Looper.getMainLooper())
+    private var viewportReportRunnable: Runnable? = null
+    /** 最近一次 ack 的一句话说明（面板上直接显示，见 [refreshGeometry]）。 */
+    private var lastAckText: String = "未上报"
 
     private var inputPad: InputPadView? = null
 
@@ -1765,6 +1776,9 @@ class MainActivity : Activity() {
             placeToolbar()
             // 面板与工具条同一套归一化位置：转屏/换尺寸都要按新行程重新夹一次，否则会跑到屏外。
             placeMousePanel()
+            // 转屏/分屏之后「可视区」变了：不上报，被控端会继续按旧窗口裁剪，
+            // 表现为"转屏后画面还是竖屏那块、旁边空一条"。
+            requestViewportReport()
         }
 
         videoSurface = SurfaceView(this).apply {
@@ -2940,6 +2954,8 @@ class MainActivity : Activity() {
             pad.onGestureEnd = {
                 edgePanPush = EdgeAutoPan.Push()
                 if (viewport.hasOverscroll) scheduleOverscrollSettle()
+                // 手势结束 = 几何定下来了。拖动/捏合途中不发（每帧换一次分辨率 = 每帧一颗 IDR）。
+                requestViewportReport()
             }
 
             // 双击：1x ↔ 2x（以落点为中心），双击后不抬手接着上下拖 = 连续缩放。
@@ -3802,6 +3818,11 @@ class MainActivity : Activity() {
     private fun startVideoDecoder() {
         val sess = session ?: return
         firstFrameRendered = false
+        // 可视区的回答在这里落地：收到 ack 才知道被控端实际裁了哪一块、输出多大。
+        sess.onViewportAck = { ack -> onViewportAck(ack) }
+        // 首帧之后立刻上报一次：被控端据此按可视区定第一帧的编码分辨率（它此前只知道
+        // --max-width 的静态上限，也就是改前"整屏降分辨率再放大"的那条路）。
+        requestViewportReport()
         sess.onFrame = { frame ->
             // 解码器可能正在重建（surface 刚回来）：这一帧直接丢，等新解码器起来后由下一个
             // IDR 接上，而不是把帧塞进一个已经不存在的解码器。
@@ -3927,23 +3948,148 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * 请求一次可视区上报（手势结束 / 转屏 / 窗口尺寸变化）。
+     *
+     * 只登记"几何变了"，真正发由 [scheduleViewportReport] 按防抖 + 5Hz 上限排期：
+     * 拖动途中每帧发一次等于每帧换一次编码分辨率，每次一颗 IDR，画面只会更抖。
+     */
+    private fun requestViewportReport() {
+        if (session == null) return
+        viewportReporter.onEvent(SystemClock.elapsedRealtime())
+        scheduleViewportReport()
+    }
+
+    private fun scheduleViewportReport() {
+        if (viewportReportRunnable != null) return
+        val wait = viewportReporter.nextDueInMs(SystemClock.elapsedRealtime())
+        if (wait < 0L) return
+        val runnable = Runnable {
+            viewportReportRunnable = null
+            emitViewport()
+        }
+        viewportReportRunnable = runnable
+        viewportHandler.postDelayed(runnable, wait)
+    }
+
+    /**
+     * 真正发一条 session.viewport。
+     *
+     * 两个尺寸分开算，因为它们是两件事：
+     *   * `left/top/width/height` 是**桌面归一**矩形（被控端据此裁剪）；
+     *   * `device_px_*` 是这块可视区在本机设备上有多少像素（被控端据此决定输出多大，
+     *     也是"1:1 直出"的判据）。4K 桌面的 1/4 宽是 960 桌面像素，1080p 桌面的 1/4 宽
+     *     是 480 —— 只报比例，被控端就不知道该发多少像素。
+     */
+    private fun emitViewport() {
+        val s = session ?: return
+        val boxW = stage.width
+        val boxH = stage.height
+        if (boxW <= 0 || boxH <= 0) return
+        val rect = viewport.visibleRect(boxW.toDouble(), boxH.toDouble())
+        if (rect.width <= 0.0 || rect.height <= 0.0) return
+        // 设备像素 = 可视区面积在控件上占多少像素。用**控件**尺寸而不是屏幕尺寸：
+        // 工具条、状态条占掉的部分不该被算进"我要多少像素"。
+        val pxW = (rect.width * boxW).roundToInt().coerceIn(2, 65534)
+        val pxH = (rect.height * boxH).roundToInt().coerceIn(2, 65534)
+        if (viewportReporter.nextDueInMs(SystemClock.elapsedRealtime()) > 0L) {
+            scheduleViewportReport()
+            return
+        }
+        s.sendViewport(
+            left = (rect.left * 10000.0).roundToInt().coerceIn(0, 10000),
+            top = (rect.top * 10000.0).roundToInt().coerceIn(0, 10000),
+            width = (rect.width * 10000.0).roundToInt().coerceIn(1, 10000),
+            height = (rect.height * 10000.0).roundToInt().coerceIn(1, 10000),
+            devicePxWidth = pxW,
+            devicePxHeight = pxH,
+            scale = viewport.scale,
+        )
+        viewportReporter.markSent()
+        Log.i(
+            TAG,
+            "viewport_out rect=${fmt4(rect.left)},${fmt4(rect.top)} ${fmt4(rect.width)}x${fmt4(rect.height)}" +
+                " device=${pxW}x$pxH scale=${fmt2(viewport.scale)}",
+        )
+    }
+
+    /**
+     * 收到 viewport_ack：换帧的来源矩形、按**原生像素**重摆画面。
+     *
+     * 为什么必须直接把 scale 拉到 1:1：被控端这次发来的帧就是"可视区那一块"，按 fit 显示
+     * 等于把它缩小到控件里 —— 那正是改之前"小图放大"的反向浪费（这次是"原图缩小"），
+     * 文字一样糊。1:1 意味着 1 帧像素 = 1 设备像素，一个字节都不重采样。
+     *
+     * 为什么不重置平移：缩放倍数变了但"看哪儿"没变，重置会像画面自己跳了一下。
+     */
+    private fun onViewportAck(ack: ViewportAck) {
+        runOnUiThread {
+            val before = remoteVideoSize
+            lastAckText = ack.describe()
+            if (!ack.cropped) {
+                // 整帧：说明被控端没裁（缩放<1、几何退化、或本来就全屏可见）。这时
+                // 来源矩形要还原成整帧，否则落点会继续按上一次的裁剪偏移去算。
+                viewport.setSource(SourceRect.FULL)
+            } else {
+                viewport.setSource(ack.source)
+            }
+            if (ack.outWidth > 0 && ack.outHeight > 0 &&
+                (before == null || before.width != ack.outWidth || before.height != ack.outHeight)
+            ) {
+                remoteVideoSize = VideoSize(ack.outWidth, ack.outHeight)
+                viewport.setRemoteSize(ack.outWidth, ack.outHeight)
+            }
+            if (ack.cropped && ack.outWidth > 0) {
+                viewport.scaleForActualSize(ack.outWidth, stage.width.toDouble(), stage.height.toDouble())
+                    ?.let { target -> applyAbsoluteScale(target, "viewport_ack") }
+            }
+            planner.reset()
+            refreshGeometry()
+            Log.i(TAG, "viewport_ack crop=${ack.cropped} ${ack.describe()} scale=${fmt2(viewport.scale)}")
+        }
+    }
+
+    private fun fmt4(value: Double): String = String.format(Locale.US, "%.4f", value)
+    private fun fmt2(value: Double): String = String.format(Locale.US, "%.2f", value)
+
     /** 屏上每个 dp 多少像素：手势的手感参数（24dp 橡皮筋、600dp/s 边缘平移）都是 dp 口径。 */
     private val density: Float get() = resources.displayMetrics.density
 
-    /** 双击缩放：1x ↔ 2x。放大态双击先回 1x（用户的心理模型是「再点一下收回来」）。 */
+    /**
+     * 双击：**适应窗口 ⇄ 1:1 原生像素**（VNC/RDP 客户端的标准交互，ToDesk 的「原始比例」同义）。
+     *
+     * 为什么不再是 1x ↔ 2x：2x 在"整屏降分辨率"的旧链路上只是把已经小了 2.4 倍的图放大，
+     * 文字照样糊；用户真正想要的是「看清原始像素」，而那就是 1:1。放大态双击回适应窗口
+     * （用户的心理模型是「再点一下收回来」）。
+     *
+     * 双击之后**立刻上报**：1:1 意味着可视区缩到了屏幕像素那么多，被控端只有按新窗口裁剪
+     * 才能给出原生像素；不上报的话用户看到的是"画面对着编码帧 1:1、但帧本身是缩过的"。
+     */
     private fun toggleZoomAt(x: Float, y: Float) {
-        if (viewport.isPannable) {
+        val target = if (viewport.isPannable) {
+            null
+        } else {
+            viewport.scaleForActualSize(
+                remoteVideoSize?.width, stage.width.toDouble(), stage.height.toDouble(),
+            )
+        }
+        if (target == null) {
             viewport.reset()
         } else {
             viewport.applyPinch(
                 stage.width.toDouble(), stage.height.toDouble(),
                 x.toDouble(), y.toDouble(),
-                2.0 / viewport.scale,
+                target / viewport.scale,
             )
         }
         planner.reset()
         refreshGeometry()
-        Log.i("NYCDESK", "gesture_out=double_tap zoom=${String.format(Locale.US, "%.2f", viewport.scale)}")
+        requestViewportReport()
+        Log.i(
+            "NYCDESK",
+            "gesture_out=double_tap mode=${if (target == null) "fit" else "actual"}" +
+                " scale=${String.format(Locale.US, "%.2f", viewport.scale)}",
+        )
     }
 
     /** 一键回 1x 并居中（胶囊的点击目标，与双击缩回的语义一致）。 */
@@ -3951,6 +4097,7 @@ class MainActivity : Activity() {
         viewport.reset()
         planner.reset()
         refreshGeometry()
+        requestViewportReport()
         Log.i("NYCDESK", "gesture_out=zoom_reset")
     }
 
@@ -4272,9 +4419,11 @@ class MainActivity : Activity() {
         applyVideoGeometry()
         inputPad?.invalidate()
         val size = remoteVideoSize?.let { "${it.width}×${it.height}" } ?: "未知（按 16:9 摆放）"
+        // 面板直接给出「被控端实际裁了哪一块、输出多大、为什么」：用户据此分得清
+        // "裁剪生效了（Native）"与"被带宽降了（Bandwidth）"，否则两者都只表现为"有点糊"。
         geometryLabel.text = String.format(
-            Locale.US, "画面 %s · 缩放 %.1fx%s", size, viewport.scale,
-            if (viewport.isPanned) " · 已偏移" else "",
+            Locale.US, "画面 %s · 缩放 %.1fx%s · %s", size, viewport.scale,
+            if (viewport.isPanned) " · 已偏移" else "", lastAckText,
         )
         if (::zoomChip.isInitialized) {
             // 常驻显示倍数：.2f 才看得见 1.00x 与 1.40x 的差别（.1f 会把 1.004 显示成 1.0x，

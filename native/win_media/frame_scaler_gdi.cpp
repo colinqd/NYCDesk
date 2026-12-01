@@ -4,6 +4,8 @@
 
 #include <windows.h>
 
+#include <cstring>
+
 namespace nycdesk {
 namespace media {
 namespace {
@@ -107,16 +109,18 @@ Status GdiFrameScaler::Scale(const std::uint8_t* src, std::uint32_t src_width,
   BITMAPINFO src_info = TopDownBgraInfo(src_width, src_height);
   HDC dc = static_cast<HDC>(mem_dc_);
   if (out_width == region.width && out_height == region.height) {
-    // 1:1：SetDIBitsToDevice 是纯拷贝，不经过任何滤波。不能用 StretchDIBits 顶替 ——
-    // 即使源和目标尺寸相同，HALFTONE 也会走插值路径，1:1 验收要求逐像素一致。
-    // 顶层 DIB（biHeight < 0）的 ySrc 从顶部数，与 region.y 同向。
-    const int lines = SetDIBitsToDevice(dc, 0, 0, static_cast<DWORD>(region.width),
-                                        static_cast<DWORD>(region.height),
-                                        static_cast<int>(region.x), static_cast<int>(region.y), 0,
-                                        static_cast<UINT>(region.height), src, &src_info,
-                                        DIB_RGB_COLORS);
-    if (lines == 0) {
-      return Status::IoError;
+    // 1:1：逐行 memcpy，**不经过任何 GDI 光栅器**。
+    //
+    // 为什么不图省事用 SetDIBitsToDevice：它对 top-down DIB 的 StartScan/ySrc 语义在文档里
+    // 是按"扫描行"描述的，实测（2026-12-01，3880x2160 源、800x600 子矩形）输出全黑而返回
+    // 行数非 0 —— 一次静默的"成功但没写"。1:1 的验收判据是逐字节相同，任何语义不确定的
+    // 路径都不能用；memcpy 是按定义精确的，也省掉一次 GDI 状态切换。
+    const std::uint32_t row_bytes = region.width * 4u;
+    for (std::uint32_t y = 0; y < region.height; ++y) {
+      std::memcpy(bits_ + static_cast<std::size_t>(y) * row_bytes,
+                  src + static_cast<std::size_t>(region.y + y) * src_stride +
+                      static_cast<std::size_t>(region.x) * 4u,
+                  row_bytes);
     }
     FillOutput(bits_, out_width, out_height, out);
     return Status::Ok;

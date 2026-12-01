@@ -119,6 +119,52 @@ class RemoteViewport(
     val isPanned: Boolean get() = abs(panX) > PAN_EPSILON || abs(panY) > PAN_EPSILON || isZoomed
 
     /**
+     * 当前这一帧覆盖桌面上的哪一块（归一化）。默认整帧。
+     *
+     * 被控端按可视区裁剪（schema_rev 22）之后，帧不再是整块桌面 —— 触摸落点与
+     * [visibleRect] 都必须经过这一层，否则"裁剪模式下的点击"会整体偏一段裁剪偏移。
+     */
+    var source: SourceRect = SourceRect.FULL
+        private set
+
+    /**
+     * 换帧的来源矩形（收到 viewport_ack 之后调用）。
+     *
+     * 刻意**不**重置缩放与平移：帧换了内容不代表用户的意图变了。重置的表现是
+     * "每次手势结束画面都跳回居中"，而手势结束正是 ack 回来的时刻。
+     */
+    fun setSource(rect: SourceRect) {
+        source = rect
+    }
+
+    /**
+     * 当前**可视区**在桌面上的归一矩形（上报给被控端算裁剪用）。
+     *
+     * 与 [fit] 的差别只有一条：不算橡皮筋位移。橡皮筋是"松手会弹回去"的一次性视觉反馈，
+     * 把它算进上报值会让被控端按一个用户根本停不住的窗口去裁剪。
+     */
+    fun visibleRect(boxWidth: Double, boxHeight: Double): SourceRect {
+        val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
+        if (base.isEmpty) return source
+        val width = base.contentWidth * scale
+        val height = base.contentHeight * scale
+        if (width <= 0.0 || height <= 0.0) return source
+        val offsetX = clampOffsetX(boxWidth, width, base, panX)
+        val offsetY = clampOffsetY(boxHeight, height, base, panY)
+        // 可视区在**帧内**的比例区间：控件矩形投影到内容矩形上，再夹进 0..1（黑边不计）。
+        val u0 = ((0.0 - offsetX) / width).coerceIn(0.0, 1.0)
+        val u1 = ((boxWidth - offsetX) / width).coerceIn(0.0, 1.0)
+        val v0 = ((0.0 - offsetY) / height).coerceIn(0.0, 1.0)
+        val v1 = ((boxHeight - offsetY) / height).coerceIn(0.0, 1.0)
+        return SourceRect(
+            left = (source.left + u0 * source.width).coerceIn(0.0, 1.0),
+            top = (source.top + v0 * source.height).coerceIn(0.0, 1.0),
+            width = ((u1 - u0) * source.width).coerceIn(0.0, 1.0),
+            height = ((v1 - v0) * source.height).coerceIn(0.0, 1.0),
+        )
+    }
+
+    /**
      * 更新远端分辨率。
      *
      * 刻意**不**重置缩放：被控端换分辨率时用户的缩放意图依然有效，清掉会像画面自己跳了一下。
@@ -154,7 +200,7 @@ class RemoteViewport(
         val offsetX = clampOffsetX(boxWidth, width, base, panX)
         val offsetY = clampOffsetY(boxHeight, height, base, panY)
         // 橡皮筋只在这里生效：画面上跟着手指多走一段，松手弹回，几何状态一个字节都不动。
-        return LetterboxFit(width, height, offsetX + overscrollX, offsetY + overscrollY)
+        return LetterboxFit(width, height, offsetX + overscrollX, offsetY + overscrollY, source)
     }
 
     /**

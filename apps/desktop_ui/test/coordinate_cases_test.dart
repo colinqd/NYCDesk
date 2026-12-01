@@ -40,12 +40,28 @@ void main() {
       final double contentW = _d(content, 'w');
       final double contentH = _d(content, 'h');
 
+      // 裁剪模式（schema_rev 22）：用例带 source 时，这一帧只覆盖桌面的一部分。
+      // 传的是**像素**（source / desktop），与生产路径一致（生产里两个数来自 viewport_ack）。
+      final Map<String, dynamic>? source = item['source'] as Map<String, dynamic>?;
+      final Map<String, dynamic>? desktop = item['desktop'] as Map<String, dynamic>?;
+      final SourceFrame sourceFrame = source == null
+          ? SourceFrame.full
+          : SourceFrame.fromCrop(
+              sourceWidth: _i(desktop!, 'w'),
+              sourceHeight: _i(desktop, 'h'),
+              cropX: _i(source, 'left'),
+              cropY: _i(source, 'top'),
+              cropWidth: _i(source, 'w'),
+              cropHeight: _i(source, 'h'),
+            );
+
       final SessionViewGeometry geometry = SessionViewGeometry.compute(
         viewport: viewport,
         remoteSize: Size(_d(item['frame'], 'w'), _d(item['frame'], 'h')),
         mode: _mode(item['mode'] as String),
         zoomFactor: _d(item, 'zoom'),
         devicePixelRatio: _d(item, 'dpr'),
+        source: sourceFrame,
         // Dart 的 anchor 是「视口中心对应的内容比例」，scroll 是相对居中的偏移，
         // 所以这里把 scroll 换成 anchor；两端语义不同但指向同一个内容矩形。
         viewAnchor: Offset(

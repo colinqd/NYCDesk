@@ -271,6 +271,55 @@ object Msg {
      * `interval_ms` 必须是**真实时长**且不得为 0 —— schema 明文规定 0 是非法样本、被控端
      * 必须忽略；用固定 1000 会把"本端慢"算成"链路带宽低"，于是被控端降得比实际更低。
      */
+    /**
+     * 上报可视区（`session.viewport`，id=32，schema_rev 22）。
+     *
+     * 只发在**手势结束 / 窗口尺寸变化 / 转屏**之后：拖动途中每帧换一次分辨率会让编码器
+     * 反复重配（每次一颗 IDR），画面只会更抖。
+     *
+     * 归一化用 Q16 整数（0..65535 = 0..1）：三端算出的裁剪矩形必须逐像素一致，浮点在
+     * 边界上会差一格，而差一格的表现是"裁剪模式下点击偏一像素"。
+     *
+     * @param left/top/width/height 可视区的桌面归一矩形，刻度是 **0..10000**（与 x_norm 同），
+     *   这里负责换成 wire 的 Q16 刻度。
+     * @param devicePxWidth 可视区在**本机设备上**的像素宽：被控端据此决定输出分辨率，
+     *   也是"1:1 直出"的判据（输出尺寸 == 它时本端零缩放）。
+     * @param scale 本端缩放倍数，仅诊断用（被控端不用它做决定）。
+     */
+    fun viewport(
+        seq: Long,
+        left: Int,
+        top: Int,
+        width: Int,
+        height: Int,
+        devicePxWidth: Int,
+        devicePxHeight: Int,
+        scale: Double,
+    ): String =
+        Json.stringify(
+            linkedMapOf<String, Any?>(
+                "seq" to seq.coerceAtLeast(0L),
+                "left" to q16(left),
+                "top" to q16(top),
+                "width" to q16(width),
+                "height" to q16(height),
+                "device_px_width" to devicePxWidth.coerceIn(0, 65535),
+                "device_px_height" to devicePxHeight.coerceIn(0, 65535),
+                "scale" to scale,
+            ),
+        )
+
+    /**
+     * 归一比例 → Q16（0..65535）。入参已经是 0..10000 的协议归一值，这里只换刻度。
+     *
+     * 为什么不在 Kotlin 侧用 Double 归一值相乘：两端各写一遍换算就会出现
+     * "本端按 10000 刻度、被控端按 65535 刻度"的错位，差出来的正是几百像素的裁剪偏移。
+     */
+    private fun q16(normTenThousand: Int): Int {
+        val bounded = normTenThousand.coerceIn(0, InputMapper.NORM_MAX)
+        return (bounded * 65535 + InputMapper.NORM_MAX / 2) / InputMapper.NORM_MAX
+    }
+
     fun videoFeedback(
         recvBytes: Long,
         intervalMs: Long,
