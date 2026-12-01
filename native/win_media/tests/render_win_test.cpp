@@ -20,6 +20,7 @@
 #include "nycdesk/media/color_convert.hpp"
 #include "nycdesk/media/quality.hpp"
 #include "nycdesk/media/viewer.hpp"
+#include "check.hpp"
 
 namespace {
 
@@ -62,16 +63,6 @@ void OnFrameReady(void* ctx, std::int64_t texture_id, std::uint16_t width, std::
   }
 }
 
-int g_failures = 0;
-
-void Check(bool ok, const char* what, int line) {
-  if (!ok) {
-    std::fprintf(stderr, "FAIL line %d: %s\n", line, what);
-    ++g_failures;
-  }
-}
-
-#define CHECK(cond) Check((cond), #cond, __LINE__)
 
 // 生成第 frame_index 帧的 BGRA8 图案：低亮度梯度背景 + 一个移动的彩色方块。
 // 背景保证 Y 全部 > 24（非黑），方块制造边缘让 SSIM 真的在比较内容而不是两张纯色。
@@ -467,10 +458,5 @@ int main() {
     }
   }
 
-  if (g_failures == 0) {
-    std::printf("PASS: render_win\n");
-    return 0;
-  }
-  std::fprintf(stderr, "FAILED: %d check(s)\n", g_failures);
-  return 1;
+  return nycdesk::test_support::Finish("render_win");
 }

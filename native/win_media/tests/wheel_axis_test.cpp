@@ -15,17 +15,12 @@
 
 #include <cstdint>
 #include <cstdio>
+#include "check.hpp"
+
+using nycdesk::test_support::Check;
 
 namespace {
 
-int g_failures = 0;
-
-void Check(bool condition, const char* what) {
-  if (!condition) {
-    std::fprintf(stderr, "FAIL: %s\n", what);
-    ++g_failures;
-  }
-}
 
 using nycdesk::media::win::HWheelMouseDataFromWire;
 using nycdesk::media::win::HWheelWireFromRaw;
@@ -58,10 +53,5 @@ int main() {
   Check(WheelWireFromRaw(120) == 120, "raw wheel +120 → 协议 +120（纵向同向）");
   Check(WheelWireFromRaw(-120) == -120, "raw wheel -120 → 协议 -120");
 
-  if (g_failures != 0) {
-    std::fprintf(stderr, "FAIL: wheel_axis %d 项\n", g_failures);
-    return 1;
-  }
-  std::printf("PASS: wheel_axis\n");
-  return 0;
+  return nycdesk::test_support::Finish("wheel_axis");
 }

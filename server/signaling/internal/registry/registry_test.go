@@ -107,6 +107,22 @@ func registerDevice(t *testing.T, reg Registry, id DeviceID) registeredDevice {
 	return registeredDevice{DeviceID: reply.DeviceID, PairCode: code}
 }
 
+// mustHeartbeat / mustSweepNothing 收的是「设备被判活 → 清理循环不命中任何设备」这段前提：
+// 五个用例各抄过一遍同样的四行，彼此只差 t.Fatalf 的措辞。措辞留作参数，断言只剩一处维护。
+func mustHeartbeat(t *testing.T, reg Registry, id DeviceID) {
+	t.Helper()
+	if err := reg.Heartbeat(context.Background(), id); err != nil {
+		t.Fatalf("心跳失败：%v", err)
+	}
+}
+
+func mustSweepNothing(t *testing.T, reg Registry, why string) {
+	t.Helper()
+	if removed := reg.Sweep(context.Background()); removed != 0 {
+		t.Fatalf("%s，实际清理 %d 个设备", why, removed)
+	}
+}
+
 func assertPairCodeInvalid(t *testing.T, reg Registry, code PairCode, why string) {
 	t.Helper()
 	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: code, RemoteAddr: "203.0.113.102:9000"}); !errors.Is(err, protocol.ErrorPairCodeInvalid) {
@@ -406,12 +422,8 @@ func TestHeartbeatRefreshesLastSeen(t *testing.T) {
 	registerDevice(t, reg, "dev-a")
 
 	clock.Advance(6 * time.Second)
-	if err := reg.Heartbeat(context.Background(), "dev-a"); err != nil {
-		t.Fatalf("Heartbeat 失败：%v", err)
-	}
-	if removed := reg.Sweep(context.Background()); removed != 0 {
-		t.Fatalf("心跳后不该被清理，实际清理 %d 个", removed)
-	}
+	mustHeartbeat(t, reg, "dev-a")
+	mustSweepNothing(t, reg, "心跳后不该被清理")
 	if err := reg.Heartbeat(context.Background(), "ghost"); !errors.Is(err, protocol.ErrorDeviceOffline) {
 		t.Fatalf("未知设备心跳应返回 DEVICE_OFFLINE，实际 %v", err)
 	}

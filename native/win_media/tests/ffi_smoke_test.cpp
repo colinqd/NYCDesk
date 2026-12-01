@@ -19,19 +19,10 @@
 #include <cwchar>
 #include <string>
 #include <vector>
+#include "check.hpp"
 
 namespace {
 
-int g_failures = 0;
-
-void Check(bool ok, const char* what, int line) {
-  if (!ok) {
-    std::fprintf(stderr, "FAIL line %d: %s\n", line, what);
-    ++g_failures;
-  }
-}
-
-#define CHECK(cond) Check((cond), #cond, __LINE__)
 
 // ---------------------------------------------------------------------------
 // v1.10 命门用的 host 拉起器。
@@ -608,10 +599,5 @@ int main() {
     }
   }
 
-  if (g_failures == 0) {
-    std::printf("PASS: ffi_smoke\n");
-    return 0;
-  }
-  std::fprintf(stderr, "FAILED: %d check(s)\n", g_failures);
-  return 1;
+  return nycdesk::test_support::Finish("ffi_smoke");
 }

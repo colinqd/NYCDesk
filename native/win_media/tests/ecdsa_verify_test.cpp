@@ -17,17 +17,12 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "check.hpp"
+
+using nycdesk::test_support::Check;
 
 namespace {
 
-int g_failures = 0;
-
-void Check(bool condition, const char* what) {
-  if (!condition) {
-    std::fprintf(stderr, "FAIL: %s\n", what);
-    ++g_failures;
-  }
-}
 
 std::uint8_t Nibble(char ch) {
   if (ch >= '0' && ch <= '9') {
@@ -154,10 +149,5 @@ int main() {
   Check(!IsLowSEcdsaP256Signature(noncanonical.data(), noncanonical.size()),
         "多补一个前导 0 的 DER 应被判为非法编码");
 
-  if (g_failures != 0) {
-    std::fprintf(stderr, "FAIL: ecdsa_verify %d 项\n", g_failures);
-    return 1;
-  }
-  std::printf("PASS: ecdsa_verify\n");
-  return 0;
+  return nycdesk::test_support::Finish("ecdsa_verify");
 }

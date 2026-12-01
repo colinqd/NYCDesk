@@ -304,6 +304,9 @@ message(STATUS "win_media: MSVC toolset ${MSVC_TOOLSET_VERSION} / ${CMAKE_BUILD_
 #   源码仍然分目录（native/host/main.cpp、native/client/main.cpp），main() 各自 ≤150 行。
 #   产物统一落在 build/win_media/ —— 验收命令与联调脚本都依赖这个路径。
 set(NYCDESK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+# 独立 ctest 可执行文件共用的夹具（tests/support/check.hpp、gdi_fixture.hpp）。按裸名引用
+# （与 tests/native 里 recording_channel.hpp 同一口径）—— 各用例不再各自抄一份 CHECK/失败计数。
+include_directories(${NYCDESK_ROOT}/tests/support)
 add_executable(nycdesk_host ${NYCDESK_ROOT}/native/host/main.cpp)
 add_executable(nycdesk_client ${NYCDESK_ROOT}/native/client/main.cpp)
 foreach(shell nycdesk_host nycdesk_client)

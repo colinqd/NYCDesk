@@ -29,6 +29,7 @@
 #include "nycdesk/input/local_input.hpp"
 #include "nycdesk/media/scancode.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
+#include "check.hpp"
 
 namespace {
 
@@ -45,16 +46,6 @@ using nycdesk::media::win::NormalizeAbsoluteAxisForTest;
 using nycdesk::protocol::Input;
 using nycdesk::protocol::InputKind;
 
-int g_failures = 0;
-
-void Check(bool ok, const char* what, int line) {
-  if (!ok) {
-    std::fprintf(stderr, "FAIL line %d: %s\n", line, what);
-    ++g_failures;
-  }
-}
-
-#define CHECK(cond) Check((cond), #cond, __LINE__)
 
 struct Recorder {
   std::mutex mutex;
@@ -358,10 +349,5 @@ int main() {
     }
   }
 
-  if (g_failures != 0) {
-    std::fprintf(stderr, "FAILED: %d check(s)\n", g_failures);
-    return 1;
-  }
-  std::printf("PASS: local_input\n");
-  return 0;
+  return nycdesk::test_support::Finish("local_input");
 }

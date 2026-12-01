@@ -11,19 +11,12 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "check.hpp"
+
+using nycdesk::test_support::Check;
 
 namespace {
 
-int g_failures = 0;
-
-void Check(bool ok, const char* what, int line) {
-  if (!ok) {
-    std::fprintf(stderr, "FAIL line %d: %s\n", line, what);
-    ++g_failures;
-  }
-}
-
-#define CHECK(cond) Check((cond), #cond, __LINE__)
 
 using nycdesk::peer::ParseArgs;
 using nycdesk::peer::ParseResult;
@@ -112,10 +105,5 @@ int main() {
   ExpectError("缺少模式", {"nycdesk_peer"});
   ExpectError("重复模式", {"nycdesk_peer", "--listen", "127.0.0.1:24800", "--both", "24801"});
 
-  if (g_failures == 0) {
-    std::printf("PASS: peer_args\n");
-    return 0;
-  }
-  std::fprintf(stderr, "FAILED: %d check(s)\n", g_failures);
-  return 1;
+  return nycdesk::test_support::Finish("peer_args");
 }

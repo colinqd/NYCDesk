@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+#include "check.hpp"
 #include "nycdesk/media/interfaces.hpp"   // CaptureLevel 也从这里来（平台层不许直接 include capture_ladder.hpp，边界规则②）
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/transport/net.hpp"
@@ -28,20 +29,10 @@
 namespace nycdesk {
 namespace session_test {
 
-inline int& Failures() {
-  static int failures = 0;
-  return failures;
-}
-
-inline void Check(bool ok, const char* what, int line) {
-  if (!ok) {
-    std::fprintf(stderr, "FAIL line %d: %s\n", line, what);
-    ++Failures();
-  }
-}
-
-#define CHECK(cond) ::nycdesk::session_test::Check((cond), #cond, __LINE__)
-#define CHECK_EQ(actual, expected) CHECK((actual) == (expected))
+// 断言宏与失败计数统一来自 tests/support/check.hpp（dup 门禁量到的就是每家一份的 CHECK）。
+// 这里只把名字带进本命名空间，既有的 session_test::Failures() 调用点不用改。
+using test_support::Check;
+using test_support::Failures;
 
 inline std::uint64_t NowMs() {
   return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
