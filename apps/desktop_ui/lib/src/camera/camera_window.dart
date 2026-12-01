@@ -1,0 +1,251 @@
+// 远端摄像头：会话里的一个小窗（主窗口内浮动），以及它的状态机。
+//
+// 为什么先做浮动小窗而不是真·独立窗口：独立窗口要另开一个 Flutter view（每平台一套），
+// 而这里要解决的核心问题是"让对方看见我"——浮动小窗能立刻用，且不抢会话画面的焦点。
+// 真要拆成独立窗口时，[CameraController] 与 [CameraWindow] 不必改，只换承载它的容器。
+//
+// 关闭窗口＝`camera_stop`：摄像头是"被看"的场景，关掉窗口却还开着摄像头，
+// 等于用户以为自己已经关了。
+
+import 'package:flutter/material.dart';
+
+/// 摄像头会话的状态。`denied` 与 `failed` 必须分开：前者是对面点了拒绝（不用重试），
+/// 后者是本机/链路出错（值得重试一次）。
+enum CameraState { off, starting, on, denied, failed }
+
+abstract class CameraGateway {
+  Future<void> start();
+
+  Future<void> stop();
+
+  /// 后端是否接上了。false 时界面不显示开关，而不是显示一个永远失败的按钮。
+  bool get available;
+}
+
+class UnavailableCameraGateway implements CameraGateway {
+  const UnavailableCameraGateway();
+
+  @override
+  bool get available => false;
+
+  @override
+  Future<void> start() async => throw UnsupportedError('摄像头后端未接入');
+
+  @override
+  Future<void> stop() async {}
+}
+
+/// 摄像头状态机。错误一律翻成界面上的明确一句话，不吞。
+class CameraController extends ChangeNotifier {
+  CameraController({required this.gateway});
+
+  final CameraGateway gateway;
+
+  CameraState _state = CameraState.off;
+  String? _message;
+  String? _peerName;
+
+  CameraState get state => _state;
+  String? get message => _message;
+  String? get peerName => _peerName;
+
+  bool get available => gateway.available;
+  bool get visible => _state != CameraState.off;
+
+  /// 小窗标题：必须写清是谁的摄像头 —— 屏幕上同时有会话画面和小窗时，
+  /// 用户不该靠猜哪一个是哪一边的。
+  String get title => _peerName == null || _peerName!.isEmpty
+      ? '远端摄像头'
+      : '$_peerName 的摄像头';
+
+  Future<void> toggle() async {
+    if (!gateway.available) {
+      return;
+    }
+    if (_state == CameraState.off || _state == CameraState.denied || _state == CameraState.failed) {
+      await start();
+    } else {
+      await stop();
+    }
+  }
+
+  Future<void> start() async {
+    if (!gateway.available) {
+      return;
+    }
+    _state = CameraState.starting;
+    _message = null;
+    notifyListeners();
+    try {
+      await gateway.start();
+      _state = CameraState.on;
+    } on CameraDeniedException catch (error) {
+      _state = CameraState.denied;
+      _message = error.message;
+    } on Object catch (error) {
+      _state = CameraState.failed;
+      _message = '摄像头打不开：${error.toString()}';
+    }
+    notifyListeners();
+  }
+
+  Future<void> stop() async {
+    if (_state == CameraState.off) {
+      return;
+    }
+    try {
+      await gateway.stop();
+    } on Object catch (error) {
+      // 关不掉也要回到 off：界面停在"正在关"会让用户以为还在被看。
+      _message = '关闭摄像头时出错：${error.toString()}';
+    }
+    _state = CameraState.off;
+    notifyListeners();
+  }
+
+  /// 会话建立时记下对端名字，小窗标题用它。
+  void bindPeer(String? name) {
+    if (_peerName == name) {
+      return;
+    }
+    _peerName = name;
+    notifyListeners();
+  }
+}
+
+/// 对端拒绝打开摄像头。单独一个类型：它不是"失败"，重试没有意义，
+/// 文案必须说清"对方没允许"，而不是"打开失败，请重试"。
+class CameraDeniedException implements Exception {
+  const CameraDeniedException([this.message = '对方未允许打开摄像头']);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// 会话里的摄像头小窗。可拖动、可关闭；关闭即 `camera_stop`。
+class CameraWindow extends StatefulWidget {
+  const CameraWindow({
+    super.key,
+    required this.controller,
+    this.size = const Size(320, 200),
+    this.initialOffset = const Offset(24, 120),
+  });
+
+  final CameraController controller;
+  final Size size;
+
+  /// 第一次出现的位置。默认让开会话页左上角的控制面板。
+  final Offset initialOffset;
+
+  @override
+  State<CameraWindow> createState() => _CameraWindowState();
+}
+
+class _CameraWindowState extends State<CameraWindow> {
+  late Offset _offset = widget.initialOffset;
+
+  Future<void> _close() async {
+    await widget.controller.stop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (BuildContext context, Widget? _) {
+        final CameraController controller = widget.controller;
+        if (!controller.visible) {
+          // 必须是 Positioned：Stack 的尺寸由**非定位**子项决定，
+          // 塞一个裸的 SizedBox.shrink 进去会让所在 Stack 塌成 0 宽，
+          // 同层的控制面板随即在 `clamp(200, 0)` 上抛 ArgumentError。
+          return const Positioned(left: 0, top: 0, width: 0, height: 0, child: SizedBox.shrink());
+        }
+        return Positioned(
+          left: _offset.dx,
+          top: _offset.dy,
+          child: GestureDetector(
+            onPanUpdate: (DragUpdateDetails details) =>
+                setState(() => _offset += details.delta),
+            child: Material(
+              key: const Key('cameraWindow'),
+              elevation: 8,
+              borderRadius: BorderRadius.circular(10),
+              color: theme.colorScheme.surface,
+              child: SizedBox(
+                width: widget.size.width,
+                height: widget.size.height,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 4, 0, 4),
+                      child: Row(
+                        children: <Widget>[
+                          Icon(Icons.videocam, size: 16, color: theme.colorScheme.primary),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              controller.title,
+                              key: const Key('cameraWindowTitle'),
+                              style: theme.textTheme.labelLarge,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          IconButton(
+                            key: const Key('cameraWindowClose'),
+                            icon: const Icon(Icons.close, size: 18),
+                            tooltip: '关闭摄像头',
+                            onPressed: () => _close(),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(child: _buildBody(theme, controller)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildBody(ThemeData theme, CameraController controller) {
+    switch (controller.state) {
+      case CameraState.starting:
+        return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+      case CameraState.denied:
+        return _banner(theme, controller.message ?? '对方未允许打开摄像头', isError: true);
+      case CameraState.failed:
+        return _banner(theme, controller.message ?? '摄像头打不开', isError: true);
+      case CameraState.on:
+        // 画面由平台的摄像头渲染面提供；后端未接线时这里如实说"还没有画面"，
+        // 不摆一个假的预览图。
+        return Center(
+          child: Text('画面由对端推送', style: theme.textTheme.bodySmall),
+        );
+      case CameraState.off:
+        return const SizedBox.shrink();
+    }
+  }
+
+  Widget _banner(ThemeData theme, String text, {required bool isError}) {
+    return Container(
+      key: const Key('cameraWindowBanner'),
+      padding: const EdgeInsets.all(12),
+      alignment: Alignment.center,
+      color: isError ? theme.colorScheme.errorContainer : null,
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: isError ? theme.colorScheme.onErrorContainer : null,
+        ),
+      ),
+    );
+  }
+}

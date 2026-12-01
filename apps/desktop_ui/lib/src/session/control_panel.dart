@@ -20,8 +20,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../../native/ffi.dart';
+import '../camera/camera_window.dart';
 import '../pairing/pairing_gateway.dart';
 import '../settings/desktop_settings.dart';
+import '../transfer/file_transfer.dart';
+import '../transfer/file_transfer_ui.dart';
 
 /// 面板布局文件的 schema。不认识的版本整体回默认值。
 const int kControlPanelSchema = 1;
@@ -183,6 +186,8 @@ class ControlPanel extends StatefulWidget {
     this.localImeEnabled = false,
     this.onLocalImeChanged,
     this.onDisconnect,
+    this.transfer,
+    this.camera,
   });
 
   /// 当前布局（左上角归一化 + 收起）。
@@ -220,6 +225,12 @@ class ControlPanel extends StatefulWidget {
   final ValueChanged<bool>? onLocalImeChanged;
 
   final VoidCallback? onDisconnect;
+
+  /// 文件互传。null = 本会话没有互传通道（不给一个按下去永远失败的入口）。
+  final FileTransferController? transfer;
+
+  /// 摄像头开关。null = 本会话没有摄像头通道。
+  final CameraController? camera;
 
   /// 面板宽度。窄于 260 时三行详情会开始折行，宽于 380 又白占画面。
   static const double width = 312;
@@ -318,6 +329,10 @@ class _ControlPanelState extends State<ControlPanel> {
                               _buildDetailsSection(theme),
                               const SizedBox(height: 10),
                               _buildTextSection(theme),
+                              if (widget.transfer != null || widget.camera != null) ...<Widget>[
+                                const SizedBox(height: 10),
+                                _buildTransferAndCamera(theme),
+                              ],
                               const SizedBox(height: 6),
                               _buildSwitches(),
                             ],
@@ -527,6 +542,57 @@ class _ControlPanelState extends State<ControlPanel> {
           '文本框每次点击发送一段；物理键盘与输入法在会话页获得焦点时直接生效',
           style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.outline),
         ),
+      ],
+    );
+  }
+
+  /// 互传与摄像头：两件"会话中才用得上的外设"，放在文字输入之后、开关之前。
+  Widget _buildTransferAndCamera(ThemeData theme) {
+    final FileTransferController? transfer = widget.transfer;
+    final CameraController? camera = widget.camera;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (transfer != null) FileTransferSection(controller: transfer),
+        if (transfer != null && camera != null) const SizedBox(height: 10),
+        if (camera != null)
+          ListenableBuilder(
+            listenable: camera,
+            builder: (BuildContext context, Widget? _) {
+              final bool on = camera.state == CameraState.on ||
+                  camera.state == CameraState.starting;
+              final bool unavailable = !camera.available;
+              final String? message = camera.message;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  SwitchListTile(
+                    key: const Key('controlPanelCamera'),
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: on,
+                    onChanged: unavailable ? null : (bool _) => camera.toggle(),
+                    title: const Text('摄像头'),
+                    subtitle: Text(
+                      unavailable
+                          ? '本版本未接入摄像头后端'
+                          : on
+                              ? '正在看对端摄像头（关掉即停止）'
+                              : '打开对端摄像头',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ),
+                  if (message != null && camera.state != CameraState.off)
+                    Text(
+                      message,
+                      key: const Key('controlPanelCameraMessage'),
+                      style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error),
+                    ),
+                ],
+              );
+            },
+          ),
       ],
     );
   }
