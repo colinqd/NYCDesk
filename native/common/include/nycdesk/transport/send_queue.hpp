@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <deque>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "nycdesk/common/bytes.hpp"
@@ -70,13 +71,25 @@ struct SendQueueConfig {
   //   allowance = clamp(rate × channel_queue_budget_ms, min, limit)
   // Reliable（输入）永远放行：它只在 allowance 之外受"物理上一拍只能写这么多"的限制。
   std::uint32_t channel_queue_budget_ms{50};
-  // 折算结果的绝对夹子：再快也不许把信道缓冲堆过 limit；再慢也至少给 min，
+  // 折算结果的绝对夹子：再快也不许把信道缓冲堆过 limit；再慢也至少给 floor，
   // 否则一条消息都塞不进去，链路会彻底停住。
   std::size_t channel_queue_limit_bytes{256u * 1024u};
-  std::size_t channel_queue_min_bytes{16u * 1024u};
-  // 速率估计的采样周期与 EMA 系数。200 ms 一个样本：更短会被单拍抖动放大，
-  // 更长则慢链路要很久才能收敛到真实速率。
-  std::uint32_t rate_sample_ms{200};
+  // ★ 速率已知时的下限必须**小到能让时间预算生效**：24 KB/s 的链路上 16 KB 就是
+  // 683 ms，比预算大一个数量级，于是"预算 50 ms"在这条链路上名存实亡（实测
+  // 就在这个下限上）。1 KiB 取的是"至少塞得进一个最小文件块"。
+  std::size_t channel_queue_floor_bytes{1024};
+  // 速率还未知时的探测值。它是**起步阶段一次 Pump 能灌进通道的上限**，所以也是慢链路上
+  // 起步那几秒的一次性冻结时长：16 KB 在 24 KB/s 上就是 683 ms（实测会话循环第一拍就被
+  // 冻住 0.7 s，20 s 窗口里只跑出 66 拍）。4 KB 在 24 KB/s 上是 170 ms，在 8 MiB/s 上
+  // 一拍 4 KB 也足够把链路喂满，不会拖慢快链路的收敛。
+  std::size_t channel_queue_min_bytes{4u * 1024u};
+  // 速率估计的采样周期与窗口长度。★ 不能用"相邻两个样本差"：`bytes_sent` 只在一次
+  // `send()` 整块完成时才跳变，慢链路上它一跳就是几十 KB（内核缓冲一次收下），样本差
+  // 会被算成 400 KB/s 并把块大小与 allowance 一起抬上去（实测 24 KB/s 的链路上估计到
+  // 52 KB/s，块涨到 2.6 KB，一拍阻塞 300 ms）。
+  // 改成"最近 2 秒的累计字节 / 2 秒"：窗口跨过多个发送轮次，跳变被平均掉。
+  std::uint32_t rate_sample_ms{250};
+  std::uint32_t rate_window_samples{8};
   // 各类队列自身的容量上限（字节）。Reliable 不用这个上限：可靠消息丢了就是功能缺陷，
   // 宁可让 Send 返回 Busy 让调用方重试，也不要静默丢弃。
   std::size_t max_file_queue_bytes{8u * 1024u * 1024u};
@@ -162,8 +175,8 @@ class SendQueue final : public MessageSink {
   // 链路速率估计（EMA，字节/秒）。样本来自 Channel::stats().bytes_sent 的差分 ——
   // 那是唯一同时包含三条通道真实出流量的事实来源。
   std::uint64_t rate_bytes_per_second_{0};
-  std::uint64_t rate_sample_us_{0};
-  std::uint64_t rate_sample_bytes_{0};
+  // (采样时刻, 通道已交出字节数) 的滑动窗口，见 UpdateRateEstimate。
+  std::deque<std::pair<std::uint64_t, std::uint64_t>> rate_samples_;
   mutable SendQueueStats stats_;
 };
 

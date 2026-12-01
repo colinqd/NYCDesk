@@ -132,9 +132,6 @@ struct FileRecvStats {
   std::uint64_t accepts_sent{0};
   // 相邻两块之间的间隔总和/最大值：接收端"一块一块来"还是"一次来一批"，
   // 看平均间隔与发送端每拍块数的比值就够了。
-  std::uint64_t chunk_gap_us_sum{0};
-  std::uint64_t chunk_gap_us_max{0};
-  std::uint64_t last_chunk_us{0};
 };
 
 // 接收策略：宿主默认拒绝（enabled=false），必须显式 --allow-file-transfer 才打开。
@@ -312,6 +309,10 @@ class PeerSession;
 void LogFileProgress(const char* direction, std::uint64_t done, std::uint64_t* reported);
 
 void LogFileSendResult(const FileSendResult& result);
+// 两个方向的结果打一行（宿主与客户端共用）：e2e 要能一眼看出"发出去多少 / 收下来多少"。
+// 两边各写一份会被 dup 门禁按 40 token 窗口算成重复（实测 139 token），所以抽到这里。
+void LogFileTransferSummary(bool send_ok, bool recv_ok, const struct FileSendStats& sent,
+                            const struct FileRecvStats& received);
 void LogFileReceiveResult(const FileReceiveResult& result);
 
 // 六条消息的接线（offer/chunk/done → 接收端；accept/reject → 发送端；cancel → 两端）。

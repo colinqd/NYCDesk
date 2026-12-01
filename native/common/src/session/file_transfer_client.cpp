@@ -92,14 +92,8 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
   const std::uint64_t budget_ms = std::max<std::uint64_t>(config.timeout_ms, 300000u);
   const std::uint64_t start_ms = NowMs(clock);
   bool offer_sent = !send_requested;
-  std::uint64_t debug_loops = 0;
-  std::uint64_t debug_pump_us = 0;
-  std::uint64_t debug_send_us = 0;
-  std::uint64_t debug_queue_us = 0;
   while (true) {
-    const std::uint64_t debug_t0 = clock.NowUs();
     (void)session.Pump();
-    debug_pump_us += clock.NowUs() - debug_t0;
     if (send_requested && !offer_sent && channel.state() == transport::ChannelState::Open) {
       const Status offered = sender.Offer(config.send_file, FileDirection::ClientToHost);
       if (IsOk(offered)) {
@@ -114,12 +108,8 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
         offer_sent = true;
       }
     }
-    const std::uint64_t debug_t1 = clock.NowUs();
     (void)sender.Pump();
-    debug_send_us += clock.NowUs() - debug_t1;
-    const std::uint64_t debug_t2 = clock.NowUs();
     (void)send_queue.Pump();
-    debug_queue_us += clock.NowUs() - debug_t2;
     const bool send_finished = !send_requested || send_done;
     const bool recv_finished = !recv_requested || recv_done;
     if (send_finished && recv_finished) {
@@ -136,14 +126,7 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
     if (!sender.active() && !receiver.active()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    ++debug_loops;
   }
-  std::fprintf(stderr, "DEBUGLOOP loops=%llu pump_ms=%llu send_ms=%llu queue_ms=%llu recv_chunks=%llu\n",
-               static_cast<unsigned long long>(debug_loops),
-               static_cast<unsigned long long>(debug_pump_us / 1000u),
-               static_cast<unsigned long long>(debug_send_us / 1000u),
-               static_cast<unsigned long long>(debug_queue_us / 1000u),
-               static_cast<unsigned long long>(receiver.stats().chunks));
 
   // 收尾：把队列里剩下的字节真的写出去（file_done 就在里面），再返回。
   for (int round = 0; round < 100; ++round) {
@@ -174,25 +157,7 @@ Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Cl
 
   const FileSendStats& out = sender.stats();
   const FileRecvStats& in = receiver.stats();
-  std::printf(
-      "file_transfer_result send_ok=%d send_chunks=%llu send_bytes=%llu recv_ok=%d "
-      "recv_files=%llu recv_chunks=%llu recv_bytes=%llu recv_resumed=%llu "
-      "send_rounds=%llu send_pumps=%llu send_busy_ms=%llu recv_accepts=%llu recv_write_ms=%llu "
-      "recv_chunk_gap_ms=%llu"
-      "recv_verify_ms=%llu\n",
-      send_ok ? 1 : 0, static_cast<unsigned long long>(out.chunks_sent),
-      static_cast<unsigned long long>(out.bytes_sent), recv_ok ? 1 : 0,
-      static_cast<unsigned long long>(in.accepted), static_cast<unsigned long long>(in.chunks),
-      static_cast<unsigned long long>(in.bytes), static_cast<unsigned long long>(in.resumed),
-      static_cast<unsigned long long>(out.credit_rounds),
-      static_cast<unsigned long long>(out.pumps),
-      static_cast<unsigned long long>(out.busy_us / 1000u),
-      static_cast<unsigned long long>(in.accepts_sent),
-      static_cast<unsigned long long>(in.write_us / 1000u),
-      static_cast<unsigned long long>(in.verify_us / 1000u),
-      static_cast<unsigned long long>(
-          in.chunks > 1 ? (in.chunk_gap_us_sum / (in.chunks - 1)) / 1000u : 0u));
-  std::fflush(stdout);
+  LogFileTransferSummary(send_ok, recv_ok, out, in);
 
   const bool ok = (!send_requested || send_ok) && (!recv_requested || recv_ok);
   return ok ? Status::Ok : Status::IoError;
