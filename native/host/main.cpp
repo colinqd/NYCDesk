@@ -410,12 +410,31 @@ int main(int argc, char** argv) {
       continue;
     }
     if (is("--text-protect") && has_value) {
-      const unsigned long value = std::strtoul(argv[++index], nullptr, 10);
-      if (value > 2) {
-        std::fprintf(stderr, "--text-protect 只接受 0|1|2，收到: %s\n", argv[index]);
+      const std::string value(argv[++index]);
+      if (value == "auto") {
+        // 显式写 auto 与不写等价：按目标码率双阈值滞回自动开关。
+        config.text_protect_auto = true;
+        config.region_filter.text_sharpen = 0;
+        continue;
+      }
+      const unsigned long strength = std::strtoul(value.c_str(), nullptr, 10);
+      if (strength > 2 || value.empty()) {
+        std::fprintf(stderr, "--text-protect 只接受 auto|0|1|2，收到: %s\n", value.c_str());
         return 2;
       }
-      config.region_filter.text_sharpen = static_cast<std::uint8_t>(value);
+      // 给了固定强度就关掉自动切换：脚本/基准要能复现同一条像素路径。
+      config.text_protect_auto = false;
+      config.region_filter.text_sharpen = static_cast<std::uint8_t>(strength);
+      continue;
+    }
+    if (is("--text-protect-enter-kbps") && has_value) {
+      config.text_protect_enter_kbps =
+          static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (is("--text-protect-exit-kbps") && has_value) {
+      config.text_protect_exit_kbps =
+          static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;
     }
     if (is("--region-smooth") && has_value) {

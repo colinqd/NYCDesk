@@ -94,3 +94,35 @@ TEST(text_mask_manual_grid_lookup) {
   CHECK(!mask.cell_is_text(2, 0));  // 越界一律 false，不崩
   CHECK_EQ(mask.coverage(), 0.25);
 }
+
+// 照片/高频纹理不能被当成文字去锐化（2026-11-30 的副作用实测：8 Mbps 下照片页 SSIM
+// 0.9646 → 0.8695、平坦区噪声放大约 4.8 倍）。判据是「块内主导亮度占比」：
+// 文字块是双峰（大片背景 + 一笔墨），纹理块是单峰弥散。
+TEST(text_mask_rejects_photo_texture) {
+  // 平滑渐变 + ±32 的细颗粒（照片/壁纸的典型样子）：块内亮度弥散，没有主导值。
+  // 判据必须把它挡在门外 —— 否则低码率下锐化会把噪点放大 4~5 倍（8 Mbps 实测 SSIM
+  // 0.9646 → 0.8695）。代价写清楚：**文字画在照片背景上时不享受锐化**，这是刻意的取舍
+  // （照片上放大噪声比字略糊更糟），平涂 UI 上的小字才是这条路径的靶子。
+  TestBitmap photo(320, 240, 128);
+  std::uint32_t seed = 12345;
+  for (std::uint32_t y = 0; y < photo.height; ++y) {
+    for (std::uint32_t x = 0; x < photo.width; ++x) {
+      seed = seed * 1103515245u + 12345u;
+      const int grain = static_cast<int>((seed >> 16u) & 0x3Fu) - 32;
+      int base = 90 + static_cast<int>(x / 8u);
+      const int value = base + grain;
+      photo.Set(x, y, static_cast<std::uint8_t>(value < 0 ? 0 : (value > 255 ? 255 : value)));
+    }
+  }
+  TextMask mask;
+  DetectText(photo.data(), photo.width, photo.height, photo.stride(), TextMaskConfig{}, &mask);
+  CHECK(mask.coverage() < 0.02);
+
+  // 反证：同一套判据在平涂底 + 文字上必须照样工作（否则「什么都不检」也能让上面变绿）。
+  TestBitmap page(320, 240, 236);
+  PaintTextStripes(&page, 40, 40, 200, 96);
+  TextMask with_text;
+  DetectText(page.data(), page.width, page.height, page.stride(), TextMaskConfig{}, &with_text);
+  CHECK(with_text.coverage() > 0.01);
+  CHECK(with_text.coverage() < 0.4);
+}

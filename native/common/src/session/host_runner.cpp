@@ -310,8 +310,17 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t static_enter_us = 0;
   std::uint64_t static_report_us = 0;
   bool static_active = false;
-  // 文字保护区：掩码每帧重新检测（只在对要发的帧上做），强度由启动参数决定。
+  // 像素级复核的账：跑了多少帧、其中多少帧靠复核翻回「在变」。这两个数直接回答
+  // 「复核是不是湿的」—— 永远为 0 的计数器看起来和「修好了」一模一样（NYCD-23 的教训）。
+  std::uint64_t edge_recheck_frames = 0;
+  std::uint64_t edge_changed_frames = 0;
+  std::uint64_t scattered_bbox_reports = 0;
+  // 文字保护区：掩码每帧重新检测（只在对要发的帧上做），强度由启动参数决定；
+  // 自动模式下开关由 TextProtectGate 按目标码率双阈值滞回决定。
   media::TextMask text_mask;
+  media::TextProtectGate text_protect_gate(config.text_protect_enter_kbps,
+                                           config.text_protect_exit_kbps);
+  media::RegionFilterConfig active_filter = config.region_filter;
   std::vector<std::uint8_t> stimulus_filtered;
   double text_coverage_sum = 0.0;
   std::uint64_t text_filter_frames = 0;
@@ -574,11 +583,15 @@ Status RunHost(const HostConfig& config) {
     // 静止检测与文字保护各自的账：跳了多少帧、文字区平均占比多少。
     // 与 video_tx 分开一行 —— 老脚本按 "video_tx frames=" 前缀解析，多一个字段已经够冒险，
     // 不该再把两种口径塞进同一行。
-    std::printf("video_quality skipped=%llu text_frames=%llu text_coverage_avg=%.3f region_filter=%d\n",
-                static_cast<unsigned long long>(video_skipped_frames),
-                static_cast<unsigned long long>(text_filter_frames),
-                text_filter_frames == 0 ? 0.0 : text_coverage_sum / static_cast<double>(text_filter_frames),
-                config.region_filter.active() ? 1 : 0);
+    std::printf(
+        "video_quality skipped=%llu text_frames=%llu text_coverage_avg=%.3f region_filter=%d "
+        "edge_recheck_frames=%llu edge_changed_frames=%llu scattered_bbox=%llu\n",
+        static_cast<unsigned long long>(video_skipped_frames),
+        static_cast<unsigned long long>(text_filter_frames),
+        text_filter_frames == 0 ? 0.0 : text_coverage_sum / static_cast<double>(text_filter_frames),
+        active_filter.active() ? 1 : 0, static_cast<unsigned long long>(edge_recheck_frames),
+        static_cast<unsigned long long>(edge_changed_frames),
+        static_cast<unsigned long long>(scattered_bbox_reports));
     std::fflush(stdout);
     // 「最新帧优先」丢了多少、以及拥塞自适应到底有没有接上。老客户端（不发反馈）就是 off，
     // 行为与 schema_rev 17 逐字节一致 —— 这条结论必须能一眼看到，不靠推断。
@@ -1046,6 +1059,13 @@ Status RunHost(const HostConfig& config) {
     media::ChangeResult change{};
     if (config.static_skip && video_encoder.encoder != nullptr) {
       change = change_detector.Analyze(pixels, width, height, stride);
+      if (change.edge_checked) {
+        ++edge_recheck_frames;
+        // 复核只在「格级判没变」时跑，所以这里的 changed 只可能是复核翻回来的。
+        if (change.changed) {
+          ++edge_changed_frames;
+        }
+      }
       const std::uint64_t heartbeat_interval_us =
           config.static_heartbeat_fps == 0 ? 0 : 1000000ull / config.static_heartbeat_fps;
       const std::uint64_t gate_now_us = clock.NowUs();
@@ -1086,15 +1106,32 @@ Status RunHost(const HostConfig& config) {
         static_active = false;
         const std::uint64_t silent_ms =
             last_tx_us == 0 ? 0 : (clock.NowUs() - last_tx_us) / 1000ull;
+        // 字段名按产品口径写全（dirty_*）：这行是「静止了多久 + 哪里在变」的唯一现场，
+        // 事后要能拿它回答「刚才那一下是整屏在动还是一小块在动」。
         std::printf(
-            "video_static leave skipped=%llu silent_ms=%llu dirty_blocks=%u ratio=%.4f "
-            "roi=%ux%u@%u,%u\n",
+            "video_static leave skipped=%llu silent_ms=%llu dirty_block_count=%u "
+            "dirty_area_ratio=%.4f dirty_bbox=%ux%u@%u,%u dirty_bbox_area_ratio=%.4f "
+            "dirty_regions_count=%u dirty_motion_score=%.3f edge_block_count=%u\n",
             static_cast<unsigned long long>(video_skipped_frames),
-            static_cast<unsigned long long>(silent_ms), static_cast<unsigned>(change.dirty_blocks),
-            change.dirty_ratio, static_cast<unsigned>(change.roi_width),
-            static_cast<unsigned>(change.roi_height), static_cast<unsigned>(change.roi_x),
-            static_cast<unsigned>(change.roi_y));
+            static_cast<unsigned long long>(silent_ms),
+            static_cast<unsigned>(change.dirty_block_count), change.dirty_area_ratio,
+            static_cast<unsigned>(change.dirty_bbox_width),
+            static_cast<unsigned>(change.dirty_bbox_height),
+            static_cast<unsigned>(change.dirty_bbox_x), static_cast<unsigned>(change.dirty_bbox_y),
+            change.dirty_bbox_area_ratio, static_cast<unsigned>(change.dirty_regions_count),
+            change.dirty_motion_score, static_cast<unsigned>(change.edge_block_count));
         std::fflush(stdout);
+        if (change.dirty_bbox_full_frame) {
+          // 脏块分散 → 包围盒盖住大半屏，没有信息量：明确说「这一帧走的是全画面路径」，
+          // 而不是让下游拿一个 90% 屏的包围盒当局部区域用。
+          ++scattered_bbox_reports;
+          std::printf(
+              "dirty_bbox full_frame=1 reason=scattered dirty_regions_count=%u "
+              "dirty_area_ratio=%.4f dirty_bbox_area_ratio=%.4f\n",
+              static_cast<unsigned>(change.dirty_regions_count), change.dirty_area_ratio,
+              change.dirty_bbox_area_ratio);
+          std::fflush(stdout);
+        }
       }
     }
 
@@ -1103,7 +1140,33 @@ Status RunHost(const HostConfig& config) {
     // 改的是「编码器将要看到的像素」：文字/边缘块锐化，其余块按档位平滑。
     // 为什么必须写进一份可变缓冲：激励图（--stimulus-bmp）是每帧重复使用的同一块内存，
     // 原地锐化会逐帧叠加，几十帧后画面会变成浮雕 —— 这类缺陷在只看一帧的测试里看不见。
-    if (config.region_filter.active()) {
+    // ---- 文字保护的开关：按目标码率双阈值滞回 ----
+    //
+    // 为什么要在这里判而不是在启动时定死：这条路径改的是编码器输入像素的外观，
+    // 该不该开取决于**当前**目标码率（自适应降档会把它从 4000 拉到几百 kbps）。
+    // 显式给了强度（--text-protect 1|2）就走固定模式，不再自动切换 —— 脚本要可复现。
+    if (config.text_protect_auto && !config.region_filter.active()) {
+      media::TextProtectEvent event = media::TextProtectEvent::None;
+      const std::uint32_t now_kbps = adaptive.target().kbps;
+      const bool on = text_protect_gate.Update(now_kbps, &event);
+      if (event != media::TextProtectEvent::None) {
+        const bool hysteresis =
+            event == media::TextProtectEvent::HoldOn || event == media::TextProtectEvent::HoldOff;
+        std::printf("text_protect %s reason=%s kbps=%u enter=%u exit=%u\n", on ? "on" : "off",
+                    hysteresis ? "hysteresis" : "kbps", static_cast<unsigned>(now_kbps),
+                    static_cast<unsigned>(text_protect_gate.enter_kbps()),
+                    static_cast<unsigned>(text_protect_gate.exit_kbps()));
+        std::fflush(stdout);
+      }
+      // 自动模式用半强度锐化（小字需要高频，全强度会把抗锯齿边缘推成锯齿）；
+      // 平涂平滑保持启动参数，因为它改变的是**静态外观**，不该由自动化替用户默认打开。
+      active_filter.text_sharpen = on ? 1u : 0u;
+      active_filter.background_smooth = on ? config.region_filter.background_smooth : 0u;
+    } else {
+      active_filter = config.region_filter;
+    }
+
+    if (active_filter.active()) {
       std::uint8_t* mutable_pixels = nullptr;
       if (from_capture) {
         mutable_pixels = frame.data;
@@ -1119,7 +1182,7 @@ Status RunHost(const HostConfig& config) {
         media::DetectText(mutable_pixels, width, height, stride, config.text_mask, &text_mask);
         text_coverage_sum += text_mask.coverage();
         ++text_filter_frames;
-        (void)media::ApplyRegionFilter(text_mask, config.region_filter, mutable_pixels, width, height,
+        (void)media::ApplyRegionFilter(text_mask, active_filter, mutable_pixels, width, height,
                                        stride);
       }
     }

@@ -40,6 +40,44 @@ std::uint64_t ApplyRegionFilter(const TextMask& mask, const RegionFilterConfig& 
                                 std::uint8_t* bgra, std::uint32_t width, std::uint32_t height,
                                 std::uint32_t stride) noexcept;
 
+// ---- 文字保护的开关判据（双阈值滞回）----
+//
+// 为什么要它而不是在调用处写个 if：文字保护改的是编码器输入像素，开与关的**画面外观不同**
+// （文字更锐、平涂更平）。单阈值在码率抖动于阈值上下时会让这条路径逐帧开关，主控端看到的
+// 就是「字一会儿清楚一会儿糊」——比一直不开更糟。滞回把这段抖动吃进中间带：
+// 低于 enter 才开，高于 exit 才关，中间保持上一次的决定。
+enum class TextProtectEvent : std::uint8_t {
+  None = 0,
+  On,      // 低于 enter：开
+  Off,     // 高于 exit：关
+  HoldOn,  // 在中间带且保持「开」：单阈值会误关，这里记一行，日志里能看出滞回真的在起作用
+  HoldOff, // 在中间带且保持「关」
+};
+
+const char* TextProtectEventName(TextProtectEvent event) noexcept;
+
+class TextProtectGate {
+ public:
+  // 阈值单位 kbps。enter > exit 视为配置颠倒：交换而不是报错 —— 运行期的行为要确定，
+  // 一次启动参数写反不该让整条会话的文字保护随机开关。
+  explicit TextProtectGate(std::uint32_t enter_kbps = 800, std::uint32_t exit_kbps = 1200) noexcept;
+
+  // 喂当前目标码率（自适应控制器的 target.kbps），返回「这一帧该不该开」。
+  // event 只在**状态迁移**时给出（None = 没有新事件），调用方据此打日志，不必每帧刷屏。
+  bool Update(std::uint32_t kbps, TextProtectEvent* event) noexcept;
+
+  bool active() const noexcept { return active_; }
+  std::uint32_t enter_kbps() const noexcept { return enter_kbps_; }
+  std::uint32_t exit_kbps() const noexcept { return exit_kbps_; }
+
+ private:
+  std::uint32_t enter_kbps_{800};
+  std::uint32_t exit_kbps_{1200};
+  bool active_{false};
+  TextProtectEvent last_event_{TextProtectEvent::Off};  // 上一次的语义状态（用于只报迁移）
+  bool band_reported_{false};  // 中间带只报一次，避免每帧一行
+};
+
 }  // namespace media
 }  // namespace nycdesk
 

@@ -110,14 +110,23 @@ struct HostConfig {
   bool static_skip{true};
   // 静止时的心跳帧率：1 = 每秒补一帧（主控端信息面板不会显示 0 fps），0 = 一帧都不发。
   std::uint16_t static_heartbeat_fps{1};
-  // 判据参数（脏块阈值/进静止的连续帧数/ROI 宏块对齐），默认值见 common/media/frame_change.hpp。
+  // 判据参数（脏块阈值/进静止的连续帧数/脏区包围盒宏块对齐），默认值见
+  // common/media/frame_change.hpp。
   media::ChangeConfig change;
   // ---- 文字区域保护（同一批）----
   //
   // 打开后：文字/边缘块做非锐化掩模（抵消量化对细笔画的侵蚀），其余块可选平滑。
-  // 默认全 0 = 一个字节都不动。为什么不默认开：它有意改动像素外观，属于带宽档位的取舍，
-  // 由启动参数决定，而不是替用户默认打开（那会让「画质变差」变成一个看不见的默认值）。
+  // 这里给的是**强度档位**；什么时候开由下面的 text_protect_auto 按目标码率决定，
+  // 启动参数显式给了强度就按固定开着跑（两者互斥，见 host_runner.cpp 里的注释）。
   media::RegionFilterConfig region_filter{};
+  // 文字保护的自动开关（双阈值滞回）：目标码率 ≤ enter 开，≥ exit 关，中间保持。
+  // 为什么是滞回而不是单阈值：开关会改变编码器输入像素的外观（字更锐、平涂更平），
+  // 单阈值在码率抖于阈值上下时会逐帧切换，主控端看到的是「字一会儿清楚一会儿糊」。
+  // 为什么默认自动：800 kbps 以下小字必糊，这是带宽事实而不是用户偏好；强度仍是 1（半强度），
+  // 且只在弱链路上生效，正常链路上这条路径一次都不会被打开。
+  bool text_protect_auto{true};
+  std::uint16_t text_protect_enter_kbps{800};
+  std::uint16_t text_protect_exit_kbps{1200};
   media::TextMaskConfig text_mask{};
   // 视频发满这么多毫秒就收工（0 = 不限）。测量用：`--frames N` 是「发满 N 帧」，
   // 而在静止跳帧生效时帧数由内容决定，用时长才卡得住一段固定窗口的观测。
