@@ -225,6 +225,10 @@ Status RunHost(const HostConfig& config) {
   // 对端刚请求过关键帧、还没看到首个 IDR：用于 keyframe_idr 那行自证。
   bool forced_keyframe_pending = false;
   std::uint64_t keyframe_forces = 0;
+  std::uint64_t keyframe_suppressed = 0;
+  std::uint64_t suppressed_report_us = 0;
+  std::uint64_t last_on_demand_idr_us = 0;
+  std::uint64_t idr_tx_frame = 0;
   // 帧节拍（微秒）：拥塞自适应会改它，所以不能是 const。
   std::uint64_t frame_interval_us =
       config.video_fps > 0 ? 1000000ull / static_cast<std::uint64_t>(config.video_fps) : 33333ull;
@@ -1626,6 +1630,30 @@ Status RunHost(const HostConfig& config) {
       std::fflush(stdout);
       return Status::NotSupported;
     }
+    // IDR 闸门（2026-12-01 定案 b）：周期 IDR 降到 30 秒保底，恢复靠请求；但"丢帧→请求 IDR→
+    // IDR 大几十倍→更丢"是真实雪崩，所以请求侧必须有闸门：
+    //   rate   —— 距上一颗按需 IDR 不足 500ms（一颗 IDR 的预算时间量级）时合并请求；
+    //   backoff—— 上一颗 IDR 之后 30 帧内又丢包：继续发 IDR 只会更糟，交给 adaptive 降档。
+    const std::uint64_t gate_now_us = clock.NowUs();
+    const std::uint64_t frames_since_idr = video_tx_frames - idr_tx_frame;
+    const bool too_soon = last_on_demand_idr_us != 0 && gate_now_us > last_on_demand_idr_us &&
+                          gate_now_us - last_on_demand_idr_us < 500000ull;
+    const bool still_losing = frames_since_idr < 30ull &&
+                              last_on_demand_idr_us != 0 && video_tx_frames > 0;
+    if (too_soon || still_losing) {
+      ++keyframe_suppressed;
+      const char* why = too_soon ? "rate" : "backoff";
+      if (gate_now_us >= suppressed_report_us + 1000000ull) {
+        suppressed_report_us = gate_now_us;
+        std::printf("keyframe_suppressed reason=%s total=%llu frames_since_idr=%llu reason_str=%s\n",
+                    why, static_cast<unsigned long long>(keyframe_suppressed),
+                    static_cast<unsigned long long>(frames_since_idr), reason.c_str());
+        std::fflush(stdout);
+      }
+      return Status::Busy;
+    }
+    last_on_demand_idr_us = gate_now_us;
+    idr_tx_frame = video_tx_frames;
     const Status forced = video_encoder.encoder->RequestKeyframe();
     std::printf("keyframe_force reason=%s frame_id=%u encoder=%s\n", reason.c_str(),
                 request.frame_id, IsOk(forced) ? "ok" : StatusName(forced));
