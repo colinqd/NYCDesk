@@ -134,7 +134,7 @@ try {
         "--via-signaling", "$($SignalHost):$SignalPort",
         "--tls-pin", $PinHex,
         "--capture", "gdi", "--video", "--fps", "10", "--frames", "0",
-        "--echo-input", "--print-port"
+        "--echo-input", "--print-port", "--allow-unauthenticated"
     )
     if (-not [string]::IsNullOrWhiteSpace($SessionPfx)) {
         if (-not (Test-Path $SessionPfx)) { Write-Error "缺少会话身份 PFX：$SessionPfx"; exit 2 }

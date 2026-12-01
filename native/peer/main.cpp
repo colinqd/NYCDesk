@@ -56,6 +56,10 @@ nycdesk::session::HostConfig MakeHostConfig(const PeerOptions& options, std::uin
   config.echo_only = true;  // 自动化/自检路径绝不注入本机键鼠
   config.max_messages = max_messages;
   config.print_port = true;
+  // 回环自测不认证，而且**必须显式说出来**（2026-12-01，NYCD-82）：空 require_code 不再
+  // 自动等于"跳过认证"。这里没有码可给——它验的是编解码闭环，不是身份——所以直接置位，
+  // 让 `auth mode=unauthenticated` 出现在日志里，而不是靠"没看到 srp_ok"去猜。
+  config.allow_unauthenticated = true;
   return config;
 }
 

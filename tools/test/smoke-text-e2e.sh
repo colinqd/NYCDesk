@@ -76,6 +76,7 @@ while (echo > "/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; do
 done
 
 "$HOST_EXE" --listen "127.0.0.1:$PORT" --echo-input --echo-only --max-messages 40 \
+  --allow-unauthenticated \
   > "$HOST_LOG" 2>&1 &
 HOST_PID=$!
 

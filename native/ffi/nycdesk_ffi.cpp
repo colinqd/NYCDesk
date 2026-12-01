@@ -640,6 +640,14 @@ int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_a
   config.echo_only = true;  // 自动化/桌面壳路径绝不注入本机键鼠
   config.max_messages = 0;
   config.print_port = false;
+  // FFI 的被控端监听**没有配对码参数**（v1 ABI 里就没有这个位置），所以它天生不认证。
+  // 2026-12-01（NYCD-82）之后空 require_code 不再自动等于"跳过认证"，这里必须显式说出来。
+  //
+  // 这是本层唯一一处"不认证"的声明，而且它是一处**已知缺口**：今天没有任何调用方（桌面壳的
+  // 「允许被控」走的是 nycdesk_host.exe + --require-code 子进程），但 API 本身仍然允许
+  // 任意调用方开一个不认证的监听。给 ABI 加码参数是下一轮的事，这一轮先把状态写进日志：
+  // RunHost 会在启动行打 `auth mode=unauthenticated`，每条会话再打一行带 peer= 的。
+  config.allow_unauthenticated = true;
 
   // 身份必须活到会话线程结束：放进 shared_ptr 让 worker 捕获，避免 dangling。
   std::shared_ptr<nycdesk::transport::TlsServerIdentity> identity;

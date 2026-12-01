@@ -90,7 +90,7 @@ class EndpointSpec {
   /// 会话通道对端（被控端）证书的 SPKI pin。
   ///
   /// **不与 [pins] 互相回退**：两者是不同证书。缺省意味着「会话身份未配置」，
-  /// 会话只能走明文，而且这个事实必须出现在签名与界面上。
+  /// 会话**连不上**（2026-12-01 起拒绝而不是退回明文），而且这个事实必须出现在签名与界面上。
   final List<String> sessionPins;
 
   String get addr => '$host:$port';

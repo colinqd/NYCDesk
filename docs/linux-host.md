@@ -49,8 +49,14 @@ cmake -S native/host -B build/linux_host -G Ninja \
 ## 3. 启动（一条命令）
 
 ```bash
-./build/linux_host/nycdesk_host --listen 0.0.0.0:7812 --serve --video --fps 30 --allow-input
+./build/linux_host/nycdesk_host --listen 0.0.0.0:7812 --serve --video --fps 30 --allow-input \
+    --require-code 310002
 ```
+
+2026-12-01（NYCD-82）起**必须选一种认证方式**：要么 `--require-code <6 位码>`（会话前跑 SRP-6a，
+主控端要给 `--code`），要么 `--allow-unauthenticated`（明确声明谁都能连）。两个都不给时宿主
+**拒绝启动**（exit 3，`auth mode=refused`）——以前"不给码 = 不认证"是隐式默认，日志里看不出来。
+`--allow-unauthenticated` 只该用在回环自测上。
 
 启动后日志里必须能同时看到这四行（缺一行就说明对应那条链路没接上）：
 

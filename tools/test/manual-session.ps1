@@ -231,7 +231,8 @@ $hostArgs = @(
     "--frames", "0",
     "--echo-input",
     "--print-port",
-    "--insecure-plaintext"
+    "--insecure-plaintext",
+    "--allow-unauthenticated"
 )
 $hostProc = Start-Process -FilePath $hostExe -PassThru -WindowStyle Hidden `
     -RedirectStandardOutput $hostLog -RedirectStandardError "$hostLog.err" -ArgumentList $hostArgs

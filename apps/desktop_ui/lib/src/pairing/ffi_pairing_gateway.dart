@@ -26,6 +26,7 @@ class FfiPairingGateway implements PairingGateway {
     this.pollInterval = const Duration(milliseconds: 50),
     this.timeout = const Duration(seconds: 15),
     this.persistentSession = false,
+    this.allowInsecurePlaintext = false,
     this.handshakeGrace = const Duration(milliseconds: 400),
     this.handshakeTimeout = const Duration(seconds: 12),
     this.statsPollInterval = const Duration(seconds: 1),
@@ -41,6 +42,15 @@ class FfiPairingGateway implements PairingGateway {
   /// true：用可取消的常驻会话连接（nycdesk_connect_persistent）；false：既有
   /// 一轮握手 runner（nycdesk_connect_ex）。默认 false 保持既有行为与测试。
   final bool persistentSession;
+
+  /// 是否允许在没有会话身份时**降级为明文**。默认 false = 拒绝（2026-12-01，NYCD-82）。
+  ///
+  /// 这个开关只能由显式的开发请求打开（`NYCDESK_ALLOW_PLAINTEXT=1`，见
+  /// `trust/dev_trust.dart` 的 `allowInsecurePlaintext`）。以前这里没有开关：
+  /// pin 为空就静默走明文，于是"端点配置里没填 session_pins"变成了"这场会话不加密"，
+  /// 而用户看到的只是状态条上一行灰字。与 Android 的 `SessionTransport.Refused` 对齐之后，
+  /// 没有 pin 就是失败，明文要另外要。
+  final bool allowInsecurePlaintext;
 
   /// 老 DLL（没有 `nycdesk_session_established`）下等待早期错误的宽限期。
   ///
@@ -112,14 +122,20 @@ class FfiPairingGateway implements PairingGateway {
   @override
   Future<PairingResult> pair(PairingRequest request) async {
     final int attempt = ++_attempt;
-    // 降级必须**先判定再拨号**：连上了再补一句"其实是明文"就是本条任务明令禁止的状态。
-    final String? downgrade = _plaintextReason(request);
+    // 传输方式必须**先判定再拨号**：连上了再补一句"其实是明文"就是本条任务明令禁止的状态。
+    final ({String wire, String text})? blocked = _blockedReason(request);
     final _StartOutcome start;
-    if (downgrade == null) {
+    if (blocked == null) {
       start = await _startTls(request, attempt);
+    } else if (allowInsecurePlaintext) {
+      // 唯一的明文入口，且必须刺眼：日志里没有这行就不该有明文会话。
+      debugPrint('!!!! [nycdesk] 会话通道降级为明文（NYCDESK_ALLOW_PLAINTEXT=1 显式请求）：'
+          '${blocked.text}');
+      start = await _startPlaintext(request, attempt, blocked.text);
     } else {
-      debugPrint('[nycdesk] 会话通道降级为明文：$downgrade');
-      start = await _startPlaintext(request, attempt, downgrade);
+      // 默认拒绝。"没有身份"绝不能自己变成"那就明文吧"——那是 Android 侧早已改掉的病。
+      debugPrint('[nycdesk] 拒绝建立会话：${blocked.text}');
+      return PairingFailure(blocked.wire);
     }
     switch (start) {
       case _StartCancelled():
@@ -222,17 +238,24 @@ class FfiPairingGateway implements PairingGateway {
     pull.start();
   }
 
-  /// 必须走明文的原因；null = 可以（也应该）走 TLS。
+  /// 不能走 TLS 的原因；null = 可以（也应该）走 TLS。
   ///
-  /// 两个理由都写进 UI 的传输状态行：**没有 pin 就不能说"已校验"**，没有 TLS 就不能
-  /// 假装加密。宁可让用户看见"明文"两个字，也不能让他在以为加密的通道里传键鼠。
-  String? _plaintextReason(PairingRequest request) {
+  /// 返回 wire 与文案两件东西：wire 决定界面显示哪句固定文案（`pairingErrorMessage`），
+  /// 文案进日志。两者分开是因为用户看到的那句话要与 Android 的 `Refused` 同口径，
+  /// 而日志要能回答"到底是 DLL 太老还是配置里没 pin"。
+  ({String wire, String text})? _blockedReason(PairingRequest request) {
     if (!native.supportsSessionTls) {
-      return '本机 nycdesk_ffi.dll 没有会话通道 TLS 导出（早于 v1.9）';
+      return (
+        wire: kSessionTlsUnsupportedWire,
+        text: '本机 nycdesk_ffi.dll 没有会话通道 TLS 导出（早于 v1.9），无法校验对端身份',
+      );
     }
     if (request.sessionPins.isEmpty) {
       // 不拿信令的 pins 顶替：那是另一张证书，用它会连"校验了身份"都是假的。
-      return '会话身份未配置（endpoint 的 session_pins 为空）';
+      return (
+        wire: kSessionPinMissingWire,
+        text: '本端没有该设备的会话 pin/证书（端点配置 session_pins 为空），无法建立 TLS',
+      );
     }
     return null;
   }
@@ -285,7 +308,8 @@ class FfiPairingGateway implements PairingGateway {
     return _StartFailed(lastWire ?? wireForFfiError(nycdeskErrTlsPinMismatch));
   }
 
-  /// 显式明文路径。所有调用点都必须先拿到原因，并把它带进会话摘要。
+  /// 显式明文路径。只有 [allowInsecurePlaintext] 打开时才会走到这里，
+  /// 而且必须把原因带进会话摘要与日志（界面上那一行"明文（未加密）"就是它）。
   Future<_StartOutcome> _startPlaintext(
       PairingRequest request, int attempt, String reason) async {
     int rc;

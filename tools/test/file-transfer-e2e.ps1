@@ -201,7 +201,7 @@ function Invoke-Transfer([string]$label, [long]$size, [string]$kind) {
   New-Item -ItemType Directory -Force -Path $clientDir | Out-Null
 
   $port = New-FreePort
-  $hostArgs = @("--print-port", "--listen", "127.0.0.1:$port", "--insecure-plaintext", "--echo-only")
+  $hostArgs = @("--print-port", "--listen", "127.0.0.1:$port", "--insecure-plaintext", "--echo-only", "--allow-unauthenticated")
   if ($kind -eq "client_to_host") {
     $hostArgs += @("--allow-file-transfer", "--file-recv-dir", $hostDir)
   } else {
@@ -305,7 +305,7 @@ function Invoke-Resume([long]$size) {
 
   $port = New-FreePort
   $hostRun = Start-Logged $HostExe @("--print-port", "--listen", "127.0.0.1:$port", "--serve",
-    "--insecure-plaintext", "--echo-only", "--allow-file-transfer", "--file-recv-dir", $hostDir) "$label-host"
+    "--insecure-plaintext", "--echo-only", "--allow-file-transfer", "--file-recv-dir", $hostDir, "--allow-unauthenticated") "$label-host"
   $first = $null
   $second = $null
   try {

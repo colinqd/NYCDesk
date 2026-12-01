@@ -7,6 +7,14 @@ import '../../native/desktop_native.dart';
 import '../../native/ffi.dart';
 import '../../native/relative_pointer.dart';
 
+/// 本端**拒绝建立会话**时的错误码（不属于协议错误码：拒绝发生在拨号之前，没有对端可问）。
+///
+/// 与 `NATIVE_BACKEND_UNAVAILABLE` 同一个层级：它们描述的是"本端为什么连不了"，
+/// 而不是"对端回了什么"。分成两条而不是一条，因为处置完全不同——缺配置要去补
+/// `session_pins`，DLL 太老要去换库。
+const String kSessionPinMissingWire = 'SESSION_PIN_MISSING';
+const String kSessionTlsUnsupportedWire = 'SESSION_TLS_UNSUPPORTED';
+
 /// 会话通道实际用的传输。
 ///
 /// 为什么必须是枚举而不是一串文案：旧实现的 `tlsVersion` 是写死的“已协商”，
@@ -15,8 +23,9 @@ enum SessionTransport {
   /// 会话通道 TLS 1.3，且已按配置的 pin 校验过对端证书。
   tls,
 
-  /// 明文 TCP。只允许出现在**已明示原因**的降级路径上（老 DLL / 无 pin），
+  /// 明文 TCP。只允许出现在**显式开发开关**打开时（`NYCDESK_ALLOW_PLAINTEXT=1`），
   /// 而且界面必须把它显示出来——静默明文是本项目明令禁止的状态。
+  /// 2026-12-01（NYCD-82）之前"没有 pin"会自动落到这一档，现在那是拒绝。
   plaintext,
 }
 
@@ -117,7 +126,8 @@ class PairingRequest {
   /// 端点配置 `session_pins` 解析出的**会话通道**对端证书 SPKI pin（1..kMaxPins 条）。
   ///
   /// 空 = 会话身份未配置。它与信令的 `pins` 是两张不同的证书，**不互相回退**：
-  /// 空就只能走明文，而且这个事实必须出现在日志与界面上。
+  /// 空就**拒绝建立会话**（2026-12-01，NYCD-82）——"没有身份"不能自己变成"那就明文吧"。
+  /// 明文只剩一条入口：显式的开发开关（`NYCDESK_ALLOW_PLAINTEXT=1`）。
   final List<String> sessionPins;
 
   final String? sessionPinSourceLabel;

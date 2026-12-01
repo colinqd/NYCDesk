@@ -8,6 +8,20 @@ const String kNativeUnavailableMessage = '原生 FFI 未加载（nycdesk_ffi.dll
 /// 握手超时的固定文案。状态条与配对页共用一条：两处各写一句，用户会以为遇到了两种故障。
 const String kPairingTimeoutMessage = '连接超时，请检查地址与配对码后重试';
 
+/// 本端没有该设备的会话身份时的文案（2026-12-01，NYCD-82）。
+///
+/// 必须点名"pin/证书"与"不会退回明文"：用户最容易的误判是把这当成网络故障去重试，
+/// 而重试一万次也不会变对——缺的是配置，不是链路。
+const String kSessionPinMissingMessage =
+    '本端没有该设备的会话 pin/证书，无法建立 TLS 会话通道：端点配置里的 session_pins 为空，'
+    '也没有手填会话 pin。已拒绝连接（不会退回明文）。';
+
+/// 本机 FFI 没有会话通道 TLS 能力时的文案。与 [kSessionPinMissingMessage] 分开：
+/// 一个是"配置缺"，一个是"装了个老库"，处置完全不同（改配置 vs 换 DLL）。
+const String kSessionTlsUnsupportedMessage =
+    '本机 nycdesk_ffi.dll 没有会话通道 TLS 导出（早于 v1.9），无法校验对端身份，已拒绝连接'
+    '（不会退回明文）。';
+
 /// wire 错误码 -> 用户可读文案。协议错误码一律取生成物，手写表只限本端状态。
 ///
 /// `TLS_PIN_MISMATCH` 由会话通道握手内部产生（早于任何协议消息），所以它不在生成物里；
@@ -15,6 +29,12 @@ const String kPairingTimeoutMessage = '连接超时，请检查地址与配对�
 String pairingErrorMessage(String wire) {
   if (wire == NativeUnavailablePairingGateway.unavailableWire) {
     return kNativeUnavailableMessage;
+  }
+  if (wire == kSessionPinMissingWire) {
+    return kSessionPinMissingMessage;
+  }
+  if (wire == kSessionTlsUnsupportedWire) {
+    return kSessionTlsUnsupportedMessage;
   }
   if (wire == kTlsPinMismatchWire) {
     return '服务器证书不匹配（$kTlsPinMismatchWire）：对端证书公钥与配置里的 pin 不一致，'

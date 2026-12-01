@@ -115,7 +115,34 @@ UnlockResult PerformUnlock(SessionControlBackend* backend, const protocol::Unloc
 
 }  // namespace
 
+bool HostAuthConfigured(const HostConfig& config) noexcept {
+  return !config.require_code.empty() || config.allow_unauthenticated;
+}
+
+void ReportHostAuthRefusal() {
+  // 审计行先打：日志里"拒绝启动"必须是一个可 grep 的事实，而不是靠 stderr 的措辞推断。
+  std::printf("auth mode=refused reason=no-code-and-no-allow-unauthenticated\n");
+  std::fflush(stdout);
+  std::fprintf(stderr,
+               "host: 拒绝启动：没有配对码，也没有显式声明不认证。\n"
+               "host:   要认证：  --require-code <6 位配对码>（会话前强制 SRP-6a）\n"
+               "host:   不认证：  --allow-unauthenticated（任何能连上端口的人都能看画面、发输入）\n");
+}
+
 Status RunHost(const HostConfig& config) {
+  // ---- 认证方式的唯一判定点（2026-12-01，NYCD-82）----
+  //
+  // 必须排在 OpenListener **之前**：拒绝启动意味着连端口都不开，而不是"开了端口、每来一个
+  // 连接拒一次"——后者仍然把"这台机器上有个 NYCDesk 在被控"告诉了同网段的任何人。
+  //
+  // 为什么空码不能是默认：这条 if 以前不存在，空 require_code 直接跳过 SRP，业务消息照常
+  // 放行；于是"忘了带 --require-code"与"故意不认证"在日志和界面上完全分不开。
+  if (!HostAuthConfigured(config)) {
+    ReportHostAuthRefusal();
+    return Status::InvalidArgument;
+  }
+  const bool auth_srp = !config.require_code.empty();
+
   Listener* listener = nullptr;
   std::unique_ptr<Listener> owned_listener;
   Status status = Status::Ok;
@@ -153,6 +180,12 @@ Status RunHost(const HostConfig& config) {
     std::fflush(stdout);
     std::fprintf(stderr, "warning: host 会话通道为**明文 TCP**（媒体与输入不加密）；仅限开发/回环\n");
   }
+
+  // 审计：认证方式在**第一条连接之前**就落一行，与 session_tls 分开说。
+  // 这两件事必须分别可读：TLS 只保护"传输不被旁听"，不认证则意味着"谁都能连"。
+  // 每条会话还会再打一行带 peer= 的同类记录（见 accept 之后），两行合起来才是完整账。
+  std::printf("auth mode=%s\n", auth_srp ? "srp" : "unauthenticated");
+  std::fflush(stdout);
 
   SteadyClock clock;
   // echo-only（自动化）或宿主没拿到平台后端时用 NullInputBackend：策略层照常跑、
@@ -705,7 +738,7 @@ Status RunHost(const HostConfig& config) {
 
   // E2：配对必须在任何业务消息之前完成。失败就立刻关链路，不进入输入/视频路径，
   // 免得「认证没过但键鼠已经能动」这种最坏情况出现。
-  if (!config.require_code.empty()) {
+  if (auth_srp) {
     std::string peer_device;
     // schema_rev 7：把采集后端「是否画光标」随 START 上报。capture 为空（视频降级）
     // 时按 false 报，主控端据此不会在锁定态把本地光标藏掉。
@@ -718,10 +751,18 @@ Status RunHost(const HostConfig& config) {
     }
     std::printf("srp_ok method=%s group=%s role=host peer=%s\n", kSrpMethod, kSrpGroup,
                 peer_device.c_str());
+    // 审计：本会话确实跑完了 SRP。`srp_ok` 是握手细节，`auth mode=` 是"这条会话有没有身份"
+    // 的答案——报告与事后复盘都按后者读，不再靠"日志里没看到 SRP_TIMEOUT"来推断。
+    std::printf("auth mode=srp peer=%s\n", peer_device.c_str());
     std::fflush(stdout);
     log::Event started("session.start");
     started.Role("host").Transport(session_tls ? "tls" : "tcp");
     event_sink.Write(started);
+  } else {
+    // 显式不认证（--allow-unauthenticated）：这条会话没有任何身份证据。每次连接都打一行，
+    // 否则"这场裸会话"只能从"没有 srp_ok"里反推——而缺少日志与缺少认证本来就该分得开。
+    std::printf("auth mode=unauthenticated peer=unverified\n");
+    std::fflush(stdout);
   }
 
   // 所有退出路径都要留下 session.done：长稳脚本按它统计会话次数/错误率。
