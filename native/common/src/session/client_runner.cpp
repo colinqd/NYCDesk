@@ -581,10 +581,14 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           }
         }
       }
-      // 文本通道：与输入队列**各自独立**地驱动（文本不参与输入的丢弃/ReleaseAll 语义）。
-      // 同样保留队首不弹出，等下一拍重试——文本丢一次就是永久缺字。
-      protocol::Text pending_text{};
-      while (config.injector->PeekText(&pending_text)) {
+  // 文本通道：与输入队列**各自独立**地驱动（文本不参与输入的丢弃/ReleaseAll 语义）。
+  // 同样保留队首不弹出，等下一拍重试——文本丢一次就是永久缺字。
+  //
+  // 但不能越过仍在队列里的按键帧：两条通道的投递粒度不同，越过的结果是「先上屏、后落键」，
+  // 被控端看到的就是两个字符（上屏一份 + 按键一份）。输入队列排空才允许发文本，
+  // 这一条是**顺序**约束，不是时间约束。
+  protocol::Text pending_text{};
+  while (config.injector->TextMayProceed() && config.injector->PeekText(&pending_text)) {
         const std::string body = protocol::EncodeText(pending_text);
         const ByteSpan span =
             MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
