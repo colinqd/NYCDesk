@@ -100,6 +100,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/cursor_bake_test.cpp
   # 降规格的尺寸决策（--max-width / --scale）：奇数宽高、极端长条、倍率夹取都在这里钉住。
   ${NYCDESK_TEST_DIR}/frame_scale_test.cpp
+  # 可视区裁剪（schema_rev 22）：裁剪矩形算错 = 落点错位，所以断言的是具体像素。
+  ${NYCDESK_TEST_DIR}/viewport_crop_test.cpp
   # 拥塞自适应的 AIMD 判据（降级顺序 / 迟滞带 / 升档上限）。
   ${NYCDESK_TEST_DIR}/adaptive_rate_test.cpp
   # 反馈样本要不要当真（2026-11-30 P0）：静止态/空闲窗口的样本一律无信息，否则静止桌面
@@ -197,6 +199,7 @@ foreach(suite
     color_convert
     cursor_bake
     frame_scale
+    viewport_crop
     adaptive_rate
     srp6a
     srp_handshake

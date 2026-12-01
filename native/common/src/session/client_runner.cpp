@@ -985,7 +985,8 @@ Status RunClient(const ClientConfig& config) {
         // 会话通道上还有别的推送（锁状态、解锁服务状态变更、诊断通道）。它们不是本探针的
         // 回包，跳过；早先这里一律判失败，于是"宿主每秒推一条状态"就把长会话打成红。
         if (protocol::LooksLikeInputStats(body) || protocol::LooksLikeInputAck(body) ||
-            protocol::LooksLikeSessionControl(body) || protocol::LooksLikeLockState(body)) {
+            protocol::LooksLikeSessionControl(body) || protocol::LooksLikeLockState(body) ||
+            protocol::LooksLikeViewportAck(body)) {
           continue;
         }
         std::fprintf(stderr, "client: 探针回包无法解码（%zu 字节）\n", incoming.size());

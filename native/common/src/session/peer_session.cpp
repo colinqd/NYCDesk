@@ -216,6 +216,36 @@ Status PeerSession::SendVideoFeedback(const protocol::VideoFeedback& feedback) {
   return Status::Ok;
 }
 
+Status PeerSession::SendViewport(const protocol::Viewport& viewport) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeViewport(viewport);
+  const Status sent = SendPayload(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: viewport send failed (%s)\n", StatusName(sent));
+    return sent;
+  }
+  ++viewport_sent_;
+  return Status::Ok;
+}
+
+Status PeerSession::SendViewportAck(const protocol::ViewportAck& ack) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeViewportAck(ack);
+  const Status sent = SendPayload(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: viewport_ack send failed (%s)\n", StatusName(sent));
+    return sent;
+  }
+  ++viewport_acks_sent_;
+  return Status::Ok;
+}
+
 Status PeerSession::SendStats(const protocol::Stats& stats) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
@@ -437,6 +467,42 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
   json::Value root;
   if (!IsOk(json::Parse(body, &root)) || !root.IsObject()) {
     ++dropped_messages_;
+    return;
+  }
+
+  // 可视区（schema_rev 22）：两条消息必须**排在最前面**判定。
+  //
+  // 为什么：viewport_ack 带 `reason`，而末尾的 bye 判据是「有 code 或 reason 键」——
+  // 排在后面就会被当成 bye，一次放大手势直接把会话关掉。这与文件头记录的
+  // 「keyframe_request vs bye 共用 reason」是同一种病，处理方式也一样：先判、判得严。
+  if (protocol::IsViewportJson(root)) {
+    protocol::Viewport viewport{};
+    if (!protocol::DecodeViewport(body, &viewport)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++viewport_received_;
+    if (viewport_handler_) {
+      try {
+        viewport_handler_(viewport);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+  if (protocol::IsViewportAckJson(root)) {
+    protocol::ViewportAck ack{};
+    if (!protocol::DecodeViewportAck(body, &ack)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++viewport_acks_received_;
+    if (viewport_ack_handler_) {
+      try {
+        viewport_ack_handler_(ack);
+      } catch (...) {
+      }
+    }
     return;
   }
 

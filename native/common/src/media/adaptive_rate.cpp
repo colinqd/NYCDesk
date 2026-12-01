@@ -55,6 +55,18 @@ void AdaptiveRateController::SetSourceWidth(std::uint32_t width) noexcept {
   BuildResolutionLadder();
 }
 
+void AdaptiveRateController::SetMaxWidth(std::uint32_t width) noexcept {
+  if (width == limits_.max_width) {
+    return;
+  }
+  limits_.max_width = width;
+  BuildResolutionLadder();
+  // 目标回到最高档：新的上限就是"当前能给的最好画面"。不重置 resolution_level_ 的话，
+  // 控制器会停在旧档位的下标上 —— 上限调高时下标对应的宽度已经变了，画面会比上限还小。
+  resolution_level_ = 0;
+  target_.width = widths_[0];
+}
+
 AdaptiveRateController::AdaptiveRateController(const AdaptiveLimits& limits) : limits_(limits) {
   if (limits_.min_kbps == 0) {
     limits_.min_kbps = 200;

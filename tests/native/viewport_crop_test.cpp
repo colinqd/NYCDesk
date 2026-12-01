@@ -1,0 +1,161 @@
+// 可视区裁剪的几何判据（schema_rev 22）。
+//
+// 为什么要单独钉住这一份：裁剪矩形算错的代价不是"画面难看"，而是**落点错位** ——
+// 主控端按 ack 里的 crop 反算归一坐标，被控端按自己的 crop 裁，两边差一格，用户点的
+// 东西就偏一格。所以这里断言的是具体像素，不是"大致在这个范围"。
+
+#include <cstdint>
+
+#include "mini_test.hpp"
+#include "nycdesk/media/viewport_crop.hpp"
+
+namespace {
+
+using nycdesk::media::ComputeViewportCrop;
+using nycdesk::media::CropPlan;
+using nycdesk::media::NormRectQ16;
+using nycdesk::protocol::ViewportReason;
+
+// 归一化 ↔ Q16：夹具里用百分比写更接近人话，也避免测试里到处出现 65535 的倍数。
+constexpr std::uint16_t Q(double ratio) {
+  return static_cast<std::uint16_t>(ratio * 65535.0 + 0.5);
+}
+
+NormRectQ16 Rect(double left, double top, double width, double height) {
+  NormRectQ16 rect{};
+  rect.left = Q(left);
+  rect.top = Q(top);
+  rect.width = Q(width);
+  rect.height = Q(height);
+  return rect;
+}
+
+}  // namespace
+
+// 4K 桌面上放大 2x：可视区是整帧的 1/2 × 1/2，左上角在 (1/4, 1/4)。
+TEST(viewport_crop_2x_lands_on_quarter_rect) {
+  CropPlan plan{};
+  ViewportReason reason{};
+  CHECK(ComputeViewportCrop(3840, 2160, Rect(0.25, 0.25, 0.5, 0.5), 1080, 1080, 2.0, 0, &plan,
+                            &reason));
+  CHECK_EQ(plan.x, 960u);
+  CHECK_EQ(plan.y, 540u);
+  CHECK_EQ(plan.width, 1920u);
+  CHECK_EQ(plan.height, 1080u);
+  CHECK(plan.cropped);
+  // 可视区 1920 源像素 > 设备 1080 像素：输出按设备像素走（也是 1:1 之外唯一合理的选择）。
+  CHECK_EQ(plan.out_width, 1080u);
+  CHECK_EQ(plan.out_height, 608u);  // round(1080 * 1080 / 1920) = 607.5 → 608，偶数
+  CHECK(reason == ViewportReason::Normal);
+}
+
+// 1:1：可视区在设备上正好是 960×540，输出就必须**等于**裁剪窗口（零重采样）。
+TEST(viewport_crop_1to1_output_equals_crop) {
+  CropPlan plan{};
+  ViewportReason reason{};
+  CHECK(ComputeViewportCrop(1920, 1080, Rect(0.25, 0.25, 0.5, 0.5), 960, 540, 1.0, 0, &plan,
+                            &reason));
+  CHECK_EQ(plan.x, 480u);
+  CHECK_EQ(plan.y, 270u);
+  CHECK_EQ(plan.width, 960u);
+  CHECK_EQ(plan.height, 540u);
+  CHECK_EQ(plan.out_width, plan.width);
+  CHECK_EQ(plan.out_height, plan.height);
+  CHECK(reason == ViewportReason::Normal);
+}
+
+// 缩到看全局（scale < 1）：不裁剪，只降分辨率 —— 这是改之前的行为，必须原样保留。
+TEST(viewport_crop_zoom_out_keeps_full_frame) {
+  CropPlan plan{};
+  ViewportReason reason{};
+  CHECK(ComputeViewportCrop(1920, 1080, Rect(0.0, 0.0, 1.0, 1.0), 1080, 608, 0.5, 0, &plan,
+                            &reason));
+  CHECK(!plan.cropped);
+  CHECK_EQ(plan.x, 0u);
+  CHECK_EQ(plan.width, 1920u);
+  CHECK_EQ(plan.out_width, 1920u);
+  CHECK(reason == ViewportReason::Normal);
+}
+
+// 带宽不足：裁剪窗口不变，只降输出分辨率，理由必须是 Bandwidth（主控端据此决定
+// "等带宽"还是"换手势"，两种处置完全不同）。
+TEST(viewport_crop_bandwidth_lowers_output_only) {
+  CropPlan plan{};
+  ViewportReason reason{};
+  CHECK(ComputeViewportCrop(1920, 1080, Rect(0.25, 0.25, 0.5, 0.5), 960, 540, 1.0, 640, &plan,
+                            &reason));
+  CHECK_EQ(plan.width, 960u);
+  CHECK_EQ(plan.height, 540u);
+  CHECK_EQ(plan.out_width, 640u);
+  CHECK_EQ(plan.out_height, 360u);
+  CHECK(reason == ViewportReason::Bandwidth);
+}
+
+// 退化几何：宽度为 0 的帧（老客户端只发了一个框、没带比例）一律整帧 + Geometry。
+TEST(viewport_crop_degenerate_rect_falls_back_to_full_frame) {
+  CropPlan plan{};
+  ViewportReason reason{};
+  CHECK(ComputeViewportCrop(1920, 1080, Rect(0.1, 0.1, 0.0, 0.5), 1080, 608, 2.0, 0, &plan,
+                            &reason));
+  CHECK(!plan.cropped);
+  CHECK_EQ(plan.x, 0u);
+  CHECK_EQ(plan.y, 0u);
+  CHECK_EQ(plan.width, 1920u);
+  CHECK_EQ(plan.height, 1080u);
+  CHECK(reason == ViewportReason::Geometry);
+
+  // 起点越界同样退化：不裁、报几何。
+  CHECK(ComputeViewportCrop(1920, 1080, Rect(1.0, 1.0, 0.5, 0.5), 1080, 608, 2.0, 0, &plan,
+                            &reason));
+  CHECK(!plan.cropped);
+  CHECK(reason == ViewportReason::Geometry);
+}
+
+// 贴右下角：归一矩形允许 x+w 略微超过 1，裁剪窗口必须被拉回帧内，仍然偶数对齐。
+TEST(viewport_crop_clamps_to_frame_edge) {
+  CropPlan plan{};
+  ViewportReason reason{};
+  CHECK(ComputeViewportCrop(1920, 1080, Rect(0.75, 0.75, 0.5, 0.5), 960, 540, 2.0, 0, &plan,
+                            &reason));
+  CHECK_EQ(plan.width, 960u);
+  CHECK_EQ(plan.height, 540u);
+  CHECK_EQ(plan.x, 960u);
+  CHECK_EQ(plan.y, 540u);
+  CHECK(plan.x + plan.width == 1920u);
+  CHECK(plan.y + plan.height == 1080u);
+  CHECK(reason == ViewportReason::Normal);
+}
+
+// 视口覆盖整帧（scale=1 的适应窗口）：裁与不裁是同一块，按不裁处理，避免 1:1 判定
+// 在"整帧"与"整帧少一列"之间来回抖。
+TEST(viewport_crop_full_frame_is_not_cropped) {
+  CropPlan plan{};
+  ViewportReason reason{};
+  CHECK(ComputeViewportCrop(1920, 1080, Rect(0.0, 0.0, 1.0, 1.0), 1920, 1080, 1.0, 0, &plan,
+                            &reason));
+  CHECK(!plan.cropped);
+  CHECK_EQ(plan.out_width, 1920u);
+  CHECK_EQ(plan.out_height, 1080u);
+}
+
+// 源帧不可用（比可编码下限还窄）= 调用方按老路径走，本函数不产出计划。
+TEST(viewport_crop_rejects_unusable_source) {
+  CropPlan plan{};
+  ViewportReason reason{};
+  CHECK(!ComputeViewportCrop(8, 8, Rect(0.0, 0.0, 1.0, 1.0), 8, 8, 1.0, 0, &plan, &reason));
+  CHECK(!ComputeViewportCrop(1920, 1080, Rect(0.0, 0.0, 1.0, 1.0), 960, 540, 1.0, 0, nullptr,
+                             &reason));
+}
+
+// 同一份输入必须给出同一份计划（会话层靠它判 "Static"，即"跟上一份一样就不重配"）。
+TEST(viewport_crop_is_deterministic) {
+  CropPlan first{};
+  CropPlan second{};
+  ViewportReason reason_a{};
+  ViewportReason reason_b{};
+  const NormRectQ16 rect = Rect(0.3333, 0.1111, 0.3333, 0.3333);
+  CHECK(ComputeViewportCrop(2560, 1440, rect, 800, 450, 1.7, 1280, &first, &reason_a));
+  CHECK(ComputeViewportCrop(2560, 1440, rect, 800, 450, 1.7, 1280, &second, &reason_b));
+  CHECK(first == second);
+  CHECK(reason_a == reason_b);
+}

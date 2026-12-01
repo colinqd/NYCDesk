@@ -150,6 +150,15 @@ class PeerSession {
   // 所以这里只留一个「问一句能不能」的钩子。
   using ConfigHandler = std::function<Status(const protocol::Config&)>;
 
+  // 可视区（schema_rev 22）：主控端上报「在看哪一块」，被控端回报「实际裁了哪一块」。
+  //
+  // 为什么是两个独立回调而不是一个双向 handler：两条消息的消费者完全不同 —— 被控端拿
+  // viewport 去重配编码几何（会话层不认识编码器，所以只交出去），主控端拿 ack 决定
+  // 「零缩放直出」还是「照旧缩放显示」（会话层不认识 Surface）。合成一个会让两个 runner
+  // 各写一遍"这条到底是请求还是应答"的字段猜测。
+  using ViewportHandler = std::function<void(const protocol::Viewport&)>;
+  using ViewportAckHandler = std::function<void(const protocol::ViewportAck&)>;
+
   PeerSession(transport::Channel& channel, Clock& clock, PeerSessionConfig config);
 
   PeerSession(const PeerSession&) = delete;
@@ -202,6 +211,13 @@ class PeerSession {
   Status SendFileDone(const protocol::FileDone& done);
   Status SendFileCancel(const protocol::FileCancel& cancel);
 
+  // 发一条 session.viewport（id=32，schema_rev 22）：主控端在**手势结束**时上报可视区。
+  // 会话层不节流、不去重 —— 那是主控端的策略（拖动中不发、300ms 防抖），放进这里会
+  // 让"谁决定发多勤"变成两处各写一份。
+  Status SendViewport(const protocol::Viewport& viewport);
+  // 发一条 session.viewport_ack（id=33）：被控端回报实际采用的裁剪窗口。
+  Status SendViewportAck(const protocol::ViewportAck& ack);
+
   // 把本会话的**所有**控制消息改成经分级发送队列（Reliable 类）。文件块/视频由调用方
   // 直接走同一个队列（File / Video 类），于是"输入插到文件前面"只需要一处优先级定义。
   // 传 nullptr = 回到直发 Channel（默认，老行为）。
@@ -229,6 +245,10 @@ class PeerSession {
   std::uint64_t keyframe_requests_received() const noexcept { return keyframe_requests_received_; }
   std::uint64_t video_feedback_sent() const noexcept { return video_feedback_sent_; }
   std::uint64_t video_feedback_received() const noexcept { return video_feedback_received_; }
+  std::uint64_t viewport_sent() const noexcept { return viewport_sent_; }
+  std::uint64_t viewport_received() const noexcept { return viewport_received_; }
+  std::uint64_t viewport_acks_sent() const noexcept { return viewport_acks_sent_; }
+  std::uint64_t viewport_acks_received() const noexcept { return viewport_acks_received_; }
   std::uint64_t errors_sent() const noexcept { return errors_sent_; }
   // 会话控制（schema_rev 12）的计数器：请求数、收到的 ack 数、因「认不出的消息」
   // 回过的 VERSION_UNSUPPORTED 数。第三个是「版本偏斜」唯一的线上证据。
@@ -264,6 +284,10 @@ class PeerSession {
     keyframe_sent_handler_ = std::move(handler);
   }
   void SetConfigHandler(ConfigHandler handler) { config_handler_ = std::move(handler); }
+  void SetViewportHandler(ViewportHandler handler) { viewport_handler_ = std::move(handler); }
+  void SetViewportAckHandler(ViewportAckHandler handler) {
+    viewport_ack_handler_ = std::move(handler);
+  }
   void SetLockScreenHandler(LockScreenHandler handler) { lock_screen_handler_ = std::move(handler); }
   void SetPrivacyScreenHandler(PrivacyScreenHandler handler) {
     privacy_screen_handler_ = std::move(handler);
@@ -320,6 +344,8 @@ class PeerSession {
   KeyframeRequestHandler keyframe_handler_;
   KeyframeSentHandler keyframe_sent_handler_;
   ConfigHandler config_handler_;
+  ViewportHandler viewport_handler_;
+  ViewportAckHandler viewport_ack_handler_;
   ReleaseHandler release_handler_;
   LockScreenHandler lock_screen_handler_;
   PrivacyScreenHandler privacy_screen_handler_;
@@ -358,6 +384,13 @@ class PeerSession {
   // ——这正是 congestion_control=on|off 的唯一判据，不猜。
   std::uint64_t video_feedback_sent_{0};
   std::uint64_t video_feedback_received_{0};
+  // 可视区（schema_rev 22）的四条计数：两个方向各发/收一份。分开记是为了回答
+  // 「主控端报了几次、被控端回了几次」—— 只记总数时，"对面从不回 ack"与"我们从不发"
+  // 看起来一模一样。
+  std::uint64_t viewport_sent_{0};
+  std::uint64_t viewport_received_{0};
+  std::uint64_t viewport_acks_sent_{0};
+  std::uint64_t viewport_acks_received_{0};
   std::uint64_t errors_sent_{0};
 };
 

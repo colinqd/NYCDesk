@@ -117,15 +117,38 @@ class CaptureBackend {
 // 为什么尺寸决策不在这里：`ComputeScaledSize`（common/media/frame_scale.hpp）负责
 // "缩到多大"，这里只管"把字节缩过去"。平台层只认识 OS 调用（Windows 是 StretchBlt），
 // 让它去判宽高比与偶数对齐，两个平台迟早会得出不同的答案。
+//
+// 源矩形（采集帧像素）。schema_rev 22 起缩放是**先 crop 后 scale** 两步：放大时只把
+// 可视区那一块重采样到原生像素，而不是把整帧缩小之后再放大回去（后者在第一次降采样时
+// 就把信息丢了，这正是改前"放大必糊"的成因）。
+//
+// 为什么是显式结构体而不是四个散参数：Region 为空（宽或高为 0）= 整帧，这个约定要让
+// 每个调用点都能看见；散参数里少传一个就会静默变成"裁 0×0"。
+struct SourceRegion {
+  std::uint32_t x{0};
+  std::uint32_t y{0};
+  std::uint32_t width{0};
+  std::uint32_t height{0};
+
+  static SourceRegion Full(std::uint32_t width, std::uint32_t height) {
+    return SourceRegion{0, 0, width, height};
+  }
+  bool IsFull(std::uint32_t src_width, std::uint32_t src_height) const {
+    return x == 0 && y == 0 && width == src_width && height == src_height;
+  }
+};
+
 class FrameScaler {
  public:
   virtual ~FrameScaler() = default;
-  // 把一张 top-down BGRA8 图像缩放到 out_width×out_height。
+  // 把一张 top-down BGRA8 图像的 region 区域采样成 out_width×out_height。
   // *out 指向后端**自己持有**的缓冲，下一次 Scale 之前有效（不转移所有权，不要求调用方释放）。
   // 参数非法或后端失败必须返回错误：静默返回原图会让"缩了但其实没缩"变成看不见的事实。
+  // out 尺寸 == region 尺寸时必须**逐像素拷贝、不做任何重采样** —— 1:1 模式下主控端
+  // 逐像素比对源桌面，任何一次滤波都会让 SSIM 掉到 0.98 以下。
   virtual Status Scale(const std::uint8_t* src, std::uint32_t src_width, std::uint32_t src_height,
-                       std::uint32_t src_stride, std::uint32_t out_width, std::uint32_t out_height,
-                       FrameBuffer* out) = 0;
+                       std::uint32_t src_stride, const SourceRegion& region,
+                       std::uint32_t out_width, std::uint32_t out_height, FrameBuffer* out) = 0;
   virtual void Shutdown() = 0;
 };
 

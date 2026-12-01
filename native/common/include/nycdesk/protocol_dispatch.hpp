@@ -158,6 +158,43 @@ inline FileMessageKind ClassifyFileMessage(const json::Value& root) noexcept {
   return FileMessageKind::None;
 }
 
+// 可视区（schema_rev 22）：viewport(32) / viewport_ack(33)。
+//
+// 判别只能看键结构（线上消息没有 id），而这一对里 ack 带 `reason` —— 与 bye / keyframe_request
+// 共用同一个键名。所以两条判据都必须比「有 reason」更严：
+//   * viewport     : 有 left + top（这两个键在全协议里只属于它），且没有 crop_x；
+//   * viewport_ack : 有 crop_x + out_width（crop_x 是 ack 独有），且没有 kind。
+// 调用方（PeerSession::HandleJson）还必须把这两条排在 bye 之前判定：判据再严，只要
+// 顺序在后，一个带 reason 的 ack 就会先被 bye 分支吃成「对端要结束会话」。
+inline bool IsViewportJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("kind") != nullptr) {
+    return false;
+  }
+  if (root.Find("crop_x") != nullptr || root.Find("out_width") != nullptr) {
+    return false;
+  }
+  return root.Find("left") != nullptr && root.Find("top") != nullptr;
+}
+
+inline bool IsViewportAckJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("kind") != nullptr) {
+    return false;
+  }
+  if (root.Find("left") != nullptr) {
+    return false;
+  }
+  return root.Find("crop_x") != nullptr && root.Find("out_width") != nullptr;
+}
+
+// 统计/控制/ACK 各类推送在「只等某一条回包」的循环里要能跳过（见 client_runner 的探针循环）。
+inline bool LooksLikeViewportAck(std::string_view text) {
+  json::Value root;
+  if (!IsOk(json::Parse(text, &root))) {
+    return false;
+  }
+  return IsViewportAckJson(root);
+}
+
 // stats（id=8）的判别：`fps` + `bitrate_kbps` 同现，且**排除** input_stats
 // （后者带 applied / dropped_stale，见 IsInputStatsJson）与视频反馈。
 //
