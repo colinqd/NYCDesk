@@ -70,11 +70,11 @@ enum class ErrorCode : std::uint8_t {
   PairCodeTaken = 27,
   // 新增：本服务器要求被控端自设配对码，注册请求未带 pair_code（去被控端设码后重试）
   PairCodeRequired = 28,
-  // 新增：本机没有可用摄像头（或请求的 camera_id 不存在）
+  // 新增：本机没有可用摄像头（或指定的 camera_id 不存在）
   CameraNoDevice = 29,
-  // 新增：摄像头被占用/初始化失败（设备被其它程序独占时可重试）
+  // 新增：摄像头被占用（MF 打不开设备；关掉占用它的进程后重试可能成功）
   CameraBusy = 30,
-  // 新增：被控端未授权摄像头（默认拒绝；需被控端显式 --allow-camera，重试无意义）
+  // 新增：被控端未授权摄像头（--allow-camera）；不是链路故障，不许按可重试处理
   CameraDenied = 31,
 };
 
@@ -261,11 +261,11 @@ inline constexpr std::string_view ErrorDescription(ErrorCode code) noexcept {
     case ErrorCode::PairCodeRequired:
       return "新增：本服务器要求被控端自设配对码，注册请求未带 pair_code（去被控端设码后重试）";
     case ErrorCode::CameraNoDevice:
-      return "新增：本机没有可用摄像头（或请求的 camera_id 不存在）";
+      return "新增：本机没有可用摄像头（或指定的 camera_id 不存在）";
     case ErrorCode::CameraBusy:
-      return "新增：摄像头被占用/初始化失败（设备被其它程序独占时可重试）";
+      return "新增：摄像头被占用（MF 打不开设备；关掉占用它的进程后重试可能成功）";
     case ErrorCode::CameraDenied:
-      return "新增：被控端未授权摄像头（默认拒绝；需被控端显式 --allow-camera，重试无意义）";
+      return "新增：被控端未授权摄像头（--allow-camera）；不是链路故障，不许按可重试处理";
   }
   return "unknown";
 }

@@ -33,6 +33,52 @@ inline constexpr std::uint16_t kSignalingPort = 3000;
 inline constexpr std::array<std::string_view, 5> kCapabilityPrefixes{"role:", "codec:", "render:", "input:", "tls:"};
 inline constexpr std::array<std::uint32_t, 2> kReconnectBackoffMs{500u, 5000u};
 
+// CameraStreamState 协议枚举（源 [enums].CameraStreamState）。
+enum class CameraStreamState : std::uint8_t {
+  Starting = 0,
+  Streaming = 1,
+  Stopped = 2,
+  Denied = 3,
+  Error = 4,
+};
+
+// CameraStreamStateName 返回 wire 名（与 JSON / 日志一致）。
+inline constexpr std::string_view CameraStreamStateName(CameraStreamState value) noexcept {
+  switch (value) {
+    case CameraStreamState::Starting:
+      return "Starting";
+    case CameraStreamState::Streaming:
+      return "Streaming";
+    case CameraStreamState::Stopped:
+      return "Stopped";
+    case CameraStreamState::Denied:
+      return "Denied";
+    case CameraStreamState::Error:
+      return "Error";
+  }
+  return "unknown";
+}
+
+// ParseCameraStreamState 解析 wire 名；未知取值返回 false 且不改动 out。
+inline constexpr bool ParseCameraStreamState(std::string_view text, CameraStreamState* out) noexcept {
+  constexpr std::array<std::string_view, 5> kNames{
+      "Starting",
+      "Streaming",
+      "Stopped",
+      "Denied",
+      "Error",
+  };
+  for (std::size_t index = 0; index < kNames.size(); ++index) {
+    if (kNames[index] == text) {
+      if (out != nullptr) {
+        *out = static_cast<CameraStreamState>(index);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 // Chroma 协议枚举（源 [enums].Chroma）。
 enum class Chroma : std::uint8_t {
   Yuv420 = 0,
@@ -605,7 +651,7 @@ inline constexpr bool ParseSessionLockState(std::string_view text, SessionLockSt
   return false;
 }
 
-// ---- 消息 ID（会话 1..31 与信令 101..112 共享同一空间）----
+// ---- 消息 ID（会话 1..35 与信令 101..112 共享同一空间）----
 enum class MsgID : std::uint16_t {
   // HELLO：会话握手，双向交换协议版本、平台与能力位
   Hello = 1,
@@ -669,6 +715,14 @@ enum class MsgID : std::uint16_t {
   FileDone = 30,
   // FILE_CANCEL：任一端中止传输（原因只用于日志；接收端必须删除 .part）
   FileCancel = 31,
+  // CAMERA_LIST：被控端可用摄像头设备表（会话建立时推一次；未授权时 allowed=false 且表为空）
+  CameraList = 32,
+  // CAMERA_START：请被控端开始推某台摄像头的画面（是否接受由被控端的显式授权决定）
+  CameraStart = 33,
+  // CAMERA_STOP：停止摄像头推流（双向：主控端关窗、被控端本机取消都能发）
+  CameraStop = 34,
+  // CAMERA_STATE：摄像头这一路的状态与实测参数（拒绝/错误也走这条，绝不静默）
+  CameraState = 35,
   // REGISTER：设备向信令服务器注册，返回配对码（缺省一次性，自设码长期有效）
   SignalingRegister = 101,
   // LOOKUP：凭配对码查询被控设备（一次性码用后即焚、默认 10 分钟过期；自设码长期有效、可重复查询）
@@ -695,7 +749,7 @@ enum class MsgID : std::uint16_t {
   SignalingPingReply = 112,
 };
 
-inline constexpr std::size_t kMessageCount = 43;  // 31 会话 + 12 信令
+inline constexpr std::size_t kMessageCount = 47;  // 35 会话 + 12 信令
 
 // MessageName 返回消息 wire 名（区分命名空间请看 MessageNamespace）。
 inline constexpr std::string_view MessageName(MsgID id) noexcept {
@@ -762,6 +816,14 @@ inline constexpr std::string_view MessageName(MsgID id) noexcept {
       return "file_done";
     case MsgID::FileCancel:
       return "file_cancel";
+    case MsgID::CameraList:
+      return "camera_list";
+    case MsgID::CameraStart:
+      return "camera_start";
+    case MsgID::CameraStop:
+      return "camera_stop";
+    case MsgID::CameraState:
+      return "camera_state";
     case MsgID::SignalingRegister:
       return "register";
     case MsgID::SignalingLookup:
@@ -854,6 +916,14 @@ inline constexpr std::string_view MessageNamespace(MsgID id) noexcept {
     case MsgID::FileDone:
       return "session";
     case MsgID::FileCancel:
+      return "session";
+    case MsgID::CameraList:
+      return "session";
+    case MsgID::CameraStart:
+      return "session";
+    case MsgID::CameraStop:
+      return "session";
+    case MsgID::CameraState:
       return "session";
     case MsgID::SignalingRegister:
       return "signaling";
@@ -948,6 +1018,14 @@ inline constexpr std::string_view MessageDirection(MsgID id) noexcept {
       return "both";
     case MsgID::FileCancel:
       return "both";
+    case MsgID::CameraList:
+      return "server_to_client";
+    case MsgID::CameraStart:
+      return "client_to_server";
+    case MsgID::CameraStop:
+      return "both";
+    case MsgID::CameraState:
+      return "server_to_client";
     case MsgID::SignalingRegister:
       return "client_to_server";
     case MsgID::SignalingLookup:
@@ -1010,6 +1088,10 @@ inline constexpr bool IsKnownMessage(MsgID id) noexcept {
     case MsgID::FileChunk:
     case MsgID::FileDone:
     case MsgID::FileCancel:
+    case MsgID::CameraList:
+    case MsgID::CameraStart:
+    case MsgID::CameraStop:
+    case MsgID::CameraState:
     case MsgID::SignalingRegister:
     case MsgID::SignalingLookup:
     case MsgID::SignalingConnect:
@@ -1028,6 +1110,20 @@ inline constexpr bool IsKnownMessage(MsgID id) noexcept {
 }
 
 // ---- 公共结构体 ----
+
+// CameraFormat 摄像头支持的一种输出格式（宽高 + 该尺寸下的最大帧率）
+struct CameraFormat {
+  std::uint16_t width{};
+  std::uint16_t height{};
+  std::uint16_t max_fps{};
+};
+
+// CameraDevice 一台可用摄像头（设备表项；被控端只在已授权时上报）
+struct CameraDevice {
+  std::string camera_id{};
+  std::string name{};
+  std::vector<CameraFormat> formats{};
+};
 
 // Candidate 候选地址（ICE-like）：信令交换的直连候选，主控端按 priority 降序尝试
 struct Candidate {
@@ -1400,6 +1496,43 @@ struct FileCancel {
   std::string transfer_id{};  // required
   std::string reason{};  // required
   static constexpr MsgID kMessageId = MsgID::FileCancel;
+};
+
+// CameraList 对应 session.camera_list（id=32，server_to_client）。
+struct CameraList {
+  bool allowed{};
+  std::vector<CameraDevice> cameras{};
+  static constexpr MsgID kMessageId = MsgID::CameraList;
+};
+
+// CameraStart 对应 session.camera_start（id=33，client_to_server）。
+struct CameraStart {
+  std::string camera_id{};
+  std::uint16_t width{};
+  std::uint16_t height{};
+  std::uint16_t fps{};
+  std::uint32_t kbps{};
+  static constexpr MsgID kMessageId = MsgID::CameraStart;
+};
+
+// CameraStop 对应 session.camera_stop（id=34，both）。
+struct CameraStop {
+  std::string camera_id{};  // required
+  std::string detail{};
+  static constexpr MsgID kMessageId = MsgID::CameraStop;
+};
+
+// CameraState 对应 session.camera_state（id=35，server_to_client）。
+struct CameraState {
+  CameraStreamState state{};  // required
+  std::string camera_id{};
+  std::string error_code{};
+  std::string message{};
+  std::uint16_t width{};
+  std::uint16_t height{};
+  std::uint16_t fps{};
+  std::uint32_t kbps{};
+  static constexpr MsgID kMessageId = MsgID::CameraState;
 };
 
 // SignalingRegister 对应 signaling.register（id=101，client_to_server）。
