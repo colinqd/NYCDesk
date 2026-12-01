@@ -57,6 +57,27 @@ struct AdaptiveTarget {
  */
 std::uint32_t ResolutionBitrateFloor(std::uint32_t target_width) noexcept;
 
+/** 「低于地板」的纠正结论（设置层与宿主启动层共用同一条规则）。 */
+struct BitrateFloorDecision {
+  /** 用户/CLI 要的码率。 */
+  std::uint32_t requested_kbps{0};
+  /** 该发的码率。与 requested 不同说明被抬到了地板。 */
+  std::uint32_t effective_kbps{0};
+  bool corrected{false};
+};
+
+/**
+ * 把 `--bitrate` 拉到该分辨率档位的地板上，纠正方向固定为**保分辨率、抬码率**。
+ *
+ * 为什么不是"降分辨率到这条码率能负担的档"：降分辨率会静默改掉用户看到的画面尺寸，
+ * 而抬码率只可能更清楚，方向是安全的；链路真的窄时，自适应会按
+ * 码率 → 帧率 → 分辨率的顺序自己降（那时用户能从"分辨率变了"看出原因）。
+ *
+ * `requested_kbps == 0` 表示不限（CLI 没给值时另有默认 8000），不参与纠正。
+ */
+BitrateFloorDecision EnforceBitrateFloor(std::uint32_t target_width,
+                                         std::uint32_t requested_kbps) noexcept;
+
 /**
  * 按目标码率给的关键帧间距（帧），Captain 2026-12-01 定的三档。
  *
