@@ -850,9 +850,12 @@ Status RunHost(const HostConfig& config) {
       const bool dropped_by_rate =
           config.drop_video_rate_percent > 0 &&
           DropByRate(packet.frame_id, config.drop_video_rate_seed, config.drop_video_rate_percent);
-      if (dropped_by_range || dropped_by_rate) {
+      const bool dropped_by_burst =
+          config.drop_video_burst_period > 0 &&
+          (packet.frame_id % config.drop_video_burst_period) < config.drop_video_burst_length;
+      if (dropped_by_range || dropped_by_rate || dropped_by_burst) {
         std::printf("video_drop frame_id=%u reason=%s\n", packet.frame_id,
-                    dropped_by_range ? "range" : "rate");
+                    dropped_by_range ? "range" : (dropped_by_rate ? "rate" : "burst"));
         std::fflush(stdout);
         continue;
       }
