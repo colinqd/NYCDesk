@@ -135,7 +135,7 @@ void main() {
 
       gateway.emit(const TransferProgress(id: 'n-1', outgoing: true, total: 1000, transferred: 800));
       gateway.emit(const TransferProgress(id: 'n-1', outgoing: true, total: 1000, transferred: 300));
-      await Future<void>.delayed(Duration.zero);
+      await tester.pump();
 
       expect(controller.entries.single.transferredBytes, 800);
       expect(controller.entries.single.fraction, closeTo(0.8, 1e-9));
