@@ -179,7 +179,12 @@ manifest = "protocol/gen/manifest.json"
 # 20（session.text 增可选 covered_key：同一物理键在两条通道上的去重凭据，由被控端执行）。
 #   没有新增消息、没有改任何既有字段的 wire 名或类型；字段缺省 0 = 不去重 = rev 19 行为 ——
 #   上限随 schema 走，不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
-schema_rev_max = 20
+# 21（session.stats 增编码侧内容判定指标：dirty_block_count / dirty_area_ratio /
+#   dirty_bbox_area_ratio / dirty_regions_count / dirty_motion_score / skipped_frames /
+#   bytes_saved）：全部可选、缺省 0，没有新增消息、没有改任何既有字段的 wire 名或类型，
+#   rev ≤ 20 的对端行为逐字节不变。上限随 schema 走，不是质量线：dup / ratio / metrics
+#   三个阈值本轮一个都没动。
+schema_rev_max = 21
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

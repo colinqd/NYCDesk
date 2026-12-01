@@ -285,6 +285,16 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
                 static_cast<unsigned>(stats.target_kbps), static_cast<unsigned>(stats.target_fps),
                 static_cast<unsigned>(stats.target_width),
                 static_cast<unsigned>(stats.target_height));
+    // schema_rev 21：编码侧内容判定的指标。单独一行，老脚本按 video_target 前缀解析，
+    // 往那一行里塞字段会让既有解析器在字段数对不上时静默丢整行。
+    std::printf(
+        "video_content dirty_block_count=%u dirty_area_ratio=%.4f dirty_bbox_area_ratio=%.4f "
+        "dirty_regions_count=%u dirty_motion_score=%.3f skipped_frames=%u bytes_saved=%llu\n",
+        static_cast<unsigned>(stats.dirty_block_count), static_cast<double>(stats.dirty_area_ratio),
+        static_cast<double>(stats.dirty_bbox_area_ratio),
+        static_cast<unsigned>(stats.dirty_regions_count),
+        static_cast<double>(stats.dirty_motion_score), static_cast<unsigned>(stats.skipped_frames),
+        static_cast<unsigned long long>(stats.bytes_saved));
     std::fflush(stdout);
   });
 

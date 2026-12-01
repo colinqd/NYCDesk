@@ -13,6 +13,8 @@ namespace {
 using nycdesk::media::ApplyRegionFilter;
 using nycdesk::media::RegionFilterConfig;
 using nycdesk::media::TextMask;
+using nycdesk::media::TextProtectEvent;
+using nycdesk::media::TextProtectGate;
 using nycdesk::test::TestBitmap;
 
 TextMask MaskAll(std::uint32_t width, std::uint32_t height, std::uint32_t cell, bool text) {
@@ -133,4 +135,66 @@ TEST(region_filter_partial_mask_only_touches_text_cells) {
       CHECK_EQ(frame.pixels[index + 3], before[index + 3]);
     }
   }
+}
+
+// ---- 文字保护开关（双阈值滞回）----
+//
+// 判据要能挡住「码率在阈值上下抖」这件事：单阈值实现下 799↔801 的抖动会让开关逐拍切换，
+// 主控端看到的是字一会儿清楚一会儿糊。这里钉住的是**中间带保持**与**只在迁移时报告**。
+
+TEST(text_protect_gate_holds_state_inside_band) {
+  TextProtectGate gate(800, 1200);
+  TextProtectEvent event = TextProtectEvent::None;
+
+  CHECK(!gate.Update(1500, &event));  // 高码率：关
+  CHECK(event == TextProtectEvent::None);
+
+  CHECK(gate.Update(600, &event));  // 低于 enter：开
+  CHECK(event == TextProtectEvent::On);
+
+  CHECK(gate.Update(1000, &event));  // 中间带：保持开，并报一次「是滞回挡住的」
+  CHECK(event == TextProtectEvent::HoldOn);
+
+  CHECK(gate.Update(900, &event));  // 中间带内继续抖动：不再刷日志
+  CHECK(event == TextProtectEvent::None);
+
+  CHECK(!gate.Update(1300, &event));  // 高于 exit：关
+  CHECK(event == TextProtectEvent::Off);
+
+  CHECK(!gate.Update(1100, &event));  // 中间带：保持关
+  CHECK(event == TextProtectEvent::HoldOff);
+
+  CHECK(!gate.Update(1000, &event));  // 带内继续抖动：不再刷日志
+  CHECK(event == TextProtectEvent::None);
+
+  CHECK(gate.Update(800, &event));  // 等于 enter 也算「低」：开
+  CHECK(event == TextProtectEvent::On);
+}
+
+// 抖动 ±1 跨越单阈值时，滞回只允许发生一次真实迁移。
+TEST(text_protect_gate_does_not_flap_on_jitter) {
+  TextProtectGate gate(800, 1200);
+  TextProtectEvent event = TextProtectEvent::None;
+  (void)gate.Update(900, &event);  // 起点：关（中间带）
+  int ons = 0;
+  int offs = 0;
+  for (int index = 0; index < 20; ++index) {
+    const std::uint32_t kbps = (index % 2 == 0) ? 799u : 801u;
+    const bool on = gate.Update(kbps, &event);
+    if (event == TextProtectEvent::On) {
+      ++ons;
+      CHECK(on);
+    }
+    if (event == TextProtectEvent::Off) {
+      ++offs;
+    }
+  }
+  CHECK_EQ(ons, 1);  // 800 以下开一次
+  CHECK_EQ(offs, 0); // 没有回到 1200 以上，不许关
+}
+
+TEST(text_protect_gate_swaps_inverted_thresholds) {
+  const TextProtectGate gate(1200, 800);
+  CHECK_EQ(gate.enter_kbps(), 800u);
+  CHECK_EQ(gate.exit_kbps(), 1200u);
 }

@@ -33,6 +33,15 @@ struct TextMaskConfig {
   std::uint32_t min_component_cells{3};
   // 最多回报多少个连通域包围盒（掩码本身不受这个上限影响）。
   std::uint32_t max_regions{64};
+  // 块内「主导亮度」占比的下限：文字块的直方图是**双峰**的（大片背景 + 一笔墨色），
+  // 背景那一峰通常占 60% 以上；照片/纹理/高频噪声是单峰弥散，最大的一格很低。
+  // 这条判据是为副作用加的：没有它，8 Mbps 下把一张带细颗粒的照片当文字锐化，
+  // SSIM 从 0.9646 掉到 0.8695、平坦区噪声放大约 4.8 倍（2026-11-30 实测）。
+  double min_background_ratio{0.35};
+  // 「墨色」占比的下限：离开主导亮度 ≥ 48 个灰度级的采样点比例。文字是**双峰且远离**的
+  // （背景 + 深墨），高斯型颗粒噪声只有单峰（远离主导值的采样点只有千分之几）。
+  // 这条比 min_background_ratio 更利：0.35 的占比在噪声图上偶尔能凑到，但凑不出墨色。
+  double min_ink_ratio{0.10};
 };
 
 // 一个文字连通域的包围盒（像素坐标，含边界）。
@@ -42,6 +51,32 @@ struct TextRegion {
   std::uint32_t width{0};
   std::uint32_t height{0};
   std::uint32_t cells{0};
+};
+
+// 文字覆盖率（文字块占全帧的比例）的双阈值滞回：进入用**高**阈值、退出用**低**阈值。
+//
+// 为什么要它而不是「覆盖率 > 0 就保护」：单阈值下，一帧覆盖率 4.9%、下一帧 5.1% 的抖动会让
+// 「改编码器输入像素」这条路径逐帧开关 —— 主控端看到的是字一会儿锐、一会儿糊，比一直
+// 不保护更糟。滞回把这段抖动吃进中间带：≥ enter 才开，< exit 才关，中间保持。
+//
+// 阈值怎么定的（实测覆盖率，1920x1080，见报告）：密排文字页 12.7%、彩色小字页 16.3%、
+// 照片页 0.0%（新掩码把纹理挡住了）。所以 4% 进入、1.5% 退出：普通 UI（标签/工具栏）
+// 落在 2~8%，能进；纯图/桌面在 0%，进不来。
+class TextCoverageGate {
+ public:
+  explicit TextCoverageGate(double enter_ratio = 0.04, double exit_ratio = 0.015) noexcept;
+
+  // 喂这一帧的文字覆盖率，返回「这一帧该不该做区域处理」。
+  bool Update(double coverage) noexcept;
+  bool active() const noexcept { return active_; }
+  void Reset() noexcept { active_ = false; }
+  double enter_ratio() const noexcept { return enter_ratio_; }
+  double exit_ratio() const noexcept { return exit_ratio_; }
+
+ private:
+  double enter_ratio_{0.04};
+  double exit_ratio_{0.015};
+  bool active_{false};
 };
 
 class TextMask {

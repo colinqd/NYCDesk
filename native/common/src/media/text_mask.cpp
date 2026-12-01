@@ -54,6 +54,27 @@ void TextMask::SetGrid(std::uint32_t cols, std::uint32_t rows, std::uint32_t cel
   regions_.clear();
 }
 
+TextCoverageGate::TextCoverageGate(double enter_ratio, double exit_ratio) noexcept
+    : enter_ratio_(enter_ratio), exit_ratio_(exit_ratio) {
+  // 阈值颠倒（enter < exit）只有一种合理解释：写反了。交换而不是报错 —— 运行期行为要确定。
+  if (enter_ratio_ < exit_ratio_) {
+    const double swap = enter_ratio_;
+    enter_ratio_ = exit_ratio_;
+    exit_ratio_ = swap;
+  }
+}
+
+bool TextCoverageGate::Update(double coverage) noexcept {
+  if (active_) {
+    if (coverage < exit_ratio_) {
+      active_ = false;
+    }
+  } else if (coverage >= enter_ratio_) {
+    active_ = true;
+  }
+  return active_;
+}
+
 void DetectText(const std::uint8_t* bgra, std::uint32_t width, std::uint32_t height,
                 std::uint32_t stride, const TextMaskConfig& config, TextMask* out) noexcept {
   if (out == nullptr) {
@@ -71,6 +92,8 @@ void DetectText(const std::uint8_t* bgra, std::uint32_t width, std::uint32_t hei
   std::vector<std::uint32_t> luma_sum(static_cast<std::size_t>(cols) * rows, 0);
   std::vector<std::uint64_t> luma_sq_sum(static_cast<std::size_t>(cols) * rows, 0);
   std::vector<std::uint32_t> samples(static_cast<std::size_t>(cols) * rows, 0);
+  // 每块 32 格亮度直方图（luma >> 3）：只用来回答「这块有没有一个明显的主导亮度」。
+  std::vector<std::uint8_t> histogram(static_cast<std::size_t>(cols) * rows * 32u, 0);
 
   constexpr std::uint32_t kStep = 2;
   for (std::uint32_t y = 1; y + 1 < height; y += kStep) {
@@ -88,6 +111,7 @@ void DetectText(const std::uint8_t* bgra, std::uint32_t width, std::uint32_t hei
       grad_sum[index] += dx + dy;
       luma_sum[index] += luma;
       luma_sq_sum[index] += static_cast<std::uint64_t>(luma) * luma;
+      ++histogram[index * 32u + (luma >> 3u)];
       ++samples[index];
     }
   }
@@ -108,9 +132,39 @@ void DetectText(const std::uint8_t* bgra, std::uint32_t width, std::uint32_t hei
     const double mean_sq = static_cast<double>(luma_sq_sum[index]) / static_cast<double>(count);
     const double variance = mean_sq - mean * mean;
     const double stddev = variance > 0.0 ? std::sqrt(variance) : 0.0;
-    if (stddev >= static_cast<double>(config.contrast_threshold)) {
-      text[index] = 1;
+    if (stddev < static_cast<double>(config.contrast_threshold)) {
+      continue;
     }
+    // 主导亮度占比：直方图最大的一格 / 采样数。文字块有大片纯背景，这一格很高；
+    // 照片纹理是弥散分布，最大一格很低 —— 没有这一条就会把照片当文字去锐化。
+    std::uint32_t peak = 0;
+    std::uint32_t peak_bin = 0;
+    for (std::uint32_t bin = 0; bin < 32; ++bin) {
+      const std::uint32_t value = histogram[index * 32u + bin];
+      if (value > peak) {
+        peak = value;
+        peak_bin = bin;
+      }
+    }
+    if (static_cast<double>(peak) / static_cast<double>(count) < config.min_background_ratio) {
+      continue;
+    }
+    // 「墨色」占比：离主导亮度 ≥ 48 的采样点。文字是双峰且**远离**的，颗粒噪声只有单峰，
+    // 所以这一条能把「对比度够但没有墨色」的纹理整类挡掉（照片页噪声放大从 4.8 倍降到 ~1）。
+    const std::int32_t centre = static_cast<std::int32_t>(peak_bin * 8u + 4u);
+    // 用直方图算墨色占比（不另存采样点，省一份 cells×16 的内存）：把偏离主导格 ≥ 6 格
+    // （48 灰度）的计数全加起来。
+    std::uint32_t ink = 0;
+    for (std::uint32_t bin = 0; bin < 32; ++bin) {
+      const std::int32_t distance = static_cast<std::int32_t>(bin * 8u + 4u) - centre;
+      if (distance >= 48 || distance <= -48) {
+        ink += histogram[index * 32u + bin];
+      }
+    }
+    if (static_cast<double>(ink) / static_cast<double>(count) < config.min_ink_ratio) {
+      continue;
+    }
+    text[index] = 1;
   }
 
   // 连通域（8 邻域）：把孤立块当噪声剔掉。8 邻域而不是 4 邻域，是因为斜笔画在块级网格上

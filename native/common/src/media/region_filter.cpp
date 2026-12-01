@@ -92,5 +92,68 @@ std::uint64_t ApplyRegionFilter(const TextMask& mask, const RegionFilterConfig& 
   return changed;
 }
 
+const char* TextProtectEventName(TextProtectEvent event) noexcept {
+  switch (event) {
+    case TextProtectEvent::On:
+      return "on";
+    case TextProtectEvent::Off:
+      return "off";
+    case TextProtectEvent::HoldOn:
+      return "hold_on";
+    case TextProtectEvent::HoldOff:
+      return "hold_off";
+    case TextProtectEvent::None:
+    default:
+      return "none";
+  }
+}
+
+TextProtectGate::TextProtectGate(std::uint32_t enter_kbps, std::uint32_t exit_kbps) noexcept
+    : enter_kbps_(enter_kbps), exit_kbps_(exit_kbps) {
+  if (enter_kbps_ > exit_kbps_) {
+    const std::uint32_t swap = enter_kbps_;
+    enter_kbps_ = exit_kbps_;
+    exit_kbps_ = swap;
+  }
+}
+
+bool TextProtectGate::Update(std::uint32_t kbps, TextProtectEvent* event) noexcept {
+  TextProtectEvent semantic = TextProtectEvent::Off;
+  if (active_) {
+    if (kbps >= exit_kbps_) {
+      active_ = false;
+      semantic = TextProtectEvent::Off;
+    } else if (kbps > enter_kbps_) {
+      // 中间带：单阈值会在这里误关（kbps > enter），滞回保持「开」。
+      semantic = TextProtectEvent::HoldOn;
+    } else {
+      semantic = TextProtectEvent::On;
+    }
+  } else {
+    if (kbps <= enter_kbps_) {
+      active_ = true;
+      semantic = TextProtectEvent::On;
+    } else if (kbps < exit_kbps_) {
+      semantic = TextProtectEvent::HoldOff;
+    } else {
+      semantic = TextProtectEvent::Off;
+    }
+  }
+
+  // 报两类事件：开/关的**真实迁移**，以及「刚进入中间带」的那一次（证明滞回挡住了抖动）。
+  // 中间带里逐帧刷屏没有信息量：带内的每一帧答案都一样。
+  const bool band = semantic == TextProtectEvent::HoldOn || semantic == TextProtectEvent::HoldOff;
+  const bool active_before = last_event_ == TextProtectEvent::On || last_event_ == TextProtectEvent::HoldOn;
+  const bool report_band = band && !band_reported_;
+  const bool active_flip = active_before != active_;
+  band_reported_ = band;
+  last_event_ = semantic;
+  if (event != nullptr) {
+    *event = active_flip ? (active_ ? TextProtectEvent::On : TextProtectEvent::Off)
+                         : (report_band ? semantic : TextProtectEvent::None);
+  }
+  return active_;
+}
+
 }  // namespace media
 }  // namespace nycdesk

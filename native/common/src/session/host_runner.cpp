@@ -306,12 +306,27 @@ Status RunHost(const HostConfig& config) {
   // 一次**发出去**的帧；把没发的帧记进基线，下一刻的差异就以客户端从没见过的画面为参照，
   // 画面会在两者之间来回跳。（Commit 只在 Encode 成功之后调用。）
   media::FrameChangeDetector change_detector(config.change);
+  // 最近一帧的脏区统计：每帧覆盖写，每秒随 session.stats 推给主控端（诊断面板读）。
+  media::ChangeResult last_change{};
   std::uint64_t video_skipped_frames = 0;
   std::uint64_t static_enter_us = 0;
   std::uint64_t static_report_us = 0;
   bool static_active = false;
-  // 文字保护区：掩码每帧重新检测（只在对要发的帧上做），强度由启动参数决定。
+  // 像素级复核的账：跑了多少帧、其中多少帧靠复核翻回「在变」。这两个数直接回答
+  // 「复核是不是湿的」—— 永远为 0 的计数器看起来和「修好了」一模一样（NYCD-23 的教训）。
+  std::uint64_t edge_recheck_frames = 0;
+  std::uint64_t edge_changed_frames = 0;
+  std::uint64_t scattered_bbox_reports = 0;
+  // 文字保护区：掩码每帧重新检测（只在对要发的帧上做），强度由启动参数决定；
+  // 自动模式下开关由 TextProtectGate 按目标码率双阈值滞回决定。
   media::TextMask text_mask;
+  media::TextProtectGate text_protect_gate(config.text_protect_enter_kbps,
+                                           config.text_protect_exit_kbps);
+  // 内层门：文字覆盖率双阈值滞回（进入高、退出低），挡住「覆盖率在阈值附近抖动」导致的
+  // 逐帧开关。两层门的日志分别带 reason=kbps 与 reason=coverage，事后能分清是哪一层动的。
+  media::TextCoverageGate coverage_gate(config.text_protect_enter_ratio,
+                                        config.text_protect_exit_ratio);
+  media::RegionFilterConfig active_filter = config.region_filter;
   std::vector<std::uint8_t> stimulus_filtered;
   double text_coverage_sum = 0.0;
   std::uint64_t text_filter_frames = 0;
@@ -574,11 +589,15 @@ Status RunHost(const HostConfig& config) {
     // 静止检测与文字保护各自的账：跳了多少帧、文字区平均占比多少。
     // 与 video_tx 分开一行 —— 老脚本按 "video_tx frames=" 前缀解析，多一个字段已经够冒险，
     // 不该再把两种口径塞进同一行。
-    std::printf("video_quality skipped=%llu text_frames=%llu text_coverage_avg=%.3f region_filter=%d\n",
-                static_cast<unsigned long long>(video_skipped_frames),
-                static_cast<unsigned long long>(text_filter_frames),
-                text_filter_frames == 0 ? 0.0 : text_coverage_sum / static_cast<double>(text_filter_frames),
-                config.region_filter.active() ? 1 : 0);
+    std::printf(
+        "video_quality skipped=%llu text_frames=%llu text_coverage_avg=%.3f region_filter=%d "
+        "edge_recheck_frames=%llu edge_changed_frames=%llu scattered_bbox=%llu\n",
+        static_cast<unsigned long long>(video_skipped_frames),
+        static_cast<unsigned long long>(text_filter_frames),
+        text_filter_frames == 0 ? 0.0 : text_coverage_sum / static_cast<double>(text_filter_frames),
+        active_filter.active() ? 1 : 0, static_cast<unsigned long long>(edge_recheck_frames),
+        static_cast<unsigned long long>(edge_changed_frames),
+        static_cast<unsigned long long>(scattered_bbox_reports));
     std::fflush(stdout);
     // 「最新帧优先」丢了多少、以及拥塞自适应到底有没有接上。老客户端（不发反馈）就是 off，
     // 行为与 schema_rev 17 逐字节一致 —— 这条结论必须能一眼看到，不靠推断。
@@ -1046,6 +1065,14 @@ Status RunHost(const HostConfig& config) {
     media::ChangeResult change{};
     if (config.static_skip && video_encoder.encoder != nullptr) {
       change = change_detector.Analyze(pixels, width, height, stride);
+      last_change = change;
+      if (change.edge_checked) {
+        ++edge_recheck_frames;
+        // 复核只在「格级判没变」时跑，所以这里的 changed 只可能是复核翻回来的。
+        if (change.changed) {
+          ++edge_changed_frames;
+        }
+      }
       const std::uint64_t heartbeat_interval_us =
           config.static_heartbeat_fps == 0 ? 0 : 1000000ull / config.static_heartbeat_fps;
       const std::uint64_t gate_now_us = clock.NowUs();
@@ -1086,15 +1113,32 @@ Status RunHost(const HostConfig& config) {
         static_active = false;
         const std::uint64_t silent_ms =
             last_tx_us == 0 ? 0 : (clock.NowUs() - last_tx_us) / 1000ull;
+        // 字段名按产品口径写全（dirty_*）：这行是「静止了多久 + 哪里在变」的唯一现场，
+        // 事后要能拿它回答「刚才那一下是整屏在动还是一小块在动」。
         std::printf(
-            "video_static leave skipped=%llu silent_ms=%llu dirty_blocks=%u ratio=%.4f "
-            "roi=%ux%u@%u,%u\n",
+            "video_static leave skipped=%llu silent_ms=%llu dirty_block_count=%u "
+            "dirty_area_ratio=%.4f dirty_bbox=%ux%u@%u,%u dirty_bbox_area_ratio=%.4f "
+            "dirty_regions_count=%u dirty_motion_score=%.3f edge_block_count=%u\n",
             static_cast<unsigned long long>(video_skipped_frames),
-            static_cast<unsigned long long>(silent_ms), static_cast<unsigned>(change.dirty_blocks),
-            change.dirty_ratio, static_cast<unsigned>(change.roi_width),
-            static_cast<unsigned>(change.roi_height), static_cast<unsigned>(change.roi_x),
-            static_cast<unsigned>(change.roi_y));
+            static_cast<unsigned long long>(silent_ms),
+            static_cast<unsigned>(change.dirty_block_count), change.dirty_area_ratio,
+            static_cast<unsigned>(change.dirty_bbox_width),
+            static_cast<unsigned>(change.dirty_bbox_height),
+            static_cast<unsigned>(change.dirty_bbox_x), static_cast<unsigned>(change.dirty_bbox_y),
+            change.dirty_bbox_area_ratio, static_cast<unsigned>(change.dirty_regions_count),
+            change.dirty_motion_score, static_cast<unsigned>(change.edge_block_count));
         std::fflush(stdout);
+        if (change.dirty_bbox_full_frame) {
+          // 脏块分散 → 包围盒盖住大半屏，没有信息量：明确说「这一帧走的是全画面路径」，
+          // 而不是让下游拿一个 90% 屏的包围盒当局部区域用。
+          ++scattered_bbox_reports;
+          std::printf(
+              "dirty_bbox full_frame=1 reason=scattered dirty_regions_count=%u "
+              "dirty_area_ratio=%.4f dirty_bbox_area_ratio=%.4f\n",
+              static_cast<unsigned>(change.dirty_regions_count), change.dirty_area_ratio,
+              change.dirty_bbox_area_ratio);
+          std::fflush(stdout);
+        }
       }
     }
 
@@ -1103,7 +1147,40 @@ Status RunHost(const HostConfig& config) {
     // 改的是「编码器将要看到的像素」：文字/边缘块锐化，其余块按档位平滑。
     // 为什么必须写进一份可变缓冲：激励图（--stimulus-bmp）是每帧重复使用的同一块内存，
     // 原地锐化会逐帧叠加，几十帧后画面会变成浮雕 —— 这类缺陷在只看一帧的测试里看不见。
-    if (config.region_filter.active()) {
+    // ---- 文字保护：两层判据 ----
+    //
+    // 外层（链路）：目标码率双阈值滞回。只有弱链路上才值得动编码器输入像素。
+    // 内层（内容）：文字覆盖率双阈值滞回（进入 4%、退出 1.5%，实测覆盖率见 text_mask.hpp）。
+    //   单阈值会在「这一帧 4.9%、下一帧 5.1%」时逐帧开关，主控端看到字一会儿锐一会儿糊。
+    // 显式给了强度（--text-protect 1|2）就跳过两层判据按固定强度跑 —— 脚本要可复现。
+    bool text_detect_needed = false;
+    bool text_force_apply = false;
+    if (config.text_protect_auto && !config.region_filter.active()) {
+      media::TextProtectEvent kbps_event = media::TextProtectEvent::None;
+      const std::uint32_t now_kbps = adaptive.target().kbps;
+      const bool weak_link = text_protect_gate.Update(now_kbps, &kbps_event);
+      if (kbps_event != media::TextProtectEvent::None) {
+        const bool hysteresis =
+            kbps_event == media::TextProtectEvent::HoldOn || kbps_event == media::TextProtectEvent::HoldOff;
+        std::printf("text_protect %s reason=%s kbps=%u enter=%u exit=%u\n",
+                    weak_link ? "on" : "off", hysteresis ? "hysteresis" : "kbps",
+                    static_cast<unsigned>(now_kbps),
+                    static_cast<unsigned>(text_protect_gate.enter_kbps()),
+                    static_cast<unsigned>(text_protect_gate.exit_kbps()));
+        std::fflush(stdout);
+      }
+      text_detect_needed = weak_link;
+      if (!weak_link) {
+        // 离开弱链路：内层门回到「关」，下次进弱链路时重新按覆盖率决定，
+        // 而不是沿用上一段弱链路里的状态。
+        coverage_gate.Reset();
+      }
+    } else if (config.region_filter.active()) {
+      text_detect_needed = true;
+      text_force_apply = true;
+    }
+
+    if (text_detect_needed) {
       std::uint8_t* mutable_pixels = nullptr;
       if (from_capture) {
         mutable_pixels = frame.data;
@@ -1119,8 +1196,27 @@ Status RunHost(const HostConfig& config) {
         media::DetectText(mutable_pixels, width, height, stride, config.text_mask, &text_mask);
         text_coverage_sum += text_mask.coverage();
         ++text_filter_frames;
-        (void)media::ApplyRegionFilter(text_mask, config.region_filter, mutable_pixels, width, height,
-                                       stride);
+        bool apply = text_force_apply;
+        if (!text_force_apply) {
+          const bool previous = coverage_gate.active();
+          const bool on = coverage_gate.Update(text_mask.coverage());
+          if (on != previous) {
+            std::printf("text_protect %s reason=coverage ratio=%.4f enter=%.3f exit=%.3f\n",
+                        on ? "on" : "off", text_mask.coverage(), coverage_gate.enter_ratio(),
+                        coverage_gate.exit_ratio());
+            std::fflush(stdout);
+          }
+          apply = on;
+        }
+        // 自动模式用半强度锐化：全强度会把抗锯齿边缘推成锯齿（8 Mbps 实测过冲 P99
+        // 5→78，半强度 53）。平涂平滑保持启动参数 —— 它改的是静态外观，不替用户默认打开。
+        active_filter.text_sharpen =
+            apply ? (text_force_apply ? config.region_filter.text_sharpen : 1u) : 0u;
+        active_filter.background_smooth = apply ? config.region_filter.background_smooth : 0u;
+        if (active_filter.active()) {
+          (void)media::ApplyRegionFilter(text_mask, active_filter, mutable_pixels, width, height,
+                                        stride);
+        }
       }
     }
 
@@ -1734,6 +1830,19 @@ Status RunHost(const HostConfig& config) {
         stats.target_kbps = target.kbps;
         stats.target_fps = target.fps;
         stats.target_width = static_cast<std::uint16_t>(target.width <= 65535u ? target.width : 0u);
+        // 编码侧内容判定（schema_rev 21）：面板要回答「省了多少、有没有误判」，
+        // 这些数字只存在于这里。跳过帧数用累计值，节省字节按已发帧平均大小估算
+        // （精确值要逐帧重编码才知道，那条路成本远大于收益）。
+        stats.dirty_block_count = last_change.dirty_block_count;
+        stats.dirty_area_ratio = static_cast<float>(last_change.dirty_area_ratio);
+        stats.dirty_bbox_area_ratio = static_cast<float>(last_change.dirty_bbox_area_ratio);
+        stats.dirty_regions_count = static_cast<std::uint16_t>(
+            last_change.dirty_regions_count > 65535u ? 65535u : last_change.dirty_regions_count);
+        stats.dirty_motion_score = static_cast<float>(last_change.dirty_motion_score);
+        stats.skipped_frames = static_cast<std::uint32_t>(video_skipped_frames);
+        const std::uint64_t average_frame_bytes =
+            video_tx_frames == 0 ? 0 : video_tx_bytes / video_tx_frames;
+        stats.bytes_saved = video_skipped_frames * average_frame_bytes;
         if (target.width > 0 && source_width > 0 && source_height > 0) {
           const std::uint32_t scaled_height =
               static_cast<std::uint32_t>(source_height) * target.width /
