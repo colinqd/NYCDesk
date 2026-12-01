@@ -5,6 +5,8 @@
 // 这里只做「命令行 → 配置结构体」的翻译，坏了也只是参数错。
 // 唯一例外：走信令时要把「对外公布的候选地址」和「监听地址」分开决策，
 // 否则默认 127.0.0.1 会被登记成 candidate.addr，手机主控连回自己。
+// 另外一处同样是**入参规范化**而不是会话策略：`--bitrate` 不得低于该分辨率档位的码率地板，
+// 参数定型后立刻纠正并留 reason=below_floor（见下面 bitrate_floor 那段）。
 
 // Winsock2 必须在任何 windows.h 之前；这里只用到 socket/connect/getsockname，
 // 库由 win_media 目标已有的 ws2_32 提供，不需要引入新的链接依赖。
@@ -37,7 +39,9 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/host_settings.hpp"
 #include "nycdesk/log/event.hpp"
+#include "nycdesk/media/adaptive_rate.hpp"
 #include "nycdesk/media/bmp.hpp"
+#include "nycdesk/media/config_trace.hpp"
 #include "nycdesk/platform/user_directories.hpp"
 #include "nycdesk/media/frame_scale.hpp"
 #include "nycdesk/media/interfaces.hpp"
@@ -639,6 +643,25 @@ int main(int argc, char** argv) {
     }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);
     return 2;
+  }
+
+  // ---- 分辨率 × 码率的硬地板（2026-12-01）----
+  // 设置层已经不允许「不缩放 + 300 kbps」这种必然糊的组合（desktop_settings.dart 的
+  // fixQualityFloor 与这里共用同一张表），但宿主还会被脚本、旧配置文件、手改参数的运维
+  // 直接启动。所以启动时兜一次：把码率抬到该分辨率档位的地板上，留下 reason=below_floor。
+  // 位置不能往后挪：自适应上限、编码器目标、stats 上报（客户端信息面板读的就是它）
+  // 全部读 config.video_bitrate_kbps，晚一步客户端看到的还是 300。
+  const nycdesk::media::BitrateFloorDecision bitrate_floor =
+      nycdesk::media::EnforceBitrateFloor(config.scale.max_width, config.video_bitrate_kbps);
+  if (bitrate_floor.corrected) {
+    std::printf("%s\n",
+                nycdesk::media::FormatParamTrace(nycdesk::media::ParamTrace{
+                    "bitrate_kbps", static_cast<std::int64_t>(bitrate_floor.requested_kbps),
+                    static_cast<std::int64_t>(bitrate_floor.effective_kbps), -1,
+                    "below_floor"})
+                    .c_str());
+    std::fflush(stdout);
+    config.video_bitrate_kbps = bitrate_floor.effective_kbps;
   }
 
   // 文件通道（schema_rev 21）：默认关闭，--allow-file-transfer 是唯一的开关（连 --send-file

@@ -288,7 +288,10 @@ TEST(adaptive_rate_floor_follows_resolution_steps) {
 }
 
 TEST(adaptive_rate_floor_never_exceeds_configured_bitrate) {
-  // 用户显式设了 --bitrate 300：地板不许把它反抬到 1200（那是"地板变上限"）。
+  // 控制器这一层的地板永远夹在 max_kbps 之下（"地板变上限"是另一种病）。
+  // 注意 2026-12-01 之后 CLI 的 --bitrate 300 到不了这里：`EnforceBitrateFloor` 在
+  // 启动阶段就把它抬到了该分辨率档位的地板（见下面的用例）。这条守的是**直接构造
+  // 控制器**的调用方，不是用户能表达出来的组合。
   AdaptiveLimits limits = DefaultLimits();
   limits.max_kbps = 300;
   AdaptiveRateController controller(limits);
@@ -297,6 +300,37 @@ TEST(adaptive_rate_floor_never_exceeds_configured_bitrate) {
   CHECK_EQ(controller.bitrate_floor_kbps(), 300u);
   CHECK(!Feed(&controller, 50, 1000));
   CHECK_EQ(controller.target().kbps, 300u);
+}
+
+// ---- 启动期的地板兜底（2026-12-01）----
+//
+// 同一张地板表还有第二个入口：脚本、旧配置文件、手改参数直接启动宿主时，
+// `--bitrate 300` 绕过了设置页与 desktop_settings 的约束。这里是最后一道闸，
+// 纠正方向固定为保分辨率、抬码率，并让日志留下 reason=below_floor。
+
+TEST(adaptive_rate_enforce_floor_on_startup) {
+  using nycdesk::media::BitrateFloorDecision;
+  using nycdesk::media::EnforceBitrateFloor;
+  // 用户现场那一组：不缩放（宽度未知 → 按 1080p 档）+ 300 kbps。
+  const BitrateFloorDecision unscaled = EnforceBitrateFloor(0, 300);
+  CHECK(unscaled.corrected);
+  CHECK_EQ(unscaled.requested_kbps, 300u);
+  CHECK_EQ(unscaled.effective_kbps, 1200u);
+  // 显式 --max-width 1280：地板是 700，别拿 1080p 的数去抬它。
+  const BitrateFloorDecision wide = EnforceBitrateFloor(1280, 300);
+  CHECK(wide.corrected);
+  CHECK_EQ(wide.effective_kbps, 700u);
+  // 合法值一个字都不许动：兜底只处理"低于地板"。
+  const BitrateFloorDecision legal = EnforceBitrateFloor(1920, 4000);
+  CHECK(!legal.corrected);
+  CHECK_EQ(legal.effective_kbps, 4000u);
+  const BitrateFloorDecision legal720 = EnforceBitrateFloor(1280, 800);
+  CHECK(!legal720.corrected);
+  CHECK_EQ(legal720.effective_kbps, 800u);
+  // 0 = 不限（CLI 没给值时另有默认 8000）：不许被抬成一个具体上限。
+  const BitrateFloorDecision unlimited = EnforceBitrateFloor(0, 0);
+  CHECK(!unlimited.corrected);
+  CHECK_EQ(unlimited.effective_kbps, 0u);
 }
 
 // ---- 关键帧间距策略（2026-12-01，Captain 定三档）----

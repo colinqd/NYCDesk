@@ -133,6 +133,15 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     _settingsWarning = widget.initialSettings.loadWarning;
+    // 设置层（decode）已经纠正过违规组合，这里再兜一次是因为 SettingsPage 也会被测试/嵌入方
+    // 直接构造，传进来的 initialSettings 不经过 decode。必须纠正：两个下拉框的 value
+    // 只有在候选列表里才成立，非法值留在 _controlled 里等于把界面挂掉。
+    final QualityFloorFix? initialFix =
+        fixQualityFloor(_controlled.maxWidth, _controlled.bitrateKbps);
+    if (initialFix != null) {
+      _controlled = _controlled.copyWith(bitrateKbps: initialFix.bitrateKbps);
+      _qualityMigrationNotice ??= initialFix.message;
+    }
     unawaited(_loadEndpoint());
     unawaited(_loadTrust());
     unawaited(_loadIdentity());
@@ -330,11 +339,41 @@ class _SettingsPageState extends State<SettingsPage> {
     widget.onEndpointChanged?.call();
   }
 
+  /// 落一次「分辨率 × 码率」的改动，并保证结果合法。
+  ///
+  /// 为什么改下拉框时就纠正、而不是等到保存：非法组合一旦留在表单里，下一个下拉框的
+  /// value 就不在候选列表里，界面先崩；而且"改完能看"比"保存时被拒"更早、更清楚。
+  /// 纠正方向与宿主启动兜底一致：保分辨率、抬码率（见 [fixQualityFloor]）。
+  void _setQuality({int? maxWidth, int? bitrateKbps}) {
+    ControlledSettings next = _controlled.copyWith(maxWidth: maxWidth, bitrateKbps: bitrateKbps);
+    final QualityFloorFix? fix = fixQualityFloor(next.maxWidth, next.bitrateKbps);
+    if (fix != null) {
+      next = next.copyWith(bitrateKbps: fix.bitrateKbps);
+      _qualityMigrationNotice = fix.message;
+    } else {
+      // 用户自己把组合调回合法值：之前那条迁移/纠正说明不再适用。
+      _qualityMigrationNotice = null;
+    }
+    _controlled = next;
+  }
+
   Future<void> _saveControlled() async {
     setState(() {
       _controlledError = null;
       _controlledMessage = null;
     });
+    // 硬约束的最后一层：_setQuality 已经让表单不可能停在违规组合上，但保存是唯一写盘的口子，
+    // 这里必须自己再判一次——判不过就不写盘，把表单改成合法值并当面说清改成了什么。
+    final QualityFloorFix? floorFix =
+        fixQualityFloor(_controlled.maxWidth, _controlled.bitrateKbps);
+    if (floorFix != null) {
+      setState(() {
+        _controlled = _controlled.copyWith(bitrateKbps: floorFix.bitrateKbps);
+        _qualityMigrationNotice = floorFix.message;
+        _controlledError = '这组值没有保存（见「画面质量」里的说明）；已改成合法组合，请确认后再点保存';
+      });
+      return;
+    }
     final int? port = int.tryParse(_listenPort.text.trim());
     if (port == null || port < 0 || port > 65535) {
       setState(() => _controlledError = '监听端口必须是 0–65535（0 = 自动分配）');
@@ -1012,6 +1051,9 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildControlledSection(ThemeData theme) {
+    // 码率候选里低于本档地板的那几项要当场标注：点了它们会立刻被改成合法组合，
+    // 不标的话用户会以为"点了没反应"。
+    final int floorKbps = qualityFloorKbps(_controlled.maxWidth);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -1102,7 +1144,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
               onChanged: (int? value) {
                 if (value != null) {
-                  setState(() => _controlled = _controlled.copyWith(maxWidth: value));
+                  setState(() => _setQuality(maxWidth: value));
                 }
               },
             ),
@@ -1118,12 +1160,14 @@ class _SettingsPageState extends State<SettingsPage> {
                 for (final int kbps in kAllowedBitrates)
                   DropdownMenuItem<int>(
                     value: kbps,
-                    child: Text(kbps == 0 ? '不限制' : '$kbps kbps'),
+                    child: Text(kbps == 0
+                        ? '不限制'
+                        : (kbps < floorKbps ? '$kbps kbps（这一档会糊）' : '$kbps kbps')),
                   ),
               ],
               onChanged: (int? value) {
                 if (value != null) {
-                  setState(() => _controlled = _controlled.copyWith(bitrateKbps: value));
+                  setState(() => _setQuality(bitrateKbps: value));
                 }
               },
             ),

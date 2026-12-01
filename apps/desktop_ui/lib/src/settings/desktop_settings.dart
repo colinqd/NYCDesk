@@ -66,12 +66,90 @@ QualityPreset qualityPresetFor(ControlledSettings settings) {
   return QualityPreset.custom;
 }
 
-/// 「低于均衡」的旧值：`--max-width` 压到 640 及以下、码率 500 及以下。
+/// 每个分辨率档位的**码率地板**（kbps）。数值、分界与宿主
+/// `ResolutionBitrateFloor`（`native/common/src/media/adaptive_rate.cpp`）逐行对应。
+///
+/// 为什么要两张表：设置层必须在用户按下保存**之前**就说"这组值会糊"，
+/// 宿主要兜住绕过设置层的启动参数。两处各写一份数值必然漂移，所以这组常数只有一份来源
+/// （Captain 2026-11-30 现场定的三个数），Dart 这边是它的镜像；
+/// `quality_preset_test.dart` 钉住的边界值与 `tests/native/adaptive_rate_test.cpp` 相同。
+int qualityFloorKbps(int maxWidth) {
+  // 不缩放 = 宽度未知，按最高档算。判据是"猜错哪边代价大"：猜成 1080p 只在小屏会话里
+  // 多留一点码率（还有上限夹着），猜成 540p 就是用户现场看到的"1080p 被压到 300 kbps"。
+  if (maxWidth == 0) return 1200;
+  if (maxWidth >= 1600) return 1200; // 1080p 档
+  if (maxWidth >= 1100) return 700; // 720p 档
+  return 400; // 540p 及更小的 --max-width
+}
+
+/// 配 [maxWidth] 的最小**可选**码率：码率下拉框里 ≥ 地板的下一档。
+int minBitrateForWidth(int maxWidth) {
+  final int floor = qualityFloorKbps(maxWidth);
+  int? best;
+  for (final int kbps in kAllowedBitrates) {
+    if (kbps <= 0 || kbps < floor) {
+      continue;
+    }
+    if (best == null || kbps < best) {
+      best = kbps;
+    }
+  }
+  // 4000 恒在上表里，所以 best 不会为 null；回落成地板是为了万一改表时不留一个 0。
+  return best ?? floor;
+}
+
+/// 「分辨率 × 码率」违规时的纠正结论；null = 这组值合法。
+///
+/// 纠正方向固定为**保分辨率、抬码率**，与宿主启动时的兜底同一条规则：
+/// 降分辨率会静默改掉用户看到的画面尺寸，而抬码率只可能更清楚——方向是安全的。
+/// 真想省流量，该降的是分辨率（「流畅 / 省流」= ≤960 宽 · 800 kbps），不是把码率压到地板下。
+class QualityFloorFix {
+  const QualityFloorFix({
+    required this.floorKbps,
+    required this.bitrateKbps,
+    required this.message,
+  });
+
+  /// 该分辨率档位的地板。
+  final int floorKbps;
+
+  /// 纠正后的码率（[floorKbps] 在码率候选里的最近一档）。
+  final int bitrateKbps;
+
+  /// 给用户看的原文：说清"为什么糊 + 改成了什么 + 想省流量该选哪一档"。
+  final String message;
+}
+
+/// 判定并给出纠正结论；合法（含 0 = 不限制）时返回 null。
+QualityFloorFix? fixQualityFloor(int maxWidth, int bitrateKbps) {
+  if (bitrateKbps <= 0) {
+    return null;
+  }
+  final int floor = qualityFloorKbps(maxWidth);
+  if (bitrateKbps >= floor) {
+    return null;
+  }
+  final int fixed = minBitrateForWidth(maxWidth);
+  final String width = maxWidth == 0 ? '不缩放（按源分辨率发）' : '≤ $maxWidth 宽';
+  return QualityFloorFix(
+    floorKbps: floor,
+    bitrateKbps: fixed,
+    message: '$width 配 $bitrateKbps kbps 撑不起画面：这一档至少要 $floor kbps，'
+        '低于它就是「码率稳定、字一直是糊的」。已改成 $fixed kbps。'
+        '如果链路真的窄，请选「流畅 / 省流」（≤ 960 宽 · 800 kbps）——省流量靠降分辨率，不是压码率。',
+  );
+}
+
+/// 「低于均衡」的旧值：码率 500 及以下，且宽度压到 640 及以下**或干脆不缩放**。
 ///
 /// 这批值只会来自两类人：早期的省流默认值，或者被"分辨率/码率各调一半"绕进去的人。
 /// 两种情况都该被纠正一次并告知——但只纠正**一次**（见 `qualityMigrationApplied`）。
+///
+/// `maxWidth <= 640` 这一侧**包含 0**，而且必须包含：0 是"不缩放"，语义上是最**大**的
+/// 宽度，也就是"最贵的画面 + 最省的码率"这个最坏组合。2026-12-01 用户现场就是 `0 / 300`，
+/// 旧条件里多写的 `maxWidth > 0` 把它整条漏掉了——最坏的那个恰好从网眼里过去。
 bool isLegacyLowQuality(int maxWidth, int bitrateKbps) =>
-    maxWidth > 0 && maxWidth <= 640 && bitrateKbps > 0 && bitrateKbps <= 500;
+    bitrateKbps > 0 && bitrateKbps <= 500 && maxWidth <= 640;
 
 /// 捕获档位。`auto` 不带 `--capture`，交给宿主的平台档位表决定（Windows: WGC→DXGI→GDI）。
 enum CapturePreference {
@@ -331,13 +409,16 @@ class DesktopSettings {
   /// 不抛异常是刻意的：设置文件坏掉不该让用户连设置页都进不去——那正是他要去修它的地方。
   final String? loadWarning;
 
-  /// 本次启动把旧的低画质设置挪到了均衡档；null = 没挪。
+  /// 本次启动改了用户的画质设置（旧值迁移，或违规组合按地板纠正）；null = 没改。
   ///
-  /// 为什么要留一句：用户以为"我是这么设的"，程序却改了。不说一声，下次他会以为是 bug。
+  /// 为什么要留一句：用户以为"我是这么设的"，程序却改了。不说一声，下次他会以为是 bug；
+  /// 更糟的是他会在高级区把值调回那个糊组合，然后每个启动都被改一次、也不知道为什么。
   final String? qualityMigrationNotice;
 
-  /// 画质迁移是否已经做过。**迁移只做一次**：用户后来自己把码率调回 300、
-  /// 宽度调回 640（高级区确实允许），不该每次启动都被改回去。
+  /// 旧值迁移是否已经做过。**迁移只做一次**：用户后来自己把宽度调回 640（高级区允许，
+  /// 只要码率撑得起这一档），不该每次启动都被改回去。
+  ///
+  /// 反过来说，**违规组合不受这面旗子保护**：那是硬约束，见 [fixQualityFloor]。
   final bool qualityMigrationApplied;
 
   DesktopSettings copyWith({
@@ -388,26 +469,33 @@ class DesktopSettings {
     ControlledSettings settings = controlled is Map<String, Object?>
         ? ControlledSettings.fromJson(controlled)
         : const ControlledSettings();
-    if (!(migrated is bool && migrated) &&
-        isLegacyLowQuality(settings.maxWidth, settings.bitrateKbps)) {
+    final bool alreadyMigrated = migrated is bool && migrated;
+    bool qualityMigrated = alreadyMigrated;
+    String? qualityNotice;
+    if (!alreadyMigrated && isLegacyLowQuality(settings.maxWidth, settings.bitrateKbps)) {
       final int oldWidth = settings.maxWidth;
       final int oldKbps = settings.bitrateKbps;
       settings = settings.withQualityPreset(QualityPreset.balanced);
-      return DesktopSettings(
-        controlled: settings,
-        diagnosticsOverlay: overlay is bool ? overlay : false,
-        closeToTrayNoticeDisabled: notice is bool ? notice : false,
-        qualityMigrationApplied: true,
-        qualityMigrationNotice: '检测到旧的省流设置（≤ $oldWidth 宽 · $oldKbps kbps），'
-            '已切到「均衡」（≤ ${QualityPreset.balanced.maxWidth} 宽 · '
-            '${QualityPreset.balanced.bitrateKbps} kbps）。想在弱网下省流量可到设置里改回「流畅 / 省流」。',
-      );
+      qualityMigrated = true;
+      qualityNotice = '检测到旧的省流设置'
+          '（${oldWidth == 0 ? '不缩放' : '≤ $oldWidth 宽'} · $oldKbps kbps），'
+          '已切到「均衡」（≤ ${QualityPreset.balanced.maxWidth} 宽 · '
+          '${QualityPreset.balanced.bitrateKbps} kbps）。想在弱网下省流量可到设置里改回「流畅 / 省流」。';
+    }
+    // 迁移那面旗子只保护"历史遗留值"，这里管的是"这组值本身表达不出来"：
+    // 它是硬约束，所以**不看** `qualityMigrationApplied`——手改文件塞进来的违规组合
+    // 每次读到都该被纠正，否则下一次启动又是一屏幕糊字。
+    final QualityFloorFix? floorFix = fixQualityFloor(settings.maxWidth, settings.bitrateKbps);
+    if (floorFix != null) {
+      settings = settings.copyWith(bitrateKbps: floorFix.bitrateKbps);
+      qualityNotice = qualityNotice == null ? floorFix.message : '$qualityNotice\n${floorFix.message}';
     }
     return DesktopSettings(
       controlled: settings,
       diagnosticsOverlay: overlay is bool ? overlay : false,
       closeToTrayNoticeDisabled: notice is bool ? notice : false,
-      qualityMigrationApplied: migrated is bool && migrated,
+      qualityMigrationApplied: qualityMigrated,
+      qualityMigrationNotice: qualityNotice,
     );
   }
 }
