@@ -3,8 +3,10 @@
 // 这里钉住的都是**产品级判据**，不是实现细节：
 //   ① 逐像素噪声不能让静止检测失效（整帧哈希那一版正是死在这里）；
 //   ② 单像素闪烁不该换来一整帧（脏块阈值）；
-//   ③ 真实内容变化必须立刻恢复出帧，并给出宏块对齐的脏区；
-//   ④ 基线跟着**发送**走，不跟着采集走（跳过的帧不进基线）。
+//   ③ 真实内容变化必须立刻恢复出帧，并给出宏块对齐的脏区包围盒；
+//   ④ 基线跟着**发送**走，不跟着采集走（跳过的帧不进基线）；
+//   ⑤ 格级平均亮度的盲区（小字换色、细线移动）必须被采样点复核捞回来 ——
+//      这两条要**同时**断言「格级没判脏」和「复核判脏」，否则换回旧实现也照样绿。
 
 #include <cstdint>
 #include <vector>
@@ -27,7 +29,7 @@ TEST(frame_change_first_frame_is_always_changed) {
   CHECK(!detector.has_baseline());
   const auto first = detector.Analyze(frame.data(), frame.width, frame.height, frame.stride());
   CHECK(first.changed);
-  CHECK_EQ(first.dirty_blocks, 0u);
+  CHECK_EQ(first.dirty_block_count, 0u);
 }
 
 TEST(frame_change_identical_frames_become_static) {
@@ -38,7 +40,7 @@ TEST(frame_change_identical_frames_become_static) {
   for (std::uint32_t index = 0; index < 3; ++index) {
     const auto result = detector.Analyze(frame.data(), frame.width, frame.height, frame.stride());
     CHECK(!result.changed);
-    CHECK_EQ(result.dirty_blocks, 0u);
+    CHECK_EQ(result.dirty_block_count, 0u);
     // 前两帧还不算「静止模式」：进静止要连续 enter_static_frames(3) 帧无变化。
     CHECK_EQ(detector.static_mode(), index + 1 >= 3u);
     detector.Commit();
@@ -71,7 +73,7 @@ TEST(frame_change_pixel_noise_does_not_break_static) {
   CHECK(detector.static_mode());
 }
 
-TEST(frame_change_real_edit_reports_aligned_roi) {
+TEST(frame_change_real_edit_reports_aligned_dirty_bbox) {
   TestBitmap frame(320, 240, 40);
   FrameChangeDetector detector(ChangeConfig{16, 6, 2, 3, 16});
   (void)detector.Analyze(frame.data(), frame.width, frame.height, frame.stride());
@@ -81,16 +83,19 @@ TEST(frame_change_real_edit_reports_aligned_roi) {
   moved.FillRect(100, 80, 64, 48, 220);
   const auto result = detector.Analyze(moved.data(), moved.width, moved.height, moved.stride());
   CHECK(result.changed);
-  CHECK(result.dirty_blocks >= 12u);  // 64x48 至少覆盖 4x3 个 16px 块
-  CHECK(result.dirty_ratio > 0.0);
-  // 脏区必须覆盖被改的矩形，并且落在 16px 宏块边界上。
-  CHECK(result.roi_x <= 100u);
-  CHECK(result.roi_y <= 80u);
-  CHECK(result.roi_x + result.roi_width >= 164u);
-  CHECK(result.roi_y + result.roi_height >= 128u);
-  CHECK_EQ(result.roi_x % 16u, 0u);
-  CHECK_EQ(result.roi_y % 16u, 0u);
-  CHECK_EQ(result.roi_width % 16u, 0u);
+  CHECK(result.dirty_block_count >= 12u);  // 64x48 至少覆盖 4x3 个 16px 块
+  CHECK(result.dirty_area_ratio > 0.0);
+  CHECK_EQ(result.dirty_regions_count, 1u);  // 一块连着的脏区 = 一处地方在动
+  CHECK(result.dirty_motion_score > 0.0);
+  // 包围盒必须覆盖被改的矩形，并且落在 16px 宏块边界上。
+  CHECK(result.dirty_bbox_x <= 100u);
+  CHECK(result.dirty_bbox_y <= 80u);
+  CHECK(result.dirty_bbox_x + result.dirty_bbox_width >= 164u);
+  CHECK(result.dirty_bbox_y + result.dirty_bbox_height >= 128u);
+  CHECK_EQ(result.dirty_bbox_x % 16u, 0u);
+  CHECK_EQ(result.dirty_bbox_y % 16u, 0u);
+  CHECK_EQ(result.dirty_bbox_width % 16u, 0u);
+  CHECK(!result.dirty_bbox_full_frame);
 }
 
 // 单像素闪烁（光标尖、通知角标）不该换来一整帧。
@@ -104,7 +109,8 @@ TEST(frame_change_single_pixel_flash_is_ignored) {
   flashed.FillRect(160, 120, 2, 2, 255);
   const auto result = detector.Analyze(flashed.data(), flashed.width, flashed.height, flashed.stride());
   CHECK(!result.changed);
-  CHECK_EQ(result.dirty_blocks, 1u);
+  // 一级判据没到阈值（格子平均被 2x2 摊薄），二级复核最多点亮 1 个块 —— 仍不到 edge_min_blocks(2)。
+  CHECK(result.dirty_block_count + result.edge_block_count <= 1u);
 }
 
 TEST(frame_change_size_change_forces_frame) {
@@ -154,4 +160,121 @@ TEST(frame_change_invalid_arguments_keep_baseline) {
   detector.Reset();
   CHECK(!detector.has_baseline());
   CHECK(detector.Analyze(frame.data(), frame.width, frame.height, frame.stride()).changed);
+}
+
+// 格级平均亮度的盲区之一：小字**换色**但亮度几乎不变。
+//
+// 真实场景是状态栏由蓝变暗红、日志里的高亮从青换成品红。一行小字只占一格的一成像素，
+// 整格平均亮度差 0.3，远低于 cell_threshold=6 —— 旧实现会判「静止」，主控端停在旧颜色的画面上。
+TEST(frame_change_small_text_recolor_is_detected) {
+  const std::uint8_t kBlue[3] = {200, 0, 0};    // B,G,R：亮度 ≈ 23
+  const std::uint8_t kDarkRed[3] = {0, 20, 40}; // 亮度 ≈ 24：换色但不换亮度
+  TestBitmap frame(320, 240, 128);
+  const auto paint = [&frame](const std::uint8_t* color) {
+    for (std::uint32_t y = 32; y < 112; ++y) {
+      if (((y - 32) % 8u) >= 3u) {
+        continue;
+      }
+      for (std::uint32_t x = 32; x < 160; ++x) {
+        if (((x - 32) % 6u) >= 4u) {
+          continue;
+        }
+        std::uint8_t* pixel =
+            frame.pixels.data() + (static_cast<std::size_t>(y) * frame.width + x) * 4u;
+        pixel[0] = color[0];
+        pixel[1] = color[1];
+        pixel[2] = color[2];
+      }
+    }
+  };
+
+  paint(kBlue);
+  FrameChangeDetector detector(ChangeConfig{16, 6, 2, 3, 16, 24, 2, 3, 3.0});
+  (void)detector.Analyze(frame.data(), frame.width, frame.height, frame.stride());
+  detector.Commit();
+
+  paint(kDarkRed);
+  const auto result = detector.Analyze(frame.data(), frame.width, frame.height, frame.stride());
+  CHECK(result.changed);
+  CHECK(result.edge_checked);
+  // 关键：dirty_block_count 是复核后的总数、edge_block_count 只记复核新发现的块，
+  // 两者相等就说明**格级一个脏块都没看见** —— 这条用例只有采样点复核能救回来。
+  CHECK(result.edge_block_count >= 2u);
+  CHECK_EQ(result.edge_block_count, result.dirty_block_count);
+  CHECK(result.dirty_area_ratio > 0.0);  // 几何按复核后的脏块算
+}
+
+// 盲区之二：一像素细线**移位**。格子平均只差 4.5（低于阈值 6），但主控端看到的是「线挪了一格」。
+TEST(frame_change_thin_line_shift_is_detected) {
+  TestBitmap frame(320, 240, 128);
+  frame.FillRect(41, 0, 1, 240, 200);
+  FrameChangeDetector detector(ChangeConfig{16, 6, 2, 3, 16, 24, 2, 3, 3.0});
+  (void)detector.Analyze(frame.data(), frame.width, frame.height, frame.stride());
+  detector.Commit();
+
+  TestBitmap moved = frame;
+  moved.FillRect(41, 0, 1, 240, 128);
+  moved.FillRect(38, 0, 1, 240, 200);
+  const auto result = detector.Analyze(moved.data(), moved.width, moved.height, moved.stride());
+  CHECK(result.changed);
+  CHECK(result.edge_checked);
+  CHECK(result.edge_block_count >= 2u);
+  CHECK_EQ(result.edge_block_count, result.dirty_block_count);
+  CHECK(result.dirty_bbox_x <= 38u);
+  CHECK(result.dirty_bbox_x + result.dirty_bbox_width >= 42u);
+}
+
+// 两处分开的脏区 = 两个连通域，包围盒把它们一起框住（这时包围盒类指标要能自证失真）。
+TEST(frame_change_reports_region_count_and_bbox_gain) {
+  TestBitmap frame(320, 240, 40);
+  FrameChangeDetector detector(ChangeConfig{16, 6, 2, 3, 16, 24, 2, 3, 3.0});
+  (void)detector.Analyze(frame.data(), frame.width, frame.height, frame.stride());
+  detector.Commit();
+
+  TestBitmap edited = frame;
+  edited.FillRect(16, 16, 32, 32, 240);
+  edited.FillRect(240, 180, 32, 32, 240);
+  const auto result = detector.Analyze(edited.data(), edited.width, edited.height, edited.stride());
+  CHECK(result.changed);
+  CHECK_EQ(result.dirty_regions_count, 2u);
+  CHECK(result.dirty_area_ratio > 0.0);
+  // 包围盒面积远大于脏块面积：这正是「包围盒当局部区域用」会失真的场景。
+  CHECK(result.dirty_bbox_area_ratio > result.dirty_area_ratio * 3.0);
+  CHECK(!result.dirty_bbox_full_frame);  // 两处还不够「分散」，包围盒仍然有意义
+}
+
+// 脏块分散到三处以上：包围盒会盖住大半屏，此时按整帧报，让调用方走全画面路径。
+TEST(frame_change_scattered_dirty_reports_full_frame) {
+  TestBitmap frame(320, 240, 40);
+  FrameChangeDetector detector(ChangeConfig{16, 6, 2, 3, 16, 24, 2, 3, 3.0});
+  (void)detector.Analyze(frame.data(), frame.width, frame.height, frame.stride());
+  detector.Commit();
+
+  TestBitmap edited = frame;
+  edited.FillRect(0, 0, 32, 32, 240);
+  edited.FillRect(272, 0, 32, 32, 240);
+  edited.FillRect(0, 200, 32, 32, 240);
+  const auto result = detector.Analyze(edited.data(), edited.width, edited.height, edited.stride());
+  CHECK(result.changed);
+  CHECK_EQ(result.dirty_regions_count, 3u);
+  CHECK(result.dirty_bbox_full_frame);
+  CHECK_EQ(result.dirty_bbox_width, 320u);
+  CHECK_EQ(result.dirty_bbox_height, 240u);
+  CHECK(result.dirty_bbox_area_ratio > 0.99);
+}
+
+// 指标口径：脏块面积比 ≈ 被改矩形的面积比，变化幅度以亮度差为量纲。
+TEST(frame_change_metrics_match_edited_area) {
+  TestBitmap frame(320, 240, 40);
+  FrameChangeDetector detector(ChangeConfig{16, 6, 2, 3, 16, 24, 2, 3, 3.0});
+  (void)detector.Analyze(frame.data(), frame.width, frame.height, frame.stride());
+  detector.Commit();
+
+  TestBitmap edited = frame;
+  edited.FillRect(64, 64, 64, 48, 220);  // 4x3 个 16px 块 = 3072 像素 / 76800 ≈ 0.04
+  const auto result = detector.Analyze(edited.data(), edited.width, edited.height, edited.stride());
+  CHECK(result.changed);
+  CHECK_EQ(result.dirty_block_count, 12u);
+  CHECK(result.dirty_area_ratio > 0.039 && result.dirty_area_ratio < 0.041);
+  CHECK(result.dirty_motion_score > 0.6 && result.dirty_motion_score < 0.8);  // (220-40)/255
 }
