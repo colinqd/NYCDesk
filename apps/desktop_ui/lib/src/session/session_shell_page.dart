@@ -194,13 +194,14 @@ class _SessionShellPageState extends State<SessionShellPage>
       if (!mounted) {
         return;
       }
-      unawaited(showIncomingFileDialog(context, request).then((bool? accepted) async {
+      unawaited(showIncomingFileDialog(context, request).then((String? directory) async {
         if (!mounted) {
           return;
         }
-        if (accepted == true) {
-          await _transfer.accept(request.id);
+        if (directory != null && directory.isNotEmpty) {
+          await _transfer.accept(request.id, directory: directory);
         } else {
+          // 默认拒绝：点关、按 Esc、按「拒绝」都是这一条。
           await _transfer.decline(request.id);
         }
       }));
