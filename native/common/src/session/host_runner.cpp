@@ -215,6 +215,10 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t video_live_last_frames = 0;
   std::uint64_t video_live_last_bytes = 0;
   std::uint64_t video_tx_keyframes = 0;
+  std::uint32_t last_keyframe_id = 0;
+  bool have_last_keyframe_id = false;
+  std::uint32_t keyframe_spacing_samples = 0;
+  bool gop_api_judged = false;
   std::uint32_t encoder_width = 0;
   std::uint32_t encoder_height = 0;
   std::uint64_t video_frame_index = 0;
@@ -242,11 +246,9 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t feedback_tx_mark = 0;
   bool feedback_skip_reported = false;
   bool adaptive_width_known = false;
-  // IDR 策略（2026-12-01）：静止期不许周期出 IDR。实测改前是 10 颗 / 5 分钟
-  // （每 30 帧一颗，1fps 心跳下约 30 秒一颗，1080p 每颗 11.7 KB）。
-  bool long_gop_active = false;
+  // IDR 策略（2026-12-01）：周期性关键帧的间距按码率分档（见 KeyframeIntervalForKbps），
+  // 由 CodecAPI 的 GOP 属性落到 MF；实测间距与期望不符时打 gop_api=ignored。
   std::uint64_t last_idr_us = 0;
-  std::uint8_t base_keyframe_interval = 60;
   // 最近一条反馈里「接收侧」的几个数：stats 要转述给主控端（面板上要能分清谁丢的）。
   std::uint32_t last_rx_frames = 0;
   std::uint32_t last_rx_partial_drops = 0;
@@ -299,6 +301,9 @@ Status RunHost(const HostConfig& config) {
     if (video_encoder.encoder != nullptr && encoder_config.target_bitrate_kbps != target.kbps) {
       encoder_config.target_bitrate_kbps = target.kbps;
       encoder_config.max_bitrate_kbps = target.kbps * 3u / 2u;
+      // GOP 跟着码率档走（60/40/25 帧）：IDR 开销与"恢复延迟"的平衡点是码率的函数。
+      encoder_config.keyframe_interval =
+          static_cast<std::uint8_t>(media::KeyframeIntervalForKbps(target.kbps));
       const Status reconfigured = video_encoder.encoder->Configure(encoder_config);
       if (!IsOk(reconfigured)) {
         std::fprintf(stderr, "host: 自适应重配码率失败（%s）\n", StatusName(reconfigured));
@@ -479,8 +484,8 @@ Status RunHost(const HostConfig& config) {
     encoder_config.fps = config.video_fps;
     encoder_config.target_bitrate_kbps = config.video_bitrate_kbps;
     encoder_config.max_bitrate_kbps = config.video_bitrate_kbps * 3u / 2u;
-    encoder_config.keyframe_interval = 60;
-    base_keyframe_interval = encoder_config.keyframe_interval;
+    encoder_config.keyframe_interval = static_cast<std::uint8_t>(
+        media::KeyframeIntervalForKbps(config.video_bitrate_kbps));
     media::VideoEncoder* raw_encoder = nullptr;
     const Status created = media::CreateVideoEncoder(encoder_config, &raw_encoder);
     if (IsOk(created) && raw_encoder != nullptr) {
@@ -883,6 +888,34 @@ Status RunHost(const HostConfig& config) {
         // （2026-11-30 的现场是 1080p/169 KB 对 24 KB/s 的链路）。GOP 60 帧，一行/2 秒，不吵。
         std::printf("video_keyframe frame_id=%u bytes=%u\n", packet.frame_id,
                     static_cast<unsigned>(packet.size));
+        // GOP 实测（Captain 2026-12-01）：CodecAPI 的 SetValue + GetValue 都回成功**也不代表生效**
+        // —— 实测三个档位都回"已验证"，而真正的间距是 30 帧。判据只能是实测间距，且要等
+        // 三颗之后再判（前两颗是设置生效前的旧间距）。
+        // 现场还发现一条机制：MF 把 GOP 解释成**整秒**（60 帧@30fps=2s 生效；40→1.33s 被抹成 1s；
+        // 25→0.83s 也被抹成 1s），所以 "40/25 帧" 的档位在 30fps 下实际都是 30 帧。
+        if (have_last_keyframe_id) {
+          const std::uint32_t spacing = packet.frame_id - last_keyframe_id;
+          ++keyframe_spacing_samples;
+          if (keyframe_spacing_samples <= 3) {
+            std::printf("keyframe_spacing measured=%u expected=%u samples=%u\n",
+                        static_cast<unsigned>(spacing),
+                        static_cast<unsigned>(encoder_config.keyframe_interval),
+                        static_cast<unsigned>(keyframe_spacing_samples));
+            std::fflush(stdout);
+          }
+          if (keyframe_spacing_samples == 3 && !gop_api_judged) {
+            gop_api_judged = true;
+            const std::uint32_t expected =
+                static_cast<std::uint32_t>(encoder_config.keyframe_interval);
+            const bool effective = spacing + 2u >= expected && spacing <= expected + 2u;
+            std::printf("gop_api=%s expected=%u measured=%u granularity_note=whole_seconds\n",
+                        effective ? "effective" : "ignored", static_cast<unsigned>(expected),
+                        static_cast<unsigned>(spacing));
+            std::fflush(stdout);
+          }
+        }
+        last_keyframe_id = packet.frame_id;
+        have_last_keyframe_id = true;
         std::fflush(stdout);
 
         // 自证：对端请求之后，编码器真的在**这一帧**给出了 IDR。
@@ -1160,20 +1193,6 @@ Status RunHost(const HostConfig& config) {
                       static_cast<unsigned>(change_detector.config().cell_threshold),
                       static_cast<unsigned long long>(video_tx_frames));
           std::fflush(stdout);
-          // IDR 按需（Captain 2026-12-01 第 4 条）：静止期的心跳只是"我还活着"，不是新画面，
-          // 一颗 1080p IDR 在 1200 kbps 下要吃掉近 0.1 秒的预算、在 200 kbps 下是 0.5 秒。
-          // 做法是把关键帧间距拉到上限 250 帧（1fps 心跳下 ≈ 4 分钟），退出静止时恢复；
-          // 恢复那一下本身会出 IDR，正好是"场景变了要重同步"想要的那一颗。
-          if (!long_gop_active && video_encoder.encoder != nullptr) {
-            media::EncoderConfig relaxed = encoder_config;
-            relaxed.keyframe_interval = 250;
-            if (IsOk(video_encoder.encoder->Configure(relaxed))) {
-              long_gop_active = true;
-              encoder_config.keyframe_interval = relaxed.keyframe_interval;
-              std::printf("keyframe_policy mode=static_manual interval=250\n");
-              std::fflush(stdout);
-            }
-          }
         } else if (skip_now_us - static_report_us >= 5000000ull) {
           // 每 5 秒一行心跳：长稳日志里能看出「静止了多久」，又不至于每秒刷屏。
           static_report_us = skip_now_us;
@@ -1192,17 +1211,6 @@ Status RunHost(const HostConfig& config) {
           change.changed || forced_keyframe_pending || !change_detector.static_mode();
       if (static_active && static_really_ended) {
         static_active = false;
-        if (long_gop_active && video_encoder.encoder != nullptr) {
-          media::EncoderConfig restored = encoder_config;
-          restored.keyframe_interval = base_keyframe_interval;
-          if (IsOk(video_encoder.encoder->Configure(restored))) {
-            long_gop_active = false;
-            encoder_config.keyframe_interval = restored.keyframe_interval;
-            std::printf("keyframe_policy mode=normal interval=%u\n",
-                        static_cast<unsigned>(restored.keyframe_interval));
-            std::fflush(stdout);
-          }
-        }
         const std::uint64_t silent_ms =
             last_tx_us == 0 ? 0 : (clock.NowUs() - last_tx_us) / 1000ull;
         // 字段名按产品口径写全（dirty_*）：这行是「静止了多久 + 哪里在变」的唯一现场，
@@ -2031,7 +2039,6 @@ Status RunHost(const HostConfig& config) {
         stats.dirty_regions_count = static_cast<std::uint16_t>(
             last_change.dirty_regions_count > 65535u ? 65535u : last_change.dirty_regions_count);
         stats.dirty_motion_score = static_cast<float>(last_change.dirty_motion_score);
-        stats.skipped_frames = static_cast<std::uint32_t>(video_skipped_frames);
         const std::uint64_t average_frame_bytes =
             video_tx_frames == 0 ? 0 : video_tx_bytes / video_tx_frames;
         stats.bytes_saved = video_skipped_frames * average_frame_bytes;

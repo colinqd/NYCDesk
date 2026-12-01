@@ -45,11 +45,17 @@ data class SessionTargets(
             floorKbps = clampU32(body["adaptive_floor_kbps"]),
         )
 
-        private fun clampU16(value: Any?): Int = clampNumber(value, 65_535)
+        private fun clampU16(value: Any?): Int = clampStatNumber(value, 65_535)
 
-        private fun clampU32(value: Any?): Int = clampNumber(value, Int.MAX_VALUE)
+        private fun clampU32(value: Any?): Int = clampStatNumber(value, Int.MAX_VALUE)
 
-        private fun clampNumber(value: Any?, max: Int): Int {
+        /**
+         * 把 wire 上任意 JSON 数字收敛到 [0, max]。
+         *
+         * 刻意宽容：一个 `ClassCastException` 会让整条 stats 丢掉，面板就永远停在旧值。
+         * 放在这里而不是各字段类里各写一份 —— 两个类各抄一遍就是 dup 门禁的净增负担。
+         */
+        internal fun clampStatNumber(value: Any?, max: Int): Int {
             val n = when (value) {
                 is Int -> value.toLong()
                 is Long -> value

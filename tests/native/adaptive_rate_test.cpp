@@ -298,3 +298,19 @@ TEST(adaptive_rate_floor_never_exceeds_configured_bitrate) {
   CHECK(!Feed(&controller, 50, 1000));
   CHECK_EQ(controller.target().kbps, 300u);
 }
+
+// ---- 关键帧间距策略（2026-12-01，Captain 定三档）----
+//
+// 「一颗 IDR 值多少秒预算」是码率的函数：1080p 一颗关键帧 60–120 KB，在 300 kbps 下就是
+// 1.6–3.2 秒的预算。这三档不是美学选择，是算出来的。
+
+TEST(adaptive_rate_keyframe_interval_by_bitrate) {
+  using nycdesk::media::KeyframeIntervalForKbps;
+  CHECK_EQ(KeyframeIntervalForKbps(8000), 60u);
+  CHECK_EQ(KeyframeIntervalForKbps(2000), 60u);
+  CHECK_EQ(KeyframeIntervalForKbps(1500), 60u);   // 分界
+  CHECK_EQ(KeyframeIntervalForKbps(1499), 40u);
+  CHECK_EQ(KeyframeIntervalForKbps(800), 40u);    // 分界
+  CHECK_EQ(KeyframeIntervalForKbps(799), 25u);
+  CHECK_EQ(KeyframeIntervalForKbps(300), 25u);
+}

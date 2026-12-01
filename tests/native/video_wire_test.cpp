@@ -14,6 +14,7 @@
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/video_wire.hpp"
+#include "recording_channel.hpp"
 
 namespace {
 
@@ -30,33 +31,6 @@ using nycdesk::protocol::MediaHeader;
 using nycdesk::protocol::MediaKind;
 using nycdesk::protocol::PackMediaHeader;
 using nycdesk::protocol::UnpackMediaHeader;
-
-class RecordingChannel final : public nycdesk::transport::Channel {
- public:
-  Status SendMessage(ByteSpan payload) override {
-    if (closed_) {
-      return Status::InvalidArgument;
-    }
-    messages.emplace_back(payload.data, payload.data + payload.size);
-    return Status::Ok;
-  }
-  Status PollMessage(std::vector<std::uint8_t>* out) override {
-    (void)out;
-    return Status::NotFound;
-  }
-  Status Tick(std::uint64_t /*now_ms*/) override { return Status::Ok; }
-  nycdesk::transport::ChannelState state() const override {
-    return closed_ ? nycdesk::transport::ChannelState::Closed
-                   : nycdesk::transport::ChannelState::Open;
-  }
-  nycdesk::transport::ChannelStats stats() const override { return nycdesk::transport::ChannelStats{}; }
-  void Close() override { closed_ = true; }
-
-  std::vector<std::vector<std::uint8_t>> messages;
-
- private:
-  bool closed_{false};
-};
 
 std::uint16_t FlagBit(MediaFlags flag) {
   return static_cast<std::uint16_t>(1u << static_cast<unsigned>(flag));
@@ -83,7 +57,7 @@ TEST(video_wire_packet_detection) {
 }
 
 TEST(video_wire_send_fragments_carry_header_fields) {
-  RecordingChannel channel;
+  nycdesk_test::RecordingChannel channel;
   std::vector<std::uint8_t> payload(2500, 0x5A);
   EncodedPacket packet{};
   packet.data = payload.data();
@@ -119,14 +93,14 @@ TEST(video_wire_send_fragments_carry_header_fields) {
 }
 
 TEST(video_wire_send_rejects_empty_packet) {
-  RecordingChannel channel;
+  nycdesk_test::RecordingChannel channel;
   EncodedPacket packet{};
   CHECK_EQ(SendEncodedFrame(channel, packet, 0, 0, 0), Status::InvalidArgument);
   CHECK(channel.messages.empty());
 }
 
 TEST(video_wire_receiver_roundtrip) {
-  RecordingChannel channel;
+  nycdesk_test::RecordingChannel channel;
   std::vector<std::uint8_t> payload(2500);
   for (std::size_t index = 0; index < payload.size(); ++index) {
     payload[index] = static_cast<std::uint8_t>(index % 251u);
@@ -158,7 +132,7 @@ TEST(video_wire_receiver_assembles_large_keyframe) {
   // 回归：真实桌面 1080p 的 IDR 常超过 FrameAssembler 默认 64 片上限（76.8KB）。
   // 媒体路径必须按最大帧配置组帧上限，否则关键帧整帧判 Overflow 丢弃，
   // 后续 P 帧失去参考 → 解码器一帧也出不来（E5 真实捕获时踩到过）。
-  RecordingChannel channel;
+  nycdesk_test::RecordingChannel channel;
   std::vector<std::uint8_t> payload(120000, 0x3C);  // 100 片 × 1200B
   EncodedPacket packet{};
   packet.data = payload.data();
@@ -200,7 +174,7 @@ TEST(video_wire_receiver_rejects_non_media) {
 // 第 60 片前后被整帧判死（收不齐 → 关键帧永远等不到 → 界面永久黑屏，2026-11-29 现场）。
 // 这里用真的 SteadyClock（VideoReceiver 自带），所以节奏是真的时间。
 TEST(video_wire_receiver_slow_keyframe_at_real_pace_assembles) {
-  RecordingChannel channel;
+  nycdesk_test::RecordingChannel channel;
   std::vector<std::uint8_t> payload(169000, 0x5A);  // 141 片 × 1200B（末片 800B）
   EncodedPacket packet{};
   packet.data = payload.data();

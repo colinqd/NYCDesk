@@ -35,6 +35,16 @@ std::uint32_t ResolutionBitrateFloor(std::uint32_t target_width) noexcept {
   return 400;                              // 540p 及更小的 --max-width
 }
 
+std::uint32_t KeyframeIntervalForKbps(std::uint32_t kbps) noexcept {
+  if (kbps >= 1500) {
+    return 60;
+  }
+  if (kbps >= 800) {
+    return 40;
+  }
+  return 25;
+}
+
 void AdaptiveRateController::SetSourceWidth(std::uint32_t width) noexcept {
   // 只在"不知道源宽度"时补一次：第一帧到达之前控制器没有档位表，降分辨率这一步是空转的
   // （会话层建控制器时几何还没取到）。补上之后档位表才与真实分辨率对齐。

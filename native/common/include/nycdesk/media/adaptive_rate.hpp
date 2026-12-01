@@ -57,6 +57,16 @@ struct AdaptiveTarget {
  */
 std::uint32_t ResolutionBitrateFloor(std::uint32_t target_width) noexcept;
 
+/**
+ * 按目标码率给的关键帧间距（帧），Captain 2026-12-01 定的三档。
+ *
+ * 依据是"一颗 IDR 值多少秒预算"：1080p 一颗关键帧 60–120 KB。码率越高，同样一颗 IDR
+ * 占的比例越小，可以放得更疏；码率低到 800 kbps 以下时，一颗 100 KB 的 IDR 就是 1 秒预算，
+ * 间距必须收紧到 25 帧，否则恢复延迟和码率抖动都会很难看。
+ * 场景切换/丢包恢复/显式请求仍然**立刻**出 IDR，这个间距只管"周期性那一颗"。
+ */
+std::uint32_t KeyframeIntervalForKbps(std::uint32_t kbps) noexcept;
+
 enum class AdaptiveStepKind : std::uint8_t {
   None = 0,
   Bitrate = 1,

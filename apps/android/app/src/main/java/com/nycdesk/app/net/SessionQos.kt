@@ -66,27 +66,8 @@ data class SessionQos(
             )
         }
 
-        private fun u16(value: Any?): Int = clamp(value, 65_535)
+        private fun u16(value: Any?): Int = SessionTargets.clampStatNumber(value, 65_535)
 
-        private fun u32(value: Any?): Int = clamp(value, Int.MAX_VALUE)
-
-        /** 刻意宽容：一个 `ClassCastException` 会让整条 stats 丢掉，面板就永远停在"未上报"。 */
-        private fun clamp(value: Any?, max: Int): Int {
-            val n = when (value) {
-                is Int -> value.toLong()
-                is Long -> value
-                is Short -> value.toLong()
-                is Byte -> value.toLong()
-                is Double -> if (value.isFinite()) value.toLong() else 0L
-                is Float -> if (value.isFinite()) value.toLong() else 0L
-                is String -> value.toLongOrNull() ?: 0L
-                else -> 0L
-            }
-            return when {
-                n <= 0L -> 0
-                n >= max.toLong() -> max
-                else -> n.toInt()
-            }
-        }
+        private fun u32(value: Any?): Int = SessionTargets.clampStatNumber(value, Int.MAX_VALUE)
     }
 }
