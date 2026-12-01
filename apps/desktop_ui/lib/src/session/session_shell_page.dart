@@ -13,9 +13,14 @@ import '../../native/desktop_native.dart';
 import '../../native/local_ime.dart';
 import '../../native/relative_pointer.dart';
 import '../../native/ffi.dart';
+import '../camera/camera_window.dart';
 import '../pairing/pairing_gateway.dart';
 import '../shell/diagnostics_overlay.dart';
+import '../transfer/file_picker.dart';
+import '../transfer/file_transfer.dart';
+import '../transfer/file_transfer_ui.dart';
 import 'control_panel.dart';
+import 'effective_settings.dart';
 import 'ime_text_forwarder.dart';
 import 'input_pad_state.dart';
 import 'key_repeat.dart';
@@ -63,7 +68,19 @@ class SessionShellPage extends StatefulWidget {
     this.showDiagnostics = false,
     this.cpuFrames,
     this.panelLayoutStore,
+    this.transferGateway,
+    this.cameraGateway,
+    this.qualityDiagnostics,
   });
+
+  /// 文件互传后端（NYCD-74 落地后接线）。null = 本版本未接入，面板如实说明而不是给一个必失败的按钮。
+  final FileTransferGateway? transferGateway;
+
+  /// 摄像头后端（NYCD-75 落地后接线）。null 同上。
+  final CameraGateway? cameraGateway;
+
+  /// 「设置 / 生效 / 编码器输出 / 实际发送」四联对比与自适应状态（由会话统计源给）。
+  final QualityDiagnosticsData? qualityDiagnostics;
 
   /// 嵌在应用壳里：不画自己的 Scaffold/AppBar（壳负责导航与状态条）。
   final bool embedded;
@@ -160,6 +177,36 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 鼠标锁定的状态机；调用方没给原生接口时为 null（预览/测试里的锁定入口禁用）。
   MouseLock? _mouseLock;
 
+  /// 互传与摄像头：生命周期跟着会话页，断开即销毁（传输不应该活过一次会话）。
+  late final FileTransferController _transfer = FileTransferController(
+    gateway: widget.transferGateway ?? const UnavailableFileTransferGateway(),
+    picker: pickFileWithSystemDialog,
+  );
+  late final CameraController _camera = CameraController(
+    gateway: widget.cameraGateway ?? const UnavailableCameraGateway(),
+  );
+  StreamSubscription<IncomingFileRequest>? _incoming;
+
+  /// 对端发来的文件：先问人再收。收文件是往用户磁盘上写东西，不问就收等于让远端决定本机存什么。
+  void _watchIncoming() {
+    _incoming = _transfer.gateway.incomingRequests.listen((IncomingFileRequest request) {
+      _transfer.handleIncoming(request);
+      if (!mounted) {
+        return;
+      }
+      unawaited(showIncomingFileDialog(context, request).then((bool? accepted) async {
+        if (!mounted) {
+          return;
+        }
+        if (accepted == true) {
+          await _transfer.accept(request.id);
+        } else {
+          await _transfer.decline(request.id);
+        }
+      }));
+    });
+  }
+
   /// 当前是否处于锁定态（来自 [MouseLock.onChanged]，只驱动 UI）。
   bool _mouseLocked = false;
 
@@ -236,6 +283,7 @@ class _SessionShellPageState extends State<SessionShellPage>
   @override
   void initState() {
     super.initState();
+    _watchIncoming();
     unawaited(_applyLocalIme(_localImeEnabled));
     _modifiers = widget.modifierState ?? SharedModifierState();
     _createMouseLock();
@@ -285,6 +333,9 @@ class _SessionShellPageState extends State<SessionShellPage>
     _imeRetryTimer?.cancel();
     _imeRetryTimer = null;
     _imeComposing.dispose();
+    unawaited(_incoming?.cancel());
+    _transfer.dispose();
+    _camera.dispose();
     // 销毁路径也要清：锁定态下页面被销毁（断开/切页）时，夹取会留在进程里。
     _mouseLock?.dispose();
     _mouseLock = null;
@@ -700,8 +751,11 @@ class _SessionShellPageState extends State<SessionShellPage>
             inputPadVisible: _inputPadVisible,
             onInputPadChanged: (bool value) => setState(() => _inputPadVisible = value),
             onDisconnect: widget.onDisconnect,
+            transfer: _transfer,
+            camera: _camera,
           ),
         ),
+        CameraWindow(controller: _camera),
         if (_textErrorCode != null)
           Positioned(
             left: 0,
@@ -736,7 +790,11 @@ class _SessionShellPageState extends State<SessionShellPage>
           Positioned(
             left: 8,
             bottom: 8,
-            child: SessionDiagnosticsOverlay(session: session, live: widget.live),
+            child: SessionDiagnosticsOverlay(
+              session: session,
+              live: widget.live,
+              quality: widget.qualityDiagnostics,
+            ),
           ),
       ],
     );
