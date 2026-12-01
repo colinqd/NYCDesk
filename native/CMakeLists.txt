@@ -145,6 +145,9 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/session_control_test.cpp
   # schema_rev 13：会话锁状态观察（去重 / 未知 vs 解锁 / 注销幂等；真通知在 win_media 单测里验）。
   ${NYCDESK_TEST_DIR}/session_lock_monitor_test.cpp
+  # schema_rev 21：文件互传核心（分块/CRC/sha256/取消/续传/重名/磁盘满）与分级发送队列。
+  ${NYCDESK_TEST_DIR}/file_transfer_test.cpp
+  ${NYCDESK_TEST_DIR}/send_queue_test.cpp
   # 只含 static_assert + 取函数地址的编译门禁 TU（MSVC 侧由 win_media 的 CMake 编同一份文件）
   ${NYCDESK_TEST_DIR}/codec_compile_check.cpp
 )
@@ -218,6 +221,8 @@ foreach(suite
     text_mask
     region_filter
     session_control
+    file_transfer
+    send_queue
   )
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
 endforeach()

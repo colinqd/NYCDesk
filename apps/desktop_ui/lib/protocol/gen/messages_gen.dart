@@ -21,8 +21,8 @@ class ProtocolConstants {
   /// 生成器版本。
   static const String generatorVersion = '1';
 
-  /// 消息总数（25 会话 + 12 信令）。
-  static const int messageCount = 37;
+  /// 消息总数（31 会话 + 12 信令）。
+  static const int messageCount = 43;
 
   /// 错误码总数。
   static const int errorCount = 28;
@@ -124,6 +124,30 @@ enum ControlAction {
   /// parse 解析 wire 值；未知取值返回 null（调用方决定报错或回落）。
   static ControlAction? parse(String? value) {
     for (final ControlAction item in ControlAction.values) {
+      if (item.wire == value) {
+        return item;
+      }
+    }
+    return null;
+  }
+}
+
+/// FileRejectReason 协议枚举（wire 值为枚举名，与 Go/C++ 完全一致）。
+enum FileRejectReason {
+  noSpace('NoSpace'),
+  denied('Denied'),
+  busy('Busy'),
+  tooLarge('TooLarge'),
+  unsupported('Unsupported');
+
+  const FileRejectReason(this.wire);
+
+  /// wire 值（JSON 上的字符串）。
+  final String wire;
+
+  /// parse 解析 wire 值；未知取值返回 null（调用方决定报错或回落）。
+  static FileRejectReason? parse(String? value) {
+    for (final FileRejectReason item in FileRejectReason.values) {
       if (item.wire == value) {
         return item;
       }
@@ -2096,6 +2120,300 @@ class VideoFeedback {
 
   /// validate 校验必填字段；返回错误说明，null 表示通过。
   String? validate() {
+    return null;
+  }
+}
+
+/// FileOffer 对应 session.file_offer（both）。FILE_OFFER：发起一次文件传输（双向共用；direction 说明谁发给谁）
+class FileOffer {
+  const FileOffer({
+    this.transferId = '',
+    this.direction = '',
+    this.name = '',
+    this.size = 0,
+    this.sha256 = const <int>[],
+    this.resumeFrom = 0,
+  });
+
+  /// 消息 ID（schema 中该消息的 id）。
+  static const int messageId = 26;
+
+  /// `transfer_id`（`string`）：必填。本次传输标识（UUID 字符串，发送端生成）
+  final String transferId;
+
+  /// `direction`（`string`）：必填。传输方向：client_to_host / host_to_client
+  final String direction;
+
+  /// `name`（`string`）：必填。文件名（仅基名；含路径成分的 offer 必须被拒绝）
+  final String name;
+
+  /// `size`（`u64`）：必填。文件总字节数（0 = 空文件，合法）
+  final int size;
+
+  /// `sha256`（`bytes`）：必填。整文件 SHA-256（32B）；接收端收完后逐字节比对
+  final List<int> sha256;
+
+  /// `resume_from`（`u64`）：可选。发送端请求的起始偏移（0 = 从头；缺省 0）
+  final int resumeFrom;
+
+  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
+  factory FileOffer.fromJson(Map<String, dynamic> json) => FileOffer(
+        transferId: json['transfer_id'] as String? ?? '',
+        direction: json['direction'] as String? ?? '',
+        name: json['name'] as String? ?? '',
+        size: (json['size'] as num?)?.toInt() ?? 0,
+        sha256: json['sha256'] == null ? const <int>[] : base64Decode(json['sha256'] as String),
+        resumeFrom: (json['resume_from'] as num?)?.toInt() ?? 0,
+      );
+
+  /// toJson 转 wire JSON（字段名与 schema 一致）。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'transfer_id': transferId,
+        'direction': direction,
+        'name': name,
+        'size': size,
+        'sha256': base64Encode(sha256),
+        'resume_from': resumeFrom,
+      };
+
+  /// validate 校验必填字段；返回错误说明，null 表示通过。
+  String? validate() {
+    if (transferId.isEmpty) {
+      return 'field transfer_id is required';
+    }
+    if (direction.isEmpty) {
+      return 'field direction is required';
+    }
+    if (name.isEmpty) {
+      return 'field name is required';
+    }
+    if (sha256.isEmpty) {
+      return 'field sha256 is required';
+    }
+    return null;
+  }
+}
+
+/// FileAccept 对应 session.file_accept（both）。FILE_ACCEPT：接收端同意接传，并给出滑动窗口的起点与额度（也用作后续信用更新）
+class FileAccept {
+  const FileAccept({
+    this.transferId = '',
+    this.resumeFrom = 0,
+    this.windowBytes = 0,
+  });
+
+  /// 消息 ID（schema 中该消息的 id）。
+  static const int messageId = 27;
+
+  /// `transfer_id`（`string`）：必填。回显 file_offer.transfer_id
+  final String transferId;
+
+  /// `resume_from`（`u64`）：必填。接收端认可的起点（.part 已有字节数；0 = 从头）
+  final int resumeFrom;
+
+  /// `window_bytes`（`u32`）：必填。流控窗口（还能接收的字节数；0 = 暂停，等下一次信用）
+  final int windowBytes;
+
+  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
+  factory FileAccept.fromJson(Map<String, dynamic> json) => FileAccept(
+        transferId: json['transfer_id'] as String? ?? '',
+        resumeFrom: (json['resume_from'] as num?)?.toInt() ?? 0,
+        windowBytes: (json['window_bytes'] as num?)?.toInt() ?? 0,
+      );
+
+  /// toJson 转 wire JSON（字段名与 schema 一致）。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'transfer_id': transferId,
+        'resume_from': resumeFrom,
+        'window_bytes': windowBytes,
+      };
+
+  /// validate 校验必填字段；返回错误说明，null 表示通过。
+  String? validate() {
+    if (transferId.isEmpty) {
+      return 'field transfer_id is required';
+    }
+    return null;
+  }
+}
+
+/// FileReject 对应 session.file_reject（both）。FILE_REJECT：拒绝一次传输（原因必须可区分：换目录 / 开授权 / 重试 / 放弃）
+class FileReject {
+  const FileReject({
+    this.transferId = '',
+    this.reason = FileRejectReason.noSpace,
+  });
+
+  /// 消息 ID（schema 中该消息的 id）。
+  static const int messageId = 28;
+
+  /// `transfer_id`（`string`）：必填。回显 file_offer.transfer_id
+  final String transferId;
+
+  /// `reason`（`enum:FileRejectReason`）：必填。拒绝原因；取值见 [enums].FileRejectReason
+  final FileRejectReason reason;
+
+  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
+  factory FileReject.fromJson(Map<String, dynamic> json) => FileReject(
+        transferId: json['transfer_id'] as String? ?? '',
+        reason: FileRejectReason.parse(json['reason'] as String?) ?? FileRejectReason.noSpace,
+      );
+
+  /// toJson 转 wire JSON（字段名与 schema 一致）。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'transfer_id': transferId,
+        'reason': reason.wire,
+      };
+
+  /// validate 校验必填字段；返回错误说明，null 表示通过。
+  String? validate() {
+    if (transferId.isEmpty) {
+      return 'field transfer_id is required';
+    }
+    return null;
+  }
+}
+
+/// FileChunk 对应 session.file_chunk（both）。FILE_CHUNK：一段文件数据（≤64 KB，按 offset 严格递增，携带 CRC32C）
+class FileChunk {
+  const FileChunk({
+    this.transferId = '',
+    this.offset = 0,
+    this.data = const <int>[],
+    this.crc32c = 0,
+  });
+
+  /// 消息 ID（schema 中该消息的 id）。
+  static const int messageId = 29;
+
+  /// `transfer_id`（`string`）：必填。所属传输
+  final String transferId;
+
+  /// `offset`（`u64`）：必填。本块在文件内的偏移（必须等于已接收字节数）
+  final int offset;
+
+  /// `data`（`bytes`）：必填。块数据（≤64 KB；JSON 上为 base64）
+  final List<int> data;
+
+  /// `crc32c`（`u32`）：必填。本块 CRC32C（Castagnoli）；不符必须取消整次传输
+  final int crc32c;
+
+  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
+  factory FileChunk.fromJson(Map<String, dynamic> json) => FileChunk(
+        transferId: json['transfer_id'] as String? ?? '',
+        offset: (json['offset'] as num?)?.toInt() ?? 0,
+        data: json['data'] == null ? const <int>[] : base64Decode(json['data'] as String),
+        crc32c: (json['crc32c'] as num?)?.toInt() ?? 0,
+      );
+
+  /// toJson 转 wire JSON（字段名与 schema 一致）。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'transfer_id': transferId,
+        'offset': offset,
+        'data': base64Encode(data),
+        'crc32c': crc32c,
+      };
+
+  /// validate 校验必填字段；返回错误说明，null 表示通过。
+  String? validate() {
+    if (transferId.isEmpty) {
+      return 'field transfer_id is required';
+    }
+    if (data.isEmpty) {
+      return 'field data is required';
+    }
+    return null;
+  }
+}
+
+/// FileDone 对应 session.file_done（both）。FILE_DONE：发送完毕（整文件大小与 SHA-256；接收端据此校验并原子改名）
+class FileDone {
+  const FileDone({
+    this.transferId = '',
+    this.size = 0,
+    this.sha256 = const <int>[],
+    this.ok = false,
+  });
+
+  /// 消息 ID（schema 中该消息的 id）。
+  static const int messageId = 30;
+
+  /// `transfer_id`（`string`）：必填。所属传输
+  final String transferId;
+
+  /// `size`（`u64`）：必填。实际发送的总字节数（必须等于 offer.size）
+  final int size;
+
+  /// `sha256`（`bytes`）：必填。整文件 SHA-256（与 offer 同一值；接收端逐个比对）
+  final List<int> sha256;
+
+  /// `ok`（`bool`）：必填。发送端是否完整发出（false = 中断；接收端必须删除 .part）
+  final bool ok;
+
+  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
+  factory FileDone.fromJson(Map<String, dynamic> json) => FileDone(
+        transferId: json['transfer_id'] as String? ?? '',
+        size: (json['size'] as num?)?.toInt() ?? 0,
+        sha256: json['sha256'] == null ? const <int>[] : base64Decode(json['sha256'] as String),
+        ok: json['ok'] as bool? ?? false,
+      );
+
+  /// toJson 转 wire JSON（字段名与 schema 一致）。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'transfer_id': transferId,
+        'size': size,
+        'sha256': base64Encode(sha256),
+        'ok': ok,
+      };
+
+  /// validate 校验必填字段；返回错误说明，null 表示通过。
+  String? validate() {
+    if (transferId.isEmpty) {
+      return 'field transfer_id is required';
+    }
+    if (sha256.isEmpty) {
+      return 'field sha256 is required';
+    }
+    return null;
+  }
+}
+
+/// FileCancel 对应 session.file_cancel（both）。FILE_CANCEL：任一端中止传输（原因只用于日志；接收端必须删除 .part）
+class FileCancel {
+  const FileCancel({
+    this.transferId = '',
+    this.reason = '',
+  });
+
+  /// 消息 ID（schema 中该消息的 id）。
+  static const int messageId = 31;
+
+  /// `transfer_id`（`string`）：必填。所属传输
+  final String transferId;
+
+  /// `reason`（`string`）：必填。中止原因（人类可读；仅日志用途）
+  final String reason;
+
+  /// fromJson 从 wire JSON 构造；缺省字段回落默认值。
+  factory FileCancel.fromJson(Map<String, dynamic> json) => FileCancel(
+        transferId: json['transfer_id'] as String? ?? '',
+        reason: json['reason'] as String? ?? '',
+      );
+
+  /// toJson 转 wire JSON（字段名与 schema 一致）。
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'transfer_id': transferId,
+        'reason': reason,
+      };
+
+  /// validate 校验必填字段；返回错误说明，null 表示通过。
+  String? validate() {
+    if (transferId.isEmpty) {
+      return 'field transfer_id is required';
+    }
+    if (reason.isEmpty) {
+      return 'field reason is required';
+    }
     return null;
   }
 }

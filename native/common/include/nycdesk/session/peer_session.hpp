@@ -33,6 +33,7 @@
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/input_grant.hpp"
 #include "nycdesk/transport/channel.hpp"
+#include "nycdesk/transport/send_queue.hpp"
 
 namespace nycdesk {
 namespace session {
@@ -100,6 +101,17 @@ class PeerSession {
   // 收到对端 STATS（schema_rev 18 起被控端每秒发一次，带自适应目标）时回调。
   using StatsHandler = std::function<void(const protocol::Stats&)>;
   using ReleaseHandler = std::function<void(const ReleaseEvent&)>;
+
+  // 文件互传（schema_rev 21）。六条消息各自一个回调，理由与 lock/privacy ack 相同：
+  // 它们进入的是同一个接收端状态机的不同转移（开始 / 信用 / 数据 / 结束 / 中止），
+  // 合成一个"万能文件事件"会让接收端再用字段猜一遍类型。
+  // 回调运行在会话线程，不得阻塞（落盘本身在回调里完成，64 KB 一次的写入是可接受的）。
+  using FileOfferHandler = std::function<void(const protocol::FileOffer&)>;
+  using FileAcceptHandler = std::function<void(const protocol::FileAccept&)>;
+  using FileRejectHandler = std::function<void(const protocol::FileReject&)>;
+  using FileChunkHandler = std::function<void(const protocol::FileChunk&)>;
+  using FileDoneHandler = std::function<void(const protocol::FileDone&)>;
+  using FileCancelHandler = std::function<void(const protocol::FileCancel&)>;
 
   // keyframe_request（session.keyframe_request，id=7）。
   //
@@ -181,6 +193,20 @@ class PeerSession {
   // 会话锁状态推送（schema_rev 13）：单向，不期望回执。
   Status SendLockState(const protocol::LockState& state);
 
+  // 文件互传（schema_rev 21）的发送入口。文件通道默认关闭，调用方（runner）只在
+  // --allow-file-transfer / --send-file 显式开启时才调用它们；本类不做授权判定。
+  Status SendFileOffer(const protocol::FileOffer& offer);
+  Status SendFileAccept(const protocol::FileAccept& accept);
+  Status SendFileReject(const protocol::FileReject& reject);
+  Status SendFileChunk(const protocol::FileChunk& chunk);
+  Status SendFileDone(const protocol::FileDone& done);
+  Status SendFileCancel(const protocol::FileCancel& cancel);
+
+  // 把本会话的**所有**控制消息改成经分级发送队列（Reliable 类）。文件块/视频由调用方
+  // 直接走同一个队列（File / Video 类），于是"输入插到文件前面"只需要一处优先级定义。
+  // 传 nullptr = 回到直发 Channel（默认，老行为）。
+  void SetSendQueue(transport::SendQueue* queue) { send_queue_ = queue; }
+
   // 发一条 session.error（id=10）。code 用生成物枚举，wire 名由 ErrorCodeName 给出。
   // 为什么这里只做「发出去」：错误码的**语义**判定分散在各自的业务分支里
   // （START 冲突、能力不足），集中到一处判断等于再造一张语义表。
@@ -223,6 +249,12 @@ class PeerSession {
   }
   void SetStatsHandler(StatsHandler handler) { stats_handler_ = std::move(handler); }
   void SetReleaseHandler(ReleaseHandler handler) { release_handler_ = std::move(handler); }
+  void SetFileOfferHandler(FileOfferHandler handler) { file_offer_handler_ = std::move(handler); }
+  void SetFileAcceptHandler(FileAcceptHandler handler) { file_accept_handler_ = std::move(handler); }
+  void SetFileRejectHandler(FileRejectHandler handler) { file_reject_handler_ = std::move(handler); }
+  void SetFileChunkHandler(FileChunkHandler handler) { file_chunk_handler_ = std::move(handler); }
+  void SetFileDoneHandler(FileDoneHandler handler) { file_done_handler_ = std::move(handler); }
+  void SetFileCancelHandler(FileCancelHandler handler) { file_cancel_handler_ = std::move(handler); }
   void SetStartHandler(StartHandler handler) { start_handler_ = std::move(handler); }
   void SetInputAckHandler(InputAckHandler handler) { input_ack_handler_ = std::move(handler); }
   void SetKeyframeRequestHandler(KeyframeRequestHandler handler) {
@@ -253,6 +285,9 @@ class PeerSession {
   // 文本注入和鼠标键盘属于同一类「输入动作」，不能出现「按键要租约、文本不要租约」
   // 的双重标准，否则租约就形同虚设。
   void HandleText(const protocol::Text& text, std::uint64_t now_ms);
+  // 所有出站消息的唯一出口：有队列就按类入队，没有就直发 Channel。
+  Status SendPayload(ByteSpan payload,
+                     transport::SendClass cls = transport::SendClass::Reliable);
   void Fire(const std::string& direction, ReleaseCause cause, std::uint64_t now_ms);
   void FireBoth(ReleaseCause cause, std::uint64_t now_ms);
   void Touch(const std::string& direction, std::uint64_t now_ms);
@@ -290,6 +325,13 @@ class PeerSession {
   PrivacyScreenHandler privacy_screen_handler_;
   UnlockHandler unlock_handler_;
   UnlockServiceHandler unlock_service_handler_;
+  FileOfferHandler file_offer_handler_;
+  FileAcceptHandler file_accept_handler_;
+  FileRejectHandler file_reject_handler_;
+  FileChunkHandler file_chunk_handler_;
+  FileDoneHandler file_done_handler_;
+  FileCancelHandler file_cancel_handler_;
+  transport::SendQueue* send_queue_{nullptr};
 
   std::vector<std::uint8_t> incoming_;
   std::map<std::string, std::unique_ptr<media::VideoReceiver>> receivers_;

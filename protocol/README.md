@@ -21,7 +21,7 @@ protocol/
 | `schema/errors.toml` | `[error.<NAME>]`：id / retryable / added / doc | Go `errors_gen.go`、C++ `errors_gen.hpp`、Dart `errors_gen.dart` |
 | `profiles.toml` | `[profile.office]`、`[profile.cad]` 各 11 字段 | C++ `profiles_gen.hpp`、Dart `profiles_gen.dart`、Go `consts_gen.go` 内的 `ProfileParams` 表 |
 
-## 2. 消息清单（30 条，MsgID 全局唯一）
+## 2. 消息清单（43 条，MsgID 全局唯一）
 
 | ns | 消息 | id | direction | 用途 |
 |---|---|---|---|---|
@@ -44,6 +44,12 @@ protocol/
 | session | `privacy_screen` | 17 | both | 显示/撤掉被控端隐私遮罩（`enabled`） |
 | session | `privacy_screen_ack` | 18 | both | 遮罩实际状态 + `capture_excluded`（false = 降级，远端也会黑） |
 | session | `lock_state` | 19 | server_to_client | 被控端的会话锁状态推送（`Locked`/`Unlocked`）：客户端据此复原「已锁屏」，**不许**用出帧推断 |
+| session | `file_offer` | 26 | both | 发起文件传输：transfer_id / direction / name / size / sha256 / resume_from |
+| session | `file_accept` | 27 | both | 接收端同意并给出窗口信用（resume_from + window_bytes）；`window_bytes = 0` = 已校验落盘 |
+| session | `file_reject` | 28 | both | 拒绝传输：reason ∈ NoSpace / Denied / Busy / TooLarge / Unsupported |
+| session | `file_chunk` | 29 | both | 一块数据（≤64 KB，base64）：offset / data / crc32c |
+| session | `file_done` | 30 | both | 发送完毕：size / sha256 / ok；接收端据此校验并原子改名 |
+| session | `file_cancel` | 31 | both | 任一端中止；接收端删除 `.part`（reason 仅日志用途） |
 | signaling | `register` | 101 | client→server | 注册设备 + 公钥 + 候选，返回一次性配对码 |
 | signaling | `lookup` | 102 | client→server | 凭 6 位配对码查设备（一次性，10 分钟过期） |
 | signaling | `connect` | 103 | both | 建会话（分配 session_id） |
@@ -139,6 +145,40 @@ C++ 侧另有编译期兜底 `static_assert(sizeof(MediaHeader) == kMediaHeaderS
 
 **纪律**：这是配置数据，不是代码分支。Session 启动时（或用户手动切换 profile 时）读**一次**参数表注入
 `MediaConfig`；禁止 `if (cadMode)`，禁止按进程名自动识别 SolidWorks。
+
+## 5.1 文件互传（schema_rev 21，id 131–136）
+
+**为什么是第六条逻辑通道**：文件字节与输入/视频共用同一条 TLS/TCP 流，发送端必须能按
+`Input.reliable > File > Video` 排序（见 `docs/session-channels.md` §6）。塞进 `session.text`
+或视频分片都做不到这件事：前者的载荷语义不对，后者允许丢包且按帧重组。
+
+**id 是分支内相对编号**：本分支的文件族取 26–31（保证本分支 session id 连续 1..31，
+`gen.py --check` 绿）。并行分支 NYCD-75（摄像头）同样从 26 起，合并时由 Captain 统一平移：
+摄像头 26–29，文件平移到 30–35。**实现代码不得对具体 id 做假设**——线上消息没有信封，
+判别一律走 `protocol_dispatch.hpp` 的键结构判据，而不是数字。
+
+**窗口流控**（没有独立 ack 消息时的口径）：
+
+* `file_accept` 同时承担「开始」与「信用更新」：`resume_from` = 接收端已写到的偏移
+  （累计确认），`window_bytes` = 还能再收多少字节；
+* 发送端只在 `[resume_from, resume_from + window_bytes)` 内发块；
+* 接收端每消费半个窗口重发一次 `file_accept`。100 MB ≈ 400 次信用更新，每次 100 多字节，
+  协议开销约 0.05%。
+* 最后一条 `file_accept` 是「已收妥」的确认：接收端在 `.part` 通过 sha256 校验并原子改名之后，
+  回一条 `resume_from` = 文件大小、`window_bytes` = 0 的 `file_accept`（正常信用窗口恒 ≥ 1，
+  所以 0 只能表示这一件事）。发送端收到它才报「已发送」—— `file_done` 只说明字节发出去了，
+  不能证明对端收全；少了这一步，接收端校验失败时主控端仍会显示成功。
+
+**完整性**：每块 CRC32C（早失败），整文件 SHA-256（发送端流式计算、接收端收完对
+`.part` 流式复算）。两者都在 common 里，且不把整份文件读进内存。
+
+**断点续传**：接收端写 `<目标名>.part`；同名 offer 再来时用 `.part` 的字节数作为
+`file_accept.resume_from`，发送端从那里继续。失败/取消删除 `.part`；进程被杀留下的
+`.part` 会被下一次同名 offer 续上（进程内状态不持久化，续传依据是磁盘上的半成品）。
+
+**安全边界**：`name` 只允许基名（路径成分、控制字符、Windows 设备名一律拒绝）；落盘目录
+由接收端决定，默认 `<用户下载目录>/NYCDesk`；重名走 ` (1)`/` (2)` 后缀，绝不覆盖；收到
+的文件**只落盘**，不执行、不打开。宿主默认拒绝接收，必须 `--allow-file-transfer`。
 
 ## 6. 改协议的流程（唯一合法路径）
 

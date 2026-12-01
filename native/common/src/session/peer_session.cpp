@@ -142,12 +142,69 @@ Status PeerSession::Pump() {
   return Status::Ok;
 }
 
+Status PeerSession::SendPayload(ByteSpan payload, transport::SendClass cls) {
+  if (send_queue_ != nullptr) {
+    return send_queue_->Send(cls, payload);
+  }
+  return channel_.SendMessage(payload);
+}
+
+Status PeerSession::SendFileOffer(const protocol::FileOffer& offer) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileOffer(offer);
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
+Status PeerSession::SendFileAccept(const protocol::FileAccept& accept) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileAccept(accept);
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
+Status PeerSession::SendFileReject(const protocol::FileReject& reject) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileReject(reject);
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
+Status PeerSession::SendFileChunk(const protocol::FileChunk& chunk) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileChunk(chunk);
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()),
+                     transport::SendClass::File);
+}
+
+Status PeerSession::SendFileDone(const protocol::FileDone& done) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileDone(done);
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()),
+                     transport::SendClass::File);
+}
+
+Status PeerSession::SendFileCancel(const protocol::FileCancel& cancel) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeFileCancel(cancel);
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+}
+
 Status PeerSession::SendVideoFeedback(const protocol::VideoFeedback& feedback) {
   if (phase_ == SessionPhase::Closed) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeVideoFeedback(feedback);
-  const Status sent = channel_.SendMessage(
+  const Status sent = SendPayload(
       MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
   if (!IsOk(sent)) {
     // 反馈发不出去不是会话错误（通道下一刻会自己判死），但必须留一行：否则「自适应
@@ -164,7 +221,7 @@ Status PeerSession::SendStats(const protocol::Stats& stats) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeStats(stats);
-  const Status sent = channel_.SendMessage(
+  const Status sent = SendPayload(
       MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
   if (!IsOk(sent)) {
     std::fprintf(stderr, "peer_session: stats send failed (%s)\n", StatusName(sent));
@@ -199,7 +256,7 @@ Status PeerSession::SendInput(const protocol::Input& input) {
     return Status::Busy;
   }
   const std::string body = protocol::EncodeInput(input);
-  return channel_.SendMessage(
+  return SendPayload(
       MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
@@ -208,7 +265,7 @@ Status PeerSession::SendBye(const protocol::Bye& bye) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeBye(bye);
-  return channel_.SendMessage(
+  return SendPayload(
       MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
@@ -217,7 +274,7 @@ Status PeerSession::SendStart(const protocol::Start& start) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeStart(start);
-  return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
 Status PeerSession::SendKeyframeRequest(protocol::KeyframeReason reason, std::uint32_t frame_id,
@@ -230,7 +287,7 @@ Status PeerSession::SendKeyframeRequest(protocol::KeyframeReason reason, std::ui
   request.frame_id = frame_id;
   request.stream_id = stream_id;
   const std::string body = protocol::EncodeKeyframeRequest(request);
-  const Status sent = channel_.SendMessage(
+  const Status sent = SendPayload(
       MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
   if (!IsOk(sent)) {
     // 发不出去不改会话结果（通道下一刻就会被判死），但必须留一行：静默失败的表现是
@@ -253,7 +310,7 @@ Status PeerSession::SendLockScreenAck(const protocol::LockScreenAck& ack) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeLockScreenAck(ack);
-  return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
 Status PeerSession::SendPrivacyScreenAck(const protocol::PrivacyScreenAck& ack) {
@@ -261,7 +318,7 @@ Status PeerSession::SendPrivacyScreenAck(const protocol::PrivacyScreenAck& ack) 
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodePrivacyScreenAck(ack);
-  return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
 Status PeerSession::SendUnlockAck(const protocol::UnlockAck& ack) {
@@ -269,7 +326,7 @@ Status PeerSession::SendUnlockAck(const protocol::UnlockAck& ack) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeUnlockAck(ack);
-  return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
 Status PeerSession::SendUnlockServiceState(const protocol::UnlockServiceState& state) {
@@ -277,7 +334,7 @@ Status PeerSession::SendUnlockServiceState(const protocol::UnlockServiceState& s
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeUnlockServiceState(state);
-  return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
 Status PeerSession::SendLockState(const protocol::LockState& state) {
@@ -285,7 +342,7 @@ Status PeerSession::SendLockState(const protocol::LockState& state) {
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeLockState(state);
-  return channel_.SendMessage(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  return SendPayload(MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
 }
 
 Status PeerSession::SendError(protocol::ErrorCode code, std::string_view message, bool fatal) {
@@ -300,7 +357,7 @@ Status PeerSession::SendError(protocol::ErrorCode code, std::string_view message
     return Status::InvalidArgument;
   }
   const std::string body = protocol::EncodeError(error);
-  const Status sent = channel_.SendMessage(
+  const Status sent = SendPayload(
       MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
   if (!IsOk(sent)) {
     std::fprintf(stderr, "peer_session: session.error(%s) send failed (%s)\n", error.code.c_str(),
@@ -381,6 +438,100 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
   if (!IsOk(json::Parse(body, &root)) || !root.IsObject()) {
     ++dropped_messages_;
     return;
+  }
+
+  // 文件互传（schema_rev 21）：六条消息共用 transfer_id，按 protocol::ClassifyFileMessage
+  // 的结构判据分流。放在最前面是因为它们与既有任何消息的键集合都不相交，先判最省。
+  const protocol::FileMessageKind file_kind = protocol::ClassifyFileMessage(root);
+  if (file_kind != protocol::FileMessageKind::None) {
+    switch (file_kind) {
+      case protocol::FileMessageKind::Offer: {
+        protocol::FileOffer offer{};
+        if (!protocol::DecodeFileOffer(body, &offer)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (file_offer_handler_) {
+          try {
+            file_offer_handler_(offer);
+          } catch (...) {
+          }
+        }
+        return;
+      }
+      case protocol::FileMessageKind::Accept: {
+        protocol::FileAccept accept{};
+        if (!protocol::DecodeFileAccept(body, &accept)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (file_accept_handler_) {
+          try {
+            file_accept_handler_(accept);
+          } catch (...) {
+          }
+        }
+        return;
+      }
+      case protocol::FileMessageKind::Reject: {
+        protocol::FileReject reject{};
+        if (!protocol::DecodeFileReject(body, &reject)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (file_reject_handler_) {
+          try {
+            file_reject_handler_(reject);
+          } catch (...) {
+          }
+        }
+        return;
+      }
+      case protocol::FileMessageKind::Chunk: {
+        protocol::FileChunk chunk{};
+        if (!protocol::DecodeFileChunk(body, &chunk)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (file_chunk_handler_) {
+          try {
+            file_chunk_handler_(chunk);
+          } catch (...) {
+          }
+        }
+        return;
+      }
+      case protocol::FileMessageKind::Done: {
+        protocol::FileDone done{};
+        if (!protocol::DecodeFileDone(body, &done)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (file_done_handler_) {
+          try {
+            file_done_handler_(done);
+          } catch (...) {
+          }
+        }
+        return;
+      }
+      case protocol::FileMessageKind::Cancel: {
+        protocol::FileCancel cancel{};
+        if (!protocol::DecodeFileCancel(body, &cancel)) {
+          ++dropped_messages_;
+          return;
+        }
+        if (file_cancel_handler_) {
+          try {
+            file_cancel_handler_(cancel);
+          } catch (...) {
+          }
+        }
+        return;
+      }
+      case protocol::FileMessageKind::None:
+        break;
+    }
   }
 
   if (root.Find("kind") != nullptr) {

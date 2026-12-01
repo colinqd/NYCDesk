@@ -179,11 +179,17 @@ manifest = "protocol/gen/manifest.json"
 # 20（session.text 增可选 covered_key：同一物理键在两条通道上的去重凭据，由被控端执行）。
 #   没有新增消息、没有改任何既有字段的 wire 名或类型；字段缺省 0 = 不去重 = rev 19 行为 ——
 #   上限随 schema 走，不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
-# 21（session.stats 增编码侧内容判定指标：dirty_block_count / dirty_area_ratio /
-#   dirty_bbox_area_ratio / dirty_regions_count / dirty_motion_score / skipped_frames /
-#   bytes_saved）：全部可选、缺省 0，没有新增消息、没有改任何既有字段的 wire 名或类型，
-#   rev ≤ 20 的对端行为逐字节不变。上限随 schema 走，不是质量线：dup / ratio / metrics
-#   三个阈值本轮一个都没动。
+# 21（两批改动共用同一个 rev，因为都只做"新增可选字段 / 新增消息"，没有改既有 wire）：
+#   a) 内容层可观测（NYCD-72）：session.stats 增 dirty_block_count / dirty_area_ratio /
+#      dirty_bbox_area_ratio / dirty_regions_count / dirty_motion_score / bytes_saved；
+#   b) QoS 五类与链路诊断（NYCD-61）：session.stats 增 capture_fps / content_skip /
+#      encoder_submit_fps / encode_latency_p95_ms / encoder_queue_depth / encoded_kbps /
+#      tx_frames / rx_frames / rx_decode_frames / rx_render_frames / partial_frame_drops /
+#      lost / late_dropped / superseded / idle_ms / adaptive_floor_kbps；
+#   c) 双向文件互传（NYCD-74）：新增六条会话消息（id 26..31）与枚举 FileRejectReason，
+#      文件通道默认关闭（宿主必须 --allow-file-transfer）。
+#   全部可选字段缺省 0，老对端行为逐字节不变。上限随 schema 走，不是质量线：dup / ratio /
+#   metrics 三个阈值本轮一个都没动。
 schema_rev_max = 21
 
 [secret]

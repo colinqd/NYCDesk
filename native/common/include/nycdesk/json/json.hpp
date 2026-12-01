@@ -47,7 +47,13 @@ inline constexpr std::size_t kMaxObjectKeys = 256;
 // 单个数组的元素数上限。
 inline constexpr std::size_t kMaxArrayElements = 4096;
 // 单个字符串解码后的字节上限。
-inline constexpr std::size_t kMaxStringBytes = 64 * 1024;
+//
+// 为什么从 64 KiB 提到 128 KiB（schema_rev 21，文件互传）：bytes 字段在 JSON 上是 base64，
+// 而文件块的上限是 64 KiB 原始字节 —— base64 后是 87384 个字符。按 64 KiB 卡会**静默拒收
+// 一整块数据**（表现为传输在 48 KiB 处断掉，而错误只出现在解析层，离原因很远）。
+// 128 KiB 覆盖最大合法 bytes 字段（64 KiB）并留 50% 余量，同时仍远小于 kMaxInputBytes(1 MiB)，
+// 单字段的内存上界没有被打开。Go 侧 encoding/json 无此字符串上限，三端不会因此分裂。
+inline constexpr std::size_t kMaxStringBytes = 128 * 1024;
 // 报文总字节上限：与 Go `wire.DefaultMaxMessageBytes`（1 MiB）一致，
 // 这样「C++ 能解但 Go 拒收」的分裂不会出现。
 inline constexpr std::size_t kMaxInputBytes = 1024 * 1024;

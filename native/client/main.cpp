@@ -945,6 +945,14 @@ int main(int argc, char** argv) {
       config.frames = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;
     }
+    if (std::strcmp(flag, "--send-file") == 0 && index + 1 < argc) {
+      config.send_file = argv[++index];
+      continue;
+    }
+    if (std::strcmp(flag, "--recv-dir") == 0 && index + 1 < argc) {
+      config.recv_dir = argv[++index];
+      continue;
+    }
     if (std::strcmp(flag, "--receive-sec") == 0 && index + 1 < argc) {
       config.receive_sec = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;

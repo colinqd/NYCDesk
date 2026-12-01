@@ -152,6 +152,52 @@ func (v ControlAction) MarshalJSON() ([]byte, error) {
 	return json.Marshal(string(v))
 }
 
+// FileRejectReason 协议枚举（源 [enums].FileRejectReason）。
+type FileRejectReason string
+
+const (
+	// FileRejectReasonNoSpace NoSpace
+	FileRejectReasonNoSpace FileRejectReason = "NoSpace"
+
+	// FileRejectReasonDenied Denied
+	FileRejectReasonDenied FileRejectReason = "Denied"
+
+	// FileRejectReasonBusy Busy
+	FileRejectReasonBusy FileRejectReason = "Busy"
+
+	// FileRejectReasonTooLarge TooLarge
+	FileRejectReasonTooLarge FileRejectReason = "TooLarge"
+
+	// FileRejectReasonUnsupported Unsupported
+	FileRejectReasonUnsupported FileRejectReason = "Unsupported"
+)
+
+// FileRejectReasonValues 按 schema 声明顺序列出全部取值。
+var FileRejectReasonValues = [...]FileRejectReason{FileRejectReasonNoSpace, FileRejectReasonDenied, FileRejectReasonBusy, FileRejectReasonTooLarge, FileRejectReasonUnsupported}
+
+// Valid 报告取值是否属于 FileRejectReason（零值 "" 不合法）。
+func (v FileRejectReason) Valid() bool {
+	switch v {
+	case FileRejectReasonNoSpace, FileRejectReasonDenied, FileRejectReasonBusy, FileRejectReasonTooLarge, FileRejectReasonUnsupported:
+		return true
+	}
+	return false
+}
+
+// ParseFileRejectReason 把 wire 字符串解析为 FileRejectReason；未知取值返回 false。
+func ParseFileRejectReason(s string) (FileRejectReason, bool) {
+	v := FileRejectReason(s)
+	return v, v.Valid()
+}
+
+// MarshalJSON 把零值写成首个声明成员（FileRejectReasonNoSpace），保证 wire 上永远是合法枚举值。
+func (v FileRejectReason) MarshalJSON() ([]byte, error) {
+	if v == "" {
+		v = FileRejectReasonNoSpace
+	}
+	return json.Marshal(string(v))
+}
+
 // InputKind 协议枚举（源 [enums].InputKind）。
 type InputKind string
 

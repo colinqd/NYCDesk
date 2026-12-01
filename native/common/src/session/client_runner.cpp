@@ -156,24 +156,9 @@ Status FrameToBgra(const media::DecodedFrame& frame, std::vector<std::uint8_t>* 
 // 收满 N 帧的端到端接收路径：媒体包 → VideoReceiver 组帧 → 解码 → 落盘/比较。
 Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, Clock& clock) {
   log::EventSink event_sink(std::cout);
-  const std::uint64_t wait_start_ms = NowMs(clock);
-  while (channel.state() != transport::ChannelState::Open) {
-    const Status ticked = channel.Tick(NowMs(clock));
-    if (ticked == Status::PinMismatch || ticked == Status::ChainIncomplete) {
-      // 桌面常驻会话也走这条路径：身份类错误必须当场返回，
-      // 而不是等到 timeout 抛一个"等待连接超时"（那会把证书问题伪装成网络问题）。
-      std::fprintf(stderr, "client: 对端身份校验失败（%s），停止重连\n", StatusName(ticked));
-      return ticked;
-    }
-    if (channel.state() == transport::ChannelState::Closed) {
-      std::fprintf(stderr, "client: 通道已关闭，无法接收视频\n");
-      return Status::IoError;
-    }
-    if (NowMs(clock) - wait_start_ms > config.timeout_ms) {
-      std::fprintf(stderr, "client: 等待连接超时\n");
-      return Status::Timeout;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  const Status opened = WaitForSessionOpen(channel, clock, config.timeout_ms);
+  if (!IsOk(opened)) {
+    return opened;
   }
 
   // 走到这里才叫「连上了」：通道已 Open，且（配置了码时）SRP 已在 RunClient 里通过。
@@ -788,6 +773,28 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
 
 }  // namespace
 
+Status WaitForSessionOpen(transport::Channel& channel, Clock& clock, std::uint32_t timeout_ms) {
+  const std::uint64_t start_ms = NowMs(clock);
+  while (channel.state() != transport::ChannelState::Open) {
+    const Status ticked = channel.Tick(NowMs(clock));
+    if (ticked == Status::PinMismatch || ticked == Status::ChainIncomplete) {
+      // 身份类错误是**终态**：退避重连只会把它洗成"连接超时"（NYCD-34 的教训）。
+      std::fprintf(stderr, "client: 对端身份校验失败（%s），停止重连\n", StatusName(ticked));
+      return ticked;
+    }
+    if (channel.state() == transport::ChannelState::Closed) {
+      std::fprintf(stderr, "client: 通道已关闭，无法开始会话\n");
+      return Status::IoError;
+    }
+    if (NowMs(clock) - start_ms > timeout_ms) {
+      std::fprintf(stderr, "client: 等待连接超时\n");
+      return Status::Timeout;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return Status::Ok;
+}
+
 Status RunClient(const ClientConfig& config) {
   SteadyClock clock;
   log::EventSink event_sink(std::cout);
@@ -869,6 +876,12 @@ Status RunClient(const ClientConfig& config) {
     log::Event started("session.start");
     started.Role("client").Transport(config.tls.enabled ? "tls" : "tcp").SessionId(config.session_id);
     event_sink.Write(started);
+  }
+
+  // 文件互传模式（schema_rev 21）：--send-file / --recv-dir 是显式请求，优先于视频接收与回声。
+  // 三者都是"这条会话接下来做什么"的选择，同时给出时按这个顺序取，不静默叠加行为。
+  if (!config.send_file.empty() || !config.recv_dir.empty()) {
+    return RunFileClient(config, *channel, clock);
   }
 
   // P1-5 会话端到端：收帧模式与 Input 回声模式互斥（--frames / --receive-sec 明确要求视频接收）。

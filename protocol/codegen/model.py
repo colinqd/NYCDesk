@@ -52,7 +52,12 @@ BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 
 #   * 拥塞自适应（schema_rev 18）：video_feedback(25)。为什么是**新消息**而不是给 stats
 #     加字段：stats 是状态快照（被控端→主控端「我现在怎样」），它是测量（主控端→被控端
 #     「我实际收到多少」）。方向、频率、语义都不同，塞进一条会让「谁在说」不可判。
-SESSION_COUNT = 25
+#   * 文件互传（schema_rev 21）：file_offer(26) / file_accept(27) / file_reject(28) /
+#     file_chunk(29) / file_done(30) / file_cancel(31)。为什么是六条而不是一条通用
+#     "file" 消息：六个动作的必填字段完全不同（offer 要 size+sha、chunk 要 offset+data+crc、
+#     accept 要窗口），合成一条会让「这条到底是请求还是数据」靠字段是否存在来猜 —— 正是
+#     protocol_dispatch.hpp 文件头记录过的那种判别漂移。
+SESSION_COUNT = 31
 # 信令消息 id 101..112：7 条请求/推送（register/lookup/connect/candidate/relay/ping/error）
 # + 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/ping_reply）。
 # 数量只在这里声明一次：validate() 用它拦截「漏加 / 多加了消息但没改计数」的漂移。

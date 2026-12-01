@@ -14,6 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string_view>
 
 #include "nycdesk/common/bytes.hpp"
@@ -25,6 +26,26 @@ using Sha256Digest = std::array<std::uint8_t, 32>;
 using Sha1Digest = std::array<std::uint8_t, 20>;
 
 Sha256Digest Sha256(ByteSpan input);
+
+// 增量 SHA-256：文件传输必须边收边算（整文件一次读进内存正是大文件不能做的事）。
+// 为什么不把内部流式实现搬到头文件：状态与分块逻辑属于实现细节，头文件只留四个操作。
+// Finish 之后对象不可再用（用后即弃；再次 Update 属于调用方违约，不做额外保护）。
+class Sha256Hasher {
+ public:
+  Sha256Hasher();
+  ~Sha256Hasher();
+  Sha256Hasher(Sha256Hasher&& other) noexcept;
+  Sha256Hasher& operator=(Sha256Hasher&& other) noexcept;
+  Sha256Hasher(const Sha256Hasher&) = delete;
+  Sha256Hasher& operator=(const Sha256Hasher&) = delete;
+
+  void Update(ByteSpan input);
+  Sha256Digest Finish();
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
 Sha1Digest Sha1(ByteSpan input);
 
 // HMAC 的块长：SHA-256 / SHA-1 都是 64 字节；超长 key 先做一次哈希（RFC 2104）。

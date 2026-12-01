@@ -17,6 +17,7 @@
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/protocol_gen.hpp"
+#include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/relay.hpp"
@@ -330,6 +331,14 @@ struct ClientConfig {
   // 运行在会话线程，回调内不得阻塞。
   std::function<void(std::uint32_t)> on_input_rtt_ms;
 
+  // ---- 文件互传（schema_rev 21）----
+  // 非空：会话建立后把这份文件发给宿主（client → host），发完即退出（e2e/诊断口径）。
+  std::string send_file;
+  // 非空：接受宿主发来的文件并落到这个目录，接到第一份并校验成功即退出。
+  // 空 = 不接受（默认拒绝，与宿主 --allow-file-transfer 同一哲学）。
+  std::string recv_dir;
+  std::uint64_t file_max_bytes{session::kFileMaxBytes};
+
   // 会话真的建立起来了（通道已 Open，且配置了码时 SRP 已通过）。
   //
   // 为什么需要它（COL-77）：桌面壳原先只能看「会话线程启动了没有」+ 一段固定宽限期。
@@ -341,6 +350,14 @@ struct ClientConfig {
 
 // 返回 Ok = N 条全部按序收回；Timeout = 整轮超时；其余为致命错误。
 Status RunClient(const ClientConfig& config);
+
+// 等通道 Open（含身份类错误的短路）。视频接收与文件模式共用同一段等待逻辑：
+// 各写一份的代价是"其中一条路径忘了拒绝 pin 不匹配"，而那种错会被退避重连洗成超时。
+Status WaitForSessionOpen(transport::Channel& channel, Clock& clock, std::uint32_t timeout_ms);
+
+// 文件互传模式（与回声/视频接收互斥）：--send-file 与/或 --recv-dir。
+// channel 必须是已由 RunClient 建好（含 TLS/SRP）的那一条；本函数不拨号。
+Status RunFileClient(const ClientConfig& config, transport::Channel& channel, Clock& clock);
 
 }  // namespace session
 }  // namespace nycdesk

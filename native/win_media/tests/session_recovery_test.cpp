@@ -40,21 +40,31 @@
 #include <winsock2.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
 #include "nycdesk/media/decoder.hpp"
 #include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/file_transfer.hpp"
 #include "nycdesk/session/host_runner.hpp"
+#include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/relay.hpp"
+#include "nycdesk/transport/send_queue.hpp"
 
 namespace {
 
@@ -290,7 +300,8 @@ struct RunningHost {
 };
 
 std::unique_ptr<RunningHost> StartHost(nycdesk::media::CaptureBackend* capture, std::uint16_t port,
-                                       std::uint16_t fps) {
+                                       std::uint16_t fps,
+                                       const std::function<void(nycdesk::session::HostConfig&)>& tweak = {}) {
   auto host = std::make_unique<RunningHost>();
   nycdesk::session::HostConfig config;
   std::snprintf(config.bind_addr, sizeof(config.bind_addr), "127.0.0.1");
@@ -304,6 +315,9 @@ std::unique_ptr<RunningHost> StartHost(nycdesk::media::CaptureBackend* capture, 
   config.capture_preferred = CaptureLevel::GdiDesktop;
   config.capture_ladder.push_back(CaptureLevel::GdiDesktop);
   config.stop_requested = &host->stop;
+  if (tweak) {
+    tweak(config);
+  }
   RunningHost* raw = host.get();
   raw->thread = std::thread([raw, config]() { raw->status = nycdesk::session::RunHost(config); });
   return host;
@@ -465,16 +479,312 @@ void RunStaticHeartbeatCase() {
               resumed, keyframes, capture.inits(), capture.frames());
 }
 
-int main() {
+// ---------------------------------------------------------------------------
+// 用例 5：传 100 MB 文件期间，输入与视频还活着（schema_rev 21 的劣化判据）
+// ---------------------------------------------------------------------------
+//
+// 要证的不是"文件能传完"（那是 e2e 的事），而是**另外两条通道没被文件和视频挤死**：
+//   * 鼠标（Input.reliable）队列 P95 延迟相对空闲时劣化 <= 20%；
+//   * 30 fps 的视频在传文件期间仍然持续出帧（帧间隔如实报，不断言上限 —— 文件让路给
+//     视频的粒度是 8 块/轮，链路上必然看到抖动，把抖动断言成常数就是假验收）。
+//
+// 为什么必须在这个二进制里：被测对象是 host_runner + 客户端会话循环 + 真 MF 编码器 +
+// 真回环。任何一环换成假对象，"文件把视频饿死"这类问题就测不出来。
+// 输入只入队不注入（宿主带 echo_only）：这条用例绝不碰用户真实桌面。
+//
+// 两段窗口用**两个不同的 SendQueue**：延迟百分位在一个环形采样窗口里滚动，
+// 混用它就分不出"空闲"和"传文件"的差别 —— 而那正是要看的东西。
+
+namespace fs = std::filesystem;
+
+constexpr std::uint64_t kInterferenceFileBytes = 100ull * 1024ull * 1024ull;
+constexpr std::uint64_t kInterferenceIdleMs = 3000;
+constexpr std::uint64_t kInterferenceBudgetMs = 180000;
+constexpr std::uint64_t kInterferenceInputMs = 8;  // 125 Hz：接近真实鼠标采样上限
+// 亚毫秒数字上的"<=1.2 倍"没有统计意义（空闲 P95 可能是 30 us，抖一下就是两倍），
+// 所以断言取「1.2 x 空闲」与 2 ms 里**更宽**的那个。2 ms 是"用户还指得准"的经验上限。
+constexpr std::uint64_t kInterferenceInputFloorUs = 2000;
+
+std::uint64_t Percentile95(std::vector<std::uint64_t> values) {
+  if (values.empty()) {
+    return 0;
+  }
+  std::sort(values.begin(), values.end());
+  // (std::min)：windows.h 的 min 宏会把 std::min( 拆成 std::( —— MSVC /W4 直接报 C2589。
+  return values[(std::min)(values.size() * 95u / 100u, values.size() - 1)];
+}
+
+void WritePatternFile(const std::string& path, std::uint64_t size) {
+  std::vector<std::uint8_t> block(1024u * 1024u);
+  for (std::size_t index = 0; index < block.size(); ++index) {
+    block[index] = static_cast<std::uint8_t>((index * 31u) % 251u);
+  }
+  std::ofstream out(fs::u8path(path), std::ios::binary | std::ios::trunc);
+  std::uint64_t written = 0;
+  while (written < size) {
+    const std::size_t take =
+        static_cast<std::size_t>((std::min<std::uint64_t>)(block.size(), size - written));
+    out.write(reinterpret_cast<const char*>(block.data()), static_cast<std::streamsize>(take));
+    written += take;
+  }
+  out.flush();
+}
+
+struct LoadMetrics {
+  std::uint64_t idle_input_p95_us{0};
+  std::uint64_t load_input_p95_us{0};
+  std::uint64_t load_file_p95_us{0};
+  std::uint64_t idle_frame_p95_ms{0};
+  std::uint64_t load_frame_p95_ms{0};
+  std::uint64_t idle_frames{0};
+  std::uint64_t load_frames{0};
+  std::uint64_t idle_inputs{0};
+  std::uint64_t load_inputs{0};
+  std::uint64_t load_seconds{0};
+  bool file_done{false};
+  bool file_ok{false};
+  std::string file_error;
+};
+
+// 客户端循环刻意照抄 RunFileClient 的形状（Pump -> sender.Pump -> queue.Pump -> 睡 1 ms）：
+// "输入会不会被文件块堵住"取决于这个循环的真实节拍，而不是某个理想的调度器。
+LoadMetrics RunLoadedClient(std::uint16_t port, const std::string& source) {
+  LoadMetrics metrics;
+  nycdesk::SteadyClock clock;
+  nycdesk::transport::Endpoint endpoint;
+  std::snprintf(endpoint.host, sizeof(endpoint.host), "127.0.0.1");
+  endpoint.port = port;
+  nycdesk::transport::SessionTlsConfig tls;
+  tls.enabled = false;  // 回环明文：这里验的是通道间互相劣化，不是传输加密
+  const nycdesk::transport::RelayEndpoint relay;
+  const std::uint32_t connect_timeout_ms = 8000;
+  auto dial = [endpoint, connect_timeout_ms, tls, relay](nycdesk::transport::Socket** out) -> Status {
+    return nycdesk::transport::DialSessionOrRelay(endpoint, relay, tls, connect_timeout_ms, out);
+  };
+  std::unique_ptr<nycdesk::transport::Channel> channel = nycdesk::transport::MakeMessageChannel(
+      dial, nycdesk::transport::ChannelConfig{}, clock);
+  const Status opened = nycdesk::session::WaitForSessionOpen(*channel, clock, 8000);
+  if (!nycdesk::IsOk(opened)) {
+    metrics.file_error = std::string("dial:") + nycdesk::StatusName(opened);
+    return metrics;
+  }
+
+  nycdesk::transport::SendQueue idle_queue(*channel, clock, nycdesk::transport::SendQueueConfig{});
+  nycdesk::transport::SendQueue load_queue(*channel, clock, nycdesk::transport::SendQueueConfig{});
+  nycdesk::session::PeerSessionConfig session_config;
+  session_config.local_role = nycdesk::protocol::Role::Client;
+  session_config.auto_active = true;
+  session_config.grant_required = false;
+  nycdesk::session::PeerSession session(*channel, clock, session_config);
+  session.SetSendQueue(&idle_queue);
+
+  nycdesk::session::FileTransferSender sender(load_queue, clock);
+  sender.set_result_handler([&metrics](const nycdesk::session::FileSendResult& result) {
+    metrics.file_done = true;
+    metrics.file_ok = result.ok;
+    metrics.file_error = result.error;
+  });
+  // 必须有这一行：peer_session 只负责把六条消息分流到"注册过的回调"上，
+  // 没有 WireFileTransferHandlers 时 accept 会被静默丢掉（第一版本用例就是这么红的：
+  // 客户端收得到 accept，但 file_accept_handler_ 是空的，于是永远停在 Offering）。
+  nycdesk::session::FileReceivePolicy receiver_policy;
+  receiver_policy.enabled = false;  // 本用例只发不收
+  nycdesk::session::FileTransferReceiver receiver(load_queue, clock, receiver_policy);
+  nycdesk::session::WireFileTransferHandlers(session, sender, receiver);
+
+  std::uint32_t input_seq = 0;
+  std::vector<std::uint64_t> idle_frames;
+  std::vector<std::uint64_t> load_frames;
+  std::vector<std::uint8_t> assembled;
+  nycdesk::protocol::MediaHeader header{};
+  const auto drain_frames = [&](std::vector<std::uint64_t>* into) {
+    while (session.TakeFrame("host_to_client", &assembled, &header)) {
+      into->push_back(NowMs());
+    }
+  };
+  // 输入怎么进队列：SendInput 会先查 session.grant 的租约，而租约由真正的控制端
+  // （UI/FFI 那一层）建立，本用例不建它 —— 直接按 SendInput 的同一编码把消息投进
+  // Reliable 类。被测对象是「队列在文件块面前的优先级」，租约判定是一次内存查表，
+  // 不在这条判据里；这样也避免把 grant 语义偷偷测成别的东西。
+  const auto inject_input = [&](nycdesk::transport::SendQueue& queue) {
+    nycdesk::protocol::Input message{};
+    message.kind = nycdesk::protocol::InputKind::MouseMove;
+    message.seq = input_seq++;
+    // 生产者（主控端 UI）写的就是 x_norm/y_norm：夹具必须照生产者的字段造数据。
+    message.x_norm = static_cast<std::uint16_t>(32000u + (message.seq * 97u) % 640u);
+    message.y_norm = static_cast<std::uint16_t>(32000u + (message.seq * 53u) % 480u);
+    const std::string body = nycdesk::protocol::EncodeInput(message);
+    (void)queue.Send(nycdesk::transport::SendClass::Reliable,
+                     nycdesk::MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()),
+                                       body.size()));
+    // 入队后立刻泵一次：本用例要量的是「队列把输入插到文件块前面」的决定有多快，
+    // 而不是本线程 sleep(1ms) 在 Windows 上实际是 15.6ms 这件事（默认计时器粒度）。
+    // 不泵的话 P95 会被那个量子整除成 15ms 量级，判据就永远量不出来。
+    (void)queue.Pump();
+  };
+
+  std::uint64_t next_input_ms = 0;
+  const std::uint64_t idle_start_ms = NowMs();
+  while (NowMs() - idle_start_ms < kInterferenceIdleMs) {
+    (void)session.Pump();
+    (void)idle_queue.Pump();
+    drain_frames(&idle_frames);
+    const std::uint64_t now_ms = NowMs();
+    if (now_ms >= next_input_ms) {
+      inject_input(idle_queue);
+      next_input_ms = now_ms + kInterferenceInputMs;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (channel->state() == nycdesk::transport::ChannelState::Closed) {
+      break;
+    }
+  }
+  metrics.idle_input_p95_us = idle_queue.stats().reliable.delay_p95_us;
+  metrics.idle_inputs = idle_queue.stats().reliable.messages_sent;
+  metrics.idle_frames = idle_frames.size();
+  {
+    std::vector<std::uint64_t> intervals;
+    for (std::size_t index = 1; index < idle_frames.size(); ++index) {
+      intervals.push_back(idle_frames[index] - idle_frames[index - 1]);
+    }
+    metrics.idle_frame_p95_ms = Percentile95(intervals);
+  }
+
+  session.SetSendQueue(&load_queue);
+  const Status offered = sender.Offer(source, nycdesk::session::FileDirection::ClientToHost);
+  if (!nycdesk::IsOk(offered)) {
+    metrics.file_error = std::string("offer:") + nycdesk::StatusName(offered);
+    return metrics;
+  }
+  const std::uint64_t load_start_ms = NowMs();
+  while (!metrics.file_done && NowMs() - load_start_ms < kInterferenceBudgetMs) {
+    (void)session.Pump();
+    (void)sender.Pump();
+    (void)load_queue.Pump();
+    drain_frames(&load_frames);
+    const std::uint64_t now_ms = NowMs();
+    if (now_ms >= next_input_ms) {
+      inject_input(load_queue);
+      next_input_ms = now_ms + kInterferenceInputMs;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (channel->state() == nycdesk::transport::ChannelState::Closed) {
+      break;
+    }
+  }
+  metrics.load_seconds = (NowMs() - load_start_ms) / 1000u;
+  metrics.load_input_p95_us = load_queue.stats().reliable.delay_p95_us;
+  metrics.load_inputs = load_queue.stats().reliable.messages_sent;
+  metrics.load_file_p95_us = load_queue.stats().file.delay_p95_us;
+  metrics.load_frames = load_frames.size();
+  {
+    std::vector<std::uint64_t> intervals;
+    for (std::size_t index = 1; index < load_frames.size(); ++index) {
+      intervals.push_back(load_frames[index] - load_frames[index - 1]);
+    }
+    metrics.load_frame_p95_ms = Percentile95(intervals);
+  }
+
+  // 收尾说 Bye 再排空 300 ms：TCP 在接收缓冲非空时 close 会发 RST，把在途消息冲掉，
+  // 宿主会把正常收工记成错误（视频路径踩过同一个坑，这里照抄它的收尾）。
+  nycdesk::protocol::Bye bye;
+  bye.code = "interference_done";
+  (void)session.SendBye(bye);
+  const std::uint64_t bye_ms = NowMs();
+  std::vector<std::uint8_t> leftover;
+  while (NowMs() - bye_ms < 300) {
+    (void)session.Pump();
+    (void)load_queue.Pump();
+    while (channel->PollMessage(&leftover) == Status::Ok) {
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  channel->Close();
+  return metrics;
+}
+
+void RunFileInterferenceCase() {
+  std::error_code error;
+  const fs::path root =
+      fs::temp_directory_path(error) / "nycdesk-ft-interference" /
+      std::to_string(static_cast<unsigned long long>(
+          std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directories(root / "recv", error);
+  const std::string source = (root / "source.bin").u8string();
+  WritePatternFile(source, kInterferenceFileBytes);
+
+  CaptureScript script;
+  ScriptedCapture capture(script);  // 会动的桌面：静止会被跳帧，测不出视频负载
+  const std::uint16_t port = ReserveFreePort();
+  CHECK(port != 0);
+  if (port == 0) {
+    fs::remove_all(root, error);
+    return;
+  }
+  auto host = StartHost(&capture, port, 30, [&](nycdesk::session::HostConfig& config) {
+    config.allow_file_transfer = true;
+    config.file_recv_dir = (root / "recv").u8string();
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+  const LoadMetrics metrics = RunLoadedClient(port, source);
+  StopHost(host);
+  fs::remove_all(root, error);
+
+  CHECK(metrics.file_done);
+  CHECK(metrics.file_ok);
+  if (!metrics.file_ok) {
+    std::fprintf(stderr, "file transfer failed: %s\n", metrics.file_error.c_str());
+  }
+  // 空闲窗口里必须真的有输入消息走完 enqueue -> Channel（否则 p95 = 0 是"没测到"，
+  // 不是"没有劣化"）——「没有坏东西」的断言必须配一条「好东西存在」的断言。
+  CHECK(metrics.idle_inputs > 100);
+  CHECK(metrics.load_inputs > 100);
+  const std::uint64_t input_budget_us = (std::max<std::uint64_t>)(
+      metrics.idle_input_p95_us * 12u / 10u, kInterferenceInputFloorUs);
+  CHECK(metrics.load_input_p95_us <= input_budget_us);
+  CHECK(metrics.idle_frames >= 10);
+  CHECK(metrics.load_frames >= 10);
+  std::printf(
+      "[interference] file=%s seconds=%llu input_p95_us idle=%llu load=%llu budget=%llu "
+      "file_p95_us=%llu inputs idle=%llu load=%llu frames idle=%llu load=%llu "
+      "frame_p95_ms idle=%llu load=%llu\n",
+      metrics.file_ok ? "ok" : "failed",
+      static_cast<unsigned long long>(metrics.load_seconds),
+      static_cast<unsigned long long>(metrics.idle_input_p95_us),
+      static_cast<unsigned long long>(metrics.load_input_p95_us),
+      static_cast<unsigned long long>(input_budget_us),
+      static_cast<unsigned long long>(metrics.load_file_p95_us),
+      static_cast<unsigned long long>(metrics.idle_inputs),
+      static_cast<unsigned long long>(metrics.load_inputs),
+      static_cast<unsigned long long>(metrics.idle_frames),
+      static_cast<unsigned long long>(metrics.load_frames),
+      static_cast<unsigned long long>(metrics.idle_frame_p95_ms),
+      static_cast<unsigned long long>(metrics.load_frame_p95_ms));
+}
+
+int main(int argc, char** argv) {
   WSADATA wsa{};
   if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
     std::fprintf(stderr, "WSAStartup failed\n");
     return 1;
   }
-  RunStickyCaptureCase();
-  RunResizeCase();
-  RunEncoderFaultCase();
-  RunStaticHeartbeatCase();
+  // --only=interference：让"传文件时的劣化"在 ctest 里是一条独立证据，
+  // 而不是混在四个捕获恢复用例的输出里（默认跑前四条，与既有 ctest 的耗时一致）。
+  bool only_interference = false;
+  for (int index = 1; index < argc; ++index) {
+    if (std::strcmp(argv[index], "--only=interference") == 0) {
+      only_interference = true;
+    }
+  }
+  if (only_interference) {
+    RunFileInterferenceCase();
+  } else {
+    RunStickyCaptureCase();
+    RunResizeCase();
+    RunEncoderFaultCase();
+    RunStaticHeartbeatCase();
+  }
   ::WSACleanup();
   if (g_failures == 0) {
     std::printf("session_recovery: PASS\n");

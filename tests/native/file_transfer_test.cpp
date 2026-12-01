@@ -1,0 +1,580 @@
+// 文件互传核心单测：分块边界、CRC、sha256、取消、断点续传、重名后缀、磁盘满。
+//
+// 全部在内存里闭环：一个 CollectSink 收"已编码消息"，测试把它解回协议结构再喂给对端
+// 状态机。不起网络、不 sleep，所以它能钉住"窗口/续传/删除 .part"这些纯逻辑。
+
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "mini_test.hpp"
+#include "nycdesk/common/crc32c.hpp"
+#include "nycdesk/crypto/sha2.hpp"
+#include "nycdesk/json/json.hpp"
+#include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/protocol_dispatch.hpp"
+#include "nycdesk/session/file_transfer.hpp"
+#include "nycdesk/transport/send_queue.hpp"
+
+namespace {
+
+namespace fs = std::filesystem;
+
+using nycdesk::ByteSpan;
+using nycdesk::FakeClock;
+using nycdesk::MakeSpan;
+using nycdesk::Status;
+using nycdesk::protocol::FileMessageKind;
+using nycdesk::session::FileReceivePolicy;
+using nycdesk::session::FileReceiveResult;
+using nycdesk::session::FileSendResult;
+using nycdesk::session::FileTransferReceiver;
+using nycdesk::session::FileTransferSender;
+using nycdesk::session::PartFileSink;
+using nycdesk::transport::MessageSink;
+using nycdesk::transport::SendClass;
+
+// 测试专用临时目录：名字带唯一后缀，析构时整棵树删掉（失败路径也一样）。
+class TempDirectory {
+ public:
+  explicit TempDirectory(const char* tag) {
+    static unsigned counter = 0;
+    std::error_code error;
+    path_ = fs::temp_directory_path(error) / "nycdesk-ft-tests" /
+            (std::string(tag) + "-" + std::to_string(++counter) + "-" +
+             std::to_string(static_cast<unsigned long long>(
+                 std::chrono::steady_clock::now().time_since_epoch().count())));
+    fs::create_directories(path_, error);
+  }
+  ~TempDirectory() {
+    std::error_code error;
+    fs::remove_all(path_, error);
+  }
+  TempDirectory(const TempDirectory&) = delete;
+  TempDirectory& operator=(const TempDirectory&) = delete;
+
+  const fs::path& path() const { return path_; }
+  std::string string() const { return path_.u8string(); }
+
+ private:
+  fs::path path_;
+};
+
+std::vector<std::uint8_t> Pattern(std::size_t size, std::uint8_t seed) {
+  std::vector<std::uint8_t> out(size);
+  for (std::size_t index = 0; index < size; ++index) {
+    out[index] = static_cast<std::uint8_t>(seed + (index * 31u) % 251u);
+  }
+  return out;
+}
+
+void WriteFile(const fs::path& path, const std::vector<std::uint8_t>& bytes) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char*>(bytes.data()),
+            static_cast<std::streamsize>(bytes.size()));
+}
+
+std::vector<std::uint8_t> ReadFile(const std::string& path) {
+  std::ifstream in(fs::u8path(path), std::ios::binary);
+  return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in),
+                                   std::istreambuf_iterator<char>());
+}
+
+class CollectSink final : public MessageSink {
+ public:
+  struct Item {
+    SendClass cls;
+    std::string body;
+  };
+
+  Status Send(SendClass cls, ByteSpan payload) override {
+    items.push_back(Item{cls, std::string(reinterpret_cast<const char*>(payload.data),
+                                          payload.size)});
+    return Status::Ok;
+  }
+
+  std::vector<Item> Take() {
+    std::vector<Item> out = std::move(items);
+    items.clear();
+    return out;
+  }
+
+  std::vector<Item> items;
+};
+
+// 把一条消息解回协议结构并交给接收端。
+void DeliverOneToReceiver(const CollectSink::Item& item, FileTransferReceiver& receiver) {
+  nycdesk::json::Value root;
+  if (!nycdesk::IsOk(nycdesk::json::Parse(item.body, &root))) {
+    return;
+  }
+  switch (nycdesk::protocol::ClassifyFileMessage(root)) {
+    case FileMessageKind::Offer: {
+      nycdesk::protocol::FileOffer offer{};
+      if (nycdesk::protocol::DecodeFileOffer(item.body, &offer)) {
+        receiver.OnOffer(offer);
+      }
+      break;
+    }
+    case FileMessageKind::Chunk: {
+      nycdesk::protocol::FileChunk chunk{};
+      if (nycdesk::protocol::DecodeFileChunk(item.body, &chunk)) {
+        receiver.OnChunk(chunk);
+      }
+      break;
+    }
+    case FileMessageKind::Done: {
+      nycdesk::protocol::FileDone done{};
+      if (nycdesk::protocol::DecodeFileDone(item.body, &done)) {
+        receiver.OnDone(done);
+      }
+      break;
+    }
+    case FileMessageKind::Cancel: {
+      nycdesk::protocol::FileCancel cancel{};
+      if (nycdesk::protocol::DecodeFileCancel(item.body, &cancel)) {
+        receiver.OnCancel(cancel);
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+void DeliverToReceiver(std::vector<CollectSink::Item> items, FileTransferReceiver& receiver) {
+  for (const CollectSink::Item& item : items) {
+    DeliverOneToReceiver(item, receiver);
+  }
+}
+
+void DeliverToSender(std::vector<CollectSink::Item> items, FileTransferSender& sender) {
+  for (const CollectSink::Item& item : items) {
+    nycdesk::json::Value root;
+    if (!nycdesk::IsOk(nycdesk::json::Parse(item.body, &root))) {
+      continue;
+    }
+    switch (nycdesk::protocol::ClassifyFileMessage(root)) {
+      case FileMessageKind::Accept: {
+        nycdesk::protocol::FileAccept accept{};
+        if (nycdesk::protocol::DecodeFileAccept(item.body, &accept)) {
+          sender.OnAccept(accept);
+        }
+        break;
+      }
+      case FileMessageKind::Reject: {
+        nycdesk::protocol::FileReject reject{};
+        if (nycdesk::protocol::DecodeFileReject(item.body, &reject)) {
+          sender.OnReject(reject);
+        }
+        break;
+      }
+      case FileMessageKind::Cancel: {
+        nycdesk::protocol::FileCancel cancel{};
+        if (nycdesk::protocol::DecodeFileCancel(item.body, &cancel)) {
+          sender.OnCancel(cancel);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}
+
+struct TransferOutcome {
+  FileSendResult send;
+  FileReceiveResult receive;
+  bool send_done{false};
+  bool receive_done{false};
+  std::uint64_t chunks_before_stop{0};
+};
+
+// 一次内存内的完整传输。stop_after_chunks >= 0 时在收到这么多块后**直接丢掉两端对象**
+// （等价于发送进程被杀），用于断点续传用例。
+TransferOutcome RunTransfer(const std::string& source, const std::string& directory,
+                            std::unique_ptr<PartFileSink> sink, int stop_after_chunks) {
+  FakeClock clock;
+  CollectSink to_receiver;
+  CollectSink to_sender;
+  TransferOutcome outcome;
+  {
+    FileTransferSender sender(to_receiver, clock);
+    FileReceivePolicy policy;
+    policy.enabled = true;
+    policy.directory = directory;
+    FileTransferReceiver receiver(to_sender, clock, policy, std::move(sink));
+    sender.set_result_handler([&outcome](const FileSendResult& result) {
+      outcome.send = result;
+      outcome.send_done = true;
+    });
+    receiver.set_result_handler([&outcome](const FileReceiveResult& result) {
+      outcome.receive = result;
+      outcome.receive_done = true;
+    });
+    if (!nycdesk::IsOk(sender.Offer(source, nycdesk::session::FileDirection::ClientToHost))) {
+      outcome.send.error = "offer_failed";
+      outcome.send_done = true;
+      return outcome;
+    }
+    for (int iteration = 0; iteration < 200000; ++iteration) {
+      (void)sender.Pump();
+      // 按条投递：stop_after_chunks 要能停在"收了几块但还没收完"的那一刻。
+      for (const CollectSink::Item& item : to_receiver.Take()) {
+        DeliverOneToReceiver(item, receiver);
+        if (stop_after_chunks >= 0 &&
+            receiver.stats().chunks >= static_cast<std::uint64_t>(stop_after_chunks)) {
+          outcome.chunks_before_stop = receiver.stats().chunks;
+          return outcome;  // 两个对象在这里析构：.part 留在磁盘上，正是"进程被杀"的形态
+        }
+      }
+      DeliverToSender(to_sender.Take(), sender);
+      if (outcome.send_done && outcome.receive_done) {
+        break;
+      }
+    }
+  }
+  return outcome;
+}
+
+// 只在写失败时返回 IoError 的落盘后端：磁盘满必须真的发生，而不是"填满真磁盘"。
+class FailingSink final : public PartFileSink {
+ public:
+  explicit FailingSink(std::uint64_t fail_after) : fail_after_(fail_after) {}
+
+  Status Open(const std::string& path, std::uint64_t* size) override {
+    path_ = path;
+    out_.open(fs::u8path(path), std::ios::binary | std::ios::out | std::ios::trunc);
+    if (!out_.is_open()) {
+      return Status::IoError;
+    }
+    if (size != nullptr) {
+      *size = 0;
+    }
+    return Status::Ok;
+  }
+
+  Status Write(ByteSpan data) override {
+    if (written_ >= fail_after_) {
+      return Status::IoError;
+    }
+    if (!out_.is_open() || nycdesk::IsEmpty(data)) {
+      return Status::IoError;
+    }
+    out_.write(reinterpret_cast<const char*>(data.data),
+               static_cast<std::streamsize>(data.size));
+    out_.flush();
+    if (!out_) {
+      return Status::IoError;
+    }
+    written_ += data.size;
+    return Status::Ok;
+  }
+
+  void Close() override {
+    if (out_.is_open()) {
+      out_.flush();
+      out_.close();
+    }
+  }
+
+  void Remove(const std::string& path) override {
+    Close();
+    std::error_code error;
+    fs::remove(fs::u8path(path), error);
+  }
+
+ private:
+  std::uint64_t fail_after_;
+  std::uint64_t written_{0};
+  std::string path_;
+  std::ofstream out_;
+};
+
+}  // namespace
+
+TEST(crc32c_known_vectors) {
+  // RFC 3720 附录 B.4 的检查值：CRC32C("123456789") = 0xE3069283。
+  const std::string text = "123456789";
+  const std::uint32_t value =
+      nycdesk::Crc32c(MakeSpan(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+  CHECK_EQ(value, static_cast<std::uint32_t>(0xE3069283u));
+  CHECK_EQ(nycdesk::Crc32c(ByteSpan{}), static_cast<std::uint32_t>(0));
+  const std::vector<std::uint8_t> zeros(1024, 0);
+  CHECK_NE(nycdesk::Crc32c(MakeSpan(zeros.data(), zeros.size())), static_cast<std::uint32_t>(0));
+}
+
+TEST(file_transfer_unsafe_names_rejected) {
+  CHECK(!nycdesk::session::IsSafeFileName(""));
+  CHECK(!nycdesk::session::IsSafeFileName(".."));
+  CHECK(!nycdesk::session::IsSafeFileName("../evil.exe"));
+  CHECK(!nycdesk::session::IsSafeFileName("C:\\Windows\\evil.dll"));
+  CHECK(!nycdesk::session::IsSafeFileName("a/b.txt"));
+  CHECK(!nycdesk::session::IsSafeFileName("CON"));
+  CHECK(!nycdesk::session::IsSafeFileName("con.txt"));
+  CHECK(!nycdesk::session::IsSafeFileName("LPT9.log"));
+  CHECK(!nycdesk::session::IsSafeFileName("trailing."));
+  CHECK(!nycdesk::session::IsSafeFileName(std::string("nul\x01.bin", 8)));
+  CHECK(nycdesk::session::IsSafeFileName("normal name (1).pdf"));
+  CHECK(nycdesk::session::IsSafeFileName("中文文件名.txt"));
+}
+
+TEST(file_transfer_chunk_boundaries) {
+  const std::size_t sizes[] = {0, 1, nycdesk::session::kFileChunkBytes,
+                               nycdesk::session::kFileChunkBytes + 1};
+  for (const std::size_t size : sizes) {
+    TempDirectory temp("boundary");
+    const fs::path source = temp.path() / "source.bin";
+    const std::vector<std::uint8_t> bytes = Pattern(size, 0x21);
+    WriteFile(source, bytes);
+    const std::string directory = temp.string() + "/recv";
+    const TransferOutcome outcome =
+        RunTransfer(source.u8string(), directory, nullptr, -1);
+    CHECK(outcome.receive_done);
+    CHECK(outcome.receive.ok);
+    CHECK_EQ(outcome.receive.size, static_cast<std::uint64_t>(size));
+    CHECK_EQ(ReadFile(outcome.receive.path), bytes);
+    CHECK_EQ(outcome.receive.resume_from, static_cast<std::uint64_t>(0));
+  }
+}
+
+TEST(file_transfer_roundtrip_10mb) {
+  TempDirectory temp("roundtrip");
+  const fs::path source = temp.path() / "big.bin";
+  const std::vector<std::uint8_t> bytes = Pattern(10u * 1024u * 1024u + 7u, 0x5A);
+  WriteFile(source, bytes);
+  const TransferOutcome outcome =
+      RunTransfer(source.u8string(), temp.string() + "/recv", nullptr, -1);
+  CHECK(outcome.receive_done);
+  CHECK(outcome.receive.ok);
+  CHECK_EQ(outcome.receive.size, static_cast<std::uint64_t>(bytes.size()));
+  CHECK_EQ(ReadFile(outcome.receive.path), bytes);
+}
+
+TEST(file_transfer_duplicate_name_suffix) {
+  TempDirectory temp("duplicate");
+  const fs::path source = temp.path() / "report.txt";
+  WriteFile(source, Pattern(1000, 0x11));
+  const std::string directory = temp.string() + "/recv";
+  const TransferOutcome first = RunTransfer(source.u8string(), directory, nullptr, -1);
+  CHECK(first.receive.ok);
+  const TransferOutcome second = RunTransfer(source.u8string(), directory, nullptr, -1);
+  CHECK(second.receive.ok);
+  CHECK(first.receive.path != second.receive.path);
+  CHECK(second.receive.path.find("report (1).txt") != std::string::npos);
+  CHECK(fs::exists(fs::u8path(first.receive.path)));
+  CHECK(fs::exists(fs::u8path(second.receive.path)));
+}
+
+TEST(file_transfer_crc_mismatch_aborts_and_removes_part) {
+  TempDirectory temp("crc");
+  const std::string directory = temp.string() + "/recv";
+  FakeClock clock;
+  CollectSink to_receiver;
+  CollectSink to_sender;
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.directory = directory;
+  FileTransferReceiver receiver(to_sender, clock, policy, nullptr);
+  FileReceiveResult result;
+  bool done = false;
+  receiver.set_result_handler([&](const FileReceiveResult& value) {
+    result = value;
+    done = true;
+  });
+
+  const std::vector<std::uint8_t> bytes = Pattern(100, 0x33);
+  nycdesk::crypto::Sha256Hasher hasher;
+  hasher.Update(MakeSpan(bytes.data(), bytes.size()));
+  const auto digest = hasher.Finish();
+  nycdesk::protocol::FileOffer offer{};
+  offer.transfer_id = "crc-test";
+  offer.direction = "client_to_host";
+  offer.name = "crc.bin";
+  offer.size = bytes.size();
+  offer.sha256.assign(digest.begin(), digest.end());
+  receiver.OnOffer(offer);
+  CHECK(receiver.active());
+
+  nycdesk::protocol::FileChunk chunk{};
+  chunk.transfer_id = offer.transfer_id;
+  chunk.offset = 0;
+  chunk.data = bytes;
+  chunk.crc32c = nycdesk::Crc32c(MakeSpan(bytes.data(), bytes.size())) + 1u;
+  receiver.OnChunk(chunk);
+  CHECK(done);
+  CHECK(!result.ok);
+  CHECK(result.error.find("crc32c mismatch") != std::string::npos);
+  CHECK_EQ(receiver.stats().crc_errors, static_cast<std::uint64_t>(1));
+  CHECK(!fs::exists(fs::u8path(directory + "/crc.bin.part")));
+  // 接收端必须回一条 file_cancel（发送端据此停手，而不是继续往黑洞里发）。
+  CHECK_EQ(to_sender.Take().size(), static_cast<std::size_t>(2));  // accept + cancel
+}
+
+TEST(file_transfer_sha256_mismatch_fails_done) {
+  TempDirectory temp("sha");
+  const std::string directory = temp.string() + "/recv";
+  FakeClock clock;
+  CollectSink to_sender;
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.directory = directory;
+  FileTransferReceiver receiver(to_sender, clock, policy, nullptr);
+  FileReceiveResult result;
+  bool done = false;
+  receiver.set_result_handler([&](const FileReceiveResult& value) {
+    result = value;
+    done = true;
+  });
+
+  const std::vector<std::uint8_t> bytes = Pattern(1000, 0x44);
+  std::vector<std::uint8_t> wrong(32, 0xAB);
+  nycdesk::protocol::FileOffer offer{};
+  offer.transfer_id = "sha-test";
+  offer.direction = "host_to_client";
+  offer.name = "sha.bin";
+  offer.size = bytes.size();
+  offer.sha256 = wrong;
+  receiver.OnOffer(offer);
+
+  nycdesk::protocol::FileChunk chunk{};
+  chunk.transfer_id = offer.transfer_id;
+  chunk.offset = 0;
+  chunk.data = bytes;
+  chunk.crc32c = nycdesk::Crc32c(MakeSpan(bytes.data(), bytes.size()));
+  receiver.OnChunk(chunk);
+
+  nycdesk::protocol::FileDone finish{};
+  finish.transfer_id = offer.transfer_id;
+  finish.size = bytes.size();
+  finish.sha256 = wrong;
+  finish.ok = true;
+  receiver.OnDone(finish);
+  CHECK(done);
+  CHECK(!result.ok);
+  CHECK(result.error.find("sha256 mismatch") != std::string::npos);
+  CHECK_EQ(receiver.stats().sha_errors, static_cast<std::uint64_t>(1));
+  CHECK(!fs::exists(fs::u8path(directory + "/sha.bin.part")));
+  CHECK(!fs::exists(fs::u8path(directory + "/sha.bin")));
+}
+
+TEST(file_transfer_cancel_removes_part) {
+  TempDirectory temp("cancel");
+  const fs::path source = temp.path() / "cancel.bin";
+  WriteFile(source, Pattern(nycdesk::session::kFileChunkBytes * 12u, 0x55));
+  const std::string directory = temp.string() + "/recv";
+  FakeClock clock;
+  CollectSink to_receiver;
+  CollectSink to_sender;
+  FileTransferSender sender(to_receiver, clock);
+  FileReceivePolicy policy;
+  policy.enabled = true;
+  policy.directory = directory;
+  FileTransferReceiver receiver(to_sender, clock, policy, nullptr);
+  bool send_done = false;
+  bool receive_done = false;
+  FileReceiveResult receive_result;
+  sender.set_result_handler([&](const FileSendResult&) { send_done = true; });
+  receiver.set_result_handler([&](const FileReceiveResult& value) {
+    receive_result = value;
+    receive_done = true;
+  });
+  CHECK(nycdesk::IsOk(sender.Offer(source.u8string(), nycdesk::session::FileDirection::ClientToHost)));
+
+  // offer 先过去、信用再回来，然后才是真正发块。顺序就是线上顺序。
+  DeliverToReceiver(to_receiver.Take(), receiver);
+  DeliverToSender(to_sender.Take(), sender);
+  CHECK(nycdesk::IsOk(sender.Pump()));
+  DeliverToReceiver(to_receiver.Take(), receiver);
+  CHECK(receiver.stats().chunks > 0);
+  CHECK(fs::exists(fs::u8path(directory + "/cancel.bin.part")));
+  sender.Cancel("user_cancelled");
+  CHECK(send_done);
+  DeliverToReceiver(to_receiver.Take(), receiver);
+  CHECK(receive_done);
+  CHECK(!receive_result.ok);
+  CHECK(receive_result.error.find("peer_cancel") != std::string::npos);
+  CHECK(!fs::exists(fs::u8path(directory + "/cancel.bin.part")));
+}
+
+TEST(file_transfer_resume_after_restart) {
+  TempDirectory temp("resume");
+  const fs::path source = temp.path() / "resume.bin";
+  const std::vector<std::uint8_t> bytes =
+      Pattern(nycdesk::session::kFileChunkBytes * 5u + 123u, 0x66);
+  WriteFile(source, bytes);
+  const std::string directory = temp.string() + "/recv";
+
+  // 第一次：收 3 块后两端对象全部析构 = 发送进程被杀。.part 留在磁盘上。
+  const TransferOutcome first = RunTransfer(source.u8string(), directory, nullptr, 3);
+  CHECK_EQ(first.chunks_before_stop, static_cast<std::uint64_t>(3));
+  std::error_code size_error;
+  const std::uintmax_t part_size_bytes = fs::file_size(fs::u8path(directory + "/resume.bin.part"), size_error);
+  CHECK(!size_error);
+  CHECK(fs::exists(fs::u8path(directory + "/resume.bin.part")));
+  const std::uint64_t part_size = static_cast<std::uint64_t>(part_size_bytes);
+  CHECK_EQ(part_size, static_cast<std::uint64_t>(nycdesk::session::kFileChunkBytes * 3u));
+
+  // 第二次：新的接收端（同一目录）必须在 file_accept 里把 resume_from 前移到 .part 大小。
+  const TransferOutcome second = RunTransfer(source.u8string(), directory, nullptr, -1);
+  CHECK(second.receive.ok);
+  CHECK(second.send.ok);
+  CHECK_EQ(second.receive.resume_from, part_size);
+  CHECK_EQ(ReadFile(second.receive.path), bytes);
+  CHECK(second.receive.path.find("resume.bin") != std::string::npos);
+}
+
+TEST(file_transfer_disk_full_aborts) {
+  TempDirectory temp("diskfull");
+  const fs::path source = temp.path() / "full.bin";
+  WriteFile(source, Pattern(nycdesk::session::kFileChunkBytes * 4u, 0x77));
+  const std::string directory = temp.string() + "/recv";
+  const TransferOutcome outcome = RunTransfer(
+      source.u8string(), directory, std::unique_ptr<PartFileSink>(new FailingSink(0)), -1);
+  CHECK(outcome.receive_done);
+  CHECK(!outcome.receive.ok);
+  CHECK(outcome.receive.error.find("write failed") != std::string::npos);
+  CHECK(!fs::exists(fs::u8path(directory + "/full.bin")));
+  CHECK(!fs::exists(fs::u8path(directory + "/full.bin.part")));
+}
+
+TEST(file_transfer_rejects_when_disabled) {
+  TempDirectory temp("disabled");
+  const fs::path source = temp.path() / "blocked.bin";
+  WriteFile(source, Pattern(100, 0x88));
+  const std::string directory = temp.string() + "/recv";
+  FakeClock clock;
+  CollectSink to_receiver;
+  CollectSink to_sender;
+  FileTransferSender sender(to_receiver, clock);
+  FileReceivePolicy policy;  // enabled = false（宿主默认）
+  policy.directory = directory;
+  FileTransferReceiver receiver(to_sender, clock, policy, nullptr);
+  bool receive_done = false;
+  FileReceiveResult result;
+  receiver.set_result_handler([&](const FileReceiveResult& value) {
+    result = value;
+    receive_done = true;
+  });
+  CHECK(nycdesk::IsOk(sender.Offer(source.u8string(), nycdesk::session::FileDirection::ClientToHost)));
+  sender.Pump();
+  DeliverToReceiver(to_receiver.Take(), receiver);
+  CHECK(receive_done);
+  CHECK(!result.ok);
+  CHECK(result.error.find("Denied") != std::string::npos);
+  // 必须回一条 file_reject reason=Denied，而不是静默忽略。
+  const std::vector<CollectSink::Item> replies = to_sender.Take();
+  CHECK_EQ(replies.size(), static_cast<std::size_t>(1));
+  nycdesk::json::Value root;
+  CHECK(nycdesk::IsOk(nycdesk::json::Parse(replies[0].body, &root)));
+  nycdesk::protocol::FileReject reject{};
+  CHECK(nycdesk::protocol::DecodeFileReject(replies[0].body, &reject));
+  CHECK_EQ(std::string(nycdesk::protocol::FileRejectReasonName(reject.reason)), std::string("Denied"));
+}

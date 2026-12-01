@@ -82,6 +82,8 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/display_wire.cpp
   ${NYCDESK_COMMON_DIR}/src/transport/framing.cpp
   ${NYCDESK_COMMON_DIR}/src/transport/channel.cpp
+  # 分级发送队列：host/client 两个薄壳的发送路径都经过它，少这一行就是 LNK2019。
+  ${NYCDESK_COMMON_DIR}/src/transport/send_queue.cpp
   ${NYCDESK_COMMON_DIR}/src/transport/session_tls.cpp
   # 传输契约的唯一实现：OpenListener/Dial/Socket/Listener 的契约逻辑（与 Linux 共用一份），
   # 平台侧只填 net_platform.hpp 的那张表（socket_win.cpp）。
@@ -102,6 +104,10 @@ add_library(nycdesk_common STATIC
   # schema_rev 12：锁屏/隐私遮罩的会话级状态机（平台后端由 host 壳注入）。
   ${NYCDESK_COMMON_DIR}/src/session/session_control.cpp
   ${NYCDESK_COMMON_DIR}/src/session/srp_handshake.cpp
+  # 双向文件互传（schema_rev 21）：两个薄壳的 --send-file/--recv-dir 直接链它。
+  ${NYCDESK_COMMON_DIR}/src/session/file_transfer.cpp
+  ${NYCDESK_COMMON_DIR}/src/session/file_transfer_client.cpp
+  ${NYCDESK_COMMON_DIR}/src/crc32c.cpp
   # P1-4/P1-5/P1-6 起加入：密码学原语、媒体转换、输入策略都是**产品代码**，
   # 同样必须在 MSVC /W4 /WX 下编过（MinGW 绿不等于发布构建绿）。
   ${NYCDESK_COMMON_DIR}/src/media/bgra_to_nv12.cpp
@@ -198,6 +204,8 @@ add_library(nycdesk_win_media STATIC
   # 放平台层是因为它全是 OS API（CNG/DPAPI/文件 ACL），common 的第一条纪律是零平台头；
   # 这里只交出公钥 SPKI 与指纹，身份策略（回退/device_id 拼装）留在两个薄壳里。
   device_identity.cpp
+  # 本用户标准目录（下载目录）：文件互传的默认落盘位置。读环境变量属于平台层。
+  user_dirs.cpp
 )
 target_include_directories(nycdesk_win_media
   PUBLIC ${NYCDESK_COMMON_INCLUDE}
@@ -353,6 +361,29 @@ target_include_directories(frame_assembler_tests PRIVATE ${NYCDESK_COMMON_INCLUD
 target_compile_options(frame_assembler_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(frame_assembler_tests PRIVATE nycdesk_common)
 add_test(NAME frame_assembler COMMAND frame_assembler_tests)
+
+# ---------------------------------------------------------------------------
+# 双向文件互传（schema_rev 21）：分块/CRC/sha256/取消/续传/重名/磁盘满 + 分级发送队列
+# ---------------------------------------------------------------------------
+# 这两份用例在 MinGW 的 nycdesk_tests 里已经跑着，但发布构建走 MSVC（/W4 /WX 与 -Wall
+# 不是一套告警口径），而 file_transfer.cpp / send_queue.cpp 恰好是两个薄壳的发送路径 ——
+# 只靠 MinGW 绿等于没验发布构建。注册成两条独立 ctest，筛选用例名前缀（--filter 是子串匹配，
+# 前缀保证不会把同名前缀的别的套件一起吃进来）。
+add_executable(file_transfer_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/file_transfer_test.cpp
+  ${NYCDESK_TEST_DIR}/send_queue_test.cpp)
+target_include_directories(file_transfer_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(file_transfer_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(file_transfer_tests PRIVATE nycdesk_common ws2_32 bcrypt)
+add_test(NAME file_transfer COMMAND file_transfer_tests --filter=file_transfer_)
+add_test(NAME send_queue COMMAND file_transfer_tests --filter=send_queue_)
+
+# 传文件期间输入/视频的劣化验收：与恢复用例共用 session_recovery_test 二进制
+# （同一套假采集后端 + StartHost），用 --only=interference 单独出一条 ctest 证据 ——
+# 这样既能在汇总里看见它自己的数字，又不必为它复制一份夹具（dup 门禁按文件比对）。
+add_test(NAME file_transfer_interference
+         COMMAND session_recovery_test --only=interference)
 
 add_executable(tls_loopback_test tests/tls_loopback_test.cpp)
 # 平台私有头（tls_schannel_server_core.hpp）：用例与产品服务端跑同一套握手序列。
