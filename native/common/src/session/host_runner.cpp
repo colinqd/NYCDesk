@@ -486,6 +486,23 @@ Status RunHost(const HostConfig& config) {
     encoder_config.max_bitrate_kbps = config.video_bitrate_kbps * 3u / 2u;
     encoder_config.keyframe_interval = static_cast<std::uint8_t>(
         media::KeyframeIntervalForKbps(config.video_bitrate_kbps));
+    // 编码器选择：--encoder 的三个值落到两条布尔上（prefer 与 require 的差别见 EncoderConfig）。
+    // 为什么不让平台层自己读命令行：平台层不认识"用户选了什么"，它只该回答"这条路能不能走通"；
+    // 选择留在会话层，回退日志也就只有一处来源。
+    switch (config.encoder_choice) {
+      case HostConfig::EncoderChoice::MfHardware:
+        encoder_config.prefer_hardware = true;
+        encoder_config.require_hardware = true;
+        break;
+      case HostConfig::EncoderChoice::Auto:
+        encoder_config.prefer_hardware = true;
+        encoder_config.require_hardware = false;
+        break;
+      case HostConfig::EncoderChoice::MfSoftware:
+        encoder_config.prefer_hardware = false;
+        encoder_config.require_hardware = false;
+        break;
+    }
     media::VideoEncoder* raw_encoder = nullptr;
     const Status created = media::CreateVideoEncoder(encoder_config, &raw_encoder);
     if (IsOk(created) && raw_encoder != nullptr) {
@@ -503,6 +520,14 @@ Status RunHost(const HostConfig& config) {
     const char* level_name = capture != nullptr ? CaptureLevelLabel(capture->level()) : "none";
     const char* encoder_name =
         video_encoder.encoder != nullptr ? media::EncoderKindName(video_encoder.encoder->kind()) : "none";
+    // requested 与 actual 必须分开打：用户要硬编、实际拿到软编，就是一次回退，
+    // 而"回退发生了"这件事只能从这两列的差里看出来（平台层的 encoder_fallback 行给原因）。
+    std::printf("encoder_choice requested=%s actual=%s\n",
+                config.encoder_choice == HostConfig::EncoderChoice::MfHardware ? "mf_hardware"
+                : config.encoder_choice == HostConfig::EncoderChoice::Auto   ? "auto"
+                                                                             : "mf_software",
+                encoder_name);
+    std::fflush(stdout);
     std::printf("host_state capture_level=%s capture_degraded=%d encoder=%s\n", level_name,
                 capture_degraded ? 1 : 0, encoder_name);
     std::fflush(stdout);
@@ -656,6 +681,19 @@ Status RunHost(const HostConfig& config) {
     std::fflush(stdout);
     // 「最新帧优先」丢了多少、以及拥塞自适应到底有没有接上。老客户端（不发反馈）就是 off，
     // 行为与 schema_rev 17 逐字节一致 —— 这条结论必须能一眼看到，不靠推断。
+    // 编码延迟：一帧进来多久能出去。软/硬编的差别在这个数上最直接，而它此前只进过
+    // 协议里的 stats.encode_latency_p95_ms，日志里看不到 —— A/B 没法从日志复算。
+    // 单独一行，不动 "video_tx frames=" 前缀（老脚本按它解析）。
+    if (!encode_latency_us_ring.empty()) {
+      std::vector<std::uint32_t> latency(encode_latency_us_ring);
+      std::sort(latency.begin(), latency.end());
+      const auto percentile = [&latency](std::size_t p) {
+        const std::size_t index = (latency.size() * p) / 100u;
+        return latency[index < latency.size() ? index : latency.size() - 1];
+      };
+      std::printf("encoder_latency p50_us=%u p95_us=%u samples=%u\n", percentile(50),
+                  percentile(95), static_cast<unsigned>(latency.size()));
+    }
     std::printf("video_stale dropped=%llu submitted=%llu\n",
                 static_cast<unsigned long long>(frames_dropped_stale),
                 static_cast<unsigned long long>(video_submitted));

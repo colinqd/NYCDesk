@@ -196,12 +196,15 @@ class MfH264Encoder final : public VideoEncoder {
   Status RequestKeyframe() override;
   // 品牌真名由编码器自己报：日志里的 encoder= 从 kind 拼出来，不再靠调用方写死
   // "mf_software"（那一份字面量在 Linux 上就是谎话，NYCD-47）。
-  EncoderKind kind() const override { return EncoderKind::MfSoftware; }
+  EncoderKind kind() const override {
+    return hardware_ ? EncoderKind::MfHardware : EncoderKind::MfSoftware;
+  }
   EncoderCaps caps() const override;
   void Shutdown() override;
 
  private:
   Status Open();
+  Status OpenTransform(bool hardware);
   Status ApplyTypes();
   Status EnsureInputSample();
   Status ReadSequenceHeader();
@@ -233,6 +236,10 @@ class MfH264Encoder final : public VideoEncoder {
 
   bool configured_{false};
   bool shutdown_{false};
+  // 这个实例到底是硬件 MFT 还是软件 MFT：由枚举标志决定，kind()/caps() 必须跟着它走，
+  // 否则日志会拿"配置想要什么"当"实际拿到了什么"（NYCD-47 的病根）。
+  bool hardware_{false};
+  std::string friendly_name_;
   std::uint32_t next_frame_id_{0};
   std::uint64_t last_pts_us_{0};
   long last_hresult_{0};
@@ -243,9 +250,25 @@ void MfH264Encoder::NoteHr(const char* stage, long hr) {
   mf_detail::NoteHr("encoder_mf", stage, hr, &last_hresult_);
 }
 
-Status MfH264Encoder::Open() {
-  Status status = mf_detail::ActivateSyncTransform(MFT_CATEGORY_VIDEO_ENCODER, MFVideoFormat_NV12,
-                                                   MFVideoFormat_H264, &transform_);
+// 打开一个同步 MFT。hardware=true 时只接受 MFT_ENUM_FLAG_HARDWARE 枚举出来的实现。
+// 关键是**失败要能被上层区分**：Configure 失败时硬编的失败原因与软编不同（前者多半是
+// 驱动/会话限制），所以回退与报错的分叉发生在调用方，不在这里静默吞掉。
+Status MfH264Encoder::OpenTransform(bool hardware) {
+  Status status;
+  if (hardware) {
+    status = mf_detail::ActivateSyncTransformWithFlags(
+        MFT_CATEGORY_VIDEO_ENCODER, MFVideoFormat_NV12, MFVideoFormat_H264,
+        MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, &transform_);
+    if (!IsOk(status)) {
+      // SORTANDFILTER 不能与 ALL 组合，所以硬件侧只有这一档回退：去掉排序再枚举一次。
+      status = mf_detail::ActivateSyncTransformWithFlags(
+          MFT_CATEGORY_VIDEO_ENCODER, MFVideoFormat_NV12, MFVideoFormat_H264,
+          MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT, &transform_);
+    }
+  } else {
+    status = mf_detail::ActivateSyncTransform(MFT_CATEGORY_VIDEO_ENCODER, MFVideoFormat_NV12,
+                                              MFVideoFormat_H264, &transform_);
+  }
   if (!IsOk(status)) {
     return status;
   }
@@ -254,6 +277,33 @@ Status MfH264Encoder::Open() {
     // 解锁失败就不能当同步用，直接判不可用，避免后续 ProcessOutput 永久 NEED_MORE_INPUT。
     transform_.Reset();
     return status;
+  }
+  hardware_ = hardware;
+  return Status::Ok;
+}
+
+Status MfH264Encoder::Open() {
+  const bool want_hardware = config_.prefer_hardware || config_.require_hardware;
+  Status status = Status::NotSupported;
+  if (want_hardware) {
+    status = OpenTransform(true);
+    if (!IsOk(status) && config_.require_hardware) {
+      // 用户点名要硬编：不许悄悄换软编，否则"我选了硬件"和"我看的是硬件"之间出现缺口。
+      std::printf("encoder_fallback reason=hardware_required_unavailable status=%s\n",
+                  StatusName(status));
+      std::fflush(stdout);
+      return status;
+    }
+    if (!IsOk(status)) {
+      std::printf("encoder_fallback reason=hardware_unavailable status=%s\n", StatusName(status));
+      std::fflush(stdout);
+    }
+  }
+  if (!IsOk(status)) {
+    status = OpenTransform(false);
+    if (!IsOk(status)) {
+      return status;
+    }
   }
 
   ComPtr<ICodecAPI> codec_api;
@@ -513,6 +563,13 @@ Status MfH264Encoder::Configure(const EncoderConfig& config) {
     return Status::Ok;  // 幂等
   }
 
+  // config_ 必须在 Open() **之前**落地：Open() 要靠 prefer_hardware/require_hardware 决定
+  // 枚举哪一组 MFT。先前这两行放在 Open() 之后，于是 config_ 还是默认值，"要硬编"这件事
+  // 在平台层根本没被看见（日志上表现为 requested=mf_hardware actual=mf_software 且没有回退原因）。
+  config_ = normalized;
+  width_ = normalized.width;
+  height_ = normalized.height;
+
   if (transform_ == nullptr) {
     const Status opened = Open();
     if (!IsOk(opened)) {
@@ -526,12 +583,17 @@ Status MfH264Encoder::Configure(const EncoderConfig& config) {
     pending_ids_.clear();
   }
 
-  config_ = normalized;
-  width_ = normalized.width;
-  height_ = normalized.height;
-
   const Status status = ApplyTypes();
   if (!IsOk(status)) {
+    // 失败时把 HRESULT 打出来：公共 Status 只有 8 个值，"Internal" 背后可能是
+    // MF_E_INVALIDMEDIATYPE / E_FAIL / 驱动专属码，不回看 hr 就只能猜是哪一跳断的。
+    std::printf("encoder_mf apply_types failed status=%s hr=0x%08lX size=%ux%u fps=%u kbps=%u"
+                " hardware=%d\n",
+                StatusName(status), static_cast<unsigned long>(last_hresult_),
+                static_cast<unsigned>(width_), static_cast<unsigned>(height_),
+                static_cast<unsigned>(config_.fps),
+                static_cast<unsigned>(config_.target_bitrate_kbps), hardware_ ? 1 : 0);
+    std::fflush(stdout);
     configured_ = false;
     return status;
   }
@@ -818,7 +880,10 @@ EncoderCaps MfH264Encoder::caps() const {
   if (shutdown_ || !configured_) {
     return EncoderCaps{};
   }
-  return mf_detail::SoftwareCaps(width_, height_);  // P1 明确只用软件 MFT，不谎报硬编
+  EncoderCaps result = mf_detail::SoftwareCaps(width_, height_);
+  // 只有真的拿到硬编 MFT 才报 hardware=1：上层据此决定要不要进一步协商 4K/H.265。
+  result.hardware = hardware_;
+  return result;
 }
 
 void MfH264Encoder::Shutdown() {

@@ -186,6 +186,7 @@ add_library(nycdesk_win_media STATIC
   capture_cursor.cpp
   input_win.cpp
   encoder_mf.cpp
+  encoder_probe.cpp
   decoder_mf.cpp
   tls_schannel.cpp
   # 会话通道的服务端 TLS（Schannel INBOUND + 服务端身份）：被控端不再接受明文对端。

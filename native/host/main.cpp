@@ -38,6 +38,7 @@
 #include "nycdesk/host_settings.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/bmp.hpp"
+#include "nycdesk/media/encoder.hpp"
 #include "nycdesk/platform/user_directories.hpp"
 #include "nycdesk/media/frame_scale.hpp"
 #include "nycdesk/media/interfaces.hpp"
@@ -104,6 +105,7 @@ void PrintUsage() {
       "  --stimulus-frame-ms <N>  --stimulus-seq 的每帧时长（默认 33ms ≈ 30fps）\n"
       "  --display <id>         捕获显示器编号（默认 0）\n"
       "  --capture <wgc|dxgi|gdi> 强制捕获后端（默认按阶梯选 wgc）\n"
+      "  --encoder <mf_software|mf_hardware|auto> 编码器选择（默认 mf_software；auto = 优先硬编，失败自动回退软编）\n"
       "  --print-caps           探测并打印本机编码能力（QueryCaps）后退出（不监听）\n"
       "  --drop-video-frames <start>:<count> 故障注入：跳过这些帧不发送（配合 client --keyframe-selftest）\n"
       "  --advertise <addr[:port]> 登记到信令服务的候选地址（默认自动探测 LAN IPv4；显式给 127.0.0.1\n"
@@ -324,6 +326,22 @@ int main(int argc, char** argv) {
     }
     if (is("--video")) {
       config.video = true;
+      continue;
+    }
+    if (is("--encoder") && has_value) {
+      const char* text = argv[++index];
+      if (std::strcmp(text, "mf_software") == 0) {
+        config.encoder_choice = nycdesk::session::HostConfig::EncoderChoice::MfSoftware;
+      } else if (std::strcmp(text, "mf_hardware") == 0) {
+        config.encoder_choice = nycdesk::session::HostConfig::EncoderChoice::MfHardware;
+      } else if (std::strcmp(text, "auto") == 0) {
+        config.encoder_choice = nycdesk::session::HostConfig::EncoderChoice::Auto;
+      } else {
+        // 拼错就报错退出，不静默退回默认：静默退回会让"我选了硬件"的实验其实是软件跑的，
+        // 而两边的数字差得不多时，这个错误可以骗过一整个评审。
+        std::fprintf(stderr, "--encoder 只接受 mf_software|mf_hardware|auto，收到: %s\n", text);
+        return 2;
+      }
       continue;
     }
     if (is("--print-caps")) {
@@ -886,6 +904,11 @@ int main(int argc, char** argv) {
     // 平台层只负责探测（F31：报真值，查不到就报 0/false，不猜）。
     config.encoder_caps = engine->QueryCaps();
     config.encoder_caps_known = true;
+    // 编码器候选清单：启动时打一次，运维/评审据此知道本机到底有哪些编码器可选，
+    // 以及"GOP 能不能设"是哪个 MFT 的属性。--print-caps 也带上（它就是诊断出口）。
+    if (config.video || config.print_caps) {
+      nycdesk::media::LogEncoderCandidates();
+    }
     if (config.print_caps) {
       std::printf("host_caps h264=%d h265=%d av1=%d hardware=%d max_width=%u max_height=%u\n",
                   config.encoder_caps.h264 ? 1 : 0, config.encoder_caps.h265 ? 1 : 0,

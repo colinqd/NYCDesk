@@ -135,6 +135,48 @@ inline void ReleaseMf() noexcept {
 // 优先 SYNCMFT|SORTANDFILTER（ProcessInput/ProcessOutput 不需要事件循环）；个别系统上该
 // 过滤会返回 0 个，回退 ALL（文档明确 SORTANDFILTER 不能与 ALL 组合，所以回退只带 ALL）。
 // 激活失败逐个尝试，直到拿到一个实例；所有 IMFActivate 与枚举数组都要释放。
+// 带显式枚举标志的版本。硬件编码器必须用 MFT_ENUM_FLAG_HARDWARE 枚举：
+// 不带这个标志时 MFTEnumEx 返回的是系统默认（通常是软件 MFT），"硬件"就只是日志里的一句话。
+// 同理，MFT_ENUM_FLAG_SYNCMFT 也不能少 —— 异步 MFT 要额外的事件循环，本层不支持。
+inline Status ActivateSyncTransformWithFlags(REFGUID category, const GUID& input_subtype,
+                                             const GUID& output_subtype, UINT32 enum_flags,
+                                             ComPtr<IMFTransform>* out,
+                                             IMFActivate*** activations_out = nullptr,
+                                             UINT32* count_out = nullptr) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  out->Reset();
+  MFT_REGISTER_TYPE_INFO input_info{MFMediaType_Video, input_subtype};
+  MFT_REGISTER_TYPE_INFO output_info{MFMediaType_Video, output_subtype};
+
+  IMFActivate** activations = nullptr;
+  UINT32 count = 0;
+  const HRESULT hr = ::MFTEnumEx(category, enum_flags, &input_info, &output_info, &activations, &count);
+  if (FAILED(hr) || activations == nullptr || count == 0) {
+    if (activations != nullptr) {
+      ::CoTaskMemFree(activations);
+    }
+    return Status::NotSupported;
+  }
+  for (UINT32 index = 0; index < count && out->Get() == nullptr; ++index) {
+    IMFTransform* raw = nullptr;
+    if (SUCCEEDED(activations[index]->ActivateObject(IID_PPV_ARGS(&raw))) && raw != nullptr) {
+      out->Attach(raw);
+    }
+  }
+  if (activations_out != nullptr && count_out != nullptr) {
+    *activations_out = activations;
+    *count_out = count;
+    return out->Get() != nullptr ? Status::Ok : Status::NotSupported;
+  }
+  for (UINT32 index = 0; index < count; ++index) {
+    activations[index]->Release();
+  }
+  ::CoTaskMemFree(activations);
+  return out->Get() != nullptr ? Status::Ok : Status::NotSupported;
+}
+
 inline Status ActivateSyncTransform(REFGUID category, const GUID& input_subtype, const GUID& output_subtype,
                                     ComPtr<IMFTransform>* out) {
   if (out == nullptr) {
@@ -187,7 +229,11 @@ inline Status ConfigureSyncTransform(IMFTransform* transform) {
     attributes->SetUINT32(MF_LOW_LATENCY, TRUE);
     UINT32 is_async = 0;
     if (SUCCEEDED(attributes->GetUINT32(MF_TRANSFORM_ASYNC, &is_async)) && is_async != 0) {
-      if (FAILED(attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, FALSE))) {
+      // 必须是 TRUE：MF_TRANSFORM_ASYNC_UNLOCK = TRUE 才是"解锁这个异步 MFT，允许同步用法"。
+      // 写 FALSE 等于什么都没做，锁定状态下 SetOutputType/SetInputType 会回
+      // MF_E_TRANSFORM_ASYNC_LOCKED（0xC00D6D77）—— 而软件 MFT 不是异步的，所以这个错
+      // 只在硬件编码器上暴露（2026-12-01 A/B 现场）。
+      if (FAILED(attributes->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE))) {
         return Status::NotSupported;
       }
     }

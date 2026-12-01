@@ -40,7 +40,20 @@ namespace media {
 // 每个值都要对得起自己的名字：MfSoftware 是 Windows Media Foundation 的软件 MFT，
 // OpenH264 是 Linux 侧的 OpenH264 库。品牌名会进日志与指标，运维照着它去查组件 ——
 // 拿 mf_* 指代 Linux 的编码器等于让人去查一个本机不存在的组件（NYCD-47）。
-enum class EncoderKind : std::uint8_t { None, MfSoftware, Nvenc, Amf, Qsv, Vaapi, OpenH264 };
+// MfHardware 是 Media Foundation 报上来的硬件 MFT（厂商驱动挂进 MF 的那种）。它和 Nvenc/Amf/Qsv
+// 的区别是「谁选的」：那三个是厂商 SDK 直连，MfHardware 是 MF 枚举出来的硬编，能力要靠探测。
+// 数值一旦发出去就是历史（日志/指标里存过），所以新值只许**追加在末尾**：
+// 插在中间会让已经落盘的 encoder=5 从 vaapi 变成别的东西（caps_policy_test 钉住了这一点）。
+enum class EncoderKind : std::uint8_t {
+  None,
+  MfSoftware,
+  Nvenc,
+  Amf,
+  Qsv,
+  Vaapi,
+  OpenH264,
+  MfHardware
+};
 
 // 日志/指标里的编码器品牌名。这是**唯一**一份名字表：平台层只报 EncoderKind，名字在这里拼。
 // 为什么必须只有一份：两份名字表迟早有一份是旧的，而错的品牌名比没有品牌名更贵。
@@ -48,6 +61,8 @@ inline const char* EncoderKindName(EncoderKind kind) noexcept {
   switch (kind) {
     case EncoderKind::MfSoftware:
       return "mf_software";
+    case EncoderKind::MfHardware:
+      return "mf_hardware";
     case EncoderKind::Nvenc:
       return "nvenc";
     case EncoderKind::Amf:
@@ -70,7 +85,12 @@ struct EncoderConfig {
   std::uint8_t keyframe_interval{60};
   protocol::Chroma chroma{protocol::Chroma::Yuv420};
   protocol::Codec codec{protocol::Codec::H264};
+  // 编码器选择的两个旋钮，语义必须分开：
+  //   prefer_hardware = 「优先硬编」（拿不到就退回软编，这是 --encoder auto）
+  //   require_hardware = 「必须是硬编」（拿不到就报错，这是 --encoder mf_hardware）
+  // 合成一个布尔会让"用户明确要硬编"和"试试看"变成同一条路，失败时一个该报错、一个该回退。
   bool prefer_hardware{false};
+  bool require_hardware{false};
 };
 
 // 配置合法性（P1 只交付 H.264 + 4:2:0）。放在 common 的策略层，
@@ -175,6 +195,12 @@ class VideoEncoder {
 
 // 平台实现入口（P1：native/win_media/encoder_mf.cpp）。失败时 *out 保持 nullptr。
 Status CreateVideoEncoder(const EncoderConfig& config, VideoEncoder** out);
+
+// 把本机可用的编码器候选逐行打到 stdout（`encoder_cap name=… hardware=… gop_ctl=…`）。
+// 为什么在平台层实现、由公共头声明：能回答"本机有哪些编码器"的只有 OS API，
+// 但打日志的时机（启动时、--print-caps）是壳层的事。平台层只负责把探测结果说真话，
+// 探测不到的字段一律不写，不猜。
+void LogEncoderCandidates();
 
 }  // namespace media
 }  // namespace nycdesk
