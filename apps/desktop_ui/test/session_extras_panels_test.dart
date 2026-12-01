@@ -4,6 +4,7 @@
 // 这张图是 **widget 渲染**（真实字体从 %WINDIR%\Fonts 载入），不是真机截图：
 // 真机截图需要连上一台被控端，而在这台机器上驱动窗口会碰到用户正在用的桌面。
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -19,6 +20,12 @@ import 'package:nycdesk_desktop_ui/src/shell/diagnostics_overlay.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 
 class _Gateway implements FileTransferGateway {
+  final StreamController<TransferProgress> _progress =
+      StreamController<TransferProgress>.broadcast();
+
+  /// 模拟原生推上来的一条进度/结局事件（真实实现由 FFI 事件流喂进来）。
+  void emit(TransferProgress event) => _progress.add(event);
+
   @override
   bool get available => true;
 
@@ -26,20 +33,19 @@ class _Gateway implements FileTransferGateway {
   Stream<IncomingFileRequest> get incomingRequests => const Stream<IncomingFileRequest>.empty();
 
   @override
-  Future<void> startSend(
-    String id, {
-    required String path,
-    required void Function(int sent, int total) onProgress,
-  }) async {}
+  Stream<TransferProgress> get progress => _progress.stream;
+
+  @override
+  Future<String?> startSend(String path) async => 'send-1';
+
+  @override
+  Future<void> accept(String id, {required String directory}) async {}
+
+  @override
+  Future<void> reject(String id) async {}
 
   @override
   Future<void> cancel(String id) async {}
-
-  @override
-  Future<void> acceptIncoming(String id) async {}
-
-  @override
-  Future<void> rejectIncoming(String id) async {}
 }
 
 class _Camera implements CameraGateway {
@@ -116,7 +122,15 @@ void main() {
     tester.view.physicalSize = const Size(width, height);
     addTearDown(tester.view.reset);
 
-    final FileTransferController transfer = FileTransferController(gateway: _Gateway());
+    final _Gateway gateway = _Gateway();
+    final FileTransferController transfer = FileTransferController(
+      gateway: gateway,
+      picker: () async => const PickedFile(
+        path: r'C:\Users\DHL\Documents\合同.pdf',
+        name: '合同.pdf',
+        sizeBytes: 12 * 1024 * 1024,
+      ),
+    );
     transfer.handleIncoming(const IncomingFileRequest(
       id: 'recv-1',
       fileName: '会议纪要.pdf',
@@ -124,9 +138,24 @@ void main() {
       peerName: 'DESKTOP-ABC',
       savePath: r'C:\Users\DHL\Downloads\会议纪要.pdf',
     ));
-    await transfer.accept('recv-1');
-    transfer.reportProgress('recv-1', 3 * 1024 * 1024, 8 * 1024 * 1024);
-    transfer.fail('send-1', TransferFailure.diskFull, detail: 'ENOSPC');
+    await transfer.accept('recv-1', directory: r'C:\Users\DHL\Downloads');
+    gateway.emit(const TransferProgress(
+      id: 'recv-1',
+      outgoing: false,
+      total: 8 * 1024 * 1024,
+      transferred: 3 * 1024 * 1024,
+    ));
+    // 失败行必须走真实发送路径：controller 只认原生 id，凭空捏一条 id 会被当未知事件丢掉。
+    await transfer.sendFile();
+    gateway.emit(const TransferProgress(
+      id: 'send-1',
+      outgoing: true,
+      total: 12 * 1024 * 1024,
+      transferred: 12 * 1024 * 1024,
+      outcome: TransferOutcomeKind.failed,
+      detail: 'ENOSPC: 磁盘空间不足',
+    ));
+    await tester.pump();
 
     final CameraController camera = CameraController(gateway: _Camera())..bindPeer('DESKTOP-ABC');
     await camera.toggle();
