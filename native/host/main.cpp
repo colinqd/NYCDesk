@@ -640,6 +640,8 @@ int main(int argc, char** argv) {
     }
     if (is("--send-file") && has_value) {
       send_file_flag = argv[++index];
+      continue;
+    }
     if (is("--allow-camera")) {
       allow_camera = true;
       continue;

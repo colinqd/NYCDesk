@@ -95,7 +95,7 @@ TEST(video_wire_send_fragments_carry_header_fields) {
 // 第二路流（摄像头）：发送侧必须把 stream_id 原样写进每一个分片，接收侧必须逐帧带回来。
 // 这条链断了的现象是「客户端把摄像头帧送进桌面解码器」—— 桌面流随之花屏。
 TEST(video_wire_stream_id_roundtrips) {
-  RecordingChannel channel;
+  nycdesk_test::RecordingChannel channel;
   std::vector<std::uint8_t> payload(100, 0x33);
   EncodedPacket packet{};
   packet.data = payload.data();

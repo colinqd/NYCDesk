@@ -156,6 +156,8 @@ inline FileMessageKind ClassifyFileMessage(const json::Value& root) noexcept {
     }
   }
   return FileMessageKind::None;
+}
+
 // 摄像头族（schema_rev 21）。四条消息的判别键刻意不重叠，而且都**不依赖可选键存在**：
 //   * camera_list  —— `cameras`（本协议里唯一的摄像头表键）；
 //   * camera_state —— `state` 的**取值**能按 CameraStreamState 解析。session.lock_state 也带

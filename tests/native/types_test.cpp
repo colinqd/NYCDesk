@@ -147,7 +147,6 @@ TEST(types_protocol_constants_come_from_generated_header) {
   // 20/21 = unlock / unlock_ack，22..24 = unlock_service_get / set / state，
   // 25 = video_feedback，26..31 = 文件互传六条 file_offer / accept / reject / chunk / done / cancel
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 47);
->>>>>>> ea931cfc (feat(camera): 被控端摄像头采集 + stream_id=1 第二路流 + 主控端 CLI 接流（schema_rev 21）)
   // （口令被拒 / 非锁屏态 / 执行端不可用 / 内部失败 / 服务被关闭）+ rev 16 的 3 条中继
   // （授权过期 / 中继不可达 / 中继拒票）+ rev 17 的 PAIR_CODE_TAKEN（自设码被占）
   // + rev 21 的 3 条 CAMERA_*（无设备 / 被占用 / 未授权）。
