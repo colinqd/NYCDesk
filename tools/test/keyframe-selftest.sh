@@ -16,6 +16,12 @@
 # 为什么 keyframes=2 才是对的：GOP 间隔是 60 帧，第 0 帧是首个 IDR，19 帧内如果强制
 # 关键帧没生效就只会看到 1 个；客户端断言「请求后的新 IDR」正是这两者之差。
 #
+# 为什么宿主必须带 --no-static-skip：激励图是一张**静止**的合成图，而静止跳帧
+# （2026-12-01 起是产品行为）会在 streak=3 之后一帧都不发 —— 整个会话只出 3 帧
+# （`video_tx frames=3`），15 号帧永远不会出现，`--drop-video-frames 15:3` 也就
+# 无从注入，五条断言必然全 FAIL（2026-12-01 NYCD-76 实测）。用对照开关先把
+# 「静止不发帧」关掉，这条自测量的才是丢帧→请求→IDR 这条链本身。
+#
 # 用法（仓库根）：bash tools/test/keyframe-selftest.sh
 # 退出码：0 = PASS；1 = FAIL；2 = 环境错误（缺 exe / 缺激励图生成器）。
 
@@ -60,7 +66,7 @@ fi
 
 # --echo-only：自动化绝不劫持真实键鼠。视频仍走真实「编码 → 分片 → 发送」路径。
 "$HOST_EXE" --listen 127.0.0.1:0 --print-port --video --fps 30 --bitrate 4000 --frames 400 \
-  --stimulus-bmp "$(cygpath -w "$STIMULUS")" --echo-only --drop-video-frames 15:3 \
+  --stimulus-bmp "$(cygpath -w "$STIMULUS")" --echo-only --no-static-skip --drop-video-frames 15:3 \
   > "$HOST_LOG" 2>&1 &
 HOST_PID=$!
 
