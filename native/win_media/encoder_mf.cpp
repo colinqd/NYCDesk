@@ -168,6 +168,15 @@ const GUID kCodecApiLowLatency = CODECAPI_AVEncCommonLowLatency;
 const GUID kCodecApiBPictureCount = CODECAPI_AVEncMPVDefaultBPictureCount;
 const GUID kCodecApiRealTime = CODECAPI_AVEncCommonRealTime;
 const GUID kCodecApiGopSize = CODECAPI_AVEncMPVGOPSize;
+const GUID kCodecApiRateControlMode = CODECAPI_AVEncCommonRateControlMode;
+const GUID kCodecApiMeanBitRate = CODECAPI_AVEncCommonMeanBitRate;
+const GUID kCodecApiMaxBitRate = CODECAPI_AVEncCommonMaxBitRate;
+
+// eAVEncCommonRateControlMode 的取值（codecapi.h 里的枚举，写成常量避免跨 SDK 名字差异）。
+// 1 = PeakConstrainedVBR：平均码率钉在 mean、峰值不超过 max —— 这正是 EncoderConfig 里
+// target/max 两个字段的语义。0 = CBR 是退化选择（网络抖动时画质全押在同一个数上）。
+constexpr std::uint32_t kRateControlPeakConstrainedVbr = 1;
+constexpr std::uint32_t kRateControlCbr = 0;
 
 // ---------------------------------------------------------------------------
 // 编码器实现
@@ -213,6 +222,7 @@ class MfH264Encoder final : public VideoEncoder {
   Status AppendPacket(const std::uint8_t* data, std::size_t size, IMFSample* sample);
   void ApplyCodecSettings();
   void ApplyGopApi();
+  void ApplyRateControl(std::uint32_t bitrate_kbps);
   void SetCodecApiBool(const GUID& api, bool value);
   void SetCodecApiUInt32(const GUID& api, std::uint32_t value);
   void DrainOutputs();
@@ -393,6 +403,38 @@ void MfH264Encoder::ApplyGopApi() {
               static_cast<unsigned long>(get_hr),
               (SUCCEEDED(set_hr) && SUCCEEDED(get_hr) && stored == config_.keyframe_interval) ? 1
                                                                                             : 0);
+  std::fflush(stdout);
+}
+
+// 码控：硬件 MFT **不认**媒体类型上的 MF_MT_AVG_BITRATE。
+// 2026-12-01 实测：目标 4000 kbps，NVENC 实发 1386 kbps（长稳时 1141）。也就是说在补这段之前，
+// 「同码率比 SSIM」是在拿两份花销完全不同的码流比较，结论必然是错的。
+// 为什么用 PeakConstrainedVBR 而不是 CBR：EncoderConfig 本来就有 target 与 max 两个数
+// （会话层按 1.5 倍给 max），这个模式正好一一对应；CBR 是设置失败时的退化选择。
+void MfH264Encoder::ApplyRateControl(std::uint32_t bitrate_kbps) {
+  if (codec_api_ == nullptr) {
+    return;
+  }
+  const std::uint32_t max_kbps =
+      config_.max_bitrate_kbps > bitrate_kbps ? config_.max_bitrate_kbps : bitrate_kbps;
+  // 顺序有意义：先模式、再 mean/max。部分 MFT 在模式未设时会把 mean 当建议值忽略掉。
+  SetCodecApiUInt32(kCodecApiRateControlMode, kRateControlPeakConstrainedVbr);
+  SetCodecApiUInt32(kCodecApiMeanBitRate, bitrate_kbps * 1000u);
+  SetCodecApiUInt32(kCodecApiMaxBitRate, max_kbps * 1000u);
+  // 回读：设了不等于生效，这条日志是"HDR 式"的证据，也是 A/B 里 kbps_avg 的解释。
+  VARIANT readback;
+  ::VariantInit(&readback);
+  std::uint32_t stored = 0;
+  const HRESULT get_hr = codec_api_->GetValue(&kCodecApiMeanBitRate, &readback);
+  if (SUCCEEDED(get_hr) && readback.vt == VT_UI4) {
+    stored = readback.ulVal / 1000u;
+  }
+  ::VariantClear(&readback);
+  std::printf("encoder_mf rate_control mode=peak_vbr target_kbps=%u max_kbps=%u stored_kbps=%u"
+              " verified=%d hardware=%d\n",
+              static_cast<unsigned>(bitrate_kbps), static_cast<unsigned>(max_kbps),
+              static_cast<unsigned>(stored),
+              (SUCCEEDED(get_hr) && stored == bitrate_kbps) ? 1 : 0, hardware_ ? 1 : 0);
   std::fflush(stdout);
 }
 
@@ -598,8 +640,9 @@ Status MfH264Encoder::Configure(const EncoderConfig& config) {
     return status;
   }
   configured_ = true;
-  // SetOutputType 之后才设 GOP：之前设的属性会被这次 SetOutputType 覆盖掉。
+  // SetOutputType 之后才设 GOP 与码控：之前设的属性会被这次 SetOutputType 覆盖掉。
   ApplyGopApi();
+  ApplyRateControl(config_.target_bitrate_kbps);
   return Status::Ok;
 }
 
@@ -846,6 +889,8 @@ Status MfH264Encoder::SetTargetBitrate(std::uint32_t kbps) {
     return restarted;
   }
 
+  // 重配后码控也要重设：ConfigureOutputType 换掉输出类型会清掉 CodecAPI 里的码率。
+  ApplyRateControl(kbps);
   // 重配后解码器需要重新同步：能强制就强制，不能只当作「关键帧能力不足」，不影响码率已生效。
   RequestKeyframe();
   return Status::Ok;
