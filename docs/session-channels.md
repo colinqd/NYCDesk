@@ -52,6 +52,34 @@ WebRTC 的 DataChannel 有 `maxRetransmits=0`，丢是**网络**丢的。我们�
 * 与宿主已有的 stuck-key 看门狗（>2s 无 keyup 自行补）配合，不互相打架：
   客户端负责"重申状态"，宿主负责"兜底释放"。
 
+### 2.4 文件传输的诊断行（日志口径）
+
+文件传输**不是**上面四条逻辑通道之一：它走 `SendClass::File`，与视频共用同一条
+「逐块让路」的字节流（§2.2）。所以它的瓶颈证据也只能从这条流上量 —— 传输一旦把回合周期
+拖长，输入就排在后面；这正是 24 KB/s 链路那次归因要回答的问题。
+
+每次传输结束（成功或失败都算）打**一行** `file_transfer_result`，宿主与客户端各打一次：
+
+```
+file_transfer_result send_ok=1 send_chunks=... send_bytes=... recv_ok=1 recv_files=...
+recv_chunks=... recv_bytes=... recv_resumed=0 send_rounds=... send_pumps=...
+send_busy_ms=... credit_rounds=... recv_accepts=... recv_write_ms=... recv_verify_ms=...
+```
+
+| 字段 | 含义 | 它封住哪条误判 |
+|---|---|---|
+| `send_rounds` | **有产出的** `Pump` 次数（`next_offset_` 真前进过的那几拍） | 「发送端一直在干活」——窗口耗尽/发送口满的拍不计数，`pumps - send_rounds` 才是空转；与 `credit_rounds` 对照读则是「一拍打满几轮信用」还是「一拍被打断」 |
+| `send_pumps` | `Pump` 被调用总次数（= 会话循环跑多快） | 「每拍塞不满一个窗口」到底是节拍受限还是带宽受限 |
+| `send_busy_ms` | `Pump` 内读盘 + 编码 + 入队的时间 | 「发送端是瓶颈」——与总时长比较即可排除 |
+| `credit_rounds` | 收到多少条 `file_accept` | `send_bytes / credit_rounds` = 一轮往返实际搬了多少：RTT 受限还是带宽受限（2026-12-01 主因就出在这里：`sleep_for(1ms)` 实睡 15.6 ms） |
+| `recv_accepts` | 接收端发出的信用条数 | 与 `credit_rounds` 不等 ⇒ 信用在路上排队或丢了，而不是发送端不领 |
+| `recv_write_ms` | 落盘耗时（含杀毒实时扫描） | 「每块 flush 被扫」这类假设：与 `recv_verify_ms` 分开，才分得出该治磁盘还是治校验 |
+| `recv_verify_ms` | 收尾整文件 sha256 耗时 | 同上；两列必须分开，合在一起就分不出瓶颈 |
+
+七个数各封一条误判路径，缺一个就会让下一次归因重新走一遍弯路：这次实测（100 MB、回环）
+宿主→客户端 8.26/8.59 MiB/s、客户端→宿主 10.58 MiB/s，就是靠 `credit_rounds` 与
+`recv_write_ms`/`recv_verify_ms` 三列把 A/C 两条假设先证否的。
+
 ## 3. 光标通道
 
 ### 3.1 为什么光标不能进视频

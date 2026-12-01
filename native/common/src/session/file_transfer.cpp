@@ -285,17 +285,18 @@ void LogFileTransferSummary(bool send_ok, bool recv_ok, const FileSendStats& sen
   std::printf(
       "file_transfer_result send_ok=%d send_chunks=%llu send_bytes=%llu recv_ok=%d "
       "recv_files=%llu recv_chunks=%llu recv_bytes=%llu recv_resumed=%llu "
-      "send_rounds=%llu send_pumps=%llu send_busy_ms=%llu recv_accepts=%llu recv_write_ms=%llu "
-      "recv_verify_ms=%llu\n",
+      "send_rounds=%llu send_pumps=%llu send_busy_ms=%llu credit_rounds=%llu "
+      "recv_accepts=%llu recv_write_ms=%llu recv_verify_ms=%llu\n",
       send_ok ? 1 : 0, static_cast<unsigned long long>(sent.chunks_sent),
       static_cast<unsigned long long>(sent.bytes_sent), recv_ok ? 1 : 0,
       static_cast<unsigned long long>(received.accepted),
       static_cast<unsigned long long>(received.chunks),
       static_cast<unsigned long long>(received.bytes),
       static_cast<unsigned long long>(received.resumed),
-      static_cast<unsigned long long>(sent.credit_rounds),
+      static_cast<unsigned long long>(sent.send_rounds),
       static_cast<unsigned long long>(sent.pumps),
       static_cast<unsigned long long>(sent.busy_us / 1000u),
+      static_cast<unsigned long long>(sent.credit_rounds),
       static_cast<unsigned long long>(received.accepts_sent),
       static_cast<unsigned long long>(received.write_us / 1000u),
       static_cast<unsigned long long>(received.verify_us / 1000u));
@@ -522,16 +523,24 @@ bool FileTransferSender::WindowOpen() const {
 }
 
 Status FileTransferSender::Pump() {
-  // 只统计真正干活的那一段（读盘 + 编码 + 入队）。它与总时长的比值就是"发送端有多忙"，
-  // 是"瓶颈在发送端还是链路"的直接证据。
+  // 两件事在同一段作用域里量：忙时间（读盘 + 编码 + 入队）与"这一拍有没有产出"。
+  // busy/pumps 回答"发送端是不是瓶颈"，send_rounds 回答"多少拍是无功而返"：
+  // 窗口耗尽或发送口满都会中途返回，只有 offset 真前进过才算一轮。
   ++stats_.pumps;
   const std::uint64_t pump_start_us = clock_.NowUs();
-  struct BusyScope {
+  struct PumpScope {
     Clock& clock;
     std::uint64_t start_us;
+    std::uint64_t start_offset;
     FileSendStats& stats;
-    ~BusyScope() { stats.busy_us += clock.NowUs() - start_us; }
-  } busy_scope{clock_, pump_start_us, stats_};
+    const std::uint64_t& offset;
+    ~PumpScope() {
+      stats.busy_us += clock.NowUs() - start_us;
+      if (offset != start_offset) {
+        ++stats.send_rounds;
+      }
+    }
+  } pump_scope{clock_, pump_start_us, next_offset_, stats_, next_offset_};
   if (state_ == State::AwaitVerify) {
     // 接收端在这段时间里算整文件 sha256 并改名；大文件在慢盘上要走几十秒，所以宽限 60s。
     const std::uint64_t now_ms = clock_.NowUs() / 1000u;
