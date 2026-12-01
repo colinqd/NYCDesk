@@ -190,7 +190,7 @@ manifest = "protocol/gen/manifest.json"
 #      文件通道默认关闭（宿主必须 --allow-file-transfer）。
 #   全部可选字段缺省 0，老对端行为逐字节不变。上限随 schema 走，不是质量线：dup / ratio /
 #   metrics 三个阈值本轮一个都没动。
-schema_rev_max = 21
+schema_rev_max = 22
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

@@ -195,7 +195,14 @@ protocol_version = 2
 # 为什么不是破坏性变更：全部是新增消息与新增枚举，既有消息一个字节没动；老对端收到
 # transfer_id 开头的 JSON 会走「未知消息」分支（回来一条 VERSION_UNSUPPORTED 或直接忽略），
 # 而文件通道默认关闭（宿主必须显式 --allow-file-transfer），所以老宿主连拒绝包都不必发。
-schema_rev = "21"
+# schema_rev 22（可视区驱动编码）：新增 session.viewport(32，主控端→被控端) 与
+# session.viewport_ack(33，被控端→主控端) 与枚举 ViewportReason。
+# 为什么必须进协议而不是复用 session.config：config 表达的是「整帧最多输出多宽」，它对
+# 「裁哪一块」没有位置可填；而 feedback 那条方向相反（接收端→发送端的测量）。三者的
+# 频率也不同：config 是会话级、feedback 是 1 Hz 测量、viewport 是手势结束时的几何事件。
+# 为什么先裁剪再缩放、而不是「整帧缩到可视区大小再放大」：后者的信息在一次降采样时就
+# 已经丢了，再放大回来只会更糊 —— 这正是改前「放大必糊」的成因。
+schema_rev = "22"
 generator_version = "1"
 
 [constants]
@@ -255,6 +262,13 @@ SessionLockState = ["Locked", "Unlocked"]
 # schema_rev 21：file_reject 的原因。零值 NoSpace 是"磁盘满"而不是"未知"——这条消息只在
 # 拒绝时发出，不存在"没有原因"的合法帧，因此按仓库惯例不加 None 哨兵（与 KeyframeReason 同）。
 FileRejectReason = ["NoSpace", "Denied", "Busy", "TooLarge", "Unsupported"]
+# schema_rev 22：viewport_ack 的原因。零值 Normal 是「这次真的按可视区裁了」—— 这条消息
+# 只在主控端发过 viewport 之后才出现，不存在"没有原因"的合法帧，所以按仓库惯例不加 None 哨兵
+# （与 KeyframeReason / FileRejectReason 同）。
+# Bandwidth：裁剪窗口保持不变，只把输出分辨率降下来（带宽不够，不是几何问题）；
+# Geometry：请求的可视区退化（宽高为 0、超出帧、小于可编码下限），被控端按整帧处理；
+# Static：本次请求与上一份已生效的视口逐字节相同，没有重配编码器（拖动抖动会被合并到这里）。
+ViewportReason = ["Normal", "Bandwidth", "Geometry", "Static"]
 
 # ---------------------------------------------------------------------------
 # 公共结构体（消息字段里以 list<Candidate> 引用）
@@ -913,6 +927,75 @@ transfer_id = { type = "string", required = true, doc = "所属传输" }
 # reason 是人类可读文本，**不做机器分支**：所有中止的处置都一样（删临时文件、报错），
 # 分类没有消费者，多一层枚举只会多一份要维护的映射表。
 reason = { type = "string", required = true, doc = "中止原因（人类可读；仅日志用途）" }
+
+# ---------------------------------------------------------------------------
+# 可视区（schema_rev 22）：主控端把自己「正在看哪一块、放大了几倍」告诉被控端。
+#
+# 为什么必须有这两条消息：被控端决定编码分辨率的输入原先只有静态 --max-width 与自适应
+# 梯度，它**不知道主控端在看哪一块**。于是主控端放大时，放大的是一张已经按整屏降过分辨率的
+# 帧 —— 只能靠 GPU 上采样，文字必然是糊的。把可视区和缩放报上来之后，被控端可以按
+# 「可视区裁剪 + 原生采样」重编码：放大后拿到的就是真像素。
+#
+# 为什么归一化（Q16，0..65535 表示 0..1）而不是桌面像素：主控端不知道桌面坐标系，而
+# 归一化在换分辨率、换缩放、换显示器之后仍然指向同一块内容。Q16 而不是 f32：整数定点
+# 让三端（Dart/Kotlin/C++）算出的裁剪矩形逐像素相同，浮点在边界上会差一格。
+#
+# 为什么坐标系是**采集帧**而不是虚拟桌面：裁剪只在一块屏里做（跨屏裁剪暂不支持），
+# 采集帧本身就是那块屏的物理像素，DPI 缩放已经在帧里体现（见 struct.Display.scale）。
+# 归一化到帧，等于把「多显示器 / DPI」这两件事挡在裁剪逻辑之外。
+#
+# 为什么不是破坏性变更：两条都是新增消息；被控端不发 ack 就等于主控端按老行为显示，
+# 老被控端收到 viewport 会走「未知消息」分支（回一条 VERSION_UNSUPPORTED，不致命）。
+#
+# id 取 32/33：会话 id 必须从 1 连续（codegen/model.py 的硬约束）。摄像头族（NYCD-75）
+# 合并时按 protocol/README.md §5.1 的约定统一平移，本族不预留空号。
+# ---------------------------------------------------------------------------
+
+[session.viewport]
+id = 32
+direction = "both"
+encoding = "json"
+doc = "VIEWPORT：主控端上报「可视区在采集帧里的位置 + 本地缩放倍数」，被控端据此裁剪并原生采样编码"
+
+[session.viewport.fields]
+# seq 只用于把过期 ack 丢掉：手势期间会连发几条，回来的顺序不保证与发出的一致。
+seq = { type = "u32", required = true, doc = "单调递增序号，ack 原样回显" }
+left = { type = "u16", required = true, doc = "可视区左边缘在采集帧里的归一位置（Q16：0..65535 表示 0..1）" }
+top = { type = "u16", required = true, doc = "可视区上边缘的归一位置（Q16）" }
+width = { type = "u16", required = true, doc = "可视区宽度占采集帧的比例（Q16）；0 = 非法帧，被控端按整帧处理" }
+height = { type = "u16", required = true, doc = "可视区高度占采集帧的比例（Q16）；0 = 非法帧" }
+# 可视区在**主控端设备上**的像素尺寸：被控端拿它判断「原生像素编码够不够」，也是
+# 1:1 模式的判据（输出尺寸 == 这个尺寸时主控端零缩放直出）。与归一化比例同时给，是因为
+# 「占比」与「要多少像素」是两件事：4K 桌面上 1/4 宽度 = 960px，1080p 桌面上同样占比 = 480px。
+device_px_width = { type = "u16", required = true, doc = "可视区在主控端设备上的像素宽度" }
+device_px_height = { type = "u16", required = true, doc = "可视区在主控端设备上的像素高度" }
+# 仅诊断：被控端不用它做决定（决定由 device_px_* 与归一矩形给出），但它让「用户看到 2x、
+# 我们却按 1x 编码」这类错位在日志里一眼可见。
+scale = { type = "f32", doc = "主控端本地缩放倍数（1.0 = 适应窗口）；仅诊断" }
+
+[session.viewport_ack]
+id = 33
+direction = "both"
+encoding = "json"
+doc = "VIEWPORT_ACK：被控端回报实际采用的裁剪窗口与输出尺寸；主控端据此决定是否零缩放直出"
+
+[session.viewport_ack.fields]
+seq = { type = "u32", required = true, doc = "回显 viewport.seq" }
+# 采集帧尺寸：主控端要把它换算成归一化 source 矩形（crop / source），没有它就只能猜。
+source_width = { type = "u16", required = true, doc = "采集帧宽度（裁剪坐标系的基准）" }
+source_height = { type = "u16", required = true, doc = "采集帧高度" }
+# 裁剪窗口用**像素**而不是归一化：它是被控端实际采用的矩形，主控端只需要把它除以
+# source_* 就能还原成归一化坐标，而像素形式直接可读可日志（"裁了哪一块"）。
+crop_x = { type = "u32", doc = "裁剪窗口左上角 X（采集帧像素）；未裁剪时为 0" }
+crop_y = { type = "u32", doc = "裁剪窗口左上角 Y（采集帧像素）；未裁剪时为 0" }
+crop_w = { type = "u32", doc = "裁剪窗口宽度（采集帧像素）；未裁剪时等于 source_width" }
+crop_h = { type = "u32", doc = "裁剪窗口高度（采集帧像素）" }
+out_width = { type = "u16", required = true, doc = "实际编码输出宽度（偶数；裁剪后可能等于 crop_w）" }
+out_height = { type = "u16", required = true, doc = "实际编码输出高度" }
+# 为什么 reason 是枚举而不是布尔：主控端要据此决定**下一步动作** —— bandwidth 只降输出
+# 分辨率（裁剪窗口不变），用户该等带宽恢复；geometry 说明被控端拒绝了这次裁剪（例如可视区
+# 退化成一个点），用户该换一个手势。两种都显示成"没裁成"的话，用户只会一直重试。
+reason = { type = "enum:ViewportReason", required = true, doc = "为什么是这个结果（Normal / Bandwidth / Geometry / Static）" }
 
 # ---------------------------------------------------------------------------
 # 信令消息：id 101..112（与 session 共用同一 MsgID 空间）
