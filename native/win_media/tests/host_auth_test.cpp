@@ -13,37 +13,22 @@
 // 也不注入输入（echo_only）。跑它不会在这台机器上开一个可连的会话。
 
 #include <atomic>
-#include <cstdio>
 
+#include "check.hpp"
 #include "nycdesk/session/host_runner.hpp"
 
 namespace {
 
-int failures = 0;
-int checks = 0;
-
-void Expect(bool ok, const char* what) {
-  ++checks;
-  if (!ok) {
-    std::printf("FAIL %s\n", what);
-    ++failures;
-  }
-}
-
-void ExpectStatus(nycdesk::Status actual, nycdesk::Status expected, const char* what) {
-  ++checks;
-  if (actual != expected) {
-    std::printf("FAIL %s: 期望 %s，实际 %s\n", what, nycdesk::StatusName(expected),
-                nycdesk::StatusName(actual));
-    ++failures;
-  }
-}
+using nycdesk::Status;
+using nycdesk::session::HostAuthConfigured;
+using nycdesk::session::HostConfig;
+using nycdesk::session::RunHost;
 
 // 停止位预先置真：RunHost 打开监听后的第一拍就按"外部要求停"返回 Ok。
 // 这样用例既不阻塞，也不依赖任何真实连接——它只回答"这条配置能不能启动"。
-nycdesk::session::HostConfig StoppingConfig() {
+HostConfig StoppingConfig() {
   static std::atomic<bool> stop{true};
-  nycdesk::session::HostConfig config;
+  HostConfig config;
   config.print_port = false;
   config.echo_only = true;
   config.stop_requested = &stop;
@@ -53,33 +38,27 @@ nycdesk::session::HostConfig StoppingConfig() {
 }  // namespace
 
 int main() {
-  using nycdesk::Status;
-  using nycdesk::session::HostAuthConfigured;
-  using nycdesk::session::HostConfig;
-  using nycdesk::session::RunHost;
-
   {
     HostConfig config = StoppingConfig();
-    Expect(!HostAuthConfigured(config), "空码 + 未显式允许 → HostAuthConfigured 必须为 false");
+    CHECK(!HostAuthConfigured(config));
     // InvalidArgument 而不是 IoError/Timeout：这是"配置缺失"，重试一万次也不会变对。
-    ExpectStatus(RunHost(config), Status::InvalidArgument, "空码 + 未显式允许 → 拒绝启动");
+    CHECK(RunHost(config) == Status::InvalidArgument);
   }
 
   {
     HostConfig config = StoppingConfig();
     config.allow_unauthenticated = true;
-    Expect(HostAuthConfigured(config), "显式 allow_unauthenticated → HostAuthConfigured 必须为 true");
-    ExpectStatus(RunHost(config), Status::Ok, "显式 allow_unauthenticated → 允许启动");
+    CHECK(HostAuthConfigured(config));
+    CHECK(RunHost(config) == Status::Ok);
   }
 
   {
     HostConfig config = StoppingConfig();
     config.require_code = "310002";
-    Expect(HostAuthConfigured(config), "有配对码 → HostAuthConfigured 必须为 true");
+    CHECK(HostAuthConfigured(config));
     // 有码就必须能启动：那道闸挡住的是"空码 + 没声明"，不是"所有没声明 allow 的配置"。
-    ExpectStatus(RunHost(config), Status::Ok, "有配对码 → 允许启动（SRP 路径不退化）");
+    CHECK(RunHost(config) == Status::Ok);
   }
 
-  std::printf("HOST_AUTH checks=%d failures=%d\n", checks, failures);
-  return failures == 0 ? 0 : 1;
+  return nycdesk::test_support::Finish("host_auth");
 }
