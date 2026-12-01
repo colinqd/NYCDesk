@@ -150,6 +150,8 @@ set(NYCDESK_TEST_SOURCES
 )
 
 add_executable(nycdesk_tests ${NYCDESK_TEST_SOURCES})
+# tests/support 这一层是公共夹具（check.hpp / unlock_fixture.hpp / check_text.hpp /
+# recording_channel.hpp），按裸名引用；NYCDESK_TEST_DIR 仍是 tests/native。
 target_include_directories(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support)
 # pin_store 的并发首连用例用 std::thread 制造竞争；POSIX 线程模型下需要 -pthread。
 find_package(Threads REQUIRED)
@@ -231,7 +233,8 @@ add_executable(peer_args_test
   ${CMAKE_CURRENT_SOURCE_DIR}/peer/tests/args_test.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/peer/args.cpp
 )
-target_include_directories(peer_args_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/peer)
+target_include_directories(peer_args_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/peer
+  ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support)
 target_link_libraries(peer_args_test PRIVATE nycdesk_mingw_static_runtime)
 target_compile_options(peer_args_test PRIVATE -Wall -Wextra -Wpedantic)
 if(NYCDESK_WERROR)

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "mini_test.hpp"
+#include "check_text.hpp"
 #include "nycdesk/json/json.hpp"
 
 namespace {
@@ -19,12 +20,7 @@ using nycdesk::Status;
 using nycdesk::json::ParseError;
 using nycdesk::json::Value;
 
-void CheckText(const std::string& actual, const std::string& expected, const char* what) {
-  if (actual != expected) {
-    std::fprintf(stdout, "  (%s: 实际 [%s] 期望 [%s])\n", what, actual.c_str(), expected.c_str());
-  }
-  CHECK(actual == expected);
-}
+using nycdesk::test_support::CheckText;
 
 // 解析成功 + 能取到指定字符串键。
 bool ParseOk(std::string_view text, Value* out) {

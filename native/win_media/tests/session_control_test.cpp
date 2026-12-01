@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "nycdesk/session/session_control.hpp"
+#include "gdi_fixture.hpp"
 #include "session_control_win.hpp"
 #include "win_test_support.hpp"
 
@@ -60,13 +61,7 @@ double OverlayMeanLuma(HWND hwnd) {
 
   double luma = -1.0;
   if (printed != FALSE) {
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = width;
-    info.bmiHeader.biHeight = -height;  // 自上而下
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
+    BITMAPINFO info = nycdesk::test_support::TopDownBgraInfo(width, height);
     std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
     if (GetDIBits(memory_dc, bitmap, 0, static_cast<UINT>(height), pixels.data(), &info,
                   DIB_RGB_COLORS) != 0) {

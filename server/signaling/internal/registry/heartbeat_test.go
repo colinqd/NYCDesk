@@ -45,18 +45,12 @@ func TestSweepKeepsPresetCodeWhileDeviceAlive(t *testing.T) {
 	// 这里把时钟推得很远，证明"不会因为时间流逝而丢码"。
 	clock.Advance(30 * 24 * time.Hour)
 	// 设备按心跳判活：先补一次心跳，否则被清掉的是设备而不是码（那就测错对象了）。
-	if err := reg.Heartbeat(context.Background(), "dev-a"); err != nil {
-		t.Fatalf("心跳失败：%v", err)
-	}
-	if removed := reg.Sweep(context.Background()); removed != 0 {
-		t.Fatalf("设备不该被清理，实际 %d", removed)
-	}
+	mustHeartbeat(t, reg, "dev-a")
+	mustSweepNothing(t, reg, "设备不该被清理")
 	if _, err := reg.Lookup(context.Background(), LookupRequest{Code: reply.PairCode, RemoteAddr: "203.0.113.99:9000"}); err != nil {
 		t.Fatalf("自设码不该被 Sweep 删掉：%v", err)
 	}
-	if err := reg.Heartbeat(context.Background(), "dev-a"); err != nil {
-		t.Fatalf("设备不该被清理：%v", err)
-	}
+	mustHeartbeat(t, reg, "dev-a")
 }
 
 func TestSweepRemovesOnlyTimedOutDevices(t *testing.T) {

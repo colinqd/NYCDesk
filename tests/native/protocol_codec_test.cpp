@@ -15,6 +15,7 @@
 // 被控端 register 候选地址的纯决策逻辑：无需改 CMake 即可纳入既有 protocol_codec 套件。
 #include "../../native/host/lan_address.hpp"
 #include "mini_test.hpp"
+#include "check_text.hpp"
 #include "nycdesk/errors_gen.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
@@ -31,12 +32,7 @@ using nycdesk::protocol::EncodeMessage;
 using nycdesk::protocol::Message;
 using nycdesk::protocol::MsgID;
 
-void CheckText(const std::string& actual, const std::string& expected, const char* what) {
-  if (actual != expected) {
-    std::fprintf(stdout, "  (%s:\n    实际 [%s]\n    期望 [%s])\n", what, actual.c_str(), expected.c_str());
-  }
-  CHECK(actual == expected);
-}
+using nycdesk::test_support::CheckText;
 
 // 编码 -> 解码 -> 再编码，两次编码必须字节相同（幂等），且解出来的类型必须是 T。
 template <typename T>

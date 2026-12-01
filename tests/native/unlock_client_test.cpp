@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "mini_test.hpp"
+#include "unlock_fixture.hpp"
 #include "nycdesk/unlock/client.hpp"
 #include "nycdesk/unlock/protocol.hpp"
 
@@ -15,14 +16,7 @@ namespace {
 
 using namespace nycdesk;
 using namespace nycdesk::unlock;
-
-HmacKey KeyWithSeed(std::uint8_t seed) {
-  HmacKey key;
-  for (std::size_t index = 0; index < key.bytes.size(); ++index) {
-    key.bytes[index] = static_cast<std::uint8_t>(seed + index);
-  }
-  return key;
-}
+using nycdesk::test_support::KeyWithSeed;
 
 class FakeSink : public RequestHandler::Sink {
  public:

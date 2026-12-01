@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <vector>
 
+#include "gdi_fixture.hpp"
 #include "win_test_support.hpp"
 
 namespace {
@@ -41,13 +42,7 @@ struct ColorIcon {
   void* bits{nullptr};
 
   bool Create(int width, int height, const std::vector<unsigned char>& bgra, int hotspot_x, int hotspot_y) {
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = width;
-    info.bmiHeader.biHeight = -height;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
+    BITMAPINFO info = nycdesk::test_support::TopDownBgraInfo(width, height);
     color = ::CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
     if (color == nullptr || bits == nullptr) {
       return false;

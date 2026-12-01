@@ -55,6 +55,7 @@
 #include "nycdesk/session/client_runner.hpp"
 #include "nycdesk/session/host_runner.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "session_test_harness.hpp"
 
 namespace {
 
@@ -62,35 +63,11 @@ using nycdesk::CaptureLevel;
 using nycdesk::Status;
 using nycdesk::transport::Listener;
 
-int g_failures = 0;
-
-void Check(bool ok, const char* what, int line) {
-  if (!ok) {
-    std::fprintf(stderr, "FAIL line %d: %s\n", line, what);
-    ++g_failures;
-  }
-}
-
-#define CHECK(cond) Check((cond), #cond, __LINE__)
-#define CHECK_EQ(actual, expected) CHECK((actual) == (expected))
-
-
-std::uint16_t ReserveFreePort() {
-  Listener* probe = nullptr;
-  if (!nycdesk::IsOk(nycdesk::transport::OpenListener("127.0.0.1", 0, &probe)) || probe == nullptr) {
-    return 0;
-  }
-  const std::uint16_t port = probe->bound_port();
-  probe->Close();
-  delete probe;
-  return port;
-}
-
-std::uint64_t NowMs() {
-  return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                        std::chrono::steady_clock::now().time_since_epoch())
-                                        .count());
-}
+// 断言宏 / 失败计数 / 时间函数 / 免费端口全部来自公共夹具：
+// 本用例曾经各抄一份，dup 门禁一次就量到 58+52+44 三个块。
+using nycdesk::session_test::Failures;
+using nycdesk::session_test::NowMs;
+using nycdesk::session_test::ReserveFreePort;
 
 // 采集脚本：三个正交的故障旋钮，全部以「第几帧」为触发点，所以用例是确定的而不是碰运气。
 struct CaptureScript {
@@ -476,10 +453,10 @@ int main() {
   RunEncoderFaultCase();
   RunStaticHeartbeatCase();
   ::WSACleanup();
-  if (g_failures == 0) {
+  if (Failures() == 0) {
     std::printf("session_recovery: PASS\n");
     return 0;
   }
-  std::fprintf(stderr, "session_recovery: %d assertions failed\n", g_failures);
+  std::fprintf(stderr, "session_recovery: %d assertions failed\n", Failures());
   return 1;
 }

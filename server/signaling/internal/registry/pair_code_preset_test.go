@@ -74,12 +74,8 @@ func TestPresetPairCodeSurvivesTTLAndRepeatedLookup(t *testing.T) {
 
 	// Sweep 也不能把它扫掉：心跳新鲜的设备 + 不过期的码，清理循环两头都不该命中。
 	// （心跳由宿主每 3s 一次跑着，所以"设备仍在线"要显式制造，不能靠寄存器里的旧时间戳。）
-	if err := reg.Heartbeat(context.Background(), "dev-preset"); err != nil {
-		t.Fatalf("心跳失败：%v", err)
-	}
-	if removed := reg.Sweep(context.Background()); removed != 0 {
-		t.Fatalf("设备仍在线，Sweep 不应清理任何设备：removed=%d", removed)
-	}
+	mustHeartbeat(t, reg, "dev-preset")
+	mustSweepNothing(t, reg, "设备仍在线，Sweep 不应清理任何设备")
 	if _, err := lookupCode(t, reg, presetTestCode, "203.0.113.201:9104"); err != nil {
 		t.Fatalf("Sweep 之后自设码失效了：%v", err)
 	}

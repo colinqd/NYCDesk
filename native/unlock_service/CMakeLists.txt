@@ -89,7 +89,8 @@ add_executable(unlock_service_tests
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_service_json_test.cpp
   ${NYCDESK_UNLOCK_TEST_DIR}/unlock_inject_guard_test.cpp
 )
-target_include_directories(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_TEST_DIR})
+target_include_directories(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_TEST_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/support)
 target_link_libraries(unlock_service_tests PRIVATE nycdesk_unlock_core)
 if(WIN32)
   # 密钥生成走 BCryptGenRandom、原子写的 DACL 走 advapi32：两个系统库都只在这条路径上需要。
