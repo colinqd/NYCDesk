@@ -192,6 +192,20 @@ struct HostConfig {
   // （PeerSession 拥有通道），所以在发送侧跳过。count=0 = 关闭（默认，生产路径零影响）。
   std::uint32_t drop_video_from{0};
   std::uint32_t drop_video_count{0};
+
+  // ---- 故障注入：按概率丢帧（验收用，默认 0 = 关闭）----
+  // 连续性丢包（上面那对字段）只能造一次突发；「5% 持续丢包 30 秒」这种场景需要
+  // 逐帧采样。判定必须是 (frame_id, seed) 的纯函数，否则同一份数字复现不出来。
+  std::uint32_t drop_video_rate_percent{0};
+  std::uint32_t drop_video_rate_seed{0};
+
+  // ---- 故障注入：周期性突发丢帧（验收用，默认 0 = 关闭）----
+  // 真实弱网的丢包是**成簇**的：一次拥塞丢掉相邻几帧，客户端随即要 IDR。
+  // 独立同分布的 5% 丢包极少出现「连丢 3 帧」（组帧器只在跳跃 >2 帧时才要关键帧），
+  // 所以它根本触发不到闸门；要验闸门必须造可重复的簇。
+  // 判定：frame_id % period < length。
+  std::uint32_t drop_video_burst_period{0};
+  std::uint32_t drop_video_burst_length{0};
 };
 
 // 返回 Ok = 正常跑完（或对端正常关闭）；其余为致命错误。

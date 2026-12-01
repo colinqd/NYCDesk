@@ -154,6 +154,7 @@ void PrintUsage() {
       "  --frames <N>           收满 N 帧视频后打印 video_rx 并发 Bye 退出\n"
       "  --receive-sec <N>      按时长收视频（长稳用；0 = 不限，默认 0），到点打印 video_rx 退出\n"
       "  --stats-interval <sec> 每 N 秒打印一行 video_progress（长稳采样用；0 = 不打，默认 0）\n"
+      "  --trace-frames         每收到一帧打一行 video_frame（验收量亚秒指标用；默认关）\n"
       "  --max-recv-kbps <kbps> 弱网复现：按这个速率读 socket（真回压；0 = 不限，默认 0）\n"
       "  --no-video-feedback    不发 video_feedback（模拟老客户端：被控端回落固定码率）\n"
       "  --save-frame <path>    把收到的第一帧写成 BMP\n"
@@ -969,6 +970,10 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--stats-interval") == 0 && index + 1 < argc) {
       config.stats_interval_sec = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--trace-frames") == 0) {
+      config.trace_frames = true;
       continue;
     }
     if (std::strcmp(flag, "--save-frame") == 0 && index + 1 < argc) {

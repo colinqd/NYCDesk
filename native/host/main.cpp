@@ -106,6 +106,8 @@ void PrintUsage() {
       "  --capture <wgc|dxgi|gdi> 强制捕获后端（默认按阶梯选 wgc）\n"
       "  --print-caps           探测并打印本机编码能力（QueryCaps）后退出（不监听）\n"
       "  --drop-video-frames <start>:<count> 故障注入：跳过这些帧不发送（配合 client --keyframe-selftest）\n"
+      "  --drop-video-rate <pct>[:<seed>] 故障注入：按百分比逐帧丢包（帧号+seed 决定，可复现）\n"
+      "  --drop-video-burst <period>:<len> 故障注入：每 period 帧丢前 len 帧（造可重复的丢包簇）\n"
       "  --advertise <addr[:port]> 登记到信令服务的候选地址（默认自动探测 LAN IPv4；显式给 127.0.0.1\n"
       "                         即回环自测；带端口 = 登记端口的覆盖值，走中继/隧道时用；暂不支持 IPv6 字面量）\n"
       "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
@@ -346,6 +348,43 @@ int main(int argc, char** argv) {
       }
       config.drop_video_from = static_cast<std::uint32_t>(from);
       config.drop_video_count = static_cast<std::uint32_t>(count);
+      continue;
+    }
+    if (is("--drop-video-rate") && has_value) {
+      // 语法 <pct> 或 <pct>:<seed>；pct 取 1..99 —— 0 等于关闭、100 等于"一帧都不发"，
+      // 两者都该用别的开关表达，静默接受只会让"注入没生效"变得更难看出来。
+      const char* text = argv[++index];
+      char* end = nullptr;
+      const unsigned long percent = std::strtoul(text, &end, 10);
+      const bool has_seed = end != nullptr && *end == ':';
+      char* seed_end = nullptr;
+      const unsigned long seed = has_seed ? std::strtoul(end + 1, &seed_end, 10) : 0ul;
+      const bool seed_ok = !has_seed || (seed_end != end + 1 && *seed_end == '\0');
+      if (end == text || percent == 0ul || percent >= 100ul || !seed_ok) {
+        std::fprintf(stderr, "--drop-video-rate 需要 <1..99>[:<seed>]，收到: %s\n", text);
+        return 2;
+      }
+      config.drop_video_rate_percent = static_cast<std::uint32_t>(percent);
+      config.drop_video_rate_seed = static_cast<std::uint32_t>(seed);
+      continue;
+    }
+    if (is("--drop-video-burst") && has_value) {
+      const char* text = argv[++index];
+      char* end = nullptr;
+      const unsigned long period = std::strtoul(text, &end, 10);
+      const bool has_separator = end != nullptr && *end == ':';
+      const char* length_text = has_separator ? end + 1 : "";
+      char* length_end = nullptr;
+      const unsigned long length = std::strtoul(length_text, &length_end, 10);
+      if (!has_separator || length_end == length_text || *length_end != '\0' || period < 2ul ||
+          length == 0ul || length >= period) {
+        std::fprintf(stderr,
+                     "--drop-video-burst 需要 <period>:<len>（period>=2、1<=len<period），收到: %s\n",
+                     text);
+        return 2;
+      }
+      config.drop_video_burst_period = static_cast<std::uint32_t>(period);
+      config.drop_video_burst_length = static_cast<std::uint32_t>(length);
       continue;
     }
     if (is("--fps") && has_value) {
