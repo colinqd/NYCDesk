@@ -167,3 +167,27 @@ TEST(viewport_crop_zoomed_in_degenerate_keeps_source_width) {
   CHECK_EQ(plan.out_width, 800u);
   CHECK(reason == ViewportReason::Bandwidth);
 }
+
+// 平移（缩放倍数不变）**不许**触发编码器重配：输出尺寸不变 = 解码器参考帧仍然有效，
+// 这个判据是「拖动时要不要出一颗 IDR」的唯一依据。改判据的代价是每拖一下一颗 1080p IDR。
+TEST(viewport_crop_pan_keeps_output_size_so_no_reconfigure) {
+  // 同一倍数（1.7）、同一可视区尺寸（800×450 设备像素）下横移：窗口变了，输出尺寸不变。
+  CropPlan before{};
+  CropPlan after{};
+  ViewportReason reason{};
+  CHECK(ComputeViewportCrop(CropRequest{1920, 1080, Rect(0.2500, 0.0000, 0.5000, 1.0), 800, 450, 2.0, 0},
+                            &before, &reason));
+  CHECK(ComputeViewportCrop(CropRequest{1920, 1080, Rect(0.3125, 0.0000, 0.5000, 1.0), 800, 450, 2.0, 0},
+                            &after, &reason));
+  CHECK(before != after);  // 窗口确实平移了
+  CHECK_EQ(before.out_width, after.out_width);
+  CHECK_EQ(before.out_height, after.out_height);
+  CHECK(!nycdesk::media::PlanNeedsReconfigure(before, after));
+
+  // 放大倍数变了 → 可视区变小 → 输出尺寸换 → 必须重配（并因此必须有一颗 IDR）。
+  CropPlan zoomed{};
+  CHECK(ComputeViewportCrop(CropRequest{1920, 1080, Rect(0.1667, 0.0000, 0.3333, 1.0), 800, 450, 3.0, 0},
+                            &zoomed, &reason));
+  CHECK_EQ(zoomed.out_width, 640u);
+  CHECK(nycdesk::media::PlanNeedsReconfigure(before, zoomed));
+}

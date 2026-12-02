@@ -46,6 +46,17 @@ import com.nycdesk.app.view.InputPadView
 object DebugGestureProbe {
     const val ACTION = "com.nycdesk.app.DEBUG_GESTURE"
 
+    /**
+     * 验收 A/B 用的旁路：关掉「手势期间本地变换」（L1），量它到底贡献了多少。
+     *
+     * 只在可调试构建里能被置位（唯一写点就是本类的广播处理，而 [attach] 在 release 构建里
+     * 一进来就返回）。产品路径没有这个开关 —— 它不是「默认关闭的坏路径」，
+     * 而是「量一条路径值不值得存在」的量具，量完就没人碰它。
+     */
+    @Volatile
+    var localTransformOff: Boolean = false
+        private set
+
     fun attach(
         activity: Activity,
         padProvider: () -> InputPadView?,
@@ -54,7 +65,6 @@ object DebugGestureProbe {
         toolbarProvider: () -> View? = { null },
         chipProvider: () -> View? = { null },
         panelProvider: () -> View? = { null },
-        modeProvider: ((String) -> Unit)? = null,
         zoomProvider: ((String) -> Unit)? = null,
         sensitivityProvider: ((Int) -> Unit)? = null,
         statsProvider: (() -> String)? = null,
@@ -170,8 +180,12 @@ object DebugGestureProbe {
                             intent.getIntExtra("span_drift", 0),
                         ) { reportDiag(it, "threefinger") }
                     }
-                    // 交互模式（鼠标/导航）：两模式各自一整套清单要验，没有这条就只能靠人点。
-                    "mode" -> modeProvider?.invoke(intent.getStringExtra("value") ?: "")
+                    // L1 旁路开关（只给验收 A/B）：off=true 时手势期间不重排画面，
+                    // 也就是「本地变换存在之前」的行为。
+                    "local" -> {
+                        localTransformOff = intent.getBooleanExtra("off", true)
+                        Log.i("NYCDESK", "probe_local off=$localTransformOff")
+                    }
                     // 缩放档位：fit（适应屏幕）/ actual（100%）/ in / out。
                     "zoom" -> zoomProvider?.invoke(intent.getStringExtra("value") ?: "")
                     // 滚轮灵敏度（百分比：100 = 1.0×）。

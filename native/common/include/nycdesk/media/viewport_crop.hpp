@@ -96,6 +96,22 @@ struct CropPlan {
 bool ComputeViewportCrop(const CropRequest& request, CropPlan* plan,
                          protocol::ViewportReason* reason);
 
+/**
+ * 从 [previous] 换到 [next] 需要重配编码器吗（= 输出尺寸变了）。
+ *
+ * 为什么值得单独一个函数：这是「要不要出一颗 IDR」的唯一判据，而它的两个分支代价差了两个
+ * 数量级。
+ *   * 输出尺寸变了 —— 编码器要按新高宽重配（新的 SPS/PPS），解码器的参考帧与新高宽对不上，
+ *     这一颗 IDR 是**必须**的，还要绕过闸门，否则新几何要等到下一个关键帧才可见。
+ *   * 只是裁剪窗口平移（缩放倍数不变）—— 编码器与输出尺寸一个字节都没改，解码器把 P 帧
+ *     照常解出来即可，**一颗 IDR 都不需要**。这里要 IDR 的代价是：用户每拖一下画面
+ *     （mf_software，1920×1080）就多编码一颗大几十 KB 的关键帧，拖动因此一顿一顿。
+ *
+ * 判据刻意只看 `out_*`：裁剪窗口（source_*）进编码器之前已经被重采样成输出尺寸，
+ * 它变不变对编码器是透明的。
+ */
+bool PlanNeedsReconfigure(const CropPlan& previous, const CropPlan& next);
+
 }  // namespace media
 }  // namespace nycdesk
 

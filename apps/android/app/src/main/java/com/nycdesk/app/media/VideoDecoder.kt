@@ -35,6 +35,15 @@ class VideoDecoder(
      * 限频不在这一层（这里每帧都可能被调），由 [com.nycdesk.app.media.KeyframeResync] 决定发不发。
      */
     private val onWaitingForIdr: () -> Unit = {},
+    /**
+     * 每一帧**上屏之前**的一跳（解码线程）。
+     *
+     * 存在的唯一理由：`viewport_ack` 描述的是「下一帧覆盖桌面的哪一块」，它与那一帧是两条
+     * 消息、到达时刻不同。几何必须在那一帧真的上屏的同一刻落地 —— 先落地就是「旧帧按新矩形
+     * 摆一帧」，后落地就是「新帧按旧矩形摆一帧」，两种都是用户眼里的跳一下。
+     * 调用方在这里同步等主线程落地（上限几十毫秒，一次手势 0~2 次）。
+     */
+    private val onBeforePresent: () -> Unit = {},
 ) : AutoCloseable {
     private val queue = LinkedBlockingQueue<VideoFrameAssembler.CompleteFrame>()
     private var codec: MediaCodec? = null
@@ -133,6 +142,8 @@ class VideoDecoder(
             timeoutUs = 0L
             when {
                 outIndex >= 0 -> {
+                    // 先落地与这一帧配对的几何，再上屏（见 onBeforePresent 的说明）。
+                    onBeforePresent()
                     c.releaseOutputBuffer(outIndex, true) // true = 渲染到 Surface
                     if (!firstFrameDone) {
                         firstFrameDone = true

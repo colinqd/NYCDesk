@@ -86,13 +86,17 @@ class InputPadView(context: Context) : View(context) {
     /** 双击（本地缩放）：落点为本 View 像素。远端照常收到那一下点按，缩放只是额外效果。 */
     var onDoubleTap: ((x: Float, y: Float) -> Unit)? = null
 
-    /** 交互模式：决定单指/双指是操作远端还是平移本端视口（见 [com.nycdesk.app.input.ModeRouting]）。 */
-    var mode: com.nycdesk.app.input.InteractionMode
-        get() = tracker.mode
+    /**
+     * 双指拖动是平移本端视口还是滚远端页面：由宿主按「放大到有得挪了吗」每帧同步。
+     *
+     * 单指**不再**受任何模式影响 —— 它在任何缩放级别下都只移动远端光标（2026-12-02 用户原话：
+     * 「放大缩小后失去了鼠标实时跟随，需要恢复」）。视口平移的入口是边缘拖动与双指平移。
+     */
+    var panMode: Boolean
+        get() = tracker.twoFingerPansViewport
         set(value) {
-            if (tracker.mode == value) return
-            tracker.mode = value
-            invalidate()
+            if (tracker.twoFingerPansViewport == value) return
+            tracker.twoFingerPansViewport = value
         }
 
     /** 滚轮灵敏度（0.5–3.0）；持久化在宿主侧，这里只做转发。 */

@@ -3,17 +3,18 @@ package com.nycdesk.app.view
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import kotlin.math.roundToInt
 import org.junit.Test
 
 /**
  * 可视区裁剪相关的纯逻辑（schema_rev 22）：
  *   * [SourceRect]：帧内比例 ↔ 桌面比例；退化输入回整帧；
  *   * [RemoteViewport.visibleRect]：上报给被控端的窗口必须与「看到的」逐像素一致；
- *   * [ViewportReporter]：防抖 + 5Hz 上限。
+ *   * [ViewportReportGate]：几何没变就不上报（时间窗已经删掉，见类注释）。
  *
  * 为什么这些必须钉住而不是靠真机看：三者的错法都**不报错** —— 落点偏一段（裁剪偏移）、
- * 窗口报大一圈（被控端多裁一点）、上报过密（每次一颗 IDR），真机上只表现为"有点糊"
- * 或"有点偏"，没人能从截图里看出来。
+ * 窗口报大一圈（被控端多裁一点）、每一下点按都重发一条（多一次 RTT 与被控端重算），
+ * 真机上只表现为"有点糊"或"有点偏"，没人能从截图里看出来。
  */
 class ViewportCropTest {
 
@@ -112,7 +113,8 @@ class ViewportCropTest {
         assertEquals(0.5, visible.width, 1e-9)
 
         // 被控端按上报的这一块裁剪（960x720 桌面像素，输出 800x600 设备像素）。
-        viewport.adoptFrame(SourceRect.fromCrop(1920, 1080, 480, 180, 960, 720), 1920, 1080)
+        viewport.offerFrame(SourceRect.fromCrop(1920, 1080, 480, 180, 960, 720), 1920, 1080)
+        viewport.commitOfferedFrame()
 
         val after = viewport.visibleRect(800.0, 600.0)
         assertEquals("可视区跟着裁剪帧缩了一圈", visible.left, after.left, 1e-9)
@@ -129,7 +131,8 @@ class ViewportCropTest {
         val asked = viewport.visibleRect(800.0, 600.0)
         // 被控端按 asked 裁（逐像素同值），主控端采纳之后必须再要同一块，
         // 否则「每收一次 ack 就换一次裁剪窗口」—— 每次换窗口都是一颗 IDR。
-        viewport.adoptFrame(asked, 1920, 1080)
+        viewport.offerFrame(asked, 1920, 1080)
+        viewport.commitOfferedFrame()
         val askedAgain = viewport.visibleRect(800.0, 600.0)
         assertEquals(asked.left, askedAgain.left, 1e-9)
         assertEquals(asked.top, askedAgain.top, 1e-9)
@@ -144,7 +147,8 @@ class ViewportCropTest {
         // 放大到两轴都溢出（4:3 的控件里放 16:9 的桌面），可视区 = 控件矩形。
         viewport.applyPinch(800.0, 600.0, 400.0, 300.0, 2.0)
         val rect = viewport.visibleRect(800.0, 600.0)
-        viewport.adoptFrame(rect, 1920, 1080)
+        viewport.offerFrame(rect, 1920, 1080)
+        viewport.commitOfferedFrame()
         // 可视区左上角（控件原点）应当对应桌面里 rect.left/top 那一点。
         val fit = viewport.fit(800.0, 600.0)
         val (nx, ny) = fit.normalize(0.0, 0.0)
@@ -153,47 +157,78 @@ class ViewportCropTest {
         assertEquals(rect.top * 10000.0, ny.toDouble(), 1.0)
     }
 
-    // ---- ViewportReporter ----
+    // ---- ViewportReportGate ----
 
     @Test
-    fun `长时间没有上报时事件立刻可发`() {
-        val reporter = ViewportReporter()
-        reporter.onEvent(10_000L)
-        assertEquals(0L, reporter.nextDueInMs(10_300L))
+    fun `几何没变就不上报`() {
+        // 轻点一下也会走 onGestureEnd：几何一个字节没变，不该再叫被控端重算一遍裁剪。
+        val gate = ViewportReportGate()
+        gate.markSent(1000, 2000, 4000, 5000, 1260, 2200, 2.0)
+        assertFalse(gate.shouldReport(1000, 2000, 4000, 5000, 1260, 2200, 2.0))
+        assertTrue(gate.shouldReport(1001, 2000, 4000, 5000, 1260, 2200, 2.0))
+        assertTrue(gate.shouldReport(1000, 2000, 4000, 5000, 1200, 2200, 2.0))
+        assertTrue(gate.shouldReport(1000, 2000, 4000, 5000, 1260, 2200, 1.5))
     }
 
     @Test
-    fun `防抖窗口内的连续事件只发一次`() {
-        val reporter = ViewportReporter()
-        var last = 0L
-        repeat(30) {
-            reporter.onEvent(last)
-            last += 16L  // 捏合途中每帧一次
+    fun `第一次上报前永远该发`() {
+        val gate = ViewportReportGate()
+        assertTrue(gate.shouldReport(0, 0, 10000, 10000, 1260, 2200, 1.0))
+    }
+
+    @Test
+    fun `发送失败不记账，下一次还发`() {
+        // 通道刚坏又恢复：那一次失败的上报不能把下一次合法上报吞掉。
+        val gate = ViewportReportGate()
+        assertTrue(gate.shouldReport(0, 0, 5000, 10000, 630, 2200, 2.0))
+        // 没调 markSent（发送失败）→ 同一条几何再来一次，仍然该发。
+        assertTrue(gate.shouldReport(0, 0, 5000, 10000, 630, 2200, 2.0))
+        gate.markSent(0, 0, 5000, 10000, 630, 2200, 2.0)
+        assertFalse(gate.shouldReport(0, 0, 5000, 10000, 630, 2200, 2.0))
+    }
+
+    @Test
+    fun `平移之后可视区变了就必须上报`() {
+        val viewport = RemoteViewport()
+        viewport.setRemoteSize(1920, 1080)
+        viewport.applyPinch(800.0, 600.0, 400.0, 300.0, 2.0)
+        val gate = ViewportReportGate()
+        fun report() {
+            val rect = viewport.visibleRect(800.0, 600.0)
+            val px = viewport.visiblePixels(800.0, 600.0)
+            val w = (rect.width * 10000.0).roundToInt()
+            val h = (rect.height * 10000.0).roundToInt()
+            if (gate.shouldReport(
+                    (rect.left * 10000.0).roundToInt(), (rect.top * 10000.0).roundToInt(),
+                    w, h, px.first.roundToInt(), px.second.roundToInt(), viewport.scale,
+                )
+            ) {
+                gate.markSent(
+                    (rect.left * 10000.0).roundToInt(), (rect.top * 10000.0).roundToInt(),
+                    w, h, px.first.roundToInt(), px.second.roundToInt(), viewport.scale,
+                )
+            }
         }
-        // 最后一次事件（last - 16）之后满 300ms 才到期：此刻还没到。
-        val lastEvent = last - 16L
-        assertEquals(lastEvent + 300L - (last + 100L), reporter.nextDueInMs(last + 100L))
-        // 到期即可发，且发完之后没有待发标记。
-        assertEquals(0L, reporter.nextDueInMs(last + 300L))
-        reporter.markSent()
-        assertFalse(reporter.hasPending)
-        assertEquals(-1L, reporter.nextDueInMs(last + 320L))
+        report()
+        // 同一几何再来一次：不发。
+        val rect = viewport.visibleRect(800.0, 600.0)
+        assertFalse(
+            gate.shouldReport(
+                (rect.left * 10000.0).roundToInt(), (rect.top * 10000.0).roundToInt(),
+                (rect.width * 10000.0).roundToInt(), (rect.height * 10000.0).roundToInt(),
+                800, 600, 2.0,
+            ),
+        )
+        // 平移 40px 之后：left 变了，必须发。
+        assertTrue(viewport.applyPan(800.0, 600.0, 40.0, 0.0))
+        val moved = viewport.visibleRect(800.0, 600.0)
+        assertTrue(
+            gate.shouldReport(
+                (moved.left * 10000.0).roundToInt(), (moved.top * 10000.0).roundToInt(),
+                (moved.width * 10000.0).roundToInt(), (moved.height * 10000.0).roundToInt(),
+                800, 600, 2.0,
+            ),
+        )
     }
 
-    @Test
-    fun `两次发送之间至少隔一个防抖窗口`() {
-        // 上一条用例发了之后 300ms 内又来事件：仍要等满 300ms —— 这条同时说明
-        // "防抖也是频率上限"（≤3.3 次/秒，低于 5Hz 的要求）。
-        val reporter = ViewportReporter()
-        reporter.onEvent(0L)
-        reporter.markSent()
-        reporter.onEvent(400L)
-        assertEquals(299L, reporter.nextDueInMs(401L))
-        assertEquals(0L, reporter.nextDueInMs(700L))
-    }
-
-    @Test
-    fun `没有事件时不排期`() {
-        assertEquals(-1L, ViewportReporter().nextDueInMs(1_000L))
-    }
 }

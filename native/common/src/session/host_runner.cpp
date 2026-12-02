@@ -302,6 +302,11 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t viewport_applied = 0;
   std::uint64_t viewport_static = 0;
   std::uint64_t viewport_idr = 0;
+  // 裁剪计划变了（窗口平移或输出尺寸变化）之后，**下一帧必须发出去**，哪怕静止判定说
+  // 「内容没变」。判据作用在裁完缩完的那张图上：用户在一块纯色桌面/文档上平移时，
+  // 新窗口的画面与旧窗口逐像素相同，静止丢帧会把这次平移永久吞掉 —— 主控端停在旧画面上，
+  // 而 ack 已经告诉它「现在是新窗口」，于是它按新矩形去解释一帧旧内容。
+  bool viewport_refresh_pending = false;
   // pump_video 里填好、主循环里发出（理由见那里）。
   protocol::ViewportAck viewport_ack_out{};
   bool viewport_ack_pending = false;
@@ -1203,9 +1208,9 @@ Status RunHost(const HostConfig& config) {
   // 为什么抽成 lambda 而不是留在 keyframe_request 的处理器里：可视区变化（schema_rev 22）
   // 也要请求 IDR，而"一次切换最多一颗"这个保证只能有一处实现 —— 两份实现必然漂移成
   // "缩放时两颗、丢包时一颗"。
-  // 为什么 viewport 的几何变化可以 bypass 闸门：编码器刚被 Configure 成新尺寸，解码器的
-  // 参考帧与新几何不匹配，这时压掉 IDR 换来的是长时间黑屏；防抖已经落在主控端（300ms）
-  // 与下面的 Static 判重上，所以"一次手势结束 = 一颗 IDR"仍然成立。
+  // 为什么 viewport 的输出尺寸变化可以 bypass 闸门：编码器刚被 Configure 成新尺寸，解码器的
+  // 参考帧与新几何不匹配，这时压掉 IDR 换来的是长时间黑屏。而**裁剪窗口平移**（缩放倍数不变）
+  // 不进这条路：编码器没重配，P 帧照常解，一颗 IDR 都不需要（见 PlanNeedsReconfigure）。
   const auto request_idr_gated = [&](const std::string& reason, std::uint32_t frame_id,
                                      bool bypass_gate) -> Status {
     if (video_encoder.encoder == nullptr) {
@@ -1380,25 +1385,29 @@ Status RunHost(const HostConfig& config) {
       have_plan = media::ComputeViewportCrop(request, &plan, &plan_reason);
     }
     const bool plan_changed = have_plan && (!have_applied_plan || plan != applied_plan);
-    const bool crop_changed =
-        !have_applied_plan || plan.source_x != applied_plan.source_x ||
-        plan.source_y != applied_plan.source_y ||
-        plan.source_width != applied_plan.source_width ||
-        plan.source_height != applied_plan.source_height;
+    // **只有输出尺寸变了才需要 IDR**（见 media::PlanNeedsReconfigure 的说明）。
+    // 平移（缩放倍数不变）时编码器一字节都不改：解码器的参考帧仍然有效，P 帧照常解。
+    // 旧实现在这里按「裁剪矩形变了」绕过闸门要 IDR，于是用户每拖一下画面就出一颗
+    // 1080p 的 IDR —— mf_software 上一颗几十毫秒，拖动因此一顿一顿的。
+    const bool out_resized = have_plan && (!have_applied_plan || media::PlanNeedsReconfigure(
+                                                                 applied_plan, plan));
     if (plan_changed) {
       applied_plan = plan;
       have_applied_plan = true;
       ++viewport_applied;
-      viewport_idr += IsOk(request_idr_gated("Viewport", 0, /*bypass_gate=*/crop_changed)) ? 1 : 0;
-      std::printf("viewport crop=%u,%u,%ux%u out=%ux%u scale=%.2f reason=%s seq=%u apply_ms=%llu\n",
-                  static_cast<unsigned>(plan.source_x),
-                  static_cast<unsigned>(plan.source_y),
-                  static_cast<unsigned>(plan.source_width),
-                  static_cast<unsigned>(plan.source_height),
-                  static_cast<unsigned>(plan.out_width), static_cast<unsigned>(plan.out_height),
-                  viewport_client_scale,
-                  std::string(protocol::ViewportReasonName(plan_reason)).c_str(), viewport_seq,
-                  static_cast<unsigned long long>((clock.NowUs() - viewport_request_us) / 1000ull));
+      viewport_refresh_pending = true;
+      const bool idr_requested =
+          out_resized && IsOk(request_idr_gated("Viewport", 0, /*bypass_gate=*/true));
+      viewport_idr += idr_requested ? 1 : 0;
+      std::printf(
+          "viewport crop=%u,%u,%ux%u out=%ux%u scale=%.2f reason=%s seq=%u apply_ms=%llu idr=%s\n",
+          static_cast<unsigned>(plan.source_x), static_cast<unsigned>(plan.source_y),
+          static_cast<unsigned>(plan.source_width), static_cast<unsigned>(plan.source_height),
+          static_cast<unsigned>(plan.out_width), static_cast<unsigned>(plan.out_height),
+          viewport_client_scale, std::string(protocol::ViewportReasonName(plan_reason)).c_str(),
+          viewport_seq,
+          static_cast<unsigned long long>((clock.NowUs() - viewport_request_us) / 1000ull),
+          idr_requested ? "resize" : "no");
       std::fflush(stdout);
     } else if (have_plan && viewport_pending) {
       ++viewport_static;
@@ -1551,7 +1560,8 @@ Status RunHost(const HostConfig& config) {
       // 存活判定、主控端每秒的 video_feedback 都是双向的。媒体帧只在**画面真的变了**
       // （或对端要 IDR、或首帧）时发。
       const bool must_send = change.changed || !change_detector.static_mode() ||
-                             forced_keyframe_pending || video_tx_frames == 0;
+                             forced_keyframe_pending || video_tx_frames == 0 ||
+                             viewport_refresh_pending;
       if (!must_send) {
         if (from_capture) {
           (void)capture->Release(&frame);
@@ -1582,8 +1592,8 @@ Status RunHost(const HostConfig& config) {
       // static_active，而心跳每秒发一帧 —— 于是静止态每秒 enter/leave 一次：日志里刷满
       // `video_static enter/leave`，反馈门（status=static_state）也永远踩空（实测 5 分钟
       // 静止桌面里 enter/leave 各 30 次以上）。心跳只是"证明我还活着"，不是"画面变了"。
-      const bool static_really_ended =
-          change.changed || forced_keyframe_pending || !change_detector.static_mode();
+      const bool static_really_ended = change.changed || forced_keyframe_pending ||
+                                       !change_detector.static_mode() || viewport_refresh_pending;
       if (static_active && static_really_ended) {
         static_active = false;
         const std::uint64_t silent_ms =
@@ -1787,6 +1797,9 @@ Status RunHost(const HostConfig& config) {
     if (config.static_skip) {
       change_detector.Commit();
     }
+    // 这一帧已经带上了新计划的内容：清掉「必须发一帧」的标记。放在 Encode 成功之后，
+    // 编码失败/被丢帧时它仍然挂着，下一拍会重试。
+    viewport_refresh_pending = false;
     ++video_frame_index;
     drain_encoded();
   };

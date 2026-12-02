@@ -442,8 +442,8 @@ class TouchGestureTrackerTest {
     // ---------- 双指平移（放大态：画面里有东西可挪） ----------
 
     @Test
-    fun twoFingerDrag_inNavigateMode_pansViewportWithoutWheelOrTrack() {
-        tracker.mode = InteractionMode.NAVIGATE
+    fun twoFingerDrag_whenZoomed_pansViewportWithoutWheel() {
+        tracker.twoFingerPansViewport = true
         twoFingersDown()
         tracker.move(200f, 160f, 2, 200f)   // 中点下移 60px ≥ 50 → 定性为平移
         tracker.move(200f, 200f, 2, 200f)   // 再下移 40px
@@ -454,13 +454,14 @@ class TouchGestureTrackerTest {
         assertEquals(listOf("pan(0.0,60.0)", "pan(0.0,40.0)"), pans)
         assertFalse("放大态双指拖动不该再滚远端页面", events.any { it.startsWith("wheel(") })
         assertTrue(zoomFactors.isEmpty())
-        // 导航模式连第一根手指落下都不上报位置：单指在这模式下没有远端语义。
-        assertTrue("平移期间不许上报光标位置，实际 $tracks", tracks.isEmpty())
+        // 第一根手指落下那一刻是**单指**：光标照常跟到落点（双指平移接管之前的那一帧）。
+        // 双指的移动本身不上报位置 —— 双指是平移视口，不是「想把光标挪到这里」。
+        assertEquals(listOf("track(100.0,100.0)"), tracks)
     }
 
     @Test
-    fun twoFingerDrag_inNavigateMode_neverEmitsCursorMove() {
-        tracker.mode = InteractionMode.NAVIGATE
+    fun twoFingerDrag_whenZoomed_neverEmitsRelativeMove() {
+        tracker.twoFingerPansViewport = true
         twoFingersDown()
         tracker.move(200f, 160f, 2, 200f)
         tracker.move(260f, 200f, 2, 200f)
@@ -469,8 +470,8 @@ class TouchGestureTrackerTest {
     }
 
     @Test
-    fun twoFingerPinch_inNavigateMode_zoomsNotPans() {
-        tracker.mode = InteractionMode.NAVIGATE
+    fun twoFingerPinch_whenPanMode_zoomsNotPans() {
+        tracker.twoFingerPansViewport = true
         twoFingersDown()
         tracker.move(200f, 100f, 2, 300f)   // 间距 200→300，越过 100px 阈值
         tracker.move(200f, 100f, 2, 320f)   // 第二帧确认（捏合要连续两帧）
@@ -479,34 +480,33 @@ class TouchGestureTrackerTest {
         assertTrue("捏合优先于平移", pans.isEmpty())
     }
 
+    /**
+     * 单指在任何双指路由下都只做一件事：移动远端光标。
+     *
+     * 2026-12-02 用户原话「放大缩小后失去了鼠标实时跟随」的直接原因，是旧实现里
+     * 「导航模式」把单指拖动接到了平移视口上。这条用例存在的意义就是把那条路钉死：
+     * 双指此刻是不是平移视口，与单指走哪条路**无关**。
+     */
     @Test
-    fun singleFinger_inNavigateMode_pansViewportWithoutAnyCursorSemantics() {
-        // 交互体系 v2：导航模式的单指只平移本端视口，一个鼠标事件都不发（避免误点远端）。
-        tracker.mode = InteractionMode.NAVIGATE
+    fun singleFinger_alwaysDrivesCursor_neverPansViewport() {
+        tracker.twoFingerPansViewport = true
         tracker.down(10f, 20f, 0L)
-        tracker.move(70f, 20f)   // 60px
+        tracker.move(70f, 20f)   // 60px，越过拖动阈值
         tracker.move(90f, 30f)
         tracker.up(90f, 30f, 90L)
 
-        assertEquals(listOf("pan(60.0,0.0)", "pan(20.0,10.0)"), pans)
-        assertTrue("导航模式的单指不许挪远端光标", tracks.isEmpty())
-        assertTrue("也不许发位移/按键", events.isEmpty())
+        assertTrue("单指拖动绝不允许变成平移视口，实际 $pans", pans.isEmpty())
+        assertEquals(
+            listOf("track(10.0,20.0)", "track(70.0,20.0)", "track(90.0,30.0)"),
+            tracks,
+        )
+        assertEquals(listOf("move(60.0,0.0)", "move(20.0,10.0)"), events)
     }
 
     @Test
-    fun singleFinger_inNavigateMode_fastTapEmitsNothing() {
-        tracker.mode = InteractionMode.NAVIGATE
-        tracker.down(100f, 100f, 0L)
-        tracker.up(102f, 100f, 80L)
-
-        assertTrue("导航模式下轻触不发左键", events.isEmpty())
-        assertTrue(tracks.isEmpty())
-    }
-
-    @Test
-    fun singleFinger_inMouseMode_ignoresZoomState() {
-        // v2 之前单指路由还看「是否放大」；现在只看模式：鼠标模式的单指永远是光标。
-        tracker.mode = InteractionMode.MOUSE
+    fun singleFinger_ignoresTwoFingerPanMode() {
+        // 单指路由与「双指此刻是平移还是滚页面」完全解耦。
+        tracker.twoFingerPansViewport = false
         tracker.down(10f, 20f, 0L)
         tracker.move(70f, 20f)
         tracker.move(90f, 30f)
@@ -522,7 +522,6 @@ class TouchGestureTrackerTest {
 
     @Test
     fun singleFinger_whenNotZoomed_drivesCursor() {
-        tracker.mode = InteractionMode.MOUSE
         tracker.down(10f, 20f, 0L)
         tracker.move(70f, 20f)
         tracker.up(70f, 20f, 90L)
@@ -1416,19 +1415,6 @@ class TouchGestureTrackerTest {
         )
     }
 
-    /** 导航模式：双击只做本地缩放，第二下**不许**补发远端点击。 */
-    @Test
-    fun doubleTap_inNavigateMode_doesNotClickRemote() {
-        tracker.mode = InteractionMode.NAVIGATE
-        tracker.down(100f, 100f, 0L)
-        tracker.up(100f, 100f, 60L)
-        tracker.down(100f, 100f, 150L)
-        tracker.up(100f, 100f, 200L)
-
-        assertEquals(1, doubleTaps.size)
-        assertTrue("导航模式不许误点远端，实际 $events", events.isEmpty())
-    }
-
     // ---------- 三指轻触 = 中键单击（2026-11-28） ----------
 
     /**
@@ -1501,16 +1487,10 @@ class TouchGestureTrackerTest {
         assertTrue("按过 400ms 就不算轻触，实际 $events", events.isEmpty())
     }
 
-    /**
-     * 导航模式下三指轻触**照样发中键** —— 这是有意例外。
-     *
-     * 导航模式的规则是「单指/双指不碰远端」，但三指既不平移视口也不产生单指语义，
-     * 它唯一的远端语义就是这条捷径；用户明确要求三指轻触在任何模式下都是中键。
-     * 规则一旦被这条例外破坏，改动的人应该先看到这条用例再决定。
-     */
+    /** 三指轻触在任何双指路由下都发中键：三指通道不与任何手势竞争。 */
     @Test
-    fun threeFingerTap_inNavigateMode_stillEmitsMiddle() {
-        tracker.mode = InteractionMode.NAVIGATE
+    fun threeFingerTap_emitsMiddleRegardlessOfPanMode() {
+        tracker.twoFingerPansViewport = true
         threeFingersDown()
         tracker.up(200f, 100f, 150L, 2)
         tracker.up(200f, 100f, 160L, 1)

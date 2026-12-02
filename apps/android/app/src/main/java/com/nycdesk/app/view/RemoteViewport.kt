@@ -145,6 +145,26 @@ class RemoteViewport(
         private set
 
     /**
+     * 有暂存、但还没有对应的帧上屏的几何（见 [offerFrame]）。
+     *
+     * 解码线程会读 [hasOfferedFrame] 决定「上屏前要不要先落地几何」，所以这个标志是
+     * volatile；它只在主线程被写。
+     */
+    @Volatile
+    var hasOfferedFrame: Boolean = false
+        private set
+
+    private var offeredFrame: OfferedFrame? = null
+
+    private data class OfferedFrame(
+        val source: SourceRect,
+        val desktopWidth: Int?,
+        val desktopHeight: Int?,
+        /** 桌面宽高比，与 [aspectRatio] 同口径；只在去重时用。 */
+        val aspect: Double,
+    )
+
+    /**
      * 换帧的来源矩形。
      *
      * 刻意**不**重置缩放与平移：帧换了内容不代表用户的意图变了。重置的表现是
@@ -155,17 +175,44 @@ class RemoteViewport(
     }
 
     /**
-     * 采纳一次 viewport_ack：这一帧覆盖桌面的 [rect]，桌面本身是 [desktopWidth]×[desktopHeight]。
+     * 一次 viewport_ack 的结论：**下一帧**会覆盖桌面的哪一块。
      *
-     * 这是 ack 的**唯一**入口，能改的只有这两件事（帧覆盖哪一块、桌面多大）。缩放倍数、
-     * 锚点、平移一个字节都不动 —— 裁剪帧的像素尺寸（`out_*`）刻意不进签名：它只决定这一帧
-     * 有多清晰，不决定画面摆多大。2026-12-02 真机上「放大 2x → 双指平移 → 画面缩回 0.5x」
-     * 就是这条链上两处越权改写的合成：ack 改了宽高比（帧的），再按 `out_*` 把倍数拉到 1:1。
+     * ack 与它描述的那一帧是两条消息，到达时刻不同。所以这里只**暂存**，真正落地由
+     * [commitOfferedFrame] 在那一帧正要上屏时调用 —— 否则旧帧会被按新矩形摆放，
+     * 用户看到的是「画面突然缩成半屏又跳回来」（2026-12-02 真机，ACK 比首帧早到 1~3 帧）。
+     *
+     * 能改的只有两件事：帧覆盖哪一块、桌面多大。缩放倍数、锚点、平移一个字节都不动 ——
+     * 裁剪帧的像素尺寸（`out_*`）刻意不进签名：它只决定这一帧有多清晰，不决定画面摆多大。
      */
-    fun adoptFrame(rect: SourceRect, desktopWidth: Int?, desktopHeight: Int?) {
-        source = rect
-        setRemoteSize(desktopWidth, desktopHeight)
+    fun offerFrame(rect: SourceRect, desktopWidth: Int?, desktopHeight: Int?) {
+        val desktopAspect = LetterboxFit.aspectRatioOf(desktopWidth, desktopHeight)
+        // 与正在显示的那一帧逐字段相同：没有新几何，也就不需要等一帧（ack 的 Static 分支）。
+        if (rect == source && desktopWidth == remoteWidth && desktopAspect == aspectRatio) {
+            offeredFrame = null
+            hasOfferedFrame = false
+            return
+        }
+        offeredFrame = OfferedFrame(rect, desktopWidth, desktopHeight, desktopAspect)
+        hasOfferedFrame = true
     }
+
+    /**
+     * 把暂存的几何落地：**只在它对应的那一帧正要上屏时调用**。
+     *
+     * 返回 true 表示几何真的变了（调用方据此重排画面）。没有暂存时返回 false ——
+     * 每帧都调一次是便宜的，调用方不必先问 [hasOfferedFrame]。
+     */
+    fun commitOfferedFrame(): Boolean {
+        val next = offeredFrame ?: return false
+        offeredFrame = null
+        hasOfferedFrame = false
+        source = next.source
+        setRemoteSize(next.desktopWidth, next.desktopHeight)
+        return true
+    }
+
+    /** 待落地的那一帧覆盖桌面的哪一块；没有暂存时就是当前显示的那一块。 */
+    val pendingSource: SourceRect get() = offeredFrame?.source ?: source
 
     /**
      * 当前**可视区**在桌面上的归一矩形（上报给被控端算裁剪用）。

@@ -19,6 +19,7 @@ import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -45,10 +46,8 @@ import com.nycdesk.app.crypto.IdentityState
 import com.nycdesk.app.crypto.KeystoreIdentityProvider
 import com.nycdesk.app.input.ButtonChange
 import com.nycdesk.app.input.ButtonLatch
-import com.nycdesk.app.input.InteractionMode
 import com.nycdesk.app.session.PanelVisibility
 import com.nycdesk.app.input.MouseButtons
-import com.nycdesk.app.input.ModeRouting
 import com.nycdesk.app.input.ModifierState
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.input.PointerMotionPlanner
@@ -101,7 +100,7 @@ import com.nycdesk.app.view.RemoteViewport
 import com.nycdesk.app.view.LinkRate
 import com.nycdesk.app.view.SessionInfoState
 import com.nycdesk.app.view.SessionInfoText
-import com.nycdesk.app.view.ViewportReporter
+import com.nycdesk.app.view.ViewportReportGate
 import com.nycdesk.app.view.ToolbarAnchor
 import com.nycdesk.app.view.VideoDiagSnapshot
 import com.nycdesk.app.view.videoPlaceholderText
@@ -114,6 +113,14 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private const val TAG = "NycDeskMain"
+
+/**
+ * 等主线程把几何落地的最长时间。
+ *
+ * 解码线程在上屏前同步等这一下（见 `onFrameAboutToPresent`），为的是「新帧与新矩形同一帧
+ * 生效」。等不到就先上屏、下一帧再补：宁可差一帧，也不许把解码线程卡住。
+ */
+private const val FRAME_SYNC_TIMEOUT_MS = 20L
 
 /**
  * NYCDesk Android 主控端入口。
@@ -219,14 +226,10 @@ class MainActivity : Activity() {
     /// 屏幕方向偏好（自动/强制横/强制竖 + 是否钉住当前）。落盘；按钮上直接显示当前规则。
     private var orientationState: OrientationState = OrientationState()
 
-    /// 交互模式（鼠标 / 导航）：决定单指与双指是操作远端还是平移本端视口。落盘，默认鼠标。
-    private var interactionMode: InteractionMode = InteractionMode.MOUSE
-
     /// 滚轮灵敏度（0.5–3.0，1.0 = 原始手感）。落盘，滑杆在工具条的「更多」里。
     private var wheelSensitivity: Float = TouchGestureTracker.DEFAULT_WHEEL_SENSITIVITY
 
-    /// 模式按钮（文案常显当前模式）与「更多」面板的开关/本体。
-    private lateinit var interactionModeButton: TextView
+    /// 「更多」面板的开关/本体。
     private var moreToggle: TextView? = null
     private var morePanel: LinearLayout? = null
 
@@ -300,10 +303,76 @@ class MainActivity : Activity() {
     private var remoteVideoSize: VideoSize? = null
     // ---- 可视区上报（schema_rev 22）----
     // 上报的是「可视区在桌面上的位置 + 本机设备上的像素尺寸」，被控端据此裁剪并原生采样。
-    // 节流与防抖在 ViewportReporter 里（纯逻辑、有单测），这里只负责取几何与发。
-    private val viewportReporter = ViewportReporter()
+    // 去重在 ViewportReportGate 里（纯逻辑、有单测）：几何没变就不发。时间窗已经删掉 ——
+    // 所有触发点都是离散事件，旧实现的尾沿防抖 300ms 纯粹是「每次手势结束都多等 300ms」。
+    private val viewportGate = ViewportReportGate()
     private val viewportHandler = Handler(Looper.getMainLooper())
     private var viewportReportRunnable: Runnable? = null
+
+    // ---- 流畅性取证（`smooth_out` 一行一条手势）----
+    //
+    // 用户的原话是「有明显延迟，不丝滑」。这句话拆成可测量的四段，全部用同一个时钟
+    // （SystemClock.uptimeMillis，与手势事件同一基准）：
+    //   release → report  上报真正发出（旧实现这里固定多出 300ms）
+    //   release → ack     被控端回话（裁剪算好、IDR 已请求）
+    //   release → frame   与新几何配对的**首帧上屏**（用户看到的「变清晰/换区」）
+    //   local_frames      拖动/捏合期间本地画面重排了几次（L1 是否在跟手）
+    private var gestureReleaseMs = -1L
+    private var gestureReportMs = -1L
+    private var gestureAckMs = -1L
+    private var gestureFirstFrameMs = -1L
+    private var gestureRole = "none"
+    private var gestureLocalUpdates = 0
+    private var gestureActive = false
+    private var gestureStartMs = 0L
+    private var gestureProbeFrames = 0
+    private var gestureUiFrames = 0
+
+    /**
+     * 手势期间的渲染节拍计数（本端 UI 线程每画一帧 +1）。
+     *
+     * 为什么用它而不是「按调用次数推」：用户说的「丝滑」就是屏幕上每秒真的换了多少张画。
+     * 只数业务回调会把「回调跑了但没合成」也算成流畅，而那种情况下用户看到的还是卡。
+     */
+    private val frameProbe = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!gestureActive) return
+            ++gestureProbeFrames
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    /** 手势期间第一次本地几何变化：开测（幂等）。 */
+    private fun noteLocalTransform(role: String) {
+        if (gestureActive) return
+        gestureActive = true
+        gestureRole = role
+        gestureStartMs = SystemClock.uptimeMillis()
+        gestureProbeFrames = 0
+        Choreographer.getInstance().postFrameCallback(frameProbe)
+    }
+
+    /** 松手：记下 0 点，等上报 / ack / 首帧各自补齐后再打一行。 */
+    private fun finishGesture() {
+        if (!gestureActive) return
+        gestureActive = false
+        gestureUiFrames = gestureProbeFrames
+        gestureReleaseMs = SystemClock.uptimeMillis()
+        gestureReportMs = -1L
+        gestureAckMs = -1L
+        gestureFirstFrameMs = -1L
+    }
+
+    /** 丢弃这一条手势窗口（几何没变、不上报；没什么可等的）。 */
+    private fun resetSmoothnessWindow() {
+        gestureReleaseMs = -1L
+        gestureReportMs = -1L
+        gestureAckMs = -1L
+        gestureFirstFrameMs = -1L
+        gestureRole = "none"
+        gestureLocalUpdates = 0
+    }
+
     /** 最近一次 ack 的一句话说明（面板上直接显示，见 [refreshGeometry]）。 */
     private var lastAckText: String = "未上报"
 
@@ -1820,8 +1889,9 @@ class MainActivity : Activity() {
         }
         stage.addView(pad)
         inputPad = pad
-        // 判定器只认这两个字段：模式决定单指/双指的去向，灵敏度决定位移换算成几格。
-        pad.mode = interactionMode
+        // 判定器只认这两个字段：放大到有得挪了吗（双指平移 vs 滚远端页面），
+        // 以及位移换算成几格。
+        pad.panMode = viewport.isPannable
         pad.wheelSensitivity = wheelSensitivity
 
         // 常驻的缩放比例胶囊：既是读数，也是回 1x 的入口。放在**底部靠右**而不是状态条里 ——
@@ -1977,11 +2047,6 @@ class MainActivity : Activity() {
         toolbarActionsRow = headerRow
         headerRow.addView(toolbarGrip)
         bar.addView(headerRow)
-
-        // 模式按钮：文案就是当前模式（常显），点一下在「鼠标 / 导航」之间切。
-        interactionModeButton = barButton("") { toggleInteractionMode() }
-        interactionModeButton.contentDescription = "交互模式（点一下在鼠标与导航之间切换）"
-        headerRow.addView(interactionModeButton)
 
         // 「适应屏幕」是放大后最常用的一步：一个按钮回到完整可见并居中。
         headerRow.addView(barButton(ZOOM_FIT_LABEL) { resetZoomToFit() }.apply {
@@ -2172,9 +2237,7 @@ class MainActivity : Activity() {
         panelAnchor = loadPanelAnchor()
         stage.addView(buildMousePanel())
 
-        // 持久化的模式与灵敏度：文案/滑杆与判定器在这里对齐一次。
-        interactionMode = loadInteractionMode()
-        setInteractionMode(interactionMode, persist = false)
+        // 持久化的灵敏度：滑杆与判定器在这里对齐一次。
         setWheelSensitivity(loadWheelSensitivity(), persist = false)
         // 锁存键与面板按钮的初值：都从 mouseButtons.held（此刻必然是 null）推出来，
         // 不存在「先写死文案、再被状态覆盖」的中间态。
@@ -2885,6 +2948,7 @@ class MainActivity : Activity() {
             pad.showFingerFeedback = true
 
             pad.onZoom = { focusX, focusY, factor ->
+                noteLocalTransform("pinch")
                 Log.i("NYCDESK", "gesture_out=zoom factor=$factor")
                 val changed = viewport.applyPinch(
                     pad.width.toDouble(), pad.height.toDouble(),
@@ -2938,6 +3002,7 @@ class MainActivity : Activity() {
             // ③ 双指平移视口：纯本端，一个包都不发。放大后才有效（1x 时
             //    `RemoteViewport.applyPan` 自己返回 false，那时双指拖动走滚轮）。
             pad.onPan = { dx, dy ->
+                noteLocalTransform("pan")
                 val moved = viewport.applyPan(
                     pad.width.toDouble(), pad.height.toDouble(),
                     dx.toDouble(), dy.toDouble(),
@@ -2954,7 +3019,8 @@ class MainActivity : Activity() {
             pad.onGestureEnd = {
                 edgePanPush = EdgeAutoPan.Push()
                 if (viewport.hasOverscroll) scheduleOverscrollSettle()
-                // 手势结束 = 几何定下来了。拖动/捏合途中不发（每帧换一次分辨率 = 每帧一颗 IDR）。
+                // 手势结束 = 几何定下来了：立刻上报（不再有 300ms 静默窗，见 ViewportReportGate）。
+                finishGesture()
                 requestViewportReport()
             }
 
@@ -3045,14 +3111,6 @@ class MainActivity : Activity() {
             { if (::toolbar.isInitialized) toolbar else null },
             { if (::zoomChip.isInitialized) zoomChip else null },
             panelProvider = { mousePanel },
-            modeProvider = { value ->
-                when (value.lowercase(Locale.US)) {
-                    "mouse" -> setInteractionMode(InteractionMode.MOUSE)
-                    "navigate" -> setInteractionMode(InteractionMode.NAVIGATE)
-                    "toggle" -> toggleInteractionMode()
-                    else -> Log.i("NYCDESK", "probe_mode=invalid value=$value")
-                }
-            },
             zoomProvider = { value ->
                 when (value.lowercase(Locale.US)) {
                     "fit" -> resetZoomToFit()
@@ -3145,7 +3203,6 @@ class MainActivity : Activity() {
         const val CONTROL_COLLAPSE_LABEL = "最小化"
         const val CONTROL_EXPAND_LABEL = "展开"
 
-        const val KEY_INTERACTION_MODE = "interaction_mode"
 
         /// 连接页「端点信息来源」那一块是否展开（默认展开）。
         const val KEY_ENDPOINT_INFO_OPEN = "endpoint_info_open"
@@ -3900,6 +3957,8 @@ class MainActivity : Activity() {
                     // 闸门等 IDR 时主动向被控端要一个（限频在 SessionClient 的 KeyframeResync 里）：
                     // 干等下一个 GOP 是 3 秒白卡，要一个通常几百毫秒就回来。
                     onWaitingForIdr = { session?.onDecoderWaitingForIdr() },
+                    // 几何与帧同拍落地：解码线程在上屏前同步等主线程（见 onFrameAboutToPresent）。
+                    onBeforePresent = { onFrameAboutToPresent() },
                 ).also { it.start() }
             }) {
                 Log.i(TAG, "video decoder created for new surface")
@@ -3934,6 +3993,9 @@ class MainActivity : Activity() {
      * 而且一旦按内容矩形归一化落点，画面与落点又会各算一套。
      */
     private fun applyVideoGeometry() {
+        // 验收 A/B 的旁路：关掉「手势期间本地变换」= L1 存在之前的行为。只由
+        // DebugGestureProbe 的调试广播设置，release 构建里没有任何代码能打开它。
+        if (gestureActive && DebugGestureProbe.localTransformOff) return
         val boxWidth = stage.width
         val boxHeight = stage.height
         if (boxWidth <= 0 || boxHeight <= 0) return
@@ -3957,6 +4019,7 @@ class MainActivity : Activity() {
         ) {
             return
         }
+        if (gestureActive) ++gestureLocalUpdates
         videoSurface.layoutParams = FrameLayout.LayoutParams(width, height).apply {
             leftMargin = left
             topMargin = top
@@ -3971,20 +4034,22 @@ class MainActivity : Activity() {
      */
     private fun requestViewportReport() {
         if (session == null) return
-        viewportReporter.onEvent(SystemClock.elapsedRealtime())
         scheduleViewportReport()
     }
 
+    /**
+     * 排一次上报。**不延迟**：所有触发点（手势结束 / 转屏 / 窗口尺寸 / 双击缩放 / 会话建立）
+     * 都是离散事件，没有任何一条路径按帧调用它 —— 旧实现的尾沿防抖 300ms 于是变成纯延迟。
+     * 同一帧内的重复触发由 [viewportReportRunnable] 去重（一个 runnable 在排队就不再排）。
+     */
     private fun scheduleViewportReport() {
         if (viewportReportRunnable != null) return
-        val wait = viewportReporter.nextDueInMs(SystemClock.elapsedRealtime())
-        if (wait < 0L) return
         val runnable = Runnable {
             viewportReportRunnable = null
             emitViewport()
         }
         viewportReportRunnable = runnable
-        viewportHandler.postDelayed(runnable, wait)
+        viewportHandler.post(runnable)
     }
 
     /**
@@ -4009,18 +4074,24 @@ class MainActivity : Activity() {
         val (pxWRaw, pxHRaw) = viewport.visiblePixels(boxW.toDouble(), boxH.toDouble())
         val pxW = pxWRaw.roundToInt().coerceIn(2, 65534)
         val pxH = pxHRaw.roundToInt().coerceIn(2, 65534)
-        if (viewportReporter.nextDueInMs(SystemClock.elapsedRealtime()) > 0L) {
-            scheduleViewportReport()
+        val left = (rect.left * 10000.0).roundToInt().coerceIn(0, 10000)
+        val top = (rect.top * 10000.0).roundToInt().coerceIn(0, 10000)
+        val width = (rect.width * 10000.0).roundToInt().coerceIn(1, 10000)
+        val height = (rect.height * 10000.0).roundToInt().coerceIn(1, 10000)
+        // 与上一次真发出去的那条逐字段相同：没有新几何，不发（轻点一下也会走 onGestureEnd）。
+        if (!viewportGate.shouldReport(left, top, width, height, pxW, pxH, viewport.scale)) {
+            // 几何没变（轻点一下也会走到这里）：没有要等的东西，别把这一条窗口留着。
+            resetSmoothnessWindow()
             return
         }
         // 主线程只负责「读几何 + 入队」；写 socket 的是 SessionClient 的写线程。
         // 发送失败（通道已坏）在这里接住并按断线收场，不让一条 IOException 崩在 UI 线程上。
         if (!sendControl("可视区上报") {
                 s.sendViewport(
-                    left = (rect.left * 10000.0).roundToInt().coerceIn(0, 10000),
-                    top = (rect.top * 10000.0).roundToInt().coerceIn(0, 10000),
-                    width = (rect.width * 10000.0).roundToInt().coerceIn(1, 10000),
-                    height = (rect.height * 10000.0).roundToInt().coerceIn(1, 10000),
+                    left = left,
+                    top = top,
+                    width = width,
+                    height = height,
                     devicePxWidth = pxW,
                     devicePxHeight = pxH,
                     scale = viewport.scale,
@@ -4029,7 +4100,10 @@ class MainActivity : Activity() {
         ) {
             return
         }
-        viewportReporter.markSent()
+        viewportGate.markSent(left, top, width, height, pxW, pxH, viewport.scale)
+        if (gestureReleaseMs >= 0 && gestureReportMs < 0) {
+            gestureReportMs = SystemClock.uptimeMillis()
+        }
         Log.i(
             TAG,
             "viewport_out rect=${fmt4(rect.left)},${fmt4(rect.top)} ${fmt4(rect.width)}x${fmt4(rect.height)}" +
@@ -4038,30 +4112,98 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 收到 viewport_ack：换帧的来源矩形、按**原生像素**重摆画面。
+     * 收到 viewport_ack：**暂存**「下一帧覆盖桌面的哪一块」，等那一帧真的要上屏时再落地。
      *
-     * 为什么必须直接把 scale 拉到 1:1：被控端这次发来的帧就是"可视区那一块"，按 fit 显示
-     * 等于把它缩小到控件里 —— 那正是改之前"小图放大"的反向浪费（这次是"原图缩小"），
-     * 文字一样糊。1:1 意味着 1 帧像素 = 1 设备像素，一个字节都不重采样。
+     * 为什么不能在这里直接改 [RemoteViewport.source]：ack 与它描述的那一帧是两条消息，
+     * 帧在后（要等它到达 + 解码）。中间这段窗口里，界面上还是**旧帧**，若先把 source 换成
+     * 新矩形，旧帧就会被塞进新矩形里画 —— 放大 2x 时表现为「画面缩成半屏又跳回来」，
+     * 也就是用户说的「卡一下再跳」。落地时机见 [onFrameAboutToPresent]。
      *
-     * 为什么不重置平移：缩放倍数变了但"看哪儿"没变，重置会像画面自己跳了一下。
+     * 缩放倍数与平移一个字节都不动：它们表达的是用户意图，ack 只回答「帧覆盖哪一块」。
      */
     private fun onViewportAck(ack: ViewportAck) {
         runOnUiThread {
             lastAckText = ack.describe()
-            // 只采纳两件事：这一帧覆盖桌面的哪一块、桌面本身多大。缩放倍数与平移是用户的
-            // 意图，ack 不许碰 —— 以前这里会按 outWidth 把倍数拉到 1:1，而 outWidth 是
-            // 被控端按（报小了的）设备像素降采样后的帧宽，于是每收一次 ack 画面就缩一档。
-            // 整帧时 ack.source 是 FULL，落点自然回到整块桌面（退化路径也是这个语义）。
-            viewport.adoptFrame(ack.source, ack.sourceWidth, ack.sourceHeight)
+            if (gestureReleaseMs >= 0 && gestureAckMs < 0) {
+                gestureAckMs = SystemClock.uptimeMillis()
+            }
+            viewport.offerFrame(ack.source, ack.sourceWidth, ack.sourceHeight)
             if (ack.outWidth > 0 && ack.outHeight > 0) {
                 // 面板读数用**帧**尺寸（用户看到的是"画面 960×1080"），几何只认桌面尺寸。
                 remoteVideoSize = VideoSize(ack.outWidth, ack.outHeight)
             }
             planner.reset()
-            refreshGeometry()
+            // 只刷读数，不动画面：几何要等与之配对的那一帧上屏（见 onFrameAboutToPresent）。
+            refreshGeometry(relayout = false)
             Log.i(TAG, "viewport_ack crop=${ack.cropped} ${ack.describe()} scale=${fmt2(viewport.scale)}")
         }
+    }
+
+    /**
+     * 解码线程在**每一帧上屏之前**调这里：把暂存的几何落地，再让这一帧上屏。
+     *
+     * 为什么必须同步（阻塞等主线程）：几何是 View 的布局，只有主线程能改；而顺序反过来
+     * （先上屏后改布局）就会有一帧按旧矩形摆放新内容。这一跳只在几何真的变了时发生
+     * （一次手势 0~2 次），阻塞上限 [FRAME_SYNC_TIMEOUT_MS]，超时就先上屏、下一帧再补 ——
+     * 宁可差一帧，也不能把解码线程卡死。
+     */
+    private fun onFrameAboutToPresent() {
+        if (viewport.hasOfferedFrame) {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            viewportHandler.post {
+                try {
+                    if (viewport.commitOfferedFrame()) {
+                        refreshGeometry()
+                        if (gestureReleaseMs >= 0 && gestureFirstFrameMs < 0) {
+                            gestureFirstFrameMs = SystemClock.uptimeMillis()
+                            logSmoothness()
+                        }
+                    }
+                } finally {
+                    latch.countDown()
+                }
+            }
+            try {
+                latch.await(FRAME_SYNC_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            return
+        }
+        // 几何没变（ack 的 Static 分支，或这一帧在 ack 之前就解完了）：只记「首帧到了」。
+        if (gestureReleaseMs >= 0 && gestureAckMs >= 0 && gestureFirstFrameMs < 0) {
+            gestureFirstFrameMs = SystemClock.uptimeMillis()
+            runOnUiThread { logSmoothness() }
+        }
+    }
+
+    /**
+     * 一条手势的流畅性取证：`smooth_out role=... release→report/ack/frame local_frames=...`。
+     *
+     * 三个时间都以**松手那一刻**为 0 点，单位 ms；`local_frames` 是手势期间本地画面真的
+     * 重排了几次（L1 在不在跟手的直接证据）。一行一条手势，不刷屏。
+     */
+    private fun logSmoothness() {
+        val release = gestureReleaseMs
+        if (release < 0) return
+        val report = if (gestureReportMs >= 0) gestureReportMs - release else -1L
+        val ack = if (gestureAckMs >= 0) gestureAckMs - release else -1L
+        val frame = if (gestureFirstFrameMs >= 0) gestureFirstFrameMs - release else -1L
+        val span = if (gestureStartMs > 0 && release > gestureStartMs) release - gestureStartMs else 0L
+        val fps = if (span > 0) gestureUiFrames * 1000.0 / span else 0.0
+        Log.i(
+            TAG,
+            "smooth_out role=$gestureRole release_to_report_ms=$report release_to_ack_ms=$ack" +
+                " release_to_frame_ms=$frame local_frames=$gestureLocalUpdates" +
+                " gesture_ms=$span ui_frames=$gestureUiFrames ui_fps=${String.format(Locale.US, "%.1f", fps)}" +
+                " scale=${fmt2(viewport.scale)}",
+        )
+        gestureReleaseMs = -1L
+        gestureReportMs = -1L
+        gestureAckMs = -1L
+        gestureFirstFrameMs = -1L
+        gestureRole = "none"
+        gestureLocalUpdates = 0
     }
 
     private fun fmt4(value: Double): String = String.format(Locale.US, "%.4f", value)
@@ -4081,6 +4223,8 @@ class MainActivity : Activity() {
      * 才能给出原生像素；不上报的话用户看到的是"画面对着编码帧 1:1、但帧本身是缩过的"。
      */
     private fun toggleZoomAt(x: Float, y: Float) {
+        // 双击是**离散**的几何变化（不是手势流），本地变换与上报都在这一拍完成。
+        noteLocalTransform("doubletap")
         val target = if (viewport.isPannable) {
             null
         } else {
@@ -4097,6 +4241,7 @@ class MainActivity : Activity() {
         }
         planner.reset()
         refreshGeometry()
+        finishGesture()
         requestViewportReport()
         Log.i(
             "NYCDESK",
@@ -4107,9 +4252,11 @@ class MainActivity : Activity() {
 
     /** 一键回 1x 并居中（胶囊的点击目标，与双击缩回的语义一致）。 */
     private fun resetZoomToFit() {
+        noteLocalTransform("reset")
         viewport.reset()
         planner.reset()
         refreshGeometry()
+        finishGesture()
         requestViewportReport()
         Log.i("NYCDESK", "gesture_out=zoom_reset")
     }
@@ -4175,7 +4322,7 @@ class MainActivity : Activity() {
      * 单指拖动与逐帧驱动共用这一份口径，否则「手指动了」和「手指按住」两条路会算出不同的推力。
      */
     private fun edgePushAt(x: Float, y: Float): EdgeAutoPan.Push {
-        if (!ModeRouting.edgeAutoPan(interactionMode) || !viewport.isPannable) {
+        if (!viewport.isPannable) {
             return EdgeAutoPan.Push()
         }
         // 按**可见区**（内容 ∩ 控件）算，而不是整个控件：1x 时上下是黑边，
@@ -4312,47 +4459,9 @@ class MainActivity : Activity() {
     }
 
     /** 手势诊断叠加层开关：状态只在输入面上（它是唯一知道判定结果的地方）。 */
-    /** 持久化的交互模式；非法值回到默认（配置坏了不该让 App 起不来）。 */
-    private fun loadInteractionMode(): InteractionMode = InteractionMode.parse(
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_INTERACTION_MODE, null),
-    )
-
+    /** 持久化的滚轮灵敏度；丢失/损坏时回到默认（配置坏了不该让 App 起不来）。 */
     private fun loadWheelSensitivity(): Float = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         .getFloat(KEY_WHEEL_SENSITIVITY, TouchGestureTracker.DEFAULT_WHEEL_SENSITIVITY)
-
-    private fun toggleInteractionMode() {
-        setInteractionMode(interactionMode.toggled())
-    }
-
-    /**
-     * 切模式：判定器、按钮文案、边缘跟随、持久化四处一起改。
-     *
-     * 缩放**保留**：模式换的是「手势去哪里」，不是「画面多大」。用户放大到 2x 切到导航模式
-     * 继续平移是常见用法，把倍数清掉等于让他重新对位。
-     */
-    private fun setInteractionMode(mode: InteractionMode, persist: Boolean = true) {
-        interactionMode = mode
-        inputPad?.mode = mode
-        // 导航模式的规矩是「单指/双指不碰远端」：锁存着的键在导航模式下没有任何操作入口
-        // 能继续用它（拖动会被解释成平移视口），留着就是远端一个永远按着的键。
-        // 三指轻触的例外（仍发中键）是一次性的单击，不需要锁存。
-        if (mode == InteractionMode.NAVIGATE) releaseMouseButtons("navigate")
-        if (!ModeRouting.edgeAutoPan(mode)) {
-            // 导航模式不再有「光标顶到边缘」这回事，残留的推力必须清掉。
-            edgePanPush = EdgeAutoPan.Push()
-        }
-        if (::interactionModeButton.isInitialized) {
-            // 文案就是状态：用户不必先点一下才知道自己在哪个模式。
-            interactionModeButton.text = String.format(Locale.US, "模式·%s", mode.label)
-        }
-        if (persist) {
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putString(KEY_INTERACTION_MODE, mode.name)
-                .apply()
-        }
-        refreshGeometry()
-        Log.i("NYCDESK", "interaction_mode=${mode.name.lowercase(Locale.US)}")
-    }
 
     private fun setWheelSensitivity(value: Float, persist: Boolean = true) {
         wheelSensitivity = value.coerceIn(
@@ -4425,9 +4534,14 @@ class MainActivity : Activity() {
         )
     }
 
-    /** 重排画面 + 刷新几何读数（帧尺寸与缩放倍数）。 */
-    private fun refreshGeometry() {
-        applyVideoGeometry()
+    /**
+     * 重排画面 + 刷新几何读数（帧尺寸与缩放倍数）。
+     *
+     * [relayout] = false：只刷读数、不动画面。ack 到达时用它 —— 那一刻与之配对的帧
+     * 还没上屏，把几何先摆上去就是「卡一下再跳」（见 [onViewportAck]）。
+     */
+    private fun refreshGeometry(relayout: Boolean = true) {
+        if (relayout) applyVideoGeometry()
         inputPad?.invalidate()
         val size = remoteVideoSize?.let { "${it.width}×${it.height}" } ?: "未知（按 16:9 摆放）"
         // 面板直接给出「被控端实际裁了哪一块、输出多大、为什么」：用户据此分得清
@@ -4444,10 +4558,9 @@ class MainActivity : Activity() {
             zoomChip.contentDescription =
                 String.format(Locale.US, "当前缩放 %.2fx（点一下回到 1x 并居中）", viewport.scale)
         }
-        // 双指拖动走哪条路由由**模式**决定（鼠标 = 恒滚轮，导航 = 恒平移视口）。
-        // 这里不再按「是否放大」推一个布尔：两个来源必然在切换的那一帧不一致，
-        // 而这一路的后果正是「双指划了却不滚」。
-        inputPad?.mode = interactionMode
+        // 双指拖动走哪条路由只由一条派生：**放大到有得挪了吗**。每帧重算，
+        // 因为用户在双击缩放的同一瞬间也可能正在双指拖动。
+        inputPad?.panMode = viewport.isPannable
         inputPad?.wheelSensitivity = wheelSensitivity
         updatePointerGain()
         // 几何是输入路由的判据之一（双指拖动是平移还是滚页面）。真机上

@@ -125,7 +125,8 @@ class RemoteViewportTest {
 
         // 被控端按上报的可视区裁 960x1080，按设备像素 630x708 编回来：裁剪帧的宽高比
         // （0.89）与桌面（1.78）不同，这正是真机上「放大 → 双指平移 → 画面回缩」的那一帧。
-        viewport.adoptFrame(SourceRect.fromCrop(1920, 1080, 404, 0, 960, 1080), 1920, 1080)
+        viewport.offerFrame(SourceRect.fromCrop(1920, 1080, 404, 0, 960, 1080), 1920, 1080)
+        viewport.commitOfferedFrame()
 
         assertEquals("裁剪帧把用户的缩放倍数改写了", 2.0, viewport.scale, 1e-9)
         val after = viewport.fit(boxWidth, boxHeight)

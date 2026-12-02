@@ -49,10 +49,7 @@ import kotlin.math.max
  * 越过位移阈值就转滚轮、抬手不再补中键，两条语义由**位移**这一个量唯一分开，
  * 不存在「既要滚又要点」的中间态。
  *
- * **导航模式例外（有意）**：导航模式的总原则是「单指/双指不碰远端」，但三指轻触仍然发中键。
- * 三指在导航模式里既不平移视口也不产生光标语义，它唯一的远端含义就是这条捷径；
- * 用户明确要求它在两种模式下都可用（2026-11-28）。改这条规则前先看
- * `TouchGestureTrackerTest.threeFingerTap_inNavigateMode_stillEmitsMiddle`。
+ * 三指轻触在中键之外没有任何别的含义，也不会被任何手势抢走：它是唯一的「无歧义单击」。
  *
  * ## 长按为什么不再立刻按死右键
  *
@@ -215,8 +212,6 @@ class TouchGestureTracker(
         ThreeFingerPending,
         /** 三指滚轮：中点位移换算 wheel/hwheel，不看间距、不参与任何仲裁。 */
         ThreeFingerScrolling,
-        /** 导航模式下的单指平移：位移交给 [onPan]，不发任何鼠标事件。 */
-        SingleFingerPan,
     }
 
     private var state = State.Idle
@@ -237,19 +232,6 @@ class TouchGestureTracker(
     /** 拖动期间是否由本手势按着左键（长按后移动进来的拖动）。抬手/取消时要补 up。 */
     private var leftButtonHeld = false
 
-    /**
-     * 交互模式（鼠标 / 导航）：决定单指与双指的落点语义，见 [ModeRouting]。
-     *
-     * 判定器仍然是纯 Kotlin：它只知道「现在是什么模式」，不知道 `RemoteViewport`
-     * 或界面的存在。持久化与切换由宿主负责，模式变化改这一个字段即可。
-     */
-    var mode: InteractionMode = InteractionMode.MOUSE
-        set(value) {
-            if (field == value) return
-            field = value
-            // 切模式等于换语义：进行中的判定必须作废，否则「刚切过去的那一下」会用旧模式解释。
-            cancel()
-        }
 
     /** 滚轮灵敏度（0.5–3.0，1.0 = 原始手感）：位移先乘它再换算格数，惯性跟着一起缩放。 */
     var wheelSensitivity: Float = DEFAULT_WHEEL_SENSITIVITY
@@ -258,12 +240,17 @@ class TouchGestureTracker(
         }
 
     /**
-     * 双指拖动在这一模式下是平移本端视口（导航）还是滚远端页面（鼠标）。
+     * 双指拖动是平移本端视口还是滚远端页面。
      *
-     * 只读派生值：模式是唯一真相。宿主另外同步一个布尔必然会在某一帧与模式不一致，
-     * 而这一路的后果正是用户抱怨的「双指划了却不滚」。
+     * 判据只有一条：**放大到有得挪了吗**（宿主按 `RemoteViewport.isPannable` 每帧同步）。
+     * 曾经它由「鼠标/导航模式」派生，于是同一台设备上同一套手指动作有两套含义，
+     * 用户放大之后落进导航模式就丢了「单指跟随光标」（2026-12-02 用户原话）。
+     * 现在一套模型：1x 时双指滚远端页面，放大后双指平移视口。
+     *
+     * 在 [decideTwoFinger] 定性那一刻读取，之后由 [State.Panning]/[State.Scrolling] 闩锁住，
+     * 手势中途改倍数也不会翻盘。
      */
-    val twoFingerPansViewport: Boolean get() = ModeRouting.twoFingerPansViewport(mode)
+    var twoFingerPansViewport: Boolean = false
 
     /** 双指竖向位移累积（像素，>0 表示手指向下）。 */
     private var wheelAccumPx = 0f
@@ -441,9 +428,8 @@ class TouchGestureTracker(
             longPressArmed = false
             leftButtonHeld = false
             state = State.DoubleTapZoom
-            // 导航模式连光标都不挪：它的单指没有任何远端语义，只有本地缩放。
-            if (ModeRouting.singleFingerEmitsPointer(mode)) onTrack?.invoke(downX, downY)
-            if (ModeRouting.doubleTapZooms(mode)) onDoubleTap?.invoke(downX, downY)
+            onTrack?.invoke(downX, downY)
+            onDoubleTap?.invoke(downX, downY)
             return
         }
         lastTapTimeMs = NO_TIME
@@ -459,11 +445,6 @@ class TouchGestureTracker(
         hWheelAccumPx = 0f
         span0 = NO_SPAN
         lastSpan = NO_SPAN
-        // 导航模式：单指按下即进平移，不挪远端光标、不发任何键（避免误点远端）。
-        if (ModeRouting.singleFingerPansViewport(mode)) {
-            state = State.SingleFingerPan
-            return
-        }
         // 手指一落下就把位置交出去：绝对语义下「手指落在哪，光标就该在哪」。
         // 这一步同时保证了随后的 tap / 长按右键落在指尖处（按键帧本身不移动光标）。
         onTrack?.invoke(downX, downY)
@@ -527,10 +508,6 @@ class TouchGestureTracker(
         lastX = x
         lastY = y
         when (state) {
-            State.SingleFingerPan -> {
-                // 导航模式：单指拖动 = 平移视口，1:1 跟手（与双指平移走同一个宿主入口）。
-                if (x != beforeX || y != beforeY) onPan?.invoke(x - beforeX, y - beforeY)
-            }
             State.Pending -> {
                 if (longPressArmed) {
                     // 长按已成立、手指开始移动 = 按住拖（拖窗口/拖选/拖文件）。
@@ -623,8 +600,7 @@ class TouchGestureTracker(
         }
         if (state == State.DoubleTapZoom) {
             // 没拖动就抬手 = 这一下仍然是「点一下」：远端双击语义不许被本地缩放吃掉。
-            // 导航模式例外：它的单指不碰远端，双击只做本地缩放。
-            if (ModeRouting.doubleTapClicksRemote(mode) && distanceFromDown(x, y) < tapSlopPx) {
+            if (distanceFromDown(x, y) < tapSlopPx) {
                 onButton?.invoke(BUTTON_LEFT, downX, downY, true)
                 onButton?.invoke(BUTTON_LEFT, downX, downY, false)
             }
@@ -636,18 +612,6 @@ class TouchGestureTracker(
             if (leftButtonHeld) {
                 onButton?.invoke(BUTTON_LEFT, x, y, false)
                 leftButtonHeld = false
-            }
-            state = State.Idle
-            return
-        }
-        if (state == State.SingleFingerPan) {
-            // 导航模式：单指不产生任何鼠标语义，只记下这一下用于双击配对。
-            if (distanceFromDown(x, y) < tapSlopPx && timeMs != NO_TIME &&
-                timeMs - downTimeMs < longPressTimeoutMs
-            ) {
-                lastTapTimeMs = timeMs
-                lastTapX = downX
-                lastTapY = downY
             }
             state = State.Idle
             return
@@ -832,7 +796,7 @@ class TouchGestureTracker(
         wheelAccumPx = 0f
         hWheelAccumPx = 0f
         if (!quick) return
-        // 三指轻触 = 中键单击。**两模式都发**（导航模式的唯一例外，见类注释）。
+        // 三指轻触 = 中键单击：它不与任何手势竞争（见类注释）。
         onButton?.invoke(BUTTON_MIDDLE, lastX, lastY, true)
         onButton?.invoke(BUTTON_MIDDLE, lastX, lastY, false)
     }
@@ -955,7 +919,6 @@ class TouchGestureTracker(
         // 未定性的三指：可能是轻触也可能是滚轮，还没到能说的时候。
         State.ThreeFingerPending -> GestureVerdict.UNDECIDED
         State.ThreeFingerScrolling -> GestureVerdict.SCROLL
-        State.SingleFingerPan -> GestureVerdict.PAN
     }
 
     /** 进入滚动：从这里开始累积滚轮，中点已在此前定位过，不再补发 Move。 */

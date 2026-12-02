@@ -165,5 +165,9 @@ bool ComputeViewportCrop(const CropRequest& request, CropPlan* plan,
   return true;
 }
 
+bool PlanNeedsReconfigure(const CropPlan& previous, const CropPlan& next) {
+  return previous.out_width != next.out_width || previous.out_height != next.out_height;
+}
+
 }  // namespace media
 }  // namespace nycdesk
