@@ -1,5 +1,5 @@
 ---
-status: ready-to-dispatch
+status: archived
 as_of: 2026-11-24
 owner: project-maintainer
 source: DOC/plan/NYCDesk-三平台互控-实施方案-2026-11-24.md
@@ -7,6 +7,10 @@ usage: 每张卡整段复制给一个 agent；一个 agent 一次只拿一张卡
 ---
 
 # NYCDesk 三平台互控 —— Agent 任务卡
+
+> **已归档（2026-12-02）**：这批卡片是 2026-11-24 三平台互控排期的一次性派工书，任务已全部落地或改派，
+> 不再对外发布。**当前状态只看 [DOC/STATUS.md](../STATUS.md)**；卡片里的端口区间、`coord/locks/` 纪律、
+> 「五段报告」格式都已与今天的 crew 工作流不一致，照卡派工会产生与现状冲突的指令。
 
 **通用约束（每张卡都自动包含，不必重复问）**
 
