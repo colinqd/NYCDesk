@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""CI 门禁编排：一条命令跑完七道门禁（复制检测 / 模块边界 / 契约一致 / 扫描码三端一致 / 日志泄漏 /
-硬编码信任值 / 规模复用率）。
+"""CI 门禁编排：一条命令跑完九道门禁（复制检测 / 模块边界 / common 同步 / 契约一致 / 扫描码三端一致 /
+日志泄漏 / 硬编码信任值 / 认证模式 / 规模复用率）。
 
-正常模式：七行 PASS，任一 FAIL -> exit 1。
+正常模式：九行 PASS，任一 FAIL -> exit 1。
 自测模式（--selftest）：对 EXPECTED_FIXTURES 里的每个违规夹具/场景反向断言，每个必须打印 DETECTED，全中才 exit 0。
 
 用法：
-    python tools/ci/runall.py                     # 七道门禁（人读，7 行 PASS/FAIL）
+    python tools/ci/runall.py                     # 九道门禁（人读，9 行 PASS/FAIL）
     python tools/ci/runall.py --json              # 机读结果（供上层流水线）
-    python tools/ci/runall.py --only dup,boundary # 只跑指定门禁（可选 dup,boundary,common_sync,contract,scancode,secret,trustpin,metrics）
+    python tools/ci/runall.py --only dup,boundary # 只跑指定门禁（可选 dup,boundary,common_sync,contract,scancode,secret,trustpin,authgate,metrics）
     python tools/ci/runall.py --selftest          # 违规夹具反向断言（EXPECTED_FIXTURES 全中）
 """
 
@@ -45,6 +45,9 @@ GATES: tuple[tuple[str, str], ...] = (
     ("scancode", "check_scancodes.py"),
     ("secret", "secret_leak_check.py"),
     ("trustpin", "trust_pin_check.py"),
+    # 2026-12-02（NYCD-83）：空码不再等于"跳过认证"之后，「不认证」只剩显式那一条路。
+    # 这条门禁守两件事：每处显式声明都有理由（N+1 命名空间），以及 auth mode 审计行还在。
+    ("authgate", "auth_gate.py"),
     ("metrics", "metrics.py"),
 )
 
@@ -98,9 +101,21 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     ("trustpin", "trustpin_hardcoded_pin.kt"),
     ("trustpin", "trustpin_embedded_ca.go"),
     ("trustpin", "trustpin_embedded_pem.dart"),
+    # 2026-12-02（NYCD-83）：认证模式门禁。两种形态各留一份夹具（代码里的配置项、脚本里的命令行旗标），
+    # 少一种就说明「配置声明 / 命令行声明」有一环没扫到。
+    ("authgate", "authgate_plain_host.cpp"),
+    ("authgate", "authgate_flag_script.sh"),
 )
 
-SELFTEST_GATES: tuple[str, ...] = ("dup", "boundary", "contract", "scancode", "secret", "trustpin")
+SELFTEST_GATES: tuple[str, ...] = (
+    "dup",
+    "boundary",
+    "contract",
+    "scancode",
+    "secret",
+    "trustpin",
+    "authgate",
+)
 
 
 def _run_gate(name: str, script: str, root: Path, extra: list[str]) -> tuple[int, dict | None, str, str]:
@@ -161,6 +176,13 @@ def _summarise(name: str, payload: dict | None, stdout: str) -> str:
         first = findings[0] if findings else None
         where = f" first={first['path']}:{first['line']}" if first else ""
         return f"files={payload.get('files')} violations={payload.get('violations', 0)}{where}"
+    if name == "authgate":
+        return (
+            f"files={payload.get('files')} declarations={payload.get('declarations')} "
+            f"allowlisted={payload.get('allowlisted')} unlisted={len(payload.get('unlisted', []))} "
+            f"stale={len(payload.get('stale', []))} "
+            f"evidence={payload.get('evidence_ok')}/{payload.get('evidence_total')}"
+        )
     if name == "metrics":
         reuse = payload.get("reuse_ratio")
         # 平台层 LOC = 0 时 metrics.py 回 null（不可度量）：这里如实显示 n/a，而不是 "None" 或 100%。
