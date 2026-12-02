@@ -13,14 +13,21 @@
 | 依赖 | 用途 | Ubuntu 包 |
 |---|---|---|
 | X11（Xlib / Xrandr / Xext / Xtst） | 抓帧（MIT-SHM）、屏表（RandR）、注入（XTEST） | `libx11-dev libxrandr-dev libxext-dev libxtst-dev` |
+| VA-API（`libva` / `libva-drm`） | `platform_caps` 的硬件编码探测：开 `/dev/dri/renderD*`、`vaInitialize`、查 `VAEntrypointEncSlice` | `libva-dev` |
 | OpenH264 | 软件编码 / 测试侧解码 | 自行编译或发行版 `libopenh264-dev` |
 | OpenSSL 3 | 会话通道 TLS 1.3 + 设备身份（ECDSA P-256） | `libssl-dev` |
 | CMake ≥ 3.20 + Ninja + 支持 C++17 的编译器 | 构建 | `cmake ninja-build g++` |
 
 ```bash
-sudo apt-get install -y build-essential cmake ninja-build \
+sudo apt-get install -y build-essential cmake ninja-build libva-dev \
     libx11-dev libxrandr-dev libxext-dev libxtst-dev libssl-dev
 ```
+
+`libva-dev` 不是可选项：`native/host` 把 `NYCDESK_LINUX_CAPTURE` 强制成 ON，
+而 `native/linux_media/CMakeLists.txt` 用 `pkg_check_modules(... REQUIRED)` 查 `libva` 与
+`libva-drm` 两个 pkg-config 模块 —— 缺它时**configure 期**就 FATAL，连不编码的宿主也建不出来。
+这一个包同时提供 `va/va.h` 与两个 `.pc`（`libva2` / `libva-drm2` 只是运行期库，装了也不够）。
+2026-12-02 实测：Ubuntu 22.04 的 `libva-dev` 是 2.14.0，`vaInitialize` 在 WSLg 上能跑通。
 
 OpenH264 没有放进 `apt` 的发行版，编译一份前缀即可（下面用 `$HOME/oh264/prefix/usr`）：
 
@@ -78,7 +85,19 @@ host_state capture_level=x11_shm capture_degraded=0 encoder=openh264
   路径退出（放 flock、删实例记录、停采集），而不是留在后台当孤儿占着设备身份。不给这一位 =
   手工起的，行为与以前一致。Linux 侧判定是轮询 `/proc/<pid>` 的创建时刻（PID 复用骗不了它），
   僵尸进程也算结束。桌面壳起宿主时自动带上；`systemd` 起的宿主**不要**带它（那一任"父进程"
-  是 systemd，它不该跟着谁退）。
+  是 systemd，它不该跟着谁退）—— `install.sh` 只认自己那张参数白名单，**未知参数直接 exit 2**，
+  所以照 §4 装出来的单元不可能带上这一位，不用指望它"大概不会出事"。
+- 绑上没绑上、为什么退的，看这两行（2026-12-02 在 WSL 上实测：父进程被杀 → 宿主 `exit 0` →
+  实例记录被删 → 同一目录再起一个是 `lock=acquired` 而不是 `adopted`）：
+
+  ```
+  host_parent_watch parent_pid=1606 state=armed    # 取到锁之后才起看门狗
+  host_parent_watch state=gone action=shutdown      # 父进程没了，走正常收工
+  ```
+
+  参数本身也收得紧：`--parent-pid 0` / `-5` / `abc` / `7030abc`（带尾巴）/ 后面没有值，
+  一律 `exit 2`。带尾巴的值曾被 `strtol` 静默截成 `7030`，于是宿主去观察一个**陌生**进程 ——
+  那比"没绑定"更坏：它在日志里长得和正常一模一样。
 
 ## 4. 长驻与开机自启（systemd）
 
