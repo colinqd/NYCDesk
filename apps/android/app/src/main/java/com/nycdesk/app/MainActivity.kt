@@ -123,6 +123,19 @@ private const val TAG = "NycDeskMain"
 private const val FRAME_SYNC_TIMEOUT_MS = 20L
 
 /**
+ * ack 暂存的几何最多等多久的帧。
+ *
+ * 为什么需要这条兜底：`viewport_ack` 与它描述的那一帧在**同一条 TCP 流**上，而帧是先生成的
+ * （宿主先编码、主循环随后发 ack），所以到达顺序不保证 —— 实测 5 次平移里 2 次是帧先到。
+ * 帧先到时没有画面能和 ack 配对，几何只能等下一帧；若桌面恰好静止，下一帧可能一秒才来。
+ * 40ms ≈ 1.2 帧（30fps）：等到就是一帧内的无缝替换，等不到就按 ack 落地（最多差一帧画面）。
+ */
+private const val FRAME_OFFER_DEADLINE_MS = 40L
+
+/** 松手后最多等这么久把 smooth_out 打出来（缺的段写 -1，便于区分「慢」与「没发生」）。 */
+private const val SMOOTHNESS_REPORT_GRACE_MS = 700L
+
+/**
  * NYCDesk Android 主控端入口。
  *
  * 真实链路（本阶段新增）：
@@ -361,6 +374,9 @@ class MainActivity : Activity() {
         gestureReportMs = -1L
         gestureAckMs = -1L
         gestureFirstFrameMs = -1L
+        // 兜底打点：一条手势必须在日志里留下**一行**，缺的段记 -1。没有这一条，
+        // 「某一段没到」与「这条手势根本没发生」在日志上无法区分。
+        viewportHandler.postDelayed({ logSmoothness() }, SMOOTHNESS_REPORT_GRACE_MS)
     }
 
     /** 丢弃这一条手势窗口（几何没变、不上报；没什么可等的）。 */
@@ -4128,6 +4144,10 @@ class MainActivity : Activity() {
                 gestureAckMs = SystemClock.uptimeMillis()
             }
             viewport.offerFrame(ack.source, ack.sourceWidth, ack.sourceHeight)
+            if (viewport.hasOfferedFrame) {
+                // 帧先到时的兜底：最多等 FRAME_OFFER_DEADLINE_MS 就按 ack 落地（见常量说明）。
+                viewportHandler.postDelayed({ commitPendingFrameOnUi() }, FRAME_OFFER_DEADLINE_MS)
+            }
             if (ack.outWidth > 0 && ack.outHeight > 0) {
                 // 面板读数用**帧**尺寸（用户看到的是"画面 960×1080"），几何只认桌面尺寸。
                 remoteVideoSize = VideoSize(ack.outWidth, ack.outHeight)
@@ -4152,13 +4172,7 @@ class MainActivity : Activity() {
             val latch = java.util.concurrent.CountDownLatch(1)
             viewportHandler.post {
                 try {
-                    if (viewport.commitOfferedFrame()) {
-                        refreshGeometry()
-                        if (gestureReleaseMs >= 0 && gestureFirstFrameMs < 0) {
-                            gestureFirstFrameMs = SystemClock.uptimeMillis()
-                            logSmoothness()
-                        }
-                    }
+                    commitPendingFrameOnUi()
                 } finally {
                     latch.countDown()
                 }
@@ -4174,6 +4188,18 @@ class MainActivity : Activity() {
         if (gestureReleaseMs >= 0 && gestureAckMs >= 0 && gestureFirstFrameMs < 0) {
             gestureFirstFrameMs = SystemClock.uptimeMillis()
             runOnUiThread { logSmoothness() }
+        }
+    }
+
+    /**
+     * 把暂存的几何落地（UI 线程）。**幂等**：帧钩子与截止兜底都会调，谁先到谁生效。
+     */
+    private fun commitPendingFrameOnUi() {
+        if (!viewport.commitOfferedFrame()) return
+        refreshGeometry()
+        if (gestureReleaseMs >= 0 && gestureFirstFrameMs < 0) {
+            gestureFirstFrameMs = SystemClock.uptimeMillis()
+            logSmoothness()
         }
     }
 
