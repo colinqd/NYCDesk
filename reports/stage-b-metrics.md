@@ -37,11 +37,11 @@
 
 重复 token：12810 / 969566，重复率 **1.32%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。
 
-诊断口径（额外纳入 Python 工具链）：17304 / 1039052 token，**1.67%**。
+诊断口径（额外纳入 Python 工具链）：17304 / 1039376 token，**1.66%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
-- Stage A：抽出 `tools/ci/gatelib.py`（rules/参数/输出骨架）、`model.py` 的三语言类型映射与 `banner_lines`、媒体包头读写表驱动化；工具链（Python）重复率由 15.98% 降至当前 1.67%。
+- Stage A：抽出 `tools/ci/gatelib.py`（rules/参数/输出骨架）、`model.py` 的三语言类型映射与 `banner_lines`、媒体包头读写表驱动化；工具链（Python）重复率由 15.98% 降至当前 1.66%。
 - Stage B（本阶段门禁从「扫不到文件」变成「扫 45 个文件」后暴露的真实重复，全部按消除重复处理、没有放宽阈值）：
   1. `cmd/signaling-{windows,linux}/main.go` 逐行同构（184 token）→ flag 与生命周期收进 `internal/app/launch.go` 的 `Main`，两个入口各剩 10 行；
   2. `internal/app` 集成测试与 `test/e2e` 各自抄了一份「起服务/连接/收发/解析」夹具（354 token）→ 抽出 `test/harness`（单文件、只被 _test.go 引用）；
@@ -73,7 +73,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `native/linux_media` | 50 | 6924 | 平台 |
 | `apps/android/app/src/main` | 45 | 7915 | 平台 |
 | `protocol` | 10 | 3102 | 工具/文档（不计入复用率） |
-| `tools` | 70 | 11549 | 工具/文档（不计入复用率） |
+| `tools` | 70 | 11590 | 工具/文档（不计入复用率） |
 | `tests` | 121 | 18681 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
@@ -85,7 +85,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 |---|---|---|---|
 | 复用率 | 69.7% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.32% | ≤ 3% | PASS |
-| 重复率（含 Python 工具链，诊断） | 1.67% | — | 观测项 |
+| 重复率（含 Python 工具链，诊断） | 1.66% | — | 观测项 |
 | 平台目录 LOC | 27804 | ≤ 15000 | PASS |
 
 ## 5. QA 缺陷修复（F1–F11）对本报告指标的影响
