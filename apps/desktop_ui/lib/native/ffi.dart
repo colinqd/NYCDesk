@@ -566,13 +566,18 @@ class NycdeskFfi {
           'nycdesk_connect_tls');
       _connectPersistentTls = _library.lookupFunction<_ConnectPersistentTlsNative,
           _ConnectPersistentTlsDart>('nycdesk_connect_persistent_tls');
-      _listenTls = _library.lookupFunction<_ListenTlsNative, _ListenTlsDart>(
-          'nycdesk_listen_tls_auth');
     } on Object {
-      // 三个符号要么都在要么都不在（同一次 ABI 升级加的）。缺任一就整组按"没有 TLS 能力"处理：
+      // 两条主控端符号要么都在要么都不在（同一次 ABI 升级加的）。缺任一就整组按"没有 TLS 能力"处理：
       // 只绑到一半时按"有 TLS"继续跑，会在真正的会话入口才发现符号缺失，那时更难解释。
       _connectTls = null;
       _connectPersistentTls = null;
+    }
+    // 被控端监听是**另一半能力**，不能和上面那组捆在一起：v1.16 的 DLL 有 connect_tls、
+    // 没有 listen_tls_auth，捆在一起会让"能连别人"被误判成"连 TLS 都不支持"（SESSION_TLS_UNSUPPORTED 的文案还会说错版本）。
+    try {
+      _listenTls = _library.lookupFunction<_ListenTlsNative, _ListenTlsDart>(
+          'nycdesk_listen_tls_auth');
+    } on Object {
       _listenTls = null;
     }
     try {
@@ -863,10 +868,10 @@ class NycdeskFfi {
     }
   }
 
-  /// 被控端 TLS 监听，并把本端叶子证书 pin 回填到 [outSpkiPin]（返回 null = 老 DLL）。
+  /// 被控端 TLS 监听，并把本端叶子证书 pin 回填到 [outSpkiPin]（返回 null = 老 DLL 缺这条导出）。
   ///
   /// pin 是公开量（客户端必须拿到它才能校验本端），不是口令。
-  /// 被控端 TLS 监听，认证语义与 [listen] 完全相同（v1.17：必须表态）。
+  /// 认证语义与 [listen] 完全相同（v1.17）：给 [requireCode]，或把 [allowUnauthenticated] 置 true。
   String? listenTls(Pointer<Void> instance,
       {required String bindAddr,
       required int port,
