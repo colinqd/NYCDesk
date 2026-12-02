@@ -1,6 +1,8 @@
 # apps/android — Android 主控端（纯 Kotlin 原生 View）
 
-**状态：真实连接能力已接入并在 Redmi K40 真机验证（2026-11-25）。**
+**完成度与测试数字只看 [`DOC/STATUS.md`](../../DOC/STATUS.md) §1「Android」与 §2**；
+本文件写这个模块的结构、链路与联调方式，不复制状态。下面「已实现」指代码里有这条路径，
+不等于本轮跑过——跑没跑、什么时候跑的，以 STATUS 表为准。
 
 工程是标准 Gradle + Kotlin 原生 View（`app/`），包名 `com.nycdesk.app`，
 `compileSdk=34` / `minSdk=24` / `targetSdk=34`。不是 Flutter 工程；不加载 native 库、不做 JNI。
@@ -90,7 +92,9 @@ cd apps/android
 JVM 单测覆盖 `InputMapper`、`Json`、`Base64`、`Msg`、`Framing`、`Srp6a`（RFC5054 向量）、
 `VideoFrameAssembler`（完整帧/乱序/幂等/突变/超时/流过滤）、`VideoSize`（crop 闭区间/越界回退）、
 `LetterboxFit`（contain/落点夹取/正反算互逆）、`RemoteViewport`（缩放锚点不漂移/倍数夹取/换分辨率）、
-`TouchGestureTracker`（tap/长按/拖动/滚轮/捏合与优先级锁），不依赖 Android 框架。共 121 用例全绿。
+`TouchGestureTracker`（tap/长按/拖动/滚轮/捏合与优先级锁），不依赖 Android 框架。
+**用例数与最近一次结果见 [`DOC/STATUS.md`](../../DOC/STATUS.md) §2**（必须带 `--rerun-tasks`，否则
+`FROM-CACHE` 会给出「构建成功但一条没跑」的假绿）。
 
 画面几何与缩放的**真机目测**（变形、黑边、落点准星、捏合手感）尚未验证——本批只保证 JVM 层的几何正确性。
 

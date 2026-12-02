@@ -6,8 +6,8 @@ Go / C++ / Dart 三语言代码由 `codegen/` 生成。**任何语言里手写�
 
 ```
 protocol/
-├─ schema/protocol.toml    # 31 条消息（19 会话 + 12 信令）+ 媒体包头 + 枚举 + 常量
-├─ schema/errors.toml      # 17 条错误码（9 原有 + 8 新增）
+├─ schema/protocol.toml    # 49 条消息（37 会话 + 12 信令）+ 媒体包头 + 枚举 + 常量
+├─ schema/errors.toml      # 31 条错误码
 ├─ profiles.toml           # office / cad 各 11 个字段
 ├─ codegen/                # 生成器（Python 3.13 仅 stdlib）——见 codegen/README.md
 └─ gen/manifest.json       # 生成物清单：每文件 sha256 + schema_rev（生成物，勿手改）
@@ -17,51 +17,29 @@ protocol/
 
 | 文件 | 内容 | 生成物 |
 |---|---|---|
-| `schema/protocol.toml` | `[meta]`（protocol_version / schema_rev / generator_version）、`[constants]`、`[enums]`、`[struct.*]`、`[session.*]`（id 1–19）、`[signaling.*]`（id 101–112）、`[media.header]` | Go `messages/enums/consts_gen.go`、C++ `protocol_gen.hpp`（纯数据）+ `protocol_codec_gen.hpp`（JSON 编解码，P1-2 起）、Dart `messages_gen.dart` |
+| `schema/protocol.toml` | `[meta]`（protocol_version / schema_rev / generator_version）、`[constants]`、`[enums]`、`[struct.*]`、`[session.*]`（id 1–37）、`[signaling.*]`（id 101–112）、`[media.header]` | Go `messages/enums/consts_gen.go`、C++ `protocol_gen.hpp`（纯数据）+ `protocol_codec_gen.hpp`（JSON 编解码，P1-2 起）、Dart `messages_gen.dart` |
 | `schema/errors.toml` | `[error.<NAME>]`：id / retryable / added / doc | Go `errors_gen.go`、C++ `errors_gen.hpp`、Dart `errors_gen.dart` |
 | `profiles.toml` | `[profile.office]`、`[profile.cad]` 各 11 字段 | C++ `profiles_gen.hpp`、Dart `profiles_gen.dart`、Go `consts_gen.go` 内的 `ProfileParams` 表 |
 
-## 2. 消息清单（43 条，MsgID 全局唯一）
+## 2. 消息族（逐条 id 以 `schema/protocol.toml` 为准）
 
-| ns | 消息 | id | direction | 用途 |
-|---|---|---|---|---|
-| session | `hello` | 1 | both | 握手：版本 / 平台 / 能力位 |
-| session | `auth_challenge` | 2 | server→client | 下发 salt / nonce / 迭代次数 |
-| session | `auth_response` | 3 | client→server | 回送 PAKE 证明 + 版本 |
-| session | `start` | 4 | both | 开始会话：角色 / roles / 生效方向 / 坐标空间 / profile |
-| session | `config` | 5 | both | profile 参数下发（分辨率/码率/编码器/输入模式） |
-| session | `input` | 6 | both | 输入事件（归一化绝对/相对、按键、滚轮、修饰键） |
-| session | `keyframe_request` | 7 | both | 请求关键帧（丢包/回退/重连，带 stream_id） |
-| session | `stats` | 8 | both | fps/rtt/frame_gap_p95/ladder_level/misses |
-| session | `bye` | 9 | both | 正常结束 |
-| session | `error` | 10 | both | 会话内错误（fatal 标记） |
-| session | `grant` | 11 | both | 输入注入租约（grant_id / direction_hint / holder / expires_at_ms / revoked） |
-| session | `text` | 12 | both | 已上屏文本注入（输入法组合完成后整段发送） |
-| session | `input_stats` | 13 | server→client | 注入统计推送（注入失败可观测） |
-| session | `input_ack` | 14 | server→client | 回显输入 seq（主控端据此测往返延迟） |
-| session | `lock_screen` | 15 | both | 请求对端锁屏（宿主调 `LockWorkStation`；**没有** unlock，解锁只能在被控端本机做） |
-| session | `lock_screen_ack` | 16 | both | 锁屏结果（ok / 错误码 / `GetLastError`） |
-| session | `privacy_screen` | 17 | both | 显示/撤掉被控端隐私遮罩（`enabled`） |
-| session | `privacy_screen_ack` | 18 | both | 遮罩实际状态 + `capture_excluded`（false = 降级，远端也会黑） |
-| session | `lock_state` | 19 | server_to_client | 被控端的会话锁状态推送（`Locked`/`Unlocked`）：客户端据此复原「已锁屏」，**不许**用出帧推断 |
-| session | `file_offer` | 26 | both | 发起文件传输：transfer_id / direction / name / size / sha256 / resume_from |
-| session | `file_accept` | 27 | both | 接收端同意并给出窗口信用（resume_from + window_bytes）；`window_bytes = 0` = 已校验落盘 |
-| session | `file_reject` | 28 | both | 拒绝传输：reason ∈ NoSpace / Denied / Busy / TooLarge / Unsupported |
-| session | `file_chunk` | 29 | both | 一块数据（≤64 KB，base64）：offset / data / crc32c |
-| session | `file_done` | 30 | both | 发送完毕：size / sha256 / ok；接收端据此校验并原子改名 |
-| session | `file_cancel` | 31 | both | 任一端中止；接收端删除 `.part`（reason 仅日志用途） |
-| signaling | `register` | 101 | client→server | 注册设备 + 公钥 + 候选，返回一次性配对码 |
-| signaling | `lookup` | 102 | client→server | 凭 6 位配对码查设备（一次性，10 分钟过期） |
-| signaling | `connect` | 103 | both | 建会话（分配 session_id） |
-| signaling | `candidate` | 104 | both | 双向候选交换 |
-| signaling | `relay` | 105 | both | 中继授权：申请只带 `session_id`，服务器填满 addr/port/token 后推给两端（TURN 外置，P2 启用） |
-| signaling | `ping` | 106 | both | 心跳（3s × 3 缺失判超时） |
-| signaling | `error` | 107 | server→client | 信令错误（含 RATE_LIMITED 的 retry_after_ms） |
-| signaling | `register_reply` | 108 | server→client | 注册应答：设备 id + 一次性配对码 |
-| signaling | `lookup_reply` | 109 | server→client | 查询应答：目标设备与候选 |
-| signaling | `connect_reply` | 110 | server→client | 建会话应答：session_id / 角色 |
-| signaling | `candidate_reply` | 111 | server→client | 候选交换应答 |
-| signaling | `ping_reply` | 112 | server→client | 心跳应答 |
+会话 id 必须从 1 连续、信令从 101 连续，`protocol/codegen/model.py` 的 `validate()` 会拦「加了消息却忘了同步计数」。
+所以这里**不再逐条抄 id**：抄一份就漂一份（2026-12-02 核对时这份表还停在 43 条、id 只写到 31，
+而 schema 已经是 49 条）。逐条定义看 schema，条数看 `gen/manifest.json`，当前实测数字看 `DOC/STATUS.md` §2。
+
+| 族 | 会话 id | 消息 |
+|---|---|---|
+| 握手与会话骨架 | 1–5 | `hello` / `auth_challenge` / `auth_response` / `start` / `config` |
+| 输入 | 6, 11–14 | `input`、`grant`（注入租约）、`text`（已上屏文本）、`input_stats`（节流快照）、`input_ack`（逐条回推 seq，测往返延迟） |
+| 视频与统计 | 7–8 | `keyframe_request`、`stats` |
+| 结束与错误 | 9–10 | `bye`、`error` |
+| 会话控制 | 15–19 | `lock_screen` / `lock_screen_ack` / `privacy_screen` / `privacy_screen_ack` / `lock_state` |
+| 远程解锁 | 20–24 | `unlock` / `unlock_ack` / `unlock_service_get` / `unlock_service_set` / `unlock_service_state` |
+| 拥塞自适应 | 25 | `video_feedback`（主控端测到的收帧情况；与 `stats` 的方向和语义都不同） |
+| 文件互传 | 26–31 | `file_offer` / `file_accept` / `file_reject` / `file_chunk` / `file_done` / `file_cancel` |
+| 摄像头 | 32–35 | `camera_list` / `camera_start` / `camera_stop` / `camera_state`（第二路流走 `stream_id=1`） |
+| 可视区 | 36–37 | `viewport` / `viewport_ack`（主控端报可视区，被控端回**实际采用的**矩形） |
+| 信令 | 101–112 | `register` / `lookup` / `connect` / `candidate` / `relay` / `ping` / `error` + 5 条 reply |
 
 **命名规则**：`session.error` → `Error`（Dart 为避开 `dart:core.Error` 用 `ProtocolError`），
 `signaling.error` → `SignalingError`；常量名 `MsgHello` / `MsgSignalingError`。两个命名空间共享同一 `MsgID` 空间，
@@ -113,17 +91,20 @@ protocol/
 C++ 侧另有编译期兜底 `static_assert(sizeof(MediaHeader) == kMediaHeaderSize)`；Go/C++/Dart 都提供显式小端的
 `Pack/Unpack`（越界返回 false / null，不 panic）。
 
-## 4. 错误码（18 条）
+## 4. 错误码（31 条）
 
-原有 9 条：`AUTH_FAILED` `DEVICE_OFFLINE` `BUSY` `TIMEOUT` `CAPTURE_FAILED` `CODEC_UNSUPPORTED`
-`NETWORK_UNREACHABLE` `RELAY_REQUIRED` `INTERNAL`。
+**清单只在 `schema/errors.toml` 里**，这里只记分组，不抄条目（2026-12-02 核对时这份文档还停在 18 条）：
 
-**新增 9 条**（`added = true`，开发文档错误码表未覆盖）：
-`VERSION_UNSUPPORTED`（版本协商）、`PAIR_CODE_INVALID`（配对码无效/已用）、`PAIR_CODE_EXPIRED`（配对码过期）、
-`RATE_LIMITED`（按 IP 失败次数限流）；
-`ROLE_CONFLICT`（14，角色冲突）、`GRANT_DENIED`（15，租约被占）、`CAPABILITY_UNSUPPORTED`（16，能力前缀未知/缺失）、
-`LEASE_EXPIRED`（17，租约过期）；
-`IDENTITY_CHANGED`（18，schema_rev 9，设备身份已变更：公钥与首次信任记录不一致）。
+| id | 组 |
+|---|---|
+| 1–9 | 原有：认证 / 离线 / 忙 / 超时 / 捕获 / 编解码 / 网络 / 需要中继 / 内部 |
+| 10–13 | 协议与准入：版本不受支持、配对码无效 / 过期、按 IP 限流 |
+| 14–17 | 角色与租约：角色冲突、租约被占 / 过期、能力前缀未知 |
+| 18 | `IDENTITY_CHANGED`：设备身份已变更（见下） |
+| 19–23 | 远程解锁：口令错 / 未锁屏 / 不可用 / 失败 / 被禁用 |
+| 24–26 | 中继：票据过期 / 不可用 / 被拒 |
+| 27–28 | 配对码：被占（`PAIR_CODE_TAKEN`）、必需（`PAIR_CODE_REQUIRED`） |
+| 29–31 | 摄像头：无设备 / 忙 / 被拒 |
 
 `IDENTITY_CHANGED` 为什么必须是一等错误码而不是 `AUTH_FAILED` 文案里的标记：两种失败的正确处置
 正好相反 —— 凭据错可以重试，身份变了只能由运维显式重置身份记录后重新配对。机器分支不能靠字符串匹配。
@@ -146,15 +127,14 @@ C++ 侧另有编译期兜底 `static_assert(sizeof(MediaHeader) == kMediaHeaderS
 **纪律**：这是配置数据，不是代码分支。Session 启动时（或用户手动切换 profile 时）读**一次**参数表注入
 `MediaConfig`；禁止 `if (cadMode)`，禁止按进程名自动识别 SolidWorks。
 
-## 5.1 文件互传（schema_rev 21，id 131–136）
+## 5.1 文件互传（schema_rev 21，id 26–31）
 
 **为什么是第六条逻辑通道**：文件字节与输入/视频共用同一条 TLS/TCP 流，发送端必须能按
 `Input.reliable > File > Video` 排序（见 `docs/session-channels.md` §6）。塞进 `session.text`
 或视频分片都做不到这件事：前者的载荷语义不对，后者允许丢包且按帧重组。
 
-**id 是分支内相对编号**：本分支的文件族取 26–31（保证本分支 session id 连续 1..31，
-`gen.py --check` 绿）。并行分支 NYCD-75（摄像头）同样从 26 起，合并时由 Captain 统一平移：
-摄像头 26–29，文件平移到 30–35，可视区（schema_rev 22，本分支取 32/33）平移到 36–37。**实现代码不得对具体 id 做假设**——线上消息没有信封，
+**id 的最终归属**（并行分支合并时由 Captain 统一平移，规则是"谁先合谁占号"）：
+文件互传 **26–31**、摄像头 **32–35**、可视区 **36–37**。**实现代码不得对具体 id 做假设**——线上消息没有信封，
 判别一律走 `protocol_dispatch.hpp` 的键结构判据，而不是数字。
 
 **窗口流控**（没有独立 ack 消息时的口径）：

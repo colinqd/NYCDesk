@@ -91,7 +91,7 @@ powershell -File packaging/android/build-apk.ps1 -Variant debug
 
 ## 7. 发布检查单
 
-1. `python tools/ci/runall.py` 6/6 PASS。
+1. `python tools/ci/runall.py` 全 PASS（道数与实测值看 [`DOC/STATUS.md`](../DOC/STATUS.md) §2）。
 2. `run_matrix.ps1 -Direction w-w` 五段 PASS（其余方向按 `DEFERRED` 记录）。
 3. `longrun_matrix.ps1 -Direction w-w -Minutes 30` PASS。
 4. portable 生命周期四步 PASS；SBOM 已生成且组件数与包内文件一致。

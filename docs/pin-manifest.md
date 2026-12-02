@@ -459,14 +459,14 @@ resolve(now):
 - **Android 真机联调**：JVM 单测覆盖了验签判定与 pin 锚定的 TrustManager，
   但没有设备可用，真机连接记 `DEFERRED`（原因：本机无 Android 设备/模拟器）。
 
-### 10.7 源码扫描（已是第七道 CI 门禁 `trustpin`）
+### 10.7 源码扫描（已是 CI 门禁 `trustpin`）
 
 生产代码里不允许出现"可信身份"的硬编码值。这条不变量由门禁守着，不靠人记：
 
 ```bash
-python tools/ci/trust_pin_check.py               # 单独跑：PASS trustpin files=235 violations=0
+python tools/ci/trust_pin_check.py               # 单独跑：PASS trustpin files=N violations=0
 python tools/ci/trust_pin_check.py --selftest    # 3 个违规夹具 + 排除规则自检
-python tools/ci/runall.py                        # 七道门禁一起跑（本门禁在 secret 之后、metrics 之前）
+python tools/ci/runall.py                        # 全部门禁一起跑（本门禁在 secret 之后、metrics 之前）
 ```
 
 **为什么要做成门禁**：W1.5 把 pin 搬进签名 manifest 之后，"源码里没有部署 pin"就成了一条
@@ -492,8 +492,9 @@ python tools/ci/runall.py                        # 七道门禁一起跑（本�
 - **自检必过两项**：三个违规夹具全 DETECTED（3/3），且把开发专用文件与注释放进临时树后
   **不得误报**——排除规则错一次，门禁就天天红，然后被人关掉。
 
-当前数字（2026-11-27，分支 `feat/pki-trust-wiring`）：`PASS trustpin files=235 violations=0`，
-`runall.py` **7/7**，`--selftest` **36/36**。变异测试（往
+当前数字（文件数、门禁道数、`--selftest` 计数）看 [`DOC/STATUS.md`](../DOC/STATUS.md) §2——
+本节只留机制。历史（2026-11-27，分支 `feat/pki-trust-wiring`）是 `files=235 violations=0`、
+`runall.py` 7/7、`--selftest` 36/36，**不要拿它当今天**。变异测试（往
 `server/signaling/internal/manifesttrust/keys.go` 塞一条 64 hex 的"兜底 pin"）实测
 `FAIL trustpin files=235 violations=1 … keys.go:11`，`git checkout` 后回到 `PASS`；
 两次输出都记在 `reports/NYCD-41.md`（工作区那份），并写进了本线程的报告。

@@ -31,6 +31,10 @@ cl 会把 `-Wall` 当成 `/Wall`（全量告警），谁改一次选项就会把
 | `win_internal.hpp` | 平台层内部声明（`StatusFromHr` / 设备 / `StagingReader` / 后端类） |
 | `win_probe_hooks.hpp` | **只给探针用**的钩子与诊断读数（窗口目标、边框状态、最近失败阶段+HRESULT） |
 
+上表只列主干。目录里还有 `camera_mf.cpp`（摄像头采集）、`encoder_mf.cpp` / `decoder_mf.cpp`（MF 编解码）、
+`frame_scaler_gdi.cpp`（GDI `StretchDIBits` 缩放）、`parent_watch_win.cpp`（宿主父进程看门狗）、
+`tls_schannel*.cpp`（Schannel 记录层）等，每个文件头都写了「为什么这样实现」。
+
 ## 边界纪律（`tools/ci/boundary_check.py` 零容忍）
 
 - **只允许 OS API**：WGC/DXGI/GDI/`SendInput`/显示器枚举/DPI。黑帧判定、阶梯决策、
@@ -121,7 +125,8 @@ banner（窗口站/桌面/会话）只在第一次注入时打一条，`input_de
 
 - **没有编码器**：`QueryCaps()` 全报 `false`，`RequestKeyframe()` 返回 `NotSupported`。
   NVENC/AMF/QSV/Media Foundation 属于下一阶段；猜 `true` 会让上层的 profile 选择落在一个不存在的编码器上。
-- **捕获不做缩放**：`CaptureRequest.max_width/max_height` 在本层不生效（WGC 帧池必须与 item 同尺寸）。
+- **捕获层不做缩放**：`CaptureRequest.max_width/max_height` 在捕获后端不生效（WGC 帧池必须与 item 同尺寸）。
+  缩放是**独立一级**（`frame_scaler_gdi.cpp`，`FrameScalerBase` 管入参校验），别把两件事混成一个开关。
 - **DXGI 不含光标**（`cursor_baked` 恒 `false`）；只支持 `B8G8R8A8`，HDR 桌面格式返回
   `NotSupported` 而不是按 8 位截断通道。
 - **WGC 的帧是内容变化驱动的**：静止画面下 `Acquire` 会一直 `Timeout`（NoFrame），

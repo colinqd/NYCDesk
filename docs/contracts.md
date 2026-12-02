@@ -86,7 +86,7 @@ Stage A **只占位不实现**：本机无 MSVC/Windows SDK、无服务调试环
 `apps/android/app/src/main/java/com/nycdesk/app/input/ScanCodes.kt`、被控 C++
 `native/common/src/input/keymap.cpp`（VK 兼容表）与 `native/linux_media/keymap_evdev.cpp`（evdev 表）。
 四张表共用一份期望值 `tests/fixtures/keymap/scancode_contract.json`（102 条键位），
-由门禁 `tools/ci/check_scancodes.py`（`runall.py` 的第 4 道）逐端核对，且**双向**卡覆盖率：
+由门禁 `tools/ci/check_scancodes.py`（`runall.py` 的一道）逐端核对，且**双向**卡覆盖率：
 表里有、fixture 没登记的键同样判红。改扫描码的顺序是先改 fixture、再改三端实现。
 
 修饰键不走 `code`：`Modifiers{ctrl,shift,alt,meta}` 描述的是**这次按键事件发生时的修饰键状态**，
@@ -227,17 +227,18 @@ Stage C 真机实现暴露了两个缺口。两者都**不阻塞 P0**（有可�
 
 ## 6. 门禁判据（含绝对值）
 
-`python tools/ci/runall.py` 编排六道门禁：`dup` / `boundary` / `contract` / `scancode` / `secret` / `metrics`。
-前五道是**阻断门禁**（任一 FAIL → exit 1），`metrics` 出指标并在复用率不足时 FAIL。
+`python tools/ci/runall.py` 编排全部门禁，当前是九道：`dup` / `boundary` / `common_sync` / `contract` / `scancode` / `secret` / `trustpin` / `authgate` / `metrics`
+（**清单以 `runall.py` 为准，道数与实测值不在这里抄**，看 [`DOC/STATUS.md`](../DOC/STATUS.md) §2）。
+除 `metrics` 外都是**阻断门禁**（任一 FAIL → exit 1）；`metrics` 出指标并在复用率不足时 FAIL。
 `scancode` 是 P2-K5 新增的三端扫描码表一致性门禁（`tools/ci/check_scancodes.py`），判据见 §4。
 下表的阈值都在 `tools/ci/rules.toml`，改阈值必须同时改本节并说明理由。
 
 | # | 判据 | 可执行实现 | 现状值 | 阈值 / 上限 | 判红条件 | 反向夹具（`--selftest`） |
 |---|---|---|---|---|---|---|
 | 1 | **required 结构体字段**必须真实存在 | `contract_check.py::check_required_struct_fields` | 1 个（`signaling.lookup_reply.device`） | 生成物校验路径 ≥1 端引用 **且** `tests/contract/fixtures/<msg>.json` 含该 wire 名 | 生成物三端都不引用，或 fixture 缺该键 | `required_missing.json` |
-| 2 | **绝对重复 token**（防「加代码稀释分母」） | `dupcheck.py`（`[dup] abs_cap`） | 5649 / 390926（ratio 1.45%） | `abs_cap = max(5700, round(0.015 × 当次总 token))`，当前 5864 | `dup_tokens > abs_cap` | `dup_block_a/b.cpp`、`dup_cap_proportional_*` |
-| 3 | **日志泄漏**（敏感标识符不得进日志） | `secret_leak_check.py`（`[secret]`） | 298 文件 / 0 泄漏 | 0 泄漏 | 同一日志语句出现 `pairing/proof/psk/password/token/secret/pin` 标识符 | `secret_in_log.cpp` |
-| 4 | **schema_rev 上限** | `contract_check.py::check_schema_rev_cap`（`[contract].schema_rev_max`） | `schema_rev = 7` | `schema_rev_max = 7` | `schema_rev > 7`（或 `--schema-rev` 传入超限值） | `--schema-rev 8` 直接判红 |
+| 2 | **绝对重复 token**（防「加代码稀释分母」） | `dupcheck.py`（`[dup] abs_cap`） | 见 [`DOC/STATUS.md`](../DOC/STATUS.md) §2 | `abs_cap = max(5700, round(0.015 × 当次总 token))`（随规模推导，不写死） | `dup_tokens > abs_cap` | `dup_block_a/b.cpp`、`dup_cap_proportional_*` |
+| 3 | **日志泄漏**（敏感标识符不得进日志） | `secret_leak_check.py`（`[secret]`） | 0 泄漏（扫描文件数见 §2） | 0 泄漏 | 同一日志语句出现 `pairing/proof/psk/password/token/secret/pin` 标识符 | `secret_in_log.cpp` |
+| 4 | **schema_rev 上限** | `contract_check.py::check_schema_rev_cap`（`[contract].schema_rev_max`） | 当前 `schema_rev` 见 §2 | `[contract].schema_rev_max`（随 schema 抬升） | `schema_rev > schema_rev_max`（或 `--schema-rev` 传入超限值） | `--schema-rev 8` 直接判红 |
 | 5 | **v2 字段防偷跑** | `contract_check.py::check_v2_guard`（`V2_FIELD_MIN_SCHEMA_REV`） | 仅 `scancode_extended_bit`（rev≥2 已冻结） | 登记字段的最低 rev | 字段出现但 `schema_rev` 低于登记值 | `v2_field_early.hpp` |
 
 ### 6.1 required 的语义边界（为什么只断言「≥1 端 + fixture」）

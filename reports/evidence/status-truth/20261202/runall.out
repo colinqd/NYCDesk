@@ -1,0 +1,9 @@
+PASS dup ratio=0.014893 threshold=0.03 files=646 tokens=14444/969884 cap=14548(ratio) headroom=104 blocks=10
+PASS boundary files=144 violations=0 platform_loc={'native/win_media': 12654, 'native/linux_media': 6622, 'apps/android/app/src/main': 7861}
+PASS common_sync common=63 win=62 excluded=4 missing=0 stale=0
+PASS contract checks=29 files=11 schema_rev=22
+PASS scancode 102 条共用期望 × dart 101 / vk 90 / evdev 91 / kotlin 20 常量 + 97 字符
+PASS secret files=712 leaks=0
+PASS trustpin files=424 violations=0
+PASS authgate files=806 declarations=38 allowlisted=38 unlisted=0 stale=0 evidence=16/16
+PASS metrics reuse=0.6968 (min 0.6) dup=0.014893 platform_loc=27782 report=reports/stage-b-metrics.md
