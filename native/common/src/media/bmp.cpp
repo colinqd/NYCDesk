@@ -1,14 +1,18 @@
 // BMP 读写实现。刻意与 tests/hil/gcad0/probe/bmp_io.hpp 使用不同结构：
-// 探针那份是 Windows 专用（CreateFileW），这里必须是纯标准库，平台层与 MinGW 单测都要能编。
+// 探针那份是 Windows 专用（CreateFileW），这里只依赖 platform/file_ops 的头文件，
+// 平台层与 MinGW 单测都要能编同一份源码。
 
 #include "nycdesk/media/bmp.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <limits>
 #include <vector>
+
+#include "nycdesk/platform/file_ops.hpp"
 
 namespace nycdesk {
 namespace media {
@@ -45,18 +49,24 @@ void PutU32(std::uint8_t* bytes, std::uint32_t value) noexcept {
   bytes[3] = static_cast<std::uint8_t>((value >> 24u) & 0xFFu);
 }
 
+// 读整个文件。失败原因**原样上抛**（NotFound / AccessDenied / Busy / IoError）：
+// 旧实现把任何打开失败都写成 NotFound，于是「没有读权限」与「路径写错」在日志里
+// 长得一模一样，排障方向完全相反（NYCD-86）。
 Status ReadWholeFile(const std::string& path, std::vector<std::uint8_t>* out) {
-  std::ifstream file(path, std::ios::binary | std::ios::ate);
-  if (!file) {
-    return Status::NotFound;
+  std::FILE* file = nullptr;
+  std::uint64_t length = 0;
+  const Status opened = platform::OpenFile(path, platform::FileOpenMode::Read, &file, &length);
+  if (!IsOk(opened)) {
+    return opened;
   }
-  const std::streamoff length = file.tellg();
-  if (length <= 0) {
-    return Status::IoError;
+  if (length == 0 || length > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
+    std::fclose(file);
+    return length == 0 ? Status::IoError : Status::InvalidArgument;
   }
-  file.seekg(0, std::ios::beg);
   out->resize(static_cast<std::size_t>(length));
-  if (!file.read(reinterpret_cast<char*>(out->data()), static_cast<std::streamsize>(out->size()))) {
+  const std::size_t got = std::fread(out->data(), 1, out->size(), file);
+  std::fclose(file);
+  if (got != out->size()) {
     return Status::IoError;
   }
   return Status::Ok;

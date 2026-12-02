@@ -154,6 +154,12 @@ set(NYCDESK_TEST_SOURCES
   # schema_rev 21：文件互传核心（分块/CRC/sha256/取消/续传/重名/磁盘满）与分级发送队列。
   ${NYCDESK_TEST_DIR}/file_transfer_test.cpp
   ${NYCDESK_TEST_DIR}/send_queue_test.cpp
+  # BMP 读取的失败原因（不存在 / 无权限 / 被占用 / 其他）：这些文件在 MSVC 侧由
+  # win_media 的 media_bmp_tests 编同一份源码（发布构建与 MinGW 的告警口径不同）。
+  ${NYCDESK_TEST_DIR}/media_bmp_test.cpp
+  # OS 级打开/改名的失败分类与「不覆盖」语义（platform/file_ops）：上层只是原样上抛，
+  # 所以分类本身必须单独钉住。MSVC 侧同样是这一份源码（common_fs_tests）。
+  ${NYCDESK_TEST_DIR}/file_open_test.cpp
   # 只含 static_assert + 取函数地址的编译门禁 TU（MSVC 侧由 win_media 的 CMake 编同一份文件）
   ${NYCDESK_TEST_DIR}/codec_compile_check.cpp
 )
@@ -232,6 +238,8 @@ foreach(suite
     session_control
     file_transfer
     send_queue
+    media_bmp
+    file_ops
   )
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
 endforeach()

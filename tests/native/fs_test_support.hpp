@@ -9,10 +9,21 @@
 #ifndef NYCDESK_TESTS_FS_TEST_SUPPORT_HPP_
 #define NYCDESK_TESTS_FS_TEST_SUPPORT_HPP_
 
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <system_error>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX  // MinGW 的 c++config.h 已预定义；MSVC 需要显式关掉 min/max 宏
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace nycdesk {
 namespace test {
@@ -60,6 +71,63 @@ inline std::size_t CountEntries(const std::filesystem::path& directory) {
   }
   return count;
 }
+
+// 临时改文件权限并在析构时恢复成 owner_all。
+//
+// 为什么要 RAII：Windows 上带只读属性的文件**删不掉**，`remove_all` 会静默失败，
+// 残留就留在构建目录里（CREW 2026-11-26「测试不许在用户机器上留持久状态」）；
+// POSIX 上 000 权限的文件在 `remove_all` 里也可能先删目录项失败。恢复动作必须在
+// 失败路径上也执行，所以放在析构里。
+class ScopedPermissions {
+ public:
+  ScopedPermissions(const std::filesystem::path& path, std::filesystem::perms perms)
+      : path_(path) {
+    ok_ = Apply(perms);
+  }
+  ~ScopedPermissions() { (void)Apply(std::filesystem::perms::owner_all); }
+  ScopedPermissions(const ScopedPermissions&) = delete;
+  ScopedPermissions& operator=(const ScopedPermissions&) = delete;
+
+  bool ok() const { return ok_; }
+
+ private:
+  bool Apply(std::filesystem::perms perms) {
+    std::error_code error;
+    std::filesystem::permissions(path_, perms, std::filesystem::perm_options::replace, error);
+    return !error;
+  }
+
+  std::filesystem::path path_;
+  bool ok_{false};
+};
+
+#if defined(_WIN32)
+// 用「独占打开」（share = 0）占住文件，制造「被别的进程占用」这个真实状态：
+// 期间任何别的打开（含属性查询、改名、删除）都会被内核拒绝。
+// POSIX 没有强制锁，构造不出等价状态，所以这份夹具只在 Windows 上存在。
+class ExclusiveFileLock {
+ public:
+  explicit ExclusiveFileLock(const std::filesystem::path& path)
+      : handle_(::CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0,
+                              nullptr)) {
+    if (handle_ == INVALID_HANDLE_VALUE) {
+      handle_ = nullptr;
+    }
+  }
+  ~ExclusiveFileLock() {
+    if (handle_ != nullptr) {
+      ::CloseHandle(static_cast<HANDLE>(handle_));
+    }
+  }
+  ExclusiveFileLock(const ExclusiveFileLock&) = delete;
+  ExclusiveFileLock& operator=(const ExclusiveFileLock&) = delete;
+
+  bool ok() const { return handle_ != nullptr; }
+
+ private:
+  void* handle_{nullptr};
+};
+#endif
 
 }  // namespace test
 }  // namespace nycdesk

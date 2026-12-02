@@ -19,9 +19,14 @@ namespace nycdesk {
 namespace media {
 
 // 读取 BMP。成功时 bgra 为 width*height*4 字节的 top-down BGRA8。
-// 文件不存在返回 NotFound；格式不支持/头部非法/尺寸非法返回 InvalidArgument。
-Status ReadBmpBgra32(const std::string& /*path*/, std::vector<std::uint8_t>* /*bgra*/,
-                     int* /*width*/, int* /*height*/);
+// 失败原因分档（调用方据此决定动作，不许把它们当成同一件事）：
+//   NotFound      —— 路径确实不存在；
+//   AccessDenied  —— 文件在，但没有读权限；
+//   Busy          —— 文件在，正被别的进程占用（稍后重试可能成功）；
+//   IoError       —— 其余读失败（介质错误、读不满一个完整文件等）；
+//   InvalidArgument —— 头部非法 / 尺寸非法 / 像素格式不支持 / 输出参数为空。
+Status ReadBmpBgra32(const std::string& path, std::vector<std::uint8_t>* bgra, int* width,
+                     int* height);
 
 // 写出 32bpp top-down BI_RGB BMP。bgra 至少 width*height*4 字节。
 Status WriteBmpBgra32(const std::string& /*path*/, const std::vector<std::uint8_t>& /*bgra*/,

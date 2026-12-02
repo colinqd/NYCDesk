@@ -64,6 +64,10 @@ add_library(nycdesk_common STATIC
   src/media/nv12_to_rgba.cpp
   # 设备标识的派生（device_id / 日志用的短指纹）：纯字符串，两端各写一份迟早写歪。
   src/platform/device_identity_common.cpp
+  # 带原因分类的「打开」与「不覆盖」改名：std::filesystem 的 exists 不报错、file_size
+  # 分不开权限与共享冲突（NYCD-86），所以文件状态只能问 OS。第五个按平台分派的 TU，
+  # 理由与 crypto/secure_file.cpp 相同：打开语义与原子性没有平台中立的实现。
+  src/platform/file_ops.cpp
   # 宿主单实例的命名与元数据格式：锁名/参数摘要必须与桌面壳逐字节一致，
   # 两份实现里只要一份写歪，接管就永远不成立（表现为"每次都提示版本不符"）。
   src/platform/host_instance_meta.cpp
