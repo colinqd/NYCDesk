@@ -167,6 +167,9 @@ add_library(nycdesk_common STATIC
   # E7：信令客户端只被 host/client 两个薄壳使用（平台中立，但依赖 tls.hpp 的
   # DialTls），因此只进 win_media 这份列表，不进 native/common（MinGW 测试不链接它）。
   ${NYCDESK_COMMON_DIR}/src/signaling/signaling_client.cpp
+  # 信令存活监护（P0）：纯策略、无平台依赖，native/common 的 CMakeLists 里也有同一行
+  # （MinGW 单测要编它）。这份是 MSVC 发布构建的口径，两处都要有 —— 缺这边就是 LNK2019。
+  ${NYCDESK_COMMON_DIR}/src/signaling/link_supervisor.cpp
   # W2.4：中继拨号用平台的 transport::Dial，因此只进 MSVC 这份清单
   # （与 signaling_client.cpp 同一条理由：MinGW 测试不链接平台 Dial）。
   ${NYCDESK_COMMON_DIR}/src/transport/relay_prelude.cpp
@@ -448,6 +451,19 @@ target_include_directories(peer_session_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} 
 target_compile_options(peer_session_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(peer_session_tests PRIVATE nycdesk_common)
 add_test(NAME peer_session COMMAND peer_session_tests --filter=peer_session)
+
+# ---------------------------------------------------------------------------
+# 信令存活监护（P0，2026-12-02）
+# ---------------------------------------------------------------------------
+# 同一份用例在 MinGW 侧也跑（native/CMakeLists.txt）。两侧都编的理由与 peer_session 相同：
+# 这一层没有一行平台代码，而发布构建走 MSVC，只在一侧绿就等于另一侧的行为没人看见。
+add_executable(signaling_link_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/signaling_link_supervisor_test.cpp)
+target_include_directories(signaling_link_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(signaling_link_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(signaling_link_tests PRIVATE nycdesk_common)
+add_test(NAME signaling_link COMMAND signaling_link_tests --filter=signaling_link)
 
 # 传文件期间输入/视频的劣化验收：与恢复用例共用 session_recovery_test 二进制
 # （同一套假采集后端 + StartHost），用 --only=interference 单独出一条 ctest 证据 ——

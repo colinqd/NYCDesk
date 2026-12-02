@@ -14,6 +14,25 @@ import 'package:crypto/crypto.dart' as crypto;
 import '../platform/executable_paths.dart';
 import '../settings/desktop_settings.dart';
 
+/// 宿主报上来的信令链路状态（`signaling_state state=...`）。
+///
+/// 为什么要落到界面上：P0（2026-12-02）现场是「宿主在跑、在抓屏、在听端口，但信令上
+/// 已经没有它」，而界面什么都不说 —— 用户只能靠重启撞运气。三个状态各自对应一句能
+/// 照做的话：在线（主控端能找到我）/ 重连中（还没找到，正在自愈）/ 未启用（本来就没挂信令）。
+enum ControlledSignalingLinkState {
+  /// 已注册且心跳正常。
+  online,
+
+  /// 心跳失败，宿主正在退避重连并重新注册。
+  reconnecting,
+
+  /// 本次启动没有挂信令（直连模式）。
+  disabled,
+
+  /// 宿主已停止监护（断开被控时）。
+  stopped,
+}
+
 /// 宿主 stdout 的一行里本层关心的信号；null 表示这一行与状态机无关。
 class ControlledHostSignal {
   const ControlledHostSignal({
@@ -27,6 +46,10 @@ class ControlledHostSignal {
     this.peerName,
     this.pairCode,
     this.signalingRegistered = false,
+    this.linkState,
+    this.linkAttempt,
+    this.linkNextInMs,
+    this.linkReason,
   });
 
   final int? port;
@@ -49,6 +72,18 @@ class ControlledHostSignal {
 
   /// 这一行是信令注册成功后的回报：只有它为真才算「在线」（能被远端通过信令找到）。
   final bool signalingRegistered;
+
+  /// `signaling_state state=...`：宿主自报的信令链路状态；null = 这一行不涉及它。
+  final ControlledSignalingLinkState? linkState;
+
+  /// 连续失败次数（界面上的「第 N 次」）。
+  final int? linkAttempt;
+
+  /// 宿主排定的下次重试等待（毫秒）。
+  final int? linkNextInMs;
+
+  /// 失败原因（宿主侧的 `Status` 名或服务端错误码），给排查用。
+  final String? linkReason;
 }
 
 /// 解析被控宿主的 stdout 行。
@@ -75,6 +110,34 @@ ControlledHostSignal? parseControlledHostLine(String line) {
       return null;
     }
     return ControlledHostSignal(pairCode: code, signalingRegistered: text.contains('signaling='));
+  }
+  if (text.startsWith('signaling_state ')) {
+    // 宿主自报的信令链路状态。**只认它自己说过的状态**：拼错的 state 返回 null，
+    // 绝不按"看起来像掉线"推断 —— 界面显示错的在线状态比不显示更糟。
+    final String? state = hostLineValue(text, 'state');
+    ControlledSignalingLinkState? parsed;
+    if (state == 'online') {
+      parsed = ControlledSignalingLinkState.online;
+    } else if (state == 'reconnecting') {
+      parsed = ControlledSignalingLinkState.reconnecting;
+    } else if (state == 'disabled') {
+      parsed = ControlledSignalingLinkState.disabled;
+    } else if (state == 'stopped') {
+      parsed = ControlledSignalingLinkState.stopped;
+    }
+    if (parsed == null) {
+      return null;
+    }
+    final String reason = hostLineValue(text, 'reason') ?? '';
+    final String code = hostLineValue(text, 'code') ?? '';
+    return ControlledHostSignal(
+      linkState: parsed,
+      linkAttempt: int.tryParse(hostLineValue(text, 'attempt') ?? ''),
+      linkNextInMs: int.tryParse(hostLineValue(text, 'next_in_ms') ?? ''),
+      linkReason: reason.isEmpty
+          ? (code.isEmpty ? null : code)
+          : (code.isEmpty ? reason : '$reason code=$code'),
+    );
   }
   if (text.startsWith('srp_ok ')) {
     final String? peer = hostLineValue(text, 'peer');

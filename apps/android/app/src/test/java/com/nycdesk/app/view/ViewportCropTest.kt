@@ -1,20 +1,20 @@
 package com.nycdesk.app.view
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import kotlin.math.roundToInt
 import org.junit.Test
 
 /**
  * 可视区裁剪相关的纯逻辑（schema_rev 22）：
  *   * [SourceRect]：帧内比例 ↔ 桌面比例；退化输入回整帧；
- *   * [RemoteViewport.visibleRect]：上报给被控端的窗口必须与「看到的」逐像素一致；
- *   * [ViewportReportGate]：几何没变就不上报（时间窗已经删掉，见类注释）。
+ *   * [RemoteViewport.visibleRect]：上报给被控端的窗口必须与「看到的」逐像素一致。
  *
- * 为什么这些必须钉住而不是靠真机看：三者的错法都**不报错** —— 落点偏一段（裁剪偏移）、
- * 窗口报大一圈（被控端多裁一点）、每一下点按都重发一条（多一次 RTT 与被控端重算），
- * 真机上只表现为"有点糊"或"有点偏"，没人能从截图里看出来。
+ * 为什么这些必须钉住而不是靠真机看：两者的错法都**不报错** —— 落点偏一段（裁剪偏移）、
+ * 窗口报大一圈（被控端多裁一点），真机上只表现为"有点糊"或"有点偏"，没人能从截图里看出来。
+ *
+ * 上报去重（[ViewportReportGate]）的用例在 [ViewportReportTest]：合并 NYCD-104 时
+ * 两个分支各自实现了一份（本文件原来那组 `shouldReport`/`markSent` 已随重复实现一并删除），
+ * 现在全仓库只有 [ViewportReport] 里那一个实现。
  */
 class ViewportCropTest {
 
@@ -155,80 +155,6 @@ class ViewportCropTest {
         // 容差 1（0..10000 刻度）：两处都经过一次 round，差一格是浮点累加而不是口径错。
         assertEquals(rect.left * 10000.0, nx.toDouble(), 1.0)
         assertEquals(rect.top * 10000.0, ny.toDouble(), 1.0)
-    }
-
-    // ---- ViewportReportGate ----
-
-    @Test
-    fun `几何没变就不上报`() {
-        // 轻点一下也会走 onGestureEnd：几何一个字节没变，不该再叫被控端重算一遍裁剪。
-        val gate = ViewportReportGate()
-        gate.markSent(1000, 2000, 4000, 5000, 1260, 2200, 2.0)
-        assertFalse(gate.shouldReport(1000, 2000, 4000, 5000, 1260, 2200, 2.0))
-        assertTrue(gate.shouldReport(1001, 2000, 4000, 5000, 1260, 2200, 2.0))
-        assertTrue(gate.shouldReport(1000, 2000, 4000, 5000, 1200, 2200, 2.0))
-        assertTrue(gate.shouldReport(1000, 2000, 4000, 5000, 1260, 2200, 1.5))
-    }
-
-    @Test
-    fun `第一次上报前永远该发`() {
-        val gate = ViewportReportGate()
-        assertTrue(gate.shouldReport(0, 0, 10000, 10000, 1260, 2200, 1.0))
-    }
-
-    @Test
-    fun `发送失败不记账，下一次还发`() {
-        // 通道刚坏又恢复：那一次失败的上报不能把下一次合法上报吞掉。
-        val gate = ViewportReportGate()
-        assertTrue(gate.shouldReport(0, 0, 5000, 10000, 630, 2200, 2.0))
-        // 没调 markSent（发送失败）→ 同一条几何再来一次，仍然该发。
-        assertTrue(gate.shouldReport(0, 0, 5000, 10000, 630, 2200, 2.0))
-        gate.markSent(0, 0, 5000, 10000, 630, 2200, 2.0)
-        assertFalse(gate.shouldReport(0, 0, 5000, 10000, 630, 2200, 2.0))
-    }
-
-    @Test
-    fun `平移之后可视区变了就必须上报`() {
-        val viewport = RemoteViewport()
-        viewport.setRemoteSize(1920, 1080)
-        viewport.applyPinch(800.0, 600.0, 400.0, 300.0, 2.0)
-        val gate = ViewportReportGate()
-        fun report() {
-            val rect = viewport.visibleRect(800.0, 600.0)
-            val px = viewport.visiblePixels(800.0, 600.0)
-            val w = (rect.width * 10000.0).roundToInt()
-            val h = (rect.height * 10000.0).roundToInt()
-            if (gate.shouldReport(
-                    (rect.left * 10000.0).roundToInt(), (rect.top * 10000.0).roundToInt(),
-                    w, h, px.first.roundToInt(), px.second.roundToInt(), viewport.scale,
-                )
-            ) {
-                gate.markSent(
-                    (rect.left * 10000.0).roundToInt(), (rect.top * 10000.0).roundToInt(),
-                    w, h, px.first.roundToInt(), px.second.roundToInt(), viewport.scale,
-                )
-            }
-        }
-        report()
-        // 同一几何再来一次：不发。
-        val rect = viewport.visibleRect(800.0, 600.0)
-        assertFalse(
-            gate.shouldReport(
-                (rect.left * 10000.0).roundToInt(), (rect.top * 10000.0).roundToInt(),
-                (rect.width * 10000.0).roundToInt(), (rect.height * 10000.0).roundToInt(),
-                800, 600, 2.0,
-            ),
-        )
-        // 平移 40px 之后：left 变了，必须发。
-        assertTrue(viewport.applyPan(800.0, 600.0, 40.0, 0.0))
-        val moved = viewport.visibleRect(800.0, 600.0)
-        assertTrue(
-            gate.shouldReport(
-                (moved.left * 10000.0).roundToInt(), (moved.top * 10000.0).roundToInt(),
-                (moved.width * 10000.0).roundToInt(), (moved.height * 10000.0).roundToInt(),
-                800, 600, 2.0,
-            ),
-        )
     }
 
 }

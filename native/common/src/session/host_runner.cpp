@@ -296,9 +296,10 @@ Status RunHost(const HostConfig& config) {
   double viewport_client_scale = 1.0;
   std::uint32_t viewport_seq = 0;
   std::uint64_t viewport_request_us = 0;  // 请求到达时刻（日志里报 apply_ms）
-  // 当前生效的计划：判 "Static"（跟上一份一样就不重配、不出 IDR）靠它。
-  media::CropPlan applied_plan{};
-  bool have_applied_plan = false;
+  // 当前**真正送进编码器**的几何（不是计划）：判 "Static"（跟上一份一样就不重配、
+  // 不出 IDR）与 ack 的尺寸都靠它。计划落不了地时（没有缩放后端）它是整帧。
+  media::CropPlan applied_geometry{};
+  bool have_applied_geometry = false;
   std::uint64_t viewport_applied = 0;
   std::uint64_t viewport_static = 0;
   std::uint64_t viewport_idr = 0;
@@ -307,6 +308,8 @@ Status RunHost(const HostConfig& config) {
   // 新窗口的画面与旧窗口逐像素相同，静止丢帧会把这次平移永久吞掉 —— 主控端停在旧画面上，
   // 而 ack 已经告诉它「现在是新窗口」，于是它按新矩形去解释一帧旧内容。
   bool viewport_refresh_pending = false;
+  // 「计划落不了地」只报一次：这条事实一次会话内不变，逐帧打印会把首因埋掉。
+  bool viewport_crop_unavailable_reported = false;
   // pump_video 里填好、主循环里发出（理由见那里）。
   protocol::ViewportAck viewport_ack_out{};
   bool viewport_ack_pending = false;
@@ -1371,6 +1374,12 @@ Status RunHost(const HostConfig& config) {
     //   * 裁剪窗口变了（用户换了手势/换了缩放）→ 重配编码器 + **无条件**一颗 IDR；
     //   * 只有输出尺寸变了（带宽降档）→ 重配编码器，IDR 走闸门合并（adaptive 本来就要一颗）；
     //   * 与上一份逐字段相同 → 什么都不做，ack 报 Static（拖动抖动都会被合并在这里）。
+    //
+    // 计划只是**想发什么**。真正发出去的是下面 crop/scale 之后的那一帧，日志与 ack 只认它：
+    // 没有缩放后端时计划落不了地，此时如实说"整帧、原尺寸"。改前这里直接抄 plan，于是
+    // --stimulus-bmp 档（不建 MediaEngine）与"平台没有缩放后端"两种情况双双谎报裁剪 ——
+    // 主控端按假 out_* 算宽高比，把 1920 宽的整帧塞进 2x 的可视区框里（2026-12-02，NYCD-105：
+    // 真机上桌面 100px 方块变成 63 宽 × 128 高，非等比正是"整帧被拉进框"的形状）。
     media::CropPlan plan{};
     protocol::ViewportReason plan_reason = protocol::ViewportReason::Normal;
     bool have_plan = false;
@@ -1384,62 +1393,18 @@ Status RunHost(const HostConfig& config) {
                                        active_scale.max_width};
       have_plan = media::ComputeViewportCrop(request, &plan, &plan_reason);
     }
-    const bool plan_changed = have_plan && (!have_applied_plan || plan != applied_plan);
-    // **只有输出尺寸变了才需要 IDR**（见 media::PlanNeedsReconfigure 的说明）。
-    // 平移（缩放倍数不变）时编码器一字节都不改：解码器的参考帧仍然有效，P 帧照常解。
-    // 旧实现在这里按「裁剪矩形变了」绕过闸门要 IDR，于是用户每拖一下画面就出一颗
-    // 1080p 的 IDR —— mf_software 上一颗几十毫秒，拖动因此一顿一顿的。
-    const bool out_resized = have_plan && (!have_applied_plan || media::PlanNeedsReconfigure(
-                                                                 applied_plan, plan));
-    if (plan_changed) {
-      applied_plan = plan;
-      have_applied_plan = true;
-      ++viewport_applied;
-      viewport_refresh_pending = true;
-      const bool idr_requested =
-          out_resized && IsOk(request_idr_gated("Viewport", 0, /*bypass_gate=*/true));
-      viewport_idr += idr_requested ? 1 : 0;
-      std::printf(
-          "viewport crop=%u,%u,%ux%u out=%ux%u scale=%.2f reason=%s seq=%u apply_ms=%llu idr=%s\n",
-          static_cast<unsigned>(plan.source_x), static_cast<unsigned>(plan.source_y),
-          static_cast<unsigned>(plan.source_width), static_cast<unsigned>(plan.source_height),
-          static_cast<unsigned>(plan.out_width), static_cast<unsigned>(plan.out_height),
-          viewport_client_scale, std::string(protocol::ViewportReasonName(plan_reason)).c_str(),
-          viewport_seq,
-          static_cast<unsigned long long>((clock.NowUs() - viewport_request_us) / 1000ull),
-          idr_requested ? "resize" : "no");
-      std::fflush(stdout);
-    } else if (have_plan && viewport_pending) {
-      ++viewport_static;
-    }
-    if (viewport_pending) {
-      viewport_pending = false;
-      protocol::ViewportAck ack{};
-      ack.seq = viewport_seq;
-      ack.source_width = static_cast<std::uint16_t>(width > 65535u ? 65535u : width);
-      ack.source_height = static_cast<std::uint16_t>(height > 65535u ? 65535u : height);
-      if (have_plan) {
-        ack.crop_x = plan.source_x;
-        ack.crop_y = plan.source_y;
-        ack.crop_w = plan.source_width;
-        ack.crop_h = plan.source_height;
-        ack.out_width = static_cast<std::uint16_t>(plan.out_width);
-        ack.out_height = static_cast<std::uint16_t>(plan.out_height);
-        ack.reason = plan_changed ? plan_reason : protocol::ViewportReason::Static;
-      } else {
-        // 源帧本身不可用（比可编码下限还窄）：如实报"没裁成"，并给出当前真实的输出尺寸。
-        ack.crop_w = width;
-        ack.crop_h = height;
-        ack.out_width = static_cast<std::uint16_t>(width > 65535u ? 65535u : width);
-        ack.out_height = static_cast<std::uint16_t>(height > 65535u ? 65535u : height);
-        ack.reason = protocol::ViewportReason::Geometry;
-      }
-      // ack 由主循环发：pump_video 定义在 PeerSession 之前（`session` 那时还不存在），
-      // 而这里是逐帧热路径 —— 为了发一条每秒最多几条的消息把它整体后移不值得。
-      // 主循环在同一拍里紧接着调用 pump_video 之后发出，所以对端看到的时序不变。
-      viewport_ack_out = ack;
-      viewport_ack_pending = true;
-    }
+    const std::uint32_t frame_width = width;
+    const std::uint32_t frame_height = height;
+    // 「这一帧实际送进编码器的几何」：默认整帧原尺寸，就是上面那两个数原样不动。
+    media::CropPlan sent{};
+    sent.source_width = frame_width;
+    sent.source_height = frame_height;
+    sent.out_width = width;
+    sent.out_height = height;
+    protocol::ViewportReason sent_reason =
+        have_plan ? plan_reason : protocol::ViewportReason::Geometry;
+    // 计划里的裁剪/缩放是否**真的**作用在这一帧上：false 时 sent 保持整帧，ack 如实回。
+    bool plan_landed = false;
 
     // 降规格：放在几何校验**之后**——那一步比对的是采集源尺寸与显示器尺寸，
     // 拿缩放后的尺寸去比会永远不符，于是每秒重建一次采集。
@@ -1450,8 +1415,9 @@ Status RunHost(const HostConfig& config) {
     if (have_plan && config.frame_scaler != nullptr) {
       const media::SourceRegion region{plan.source_x, plan.source_y, plan.source_width,
                                      plan.source_height};
-      const bool needs_resample = !region.IsFull(width, height) || plan.out_width != width ||
-                                  plan.out_height != height;
+      const bool region_is_full = region.IsFull(frame_width, frame_height);
+      const bool needs_resample =
+          !region_is_full || plan.out_width != frame_width || plan.out_height != frame_height;
       if (needs_resample) {
         const std::uint32_t scaled_from_width = width;
         const std::uint32_t scaled_from_height = height;
@@ -1463,6 +1429,12 @@ Status RunHost(const HostConfig& config) {
           stride = scaled_frame.stride;
           width = scaled_frame.width;
           height = scaled_frame.height;
+          plan_landed = true;
+          sent.source_x = region.x;
+          sent.source_y = region.y;
+          sent.source_width = region.width;
+          sent.source_height = region.height;
+          sent.cropped = !region_is_full;
           if (scaled_from_width != scaled_src_width || scaled_from_height != scaled_src_height ||
               width != scaled_dst_width || height != scaled_dst_height) {
             scaled_src_width = scaled_from_width;
@@ -1483,6 +1455,9 @@ Status RunHost(const HostConfig& config) {
           std::printf("video_scale failed=%s\n", StatusName(scaled));
           std::fflush(stdout);
         }
+      } else {
+        // 计划就是"整帧原尺寸"：不重采样也是落地了（sent 已经是这份几何）。
+        plan_landed = true;
       }
     } else if (active_scale.requested()) {
       std::uint32_t target_width = 0;
@@ -1529,6 +1504,81 @@ Status RunHost(const HostConfig& config) {
           std::fflush(stdout);
         }
       }
+    }
+    // 到这里 width/height 就是编码器马上要吃的那一帧的尺寸 —— ack 的输出尺寸只能来自它。
+    sent.out_width = width;
+    sent.out_height = height;
+    if (have_plan && !plan_landed) {
+      // 计划没落地（没有缩放后端 / 缩放失败）：这不是"裁剪生效了"，理由必须是"拒绝了这次裁剪"。
+      sent_reason = protocol::ViewportReason::Geometry;
+      if (!viewport_crop_unavailable_reported) {
+        viewport_crop_unavailable_reported = true;
+        std::fprintf(stderr,
+                     "host: 可视区裁剪不生效（本平台没有缩放后端），仍按 %ux%u 发整帧\n",
+                     static_cast<unsigned>(frame_width), static_cast<unsigned>(frame_height));
+        std::printf("viewport_crop unavailable=1 reason=no_frame_scaler\n");
+        std::fflush(stdout);
+      }
+    }
+    // "Static" 的判据是**送出的几何**与上一份相同，不是计划相同：没有缩放后端时每一份
+    // 计划都落成同一个整帧，反复上报不该被当成几何变化（那会换来一串无意义的 IDR）。
+    const bool sent_changed = !have_applied_geometry || !(sent == applied_geometry);
+    if (have_plan && sent_changed) {
+      // **只有输出尺寸变了才需要 IDR**（见 media::PlanNeedsReconfigure 的说明）。判据用的是
+      // `sent.out_*` —— 真正送进编码器那一帧的尺寸，不是计划：计划落不了地时它等于整帧，
+      // 那种情况本来就没有编码器重配，也就没有理由要 IDR。
+      // 平移（缩放倍数不变）时裁剪窗口变了、输出尺寸不变：编码器与解码器的参考帧一个字节
+      // 都没改，P 帧照常解。旧实现在这里按「裁剪矩形变了」绕过闸门要 IDR，于是用户每拖一
+      // 下画面就出一颗 1080p 的 IDR —— mf_software 上一颗几十毫秒，拖动因此一顿一顿的。
+      const bool out_resized =
+          !have_applied_geometry || media::PlanNeedsReconfigure(applied_geometry, sent);
+      applied_geometry = sent;
+      have_applied_geometry = true;
+      ++viewport_applied;
+      viewport_refresh_pending = true;
+      const bool idr_requested =
+          out_resized && IsOk(request_idr_gated("Viewport", 0, /*bypass_gate=*/true));
+      viewport_idr += idr_requested ? 1 : 0;
+      std::printf(
+          "viewport crop=%u,%u,%ux%u out=%ux%u scale=%.2f reason=%s seq=%u apply_ms=%llu%s"
+          " idr=%s\n",
+          static_cast<unsigned>(sent.source_x), static_cast<unsigned>(sent.source_y),
+          static_cast<unsigned>(sent.source_width), static_cast<unsigned>(sent.source_height),
+          static_cast<unsigned>(sent.out_width), static_cast<unsigned>(sent.out_height),
+          viewport_client_scale, std::string(protocol::ViewportReasonName(sent_reason)).c_str(),
+          viewport_seq,
+          static_cast<unsigned long long>((clock.NowUs() - viewport_request_us) / 1000ull),
+          plan_landed ? "" : " crop_unavailable=1", idr_requested ? "resize" : "no");
+      std::fflush(stdout);
+    } else if (have_plan && viewport_pending) {
+      ++viewport_static;
+    }
+    if (viewport_pending) {
+      viewport_pending = false;
+      protocol::ViewportAck ack{};
+      ack.seq = viewport_seq;
+      ack.source_width =
+          static_cast<std::uint16_t>(frame_width > 65535u ? 65535u : frame_width);
+      ack.source_height =
+          static_cast<std::uint16_t>(frame_height > 65535u ? 65535u : frame_height);
+      ack.crop_x = sent.source_x;
+      ack.crop_y = sent.source_y;
+      ack.crop_w = sent.source_width;
+      ack.crop_h = sent.source_height;
+      ack.out_width =
+          static_cast<std::uint16_t>(sent.out_width > 65535u ? 65535u : sent.out_width);
+      ack.out_height =
+          static_cast<std::uint16_t>(sent.out_height > 65535u ? 65535u : sent.out_height);
+      // !have_plan（源帧比可编码下限还窄）：照旧报 Geometry，输出尺寸仍是真值。
+      ack.reason = have_plan && sent_changed ? sent_reason : protocol::ViewportReason::Static;
+      if (!have_plan) {
+        ack.reason = protocol::ViewportReason::Geometry;
+      }
+      // ack 由主循环发：pump_video 定义在 PeerSession 之前（`session` 那时还不存在），
+      // 而这里是逐帧热路径 —— 为了发一条每秒最多几条的消息把它整体后移不值得。
+      // 主循环在同一拍里紧接着调用 pump_video 之后发出，所以对端看到的时序不变。
+      viewport_ack_out = ack;
+      viewport_ack_pending = true;
     }
 
     // ---- 静止判定：没有真实变化就不编码、不发帧 ----

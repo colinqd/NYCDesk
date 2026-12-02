@@ -11,6 +11,10 @@
 // 为什么替身是"如实说不支持"而不是假装能用：这条验收走的是**明文会话 + 无视频**，
 // 三个出口一次都不会被调用。替成 `NotSupported`/空指针之后，真有人在这个目标上启用
 // TLS 或视频，会当场看到明确的失败，而不是"链不上"或者更糟的"静默按明文/无编码跑"。
+//
+// TLS 那两个替身已抽到 `tests/support/tls_stub.hpp`：viewport_ack_truth 也需要同一份，
+// 而两份逐字节相同的定义会被 dup 门禁算成新增重复（2026-12-02 实测 +172 token）。
+// 本文件只剩编码器这一个出口 —— 它是**本目标独有**的语义（无视频），不该被共享。
 // 这也是本文件**只**编进 MinGW 目标的原因：MSVC 侧由 nycdesk_win_media 提供真实现，
 // 两份同时存在就是重复定义（所以它单独成一个源文件，而不是靠宏塞进 child 的 TU 里）。
 
@@ -23,28 +27,9 @@
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/tls.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
+#include "tls_stub.hpp"
 
 namespace nycdesk {
-namespace transport {
-
-Status CreateTlsProvider(TlsProvider** out) {
-  if (out != nullptr) {
-    *out = nullptr;
-  }
-  return Status::NotSupported;
-}
-
-Status DialTls(const Endpoint& /*endpoint*/, std::string_view /*spki_pin_sha256_hex*/,
-               std::uint32_t /*timeout_ms*/, Socket** out, std::string* /*negotiated_version*/,
-               PeerPinSubject /*pin_subject*/) {
-  if (out != nullptr) {
-    *out = nullptr;
-  }
-  return Status::NotSupported;
-}
-
-}  // namespace transport
-
 namespace media {
 
 Status CreateVideoEncoder(const EncoderConfig& /*config*/, VideoEncoder** out) {

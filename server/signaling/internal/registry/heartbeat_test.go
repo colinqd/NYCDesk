@@ -10,13 +10,20 @@ import (
 )
 
 func TestHeartbeatTimeoutComesFromProtocol(t *testing.T) {
-	// 3s × 3 = 9s：改协议常量时这里会跟着变，不存在第二处 9s。
-	expected := time.Duration(protocol.HeartbeatMs) * time.Millisecond * time.Duration(protocol.HeartbeatMiss)
+	// 注册表窗口来自 protocol.toml 的 signaling_heartbeat_timeout_ms：改常量时这里会跟着变，
+	// 不存在第二处 30s。
+	expected := time.Duration(protocol.SignalingHeartbeatTimeoutMs) * time.Millisecond
 	if got := heartbeatTimeoutFromProtocol(); got != expected {
 		t.Fatalf("心跳超时应为 %v，实际 %v", expected, got)
 	}
-	if expected != 9*time.Second {
-		t.Fatalf("协议常量应为 9s，实际 %v（协议改了吗？）", expected)
+	if expected != 30*time.Second {
+		t.Fatalf("协议常量应为 30s，实际 %v（协议改了吗？）", expected)
+	}
+	// 这一条是这次 P0 的判据：注册窗口必须**明显宽于**会话通道的判死窗口（3s × 3 = 9s）。
+	// 两者相等时，一次抖动既会掐断会话也会删掉注册 —— 正是 2026-12-02 的现场。
+	sessionWindow := time.Duration(protocol.HeartbeatMs) * time.Millisecond * time.Duration(protocol.HeartbeatMiss)
+	if expected < 2*sessionWindow {
+		t.Fatalf("注册窗口 %v 必须至少是会话窗口 %v 的 2 倍", expected, sessionWindow)
 	}
 }
 
@@ -24,8 +31,9 @@ func TestSweepKeepsDeviceWithRecentHeartbeat(t *testing.T) {
 	reg, clock := newTestRegistry(t, nil)
 	registerDevice(t, reg, "dev-a")
 
+	window := heartbeatWindow(t, reg)
 	for round := 0; round < 3; round++ {
-		clock.Advance(6 * time.Second)
+		clock.Advance(window - time.Second)
 		if err := reg.Heartbeat(context.Background(), "dev-a"); err != nil {
 			t.Fatalf("第 %d 轮心跳失败：%v", round, err)
 		}
@@ -55,10 +63,11 @@ func TestSweepKeepsPresetCodeWhileDeviceAlive(t *testing.T) {
 
 func TestSweepRemovesOnlyTimedOutDevices(t *testing.T) {
 	reg, clock := newTestRegistry(t, nil)
+	window := heartbeatWindow(t, reg)
 	registerDevice(t, reg, "dev-old")
-	clock.Advance(6 * time.Second)
+	clock.Advance(window - time.Second)
 	registerDevice(t, reg, "dev-new")
-	clock.Advance(4 * time.Second) // dev-old 10s（超时），dev-new 4s（活着）
+	clock.Advance(2 * time.Second) // dev-old 超窗口 1s（判死），dev-new 只有 2s（活着）
 
 	if removed := reg.Sweep(context.Background()); removed != 1 {
 		t.Fatalf("应只清理 1 个设备，实际 %d", removed)
@@ -78,7 +87,7 @@ func TestSweepRemovesSessionsOwnedBySweptDevice(t *testing.T) {
 		t.Fatalf("Connect 失败：%v", err)
 	}
 
-	clock.Advance(10 * time.Second)
+	clock.Advance(heartbeatWindow(t, reg) + time.Second)
 	reg.Sweep(context.Background())
 
 	if err := reg.ExchangeCandidate(context.Background(), "sess-1", Candidate{Addr: "1.1.1.1", Port: 1}); !errors.Is(err, protocol.ErrorDeviceOffline) {
@@ -89,7 +98,7 @@ func TestSweepRemovesSessionsOwnedBySweptDevice(t *testing.T) {
 func TestSweepIsIdempotent(t *testing.T) {
 	reg, clock := newTestRegistry(t, nil)
 	registerDevice(t, reg, "dev-a")
-	clock.Advance(10 * time.Second)
+	clock.Advance(heartbeatWindow(t, reg) + time.Second)
 
 	if removed := reg.Sweep(context.Background()); removed != 1 {
 		t.Fatalf("首次 Sweep 应清理 1 个，实际 %d", removed)
@@ -102,7 +111,7 @@ func TestSweepIsIdempotent(t *testing.T) {
 func TestSweepHonoursCancelledContext(t *testing.T) {
 	reg, clock := newTestRegistry(t, nil)
 	registerDevice(t, reg, "dev-a")
-	clock.Advance(10 * time.Second)
+	clock.Advance(heartbeatWindow(t, reg) + time.Second)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

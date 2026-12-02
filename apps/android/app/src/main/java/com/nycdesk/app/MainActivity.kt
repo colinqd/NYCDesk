@@ -46,6 +46,7 @@ import com.nycdesk.app.crypto.IdentityState
 import com.nycdesk.app.crypto.KeystoreIdentityProvider
 import com.nycdesk.app.input.ButtonChange
 import com.nycdesk.app.input.ButtonLatch
+import com.nycdesk.app.input.InputMapper
 import com.nycdesk.app.session.PanelVisibility
 import com.nycdesk.app.input.MouseButtons
 import com.nycdesk.app.input.ModifierState
@@ -101,6 +102,7 @@ import com.nycdesk.app.view.LinkRate
 import com.nycdesk.app.view.SessionInfoState
 import com.nycdesk.app.view.SessionInfoText
 import com.nycdesk.app.view.ViewportReportGate
+import com.nycdesk.app.view.report
 import com.nycdesk.app.view.ToolbarAnchor
 import com.nycdesk.app.view.VideoDiagSnapshot
 import com.nycdesk.app.view.videoPlaceholderText
@@ -316,9 +318,15 @@ class MainActivity : Activity() {
     private var remoteVideoSize: VideoSize? = null
     // ---- 可视区上报（schema_rev 22）----
     // 上报的是「可视区在桌面上的位置 + 本机设备上的像素尺寸」，被控端据此裁剪并原生采样。
-    // 去重在 ViewportReportGate 里（纯逻辑、有单测）：几何没变就不发。时间窗已经删掉 ——
-    // 所有触发点都是离散事件，旧实现的尾沿防抖 300ms 纯粹是「每次手势结束都多等 300ms」。
-    private val viewportGate = ViewportReportGate()
+    /**
+     * 上报去重：同一份几何只登记一次（布局 pass 不是"几何变了"的信号，见 [requestViewportReport]）。
+     *
+     * 这里**没有时间窗**：所有触发点（手势结束 / 转屏 / 窗口尺寸 / 双击缩放 / 会话建立）
+     * 都是离散事件，没有任何一条按帧调用它。旧实现的尾沿防抖 300ms 因此不是「合并抖动」，
+     * 而是纯粹延迟 —— 每次手势结束都白等 300ms 才去换清晰度（2026-12-02 用户原话
+     * 「有明显延迟，不丝滑」）。同一帧内的重复触发由 [viewportReportRunnable] 去重。
+     */
+    private val viewportReportGate = ViewportReportGate()
     private val viewportHandler = Handler(Looper.getMainLooper())
     private var viewportReportRunnable: Runnable? = null
 
@@ -3904,6 +3912,9 @@ class MainActivity : Activity() {
         firstFrameRendered = false
         // 可视区的回答在这里落地：收到 ack 才知道被控端实际裁了哪一块、输出多大。
         sess.onViewportAck = { ack -> onViewportAck(ack) }
+        // 新会话：新的被控端还不知道我们在看哪一块，去重登记必须从零开始
+        // （否则第一次上报会被判成"与上一份相同"而永远不发）。
+        viewportReportGate.reset()
         // 首帧之后立刻上报一次：被控端据此按可视区定第一帧的编码分辨率（它此前只知道
         // --max-width 的静态上限，也就是改前"整屏降分辨率再放大"的那条路）。
         requestViewportReport()
@@ -4045,11 +4056,22 @@ class MainActivity : Activity() {
     /**
      * 请求一次可视区上报（手势结束 / 转屏 / 窗口尺寸变化）。
      *
-     * 只登记"几何变了"，真正发由 [scheduleViewportReport] 按防抖 + 5Hz 上限排期：
-     * 拖动途中每帧发一次等于每帧换一次编码分辨率，每次一颗 IDR，画面只会更抖。
+     * 触发点是布局 pass 与手势结束，但**只有几何真的变了才算一次**：布局 pass 也会由
+     * 「某个控件重写了一遍文本」引起 —— 收 ack 后重写面板读数正是这样，于是每一轮 ack
+     * 都会换回一条上报，形成 3.3Hz 自激（2026-12-02 实测，NYCD-105）。判据因此是
+     * [ViewportReportGate] 的"这份几何是新的吗"，不是"布局跑了没有"。
+     *
+     * 真正发由 [scheduleViewportReport] 按防抖排期：拖动途中每帧发一次等于每帧换一次
+     * 编码分辨率，每次一颗 IDR，画面只会更抖。
      */
     private fun requestViewportReport() {
         if (session == null) return
+        val report = viewport.report(stage.width.toDouble(), stage.height.toDouble()) ?: return
+        if (!viewportReportGate.accept(report)) {
+            // 几何没变（轻点一下也会走到这里）：没有要等的东西，别把这一条取证窗口留着。
+            resetSmoothnessWindow()
+            return
+        }
         scheduleViewportReport()
     }
 
@@ -4079,51 +4101,37 @@ class MainActivity : Activity() {
      */
     private fun emitViewport() {
         val s = session ?: return
-        val boxW = stage.width
-        val boxH = stage.height
-        if (boxW <= 0 || boxH <= 0) return
-        val rect = viewport.visibleRect(boxW.toDouble(), boxH.toDouble())
-        if (rect.width <= 0.0 || rect.height <= 0.0) return
-        // 设备像素 = 这块可视区在控件上占多少像素，由几何直接给（桌面矩形 ∩ 控件）。
-        // 不能拿「归一比例 × 控件尺寸」代而表之：放大 2x 时可视区占桌面一半，但在屏幕上
-        // 占的是整个控件宽，按比例乘会报小一半（scale 倍），被控端照着少发一半像素。
-        val (pxWRaw, pxHRaw) = viewport.visiblePixels(boxW.toDouble(), boxH.toDouble())
-        val pxW = pxWRaw.roundToInt().coerceIn(2, 65534)
-        val pxH = pxHRaw.roundToInt().coerceIn(2, 65534)
-        val left = (rect.left * 10000.0).roundToInt().coerceIn(0, 10000)
-        val top = (rect.top * 10000.0).roundToInt().coerceIn(0, 10000)
-        val width = (rect.width * 10000.0).roundToInt().coerceIn(1, 10000)
-        val height = (rect.height * 10000.0).roundToInt().coerceIn(1, 10000)
-        // 与上一次真发出去的那条逐字段相同：没有新几何，不发（轻点一下也会走 onGestureEnd）。
-        if (!viewportGate.shouldReport(left, top, width, height, pxW, pxH, viewport.scale)) {
-            // 几何没变（轻点一下也会走到这里）：没有要等的东西，别把这一条窗口留着。
-            resetSmoothnessWindow()
-            return
-        }
+        // 发的时候重算一次：上报必须是**当前**几何（排期到执行之间可能又变过）。
+        val report = viewport.report(stage.width.toDouble(), stage.height.toDouble()) ?: return
         // 主线程只负责「读几何 + 入队」；写 socket 的是 SessionClient 的写线程。
         // 发送失败（通道已坏）在这里接住并按断线收场，不让一条 IOException 崩在 UI 线程上。
         if (!sendControl("可视区上报") {
                 s.sendViewport(
-                    left = left,
-                    top = top,
-                    width = width,
-                    height = height,
-                    devicePxWidth = pxW,
-                    devicePxHeight = pxH,
-                    scale = viewport.scale,
+                    left = report.left,
+                    top = report.top,
+                    width = report.width,
+                    height = report.height,
+                    devicePxWidth = report.devicePxWidth,
+                    devicePxHeight = report.devicePxHeight,
+                    scale = report.scale,
                 )
             }
         ) {
+            // 没发出去就不算报过：撤销去重登记，否则下一次同样的几何会被当成"没变"而永远不发。
+            viewportReportGate.reset()
             return
         }
-        viewportGate.markSent(left, top, width, height, pxW, pxH, viewport.scale)
         if (gestureReleaseMs >= 0 && gestureReportMs < 0) {
             gestureReportMs = SystemClock.uptimeMillis()
         }
+        // 归一量按 0..1 打（与 2026-12-02 真机那份证据同一口径），wire 值本身是 0..10000。
+        val norm = InputMapper.NORM_MAX.toDouble()
         Log.i(
             TAG,
-            "viewport_out rect=${fmt4(rect.left)},${fmt4(rect.top)} ${fmt4(rect.width)}x${fmt4(rect.height)}" +
-                " device=${pxW}x$pxH scale=${fmt2(viewport.scale)}",
+            "viewport_out rect=${fmt4(report.left / norm)},${fmt4(report.top / norm)}" +
+                " ${fmt4(report.width / norm)}x${fmt4(report.height / norm)}" +
+                " device=${report.devicePxWidth}x${report.devicePxHeight}" +
+                " scale=${fmt2(report.scale)}",
         )
     }
 
@@ -4135,6 +4143,14 @@ class MainActivity : Activity() {
      * 新矩形，旧帧就会被塞进新矩形里画 —— 放大 2x 时表现为「画面缩成半屏又跳回来」，
      * 也就是用户说的「卡一下再跳」。落地时机见 [onFrameAboutToPresent]。
      *
+     * ack 只说明两件事：这一帧覆盖桌面的哪一块、桌面本身多大。**帧的像素尺寸不进几何** ——
+     * 它只决定这一帧有多清晰，而画面摆多大由"这一帧覆盖桌面哪一块 × 用户的缩放倍数"决定。
+     * 把它喂进 contain/1:1 会在裁剪回来那一刻改写用户的意图（2026-12-02 真机「放大 2x →
+     * 双指平移 → 画面缩回 0.5x」，NYCD-102）。
+     *
+     * 帧的真实尺寸只来自解码器（[onRemoteVideoSize]）：被控端对 out_* 的任何说法都不能替代
+     * 实际解开的那一帧，否则没有缩放后端的宿主会把整帧说成裁剪帧（NYCD-105）。
+     *
      * 缩放倍数与平移一个字节都不动：它们表达的是用户意图，ack 只回答「帧覆盖哪一块」。
      */
     private fun onViewportAck(ack: ViewportAck) {
@@ -4143,15 +4159,20 @@ class MainActivity : Activity() {
             if (gestureReleaseMs >= 0 && gestureAckMs < 0) {
                 gestureAckMs = SystemClock.uptimeMillis()
             }
+            // 只采纳两件事：这一帧覆盖桌面的哪一块、桌面本身多大。缩放倍数与平移是用户的
+            // 意图，ack 不许碰 —— 以前这里会按 outWidth 把倍数拉到 1:1，而 outWidth 是
+            // 被控端按（报小了的）设备像素降采样后的帧宽，于是每收一次 ack 画面就缩一档。
+            // 整帧时 ack.source 是 FULL，落点自然回到整块桌面（退化路径也是这个语义）。
+            // 但先**暂存**：见方法注释，几何必须和它描述的那一帧同拍落地。
             viewport.offerFrame(ack.source, ack.sourceWidth, ack.sourceHeight)
             if (viewport.hasOfferedFrame) {
                 // 帧先到时的兜底：最多等 FRAME_OFFER_DEADLINE_MS 就按 ack 落地（见常量说明）。
                 viewportHandler.postDelayed({ commitPendingFrameOnUi() }, FRAME_OFFER_DEADLINE_MS)
             }
-            if (ack.outWidth > 0 && ack.outHeight > 0) {
-                // 面板读数用**帧**尺寸（用户看到的是"画面 960×1080"），几何只认桌面尺寸。
-                remoteVideoSize = VideoSize(ack.outWidth, ack.outHeight)
-            }
+            // `remoteVideoSize` 只由解码器报的**真实帧尺寸**写（[onRemoteVideoSize]）。
+            // 这里以前会拿 ack 的 out_* 覆盖它，而 out_* 是被控端的一面之词：没有缩放后端时
+            // 它报的是一个根本没发生的裁剪尺寸（NYCD-105）。画面几何的唯一事实只有解码出来
+            // 的那一帧；ack 的 out_* 只配进日志（[lastAckText] 已经带了）。
             planner.reset()
             // 只刷读数，不动画面：几何要等与之配对的那一帧上屏（见 onFrameAboutToPresent）。
             refreshGeometry(relayout = false)
@@ -5044,6 +5065,7 @@ class MainActivity : Activity() {
         // 屏表同理：下一个被控端可能有完全不同的屏，留着旧的会让芯片指向不存在的屏。
         applyDisplays(emptyList())
         viewport.reset()
+        viewportReportGate.reset()
         planner.reset()
         refreshGeometry()
         videoPlaceholder.visibility = View.VISIBLE
