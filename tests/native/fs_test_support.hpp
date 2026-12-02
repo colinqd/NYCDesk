@@ -72,6 +72,35 @@ inline std::size_t CountEntries(const std::filesystem::path& directory) {
   return count;
 }
 
+// 一次性临时文件：建目录 + 写入内容，析构时整棵树删掉。
+//
+// 抽出来的理由不是"省两行"，而是这段样板每抄一次就有一份自己的清理路径：
+// 失败路径上忘了 RemoveScratchDirectory，就会在构建目录里留垃圾（本机 C: 曾经只剩
+// 8 GB）。RAII 之后「清理」只有一处，新用例也没有机会抄错。
+class ScratchFile {
+ public:
+  ScratchFile(const std::string& tag, const std::string& name, const std::string& content)
+      : directory_(MakeScratchDirectory(tag)), content_(content) {
+    if (!directory_.empty()) {
+      path_ = directory_ / std::filesystem::u8path(name);
+      ok_ = WriteRawFile(path_, content);
+    }
+  }
+  ~ScratchFile() { RemoveScratchDirectory(directory_); }
+  ScratchFile(const ScratchFile&) = delete;
+  ScratchFile& operator=(const ScratchFile&) = delete;
+
+  bool ok() const { return ok_; }
+  const std::filesystem::path& path() const { return path_; }
+  const std::string& content() const { return content_; }
+
+ private:
+  std::filesystem::path directory_;
+  std::filesystem::path path_;
+  std::string content_;
+  bool ok_{false};
+};
+
 // 临时改文件权限并在析构时恢复成 owner_all。
 //
 // 为什么要 RAII：Windows 上带只读属性的文件**删不掉**，`remove_all` 会静默失败，

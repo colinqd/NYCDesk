@@ -66,15 +66,14 @@ TEST(media_bmp_roundtrip_still_works) {
 }
 
 TEST(media_bmp_non_bmp_content_is_invalid_argument) {
-  const fs::path directory = nycdesk::test::MakeScratchDirectory("bmp-garbage");
-  const fs::path path = directory / "garbage.bmp";
-  CHECK(nycdesk::test::WriteRawFile(path, "not a bitmap at all"));
+  const nycdesk::test::ScratchFile scratch("bmp-garbage", "garbage.bmp", "not a bitmap at all");
+  CHECK(scratch.ok());
 
   std::vector<std::uint8_t> pixels;
   int width = 0;
   int height = 0;
-  CHECK_EQ(ReadBmpBgra32(path.u8string(), &pixels, &width, &height), Status::InvalidArgument);
-  nycdesk::test::RemoveScratchDirectory(directory);
+  CHECK_EQ(ReadBmpBgra32(scratch.path().u8string(), &pixels, &width, &height),
+           Status::InvalidArgument);
 }
 
 // 打不开的文件**必须报打开失败的原因**，绝不能报「不存在」。

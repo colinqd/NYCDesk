@@ -66,8 +66,9 @@ TEST(file_ops_open_missing_file_is_not_found) {
 }
 
 TEST(file_ops_open_read_write_creates_then_reports_existing_size) {
-  const fs::path directory = nycdesk::test::MakeScratchDirectory("open-resume");
-  const fs::path path = directory / "resume.part";
+  const nycdesk::test::ScratchFile scratch("open-resume", "resume.part", "");
+  CHECK(scratch.ok());
+  const fs::path path = scratch.path();
   const std::string first = "0123456789";
 
   std::FILE* file = nullptr;
@@ -84,29 +85,26 @@ TEST(file_ops_open_read_write_creates_then_reports_existing_size) {
   std::fclose(file);
 
   CHECK_EQ(ReadFileText(path), first + "abc");
-  nycdesk::test::RemoveScratchDirectory(directory);
 }
 
 TEST(file_ops_open_read_returns_content_and_size) {
-  const fs::path directory = nycdesk::test::MakeScratchDirectory("open-read");
-  const fs::path path = directory / "payload.bin";
-  CHECK(nycdesk::test::WriteRawFile(path, "hello bmp"));
+  const nycdesk::test::ScratchFile scratch("open-read", "payload.bin", "hello bmp");
+  CHECK(scratch.ok());
 
   std::FILE* file = nullptr;
   std::uint64_t size = 0;
-  CHECK_EQ(OpenFile(path.u8string(), FileOpenMode::Read, &file, &size), Status::Ok);
-  CHECK_EQ(size, static_cast<std::uint64_t>(9));
-  CHECK_EQ(ReadAll(file), std::string("hello bmp"));
+  CHECK_EQ(OpenFile(scratch.path().u8string(), FileOpenMode::Read, &file, &size), Status::Ok);
+  CHECK_EQ(size, static_cast<std::uint64_t>(scratch.content().size()));
+  CHECK_EQ(ReadAll(file), scratch.content());
   std::fclose(file);
-  nycdesk::test::RemoveScratchDirectory(directory);
 }
 
 // 只读文件（Windows 只读属性 / POSIX 0444）以读写方式打开必须报 AccessDenied，
 // **不是** NotFound，也不是 Ok。这就是「权限错被折叠成不存在」的那条分界。
 TEST(file_ops_open_read_write_denied_when_read_only) {
-  const fs::path directory = nycdesk::test::MakeScratchDirectory("open-denied");
-  const fs::path path = directory / "locked.part";
-  CHECK(nycdesk::test::WriteRawFile(path, "keep me"));
+  const nycdesk::test::ScratchFile scratch("open-denied", "locked.part", "keep me");
+  CHECK(scratch.ok());
+  const fs::path path = scratch.path();
 
   std::FILE* file = nullptr;
   std::uint64_t size = 0;
@@ -120,29 +118,26 @@ TEST(file_ops_open_read_write_denied_when_read_only) {
   // 只读不影响读：同一份内容仍然读得到（证明「打不开」只发生在写方向上）。
   CHECK_EQ(OpenFile(path.u8string(), FileOpenMode::Read, &file, &size), Status::Ok);
   std::fclose(file);
-  nycdesk::test::RemoveScratchDirectory(directory);
 }
 
 // 路径中段是普通文件 → 这个嵌套名字确实不存在（NotFound）。这条与上面一条一起
 // 说明分类不是「任何失败都叫同一个」：中间层用文件占位是可诊断的输入错误。
 TEST(file_ops_open_path_through_a_file_is_not_found) {
-  const fs::path directory = nycdesk::test::MakeScratchDirectory("open-notdir");
-  const fs::path file_path = directory / "plain.bin";
-  CHECK(nycdesk::test::WriteRawFile(file_path, "x"));
+  const nycdesk::test::ScratchFile scratch("open-notdir", "plain.bin", "x");
+  CHECK(scratch.ok());
 
   std::FILE* file = nullptr;
   std::uint64_t size = 0;
-  CHECK_EQ(OpenFile((file_path / "child.bin").u8string(), FileOpenMode::Read, &file, &size),
+  CHECK_EQ(OpenFile((scratch.path() / "child.bin").u8string(), FileOpenMode::Read, &file, &size),
            Status::NotFound);
-  nycdesk::test::RemoveScratchDirectory(directory);
 }
 
 #if defined(_WIN32)
 // 被别的进程独占（share = 0）→ Busy，与「没权限」分开：这一档可以重试。
 TEST(file_ops_open_locked_file_is_busy) {
-  const fs::path directory = nycdesk::test::MakeScratchDirectory("open-busy");
-  const fs::path path = directory / "held.part";
-  CHECK(nycdesk::test::WriteRawFile(path, "in use"));
+  const nycdesk::test::ScratchFile scratch("open-busy", "held.part", "in use");
+  CHECK(scratch.ok());
+  const fs::path path = scratch.path();
 
   std::FILE* file = nullptr;
   std::uint64_t size = 0;
@@ -154,34 +149,32 @@ TEST(file_ops_open_locked_file_is_busy) {
   }
   CHECK_EQ(OpenFile(path.u8string(), FileOpenMode::Read, &file, &size), Status::Ok);
   std::fclose(file);
-  nycdesk::test::RemoveScratchDirectory(directory);
 }
 #endif
 
 TEST(file_ops_move_no_replace_moves_when_target_is_free) {
-  const fs::path directory = nycdesk::test::MakeScratchDirectory("move-free");
-  const fs::path from = directory / "report.txt.part";
-  const fs::path to = directory / "report.txt";
-  CHECK(nycdesk::test::WriteRawFile(from, "payload"));
+  const nycdesk::test::ScratchFile scratch("move-free", "report.txt.part", "payload");
+  CHECK(scratch.ok());
+  const fs::path from = scratch.path();
+  const fs::path to = from.parent_path() / "report.txt";
 
   CHECK_EQ(MoveFileNoReplace(from.u8string(), to.u8string()), Status::Ok);
   CHECK(!fs::exists(from));
-  CHECK(nycdesk::test::CountEntries(directory) == 1u);
-  nycdesk::test::RemoveScratchDirectory(directory);
+  CHECK_EQ(nycdesk::test::CountEntries(from.parent_path()), static_cast<std::size_t>(1));
 }
 
 // 目标已存在时**必须**失败且两个文件都不动。旧路径（fs::rename）在这里会把
 // 用户的文件换掉——这就是 NYCD-86 那处数据损失，所以这条用例是那个修复的判据。
 TEST(file_ops_move_no_replace_refuses_existing_target) {
-  const fs::path directory = nycdesk::test::MakeScratchDirectory("move-taken");
-  const fs::path from = directory / "report.txt.part";
-  const fs::path to = directory / "report.txt";
-  CHECK(nycdesk::test::WriteRawFile(from, "freshly received bytes"));
+  const nycdesk::test::ScratchFile scratch("move-taken", "report.txt.part",
+                                          "freshly received bytes");
+  CHECK(scratch.ok());
+  const fs::path from = scratch.path();
+  const fs::path to = from.parent_path() / "report.txt";
   CHECK(nycdesk::test::WriteRawFile(to, "user's own file"));
 
   CHECK_EQ(MoveFileNoReplace(from.u8string(), to.u8string()), Status::AlreadyExists);
 
   CHECK_EQ(ReadFileText(to), std::string("user's own file"));
   CHECK_EQ(ReadFileText(from), std::string("freshly received bytes"));
-  nycdesk::test::RemoveScratchDirectory(directory);
 }
