@@ -8,6 +8,7 @@ import 'package:nycdesk_desktop_ui/native/relative_pointer.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/session/mouse_lock.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
+import 'support/expect_keys.dart';
 
 /// 记录调用顺序的假夹取：顺序本身就是被测对象（先起通道再夹取、失败要撤）。
 class FakeCursorClip implements CursorClip {
@@ -314,7 +315,7 @@ void main() {
     testWidgets('没有原生通道时不显示锁定入口（预览/老 DLL）',
         (WidgetTester tester) async {
       await pumpSessionPage(tester, withNative: false);
-      expect(find.byKey(const Key('sessionMouseLock')), findsNothing);
+      expectNoKey('sessionMouseLock');
     });
   });
 }

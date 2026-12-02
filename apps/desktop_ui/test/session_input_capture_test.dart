@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 
 import 'support/session_page.dart';
+import 'support/expect_keys.dart';
 
 /// 输入捕获（键盘归属）与「没有输入板」这两件事的界面契约。
 ///
@@ -50,8 +51,8 @@ void main() {
         reason: '留一个「默认隐藏」的开关仍然是一块要维护的 UI');
 
     // 反方向：画面与状态条还在（否则上面三条可以被「页面什么都没渲染」满足）。
-    expect(find.byKey(const Key('sessionVideoSurface')), findsOneWidget);
-    expect(find.byKey(const Key('sessionStatusChip')), findsOneWidget);
+    expectKey('sessionVideoSurface');
+    expectKey('sessionStatusChip');
   });
 
   testWidgets('没捕获时键盘一个键都不外发，点画面之后才开始外发', (WidgetTester tester) async {
@@ -85,7 +86,7 @@ void main() {
 
   testWidgets('Esc 退出捕获：发一条 ReleaseAll，且不把 Esc 本身转发给远端', (WidgetTester tester) async {
     final List<DesktopInputEvent> events = await pumpLive(tester, capture: true);
-    expect(find.byKey(const Key('sessionCaptureBadge')), findsOneWidget);
+    expectKey('sessionCaptureBadge');
 
     await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
     await tester.pump();
@@ -115,7 +116,7 @@ void main() {
       hasLength(1),
       reason: '切窗口时远端可能还按着用户按下的 Ctrl，必须补一条 ReleaseAll',
     );
-    expect(find.byKey(const Key('sessionCaptureHint')), findsOneWidget);
+    expectKey('sessionCaptureHint');
 
     // 收尾：把生命周期还回 resumed，别把状态漏给后面的用例。
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -132,6 +133,6 @@ void main() {
 
     expect(find.byKey(const Key('sessionCaptureHint')), findsNothing,
         reason: '会话已经不收输入了，还给一个「点一下就能控制」的提示等于骗人');
-    expect(find.byKey(const Key('sessionCaptureBadge')), findsNothing);
+    expectNoKey('sessionCaptureBadge');
   });
 }

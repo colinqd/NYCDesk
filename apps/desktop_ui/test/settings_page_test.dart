@@ -8,6 +8,7 @@ import 'package:nycdesk_desktop_ui/src/settings/manifest_import.dart';
 import 'package:nycdesk_desktop_ui/src/settings/settings_page.dart';
 import 'package:nycdesk_desktop_ui/src/trust/desktop_trust.dart';
 import 'package:nycdesk_desktop_ui/src/trust/manifest_trust.dart';
+import 'support/expect_keys.dart';
 
 final String _pinA = 'aa' * 32;
 final String _pinB = 'bb' * 32;
@@ -146,7 +147,7 @@ void main() {
     final Text source = tester.widget<Text>(find.byKey(const Key('settingsEndpointSource')));
     expect(source.data, contains('本地配置'));
     expect(source.data, contains('a.example.com:3000'));
-    expect(find.byKey(const Key('settingsHostField')), findsOneWidget);
+    expectKey('settingsHostField');
     // pin 输入框按配置层预填。
     final TextField pin0 = tester.widget<TextField>(find.byKey(const Key('settingsPinField0')));
     expect(pin0.controller!.text, _pinA);
@@ -185,11 +186,11 @@ void main() {
     await tester.pumpAndSettle();
     await tapKey(tester, 'settingsSaveEndpointButton');
 
-    expect(find.byKey(const Key('settingsPinStaleDialog')), findsOneWidget);
+    expectKey('settingsPinStaleDialog');
     expect(find.textContaining('TLS_PIN_MISMATCH'), findsOneWidget);
 
     await tapKey(tester, 'settingsPinStaleCancel');
-    expect(find.byKey(const Key('settingsPinStaleDialog')), findsNothing);
+    expectNoKey('settingsPinStaleDialog');
     expect(endpointStore.saved, isNull);
   });
 
@@ -215,7 +216,7 @@ void main() {
     await tester.pumpAndSettle();
     await tapKey(tester, 'settingsSaveEndpointButton');
 
-    expect(find.byKey(const Key('settingsPinStaleDialog')), findsNothing);
+    expectNoKey('settingsPinStaleDialog');
     expect(endpointStore.saved?.pins, <String>[_pinB]);
   });
 
@@ -237,7 +238,7 @@ void main() {
     await pumpPage(tester, onSettingsChanged: (DesktopSettings value) => pushed = value);
 
     await tapKey(tester, 'settingsTlsSwitch');
-    expect(find.byKey(const Key('settingsPlaintextWarning')), findsOneWidget);
+    expectKey('settingsPlaintextWarning');
 
     await tester.enterText(find.byKey(const Key('settingsListenPortField')), '47000');
     // 配对码现在是必填项（服务端不再下发随机码），不填就保存不了。
@@ -284,7 +285,7 @@ void main() {
     expect(text.data, contains('验签失败'));
     expect(text.data, contains('manifest 没有签名'));
     expect(text.data, contains('文件未导入'));
-    expect(find.byKey(const Key('settingsApplyManifestButton')), findsNothing);
+    expectNoKey('settingsApplyManifestButton');
   });
 
   testWidgets('没有信任来源时：导入明确说"没有验签能力"', (WidgetTester tester) async {
@@ -310,14 +311,14 @@ void main() {
         ),
       ),
     );
-    expect(find.byKey(const Key('settingsTrustError')), findsOneWidget);
+    expectKey('settingsTrustError');
     expect(find.textContaining('没有可用的身份'), findsOneWidget);
     expect(find.textContaining('没有内置 manifest 验签公钥'), findsOneWidget);
   });
 
   testWidgets('身份分区：没有探针时说明原因，不显示假的指纹', (WidgetTester tester) async {
     await pumpPage(tester);
-    expect(find.byKey(const Key('settingsIdentityPending')), findsOneWidget);
+    expectKey('settingsIdentityPending');
     final SelectableText fingerprint = tester.widget<SelectableText>(
       find.byKey(const Key('settingsFingerprint')),
     );

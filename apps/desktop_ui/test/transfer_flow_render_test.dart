@@ -12,6 +12,7 @@ import 'package:nycdesk_desktop_ui/src/transfer/file_transfer_ui.dart';
 
 import 'support/render_fonts.dart';
 import 'support/transfer_fakes.dart';
+import 'support/expect_keys.dart';
 
 const String kOutDir = r'C:\Users\DHL\.capy\work\NYCD-66\shots';
 
@@ -62,11 +63,11 @@ void main() {
     await tester.tap(find.byKey(const Key('open')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('incomingFileDialog')), findsOneWidget);
+    expectKey('incomingFileDialog');
     expect(find.textContaining('会议纪要.pdf'), findsWidgets);
     // 默认拒绝：弹窗里不许有"接受"被默认高亮这件事之外的东西抢走注意力。
-    expect(find.byKey(const Key('incomingFileReject')), findsOneWidget);
-    expect(find.byKey(const Key('incomingFileChangeDirectory')), findsOneWidget);
+    expectKey('incomingFileReject');
+    expectKey('incomingFileChangeDirectory');
 
     final int written = await capturePng(tester, boundaryKey, '$kOutDir\\transfer-incoming.png');
     expect(written, greaterThan(1000));

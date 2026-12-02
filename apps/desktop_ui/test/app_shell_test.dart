@@ -6,6 +6,7 @@ import 'package:nycdesk_desktop_ui/src/shell/app_shell.dart';
 import 'package:nycdesk_desktop_ui/src/shell/status_bar.dart';
 
 import 'support/controlled_fakes.dart';
+import 'support/expect_keys.dart';
 
 void main() {
   late FakeLauncher launcher;
@@ -36,14 +37,14 @@ void main() {
 
   testWidgets('四个导航项都在，默认停在控制端（配对表单可见）', (WidgetTester tester) async {
     await pumpShell(tester);
-    expect(find.byKey(const Key('shellNavRail')), findsOneWidget);
-    expect(find.byKey(const Key('navControlIcon')), findsOneWidget);
-    expect(find.byKey(const Key('navControlledIcon')), findsOneWidget);
-    expect(find.byKey(const Key('navSettingsIcon')), findsOneWidget);
-    expect(find.byKey(const Key('navLogsIcon')), findsOneWidget);
+    expectKey('shellNavRail');
+    expectKey('navControlIcon');
+    expectKey('navControlledIcon');
+    expectKey('navSettingsIcon');
+    expectKey('navLogsIcon');
 
-    expect(find.byKey(const Key('pairingHostField')), findsOneWidget);
-    expect(find.byKey(const Key('pairingCodeField')), findsOneWidget);
+    expectKey('pairingHostField');
+    expectKey('pairingCodeField');
     // 嵌在壳里：不该再多出一条 AppBar 标题。
     expect(find.text('NYCDesk · 连接与配对'), findsNothing);
   });
@@ -70,7 +71,7 @@ void main() {
     final StatusBarSnapshot snapshot = snapshotOf(tester);
     expect(snapshot.controlledValue, '等待配对');
     expect(snapshot.pairCode, '310002');
-    expect(find.byKey(const Key('statusPairCode')), findsOneWidget);
+    expectKey('statusPairCode');
     // 三位一组便于口头念。
     expect(find.text('310 002'), findsOneWidget);
   });
@@ -80,17 +81,17 @@ void main() {
 
     await tester.tap(find.byKey(const Key('navSettingsIcon')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('settingsPage')), findsOneWidget);
-    expect(find.byKey(const Key('settingsEndpointSection')), findsOneWidget);
+    expectKey('settingsPage');
+    expectKey('settingsEndpointSection');
 
     await tester.tap(find.byKey(const Key('navLogsIcon')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('logsPage')), findsOneWidget);
-    expect(find.byKey(const Key('logsCopyButton')), findsOneWidget);
+    expectKey('logsPage');
+    expectKey('logsCopyButton');
 
     await tester.tap(find.byKey(const Key('navControlledIcon')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('controlledPhaseLabel')), findsOneWidget);
+    expectKey('controlledPhaseLabel');
   });
 
   testWidgets('窄窗口下也能渲染（900 宽不溢出）', (WidgetTester tester) async {
@@ -99,7 +100,7 @@ void main() {
     addTearDown(tester.view.reset);
     await pumpShell(tester);
     expect(tester.takeException(), isNull);
-    expect(find.byKey(const Key('shellNavRail')), findsOneWidget);
-    expect(find.byKey(const Key('pairingHostField')), findsOneWidget);
+    expectKey('shellNavRail');
+    expectKey('pairingHostField');
   });
 }

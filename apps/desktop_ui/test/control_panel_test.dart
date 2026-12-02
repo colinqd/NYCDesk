@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
+import 'support/expect_keys.dart';
 
 const RemoteDisplay kPrimary = RemoteDisplay(
   id: 1, x: 0, y: 0, width: 1920, height: 1080, scale: 1.0,
@@ -89,10 +90,10 @@ void main() {
   group('目标屏', () {
     testWidgets('单屏与空屏表都不显示选择入口', (WidgetTester tester) async {
       await pumpPanel(tester);
-      expect(find.byKey(const Key('sessionDisplayMenu')), findsNothing);
+      expectNoKey('sessionDisplayMenu');
 
       await pumpPanel(tester, displays: const <RemoteDisplay>[kPrimary]);
-      expect(find.byKey(const Key('sessionDisplayMenu')), findsNothing);
+      expectNoKey('sessionDisplayMenu');
     });
 
     testWidgets('两块屏时出现入口，标签是当前屏；选副屏下发真实 id', (WidgetTester tester) async {
@@ -102,7 +103,7 @@ void main() {
         displays: const <RemoteDisplay>[kPrimary, kSide],
         onSelectDisplay: picked.add,
       );
-      expect(find.byKey(const Key('sessionDisplayMenu')), findsOneWidget);
+      expectKey('sessionDisplayMenu');
       expect(
         tester.widget<Text>(find.byKey(const Key('sessionDisplayLabel'))).data,
         '主屏 1920×1080',
@@ -137,9 +138,9 @@ void main() {
 
     testWidgets('网关没有切屏通道（老 DLL）时不给入口', (WidgetTester tester) async {
       await pumpPanel(tester, displays: const <RemoteDisplay>[kPrimary, kSide]);
-      expect(find.byKey(const Key('sessionDisplayMenu')), findsNothing);
+      expectNoKey('sessionDisplayMenu');
       // 「没有坏东西」的断言必须配「好东西存在」：面板本身必须在。
-      expect(find.byKey(const Key('controlPanel')), findsOneWidget);
+      expectKey('controlPanel');
     });
   });
 
