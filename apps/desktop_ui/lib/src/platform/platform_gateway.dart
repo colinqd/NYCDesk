@@ -1,7 +1,24 @@
 import '../../native/desktop_native.dart';
 import '../pairing/ffi_pairing_gateway.dart';
 import '../pairing/pairing_gateway.dart';
+import '../transfer/file_transfer.dart';
+import '../transfer/file_transfer_ffi.dart';
 import '../trust/dev_trust.dart';
+
+/// 一套生产网关：配对与会话外设共用**同一个** FFI 实例。
+///
+/// 为什么必须共用：文件通道挂在会话线程上（`ClientConfig.file_transfer`），
+/// 另开一个 `FfiDesktopNative` 就是第二个会话、第二个 `nycdesk_create`，
+/// 传的既不是这条会话也不是这条链路。
+class PlatformGateways {
+  const PlatformGateways({required this.pairing, this.fileTransfer});
+
+  final PairingGateway pairing;
+
+  /// 原生库缺失或 ABI 太老（没有 v1.16 的 transfer 导出）时为 null：
+  /// 界面据此禁用「发送文件…」，而不是给一个按下去必失败的按钮。
+  final FileTransferGateway? fileTransfer;
+}
 
 /// 生产入口：Windows/Linux 上尝试加载对应平台的原生库（`nycdesk_ffi.dll` /
 /// `libnycdesk_ffi.so`）；失败则降级为显式的「原生后端未接入」网关
@@ -9,18 +26,24 @@ import '../trust/dev_trust.dart';
 ///
 /// [libraryName] 只用于测试/特殊部署注入准确路径；缺省按平台给库名。
 /// 这个函数只在 `main()` 调用，widget 测试不要调用它。
-PairingGateway createPlatformPairingGateway({String? libraryName}) {
+PlatformGateways createPlatformGateways({String? libraryName}) {
   final DesktopNative? native = FfiDesktopNative.tryOpen(libraryName);
   if (native == null) {
-    return const NativeUnavailablePairingGateway();
+    return const PlatformGateways(pairing: NativeUnavailablePairingGateway());
   }
   // 生产用可取消的常驻会话；老 DLL 缺少新符号时网关自动降级到一轮会话。
   //
   // 明文只由显式开发请求打开（`NYCDESK_ALLOW_PLAINTEXT=1`，且 release 构建里恒为 false）。
   // 默认 false 时"没有会话 pin"是**拒绝**——与 Android 的 `SessionTransport.Refused` 同口径。
-  return FfiPairingGateway(
-    native: native,
-    persistentSession: true,
-    allowInsecurePlaintext: allowInsecurePlaintext(),
+  return PlatformGateways(
+    pairing: FfiPairingGateway(
+      native: native,
+      persistentSession: true,
+      allowInsecurePlaintext: allowInsecurePlaintext(),
+    ),
+    // `DesktopNative` 与 `TransferChannel` 是两条互不相交的接口，Dart 不会据此提升类型，
+    // 所以这里的转换必须显式写出来。
+    fileTransfer:
+        native is TransferChannel ? FfiFileTransferGateway(native as TransferChannel) : null,
   );
 }

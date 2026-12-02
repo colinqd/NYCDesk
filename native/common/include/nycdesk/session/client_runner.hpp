@@ -12,7 +12,9 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "nycdesk/common/status.hpp"
@@ -28,6 +30,9 @@ namespace media {
 struct DecodedFrame;  // 只在此处作为回调参数的前向声明，避免引入解码器实现头。
 }
 namespace session {
+
+class PeerSession;      // 文件互传桥只在这个 TU 里碰它，头文件不必引入实现头。
+class FileTransferBridge;
 
 // 运行时输入注入队列（会话存活期间由 UI 线程写入、会话线程泵出）。
 //
@@ -383,6 +388,127 @@ struct ClientConfig {
   // 失败只留在日志里。这个回调给壳一个**结果**而不是一个起点：只在成功路径触发一次。
   // 默认空，CLI 行为不变。运行在会话线程，回调内不得阻塞。
   std::function<void()> on_session_ready;
+
+  // ---- 文件互传桥（schema_rev 21，常驻会话用）----
+  // 非空：RunVideoClient 每拍泵一次它（发起/推进/取消/接收）。空 = 整条分支空跑，
+  // CLI 与一次性会话的行为逐字节不变 —— 这是本轮最要紧的一条等价性。
+  std::shared_ptr<FileTransferBridge> file_transfer;
+};
+
+// ---------------------------------------------------------------------------
+// 文件互传桥：把 FileTransferSender/FileTransferReceiver 挂进**常驻**主控端会话。
+//
+// 为什么需要这一层：`RunFileClient` 是一次性模式（发完/收完即退出），而桌面壳要的是
+// "会话开着的时候随手发一个文件"。两个状态机与通道解耦，只差"谁在会话循环里泵它们"。
+//
+// 线程模型（与 InputInjector / DisplayTarget 同一条纪律）：
+//   * 会话线程：Attach / Pump / Shutdown，绝不在里面碰 UI；
+//   * UI 线程：Request* 只入队（内部互斥），真正的网络动作全部发生在 Pump 里；
+//   * 事件经 event_sink 回调（会话线程），调用方负责排队送到 UI（FFI 走帧回调同一条路）。
+//
+// 交互式接收：**默认拒绝**（与宿主 --allow-file-transfer 同一哲学）。收到的 offer 先挂起
+// 并发一条 kIncoming 事件；用户接受时用他给的目录建接收端，拒绝则立刻回 file_reject ——
+// 拒绝必须立刻打断对端，否则对方会把整个文件传完才收到"不要"。
+class FileTransferBridge {
+ public:
+  enum class EventKind : std::uint8_t { kIncoming = 0, kProgress = 1, kResult = 2 };
+  enum class Outcome : std::uint8_t {
+    kNone = 0,
+    kSent = 1,
+    kReceived = 2,
+    kFailed = 3,
+    kDeclined = 4,
+    kCancelled = 5
+  };
+
+  struct Event {
+    EventKind kind{EventKind::kProgress};
+    Outcome outcome{Outcome::kNone};
+    std::uint32_t id{0};
+    std::uint64_t total{0};
+    std::uint64_t transferred{0};
+    bool outgoing{false};
+    std::string name;
+    std::string peer;
+    std::string path;
+    std::string detail;
+  };
+
+  static constexpr std::uint32_t kNoTransferId = 0;
+
+  // 每拍给文件通道的时间上限。与 74 那边的"让路粒度"各自守一份：两边都靠对方
+  // 就等于两边都没有上限。2 ms 对 30 fps（33 ms/帧）来说是零头，而 512 KB 窗口
+  // 在千兆链路上约 4 ms —— 所以一拍发不完是常态，下一拍继续。
+  static constexpr std::uint64_t kPumpBudgetUs = 2000;
+
+  explicit FileTransferBridge(std::string peer_label);
+  ~FileTransferBridge();
+
+  FileTransferBridge(const FileTransferBridge&) = delete;
+  FileTransferBridge& operator=(const FileTransferBridge&) = delete;
+
+  // 事件出口（会话线程调用）。加锁设置：可以在 Attach 之前或之后任一刻。
+  void set_event_sink(std::function<void(const Event&)> sink);
+
+  // 会话线程：接上 PeerSession 的六条消息与出站队列。重复调用忽略。
+  void Attach(PeerSession& session, transport::Channel& channel, Clock& clock);
+
+  // 会话线程：每拍一次。budget_us 是本拍的**时间上限**（文件永远不许把视频喂住）。
+  void Pump(std::uint64_t budget_us);
+
+  // 会话线程：会话结束时收尾（取消在途传输，对端立刻知道）。
+  void Shutdown(std::string_view reason);
+
+  // ---- UI 线程（只入队）----
+  // 返回本次传输的 id（调用方拿它来对事件）；kNoTransferId = 参数非法。
+  // id 在**入队时**就分配：Dart 侧要能立刻把"这条进度"对到"我点的那次发送"上。
+  std::uint32_t RequestSend(std::string path);
+  bool RequestAccept(std::uint32_t id, std::string directory);
+  bool RequestReject(std::uint32_t id);
+  bool RequestCancel(std::uint32_t id);
+
+  // 诊断：当前是否有在途传输（测试与 UI 的"进行中"计数用）。
+  bool busy() const;
+
+ private:
+  struct PendingOffer {
+    std::uint32_t id{0};
+    protocol::FileOffer offer{};
+  };
+  enum class RequestKind : std::uint8_t { kSend, kAccept, kReject, kCancel };
+  struct Request {
+    RequestKind kind{RequestKind::kSend};
+    std::uint32_t id{0};
+    std::string text;
+  };
+
+  void ApplyRequest(Request request);
+  void WireReceiver();
+  void Emit(Event event);
+  void HandleOffer(const protocol::FileOffer& offer);
+  std::uint32_t IdFor(std::string_view transfer_id, bool create);
+  std::string TransferIdFor(std::uint32_t id) const;
+  void ReapFinished();
+
+  std::string peer_label_;
+  mutable std::mutex mutex_;
+  std::function<void(const Event&)> event_sink_;
+  std::deque<Request> requests_;
+  std::uint32_t next_id_{1};
+
+  PeerSession* session_{nullptr};
+  transport::Channel* channel_{nullptr};
+  Clock* clock_{nullptr};
+  std::unique_ptr<transport::SendQueue> out_;
+  std::unique_ptr<FileTransferSender> sender_;
+  std::unique_ptr<FileTransferReceiver> receiver_;
+  std::deque<PendingOffer> pending_offers_;
+  std::map<std::uint32_t, std::string> id_to_transfer_;
+  std::map<std::string, std::uint32_t> transfer_to_id_;
+  std::uint32_t active_send_id_{kNoTransferId};
+  std::uint32_t active_recv_id_{kNoTransferId};
+  bool attached_{false};
+  bool shutting_down_{false};
 };
 
 // 返回 Ok = N 条全部按序收回；Timeout = 整轮超时；其余为致命错误。

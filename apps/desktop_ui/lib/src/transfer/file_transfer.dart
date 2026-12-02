@@ -7,6 +7,8 @@
 // 为什么进度必须是后端回调的字节数而不是动画：用户拿它判断"要不要等"和"链路是不是断了"。
 // 一个匀速爬到 100% 的假进度条会在真正卡住时告诉他一切正常——那比没有进度条更坏。
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 /// 一条传输的方向。接收方向的名字/大小来自对端，发送方向来自本地选择的文件。
@@ -167,6 +169,44 @@ class IncomingFileRequest {
   final String? savePath;
 }
 
+/// 网关递上来的一次传输事实（进度或结局）。
+///
+/// 为什么进度不在 `startSend` 的回调里：真实链路是按 **id** 推事件的（原生会话线程
+/// 不知道 UI 手里的对象），而且接收方向的进度与发送方向走的是同一条路径。把它做成
+/// 单一事件流之后，"谁在发"不再是特例。
+@immutable
+class TransferProgress {
+  const TransferProgress({
+    required this.id,
+    required this.outgoing,
+    required this.total,
+    required this.transferred,
+    this.outcome = TransferOutcomeKind.none,
+    this.name = '',
+    this.peer = '',
+    this.path = '',
+    this.detail = '',
+  });
+
+  final String id;
+  final bool outgoing;
+  final int total;
+  final int transferred;
+
+  /// [TransferOutcomeKind.none] = 这是一条进度；否则是结局（成功/失败/被拒/取消）。
+  final TransferOutcomeKind outcome;
+
+  final String name;
+  final String peer;
+  final String path;
+  final String detail;
+
+  bool get finished => outcome != TransferOutcomeKind.none;
+}
+
+/// 结局（与原生 `NYCDESK_TRANSFER_*` 一一对应）。
+enum TransferOutcomeKind { none, sent, received, failed, declined, cancelled }
+
 /// 后端接线点。桌面层只依赖这个接口：
 ///
 /// * 选文件（Windows 用系统对话框，由 `file_selector` 提供实现）；
@@ -176,26 +216,25 @@ class IncomingFileRequest {
 ///
 /// 真实现要等 NYCD-74 的协议与 native 侧落地；在那之前桌面层用 [UnavailableFileTransferGateway]。
 abstract class FileTransferGateway {
-  /// 开始发送，进度通过 [onProgress] 回调。后端不实现进度回调就不该被界面接受
-  /// （假进度比没有更糟），所以这个参数是必填的。
-  Future<void> startSend(
-    String id, {
-    required String path,
-    required void Function(int sent, int total) onProgress,
-  });
-
-  Future<void> cancel(String id);
-
-  Future<void> acceptIncoming(String id);
-
-  Future<void> rejectIncoming(String id);
-
-  /// 对端的接收请求。没有后端时是一个永不发事件的流。
-  Stream<IncomingFileRequest> get incomingRequests;
-
   /// 后端是否真的接上了。false 时界面隐藏入口并说明原因，
   /// 而不是给一个按下去永远失败的按钮。
   bool get available;
+
+  /// 对端的接收请求（还没接受，默认拒绝）。
+  Stream<IncomingFileRequest> get incomingRequests;
+
+  /// 真实字节进度与结局。
+  Stream<TransferProgress> get progress;
+
+  /// 发起发送，返回本次传输的 id（后续事件都按它对应）；null = 当场失败。
+  Future<String?> startSend(String path);
+
+  /// 接受：必须带落盘**目录**（重名由后端加序号）。
+  Future<void> accept(String id, {required String directory});
+
+  Future<void> reject(String id);
+
+  Future<void> cancel(String id);
 }
 
 @immutable
@@ -207,7 +246,7 @@ class PickedFile {
   final int sizeBytes;
 }
 
-/// 没有后端时的实现：不可用、选择器返回 null、流是空的。
+/// 没有后端时的实现：不可用、流是空的、任何动作都失败得明明白白。
 class UnavailableFileTransferGateway implements FileTransferGateway {
   const UnavailableFileTransferGateway();
 
@@ -218,22 +257,20 @@ class UnavailableFileTransferGateway implements FileTransferGateway {
   Stream<IncomingFileRequest> get incomingRequests => const Stream<IncomingFileRequest>.empty();
 
   @override
-  Future<void> startSend(
-    String id, {
-    required String path,
-    required void Function(int sent, int total) onProgress,
-  }) async {
-    throw UnsupportedError('文件传输后端未接入');
-  }
+  Stream<TransferProgress> get progress => const Stream<TransferProgress>.empty();
+
+  @override
+  Future<String?> startSend(String path) async => null;
+
+  @override
+  Future<void> accept(String id, {required String directory}) async =>
+      throw UnsupportedError('文件传输后端未接入');
+
+  @override
+  Future<void> reject(String id) async {}
 
   @override
   Future<void> cancel(String id) async {}
-
-  @override
-  Future<void> acceptIncoming(String id) async {}
-
-  @override
-  Future<void> rejectIncoming(String id) async {}
 }
 
 /// 传输队列（主控端）。
@@ -245,17 +282,18 @@ class FileTransferController extends ChangeNotifier {
     required this.gateway,
     this.maxEntries = 6,
     Future<PickedFile?> Function()? picker,
-  }) : _picker = picker;
+  }) : _picker = picker {
+    _progress = gateway.progress.listen(_onProgress);
+  }
 
   final FileTransferGateway gateway;
   final int maxEntries;
 
-  /// 弹系统对话框的那一步（`file_selector`）。null = 由调用方在真机上注入；
-  /// 没注入时"发送文件…"按下去什么都不会发生，所以真机入口必须给。
+  /// 弹系统对话框的那一步（`file_selector`）。null = 真机入口没注入，按下去什么都不发生。
   final Future<PickedFile?> Function()? _picker;
 
   final List<FileTransferEntry> _entries = <FileTransferEntry>[];
-  int _nextId = 1;
+  StreamSubscription<TransferProgress>? _progress;
   bool _disposed = false;
 
   List<FileTransferEntry> get entries => List<FileTransferEntry>.unmodifiable(_entries);
@@ -277,61 +315,38 @@ class FileTransferController extends ChangeNotifier {
     if (picked == null || _disposed) {
       return;
     }
-    final String id = 'send-${_nextId++}';
-    _add(FileTransferEntry(
-      id: id,
+    // 先挂一条"排队中"：用户点了按钮到原生回第一个事件之间可能几百毫秒，
+    // 这段空白如果什么都不显示，用户会以为没点上。
+    final FileTransferEntry queued = FileTransferEntry(
+      id: 'pending-${picked.path.hashCode}',
       fileName: picked.name,
       totalBytes: picked.sizeBytes,
       direction: TransferDirection.send,
-    ));
-    // 不 await：传输可能几十秒，UI 不能等它。进度靠回调推进。
-    _runSend(id, picked);
-  }
-
-  Future<void> _runSend(String id, PickedFile picked) async {
-    _update(id, (FileTransferEntry e) => e.copyWith(state: TransferState.running));
-    try {
-      await gateway.startSend(
-        id,
-        path: picked.path,
-        onProgress: (int sent, int total) {
-          if (_disposed) {
-            return;
-          }
-          _update(
-            id,
-            (FileTransferEntry e) => e.copyWith(
-              transferredBytes: sent,
-              totalBytes: total > 0 ? total : e.totalBytes,
-            ),
-          );
-        },
-      );
-      _update(id, (FileTransferEntry e) => e.copyWith(state: TransferState.done));
-    } on Object catch (error) {
-      _update(
-        id,
-        (FileTransferEntry e) => e.copyWith(
-          state: TransferState.failed,
-          failure: classifyTransferFailure(error),
-          detail: transferErrorDetail(error),
-        ),
-      );
-    }
-  }
-
-  Future<void> cancel(String id) async {
-    final FileTransferEntry? entry = _find(id);
-    if (entry == null || !entry.isActive) {
+      state: TransferState.queued,
+    );
+    _add(queued);
+    final String? id = await gateway.startSend(picked.path);
+    if (_disposed) {
       return;
     }
-    await gateway.cancel(id);
-    _update(id, (FileTransferEntry e) => e.copyWith(state: TransferState.cancelled));
+    if (id == null) {
+      _update(
+        queued.id,
+        (FileTransferEntry e) => e.copyWith(
+          state: TransferState.failed,
+          failure: TransferFailure.unknown,
+          detail: '文件通道不可用',
+        ),
+      );
+      return;
+    }
+    // 原生 id 才是后续事件的主键：把排队那条换成它。
+    _rekey(queued.id, id);
   }
 
-  /// 对端发来一个接收请求：先挂成"等待你确认"，UI 弹确认框。
+  /// 对端发来一个接收请求：挂成"等待你确认"，UI 弹确认框。
   void handleIncoming(IncomingFileRequest request) {
-    if (_disposed) {
+    if (_disposed || _find(request.id) != null) {
       return;
     }
     _add(FileTransferEntry(
@@ -344,33 +359,92 @@ class FileTransferController extends ChangeNotifier {
     ));
   }
 
-  Future<void> accept(String id) async {
-    await gateway.acceptIncoming(id);
+  Future<void> accept(String id, {required String directory}) async {
+    await gateway.accept(id, directory: directory);
     _update(id, (FileTransferEntry e) => e.copyWith(state: TransferState.running));
   }
 
   Future<void> decline(String id) async {
-    await gateway.rejectIncoming(id);
+    await gateway.reject(id);
     _update(id, (FileTransferEntry e) => e.copyWith(state: TransferState.declined));
   }
 
-  /// 接收方向的进度也走后端回调（同一个入口，免得两条路各写一份）。
-  void reportProgress(String id, int sent, int total) {
-    _update(
-      id,
-      (FileTransferEntry e) => e.copyWith(
-        transferredBytes: sent,
-        totalBytes: total > 0 ? total : e.totalBytes,
-        state: e.state == TransferState.queued ? TransferState.running : e.state,
-      ),
-    );
+  Future<void> cancel(String id) async {
+    final FileTransferEntry? entry = _find(id);
+    if (entry == null || !entry.isActive) {
+      return;
+    }
+    await gateway.cancel(id);
+    _update(id, (FileTransferEntry e) => e.copyWith(state: TransferState.cancelled));
   }
 
-  void fail(String id, TransferFailure reason, {String? detail}) {
-    _update(
-      id,
-      (FileTransferEntry e) => e.copyWith(state: TransferState.failed, failure: reason, detail: detail),
-    );
+  /// 事件入口。三条纪律：
+  /// 1. 进度**单调不回退**（乱序/重传的旧值不许把进度条拖回去）；
+  /// 2. 结局只有一次，重复事件不改已结束的条目；
+  /// 3. 不认识 id 的进度事件直接丢弃 —— 不猜它属于谁。
+  void _onProgress(TransferProgress event) {
+    if (_disposed) {
+      return;
+    }
+    final FileTransferEntry? entry = _find(event.id);
+    if (entry == null) {
+      // 接收方向：corner case 是 native 事件先到、UI 的 incoming 事件后到。
+      if (!event.outgoing && event.name.isNotEmpty) {
+        _add(FileTransferEntry(
+          id: event.id,
+          fileName: event.name,
+          totalBytes: event.total,
+          direction: TransferDirection.receive,
+          peerName: event.peer,
+          state: TransferState.running,
+        ));
+        return;
+      }
+      return;
+    }
+    if (!entry.isActive) {
+      return;
+    }
+    if (!event.finished) {
+      final int transferred =
+          event.transferred < entry.transferredBytes ? entry.transferredBytes : event.transferred;
+      _update(
+        event.id,
+        (FileTransferEntry e) => e.copyWith(
+          transferredBytes: transferred,
+          totalBytes: event.total > 0 ? event.total : e.totalBytes,
+          state: e.state == TransferState.queued ? TransferState.running : e.state,
+        ),
+      );
+      return;
+    }
+    switch (event.outcome) {
+      case TransferOutcomeKind.sent:
+      case TransferOutcomeKind.received:
+        _update(
+          event.id,
+          (FileTransferEntry e) => e.copyWith(
+            state: TransferState.done,
+            transferredBytes: e.totalBytes,
+            localPath: event.path.isEmpty ? null : event.path,
+          ),
+        );
+      case TransferOutcomeKind.failed:
+        _update(
+          event.id,
+          (FileTransferEntry e) => e.copyWith(
+            state: TransferState.failed,
+            failure: classifyTransferFailure(event.detail),
+            detail: event.detail.isEmpty ? null : event.detail,
+          ),
+        );
+      case TransferOutcomeKind.declined:
+        _update(event.id, (FileTransferEntry e) => e.copyWith(state: TransferState.declined));
+      case TransferOutcomeKind.cancelled:
+        _update(event.id, (FileTransferEntry e) => e.copyWith(state: TransferState.cancelled));
+      case TransferOutcomeKind.none:
+        return;
+    }
   }
 
   FileTransferEntry? _find(String id) {
@@ -380,6 +454,26 @@ class FileTransferController extends ChangeNotifier {
       }
     }
     return null;
+  }
+
+  /// 排队条目换主键：界面不必知道"原生 id 与本地 id"这层区别。
+  void _rekey(String from, String to) {
+    final int index = _entries.indexWhere((FileTransferEntry e) => e.id == from);
+    if (index < 0) {
+      return;
+    }
+    final FileTransferEntry old = _entries[index];
+    _entries[index] = FileTransferEntry(
+      id: to,
+      fileName: old.fileName,
+      totalBytes: old.totalBytes,
+      transferredBytes: old.transferredBytes,
+      direction: old.direction,
+      state: TransferState.running,
+      peerName: old.peerName,
+      localPath: old.localPath,
+    );
+    notifyListeners();
   }
 
   void _add(FileTransferEntry entry) {
@@ -407,6 +501,7 @@ class FileTransferController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_progress?.cancel());
     super.dispose();
   }
 }
@@ -417,16 +512,26 @@ class FileTransferController extends ChangeNotifier {
 /// 反过来（除了 X 都算磁盘满）会让新出现的错误码静默地骗人。
 TransferFailure classifyTransferFailure(Object error) {
   final String text = error.toString().toLowerCase();
-  if (text.contains('enospc') || text.contains('disk full') || text.contains('磁盘')) {
+  if (text.contains('enospc') ||
+      text.contains('disk full') ||
+      text.contains('no space') ||
+      text.contains('磁盘')) {
     return TransferFailure.diskFull;
   }
   if (text.contains('reject') || text.contains('decline')) {
     return TransferFailure.rejectedByPeer;
   }
-  if (text.contains('checksum') || text.contains('hash') || text.contains('校验')) {
+  if (text.contains('checksum') ||
+      text.contains('crc') ||
+      text.contains('sha') ||
+      text.contains('hash') ||
+      text.contains('校验')) {
     return TransferFailure.checksumMismatch;
   }
-  if (text.contains('enoent') || text.contains('no such file') || text.contains('not found')) {
+  if (text.contains('enoent') ||
+      text.contains('no such file') ||
+      text.contains('not found') ||
+      text.contains('open')) {
     return TransferFailure.sourceMissing;
   }
   if (text.contains('reset') || text.contains('closed') || text.contains('timeout')) {

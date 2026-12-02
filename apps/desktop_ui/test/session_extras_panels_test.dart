@@ -4,12 +4,8 @@
 // 这张图是 **widget 渲染**（真实字体从 %WINDIR%\Fonts 载入），不是真机截图：
 // 真机截图需要连上一台被控端，而在这台机器上驱动窗口会碰到用户正在用的桌面。
 
-import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
@@ -18,29 +14,8 @@ import 'package:nycdesk_desktop_ui/src/session/effective_settings.dart';
 import 'package:nycdesk_desktop_ui/src/shell/diagnostics_overlay.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 
-class _Gateway implements FileTransferGateway {
-  @override
-  bool get available => true;
-
-  @override
-  Stream<IncomingFileRequest> get incomingRequests => const Stream<IncomingFileRequest>.empty();
-
-  @override
-  Future<void> startSend(
-    String id, {
-    required String path,
-    required void Function(int sent, int total) onProgress,
-  }) async {}
-
-  @override
-  Future<void> cancel(String id) async {}
-
-  @override
-  Future<void> acceptIncoming(String id) async {}
-
-  @override
-  Future<void> rejectIncoming(String id) async {}
-}
+import 'support/render_fonts.dart';
+import 'support/transfer_fakes.dart';
 
 class _Camera implements CameraGateway {
   @override
@@ -74,7 +49,8 @@ void main() {
     tester.view.physicalSize = const Size(1000, 760);
     addTearDown(tester.view.reset);
 
-    final FileTransferController transfer = FileTransferController(gateway: _Gateway());
+    final FileTransferController transfer =
+        FileTransferController(gateway: FakeTransferGateway());
     final CameraController camera = CameraController(gateway: _Camera())..bindPeer('DESKTOP-ABC');
 
     await tester.pumpWidget(MaterialApp(
@@ -101,14 +77,9 @@ void main() {
 
   testWidgets('把三块界面渲染成一张图（评审用，不是真机截图）',
       timeout: const Timeout(Duration(minutes: 2)), (WidgetTester tester) async {
-    final String fontPath = r'C:\Windows\Fonts\simhei.ttf';
-    if (!File(fontPath).existsSync()) {
-      // 没有中文字体就不出图：出一张全是方框的图比不出更误导。
-      return;
+    if (!await loadSimHeiFont()) {
+      return; // 没有中文字体就不出图：出一张全是方框的图比不出更误导。
     }
-    final ByteData font = ByteData.sublistView(File(fontPath).readAsBytesSync());
-    final FontLoader loader = FontLoader('SimHei')..addFont(Future<ByteData>.value(font));
-    await loader.load();
 
     const double width = 980;
     const double height = 720;
@@ -116,7 +87,15 @@ void main() {
     tester.view.physicalSize = const Size(width, height);
     addTearDown(tester.view.reset);
 
-    final FileTransferController transfer = FileTransferController(gateway: _Gateway());
+    final FakeTransferGateway gateway = FakeTransferGateway()..nextSendId = 'send-1';
+    final FileTransferController transfer = FileTransferController(
+      gateway: gateway,
+      picker: () async => const PickedFile(
+        path: r'C:\Users\DHL\Documents\合同.pdf',
+        name: '合同.pdf',
+        sizeBytes: 12 * 1024 * 1024,
+      ),
+    );
     transfer.handleIncoming(const IncomingFileRequest(
       id: 'recv-1',
       fileName: '会议纪要.pdf',
@@ -124,9 +103,24 @@ void main() {
       peerName: 'DESKTOP-ABC',
       savePath: r'C:\Users\DHL\Downloads\会议纪要.pdf',
     ));
-    await transfer.accept('recv-1');
-    transfer.reportProgress('recv-1', 3 * 1024 * 1024, 8 * 1024 * 1024);
-    transfer.fail('send-1', TransferFailure.diskFull, detail: 'ENOSPC');
+    await transfer.accept('recv-1', directory: r'C:\Users\DHL\Downloads');
+    gateway.emit(const TransferProgress(
+      id: 'recv-1',
+      outgoing: false,
+      total: 8 * 1024 * 1024,
+      transferred: 3 * 1024 * 1024,
+    ));
+    // 失败行必须走真实发送路径：controller 只认原生 id，凭空捏一条 id 会被当未知事件丢掉。
+    await transfer.sendFile();
+    gateway.emit(const TransferProgress(
+      id: 'send-1',
+      outgoing: true,
+      total: 12 * 1024 * 1024,
+      transferred: 12 * 1024 * 1024,
+      outcome: TransferOutcomeKind.failed,
+      detail: 'ENOSPC: 磁盘空间不足',
+    ));
+    await tester.pump();
 
     final CameraController camera = CameraController(gateway: _Camera())..bindPeer('DESKTOP-ABC');
     await camera.toggle();
@@ -187,22 +181,11 @@ void main() {
     expect(panelRect.overlaps(cameraRect), isFalse);
     expect(diagnosticsRect.overlaps(cameraRect), isFalse);
 
-    // 图片编码是真异步：必须在 runAsync 里做，否则假时钟会把它挂到测试超时。
-    final int? written = await tester.runAsync<int?>(() async {
-      final RenderRepaintBoundary boundary =
-          boundaryKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-      final ui.Image image = await boundary.toImage(pixelRatio: 2);
-      final ByteData? png = await image.toByteData(format: ui.ImageByteFormat.png);
-      if (png == null) {
-        return null;
-      }
-      final Directory out = Directory(r"C:\Users\DHL\.capy\work\NYCD-66\shots");
-      out.createSync(recursive: true);
-      final File file = File('${out.path}\\session-extras.png');
-      file.writeAsBytesSync(png.buffer.asUint8List());
-      return file.lengthSync();
-    });
-    expect(written, isNotNull);
-    expect(written!, greaterThan(1000));
+    final int written = await capturePng(
+      tester,
+      boundaryKey,
+      r'C:\Users\DHL\.capy\work\NYCD-66\shots\session-extras.png',
+    );
+    expect(written, greaterThan(1000));
   });
 }

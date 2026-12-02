@@ -20,6 +20,7 @@ import 'src/session/control_panel.dart';
 import 'src/settings/log_buffer.dart';
 import 'src/settings/signaling_file.dart';
 import 'src/settings/unlock_service_control.dart';
+import 'src/transfer/file_transfer.dart';
 import 'src/shell/app_shell.dart';
 import 'src/shell/theme.dart';
 import 'src/tray/app_tray.dart';
@@ -274,9 +275,15 @@ Future<void> main() async {
     await windowManager.hide();
   }
 
+  // 配对与文件通道共用同一个原生实例：`createPlatformGateways` 只能调一次，
+  // 调两次就是两个 `nycdesk_create`、两条会话。
+  final PlatformGateways platform = createPlatformGateways();
   runApp(NycDeskApp(
     tabRequest: tabRequest,
-    gateway: createPlatformPairingGateway(),
+    gateway: platform.pairing,
+    // 文件通道挂在会话线程上；库里没有 v1.16 的 transfer 导出时为 null，
+    // 界面据此禁用入口而不是给一个按下去必失败的按钮。
+    fileTransfer: platform.fileTransfer,
     // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
     endpointStore: EndpointStore(paths: paths),
@@ -348,12 +355,17 @@ class NycDeskApp extends StatelessWidget {
     this.unlockService,
     this.panelLayoutStore,
     this.tabRequest,
+    this.fileTransfer,
   });
 
   /// 托盘菜单「设置」把壳切到设置页用的请求通道；null = 外部不切页（测试）。
   final ShellTabRequest? tabRequest;
 
   final PairingGateway gateway;
+
+  /// 文件互传通道；null = 原生库没有 v1.16 的 transfer 导出（或测试没注入），
+  /// 会话页据此禁用「发送文件…」。
+  final FileTransferGateway? fileTransfer;
 
   /// 仅进程启动时由 NYCDESK_AUTOCONNECT 注入；widget 测试保持 null。
   final String? autoHost;
@@ -409,6 +421,7 @@ class NycDeskApp extends StatelessWidget {
       home: session == null
           ? PairingPage(
               gateway: gateway,
+              fileTransfer: fileTransfer,
               endpointStore: endpointStore,
               trust: trust,
               autoHost: autoHost,
@@ -418,6 +431,7 @@ class NycDeskApp extends StatelessWidget {
           : AppShell(
               tabRequest: tabRequest,
               gateway: gateway,
+              fileTransfer: fileTransfer,
               controlled: session,
               endpointStore: endpointStore,
               settingsStore: settingsStore,

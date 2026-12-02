@@ -19,7 +19,7 @@ const int kNycdeskFfiVersionMajor = 1;
 // v1.4：FRAME_READY 携带真实帧宽高 + FRAME_FAILED + nycdesk_frame_status；只比较 major。
 // 当前数值 = 本绑定写就时的 ABI（v1.10 加入 NYCDESK_ERR_TLS_PIN_MISMATCH）。能力探测一律走
 // 符号查找（[NycdeskFfi.supportsSessionTls]），不要拿这个常量当"有没有某功能"的判据。
-const int kNycdeskFfiAbi = 0x0001000E;
+const int kNycdeskFfiAbi = 0x00010011;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -44,6 +44,11 @@ const int nycdeskEventConnected = 2;
 const int nycdeskEventDisconnected = 3;
 const int nycdeskEventFailed = 4;
 const int nycdeskEventTextureReady = 5;
+
+// v1.16 文件互传（schema_rev 21）：payload 只有 4 字节 id，数量与名字在快照里取。
+const int nycdeskEventFileIncoming = 8;
+const int nycdeskEventFileProgress = 9;
+const int nycdeskEventFileResult = 10;
 const int nycdeskEventFrameReady = 6;
 const int nycdeskEventFrameFailed = 7;
 
@@ -102,6 +107,50 @@ final class NycdeskInputEvent extends Struct {
 /// 为什么要这个结构体而不是直接读事件 payload：回调是 `NativeCallable.listener`，
 /// 在 isolate 上**异步**执行，payload 指针在回调真正执行时早已失效。异步消费者只
 /// 能用这里取标量快照（docs/desktop-ffi-v1.md §2.1）。
+/// 一次文件传输事件的快照（v1.16）。payload 指针在 Dart 侧早已失效，
+/// 数量与字符串一律从快照 / 线程私有副本取 —— 与 FRAME_READY 同一条纪律。
+final class NycdeskTransferInfo extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Uint32()
+  external int id;
+
+  @Int32()
+  external int event;
+
+  @Int32()
+  external int outcome;
+
+  @Int32()
+  external int outgoing;
+
+  @Uint64()
+  external int total;
+
+  @Uint64()
+  external int transferred;
+}
+
+/// 快照的不可变副本。
+class TransferSnapshot {
+  const TransferSnapshot({
+    required this.id,
+    required this.event,
+    required this.outcome,
+    required this.outgoing,
+    required this.total,
+    required this.transferred,
+  });
+
+  final int id;
+  final int event;
+  final int outcome;
+  final bool outgoing;
+  final int total;
+  final int transferred;
+}
+
 final class NycdeskFrameStatus extends Struct {
   @Uint32()
   external int structSize;
@@ -193,6 +242,14 @@ typedef _DisplaysDart = int Function(
 typedef _InputStatsNative = Int32 Function(Pointer<Void>, Pointer<NycdeskInputStats>);
 typedef _InputStatsDart = int Function(Pointer<Void>, Pointer<NycdeskInputStats>);
 
+typedef _TransferSnapshotNative = Int32 Function(Pointer<Void>, Pointer<NycdeskTransferInfo>);
+typedef _TransferSnapshotDart = int Function(Pointer<Void>, Pointer<NycdeskTransferInfo>);
+typedef _TransferSendNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Pointer<Uint32>);
+typedef _TransferSendDart = int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Uint32>);
+typedef _TransferAcceptNative = Int32 Function(Pointer<Void>, Uint32, Pointer<Utf8>);
+typedef _TransferAcceptDart = int Function(Pointer<Void>, int, Pointer<Utf8>);
+typedef _TransferIdNative = Int32 Function(Pointer<Void>, Uint32);
+typedef _TransferIdDart = int Function(Pointer<Void>, int);
 typedef _FrameStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskFrameStatus>);
 typedef _FrameStatusDart = int Function(Pointer<Void>, Pointer<NycdeskFrameStatus>);
 
@@ -504,6 +561,17 @@ class NycdeskFfi {
   _SendTextDart? _sendText;
   // v1.4 新增；缺失时降级为「拿不到帧状态」（老 DLL 的 FRAME_READY 无尺寸）。
   _FrameStatusDart? _frameStatus;
+  // v1.16 文件互传；老 DLL 没有这些导出 → 全部为 null，界面据此显示"未接入"。
+  _Int32InstanceDart? _transferAvailable;
+  _TransferSendDart? _transferSend;
+  _TransferAcceptDart? _transferAccept;
+  _TransferIdDart? _transferReject;
+  _TransferIdDart? _transferCancel;
+  _TransferSnapshotDart? _transferSnapshot;
+  _CharPtrInstanceDart? _transferName;
+  _CharPtrInstanceDart? _transferPeer;
+  _CharPtrInstanceDart? _transferPath;
+  _CharPtrInstanceDart? _transferDetail;
   _DisplaysDart? _displays;
   _Int32InstanceUint32Dart? _selectDisplay;
   late final _RendererCreateDart _rendererCreate;
@@ -651,6 +719,39 @@ class NycdeskFfi {
           'nycdesk_frame_status');
     } on Object {
       _frameStatus = null;
+    }
+    try {
+      _transferAvailable = _library.lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
+          'nycdesk_transfer_available');
+      _transferSend =
+          _library.lookupFunction<_TransferSendNative, _TransferSendDart>('nycdesk_transfer_send');
+      _transferAccept = _library.lookupFunction<_TransferAcceptNative, _TransferAcceptDart>(
+          'nycdesk_transfer_accept');
+      _transferReject =
+          _library.lookupFunction<_TransferIdNative, _TransferIdDart>('nycdesk_transfer_reject');
+      _transferCancel =
+          _library.lookupFunction<_TransferIdNative, _TransferIdDart>('nycdesk_transfer_cancel');
+      _transferSnapshot = _library.lookupFunction<_TransferSnapshotNative, _TransferSnapshotDart>(
+          'nycdesk_transfer_snapshot');
+      _transferName = _library
+          .lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>('nycdesk_transfer_name');
+      _transferPeer = _library
+          .lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>('nycdesk_transfer_peer');
+      _transferPath = _library
+          .lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>('nycdesk_transfer_path');
+      _transferDetail = _library
+          .lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>('nycdesk_transfer_detail');
+    } on Object {
+      _transferAvailable = null;
+      _transferSend = null;
+      _transferAccept = null;
+      _transferReject = null;
+      _transferCancel = null;
+      _transferSnapshot = null;
+      _transferName = null;
+      _transferPeer = null;
+      _transferPath = null;
+      _transferDetail = null;
     }
     _rendererCreate = _library
         .lookupFunction<_RendererCreateNative, _RendererCreateDart>(
@@ -960,6 +1061,86 @@ class NycdeskFfi {
   /// 帧状态快照（真实帧尺寸 / 纹理尺寸 / 帧级失败原因）。
   ///
   /// 返回 null 表示老 DLL 没有这个函数（调用方按「尺寸未知」降级）。
+  bool get transferSupported => _transferSend != null && _transferSnapshot != null;
+
+  int transferAvailable(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _transferAvailable;
+    return bind == null ? 0 : bind(instance);
+  }
+
+  /// 返回原生分配的事件 id；0 = 不可用或参数非法。
+  int transferSend(Pointer<Void> instance, String path) {
+    final _TransferSendDart? bind = _transferSend;
+    if (bind == null) {
+      return 0;
+    }
+    return using((Arena arena) {
+      final Pointer<Utf8> encoded = path.toNativeUtf8(allocator: arena);
+      final Pointer<Uint32> out = arena<Uint32>();
+      out.value = 0;
+      final int rc = bind(instance, encoded, out);
+      return rc == nycdeskOk ? out.value : 0;
+    });
+  }
+
+  int transferAccept(Pointer<Void> instance, int id, String directory) {
+    final _TransferAcceptDart? bind = _transferAccept;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return using((Arena arena) {
+      final Pointer<Utf8> encoded = directory.toNativeUtf8(allocator: arena);
+      return bind(instance, id, encoded);
+    });
+  }
+
+  int transferReject(Pointer<Void> instance, int id) {
+    final _TransferIdDart? bind = _transferReject;
+    return bind == null ? nycdeskErrUnsupported : bind(instance, id);
+  }
+
+  int transferCancel(Pointer<Void> instance, int id) {
+    final _TransferIdDart? bind = _transferCancel;
+    return bind == null ? nycdeskErrUnsupported : bind(instance, id);
+  }
+
+  TransferSnapshot? transferSnapshot(Pointer<Void> instance) {
+    final _TransferSnapshotDart? bind = _transferSnapshot;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskTransferInfo> out = arena<NycdeskTransferInfo>();
+      out.ref.structSize = sizeOf<NycdeskTransferInfo>();
+      final int rc = bind(instance, out);
+      if (rc != nycdeskOk) {
+        return null;
+      }
+      return TransferSnapshot(
+        id: out.ref.id,
+        event: out.ref.event,
+        outcome: out.ref.outcome,
+        outgoing: out.ref.outgoing != 0,
+        total: out.ref.total,
+        transferred: out.ref.transferred,
+      );
+    });
+  }
+
+  /// 快照里的字符串（文件名 / 来源设备 / 落盘路径 / 失败原文）。
+  String transferName(Pointer<Void> instance) => _readString(_transferName, instance);
+  String transferPeer(Pointer<Void> instance) => _readString(_transferPeer, instance);
+  String transferPath(Pointer<Void> instance) => _readString(_transferPath, instance);
+  String transferDetail(Pointer<Void> instance) => _readString(_transferDetail, instance);
+
+  String _readString(_CharPtrInstanceDart? bind, Pointer<Void> instance) {
+    if (bind == null) {
+      return '';
+    }
+    final Pointer<Utf8> text = bind(instance);
+    return text == nullptr ? '' : text.toDartString();
+  }
+
   FrameStatusSnapshot? frameStatus(Pointer<Void> instance) {
     final _FrameStatusDart? bind = _frameStatus;
     if (bind == null) {

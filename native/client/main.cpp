@@ -27,9 +27,12 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <algorithm>
+#include <cmath>
 #include <thread>
 #include <vector>
 
@@ -68,6 +71,21 @@ using nycdesk::transport::ChannelState;
 
 // 自检/回放结束后等回声的时间：宿主没开 --echo-input 时也只会多等 1s。
 constexpr std::uint32_t kEchoWaitMs = 1000;
+// 最近秩（nearest-rank）百分位：排序后取 ceil(p/100 * n) - 1。与 client_runner 的口径一致
+// （那边量帧间隔，这边量输入往返），插值会把整数毫秒假装成亚毫秒精度。
+std::uint32_t PercentileMs(std::vector<std::uint32_t> values, double percent) {
+  if (values.empty()) {
+    return 0;
+  }
+  std::sort(values.begin(), values.end());
+  const double rank = percent / 100.0 * static_cast<double>(values.size());
+  std::size_t index = rank <= 0.0 ? 0u : static_cast<std::size_t>(std::ceil(rank)) - 1u;
+  if (index >= values.size()) {
+    index = values.size() - 1u;
+  }
+  return values[index];
+}
+
 // 与 InputPipeline 保持同一口径（common/input/input_pipeline.hpp 的 kAbsoluteNormScale）。
 constexpr std::int32_t kAbsoluteNormScale = 10000;
 
@@ -219,7 +237,14 @@ bool SendEncoded(Channel& channel, Clock& clock, const std::string& encoded, std
 }
 
 // 收完当前所有回声；print_echo 时逐条打印规范 JSON（这就是「实测回读」）。
-EchoTally DrainInputs(Channel& channel, bool print_echo, std::vector<nycdesk::protocol::Input>* collected) {
+//
+// sent_at / rtt_ms 非空时顺便算通道往返：echo.seq 找回发出去的时刻，相减即得。
+// 口径必须写清：这是「本端发出 Input → 收到宿主回显」的通道往返，宿主那一侧用的是
+// **假后端**（--echo-only，不创建注入后端），所以它**不是**操作系统投递时延。
+EchoTally DrainInputs(Channel& channel, Clock& clock, bool print_echo,
+                      std::vector<nycdesk::protocol::Input>* collected,
+                      const std::map<std::uint32_t, std::uint64_t>* sent_at = nullptr,
+                      std::vector<std::uint32_t>* rtt_ms = nullptr) {
   EchoTally tally;
   std::vector<std::uint8_t> incoming;
   while (true) {
@@ -265,6 +290,14 @@ EchoTally DrainInputs(Channel& channel, bool print_echo, std::vector<nycdesk::pr
       continue;
     }
     ++tally.received;
+    if (sent_at != nullptr && rtt_ms != nullptr) {
+      const auto it = sent_at->find(echo.seq);
+      if (it != sent_at->end()) {
+        const std::uint64_t now_us = clock.NowUs();
+        rtt_ms->push_back(static_cast<std::uint32_t>(
+            (now_us > it->second ? now_us - it->second : 0ull) / 1000ull));
+      }
+    }
     if (print_echo) {
       const std::string encoded = nycdesk::protocol::EncodeInput(echo);
       std::printf("{\"echo\":%s}\n", encoded.c_str());
@@ -277,11 +310,13 @@ EchoTally DrainInputs(Channel& channel, bool print_echo, std::vector<nycdesk::pr
 }
 
 void DrainFor(Channel& channel, Clock& clock, std::uint32_t duration_ms, bool print_echo,
-              std::vector<nycdesk::protocol::Input>* collected, std::uint32_t* received) {
+              std::vector<nycdesk::protocol::Input>* collected, std::uint32_t* received,
+              const std::map<std::uint32_t, std::uint64_t>* sent_at = nullptr,
+              std::vector<std::uint32_t>* rtt_ms = nullptr) {
   const std::uint64_t start_ms = NowMs(clock);
   while (NowMs(clock) - start_ms < duration_ms) {
     (void)channel.Tick(NowMs(clock));
-    const EchoTally tally = DrainInputs(channel, print_echo, collected);
+    const EchoTally tally = DrainInputs(channel, clock, print_echo, collected, sent_at, rtt_ms);
     *received += tally.received;
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
@@ -300,6 +335,9 @@ Status ReplayScript(Channel& channel, Clock& clock, const nycdesk::session::Clie
   std::uint32_t sent = 0;
   std::uint32_t failed = 0;
   std::uint32_t echoed = 0;
+  // 通道往返样本（毫秒）：key 是发出时刻，配对靠 echo.seq。
+  std::map<std::uint32_t, std::uint64_t> sent_at;
+  std::vector<std::uint32_t> rtt_ms;
   std::string line;
   while (std::getline(file, line)) {
     ++lines;
@@ -327,6 +365,7 @@ Status ReplayScript(Channel& channel, Clock& clock, const nycdesk::session::Clie
       message.display_id = mode.display_id;
     }
     const std::string encoded = nycdesk::protocol::EncodeInput(message);
+    sent_at[message.seq] = clock.NowUs();
     if (!SendEncoded(channel, clock, encoded, config.timeout_ms)) {
       ++failed;
       std::fprintf(stderr, "input-script: 第 %u 行发送失败\n", lines);
@@ -335,16 +374,23 @@ Status ReplayScript(Channel& channel, Clock& clock, const nycdesk::session::Clie
     ++sent;
     *next_seq = message.seq + 1;
     (void)channel.Tick(NowMs(clock));
-    echoed += DrainInputs(channel, true, nullptr).received;
+    echoed += DrainInputs(channel, clock, true, nullptr, &sent_at, &rtt_ms).received;
   }
   file.close();
 
   std::uint32_t drained = 0;
-  DrainFor(channel, clock, kEchoWaitMs, true, nullptr, &drained);
+  DrainFor(channel, clock, kEchoWaitMs, true, nullptr, &drained, &sent_at, &rtt_ms);
   echoed += drained;
 
-  std::printf("{\"input_script\":{\"lines\":%u,\"sent\":%u,\"failed\":%u,\"echoed\":%u}}\n",
-              lines, sent, failed, echoed);
+  // 往返口径：本端发出 Input → 收到宿主回显（宿主必须 --echo-input，且用 --echo-only
+  // 的假后端，不碰真实桌面）。它量的是**通道**，不是操作系统投递时延。
+  const std::uint32_t rtt_p50 = PercentileMs(rtt_ms, 50.0);
+  const std::uint32_t rtt_p95 = PercentileMs(rtt_ms, 95.0);
+  std::printf(
+      "{\"input_script\":{\"lines\":%u,\"sent\":%u,\"failed\":%u,\"echoed\":%u,"
+      "\"rtt_p50_ms\":%u,\"rtt_p95_ms\":%u,\"rtt_samples\":%llu}}\n",
+      lines, sent, failed, echoed, rtt_p50, rtt_p95,
+      static_cast<unsigned long long>(rtt_ms.size()));
   std::fflush(stdout);
   return failed == 0 ? Status::Ok : Status::InvalidArgument;
 }
