@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 
+import '../src/transfer/file_transfer_ffi.dart';
 import 'ffi.dart';
 import 'frame_pull.dart';
 
@@ -274,7 +275,7 @@ abstract class DesktopNative {
 }
 
 /// `nycdesk_ffi.dll` 上的实现。
-class FfiDesktopNative implements DesktopNative {
+class FfiDesktopNative implements DesktopNative, TransferChannel {
   FfiDesktopNative._(this._ffi) {
     _instance = _ffi.create();
     if (_instance == nullptr) {
@@ -288,6 +289,24 @@ class FfiDesktopNative implements DesktopNative {
 
   // 回调在 isolate 上异步执行：绝不能读 payload 指针（回调返回后它就失效了），
   // 需要的数据一律用 nycdesk_frame_status 取快照。
+
+  /// 文件通道是否可用（常驻会话 + 会话线程在跑）。0/false 时界面禁用入口。
+  @override
+  bool get transferAvailable => _ffi.transferAvailable(_instance) != 0;
+
+  /// 发起发送；返回原生事件 id（0 = 失败，原因在 lastError）。
+  @override
+  int transferSend(String path) => _ffi.transferSend(_instance, path);
+
+  @override
+  int transferAccept(int id, String directory) => _ffi.transferAccept(_instance, id, directory);
+
+  @override
+  int transferReject(int id) => _ffi.transferReject(_instance, id);
+
+  @override
+  int transferCancel(int id) => _ffi.transferCancel(_instance, id);
+
   void _onNativeEvent(Pointer<Void> ctx, int kind, Pointer<Uint8> payload, int len) {
     if (kind == nycdeskEventFrameReady) {
       final FrameStatusSnapshot? snapshot = _ffi.frameStatus(_instance);
@@ -297,6 +316,25 @@ class FfiDesktopNative implements DesktopNative {
       _frameReady.add(DesktopFrame(
         width: snapshot.frameWidth,
         height: snapshot.frameHeight,
+      ));
+    } else if (kind == nycdeskEventFileIncoming ||
+        kind == nycdeskEventFileProgress ||
+        kind == nycdeskEventFileResult) {
+      final TransferSnapshot? snapshot = _ffi.transferSnapshot(_instance);
+      if (snapshot == null) {
+        return; // 老 DLL 没有这套导出：不发半真半假的进度。
+      }
+      _transferEvents.add(FfiTransferEvent(
+        id: snapshot.id,
+        incoming: kind == nycdeskEventFileIncoming,
+        outgoing: snapshot.outgoing,
+        total: snapshot.total,
+        transferred: snapshot.transferred,
+        outcome: snapshot.outcome,
+        name: _ffi.transferName(_instance),
+        peer: _ffi.transferPeer(_instance),
+        path: _ffi.transferPath(_instance),
+        detail: _ffi.transferDetail(_instance),
       ));
     } else if (kind == nycdeskEventFrameFailed) {
       final FrameStatusSnapshot? snapshot = _ffi.frameStatus(_instance);
@@ -369,6 +407,13 @@ class FfiDesktopNative implements DesktopNative {
       StreamController<DesktopFrame>.broadcast();
   final StreamController<DesktopFrameFailure> _frameFailed =
       StreamController<DesktopFrameFailure>.broadcast();
+
+  /// 文件互传事件（真实字节进度 / 对端请求 / 结局）。原生线程只投递事件，
+  /// 这里的流在 Dart isolate 上派发 —— 与帧流同一条路。
+  final StreamController<FfiTransferEvent> _transferEvents =
+      StreamController<FfiTransferEvent>.broadcast();
+  @override
+  Stream<FfiTransferEvent> get transferEvents => _transferEvents.stream;
   bool _disposed = false;
 
   @override

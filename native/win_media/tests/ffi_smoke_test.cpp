@@ -322,6 +322,7 @@ int main() {
   //   v1.11 / 无协议变更   ：nycdesk_verify_ecdsa_p256（manifest 验签原语）
   //   v1.10 / 无协议变更   ：NYCDESK_ERR_TLS_PIN_MISMATCH（把「证书不匹配」与「连接失败」分开）
   //   v1.9  / schema_rev 9 ：三个会话通道 TLS 入口（IDENTITY_CHANGED 同时进错误码表）
+  // v1.16：文件互传（事件 8/9/10 + 快照 + send/accept/reject/cancel）。
   // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
   CHECK(NYCDESK_FFI_ABI == 0x00010011);
   const char* version = nycdesk_version();

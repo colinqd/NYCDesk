@@ -14,6 +14,7 @@ import '../trust/desktop_trust.dart';
 import '../trust/manifest_trust.dart';
 import '../session/control_panel.dart';
 import '../session/session_shell_page.dart';
+import '../transfer/file_transfer.dart';
 import 'pairing_controller.dart';
 import 'pairing_error_text.dart';
 import 'pairing_gateway.dart';
@@ -37,9 +38,13 @@ class PairingPage extends StatefulWidget {
     this.showDiagnostics = false,
     this.panelLayoutStore,
     this.endpointRevision = 0,
+    this.fileTransfer,
   });
 
   final PairingGateway gateway;
+
+  /// 文件互传通道；null = 原生库没有 transfer 导出（或测试没注入），会话页禁用入口。
+  final FileTransferGateway? fileTransfer;
 
   /// 外部（应用壳）持有的控制器：壳要读它的状态来画顶部状态条。
   /// null = 本页自己建一个（旧调用点/测试保持原行为）。
@@ -299,6 +304,7 @@ class _PairingPageState extends State<PairingPage> {
         if (_controller.phase == PairingPhase.connected && session != null) {
           return SessionShellPage(
             session: session,
+            transferGateway: widget.fileTransfer,
             live: _controller.live,
             onDisconnect: _controller.disconnect,
             onInput: _controller.sendInput,

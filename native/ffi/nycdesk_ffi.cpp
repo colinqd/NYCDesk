@@ -156,6 +156,14 @@ struct State {
   std::uint32_t input_rtt_ms{0};
   std::array<std::uint8_t, 8> frame_ready_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
   std::array<std::uint8_t, 12> frame_failed_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+  // v1.16 文件互传桥（schema_rev 21）。常驻会话才挂；空 = 这条通道不存在。
+  std::shared_ptr<nycdesk::session::FileTransferBridge> file_transfer{nullptr};
+  // 最近一次传输事件的快照：payload 只在回调期间有效，异步的 Dart 必须从这里取。
+  NycdeskTransferInfo transfer_snapshot{};
+  std::string transfer_name;
+  std::string transfer_peer;
+  std::string transfer_path;
+  std::string transfer_detail;
 };
 
 std::atomic<std::int64_t> g_next_texture_token{1};
@@ -544,6 +552,76 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     // schema_rev 10：被控端在 START 里回报它自己枚举到的屏表。
     owner->remote_displays = start.displays;
   };
+
+  // v1.16 文件互传：只有常驻会话才挂（一次性会话的语义是"发完就走"）。
+  // 事件出口把快照写进 state，再用既有的事件回调送到 Dart —— 与帧回调同一条路，
+  // 原生线程绝不碰 platform channel。
+  if (persistent) {
+    auto bridge = std::make_shared<nycdesk::session::FileTransferBridge>(
+        std::string(host) + ":" + std::to_string(static_cast<unsigned>(port)));
+    bridge->set_event_sink([weak_state](const nycdesk::session::FileTransferBridge::Event& event) {
+      const std::shared_ptr<State> owner = weak_state.lock();
+      if (!owner) {
+        return;
+      }
+      int32_t kind = NYCDESK_EVENT_FILE_PROGRESS;
+      int32_t outcome = NYCDESK_TRANSFER_NONE;
+      switch (event.outcome) {
+        case nycdesk::session::FileTransferBridge::Outcome::kSent:
+          outcome = NYCDESK_TRANSFER_SENT;
+          break;
+        case nycdesk::session::FileTransferBridge::Outcome::kReceived:
+          outcome = NYCDESK_TRANSFER_RECEIVED;
+          break;
+        case nycdesk::session::FileTransferBridge::Outcome::kFailed:
+          outcome = NYCDESK_TRANSFER_FAILED;
+          break;
+        case nycdesk::session::FileTransferBridge::Outcome::kDeclined:
+          outcome = NYCDESK_TRANSFER_DECLINED;
+          break;
+        case nycdesk::session::FileTransferBridge::Outcome::kCancelled:
+          outcome = NYCDESK_TRANSFER_CANCELLED;
+          break;
+        case nycdesk::session::FileTransferBridge::Outcome::kNone:
+          outcome = NYCDESK_TRANSFER_NONE;
+          break;
+      }
+      switch (event.kind) {
+        case nycdesk::session::FileTransferBridge::EventKind::kIncoming:
+          kind = NYCDESK_EVENT_FILE_INCOMING;
+          break;
+        case nycdesk::session::FileTransferBridge::EventKind::kProgress:
+          kind = NYCDESK_EVENT_FILE_PROGRESS;
+          break;
+        case nycdesk::session::FileTransferBridge::EventKind::kResult:
+          kind = NYCDESK_EVENT_FILE_RESULT;
+          break;
+      }
+      {
+        std::lock_guard<std::mutex> lock(owner->mutex);
+        owner->transfer_snapshot.struct_size = sizeof(NycdeskTransferInfo);
+        owner->transfer_snapshot.id = event.id;
+        owner->transfer_snapshot.event = kind;
+        owner->transfer_snapshot.outcome = outcome;
+        owner->transfer_snapshot.outgoing = event.outgoing ? 1 : 0;
+        owner->transfer_snapshot.total = event.total;
+        owner->transfer_snapshot.transferred = event.transferred;
+        owner->transfer_name = event.name;
+        owner->transfer_peer = event.peer;
+        owner->transfer_path = event.path;
+        owner->transfer_detail = event.detail;
+      }
+      std::uint8_t payload[4] = {static_cast<std::uint8_t>(event.id & 0xFFu),
+                                 static_cast<std::uint8_t>((event.id >> 8) & 0xFFu),
+                                 static_cast<std::uint8_t>((event.id >> 16) & 0xFFu),
+                                 static_cast<std::uint8_t>((event.id >> 24) & 0xFFu)};
+      EmitEvent(owner, kind, payload, sizeof(payload));
+    });
+    config.file_transfer = bridge;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->file_transfer = bridge;
+    state->transfer_snapshot = NycdeskTransferInfo{};
+  }
 
   const std::shared_ptr<State> shared = state;
   try {
@@ -1679,5 +1757,171 @@ int32_t nycdesk_send_text(NycdeskInstance* instance, const char* utf8, uint32_t 
   }
   return NYCDESK_OK;
 }
+
+}  // extern "C"
+
+
+namespace {
+
+// 拿桥：调用方随后只调它的线程安全 Request*（内部互斥），不碰会话线程状态。
+std::shared_ptr<nycdesk::session::FileTransferBridge> FileTransfer(const std::shared_ptr<State>& state) {
+  std::lock_guard<std::mutex> lock(state->mutex);
+  return state->file_transfer;
+}
+
+// 线程私有副本：与 nycdesk_last_error 同一条纪律（指针在下一次同线程调用后失效）。
+const char* TransferString(const std::shared_ptr<State>& state, const std::string& value) {
+  std::lock_guard<std::mutex> lock(state->mutex);
+  thread_local std::string buffer;
+  buffer = value;
+  return buffer.c_str();
+}
+
+}  // namespace
+
+extern "C" {
+// ---------------------------------------------------------------------------
+// v1.16 文件互传入口
+// ---------------------------------------------------------------------------
+
+
+int32_t nycdesk_transfer_available(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  if (!FileTransfer(state)) {
+    return 0;
+  }
+  return state->session_running.load() ? 1 : 0;
+}
+
+int32_t nycdesk_transfer_send(NycdeskInstance* instance, const char* path, uint32_t* out_id) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  if (path == nullptr || path[0] == '\0') {
+    return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的文件路径");
+  }
+  const std::shared_ptr<nycdesk::session::FileTransferBridge> bridge = FileTransfer(state);
+  if (!bridge) {
+    return Fail(state, NYCDESK_ERR_NO_INSTANCE, "文件通道未挂载（需要常驻会话）");
+  }
+  try {
+    const std::uint32_t id = bridge->RequestSend(std::string(path));
+    if (out_id != nullptr) {
+      *out_id = id;
+    }
+  } catch (...) {
+    return Fail(state, NYCDESK_ERR_INTERNAL, "文件发送请求失败");
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_transfer_accept(NycdeskInstance* instance, uint32_t id, const char* directory) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  if (id == 0 || directory == nullptr || directory[0] == '\0') {
+    return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的接受参数");
+  }
+  const std::shared_ptr<nycdesk::session::FileTransferBridge> bridge = FileTransfer(state);
+  if (!bridge) {
+    return Fail(state, NYCDESK_ERR_NO_INSTANCE, "文件通道未挂载（需要常驻会话）");
+  }
+  try {
+    if (!bridge->RequestAccept(id, std::string(directory))) {
+      return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "没有这条待接收的文件");
+    }
+  } catch (...) {
+    return Fail(state, NYCDESK_ERR_INTERNAL, "接受文件失败");
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_transfer_reject(NycdeskInstance* instance, uint32_t id) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  if (id == 0) {
+    return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的拒绝参数");
+  }
+  const std::shared_ptr<nycdesk::session::FileTransferBridge> bridge = FileTransfer(state);
+  if (!bridge) {
+    return Fail(state, NYCDESK_ERR_NO_INSTANCE, "文件通道未挂载（需要常驻会话）");
+  }
+  try {
+    bridge->RequestReject(id);
+  } catch (...) {
+    return Fail(state, NYCDESK_ERR_INTERNAL, "拒绝文件失败");
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_transfer_cancel(NycdeskInstance* instance, uint32_t id) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  if (id == 0) {
+    return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的取消参数");
+  }
+  const std::shared_ptr<nycdesk::session::FileTransferBridge> bridge = FileTransfer(state);
+  if (!bridge) {
+    return Fail(state, NYCDESK_ERR_NO_INSTANCE, "文件通道未挂载（需要常驻会话）");
+  }
+  try {
+    bridge->RequestCancel(id);
+  } catch (...) {
+    return Fail(state, NYCDESK_ERR_INTERNAL, "取消文件传输失败");
+  }
+  return NYCDESK_OK;
+}
+
+int32_t nycdesk_transfer_snapshot(NycdeskInstance* instance, NycdeskTransferInfo* out) {
+  if (instance == nullptr || out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  if (out->struct_size != sizeof(NycdeskTransferInfo)) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::shared_ptr<State> state = instance->state;
+  std::lock_guard<std::mutex> lock(state->mutex);
+  *out = state->transfer_snapshot;
+  out->struct_size = sizeof(NycdeskTransferInfo);
+  return NYCDESK_OK;
+}
+
+const char* nycdesk_transfer_name(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  return TransferString(instance->state, instance->state->transfer_name);
+}
+
+const char* nycdesk_transfer_peer(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  return TransferString(instance->state, instance->state->transfer_peer);
+}
+
+const char* nycdesk_transfer_path(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  return TransferString(instance->state, instance->state->transfer_path);
+}
+
+const char* nycdesk_transfer_detail(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  return TransferString(instance->state, instance->state->transfer_detail);
+}
+
 
 }  // extern "C"

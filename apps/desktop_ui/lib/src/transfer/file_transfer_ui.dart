@@ -5,6 +5,9 @@
 // 2. 失败要说清是磁盘满 / 被拒 / 校验失败 —— "传输失败"四个字没法让人决定下一步；
 // 3. 传输不许阻塞界面 —— 传输跑在后端，这里只读状态。
 
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
 import 'file_transfer.dart';
@@ -121,17 +124,72 @@ class _TransferRow extends StatelessWidget {
   }
 }
 
-/// 接收确认框：文件名、大小、来源设备、落盘路径，一键拒绝。
+/// 弹系统目录选择器（接收方自己决定存哪里）。null = 用户取消。
+typedef DirectoryPicker = Future<String?> Function();
+
+Future<String?> pickDirectoryWithSystemDialog() => getDirectoryPath();
+
+/// 默认落盘目录：`%USERPROFILE%\Downloads`，不存在就退到用户主目录。
+String defaultDownloadDirectory([Map<String, String>? environment]) {
+  final Map<String, String> env = environment ?? Platform.environment;
+  final String home = env['USERPROFILE'] ?? env['HOME'] ?? '';
+  if (home.isEmpty) {
+    return '.';
+  }
+  final Directory downloads = Directory('$home\\Downloads');
+  return downloads.existsSync() ? downloads.path : home;
+}
+
+/// 接收确认框：文件名、大小、来源设备、**落盘目录**，拒绝一键。
 ///
-/// 为什么必须弹：接收文件会写到用户磁盘上，"不问就收"等于让远端决定本机存什么。
-Future<bool?> showIncomingFileDialog(
+/// 返回用户选定的目录；null = 拒绝（也是"点关了/按了 Esc"的默认结果）。
+/// 为什么默认是拒绝：收文件是往用户磁盘写东西，不问就收等于让远端决定本机存什么。
+Future<String?> showIncomingFileDialog(
   BuildContext context,
-  IncomingFileRequest request,
-) {
-  return showDialog<bool>(
+  IncomingFileRequest request, {
+  String? defaultDirectory,
+  DirectoryPicker pickDirectory = pickDirectoryWithSystemDialog,
+}) {
+  return showDialog<String>(
     context: context,
     barrierDismissible: false,
-    builder: (BuildContext dialogContext) => AlertDialog(
+    builder: (BuildContext dialogContext) => _IncomingFileDialog(
+      request: request,
+      initialDirectory: defaultDirectory ?? defaultDownloadDirectory(),
+      pickDirectory: pickDirectory,
+    ),
+  );
+}
+
+class _IncomingFileDialog extends StatefulWidget {
+  const _IncomingFileDialog({
+    required this.request,
+    required this.initialDirectory,
+    required this.pickDirectory,
+  });
+
+  final IncomingFileRequest request;
+  final String initialDirectory;
+  final DirectoryPicker pickDirectory;
+
+  @override
+  State<_IncomingFileDialog> createState() => _IncomingFileDialogState();
+}
+
+class _IncomingFileDialogState extends State<_IncomingFileDialog> {
+  late String _directory = widget.initialDirectory;
+
+  Future<void> _changeDirectory() async {
+    final String? picked = await widget.pickDirectory();
+    if (picked != null && picked.isNotEmpty && mounted) {
+      setState(() => _directory = picked);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final IncomingFileRequest request = widget.request;
+    return AlertDialog(
       key: const Key('incomingFileDialog'),
       title: const Text('收到文件'),
       content: Column(
@@ -141,23 +199,34 @@ Future<bool?> showIncomingFileDialog(
           _row('文件', request.fileName),
           _row('大小', formatBytes(request.totalBytes)),
           _row('来自', request.peerName),
-          _row('保存到', request.savePath ?? '由对端随文件一起给（收到后可见）'),
+          _row('保存到', _directory),
+          const SizedBox(height: 4),
+          Text(
+            '重名会自动加序号（如 " (1)"）。不选就是拒绝，对端会立刻停下来。',
+            key: const Key('incomingFileHint'),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
         ],
       ),
       actions: <Widget>[
         TextButton(
+          key: const Key('incomingFileChangeDirectory'),
+          onPressed: () => _changeDirectory(),
+          child: const Text('更改目录…'),
+        ),
+        TextButton(
           key: const Key('incomingFileReject'),
-          onPressed: () => Navigator.of(dialogContext).pop(false),
+          onPressed: () => Navigator.of(context).pop(),
           child: const Text('拒绝'),
         ),
         FilledButton(
           key: const Key('incomingFileAccept'),
-          onPressed: () => Navigator.of(dialogContext).pop(true),
+          onPressed: () => Navigator.of(context).pop(_directory),
           child: const Text('接收'),
         ),
       ],
-    ),
-  );
+    );
+  }
 }
 
 Widget _row(String label, String value) {
