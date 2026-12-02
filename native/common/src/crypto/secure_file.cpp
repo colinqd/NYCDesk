@@ -43,15 +43,22 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// 「文件正在被替换」是一个瞬时窗口（替换本身在微秒级），等一两毫秒就能跨过去；
-// 重试 3 次仍失败才按 IoError 上报，总代价上限约 3 ms。
-// 为什么不能直接上抛：并发首连时读者与写者的替换撞上，会把一次正常读取
-// 变成 IoError（NYCD-82 的偶发失败就是这一条）。
+// 「文件正在被替换」是一个瞬时窗口（微秒级），等一两毫秒就能跨过去；重试 3 次仍失败
+// 才按错误上报，总代价上限约 3 ms。
+// 为什么不能直接上抛：并发首连时读者与写者的替换撞上，会把一次正常读取变成 IoError
+// （NYCD-82 的偶发失败就是这一条）。
+//
+// 窗口有两种形态，**都必须重试**（2026-12-02 实测，本机 NTFS）：
+//   * 拿得到名字但打不开：ERROR_SHARING_VIOLATION / ERROR_ACCESS_DENIED；
+//   * **名字本身短暂解析不到**：ERROR_FILE_NOT_FOUND。这一条反直觉——即使写者用的是
+//     FileRenameInfoEx + POSIX 语义（文档称原子替换），2 万次替换里读者仍撞到 8602 次
+//     FILE_NOT_FOUND（替换全部成功、写者零错误）。所以「不存在」在这里不能当作终局判断，
+//     否则读者会把「正在被替换」读成「没有记录」，对 pin 而言那等于重新 TOFU。
 constexpr int kTransientAttempts = 3;
 constexpr std::chrono::milliseconds kTransientBackoff{1};
 
-// 单次读取的结果。kTransient 与 kFailed 必须分开：前者是「再来一次就好」，
-// 后者是「这台机器/这个文件真的不行」——混成一个 IoError 就回到了原来的毛病。
+// 单次读取的结果。三种失败必须分开：kNotFound/kTransient 是「再来一次就好」（重试窗口内的
+// 缺席与共享冲突），kFailed 是「这个文件真的不行」——混成一个 IoError 就是原来的毛病。
 enum class ReadOutcome : std::uint8_t { kOk, kNotFound, kTransient, kFailed };
 
 #if defined(_WIN32)
@@ -279,25 +286,22 @@ Status ReadWholeFile(const std::string& path, std::string* out) {
     return Status::InvalidArgument;
   }
   out->clear();
+  ReadOutcome outcome = ReadOutcome::kFailed;
   for (int attempt = 0; attempt < kTransientAttempts; ++attempt) {
     if (attempt != 0) {
       std::this_thread::sleep_for(kTransientBackoff * attempt);
     }
-    switch (ReadWholeFileOnce(path, out)) {
-      case ReadOutcome::kOk:
-        return Status::Ok;
-      case ReadOutcome::kNotFound:
-        out->clear();
-        return Status::NotFound;
-      case ReadOutcome::kFailed:
-        out->clear();
-        return Status::IoError;
-      case ReadOutcome::kTransient:
-        out->clear();  // 重试前必须清掉上一次的半截内容
-        break;
+    outcome = ReadWholeFileOnce(path, out);
+    if (outcome == ReadOutcome::kOk) {
+      return Status::Ok;
+    }
+    out->clear();  // 重试前必须清掉上一次的半截内容
+    if (outcome == ReadOutcome::kFailed) {
+      return Status::IoError;
     }
   }
-  return Status::IoError;  // 重试耗尽：明确报错，不当空文件也不当不存在
+  // 重试耗尽才报：名字仍为空 → NotFound，仍打不开 → IoError。两者都不静默。
+  return outcome == ReadOutcome::kNotFound ? Status::NotFound : Status::IoError;
 }
 
 Status WriteFileAtomically(const std::string& path, std::string_view content) {
