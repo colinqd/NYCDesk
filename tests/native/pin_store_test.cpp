@@ -29,7 +29,9 @@ using nycdesk::IsOk;
 using nycdesk::Status;
 using nycdesk::StatusName;
 using nycdesk::crypto::LoadOrCreate;
+using nycdesk::crypto::Read;
 using nycdesk::crypto::Verify;
+using nycdesk::crypto::WriteFileAtomically;
 using nycdesk::test::CountEntries;
 using nycdesk::test::MakeScratchDirectory;
 using nycdesk::test::RemoveScratchDirectory;
@@ -317,6 +319,108 @@ TEST(pin_store_concurrent_first_use_conflict_does_not_overwrite) {
     }
   }
   CHECK_EQ(matching_pins, 1);
+
+  RemoveScratchDirectory(directory);
+}
+
+// 「替换期间读者只能读到旧的完整内容或新的完整内容」——不靠压测运气，直接撞。
+//
+// 一个写者线程反复原子替换两个合法 pin，读者线程全程读：任何一次非 Ok、任何一次读到
+// 既不是 A 也不是 B 的内容都判失败。修前（fs::rename + ifstream）实测 8 读者 / 400 次替换：
+// 写者 323 次 IoError、读者 16198 次 IoError。本用例取 40 次替换已足够稳定复现
+// （修前连跑 10 次全红），跑完约 0.35 s。
+//
+// 为什么这里必须同时钉住「写者不失败」：读者手里没带 FILE_SHARE_DELETE 的句柄会让写者的
+// 替换失败，而 MoveFileExW(REPLACE_EXISTING) 连带了 FILE_SHARE_DELETE 的读者都挡——
+// 只修读者那一半，写者仍然偶发失败，症状会从「读 IoError」变成「写 IoError」。
+TEST(pin_store_replacement_is_invisible_to_readers) {
+  const std::filesystem::path directory = MakeScratchDirectory("nycdesk_pin_store_churn");
+  CHECK(!directory.empty());
+  const std::string path = (directory / "pin.txt").string();
+  const std::string pin_a = kPinA;
+  const std::string pin_b = kPinTampered;  // 只差最后一位，也是合法 pin：半截读必然对不上任何一个
+
+  bool matched = false;
+  CHECK_EQ(LoadOrCreate(path, pin_a, &matched), Status::Ok);
+  CHECK(matched);
+
+  constexpr int kReaders = 8;
+  constexpr int kReplacements = 40;
+  std::atomic<bool> stop{false};
+  std::atomic<int> read_errors{0};
+  std::atomic<int> bad_content{0};
+  std::atomic<int> observed_a{0};
+  std::atomic<int> observed_b{0};
+  std::atomic<int> first_error{0};
+
+  std::vector<std::thread> readers;
+  readers.reserve(kReaders);
+  for (int index = 0; index < kReaders; ++index) {
+    // 一半线程走 Read（纯读），一半走 LoadOrCreate（生产入口）：后者在文件「不存在」时
+    // 会去抢锁重写，所以它返回非 Ok 或让落盘值被改掉都是可观测的失败。
+    const bool pure_read = (index % 2 == 0);
+    readers.emplace_back([&path, &pin_a, &pin_b, &stop, &read_errors, &bad_content, &observed_a,
+                          &observed_b, &first_error, pure_read]() {
+      for (;;) {
+        Status status = Status::Ok;
+        if (pure_read) {
+          std::string pin;
+          status = Read(path, &pin);
+          if (IsOk(status)) {
+            if (pin == pin_a) {
+              observed_a.fetch_add(1);
+            } else if (pin == pin_b) {
+              observed_b.fetch_add(1);
+            } else {
+              bad_content.fetch_add(1);
+            }
+          }
+        } else {
+          bool pin_matched = false;
+          status = LoadOrCreate(path, pin_a, &pin_matched);
+        }
+        if (!IsOk(status)) {
+          read_errors.fetch_add(1);
+          int expected = 0;
+          first_error.compare_exchange_strong(expected, static_cast<int>(status));
+        }
+        if (stop.load()) {
+          return;
+        }
+      }
+    });
+  }
+
+  std::string last_written = pin_a;
+  int write_failures = 0;
+  for (int round = 0; round < kReplacements; ++round) {
+    last_written = (round % 2 == 0) ? pin_b : pin_a;
+    if (!IsOk(WriteFileAtomically(path, last_written + "\n"))) {
+      ++write_failures;
+    }
+  }
+  stop.store(true);
+  for (std::thread& thread : readers) {
+    thread.join();
+  }
+
+  CHECK_EQ(write_failures, 0);  // 读者不该让替换失败
+  const Status read_error = static_cast<Status>(first_error.load());
+  if (read_error != Status::Ok) {
+    ::nycdesk::test::Fail(__FILE__, __LINE__,
+                          std::string("替换期间读取返回 ") + nycdesk::StatusName(read_error));
+  }
+  CHECK_EQ(read_errors.load(), 0);  // 「文件正在被替换」不许变成 IoError
+  CHECK_EQ(bad_content.load(), 0);  // 也不许读到半截：每次都得是完整的一行 pin
+
+  // 「没有坏东西」必须配「好东西存在」：两个值都真的被读到过，否则一个什么都不读的版本也能绿。
+  CHECK(observed_a.load() > 0);
+  CHECK(observed_b.load() > 0);
+
+  // 落盘值必须仍是写者最后写的那个：读者一次都没写过（没有误入首次信任路径）。
+  CHECK_EQ(Verify(path, last_written, &matched), Status::Ok);
+  CHECK(matched);
+  CHECK_EQ(CountEntries(directory), static_cast<std::size_t>(1));  // 无 .tmp/.lock 残留
 
   RemoveScratchDirectory(directory);
 }
