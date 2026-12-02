@@ -398,6 +398,22 @@ target_link_libraries(file_transfer_tests PRIVATE nycdesk_common ws2_32 bcrypt)
 add_test(NAME file_transfer COMMAND file_transfer_tests --filter=file_transfer_)
 add_test(NAME send_queue COMMAND file_transfer_tests --filter=send_queue_)
 
+# ---------------------------------------------------------------------------
+# TOFU pin 存储（并发首连 + 「替换期间读者只看到旧的或新的完整内容」）
+# ---------------------------------------------------------------------------
+# 同一份测试源码、同一个 mini_test 入口，两侧各编一遍。加这条的直接原因（NYCD-82）：
+# 那条 flake 只在 MinGW 的 ctest 里暴露，而发布构建走 MSVC —— 一份用例只在一侧跑，
+# 另一侧的同一条竞态就永远是「没人看见」而不是「没有」。
+# secure_file.cpp / pin_store.cpp 都在上面 nycdesk_common 的手写清单里，这里只补 ctest。
+add_executable(pin_store_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/pin_store_test.cpp)
+target_include_directories(pin_store_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(pin_store_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+# bcrypt：secure_file 的临时文件后缀走 random.cpp 的 BCryptGenRandom（同 file_transfer_tests）。
+target_link_libraries(pin_store_tests PRIVATE nycdesk_common bcrypt)
+add_test(NAME pin_store COMMAND pin_store_tests --filter=pin_store)
+
 # 传文件期间输入/视频的劣化验收：与恢复用例共用 session_recovery_test 二进制
 # （同一套假采集后端 + StartHost），用 --only=interference 单独出一条 ctest 证据 ——
 # 这样既能在汇总里看见它自己的数字，又不必为它复制一份夹具（dup 门禁按文件比对）。

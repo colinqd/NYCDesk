@@ -26,14 +26,23 @@ namespace nycdesk {
 namespace crypto {
 
 // 读整个文件。不存在 → NotFound；权限/IO 失败 → IoError。
+//
+// 与原子写的契约（2026-12-01/12-02，NYCD-82）：**替换期间读者只能读到旧的完整内容或新的
+// 完整内容**——不出现半截，也不出现「文件正在被替换」的 IoError 或假 NotFound。
+// 怎么做到的：Windows 上读者句柄带 FILE_SHARE_DELETE（否则读者自己会让写者的替换失败），
+// 写者用 POSIX 语义的 rename（不被读者阻塞、自己也不会失败）；替换窗口内的两种形态
+// （共享冲突、名字短暂缺席）有界重试 3 次（退避 1、2 ms），重试耗尽才按错误上报。
+// 代价：真的不存在时也要等一遍重试（约 3 ms）才拿到 NotFound——这是为了让「正在被替换」
+// 不被误读成「没有记录」（那会让 pin 重新 TOFU）。
+// POSIX 的 rename 对读者本来就是原子的，那边只是同一条重试骨架。
 Status ReadWholeFile(const std::string& path, std::string* out);
 
-// 原子写：同目录临时文件 → 收窄权限 → rename 覆盖目标。
+// 原子写：同目录临时文件 → 收窄权限 → 替换目标。
 // 任何一步失败都会删除临时文件并返回错误；成功时目标要么是旧内容、要么是完整新内容。
 // 并发写同一路径由调用方用 FileLock 串行化（本函数自身不取锁）。
-// 边界（Windows）：目标已存在且正被别的句柄打开时，rename 替换会因共享冲突失败并返回 IoError
-// （POSIX 不受影响）。pin 的首次创建不会踩到——目标在写之前不存在，没有读者能持句柄；
-// 以后若有「覆盖已有文件」的调用方，读者侧必须用带 FILE_SHARE_DELETE 的句柄打开。
+// 读者不受影响：替换期间读者拿到的是旧的或新的完整文件（见 ReadWholeFile 的契约）。
+// 前置条件（Windows）：NTFS + Windows 10 1607 以上。更老的系统上 NTFS 不认 POSIX 语义，
+// 会退回 MoveFileExW——那里读者可能撞上瞬时共享冲突，由读路径的有界重试兜住。
 Status WriteFileAtomically(const std::string& path, std::string_view content);
 
 // 跨进程互斥锁：在目标同目录下创建 `<path>.lock` 目录。
