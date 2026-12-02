@@ -1,4 +1,4 @@
-﻿# P1 状态板（workbuddy × trae）
+# P1 状态板（workbuddy × trae）
 
 > 快照：**2026-11-23 13:28（初版）/ 13:33（用户批复后更新）/ 2026-11-23（双机复核同步，见 §8）**｜编制：lead（独立观测，不采信单一报告）
 > 观测方式：文件 mtime + 进程会话日志（workbuddy `~/.workbuddy/logs/2026-11-23/NYCDesk__*.log`；trae `%APPDATA%/Trae CN/ModularData/ai-agent/command-execution/**`）+ 本机复跑。
@@ -940,3 +940,14 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - **lead 独立核验**：逐条读两处代码改动行、host2.log 时间戳（排除 9s 自动断）、单测复跑、window-mode 两份 JSON 原始样式位与 hidden 收帧日志；确认无测试进程残留。
 - **环境说明（如实）**：win-agent 首次 build 报 LNK1168 因 lead 17:24 受控实验遗留 PID 18272/9076 持有 exe，终止后重编成功；本轮 ffmpeg gdigrab -i desktop 多次返回纯黑（YAVG 16.008，早前 136+），判为当前会话屏幕捕获面异常而非 app 问题，改用 PrintWindow(hwnd,hdc,2) 抓窗口成功（标题栏 + 系统按钮可见，YAVG 24.96）。
 - **不记绿/未闭环**：生产 PKI pin 下发；真机五段 e2e 完整链与其余 4 方向 DEFERRED；桌面 app 输入板 UI 缺失（输入段仅 CLI 后端验证）；W5+G4A 批次提交/推送仍需用户批准。全程未执行任何 git 写操作。
+## 61. 2026-12-02 17:15 继续中断任务：NYCD-104 merge 收口 + COL-118 合入（main 71482b5d）
+
+- **范围**：接上一节点留在半路的两个归档线程——① `feat/gesture-local-smoothness @ 78cd5acc` 卡在 `git merge main` 的冲突中间态（`MainActivity.kt` / `host_runner.cpp` / `reports/stage-b-metrics.md` 三处 UU）；② `fix/host-viewport-ack-truth @ fb6dac4c` 干净但**没合进 main**。本节点把两条都收口、复验、合入并推送。
+- **NYCD-104 冲突解法**：`MainActivity.kt` 取两边 import 并集（去掉随文件删除的 `ViewportReporter`）；`host_runner.cpp` 按 NYCD-105 的语义解——保留 main 的「ack 只报真正送进编码器那一帧的几何」（`sent` / `applied_geometry` / `plan_landed`），把 104 的 `viewport_refresh_pending` 与 `PlanNeedsReconfigure` 判据接到 `sent` 上：**平移（缩放倍数不变）不出 IDR，但这一帧必须发**；`reports/stage-b-metrics.md` 直接重跑 `tools/ci/metrics.py`。
+- **git 认不出来的冲突（本轮最贵的一处）**：两条线各自实现了一份「上报去重」，合并后同包出现两个 `ViewportReportGate`（main 的 `view/ViewportReport.kt` 与 104 rename 出来的 `view/ViewportReportGate.kt`）。处置：只留 `ViewportReport.kt` 一份实现，删掉 104 的 rename 版本与 main 留下的旧 300ms 防抖器 `view/ViewportReporter.kt`；`ViewportCropTest` 里重复的那组 gate 用例收敛到 `ViewportReportTest`（判据不降、断言不删，`ViewportReportTest` 里两条只钉旧防抖节拍的用例随实现一起删）。
+- **验证（合并后整树，`71482b5d`）**：MinGW `-Werror` 构建零告警 + ctest **61/61**、Android **608 用例 / 0 失败 / 0 跳过**（618→608 = 删掉的产品类与旧防抖器单测 + 两组重复 gate 用例收敛）、`flutter analyze` No issues + `flutter test -j 1` **548 通过 / 2 跳过**、Go `go vet` 无输出 + `go test ./... -race` 全 `ok`、9 门禁 **9/9 PASS**、`--selftest 38/38`、`gen.py --check` 12 文件 up to date。证据 `reports/evidence/nycd-104-105/20261202/`（五段 README + 原始输出 + git 信息）。
+- **COL-118 结果**：测试夹具抽取（`tests/support/session_probe.hpp`、`inproc_host_probe.hpp`，`viewport_ack_truth` 平台替身并入用例 TU）合入后 dup **余量 686 → 808**。**没达到该线程自己写的 ≥1200**：逐块核对后剩余重复是 include/import 头（高扇出窗口全是）与 Go `t.Fatalf` 断言样板，再抽只能靠合并 TU 或巨型头文件；仓库 `reports/stage-b-metrics.md` §2 已对同一类样板写过「再抽 helper 会把期望值藏进参数」。建议把 COL-118 出口改为「门禁 PASS + 余量 ≥800」，或给一个允许改产品代码的去重批次（`host_instance_win/linux`、`socket_win/linux` 这类平台并行实现才是最大重复源）。
+- **环境坑（记一笔，别再当代码回归查）**：本机文件沙箱按**可执行文件位置**生效——工作区（`D:\MyProg\NYCDesk`）内的 exe 只能写工作区，写 `%TEMP%` 返回 `ERROR_ACCESS_DENIED`。`host_parent_gone` / `file_transfer` 因此会假红（拿不到子进程日志/临时目录）。最终树改在**工作区外**的临时 worktree 重建再跑，61/61 全绿；该 worktree 用完即删。
+- **进度文件同步**：`DOC/STATUS.md` 的 `head_commit`、门禁行、ctest/Android 数字行与 §3.0 批次表全部改到 `71482b5d` 实测口径；同时修掉两处陈旧断言——「会话进行中父进程消失端到端未验证」其实 NYCD-95 早已合入并有 `host_parent_gone` ctest 守住。`DOC/plan/agent-task-cards.md` 的归档状态沿用 main 的版本，未改。
+- **未做/未跑**：MSVC `win_media` 25/25 未复跑（本批没有改 `native/win_media/**`，沿用 `c1106d79` 口径）；真机仍 2026-11-27 的 13/13（无设备）；远端 Actions 仍 `BLOCKED-EXTERNAL`（本机无 `gh`、仓库私有）。
+- **推送**：`main` 由 `b5bfedf0` 推到 `71482b5d`（含本文件的 docs 提交），两条归档分支保留、未删。

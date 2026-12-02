@@ -1,0 +1,16 @@
+﻿head: 71482b5ddf5d4858a3db75b21c1bdcd3259ab268
+head_subject: merge: 抽取 session_probe / inproc_host_probe 测试夹具，viewport_ack_truth 平台替身并入测试 TU（NYCD-105 / COL-118）
+origin_main: b5bfedf026a07d9a65d6bf13e44c6dbfa6bbca8e
+branch: main
+
+recent commits:
+71482b5d merge: 抽取 session_probe / inproc_host_probe 测试夹具，viewport_ack_truth 平台替身并入测试 TU（NYCD-105 / COL-118）
+f16a049d merge: 手势三层流畅性 + L3 上报去重收敛到 NYCD-105 的单一实现（NYCD-104）
+78cd5acc feat(android): smooth_out 兜底打点 + ack 暂存几何的 40ms 截止（NYCD-104）
+fb6dac4c Merge branch 'main' into fix/host-viewport-ack-truth
+bff48269 test: 抽出 session_probe / inproc_host_probe 夹具，viewport_ack_truth 平台替身并入测试 TU
+b5bfedf0 docs(status): 更新到 c1106d79 实测口径（NYCD-102/103/105 已合入）+ 任务卡归档
+c1106d79 merge: viewport ack 只报真实编码几何 + 上报去重断 3.3Hz 自激（NYCD-105）
+bf37033c chore(metrics): 刷新 stage-b 指标到 NYCD-105 收尾状态
+
+measured_at: 2026-12-02T17:13:35+08:00
