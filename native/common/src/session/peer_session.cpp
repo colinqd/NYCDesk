@@ -15,6 +15,37 @@ namespace {
 
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
 
+// session.error 的「致命」判据。
+//
+// 为什么需要一张白名单，而不是只看 fatal 字段：fatal 是**对端的自述**，老对端/降级实现
+// 可能不带它（解码默认 false）。而身份/认证类失败一旦发生，继续会话等于信任一个换了
+// 身份或没过认证的端点 —— 这与仓库里那条「安全错误必须在最内层短路，不许被重试/分类
+// 洗掉」的纪律是同一条。
+//
+// 为什么其余错误**不**在名单里：CAPABILITY_UNSUPPORTED / ROLE_CONFLICT /
+// VERSION_UNSUPPORTED / RATE_LIMITED 都是**局部**失败（这一条 config 不支持、这一条
+// START 冲突、这一条消息不认识、这一条发太快），本端自己的三个产出点也全部标了
+// fatal=false。把它们当致命，正是 NYCD-87 那个「一次 session.config 杀掉整条会话」。
+bool IsFatalPeerError(const protocol::Error& error) {
+  if (error.fatal) {
+    return true;
+  }
+  protocol::ErrorCode code{};
+  if (!protocol::ParseErrorCode(error.code, &code)) {
+    return false;  // 未知错误码：按可继续处理，不猜严重性
+  }
+  switch (code) {
+    case protocol::ErrorCode::AuthFailed:        // 凭据已被拒：同一会话不可能再通过认证
+    case protocol::ErrorCode::IdentityChanged:   // 对端身份变了：继续等于接受换过的端点
+    case protocol::ErrorCode::PairCodeInvalid:   // 会话建立的前提（配对码）不成立
+    case protocol::ErrorCode::PairCodeExpired:   // 同上，只是原因不同
+    case protocol::ErrorCode::PairCodeRequired:  // 对端要求配对码而本端没给
+      return true;
+    default:
+      return false;
+  }
+}
+
 }  // namespace
 
 const char* SessionPhaseName(SessionPhase phase) noexcept {
@@ -41,6 +72,8 @@ const char* ReleaseCauseName(ReleaseCause cause) noexcept {
       return "silent_timeout";
     case ReleaseCause::LocalClose:
       return "local_close";
+    case ReleaseCause::PeerError:
+      return "peer_error";
   }
   return "unknown";
 }
@@ -1051,7 +1084,22 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
     }
     return;
   }
-  if (root.Find("code") != nullptr || root.Find("reason") != nullptr) {
+  // session.error（id=10）：判据见 protocol::IsErrorJson。
+  //
+  // 这一条必须**排在 bye 之前**，而且 bye 的判据不能再是「有 code 或 reason」：
+  // error 的 code 是必填的，旧判据会把每一条错误都读成「对端要结束会话」。
+  // 现在按消息类型分流，再按错误码分类（HandlePeerError）：非致命的只记账 + 上报，
+  // 会话继续；致命的才结束会话（ReleaseCause::PeerError，与正常 bye 分开记）。
+  if (protocol::IsErrorJson(root)) {
+    protocol::Error error{};
+    if (!protocol::DecodeError(body, &error)) {
+      ++dropped_messages_;
+      return;
+    }
+    HandlePeerError(error, now_ms);
+    return;
+  }
+  if (protocol::IsByeJson(root)) {
     protocol::Bye bye;
     protocol::DecodeBye(body, &bye);  // 字段全可选，解码失败也按 bye 处理
     peer_bye_ = true;
@@ -1112,6 +1160,31 @@ void PeerSession::HandleText(const protocol::Text& text, std::uint64_t now_ms) {
   if (text_handler_) {
     text_handler_(text, direction);
   }
+}
+
+void PeerSession::HandlePeerError(const protocol::Error& error, std::uint64_t now_ms) {
+  ++errors_received_;
+  last_error_code_ = error.code;
+  const bool fatal = IsFatalPeerError(error);
+  // 日志里带 fatal 的**判定结果**而不是原始字段：白名单命中时字段是 false，
+  // 只打字段会让「为什么断了」看起来自相矛盾。
+  std::fprintf(stderr, "peer_session: session.error code=%s fatal=%s message=%s\n",
+               error.code.c_str(), fatal ? "true" : "false", error.message.c_str());
+  // 先上报再决定结束：致命错误也要让上层看见具体码，否则它只知道「会话没了」。
+  if (error_handler_) {
+    try {
+      error_handler_(error);
+    } catch (...) {
+    }
+  }
+  if (!fatal) {
+    return;  // 可继续的错误：会话状态、通道、媒体/输入路径一律不动
+  }
+  // 致命错误 = 对端要求结束会话。peer_bye_ 沿用「对端要收工」的语义（runner 据此退出
+  // 且**不**重连），具体的区别记在 ReleaseCause::PeerError 与 last_error_code_ 上。
+  peer_bye_ = true;
+  phase_ = SessionPhase::Closed;
+  FireBoth(ReleaseCause::PeerError, now_ms);
 }
 
 void PeerSession::Fire(const std::string& direction, ReleaseCause cause, std::uint64_t now_ms) {

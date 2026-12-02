@@ -163,6 +163,147 @@ TEST(peer_session_bye_releases_both_directions) {
   CHECK_EQ(session.releases().size(), static_cast<std::size_t>(2));
 }
 
+// NYCD-87：**非致命** session.error 不许结束会话。
+//
+// 事故形态：主控端发 session.config 超出被控端能力，被控端按协议回一条
+// CAPABILITY_UNSUPPORTED（fatal=false）；旧实现末尾那条 bye 判据是「有 code 或
+// reason」，于是这条错误被读成「对端要结束会话」，整条会话被杀。
+//
+// 这条用例守两件事：① 错误按消息类型分流（不落进 bye）；② 会话真的还能用 ——
+// 所以错误之后还要在同一条通道上收一条输入，而不是只看 phase 字段。
+TEST(peer_session_non_fatal_error_keeps_session_usable) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  int errors_reported = 0;
+  protocol::Error seen{};
+  session.SetErrorHandler([&errors_reported, &seen](const protocol::Error& error) {
+    ++errors_reported;
+    seen = error;
+  });
+  int input_handled = 0;
+  session.SetInputHandler([&input_handled](const Input&, const std::string&) {
+    ++input_handled;
+    return Status::Ok;
+  });
+
+  protocol::Error error;
+  error.code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
+  error.message = "requested CONFIG exceeds this endpoint's encoder capabilities";
+  error.fatal = false;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeError(error))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(session.errors_received(), std::uint64_t{1});
+  CHECK_EQ(errors_reported, 1);
+  CHECK_EQ(seen.code, std::string("CAPABILITY_UNSUPPORTED"));
+  CHECK_EQ(session.last_error_code(), std::string("CAPABILITY_UNSUPPORTED"));
+  // 会话没被关：不是 bye、没有释放、phase 仍是 Active，也没被记成「丢弃的消息」。
+  CHECK(!session.peer_bye());
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+  CHECK_EQ(session.releases().size(), static_cast<std::size_t>(0));
+  CHECK_EQ(session.dropped_messages(), std::uint64_t{0});
+
+  // 「还能用」的判据：同一条通道上紧接着的一条输入仍然到达处理器。
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeInput(MakeKeyInput(11)))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+  CHECK_EQ(input_handled, 1);
+  CHECK_EQ(session.input_applied(), std::uint64_t{1});
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+
+  // 未知错误码（老对端/新对端）按可继续处理：严重性不许猜。
+  protocol::Error unknown;
+  unknown.code = "SOME_FUTURE_CODE";
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeError(unknown))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+  CHECK_EQ(session.errors_received(), std::uint64_t{2});
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+}
+
+// 致命错误仍然结束会话：fatal=true 是对端在协议里明确的「这条会话不能再继续」。
+TEST(peer_session_fatal_error_closes_session) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  int errors_reported = 0;
+  session.SetErrorHandler([&errors_reported](const protocol::Error&) { ++errors_reported; });
+
+  protocol::Error error;
+  error.code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::Internal));
+  error.message = "invariant broken";
+  error.fatal = true;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeError(error))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(session.errors_received(), std::uint64_t{1});
+  CHECK_EQ(errors_reported, 1);  // 致命错误也要上报，上层才知道具体码
+  CHECK(session.peer_bye());
+  CHECK_EQ(session.phase(), SessionPhase::Closed);
+  // 两个方向都释放，且原因记成 PeerError 而不是 Bye：日志要能区分「对端正常收工」。
+  CHECK_EQ(CountCause(session, ReleaseCause::PeerError), static_cast<std::size_t>(2));
+  CHECK_EQ(CountCause(session, ReleaseCause::Bye), static_cast<std::size_t>(0));
+}
+
+// 身份/认证类错误即使 fatal 字段缺失也必须结束会话（白名单，不依赖对端自述）。
+TEST(peer_session_identity_error_without_fatal_flag_closes_session) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  protocol::Error error;
+  error.code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::IdentityChanged));
+  error.fatal = false;  // 老对端/降级实现可能不带这个字段
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeError(error))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(session.last_error_code(), std::string("IDENTITY_CHANGED"));
+  CHECK(session.peer_bye());
+  CHECK_EQ(session.phase(), SessionPhase::Closed);
+  CHECK_EQ(CountCause(session, ReleaseCause::PeerError), static_cast<std::size_t>(2));
+}
+
+// 兼容口径：只有 code 的报文在 JSON 上与「只有 code 的 bye」无法区分，仍按 bye 处理。
+// 这条用例把那个决定钉住 —— 否则下一次有人「顺手收窄」bye 判据时，老对端的 bye 会被
+// 当成未知消息，回一条 VERSION_UNSUPPORTED 后两端互刷错误。
+TEST(peer_session_bare_code_message_is_still_bye) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  int errors_reported = 0;
+  session.SetErrorHandler([&errors_reported](const protocol::Error&) { ++errors_reported; });
+
+  CHECK_EQ(pair.a->SendMessage(SpanOf(std::string("{\"code\":\"done\"}"))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK(session.peer_bye());
+  CHECK_EQ(session.phase(), SessionPhase::Closed);
+  CHECK_EQ(session.errors_received(), std::uint64_t{0});
+  CHECK_EQ(errors_reported, 0);
+  CHECK_EQ(CountCause(session, ReleaseCause::Bye), static_cast<std::size_t>(2));
+  CHECK_EQ(session.dropped_messages(), std::uint64_t{0});
+}
+
 TEST(peer_session_input_without_grant_denied) {
   FakeClock clock;
   ConnectedPair pair = MakePair(clock);

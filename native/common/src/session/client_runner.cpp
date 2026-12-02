@@ -31,6 +31,7 @@
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
+#include "nycdesk/session/peer_error_report.hpp"
 #include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/transport/session_tls.hpp"
@@ -301,6 +302,12 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   session_config.local_role = protocol::Role::Client;
   session_config.auto_active = true;  // 兼容既有 smoke：不发 hello/start
   PeerSession session(channel, clock, session_config);
+
+  // session.error（id=10）：可继续的错误只上报，不结束会话（NYCD-87）。致命错误由
+  // 会话层先回调、再按 PeerError 结束，两条路径共用这一个上报点。
+  session.SetErrorHandler([&event_sink](const protocol::Error& error) {
+    ReportPeerError(event_sink, "client", error);
+  });
 
   // ---- 可视区切换驱动（schema_rev 22 验收）----
   //

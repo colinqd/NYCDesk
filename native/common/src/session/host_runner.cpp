@@ -30,6 +30,7 @@
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/camera_session.hpp"
 #include "nycdesk/session/camera_wire.hpp"
+#include "nycdesk/session/peer_error_report.hpp"
 #include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/transport/net.hpp"
@@ -2453,9 +2454,19 @@ Status RunHost(const HostConfig& config) {
   });
 
   session.SetReleaseHandler([&](const ReleaseEvent& event) {
-    const bool bye = event.cause == ReleaseCause::Bye;
-    release_all(bye ? "收到 Bye" : "通道静默/关闭",
-                bye ? input::ReleaseReason::SessionClosed : input::ReleaseReason::ChannelLost);
+    // 致命 session.error 与 bye 一样是「对端要求收工」：键必须放掉，但原因不是链路断了。
+    const bool peer_ended =
+        event.cause == ReleaseCause::Bye || event.cause == ReleaseCause::PeerError;
+    release_all(peer_ended ? "收到 Bye/致命错误" : "通道静默/关闭",
+                peer_ended ? input::ReleaseReason::SessionClosed
+                           : input::ReleaseReason::ChannelLost);
+  });
+
+  // session.error（id=10）：**可继续**的错误在这里只上报，不结束会话（NYCD-87）。
+  // 致命错误由会话层先回调、再按 PeerError 结束 —— 两件事分开，日志里才看得出
+  // 「对端报了错」与「会话因此结束」是同一条还是两条。
+  session.SetErrorHandler([&event_sink](const protocol::Error& error) {
+    ReportPeerError(event_sink, "host", error);
   });
 
   // 自适应目标的回报节拍（schema_rev 18）：1s 一次，且**只在自适应真的启用后**才发。

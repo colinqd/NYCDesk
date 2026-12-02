@@ -30,6 +30,7 @@
 // 平台差异（共享纹理 / 解码 / 验签）只在这个头里分派，主文件两个平台同形。
 #include "ffi_platform.hpp"
 
+#include "ffi_status.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/common/text.hpp"
 #include "nycdesk/input/local_input.hpp"
@@ -49,40 +50,20 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.17.0";
+constexpr char kVersionString[] = "1.18.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
 constexpr std::uint32_t kMaxTextBytes = 64u * 1024u;
 
+// 映射表本体在 ffi_status.hpp（constexpr，带全覆盖 static_assert）。这里只保留一条诊断：
+// ChainIncomplete 在本 ABI 上不可达，真出现说明调用方用错了 pin 口径，需要一行日志指向
+// 「证书链」而不是笼统的内部错误。
 int32_t ToFfi(Status status) noexcept {
-  switch (status) {
-    case Status::Ok:
-      return NYCDESK_OK;
-    case Status::InvalidArgument:
-      return NYCDESK_ERR_INVALID_ARGUMENT;
-    case Status::NotSupported:
-      return NYCDESK_ERR_UNSUPPORTED;
-    case Status::NotFound:
-      return NYCDESK_ERR_NOT_FOUND;
-    case Status::Timeout:
-      return NYCDESK_ERR_TIMEOUT;
-    case Status::IoError:
-      return NYCDESK_ERR_IO;
-    case Status::Internal:
-      return NYCDESK_ERR_INTERNAL;
-    case Status::Busy:
-      return NYCDESK_ERR_BUSY;
-    case Status::PinMismatch:
-      return NYCDESK_ERR_TLS_PIN_MISMATCH;
-    case Status::ChainIncomplete:
-      // 会话通道钉的是**自签叶子**，这个状态在本 ABI 上不可达；真到了这里说明调用方
-      // 用错了 pin 口径（把中间 CA 的 pin 传给了会话通道），按 Internal 终态上报，
-      // 不新增错误码（加码要动 ABI 次版本与 Dart 绑定，而这条路径今天没有消费方）。
-      std::fprintf(stderr, "ffi: 对端证书链不完整（TLS_CHAIN_INCOMPLETE）\n");
-      return NYCDESK_ERR_INTERNAL;
+  if (status == Status::ChainIncomplete) {
+    std::fprintf(stderr, "ffi: 对端证书链不完整（TLS_CHAIN_INCOMPLETE）\n");
   }
-  return NYCDESK_ERR_INTERNAL;
+  return nycdesk::ffi::StatusToFfi(status);
 }
 
 struct State;

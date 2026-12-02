@@ -433,6 +433,20 @@ target_link_libraries(common_fs_tests PRIVATE nycdesk_common)
 add_test(NAME file_ops COMMAND common_fs_tests --filter=file_ops)
 add_test(NAME media_bmp COMMAND common_fs_tests --filter=media_bmp)
 
+# ---------------------------------------------------------------------------
+# 会话层（PeerSession）：BYE / session.error 分类 / 租约 / 消息分派
+# ---------------------------------------------------------------------------
+# 同一份用例在 MinGW 的 nycdesk_tests 里已经跑着，但发布构建走 MSVC（/W4 与 -Wall 不是
+# 一套告警口径）。NYCD-87 修的正是「session.error 被当成 bye」这条分派判据，而分派链
+# 上没有一行是平台代码 —— 恰恰最需要两侧都跑：只在一侧绿，另一侧的行为就没人看见。
+add_executable(peer_session_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/peer_session_test.cpp)
+target_include_directories(peer_session_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(peer_session_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(peer_session_tests PRIVATE nycdesk_common)
+add_test(NAME peer_session COMMAND peer_session_tests --filter=peer_session)
+
 # 传文件期间输入/视频的劣化验收：与恢复用例共用 session_recovery_test 二进制
 # （同一套假采集后端 + StartHost），用 --only=interference 单独出一条 ctest 证据 ——
 # 这样既能在汇总里看见它自己的数字，又不必为它复制一份夹具（dup 门禁按文件比对）。
@@ -621,7 +635,8 @@ set_target_properties(nycdesk_ffi PROPERTIES OUTPUT_NAME nycdesk_ffi)
 # 链接导入库而不是 LoadLibrary：这样「Dart 绑定的符号是否真的导出」在链接期就被检查到。
 # 依赖 nycdesk_ffi 保证 DLL 与 exe 同目录（ctest 的 cwd 是 build/win_media）。
 add_executable(ffi_smoke_test tests/ffi_smoke_test.cpp)
-target_include_directories(ffi_smoke_test PRIVATE ${NYCDESK_FFI_DIR})
+# COMMON_INCLUDE：ffi_status.hpp 的全覆盖断言要看见 Status 枚举本体（与 .so 同一份头）。
+target_include_directories(ffi_smoke_test PRIVATE ${NYCDESK_FFI_DIR} ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(ffi_smoke_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(ffi_smoke_test PRIVATE nycdesk_ffi ncrypt)
 # ncrypt：第 0 段要枚举并清掉上次被强杀留下的自签身份容器（CNG 持久容器是每用户持久的，
