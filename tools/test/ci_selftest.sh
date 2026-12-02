@@ -2,8 +2,8 @@
 # NYCDesk CI 门禁自测 + 全量门禁
 #
 # 顺序（先证明门禁"能抓到违规"，再证明仓库"当前干净"）：
-#   1) python tools/ci/runall.py --selftest   -> 10 个违规夹具/场景必须 10/10 DETECTED
-#   2) python tools/ci/runall.py              -> dup / boundary / contract / secret / metrics 五行 PASS
+#   1) python tools/ci/runall.py --selftest   -> EXPECTED_FIXTURES 里每个违规夹具/场景都必须 DETECTED
+#   2) python tools/ci/runall.py              -> 全部门禁逐行 PASS（道数与清单见 runall.py --help）
 #
 # 用法：bash tools/test/ci_selftest.sh
 # 退出码：0 = 自测与门禁全绿；1 = 任一环节失败（细看上面输出）
@@ -20,14 +20,14 @@ echo "== 1/2 门禁自测（违规夹具反向断言） =="
 selftest_rc=$?
 
 echo
-echo "== 2/2 四道门禁（复制检测 / 模块边界 / 契约一致 / 规模复用率） =="
+echo "== 2/2 全部门禁（清单与顺序见 runall.py 的 GATES） =="
 "$PYTHON_BIN" tools/ci/runall.py
 gates_rc=$?
 
 echo
 echo "== 汇总 =="
-echo "selftest exit=${selftest_rc} (期望 0，7/7 DETECTED)"
-echo "gates    exit=${gates_rc} (期望 0，4 行 PASS)"
+echo "selftest exit=${selftest_rc} (期望 0，EXPECTED_FIXTURES 全中)"
+echo "gates    exit=${gates_rc} (期望 0，全部门禁逐行 PASS)"
 
 if [ "$selftest_rc" -ne 0 ] || [ "$gates_rc" -ne 0 ]; then
   echo "结果：FAIL"

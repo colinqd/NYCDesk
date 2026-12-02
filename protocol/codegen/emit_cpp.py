@@ -765,7 +765,9 @@ def _emit_dispatch(schema: model.Schema) -> list[str]:
     out: list[str] = []
     out.append("// ---- 统一分发（信封里的 MsgID 决定用哪条消息解码）----")
     out.append("")
-    out.append("// Message 是全部 22 条消息的统一载体。`std::variant` 保证「要么是某条消息，要么什么都不是」")
+    out.append(
+        f"// Message 是全部 {len(schema.messages)} 条消息的统一载体。`std::variant` 保证「要么是某条消息，要么什么都不是」"
+    )
     out.append("// 之外的第三种状态不存在——比 `void* + id` 少一类未定义行为。")
     out.append(f"using Message = std::variant<{alternatives}>;")
     out.append("")

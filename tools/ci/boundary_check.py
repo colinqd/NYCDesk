@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""门禁 2/4：模块边界检查（平台层纪律，零容忍）。
+"""门禁：模块边界检查（平台层纪律，零容忍）。
 
 五条规则（对应 DOC/plan/P0-implementation-tasks.md §1 A5 与评审结论 §3.4，规则 ⑤ 为 QA P2-② 补强）：
   ① 平台目录之间禁止互相引用（include/import 到另一个平台目录 = 违规）；

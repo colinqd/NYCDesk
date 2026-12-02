@@ -60,8 +60,8 @@ python protocol/codegen/gen.py
 # 2) 校验无漂移（CI 第一道）
 python protocol/codegen/gen.py --check
 
-# 3) 九道门禁（复制检测 / 模块边界 / common 同步 / 契约一致 / 扫描码三端一致 / 日志泄漏 /
-#    硬编码信任值 / 认证模式 / 规模复用率）
+# 3) 门禁（复制检测 / 模块边界 / common 同步 / 契约一致 / 扫描码三端一致 / 日志泄漏 /
+#    硬编码信任值 / 认证模式 / 规模复用率；道数与清单以 `python tools/ci/runall.py --help` 为准）
 python tools/ci/runall.py
 
 # 4) 门禁自测（EXPECTED_FIXTURES 里的违规夹具必须全部 DETECTED）

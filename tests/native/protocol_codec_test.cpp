@@ -1,4 +1,4 @@
-// 协议编解码单测：22 条消息 round-trip + 反例（缺必填、未知枚举、数值越界、未知键）。
+// 协议编解码单测：消息 round-trip + 反例（缺必填、未知枚举、数值越界、未知键）。
 //
 // 编解码代码本身由 protocol/codegen 生成（protocol_codec_gen.hpp），这个文件只验证**行为**。
 // 关键纪律：这里绝不手写第二份消息结构 —— 断言里出现的字段名都来自生成物的结构体成员。
@@ -271,8 +271,8 @@ TEST(protocol_codec_roundtrip_core_messages) {
 
 // session.text（id=12）与 session.input_stats（id=13）的编解码。
 //
-// 为什么必须补这两个：上面的 roundtrip 用例名叫「all_23_messages」，但从加
-// session.text 起它就没再覆盖新消息——名字声称覆盖全部，实际漏了两条。
+// 为什么必须补这两个：上面那个 roundtrip 用例（`protocol_codec_roundtrip_core_messages`，
+// 当年叫「all_23_messages」）从加 session.text 起就没再覆盖新消息——名字声称覆盖全部，实际漏了两条。
 // 漏掉的后果不是测试少一条，而是「文本/统计通道的字段名拼错」这类错误
 // 只能靠端到端跑真进程才发现。
 TEST(protocol_codec_roundtrip_text_and_input_stats) {
