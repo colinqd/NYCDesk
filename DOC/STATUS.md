@@ -1,8 +1,8 @@
 ---
 status: current
-as_of: 2026-11-25
+as_of: 2026-12-02
 owner: project-maintainer
-head_commit: 61119ec
+head_commit: 7af1db23
 scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得冒充当前状态
 ---
 
@@ -32,24 +32,52 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | E9 外部安全评审 | 🔶 BLOCKED-EXTERNAL | [e9-security-review-package.md](../reports/e9-security-review-package.md) | `24b7565` | 材料齐，缺评审方/窗口期/签字；解锁条件见 [p1-closeout-conditional.md](../coord/p1-closeout-conditional.md) |
 | A4 跨机 / E7-1809 真机 | ✅ 已闭环 | [A4](../reports/evidence/p1-lan-a4-cross/20261124-a4cross/)、[E7-1809](../reports/evidence/p1-e7/20261124-074410-1809/) | `24b7565` | 笔记本（现 192.168.110.91）已完成 A4 跨机与 1.2-legacy 验证；`.92` 不再作为依赖 |
 | 三平台互控（G4） | 🟡 W↔W 已验收（长稳 1 项红）；本轮界面优先（Android 主控 + Win 桌面） | [w-w 报告](../reports/g4-w-w.md)、[长稳报告](../reports/g4-longrun-w-w.md)、[RSS 根因报告](../reports/g4-longrun-rss-rootcause.md)、[G4A 界面证据](../reports/evidence/g4a/20261125/README.md)、[方向汇总](../reports/g4-longrun-deferred.md)、[spec](spec/w5-acceptance/spec.md)、[证据](../reports/evidence/w5-1/20261125/) | 工作区（W5 + G4A 界面批次，待提交） | `W↔W` 五段 e2e **PASS**（连接/画面/输入/断线重连/结束；**输入段判据已于 2026-11-26 更正**：这里的「输入 PASS」当时是 host 回显断言，不足以证明落点——落点已由 `tools/test/e2e/w_w_input_e2e.ps1` 复验 8/8（改坏后 3/8），详见 [w-w 报告 §4](../reports/g4-w-w.md)）；30 分钟长稳 **FAIL**（`host_rss_drift` 5.64% > 5%，其余 8 项 PASS）；根因已排查：私有字节平坦、工作集一次性裁剪，非泄漏，判定不变。用户 2026-11-25 优先级重排：Android 主控界面+功能与 Win 桌面界面已落（真机/构建双验证，详见 [G4A 证据](../reports/evidence/g4a/20261125/README.md)）；Android 被控端仅留图标、Win 内容（纹理上屏/常驻会话）后置；真机五段 e2e 与其余 4 方向仍 `DEFERRED`，不记绿 |
-
 | 真机验收（Android→Win / W↔W） | ✅ 2026-11-27 两条线全绿 | [Android 13/13](../reports/evidence/realdevice/20261127/android-control/summary.json)、[W↔W 8/8](../reports/evidence/realdevice/20261127/w-w/summary.json)、[方案](plan/NYCDesk-真机测试方案-2026-11-27.md) | 2026-11-27 | 真机 `M2012K10C`(A13/arm64) + Windows 1920×1080。**Android 主控→Win 被控 13/13**：点击 `clicks 0→1`/按钮 `OFF→ON`、滚轮 `0→3`、拖动 `102,69`、键盘 `nycdesk42`、注入时延 3.67 ms、31.1 fps、`applied=66 rejected=0`。**W↔W 8/8**：拖动 `120,80`、时延中位数 5.89 ms。本轮修复 3 个产品缺陷（真机 devtrust 不可用、空 keyring 前置检查挡死 devtrust、信令只发叶子致 `TLS_CHAIN_INCOMPLETE`）与 5 个驱动缺陷（ADB 掉线、%TEMP% 写入被沙箱拒、滚动复现致坐标错位、抢前台后立即注入打空、30fps 下 uiautomator 取不到几何）。**不记绿**：Linux 真机（无设备）、Android 被控端（未实现）、Android 会话通道 TLS（缺 PFX，本轮显式明文）、手机→host 单程时延（缺 `input_ack`） |
 | Linux 用户态（WSL2 Ubuntu-22.04） | ✅ 2026-11-27 A/B/C **10/10 全绿** | [汇总](../reports/evidence/wsl/20261127/wsl-summary.txt)、[Go 竞态日志](../reports/evidence/wsl/20261127/wsl-go-test.log)、[linux_media 日志](../reports/evidence/wsl/20261127/wsl-linux-media.log)、[跨平台日志](../reports/evidence/wsl/20261127/wsl-cross.log)、[证据目录](../reports/evidence/wsl/20261127/)、[方案 §8](plan/NYCDesk-真机测试方案-2026-11-27.md) | 2026-11-27 | 用户移除 `wsl.exe` 黑名单后全量跑通（PASS=10 FAIL=0 SKIP=0）。**A 信令**：`go test -race` 12 包全 `ok`（go1.22.12/Linux）；`signaling-linux` 真实进程监听 + healthz `{"devices":0,"sessions":0,"status":"ok"}`；`signtool ping` 过 TLS 1.3+CA+SPKI pin（服务端 `tls_session ver=1.3`）；明文被拒 `TLS_PLAINTEXT_REJECTED`。**B linux_media**：`run-ci.sh` 10 套件/30 用例/0 失败，真 Xvfb 抓帧 + 真 openh264（`encoder_name=openh264`、PSNR 71.17 dB、`level=x11_shm`）。**C 跨平台**：Windows `nycdesk_client.exe` 经 WSL 信令完成 register(`pair_code=252499`)/lookup/connect，`frames=30 bytes=802926 fps=10.4`，落盘 BMP 1920×1080 采样 1560 点 95 色亮度 1–255（非空帧），服务端 2 条 `tls_session`。顺带修 4 处脚本/环境缺陷：MSYS 改写 `/mnt` 路径、openh264 实为 CMake `REQUIRED`（改无 root `dpkg -x` 前缀）、`Start-Process` 被大小写重复代理键打死、GBK/UTF-8 与日志解码错位。**不记绿**：真实 GPU VA-API、真实屏 RandR、XTest 注入落到真实应用、真机 CPU 帧率时延（`BLOCKED-EXTERNAL`，需真 Linux 桌面机） |
+| 被控端生命周期归属（NYCD-92） | ✅ 已落并合入 | [docs/host-instance.md](../docs/host-instance.md)、[报告](../reports/NYCD-92-host-lifecycle.md)、[e2e](../apps/desktop_ui/test/host_instance_e2e_test.dart) | 2026-12-02（`7af1db23`） | 根因是「没有定义宿主归谁」：`Process.start` 在 Windows 上不建立父子生存期关系，壳退出后宿主成孤儿并握着生产锁。修法：宿主 `--parent-pid <pid>`（父进程消失 → 走**正常收工**：放锁、删记录、停采集，非强杀；Windows 等进程句柄，Linux 轮询 `/proc` 创建时刻且僵尸算结束）；桌面壳起宿主时传自己的 PID；`--parent-pid` 不进参数摘要（否则"同版本同配置"永远不成立）。界面进被控页即盘点，有宿主时给「PID/端口/启动时刻」+「接管它」（仅同版本同配置时出现，复用 `_adoptAfterHeld`）「停止它」。孤儿（无主人）不静默接管；"查不动"与"查到了坏结果"分开，前者不断言。e2e 判据是事实：宿主 exit 0 + 记录被删 + 下一位 `lock=acquired`。**未验证**：会话进行中父进程消失的端到端、Linux 全目标构建（WSL 缺 libva-dev） |
 
 ## 2. 当前数字（一次改全，不要各处各写）
 
 | 项 | 值 |
 |---|---|
-| 协议版本 | `protocol_version=2`、`schema_rev="9"` |
-| 消息数 | 25 = 13 会话（id 1–13，ID 12 = `session.text` 文本注入、ID 13 = `session.input_stats` 注入统计）+ 12 信令（id 101–112；rev 6 起 `signaling.register` 的 device 信息带 `displays` 屏表） |
-| 错误码 | 18（9 原始 + 9 新增：VERSION_UNSUPPORTED / PAIR_CODE_INVALID / PAIR_CODE_EXPIRED / RATE_LIMITED / ROLE_CONFLICT / GRANT_DENIED / CAPABILITY_UNSUPPORTED / LEASE_EXPIRED / IDENTITY_CHANGED） **2026-11-26**：ROLE_CONFLICT（START 与 active_direction 冲突，fatal=false）与 CAPABILITY_UNSUPPORTED（CONFIG 超出 QueryCaps 判据）已有真实产出点（`PeerSession::SendError`）；GRANT_DENIED / LEASE_EXPIRED 仍无产出点（`grant_required=false`，写了是死代码，TODO 记在 `peer_session.cpp`）。 |
-| 契约门禁项数 | 29（2026-11-26 新增 `input_consumer_fields`：消费端读废弃 `x`/`y` 判红，见 NYCD-19） |
-| ctest | MinGW 侧 **36/36**（2026-11-26 全部待合分支合并后复跑，含坐标一致性、`receive_sec` 配置与 `caps_policy` 用例）；`win_media` MSVC 侧 7 项（含 `ffi_smoke`、`device_identity`、`session_tls`）。可执行文件 2026-11-26 起静态链接 C++ 运行时，不再依赖 PATH 里的 libstdc++ |
-| 门禁 | **6/6**（2026-11-26 全部待合分支合并后复跑：原有 5 道门禁 + 第 6 道 scancode）；dup 6821/462783（1.47%，abs cap=6942 按 1.5% 推导，余量 121）；boundary 51/0；contract 29（schema_rev=9）；scancode 102 条期望 × dart 101 / vk 90 / evdev 91 / kotlin 20+97；secret 338/0；metrics reuse 0.7336；selftest 33/33（DETECTED） |
-| G4 矩阵 | `W↔W` e2e 五段 PASS；长稳 30 min 8/9（host RSS 5.64%）；其余 5 方向 DEFERRED。输入**落点**另有验收命令 `tools/test/e2e/w_w_input_e2e.ps1`（2026-11-26 实测 8/8）；它需要交互式桌面、会真实注入，**不进** `runall.py` |
-| 控制功能实测（2026-11-26 复盘） | Flutter **139/139**、Android **121/121**（`--rerun-tasks` 强制重跑）、native **310/310**、`smoke-text-e2e` **11/11**、门禁 **5/5**。控制清单 30 项真实完成度 **24/30**，剩余 6 项全为 UI 展示层。详见 [全项目复盘](NYCDesk-全项目复盘-2026-11-26.md) |
+| 协议版本 | `protocol_version=2`、`schema_rev=22`（`python protocol/codegen/gen.py --check`：12 个生成文件 up to date） |
+| 消息数 / 错误码 | 49 条消息、31 个错误码（`gen.py --check` 口径，2026-12-02 实测） |
+| 契约门禁项数 | 29（2026-12-02 复跑，`schema_rev=22`） |
+| ctest（2026-12-02 复跑） | MinGW 侧 **58/58**；`win_media` MSVC 侧 **25/25**（`/W4 /WX` 全量构建 0 告警）。构建与 `ctest` 命令见 [NYCD-92 报告](../reports/NYCD-92-host-lifecycle.md) |
+| 门禁（2026-12-02 复跑，合并 `7af1db23` 后） | **9/9 PASS**（dup / boundary / common_sync / contract / scancode / secret / trustpin / authgate / metrics）；`--selftest` **38/38 DETECTED**；dup **14444 / cap 14548**（余量 **104**，1.50% 比例制）、646 文件、input_digest `0668b9fd…`；metrics reuse **0.6968**、platform_loc **27782**。**余量 104 是黄色**：下一批开工前先抽公共段，不抬 cap |
+| Flutter（2026-12-02 复跑） | `flutter analyze` No issues；`flutter test -j 1` **540 通过 / 2 跳过**（跨进程 e2e 需要 `NYCDESK_HOST_E2E_EXE`，未给时跳过） |
+| Go（2026-12-02 复跑） | `cd server/signaling && go vet ./... && go test ./... -race -count=1` 全 `ok` |
+| Android | 2026-12-02 未复跑（该批次无 Kotlin/gateway 改动）；上一次实测口径仍是 2026-11-27 真机 13/13 |
+| Linux 用户态 | 2026-12-02 只做了 `parent_watch_linux.cpp` 的单文件 `-Werror` 编译 + WSL 行为验证；全目标构建 `BLOCKED-EXTERNAL`（WSL 缺 `libva-dev`，本机无 Docker） |
+| G4 矩阵（2026-11-26 口径，未复跑） | `W↔W` e2e 五段 PASS；长稳 30 min 8/9（host RSS 5.64%）；其余 5 方向 DEFERRED。输入**落点**另有验收命令 `tools/test/e2e/w_w_input_e2e.ps1`（2026-11-26 实测 8/8）；它需要交互式桌面、会真实注入，**不进** `runall.py` |
+| 控制功能实测（2026-11-26 复盘，未复跑） | Flutter **139/139**、Android **121/121**（`--rerun-tasks` 强制重跑）、native **310/310**、`smoke-text-e2e` **11/11**、门禁 **5/5**。控制清单 30 项真实完成度 **24/30**，剩余 6 项全为 UI 展示层。详见 [全项目复盘](NYCDesk-全项目复盘-2026-11-26.md) |
 
 ## 3. 下一批（按依赖，不并行抢写）
+
+### 3.0 当前批次（2026-12-02）
+
+**刚合入**：NYCD-92 宿主生命周期归属（`--parent-pid` 看门狗 + 界面可接管/停止 + 孤儿判定），
+main 到 `7af1db23`，已推到 origin。改写见 [docs/host-instance.md](../docs/host-instance.md)「生命周期归属」，
+证据见 [reports/NYCD-92-host-lifecycle.md](../reports/NYCD-92-host-lifecycle.md)。
+
+**下一步（按优先级；每条都给了可验证判据，别再开只有"已修复"字样的活）**：
+
+1. **会话进行中父进程消失的端到端**（NYCD-92 的唯一缺口）。现在只有代码路径
+   （`host_runner.cpp:2617` 检查 `stop_requested`）。做法：用会走 SRP 的测试客户端（`nycdesk_peer` 是起点）
+   连上带 `--parent-pid` 的宿主，杀父进程，断言 ①宿主 exit 0 ②`session.done` 出现 ③实例记录被删
+   ④目标窗口收到 `ReleaseAll`（按键必须真的被放掉，不能只看注入计数 —— NYCD-21 的教训）。
+2. **dup 余量回补**（当前 **104**，黄色）。抽 `apps/desktop_ui/test/controlled_page_test.dart` 与
+   `test/session_cpu_frame_test.dart` 共有的 `testWidgets + pump + 两条 expect` 样板到 `test/support/`，
+   目标余量 ≥ 400。**不许抬 cap、不许删断言。**
+3. **Linux 全目标构建 + ctest**（现在只有 `parent_watch_linux.cpp` 的单文件 `-Werror` 编译与 WSL 行为验证）。
+   WSL/CI 镜像补 `libva-dev` 后跑 `native/linux_media` 与 `native/host` 的 ctest。
+   `docs/linux-host.md` 的启动参数已在本批补上 `--parent-pid`（含"systemd 起的宿主不要带它"的说明）。
+4. **Android 回归门**：本次批次没动 Kotlin，`./gradlew :app:testDebugUnitTest --rerun-tasks` 未跑；
+   下一批任何 Android 改动之前必须先跑一次，别拿 11-27 的旧数字冒充。
+5. **仍然 `BLOCKED-EXTERNAL` / `DEFERRED`**（不是本批能推的）：E9 外部安全评审、剩余 4 方向真机 e2e、
+   生产 PKI pin 下发、长稳 30 min 的 RSS 判据裁定。
+
+### 3.1 历史（2026-11-26 口径，按依赖记录，勿再当"当前"）
 
 > **2026-11-26 复盘结论优先**：控制链路已完整，剩余缺口集中在「用户知不知道自己被拦了」。建议下一批按 [全项目复盘 §7](NYCDesk-全项目复盘-2026-11-26.md) 的 8 项顺序（约 6.7 人日，无架构变更）执行，其中 Q1/Q2/P2 三项为纯展示层、可一批完成。
 
