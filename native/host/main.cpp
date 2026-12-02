@@ -731,12 +731,31 @@ int main(int argc, char** argv) {
       serve_forever = true;
       continue;
     }
-    if (is("--parent-pid") && has_value) {
+    if (is("--parent-pid")) {
       // 只收正整数：0/负数/非数字都是"脚本拼错了"，静默当成"没有绑定"会让孤儿问题
       // 在下一个现场重新出现，而日志里看不出这次少了绑定。
-      const long value = std::strtol(argv[++index], nullptr, 10);
-      if (value <= 0 || value > 2147483647L) {
-        std::fprintf(stderr, "--parent-pid 需要正整数进程号，收到: %s\n", argv[index]);
+      //
+      // 三件事必须一起做对，否则事后都看不出来（2026-12-02 实测 `--parent-pid 7030abc`
+      // 被 `strtol` 静默吃成 7030，宿主转去观察一个**陌生**进程）：
+      //   1) 值必须整个是数字。带尾巴时绑到别的 pid 比"没绑定"更坏 —— 宿主会在一个
+      //      无关进程退出时收工，而日志里 `state=armed parent_pid=7030` 看起来一切正常；
+      //   2) 没有值不许静默降级成"没绑定"；
+      //   3) 0/负数照旧拒绝。
+      if (!has_value) {
+        std::fprintf(stderr, "--parent-pid 需要一个正整数进程号，但后面没有值\n");
+        return 2;
+      }
+      const char* text = argv[++index];
+      bool digits_only = text[0] != '\0';
+      for (const char* cursor = text; *cursor != '\0'; ++cursor) {
+        if (*cursor < '0' || *cursor > '9') {
+          digits_only = false;
+          break;
+        }
+      }
+      const long value = digits_only ? std::strtol(text, nullptr, 10) : 0;
+      if (!digits_only || value <= 0 || value > 2147483647L) {
+        std::fprintf(stderr, "--parent-pid 需要正整数进程号，收到: %s\n", text);
         return 2;
       }
       parent_pid = static_cast<int>(value);

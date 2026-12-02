@@ -60,7 +60,15 @@ TEST(platform_caps_vaapi_follows_render_node) {
     CHECK(probed != Status::Internal);
   } else {
     CHECK_EQ(probed, Status::NotSupported);
-    CHECK(std::string(ProbeDetail()) == std::string("no /dev/dri/renderD* node"));
+    // 「不能开」有两档，原因字符串必须分开：节点不存在（装驱动/没有 GPU 的方向）与
+    // 节点存在但当前用户打不开（加 render 组的方向）。2026-12-02 在 WSL 里实测撞到后者，
+    // 探测报的却是"没有节点"，照它去装驱动永远修不好。这两条断言让"说错方向"变成红灯。
+    const std::string detail = ProbeDetail();
+    if (nycdesk::linux_media::test_support::AnyRenderNodeExists()) {
+      CHECK(detail.find("not openable") != std::string::npos);
+    } else {
+      CHECK_EQ(detail, std::string("no /dev/dri/renderD* node"));
+    }
   }
 }
 
