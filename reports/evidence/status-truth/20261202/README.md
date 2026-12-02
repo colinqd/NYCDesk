@@ -2,7 +2,7 @@
 
 本目录只回答一件事：`DOC/STATUS.md` §1/§2 里那些数字，是哪一次、在哪棵树上跑出来的。
 
-- 树：`docs/status-truth-pass`，已合并 main `d21d9771`（合并提交见 `git log`）
+- 树：`docs/status-truth-pass`，已合并 main `e91e2510`（两次合并提交见 `git log`）
 - 时间：2026-12-02 11:29–12:00（+08:00）
 - 本轮**只改文档**（外加本目录的日志），没有改源码/生成物；`gen.py --check` 在改动前后都是 12 文件 up to date。
 
@@ -11,10 +11,10 @@
 | 项 | 命令 | 结果 | 日志 |
 |---|---|---|---|
 | 生成物 | `python protocol/codegen/gen.py --check` | `12 file(s) up to date (schema_rev=22, messages=49, errors=31)` | `gen-check.out` |
-| 门禁 | `python tools/ci/runall.py` | **9/9 PASS**：dup 14099/970519 cap 14558 余量 459、boundary 144/0、common_sync 63 vs 62、contract 29、scancode 102、secret 714/0、trustpin 426/0、authgate 808/38/16-16、metrics 0.697 | `runall.out` |
+| 门禁 | `python tools/ci/runall.py` | **9/9 PASS**：dup 14099/970779 cap 14562 余量 463、boundary 144/0、common_sync 63 vs 62、contract 29、scancode 102、secret 714/0、trustpin 426/0、authgate 808/38/16-16、metrics 0.6969、platform_loc 27804 | `runall.out` |
 | 门禁自测 | `python tools/ci/runall.py --selftest` | **38/38 DETECTED** | `selftest.out` |
 | MinGW ctest | `cmake --build --preset common-mingw-debug` + `ctest --test-dir build/ci/common-mingw-debug` | **58/58 passed**（39.9 s） | `mingw-ctest.log` |
-| MSVC ctest | `vcvars64` + `cmake -S native/win_media … -DNYCDESK_WIN_MEDIA=ON` + `ctest` | **25/25 passed**，构建 **0 告警**（`/W4 /WX`） | `msvc-ctest.log` |
+| MSVC ctest | `vcvars64` + `cmake -S native/win_media … -DNYCDESK_WIN_MEDIA=ON` + `ctest` | **25/25 passed**（103 s），构建 **0 告警**（`/W4 /WX`） | `msvc-ctest.log`（跑在合并 `d21d9771` 的树上；随后并入的 `e91e2510` 只动 `native/host` 与 `native/linux_media`，`win_media` 源码零改动） |
 | Go | `cd server/signaling && go vet ./... && go test ./... -race -count=1` | vet 无输出；14 个包 `ok`、0 FAIL（10 个包无测试文件） | `go-vet.log` / `go-test.log` |
 | 门禁编码稳定性 | `python tools/test/ci_encoding_test.py` | **FAIL**（三种编码口径都是）：脚本断言 `len(gates) == 5`，而 runall 已是 9 道。JSON 可解析、`exit=0` —— 测试过期，不是门禁红 | 见报告 §"发现" |
 

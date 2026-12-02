@@ -1,121 +1,121 @@
 Test project C:/Users/DHL/.capy/worktrees/jam_01M8TCNCAQ5C7QHDTFE28RRJ8D/repo/build/ci/common-mingw-debug
       Start  1: types
- 1/58 Test  #1: types ............................   Passed    0.04 sec
+ 1/58 Test  #1: types ............................   Passed    0.21 sec
       Start  2: black_frame
- 2/58 Test  #2: black_frame ......................   Passed    1.32 sec
+ 2/58 Test  #2: black_frame ......................   Passed    0.76 sec
       Start  3: capture_ladder
- 3/58 Test  #3: capture_ladder ...................   Passed    0.02 sec
+ 3/58 Test  #3: capture_ladder ...................   Passed    0.13 sec
       Start  4: fault_backoff
- 4/58 Test  #4: fault_backoff ....................   Passed    0.02 sec
+ 4/58 Test  #4: fault_backoff ....................   Passed    0.01 sec
       Start  5: display_map
- 5/58 Test  #5: display_map ......................   Passed    0.02 sec
+ 5/58 Test  #5: display_map ......................   Passed    0.01 sec
       Start  6: coordinate_cases
- 6/58 Test  #6: coordinate_cases .................   Passed    0.03 sec
+ 6/58 Test  #6: coordinate_cases .................   Passed    0.02 sec
       Start  7: frame_assembler
- 7/58 Test  #7: frame_assembler ..................   Passed    0.03 sec
+ 7/58 Test  #7: frame_assembler ..................   Passed    0.01 sec
       Start  8: session_state
- 8/58 Test  #8: session_state ....................   Passed    0.03 sec
+ 8/58 Test  #8: session_state ....................   Passed    0.01 sec
       Start  9: profile_config
- 9/58 Test  #9: profile_config ...................   Passed    0.02 sec
+ 9/58 Test  #9: profile_config ...................   Passed    0.01 sec
       Start 10: protocol_header
-10/58 Test #10: protocol_header ..................   Passed    0.02 sec
+10/58 Test #10: protocol_header ..................   Passed    0.04 sec
       Start 11: json
-11/58 Test #11: json .............................   Passed    0.07 sec
+11/58 Test #11: json .............................   Passed    0.03 sec
       Start 12: protocol_codec
-12/58 Test #12: protocol_codec ...................   Passed    0.06 sec
+12/58 Test #12: protocol_codec ...................   Passed    0.04 sec
       Start 13: caps_policy
-13/58 Test #13: caps_policy ......................   Passed    0.10 sec
+13/58 Test #13: caps_policy ......................   Passed    0.01 sec
       Start 14: scancode
-14/58 Test #14: scancode .........................   Passed    0.06 sec
+14/58 Test #14: scancode .........................   Passed    0.01 sec
       Start 15: framing
-15/58 Test #15: framing ..........................   Passed    0.04 sec
+15/58 Test #15: framing ..........................   Passed    0.01 sec
       Start 16: channel
-16/58 Test #16: channel ..........................   Passed    0.03 sec
+16/58 Test #16: channel ..........................   Passed    0.01 sec
       Start 17: color_convert
-17/58 Test #17: color_convert ....................   Passed    0.02 sec
+17/58 Test #17: color_convert ....................   Passed    0.01 sec
       Start 18: cursor_bake
-18/58 Test #18: cursor_bake ......................   Passed    0.04 sec
+18/58 Test #18: cursor_bake ......................   Passed    0.01 sec
       Start 19: frame_scale
-19/58 Test #19: frame_scale ......................   Passed    0.03 sec
+19/58 Test #19: frame_scale ......................   Passed    0.01 sec
       Start 20: viewport_crop
-20/58 Test #20: viewport_crop ....................   Passed    0.02 sec
+20/58 Test #20: viewport_crop ....................   Passed    0.01 sec
       Start 21: adaptive_rate
-21/58 Test #21: adaptive_rate ....................   Passed    0.03 sec
+21/58 Test #21: adaptive_rate ....................   Passed    0.01 sec
       Start 22: srp6a
-22/58 Test #22: srp6a ............................   Passed    2.74 sec
+22/58 Test #22: srp6a ............................   Passed    2.00 sec
       Start 23: srp_handshake
-23/58 Test #23: srp_handshake ....................   Passed    1.67 sec
+23/58 Test #23: srp_handshake ....................   Passed    1.20 sec
       Start 24: crypto_kdf
-24/58 Test #24: crypto_kdf .......................   Passed    0.06 sec
+24/58 Test #24: crypto_kdf .......................   Passed    0.03 sec
       Start 25: replay_window
-25/58 Test #25: replay_window ....................   Passed    0.02 sec
+25/58 Test #25: replay_window ....................   Passed    0.01 sec
       Start 26: pin_store
-26/58 Test #26: pin_store ........................   Passed    1.33 sec
+26/58 Test #26: pin_store ........................   Passed    1.26 sec
       Start 27: host_settings
-27/58 Test #27: host_settings ....................   Passed    0.20 sec
+27/58 Test #27: host_settings ....................   Passed    0.17 sec
       Start 28: verifier_store
-28/58 Test #28: verifier_store ...................   Passed    0.52 sec
+28/58 Test #28: verifier_store ...................   Passed    0.35 sec
       Start 29: input_pipeline
-29/58 Test #29: input_pipeline ...................   Passed    0.04 sec
+29/58 Test #29: input_pipeline ...................   Passed    0.01 sec
       Start 30: input_injector
-30/58 Test #30: input_injector ...................   Passed    0.02 sec
+30/58 Test #30: input_injector ...................   Passed    0.01 sec
       Start 31: keymap
-31/58 Test #31: keymap ...........................   Passed    0.04 sec
+31/58 Test #31: keymap ...........................   Passed    0.01 sec
       Start 32: video_wire
-32/58 Test #32: video_wire .......................   Passed    2.34 sec
+32/58 Test #32: video_wire .......................   Passed    2.26 sec
       Start 33: quality
-33/58 Test #33: quality ..........................   Passed    0.02 sec
+33/58 Test #33: quality ..........................   Passed    0.01 sec
       Start 34: input_grant
 34/58 Test #34: input_grant ......................   Passed    0.01 sec
       Start 35: peer_session
-35/58 Test #35: peer_session .....................   Passed    0.02 sec
+35/58 Test #35: peer_session .....................   Passed    0.04 sec
       Start 36: peer_media
-36/58 Test #36: peer_media .......................   Passed    0.02 sec
+36/58 Test #36: peer_media .......................   Passed    0.01 sec
       Start 37: transport_contract
 37/58 Test #37: transport_contract ...............   Passed    0.01 sec
       Start 38: viewer_contract
-38/58 Test #38: viewer_contract ..................   Passed    0.03 sec
+38/58 Test #38: viewer_contract ..................   Passed    0.05 sec
       Start 39: log_event
-39/58 Test #39: log_event ........................   Passed    0.02 sec
+39/58 Test #39: log_event ........................   Passed    0.01 sec
       Start 40: receive_sec
 40/58 Test #40: receive_sec ......................   Passed    0.01 sec
       Start 41: relay_prelude
-41/58 Test #41: relay_prelude ....................   Passed    0.04 sec
+41/58 Test #41: relay_prelude ....................   Passed    0.01 sec
       Start 42: capture_plan
 42/58 Test #42: capture_plan .....................   Passed    0.01 sec
       Start 43: frame_change
-43/58 Test #43: frame_change .....................   Passed    0.04 sec
+43/58 Test #43: frame_change .....................   Passed    0.03 sec
       Start 44: text_mask
 44/58 Test #44: text_mask ........................   Passed    0.02 sec
       Start 45: region_filter
-45/58 Test #45: region_filter ....................   Passed    0.02 sec
+45/58 Test #45: region_filter ....................   Passed    0.01 sec
       Start 46: session_control
-46/58 Test #46: session_control ..................   Passed    0.01 sec
+46/58 Test #46: session_control ..................   Passed    0.04 sec
       Start 47: file_transfer
-47/58 Test #47: file_transfer ....................   Passed    8.16 sec
+47/58 Test #47: file_transfer ....................   Passed    6.17 sec
       Start 48: send_queue
-48/58 Test #48: send_queue .......................   Passed    0.02 sec
+48/58 Test #48: send_queue .......................   Passed    0.01 sec
       Start 49: media_bmp
 49/58 Test #49: media_bmp ........................   Passed    0.03 sec
       Start 50: file_ops
-50/58 Test #50: file_ops .........................   Passed    0.05 sec
+50/58 Test #50: file_ops .........................   Passed    0.08 sec
       Start 51: all_suites
-51/58 Test #51: all_suites .......................   Passed   19.94 sec
+51/58 Test #51: all_suites .......................   Passed   17.16 sec
       Start 52: peer_args
-52/58 Test #52: peer_args ........................   Passed    0.02 sec
+52/58 Test #52: peer_args ........................   Passed    0.10 sec
       Start 53: unlock_protocol
-53/58 Test #53: unlock_protocol ..................   Passed    0.03 sec
+53/58 Test #53: unlock_protocol ..................   Passed    0.37 sec
       Start 54: unlock_control
-54/58 Test #54: unlock_control ...................   Passed    0.02 sec
+54/58 Test #54: unlock_control ...................   Passed    0.01 sec
       Start 55: unlock_client
-55/58 Test #55: unlock_client ....................   Passed    0.03 sec
+55/58 Test #55: unlock_client ....................   Passed    0.01 sec
       Start 56: unlock_keyfile
-56/58 Test #56: unlock_keyfile ...................   Passed    0.09 sec
+56/58 Test #56: unlock_keyfile ...................   Passed    0.05 sec
       Start 57: unlock_service_json
 57/58 Test #57: unlock_service_json ..............   Passed    0.01 sec
       Start 58: unlock_inject_guard
-58/58 Test #58: unlock_inject_guard ..............   Passed    0.02 sec
+58/58 Test #58: unlock_inject_guard ..............   Passed    0.01 sec
 
 100% tests passed, 0 tests failed out of 58
 
-Total Test time (real) =  39.86 sec
+Total Test time (real) =  33.08 sec

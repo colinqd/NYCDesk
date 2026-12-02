@@ -272,6 +272,20 @@ inline bool HasRenderNode() {
   return false;
 }
 
+// 有没有节点**文件**（不要求当前用户能打开）。与 [HasRenderNode] 差的那一档正是
+// 「节点在、但当前用户打不开」（WSL2 默认就是这样：renderD128 属 root:render，用户不在组里）。
+// 探测的原因字符串必须把这一档和「根本没有节点」分开报，所以断言也要能分开判。
+inline bool AnyRenderNodeExists() {
+  for (int index = 128; index < 192; ++index) {
+    char path[32] = {0};
+    std::snprintf(path, sizeof(path), "/dev/dri/renderD%d", index);
+    if (::access(path, F_OK) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // 「解回去对不对」这件事的完整判定：解码 → 尺寸 → 逐象限 → 整帧 PSNR。
 // 两个套件（编码器契约、引擎端到端）都走这一个函数：口径只写一次，谁也不会把
 // PSNR 门槛从 35 悄悄改成 30 却没人发现。

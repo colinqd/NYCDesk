@@ -16,6 +16,7 @@
 #include <va/va.h>
 #include <va/va_drm.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 
@@ -31,14 +32,29 @@ void NoteDetail(const char* text) noexcept {
   std::snprintf(g_detail, sizeof(g_detail), "%s", text == nullptr ? "" : text);
 }
 
+// 第一处"节点存在但打不开"的原因。errno 只有在这一层还有意义，往上走就丢了。
+char g_open_detail[160] = {0};
+
 // 找出第一个能用 O_RDWR 打开的 DRM render 节点。只试 renderD128..renderD191：
 // cardN 是显示节点的编号空间，用它做编码会在真机上拿到 EACCES/ENOSYS。
+//
+// 失败时把**真实原因**留在 [g_open_detail]：节点不存在（没 GPU / 驱动没装）与节点存在
+// 但打不开（当前用户不在 render 组 → EACCES）要的是两个完全相反的动作。2026-12-02 在
+// WSL 里实测撞到后者，`ls /dev/dri` 有 renderD128、探测却报"no /dev/dri/renderD* node"——
+// 照那句话去装驱动就永远修不好，而真相是 `usermod -aG render`。
 int OpenRenderNode(char* node, std::size_t capacity) noexcept {
+  g_open_detail[0] = '\0';
   for (int index = 128; index < 192; ++index) {
     std::snprintf(node, capacity, "/dev/dri/renderD%d", index);
     const int fd = ::open(node, O_RDWR | O_CLOEXEC);
     if (fd >= 0) {
       return fd;
+    }
+    // ENOENT 是"这个编号上就是没有节点"，属正常；其余（EACCES/EPERM/ENODEV…）都算
+    // "有节点但用不了"。只记第一处，够定位就行。
+    if (errno != ENOENT && g_open_detail[0] == '\0') {
+      std::snprintf(g_open_detail, sizeof(g_open_detail), "%s not openable: %s", node,
+                    std::strerror(errno));
     }
   }
   return -1;
@@ -62,7 +78,9 @@ Status ProbeVaapiEncoder() noexcept {
   char node[32] = {0};
   const int fd = OpenRenderNode(node, sizeof(node));
   if (fd < 0) {
-    NoteDetail("no /dev/dri/renderD* node");
+    // 原因由 OpenRenderNode 写好了：「没有节点」与「有节点但打不开」必须分开报，
+    // 否则排查方向会反（见该函数的注释）。
+    NoteDetail(g_open_detail[0] != '\0' ? g_open_detail : "no /dev/dri/renderD* node");
     return Status::NotSupported;
   }
 
