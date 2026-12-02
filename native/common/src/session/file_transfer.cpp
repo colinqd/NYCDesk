@@ -16,6 +16,7 @@
 #include "nycdesk/common/crc32c.hpp"
 #include "nycdesk/crypto/random.hpp"
 #include "nycdesk/crypto/sha2.hpp"
+#include "nycdesk/platform/file_ops.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/peer_session.hpp"
 
@@ -126,33 +127,23 @@ std::string ExtensionOf(const std::string& name) {
 
 class DiskPartFileSink final : public PartFileSink {
  public:
+  ~DiskPartFileSink() override { Close(); }
+
+  // 打开或创建 .part。续传起点**只能**来自这次打开：旧实现先 fs::exists+file_size
+  // 问大小、再 fstream 以 trunc 打开，于是「问大小」失败时被当成 0 字节，接着把
+  // 上一轮已经收到的内容截掉（那段 `&& !error` 在两条 STL 上都是死代码，见
+  // platform/file_ops.hpp 的说明）。现在只有一个系统调用，不存在两个答案。
   Status Open(const std::string& path, std::uint64_t* size) override {
     Close();
-    const fs::path target = PathFromUtf8(path);
-    std::error_code error;
+    std::FILE* file = nullptr;
     std::uint64_t existing = 0;
-    if (fs::exists(target, error) && !error) {
-      const std::uintmax_t file_size = fs::file_size(target, error);
-      if (error) {
-        return Status::IoError;
-      }
-      existing = static_cast<std::uint64_t>(file_size);
+    const Status opened =
+        platform::OpenFile(path, platform::FileOpenMode::ReadWrite, &file, &existing);
+    if (!IsOk(opened)) {
+      // 权限 / 被占用 / 未知：原样上抛。绝不当成「0 字节」继续写。
+      return opened;
     }
-    if (existing == 0) {
-      stream_.open(target, std::ios::binary | std::ios::out | std::ios::trunc);
-    } else {
-      stream_.open(target, std::ios::binary | std::ios::in | std::ios::out);
-    }
-    if (!stream_.is_open()) {
-      return Status::IoError;
-    }
-    if (existing != 0) {
-      stream_.seekp(static_cast<std::streamoff>(existing), std::ios::beg);
-      if (!stream_) {
-        stream_.close();
-        return Status::IoError;
-      }
-    }
+    file_ = file;
     if (size != nullptr) {
       *size = existing;
     }
@@ -160,25 +151,24 @@ class DiskPartFileSink final : public PartFileSink {
   }
 
   Status Write(ByteSpan data) override {
-    if (!stream_.is_open() || IsEmpty(data)) {
+    if (file_ == nullptr || IsEmpty(data)) {
       return Status::IoError;
     }
-    stream_.write(reinterpret_cast<const char*>(data.data), static_cast<std::streamsize>(data.size));
+    const std::size_t written = std::fwrite(data.data, 1, data.size, file_);
     // 每块 flush：磁盘满必须在**这一块**失败，而不是等到 Close 才露出一句"写失败"，
     // 那时已经白传了几十 MB。
-    stream_.flush();
-    if (!stream_) {
+    const bool flushed = std::fflush(file_) == 0;
+    if (written != data.size || !flushed) {
       return Status::IoError;
     }
     return Status::Ok;
   }
 
   void Close() override {
-    if (stream_.is_open()) {
-      stream_.flush();
-      stream_.close();
+    if (file_ != nullptr) {
+      std::fclose(file_);
+      file_ = nullptr;
     }
-    stream_.clear();
   }
 
   void Remove(const std::string& path) override {
@@ -188,8 +178,45 @@ class DiskPartFileSink final : public PartFileSink {
   }
 
  private:
-  std::fstream stream_;
+  std::FILE* file_{nullptr};
 };
+
+// 把 .part 改名到下载目录里一个**当前没被占用**的名字。成功时 *final_path 是最终路径。
+//
+// 为什么不能「先查名字、再改名」：fs::rename 在两个平台上都是静默替换，而查与改名
+// 之间用户可以新建同名文件——实测就是这么丢的（NYCD-86 报告里那条输出：
+// before=[user's own file] after=[freshly received bytes]）。这里把「名字空不空」
+// 交给改名本身回答：目标存在即 AlreadyExists，源文件不动，换下一个后缀即可。
+Status PlacePartFile(const std::string& directory, const std::string& name,
+                     const std::string& transfer_id, const std::string& part_path,
+                     std::string* final_path) {
+  const fs::path dir = PathFromUtf8(directory);
+  const std::string stem = StemOf(name);
+  const std::string extension = ExtensionOf(name);
+  for (int index = 0; index < 10000; ++index) {
+    const std::string candidate =
+        index == 0 ? name : stem + " (" + std::to_string(index) + ")" + extension;
+    const std::string target = PathToUtf8(dir / PathFromUtf8(candidate));
+    const Status moved = platform::MoveFileNoReplace(part_path, target);
+    if (IsOk(moved)) {
+      *final_path = target;
+      return Status::Ok;
+    }
+    if (moved != Status::AlreadyExists) {
+      // 权限 / 被占用 / 未知：别继续拿 9999 个后缀试同一个错误。
+      return moved;
+    }
+  }
+  // 9999 个同名文件之后不再尝试：带上 transfer_id 保证唯一且可追（transfer_id 是 hex+dash）。
+  // 仍然走「不覆盖」的改名：它也可能已被占用，那就如实失败，绝不覆盖。
+  const std::string fallback = PathToUtf8(dir / PathFromUtf8(stem + "-" + transfer_id + extension));
+  const Status moved = platform::MoveFileNoReplace(part_path, fallback);
+  if (!IsOk(moved)) {
+    return moved;
+  }
+  *final_path = fallback;
+  return Status::Ok;
+}
 
 }  // namespace
 
@@ -247,24 +274,6 @@ bool IsSafeFileName(std::string_view name) {
     return false;  // Windows 会静默去掉尾部空格/点，结果与日志里的名字不一致
   }
   return !IsReservedBaseName(StemOf(std::string(name)));
-}
-
-std::string ResolveUniquePath(const std::string& directory, const std::string& name,
-                              const std::string& transfer_id) {
-  const fs::path dir = PathFromUtf8(directory);
-  const std::string stem = StemOf(name);
-  const std::string extension = ExtensionOf(name);
-  std::error_code error;
-  for (int index = 0; index < 10000; ++index) {
-    const std::string candidate =
-        index == 0 ? name : stem + " (" + std::to_string(index) + ")" + extension;
-    const fs::path path = dir / PathFromUtf8(candidate);
-    if (!fs::exists(path, error)) {
-      return PathToUtf8(path);
-    }
-  }
-  // 9999 个同名文件之后不再尝试：带上 transfer_id 保证唯一且可追（transfer_id 是 hex+dash）。
-  return PathToUtf8(dir / PathFromUtf8(stem + "-" + transfer_id + extension));
 }
 
 void LogFileProgress(const char* direction, std::uint64_t done, std::uint64_t* reported) {
@@ -346,28 +355,34 @@ void WireFileTransferHandlers(PeerSession& session, FileTransferSender& sender,
 }
 
 Status HashFileSha256(const std::string& path, std::string* sha256_hex, std::uint64_t* size) {
-  std::ifstream stream(PathFromUtf8(path), std::ios::binary);
-  if (!stream.is_open()) {
-    return Status::NotFound;
+  std::FILE* file = nullptr;
+  std::uint64_t file_size = 0;
+  // 打不开时把原因原样上抛：这里以前一律 NotFound，于是「发送端没有读权限」
+  // 与「路径写错了」在用户那里长得一模一样（NYCD-86）。
+  const Status opened = platform::OpenFile(path, platform::FileOpenMode::Read, &file, &file_size);
+  if (!IsOk(opened)) {
+    return opened;
   }
   crypto::Sha256Hasher hasher;
   std::vector<std::uint8_t> buffer(1024u * 1024u);
   std::uint64_t total = 0;
-  for (;;) {
-    stream.read(reinterpret_cast<char*>(buffer.data()),
-                static_cast<std::streamsize>(buffer.size()));
-    const std::streamsize got = stream.gcount();
-    if (got <= 0) {
+  // 按打开时的字节数读满：这既是对端要校验的那一份内容，也避免「读数期间文件被追加」
+  // 变成哈希与实际发送长度不一致（多出来的字节本来也不在这次传输范围内）。
+  while (total < file_size) {
+    const std::uint64_t remaining = file_size - total;
+    const std::size_t want = static_cast<std::size_t>(
+        remaining < static_cast<std::uint64_t>(buffer.size()) ? remaining : buffer.size());
+    const std::size_t got = std::fread(buffer.data(), 1, want, file);
+    if (got == 0) {
       break;
     }
-    hasher.Update(MakeSpan(buffer.data(), static_cast<std::size_t>(got)));
+    hasher.Update(MakeSpan(buffer.data(), got));
     total += static_cast<std::uint64_t>(got);
-    if (stream.eof()) {
-      break;
-    }
-    if (!stream) {
-      return Status::IoError;
-    }
+  }
+  std::fclose(file);
+  if (total != file_size) {
+    // 读不满：介质错误，或者文件在读数期间被截短了。
+    return Status::IoError;
   }
   const crypto::Sha256Digest digest = hasher.Finish();
   if (sha256_hex != nullptr) {
@@ -396,11 +411,9 @@ Status FileTransferSender::Offer(const std::string& path, FileDirection directio
   if (state_ != State::Idle) {
     return Status::InvalidArgument;
   }
-  std::error_code error;
   const fs::path source = PathFromUtf8(path);
-  if (!fs::is_regular_file(source, error) || error) {
-    return Status::NotFound;
-  }
+  // 不再单独 fs::is_regular_file：它对权限/占用错误只会返回 false，于是「打不开」
+  // 被折叠成「不存在」。打开与分类都在 HashFileSha256 里一次做完。
   std::string hex;
   std::uint64_t size = 0;
   const Status hashed = HashFileSha256(path, &hex, &size);
@@ -744,35 +757,36 @@ void FileTransferReceiver::OnOffer(const protocol::FileOffer& offer) {
   }
 
   const std::string part_path = PathToUtf8(directory / PathFromUtf8(offer.name + ".part"));
-  std::uint64_t existing = 0;
-  if (fs::exists(PathFromUtf8(part_path), error) && !error) {
-    const std::uintmax_t file_size = fs::file_size(PathFromUtf8(part_path), error);
-    if (!error) {
-      existing = static_cast<std::uint64_t>(file_size);
-    }
-  }
-  if (existing > offer.size) {
-    // 比目标还大：上一轮的 .part 已经不可信（同一文件变小了），删掉从头来。
-    part_sink_->Remove(part_path);
-    existing = 0;
-  }
-  const std::uint64_t needed = offer.size - existing;
-  const fs::space_info space = fs::space(directory, error);
-  if (!error && space.available < needed) {
-    Reject(offer, protocol::FileRejectReason::NoSpace,
-           "not enough free space in the download directory");
-    return;
-  }
-
+  // 续传起点只有一个来源：打开那个句柄。这里以前先 fs::exists+file_size 探一次、
+  // 再 fstream 打开一次；探测失败被当成 0 字节，接着 trunc 把上一轮的进度截掉
+  // （而且那段 `&& !error` 在两条 STL 上都不会成立，是死代码）。
   std::uint64_t part_size = 0;
-  const Status opened = part_sink_->Open(part_path, &part_size);
+  Status opened = part_sink_->Open(part_path, &part_size);
   if (!IsOk(opened)) {
-    Reject(offer, protocol::FileRejectReason::NoSpace, "cannot open the temporary file");
+    RejectOpenFailure(offer, opened);
     return;
   }
   if (part_size > offer.size) {
+    // 比目标还大：上一轮的 .part 已经不可信（同一文件变小了），删掉从头来。
     part_sink_->Remove(part_path);
-    part_size = 0;
+    opened = part_sink_->Open(part_path, &part_size);
+    if (!IsOk(opened) || part_size != 0) {
+      RejectOpenFailure(offer, IsOk(opened) ? Status::IoError : opened);
+      return;
+    }
+  }
+  const std::uint64_t needed = offer.size - part_size;
+  // 空间不足报 NoSpace（用户动作 = 清磁盘/换目录）。fs::space 自己失败时**继续**：
+  // 拿不到剩余空间不等于没有空间，真不够会在每块 flush 上如实失败。
+  const fs::space_info space = fs::space(directory, error);
+  if (!error && space.available < needed) {
+    part_sink_->Close();
+    if (part_size == 0) {
+      part_sink_->Remove(part_path);  // 空 .part 不携带任何信息，不留残留
+    }
+    Reject(offer, protocol::FileRejectReason::NoSpace,
+           "not enough free space in the download directory");
+    return;
   }
 
   transfer_id_ = offer.transfer_id;
@@ -885,6 +899,17 @@ void FileTransferReceiver::Reject(const protocol::FileOffer& offer,
   Deliver(std::move(result));
 }
 
+void FileTransferReceiver::RejectOpenFailure(const protocol::FileOffer& offer, Status status) {
+  // wire 上只有五档原因（schema 生成，不许手加）。其中只有 Busy 表示「稍后重试可能成功」，
+  // 所以这里只保留这一个区分；具体状态写进本地 result 的 detail，别把
+  // 「没权限」继续报成「空间不足」——那会让用户去清磁盘（NYCD-86）。
+  const protocol::FileRejectReason reason = status == Status::Busy
+                                                 ? protocol::FileRejectReason::Busy
+                                                 : protocol::FileRejectReason::Denied;
+  Reject(offer, reason,
+         std::string("cannot open the temporary file: ") + StatusName(status));
+}
+
 void FileTransferReceiver::Abort(std::string_view reason) {
   if (state_ != State::Receiving) {
     return;
@@ -939,7 +964,8 @@ void FileTransferReceiver::Complete(const protocol::FileDone& done) {
     FileReceiveResult result;
     result.ok = false;
     result.name = name_;
-    result.error = "cannot re-read the temporary file for verification";
+    result.error = std::string("cannot re-read the temporary file for verification: ") +
+                   StatusName(hashed);
     Deliver(std::move(result));
     return;
   }
@@ -960,17 +986,17 @@ void FileTransferReceiver::Complete(const protocol::FileDone& done) {
     return;
   }
 
-  const std::string final_path = ResolveUniquePath(policy_.directory, name_, transfer_id_);
-  std::error_code error;
-  fs::rename(PathFromUtf8(part_path_), PathFromUtf8(final_path), error);
-  if (error) {
+  std::string final_path;
+  const Status placed =
+      PlacePartFile(policy_.directory, name_, transfer_id_, part_path_, &final_path);
+  if (!IsOk(placed)) {
     part_sink_->Remove(part_path_);
     state_ = State::Idle;
     FileReceiveResult result;
     result.ok = false;
     result.name = name_;
     result.size = size_;
-    result.error = "cannot rename the temporary file into place";
+    result.error = std::string("cannot place the temporary file: ") + StatusName(placed);
     Deliver(std::move(result));
     return;
   }

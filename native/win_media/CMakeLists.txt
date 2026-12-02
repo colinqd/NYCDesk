@@ -151,6 +151,8 @@ add_library(nycdesk_common STATIC
   # 设备标识派生（device_id / 日志用短指纹）：纯字符串，两端同一份；
   # host/client 的 main 直接调它，缺这一行同样是 LNK2019。
   ${NYCDESK_COMMON_DIR}/src/platform/device_identity_common.cpp
+  # 打开/改名的错误分类（NYCD-86）：file_transfer 与 bmp 都走它，缺这一行是 LNK2019。
+  ${NYCDESK_COMMON_DIR}/src/platform/file_ops.cpp
   # 宿主单实例的命名与元数据格式：host main 直接调它，少这一行就是 LNK2019。
   ${NYCDESK_COMMON_DIR}/src/platform/host_instance_meta.cpp
   # P1-5 会话端到端：媒体线上格式/BMP/画质指标；VideoReceiver 复用 FrameAssembler，
@@ -241,7 +243,9 @@ target_link_libraries(nycdesk_win_media
     # nycdesk_unlock_platform：本机助手服务的管道客户端（远程解锁）。它是 STATIC 且只被
     # 这个库用到，PUBLIC 是为了让两个薄壳与回环用例都拿到同一份定义。
     nycdesk_unlock_platform
-    d3d11 dxgi windowsapp user32 gdi32 shcore ole32 ws2_32
+    # imm32：ImmIsIME —— 前台挂着输入法时，注入的扫描码先进 IME 组合缓冲、此刻不出
+    # WM_CHAR；判断「这条键产不产字符」必须把这个事实算进去（见 input_win.cpp）。
+    d3d11 dxgi windowsapp user32 gdi32 shcore ole32 ws2_32 imm32
     # wtsapi32：会话锁状态观察（WTSRegisterSessionNotification / WTSQuerySessionInformation）。
     # 只有系统能回答「此刻这台机器的会话是不是锁着」——事件日志、LockApp 是否在跑都不算
     # （LockApp 可以常驻），所以这条依赖不能换成 user32 里的近似。
@@ -413,6 +417,21 @@ target_compile_options(pin_store_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
 # bcrypt：secure_file 的临时文件后缀走 random.cpp 的 BCryptGenRandom（同 file_transfer_tests）。
 target_link_libraries(pin_store_tests PRIVATE nycdesk_common bcrypt)
 add_test(NAME pin_store COMMAND pin_store_tests --filter=pin_store)
+
+# ---------------------------------------------------------------------------
+# OS 级文件原语与 BMP 的失败分类（NYCD-86）
+# ---------------------------------------------------------------------------
+# 这两份用例也只在 MinGW 侧跑过的话，「平台分类」这件事就又一次只有一半证据 ——
+# 而 file_ops.cpp 恰恰是 #if 分派的两份实现，MSVC 编的是另一条分支。
+add_executable(common_fs_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/file_open_test.cpp
+  ${NYCDESK_TEST_DIR}/media_bmp_test.cpp)
+target_include_directories(common_fs_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(common_fs_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(common_fs_tests PRIVATE nycdesk_common)
+add_test(NAME file_ops COMMAND common_fs_tests --filter=file_ops)
+add_test(NAME media_bmp COMMAND common_fs_tests --filter=media_bmp)
 
 # 传文件期间输入/视频的劣化验收：与恢复用例共用 session_recovery_test 二进制
 # （同一套假采集后端 + StartHost），用 --only=interference 单独出一条 ctest 证据 ——

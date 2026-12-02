@@ -52,12 +52,13 @@ inline constexpr std::uint64_t kStuckKeyTimeoutUs = 2'000'000;
 // 再早的字符早已不在焦点窗口里，留着只是让状态无界增长。
 inline constexpr std::size_t kInjectedTailChars = 4096;
 
-// session.text.covered_key 的去重窗口：一条 Key 帧与「它产生的那个字符」之间允许的最大间隔。
+// `session.text.covered_key` 的判据：**本会话内这个扫描码真的注入成功过**。
 //
-// 主控端在按键帧之后**立刻**发上屏文本，两者在路上只差几毫秒到几十毫秒；250ms 覆盖最坏的
-// 移动网络抖动。窗口不能开大：开大了会把「用户先按了 A，半秒后真的又打了一个 a（走文本通道）」
-// 也当成重复吞掉——宁可多一个字符，不可少一个字。
-inline constexpr std::uint64_t kKeyEchoWindowUs = 250'000;
+// 这里曾经有一个 250ms 的「窗口」（一条 Key 帧与它产生的那个字符之间允许的最大间隔）。
+// 那是启发式，不是事实：真实链路里 Key 帧与上屏文本之间没有上界——发送队列背压、一次
+// 重连、宿主侧一次 UIPI 重试，都会让两者相隔几百毫秒，而窗口一过这份副本就照打，远端
+// 于是多一个字符（用户报的「莫名其妙多一个 a」）。反过来，凭据对不上时宁可多发一个字符
+// 也不吞用户真打的字，所以判据只在「这条键确实注入过」这一个事实上成立。
 
 // `Input.modifiers` 的位定义（与 schema 字段注释 Ctrl/Alt/Shift/Meta 的顺序一致）。
 inline constexpr std::uint16_t kInputModifierCtrl = 0x0001;
@@ -141,6 +142,9 @@ class InputPipeline {
   /** 按 covered_key 判为「同一物理键的副本」而丢弃的文本条数（宿主侧自保计数，不上线）。 */
   std::uint64_t text_dedup_dropped() const noexcept { return text_dedup_dropped_; }
 
+  /** 键注入过、但平台说「当时不产字符」而保留文本的次数（同上，不上线）。 */
+  std::uint64_t text_kept_no_character() const noexcept { return text_kept_no_character_; }
+
  private:
   Status ApplyMove(const protocol::Input& in);
   Status DeliverPendingMove();
@@ -191,13 +195,29 @@ class InputPipeline {
   std::deque<std::uint8_t> injected_tail_;
   std::uint64_t text_units_deleted_{0};
 
-  // 最近一次**真注入成功**的按键：covered_key 的去重要拿它比对「这段上屏是不是这条键的副本」。
-  // 记「最近一条」而不是一张表：主控端发上屏时，最后一条 Key 帧就是产生这个字符的那条。
-  ScanCode last_key_code_{0};
-  std::uint64_t last_key_us_{0};
-  bool has_last_key_{false};
+  // 本会话内**真注入成功过**的按键（`ReleaseAll` 清空），连同当时的修饰键状态。
+  //
+  // 记**集合**而不是「最近一条」：covered_key 说的是「这段上屏是 0x1E 这个物理键的副本」，
+  // 而 0x1E 可能在本会话里注入过很多次。只记最近一条时，「按 A、再按 B、随后 A 的上屏
+  // 副本才到」就判不出来（最近一条是 B），副本照打，远端多一个字符。集合记的是事实：
+  // 这条键注入过没有，与它是不是「刚才那条」无关。
+  //
+  // 修饰键跟着一起记：判「这条键产不产字符」要按**当时的**修饰状态翻译（Ctrl/AltGr
+  // 会改变结果），事后再猜就只能猜。
+  struct InjectedKey {
+    ScanCode code{};
+    Modifiers modifiers{};
+  };
+  std::vector<InjectedKey> injected_keys_;
   std::uint64_t text_dedup_dropped_{0};
+  // 键注入过、但平台说「这条键在当时的布局下不产字符」（死键 / 输入法组合 / 无字符键）
+  // 而**保留**了文本那一份的次数。没有这个计数，「为什么这次多了一个字符」就只能靠猜。
+  std::uint64_t text_kept_no_character_{0};
   bool logged_text_dedup_{false};
+  bool logged_text_kept_{false};
+
+  void NoteInjectedKey(ScanCode code, Modifiers modifiers);
+  const InjectedKey* FindInjectedKey(ScanCode code) const noexcept;
 
   void NoteKeyDown(std::uint16_t code, std::uint64_t now_us);
   void NoteKeyUp(std::uint16_t code) noexcept;

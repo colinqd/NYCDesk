@@ -172,10 +172,9 @@ Status InputPipeline::Apply(const protocol::Input& in) {
       const Status status = backend_.Key(in.scan_code, in.down, ToModifiers(in.modifiers));
       if (IsOk(status)) {
         ++stats_.applied;
-        // 记下来给 covered_key 用：上屏文本到达时，靠它判「这段字符是不是这条键的副本」。
-        last_key_code_ = in.scan_code;
-        last_key_us_ = clock_.NowUs();
-        has_last_key_ = true;
+        // 记下来给 covered_key 用：上屏文本到达时，靠它判「这段字符是不是这条键的副本」
+        // （判据是本会话里这条键注入过，见 ApplyText 的注释）。
+        NoteInjectedKey(in.scan_code, ToModifiers(in.modifiers));
         // 只有真的注入成功才记账：被后端拒掉的 down 不会让系统进入「按住」状态。
         if (in.down) {
           NoteKeyDown(in.scan_code, clock_.NowUs());
@@ -199,8 +198,8 @@ Status InputPipeline::Apply(const protocol::Input& in) {
         // 文本尾巴同理：对端已经把这个会话的文本尾巴清掉了，再拿它算 replace_len
         // 只会去删下一个会话里跟它无关的字符。
         injected_tail_.clear();
-        // 全抬之后「最近按下的键」也不再是事实（远端已经没有任何键了），去重凭据一并作废。
-        has_last_key_ = false;
+        // 去重凭据一并作废：下一个会话的第一条文本不该跟上一个会话的按键扯上关系。
+        injected_keys_.clear();
       }
       return status;
     }
@@ -230,17 +229,40 @@ Status InputPipeline::ApplyText(const protocol::Text& text) {
   // WM_CHAR）。判据放在被控端是有意的 —— 只有这里知道那条 Key 帧**真的注入成功了**；
   // 客户端按帧边界猜，漏判就是远端多一个字符（用户看到的"莫名其妙多一个 a"），
   // 误判就是把用户真要的字吞掉。两者都不可接受，所以把事实留给能看见事实的一端。
-  if (text.covered_key != 0 && has_last_key_ && last_key_code_ == text.covered_key &&
-      last_event_us_ >= last_key_us_ && last_event_us_ - last_key_us_ <= kKeyEchoWindowUs) {
+  //
+  // 判据是两条事实，一条也不许换成时间窗口或「最近一条」：
+  //   1. **本会话里这个扫描码注入成功过** —— 客户端只在「落点里正好多出一个字符、且这一拍
+  //      有物理键走过扫描码通道」时才带 covered_key，所以带凭据的文本按构造就是副本。
+  //      上一版还要求它「是最近那一条、且在 250ms 内」，两个都不是事实：窗口一过（背压/
+  //      重连/重试）副本照打，中间夹了别的按键时凭据也对不上——两种情形都只剩「远端多一个
+  //      字符」这一个结果，正是用户报的那一个。
+  //   2. **那条键真的产出了字符** —— `SendInput` 收下不等于产出。死键在等第二个键、无字符键
+  //      （方向键 / F 键）、前台挂着输入法（键进了 IME 的组合缓冲）三种情形下，字符只在文本
+  //      通道那一份里；这时丢掉它就是吞用户真打的字。
+  const InjectedKey* injected =
+      text.covered_key != 0 ? FindInjectedKey(text.covered_key) : nullptr;
+  if (injected != nullptr && backend_.KeyProducesCharacter(injected->code, injected->modifiers)) {
     ++text_dedup_dropped_;
     if (!logged_text_dedup_) {
       logged_text_dedup_ = true;
       std::fprintf(stderr,
-                   "input: 上屏文本与 0x%X 的按键是同一物理键（%llums 内），已丢弃文本副本\n",
-                   static_cast<unsigned>(text.covered_key),
-                   static_cast<unsigned long long>((last_event_us_ - last_key_us_) / 1000));
+                   "input: 上屏文本与 0x%X 的按键是同一物理键（本会话已注入过且产出了字符），"
+                   "已丢弃文本副本\n",
+                   static_cast<unsigned>(text.covered_key));
     }
     return Status::Ok;
+  }
+  if (injected != nullptr) {
+    // 键注入过，但平台说它此刻不产字符（死键 / 输入法组合 / 无字符键）：保留文本那一份。
+    // 这个计数是「为什么这次多了一个字符」唯一的可观测依据，所以它必须存在。
+    ++text_kept_no_character_;
+    if (!logged_text_kept_) {
+      logged_text_kept_ = true;
+      std::fprintf(stderr,
+                   "input: 0x%X 的按键注入过，但平台说它此刻不产字符（死键/输入法/无字符键），"
+                   "这次保留文本那一份\n",
+                   static_cast<unsigned>(text.covered_key));
+    }
   }
 
   // 先落地挂起的移动：文本要注入到「当前焦点」，而焦点可能刚被一次点击改变。
@@ -420,11 +442,32 @@ Status InputPipeline::ReleaseAll(ReleaseReason why) {
   }
   // 会话/通道结束意味着下一条流可能从 seq=0 重新开始；重置窗口才不会全判 stale。
   // 去重凭据随释放一起作废：下一个会话的第一条文本不该跟上一个会话的按键扯上关系。
-  has_last_key_ = false;
+  injected_keys_.clear();
   if (why == ReleaseReason::SessionClosed || why == ReleaseReason::ChannelLost) {
     ResetSequenceWindow();
   }
   return status;
+}
+
+void InputPipeline::NoteInjectedKey(ScanCode code, Modifiers modifiers) {
+  // 同一扫描码只记一次：凭据问的是「这条键注入过没有」，记几遍都一样，而集合大小
+  // 因此被钉在「合法扫描码的种类数」上（<200），不会随会话长度增长。同一个键带不同
+  // 修饰键时保留第一次见到的记录：凭据只用来判「这条键注入过」，修饰键只参与「产不产
+  // 字符」的翻译，而带上不同的修饰键几乎只会把结果从「产字符」变成「不产」——那是
+  // 保守方向（保留文本），不会吞字。
+  if (FindInjectedKey(code) != nullptr) {
+    return;
+  }
+  injected_keys_.push_back(InjectedKey{code, modifiers});
+}
+
+const InputPipeline::InjectedKey* InputPipeline::FindInjectedKey(ScanCode code) const noexcept {
+  for (const InjectedKey& known : injected_keys_) {
+    if (known.code == code) {
+      return &known;
+    }
+  }
+  return nullptr;
 }
 
 void InputPipeline::NoteKeyDown(std::uint16_t code, std::uint64_t now_us) {

@@ -3,9 +3,14 @@
 # 每一条「方向」按五段串行验收（缺一不可）：
 #   1. 连接     —— peer --both 自连（TCP 建链 + 协议回声闭环）
 #   2. 画面     —— 既有 smoke-video-e2e.ps1（捕获/激励图 → 编码 → 分片 → 解码 → 质量断言）
-#   3. 输入     —— 既有 smoke-input-e2e.ps1（15 条确定性输入 → 回声 → 扫描码/坐标断言）
-#   4. 断线重连 —— 本脚本自带：host 被强杀后在同端口重启，client 的通道自动重连并继续收帧
-#   5. 正常结束 —— 以上各段退出码 0，且本脚本启动的子进程全部自然退出（无残留）
+#   3. 断线重连 —— 本脚本自带：host 被强杀后在同端口重启，client 的通道自动重连并继续收帧
+#   4. 正常结束 —— 以上各段退出码 0，且本脚本启动的子进程全部自然退出（无残留）
+#
+# 输入段**已删除**（2026-12-01）：原来它跑的是 smoke-input-e2e.ps1，而那套脚本靠
+# `--input-selftest` 往被控端前台窗口打真实的 A/左方向/小键盘回车 —— 一条注入路径，
+# 与 CREW「测试不许往真实桌面注入输入」直接冲突。三份注入型脚本与那个 CLI 入口一并删掉了
+# （规则见 docs/test-injection-gate.md）。输入通道的验收现在只在两处：native 单测（假后端，
+# 零注入）与 `--input-script` + `host --echo-input --echo-only` 的手动回放。矩阵不再声明覆盖输入。
 #
 # 为什么断线重连要自己写：既有脚本都只覆盖「一次建链到底」。而「链路断了能不能自己接回来」
 # 是矩阵验收的独立判据，必须看到 client 输出的 `reconnects>=1`，不能只看进程没崩。
@@ -132,18 +137,7 @@ if ($videoRc -eq 0) {
     Add-Stage 'video' 'FAIL' ("smoke-video-e2e rc={0}" -f $videoRc)
 }
 
-# -- 3. 输入 -------------------------------------------------------------------
-$input = Invoke-Native 'powershell' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $repoRoot 'tools\test\smoke-input-e2e.ps1'))
-$inputLog = $input.text
-$inputRc = $input.rc
-Write-Evidence 'stage3-input.out' $inputLog
-if ($inputRc -eq 0) {
-    Add-Stage 'input' 'PASS' 'smoke-input-e2e PASS'
-} else {
-    Add-Stage 'input' 'FAIL' ("smoke-input-e2e rc={0}" -f $inputRc)
-}
-
-# -- 4. 断线重连 ---------------------------------------------------------------
+# -- 3. 断线重连 ---------------------------------------------------------------
 function Start-Captured([string]$Exe, [string[]]$Arguments) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $Exe
@@ -183,7 +177,7 @@ New-Item -ItemType Directory -Force -Path $mediaDir | Out-Null
 $bmpPath = Join-Path $mediaDir 'pattern.bmp'
 if (-not (Test-Path -LiteralPath $bmpPath)) {
     $make = Invoke-Native $probeExe @('--make-bmp', $bmpPath)
-    Write-Evidence 'stage4-make-bmp.out' $make.text
+    Write-Evidence 'stage3-make-bmp.out' $make.text
     if ($make.rc -ne 0) {
         Add-Stage 'reconnect' 'FAIL' ("生成激励图失败 rc={0}" -f $make.rc)
     }
@@ -227,13 +221,13 @@ try {
             if (-not $exited) { Stop-Quiet $client }
             $clientOut = $clientOutTask.Result
             $clientErr = $clientErrTask.Result
-            Write-Evidence 'stage4-reconnect-client.out' ($clientOut + "`n---- stderr ----`n" + $clientErr)
-            Write-Evidence 'stage4-reconnect-hostA.out' $hostAOutTask.Result
+            Write-Evidence 'stage3-reconnect-client.out' ($clientOut + "`n---- stderr ----`n" + $clientErr)
+            Write-Evidence 'stage3-reconnect-hostA.out' $hostAOutTask.Result
             if ($hostB.WaitForExit(20000)) {
-                Write-Evidence 'stage4-reconnect-hostB.out' $hostB.StandardOutput.ReadToEnd()
+                Write-Evidence 'stage3-reconnect-hostB.out' $hostB.StandardOutput.ReadToEnd()
             } else {
                 Stop-Quiet $hostB
-                Write-Evidence 'stage4-reconnect-hostB.out' $hostB.StandardOutput.ReadToEnd()
+                Write-Evidence 'stage3-reconnect-hostB.out' $hostB.StandardOutput.ReadToEnd()
             }
 
             $clientRc = -1
@@ -265,7 +259,7 @@ finally {
     Stop-Quiet $hostB
 }
 
-# -- 5. 正常结束 ---------------------------------------------------------------
+# -- 4. 正常结束 ---------------------------------------------------------------
 $leftover = @(Get-Process -Name 'nycdesk_host', 'nycdesk_client', 'nycdesk_peer' -ErrorAction SilentlyContinue)
 if ($leftover.Count -eq 0) {
     Add-Stage 'clean_exit' 'PASS' '无残留 nycdesk_* 进程'

@@ -141,6 +141,18 @@ class InputInjector {
     return text_queue_.size();
   }
 
+  // 会话线程：现在能不能发文本帧（输入队列必须已经排空）。
+  //
+  // 为什么需要这条约束：两条通道各有独立队列，发送循环也是两个。输入队列因为背压
+  // 停在队首时，文本循环照样把文本发出去 —— 被控端于是「先看到上屏的字符、再看到那条
+  // Key 帧」，两条路各打一次，用户看到的是多一个字符。跨通道的顺序只能靠发送端保证，
+  // 而被控端手里没有「这条文本是不是那条键的副本」以外的任何凭据（去重靠 covered_key，
+  // 那是补丁，不是顺序）。
+  bool TextMayProceed() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return queue_.empty();
+  }
+
  private:
   static bool IsToggle(const protocol::Input& event) {
     return event.kind == protocol::InputKind::MouseButton ||

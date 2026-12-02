@@ -313,8 +313,27 @@ nycdesk::protocol::Text MakeText(const char* utf8) {
   return event;
 }
 
-TEST(input_injector_text_seq_is_independent_of_input_seq) {
+// 文本不许越过仍在队列里的按键帧。
+//
+// 两条通道各自有队列、各有发送循环：输入队首因为背压（Busy）停住时，文本循环照样把
+// 文本发出去，被控端就会「先上屏、后落键」，同一个字符出现两次。这里的断言是发送端
+// 唯一能保证的跨通道顺序事实：输入队列没排空，文本就不许发。
+TEST(input_injector_text_waits_for_pending_input) {
   InputInjector injector;
+  CHECK(injector.PushText(MakeText("a")));
+  // 空输入队列：文本可以发（正常输入之后紧跟的上屏文本）。
+  CHECK(injector.TextMayProceed());
+
+  injector.Push(MakeKey(0x001E, true));
+  // 队列里还压着一条按键帧（发送端没确认发出去）：文本必须等。
+  CHECK(!injector.TextMayProceed());
+
+  (void)Drain(&injector);  // 模拟「这一拍把输入发完了」
+  CHECK(injector.TextMayProceed());
+  CHECK_EQ(injector.text_pending(), 1u);  // 等待期间文本一条都没丢
+}
+
+TEST(input_injector_text_seq_is_independent_of_input_seq) {  InputInjector injector;
   // 先塞几条输入，把输入 seq 推到 3。
   injector.Push(MakeMove(1));
   injector.Push(MakeMove(2));

@@ -1,4 +1,4 @@
-# 测试与工具不许向用户桌面注入输入（2026-11-30 定）
+# 测试与工具不许向用户桌面注入输入（2026-11-30 定，2026-12-01 补齐 CLI）
 
 ## 规则
 
@@ -37,9 +37,31 @@ grep -rn "SendInput\|keybd_event\|mouse_event" native/win_media/tests tests tool
 `native/unlock_service/{inject_win,helper_win}.cpp`（解锁时真打口令）是**产品能力**，保留；
 但它们必须有显式入口与闸门，并且在文档里写清什么情况下闸门会被绕过。
 
-## 相关
+被控端的注入闸门现在是三道，缺一不注入：CLI 的 `--allow-input`、进程环境 `NYCDESK_ALLOW_INJECT=1`、
+以及平台层 `WinInput::Send()` 里的同一判断。桌面壳走被控模式时由 `controlled_host.dart` 两样一起给
+（用户关掉「允许远程输入」就两样都不给）。`--echo-only` 的测试宿主根本不创建输入后端。
 
-- `docs/input-selftest.md`：CLI 侧 `--input-selftest` 的护栏（环境变量开闸 + 回声门）。那是产品
-  CLI 的一次性自检，不是测试套件；它保留闸门，因为用户可能真的要用它验链路。
+## 2026-12-01 补齐：CLI 侧也删了
+
+上一版留了一个例外：`nycdesk_client --input-selftest`（产品 CLI 的一次性自检）靠 `NYCDESK_ALLOW_INJECT=1`
+加「对端必须有回声」两道闸门活着。它固定发 **9 条绝对 MouseMove + scan 0x1E（`A`）+ 左方向 + 小键盘回车**，
+也就是说：**这是仓库里唯一会往当前焦点窗口打出一个 `a` 的入口**，而用户报的正是「莫名其妙多一个 a」。
+「加了两道闸门」不等于「它不是注入路径」——闸门由人打开，而事故不需要两次。
+
+| 位置 | 删掉的 | 为什么 |
+|---|---|---|
+| `native/client/main.cpp` | `--input-selftest`、`--input-echo-wait`、`SendSelftest`（含固定的 `A`/左方向/小键盘回车载荷）、它的环境闸门与 `exit 3` 映射 | 唯一会打出一个 `a` 的入口；加闸门留着的坏路径仍然是坏路径 |
+| `tools/test/smoke-input-e2e.ps1` | 整个脚本 | 只服务 `--input-selftest`；而且自 2026-11-30 起本来就跑不动（没设 `NYCDESK_ALLOW_INJECT` → 客户端 `exit 2`） |
+| `tools/test/smoke-relay-e2e.sh` | 整个脚本 | 同上（中继路径下的同一套自检断言） |
+| `tools/lan-test/a4-cross-runner.ps1` | 整个脚本 | 同上（跨机方向） |
+| `tools/test/matrix/run_matrix.ps1` | 输入段（第 3 段）与它的证据文件命名 | 它调的就是上面那个脚本。矩阵现在**不再声明**覆盖输入通道 |
+| `docs/input-selftest.md` | 整个文件 | 描述的是一个已不存在的开关 |
+
+留下的输入通道验收，只有两处是**不会注入**的：native 单测（假后端，零 OS 调用）与
+`--input-script` / `--text-script` 对 `host --echo-input --echo-only` 的手动回放（回声宿主没有注入后端）。
+`--input-script` / `--text-script` 仍要求 `NYCDESK_ALLOW_INJECT=1`：它们能对**真实**宿主发键，
+这是它比自检更宽的一面，后续要么一起删、要么换成「只发给回声宿主」的事实闸门（报 Captain 待定）。
+
+## 相关
 - 事故链：2026-11-30 的「幽灵 a」绕了五轮（bench → SYSTEM 服务 → 托盘脚本 → ctest 真实投递层 →
   Android 注册失败），每一轮都在处理表面。**同一个症状第二次出现时，停止打补丁，回头做归因。**

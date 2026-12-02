@@ -332,11 +332,6 @@ count = 1
 why = "HIL 探针在隔离网段直连宿主，配对码没有意义"
 
 [[authgate.allow]]
-path = "tools/lan-test/a4-cross-runner.ps1"
-count = 5
-why = "A4 跨机连通性实验只看通道通不通，故意不带身份"
-
-[[authgate.allow]]
 path = "tools/test/android-control-e2e.md"
 count = 1
 why = "文档里的命令示例展示这个旗标的正确用法与风险提示"
@@ -385,11 +380,6 @@ why = "手工排查脚本，现场临时放行是它的用途"
 path = "tools/test/matrix/run_matrix.ps1"
 count = 1
 why = "矩阵跑测要覆盖「不认证」这一组合，否则配置矩阵缺一格"
-
-[[authgate.allow]]
-path = "tools/test/smoke-input-e2e.ps1"
-count = 1
-why = "输入冒烟只验键鼠链路是否通，身份与它的判定无关"
 
 [[authgate.allow]]
 path = "tools/test/smoke-text-e2e.sh"

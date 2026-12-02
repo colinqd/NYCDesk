@@ -1,0 +1,59 @@
+// OS 级文件操作：带原因分类的「打开」与「不覆盖」的改名。
+//
+// 为什么这一层必须存在（NYCD-86 的根因，2026-12-02 实测）：
+//   `std::filesystem::exists(path, ec)` 在 MinGW（libstdc++ 16）与 MSVC（14.44）上
+//   **都不会报告错误**——不存在的名字、路径中段是普通文件、目标被别的进程独占、
+//   DACL 拒绝读属性，四种状态一律 `ec == 0` 且返回 false。于是
+//   `if (fs::exists(p, ec) && !error)` 里的 `&& !error` 是**死代码**：它看起来在处理
+//   「查不出来」，实际一次也没执行过。
+//   `fs::file_size` 会带 errno 级别的错误码，但它在 Windows 上来自目录项而不是打开
+//   句柄——权限位与共享冲突都不参与判断，所以「有权限」「被占用」「不存在」它分不开。
+//   结论：**文件状态不能问 std::filesystem 要，只能问操作系统要**。
+//
+// 契约（调用方必须遵守，否则这件事又会被折叠回去）：
+//   * NotFound      —— 操作系统明确回答「这个名字不存在」。只有这一档可以当成「没有」。
+//   * AccessDenied  —— 名字在，当前用户没权限。
+//   * Busy          —— 名字在，被别的进程占用；稍后重试可能成功。
+//   * IoError       —— 其余一切（中段不是目录、介质错误、认不出的错误码）。
+//   四档**不许互相折叠**，尤其不许把后三档折叠成 NotFound：那会让续传从头开始、
+//   让落盘覆盖用户同名文件、让日志把权限问题说成「文件不见了」。
+
+#ifndef NYCDESK_PLATFORM_FILE_OPS_HPP_
+#define NYCDESK_PLATFORM_FILE_OPS_HPP_
+
+#include <cstdint>
+#include <cstdio>
+#include <string>
+
+#include "nycdesk/common/status.hpp"
+
+namespace nycdesk {
+namespace platform {
+
+enum class FileOpenMode : std::uint8_t {
+  // 只读；不存在即 NotFound。
+  Read,
+  // 读写；不存在则创建，已存在则**保留内容**，并把写位置放到末尾（= *size）。
+  ReadWrite,
+};
+
+// 打开一个二进制文件。成功时 *file 有效（调用方负责 fclose），*size 是**打开那一刻**
+// 的字节数：续传的起点只能从这里取。
+// 为什么要从打开的句柄取大小，而不是先 stat 再 open：两次系统调用之间别的进程可以
+// 换掉或截断这个文件，而「续传起点」与「实际写入位置」必须是同一个事实。
+// 失败时 *file 不被改动，返回值是四档之一（见文件头契约）。
+Status OpenFile(const std::string& path, FileOpenMode mode, std::FILE** file,
+                std::uint64_t* size);
+
+// 把 from 改名成 to。to 已存在时返回 AlreadyExists，**两个文件都不动**。
+// 为什么不用 fs::rename：它在两个平台上都是「静默替换」
+// （Windows = MoveFileExW(MOVEFILE_REPLACE_EXISTING)，POSIX = rename(2)），
+// 于是「先看名字空不空、再改名」中间那一瞬间用户新建的同名文件会被覆盖——
+// 实测就是这么丢的（见 NYCD-86 报告）。落盘必须用「目标存在即失败」的原语，
+// 由调用方换下一个候选名，于是名字的占用与否由**改名本身**回答，不再有窗口。
+Status MoveFileNoReplace(const std::string& from, const std::string& to);
+
+}  // namespace platform
+}  // namespace nycdesk
+
+#endif  // NYCDESK_PLATFORM_FILE_OPS_HPP_
