@@ -45,6 +45,7 @@
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "session_probe.hpp"
 
 namespace {
 
@@ -252,15 +253,8 @@ class TempTree {
 // 等宿主自己退出，同时推进客户端通道（理由见调用点的注释）。
 bool WaitHostExitWhileTicking(ChildProcess& host, nycdesk::transport::Channel& channel,
                               nycdesk::Clock& clock, unsigned timeout_ms, int* code) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-  while (std::chrono::steady_clock::now() < deadline) {
-    (void)channel.Tick(clock.NowUs() / 1000u);
-    if (host.WaitExit(0, code)) {
-      return true;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
-  return false;
+  return nycdesk::test::PumpUntil(channel, clock, timeout_ms,
+                                  [&host, code]() { return host.WaitExit(0, code); });
 }
 
 std::vector<std::string> InstanceRecords(const std::string& dir) {
@@ -352,29 +346,17 @@ TEST(host_parent_gone_releases_keys_mid_session) {
   std::snprintf(endpoint.host, sizeof(endpoint.host), "%s", "127.0.0.1");
   endpoint.port = static_cast<std::uint16_t>(port);
   nycdesk::transport::Socket* raw_socket = nullptr;
-  const Status dialed = nycdesk::transport::Dial(endpoint, 5000, &raw_socket);
+  const Status dialed = nycdesk::test::DialWithRetry(endpoint, 5000, &raw_socket);
   CHECK(IsOk(dialed) && raw_socket != nullptr);
   if (!IsOk(dialed) || raw_socket == nullptr) {
     return;
   }
-  nycdesk::transport::ChannelConfig channel_config;
-  std::unique_ptr<nycdesk::transport::Channel> channel =
-      nycdesk::transport::MakeConnectedChannel(
-          std::unique_ptr<nycdesk::transport::Socket>(raw_socket), channel_config, clock);
-  // MakeConnectedChannel 的语义是"已建链"（初始即 Open）。这里不用 client_runner 的
-  // WaitForSessionOpen：那条入口会把平台 TLS 提供者拖进本目标（MinGW 侧没有它），
-  // 而本用例走明文会话——与它要验的生命周期无关。
-  bool open = false;
-  for (int attempt = 0; attempt < 500; ++attempt) {
-    if (channel->state() == nycdesk::transport::ChannelState::Open) {
-      open = true;
-      break;
-    }
-    (void)channel->Tick(clock.NowUs() / 1000u);
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
-  CHECK(open);
-  if (!open) {
+  // 不用 client_runner 的 WaitForSessionOpen：那条入口会把平台 TLS 提供者拖进本目标
+  // （MinGW 侧没有它），而本用例走明文会话——与它要验的生命周期无关。
+  std::unique_ptr<nycdesk::transport::Channel> channel = nycdesk::test::MakeOpenChannel(
+      std::unique_ptr<nycdesk::transport::Socket>(raw_socket), clock);
+  CHECK(channel != nullptr);
+  if (channel == nullptr) {
     return;
   }
   const nycdesk::session::SrpOutcome handshake =
@@ -398,16 +380,13 @@ TEST(host_parent_gone_releases_keys_mid_session) {
   CHECK_EQ(static_cast<int>(pressed), static_cast<int>(Status::Ok));
 
   bool arrived = false;
-  const auto press_deadline =
-      std::chrono::steady_clock::now() + std::chrono::milliseconds(kPressTimeoutMs);
-  while (std::chrono::steady_clock::now() < press_deadline) {
-    (void)channel->Tick(clock.NowUs() / 1000u);
+  nycdesk::test::PumpUntil(*channel, clock, kPressTimeoutMs, [&arrived, &record_path, expect_down]() {
     if (Contains(ReadTextFile(record_path), expect_down)) {
       arrived = true;
-      break;
+      return true;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
+    return false;
+  });
   CHECK(arrived);
   if (!arrived) {
     return;
@@ -458,15 +437,8 @@ TEST(host_parent_gone_releases_keys_mid_session) {
 
   // 会话确实是被"收工"结束的，不是客户端先走：宿主退出后客户端这一侧会看到通道关闭。
   // 它不是四个断言之一（客户端先走时同样会关），但能排除"宿主退出时其实早就没会话了"。
-  bool closed = false;
-  const auto close_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
-  while (std::chrono::steady_clock::now() < close_deadline) {
-    (void)channel->Tick(clock.NowUs() / 1000u);
-    if (channel->state() == nycdesk::transport::ChannelState::Closed) {
-      closed = true;
-      break;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
+  const bool closed = nycdesk::test::PumpUntil(*channel, clock, 5000, [&channel]() {
+    return channel->state() == nycdesk::transport::ChannelState::Closed;
+  });
   CHECK(closed);
 }
