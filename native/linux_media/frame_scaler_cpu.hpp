@@ -21,22 +21,18 @@
 #include <cstdint>
 #include <vector>
 
-#include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/media/frame_scaler.hpp"
 
 namespace nycdesk {
 namespace media {
 
-class CpuFrameScaler final : public FrameScaler {
+class CpuFrameScaler final : public FrameScalerBase {
  public:
-  CpuFrameScaler() = default;
-  CpuFrameScaler(const CpuFrameScaler&) = delete;
-  CpuFrameScaler& operator=(const CpuFrameScaler&) = delete;
   ~CpuFrameScaler() override;
-
-  Status Scale(const std::uint8_t* src, std::uint32_t src_width, std::uint32_t src_height,
-               std::uint32_t src_stride, const SourceRegion& region, std::uint32_t out_width,
-               std::uint32_t out_height, FrameBuffer* out) override;
   void Shutdown() override;
+
+ protected:
+  Status Render(const ScaleJob& job) override;
 
  private:
   // 目标缓冲按尺寸复用：每次 Scale 都重新分配会在 30fps 下把分配器打满（与 GDI 版同一个理由）。
