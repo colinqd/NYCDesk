@@ -63,7 +63,7 @@
 #include "nycdesk/platform/device_identity.hpp"
 #include "nycdesk/platform/app_data_directory.hpp"
 #include "nycdesk/platform/host_instance.hpp"
-#include "nycdesk/platform/parent_watch.hpp"
+#include "nycdesk/platform/parent_lifetime.hpp"
 
 #if defined(_WIN32)
 // 会话控制（锁屏 + 隐私遮罩）只有 Windows 实现。非 Windows 宿主不注入后端，
@@ -1091,24 +1091,14 @@ int main(int argc, char** argv) {
   //
   // 手工从命令行起的宿主不带这一位，行为与以前完全一致 —— 那是用户显式起的，
   // 不该被任何人收走。
-  std::atomic<bool> parent_gone{false};
-  config.stop_requested = &parent_gone;
-  nycdesk::platform::ParentProcessWatch parent_watch;
+  //
+  // 接线本身在 platform/parent_lifetime.hpp 里只有一份：宿主壳与跨进程验收（ctest 的
+  // host_parent_gone、tools/test/host-instance-accept.ps1）走同一个 Arm()，否则"验的"
+  // 就只是一份照着实现抄的剧本（NYCD-18）。
+  nycdesk::platform::ParentLifetime parent_lifetime;
+  config.stop_requested = parent_lifetime.stop();
   if (parent_pid > 0) {
-    const bool armed = parent_watch.Start(parent_pid, [&parent_gone]() {
-      parent_gone.store(true);
-      // 单行、机读：复盘时要能回答"这个宿主为什么自己退了"。
-      std::printf("host_parent_watch state=gone action=shutdown\n");
-      std::fflush(stdout);
-    });
-    if (armed) {
-      std::printf("host_parent_watch parent_pid=%d state=armed\n", parent_pid);
-    } else {
-      // 绑不上（权限/句柄耗尽）不拒绝启动：少一层保护，不等于被控不能用。
-      // 但必须留下证据，否则"这次为什么又留了个孤儿"在日志里看不到。
-      std::fprintf(stderr, "host: 无法监视父进程 %d，本宿主不会随它退出\n", parent_pid);
-    }
-    std::fflush(stdout);
+    (void)parent_lifetime.Arm(parent_pid);
   }
 
   // 走信令时把「监听地址」与「对外公布地址」分开决策。纯逻辑在 lan_address.hpp

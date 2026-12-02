@@ -186,10 +186,10 @@ PID 7856 · 端口 7812 · 启动于 2026-12-02 09:02:11
   `%LOCALAPPDATA%\NYCDesk`。
 - 测试台清理仍然要求脚本在 `finally` 里 kill 自己起的宿主（`tools/test/host-instance-accept.ps1`
   是范本）。单实例锁是兜底，不是"可以不管进程残留"的许可。
-- **"会话进行中父进程消失"只有代码路径，没有端到端验收**：会话循环顶部检查
-  `stop_requested`（`host_runner.cpp`），但要在真机上验证它需要完整的 SRP + TLS 客户端
-  接进来。跨进程验收覆盖的是空闲宿主那一段（`host_instance_e2e_test.dart` 的
-  「父进程消失 → 宿主走正常收工路径」）。
+- 「会话进行中父进程消失」的端到端验收**只到平台边界**：`host_parent_gone`（ctest）用的是
+  记录型注入后端，断言的是"哪个扫描码被 `ReleaseAll` 抬起"，**不**证明 `SendInput` 落到了
+  用户桌面的某个窗口。后者只能在有窗口的真机上手工验（见 `docs/test-injection-gate.md`）。
+  这条边界是刻意的：测试不许有能力往真实桌面注入（2026-11-30 事故）。
 
 ## 验收
 
@@ -201,7 +201,19 @@ cd apps/desktop_ui; flutter test -j 1 test/host_instance_e2e_test.dart
 # 其中「父进程消失 → 宿主收工」与「父进程本来就不在 → 立刻收工」两条要用真宿主跑：
 # 它们断言的是退出码 0 + 记录被删 + 下一个宿主走 acquired（被强杀时会是 adopted）。
 
-# 纯 CLI：acquired / refused(exit 3) / 测试档位(exit 4) / adopted(stale_owner) / 收工无残留
+# 会话进行中父进程消失（NYCD-98）：两个真进程 + 真 SRP 会话 + 记录型注入后端。
+# 断言 exit 0 / session.done / 实例记录被删 / **具体扫描码被 ReleaseAll 抬起**。
+# 不看 input_stats（NYCD-21：注入计数正常 ≠ 按键到位），也不给测试注入真实桌面的能力。
+ctest --test-dir build/ci/common-mingw-debug -R host_parent_gone --output-on-failure   # MinGW
+ctest --test-dir build/win_media -R host_parent_gone --output-on-failure                # MSVC
+
+# 真实投递（Linux / WSL2，Xvfb + XTest）：一个真 X 窗口收到同一个 keycode 的 KeyPress 与
+# KeyRelease，且宿主把释放归因为「父进程退出」。这条验的是 XTest 的**落点**，
+# 上面两条验的是平台边界。只用自己起的 Xvfb :99，不碰用户的 DISPLAY。
+bash tools/test/e2e/parent-pid-linux-e2e.sh build/linux_host/nycdesk_host build/linux_host/nycdesk_client
+
+# 纯 CLI：acquired / refused(exit 3) / 测试档位(exit 4) / --parent-pid 收工(exit 0)
+#         / adopted(stale_owner) / 收工无残留
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/test/host-instance-accept.ps1 `
     -HostExe "<...>\nycdesk_host.exe"
 ```

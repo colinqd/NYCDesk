@@ -123,6 +123,9 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/host_settings_test.cpp
   # 宿主单实例的命名与元数据格式：桌面壳靠它判断"接管还是重起"，两端口径必须逐字节一致。
   ${NYCDESK_TEST_DIR}/host_instance_meta_test.cpp
+  # 会话进行中父进程消失的端到端（NYCD-93）：真宿主进程 + 真 SRP 会话 + 记录型注入后端。
+  # 起两个进程（壳 + 宿主），杀掉壳，断言 exit 0 / session.done / 记录被删 / 具体扫描码被抬起。
+  ${NYCDESK_TEST_DIR}/host_parent_gone_test.cpp
   ${NYCDESK_TEST_DIR}/session_pin_test.cpp
   ${NYCDESK_TEST_DIR}/verifier_store_test.cpp
   ${NYCDESK_TEST_DIR}/input_pipeline_test.cpp
@@ -181,6 +184,8 @@ target_compile_definitions(nycdesk_tests PRIVATE
   NYCDESK_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../tests/contract/fixtures"
   # 三端坐标一致性的用例文件：路径由 CMake 传绝对路径，测试里不写死盘符。
   NYCDESK_COORDINATE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/geometry/coordinate_cases.json"
+  # 跨进程验收要起的宿主进程：路径由 CMake 传，测试里不写死盘符/相对路径。
+  NYCDESK_HOST_GONE_CHILD="$<TARGET_FILE:nycdesk_host_gone_child>"
 )
 target_compile_options(nycdesk_tests PRIVATE -Wall -Wextra -Wpedantic)
 if(NYCDESK_WERROR)
@@ -217,6 +222,8 @@ foreach(suite
     replay_window
     pin_store
     host_settings
+    # 跨进程验收：父子两个真进程，会话进行中杀父进程（不经过 echo-only，也不看注入计数）。
+    host_parent_gone
     verifier_store
     input_pipeline
     input_injector
@@ -244,6 +251,37 @@ foreach(suite
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
 endforeach()
 add_test(NAME all_suites COMMAND nycdesk_tests)
+
+# ---------------------------------------------------------------------------
+# 跨进程验收用的**宿主进程**（NYCD-93：会话进行中父进程消失）
+# ---------------------------------------------------------------------------
+# 为什么必须是独立可执行文件：第一个要断言的事实是「宿主 exit 0」——强杀（TerminateProcess /
+# Job 的 KILL_ON_JOB_CLOSE）拿不到这个码，在测试进程里跑 RunHost 就更拿不到。而那正是
+# 「收工」与「死掉」的分水岭：强杀会留下按下的键、留下实例记录让下一任只能捡无主锁。
+#
+# 它编的是**同一份 common 会话层**（RunHost / SRP / 通道 / InputPipeline / HostInstance /
+# ParentLifetime 全是真的），只有"注入这一跳到 OS"换成记录型后端（tests/support/
+# recording_input_backend.hpp）。产品宿主的平台层（WGC/DXGI/SendInput）只在 MSVC 工程里
+# 链接得到，而这条验收在 MinGW 侧也要跑 —— 于是把 win_media 里那两个只有 Win32 调用的
+# 源文件直接编进来（与 socket_win.cpp 同一条先例，不是为了绕开 common_sync 门禁）。
+add_executable(nycdesk_host_gone_child
+  ${NYCDESK_TEST_DIR}/host_parent_gone_child.cpp
+  # 平台出口的替身（TLS / 编码器）：本工程没有平台层，理由写在这个文件头部。
+  ${NYCDESK_TEST_DIR}/host_parent_gone_child_stubs.cpp
+  # 中继拨号是 common 的纯逻辑，只是历史上只进 win_media 清单（只有薄壳用它）。
+  ${CMAKE_CURRENT_SOURCE_DIR}/common/src/transport/relay.cpp
+  win_media/socket_win.cpp
+  win_media/host_instance_win.cpp
+  win_media/parent_watch_win.cpp
+)
+target_include_directories(nycdesk_host_gone_child PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support)
+target_link_libraries(nycdesk_host_gone_child PRIVATE
+  nycdesk_common nycdesk_mingw_static_runtime ws2_32)
+target_compile_options(nycdesk_host_gone_child PRIVATE -Wall -Wextra -Wpedantic)
+if(NYCDESK_WERROR)
+  target_compile_options(nycdesk_host_gone_child PRIVATE -Werror)
+endif()
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制

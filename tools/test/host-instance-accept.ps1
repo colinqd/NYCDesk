@@ -84,10 +84,16 @@ function Show-Log([string]$name) {
   if (Test-Path "$file.err") { Get-Content "$file.err" | ForEach-Object { $_.Line } }
 }
 
+# 2026-12-01（NYCD-82）起宿主**必须**显式声明认证方式：既没有配对码、也没有声明
+# 「本次不认证」时直接 exit 3，而且那道闸门在取锁**之前**——于是这些用例连 lock= 那一行
+# 都打不出来（本脚本因此静默红了一整天，和 host_instance_e2e_test.dart 同一次事故）。
+# 这里走产品默认的认证那条路（给出配对码），不声明"不认证"来绕过 authgate。
 $prodArgs = @('--serve', '--listen', '127.0.0.1:47851', '--print-port', '--echo-only',
+              '--require-code', '310002',
               '--instance-dir', $inst, '--identity-dir', $prodIdentity)
 $testArgs = @('--profile', 'test', '--serve', '--listen', '127.0.0.1:47852', '--print-port',
-              '--echo-only', '--instance-dir', $inst, '--identity-dir', $testIdentity)
+              '--echo-only', '--require-code', '310002',
+              '--instance-dir', $inst, '--identity-dir', $testIdentity)
 
 try {
   Write-Output '== 1) 正常启动：lock=acquired =='
@@ -118,8 +124,82 @@ try {
   $testLine = Wait-Line (Join-Path $root 't2.log') 'lock=acquired'
   Assert-True ($testLine -match 'profile=test') '测试档位取到自己的锁'
 
+  Write-Output '== 3) --parent-pid：会话前父进程消失 → 宿主正常收工（exit 0 + 记录被删 + 锁归还）=='
+  # 这一条是 CLI 侧的独立验收路径（产品宿主二进制 + 真进程 + 真退出码），与 ctest 的
+  # host_parent_gone（起一个编进 common 会话层的验收宿主）互为交叉证据：那条验的是
+  # "会话进行中放键"，这条验的是"真 nycdesk_host.exe 会不会被 --parent-pid 正常收走"。
+  #
+  # 为什么退出码要绕一层 Start-Job：Start-Process 的非阻塞对象读不到 ExitCode（本机 PS 5.1
+  # 实测为空），而 `-Wait` 会把脚本卡住、没法在中途杀掉"桌面壳"。所以让一个作业去 -Wait
+  # 并把退出码带回来，父进程则由本脚本单独起、单独杀。
+  $ppDir = Join-Path $root 'pp'
+  New-Item -ItemType Directory -Path $ppDir | Out-Null
+  $ppLog = Join-Path $root 'pp.log'
+  $ppArgs = @('--profile', 'test', '--serve', '--listen', '127.0.0.1:47854', '--print-port',
+              '--echo-only', '--require-code', '310002',
+              '--instance-dir', $ppDir, '--identity-dir', (Join-Path $ppDir 'id'))
+
+  # 扮演桌面壳：一个真实存在、能被强杀的长睡进程。
+  $shell = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') `
+      -ArgumentList '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 180' `
+      -PassThru -NoNewWindow
+  [void]$procs.Add($shell)
+  Assert-True (-not $shell.HasExited) "桌面壳进程已起来（pid=$($shell.Id)）"
+
+  $ppJob = Start-Job -ScriptBlock {
+    param($exe, $argline, $log)
+    $p = Start-Process -FilePath $exe -ArgumentList $argline -PassThru -NoNewWindow -Wait `
+         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    return $p.ExitCode
+  } -ArgumentList $HostExe, (@($ppArgs + @('--parent-pid', "$($shell.Id)")) -join ' '), $ppLog
+
+  try {
+    $line = Wait-Line $ppLog 'lock=acquired'
+    Assert-True ($line -match 'profile=test') "带 --parent-pid 的测试台取到自己的锁（$line）"
+    $null = Wait-Line $ppLog "host_parent_watch parent_pid=$($shell.Id) state=armed"
+    Assert-True $true "看门狗已武装（父进程 = 桌面壳 pid=$($shell.Id)）"
+    $null = Wait-Line $ppLog 'port=47854'
+
+    # 「好东西存在」先立住：记录必须已经落盘且带着父进程 PID。否则下一条"记录被删"
+    # 会被"根本没写记录"满足（没有坏东西的断言必须配好东西存在的断言）。
+    $records = @(Get-ChildItem $ppDir -Filter 'host-instance-test-*' -File -ErrorAction SilentlyContinue)
+    Assert-True ($records.Count -eq 1) "实例记录已落盘（找到 $($records.Count) 份）"
+    if ($records.Count -ge 1) {
+      $body = Get-Content $records[0].FullName -Raw
+      Assert-True ($body -match "parent_pid=$($shell.Id)") '记录里的 parent_pid 指向桌面壳'
+    }
+
+    Stop-Process -Id $shell.Id -Force
+    $done = Wait-Job $ppJob -Timeout 20
+    Assert-True ($null -ne $done) '父进程消失后宿主自己退出（20s 内）'
+    $code = $null
+    if ($null -ne $done) { $code = Receive-Job $ppJob }
+    Assert-True ($code -eq 0) "宿主 exit 0（实际 $code；强杀拿不到这个码）"
+    Assert-True ((Get-Content $ppLog -Raw) -match 'host_parent_watch state=gone action=shutdown') `
+        '日志里有 host_parent_watch state=gone（不是被强杀）'
+    $recordsAfter = @(Get-ChildItem $ppDir -Filter 'host-instance-test-*' -File -ErrorAction SilentlyContinue)
+    Assert-True ($recordsAfter.Count -eq 0) '实例记录被删（强杀会留在盘上，下一任只能 adopted）'
+
+    # 锁也还回去了：同参数再起一个走 acquired，而不是去捡无主锁。
+    $next = Start-Host $ppArgs 'pp2' 47854
+    $nextLine = Wait-Line (Join-Path $root 'pp2.log') 'lock=(acquired|adopted)'
+    Assert-True ($nextLine -match 'lock=acquired') "收工时放了锁，新宿主直接 acquired（$nextLine）"
+  }
+  finally {
+    # 作业里起的那台宿主不是 $procs 的对象（Start-Process -Wait 的对象只在作业里），
+    # 而 Stop-Job 只杀作业自己的 powershell —— 宿主会活下来继续持有测试锁，把下一轮验收
+    # 变成 lock=refused。所以按**自己的实例目录**（本脚本现造的 GUID 临时路径）认领并停掉：
+    # 别人的宿主用的是别的目录，绝不会被这里认错。
+    Get-CimInstance Win32_Process -Filter "Name='nycdesk_host.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine.Contains($ppDir) } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Stop-Job $ppJob -ErrorAction SilentlyContinue
+    Remove-Job $ppJob -Force -ErrorAction SilentlyContinue
+  }
+
   Write-Output '== 4) 强杀生产宿主留下无主记录：下一个宿主接管并打 stale_owner =='
   $staleArgs = @('--serve', '--listen', '127.0.0.1:47853', '--print-port', '--echo-only',
+                 '--require-code', '310002',
                  '--instance-dir', $inst, '--identity-dir', $prodIdentity)
   $victim = Start-Host $staleArgs 'a2' 47853
   # 上一轮被强杀的那个 prod 宿主留下了记录 → 这一轮本来就会走 adopted；两种都算"起来了"。
