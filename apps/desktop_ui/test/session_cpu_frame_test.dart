@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 
 import 'support/session_page.dart';
+import 'support/expect_keys.dart';
 
 /// Linux 会话：没有共享纹理（textureId 恒为 null），视频只能靠 CPU 帧。
 SessionSummary cpuSession({int? textureId, bool textureRegistered = false}) =>
@@ -19,9 +20,9 @@ void main() {
   testWidgets('没有纹理也没有 CPU 帧源：仍是原占位（Windows 既有行为）',
       (WidgetTester tester) async {
     await pumpSessionShellPage(tester, session: cpuSession());
-    expect(find.byKey(const Key('videoPlaceholder')), findsOneWidget);
-    expect(find.byKey(const Key('sessionCpuFrame')), findsNothing);
-    expect(find.byKey(const Key('sessionTexture')), findsNothing);
+    expectKey('videoPlaceholder');
+    expectNoKey('sessionCpuFrame');
+    expectNoKey('sessionTexture');
   });
 
   testWidgets('传了纹理 id：仍走 Texture，不出现 CPU 帧',
@@ -30,9 +31,9 @@ void main() {
       tester,
       session: cpuSession(textureId: 42, textureRegistered: true),
     );
-    expect(find.byKey(const Key('sessionTexture')), findsOneWidget);
-    expect(find.byKey(const Key('sessionCpuFrame')), findsNothing);
-    expect(find.byKey(const Key('videoPlaceholder')), findsNothing);
+    expectKey('sessionTexture');
+    expectNoKey('sessionCpuFrame');
+    expectNoKey('videoPlaceholder');
   });
 
   testWidgets('注入了 CPU 帧源但还没有帧：显示原占位',
@@ -40,8 +41,8 @@ void main() {
     final ValueNotifier<ui.Image?> frames = ValueNotifier<ui.Image?>(null);
     addTearDown(frames.dispose);
     await pumpSessionShellPage(tester, session: cpuSession(), cpuFrames: frames);
-    expect(find.byKey(const Key('videoPlaceholder')), findsOneWidget);
-    expect(find.byKey(const Key('sessionCpuFrame')), findsNothing);
+    expectKey('videoPlaceholder');
+    expectNoKey('sessionCpuFrame');
   });
 
   testWidgets('首帧到达：出现 RawImage(contain/low)，占位消失',
@@ -56,8 +57,8 @@ void main() {
     frames.value = image;
     await tester.pump();
 
-    expect(find.byKey(const Key('sessionCpuFrame')), findsOneWidget);
-    expect(find.byKey(const Key('videoPlaceholder')), findsNothing);
+    expectKey('sessionCpuFrame');
+    expectNoKey('videoPlaceholder');
     final RawImage raw = tester.widget<RawImage>(find.byKey(const Key('sessionCpuFrame')));
     expect(raw.image, same(image));
     expect(raw.fit, BoxFit.contain);
@@ -73,11 +74,11 @@ void main() {
     addTearDown(image.dispose);
 
     await pumpSessionShellPage(tester, session: cpuSession(), cpuFrames: frames);
-    expect(find.byKey(const Key('sessionCpuFrame')), findsOneWidget);
+    expectKey('sessionCpuFrame');
 
     frames.value = null;
     await tester.pump();
-    expect(find.byKey(const Key('sessionCpuFrame')), findsNothing);
-    expect(find.byKey(const Key('videoPlaceholder')), findsOneWidget);
+    expectNoKey('sessionCpuFrame');
+    expectKey('videoPlaceholder');
   });
 }

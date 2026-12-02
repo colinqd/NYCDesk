@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/settings/settings_page.dart';
+import 'support/expect_keys.dart';
 
 void main() {
   group('三档映射', () {
@@ -222,14 +223,14 @@ void main() {
       ),
     ));
 
-    expect(find.byKey(const Key('settingsQualityMigrationNotice')), findsOneWidget);
+    expectKey('settingsQualityMigrationNotice');
 
     await tester.ensureVisible(find.byKey(const Key('settingsQualityPreset_economy')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('settingsQualityPreset_economy')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('settingsQualityMigrationNotice')), findsNothing);
+    expectNoKey('settingsQualityMigrationNotice');
   });
 
   test('load() 会把迁移结果写回文件，第二次启动不再提示', () async {

@@ -8,6 +8,7 @@ import 'package:nycdesk_desktop_ui/src/session/letterbox_fit.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 
 import 'support/session_view_probe.dart';
+import 'support/expect_keys.dart';
 
 /// 把画面区放进固定尺寸的盒子里，方便精确计算期望落点。
 ///
@@ -439,8 +440,8 @@ void main() {
         remoteHeight: 768,
         withInput: false,
       );
-      expect(find.byKey(const Key('sessionVideoSurface')), findsNothing);
-      expect(find.byKey(const Key('sessionTexture')), findsOneWidget);
+      expectNoKey('sessionVideoSurface');
+      expectKey('sessionTexture');
     });
   });
 
@@ -473,7 +474,7 @@ void main() {
         tester,
         probe(viewport: viewport, remote: remote, mode: SessionZoomMode.actual),
       );
-      expect(find.byKey(const Key('sessionViewPanHint')), findsOneWidget);
+      expectKey('sessionViewPanHint');
 
       // 铺满：盖住视口、上下裁掉，仍是 4:3。落点按内容矩形算——视口左上角是
       // 画面 (12,1017) 而不是 (0,0)，被裁掉的部分不属于视口。
@@ -500,7 +501,7 @@ void main() {
       // 切回适应窗口：矩形与黑边都回来，平移提示消失。
       await tapMode(tester, SessionZoomMode.fit);
       expectContentMatches(tester, probe(viewport: viewport, remote: remote));
-      expect(find.byKey(const Key('sessionViewPanHint')), findsNothing);
+      expectNoKey('sessionViewPanHint');
     });
   });
 
@@ -596,7 +597,7 @@ void main() {
         tester,
         probe(viewport: viewport, remote: remote, zoom: kSessionZoomMin),
       );
-      expect(find.byKey(const Key('sessionViewPanHint')), findsNothing);
+      expectNoKey('sessionViewPanHint');
 
       await tester.tap(find.byKey(const Key('sessionZoomReset')));
       await tester.pump();

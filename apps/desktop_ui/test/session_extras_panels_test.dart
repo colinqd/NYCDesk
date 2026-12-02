@@ -16,6 +16,7 @@ import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 
 import 'support/render_fonts.dart';
 import 'support/transfer_fakes.dart';
+import 'support/expect_keys.dart';
 
 class _Camera implements CameraGateway {
   @override
@@ -70,8 +71,8 @@ void main() {
     ));
     await tester.pump();
 
-    expect(find.byKey(const Key('sendFileButton')), findsOneWidget);
-    expect(find.byKey(const Key('controlPanelCamera')), findsOneWidget);
+    expectKey('sendFileButton');
+    expectKey('controlPanelCamera');
     expect(find.text('打开对端摄像头'), findsOneWidget);
   });
 

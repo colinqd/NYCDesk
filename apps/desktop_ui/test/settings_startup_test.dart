@@ -10,6 +10,7 @@ import 'package:nycdesk_desktop_ui/src/settings/settings_page.dart';
 import 'package:nycdesk_desktop_ui/src/settings/unlock_service_control.dart';
 
 import 'support/fake_commands.dart';
+import 'support/expect_keys.dart';
 
 Future<void> pumpSettings(
   WidgetTester tester, {
@@ -33,7 +34,7 @@ Future<void> pumpSettings(
 void main() {
   testWidgets('两格都不接线时不渲染这一节（widget 测试的默认路径）', (WidgetTester tester) async {
     await pumpSettings(tester);
-    expect(find.byKey(const Key('settingsStartupSection')), findsNothing);
+    expectNoKey('settingsStartupSection');
   });
 
   testWidgets('未开启 → 副标题为「未开启」，打开后写 Run 键并变「已开启」',
@@ -171,6 +172,6 @@ void main() {
 
     // 状态 4 下开关是禁用的，直接断言提示与入口都在（不去点一个禁用控件）。
     expect(find.textContaining('需要管理员权限'), findsWidgets);
-    expect(find.byKey(const Key('settingsUnlockServiceElevate')), findsOneWidget);
+    expectKey('settingsUnlockServiceElevate');
   });
 }

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
+import 'support/expect_keys.dart';
 
 /// 内存版端点存储：widget 测试跑在 FakeAsync 里，页面 initState 里 await 的真实文件 IO
 /// 永远不会完成（界面会停在「读取中」）。页面逻辑只依赖 [EndpointStore] 的四个方法，
@@ -155,7 +156,7 @@ void main() {
 
     expect(find.textContaining('PAIR_CODE_INVALID'), findsOneWidget);
     expect(find.textContaining('配对码无效'), findsOneWidget);
-    expect(find.byKey(const Key('sessionShellPage')), findsNothing);
+    expectNoKey('sessionShellPage');
     expect(fake.calls, 1);
   });
 
@@ -170,10 +171,10 @@ void main() {
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('pairingErrorText')), findsOneWidget);
+    expectKey('pairingErrorText');
     expect(find.textContaining('本端没有该设备的会话 pin/证书'), findsOneWidget);
     expect(find.textContaining('不会退回明文'), findsOneWidget);
-    expect(find.byKey(const Key('sessionShellPage')), findsNothing);
+    expectNoKey('sessionShellPage');
     expect(fake.calls, 1);
   });
 
@@ -188,12 +189,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('连接超时'), findsOneWidget);
-    expect(find.byKey(const Key('pairingRetryButton')), findsOneWidget);
+    expectKey('pairingRetryButton');
 
     await tester.tap(find.byKey(const Key('pairingRetryButton')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('sessionShellPage')), findsOneWidget);
+    expectKey('sessionShellPage');
     expect(fake.calls, 2);
   });
 
@@ -206,11 +207,11 @@ void main() {
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('sessionShellPage')), findsOneWidget);
+    expectKey('sessionShellPage');
     expect(find.text('127.0.0.1:3389'), findsOneWidget);
-    expect(find.byKey(const Key('videoPlaceholder')), findsOneWidget);
+    expectKey('videoPlaceholder');
     expect(find.textContaining('原生纹理'), findsOneWidget);
-    expect(find.byKey(const Key('pairingHostField')), findsNothing);
+    expectNoKey('pairingHostField');
   });
 
   testWidgets('成功进入会话壳并挂载 FFI 纹理', (WidgetTester tester) async {
@@ -222,11 +223,11 @@ void main() {
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('sessionShellPage')), findsOneWidget);
-    expect(find.byKey(const Key('sessionTexture')), findsOneWidget);
+    expectKey('sessionShellPage');
+    expectKey('sessionTexture');
     expect(find.byType(Texture), findsOneWidget);
-    expect(find.byKey(const Key('sessionTexturePending')), findsOneWidget);
-    expect(find.byKey(const Key('videoPlaceholder')), findsNothing);
+    expectKey('sessionTexturePending');
+    expectNoKey('videoPlaceholder');
     expect(find.textContaining('FFI 纹理 #42'), findsOneWidget);
   });
 
@@ -239,10 +240,10 @@ void main() {
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('sessionShellPage')), findsOneWidget);
-    expect(find.byKey(const Key('sessionTexture')), findsOneWidget);
-    expect(find.byKey(const Key('sessionTextureActive')), findsOneWidget);
-    expect(find.byKey(const Key('sessionTexturePending')), findsNothing);
+    expectKey('sessionShellPage');
+    expectKey('sessionTexture');
+    expectKey('sessionTextureActive');
+    expectNoKey('sessionTexturePending');
     expect(find.textContaining('FFI 纹理 #99'), findsOneWidget);
   });
 
@@ -297,12 +298,12 @@ void main() {
     await fillValid(tester);
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('sessionFrameError')), findsNothing);
+    expectNoKey('sessionFrameError');
 
     fake.live.value = const SessionLiveState(textureId: 99, frameError: '远端画面无法显示：显卡设备已丢失，请断开后重连');
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('sessionFrameError')), findsOneWidget);
+    expectKey('sessionFrameError');
     expect(find.textContaining('显卡设备已丢失'), findsOneWidget);
   });
 
@@ -331,16 +332,16 @@ void main() {
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pump();
 
-    expect(find.byKey(const Key('pairingProgress')), findsOneWidget);
+    expectKey('pairingProgress');
     await tester.tap(find.byKey(const Key('pairingCancelButton')));
     await tester.pump();
-    expect(find.byKey(const Key('pairingProgress')), findsNothing);
+    expectNoKey('pairingProgress');
 
     pending.complete(const PairingSuccess(kSession));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('pairingHostField')), findsOneWidget);
-    expect(find.byKey(const Key('sessionShellPage')), findsNothing);
+    expectKey('pairingHostField');
+    expectNoKey('sessionShellPage');
     expect(find.text('127.0.0.1'), findsOneWidget);
   });
   // 端点配置（docs/endpoint-config.md）：解析、三级优先级、持久化、页面来源展示。
@@ -522,7 +523,7 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('endpointOriginError')), findsOneWidget);
+      expectKey('endpointOriginError');
       final TextField host = tester.widget<TextField>(find.byKey(const Key('pairingHostField')));
       expect(host.controller!.text, isEmpty);
       expect(find.textContaining('192.168.110.228'), findsNothing);
@@ -580,7 +581,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.byKey(const Key('pairingSubmitButton')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('pairingErrorText')), findsOneWidget);
+      expectKey('pairingErrorText');
       expect(find.textContaining('地址与身份来自不同来源'), findsOneWidget);
     });
   });

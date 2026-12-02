@@ -9,6 +9,7 @@ import 'package:nycdesk_desktop_ui/src/session/shared_modifier_state.dart'
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 
 import 'support/session_page.dart';
+import 'support/expect_keys.dart';
 
 /// 「真实连接中」的会话摘要：`inputEnabled` 要求 nativeBacked + sessionRunning + onInput
 /// 三者同时成立，缺一个键盘转发就是关的，测不到修饰键。
@@ -126,7 +127,7 @@ void main() {
 
     expect(find.text('注入被拒：3'), findsOneWidget);
     expect(find.text('投递失败：1'), findsOneWidget);
-    expect(find.byKey(const Key('sessionInputBlockedHint')), findsOneWidget);
+    expectKey('sessionInputBlockedHint');
   });
 
   testWidgets('注入统计：全零时不显示警示', (WidgetTester tester) async {
@@ -138,7 +139,7 @@ void main() {
     );
 
     expect(find.text('注入被拒：0'), findsOneWidget);
-    expect(find.byKey(const Key('sessionInputBlockedHint')), findsNothing);
+    expectNoKey('sessionInputBlockedHint');
   });
 
   // ── IME 两处接线（I3）：焦点归属、物理按键透传、R-07 边界、BUSY 重试 ──
@@ -406,6 +407,6 @@ void main() {
     rc = 0;
     await imeUpdate(tester, '你好啊');
     await tester.pump();
-    expect(find.byKey(const Key('sessionTextErrorBanner')), findsNothing);
+    expectNoKey('sessionTextErrorBanner');
   });
 }

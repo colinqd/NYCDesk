@@ -12,6 +12,7 @@ import 'package:nycdesk_desktop_ui/src/transfer/file_transfer.dart';
 import 'package:nycdesk_desktop_ui/src/transfer/file_transfer_ui.dart';
 
 import 'support/transfer_fakes.dart';
+import 'support/expect_keys.dart';
 
 class _FakeCamera implements CameraGateway {
   _FakeCamera({this.deny = false});
@@ -123,8 +124,8 @@ void main() {
           FileTransferController(gateway: FakeTransferGateway(available: false));
       await _pump(tester, SingleChildScrollView(child: FileTransferSection(controller: controller)));
 
-      expect(find.byKey(const Key('sendFileButton')), findsNothing);
-      expect(find.byKey(const Key('transferUnavailable')), findsOneWidget);
+      expectNoKey('sendFileButton');
+      expectKey('transferUnavailable');
     });
 
     testWidgets('接收确认框给出落盘目录；拒绝返回 null（默认就是拒绝）', (WidgetTester tester) async {
@@ -159,7 +160,7 @@ void main() {
       await tester.tap(find.byKey(const Key('open')));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('incomingFileDialog')), findsOneWidget);
+      expectKey('incomingFileDialog');
       expect(find.text('报告.pdf'), findsOneWidget);
       expect(find.text('2.0 KB'), findsOneWidget);
       expect(find.text('DESKTOP-ABC'), findsOneWidget);
@@ -226,11 +227,11 @@ void main() {
       final CameraController controller = CameraController(gateway: gateway)..bindPeer('DESKTOP-ABC');
       await _pump(tester, Stack(children: <Widget>[CameraWindow(controller: controller)]));
 
-      expect(find.byKey(const Key('cameraWindow')), findsNothing);
+      expectNoKey('cameraWindow');
       await controller.toggle();
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('cameraWindow')), findsOneWidget);
+      expectKey('cameraWindow');
       expect(
         tester.widget<Text>(find.byKey(const Key('cameraWindowTitle'))).data,
         'DESKTOP-ABC 的摄像头',
@@ -240,7 +241,7 @@ void main() {
       await tester.tap(find.byKey(const Key('cameraWindowClose')));
       await tester.pumpAndSettle();
       expect(gateway.stops, 1, reason: '关窗口＝camera_stop，否则用户以为关了其实还开着');
-      expect(find.byKey(const Key('cameraWindow')), findsNothing);
+      expectNoKey('cameraWindow');
     });
 
     testWidgets('对方拒绝时明确显示"对方未允许打开摄像头"，不许吞掉', (WidgetTester tester) async {
@@ -279,7 +280,7 @@ void main() {
       expect(data.warns, contains('实际生效'));
 
       await _pump(tester, DiagnosticsPanel(rows: data.rows, warns: data.warns));
-      expect(find.byKey(const Key('diagnosticsWarn_实际生效')), findsOneWidget);
+      expectKey('diagnosticsWarn_实际生效');
       expect(find.textContaining('来源：宿主命令行'), findsOneWidget);
     });
 

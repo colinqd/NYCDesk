@@ -6,6 +6,7 @@ import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.
 import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
 
 import 'support/controlled_fakes.dart';
+import 'support/expect_keys.dart';
 
 Future<void> _pumpPage(WidgetTester tester, ControlledSessionController controller) async {
   await tester.pumpWidget(MaterialApp(
@@ -39,10 +40,10 @@ void main() {
   testWidgets('默认页面显示未被控，并且只有「允许被控」一个入口', (WidgetTester tester) async {
     await _pumpPage(tester, controller);
     expect(find.text('未启动'), findsOneWidget);
-    expect(find.byKey(const Key('controlledAllowButton')), findsOneWidget);
-    expect(find.byKey(const Key('controlledStopButton')), findsNothing);
+    expectKey('controlledAllowButton');
+    expectNoKey('controlledStopButton');
     // 默认态不该出现任何「怎么连进来」的信息。
-    expect(find.byKey(const Key('controlledConnectionCard')), findsNothing);
+    expectNoKey('controlledConnectionCard');
   });
 
   testWidgets('点「允许被控」后进入等待，并把配对码/端口/pin 摆出来', (WidgetTester tester) async {
@@ -59,7 +60,7 @@ void main() {
     expect(find.text('246810'), findsOneWidget);
     expect(find.text('52001'), findsOneWidget);
     expect(find.text('ef' * 32), findsOneWidget);
-    expect(find.byKey(const Key('controlledStopButton')), findsOneWidget);
+    expectKey('controlledStopButton');
   });
 
   testWidgets('被控中显示醒目警示与已注入条数，动作叫「断开被控」（与托盘同名）', (WidgetTester tester) async {
@@ -97,7 +98,7 @@ void main() {
 
     expect(process.killed, isTrue);
     expect(find.text('未启动'), findsOneWidget);
-    expect(find.byKey(const Key('controlledConnectionCard')), findsNothing);
+    expectNoKey('controlledConnectionCard');
   });
 
   group('关窗 ≠ 停止被控', () {
@@ -121,7 +122,7 @@ void main() {
 
     testWidgets('未被控时不出现这格说明', (WidgetTester tester) async {
       await _pumpPage(tester, controller);
-      expect(find.byKey(const Key('controlledStillControlledCard')), findsNothing);
+      expectNoKey('controlledStillControlledCard');
     });
 
     testWidgets('等待接入时就说清：关上窗口仍在被控，退出才停', (WidgetTester tester) async {
@@ -165,7 +166,7 @@ void main() {
 
       expect(process.killed, isTrue, reason: '这一格给的是动作，不是又一句提示');
       expect(controller.phase, ControlledPhase.idle);
-      expect(find.byKey(const Key('controlledStillControlledCard')), findsNothing);
+      expectNoKey('controlledStillControlledCard');
     });
   });
 
@@ -181,7 +182,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('被控未启动'), findsOneWidget);
-    expect(find.byKey(const Key('controlledFailure')), findsOneWidget);
+    expectKey('controlledFailure');
   });
 
   group('常驻指示条', () {
@@ -195,8 +196,8 @@ void main() {
 
     testWidgets('未被控时没有指示条', (WidgetTester tester) async {
       await pumpIndicator(tester);
-      expect(find.byKey(const Key('controlledIndicatorWaiting')), findsNothing);
-      expect(find.byKey(const Key('controlledIndicatorControlling')), findsNothing);
+      expectNoKey('controlledIndicatorWaiting');
+      expectNoKey('controlledIndicatorControlling');
     });
 
     testWidgets('等待与被控期间指示条常驻，断开后消失', (WidgetTester tester) async {
@@ -205,17 +206,17 @@ void main() {
       final FakeHostProcess process = launcher.started.single;
       await process.emit('port=52001');
       await tester.pump();
-      expect(find.byKey(const Key('controlledIndicatorWaiting')), findsOneWidget);
+      expectKey('controlledIndicatorWaiting');
 
       await process.emit('srp_ok method=SRP-6a group=3072 role=host peer=null');
       await tester.pump();
-      expect(find.byKey(const Key('controlledIndicatorControlling')), findsOneWidget);
+      expectKey('controlledIndicatorControlling');
       expect(find.textContaining('本机正在被远程控制'), findsOneWidget);
 
       await controller.deny();
       await tester.pump();
-      expect(find.byKey(const Key('controlledIndicatorControlling')), findsNothing);
-      expect(find.byKey(const Key('controlledIndicatorWaiting')), findsNothing);
+      expectNoKey('controlledIndicatorControlling');
+      expectNoKey('controlledIndicatorWaiting');
     });
 
     testWidgets('指示条上的「断开」直接调用状态机', (WidgetTester tester) async {
@@ -243,7 +244,7 @@ void main() {
       find.byKey(const Key('controlledAllowButton')),
     );
     expect(button.onPressed, isNull, reason: '没有码就不该能点下去');
-    expect(find.byKey(const Key('controlledPairCodeRequired')), findsOneWidget);
+    expectKey('controlledPairCodeRequired');
     expect(noCodeLauncher.started, isEmpty);
     noCodeController.dispose();
   });
@@ -258,14 +259,14 @@ void main() {
     );
     await _pumpPage(tester, controller);
     await tester.pump();
-    expect(find.byKey(const Key('controlledRunningHostCard')), findsOneWidget);
+    expectKey('controlledRunningHostCard');
     // 一格里写清"是谁、哪一端口、什么时候起的"——这三个数正是用户去任务管理器核对时要的。
     expect(
       tester.widget<Text>(find.byKey(const Key('controlledRunningHostFacts'))).data,
       'PID 7856 · 端口 7812 · 启动于 2026-12-02 09:02:11',
     );
     // 接管一个没有主人的宿主，等于把同一个坑留给下一次：这里不给这个按钮。
-    expect(find.byKey(const Key('controlledAdoptRunningButton')), findsNothing);
+    expectNoKey('controlledAdoptRunningButton');
     expect(find.textContaining('它不会自己退出'), findsOneWidget);
     await tester.tap(find.byKey(const Key('controlledStopRunningButton')));
     await tester.pump();
@@ -283,6 +284,6 @@ void main() {
     expect(find.text('7812'), findsOneWidget);
     expect(launcher.started, isEmpty);
     // 已经在用那个宿主了，卡片不该继续推销"接管"。
-    expect(find.byKey(const Key('controlledRunningHostCard')), findsNothing);
+    expectNoKey('controlledRunningHostCard');
   });
 }
