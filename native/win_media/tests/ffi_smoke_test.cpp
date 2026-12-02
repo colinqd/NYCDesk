@@ -17,7 +17,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
 #include "check.hpp"
 
@@ -43,6 +45,49 @@ struct HostProc {
   std::string output;
   std::uint16_t port{0};
   std::string pin;
+};
+
+// 本用例起的宿主是**自己那个世界的测试台**：`--profile test` + 私有实例目录。
+//
+// 为什么单给 `--profile test` 不够（NYCD-88 现场）：测试档位取自己的锁之前，会扫
+// **它这个实例目录里的**生产记录（host_instance.hpp 的「测试台不该顶掉正在用的被控端」），
+// 而实例目录默认就是用户真实在用的 `%LOCALAPPDATA%\NYCDesk`。用户开着自己的被控端时，
+// 测试宿主会以 reason=production_running 拒绝启动，用例红得和回归一模一样。
+// 私有目录把「记录」与「扫生产」这一维一起摘出去：测试台看得见的只有它自己。
+//
+// 目录名带 PID：同一台机器上（MinGW / MSVC 两棵树）可能同时跑两个 ctest，固定名会互相踩。
+class HostSandboxDirectory {
+ public:
+  HostSandboxDirectory() {
+    char temp[MAX_PATH] = {0};
+    const DWORD length = ::GetTempPathA(MAX_PATH, temp);
+    if (length == 0 || length >= MAX_PATH) {
+      return;
+    }
+    std::string path(temp, length);
+    if (path.back() != '\\') {
+      path.push_back('\\');
+    }
+    path += "nycdesk-ffi-smoke-" + std::to_string(::GetCurrentProcessId());
+    if (::CreateDirectoryA(path.c_str(), nullptr) == FALSE &&
+        ::GetLastError() != ERROR_ALREADY_EXISTS) {
+      return;
+    }
+    path_ = path;
+  }
+  ~HostSandboxDirectory() {
+    // 收尾连宿主留下的**记录文件**一起删：被强杀的宿主不会自己删它。
+    // 删不掉也不让用例因此变红——收尾失败不是被测对象的行为。
+    std::error_code ignored;
+    std::filesystem::remove_all(path_, ignored);
+  }
+  HostSandboxDirectory(const HostSandboxDirectory&) = delete;
+  HostSandboxDirectory& operator=(const HostSandboxDirectory&) = delete;
+
+  const std::string& path() const { return path_; }
+
+ private:
+  std::string path_;
 };
 
 // 与测试可执行同目录：ctest 的工作目录就是构建目录，host 与 DLL 都在那里。
@@ -120,8 +165,13 @@ bool StartHost(const std::string& exe, const char* code, int max_messages, HostP
   startup.hStdOutput = write_end;
   startup.hStdError = write_end;
 
-  std::string command = "\"" + exe + "\" --listen 127.0.0.1:0 --print-port --require-code " + code +
-                        " --echo-input";
+  static const HostSandboxDirectory sandbox;
+  std::string command = "\"" + exe + "\" --profile test";
+  if (!sandbox.path().empty()) {
+    command += " --instance-dir \"" + sandbox.path() + "\"";
+  }
+  command += " --listen 127.0.0.1:0 --print-port --require-code " + std::string(code) +
+             " --echo-input";
   if (max_messages > 0) {
     // 让 host 处理完这么多条消息后**自己退出**：走正常返回路径才会执行
     // EphemeralIdentity 的析构（NCryptDeleteKey 删掉那个每用户持久的 CNG 容器）。
@@ -150,6 +200,32 @@ bool StartHost(const std::string& exe, const char* code, int max_messages, HostP
     ::Sleep(20);
   }
   return false;
+}
+
+// 起不来时把宿主**自己给的原因**带进失败信息。
+//
+// 为什么需要：只打 `FAIL line N: ready` 时，环境问题（跟生产宿主抢锁、被生产宿主拦下）
+// 和回归（监听没开、日志没 flush）长得一模一样，看日志的人得先猜一遍才知道该查哪里。
+// host_instance 那一行是宿主按机读口径写的自述（lock= / reason=），照抄比翻译准。
+void ReportHostStartFailure(const HostProc& host, const std::string& exe) {
+  std::string reason_line;
+  const std::size_t at = host.output.find("host_instance ");
+  if (at != std::string::npos) {
+    std::size_t end = host.output.find('\n', at);
+    if (end == std::string::npos) {
+      end = host.output.size();
+    }
+    reason_line = host.output.substr(at, end - at);
+    if (!reason_line.empty() && reason_line.back() == '\r') {
+      reason_line.pop_back();
+    }
+  }
+  // 自己起的那个进程的 PID 也带上：reason= 只说「为什么被拒」，要收尸还得知道是谁。
+  std::fprintf(stderr, "host_start_failed exe=%s pid=%lu port=%u pin=%s\n", exe.c_str(),
+               static_cast<unsigned long>(host.proc.dwProcessId),
+               static_cast<unsigned>(host.port), host.pin.empty() ? "(none)" : "present");
+  std::fprintf(stderr, "host_instance_line: %s\n",
+               reason_line.empty() ? "(宿主没有打印 host_instance 行)" : reason_line.c_str());
 }
 
 // 先等它**自己**退出，超时才强杀。
@@ -506,6 +582,12 @@ int main() {
       // 不是断言失败。
       std::printf("SKIP: ffi_pin_mismatch（同目录没有 nycdesk_host.exe：本机未构建 host）\n");
     } else {
+      if (!ready) {
+        // 先报因再断言：失败信息里要有宿主自述的 reason=，否则「环境」与「回归」分不开。
+        ReportHostStartFailure(host, host_exe);
+        // 起不来的进程也要收掉：留着它会在后台等一个永远不来的连接，还会占着测试台的锁。
+        StopHost(&host);
+      }
       CHECK(ready);  // host 是我们自己的二进制：它起不来就是真失败，不是跳过
       if (ready) {
         NycdeskInstance* wrong_inst = nycdesk_create();
@@ -532,6 +614,10 @@ int main() {
       HostProc good;
       bool good_missing = false;
       const bool good_ready = StartHost(host_exe, "123456", 1, &good, &good_missing);
+      if (!good_ready) {
+        ReportHostStartFailure(good, host_exe);
+        StopHost(&good);
+      }
       CHECK(good_ready);
       if (good_ready) {
         NycdeskInstance* ok_inst = nycdesk_create();
@@ -599,6 +685,11 @@ int main() {
         }
         StopHost(&bad_code);
       } else {
+        // 这条分支以前只有 CHECK(bad_missing)：真起不来时（不是缺 exe）既不报因也不收尸。
+        if (!bad_missing) {
+          ReportHostStartFailure(bad_code, host_exe);
+          StopHost(&bad_code);
+        }
         CHECK(bad_missing);
       }
     }

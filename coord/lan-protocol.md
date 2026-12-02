@@ -44,7 +44,7 @@
 | E1 | host `--listen 0.0.0.0:0 --print-port` | exit 0、`port=`、响应 Ctrl+C/Bye 后退出 | `e1.host.out.log` |
 | E2 | client `--host <远端IP> --port <p> --count 1000` | 1000/1000、ordered=true、reconnects=0 | `e2.client.out.log` |
 | E3 | host `--video --fps 30 --frames 60 --stimulus-bmp stim.bmp`；client `--frames 60 --save-frame rx.bmp --reference-bmp stim.bmp` | rx ≥55、`ssim_y ≥ 0.9`、BMP 1920×1080 | `e3.*` + `rx.bmp` |
-| E4 | host `--echo-input --echo-only`；client `--input-selftest --input-echo-wait 1500` | `input_selftest ok:true`、received=15、mismatches=0 | `e4.*` |
+| E4 | host `--echo-input --echo-only`；client `--input-script <ndjson> --input-echo-wait 1500`（原 `--input-selftest` 2026-12-01 已删除） | `input_echo ok:true`、received=15、mismatches=0 | `e4.*` |
 | E5 | host 真实捕获 `--video --frames 90`（不加 `--capture`） | `host_state capture_level=<dxgi|gdi> capture_degraded=1`、有 `video_tx frames=90`、BMP 落盘 | `e5.*` + `bmp` |
 | E6 | 见 `e6-protocol.md`；host 在 `.92`、client 在 DHL，**30min** | 6 项硬条件 + `run.log` | `p1-longrun/lan-30min-*` |
 
@@ -64,7 +64,7 @@
 
 A4 完成后，G1 第 1 条只剩：`E1–E6` 在 **LAN-1/LAN-2** 的结论 + 未验证项（Linux / 硬编 / Flutter）显式缺席。
 本文不改变 E1–E6 的判据，只规定「在哪里跑、证据怎么留」。
-> **注意（16:30 检查点）**：`tools/lan-test/a4-cross-runner.ps1` 的 longrun 轮默认 `LongrunSeconds=300`（5 分钟）。
+> **注意（16:30 检查点）**：`tools/lan-test/a4-cross-runner.ps1` 的 longrun 轮默认 `LongrunSeconds=300`（5 分钟）。**该脚本 2026-12-01 已删除（注入型脚本）。**
 > 那只是**跨机连通性 smoke**，**不能**作为 A4-E6 证据；A4-E6 必须是 `-Minutes 30`（≥1800s）并按 `e6-protocol.md` 落 `run.log`。
 > 若先用 5 分钟验证跨机媒体链路，请在报告中明确写「smoke，不计 E6」。
 > **16:56 更新（方向约束）**：`.92` 的入站端口 47778 未放行（需管理员），当前可用方向是 **LAN-2：本机 host（47777 已有 `NYCDeskHost47777` 规则）← `.92` client**。
