@@ -49,7 +49,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.15.0";
+constexpr char kVersionString[] = "1.17.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -599,17 +599,28 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
   return NYCDESK_OK;
 }
 
-// identity_options 为空 = 明文监听（老签名 nycdesk_listen 的兼容路径）；
-// 非空 = 会话通道 TLS，并把本端 SPKI pin 拷到 out_pin（调用方拿它下发给主控端）。
+// identity_options 为空 = 明文监听；非空 = 会话通道 TLS，并把本端 SPKI pin 拷到 out_pin
+// （调用方拿它下发给主控端）。
+//
+// require_code / allow_unauthenticated 是 v1.17 的认证表态：前者非空就强制 SRP-6a，
+// 后者非 0 就是"我明确不要认证"。两者都没有时这里直接拒 —— 不建线程、不监听。
+// 这一层必须自己判，不能只靠 RunHost：RunHost 会拒，但那时线程已经起来了，调用方拿到的
+// 是一条异步失败（要轮询 last_error），而"参数就没表态"是同步就能回答的事。
 int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_addr, uint16_t port,
                          int32_t allow_control,
                          const nycdesk::transport::TlsServerIdentityOptions* identity_options,
-                         char* out_pin, std::size_t out_pin_capacity) {
+                         char* out_pin, std::size_t out_pin_capacity, const char* require_code,
+                         int32_t allow_unauthenticated) {
   if (!ValidHost(bind_addr)) {
     return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的监听地址");
   }
   if (allow_control != 0) {
     return Fail(state, NYCDESK_ERR_UNSUPPORTED, "v1 未接线被控端输入注入");
+  }
+  const bool has_code = require_code != nullptr && require_code[0] != '\0';
+  if (!has_code && allow_unauthenticated == 0) {
+    return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT,
+                "被控端监听必须表态认证方式：require_code 给配对码，或 allow_unauthenticated=1");
   }
   {
     std::lock_guard<std::mutex> lock(state->mutex);
@@ -640,14 +651,11 @@ int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_a
   config.echo_only = true;  // 自动化/桌面壳路径绝不注入本机键鼠
   config.max_messages = 0;
   config.print_port = false;
-  // FFI 的被控端监听**没有配对码参数**（v1 ABI 里就没有这个位置），所以它天生不认证。
-  // 2026-12-01（NYCD-82）之后空 require_code 不再自动等于"跳过认证"，这里必须显式说出来。
-  //
-  // 这是本层唯一一处"不认证"的声明，而且它是一处**已知缺口**：今天没有任何调用方（桌面壳的
-  // 「允许被控」走的是 nycdesk_host.exe + --require-code 子进程），但 API 本身仍然允许
-  // 任意调用方开一个不认证的监听。给 ABI 加码参数是下一轮的事，这一轮先把状态写进日志：
-  // RunHost 会在启动行打 `auth mode=unauthenticated`，每条会话再打一行带 peer= 的。
-  config.allow_unauthenticated = true;
+  // 认证方式完全由调用方给（v1.17）：这里只做搬运，不替它选默认值。
+  if (has_code) {
+    config.require_code = require_code;
+  }
+  config.allow_unauthenticated = allow_unauthenticated != 0;
 
   // 身份必须活到会话线程结束：放进 shared_ptr 让 worker 捕获，避免 dangling。
   std::shared_ptr<nycdesk::transport::TlsServerIdentity> identity;
@@ -1012,13 +1020,26 @@ int32_t nycdesk_connect_persistent(NycdeskInstance* instance, const char* host, 
   }
 }
 
-int32_t nycdesk_listen(NycdeskInstance* instance, const char* bind_addr, uint16_t port,
-                       int32_t allow_control) {
+int32_t nycdesk_listen(NycdeskInstance* instance, const char*, uint16_t, int32_t) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  // v1.17 起这条老签名恒拒绝：它没有"用什么认证"的位置，而空码不再等于"跳过认证"。
+  // 保留符号是为了让旧调用方拿到一条能照做的错误，而不是链接失败或悄悄开一个裸监听。
+  // 其余参数**刻意不命名**：它们一个都不该被读到，命名只会给"顺手用一下 bind_addr"留门。
+  return Fail(instance->state, NYCDESK_ERR_UNSUPPORTED,
+              "nycdesk_listen 没有认证参数（v1.17 起停用），请改用 nycdesk_listen_auth");
+}
+
+int32_t nycdesk_listen_auth(NycdeskInstance* instance, const char* bind_addr, uint16_t port,
+                            int32_t allow_control, const char* require_code,
+                            int32_t allow_unauthenticated) {
   if (instance == nullptr) {
     return NYCDESK_ERR_NO_INSTANCE;
   }
   try {
-    return StartHostSession(instance->state, bind_addr, port, allow_control, nullptr, nullptr, 0);
+    return StartHostSession(instance->state, bind_addr, port, allow_control, nullptr, nullptr, 0,
+                            require_code, allow_unauthenticated);
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "监听参数处理异常");
   }
@@ -1061,10 +1082,22 @@ int32_t nycdesk_connect_persistent_tls(NycdeskInstance* instance, const char* ho
   }
 }
 
-int32_t nycdesk_listen_tls(NycdeskInstance* instance, const char* bind_addr, uint16_t port,
-                           int32_t allow_control, const char* pfx_path, const char* pfx_password,
-                           const char* required_client_spki_pin_sha256_hex, char* out_spki_pin,
-                           uint32_t out_spki_pin_capacity) {
+int32_t nycdesk_listen_tls(NycdeskInstance* instance, const char*, uint16_t, int32_t, const char*,
+                           const char*, const char*, char*, uint32_t) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  // 同 nycdesk_listen：没有认证位置就不许开监听（v1.17），参数同样刻意不命名。
+  return Fail(instance->state, NYCDESK_ERR_UNSUPPORTED,
+              "nycdesk_listen_tls 没有认证参数（v1.17 起停用），请改用 nycdesk_listen_tls_auth");
+}
+
+int32_t nycdesk_listen_tls_auth(NycdeskInstance* instance, const char* bind_addr, uint16_t port,
+                                int32_t allow_control, const char* pfx_path,
+                                const char* pfx_password,
+                                const char* required_client_spki_pin_sha256_hex, char* out_spki_pin,
+                                uint32_t out_spki_pin_capacity, const char* require_code,
+                                int32_t allow_unauthenticated) {
   if (instance == nullptr) {
     return NYCDESK_ERR_NO_INSTANCE;
   }
@@ -1080,7 +1113,8 @@ int32_t nycdesk_listen_tls(NycdeskInstance* instance, const char* bind_addr, uin
       options.require_client_pin_sha256_hex = required_client_spki_pin_sha256_hex;
     }
     return StartHostSession(instance->state, bind_addr, port, allow_control, &options, out_spki_pin,
-                            static_cast<std::size_t>(out_spki_pin_capacity));
+                            static_cast<std::size_t>(out_spki_pin_capacity), require_code,
+                            allow_unauthenticated);
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "监听参数处理异常");
   }

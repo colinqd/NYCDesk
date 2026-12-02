@@ -248,6 +248,193 @@ exclude_globs = ["tests/fixtures/**"]
 # 断言里面的 pin 不被误报——排除规则错一次，门禁就天天红，然后被人关掉。
 dev_allow_globs = ["**/dev_trust*.dart", "**/devflags_dev*.go", "**/src/debug/**"]
 
+[authgate]
+# 认证模式门禁（2026-12-02，NYCD-83）：空码不再等于"跳过认证"、空 pin 不再降级明文之后，
+# 「不认证」只剩下**显式**这一条路。这条门禁守的就是那句显式声明，以及它背后的审计证据。
+#
+# 判据不是"不许不认证"：广播、现场排查、无码演示都需要它（产品功能）。判据是
+# **每一处都要有理由，且理由会随代码一起被审**——没有白名单的话，下一次有人为了赶进度
+# 加一句 `allow_unauthenticated = true`，测试全绿、评审也可能过，因为那行"看起来只是参数"。
+scan_roots = ["apps", "docs", "native", "server", "tests", "tools"]
+source_suffixes = [".cpp", ".hpp", ".h", ".cc", ".dart", ".kt", ".go", ".ps1", ".sh", ".md"]
+# 夹具目录留给 --selftest 直接扫（常规模式扫它会把门禁自己的测试数据当成违规）。
+exclude_globs = ["tests/fixtures/**"]
+
+# 白名单：`path` 支持 glob，`count` 是该文件里应当有几处声明，`why` 必须是一句能拿去评审的理由
+# （少于 12 字算没写）。三条都会验：
+#   * 没登记的声明点 -> 红（新增的"不认证"要有理由）；
+#   * 实际多于 count -> 红（**路径放行不等于这一处放行**：往已放行的文件里再塞一处是免审的，
+#     实测过在 host/main.cpp 尾巴上加一行 allow_unauthenticated = true 门禁照样绿）；
+#   * 实际少于 count 或整条不再命中 -> 红（理由过期了，要么删条目，要么把 count 改对）。
+[[authgate.allow]]
+path = "native/host/main.cpp"
+count = 3
+why = "被控宿主的唯一产品入口：默认拒绝（缺码 exit 3），广播/无码演示靠这个旗标显式放行"
+
+[[authgate.allow]]
+path = "native/peer/main.cpp"
+count = 1
+why = "对端 peer 是没有配对界面的兜底工具，只能在本地显式不认证起会话"
+
+[[authgate.allow]]
+path = "native/common/include/nycdesk/session/host_runner.hpp"
+count = 1
+why = "配置结构体与注释里必须有这个开关的定义，它是被审计的那个唯一入口"
+
+[[authgate.allow]]
+path = "native/common/src/session/host_runner.cpp"
+count = 2
+why = "宿主侧读取开关、打 auth mode 审计行、缺码时打 refused 的现场"
+
+[[authgate.allow]]
+path = "docs/controlled-mode.md"
+count = 2
+why = "文档必须能写出这个旗标，否则运维不知道「默认拒绝」之后的出口在哪"
+
+[[authgate.allow]]
+path = "docs/linux-host.md"
+count = 2
+why = "文档记录 Linux 宿主的启动参数与拒绝行为（exit 3 / auth mode=refused）"
+
+[[authgate.allow]]
+path = "native/win_media/tests/host_auth_test.cpp"
+count = 1
+why = "认证闸门用例需要一条「显式放行」的对照分支，否则只能证明拒绝、证明不了放行"
+
+[[authgate.allow]]
+path = "native/win_media/tests/session_recovery_test.cpp"
+count = 1
+why = "恢复类用例不验身份，显式不认证以免每条用例都得造一套 SRP 夹具"
+
+[[authgate.allow]]
+path = "native/win_media/tests/session_test_harness.hpp"
+count = 1
+why = "原生会话夹具默认不认证，需要验 SRP 的单条用例再自行覆盖"
+
+[[authgate.allow]]
+path = "apps/desktop_ui/test/ffi_pairing_gateway_test.dart"
+count = 1
+why = "「默认拒绝」与「显式降级」两条分支都要能走到，降级分支只能由测试开启"
+
+[[authgate.allow]]
+path = "tools/deploy/aws-ubuntu22/smoke-client.ps1"
+count = 1
+why = "部署冒烟只验通道能否建立；服务器刚起、还没有对端身份可配"
+
+[[authgate.allow]]
+path = "tools/deploy/linux-host/install.sh"
+count = 2
+why = "安装脚本给出「无码自测」的示例命令行，是这条旗标的文档化出口"
+
+[[authgate.allow]]
+path = "tools/hil/android_input_probe.ps1"
+count = 1
+why = "HIL 探针在隔离网段直连宿主，配对码没有意义"
+
+[[authgate.allow]]
+path = "tools/lan-test/a4-cross-runner.ps1"
+count = 5
+why = "A4 跨机连通性实验只看通道通不通，故意不带身份"
+
+[[authgate.allow]]
+path = "tools/test/android-control-e2e.md"
+count = 1
+why = "文档里的命令示例展示这个旗标的正确用法与风险提示"
+
+[[authgate.allow]]
+path = "tools/test/e2e/android_control_e2e.ps1"
+count = 1
+why = "端到端脚本在没有配对码可用时显式放行，避免每次手工配对"
+
+[[authgate.allow]]
+path = "tools/test/e2e/device-identity-e2e.sh"
+count = 2
+why = "身份用例里本来就有一条「不认证」对照，用来证明两种状态可区分（NYCD-40）"
+
+[[authgate.allow]]
+path = "tools/test/e2e/pair-code-preset-e2e.sh"
+count = 6
+why = "预置配对码用例需要无码分支作对照，且 SRP 与不认证两条路径都要跑"
+
+[[authgate.allow]]
+path = "tools/test/e2e/w_w_input_e2e.ps1"
+count = 1
+why = "输入链路 e2e 与身份无关，放行后夹具不再依赖配对码"
+
+[[authgate.allow]]
+path = "tools/test/file-transfer-e2e.ps1"
+count = 2
+why = "文件传输 e2e 只验传输正确性，不验身份"
+
+[[authgate.allow]]
+path = "tools/test/keyframe-selftest.sh"
+count = 1
+why = "关键帧自测走本机回环，身份会引入无关等待"
+
+[[authgate.allow]]
+path = "tools/test/longrun-video.ps1"
+count = 1
+why = "长时间稳定性跑只关心视频是否中断，认证超时会污染结论"
+
+[[authgate.allow]]
+path = "tools/test/manual-session.ps1"
+count = 1
+why = "手工排查脚本，现场临时放行是它的用途"
+
+[[authgate.allow]]
+path = "tools/test/matrix/run_matrix.ps1"
+count = 1
+why = "矩阵跑测要覆盖「不认证」这一组合，否则配置矩阵缺一格"
+
+[[authgate.allow]]
+path = "tools/test/smoke-input-e2e.ps1"
+count = 1
+why = "输入冒烟只验键鼠链路是否通，身份与它的判定无关"
+
+[[authgate.allow]]
+path = "tools/test/smoke-text-e2e.sh"
+count = 1
+why = "文本冒烟只验输入文本是否送达，身份与它的判定无关"
+
+[[authgate.allow]]
+path = "tools/test/smoke-transport.sh"
+count = 1
+why = "传输冒烟不涉及身份，它的目的是最快看到「通/不通」"
+
+# 审计证据：`auth mode=` 是「这条会话有没有身份」的唯一可查证据。删掉它，上面的白名单会全绿
+# ——没人声明什么，也就没什么要审的。所以锚点独立断言，缺一个就红。
+[[authgate.evidence]]
+path = "native/common/src/session/host_runner.cpp"
+count = 2
+must_contain = ["auth mode=srp", "auth mode=unauthenticated", "auth mode=refused"]
+
+[[authgate.evidence]]
+path = "apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt"
+must_contain = ["auth mode=srp", "auth mode=unauthenticated", "auth mode=refused"]
+
+[[authgate.evidence]]
+path = "native/host/main.cpp"
+count = 3
+must_contain = ["被安全策略拒"]
+
+[[authgate.evidence]]
+path = "apps/desktop_ui/lib/src/pairing/ffi_pairing_gateway.dart"
+must_contain = ["kSessionPinMissingWire", "kSessionTlsUnsupportedWire", "拒绝建立会话"]
+
+[[authgate.evidence]]
+path = "apps/desktop_ui/lib/src/pairing/pairing_gateway.dart"
+must_contain = ["SESSION_PIN_MISSING", "SESSION_TLS_UNSUPPORTED"]
+
+# FFI 这一半：v1.17 起被控端监听**必须**表态认证方式（NYCD-83）。导出面被改回去，
+# 这里就红——否则「参数有没有传进去」只剩一次提交消息作证。
+[[authgate.evidence]]
+path = "native/ffi/nycdesk_ffi.h"
+must_contain = ["nycdesk_listen_auth", "nycdesk_listen_tls_auth"]
+
+[[authgate.evidence]]
+path = "native/ffi/nycdesk_ffi.cpp"
+must_contain = ["被控端监听必须表态认证方式", "config.require_code = require_code"]
+
 [metrics]
 # 复用率下限：共享（common + Dart 共享 + Go core）/（共享 + 平台）
 reuse_min = 0.60
