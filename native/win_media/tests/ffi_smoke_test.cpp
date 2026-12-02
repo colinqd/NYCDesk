@@ -312,6 +312,9 @@ int main() {
   //
   // ABI 次版本 ←→ schema 变更对照（抬次版本时**同时**改这里与 docs/desktop-ffi-v1.md 的表格；
   // 同一批里既有协议变更又有导出变更时，按「导出 → 次版本」记账，协议变更由 schema_rev 记）：
+  //   v1.17 / 无协议变更   ：nycdesk_listen_auth / nycdesk_listen_tls_auth（认证方式必须表态；
+  //                          老的两个监听导出保留符号但恒拒绝）
+  //   v1.16 / 无协议变更   ：文件互传事件（NYCD-66 那批占用，尚未合入 main）
   //   v1.15 / schema_rev 20：session.text 增 covered_key → nycdesk_send_text 增第 5 参
   //   v1.14 / 无协议变更   ：nycdesk_frame_copy（Linux CPU 上屏取帧）
   //   v1.13 / 无协议变更   ：nycdesk_session_established（COL-77 会话建立信号）
@@ -319,11 +322,12 @@ int main() {
   //   v1.11 / 无协议变更   ：nycdesk_verify_ecdsa_p256（manifest 验签原语）
   //   v1.10 / 无协议变更   ：NYCDESK_ERR_TLS_PIN_MISMATCH（把「证书不匹配」与「连接失败」分开）
   //   v1.9  / schema_rev 9 ：三个会话通道 TLS 入口（IDENTITY_CHANGED 同时进错误码表）
-  CHECK(NYCDESK_FFI_ABI == 0x0001000F);
+  // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
+  CHECK(NYCDESK_FFI_ABI == 0x00010011);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.15.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.17.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1b) v1.11 manifest 验签导出：符号必须真的从 DLL 导出，三态映射必须与文档一致。
@@ -596,6 +600,34 @@ int main() {
       } else {
         CHECK(bad_missing);
       }
+    }
+  }
+
+  // 1c) v1.17 被控端监听的认证闸门（NYCDESK-83）。
+  //
+  // 这里只验**拒绝**的三条：正例（真的开一个监听）由 host_auth_test 在 runner 层验，
+  // 在 DLL 层再开一次端口没有新增信息，反而给这个用例添了一个要收拾的线程。
+  // 放在最后：Fail() 会写 last_error_code，前面的 connect 断言不该被这几条影响。
+  {
+    NycdeskInstance* gate = nycdesk_create();
+    CHECK(gate != nullptr);
+    if (gate != nullptr) {
+      // 老签名：符号还在，但恒拒绝，且错误文案指向新导出（调用方要能照做）。
+      const int32_t legacy = nycdesk_listen(gate, "127.0.0.1", 0, 0);
+      CHECK(legacy == NYCDESK_ERR_UNSUPPORTED);
+      const int32_t legacy_tls =
+          nycdesk_listen_tls(gate, "127.0.0.1", 0, 0, nullptr, nullptr, nullptr, nullptr, 0);
+      CHECK(legacy_tls == NYCDESK_ERR_UNSUPPORTED);
+      // 新签名：既不给码也不声明不认证 = 参数就没表态，同步拒（不建线程、不开端口）。
+      const int32_t stated = nycdesk_listen_auth(gate, "127.0.0.1", 0, 0, nullptr, 0);
+      CHECK(stated == NYCDESK_ERR_INVALID_ARGUMENT);
+      const int32_t stated_tls = nycdesk_listen_tls_auth(gate, "127.0.0.1", 0, 0, nullptr, nullptr,
+                                                         nullptr, nullptr, 0, "", 0);
+      CHECK(stated_tls == NYCDESK_ERR_INVALID_ARGUMENT);
+      CHECK(nycdesk_session_running(gate) == 0);
+      std::printf("listen_gate legacy=%d legacy_tls=%d no_auth=%d no_auth_tls=%d\n", legacy,
+                  legacy_tls, stated, stated_tls);
+      nycdesk_destroy(gate);
     }
   }
 

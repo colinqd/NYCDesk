@@ -27,11 +27,15 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 15
+#define NYCDESK_FFI_VERSION_MINOR 17
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
-   旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。 */
-#define NYCDESK_FFI_ABI 0x0001000F
+   旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
+   v1.17：被控端监听必须表态认证方式（NYCDESK-83）。新增 nycdesk_listen_auth /
+   nycdesk_listen_tls_auth 两个导出，老的 nycdesk_listen / nycdesk_listen_tls **保留符号
+   但恒拒绝**（NYCDESK_ERR_UNSUPPORTED）—— 见下面 listen_auth 的注释。
+   次版本 16 由并行的文件互传批次（NYCD-66）占用，本批直接取 17。 */
+#define NYCDESK_FFI_ABI 0x00010011
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -258,21 +262,47 @@ NYCDESK_FFI_API int32_t nycdesk_send_input(NycdeskInstance* instance, int32_t ki
 NYCDESK_FFI_API int32_t nycdesk_send_text(NycdeskInstance* instance, const char* utf8,
                                          uint32_t utf8_len, uint32_t replace_len,
                                          uint32_t covered_key);
-/* v1 跑 RunHost(echo_only=1)；allow_control != 0 返回 NYCDESK_ERR_UNSUPPORTED。不阻塞。 */
+/* v1 跑 RunHost(echo_only=1)；allow_control != 0 返回 NYCDESK_ERR_UNSUPPORTED。不阻塞。
+
+   **v1.17 起恒拒绝**（NYCDESK_ERR_UNSUPPORTED，错误文案指向 nycdesk_listen_auth）。
+   这条导出没有"用什么认证"的位置，而 2026-12-01 之后"不给码"不再等于"跳过认证"——
+   让它继续能开监听，就等于给一个无法表态的入口留了一条不认证的路。
+   符号保留是为了让旧调用方拿到一条能照做的错误，而不是链接失败。 */
 NYCDESK_FFI_API int32_t nycdesk_listen(NycdeskInstance* instance, const char* bind_addr,
                                        uint16_t port, int32_t allow_control);
+/* v1.17 被控端监听（明文 TCP），**认证方式必须表态**。
+
+   require_code 非空 → 会话前强制 SRP-6a，客户端必须持有同一个码；
+   require_code 为空且 allow_unauthenticated != 0 → 明确不认证（启动行会打
+   `auth mode=unauthenticated`，每条会话再打一行带 peer= 的）；
+   两者都没有 → NYCDESK_ERR_INVALID_ARGUMENT，不监听、不建线程。**没有默认放行**。
+
+   为什么是新增导出而不是给老签名加参数：C ABI 上加参数，用旧头文件编出来的调用方会把
+   寄存器/栈上的垃圾当成新参数传进来 —— 一个能开监听的入口读到垃圾指针，后果比"调用失败"
+   严重得多。老导出的处理见上一条。 */
+NYCDESK_FFI_API int32_t nycdesk_listen_auth(NycdeskInstance* instance, const char* bind_addr,
+                                            uint16_t port, int32_t allow_control,
+                                            const char* require_code,
+                                            int32_t allow_unauthenticated);
 /* v1.9 被控端会话通道 TLS：证书来源 + 本端 pin 回填。
 
    pfx_path 空 = 进程内生成一次性自签证书（开发/自动化）；非空 = PKCS#12 服务端身份
    （私钥不进仓库）。required_client_spki_pin_sha256_hex 非空时要求双向认证：客户端必须
    出示证书，且其 SPKI pin 与之相符（在握手内部校验）。
    out_spki_pin 写回本端叶子证书的 pin（容量至少 65 字节）。
-   老签名 nycdesk_listen 保持明文语义不变。 */
+   **v1.17 起恒拒绝**（同 nycdesk_listen：没有认证位置就不许开监听）。 */
 NYCDESK_FFI_API int32_t nycdesk_listen_tls(NycdeskInstance* instance, const char* bind_addr,
                                            uint16_t port, int32_t allow_control,
                                            const char* pfx_path, const char* pfx_password,
                                            const char* required_client_spki_pin_sha256_hex,
                                            char* out_spki_pin, uint32_t out_spki_pin_capacity);
+/* v1.17 被控端监听（会话通道 TLS），认证语义与 nycdesk_listen_auth 完全相同。
+   其余参数含义见 nycdesk_listen_tls。 */
+NYCDESK_FFI_API int32_t nycdesk_listen_tls_auth(
+    NycdeskInstance* instance, const char* bind_addr, uint16_t port, int32_t allow_control,
+    const char* pfx_path, const char* pfx_password,
+    const char* required_client_spki_pin_sha256_hex, char* out_spki_pin,
+    uint32_t out_spki_pin_capacity, const char* require_code, int32_t allow_unauthenticated);
 /* 置取消标志并异步 join；不保证立即中断阻塞中的 dial。 */
 NYCDESK_FFI_API void nycdesk_disconnect(NycdeskInstance* instance);
 /* 1 = 会话线程在跑，0 = 空闲。 */
