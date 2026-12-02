@@ -190,6 +190,9 @@ g++ -O2 -o build/win_media/.e2e/win32_target.exe tools/test/e2e/win32_target.cpp
 对应单测夹具也修了：`tests/native/input_pipeline_test.cpp` 的 `MakeMove` 原来写 `in.x/in.y`，
 和实现错在同一个假设上 —— 所以单测全绿、真机全废。`native/client/main.cpp` 的 `--input-selftest`
 生产者同样是写 `x/y`，一并改成 `x_norm/y_norm`（否则修好消费者后它自己的回环断言也跟着错）。
+**该入口已于 2026-12-01 整条删除**（它会往当前前台窗口打一个真实的 `A`）；本轮留下的判据是
+「坐标生产端与消费端同口径」，现在由 `tests/native/input_pipeline_test.cpp` 与
+`--input-script` + `host --echo-input --echo-only` 的回放承担，规则见 `docs/test-injection-gate.md`。
 
 ---
 

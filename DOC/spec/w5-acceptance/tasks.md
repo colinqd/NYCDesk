@@ -3,7 +3,8 @@
 ## W5.1 方向矩阵 e2e
 
 - [x] 新建 `tools/test/matrix/run_matrix.ps1`（方向驱动 + 五段串行）
-- [x] 实跑 `W↔W`：连接（peer --both）→ 画面（smoke-video-e2e）→ 输入（smoke-input-e2e）→ 断线重连（host 杀进程重启 + client 自动重连）→ 正常结束（各段 exit 0）
+- [x] 实跑 `W↔W`：连接（peer --both）→ 画面（smoke-video-e2e）→ 输入（smoke-input-e2e，**该脚本已于 2026-12-01 删除**；当时的退出码证据仍留在 `reports/evidence/w5-1/20261125/`）→ 断线重连（host 杀进程重启 + client 自动重连）→ 正常结束（各段 exit 0）
+- 输入通道**现在的**判据（矩阵不再声明覆盖输入）：native 假后端单测 `tests/native/input_pipeline_test.cpp`，以及 `--input-script` + `host --echo-input --echo-only` 的手动回放；规则见 `docs/test-injection-gate.md`
 - [x] 证据落 `reports/evidence/w5-1/20261125/`（matrix.json + 原始输出）
 - [x] `reports/g4-w-w.md`（五段式）
 - [x] `reports/g4-w-l.md` / `g4-l-w.md` / `g4-w-a.md` / `g4-a-w.md` / `g4-l-a.md`（DEFERRED + 解锁条件）
