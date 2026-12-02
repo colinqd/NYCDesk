@@ -65,7 +65,7 @@
 | E1 | 宿主进程能起、能报状态、能干净退出 | `bash tools/build/build_win_media.sh && ./build/win_media/nycdesk_host.exe --listen 127.0.0.1:0 --print-port` | exit 0，打印 `port=`，Ctrl+C 后退出码 0，无残留端口 |
 | E2 | 主控 CLI 能连上并完成 **SRP 配对** | `./build/win_media/nycdesk_client.exe --host 127.0.0.1 --port <p> --code <注册返回的 6 位码>` | 日志含 `srp_ok`，错误码 `AUTH_FAILED` 可用错码复现 |
 | E3 | 能看到画面（1080p30 H.264） | `./build/win_media/nycdesk_client.exe ... --save-frame out.bmp --frames 60` | 帧数 ≥ 55/60s，且**注入已知图案后 SSIM ≥ 0.9 或奇偶帧差异达标**；`non_black_ratio` 仅作辅助（黑壁纸桌面会低至 0.06，不能单独判黑，A2） |
-| E4 | 键鼠可控，无错位 | `--echo-input`（宿主把收到的 `Input` 打 NDJSON）+ `--input-selftest` | 绝对坐标 `u∈{0,0.5,1}` 命中 `[0,w-1]`；`scan_code` 与 `contracts.md` §4 例子逐条相符 |
+| E4 | 键鼠可控，无错位 | `--echo-input`（宿主把收到的 `Input` 打 NDJSON）+ `--input-script` 回放（`--input-selftest` 2026-12-01 已删除） | 绝对坐标 `u∈{0,0.5,1}` 命中 `[0,w-1]`；`scan_code` 与 `contracts.md` §4 例子逐条相符 |
 | E5 | 锁屏/无头/降级可展示（不是黑屏） | 宿主 `--report-flags` + 主控 `--print-state` | 状态行含 `peer_locked=true` 或 `capture_degraded=true` 或 `ladder_level=gdi_desktop`，与 `session_state` 标志一致；**Win10 1809 上 WGC 失败必须置 `capture_degraded=true` 且画面仍可见（A3）** |
 | E6 | 30 分钟长稳 | `bash tools/test/longrun-loopback.sh --minutes 30` | 无崩溃/无重连风暴；RSS 漂移 < 5%；`fps` p05 ≥ 20；见 §7 长稳口径 |
 | E7 | 信令路径可建会话（Win↔Win） | `bash tools/test/smoke-signaling-tls.sh` + 两端 `--via-signaling` | `register → lookup → connect → candidate → session` 全链路 PASS，**TLS 1.3 强制**（明文被拒） |
@@ -463,7 +463,7 @@ UDP/FEC/NACK 重传、硬件编码、1440p60/4K/HDR、音频、剪贴板/文件�
   | `native/common/include/nycdesk/input/keymap.hpp` + `src/input/keymap.cpp` | 新增 | `ScanCode` 校验（低字节 0 非法、保留位非 0 非法 → `InvalidArgument`）；常用 VK→set-1 表（**只用于 `--legacy-vk` 兼容输入**，正常路径不用） |
   | `native/win_media/input_win.cpp` | 修改 | `ReleaseAll` 覆盖「自己按下的全部键 + 修饰键 + 鼠标键」；补 `GetAsyncKeyState` 只读校验（不自作主张清理用户按住的键） |
   | `native/common/src/session/host_runner.cpp` | 修改 | 通道断开/会话 `Closed` 时 3 秒内 `ReleaseAll`（防卡键）；`Bye` 立即 `ReleaseAll` |
-  | `native/client/main.cpp` | 修改 | `--input-selftest`（绝对三点点位）、`--input-script file.ndjson`（回放时序）、**窗口失焦 → `ReleaseAll`** |
+  | `native/client/main.cpp` | 修改 | `--input-script file.ndjson`（回放时序；`--input-selftest` 的绝对三点点位 2026-12-01 已删除）、**窗口失焦 → `ReleaseAll`** |
   | `tests/native/{input_pipeline,keymap}_test.cpp` | 新增 | 乱序/重复/合并/ScanCode 非法/修饰键归属 |
   | `tests/hil/gcad0/input_replay.ndjson` | 新增 | 回放脚本夹具（100 事件，含 shift+字母、方向键、小键盘回车） |
   | `reports/stage-p1-input.md` | 新增 | 每条约定 → 实测证据（`GetCursorPos`、目标窗口文本断言） |
@@ -490,7 +490,7 @@ UDP/FEC/NACK 重传、硬件编码、1440p60/4K/HDR、音频、剪贴板/文件�
 - **验收**：
   ```bash
   ctest --test-dir build/native -R 'input_pipeline|keymap' --output-on-failure
-  ./build/win_media/nycdesk_client.exe ... --input-selftest        # 输出 ok:true 三条
+  # 原 `--input-selftest`（输出 ok:true 三条）2026-12-01 已删除；自检改走下一行 --input-script
   ./build/win_media/nycdesk_client.exe ... --input-script tests/hil/gcad0/input_replay.ndjson \
       --target-title 记事本                                        # 记事本内容逐字符相等
   ```

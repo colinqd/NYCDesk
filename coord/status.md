@@ -182,7 +182,7 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | P1-5 编码 | ✅ MF 软件 H.264 | 离线 60 帧 Annex-B，SHA256 `D786ACE3…B3A2C`，274471 字节 |
 | P1-5 解码 | ✅ | 60/60、PSNR 56.35、SSIM 0.9987；`MF_E_TRANSFORM_STREAM_CHANGE` 已处理 |
 | P1-4 SRP-6a | ✅ 算法层 KAT | RFC 5054 附录 B 逐位相等（k/x/v/A/B/u/S）+ 6 用例；生产随机数待换 BCryptGenRandom |
-| P1-6 输入 | ✅ 策略 + 注入 | `--input-selftest` 15/15；E4 loopback `received=15 expected=15`、`applied=16 release_all=1` |
+| P1-6 输入 | ✅ 策略 + 注入 | `--input-selftest` 15/15；E4 loopback `received=15 expected=15`、`applied=16 release_all=1`（该入口 2026-12-01 已删除） |
 | E3 | ✅ loopback | `video_tx frames=60`、`video_rx frames=60`、SSIM 0.9986、PSNR 56.11 |
 | E4 | ✅ loopback | `input_echo ok:true received=15 expected=15`；scan_code 30/331/284 与 contracts §4 一致 |
 | E5 | 🟡 本机已闭环，`.92` 未跑 | 真实捕获 `capture_level=gdi capture_degraded=1`；`video_rx frames=90 dropped=0`（详见 media-e2e §7） |
@@ -255,7 +255,7 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | A4（LAN 双机同项） | 🟡 **部分**：13:30 跨机回声/信令 ✅；16:15 `.92` 自环（目标机能力）✅；**跨机媒体/输入/长稳 ❌**——`.92` 自环不构成 A4 | `audit F-24`；`reports/evidence/p1-lan-a4/20261123-161500-lan/summary.txt:3` |
 
 ### 10.5 16:30 检查点
-- `tools/lan-test/a4-cross-runner.ps1` 已起草（16:29，默认 `-DryRun:$true`）：media（.92 host→本机 client，300 帧）、input（本机 host echo-only←.92 client）、longrun（默认 300s）。**300s 只是跨机 smoke，不等于 A4-E6（需 1800s）**，已写入 `lan-protocol.md` 脚注。
+- `tools/lan-test/a4-cross-runner.ps1` 已起草（16:29，默认 `-DryRun:$true`）：media（.92 host→本机 client，300 帧）、input（本机 host echo-only←.92 client）、longrun（默认 300s）。**300s 只是跨机 smoke，不等于 A4-E6（需 1800s）**，已写入 `lan-protocol.md` 脚注。**该脚本已删除（2026-12-01，注入型脚本）。**
 - E6 本机 `loopback-30min-b` 仍在跑（16:09:30 起，约 20.5/30 分钟）；后台核验任务 `pwsh-a4c30d12416e49cc` 等待中。
 - `reports/stage-p1-gates.md` 有增量修改（未提交），门禁口径 P3 待修。
 
@@ -272,7 +272,7 @@ lead 已亲自复核其中两项（F-5、F-3），其余按其报告采信但标
 | E6 首跑 | ❌ client RSS drift 5.54%（其余全绿） | 30min 跑满 53920 帧（99.85%）、p05 29.9、drop/decode/assemble/reconnect=0、host drift 3.96%。失败是**口径**：t=60 采样仍在预热（36.1MB），t=90 后稳定在 36.9–38.1MB 平台 |
 | E6 口径修正 | ✅ 预热窗 60s→120s | `tools/test/longrun-video.ps1`；**不拿旧数据重算凑绿**，用新口径重跑取证 |
 | E6 复跑 | 🟡 `loopback-30min-c` 16:45 启动 | 预计 30min 后出 `reports/evidence/p1-longrun/loopback-30min-c/` |
-| A4 跨机 | 🟢 runner 就绪，待 E6 复跑结束执行 | `tools/lan-test/a4-cross-runner.ps1`（默认 DryRun，本机 host 47777 → `.92` client；media 300 帧 / input 15 事件 / 5min smoke） |
+| A4 跨机 | 🟢 runner 就绪，待 E6 复跑结束执行 | `tools/lan-test/a4-cross-runner.ps1`（默认 DryRun，本机 host 47777 → `.92` client；media 300 帧 / input 15 事件 / 5min smoke；**2026-12-01 已删除，注入型脚本**） |
 | E7 LAN | 🟡 已派 workbuddy | 信令服务交叉编译后部署 `.92`，server/host/client 全在 `.92`（127.0.0.1:39000），含错误 pin 反证 |
 
 **待办**：E6 复跑结果 → 跨机 A4 三轮 → E7 LAN 结果 → 刷新 `reports/stage-p1-g1-exit.md`（G1 清单）与 `reports/stage-p1-longrun.md`。
@@ -902,7 +902,7 @@ Trae 09:18:57 在执行 `git show --stat 14e8637`（复核提交）。仓库 cle
 - **范围**：用户指令「两个智能体同时打开android和桌面端进行远程控制测试」。两智能体并发（android-agent 真机 Redmi K40 / win-agent Windows 桌面），lead 统一分派与收口。不改产品代码（仅实测），不执行 git 写。证据 `reports/evidence/g4a/dual-e2e/{android,desktop}/README.md`。
 - **并发隔离决策**：核实 `native/common/src/session/host_runner.cpp:236-247` host 为**单连接模型**（accept 一条、处理完退出），故不能两端共用一个 host。采用两个独立 host：Android 用 47777（防火墙仅放行 39000/47777，47801 无入站规则且需管理员才能改）、桌面用 47802（同机 loopback 直连，不受防火墙影响）。Android signaling 绑 `192.168.110.228:39000`（源码 go build 可达版，手机可达）；桌面 signaling 绑 `127.0.0.1:39000`（build/e7/signaling.exe）——同端口不同 IP 共存、互不干扰。配对码/device_id 由 signaling/host 自动生成（本轮 Android pair_code=157101、desktop 310002），host/main.cpp 无参数可指定，lead 原分配的 310001/device_id 未能落地（如实记录）。
 - **Android 三段通过（真机）**：连接——TLS1.3+pin 信令握手、lookup、P2P 连上（signaling.log 双条 tls_session ver=1.3 + register + lookup；host-A.log candidate=192.168.110.228:47777）；画面——收帧 270·丢弃 0、`video_tx frames=271`，`01-connected-video.png` 经 lead 图像核验显示真实彩色渐变上屏、元信息「画面已上屏」；输入——`05-input-only.png` 显示「已发送 19 / 回显 21」、回包裸 JSON `{"kind":"ReleaseAll","seq":19,...}`，证明输入帧经 P2P 到达 host 并被解析回显（lead 图像核验）。三段跨三轮 host（单连接 + 推流窗口短），画面用带 video host、输入用不带 video host，均本次真机实测。
-- **桌面两段通过、一段受限**：连接——双方 `srp_ok method=srp6a` + `session.start`，`video_rx frames=453 bytes=100782 fps=30.2 dropped=0 decode_errors=0`；画面——`desktop-01..10.png`（间隔 2 秒）稳定显示 stimulus 非黑屏，但 lead 图像核验发现**仅占视频区左上小块**（240×180 stimulus，YAVG≈37 vs 上轮填满 112），填充不完整如实记录；输入——桌面 app 全库无输入板 UI、无 `enableInput(true)` 调用（仅 disconnect 时 false），无法自动触发真实输入，**不记绿**；仅 CLI `--input-selftest` 后端验证 `sent=15 echoed=15 mismatches=0` + host 15 条 input_rx / `applied=16 rejected=0`（明确标注非桌面 app 输入）。
+- **桌面两段通过、一段受限**：连接——双方 `srp_ok method=srp6a` + `session.start`，`video_rx frames=453 bytes=100782 fps=30.2 dropped=0 decode_errors=0`；画面——`desktop-01..10.png`（间隔 2 秒）稳定显示 stimulus 非黑屏，但 lead 图像核验发现**仅占视频区左上小块**（240×180 stimulus，YAVG≈37 vs 上轮填满 112），填充不完整如实记录；输入——桌面 app 全库无输入板 UI、无 `enableInput(true)` 调用（仅 disconnect 时 false），无法自动触发真实输入，**不记绿**；仅 CLI `--input-selftest` 后端验证 `sent=15 echoed=15 mismatches=0` + host 15 条 input_rx / `applied=16 rejected=0`（明确标注非桌面 app 输入；该入口 2026-12-01 已删除）。
 - **重要纠正（lead 最初规格有误，win-agent 实测发现）**：lead 曾令两端 host「去掉 --require-code」，基于「Android 配对码只做 lookup 不触发 SRP」的判断——此判断对 Android 正确，但对桌面错误。桌面 `NYCDESK_AUTOCONNECT` 省略第三段时间码时默认填 `000000`（apps/desktop_ui/lib/main.dart:23）→ 传入 `config.srp_code`（native/ffi/nycdesk_ffi.cpp:273）→ `client_runner.cpp:544` 只要非空必走 SRP；host 不开 --require-code 不应答 → 客户端 `SRP_TIMEOUT`（app-nocode.out 实证）。最终桌面 host 开 `--require-code 310002` + app code 310002 一次通过；上一轮 fixed-04 成功日志同样有 srp_ok。**口径固化**：桌面 app 直连 P2P 时 SRP 由 code 非空自动触发，两端 SRP 配置必须匹配；Android 走信令路径时配对码仅 lookup、不握手。
 - **桌面连接形态澄清**：桌面 app FFI 只有 `connect/connect_ex/connect_persistent`，**无 signaling lookup/设备发现/pin 配置 UI**；会话页「TLS 已协商·pin 已校验」是 `SessionSummary` 展示字段，真正 TLS1.3 注册在 host↔signaling（signaling.log 实证），桌面 app→host 是直连 P2P。
 - **lead 独立核验**：逐条读日志与代码确认上述断言；用图像工具核验 Android 两张真机截图与桌面 `desktop-05.png` 内容真实（非占位/非伪造）；核对 stimulus BMP 实际 240×180、本轮 222 B/帧 vs 上轮 5008 B/帧，解释填充差异。

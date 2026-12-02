@@ -258,8 +258,9 @@ WinInput::~WinInput() {
 // 真实注入后端起来，客户端发的一条输入落进了用户当时的焦点窗口（Chrome），他看到屏幕上
 // 自己冒出一个 a。压测不该有注入能力。
 //
-// 判定本身在 common（`session::AllowInjectEnv`）：同一份口径还有 `--input-selftest` 在用，
-// 别在这里再写一遍。宿主与客户端的回放路径 2026-12-01 起不再判它（只认 --allow-input）。
+// 判定本身在 common（`session::AllowInjectEnv`）：这里只调用它，不另写一份判断。
+// 宿主与客户端的回放路径 2026-12-01 起不再判它（只认 --allow-input）；客户端那条
+// `--input-selftest` 也同一天整条删除（它才是往真实前台窗口打 `A` 的入口）。
 
 Status WinInput::Send(const INPUT* inputs, UINT count) noexcept {
   if (inputs == nullptr || count == 0) {
