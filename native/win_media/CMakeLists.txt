@@ -151,6 +151,8 @@ add_library(nycdesk_common STATIC
   # 设备标识派生（device_id / 日志用短指纹）：纯字符串，两端同一份；
   # host/client 的 main 直接调它，缺这一行同样是 LNK2019。
   ${NYCDESK_COMMON_DIR}/src/platform/device_identity_common.cpp
+  # 宿主单实例的命名与元数据格式：host main 直接调它，少这一行就是 LNK2019。
+  ${NYCDESK_COMMON_DIR}/src/platform/host_instance_meta.cpp
   # P1-5 会话端到端：媒体线上格式/BMP/画质指标；VideoReceiver 复用 FrameAssembler，
   # 因此这里必须一并编入 frame_assembler.cpp（否则 host/client 链接缺符号）。
   ${NYCDESK_COMMON_DIR}/src/frame_assembler.cpp
@@ -183,6 +185,8 @@ add_library(nycdesk_win_media STATIC
   # schema_rev 12：锁屏（LockWorkStation）+ 隐私遮罩（置顶黑窗 + WDA_EXCLUDEFROMCAPTURE）。
   # 状态机在 common，这里只有 OS 调用，理由见两个文件的头注释。
   session_control_win.cpp
+  # 宿主单实例：命名互斥 + 元数据记录 + 进程核对（OS API，判定在 common/桌面壳）。
+  host_instance_win.cpp
   capture_wgc.cpp
   capture_dxgi.cpp
   # 降规格的 Windows 实现（GDI StretchDIBits）：平台层只做光栅化，尺寸决策在 common/
@@ -433,6 +437,14 @@ target_include_directories(session_recovery_test PRIVATE ${NYCDESK_COMMON_INCLUD
 target_compile_options(session_recovery_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(session_recovery_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME session_recovery COMMAND session_recovery_test)
+
+# 认证闸门（2026-12-01，NYCD-82）：空配对码不再等于"跳过 SRP"。
+# 归在平台工程的理由同上：拒绝发生在 RunHost 里，而 RunHost 要真的 OpenListener。
+add_executable(host_auth_test tests/host_auth_test.cpp)
+target_include_directories(host_auth_test PRIVATE ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(host_auth_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(host_auth_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+add_test(NAME host_auth COMMAND host_auth_test)
 
 # ---------------------------------------------------------------------------
 # W2.1 渲染器回环测试（共享纹理句柄 / BGRA 往返 / NV12 60 帧 SSIM / Resize / 坏帧）

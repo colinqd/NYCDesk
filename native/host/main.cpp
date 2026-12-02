@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <cstdio>
@@ -61,6 +62,7 @@
 // 放在这里而不是 #if _WIN32 里面，是因为「Linux 宿主没有身份」正是本交付要消掉的缺口。
 #include "nycdesk/platform/device_identity.hpp"
 #include "nycdesk/platform/app_data_directory.hpp"
+#include "nycdesk/platform/host_instance.hpp"
 
 #if defined(_WIN32)
 // 会话控制（锁屏 + 隐私遮罩）只有 Windows 实现。非 Windows 宿主不注入后端，
@@ -99,6 +101,8 @@ void PrintUsage() {
       "  --echo-only            只回声/只统计，不创建注入后端（自动化测试必用）\n"
       "  --max-messages <N>     处理 N 条后退出（0 = 不限，默认 0）\n"
       "  --require-code <6 位配对码> 会话前强制 SRP-6a 配对（客户端须给 --code）\n"
+      "  --allow-unauthenticated 显式声明本会话**不认证**（任何能连上端口的人都能看画面、发输入）。\n"
+      "                         不给 --require-code 也不给这一位时宿主拒绝启动（2026-12-01）\n"
       "  --print-state          每轮打印通道状态（诊断用）\n"
       "  --video                开启视频发送（捕获或激励图 → 编码 → 分片发送）\n"
       "  --fps <N>              视频帧率（默认 30）\n"
@@ -120,6 +124,8 @@ void PrintUsage() {
       "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
       "  --identity-dir <dir>   设备身份密钥目录（默认 %%LOCALAPPDATA%%/NYCDesk/identity）\n"
+      "  --instance-dir <dir>   实例锁记录的目录（默认 %%LOCALAPPDATA%%/NYCDesk；只给联调/验收用，\n"
+      "                         桌面壳永远读默认目录）\n"
       "  --print-identity       只打印本机设备身份（不连信令、不监听）后退出\n"
       "  --tls-cert-pfx <path> 会话通道的服务端身份（PKCS#12；默认在本进程内生成一次性自签证书）\n"
       "  --tls-cert-password <pw> PKCS#12 口令（默认空）\n"
@@ -128,12 +134,41 @@ void PrintUsage() {
       "  --no-input             只传画面、不注入键鼠（被控端设置里关掉「允许远程输入」时用）\n"
       "  --allow-input          显式授权远程注入（Linux 默认**不授权**：长驻不等于默认放权）\n"
       "  --serve                长驻：一条会话结束后继续监听同一端口（需固定 --listen 端口）\n"
+      "  --profile <prod|test>  档位（默认 prod）。test = 测试台：独立身份/锁作用域、不读写生产设置，\n"
+      "                         且生产宿主在跑时拒绝启动（残留的测试台不会再顶掉正在用的被控端）。\n"
       "  --serve-backoff-max <ms> 长驻时连续失败的最大退避（默认 5000）\n"
       "  --reset-identity       删除本机设备身份后退出（下次运行会生成新身份）\n"
       "  --pair-code <6 位数字> 自设配对码：长期有效，直到下次改码（缺省 = 服务器随机生成一次性码）\n"
       "  --settings-file <path> 自设配对码的保存位置（默认 %%LOCALAPPDATA%%\\NYCDesk\\host-settings.json）\n"
       "  --reset-pair-code      清除本机保存的自设配对码后退出（下次运行回到随机码）\n"
       "  --help                 显示本帮助\n");
+}
+
+// 两个目录是否指向同一个身份：只做大小写/分隔符规范化，不做 realpath。
+//
+// 用在这里的唯一目的，是在「删除身份 / 注册身份」之前拦住手滑：
+// 测试档位指着生产身份目录跑，隔离就是假的。规范化足以覆盖 Windows 大小写不敏感
+// 与用户手打斜杠这两种常见写法；不做 realpath 是因为符号链接不是这条判定的对手。
+bool SameIdentityDirectory(const std::string& left, const std::string& right) {
+  if (left.empty() || right.empty()) {
+    return false;
+  }
+  const auto normalize = [](const std::string& path) {
+    std::string text = path;
+    while (!text.empty() && (text.back() == '\\' || text.back() == '/')) {
+      text.pop_back();
+    }
+#if defined(_WIN32)
+    for (char& character : text) {
+      if (character == '/') {
+        character = '\\';
+      }
+      character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+    }
+#endif
+    return text;
+  };
+  return normalize(left) == normalize(right);
 }
 
 bool ParseListen(const char* text, nycdesk::session::HostConfig* config) {
@@ -253,6 +288,8 @@ int main(int argc, char** argv) {
   std::uint16_t signaling_port = 0;
   std::string tls_pin;
   std::string identity_dir;
+  // 实例锁记录的落盘目录：默认与身份同族；显式给值只出现在验收脚本里（隔离真实用户目录）。
+  std::string instance_dir;
   // --via-relay：强制走中继（不监听本地端口）。票据由信令服务签发，本进程只等推送。
   bool via_relay = false;
   std::uint32_t relay_wait_ms = 20000;
@@ -281,6 +318,9 @@ int main(int argc, char** argv) {
   // 这个循环兜的是「会话正常结束」—— 两者不是一回事，缺一个就会表现为「连一次就再也连不上」。
   bool serve_forever = false;
   std::uint32_t serve_backoff_max_ms = 5000;
+  // 测试档位（--profile test）：测试台与生产共用身份是"红字让用户杀进程"那次事故的根因
+  // （NYCD-75 的摄像头长验证在后台留了一个宿主，占了设备身份）。
+  bool test_profile = false;
   bool reset_identity = false;
   // 自设配对码（schema_rev 17）：空 = 沿用服务器随机码（老行为）。
   // 两个来源：CLI 显式给的（--pair-code）优先，其次是本机保存的那一份。
@@ -329,6 +369,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "--require-code 不能为空\n");
         return 2;
       }
+      continue;
+    }
+    if (is("--allow-unauthenticated")) {
+      config.allow_unauthenticated = true;
       continue;
     }
     if (is("--print-state")) {
@@ -621,6 +665,14 @@ int main(int argc, char** argv) {
       }
       continue;
     }
+    if (is("--instance-dir") && has_value) {
+      instance_dir = argv[++index];
+      if (instance_dir.empty()) {
+        std::fprintf(stderr, "--instance-dir 需要非空目录\n");
+        return 2;
+      }
+      continue;
+    }
     if (is("--print-identity")) {
       print_identity = true;
       continue;
@@ -656,6 +708,18 @@ int main(int argc, char** argv) {
     }
     if (is("--serve")) {
       serve_forever = true;
+      continue;
+    }
+    if (is("--profile") && has_value) {
+      const char* value = argv[++index];
+      if (std::strcmp(value, "test") == 0) {
+        test_profile = true;
+      } else if (std::strcmp(value, "prod") == 0 || std::strcmp(value, "production") == 0) {
+        test_profile = false;
+      } else {
+        std::fprintf(stderr, "--profile 只认 prod / test，收到: %s\n", value);
+        return 2;
+      }
       continue;
     }
     if (is("--serve-backoff-max") && has_value) {
@@ -714,6 +778,18 @@ int main(int argc, char** argv) {
     return 2;
   }
 
+  // ---- 认证闸门（2026-12-01，NYCD-82）----
+  //
+  // 与 RunHost 里那道判据同一个函数，放在这里只是为了**早于任何副作用**：读设置文件、
+  // 建会话 TLS 身份、连信令注册都会让这台机器先"露面"，然后才被拒绝。
+  // 诊断类入口（--print-caps / --print-identity / --reset-*）不建立会话，因此不受约束。
+  const bool session_entry =
+      !config.print_caps && !print_identity && !reset_identity && !reset_pair_code;
+  if (session_entry && !nycdesk::session::HostAuthConfigured(config)) {
+    nycdesk::session::ReportHostAuthRefusal();
+    return 3;  // 3 = 被安全策略拒（不是网络故障，也不是参数拼错）
+  }
+
   // ---- 分辨率 × 码率的硬地板（2026-12-01）----
   // 设置层已经不允许「不缩放 + 300 kbps」这种必然糊的组合（desktop_settings.dart 的
   // fixQualityFloor 与这里共用同一张表），但宿主还会被脚本、旧配置文件、手改参数的运维
@@ -731,6 +807,35 @@ int main(int argc, char** argv) {
                     .c_str());
     std::fflush(stdout);
     config.video_bitrate_kbps = bitrate_floor.effective_kbps;
+  }
+
+  // 档位（--profile test）：测试台与生产必须用**两套身份**。
+  // NYCD-75 现场的根因不是"另一个宿主"，而是"另一个宿主用的是同一份设备身份"——
+  // 摄像头长验证的进程被重启打断后留在后台，任何一次正常授权都会撞上它。
+  const nycdesk::platform::HostProfile host_profile =
+      test_profile ? nycdesk::platform::HostProfile::kTest
+                   : nycdesk::platform::HostProfile::kProduction;
+  const std::string production_identity_dir = nycdesk::platform::DefaultIdentityDirectory();
+  std::string instance_scope;
+  if (test_profile) {
+    // 测试台不得指向生产身份目录：那等于换了个参数继续共用身份，隔离就是假的。
+    if (!identity_dir.empty() && SameIdentityDirectory(identity_dir, production_identity_dir)) {
+      std::fprintf(stderr,
+                   "host: --profile test 不能指向生产身份目录（%s）——测试台必须用独立身份\n",
+                   production_identity_dir.c_str());
+      return 2;
+    }
+    if (signaling_host[0] != '\0' && identity_dir.empty()) {
+      std::fprintf(stderr,
+                   "host: --profile test 走信令必须显式 --identity-dir（不得注册生产身份）\n");
+      return 2;
+    }
+    // 作用域按端口派生：同端口上的两个测试台互斥（本来也抢端口），不同端口可以并行。
+    // 不用 PID：按 PID 派生等于"永不冲突"，并行跑两个用例时谁也不知道对方占着同一端口。
+    instance_scope = "test|" +
+                     (config.port != 0 ? std::to_string(config.port) : std::string("port0"));
+  } else {
+    instance_scope = "prod|" + (identity_dir.empty() ? production_identity_dir : identity_dir);
   }
 
   // 文件通道（schema_rev 21）：默认关闭，--allow-file-transfer 是唯一的开关（连 --send-file
@@ -788,6 +893,14 @@ int main(int argc, char** argv) {
       settings_target = app_data + "/host-settings.json";
     }
   }
+  if (test_profile && settings_file.empty()) {
+    // 测试档位不读也不写生产那份码：两个测试台共用生产码，等于把"码是唯一凭证"当摆设，
+    // 而且测完一保存就把用户手里的码换掉了。
+    const std::string app_data = nycdesk::platform::DefaultAppDataDirectory();
+    if (!app_data.empty()) {
+      settings_target = app_data + "/test/host-settings.json";
+    }
+  }
 
   // 清除自设配对码：与 --reset-identity 同一口气（删掉就退出，不顺手重建）。
   // 它是「回到随机码」的唯一合法入口 —— 用户忘了自己设过什么，或者码泄漏要作废。
@@ -841,6 +954,88 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+
+  // 单实例所有权（B）：同一身份只能有一个宿主。互斥由内核裁定，元数据交给桌面壳接管。
+  //
+  // 为什么在这里而不是更早：诊断入口（--print-identity / --print-caps）不该被锁挡住 ——
+  // 它们是"问一句就走"，不是"开始被控"。其余任何路径（含 --via-relay、--serve）都算。
+  std::vector<std::string> invocation_arguments;
+  invocation_arguments.reserve(static_cast<std::size_t>(argc));
+  for (int index = 1; index < argc; ++index) {
+    invocation_arguments.emplace_back(argv[index]);
+  }
+  nycdesk::platform::HostInstanceGuard host_instance;
+  if (!print_identity && !config.print_caps) {
+    nycdesk::platform::HostInstanceRequest instance_request;
+    instance_request.profile = host_profile;
+    instance_request.scope = instance_scope;
+    instance_request.metadata_directory =
+        instance_dir.empty() ? nycdesk::platform::DefaultAppDataDirectory() : instance_dir;
+    instance_request.exe_path = nycdesk::platform::SelfExecutablePath();
+    instance_request.port = config.port;
+    instance_request.args_sha256 =
+        nycdesk::platform::HostInstanceArgumentsDigest(invocation_arguments);
+    const nycdesk::platform::HostInstanceResult instance =
+        nycdesk::platform::AcquireHostInstance(instance_request);
+    const int self_pid = instance.self_pid;
+    switch (instance.kind) {
+      case nycdesk::platform::HostInstanceResult::Kind::kAcquired:
+        std::printf("host_instance pid=%d lock=acquired owner_pid=%d profile=%s\n", self_pid,
+                    instance.owner.pid, nycdesk::platform::HostProfileName(host_profile));
+        std::fflush(stdout);
+        break;
+      case nycdesk::platform::HostInstanceResult::Kind::kAdopted:
+        // 无主锁：上一任已经死了，记录还躺在盘上。留一行可查的痕迹，
+        // 否则"为什么这个进程没有锁文件/为什么接管了"只能靠猜。
+        std::printf(
+            "host_instance pid=%d lock=adopted owner_pid=%d profile=%s stale_owner=%d\n",
+            self_pid, instance.owner.pid, nycdesk::platform::HostProfileName(host_profile),
+            instance.stale_pid);
+        if (!instance.reason.empty()) {
+          std::printf("host_instance_note reason=%s\n", instance.reason.c_str());
+        }
+        std::fflush(stdout);
+        break;
+      case nycdesk::platform::HostInstanceResult::Kind::kRefused: {
+        std::printf("host_instance pid=%d lock=refused owner_pid=%d profile=%s reason=%s\n",
+                    static_cast<int>(instance.owner.pid), instance.owner.pid,
+                    nycdesk::platform::HostProfileName(host_profile), instance.reason.c_str());
+        std::fflush(stdout);
+        if (instance.reason == "production_running") {
+          std::fprintf(stderr,
+                       "host: 本机已有生产宿主在运行（PID %d，端口 %u）。测试台不会顶掉它，"
+                       "本次启动终止。\n",
+                       instance.owner.pid, static_cast<unsigned>(instance.owner.port));
+          return 4;
+        }
+        if (instance.reason == "another_test_instance") {
+          std::fprintf(stderr,
+                       "host: 同一端口上已有测试宿主在运行（PID %d）。换端口，或先停掉它。\n",
+                       instance.owner.pid);
+          return 3;
+        }
+        if (instance.owner.pid > 0) {
+          std::fprintf(stderr,
+                       "host: 本机已有另一个被控端在运行（PID %d，端口 %u）。本进程不再启动："
+                       "桌面壳会自动接管它；命令行下请直接用已在运行的那个。\n",
+                       instance.owner.pid, static_cast<unsigned>(instance.owner.port));
+        } else {
+          std::fprintf(stderr,
+                       "host: 本机已有另一个被控端在运行（持有者身份不明，%s）。"
+                       "桌面壳会提示一键重启；命令行下请先确认进程再启动。\n",
+                       instance.reason.c_str());
+        }
+        return 3;
+      }
+      case nycdesk::platform::HostInstanceResult::Kind::kUnavailable:
+        // 拿不到锁属于环境降级：照常启动（等价于改造前的行为），但必须留证据，
+        // 否则"为什么这次没有锁"在日志里查不到。
+        std::printf("host_instance pid=%d lock=error profile=%s reason=%s\n", self_pid,
+                    nycdesk::platform::HostProfileName(host_profile), instance.reason.c_str());
+        std::fflush(stdout);
+        break;
+    }
+  }
 
   // 走信令时把「监听地址」与「对外公布地址」分开决策。纯逻辑在 lan_address.hpp
   // （可单测），这里只负责喂入本机探测到的 IPv4；显式 --advertise 优先。

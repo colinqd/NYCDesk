@@ -84,7 +84,8 @@ function Add-Check([string]$Name, [bool]$Ok, [string]$Detail) {
 try {
     # 1) 宿主：只回声、不注入；端口 0 由内核分配，脚本从第一行 port= 读取。
     $hostProcess = Start-CapturedProcess $hostExe @(
-        '--listen', '127.0.0.1:0', '--print-port', '--echo-input', '--echo-only'
+        '--listen', '127.0.0.1:0', '--print-port', '--echo-input', '--echo-only',
+        '--allow-unauthenticated'
     )
 
     # 先同步读到第一行（宿主打印后立即 fflush），再异步收剩余输出。

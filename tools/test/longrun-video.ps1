@@ -152,7 +152,7 @@ Write-Host ("== E6 long-run tag={0} minutes={1} capture=real-desktop" -f $Tag, $
 
 # ---- 1. Host (unlimited frames) ----
 $hostArgs = @('--listen', '127.0.0.1:0', '--print-port', '--video',
-              '--fps', "$Fps", '--bitrate', "$Bitrate", '--frames', '0')
+              '--fps', "$Fps", '--bitrate', "$Bitrate", '--frames', '0', '--allow-unauthenticated')
 $hostChild = Start-Child -Exe $hostExe -Arguments $hostArgs -WorkDir $repoRoot
 $hostProcess = $hostChild.Process
 

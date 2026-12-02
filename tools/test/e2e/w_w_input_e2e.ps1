@@ -161,7 +161,7 @@ function Start-Host([string]$tag) {
     # （实测：鼠标用例全过、键盘用例全空，正是这个原因）。鼠标用例不会被这个坑住
     # （SendInput 移动的是物理光标，点谁看坐标不看焦点），所以只测鼠标会得到假绿。
     $proc = Start-Process -FilePath $HostExe -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList @(
-        "--listen", "127.0.0.1:0", "--print-port", "--echo-input")
+        "--listen", "127.0.0.1:0", "--print-port", "--echo-input", "--allow-unauthenticated")
     $port = $null
     $hostPin = $null
     for ($i = 0; $i -lt 100; $i++) {

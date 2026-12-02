@@ -88,20 +88,33 @@ class FakeDesktopNative implements DesktopNative {
   final List<String> tlsPins = <String>[];
   int? tlsUnsupportedTimes;
 
+  /// 拨号**同步**返回的错误码（模拟 IO 立刻失败，会话线程根本没起来）。
+  int tlsConnectResult = nycdeskOk;
+
+  /// 拨号成功但会话线程**异步**上报的错误码（模拟配对码错：DLL 已经起了线程，
+  /// 结论要等 SRP 跑完才出现在 lastErrorCode 里）。
+  int? tlsErrorCode;
+
+  /// 拨号后是否让会话继续"在跑"（常驻会话的用例要看这个状态）。
+  bool tlsKeepRunning = false;
+
   int _tlsResult(String pin) {
     if (tlsUnsupportedTimes != null && tlsUnsupportedTimes! > 0) {
       tlsUnsupportedTimes = tlsUnsupportedTimes! - 1;
       return nycdeskErrUnsupported;
     }
+    if (tlsConnectResult != nycdeskOk) {
+      return tlsConnectResult;
+    }
     tlsPins.add(pin);
     // 假实现模拟"一轮会话已经跑完"：running=false 让非常驻路径立刻读到结论，
     // 否则测试要自己去改 running，多 pin 轮换第二次就会卡在轮询里。
-    running = false;
+    running = tlsKeepRunning;
     if (expectedPin != null && pin != expectedPin) {
       errorCode = nycdeskErrTlsPinMismatch;
       return nycdeskOk;
     }
-    errorCode = 0;
+    errorCode = tlsErrorCode ?? 0;
     return nycdeskOk;
   }
 
@@ -325,10 +338,20 @@ class FakeTextureRegistrar implements NativeTextureRegistrar {
   }
 }
 
+/// 会话通道对端证书的 SPKI pin（64 hex，假值）。
+const String kTestSessionPin =
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+/// 会话生命周期用例的请求。
+///
+/// 2026-12-01（NYCD-82）起"没有 session_pins"不再等于"走明文"，而是**拒绝**——所以这些
+/// 验会话/纹理/输入的用例统一带上一条 pin，走真实的 TLS 拨号路径。明文只剩显式开关
+/// （`allowInsecurePlaintext`），由下面三条专门的身份策略用例钉住。
 const PairingRequest kRequest = PairingRequest(
   host: '127.0.0.1',
   port: 3389,
   code: '123456',
+  sessionPins: <String>[kTestSessionPin],
 );
 
 void main() {
@@ -477,7 +500,7 @@ void main() {
     expect(session.pinSourceLabel, contains('开发信任值'));
   });
 
-  test('会话通道 TLS：老 DLL 缺导出 → 显式明文并写明原因（绝不静默）', () async {
+  test('会话通道 TLS：老 DLL 缺导出 → 拒绝（不再静默退回明文）', () async {
     final FakeDesktopNative fake = FakeDesktopNative()..tlsCapable = false;
     final FfiPairingGateway gateway = FfiPairingGateway(
       native: fake,
@@ -485,21 +508,17 @@ void main() {
       pollInterval: const Duration(milliseconds: 1),
     );
 
-    final Future<PairingResult> future = gateway.pair(
-        const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456',
-            sessionPins: <String>['dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd']));
-    fake.running = false;
-    final PairingResult result = await future;
+    final PairingResult result = await gateway.pair(kRequest);
 
+    // 连一次都不许拨：没有 TLS 就没有身份校验，而"没身份"不能自己变成"那就明文吧"。
     expect(fake.tlsConnectCalls, 0);
-    expect(fake.connectCalls, 1, reason: '没有 TLS 导出只能走明文，但必须被记录');
-    final SessionSummary session = (result as PairingSuccess).session;
-    expect(session.transport, SessionTransport.plaintext);
-    expect(session.plaintextReason, contains('TLS'));
-    expect(session.transportLabel, contains('明文'));
+    expect(fake.connectCalls, 0);
+    expect(result, isA<PairingFailure>());
+    expect((result as PairingFailure).wire, kSessionTlsUnsupportedWire);
+    expect(pairingErrorMessage(result.wire), contains('不会退回明文'));
   });
 
-  test('会话通道：没有 session_pins 时明文降级，原因点名"会话身份未配置"', () async {
+  test('会话通道：没有 session_pins → 拒绝，文案点名缺 pin/证书', () async {
     final FakeDesktopNative fake = FakeDesktopNative();
     final FfiPairingGateway gateway = FfiPairingGateway(
       native: fake,
@@ -507,15 +526,39 @@ void main() {
       pollInterval: const Duration(milliseconds: 1),
     );
 
-    final Future<PairingResult> future = gateway.pair(kRequest);
+    final PairingResult result = await gateway.pair(
+        const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456'));
+
+    expect(fake.tlsConnectCalls, 0);
+    expect(fake.connectCalls, 0, reason: '没有 pin 时绝不能再走明文入口');
+    expect(result, isA<PairingFailure>());
+    expect((result as PairingFailure).wire, kSessionPinMissingWire);
+    final String message = pairingErrorMessage(result.wire);
+    expect(message, contains('pin'));
+    expect(message, contains('无法建立 TLS'));
+    expect(message, contains('不会退回明文'));
+  });
+
+  test('会话通道：显式 allowInsecurePlaintext 时才走明文，并带上原因', () async {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+      allowInsecurePlaintext: true,
+    );
+
+    final Future<PairingResult> future = gateway.pair(
+        const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456'));
     fake.running = false;
     final PairingResult result = await future;
 
     expect(fake.tlsConnectCalls, 0);
+    expect(fake.connectCalls, 1, reason: '显式开关打开才允许明文');
     final SessionSummary session = (result as PairingSuccess).session;
     expect(session.transport, SessionTransport.plaintext);
-    expect(session.plaintextReason, contains('会话身份未配置'));
     expect(session.plaintextReason, contains('session_pins'));
+    expect(session.transportLabel, contains('明文'));
   });
 
   test('FFI 网关：会话结束后创建纹理', () async {
@@ -530,7 +573,8 @@ void main() {
     fake.running = false;
     final PairingResult result = await future;
 
-    expect(fake.connectCalls, 1);
+    expect(fake.tlsConnectCalls, 1);
+    expect(fake.connectCalls, 0, reason: '有 pin 就必须走 TLS 拨号');
     expect(fake.textureCreates, 1);
     expect(result, isA<PairingSuccess>());
     final SessionSummary session = (result as PairingSuccess).session;
@@ -634,7 +678,7 @@ void main() {
   });
 
   test('FFI 网关：原生认证失败映射为 PAIR_CODE_INVALID', () async {
-    final FakeDesktopNative fake = FakeDesktopNative()..errorCode = nycdeskErrAuth;
+    final FakeDesktopNative fake = FakeDesktopNative()..tlsErrorCode = nycdeskErrAuth;
     final FfiPairingGateway gateway =
         FfiPairingGateway(
         native: fake,
@@ -651,7 +695,7 @@ void main() {
   });
 
   test('FFI 网关：connect 同步失败不再轮询', () async {
-    final FakeDesktopNative fake = FakeDesktopNative()..connectResult = nycdeskErrIo;
+    final FakeDesktopNative fake = FakeDesktopNative()..tlsConnectResult = nycdeskErrIo;
     final FfiPairingGateway gateway =
         FfiPairingGateway(
         native: fake,
@@ -747,7 +791,7 @@ void main() {
   });
 
   test('常驻模式：会话仍在运行时即返回成功', () async {
-    final FakeDesktopNative fake = FakeDesktopNative();
+    final FakeDesktopNative fake = FakeDesktopNative()..tlsKeepRunning = true;
     final FfiPairingGateway gateway = FfiPairingGateway(
       native: fake,
       textureRegistrar: const NoopNativeTextureRegistrar(),
@@ -760,7 +804,8 @@ void main() {
 
     expect(result, isA<PairingSuccess>());
     final SessionSummary session = (result as PairingSuccess).session;
-    expect(fake.persistentCalls, 1);
+    expect(fake.tlsPersistentCalls, 1);
+    expect(fake.persistentCalls, 0, reason: '有 pin 就必须走 TLS 常驻拨号');
     expect(fake.connectCalls, 0);
     expect(fake.running, isTrue);
     expect(session.sessionRunning, isTrue);
@@ -837,7 +882,7 @@ void main() {
 
   test('常驻模式：宽限期内捕获原生早期错误', () async {
     final FakeDesktopNative fake = FakeDesktopNative()
-      ..errorCode = nycdeskErrAuth;
+      ..tlsErrorCode = nycdeskErrAuth;
     final FfiPairingGateway gateway = FfiPairingGateway(
       native: fake,
       textureRegistrar: const NoopNativeTextureRegistrar(),
@@ -853,9 +898,8 @@ void main() {
     expect(fake.textureCreates, 0);
   });
 
-  test('常驻模式：老 DLL 不支持时降级为一轮会话', () async {
-    final FakeDesktopNative fake = FakeDesktopNative()
-      ..persistentResult = nycdeskErrUnsupported;
+  test('常驻模式：DLL 不支持常驻 TLS -> 明确失败（不退回一轮、也不退回明文）', () async {
+    final FakeDesktopNative fake = FakeDesktopNative()..tlsUnsupportedTimes = 1;
     final FfiPairingGateway gateway = FfiPairingGateway(
       native: fake,
       textureRegistrar: const NoopNativeTextureRegistrar(),
@@ -864,14 +908,15 @@ void main() {
       persistentSession: true,
     );
 
-    final Future<PairingResult> future = gateway.pair(kRequest);
-    fake.running = false;
-    final PairingResult result = await future;
+    final PairingResult result = await gateway.pair(kRequest);
 
-    expect(result, isA<PairingSuccess>());
-    expect(fake.persistentCalls, 1);
-    expect(fake.connectCalls, 1);
-    expect((result as PairingSuccess).session.persistent, isTrue);
+    // 明文路径有"常驻不支持就退回一轮"的兼容分支；TLS 路径刻意没有：退回一轮意味着
+    // 这次会话的加密/身份口径与用户以为的不同，而"少一层保护"不该是自动发生的事。
+    expect(result, isA<PairingFailure>());
+    expect((result as PairingFailure).wire, ProtocolErrorCode.capabilityUnsupported.wire);
+    expect(fake.tlsPersistentCalls, 1);
+    expect(fake.tlsConnectCalls, 0);
+    expect(fake.connectCalls, 0);
   });
 
   test('常驻模式：断开会取消原生会话', () async {

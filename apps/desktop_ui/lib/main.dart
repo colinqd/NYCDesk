@@ -8,7 +8,6 @@ import 'src/controlled/autostart.dart';
 import 'src/controlled/controlled_host.dart';
 import 'src/controlled/controlled_page.dart';
 import 'src/controlled/controlled_session_controller.dart';
-import 'src/controlled/duplicate_host_probe.dart';
 import 'src/endpoint/endpoint_config.dart';
 import 'src/pairing/pairing_gateway.dart';
 import 'src/pairing/pairing_page.dart';
@@ -150,8 +149,6 @@ Future<void> main() async {
           .withSignalingDefaults(signalingFile.config),
     ),
     signaling: signalingFile,
-    // 只在真实进程里查本机已有另一个被控端：这条要跑一次 tasklist，测试里不值得。
-    findForeignHosts: findRunningHostProcesses,
     // 被控页那行「画质：…」用当前设置拼，改完设置不必重启 App 才看到数字。
     qualitySummary: () =>
         describeControlledQuality(settingsStore.current?.controlled ?? const ControlledSettings()),

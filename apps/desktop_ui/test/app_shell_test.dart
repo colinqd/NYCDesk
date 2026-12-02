@@ -13,7 +13,7 @@ void main() {
 
   setUp(() {
     launcher = FakeLauncher();
-    controlled = ControlledSessionController(
+    controlled = ControlledSessionController(hostInstances: FakeHostInstanceService(), 
       launcher: launcher,
       fixedPairCode: () => '310002',
     );

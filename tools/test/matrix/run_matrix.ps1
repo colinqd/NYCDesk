@@ -194,7 +194,7 @@ if (-not (Test-Path -LiteralPath $bmpPath)) {
 # 所以这条重连矩阵显式声明明文（--insecure-plaintext），TLS 路径由 smoke-* 与 session_tls 用例覆盖。
 $hostArgs = @('--listen', "127.0.0.1:$Port", '--print-port', '--video',
               '--fps', '30', '--bitrate', '8000', '--frames', '0', '--stimulus-bmp', $bmpPath,
-              '--insecure-plaintext')
+              '--insecure-plaintext', '--allow-unauthenticated')
 $clientArgs = @('--host', '127.0.0.1', '--port', "$Port", '--insecure-plaintext',
                 '--frames', "$ReconnectFrames", '--timeout-ms', "$ReconnectBudgetMs")
 

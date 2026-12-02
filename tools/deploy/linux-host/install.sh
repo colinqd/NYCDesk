@@ -11,7 +11,7 @@
 # 注入授权默认**关**：不加 --allow-input 时被控端只传画面。授权是一个显式动作。
 #
 # 用法：
-#   sudo ./install.sh --system --listen 0.0.0.0:7800 --allow-input
+#   sudo ./install.sh --system --listen 0.0.0.0:7800 --allow-input --require-code 310002
 #   ./install.sh --user --listen 127.0.0.1:7800          # 默认用户级
 #   ./install.sh --dry-run                               # 只打印将要发生的事
 #   ./install.sh --print-pin                             # 只打印当前会话身份 pin
@@ -24,6 +24,7 @@ MODE="user"            # user | system
 BIN=""
 LISTEN="127.0.0.1:7800"
 ALLOW_INPUT=0
+REQUIRE_CODE=""
 DISPLAY_VALUE="${DISPLAY:-:0}"
 SERVICE_USER="nycdesk"
 DRY_RUN=0
@@ -45,6 +46,7 @@ while [[ $# -gt 0 ]]; do
     --display) DISPLAY_VALUE="${2:?--display 需要 :N}"; shift 2 ;;
     --service-user) SERVICE_USER="${2:?}"; shift 2 ;;
     --allow-input) ALLOW_INPUT=1; shift ;;
+    --require-code) REQUIRE_CODE="${2:?--require-code 需要 6 位数字}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --uninstall) DO_UNINSTALL=1; shift ;;
     --print-pin) PRINT_PIN=1; shift ;;
@@ -122,7 +124,17 @@ fi
 # 命令行只有一处来源：单元文件与 drop-in 都渲染这一串。两份各写一遍必然漂移
 # （实测踩过：单元里带 `--tls-cert-password` 而口令为空时，systemd 把后面的选项当成它的值，
 #  宿主报参数错、单元 status=2 反复重启）。
-EXEC_ARGS="--serve --listen ${LISTEN} --tls-cert-pfx ${PFX_PATH}"
+# 认证（2026-12-01，NYCD-82）：空码不再等于"跳过认证"，所以这里必须明确选一条。
+# 没给 --require-code 就落到 --allow-unauthenticated，并且**大声说出来**：
+# 一份"谁都能连"的 systemd 单元不该是静默的默认值。
+if [[ -n "${REQUIRE_CODE}" ]]; then
+  AUTH_ARGS="--require-code ${REQUIRE_CODE}"
+else
+  AUTH_ARGS="--allow-unauthenticated"
+  echo "警告：本单元**不认证**（未给 --require-code）。任何能连上 ${LISTEN} 的客户端都能看到画面并操作这台机器。" >&2
+  echo "      要认证：重新执行并加上 --require-code <6 位数字>（主控端连接时用同一个码）。" >&2
+fi
+EXEC_ARGS="--serve --listen ${LISTEN} --tls-cert-pfx ${PFX_PATH} ${AUTH_ARGS}"
 if [[ -n "${PFX_PASSWORD}" ]]; then
   EXEC_ARGS+=" --tls-cert-password ${PFX_PASSWORD}"
 fi

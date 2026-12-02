@@ -44,7 +44,7 @@ start_host() {
   local log="$1"
   shift
   : >"$log"
-  "$HOST_EXE" --listen 127.0.0.1:0 --print-port "$@" >"$log" 2>&1 &
+  "$HOST_EXE" --listen 127.0.0.1:0 --print-port --allow-unauthenticated "$@" >"$log" 2>&1 &
   HOST_PID=$!
   PORT=""
   HOST_PIN=""

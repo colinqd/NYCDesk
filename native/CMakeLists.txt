@@ -121,6 +121,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/pin_store_test.cpp
   # 被控端自设配对码的本地存储：缺失/损坏/格式三种失败必须能被区分（宿主据此决定告警）。
   ${NYCDESK_TEST_DIR}/host_settings_test.cpp
+  # 宿主单实例的命名与元数据格式：桌面壳靠它判断"接管还是重起"，两端口径必须逐字节一致。
+  ${NYCDESK_TEST_DIR}/host_instance_meta_test.cpp
   ${NYCDESK_TEST_DIR}/session_pin_test.cpp
   ${NYCDESK_TEST_DIR}/verifier_store_test.cpp
   ${NYCDESK_TEST_DIR}/input_pipeline_test.cpp

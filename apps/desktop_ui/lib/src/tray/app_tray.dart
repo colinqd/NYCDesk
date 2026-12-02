@@ -347,6 +347,8 @@ class AppTrayController with TrayListener, WindowListener {
         buffer.write('NYCDesk · 正在被控制');
       case ControlledPhase.stopping:
         buffer.write('NYCDesk · 正在断开…');
+      case ControlledPhase.conflict:
+        buffer.write('NYCDesk · 被控端被占用（可一键重启）');
       case ControlledPhase.failed:
         buffer.write('NYCDesk · 被控未启动');
     }

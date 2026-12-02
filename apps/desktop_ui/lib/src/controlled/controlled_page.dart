@@ -14,6 +14,7 @@ import '../settings/signaling_file.dart';
 import '../settings/signaling_probe.dart';
 import '../settings/log_buffer.dart';
 import 'controlled_session_controller.dart';
+import 'duplicate_host_probe.dart';
 
 class ControlledPage extends StatefulWidget {
   const ControlledPage({
@@ -610,7 +611,7 @@ class _StatusCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final ControlledPhase phase = controller.phase;
-    final _StatusStyle style = _styleFor(theme, phase);
+    final _StatusStyle style = _styleFor(theme, controller);
     return Card(
       color: style.background,
       child: Padding(
@@ -641,6 +642,27 @@ class _StatusCard extends StatelessWidget {
                 controller.failureMessage!,
                 key: const Key('controlledFailure'),
                 style: TextStyle(color: theme.colorScheme.error),
+              ),
+            ],
+            if (controller.hostNotices.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      controller.hostNotices
+                          .map((HostInstanceConflict conflict) => conflict.description)
+                          .join('；'),
+                      key: const Key('controlledHostNotice'),
+                      style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+                    ),
+                  ),
+                  TextButton(
+                    key: const Key('controlledStopTestButton'),
+                    onPressed: () => unawaited(controller.stopTestHosts()),
+                    child: const Text('停止测试进程'),
+                  ),
+                ],
               ),
             ],
             const SizedBox(height: 16),
@@ -710,6 +732,36 @@ class _StatusCard extends StatelessWidget {
             Text('正在断开…'),
           ],
         );
+      case ControlledPhase.conflict:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              controller.conflicts
+                  .map((HostInstanceConflict conflict) => conflict.description)
+                  .join('\n'),
+              key: const Key('controlledConflictDetail'),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              children: <Widget>[
+                FilledButton.icon(
+                  key: const Key('controlledResolveButton'),
+                  icon: const Icon(Icons.restart_alt),
+                  label: const Text('停止并重新启动被控端'),
+                  onPressed: () => unawaited(controller.resolveConflict()),
+                ),
+                TextButton(
+                  key: const Key('controlledCancelConflict'),
+                  onPressed: () => unawaited(controller.deny()),
+                  child: const Text('取消'),
+                ),
+              ],
+            ),
+          ],
+        );
     }
   }
 }
@@ -730,7 +782,8 @@ class _StatusStyle {
   final Color foreground;
 }
 
-_StatusStyle _styleFor(ThemeData theme, ControlledPhase phase) {
+_StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) {
+  final ControlledPhase phase = controller.phase;
   switch (phase) {
     case ControlledPhase.idle:
       return _StatusStyle(
@@ -752,7 +805,10 @@ _StatusStyle _styleFor(ThemeData theme, ControlledPhase phase) {
       // 走主题的 container 角色：写死的浅绿字在浅色主题下等于看不见。
       return _StatusStyle(
         title: '在线',
-        detail: '已授权：端口已打开，还没有主控端接入。不需要了就一键断开。',
+        detail: controller.isAdopted
+            ? '正在使用已运行的被控端（PID ${controller.adoptedHostPid}，'
+                '端口 ${controller.port ?? '?'}）：不再另起一个进程。'
+            : '已授权：端口已打开，还没有主控端接入。不需要了就一键断开。',
         icon: Icons.wifi_tethering,
         background: theme.colorScheme.secondaryContainer,
         foreground: theme.colorScheme.onSecondaryContainer,
@@ -772,6 +828,16 @@ _StatusStyle _styleFor(ThemeData theme, ControlledPhase phase) {
         icon: Icons.stop_circle_outlined,
         background: theme.cardColor,
         foreground: theme.colorScheme.onSurface,
+      );
+    case ControlledPhase.conflict:
+      // 不是红字：这是一件**有出路**的事。红字留给"自动处理也失败了"。
+      return _StatusStyle(
+        title: '被控端被占用',
+        detail: '本机已有一个被控端在运行，且不能直接接管。'
+            '点下面的按钮停掉它并重新启动——不需要打开任务管理器。',
+        icon: Icons.sync_problem,
+        background: theme.colorScheme.tertiaryContainer,
+        foreground: theme.colorScheme.onTertiaryContainer,
       );
     case ControlledPhase.failed:
       return _StatusStyle(

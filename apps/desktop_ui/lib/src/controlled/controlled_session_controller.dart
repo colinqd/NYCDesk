@@ -31,6 +31,10 @@ enum ControlledPhase {
   /// 正在终止宿主（断开尚未完成，UI 不许提前显示成「未授权」）。
   stopping,
 
+  /// 本机已有同身份的宿主在跑，且不能自动接管：给一个「停止并重新启动」的动作，
+  /// 而不是把"去任务管理器杀掉它"留给用户。原因在 [ControlledSessionController.conflicts]。
+  conflict,
+
   /// 启动/运行失败；原因在 [ControlledSessionController.failureMessage]。
   failed,
 }
@@ -49,6 +53,8 @@ String controlledPhaseLabel(ControlledPhase phase) {
       return '有会话';
     case ControlledPhase.stopping:
       return '正在断开';
+    case ControlledPhase.conflict:
+      return '被控端被占用';
     case ControlledPhase.failed:
       return '被控未启动';
   }
@@ -86,13 +92,15 @@ class ControlledSessionController extends ChangeNotifier {
     String Function()? fixedPairCode,
     SignalingFileResult? signaling,
     String? signalingAddress,
-    Future<List<RunningHostProcess>> Function()? findForeignHosts,
+    HostInstanceService? hostInstances,
+    Duration? adoptedProbeInterval = const Duration(seconds: 3),
     String Function()? qualitySummary,
   })  : _launcher = launcher ?? ProcessControlledHostLauncher(),
         _fixedPairCode = fixedPairCode,
         _signaling = signaling,
         _signalingAddress = signalingAddress,
-        _findForeignHosts = findForeignHosts ?? _noForeignHosts,
+        _hostInstances = hostInstances ?? SystemHostInstanceService(),
+        _adoptedProbeInterval = adoptedProbeInterval,
         _qualitySummary = qualitySummary,
         _now = now ?? DateTime.now,
         _restart = restart;
@@ -126,14 +134,12 @@ class ControlledSessionController extends ChangeNotifier {
   /// 当前画质档位的一句话；null = 没有设置源（widget 测试）。
   String? get qualitySummary => _qualitySummary?.call();
 
-  /// 起宿主前先看本机有没有**别人的**宿主在跑（同一设备身份互相顶掉见 duplicate_host_probe.dart）。
-  ///
-  /// 默认什么都不查：这条要 shell 出去跑 tasklist，widget 测试每点一次「允许被控」
-  /// 都等一个进程等于把测试拖成分钟级。真实进程入口（main.dart）显式注入真探针。
-  final Future<List<RunningHostProcess>> Function() _findForeignHosts;
+  /// 本机实例盘点（锁记录 + 进程）。默认实现要 shell 出去查一次进程，
+  /// widget 测试一律注入替身：点一次「允许被控」不该等一个 PowerShell。
+  final HostInstanceService _hostInstances;
 
-  static Future<List<RunningHostProcess>> _noForeignHosts() async =>
-      const <RunningHostProcess>[];
+  /// 接管别人的宿主之后，隔多久确认它还在（null = 不轮询，测试用）。
+  final Duration? _adoptedProbeInterval;
 
   SignalingFileResult? get signaling => _signaling;
 
@@ -161,6 +167,17 @@ class ControlledSessionController extends ChangeNotifier {
 
   /// 本次授权内已自愈重启的次数（deny/会话正常结束即清零）。
   int _restartCount = 0;
+
+  /// 不能自动接管时的那几条冲突（界面据此给出「停止并重新启动」的按钮）。
+  List<HostInstanceConflict> _conflicts = const <HostInstanceConflict>[];
+
+  /// 与本机身份无关、但值得提示的测试进程（不阻止启动）。
+  List<HostInstanceConflict> _notices = const <HostInstanceConflict>[];
+
+  /// 接管的是别人的宿主：我们没有它的 stdout，只能靠 PID 轮询确认它还在。
+  int? _adoptedPid;
+  int? _adoptedStartFileTime;
+  Timer? _adoptedTimer;
 
   /// 宿主 stdout/stderr 的尾部环形缓冲（最多 [kHostLogLines] 行）。
   ///
@@ -208,6 +225,18 @@ class ControlledSessionController extends ChangeNotifier {
   /// 本次授权内已重启几次（0 = 没重启过）。
   int get restartCount => _restartCount;
 
+  /// 不能自动接管的冲突（`phase == conflict` 时非空）。界面用它决定"停止并重新启动"。
+  List<HostInstanceConflict> get conflicts => _conflicts;
+
+  /// 与本机身份无关的测试进程提示（不阻止启动，但给一个一键停止的入口）。
+  List<HostInstanceConflict> get hostNotices => _notices;
+
+  /// 接管中：宿主不是本进程起的，状态只能靠 PID 轮询（拿不到它的 stdout）。
+  bool get isAdopted => _adoptedPid != null;
+
+  /// 被接管的宿主 PID；null = 没有接管。
+  int? get adoptedHostPid => _adoptedPid;
+
   /// 宿主日志尾部（只读快照，最新在后）。
   List<String> get hostLog => List<String>.unmodifiable(_hostLog);
 
@@ -221,26 +250,21 @@ class ControlledSessionController extends ChangeNotifier {
   /// 此刻本机是否真的在被人操作。
   bool get isBeingControlled => _phase == ControlledPhase.controlling;
 
-  /// 显式授权：起一个只服务一条会话的宿主进程。
+  /// 显式授权：接管已在运行的同一配置宿主，或者起一个新的。
+  ///
+  /// 三级处置（对应 B/C 两层）：
+  ///   1. 本机没有同身份宿主 → 正常起进程；
+  ///   2. 有，且是本版本、同配置 → **接管**（不新起、不报错，界面显示 PID 与端口）；
+  ///   3. 有，但身份不明 / 版本或配置不符 → 进入 conflict，界面给一个
+  ///      「停止并重新启动被控端」的按钮（不是把"去杀进程"丢给用户）。
+  ///
+  /// 红字只在"接管失败且自动处理也失败"时出现：判定本身能处理的事，不吓用户。
   Future<void> allow() async {
-    if (_phase != ControlledPhase.idle && _phase != ControlledPhase.failed) {
+    if (_phase != ControlledPhase.idle &&
+        _phase != ControlledPhase.failed &&
+        _phase != ControlledPhase.conflict) {
       return;
     }
-    // 先确认本机没有别人的宿主：两个宿主用同一个设备身份同时注册会互相顶掉，
-    // 表现是"先前那条在线注册静默死掉"，比直接报错难查得多。
-    // 只算「会抢本机默认设备身份」的那些：别人用 --echo-only 或自己的 --identity-dir
-    // 起的宿主跟本机注册无关，拦住它们只会让用户点不动。
-    final List<RunningHostProcess> foreign = (await _findForeignHosts())
-        .where((RunningHostProcess p) => p.usesDefaultIdentity)
-        .toList();
-    if (foreign.isNotEmpty) {
-      _fail('本机已有另一个被控端在运行（${foreign.join('、')}）：'
-          '同一设备身份同时注册会互相顶掉，请先停掉它再点「允许被控」');
-      return;
-    }
-    final int generation = ++_generation;
-    _failureMessage = null;
-    _lastHostError = null;
     // 配对码是**唯一凭证**且只能由用户设定：服务端不再下发随机码，
     // 不带码的注册会被 PAIR_CODE_REQUIRED 拒掉。所以这里不生成随机码——
     // 自动编一个别处看不到的码，等于把「谁在用这台机器」变成没人知道的事。
@@ -249,7 +273,148 @@ class ControlledSessionController extends ChangeNotifier {
       _fail('还没有设定 6 位配对码：先到设置里设一个（长期有效，直到你修改），再点「允许被控」');
       return;
     }
-    _pairCode = fixed.trim();
+    final String code = fixed.trim();
+    _failureMessage = null;
+    _lastHostError = null;
+    _conflicts = const <HostInstanceConflict>[];
+    _notices = const <HostInstanceConflict>[];
+    // 盘点要 shell 出去查一次进程（几百毫秒到 1 秒）。用代次号挡掉"探测期间用户又点了
+    // 断开 / 又点了一次允许"：两次允许同时跑到这里，后一次赢，前一次作废。
+    final int generation = ++_generation;
+
+    final HostLaunchDescriptor? plan = _launcher.describe(pairCode: code);
+    final HostInstanceSurvey survey = await _hostInstances.survey(expected: plan);
+    if (generation != _generation) {
+      return;
+    }
+    _notices = survey.notices;
+    _appendLog('controlled survey adoptable=${survey.adoptable?.pid ?? '-'} '
+        'blocking=${survey.blocking.length} notices=${survey.notices.length} '
+        'stale=${survey.stale.length}');
+    if (survey.adoptable != null) {
+      _adopt(survey.adoptable!, code);
+      return;
+    }
+    if (survey.blocking.isNotEmpty) {
+      _setConflicts(survey.blocking);
+      return;
+    }
+    await _startAuthorized(code);
+  }
+
+  /// 用户点「停止并重新启动被控端」：先停掉冲突进程，再起自己的。
+  ///
+  /// 停进程要核对 PID + 创建时间（[HostInstanceService.stop]）：PID 会被复用，
+  /// 只按 PID 杀会杀掉一个和本产品无关的进程。
+  Future<void> resolveConflict() async {
+    if (_phase != ControlledPhase.conflict) {
+      return;
+    }
+    final String? fixed = _fixedPairCode?.call();
+    if (fixed == null || !RegExp(r'^[0-9]{6}$').hasMatch(fixed.trim())) {
+      _fail('还没有设定 6 位配对码：先到设置里设一个，再点「允许被控」');
+      return;
+    }
+    final List<HostInstanceConflict> conflicts = _conflicts;
+    _failureMessage = null;
+    final int generation = ++_generation;
+    _setPhase(ControlledPhase.starting);
+    for (final HostInstanceConflict conflict in conflicts) {
+      final bool stopped =
+          await _hostInstances.stop(conflict.pid, conflict.record?.startFileTime);
+      if (generation != _generation) {
+        return;
+      }
+      _appendLog('controlled stop pid=${conflict.pid} ok=$stopped');
+      if (!stopped) {
+        _fail('没能停掉已在运行的被控端（PID ${conflict.pid}）：'
+            '它可能已经退出，或需要管理员权限。');
+        return;
+      }
+    }
+    _conflicts = const <HostInstanceConflict>[];
+    await _startAuthorized(fixed.trim());
+  }
+
+  /// 停止测试进程（与自己身份无关的那几个）：只提示，不阻止启动。
+  Future<void> stopTestHosts() async {
+    final List<HostInstanceConflict> notices = _notices;
+    if (notices.isEmpty) {
+      return;
+    }
+    for (final HostInstanceConflict notice in notices) {
+      final bool stopped = await _hostInstances.stop(notice.pid, notice.record?.startFileTime);
+      _appendLog('controlled stop_test pid=${notice.pid} ok=$stopped');
+    }
+    _notices = const <HostInstanceConflict>[];
+    _notify();
+  }
+
+  /// 接管：直接使用已在运行的宿主。
+  ///
+  /// 它没有我们的 stdout，所以端口/配对码只能来自锁记录与本次设置；在线与否交给界面
+  /// 与 PID 轮询，**不假装**知道它的会话状态。
+  void _adopt(HostInstanceConflict conflict, String pairCode) {
+    final HostInstanceRecord record = conflict.record!;
+    final int generation = ++_generation;
+    _process = null;
+    _cancelStreams();
+    _adoptedPid = record.pid;
+    _adoptedStartFileTime = record.startFileTime;
+    _restartCount = 0;
+    _pairCode = pairCode;
+    _port = record.port;
+    _sessionPin = null;
+    _appliedInputs = 0;
+    _controllingSince = null;
+    _framesPerSecond = null;
+    _kilobitsPerSecond = null;
+    _peerName = null;
+    _conflicts = const <HostInstanceConflict>[];
+    _appendLog('controlled adopt pid=${record.pid} port=${record.port} '
+        'reason=same_version_same_config');
+    debugPrint('controlled adopt pid=${record.pid} reason=same_version_same_config');
+    _setPhase(ControlledPhase.waiting);
+    _startAdoptedWatch(generation);
+  }
+
+  /// 宿主以 exit 3（锁被占）退出后的补救：按接管路径重新判定一次。
+  Future<void> _adoptAfterHeld(int generation) async {
+    final String? code = _pairCode;
+    if (code == null) {
+      _fail('被控宿主报告本机已有另一个在运行，但本次授权没有配对码');
+      return;
+    }
+    final HostLaunchDescriptor? plan = _launcher.describe(pairCode: code);
+    final HostInstanceSurvey survey = await _hostInstances.survey(expected: plan);
+    if (generation != _generation) {
+      return;
+    }
+    _notices = survey.notices;
+    if (survey.adoptable != null) {
+      _adopt(survey.adoptable!, code);
+      return;
+    }
+    if (survey.blocking.isNotEmpty) {
+      _setConflicts(survey.blocking);
+      return;
+    }
+    _fail('本机已有另一个被控端在运行，但没能接管它（记录缺失或进程已退出）。请稍后重试。');
+  }
+
+  void _setConflicts(List<HostInstanceConflict> conflicts) {
+    _conflicts = conflicts;
+    _resetSessionFields();
+    _setPhase(ControlledPhase.conflict);
+  }
+
+  /// 起宿主的公共入口：清一次会话状态，然后交给 [_startHost]。
+  Future<void> _startAuthorized(String pairCode) async {
+    final int generation = ++_generation;
+    _adoptedPid = null;
+    _adoptedStartFileTime = null;
+    _cancelAdoptedWatch();
+    _pairCode = pairCode;
     _port = null;
     _sessionPin = null;
     _appliedInputs = 0;
@@ -260,7 +425,38 @@ class ControlledSessionController extends ChangeNotifier {
     _restartCount = 0;
     _hostLog.clear();
     _setPhase(ControlledPhase.starting);
-    await _startHost(generation, _pairCode!);
+    await _startHost(generation, pairCode);
+  }
+
+  /// 接管后确认它真的还在：我们没有它的退出事件，只能轮询 PID。
+  void _startAdoptedWatch(int generation) {
+    _cancelAdoptedWatch();
+    final Duration? interval = _adoptedProbeInterval;
+    if (interval == null) {
+      return;
+    }
+    _adoptedTimer = Timer.periodic(interval, (Timer timer) async {
+      final int? pid = _adoptedPid;
+      if (pid == null || generation != _generation) {
+        timer.cancel();
+        return;
+      }
+      final bool alive = await _hostInstances.isAlive(pid);
+      if (alive || generation != _generation || _adoptedPid != pid) {
+        return;
+      }
+      timer.cancel();
+      _adoptedPid = null;
+      _adoptedStartFileTime = null;
+      _appendLog('controlled adopt_lost pid=$pid');
+      _resetSessionFields();
+      _setPhase(ControlledPhase.idle);
+    });
+  }
+
+  void _cancelAdoptedWatch() {
+    _adoptedTimer?.cancel();
+    _adoptedTimer = null;
   }
 
   /// 起宿主进程并把它的三条流接上状态机。
@@ -295,9 +491,40 @@ class ControlledSessionController extends ChangeNotifier {
   }
 
   /// 一键断开：杀进程、等它真的退出，再回到「未被控」。
+  ///
+  /// 接管来的宿主没有进程句柄，走另一条路：核对 PID + 创建时间后停掉它。
+  /// "停止被控"只有一个含义——注入能力消失；接管不等于没有进程要停。
   Future<void> deny() async {
+    final int? adopted = _adoptedPid;
+    if (adopted != null) {
+      _cancelAdoptedWatch();
+      _adoptedPid = null;
+      final int? start = _adoptedStartFileTime;
+      _adoptedStartFileTime = null;
+      ++_generation;
+      _setPhase(ControlledPhase.stopping);
+      final bool stopped = await _hostInstances.stop(adopted, start);
+      _resetSessionFields();
+      _restartCount = 0;
+      _setPhase(ControlledPhase.idle);
+      if (!stopped) {
+        _fail('没能停掉已接管的被控端（PID $adopted）：它可能已经退出，或需要管理员权限。');
+      }
+      return;
+    }
     final ControlledHostProcess? process = _process;
-    if (process == null && _phase == ControlledPhase.idle) {
+    if (process == null) {
+      if (_phase == ControlledPhase.idle) {
+        return;
+      }
+      // conflict / failed / starting（进程还没回来）：没有进程可杀，撤回这次授权即可。
+      // 代次号必须自增：启动途中的进程回来时会看到代次不符，从而被立刻收掉。
+      ++_generation;
+      _conflicts = const <HostInstanceConflict>[];
+      _notices = const <HostInstanceConflict>[];
+      _resetSessionFields();
+      _restartCount = 0;
+      _setPhase(ControlledPhase.idle);
       return;
     }
     ++_generation;
@@ -306,13 +533,11 @@ class ControlledSessionController extends ChangeNotifier {
     if (_phase != ControlledPhase.failed) {
       _setPhase(ControlledPhase.stopping);
     }
-    process?.kill();
-    if (process != null) {
-      try {
-        await process.exitCode;
-      } catch (_) {
-        // 进程已经没了（或退出码读不到）：断开的目的（注入能力消失）已经达到。
-      }
+    process.kill();
+    try {
+      await process.exitCode;
+    } catch (_) {
+      // 进程已经没了（或退出码读不到）：断开的目的（注入能力消失）已经达到。
     }
     _resetSessionFields();
     _restartCount = 0;
@@ -394,6 +619,13 @@ class ControlledSessionController extends ChangeNotifier {
     }
     _process = null;
     _cancelStreams();
+    if (code == 3 && _phase == ControlledPhase.starting) {
+      // 竞态：另一个宿主在我们探测之后、启动之前拿到了锁（它自己打了一行 held 退出）。
+      // 这不是失败——按接管路径再走一遍，绝不要当成"异常退出"去自愈重启三次。
+      _appendLog('宿主报告本机已有另一个被控端（held），改走接管判定');
+      unawaited(_adoptAfterHeld(generation));
+      return;
+    }
     final bool abnormal = code != 0 && _phase != ControlledPhase.stopping;
     if (abnormal && _restartCount < _restart.maxAttempts && _pairCode != null) {
       // 自愈：同一条授权内重启宿主，配对码不变（远端可以照旧重连）。
@@ -436,6 +668,9 @@ class ControlledSessionController extends ChangeNotifier {
 
   void _resetSessionFields() {
     _signalingOnline = false;
+    _adoptedPid = null;
+    _adoptedStartFileTime = null;
+    _cancelAdoptedWatch();
     _pairCode = null;
     _port = null;
     _sessionPin = null;
@@ -474,6 +709,7 @@ class ControlledSessionController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     ++_generation;
+    _cancelAdoptedWatch();
     _process?.kill();
     _process = null;
     super.dispose();

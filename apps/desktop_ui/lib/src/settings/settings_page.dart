@@ -1429,7 +1429,7 @@ class _SettingsPageState extends State<SettingsPage> {
             theme,
             '会话 pin',
             trust.sessionPins.isEmpty
-                ? '未配置（会话通道只能明文）'
+                ? '未配置（会话通道连不上：没有身份证据）'
                 : trust.sessionPins.join('\n'),
           ),
           if (trust.rejected != null)

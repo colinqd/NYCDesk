@@ -7,6 +7,7 @@
 import 'dart:async';
 
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
 
 /// 假的宿主进程：测试自己往里灌宿主会打的那些行，不需要真的起进程。
 class FakeHostProcess implements ControlledHostProcess {
@@ -52,6 +53,10 @@ class FakeHostProcess implements ControlledHostProcess {
 class FakeLauncher implements ControlledHostLauncher {
   FakeLauncher({this.error});
 
+  /// 替身说不清"我会传哪串参数"，因此接管判定一律不成立（需要接管的用例自己造 survey）。
+  @override
+  HostLaunchDescriptor? describe({required String pairCode}) => null;
+
   final Object? error;
   final List<String> codes = <String>[];
   final List<FakeHostProcess> started = <FakeHostProcess>[];
@@ -68,3 +73,44 @@ class FakeLauncher implements ControlledHostLauncher {
   }
 }
 
+
+/// 假盘点：默认"本机什么都没有"，需要冲突的用例自己塞 [surveyResult]。
+///
+/// 真实现要 shell 出去查一次进程；控制器每条 allow() 都调它，测试里换成替身，
+/// 否则一套 widget 测试会从秒级变成分钟级（而且会看到开发机上真实的宿主）。
+class FakeHostInstanceService implements HostInstanceService {
+  FakeHostInstanceService({
+    this.surveyResult = const HostInstanceSurvey(),
+    this.stopResult = true,
+    this.alive = true,
+  });
+
+  HostInstanceSurvey surveyResult;
+
+  /// 需要"第一次允许时没有宿主、宿主 exit 3 之后再盘点"这类序列时，用队列按序返回。
+  final List<HostInstanceSurvey> queue = <HostInstanceSurvey>[];
+  bool stopResult;
+  bool alive;
+  final List<int> surveyed = <int>[];
+  final List<(int, int?)> stopped = <(int, int?)>[];
+  HostLaunchDescriptor? expected;
+
+  @override
+  Future<HostInstanceSurvey> survey({HostLaunchDescriptor? expected}) async {
+    this.expected = expected;
+    surveyed.add(1);
+    if (queue.isNotEmpty) {
+      return queue.removeAt(0);
+    }
+    return surveyResult;
+  }
+
+  @override
+  Future<bool> stop(int pid, int? startFileTime) async {
+    stopped.add((pid, startFileTime));
+    return stopResult;
+  }
+
+  @override
+  Future<bool> isAlive(int pid) async => alive;
+}

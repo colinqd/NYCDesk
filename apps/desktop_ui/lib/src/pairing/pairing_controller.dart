@@ -31,7 +31,7 @@ class PairingController extends ChangeNotifier {
   String _port;
   String _code;
 
-  /// 端点配置 `session_pins` 解析出的会话通道 pin（1..4 条）；空 = 会话身份未配置，只能走明文。
+  /// 端点配置 `session_pins` 解析出的会话通道 pin（1..4 条）；空 = 会话身份未配置，连接会被拒绝。
   List<String> _sessionPins = const <String>[];
   String? _sessionPinSourceLabel;
   PairingPhase _phase = PairingPhase.idle;
@@ -121,7 +121,7 @@ class PairingController extends ChangeNotifier {
   }
 
   /// 端点解析结果变化时同步**会话身份**：`PairingRequest` 必须带着它去拨号，
-  /// 否则会话通道会以"没有身份"为由退回明文（并如实显示）。
+  /// 否则会话通道会以"没有身份"为由**拒绝连接**（2026-12-01 起不再退回明文）。
   void updateSessionPins(List<String> pins, String? sourceLabel) {
     _sessionPins = List<String>.unmodifiable(pins);
     _sessionPinSourceLabel = sourceLabel;

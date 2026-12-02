@@ -118,7 +118,7 @@ bin/signaling-windows.exe --listen "[::]:39000" \
 build/win_media/nycdesk_host.exe --listen 0.0.0.0:47777 \
   --via-signaling 127.0.0.1:39000 \
   --tls-pin 7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80 \
-  --capture gdi --video --fps 30 --frames 0 --echo-input --print-port
+  --capture gdi --video --fps 30 --frames 0 --echo-input --print-port --allow-unauthenticated
 # → 打印 pair_code=xxxxxx
 
 # 3) 主控：intent 预填 host/port/code 自动连（省去手机上打字）
