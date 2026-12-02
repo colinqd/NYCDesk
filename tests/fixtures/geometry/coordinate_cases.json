@@ -13,7 +13,8 @@
       "point": "视口内的点击坐标（逻辑像素）。",
       "display": "可选：该帧所在显示器在虚拟桌面的原点，缺省 {0,0}（宿主侧注入用）。",
       "desktop": "可选：整块桌面帧的像素尺寸 w/h（裁剪模式下才是 frame 之外的另一组数）；缺省等于 frame。",
-      "source": "可选：当前显示的这一帧覆盖桌面上的哪一块（像素 {left,top,w,h}，相对 desktop）；缺省 = 整帧。裁剪模式下 frame 是那一块的尺寸，落点必须先按帧内比例落到 source、再落到 desktop。"
+      "source": "可选：当前显示的这一帧覆盖桌面上的哪一块（像素 {left,top,w,h}，相对 desktop）；缺省 = 整帧。裁剪模式下 frame 是那一块的尺寸，落点必须先按帧内比例落到 source、再落到 desktop。",
+      "frame_rect": "可选（仅裁剪用例）：这一帧在视口里的矩形（像素，左上角 + 宽高）。Android 的几何基准是**桌面**：帧只铺在桌面矩形里属于自己那一块上，所以裁剪帧的像素尺寸不进任何计算；frame_rect 就是把 fit() 交给渲染/落点的那块矩形钉住的字段。Dart 端（桌面主控）没有裁剪链路，它仍然按「帧 fit」口径断言 content/origin —— 两端口径在 source=整帧时逐位相同，裁剪时按裁剪倍数不同；三端真正共同的契约是 normX/normY（三个端都断言）。"
     },
     "derive": [
       "baseScale = fit ? min(vw/fw, vh/fh) : fill ? max(vw/fw, vh/fh) : 1/dpr",
@@ -22,7 +23,8 @@
       "origin 单轴：content <= viewport 时取 centered；否则 clamp(centered - scroll, vw-content.w, 0)",
       "u = clamp((point.x-origin.x)/content.w, 0, 1)；v 同理；normX = round(u*10000)，normY = round(v*10000)",
       "frameX = clamp(round((normX/10000)*(fw-1)), 0, fw-1)；frameY 同理（像素 [0,fw-1] 满射到归一化 [0,1]，与协议 x_norm「0=最左、10000=最右」同口径）",
-      "裁剪模式（有 source）：frameX 之前的中间量是桌面像素 desktopPx = source.left + u*source.w；normX = round(desktopPx / desktop.w * 10000)（source 缺省为整帧时与旧口径逐位等价）"
+      "裁剪模式（有 source）：frameX 之前的中间量是桌面像素 desktopPx = source.left + u*source.w；normX = round(desktopPx / desktop.w * 10000)（source 缺省为整帧时与旧口径逐位等价）",
+      "裁剪用例的 frame_rect（Android 口径）：content = contain(vw,vh,desktop 宽高比) × scale，frame_rect = content 里 source 那一段；scale = 用户缩放意图（相对桌面 contain），ack 不改它。"
     ],
     "rounding": "四舍五入（half away from zero）。三端实现都用这个口径；三端测试一律按 0 容差断言——容差一旦放宽，跨端错位会被吸收掉，这正是本文件要防的事。",
     "conformance": {
@@ -454,7 +456,13 @@
         "normX": 5000,
         "normY": 5000,
         "frameX": 960,
-        "frameY": 540
+        "frameY": 540,
+        "frame_rect": {
+          "left": 200.0,
+          "top": 187.5,
+          "w": 400.0,
+          "h": 225.0
+        }
       }
     },
     {
@@ -501,7 +509,13 @@
         "normX": 3448,
         "normY": 4074,
         "frameX": 662,
-        "frameY": 440
+        "frameY": 440,
+        "frame_rect": {
+          "left": -80.0,
+          "top": 30.0,
+          "w": 960.0,
+          "h": 540.0
+        }
       }
     },
     {
@@ -548,7 +562,13 @@
         "normX": 10000,
         "normY": 10000,
         "frameX": 3839,
-        "frameY": 2159
+        "frameY": 2159,
+        "frame_rect": {
+          "left": 616.6666666666666,
+          "top": 343.9814814814815,
+          "w": 277.77777777777777,
+          "h": 156.0185185185185
+        }
       }
     }
   ]

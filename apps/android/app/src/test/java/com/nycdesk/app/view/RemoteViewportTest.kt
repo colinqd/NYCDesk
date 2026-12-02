@@ -108,6 +108,47 @@ class RemoteViewportTest {
     }
 
     @Test
+    fun `放大到 2x 平移后收到裁剪帧，画面不该缩小、倍数不该改`() {
+        // 真机形态：16:9 的桌面放进竖屏舞台（1260x2200），上下是黑边。
+        val boxWidth = 1260.0
+        val boxHeight = 2200.0
+        val viewport = RemoteViewport()
+        viewport.setRemoteSize(1920, 1080)
+        viewport.applyPinch(boxWidth, boxHeight, boxWidth / 2, boxHeight / 2, 2.0)
+        assertEquals(2.0, viewport.scale, 1e-9)
+        assertTrue(viewport.applyPan(boxWidth, boxHeight, 100.0, 0.0))
+
+        val zoomedVisible = viewport.visibleRect(boxWidth, boxHeight)
+        val zoomedPx = viewport.visiblePixels(boxWidth, boxHeight)
+        assertEquals("2x 时可视区是桌面的一半宽", 0.5, zoomedVisible.width, 1e-9)
+        assertEquals("2x 时可视区在屏幕上占满控件宽", boxWidth, zoomedPx.first, 1e-9)
+
+        // 被控端按上报的可视区裁 960x1080，按设备像素 630x708 编回来：裁剪帧的宽高比
+        // （0.89）与桌面（1.78）不同，这正是真机上「放大 → 双指平移 → 画面回缩」的那一帧。
+        viewport.adoptFrame(SourceRect.fromCrop(1920, 1080, 404, 0, 960, 1080), 1920, 1080)
+
+        assertEquals("裁剪帧把用户的缩放倍数改写了", 2.0, viewport.scale, 1e-9)
+        val after = viewport.fit(boxWidth, boxHeight)
+        // 用户看到的「画面」= 这一帧铺在屏幕上看不见黑边的那块区域。裁剪帧回来之后它必须
+        // 与裁剪前完全重合：尺寸一样、位置一样，一像素都不缩。
+        assertEquals("裁剪帧让画面变窄了", zoomedPx.first, after.contentWidth, 1e-6)
+        assertEquals("裁剪帧让画面变高了", zoomedPx.second, after.contentHeight, 1e-6)
+        // 容差 1px：被控端的裁剪窗口是整数像素（Q16 四舍五入），亚像素偏移是它的量化误差，
+        // 不是几何跳位。尺寸必须是精确的：一块区域裁回来之后占的屏幕面积一分不能少。
+        assertEquals("裁剪帧让画面跳位了 x", 0.0, after.offsetX, 1.0)
+        assertEquals("裁剪帧让画面跳位了 y", 391.25, after.offsetY, 1.0)
+        val afterVisible = viewport.visibleRect(boxWidth, boxHeight)
+        assertEquals("裁剪帧改变了上报的可视区（下一帧会裁得更小）", zoomedVisible.left, afterVisible.left, 1e-6)
+        assertEquals("裁剪帧改变了上报的可视区（下一帧会裁得更小）", zoomedVisible.width, afterVisible.width, 1e-6)
+        assertEquals(zoomedVisible.top, afterVisible.top, 1e-6)
+        assertEquals(zoomedVisible.height, afterVisible.height, 1e-6)
+        assertEquals("裁剪帧把 1:1 目标报小了", zoomedPx.first, viewport.visiblePixels(boxWidth, boxHeight).first, 1e-9)
+        // 裁剪之后还能继续平移：余量按桌面算，不按「手里这一帧」算。否则用户拖不动，
+        // 只能重新缩放一次（真机上就是「放大后平移没反应」）。
+        assertTrue("裁剪后平移失效", viewport.applyPan(boxWidth, boxHeight, -50.0, 0.0))
+    }
+
+    @Test
     fun `缩放倍数被夹在 0_5 到 4 之间`() {
         viewport.setRemoteSize(1920, 1080)
         viewport.applyPinch(1000.0, 400.0, 500.0, 200.0, 100.0)
@@ -496,7 +537,7 @@ class RemoteViewportTest {
         val vp = RemoteViewport()
         vp.setRemoteSize(1920, 1080)
         // 1080×2400 的竖屏里，适应屏幕（contain）时内容宽 1080 → 100% = 1920/1080。
-        val actual = vp.scaleForActualSize(1920, 1080.0, 2400.0)
+        val actual = vp.scaleForActualSize(1080.0, 2400.0)
         assertEquals(1920.0 / 1080.0, actual!!, 1e-6)
         // 按这个倍数算出来的内容宽度正好等于远端像素宽度（1:1）。
         vp.applyPinch(1080.0, 2400.0, 540.0, 1200.0, actual)
@@ -507,8 +548,7 @@ class RemoteViewportTest {
     fun scaleForActualSize_returnsNullWithoutKnownRemoteSize() {
         val vp = RemoteViewport()
         // 远端尺寸未知时宁可什么都不做：按 16:9 兜底算出来的密度是错的。
-        assertEquals(null, vp.scaleForActualSize(null, 1080.0, 2400.0))
-        assertEquals(null, vp.scaleForActualSize(0, 1080.0, 2400.0))
+        assertEquals(null, vp.scaleForActualSize(1080.0, 2400.0))
     }
 
     @Test
@@ -516,7 +556,7 @@ class RemoteViewportTest {
         val vp = RemoteViewport()
         vp.setRemoteSize(7680, 4320)
         // 8K 画面在 1080 宽的屏上「1:1」会是 7.1 倍，但本端缩放上限是 4 倍 —— 夹住而不是溢出。
-        assertEquals(RemoteViewport.MAX_SCALE, vp.scaleForActualSize(7680, 1080.0, 2400.0)!!, 1e-9)
+        assertEquals(RemoteViewport.MAX_SCALE, vp.scaleForActualSize(1080.0, 2400.0)!!, 1e-9)
     }
 
 }

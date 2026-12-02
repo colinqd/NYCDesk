@@ -101,7 +101,6 @@ import com.nycdesk.app.view.RemoteViewport
 import com.nycdesk.app.view.LinkRate
 import com.nycdesk.app.view.SessionInfoState
 import com.nycdesk.app.view.SessionInfoText
-import com.nycdesk.app.view.SourceRect
 import com.nycdesk.app.view.ViewportReporter
 import com.nycdesk.app.view.ToolbarAnchor
 import com.nycdesk.app.view.VideoDiagSnapshot
@@ -3915,12 +3914,16 @@ class MainActivity : Activity() {
     /**
      * 远端画面尺寸变化：换分辨率、换被控端都走这里。
      *
-     * 只改宽高比、保留缩放倍数（用户的缩放意图仍然有效），然后重排画面与输入面。
+     * 只有**整帧**时帧尺寸才等于桌面尺寸。裁剪帧（schema_rev 22）只是桌面的一块，
+     * 它的宽高比随裁剪窗口变 —— 把它当桌面宽高比会按错的形状重摆一次画面，真机上
+     * 表现为「放大后双指平移，画面缩回去」。裁剪时的桌面尺寸来自 ack 的 source_*。
+     *
+     * 两种情况下都保留缩放倍数（用户的缩放意图仍然有效），然后重排画面与输入面。
      */
     private fun onRemoteVideoSize(size: VideoSize) {
         if (remoteVideoSize == size) return
         remoteVideoSize = size
-        viewport.setRemoteSize(size.width, size.height)
+        if (viewport.source.isFull) viewport.setRemoteSize(size.width, size.height)
         refreshGeometry()
     }
 
@@ -4000,10 +4003,12 @@ class MainActivity : Activity() {
         if (boxW <= 0 || boxH <= 0) return
         val rect = viewport.visibleRect(boxW.toDouble(), boxH.toDouble())
         if (rect.width <= 0.0 || rect.height <= 0.0) return
-        // 设备像素 = 可视区面积在控件上占多少像素。用**控件**尺寸而不是屏幕尺寸：
-        // 工具条、状态条占掉的部分不该被算进"我要多少像素"。
-        val pxW = (rect.width * boxW).roundToInt().coerceIn(2, 65534)
-        val pxH = (rect.height * boxH).roundToInt().coerceIn(2, 65534)
+        // 设备像素 = 这块可视区在控件上占多少像素，由几何直接给（桌面矩形 ∩ 控件）。
+        // 不能拿「归一比例 × 控件尺寸」代而表之：放大 2x 时可视区占桌面一半，但在屏幕上
+        // 占的是整个控件宽，按比例乘会报小一半（scale 倍），被控端照着少发一半像素。
+        val (pxWRaw, pxHRaw) = viewport.visiblePixels(boxW.toDouble(), boxH.toDouble())
+        val pxW = pxWRaw.roundToInt().coerceIn(2, 65534)
+        val pxH = pxHRaw.roundToInt().coerceIn(2, 65534)
         if (viewportReporter.nextDueInMs(SystemClock.elapsedRealtime()) > 0L) {
             scheduleViewportReport()
             return
@@ -4043,24 +4048,15 @@ class MainActivity : Activity() {
      */
     private fun onViewportAck(ack: ViewportAck) {
         runOnUiThread {
-            val before = remoteVideoSize
             lastAckText = ack.describe()
-            if (!ack.cropped) {
-                // 整帧：说明被控端没裁（缩放<1、几何退化、或本来就全屏可见）。这时
-                // 来源矩形要还原成整帧，否则落点会继续按上一次的裁剪偏移去算。
-                viewport.setSource(SourceRect.FULL)
-            } else {
-                viewport.setSource(ack.source)
-            }
-            if (ack.outWidth > 0 && ack.outHeight > 0 &&
-                (before == null || before.width != ack.outWidth || before.height != ack.outHeight)
-            ) {
+            // 只采纳两件事：这一帧覆盖桌面的哪一块、桌面本身多大。缩放倍数与平移是用户的
+            // 意图，ack 不许碰 —— 以前这里会按 outWidth 把倍数拉到 1:1，而 outWidth 是
+            // 被控端按（报小了的）设备像素降采样后的帧宽，于是每收一次 ack 画面就缩一档。
+            // 整帧时 ack.source 是 FULL，落点自然回到整块桌面（退化路径也是这个语义）。
+            viewport.adoptFrame(ack.source, ack.sourceWidth, ack.sourceHeight)
+            if (ack.outWidth > 0 && ack.outHeight > 0) {
+                // 面板读数用**帧**尺寸（用户看到的是"画面 960×1080"），几何只认桌面尺寸。
                 remoteVideoSize = VideoSize(ack.outWidth, ack.outHeight)
-                viewport.setRemoteSize(ack.outWidth, ack.outHeight)
-            }
-            if (ack.cropped && ack.outWidth > 0) {
-                viewport.scaleForActualSize(ack.outWidth, stage.width.toDouble(), stage.height.toDouble())
-                    ?.let { target -> applyAbsoluteScale(target, "viewport_ack") }
             }
             planner.reset()
             refreshGeometry()
@@ -4088,9 +4084,7 @@ class MainActivity : Activity() {
         val target = if (viewport.isPannable) {
             null
         } else {
-            viewport.scaleForActualSize(
-                remoteVideoSize?.width, stage.width.toDouble(), stage.height.toDouble(),
-            )
+            viewport.scaleForActualSize(stage.width.toDouble(), stage.height.toDouble())
         }
         if (target == null) {
             viewport.reset()
@@ -4394,9 +4388,7 @@ class MainActivity : Activity() {
 
     /** 「100%」：1 远端像素对 1 设备像素（不是 1.0x 的 contain 比例）。 */
     private fun zoomToActualSize() {
-        val target = viewport.scaleForActualSize(
-            remoteVideoSize?.width, stage.width.toDouble(), stage.height.toDouble(),
-        )
+        val target = viewport.scaleForActualSize(stage.width.toDouble(), stage.height.toDouble())
         if (target == null) {
             Log.i("NYCDESK", "zoom_actual=skipped reason=unknown_remote_size")
             return

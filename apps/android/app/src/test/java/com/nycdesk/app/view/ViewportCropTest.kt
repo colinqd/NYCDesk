@@ -101,27 +101,52 @@ class ViewportCropTest {
     }
 
     @Test
-    fun `裁剪之后再放大，可视区相对新的 source 收缩`() {
+    fun `裁剪帧回来之后可视区不随 source 收缩（同一块桌面仍是同一块）`() {
+        // 这条钉的是 2026-12-02 真机那条链：放大到 2x → 双指平移（松手触发上报）→ 被控端
+        // 裁回这一块 → 可视区若按「帧」算就会再缩一圈，下一帧裁得更小，几轮之后就只剩一条。
         val viewport = RemoteViewport()
-        viewport.setRemoteSize(960, 540)
-        // 一张只覆盖桌面中央 1/2 的帧：可视区在**桌面**坐标系里应当是 0.25..0.75 的中央部分。
-        viewport.setSource(SourceRect.fromCrop(1920, 1080, 480, 270, 960, 540))
-        val rect = viewport.visibleRect(800.0, 600.0)
-        assertEquals(0.25, rect.left, 1e-9)
-        assertEquals(0.25, rect.top, 1e-9)
-        assertEquals(0.5, rect.width, 1e-9)
-        assertEquals(0.5, rect.height, 1e-9)
+        viewport.setRemoteSize(1920, 1080)
+        viewport.applyPinch(800.0, 600.0, 400.0, 300.0, 2.0)
+        val visible = viewport.visibleRect(800.0, 600.0)
+        assertEquals(0.25, visible.left, 1e-9)
+        assertEquals(0.5, visible.width, 1e-9)
+
+        // 被控端按上报的这一块裁剪（960x720 桌面像素，输出 800x600 设备像素）。
+        viewport.adoptFrame(SourceRect.fromCrop(1920, 1080, 480, 180, 960, 720), 1920, 1080)
+
+        val after = viewport.visibleRect(800.0, 600.0)
+        assertEquals("可视区跟着裁剪帧缩了一圈", visible.left, after.left, 1e-9)
+        assertEquals("可视区跟着裁剪帧缩了一圈", visible.top, after.top, 1e-9)
+        assertEquals("可视区跟着裁剪帧缩了一圈", visible.width, after.width, 1e-9)
+        assertEquals("可视区跟着裁剪帧缩了一圈", visible.height, after.height, 1e-9)
+    }
+
+    @Test
+    fun `裁剪是固定点：ack 之后再上报还是同一块`() {
+        val viewport = RemoteViewport()
+        viewport.setRemoteSize(1920, 1080)
+        viewport.applyPinch(800.0, 600.0, 400.0, 300.0, 2.0)
+        val asked = viewport.visibleRect(800.0, 600.0)
+        // 被控端按 asked 裁（逐像素同值），主控端采纳之后必须再要同一块，
+        // 否则「每收一次 ack 就换一次裁剪窗口」—— 每次换窗口都是一颗 IDR。
+        viewport.adoptFrame(asked, 1920, 1080)
+        val askedAgain = viewport.visibleRect(800.0, 600.0)
+        assertEquals(asked.left, askedAgain.left, 1e-9)
+        assertEquals(asked.top, askedAgain.top, 1e-9)
+        assertEquals(asked.width, askedAgain.width, 1e-9)
+        assertEquals(asked.height, askedAgain.height, 1e-9)
     }
 
     @Test
     fun `上报的窗口与落点换算互逆`() {
         val viewport = RemoteViewport()
-        viewport.setRemoteSize(960, 540)
-        viewport.setSource(SourceRect.fromCrop(1920, 1080, 480, 270, 960, 540))
-        val box = 800.0
-        val rect = viewport.visibleRect(box, 450.0)
+        viewport.setRemoteSize(1920, 1080)
+        // 放大到两轴都溢出（4:3 的控件里放 16:9 的桌面），可视区 = 控件矩形。
+        viewport.applyPinch(800.0, 600.0, 400.0, 300.0, 2.0)
+        val rect = viewport.visibleRect(800.0, 600.0)
+        viewport.adoptFrame(rect, 1920, 1080)
         // 可视区左上角（控件原点）应当对应桌面里 rect.left/top 那一点。
-        val fit = viewport.fit(box, 450.0)
+        val fit = viewport.fit(800.0, 600.0)
         val (nx, ny) = fit.normalize(0.0, 0.0)
         // 容差 1（0..10000 刻度）：两处都经过一次 round，差一格是浮点累加而不是口径错。
         assertEquals(rect.left * 10000.0, nx.toDouble(), 1.0)
