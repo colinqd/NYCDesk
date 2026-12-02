@@ -255,10 +255,14 @@ typedef _ConnectPersistentTlsDart = int Function(
     Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, Pointer<Utf8>, int);
 
 // 被控端 TLS 监听：额外带 PKCS#12 身份、可选双向认证 pin，并回填本端 pin。
+//
+// v1.17（NYCD-83）起末尾多了 require_code + allow_unauthenticated 两个参数：认证方式必须
+// 由调用方表态，"不给码"不再等于"跳过认证"。绑的是 nycdesk_listen_tls_auth；老的
+// nycdesk_listen_tls 符号还在但恒拒绝。
 typedef _ListenTlsNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint16, Int32, Pointer<Utf8>,
-    Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Uint32);
+    Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, Uint32, Pointer<Utf8>, Int32);
 typedef _ListenTlsDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, Pointer<Utf8>,
-    Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int);
+    Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, int);
 
 // v1.11 manifest 验签原语：只做 P-256 数学与编码规则，选公钥/作废/时间窗在 Dart 侧。
 // 签名值、摘要、SPKI 都是裸字节（不是 hex 字符串）：这一层不该关心文本格式。
@@ -278,9 +282,10 @@ typedef _SendTextNative = Int32 Function(
     Pointer<Void>, Pointer<Utf8>, Uint32, Uint32, Uint32);
 typedef _SendTextDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, int);
 
+// v1.17：同样多了认证表态那一对参数（绑 nycdesk_listen_auth）。
 typedef _ListenNative = Int32 Function(
-    Pointer<Void>, Pointer<Utf8>, Uint16, Int32);
-typedef _ListenDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int);
+    Pointer<Void>, Pointer<Utf8>, Uint16, Int32, Pointer<Utf8>, Int32);
+typedef _ListenDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, Pointer<Utf8>, int);
 
 typedef _VoidInstanceNative = Void Function(Pointer<Void>);
 typedef _VoidInstanceDart = void Function(Pointer<Void>);
@@ -478,7 +483,9 @@ class NycdeskFfi {
   _ConnectTlsDart? _connectTls;
   _ConnectPersistentTlsDart? _connectPersistentTls;
   _ListenTlsDart? _listenTls;
-  late final _ListenDart _listen;
+
+  /// 老 DLL 没有带认证参数的监听导出时为 null（调用方拿到 nycdeskErrUnsupported）。
+  _ListenDart? _listen;
   late final _VoidInstanceDart _disconnect;
   late final _Int32InstanceDart _sessionRunning;
   // v1.13（COL-77）：会话是否真的建立（通道 Open + 配对通过）。老 DLL 缺失 →
@@ -560,7 +567,7 @@ class NycdeskFfi {
       _connectPersistentTls = _library.lookupFunction<_ConnectPersistentTlsNative,
           _ConnectPersistentTlsDart>('nycdesk_connect_persistent_tls');
       _listenTls = _library.lookupFunction<_ListenTlsNative, _ListenTlsDart>(
-          'nycdesk_listen_tls');
+          'nycdesk_listen_tls_auth');
     } on Object {
       // 三个符号要么都在要么都不在（同一次 ABI 升级加的）。缺任一就整组按"没有 TLS 能力"处理：
       // 只绑到一半时按"有 TLS"继续跑，会在真正的会话入口才发现符号缺失，那时更难解释。
@@ -568,8 +575,13 @@ class NycdeskFfi {
       _connectPersistentTls = null;
       _listenTls = null;
     }
-    _listen = _library.lookupFunction<_ListenNative, _ListenDart>(
-        'nycdesk_listen');
+    try {
+      _listen = _library.lookupFunction<_ListenNative, _ListenDart>(
+          'nycdesk_listen_auth');
+    } on Object {
+      // 老 DLL（v1.16 及以前）没有这条导出：留着 null，listen() 回 Unsupported。
+      _listen = null;
+    }
     _disconnect = _library
         .lookupFunction<_VoidInstanceNative, _VoidInstanceDart>(
             'nycdesk_disconnect');
@@ -774,13 +786,26 @@ class NycdeskFfi {
     }
   }
 
+  /// 被控端明文监听。**认证方式必须表态**（v1.17）：给 [requireCode]，或者把
+  /// [allowUnauthenticated] 置 true；两者都不给时 native 侧返回
+  /// `NYCDESK_ERR_INVALID_ARGUMENT`，既不监听也不建线程。
   int listen(Pointer<Void> instance,
-      {required String bindAddr, required int port, int allowControl = 0}) {
+      {required String bindAddr,
+      required int port,
+      int allowControl = 0,
+      String? requireCode,
+      bool allowUnauthenticated = false}) {
+    final _ListenDart? bind = _listen;
+    if (bind == null) {
+      return nycdeskErrUnsupported; // 老 DLL 没有带认证参数的导出
+    }
     final Pointer<Utf8> text = bindAddr.toNativeUtf8();
+    final Pointer<Utf8> codeText = (requireCode ?? '').toNativeUtf8();
     try {
-      return _listen(instance, text, port, allowControl);
+      return bind(instance, text, port, allowControl, codeText, allowUnauthenticated ? 1 : 0);
     } finally {
       malloc.free(text);
+      malloc.free(codeText);
     }
   }
 
@@ -841,13 +866,16 @@ class NycdeskFfi {
   /// 被控端 TLS 监听，并把本端叶子证书 pin 回填到 [outSpkiPin]（返回 null = 老 DLL）。
   ///
   /// pin 是公开量（客户端必须拿到它才能校验本端），不是口令。
+  /// 被控端 TLS 监听，认证语义与 [listen] 完全相同（v1.17：必须表态）。
   String? listenTls(Pointer<Void> instance,
       {required String bindAddr,
       required int port,
       int allowControl = 0,
       String? pfxPath,
       String? pfxPassword,
-      String? requiredClientPin}) {
+      String? requiredClientPin,
+      String? requireCode,
+      bool allowUnauthenticated = false}) {
     final _ListenTlsDart? bind = _listenTls;
     if (bind == null) {
       return null;
@@ -856,10 +884,11 @@ class NycdeskFfi {
     final Pointer<Utf8> pfxText = (pfxPath ?? '').toNativeUtf8();
     final Pointer<Utf8> pfxPasswordText = (pfxPassword ?? '').toNativeUtf8();
     final Pointer<Utf8> clientPinText = (requiredClientPin ?? '').toNativeUtf8();
+    final Pointer<Utf8> codeText = (requireCode ?? '').toNativeUtf8();
     final Pointer<Utf8> pinOut = malloc<Uint8>(65).cast<Utf8>();
     try {
       final int rc = bind(instance, addrText, port, allowControl, pfxText, pfxPasswordText,
-          clientPinText, pinOut, 65);
+          clientPinText, pinOut, 65, codeText, allowUnauthenticated ? 1 : 0);
       if (rc != nycdeskOk) {
         return null;
       }
@@ -869,6 +898,7 @@ class NycdeskFfi {
       malloc.free(pfxText);
       malloc.free(pfxPasswordText);
       malloc.free(clientPinText);
+      malloc.free(codeText);
       malloc.free(pinOut);
     }
   }

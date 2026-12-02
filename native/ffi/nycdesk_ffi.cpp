@@ -1020,16 +1020,13 @@ int32_t nycdesk_connect_persistent(NycdeskInstance* instance, const char* host, 
   }
 }
 
-int32_t nycdesk_listen(NycdeskInstance* instance, const char* bind_addr, uint16_t port,
-                       int32_t allow_control) {
+int32_t nycdesk_listen(NycdeskInstance* instance, const char*, uint16_t, int32_t) {
   if (instance == nullptr) {
     return NYCDESK_ERR_NO_INSTANCE;
   }
   // v1.17 起这条老签名恒拒绝：它没有"用什么认证"的位置，而空码不再等于"跳过认证"。
   // 保留符号是为了让旧调用方拿到一条能照做的错误，而不是链接失败或悄悄开一个裸监听。
-  (void)bind_addr;
-  (void)port;
-  (void)allow_control;
+  // 其余参数**刻意不命名**：它们一个都不该被读到，命名只会给"顺手用一下 bind_addr"留门。
   return Fail(instance->state, NYCDESK_ERR_UNSUPPORTED,
               "nycdesk_listen 没有认证参数（v1.17 起停用），请改用 nycdesk_listen_auth");
 }
@@ -1085,22 +1082,12 @@ int32_t nycdesk_connect_persistent_tls(NycdeskInstance* instance, const char* ho
   }
 }
 
-int32_t nycdesk_listen_tls(NycdeskInstance* instance, const char* bind_addr, uint16_t port,
-                           int32_t allow_control, const char* pfx_path, const char* pfx_password,
-                           const char* required_client_spki_pin_sha256_hex, char* out_spki_pin,
-                           uint32_t out_spki_pin_capacity) {
+int32_t nycdesk_listen_tls(NycdeskInstance* instance, const char*, uint16_t, int32_t, const char*,
+                           const char*, const char*, char*, uint32_t) {
   if (instance == nullptr) {
     return NYCDESK_ERR_NO_INSTANCE;
   }
-  // 同 nycdesk_listen：没有认证位置就不许开监听（v1.17）。
-  (void)bind_addr;
-  (void)port;
-  (void)allow_control;
-  (void)pfx_path;
-  (void)pfx_password;
-  (void)required_client_spki_pin_sha256_hex;
-  (void)out_spki_pin;
-  (void)out_spki_pin_capacity;
+  // 同 nycdesk_listen：没有认证位置就不许开监听（v1.17），参数同样刻意不命名。
   return Fail(instance->state, NYCDESK_ERR_UNSUPPORTED,
               "nycdesk_listen_tls 没有认证参数（v1.17 起停用），请改用 nycdesk_listen_tls_auth");
 }
