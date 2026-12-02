@@ -84,6 +84,39 @@ inline bool IsKeyframeRequestJson(const json::Value& root) noexcept {
   return ParseKeyframeReason(text, &parsed);
 }
 
+// session.error（id=10）与 session.bye（id=9）的判别。
+//
+// 为什么必须分开判（NYCD-87）：两条消息的键集合相交 —— bye 的 code/reason 全可选，
+// error 的 code 必填。历史实现把末尾那条 bye 判据写成「有 code 或 reason」，于是一条
+// **非致命**的 session.error（例如 session.config 超能力时回的 CAPABILITY_UNSUPPORTED，
+// fatal=false）被读成「对端要结束会话」，整条会话被杀。判据不能是「有没有 code 字段」，
+// 必须是「这是哪条消息」。
+//
+// error 的专有键：fatal / retry_after_ms / message。本端编码器总是写 fatal 与
+// retry_after_ms（见 EncodeError），所以自家发出的 error 一定带其中之一；bye 的编码器
+// 只写 code/reason，永远不带这三个键。
+// 剩下的线上形态是「只有 code 的 error」—— 它与「只有 code 的 bye」在 JSON 上无法区分，
+// 按既有口径归 bye（老对端的 bye 正是这个形状）。
+inline bool IsErrorJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("code") == nullptr) {
+    return false;
+  }
+  return root.Find("fatal") != nullptr || root.Find("retry_after_ms") != nullptr ||
+         root.Find("message") != nullptr;
+}
+
+// bye 的判别。刻意做成**自足**的：不依赖「调用方先判 error / keyframe_request」这种
+// 顺序巧合（本文件已经因为共用键踩过三次：viewport_ack、keyframe_request、error）。
+inline bool IsByeJson(const json::Value& root) noexcept {
+  if (!root.IsObject()) {
+    return false;
+  }
+  if (root.Find("code") == nullptr && root.Find("reason") == nullptr) {
+    return false;
+  }
+  return !IsErrorJson(root) && !IsKeyframeRequestJson(root);
+}
+
 // session.config（id=5）的判别：唯一键是 `profile`。
 //
 // 为什么要排除 session_id / role：session.start **也**必带 profile，而 start 的判据

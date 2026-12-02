@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 15`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x0001000F` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 18`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010012` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,7 +30,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.15 = `"1.15.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.18 = `"1.18.0"`），
    只用于显示，不参与比较。
 6. **错误码只追加不改义**：v1.10 追加 `-11` 时没有动 `-5`（`NYCDESK_ERR_IO`）的含义，
    只是把"TLS 握手内 pin 不符"从 IO 里分出来（见 §4）。
@@ -471,6 +471,8 @@ wire 上没有这个字段——**主屏判定 = 虚拟桌面原点**是三端�
 | `NYCDESK_ERR_ALREADY_RUNNING` | -9 | （会话线程已在跑） | `BUSY` |
 | `NYCDESK_ERR_NO_INSTANCE` | -10 | （NULL 实例/渲染器） | `INTERNAL` |
 | `NYCDESK_ERR_TLS_PIN_MISMATCH` | -11 | `PinMismatch` | `TLS_PIN_MISMATCH`（本端常量，不在生成物里） |
+| `NYCDESK_ERR_ACCESS_DENIED` | -12 | `AccessDenied` | —（本端常量 `nycdeskErrAccessDenied`，不在生成物里） |
+| `NYCDESK_ERR_ALREADY_EXISTS` | -13 | `AlreadyExists` | —（本端常量 `nycdeskErrAlreadyExists`，不在生成物里） |
 
 - `nycdesk_connect_ex` 在 `RunClient` 返回 `Status::Internal` 且配对未通过时返回
   `NYCDESK_ERR_AUTH`；其余原样映射。
@@ -479,6 +481,12 @@ wire 上没有这个字段——**主屏判定 = 虚拟桌面原点**是三端�
   不重试（`client_runner.cpp` 收到它就停止退避重连），因此它可以稳定地落到 UI 上。
   该码**不是**协议错误码：它产生的时机早于任何协议消息，所以 Dart 侧用本端常量
   `kTlsPinMismatchWire` 处理文案，不去生成物里查。
+- **v1.18 为什么各占一个码**：`Status::AccessDenied` / `AlreadyExists` 是 NYCD-86 为落盘路径
+  分开的两种失败（没权限 / 重名）。折叠进 `-6`（`INTERNAL`）或彼此折叠，用户看到的就是
+  「内部错误」而不是「没有权限」/「名字已存在」，而这两件事的下一步动作不同（开权限 /
+  换名字），也正是 NYCD-86 修掉的病。两者都**不是**协议错误码（产生在本地文件系统），
+  Dart 侧用本端常量 `nycdeskErrAccessDenied` / `nycdeskErrAlreadyExists` 处理，
+  不去生成物里查。
 - **v1.11 复用 `-8`**：`nycdesk_verify_ecdsa_p256` 用它表示"签名不通过"。
   与 SRP 的配对失败是同一类语义（"你给的凭据/身份不对"），但**调用方不得据此重试或重新配对**：
   manifest 签名不通过意味着内容或密钥被改，重试只会得到同一个结论（见 §3.6）。

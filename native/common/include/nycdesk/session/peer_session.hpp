@@ -56,6 +56,10 @@ enum class ReleaseCause : std::uint8_t {
   ChannelClosed = 1,
   SilentTimeout = 2,
   LocalClose = 3,
+  // 对端发来**致命**的 session.error（fatal=true，或落在身份/认证白名单里的码）。
+  // 与 Bye 分开记：两者都结束会话，但一个是「对端正常收工」，一个是「对端说这条会话
+  // 不能再继续」—— 日志与自测要能区分，否则「会话为什么断了」只能靠猜。
+  PeerError = 4,
 };
 
 const char* ReleaseCauseName(ReleaseCause cause) noexcept;
@@ -101,6 +105,11 @@ class PeerSession {
   // 收到对端 STATS（schema_rev 18 起被控端每秒发一次，带自适应目标）时回调。
   using StatsHandler = std::function<void(const protocol::Stats&)>;
   using ReleaseHandler = std::function<void(const ReleaseEvent&)>;
+  // 收到对端 session.error（id=10）时回调。**非致命**错误（fatal=false 且不在
+  // 身份/认证白名单里）只记账 + 上报，会话继续：一条 session.config 不被支持不该
+  // 杀掉整条会话（NYCD-87）。致命错误也会回调一次，然后按 PeerError 结束会话 ——
+  // 上报与「结束」是两件事，调用方需要知道发生了什么才轮得到它做决定。
+  using ErrorHandler = std::function<void(const protocol::Error&)>;
 
   // 文件互传（schema_rev 21）。六条消息各自一个回调，理由与 lock/privacy ack 相同：
   // 它们进入的是同一个接收端状态机的不同转移（开始 / 信用 / 数据 / 结束 / 中止），
@@ -273,6 +282,9 @@ class PeerSession {
   std::uint64_t viewport_acks_sent() const noexcept { return viewport_acks_sent_; }
   std::uint64_t viewport_acks_received() const noexcept { return viewport_acks_received_; }
   std::uint64_t errors_sent() const noexcept { return errors_sent_; }
+  // 收到的 session.error 条数（含致命）。与 errors_sent() 成对：只记一个方向时，
+  // 「对面在报错」与「我们在报错」在日志里长得一样。
+  std::uint64_t errors_received() const noexcept { return errors_received_; }
   // 会话控制（schema_rev 12）的计数器：请求数、收到的 ack 数、因「认不出的消息」
   // 回过的 VERSION_UNSUPPORTED 数。第三个是「版本偏斜」唯一的线上证据。
   std::uint64_t control_requests_handled() const noexcept { return control_requests_handled_; }
@@ -293,6 +305,7 @@ class PeerSession {
   }
   void SetStatsHandler(StatsHandler handler) { stats_handler_ = std::move(handler); }
   void SetReleaseHandler(ReleaseHandler handler) { release_handler_ = std::move(handler); }
+  void SetErrorHandler(ErrorHandler handler) { error_handler_ = std::move(handler); }
   void SetFileOfferHandler(FileOfferHandler handler) { file_offer_handler_ = std::move(handler); }
   void SetFileAcceptHandler(FileAcceptHandler handler) { file_accept_handler_ = std::move(handler); }
   void SetFileRejectHandler(FileRejectHandler handler) { file_reject_handler_ = std::move(handler); }
@@ -343,6 +356,8 @@ class PeerSession {
   // 文本注入和鼠标键盘属于同一类「输入动作」，不能出现「按键要租约、文本不要租约」
   // 的双重标准，否则租约就形同虚设。
   void HandleText(const protocol::Text& text, std::uint64_t now_ms);
+  // session.error 的接收处理：分类（致命 / 可继续），非致命只上报。
+  void HandlePeerError(const protocol::Error& error, std::uint64_t now_ms);
   // 所有出站消息的唯一出口：有队列就按类入队，没有就直发 Channel。
   Status SendPayload(ByteSpan payload,
                      transport::SendClass cls = transport::SendClass::Reliable);
@@ -381,6 +396,7 @@ class PeerSession {
   ViewportHandler viewport_handler_;
   ViewportAckHandler viewport_ack_handler_;
   ReleaseHandler release_handler_;
+  ErrorHandler error_handler_;
   LockScreenHandler lock_screen_handler_;
   PrivacyScreenHandler privacy_screen_handler_;
   UnlockHandler unlock_handler_;
@@ -431,6 +447,7 @@ class PeerSession {
   std::uint64_t viewport_acks_sent_{0};
   std::uint64_t viewport_acks_received_{0};
   std::uint64_t errors_sent_{0};
+  std::uint64_t errors_received_{0};
 };
 
 }  // namespace session

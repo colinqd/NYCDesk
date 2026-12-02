@@ -9,6 +9,7 @@
 // 回调在测试线程同步触发，因此可以直接读 payload —— 这恰好验证了「payload 指向实例内
 // 固定缓冲」的约定：如果它指向栈上临时数组，这里读到的就是垃圾。
 
+#include "ffi_status.hpp"
 #include "nycdesk_ffi.h"
 
 #include <windows.h>
@@ -322,14 +323,40 @@ int main() {
   //   v1.11 / 无协议变更   ：nycdesk_verify_ecdsa_p256（manifest 验签原语）
   //   v1.10 / 无协议变更   ：NYCDESK_ERR_TLS_PIN_MISMATCH（把「证书不匹配」与「连接失败」分开）
   //   v1.9  / schema_rev 9 ：三个会话通道 TLS 入口（IDENTITY_CHANGED 同时进错误码表）
+  //   v1.18 / 无协议变更   ：NYCDESK_ERR_ACCESS_DENIED / NYCDESK_ERR_ALREADY_EXISTS
+  //                          （NYCD-86 的 Status 一路映射到 ABI，不折叠成 INTERNAL）
   // v1.16：文件互传（事件 8/9/10 + 快照 + send/accept/reject/cancel）。
   // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
-  CHECK(NYCDESK_FFI_ABI == 0x00010011);
+  CHECK(NYCDESK_FFI_ABI == 0x00010012);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.17.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.18.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
+
+  // 1a) Status → FFI 错误码全覆盖（NYCD-87）。这条是 MSVC 侧唯一的证据：
+  //     /W4 默认不打开 C4061/C4062（switch 未覆盖枚举值），所以「Status 加了值、
+  //     ToFfi 没跟上」在 Windows 构建里不会自己红 —— 那次 P0 就是这么只红在 Linux 的。
+  //     表从 ffi_status.hpp 取，不在这里另写一份清单。
+  {
+    using nycdesk::Status;
+    using nycdesk::ffi::kStatusValueCount;
+    using nycdesk::ffi::kUnmappedStatus;
+    using nycdesk::ffi::StatusToFfi;
+    for (int value = 0; value < kStatusValueCount; ++value) {
+      const std::int32_t code = StatusToFfi(static_cast<Status>(value));
+      CHECK(code != kUnmappedStatus);
+      CHECK(code <= NYCDESK_OK);
+    }
+    CHECK(StatusToFfi(Status::AccessDenied) == NYCDESK_ERR_ACCESS_DENIED);
+    CHECK(StatusToFfi(Status::AlreadyExists) == NYCDESK_ERR_ALREADY_EXISTS);
+    CHECK(NYCDESK_ERR_ACCESS_DENIED != NYCDESK_ERR_INTERNAL);
+    CHECK(NYCDESK_ERR_ALREADY_EXISTS != NYCDESK_ERR_INTERNAL);
+    CHECK(NYCDESK_ERR_ACCESS_DENIED != NYCDESK_ERR_ALREADY_EXISTS);
+    CHECK(StatusToFfi(Status::NotFound) == NYCDESK_ERR_NOT_FOUND);
+    CHECK(StatusToFfi(Status::IoError) == NYCDESK_ERR_IO);
+    CHECK(StatusToFfi(Status::PinMismatch) == NYCDESK_ERR_TLS_PIN_MISMATCH);
+  }
 
   // 1b) v1.11 manifest 验签导出：符号必须真的从 DLL 导出，三态映射必须与文档一致。
   //     正例（Go 侧签名通过）在 ecdsa_verify_test 里用跨语言向量验；这里只证明

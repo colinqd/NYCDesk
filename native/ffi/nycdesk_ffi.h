@@ -27,15 +27,18 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 17
+#define NYCDESK_FFI_VERSION_MINOR 18
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
    v1.16：文件互传（事件 8/9/10 + 快照 + send/accept/reject/cancel），见 §3.x。
    v1.17：被控端监听必须表态认证方式（NYCDESK-83）。新增 nycdesk_listen_auth /
    nycdesk_listen_tls_auth 两个导出，老的 nycdesk_listen / nycdesk_listen_tls **保留符号
-   但恒拒绝**（NYCDESK_ERR_UNSUPPORTED）—— 见下面 listen_auth 的注释。 */
-#define NYCDESK_FFI_ABI 0x00010011
+   但恒拒绝**（NYCDESK_ERR_UNSUPPORTED）—— 见下面 listen_auth 的注释。
+   v1.18：新增两个错误码 NYCDESK_ERR_ACCESS_DENIED / NYCDESK_ERR_ALREADY_EXISTS
+   （NYCD-86 的 Status::AccessDenied / AlreadyExists 一路映射到 ABI；不新增就只能折叠成
+   INTERNAL，那正是 NYCD-86 修掉的病）。没有新增导出，老 DLL 按次版本能力探测即可。 */
+#define NYCDESK_FFI_ABI 0x00010012
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -55,6 +58,13 @@ extern "C" {
    与 NYCDESK_ERR_IO 分开是刻意的：IO 该重连，pin 不符重连不会变对，而且 UI 必须能说
    「服务器证书不匹配」而不是笼统的「连接失败」——这两件事的排查方向相反。 */
 #define NYCDESK_ERR_TLS_PIN_MISMATCH (-11)
+/* v1.18：文件/落盘路径的两种「名字存在，但当前用户不能这么用」。与 -3 (NOT_FOUND) 分开：
+   把权限错报成「不存在」会让调用方从头重来或换名字覆盖用户文件（NYCD-86 的根因）。
+   与 -5 (IO) 也分开：IO 该重连，这两条重连一万次也不会变。 */
+#define NYCDESK_ERR_ACCESS_DENIED (-12)
+/* 目标名字已被占用（只在「不能覆盖」的语义里出现：落盘改名、建独占文件）。
+   调用方应换下一个候选名或如实告诉用户重名，**绝不能**退回覆盖。 */
+#define NYCDESK_ERR_ALREADY_EXISTS (-13)
 
 /* 事件 kind（docs §2.1）。 */
 #define NYCDESK_EVENT_NONE 0

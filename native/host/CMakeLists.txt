@@ -111,7 +111,10 @@ set_target_properties(nycdesk_ffi PROPERTIES OUTPUT_NAME nycdesk_ffi)
 enable_testing()
 add_executable(ffi_linux_smoke ${CMAKE_CURRENT_SOURCE_DIR}/../ffi/tests/ffi_linux_smoke.cpp)
 # 用例骨架复用 tests/native 的 mini_test（与 Windows 侧同一套 CHECK/TEST 口径）。
+# common/include：ffi_status.hpp 的映射表以 nycdesk/common/status.hpp 为输入（全覆盖断言
+# 需要枚举本体），所以冒烟用例也要能看见它 —— 与 .so 自己那份 include 一致。
 target_include_directories(ffi_linux_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ffi
+                                                  ${CMAKE_CURRENT_SOURCE_DIR}/../common/include
                                                   ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/native)
 target_compile_options(ffi_linux_smoke PRIVATE ${NYCDESK_LINUX_FLAGS})
 target_link_libraries(ffi_linux_smoke PRIVATE nycdesk_ffi)

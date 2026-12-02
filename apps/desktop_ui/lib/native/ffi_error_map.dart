@@ -33,6 +33,9 @@ String wireForFfiError(int code) {
     case nycdeskErrNoInstance:
       return ProtocolErrorCode.internal.wire;
     default:
+      // v1.18 的 -12/-13（ACCESS_DENIED / ALREADY_EXISTS）只在落盘/文件路径上产生，
+      // 不经过配对流程；这里不给它们编一个 wire 码 —— 协议里没有这两条，
+      // 自造一个只会让"这条错误从哪来"更难查。
       return ProtocolErrorCode.internal.wire;
   }
 }

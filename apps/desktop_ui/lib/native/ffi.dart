@@ -19,7 +19,7 @@ const int kNycdeskFfiVersionMajor = 1;
 // v1.4：FRAME_READY 携带真实帧宽高 + FRAME_FAILED + nycdesk_frame_status；只比较 major。
 // 当前数值 = 本绑定写就时的 ABI（v1.10 加入 NYCDESK_ERR_TLS_PIN_MISMATCH）。能力探测一律走
 // 符号查找（[NycdeskFfi.supportsSessionTls]），不要拿这个常量当"有没有某功能"的判据。
-const int kNycdeskFfiAbi = 0x00010011;
+const int kNycdeskFfiAbi = 0x00010012;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -36,6 +36,12 @@ const int nycdeskErrNoInstance = -10;
 // v1.10：会话通道 TLS 握手内部判定“对端身份不符”。与 nycdeskErrIo 分开是刻意的：
 // IO 该重连，pin 不符重连不会变对，而且界面必须能说「证书不匹配」而不是「连接失败」。
 const int nycdeskErrTlsPinMismatch = -11;
+// v1.18：落盘/文件路径的两种「名字在，但不能这么用」。与 nycdeskErrNotFound 分开是刻意的：
+// 把没权限报成「不存在」会让上层重来一遍或换名字覆盖用户文件（NYCD-86 的根因）；
+// 与 nycdeskErrIo 也分开：IO 该重连，这两条重连不会变对。
+const int nycdeskErrAccessDenied = -12;
+// 目标名字已被占用（只在「不能覆盖」的语义里出现）。处置是换下一个候选名或如实报重名。
+const int nycdeskErrAlreadyExists = -13;
 
 // 事件 kind（与 nycdesk_ffi.h §2.1 一致）。
 const int nycdeskEventNone = 0;
