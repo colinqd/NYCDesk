@@ -20,6 +20,7 @@
 
 #include "mini_test.hpp"
 #include "nycdesk/common/display_map.hpp"
+#include "nycdesk/media/viewport_crop.hpp"
 #include "nycdesk/json/json.hpp"
 
 #ifndef NYCDESK_COORDINATE_FIXTURE
@@ -39,6 +40,15 @@ struct Case {
   std::string mode;
   std::int64_t frame_w = 0;
   std::int64_t frame_h = 0;
+  // 裁剪模式（schema_rev 22）：desktop 是整块桌面，source 是这一帧覆盖的那一块（像素）。
+  // 没有这两项时 source 退化为整帧，与旧用例逐位等价。
+  std::int64_t desktop_w = 0;
+  std::int64_t desktop_h = 0;
+  std::int64_t source_x = 0;
+  std::int64_t source_y = 0;
+  std::int64_t source_w = 0;
+  std::int64_t source_h = 0;
+  bool has_source = false;
   std::int64_t norm_x = 0;
   std::int64_t norm_y = 0;
   std::int64_t frame_x = 0;
@@ -121,6 +131,28 @@ std::vector<Case> LoadCases(std::int64_t* norm_scale) {
         !ReadInt(*expect, "frameX", &entry.frame_x) || !ReadInt(*expect, "frameY", &entry.frame_y)) {
       continue;
     }
+    entry.desktop_w = entry.frame_w;
+    entry.desktop_h = entry.frame_h;
+    const Value* desktop = item->Find("desktop");
+    if (desktop != nullptr) {
+      if (!ReadInt(*desktop, "w", &entry.desktop_w) ||
+          !ReadInt(*desktop, "h", &entry.desktop_h)) {
+        continue;
+      }
+    }
+    const Value* source = item->Find("source");
+    if (source != nullptr) {
+      if (!ReadInt(*source, "left", &entry.source_x) ||
+          !ReadInt(*source, "top", &entry.source_y) ||
+          !ReadInt(*source, "w", &entry.source_w) ||
+          !ReadInt(*source, "h", &entry.source_h)) {
+        continue;
+      }
+      entry.has_source = true;
+    } else {
+      entry.source_w = entry.desktop_w;
+      entry.source_h = entry.desktop_h;
+    }
     const Value* display = item->Find("display");
     if (display != nullptr) {
       if (!ReadInt(*display, "x", &entry.display_x) || !ReadInt(*display, "y", &entry.display_y)) {
@@ -170,8 +202,10 @@ TEST(coordinate_cases_norm_lands_on_clicked_pixel) {
     display.id = 1;
     display.x = static_cast<std::int32_t>(item.display_x);
     display.y = static_cast<std::int32_t>(item.display_y);
-    display.width = static_cast<std::uint32_t>(item.frame_w);
-    display.height = static_cast<std::uint32_t>(item.frame_h);
+    // 落点落在**整块桌面**上（采集帧），不是落在裁剪后的那一小块上：裁剪只影响
+    // 客户端怎么把触点换成桌面坐标，DisplayMap 的输入始终是桌面归一坐标。
+    display.width = static_cast<std::uint32_t>(item.desktop_w);
+    display.height = static_cast<std::uint32_t>(item.desktop_h);
     display.primary = true;
 
     DisplayMap map;
@@ -194,4 +228,48 @@ TEST(coordinate_cases_norm_lands_on_clicked_pixel) {
              std::to_string(expect_y));
     }
   }
+}
+
+// 裁剪模式的一致性：被控端按用例里的可视区算出的裁剪矩形，必须**就是**用例里的 source。
+//
+// 为什么这一条必须存在：客户端按 source 反算归一坐标，被控端按自己的裁剪矩形裁画面 ——
+// 两边各自对都没用，只有两边算出同一个矩形，用户点的东西才在手指底下。这条用例把
+// 「夹具」和「被控端实现」绑在一起：改判据没改夹具、或反之，这里立刻红。
+TEST(coordinate_cases_crop_rect_matches_host_plan) {
+  std::int64_t norm_scale = 0;
+  const std::vector<Case> cases = LoadCases(&norm_scale);
+  int checked = 0;
+  for (const Case& item : cases) {
+    if (!item.has_source) {
+      continue;
+    }
+    ++checked;
+    // 可视区 = 这一帧覆盖的那一块占桌面的比例；设备像素 = 可视区在用例视口里的尺寸。
+    // 两者都从用例取，不在这里另算一遍几何。
+    nycdesk::media::NormRectQ16 rect{};
+    rect.left = static_cast<std::uint16_t>(item.source_x * 65535 / (item.desktop_w > 0 ? item.desktop_w : 1));
+    rect.top = static_cast<std::uint16_t>(item.source_y * 65535 / (item.desktop_h > 0 ? item.desktop_h : 1));
+    rect.width = static_cast<std::uint16_t>(item.source_w * 65535 / (item.desktop_w > 0 ? item.desktop_w : 1));
+    rect.height = static_cast<std::uint16_t>(item.source_h * 65535 / (item.desktop_h > 0 ? item.desktop_h : 1));
+
+    nycdesk::media::CropPlan plan{};
+    nycdesk::protocol::ViewportReason reason{};
+    const nycdesk::media::CropRequest request{
+        static_cast<std::uint32_t>(item.desktop_w), static_cast<std::uint32_t>(item.desktop_h), rect,
+        static_cast<std::uint32_t>(item.source_w), static_cast<std::uint32_t>(item.source_h),
+        /*client_scale=*/2.0, /*out_width_cap=*/0};
+    const bool ok = nycdesk::media::ComputeViewportCrop(request, &plan, &reason);
+    CHECK(ok);
+    if (!ok) {
+      continue;
+    }
+    CHECK_EQ(static_cast<std::int64_t>(plan.source_x), item.source_x);
+    CHECK_EQ(static_cast<std::int64_t>(plan.source_y), item.source_y);
+    CHECK_EQ(static_cast<std::int64_t>(plan.source_width), item.source_w);
+    CHECK_EQ(static_cast<std::int64_t>(plan.source_height), item.source_h);
+    // 1:1：设备像素正好等于裁剪窗口，输出必须是原生像素（一个字节都不重采样）。
+    CHECK_EQ(static_cast<std::int64_t>(plan.out_width), item.source_w);
+    CHECK_EQ(static_cast<std::int64_t>(plan.out_height), item.source_h);
+  }
+  CHECK(checked >= 2);
 }

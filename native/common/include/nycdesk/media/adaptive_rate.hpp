@@ -137,6 +137,18 @@ class AdaptiveRateController {
    */
   void SetSourceWidth(std::uint32_t width) noexcept;
 
+  /**
+   * 改「这一轮最多输出多宽」（schema_rev 22：主控端按可视区上报，取代 --max-width）。
+   *
+   * 与 SetSourceWidth 的区别：那个补的是"源多大"，这个改的是"发多大"的**上限**。
+   * 允许在会话中反复调用（手势结束就一次）：档位表按新上限重建，当前目标回到最高档，
+   * 否则一次小的上限变化会让控制器卡在"比上限还低的旧档"上，画面比用户要的糊。
+   *
+   * 传 0 = 不设上限（按源宽度起算）。与当前值相同时是空操作 —— 视口没变的手势不会
+   * 让控制器白算一遍并重建档位。
+   */
+  void SetMaxWidth(std::uint32_t width) noexcept;
+
  private:
   /** 分辨率档位（宽的绝对值）：下标越大越低。0 表示"按源分辨率"。 */
   void BuildResolutionLadder();

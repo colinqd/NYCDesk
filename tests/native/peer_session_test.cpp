@@ -976,6 +976,134 @@ TEST(peer_session_control_messages_do_not_end_session) {
   CHECK_EQ(session.dropped_messages(), static_cast<std::uint64_t>(0));
 }
 
+// ---- 可视区（schema_rev 22）----
+//
+// 这两条用例防的是同一个事故：viewport_ack 带 `reason`，而 bye 的判据是「有 code 或
+// reason 键」。判据顺序一旦挪到 bye 之后，用户放大一次就会把会话关掉 —— 而且日志里
+// 只有一行正常的 bye，看起来像"对端主动退出"。
+TEST(peer_session_viewport_dispatched_and_acked) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  int calls = 0;
+  protocol::Viewport seen{};
+  session.SetViewportHandler([&](const protocol::Viewport& viewport) {
+    ++calls;
+    seen = viewport;
+  });
+
+  protocol::Viewport viewport{};
+  viewport.seq = 7;
+  viewport.left = 16384;   // 0.25
+  viewport.top = 16384;
+  viewport.width = 32768;  // 0.5
+  viewport.height = 32768;
+  viewport.device_px_width = 960;
+  viewport.device_px_height = 540;
+  viewport.scale = 2.0f;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeViewport(viewport))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(calls, 1);
+  CHECK_EQ(seen.seq, static_cast<std::uint32_t>(7));
+  CHECK_EQ(seen.width, static_cast<std::uint16_t>(32768));
+  CHECK_EQ(seen.device_px_width, static_cast<std::uint16_t>(960));
+  CHECK_EQ(session.viewport_received(), static_cast<std::uint64_t>(1));
+  CHECK_EQ(session.dropped_messages(), static_cast<std::uint64_t>(0));
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+  CHECK(!session.peer_bye());
+
+  protocol::ViewportAck ack{};
+  ack.seq = 7;
+  ack.source_width = 3840;
+  ack.source_height = 2160;
+  ack.crop_x = 960;
+  ack.crop_y = 540;
+  ack.crop_w = 1920;
+  ack.crop_h = 1080;
+  ack.out_width = 960;
+  ack.out_height = 540;
+  ack.reason = protocol::ViewportReason::Normal;
+  CHECK_EQ(session.SendViewportAck(ack), Status::Ok);
+  CHECK_EQ(session.viewport_acks_sent(), static_cast<std::uint64_t>(1));
+}
+
+TEST(peer_session_viewport_ack_with_reason_is_not_a_bye) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Client;
+  PeerSession session(*pair.b, clock, config);
+
+  int calls = 0;
+  protocol::ViewportAck seen{};
+  session.SetViewportAckHandler([&](const protocol::ViewportAck& ack) {
+    ++calls;
+    seen = ack;
+  });
+
+  protocol::ViewportAck ack{};
+  ack.seq = 9;
+  ack.source_width = 1920;
+  ack.source_height = 1080;
+  ack.crop_x = 0;
+  ack.crop_y = 0;
+  ack.crop_w = 1920;
+  ack.crop_h = 1080;
+  ack.out_width = 640;
+  ack.out_height = 360;
+  ack.reason = protocol::ViewportReason::Bandwidth;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeViewportAck(ack))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(calls, 1);
+  CHECK(seen.reason == protocol::ViewportReason::Bandwidth);
+  CHECK_EQ(seen.seq, static_cast<std::uint32_t>(9));
+  CHECK_EQ(session.viewport_acks_received(), static_cast<std::uint64_t>(1));
+  // 这三条是"没被 bye 吃掉"的证据：
+  CHECK(!session.peer_bye());
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+  CHECK_EQ(session.dropped_messages(), static_cast<std::uint64_t>(0));
+}
+
+// 反向：真正的 bye 仍然要能结束会话（加了 viewport 判据之后不许把 bye 一起吃了）。
+TEST(peer_session_bye_still_ends_session_after_viewport) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+  int viewports = 0;
+  session.SetViewportHandler([&viewports](const protocol::Viewport&) { ++viewports; });
+
+  protocol::Viewport viewport{};
+  viewport.seq = 1;
+  viewport.left = 0;
+  viewport.top = 0;
+  viewport.width = 65535;
+  viewport.height = 65535;
+  viewport.device_px_width = 1920;
+  viewport.device_px_height = 1080;
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeViewport(viewport))), Status::Ok);
+  protocol::Bye bye;
+  bye.code = std::string(protocol::ErrorCodeName(protocol::ErrorCode::Internal));
+  CHECK_EQ(pair.a->SendMessage(SpanOf(protocol::EncodeBye(bye))), Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK_EQ(viewports, 1);
+  CHECK(session.peer_bye());
+  CHECK_EQ(session.phase(), SessionPhase::Closed);
+}
+
 // 摄像头族（schema_rev 21）：start 必须被分派到被控端的处理器，且回一条 camera_state。
 //
 // 守的是「判别键」这一层：camera_start 与 camera_stop 都带 camera_id，start 靠

@@ -21,6 +21,14 @@ data class LetterboxFit(
     val offsetX: Double,
     /** 内容左上角相对控件左上角的 y 偏移（上黑边高度）。 */
     val offsetY: Double,
+    /**
+     * 这一帧覆盖桌面上的哪一块（schema_rev 22 裁剪之后不再是整屏）。
+     *
+     * 为什么挂在 Fit 上而不是让调用方自己再换算一次：归一化出口只有 [normalize] 一个，
+     * 把它拆成"先算帧内比例、再套 source"两步，就一定会有调用点漏掉第二步 ——
+     * 而漏掉的表现是"裁剪后点击偏到左上角"，本端自测完全看不出来（本端点哪儿发哪儿）。
+     */
+    val source: SourceRect = SourceRect.FULL,
 ) {
     val isEmpty: Boolean
         get() = contentWidth <= 0.0 || contentHeight <= 0.0
@@ -35,13 +43,17 @@ data class LetterboxFit(
         if (isEmpty) return 0 to 0
         val u = (x - offsetX) / contentWidth
         val v = (y - offsetY) / contentHeight
-        return toNorm(u) to toNorm(v)
+        // 先落到**帧内** 0..1，再经 source 换成桌面 0..1。夹紧放在 toDesktop 里做：
+        // 黑边里的点击要落到桌面边缘，不能因为 source 有偏移就落到别处去。
+        val (desktopU, desktopV) = source.toDesktop(safeRatio(u), safeRatio(v))
+        return toNorm(desktopU) to toNorm(desktopV)
     }
 
     /** 归一化坐标反算回控件内坐标（画准星/光标叠加层要用）。 */
     fun denormalize(xNorm: Int, yNorm: Int): Pair<Double, Double> {
-        val u = xNorm.coerceIn(0, NORM_MAX).toDouble() / NORM_MAX
-        val v = yNorm.coerceIn(0, NORM_MAX).toDouble() / NORM_MAX
+        val desktopU = xNorm.coerceIn(0, NORM_MAX).toDouble() / NORM_MAX
+        val desktopV = yNorm.coerceIn(0, NORM_MAX).toDouble() / NORM_MAX
+        val (u, v) = source.toFrame(desktopU, desktopV)
         return (offsetX + u * contentWidth) to (offsetY + v * contentHeight)
     }
 
@@ -86,6 +98,10 @@ data class LetterboxFit(
             }
             return width.toDouble() / height.toDouble()
         }
+
+        /** NaN / 非有限值一律当 0：coerceIn 对 NaN 不生效（比较全为 false），放它进去会传染整条链路。 */
+        internal fun safeRatio(ratio: Double): Double =
+            if (!ratio.isFinite()) 0.0 else ratio.coerceIn(0.0, 1.0)
 
         private fun toNorm(ratio: Double): Int {
             // NaN 会穿过 coerceIn（NaN 的比较全为 false），先拦掉再夹。

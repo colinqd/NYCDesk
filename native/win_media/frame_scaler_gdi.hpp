@@ -25,8 +25,8 @@ class GdiFrameScaler final : public FrameScaler {
   ~GdiFrameScaler() override;
 
   Status Scale(const std::uint8_t* src, std::uint32_t src_width, std::uint32_t src_height,
-               std::uint32_t src_stride, std::uint32_t out_width, std::uint32_t out_height,
-               FrameBuffer* out) override;
+               std::uint32_t src_stride, const SourceRegion& region, std::uint32_t out_width,
+               std::uint32_t out_height, FrameBuffer* out) override;
   void Shutdown() override;
 
  private:

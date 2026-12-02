@@ -210,6 +210,9 @@ class SessionClient(
             // 而 pending 只在等回包时被取走 —— 一场没人回包的会话里它会一直涨。
             // 这里就地消费：更新自适应目标，不再入队。
             if (consumeStatsIfAny(text)) return
+            // 与 stats 同一条纪律：ack 是**推送**，不是谁在等它。塞进 pending 会让它
+            // 一直涨到下一场比赛没人来取。
+            if (consumeViewportAckIfAny(text)) return
             pending.add(text)
         }
     }
@@ -571,6 +574,93 @@ class SessionClient(
      * 点击在主屏」这种只有多屏机器上才现形的错位。
      */
     @Volatile var displayId: Int = 0
+
+    /**
+     * 被控端最近一次回报的裁剪窗口（schema_rev 22）。null = 还没收到过 ack。
+     *
+     * 为什么让 SessionClient 存而不是让 UI 去 pending 队列里捞：这条消息是**推送**语义
+     * （被控端主动答），而 pending 队列只在等回包时被取走 —— 一场没人回包的会话里它
+     * 会一直涨，而且取走它的调用方得先知道"我在等哪一条"。
+     */
+    @Volatile
+    var viewportAck: ViewportAck? = null
+        private set
+
+    /** ack 到达回调（在收包线程上执行，只能做状态更新，别碰 UI）。 */
+    @Volatile
+    var onViewportAck: ((ViewportAck) -> Unit)? = null
+
+    /** 已发出的 viewport 条数（面板与验收脚本据此确认"节流真的生效了"）。 */
+    @Volatile
+    var viewportsSent: Long = 0
+        private set
+
+    /**
+     * 上报可视区（`session.viewport`，id=32）。几何解析后的值进来，这里只负责发。
+     *
+     * 不发 envelope：session 消息是裸 JSON（与 `session.input` / `session.video_feedback`
+     * 同一口径），包一层 {id,body} 会被被控端当未知消息丢掉。
+     */
+    fun sendViewport(
+        left: Int,
+        top: Int,
+        width: Int,
+        height: Int,
+        devicePxWidth: Int,
+        devicePxHeight: Int,
+        scale: Double,
+    ) {
+        if (width <= 0 || height <= 0) return
+        sendRaw(
+            Msg.viewport(
+                seq = ++viewportSeq,
+                left = left,
+                top = top,
+                width = width,
+                height = height,
+                devicePxWidth = devicePxWidth,
+                devicePxHeight = devicePxHeight,
+                scale = scale,
+            ),
+        )
+        viewportsSent++
+    }
+
+    private var viewportSeq: Long = 0
+
+    /**
+     * 若 [text] 是一条 `session.viewport_ack`，更新状态并返回 true（**不入队**）。
+     *
+     * 判据与 native `protocol_dispatch.hpp:IsViewportAckJson` 同一份：有 crop_x + out_width、
+     * 没有 kind、没有 left。ack 带 `reason`，而会话层把"有 reason"当 bye 判据之一 ——
+     * 这里也一样，必须先认出来，否则一条 ack 会被当结束会话。
+     */
+    private fun consumeViewportAckIfAny(text: String): Boolean {
+        if (!text.startsWith("{") || !text.contains("\"crop_x\"")) return false
+        val body = try {
+            Json.parse(text) as? Map<*, *> ?: return false
+        } catch (_: RuntimeException) {
+            return false
+        }
+        if (body["kind"] != null || body["left"] != null) return false
+        val cropX = (body["crop_x"] as? Number)?.toInt() ?: return false
+        val outWidth = (body["out_width"] as? Number)?.toInt() ?: return false
+        val ack = ViewportAck(
+            seq = (body["seq"] as? Number)?.toLong() ?: 0L,
+            sourceWidth = (body["source_width"] as? Number)?.toInt() ?: 0,
+            sourceHeight = (body["source_height"] as? Number)?.toInt() ?: 0,
+            cropX = cropX,
+            cropY = (body["crop_y"] as? Number)?.toInt() ?: 0,
+            cropWidth = (body["crop_w"] as? Number)?.toInt() ?: 0,
+            cropHeight = (body["crop_h"] as? Number)?.toInt() ?: 0,
+            outWidth = outWidth,
+            outHeight = (body["out_height"] as? Number)?.toInt() ?: 0,
+            reason = (body["reason"] as? String) ?: "Normal",
+        )
+        viewportAck = ack
+        onViewportAck?.invoke(ack)
+        return true
+    }
 
     /** 发送绝对坐标 MouseMove（x_norm/y_norm 已由 InputMapper 归一化）。 */
     fun sendPoint(point: NormalizedPoint): Unit {

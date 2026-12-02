@@ -25,6 +25,7 @@
 #include "nycdesk/media/frame_change.hpp"
 #include "nycdesk/media/region_filter.hpp"
 #include "nycdesk/media/text_mask.hpp"
+#include "nycdesk/media/viewport_crop.hpp"
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/camera_session.hpp"
@@ -283,6 +284,26 @@ Status RunHost(const HostConfig& config) {
   // 码率 → 帧率 → 分辨率（理由见 media/adaptive_rate.hpp 头注释）。
   // 没有反馈 = 老客户端：目标恒为上限，行为与 schema_rev 17 逐字节一致。
   media::ScaleRequest active_scale = config.scale;
+  // ---- 可视区（schema_rev 22）----
+  // 主控端在**手势结束**时上报「在看哪一块」。没有这条消息 = 老客户端 = 整帧发送，
+  // 行为与 rev 21 逐字节一致（viewport_received 恒 false，下面的裁剪段不会进）。
+  bool viewport_received = false;
+  bool viewport_pending = false;  // 有未处理的请求（要回 ack）
+  media::NormRectQ16 viewport_rect{};
+  std::uint32_t viewport_device_width = 0;
+  std::uint32_t viewport_device_height = 0;
+  double viewport_client_scale = 1.0;
+  std::uint32_t viewport_seq = 0;
+  std::uint64_t viewport_request_us = 0;  // 请求到达时刻（日志里报 apply_ms）
+  // 当前生效的计划：判 "Static"（跟上一份一样就不重配、不出 IDR）靠它。
+  media::CropPlan applied_plan{};
+  bool have_applied_plan = false;
+  std::uint64_t viewport_applied = 0;
+  std::uint64_t viewport_static = 0;
+  std::uint64_t viewport_idr = 0;
+  // pump_video 里填好、主循环里发出（理由见那里）。
+  protocol::ViewportAck viewport_ack_out{};
+  bool viewport_ack_pending = false;
   media::AdaptiveLimits adaptive_limits;
   adaptive_limits.max_kbps = config.video_bitrate_kbps;
   adaptive_limits.max_fps = config.video_fps;
@@ -1173,6 +1194,54 @@ Status RunHost(const HostConfig& config) {
     std::fflush(stdout);
   };
 
+  // IDR 闸门（2026-12-01 定案 b）：周期 IDR 降到 30 秒保底，恢复靠请求；但"丢帧→请求 IDR→
+  // IDR 大几十倍→更丢"是真实雪崩，所以请求侧必须有闸门：
+  //   rate   —— 距上一颗按需 IDR 不足 500ms（一颗 IDR 的预算时间量级）时合并请求；
+  //   backoff—— 上一颗 IDR 之后 30 帧内又丢包：继续发 IDR 只会更糟，交给 adaptive 降档。
+  //
+  // 为什么抽成 lambda 而不是留在 keyframe_request 的处理器里：可视区变化（schema_rev 22）
+  // 也要请求 IDR，而"一次切换最多一颗"这个保证只能有一处实现 —— 两份实现必然漂移成
+  // "缩放时两颗、丢包时一颗"。
+  // 为什么 viewport 的几何变化可以 bypass 闸门：编码器刚被 Configure 成新尺寸，解码器的
+  // 参考帧与新几何不匹配，这时压掉 IDR 换来的是长时间黑屏；防抖已经落在主控端（300ms）
+  // 与下面的 Static 判重上，所以"一次手势结束 = 一颗 IDR"仍然成立。
+  const auto request_idr_gated = [&](const std::string& reason, std::uint32_t frame_id,
+                                     bool bypass_gate) -> Status {
+    if (video_encoder.encoder == nullptr) {
+      return Status::NotSupported;
+    }
+    const std::uint64_t gate_now_us = clock.NowUs();
+    const std::uint64_t frames_since_idr = video_tx_frames - idr_tx_frame;
+    const bool too_soon = last_on_demand_idr_us != 0 && gate_now_us > last_on_demand_idr_us &&
+                          gate_now_us - last_on_demand_idr_us < 500000ull;
+    const bool still_losing = frames_since_idr < 30ull &&
+                              last_on_demand_idr_us != 0 && video_tx_frames > 0;
+    if (!bypass_gate && (too_soon || still_losing)) {
+      ++keyframe_suppressed;
+      const char* why = too_soon ? "rate" : "backoff";
+      if (gate_now_us >= suppressed_report_us + 1000000ull) {
+        suppressed_report_us = gate_now_us;
+        std::printf("keyframe_suppressed reason=%s total=%llu frames_since_idr=%llu reason_str=%s\n",
+                    why, static_cast<unsigned long long>(keyframe_suppressed),
+                    static_cast<unsigned long long>(frames_since_idr), reason.c_str());
+        std::fflush(stdout);
+      }
+      return Status::Busy;
+    }
+    last_on_demand_idr_us = gate_now_us;
+    idr_tx_frame = video_tx_frames;
+    const Status forced = video_encoder.encoder->RequestKeyframe();
+    std::printf("keyframe_force reason=%s frame_id=%u encoder=%s\n", reason.c_str(), frame_id,
+                IsOk(forced) ? "ok" : StatusName(forced));
+    std::fflush(stdout);
+    if (!IsOk(forced)) {
+      return forced;
+    }
+    ++keyframe_forces;
+    forced_keyframe_pending = true;
+    return Status::Ok;
+  };
+
   const auto pump_video = [&]() {
     desktop_sent_this_tick = false;
     if (video_done) {
@@ -1289,9 +1358,123 @@ Status RunHost(const HostConfig& config) {
       return;
     }
 
+    // ---- 可视区裁剪（schema_rev 22）----
+    //
+    // 每帧都重算计划：它是纯函数，而输入（可视区、带宽上限）两样都可能在这一拍变了。
+    // 计划变化分三种，处置完全不同，所以理由要写进 ack（主控端据此决定"等带宽"还是"换手势"）：
+    //   * 裁剪窗口变了（用户换了手势/换了缩放）→ 重配编码器 + **无条件**一颗 IDR；
+    //   * 只有输出尺寸变了（带宽降档）→ 重配编码器，IDR 走闸门合并（adaptive 本来就要一颗）；
+    //   * 与上一份逐字段相同 → 什么都不做，ack 报 Static（拖动抖动都会被合并在这里）。
+    media::CropPlan plan{};
+    protocol::ViewportReason plan_reason = protocol::ViewportReason::Normal;
+    bool have_plan = false;
+    if (viewport_received) {
+      const media::CropRequest request{width,
+                                       height,
+                                       viewport_rect,
+                                       viewport_device_width,
+                                       viewport_device_height,
+                                       viewport_client_scale,
+                                       active_scale.max_width};
+      have_plan = media::ComputeViewportCrop(request, &plan, &plan_reason);
+    }
+    const bool plan_changed = have_plan && (!have_applied_plan || plan != applied_plan);
+    const bool crop_changed =
+        !have_applied_plan || plan.source_x != applied_plan.source_x ||
+        plan.source_y != applied_plan.source_y ||
+        plan.source_width != applied_plan.source_width ||
+        plan.source_height != applied_plan.source_height;
+    if (plan_changed) {
+      applied_plan = plan;
+      have_applied_plan = true;
+      ++viewport_applied;
+      viewport_idr += IsOk(request_idr_gated("Viewport", 0, /*bypass_gate=*/crop_changed)) ? 1 : 0;
+      std::printf("viewport crop=%u,%u,%ux%u out=%ux%u scale=%.2f reason=%s seq=%u apply_ms=%llu\n",
+                  static_cast<unsigned>(plan.source_x),
+                  static_cast<unsigned>(plan.source_y),
+                  static_cast<unsigned>(plan.source_width),
+                  static_cast<unsigned>(plan.source_height),
+                  static_cast<unsigned>(plan.out_width), static_cast<unsigned>(plan.out_height),
+                  viewport_client_scale,
+                  std::string(protocol::ViewportReasonName(plan_reason)).c_str(), viewport_seq,
+                  static_cast<unsigned long long>((clock.NowUs() - viewport_request_us) / 1000ull));
+      std::fflush(stdout);
+    } else if (have_plan && viewport_pending) {
+      ++viewport_static;
+    }
+    if (viewport_pending) {
+      viewport_pending = false;
+      protocol::ViewportAck ack{};
+      ack.seq = viewport_seq;
+      ack.source_width = static_cast<std::uint16_t>(width > 65535u ? 65535u : width);
+      ack.source_height = static_cast<std::uint16_t>(height > 65535u ? 65535u : height);
+      if (have_plan) {
+        ack.crop_x = plan.source_x;
+        ack.crop_y = plan.source_y;
+        ack.crop_w = plan.source_width;
+        ack.crop_h = plan.source_height;
+        ack.out_width = static_cast<std::uint16_t>(plan.out_width);
+        ack.out_height = static_cast<std::uint16_t>(plan.out_height);
+        ack.reason = plan_changed ? plan_reason : protocol::ViewportReason::Static;
+      } else {
+        // 源帧本身不可用（比可编码下限还窄）：如实报"没裁成"，并给出当前真实的输出尺寸。
+        ack.crop_w = width;
+        ack.crop_h = height;
+        ack.out_width = static_cast<std::uint16_t>(width > 65535u ? 65535u : width);
+        ack.out_height = static_cast<std::uint16_t>(height > 65535u ? 65535u : height);
+        ack.reason = protocol::ViewportReason::Geometry;
+      }
+      // ack 由主循环发：pump_video 定义在 PeerSession 之前（`session` 那时还不存在），
+      // 而这里是逐帧热路径 —— 为了发一条每秒最多几条的消息把它整体后移不值得。
+      // 主循环在同一拍里紧接着调用 pump_video 之后发出，所以对端看到的时序不变。
+      viewport_ack_out = ack;
+      viewport_ack_pending = true;
+    }
+
     // 降规格：放在几何校验**之后**——那一步比对的是采集源尺寸与显示器尺寸，
     // 拿缩放后的尺寸去比会永远不符，于是每秒重建一次采集。
-    if (active_scale.requested()) {
+    //
+    // 有可视区计划时走**先 crop 后 scale**：只把可视区那一块重采样到原生像素，
+    // 而不是"整帧缩到可视区大小再放大回去"（后者在第一次降采样时就把信息丢了，
+    // 这正是改前"放大必糊"的成因）。计划是整帧且输出等于源尺寸时跳过这一跳。
+    if (have_plan && config.frame_scaler != nullptr) {
+      const media::SourceRegion region{plan.source_x, plan.source_y, plan.source_width,
+                                     plan.source_height};
+      const bool needs_resample = !region.IsFull(width, height) || plan.out_width != width ||
+                                  plan.out_height != height;
+      if (needs_resample) {
+        const std::uint32_t scaled_from_width = width;
+        const std::uint32_t scaled_from_height = height;
+        const Status scaled = config.frame_scaler->Scale(pixels, width, height, stride, region,
+                                                         plan.out_width, plan.out_height,
+                                                         &scaled_frame);
+        if (IsOk(scaled) && scaled_frame.data != nullptr) {
+          pixels = scaled_frame.data;
+          stride = scaled_frame.stride;
+          width = scaled_frame.width;
+          height = scaled_frame.height;
+          if (scaled_from_width != scaled_src_width || scaled_from_height != scaled_src_height ||
+              width != scaled_dst_width || height != scaled_dst_height) {
+            scaled_src_width = scaled_from_width;
+            scaled_src_height = scaled_from_height;
+            scaled_dst_width = width;
+            scaled_dst_height = height;
+            std::printf("video_scale src=%ux%u crop=%ux%u dst=%ux%u max_width=%u\n",
+                        static_cast<unsigned>(scaled_from_width),
+                        static_cast<unsigned>(scaled_from_height),
+                        static_cast<unsigned>(region.width), static_cast<unsigned>(region.height),
+                        static_cast<unsigned>(width), static_cast<unsigned>(height),
+                        static_cast<unsigned>(active_scale.max_width));
+            std::fflush(stdout);
+          }
+        } else if (!scale_failed_reported) {
+          scale_failed_reported = true;
+          std::fprintf(stderr, "host: 裁剪缩放失败（%s），仍按原尺寸发送\n", StatusName(scaled));
+          std::printf("video_scale failed=%s\n", StatusName(scaled));
+          std::fflush(stdout);
+        }
+      }
+    } else if (active_scale.requested()) {
       std::uint32_t target_width = 0;
       std::uint32_t target_height = 0;
       if (config.frame_scaler == nullptr) {
@@ -1308,7 +1491,8 @@ Status RunHost(const HostConfig& config) {
         const std::uint32_t scaled_from_width = width;
         const std::uint32_t scaled_from_height = height;
         const Status scaled = config.frame_scaler->Scale(
-            pixels, width, height, stride, target_width, target_height, &scaled_frame);
+            pixels, width, height, stride, media::SourceRegion::Full(width, height), target_width,
+            target_height, &scaled_frame);
         if (IsOk(scaled) && scaled_frame.data != nullptr) {
           pixels = scaled_frame.data;
           stride = scaled_frame.stride;
@@ -1904,40 +2088,32 @@ Status RunHost(const HostConfig& config) {
       std::fflush(stdout);
       return Status::NotSupported;
     }
-    // IDR 闸门（2026-12-01 定案 b）：周期 IDR 降到 30 秒保底，恢复靠请求；但"丢帧→请求 IDR→
-    // IDR 大几十倍→更丢"是真实雪崩，所以请求侧必须有闸门：
-    //   rate   —— 距上一颗按需 IDR 不足 500ms（一颗 IDR 的预算时间量级）时合并请求；
-    //   backoff—— 上一颗 IDR 之后 30 帧内又丢包：继续发 IDR 只会更糟，交给 adaptive 降档。
-    const std::uint64_t gate_now_us = clock.NowUs();
-    const std::uint64_t frames_since_idr = video_tx_frames - idr_tx_frame;
-    const bool too_soon = last_on_demand_idr_us != 0 && gate_now_us > last_on_demand_idr_us &&
-                          gate_now_us - last_on_demand_idr_us < 500000ull;
-    const bool still_losing = frames_since_idr < 30ull &&
-                              last_on_demand_idr_us != 0 && video_tx_frames > 0;
-    if (too_soon || still_losing) {
-      ++keyframe_suppressed;
-      const char* why = too_soon ? "rate" : "backoff";
-      if (gate_now_us >= suppressed_report_us + 1000000ull) {
-        suppressed_report_us = gate_now_us;
-        std::printf("keyframe_suppressed reason=%s total=%llu frames_since_idr=%llu reason_str=%s\n",
-                    why, static_cast<unsigned long long>(keyframe_suppressed),
-                    static_cast<unsigned long long>(frames_since_idr), reason.c_str());
-        std::fflush(stdout);
-      }
-      return Status::Busy;
+    // 闸门的判据与日志都在 request_idr_gated 里（pump_video 之前），这里只负责取名。
+    return request_idr_gated(reason, request.frame_id, /*bypass_gate=*/false);
+  });
+
+  // 可视区（schema_rev 22）：主控端发来的几何先落到状态里，真正的重配发生在下一拍
+  // pump_video —— 那里才有当前采集帧的宽高（裁剪矩形必须按**真实的**源帧算）。
+  // 会话层不认识编码器，所以这里只存不下决定。
+  session.SetViewportHandler([&](const protocol::Viewport& viewport) {
+    viewport_received = true;
+    viewport_pending = true;
+    viewport_rect.left = viewport.left;
+    viewport_rect.top = viewport.top;
+    viewport_rect.width = viewport.width;
+    viewport_rect.height = viewport.height;
+    viewport_device_width = viewport.device_px_width;
+    viewport_device_height = viewport.device_px_height;
+    viewport_client_scale = static_cast<double>(viewport.scale);
+    viewport_seq = viewport.seq;
+    viewport_request_us = clock.NowUs();
+    // 主控端上报的可视区像素宽度就是这一轮「最多发多宽」，它取代 --max-width 的静态上限
+    // （即 ToDesk 那条「传输分辨率跟随控制端窗口」）。裁剪开启之后这个上限仍然生效，
+    // 只是作用在**输出**上：带宽不足只降输出，裁剪窗口不动。
+    if (viewport.device_px_width > 0) {
+      adaptive.SetMaxWidth(viewport.device_px_width);
+      active_scale.max_width = adaptive.target().width;
     }
-    last_on_demand_idr_us = gate_now_us;
-    idr_tx_frame = video_tx_frames;
-    const Status forced = video_encoder.encoder->RequestKeyframe();
-    std::printf("keyframe_force reason=%s frame_id=%u encoder=%s\n", reason.c_str(),
-                request.frame_id, IsOk(forced) ? "ok" : StatusName(forced));
-    std::fflush(stdout);
-    if (!IsOk(forced)) {
-      return forced;
-    }
-    ++keyframe_forces;
-    forced_keyframe_pending = true;
-    return Status::Ok;
   });
 
   // 拥塞自适应（schema_rev 18）：接收端每秒一次 video_feedback，落到控制器上。
@@ -2430,6 +2606,10 @@ Status RunHost(const HostConfig& config) {
   while (config.max_messages == 0 || handled < config.max_messages) {
     (void)session.Pump();
     pump_video();
+    if (viewport_ack_pending) {
+      viewport_ack_pending = false;
+      (void)session.SendViewportAck(viewport_ack_out);
+    }
     if (file_send_requested && !file_offer_sent &&
         channel->state() == transport::ChannelState::Open) {
       const Status offered = file_sender.Offer(config.send_file, FileDirection::HostToClient);

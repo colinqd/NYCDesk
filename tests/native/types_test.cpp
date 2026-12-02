@@ -139,14 +139,14 @@ TEST(types_protocol_constants_come_from_generated_header) {
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kHeartbeatMs), 3000);
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kHeartbeatMiss), 3);
   CHECK_EQ(static_cast<int>(nycdesk::protocol::kMaxFragmentPayload), 1200);
-  // 47 = 35 会话（1..31 见下，32..35 = camera_list / camera_start / camera_stop /
-  // camera_state）
+  // 49 = 37 会话（1..31 见下，32..35 = camera_list / camera_start / camera_stop /
+  // camera_state，36/37 = viewport / viewport_ack）
   // + 12 信令（101..112：7 条请求/推送 + 5 条应答）。
   // 1..31 会话：13 = input_stats，14 = input_ack，15..18 = 会话控制族
   // lock_screen / lock_screen_ack / privacy_screen / privacy_screen_ack，19 = lock_state，
   // 20/21 = unlock / unlock_ack，22..24 = unlock_service_get / set / state，
   // 25 = video_feedback，26..31 = 文件互传六条 file_offer / accept / reject / chunk / done / cancel
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 47);
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 49);
   // （口令被拒 / 非锁屏态 / 执行端不可用 / 内部失败 / 服务被关闭）+ rev 16 的 3 条中继
   // （授权过期 / 中继不可达 / 中继拒票）+ rev 17 的 PAIR_CODE_TAKEN（自设码被占）
   // + rev 21 的 3 条 CAMERA_*（无设备 / 被占用 / 未授权）。

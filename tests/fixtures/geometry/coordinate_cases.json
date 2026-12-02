@@ -11,7 +11,9 @@
       "dpr": "设备像素比；仅 actual 使用：一帧像素 = 1/dpr 逻辑像素。",
       "scroll": "内容原点相对“居中”位置的偏移（像素，向右/向下为正）；0 = 居中。",
       "point": "视口内的点击坐标（逻辑像素）。",
-      "display": "可选：该帧所在显示器在虚拟桌面的原点，缺省 {0,0}（宿主侧注入用）。"
+      "display": "可选：该帧所在显示器在虚拟桌面的原点，缺省 {0,0}（宿主侧注入用）。",
+      "desktop": "可选：整块桌面帧的像素尺寸 w/h（裁剪模式下才是 frame 之外的另一组数）；缺省等于 frame。",
+      "source": "可选：当前显示的这一帧覆盖桌面上的哪一块（像素 {left,top,w,h}，相对 desktop）；缺省 = 整帧。裁剪模式下 frame 是那一块的尺寸，落点必须先按帧内比例落到 source、再落到 desktop。"
     },
     "derive": [
       "baseScale = fit ? min(vw/fw, vh/fh) : fill ? max(vw/fw, vh/fh) : 1/dpr",
@@ -19,7 +21,8 @@
       "centered = {(vw-content.w)/2, (vh-content.h)/2}",
       "origin 单轴：content <= viewport 时取 centered；否则 clamp(centered - scroll, vw-content.w, 0)",
       "u = clamp((point.x-origin.x)/content.w, 0, 1)；v 同理；normX = round(u*10000)，normY = round(v*10000)",
-      "frameX = clamp(round((normX/10000)*(fw-1)), 0, fw-1)；frameY 同理（像素 [0,fw-1] 满射到归一化 [0,1]，与协议 x_norm「0=最左、10000=最右」同口径）"
+      "frameX = clamp(round((normX/10000)*(fw-1)), 0, fw-1)；frameY 同理（像素 [0,fw-1] 满射到归一化 [0,1]，与协议 x_norm「0=最左、10000=最右」同口径）",
+      "裁剪模式（有 source）：frameX 之前的中间量是桌面像素 desktopPx = source.left + u*source.w；normX = round(desktopPx / desktop.w * 10000)（source 缺省为整帧时与旧口径逐位等价）"
     ],
     "rounding": "四舍五入（half away from zero）。三端实现都用这个口径；三端测试一律按 0 容差断言——容差一旦放宽，跨端错位会被吸收掉，这正是本文件要防的事。",
     "conformance": {
@@ -29,7 +32,7 @@
         "dart": "0：apps/desktop_ui/test/coordinate_cases_test.dart 精确断言 normX/normY（整数相等）。",
         "kotlin": "0：apps/android/app/src/test/java/com/nycdesk/app/view/CoordinateCasesTest.kt 精确断言 normX/normY（整数相等）。"
       },
-      "policy": "三端都不许改生产代码来迁就测试。若某端在 0 容差下失败，先怀疑该端实现；确属平台固有差异（浮点累加顺序等）时，在该端测试注释里写明平台、差值、canonical 公式，并把该端的容差单独留在这里。"
+      "policy": "三端都不许改生产代码来迁就测试。若某端在 0 容差下失败，先怀疑该端实现；确属平台固有差异（浮点累加顺序等）时，在该端测试注释里写明平台、差值、canonical 公式，并把该端的容差单独留在这里。 裁剪模式（schema_rev 22）的用例带 source/desktop：三端都必须按同一条 derive 换算，被控端一侧还要断言它算出的裁剪矩形就是 source 本身（见 viewport_crop 与 coordinate_cases 的 C++ 端）。"
     }
   },
   "cases": [
@@ -405,6 +408,147 @@
         "normY": 4074,
         "frameX": 662,
         "frameY": 440
+      }
+    },
+    {
+      "id": "crop_2x_center_click",
+      "note": "裁剪模式（放大 2x 后可视区 = 桌面正中一块）：被控端只发 960x540 那一块，点画面正中必须落到桌面的 (960,540)，而不是帧的 (480,270)。",
+      "viewport": {
+        "w": 800,
+        "h": 600
+      },
+      "frame": {
+        "w": 960,
+        "h": 540
+      },
+      "desktop": {
+        "w": 1920,
+        "h": 1080
+      },
+      "source": {
+        "left": 480,
+        "top": 270,
+        "w": 960,
+        "h": 540
+      },
+      "mode": "fit",
+      "zoom": 1.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 0,
+        "y": 0
+      },
+      "point": {
+        "x": 400,
+        "y": 300
+      },
+      "expect": {
+        "content": {
+          "w": 800.0,
+          "h": 450.0
+        },
+        "origin": {
+          "x": 0.0,
+          "y": 75.0
+        },
+        "normX": 5000,
+        "normY": 5000,
+        "frameX": 960,
+        "frameY": 540
+      }
+    },
+    {
+      "id": "crop_actual_1_1_click",
+      "note": "裁剪 + 1:1（内容大于控件，左侧溢出 80px）：点 (102,200) 对准帧内 (182,170)，落到桌面 (662,440)。这一条同时验证 actual 模式的偏移夹取与 source 换算串起来不串位。",
+      "viewport": {
+        "w": 800,
+        "h": 600
+      },
+      "frame": {
+        "w": 960,
+        "h": 540
+      },
+      "desktop": {
+        "w": 1920,
+        "h": 1080
+      },
+      "source": {
+        "left": 480,
+        "top": 270,
+        "w": 960,
+        "h": 540
+      },
+      "mode": "actual",
+      "zoom": 1.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 0,
+        "y": 0
+      },
+      "point": {
+        "x": 102,
+        "y": 200
+      },
+      "expect": {
+        "content": {
+          "w": 960.0,
+          "h": 540.0
+        },
+        "origin": {
+          "x": -80.0,
+          "y": 30.0
+        },
+        "normX": 3448,
+        "normY": 4074,
+        "frameX": 662,
+        "frameY": 440
+      }
+    },
+    {
+      "id": "crop_bottom_right_click",
+      "note": "裁到桌面右下角（副屏坐标系里的 4K 桌面也同理）：点帧右下角必须落到桌面右下角，证明 source 的偏移在角的这一侧同样成立（左上角对了、右下角错一格是最常见的错法）。",
+      "viewport": {
+        "w": 900,
+        "h": 500
+      },
+      "frame": {
+        "w": 1200,
+        "h": 674
+      },
+      "desktop": {
+        "w": 3840,
+        "h": 2160
+      },
+      "source": {
+        "left": 2640,
+        "top": 1486,
+        "w": 1200,
+        "h": 674
+      },
+      "mode": "fit",
+      "zoom": 1.0,
+      "dpr": 1.0,
+      "scroll": {
+        "x": 0,
+        "y": 0
+      },
+      "point": {
+        "x": 900,
+        "y": 500
+      },
+      "expect": {
+        "content": {
+          "w": 890.208,
+          "h": 500.0
+        },
+        "origin": {
+          "x": 4.896,
+          "y": 0.0
+        },
+        "normX": 10000,
+        "normY": 10000,
+        "frameX": 3839,
+        "frameY": 2159
       }
     }
   ]

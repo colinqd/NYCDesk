@@ -66,6 +66,23 @@ class CoordinateCasesTest(private val case: CoordinateCase) {
         val viewportState = RemoteViewport()
         viewportState.setRemoteSize(fw.toInt(), fh.toInt())
         viewportState.reset()
+        // 裁剪模式（schema_rev 22）：用例带 source 时，这一帧只覆盖桌面的一部分。
+        // 传的是**像素**（source / desktop），与生产路径完全一致 —— 生产里这两个数来自
+        // viewport_ack 的 crop_* / source_*。
+        val source = case.body["source"] as? Map<*, *>
+        val desktop = case.body["desktop"] as? Map<*, *>
+        if (source != null) {
+            viewportState.setSource(
+                SourceRect.fromCrop(
+                    sourceWidth = (desktop!!["w"] as Number).toInt(),
+                    sourceHeight = (desktop["h"] as Number).toInt(),
+                    cropX = (source["left"] as Number).toInt(),
+                    cropY = (source["top"] as Number).toInt(),
+                    cropWidth = (source["w"] as Number).toInt(),
+                    cropHeight = (source["h"] as Number).toInt(),
+                ),
+            )
+        }
 
         if (abs(pinchScale - 1.0) > 1e-9) {
             // scroll 是“相对居中的平移量”，换算成捏合锚点：offset = base.offset - B*(s-1)*(a-0.5)。

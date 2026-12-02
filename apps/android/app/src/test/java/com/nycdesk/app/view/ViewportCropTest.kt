@@ -1,0 +1,174 @@
+package com.nycdesk.app.view
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 可视区裁剪相关的纯逻辑（schema_rev 22）：
+ *   * [SourceRect]：帧内比例 ↔ 桌面比例；退化输入回整帧；
+ *   * [RemoteViewport.visibleRect]：上报给被控端的窗口必须与「看到的」逐像素一致；
+ *   * [ViewportReporter]：防抖 + 5Hz 上限。
+ *
+ * 为什么这些必须钉住而不是靠真机看：三者的错法都**不报错** —— 落点偏一段（裁剪偏移）、
+ * 窗口报大一圈（被控端多裁一点）、上报过密（每次一颗 IDR），真机上只表现为"有点糊"
+ * 或"有点偏"，没人能从截图里看出来。
+ */
+class ViewportCropTest {
+
+    // ---- SourceRect ----
+
+    @Test
+    fun `整帧时换算与旧口径逐位一致`() {
+        val (x, y) = SourceRect.FULL.toDesktop(0.25, 0.75)
+        assertEquals(0.25, x, 1e-12)
+        assertEquals(0.75, y, 1e-12)
+        assertTrue(SourceRect.FULL.isFull)
+    }
+
+    @Test
+    fun `帧内比例经 source 换成桌面比例`() {
+        // 这一帧是桌面正中的一半（0.25..0.75）：帧内正中 = 桌面正中。
+        val source = SourceRect.fromCrop(1920, 1080, 480, 270, 960, 540)
+        assertEquals(0.25, source.left, 1e-12)
+        assertEquals(0.5, source.width, 1e-12)
+        val (x, y) = source.toDesktop(0.5, 0.5)
+        assertEquals(0.5, x, 1e-12)
+        assertEquals(0.5, y, 1e-12)
+        // 帧的左上角 = 桌面的 (0.25, 0.25)。
+        val (left, top) = source.toDesktop(0.0, 0.0)
+        assertEquals(0.25, left, 1e-12)
+        assertEquals(0.25, top, 1e-12)
+    }
+
+    @Test
+    fun `帧内越界（黑边里的点击）夹到桌面边缘，而不是落到裁剪偏移之外`() {
+        val source = SourceRect.fromCrop(1920, 1080, 960, 540, 960, 540)
+        val (x, y) = source.toDesktop(-3.0, 7.0)
+        assertEquals(0.5, x, 1e-12)
+        assertEquals(1.0, y, 1e-12)
+    }
+
+    @Test
+    fun `退化裁剪窗口一律回整帧`() {
+        assertTrue(SourceRect.fromCrop(0, 1080, 0, 0, 960, 540).isFull)
+        assertTrue(SourceRect.fromCrop(1920, 1080, 0, 0, 0, 540).isFull)
+        // 越界（裁剪窗口超出源帧）：宁可整帧，也不要按错比例把画面与落点一起带偏。
+        assertTrue(SourceRect.fromCrop(1920, 1080, 1500, 0, 960, 540).isFull)
+    }
+
+    @Test
+    fun `反解回到帧内比例`() {
+        val source = SourceRect.fromCrop(1920, 1080, 480, 270, 960, 540)
+        val (u, v) = source.toFrame(0.25, 0.75)
+        assertEquals(0.0, u, 1e-12)
+        assertEquals(1.0, v, 1e-12)
+    }
+
+    // ---- RemoteViewport.visibleRect ----
+
+    @Test
+    fun `1x 适应窗口时可视区就是整帧`() {
+        val viewport = RemoteViewport()
+        viewport.setRemoteSize(1920, 1080)
+        val rect = viewport.visibleRect(800.0, 600.0)
+        assertEquals(0.0, rect.left, 1e-9)
+        assertEquals(0.0, rect.top, 1e-9)
+        assertEquals(1.0, rect.width, 1e-9)
+        assertEquals(1.0, rect.height, 1e-9)
+    }
+
+    @Test
+    fun `放大 2x 时可视区按两轴各自收缩`() {
+        val viewport = RemoteViewport()
+        viewport.setRemoteSize(1920, 1080)
+        // 以画面中心为锚捏合 2 倍。4:3 的控件里放 16:9 的帧：fit 后内容是 800x450，
+        // 放大 2 倍是 1600x900 —— 横向占满 800/1600 = 1/2，纵向 600/900 = 2/3。
+        // 两轴**不同**正是这一条要钉的：按同一个比例算两轴会在 4:3 设备上把纵向多裁 1/6。
+        val base = viewport.fit(800.0, 600.0)
+        viewport.applyPinch(
+            800.0, 600.0,
+            base.offsetX + base.contentWidth / 2.0,
+            base.offsetY + base.contentHeight / 2.0,
+            2.0,
+        )
+        val rect = viewport.visibleRect(800.0, 600.0)
+        assertEquals(0.5, rect.width, 1e-9)
+        assertEquals(2.0 / 3.0, rect.height, 1e-9)
+        assertEquals(0.25, rect.left, 1e-9)
+        assertEquals(1.0 / 6.0, rect.top, 1e-9)
+    }
+
+    @Test
+    fun `裁剪之后再放大，可视区相对新的 source 收缩`() {
+        val viewport = RemoteViewport()
+        viewport.setRemoteSize(960, 540)
+        // 一张只覆盖桌面中央 1/2 的帧：可视区在**桌面**坐标系里应当是 0.25..0.75 的中央部分。
+        viewport.setSource(SourceRect.fromCrop(1920, 1080, 480, 270, 960, 540))
+        val rect = viewport.visibleRect(800.0, 600.0)
+        assertEquals(0.25, rect.left, 1e-9)
+        assertEquals(0.25, rect.top, 1e-9)
+        assertEquals(0.5, rect.width, 1e-9)
+        assertEquals(0.5, rect.height, 1e-9)
+    }
+
+    @Test
+    fun `上报的窗口与落点换算互逆`() {
+        val viewport = RemoteViewport()
+        viewport.setRemoteSize(960, 540)
+        viewport.setSource(SourceRect.fromCrop(1920, 1080, 480, 270, 960, 540))
+        val box = 800.0
+        val rect = viewport.visibleRect(box, 450.0)
+        // 可视区左上角（控件原点）应当对应桌面里 rect.left/top 那一点。
+        val fit = viewport.fit(box, 450.0)
+        val (nx, ny) = fit.normalize(0.0, 0.0)
+        // 容差 1（0..10000 刻度）：两处都经过一次 round，差一格是浮点累加而不是口径错。
+        assertEquals(rect.left * 10000.0, nx.toDouble(), 1.0)
+        assertEquals(rect.top * 10000.0, ny.toDouble(), 1.0)
+    }
+
+    // ---- ViewportReporter ----
+
+    @Test
+    fun `长时间没有上报时事件立刻可发`() {
+        val reporter = ViewportReporter()
+        reporter.onEvent(10_000L)
+        assertEquals(0L, reporter.nextDueInMs(10_300L))
+    }
+
+    @Test
+    fun `防抖窗口内的连续事件只发一次`() {
+        val reporter = ViewportReporter()
+        var last = 0L
+        repeat(30) {
+            reporter.onEvent(last)
+            last += 16L  // 捏合途中每帧一次
+        }
+        // 最后一次事件（last - 16）之后满 300ms 才到期：此刻还没到。
+        val lastEvent = last - 16L
+        assertEquals(lastEvent + 300L - (last + 100L), reporter.nextDueInMs(last + 100L))
+        // 到期即可发，且发完之后没有待发标记。
+        assertEquals(0L, reporter.nextDueInMs(last + 300L))
+        reporter.markSent()
+        assertFalse(reporter.hasPending)
+        assertEquals(-1L, reporter.nextDueInMs(last + 320L))
+    }
+
+    @Test
+    fun `两次发送之间至少隔一个防抖窗口`() {
+        // 上一条用例发了之后 300ms 内又来事件：仍要等满 300ms —— 这条同时说明
+        // "防抖也是频率上限"（≤3.3 次/秒，低于 5Hz 的要求）。
+        val reporter = ViewportReporter()
+        reporter.onEvent(0L)
+        reporter.markSent()
+        reporter.onEvent(400L)
+        assertEquals(299L, reporter.nextDueInMs(401L))
+        assertEquals(0L, reporter.nextDueInMs(700L))
+    }
+
+    @Test
+    fun `没有事件时不排期`() {
+        assertEquals(-1L, ViewportReporter().nextDueInMs(1_000L))
+    }
+}

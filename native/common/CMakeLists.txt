@@ -76,6 +76,9 @@ add_library(nycdesk_common STATIC
   # 降规格的尺寸决策（--max-width / --scale）：纯数学 + 偶数对齐，平台层只负责 Stretch
   # 那一步；两个平台必须得出同一个目标尺寸，所以判定只能在 common。
   src/media/frame_scale.cpp
+  # 可视区裁剪（schema_rev 22）：先 crop 后 scale 两步的几何判定。与 frame_scale 同一条理由 ——
+  # 两个平台的裁剪矩形必须逐像素相同，否则同一次手势在两端落到的桌面位置不同。
+  src/media/viewport_crop.cpp
   src/media/feedback_gate.cpp
   src/media/config_trace.cpp
   src/session/inject_gate.cpp
