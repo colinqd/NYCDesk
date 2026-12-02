@@ -13,13 +13,21 @@ import kotlin.math.abs
  * 纯数学、零 `android.*` 依赖：JVM 单测可以逐次捏合地驱动它，把「反复缩放会漂移」这种
  * 只能靠手感才发现的问题钉死。
  *
- * 状态只有三个自由度：（锚点 u, v）+ 缩放倍数 + 平移。内容矩形恒为
+ * 状态只有三个自由度：（锚点 u, v）+ 缩放倍数 + 平移。**内容矩形是桌面，不是帧**：
  *
+ *   base   = contain(控件, 桌面宽高比)      ← 桌面的宽高比，与当前帧的像素尺寸无关
  *   offset = 居中位 + pan
  *   size   = base × scale
  *
  * `pan = 0`、`scale = 1` 时 offset = 居中位、size = base，
  * 与 [LetterboxFit.contain] 逐位一致 —— 这是三端坐标一致性夹具要求的不动点。
+ *
+ * 为什么基准必须是桌面而不是帧（2026-12-02 真机「放大后平移回缩」）：被控端按可视区
+ * 裁剪之后（schema_rev 22），回来的帧只是桌面的一块，宽高比随裁剪窗口变。帧若进了基准，
+ * 同一个 `scale` 乘在新的 contain 上就等于把画面「重新适应」一次 —— 用户放大到 2x、
+ * 双指一平移（松手触发上报 → 裁剪 → ack），画面反而缩回 0.5x。帧的像素尺寸只决定
+ * 这一帧有多清晰，不决定它摆多大：桌面坐标 → 屏幕坐标的映射全部由本类给出，
+ * 帧按 [source] 铺在对应的那一块上（见 [fit]）。
  *
  * [applyPinch] 定 anchor（让手指下那一点在缩放前后落在同一像素），并把落点一次性
  * 换算成 pan；[applyPan] 只负责挪 pan（1:1 跟手）。两个方法各管一个自由度，互不反解，
@@ -29,8 +37,17 @@ class RemoteViewport(
     private val minScale: Double = MIN_SCALE,
     private val maxScale: Double = MAX_SCALE,
 ) {
-    /** 远端画面宽高比（宽/高）；未知时按 16:9 兜底。 */
+    /**
+     * 远端**桌面**宽高比（宽/高）；未知时按 16:9 兜底。
+     *
+     * 注意不是当前帧的宽高比：裁剪帧的宽高比随窗口变，进了这里就会让 [scale] 的含义
+     * 跟着窗口漂（见类注释）。换分辨率要改它，换裁剪窗口不能改。
+     */
     var aspectRatio: Double = LetterboxFit.DEFAULT_ASPECT
+        private set
+
+    /** 远端桌面宽度（像素）；「100%」与可视区上报都要它。未知时 null。 */
+    var remoteWidth: Int? = null
         private set
 
     /** 本地缩放倍数，恒在 [minScale]×[maxScale] 内。 */
@@ -128,7 +145,7 @@ class RemoteViewport(
         private set
 
     /**
-     * 换帧的来源矩形（收到 viewport_ack 之后调用）。
+     * 换帧的来源矩形。
      *
      * 刻意**不**重置缩放与平移：帧换了内容不代表用户的意图变了。重置的表现是
      * "每次手势结束画面都跳回居中"，而手势结束正是 ack 回来的时刻。
@@ -138,69 +155,125 @@ class RemoteViewport(
     }
 
     /**
+     * 采纳一次 viewport_ack：这一帧覆盖桌面的 [rect]，桌面本身是 [desktopWidth]×[desktopHeight]。
+     *
+     * 这是 ack 的**唯一**入口，能改的只有这两件事（帧覆盖哪一块、桌面多大）。缩放倍数、
+     * 锚点、平移一个字节都不动 —— 裁剪帧的像素尺寸（`out_*`）刻意不进签名：它只决定这一帧
+     * 有多清晰，不决定画面摆多大。2026-12-02 真机上「放大 2x → 双指平移 → 画面缩回 0.5x」
+     * 就是这条链上两处越权改写的合成：ack 改了宽高比（帧的），再按 `out_*` 把倍数拉到 1:1。
+     */
+    fun adoptFrame(rect: SourceRect, desktopWidth: Int?, desktopHeight: Int?) {
+        source = rect
+        setRemoteSize(desktopWidth, desktopHeight)
+    }
+
+    /**
      * 当前**可视区**在桌面上的归一矩形（上报给被控端算裁剪用）。
      *
      * 与 [fit] 的差别只有一条：不算橡皮筋位移。橡皮筋是"松手会弹回去"的一次性视觉反馈，
      * 把它算进上报值会让被控端按一个用户根本停不住的窗口去裁剪。
      */
     fun visibleRect(boxWidth: Double, boxHeight: Double): SourceRect {
-        val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
-        if (base.isEmpty) return source
-        val width = base.contentWidth * scale
-        val height = base.contentHeight * scale
-        if (width <= 0.0 || height <= 0.0) return source
-        val offsetX = clampOffsetX(boxWidth, width, base, panX)
-        val offsetY = clampOffsetY(boxHeight, height, base, panY)
-        // 可视区在**帧内**的比例区间：控件矩形投影到内容矩形上，再夹进 0..1（黑边不计）。
-        val u0 = ((0.0 - offsetX) / width).coerceIn(0.0, 1.0)
-        val u1 = ((boxWidth - offsetX) / width).coerceIn(0.0, 1.0)
-        val v0 = ((0.0 - offsetY) / height).coerceIn(0.0, 1.0)
-        val v1 = ((boxHeight - offsetY) / height).coerceIn(0.0, 1.0)
-        return SourceRect(
-            left = (source.left + u0 * source.width).coerceIn(0.0, 1.0),
-            top = (source.top + v0 * source.height).coerceIn(0.0, 1.0),
-            width = ((u1 - u0) * source.width).coerceIn(0.0, 1.0),
-            height = ((v1 - v0) * source.height).coerceIn(0.0, 1.0),
-        )
+        val content = contentLayout(boxWidth, boxHeight, withOverscroll = false)
+        if (content.isEmpty) return source
+        // 可视区在**桌面**上的比例区间：控件矩形投影到桌面矩形上，再夹进 0..1（黑边不计）。
+        // 不从 [source] 里算：用户可能已经平移到当前帧之外那一块，上报的必须是「想看的」
+        // 而不是「手里已有的」—— 否则被控端永远只会把已经发过的那一块再裁一次。
+        val u0 = ((0.0 - content.offsetX) / content.contentWidth).coerceIn(0.0, 1.0)
+        val u1 = ((boxWidth - content.offsetX) / content.contentWidth).coerceIn(0.0, 1.0)
+        val v0 = ((0.0 - content.offsetY) / content.contentHeight).coerceIn(0.0, 1.0)
+        val v1 = ((boxHeight - content.offsetY) / content.contentHeight).coerceIn(0.0, 1.0)
+        if (u1 <= u0 || v1 <= v0) return source
+        return SourceRect(u0, v0, u1 - u0, v1 - v0)
     }
 
     /**
-     * 更新远端分辨率。
+     * 可视区在本端设备上占多少像素（宽, 高）：上报 `device_px_*` 的唯一口径。
+     *
+     * 必须取「桌面矩形 ∩ 控件」而不是「比例 × 控件」：放大 2x 时可视区占桌面的一半，
+     * 但它在屏幕上占的是**整个**控件宽 —— 按比例乘控件宽度会把 1:1 的目标报小一半，
+     * 被控端照着少发一半像素，主控端再把它放大回去，文字糊成一片（而且 1:1 判定会
+     * 把画面缩到 0.5x，这正是 2026-12-02 真机那条「放大后平移回缩」的另一半）。
+     */
+    fun visiblePixels(boxWidth: Double, boxHeight: Double): Pair<Double, Double> {
+        val content = contentLayout(boxWidth, boxHeight, withOverscroll = false)
+        if (content.isEmpty) return 0.0 to 0.0
+        return minOf(content.contentWidth, boxWidth) to minOf(content.contentHeight, boxHeight)
+    }
+
+    /**
+     * 更新远端**桌面**分辨率（不是当前帧的像素尺寸）。
      *
      * 刻意**不**重置缩放：被控端换分辨率时用户的缩放意图依然有效，清掉会像画面自己跳了一下。
      * 锚点是归一化坐标，换分辨率后仍指向同一处内容。
+     *
+     * 调用方的判据只有一条：**这个数是不是整块桌面**。整帧时帧尺寸就是桌面尺寸；
+     * 裁剪帧的尺寸只是桌面的一块，传进来会把画面按错的形状重摆一次。
      */
     fun setRemoteSize(width: Int?, height: Int?) {
         aspectRatio = LetterboxFit.aspectRatioOf(width, height)
+        remoteWidth = if (width != null && width > 0) width else null
     }
 
     /**
-     * 「100%」对应的缩放倍数：1 远端像素对 1 设备像素。
+     * 「100%」对应的缩放倍数：1 远端**桌面**像素对 1 设备像素。
      *
      * 为什么不能用 1.0x 代替：1.0x 是**适应屏幕**（contain）的比例，1920 宽的远端画面
      * 在 1080 宽的屏上只有 0.5625 的比例。用户点「100%」要看的是原始像素密度，
-     * 那个倍数 = 远端宽度 / 适应屏幕时内容的宽度。
+     * 那个倍数 = 桌面宽度 / 适应屏幕时内容的宽度。
+     *
+     * 宽度取自 [remoteWidth]（桌面），不是当前帧的宽度：裁剪帧的宽度只是桌面的一块，
+     * 拿它算密度会把 100% 算成「这一小块铺满屏幕」，一按就把画面缩下去。
      *
      * 远端尺寸未知（还没收到第一帧）时返回 null：宁可让按钮这一下什么都不做，
      * 也不要按 16:9 兜底算出一个错的密度。
      */
-    fun scaleForActualSize(remoteWidth: Int?, boxWidth: Double, boxHeight: Double): Double? {
-        if (remoteWidth == null || remoteWidth <= 0) return null
+    fun scaleForActualSize(boxWidth: Double, boxHeight: Double): Double? {
+        val width = remoteWidth ?: return null
+        if (width <= 0) return null
         val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
         if (base.isEmpty || base.contentWidth <= 0.0) return null
-        return (remoteWidth / base.contentWidth).coerceIn(minScale, maxScale)
+        return (width / base.contentWidth).coerceIn(minScale, maxScale)
     }
 
-    /** 给定可视区尺寸，算出**含缩放与平移后**的内容矩形。 */
+    /**
+     * 当前这一帧画在控件里的矩形（含缩放、平移、橡皮筋）。
+     *
+     * 帧按 [source] 铺在**桌面矩形**对应的那一块上：整帧时与桌面矩形重合（与改之前逐位一致），
+     * 裁剪时只占桌面矩形里属于自己的那一块 —— 帧的像素尺寸不参与任何几何计算，
+     * 所以裁剪帧回来不会改变画面大小（见类注释）。
+     *
+     * 这也正是 [LetterboxFit.normalize] 要的形状：先落到帧内比例，再经 [source] 落到桌面。
+     */
     fun fit(boxWidth: Double, boxHeight: Double): LetterboxFit {
+        val content = contentLayout(boxWidth, boxHeight, withOverscroll = true)
+        if (content.isEmpty) return content
+        return LetterboxFit(
+            contentWidth = content.contentWidth * source.width,
+            contentHeight = content.contentHeight * source.height,
+            offsetX = content.offsetX + source.left * content.contentWidth,
+            offsetY = content.offsetY + source.top * content.contentHeight,
+            source = source,
+        )
+    }
+
+    /**
+     * 桌面在控件里的矩形（含缩放与平移）。[withOverscroll] 只影响显示：上报与落点都不吃橡皮筋。
+     */
+    private fun contentLayout(boxWidth: Double, boxHeight: Double, withOverscroll: Boolean): LetterboxFit {
         val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
         if (base.isEmpty) return base
         val width = base.contentWidth * scale
         val height = base.contentHeight * scale
+        if (width <= 0.0 || height <= 0.0) return LetterboxFit(0.0, 0.0, 0.0, 0.0)
         val offsetX = clampOffsetX(boxWidth, width, base, panX)
         val offsetY = clampOffsetY(boxHeight, height, base, panY)
-        // 橡皮筋只在这里生效：画面上跟着手指多走一段，松手弹回，几何状态一个字节都不动。
-        return LetterboxFit(width, height, offsetX + overscrollX, offsetY + overscrollY, source)
+        return LetterboxFit(
+            width,
+            height,
+            offsetX + if (withOverscroll) overscrollX else 0.0,
+            offsetY + if (withOverscroll) overscrollY else 0.0,
+        )
     }
 
     /**
@@ -301,7 +374,9 @@ class RemoteViewport(
         // 捏合与橡皮筋是两回事：开始缩放就把那条一次性的视觉位移收掉。
         overscrollX = 0.0
         overscrollY = 0.0
-        val before = fit(boxWidth, boxHeight)
+        // 锚点必须在**桌面坐标**里取：它要与 anchorBaseX/Y 的基准同口径，而那个基准是桌面。
+        // 用帧矩形取会在裁剪帧回来之后把锚点算成帧内比例 —— 捏合落点整体偏一段裁剪偏移。
+        val before = contentLayout(boxWidth, boxHeight, withOverscroll = false)
         if (before.isEmpty) return false
         val target = (scale * factor).coerceIn(minScale, maxScale)
         if (target == scale) return false

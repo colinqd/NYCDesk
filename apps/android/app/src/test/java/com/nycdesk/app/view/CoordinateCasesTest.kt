@@ -53,24 +53,27 @@ class CoordinateCasesTest(private val case: CoordinateCase) {
         val contentW = expectedContent.num("w")
         val contentH = expectedContent.num("h")
 
-        // 三档 → 捏合倍数：RemoteViewport 的 scale 是“相对 contain 的倍数”。
-        val containScale = min(vw / fw, vh / fh)
+        // 三档 → 捏合倍数：RemoteViewport 的 scale 是「相对**桌面** contain 的倍数」。
+        // 裁剪用例里 frame 只是桌面的一块，基准必须是 desktop（没有 desktop 字段时等于整帧）。
+        val source = case.body["source"] as? Map<*, *>
+        val desktop = case.body["desktop"] as? Map<*, *>
+        val desktopW = desktop?.let { (it["w"] as Number).toDouble() } ?: fw
+        val desktopH = desktop?.let { (it["h"] as Number).toDouble() } ?: fh
+        val containScale = min(vw / desktopW, vh / desktopH)
         val baseScale = when (mode) {
             "fit" -> containScale
-            "fill" -> max(vw / fw, vh / fh)
+            "fill" -> max(vw / desktopW, vh / desktopH)
             "actual" -> 1.0 / case.body.num("dpr")
             else -> throw IllegalArgumentException("未知 mode：$mode")
         }
         val pinchScale = baseScale * case.body.num("zoom") / containScale
 
         val viewportState = RemoteViewport()
-        viewportState.setRemoteSize(fw.toInt(), fh.toInt())
+        viewportState.setRemoteSize(desktopW.toInt(), desktopH.toInt())
         viewportState.reset()
         // 裁剪模式（schema_rev 22）：用例带 source 时，这一帧只覆盖桌面的一部分。
         // 传的是**像素**（source / desktop），与生产路径完全一致 —— 生产里这两个数来自
         // viewport_ack 的 crop_* / source_*。
-        val source = case.body["source"] as? Map<*, *>
-        val desktop = case.body["desktop"] as? Map<*, *>
         if (source != null) {
             viewportState.setSource(
                 SourceRect.fromCrop(
@@ -105,10 +108,20 @@ class CoordinateCasesTest(private val case: CoordinateCase) {
         }
 
         val fit = viewportState.fit(vw, vh)
-        assertEquals("${case.id} 内容宽", contentW, fit.contentWidth, 1e-3)
-        assertEquals("${case.id} 内容高", contentH, fit.contentHeight, 1e-3)
-        assertEquals("${case.id} 内容原点 x", expectedOrigin.num("x"), fit.offsetX, 1e-3)
-        assertEquals("${case.id} 内容原点 y", expectedOrigin.num("y"), fit.offsetY, 1e-3)
+        // 裁剪用例断言的是 frame_rect（桌面基准下这一帧画在哪儿）；content/origin 那两项是
+        // 「帧 fit」口径（Dart 桌面端仍在用，Android 在放大裁剪时不再按那个口径摆放）。
+        val frameRect = expected["frame_rect"] as? Map<*, *>
+        if (frameRect != null) {
+            assertEquals("${case.id} 帧宽", (frameRect["w"] as Number).toDouble(), fit.contentWidth, 1e-3)
+            assertEquals("${case.id} 帧高", (frameRect["h"] as Number).toDouble(), fit.contentHeight, 1e-3)
+            assertEquals("${case.id} 帧原点 x", (frameRect["left"] as Number).toDouble(), fit.offsetX, 1e-3)
+            assertEquals("${case.id} 帧原点 y", (frameRect["top"] as Number).toDouble(), fit.offsetY, 1e-3)
+        } else {
+            assertEquals("${case.id} 内容宽", contentW, fit.contentWidth, 1e-3)
+            assertEquals("${case.id} 内容高", contentH, fit.contentHeight, 1e-3)
+            assertEquals("${case.id} 内容原点 x", expectedOrigin.num("x"), fit.offsetX, 1e-3)
+            assertEquals("${case.id} 内容原点 y", expectedOrigin.num("y"), fit.offsetY, 1e-3)
+        }
 
         val (normX, normY) = fit.normalize(point.num("x"), point.num("y"))
         assertEquals("${case.id} 归一 x", expected.int("normX"), normX)
