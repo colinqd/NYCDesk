@@ -57,6 +57,9 @@ class ProtocolConstants {
   /// scancode_extended_bit。
   static const int scancodeExtendedBit = 256;
 
+  /// signaling_heartbeat_timeout_ms。
+  static const int signalingHeartbeatTimeoutMs = 30000;
+
   /// signaling_port。
   static const int signalingPort = 3000;
 

@@ -163,6 +163,9 @@ set(NYCDESK_TEST_SOURCES
   # OS 级打开/改名的失败分类与「不覆盖」语义（platform/file_ops）：上层只是原样上抛，
   # 所以分类本身必须单独钉住。MSVC 侧同样是这一份源码（common_fs_tests）。
   ${NYCDESK_TEST_DIR}/file_open_test.cpp
+  # 信令存活监护（P0，2026-12-02）：心跳失败要退避重连并重新注册，不许停下。
+  # 纯策略 + 假时钟，一秒都不睡 —— 这条护栏本身就是「断线会不会自愈」的判据。
+  ${NYCDESK_TEST_DIR}/signaling_link_supervisor_test.cpp
   # 只含 static_assert + 取函数地址的编译门禁 TU（MSVC 侧由 win_media 的 CMake 编同一份文件）
   ${NYCDESK_TEST_DIR}/codec_compile_check.cpp
 )
@@ -247,6 +250,7 @@ foreach(suite
     send_queue
     media_bmp
     file_ops
+    signaling_link
   )
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
 endforeach()

@@ -56,6 +56,28 @@ void main() {
       );
     });
 
+    test('signaling_state 行给出信令链路状态（在线/重连/未启用/已停）', () {
+      final ControlledHostSignal? online =
+          parseControlledHostLine('signaling_state state=online attempt=0');
+      expect(online?.linkState, ControlledSignalingLinkState.online);
+
+      // 重连中要带出「第几次」与「多久后」：界面那一行就是靠这两个数说话的。
+      final ControlledHostSignal? retrying = parseControlledHostLine(
+          'signaling_state state=reconnecting attempt=3 next_in_ms=4000 reason=Timeout code=DEVICE_OFFLINE');
+      expect(retrying?.linkState, ControlledSignalingLinkState.reconnecting);
+      expect(retrying?.linkAttempt, 3);
+      expect(retrying?.linkNextInMs, 4000);
+      expect(retrying?.linkReason, 'Timeout code=DEVICE_OFFLINE');
+
+      expect(parseControlledHostLine('signaling_state state=disabled')?.linkState,
+          ControlledSignalingLinkState.disabled);
+      expect(parseControlledHostLine('signaling_state state=stopped')?.linkState,
+          ControlledSignalingLinkState.stopped);
+      // 不认识的 state 一律不猜（错的在线状态比不显示更糟）。
+      expect(parseControlledHostLine('signaling_state state=maybe'), isNull);
+      expect(parseControlledHostLine('signaling_state attempt=2'), isNull);
+    });
+
     test('session.done 的 JSON 事件被识别，其它事件不误判', () {
       expect(
         parseControlledHostLine('{"event":"session.done","role":"host","timestamp":"x"}')
@@ -96,6 +118,61 @@ void main() {
         ),
         isNull,
       );
+    });
+  });
+
+  group('信令链路状态', () {
+    test('心跳失败后界面说得出「第几次、几秒后」，恢复后回到在线', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final DateTime now = DateTime(2026, 12, 2, 14, 30, 8);
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: FakeHostInstanceService(),
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+        signalingTickerInterval: null,
+        now: () => now,
+      );
+      await controller.allow();
+      final FakeHostProcess process = launcher.started.single;
+      await process.emit('port=52001');
+      await process.emit('pair_code=246810 device_id=dev signaling=100.27.204.28:8443 tls=1.3');
+      await process.emit('signaling_state state=online attempt=0');
+      expect(controller.signalingLinkState, ControlledSignalingLinkState.online);
+      expect(controller.signalingOnline, isTrue);
+
+      // 掉线：不再显示"在线"，并且说得出第 3 次、4 秒后（这里 now 是固定的，
+      // 所以倒计时是确定的；真实界面由每秒一次的 ticker 刷新）。
+      await process.emit(
+          'signaling_state state=reconnecting attempt=3 next_in_ms=4000 reason=IoError');
+      expect(controller.signalingOnline, isFalse);
+      expect(controller.signalingLinkState, ControlledSignalingLinkState.reconnecting);
+      expect(controller.signalingAttempt, 3);
+      expect(controller.signalingRetryRemaining, const Duration(seconds: 4));
+      expect(controller.signalingLinkReason, 'IoError');
+
+      // 恢复：重试计数清零，界面回到"已注册"。
+      await process.emit('signaling_state state=online attempt=0');
+      expect(controller.signalingOnline, isTrue);
+      expect(controller.signalingAttempt, 0);
+      expect(controller.signalingRetryRemaining, isNull);
+      controller.dispose();
+    });
+
+    test('直连模式（未挂信令）不许显示成在线', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: FakeHostInstanceService(),
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+        signalingTickerInterval: null,
+      );
+      await controller.allow();
+      final FakeHostProcess process = launcher.started.single;
+      await process.emit('port=52001');
+      await process.emit('signaling_state state=disabled');
+      expect(controller.signalingLinkState, ControlledSignalingLinkState.disabled);
+      expect(controller.signalingOnline, isFalse);
+      controller.dispose();
     });
   });
 

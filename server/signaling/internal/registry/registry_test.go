@@ -417,11 +417,27 @@ func TestRelayReissueYieldsNewerGeneration(t *testing.T) {
 // 心跳 / 清理 / 限额 / 并发 / 关闭
 // ---------------------------------------------------------------------------
 
+// heartbeatWindow 是这个 registry 实际生效的心跳窗口。
+//
+// 用例一律从它取时间，不再写 9s / 10s 这类魔数：窗口是策略（2026-12-02 从 9s 放宽到
+// 30s），写成魔数会让"改策略"看起来像"改语义"，而且下一次调整还得再改一遍。
+func heartbeatWindow(t *testing.T, reg Registry) time.Duration {
+	t.Helper()
+	concrete, ok := reg.(*registry)
+	if !ok {
+		t.Fatalf("测试用的 registry 不是 *registry：%T", reg)
+	}
+	if concrete.opts.HeartbeatTimeout <= 0 {
+		t.Fatalf("心跳窗口必须为正，实际 %v", concrete.opts.HeartbeatTimeout)
+	}
+	return concrete.opts.HeartbeatTimeout
+}
+
 func TestHeartbeatRefreshesLastSeen(t *testing.T) {
 	reg, clock := newTestRegistry(t, nil)
 	registerDevice(t, reg, "dev-a")
 
-	clock.Advance(6 * time.Second)
+	clock.Advance(heartbeatWindow(t, reg) - time.Second)
 	mustHeartbeat(t, reg, "dev-a")
 	mustSweepNothing(t, reg, "心跳后不该被清理")
 	if err := reg.Heartbeat(context.Background(), "ghost"); !errors.Is(err, protocol.ErrorDeviceOffline) {
@@ -436,12 +452,13 @@ func TestSweepRemovesTimedOutDeviceAndItsSession(t *testing.T) {
 		t.Fatalf("Connect 失败：%v", err)
 	}
 
-	clock.Advance(5 * time.Second)
+	window := heartbeatWindow(t, reg)
+	clock.Advance(window - time.Second)
 	if removed := reg.Sweep(context.Background()); removed != 0 {
 		t.Fatalf("未超时不该清理，实际 %d", removed)
 	}
 
-	clock.Advance(5 * time.Second) // 累计 10s > 9s 默认超时
+	clock.Advance(2 * time.Second) // 累计超过窗口 1s
 	if removed := reg.Sweep(context.Background()); removed != 1 {
 		t.Fatalf("超时后应清理 1 个设备，实际 %d", removed)
 	}
@@ -572,8 +589,11 @@ func TestNewAppliesProtocolHeartbeatDefault(t *testing.T) {
 	reg, clock := newTestRegistry(t, nil)
 	registerDevice(t, reg, "dev-a")
 
-	// 默认超时必须等于协议里的 3s × 3
-	expected := time.Duration(protocol.HeartbeatMs) * time.Millisecond * time.Duration(protocol.HeartbeatMiss)
+	// 默认超时必须等于协议里的 signaling_heartbeat_timeout_ms（30000）
+	expected := time.Duration(protocol.SignalingHeartbeatTimeoutMs) * time.Millisecond
+	if got := heartbeatWindow(t, reg); got != expected {
+		t.Fatalf("默认心跳窗口应为 %v，实际 %v", expected, got)
+	}
 	clock.Advance(expected)
 	if removed := reg.Sweep(context.Background()); removed != 0 {
 		t.Fatalf("恰好等于超时阈值时不应清理，实际 %d", removed)

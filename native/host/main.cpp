@@ -25,13 +25,16 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -54,6 +57,7 @@
 #include "nycdesk/session/inject_gate.hpp"
 #include "nycdesk/session/relay_grant.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
+#include "nycdesk/signaling/link_supervisor.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/net.hpp"
 
@@ -298,6 +302,110 @@ std::vector<std::string> ProbeLocalIPv4() {
 #endif
   return found;
 }
+
+// 建信令连接的超时：一次 TLS 1.3 握手 + 一个 RTT，5s 对跨洲链路也够；
+// 首次启动与运行期重连**用同一个值**（两处各写一个会得到「重连比启动更急」的怪行为）。
+constexpr std::uint32_t kSignalingDialTimeoutMs = 5000;
+
+// 心跳监护用的单调时钟（毫秒）。只在这里取一次口径：混用 system_clock 与 steady_clock
+// 的表现是「刚连上就判超时」（NYCD-95 的原话），排查会先跑到网络上去。
+std::uint64_t SteadyNowMs() noexcept {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
+
+// 信令链路的两个外部实现：IO（ClientLink）与状态出口（LinkStateReporter）。
+// 定义在文件级而不是 main 里：心跳线程在会话期间一直跑，而首次注册那个 if 块
+// 在会话开始前就结束了 —— 把这两个对象留在块内就是给线程一个悬垂引用。
+class ClientLink final : public nycdesk::signaling::Link {
+ public:
+  ClientLink(nycdesk::signaling::Client* client, const char* host, std::uint16_t port,
+             std::string_view pin, const nycdesk::protocol::SignalingRegister* request)
+      : client_(client), host_(host), port_(port), pin_(pin), request_(request) {}
+
+  nycdesk::Status Connect() override {
+    const nycdesk::Status dialed =
+        nycdesk::signaling::DialSignaling(client_, host_, port_, pin_, kSignalingDialTimeoutMs);
+    if (!nycdesk::IsOk(dialed)) {
+      return dialed;
+    }
+    // 入站泵是唯一的读者：没有它，心跳的回复与中继推送会互相拆行。
+    const nycdesk::Status pumped = client_->StartPushPump();
+    if (!nycdesk::IsOk(pumped)) {
+      client_->Close();
+    }
+    return pumped;
+  }
+
+  // 重连后的注册必须**复用同一个** device_id 与配对码：服务端对同一设备的重复注册
+  // 是幂等的（registry.go 的 Register），这是「断线能自愈」的前提；换一个身份就是新设备。
+  nycdesk::Status Register() override {
+    nycdesk::protocol::SignalingRegisterReply reply{};
+    return client_->Register(*request_, &reply);
+  }
+
+  nycdesk::Status Heartbeat() override {
+    nycdesk::protocol::SignalingPingReply reply{};
+    return client_->Ping(++nonce_, &reply);
+  }
+
+  void Drop() override { client_->Close(); }
+
+  std::string LastErrorCode() const override { return client_->last_error().code; }
+
+ private:
+  nycdesk::signaling::Client* client_;
+  const char* host_;
+  std::uint16_t port_;
+  std::string pin_;
+  const nycdesk::protocol::SignalingRegister* request_;
+  std::uint64_t nonce_{0};
+};
+
+// 状态的两条出口：stdout 给桌面壳（被控页那一行「信令在线 / 重连中」），
+// stderr 给人读（宿主日志）。**只在状态变化时**打印 —— 每 3s 一行心跳没人看得下去。
+class LinkStateReporter final : public nycdesk::signaling::Observer {
+ public:
+  void OnLinkState(const nycdesk::signaling::LinkSnapshot& snapshot) override {
+    const char* state = nycdesk::signaling::LinkStateName(snapshot.state);
+    if (snapshot.state == nycdesk::signaling::LinkState::Reconnecting) {
+      std::printf("signaling_state state=%s attempt=%u next_in_ms=%u reason=%s code=%s\n", state,
+                  static_cast<unsigned>(snapshot.attempts),
+                  static_cast<unsigned>(snapshot.next_in_ms),
+                  nycdesk::StatusName(snapshot.last_status), snapshot.last_error_code.c_str());
+      std::fflush(stdout);
+      // 身份类错误（pin 不符 / 链不完整）重试不会变好，但**必须原样说出来**：
+      // 把它们洗成一句「正在重连」，用户会以为等一会儿就好（CREW：安全错误不许被重试洗掉）。
+      std::fprintf(stderr,
+                   "host: 信令链路断开（%s%s%s），第 %u 次重连将在 %ums 后"
+                   "（同一设备身份与配对码，成功后自动重新注册）\n",
+                   nycdesk::StatusName(snapshot.last_status),
+                   snapshot.last_error_code.empty() ? "" : " code=",
+                   snapshot.last_error_code.c_str(), static_cast<unsigned>(snapshot.attempts),
+                   static_cast<unsigned>(snapshot.next_in_ms));
+    } else if (snapshot.state == nycdesk::signaling::LinkState::Online) {
+      std::printf("signaling_state state=online attempt=0\n");
+      std::fflush(stdout);
+      std::fprintf(stderr, "host: 信令在线（已注册）\n");
+    } else {
+      std::printf("signaling_state state=%s\n", state);
+      std::fflush(stdout);
+    }
+    // 机器可读的一行：日志里「什么时候掉的、重连几次、为什么」不靠读人读文案。
+    nycdesk::log::Event event("signaling.link");
+    event.Role("host").Text("state", state).Count("attempt", snapshot.attempts);
+    if (snapshot.state == nycdesk::signaling::LinkState::Reconnecting) {
+      event.Count("next_in_ms", snapshot.next_in_ms)
+          .Text("reason", nycdesk::StatusName(snapshot.last_status));
+      if (!snapshot.last_error_code.empty()) {
+        event.Text("code", snapshot.last_error_code);
+      }
+    }
+    nycdesk::log::EventSink(std::cout).Write(event);
+  }
+};
 
 }  // namespace
 
@@ -1303,7 +1411,17 @@ int main(int argc, char** argv) {
   // 信令连接只负责 register/heartbeat；会话本身仍是 RunHost 建立的那**同一条** TCP。
   std::unique_ptr<nycdesk::signaling::Client> signaling;
   std::atomic<bool> heartbeat_stop{false};
+  // 心跳线程的睡眠必须**可打断**：旧实现是 sleep_for(3s)，退出要等满一拍，
+  // 断线后的重连也只能等到下一个整拍。cv + 「距下一次动作多少毫秒」既让 Stop 立刻生效，
+  // 也让退避等待精确到毫秒。
+  std::mutex heartbeat_mu;
+  std::condition_variable heartbeat_cv;
   std::thread heartbeat;
+  // 监护对象与它引用的注册请求都必须活到 main 结束：心跳线程在会话期间一直在跑。
+  nycdesk::protocol::SignalingRegister register_request{};
+  std::unique_ptr<ClientLink> signaling_link;
+  std::unique_ptr<nycdesk::signaling::LinkSupervisor> supervisor;
+  LinkStateReporter link_reporter;
   if (signaling_host[0] != '\0') {
     // 自设配对码的来源决议：CLI 显式给的优先；否则读本机保存的那一份。
     //
@@ -1358,7 +1476,7 @@ int main(int argc, char** argv) {
 
     signaling = std::make_unique<nycdesk::signaling::Client>();
     const nycdesk::Status dialed = nycdesk::signaling::DialSignaling(
-        signaling.get(), signaling_host, signaling_port, tls_pin, 5000);
+        signaling.get(), signaling_host, signaling_port, tls_pin, kSignalingDialTimeoutMs);
     if (!nycdesk::IsOk(dialed)) {
       std::fprintf(stderr, "host: 连接信令服务失败（%s）\n", nycdesk::StatusName(dialed));
       return 1;
@@ -1406,7 +1524,9 @@ int main(int argc, char** argv) {
       nycdesk::log::EventSink(std::cout).Write(identity_event);
     }
 
-    nycdesk::protocol::SignalingRegister request{};
+    // 引用而不是局部对象：这个请求要被心跳线程在重连时反复复用（同一个 device_id
+    // 与配对码），所以它的生命周期必须覆盖整条线程，而不是这个 if 块。
+    nycdesk::protocol::SignalingRegister& request = register_request;
     if (!identity.public_key_spki.empty()) {
       // device_id 由公钥指纹派生（schema 里它的 doc 就是「设备稳定标识」）：跨重启稳定、
       // 与身份同生共死。丢钥匙＝新设备，不需要再维护第二个持久字段。
@@ -1517,22 +1637,33 @@ int main(int argc, char** argv) {
         .Count("port", config.port);
     nycdesk::log::EventSink(std::cout).Write(registered_event);
 
-    // 注册记录的 TTL 很短（服务器 ~9s 无心跳即清除）。心跳跑在独立线程，
-    // 与 RunHost 的阻塞循环并行；一旦 RPC 失败就停，不假装还在线。
-    heartbeat = std::thread([&signaling, &heartbeat_stop] {
-      std::uint64_t nonce = 1;
+    // 心跳 + 自愈（P0，2026-12-02）。
+    //
+    // 旧行为：任一 ping 失败就 break，心跳永久停止。服务端 Sweep 之后删掉设备与配对码，
+    // 这台机器从所有主控端的视野里消失，而界面上一切正常 —— 只能靠人重启被控端。
+    // 现在的语义：心跳失败只说明**这条连接**没了（Wi-Fi 漫游、NAT 重绑定、RTT 尖峰、
+    // 服务端重启都是预期事件），带退避重建连接并重新注册，直到成功。
+    // 策略在 common 的 LinkSupervisor 里（可用假时钟单测），这里只提供 IO 与状态出口。
+    signaling_link = std::make_unique<ClientLink>(signaling.get(), signaling_host, signaling_port,
+                                                  tls_pin, &register_request);
+    supervisor = std::make_unique<nycdesk::signaling::LinkSupervisor>(
+        signaling_link.get(), nycdesk::signaling::SupervisorConfig{});
+    supervisor->SetObserver(&link_reporter);
+    supervisor->MarkOnline(SteadyNowMs());
+    heartbeat = std::thread([&supervisor, &heartbeat_stop, &heartbeat_mu, &heartbeat_cv] {
       while (!heartbeat_stop.load()) {
-        std::this_thread::sleep_for(std::chrono::seconds(3));
-        if (heartbeat_stop.load()) {
-          break;
-        }
-        nycdesk::protocol::SignalingPingReply ping_reply{};
-        if (!nycdesk::IsOk(signaling->Ping(nonce++, &ping_reply))) {
-          std::fprintf(stderr, "host: 信令心跳失败，停止心跳\n");
-          break;
-        }
+        const std::uint32_t wait_ms = supervisor->Step(SteadyNowMs());
+        std::unique_lock<std::mutex> lock(heartbeat_mu);
+        heartbeat_cv.wait_for(lock, std::chrono::milliseconds(wait_ms),
+                              [&heartbeat_stop] { return heartbeat_stop.load(); });
       }
+      supervisor->Stop();
     });
+  } else {
+    // 不挂信令 = 主控端只能手填地址直连。界面据此说「未启用信令」，
+    // 而不是让用户对着一行「信令：<addr>」去猜为什么主控端找不到这台机器。
+    std::printf("signaling_state state=disabled\n");
+    std::fflush(stdout);
   }
 
   // 等观众申请中继时服务器推过来的授权。它会同时推给会话两端，本进程拿到的是 host 票。
@@ -1553,8 +1684,14 @@ int main(int argc, char** argv) {
     return applied;
   };
 
+  // 停心跳：先置位（监护线程在下一个 Step 前会看到），再唤醒等待。
+  // 两步缺一不可 —— 只置位的话线程正睡在退避里，最长要等 30s 才退出。
   const auto stop_heartbeat = [&] {
     heartbeat_stop.store(true);
+    {
+      std::lock_guard<std::mutex> lock(heartbeat_mu);
+    }
+    heartbeat_cv.notify_all();
     if (heartbeat.joinable()) {
       heartbeat.join();
     }
@@ -1631,10 +1768,7 @@ int main(int argc, char** argv) {
     link_lost = false;
     status = nycdesk::session::RunHost(config);
   }
-  heartbeat_stop.store(true);
-  if (heartbeat.joinable()) {
-    heartbeat.join();
-  }
+  stop_heartbeat();
   if (signaling != nullptr) {
     signaling->Close();
   }

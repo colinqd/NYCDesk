@@ -15,10 +15,19 @@ import (
 //     它的配对码与会话（设备没了，会话不可能还有意义）；
 //   * 已过期但设备还在的配对码也顺便删掉（防止码表无限增长）。
 //
-// 超时长度**来自协议生成物**：3s × 3 次 = 9s，不在这里写 9。
+// 超时长度**来自协议生成物**，不在这里写数字。
+//
+// 为什么不再用 heartbeat_ms × heartbeat_miss（3s × 3 = 9s，2026-12-02 改）：
+// 那一对常量是**会话通道**的存活判定 —— 会话断了要尽快重连，9s 判死是对的。信令注册
+// 是另一回事：它是一条长期空闲的连接，判死的代价是「这台机器从所有主控端视野里消失，
+// 而且要人去重启被控端才能回来」。P0 现场就是一次 RTT 尖峰越过 9s，Sweep 把设备连同
+// 配对码一起删掉，主控端拿到的却是「配对码无效」—— 看起来像用户输错了码。
+// 客户端侧已经改成失败即重连重注册（native/common/src/signaling/link_supervisor.cpp），
+// 这一侧放宽窗口是为了让**别人**在抖动期间查到的仍是「设备在、连一下试试」，
+// 而不是「没有设备认领这个码」。
 
 func heartbeatTimeoutFromProtocol() time.Duration {
-	return time.Duration(protocol.HeartbeatMs) * time.Millisecond * time.Duration(protocol.HeartbeatMiss)
+	return time.Duration(protocol.SignalingHeartbeatTimeoutMs) * time.Millisecond
 }
 
 // touchLocked 刷新 LastSeen。调用方必须持锁。
