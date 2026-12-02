@@ -44,7 +44,7 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | 消息数 / 错误码 | 49 条消息、31 个错误码（`gen.py --check` 口径，2026-12-02 实测） |
 | 契约门禁项数 | 29（2026-12-02 复跑，`schema_rev=22`） |
 | ctest（2026-12-02 复跑） | MinGW 侧 **58/58**；`win_media` MSVC 侧 **25/25**（`/W4 /WX` 全量构建 0 告警）。构建与 `ctest` 命令见 [NYCD-92 报告](../reports/NYCD-92-host-lifecycle.md) |
-| 门禁（2026-12-02 复跑，合并 `7af1db23` 后） | **9/9 PASS**（dup / boundary / common_sync / contract / scancode / secret / trustpin / authgate / metrics）；`--selftest` **38/38 DETECTED**；dup **14444 / cap 14548**（余量 **104**，1.50% 比例制）、646 文件、input_digest `0668b9fd…`；metrics reuse **0.6968**、platform_loc **27782**。**余量 104 是黄色**：下一批开工前先抽公共段，不抬 cap |
+| 门禁（2026-12-02 复跑，合并 `7af1db23` 后） | **9/9 PASS**（dup / boundary / common_sync / contract / scancode / secret / trustpin / authgate / metrics）；`--selftest` **38/38 DETECTED**；dup **14099 / cap 14558**（余量 **459**，1.50% 比例制；NYCD-93 抽公共段把余量从 104 拉回 446，加上本表这批文档后实测 459）、647 文件、input_digest `4a54ccf5a772`；metrics reuse **0.6968**、platform_loc **27782**。余量 459（低于 200 算黄色）；NYCD-93 已抽过一次公共段，新代码仍要先找 `test/support/` 复用 |
 | Flutter（2026-12-02 复跑） | `flutter analyze` No issues；`flutter test -j 1` **540 通过 / 2 跳过**（跨进程 e2e 需要 `NYCDESK_HOST_E2E_EXE`，未给时跳过） |
 | Go（2026-12-02 复跑） | `cd server/signaling && go vet ./... && go test ./... -race -count=1` 全 `ok` |
 | Android | 2026-12-02 未复跑（该批次无 Kotlin/gateway 改动）；上一次实测口径仍是 2026-11-27 真机 13/13 |
@@ -56,26 +56,22 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 
 ### 3.0 当前批次（2026-12-02）
 
-**刚合入**：NYCD-92 宿主生命周期归属（`--parent-pid` 看门狗 + 界面可接管/停止 + 孤儿判定），
-main 到 `7af1db23`，已推到 origin。改写见 [docs/host-instance.md](../docs/host-instance.md)「生命周期归属」，
-证据见 [reports/NYCD-92-host-lifecycle.md](../reports/NYCD-92-host-lifecycle.md)。
+**已合入**：NYCD-92 宿主生命周期归属（`--parent-pid` 看门狗 + 界面可接管/停止 + 孤儿判定），main 到
+`7af1db23`；随后 NYCD-93 抽公共段把 dup 余量从 **104 拉回 446**（`4bf4fe44`）。两者都已推到 origin。
 
-**下一步（按优先级；每条都给了可验证判据，别再开只有"已修复"字样的活）**：
+**并行中的四批**（每批一条工作线程、各自分支、各自报告；完成后由主线程复验→合并→推送）：
 
-1. **会话进行中父进程消失的端到端**（NYCD-92 的唯一缺口）。现在只有代码路径
-   （`host_runner.cpp:2617` 检查 `stop_requested`）。做法：用会走 SRP 的测试客户端（`nycdesk_peer` 是起点）
-   连上带 `--parent-pid` 的宿主，杀父进程，断言 ①宿主 exit 0 ②`session.done` 出现 ③实例记录被删
-   ④目标窗口收到 `ReleaseAll`（按键必须真的被放掉，不能只看注入计数 —— NYCD-21 的教训）。
-2. **dup 余量回补**（当前 **104**，黄色）。抽 `apps/desktop_ui/test/controlled_page_test.dart` 与
-   `test/session_cpu_frame_test.dart` 共有的 `testWidgets + pump + 两条 expect` 样板到 `test/support/`，
-   目标余量 ≥ 400。**不许抬 cap、不许删断言。**
-3. **Linux 全目标构建 + ctest**（现在只有 `parent_watch_linux.cpp` 的单文件 `-Werror` 编译与 WSL 行为验证）。
-   WSL/CI 镜像补 `libva-dev` 后跑 `native/linux_media` 与 `native/host` 的 ctest。
-   `docs/linux-host.md` 的启动参数已在本批补上 `--parent-pid`（含"systemd 起的宿主不要带它"的说明）。
-4. **Android 回归门**：本次批次没动 Kotlin，`./gradlew :app:testDebugUnitTest --rerun-tasks` 未跑；
-   下一批任何 Android 改动之前必须先跑一次，别拿 11-27 的旧数字冒充。
-5. **仍然 `BLOCKED-EXTERNAL` / `DEFERRED`**（不是本批能推的）：E9 外部安全评审、剩余 4 方向真机 e2e、
-   生产 PKI pin 下发、长稳 30 min 的 RSS 判据裁定。
+| 批次 | 做什么 | 分支 | 判据 |
+|---|---|---|---|
+| B | 会话进行中父进程消失：native 用例断言 `RunHost` 返回 Ok + 假后端收到 **ReleaseAll** + `session.done`；`host-instance-accept.ps1` 加 `--parent-pid` 用例 | `test/host-session-parent-exit` | 用例名字在 `ctest -R … -V` 输出里出现；不许用注入计数证明放键 |
+| C | Linux 全目标构建 + ctest（WSL 装 libva-dev 后跑 `native/host` 与 `native/linux_media`） | `chore/linux-full-build-evidence` | ctest 数字 + `nycdesk_host --help` 里有 `--parent-pid` |
+| D | Android 当前数字（`:app:testDebugUnitTest --rerun-tasks`） | `chore/android-baseline-20261202` | 用例数与 `build/reports/tests/.../index.html` 一致 |
+| E | 被控页写清「关窗 ≠ 退出」+ 谁负责收尸（本界面起的 vs 接管来的） | `fix/controlled-close-vs-quit-copy` | waiting 阶段有、idle 无；接管态文案与自起态不同 |
+
+四批都不 push、不合并；合并与推送由主线程按 B→C→D→E 顺序做（每批先跑门禁再合）。
+
+**仍然 `BLOCKED-EXTERNAL` / `DEFERRED`**：E9 外部安全评审、剩余 4 方向真机 e2e、生产 PKI pin 下发、
+长稳 30 min 的 RSS 判据裁定。
 
 ### 3.1 历史（2026-11-26 口径，按依赖记录，勿再当"当前"）
 

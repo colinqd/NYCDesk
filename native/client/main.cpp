@@ -31,13 +31,12 @@
 #include <memory>
 #include <string>
 #include <string_view>
-#include <algorithm>
-#include <cmath>
 #include <thread>
 #include <vector>
 
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/percentile.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/common/text.hpp"
 #include "nycdesk/crypto/session_pin.hpp"
@@ -65,26 +64,13 @@ namespace {
 
 using nycdesk::Clock;
 using nycdesk::MakeSpan;
+using nycdesk::PercentileMs;
 using nycdesk::Status;
 using nycdesk::transport::Channel;
 using nycdesk::transport::ChannelState;
 
 // 自检/回放结束后等回声的时间：宿主没开 --echo-input 时也只会多等 1s。
 constexpr std::uint32_t kEchoWaitMs = 1000;
-// 最近秩（nearest-rank）百分位：排序后取 ceil(p/100 * n) - 1。与 client_runner 的口径一致
-// （那边量帧间隔，这边量输入往返），插值会把整数毫秒假装成亚毫秒精度。
-std::uint32_t PercentileMs(std::vector<std::uint32_t> values, double percent) {
-  if (values.empty()) {
-    return 0;
-  }
-  std::sort(values.begin(), values.end());
-  const double rank = percent / 100.0 * static_cast<double>(values.size());
-  std::size_t index = rank <= 0.0 ? 0u : static_cast<std::size_t>(std::ceil(rank)) - 1u;
-  if (index >= values.size()) {
-    index = values.size() - 1u;
-  }
-  return values[index];
-}
 
 // 与 InputPipeline 保持同一口径（common/input/input_pipeline.hpp 的 kAbsoluteNormScale）。
 constexpr std::int32_t kAbsoluteNormScale = 10000;

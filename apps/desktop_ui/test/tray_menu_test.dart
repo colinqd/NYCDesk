@@ -34,4 +34,22 @@ void main() {
     expect(items.map((MenuItem item) => item.label), isNot(contains('设置')));
     expect(items.first.label, '显示主页面');
   });
+
+  test('托盘与被控页说的是同一份动作名（两处说法不许分叉）', () {
+    final List<String?> labels =
+        controlledTrayMenuItems(
+          ControlledPhase.controlling,
+          onShow: () {},
+          onAllow: () {},
+          onDeny: () {},
+          onQuit: () {},
+        ).map((MenuItem item) => item.label).toList();
+
+    expect(labels, contains(kControlledStopLabel));
+    expect(labels, contains(kControlledQuitLabel));
+    expect(labels, contains(controlledStateLine(ControlledPhase.controlling)));
+    // 被控页那格常驻说明引用的就是上面这两个名字；它若自己另起一个词，这条会红。
+    expect(kControlledCloseKeepsRunningNotice, contains(kControlledStopLabel));
+    expect(kControlledCloseKeepsRunningNotice, contains(kControlledQuitLabel));
+  });
 }
