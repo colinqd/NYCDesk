@@ -38,7 +38,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File uninstall-autostart.ps1
 |---|---|
 | 关闭窗口 | 最小化到托盘。**仍在等待/被控**（托盘图标变红点），远端不受影响 |
 | 托盘菜单「退出 NYCDesk（停止被控）」 | 先断开（杀宿主进程），再退出 GUI |
-| 页面上的「一键断开」 | 只结束这一次授权，GUI 继续运行、停在托盘 |
+| 页面上的「断开被控」 | 只结束这一次授权，GUI 继续运行、停在托盘 |
 
 ## 验证口径（本仓库的规矩：没跑过就写 DEFERRED）
 

@@ -38,7 +38,7 @@ List<MenuItem> controlledTrayMenuItems(
     MenuItem.separator(),
     MenuItem(
       key: 'state',
-      label: _stateLabel(phase),
+      label: controlledStateLine(phase),
       disabled: true,
     ),
     MenuItem(
@@ -49,7 +49,7 @@ List<MenuItem> controlledTrayMenuItems(
     ),
     MenuItem(
       key: 'deny',
-      label: '断开被控',
+      label: kControlledStopLabel,
       disabled: !active,
       onClick: (_) => onDeny(),
     ),
@@ -61,11 +61,10 @@ List<MenuItem> controlledTrayMenuItems(
       ),
     MenuItem.separator(),
     // 两个"离开"必须写清区别：关上窗口仍然在托盘里被控，退出才真的停了服务。
-    MenuItem(key: 'quit', label: '退出 NYCDesk（停止被控）', onClick: (_) => onQuit()),
+    // 名字与文字都取自同一份常量（见 kControlledQuitLabel），被控页说的是同一句话。
+    MenuItem(key: 'quit', label: kControlledQuitLabel, onClick: (_) => onQuit()),
   ];
 }
-
-String _stateLabel(ControlledPhase phase) => '当前状态：${controlledPhaseLabel(phase)}';
 
 /// 托盘插件的可注入缝。产品实现只转发给 tray_manager（见 [PluginTraySink]）。
 ///
