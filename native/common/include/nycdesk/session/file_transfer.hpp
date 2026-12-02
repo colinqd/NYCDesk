@@ -152,7 +152,15 @@ struct FileReceivePolicy {
 class PartFileSink {
  public:
   virtual ~PartFileSink() = default;
-  // 打开/创建 path。已存在时保留内容，*size 回填已有字节数（续传起点）。
+  // 打开/创建 path。已存在时**保留内容**，*size 回填打开那一刻的已有字节数。
+  //
+  // 这是续传起点唯一的来源，契约有两条，违反任何一条都会丢用户数据：
+  //   1. 已存在的内容一个字节也不许截掉。*size == 0 只能表示"这个文件确实是空的"，
+  //      不能表示"我没能问出它有多大"。
+  //   2. 失败原因必须分档：NotFound（名字确实不存在且创建失败）/ AccessDenied（没权限）/
+  //      Busy（被别的进程占用，稍后重试可能成功）/ IoError（其余）。
+  //      **绝不允许**把后三档折叠成 Ok（= 0 字节）——那样调用方会从头重下，并把已有的
+  //      进度覆盖掉（NYCD-86：fs::exists 在两条 STL 上都不报错，旧实现正是这么折叠的）。
   virtual Status Open(const std::string& path, std::uint64_t* size) = 0;
   virtual Status Write(ByteSpan data) = 0;
   virtual void Close() = 0;
@@ -166,10 +174,12 @@ std::unique_ptr<PartFileSink> MakeDiskPartFileSink();
 // "对端想写别人家目录"变成"我们帮他挑了个名字"，日志里再也看不出攻击尝试。
 bool IsSafeFileName(std::string_view name);
 
-// 重名后缀：`report.pdf` → `report (1).pdf` → `report (2).pdf`。最多试 9999 次，
-// 之后退回带 transfer_id 的名字（避免无限循环，也让结果可追）。目标必须不存在。
-std::string ResolveUniquePath(const std::string& directory, const std::string& name,
-                              const std::string& transfer_id);
+// 重名后缀（`report.pdf` → `report (1).pdf` → … → 带 transfer_id 的兜底名）与
+// 「目标已存在就换下一个」的落盘动作，在 file_transfer.cpp 内部一次完成。
+//
+// 为什么不再对外暴露"算一个唯一路径"的函数：路径算出来到真正改名之间有窗口，
+// 用户在这个窗口里存一个同名文件就会被静默覆盖（实测输出见 NYCD-86 报告）。
+// 名字是否被占用只能由改名本身回答（见 platform/file_ops.hpp 的 MoveFileNoReplace）。
 
 class FileTransferSender {
  public:
@@ -273,6 +283,8 @@ class FileTransferReceiver {
 
   void Reject(const protocol::FileOffer& offer, protocol::FileRejectReason reason,
               std::string_view detail);
+  // .part 打不开 → 按 status 选拒绝原因（只有 Busy 表示可重试），具体状态进 detail。
+  void RejectOpenFailure(const protocol::FileOffer& offer, Status status);
   void Abort(std::string_view reason);
   void Complete(const protocol::FileDone& done);
   void SendAccept();

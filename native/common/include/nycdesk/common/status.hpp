@@ -32,6 +32,13 @@ enum class Status : std::uint8_t {
   // 但证书文件没跟着带链」。后者重连也不会变好，且**绝不能**退化成比对叶子——
   // 那样一半客户端钉叶子、一半钉中间 CA，两边日志都写 pin 通过，是最难查的假绿。
   ChainIncomplete = 9,
+  // 名字在，但当前用户没有权限（读、写、查属性都算）。**不是 NotFound**：
+  // 把权限错报成「不存在」会让调用方从头重来（续传）或挑另一个名字（覆盖用户文件），
+  // 而用户看到的是「文件不见了」这种与事实相反的提示（NYCD-86 的根因）。
+  AccessDenied = 10,
+  // 目标名字已经被占用。只在「不能覆盖」的语义里出现（落盘改名、建独占文件）：
+  // 调用方应当换下一个候选名，或如实告诉用户重名——**绝不能**退回覆盖。
+  AlreadyExists = 11,
 };
 
 // 稳定的可读名（日志/报告用；不要拿它做逻辑判断）。
@@ -57,6 +64,10 @@ inline const char* StatusName(Status status) noexcept {
       return "PinMismatch";
     case Status::ChainIncomplete:
       return "ChainIncomplete";
+    case Status::AccessDenied:
+      return "AccessDenied";
+    case Status::AlreadyExists:
+      return "AlreadyExists";
   }
   return "Unknown";
 }

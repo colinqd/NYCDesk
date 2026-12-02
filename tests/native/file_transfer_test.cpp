@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "fs_test_support.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/common/crc32c.hpp"
 #include "nycdesk/crypto/sha2.hpp"
@@ -587,3 +588,77 @@ TEST(file_transfer_rejects_when_disabled) {
   CHECK(nycdesk::protocol::DecodeFileReject(replies[0].body, &reject));
   CHECK_EQ(std::string(nycdesk::protocol::FileRejectReasonName(reject.reason)), std::string("Denied"));
 }
+
+// ---------------------------------------------------------------------------
+// 续传文件打不开时的失败原因（NYCD-86）
+// ---------------------------------------------------------------------------
+//
+// 三处旧代码把「打开 .part 失败」折叠成了别的东西：sink 的 Open 一律 IoError、
+// OnOffer 一律以 NoSpace（"空间不足"）拒绝。用户于是去清磁盘，而真正的问题是
+// 权限或「文件正被占用」。这两条用例钉住**原因**与**进度不许丢**：
+//   * .part 打不开时，已有字节必须原地不动（否则下一次续传从头开始）；
+//   * 拒绝原因必须能区分「没权限」（不可重试）与「被占用」（可重试）。
+
+namespace {
+
+// 造一个「已有 10 字节 .part」的下载目录，返回 part 路径。
+std::string MakeResumablePart(const std::string& directory) {
+  std::error_code error;
+  fs::create_directories(fs::u8path(directory), error);
+  const std::string part_path = directory + "/report.txt.part";
+  WriteFile(fs::u8path(part_path), Pattern(10, 0x5A));
+  return part_path;
+}
+
+}  // namespace
+
+TEST(file_transfer_part_open_denied_keeps_resume_progress) {
+  TempDirectory temp("part-denied");
+  const std::string directory = temp.string() + "/recv";
+  const std::string part_path = MakeResumablePart(directory);
+  const std::vector<std::uint8_t> resume = ReadFile(part_path);
+  CHECK_EQ(resume.size(), static_cast<std::size_t>(10));
+  const fs::path source = temp.path() / "report.txt";
+  WriteFile(source, Pattern(4096, 0x22));
+
+  TransferOutcome outcome;
+  {
+    // Windows 上是只读属性（写入被拒），POSIX 上是 0444（open(O_RDWR) 拿 EACCES）。
+    const nycdesk::test::ScopedPermissions locked(fs::u8path(part_path), fs::perms::owner_read);
+    CHECK(locked.ok());
+    outcome = RunTransfer(source.u8string(), directory, nullptr, -1);
+  }
+
+  CHECK(outcome.receive_done);
+  CHECK(!outcome.receive.ok);
+  // 原因要说「访问被拒」，不能说「空间不足」——两者的用户动作完全相反。
+  CHECK(outcome.receive.error.find("AccessDenied") != std::string::npos);
+  CHECK(outcome.receive.error.find("NoSpace") == std::string::npos);
+  // 进度没被截断：一条打开失败的路径绝不允许改写已有内容。
+  CHECK_EQ(ReadFile(part_path), resume);
+}
+
+#if defined(_WIN32)
+TEST(file_transfer_part_open_busy_reports_retryable) {
+  TempDirectory temp("part-busy");
+  const std::string directory = temp.string() + "/recv";
+  const std::string part_path = MakeResumablePart(directory);
+  const fs::path source = temp.path() / "report.txt";
+  WriteFile(source, Pattern(4096, 0x22));
+
+  TransferOutcome outcome;
+  {
+    // 独占句柄 = 「别的进程正在写这个名字」，内核拒绝一切别的打开。
+    const nycdesk::test::ExclusiveFileLock lock(fs::u8path(part_path));
+    CHECK(lock.ok());
+    outcome = RunTransfer(source.u8string(), directory, nullptr, -1);
+  }
+
+  CHECK(outcome.receive_done);
+  CHECK(!outcome.receive.ok);
+  // 被占用是**可重试**的，必须与「没权限」分开：wire 上只有 Busy 这一档表示可重试。
+  CHECK(outcome.receive.error.find("Busy") != std::string::npos);
+  CHECK(outcome.receive.error.find("NoSpace") == std::string::npos);
+  CHECK_EQ(ReadFile(part_path).size(), static_cast<std::size_t>(10));
+}
+#endif
