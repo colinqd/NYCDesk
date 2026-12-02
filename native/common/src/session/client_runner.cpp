@@ -44,6 +44,52 @@ constexpr std::uint32_t kMaxInFlight = 64;
 
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
 
+// Q16 归一化（0..65535 表示 0..1）。四舍五入而不是截断：宿主把 Q16 还原成像素时也做
+// 四舍五入（viewport_crop.cpp 的 Q16ToPixels），两端用同一种舍入，1:1 的矩形才不会
+// 因为差半像素被宿主 even-floor 掉一列 —— 那会让"1:1 命中"变成"少一列的裁剪"。
+std::uint16_t ToQ16(std::uint32_t pixels, std::uint32_t extent) {
+  if (extent == 0) {
+    return 0;
+  }
+  const std::uint64_t scaled =
+      (static_cast<std::uint64_t>(pixels) * 65535ull + extent / 2ull) / extent;
+  return static_cast<std::uint16_t>(scaled > 65535ull ? 65535ull : scaled);
+}
+
+// 一次切换的现场：从发出 viewport 到"本端真的解出新分辨率的帧"的全部事实。
+//
+// 为什么首帧用「尺寸变了」判定：客户端不该复制宿主的裁剪数学（复制一份就等于有两份
+// 判据）；而"分辨率变了"是产品可见的那件事本身。同尺寸换裁剪区（两半屏都是 960x540）
+// 不产生新分辨率，这类切换用 out_frames（解出过 ack 输出尺寸的帧数）判"新计划生效了"。
+// 宿主若根本没换分辨率（没有缩放后端/计划是 Static），两者都会是 0 —— 报「0 个样本」
+// 是诚实结论，"用整帧冒充新分辨率"不是。
+struct ViewportSwitch {
+  std::uint32_t seq{0};
+  std::uint64_t sent_us{0};
+  std::uint32_t rect_index{0};
+  std::uint32_t pre_w{0};  // 发出时本端最后看到的尺寸
+  std::uint32_t pre_h{0};
+  bool ack{false};
+  std::uint32_t out_w{0};
+  std::uint32_t out_h{0};
+  std::uint32_t crop_w{0};
+  std::uint32_t crop_h{0};
+  std::uint32_t src_w{0};
+  std::uint32_t src_h{0};
+  std::string reason;
+  std::uint64_t first_us{0};
+  // 第一条**发出去之后**解出来的帧（不论尺寸变没变）：同尺寸换裁剪区时分辨率不变，
+  // 「首帧新分辨率」这个判据不适用，但「新计划生效后多久有新帧」仍然要说清。
+  std::uint64_t first_after_us{0};
+  std::uint32_t first_w{0};
+  std::uint32_t first_h{0};
+  std::uint32_t frames{0};
+  // 本窗内**尺寸等于 ack 输出尺寸**的帧数：1:1 命中的最后一条证据是"解出来的像素就是
+  // 那个尺寸"，而不是"计划里写了这个尺寸"。ack 未到之前不计（那时还不知道目标）。
+  std::uint32_t out_frames{0};
+  std::uint32_t keyframes{0};  // 本窗内到达的关键帧颗数（与宿主 keyframe_force 对账）
+};
+
 // 「会话已建立」只报一次。
 //
 // 为什么需要一次性（COL-77）：回声循环每拍都 Tick，通道 Open 之后每拍都会经过同一条
@@ -239,6 +285,36 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   session_config.local_role = protocol::Role::Client;
   session_config.auto_active = true;  // 兼容既有 smoke：不发 hello/start
   PeerSession session(channel, clock, session_config);
+
+  // ---- 可视区切换驱动（schema_rev 22 验收）----
+  //
+  // 一次切换的全部事实都对齐到同一个 seq：发出去的时刻、宿主 ack 的裁剪/输出、
+  // 本端第一帧新分辨率的解码时刻、本窗内到达的关键帧颗数。三件事分开记的话，
+  // "一次切换两颗 IDR"会被摊到两个窗口里，看起来永远是 1。
+  std::uint32_t vp_seq = 0;
+  std::uint32_t vp_sent = 0;
+  bool vp_open = false;
+  bool vp_finished = false;
+  std::uint64_t vp_last_sent_ms = 0;
+  std::uint32_t vp_last_w = 0;
+  std::uint32_t vp_last_h = 0;
+  bool vp_has_frame = false;
+  ViewportSwitch vp_switch;
+  if (config.viewport.enabled) {
+    session.SetViewportAckHandler([&vp_switch](const protocol::ViewportAck& ack) {
+      if (vp_switch.seq != ack.seq || vp_switch.ack) {
+        return;  // 过期 ack（手势期连发时顺序不保证）
+      }
+      vp_switch.ack = true;
+      vp_switch.out_w = ack.out_width;
+      vp_switch.out_h = ack.out_height;
+      vp_switch.crop_w = ack.crop_w;
+      vp_switch.crop_h = ack.crop_h;
+      vp_switch.src_w = ack.source_width;
+      vp_switch.src_h = ack.source_height;
+      vp_switch.reason = std::string(protocol::ViewportReasonName(ack.reason));
+    });
+  }
   // 注入统计转给上层（Q1）。不挂载时整条分支空跑，CLI/一次性会话行为不变。
   if (config.on_input_stats) {
     session.SetInputStatsHandler([&config](const protocol::InputStats& stats) {
@@ -375,7 +451,37 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
 
   // frames > 0 时按帧数收满即停；只有 receive_sec > 0 时按时长收（E6 长稳）。
   const bool has_frame_target = config.frames > 0;
-  const auto drain_decoded = [&]() {
+
+  // 每解码出一帧就喂一次可视区样本。keyframe 是该帧所在包的关键帧标志：客户端拿它
+  // 数「这次切换到底来了几颗 IDR」，与宿主 stdout 的 `keyframe_force reason=Viewport`
+  // 两个独立来源对账（只看一侧会把"编码器没听"和"客户端没收到"混成同一件事）。
+  const auto note_viewport_frame = [&](std::uint32_t frame_width, std::uint32_t frame_height,
+                                       bool keyframe) {
+    vp_last_w = frame_width;
+    vp_last_h = frame_height;
+    vp_has_frame = true;
+    if (!vp_open) {
+      return;
+    }
+    ++vp_switch.frames;
+    if (vp_switch.ack && frame_width == vp_switch.out_w && frame_height == vp_switch.out_h) {
+      ++vp_switch.out_frames;
+    }
+    if (vp_switch.first_after_us == 0) {
+      vp_switch.first_after_us = clock.NowUs();
+    }
+    if (keyframe) {
+      ++vp_switch.keyframes;
+    }
+    if (vp_switch.first_us == 0 &&
+        (frame_width != vp_switch.pre_w || frame_height != vp_switch.pre_h)) {
+      vp_switch.first_us = clock.NowUs();
+      vp_switch.first_w = frame_width;
+      vp_switch.first_h = frame_height;
+    }
+  };
+
+  const auto drain_decoded = [&](bool keyframe) {
     for (;;) {
       media::DecodedFrame frame{};
       const Status taken = decoder.TakeFrame(&frame);
@@ -385,6 +491,9 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       if (!IsOk(taken)) {
         ++decode_errors;
         break;
+      }
+      if (config.viewport.enabled) {
+        note_viewport_frame(frame.width, frame.height, keyframe);
       }
       // 可选帧落地回调：在落盘/质量比较之前把这一帧交给上层（如 FFI 共享纹理）。
       // 回调异常不得穿透会话线程；未设置时零开销（只有一个 std::function 判空）。
@@ -515,7 +624,116 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     }
   }
 
-  while (!has_frame_target || frames_done < config.frames) {
+  // ---- 可视区切换的节拍与逐窗收口（schema_rev 22）----
+  //
+  // 先 close 再 send：一个窗口的定义是「从上一次发出 viewport 到下一次发出」，
+  // 这样"一次切换几颗 IDR"里的"一次"不会有歧义。最后一窗在 repeat 条发完之后再
+  // 观察满一个 interval 才收口，否则最后一条永远没有测量结果。
+  const auto close_viewport_window = [&]() {
+    if (!vp_open) {
+      return;
+    }
+    const std::uint64_t latency_us =
+        vp_switch.first_us == 0 || vp_switch.first_us < vp_switch.sent_us
+            ? 0
+            : vp_switch.first_us - vp_switch.sent_us;
+    std::printf(
+        "viewport_switch seq=%u rect=%u sent_us=%llu pre=%ux%u ack=%d out=%ux%u crop=%ux%u "
+        "src=%ux%u reason=%s latency_ms=%llu first=%ux%u first_after_ms=%llu frames=%u "
+        "out_frames=%u keyframes=%u\n",
+        static_cast<unsigned>(vp_switch.seq), static_cast<unsigned>(vp_switch.rect_index),
+        static_cast<unsigned long long>(vp_switch.sent_us),
+        static_cast<unsigned>(vp_switch.pre_w), static_cast<unsigned>(vp_switch.pre_h),
+        vp_switch.ack ? 1 : 0, static_cast<unsigned>(vp_switch.out_w),
+        static_cast<unsigned>(vp_switch.out_h), static_cast<unsigned>(vp_switch.crop_w),
+        static_cast<unsigned>(vp_switch.crop_h), static_cast<unsigned>(vp_switch.src_w),
+        static_cast<unsigned>(vp_switch.src_h),
+        vp_switch.reason.empty() ? "none" : vp_switch.reason.c_str(),
+        static_cast<unsigned long long>(latency_us / 1000ull),
+        static_cast<unsigned>(vp_switch.first_w), static_cast<unsigned>(vp_switch.first_h),
+        static_cast<unsigned long long>(vp_switch.first_after_us == 0 ||
+                                                vp_switch.first_after_us < vp_switch.sent_us
+                                            ? 0
+                                            : (vp_switch.first_after_us - vp_switch.sent_us) / 1000ull),
+        static_cast<unsigned>(vp_switch.frames), static_cast<unsigned>(vp_switch.out_frames),
+        static_cast<unsigned>(vp_switch.keyframes));
+    std::fflush(stdout);
+    vp_open = false;
+  };
+
+  // 发一条 viewport：矩形按 repeat 轮循环取，seq 单调递增（宿主用它丢过期 ack）。
+  // 归一化用 Q16 定点、四舍五入，与宿主还原像素的舍入同向 —— 差半像素会被宿主的
+  // 偶数对齐吃掉一列，1:1 就不再是 1:1。
+  const auto send_viewport = [&]() -> Status {
+    if (config.viewport.rects.empty()) {
+      return Status::InvalidArgument;
+    }
+    const std::size_t index = static_cast<std::size_t>(vp_sent) % config.viewport.rects.size();
+    const ViewportProbe::Rect& rect = config.viewport.rects[index];
+    protocol::Viewport viewport{};
+    viewport.seq = ++vp_seq;
+    viewport.left = ToQ16(rect.x, config.viewport.source_width);
+    viewport.top = ToQ16(rect.y, config.viewport.source_height);
+    viewport.width = ToQ16(rect.width, config.viewport.source_width);
+    viewport.height = ToQ16(rect.height, config.viewport.source_height);
+    // device_px_* 缺省时按 scale 推算：1.0 = 1:1（可视区多少像素就编多少像素），
+    // 2.0 = 每个源像素铺成 2x2 设备像素。它是「要多少像素」的唯一来源，
+    // 归一化矩形只说"哪一块"，两者同时给才能表达"同一块区域、不同清晰度档"。
+    viewport.device_px_width = static_cast<std::uint16_t>(
+        config.viewport.device_px_width != 0
+            ? config.viewport.device_px_width
+            : static_cast<std::uint32_t>(static_cast<double>(rect.width) * config.viewport.scale));
+    viewport.device_px_height = static_cast<std::uint16_t>(
+        config.viewport.device_px_height != 0
+            ? config.viewport.device_px_height
+            : static_cast<std::uint32_t>(static_cast<double>(rect.height) * config.viewport.scale));
+    viewport.scale = static_cast<float>(config.viewport.scale);
+
+    vp_switch = ViewportSwitch{};
+    vp_switch.seq = viewport.seq;
+    vp_switch.rect_index = static_cast<std::uint32_t>(index);
+    vp_switch.sent_us = clock.NowUs();
+    vp_switch.pre_w = vp_has_frame ? vp_last_w : 0;
+    vp_switch.pre_h = vp_has_frame ? vp_last_h : 0;
+    vp_switch.reason.clear();
+
+    const Status sent = session.SendViewport(viewport);
+    if (!IsOk(sent)) {
+      std::fprintf(stderr, "client: session.viewport 发送失败（%s）\n", StatusName(sent));
+      return sent;
+    }
+    vp_open = true;
+    ++vp_sent;
+    vp_last_sent_ms = NowMs(clock);
+    std::printf("viewport_sent seq=%u rect=%u q16=%u,%u,%u,%u device=%ux%u scale=%.2f\n",
+                static_cast<unsigned>(viewport.seq), static_cast<unsigned>(index),
+                static_cast<unsigned>(viewport.left), static_cast<unsigned>(viewport.top),
+                static_cast<unsigned>(viewport.width), static_cast<unsigned>(viewport.height),
+                static_cast<unsigned>(viewport.device_px_width),
+                static_cast<unsigned>(viewport.device_px_height), config.viewport.scale);
+    std::fflush(stdout);
+    return Status::Ok;
+  };
+
+  if (config.viewport.enabled) {
+    std::printf(
+        "viewport_probe source=%ux%u rects=%u scale=%.2f repeat=%u interval_ms=%u settle_ms=%u "
+        "device=%ux%u kbps=%u fps=%u\n",
+        static_cast<unsigned>(config.viewport.source_width),
+        static_cast<unsigned>(config.viewport.source_height),
+        static_cast<unsigned>(config.viewport.rects.size()), config.viewport.scale,
+        static_cast<unsigned>(config.viewport.repeat),
+        static_cast<unsigned>(config.viewport.interval_ms),
+        static_cast<unsigned>(config.viewport.settle_ms),
+        static_cast<unsigned>(config.viewport.device_px_width),
+        static_cast<unsigned>(config.viewport.device_px_height),
+        static_cast<unsigned>(config.viewport.bitrate_kbps),
+        static_cast<unsigned>(config.viewport.fps));
+    std::fflush(stdout);
+  }
+
+  while ((!has_frame_target || frames_done < config.frames) &&
+         (!config.viewport.enabled || !vp_finished)) {
     const std::uint64_t now_ms = NowMs(clock);
     {
       // 空闲累计：相邻两帧之间超过 100ms 的那部分算空闲。100ms 远大于任何正常帧间隔
@@ -624,6 +842,37 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       (void)session.SendVideoFeedback(feedback);
     }
 
+
+    // ---- 可视区切换（schema_rev 22）----
+    if (config.viewport.enabled && !vp_finished) {
+      const std::uint32_t repeat = config.viewport.repeat == 0 ? 1u : config.viewport.repeat;
+      const std::uint32_t interval =
+          config.viewport.interval_ms == 0 ? 1000u : config.viewport.interval_ms;
+      // 预热判据是「已经真的解出 3 帧」而不是「等够了时间」：旧分辨率不是猜出来的，
+      // 是前一帧的实测尺寸；没有基线帧时任何一帧都会被误判成"新分辨率"。
+      const bool warmed = frames_done >= 3 &&
+                          now_ms >= start_ms + static_cast<std::uint64_t>(config.viewport.settle_ms);
+      if (warmed && vp_sent < repeat) {
+        const std::uint64_t due_ms =
+            start_ms + static_cast<std::uint64_t>(config.viewport.settle_ms) +
+            static_cast<std::uint64_t>(vp_sent) * interval;
+        if (now_ms >= due_ms) {
+          close_viewport_window();
+          const Status sent = send_viewport();
+          if (!IsOk(sent)) {
+            // 通道坏了：收工。不要在发送失败里继续排下一拍 —— 那会把"链路断了"
+            // 表现成"每次切换都没测到"，报告里分不清是产品问题还是本端没发出去。
+            vp_finished = true;
+          }
+        }
+      } else if (warmed && vp_sent >= repeat && vp_open && vp_last_sent_ms != 0 &&
+                 now_ms >= vp_last_sent_ms + interval) {
+        // 最后一条发完之后再观察满一个 interval：每窗观测长度一致，否则最后一条的
+        // IDR 计数窗口被截短，p95 会系统性偏好。
+        close_viewport_window();
+        vp_finished = true;
+      }
+    }
 
     (void)session.Pump();
 
@@ -750,7 +999,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       }
       Status decoded_status = decoder.Decode(annexb, pts_us);
       for (int retry = 0; decoded_status == Status::Busy && retry < 100; ++retry) {
-        drain_decoded();
+        drain_decoded(trace_keyframe != 0);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         decoded_status = decoder.Decode(annexb, pts_us);
       }
@@ -768,7 +1017,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         ++decode_errors;
         continue;
       }
-      drain_decoded();
+      drain_decoded(trace_keyframe != 0);
       if (config.trace_frames) {
         // t_us 是会话内相对时刻（SteadyClock 刻度），只用于与同一条 stdout 上的其它行
         // 相互对齐；跨进程对齐由采样脚本按收行时刻打的时间戳负责。
@@ -799,6 +1048,10 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
+
+  // 循环退出时若还有未收口的切换窗（例如被 --receive-sec 预算截断），
+  // 仍然打印它 —— 一条"没测到首帧"的样本要留在报告里，不能被静默丢掉。
+  close_viewport_window();
 
   // 主动关摄像头：被控端的设备是独占资源，客户端退出必须让它立刻释放。
   if (camera_streaming && !camera_last_state.camera_id.empty()) {
@@ -831,7 +1084,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
 
   // Flush 可能再吐出一帧（MF 的 1 帧延迟），别把它丢掉。
   if (IsOk(decoder.Flush())) {
-    drain_decoded();
+    drain_decoded(false);
   }
 
   const std::uint64_t elapsed_ms = NowMs(clock) - start_ms;

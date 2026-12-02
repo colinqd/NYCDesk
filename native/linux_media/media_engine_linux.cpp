@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "encoder_openh264.hpp"
+#include "frame_scaler_cpu.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "platform_caps.hpp"
@@ -32,6 +33,9 @@ constexpr std::size_t kRateRingSize = 120;  // 120 帧 > 1s@60fps，够覆盖统
 
 struct LinuxMediaEngine::Impl {
   Impl() : ladder_policy() {}
+
+  // 缩放后端：X11 没有「拷一块矩形并重采样」的等价调用，所以这里自己做（见头文件）。
+  media::CpuFrameScaler scaler;
 
   X11CaptureBackend capture;
   // 注入后端与捕获各自持一条 X 连接：Xlib 的连接不是线程安全的，两条连接让
@@ -443,6 +447,10 @@ Status LinuxMediaEngine::SetTargetBitrate(std::uint32_t kbps) {
     state.encoder_config.max_bitrate_kbps = kbps * 3u / 2u;
   }
   return changed;
+}
+
+media::FrameScaler* LinuxMediaEngine::scaler() {
+  return impl_ == nullptr ? nullptr : &impl_->scaler;
 }
 
 media::VideoEncoder* LinuxMediaEngine::encoder() const noexcept {

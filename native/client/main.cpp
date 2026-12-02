@@ -163,6 +163,18 @@ void PrintUsage() {
       "  --save-frame <path>    把收到的第一帧写成 BMP\n"
       "  --save-frame-last      改为保存最后一帧（配合 --save-frame）\n"
       "  --reference-bmp <path> 与解码帧比较并打印 video_quality\n"
+      "  --viewport-source <W>x<H>     采集帧尺寸（可视区归一化的基准；--viewport-rect 必填）\n"
+      "  --viewport-rect <X,Y,W,H>     可视区矩形（采集帧像素，可重复给多个，按 repeat 轮循环）\n"
+      "  --viewport-scale <倍数>       本端缩放倍数（1.0 = 1:1，默认 1.0）\n"
+      "  --viewport-device-px <W>x<H>  可视区在本端设备上的像素尺寸（默认 = 矩形 × scale）\n"
+      "  --viewport-repeat <N>         上面那组矩形循环几轮（默认 1）\n"
+      "  --viewport-interval-ms <ms>   两次切换的间隔（默认 1000，最小 200）\n"
+      "  --viewport-settle-ms <ms>     第一次切换前的预热（默认 1500；不足 3 帧不发）\n"
+      "  --bitrate-kbps <kbps>        目标码率（只写进 viewport_probe 行；真正生效的码率由宿主\n"
+      "                         --bitrate 决定，会话中的 session.config 不重配编码器）\n"
+      "  --fps <fps>                  目标帧率（同上，由宿主 --fps 决定）\n"
+      "                         视口模式对每次切换打印 viewport_sent / viewport_switch 两行：\n"
+      "                         首帧延迟、本窗关键帧颗数、ack 的裁剪/输出与 1:1 判据都在后者。\n"
       "  --help                 显示本帮助\n");
 }
 
@@ -1088,6 +1100,95 @@ int main(int argc, char** argv) {
       config.save_camera_frame = argv[++index];
       continue;
     }
+    // ---- 可视区（schema_rev 22）----
+    //
+    // 这几条是「能发 session.viewport 的客户端」的最小参数集：源分辨率（归一化基准）、
+    // 可视区矩形（采集帧像素）、本地缩放、目标码率/fps（写进测量行，由宿主实际执行）、
+    // 重复次数（同一组矩形循环几轮）。故意用**像素**而不是归一化给用户填：
+    // 归一化是 wire 口径，人手算 0.41666 只会错；转换在发送前一处完成。
+    if (std::strcmp(flag, "--viewport-source") == 0 && index + 1 < argc) {
+      unsigned width = 0;
+      unsigned height = 0;
+      if (std::sscanf(argv[index + 1], "%ux%u", &width, &height) != 2 || width < 16 ||
+          height < 16 || width > 7680 || height > 4320) {
+        std::fprintf(stderr, "--viewport-source 需要 <W>x<H>（16..7680 / 16..4320），收到: %s\n",
+                     argv[index + 1]);
+        return 2;
+      }
+      ++index;
+      config.viewport.source_width = width;
+      config.viewport.source_height = height;
+      continue;
+    }
+    if (std::strcmp(flag, "--viewport-rect") == 0 && index + 1 < argc) {
+      unsigned x = 0;
+      unsigned y = 0;
+      unsigned width = 0;
+      unsigned height = 0;
+      if (std::sscanf(argv[index + 1], "%u,%u,%u,%u", &x, &y, &width, &height) != 4 ||
+          width < 2 || height < 2) {
+        std::fprintf(stderr,
+                     "--viewport-rect 需要 X,Y,W,H（采集帧像素，宽高 ≥2），收到: %s\n",
+                     argv[index + 1]);
+        return 2;
+      }
+      ++index;
+      nycdesk::session::ViewportProbe::Rect rect{};
+      rect.x = x;
+      rect.y = y;
+      rect.width = width;
+      rect.height = height;
+      config.viewport.rects.push_back(rect);
+      config.viewport.enabled = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--viewport-scale") == 0 && index + 1 < argc) {
+      const double scale = std::strtod(argv[++index], nullptr);
+      if (!(scale > 0.0) || scale > 16.0) {
+        std::fprintf(stderr, "--viewport-scale 需要 (0, 16] 之间的倍数，收到: %s\n", argv[index]);
+        return 2;
+      }
+      config.viewport.scale = scale;
+      continue;
+    }
+    if (std::strcmp(flag, "--viewport-device-px") == 0 && index + 1 < argc) {
+      unsigned width = 0;
+      unsigned height = 0;
+      if (std::sscanf(argv[index + 1], "%ux%u", &width, &height) != 2 || width < 16 ||
+          height < 16 || width > 7680 || height > 4320) {
+        std::fprintf(stderr, "--viewport-device-px 需要 <W>x<H>（16..7680 / 16..4320），收到: %s\n",
+                     argv[index + 1]);
+        return 2;
+      }
+      ++index;
+      config.viewport.device_px_width = width;
+      config.viewport.device_px_height = height;
+      continue;
+    }
+    if (std::strcmp(flag, "--viewport-repeat") == 0 && index + 1 < argc) {
+      config.viewport.repeat =
+          static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--viewport-interval-ms") == 0 && index + 1 < argc) {
+      config.viewport.interval_ms =
+          static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--viewport-settle-ms") == 0 && index + 1 < argc) {
+      config.viewport.settle_ms =
+          static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--bitrate-kbps") == 0 && index + 1 < argc) {
+      config.viewport.bitrate_kbps =
+          static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    if (std::strcmp(flag, "--fps") == 0 && index + 1 < argc) {
+      config.viewport.fps = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);
     return 2;
   }
@@ -1438,6 +1539,47 @@ int main(int argc, char** argv) {
   if (keyframe_selftest && input_requested) {
     std::fprintf(stderr, "--keyframe-selftest 与输入回放/自检模式不能同时使用\n");
     return 2;
+  }
+  // 可视区模式：校验与预算。
+  //
+  // 为什么在这里（连接之前）就把非法参数拒掉：一次错误的矩形在线上表现为"宿主裁到了
+  // 另一块"，事后只能靠 ack 里的 crop_* 反推，而那时候测量数字已经采到了。
+  if (config.viewport.enabled) {
+    if (keyframe_selftest || input_requested) {
+      std::fprintf(stderr, "--viewport-* 与 --keyframe-selftest/输入回放不能同时使用\n");
+      return 2;
+    }
+    if (config.viewport.source_width == 0 || config.viewport.source_height == 0) {
+      std::fprintf(stderr, "--viewport-rect 需要配合 --viewport-source <W>x<H>（采集帧尺寸）\n");
+      return 2;
+    }
+    if (config.viewport.repeat == 0) {
+      config.viewport.repeat = 1;
+    }
+    if (config.viewport.interval_ms < 200) {
+      std::fprintf(stderr, "--viewport-interval-ms 至少 200（一窗要装得下至少一个 GOP 片段）\n");
+      return 2;
+    }
+    for (const nycdesk::session::ViewportProbe::Rect& rect : config.viewport.rects) {
+      if (rect.x + rect.width > config.viewport.source_width ||
+          rect.y + rect.height > config.viewport.source_height) {
+        std::fprintf(stderr,
+                     "--viewport-rect %u,%u,%u,%u 越界（源 %ux%u）；"
+                     "矩形必须在采集帧之内，宿主会按越界反推，测到的就不是你填的那一块\n",
+                     static_cast<unsigned>(rect.x), static_cast<unsigned>(rect.y),
+                     static_cast<unsigned>(rect.width), static_cast<unsigned>(rect.height),
+                     static_cast<unsigned>(config.viewport.source_width),
+                     static_cast<unsigned>(config.viewport.source_height));
+        return 2;
+      }
+    }
+    // 视口模式是「收视频」的一种：给它一个够长的预算，别让 --receive-sec 的默认 0
+    // 落到 timeout_ms 那条更短的预算上（一次完整测量 = 预热 + N 轮 + 收尾观察）。
+    const std::uint64_t budget_ms = static_cast<std::uint64_t>(config.viewport.settle_ms) +
+                                    static_cast<std::uint64_t>(config.viewport.repeat) *
+                                        static_cast<std::uint64_t>(config.viewport.interval_ms) +
+                                    3000ull;
+    config.receive_sec = static_cast<std::uint32_t>((budget_ms + 999ull) / 1000ull);
   }
   auto run_session = [&]() -> Status {
     return keyframe_selftest ? RunKeyframeSelftest(config)

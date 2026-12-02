@@ -230,6 +230,8 @@ if(NYCDESK_LINUX_CAPTURE)
     # 「需要第三方开发包」的那一半；transport 级必须保持零依赖。
     encoder_openh264.cpp
     media_engine_linux.cpp
+    # 降规格 / 可视区裁剪：X11 没有 GDI StretchDIBits 的等价调用，缩放在本层用 CPU 做。
+    frame_scaler_cpu.cpp
     # 帧时间戳、色彩转换、判黑与级别名都来自 common（见上面 NYCDESK_LINUX_CAPTURE_COMMON）。
     ${NYCDESK_LINUX_CAPTURE_COMMON}
     # 主控端一侧：软件 H.264 解码、CPU 渲染器、本地输入采集（后者如实 NotSupported）。
@@ -281,6 +283,7 @@ if(NYCDESK_LINUX_CAPTURE)
     tests/viewer_cpu_test.cpp
     tests/h264_encoder_test.cpp
     tests/media_engine_test.cpp
+    tests/frame_scaler_cpu_test.cpp
     ${NYCDESK_TEST_DIR}/socket_loopback_test.cpp
     tests/x11_test_env.cpp
   )
@@ -311,6 +314,8 @@ if(NYCDESK_LINUX_CAPTURE)
   # W3.4：h264_encoder 不需要 X（合成输入），media_engine 需要活的 X server。
   add_test(NAME h264_encoder COMMAND linux_media_capture_tests --filter=h264_encoder)
   add_test(NAME media_engine COMMAND linux_media_capture_tests --filter=media_engine)
+  # frame_scaler_cpu：纯 CPU 合成输入，不需要 X server（1:1 直出的逐字节正确性在这里守）。
+  add_test(NAME frame_scaler_cpu COMMAND linux_media_capture_tests --filter=frame_scaler_cpu)
   add_test(NAME linux_media_capture_all_suites COMMAND linux_media_capture_tests)
 
   message(STATUS "linux_media/capture: X11 ${X11_INCLUDE_DIR} / libva ${NYCDESK_LIBVA_VERSION}")

@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/protocol_gen.hpp"
@@ -241,6 +242,45 @@ class DisplayTarget {
   bool pending_{false};
 };
 
+// 可视区切换的主动驱动（schema_rev 22 的验收入口）。
+//
+// 为什么放在 client runner 而不是另写一个「测量程序」：首帧延迟、单次切换的 IDR 颗数、
+// 1:1 命中三件事都只能在本端**解码之后**才成立（收到字节 ≠ 画出新分辨率的像素）。一个
+// 旁路程序要么复制一条收帧/解码链路（那就是第二套实现，测的也不是产品路径），要么只能
+// 量到"发出去"为止 —— 后者正是本轮之前只有代码保证、没有数字的原因。
+//
+// 语义：以 settle_ms 预热（先让基线帧流起来，否则第一次切换没有"旧分辨率"可对比），
+// 然后按 interval_ms 的节拍依次发 rects 里的矩形，循环 repeat 轮；每一轮结束打印一行
+// `viewport_switch`（sent/ack/首帧新分辨率/本窗关键帧数），供脚本取中位数与 p95。
+struct ViewportProbe {
+  bool enabled{false};
+  // 采集帧尺寸：归一化坐标的基准。必须与宿主实际采集尺寸一致，否则矩形会整体偏移。
+  std::uint32_t source_width{0};
+  std::uint32_t source_height{0};
+  // 可视区矩形（**采集帧像素**）。空 = 参数错误（调用方应在 CLI 层就拒绝）。
+  struct Rect {
+    std::uint32_t x{0};
+    std::uint32_t y{0};
+    std::uint32_t width{0};
+    std::uint32_t height{0};
+  };
+  std::vector<Rect> rects;
+  // 本地缩放倍数（1.0 = 1:1）。只影响 device_px_* 的推算，与宿主判据同口径。
+  double scale{1.0};
+  // 可视区在本端设备上的像素尺寸（0 = 按 scale 推算）。1:1 命中要求它等于矩形像素。
+  std::uint32_t device_px_width{0};
+  std::uint32_t device_px_height{0};
+  std::uint32_t repeat{1};
+  std::uint32_t interval_ms{1000};
+  std::uint32_t settle_ms{1500};
+  // 目标码率 / fps：只写进 `viewport_probe` 那一行，用来把"这次测量按哪一档跑"和数字
+  // 钉在同一条日志里。实际编码档位由宿主 --bitrate/--fps 决定 —— 会话中的 session.config
+  // 在宿主侧只做能力校验、不重配编码器，发过去只会多一条无消费者的消息（而且能力未探测时
+  // 宿主会回 CAPABILITY_UNSUPPORTED，那会把会话当 bye 关掉，见报告 §5）。
+  std::uint32_t bitrate_kbps{0};
+  std::uint32_t fps{0};
+};
+
 struct ClientConfig {
   transport::Endpoint endpoint{};
   transport::ChannelConfig channel;
@@ -280,6 +320,10 @@ struct ClientConfig {
   bool save_frame_last{false};
   // 非空时与解码帧逐帧比较，打印 video_quality。
   std::string reference_bmp;
+
+  // 可视区切换驱动与验收测量（schema_rev 22）。enabled=false 时整段不进，
+  // 既有 CLI/FFI 行为逐字节不变。
+  ViewportProbe viewport;
 
   // 日志关联标识（如信令分配/客户端生成的会话号）。运行器只把它的 SHA-256 摘要
   // 写进结构化日志，原文既不落盘也不进摘要行（P2-B2）。

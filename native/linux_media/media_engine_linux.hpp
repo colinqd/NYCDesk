@@ -50,6 +50,9 @@ class LinuxMediaEngine final : public media::MediaEngine, public media::CaptureB
   media::InputBackend& input() override;
   media::EncoderCaps QueryCaps() const override;
   Status RequestKeyframe(media::KeyframeReason reason) override;
+  // 降规格 / 可视区裁剪的 Linux 实现（frame_scaler_cpu）。不返回 nullptr 是**语义**：
+  // 返回 nullptr 会让会话层把 plan 算完却不应用，于是 ack 报 out=960x540 而实际发整帧。
+  media::FrameScaler* scaler() override;
   media::MediaStats Stats() const override;
 
   // ---- media::CaptureBackend（capture() 返回的就是本对象）----
