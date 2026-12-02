@@ -659,19 +659,41 @@ class SessionClient(
      *     **有优先权**：队列满时先挤掉最旧的一条输入；连输入都没有（= 写线程真卡在 socket
      *     上）才等，等到 [controlEnqueueTimeoutMs] 就按"通道已坏"报错，绝不静默丢。
      *
+     * **链路已死时（已 close / 写线程已异常退出）两类帧的出路不同**，这是同一条纪律的另一半：
+     *
+     *   * 输入帧**静默丢弃**。一次鼠标移动/按键落到死连接上没有任何语义，而链路真的断了，
+     *     读循环会立刻感知并结束会话——用户不会因此不知道发生了什么。抛出去只会让一次
+     *     收尾途中的手势把 App 打死在 UI 线程上（`emitViewport`/`sendPoint` 这些调用点
+     *     没有、也不该有统一的异常出口）。
+     *   * 控制帧**照旧抛 `IOException`**。丢一条就是"用户以为锁上了、其实没锁"，必须让
+     *     调用方看见；`MainActivity` 那几处因此统一走 `sendControl {}`，catch 之后显示
+     *     错误并结束会话。
+     *
      * 顺序性：单一队列 + 单一线程写，FIFO 与以前"抢同一把锁"的效果一致（以前也是按抢锁
      * 顺序落地），不会出现同一批帧的先后被重排成对端判 stale 的样子。
+     *
+     * @return true = 已入队；false = 输入帧被丢弃（队列满或链路已死）。控制帧要么入队，
+     *   要么抛 `IOException`，不存在"悄悄没了"。
      */
-    private fun enqueue(payload: ByteArray, control: Boolean, label: String) {
+    private fun enqueue(payload: ByteArray, control: Boolean, label: String): Boolean {
         writeLock.lock()
         try {
-            if (writerClosed) throw IOException("会话已关闭，未发送 $label")
-            writerFailure?.let { throw IOException("会话写通道已断开（${it.message}），未发送 $label") }
+            if (writerClosed || writerFailure != null) {
+                if (!control) {
+                    inputFramesDropped++
+                    return false
+                }
+                throw IOException(if (writerClosed) {
+                    "会话已关闭，未发送 $label"
+                } else {
+                    "会话写通道已断开（${writerFailure?.message}），未发送 $label"
+                })
+            }
             ensureWriterLocked()
             if (writeQueue.size >= WRITE_QUEUE_CAPACITY && !evictOldestInputLocked()) {
                 if (!control) {
                     inputFramesDropped++
-                    return
+                    return false
                 }
                 if (!awaitQueueSpaceLocked()) {
                     throw IOException("写队列拥塞（$WRITE_QUEUE_CAPACITY 帧全是控制帧），$label 未发送")
@@ -680,6 +702,7 @@ class SessionClient(
             }
             writeQueue.addLast(QueuedFrame(payload, control, label))
             frameQueued.signal()
+            return true
         } finally {
             writeLock.unlock()
         }
@@ -1035,8 +1058,11 @@ class SessionClient(
      * 「已发送」读数，而真实的写结果由写线程的失败状态反映（失败后每次入队都报错）。
      */
     private fun send(json: String) {
-        enqueue(json.toByteArray(StandardCharsets.UTF_8), control = false, label = "input")
-        sentValue.incrementAndGet()
+        // 只数真正入队的：被丢弃的输入帧如果也算"已发送"，界面那个读数会在弱网里虚高，
+        // 而它正是用户判断"我的手势到底有没有出去"的唯一依据。
+        if (enqueue(json.toByteArray(StandardCharsets.UTF_8), control = false, label = "input")) {
+            sentValue.incrementAndGet()
+        }
     }
 
     // ---------- SRP-6a 会话握手（可选，仅对端开启 --require-code 时使用）----------

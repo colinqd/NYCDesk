@@ -196,7 +196,7 @@ class SessionClientWriteThreadTest {
     }
 
     @Test
-    fun writeFailureIsReportedToProducersInsteadOfBlockingForever() {
+    fun writeFailureIsReportedToControlSendersInsteadOfBlockingForever() {
         val failing = object : OutputStream() {
             override fun write(b: Int) = throw IOException("boom")
             override fun write(b: ByteArray, off: Int, len: Int) = throw IOException("boom")
@@ -204,10 +204,11 @@ class SessionClientWriteThreadTest {
         val client = clientWith(failing)
         try {
             client.sendText("m0")
-            // 写线程已经死了：之后的发送必须立刻拿到 IOException，而不是排进一个没人收的队列。
-            waitUntil("写失败传播到调用方") {
+            // 写线程已经死了：**控制帧**必须立刻拿到 IOException，而不是排进一个没人收的队列。
+            // 输入帧相反 —— 见下一条用例，它们静默丢弃。
+            waitUntil("写失败传播到控制帧调用方") {
                 try {
-                    client.sendText("m1")
+                    client.requestKeyframe()
                     false
                 } catch (e: IOException) {
                     e.message!!.contains("已断开")
@@ -215,6 +216,54 @@ class SessionClientWriteThreadTest {
             }
         } finally {
             client.close()
+        }
+    }
+
+    /**
+     * 链路已死时，**输入帧不许抛、也不许碰 socket**。
+     *
+     * 真机形态：收尾途中的一次手势（`emitViewport` / `sendPoint` / `sendWheel`）撞上刚断的
+     * 连接。这些调用点在 UI 线程上，没有、也不该有统一的异常出口——抛出去就是一次闪退，
+     * 而一次鼠标移动落到死连接上本来就没有语义。读循环会自己感知断链并结束会话。
+     */
+    @Test
+    fun inputFramesOnDeadLinkAreDroppedWithoutThrowingOrWriting() {
+        val out = RecordingOutput()
+        val client = clientWith(out)
+        client.sendText("m0")
+        waitUntil("第一条输入帧落到写线程上") { out.payloads.size == 1 }
+        client.close()
+        val writesAfterClose = out.payloads.size
+        val sentBefore = client.sentCount
+
+        // 从"主线程"发一批输入：一条都不许抛。
+        val main = thread(name = "main") {
+            client.sendText("m1")
+            client.sendRelease()
+            client.sendPoint(com.nycdesk.app.input.NormalizedPoint(5000, 5000))
+            client.sendWheel(120)
+        }
+        main.join(5_000)
+        assertFalse("链路已死时输入帧入队不许阻塞，更不许抛", main.isAlive)
+        assertEquals("链路已死之后不许再有任何字节被写出", writesAfterClose, out.payloads.size)
+        assertEquals("被丢弃的输入帧不能算进「已发送」读数", sentBefore, client.sentCount)
+        assertEquals("四条输入全部记成丢弃", 4, client.droppedInputFrames)
+    }
+
+    /** 同一时刻、同一条死链路：控制帧必须抛，并且消息要能直接摆给用户看。 */
+    @Test
+    fun controlFramesOnDeadLinkStillThrowWithAnActionableMessage() {
+        val out = RecordingOutput()
+        val client = clientWith(out)
+        client.sendText("m0")
+        waitUntil("第一条输入帧落到写线程上") { out.payloads.size == 1 }
+        client.close()
+        try {
+            client.setPrivacyScreen(1, enabled = true)
+            fail("控制帧丢了就是「用户以为做了、其实没做」，必须抛")
+        } catch (e: IOException) {
+            assertTrue("消息要说明是会话已关闭：${e.message}", e.message!!.contains("已关闭"))
+            assertTrue("消息要点名是哪一帧：${e.message}", e.message!!.contains("privacy_screen"))
         }
     }
 
@@ -230,11 +279,14 @@ class SessionClientWriteThreadTest {
         out.releaseFirstWrite.countDown()
         writer!!.join(2_000)
         assertFalse("close 之后写线程必须退出，不许泄漏", writer.isAlive)
+        // 关闭后：控制帧照旧报「已关闭」（不能假装发出去了），输入帧静默丢弃（见
+        // inputFramesOnDeadLinkAreDroppedWithoutThrowingOrWriting）。
         try {
-            client.sendText("m1")
-            fail("关闭后的会话不许再接受发送")
+            client.requestLockScreen(1)
+            fail("关闭后的会话不许再接受控制帧")
         } catch (e: IOException) {
             assertTrue("错误要说明是会话已关闭：${e.message}", e.message!!.contains("已关闭"))
         }
+        client.sendText("m1")
     }
 }
