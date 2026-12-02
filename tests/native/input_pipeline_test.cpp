@@ -26,6 +26,7 @@ using nycdesk::RelDelta;
 using nycdesk::ScanCode;
 using nycdesk::Status;
 using nycdesk::input::InputPipeline;
+using nycdesk::input::kInputModifierShift;
 using nycdesk::input::ReleaseReason;
 using nycdesk::media::InputBackend;
 using nycdesk::protocol::Input;
@@ -133,6 +134,20 @@ class FakeInputBackend final : public InputBackend {
     calls.push_back(call);
     return fail_text;
   }
+
+  // 「这条键在这台机器的布局下产不产字符」。夹具默认 true（普通键盘上的普通键），
+  // 需要模拟死键 / 输入法组合 / 无字符键时置 false —— 那是文本那一份唯一能落地的情形。
+  bool KeyProducesCharacter(ScanCode code, Modifiers modifiers) override {
+    last_character_query_code = code;
+    last_character_query_modifiers = modifiers;
+    ++character_queries;
+    return key_produces_character;
+  }
+
+  bool key_produces_character{true};
+  ScanCode last_character_query_code{0};
+  Modifiers last_character_query_modifiers{};
+  std::uint64_t character_queries{0};
 
   std::vector<Call> calls;
   // 注入失败用；默认 Ok。
@@ -824,18 +839,129 @@ TEST(input_pipeline_text_covered_key_without_key_still_injects) {
   CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{0});
 }
 
-// 窗口外不判重复：用户先按了 A，过一会儿真的又打了一个 a，那是两回事。
-TEST(input_pipeline_text_covered_key_window_expires) {
+// 键注入过、但平台说它此刻**不产字符**（死键在等第二个键 / 前台挂着输入法 / 无字符键）：
+// 这时字符只在文本那一份里，丢掉它就是吞用户真打的字。判据必须是这个事实，
+// 不能退回「SendInput 收下了」——那正是死键与 IME 组合态下唯一出错的地方。
+TEST(input_pipeline_text_covered_key_kept_when_key_produces_no_character) {
+  FakeInputBackend backend;
+  backend.key_produces_character = false;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, true)), Status::Ok);   // A down 注入成功
+  CHECK_EQ(pipeline.Apply(MakeKey(2, 0x001E, false)), Status::Ok);  // A up 注入成功
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0, 0x001E)), Status::Ok);
+
+  // 文本必须真的注入：这条键没有产出字符。
+  CHECK_EQ(backend.calls.size(), std::size_t{3});
+  CHECK_EQ(backend.calls.back().kind, Call::Kind::Text);
+  CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{0});
+  CHECK_EQ(pipeline.text_kept_no_character(), std::uint64_t{1});
+}
+
+// 判「产不产字符」必须按**那条键注入时的修饰状态**翻译：Ctrl/AltGr 会改变结果，
+// 事后拿空修饰键去猜就会猜错（猜错的方向取决于键，两个方向都不可接受）。
+TEST(input_pipeline_text_covered_key_asks_with_injected_modifiers) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, true, kInputModifierShift)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeKey(2, 0x001E, false, kInputModifierShift)), Status::Ok);
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "A", 0, 0x001E)), Status::Ok);
+
+  CHECK(backend.character_queries >= 1u);
+  CHECK_EQ(backend.last_character_query_code, static_cast<ScanCode>(0x001E));
+  CHECK(backend.last_character_query_modifiers.shift);
+  CHECK(!backend.last_character_query_modifiers.ctrl);
+  CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{1});
+}
+
+// 没有凭据的文本（不是按键产生的）不该去问平台「这条键产不产字符」：那是一次无意义的
+// 系统调用，而且答案会被误当成凭据。
+TEST(input_pipeline_text_without_covered_key_never_queries_character) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0)), Status::Ok);
+
+  CHECK_EQ(backend.character_queries, std::uint64_t{0});
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+}
+
+// 晚到的副本仍然是副本：Key 帧与上屏文本之间没有时间上界（发送队列背压、一次重连、
+// 宿主侧一次 UIPI 重试都能把它推到几百毫秒之后）。上一版用 250ms 窗口判，窗口一过副本
+// 照打 —— 远端就多一个字符，而两端日志全绿。判据必须只问「这条键注入过没有」。
+TEST(input_pipeline_text_covered_key_survives_long_delay) {
   FakeInputBackend backend;
   FakeClock clock;
   InputPipeline pipeline(backend, clock);
 
   CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, false)), Status::Ok);
-  clock.AdvanceMs(400);  // 超过 kKeyEchoWindowUs=250ms
+  clock.AdvanceMs(4000);  // 远超过任何「窗口」：事实不随时间过期
   CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0, 0x001E)), Status::Ok);
 
-  CHECK_EQ(backend.calls.size(), std::size_t{2});
-  CHECK_EQ(backend.calls[1].kind, Call::Kind::Text);
+  CHECK_EQ(backend.calls.size(), std::size_t{1});
+  CHECK_EQ(backend.calls[0].kind, Call::Kind::Key);
+  CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{1});
+}
+
+// 中间夹了别的按键时凭据仍然对得上：只记「最近一条」的实现会把这里判成「不是副本」
+// （最近一条是 B），于是 A 的上屏副本照打，远端出现第二个 a。
+TEST(input_pipeline_text_covered_key_after_other_key) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, true)), Status::Ok);   // A down
+  CHECK_EQ(pipeline.Apply(MakeKey(2, 0x001E, false)), Status::Ok);  // A up
+  CHECK_EQ(pipeline.Apply(MakeKey(3, 0x0030, true)), Status::Ok);   // B down
+  CHECK_EQ(pipeline.Apply(MakeKey(4, 0x0030, false)), Status::Ok);  // B up
+  clock.AdvanceMs(40);
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0, 0x001E)), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{4});  // 两条键，没有多余的上屏
+  CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{1});
+}
+
+// 长按（系统自动重复的 down 连着来）+ 副本晚到：一条键只产生一个字符，副本必须丢。
+TEST(input_pipeline_text_covered_key_long_press_repeat) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, true)), Status::Ok);
+  clock.AdvanceMs(300);
+  CHECK_EQ(pipeline.Apply(MakeKey(2, 0x001E, true)), Status::Ok);  // 自动重复
+  clock.AdvanceMs(300);
+  CHECK_EQ(pipeline.Apply(MakeKey(3, 0x001E, true)), Status::Ok);
+  clock.AdvanceMs(300);
+  CHECK_EQ(pipeline.Apply(MakeKey(4, 0x001E, false)), Status::Ok);
+  clock.AdvanceMs(120);
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0, 0x001E)), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{4});
+  CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{1});
+}
+
+// 快速连打（同一字符 50ms 内两次）：两个字符都应该出现在远端，两条副本都该丢。
+// 「宁可多一个字符也不吞用户的字」在这里表现为：丢的是**文本副本**，不是按键。
+TEST(input_pipeline_text_covered_key_fifty_ms_repeat) {
+  FakeInputBackend backend;
+  FakeClock clock;
+  InputPipeline pipeline(backend, clock);
+
+  CHECK_EQ(pipeline.Apply(MakeKey(1, 0x001E, true)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeKey(2, 0x001E, false)), Status::Ok);
+  CHECK_EQ(pipeline.ApplyText(MakeText(1, "a", 0, 0x001E)), Status::Ok);
+  clock.AdvanceMs(50);
+  CHECK_EQ(pipeline.Apply(MakeKey(3, 0x001E, true)), Status::Ok);
+  CHECK_EQ(pipeline.Apply(MakeKey(4, 0x001E, false)), Status::Ok);
+  CHECK_EQ(pipeline.ApplyText(MakeText(2, "a", 0, 0x001E)), Status::Ok);
+
+  CHECK_EQ(backend.calls.size(), std::size_t{4});  // 两次按键，都没有被吞
+  CHECK_EQ(pipeline.text_dedup_dropped(), std::uint64_t{2});
 }
 
 // 凭据对不上（上屏说的是 A，最近按下的却是 B）时不判重：宁可多一个字符也不要错杀。

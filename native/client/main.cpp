@@ -3,21 +3,20 @@
 // `--code/--save-frame/--frames` 是 P1-4/P1-5 的入口（SRP 配对、落盘一帧 BMP、跑满 N 帧），
 // 这里先接受参数并**明确拒绝**尚未实现的功能：静默忽略会让联调脚本以为功能已经生效。
 //
-// P1-6 的 `--input-selftest / --input-script / --on-focus-lost` 需要「连上就发」，
+// P1-6 的 `--input-script / --on-focus-lost` 需要「连上就发」，
 // 而 RunClient 的节奏是「发 N 条 Key 并校验回声」；两者用途不同，所以这三条走本文件里的
 // 小循环（仍复用 transport::Channel 与协议编解码，不另开一套链路）。
 // ⚠ P1 的 CLI client 没有窗口，因此没有「真实失焦事件」；`--on-focus-lost` 是手动触发路径，
 //   只发送一条 ReleaseAll 消息（注入只发生在宿主侧）。
+// ⚠ 原来的 `--input-selftest` 会往**当前前台窗口**打一个真实的 A（幽灵 a 的形态），
+//   2026-12-01 整段删除，不留环境变量开关；要验链路用 `--input-script` + 测试宿主，
+//   规则见 docs/test-injection-gate.md。
 
 // MSVC 把 std::getenv 标成「不安全」（C4996，/W4 /WX 下直接失败）。本文件只用它读一个只读的
 // 开关（NYCDESK_ALLOW_INJECT），读完立刻比较、不保存指针；换成 _dupenv_s 等于为一个环境变量
 // 把平台分支塞进 CLI。抑制只在这一个 TU 生效（与 native/unlock_service/src/keyfile.cpp 同一处理）。
 #ifdef _MSC_VER
 #define _CRT_SECURE_NO_WARNINGS
-#endif
-
-#ifdef _WIN32
-#include <windows.h>
 #endif
 
 #include <chrono>
@@ -44,6 +43,7 @@
 #include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
+#include "nycdesk/session/inject_gate.hpp"
 #include "nycdesk/session/relay_grant.hpp"
 #include "nycdesk/transport/session_tls.hpp"
 #include "nycdesk/session/peer_session.hpp"
@@ -72,11 +72,7 @@ constexpr std::uint32_t kEchoWaitMs = 1000;
 constexpr std::int32_t kAbsoluteNormScale = 10000;
 
 struct InputMode {
-  bool selftest{false};
   bool on_focus_lost{false};
-  // 自检后等宿主回声的时长；显式给了 --input-echo-wait 才把「没收到回声」判成失败。
-  std::uint32_t echo_wait_ms{300};
-  bool echo_wait_set{false};
   std::string script_path;
   // --text-script：按行回放 `session.text`（NDJSON，一行一条 Text JSON）。
   // 与 script_path 分开而不是复用：两条消息字段集完全不同，混在一个文件里
@@ -127,10 +123,6 @@ void PrintUsage() {
       "  --timeout-ms <ms>      整轮超时（默认 15000）\n"
       "  --oversize             反证：发一条超上限消息，必须被本地拒收\n"
       "  --print-state          打印通道统计\n"
-      "  --input-selftest       发送 9 组绝对 MouseMove + A/左方向/小键盘回车，打印回声\n"
-      "                         需要 NYCDESK_ALLOW_INJECT=1（它会往当前前台窗口打一个真实的 A）；\n"
-      "                         对端没有回声时只发鼠标、一条键都不发，退出码 3\n"
-      "  --input-echo-wait <ms> 自检后等待宿主回声的时长（默认 300，配合 host --echo-input）\n"
       "  --display-id <n>       目标显示器 ID（0 = 主屏，默认）。给了就写进每条输入，并\n"
       "                         发一条 session.start(display_id) 请宿主换采集目标；id 不在\n"
       "                         对端屏表里时直接报错，不静默退回主屏\n"
@@ -157,7 +149,6 @@ void PrintUsage() {
       "  --frames <N>           收满 N 帧视频后打印 video_rx 并发 Bye 退出\n"
       "  --receive-sec <N>      按时长收视频（长稳用；0 = 不限，默认 0），到点打印 video_rx 退出\n"
       "  --stats-interval <sec> 每 N 秒打印一行 video_progress（长稳采样用；0 = 不打，默认 0）\n"
-      "  --trace-frames         每收到一帧打一行 video_frame（验收量亚秒指标用；默认关）\n"
       "  --max-recv-kbps <kbps> 弱网复现：按这个速率读 socket（真回压；0 = 不限，默认 0）\n"
       "  --no-video-feedback    不发 video_feedback（模拟老客户端：被控端回落固定码率）\n"
       "  --save-frame <path>    把收到的第一帧写成 BMP\n"
@@ -294,127 +285,6 @@ void DrainFor(Channel& channel, Clock& clock, std::uint32_t duration_ms, bool pr
     *received += tally.received;
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-}
-
-// selftest 的按键事件：A、左方向键、小键盘回车（扫描码见 contracts.md §4）。
-struct SelftestKey {
-  std::uint16_t scan_code;
-  bool down;
-};
-
-// 9 组绝对坐标（x/y 各取 0 / 0.5kAbsoluteNormScale / kAbsoluteNormScale）+ 6 条按键事件。
-Status SendSelftest(Channel& channel, Clock& clock, const nycdesk::session::ClientConfig& config,
-                    std::uint32_t echo_wait_ms, bool require_echo, std::uint32_t* next_seq,
-                    std::uint32_t display_id) {
-  const std::int32_t points[3] = {0, kAbsoluteNormScale / 2, kAbsoluteNormScale};
-  std::vector<nycdesk::protocol::Input> sent_messages;
-
-  const auto send = [&](const nycdesk::protocol::Input& message) -> Status {
-    const std::string encoded = nycdesk::protocol::EncodeInput(message);
-    if (!SendEncoded(channel, clock, encoded, config.timeout_ms)) {
-      std::fprintf(stderr, "input-selftest: 发送 seq=%u 失败\n", message.seq);
-      return Status::IoError;
-    }
-    sent_messages.push_back(message);
-    (void)channel.Tick(NowMs(clock));
-    // 5ms 间隔让宿主侧每条消息落在不同时钟读数上：移动不会被合并，
-    // input_stats.applied 才能对上发送条数（同 tick 合并另有单测覆盖）。
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    return Status::Ok;
-  };
-
-  for (int x_index = 0; x_index < 3; ++x_index) {
-    for (int y_index = 0; y_index < 3; ++y_index) {
-      nycdesk::protocol::Input message{};
-      message.kind = nycdesk::protocol::InputKind::MouseMove;
-      message.seq = (*next_seq)++;
-      // 只写 x_norm/y_norm：x/y 是 DEPRECATED 的物理像素字段，恒为 0 时
-      // 对端会把这次点击注入到屏幕左上角（x_norm/y_norm 才是线上的坐标）。
-      message.x_norm = static_cast<std::uint16_t>(points[x_index]);
-      message.y_norm = static_cast<std::uint16_t>(points[y_index]);
-      // 9 个点全部落在被选中的那块屏上（归一坐标是**屏内**的，不是虚拟桌面的）。
-      message.display_id = display_id;
-      const Status status = send(message);
-      if (!IsOk(status)) {
-        return status;
-      }
-    }
-  }
-
-  // 发键之前先证明对端是**测试宿主**：9 条绝对 MouseMove 已经发出去了，如果一条回声都收不到，
-  // 说明这台宿主没开 --echo-input（用户自己用的宿主不会开），接下来那 6 条 Key 帧就会打进
-  // 用户当前的焦点窗口。宿主一次只服务一条会话，正在服务别人时我们连握手都完不成，所以
-  // 「有回声」是「可以安全按键」的充分判据，而「没回声」一律按拒绝处理，一条键都不发。
-  std::vector<nycdesk::protocol::Input> echoes;
-  std::uint32_t echoed = 0;
-  DrainFor(channel, clock, echo_wait_ms, true, &echoes, &echoed);
-  if (echoed == 0) {
-    std::fprintf(stderr,
-                 "--input-selftest 已停在鼠标阶段：对端没有任何回声（宿主没开 --echo-input）。\n"
-                 "  那不是测试宿主，可能是用户正在用的那台；按键帧一条都没发。\n"
-                 "  这会往当前焦点窗口打字，请先断开会话、改用测试宿主（host --echo-input）再试。\n");
-    std::printf("input_selftest refused reason=host_did_not_echo_any_input\n");
-    std::fflush(stdout);
-    return Status::NotSupported;
-  }
-
-  const SelftestKey keys[6] = {
-      {0x001E, true},   // A down
-      {0x001E, false},  // A up
-      {0x014B, true},   // ← down（E0 扩展）
-      {0x014B, false},  // ← up
-      {0x011C, true},   // 小键盘回车 down（E0 扩展）
-      {0x011C, false},  // 小键盘回车 up
-  };
-  for (const SelftestKey& key : keys) {
-    nycdesk::protocol::Input message{};
-    message.kind = nycdesk::protocol::InputKind::Key;
-    message.seq = (*next_seq)++;
-    message.scan_code = key.scan_code;
-    message.down = key.down;
-    message.modifiers = 0;
-    const Status status = send(message);
-    if (!IsOk(status)) {
-      return status;
-    }
-  }
-
-  // 第二批：键帧的回声接在鼠标回声后面（echoed 累加，expected 仍是 15 条）。
-  DrainFor(channel, clock, echo_wait_ms, true, &echoes, &echoed);
-
-  std::uint32_t mismatches = 0;
-  for (const nycdesk::protocol::Input& echo : echoes) {
-    if (echo.seq >= sent_messages.size()) {
-      ++mismatches;
-      continue;
-    }
-    const nycdesk::protocol::Input& want = sent_messages[echo.seq];
-    if (echo.kind != want.kind || echo.x_norm != want.x_norm || echo.y_norm != want.y_norm ||
-        echo.scan_code != want.scan_code || echo.down != want.down) {
-      ++mismatches;
-    }
-  }
-
-  const std::uint32_t expected = static_cast<std::uint32_t>(sent_messages.size());
-  const bool ok = echoed == expected && mismatches == 0;
-  if (echoed == 0) {
-    std::fprintf(stderr, "input-selftest: 没有收到回声（宿主需加 --echo-input 才能验证回读）\n");
-  }
-  std::printf(
-      "{\"input_selftest\":{\"sent\":%u,\"echoed\":%u,\"mismatches\":%u,\"scale\":%d,\"ok\":%s}}\n",
-      static_cast<unsigned>(expected), echoed, mismatches, static_cast<int>(kAbsoluteNormScale),
-      ok ? "true" : "false");
-  // E2E 脚本按这一行汇总（ok:<bool> 是要求的口径）。
-  std::printf("input_echo ok:%s received=%u expected=%u mismatches=%u\n", ok ? "true" : "false", echoed,
-              expected, mismatches);
-  std::fflush(stdout);
-  if (mismatches != 0) {
-    return Status::Internal;
-  }
-  if (require_echo && echoed != expected) {
-    return Status::Internal;
-  }
-  return Status::Ok;
 }
 
 Status ReplayScript(Channel& channel, Clock& clock, const nycdesk::session::ClientConfig& config,
@@ -753,10 +623,6 @@ Status RunInputMode(const nycdesk::session::ClientConfig& config, const InputMod
     std::printf("display_request display_id=%u\n", static_cast<unsigned>(mode.display_id));
     std::fflush(stdout);
   }
-  if (mode.selftest) {
-    result = SendSelftest(*channel, clock, config, mode.echo_wait_ms, mode.echo_wait_set, &next_seq,
-                          mode.display_id);
-  }
   if (IsOk(result) && !mode.script_path.empty()) {
     result = ReplayScript(*channel, clock, config, mode.script_path, &next_seq, mode);
   }
@@ -780,71 +646,11 @@ Status RunInputMode(const nycdesk::session::ClientConfig& config, const InputMod
 
 }  // namespace
 
-#ifdef _WIN32
-namespace {
-
-// 进程级致命异常的最后一句话。
-//
-// 为什么需要它：CRT 的 __fastfail（堆损坏、__security_check_cookie 失败、非法参数）**绕过 SEH**，
-// 进程会在不打印任何东西的情况下消失 —— 现场表现是「日志停在中途一行，没有 Bye、没有错误行，
-// netstat 显示连接仍然 ESTABLISHED」。
-//
-// 这个处理器**只覆盖普通异常**：__fastfail 走 `int 29h` 直接交内核收尸，不通知 VEH、也不通知 SEH，
-// 所以 fastfail 那一类崩溃（含 MSVC 的 _invalid_parameter_handler）连这里也不会被调用。
-// 反过来说，**「stderr 里没有 fatal_exception 行」不能推出「不是崩溃」** —— 只有退出码
-// 0xC0000409（STATUS_STACK_BUFFER_OVERRUN，int 29h 的固定报告码，具体子码在 ExceptionInformation[0]）
-// 才是 fastfail 的指纹。普通异常则在这里把异常码、fastfail 子码、故障地址与所属模块写进 stderr：
-// 事后至少能回答「哪个 DLL 的哪一段」，而这正是没有 dump 时最先要回答的问题。
-// 只记录、不改变控制流：写完之后原样交回下一级处理（EXCEPTION_CONTINUE_SEARCH）。
-LONG CALLBACK LogFatalException(EXCEPTION_POINTERS* info) noexcept {
-  if (info == nullptr || info->ExceptionRecord == nullptr) {
-    return EXCEPTION_CONTINUE_SEARCH;
-  }
-  const EXCEPTION_RECORD* record = info->ExceptionRecord;
-  // 0xE06D7363（C++ 抛出）不是崩溃；其余都记。
-  if (record->ExceptionCode == 0xE06D7363u) {
-    return EXCEPTION_CONTINUE_SEARCH;
-  }
-  const auto address = reinterpret_cast<std::uintptr_t>(record->ExceptionAddress);
-  char module_path[MAX_PATH] = {};
-  const char* module = "?";
-  std::uintptr_t module_rva = address;
-  HMODULE handle = nullptr;
-  if (::GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCSTR>(record->ExceptionAddress), &handle) &&
-      handle != nullptr) {
-    if (::GetModuleFileNameA(handle, module_path, MAX_PATH) > 0) {
-      module = module_path;
-    }
-    module_rva = address - reinterpret_cast<std::uintptr_t>(handle);
-  }
-  // fastfail 的委屈在 ExceptionInformation[0]：0=非法参数 2=栈 cookie 7=致命退出…
-  // 这个子码本身就是结论的一半（「栈被踩了」与「堆坏了」处置方向完全不同）。
-  std::fprintf(stderr,
-               "client: fatal_exception code=0x%08lX fastfail=%llu address=0x%llX module=%s rva=0x%llX\n",
-               static_cast<unsigned long>(record->ExceptionCode),
-               static_cast<unsigned long long>(record->NumberParameters > 0
-                                                   ? record->ExceptionInformation[0]
-                                                   : 0ull),
-               static_cast<unsigned long long>(address), module,
-               static_cast<unsigned long long>(module_rva));
-  std::fflush(stderr);
-  return EXCEPTION_CONTINUE_SEARCH;
-}
-
-// 装在最前面：fastfail 之前必须已经在列表里。
-void InstallFatalExceptionLogger() noexcept {
-  ::AddVectoredExceptionHandler(1, &LogFatalException);
-}
-
-}  // namespace
-#endif
-
 int main(int argc, char** argv) {
-#ifdef _WIN32
-  InstallFatalExceptionLogger();
-#endif
+  // 2026-11-30 事故后：客户端的输入/文本回放同样要过环境闸门（它会把输入发给一台
+  // 真实宿主，而宿主可能在用户自己的机器上）。没有 NYCDESK_ALLOW_INJECT=1 就拒绝。
+  const bool inject_env_ok = nycdesk::session::AllowInjectEnv();
+
   nycdesk::session::ClientConfig config;
   nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host), "127.0.0.1");
   config.endpoint.port = 0;
@@ -895,15 +701,6 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--print-state") == 0) {
       config.print_state = true;
-      continue;
-    }
-    if (std::strcmp(flag, "--input-selftest") == 0) {
-      input_mode.selftest = true;
-      continue;
-    }
-    if (std::strcmp(flag, "--input-echo-wait") == 0 && index + 1 < argc) {
-      input_mode.echo_wait_set = true;
-      input_mode.echo_wait_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;
     }
     if (std::strcmp(flag, "--display-id") == 0 && index + 1 < argc) {
@@ -1035,10 +832,6 @@ int main(int argc, char** argv) {
       config.stats_interval_sec = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
       continue;
     }
-    if (std::strcmp(flag, "--trace-frames") == 0) {
-      config.trace_frames = true;
-      continue;
-    }
     if (std::strcmp(flag, "--save-frame") == 0 && index + 1 < argc) {
       config.save_frame = argv[++index];
       continue;
@@ -1051,60 +844,8 @@ int main(int argc, char** argv) {
       config.reference_bmp = argv[++index];
       continue;
     }
-    if (std::strcmp(flag, "--request-camera") == 0) {
-      config.request_camera = true;
-      continue;
-    }
-    if (std::strcmp(flag, "--camera-id") == 0 && index + 1 < argc) {
-      config.camera_id = argv[++index];
-      continue;
-    }
-    if (std::strcmp(flag, "--camera-size") == 0 && index + 1 < argc) {
-      unsigned width = 0;
-      unsigned height = 0;
-      if (std::sscanf(argv[++index], "%ux%u", &width, &height) != 2 || width < 16 || height < 16 ||
-          width > 1920 || height > 1080) {
-        std::fprintf(stderr, "--camera-size 需要 <W>x<H>（16..1920 / 16..1080），收到: %s",
-                     argv[index]);
-        return 2;
-      }
-      config.camera_width = static_cast<std::uint16_t>(width & ~1u);
-      config.camera_height = static_cast<std::uint16_t>(height & ~1u);
-      continue;
-    }
-    if (std::strcmp(flag, "--camera-fps") == 0 && index + 1 < argc) {
-      config.camera_fps = static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 10));
-      continue;
-    }
-    if (std::strcmp(flag, "--camera-kbps") == 0 && index + 1 < argc) {
-      config.camera_kbps = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
-      continue;
-    }
-    if (std::strcmp(flag, "--camera-frames") == 0 && index + 1 < argc) {
-      config.camera_frames = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
-      continue;
-    }
-    if (std::strcmp(flag, "--save-camera-frame") == 0 && index + 1 < argc) {
-      config.save_camera_frame = argv[++index];
-      continue;
-    }
     std::fprintf(stderr, "未知选项: %s（--help 看用法）\n", flag);
     return 2;
-  }
-
-  // 自检的真实注入必须显式开闸，而且要**在任何连接/配置校验之前**就判掉：
-  // --input-selftest 会往被控端**当前前台窗口**打一个真实的 A。这个工具的本意是验证注入
-  // 链路，不是往用户桌面上打字（2026-11-28 与 11-30 两次「远端莫名多出一个 a」都追到这条路上）。
-  // 放在这里而不是连接之后：没开闸时连一次 TLS 握手、动一下鼠标都不该发生。
-  if (input_mode.selftest) {
-    const char* allow = std::getenv("NYCDESK_ALLOW_INJECT");
-    if (allow == nullptr || std::string_view(allow) != "1") {
-      std::fprintf(stderr,
-                   "--input-selftest 会往当前前台窗口注入真实按键（一个 A），已拒绝执行。\n"
-                   "  确认这台机器上没有正在用它的人、焦点窗口可以安全打字，再设 NYCDESK_ALLOW_INJECT=1 重跑。\n"
-                   "  只验链路不碰键盘：用 --input-script / --text-script 配合 host --echo-input，或 --count。\n");
-      return 3;  // 3 = 被安全策略拒（与 errors.toml 的退出码口径一致，不是网络故障）
-    }
   }
 
   // 只要手上有码，本进程就是 SRP 客户端 —— **直连与信令同一条规则**（2026-11-30 P0）。
@@ -1328,6 +1069,16 @@ int main(int argc, char** argv) {
   }
   // --display-id 的校验必须发生在**连上宿主之前**：连上才发现 id 不存在，第一批点击
   // 已经可能发出去了；而且这时退出对用户是「连上了又断」，比一开始就拒绝更难理解。
+  // 输入/文本回放的环境闸门（2026-11-30 事故后）：这三条模式都会把 Input 发给一台
+  // 真实宿主，而宿主往往就是用户正在用的这台机器。没有显式授权就当场拒绝，不做"先连上
+  // 再说"——一条迟到的输入落进别人的窗口，比一条被拒绝的命令贵得多。
+  if ((!input_mode.script_path.empty() || !input_mode.text_script_path.empty()) &&
+      !inject_env_ok) {
+    std::fprintf(stderr,
+                 "client: 输入/文本回放需要 NYCDESK_ALLOW_INJECT=1（环境闸门），已拒绝\n");
+    return 2;
+  }
+
   if (input_mode.display_id_set && input_mode.display_id != 0) {
     if (!remote_displays_known) {
       // 直连没有 lookup 这一跳，屏表无从校验。这里**不**替用户改成主屏（那正是要避免的
@@ -1428,12 +1179,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "client: %.*s\n", static_cast<int>(tls_error.size()), tls_error.data());
     return 2;
   }
-  if (input_mode.selftest && !input_mode.script_path.empty()) {
-    std::fprintf(stderr, "--input-selftest 与 --input-script 不能同时使用\n");
-    return 2;
-  }
 
-  const bool input_requested = input_mode.selftest || !input_mode.script_path.empty() ||
+  const bool input_requested = !input_mode.script_path.empty() ||
                                !input_mode.text_script_path.empty() || input_mode.on_focus_lost;
   if (keyframe_selftest && input_requested) {
     std::fprintf(stderr, "--keyframe-selftest 与输入回放/自检模式不能同时使用\n");
@@ -1484,11 +1231,6 @@ int main(int argc, char** argv) {
   if (attempt > 1) {
     std::printf("relay_reauth role=viewer attempts=%u status=%s\n", attempt, nycdesk::StatusName(status));
     std::fflush(stdout);
-  }
-  // 自检在对端没有回声时主动放弃（一条键都没发）：那是**策略拒绝**，不是故障。
-  // 归到 1 会让运维脚本去重试一个「对端不是测试宿主」的状态，重试永远不会成功。
-  if (input_mode.selftest && status == nycdesk::Status::NotSupported) {
-    return 3;
   }
   return nycdesk::IsOk(status) ? 0 : 1;
 }
