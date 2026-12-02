@@ -12,22 +12,21 @@
 
 #include <cstdint>
 
-#include "nycdesk/media/interfaces.hpp"
+#include "nycdesk/media/frame_scaler.hpp"
 
 namespace nycdesk {
 namespace media {
 
-class GdiFrameScaler final : public FrameScaler {
+// 入参校验在 FrameScalerBase 里，两个平台共用一套。这里只补一条 GDI 侧的原因：
+// GDI 对越界的 xSrc/ySrc **不做裁剪**，只会读到相邻行的字节，表现为画面斜着错位一条 ——
+// 比直接失败难查得多。所以"region 必须完全落在帧内"这条判据在这里是硬要求，不是保守。
+class GdiFrameScaler final : public FrameScalerBase {
  public:
-  GdiFrameScaler() = default;
-  GdiFrameScaler(const GdiFrameScaler&) = delete;
-  GdiFrameScaler& operator=(const GdiFrameScaler&) = delete;
   ~GdiFrameScaler() override;
-
-  Status Scale(const std::uint8_t* src, std::uint32_t src_width, std::uint32_t src_height,
-               std::uint32_t src_stride, const SourceRegion& region, std::uint32_t out_width,
-               std::uint32_t out_height, FrameBuffer* out) override;
   void Shutdown() override;
+
+ protected:
+  Status Render(const ScaleJob& job) override;
 
  private:
   /** 目标表面按尺寸复用：每次 Scale 都重建 DIB 会在 30fps 下把分配器打满。 */

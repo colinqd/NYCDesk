@@ -72,68 +72,48 @@ bool CpuFrameScaler::EnsureBuffer(std::uint32_t width, std::uint32_t height) {
   return true;
 }
 
-Status CpuFrameScaler::Scale(const std::uint8_t* src, std::uint32_t src_width,
-                             std::uint32_t src_height, std::uint32_t src_stride,
-                             const SourceRegion& region, std::uint32_t out_width,
-                             std::uint32_t out_height, FrameBuffer* out) {
-  if (out == nullptr || src == nullptr) {
-    return Status::InvalidArgument;
-  }
-  if (src_width == 0 || src_height == 0 || region.width == 0 || region.height == 0) {
-    return Status::InvalidArgument;
-  }
-  if (out_width == 0 || out_height == 0) {
-    return Status::InvalidArgument;
-  }
-  // 越界的 region 不能"裁到画面内"：调用方据此认为发出去的正是它要的那一块，
-  // 而实际少了一列/一行会让 1:1 的逐像素比对整体错位。
-  if (region.x >= src_width || region.y >= src_height ||
-      region.width > src_width - region.x || region.height > src_height - region.y) {
-    return Status::InvalidArgument;
-  }
-  if (src_stride < static_cast<std::uint32_t>(src_width) * 4u) {
-    return Status::InvalidArgument;
-  }
-  if (!EnsureBuffer(out_width, out_height)) {
+Status CpuFrameScaler::Render(const ScaleJob& job) {
+  if (!EnsureBuffer(job.out_width, job.out_height)) {
     return Status::Internal;
   }
 
-  const std::uint8_t* base = src + static_cast<std::size_t>(region.y) * src_stride +
-                             static_cast<std::size_t>(region.x) * 4u;
-  const std::size_t out_stride = static_cast<std::size_t>(out_width) * 4u;
+  const std::uint8_t* base = job.src + static_cast<std::size_t>(job.region.y) * job.src_stride +
+                             static_cast<std::size_t>(job.region.x) * 4u;
+  const std::size_t out_stride = static_cast<std::size_t>(job.out_width) * 4u;
   std::uint8_t* dst = buffer_.data();
 
-  if (out_width == region.width && out_height == region.height) {
+  if (job.out_width == job.region.width && job.out_height == job.region.height) {
     // 1:1 直出：逐行拷贝，不经过任何滤波 —— 这条分支的逐字节正确性是 1:1 判据的地基。
-    for (std::uint32_t y = 0; y < out_height; ++y) {
+    for (std::uint32_t y = 0; y < job.out_height; ++y) {
       std::memcpy(dst + static_cast<std::size_t>(y) * out_stride,
-                  base + static_cast<std::size_t>(y) * src_stride, out_stride);
+                  base + static_cast<std::size_t>(y) * job.src_stride, out_stride);
     }
   } else {
-    const std::uint32_t step_x = AxisStep(region.width, out_width);
-    const std::uint32_t step_y = AxisStep(region.height, out_height);
-    for (std::uint32_t y = 0; y < out_height; ++y) {
+    const std::uint32_t step_x = AxisStep(job.region.width, job.out_width);
+    const std::uint32_t step_y = AxisStep(job.region.height, job.out_height);
+    for (std::uint32_t y = 0; y < job.out_height; ++y) {
       // 行坐标也只算一次：内层循环里只做采样（1080p→960 是 2M 像素/帧，30fps）。
       const std::uint32_t fy_raw = y * step_y + step_y / 2u;
-      const std::uint32_t y0 = ClampTo(fy_raw >> 16, region.height);
-      const std::uint32_t y1 = ClampTo(y0 + 1u, region.height);
-      const std::uint8_t* row0 = base + static_cast<std::size_t>(y0) * src_stride;
-      const std::uint8_t* row1 = base + static_cast<std::size_t>(y1) * src_stride;
+      const std::uint32_t y0 = ClampTo(fy_raw >> 16, job.region.height);
+      const std::uint32_t y1 = ClampTo(y0 + 1u, job.region.height);
+      const std::uint8_t* row0 = base + static_cast<std::size_t>(y0) * job.src_stride;
+      const std::uint8_t* row1 = base + static_cast<std::size_t>(y1) * job.src_stride;
       std::uint8_t* dst_row = dst + static_cast<std::size_t>(y) * out_stride;
-      for (std::uint32_t x = 0; x < out_width; ++x) {
+      for (std::uint32_t x = 0; x < job.out_width; ++x) {
         const std::uint32_t fx = x * step_x + step_x / 2u;
-        SampleBilinear(row0, row1, region.width, fx, fy_raw, dst_row + static_cast<std::size_t>(x) * 4u);
+        SampleBilinear(row0, row1, job.region.width, fx, fy_raw,
+                       dst_row + static_cast<std::size_t>(x) * 4u);
       }
     }
   }
 
-  out->data = dst;
-  out->stride = out_stride;
-  out->size = out_stride * static_cast<std::size_t>(out_height);
-  out->capacity = out->size;
-  out->width = static_cast<std::uint16_t>(out_width);
-  out->height = static_cast<std::uint16_t>(out_height);
-  out->format = PixelFmt::BGRA8;
+  job.out->data = dst;
+  job.out->stride = static_cast<std::uint32_t>(out_stride);
+  job.out->size = out_stride * static_cast<std::size_t>(job.out_height);
+  job.out->capacity = job.out->size;
+  job.out->width = static_cast<std::uint16_t>(job.out_width);
+  job.out->height = static_cast<std::uint16_t>(job.out_height);
+  job.out->format = PixelFmt::BGRA8;
   return Status::Ok;
 }
 
