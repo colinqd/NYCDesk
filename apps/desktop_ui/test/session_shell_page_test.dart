@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
 import 'package:nycdesk_desktop_ui/native/ffi.dart' show nycdeskErrBusy;
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
-import 'package:nycdesk_desktop_ui/src/session/input_pad_state.dart'
+import 'package:nycdesk_desktop_ui/src/session/shared_modifier_state.dart'
     show inputModifierCtrl;
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 
@@ -85,6 +85,8 @@ void main() {
 
     await tester.pumpWidget(build('设备 A'));
     await tester.pump();
+    // 键盘只在捕获态里转发：先点一下画面（真实用户动作），再敲键。
+    await enterInputCapture(tester);
 
     // 只发 down、不发 up：用户正按着 Ctrl。
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);

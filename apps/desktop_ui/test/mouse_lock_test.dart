@@ -363,5 +363,14 @@ Future<PageFixture> pumpSessionPage(
       <DesktopInputEvent>[], remoteCursorBaked: remoteCursorBaked);
   await tester.pumpWidget(page.build(withNative: withNative));
   await tester.pump();
+  // 键盘只在捕获态里进画面（点一下画面 = 用户把键盘交给远端）。锁定入口的 Esc
+  // 走的是同一条键盘通道，所以夹具必须先建出捕获态，否则测的是「没有焦点的页面
+  // 收不到 Esc」而不是锁定逻辑。
+  if (withNative) {
+    await tester.tap(find.byKey(const Key('sessionVideoSurface')));
+    await tester.pump();
+    await tester.pump();
+    page.events.clear();
+  }
   return page;
 }

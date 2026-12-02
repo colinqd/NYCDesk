@@ -23,7 +23,7 @@
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 
-import 'input_pad_state.dart' show scancodeExtendedBit;
+import 'shared_modifier_state.dart' show scancodeExtendedBit;
 
 /// 物理键 → PC/AT Set-1 扫描码；未收录返回 null。
 ///

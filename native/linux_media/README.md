@@ -1,14 +1,14 @@
-# native/linux_media —— Linux 平台媒体层（transport / X11 捕获 / 软件 H.264 编码 + 媒体引擎可编可测，注入仍待落地）
+# native/linux_media —— Linux 平台媒体层（transport / X11 捕获 / 软件 H.264 编码 / XTest 键鼠注入 + 媒体引擎可编可测）
 
-本目录**不是一个整体状态**。socket/transport 级、X11 屏表/抓帧级、软件 H.264 编码与
-`MediaEngine` 装配在本仓库都有测试套件，并且在 Linux 容器里持续跑（契约来源见 `docs/contracts.md`
-与 `native/common/src/transport/net.hpp`）；VA-API **编码本体**与 XTest 注入仍未落地
-（VA-API 的能力探测是真的，见下）。
+本目录**不是一个整体状态**。socket/transport 级、X11 屏表/抓帧级、软件 H.264 编码、
+XTest 键鼠注入与 `MediaEngine` 装配在本仓库都有测试套件，并且在 Linux 容器里持续跑（契约来源见
+`docs/contracts.md` 与 `native/common/src/transport/net.hpp`）；**VA-API 编码本体**仍未落地
+（VA-API 的能力探测是真的，见下）。键鼠注入已落地，见下面「XTest 键鼠注入」一节。
 
 | 级 | 内容 | 外部依赖 | 状态 |
 |---|---|---|---|
 | **transport** | `socket_linux.cpp`（POSIX socket 表）、common 的 `net_socket.cpp`、`keymap_evdev.cpp`（evdev 键映射） | 只有 libc/pthread | **可编可测**：`socket_linux` 5 例、`keymap_evdev` 10 例，Linux 容器内全绿 |
-| **capture** | `platform_caps_linux.cpp`（X11 + VA-API 真探测）、`capture_toolchain_linux.cpp`（依赖闸门）、`display_enum.cpp`（RandR 屏表）、`x11_capture.cpp`（XShm / XGetImage 抓帧）、`encoder_openh264.cpp`（软件 H.264）、`media_engine_linux.cpp`（`CreateMediaEngine` 唯一导出） | libX11 + libXext + libXrandr + libXtst + libva(-drm) + **libopenh264** | **屏表、抓帧、编码、引擎装配可编可测**：`x11_display` 5 / `x11_capture` 6 / `h264_encoder` 5 / `media_engine` 5 / `platform_caps` 3 例，Xvfb 下断到「解码回来的像素」；XTest 注入仍属 W3.8 |
+| **capture / input** | `platform_caps_linux.cpp`（X11 + VA-API 真探测）、`capture_toolchain_linux.cpp`（依赖闸门）、`display_enum.cpp`（RandR 屏表）、`x11_capture.cpp`（XShm / XGetImage 抓帧）、`encoder_openh264.cpp`（软件 H.264）、`input_xtest.cpp`（XTest 注入）、`media_engine_linux.cpp`（`CreateMediaEngine` 唯一导出） | libX11 + libXext + libXrandr + libXtst + libva(-drm) + **libopenh264** | **屏表、抓帧、编码、注入、引擎装配可编可测**：`x11_display` 5 / `x11_capture` 6 / `h264_encoder` 5 / `media_engine` 5 / `platform_caps` 3 / `xtest` 10 例，Xvfb 下断到「解码回来的像素」与「注入事件真的到了窗口」 |
 
 两级之间只差外部依赖，所以 CMake 也按依赖切开，而不是按「整个目录能不能编」一刀切。
 
@@ -161,9 +161,42 @@ Windows 的 Schannel。因此 Linux 侧那条启动日志（`encoder=openh264 ki
     都是实测计数；
   - 全黑画面被 common 的 `BlackFrameDetector` 判黑、按 common 的 `LadderPolicy` 阈值给出
     「无更低级别可退」，且不会偷偷改级别。
+- **Xvfb 下已证明（键鼠注入，`xtest` 10 例）**：
+  - 绝对位移落在请求的那一个像素上（`(0.25,0.25)/(0.75,0.75)/(1,1)` 的读回误差 0）；
+  - 相对位移按增量移动、按下/抬起真的到了目标窗口、滚轮拍按映射到 X 的 4/5/6/7；
+  - 扫描码 → evdev → X keycode 之后目标窗口收到的是那个**字符**（不是「注入计数正常」）；
+    非法/未收录的扫描码被拒，不静默注入成别的键；
+  - `ReleaseAll` 抬起本后端按下的全部键与按钮；文本通道借空 keycode 打完全部字符后**还原映射**
+    （结束后该 keycode 仍是 NoSymbol，用户的键盘布局没被改）。
+  - 仍未验证：真桌面（非 Xvfb）上的输入法切换、修饰键与合成器组合行为。
 - **不能证明的还有**：VA-API **编码**（本机与容器都没有 `/dev/dri`，编码本体尚未实现，
   `ProbeVaapiEncoder()` 是**真探测**：开渲染节点 + `vaInitialize` + 查 `VAEntrypointEncSlice`，
-  失败原因写进 `ProbeDetail()`）、XTest 注入（W3.8）。
+  失败原因写进 `ProbeDetail()`）；XTest 注入的真桌面行为（Xvfb 之外的输入法/合成器）。
+
+### XTest 键鼠注入（已落地，2026-12-01 起与文档一致）
+
+被控端的键鼠注入走 XTest（`input_xtest.cpp`），不是 uinput：uinput 要 `/dev/uinput` 写权限
+（root 或 udev 规则），而「被控端以普通用户身份长期驻留」是硬前提；XTest 是 X 扩展，
+权限边界就是「能不能连上这个 X server」，与用户身份一致。
+
+开关**只有一个**：宿主必须显式带 `--allow-input`（默认拒绝，日志里没有
+`input_authorization=granted` 就是没开）。2026-12-01 之前还需要 `NYCDESK_ALLOW_INJECT=1`，
+那道环境变量闸门已经从宿主输入路径删掉——需要两个开关才能开的功能等于没开。
+反方向的 `--no-input` 与假后端 `--echo-only` 保留：它们是「不注入」的那一侧。
+
+在 Xvfb 上自证一遍（不碰任何真实桌面）：
+
+```bash
+Xvfb :99 -screen 0 1920x1080x24 &
+export DISPLAY=:99
+./build/linux_host/nycdesk_host --listen 127.0.0.1:7812 --serve --video --allow-input
+# 主控端（Windows 客户端或同机构建的 nycdesk_client）连上后发输入，另一边读回：
+xdotool getmouselocation          # 期望落在 x_norm/y_norm 对应的像素上
+xdotool getactivewindow getwindowname
+```
+
+宿主每秒打印 `input_stats applied=… text_applied=… rejected=… release_all=…`：
+`release_all` 是 `ReleaseAll`（断线/失焦兜底）的次数，客户端退出捕获时应当 +1。
 
 ### 软件编码器为什么是 OpenH264
 
@@ -194,7 +227,7 @@ native/linux_media/
   CMakeLists.txt            # 两级：transport 无条件构建；capture 由 NYCDESK_LINUX_CAPTURE 控制
   socket_linux.cpp          # ✅ POSIX socket 表（transport 级）
   keymap_evdev.cpp          # ✅ 扫描码 → evdev（transport 级）
-  platform_caps_linux.cpp   # ✅ X11 抓屏与 VA-API 编码入口点的真探测（XTest 仍 NotSupported）
+  platform_caps_linux.cpp   # ✅ X11 抓屏 / VA-API 编码入口点 / XTest 扩展的真探测（探到才算有）
   capture_toolchain_*.cpp   # ✅ 依赖闸门（capture 级）
   x11_internal.hpp          # ✅ X 头的唯一入口 + 宏污染隔离
   display_enum.cpp          # ✅ RandR 屏表（Monitor → CRTC → 单屏三级退化）
@@ -205,7 +238,7 @@ native/linux_media/
   tests/h264_encoder_test.cpp   # ✅ 编码器契约 + 解码往返画质
   tests/media_engine_test.cpp   # ✅ 档位、WGC 请求拒绝、抓帧→编码→解码 PSNR、黑帧计数、VAAPI 探测
   vaapi_encoder.cpp         # ⏳ VAAPI 编码本体（探测已就绪；无 GPU 无法验证，故意不写假实现）
-  xtest_backend.cpp         # ⏳ InputBackend 实现（XTest，W3.8）
+  input_xtest.cpp           # ✅ InputBackend 实现（XTest：绝对/相对位移、按键、滚轮、文本、ReleaseAll）
 ```
 
 ## 剩余阻塞

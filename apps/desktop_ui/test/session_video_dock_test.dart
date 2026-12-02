@@ -357,7 +357,7 @@ void main() {
     });
   });
 
-  group('指针事件语义（与输入板触摸板一致）', () {
+  group('指针事件语义（画面就是唯一的输入区）', () {
     testWidgets('点击顺序：先移动再按下，抬起配对', (WidgetTester tester) async {
       final List<DesktopInputEvent> events = await pumpDock(
         tester,

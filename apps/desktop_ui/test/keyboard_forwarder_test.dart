@@ -2,9 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
-import 'package:nycdesk_desktop_ui/src/session/input_pad_state.dart'
+import 'package:nycdesk_desktop_ui/src/session/shared_modifier_state.dart'
     show
-        InputPadState,
         SharedModifierState,
         inputModifierAlt,
         inputModifierCtrl,
@@ -244,130 +243,33 @@ void main() {
     expect(ups.first.scanCode, 0x2e, reason: 'C 键是 0x2E');
   });
 
-  group('两条通道共用修饰键状态（跨通道掩码必须与事实一致）', () {
-    testWidgets('物理 Ctrl 按住期间，输入板应带上 ctrl 位而不是把它掐掉', (
-      WidgetTester tester,
-    ) async {
-      final SharedModifierState shared = SharedModifierState();
-      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
-      int emit(DesktopInputEvent e) {
-        events.add(e);
-        return 0;
-      }
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: KeyboardForwarder(
-              enabled: true,
-              onInput: emit,
-              modifiers: shared,
-              child: SizedBox(
-                width: 400,
-                height: 440,
-                child: SessionInputPad(
-                  enabled: true,
-                  onInput: emit,
-                  modifiers: shared,
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-
-      // 1) 按住物理 Ctrl。
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-      await tester.pump();
-      final DesktopInputEvent ctrlDown = events
-          .lastWhere((DesktopInputEvent e) => e.down && e.scanCode == 0x1d);
-      expect(ctrlDown.modifiers, inputModifierCtrl);
-
-      // 2) 用输入板点 A。若两条通道各算各的掩码，这里的 modifiers 会是 0，
-      //    远端 SyncModifier(false, ...) 就会给真实按着的 Ctrl 补一条 KEYUP ——
-      //    用户的 Ctrl 被凭空松开，Ctrl+A 变成纯 A。
-      events.clear();
-      await tester.tap(find.text('A'));
-      await tester.pump();
-
-      final DesktopInputEvent aDown = events.firstWhere(
-        (DesktopInputEvent e) => e.kind == desktopInputKey && e.scanCode == 0x1e,
-      );
-      expect(
-        aDown.modifiers & inputModifierCtrl,
-        inputModifierCtrl,
-        reason: '输入板发出的 A 必须声明 ctrl 仍按着，否则远端会把 Ctrl 掐掉',
-      );
-    });
-
-    testWidgets('输入板锁着 Shift 时，物理字母键也要带上 shift 位', (
-      WidgetTester tester,
-    ) async {
-      final SharedModifierState shared = SharedModifierState();
-      final List<DesktopInputEvent> events = <DesktopInputEvent>[];
-      int emit(DesktopInputEvent e) {
-        events.add(e);
-        return 0;
-      }
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: KeyboardForwarder(
-              enabled: true,
-              onInput: emit,
-              modifiers: shared,
-              child: SizedBox(
-                width: 400,
-                height: 440,
-                child: SessionInputPad(
-                  enabled: true,
-                  onInput: emit,
-                  modifiers: shared,
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-
-      // 点一下 Shift 锁定（粘滞）。
-      await tester.tap(find.text('Shift'));
-      await tester.pump();
-
-      events.clear();
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyW);
-      await tester.pump();
-
-      final DesktopInputEvent wDown = events.firstWhere(
-        (DesktopInputEvent e) => e.kind == desktopInputKey && e.scanCode == 0x11,
-      );
-      expect(
-        wDown.modifiers & inputModifierShift,
-        inputModifierShift,
-        reason: '物理键通道必须继承输入板的粘滞 Shift，否则远端收到小写 w',
-      );
-    });
-
-    test('共享状态用计数区分「物理键盘与输入板同时持有同一个键」', () {
+  group('修饰键状态：多个来源共用一个键时按计数记账', () {
+    test('两个来源各持有一次 Ctrl：先抬一个不算彻底抬起', () {
       final SharedModifierState shared = SharedModifierState();
       expect(shared.mask, 0);
 
-      // 物理键盘按下 Ctrl，输入板也锁定 Ctrl：两个来源各持一份。
+      // 两个来源各持一份（键盘转发 + 将来任何第二条通道）。
       expect(shared.hold(0x1d), isTrue, reason: '第一次 hold 是从无到有');
       expect(shared.hold(0x1d), isFalse, reason: '第二个来源不应触发重复 down');
       expect(shared.mask, inputModifierCtrl);
 
-      // 物理键盘抬起：输入板那份还在，掩码不能归零。
+      // 一个来源抬起：另一个还在，掩码不能归零。
       expect(shared.release(0x1d), isFalse, reason: '计数归零前不算彻底抬起');
-      expect(shared.mask, inputModifierCtrl, reason: '输入板还锁着，Ctrl 仍按着');
+      expect(shared.mask, inputModifierCtrl, reason: '另一个来源还按着，Ctrl 仍按着');
 
-      // 输入板解锁：此时才彻底抬起。
+      // 最后一个来源抬起：此时才彻底抬起。
       expect(shared.release(0x1d), isTrue);
       expect(shared.mask, 0);
       expect(shared.release(0x1d), isFalse, reason: '重复 release 不能把计数打成负数');
+    });
+
+    test('clear 交回此前按着的键，掩码随之归零', () {
+      final SharedModifierState shared = SharedModifierState();
+      shared.hold(0x1d);
+      shared.hold(0x2a);
+      expect(shared.clear(), <int>{0x1d, 0x2a});
+      expect(shared.mask, 0);
+      expect(shared.isEmpty, isTrue);
     });
 
     test('左右修饰键归到同一位，右侧 Ctrl 也算 ctrl', () {
@@ -406,7 +308,8 @@ void main() {
       expect(events.single.down, isTrue);
       expect(shared.isHeld(0x1d), isTrue);
 
-      // 输入板把同一个 Ctrl 也锁住了：共享状态里变成两份持有。
+      // 第二个来源也持有同一个 Ctrl：共享状态里变成两份。
+      // 这里直接用状态层制造第二个持有者，模拟将来任何第二条转发通道。
       expect(shared.hold(0x1d), isFalse, reason: '物理键盘已经持有，这里只是加计数');
       events.clear();
 
@@ -416,34 +319,8 @@ void main() {
         isEmpty,
         reason: '宿主收到 Ctrl up 会同步自己的 held 标志，提前发会让远端后续 Ctrl+A 失效',
       );
-      expect(shared.isHeld(0x1d), isTrue, reason: '输入板那份还锁着，共享状态不能清空');
+      expect(shared.isHeld(0x1d), isTrue, reason: '另一份还持有，共享状态不能清空');
       expect(shared.mask, inputModifierCtrl);
-    });
-
-    test('输入板解锁时物理键盘还按着，就不发 up', () {
-      final SharedModifierState shared = SharedModifierState();
-      final InputPadState pad = InputPadState(sharedModifiers: shared);
-
-      expect(pad.toggleModifier(0x1d).single.down, isTrue);
-      expect(shared.hold(0x1d), isFalse, reason: '物理键盘也按着，这里只是加计数');
-
-      expect(pad.toggleModifier(0x1d), isEmpty, reason: '最后一个持有者才发 up');
-      expect(shared.isHeld(0x1d), isTrue);
-      expect(shared.mask, inputModifierCtrl);
-
-      expect(shared.release(0x1d), isTrue, reason: '物理键盘松开，计数归零');
-      expect(shared.mask, 0);
-    });
-
-    test('输入板指针松开修饰键时物理键盘还按着，就不发 up', () {
-      final SharedModifierState shared = SharedModifierState();
-      final InputPadState pad = InputPadState(sharedModifiers: shared);
-
-      expect(pad.pressKey(1, 0x1d).single.down, isTrue);
-      expect(shared.hold(0x1d), isFalse);
-
-      expect(pad.releaseKey(1), isEmpty, reason: '最后一个持有者才发 up');
-      expect(shared.isHeld(0x1d), isTrue);
     });
   });
 

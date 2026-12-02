@@ -5,7 +5,7 @@
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nycdesk_desktop_ui/src/session/input_pad_state.dart';
+import 'package:nycdesk_desktop_ui/src/session/shared_modifier_state.dart';
 import 'package:nycdesk_desktop_ui/src/session/scan_code_map.dart';
 
 void main() {
