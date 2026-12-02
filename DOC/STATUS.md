@@ -43,12 +43,12 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | 协议版本 | `protocol_version=2`、`schema_rev=22`（`python protocol/codegen/gen.py --check`：12 个生成文件 up to date） |
 | 消息数 / 错误码 | 49 条消息、31 个错误码（`gen.py --check` 口径，2026-12-02 实测） |
 | 契约门禁项数 | 29（2026-12-02 复跑，`schema_rev=22`） |
-| ctest（2026-12-02 复跑） | MinGW 侧 **58/58**；`win_media` MSVC 侧 **25/25**（`/W4 /WX` 全量构建 0 告警）。构建与 `ctest` 命令见 [NYCD-92 报告](../reports/NYCD-92-host-lifecycle.md) |
-| 门禁（2026-12-02 复跑，合并 `7af1db23` 后） | **9/9 PASS**（dup / boundary / common_sync / contract / scancode / secret / trustpin / authgate / metrics）；`--selftest` **38/38 DETECTED**；dup **14099 / cap 14558**（余量 **459**，1.50% 比例制；NYCD-93 抽公共段把余量从 104 拉回 446，加上本表这批文档后实测 459）、647 文件、input_digest `4a54ccf5a772`；metrics reuse **0.6968**、platform_loc **27782**。余量 459（低于 200 算黄色）；NYCD-93 已抽过一次公共段，新代码仍要先找 `test/support/` 复用 |
-| Flutter（2026-12-02 复跑） | `flutter analyze` No issues；`flutter test -j 1` **540 通过 / 2 跳过**（跨进程 e2e 需要 `NYCDESK_HOST_E2E_EXE`，未给时跳过） |
+| ctest（2026-12-02 复跑） | MinGW 侧 **58/58**（在合并 NYCD-93/96/97 后的 `e91e2510` 上重跑，39 s）；`win_media` MSVC 侧 **25/25**（`/W4 /WX` 全量构建 0 告警，测于 `7af1db23`，之后只合过文档/注释级改动，未重跑）。构建与 `ctest` 命令见 [NYCD-92 报告](../reports/NYCD-92-host-lifecycle.md) |
+| 门禁（2026-12-02 复跑，树 = `e91e2510` + 本节文档改动） | **9/9 PASS**（dup / boundary / common_sync / contract / scancode / secret / trustpin / authgate / metrics）；`--selftest` **38/38 DETECTED**；dup **14099 / 970779**、cap **14562**（1.50% 比例制，`blocks=10`）、**余量 463**、647 文件、input_digest `e5a7aac24aea`；metrics reuse **0.6969**、platform_loc **27804**（linux_media 6644 / win_media 12654 / android 7861）。轨迹：NYCD-93 抽公共段把余量 104 → 446，NYCD-97 合入后 459，NYCD-96 合入后 463。**报 dup 必须连 input_digest 一起报**，digest 不同的两个数不许比；新代码仍要先找 `test/support/` 复用，余量 < 200 算黄色 |
+| Flutter（2026-12-02 复跑，合并 NYCD-97 后） | `flutter analyze` No issues；`flutter test -j 1` **544 通过 / 2 跳过**（串行 173 s；跨进程 e2e 需要 `NYCDESK_HOST_E2E_EXE`，未给时跳过）。数字比 `2dda4613` 的 540 多 4 条，正是 NYCD-97 加的那批 |
 | Go（2026-12-02 复跑） | `cd server/signaling && go vet ./... && go test ./... -race -count=1` 全 `ok` |
-| Android | 2026-12-02 未复跑（该批次无 Kotlin/gateway 改动）；上一次实测口径仍是 2026-11-27 真机 13/13 |
-| Linux 用户态 | 2026-12-02 只做了 `parent_watch_linux.cpp` 的单文件 `-Werror` 编译 + WSL 行为验证；全目标构建 `BLOCKED-EXTERNAL`（WSL 缺 `libva-dev`，本机无 Docker） |
+| Android（2026-12-02 复跑） | `cd apps/android && ./gradlew :app:testDebugUnitTest --rerun-tasks`：**597 用例 / 0 失败 / 0 跳过**（必须带 `--rerun-tasks`，否则 `FROM-CACHE` 假绿）。第一次跑时机器上还有 5 个别人的 daemon、commit 余量只剩 ~5 GB，Gradle 守护进程被 JVM 原生内存 OOM 打死（`hs_err` 里 `Chunk::new` 分配失败），换低并发重跑才拿到这组数——那是资源问题，不是用例失败 |
+| Linux 用户态（2026-12-02 全目标实测） | WSL2 Ubuntu 22.04 / GCC 11.4 / Xvfb `:99`：`native/linux_media` ctest **14/14（58 用例 / 0 失败）**、`native/host` **114/114 链接成功 + ctest 15/15、跳过 0**，两侧 `-Werror` **0 告警**。`BLOCKED-EXTERNAL` 解除——`libva-dev` 2026-11-26 就装好了，真正缺的是 `docs/linux-host.md` 依赖表没列它，而 `native/host/CMakeLists.txt:37` 强制 `NYCDESK_LINUX_CAPTURE=ON`、`native/linux_media` 用 `pkg_check_modules(... REQUIRED)`，照旧文档装必在 configure 期 FATAL。警惕 `ctest` 不带 `DISPLAY` 时 X 套件「跳过即通过」：现在的数来自 `NYCDESK_REQUIRE_X11=1` + 跳过标记 0 的那一次 |
 | G4 矩阵（2026-11-26 口径，未复跑） | `W↔W` e2e 五段 PASS；长稳 30 min 8/9（host RSS 5.64%）；其余 5 方向 DEFERRED。输入**落点**另有验收命令 `tools/test/e2e/w_w_input_e2e.ps1`（2026-11-26 实测 8/8）；它需要交互式桌面、会真实注入，**不进** `runall.py` |
 | 控制功能实测（2026-11-26 复盘，未复跑） | Flutter **139/139**、Android **121/121**（`--rerun-tasks` 强制重跑）、native **310/310**、`smoke-text-e2e` **11/11**、门禁 **5/5**。控制清单 30 项真实完成度 **24/30**，剩余 6 项全为 UI 展示层。详见 [全项目复盘](NYCDesk-全项目复盘-2026-11-26.md) |
 
@@ -56,19 +56,32 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 
 ### 3.0 当前批次（2026-12-02）
 
-**已合入**：NYCD-92 宿主生命周期归属（`--parent-pid` 看门狗 + 界面可接管/停止 + 孤儿判定），main 到
-`7af1db23`；随后 NYCD-93 抽公共段把 dup 余量从 **104 拉回 446**（`4bf4fe44`）。两者都已推到 origin。
+**已合入 main**：NYCD-92 宿主生命周期归属（`--parent-pid` 看门狗 + 界面可接管/停止 + 孤儿判定，`7af1db23`）；
+NYCD-93 抽公共段把 dup 余量从 **104 拉回 446**（`4bf4fe44`）；NYCD-97 被控页「关窗 ≠ 停止被控」+ 动作名单一来源
+（`becdebd3`、`d4143e18` + merge `925e0c96`）；NYCD-96 Linux 全目标证据（`e91e2510`，本地已合、尚未推送）。
 
-**并行中的四批**（每批一条工作线程、各自分支、各自报告；完成后由主线程复验→合并→推送）：
-
-| 批次 | 做什么 | 分支 | 判据 |
+| 批次 | 做什么 | owner / 分支 / 提交 | 状态 |
 |---|---|---|---|
-| B | 会话进行中父进程消失：native 用例断言 `RunHost` 返回 Ok + 假后端收到 **ReleaseAll** + `session.done`；`host-instance-accept.ps1` 加 `--parent-pid` 用例 | `test/host-session-parent-exit` | 用例名字在 `ctest -R … -V` 输出里出现；不许用注入计数证明放键 |
-| C | Linux 全目标构建 + ctest（WSL 装 libva-dev 后跑 `native/host` 与 `native/linux_media`） | `chore/linux-full-build-evidence` | ctest 数字 + `nycdesk_host --help` 里有 `--parent-pid` |
-| D | Android 当前数字（`:app:testDebugUnitTest --rerun-tasks`） | `chore/android-baseline-20261202` | 用例数与 `build/reports/tests/.../index.html` 一致 |
-| E | 被控页写清「关窗 ≠ 退出」+ 谁负责收尸（本界面起的 vs 接管来的） | `fix/controlled-close-vs-quit-copy` | waiting 阶段有、idle 无；接管态文案与自起态不同 |
+| A | dup 余量回绿：抽 `PercentileMs` 与像素亮度口径 | NYCD-93（`7a2601ac` + merge `4bf4fe44`） | **已完成并合入** |
+| B | 会话进行中父进程消失：断言 `RunHost` 返回 Ok + 假后端收到 **ReleaseAll** + `session.done` | NYCD-95 `feat/parent-pid-e2e`（在制：新增 `native/common/include/nycdesk/platform/parent_lifetime.hpp`、`tests/native/host_parent_gone*`、`tests/support/recording_input_backend.hpp`） | **进行中**（唯一 owner） |
+| C | Linux 全目标构建 + ctest；文档与实现「说的和做的不一致」 | NYCD-96 `feat/linux-full-evidence` @ `46e3acb8` | **已完成并合入** `e91e2510` |
+| D | Android 当前数字（`:app:testDebugUnitTest --rerun-tasks`） | Captain 亲跑 | **已完成**：597 用例 / 0 失败 / 0 跳过 |
+| E | 被控页写清「关窗 ≠ 停止被控」+ 动作名单一来源 | NYCD-97（`becdebd3`、`d4143e18` + merge `925e0c96`） | **已完成并合入** |
 
-四批都不 push、不合并；合并与推送由主线程按 B→C→D→E 顺序做（每批先跑门禁再合）。
+判据不变，逐条对应：B 的键释放断言只能在**假后端**上做（不许用注入计数证明放键，用例名要出现在 `ctest -R … -V` 输出里）；
+C 要 `nycdesk_host --help` 里有 `--parent-pid`；D 的用例数要与 `apps/android/app/build/reports/tests/testDebugUnitTest/index.html` 一致；
+E 要 waiting 阶段有这条说明、idle 阶段没有。**四批各只有一个 owner**——同一段代码两个 owner 同时改，最后一定要花时间解冲突，还容易把对方的证据覆盖掉。
+
+**C 推翻的两条前提**（别再照旧说法派工）：
+
+1. WSL **不缺** `libva-dev`（2026-11-26 就装了；`va/va.h`、`libva.pc`、`libva-drm.pc` 三样都由它提供）。
+   真正的问题是 `docs/linux-host.md` 的依赖表没列它，而 `native/host/CMakeLists.txt:37` 强制
+   `NYCDESK_LINUX_CAPTURE=ON`、`native/linux_media` 用 `pkg_check_modules(... REQUIRED)` —— 照旧文档装必在 configure 期 FATAL。
+2. `--parent-pid` 的 `strtol(..., nullptr, 10)` 不查 endptr：`7030abc` 被静默吃成 `7030`，宿主转去观察**另一个**进程，
+   而日志里 `state=armed parent_pid=7030` 与正常绑定长得一样——比「没绑定」更坏。已修成非法值一律 `exit 2`。
+
+**并行时的纪律**：B 与 C 都在动 `native/host/main.cpp` 的 `--parent-pid` 段。C 已合入，B 落地前必须
+`git merge main`（当前含 `e91e2510`）再验证，否则两边各改一版，合并时必定要人肉解冲突。
 
 **仍然 `BLOCKED-EXTERNAL` / `DEFERRED`**：E9 外部安全评审、剩余 4 方向真机 e2e、生产 PKI pin 下发、
 长稳 30 min 的 RSS 判据裁定。
