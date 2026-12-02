@@ -85,6 +85,8 @@ void main() {
   late Directory root;
   late Directory instanceDir;
   final List<_HostProcess> started = <_HostProcess>[];
+  // 扮演"桌面壳"的进程：只用来验证"父进程消失后宿主收工"，测试自己收掉。
+  final List<Process> helpers = <Process>[];
 
   setUp(() {
     root = Directory.systemTemp.createTempSync('nycdesk_host_e2e_');
@@ -94,6 +96,9 @@ void main() {
   tearDown(() {
     for (final _HostProcess host in started) {
       host.kill();
+    }
+    for (final Process helper in helpers) {
+      helper.kill();
     }
     // 等所有自己起的进程真的退出，再删目录：Windows 上被占用的文件删不掉。
     for (final _HostProcess host in started) {
@@ -129,6 +134,10 @@ void main() {
         '127.0.0.1:$port',
         '--print-port',
         '--echo-only',
+        // 2026-12-01（NYCD-82）起宿主**必须**显式声明认证方式：既没有配对码、也没有声明
+        // 「本次不认证」时直接 exit 3。测试台不需要会话，但不该靠关掉认证来过门禁，
+        // 所以走产品默认的认证那条路（配对码随便给一个）。
+        '--require-code', '310002',
         '--instance-dir',
         instanceDir.path,
         '--identity-dir',
@@ -236,6 +245,101 @@ void main() {
       await adopted.waitFor(RegExp(r'lock=adopted ')),
       contains('stale_owner=$victimPid'),
       reason: '无主锁必须走这个分支，而不是拒绝启动',
+    );
+  });
+
+  test('父进程消失 → 宿主走正常收工路径：放锁、删记录，下一个宿主直接 acquired', () async {
+    final int port = await freePort();
+    final String identity = '${root.path}${Platform.pathSeparator}prod-identity';
+    // 扮演桌面壳：一个真实存在、能被 kill 的长睡进程。
+    final Process shell = await Process.start('powershell', <String>[
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      'Start-Sleep -Seconds 120',
+    ]);
+    helpers.add(shell);
+    final List<String> bound = <String>[
+      ...hostArgs(port: port, identityDir: identity),
+      '--parent-pid',
+      '${shell.pid}',
+    ];
+    final _HostProcess host = await _HostProcess.start(hostExe, bound, 'child');
+    started.add(host);
+    expect(
+      await host.waitFor(RegExp(r'^host_instance pid=\d+ lock=acquired ')),
+      contains('lock=acquired'),
+    );
+    expect(
+      await host.waitFor(RegExp(r'^host_parent_watch parent_pid=\d+ state=armed')),
+      contains('parent_pid=${shell.pid}'),
+    );
+    expect(await host.waitFor(RegExp(r'^port=\d+$')), 'port=$port');
+
+    // 记录里必须有"谁起的我"这一位：桌面壳判孤儿、判接管都靠它。
+    final File record = Directory(instanceDir.path)
+        .listSync()
+        .whereType<File>()
+        .singleWhere((File file) => file.uri.pathSegments.last.startsWith('host-instance-prod-'));
+    expect(parseHostInstanceRecord(record.readAsStringSync())?.parentPid, shell.pid);
+
+    shell.kill();
+
+    // 关键断言是**退出码 0**：强杀（TerminateProcess）不会跑守卫析构，记录会留在盘上。
+    expect(await host.waitExit(timeout: const Duration(seconds: 20)), 0);
+    expect(host.text, contains('host_parent_watch state=gone action=shutdown'));
+    expect(
+      Directory(instanceDir.path)
+          .listSync()
+          .whereType<File>()
+          .where((File file) => file.uri.pathSegments.last.startsWith('host-instance-')),
+      isEmpty,
+      reason: '正常收工路径会删掉自己的记录；强杀会把它留下（下一任只能 adopted）',
+    );
+
+    // 锁也还回去了：同样的参数再起一个，走的是 acquired 而不是 adopted。
+    final _HostProcess next =
+        await _HostProcess.start(hostExe, hostArgs(port: port, identityDir: identity), 'next');
+    started.add(next);
+    expect(
+      await next.waitFor(RegExp(r'^host_instance pid=\d+ lock=(acquired|adopted) ')),
+      contains('lock=acquired'),
+      reason: '父进程收工时放了锁，新宿主不需要去捡无主锁',
+    );
+  });
+
+  test('父进程在开始时就已经不在：立即收工，不占锁（exit 0）', () async {
+    final int port = await freePort();
+    final String identity = '${root.path}${Platform.pathSeparator}prod-identity';
+    // 先起再立刻杀掉，拿一个"确定已经退出"的 PID 当父进程。
+    final Process gone = await Process.start('powershell', <String>[
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      'Start-Sleep -Seconds 120',
+    ]);
+    final int gonePid = gone.pid;
+    gone.kill();
+    await gone.exitCode;
+
+    final _HostProcess host = await _HostProcess.start(
+      hostExe,
+      <String>[
+        ...hostArgs(port: port, identityDir: identity),
+        '--parent-pid',
+        '$gonePid',
+      ],
+      'born-orphan',
+    );
+    started.add(host);
+    expect(await host.waitExit(timeout: const Duration(seconds: 20)), 0);
+    expect(
+      Directory(instanceDir.path)
+          .listSync()
+          .whereType<File>()
+          .where((File file) => file.uri.pathSegments.last.startsWith('host-instance-')),
+      isEmpty,
+      reason: '没有主人的宿主不该在盘上留记录，更不该占着锁',
     );
   });
 }

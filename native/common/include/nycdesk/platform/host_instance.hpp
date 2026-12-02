@@ -40,6 +40,10 @@ const char* HostProfileName(HostProfile profile);
 // 参数摘要相同才算同一套配置。少任何一项，接管都可能接管到另一个东西。
 struct HostInstanceOwner {
   int pid{0};
+  // 起这个宿主的进程（`--parent-pid`）。0 = 没有生命周期绑定：命令行手工起的宿主，
+  // 或 2026-12-02 之前没有这一位的旧版本。桌面壳据此判断"这个宿主还有没有主人" ——
+  // 没有主人且启动它的那一头已经不在了，就是孤儿（见 duplicate_host_probe 的 orphan）。
+  int parent_pid{0};
   // 进程创建时间（Windows = FILETIME，100ns 自 1601；Linux = /proc 的 starttime tick）。
   // 单独记它是因为 PID 会被复用：只按 PID 核对进程名，迟早杀错/接管错一个进程。
   std::uint64_t start_time{0};
@@ -64,6 +68,8 @@ struct HostInstanceRequest {
   std::string exe_path;
   std::uint16_t port{0};
   std::string args_sha256;
+  // 起这个宿主的进程（宿主壳的 `--parent-pid`）；0 = 没有绑定，照旧原样写进记录。
+  int parent_pid{0};
 };
 
 struct HostInstanceResult {
@@ -123,6 +129,10 @@ std::string HostInstanceLockName(const std::string& scope_key, HostProfile profi
 std::string HostInstanceMetadataFileName(const std::string& scope_key, HostProfile profile);
 
 // argv[1..] → 0x1F 连接后 SHA-256（小写 hex）。桌面壳用同一段规则算出"我会传的参数"。
+//
+// 调用方要把**生命周期**参数（宿主壳的 `--parent-pid <pid>`）剔掉再传进来：壳每次启动
+// 自己那一头的 PID 都不同，留在摘要里会让"本版本、同配置"永远不成立，接管就永远不可用。
+// 两边各自的剔除点见 native/host/main.cpp 与 controlled_host.dart 的 argumentsDigest。
 std::string HostInstanceArgumentsDigest(const std::vector<std::string>& arguments);
 
 std::string FormatHostInstanceOwner(const HostInstanceOwner& owner);

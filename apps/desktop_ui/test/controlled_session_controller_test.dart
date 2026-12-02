@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
 
 import 'support/controlled_fakes.dart';
 
@@ -314,6 +315,112 @@ void main() {
       controller.dispose();
     });
 
+  });
+
+  group('本机已在运行的被控端：看得见、能接管、能停掉', () {
+    test('进入被控页盘点一次就能看见它（不再"界面说未启动、进程却在跑"）', () async {
+      final FakeHostInstanceService hostInstances = FakeHostInstanceService(
+        surveyResult: HostInstanceSurvey(adoptable: runningHostConflict(kind: HostConflictKind.adoptable)),
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: FakeLauncher(),
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+      );
+      addTearDown(controller.dispose);
+
+      expect(controller.runningHost, isNull, reason: '还没盘点过就不该编一个出来');
+      await controller.refreshInventory();
+      expect(controller.runningHost?.pid, 4242);
+      expect(controller.runningHost?.record?.port, 7812);
+      expect(controller.phase, ControlledPhase.idle, reason: '只是盘点，不改授权状态');
+    });
+
+    test('「接管它」走 exit 3 同一条判定：不新起进程，状态进入等待', () async {
+      final FakeLauncher launcher = FakeLauncher();
+      final FakeHostInstanceService hostInstances = FakeHostInstanceService(
+        surveyResult: HostInstanceSurvey(adoptable: runningHostConflict(kind: HostConflictKind.adoptable)),
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.refreshInventory();
+      await controller.adoptRunningHost();
+      expect(controller.isAdopted, isTrue);
+      expect(controller.adoptedHostPid, 4242);
+      expect(controller.phase, ControlledPhase.waiting);
+      expect(launcher.started, isEmpty, reason: '接管＝用已在的那个，不是再起一个');
+    });
+
+    test('「停止它」核对 PID 后停掉，并把界面收回未启动', () async {
+      final FakeHostInstanceService hostInstances = FakeHostInstanceService(
+        surveyResult: HostInstanceSurvey(
+          blocking: <HostInstanceConflict>[runningHostConflict(kind: HostConflictKind.orphan)],
+        ),
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: FakeLauncher(),
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.refreshInventory();
+      expect(controller.runningHost?.kind, HostConflictKind.orphan);
+      // 停完之后再盘点：本机就没有宿主了（真实实现同一个 PID 不会回来）。
+      hostInstances.surveyResult = const HostInstanceSurvey();
+      await controller.stopRunningHost();
+      expect(hostInstances.stopped.single.$1, 4242);
+      expect(hostInstances.stopped.single.$2, 99);
+      expect(controller.runningHost, isNull);
+      expect(controller.phase, ControlledPhase.idle);
+    });
+
+    test('停不掉就如实报失败，不假装它没了', () async {
+      final FakeHostInstanceService hostInstances = FakeHostInstanceService(
+        surveyResult: HostInstanceSurvey(
+          blocking: <HostInstanceConflict>[runningHostConflict(kind: HostConflictKind.orphan)],
+        ),
+        stopResult: false,
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: FakeLauncher(),
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.refreshInventory();
+      await controller.stopRunningHost();
+      expect(controller.phase, ControlledPhase.failed);
+      expect(controller.failureMessage, contains('没能停掉'));
+    });
+
+    test('没有配对码就不接管：接管要显示配对码，猜一个等于伪造凭证', () async {
+      final FakeHostInstanceService hostInstances = FakeHostInstanceService(
+        surveyResult: HostInstanceSurvey(adoptable: runningHostConflict(kind: HostConflictKind.adoptable)),
+      );
+      final ControlledSessionController controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: FakeLauncher(),
+        fixedPairCode: () => '',
+        adoptedProbeInterval: null,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.refreshInventory();
+      await controller.adoptRunningHost();
+      expect(controller.isAdopted, isFalse);
+      expect(controller.phase, ControlledPhase.failed);
+    });
   });
 }
 

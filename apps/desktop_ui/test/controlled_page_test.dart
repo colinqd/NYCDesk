@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_page.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_session_controller.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
 
 import 'support/controlled_fakes.dart';
 
@@ -15,11 +16,20 @@ Future<void> _pumpPage(WidgetTester tester, ControlledSessionController controll
 
 void main() {
   late FakeLauncher launcher;
+  late FakeHostInstanceService hostInstances;
   late ControlledSessionController controller;
 
   setUp(() {
     launcher = FakeLauncher();
-    controller = ControlledSessionController(hostInstances: FakeHostInstanceService(), launcher: launcher, fixedPairCode: () => '246810');
+    hostInstances = FakeHostInstanceService();
+    // adoptedProbeInterval: null —— widget 测试里不排周期计时器（假时钟下 must pump 才走，
+    // 留着它只会在用例结束时变成"A Timer is still pending"）。
+    controller = ControlledSessionController(
+      hostInstances: hostInstances,
+      launcher: launcher,
+      fixedPairCode: () => '246810',
+      adoptedProbeInterval: null,
+    );
   });
 
   tearDown(() {
@@ -162,4 +172,41 @@ void main() {
     noCodeController.dispose();
   });
 
+  testWidgets('打开被控页就看得见本机在跑的宿主：先给事实，再给能做的动作',
+      (WidgetTester tester) async {
+    // 孤儿（启动它的程序已经没了）：只给「停止它」。
+    hostInstances.surveyResult = HostInstanceSurvey(
+      blocking: <HostInstanceConflict>[
+        runningHostConflict(kind: HostConflictKind.orphan, pid: 7856),
+      ],
+    );
+    await _pumpPage(tester, controller);
+    await tester.pump();
+    expect(find.byKey(const Key('controlledRunningHostCard')), findsOneWidget);
+    // 一格里写清"是谁、哪一端口、什么时候起的"——这三个数正是用户去任务管理器核对时要的。
+    expect(
+      tester.widget<Text>(find.byKey(const Key('controlledRunningHostFacts'))).data,
+      'PID 7856 · 端口 7812 · 启动于 2026-12-02 09:02:11',
+    );
+    // 接管一个没有主人的宿主，等于把同一个坑留给下一次：这里不给这个按钮。
+    expect(find.byKey(const Key('controlledAdoptRunningButton')), findsNothing);
+    expect(find.textContaining('它不会自己退出'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('controlledStopRunningButton')));
+    await tester.pump();
+    expect(hostInstances.stopped.single.$1, 7856);
+
+    // 同版本同配置：换成可接管，点「接管它」直接进入在线（不新起进程）。
+    hostInstances.surveyResult = HostInstanceSurvey(
+      adoptable: runningHostConflict(pid: 7856),
+    );
+    await controller.refreshInventory();
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('controlledAdoptRunningButton')));
+    await tester.pump();
+    expect(controller.isAdopted, isTrue);
+    expect(find.text('7812'), findsOneWidget);
+    expect(launcher.started, isEmpty);
+    // 已经在用那个宿主了，卡片不该继续推销"接管"。
+    expect(find.byKey(const Key('controlledRunningHostCard')), findsNothing);
+  });
 }

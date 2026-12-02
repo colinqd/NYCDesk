@@ -151,6 +151,30 @@ abstract class ControlledHostLauncher {
   HostLaunchDescriptor? describe({required String pairCode}) => null;
 }
 
+/// 生命周期绑定的参数名：桌面壳把自己写进宿主的命令行。
+///
+/// 为什么需要它：Windows 上父子进程之间没有自动的生存期关系，`Process.start` 起来的
+/// 宿主在壳退出（崩溃、被强杀、正常关闭）之后照样活着，占着生产档位的单实例锁。
+/// 用户再打开桌面端只能看到"本机已有另一个被控端在运行"，而那个"另一个"没有窗口、
+/// 也没有任何入口能停（2026-12-02 现场：PID 7856 在跑，桌面端没在跑）。
+const String kHostParentPidFlag = '--parent-pid';
+
+/// 从参数里剔掉**生命周期**参数（[kHostParentPidFlag] 及其值）。
+///
+/// 摘要只覆盖配置：壳每次启动自己那一头的 PID 都不同，留在摘要里会让"本版本、同配置"
+/// 永远不成立，接管永远不可用。宿主侧同一段剔除见 native/host/main.cpp。
+List<String> configurationArguments(List<String> arguments) {
+  final List<String> filtered = <String>[];
+  for (int index = 0; index < arguments.length; ++index) {
+    if (arguments[index] == kHostParentPidFlag) {
+      index++;  // 连带跳过它的值
+      continue;
+    }
+    filtered.add(arguments[index]);
+  }
+  return filtered;
+}
+
 /// 一次授权会发起的宿主启动：可执行文件 + 参数。
 ///
 /// 影子锁记录里存的是宿主**自己**读到的 argv 摘要；桌面壳必须用同一段规则
@@ -180,9 +204,11 @@ class HostLaunchDescriptor {
     return 0;
   }
 
-  /// 与 native/common 的 `HostInstanceArgumentsDigest` 同一段规则。
-  String get argumentsDigest =>
-      crypto.sha256.convert(utf8.encode(arguments.join('\u001f'))).toString();
+  /// 与 native/common 的 `HostInstanceArgumentsDigest` 同一段规则（0x1F 连接 + SHA-256），
+  /// 输入是剔掉生命周期参数（[kHostParentPidFlag]）之后的**配置**参数。
+  String get argumentsDigest => crypto.sha256
+      .convert(utf8.encode(configurationArguments(arguments).join('\u001f')))
+      .toString();
 }
 
 /// 找不到宿主可执行文件：把找过的路径原样交给调用方，不做「假装能起」。
@@ -311,8 +337,10 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
     this.appDirectory,
     Map<String, String>? environment,
     ControlledSettings Function()? settings,
+    int Function()? currentPid,
   })  : environment = environment ?? Platform.environment,
-        _settings = settings ?? (() => const ControlledSettings());
+        _settings = settings ?? (() => const ControlledSettings()),
+        _currentPid = currentPid ?? (() => pid);
 
   /// null = 用 `Platform.resolvedExecutable` 所在目录。
   final String? appDirectory;
@@ -320,6 +348,20 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
 
   /// 每次启动时读一次设置：用户改完参数后**下一次**允许被控就生效，不需要重启 App。
   final ControlledSettings Function() _settings;
+
+  /// 本进程 PID（被注入生命周期参数）。抽成可注入的函数只为让单测能断言"传的是谁"。
+  final int Function() _currentPid;
+
+  /// 本次启动的完整参数：配置参数 + 生命周期绑定。
+  ///
+  /// describe 与 start 必须走**同一个**函数：两份参数一旦分叉，"我会传的那串"就和
+  /// "实际传的那串"对不上，而接管判定正是拿前者的摘要去比后者写的记录。
+  List<String> _launchArguments(String pairCode, ControlledSettings settings) => <String>[
+        ...controlledHostArguments(pairCode: pairCode, settings: settings),
+        // 壳退出（含崩溃、被强杀）后宿主靠这一位自己收工。少这一位留下的就是一个
+        // 没有界面的孤儿：进程在、界面没了、锁被占，用户无路可走。
+        kHostParentPidFlag, '${_currentPid()}',
+      ];
 
   /// 解析本次会用的二进制与参数。找不到宿主时返回 null（`start` 会抛出更具体的错误）。
   @override
@@ -334,7 +376,7 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
     }
     return HostLaunchDescriptor(
       executable: exe,
-      arguments: controlledHostArguments(pairCode: pairCode, settings: _settings()),
+      arguments: _launchArguments(pairCode, _settings()),
     );
   }
 
@@ -362,7 +404,7 @@ class ProcessControlledHostLauncher implements ControlledHostLauncher {
     };
     final Process process = await Process.start(
       exe,
-      controlledHostArguments(pairCode: pairCode, settings: current),
+      _launchArguments(pairCode, current),
       environment: childEnvironment,
     );
     return _DartHostProcess(process, logFile: logFile);

@@ -174,6 +174,14 @@ class ControlledSessionController extends ChangeNotifier {
   /// 与本机身份无关、但值得提示的测试进程（不阻止启动）。
   List<HostInstanceConflict> _notices = const <HostInstanceConflict>[];
 
+  /// 最近一次「本机还跑着哪些被控端」的盘点。界面进入被控页时就刷一次。
+  ///
+  /// 为什么要有它：此前只有点了「允许被控」才会盘点，于是"进程在跑、桌面端没在跑"
+  /// 这件事对界面完全不可见 —— 用户既看不到那个 PID，也没有任何按钮能停它
+  /// （2026-12-02：用户从界面里看不到、也停不掉那个占着锁的孤儿）。
+  HostInstanceSurvey? _inventory;
+  bool _inventoryBusy = false;
+
   /// 接管的是别人的宿主：我们没有它的 stdout，只能靠 PID 轮询确认它还在。
   int? _adoptedPid;
   int? _adoptedStartFileTime;
@@ -231,6 +239,115 @@ class ControlledSessionController extends ChangeNotifier {
   /// 与本机身份无关的测试进程提示（不阻止启动，但给一个一键停止的入口）。
   List<HostInstanceConflict> get hostNotices => _notices;
 
+  /// 设置里那份配对码，格式不对时当"没设"（三处共用一份判据，见 [usablePairCode]）。
+  String? get usablePairCode {
+    final String? raw = _fixedPairCode?.call();
+    if (raw == null) {
+      return null;
+    }
+    final String code = raw.trim();
+    return RegExp(r'^[0-9]{6}$').hasMatch(code) ? code : null;
+  }
+
+  /// 本机此刻还活着的那个被控端（不是本界面这一条授权起的）。null = 没有。
+  ///
+  /// 界面据此画「被控端正在运行」那张卡：先给信息（PID / 端口 / 启动时刻），再给动作。
+  /// 只报错不给动作，等于把进程管理丢给用户 —— 那正是这次要修的东西。
+  HostInstanceConflict? get runningHost {
+    final HostInstanceSurvey? survey = _inventory;
+    if (survey == null) {
+      return null;
+    }
+    if (survey.adoptable != null) {
+      return survey.adoptable;
+    }
+    return survey.blocking.isEmpty ? null : survey.blocking.first;
+  }
+
+  /// 盘点进行中（界面用它把按钮置灰，避免连点出两条 PowerShell）。
+  bool get inventoryBusy => _inventoryBusy;
+
+  /// 刷一次「本机有哪些被控端」。进入被控页时调，停止它之后也调。
+  ///
+  /// 自己这条被控在跑时不刷：那个宿主是本界面的，状态卡已经显示它了，
+  /// 再画一张「正在运行」的卡只会让用户以为有两个。
+  Future<void> refreshInventory() async {
+    if (_inventoryBusy) {
+      return;
+    }
+    if (_phase != ControlledPhase.idle &&
+        _phase != ControlledPhase.failed &&
+        _phase != ControlledPhase.conflict) {
+      return;
+    }
+    _inventoryBusy = true;
+    try {
+      final HostInstanceSurvey survey = await _hostInstances.survey(expected: _surveyPlan());
+      if (_disposed) {
+        return;
+      }
+      _inventory = survey;
+      _appendLog('controlled inventory adoptable=${survey.adoptable?.pid ?? '-'} '
+          'blocking=${survey.blocking.length} stale=${survey.stale.length}');
+    } finally {
+      _inventoryBusy = false;
+      _notify();
+    }
+  }
+
+  /// 「接管它」：把已经在跑的那个宿主交给本界面。
+  ///
+  /// 走的是与"宿主 exit 3（锁被占）"完全相同的那条路（[_adoptAfterHeld]）：重新盘点一次，
+  /// 判为可接管就接管，判不了就给冲突清单。路径只有一条，就不会出现"点按钮和自动接管
+  /// 各有一套判据"这种分叉。
+  Future<void> adoptRunningHost() async {
+    final String? code = usablePairCode;
+    if (code == null) {
+      _fail('还没有设定 6 位配对码：先到设置里设一个，再接管已在运行的被控端');
+      return;
+    }
+    _failureMessage = null;
+    _pairCode = code;
+    await _adoptAfterHeld(++_generation);
+  }
+
+  /// 「停止它」：核对 PID + 创建时间之后停掉在运行的那个宿主。
+  ///
+  /// 停不掉要说清原因（权限、已经退出、身份对不上），不能静默回到"还在这儿"的状态。
+  Future<void> stopRunningHost() async {
+    final HostInstanceConflict? host = runningHost;
+    if (host == null) {
+      return;
+    }
+    final bool stopped = await _hostInstances.stop(host.pid, host.record?.startFileTime);
+    if (_disposed) {
+      return;
+    }
+    _appendLog('controlled stop_running pid=${host.pid} ok=$stopped');
+    if (!stopped) {
+      _fail('没能停掉在运行的被控端（PID ${host.pid}）：它可能已经退出，或需要管理员权限。');
+      return;
+    }
+    _conflicts = const <HostInstanceConflict>[];
+    _notices = const <HostInstanceConflict>[];
+    _failureMessage = null;
+    if (_phase == ControlledPhase.conflict || _phase == ControlledPhase.failed) {
+      _setPhase(ControlledPhase.idle);
+    } else {
+      _notify();
+    }
+    await refreshInventory();
+  }
+
+  /// 盘点用的"我会起什么"：没有可用配对码时给 null。
+  ///
+  /// 没有码就编不出参数摘要，也就无法判断"同版本、同配置"。给 null 的结果是如实的
+  /// "在运行但接管不了"，而不是拿一份编出来的摘要去比、比中了再显示一个错的配对码。
+  HostLaunchDescriptor? _surveyPlan() {
+    final String? code = usablePairCode;
+    return code == null ? null : _launcher.describe(pairCode: code);
+  }
+
   /// 接管中：宿主不是本进程起的，状态只能靠 PID 轮询（拿不到它的 stdout）。
   bool get isAdopted => _adoptedPid != null;
 
@@ -268,12 +385,11 @@ class ControlledSessionController extends ChangeNotifier {
     // 配对码是**唯一凭证**且只能由用户设定：服务端不再下发随机码，
     // 不带码的注册会被 PAIR_CODE_REQUIRED 拒掉。所以这里不生成随机码——
     // 自动编一个别处看不到的码，等于把「谁在用这台机器」变成没人知道的事。
-    final String? fixed = _fixedPairCode?.call();
-    if (fixed == null || !RegExp(r'^[0-9]{6}$').hasMatch(fixed.trim())) {
+    final String? code = usablePairCode;
+    if (code == null) {
       _fail('还没有设定 6 位配对码：先到设置里设一个（长期有效，直到你修改），再点「允许被控」');
       return;
     }
-    final String code = fixed.trim();
     _failureMessage = null;
     _lastHostError = null;
     _conflicts = const <HostInstanceConflict>[];
@@ -287,6 +403,7 @@ class ControlledSessionController extends ChangeNotifier {
     if (generation != _generation) {
       return;
     }
+    _inventory = survey;
     _notices = survey.notices;
     _appendLog('controlled survey adoptable=${survey.adoptable?.pid ?? '-'} '
         'blocking=${survey.blocking.length} notices=${survey.notices.length} '
@@ -310,8 +427,8 @@ class ControlledSessionController extends ChangeNotifier {
     if (_phase != ControlledPhase.conflict) {
       return;
     }
-    final String? fixed = _fixedPairCode?.call();
-    if (fixed == null || !RegExp(r'^[0-9]{6}$').hasMatch(fixed.trim())) {
+    final String? code = usablePairCode;
+    if (code == null) {
       _fail('还没有设定 6 位配对码：先到设置里设一个，再点「允许被控」');
       return;
     }
@@ -333,7 +450,7 @@ class ControlledSessionController extends ChangeNotifier {
       }
     }
     _conflicts = const <HostInstanceConflict>[];
-    await _startAuthorized(fixed.trim());
+    await _startAuthorized(code);
   }
 
   /// 停止测试进程（与自己身份无关的那几个）：只提示，不阻止启动。
@@ -390,6 +507,7 @@ class ControlledSessionController extends ChangeNotifier {
     if (generation != _generation) {
       return;
     }
+    _inventory = survey;
     _notices = survey.notices;
     if (survey.adoptable != null) {
       _adopt(survey.adoptable!, code);
@@ -411,6 +529,9 @@ class ControlledSessionController extends ChangeNotifier {
   /// 起宿主的公共入口：清一次会话状态，然后交给 [_startHost]。
   Future<void> _startAuthorized(String pairCode) async {
     final int generation = ++_generation;
+    // 起自己的宿主之前那份盘点就过期了：留着它会让"被控端正在运行"那张卡在本界面
+    // 起的那个人身上复活（它显示的是上一次盘中看到的别人）。
+    _inventory = null;
     _adoptedPid = null;
     _adoptedStartFileTime = null;
     _cancelAdoptedWatch();

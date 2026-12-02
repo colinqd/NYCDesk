@@ -114,3 +114,30 @@ class FakeHostInstanceService implements HostInstanceService {
   @override
   Future<bool> isAlive(int pid) async => alive;
 }
+
+/// 一条"本机已经有一个被控端在跑"的盘点结论（pid / 端口 / 启动时刻都可改）。
+///
+/// 三份测试要造同一个东西：探针分类、控制器盘点、被控页的卡片。夹具只写一份 ——
+/// 记录字段一改就要改三处的时候，三处里迟早有一处留着旧字段而测试照样绿。
+HostInstanceConflict runningHostConflict({
+  HostConflictKind kind = HostConflictKind.adoptable,
+  int pid = 4242,
+  int port = 7812,
+  DateTime? startedAt,
+}) =>
+    HostInstanceConflict(
+      kind: kind,
+      pid: pid,
+      record: HostInstanceRecord(
+        pid: pid,
+        startFileTime: 99,
+        profile: 'prod',
+        scopeKey: 'abc',
+        exePath: r'C:\pkg\nycdesk_host.exe',
+        exeSize: 1,
+        exeMtimeMs: 1,
+        port: port,
+        argsSha256: 'a' * 64,
+      ),
+      startedAt: startedAt ?? DateTime(2026, 12, 2, 9, 2, 11),
+    );
