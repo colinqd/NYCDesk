@@ -1,6 +1,7 @@
 package com.nycdesk.app.session
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -69,6 +70,40 @@ class SessionDropNoticeTest {
         assertEquals("配对码已过期", expired.title)
         assertTrue("要说清随机码有 TTL", expired.guidance.contains("10 分钟"))
         assertTrue("并且自设码不受影响", expired.guidance.contains("不会过期"))
+    }
+
+    /**
+     * 控制帧发送失败要落到「会话已断开」上，而不是一条用户看不懂的异常。
+     *
+     * 这是 `MainActivity.sendControl` 的出口：它 catch 之后把 [SendFailureReason.of] 的
+     * 结果交给断线面板。Activity 没有 JVM 单测，所以「用户看到什么」只能在这一层钉住。
+     */
+    @Test
+    fun `控制帧发送失败落到会话断开且带上动作名`() {
+        // 走的是 MainActivity.sendControl 真正用的那条路：ControlSend 接住异常并翻成原因。
+        val reason = ControlSend.attempt("隐私屏") {
+            throw java.io.IOException("会话写通道已断开（boom），未发送 privacy_screen")
+        }
+        assertTrue("控制帧失败必须翻成原因，不许往上抛", reason != null)
+        assertTrue("动作名要进原因，否则用户不知道是哪一步没做成", reason!!.contains("隐私屏"))
+        assertTrue("底层原因要保留", reason.contains("会话写通道已断开"))
+
+        val notice = SessionDropNotice.forSessionDrop(reason)
+        assertEquals(SessionDropKind.PEER_CLOSED, notice.kind)
+        assertEquals("会话已断开", notice.title)
+        assertTrue("处置建议不能是空的", notice.guidance.isNotBlank())
+    }
+
+    @Test
+    fun `控制帧发得出去时不产生原因`() {
+        assertNull("发成功了就不该把会话判成断开", ControlSend.attempt("隐私屏") { })
+    }
+
+    @Test
+    fun `没有 message 的异常也要有可读的替代`() {
+        val reason = SendFailureReason.of("切目标屏", java.io.IOException())
+        assertTrue(reason.contains("切目标屏"))
+        assertTrue("不能拼出一句只有冒号的空话：$reason", reason.contains("IOException"))
     }
 
     @Test

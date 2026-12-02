@@ -90,6 +90,7 @@ import com.nycdesk.app.view.RequestedOrientation
 import com.nycdesk.app.view.ScreenDirection
 import com.nycdesk.app.net.SessionRoute
 import com.nycdesk.app.net.SessionRouteKind
+import com.nycdesk.app.session.ControlSend
 import com.nycdesk.app.session.SessionDropNotice
 import com.nycdesk.app.session.SessionLifecycle
 import com.nycdesk.app.view.FloatingToolbar
@@ -2758,7 +2759,7 @@ class MainActivity : Activity() {
         val label = displays.firstOrNull { (if (it.isPrimary) 0 else it.id) == id }?.compactLabel()
             ?: "主屏"
         // 会话没起来时只记下选择（连上之后 enterRealSession 会把它下发）。
-        session?.requestDisplay(id)
+        session?.let { s -> sendControl("切目标屏") { s.requestDisplay(id) } }
         coordReadout.text = "坐标：—  ·  目标屏切换为 $label  ·  已发送 ${session?.sentCount ?: 0} / 回显 ${session?.echoCount ?: 0}"
     }
 
@@ -3778,7 +3779,7 @@ class MainActivity : Activity() {
         peerDeviceId = lookup.deviceId
         session?.displayId = selectedDisplayId
         if (selectedDisplayId != 0) {
-            session?.requestDisplay(selectedDisplayId)
+            session?.let { s -> sendControl("切目标屏") { s.requestDisplay(selectedDisplayId) } }
         }
         // PARTIAL 占位在首帧真正上屏前一直显示，期间由 videoDiagTick 每秒补一行读数。
         coordReadout.text = "坐标：—  ·  已连接  ·  已发送 0 / 回显 0"
@@ -4007,15 +4008,22 @@ class MainActivity : Activity() {
             scheduleViewportReport()
             return
         }
-        s.sendViewport(
-            left = (rect.left * 10000.0).roundToInt().coerceIn(0, 10000),
-            top = (rect.top * 10000.0).roundToInt().coerceIn(0, 10000),
-            width = (rect.width * 10000.0).roundToInt().coerceIn(1, 10000),
-            height = (rect.height * 10000.0).roundToInt().coerceIn(1, 10000),
-            devicePxWidth = pxW,
-            devicePxHeight = pxH,
-            scale = viewport.scale,
-        )
+        // 主线程只负责「读几何 + 入队」；写 socket 的是 SessionClient 的写线程。
+        // 发送失败（通道已坏）在这里接住并按断线收场，不让一条 IOException 崩在 UI 线程上。
+        if (!sendControl("可视区上报") {
+                s.sendViewport(
+                    left = (rect.left * 10000.0).roundToInt().coerceIn(0, 10000),
+                    top = (rect.top * 10000.0).roundToInt().coerceIn(0, 10000),
+                    width = (rect.width * 10000.0).roundToInt().coerceIn(1, 10000),
+                    height = (rect.height * 10000.0).roundToInt().coerceIn(1, 10000),
+                    devicePxWidth = pxW,
+                    devicePxHeight = pxH,
+                    scale = viewport.scale,
+                )
+            }
+        ) {
+            return
+        }
         viewportReporter.markSent()
         Log.i(
             TAG,
@@ -4994,6 +5002,26 @@ class MainActivity : Activity() {
      */
     private fun resumeVideo() {
         refreshGeometry()
+    }
+
+    /**
+     * 发一条**控制帧**并接住失败。
+     *
+     * 控制帧丢了就是「用户以为做了、其实没做」（切屏没切过去、隐私屏没盖上），所以
+     * [SessionClient] 对它们保留抛 `IOException`；而 UI 线程没有统一的异常出口，
+     * 接不住就是一次闪退。这里接住之后按**断线**收场：写通道坏了，会话本来也活不下去，
+     * 让用户看到「会话已断开 + 原因」，比让他在一个写不出去的会话里继续点要诚实。
+     *
+     * 输入帧不走这里：它们在链路已死时由 [SessionClient] 静默丢弃（见 `enqueue` 的说明）——
+     * 一次鼠标移动落到死连接上没有语义，不值得为它结束界面。
+     *
+     * @return true = 已入队；false = 没发出去（已按断线处理）
+     */
+    private fun sendControl(action: String, send: () -> Unit): Boolean {
+        val failure = ControlSend.attempt(action, send) ?: return true
+        Log.w(TAG, "send_failed action=$action reason=$failure")
+        sessionDropped(failure)
+        return false
     }
 
     /** 请求宿主立刻发一个关键帧；不在会话中或输入线程已关闭时什么也不做。 */
