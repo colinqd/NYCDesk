@@ -254,18 +254,19 @@ TEST(coordinate_cases_crop_rect_matches_host_plan) {
 
     nycdesk::media::CropPlan plan{};
     nycdesk::protocol::ViewportReason reason{};
-    const bool ok = nycdesk::media::ComputeViewportCrop(
+    const nycdesk::media::CropRequest request{
         static_cast<std::uint32_t>(item.desktop_w), static_cast<std::uint32_t>(item.desktop_h), rect,
         static_cast<std::uint32_t>(item.source_w), static_cast<std::uint32_t>(item.source_h),
-        /*client_scale=*/2.0, /*out_width_cap=*/0, &plan, &reason);
+        /*client_scale=*/2.0, /*out_width_cap=*/0};
+    const bool ok = nycdesk::media::ComputeViewportCrop(request, &plan, &reason);
     CHECK(ok);
     if (!ok) {
       continue;
     }
-    CHECK_EQ(static_cast<std::int64_t>(plan.x), item.source_x);
-    CHECK_EQ(static_cast<std::int64_t>(plan.y), item.source_y);
-    CHECK_EQ(static_cast<std::int64_t>(plan.width), item.source_w);
-    CHECK_EQ(static_cast<std::int64_t>(plan.height), item.source_h);
+    CHECK_EQ(static_cast<std::int64_t>(plan.source_x), item.source_x);
+    CHECK_EQ(static_cast<std::int64_t>(plan.source_y), item.source_y);
+    CHECK_EQ(static_cast<std::int64_t>(plan.source_width), item.source_w);
+    CHECK_EQ(static_cast<std::int64_t>(plan.source_height), item.source_h);
     // 1:1：设备像素正好等于裁剪窗口，输出必须是原生像素（一个字节都不重采样）。
     CHECK_EQ(static_cast<std::int64_t>(plan.out_width), item.source_w);
     CHECK_EQ(static_cast<std::int64_t>(plan.out_height), item.source_h);

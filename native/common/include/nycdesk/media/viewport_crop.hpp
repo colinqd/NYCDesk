@@ -34,14 +34,35 @@ struct NormRectQ16 {
   std::uint16_t height{0};
 };
 
+/**
+ * 一次裁剪请求。为什么把 9 个参数收成一个结构体：这 7 项是**同一个事实的不同轴**
+ * （源帧尺寸、可视区、设备像素、本地缩放、带宽上限），逐项传参时调用方漏一项不会报错 ——
+ * 例如忘传 client_scale 就退回「在看全局」，用户放大之后画面永远不裁；而裁剪窗口与输出
+ * 尺寸又必须由同一份输入同时算出（1:1 要求 out == crop），拆成两次调用就会自相矛盾。
+ */
+struct CropRequest {
+  /** 采集帧尺寸（像素）。 */
+  std::uint32_t src_width{0};
+  std::uint32_t src_height{0};
+  /** 可视区（采集帧的归一坐标）。 */
+  NormRectQ16 rect;
+  /** 可视区在主控端设备上的像素尺寸（1:1 的目标）。 */
+  std::uint32_t device_px_width{0};
+  std::uint32_t device_px_height{0};
+  /** 主控端本地缩放倍数（1.0 = 适应窗口）。< 1 表示在看全局 → 不裁剪。 */
+  double client_scale{1.0};
+  /** 带宽允许的输出宽度上限（0 = 不限）。只影响 out_*，不影响裁剪窗口。 */
+  std::uint32_t out_width_cap{0};
+};
+
 /** 裁剪计划：源矩形（采集帧像素）+ 输出尺寸（编码像素）。 */
 struct CropPlan {
   /** 源矩形左上角（采集帧像素）。 */
-  std::uint32_t x{0};
-  std::uint32_t y{0};
+  std::uint32_t source_x{0};
+  std::uint32_t source_y{0};
   /** 源矩形宽高（采集帧像素，偶数对齐）。 */
-  std::uint32_t width{0};
-  std::uint32_t height{0};
+  std::uint32_t source_width{0};
+  std::uint32_t source_height{0};
   /** 编码输出尺寸（偶数）。 */
   std::uint32_t out_width{0};
   std::uint32_t out_height{0};
@@ -49,7 +70,8 @@ struct CropPlan {
   bool cropped{false};
 
   bool operator==(const CropPlan& other) const {
-    return x == other.x && y == other.y && width == other.width && height == other.height &&
+    return source_x == other.source_x && source_y == other.source_y &&
+           source_width == other.source_width && source_height == other.source_height &&
            out_width == other.out_width && out_height == other.out_height &&
            cropped == other.cropped;
   }
@@ -59,15 +81,9 @@ struct CropPlan {
 /**
  * 算一份裁剪计划。**纯函数**：同样的输入永远给出同样的输出，调用方不必先清任何状态。
  *
- * @param src_width      采集帧宽（像素）
- * @param src_height     采集帧高（像素）
- * @param rect           可视区（采集帧的归一坐标）
- * @param device_px_width  可视区在主控端设备上的像素宽（1:1 的目标）
- * @param device_px_height 同上，高
- * @param client_scale   主控端本地缩放倍数（1.0 = 适应窗口）。< 1 表示在看全局 → 不裁剪
- * @param out_width_cap  带宽允许的输出宽度上限（0 = 不限）。只影响 out_*，不影响裁剪窗口
- * @param plan           输出；只在返回 true 时被写（未裁剪时也给出一份"整帧"计划）
- * @param reason         输出：Normal / Bandwidth / Geometry（Static 由调用方判定，见下）
+ * @param request 一次请求的全部输入（源帧、可视区、设备像素、本地缩放、带宽上限）
+ * @param plan    输出；只在返回 true 时被写（未裁剪时也给出一份"整帧"计划）
+ * @param reason  输出：Normal / Bandwidth / Geometry（Static 由调用方判定，见下）
  * @return false 只在源帧本身不可用（小于可编码下限）时返回，此时调用方按老路径发整帧。
  *         退化几何返回 true 且 plan 是整帧、reason=Geometry —— 主控端要能收到一份 ack
  *         说"这次没裁成、原因是几何"，否则它会把"没裁成"当成"裁剪生效了"。
@@ -77,10 +93,7 @@ struct CropPlan {
  *   * 「尺寸变了要重配编码器」——那是编码器持有者的事实。
  * 纯函数在这里断掉状态，才能在单测里穷举几何。
  */
-bool ComputeViewportCrop(std::uint32_t src_width, std::uint32_t src_height,
-                         const NormRectQ16& rect, std::uint32_t device_px_width,
-                         std::uint32_t device_px_height, double client_scale,
-                         std::uint32_t out_width_cap, CropPlan* plan,
+bool ComputeViewportCrop(const CropRequest& request, CropPlan* plan,
                          protocol::ViewportReason* reason);
 
 }  // namespace media

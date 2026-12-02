@@ -1369,22 +1369,31 @@ Status RunHost(const HostConfig& config) {
     protocol::ViewportReason plan_reason = protocol::ViewportReason::Normal;
     bool have_plan = false;
     if (viewport_received) {
-      have_plan = media::ComputeViewportCrop(width, height, viewport_rect, viewport_device_width,
-                                             viewport_device_height, viewport_client_scale,
-                                             active_scale.max_width, &plan, &plan_reason);
+      const media::CropRequest request{width,
+                                       height,
+                                       viewport_rect,
+                                       viewport_device_width,
+                                       viewport_device_height,
+                                       viewport_client_scale,
+                                       active_scale.max_width};
+      have_plan = media::ComputeViewportCrop(request, &plan, &plan_reason);
     }
     const bool plan_changed = have_plan && (!have_applied_plan || plan != applied_plan);
     const bool crop_changed =
-        !have_applied_plan || plan.x != applied_plan.x || plan.y != applied_plan.y ||
-        plan.width != applied_plan.width || plan.height != applied_plan.height;
+        !have_applied_plan || plan.source_x != applied_plan.source_x ||
+        plan.source_y != applied_plan.source_y ||
+        plan.source_width != applied_plan.source_width ||
+        plan.source_height != applied_plan.source_height;
     if (plan_changed) {
       applied_plan = plan;
       have_applied_plan = true;
       ++viewport_applied;
       viewport_idr += IsOk(request_idr_gated("Viewport", 0, /*bypass_gate=*/crop_changed)) ? 1 : 0;
       std::printf("viewport crop=%u,%u,%ux%u out=%ux%u scale=%.2f reason=%s seq=%u apply_ms=%llu\n",
-                  static_cast<unsigned>(plan.x), static_cast<unsigned>(plan.y),
-                  static_cast<unsigned>(plan.width), static_cast<unsigned>(plan.height),
+                  static_cast<unsigned>(plan.source_x),
+                  static_cast<unsigned>(plan.source_y),
+                  static_cast<unsigned>(plan.source_width),
+                  static_cast<unsigned>(plan.source_height),
                   static_cast<unsigned>(plan.out_width), static_cast<unsigned>(plan.out_height),
                   viewport_client_scale,
                   std::string(protocol::ViewportReasonName(plan_reason)).c_str(), viewport_seq,
@@ -1400,10 +1409,10 @@ Status RunHost(const HostConfig& config) {
       ack.source_width = static_cast<std::uint16_t>(width > 65535u ? 65535u : width);
       ack.source_height = static_cast<std::uint16_t>(height > 65535u ? 65535u : height);
       if (have_plan) {
-        ack.crop_x = plan.x;
-        ack.crop_y = plan.y;
-        ack.crop_w = plan.width;
-        ack.crop_h = plan.height;
+        ack.crop_x = plan.source_x;
+        ack.crop_y = plan.source_y;
+        ack.crop_w = plan.source_width;
+        ack.crop_h = plan.source_height;
         ack.out_width = static_cast<std::uint16_t>(plan.out_width);
         ack.out_height = static_cast<std::uint16_t>(plan.out_height);
         ack.reason = plan_changed ? plan_reason : protocol::ViewportReason::Static;
@@ -1429,7 +1438,8 @@ Status RunHost(const HostConfig& config) {
     // 而不是"整帧缩到可视区大小再放大回去"（后者在第一次降采样时就把信息丢了，
     // 这正是改前"放大必糊"的成因）。计划是整帧且输出等于源尺寸时跳过这一跳。
     if (have_plan && config.frame_scaler != nullptr) {
-      const media::SourceRegion region{plan.x, plan.y, plan.width, plan.height};
+      const media::SourceRegion region{plan.source_x, plan.source_y, plan.source_width,
+                                     plan.source_height};
       const bool needs_resample = !region.IsFull(width, height) || plan.out_width != width ||
                                   plan.out_height != height;
       if (needs_resample) {

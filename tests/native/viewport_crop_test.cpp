@@ -12,6 +12,7 @@
 namespace {
 
 using nycdesk::media::ComputeViewportCrop;
+using nycdesk::media::CropRequest;
 using nycdesk::media::CropPlan;
 using nycdesk::media::NormRectQ16;
 using nycdesk::protocol::ViewportReason;
@@ -36,12 +37,11 @@ NormRectQ16 Rect(double left, double top, double width, double height) {
 TEST(viewport_crop_2x_lands_on_quarter_rect) {
   CropPlan plan{};
   ViewportReason reason{};
-  CHECK(ComputeViewportCrop(3840, 2160, Rect(0.25, 0.25, 0.5, 0.5), 1080, 1080, 2.0, 0, &plan,
-                            &reason));
-  CHECK_EQ(plan.x, 960u);
-  CHECK_EQ(plan.y, 540u);
-  CHECK_EQ(plan.width, 1920u);
-  CHECK_EQ(plan.height, 1080u);
+  CHECK(ComputeViewportCrop(CropRequest{3840, 2160, Rect(0.25, 0.25, 0.5, 0.5), 1080, 1080, 2.0, 0}, &plan, &reason));
+  CHECK_EQ(plan.source_x, 960u);
+  CHECK_EQ(plan.source_y, 540u);
+  CHECK_EQ(plan.source_width, 1920u);
+  CHECK_EQ(plan.source_height, 1080u);
   CHECK(plan.cropped);
   // 可视区 1920 源像素 > 设备 1080 像素：输出按设备像素走（也是 1:1 之外唯一合理的选择）。
   CHECK_EQ(plan.out_width, 1080u);
@@ -53,14 +53,13 @@ TEST(viewport_crop_2x_lands_on_quarter_rect) {
 TEST(viewport_crop_1to1_output_equals_crop) {
   CropPlan plan{};
   ViewportReason reason{};
-  CHECK(ComputeViewportCrop(1920, 1080, Rect(0.25, 0.25, 0.5, 0.5), 960, 540, 1.0, 0, &plan,
-                            &reason));
-  CHECK_EQ(plan.x, 480u);
-  CHECK_EQ(plan.y, 270u);
-  CHECK_EQ(plan.width, 960u);
-  CHECK_EQ(plan.height, 540u);
-  CHECK_EQ(plan.out_width, plan.width);
-  CHECK_EQ(plan.out_height, plan.height);
+  CHECK(ComputeViewportCrop(CropRequest{1920, 1080, Rect(0.25, 0.25, 0.5, 0.5), 960, 540, 1.0, 0}, &plan, &reason));
+  CHECK_EQ(plan.source_x, 480u);
+  CHECK_EQ(plan.source_y, 270u);
+  CHECK_EQ(plan.source_width, 960u);
+  CHECK_EQ(plan.source_height, 540u);
+  CHECK_EQ(plan.out_width, plan.source_width);
+  CHECK_EQ(plan.out_height, plan.source_height);
   CHECK(reason == ViewportReason::Normal);
 }
 
@@ -68,11 +67,10 @@ TEST(viewport_crop_1to1_output_equals_crop) {
 TEST(viewport_crop_zoom_out_keeps_full_frame) {
   CropPlan plan{};
   ViewportReason reason{};
-  CHECK(ComputeViewportCrop(1920, 1080, Rect(0.0, 0.0, 1.0, 1.0), 1080, 608, 0.5, 0, &plan,
-                            &reason));
+  CHECK(ComputeViewportCrop(CropRequest{1920, 1080, Rect(0.0, 0.0, 1.0, 1.0), 1080, 608, 0.5, 0}, &plan, &reason));
   CHECK(!plan.cropped);
-  CHECK_EQ(plan.x, 0u);
-  CHECK_EQ(plan.width, 1920u);
+  CHECK_EQ(plan.source_x, 0u);
+  CHECK_EQ(plan.source_width, 1920u);
   CHECK_EQ(plan.out_width, 1920u);
   CHECK(reason == ViewportReason::Normal);
 }
@@ -82,10 +80,9 @@ TEST(viewport_crop_zoom_out_keeps_full_frame) {
 TEST(viewport_crop_bandwidth_lowers_output_only) {
   CropPlan plan{};
   ViewportReason reason{};
-  CHECK(ComputeViewportCrop(1920, 1080, Rect(0.25, 0.25, 0.5, 0.5), 960, 540, 1.0, 640, &plan,
-                            &reason));
-  CHECK_EQ(plan.width, 960u);
-  CHECK_EQ(plan.height, 540u);
+  CHECK(ComputeViewportCrop(CropRequest{1920, 1080, Rect(0.25, 0.25, 0.5, 0.5), 960, 540, 1.0, 640}, &plan, &reason));
+  CHECK_EQ(plan.source_width, 960u);
+  CHECK_EQ(plan.source_height, 540u);
   CHECK_EQ(plan.out_width, 640u);
   CHECK_EQ(plan.out_height, 360u);
   CHECK(reason == ViewportReason::Bandwidth);
@@ -95,18 +92,16 @@ TEST(viewport_crop_bandwidth_lowers_output_only) {
 TEST(viewport_crop_degenerate_rect_falls_back_to_full_frame) {
   CropPlan plan{};
   ViewportReason reason{};
-  CHECK(ComputeViewportCrop(1920, 1080, Rect(0.1, 0.1, 0.0, 0.5), 1080, 608, 2.0, 0, &plan,
-                            &reason));
+  CHECK(ComputeViewportCrop(CropRequest{1920, 1080, Rect(0.1, 0.1, 0.0, 0.5), 1080, 608, 2.0, 0}, &plan, &reason));
   CHECK(!plan.cropped);
-  CHECK_EQ(plan.x, 0u);
-  CHECK_EQ(plan.y, 0u);
-  CHECK_EQ(plan.width, 1920u);
-  CHECK_EQ(plan.height, 1080u);
+  CHECK_EQ(plan.source_x, 0u);
+  CHECK_EQ(plan.source_y, 0u);
+  CHECK_EQ(plan.source_width, 1920u);
+  CHECK_EQ(plan.source_height, 1080u);
   CHECK(reason == ViewportReason::Geometry);
 
   // 起点越界同样退化：不裁、报几何。
-  CHECK(ComputeViewportCrop(1920, 1080, Rect(1.0, 1.0, 0.5, 0.5), 1080, 608, 2.0, 0, &plan,
-                            &reason));
+  CHECK(ComputeViewportCrop(CropRequest{1920, 1080, Rect(1.0, 1.0, 0.5, 0.5), 1080, 608, 2.0, 0}, &plan, &reason));
   CHECK(!plan.cropped);
   CHECK(reason == ViewportReason::Geometry);
 }
@@ -115,14 +110,13 @@ TEST(viewport_crop_degenerate_rect_falls_back_to_full_frame) {
 TEST(viewport_crop_clamps_to_frame_edge) {
   CropPlan plan{};
   ViewportReason reason{};
-  CHECK(ComputeViewportCrop(1920, 1080, Rect(0.75, 0.75, 0.5, 0.5), 960, 540, 2.0, 0, &plan,
-                            &reason));
-  CHECK_EQ(plan.width, 960u);
-  CHECK_EQ(plan.height, 540u);
-  CHECK_EQ(plan.x, 960u);
-  CHECK_EQ(plan.y, 540u);
-  CHECK(plan.x + plan.width == 1920u);
-  CHECK(plan.y + plan.height == 1080u);
+  CHECK(ComputeViewportCrop(CropRequest{1920, 1080, Rect(0.75, 0.75, 0.5, 0.5), 960, 540, 2.0, 0}, &plan, &reason));
+  CHECK_EQ(plan.source_width, 960u);
+  CHECK_EQ(plan.source_height, 540u);
+  CHECK_EQ(plan.source_x, 960u);
+  CHECK_EQ(plan.source_y, 540u);
+  CHECK(plan.source_x + plan.source_width == 1920u);
+  CHECK(plan.source_y + plan.source_height == 1080u);
   CHECK(reason == ViewportReason::Normal);
 }
 
@@ -131,8 +125,7 @@ TEST(viewport_crop_clamps_to_frame_edge) {
 TEST(viewport_crop_full_frame_is_not_cropped) {
   CropPlan plan{};
   ViewportReason reason{};
-  CHECK(ComputeViewportCrop(1920, 1080, Rect(0.0, 0.0, 1.0, 1.0), 1920, 1080, 1.0, 0, &plan,
-                            &reason));
+  CHECK(ComputeViewportCrop(CropRequest{1920, 1080, Rect(0.0, 0.0, 1.0, 1.0), 1920, 1080, 1.0, 0}, &plan, &reason));
   CHECK(!plan.cropped);
   CHECK_EQ(plan.out_width, 1920u);
   CHECK_EQ(plan.out_height, 1080u);
@@ -142,9 +135,8 @@ TEST(viewport_crop_full_frame_is_not_cropped) {
 TEST(viewport_crop_rejects_unusable_source) {
   CropPlan plan{};
   ViewportReason reason{};
-  CHECK(!ComputeViewportCrop(8, 8, Rect(0.0, 0.0, 1.0, 1.0), 8, 8, 1.0, 0, &plan, &reason));
-  CHECK(!ComputeViewportCrop(1920, 1080, Rect(0.0, 0.0, 1.0, 1.0), 960, 540, 1.0, 0, nullptr,
-                             &reason));
+  CHECK(!ComputeViewportCrop(CropRequest{8, 8, Rect(0.0, 0.0, 1.0, 1.0), 8, 8, 1.0, 0}, &plan, &reason));
+  CHECK(!ComputeViewportCrop(CropRequest{1920, 1080, Rect(0.0, 0.0, 1.0, 1.0), 960, 540, 1.0, 0}, nullptr, &reason));
 }
 
 // 同一份输入必须给出同一份计划（会话层靠它判 "Static"，即"跟上一份一样就不重配"）。
@@ -154,8 +146,8 @@ TEST(viewport_crop_is_deterministic) {
   ViewportReason reason_a{};
   ViewportReason reason_b{};
   const NormRectQ16 rect = Rect(0.3333, 0.1111, 0.3333, 0.3333);
-  CHECK(ComputeViewportCrop(2560, 1440, rect, 800, 450, 1.7, 1280, &first, &reason_a));
-  CHECK(ComputeViewportCrop(2560, 1440, rect, 800, 450, 1.7, 1280, &second, &reason_b));
+  CHECK(ComputeViewportCrop(CropRequest{2560, 1440, rect, 800, 450, 1.7, 1280}, &first, &reason_a));
+  CHECK(ComputeViewportCrop(CropRequest{2560, 1440, rect, 800, 450, 1.7, 1280}, &second, &reason_b));
   CHECK(first == second);
   CHECK(reason_a == reason_b);
 }
@@ -165,15 +157,13 @@ TEST(viewport_crop_is_deterministic) {
 TEST(viewport_crop_zoomed_in_degenerate_keeps_source_width) {
   CropPlan plan{};
   ViewportReason reason{};
-  CHECK(ComputeViewportCrop(3840, 2160, Rect(0.0, 0.0, 0.0, 0.0), 800, 600, 2.4, 800, &plan,
-                            &reason));
+  CHECK(ComputeViewportCrop(CropRequest{3840, 2160, Rect(0.0, 0.0, 0.0, 0.0), 800, 600, 2.4, 800}, &plan, &reason));
   CHECK(!plan.cropped);
   CHECK_EQ(plan.out_width, 3840u);
   CHECK(reason == ViewportReason::Geometry);
 
   // 缩小态（<=1）仍然按上限压：那时整块桌面都在可视区里，多发是纯浪费。
-  CHECK(ComputeViewportCrop(3840, 2160, Rect(0.0, 0.0, 1.0, 1.0), 800, 600, 0.5, 800, &plan,
-                            &reason));
+  CHECK(ComputeViewportCrop(CropRequest{3840, 2160, Rect(0.0, 0.0, 1.0, 1.0), 800, 600, 0.5, 800}, &plan, &reason));
   CHECK_EQ(plan.out_width, 800u);
   CHECK(reason == ViewportReason::Bandwidth);
 }

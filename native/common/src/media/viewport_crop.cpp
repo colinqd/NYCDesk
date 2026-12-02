@@ -35,10 +35,10 @@ std::uint32_t ClampDimension(std::uint32_t value, std::uint32_t limit) {
 // 比改之前还糊。宁可多发像素（带宽由自适应管），也不要在放大时替用户降清晰度。
 void FillFullFrame(std::uint32_t src_width, std::uint32_t src_height, std::uint32_t out_width_cap,
                    double client_scale, CropPlan* plan, protocol::ViewportReason* reason) {
-  plan->x = 0;
-  plan->y = 0;
-  plan->width = src_width;
-  plan->height = src_height;
+  plan->source_x = 0;
+  plan->source_y = 0;
+  plan->source_width = src_width;
+  plan->source_height = src_height;
   plan->cropped = false;
   std::uint32_t out_width = EvenFloor(src_width);
   *reason = protocol::ViewportReason::Normal;
@@ -67,11 +67,15 @@ void FillFullFrame(std::uint32_t src_width, std::uint32_t src_height, std::uint3
 
 }  // namespace
 
-bool ComputeViewportCrop(std::uint32_t src_width, std::uint32_t src_height,
-                         const NormRectQ16& rect, std::uint32_t device_px_width,
-                         std::uint32_t device_px_height, double client_scale,
-                         std::uint32_t out_width_cap, CropPlan* plan,
+bool ComputeViewportCrop(const CropRequest& request, CropPlan* plan,
                          protocol::ViewportReason* reason) {
+  const std::uint32_t src_width = request.src_width;
+  const std::uint32_t src_height = request.src_height;
+  const NormRectQ16 rect = request.rect;
+  const std::uint32_t device_px_width = request.device_px_width;
+  const std::uint32_t device_px_height = request.device_px_height;
+  const double client_scale = request.client_scale;
+  const std::uint32_t out_width_cap = request.out_width_cap;
   if (plan == nullptr || reason == nullptr || src_width < kMinScaleDimension ||
       src_height < kMinScaleDimension) {
     return false;
@@ -120,10 +124,10 @@ bool ComputeViewportCrop(std::uint32_t src_width, std::uint32_t src_height,
     return true;
   }
 
-  plan->x = x;
-  plan->y = y;
-  plan->width = width;
-  plan->height = height;
+  plan->source_x = x;
+  plan->source_y = y;
+  plan->source_width = width;
+  plan->source_height = height;
   plan->cropped = true;
 
   // 输出尺寸：可视区在设备上的像素数（1:1 的目标），但绝不放大到裁剪窗口之外。
