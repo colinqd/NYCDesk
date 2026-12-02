@@ -1,16 +1,15 @@
 # apps/desktop_ui — Flutter 桌面客户端（Win/Linux 主控 + 被控共用一套 Dart）
 
-**状态：W2.4 FFI 接线阶段（2026-11-25）。** Flutter 3.29.3 / Dart 3.7.2 位于 `D:\flutter`。
-连接/配对页 + 会话只读展示壳 + 可注入配对网关；真实网关走 `nycdesk_ffi.dll`。
+**Flutter 3.29.3 / Dart 3.7.2（`D:\flutter`）。完成度与测试数字只看 [`DOC/STATUS.md`](../../DOC/STATUS.md)**；
+本文件只写这个目录的结构、约定与纪律，不复制状态。
 
-- **能做什么**：表单校验（host/port/6 位配对码）、错误码文案（来自生成物 `ProtocolErrorCode`）、超时/重试/取消、成功后进入会话壳、断开返回；`FfiPairingGateway` 调既有 `RunClient` 完成握手/配对，并在成功后创建 FFI 纹理，会话页用 `Texture(textureId:)` 挂载。
-- **不能做什么**：Flutter 引擎侧 `TextureRegistrar` 注册未接线（纹理 token 已给出但屏幕不会出现远端画面，PARTIAL）；长驻视频流为 DEFERRED；DLL 缺失时显式回退「原生 FFI 未加载」，不伪造成功。
-- 详见 `docs/desktop-ffi-v1.md`。
+连接/配对页 + 会话页 + 被控页；真实网关走 `nycdesk_ffi.dll`（绑定在 `lib/native/`，
+契约见 [`docs/desktop-ffi-v1.md`](../../docs/desktop-ffi-v1.md)）。
 
 ```powershell
 cd apps/desktop_ui
 flutter analyze
-flutter test
+flutter test -j 1          # 必须串行：FakeAsync 里的死等会拖成假红
 flutter build windows --debug
 # 产物：build\windows\x64\runner\Debug\nycdesk_desktop_ui.exe
 ```
@@ -33,12 +32,17 @@ apps/desktop_ui/lib/
   src/platform/
     platform_gateway.dart  # 启动时尝试加载 DLL，失败回退未接入网关
   src/session/
-    session_shell_page.dart# 会话壳（元信息/统计占位/Texture 视频区）
+    session_shell_page.dart# 会话页（画面 + 控制面板 + 输入转发）
+  src/controlled/
+    controlled_page.dart   # 被控页（授权、实例盘点、接管/停止）
   protocol/gen/            # ★ 生成物，禁止手改（protocol/codegen/emit_dart.py 产出）
-    messages_gen.dart      # 11 条会话消息 + 12 条信令消息 + enums + MediaHeader
-    errors_gen.dart        # ProtocolErrorCode（17 条）
+    messages_gen.dart      # 会话/信令消息 + enums + MediaHeader（条数以 protocol/gen/manifest.json 为准）
+    errors_gen.dart        # ProtocolErrorCode（条数以 manifest.json 为准）
     profiles_gen.dart      # office / cad 两套 profile 参数
 ```
+
+上面只列主干。`lib/src/` 下另有 `controlled/`（实例盘点与接管）、`transfer/`（文件互传）、
+`camera/`、`settings/`、`shell/`、`tray/`、`trust/`、`endpoint/`，按根 README 的四层归属表落层。
 
 ## 纪律
 
@@ -50,6 +54,10 @@ apps/desktop_ui/lib/
 
 ## 已验证与边界
 
-- 已验证（2026-11-25）：`flutter analyze` 零问题；`flutter test` 13/13（空输入、错误配对码、超时重试、成功进入会话壳、FFI 纹理挂载、窗口尺寸变化、取消后迟到成功、FFI 网关/错误映射）；`nycdesk_ffi.dll` 构建零告警且 27 个导出可加载。
-- 未验证/PARTIAL：Flutter 引擎侧纹理注册（需要 runner 的 TextureRegistrar + OpenSharedResource1）；长驻视频流/双向会话（既有 runner 无 cancel/常驻模式）；Linux 构建（P2-D）；真实远端画面（DEFERRED）。
-- 生成物必须由 `python protocol/codegen/gen.py` 产出；手改 `lib/protocol/gen/` 会被 `gen --check` 拒绝。
+- **数字不在这里**：`flutter analyze` / `flutter test -j 1` / Windows 构建的当前结果与日期看
+  [`DOC/STATUS.md`](../../DOC/STATUS.md) §1「Flutter 桌面」与 §2。测试必须串行跑（`-j 1`）：
+  `testWidgets` 的测试体在 FakeAsync 里，`Future.delayed` 是死等，一条卡住会把整轮拖成
+  `did not complete` 的假红。
+- 稳定边界：DLL 缺失时显式回退「原生 FFI 未加载」，不伪造成功；`lib/protocol/gen/` 是生成物，
+  手改会被 `gen --check` 拒绝；Linux 桌面构建属未验证项（本机只有 Windows 工具链）。
+- 帧不得经过 Flutter 图像管线：视频走原生纹理，Dart 只做 UI 与控件。

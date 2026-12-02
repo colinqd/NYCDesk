@@ -1,0 +1,25 @@
+?   	nycdesk/signaling/cmd/devcert	[no test files]
+?   	nycdesk/signaling/cmd/manifesttool	[no test files]
+?   	nycdesk/signaling/cmd/protocol-interop	[no test files]
+?   	nycdesk/signaling/cmd/relay	[no test files]
+?   	nycdesk/signaling/cmd/relay-probe	[no test files]
+?   	nycdesk/signaling/cmd/signaling-linux	[no test files]
+?   	nycdesk/signaling/cmd/signaling-windows	[no test files]
+ok  	nycdesk/signaling/cmd/signtool	2.266s
+ok  	nycdesk/signaling/internal/app	4.300s
+ok  	nycdesk/signaling/internal/endpointconfig	1.743s
+ok  	nycdesk/signaling/internal/identity	2.539s
+ok  	nycdesk/signaling/internal/manifesttrust	2.374s
+ok  	nycdesk/signaling/internal/pinmanifest	2.008s
+?   	nycdesk/signaling/internal/protocol	[no test files]
+ok  	nycdesk/signaling/internal/registry	12.204s
+ok  	nycdesk/signaling/internal/relay	2.446s
+?   	nycdesk/signaling/internal/relaycmd	[no test files]
+ok  	nycdesk/signaling/internal/relaytoken	1.527s
+ok  	nycdesk/signaling/internal/secure	11.580s
+ok  	nycdesk/signaling/internal/secure/devcert	1.700s
+ok  	nycdesk/signaling/internal/wire	2.590s
+ok  	nycdesk/signaling/test/e2e	8.949s
+?   	nycdesk/signaling/test/harness	[no test files]
+ok  	nycdesk/signaling/test/qa	41.663s
+TEST=0

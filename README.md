@@ -1,8 +1,8 @@
 # NYCDesk
 
-远程桌面产品 NYCDesk（信令服务 NYCDesk Signaling）。本仓库当前处于 **P1 收口（G1 待外部评审签字）** 阶段。当前口径以
-`DOC/NYCDesk-全面复核与优化方案-2026-11-24.md` 为准，P2 任务见 `DOC/plan/P2-implementation-tasks.md`；
-`DOC/NYCDesk-评审结论与最终方案-v1.1.md` 与 `DOC/NYCDesk-进度复核与计划修订-2026-11-23.md` 为历史基线。
+远程桌面产品 NYCDesk（信令服务 NYCDesk Signaling）。**当前状态只有一个入口：[`DOC/STATUS.md`](DOC/STATUS.md)**
+（每个子系统一行，带证据路径与最后更新日期）。本文件只写稳定事实——工程纪律、四层归属、构建入口；
+阶段口径、测试数字、各子系统完成度一律不在这里复制。`DOC/NYCDesk-*` 下的复盘与方案是历史基线，不当"当前"读。
 
 ## 不可协商的四条工程纪律
 
@@ -37,11 +37,11 @@
 ```
 apps/
   desktop_ui/        Flutter 桌面（Win/Linux 主控+被控共用一套 Dart；lib/protocol/gen 为生成物）
-  android/           Flutter 主控 + Kotlin 插件（P1 仅基线，产品级 APK 属 P2）
+  android/           Kotlin 主控（Gradle + 原生 View；不是 Flutter 工程，不加载 native 库）
 native/
   common/            ★ C++17 平台无关核心（Stage B 起落地）
   win_media/         仅 OS API：WGC/DXGI/NVENC/SendInput（已实现，MSVC + Windows SDK 可用）
-  linux_media/       仅 OS API：X11/XShm/XComposite/VAAPI/XTest（socket 级已进 Linux CI；捕获/注入延 P2）
+  linux_media/       仅 OS API：X11/XShm/XComposite/VAAPI/XTest（transport、X11 捕获、软件 H.264、XTest 都有套件；VA-API 编码未落地）
 server/
   signaling/         Go 核心包 + 薄壳 main（internal/protocol 为生成物）
 protocol/            schema(TOML) + profiles + codegen + gen/manifest.json
@@ -77,7 +77,9 @@ MinGW 构建出来的可执行文件**不依赖外部 libstdc++ / libgcc / libwi
 是否排着 Git for Windows / Qt 那些旧 `libstdc++-6.dll` 影响；反过来也别把这份 exe
 当成需要随附运行库的程序去拷 DLL。
 
-## 环境与阶段状态
+## 环境（工具链事实）
+
+> 这里只写「这台机器有什么」。**阶段与完成度不在这里**，看 [`DOC/STATUS.md`](DOC/STATUS.md)。
 
 | 项 | 本机状态 |
 |---|---|
@@ -85,10 +87,9 @@ MinGW 构建出来的可执行文件**不依赖外部 libstdc++ / libgcc / libwi
 | Go 1.26.3（仅 stdlib） | ✅ 可用（`go.mod` 声明 `go 1.22`，工具链更高版本兼容） |
 | Ninja 1.13.2 / g++ 16.1 (MinGW-w64) / CMake 4.3.1 | ✅ 可用（`native/common` 与单测） |
 | MSVC 14.44 + Windows SDK 10.0.26100 | ✅ 可用（`native/win_media` 已构建，`/W4 /WX` 零告警） |
-| Flutter 3.29.3 / Dart 3.7.2 | ✅ 已安装于 `D:\flutter` 并加入用户 PATH；`flutter analyze`/`test`/Windows Debug 构建通过（S0） |
-| Android SDK + 真机（Redmi K40） | ✅ SDK/NDK/cmdline-tools 可用、许可证已接受（S0）；**无 APK**，Android 工程属 P2-C |
+| Flutter 3.29.3 / Dart 3.7.2 | ✅ 已安装于 `D:\flutter` 并加入用户 PATH |
+| Android SDK + 真机（Redmi K40） | ✅ SDK/NDK/cmdline-tools 可用、许可证已接受；构建与真机验证结果见 `DOC/STATUS.md` |
 | 第二台 Windows 端（`192.168.110.92`，Win10 1809） | ✅ 可用（LAN 回声、信令 TLS1.3、捕获探针均 PASS） |
-| Linux + X11 头文件 | ⚠️ 本机无、容器内有（W3.1）→ `native/linux_media` 的 socket 级已持续构建 + 测试；捕获/注入实现推 P2 |
+| Linux + X11 头文件 | ⚠️ 本机无、容器内有 → `native/linux_media` 的 transport 级持续构建；capture 级要容器/WSL（缺 `libva-dev` 时如实记 `BLOCKED-EXTERNAL`） |
 
-阶段：**P1 收口** —— E1–E8 已验（ctest 25/25、runall 5/5、真实 SendInput 已取证）；**E9 材料就绪、待外部评审签字**，因此 G1 不整体签收。
-P2 前置 P2-0.1（TLS 总超时/诊断）与 P2-0.2（门禁编码）已收口；Flutter 为 S0 工具链 + P2-A 静态页（连接/配对、会话壳），FFI/纹理/输入与 Android APK 仍属 P2。
+阶段口径与完成度见 [`DOC/STATUS.md`](DOC/STATUS.md) §1 / §2；P2 任务分解见 `DOC/plan/P2-implementation-tasks.md`。

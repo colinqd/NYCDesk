@@ -1,0 +1,55 @@
+Test project C:/Users/DHL/.capy/work/nycd-status-truth/msvc-win_media
+      Start  1: unlock_service
+ 1/25 Test  #1: unlock_service ...................   Passed    0.37 sec
+      Start  2: frame_assembler
+ 2/25 Test  #2: frame_assembler ..................   Passed    0.53 sec
+      Start  3: file_transfer
+ 3/25 Test  #3: file_transfer ....................   Passed    2.13 sec
+      Start  4: send_queue
+ 4/25 Test  #4: send_queue .......................   Passed    0.18 sec
+      Start  5: pin_store
+ 5/25 Test  #5: pin_store ........................   Passed    1.73 sec
+      Start  6: file_ops
+ 6/25 Test  #6: file_ops .........................   Passed    0.19 sec
+      Start  7: media_bmp
+ 7/25 Test  #7: media_bmp ........................   Passed    0.12 sec
+      Start  8: peer_session
+ 8/25 Test  #8: peer_session .....................   Passed    0.17 sec
+      Start  9: file_transfer_interference
+ 9/25 Test  #9: file_transfer_interference .......   Passed   17.73 sec
+      Start 10: file_transfer_limited
+10/25 Test #10: file_transfer_limited ............   Passed   33.81 sec
+      Start 11: tls_loopback
+11/25 Test #11: tls_loopback .....................   Passed    0.61 sec
+      Start 12: session_tls
+12/25 Test #12: session_tls ......................   Passed    4.54 sec
+      Start 13: session_recovery
+13/25 Test #13: session_recovery .................   Passed   26.42 sec
+      Start 14: host_auth
+14/25 Test #14: host_auth ........................   Passed    0.07 sec
+      Start 15: render_win
+15/25 Test #15: render_win .......................   Passed    1.40 sec
+      Start 16: local_input
+16/25 Test #16: local_input ......................   Passed    0.07 sec
+      Start 17: inject_gate
+17/25 Test #17: inject_gate ......................   Passed    0.12 sec
+      Start 18: device_identity
+18/25 Test #18: device_identity ..................   Passed    0.21 sec
+      Start 19: ecdsa_verify
+19/25 Test #19: ecdsa_verify .....................   Passed    0.07 sec
+      Start 20: cursor_capture
+20/25 Test #20: cursor_capture ...................   Passed    0.07 sec
+      Start 21: session_wakelock
+21/25 Test #21: session_wakelock .................   Passed    0.07 sec
+      Start 22: session_control_win
+22/25 Test #22: session_control_win ..............   Passed    0.10 sec
+      Start 23: wheel_axis
+23/25 Test #23: wheel_axis .......................   Passed    0.07 sec
+      Start 24: peer_args
+24/25 Test #24: peer_args ........................   Passed    0.18 sec
+      Start 25: ffi_smoke
+25/25 Test #25: ffi_smoke ........................   Passed   10.39 sec
+
+100% tests passed, 0 tests failed out of 25
+
+Total Test time (real) = 103.32 sec
