@@ -6,8 +6,8 @@ Go / C++ / Dart 三语言代码由 `codegen/` 生成。**任何语言里手写�
 
 ```
 protocol/
-├─ schema/protocol.toml    # 49 条消息（37 会话 + 12 信令）+ 媒体包头 + 枚举 + 常量
-├─ schema/errors.toml      # 31 条错误码
+├─ schema/protocol.toml    # 会话 + 信令消息、媒体包头、枚举、常量（条数以 gen/manifest.json 为准）
+├─ schema/errors.toml      # 错误码（条数以 gen/manifest.json 为准）
 ├─ profiles.toml           # office / cad 各 11 个字段
 ├─ codegen/                # 生成器（Python 3.13 仅 stdlib）——见 codegen/README.md
 └─ gen/manifest.json       # 生成物清单：每文件 sha256 + schema_rev（生成物，勿手改）
@@ -91,7 +91,7 @@ protocol/
 C++ 侧另有编译期兜底 `static_assert(sizeof(MediaHeader) == kMediaHeaderSize)`；Go/C++/Dart 都提供显式小端的
 `Pack/Unpack`（越界返回 false / null，不 panic）。
 
-## 4. 错误码（31 条）
+## 4. 错误码（按组记，条数以 `gen/manifest.json` 为准）
 
 **清单只在 `schema/errors.toml` 里**，这里只记分组，不抄条目（2026-12-02 核对时这份文档还停在 18 条）：
 
@@ -168,7 +168,7 @@ vim protocol/schema/protocol.toml
 # 2) 生成 + 自检（幂等，二次执行零 diff）
 python protocol/codegen/gen.py
 python protocol/codegen/gen.py --check
-# 3) 契约 + 边界 + 复制 + 指标四道门禁
+# 3) 全部门禁（契约 / 边界 / 复制 / 指标都已包含；清单以 `python tools/ci/runall.py --help` 为准）
 python tools/ci/runall.py
 ```
 

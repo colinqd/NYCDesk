@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""CI 门禁编排：一条命令跑完九道门禁（复制检测 / 模块边界 / common 同步 / 契约一致 / 扫描码三端一致 /
-日志泄漏 / 硬编码信任值 / 认证模式 / 规模复用率）。
+"""CI 门禁编排：一条命令按固定顺序跑完全部门禁。
 
-正常模式：九行 PASS，任一 FAIL -> exit 1。
+门禁清单与顺序的唯一真源是本文件的 `GATES`：当前有几道、都是哪些，跑 `--help` 看，
+不在这里抄数字（抄一份就漂一份）。
+
+正常模式：每道门禁一行 PASS，任一 FAIL -> exit 1。
 自测模式（--selftest）：对 EXPECTED_FIXTURES 里的每个违规夹具/场景反向断言，每个必须打印 DETECTED，全中才 exit 0。
 
 用法：
-    python tools/ci/runall.py                     # 九道门禁（人读，9 行 PASS/FAIL）
+    python tools/ci/runall.py                     # 全部门禁（人读，每道一行 PASS/FAIL）
     python tools/ci/runall.py --json              # 机读结果（供上层流水线）
-    python tools/ci/runall.py --only dup,boundary # 只跑指定门禁（可选 dup,boundary,common_sync,contract,scancode,secret,trustpin,authgate,metrics）
+    python tools/ci/runall.py --only dup,boundary # 只跑指定门禁（可选清单见 --help）
     python tools/ci/runall.py --selftest          # 违规夹具反向断言（EXPECTED_FIXTURES 全中）
 """
 
@@ -51,7 +53,7 @@ GATES: tuple[tuple[str, str], ...] = (
     ("metrics", "metrics.py"),
 )
 
-# --selftest 必须命中的夹具/场景（6 个门禁反向断言汇总）
+# --selftest 必须命中的夹具/场景（按门禁分组的反向断言汇总；条数以本元组为准，不另抄数字）
 # 前 5 个是 Stage A 的违规文件；中间 2 个来自 QA 复现（P2-② profile 派生值下沉、
 # P2-③ 改名漂移）；后 3 个是 P1-11 新增（required 缺字段、v2 字段偷跑、日志泄漏）。
 EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
@@ -288,13 +290,17 @@ def run_selftest(root: Path, as_json: bool) -> int:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="runall.py", description="NYCDesk CI 七道门禁编排")
+    parser = argparse.ArgumentParser(
+        prog="runall.py",
+        # 道数从 GATES 现算：写死会在下次加门禁时变成假话（2026-12-02 这里还写着「七道」）。
+        description=f"NYCDesk CI 门禁编排（按固定顺序跑全部门禁，当前 {len(GATES)} 道）",
+    )
     parser.add_argument("--root", default=str(REPO_ROOT_DEFAULT), help="仓库根目录（默认自动定位）")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     parser.add_argument(
         "--only",
         default="",
-        help="只跑逗号分隔的门禁（dup,boundary,common_sync,contract,scancode,secret,trustpin,metrics）",
+        help=f"只跑逗号分隔的门禁（可选：{','.join(name for name, _ in GATES)}）",
     )
     parser.add_argument("--selftest", action="store_true", help="违规夹具反向断言（数量见 EXPECTED_FIXTURES，全部命中才 OK）")
     args = parser.parse_args(argv)

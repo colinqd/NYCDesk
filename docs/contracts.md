@@ -227,8 +227,8 @@ Stage C 真机实现暴露了两个缺口。两者都**不阻塞 P0**（有可�
 
 ## 6. 门禁判据（含绝对值）
 
-`python tools/ci/runall.py` 编排全部门禁，当前是九道：`dup` / `boundary` / `common_sync` / `contract` / `scancode` / `secret` / `trustpin` / `authgate` / `metrics`
-（**清单以 `runall.py` 为准，道数与实测值不在这里抄**，看 [`DOC/STATUS.md`](../DOC/STATUS.md) §2）。
+`python tools/ci/runall.py` 编排全部门禁（**清单与顺序以 `runall.py` 的 `GATES` 为准，跑 `--help` 即见**；
+道数与实测值不在这里抄，看 [`DOC/STATUS.md`](../DOC/STATUS.md) §2）。
 除 `metrics` 外都是**阻断门禁**（任一 FAIL → exit 1）；`metrics` 出指标并在复用率不足时 FAIL。
 `scancode` 是 P2-K5 新增的三端扫描码表一致性门禁（`tools/ci/check_scancodes.py`），判据见 §4。
 下表的阈值都在 `tools/ci/rules.toml`，改阈值必须同时改本节并说明理由。

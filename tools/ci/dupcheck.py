@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""门禁 1/4：token 级复制检测（纯 stdlib 替代 jscpd / PMD-CPD）。
+"""门禁：token 级复制检测（纯 stdlib 替代 jscpd / PMD-CPD）。
 
 判据（评审结论 §3.5）：重复 token 体积 / 总体积 > 3% -> 失败。
 

@@ -4302,7 +4302,7 @@ inline std::string EncodeSignalingPingReply(const SignalingPingReply& value) {
 
 // ---- 统一分发（信封里的 MsgID 决定用哪条消息解码）----
 
-// Message 是全部 22 条消息的统一载体。`std::variant` 保证「要么是某条消息，要么什么都不是」
+// Message 是全部 49 条消息的统一载体。`std::variant` 保证「要么是某条消息，要么什么都不是」
 // 之外的第三种状态不存在——比 `void* + id` 少一类未定义行为。
 using Message = std::variant<Hello, AuthChallenge, AuthResponse, Start, Config, Input, KeyframeRequest, Stats, Bye, Error, Grant, Text, InputStats, InputAck, LockScreen, LockScreenAck, PrivacyScreen, PrivacyScreenAck, LockState, Unlock, UnlockAck, UnlockServiceGet, UnlockServiceSet, UnlockServiceState, VideoFeedback, FileOffer, FileAccept, FileReject, FileChunk, FileDone, FileCancel, CameraList, CameraStart, CameraStop, CameraState, Viewport, ViewportAck, SignalingRegister, SignalingLookup, SignalingConnect, SignalingCandidate, SignalingRelay, SignalingPing, SignalingError, SignalingRegisterReply, SignalingLookupReply, SignalingConnectReply, SignalingCandidateReply, SignalingPingReply>;
 

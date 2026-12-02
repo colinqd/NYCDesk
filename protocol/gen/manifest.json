@@ -6,7 +6,7 @@
     "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart": "a39c874c830d704cb2e7b1ca8bfde28a31671634f3236fed9811bc7b1edb5801",
     "native/common/include/nycdesk/errors_gen.hpp": "afbe6cbcb46f2db610424ae233a6df57e06829f1feb168df205b50aae7d0542b",
     "native/common/include/nycdesk/profiles_gen.hpp": "00e0cf8bf316ddbee2f6f89096dc1eb0eaf2e34fdb3a0fb0958eeac713a3dcf8",
-    "native/common/include/nycdesk/protocol_codec_gen.hpp": "730b8fa4ceff1de74810f3325de75194c7d815f6fd679bff5d93e369d674ab3d",
+    "native/common/include/nycdesk/protocol_codec_gen.hpp": "7bdf23efa011e08a29162404688453d5587c306053548aa0e215e16a8c8002e4",
     "native/common/include/nycdesk/protocol_gen.hpp": "f1323f9f13c517597c2beeedb7a910af05585136ccb83d17a18291c1b32a4b9c",
     "server/signaling/internal/protocol/consts_gen.go": "0d73eaa4aa61f779331c085175966f41b67bb39beb634819436da353ec5311fb",
     "server/signaling/internal/protocol/enums_gen.go": "221bbf01e09b9094f3c5f6f510bf9f6b654addbe1404519ea00d672aef9bd12f",

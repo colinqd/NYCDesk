@@ -2,7 +2,7 @@
 #
 # 为什么需要这张表（2026-11-29 的事故）：两份清单都是手写的，而只有 native/common 那份
 # 被 MinGW 全量构建 + ctest 覆盖。从 common 搬一个文件进产品路径、却忘了同步 win_media
-# 清单时，MinGW 46/46 与门禁 7/7 全绿，直到 MSVC 全量构建才炸出 LNK2019。
+# 清单时，MinGW 46/46 与门禁全绿，直到 MSVC 全量构建才炸出 LNK2019。
 # 有了这张表，`tools/ci/common_source_sync.py` 就能把「漏编」和「有意不编」分开。
 #
 # 格式：`<相对 native/common/src 的路径>  # <理由>`。理由必填，理由过期的排除要删掉。

@@ -4,7 +4,7 @@
 为什么需要这道门（2026-11-29 的事故）：两份 `add_library(nycdesk_common STATIC ...)`
 清单都是**手写**的，而只有 `native/common` 那份会被 MinGW 全量构建与 ctest 覆盖。
 把 `ResolveTcpAddress` 搬进 `common/src/transport/net_bsd.cpp` 之后，win_media 那份没跟，
-MinGW 46/46 全绿、门禁 7/7 全绿，直到 MSVC 全量构建才炸出三个 LNK2019。
+MinGW 46/46 全绿、门禁全绿，直到 MSVC 全量构建才炸出三个 LNK2019。
 「MinGW 绿」在那一刻不是证据，因为它根本不编译 win_media。
 
 判据：`native/common/CMakeLists.txt` 的 nycdesk_common 源集合 ⊆
