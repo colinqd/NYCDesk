@@ -299,9 +299,9 @@ endif()
 # 发布构建上的同一结论由真宿主 + 真客户端的 HIL 运行交叉验证（ack.out == 解出的首帧尺寸）。
 add_executable(viewport_ack_truth_tests
   ${NYCDESK_TEST_DIR}/run_tests.cpp
+  # 用例 + 平台替身（记录型编码器 / CPU 裁剪缩放器）同一个 TU：这份可执行文件的全部
+  # 夹具与断言都在这里，理由见该文件头。
   ${NYCDESK_TEST_DIR}/viewport_ack_truth_test.cpp
-  # 平台出口替身（TLS 空壳 + 记录型编码器 + CPU 裁剪缩放器），理由见该文件头。
-  ${NYCDESK_TEST_DIR}/viewport_ack_truth_platform.cpp
   # TLS 出口替身（与 host_parent_gone_child 共用同一份实现）。
   ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support/tls_stub.cpp
   # 中继拨号是 common 的纯逻辑，只是历史上只进 win_media 清单（与 host_parent_gone_child 同一条先例）。
