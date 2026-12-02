@@ -1,6 +1,6 @@
 # Linux 被控端（`nycdesk_host`）
 
-- 状态：**可用**（本机实测 WSL2 Ubuntu 22.04 + Xvfb；真机桌面见 §6 未验证项）
+- 状态：**可用**（本机实测 WSL2 Ubuntu 22.04 + Xvfb；真机桌面见 §9 未验证项）
 - 二进制：`native/host` → `nycdesk_host`（与 Windows 同一个 `main.cpp`，平台差异在
   `native/linux_media` 与 `native/common`）
 - 平台层：`native/linux_media`（X11 捕获 / OpenH264 编码 / OpenSSL TLS / XTest 注入）
@@ -69,8 +69,10 @@ host_state capture_level=x11_shm capture_degraded=0 encoder=openh264
 
 - `spki_pin=` 是**会话通道**证书的 SPKI pin（进程内一次性自签）。主控端要用
   `--peer-tls-pin <这个值>` 才能建连 —— 会话通道没有"关掉校验"的开关。
-- `--allow-input` **默认关**：长驻不等于默认放权，没有这个开关时远程注入会被拒
-  （日志 `input_authorization=denied`，`input.stats rejected=` 递增）。
+- `--allow-input` **默认关**，而且是**唯一**的注入开关：长驻不等于默认放权，没有这个开关时
+  远程注入会被拒（日志 `input_authorization=denied reason=no-allow-input`，`input.stats rejected=` 递增）。
+  2026-12-01 之前还需要进程环境里的 `NYCDESK_ALLOW_INJECT=1`，那道闸门已从宿主路径删除——
+  需要两个开关才能开的功能等于没开。
 - `--serve` 让一条会话结束后继续监听同一端口（`--listen` 必须是固定端口）。
 
 ## 4. 长驻与开机自启（systemd）
@@ -115,7 +117,49 @@ tools/deploy/linux-host/uninstall.sh --user        # 等价于 install.sh --unin
 主控端会打印 `video_rx frames=10 ... decode_errors=0`；`/tmp/frame.bmp` 用图片查看器
 打开必须是真实桌面（不是全黑）。
 
-## 6. TLS 1.3 与 Windows 主控的互操作：服务端必须关掉握后票据
+## 6. 键鼠控制：怎么开、怎么退出捕获
+
+**被控端（Linux 宿主）**：只有一个开关 `--allow-input`，启动时日志会把结论写死在一个字段上：
+
+```
+input_authorization=granted          # 开了
+input_authorization=denied reason=no-allow-input   # 没开，本次只传画面
+```
+
+反方向的 `--no-input`（不注入）与 `--echo-only`（连注入后端都不创建）保留：它们是「不注入」那一侧。
+
+**主控端（桌面 App）**：进入会话后鼠标**直接可用**（点哪里就是哪里），键盘要**点一下画面**才接管：
+
+| 画面底部的提示 | 含义 | 怎么退出 |
+|---|---|---|
+| 「点一下画面即可用键盘控制远端」 | 键盘还在本机，按键不会外发 | 点一下画面开始控制 |
+| 「键盘已接管远端 · Esc 退出」 | 物理键与本机输入法都发往远端 | `Esc`（锁定鼠标时第一下先解锁，第二下退出捕获） |
+
+退出捕获的三条路径都会给远端补一条 `ReleaseAll`（协议 kind 4）：
+
+1. `Esc`；
+2. 应用失焦/最小化/切到别的窗口（`AppLifecycleState != resumed`）；
+3. 焦点被本页别的控件抢走（点开控制面板的文本框）或离开会话页。
+
+为什么必须发 `ReleaseAll`：切窗口时用户可能正按着 Ctrl/Shift，而远端收不到那一下 KeyUp，
+回来之后远端会一直「按着」——表现为敲什么键都不对劲。宿主侧以 `input_stats release_all=`
+计数，验收就数它（切窗口前后各读一次，差 1）。
+
+**验证方式（Xvfb，不碰真实桌面）**：
+
+```bash
+Xvfb :99 -screen 0 1920x1080x24 &
+export DISPLAY=:99
+./build/linux_host/nycdesk_host --listen 127.0.0.1:7812 --serve --video --allow-input &
+# 主控端连上并发输入之后，在宿主这一侧读回：
+xdotool getmouselocation            # 落点判据：1920x1080 上 x_norm=2500 → 480±1px
+xdotool key ctrl+a                  # 卡键判据：远端没有残留修饰键时这是一次干净的 Ctrl+A
+```
+
+绝对落点、按键字符、`ReleaseAll` 的自动化用例都在 `native/linux_media/tests/xtest_backend_test.cpp`
+（ctest 名 `xtest`，10 例），跑法见 `native/linux_media/README.md` 的容器一节。
+
+## 7. TLS 1.3 与 Windows 主控的互操作：服务端必须关掉握后票据
 
 Linux 宿主默认在进程内生成一次性自签身份，走 TLS 1.3。**服务端必须不发
 `NewSessionTicket`**，否则 Windows 主控（Schannel）在握手成功、pin 校验通过之后，
@@ -135,7 +179,7 @@ SSL_CTX_set_num_tickets(ctx_, 0);              /* TLS 1.3 真正决定发几条�
 握手，票据没有任何收益，所以任何拿 OpenSSL 当服务端的平台（Linux 被控端、将来的
 macOS）都要照此处理，否则 Windows 主控连不上。
 
-## 7. 文本注入与中文
+## 8. 文本注入与中文
 
 `session.text` 在 Linux 侧由 `XTestInputBackend::Text()` 注入：X11 没有 Unicode 注入原语，
 所以做法是**临时借一个没有映射的 keycode → 映射成目标字符的 keysym（Latin-1 用码点，
@@ -160,7 +204,7 @@ macOS）都要照此处理，否则 Windows 主控连不上。
 （实测把 `abc` 上屏成了「按不出」）。要验「原样送达」先切英文布局
 （`WM_INPUTLANGCHANGEREQUEST` 到 `00000409`），这不是产品缺陷，是本机输入法的行为。
 
-## 8. 已知缺口（如实记录，不要当成"已验收"）
+## 9. 已知缺口（如实记录，不要当成"已验收"）
 
 | 项 | 状态 | 说明 |
 |---|---|---|

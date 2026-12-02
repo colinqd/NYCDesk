@@ -13,11 +13,13 @@
   `session.text.replace_len` 从未被消费（见 `contracts.md` §4.1.2），但「一个真实的 `A` 能直达
   真实桌面」这条路径依然存在，而且没有任何护栏。
 
-## 两条护栏（2026-11-30 定）
+## 两条护栏（2026-11-30 定；2026-12-01 收敛了适用范围）
 
 1. **必须显式开闸**：没有 `NYCDESK_ALLOW_INJECT=1` 就一条键都不发（连鼠标也不动），
    直接以**退出码 3**（被安全策略拒，不是网络故障）结束，并在 stderr 说明它会往当前前台窗口打字。
    理由：这个开关的本质是「我知道这台机器现在可以打字」——只有人能替机器做这个判断。
+   **这道闸门只属于 `--input-selftest`**：`--input-script` / `--text-script` 是回放入口，
+   2026-12-01 起不再判环境变量（宿主侧同样只认 `--allow-input`，见 `docs/linux-host.md` §6）。
 2. **只往测试宿主打键**：先发 9 条 `MouseMove`，等宿主回声。**一条回声都收不到**说明对端没开
    `--echo-input`（用户自己用的宿主不会开），那就停在鼠标阶段、6 条键帧一条都不发，同样退出 3，
    并打印 `input_selftest refused reason=host_did_not_echo_any_input`。
@@ -37,11 +39,14 @@ nycdesk_client.exe --host 127.0.0.1 --port 47777 --input-script tests/fixtures/i
 ```
 
 `--text-script` 同理（走 `session.text`，同样带 `--echo-input` 可以在宿主侧看到 `text_rx`）。
+这两条回放命令**不需要任何环境变量**：它们不经过注入后端，能不能落笔只取决于被控端开没开
+`--allow-input`（假后端 `--echo-only` 则连注入后端都不建）。
 
 ## 仍然做不到的
 
-- 宿主侧的护栏只判「对端是不是测试宿主」。**用户自己那台机器上如果正好开着一个测试宿主**，
-  自检仍会往那个桌面打字——这是 `NYCDESK_ALLOW_INJECT=1` 要挡的人为判断。
+- 宿主侧的护栏只判「对端是不是测试宿主」。**用户自己那台机器上如果正好开着一个测试宿主**
+  且开了 `--allow-input`，自检仍会往那个桌面打字——这是 `NYCDESK_ALLOW_INJECT=1` 要挡的人为判断
+  （它只保护 `--input-selftest` 这一条入口）。
 - 多屏 / 锁屏 / 前台窗口是 UIPI 高完整性进程时，按键仍然可能落不到目标上（宿主 `input_stats`
   会记 `delivery_errors`，自检的 `ok:` 判定不看它——那条判定只看回声，见上）。
 
@@ -51,4 +56,5 @@ nycdesk_client.exe --host 127.0.0.1 --port 47777 --input-script tests/fixtures/i
 （不是加闸门——默认关闭的坏路径仍然是坏路径）。规矩与自查命令见 `docs/test-injection-gate.md`。
 
 本文件这一侧（产品 CLI 的一次性自检）保留 `NYCDESK_ALLOW_INJECT` 闸门：它由人显式发起、只服务
-「我要验一次链路」这件事，而不是每次跑测试都替用户做决定。
+「我要验一次链路」这件事，而不是每次跑测试都替用户做决定。宿主与回放入口的那两道 2026-12-01 已删：
+产品开关只剩 `--allow-input` 一个。

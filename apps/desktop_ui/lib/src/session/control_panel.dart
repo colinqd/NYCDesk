@@ -181,8 +181,6 @@ class ControlPanel extends StatefulWidget {
     this.textEnabled = false,
     required this.diagnosticsVisible,
     required this.onDiagnosticsChanged,
-    this.inputPadVisible = true,
-    this.onInputPadChanged,
     this.localImeEnabled = false,
     this.onLocalImeChanged,
     this.onDisconnect,
@@ -213,11 +211,6 @@ class ControlPanel extends StatefulWidget {
 
   final bool diagnosticsVisible;
   final ValueChanged<bool> onDiagnosticsChanged;
-
-  /// 按键板（14 个常用键）是否显示。与面板里的文本框不是一回事：
-  /// 文本框走 Unicode 文本通道，按键板走扫描码。
-  final bool inputPadVisible;
-  final ValueChanged<bool>? onInputPadChanged;
 
   /// 主控端是否启用**本机**输入法。默认 false：物理按键原样下发，远端用自己的输入法。
   /// true 时本地输入法可以组合中文，上屏结果走文本通道（`session.text`）。
@@ -609,15 +602,6 @@ class _ControlPanelState extends State<ControlPanel> {
           onChanged: widget.onDiagnosticsChanged,
           title: const Text('诊断叠加层'),
         ),
-        if (widget.onInputPadChanged != null)
-          SwitchListTile(
-            key: const Key('controlPanelInputPad'),
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            value: widget.inputPadVisible,
-            onChanged: widget.onInputPadChanged,
-            title: const Text('显示按键板'),
-          ),
         if (widget.onLocalImeChanged != null)
           SwitchListTile(
             key: const Key('controlPanelLocalIme'),

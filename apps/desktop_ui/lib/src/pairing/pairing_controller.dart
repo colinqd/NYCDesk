@@ -92,7 +92,7 @@ class PairingController extends ChangeNotifier {
   /// 帧级失败原因文案；null = 画面正常。
   String? get frameError => _live?.frameError;
 
-  /// 会话页输入板入口：只转发给当前网关，控制器不碰 FFI。
+  /// 会话页的输入出口（画面上的鼠标/键盘事件）：只转发给当前网关，控制器不碰 FFI。
   int sendInput(DesktopInputEvent event) => (_activeGateway ?? gateway).sendInput(event);
 
   /// 会话页文本入口（输入法上屏）；同样只转发，不碰 FFI。

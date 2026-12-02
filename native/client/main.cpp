@@ -44,7 +44,6 @@
 #include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/session/client_runner.hpp"
-#include "nycdesk/session/inject_gate.hpp"
 #include "nycdesk/session/relay_grant.hpp"
 #include "nycdesk/transport/session_tls.hpp"
 #include "nycdesk/session/peer_session.hpp"
@@ -846,10 +845,6 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
   InstallFatalExceptionLogger();
 #endif
-  // 2026-11-30 事故后：客户端的输入/文本回放同样要过环境闸门（它会把输入发给一台
-  // 真实宿主，而宿主可能在用户自己的机器上）。没有 NYCDESK_ALLOW_INJECT=1 就拒绝。
-  const bool inject_env_ok = nycdesk::session::AllowInjectEnv();
-
   nycdesk::session::ClientConfig config;
   nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host), "127.0.0.1");
   config.endpoint.port = 0;
@@ -1333,17 +1328,6 @@ int main(int argc, char** argv) {
   }
   // --display-id 的校验必须发生在**连上宿主之前**：连上才发现 id 不存在，第一批点击
   // 已经可能发出去了；而且这时退出对用户是「连上了又断」，比一开始就拒绝更难理解。
-  // 输入/文本回放的环境闸门（2026-11-30 事故后）：这三条模式都会把 Input 发给一台
-  // 真实宿主，而宿主往往就是用户正在用的这台机器。没有显式授权就当场拒绝，不做"先连上
-  // 再说"——一条迟到的输入落进别人的窗口，比一条被拒绝的命令贵得多。
-  if ((input_mode.selftest || !input_mode.script_path.empty() ||
-       !input_mode.text_script_path.empty()) &&
-      !inject_env_ok) {
-    std::fprintf(stderr,
-                 "client: 输入/文本回放需要 NYCDESK_ALLOW_INJECT=1（环境闸门），已拒绝\n");
-    return 2;
-  }
-
   if (input_mode.display_id_set && input_mode.display_id != 0) {
     if (!remote_displays_known) {
       // 直连没有 lookup 这一跳，屏表无从校验。这里**不**替用户改成主屏（那正是要避免的

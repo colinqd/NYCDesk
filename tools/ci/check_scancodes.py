@@ -78,7 +78,7 @@ def verdict(name: str, problems: list[str], ok_detail: str) -> Check:
 
 SCANCODE_FIXTURE = Path("tests/fixtures/keymap/scancode_contract.json")
 DART_SCANCODE_MAP = Path("apps/desktop_ui/lib/src/session/scan_code_map.dart")
-DART_EXT_BIT_SITE = Path("apps/desktop_ui/lib/src/session/input_pad_state.dart")
+DART_EXT_BIT_SITE = Path("apps/desktop_ui/lib/src/session/shared_modifier_state.dart")
 KOTLIN_SCANCODES = Path("apps/android/app/src/main/java/com/nycdesk/app/input/ScanCodes.kt")
 CPP_VK_KEYMAP = Path("native/common/src/input/keymap.cpp")
 CPP_EVDEV_KEYMAP = Path("native/linux_media/keymap_evdev.cpp")
@@ -303,11 +303,11 @@ def check_scancode_tables(root: Path, overrides: dict[Path, str] | None = None) 
     dart_site = read(DART_EXT_BIT_SITE)
     if re.search(r"const\s+int\s+scancodeExtendedBit\s*=\s*0x", dart_site):
         problems.append(
-            "input_pad_state.dart 手写了 scancodeExtendedBit = 0x…；"
+            "shared_modifier_state.dart 手写了 scancodeExtendedBit = 0x…；"
             "必须引用生成常量 messages_gen.dart 的 ProtocolConstants.scancodeExtendedBit"
         )
     elif "ProtocolConstants.scancodeExtendedBit" not in dart_site:
-        problems.append("input_pad_state.dart 的 scancodeExtendedBit 来源不明（既非生成常量也非字面量）")
+        problems.append("shared_modifier_state.dart 的 scancodeExtendedBit 来源不明（既非生成常量也非字面量）")
     if kotlin_consts.get("EXTENDED") != extended_bit:
         problems.append(f"Kotlin EXTENDED = {kotlin_consts.get('EXTENDED')}，与 fixture extended_bit={extended_bit} 不一致")
     for relative in (CPP_VK_KEYMAP, CPP_EVDEV_KEYMAP):

@@ -232,14 +232,15 @@ WinInput::~WinInput() {
   (void)status;
 }
 
-// 注入环境闸门（2026-11-30 事故后定）：**任何**注入都必须显式 NYCDESK_ALLOW_INJECT=1。
+// 注入环境闸门（2026-11-30 事故后定）：Windows 平台层的**任何**注入都必须显式 NYCDESK_ALLOW_INJECT=1。
 //
 // 为什么闸门放在这个最底层函数：host、各测试夹具、将来任何调用方都从这一点过；放在 CLI 层
 // 只保护一条入口，而事故恰恰是「我以为那个入口没开注入」。事故经过：本机跑压测时宿主带着
 // 真实注入后端起来，客户端发的一条输入落进了用户当时的焦点窗口（Chrome），他看到屏幕上
 // 自己冒出一个 a。压测不该有注入能力。
 //
-// 判定本身在 common（host/client 两个薄壳用的是同一份，别在这里再写一遍）。
+// 判定本身在 common（`session::AllowInjectEnv`）：同一份口径还有 `--input-selftest` 在用，
+// 别在这里再写一遍。宿主与客户端的回放路径 2026-12-01 起不再判它（只认 --allow-input）。
 
 Status WinInput::Send(const INPUT* inputs, UINT count) noexcept {
   if (inputs == nullptr || count == 0) {

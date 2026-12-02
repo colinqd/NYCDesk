@@ -53,6 +53,7 @@ Future<void> pumpSessionShellPage(
   SessionLiveState? live,
   bool initialLocalImeEnabled = false,
   int pumps = 1,
+  bool enterCapture = true,
 }) async {
   tester.view.devicePixelRatio = 1.0;
   tester.view.physicalSize = const Size(1280, 2000);
@@ -71,4 +72,26 @@ Future<void> pumpSessionShellPage(
   for (int index = 0; index < pumps; ++index) {
     await tester.pump();
   }
+  // 键盘只在捕获态里转发（用户点了画面才算把键盘交给远端）。夹具走真实手势，
+  // 而不是给页面塞一个「初始已捕获」的构造参数——那种开关会让测试与真机走两条路。
+  if (enterCapture && onInput != null && session.sessionRunning) {
+    await enterInputCapture(tester);
+  }
+}
+
+/// 点一下画面进入捕获态。这一下点击本身也会发往远端（move + 左键 down/up），
+/// 需要干净事件列表的用例把 [events] 传进来，由这里清空。
+Future<void> enterInputCapture(
+  WidgetTester tester, {
+  List<DesktopInputEvent>? events,
+}) async {
+  // warnIfMissed: false —— 小视口里浮动控制面板可能正好盖住画面中心（它只挡自己那一块），
+  // 点不到就说明这一条用例不需要捕获态（例如只测夹取几何），而不是夹具错了。
+  await tester.tap(
+    find.byKey(const Key('sessionVideoSurface')),
+    warnIfMissed: false,
+  );
+  await tester.pump();
+  await tester.pump();
+  events?.clear();
 }

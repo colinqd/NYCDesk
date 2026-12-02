@@ -22,7 +22,7 @@ import '../transfer/file_transfer_ui.dart';
 import 'control_panel.dart';
 import 'effective_settings.dart';
 import 'ime_text_forwarder.dart';
-import 'input_pad_state.dart';
+import 'shared_modifier_state.dart';
 import 'key_repeat.dart';
 import 'letterbox_fit.dart';
 import 'mouse_lock.dart';
@@ -101,7 +101,7 @@ class SessionShellPage extends StatefulWidget {
 
   final VoidCallback onDisconnect;
 
-  /// 主控端输入注入回调；null（模拟会话/测试）时输入板显示但禁用。
+  /// 主控端输入注入回调；null（模拟会话/测试）时输入整体禁用（画面只读）。
   final int Function(DesktopInputEvent)? onInput;
 
   /// 主控端**文本**注入回调（`session.text`）；null 时输入法通道整体禁用。
@@ -210,6 +210,24 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 当前是否处于锁定态（来自 [MouseLock.onChanged]，只驱动 UI）。
   bool _mouseLocked = false;
 
+  /// 键盘捕获是否开着：点画面进入，`Esc` / 失焦 / 断开 / 离开页面退出。
+  ///
+  /// 为什么要有这个状态，而不是「页面有焦点就把按键发出去」：那样用户在本机别的窗口
+  /// 打字（或点一下本页面上的按钮）时，按键会悄悄落到远端，而界面上没有任何东西告诉
+  /// 他键盘现在归谁。捕获态让这件事**可见、可退出**：画面底部有一条提示，`Esc` 一定
+  /// 退得出来，退出时补一条 `ReleaseAll` 把远端按住的键全抬掉。
+  ///
+  /// 鼠标不需要这个门槛：点击落点就是用户面前看到的那个位置，转发不会产生歧义；
+  /// 而且点画面这个动作本身既是捕获入口，也是一次正常点击（否则用户会点两次）。
+  bool _capturing = false;
+
+  /// 会话此刻能不能注入输入（模拟会话/未连上/没有通道时为 false，画面只读）。
+  bool get _inputReady =>
+      !widget.session.simulated &&
+      widget.session.nativeBacked &&
+      widget.session.sessionRunning &&
+      widget.onInput != null;
+
   /// 对端屏表（来自被控端 START）。空 = 单屏/老被控端/还没收到 —— 界面不给入口。
   List<RemoteDisplay> get _displays => live?.displays ?? const <RemoteDisplay>[];
 
@@ -277,9 +295,6 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 诊断叠加层在**本次会话**里的开关；初值来自设置页。
   late bool _diagnosticsVisible = widget.showDiagnostics;
 
-  /// 按键板是否显示。面板收起时也保留这一位：用户关掉的是按键板，不是整个面板。
-  bool _inputPadVisible = true;
-
   @override
   void initState() {
     super.initState();
@@ -309,16 +324,21 @@ class _SessionShellPageState extends State<SessionShellPage>
       _modifiers = widget.modifierState!;
     }
     // 会话结束/降级成预览：锁定态必须解除 —— 光标被夹在窗口里而会话没了，
-    // 用户连点别处都没法点。
-    if (widget.onInput == null || !widget.session.sessionRunning) {
+    // 用户连点别处都没法点；捕获态同理（已经没有人能收输入了，留着提示只会骗人）。
+    if (!_inputReady) {
+      _dropCapture();
       _unlockMouse();
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 失焦/最小化/切桌面一律解除锁定（约束：无条件清除）。
+    // 失焦/最小化/切桌面一律解除锁定与捕获（约束：无条件清除）。
+    //
+    // 切窗口时必须发 ReleaseAll：用户可能正按着 Ctrl 切走，而远端收不到那一下 KeyUp，
+    // 回来之后远端会一直「按着 Ctrl」——那是用户按任何键都不对劲的那种卡键。
     if (state != AppLifecycleState.resumed) {
+      _exitCapture(reason: 'lifecycle');
       _unlockMouse();
     }
   }
@@ -336,7 +356,12 @@ class _SessionShellPageState extends State<SessionShellPage>
     unawaited(_incoming?.cancel());
     _transfer.dispose();
     _camera.dispose();
-    // 销毁路径也要清：锁定态下页面被销毁（断开/切页）时，夹取会留在进程里。
+    // 销毁路径也要清：捕获态下页面被销毁（断开/切页）时，远端会留着按下的键；
+    // 锁定态同理，夹取会留在进程里。
+    if (_capturing) {
+      _emitReleaseAll();
+      _capturing = false;
+    }
     _mouseLock?.dispose();
     _mouseLock = null;
     super.dispose();
@@ -488,6 +513,59 @@ class _SessionShellPageState extends State<SessionShellPage>
     );
   }
 
+  /// 进入捕获：从此物理键盘与输入法都送往远端。
+  ///
+  /// 由画面上的**一次按下**触发（见 [SessionVideoDock.onCaptureRequest]）。那一下按下
+  /// 同时照样转发成远端的一次点击——它落在用户看着的位置上，吞掉反而让人以为「点了没反应」。
+  void _enterCapture() {
+    if (_capturing || !_inputReady) {
+      return;
+    }
+    setState(() => _capturing = true);
+  }
+
+  /// 退出捕获并**无条件**发一条 `ReleaseAll`：远端可能正按着用户切窗口前按下的键。
+  ///
+  /// 三步的顺序是有意的：先 ReleaseAll（远端立刻清空按住集合）→ 再清本地修饰键状态
+  /// （[KeyboardForwarder] 在 enabled 翻 false 时补发的 KeyUp 因此带 `modifiers=0`，
+  /// 与刚 ReleaseAll 过的远端状态一致）→ 最后 setState。反过来的话，补发的 up 会先
+  /// 声明「还按着 Ctrl」，远端替它按一次再抬一次，产生一次没有意义的抖动。
+  void _exitCapture({required String reason}) {
+    if (!_capturing) {
+      return;
+    }
+    debugPrint('[nycdesk] 退出输入捕获（reason=$reason）');
+    _emitReleaseAll();
+    _modifiers.clear();
+    if (!mounted) {
+      _capturing = false;
+      return;
+    }
+    setState(() => _capturing = false);
+  }
+
+  /// 会话已经收不了输入（断开/降级成预览）：只丢状态，不再往一条死链路里发消息。
+  void _dropCapture() {
+    if (!_capturing) {
+      return;
+    }
+    _modifiers.clear();
+    if (mounted) {
+      setState(() => _capturing = false);
+    } else {
+      _capturing = false;
+    }
+  }
+
+  /// 发一条协议 `ReleaseAll`（kind 4，`desktopInputReleaseAll`）。
+  ///
+  /// 为什么不只用逐键 KeyUp：用户可能正按着一个**主控端根本没转发它按下**的键
+  /// （例如捕获开始前就按着、或远端自己的状态因丢包漂了）。ReleaseAll 是「把所有
+  /// 按住的东西抬掉」的兜底语义，被控端的 `release_all` 计数就是它的验收口径。
+  void _emitReleaseAll() {
+    widget.onInput?.call(const DesktopInputEvent(kind: desktopInputReleaseAll));
+  }
+
   void _unlockMouse() {
     final MouseLock? lock = _mouseLock;
     // 没有处于锁定态就不发通道调用：失焦/断开路径每次重建都会走到这里，
@@ -540,15 +618,21 @@ class _SessionShellPageState extends State<SessionShellPage>
     );
   }
 
-  /// Esc 的第一处消费者：锁定态下 Esc 先退出锁定，不再转发给远端
-  /// （远端收到 Esc 会退出全屏/取消对话框，那不是用户此刻想要的）。
+  /// Esc 的第一处消费者（两段式，各用一次 Esc）：
+  ///   1. 锁定态下先退锁定（远端收到 Esc 会退出全屏/取消对话框，那不是用户此刻想要的）；
+  ///   2. 捕获态下退捕获，并给远端补一条 ReleaseAll。
+  /// 返回 true = 这一条 Esc 已被本地消费，不再转发给远端。
   bool _onEscape() {
     final MouseLock? lock = _mouseLock;
-    if (lock == null || !lock.locked) {
-      return false;
+    if (lock != null && lock.locked) {
+      unawaited(lock.unlock());
+      return true;
     }
-    unawaited(lock.unlock());
-    return true;
+    if (_capturing) {
+      _exitCapture(reason: 'escape');
+      return true;
+    }
+    return false;
   }
 
   /// 视频区上报的画面矩形变化：锁定期间跟着重新夹取（窗口移动/缩放/换档位都会变）。
@@ -563,20 +647,51 @@ class _SessionShellPageState extends State<SessionShellPage>
     }
   }
 
+  /// 画面底部的捕获提示：不看文档也要能回答「键盘现在归谁、怎么退出来」。
+  ///
+  /// 捕获中给的是**怎么退出**（Esc）而不是一句「已连接」：用户真正需要知道的是出口。
+  Widget _buildCaptureBadge(ThemeData theme, bool capturing) {
+    return Container(
+      key: Key(capturing ? 'sessionCaptureBadge' : 'sessionCaptureHint'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: capturing
+            ? theme.colorScheme.primary.withValues(alpha: 0.9)
+            : Colors.black.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            capturing ? Icons.keyboard_alt : Icons.keyboard_outlined,
+            size: 14,
+            color: Colors.white,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            capturing ? '键盘已接管远端 · Esc 退出' : '点一下画面即可用键盘控制远端',
+            style: const TextStyle(color: Colors.white, fontSize: 12),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final SessionSummary session = widget.session;
-    final bool inputEnabled =
-        !session.simulated &&
-        session.nativeBacked &&
-        session.sessionRunning &&
-        widget.onInput != null;
+    final bool inputEnabled = _inputReady;
+    // 键盘（扫描码与文本两条通道）只在捕获态里开：用户点了画面才算「键盘交给远端」。
+    // 鼠标不设门槛（见 [_capturing] 的理由）。
+    final bool capturing = _capturing && inputEnabled;
     // 本机输入法关着的时候，文本通道整个不启用：IME 落点不拿焦点，
     // 焦点交给 KeyboardForwarder，按键就走扫描码（远端用它自己的输入法）。
     // 打开本机输入法才让落点接管键盘，上屏结果走 session.text。
-    final bool textEnabled = inputEnabled && widget.onText != null && _localImeEnabled;
-    // 页面内容本体：视频区 + 输入板 + 统计卡。1×1 的 IME 探测框不在这一支里
+    final bool textEnabled =
+        capturing && widget.onText != null && _localImeEnabled;
+    // 页面内容本体：视频区 + 统计卡。1×1 的 IME 探测框不在这一支里
     // （放进 Column 会挤出一行空白），它在 [ImeTextForwarder] 自己的 Stack 里。
     final Widget content = Center(
           child: SingleChildScrollView(
@@ -656,6 +771,8 @@ class _SessionShellPageState extends State<SessionShellPage>
                   remoteHeight: _remoteHeight,
                   frameError: live?.frameError,
                   onInput: inputEnabled ? onInput : null,
+                  onCaptureRequest: inputEnabled ? _enterCapture : null,
+                  captureOverlay: inputEnabled ? _buildCaptureBadge(theme, capturing) : null,
                   mouseLockEnabled: inputEnabled && _mouseLock != null,
                   mouseLocked: _mouseLocked,
                   remoteCursorBaked: live?.remoteCursorBaked ?? false,
@@ -663,15 +780,6 @@ class _SessionShellPageState extends State<SessionShellPage>
                   onSurfaceRect: _onSurfaceRect,
                   cpuFrames: widget.cpuFrames,
                 ),
-                if (_inputPadVisible) ...<Widget>[
-                  const SizedBox(height: 16),
-                  SessionInputPad(
-                    enabled: inputEnabled,
-                    modifiers: _modifiers,
-                    onInput:
-                        widget.onInput ?? (DesktopInputEvent _) => nycdeskErrUnsupported,
-                  ),
-                ],
                 const SizedBox(height: 24),
                 Align(
                   alignment: Alignment.centerRight,
@@ -694,7 +802,7 @@ class _SessionShellPageState extends State<SessionShellPage>
     // 组合随之断掉。现在只有一个焦点持有者（落点），物理按键从它冒泡到转发器的
     // `onKeyEvent`，两条通道共用一个节点，不存在「谁抢谁」。
     final Widget body = KeyboardForwarder(
-      enabled: inputEnabled,
+      enabled: capturing,
       takeFocus: !textEnabled,
       onInput: widget.onInput,
       modifiers: _modifiers,
@@ -748,8 +856,6 @@ class _SessionShellPageState extends State<SessionShellPage>
             diagnosticsVisible: _diagnosticsVisible,
             onDiagnosticsChanged: (bool value) =>
                 setState(() => _diagnosticsVisible = value),
-            inputPadVisible: _inputPadVisible,
-            onInputPadChanged: (bool value) => setState(() => _inputPadVisible = value),
             onDisconnect: widget.onDisconnect,
             transfer: _transfer,
             camera: _camera,
@@ -830,10 +936,9 @@ class _SessionShellPageState extends State<SessionShellPage>
 
 /// 全键盘转发：把物理键的按下/抬起转成协议 `session.input` 的 Key 事件。
 ///
-/// 与 [SessionInputPad] 的分工：
-///   * 输入板是**触屏/鼠标用户的快捷入口**（14 个常用键，位置固定、可点）；
-///   * 本 widget 是**物理键盘的透传**（任意键，按真实位置映射扫描码）。
-///   两者并存，不是替代关系。
+/// 只在**捕获态**（用户点了画面）里启用：没有捕获就不转发任何按键，用户在本机别处
+/// 打的东西一个字都不会送到远端。捕获的进出由会话页管（[SessionShellPage] 的
+/// `_enterCapture/_exitCapture`），本 widget 只负责「开着就转发、关掉就补 up」。
 ///
 /// 为什么不用 `KeyEvent.character`：
 ///   字符与物理键不是一一对应（'a'/'A' 同键、'!' 是 Shift+1、中文不对应任何键），
@@ -924,7 +1029,7 @@ class _KeyboardForwarderState extends State<KeyboardForwarder>
     if (widget.modifiers != null && widget.modifiers != _modifiers) {
       _modifiers = widget.modifiers!;
     }
-    // 会话断开时把本地按住的键抬起——与输入板同一套「断开即全释放」纪律。
+    // 会话断开/退出捕获时把本地按住的键抬起——与 ReleaseAll 同一套「断开即全释放」纪律。
     if (oldWidget.enabled && !widget.enabled) {
       _releaseHeld();
     }
@@ -1147,7 +1252,7 @@ class _KeyboardForwarderState extends State<KeyboardForwarder>
 ///   独立坑里点的位置和画面里光标出现的位置毫无几何关系，用户要「猜」——
 ///   目视画面、低头找坑、点下去、再抬头看光标跳哪去了。画面上直接点则所见即所得，
 ///   也让 letterbox 的坐标修正有了真实意义（原来那套归一化对不上任何东西）。
-///   输入板里的那个坑保留为「触摸板」兜底：画面最小化/缩到很小时仍能操作。
+///   画面之外没有第二块输入区：用户在画面上点什么，远端就在哪儿响应。
 class SessionVideoDock extends StatefulWidget {
   const SessionVideoDock({
     super.key,
@@ -1157,6 +1262,8 @@ class SessionVideoDock extends StatefulWidget {
     this.remoteHeight,
     this.frameError,
     this.onInput,
+    this.onCaptureRequest,
+    this.captureOverlay,
     this.mouseLockEnabled = false,
     this.mouseLocked = false,
     this.remoteCursorBaked = false,
@@ -1177,6 +1284,15 @@ class SessionVideoDock extends StatefulWidget {
 
   /// 画面上的输入回调；null 时画面只读（预览/未连接），缩放只在档位之间切。
   final int Function(DesktopInputEvent)? onInput;
+
+  /// 用户在画面上按下时的回调：这是键盘捕获的入口（见会话页的 `_enterCapture`）。
+  final VoidCallback? onCaptureRequest;
+
+  /// 盖在画面底部的提示（捕获态/非捕获态各一条，见会话页的 `_buildCaptureBadge`）。
+  ///
+  /// 由页面给，是为了让「键盘归谁」这句话只有一处措辞；本 widget 只管把它放到
+  /// 画面底部并且**不吃点击**（IgnorePointer）。
+  final Widget? captureOverlay;
 
   /// 是否显示「锁定鼠标」入口（有原生夹取通道 + 会话可交互时才显示）。
   final bool mouseLockEnabled;
@@ -1312,7 +1428,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
       builder: (BuildContext context, BoxConstraints constraints) {
         final double available =
             constraints.maxWidth.isFinite ? constraints.maxWidth : 960;
-        // 背板高度上限 480：会话页还要放输入板与统计卡，画面不能把内容挤出屏幕。
+        // 背板高度上限 480：会话页还要放统计卡，画面不能把内容挤出屏幕。
         // 同时不能超过父容器给的高度：否则窄高窗口里会直接溢出（黄黑条纹），
         // 这比画面小一点糟糕得多。
         // 这里**不随档位变**：切档只改内容多大，背板尺寸不动，整页不会跟着跳。
@@ -1366,6 +1482,7 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                       Positioned.fill(
                         child: _RemoteSurfaceInput(
                           key: const Key('sessionVideoSurface'),
+                          onCaptureRequest: widget.onCaptureRequest,
                           fit: geometry.fit,
                           zoom: geometry.zoomFactor,
                           canPan: geometry.overflows,
@@ -1378,6 +1495,18 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
                         ),
                       ),
                     _buildToolbar(theme, geometry, available),
+                    if (widget.captureOverlay != null)
+                      Positioned(
+                        left: 8,
+                        right: 8,
+                        bottom: 8,
+                        child: IgnorePointer(
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: widget.captureOverlay,
+                          ),
+                        ),
+                      ),
                     if (widget.frameError != null) _buildFrameError(theme),
                   ],
                 ),
@@ -1611,9 +1740,10 @@ class _SessionVideoDockState extends State<SessionVideoDock> {
 
 /// 画面上的指针输入层：把本地坐标按 [LetterboxFit] 换算成 0..10000 后发事件。
 ///
-/// 与输入板里的触摸板**共用同一套事件语义**（先移动再按下、拖动产生 Move、
-/// 抬起配对、cancel 兜底释放），差别只在坐标系来源：这里来自画面内容矩形
-/// （已含滚动偏移，见 [SessionViewGeometry.scrollOffset]）。
+/// 事件语义（先移动再按下、拖动产生 Move、抬起配对、cancel 兜底释放）由本类一处实现：
+/// 坐标系来源是画面内容矩形（已含滚动偏移，见 [SessionViewGeometry.scrollOffset]）。
+///
+/// 第一次按下同时是**捕获入口**：页面据此把键盘与输入法交给远端（见 [_onDown]）。
 ///
 /// 两条本地视图手势都挑远端本来用不到的动作，代价最小的那个：
 ///   * Ctrl+滚轮 = 缩放。普通滚轮必须原样发给远端，否则远端一屏都滚不动；
@@ -1625,6 +1755,7 @@ class _RemoteSurfaceInput extends StatefulWidget {
     required this.zoom,
     required this.canPan,
     required this.onInput,
+    this.onCaptureRequest,
     required this.onZoom,
     required this.onPan,
     this.locked = false,
@@ -1640,6 +1771,10 @@ class _RemoteSurfaceInput extends StatefulWidget {
   final bool canPan;
 
   final int Function(DesktopInputEvent) onInput;
+
+  /// 按下即请求进入键盘捕获（会话页据此把键盘交给远端）。
+  final VoidCallback? onCaptureRequest;
+
   final void Function(Offset at, double nextZoom) onZoom;
   final void Function(Offset delta) onPan;
 
@@ -1685,6 +1820,10 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
       _panFrom = event.localPosition;
       return;
     }
+    // 这一下按下同时是键盘捕获的入口：用户点了画面，意味着他开始操作远端了。
+    // 排在 emitMove 之前：捕获态影响的是键盘通道，与这次点击的顺序无关，
+    // 但先切状态能保证「点下去之后立刻敲键」也已经在捕获里。
+    widget.onCaptureRequest?.call();
     // 先移动再按下：反了就会在旧坐标产生一次误点击（点到用户不想点的东西）。
     _emitMove(event.localPosition);
     if (_leftDown) {
@@ -1765,371 +1904,6 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
         onPointerCancel: (PointerCancelEvent _) => _onUp(),
         onPointerSignal: _onSignal,
         child: const SizedBox.expand(),
-      ),
-    );
-  }
-}
-
-/// 主控端输入板：鼠标区（坐标归一 0..10000）+ 常用按键。
-///
-/// 只把 UI 手势翻译成 [DesktopInputEvent] 并回调，不碰 FFI/网络；
-/// 会话未连接时所有入口禁用（Listener 回调=null）。
-///
-/// 键盘语义（对齐真实键盘，否则远程编辑基本不可用）：
-///   * 修饰键（Ctrl/Shift/Alt）是**粘滞**的：点一下锁定、再点一下解锁，
-///     这样连续 Ctrl+C / Ctrl+V 不用每次重新点住 Ctrl；
-///   * 普通键按下发 down、抬起发 up：按住方向键光标才会连续移动。
-/// 状态机在 [InputPadState]（纯 Dart，可单测），本类只负责把手势喂给它。
-class SessionInputPad extends StatefulWidget {
-  const SessionInputPad({
-    super.key,
-    required this.enabled,
-    required this.onInput,
-    this.modifiers,
-  });
-
-  final bool enabled;
-  final int Function(DesktopInputEvent) onInput;
-
-  /// 与全键盘通道共用的修饰键状态；null 时自建（单独测试用）。
-  final SharedModifierState? modifiers;
-
-  @override
-  State<SessionInputPad> createState() => _SessionInputPadState();
-}
-
-class _SessionInputPadState extends State<SessionInputPad> {
-  late InputPadState _keys;
-
-  @override
-  void initState() {
-    super.initState();
-    _keys = InputPadState(sharedModifiers: widget.modifiers);
-  }
-
-  // scan_code 采用 PC/AT Set-1 make code，与 CLI 的 A=0x1E 口径一致。
-  // 方向键是 E0 前缀键，必须带扩展位（0x4B|0x0100）：漏掉会被对端注入成小键盘 4/6/8/2。
-  static const List<_KeySpec> _keySpecs = <_KeySpec>[
-    _KeySpec('←', 'ArrowLeft', 0x4B | scancodeExtendedBit),
-    _KeySpec('↓', 'ArrowDown', 0x50 | scancodeExtendedBit),
-    _KeySpec('↑', 'ArrowUp', 0x48 | scancodeExtendedBit),
-    _KeySpec('→', 'ArrowRight', 0x4D | scancodeExtendedBit),
-    _KeySpec('Enter', 'Enter', 0x1C),
-    _KeySpec('Esc', 'Escape', 0x01),
-    _KeySpec('Space', 'Space', 0x39),
-    _KeySpec('A', 'A', 0x1E),
-    _KeySpec('W', 'W', 0x11),
-    _KeySpec('S', 'S', 0x1F),
-    _KeySpec('D', 'D', 0x20),
-    _KeySpec('Ctrl', 'Ctrl', 0x1D, modifier: true),
-    _KeySpec('Shift', 'Shift', 0x2A, modifier: true),
-    _KeySpec('Alt', 'Alt', 0x38, modifier: true),
-  ];
-
-  /// 会话断开（enabled 由 true 变 false）时把本地仍锁着/按着的键抬起。
-  ///
-  /// 对端的 releaseAllInput 只清远端；本地 InputPadState 若不清，重连后第一次点 Ctrl
-  /// 会走「解锁」分支，用户看到的是「键盘反了」。这里在状态切换的瞬间补齐。
-  @override
-  void didUpdateWidget(SessionInputPad oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.enabled && !widget.enabled) {
-      // 这里不调 setState：本 widget 正在重建中，状态清空后本次 build 就会反映出来。
-      for (final DesktopInputEvent event in _keys.releaseAll()) {
-        widget.onInput(event);
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    // 只清本地状态：会话侧断开由网关的 releaseAllInput 兜底，此处再发事件已无意义。
-    _keys.releaseAll();
-    super.dispose();
-  }
-
-  /// 转发事件；只有可见状态（锁定态）变化时才重建，避免按住方向键时无谓重绘。
-  void _emit(List<DesktopInputEvent> events, {bool refresh = false}) {
-    for (final DesktopInputEvent event in events) {
-      widget.onInput(event);
-    }
-    if (refresh && mounted) {
-      setState(() {});
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    return Card(
-      key: const Key('sessionInputPad'),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Icon(
-                  Icons.mouse_outlined,
-                  size: 18,
-                  color: theme.colorScheme.primary,
-                ),
-                const SizedBox(width: 8),
-                Text('远程输入', style: theme.textTheme.titleMedium),
-                // 粘滞修饰键不自动释放，必须让人一眼看到「Ctrl 还按着」，
-                // 否则用户会以为键盘坏了（输入全被当成 Ctrl 组合键）。
-                if (_keys.hasLockedModifiers) ...<Widget>[
-                  const SizedBox(width: 12),
-                  Flexible(
-                    child: Text(
-                      '${_lockedModifierLabels()} 已按下',
-                      key: const Key('sessionKeyModifierHint'),
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-                const Spacer(),
-                Text(
-                  widget.enabled ? '已连接 · 可操作' : '未连接 · 已禁用',
-                  style: theme.textTheme.bodySmall,
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 160,
-              child: LayoutBuilder(
-                builder: (BuildContext context, BoxConstraints constraints) {
-                  return Listener(
-                    key: const Key('sessionMouseArea'),
-                    behavior: HitTestBehavior.opaque,
-                    onPointerDown:
-                        widget.enabled
-                            ? (PointerDownEvent event) =>
-                                _onDown(event, constraints)
-                            : null,
-                    onPointerMove:
-                        widget.enabled
-                            ? (PointerMoveEvent event) =>
-                                _onMove(event, constraints)
-                            : null,
-                    onPointerUp:
-                        widget.enabled ? (PointerUpEvent _) => _onUp() : null,
-                    // 指针在窗口外抬起、被系统抢走（Alt+Tab/UAC）时走 cancel：
-                    // 没有这条兜底，被控端会一直按着左键拖拽。
-                    onPointerCancel:
-                        widget.enabled
-                            ? (PointerCancelEvent _) => _onUp()
-                            : null,
-                    onPointerSignal: widget.enabled ? _onSignal : null,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color:
-                            widget.enabled
-                                ? theme.colorScheme.surfaceContainerHighest
-                                : theme.colorScheme.surfaceContainerLowest,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: theme.colorScheme.outlineVariant,
-                        ),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        widget.enabled
-                            ? '点击 / 拖动以移动远程鼠标 · 滚轮滚动'
-                            : '会话未连接，输入已禁用',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                for (final _KeySpec spec in _keySpecs)
-                  _KeyCap(
-                    key: Key('sessionKey${spec.name}'),
-                    label: spec.label,
-                    locked:
-                        spec.modifier && _keys.isModifierLocked(spec.scanCode),
-                    enabled: widget.enabled,
-                    // 用 Listener 而不是 GestureDetector：需要精确的 pointer id 来配对
-                    // down/up（多指、拖出按钮外松手都靠它），GestureDetector 的 tap 语义
-                    // 会在指针移出区域后直接 cancel，拿不到「哪根手指抬起」。
-                    onDown:
-                        (int pointer) => _emit(
-                          _onKeyDown(pointer, spec),
-                          refresh: spec.modifier,
-                        ),
-                    // 普通键抬起不触发重建：按住方向键期间只有按下那一次需要重绘。
-                    onUp: (int pointer) => _emit(_keys.releaseKey(pointer)),
-                  ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  List<DesktopInputEvent> _onKeyDown(int pointer, _KeySpec spec) {
-    // 修饰键走粘滞切换，与指针 id 无关：它的生命周期由用户两次点击决定，不是「按住」。
-    if (spec.modifier) {
-      return _keys.toggleModifier(spec.scanCode);
-    }
-    return _keys.pressKey(pointer, spec.scanCode);
-  }
-
-  String _lockedModifierLabels() => _keySpecs
-      .where(
-        (_KeySpec spec) =>
-            spec.modifier && _keys.isModifierLocked(spec.scanCode),
-      )
-      .map((_KeySpec spec) => spec.label)
-      .join(' + ');
-
-  void _onDown(PointerDownEvent event, BoxConstraints constraints) {
-    // 顺序必须「先移动再按下」：反过来的话，光标还在上一次的位置时就先落了左键，
-    // 会在旧坐标产生一次误点击（点在了用户没想点的东西上）。
-    _onMove(event, constraints);
-    widget.onInput(
-      const DesktopInputEvent(
-        kind: desktopInputMouseButton,
-        button: desktopButtonLeft,
-        down: true,
-      ),
-    );
-  }
-
-  void _onMove(PointerEvent event, BoxConstraints constraints) {
-    widget.onInput(
-      DesktopInputEvent(
-        kind: desktopInputMouseMove,
-        xNorm: _normalize(event.localPosition.dx, constraints.maxWidth),
-        yNorm: _normalize(event.localPosition.dy, constraints.maxHeight),
-      ),
-    );
-  }
-
-  void _onUp() {
-    widget.onInput(
-      const DesktopInputEvent(
-        kind: desktopInputMouseButton,
-        button: desktopButtonLeft,
-        down: false,
-      ),
-    );
-  }
-
-  void _onSignal(PointerSignalEvent event) {
-    if (event is! PointerScrollEvent) {
-      return;
-    }
-    final int delta = -(event.scrollDelta.dy).round();
-    if (delta == 0) {
-      return;
-    }
-    widget.onInput(
-      DesktopInputEvent(kind: desktopInputMouseWheel, wheel: delta),
-    );
-  }
-
-  static int _normalize(double value, double extent) {
-    if (!extent.isFinite || extent <= 0) {
-      return 0;
-    }
-    final double ratio = (value / extent).clamp(0.0, 1.0);
-    return (ratio * 10000).round().clamp(0, 10000);
-  }
-}
-
-class _KeySpec {
-  const _KeySpec(this.label, this.name, this.scanCode, {this.modifier = false});
-
-  final String label;
-  final String name;
-  final int scanCode;
-  final bool modifier;
-}
-
-/// 键帽：自己画边框与背景，不用 [OutlinedButton]。
-///
-/// 原因：`OutlinedButton.onPressed` 是一次性语义（tap 完成才回调），拿不到「按住期间」
-/// 和「指针取消」；而我们需要 down/up 严格配对（拖出键帽后松手也必须发 up，
-/// 否则被控端卡键）。所以换成 [Listener] + 自绘外观，视觉上与禁用态保持一致。
-class _KeyCap extends StatelessWidget {
-  const _KeyCap({
-    super.key,
-    required this.label,
-    required this.locked,
-    required this.enabled,
-    required this.onDown,
-    required this.onUp,
-  });
-
-  final String label;
-  final bool locked;
-  final bool enabled;
-  final void Function(int pointer) onDown;
-  final void Function(int pointer) onUp;
-
-  @override
-  Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final ColorScheme colors = theme.colorScheme;
-    final Color borderColor =
-        !enabled
-            ? colors.outlineVariant
-            : locked
-            ? colors.primary
-            : colors.outline;
-    final Color background =
-        !enabled
-            ? Colors.transparent
-            : locked
-            ? colors.primaryContainer
-            : colors.surfaceContainerHighest;
-    final Color textColor =
-        !enabled
-            ? colors.onSurface.withValues(alpha: 0.38)
-            : locked
-            ? colors.onPrimaryContainer
-            : colors.onSurface;
-    return SizedBox(
-      width: 64,
-      height: 36,
-      child: Listener(
-        behavior: HitTestBehavior.opaque,
-        onPointerDown:
-            enabled ? (PointerDownEvent event) => onDown(event.pointer) : null,
-        // up 与 cancel 都发抬起：cancel 覆盖「按住键帽拖出后松手」「系统抢走指针」，
-        // 这是防卡键的关键路径，不能省。
-        onPointerUp:
-            enabled ? (PointerUpEvent event) => onUp(event.pointer) : null,
-        onPointerCancel:
-            enabled ? (PointerCancelEvent event) => onUp(event.pointer) : null,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: background,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: borderColor, width: locked ? 2 : 1),
-          ),
-          child: Center(
-            child: Text(
-              label,
-              style: TextStyle(fontSize: 12, color: textColor),
-            ),
-          ),
-        ),
       ),
     );
   }
