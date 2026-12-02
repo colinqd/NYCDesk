@@ -10,17 +10,14 @@
 #include <utility>
 #include <vector>
 
+#include "luma.hpp"
+
 namespace nycdesk {
 namespace media {
 namespace {
 
-inline std::uint32_t LumaOf(const std::uint8_t* bgra) noexcept {
-  return (77u * bgra[2] + 150u * bgra[1] + 29u * bgra[0]) >> 8;
-}
-
-inline std::uint32_t AbsDiff(std::uint32_t a, std::uint32_t b) noexcept {
-  return a > b ? a - b : b - a;
-}
+using detail::AbsDiff;
+using detail::LumaOf;
 
 }  // namespace
 

@@ -9,15 +9,14 @@
 
 #include <cstdlib>
 
+#include "luma.hpp"
+
 namespace nycdesk {
 namespace media {
 namespace {
 
-// BT.601 系的整数亮度权重（与 black_frame.cpp 同口径）：只用于**比较**，
-// 绝对值不重要，重要的是三端一致且不引入浮点。
-inline std::uint32_t LumaOf(const std::uint8_t* bgra) noexcept {
-  return (77u * bgra[2] + 150u * bgra[1] + 29u * bgra[0]) >> 8;
-}
+using detail::AbsDiff;
+using detail::LumaOf;
 
 inline std::uint32_t AlignUp(std::uint32_t value, std::uint32_t align) noexcept {
   if (align == 0) {
@@ -31,10 +30,6 @@ inline std::uint32_t AlignDown(std::uint32_t value, std::uint32_t align) noexcep
     return value;
   }
   return (value / align) * align;
-}
-
-inline std::uint32_t AbsDiff(std::uint32_t a, std::uint32_t b) noexcept {
-  return a > b ? a - b : b - a;
 }
 
 }  // namespace

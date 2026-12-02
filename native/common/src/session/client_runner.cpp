@@ -23,6 +23,7 @@
 
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/percentile.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/color_convert.hpp"
@@ -91,21 +92,6 @@ struct ViewportSwitch {
   std::uint32_t out_frames{0};
   std::uint32_t keyframes{0};  // 本窗内到达的关键帧颗数（与宿主 keyframe_force 对账）
 };
-
-// 最近秩（nearest-rank）百分位：排序后取 ceil(p/100 * n) - 1。
-// 不用插值：帧间隔本来就是整数毫秒，插出来的"小数毫秒"会让人以为量到了亚毫秒精度。
-std::uint32_t PercentileMs(std::vector<std::uint32_t> values, double percent) {
-  if (values.empty()) {
-    return 0;
-  }
-  std::sort(values.begin(), values.end());
-  const double rank = percent / 100.0 * static_cast<double>(values.size());
-  std::size_t index = rank <= 0.0 ? 0u : static_cast<std::size_t>(std::ceil(rank)) - 1u;
-  if (index >= values.size()) {
-    index = values.size() - 1u;
-  }
-  return values[index];
-}
 
 // 「会话已建立」只报一次。
 //
