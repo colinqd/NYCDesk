@@ -62,7 +62,7 @@ void main() {
     expect(find.byKey(const Key('controlledStopButton')), findsOneWidget);
   });
 
-  testWidgets('被控中显示醒目警示与已注入条数，按钮变成「立即断开」', (WidgetTester tester) async {
+  testWidgets('被控中显示醒目警示与已注入条数，动作叫「断开被控」（与托盘同名）', (WidgetTester tester) async {
     await _pumpPage(tester, controller);
     await tester.tap(find.byKey(const Key('controlledAllowButton')));
     await tester.pump();
@@ -72,11 +72,18 @@ void main() {
     await tester.pump();
 
     expect(find.text('有会话'), findsOneWidget);
-    expect(find.text('立即断开'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('controlledStopButton')),
+        matching: find.text(kControlledStopLabel),
+      ),
+      findsOneWidget,
+      reason: '托盘菜单里的断开项叫「$kControlledStopLabel」，页面上必须同名',
+    );
     expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
   });
 
-  testWidgets('一键断开真的杀掉宿主，页面回到未被控', (WidgetTester tester) async {
+  testWidgets('断开被控真的杀掉宿主，页面回到未被控', (WidgetTester tester) async {
     await _pumpPage(tester, controller);
     await tester.tap(find.byKey(const Key('controlledAllowButton')));
     await tester.pump();
@@ -91,6 +98,75 @@ void main() {
     expect(process.killed, isTrue);
     expect(find.text('未启动'), findsOneWidget);
     expect(find.byKey(const Key('controlledConnectionCard')), findsNothing);
+  });
+
+  group('关窗 ≠ 停止被控', () {
+    /// 起一条授权并推到指定阶段：只发 port= 是"在线等待"，再发 srp_ok 是"有会话"。
+    /// 宿主会打的正是这两行（见 native/common/src/session/host_runner.cpp）。
+    Future<FakeHostProcess> startSession(
+      WidgetTester tester, {
+      required bool connected,
+    }) async {
+      await _pumpPage(tester, controller);
+      await tester.tap(find.byKey(const Key('controlledAllowButton')));
+      await tester.pump();
+      final FakeHostProcess process = launcher.started.single;
+      await process.emit('port=52001');
+      if (connected) {
+        await process.emit('srp_ok method=SRP-6a group=3072 role=host peer=null');
+      }
+      await tester.pump();
+      return process;
+    }
+
+    testWidgets('未被控时不出现这格说明', (WidgetTester tester) async {
+      await _pumpPage(tester, controller);
+      expect(find.byKey(const Key('controlledStillControlledCard')), findsNothing);
+    });
+
+    testWidgets('等待接入时就说清：关上窗口仍在被控，退出才停', (WidgetTester tester) async {
+      await startSession(tester, connected: false);
+      expect(
+        find.byKey(const Key('controlledStillControlledCard')),
+        findsOneWidget,
+        reason: '关窗只是收起窗口，等待中的端口仍然开着',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('controlledStillControlledState')))
+            .data,
+        controlledStateLine(ControlledPhase.waiting),
+        reason: '当前状态与托盘状态项取自同一份文案',
+      );
+      final String notice =
+          tester
+              .widget<Text>(
+                find.byKey(const Key('controlledStillControlledNotice')),
+              )
+              .data!;
+      expect(notice, kControlledCloseKeepsRunningNotice);
+      // 两个动作必须点名，且名字就是托盘菜单上的那两个字面 —— 说法不许分叉。
+      expect(notice, contains(kControlledStopLabel));
+      expect(notice, contains(kControlledQuitLabel));
+    });
+
+    testWidgets('有会话时状态随之变化，且这一格里的动作是真断开', (WidgetTester tester) async {
+      final FakeHostProcess process = await startSession(tester, connected: true);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('controlledStillControlledState')))
+            .data,
+        controlledStateLine(ControlledPhase.controlling),
+      );
+      expect(find.text(controlledStateLine(ControlledPhase.controlling)), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('controlledStillControlledStop')));
+      await tester.pumpAndSettle();
+
+      expect(process.killed, isTrue, reason: '这一格给的是动作，不是又一句提示');
+      expect(controller.phase, ControlledPhase.idle);
+      expect(find.byKey(const Key('controlledStillControlledCard')), findsNothing);
+    });
   });
 
   testWidgets('启动失败时把原因写在页面上，仍保持未被控', (WidgetTester tester) async {

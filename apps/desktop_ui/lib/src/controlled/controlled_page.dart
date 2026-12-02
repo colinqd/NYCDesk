@@ -118,6 +118,11 @@ class _ControlledPageState extends State<ControlledPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   _StatusCard(controller: controller),
+                  if (controller.phase == ControlledPhase.waiting ||
+                      controller.phase == ControlledPhase.controlling) ...<Widget>[
+                    const SizedBox(height: 12),
+                    _StillControlledNotice(controller: controller),
+                  ],
                   _RunningHostCard(controller: controller),
                   const SizedBox(height: 12),
                   _buildSignalingCard(context),
@@ -534,7 +539,7 @@ class _ControlledPageState extends State<ControlledPage> {
   /// 三种"离开"在被控端是完全不同的事，含糊一句就会留下一个还在注入的进程：
   ///   关窗 = 最小化到托盘（仍在等待/被控，托盘图标变红点）；
   ///   托盘退出 = 先断开（杀宿主）再退出进程；
-  ///   一键断开 = 只结束这一次授权，进程留着。
+  ///   「断开被控」= 只结束这一次授权，进程留着。
   Widget _buildSemantics(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     return Column(
@@ -549,9 +554,9 @@ class _ControlledPageState extends State<ControlledPage> {
         ),
         const SizedBox(height: 8),
         Text(
-          '关闭窗口 = 最小化到托盘（仍在等待/被控，托盘图标为红点）；'
-          '托盘菜单的「退出 NYCDesk」= 先断开被控再退出进程；'
-          '「一键断开」= 只结束这一次授权，App 继续运行。',
+          '关闭窗口 = 收进托盘（被控照旧，托盘图标为红点）；'
+          '「$kControlledQuitLabel」= 先断开被控再退出进程；'
+          '「$kControlledStopLabel」= 只结束这一次授权，App 继续运行。',
           key: const Key('controlledCloseSemantics'),
           style: theme.textTheme.bodySmall,
         ),
@@ -742,6 +747,64 @@ class _RunningHostCard extends StatelessWidget {
   }
 }
 
+/// 被控进行中（在线 / 有会话）时那一格：说清"窗口关掉之后会怎样"，并给一个能当场停掉的动作。
+///
+/// 为什么单独一格而不是并进状态卡：用户点右上角 × 时，窗口消失得比任何说明都快，
+/// 事后翻托盘菜单才发现自己还在被控。这一格和状态卡挨着出现、用托盘菜单同一套字，
+/// 目的是让"关窗 ≠ 停止"在他按下 × 之前就已经读到过。
+class _StillControlledNotice extends StatelessWidget {
+  const _StillControlledNotice({required this.controller});
+
+  final ControlledSessionController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final Color foreground = theme.colorScheme.onSurface;
+    return Card(
+      key: const Key('controlledStillControlledCard'),
+      // 中性容器而不是红/黄：这不是故障，是一句必须被读到的说明；警示留给状态卡。
+      color: theme.colorScheme.surfaceContainerHighest,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.info_outline, size: 20, color: foreground),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    controlledStateLine(controller.phase),
+                    key: const Key('controlledStillControlledState'),
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: foreground,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              kControlledCloseKeepsRunningNotice,
+              key: const Key('controlledStillControlledNotice'),
+              style: theme.textTheme.bodyMedium?.copyWith(color: foreground),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              key: const Key('controlledStillControlledStop'),
+              icon: const Icon(Icons.stop_circle_outlined),
+              label: const Text(kControlledStopLabel),
+              onPressed: () => unawaited(controller.deny()),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _StatusCard extends StatelessWidget {
   const _StatusCard({required this.controller});
 
@@ -855,9 +918,9 @@ class _StatusCard extends StatelessWidget {
             foregroundColor: Theme.of(context).colorScheme.onError,
           ),
           icon: const Icon(Icons.stop_circle),
-          label: Text(
-            phase == ControlledPhase.controlling ? '立即断开' : '一键断开（取消等待）',
-          ),
+          // 名字与托盘菜单的 deny 项同一份：那里一个「断开被控」覆盖两个阶段，
+          // 这里再分「立即断开 / 一键断开」，用户只能猜哪个才真的停了服务。
+          label: const Text(kControlledStopLabel),
           onPressed: () => unawaited(controller.deny()),
         );
       case ControlledPhase.stopping:
@@ -948,7 +1011,7 @@ _StatusStyle _styleFor(ThemeData theme, ControlledSessionController controller) 
         detail: controller.isAdopted
             ? '正在使用已运行的被控端（PID ${controller.adoptedHostPid}，'
                 '端口 ${controller.port ?? '?'}）：不再另起一个进程。'
-            : '已授权：端口已打开，还没有主控端接入。不需要了就一键断开。',
+            : '已授权：端口已打开，还没有主控端接入。不需要了就「$kControlledStopLabel」。',
         icon: Icons.wifi_tethering,
         background: theme.colorScheme.secondaryContainer,
         foreground: theme.colorScheme.onSecondaryContainer,
@@ -1060,7 +1123,7 @@ class ControlledIndicator extends StatelessWidget {
                           key: const Key('controlledIndicatorStop'),
                           onPressed: () => unawaited(controller.deny()),
                           child: const Text(
-                            '断开',
+                            kControlledStopLabel,
                             style: TextStyle(color: Colors.white),
                           ),
                         ),

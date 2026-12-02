@@ -17,7 +17,7 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 |---|---|---|---|---|
 | 协议事实源 `protocol/schema` | ✅ 可用 | [protocol.toml](../protocol/schema/protocol.toml)、[errors.toml](../protocol/schema/errors.toml)、[manifest.json](../protocol/gen/manifest.json)、[protocol/README.md](../protocol/README.md) | 2026-12-02 | `protocol_version=2`、`schema_rev=22`；**49 条消息**（会话 37 条 id 1–37 + 信令 12 条 101–112）、**31 个错误码**；媒体头 20 B；`SESSION_COUNT=37`（`protocol/codegen/model.py:68`）。族边界：会话控制 15–19、远程解锁 20–24、文件互传 26–31、摄像头 32–35、可视区 36–37。今天 `gen.py --check` 实测，不是上一版文档里的 5/25/17 |
 | 代码生成（C++/Go/Dart） | ✅ 可用 | [codegen/gen.py](../protocol/codegen/gen.py)、[manifest.json](../protocol/gen/manifest.json)、[contract_check.py](../tools/ci/contract_check.py) | 2026-12-02 | `python protocol/codegen/gen.py --check` → **12 个生成文件 up to date（schema_rev=22、messages=49、errors=31）**；contract 门禁 29 项 / 11 个生成文件一致。三语言 JSON 编解码都由生成物提供，手写即违规 |
-| 门禁（dup/boundary/common_sync/contract/scancode/secret/trustpin/authgate/metrics） | ✅ **9/9 PASS**（dup 余量黄） | [tools/ci/runall.py](../tools/ci/runall.py)、[rules.toml](../tools/ci/rules.toml)、[本次复跑日志](../reports/evidence/status-truth/20261202/runall.out) | 2026-12-02 | dup **14444/969884（1.4893%）cap 14548 余量 104**、boundary 144 文件 0 违规、common_sync 63 源 vs 62 清单 missing 0 stale 0、contract 29 项（schema_rev=22）、scancode 102、secret 712 文件 0 泄漏、trustpin 424 文件 0 违规、authgate 806 文件 38 声明全白名单 evidence 16/16、metrics reuse 0.6968 / platform_loc 27782。dup input_digest `0668b9fd…`；**余量 104 < 200 是黄色**：下一批先抽公共段，不抬 cap |
+| 门禁（dup/boundary/common_sync/contract/scancode/secret/trustpin/authgate/metrics） | ✅ **9/9 PASS**（dup 余量黄） | [tools/ci/runall.py](../tools/ci/runall.py)、[rules.toml](../tools/ci/rules.toml)、[本次复跑日志](../reports/evidence/status-truth/20261202/runall.out) | 2026-12-02 | dup **14099/970519（1.4527%）cap 14558 余量 459**、boundary 144 文件 0 违规、common_sync 63 源 vs 62 清单 missing 0 stale 0、contract 29 项（schema_rev=22）、scancode 102、secret 714 文件 0 泄漏、trustpin 426 文件 0 违规、authgate 808 文件 38 声明全白名单 evidence 16/16、metrics reuse 0.697 / platform_loc 27782。dup input_digest `4a54ccf5a772`（NYCD-93 抽公共段后从 104 回到 459）；**余量 < 200 才算黄色**，但新代码仍要先找 `test/support/` 复用、不抬 cap |
 | 门禁自测 `--selftest` | ✅ **38/38 DETECTED** | 同上 | 2026-12-02 | 每个违规夹具都被检出；含 authgate 的两条自检（白名单没过期 + `auth mode=` 审计锚点仍在）与 contract 自测 |
 | CI / CMake Presets | 🟡 本机等价全绿；远端 Actions **BLOCKED-EXTERNAL** | [ci.yml](../.github/workflows/ci.yml)、[native/CMakePresets.json](../native/CMakePresets.json)、[p2-b-ci 证据](../reports/evidence/p2-b-ci/20261124/README.md) | 2026-12-02（口径核对） | workflow 现为 **9 个 job**（gates / Linux gcc·clang / linux_media transport / linux_media capture / MinGW / MSVC / Go / Flutter / Android）。`origin/main` 已到 `2dda4613`，但 **Actions 是否跑过、跑成什么无法在本机验证**（无 `gh`，仓库私有不能网页查）——所以这一行不写"已绿"。本机等价复跑见本表其它行 |
 | Windows 原生 `native/common` + `win_media` | ✅ 可用 | [win_media/tests/](../native/win_media/tests/)、[NYCD-92 报告](../reports/NYCD-92-host-lifecycle.md)、[desktop-ffi-v1.md](../docs/desktop-ffi-v1.md) | 2026-12-02 | MSVC `/W4 /WX` 全量构建 **0 告警** + `ctest` **25/25**（win_media 套件）；MinGW `ctest` **58/58**（今天本机复跑，[日志](../reports/evidence/status-truth/20261202/mingw-ctest.log)）。FFI **v1.18**（`NYCDESK_FFI_ABI=0x00010012`）、**54 个导出**；新增 `NYCDESK_ERR_ACCESS_DENIED=-12` / `NYCDESK_ERR_ALREADY_EXISTS=-13`，`nycdesk_listen_auth` / `nycdesk_listen_tls_auth` 带 `require_code` + `allow_unauthenticated`，老导出保留符号恒返回 `NYCDESK_ERR_UNSUPPORTED`。`pin_store` 并发首连竞争已根修（`FILE_SHARE_DELETE` + `FileRenameInfoEx` + 有界重试，NYCD-85） |
@@ -27,7 +27,7 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | viewer / 本地输入（渲染与采集） | ✅ 全链闭环（纹理上屏自 2026-11-25 起不再 PARTIAL） | [desktop-ffi-v1.md](../docs/desktop-ffi-v1.md)、[W2.1](../reports/evidence/w2-1/20261125/README.md)、[W2.2](../reports/evidence/w2-2/20261125/README.md)、[frame_scaler.hpp](../native/common/include/nycdesk/media/frame_scaler.hpp) | 2026-12-02 | D3D11 共享纹理 + keyed mutex + NV12→BGRA 着色器；Raw Input 采集（五键 / 滚轮 / 扫描码 / `ReleaseAll`）。2026-12-02 抽出 `FrameScalerBase`（Win GDI 与 Linux CPU 两个实现共用校验与契约），修掉「ack 回了裁剪、发出去的还是整帧」 |
 | 可视区裁剪 / 1:1 原生像素 / 视口切换 | ✅ 已合入并量化 | [viewport_crop.hpp](../native/common/include/nycdesk/media/viewport_crop.hpp)、[viewport_switch_bench.py](../tools/hil/viewport_switch_bench.py)、[viewport_crop_test.cpp](../tests/native/viewport_crop_test.cpp)、[protocol.toml:272](../protocol/schema/protocol.toml) | 2026-12-02 | 1:1 原生像素 **SSIM 1.0000 / pixel_diff_max=0**，2× 缩放 SSIM 0.9961，编码像素 **−77%**；视口切换实测（X11 抓屏档）首帧 **p95 47 ms**（判据 ≤300 ms）、**1.00 颗 IDR/切换**、**1:1 命中 8/8**；去抖：同矩形 4 次切换只强制 1 颗 IDR。会话 id 36/37 |
 | Flutter 桌面 `apps/desktop_ui` | ✅ 可用 | [apps/desktop_ui/](../apps/desktop_ui/)、[desktop-ffi-v1.md](../docs/desktop-ffi-v1.md) | 2026-12-02 | `flutter analyze` **No issues**；`flutter test -j 1` **540 通过 / 2 跳过**（跨进程 e2e 需 `NYCDESK_HOST_E2E_EXE`，未给时跳过；给了跑 5/5）；`flutter build windows` 成功。必须 `-j 1`：`FakeAsync` 里 `Future.delayed` 是死等，会把整轮拖成假红。窗口模式 `NYCDESK_WINDOW_MODE=hidden|normal` |
-| Android | ✅ 主控全链真机达成；被控端仅图标 | [apps/android/](../apps/android/)、[真机 13/13](../reports/evidence/realdevice/20261127/android-control/summary.json)、[G4A 功能证据](../reports/evidence/g4a/android/) | 2026-12-02（单测）/ 2026-11-27（真机） | 今天 `./gradlew :app:testDebugUnitTest --rerun-tasks` **BUILD SUCCESSFUL**（23 tasks executed；不加 `--rerun-tasks` 会 `FROM-CACHE` 假绿）。真机全链数字仍是 **2026-11-27 的 13/13**（点击/按钮/滚轮/拖动/键盘 `nycdesk42`、注入 3.67 ms、31.1 fps），本轮无 Kotlin 行为改动，**不冒充今天**。剩余：被控端未实现、会话通道 TLS 缺 PFX |
+| Android | ✅ 主控全链真机达成；被控端仅图标 | [apps/android/](../apps/android/)、[真机 13/13](../reports/evidence/realdevice/20261127/android-control/summary.json)、[G4A 功能证据](../reports/evidence/g4a/android/) | 2026-12-02（单测）/ 2026-11-27（真机） | 今天 11:19 本机跑过一次 `./gradlew :app:testDebugUnitTest --rerun-tasks` → **BUILD SUCCESSFUL**（23 tasks executed；不加 `--rerun-tasks` 会 `FROM-CACHE` 假绿），**用例数由 D 批（`chore/android-baseline-20261202`）落定**。真机全链数字仍是 **2026-11-27 的 13/13**（点击/按钮/滚轮/拖动/键盘 `nycdesk42`、注入 3.67 ms、31.1 fps），本轮无 Kotlin 行为改动，**不冒充今天**。剩余：被控端未实现、会话通道 TLS 缺 PFX |
 | Linux `native/linux_media` | 🟡 capture/编码/注入可编可测；真实桌面 `BLOCKED-EXTERNAL` | [linux_media/README.md](../native/linux_media/README.md)、[WSL linux_media 日志](../reports/evidence/wsl/20261127/wsl-linux-media.log)、[frame_scaler_cpu_test.cpp](../native/linux_media/tests/frame_scaler_cpu_test.cpp) | 2026-11-27（10 套件 / 30 用例）；2026-12-02 新增缩放后端 | 今天补 `frame_scaler_cpu`（此前 ack 回裁剪却发整帧），测试文件已入仓但**本机没有跑**：全目标构建缺 `libva-dev`、无 Docker → 全目标 ctest `BLOCKED-EXTERNAL`。真实 GPU VA-API / 真实屏 RandR / XTest 落到真实应用同样 `BLOCKED-EXTERNAL`（需真 Linux 桌面机） |
 | 摄像头 | ✅ Windows 采集 + 第二路流已合入；Linux 采集 ⛔ 未实现 | [camera_session.cpp](../native/common/src/session/camera_session.cpp)、[camera_mf.cpp](../native/win_media/camera_mf.cpp)、[camera_backend_linux.cpp](../native/linux_media/camera_backend_linux.cpp)、[protocol.toml:959](../protocol/schema/protocol.toml) | 2026-12-01（e2e 300 s） | 会话 id 32–35（`camera_list`/`start`/`stop`/`state`），第二路流走 `stream_id=1`；e2e 300 s：exit 0、`decode_errors=0`、`reconnects=0`。Linux 被控端**仍是 `supported=0 reason=v4l2_not_implemented`**（`camera_backend_linux.cpp:29`），不是"已支持"。2026-12-02 未复跑（需真摄像头） |
 | 文件互传 | ✅ 双向已落（含续传与错误分档） | [file_transfer.cpp](../native/common/src/session/file_transfer.cpp)、[file-transfer-e2e.ps1](../tools/test/file-transfer-e2e.ps1)、[session-channels.md](../docs/session-channels.md) | 2026-12-02 | 六条消息 26–31。双向 p95（100 MB）：W↔W **8550 ms / 11.70 MB/s**、W↔L **12025 ms / 8.32 MB/s**；续传从 **37,748,736 字节**接上、最终 sha256 与源一致。错误路径四档（`OpenFile` 不再把"打不开"折叠成"不存在/成功"）+ 原子不覆盖改名；让路预算改按链路时间折算（1.66 → 8.5 MiB/s） |
@@ -49,11 +49,12 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 | 消息数 / 错误码 | 49 条消息、31 个错误码（`gen.py --check` 口径，2026-12-02 实测） |
 | 契约门禁项数 | 29（2026-12-02 复跑，`schema_rev=22`） |
 | FFI（2026-12-02） | **v1.18**、`NYCDESK_FFI_ABI=0x00010012`、**54 个导出**；新增 `NYCDESK_ERR_ACCESS_DENIED=-12` / `NYCDESK_ERR_ALREADY_EXISTS=-13`；`nycdesk_listen_auth` / `nycdesk_listen_tls_auth` 带 `require_code` + `allow_unauthenticated`，老导出保留符号恒返回 `NYCDESK_ERR_UNSUPPORTED`（[desktop-ffi-v1.md](../docs/desktop-ffi-v1.md)） |
-| ctest（2026-12-02 本机复跑） | MinGW 侧 **58/58**（[日志](../reports/evidence/status-truth/20261202/mingw-ctest.log)）；`win_media` MSVC 侧 **25/25**，`/W4 /WX` 全量构建 0 告警（[日志](../reports/evidence/status-truth/20261202/msvc-ctest.log)）。构建与 `ctest` 命令见 [NYCD-92 报告](../reports/NYCD-92-host-lifecycle.md) |
-| 门禁（2026-12-02 本机复跑，`2dda4613`） | **9/9 PASS**（dup / boundary / common_sync / contract / scancode / secret / trustpin / authgate / metrics）；`--selftest` **38/38 DETECTED**。逐项：dup **14444 / 969884（1.4893%）cap 14548**（余量 **104**）、646 文件、input_digest `0668b9fd…`；boundary 144 文件 0 违规；common_sync 63 源 / 62 清单（missing 0 stale 0）；contract 29 项（schema_rev=22）；scancode 102；secret 712 文件 0 泄漏；trustpin 424 文件 0；authgate 806 文件 / 38 声明全白名单 / evidence 16/16；metrics reuse **0.6968**、platform_loc **27782**。**余量 104 是黄色**：下一批开工前先抽公共段，不抬 cap |
+| ctest（2026-12-02 本机复跑，合并 `d21d9771` 后） | MinGW 侧 **58/58**、`win_media` MSVC 侧 **25/25**（`/W4 /WX` 全量构建 0 告警）；两份日志在 [evidence](../reports/evidence/status-truth/20261202/) |
+| 门禁（2026-12-02 本机复跑，合并 `d21d9771` 后） | **9/9 PASS**（dup / boundary / common_sync / contract / scancode / secret / trustpin / authgate / metrics）；`--selftest` **38/38 DETECTED**；dup **14099 / 970519 / cap 14558**（余量 **459**，比例制 1.5%；NYCD-93 抽公共段把余量从 104 拉回 446）、647 文件、input_digest `4a54ccf5a772`；boundary 144 文件 0 违规；common_sync 63 源 / 62 清单；contract 29 项（schema_rev=22）；scancode 102；secret 714 文件 0 泄漏；trustpin 426 文件 0；authgate 808 文件 / 38 声明全白名单 / evidence 16/16；metrics reuse **0.697**、platform_loc **27782**。余量 459（低于 200 才算黄色）；新代码仍要先找 `test/support/` 复用 |
+| 门禁编码稳定性（2026-12-02 本机复跑） | `python tools/test/ci_encoding_test.py` → **FAIL**：三种编码口径下 `runall --json` 都能解析、`exit=0`、`gates=9`，但脚本断言 `len(gates) == 5`。**这是测试过期，不是门禁红**——修法是让它按 `runall` 自报的道数比对，不许改断言糊过去 |
 | Flutter（2026-12-02 复跑） | `flutter analyze` No issues；`flutter test -j 1` **540 通过 / 2 跳过**（跨进程 e2e 需要 `NYCDESK_HOST_E2E_EXE`，未给时跳过；给了是 **5/5**）；`flutter build windows` 成功 |
 | Go（2026-12-02 本机复跑） | `cd server/signaling && go vet ./... && go test ./... -race -count=1` 全 `ok`（go1.26.3 windows/amd64：14 个包有测试全过、10 个包无测试文件） |
-| Android（2026-12-02 本机复跑） | `./gradlew :app:testDebugUnitTest --rerun-tasks` **BUILD SUCCESSFUL**（23 tasks executed）；真机全链仍取 **2026-11-27 的 13/13**（本轮无 Kotlin 行为改动，不冒充今天） |
+| Android | 2026-12-02 11:19 本机跑过一次 `:app:testDebugUnitTest --rerun-tasks` → **BUILD SUCCESSFUL**（23 tasks executed）；**用例数由 D 批（`chore/android-baseline-20261202`）落定**。真机口径仍是 2026-11-27 的 13/13 |
 | Linux 用户态 | 2026-12-02 只做了 `parent_watch_linux.cpp` 的单文件 `-Werror` 编译 + WSL 行为验证；全目标构建 `BLOCKED-EXTERNAL`（WSL 缺 `libva-dev`，本机无 Docker） |
 | G4 矩阵（2026-11-26 口径，未复跑） | `W↔W` e2e 五段 PASS；长稳 30 min 8/9（host RSS 5.64%）；其余 5 方向 DEFERRED。输入**落点**另有验收命令 `tools/test/e2e/w_w_input_e2e.ps1`（2026-11-26 实测 8/8）；它需要交互式桌面、会真实注入，**不进** `runall.py` |
 | 控制功能完成度（2026-11-26 复盘，**未复核**） | 控制清单 30 项真实完成度 **24/30**，剩余 6 项全为 UI 展示层。当轮报的 Flutter 139/139、Android 121/121、native 310/310、门禁 5/5 已被今天更大的套件取代（见本表上几行），**不要引用那组旧数字**。详见 [全项目复盘](NYCDesk-全项目复盘-2026-11-26.md) |
@@ -64,38 +65,35 @@ scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得�
 
 ### 3.0 当前批次（2026-12-02）
 
-**刚合入（2026-12-02，main `2dda4613`，已推到 origin）**：NYCD-92 宿主生命周期归属、NYCD-91 `FrameScalerBase`
-（Win GDI / Linux CPU 共用校验与契约）、NYCD-90 FFI v1.18 错误码映射、NYCD-89 已删入口的文档收口、
-NYCD-88 `ffi_smoke` 走测试档、NYCD-86 文件传输错误四档、NYCD-85 `pin_store` 并发首连竞争根修、
-NYCD-83 认证必须表态（+ 第九道门禁 `authgate`）、NYCD-66 文件互传接线、NYCD-87 视口切换量化。
-改写见 [docs/host-instance.md](../docs/host-instance.md)「生命周期归属」，
-证据见 [reports/NYCD-92-host-lifecycle.md](../reports/NYCD-92-host-lifecycle.md)。
+**已合入**：NYCD-92 宿主生命周期归属（`--parent-pid` 看门狗 + 界面可接管/停止 + 孤儿判定，main 到
+`7af1db23`）；NYCD-93 抽公共段把 dup 余量从 **104 拉回 446**（`4bf4fe44`）；NYCD-97 被控页说清
+「关窗 ≠ 停止被控」+ 动作名单一来源（`925e0c96`）。都已推到 origin，main 当前 `d21d9771`。
 
-**NYCD-92 的五条判据（保留；完成的给证据，没完成的写在下一批第 1 项）**：
+**并行中的四批**（每批一条工作线程、各自分支、各自报告；完成后由主线程复验→合并→推送）：
 
-1. ✅ **父进程消失 → 宿主走正常收工（exit 0，不是被强杀）**：`test/host_instance_e2e_test.dart`（跨进程 5/5，含两条父进程消失用例）。
+| 批次 | 做什么 | 分支 | 判据 |
+|---|---|---|---|
+| B | 会话进行中父进程消失：native 用例断言 `RunHost` 返回 Ok + 假后端收到 **ReleaseAll** + `session.done`；`host-instance-accept.ps1` 加 `--parent-pid` 用例 | `test/host-session-parent-exit` | 用例名字在 `ctest -R … -V` 输出里出现；不许用注入计数证明放键 |
+| C | Linux 全目标构建 + ctest（WSL 装 libva-dev 后跑 `native/host` 与 `native/linux_media`） | `chore/linux-full-build-evidence` | ctest 数字 + `nycdesk_host --help` 里有 `--parent-pid` |
+| D | Android 当前数字（`:app:testDebugUnitTest --rerun-tasks`） | `chore/android-baseline-20261202` | 用例数与 `build/reports/tests/.../index.html` 一致 |
+| E | 被控页写清「关窗 ≠ 退出」+ 谁负责收尸（本界面起的 vs 接管来的） | `fix/controlled-close-vs-quit-copy` | waiting 阶段有、idle 无；接管态文案与自起态不同 |
+
+四批都不 push、不合并；合并与推送由主线程按 B→C→D→E 顺序做（每批先跑门禁再合）。
+**E 已由 NYCD-97 落地**（`becdebd3` 提交 + `925e0c96` 合并），B/C/D 仍在并行。
+
+**NYCD-92 的五条判据（保留；完成的给证据）**：
+
+1. ✅ **父进程消失 → 宿主走正常收工（exit 0，不是被强杀）**：`apps/desktop_ui/test/host_instance_e2e_test.dart`（跨进程 5/5，含两条父进程消失用例）。
 2. ✅ **实例记录被删、锁真的放回**：同一用例断言 `host_instance-*.lock` 消失、同参数再起是 `lock=acquired`（不是 `adopted`）。
 3. ✅ **`--parent-pid` 不进参数摘要**：`native/common/src/platform/host_instance_meta.cpp` + `tests/native/host_instance_meta_test.cpp`（否则"同版本同配置"永远不成立）。
 4. ✅ **界面进被控页即盘点**：`apps/desktop_ui/lib/src/controlled/controlled_host.dart` 给 PID / 端口 / 启动时刻，同版本同配置才给「接管它」，否则只给「停止它」（`test/controlled_page_test.dart`）。
 5. ✅ **孤儿判定**：`apps/desktop_ui/lib/src/controlled/duplicate_host_probe.dart`——孤儿不静默接管；「查不动」不断言（宁可漏判一个孤儿，也不给健康宿主一个「停止它」）。
 
-**下一步（按优先级；每条都给了可验证判据，别再开只有"已修复"字样的活）**：
+唯一没闭环的那条（**会话进行中**父进程消失）就是上表的 B 批。
 
-1. **会话进行中父进程消失的端到端**（NYCD-92 唯一没闭环的那条）。现在只有代码路径
-   （`host_runner.cpp:2617` 检查 `stop_requested`）。做法：用会走 SRP 的测试客户端（`nycdesk_peer` 是起点）
-   连上带 `--parent-pid` 的宿主，杀父进程，断言 ①宿主 exit 0 ②`session.done` 出现 ③实例记录被删
-   ④目标窗口收到 `ReleaseAll`（按键必须真的被放掉，不能只看注入计数 —— NYCD-21 的教训）。
-2. **dup 余量回补**（当前 **104**，黄色）。抽 `apps/desktop_ui/test/controlled_page_test.dart` 与
-   `test/session_cpu_frame_test.dart` 共有的 `testWidgets + pump + 两条 expect` 样板到 `test/support/`，
-   目标余量 ≥ 400。**不许抬 cap、不许删断言。**
-3. **Linux 全目标构建 + ctest**（现在只有 `parent_watch_linux.cpp` 的单文件 `-Werror` 编译与 WSL 行为验证；
-   今天新加的 `native/linux_media/frame_scaler_cpu_test.cpp` 也还没在 Linux 上跑过）。
-   WSL/CI 镜像补 `libva-dev` 后跑 `native/linux_media` 与 `native/host` 的 ctest。
-   `docs/linux-host.md` 的启动参数已补上 `--parent-pid`（含"systemd 起的宿主不要带它"的说明）。
-4. **Android 回归门已过（2026-12-02）**：`:app:testDebugUnitTest --rerun-tasks` BUILD SUCCESSFUL；
-   下一批任何 Android 改动之后照样要重跑，别拿 11-27 的真机数字冒充单测。
-5. **仍然 `BLOCKED-EXTERNAL` / `DEFERRED`**（不是本批能推的）：E9 外部安全评审、剩余 4 方向真机 e2e、
-   生产 PKI pin 下发、长稳 30 min 的 RSS 判据裁定、Actions 远端运行结果核对（本机无 `gh`）。
+**仍然 `BLOCKED-EXTERNAL` / `DEFERRED`**：E9 外部安全评审、剩余 4 方向真机 e2e、生产 PKI pin 下发、
+长稳 30 min 的 RSS 判据裁定、Actions 远端运行结果核对（本机无 `gh`）。
+
 
 ### 3.1 历史（2026-11-26 口径，按依赖记录，勿再当"当前"）
 
