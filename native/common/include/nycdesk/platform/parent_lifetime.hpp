@@ -1,6 +1,6 @@
 // 生命周期归属的**唯一接线处**：`--parent-pid` → 看门狗 → 停止信号。
 //
-// 为什么从 `native/host/main.cpp` 里搬出来（2026-12-02，NYCD-93）：
+// 为什么从 `native/host/main.cpp` 里搬出来（2026-12-02，NYCD-95）：
 // NYCD-92 把「父进程消失 → 宿主正常收工」写进了那个几千行的 main.cpp，结果是**只有代码路径、
 // 没有端到端**——外壳（`ParentProcessWatch`）与会话循环（`host_runner.cpp` 顶部读
 // `stop_requested`）都在，但把它们接起来的三行只活在一个没人能起两遍的地方。验收要么照抄一遍

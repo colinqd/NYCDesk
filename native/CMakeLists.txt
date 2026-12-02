@@ -123,7 +123,7 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/host_settings_test.cpp
   # 宿主单实例的命名与元数据格式：桌面壳靠它判断"接管还是重起"，两端口径必须逐字节一致。
   ${NYCDESK_TEST_DIR}/host_instance_meta_test.cpp
-  # 会话进行中父进程消失的端到端（NYCD-93）：真宿主进程 + 真 SRP 会话 + 记录型注入后端。
+  # 会话进行中父进程消失的端到端（NYCD-95）：真宿主进程 + 真 SRP 会话 + 记录型注入后端。
   # 起两个进程（壳 + 宿主），杀掉壳，断言 exit 0 / session.done / 记录被删 / 具体扫描码被抬起。
   ${NYCDESK_TEST_DIR}/host_parent_gone_test.cpp
   ${NYCDESK_TEST_DIR}/session_pin_test.cpp
@@ -253,7 +253,7 @@ endforeach()
 add_test(NAME all_suites COMMAND nycdesk_tests)
 
 # ---------------------------------------------------------------------------
-# 跨进程验收用的**宿主进程**（NYCD-93：会话进行中父进程消失）
+# 跨进程验收用的**宿主进程**（NYCD-95：会话进行中父进程消失）
 # ---------------------------------------------------------------------------
 # 为什么必须是独立可执行文件：第一个要断言的事实是「宿主 exit 0」——强杀（TerminateProcess /
 # Job 的 KILL_ON_JOB_CLOSE）拿不到这个码，在测试进程里跑 RunHost 就更拿不到。而那正是

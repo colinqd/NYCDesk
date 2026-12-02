@@ -498,7 +498,7 @@ target_link_libraries(host_auth_test PRIVATE nycdesk_win_media ws2_32 secur32 cr
 add_test(NAME host_auth COMMAND host_auth_test)
 
 # ---------------------------------------------------------------------------
-# 会话进行中父进程消失 → 端到端（NYCD-98）
+# 会话进行中父进程消失 → 端到端（NYCD-95）
 # ---------------------------------------------------------------------------
 # 与 MinGW 侧（native/CMakeLists.txt）编的是同一份用例与同一个子进程源码，理由同 peer_session：
 # 分派链上没有一行平台代码，而 /W4 与 -Wall 不是一套告警。两侧都绿才算这条路径有守。

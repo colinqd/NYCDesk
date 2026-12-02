@@ -201,7 +201,7 @@ cd apps/desktop_ui; flutter test -j 1 test/host_instance_e2e_test.dart
 # 其中「父进程消失 → 宿主收工」与「父进程本来就不在 → 立刻收工」两条要用真宿主跑：
 # 它们断言的是退出码 0 + 记录被删 + 下一个宿主走 acquired（被强杀时会是 adopted）。
 
-# 会话进行中父进程消失（NYCD-98）：两个真进程 + 真 SRP 会话 + 记录型注入后端。
+# 会话进行中父进程消失（NYCD-95）：两个真进程 + 真 SRP 会话 + 记录型注入后端。
 # 断言 exit 0 / session.done / 实例记录被删 / **具体扫描码被 ReleaseAll 抬起**。
 # 不看 input_stats（NYCD-21：注入计数正常 ≠ 按键到位），也不给测试注入真实桌面的能力。
 ctest --test-dir build/ci/common-mingw-debug -R host_parent_gone --output-on-failure   # MinGW
