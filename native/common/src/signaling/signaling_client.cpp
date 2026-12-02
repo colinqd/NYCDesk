@@ -43,19 +43,26 @@ Status Client::Dial(const DialOptions& options) {
   endpoint.host[copy_length] = '\0';
   endpoint.port = options.port;
   transport::Socket* socket = nullptr;
-  tls_version_.clear();
+  std::string negotiated;
   // 信令服务器钉**中间 CA**（D-053）：叶子每 90 天换新私钥，钉叶子等于每次续期都要
   // 给每台客户端推配置；钉中间 CA 之后续期对客户端零动作。对端没带中间证书时
   // DialTls 返回 ChainIncomplete（不退回校验叶子）。
   const Status status = transport::DialTls(endpoint, options.spki_pin_sha256_hex, options.timeout_ms, &socket,
-                                           &tls_version_, transport::PeerPinSubject::kIssuerCA);
+                                           &negotiated, transport::PeerPinSubject::kIssuerCA);
   if (!IsOk(status) || socket == nullptr) {
     return IsOk(status) ? Status::IoError : status;
   }
   (void)socket->SetTimeout(5000, 30000);
-  socket_.reset(socket);
-  rx_.clear();
-  last_error_ = protocol::SignalingError{};
+  {
+    // 运行期重连（2026-12-02 P0）让 Dial 不再只在启动路径上被调用一次：心跳线程重建
+    // 连接时，主线程可能正等着中继授权。socket_ 的替换必须在锁内完成，否则另一侧
+    // 可能读到被替换掉的指针（写 half-open socket 是 UB，不是"偶尔失败"）。
+    std::lock_guard<std::mutex> guard(mu_);
+    socket_.reset(socket);
+    rx_.clear();
+    last_error_ = protocol::SignalingError{};
+    tls_version_ = std::move(negotiated);
+  }
   return Status::Ok;
 }
 

@@ -352,6 +352,11 @@ count = 6
 why = "预置配对码用例需要无码分支作对照，且 SRP 与不认证两条路径都要跑"
 
 [[authgate.allow]]
+path = "tools/test/e2e/signaling-heartbeat-recovery-e2e.sh"
+count = 1
+why = "信令自愈用例要起一个不认证的宿主；本条验的是注册/心跳/重连，与身份无关（SRP 另有用例）"
+
+[[authgate.allow]]
 path = "tools/test/e2e/w_w_input_e2e.ps1"
 count = 1
 why = "输入链路 e2e 与身份无关，放行后夹具不再依赖配对码"

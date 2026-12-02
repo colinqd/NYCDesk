@@ -119,8 +119,10 @@ class ControlledSessionController extends ChangeNotifier {
     String? signalingAddress,
     HostInstanceService? hostInstances,
     Duration? adoptedProbeInterval = const Duration(seconds: 3),
+    Duration? signalingTickerInterval = const Duration(seconds: 1),
     String Function()? qualitySummary,
   })  : _launcher = launcher ?? ProcessControlledHostLauncher(),
+        _signalingTickerInterval = signalingTickerInterval,
         _fixedPairCode = fixedPairCode,
         _signaling = signaling,
         _signalingAddress = signalingAddress,
@@ -166,6 +168,12 @@ class ControlledSessionController extends ChangeNotifier {
   /// 接管别人的宿主之后，隔多久确认它还在（null = 不轮询，测试用）。
   final Duration? _adoptedProbeInterval;
 
+  /// 重连倒计时刷新间隔（null = 不排周期计时器）。
+  ///
+  /// widget 测试必须传 null：FakeAsync 下周期计时器只有 pump 才推进，留着它用例结束时
+  /// 会变成「A Timer is still pending」（与 [_adoptedProbeInterval] 同一条理由）。
+  final Duration? _signalingTickerInterval;
+
   SignalingFileResult? get signaling => _signaling;
 
   /// 本次真正会传给宿主的信令地址（手填覆盖优先，其次 signaling.json）。
@@ -189,6 +197,20 @@ class ControlledSessionController extends ChangeNotifier {
   /// 宿主是否已向信令注册成功（"在线"的口径）。直连模式下恒为 false：
   /// 端口开了只说明本机在听，远端找不到它——两件事不能混成一个"在线"。
   bool _signalingOnline = false;
+
+  /// 宿主自报的信令链路状态；null = 还没收到任何 `signaling_state` 行（启动中）。
+  ControlledSignalingLinkState? _signalingLinkState;
+
+  /// 连续重连次数与「下次重试的墙钟时刻」：界面显示「第 N 次，约 X 秒后」。
+  int _signalingAttempt = 0;
+  DateTime? _signalingRetryAt;
+  String? _signalingLinkReason;
+
+  /// 重连期间每秒唤醒界面一次，让"还有几秒"是活的。
+  ///
+  /// 不加它的话，那句「约 X 秒后」要等下一条宿主输出才会变 —— 而重连期间宿主可能
+  /// 20 秒才说一句话，界面就会一直停在"约 1 秒后"，看起来像卡住。
+  Timer? _signalingTicker;
 
   /// 本次授权内已自愈重启的次数（deny/会话正常结束即清零）。
   int _restartCount = 0;
@@ -234,6 +256,25 @@ class ControlledSessionController extends ChangeNotifier {
 
   /// 仅本次授权有效；idle 时为 null。
   bool get signalingOnline => _signalingOnline;
+
+  /// 宿主自报的信令链路状态；null = 还没收到（启动中，或宿主根本没来得及说）。
+  ControlledSignalingLinkState? get signalingLinkState => _signalingLinkState;
+
+  /// 连续重连次数（0 = 没在重连）。
+  int get signalingAttempt => _signalingAttempt;
+
+  /// 距下次重连重试还有多久；不在重连中时为 null。
+  Duration? get signalingRetryRemaining {
+    final DateTime? at = _signalingRetryAt;
+    if (at == null || _signalingLinkState != ControlledSignalingLinkState.reconnecting) {
+      return null;
+    }
+    final Duration left = at.difference(_now());
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  /// 最近一次链路失败的原因（宿主 Status / 服务端错误码），没有则为 null。
+  String? get signalingLinkReason => _signalingLinkReason;
 
   /// 界面上那句"信令"的来源：产物目录的 signaling.json（缺失时 error 说明缺什么）。
   SignalingFileResult? get signalingFile => _signaling;
@@ -709,6 +750,9 @@ class ControlledSessionController extends ChangeNotifier {
         _pairCode = signal.pairCode;
       }
     }
+    if (signal.linkState != null) {
+      _applyLinkState(signal);
+    }
     if (signal.spkiPin != null) {
       _sessionPin = signal.spkiPin;
     }
@@ -736,6 +780,51 @@ class ControlledSessionController extends ChangeNotifier {
       return;
     }
     _notify();
+  }
+
+  /// 把一行 `signaling_state` 落到界面状态上。
+  ///
+  /// 「在线」以宿主的话为准，不以"端口开着"为准：被控端能听端口而信令上已经没它，
+  /// 正是这次 P0 的现场。重连中要留下次数与下次重试时刻，界面才有话可说。
+  void _applyLinkState(ControlledHostSignal signal) {
+    final ControlledSignalingLinkState state = signal.linkState!;
+    _signalingLinkState = state;
+    if (state == ControlledSignalingLinkState.online) {
+      _signalingOnline = true;
+      _signalingAttempt = 0;
+      _signalingRetryAt = null;
+      _signalingLinkReason = null;
+      _stopSignalingTicker();
+      return;
+    }
+    _signalingOnline = false;
+    _signalingLinkReason = null;
+    if (state == ControlledSignalingLinkState.reconnecting) {
+      _signalingAttempt = signal.linkAttempt ?? (_signalingAttempt + 1);
+      _signalingRetryAt =
+          _now().add(Duration(milliseconds: signal.linkNextInMs ?? 0));
+      _signalingLinkReason = signal.linkReason;
+      _startSignalingTicker();
+      return;
+    }
+    // disabled（本次启动没挂信令）/ stopped（监护已停）：没有"正在重试"这回事，
+    // 计数与倒计时都清零，界面回到静态文案。
+    _signalingAttempt = 0;
+    _signalingRetryAt = null;
+    _stopSignalingTicker();
+  }
+
+  void _startSignalingTicker() {
+    final Duration? interval = _signalingTickerInterval;
+    if (interval == null || _signalingTicker != null) {
+      return;
+    }
+    _signalingTicker = Timer.periodic(interval, (Timer _) => _notify());
+  }
+
+  void _stopSignalingTicker() {
+    _signalingTicker?.cancel();
+    _signalingTicker = null;
   }
 
   void _onStderr(int generation, String line) {
@@ -814,6 +903,11 @@ class ControlledSessionController extends ChangeNotifier {
 
   void _resetSessionFields() {
     _signalingOnline = false;
+    _signalingLinkState = null;
+    _signalingAttempt = 0;
+    _signalingRetryAt = null;
+    _signalingLinkReason = null;
+    _stopSignalingTicker();
     _adoptedPid = null;
     _adoptedStartFileTime = null;
     _cancelAdoptedWatch();
@@ -854,6 +948,7 @@ class ControlledSessionController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _stopSignalingTicker();
     ++_generation;
     _cancelAdoptedWatch();
     _process?.kill();

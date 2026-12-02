@@ -46,6 +46,9 @@ const (
 	// ScancodeExtendedBit scancode_extended_bit（源 protocol/schema/protocol.toml）。
 	ScancodeExtendedBit = 256
 
+	// SignalingHeartbeatTimeoutMs signaling_heartbeat_timeout_ms（源 protocol/schema/protocol.toml）。
+	SignalingHeartbeatTimeoutMs = 30000
+
 	// SignalingPort signaling_port（源 protocol/schema/protocol.toml）。
 	SignalingPort = 3000
 )

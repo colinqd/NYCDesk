@@ -29,6 +29,7 @@ inline constexpr std::uint32_t kMaxMessageBytes = 1048576;
 inline constexpr std::size_t kMediaHeaderSize = 20;
 inline constexpr std::uint16_t kMediaPortUdp = 24801;
 inline constexpr std::uint16_t kScancodeExtendedBit = 256;
+inline constexpr std::uint16_t kSignalingHeartbeatTimeoutMs = 30000;
 inline constexpr std::uint16_t kSignalingPort = 3000;
 inline constexpr std::array<std::string_view, 5> kCapabilityPrefixes{"role:", "codec:", "render:", "input:", "tls:"};
 inline constexpr std::array<std::uint32_t, 2> kReconnectBackoffMs{500u, 5000u};

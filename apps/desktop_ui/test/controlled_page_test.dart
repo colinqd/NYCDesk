@@ -232,6 +232,51 @@ void main() {
       expect(controller.phase, ControlledPhase.idle);
     });
   });
+  testWidgets('信令那一行说清楚「已注册 / 掉线重连中 / 未启用」', (WidgetTester tester) async {
+    final FakeLauncher sigLauncher = FakeLauncher();
+    final ControlledSessionController sigController = ControlledSessionController(
+      hostInstances: FakeHostInstanceService(),
+      launcher: sigLauncher,
+      fixedPairCode: () => '246810',
+      signalingAddress: '100.27.204.28:8443',
+      signalingTickerInterval: null,
+      adoptedProbeInterval: null,
+      now: () => DateTime(2026, 12, 2, 14, 30, 8),
+    );
+    await tester.pumpWidget(MaterialApp(home: ControlledPage(controller: sigController)));
+    await tester.tap(find.byKey(const Key('controlledAllowButton')));
+    await tester.pump();
+    final FakeHostProcess process = sigLauncher.started.single;
+    await process.emit('port=52001');
+    await process.emit('signaling_state state=online attempt=0');
+    await tester.pump();
+    expect(
+      tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data,
+      '信令：100.27.204.28:8443（已注册）',
+    );
+
+    // P0 现场的那句话：宿主还活着，但信令上已经没有它 —— 界面必须说出来，还要说得出
+    // 进度（第几次、几秒后），否则用户唯一的选择还是重启。
+    await process.emit(
+        'signaling_state state=reconnecting attempt=2 next_in_ms=4000 reason=IoError');
+    await tester.pump();
+    final String line =
+        tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data!;
+    expect(line, contains('掉线重连中'));
+    expect(line, contains('第 2 次'));
+    expect(line, contains('约 4 秒后重试'));
+    expect(line, contains('IoError'));
+
+    // 恢复：回到"已注册"。
+    await process.emit('signaling_state state=online attempt=0');
+    await tester.pump();
+    expect(
+      tester.widget<Text>(find.byKey(const Key('controlledSignaling'))).data,
+      '信令：100.27.204.28:8443（已注册）',
+    );
+    sigController.dispose();
+  });
+
   testWidgets('没设配对码时「允许被控」不可点，并在旁边说明要先设码', (WidgetTester tester) async {
     final FakeLauncher noCodeLauncher = FakeLauncher();
     final ControlledSessionController noCodeController = ControlledSessionController(hostInstances: FakeHostInstanceService(), 

@@ -13,6 +13,7 @@ import '../settings/identity_probe.dart';
 import '../settings/signaling_file.dart';
 import '../settings/signaling_probe.dart';
 import '../settings/log_buffer.dart';
+import 'controlled_host.dart';
 import 'controlled_session_controller.dart';
 import 'duplicate_host_probe.dart';
 
@@ -171,22 +172,14 @@ class _ControlledPageState extends State<ControlledPage> {
             Row(
               children: <Widget>[
                 Icon(
-                  configured
-                      ? Icons.cloud_done_outlined
-                      : Icons.cloud_off_outlined,
+                  _signalingIcon,
                   size: 20,
-                  color:
-                      configured
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.error,
+                  color: _signalingColor(theme),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    controller.signalingAddress != null
-                        ? '信令：${controller.signalingAddress}'
-                            '${controller.signalingOnline ? '（已注册）' : ''}'
-                        : (error ?? '未配置信令'),
+                    _signalingLine(error),
                     key: const Key('controlledSignaling'),
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: configured ? null : theme.colorScheme.error,
@@ -235,6 +228,63 @@ class _ControlledPageState extends State<ControlledPage> {
         ),
       ),
     );
+  }
+
+  /// 信令那一行的文案。三个状态各说一句能照做的话：
+  /// 已注册（主控端找得到我）/ 掉线重连中（还没找到，宿主在自愈，第 N 次，约 X 秒后）/
+  /// 未启用（这次启动根本没挂信令，主控端不可能通过信令找到这台机器）。
+  String _signalingLine(String? error) {
+    final String? address = controller.signalingAddress;
+    switch (controller.signalingLinkState) {
+      case ControlledSignalingLinkState.disabled:
+        return '信令未启用（本次启动没挂信令，主控端无法通过信令找到这台机器）';
+      case ControlledSignalingLinkState.reconnecting:
+        final Duration? left = controller.signalingRetryRemaining;
+        final int seconds = left == null ? 0 : (left.inMilliseconds / 1000).ceil();
+        final String when = seconds <= 0 ? '正在重试' : '约 $seconds 秒后重试';
+        final String reason = controller.signalingLinkReason ?? '链路中断';
+        return '信令：${address ?? '(未配置)'}'
+            '（掉线重连中，第 ${controller.signalingAttempt} 次，$when；原因 $reason）';
+      case ControlledSignalingLinkState.stopped:
+        return '信令：${address ?? '(未配置)'}（已停止）';
+      case ControlledSignalingLinkState.online:
+        return '信令：${address ?? '(未配置)'}（已注册）';
+      case null:
+        // 还没收到宿主的状态行：正在启动，或宿主是接管来的（拿不到它的 stdout）。
+        return address != null ? '信令：$address' : (error ?? '未配置信令');
+    }
+  }
+
+  IconData get _signalingIcon {
+    switch (controller.signalingLinkState) {
+      case ControlledSignalingLinkState.online:
+        return Icons.cloud_done_outlined;
+      case ControlledSignalingLinkState.reconnecting:
+        return Icons.cloud_sync_outlined;
+      case ControlledSignalingLinkState.disabled:
+      case ControlledSignalingLinkState.stopped:
+        return Icons.cloud_off_outlined;
+      case null:
+        return controller.signalingAddress != null
+            ? Icons.cloud_queue_outlined
+            : Icons.cloud_off_outlined;
+    }
+  }
+
+  Color _signalingColor(ThemeData theme) {
+    switch (controller.signalingLinkState) {
+      case ControlledSignalingLinkState.online:
+        return theme.colorScheme.primary;
+      case ControlledSignalingLinkState.reconnecting:
+        return theme.colorScheme.tertiary;
+      case ControlledSignalingLinkState.disabled:
+      case ControlledSignalingLinkState.stopped:
+        return theme.colorScheme.error;
+      case null:
+        return controller.signalingAddress != null
+            ? theme.colorScheme.primary
+            : theme.colorScheme.error;
+    }
   }
 
   /// 只连不注册的自检：用一个必然无效的码做一次 lookup。

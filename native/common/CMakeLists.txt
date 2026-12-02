@@ -39,6 +39,10 @@ add_library(nycdesk_common STATIC
   # 中继授权 → 接入参数的唯一转换点（host/client 两个薄壳共用）
   src/session/relay_grant.cpp
   src/session/client_runner.cpp
+  # 信令注册的存活监护（P0，2026-12-02）：心跳失败 → 退避重连 + 重新注册。
+  # 纯策略（不含 IO、不睡眠），所以进 common 才能被 MinGW 单测用假时钟钉住。
+  # 真正建连的 signaling_client.cpp 依赖平台 DialTls，仍只进平台工程。
+  src/signaling/link_supervisor.cpp
   src/session/receive_budget.cpp
   src/session/input_grant.cpp
   src/session/peer_session.cpp
