@@ -57,8 +57,11 @@ grep -rn "SendInput\|keybd_event\|mouse_event" native/win_media/tests tests tool
 | `tools/test/matrix/run_matrix.ps1` | 输入段（第 3 段）与它的证据文件命名 | 它调的就是上面那个脚本。矩阵现在**不再声明**覆盖输入通道 |
 | `docs/input-selftest.md` | 整个文件 | 描述的是一个已不存在的开关 |
 
-留下的输入通道验收，只有两处是**不会注入**的：native 单测（假后端，零 OS 调用）与
-`--input-script` / `--text-script` 对 `host --echo-input --echo-only` 的手动回放（回声宿主没有注入后端）。
+留下的输入通道验收，只有三处是**不会注入**的：native 单测（假后端，零 OS 调用）、
+`--input-script` / `--text-script` 对 `host --echo-input --echo-only` 的手动回放（回声宿主没有注入后端），
+以及 `host_parent_gone`（ctest）：它起一个真的验收宿主进程、接一条真 SRP 会话，注入后端换成一个
+**只记账不注入**的实现（`tests/support/recording_input_backend.hpp`），断言的落点是"哪个扫描码被
+`ReleaseAll` 抬起"——比注入计数强（那是 NYCD-21 的假绿形态），但**仍然不是** `SendInput` 的真实投递。
 `--input-script` / `--text-script` 仍要求 `NYCDESK_ALLOW_INJECT=1`：它们能对**真实**宿主发键，
 这是它比自检更宽的一面，后续要么一起删、要么换成「只发给回声宿主」的事实闸门（报 Captain 待定）。
 

@@ -498,6 +498,30 @@ target_link_libraries(host_auth_test PRIVATE nycdesk_win_media ws2_32 secur32 cr
 add_test(NAME host_auth COMMAND host_auth_test)
 
 # ---------------------------------------------------------------------------
+# 会话进行中父进程消失 → 端到端（NYCD-95）
+# ---------------------------------------------------------------------------
+# 与 MinGW 侧（native/CMakeLists.txt）编的是同一份用例与同一个子进程源码，理由同 peer_session：
+# 分派链上没有一行平台代码，而 /W4 与 -Wall 不是一套告警。两侧都绿才算这条路径有守。
+add_executable(host_parent_gone_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/host_parent_gone_test.cpp)
+target_include_directories(host_parent_gone_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(host_parent_gone_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(host_parent_gone_tests PRIVATE
+  nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+target_compile_definitions(host_parent_gone_tests PRIVATE
+  NYCDESK_HOST_GONE_CHILD="$<TARGET_FILE:nycdesk_host_gone_child_msvc>")
+add_test(NAME host_parent_gone COMMAND host_parent_gone_tests --filter=host_parent_gone)
+
+# 验收用的宿主子进程。这里**不**编 tests/native/host_parent_gone_child_stubs.cpp：
+# 本工程链接 nycdesk_win_media，TLS/编码器都是真实现（MinGW 侧没有平台层，才需要替身）。
+add_executable(nycdesk_host_gone_child_msvc ${NYCDESK_TEST_DIR}/host_parent_gone_child.cpp)
+target_include_directories(nycdesk_host_gone_child_msvc PRIVATE ${NYCDESK_COMMON_INCLUDE})
+target_compile_options(nycdesk_host_gone_child_msvc PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(nycdesk_host_gone_child_msvc PRIVATE
+  nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+
+# ---------------------------------------------------------------------------
 # W2.1 渲染器回环测试（共享纹理句柄 / BGRA 往返 / NV12 60 帧 SSIM / Resize / 坏帧）
 # ---------------------------------------------------------------------------
 # 必须在 MSVC 工程里跑：用例直接创建 D3D11 设备与共享纹理，
