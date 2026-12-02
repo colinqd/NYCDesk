@@ -155,6 +155,12 @@ Status OpenFile(const std::string& path, FileOpenMode mode, std::FILE** file,
     ::close(descriptor);
     return ClassifyErrno(error);
   }
+  // 目录不是文件：POSIX 允许 open(dir) 成功，Windows 的 CreateFileW 直接拒绝。
+  // 这里显式拒绝（IoError），否则调用方会以为自己拿到了一个文件，直到第一次读才炸。
+  if (S_ISDIR(info.st_mode)) {
+    ::close(descriptor);
+    return Status::IoError;
+  }
   std::FILE* stream = ::fdopen(descriptor, read_write ? "r+b" : "rb");
   if (stream == nullptr) {
     ::close(descriptor);
