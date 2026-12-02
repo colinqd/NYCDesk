@@ -449,14 +449,13 @@ class RemoteViewportTest {
         val vp = zoomedViewport()
         val maxRubber = 66.0   // 24dp × 2.75
         // 一路往上拖到顶边，再多拖 300px：几何到边界就停住，显示位移按 1/3 折进橡皮筋。
-        var rubberSeen = 0.0
         repeat(30) {
             vp.applyPan(1080.0, 2400.0, 0.0, 200.0, maxRubber)
         }
         val panAtBound = vp.panOffsetY
         repeat(5) { vp.applyPan(1080.0, 2400.0, 0.0, 60.0, maxRubber) }
         assertEquals("到边界之后几何一个字都不该动", panAtBound, vp.panOffsetY, 1e-6)
-        rubberSeen = vp.overscrollDisplayY
+        val rubberSeen = vp.overscrollDisplayY
         assertTrue("应当有橡皮筋位移（实际 $rubberSeen）", rubberSeen != 0.0)
         assertTrue("橡皮筋不许超过 24dp×density（实际 $rubberSeen）", kotlin.math.abs(rubberSeen) <= maxRubber + 1e-6)
     }
