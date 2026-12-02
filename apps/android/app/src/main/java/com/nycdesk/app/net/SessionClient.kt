@@ -30,8 +30,22 @@ import javax.net.ssl.SSLSocket
 import java.math.BigInteger
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 private const val TAG = "NycDeskSession"
+
+/** 写队列上限（帧数）。一帧几十到几百字节，256 帧约几十 KB：吸得下一次手势爆发，又不至于把"链路已经卡住"藏起来。 */
+private const val WRITE_QUEUE_CAPACITY = 256
+
+/** 队列里全是控制帧（= 写线程卡在 socket 上）时，控制帧入队最多等多久。见 [SessionClient.controlEnqueueTimeoutMs]。 */
+private const val WRITE_CONTROL_TIMEOUT_MS = 2_000L
+
+/** [SessionClient.close] 等写线程退出的上限：socket 已经关了，写线程必然从 write 里返回，但 close 不能被它拖住。 */
+private const val WRITE_CLOSE_JOIN_MS = 500L
+
+private const val WRITE_THREAD_NAME = "nycdesk-p2p-writer"
 
 /**
  * P2P 会话通道：TLS 1.3（pin 固定服务端身份）+ `[u32 LE 长度][payload]` 帧，对接被控端 host_runner。
@@ -68,13 +82,17 @@ class SessionClient(
     private val relay: RelayEndpoint? = null,
 ) : Closeable {
     private var socket: Socket? = null
+
+    /**
+     * 会话输出流。**只在写线程上被写**（见 [writeFrame]）；建链线程写它、写线程读它，所以 volatile。
+     */
+    @Volatile
     private var output: OutputStream? = null
     private var input: InputStream? = null
 
     /** 本次会话是否真的经中继建立（界面据此显示"中继"，而不是把直连谎报成中继）。 */
     var viaRelay: Boolean = false
         private set
-    private val sendLock = Any()
     private val frameReader = FrameReader()
 
     /** 收到的媒体字节累计（Annex-B 整包，含媒体头）——video_feedback 的 recv_bytes 来源。 */
@@ -134,7 +152,54 @@ class SessionClient(
      * （表现为「打了字之后鼠标就不动了」，且极难复现）。
      */
     private var textSeq = 0L
-    private var sentValue = 0
+    private val sentValue = AtomicInteger(0)
+
+    // ---------- 写路径：单一写线程 + 有界队列（2026-12-02 真机 P0）----------
+    //
+    // 现场形态：`MainActivity.emitViewport()` 由主线程的 Handler 触发，一路同步写到 TLS socket，
+    // Android 抛 NetworkOnMainThreadException 直接打死 App（logcat 栈顶 SessionClient.writeFrame）。
+    // 只挪那一个调用点治不了根 —— 手势、滚轮、按键、锁屏、viewport **全都能从 UI 线程触发**，
+    // 所以纪律放在写路径本身：任何线程都只能入队，只有 [writerThread] 能碰 socket。
+
+    private val writeLock = ReentrantLock()
+    private val frameQueued = writeLock.newCondition()
+    private val queueSpace = writeLock.newCondition()
+    private val writeQueue = ArrayDeque<QueuedFrame>()
+
+    /** 写线程本体。volatile 是因为 [writeFrame] 的断言要在写线程上读它、测试也要读它。 */
+    @Volatile
+    private var writerThread: Thread? = null
+
+    /** [close] 之后写路径是终态：不再接受任何帧（本仓库的 SessionClient 一连接一实例，从不复用）。 */
+    private var writerClosed = false
+
+    /** 写线程因异常退出时记下原因：之后所有入队立刻报错，而不是让调用方卡在满队列上。 */
+    private var writerFailure: IOException? = null
+
+    /** 被丢弃的输入帧数（队列满时按"丢最旧"腾位，或队列全是控制帧时丢掉自己）。 */
+    @Volatile
+    private var inputFramesDropped = 0
+
+    /**
+     * 控制帧入队的等待上限（测试会调小它来钉住超时语义）。
+     *
+     * 队列全是控制帧 = 写线程卡在 socket 上。控制帧**不能丢**（丢一条 `session.lock_screen`
+     * 就是"用户以为锁上了、其实没锁"），所以只能等；但等不能没有头，否则 UI 线程会在这里
+     * 静默卡到 ANR。超时按"通道已坏"报错，让调用方如实告诉用户。
+     */
+    internal var controlEnqueueTimeoutMs: Long = WRITE_CONTROL_TIMEOUT_MS
+
+    /** 写线程（还没发过任何帧时为 null）。测试用它断言"写入发生在哪个线程"。 */
+    val writerThreadRef: Thread? get() = writerThread
+
+    /** 因队列满被丢弃的输入帧数。 */
+    val droppedInputFrames: Int get() = inputFramesDropped
+
+    /** 队列里当前待写的帧数（测试用来钉住"丢最旧"的精确语义）。 */
+    internal val queuedFrames: Int get() = writeLock.withLock { writeQueue.size }
+
+    /** 队列元素：载荷 + 类别（控制帧有优先权）+ 标签（只进断言与诊断文案）。 */
+    private class QueuedFrame(val payload: ByteArray, val control: Boolean, val label: String)
 
     /**
      * 本端推算的「远端光标现在在哪」（归一化 0..10000）。
@@ -159,7 +224,7 @@ class SessionClient(
     /** 供测试断言心跳线程是否已停止/清空。 */
     val heartbeatThreadRef: Thread? get() = heartbeatThread
 
-    val sentCount: Int get() = sentValue
+    val sentCount: Int get() = sentValue.get()
     var echoCount: Int = 0
         private set
 
@@ -331,7 +396,8 @@ class SessionClient(
     /**
      * 启动 P2P 保活心跳：每 intervalMs 写一条空帧（4 字节 `[0,0,0,0]`，无载荷）。
      * host 对空帧只 `++heartbeats_received`、不下交，且按收到的任意字节刷新链路存活判定，
-     * 因此可阻止 9s 静默断链。与 [send] 共用 [sendLock]，避免心跳字节与输入帧交错成半帧。
+     * 因此可阻止 9s 静默断链。心跳走**控制帧**队列（保活不能丢），由唯一的写线程落地，
+     * 所以它既不会与输入帧交错成半帧，也不会自己在别的线程上写 socket。
      * 写失败/异常时静默停止——读线程会自然感知 EOF 上报，避免误导 UI。
      */
     fun startHeartbeat(intervalMs: Long = 2_000) {
@@ -346,7 +412,7 @@ class SessionClient(
                         break
                     }
                     if (heartbeatStop.get()) break
-                    writeFrame(EMPTY_FRAME_PAYLOAD)
+                    enqueue(EMPTY_FRAME_PAYLOAD, control = true, label = "heartbeat")
                 }
             } catch (_: Exception) {
                 // 心跳为尽力而为：写失败即静默退出，读线程会感知断链
@@ -434,7 +500,7 @@ class SessionClient(
         feedbackLastPartial = partial
         feedbackLastLate = late
         return try {
-            sendRaw(feedback)
+            sendRaw(feedback, label = "video_feedback")
             true
         } catch (_: Exception) {
             false
@@ -557,13 +623,153 @@ class SessionClient(
         }
     }
 
-    /** 持锁写一帧（含长度前缀），供输入/SRP/心跳共用，保证帧不交错。 */
-    private fun writeFrame(payload: ByteArray) {
-        synchronized(sendLock) {
-            val out = output ?: throw IOException("输入通道未连接")
-            out.write(Framing.appendFrame(payload))
-            out.flush()
+    /**
+     * 唯一的 socket 写入口：**只允许写线程调用**。
+     *
+     * 这条断言就是"不可能再犯"的那道闸。以前写在这里的只有 `synchronized(sendLock)`——
+     * 它保证帧不交错，但**不关心是谁在写**，于是主线程拿着锁照样能同步写 TLS socket，
+     * 在真机上被 StrictMode 变成一次闪退。现在任何非写线程的调用会立刻
+     * `IllegalStateException`，并带上帧标签、调用线程名与栈顶几帧——下一次有人绕开队列
+     * 时，崩在开发机上、带着调用点，而不是崩在用户的手机上。
+     */
+    private fun writeFrame(payload: ByteArray, label: String) {
+        val self = Thread.currentThread()
+        val writer = writerThread
+        check(self === writer) {
+            val where = self.stackTrace.take(4)
+                .joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
+            "writeFrame 只允许在写线程上执行：帧=$label 调用线程=${self.name} " +
+                "写线程=${writer?.name ?: "未启动"} 调用栈=$where"
         }
+        val out = output ?: throw IOException("输入通道未连接")
+        out.write(Framing.appendFrame(payload))
+        out.flush()
+    }
+
+    /**
+     * 入队一条帧；**调用方可以是任意线程**，包括 UI 线程。
+     *
+     * 两种策略按"过期即无用"和"必须送到"分开，不搞一刀切：
+     *
+     *   * **输入**（鼠标/按键/文本）：人手的动作过期就是垃圾，队列满时**丢最旧的那条输入**；
+     *     队列里全是控制帧时干脆丢掉自己。任何情况下都不阻塞调用线程——UI 线程绝不为
+     *     "一条过期的鼠标移动"排队等 socket。
+     *   * **控制**（viewport / 会话 / SRP / 锁屏 / 心跳 / 视频反馈）：丢一条就是"用户以为
+     *     做了、其实没做"（锁屏没锁上、viewport 换了但画面还按旧裁剪发），所以控制帧
+     *     **有优先权**：队列满时先挤掉最旧的一条输入；连输入都没有（= 写线程真卡在 socket
+     *     上）才等，等到 [controlEnqueueTimeoutMs] 就按"通道已坏"报错，绝不静默丢。
+     *
+     * 顺序性：单一队列 + 单一线程写，FIFO 与以前"抢同一把锁"的效果一致（以前也是按抢锁
+     * 顺序落地），不会出现同一批帧的先后被重排成对端判 stale 的样子。
+     */
+    private fun enqueue(payload: ByteArray, control: Boolean, label: String) {
+        writeLock.lock()
+        try {
+            if (writerClosed) throw IOException("会话已关闭，未发送 $label")
+            writerFailure?.let { throw IOException("会话写通道已断开（${it.message}），未发送 $label") }
+            ensureWriterLocked()
+            if (writeQueue.size >= WRITE_QUEUE_CAPACITY && !evictOldestInputLocked()) {
+                if (!control) {
+                    inputFramesDropped++
+                    return
+                }
+                if (!awaitQueueSpaceLocked()) {
+                    throw IOException("写队列拥塞（$WRITE_QUEUE_CAPACITY 帧全是控制帧），$label 未发送")
+                }
+                if (writerClosed) throw IOException("会话已关闭，未发送 $label")
+            }
+            writeQueue.addLast(QueuedFrame(payload, control, label))
+            frameQueued.signal()
+        } finally {
+            writeLock.unlock()
+        }
+    }
+
+    /** 写线程按需启动：第一次入队时才建，没发过任何帧的会话（单测里很常见）不占线程。 */
+    private fun ensureWriterLocked() {
+        if (writerThread != null) return
+        val thread = Thread({ writerLoop() }, WRITE_THREAD_NAME)
+        thread.isDaemon = true
+        writerThread = thread
+        thread.start()
+    }
+
+    /**
+     * 写线程主体：取帧 → 写 socket，直到 [close] 或一次写失败。
+     *
+     * 取帧与写**分开持锁**：写 socket 可能阻塞（对端零窗口、链路半死），持锁写会让所有
+     * 入队方陪着一起卡住——那样"有界队列"就退化成"所有人排队等 socket"，UI 线程照样会 ANR。
+     */
+    private fun writerLoop() {
+        while (true) {
+            val frame = writeLock.withLock {
+                var interrupted = false
+                while (writeQueue.isEmpty() && !writerClosed && !interrupted) {
+                    try {
+                        frameQueued.await()
+                    } catch (_: InterruptedException) {
+                        // close() 会同时置 writerClosed，回到循环顶部重新判；单独一次中断不当作关闭。
+                        interrupted = true
+                    }
+                }
+                if (writeQueue.isEmpty()) {
+                    null
+                } else {
+                    writeQueue.pollFirst().also { queueSpace.signal() }
+                }
+            } ?: break
+            try {
+                writeFrame(frame.payload, frame.label)
+            } catch (e: Exception) {
+                failWrite(e)
+                break
+            }
+        }
+    }
+
+    /**
+     * 写线程因异常退出：记下原因并唤醒所有等空位的人。
+     *
+     * 不在这里抛给谁——写线程没有调用方。之后每次入队都直接报"通道已断开"，
+     * 这样 UI 线程拿到的是一个立刻返回的 IOException，而不是一条永远排不进去的队列。
+     */
+    private fun failWrite(e: Exception) {
+        val failure = e as? IOException ?: IOException("写线程异常：${e.message}", e)
+        writeLock.withLock {
+            writerFailure = failure
+            writeQueue.clear()
+            queueSpace.signalAll()
+        }
+        Log.w(TAG, "写线程退出：${e.javaClass.simpleName} ${e.message}")
+    }
+
+    /** 队列满时挤掉最旧的一条**输入**帧；队列里全是控制帧则返回 false（控制帧不丢）。 */
+    private fun evictOldestInputLocked(): Boolean {
+        val it = writeQueue.iterator()
+        while (it.hasNext()) {
+            if (!it.next().control) {
+                it.remove()
+                inputFramesDropped++
+                return true
+            }
+        }
+        return false
+    }
+
+    /** 等队列出现空位，最多 [controlEnqueueTimeoutMs]。返回 false = 等超时（通道已坏）。 */
+    private fun awaitQueueSpaceLocked(): Boolean {
+        val deadline = System.nanoTime() + controlEnqueueTimeoutMs * 1_000_000L
+        while (writeQueue.size >= WRITE_QUEUE_CAPACITY && !writerClosed) {
+            val left = deadline - System.nanoTime()
+            if (left <= 0L) return false
+            try {
+                queueSpace.awaitNanos(left)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+        return true
     }
 
     /**
@@ -622,6 +828,7 @@ class SessionClient(
                 devicePxHeight = devicePxHeight,
                 scale = scale,
             ),
+            label = "viewport",
         )
         viewportsSent++
     }
@@ -721,7 +928,7 @@ class SessionClient(
      * 不知道这件事也能继续用（坐标仍落在被控端实际采集的那块屏上），所以这里不等待应答。
      */
     fun requestDisplay(id: Int) {
-        sendRaw(Msg.start(sessionLabel, id))
+        sendRaw(Msg.start(sessionLabel, id), label = "session.start")
         displayId = id
     }
 
@@ -738,7 +945,7 @@ class SessionClient(
      * 这条消息**不进 seq 序列**：它不是输入事件，宿主按顶层字段判别（`reason`），
      * 混进 input 的 seq 窗口只会让宿主的 stale 判定算错。
      */
-    fun requestKeyframe() = sendRaw(Msg.keyframeRequest())
+    fun requestKeyframe() = sendRaw(Msg.keyframeRequest(), label = "keyframe_request")
 
     /**
      * 解码闸门在等 IDR（每丢一个 delta 调一次）：第一次立刻要，之后每满一秒再要。
@@ -768,22 +975,23 @@ class SessionClient(
      * 而「同一时刻只允许一个在途请求」这条规则属于界面状态机，不属于传输层。
      * 成功发出去只代表消息上路了，**不代表已经锁上** —— 结果以 ack 为准。
      */
-    fun requestLockScreen(seq: Long) = sendRaw(Msg.lockScreen(seq))
+    fun requestLockScreen(seq: Long) = sendRaw(Msg.lockScreen(seq), label = "lock_screen")
 
     /**
      * 发一条解锁请求。口令**不进日志**：这里不打印、不抛含口令的异常。
      */
-    fun requestUnlock(seq: Long, password: String) = sendRaw(Msg.unlock(seq, password))
+    fun requestUnlock(seq: Long, password: String) = sendRaw(Msg.unlock(seq, password), label = "unlock")
 
     /** 查被控端解锁服务的真状态（SCM 实查），回包是 unlock_service_state。 */
-    fun requestUnlockService(seq: Long) = sendRaw(Msg.unlockServiceGet(seq))
+    fun requestUnlockService(seq: Long) = sendRaw(Msg.unlockServiceGet(seq), label = "unlock_service")
 
     /** 启停被控端的解锁服务（true = 启动）。 */
     fun setUnlockService(seq: Long, enabled: Boolean) =
-        sendRaw(Msg.unlockServiceSet(seq, enabled))
+        sendRaw(Msg.unlockServiceSet(seq, enabled), label = "unlock_service_set")
 
     /** 显示/撤掉被控端隐私遮罩（`session.privacy_screen`，schema_rev 12）。结果以 ack 为准。 */
-    fun setPrivacyScreen(seq: Long, enabled: Boolean) = sendRaw(Msg.privacyScreen(seq, enabled))
+    fun setPrivacyScreen(seq: Long, enabled: Boolean) =
+        sendRaw(Msg.privacyScreen(seq, enabled), label = "privacy_screen")
 
     /**
      * 发送鼠标按键 down/up，**不移动远端光标**（触摸板模式用）。
@@ -820,9 +1028,15 @@ class SessionClient(
     fun sendText(text: String, replaceLen: Int = 0) =
         send(Msg.text(++textSeq, text, replaceLen))
 
+    /**
+     * 输入帧：走**可丢**的那条策略（过期即无用），任意线程可调，绝不阻塞调用线程。
+     *
+     * `sentValue` 记的是"入队成功"，不是"已经写到 socket 上"——它只用于界面上的
+     * 「已发送」读数，而真实的写结果由写线程的失败状态反映（失败后每次入队都报错）。
+     */
     private fun send(json: String) {
-        writeFrame(json.toByteArray(StandardCharsets.UTF_8))
-        synchronized(sendLock) { sentValue++ }
+        enqueue(json.toByteArray(StandardCharsets.UTF_8), control = false, label = "input")
+        sentValue.incrementAndGet()
     }
 
     // ---------- SRP-6a 会话握手（可选，仅对端开启 --require-code 时使用）----------
@@ -867,7 +1081,7 @@ class SessionClient(
 
         // 拍 1：发送 HELLO（带 A + nonce）
         try {
-            sendRaw(srp.encodeHello(aPub, nonce, deviceId))
+            sendRaw(srp.encodeHello(aPub, nonce, deviceId), label = "srp:hello")
         } catch (e: Exception) {
             return SrpResult.Failed("hello 发送失败：${e.message}")
         }
@@ -924,7 +1138,7 @@ class SessionClient(
         val m1 = srp.proofM1(Srp6a.SRP_USERNAME, salt, aPub, challenge.serverB, key)
         val expectedM2 = srp.proofM2(aPub, m1, key)
         try {
-            sendRaw(srp.encodeAuthResponse(m1, nonce, deviceId))
+            sendRaw(srp.encodeAuthResponse(m1, nonce, deviceId), label = "srp:auth_response")
         } catch (e: Exception) {
             return SrpResult.Failed("auth_response 发送失败：${e.message}")
         }
@@ -985,8 +1199,14 @@ class SessionClient(
         return diff == 0
     }
 
-    /** 裸 JSON 帧发送（会话层不做 envelope 包装）。 */
-    private fun sendRaw(json: String) = writeFrame(json.toByteArray(StandardCharsets.UTF_8))
+    /**
+     * 裸 JSON 帧发送（会话层不做 envelope 包装）。
+     *
+     * 一律走**控制帧**策略：这些消息丢了就是"用户以为做了、其实没做"，不许静默丢弃。
+     * [label] 只进诊断与断言文案，让下一次能从日志看出是哪一类帧把队列顶住了。
+     */
+    private fun sendRaw(json: String, label: String = "control") =
+        enqueue(json.toByteArray(StandardCharsets.UTF_8), control = true, label = label)
 
     /** 在 deadline 内读一条完整帧；复用 frameReader+pending，超时返回 null。 */
     private fun readFrameTimeout(timeoutMs: Int): String? {
@@ -1046,6 +1266,16 @@ class SessionClient(
         return thread
     }
 
+    /**
+     * 收工：停掉三条后台线程并关闭 socket。
+     *
+     * 写线程的顺序是**先标记关闭并唤醒、再关 socket**：写线程可能正卡在 `out.write` 里，
+     * 只有关掉 socket 才能让它立刻返回；反过来（先 join 再关）就是在这里干等一个永远
+     * 不返回的 write。join 也有上限——close 可能跑在 UI 线程上，不能被一条线程拖住。
+     *
+     * 本仓库一个连接一个 SessionClient，从不复用，所以关闭后写路径是终态：
+     * 之后再调任何 send 都会立刻 IOException，而不是悄悄写进一个没人收的队列。
+     */
     override fun close() {
         // 顺序：先停心跳 → 再关 socket，避免心跳在 socket 关闭后继续写
         heartbeatStop.set(true)
@@ -1054,13 +1284,38 @@ class SessionClient(
         feedbackStop.set(true)
         feedbackThread?.interrupt()
         feedbackThread = null
+        val writer = writeLock.withLock {
+            writerClosed = true
+            writeQueue.clear()
+            frameQueued.signalAll()
+            queueSpace.signalAll()
+            writerThread
+        }
         try { socket?.close() } catch (_: Exception) { }
         socket = null
+        writer?.interrupt()
+        try {
+            writer?.join(WRITE_CLOSE_JOIN_MS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
         output = null
         input = null
         frameReader.reset()
         pending.clear()
         assembler.reset()
+    }
+
+    /**
+     * 单测注入口：把会话挂到一条**不经过 socket** 的输出流上。
+     *
+     * 为什么必须有这个口子：要钉的是"写入发生在哪个线程"，而真 socket 的 OutputStream
+     * 只在调用线程里执行 `write`，服务端看不到写线程——只有换成一条可记录线程的假流才
+     * 测得出。`internal` 保证它不出本模块，生产路径一行都不会经过它。
+     */
+    internal fun attachStreamsForTest(out: OutputStream, inp: InputStream? = null) {
+        output = out
+        input = inp
     }
 
     val droppedFrames: Int get() = assembler.droppedTimeoutCount + assembler.droppedMismatchCount
