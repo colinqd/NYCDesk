@@ -272,6 +272,8 @@ add_executable(nycdesk_host_gone_child
   ${NYCDESK_TEST_DIR}/host_parent_gone_child.cpp
   # 平台出口的替身（TLS / 编码器）：本工程没有平台层，理由写在这个文件头部。
   ${NYCDESK_TEST_DIR}/host_parent_gone_child_stubs.cpp
+  # TLS 出口替身只此一份（两个目标共用），理由见 tls_stub.hpp。
+  ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support/tls_stub.cpp
   # 中继拨号是 common 的纯逻辑，只是历史上只进 win_media 清单（只有薄壳用它）。
   ${CMAKE_CURRENT_SOURCE_DIR}/common/src/transport/relay.cpp
   win_media/socket_win.cpp
@@ -286,6 +288,35 @@ target_compile_options(nycdesk_host_gone_child PRIVATE -Wall -Wextra -Wpedantic)
 if(NYCDESK_WERROR)
   target_compile_options(nycdesk_host_gone_child PRIVATE -Werror)
 endif()
+
+# ---------------------------------------------------------------------------
+# viewport_ack 的真话（NYCD-105）：ack 的 out_* 必须等于真正送进编码器的宽高
+# ---------------------------------------------------------------------------
+# 为什么是独立可执行文件而不是并进 nycdesk_tests：用例要**真跑 RunHost**（真 TCP、真
+# SRP、真会话循环），而 RunHost 引用平台出口（TLS / 编码器）。这里用记录型 sink 顶替
+# 编码器，"送进去多大"才能当一个进程内的事实来断言；产品 MF 编码器只回答"编成功了吗"。
+# 只注册在 MinGW 侧：MSVC 工程的宿主链接的是真编码器（win_media），记录面在那里不存在；
+# 发布构建上的同一结论由真宿主 + 真客户端的 HIL 运行交叉验证（ack.out == 解出的首帧尺寸）。
+add_executable(viewport_ack_truth_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/viewport_ack_truth_test.cpp
+  # 平台出口替身（TLS 空壳 + 记录型编码器 + CPU 裁剪缩放器），理由见该文件头。
+  ${NYCDESK_TEST_DIR}/viewport_ack_truth_platform.cpp
+  # TLS 出口替身（与 host_parent_gone_child 共用同一份实现）。
+  ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support/tls_stub.cpp
+  # 中继拨号是 common 的纯逻辑，只是历史上只进 win_media 清单（与 host_parent_gone_child 同一条先例）。
+  ${CMAKE_CURRENT_SOURCE_DIR}/common/src/transport/relay.cpp
+  win_media/socket_win.cpp
+)
+target_include_directories(viewport_ack_truth_tests PRIVATE ${NYCDESK_TEST_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support)
+target_link_libraries(viewport_ack_truth_tests PRIVATE
+  nycdesk_common nycdesk_mingw_static_runtime ws2_32)
+target_compile_options(viewport_ack_truth_tests PRIVATE -Wall -Wextra -Wpedantic)
+if(NYCDESK_WERROR)
+  target_compile_options(viewport_ack_truth_tests PRIVATE -Werror)
+endif()
+add_test(NAME viewport_ack_truth COMMAND viewport_ack_truth_tests)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制
