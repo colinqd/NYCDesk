@@ -9,12 +9,12 @@ import 'support/controlled_fakes.dart';
 
 void main() {
   group('进程盘点', () {
-    test('解析 PID|创建时间|镜像|命令行；没有宿主时是空表', () async {
+    test('解析 PID|创建时间|镜像|父 PID|命令行；没有宿主时是空表', () async {
       final List<RunningHostProcess> found = await findRunningHostProcesses(
         run: (String exe, List<String> args) async => ProcessResult(
           0,
           0,
-          r'4102|133456789012345678|C:\app\nycdesk_host.exe|'
+          r'4102|133456789012345678|C:\app\nycdesk_host.exe|900|'
               r'C:\app\nycdesk_host.exe --serve --listen 0.0.0.0:7812' '\r\n',
           '',
         ),
@@ -22,6 +22,7 @@ void main() {
       expect(found.single.pid, 4102);
       expect(found.single.startFileTime, 133456789012345678);
       expect(found.single.exePath, r'C:\app\nycdesk_host.exe');
+      expect(found.single.parentPid, 900);
       expect(found.single.commandLine, contains('--serve'));
       expect(found.single.usesDefaultIdentity, isTrue);
 
@@ -57,11 +58,26 @@ void main() {
       expect(record.startFileTime, 133456789012345678);
       expect(record.exePath, r'C:\pkg\nycdesk_host.exe');
       expect(record.port, 7812);
+      // 没有 parent_pid 这一行的旧记录：解析成 0（"没有生命周期绑定"），不是解析失败。
+      expect(record.parentPid, 0);
+      expect(record.hasParentBinding, isFalse);
 
       expect(parseHostInstanceRecord('schema=2\nprofile=prod\npid=1\n'), isNull);
       expect(parseHostInstanceRecord('schema=1\nprofile=camera\npid=1\n'), isNull);
       expect(parseHostInstanceRecord('schema=1\nprofile=prod\n'), isNull);
       expect(parseHostInstanceRecord(''), isNull);
+    });
+
+    test('parent_pid 读得出来；没有这一位时是"无绑定"而不是损坏', () {
+      final HostInstanceRecord? bound = parseHostInstanceRecord(
+        'schema=1\nprofile=prod\npid=4321\nparent_pid=9876\nport=7812\n',
+      );
+      expect(bound?.parentPid, 9876);
+      expect(bound?.hasParentBinding, isTrue);
+      final HostInstanceRecord? manual = parseHostInstanceRecord(
+        'schema=1\nprofile=prod\npid=4321\nport=7812\n',
+      );
+      expect(manual?.hasParentBinding, isFalse);
     });
 
     test('CRLF 也认（Windows 上手写/替换过文件的常见形态）', () {
@@ -99,6 +115,7 @@ void main() {
       int port = 7812,
       String? argsDigest,
       int? mtime,
+      int parentPid = 0,
     }) =>
         HostInstanceRecord(
           pid: pid,
@@ -110,10 +127,20 @@ void main() {
           exeMtimeMs: mtime ?? stat.modified.millisecondsSinceEpoch,
           port: port,
           argsSha256: argsDigest ?? descriptor.argumentsDigest,
+          parentPid: parentPid,
         );
 
-    RunningHostProcess processFor({int pid = 10, String commandLine = 'nycdesk_host.exe --serve'}) =>
-        RunningHostProcess(pid: pid, startFileTime: 99, commandLine: commandLine);
+    RunningHostProcess processFor({
+      int pid = 10,
+      String commandLine = 'nycdesk_host.exe --serve',
+      int parentPid = 0,
+    }) =>
+        RunningHostProcess(
+          pid: pid,
+          startFileTime: 99,
+          commandLine: commandLine,
+          parentPid: parentPid,
+        );
 
     test('本版本、同配置 → adoptable（不新起）', () {
       final HostInstanceSurvey survey = classifyHostInstances(
@@ -213,30 +240,82 @@ void main() {
       expect(survey.stale.single.pid, 10);
       expect(survey.adoptable, isNull);
     });
+    test('主人还活着 → 照旧可接管（同版本同配置）', () {
+      final HostInstanceSurvey survey = classifyHostInstances(
+        HostInstanceSources(
+          processes: <RunningHostProcess>[processFor(parentPid: 900)],
+          records: <HostInstanceRecord>[recordFor(parentPid: 900)],
+          liveProcessIds: <int>{10, 900},
+        ),
+        expected: descriptor,
+        expectedStat: stat,
+      );
+      expect(survey.adoptable?.pid, 10);
+      expect(survey.blocking, isEmpty);
+    });
+
+    test('主人没了 → orphan，即使参数一模一样也不静默接管', () {
+      final HostInstanceSurvey survey = classifyHostInstances(
+        HostInstanceSources(
+          processes: <RunningHostProcess>[processFor(parentPid: 900)],
+          records: <HostInstanceRecord>[recordFor(parentPid: 900)],
+          liveProcessIds: <int>{10},
+        ),
+        expected: descriptor,
+        expectedStat: stat,
+      );
+      expect(survey.adoptable, isNull, reason: '没人管的宿主不该被当成"我自己起的那一个"');
+      expect(survey.blocking.single.kind, HostConflictKind.orphan);
+      expect(survey.blocking.single.pid, 10);
+    });
+
+    test('记录里没有绑定、父进程也说不出来 → orphan', () {
+      final HostInstanceSurvey survey = classifyHostInstances(
+        HostInstanceSources(
+          processes: <RunningHostProcess>[processFor()],
+          records: <HostInstanceRecord>[recordFor()],
+          liveProcessIds: <int>{10},
+        ),
+        expected: descriptor,
+        expectedStat: stat,
+      );
+      expect(survey.blocking.single.kind, HostConflictKind.orphan);
+    });
+
+    test('没有记录的宿主：主人活着算 unmanaged，主人没了算 orphan', () {
+      HostInstanceSurvey classify(int owner, Set<int> live) => classifyHostInstances(
+            HostInstanceSources(
+              processes: <RunningHostProcess>[processFor(parentPid: owner)],
+              records: const <HostInstanceRecord>[],
+              liveProcessIds: live,
+            ),
+            expected: descriptor,
+            expectedStat: stat,
+          );
+      expect(classify(900, <int>{10, 900}).blocking.single.kind, HostConflictKind.unmanaged);
+      expect(classify(900, <int>{10}).blocking.single.kind, HostConflictKind.orphan);
+      expect(classify(0, <int>{10}).blocking.single.kind, HostConflictKind.orphan);
+    });
+
+    test('没查过主人（null）就不断言孤儿：宁可漏判，不要指向健康宿主的「停止它」', () {
+      final HostInstanceSurvey survey = classifyHostInstances(
+        HostInstanceSources(
+          processes: <RunningHostProcess>[processFor(parentPid: 900)],
+          records: <HostInstanceRecord>[recordFor(parentPid: 900)],
+        ),
+        expected: descriptor,
+        expectedStat: stat,
+      );
+      expect(survey.adoptable?.pid, 10);
+      expect(survey.blocking, isEmpty);
+    });
   });
 
   group('控制器的三级处置', () {
-    HostInstanceConflict adoptableConflict({int pid = 4242, int port = 52001}) =>
-        HostInstanceConflict(
-          kind: HostConflictKind.adoptable,
-          pid: pid,
-          record: HostInstanceRecord(
-            pid: pid,
-            startFileTime: 99,
-            profile: 'prod',
-            scopeKey: 'abc',
-            exePath: r'C:\pkg\nycdesk_host.exe',
-            exeSize: 1,
-            exeMtimeMs: 1,
-            port: port,
-            argsSha256: 'a' * 64,
-          ),
-        );
-
     test('同版本同配置：接管，不起第二个宿主，界面显示 PID/端口', () async {
       final FakeLauncher launcher = FakeLauncher();
       final FakeHostInstanceService hostInstances = FakeHostInstanceService(
-        surveyResult: HostInstanceSurvey(adoptable: adoptableConflict()),
+        surveyResult: HostInstanceSurvey(adoptable: runningHostConflict(port: 52001)),
       );
       final ControlledSessionController controller = ControlledSessionController(
         hostInstances: hostInstances,
@@ -359,7 +438,7 @@ void main() {
 
     test('接管后一键断开：按 PID 停掉那个宿主，再回到 idle', () async {
       final FakeHostInstanceService hostInstances = FakeHostInstanceService(
-        surveyResult: HostInstanceSurvey(adoptable: adoptableConflict()),
+        surveyResult: HostInstanceSurvey(adoptable: runningHostConflict()),
       );
       final ControlledSessionController controller = ControlledSessionController(
         hostInstances: hostInstances,
@@ -382,7 +461,7 @@ void main() {
       final FakeHostInstanceService hostInstances = FakeHostInstanceService()
         ..queue.addAll(<HostInstanceSurvey>[
           const HostInstanceSurvey(),
-          HostInstanceSurvey(adoptable: adoptableConflict(pid: 5150, port: 52002)),
+          HostInstanceSurvey(adoptable: runningHostConflict(pid: 5150, port: 52002)),
         ]);
       final ControlledSessionController controller = ControlledSessionController(
         hostInstances: hostInstances,
@@ -403,4 +482,5 @@ void main() {
       expect(launcher.started.length, 1, reason: 'exit 3 不是异常，不该再起一个');
     });
   });
+
 }

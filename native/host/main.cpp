@@ -63,6 +63,7 @@
 #include "nycdesk/platform/device_identity.hpp"
 #include "nycdesk/platform/app_data_directory.hpp"
 #include "nycdesk/platform/host_instance.hpp"
+#include "nycdesk/platform/parent_watch.hpp"
 
 #if defined(_WIN32)
 // 会话控制（锁屏 + 隐私遮罩）只有 Windows 实现。非 Windows 宿主不注入后端，
@@ -149,6 +150,9 @@ void PrintUsage() {
       "  --no-input             只传画面、不注入键鼠（被控端设置里关掉「允许远程输入」时用）\n"
       "  --allow-input          显式授权远程注入（Linux 默认**不授权**：长驻不等于默认放权）\n"
       "  --serve                长驻：一条会话结束后继续监听同一端口（需固定 --listen 端口）\n"
+      "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
+      "                         收工路径退出（放锁、删实例记录、停采集）。不给 = 手工起的，\n"
+      "                         不受任何人收走。\n"
       "  --profile <prod|test>  档位（默认 prod）。test = 测试台：独立身份/锁作用域、不读写生产设置，\n"
       "                         且生产宿主在跑时拒绝启动（残留的测试台不会再顶掉正在用的被控端）。\n"
       "  --serve-backoff-max <ms> 长驻时连续失败的最大退避（默认 5000）\n"
@@ -336,6 +340,8 @@ int main(int argc, char** argv) {
   // 测试档位（--profile test）：测试台与生产共用身份是"红字让用户杀进程"那次事故的根因
   // （NYCD-75 的摄像头长验证在后台留了一个宿主，占了设备身份）。
   bool test_profile = false;
+  // 生命周期归属（--parent-pid）：桌面壳把自己写进命令行。0 = 手工起的，行为与以前一致。
+  int parent_pid = 0;
   bool reset_identity = false;
   // 自设配对码（schema_rev 17）：空 = 沿用服务器随机码（老行为）。
   // 两个来源：CLI 显式给的（--pair-code）优先，其次是本机保存的那一份。
@@ -725,6 +731,17 @@ int main(int argc, char** argv) {
       serve_forever = true;
       continue;
     }
+    if (is("--parent-pid") && has_value) {
+      // 只收正整数：0/负数/非数字都是"脚本拼错了"，静默当成"没有绑定"会让孤儿问题
+      // 在下一个现场重新出现，而日志里看不出这次少了绑定。
+      const long value = std::strtol(argv[++index], nullptr, 10);
+      if (value <= 0 || value > 2147483647L) {
+        std::fprintf(stderr, "--parent-pid 需要正整数进程号，收到: %s\n", argv[index]);
+        return 2;
+      }
+      parent_pid = static_cast<int>(value);
+      continue;
+    }
     if (is("--profile") && has_value) {
       const char* value = argv[++index];
       if (std::strcmp(value, "test") == 0) {
@@ -974,10 +991,24 @@ int main(int argc, char** argv) {
   //
   // 为什么在这里而不是更早：诊断入口（--print-identity / --print-caps）不该被锁挡住 ——
   // 它们是"问一句就走"，不是"开始被控"。其余任何路径（含 --via-relay、--serve）都算。
+  //
+  // 摘要里剔掉 `--parent-pid <pid>`：它是**生命周期**参数，不是配置。桌面壳每次启动
+  // 自己那一头的 PID 都不同，留在摘要里会让"本版本、同配置"永远不成立，于是接管永远不可用
+  // （桌面壳那一侧同一段剔除，见 controlled_host.dart 的 argumentsDigest）。
   std::vector<std::string> invocation_arguments;
   invocation_arguments.reserve(static_cast<std::size_t>(argc));
+  bool skip_next_argument = false;
   for (int index = 1; index < argc; ++index) {
-    invocation_arguments.emplace_back(argv[index]);
+    const std::string argument = argv[index];
+    if (skip_next_argument) {
+      skip_next_argument = false;
+      continue;
+    }
+    if (argument == "--parent-pid") {
+      skip_next_argument = true;
+      continue;
+    }
+    invocation_arguments.emplace_back(argument);
   }
   nycdesk::platform::HostInstanceGuard host_instance;
   if (!print_identity && !config.print_caps) {
@@ -988,6 +1019,7 @@ int main(int argc, char** argv) {
         instance_dir.empty() ? nycdesk::platform::DefaultAppDataDirectory() : instance_dir;
     instance_request.exe_path = nycdesk::platform::SelfExecutablePath();
     instance_request.port = config.port;
+    instance_request.parent_pid = parent_pid;
     instance_request.args_sha256 =
         nycdesk::platform::HostInstanceArgumentsDigest(invocation_arguments);
     const nycdesk::platform::HostInstanceResult instance =
@@ -1050,6 +1082,33 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
         break;
     }
+  }
+
+  // 生命周期归属：桌面壳用 --parent-pid 把自己写进命令行，父进程一消失本进程就**收工**
+  // （放锁、删实例记录、停采集），而不是被强杀。没有这一条，壳退出后留下的就是一个
+  // 没有界面的孤儿：它占着生产锁，用户再打开桌面端只会看到"本机已有另一个被控端在运行"，
+  // 而那个"另一个"没有任何入口能停（2026-12-02 现场）。
+  //
+  // 手工从命令行起的宿主不带这一位，行为与以前完全一致 —— 那是用户显式起的，
+  // 不该被任何人收走。
+  std::atomic<bool> parent_gone{false};
+  config.stop_requested = &parent_gone;
+  nycdesk::platform::ParentProcessWatch parent_watch;
+  if (parent_pid > 0) {
+    const bool armed = parent_watch.Start(parent_pid, [&parent_gone]() {
+      parent_gone.store(true);
+      // 单行、机读：复盘时要能回答"这个宿主为什么自己退了"。
+      std::printf("host_parent_watch state=gone action=shutdown\n");
+      std::fflush(stdout);
+    });
+    if (armed) {
+      std::printf("host_parent_watch parent_pid=%d state=armed\n", parent_pid);
+    } else {
+      // 绑不上（权限/句柄耗尽）不拒绝启动：少一层保护，不等于被控不能用。
+      // 但必须留下证据，否则"这次为什么又留了个孤儿"在日志里看不到。
+      std::fprintf(stderr, "host: 无法监视父进程 %d，本宿主不会随它退出\n", parent_pid);
+    }
+    std::fflush(stdout);
   }
 
   // 走信令时把「监听地址」与「对外公布地址」分开决策。纯逻辑在 lan_address.hpp

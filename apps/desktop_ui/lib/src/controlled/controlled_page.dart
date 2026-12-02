@@ -78,6 +78,9 @@ class _ControlledPageState extends State<ControlledPage> {
   void initState() {
     super.initState();
     _loadIdentity();
+    // 一进来就盘点一次：本机可能已经有一个宿主在跑（上一次留下的孤儿、或用户手工起的）。
+    // 不盘的话界面显示"未启动"，而那个进程正占着生产锁 —— 用户既看不见也停不掉。
+    unawaited(controller.refreshInventory());
   }
 
   Future<void> _loadIdentity() async {
@@ -115,6 +118,7 @@ class _ControlledPageState extends State<ControlledPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   _StatusCard(controller: controller),
+                  _RunningHostCard(controller: controller),
                   const SizedBox(height: 12),
                   _buildSignalingCard(context),
                   const SizedBox(height: 16),
@@ -598,6 +602,142 @@ class _ControlledPageState extends State<ControlledPage> {
             onPressed: () => Clipboard.setData(ClipboardData(text: value)),
           ),
       ],
+    );
+  }
+}
+
+
+/// 「本机已有一个被控端在运行」：**先给事实，再给动作**。
+///
+/// 为什么它必须存在：进程在跑、界面却显示"未启动"时，用户能做的只有去任务管理器里翻。
+/// 而这个进程往往正是上一次桌面端留下的孤儿（没有窗口、没有托盘、占着生产锁），
+/// 于是"再打开一次桌面端"只会得到一句"本机已有另一个被控端在运行"。
+///
+/// 两个动作的分工是确定的：
+///   * 「接管它」只在**能证明同版本同配置**时出现（接管要显示配对码，猜错就是伪造的凭证）；
+///   * 「停止它」总是出现，核对 PID + 创建时间之后才动手。
+class _RunningHostCard extends StatelessWidget {
+  const _RunningHostCard({required this.controller});
+
+  final ControlledSessionController controller;
+
+  static String _two(int value) => value.toString().padLeft(2, '0');
+
+  /// 「PID 7856 · 端口 7812 · 启动于 2026-12-02 09:02:11」——只写盘点真的拿到的字段，
+  /// 缺哪一项就不写哪一项（编一个"?"会让用户以为查到了但读不出来）。
+  static String factsLine(HostInstanceConflict host) {
+    final List<String> parts = <String>['PID ${host.pid}'];
+    final int port = host.record?.port ?? 0;
+    if (port > 0) {
+      parts.add('端口 $port');
+    }
+    final DateTime? started = host.startedAt;
+    if (started != null) {
+      parts.add(
+        '启动于 ${started.year}-${_two(started.month)}-${_two(started.day)} '
+        '${_two(started.hour)}:${_two(started.minute)}:${_two(started.second)}',
+      );
+    }
+    return parts.join(' · ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ControlledPhase phase = controller.phase;
+    final HostInstanceConflict? host = controller.runningHost;
+    // 只在"本界面没有自己的宿主"时画这张卡：自己有被控在跑时状态卡已经说明了它，
+    // 两张卡同时描述一个进程会让用户以为本机有两个。
+    if (host == null ||
+        (phase != ControlledPhase.idle && phase != ControlledPhase.failed)) {
+      return const SizedBox.shrink();
+    }
+    final ThemeData theme = Theme.of(context);
+    final bool adoptable = host.kind == HostConflictKind.adoptable;
+    final bool orphan = host.kind == HostConflictKind.orphan;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Card(
+        key: const Key('controlledRunningHostCard'),
+        color: theme.colorScheme.secondaryContainer,
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Icon(Icons.dns, color: theme.colorScheme.onSecondaryContainer),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      '本机已有一个被控端在运行',
+                      style: theme.textTheme.titleMedium
+                          ?.copyWith(color: theme.colorScheme.onSecondaryContainer),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                factsLine(host),
+                key: const Key('controlledRunningHostFacts'),
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                host.description,
+                key: const Key('controlledRunningHostStatus'),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                orphan
+                    ? '它没有主人：启动它的那个程序已经退出，而它没有父进程绑定，不会自己收工。'
+                    : adoptable
+                        ? '它与当前设置一致：可以接管（不新起进程，直接把它交给这个界面）。'
+                        : '它与当前设置不一致（或本机没设配对码），接管会显示一个错的配对码，所以只能停止它。',
+                style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  if (adoptable)
+                    FilledButton.icon(
+                      key: const Key('controlledAdoptRunningButton'),
+                      icon: const Icon(Icons.link),
+                      label: const Text('接管它'),
+                      onPressed: controller.hasPairCode && !controller.inventoryBusy
+                          ? () => unawaited(controller.adoptRunningHost())
+                          : null,
+                    ),
+                  FilledButton.icon(
+                    key: const Key('controlledStopRunningButton'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: theme.colorScheme.error,
+                      foregroundColor: theme.colorScheme.onError,
+                    ),
+                    icon: const Icon(Icons.stop_circle),
+                    label: const Text('停止它'),
+                    onPressed: controller.inventoryBusy
+                        ? null
+                        : () => unawaited(controller.stopRunningHost()),
+                  ),
+                  TextButton.icon(
+                    key: const Key('controlledRefreshRunningButton'),
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: const Text('重新检测'),
+                    onPressed: controller.inventoryBusy
+                        ? null
+                        : () => unawaited(controller.refreshInventory()),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

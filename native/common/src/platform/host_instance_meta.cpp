@@ -105,6 +105,9 @@ std::string FormatHostInstanceOwner(const HostInstanceOwner& owner) {
   text += Field("schema", kSchemaVersion);
   text += Field("profile", owner.profile);
   text += Field("pid", std::to_string(owner.pid));
+  // 生命周期归属：0 = 手工起的（没有 --parent-pid）。桌面壳据此判"孤儿"，
+  // 缺这一行的旧记录解析出来也是 0，判定自然退化成"没有绑定"。
+  text += Field("parent_pid", std::to_string(owner.parent_pid));
   text += Field("start_time", std::to_string(owner.start_time));
   text += Field("scope_key", owner.scope_key);
   text += Field("exe", owner.exe_path);
@@ -144,6 +147,8 @@ bool ParseHostInstanceOwner(const std::string& text, HostInstanceOwner* owner) {
       parsed.profile = value;
     } else if (key == "pid") {
       parsed.pid = std::atoi(value.c_str());
+    } else if (key == "parent_pid") {
+      parsed.parent_pid = std::atoi(value.c_str());
     } else if (key == "start_time") {
       parsed.start_time = std::strtoull(value.c_str(), nullptr, 10);
     } else if (key == "scope_key") {
@@ -247,6 +252,7 @@ HostInstanceOwner MakeHostInstanceOwner(const HostInstanceRequest& request,
                                         std::uint64_t exe_mtime_ms) {
   HostInstanceOwner owner;
   owner.pid = pid;
+  owner.parent_pid = request.parent_pid;
   owner.start_time = start_time;
   owner.profile = HostProfileName(request.profile);
   owner.scope_key = scope_key;

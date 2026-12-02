@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
@@ -117,5 +119,52 @@ void main() {
     expect(valueOf(args, '--pair-code'), '310002');
     expect(valueOf(args, '--require-code'), '310002');
     expect(args, isNot(contains('--via-signaling')));
+  });
+
+  group('生命周期参数：宿主跟着桌面端死', () {
+    test('--parent-pid 走 describe 与 start 的同一条路（传本进程 PID）', () {
+      final Directory appDir = Directory.systemTemp.createTempSync('nycdesk_launch_');
+      addTearDown(() => appDir.deleteSync(recursive: true));
+      final File exe = File('${appDir.path}${Platform.pathSeparator}nycdesk_host.exe')
+        ..writeAsBytesSync(<int>[1, 2, 3]);
+      final ProcessControlledHostLauncher launcher = ProcessControlledHostLauncher(
+        appDirectory: appDir.path,
+        environment: <String, String>{'NYCDESK_HOST_EXE': exe.path},
+        settings: () => const ControlledSettings(),
+        currentPid: () => 4242,
+      );
+      final HostLaunchDescriptor? plan = launcher.describe(pairCode: '310002');
+      expect(plan, isNotNull);
+      expect(valueOf(plan!.arguments, kHostParentPidFlag), '4242');
+      expect(plan.arguments.first, '--serve');
+    });
+
+    test('摘要只覆盖配置参数：换一个父 PID 不能改变摘要（否则永远无法接管）', () {
+      const List<String> config = <String>['--serve', '--listen', '0.0.0.0:7812'];
+      const HostLaunchDescriptor first = HostLaunchDescriptor(
+        executable: 'x',
+        arguments: <String>['--serve', '--listen', '0.0.0.0:7812', '--parent-pid', '100'],
+      );
+      const HostLaunchDescriptor second = HostLaunchDescriptor(
+        executable: 'x',
+        arguments: <String>['--serve', '--listen', '0.0.0.0:7812', '--parent-pid', '200'],
+      );
+      const HostLaunchDescriptor legacy = HostLaunchDescriptor(
+        executable: 'x',
+        arguments: config,
+      );
+      expect(first.argumentsDigest, second.argumentsDigest);
+      // 旧版本（没有 --parent-pid）留下的记录仍要能被判成"同配置"：
+      // 否则老孤儿的处置路径会退化成"版本不符"，而不是"孤儿"。
+      expect(legacy.argumentsDigest, first.argumentsDigest);
+      expect(configurationArguments(first.arguments), config);
+
+      // 配置本身变了，摘要必须跟着变（剔除不能顺手把别的参数也吃掉）。
+      const HostLaunchDescriptor other = HostLaunchDescriptor(
+        executable: 'x',
+        arguments: <String>['--serve', '--listen', '0.0.0.0:7813', '--parent-pid', '100'],
+      );
+      expect(other.argumentsDigest, isNot(first.argumentsDigest));
+    });
   });
 }

@@ -23,6 +23,7 @@ class RunningHostProcess {
     this.commandLine = '',
     this.exePath,
     this.usesDefaultIdentity = true,
+    this.parentPid = 0,
   });
 
   final int pid;
@@ -33,12 +34,33 @@ class RunningHostProcess {
   final String commandLine;
   final String? exePath;
 
+  /// 创建它的那个进程（CIM 的 ParentProcessId）。0 = 系统没报（或不是 Windows）。
+  /// 它只用来回答一个问题：**还有没有人对这个宿主负责**（见 [HostConflictKind.orphan]）。
+  /// 注意 Windows 不会在父进程退出后清掉这个字段，所以它只是线索，不是事实：
+  /// 真正的判据是"这个 PID 现在还活着吗"。
+  final int parentPid;
+
   /// 是否会用本机默认的设备身份（= 会和我们要起的宿主抢同一条注册）。
   final bool usesDefaultIdentity;
 
   /// 新版本测试台自报的档位。旧版本没有这个参数，只能靠命令行其余特征判断。
   bool get declaresTestProfile =>
       commandLine.contains('--profile test') || commandLine.contains('--profile=test');
+
+  /// 进程启动时刻（本地时区）；拿不到或不合理时 null —— 界面上宁可空着，也不要编一个。
+  DateTime? get startedAt {
+    final int? ticks = startFileTime;
+    if (ticks == null || ticks <= 0) {
+      return null;
+    }
+    // FILETIME 是 100ns 自 1601-01-01 的计数；两边都是 Windows 口径，换算只此一处。
+    const int epochDeltaMs = 11644473600000;
+    final int milliseconds = ticks ~/ 10000 - epochDeltaMs;
+    if (milliseconds <= 0) {
+      return null;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(milliseconds, isUtc: true).toLocal();
+  }
 
   @override
   String toString() => 'PID $pid';
@@ -72,9 +94,14 @@ class HostInstanceRecord {
     required this.exeMtimeMs,
     required this.port,
     required this.argsSha256,
+    this.parentPid = 0,
   });
 
   final int pid;
+
+  /// 宿主自报的"起我的那个进程"（`--parent-pid`）。0 = 没有生命周期绑定：
+  /// 命令行手工起的，或 2026-12-02 之前没有这一位的旧版本记录。
+  final int parentPid;
   final int startFileTime;
   final String profile;
   final String scopeKey;
@@ -85,6 +112,10 @@ class HostInstanceRecord {
   final String argsSha256;
 
   bool get isTest => profile == 'test';
+
+  /// 记录里有没有"谁起的我"这一位。没有绑定的宿主不会随任何人退出 —— 它要么是用户
+  /// 手工起的，要么就是上一次留下、再也没人管的那种。
+  bool get hasParentBinding => parentPid > 0;
 }
 
 /// 解析一份锁记录；损坏 / 版本不认识都返回 null（不猜）。
@@ -116,6 +147,7 @@ HostInstanceRecord? parseHostInstanceRecord(String text) {
     exeMtimeMs: int.tryParse(fields['exe_mtime'] ?? '') ?? 0,
     port: int.tryParse(fields['port'] ?? '') ?? 0,
     argsSha256: fields['args_sha256'] ?? '',
+    parentPid: int.tryParse(fields['parent_pid'] ?? '') ?? 0,
   );
 }
 
@@ -129,6 +161,14 @@ enum HostConflictKind {
   /// 旧版本 / 没有锁记录的宿主：身份不明，只能一键重起。
   unmanaged,
 
+  /// 孤儿：进程确实在跑、也确实占着锁，但**没有主人**——起它的那个进程已经没了，
+  /// 而它又不是被 `--parent-pid` 绑着的那种（不会自己退出）。
+  ///
+  /// 这是 2026-12-02 那个"桌面端没运行、却有个没界面的宿主占着生产锁"的现场。
+  /// 与 [mismatched] 分开，是因为对用户来说出路不同：mismatched 还能"停止并重新启动"，
+  /// 孤儿则是"它本来就不该还在"——界面直接给「停止它」。
+  orphan,
+
   /// 测试档位：与本机身份无关，不影响启动；提示一句并提供一键停止。
   testProcess,
 }
@@ -139,11 +179,15 @@ class HostInstanceConflict {
     required this.kind,
     required this.pid,
     this.record,
+    this.startedAt,
   });
 
   final HostConflictKind kind;
   final int pid;
   final HostInstanceRecord? record;
+
+  /// 进程启动时刻（界面上的"启动于 z"）。null = 盘点没拿到，界面就不显示这一格。
+  final DateTime? startedAt;
 
   /// 界面上一句话。红字只在"自动处理也失败"时出现，所以这里的文案是**陈述 + 出路**，
   /// 不是"请你去任务管理器里杀掉它"。
@@ -155,6 +199,9 @@ class HostInstanceConflict {
         return '已有一个被控端在运行（PID $pid），但版本或配置与当前设置不一致';
       case HostConflictKind.unmanaged:
         return '已有一个被控端在运行（PID $pid，没有实例记录，可能是旧版本或别的测试留下的）';
+      case HostConflictKind.orphan:
+        return '被控端在运行（PID $pid）但没有主人：启动它的那个程序已经不在了，'
+            '它不会自己退出，也没有窗口能操作它';
       case HostConflictKind.testProcess:
         return '检测到测试进程（PID $pid）：它使用独立的测试身份，不会与本机冲突';
     }
@@ -211,10 +258,29 @@ class HostInstanceSources {
   const HostInstanceSources({
     required this.processes,
     required this.records,
+    this.liveProcessIds,
   });
 
   final List<RunningHostProcess> processes;
   final List<HostInstanceRecord> records;
+
+  /// 已被证实还活着的 PID（宿主自己 + 它们的主人）。null = **没查**：
+  /// 查不动的时候不允许下"孤儿"这种断言——那会给出一个指向健康宿主的「停止它」。
+  final Set<int>? liveProcessIds;
+}
+
+/// 主人还在不在。判据只有两条，且都只在**有证据**时成立：
+///   * 连"谁起的"都说不出来（0）→ 没有主人；
+///   * 说了但那个 PID 不在已证实活着的集合里 → 主人已经没了。
+/// 没查过（null）一律当"还在"，宁可漏判一个孤儿，也不要误标一个正在被别的实例使用的宿主。
+bool _ownerGone(int ownerPid, Set<int>? liveProcessIds) {
+  if (liveProcessIds == null) {
+    return false;
+  }
+  if (ownerPid <= 0) {
+    return true;
+  }
+  return !liveProcessIds.contains(ownerPid);
 }
 
 /// 把"进程 + 锁记录"折算成冲突清单（纯函数，单测钉住每一类判定）。
@@ -246,11 +312,24 @@ HostInstanceSurvey classifyHostInstances(
       ));
       continue;
     }
+    // 孤儿判定要在"能不能接管"之前：一个没人管的宿主即使参数一模一样也不该被静默接管，
+    // 否则下一个版本的界面又把它当成"自己起的那一个"，而它永远不会随界面退出。
+    final int owner = record.hasParentBinding ? record.parentPid : process.parentPid;
+    if (_ownerGone(owner, sources.liveProcessIds)) {
+      builder.blocking.add(HostInstanceConflict(
+        kind: HostConflictKind.orphan,
+        pid: record.pid,
+        record: record,
+        startedAt: process.startedAt,
+      ));
+      continue;
+    }
     if (_isAdoptable(record, expected, expectedStat)) {
       builder.adoptable = HostInstanceConflict(
         kind: HostConflictKind.adoptable,
         pid: record.pid,
         record: record,
+        startedAt: process.startedAt,
       );
       continue;
     }
@@ -258,6 +337,7 @@ HostInstanceSurvey classifyHostInstances(
       kind: HostConflictKind.mismatched,
       pid: record.pid,
       record: record,
+      startedAt: process.startedAt,
     ));
   }
 
@@ -277,8 +357,11 @@ HostInstanceSurvey classifyHostInstances(
       continue;
     }
     builder.blocking.add(HostInstanceConflict(
-      kind: HostConflictKind.unmanaged,
+      kind: _ownerGone(process.parentPid, sources.liveProcessIds)
+          ? HostConflictKind.orphan
+          : HostConflictKind.unmanaged,
       pid: process.pid,
+      startedAt: process.startedAt,
     ));
   }
   return builder.build();
@@ -398,10 +481,77 @@ Future<HostInstanceSurvey> surveyHostInstances({
     }
   }
   return classifyHostInstances(
-    HostInstanceSources(processes: processes, records: records),
+    HostInstanceSources(
+      processes: processes,
+      records: records,
+      liveProcessIds: await _ownersAlive(processes, records, run: run),
+    ),
     expected: expected,
     expectedStat: expectedStat,
   );
+}
+
+/// 逐个确认"谁起的这个宿主"还活着。
+///
+/// 为什么单独查一次而不是塞进那条 CIM 查询：宿主通常只有 0~1 个，要查的主人也就一两个，
+/// 一次 `tasklist` 比把全机几百个进程拉回来便宜得多。任何一次查不动就返回 null
+/// （= 不知道），绝不用"查不到"当"已经死了"——那会给用户一个指向健康宿主的「停止它」。
+Future<Set<int>?> _ownersAlive(
+  List<RunningHostProcess> processes,
+  List<HostInstanceRecord> records, {
+  Future<ProcessResult> Function(String executable, List<String> arguments)? run,
+}) async {
+  if (processes.isEmpty) {
+    return const <int>{};
+  }
+  // 宿主自己按定义还活着（它就在这次的进程清单里）。
+  final Set<int> alive = <int>{for (final RunningHostProcess process in processes) process.pid};
+  final Set<int> owners = <int>{
+    for (final HostInstanceRecord record in records)
+      if (record.hasParentBinding) record.parentPid,
+    for (final RunningHostProcess process in processes)
+      if (process.parentPid > 0) process.parentPid,
+  };
+  for (final int owner in owners) {
+    if (alive.contains(owner)) {
+      continue;
+    }
+    final bool? found = await isProcessAlive(owner, run: run);
+    if (found == null) {
+      return null;
+    }
+    if (found) {
+      alive.add(owner);
+    }
+  }
+  return alive;
+}
+
+/// 这个 PID 现在还活着吗？null = 查不动（没有 tasklist / 调用失败），与"已经没了"分开。
+///
+/// 只看**输出里有没有这个 PID**，不看本地化的 INFO 文案：中文 Windows 上
+/// "没有运行的任务..." 与英文完全不同，按文案判会静默变成"永远活着"。
+Future<bool?> isProcessAlive(
+  int pid, {
+  Future<ProcessResult> Function(String executable, List<String> arguments)? run,
+}) async {
+  if (pid <= 0 || !Platform.isWindows) {
+    return null;
+  }
+  final Future<ProcessResult> Function(String, List<String>) exec = run ??
+      (String executable, List<String> arguments) => Process.run(executable, arguments);
+  try {
+    final ProcessResult result = await exec('tasklist', <String>[
+      '/FI',
+      'PID eq $pid',
+      '/FO',
+      'CSV',
+      '/NH',
+    ]);
+    return '${result.stdout}'.contains(',"$pid",');
+  } on Object {
+    return null;
+  }
 }
 
 /// 列出本机正在运行的 `nycdesk_host.exe`（含命令行与创建时间）。起宿主前调用。
@@ -437,15 +587,19 @@ Future<List<RunningHostProcess>> findRunningHostProcesses({
       }
       final int? start = int.tryParse(parts[1].trim());
       final String exePath = parts[2].trim();
-      // 命令行里可能出现 '|'：把第 4 段之后原样拼回去，别把它截断。
+      // 父进程是"还有没有人管它"的线索（判据见 _ownerGone）。老版本脚本没有这一段时
+      // 解析成 0，判定自然退化成"说不出主人"，不会凭空造一个 PID 出来。
+      final int parentPid = parts.length > 3 ? (int.tryParse(parts[3].trim()) ?? 0) : 0;
+      // 命令行里可能出现 '|'：把第 5 段之后原样拼回去，别把它截断。
       final String commandLine =
-          parts.length > 4 ? parts.sublist(3).join('|') : (parts.length == 4 ? parts[3] : '');
+          parts.length > 5 ? parts.sublist(4).join('|') : (parts.length == 5 ? parts[4] : '');
       found.add(RunningHostProcess(
         pid: pid,
         startFileTime: start,
         exePath: exePath.isEmpty ? null : exePath,
         commandLine: commandLine,
         usesDefaultIdentity: hostCommandUsesDefaultIdentity(commandLine),
+        parentPid: parentPid,
       ));
     }
     return found;
@@ -519,14 +673,14 @@ Future<bool> stopHostProcess(
   }
 }
 
-/// 输出 `PID|创建时间|镜像路径|命令行` 一行一条；没有匹配时输出为空。
+/// 输出 `PID|创建时间|镜像路径|父 PID|命令行` 一行一条；没有匹配时输出为空。
 ///
 /// 用 raw string：PowerShell 的 `$_` 在普通 Dart 字符串里会被当成插值。
 const String _queryScript = r'''
 Get-CimInstance Win32_Process -Filter "Name='nycdesk_host.exe'" | ForEach-Object {
   $created = ''
   if ($_.CreationDate -ne $null) { $created = $_.CreationDate.ToFileTimeUtc() }
-  "$($_.ProcessId)|$created|$($_.ExecutablePath)|$($_.CommandLine)"
+  "$($_.ProcessId)|$created|$($_.ExecutablePath)|$($_.ParentProcessId)|$($_.CommandLine)"
 }
 ''';
 

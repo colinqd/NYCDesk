@@ -189,6 +189,8 @@ add_library(nycdesk_win_media STATIC
   session_control_win.cpp
   # 宿主单实例：命名互斥 + 元数据记录 + 进程核对（OS API，判定在 common/桌面壳）。
   host_instance_win.cpp
+  # 生命周期归属：桌面壳退出后宿主自己收工（等父进程句柄，判定在 native/host/main.cpp）。
+  parent_watch_win.cpp
   capture_wgc.cpp
   capture_dxgi.cpp
   # 降规格的 Windows 实现（GDI StretchDIBits）：平台层只做光栅化，尺寸决策在 common/

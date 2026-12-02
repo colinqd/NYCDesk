@@ -16,6 +16,8 @@ namespace {
 
 using nycdesk::platform::FormatHostInstanceOwner;
 using nycdesk::platform::HostInstanceArgumentsDigest;
+using nycdesk::platform::HostInstanceRequest;
+using nycdesk::platform::MakeHostInstanceOwner;
 using nycdesk::platform::HostInstanceLockName;
 using nycdesk::platform::HostInstanceMetadataFileName;
 using nycdesk::platform::HostInstanceOwner;
@@ -26,6 +28,8 @@ using nycdesk::platform::ParseHostInstanceOwner;
 HostInstanceOwner MakeOwner() {
   HostInstanceOwner owner;
   owner.pid = 4321;
+  // 生命周期归属：桌面壳起的宿主带着它的 PID，手工起的没有（0）。
+  owner.parent_pid = 9876;
   owner.start_time = 133456789012345678ULL;
   owner.profile = "prod";
   owner.scope_key = HostInstanceScopeKey("prod|C:\\Users\\u\\AppData\\Local\\NYCDesk\\identity");
@@ -60,6 +64,7 @@ TEST(host_instance_metadata_round_trips_all_identity_fields) {
   HostInstanceOwner parsed;
   CHECK(ParseHostInstanceOwner(text, &parsed));
   CHECK(parsed.pid == owner.pid);
+  CHECK(parsed.parent_pid == owner.parent_pid);
   CHECK(parsed.start_time == owner.start_time);
   CHECK(parsed.profile == "prod");
   CHECK(parsed.scope_key == owner.scope_key);
@@ -91,6 +96,28 @@ TEST(host_instance_metadata_rejects_what_cannot_be_trusted) {
   }
   CHECK(ParseHostInstanceOwner(crlf, &parsed));
   CHECK(parsed.pid == owner.pid);
+}
+
+TEST(host_instance_metadata_parent_pid_is_optional) {
+  // 2026-12-02 之前的记录没有这一行：解析出来必须是 0（"没有生命周期绑定"），
+  // 这样桌面壳按孤儿去判，而不是把整份记录当成损坏丢掉。
+  HostInstanceOwner parsed;
+  CHECK(ParseHostInstanceOwner("schema=1\nprofile=prod\npid=4321\nport=7812\n", &parsed));
+  CHECK(parsed.parent_pid == 0);
+
+  // 手工起的宿主（没有 --parent-pid）写下来也是 0，与旧记录同形；
+  // 桌面壳起的宿主带着它的 PID，孤儿判定才有依据。
+  HostInstanceRequest request;
+  request.profile = HostProfile::kProduction;
+  request.scope = "prod|C:\\id";
+  request.exe_path = "C:\\pkg\\nycdesk_host.exe";
+  request.port = 7812;
+  const std::string scope_key = HostInstanceScopeKey(request.scope);
+  CHECK(MakeHostInstanceOwner(request, scope_key, 11, 0, 0, 0).parent_pid == 0);
+  request.parent_pid = 4242;
+  const HostInstanceOwner managed = MakeHostInstanceOwner(request, scope_key, 11, 0, 0, 0);
+  CHECK(managed.parent_pid == 4242);
+  CHECK(FormatHostInstanceOwner(managed).find("parent_pid=4242\n") != std::string::npos);
 }
 
 TEST(host_instance_metadata_carries_no_credential_fields) {

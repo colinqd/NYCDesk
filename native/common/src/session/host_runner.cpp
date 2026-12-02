@@ -2615,6 +2615,16 @@ Status RunHost(const HostConfig& config) {
     announce_camera_list();
   }
   while (config.max_messages == 0 || handled < config.max_messages) {
+    if (config.stop_requested != nullptr && config.stop_requested->load()) {
+      // 外部要求停（桌面壳退出 → 父进程看门狗置位）。**不能**在这里 _exit：
+      // 放键（release_all）、关通道、会话日志都得照常走完 —— 强杀会把按下的键留在
+      // 本机（远端松手的那条 keyup 不会再来了），也会让上层丢掉"这条会话怎么结束的"。
+      release_all("父进程退出", input::ReleaseReason::SessionClosed);
+      finish_input_stats();
+      print_video_stats();
+      emit_session_done(nullptr);
+      return Status::Ok;
+    }
     (void)session.Pump();
     pump_video();
     if (viewport_ack_pending) {

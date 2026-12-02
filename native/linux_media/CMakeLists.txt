@@ -247,6 +247,8 @@ if(NYCDESK_LINUX_CAPTURE)
     device_identity_linux.cpp
     # 宿主单实例（flock + 记录 + 进程核对）：与 Windows 版同一套语义。
     host_instance_linux.cpp
+    # 生命周期归属（父进程消失 → 宿主收工）：Windows 是等句柄，这里是轮询 /proc 的创建时刻。
+    parent_watch_linux.cpp
     # 本用户标准目录（下载目录）：文件互传的默认落盘位置。
     user_dirs_linux.cpp
   )
