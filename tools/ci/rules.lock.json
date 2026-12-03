@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "06979a58380a380e",
-          "value": 14998,
-          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+          "digest": "6751fca908b38c66",
+          "value": 15254,
+          "why": "dup 基线随合并后的实测刷新（Android 连接串 + 桌面服务器簿新增测试）"
         },
         "abs_headroom": {
-          "digest": "d2e655334ee2e484",
-          "value": 868,
-          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+          "digest": "15a26c6fa5151c71",
+          "value": 386,
+          "why": "dup 基线随合并后的实测刷新（Android 连接串 + 桌面服务器簿新增测试）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "f6b425de5ed3574a",
-          "value": 14130,
-          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+          "digest": "f6af135361fa39be",
+          "value": 14868,
+          "why": "dup 基线随合并后的实测刷新（Android 连接串 + 桌面服务器簿新增测试）"
         },
         "files": {
-          "digest": "316c0f93c7fe1258",
-          "value": 661,
-          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+          "digest": "a4c6af0cb6f02dff",
+          "value": 680,
+          "why": "dup 基线随合并后的实测刷新（Android 连接串 + 桌面服务器簿新增测试）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "a8a30e5a94336995",
-          "value": "5af9b43125b9ecb56b074b6df54a34b126ed299f6c8c7c33761832519c7fcead",
-          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+          "digest": "40cae80e14f65d3f",
+          "value": "dbe09d81b3767c377f0c9da5c40c0ec4ea27aa41d3becf8d55b9d079a4fdc5bb",
+          "why": "dup 基线随合并后的实测刷新（Android 连接串 + 桌面服务器簿新增测试）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "d518e210ee038489",
-          "value": 999864,
-          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+          "digest": "7dcf74cf4efc7f59",
+          "value": 1016935,
+          "why": "dup 基线随合并后的实测刷新（Android 连接串 + 桌面服务器簿新增测试）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
