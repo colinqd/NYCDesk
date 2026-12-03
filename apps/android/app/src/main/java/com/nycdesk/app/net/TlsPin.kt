@@ -51,6 +51,36 @@ object TlsPin {
     fun issuerPinOf(chain: Array<out Certificate>?): String? =
         runCatching { issuerOf(chain).publicKey.encoded }.getOrNull()?.let { spkiPin(it) }
 
+    /**
+     * 「这台服务器是谁」——TOFU 记录与握手校验共用的一次判定。
+     *
+     * 链上有签发 CA 就用 CA（续期换叶子对客户端零动作，见 [issuerOf] 的说明）；
+     * **只有一张自签证书**时用叶子：自建服务器（方案 §P3）最常见的形态就是一张 pem，
+     * 它没有中间 CA，此时叶子**就是**自己的签发者，拒绝它是把「一个人也能起服务器」这条
+     * 路堵死。判据是「subject == issuer 且自己的签名能验过」，不是「链短就凑合」——
+     * 一张由别人签发却只发了叶子的证书仍然报 `TLS_CHAIN_INCOMPLETE`（那是部署漏发了链，
+     * 退回比叶子等于把「缺链」洗成「换身份」）。
+     */
+    internal fun identityOf(chain: Array<out Certificate>?): X509Certificate {
+        val certificates = chain ?: throw CertificateException("TLS_CHAIN_INCOMPLETE: 服务端未提供证书链")
+        if (certificates.size >= 2) return issuerOf(certificates)
+        val leaf = certificates.firstOrNull() as? X509Certificate
+            ?: throw CertificateException("TLS_CHAIN_INCOMPLETE: 链首不是 X.509 证书")
+        val selfSigned = leaf.subjectDN == leaf.issuerDN &&
+            runCatching { leaf.verify(leaf.publicKey) }.isSuccess
+        if (!selfSigned) {
+            throw CertificateException(
+                "TLS_CHAIN_INCOMPLETE: 服务端只发了叶子证书（${leaf.subjectDN}），" +
+                    "它由 ${leaf.issuerDN} 签发，而这张签发 CA 没有随链发出来",
+            )
+        }
+        return leaf
+    }
+
+    /** 对端的身份指纹（见 [identityOf]）。取不到时返回 null（展示用，不参与判定）。 */
+    fun identityPinOf(chain: Array<out Certificate>?): String? =
+        runCatching { identityOf(chain).publicKey.encoded }.getOrNull()?.let { spkiPin(it) }
+
     /** 从证书链取叶子 SPKI pin（会话通道/自签身份用；叶子的身份本来就在链首）。 */
     fun pinOf(chain: Array<out Certificate>?): String? =
         chain?.firstOrNull()?.publicKey?.encoded?.let { spkiPin(it) }
@@ -87,16 +117,66 @@ object TlsPin {
     }
 
     /**
-     * 构造**pin 锚定**的 TrustManager：链首叶子必须由「SPKI pin 命中给定集合」的 CA 签发。
+     * 构造**pin 锚定**的 TrustManager：链首叶子必须由「SPKI pin 命中给定集合」的身份签发。
      *
-     * pins 来自验签通过的 manifest（1..4 条，支持轮换期新旧并存）。空集合直接抛异常：
-     * 没有身份就不该连——那正是"静默接受任意证书"的入口。
+     * pins 来自验签通过的 manifest（1..4 条，支持轮换期新旧并存）或用户显式填写。
+     * 空集合直接抛异常：没有身份就不该连——那正是"静默接受任意证书"的入口。
+     * （留空想连的用户走 [tofuTrustManagers]，由方案 §P0 明确成「首次信任」，不是这里。）
      */
     fun trustManagers(pins: List<String>): Array<TrustManager> {
         require(pins.isNotEmpty()) { "TLS pin 不能为空：没有身份固定就不该连（来源：签名 manifest）" }
         val expected = pins.map { normalizePin(it) }.toSet()
         return arrayOf(PinAnchorTrustManager(expected))
     }
+
+    /**
+     * **首次信任（TOFU）**的 TrustManager（方案 §P0）。
+     *
+     * 与 [trustManagers] 的区别只有一条：没有记录时**接受并记下**，而不是拒绝。
+     * 有记录却对不上时抛 [TlsIdentityChangedException] —— 它不是"失败到底"，
+     * 而是"把新旧指纹交给界面出提示、用户点一下就能继续"的信号。
+     *
+     * [onAccept] 在服务端身份**每次都验过之后**调用（含首次与一致时）：调用方据此
+     * 落盘「第一次见到」的记录，并在一致时刷新记录所属端点（比如同一 CA 换了新叶子）。
+     * 调用发生在握手线程上，实现必须是线程安全的。
+     */
+    fun tofuTrustManagers(
+        addr: String,
+        knownPin: String?,
+        onAccept: (String) -> Unit,
+    ): Array<TrustManager> = arrayOf(object : X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+            val certificates = chain ?: throw CertificateException("TLS_CHAIN_INCOMPLETE: 服务端未提供证书链")
+            val identity = identityOf(certificates)
+            // 跳过链校验之后没有任何一方还在检查有效期，只能自己判（与 PinAnchorTrustManager 同口径）。
+            checkValidity(certificates[0] as X509Certificate, identity)
+            val presented = spkiPin(identity.publicKey.encoded)
+            when (TofuStore.decide(knownPin, presented).verdict) {
+                TofuStore.Verdict.CHANGED ->
+                    throw TlsIdentityChangedException(addr, normalizePin(knownPin), presented)
+                TofuStore.Verdict.FIRST_USE, TofuStore.Verdict.MATCH -> onAccept(presented)
+            }
+        }
+    })
+
+    /** 有效期检查（网龄越界的证书在两个 Manager 里的处置必须一致）。 */
+    private fun checkValidity(leaf: X509Certificate, identity: X509Certificate) {
+        try {
+            leaf.checkValidity()
+            if (identity !== leaf) identity.checkValidity()
+        } catch (e: CertificateExpiredException) {
+            throw CertificateException("TLS_CERT_EXPIRED: ${e.message}")
+        } catch (e: CertificateNotYetValidException) {
+            throw CertificateException("TLS_CERT_NOT_YET_VALID: ${e.message}")
+        }
+    }
+
+    /** 两个 pin 是否相同（定长逐字节异或，供 [TofuStore] 与下面的 Manager 共用一份）。 */
+    fun samePin(a: String, b: String): Boolean = constantTimeEquals(a.lowercase(), b.lowercase())
 
     /**
      * **仅 pin** 的 TrustManager：不校验证书链，只要求叶子 SPKI pin 与期望值逐字节相同。
@@ -151,24 +231,44 @@ object TlsPin {
 
         override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
             val certificates = chain ?: throw CertificateException("TLS_CHAIN_INCOMPLETE: 服务端未提供证书链")
-            val issuer = issuerOf(certificates)
-            val leaf = certificates[0] as X509Certificate
-            try {
-                leaf.checkValidity()
-                issuer.checkValidity()
-            } catch (e: CertificateExpiredException) {
-                throw CertificateException("TLS_CERT_EXPIRED: ${e.message}")
-            } catch (e: CertificateNotYetValidException) {
-                throw CertificateException("TLS_CERT_NOT_YET_VALID: ${e.message}")
-            }
-            val actual = spkiPin(issuer.publicKey.encoded)
-            val matched = expectedPins.any { constantTimeEquals(actual, it) }
-            if (!matched) {
-                throw CertificateException(
-                    "TLS_PIN_MISMATCH: 对端签发 CA 的 spki=$actual 不在 manifest 的 " +
-                        "${expectedPins.size} 条 pin 里",
-                )
+            val identity = identityOf(certificates)
+            checkValidity(certificates[0] as X509Certificate, identity)
+            val actual = spkiPin(identity.publicKey.encoded)
+            if (expectedPins.none { samePin(actual, it) }) {
+                // 文案必须把**服务器给的**和**你配置的**并排列出来（方案 §P0「错误文案带指纹前缀」）：
+                // 只说「pin 不一致」时，用户无法判断是自己填错了还是服务器换了证书。
+                throw TlsPinMismatchException(expectedPins.toList(), actual)
             }
         }
     }
 }
+
+/**
+ * 服务端出示的身份与**你配置的** pin 对不上（显式 pin / 签名 manifest 两条路）。
+ *
+ * 带上两侧的完整值：界面显示前缀（16 位，够认清），日志里能拿到完整 64 位去和
+ * `openssl ... | sha256` 对账。只把值塞进 message 字符串会让调用方没法分开取用。
+ */
+class TlsPinMismatchException(val expected: List<String>, val actual: String) :
+    CertificateException(
+        "TLS_PIN_MISMATCH: 服务器给的是 ${TofuStore.prefix(actual, PREFIX_DIGITS)}，" +
+            "你配置的是 ${expected.joinToString("、") { TofuStore.prefix(it, PREFIX_DIGITS) }}",
+    ) {
+    companion object {
+        /** 界面里可读的前缀长度：8 位太短（两台服务器可能撞前 8 位吗？不会，但 16 位更好核对），64 位太长读不完。 */
+        const val PREFIX_DIGITS = 16
+    }
+}
+
+/**
+ * 服务端身份**变了**（TOFU）：上次是 [knownPin]，这次是 [presentedPin]。
+ *
+ * 单独一个类型而不是复用 `TLS_PIN_MISMATCH`：两者的处置动作相反 ——
+ * pin 不匹配是「你配置的值不对，去改配置」，身份变化是「服务器换证书了，点一下继续就行」。
+ * 混成一种，界面就只能给出一句两边都不适用的话（NYCD-34 那类"安全错误被洗成超时"的近亲）。
+ */
+class TlsIdentityChangedException(val addr: String, val knownPin: String, val presentedPin: String) :
+    CertificateException(
+        "TLS_IDENTITY_CHANGED: $addr 的身份变了（上次 ${TofuStore.prefix(knownPin)}，" +
+            "这次 ${TofuStore.prefix(presentedPin)}）",
+    )
