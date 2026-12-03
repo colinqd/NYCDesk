@@ -77,16 +77,18 @@
   - 真机判据：按住左键拖窗口，中途停顿 10 s，窗口不松手；松手后 `input_stats` 的
     `release_all=0`。
 
-### 1.2 [P2] 生命周期出口共 6 条，其中 2 条跳过发送缓冲的 drain
+### 1.2 [P2] 生命周期出口共 6 条，其中 4 条跳过 drain 与 `{"host":"done"}` 摘要行
 
 - 证据：`native/common/src/session/host_runner.cpp:2680-2690`（stop_requested 直接 return）、
   `2822-2846`（echo 失败 / peer_bye / 通道关闭都直接 return）、`2849-2873`（只有"跑满
   `max_messages`"走 300 ms drain + `host done` 摘要行）。
 - 根因：drain 与摘要行是后来为"对端 Bye 前后最后一条消息别被 RST 冲掉"加的
   （`2849-2856` 的注释），但只补在了 break 出口上。
-- 影响：正常 Bye / 通道关闭这两条**最常见**的出口不 drain：最后的 `input_stats` 终值、
-  `session.done` 之外的行为都有概率被对端记成 `IoError`。排障时"最后一条消息丢了"与
-  "对端没发"分不开。
+- 影响：`return` 的 4 条（外部停、回声失败、**对端 Bye**、通道关闭）既不做 300 ms drain，
+  也不打 `{"host":"done","handled":…,"reached":…}` 摘要行。其中 **Bye 是最常见的正常结束**，
+  于是长稳脚本按 `host done` 统计"收到多少条/发出多少条"时，恰好漏掉最典型的那一类会话；
+  同时最后的 `input_stats` 终值有概率被对端记成 `IoError`（RST），排障时"最后一条消息丢了"
+  与"对端没发"分不开。
 - 修法：把 drain + 摘要行提到一个 `FinishSession(reason)` 里，六条出口统一调用；
   或者更省——在 `RunHost` 末尾（唯一 return 之前）统一做，用 `goto`-free 的 lambda。
 - 工作量：S
