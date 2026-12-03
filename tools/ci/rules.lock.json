@@ -1,5 +1,59 @@
 {
   "files": {
+    "tools/ci/dup_baseline.json": {
+      "keys": {
+        "abs_cap": {
+          "digest": "06979a58380a380e",
+          "value": 14998,
+          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+        },
+        "abs_headroom": {
+          "digest": "d2e655334ee2e484",
+          "value": 868,
+          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+        },
+        "drop_max": {
+          "digest": "44896b09365746b5",
+          "value": 0.2,
+          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+        },
+        "dup_tokens": {
+          "digest": "f6b425de5ed3574a",
+          "value": 14130,
+          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+        },
+        "files": {
+          "digest": "316c0f93c7fe1258",
+          "value": 661,
+          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+        },
+        "gate": {
+          "digest": "3418624665558924",
+          "value": "dup",
+          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+        },
+        "input_digest": {
+          "digest": "a8a30e5a94336995",
+          "value": "5af9b43125b9ecb56b074b6df54a34b126ed299f6c8c7c33761832519c7fcead",
+          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+        },
+        "note": {
+          "digest": "297d1771d4e1699a",
+          "value": "dup 棘轮基线（dupcheck.py 校验）。input_digest 与本次相同而数值不同 = 工具/口径变动，判红；代码变更后 digest 必然不同，由提交者跑 --update-baseline 显式刷新。本文件被 tools/ci/rules_guard.py 的锁机制覆盖（改它也要重签 rules.lock.json）。",
+          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+        },
+        "total_tokens": {
+          "digest": "d518e210ee038489",
+          "value": 999864,
+          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+        },
+        "yellow_headroom": {
+          "digest": "27badc983df1780b",
+          "value": 200,
+          "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
+        }
+      }
+    },
     "tools/ci/rules.toml": {
       "keys": {
         "authgate.allow": {
