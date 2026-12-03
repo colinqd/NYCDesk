@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "a292bf9394e38cbc",
-          "value": 15385,
-          "why": "配对码放宽后测试样板变化，dup 基线按实测刷新"
+          "digest": "8a7307473a7843dc",
+          "value": 15390,
+          "why": "锁状态用例改为独立观测（新增 shell32 链接与 SKIP 返回码），dup 基线按实测刷新"
         },
         "abs_headroom": {
-          "digest": "2c69bc9b34fb0800",
-          "value": 511,
-          "why": "配对码放宽后测试样板变化，dup 基线按实测刷新"
+          "digest": "4771bef2c04a34b5",
+          "value": 516,
+          "why": "锁状态用例改为独立观测（新增 shell32 链接与 SKIP 返回码），dup 基线按实测刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "54c24622d317ac75",
-          "value": "1ea3f8fbec120e7182368f298a71a2cb41f8c88fdf7ad7d8e7eff1ebde9b823e",
-          "why": "配对码放宽后测试样板变化，dup 基线按实测刷新"
+          "digest": "83978edab93b07ce",
+          "value": "29b08812209c8feb0998c894646d76c9cd9d14ae17840a822864340bef533fd2",
+          "why": "锁状态用例改为独立观测（新增 shell32 链接与 SKIP 返回码），dup 基线按实测刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "e36397a6e32fba2d",
-          "value": 1025652,
-          "why": "配对码放宽后测试样板变化，dup 基线按实测刷新"
+          "digest": "021a0cf3ec45af4e",
+          "value": 1025975,
+          "why": "锁状态用例改为独立观测（新增 shell32 链接与 SKIP 返回码），dup 基线按实测刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
