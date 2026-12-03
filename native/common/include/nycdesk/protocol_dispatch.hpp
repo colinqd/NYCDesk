@@ -105,16 +105,46 @@ inline bool IsErrorJson(const json::Value& root) noexcept {
          root.Find("message") != nullptr;
 }
 
-// bye 的判别。刻意做成**自足**的：不依赖「调用方先判 error / keyframe_request」这种
-// 顺序巧合（本文件已经因为共用键踩过三次：viewport_ack、keyframe_request、error）。
+// bye 的判别：**正面**判据 —— 键集合 ⊆ {code, reason}。
+//
+// 为什么必须是正面判据（2026-12-03，审查 3.1）：老写法是「有 code 或 reason，且不是
+// error / 不是 keyframe_request」，也就是把 bye 当成「前面所有分支都没认领」的兜底。
+// 于是**下一条带自由文本 reason 的新消息**（已经设计好的 cursor_fallback{baked, reason}
+// 就是那个形状）发给老对端时，老对端 phase=Closed + FireBoth(Bye)，一次功能消息把整条
+// 会话关掉 —— 等价于「升级一端就断线」。这条路在本文件里已经踩过三次（viewport_ack、
+// keyframe_request、error），每加一条消息都要记得插在 bye 之前，而这条隐式约定没有任何
+// 地方能强制。
+//
+// 正面判据不需要那个记性：bye 的 schema 只有 code / reason 两个可选字段
+// （protocol.toml 的 [session.bye.fields]），多出任何键的消息都不可能是 bye。
+// 对老对端完全向后兼容：envelope 里没有任何一条既有 bye 形状会因此改判。
+//
+// 仍然自足：不依赖调用方先判 error —— error 一定带 fatal / retry_after_ms / message
+// 之一（本端编码器总是写前两个），那些键不在 {code, reason} 里，正面判据自然排除它。
 inline bool IsByeJson(const json::Value& root) noexcept {
   if (!root.IsObject()) {
     return false;
   }
+  // 空对象不是 bye（与今天一致）：没有任何一个 bye 专有键。
   if (root.Find("code") == nullptr && root.Find("reason") == nullptr) {
     return false;
   }
-  return !IsErrorJson(root) && !IsKeyframeRequestJson(root);
+  for (std::size_t index = 0; index < root.size(); ++index) {
+    std::string_view key;
+    const json::Value* value = nullptr;
+    if (!root.TryEntry(index, &key, &value)) {
+      return false;
+    }
+    if (key != "code" && key != "reason") {
+      return false;
+    }
+  }
+  // 唯一保留的例外：`{"reason":"Gap"}` 这种「只有 reason、且 reason 恰好是一个枚举名」
+  // 的形状同时满足 keyframe_request（schema 里 reason 必填、frame_id/stream_id 可选，
+  // 见 protocol.toml:497-500）。按 bye 读它 = 把一条丢包恢复请求当成"对端退出"，
+  // 代价与 3.1 修掉的病同侧。因此 keyframe_request 在这里仍然赢，而且这是**形状**判据，
+  // 不是分派顺序 —— 调用方把 bye 判在 keyframe 之前也不会错。
+  return !IsKeyframeRequestJson(root);
 }
 
 // session.config（id=5）的判别：唯一键是 `profile`。
