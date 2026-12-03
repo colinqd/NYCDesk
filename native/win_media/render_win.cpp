@@ -159,6 +159,13 @@ class WinVideoRenderer final : public VideoRenderer {
           status = Status::NotSupported;
           break;
       }
+      // 设备丢失之后，上面所有**void 返回**的 D3D 调用（UpdateSubresource / CopySubresourceRegion
+      // / Draw / Flush / Unmap）都静默无效 —— 于是每条路径都会走到"成功"，上层收到 FRAME_READY
+      // 而画面永远停在最后一帧，日志里一个字都没有。返回成功之前必须问一次设备状态，
+      // 把「画面不动了」如实报成 kDeviceLost，上层才有机会重建设备。
+      if (IsOk(status)) {
+        status = CheckDeviceHealth();
+      }
     }
     // 回调必须在锁外：它会一路走到 FFI 的 state 锁，而 FFI 侧存在「持 state 锁调用
     // Init/Resize」的路径；锁内回调就把 state→renderer 与 renderer→state 变成反序死锁。
@@ -318,6 +325,17 @@ class WinVideoRenderer final : public VideoRenderer {
                         ? win::FrameFailure::kDeviceLost
                         : win::FrameFailure::kOther;
     return win::StatusFromHr(hr);
+  }
+
+  // 必须在锁内调用，且只在本次 Present 其它步骤都成功之后。
+  Status CheckDeviceHealth() noexcept {
+    const std::int32_t reason = static_cast<std::int32_t>(bundle_.device->GetDeviceRemovedReason());
+    const win::FrameFailure failure = win::ClassifyDeviceRemovedReason(reason);
+    if (failure == win::FrameFailure::kNone) {
+      return Status::Ok;
+    }
+    last_failure_ = failure;
+    return win::StatusFromHr(reason);
   }
 
   // 必须在锁外调用（见 Present 的注释）。
@@ -777,6 +795,14 @@ void SetRendererFrameReadyCallback(void* renderer, FrameReadyCallback callback, 
 std::uint64_t RendererSharedHandleForTest(VideoRenderer* renderer) noexcept {
   auto* self = dynamic_cast<detail::WinVideoRenderer*>(renderer);
   return (self == nullptr) ? 0u : self->SharedHandleForTest();
+}
+
+FrameFailure ClassifyDeviceRemovedReason(std::int32_t reason) noexcept {
+  // 与 PublishFailure 的区别：那里拿到的是**任意** HRESULT（Map 可能因内存不足失败），
+  // 所以只认 REMOVED/RESET；这里拿到的是 GetDeviceRemovedReason 的专用返回值 ——
+  // 它只要不是 S_OK，就必然说明这块设备已经不可用（HUNG / DRIVER_INTERNAL_ERROR
+  // 同样只能重建设备），把其中任何一个算成"其它错误"都会让用户继续等一帧永不到来的画面。
+  return (reason == S_OK) ? FrameFailure::kNone : FrameFailure::kDeviceLost;
 }
 
 std::int32_t RendererLastFrameFailure(void* renderer) noexcept {

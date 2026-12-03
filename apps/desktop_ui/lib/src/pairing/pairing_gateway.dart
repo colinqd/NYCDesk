@@ -177,6 +177,8 @@ class SessionLiveState {
     this.receivedFps = 0,
     this.displays = const <RemoteDisplay>[],
     this.selectedDisplayId = 0,
+    this.sessionRunning,
+    this.sessionError,
   });
 
   /// 当前的引擎纹理 id（resize 后重新注册会变）；null 表示沿用配对时的值。
@@ -218,6 +220,15 @@ class SessionLiveState {
   /// 当前选中的目标屏（0 = 主屏）。只可能在 [displays] 多于一块时非 0。
   final int selectedDisplayId;
 
+  /// 会话线程此刻是否还在跑（来自 CONNECTED / DISCONNECTED / FAILED 事件）。
+  ///
+  /// null = 这条流还没报过（老 DLL / 假后端）—— 调用方必须退回 [SessionSummary] 的
+  /// 快照值。为什么摘要不够：摘要是**配对那一刻**拍的，远端断开以后它永远写着「进行中」。
+  final bool? sessionRunning;
+
+  /// 会话级失败文案（FAILED 事件）。null = 这一轮没有失败。
+  final String? sessionError;
+
   SessionLiveState copyWith({
     int? textureId,
     int? remoteWidth,
@@ -231,6 +242,9 @@ class SessionLiveState {
     int? receivedFps,
     List<RemoteDisplay>? displays,
     int? selectedDisplayId,
+    bool? sessionRunning,
+    String? sessionError,
+    bool clearSessionError = false,
   }) {
     return SessionLiveState(
       textureId: textureId ?? this.textureId,
@@ -244,6 +258,8 @@ class SessionLiveState {
       receivedFps: receivedFps ?? this.receivedFps,
       displays: displays ?? this.displays,
       selectedDisplayId: selectedDisplayId ?? this.selectedDisplayId,
+      sessionRunning: sessionRunning ?? this.sessionRunning,
+      sessionError: clearSessionError ? null : (sessionError ?? this.sessionError),
     );
   }
 }

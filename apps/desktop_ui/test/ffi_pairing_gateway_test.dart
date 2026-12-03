@@ -284,6 +284,17 @@ class FakeDesktopNative implements DesktopNative {
     return nycdeskOk;
   }
 
+  /// 生命周期事件（CONNECTED / DISCONNECTED / FAILED）。真 DLL 由原生线程投递，
+  /// 这里由用例显式 emit —— 网关只该把它们兑现成 live 状态，不该自己猜。
+  final StreamController<DesktopSessionEvent> _sessionEvents =
+      StreamController<DesktopSessionEvent>.broadcast();
+
+  @override
+  Stream<DesktopSessionEvent> get sessionEvents => _sessionEvents.stream;
+
+  void emitSessionEvent({required bool running, String? message}) =>
+      _sessionEvents.add(DesktopSessionEvent(running: running, message: message));
+
   @override
   void disconnect() {
     disconnected = true;
@@ -652,6 +663,85 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 30));
     expect(gateway.liveState.value.displays.length, 1);
     expect(gateway.liveState.value.selectedDisplayId, 0);
+  });
+
+  // 重建纹理不能清掉「当前在看哪块屏」。
+  //
+  // 用户路径：多屏主机上选 B 屏（输入目标），远端随后换了一次分辨率（窗口缩放/切屏）
+  // → 网关按真实帧尺寸 unregister/resize/register 重建纹理。旧实现用
+  // `_live.value = SessionLiveState(...)` **整体替换**，屏表与选中屏一起被清回默认值，
+  // 于是界面回到主屏、输入也悄悄发到主屏：「看 A 屏点 B 屏」。
+  test('FFI 网关：按真实帧尺寸重建纹理后，屏表与选中屏保持不变', () async {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    final FakeTextureRegistrar registrar = FakeTextureRegistrar();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: registrar,
+      pollInterval: const Duration(milliseconds: 1),
+      statsPollInterval: const Duration(milliseconds: 1),
+    );
+    addTearDown(gateway.disconnect);
+
+    final Future<PairingResult> future = gateway.pair(kRequest);
+    fake.running = false;
+    expect(await future, isA<PairingSuccess>());
+
+    fake.displays = const <RemoteDisplay>[
+      RemoteDisplay(id: 1, x: 0, y: 0, width: 1920, height: 1080, scale: 1.0),
+      RemoteDisplay(id: 2, x: 1920, y: 0, width: 2560, height: 1440, scale: 1.25),
+    ];
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(gateway.selectDisplay(2), nycdeskOk);
+    expect(gateway.liveState.value.selectedDisplayId, 2);
+
+    // 远端换分辨率：FRAME_READY 带新尺寸 → 重建纹理（register 第二次）。
+    fake.emitFrameReady(width: 2560, height: 1440);
+    for (int i = 0; i < 50 && registrar.registerCalls < 2; ++i) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(registrar.registerCalls, greaterThanOrEqualTo(2),
+        reason: '前提：真实走了「注销 + 改尺寸 + 重新注册」这条路径');
+    expect(gateway.liveState.value.selectedDisplayId, 2,
+        reason: '重建纹理后选中屏必须还是 B 屏（否则输入落到主屏）');
+    expect(gateway.liveState.value.displays.length, 2,
+        reason: '屏表不能被重建纹理清空（清空 = 界面不给选屏入口）');
+  });
+
+  // 生命周期事件必须兑现到 live 状态：远端断开/握手失败，界面不能继续写「会话进行中」。
+  //
+  // 摘要里的 sessionRunning 是**配对那一刻**的快照：远端掉了以后它还是 true，
+  // 状态条照样写「会话进行中」，输入也继续往一个已经关掉的通道里发。
+  test('FFI 网关：CONNECTED/DISCONNECTED/FAILED 兑现到 live 状态', () async {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: FakeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+      statsPollInterval: const Duration(milliseconds: 1),
+    );
+    addTearDown(gateway.disconnect);
+
+    final Future<PairingResult> future = gateway.pair(kRequest);
+    fake.running = false;
+    expect(await future, isA<PairingSuccess>());
+    await Future<void>.delayed(Duration.zero);
+
+    // 远端断开：live 必须立刻变成「不在跑」。
+    fake.emitSessionEvent(running: false);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(gateway.liveState.value.sessionRunning, isFalse,
+        reason: '断开事件必须覆盖配对时的快照，否则界面永远写「会话进行中」');
+
+    // 握手失败：文案也要到（用户在界面上要看到原因，而不是只有「已结束」）。
+    fake.emitSessionEvent(running: false, message: '配对认证失败');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(gateway.liveState.value.sessionError, '配对认证失败');
+
+    // 重连成功：文案必须清掉，不能把上一轮的失败一直挂在界面上。
+    fake.emitSessionEvent(running: true);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    expect(gateway.liveState.value.sessionRunning, isTrue);
+    expect(gateway.liveState.value.sessionError, isNull);
   });
 
   test('FFI 网关：老 DLL 没有屏表导出时不给数据、也不假装成功', () async {

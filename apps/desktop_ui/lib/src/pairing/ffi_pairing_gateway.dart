@@ -94,6 +94,7 @@ class FfiPairingGateway implements PairingGateway {
   /// 帧就绪订阅：DLL 每写完一帧就通知引擎重绘该纹理。
   StreamSubscription<DesktopFrame>? _frameSubscription;
   StreamSubscription<DesktopFrameFailure>? _frameFailureSubscription;
+  StreamSubscription<DesktopSessionEvent>? _sessionSubscription;
 
   /// 会话实时状态（远端帧尺寸 / 引擎纹理 id / 帧级失败）。
   final ValueNotifier<SessionLiveState> _live =
@@ -148,6 +149,12 @@ class FfiPairingGateway implements PairingGateway {
     if (attempt != _attempt) {
       return const PairingCancelled();
     }
+    // 生命周期事件从会话线程起来的那一刻开始听：CONNECTED 可能比纹理更早到，而
+    // broadcast 流在没有监听者时**直接丢弃**事件，所以订阅后先用快照补一次当前状态。
+    _sessionSubscription?.cancel();
+    _sessionSubscription = native.sessionEvents.listen(_onSessionEvent);
+    _onSessionEvent(DesktopSessionEvent(running: native.sessionRunning));
+
     // Linux 没有共享纹理，视频走 CPU 拷帧；必须放在建纹理之前 —— Linux 的
     // texture_create 会失败，但 CPU 通道的成败与纹理无关。Windows 上这里恒为无操作，
     // 既有纹理路径一个字节都不变。
@@ -530,6 +537,18 @@ class FfiPairingGateway implements PairingGateway {
     unawaited(_resizeToFrame(frame.width, frame.height));
   }
 
+  /// 远端断开 / 握手失败：把「会话还在不在、为什么不在」写进 live 状态。
+  ///
+  /// 这两件事以前都没有出口 —— 界面读的是配对时拍的 SessionSummary 快照，
+  /// 于是远端掉了以后状态条还写着「会话进行中」，输入也照样往一个已经关掉的通道里发。
+  void _onSessionEvent(DesktopSessionEvent event) {
+    _live.value = _live.value.copyWith(
+      sessionRunning: event.running,
+      sessionError: event.message,
+      clearSessionError: event.message == null,
+    );
+  }
+
   void _onFrameFailure(DesktopFrameFailure failure) {
     _live.value = _live.value.copyWith(frameError: failure.message);
   }
@@ -582,11 +601,13 @@ class FfiPairingGateway implements PairingGateway {
         native.setTextureEngineId(engineId);
         _engineTextureId = engineId;
       }
-      _live.value = SessionLiveState(
+      // 必须 copyWith：整体替换会把屏表、选中屏、会话存活状态一起清回默认值，
+      // 而这条路径**每换一次分辨率就会走一遍** —— 于是多屏用户「看 A 屏点 B 屏」
+      // 的选中态会在远端切一次分辨率后悄悄回到主屏。
+      _live.value = _live.value.copyWith(
         textureId: engineId ?? _live.value.textureId,
         remoteWidth: width,
         remoteHeight: height,
-        frameError: _live.value.frameError,
       );
     } finally {
       _resizing = false;
@@ -609,6 +630,8 @@ class FfiPairingGateway implements PairingGateway {
     _frameSubscription = null;
     await _frameFailureSubscription?.cancel();
     _frameFailureSubscription = null;
+    await _sessionSubscription?.cancel();
+    _sessionSubscription = null;
     _stopStatsPolling();
     // CPU 帧拉取的 Timer 与图必须随会话一起结束：不解码到已断开的实例上，
     // 也不把一个 ui.Image 留在页面手里（RawImage 会继续画一张冻结的旧画面）。

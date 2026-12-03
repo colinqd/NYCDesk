@@ -83,8 +83,14 @@ NativeTextureBridge::~NativeTextureBridge() {
 
 void NativeTextureBridge::Unregister(
     int64_t engine_id, const std::shared_ptr<Registration>& registration_ptr) {
+  // Mark expired BEFORE asking the engine to unregister: unregistration is
+  // asynchronous (OnTextureUnregistered runs later on the raster thread), and
+  // every frame in between still reaches ObtainDescriptor. If expired were
+  // still false there, the raster thread would serve a shared texture that is
+  // about to be released along with the DLL. The requester must set the flag;
+  // waiting for the completion callback leaves that window open.
+  registration_ptr->expired.store(true);
   if (texture_registrar_ == nullptr) {
-    registration_ptr->expired.store(true);
     return;
   }
   auto* context = new UnregisterContext{registration_ptr};

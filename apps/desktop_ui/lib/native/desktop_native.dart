@@ -151,6 +151,21 @@ String resolveNativeLibraryPath({
   return libraryName;
 }
 
+/// 会话生命周期事件（`nycdesk_ffi.h` 的 CONNECTED / DISCONNECTED / FAILED）。
+///
+/// 为什么必须有这条流：[DesktopNative.sessionRunning] 是**快照**，会话在配对成功之后
+/// 才断开时，界面手里那份 `SessionSummary` 永远写着「会话进行中」。远端断开、或者握手
+/// 在以失败告终之后再也没起来，只有这条流能告诉壳。
+class DesktopSessionEvent {
+  const DesktopSessionEvent({required this.running, this.message});
+
+  /// 会话线程此刻是否还在跑（CONNECTED/DISCONNECTED 分别是 true/false）。
+  final bool running;
+
+  /// 失败文案（只有 FAILED 事件带；由 DLL 的 last_error 快照来，payload 指针不可读）。
+  final String? message;
+}
+
 /// 桌面原生桥的抽象。所有 UI/网关只依赖这个接口；真实 DLL 只在
 /// [FfiDesktopNative.open] 里加载，widget 测试注入假实现即可。
 abstract class DesktopNative {
@@ -209,6 +224,11 @@ abstract class DesktopNative {
   int simulateFrame({required int width, required int height});
 
   bool get sessionRunning;
+
+  /// 会话生命周期事件流。默认空流 = 这个后端不报生命周期（假后端/预览），
+  /// 调用方必须退回 [sessionRunning] 快照，而不是把「没事件」当成「已断开」。
+  Stream<DesktopSessionEvent> get sessionEvents =>
+      const Stream<DesktopSessionEvent>.empty();
 
   /// 会话是否**真的**建立（v1.13，COL-77）：通道已 Open 且（带码时）配对已通过。
   ///
@@ -336,6 +356,14 @@ class FfiDesktopNative implements DesktopNative, TransferChannel {
         path: _ffi.transferPath(_instance),
         detail: _ffi.transferDetail(_instance),
       ));
+    } else if (kind == nycdeskEventConnected ||
+        kind == nycdeskEventDisconnected ||
+        kind == nycdeskEventFailed) {
+      // FAILED 的文案只能取快照：payload 指针在异步派发后已失效（见本方法顶部的注释）。
+      _sessionEvents.add(DesktopSessionEvent(
+        running: kind == nycdeskEventConnected,
+        message: kind == nycdeskEventFailed ? _ffi.lastError(_instance) : null,
+      ));
     } else if (kind == nycdeskEventFrameFailed) {
       final FrameStatusSnapshot? snapshot = _ffi.frameStatus(_instance);
       if (snapshot == null || snapshot.failureReason == nycdeskFrameReasonNone) {
@@ -407,6 +435,14 @@ class FfiDesktopNative implements DesktopNative, TransferChannel {
       StreamController<DesktopFrame>.broadcast();
   final StreamController<DesktopFrameFailure> _frameFailed =
       StreamController<DesktopFrameFailure>.broadcast();
+
+  /// 会话生命周期（CONNECTED / DISCONNECTED / FAILED）。broadcast：网关重连后会重新订阅，
+  /// 单订阅流第二次 listen 会直接抛异常。
+  final StreamController<DesktopSessionEvent> _sessionEvents =
+      StreamController<DesktopSessionEvent>.broadcast();
+
+  @override
+  Stream<DesktopSessionEvent> get sessionEvents => _sessionEvents.stream;
 
   /// 文件互传事件（真实字节进度 / 对端请求 / 结局）。原生线程只投递事件，
   /// 这里的流在 Dart isolate 上派发 —— 与帧流同一条路。
