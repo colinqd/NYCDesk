@@ -135,8 +135,8 @@ $ ctest --test-dir build/win_media
 
 ```
 $ python tools/ci/runall.py
-PASS dup ratio=0.014452 threshold=0.03 cap=15324(ratio) headroom=560 blocks=10
-         tokens=14764/1021611 input_digest=ff19d60c0aed  ratchet[stale]（本分支代码变了，与基线不可比，未报警）
+PASS dup ratio=0.014451 threshold=0.03 cap=15325(ratio) headroom=561 blocks=10
+         tokens=14764/1021677 input_digest=9e1b05f473e8  ratchet[stale]（本分支代码变了，与基线不可比，未报警）
 PASS boundary / common_sync / contract(29, schema_rev=22) / scancode / secret / trustpin / authgate / metrics / rules_guard
 10/10
 
@@ -147,7 +147,7 @@ $ python protocol/codegen/gen.py --check
 codegen check: 12 file(s) up to date (schema_rev=22, messages=49, errors=31)
 ```
 
-dup 余量 560（黄色线是 200），`rules.lock.json` 与阈值一条没动。基线按惯例由合并者用
+dup 余量 561（黄色线是 200），`rules.lock.json` 与阈值一条没动。基线按惯例由合并者用
 `--update-baseline` 刷新，本条没做。
 
 ## 没做到 / 需要人配合
