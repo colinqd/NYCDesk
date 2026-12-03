@@ -1193,8 +1193,12 @@ class NycdeskFfi {
       if (bind(instance, rows, total, count) != nycdeskOk) {
         return null;
       }
+      // 上限夹到本次实际分配的行数：第二次调用会把**真实总数**写回 *count，而按契约
+      // 它允许大于 capacity（屏表在两次调用之间变了，例如用户插了一块屏）。照 count.value
+      // 循环就是按一个比 arena 更大的上界去读 —— 越界读 native 内存。
+      final int rowsWritten = count.value < total ? count.value : total;
       return <RemoteDisplay>[
-        for (int index = 0; index < count.value; index++)
+        for (int index = 0; index < rowsWritten; index++)
           RemoteDisplay(
             id: rows[index].id,
             x: rows[index].x,

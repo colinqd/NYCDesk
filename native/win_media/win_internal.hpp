@@ -496,6 +496,12 @@ enum class FrameFailure : std::int32_t {
 };
 std::int32_t RendererLastFrameFailure(void* renderer) noexcept;
 
+// Present 收尾时的设备健康判定（ctest 用）：ID3D11Device::GetDeviceRemovedReason 的任何
+// 非 S_OK 返回值都意味着设备已经没了（REMOVED / RESET / HUNG / DRIVER_INTERNAL_ERROR）。
+// 提成纯函数是为了能断言「设备没了 → kDeviceLost」而不必真的把 GPU 敲挂（TDR 不能由
+// 用户态程序制造，见 tests/render_win_test.cpp 的同名用例）。
+FrameFailure ClassifyDeviceRemovedReason(std::int32_t reason) noexcept;
+
 // CreateVideoRenderer / CreateRendererForTexture 的实现在 render_win.cpp。
 // 下面两个入口存在的唯一理由是让 ctest 在没有窗口、没有 Flutter 的机器上
 // 断言「共享纹理真的建出来了」「画质真的对得上」：

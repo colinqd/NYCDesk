@@ -680,7 +680,9 @@ add_executable(ffi_smoke_test tests/ffi_smoke_test.cpp)
 # COMMON_INCLUDE：ffi_status.hpp 的全覆盖断言要看见 Status 枚举本体（与 .so 同一份头）。
 target_include_directories(ffi_smoke_test PRIVATE ${NYCDESK_FFI_DIR} ${NYCDESK_COMMON_INCLUDE})
 target_compile_options(ffi_smoke_test PRIVATE ${NYCDESK_MSVC_FLAGS})
-target_link_libraries(ffi_smoke_test PRIVATE nycdesk_ffi ncrypt)
+# ws2_32：1d) 段自己起一个只听不 accept 的 socket 当「沉默对端」（重复拨号用例）。
+# 它不会经 nycdesk_ffi 传递过来（PRIVATE 链接不给导入方）。
+target_link_libraries(ffi_smoke_test PRIVATE nycdesk_ffi ncrypt ws2_32)
 # ncrypt：第 0 段要枚举并清掉上次被强杀留下的自签身份容器（CNG 持久容器是每用户持久的，
 # 不清理就会在用户的 KSP 里越积越多）。
 add_dependencies(ffi_smoke_test nycdesk_ffi)

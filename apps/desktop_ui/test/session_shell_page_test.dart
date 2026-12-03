@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kMiddleMouseButton, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -113,6 +114,135 @@ void main() {
       inputModifierCtrl,
       reason: '重建不得丢掉按住中的 Ctrl，否则远端会把用户的 Ctrl 掐掉（R-01）',
     );
+  });
+
+  // 右键必须按 event.buttons 分派成 desktopButtonRight。
+  //
+  // 用户路径：在远端画面里点右键 → 期望远端弹出上下文菜单。旧实现把 down/up 的
+  // button 字段硬编码成 desktopButtonLeft，而「右键按下的形状」和左键一模一样
+  // （都只是一条 down + 一条 up），所以测试、日志、注入统计全部正常 —— 唯一的症状是
+  // 远端永远收不到右键，菜单不出来，还可能顺手在 Explorer 里选中/拖动一个文件。
+  testWidgets('右键按下/抬起按 event.buttons 分派为 desktopButtonRight',
+      (WidgetTester tester) async {
+    final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+    await pumpSessionShellPage(
+      tester,
+      session: liveSession('设备 A'),
+      onInput: (DesktopInputEvent event) {
+        events.add(event);
+        return 0;
+      },
+      enterCapture: false,
+    );
+    events.clear();
+
+    final TestGesture gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('sessionVideoSurface'))),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    final List<DesktopInputEvent> buttons = events
+        .where((DesktopInputEvent event) => event.kind == desktopInputMouseButton)
+        .toList();
+    expect(
+      buttons.map((DesktopInputEvent event) => (event.button, event.down)).toList(),
+      <(int, bool)>[(desktopButtonRight, true), (desktopButtonRight, false)],
+      reason: '右键的 down/up 必须带 desktopButtonRight；发成左键 = 远端菜单永远不出来',
+    );
+  });
+
+  // 中键同理：画面没有溢出时（fit 模式）中键不是本地平移，必须原样发给远端。
+  // 旧实现同样硬编码左键，于是「中键粘贴」在远端变成一次左键点击。
+  testWidgets('中键在不可平移时按 event.buttons 分派为 desktopButtonMiddle',
+      (WidgetTester tester) async {
+    final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+    await pumpSessionShellPage(
+      tester,
+      session: liveSession('设备 A'),
+      onInput: (DesktopInputEvent event) {
+        events.add(event);
+        return 0;
+      },
+      enterCapture: false,
+    );
+    events.clear();
+
+    final TestGesture gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('sessionVideoSurface'))),
+      kind: PointerDeviceKind.mouse,
+      buttons: kMiddleMouseButton,
+    );
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    final List<DesktopInputEvent> buttons = events
+        .where((DesktopInputEvent event) => event.kind == desktopInputMouseButton)
+        .toList();
+    expect(
+      buttons.map((DesktopInputEvent event) => (event.button, event.down)).toList(),
+      <(int, bool)>[(desktopButtonMiddle, true), (desktopButtonMiddle, false)],
+      reason: '中键要么走本地平移（一条事件都不发），要么原样下发中键；不能变成左键',
+    );
+  });
+
+  // 远端断开后界面不许再写「会话进行中」，输入也不许再放行。
+  //
+  // 摘要里的 sessionRunning 是配对那一刻的快照。旧实现只读它，于是远端整个掉了以后：
+  // 状态条写着「会话进行中」、画面冻在最后一帧、鼠标点击继续往一个死通道里发。
+  testWidgets('live 说会话已结束：状态条改写、输入不再放行', (WidgetTester tester) async {
+    final List<DesktopInputEvent> events = <DesktopInputEvent>[];
+    await pumpSessionShellPage(
+      tester,
+      session: liveSession('设备 A', running: true),
+      live: const SessionLiveState(sessionRunning: false),
+      onInput: (DesktopInputEvent event) {
+        events.add(event);
+        return 0;
+      },
+      enterCapture: false,
+    );
+    events.clear();
+
+    expect(find.text('会话进行中'), findsNothing,
+        reason: '远端已经断开，状态条不许再写「会话进行中」（快照是配对那一刻的）');
+    expect(find.text('会话已结束（一轮握手）'), findsOneWidget);
+
+    // 输入禁用时连可交互的画面层都不挂载：这是「不再放行」在结构上的样子。
+    expect(find.byKey(const Key('sessionVideoSurface')), findsNothing,
+        reason: '会话已结束，可交互的画面层不该存在（它的存在就意味着点击会被转发）');
+    // 即便在画面位置按下，也不许有任何事件离开页面。
+    final TestGesture gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('sessionTexture'))),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+    expect(events, isEmpty, reason: '会话已经结束，输入必须整体禁用（画面只读）');
+  });
+
+  // 会话级失败文案必须落到界面上。
+  //
+  // FAILED 事件以前只进日志：用户看到的是「已结束」三个字加一张冻住的画面，
+  // 看不到「配对认证失败 / 证书不匹配」这类真正能照做的话。
+  testWidgets('会话失败原因显示在状态条下方', (WidgetTester tester) async {
+    await pumpSessionShellPage(
+      tester,
+      session: liveSession('设备 A', running: false),
+      live: const SessionLiveState(
+        sessionRunning: false,
+        sessionError: '配对认证失败',
+      ),
+      enterCapture: false,
+    );
+
+    expect(find.byKey(const Key('sessionFailureCard')), findsOneWidget);
+    expect(find.text('配对认证失败'), findsOneWidget);
   });
 
   // Q1：注入被拒/投递失败必须显示出来，并给出「可能是权限」的解释。

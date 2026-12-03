@@ -12,6 +12,10 @@
 #include "ffi_status.hpp"
 #include "nycdesk_ffi.h"
 
+// winsock2 必须在 windows.h 之前：反了会被 windows.h 的老 winsock.h 抢先定义，
+// 报一堆 sockaddr/redefinition。（这个顺序本身就是 Windows 头文件的著名坑。）
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 
 #include <cstdio>
@@ -365,6 +369,18 @@ void OnEvent(void* ctx, int32_t kind, const uint8_t* payload, uint32_t len) {
   }
 }
 
+// 生命周期事件计数（1b 的正例用）。
+//
+// 为什么要单独数这两条：Dart 端的会话状态（状态条「会话进行中」、输入是否放行）
+// 完全由 CONNECTED(kind=2) / DISCONNECTED(kind=3) / FAILED(kind=4) 兑现，而
+// 「事件有没有真的发出来、kind 数值对不对」在帧事件之外没有任何证据 —— Dart 把
+// kind 判错时，界面只是永远显示"进行中"，不会红。
+struct LifecycleCounts {
+  int connected = 0;
+  int disconnected = 0;
+  int failed = 0;
+};
+
 }  // namespace
 
 int main() {
@@ -650,6 +666,20 @@ int main() {
         NycdeskInstance* ok_inst = nycdesk_create();
         CHECK(ok_inst != nullptr);
         if (ok_inst != nullptr) {
+          LifecycleCounts lifecycle;
+          CHECK(nycdesk_set_event_callback(
+                    ok_inst,
+                    [](void* ctx, int32_t kind, const std::uint8_t*, std::uint32_t) {
+                      auto* seen = static_cast<LifecycleCounts*>(ctx);
+                      if (kind == NYCDESK_EVENT_CONNECTED) {
+                        ++seen->connected;
+                      } else if (kind == NYCDESK_EVENT_DISCONNECTED) {
+                        ++seen->disconnected;
+                      } else if (kind == NYCDESK_EVENT_FAILED) {
+                        ++seen->failed;
+                      }
+                    },
+                    &lifecycle) == NYCDESK_OK);
           const int32_t rc = nycdesk_connect_tls(ok_inst, "127.0.0.1", good.port, "123456",
                                                  good.pin.c_str(), 1, 8000);
           const ULONGLONG deadline = ::GetTickCount64() + 8000;
@@ -679,6 +709,16 @@ int main() {
             }
           }
           CHECK(established == 1);
+          // 生命周期事件必须真的发出来：Dart 的会话状态只有这两个 kind 一条路。
+          for (int i = 0; i < 100 && (lifecycle.connected == 0 || lifecycle.disconnected == 0);
+               ++i) {
+            ::Sleep(20);
+          }
+          std::printf("lifecycle connected=%d disconnected=%d failed=%d\n", lifecycle.connected,
+                      lifecycle.disconnected, lifecycle.failed);
+          CHECK(lifecycle.connected >= 1);
+          CHECK(lifecycle.disconnected >= 1);
+          CHECK(lifecycle.failed == 0);
           nycdesk_disconnect(ok_inst);
           nycdesk_destroy(ok_inst);
         }
@@ -748,6 +788,69 @@ int main() {
                   legacy_tls, stated, stated_tls);
       nycdesk_destroy(gate);
     }
+  }
+
+  // 1d) 重复拨号不许自锁（SetError 在持锁临界区里重入）。
+  //
+  // 原来两个「会话线程已在运行」的分支在**持有 state->mutex** 的临界区里调 SetError()，
+  // 而 SetError 会再锁同一把非递归 std::mutex：MSVC 抛 std::system_error(EDEADLK)，
+  // 被 StartClientSession 的 catch(...) 兜成 NYCDESK_ERR_INTERNAL(-6)；MinGW/g++
+  // 则永久挂死（用户看到的是「再点一次连接，界面就不动了」）。
+  // 修法只有一句：持锁路径改用 SetErrorLocked（不再取锁）。这条用例把它钉住：
+  //   * 第二次拨号必须同步返回 -9（ALREADY_RUNNING），不是 -6、不是 0；
+  //   * 它必须在几百毫秒内返回 —— 挂死的话这条 CHECK 永远等不到，ctest 直接超时。
+  //
+  // 为什么需要一个只 listen、从不 accept 的对端：第二次拨号必须**真的**落在
+  // 「会话线程还在跑」的窗口里。连一个关闭的端口会毫秒级 ECONNREFUSED，测试就退化成
+  // 与会话线程赛跑；而这个 socket 把连接收进 backlog 后一个字节都不发，客户端会老实地
+  // 待在自己的 timeout_ms 里，窗口由我们掌控。
+  {
+    WSADATA wsa{};
+    CHECK(::WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+    SOCKET silent = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    CHECK(silent != INVALID_SOCKET);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;  // 让系统挑端口：不占固定端口，两棵树并发跑 ctest 也不撞
+    CHECK(::bind(silent, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    CHECK(::listen(silent, 1) == 0);
+    int addr_len = sizeof(addr);
+    CHECK(::getsockname(silent, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0);
+    const std::uint16_t port = ::ntohs(addr.sin_port);
+
+    NycdeskInstance* dup = nycdesk_create();
+    CHECK(dup != nullptr);
+    if (dup != nullptr) {
+      // 不带配对码：这样"等对端应答"受 timeout_ms（1.5s）管，而不是 SRP 自己的 10s；
+      // 会话线程会在 1.5s 内自己收敛，收尾不必等 destroy 的 16s 超时。
+      const int32_t dup_first = nycdesk_connect_ex(dup, "127.0.0.1", port, "", 1, 1500);
+      CHECK(dup_first == NYCDESK_OK);
+      const ULONGLONG started = ::GetTickCount64();
+      const int32_t dup_second = nycdesk_connect_ex(dup, "127.0.0.1", port, "", 1, 1500);
+      const ULONGLONG elapsed_ms = ::GetTickCount64() - started;
+      std::printf("dup_connect first=%d second=%d elapsed_ms=%llu last_error_code=%d\n", dup_first,
+                  dup_second, static_cast<unsigned long long>(elapsed_ms),
+                  nycdesk_last_error_code(dup));
+      CHECK(dup_second == NYCDESK_ERR_ALREADY_RUNNING);
+      CHECK(elapsed_ms < 1000);
+      // 文案也要跟上：只返回一个码、错误串却停在上一条，用户看到的会是别的原因。
+      CHECK(nycdesk_last_error_code(dup) == NYCDESK_ERR_ALREADY_RUNNING);
+      // 等第一轮 dial 按自己的 timeout_ms（1500ms）收敛再收实例：会话线程还在跑时
+      // destroy 要白等 16s 才分离（见 nycdesk_destroy 的注释）。
+      bool ended = false;
+      for (int i = 0; i < 250 && !ended; ++i) {
+        ended = nycdesk_session_running(dup) == 0;
+        if (!ended) {
+          ::Sleep(20);
+        }
+      }
+      CHECK(ended);
+      nycdesk_disconnect(dup);
+      nycdesk_destroy(dup);
+    }
+    ::closesocket(silent);
+    ::WSACleanup();
   }
 
   return nycdesk::test_support::Finish("ffi_smoke");

@@ -195,14 +195,22 @@ void ReportFrameFailure(const std::shared_ptr<State>& state, void* renderer, std
             static_cast<std::uint32_t>(state->frame_failed_payload.size()));
 }
 
+// 调用方**已经持有** state->mutex 时用这一份。
+//
+// 为什么必须有它：SetError 会再锁同一把 std::mutex，而 std::mutex 不是递归锁 ——
+// 重入是未定义行为，MSVC 抛 std::system_error(EDEADLK) 被上层 catch(...) 兜成
+// NYCDESK_ERR_INTERNAL(-6)，MinGW/g++ 则直接永久挂死。所以「持锁路径」和「不持锁路径」
+// 从这里起分成两个函数，函数名本身就是调用约束。
+void SetErrorLocked(const std::shared_ptr<State>& state, int32_t code, const char* message) {
+  state->last_error_code = code;
+  state->last_error = (message == nullptr) ? "" : message;
+  // 失败一定把「已建立」按回 0：一次握手失败之后，壳不能还看到上一次的成功值。
+  state->session_established.store(false);
+}
+
 void SetError(const std::shared_ptr<State>& state, int32_t code, const char* message) {
-  {
-    std::lock_guard<std::mutex> lock(state->mutex);
-    state->last_error_code = code;
-    state->last_error = (message == nullptr) ? "" : message;
-    // 失败一定把「已建立」按回 0：一次握手失败之后，壳不能还看到上一次的成功值。
-    state->session_established.store(false);
-  }
+  std::lock_guard<std::mutex> lock(state->mutex);
+  SetErrorLocked(state, code, message);
 }
 
 int32_t Fail(const std::shared_ptr<State>& state, int32_t code, const char* message) {
@@ -388,7 +396,8 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
   {
     std::lock_guard<std::mutex> lock(state->mutex);
     if (state->session.joinable() && !state->session_finished) {
-      SetError(state, NYCDESK_ERR_ALREADY_RUNNING, "会话线程已在运行");
+      // 持锁路径：必须用 SetErrorLocked，SetError 会在这把非递归锁上重入（见其注释）。
+      SetErrorLocked(state, NYCDESK_ERR_ALREADY_RUNNING, "会话线程已在运行");
       return NYCDESK_ERR_ALREADY_RUNNING;
     }
   }
@@ -684,7 +693,8 @@ int32_t StartHostSession(const std::shared_ptr<State>& state, const char* bind_a
   {
     std::lock_guard<std::mutex> lock(state->mutex);
     if (state->session.joinable() && !state->session_finished) {
-      SetError(state, NYCDESK_ERR_ALREADY_RUNNING, "会话线程已在运行");
+      // 持锁路径：必须用 SetErrorLocked，SetError 会在这把非递归锁上重入（见其注释）。
+      SetErrorLocked(state, NYCDESK_ERR_ALREADY_RUNNING, "会话线程已在运行");
       return NYCDESK_ERR_ALREADY_RUNNING;
     }
   }

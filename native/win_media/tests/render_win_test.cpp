@@ -458,5 +458,27 @@ int main() {
     }
   }
 
+  // N) 设备丢失判定（Present 收尾）。
+  //
+  // 为什么要单列一条：TDR / 驱动重置之后，Present 里所有**返回 void** 的 D3D 调用
+  // （UpdateSubresource / CopySubresourceRegion / Draw / Flush）都静默无效，于是
+  // 每条呈现路径都会走到「成功」——上层收到 FRAME_READY，画面永远停在最后一帧，
+  // 日志里一个字都没有。所以 Present 在返回 Ok 之前要问一次 GetDeviceRemovedReason，
+  // 把这种情况如实报成 kDeviceLost。
+  //
+  // 真的制造 TDR 需要 GPU 复位（用户态程序做不到，也不该在测试里做），所以这里断言的是
+  // **判定函数**：S_OK = 设备还在；GetDeviceRemovedReason 的每一个设备级返回码都必须是
+  // kDeviceLost（HUNG / DRIVER_INTERNAL_ERROR 同样只能重建设备，算成「其它错误」会让
+  // 用户继续等一帧永远不会来的画面）。端到端 TDR 未验证，见报告。
+  {
+    using nycdesk::media::win::ClassifyDeviceRemovedReason;
+    CHECK(ClassifyDeviceRemovedReason(S_OK) == FrameFailure::kNone);
+    const std::int32_t lost[] = {DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+                                 DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DRIVER_INTERNAL_ERROR};
+    for (const std::int32_t reason : lost) {
+      CHECK(ClassifyDeviceRemovedReason(reason) == FrameFailure::kDeviceLost);
+    }
+  }
+
   return nycdesk::test_support::Finish("render_win");
 }

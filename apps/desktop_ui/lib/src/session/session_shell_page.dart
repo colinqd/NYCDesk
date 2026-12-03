@@ -222,11 +222,20 @@ class _SessionShellPageState extends State<SessionShellPage>
   /// 而且点画面这个动作本身既是捕获入口，也是一次正常点击（否则用户会点两次）。
   bool _capturing = false;
 
+  /// 会话线程此刻还在不在（CONNECTED/DISCONNECTED/FAILED 事件优先于配对时的快照）。
+  ///
+  /// 摘要里的 [SessionSummary.sessionRunning] 是**配对那一刻**拍的：远端断开以后它仍然
+  /// 是 true，于是状态条一直写着「会话进行中」，输入也继续往一个死通道里发。
+  bool get _sessionRunning => live?.sessionRunning ?? widget.session.sessionRunning;
+
+  /// 会话级失败文案（握手失败/远端断开的原因）；null = 这一轮没有失败。
+  String? get _sessionError => live?.sessionError;
+
   /// 会话此刻能不能注入输入（模拟会话/未连上/没有通道时为 false，画面只读）。
   bool get _inputReady =>
       !widget.session.simulated &&
       widget.session.nativeBacked &&
-      widget.session.sessionRunning &&
+      _sessionRunning &&
       widget.onInput != null;
 
   /// 对端屏表（来自被控端 START）。空 = 单屏/老被控端/还没收到 —— 界面不给入口。
@@ -754,7 +763,7 @@ class _SessionShellPageState extends State<SessionShellPage>
                     Chip(
                       key: const Key('sessionStatusChip'),
                       label: Text(
-                        session.sessionRunning ? '会话进行中' : '会话已结束（一轮握手）',
+                        _sessionRunning ? '会话进行中' : '会话已结束（一轮握手）',
                       ),
                     ),
                     if (session.persistent)
@@ -764,6 +773,22 @@ class _SessionShellPageState extends State<SessionShellPage>
                       ),
                   ],
                 ),
+                if (_sessionError != null) ...[
+                  const SizedBox(height: 12),
+                  // 失败原因必须落到界面上：会话线程报的 FAILED 文案以前只进了日志，
+                  // 用户看到的是「已结束」三个字加一张冻结的画面。
+                  Card(
+                    key: const Key('sessionFailureCard'),
+                    color: theme.colorScheme.errorContainer,
+                    child: ListTile(
+                      leading: Icon(Icons.error_outline, color: theme.colorScheme.onErrorContainer),
+                      title: Text(
+                        _sessionError!,
+                        style: TextStyle(color: theme.colorScheme.onErrorContainer),
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 SessionVideoDock(
                   textureId: _textureId,
@@ -1794,9 +1819,30 @@ class _RemoteSurfaceInput extends StatefulWidget {
   State<_RemoteSurfaceInput> createState() => _RemoteSurfaceInputState();
 }
 
+/// Flutter 的 `PointerEvent.buttons` 掩码 ↔ 协议 `MouseButton` 的对应表。
+///
+/// 写成一张表而不是两段各写一遍的 if 链：按下要按掩码查协议值，抬起要按协议值查回掩码，
+/// 两处各写一遍就一定会有一天只改了一处，症状是「右键按下发了、抬起发成了左键」。
+const List<({int mask, int button})> _mouseButtons = <({int mask, int button})>[
+  (mask: kPrimaryMouseButton, button: desktopButtonLeft),
+  (mask: kSecondaryMouseButton, button: desktopButtonRight),
+  (mask: kMiddleMouseButton, button: desktopButtonMiddle),
+];
+
 class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
-  /// 左键当前是否由本 widget 按下（用于 cancel/上抬配对，避免重复发 up）。
-  bool _leftDown = false;
+  /// 已经发给远端的按下键（协议 MouseButton 值）。抬起要按键配对，不能只看「左键」：
+  /// 一次右键点击的形状与左键完全相同（down/up 各一条），区别只在 button 字段。
+  final Set<int> _heldButtons = <int>{};
+
+  /// 掩码里第一个被按下的键；0 = 这一下没有本层转发的键（X1/X2 之类）。
+  static int _buttonFromMask(int mask) {
+    for (final ({int mask, int button}) entry in _mouseButtons) {
+      if ((mask & entry.mask) != 0) {
+        return entry.button;
+      }
+    }
+    return desktopButtonNone;
+  }
 
   /// 中键平移的上一个位置；null 表示当前没有本地平移在手。
   Offset? _panFrom;
@@ -1816,10 +1862,16 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
   }
 
   void _onDown(PointerDownEvent event) {
+    // 按 event.buttons 分派，不能写死左键：右键菜单、中键粘贴在远端全靠这个字段，
+    // 而「按下的形状」左中右三者一模一样，写死左键就等于把右键永远映射成左键点击。
+    final int button = _buttonFromMask(event.buttons);
     // 中键拖动是本地平移：一个事件都不往远端发，否则会变成远端的中键点击。
-    if (widget.canPan && (event.buttons & kMiddleMouseButton) != 0) {
+    if (widget.canPan && button == desktopButtonMiddle) {
       _panFrom = event.localPosition;
       return;
+    }
+    if (button == desktopButtonNone) {
+      return; // 本层不转发这个键：发一个 button=0 的按下只会得到一条被控端拒收
     }
     // 这一下按下同时是键盘捕获的入口：用户点了画面，意味着他开始操作远端了。
     // 排在 emitMove 之前：捕获态影响的是键盘通道，与这次点击的顺序无关，
@@ -1827,14 +1879,13 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
     widget.onCaptureRequest?.call();
     // 先移动再按下：反了就会在旧坐标产生一次误点击（点到用户不想点的东西）。
     _emitMove(event.localPosition);
-    if (_leftDown) {
-      return; // 多指同时按下：只维护一个左键状态
+    if (!_heldButtons.add(button)) {
+      return; // 多指/重复 down：同一个键只记一次，否则抬起时会多发一条 up
     }
-    _leftDown = true;
     widget.onInput(
-      const DesktopInputEvent(
+      DesktopInputEvent(
         kind: desktopInputMouseButton,
-        button: desktopButtonLeft,
+        button: button,
         down: true,
       ),
     );
@@ -1850,23 +1901,29 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
     _emitMove(event.localPosition);
   }
 
-  void _onUp() {
+  void _onUp(PointerEvent event) {
     if (_panFrom != null) {
       _panFrom = null;
       return; // 平移收尾：远端没被按下过，不需要补 up
     }
-    if (!_leftDown) {
+    // `PointerEvent.buttons` 是**这次事件之后**仍按着的键，所以「按下过但现在不在掩码里」
+    // 才是刚抬起的那个键。取消（Alt+Tab / UAC 抢走指针）的 buttons 恒为 0，
+    // 于是这里会一次把按住的键全补 up —— 正是取消想要的语义。
+    for (final ({int mask, int button}) entry in _mouseButtons) {
+      if ((event.buttons & entry.mask) != 0) {
+        continue;
+      }
       // 无对应 down 的 up 不发：否则会把远端别处按下的键状态搞乱。
-      return;
+      if (_heldButtons.remove(entry.button)) {
+        widget.onInput(
+          DesktopInputEvent(
+            kind: desktopInputMouseButton,
+            button: entry.button,
+            down: false,
+          ),
+        );
+      }
     }
-    _leftDown = false;
-    widget.onInput(
-      const DesktopInputEvent(
-        kind: desktopInputMouseButton,
-        button: desktopButtonLeft,
-        down: false,
-      ),
-    );
   }
 
   void _onSignal(PointerSignalEvent event) {
@@ -1899,10 +1956,10 @@ class _RemoteSurfaceInputState extends State<_RemoteSurfaceInput> {
         behavior: HitTestBehavior.opaque,
         onPointerDown: _onDown,
         onPointerMove: _onMove,
-        onPointerUp: (PointerUpEvent _) => _onUp(),
+        onPointerUp: _onUp,
         // 指针在窗口外抬起、被系统抢走（Alt+Tab / UAC 弹窗）走 cancel：
-        // 没有这条兜底，远端会一直按着左键拖拽。
-        onPointerCancel: (PointerCancelEvent _) => _onUp(),
+        // 没有这条兜底，远端会一直按着键拖拽（buttons=0 让 _onUp 把按住的键全补上）。
+        onPointerCancel: _onUp,
         onPointerSignal: _onSignal,
         child: const SizedBox.expand(),
       ),
