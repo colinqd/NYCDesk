@@ -25,12 +25,13 @@ class SignalingClient(
     private val host: String,
     private val port: Int,
     /**
-     * 信任的服务端身份（**签发中间 CA** 的 SPKI pin，1..4 条，支持轮换期并存）。
+     * 这一跳的信任判决（见 [SignalingTrust]）：显式 pin / 签名 manifest → 严格校验，
+     * 两者都没有 → 首次信任（TOFU）。
      *
      * 没有默认值：默认值只能是一个编译进来的开发 pin，而"生产忘了换"正是最贵的一类事故。
-     * 取值路径见 [TrustResolver]（签名 manifest），调用方拿不到 pins 就不该走到这里。
+     * 判决由 [ServerIdentity] 算出来，本类只负责把它交给 JSSE。
      */
-    private val pins: List<String>,
+    private val trust: SignalingTrust,
     private val timeoutMs: Int = 10_000,
 ) : Closeable {
     private var socket: SSLSocket? = null
@@ -48,7 +49,7 @@ class SignalingClient(
     /** 建连 + TLS 握手 + 身份校验；任一步失败抛 IOException/CertificateException。 */
     fun connect() {
         val context = SSLContext.getInstance("TLS").apply {
-            init(null, TlsPin.trustManagers(pins), null)
+            init(null, trust.trustManagers(), null)
         }
         val raw = Socket()
         raw.connect(InetSocketAddress(host, port), timeoutMs)
@@ -63,14 +64,14 @@ class SignalingClient(
             }
             ssl.startHandshake()
             negotiatedProtocol = ssl.session.protocol
-            // 信令钉的是中间 CA，展示同一个对象（与 endpoint.json 里那条 pin 可以直接比对）
-            verifiedPin = TlsPin.issuerPinOf(ssl.session.peerCertificates)
+            // 对端身份：链上有签发 CA 就是 CA，只有自签叶子就是叶子（见 TlsPin.identityOf）。
+            verifiedPin = TlsPin.identityPinOf(ssl.session.peerCertificates)
             socket = ssl
             reader = BufferedReader(InputStreamReader(ssl.inputStream, StandardCharsets.UTF_8))
             writer = BufferedWriter(OutputStreamWriter(ssl.outputStream, StandardCharsets.UTF_8))
         } catch (e: Exception) {
             try { ssl.close() } catch (_: Exception) { }
-            throw e
+            throw unwrapTlsCause(e)
         }
     }
 
@@ -209,6 +210,25 @@ class SignalingClient(
          */
         const val ERROR_VERSION_UNSUPPORTED = "VERSION_UNSUPPORTED"
     }
+}
+
+/**
+ * 把 JSSE 包在 `SSLHandshakeException` 里的**原因**剥出来。
+ *
+ * 握手失败时 JSSE 会把 TrustManager 抛的 `CertificateException` 放进 cause 里，
+ * 外面那层 message 只有一句「Received fatal alert」，不含任何一个我们定义的 code。
+ * 调用方要按 `TlsIdentityChangedException` / `TlsPinMismatchException` 分类处置，
+ * 靠字符串匹配外层文案既脆又容易在 JDK 升级后静默失效（分类错 = 安全错误被洗成"连不上"）。
+ */
+internal fun unwrapTlsCause(e: Throwable): Throwable {
+    var current: Throwable? = e
+    while (current != null) {
+        if (current is java.security.cert.CertificateException) return current
+        val next = current.cause
+        if (next === current) break
+        current = next
+    }
+    return e
 }
 
 /**

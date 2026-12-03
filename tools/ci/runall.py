@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -51,6 +52,10 @@ GATES: tuple[tuple[str, str], ...] = (
     # 这条门禁守两件事：每处显式声明都有理由（N+1 命名空间），以及 auth mode 审计行还在。
     ("authgate", "auth_gate.py"),
     ("metrics", "metrics.py"),
+    # 2026-12-03 第 10 道：阈值指纹守卫。它守的是上面九道的**输入**——
+    # 实测把 [dup] abs_cap_ratio 从 0.015 改成 0.02（一个字符），原本没有任何东西拦得住，
+    # 其余门禁照常 PASS。判据的信任根也要有东西看着。
+    ("rules_guard", "rules_guard.py"),
 )
 
 # --selftest 必须命中的夹具/场景（按门禁分组的反向断言汇总；条数以本元组为准，不另抄数字）
@@ -107,6 +112,15 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     # 少一种就说明「配置声明 / 命令行声明」有一环没扫到。
     ("authgate", "authgate_plain_host.cpp"),
     ("authgate", "authgate_flag_script.sh"),
+    # 2026-12-03 第 10 道门禁的两条自检：改一个字符必须被抓到；删掉锁文件本身也必须红。
+    ("rules_guard", "rules_guard_threshold_one_char"),
+    ("rules_guard", "rules_guard_lock_deleted"),
+    # 2026-12-03：--only 的局部结果不许冒充全绿——首行必须 PARTIAL:（编排层自检）。
+    ("runall", "partial_banner"),
+    # dup 棘轮三条：同 digest 凭空降值必须红、代码真变了不报警、YELLOW 边界 199/200/-1。
+    ("dup", "dup_ratchet_drop_over_20pct"),
+    ("dup", "dup_ratchet_digest_changed_no_alarm"),
+    ("dup", "dup_status_boundary_199_200_neg1"),
 )
 
 SELFTEST_GATES: tuple[str, ...] = (
@@ -117,6 +131,7 @@ SELFTEST_GATES: tuple[str, ...] = (
     "secret",
     "trustpin",
     "authgate",
+    "rules_guard",
 )
 
 
@@ -139,18 +154,36 @@ def _run_gate(name: str, script: str, root: Path, extra: list[str]) -> tuple[int
     return result.returncode, payload, stdout, stderr
 
 
+def _short(item: dict) -> str:
+    was, now = item.get("was"), item.get("now")
+    return f"{_jwas(was)} -> {_jwas(now)}"
+
+
+def _jwas(value) -> str:
+    import json as _json
+
+    text = _json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return text if len(text) <= 40 else text[:39] + "…"
+
+
 def _summarise(name: str, payload: dict | None, stdout: str) -> str:
     """把门禁 JSON 压成一行摘要。"""
     if payload is None:
         return (stdout.strip().splitlines() or ["(无输出)"])[0][:200]
     if name == "dup":
         headroom = payload.get("abs_headroom")
+        ratchet = payload.get("ratchet") or {}
+        extra = ""
+        if ratchet.get("status") not in (None, "ok"):
+            extra = f" ratchet[{ratchet.get('status')}] {str(ratchet.get('detail', ''))[:150]}"
         return (
+            f"[{payload.get('dup_status', '?')}] "
             f"ratio={payload.get('ratio')} threshold={payload.get('threshold')} "
             f"files={payload.get('files')} tokens={payload.get('dup_tokens')}/{payload.get('total_tokens')} "
             f"cap={payload.get('abs_cap')}({payload.get('abs_cap_mode')}) "
             f"headroom={headroom if headroom is not None else 'n/a'} "
             f"blocks={len(payload.get('matches', []))}"
+            f"{extra}"
         )
     if name == "boundary":
         return (
@@ -194,6 +227,26 @@ def _summarise(name: str, payload: dict | None, stdout: str) -> str:
             f"dup={payload.get('dup_ratio')} platform_loc={payload.get('platform_loc')} "
             f"report={payload.get('report')}"
         )
+    if name == "rules_guard":
+        changed = payload.get("changed") or []
+        added = payload.get("added") or []
+        removed = payload.get("removed") or []
+        no_why = payload.get("no_why") or []
+        first = None
+        if changed:
+            first = f"{changed[0]['file']} {changed[0]['key']} {_short(changed[0])}"
+        elif added:
+            first = f"{added[0]['file']} 新增 {added[0]['key']}"
+        elif removed:
+            first = f"{removed[0]['file']} 删除 {removed[0]['key']}"
+        elif no_why:
+            first = f"{no_why[0]['file']} {no_why[0]['key']} 无 why"
+        where = f" first={first}" if first else ""
+        missing = " 缺 rules.lock.json" if payload.get("missing_lock") else ""
+        return (
+            f"files={payload.get('files')} keys={payload.get('keys')} "
+            f"changed={len(changed)} added={len(added)} removed={len(removed)}{missing}{where}"
+        )
     return "(unknown gate)"
 
 
@@ -204,7 +257,24 @@ def run_all(root: Path, only: list[str] | None, as_json: bool) -> int:
         print(f"runall: --only 未匹配任何门禁（可选 {[name for name, _ in GATES]}）", file=sys.stderr)
         return 2
 
+    # --only 跑出来的是**局部结果**，不许冒充全绿：首行必须打 PARTIAL:（文本模式）。
+    # 显式把所有门禁都列进 --only 视同全量，不打。JSON 模式不能在流前面插文本（会砸掉解析器），
+    # 改在载荷里带 partial 布尔与 selected 清单。
+    partial = bool(only) and set(only) != {name for name, _ in GATES}
+    if partial and not as_json:
+        print(
+            f"PARTIAL: 只跑了 {len(selected)}/{len(GATES)} 道门禁（--only {','.join(only)}）；"
+            "这是局部结果，不构成全绿证据"
+        )
+
     results: list[dict] = []
+    payloads: dict[str, dict | None] = {}
+    failed = False
+    for name, script in selected:
+        code, payload, stdout, stderr = _run_gate(name, script, root, ["--json"])
+        payloads[name] = payload
+        ok = code == 0 and payload is not None and payload.get("status") == "pass"
+        failed = failed or not ok
     payloads: dict[str, dict | None] = {}
     failed = False
     for name, script in selected:
@@ -235,6 +305,10 @@ def run_all(root: Path, only: list[str] | None, as_json: bool) -> int:
                 {
                     "gates": results,
                     "ok": not failed,
+                    # 文本模式的首行 PARTIAL: 对应的机读形态：调用方一眼可判这是局部结果。
+                    "partial": partial,
+                    "selected": [name for name, _ in selected],
+                    "total_gates": len(GATES),
                     # P1-11 汇总：绝对重复 token 与日志泄漏数（供流水线做趋势图/阈值看板）
                     "abs_dup_tokens": dup_payload.get("dup_tokens"),
                     "abs_dup_max_tokens": dup_payload.get("abs_max_tokens"),
@@ -244,6 +318,14 @@ def run_all(root: Path, only: list[str] | None, as_json: bool) -> int:
             )
         )
     return 0 if not failed else 1
+
+
+def _configure_utf8_output() -> None:
+    """让 runall 自己的中文输出在 GBK 控制台也能打全（门禁脚本由 gatelib 做同样的事）。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
 
 
 def run_selftest(root: Path, as_json: bool) -> int:
@@ -264,6 +346,25 @@ def run_selftest(root: Path, as_json: bool) -> int:
     rows: list[dict] = []
     for gate, fixture in EXPECTED_FIXTURES:
         detail = detected.get((gate, fixture), "")
+        # runall 自身的编排自检不走门禁脚本：这里自己子进程跑一次 --only，验首行 PARTIAL。
+        # 走子进程而不是直接调 run_all，是为了验「从命令行进来」的完整路径（含输出首行）。
+        if gate == "runall":
+            child_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+            proc = subprocess.run(
+                [sys.executable, str(_HERE / "runall.py"), "--only", "dup"],
+                capture_output=True, text=False, check=False, env=child_env,
+            )
+            first = _decode_output(proc.stdout).strip().splitlines() or [""]
+            detail = first[0][:200]
+            rows.append(
+                {
+                    "gate": gate,
+                    "fixture": fixture,
+                    "detected": first[0].startswith("PARTIAL:") and _decode_output(proc.stdout).count("PASS dup") == 1,
+                    "detail": detail,
+                }
+            )
+            continue
         rows.append({"gate": gate, "fixture": fixture, "detected": bool(detail), "detail": detail})
 
     all_detected = all(row["detected"] for row in rows)
@@ -290,6 +391,7 @@ def run_selftest(root: Path, as_json: bool) -> int:
 
 
 def main(argv: list[str]) -> int:
+    _configure_utf8_output()
     parser = argparse.ArgumentParser(
         prog="runall.py",
         # 道数从 GATES 现算：写死会在下次加门禁时变成假话（2026-12-02 这里还写着「七道」）。

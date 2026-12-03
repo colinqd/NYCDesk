@@ -1,0 +1,106 @@
+package com.nycdesk.app.net
+
+import java.io.ByteArrayInputStream
+import java.io.Closeable
+import java.net.InetAddress
+import java.security.KeyFactory
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.security.spec.PKCS8EncodedKeySpec
+import java.util.Base64
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
+
+/**
+ * 单测用的**真** TLS 服务端（只绑 127.0.0.1、端口由系统分配）。
+ *
+ * 为什么不用假 TrustManager 直接调一遍 `checkServerTrusted`：这次要证明的是「一次真实握手
+ * 在 TOFU 下的三种结局」——首次接受、一致、身份变了。假调用能证明判定函数，证明不了
+ * JSSE 把我们的异常包成 `SSLHandshakeException` 之后、调用方还能不能按类型认出来。
+ * 那条链路正是安全错误被洗成「连不上」的地方（NYCD-34）。
+ *
+ * 证书夹具在 `src/test/resources/tls/`：两张由同一 CA 签的叶子（证明钉的是 CA，不是叶子）
+ * 与一张自签叶子（证明自建服务器那一条路）。全部是一次性生成的测试数据，与部署无关。
+ */
+internal class TlsTestServer(
+    certResource: String,
+    keyResource: String,
+    chainResources: List<String> = emptyList(),
+) : Closeable {
+
+    private val server: SSLServerSocket
+    private val accepted = ArrayList<SSLSocket>()
+    private val thread: Thread
+
+    init {
+        val leaf = certificate(certResource)
+        val chain = arrayOf(leaf) + chainResources.map { certificate(it) }
+        val store = KeyStore.getInstance("PKCS12").apply {
+            load(null, null)
+            setKeyEntry("server", privateKey(keyResource), PASSWORD, chain)
+        }
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+            init(store, PASSWORD)
+        }
+        val context = SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, null, null) }
+        server = context.serverSocketFactory
+            .createServerSocket(0, 16, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
+        thread = Thread({ acceptLoop() }, "tls-test-server").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** 这台服务端的端口（每次运行都由系统分配，测试之间不会撞端口）。 */
+    val port: Int get() = server.localPort
+
+    private fun acceptLoop() {
+        while (true) {
+            val socket = try {
+                server.accept() as SSLSocket
+            } catch (_: Exception) {
+                return
+            }
+            try {
+                socket.startHandshake()
+            } catch (_: Exception) {
+                // 客户端拒绝握手的用例走的就是这条：服务端自己不需要断言什么。
+            }
+            synchronized(accepted) { accepted.add(socket) }
+        }
+    }
+
+    override fun close() {
+        try { server.close() } catch (_: Exception) { }
+        synchronized(accepted) {
+            accepted.forEach { runCatching { it.close() } }
+            accepted.clear()
+        }
+        thread.join(2_000)
+    }
+
+    companion object {
+        private val PASSWORD = "nycd-test".toCharArray()
+
+        fun certificate(resource: String): X509Certificate =
+            CertificateFactory.getInstance("X.509")
+                .generateCertificate(ByteArrayInputStream(pem(resource))) as X509Certificate
+
+        private fun privateKey(resource: String) = KeyFactory.getInstance("EC")
+            .generatePrivate(PKCS8EncodedKeySpec(pem(resource)))
+
+        /** 读 `/tls/<name>` 并去掉 PEM 头尾；用 JDK 的 Base64（Android 桩在 JVM 单测里返回 null）。 */
+        private fun pem(resource: String): ByteArray {
+            val text = TlsTestServer::class.java.getResourceAsStream("/tls/$resource")
+                ?.bufferedReader()?.use { it.readText() }
+                ?: error("缺少测试夹具 /tls/$resource")
+            val body = text.lineSequence()
+                .filter { !it.startsWith("-----") }
+                .joinToString("")
+            return Base64.getMimeDecoder().decode(body)
+        }
+    }
+}

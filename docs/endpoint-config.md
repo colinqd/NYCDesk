@@ -248,6 +248,16 @@ resolveConfigLayer(now):
 
 三端解析器都校验这个字段（Go 只解析与校验，它的工具链不开会话通道）。
 
+> **2026-12-03（P0，桌面壳）：`session_pins` 为空不再是"连不上"。** 用户只粘一个连接串
+> （`配对码@主机:端口`）也要能连自建服务器，所以桌面端在 `session_pins` 为空时改为
+> **TOFU**：连接前先做一次只握手的 TLS 连接，取对端**叶子证书**的 SPKI SHA-256 记进
+> 本机服务器簿（`%APPDATA%\nycdesk\servers.json`），再用它**作为显式 pin** 走原有严格校验。
+> 指纹变了先提示（旧/新前缀并列）再由人决定是否继续；**显式 pin（manifest 下发的
+> `session_pins` 或界面里手填）仍然严格**，变了只报错、不自动更新。
+> 实现：`apps/desktop_ui/lib/src/trust/peer_identity.dart`（探针）、
+> `lib/src/connect/server_book.dart`（身份记录）、`lib/src/pairing/pairing_page.dart`（判定）。
+> 空 pin 直接放行**没有**被打开：会话握手仍是"非空 pin + 握手内部比对"。
+
 - 桌面端配置里的 `pins` 由 `PairingPage` 解析后经 `PairingRequest.pins` 传到网关，网关逐条试
   （轮换期 1..4 条），命中的那条记进会话摘要。
 - **pin 不符**在手握内部失败，错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH (-11)`，界面文案是
