@@ -5,6 +5,7 @@
 
 #include "tls_schannel_server_core.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -73,6 +74,32 @@ std::vector<BYTE> EncodeRsaPublicKeyDer(const std::vector<BYTE>& public_blob) {
   AppendDerLength(&der, body.size());
   der.insert(der.end(), body.begin(), body.end());
   return der;
+}
+
+// 用证书里的公钥验一次 PKCS#1 v1.5 + SHA-256 签名。公钥与摘要本文件里都已经有，
+// 这里只多花一次 BCrypt 导入 —— 换来的是"发出去的证书一定验得过"这条不变量。
+bool SignatureVerifies(const std::vector<BYTE>& public_blob, const crypto::Sha256Digest& digest,
+                       const BYTE* signature, std::size_t signature_size) {
+  BCRYPT_ALG_HANDLE algorithm = 0;
+  if (::BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_RSA_ALGORITHM, nullptr, 0) != ERROR_SUCCESS) {
+    return false;
+  }
+  BCRYPT_KEY_HANDLE public_key = 0;
+  const bool imported =
+      ::BCryptImportKeyPair(algorithm, 0, BCRYPT_RSAPUBLIC_BLOB, &public_key,
+                            const_cast<PUCHAR>(public_blob.data()), static_cast<ULONG>(public_blob.size()),
+                            0) == ERROR_SUCCESS;
+  bool verified = false;
+  if (imported) {
+    BCRYPT_PKCS1_PADDING_INFO padding{BCRYPT_SHA256_ALGORITHM};
+    verified = ::BCryptVerifySignature(public_key, &padding, const_cast<PUCHAR>(digest.data()),
+                                       static_cast<ULONG>(digest.size()),
+                                       const_cast<PUCHAR>(signature),
+                                       static_cast<ULONG>(signature_size), BCRYPT_PAD_PKCS1) == ERROR_SUCCESS;
+    (void)::BCryptDestroyKey(public_key);
+  }
+  (void)::BCryptCloseAlgorithmProvider(algorithm, 0);
+  return verified;
 }
 
 bool GenerateRsaKey(const std::wstring& container_name, NCRYPT_PROV_HANDLE* provider,
@@ -199,7 +226,6 @@ bool EphemeralIdentity::Create(const wchar_t* subject_cn, const std::wstring& co
   }
   tbs.resize(tbs_size);
 
-  // 对 TBS 做 SHA-256 + PKCS#1 v1.5 签名（CNG 直接输出大端，不需要像 CSP 那样反转）。
   const crypto::Sha256Digest digest = crypto::Sha256(MakeSpan(tbs.data(), tbs.size()));
   BCRYPT_PKCS1_PADDING_INFO padding_info{BCRYPT_SHA256_ALGORITHM};
   DWORD signature_size = 0;
@@ -223,21 +249,51 @@ bool EphemeralIdentity::Create(const wchar_t* subject_cn, const std::wstring& co
   signed_info.ToBeSigned.pbData = tbs.data();
   signed_info.SignatureAlgorithm.pszObjId = const_cast<LPSTR>(szOID_RSA_SHA256RSA);
   signed_info.Signature.cbData = static_cast<DWORD>(signature.size());
-  signed_info.Signature.pbData = signature.data();
   signed_info.Signature.cUnusedBits = 0;
 
-  DWORD der_size = 0;
-  if (!::CryptEncodeObjectEx(X509_ASN_ENCODING, X509_CERT, &signed_info, 0, nullptr, nullptr, &der_size)) {
-    std::fprintf(stderr, "tls: 证书编码(size) 失败 %lu\n", ::GetLastError());
+  // 签名的**字节序**在这里两头都不许假设：NCryptSignHash 给的是 CNG 口径的大端，而
+  // CryptEncodeObjectEx(X509_CERT) 按 CryptoAPI 的老约定（签名在内存里还是 CryptSignHash
+  // 那个年代的小端）把它**反转后**写进 DER —— 本机实测：递进去的首字节，在 DER 里成了末字节。
+  // 以前就是原样递过去，于是发出去的是一张"自签却自签验不过"的证书：Schannel 客户端和带
+  // pin 的 Android 都不看自签名，只有 Android「空 pin + 配对码」那条路要靠它判定自签
+  // （TlsPin.identityOf），失败表现是 TLS_CHAIN_INCOMPLETE —— 缺陷正是这样躲过了所有既有用例。
+  //
+  // 判据只认一条：**DER 末尾那段 signatureValue 能用证书里的公钥验过**。两种递法各编一次，
+  // 谁验过用谁；都验不过就让身份创建失败，绝不发一张客户端验不过的证书出去。
+  std::vector<BYTE> certificate_der;
+  for (const bool reverse_for_encoder : {true, false}) {
+    std::vector<BYTE> encoder_signature(signature);
+    if (reverse_for_encoder) {
+      std::reverse(encoder_signature.begin(), encoder_signature.end());
+    }
+    signed_info.Signature.pbData = encoder_signature.data();
+
+    DWORD der_size = 0;
+    if (!::CryptEncodeObjectEx(X509_ASN_ENCODING, X509_CERT, &signed_info, 0, nullptr, nullptr, &der_size)) {
+      std::fprintf(stderr, "tls: 证书编码(size) 失败 %lu\n", ::GetLastError());
+      return false;
+    }
+    certificate_der.assign(der_size, 0);
+    if (!::CryptEncodeObjectEx(X509_ASN_ENCODING, X509_CERT, &signed_info, 0, nullptr,
+                               certificate_der.data(), &der_size)) {
+      std::fprintf(stderr, "tls: 证书编码失败 %lu\n", ::GetLastError());
+      return false;
+    }
+    certificate_der.resize(der_size);
+    // signatureValue 是证书的最后一个元素（BIT STRING），它后面不再有任何字节，
+    // 所以 DER 的末尾就是它本身，原地验，不另做 ASN.1 解析。
+    if (certificate_der.size() > signature.size() &&
+        SignatureVerifies(public_blob, digest, certificate_der.data() + certificate_der.size() -
+                                                             signature.size(),
+                          signature.size())) {
+      break;
+    }
+    certificate_der.clear();
+  }
+  if (certificate_der.empty()) {
+    std::fprintf(stderr, "tls: 编出来的证书 signatureValue 验不过（两种字节序都试过）\n");
     return false;
   }
-  std::vector<BYTE> certificate_der(der_size);
-  if (!::CryptEncodeObjectEx(X509_ASN_ENCODING, X509_CERT, &signed_info, 0, nullptr, certificate_der.data(),
-                             &der_size)) {
-    std::fprintf(stderr, "tls: 证书编码失败 %lu\n", ::GetLastError());
-    return false;
-  }
-  certificate_der.resize(der_size);
 
   cert_ = ::CertCreateCertificateContext(X509_ASN_ENCODING, certificate_der.data(),
                                              static_cast<DWORD>(certificate_der.size()));

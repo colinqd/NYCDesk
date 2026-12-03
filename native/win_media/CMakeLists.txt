@@ -493,6 +493,15 @@ target_compile_options(tls_loopback_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(tls_loopback_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
 add_test(NAME tls_loopback COMMAND tls_loopback_test)
 
+# 默认身份的**签名**能不能被独立实现验过（openssl 真验，不是"我们自己说它自签"）。
+# 为什么单独一条用例：这个缺陷只在"独立实现验一次"时可见 —— Schannel 客户端与带 pin 的
+# Android 都不校验自签名，Android 的"空 pin + 只输配对码"路径却是靠它判定自签的。
+add_executable(selfsigned_cert_test tests/selfsigned_cert_test.cpp)
+target_include_directories(selfsigned_cert_test PRIVATE ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(selfsigned_cert_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(selfsigned_cert_test PRIVATE nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+add_test(NAME selfsigned_cert COMMAND selfsigned_cert_test)
+
 # ---------------------------------------------------------------------------
 # 会话通道 TLS（P2P 加密）：host_runner + client_runner + 真 Schannel 的进程内回环
 # ---------------------------------------------------------------------------
