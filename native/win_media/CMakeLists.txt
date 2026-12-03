@@ -630,13 +630,19 @@ add_test(NAME session_wakelock COMMAND session_wakelock_test)
 # 隐私遮罩（schema_rev 12）：真窗口的显示/置顶/点击穿透/捕获排除位
 # ---------------------------------------------------------------------------
 # 必须在有交互桌面的 MSVC 会话里跑：用例要的是真窗口（FindWindow / GetWindowLongPtr /
-# GetWindowDisplayAffinity），MinGW 侧没有这些实现。锁屏**不在这里测**（会锁掉跑用例的机器）。
+# GetWindowDisplayAffinity），MinGW 侧没有这些实现。锁屏**动作**不在这里做（会锁掉跑用例
+# 的机器）；锁状态观察在 `tests/session_control_test.cpp` 里靠「与独立观测对账」来验，
+# 所以锁屏与解锁两种机器上都必须过。
 add_executable(session_control_win_test tests/session_control_test.cpp)
 target_include_directories(session_control_win_test PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_COMMON_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 target_compile_options(session_control_win_test PRIVATE ${NYCDESK_MSVC_FLAGS})
-target_link_libraries(session_control_win_test PRIVATE nycdesk_win_media user32)
+target_link_libraries(session_control_win_test PRIVATE nycdesk_win_media user32 shell32)
 add_test(NAME session_control_win COMMAND session_control_win_test)
+# 用例里用 77 表示「本机无法独立观测锁状态」。没有这一行，ctest 会把 77 当失败；
+# 而退出 0 会让「没判」显示成 Passed —— 两种都是假结论，所以这里显式登记退出码
+# （与 inject_gate 同一套约定）。
+set_tests_properties(session_control_win PROPERTIES SKIP_RETURN_CODE 77)
 # 滚轮两轴的符号换算（纯 constexpr，不碰设备）
 # ---------------------------------------------------------------------------
 # 单独一条用例的理由：这两条换算（纵向恒等、横向取反）是「内容跟手」在宿主侧的唯一定义，
