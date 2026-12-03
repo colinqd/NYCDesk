@@ -44,16 +44,36 @@ std::string_view SessionTlsConfigError(const SessionTlsConfig& config) {
     return {};  // 明文是显式选择，不在这里拦
   }
   if (config.peer_spki_pin_sha256_hex.empty()) {
-    return "TLS 已开启但没有对端 SPKI pin（--peer-tls-pin 64 位 hex；明文请显式 --insecure-plaintext）";
+    // 会话 pin 自 2026-12-03（方案 §P1）降为可选：留空由 SRP-6a + 配对码认身份。
+    // 但**认证不能两头都空**——既没有 pin 又没有码的 TLS 只挡被动窃听、挡不住冒充，
+    // 而它看起来是安全的，比明文更危险。所以这条拒绝保留，判据从「pin 必填」改成
+    // 「至少有一头」。
+    if (!config.srp_authenticates) {
+      return "TLS 已开启但既没有对端 SPKI pin 也没有配对码：认证不能两头都空"
+             "（填 64 位 hex 的 --peer-tls-pin，或给配对码走 SRP；明文请显式 --insecure-plaintext）";
+    }
+    return {};
   }
   if (!IsHexPin(config.peer_spki_pin_sha256_hex)) {
-    return "对端 SPKI pin 必须是 64 位十六进制（SPKI DER 的 SHA-256）";
+    return "对端 SPKI pin 必须是 64 位十六进制（SPKI DER 的 SHA-256）；留空表示交给配对码认证";
   }
   return {};
 }
 
+// 钉不钉身份只在这里判一次：pin 非空 = 钉叶子，空 = 不钉（身份交给 SRP，见 SessionTlsConfig）。
+PeerPinSubject PinSubjectFor(const SessionTlsConfig& tls) {
+  return tls.peer_spki_pin_sha256_hex.empty() ? PeerPinSubject::kNone : PeerPinSubject::kLeaf;
+}
+
+// 失败路径也要把「对端是谁」交出去：错 pin 的用户唯一能做的是把配置改成实际指纹。
+void RecordObserved(const std::string& observed, SessionTlsInfo* info) {
+  if (info != nullptr && !observed.empty()) {
+    info->peer_pin = observed;
+  }
+}
+
 Status DialSession(const Endpoint& endpoint, const SessionTlsConfig& tls, std::uint32_t connect_timeout_ms,
-                   Socket** out) {
+                   Socket** out, SessionTlsInfo* info) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
@@ -69,17 +89,19 @@ Status DialSession(const Endpoint& endpoint, const SessionTlsConfig& tls, std::u
     return dialed;
   }
   std::string negotiated;
+  std::string observed_pin;
   const Status dialed =
       // 会话身份是**自签叶子**（进程内一次性证书或运维部署的 PFX），没有中间 CA 可钉，
       // 因此这里显式保持 kLeaf——与信令那条路的 kIssuerCA 是两种口径，不能混用。
       DialTls(endpoint, tls.peer_spki_pin_sha256_hex, connect_timeout_ms, out, &negotiated,
-              PeerPinSubject::kLeaf);
+              PinSubjectFor(tls), &observed_pin);
   if (!IsOk(dialed)) {
     // 具体原因（TLS_PIN_MISMATCH / 协商版本不符 / 读记录失败）由 TLS 实现打在 stderr，
     // 这里只补一条带结论的行，脚本与人都能直接判读"没连上的是哪一段"。
     std::printf("session_tls=failed role=client peer=%s:%u\n", endpoint.host,
                 static_cast<unsigned>(endpoint.port));
     std::fflush(stdout);
+    RecordObserved(observed_pin, info);
     return dialed;
   }
   TlsSocket* socket = dynamic_cast<TlsSocket*>(*out);
@@ -87,11 +109,15 @@ Status DialSession(const Endpoint& endpoint, const SessionTlsConfig& tls, std::u
   std::printf("session_tls=%s role=client peer=%s:%u peer_pin=%.*s\n", negotiated.c_str(), endpoint.host,
               static_cast<unsigned>(endpoint.port), static_cast<int>(peer_pin.size()), peer_pin.data());
   std::fflush(stdout);
+  if (info != nullptr) {
+    info->negotiated_version = negotiated;
+    info->peer_pin.assign(peer_pin);
+  }
   return Status::Ok;
 }
 
 Status DialSessionOver(std::unique_ptr<Socket> tcp, const SessionTlsConfig& tls, const char* target_name,
-                       std::uint32_t handshake_timeout_ms, Socket** out) {
+                       std::uint32_t handshake_timeout_ms, Socket** out, SessionTlsInfo* info) {
   if (tcp == nullptr || out == nullptr) {
     return Status::InvalidArgument;
   }
@@ -118,8 +144,10 @@ Status DialSessionOver(std::unique_ptr<Socket> tcp, const SessionTlsConfig& tls,
   }
   auto socket = std::make_unique<TlsSocket>(std::move(tcp), std::unique_ptr<TlsProvider>(raw_provider));
   const std::uint32_t timeout_ms = handshake_timeout_ms == 0 ? 5000u : handshake_timeout_ms;
-  const Status handshaken = socket->Handshake(target_name, tls.peer_spki_pin_sha256_hex, timeout_ms);
+  const Status handshaken = socket->Handshake(target_name, tls.peer_spki_pin_sha256_hex, timeout_ms,
+                                              PinSubjectFor(tls));
   if (!IsOk(handshaken)) {
+    RecordObserved(std::string(socket->peer_pin()), info);
     std::printf("session_tls=failed role=client transport=relay\n");
     std::fflush(stdout);
     socket->Close();
@@ -130,6 +158,10 @@ Status DialSessionOver(std::unique_ptr<Socket> tcp, const SessionTlsConfig& tls,
               std::string(socket->negotiated_version()).c_str(),
               static_cast<int>(socket->peer_pin().size()), socket->peer_pin().data());
   std::fflush(stdout);
+  if (info != nullptr) {
+    info->negotiated_version = std::string(socket->negotiated_version());
+    info->peer_pin.assign(socket->peer_pin());
+  }
   *out = socket.release();
   return Status::Ok;
 }

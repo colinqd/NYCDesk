@@ -294,8 +294,15 @@ class SchannelTlsProvider final : public TlsProvider {
     if (stream_->handshaken_) {
       return Status::InvalidArgument;  // 只允许握手一次，避免复用安全上下文
     }
+    // 钉身份（kLeaf/kIssuerCA）必须有 pin；kNone 必须没有 pin。两种说法同时给是自相矛盾的
+    // 配置：悄悄忽略其中一半，等于让「我明明钉了」变成一句空话（或让「我不钉」悄悄不生效）。
     std::vector<std::uint8_t> expected_pin;
-    if (!ParsePinHex(expected_spki_pin_sha256_hex, &expected_pin)) {
+    const bool pin_required = pin_subject != PeerPinSubject::kNone;
+    if (pin_required != !expected_spki_pin_sha256_hex.empty()) {
+      std::fprintf(stderr, "tls: pin 口径与 pin 本身矛盾（钉身份时必须有 64 位 hex，不钉时必须为空）\n");
+      return Status::InvalidArgument;
+    }
+    if (pin_required && !ParsePinHex(expected_spki_pin_sha256_hex, &expected_pin)) {
       std::fprintf(stderr, "tls: pin 必须是 64 位 hex（SPKI SHA-256），收到 %zu 字符\n",
                    expected_spki_pin_sha256_hex.size());
       return Status::InvalidArgument;
@@ -381,10 +388,25 @@ class SchannelTlsProvider final : public TlsProvider {
       (void)::CertFreeCertificateContext(issuer);
     }
     (void)::CertFreeCertificateContext(peer);
-    if (!hashed || !crypto::ConstantTimeEqual(MakeSpan(actual_pin.data(), actual_pin.size()),
-                                              MakeSpan(expected_pin.data(), expected_pin.size()))) {
-      std::fprintf(stderr, "tls: SPKI pin 不匹配（TLS_PIN_MISMATCH，对象=%s）\n",
-                   pin_subject == PeerPinSubject::kIssuerCA ? "中间CA" : "叶子");
+    if (!hashed) {
+      stream_->CleanupLocked();
+      return Status::IoError;
+    }
+    if (pin_subject == PeerPinSubject::kNone) {
+      // 不钉身份（会话 pin 留空，方案 §P1）：身份由会话层 SRP 承担。指纹仍然记下来——
+      // 它既是审计字段，也是「对方是谁」这句话唯一的来源。
+      return stream_->FinishHandshakeLocked(mode, actual_pin);
+    }
+    if (!crypto::ConstantTimeEqual(MakeSpan(actual_pin.data(), actual_pin.size()),
+                                   MakeSpan(expected_pin.data(), expected_pin.size()))) {
+      // 「对方是 X，你配置的是 Y」必须同时出现：错 pin 的用户唯一能做的就是把配置改成 X，
+      // 只说「不匹配」等于让他自己想办法把指纹找出来（NYCD-118）。
+      std::fprintf(stderr, "tls: SPKI pin 不匹配（TLS_PIN_MISMATCH，对象=%s）：对面是 %s，你配置的是 %s\n",
+                   pin_subject == PeerPinSubject::kIssuerCA ? "中间CA" : "叶子",
+                   tls_detail::HexFromBytes(actual_pin).c_str(),
+                   std::string(expected_spki_pin_sha256_hex).c_str());
+      // 失败路径保留实际指纹（直到 Close）：上层据此显示「对方是谁」。
+      stream_->peer_pin_ = tls_detail::HexFromBytes(actual_pin);
       stream_->CleanupLocked();
       // 单独的状态码：上层要能把它与"网络断了"分开，否则 UI 只能报"连不上"。
       return Status::PinMismatch;
@@ -417,7 +439,8 @@ Status CreateTlsProvider(TlsProvider** out) {
 }
 
 Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
-               Socket** out, std::string* negotiated_version, PeerPinSubject pin_subject) {
+               Socket** out, std::string* negotiated_version, PeerPinSubject pin_subject,
+               std::string* observed_peer_pin) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
@@ -426,8 +449,14 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
     return Status::InvalidArgument;
   }
   // 先在本地校验 pin 格式：格式错是调用方 bug，不该先建 TCP 再报错。
+  // kNone（会话 pin 留空、身份交给 SRP）是**唯一**允许空 pin 的口径，且必须真的是空的。
   std::vector<std::uint8_t> expected_pin;
-  if (!ParsePinHex(spki_pin_sha256_hex, &expected_pin)) {
+  const bool pin_required = pin_subject != PeerPinSubject::kNone;
+  if (pin_required != !spki_pin_sha256_hex.empty()) {
+    std::fprintf(stderr, "tls: pin 口径与 pin 本身矛盾（钉身份时必须有 64 位 hex，不钉时必须为空）\n");
+    return Status::InvalidArgument;
+  }
+  if (pin_required && !ParsePinHex(spki_pin_sha256_hex, &expected_pin)) {
     std::fprintf(stderr, "tls: --tls-pin 必须是 64 位 hex（SPKI SHA-256），收到 %zu 字符\n",
                  spki_pin_sha256_hex.size());
     return Status::InvalidArgument;
@@ -454,6 +483,10 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
   auto tls = std::make_unique<TlsSocket>(std::move(tcp), std::move(provider));
   const Status handshake_status = tls->Handshake(endpoint.host, spki_pin_sha256_hex, total_ms, pin_subject);
   if (!IsOk(handshake_status)) {
+    // 先取指纹再 Close：Close 会清掉流状态，而「对方是谁」只存在于那条流里（NYCD-118）。
+    if (observed_peer_pin != nullptr) {
+      observed_peer_pin->assign(tls->peer_pin());
+    }
     tls->Close();
     return handshake_status;
   }

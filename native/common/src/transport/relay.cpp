@@ -220,12 +220,12 @@ Status DialRelayWithRefresh(RelayEndpoint* relay, const RelayRefreshFn& refresh,
 
 Status DialSessionWithRefresh(const Endpoint& endpoint, RelayEndpoint* relay, const RelayRefreshFn& refresh,
                               const RelayRetryPolicy& policy, const SessionTlsConfig& tls,
-                              std::uint32_t timeout_ms, Socket** out) {
+                              std::uint32_t timeout_ms, Socket** out, SessionTlsInfo* info) {
   if (relay == nullptr || out == nullptr) {
     return Status::InvalidArgument;
   }
   if (!relay->configured()) {
-    return DialSession(endpoint, tls, timeout_ms, out);
+    return DialSession(endpoint, tls, timeout_ms, out, info);
   }
   Socket* raw = nullptr;
   std::string reason;
@@ -234,17 +234,17 @@ Status DialSessionWithRefresh(const Endpoint& endpoint, RelayEndpoint* relay, co
     return IsOk(relayed) ? Status::IoError : relayed;
   }
   const char* const target_name = endpoint.host[0] != '\0' ? endpoint.host : "nycdesk-relay";
-  return DialSessionOver(std::unique_ptr<Socket>(raw), tls, target_name, timeout_ms, out);
+  return DialSessionOver(std::unique_ptr<Socket>(raw), tls, target_name, timeout_ms, out, info);
 }
 
 Status DialSessionOrRelay(const Endpoint& endpoint, const RelayEndpoint& relay, const SessionTlsConfig& tls,
-                         std::uint32_t timeout_ms, Socket** out) {
+                         std::uint32_t timeout_ms, Socket** out, SessionTlsInfo* info) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
   *out = nullptr;
   if (!relay.configured()) {
-    return DialSession(endpoint, tls, timeout_ms, out);
+    return DialSession(endpoint, tls, timeout_ms, out, info);
   }
   Socket* raw = nullptr;
   std::string reason;
@@ -254,7 +254,7 @@ Status DialSessionOrRelay(const Endpoint& endpoint, const RelayEndpoint& relay, 
   }
   // SNI 用宿主登记的地址名；中继路径下 pin 才是身份判据，SNI 只影响握手报文的内容。
   const char* const target_name = endpoint.host[0] != '\0' ? endpoint.host : "nycdesk-relay";
-  return DialSessionOver(std::unique_ptr<Socket>(raw), tls, target_name, timeout_ms, out);
+  return DialSessionOver(std::unique_ptr<Socket>(raw), tls, target_name, timeout_ms, out, info);
 }
 
 }  // namespace transport

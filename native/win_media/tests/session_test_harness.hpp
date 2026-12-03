@@ -71,6 +71,9 @@ struct HostOptions {
   CaptureLevel preferred{CaptureLevel::GdiDesktop};
   std::vector<CaptureLevel> ladder;
   transport::TlsServerIdentity* tls_identity{nullptr};
+  // 非空 = 强制 SRP-6a 配对（空 require_code 不再等于"跳过认证"，见 HostConfig 的注释）。
+  // 会话 pin 可选之后，它就是"另一头"：没有它，空 pin 的会话就没有任何身份判据。
+  std::string require_code;
 };
 
 inline std::unique_ptr<RunningHost> StartHost(const HostOptions& options, std::uint16_t port) {
@@ -91,9 +94,14 @@ inline std::unique_ptr<RunningHost> StartHost(const HostOptions& options, std::u
   config.tls_identity = options.tls_identity;
   config.tls_info = &host->info;
   config.stop_requested = &host->stop;
-  // 夹具不认证，且必须显式声明（2026-12-01，NYCD-82）：空 require_code 不再自动等于
-  // "跳过认证"。这些用例验的是会话/媒体/传输，不是身份，所以这里直说"我知道我在做什么"。
+  // 夹具**必须显式表态**认证方式（2026-12-01，NYCD-82）：空 require_code 不再自动等于
+  // "跳过认证"。默认（没给码）直说"我知道我在做什么"；给了码就按 SRP 走。
+  config.require_code = options.require_code;
   config.allow_unauthenticated = true;
+  if (!config.require_code.empty()) {
+    // 给了码就按 SRP 走：夹具的默认口径（不认证）只对没给码的用例成立。
+    config.allow_unauthenticated = false;
+  }
   RunningHost* raw = host.get();
   raw->thread = std::thread([raw, config]() { raw->status = session::RunHost(config); });
   return host;

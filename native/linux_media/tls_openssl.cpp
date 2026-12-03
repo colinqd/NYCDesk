@@ -235,7 +235,7 @@ class OpenSslStream : public TlsStream {
       return Status::Internal;
     }
     const std::string expected = LowercaseAscii(expected_hex);
-    if (expected.size() != 64) {
+    if (subject != PeerPinSubject::kNone && expected.size() != 64) {
       return Status::InvalidArgument;
     }
     X509* leaf = SSL_get1_peer_certificate(ssl_);
@@ -247,6 +247,12 @@ class OpenSslStream : public TlsStream {
     X509_free(leaf);
     if (!leaf_ok) {
       return Status::IoError;
+    }
+    if (subject == PeerPinSubject::kNone) {
+      // 不钉身份（会话 pin 留空，方案 §P1）：身份由会话层 SRP 承担。指纹照样记下来——
+      // 它既是审计字段，也是「对方是谁」唯一的来源。
+      peer_pin_ = leaf_pin;
+      return Status::Ok;
     }
     if (subject == PeerPinSubject::kLeaf) {
       peer_pin_ = leaf_pin;
@@ -359,7 +365,9 @@ class OpenSslClient final : public TlsProvider {
 
   Status Handshake(Socket* tcp, const char* target_name, std::string_view expected_spki_pin_sha256_hex,
                    PeerPinSubject pin_subject, std::uint32_t timeout_ms) override {
-    if (tcp == nullptr || expected_spki_pin_sha256_hex.empty()) {
+    // 钉身份必须有 pin，不钉（kNone）必须没有 pin：自相矛盾的配置直接拒绝，不猜调用方想哪个。
+    const bool pin_required = pin_subject != PeerPinSubject::kNone;
+    if (tcp == nullptr || pin_required != !expected_spki_pin_sha256_hex.empty()) {
       return Status::InvalidArgument;
     }
     if (stream_ != nullptr) {
@@ -647,13 +655,17 @@ Status CreateTlsServerIdentity(const TlsServerIdentityOptions& options, TlsServe
 // 建连 + 握手的便捷入口（信令客户端与 relay 用它）。与 Windows 侧同名同语义：
 // 失败时 *out 保持 nullptr，错误码区分 PinMismatch / ChainIncomplete / IoError / Timeout。
 Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, std::uint32_t timeout_ms,
-               Socket** out, std::string* negotiated_version, PeerPinSubject pin_subject) {
+               Socket** out, std::string* negotiated_version, PeerPinSubject pin_subject,
+               std::string* observed_peer_pin) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
   *out = nullptr;
-  if (spki_pin_sha256_hex.empty()) {
-    // 没有 pin 的 TLS 等于「信任任何能出示自签证书的对端」，对信令链路不可接受。
+  // 没有 pin 的 TLS 等于「信任任何能出示自签证书的对端」，对信令链路不可接受。
+  // 会话通道唯一的例外是 kNone（会话 pin 留空，身份交给 SRP），且它必须真的是空 pin；
+  // 钉身份却给空 pin 与不钉却给 pin 一样，都是自相矛盾的配置。
+  const bool pin_required = pin_subject != PeerPinSubject::kNone;
+  if (pin_required != !spki_pin_sha256_hex.empty()) {
     return Status::InvalidArgument;
   }
   Socket* tcp = nullptr;
@@ -673,6 +685,10 @@ Status DialTls(const Endpoint& endpoint, std::string_view spki_pin_sha256_hex, s
   const Status handshaked =
       provider->Handshake(tcp, endpoint.host, spki_pin_sha256_hex, pin_subject, deadline.RemainingMs());
   if (!IsOk(handshaked)) {
+    // 先取指纹再放掉 provider：失败路径的「对方是谁」只存在于那条流里（NYCD-118）。
+    if (observed_peer_pin != nullptr) {
+      observed_peer_pin->assign(provider->PeerPin());
+    }
     return handshaked;
   }
   if (negotiated_version != nullptr) {

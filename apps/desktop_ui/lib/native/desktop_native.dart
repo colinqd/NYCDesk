@@ -166,6 +166,13 @@ class DesktopSessionEvent {
   final String? message;
 }
 
+/// 会话 pin 一栏的统一文案（三端同一句，2026-12-03 方案 §P1）。
+///
+/// 为什么要写成常量而不是让每个页面各写一份：同一条安全承诺在 Android、桌面壳、
+/// 文档里各写一遍，迟早会出现「一端说必填、另一端说可选」——用户看到的说法不一致，
+/// 就没法判断留空到底意味着什么。测试按同一句字面量钉住（三端各一条）。
+const String kSessionPinHint = '会话 pin（可选）：填了就严格校验，留空则由配对码认证';
+
 /// 桌面原生桥的抽象。所有 UI/网关只依赖这个接口；真实 DLL 只在
 /// [FfiDesktopNative.open] 里加载，widget 测试注入假实现即可。
 abstract class DesktopNative {
@@ -189,22 +196,27 @@ abstract class DesktopNative {
   /// 这件事得先说出来，而不是连上了再补一句。
   bool get supportsSessionTls;
 
-  /// 会话通道 TLS 一次性连接（对端叶子证书 SPKI pin 必填）；老 DLL 返回 unsupported。
+  /// 会话通道 TLS 一次性连接；老 DLL 返回 unsupported。
+  ///
+  /// [peerSpkiPin] 留空（v1.19 起）= 不钉对端身份，由配对码（SRP-6a）认证两端；见
+  /// [kSessionPinHint]。空 pin **且**空码时 native 直接拒绝（认证不能两头都空）。
   int connectTls({
     required String host,
     required int port,
     required String code,
-    required String peerSpkiPin,
+    String peerSpkiPin = '',
     int messages = 1,
     int timeoutMs = 15000,
   });
 
   /// 会话通道 TLS 常驻连接；老 DLL 返回 unsupported。
+  ///
+  /// [peerSpkiPin] 语义同 [connectTls]：留空 = 交给配对码认证。
   int connectPersistentTls({
     required String host,
     required int port,
     required String code,
-    required String peerSpkiPin,
+    String peerSpkiPin = '',
     int timeoutMs = 15000,
   });
 
@@ -235,6 +247,14 @@ abstract class DesktopNative {
   /// null = 本机 DLL 没有这条导出：调用方必须退回旧判据（固定宽限期），
   /// 不能把"不知道"当成"已建立"——那正是 COL-77 的形态。
   bool? get sessionEstablished;
+
+  /// 本次连接观察到的对端证书 SPKI 指纹（64 位 hex，v1.19）。
+  ///
+  /// 它取代了桌面壳原先"先握一次手取叶子"的权宜之计：那次额外握手既要开一条 TCP，
+  /// 又把同一件事做了两遍，还只在**成功**时拿得到指纹。这里成功与失败都有值——
+  /// 失败时它就是「对面实际是谁」，是用户改 pin 唯一的依据。
+  /// null = 本机 DLL 没有这条导出，或本次会话还没观察到对端证书。
+  String? get peerPin;
 
   int get lastErrorCode;
   String get lastError;
@@ -489,7 +509,7 @@ class FfiDesktopNative implements DesktopNative, TransferChannel {
     required String host,
     required int port,
     required String code,
-    required String peerSpkiPin,
+    String peerSpkiPin = '',
     int messages = 1,
     int timeoutMs = 15000,
   }) {
@@ -510,7 +530,7 @@ class FfiDesktopNative implements DesktopNative, TransferChannel {
     required String host,
     required int port,
     required String code,
-    required String peerSpkiPin,
+    String peerSpkiPin = '',
     int timeoutMs = 15000,
   }) {
     _ensureAlive();
@@ -552,6 +572,12 @@ class FfiDesktopNative implements DesktopNative, TransferChannel {
   bool? get sessionEstablished {
     _ensureAlive();
     return _ffi.sessionEstablished(_instance);
+  }
+
+  @override
+  String? get peerPin {
+    _ensureAlive();
+    return _ffi.peerPin(_instance);
   }
 
   @override

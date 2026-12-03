@@ -59,7 +59,11 @@ std::unique_ptr<session_test::RunningHost> StartHost(TlsServerIdentity* identity
 
 struct ClientOptions {
   bool tls = true;
-  const char* pin = nullptr;  // 空 = 用宿主的真实 pin
+  // pin_empty = 不钉身份（方案 §P1）。与 code 的关系见用例 7/8：
+  //   空 pin + 有码 → 会话建立；空 pin + 无码 → 拒绝（认证不能两头都空）。
+  bool pin_empty = false;
+  const char* pin = nullptr;  // 非空时覆盖 pin_empty（错 pin 用例）
+  std::string code;           // 非空 = 走 SRP-6a 配对
   std::uint32_t timeout_ms = 2000;
 };
 
@@ -70,9 +74,13 @@ Status RunClientAgainst(const ClientOptions& options, TlsServerIdentity* identit
   config.count = 8;
   config.timeout_ms = options.timeout_ms;
   config.tls.enabled = options.tls;
+  config.srp_code = options.code;
   if (options.tls) {
-    config.tls.peer_spki_pin_sha256_hex =
-        options.pin != nullptr ? std::string(options.pin) : std::string(identity->SpkiPin());
+    if (options.pin != nullptr) {
+      config.tls.peer_spki_pin_sha256_hex = options.pin;
+    } else if (!options.pin_empty) {
+      config.tls.peer_spki_pin_sha256_hex = identity->SpkiPin();
+    }
   }
   return nycdesk::session::RunClient(config);
 }
@@ -195,17 +203,126 @@ int main() {
     StopHost(host);
   }
 
-  // 6) 配置自检：TLS 开着却没有 pin 必须在拨号前被拒（不是"连上再失败"）。
+  // 6) 配置自检：会话 pin 可选（方案 §P1），但**认证不能两头都空**。
+  //    这条断言的价值全在新口径上：pin 留空只有在"有码"时才算配置齐全。
   {
-    std::printf("case 6: 配置自检\n");
+    std::printf("case 6: 配置自检（pin 可选 / 两头不能都空）\n");
     nycdesk::transport::SessionTlsConfig empty_pin;
-    CHECK(!nycdesk::transport::SessionTlsConfigError(empty_pin).empty());
+    const std::string_view no_auth = nycdesk::transport::SessionTlsConfigError(empty_pin);
+    CHECK(!no_auth.empty());
+    // 错误必须说清原因：只报"配置错"会让运维猜是 pin 格式不对、还是缺了码。
+    CHECK(no_auth.find("配对码") != std::string_view::npos);
+    nycdesk::transport::SessionTlsConfig with_srp;
+    with_srp.srp_authenticates = true;
+    CHECK(nycdesk::transport::SessionTlsConfigError(with_srp).empty());
     nycdesk::transport::SessionTlsConfig short_pin;
     short_pin.peer_spki_pin_sha256_hex = "abc";
     CHECK(!nycdesk::transport::SessionTlsConfigError(short_pin).empty());
     nycdesk::transport::SessionTlsConfig plaintext;
     plaintext.enabled = false;
     CHECK(nycdesk::transport::SessionTlsConfigError(plaintext).empty());
+  }
+
+  // 7) 空 pin + 有码 → 会话建立（方案 §P1 的主判据）。
+  //
+  // 这条同时钉住三件事：TLS 仍然真的跑了（协商版本非空）、SRP 真的认了身份（回声能回来
+  // 说明配对通过），以及空 pin 没有被悄悄当成明文。
+  {
+    std::printf("case 7: 空 pin + 配对码\n");
+    const std::uint16_t port = ReserveFreePort();
+    CHECK(port != 0);
+    session_test::HostOptions host_options;
+    host_options.echo = true;
+    host_options.tls_identity = identity;
+    host_options.require_code = "123456";
+    auto host = session_test::StartHost(host_options, port);
+    WaitListening();
+    ClientOptions unpinned;
+    unpinned.pin_empty = true;
+    unpinned.code = "123456";
+    unpinned.timeout_ms = 4000;
+    const Status client = RunClientAgainst(unpinned, identity, port);
+    std::printf("  client=%s host_tls=%s\n", nycdesk::StatusName(client),
+                host->info.negotiated_version.empty() ? "(none)" : host->info.negotiated_version.c_str());
+    CHECK(nycdesk::IsOk(client));
+    CHECK(host->info.negotiated_version == "1.3" || host->info.negotiated_version == "1.2-legacy");
+    // 空 pin 不等于"没取指纹"：宿主侧照样报出它验过的自己的身份，客户端侧见 case 9。
+    CHECK(host->info.peer_pin.empty());  // 单向认证：宿主没有客户端证书可报
+    StopHost(host);
+  }
+
+  // 8) 空 pin + 无码 → 仍然拒绝，且原因说的是"两头都空"。
+  //    没有这一半，"pin 可选"会被读成"可以什么都不给"。
+  {
+    std::printf("case 8: 空 pin + 无码\n");
+    const std::uint16_t port = ReserveFreePort();
+    CHECK(port != 0);
+    session_test::HostOptions host_options;
+    host_options.echo = true;
+    host_options.tls_identity = identity;
+    host_options.require_code = "123456";
+    auto host = session_test::StartHost(host_options, port);
+    WaitListening();
+    ClientOptions no_auth;
+    no_auth.pin_empty = true;
+    no_auth.timeout_ms = 1500;
+    // RunClient 在拨号前就返回 InvalidArgument：配置错不该先去建一条 TCP 再报。
+    CHECK(RunClientAgainst(no_auth, identity, port) == nycdesk::Status::InvalidArgument);
+    std::printf("  (空 pin + 无码已在拨号前被拒；host status=%s)\n", nycdesk::StatusName(host->status));
+    StopHost(host);
+  }
+
+  // 9) 身份失败的"对方是谁"：DialSession 失败时也要交出对端指纹（NYCD-118）。
+  //
+  // 以前 DialTls 失败就把 TlsSocket Close 掉，指纹跟着清空，上层连"对面实际是谁"都拿不到；
+  // 于是错 pin 唯一能显示的是"连不上"，用户无从知道该把配置改成什么。
+  {
+    std::printf("case 9: 失败路径的对端指纹\n");
+    nycdesk::transport::Endpoint endpoint{};
+    // 每一腿都起一台新宿主：错 pin 的客户端握手成功后立刻关闭，宿主会把它当成一条
+    // 结束了的会话、退出 accept 循环 —— 复用同一台会让正对照连到一个已经没有监听的端口。
+    auto start_leg = [&](std::uint16_t port) { return StartHost(identity, port); };
+    {
+      const std::uint16_t bad_port = ReserveFreePort();
+      CHECK(bad_port != 0);
+      auto host = start_leg(bad_port);
+      WaitListening();
+      std::snprintf(endpoint.host, sizeof(endpoint.host), "127.0.0.1");
+      endpoint.port = bad_port;
+      nycdesk::transport::SessionTlsConfig wrong;
+      wrong.peer_spki_pin_sha256_hex = std::string(64, '0');
+      nycdesk::transport::Socket* raw = nullptr;
+      nycdesk::transport::SessionTlsInfo failed_info;
+      const Status failed = nycdesk::transport::DialSession(endpoint, wrong, 3000, &raw, &failed_info);
+      CHECK(failed == nycdesk::Status::PinMismatch);
+      CHECK(raw == nullptr);
+      // 失败时交出的就是"对面实际是谁"：这条断言是 NYCD-118 的全部意义。
+      CHECK(failed_info.peer_pin == spki_sha256);
+      StopHost(host);
+    }
+    // 正对照：成功路径报的也是同一个身份（否则"失败时给的值"可能只是随便一条日志）。
+    {
+      const std::uint16_t ok_port = ReserveFreePort();
+      CHECK(ok_port != 0);
+      auto host = start_leg(ok_port);
+      WaitListening();
+      std::snprintf(endpoint.host, sizeof(endpoint.host), "127.0.0.1");
+      endpoint.port = ok_port;
+      nycdesk::transport::SessionTlsConfig right;
+      right.peer_spki_pin_sha256_hex = spki_sha256;
+      nycdesk::transport::Socket* raw = nullptr;
+      nycdesk::transport::SessionTlsInfo ok_info;
+      const Status ok = nycdesk::transport::DialSession(endpoint, right, 3000, &raw, &ok_info);
+      CHECK(nycdesk::IsOk(ok));
+      CHECK(ok_info.peer_pin == spki_sha256);
+      CHECK(!ok_info.negotiated_version.empty());
+      if (raw != nullptr) {
+        raw->Close();
+        delete raw;
+        raw = nullptr;
+      }
+      StopHost(host);
+    }
   }
 
   delete identity;

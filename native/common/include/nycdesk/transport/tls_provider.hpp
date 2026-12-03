@@ -7,14 +7,18 @@
 // 身份纪律（D-052 / R-10）：
 //   * pin 校验发生在**握手内部**（`TlsProvider::Handshake`）——pin 不符必须握手失败，
 //     不允许"先建连成功、再由调用方比较"，否则调用方漏检一次就是明文级风险；
-//   * `expected_spki_pin_sha256_hex` 必须是 64 位十六进制（SPKI DER 的 SHA-256）。
-//     空 pin 由实现拒绝（InvalidArgument），不存在"关掉校验"的开关。
+//   * 钉身份时 `expected_spki_pin_sha256_hex` 必须是 64 位十六进制（SPKI DER 的 SHA-256）。
+//     空 pin 由实现拒绝（InvalidArgument），不存在"传空串就关掉校验"的开关。
 //
-// 固定对象的两种口径（D-053），由调用方**显式**选，没有默认值可以蒙混：
+// 固定对象的三种口径（D-053 + 信任引导 §P1），由调用方**显式**选，没有默认值可以蒙混：
 //   * `kIssuerCA`：信令服务器。链是「离线根 → 中间 CA → 叶子」，钉中间 CA。
 //     叶子每 90 天换新私钥，客户端配置零动作；叶子私钥泄露时 pin 仍然有效。
 //     对端**必须**把中间 CA 随叶子发出来，否则返回 ChainIncomplete（不退化成钉叶子）。
 //   * `kLeaf`：会话通道。被控端的身份是进程内一次性自签证书，没有链可钉。
+//   * `kNone`：会话通道、且用户没填会话 pin（方案 §P1：pin 降为可选）。身份改由会话层
+//     SRP-6a + 配对码承担；这一层照样取对端证书的 SPKI（审计与"对方是谁"要用），只是不比对。
+//     **必须**配空 pin：既给 kNone 又给 pin 是自相矛盾的配置，按 InvalidArgument 处理，
+//     而不是悄悄忽略其中一半。
 //
 // 版本纪律（D-026/D-027）：TLS 1.3 优先；仅当本机 Schannel 无 1.3 时回退
 // 1.2-legacy；禁止明文。`NegotiatedVersion()` 返回 "1.3" / "1.2-legacy" 供日志留证。
@@ -56,15 +60,20 @@ class TlsStream {
   // pin 对象是叶子时就是叶子，是中间 CA 时就是中间 CA —— 与配置里那条 pin 同口径，
   // 这样"日志里的 pin"与"endpoint.json 里的 pin"可以直接一字比对。
   // 它既是审计字段，也是 TOFU（首次信任）落盘的输入。
+  //
+  // **校验失败时也保留**最后观察到的那个指纹（直到 Close）：错的 pin 唯一的处置办法是
+  // 把配置改成"对方实际是谁"，而这句话只有拿到实际指纹才说得出来。失败路径的读取见
+  // `transport::DialTls` 的 observed_peer_pin 出参。
   virtual std::string_view PeerPin() const = 0;
 
   virtual void Close() = 0;
 };
 
-// 钉哪张证书：信令钉中间 CA，会话钉叶子。见文件头的"固定对象的两种口径"。
+// 钉哪张证书：信令钉中间 CA，会话钉叶子，会话不填 pin 时钉"不钉"。见文件头的"三种口径"。
 enum class PeerPinSubject {
   kLeaf,
   kIssuerCA,
+  kNone,
 };
 
 class TlsProvider : public TlsStream {

@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 18
+#define NYCDESK_FFI_VERSION_MINOR 19
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -37,8 +37,11 @@ extern "C" {
    但恒拒绝**（NYCDESK_ERR_UNSUPPORTED）—— 见下面 listen_auth 的注释。
    v1.18：新增两个错误码 NYCDESK_ERR_ACCESS_DENIED / NYCDESK_ERR_ALREADY_EXISTS
    （NYCD-86 的 Status::AccessDenied / AlreadyExists 一路映射到 ABI；不新增就只能折叠成
-   INTERNAL，那正是 NYCD-86 修掉的病）。没有新增导出，老 DLL 按次版本能力探测即可。 */
-#define NYCDESK_FFI_ABI 0x00010012
+   INTERNAL，那正是 NYCD-86 修掉的病）。没有新增导出，老 DLL 按次版本能力探测即可。
+   v1.19：会话 pin 降为可选（信任引导方案 §P1）。新增只读导出 nycdesk_peer_pin（本次连接
+   实际校验过的对端 SPKI，失败时为最后观察到的），nycdesk_connect[_persistent]_tls 的 pin 允许
+   为空（此时必须给配对码）；老导出一个都没动，调用方按次版本能力探测即可。 */
+#define NYCDESK_FFI_ABI 0x00010013
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -224,7 +227,14 @@ NYCDESK_FFI_API int32_t nycdesk_connect_persistent(NycdeskInstance* instance, co
    `peer_spki_pin_sha256_hex` 是**被控端**叶子证书 SPKI 的 SHA-256（64 位 hex），值与
    被控端启动时打印的 `session_tls=on spki_pin=<hex>`（或 nycdesk_listen_tls 回填的
    out_spki_pin）相同。pin 不符时握手**在内部**失败：连接建立不起来，不存在
-   "连上了再校验"的中间态。空 pin 直接返回 NYCDESK_ERR_INVALID_ARGUMENT。
+   "连上了再校验"的中间态。
+
+   **v1.19 起 pin 可选**（方案 §P1，会话认证交给 SRP-6a）：
+     * pin 非空 → 严格校验，不符返回 NYCDESK_ERR_TLS_PIN_MISMATCH；
+     * pin 为空 + code 非空 → 不钉身份，由配对码（SRP-6a）认两端的身份；
+     * pin 为空 + code 也为空 → NYCDESK_ERR_INVALID_ARGUMENT，不建线程。
+       **认证不能两头都空**：加密但谁都能冒充的会话比明文更危险，因为它看起来是安全的。
+   桌面文案统一为「会话 pin（可选）：填了就严格校验，留空则由配对码认证」。
 
    返回值只说「会话线程起来了」（本函数不阻塞）：配对/握手的结果稍后由
    nycdesk_last_error_code（为什么失败）与 nycdesk_session_established（到底建没建立）
@@ -319,6 +329,19 @@ NYCDESK_FFI_API int32_t nycdesk_listen_tls_auth(
     const char* pfx_path, const char* pfx_password,
     const char* required_client_spki_pin_sha256_hex, char* out_spki_pin,
     uint32_t out_spki_pin_capacity, const char* require_code, int32_t allow_unauthenticated);
+/* v1.19 本次会话的对端证书 SPKI 指纹（64 位小写 hex）：**成功与失败都可用**。
+
+   成功时 = 握手内部实际校验过的那个身份（等于配置里的 pin，pin 为空时等于对端自报的）；
+   失败时 = 最后一次握手中**对端实际出示**的指纹。后者是错 pin 唯一的出路：用户要做的
+   就是把配置改成「对面到底是谁」，而这句话只有握手内部拿得到（NYCD-118 之前，
+   Dialog 失败即销毁那条流，上层只能报一句「连不上」）。
+
+   写 64 位 hex + NUL 到 out_pin（容量至少 65）；容量不足 -> NYCDESK_ERR_INVALID_ARGUMENT。
+   本次会话还没观察到对端证书（线程没起、TCP 都没通）-> NYCDESK_ERR_NOT_FOUND。
+   只读：不改会话状态，可在任意线程调用。 */
+NYCDESK_FFI_API int32_t nycdesk_peer_pin(NycdeskInstance* instance, char* out_pin,
+                                        uint32_t out_capacity);
+
 /* 置取消标志并异步 join；不保证立即中断阻塞中的 dial。 */
 NYCDESK_FFI_API void nycdesk_disconnect(NycdeskInstance* instance);
 /* 1 = 会话线程在跑，0 = 空闲。 */

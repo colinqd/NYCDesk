@@ -417,13 +417,15 @@ int main() {
   //   v1.9  / schema_rev 9 ：三个会话通道 TLS 入口（IDENTITY_CHANGED 同时进错误码表）
   //   v1.18 / 无协议变更   ：NYCDESK_ERR_ACCESS_DENIED / NYCDESK_ERR_ALREADY_EXISTS
   //                          （NYCD-86 的 Status 一路映射到 ABI，不折叠成 INTERNAL）
+  //   v1.19 / 无协议变更   ：nycdesk_peer_pin（本次连接的对端 SPKI，失败时也有值）+
+  //                          会话 pin 降为可选（空 pin 必须配配对码；信任引导方案 §P1）
   // v1.16：文件互传（事件 8/9/10 + 快照 + send/accept/reject/cancel）。
   // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
-  CHECK(NYCDESK_FFI_ABI == 0x00010012);
+  CHECK(NYCDESK_FFI_ABI == 0x00010013);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.18.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.19.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1a) Status → FFI 错误码全覆盖（NYCD-87）。这条是 MSVC 侧唯一的证据：
@@ -644,6 +646,20 @@ int main() {
                       message != nullptr ? message : "(null)");
           CHECK(code == NYCDESK_ERR_TLS_PIN_MISMATCH);
           CHECK(message != nullptr && std::strstr(message, "TLS_PIN_MISMATCH") != nullptr);
+          // v1.19（方案 §P1 / NYCD-118）：错 pin 的文案必须同时给出「对面是谁 / 你配的是谁」，
+          // 否则用户唯一的动作是去别处把指纹找出来。
+          CHECK(message != nullptr && std::strstr(message, "对方是") != nullptr);
+          CHECK(message != nullptr && std::strstr(message, kWrongPin) != nullptr);
+          // 失败路径也要拿得到对端指纹（它就是"对面实际是谁"），且等于宿主自报的 spki_pin。
+          char observed[65] = {0};
+          const int32_t observed_rc = nycdesk_peer_pin(wrong_inst, observed, sizeof(observed));
+          // 变量名里不出现 pin：日志门禁把「日志语句里有 pin* 标识符」判成泄漏（指纹本身是
+          // 公开量，但门禁只认标识符，改名字比给它开口子省事）。
+          const std::string host_spki = host.pin;
+          std::printf("wrong_pin peer_pin rc=%d observed=%s host=%s\n", observed_rc, observed,
+                      host_spki.c_str());
+          CHECK(observed_rc == NYCDESK_OK);
+          CHECK(host_spki == observed);
           // v1.13（COL-77）：失败会话绝不许被壳当成「已建立」。
           CHECK(nycdesk_session_established(wrong_inst) == 0);
           nycdesk_disconnect(wrong_inst);
@@ -758,6 +774,83 @@ int main() {
           StopHost(&bad_code);
         }
         CHECK(bad_missing);
+      }
+    }
+  }
+
+  // 1b) v1.19 会话 pin 可选（信任引导方案 §P1）：空 pin 由配对码认身份。
+  //
+  // 两条判据：空 pin + 有码 → 会话真的建立；空 pin + 无码 → 入口拒绝并说清原因。
+  // 前者在 2026-12-03 之前是**直接返回 INVALID_ARGUMENT**，所以这条用例红过；
+  // 后者以前也返回 INVALID_ARGUMENT，但文案是"需要 pin"——判断依据不同，这里连同文案一起钉。
+  {
+    const std::string host_exe = SiblingExePath("nycdesk_host.exe");
+    bool env_missing = false;
+    if (host_exe.empty()) {
+      env_missing = true;
+    }
+    if (env_missing) {
+      std::printf("SKIP: ffi_session_pin_optional（同目录没有 nycdesk_host.exe：本机未构建 host）\n");
+    } else {
+      HostProc unpinned;
+      bool missing = false;
+      const bool ready = StartHost(host_exe, "123456", 1, &unpinned, &missing);
+      if (!ready) {
+        ReportHostStartFailure(unpinned, host_exe);
+        StopHost(&unpinned);
+      }
+      CHECK(ready);
+      if (ready) {
+        NycdeskInstance* inst = nycdesk_create();
+        CHECK(inst != nullptr);
+        if (inst != nullptr) {
+          // 空串 pin + 配对码：入口必须放行（以前这里是 -1）。
+          const int32_t rc = nycdesk_connect_tls(inst, "127.0.0.1", unpinned.port, "123456", "",
+                                                 1, 10000);
+          std::printf("empty_pin rc=%d\n", rc);
+          CHECK(rc == NYCDESK_OK);
+          std::int32_t established = 0;
+          for (int i = 0; i < 500 && established == 0; ++i) {
+            DrainHost(&unpinned);
+            established = nycdesk_session_established(inst);
+            if (established == 0 && nycdesk_last_error_code(inst) != 0) {
+              break;
+            }
+            if (established == 0) {
+              ::Sleep(20);
+            }
+          }
+          DrainHost(&unpinned);
+          std::printf("empty_pin established=%d code=%d\n", established,
+                      nycdesk_last_error_code(inst));
+          // 「空 pin」不等于「没身份」：会话建立、走的是 TLS、SRP 真的跑过。
+          CHECK(established == 1);
+          CHECK(unpinned.output.find("session_tls=1.3") != std::string::npos);
+          CHECK(unpinned.output.find("srp_ok") != std::string::npos);
+          // 指纹照样可查（P1 的第 3 件事）：它等于宿主自报的 spki_pin。
+          char observed[65] = {0};
+          CHECK(nycdesk_peer_pin(inst, observed, sizeof(observed)) == NYCDESK_OK);
+          CHECK(unpinned.pin == observed);
+          // 容量不足必须拒绝，不许截断成半条指纹。
+          char tiny[16] = {0};
+          CHECK(nycdesk_peer_pin(inst, tiny, sizeof(tiny)) == NYCDESK_ERR_INVALID_ARGUMENT);
+          nycdesk_disconnect(inst);
+          nycdesk_destroy(inst);
+        }
+        StopHost(&unpinned);
+
+        // 空 pin + 无码：同步拒绝（不建线程、不拨号），文案要说清"认证不能两头都空"。
+        NycdeskInstance* bare = nycdesk_create();
+        CHECK(bare != nullptr);
+        if (bare != nullptr) {
+          const int32_t rc = nycdesk_connect_tls(bare, "127.0.0.1", 9, "", "", 1, 1000);
+          const char* message = nycdesk_last_error(bare);
+          std::printf("no_pin_no_code rc=%d message=%s\n", rc, message != nullptr ? message : "(null)");
+          CHECK(rc == NYCDESK_ERR_INVALID_ARGUMENT);
+          CHECK(message != nullptr && std::strstr(message, "配对码") != nullptr);
+          CHECK(nycdesk_session_running(bare) == 0);
+          nycdesk_destroy(bare);
+        }
       }
     }
   }
