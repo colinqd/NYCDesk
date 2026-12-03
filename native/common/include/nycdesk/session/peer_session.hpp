@@ -81,6 +81,19 @@ struct PeerSessionConfig {
   //   窗口、手停 3 秒不动是正常操作，而"链路还活着"与"键还按着"是两件互不相干的事实。
   //   宿主曾把它接到 ReleaseAll 上，用户在拖拽中途掉了手。要"失联就放键"得另立判据。
   std::uint32_t silent_release_ms{3000};
+  // 认不出的会话消息最多多久回一条 VERSION_UNSUPPORTED（同一个会话内）。
+  //
+  // 为什么要限：schema_rev 12 定的是「认不出来就明确回错」，考虑的是低频控制消息（锁屏
+  // 按钮）。但高频通道（光标 40–80 B、最高 60 Hz）走的是同一个兜底分支 —— 新端给老端发光标，
+  // 老端每秒回 60 条 session.error，新端每条都记一行 stderr + 一个 log::Event：带宽、日志、
+  // CPU 三处同时被打，而 fatal=false 让会话看起来还活着，现场会被归因成「协议坏了」。
+  //
+  // 语义：**第一条一定回**（排障时必须有反馈），此后同一个会话里每满这个间隔最多再回一条；
+  // 被压下去的只累计、不静默丢（见 unsupported_replies_suppressed()）。0 = 每条都回（等价于不限速）。
+  //
+  // 为什么是"每个会话一个窗口"而不是"每种消息一个窗口"：这些未知消息说的是同一件事
+  // ——"你的版本比我旧"。给每种消息各开一个预算，等于给攻击面乘以消息种类数。
+  std::uint32_t unsupported_reply_interval_ms{1000};
 };
 
 class PeerSession {
@@ -296,6 +309,12 @@ class PeerSession {
   std::uint64_t camera_requests_handled() const noexcept { return camera_requests_handled_; }
   std::uint64_t control_acks_received() const noexcept { return control_acks_received_; }
   std::uint64_t unsupported_messages() const noexcept { return unsupported_messages_; }
+  // 其中**没有回** VERSION_UNSUPPORTED 的条数（被限速压下去的）。
+  // 与 unsupported_messages() 成对：只记一个数时，「对端发了 100 条我不认识的消息」与
+  // 「我只回了 1 条」在日志里分不开，而这两件事的处置完全不同。
+  std::uint64_t unsupported_replies_suppressed() const noexcept {
+    return unsupported_replies_suppressed_;
+  }
   const std::vector<ReleaseEvent>& releases() const noexcept { return releases_; }
   const std::vector<std::string>& roles() const noexcept { return roles_; }
   const std::string& active_direction() const noexcept { return active_direction_; }
@@ -439,6 +458,11 @@ class PeerSession {
   std::uint64_t control_requests_handled_{0};
   std::uint64_t control_acks_received_{0};
   std::uint64_t unsupported_messages_{0};
+  std::uint64_t unsupported_replies_suppressed_{0};
+  // 上一条 VERSION_UNSUPPORTED 发出的时刻（单调时钟，来自 Pump 的 now_ms）。
+  // has_ 为 false = 还没回过：第一条必须回，否则现场一点反馈都没有。
+  bool unsupported_replied_{false};
+  std::uint64_t last_unsupported_reply_ms_{0};
   std::uint64_t keyframe_requests_received_{0};
   // 拥塞自适应的两条计数（schema_rev 18）：发/收各一。被控端用它判断「有没有接到反馈」
   // ——这正是 congestion_control=on|off 的唯一判据，不猜。

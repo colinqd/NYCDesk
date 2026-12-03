@@ -382,6 +382,55 @@ TEST(peer_session_bye_is_positive_key_set_criterion) {
   CHECK_EQ(CountCause(session, ReleaseCause::Bye), static_cast<std::size_t>(2));
 }
 
+// 未知消息的回错要限速（审查 6.2）：老端被 60 Hz 的新端消息打成错误风暴。
+//
+// 两条都要红过：
+//   ① 同一瞬间灌 120 条 → 回包数必须远小于 120（改动前是 120 条）；
+//   ② 单独一条未知消息 → 仍然要有一条 VERSION_UNSUPPORTED（防止限速把第一条也吞掉）。
+TEST(peer_session_unknown_message_reply_is_rate_limited) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  config.unsupported_reply_interval_ms = 1000;
+  PeerSession session(*pair.b, clock, config);
+
+  const std::string unknown = R"({"baked":true,"reason":"no_shapes"})";
+  const auto send_unknown = [&pair, &session, &unknown]() {
+    CHECK_EQ(pair.a->SendMessage(SpanOf(unknown)), Status::Ok);
+    pair.a->Tick(0);
+    CHECK_EQ(session.Pump(), Status::Ok);
+  };
+
+  // ② 第一条必须回：没有任何反馈的话，排障只能靠猜。
+  send_unknown();
+  CHECK_EQ(session.errors_sent(), std::uint64_t{1});
+  CHECK_EQ(session.unsupported_messages(), std::uint64_t{1});
+  CHECK_EQ(session.unsupported_replies_suppressed(), std::uint64_t{0});
+
+  // ① 同一瞬间再灌 119 条（= 一秒内 120 条，时钟不动）：一条都不再回。
+  for (int index = 0; index < 119; ++index) {
+    send_unknown();
+  }
+  CHECK_EQ(session.unsupported_messages(), std::uint64_t{120});
+  CHECK_EQ(session.errors_sent(), std::uint64_t{1});
+  // 不静默丢：被压下去的条数要查得出来（120 条里 1 条回了，119 条被限住）。
+  CHECK_EQ(session.unsupported_replies_suppressed(), std::uint64_t{119});
+  CHECK_EQ(session.dropped_messages(), std::uint64_t{120});
+
+  // 窗口过去之后，允许再回一条 —— 限速不是"只回第一条然后就永久闭嘴"。
+  clock.AdvanceUs(1100ull * 1000ull);
+  send_unknown();
+  CHECK_EQ(session.errors_sent(), std::uint64_t{2});
+  CHECK_EQ(session.unsupported_messages(), std::uint64_t{121});
+  CHECK_EQ(session.unsupported_replies_suppressed(), std::uint64_t{119});
+
+  // 会话没被这些错误带偏：仍然 Active，且没有发生任何释放。
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+  CHECK_EQ(session.releases().size(), static_cast<std::size_t>(0));
+}
+
 TEST(peer_session_input_without_grant_denied) {
   FakeClock clock;
   ConnectedPair pair = MakePair(clock);
