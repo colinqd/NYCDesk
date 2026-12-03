@@ -311,6 +311,13 @@ target_include_directories(mf_decode_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(mf_decode_probe PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(mf_decode_probe PRIVATE nycdesk_win_media)
 
+# 四段管线探针：一帧拆成 抓屏 / 缩放 / 编码 / 发送 四段各给 p50/p95（NYCD-113）。
+# 需要 ws2_32：发送这一跳是本机回环 TCP，不用产品的 SendQueue（那一层有自己的单测）。
+add_executable(frame_pipeline_probe ${NYCDESK_PROBE_DIR}/frame_pipeline_probe.cpp)
+target_include_directories(frame_pipeline_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(frame_pipeline_probe PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(frame_pipeline_probe PRIVATE nycdesk_win_media ws2_32)
+
 # P2-0.1 TLS 总超时探针：本机假服务器验证 Timeout/EOF 诊断与慢分片不越过 deadline。
 add_executable(tls_deadline_probe ${NYCDESK_TEST_DIR}/tls_deadline_probe.cpp)
 target_compile_options(tls_deadline_probe PRIVATE ${NYCDESK_MSVC_FLAGS})

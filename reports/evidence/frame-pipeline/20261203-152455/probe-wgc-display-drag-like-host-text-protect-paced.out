@@ -1,0 +1,3 @@
+encoder_mf gop_api=set interval=60 set_hr=0x00000000 stored=60 get_hr=0x00000000 verified=1
+encoder_mf rate_control mode=peak_vbr target_kbps=1200 max_kbps=1800 stored_kbps=1200 verified=1 hardware=0
+{"probe":"frame_pipeline","level":"wgc-display","motion":"drag","paced":1,"frames":150,"src":"1920x1080","dst":"1080x606","capture_p50_us":3758,"capture_p95_us":14416,"scale_p50_us":17683,"scale_p95_us":21705,"change_p50_us":181,"change_p95_us":365,"text_p50_us":2400,"text_p95_us":2955,"encode_p50_us":2486,"encode_p95_us":3463,"send_p50_us":90,"send_p95_us":177,"sum_p50_us":26598,"ceiling_fps":37.6,"period_p50_us":33027,"period_p95_us":40515,"timeouts":0,"packets":150,"bytes":777380,"keyframes":5}

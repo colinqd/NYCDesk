@@ -1,0 +1,6 @@
+capture_diag backend=gdi stage=ready cursor_baked=1
+session_wakelock held=1
+frame_pipeline level=gdi motion=local src=1920x1080 dst=1080x606 scale=1 like_host=1 text_protect=1 encode=1 send=1 paced=1 frames=150
+stage_p50_ms capture=18.22 scale=13.36 change=0.18 text=2.43 encode=2.59 send=0.12 sum=36.89 -> ceiling=27.1 fps
+stage_p95_ms capture=22.67 scale=20.44 change=0.35 text=2.80 encode=3.43 send=0.19
+period p50_ms=37.06 p95_ms=46.01 timeouts=0 packets=150 bytes=560229 keyframes=5

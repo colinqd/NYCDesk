@@ -1,0 +1,4 @@
+gdi_scale src=dib mode=halftone samples=150 p50_ms=9.59 p95_ms=21.21
+gdi_scale src=heap mode=halftone samples=150 p50_ms=9.11 p95_ms=21.29
+gdi_scale src=dib mode=coloroncolor samples=150 p50_ms=0.34 p95_ms=0.66
+gdi_scale src=heap mode=coloroncolor samples=150 p50_ms=0.32 p95_ms=0.57

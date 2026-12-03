@@ -396,6 +396,11 @@ path = "tools/test/smoke-transport.sh"
 count = 1
 why = "传输冒烟不涉及身份，它的目的是最快看到「通/不通」"
 
+[[authgate.allow]]
+path = "tools/hil/frame_pipeline_bench.sh"
+count = 1
+why = "四段管线基准走本机回环（探针 + 真宿主 + 真客户端），量的是每帧耗时；身份握手会引入与测量无关的等待"
+
 # 审计证据：`auth mode=` 是「这条会话有没有身份」的唯一可查证据。删掉它，上面的白名单会全绿
 # ——没人声明什么，也就没什么要审的。所以锚点独立断言，缺一个就红。
 [[authgate.evidence]]
