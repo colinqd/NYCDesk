@@ -72,7 +72,7 @@ native_path() {
 # ---------------------------------------------------------------- 1. 包完整性
 echo
 echo "-- 1. 包完整性"
-for rel in install-signaling.sh healthcheck.sh systemd/nycdesk-signaling.service.in \
+for rel in install-signaling.sh healthcheck.sh connect-qr.py systemd/nycdesk-signaling.service.in \
            tls/server.pem tls/server.key tls/server.pin tls/ca.pem endpoint.json; do
   if [ -s "$PKG/$rel" ]; then
     ok "存在 $rel"
@@ -98,6 +98,28 @@ if [ -f "$PKG/SHA256SUMS" ]; then
   fi
 else
   warn "没有 SHA256SUMS（无法证明包未被改动）" "用 build-deploy.sh 重新打包"
+fi
+# 二维码渲染器自检：装完要打的那张码，宁可在打包机上先证明它会编码。
+# 没有可用的 python 只告警：目标是「装完没有码」而不是「装不上」，别让它变成上线门禁。
+# 探测方式与 install-signaling.sh 的 qr_python 同口径：`command -v python3` 在 Windows 上会
+# 命中 App Execution Alias 的空壳（存在但退出 9009），只判存在就会把「没装 python」误报成「编码器坏了」。
+QRPY=""
+if [ -f "$PKG/connect-qr.py" ]; then
+  for cand in python3 python; do
+    command -v "$cand" >/dev/null 2>&1 || continue
+    "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)' >/dev/null 2>&1 || continue
+    QRPY="$cand"
+    break
+  done
+fi
+if [ ! -f "$PKG/connect-qr.py" ]; then
+  :  # 缺文件这条由上面的包完整性检查负责报
+elif [ -z "$QRPY" ]; then
+  warn "没有可用的 python3，跳过二维码渲染器自检" "目标机上没有 python3 时装完不会打印二维码"
+elif "$QRPY" "$(native_path "$PKG/connect-qr.py")" --selftest >/dev/null 2>&1; then
+  ok "connect-qr.py 自检通过" "金样板 + RS 伴随式 + 数据区格数"
+else
+  bad "connect-qr.py 自检失败" "$QRPY connect-qr.py --selftest 看具体哪一项（Windows 上路径要转原生）"
 fi
 
 # ---------------------------------------------------------------- 2. 部署包里没有开发后门
