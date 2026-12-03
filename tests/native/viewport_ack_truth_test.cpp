@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -19,6 +20,10 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/frame_scaler.hpp"
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+
 #include "nycdesk/input/keymap.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/media/viewport_crop.hpp"
@@ -67,6 +72,13 @@ std::atomic<std::uint32_t> g_height{0};
 std::atomic<std::uint32_t> g_stride{0};
 std::atomic<std::uint64_t> g_encodes{0};
 std::atomic<std::uint64_t> g_configures{0};
+
+std::atomic<std::uint32_t> g_packet_mode{0};
+std::atomic<std::uint64_t> g_ignore_requests{0};
+std::atomic<std::uint64_t> g_packets{0};
+std::atomic<std::uint64_t> g_keyframes{0};
+std::atomic<std::uint64_t> g_request_calls{0};
+std::atomic<std::uint64_t> g_ignored_requests{0};
 
 std::atomic<std::uint32_t> g_crop_x{0};
 std::atomic<std::uint32_t> g_crop_y{0};
@@ -118,6 +130,28 @@ ScaledRegion ReadScaledRegion() {
   return out;
 }
 
+void SetEncoderPacketMode(EncoderPacketMode mode) {
+  g_packet_mode.store(static_cast<std::uint32_t>(mode));
+}
+
+void SetEncoderIgnoredRequests(std::uint64_t count) { g_ignore_requests.store(count); }
+
+void ResetEncoderPacketRecord() {
+  g_packets.store(0);
+  g_keyframes.store(0);
+  g_request_calls.store(0);
+  g_ignored_requests.store(0);
+}
+
+EncoderPacketRecord ReadEncoderPacketRecord() {
+  EncoderPacketRecord out;
+  out.packets = g_packets.load();
+  out.keyframes = g_keyframes.load();
+  out.request_calls = g_request_calls.load();
+  out.ignored_requests = g_ignored_requests.load();
+  return out;
+}
+
 void RecordEncoderConfigured() { g_configures.fetch_add(1); }
 
 void RecordEncodedInput(std::uint32_t width, std::uint32_t height, std::uint32_t stride) {
@@ -161,7 +195,7 @@ class RecordingEncoder final : public VideoEncoder {
     return Status::Ok;
   }
 
-  Status Encode(ByteSpan bgra, std::uint32_t stride, std::uint64_t /*pts_us*/) override {
+  Status Encode(ByteSpan bgra, std::uint32_t stride, std::uint64_t pts_us) override {
     if (width_ == 0 || height_ == 0 || stride < static_cast<std::uint32_t>(width_) * 4u) {
       return Status::InvalidArgument;
     }
@@ -169,18 +203,70 @@ class RecordingEncoder final : public VideoEncoder {
       return Status::InvalidArgument;
     }
     nycdesk::test::RecordEncodedInput(width_, height_, stride);
+    const auto mode =
+        static_cast<nycdesk::test::EncoderPacketMode>(nycdesk::test::g_packet_mode.load());
+    if (mode == nycdesk::test::EncoderPacketMode::kNone) {
+      return Status::Ok;
+    }
+    // 出包：被认可的 keyframe_request 让**下一包**成为 IDR（与真实编码器一致 —— 请求
+    // 不改变当前这一帧，只改变下一帧）；会话的第一包也必须是 IDR，否则对端从参考断裂处
+    // 一路花屏，而那正是产品要修的症状。
+    pending_packet_ = true;
+    packet_keyframe_ = pending_request_ || !emitted_;
+    if (packet_keyframe_) {
+      pending_request_ = false;
+    }
+    packet_pts_us_ = pts_us;
+    if (mode == nycdesk::test::EncoderPacketMode::kEmitEmptyPackets) {
+      payload_.clear();
+    } else if (payload_.empty()) {
+      payload_.assign(900u, 0x42u);
+    }
     return Status::Ok;
   }
 
   Status TakePacket(EncodedPacket* out) override {
-    if (out != nullptr) {
-      *out = EncodedPacket{};
+    if (out == nullptr) {
+      return Status::InvalidArgument;
     }
-    return Status::NotFound;  // 「现在没有」：本 sink 永远不产出码流。
+    *out = EncodedPacket{};
+    if (!pending_packet_) {
+      return Status::NotFound;  // 「现在没有」
+    }
+    pending_packet_ = false;
+    if (!payload_.empty()) {
+      out->data = payload_.data();
+      out->size = payload_.size();
+    }
+    // kEmitEmptyPackets：data=nullptr/size=0 —— 宿主侧 SendEncodedFrame 会返回
+    // InvalidArgument，正是"链路把这一帧吃了"那条路径。
+    out->keyframe = packet_keyframe_;
+    out->pts_us = packet_pts_us_;
+    out->frame_id = next_frame_id_++;
+    out->nals = 1;
+    out->has_sps_pps = packet_keyframe_;
+    emitted_ = true;
+    nycdesk::test::g_packets.fetch_add(1);
+    if (packet_keyframe_) {
+      nycdesk::test::g_keyframes.fetch_add(1);
+    }
+    return Status::Ok;
   }
 
   Status SetTargetBitrate(std::uint32_t /*kbps*/) override { return Status::Ok; }
-  Status RequestKeyframe() override { return Status::Ok; }
+
+  Status RequestKeyframe() override {
+    nycdesk::test::g_request_calls.fetch_add(1);
+    std::uint64_t ignore = nycdesk::test::g_ignore_requests.load();
+    while (ignore > 0) {
+      if (nycdesk::test::g_ignore_requests.compare_exchange_weak(ignore, ignore - 1)) {
+        nycdesk::test::g_ignored_requests.fetch_add(1);  // 假装没收到：不置 pending
+        return Status::Ok;
+      }
+    }
+    pending_request_ = true;
+    return Status::Ok;
+  }
 
   EncoderCaps caps() const override {
     EncoderCaps caps{};
@@ -195,6 +281,13 @@ class RecordingEncoder final : public VideoEncoder {
  private:
   std::uint16_t width_{0};
   std::uint16_t height_{0};
+  std::vector<std::uint8_t> payload_;
+  bool pending_packet_{false};
+  bool packet_keyframe_{false};
+  std::uint64_t packet_pts_us_{0};
+  bool pending_request_{false};
+  bool emitted_{false};
+  std::uint32_t next_frame_id_{0};
 };
 
 // 真的裁切：**只实现 1:1**（输出 == 裁剪窗口时逐像素拷贝）。
@@ -557,4 +650,237 @@ TEST(session_release_keeps_keys_on_silent_timeout_and_releases_on_bye) {
   host.Stop();
   std::error_code error;
   std::filesystem::remove(std::filesystem::path(record_path), error);
+}
+
+
+// ---------------------------------------------------------------------------
+// IDR 的账 / 视频发送失败（2026-12-03，审查 6.3 与 3.3）
+// ---------------------------------------------------------------------------
+// 两条判据在用户那里是同一件事：**弱网下花屏时间长，而面板上每个数字都正常**。
+//   * 6.3：IDR 的账记在"请求"处，于是请求成功但那一帧被编码器吞掉/被丢掉时，账上多一颗、
+//     画面上没有，闸门还会拿这颗不存在的 IDR 去压下一次请求（backoff 30 帧）。
+//   * 3.3：发送失败只落一行 stderr，面板上永远是 0 丢帧。
+// 断言落在两处**产品自己的输出**上：假编码器交出的包（代表"真的出了 IDR"）与宿主收工时
+// 打的 `video_idr ...` 那一行。宿主 stdout 在用例期间被接到一个临时文件 —— 这是进程内跑
+// RunHost 时必须付的代价（真宿主进程才有独立 stdout），也是 host_parent_gone 那套
+// "读子进程日志"的进程内等价物。
+
+namespace {
+
+// 把 fd 1 接到临时文件。为什么不用 freopen：stdout 是共用对象，重定向之后本用例自己的
+// CHECK 输出也会进文件（于是失败信息丢失）。这里只在"宿主跑着"的那一段接过去，
+// 期间不做任何 CHECK，只记布尔，断言全部放在还原之后。
+class StdoutCapture {
+ public:
+  explicit StdoutCapture(std::string path) : path_(std::move(path)) {
+    std::fflush(stdout);
+    saved_ = ::_dup(::_fileno(stdout));
+    const int fd = ::_open(path_.c_str(), _O_CREAT | _O_WRONLY | _O_TRUNC | _O_BINARY,
+                           _S_IREAD | _S_IWRITE);
+    if (saved_ < 0 || fd < 0) {
+      return;
+    }
+    (void)::_dup2(fd, ::_fileno(stdout));
+    ::_close(fd);
+    active_ = true;
+  }
+  ~StdoutCapture() { Restore(); }
+
+  void Restore() {
+    if (!active_) {
+      return;
+    }
+    std::fflush(stdout);
+    (void)::_dup2(saved_, ::_fileno(stdout));
+    ::_close(saved_);
+    saved_ = -1;
+    active_ = false;
+  }
+
+  bool active() const { return active_; }
+  std::string Read() {
+    Restore();
+    std::ifstream in(path_, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
+
+ private:
+  std::string path_;
+  int saved_{-1};
+  bool active_{false};
+};
+
+std::string TempPath(const char* tag) {
+  return (std::filesystem::temp_directory_path() /
+          (std::string("nycdesk-") + tag + "-" +
+           std::to_string(static_cast<unsigned long long>(::GetCurrentProcessId())) + "-" +
+           std::to_string(static_cast<unsigned long long>(::GetTickCount64())) + ".log"))
+      .string();
+}
+
+/** 出包模式下的宿主配置：小帧、关闭静止跳帧（每拍都要有一帧进编码器）。 */
+nycdesk::session::HostConfig MakePacketConfig() {
+  nycdesk::session::HostConfig config;
+  config.require_code = kPairCode;
+  config.video = true;
+  config.video_fps = 20;
+  config.video_bitrate_kbps = 2000;
+  config.static_skip = false;
+  std::vector<std::uint8_t> frame(64u * 64u * 4u, 0x30u);
+  config.stimulus_frames.push_back(std::move(frame));
+  config.stimulus_frame_width = 64;
+  config.stimulus_frame_height = 64;
+  config.stimulus_frame_interval_ms = 33;
+  return config;
+}
+
+}  // namespace
+
+TEST(session_video_idr_accounting_follows_the_real_idr) {
+  namespace proto = nycdesk::protocol;
+  nycdesk::test::ResetEncoderPacketRecord();
+  nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kEmitPackets);
+  // 第一次 RequestKeyframe 被编码器"吞掉"：它回 Ok，但不出 IDR —— 正是 6.3 说的那种
+  // "请求成功但画面上没有"的现场。
+  nycdesk::test::SetEncoderIgnoredRequests(1);
+
+  const std::string log_path = TempPath("idr");
+  StdoutCapture capture(log_path);
+  CHECK(capture.active());
+
+  nycdesk::test::InProcessHost host;
+  const bool started = host.Start(MakePacketConfig());
+  bool handshaken = false;
+  bool frames_flowed = false;
+  bool first_request_seen = false;
+  bool second_request_seen = false;
+  bool honored_seen = false;
+  if (started) {
+    handshaken = host.Handshake(kPairCode);
+  }
+  if (handshaken) {
+    nycdesk::transport::Channel* channel = host.channel();
+    // 先让帧流起来：闸门的 backoff 判据问的是"距上一颗真 IDR 过了多少帧"，要有帧才谈得上
+    // "过了很多帧"。35 帧 > 闸门里写死的 30 帧窗口。
+    frames_flowed = nycdesk::test::PumpUntil(*channel, host.clock(), 6000, []() {
+      return nycdesk::test::ReadEncoderPacketRecord().packets >= 35;
+    });
+    const auto send_request = [channel]() {
+      proto::KeyframeRequest request{};
+      request.reason = proto::KeyframeReason::Gap;
+      request.frame_id = 0;
+      request.stream_id = 0;
+      const std::string body = proto::EncodeKeyframeRequest(request);
+      return nycdesk::IsOk(channel->SendMessage(nycdesk::MakeSpan(
+          reinterpret_cast<const std::uint8_t*>(body.data()), body.size())));
+    };
+    if (send_request()) {
+      first_request_seen = nycdesk::test::PumpUntil(*channel, host.clock(), 3000, []() {
+        return nycdesk::test::ReadEncoderPacketRecord().request_calls >= 1;
+      });
+    }
+    // 闸门的 500ms 合并窗口过去之后再请求：这一条才是被测的那次。
+    const std::uint64_t until_us = host.clock().NowUs() + 600ull * 1000ull;
+    (void)nycdesk::test::PumpUntil(*channel, host.clock(), 3000,
+                                   [&host, until_us]() { return host.clock().NowUs() >= until_us; });
+    if (first_request_seen && send_request()) {
+      second_request_seen = nycdesk::test::PumpUntil(*channel, host.clock(), 3000, []() {
+        return nycdesk::test::ReadEncoderPacketRecord().request_calls >= 2;
+      });
+    }
+    // 等这一颗真的被编码器交出来：不收工太快，否则"请求挂着还没兑现"会被算成未兑现，
+    // 而本用例要断言的正是"兑现了的那一颗不算未兑现"。
+    if (second_request_seen) {
+      honored_seen = nycdesk::test::PumpUntil(*channel, host.clock(), 3000, []() {
+        return nycdesk::test::ReadEncoderPacketRecord().keyframes >= 2;
+      });
+    }
+  }
+  host.Stop();  // 收工时 print_video_stats 才会打 video_idr 那一行
+  const std::string log = capture.Read();
+  const nycdesk::test::EncoderPacketRecord record = nycdesk::test::ReadEncoderPacketRecord();
+  std::error_code ignored;
+  std::filesystem::remove(std::filesystem::path(log_path), ignored);
+  nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kNone);
+  nycdesk::test::SetEncoderIgnoredRequests(0);
+
+  CHECK(started);
+  CHECK(handshaken);
+  CHECK(frames_flowed);
+  // ★ 红点：账记在"请求"处时，第二次请求被 backoff 闸门压掉，这两条先红。
+  //   编码器被调用两次 = 两次请求都真的到了编码器（第一次被它吞掉、第二次兑现）。
+  CHECK_EQ(static_cast<int>(record.request_calls), 2);
+  CHECK_EQ(static_cast<int>(record.ignored_requests), 1);
+  CHECK(first_request_seen);
+  CHECK(second_request_seen);
+  CHECK(honored_seen);
+  // 好消息存在：真的出了 IDR（首包 + 兑现的那一次），否则下面的"未兑现=1"会被"什么都没出"满足。
+  CHECK(record.keyframes >= 2);
+
+  // 产品自己吐出的账：请求 2 次、其中 1 次没兑现、闸门没吞（gate_suppressed=0）、
+  // 发送失败 0。这一行就是排障时能对上"用户说花屏"的那一格。
+  const std::size_t at = log.find("video_idr ");
+  CHECK(at != std::string::npos);
+  if (at != std::string::npos) {
+    const std::string line = log.substr(at, log.find('\n', at) - at);
+    CHECK(line.find("video_idr requests=2 ") != std::string::npos);
+    CHECK(line.find("unfulfilled=1 ") != std::string::npos);
+    CHECK(line.find("gate_suppressed=0 ") != std::string::npos);
+    CHECK(line.find("send_failures=0") != std::string::npos);
+  }
+}
+
+TEST(session_video_send_failure_is_counted) {
+  nycdesk::test::ResetEncoderPacketRecord();
+  // 空包 = 宿主侧 SendEncodedFrame 必返回 InvalidArgument（video_wire.cpp 的入口检查），
+  // 也就是"这一帧没发出去"那条路径。
+  nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kEmitEmptyPackets);
+
+  const std::string log_path = TempPath("sendfail");
+  StdoutCapture capture(log_path);
+  CHECK(capture.active());
+
+  nycdesk::test::InProcessHost host;
+  const bool started = host.Start(MakePacketConfig());
+  bool handshaken = false;
+  bool attempted = false;
+  if (started) {
+    handshaken = host.Handshake(kPairCode);
+  }
+  if (handshaken) {
+    attempted = nycdesk::test::PumpUntil(*host.channel(), host.clock(), 6000, []() {
+      return nycdesk::test::ReadEncoderPacketRecord().packets >= 5;
+    });
+  }
+  host.Stop();
+  const std::string log = capture.Read();
+  const nycdesk::test::EncoderPacketRecord record = nycdesk::test::ReadEncoderPacketRecord();
+  std::error_code ignored;
+  std::filesystem::remove(std::filesystem::path(log_path), ignored);
+  nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kNone);
+
+  CHECK(started);
+  CHECK(handshaken);
+  CHECK(attempted);
+  CHECK(record.packets >= 5);  // 夹具真的产了包（否则"失败数"必然是 0，那是假绿）
+
+  // 一帧都没发出去：tx 帧数必须是 0（"没有坏东西"与"好东西存在"两侧都要断言）。
+  const std::size_t tx = log.find("video_tx frames=");
+  CHECK(tx != std::string::npos);
+  if (tx != std::string::npos) {
+    CHECK(log.compare(tx, std::string("video_tx frames=0 ").size(), "video_tx frames=0 ") == 0);
+  }
+  // ★ 红点：改动前这一行里根本没有 send_failures 字段（数字永远查不出来）。
+  const std::size_t at = log.find("video_idr ");
+  CHECK(at != std::string::npos);
+  if (at != std::string::npos) {
+    const std::string line = log.substr(at, log.find('\n', at) - at);
+    const std::string field_name = "send_failures=";
+    const std::size_t field = line.find(field_name);
+    CHECK(field != std::string::npos);
+    if (field != std::string::npos) {
+      const long counted = std::strtol(line.c_str() + field + field_name.size(), nullptr, 10);
+      CHECK(counted >= 5);  // 至少把探针产出的那 5 帧都数到了
+    }
+  }
 }

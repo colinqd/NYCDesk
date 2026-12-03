@@ -83,7 +83,7 @@ TEST(feedback_gate_active_stream_without_loss_reports_zero) {
 TEST(feedback_gate_queue_backlog_outweighs_reported_loss) {
   FeedbackGateInput input = Streaming();
   input.lost_frames = 1;
-  input.queue_frames = 5;
+  input.queue_messages = 5;
   const FeedbackGateResult gate = GateFeedback(input);
   CHECK(!gate.ignore);
   CHECK_EQ(gate.lost_evidence, 5u);

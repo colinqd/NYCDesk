@@ -321,6 +321,8 @@ add_test(NAME viewport_ack_truth COMMAND viewport_ack_truth_tests --filter=viewp
 # 共用这份可执行文件，理由同上一段——两者都必须在**真 RunHost** 里观测，而 RunHost 需要
 # 平台出口替身；替身只此一份，复制第二个可执行文件就是复制第二份替身。
 add_test(NAME session_release COMMAND viewport_ack_truth_tests --filter=session_release)
+# 同一条「宿主侧真话」的第三、四条产品判据：IDR 的账（请求 vs 兑现）与视频发送失败计数。
+add_test(NAME session_video COMMAND viewport_ack_truth_tests --filter=session_video)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制

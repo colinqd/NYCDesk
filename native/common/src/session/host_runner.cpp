@@ -276,6 +276,14 @@ Status RunHost(const HostConfig& config) {
   bool forced_keyframe_pending = false;
   std::uint64_t keyframe_forces = 0;
   std::uint64_t keyframe_suppressed = 0;
+  // 「请求了但没产出」的按需 IDR 数（2026-12-03，审查 6.3）。闸门放行一次请求不等于画面上
+  // 多了一颗 IDR：编码器可能吞掉它、那一帧可能被"最新帧优先"丢掉、也可能被发送失败吃掉。
+  // 与 keyframe_forces 成对读：请求数减去兑现数才是真正压住花屏恢复的量 —— 只看请求数会
+  // 让人以为弱网恢复一直在生效。
+  std::uint64_t idr_requests_unfulfilled = 0;
+  // 视频帧发送失败条数（审查 3.3）。与摄像头那一路的 camera_send_failures 同一口径：
+  // 链路把帧吃了是**一个可观测事实**，此前只落一行 stderr，面板上永远是 0 丢帧。
+  std::uint64_t video_send_failures = 0;
   std::uint64_t suppressed_report_us = 0;
   std::uint64_t last_on_demand_idr_us = 0;
   std::uint64_t idr_tx_frame = 0;
@@ -839,6 +847,18 @@ Status RunHost(const HostConfig& config) {
         static_cast<unsigned long long>(encoder_recoveries),
         static_cast<unsigned long long>(encoder_rebuild_failures),
         static_cast<unsigned long long>(video_skipped_frames));
+    // IDR 的"请求 vs 兑现"与视频发送失败：单独一行 —— "video_tx frames=" 前缀有老脚本在解析，
+    // 不宜再往里塞字段；而这两个数正是"弱网花屏时间长、面板却全正常"缺的那两格。
+    // 收工时仍挂着的那个请求也算未兑现（否则最后一条永远数不到）。
+    if (forced_keyframe_pending) {
+      forced_keyframe_pending = false;
+      ++idr_requests_unfulfilled;
+    }
+    std::printf("video_idr requests=%llu unfulfilled=%llu gate_suppressed=%llu send_failures=%llu\n",
+                static_cast<unsigned long long>(keyframe_forces),
+                static_cast<unsigned long long>(idr_requests_unfulfilled),
+                static_cast<unsigned long long>(keyframe_suppressed),
+                static_cast<unsigned long long>(video_send_failures));
     // 静止检测与文字保护各自的账：跳了多少帧、文字区平均占比多少。
     // 与 video_tx 分开一行 —— 老脚本按 "video_tx frames=" 前缀解析，多一个字段已经够冒险，
     // 不该再把两种口径塞进同一行。
@@ -1059,6 +1079,10 @@ Status RunHost(const HostConfig& config) {
           *channel, packet, packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
           static_cast<std::uint16_t>(capture_display_id), 0);
       if (!IsOk(sent)) {
+        // 半帧发出去了，对端要等组帧静默超时才会看出"这一帧没了"；面板上必须能数到这条。
+        // 不并进 stats.dropped_frames：那一项只记"本端主动丢的最新帧"（五类分账是刻意的，
+        // 见 DOC/plan/review-transport-session-security.md §8），链路把帧吃了是另一件事。
+        ++video_send_failures;
         std::fprintf(stderr, "host: 视频发送失败（%s），丢弃 frame_id=%u\n", StatusName(sent),
                      packet.frame_id);
         continue;
@@ -1139,6 +1163,11 @@ Status RunHost(const HostConfig& config) {
         have_last_keyframe_id = true;
         std::fflush(stdout);
 
+        // IDR 的账记在**这里**，不是记在"请求"处（2026-12-03，审查 6.3）：请求只是意图，
+        // 而闸门的 backoff 判据问的是"距上一颗 IDR 过了多少帧"—— 那个数必须来自一颗真的
+        // 发出去的 IDR。请求成功但这一帧被吞掉时，账上多一颗、画面上没有，下一次请求还会
+        // 被压 30 帧，弱网下花屏时间被放大。周期性 GOP 出的 IDR 走同一条路。
+        idr_tx_frame = video_tx_frames;
         // 自证：对端请求之后，编码器真的在**这一帧**给出了 IDR。
         // 只打印第一个，避免长稳日志被每 60 帧一次的常规 GOP 灌满。
         if (forced_keyframe_pending) {
@@ -1239,8 +1268,13 @@ Status RunHost(const HostConfig& config) {
       }
       return Status::Busy;
     }
+    // 只记"请求时刻"（闸门的 500ms 合并窗口用它），不记"出过 IDR 的帧号"——
+    // 后者只属于 drain_encoded 里真正产出一颗 IDR 的那一处。
     last_on_demand_idr_us = gate_now_us;
-    idr_tx_frame = video_tx_frames;
+    if (forced_keyframe_pending) {
+      // 上一颗请求到现在还没兑现就又来了一个：那一颗是"请求了但没产出"，单独记账。
+      ++idr_requests_unfulfilled;
+    }
     const Status forced = video_encoder.encoder->RequestKeyframe();
     std::printf("keyframe_force reason=%s frame_id=%u encoder=%s\n", reason.c_str(), frame_id,
                 IsOk(forced) ? "ok" : StatusName(forced));
@@ -1800,8 +1834,11 @@ Status RunHost(const HostConfig& config) {
     // 一帧左右的流水线延迟，而它内部要等下一帧才吐出上一帧 —— 拿提交/产出差判积压会
     // 永久停在 2，于是每帧都被丢、编码器再也收不到输入，画面直接停死（session_recovery
     // 连红两次都是这个）。发送队列才是真正的队头：那里积压说明链路写不出去。
-    const std::size_t send_queue_frames = channel->stats().send_queue_frames;
-    if (send_queue_frames >= 2) {
+    // ★ 这个数的单位是**消息条数**（≈分片数），不是帧：一条 1080p 的 IDR 约 141 条。
+    //   所以"≥2"实际含义是"还有 ≥2 条没写出去"，量级约 1.7 KB —— 2026-12-03 之前
+    //   这里读的是 send_queue_frames，名字让人以为是 2 帧（≈340 KB），差两个数量级。
+    const std::size_t send_queue_messages = channel->stats().send_queue_messages;
+    if (send_queue_messages >= 2) {
       ++frames_dropped_stale;
       if (from_capture) {
         (void)capture->Release(&frame);
@@ -2208,7 +2245,9 @@ Status RunHost(const HostConfig& config) {
     gate_input.skipped_in_window = video_skipped_frames - feedback_skipped_mark;
     gate_input.submitted_in_window = video_tx_frames - feedback_tx_mark;
     gate_input.lost_frames = feedback.lost_frames;
-    gate_input.queue_frames = static_cast<std::uint32_t>(channel->stats().send_queue_frames);
+    // feedback_gate 的队列证据：单位是**消息条数**（见 channel.hpp 的字段注释），
+    // 它在这里只当"链路里还有东西没出去"的一个下限用，不与 lost_frames 做单位换算。
+    gate_input.queue_messages = static_cast<std::uint32_t>(channel->stats().send_queue_messages);
     gate_input.idle_ms = feedback.idle_ms;
     feedback_skipped_mark = video_skipped_frames;
     feedback_tx_mark = video_tx_frames;
@@ -2660,8 +2699,8 @@ Status RunHost(const HostConfig& config) {
       return;
     }
     // 与桌面同一条「最新帧优先」判据：通道发送队列已经积压时，摄像头帧直接丢 ——
-    // 它的优先级更低，排队只会把桌面的延迟一起推高。
-    if (channel->stats().send_queue_frames >= 2) {
+    // 它的优先级更低，排队只会把桌面的延迟一起推高。判据单位同上：消息条数，不是帧。
+    if (channel->stats().send_queue_messages >= 2) {
       ++camera_dropped_stale;
       camera.Release(&frame);
       return;

@@ -41,8 +41,14 @@ struct FeedbackGateInput {
   std::uint64_t submitted_in_window{0};
   /** 客户端报的丢帧数。 */
   std::uint32_t lost_frames{0};
-  /** 发送队列里压着的视频帧数（被控端自己的积压，比客户端回报更早暴露问题）。 */
-  std::uint32_t queue_frames{0};
+  /**
+   * 发送队列里压着的**消息条数**（被控端自己的积压，比客户端回报更早暴露问题）。
+   *
+   * 不是帧数：一次 SendMessage 加一，一条 1080p 的 IDR 约 141 条（channel.hpp 的
+   * ChannelStats::send_queue_messages）。它在这里只当"链路里还有东西没写出去"的证据下限，
+   * 不与 lost_frames（帧）做单位换算 —— 换算需要 MTU 假设，那种数字一旦漂移没人看得出来。
+   */
+  std::uint32_t queue_messages{0};
   /** 客户端回报的「一帧整帧都没收到」的时长（毫秒）。0 = 老客户端没这个字段。 */
   std::uint32_t idle_ms{0};
 };

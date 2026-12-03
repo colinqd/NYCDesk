@@ -79,7 +79,7 @@ class MessageChannel final : public Channel {
     if (!IsOk(status)) {
       return status;
     }
-    ++pending_frames_;
+    ++pending_messages_;
     return Status::Ok;
   }
 
@@ -172,7 +172,7 @@ class MessageChannel final : public Channel {
     std::lock_guard<std::mutex> lock(mu_);
     ChannelStats snapshot = stats_;
     snapshot.send_queue_bytes = tx_buf_.size() - tx_offset_;
-    snapshot.send_queue_frames = pending_frames_;
+    snapshot.send_queue_messages = pending_messages_;
     snapshot.rx_queue_messages = rx_queue_.size();
     return snapshot;
   }
@@ -191,7 +191,7 @@ class MessageChannel final : public Channel {
     reader_.Reset();
     tx_buf_.clear();
     tx_offset_ = 0;
-    pending_frames_ = 0;
+    pending_messages_ = 0;
     rx_queue_.clear();
   }
 
@@ -250,8 +250,8 @@ class MessageChannel final : public Channel {
       return status;
     }
     stats_.bytes_sent += static_cast<std::uint64_t>(span.size);
-    stats_.messages_sent += static_cast<std::uint64_t>(pending_frames_);
-    pending_frames_ = 0;
+    stats_.messages_sent += static_cast<std::uint64_t>(pending_messages_);
+    pending_messages_ = 0;
     tx_buf_.clear();
     tx_offset_ = 0;
     last_tx_ms_ = now_ms_;
@@ -326,7 +326,7 @@ class MessageChannel final : public Channel {
     // 续写半条消息会把新连接的第一帧写坏（比丢消息严重得多）。
     tx_buf_.clear();
     tx_offset_ = 0;
-    pending_frames_ = 0;
+    pending_messages_ = 0;
     // ⚠ **不清 rx 队列**：里面是已经完整解析出来的消息，对端确实发出去了。
     // 链路断了就丢掉它们，等于惩罚"接收方慢了一拍"——而 P1-3 的判据正是"零丢失"。
     // 重连后的新旧顺序由上层按 seq 判断，传输层不替它猜。
@@ -351,7 +351,7 @@ class MessageChannel final : public Channel {
   FrameReader reader_{kMaxMessageBytes};
   std::vector<std::uint8_t> tx_buf_;
   std::size_t tx_offset_{0};
-  std::size_t pending_frames_{0};
+  std::size_t pending_messages_{0};
   std::deque<std::vector<std::uint8_t>> rx_queue_;
   std::vector<std::vector<std::uint8_t>> frames_;
 

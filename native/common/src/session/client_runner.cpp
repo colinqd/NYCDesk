@@ -896,7 +896,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
           .Count("receive_errors", live_channel.receive_errors)
           .Count("send_rejected", live_channel.send_rejected)
           .Count("send_queue_bytes", live_channel.send_queue_bytes)
-          .Count("send_queue_frames", live_channel.send_queue_frames)
+          .Count("send_queue_messages", live_channel.send_queue_messages)
           .Count("rx_queue_messages", live_channel.rx_queue_messages);
       event_sink.Write(progress);
       last_report_ms = elapsed_ms;
