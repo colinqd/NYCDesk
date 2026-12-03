@@ -8,6 +8,7 @@ import 'src/controlled/autostart.dart';
 import 'src/controlled/controlled_host.dart';
 import 'src/controlled/controlled_page.dart';
 import 'src/controlled/controlled_session_controller.dart';
+import 'src/connect/server_book.dart';
 import 'src/endpoint/endpoint_config.dart';
 import 'src/pairing/pairing_gateway.dart';
 import 'src/pairing/pairing_page.dart';
@@ -288,6 +289,7 @@ Future<void> main() async {
     // 端点三层来源（内置默认 < %PROGRAMDATA%/nycdesk/endpoint.json < 用户填写）在这里接线：
     // 只有真实进程入口读文件，widget 测试注入自己的 store。
     endpointStore: EndpointStore(paths: paths),
+    serverBookStore: ServerBookStore(paths: ServerBookPaths.forCurrentPlatform()),
     settingsStore: settingsStore,
     initialSettings: settings,
     // 身份（pin）来源：只看签名 manifest（W1.5）。验签走 native DLL 的 v1.11 原语；
@@ -344,6 +346,7 @@ class NycDeskApp extends StatelessWidget {
     this.autoPort,
     this.autoCode,
     this.endpointStore,
+    this.serverBookStore,
     this.settingsStore,
     this.initialSettings = const DesktopSettings(),
     this.identityProbe,
@@ -375,6 +378,9 @@ class NycDeskApp extends StatelessWidget {
 
   /// 端点配置来源；null = 不读写配置（测试默认）。
   final EndpointStore? endpointStore;
+
+  /// 服务器簿（多服务器 + 每台的对端身份）。
+  final ServerBookStore? serverBookStore;
 
   /// 本机设置（被控参数 / 诊断开关）的读写与缓存。
   final SettingsStore? settingsStore;
@@ -424,6 +430,7 @@ class NycDeskApp extends StatelessWidget {
               gateway: gateway,
               fileTransfer: fileTransfer,
               endpointStore: endpointStore,
+              serverBookStore: serverBookStore,
               trust: trust,
               autoHost: autoHost,
               autoPort: autoPort,
@@ -435,6 +442,7 @@ class NycDeskApp extends StatelessWidget {
               fileTransfer: fileTransfer,
               controlled: session,
               endpointStore: endpointStore,
+              serverBookStore: serverBookStore,
               settingsStore: settingsStore,
               trust: trust,
               identityProbe: identityProbe,

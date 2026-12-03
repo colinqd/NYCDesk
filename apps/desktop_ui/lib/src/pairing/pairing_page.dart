@@ -7,11 +7,14 @@ import 'package:flutter/services.dart';
 import '../../native/cursor_clip.dart';
 import '../../native/ffi_error_map.dart';
 import '../../protocol/gen/errors_gen.dart';
+import '../connect/connect_string.dart';
+import '../connect/server_book.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
 import '../endpoint/endpoint_config.dart';
 import '../trust/desktop_trust.dart';
 import '../trust/manifest_trust.dart';
+import '../trust/peer_identity.dart';
 import '../session/control_panel.dart';
 import '../session/session_shell_page.dart';
 import '../transfer/file_transfer.dart';
@@ -31,6 +34,8 @@ class PairingPage extends StatefulWidget {
     this.autoCode,
     this.cursorClip = const MethodChannelCursorClip(),
     this.endpointStore,
+    this.serverBookStore,
+    this.probe = const TlsPeerIdentityProbe(),
     this.trust,
     this.controlled,
     this.controller,
@@ -72,7 +77,16 @@ class PairingPage extends StatefulWidget {
   final CursorClip cursorClip;
 
   /// 端点配置的三层来源。null = 不读写配置（widget 测试与旧调用点保持原行为）。
+  ///
+  /// 它现在只承担两件事：**首次启动时给服务器簿一个种子地址**，以及给"高级"那一层
+  /// 提供显式 pin。连接地址的权威是 [serverBookStore]。
   final EndpointStore? endpointStore;
+
+  /// 服务器簿（多服务器 + 每台的 TOFU 身份）。null = 不读写（widget 测试默认）。
+  final ServerBookStore? serverBookStore;
+
+  /// 取对端身份指纹的通道。测试注入假实现（真实现要起一条真 TLS 连接）。
+  final PeerIdentityProbe probe;
 
   /// 身份（pin）来源：签名 manifest（W1.5）。null = 不取信任值（widget 测试）。
   ///
@@ -91,14 +105,24 @@ class _PairingPageState extends State<PairingPage> {
 
   /// 控制器是不是本页自己建的：外部传进来的由外部 dispose。
   bool _ownsController = false;
-  late final TextEditingController _hostController;
-  late final TextEditingController _portController;
-  late final TextEditingController _codeController;
+
+  /// 唯一的输入框：配对码，或「配对码@主机:端口」。
+  late final TextEditingController _connectController;
 
   /// 当前解析出的端点；null 表示还没读到或读取失败（见 [_endpointError]）。
   ResolvedEndpoint? _resolved;
   String? _endpointError;
   String? _persistWarning;
+
+  /// 服务器簿（含每台的 TOFU 身份）。null/空 = 还没读或这次没接存储。
+  ServerBook _book = const ServerBook();
+
+  /// 输入框自己的错误（与控制器里三个字段的错误分开：它判的是"这串字能不能读懂"）。
+  String? _connectError;
+
+  /// 运维下发的显式 pin（签名 manifest / 端点层）。非空 = **不**走 TOFU，严格校验。
+  List<String> _explicitPins = const <String>[];
+  String? _explicitPinLabel;
 
   @override
   void initState() {
@@ -107,23 +131,19 @@ class _PairingPageState extends State<PairingPage> {
     _ownsController = external == null;
     _controller =
         external ?? PairingController(gateway: widget.gateway, timeout: widget.timeout);
-    _hostController = TextEditingController(text: _controller.host);
-    _portController = TextEditingController(text: _controller.port);
-    _codeController = TextEditingController(text: _controller.code);
-    if (widget.endpointStore != null) {
-      // 即使走 NYCDESK_AUTOCONNECT，也必须先把配置里的 pin 读进来：地址可以被命令行覆盖，
-      // 身份（pin）不行——没有 pin 就没有身份证据，连接会被拒绝（2026-12-01 起不再退回明文）。
+    _connectController = TextEditingController(text: _controller.code);
+    if (widget.endpointStore != null || widget.serverBookStore != null) {
       unawaited(_bootstrap());
     } else if (widget.autoHost != null && widget.autoPort != null) {
       _applyAutoConnect();
     }
   }
 
-  /// 先取端点配置（至少取到 pin），再决定是否按 AUTOCONNECT 自动拨号。
+  /// 先读端点层（种子地址 + 显式 pin）、再读服务器簿，最后才决定是否按 AUTOCONNECT 拨号。
   Future<void> _bootstrap() async {
     final bool autoConnect = widget.autoHost != null && widget.autoPort != null;
-    // NYCDESK_AUTOCONNECT 是显式覆盖：地址不该被配置文件改回去，但 pin 仍从配置来。
-    await _loadEndpoint(fillForm: !autoConnect);
+    await _loadEndpoint();
+    await _loadServerBook();
     if (!mounted || !autoConnect) {
       return;
     }
@@ -131,26 +151,33 @@ class _PairingPageState extends State<PairingPage> {
   }
 
   void _applyAutoConnect() {
-    _controller.updateHost(widget.autoHost!);
-    _controller.updatePort(widget.autoPort!);
-    _controller.updateCode(widget.autoCode ?? '');
+    final String host = widget.autoHost!;
+    final int? port = int.tryParse(widget.autoPort!);
+    final String code = widget.autoCode ?? '';
     // 自动连接没给 code = 期望「不启用 SRP」。必须显式豁免校验，否则空码会被
     // validateCode 拦下、自动连接根本不发起（此前的做法是填占位 '000000'，
     // 但那会让客户端对未开 --require-code 的 host 发起 SRP 并超时）。
-    _controller.allowEmptyCode = (widget.autoCode == null || widget.autoCode!.isEmpty);
-    _hostController.text = widget.autoHost!;
-    _portController.text = widget.autoPort!;
-    _codeController.text = widget.autoCode ?? '';
+    _controller.allowEmptyCode = code.isEmpty;
+    if (code.isNotEmpty) {
+      _connectController.text = '$code@$host:${widget.autoPort}';
+    }
+    if (port == null || port < 1 || port > 65535) {
+      setState(() => _connectError = '自动连接的端口「${widget.autoPort}」不合法');
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_controller.submit());
+      if (mounted) {
+        unawaited(_connectTo(host: host, port: port, code: code));
+      }
     });
   }
 
-  /// 解析三层来源并回填表单。
+  /// 读端点层：只取两样东西——**首次启动的种子地址**，以及运维下发的**显式 pin**。
   ///
-  /// 三层都没有可用端点时把地址**清空**并报错：绝不留一个内置局域网地址当兜底
-  /// （那会让「其实没配置」表现为「连不上某台机器」，排查方向整个跑偏）。
-  Future<void> _loadEndpoint({bool fillForm = true}) async {
+  /// 地址的权威是服务器簿；端点层还留着是因为"已经在用的部署"升级上来时簿是空的，
+  /// 不给种子就要人手再粘一次连接串，等于把升级变成掉线。pin 仍按来源严格校验：
+  /// 只要有一份可用的下发身份，就**不做** TOFU。
+  Future<void> _loadEndpoint() async {
     final EndpointStore? store = widget.endpointStore;
     if (store == null) {
       return;
@@ -160,22 +187,16 @@ class _PairingPageState extends State<PairingPage> {
       if (!mounted) {
         return;
       }
-      // 身份来自签名 manifest；拿不到就不连（fail-closed），与"地址未配置"同等对待。
       final ResolvedTrustAndEndpoint trusted = await _requireTrust(resolved);
+      if (!mounted) {
+        return;
+      }
       setState(() {
         _resolved = trusted.endpoint;
         _endpointError = null;
+        _explicitPins = List<String>.unmodifiable(trusted.merged.sessionPins);
+        _explicitPinLabel = trusted.pinSourceLabel;
       });
-      // 会话身份跟随 manifest 的 session_pins（桌面表单没有 pin 输入框，见 docs §4.2）；
-      // 信令的 pins 与会话的 session_pins 是两张证书，这里只把后者交给会话通道。
-      _controller.updateSessionPins(trusted.merged.sessionPins, trusted.pinSourceLabel);
-      if (!fillForm) {
-        return;
-      }
-      _controller.updateHost(trusted.endpoint.spec.host);
-      _controller.updatePort(trusted.endpoint.spec.port.toString());
-      _hostController.text = trusted.endpoint.spec.host;
-      _portController.text = trusted.endpoint.spec.port.toString();
     } on EndpointConfigException catch (error) {
       if (!mounted) {
         return;
@@ -183,30 +204,21 @@ class _PairingPageState extends State<PairingPage> {
       setState(() {
         _resolved = null;
         _endpointError = error.message;
+        _explicitPins = const <String>[];
+        _explicitPinLabel = null;
       });
-      _controller.updateSessionPins(const <String>[], null);
-      if (!fillForm) {
-        return;
-      }
-      _controller.updateHost('');
-      _controller.updatePort('');
-      _hostController.text = '';
-      _portController.text = '';
     } on ManifestTrustException catch (error) {
-      // 信任失败 = 没有可信的服务端身份。这里把地址也清空并如实报错：
-      // 「地址有了、身份没有」最容易变成"先连上再说"，而那正是要拦住的。
+      // 没有可信的下发身份**不再拦住连接**（P0：自建服务器本来就没有 manifest），
+      // 但界面必须说清楚"这次的身份来自 TOFU，而不是运维签名"。
       if (!mounted) {
         return;
       }
       setState(() {
         _resolved = null;
-        _endpointError = '没有可信的服务端身份：$error';
+        _endpointError = '没有可信的下发身份（manifest）：$error';
+        _explicitPins = const <String>[];
+        _explicitPinLabel = null;
       });
-      _controller.updateSessionPins(const <String>[], null);
-      _controller.updateHost('');
-      _controller.updatePort('');
-      _hostController.text = '';
-      _portController.text = '';
     }
   }
 
@@ -219,38 +231,273 @@ class _PairingPageState extends State<PairingPage> {
     return trust.load();
   }
 
-  /// 提交前把用户填写的地址持久化：下次启动仍是它。
-  ///
-  /// 与配置层相同时**删除**用户层，让运维后来下发的地址重新生效——把配置层的值抄进用户层，
-  /// 会让那条过期的用户层永久压住新配置。
-  Future<void> _onSubmit() async {
-    final EndpointStore? store = widget.endpointStore;
-    final ResolvedEndpoint? resolved = _resolved;
-    final String host = _hostController.text.trim();
-    final int? port = int.tryParse(_portController.text.trim());
-    if (store != null &&
-        resolved != null &&
-        PairingController.validateHost(host) == null &&
-        port != null &&
-        PairingController.validatePort('$port') == null) {
-      try {
-        if (host == resolved.spec.host && port == resolved.spec.port) {
-          await store.clearUser();
-        } else {
-          await store.saveUser(EndpointSpec(host: host, port: port));
-        }
-        await _loadEndpoint();
-      } on FileSystemException catch (error) {
-        // 保存失败不该拦住连接，但要如实说「这次不会被记住」。
-        if (mounted) {
-          setState(() => _persistWarning = '地址未能保存到本地：${error.osError?.message ?? error.message}');
-        }
-      }
+  /// 读服务器簿；空簿时用端点层的地址做**一次**种子。
+  Future<void> _loadServerBook() async {
+    final ServerBookStore? store = widget.serverBookStore;
+    if (store == null) {
+      return;
     }
-    await _controller.submit();
+    ServerBook book = await store.load();
+    if (!mounted) {
+      return;
+    }
+    final ResolvedEndpoint? seed = _resolved;
+    if (book.servers.isEmpty && seed != null) {
+      book = book.ensureServer(seed.spec.host, seed.spec.port).select(seed.spec.addr);
+      await _rememberBook(book);
+      return;
+    }
+    setState(() {
+      _book = book;
+      _persistWarning = store.lastWarning;
+    });
   }
 
-  /// 删除用户层 = 恢复配置默认。
+  /// 这台服务器现在的身份结论（给人看的一行）。
+  String get _identitySummary {
+    if (_explicitPins.isNotEmpty) {
+      return '运维下发的 pin（${_explicitPins.length} 条 · 来源：${_explicitPinLabel ?? '配置'}）：严格校验，不做 TOFU';
+    }
+    final ServerEntry? selected = _book.selected;
+    if (selected == null) {
+      return '还没有服务器';
+    }
+    if (!selected.hasIdentity) {
+      return '未记录：首次连上后自动记住对端证书指纹';
+    }
+    final String? seenAt = selected.identitySeenAt;
+    final String when =
+        seenAt == null ? '' : '，首次 ${seenAt.length >= 10 ? seenAt.substring(0, 10) : seenAt}';
+    return '已记录 ${fingerprintPrefix(selected.identitySpki!)}$when';
+  }
+
+  /// 提交：把那一串字读懂，再交给 [_connectTo]。
+  Future<void> _onSubmit() async {
+    final ConnectInput input;
+    try {
+      input = parseConnectInput(_connectController.text);
+    } on ConnectInputError catch (error) {
+      setState(() => _connectError = error.message);
+      return;
+    }
+    final String host = input.host ?? _book.selected?.host ?? '';
+    final int? port = input.port ?? _book.selected?.port;
+    if (port == null) {
+      setState(() => _connectError = '还没有服务器：请按「配对码@主机:端口」填写，或先添加一台服务器');
+      return;
+    }
+    await _connectTo(host: host, port: port, code: input.code);
+  }
+
+  /// 一次连接的完整判定：目标 → 身份（显式 pin / 已记录 / 首次记录）→ 拨号 → 身份变化处置。
+  ///
+  /// 身份**永远以显式 pin 的形式交给会话通道**，不打开"空 pin 就放行"的口子：
+  /// `native/common` 与 FFI 都要求非空 pin 并在握手内部比对，这个不变量在这里原样保持。
+  Future<void> _connectTo({required String host, required int port, required String code}) async {
+    if (_controller.busy || !mounted) {
+      return;
+    }
+    setState(() {
+      _connectError = null;
+      _persistWarning = null;
+    });
+    _controller.setTarget(host: host, port: '$port', code: code);
+    await _rememberBook(_book.ensureServer(host, port).select('$host:$port'));
+    final ServerEntry? server = _book.entryFor('$host:$port');
+    if (server == null || !mounted) {
+      return;
+    }
+
+    final List<String> pins;
+    final String label;
+    if (_explicitPins.isNotEmpty) {
+      pins = _explicitPins;
+      label = _explicitPinLabel ?? '配置下发';
+    } else if (server.hasIdentity) {
+      pins = <String>[server.identitySpki!];
+      label = 'TOFU（已记录）';
+    } else {
+      final PeerIdentity? observed = await _observeIdentity(host, port);
+      if (observed == null || !mounted) {
+        return;
+      }
+      await _rememberBook(_book.withIdentity('$host:$port', observed.spkiSha256, DateTime.now()));
+      pins = <String>[observed.spkiSha256];
+      label = 'TOFU（首次记录）';
+    }
+    _controller.updateSessionPins(pins, label);
+    await _controller.submit();
+    if (!mounted || _controller.errorWire != kTlsPinMismatchWire) {
+      return;
+    }
+    await _onPinMismatch(host: host, port: port, code: code, explicit: _explicitPins.isNotEmpty);
+  }
+
+  /// 会话通道拒绝了证书（`TLS_PIN_MISMATCH`）。两条路分开处置：
+  ///   * 显式 pin（运维下发 / 高级里手填）：**不**自动更新、不提供「继续」——钉住的身份只能由人改；
+  ///   * TOFU 记录：取一次新指纹，旧新并列给人看，由人决定是否接受（方案 §2「不阻断」）。
+  Future<void> _onPinMismatch({
+    required String host,
+    required int port,
+    required String code,
+    required bool explicit,
+  }) async {
+    final PeerIdentity? observed = await _observeIdentity(host, port);
+    if (observed == null || !mounted) {
+      return;
+    }
+    if (explicit) {
+      setState(() => _connectError = '服务器证书与本端配置的 pin 不一致。\n'
+          '服务器出示的（叶子 SPKI）：${observed.spkiSha256}\n'
+          '本端配置的：${_explicitPins.join('、')}\n'
+          '显式配置的身份不会自动更新：确认是换了证书，请改「高级」里的 pin。');
+      return;
+    }
+    final String? stored = _book.entryFor('$host:$port')?.identitySpki;
+    if (stored == observed.spkiSha256) {
+      setState(() => _connectError = '服务器身份校验失败，但对端现在的指纹与记录一致'
+          '（${fingerprintPrefix(observed.spkiSha256)}）：两次拨号之间证书变过。请重试。');
+      return;
+    }
+    final bool? proceed =
+        await _confirmIdentityChange(host: host, port: port, stored: stored, observed: observed);
+    if (proceed != true || !mounted) {
+      return;
+    }
+    await _rememberBook(_book.withIdentity('$host:$port', observed.spkiSha256, DateTime.now()));
+    await _connectTo(host: host, port: port, code: code);
+  }
+
+  Future<PeerIdentity?> _observeIdentity(String host, int port) async {
+    try {
+      return await widget.probe.observe(host, port);
+    } on PeerIdentityException catch (error) {
+      if (mounted) {
+        setState(() => _connectError = '无法取得服务器证书指纹：${error.message}');
+      }
+      return null;
+    }
+  }
+
+  Future<bool?> _confirmIdentityChange({
+    required String host,
+    required int port,
+    required String? stored,
+    required PeerIdentity observed,
+  }) {
+    return showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        key: const Key('pairingIdentityChangedDialog'),
+        title: const Text('服务器身份变了'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text('$host:$port 出示的证书与上次记下的不是同一张。'),
+            const SizedBox(height: 8),
+            Text('之前：${stored == null ? '（无记录）' : fingerprintPrefix(stored)}'),
+            Text('现在：${fingerprintPrefix(observed.spkiSha256)}'),
+            if (observed.subject != null) Text('证书：${observed.subject}'),
+            const SizedBox(height: 8),
+            const Text('你自己换过证书（重装、换机器、续期）就继续；没做过这件事就先停下，确认对面是谁。'),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            key: const Key('pairingIdentityChangedCancel'),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('停下'),
+          ),
+          FilledButton(
+            key: const Key('pairingIdentityChangedContinue'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('继续'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 落盘服务器簿。失败**不拦连接**，但必须说清楚"这次不会被记住"——包括学到的身份。
+  Future<void> _rememberBook(ServerBook book) async {
+    if (!mounted) {
+      return;
+    }
+    setState(() => _book = book);
+    final ServerBookStore? store = widget.serverBookStore;
+    if (store == null) {
+      return;
+    }
+    try {
+      await store.save(book);
+    } on FileSystemException catch (error) {
+      if (mounted) {
+        setState(() => _persistWarning =
+            '服务器簿未能保存（${error.osError?.message ?? error.message}）：本次的选择与身份不会被记住');
+      }
+    }
+  }
+
+  Future<void> _selectServer(String address) => _rememberBook(_book.select(address));
+
+  Future<void> _addServer() async {
+    String text = '';
+    final String? typed = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        key: const Key('pairingAddServerDialog'),
+        title: const Text('添加服务器'),
+        content: TextField(
+          key: const Key('pairingAddServerField'),
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '主机:端口',
+            hintText: 'example.com:9443',
+            border: OutlineInputBorder(),
+          ),
+          onChanged: (String value) => text = value,
+          onSubmitted: (String value) => Navigator.of(dialogContext).pop(value),
+        ),
+        actions: <Widget>[
+          TextButton(
+            key: const Key('pairingAddServerCancel'),
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('pairingAddServerConfirm'),
+            onPressed: () => Navigator.of(dialogContext).pop(text),
+            child: const Text('添加'),
+          ),
+        ],
+      ),
+    );
+    if (typed == null || !mounted) {
+      return;
+    }
+    String host;
+    int port;
+    try {
+      final (String parsedHost, int parsedPort) = parseServerAddress(typed);
+      host = parsedHost;
+      port = parsedPort;
+    } on ConnectInputError catch (error) {
+      setState(() => _connectError = error.message);
+      return;
+    }
+    await _rememberBook(_book.ensureServer(host, port).select('$host:$port'));
+  }
+
+  Future<void> _removeServer() async {
+    final ServerEntry? selected = _book.selected;
+    if (selected == null) {
+      return;
+    }
+    await _rememberBook(_book.remove(selected.address));
+  }
+
+  /// 删除用户层 = 恢复配置默认（高级那一层的地址与 pin）；服务器簿与身份记录不动。
   Future<void> _resetEndpoint() async {
     final EndpointStore? store = widget.endpointStore;
     if (store == null) {
@@ -264,20 +511,14 @@ class _PairingPageState extends State<PairingPage> {
     await _loadEndpoint();
   }
 
-  /// 地址当前实际来自哪一层：表单与配置层不同 → 用户填写。
-  EndpointSource _currentSource(ResolvedEndpoint resolved) {
-    final String host = _hostController.text.trim();
-    final int? port = int.tryParse(_portController.text.trim());
-    if (host == resolved.spec.host && port == resolved.spec.port) {
-      return resolved.source;
-    }
-    return EndpointSource.user;
-  }
+  /// 高级那一层的地址是否还等于"当前选中的服务器"：不等就是用户自己在簿里换过。
+  EndpointSource _currentSource(ResolvedEndpoint resolved) =>
+      _book.selected?.address == resolved.spec.addr ? resolved.source : EndpointSource.user;
 
   @override
   void didUpdateWidget(PairingPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 设置页保存了新的端点 → 重新读一次，否则表单还停在上一个地址。
+    // 设置页保存了新的端点 → 重新读一次，否则"高级"那一行还停在上一个地址。
     if (oldWidget.endpointRevision != widget.endpointRevision &&
         widget.endpointStore != null) {
       unawaited(_loadEndpoint());
@@ -286,9 +527,7 @@ class _PairingPageState extends State<PairingPage> {
 
   @override
   void dispose() {
-    _hostController.dispose();
-    _portController.dispose();
-    _codeController.dispose();
+    _connectController.dispose();
     if (_ownsController) {
       _controller.dispose();
     }
@@ -382,6 +621,7 @@ class _PairingPageState extends State<PairingPage> {
   }
 
   Widget _buildPairingCard(ThemeData theme) {
+    final ServerEntry? selected = _book.selected;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
@@ -389,42 +629,71 @@ class _PairingPageState extends State<PairingPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text('连接到被控端', style: theme.textTheme.titleLarge),
-            const SizedBox(height: 8),
-            _buildEndpointOrigin(theme),
-            const SizedBox(height: 8),
-            _field(
-              fieldKey: const Key('pairingHostField'),
-              controller: _hostController,
-              label: '主机地址',
-              // 提示串不给具体地址：默认值来自端点配置（内置默认 / endpoint.json / 上次填写）。
-              hint: '来自端点配置',
-              errorText: _controller.hostError,
-              enabled: !_controller.busy,
-              onChanged: _controller.updateHost,
+            const SizedBox(height: 4),
+            Text(
+              '粘贴配对码就能连当前选中的服务器；要连别的机器就写「配对码@主机:端口」。'
+              '第一次连某台机器时会记下它的证书指纹，之后指纹变了会提示你。',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    key: const Key('pairingServerSelect'),
+                    value: selected?.address,
+                    isDense: true,
+                    // 地址可能比下拉框宽（IPv4:端口已近 20 字符）：不展开就横向溢出，
+                    // widget 测试会直接判失败，真机上则是被裁掉的地址。
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: '服务器',
+                      border: OutlineInputBorder(),
+                    ),
+                    hint: const Text('还没有服务器'),
+                    // 空簿时 items 不能为空：否则 Dropdown 在 hint 之外还会画一个空菜单。
+                    items: <DropdownMenuItem<String>>[
+                      for (final ServerEntry entry in _book.servers)
+                        DropdownMenuItem<String>(value: entry.address, child: Text(entry.address)),
+                    ],
+                    onChanged: _controller.busy
+                        ? null
+                        : (String? value) {
+                            if (value != null) {
+                              unawaited(_selectServer(value));
+                            }
+                          },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  key: const Key('pairingAddServerButton'),
+                  tooltip: '添加服务器',
+                  onPressed: _controller.busy ? null : _addServer,
+                  icon: const Icon(Icons.add),
+                ),
+                IconButton(
+                  key: const Key('pairingRemoveServerButton'),
+                  tooltip: '移除这台',
+                  onPressed: (_controller.busy || selected == null) ? null : _removeServer,
+                  icon: const Icon(Icons.delete_outline),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
             _field(
-              fieldKey: const Key('pairingPortField'),
-              controller: _portController,
-              label: '端口',
-              hint: '来自端点配置',
-              errorText: _controller.portError,
+              fieldKey: const Key('pairingConnectField'),
+              controller: _connectController,
+              label: '配对码 / 连接串',
+              hint: 'A1B2-C3D4 或 A1B2C3D4@example.com:9443',
+              errorText: _connectError ?? _controller.codeError,
               enabled: !_controller.busy,
-              keyboardType: TextInputType.number,
-              onChanged: _controller.updatePort,
-            ),
-            const SizedBox(height: 12),
-            _field(
-              fieldKey: const Key('pairingCodeField'),
-              controller: _codeController,
-              label: '配对码（6 位数字）',
-              hint: '123456',
-              errorText: _controller.codeError,
-              enabled: !_controller.busy,
-              keyboardType: TextInputType.number,
-              maxLength: 6,
-              inputFormatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly],
-              onChanged: _controller.updateCode,
+              onChanged: (_) {
+                if (_connectError != null) {
+                  setState(() => _connectError = null);
+                }
+              },
             ),
             const SizedBox(height: 8),
             if (_controller.busy)
@@ -462,22 +731,30 @@ class _PairingPageState extends State<PairingPage> {
                 ),
               ],
             ),
+            if (_persistWarning != null) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                _persistWarning!,
+                key: const Key('endpointPersistWarning'),
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+              ),
+            ],
           ],
         ),
       ),
     );
   }
 
-  /// 界面必须显示「当前实际生效的是哪一级」：地址与 pin 分成两个来源显示。
+  /// 「高级」那一层的来源。地址的权威是服务器簿，这里只回答"配置下发的是什么"。
   ///
-  /// 两者不同源正是「连不上」最难查的一类——用户改了地址、pin 还是配置层那份，
+  /// 两者不同源正是「连不上」最难查的一类——用户换了服务器、pin 还是配置层那份，
   /// 握手必然被证书校验拒掉，而界面上只有一个地址看不出来。
   Widget _buildEndpointOrigin(ThemeData theme) {
     final String? error = _endpointError;
     if (error != null) {
       return Text(
         key: const Key('endpointOriginError'),
-        '没有可用的信令端点：$error',
+        '配置下发的端点/身份不可用：$error（本次按 TOFU 连接）',
         style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
       );
     }
@@ -486,36 +763,21 @@ class _PairingPageState extends State<PairingPage> {
       return Text(key: const Key('endpointOriginText'), '端点来源：读取中…', style: theme.textTheme.bodySmall);
     }
     final EndpointSource source = _currentSource(resolved);
-    final int? port = int.tryParse(_portController.text.trim());
-    final String addr = source == EndpointSource.user
-        ? '${_hostController.text.trim()}:${port?.toString() ?? '?'}'
-        : resolved.spec.addr;
-    final String? warning = _persistWarning;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final String addr = _book.selected?.address ?? resolved.spec.addr;
+    return Row(
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: Text(
-                key: const Key('endpointOriginText'),
-                '端点来源：${source.label} · 身份（pin）来源：${resolved.pinSource.label} · $addr',
-                style: theme.textTheme.bodySmall,
-              ),
-            ),
-            TextButton(
-              key: const Key('endpointResetButton'),
-              onPressed: _controller.busy ? null : _resetEndpoint,
-              child: const Text('恢复配置默认'),
-            ),
-          ],
-        ),
-        if (warning != null)
-          Text(
-            key: const Key('endpointPersistWarning'),
-            warning,
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+        Expanded(
+          child: Text(
+            key: const Key('endpointOriginText'),
+            '端点来源：${source.label} · 身份（pin）来源：${resolved.pinSource.label} · $addr',
+            style: theme.textTheme.bodySmall,
           ),
+        ),
+        TextButton(
+          key: const Key('endpointResetButton'),
+          onPressed: _controller.busy ? null : _resetEndpoint,
+          child: const Text('恢复配置默认'),
+        ),
       ],
     );
   }
@@ -563,20 +825,6 @@ class _PairingPageState extends State<PairingPage> {
         '——换服务器必须同时换 pin（pin 是叶子证书公钥的指纹）。';
   }
 
-  /// 连接前能说清的**会话身份**事实：有几条、来自哪一层。没有时明说连不上。
-  ///
-  /// 这里只报 `session_pins`：信令的 `pins` 证明不了会话对端是谁（两张不同的证书）。
-  String _pinSummary() {
-    final ResolvedEndpoint? resolved = _resolved;
-    if (resolved == null) {
-      return '读取端点配置中…';
-    }
-    if (resolved.spec.sessionPins.isEmpty) {
-      return '会话身份未配置（缺 session_pins）：无法建立 TLS 会话通道，连接会被拒绝';
-    }
-    return '${resolved.spec.sessionPins.length} 条 · 来源：${resolved.sessionPinSource.label}';
-  }
-
   Widget _buildInfoCard(ThemeData theme) {
     return Card(
       key: const Key('pairingStaticInfo'),
@@ -588,11 +836,15 @@ class _PairingPageState extends State<PairingPage> {
             Text('设备与安全信息', style: theme.textTheme.titleLarge),
             const SizedBox(height: 16),
             const _InfoRow(label: '设备发现', value: '未发现设备（待原生后端）'),
-            // 这两行是**连接前的事实**：会话通道默认 TLS 1.3，pin 从端点配置来。
-            // 真正连上之后是否真的加密，由会话页那一行传输状态负责（它读拨号层的返回值）。
             const _InfoRow(label: '会话通道', value: 'TLS 1.3（握手时以 pin 校验服务端证书）'),
-            _InfoRow(label: 'pin（身份）', value: _pinSummary()),
-            const _InfoRow(label: '配对码', value: '6 位数字，TTL 10 分钟'),
+            // 身份这一行是**连接前的事实**：显式 pin / 已记录 / 未记录（首次连接后记住）。
+            _InfoRow(label: '服务器身份', value: _identitySummary),
+            const _InfoRow(
+              label: '配对码',
+              value: '$kPairCodeLength 位字母数字，旧式 $kLegacyPairCodeLength 位数字仍可用（不分大小写、忽略空格与 -）',
+            ),
+            const SizedBox(height: 12),
+            _buildEndpointOrigin(theme),
             const SizedBox(height: 12),
             Text(
               'FFI v1 已接线：连接走 nycdesk_ffi.dll 的既有会话 runner；'
