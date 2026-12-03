@@ -677,23 +677,32 @@ Add-Check "target_foreground" ([bool]$state.foreground) ("目标窗口 hwnd=$hwn
 # 现在按**时间戳**认事件，且标定点只取屏幕 (900,550)/(900,750)：客户区 x≈892、y≈519/719，
 # 离 EDIT 右边界(800)与下边界(364)都有 90px 以上余量，落哪都不会进子控件。
 # ---------------------------------------------------------------------------
-$calScreen1 = [pscustomobject]@{ X = 900; Y = 550 }
-$calScreen2 = [pscustomobject]@{ X = 900; Y = 750 }
+# 两个标定点必须在 x、y 上**都**不同：只变一个轴时另一轴的斜率是 0/0 = NaN，而 NaN 与任何
+# 数比较都为假 —— `Abs(NaN) -lt 0.2`、`Abs(NaN - expect) -gt tol` 全都不成立，于是所有斜率
+# 断言都会「通过」，再把按钮中心反算成 NaN 去 adb（2026-12-03 第二次真机跑就卡在这里，
+# 和 coerceIn 对 NaN 不生效是同一个陷阱）。这里两点落在屏幕 (700,550)/(1100,750)：
+# 客户区 (692,519)/(1092,719)，y 在 EDIT 带子(320..364)之外、x 在按钮之外，落哪都进父窗口。
+$calScreen1 = [pscustomobject]@{ X = 700; Y = 550 }
+$calScreen2 = [pscustomobject]@{ X = 1100; Y = 750 }
 function Get-CalPadPoint([pscustomobject]$screenPoint) {
     $norm = ConvertTo-NormFromScreen $screenPoint.X $screenPoint.Y $screen.Width $screen.Height
     return (ConvertTo-PadPixel $content $norm.X $norm.Y)
 }
 $calP1 = Get-CalPadPoint $calScreen1
 $calP2 = Get-CalPadPoint $calScreen2
+# 目标窗口自己记的 lbuttondown 条数 / 最新一条。
+# 判据用「**lbuttondown** 的条数变多」而不是「日志里的总条数变多」：后者会被任何无关事件
+# （键盘、别的窗口、上一次点击）满足，于是把旧的那条当成这一下的结果 —— 2026-12-03 的
+# ax=0.947/bx=573.3 就是这么来的。也不要拿时间戳当唯一判据：跨进程时钟对齐留给时延用例，
+# 这里只关心「这一下有没有落进父窗口」，条数最稳。
+function Get-LButtonDowns { return @(Get-TargetEvents $targetLog | Where-Object { $_.ev -eq "lbuttondown" }) }
+
 function Invoke-CalibrationTap([int]$padX, [int]$padY, [int]$timeoutMs = 3000) {
-    # 只认**这一次点击之后**落下的 lbuttondown。按事件条数变多来判断会把日志里任何
-    # 无关事件（键盘、别的窗口、上一次点击）当成这一下的结果 —— 2026-12-03 就踩了这条。
-    $sinceUs = [int64](Now-Ms) * 1000
+    $before = @(Get-LButtonDowns).Count
     Invoke-Adb @("shell", "input", "tap", "$padX", "$padY") | Out-Null
     return (Wait-Until {
-            $hits = @(Get-TargetEvents $targetLog) |
-                Where-Object { $_.ev -eq "lbuttondown" -and [int64]$_.t_us -ge $sinceUs }
-            if ($hits.Count -gt 0) { return ($hits | Select-Object -Last 1) }
+            $downs = @(Get-LButtonDowns)
+            if ($downs.Count -gt $before) { return ($downs | Select-Object -Last 1) }
             return $null
         } $timeoutMs)
 }
@@ -710,18 +719,27 @@ for ($attempt = 0; $attempt -lt 3 -and $null -eq $calE2; $attempt++) {
     $calE2 = Invoke-CalibrationTap $calP2.X $calP2.Y
 }
 if ($null -eq $calE1 -or $null -eq $calE2) {
+    $lastDown = @((@(Get-TargetEvents $targetLog) | Where-Object { $_.ev -eq "lbuttondown" }) | Select-Object -Last 3 |
+        ForEach-Object { $_.t_us })
+    Write-Output ("标定诊断：最后三条 lbuttondown 的 t_us = " + ($lastDown -join ","))
     # 点没落进父窗口时不许继续：这个状态下的「点击没打中按钮」是标定失败，不是被测缺陷。
     Write-Error ("坐标标定失败：标定点击没有在目标窗口父客户区留下 lbuttondown" +
         "（pad ({0},{1})/{2},{3}；若落点掉进了子控件（按钮 40,200+260x90 / EDIT 40,320+760x44），" +
         "父窗口收不到事件——见 {4}）" -f $calP1.X, $calP1.Y, $calP2.X, $calP2.Y, $targetLog)
     exit 1
 }
+if ($calP2.X -eq $calP1.X -or $calP2.Y -eq $calP1.Y) {
+    Write-Error ("标定失败：两个标定点必须同时换 x 与 y（现在是 ({0},{1}) 与 ({2},{3})）" -f `
+            $calP1.X, $calP1.Y, $calP2.X, $calP2.Y)
+    exit 1
+}
 $mapAX = ([double]$calE2.x - [double]$calE1.x) / ($calP2.X - $calP1.X)
 $mapBX = [double]$calE1.x - $mapAX * $calP1.X
 $mapAY = ([double]$calE2.y - [double]$calE1.y) / ($calP2.Y - $calP1.Y)
 $mapBY = [double]$calE1.y - $mapAY * $calP1.Y
-if ([math]::Abs($mapAX) -lt 0.2 -or [math]::Abs($mapAX) -gt 3.0 -or
-    [math]::Abs($mapAY) -lt 0.2 -or [math]::Abs($mapAY) -gt 3.0) {
+# 判据写成「在区间内取反」而不是「小于 A 或大于 B」：NaN 会让后者恒假（静默放行）。
+if (-not ([math]::Abs($mapAX) -ge 0.2 -and [math]::Abs($mapAX) -le 3.0) -or
+    -not ([math]::Abs($mapAY) -ge 0.2 -and [math]::Abs($mapAY) -le 3.0)) {
     Write-Error ("坐标标定异常：斜率 ax={0:N3} ay={1:N3}（pad ({2},{3})→client ({4},{5})；pad ({6},{7})→client ({8},{9})）" -f `
             $mapAX, $mapAY, $calP1.X, $calP1.Y, $calE1.x, $calE1.y, $calP2.X, $calP2.Y, $calE2.x, $calE2.y)
     exit 1
@@ -733,8 +751,8 @@ Write-Output ("坐标标定  : pad→client  ax={0:N3} bx={1:N1} · ay={2:N3} by
 # 这类整体平移；斜率不对才是几何基准错了（拿帧当桌面、按控件全幅归一化…）。
 $expectAX = ($screen.Width - 1) / $content.Width
 $expectAY = ($screen.Height - 1) / $content.Height
-if ([math]::Abs($mapAX - $expectAX) -gt 0.05 * $expectAX -or
-    [math]::Abs($mapAY - $expectAY) -gt 0.05 * $expectAY) {
+if (-not ([math]::Abs($mapAX - $expectAX) -le 0.05 * $expectAX) -or
+    -not ([math]::Abs($mapAY - $expectAY) -le 0.05 * $expectAY)) {
     Write-Error ("落点几何基准不对：实测 ax={0:N3}/ay={1:N3}，按「screen/content」应为 ax={2:N3}/ay={3:N3}" -f `
             $mapAX, $mapAY, $expectAX, $expectAY)
     exit 1
@@ -743,9 +761,26 @@ Write-Output ("落点几何  : 实测 ax/ay 与 screen÷content 期望值 ({0:N3
 
 # 目标窗口**客户区**像素 → 手机上该点的 pad 像素（标定映射的逆）
 function ConvertTo-PadFromClient([double]$clientX, [double]$clientY) {
+    $x = ($clientX - $mapBX) / $mapAX
+    $y = ($clientY - $mapBY) / $mapAY
+    # 反解出界 / NaN 一律不许交给 adb：`input tap NaN NaN` 这类调用在设备侧不会有任何反馈，
+    # 表现是脚本挂住而不是报错（标定坏了必须先红在标定上）。
+    # 界取**采集板自己的盒子**：反解出来的是 pad 坐标（1080×2400），拿远端屏幕（1920×1080）
+    # 当界会把合法的 pad 点判成越界（2026-12-03 实测：pad y=1212 > 1080 被误杀）。
+    # 用 IsNaN/IsInfinity 而不是 .NET Core 的 [double]::IsFinite：本机是 Windows PowerShell 5.1，
+    # 那个静态方法不存在（2026-12-03 实测：MethodNotFound 把整轮打成 exit 1）。
+    if ([double]::IsNaN($x) -or [double]::IsInfinity($x) -or
+        [double]::IsNaN($y) -or [double]::IsInfinity($y) -or
+        $x -lt 0 -or $y -lt 0 -or
+        $x -gt ($script:geometry.pad.Right - $script:geometry.pad.Left) -or
+        $y -gt ($script:geometry.pad.Bottom - $script:geometry.pad.Top)) {
+        Write-Error ("标定反解越界：client ({0},{1}) → pad ({2},{3})（映射 ax={4:N3} bx={5:N1} ay={6:N3} by={7:N1}）" -f `
+                $clientX, $clientY, $x, $y, $mapAX, $mapBX, $mapAY, $mapBY)
+        exit 1
+    }
     return [pscustomobject]@{
-        X = [int][math]::Round(($clientX - $mapBX) / $mapAX)
-        Y = [int][math]::Round(($clientY - $mapBY) / $mapAY)
+        X = [int][math]::Round($x)
+        Y = [int][math]::Round($y)
     }
 }
 
@@ -755,6 +790,7 @@ $buttonX = 170; $buttonY = 245      # 目标窗口客户区里 BUTTON 的中心�
 $before = Get-TargetState $targetState
 # 目标窗口客户区里 BUTTON 的中心（win32_target.cpp: 40,200 + 260x90）
 $padPoint = ConvertTo-PadFromClient 170 245
+$clickCountBefore = @(Get-TargetEvents $targetLog | Where-Object { $_.ev -eq "click" }).Count
 $tapStart = Now-Ms
 Invoke-Adb @("shell", "input", "tap", "$($padPoint.X)", "$($padPoint.Y)") | Out-Null
 $after = Wait-Until { $s = Get-TargetState $targetState; if ($s.clicks -gt $before.clicks) { $s } else { $null } } 4000
@@ -763,14 +799,26 @@ $events = Get-TargetEvents $targetLog
 $downEvent = $events | Where-Object { $_.ev -eq "lbuttondown" } | Select-Object -Last 1
 $rx = Get-InputRx $hostRun.Log
 $rxButton = $rx | Where-Object { $_.Message.kind -eq "MouseButton" -and $_.Message.button -eq "Left" -and $_.Message.down } | Select-Object -Last 1
+# 按钮是**子控件**：点到它时父窗口收不到 lbuttondown，只有 BN_CLICKED。所以这一发的时延
+# 必须拿目标窗口自己记的 `click` 事件配对 —— 旧写法取「日志里最后一条 lbuttondown」，
+# 对按钮这一发永远是标定那一下，算出来是负值，而 `< 50` 对负数成立（2026-12-03 实测 -198ms）。
+$clickEvent = @(Get-TargetEvents $targetLog | Where-Object { $_.ev -eq "click" } |
+    Select-Object -Skip $clickCountBefore | Select-Object -First 1)
+if ($clickEvent) {
+    $rxButton = $rx | Where-Object {
+        $_.Message.kind -eq "MouseButton" -and $_.Message.button -eq "Left" -and
+        $_.Message.down -and $_.At -le [int64]$clickEvent.t_us
+    } | Select-Object -Last 1
+}
 Add-Check "click_changed_target" ($null -ne $after) ("clicks " + $before.clicks + " -> " + $(if ($after) { $after.clicks } else { "未变" }) + "，caption=" + $(if ($after) { $after.button } else { "?" }))
 # 点中按钮的证据不是 lbuttondown：Windows 把子控件上的按钮消息直接发给子控件，
 # 父窗口只会收到 BN_CLICKED。所以「caption 由 OFF 翻成 ON」就是落点正确的最强证据。
 Add-Check "click_landed_on_button" ($null -ne $after -and $after.button -eq "ON") ("按钮标题 OFF -> " + $(if ($after) { $after.button } else { "?" }) + "（只有真的点在按钮上才会触发 BN_CLICKED）")
 if ($null -ne $downEvent) { Write-Output ("目标窗口另收到一次父窗口 lbuttondown，客户区坐标 = {0},{1}" -f $downEvent.x, $downEvent.y) }
-if ($rxButton -and $downEvent) {
-    $injectMs = ($downEvent.t_us - $rxButton.At) / 1000.0
-    Add-Check "click_latency_host_side" ($injectMs -lt 50) ("host 解码 → 窗口收到点击 = {0:N2} ms（同一台机器的 system_clock，无需跨机校时）" -f $injectMs)
+if ($rxButton -and $clickEvent) {
+    $injectMs = ([int64]$clickEvent.t_us - [int64]$rxButton.At) / 1000.0
+    # 必须落在 [0, 50) ms：负值只可能是配错了事件（事件早于发送）。
+    Add-Check "click_latency_host_side" ($injectMs -ge 0 -and $injectMs -lt 50) ("host 解码 → 窗口收到 BN_CLICKED = {0:N2} ms（同一台机器的 system_clock，无需跨机校时）" -f $injectMs)
 }
 $tapCost = $tapEnd - $tapStart
 
@@ -787,13 +835,21 @@ Add-Check "wheel_changed_target" ($null -ne $afterWheel) ("wheel_notches " + $be
 # 那个 lbuttondown，拿不到「事件落地时刻」。要量时延就得让事件落在父窗口自己身上。
 $latencyPad = ConvertTo-PadFromClient 700 531
 $rxCountBefore = @(Get-InputRx $hostRun.Log).Count
+# 只认这一下**新多出来的** lbuttondown：取「日志里最后一条」会拿到标定那一发，算出来是负时延，
+# 而旧判据 `< 50` 对负数成立 —— 一条负的「时延」会静默变成 PASS（2026-12-03 实测 -203ms）。
+$latencyDownsBefore = @(Get-LButtonDowns).Count
 Invoke-Adb @("shell", "input", "tap", "$($latencyPad.X)", "$($latencyPad.Y)") | Out-Null
-$latencyEvent = Wait-Until { (Get-TargetEvents $targetLog) | Where-Object { $_.ev -eq "lbuttondown" } | Select-Object -Last 1 } 3000
+$latencyEvent = Wait-Until {
+        $downs = @(Get-LButtonDowns)
+        if ($downs.Count -gt $latencyDownsBefore) { return ($downs | Select-Object -Last 1) }
+        return $null
+    } 3000
 $rxAfter = @(Get-InputRx $hostRun.Log)
 $rxDown = $rxAfter | Where-Object { $_.Message.kind -eq "MouseButton" -and $_.Message.button -eq "Left" -and $_.Message.down } | Select-Object -Last 1
 if ($latencyEvent -and $rxDown) {
     $injectMs = ($latencyEvent.t_us - $rxDown.At) / 1000.0
-    Add-Check "latency_click_host_side" ($injectMs -lt 50) ("host 解码 → 目标窗口收到点击 = {0:N2} ms（同一台机器的 system_clock：at_us 与 t_us 同轴，无需跨机校时）" -f $injectMs)
+    # 时延必须落在 [0, 50) ms：负值等于「事件在发送之前就到了」，只可能是配错了事件。
+    Add-Check "latency_click_host_side" ($injectMs -ge 0 -and $injectMs -lt 50) ("host 解码 → 目标窗口收到点击 = {0:N2} ms（同一台机器的 system_clock：at_us 与 t_us 同轴，无需跨机校时）" -f $injectMs)
 } else {
     Add-Check "latency_click_host_side" $false "没拿到「父窗口 lbuttondown」或对应的 input_rx"
 }
@@ -854,6 +910,18 @@ if ($rxType.Count -gt $rxBeforeType) {
 $finalState = Get-TargetState $targetState
 Add-Check "keyboard_typed_text" ($null -ne $typed) ("目标 EDIT 文本 = '" + $finalState.edit + "'（期望 $typedText）")
 
+# fps 判据要**画面真的在动**才成立：host 的「静止不发媒体」是产品行为，静止窗口里
+# `video_live fps` 量的是「有没有变化」而不是吞吐。2026-12-03 的两次跑只拿到 6~8 fps，
+# 编码侧并不慢（encoder_latency p95 6.4 ms、61 帧零丢包），是那几个 2 s 窗口里画面没变
+# （08:35 那次拿到 29.1 fps，恰恰因为当时用户正在那台机器上打字/切窗口）。
+# 这里用**本脚本自己的注入路径**制造一段持续运动（横扫 4 趟），让这个数字重新等于吞吐。
+for ($sweep = 0; $sweep -lt 4; $sweep++) {
+    $left = ConvertTo-PadPixel $content 3000 5000
+    $right = ConvertTo-PadPixel $content 7000 5000
+    Invoke-Adb @("shell", "input", "swipe", "$($left.X)", "$($left.Y)", "$($right.X)", "$($right.Y)", "300") | Out-Null
+    Invoke-Adb @("shell", "input", "swipe", "$($right.X)", "$($right.Y)", "$($left.X)", "$($left.Y)", "300") | Out-Null
+}
+
 # ---- 端到端时延与帧率 ----
 $rxAll = Get-InputRx $hostRun.Log
 $buttonEvents = $rxAll | Where-Object { $_.Message.kind -eq "MouseButton" }
@@ -863,8 +931,8 @@ Write-Output ""
 Write-Output "== 时延与帧率 =="
 Write-Output ("input_rx 总数 = " + $rxAll.Count + "（MouseButton=" + $buttonEvents.Count + "）")
 Write-Output ("单次 adb input tap 命令耗时 = $tapCost ms（含 adb + 设备端 app_process 启动，是端到端上界的上界）")
-if ($rxButton -and $downEvent) {
-    Write-Output ("host 解码→窗口生效 = {0:N2} ms" -f (($downEvent.t_us - $rxButton.At) / 1000.0))
+if ($rxButton -and $clickEvent) {
+    Write-Output ("host 解码→BN_CLICKED = {0:N2} ms" -f (([int64]$clickEvent.t_us - [int64]$rxButton.At) / 1000.0))
 }
 
 $sessionSeconds = ($endAtUs - ([int64]$connectAt * 1000)) / 1000000.0
