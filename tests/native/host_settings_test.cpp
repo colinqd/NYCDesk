@@ -93,11 +93,15 @@ TEST(host_settings_corrupt_json_is_reported_not_ignored) {
 TEST(host_settings_rejects_malformed_codes) {
   const ScratchSettings scratch = MakeScratch("host_settings_malformed");
 
-  // 文件里写着 5 位 / 非数字 / 空串，都算"文件不可用"，不许当成"没设过"悄悄放过去：
-  // 后者会让用户永远不知道自己设的码为什么没生效。
+  // 文件里写着长度不对 / 含非法字符 / 空串 / 非字符串，都算"文件不可用"，不许当成"没设过"
+  // 悄悄放过去：后者会让用户永远不知道自己设的码为什么没生效。
+  // 注意 "12a456" 这类 6 位字母数字**是**合法码（受理侧 36 字符、长度 6 或 8），所以这里用
+  // 长度 7 与下划线当反例。
   const char* const bodies[] = {
       "{\"version\":1,\"pair_code\":\"12345\"}",
-      "{\"version\":1,\"pair_code\":\"12a456\"}",
+      "{\"version\":1,\"pair_code\":\"12a4567\"}",
+      "{\"version\":1,\"pair_code\":\"12_456\"}",
+      "{\"version\":1,\"pair_code\":\"1234567\"}",
       "{\"version\":1,\"pair_code\":\"\"}",
       "{\"version\":1,\"pair_code\":123456}",
   };
@@ -171,11 +175,16 @@ TEST(host_settings_pair_code_formats) {
   CHECK(!ValidPresetPairCode(""));
   CHECK(!ValidPresetPairCode("12345"));
   CHECK(!ValidPresetPairCode("1234567"));
-  CHECK(!ValidPresetPairCode("12345a"));
+  CHECK(ValidPresetPairCode("12345a"));  // 6 位字母数字也是合法输入（受理侧 36 字符）
   CHECK(!ValidPresetPairCode(" 12345"));
   CHECK(!ValidPresetPairCode("１２３４５６"));  // 全角数字不是 ASCII 数字
-  CHECK(!ValidPresetPairCode("ABCDI234"));     // I 不在字符表里（与 1 易混）
-  CHECK(!ValidPresetPairCode("ABCD0234"));     // 0 不在字符表里（与 O 易混）
+  // 受理侧是 A-Z0-9 全部 36 个（生成侧才去掉 0/O/1/I/L）：用户打进来的码不许被判成"格式不对"。
+  CHECK(ValidPresetPairCode("ABCDI234"));
+  CHECK(ValidPresetPairCode("ABCDO234"));
+  CHECK(ValidPresetPairCode("ABCD0234"));
+  CHECK(ValidPresetPairCode("ab12cd"));
+  CHECK(!ValidPresetPairCode("ABCD_1234"));  // 下划线不算分隔符，规范化后长度 9
+  CHECK(!ValidPresetPairCode("ABCD12345"));  // 长度 9
 }
 
 // 落盘与读回都是规范形式：文件是用户会拿记事本打开看的东西，也是下一条路径比较的依据。

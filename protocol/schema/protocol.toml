@@ -1143,11 +1143,16 @@ pub_key = { type = "bytes", required = true, doc = "设备公钥（P1 起用于 
 # 为什么这里不写 required = true：生成物的 Validate() 会先把它判成 INTERNAL，
 # 客户端拿到的就是一句"内部错误"，而不是能照做的 PAIR_CODE_REQUIRED。
 #
-# 为什么是 6 位十进制而不是更长：主控端的输入框（Android 与桌面壳）与 SRP 口令都按 6 位设计，
-# 服务端放长只会产出主控端**打不进去**的码 —— 那不是"更安全"，是"永远连不上"。
+# 取值格式（NYCD-119，三端同源，向量在 tests/fixtures/paircode_vectors.json）：
+#   * **受理**：长度 6 或 8，字符取自 A-Z 与 0-9（36 个），忽略空格与连字符、转大写；
+#   * **生成/展示**：长度 8，字符取自 31 个易认字符（去掉 0/O/1/I/L）。
+# 受理比生成宽是刻意的：码靠「与另一端存的值逐字符相等」认证，不是靠字符集算概率，
+# 而客户端允许手输 —— 把"像 O 的 0"判成格式错误，只会让用户以为连不上。
+# 为什么不再写死"6 位十进制"：那条口径的前提（主控端输入框按 6 位设计）随 P2 一起作废；
+# 旧 6 位码在迁移期继续受理，所以 6 这个长度留着。
 # 为什么长期有效必须由服务器知道：码→设备的映射在服务器，一次性语义（查完即焚）也在服务器；
 # 宿主自己"记得这个码"不足以让它可重复使用。
-pair_code = { type = "string", doc = "自设的 6 位数字配对码（业务上必填；缺失由服务端回 PAIR_CODE_REQUIRED）" }
+pair_code = { type = "string", doc = "自设配对码：6 或 8 位，受理 A-Z0-9（忽略空格与连字符），生成用 31 字符集（去掉 0/O/1/I/L）；业务上必填，缺失由服务端回 PAIR_CODE_REQUIRED" }
 candidates = { type = "list<Candidate>", doc = "本机候选地址列表" }
 capabilities = { type = "list<string>", doc = "设备能力位" }
 profile = { type = "string", doc = "当前 profile 名（office / cad）" }

@@ -36,6 +36,7 @@
 
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/pair_code.hpp"
 #include "nycdesk/common/percentile.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/common/text.hpp"
@@ -133,7 +134,7 @@ void PrintUsage() {
       "  --input-script <path>  按行回放 Input JSON（NDJSON，一行一条）\n"
       "  --text-script <path>   按行回放 Text JSON（session.text，NDJSON，一行一条）\n"
       "  --on-focus-lost        P1 CLI 无窗口：手动发送一条 ReleaseAll 消息\n"
-      "  --code <6 位配对码>    直连时与 host --require-code 做 SRP-6a 配对；\n"
+      "  --code <配对码>        直连时与 host --require-code 做 SRP-6a 配对（6 或 8 位，A-Z、0-9）；\n"
       "                         配合 --via-signaling 时改为向信令服务 lookup\n"
       "  --via-signaling <addr:port> 先向信令服务查找（TLS 1.3 + SPKI pin）再连宿主\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
@@ -773,7 +774,14 @@ int main(int argc, char** argv) {
     }
     // --code 有两种用法：直连时是 SRP 配对码；配合 --via-signaling 时是 lookup 的输入。
     if (std::strcmp(flag, "--code") == 0 && index + 1 < argc) {
-      pair_code = argv[++index];
+      // 规范化与判格式都在这里做一次：之后 lookup 与 SRP 用的是同一个值。
+      // 打错了要当场说，而不是走到服务端拿一句 PAIR_CODE_INVALID、或走到 SRP 拿一句 AUTH_FAILED。
+      pair_code = nycdesk::NormalizePairCode(argv[++index]);
+      if (pair_code.empty()) {
+        std::fprintf(stderr,
+                     "client: --code 不是合法的配对码（6 或 8 位字母数字，A-Z、0-9；空格与连字符忽略）\n");
+        return 2;
+      }
       continue;
     }
     if (std::strcmp(flag, "--via-signaling") == 0 && index + 1 < argc) {
@@ -1010,7 +1018,7 @@ int main(int argc, char** argv) {
       return 2;
     }
     if (pair_code.empty()) {
-      std::fprintf(stderr, "client: --via-signaling 需要 --code <6 位配对码>\n");
+      std::fprintf(stderr, "client: --via-signaling 需要 --code <配对码（6 或 8 位，A-Z、0-9）>\n");
       return 2;
     }
   }
@@ -1157,7 +1165,7 @@ int main(int argc, char** argv) {
       if (identity_changed) {
         std::fprintf(stderr,
                      "client: 设备身份已变更（IDENTITY_CHANGED），本次会话被拒。\n"
-                     "client: 处理办法：让被控端重新启动以取得新的 6 位配对码，再用 --code 重新配对；"
+                     "client: 处理办法：让被控端重新启动以取得新的配对码，再用 --code 重新配对；"
                      "本机身份未改动，不需要清空任何文件。\n");
         std::printf("identity_changed server_fingerprint_unverified=true\n");
       } else {

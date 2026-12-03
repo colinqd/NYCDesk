@@ -6,8 +6,12 @@
 // server/signaling/internal/registry/paircode.go 的 NormalizePairCode，两侧单测读同一份
 // 取值向量（tests/fixtures/paircode_vectors.json）。
 //
-// 格式：新码 8 位、字符取自 kPairCodeAlphabet（32 个：'1'-'9' + A-Z 去掉 I/L/O）；
-// 旧码 6 位纯十进制在迁移期继续受理 —— 用户手里可能还有一张写着 6 位数字的便签。
+// 两条线必须分开看（Captain 2026-12-03 定，与 Android 的 ConnectCode 同一版）：
+//   * **受理**：长度 6 或 8，字符取自 kPairCodeAcceptedChars（A-Z 与 0-9 全部 36 个），
+//     忽略空格与连字符、转大写。码是"与另一端存的值逐字符相等"，不是靠字符集算概率；
+//     把"像 O 的 0"判成格式错误，只会让用户看到"我打的就是它，却连不上"。
+//   * **生成/展示**：长度 8，字符取自 kPairCodeAlphabet（31 个，去掉 0/O/1/I/L，
+//     它们在等宽字体与手写里互认）。这一条只影响我们自己生成的码与文档示例。
 //
 // 实现放头文件（inline）而不是 .cpp：native/common 的源文件清单是手写的两份（common 与
 // win_media），多加一个 .cpp 就要同时改两份清单，否则只有一份构建会漏编（common_sync 门禁
@@ -22,16 +26,19 @@
 
 namespace nycdesk {
 
-// 新码字符集。去掉 0/O 与 I/L 是因为它们在等宽字体与手写里互认；'1' 保留 ——
-// 方案 §3 的展示样例 A1B2-C3D4 与共享向量 ABCD-1234 都含它，字符表以共享文件为准。
-inline constexpr std::string_view kPairCodeAlphabet = "123456789ABCDEFGHJKMNPQRSTUVWXYZ";
+// 生成/展示用的字符集：31 个，去掉 0/O/1/I/L。与共享向量文件的 generation_alphabet 相同。
+inline constexpr std::string_view kPairCodeAlphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+// 受理用的字符集：A-Z 与 0-9 全部 36 个。与共享向量文件的 accept_chars 相同。
+inline constexpr std::string_view kPairCodeAcceptedChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+// 新码长度（生成与受理都按它判）。
 inline constexpr std::size_t kPairCodeLength = 8;
-inline constexpr std::size_t kLegacyPairCodeLength = 6;
+// 短码长度（旧 6 位码沿用，迁移期继续受理）。
+inline constexpr std::size_t kPairCodeShortLength = 6;
 
-// 去掉所有空格与连字符、拉丁小写转大写，然后判断长度与字符集。
+// 去掉所有空格与连字符、拉丁小写转大写，然后判长度（6 或 8）与字符集（A-Z0-9）。
 //
 // 合法时返回规范形式；不合法返回**空串**。空串不是"一个空的码"，而是"这个输入不能当码用"
-// —— 调用方据此区分 PAIR_CODE_REQUIRED（没给码）与 PAIR_CODE_INVALID（给的不是码）。
+// —— 调用方据此区分"没给码"与"给的不是码"。
 inline std::string NormalizePairCode(std::string_view raw) {
   std::string text;
   text.reserve(raw.size());
@@ -45,21 +52,15 @@ inline std::string NormalizePairCode(std::string_view raw) {
     }
     text.push_back(character);
   }
-  const auto all_in = [&text](std::string_view allowed) {
-    for (const char character : text) {
-      if (allowed.find(character) == std::string_view::npos) {
-        return false;
-      }
+  if (text.size() != kPairCodeShortLength && text.size() != kPairCodeLength) {
+    return std::string();
+  }
+  for (const char character : text) {
+    if (kPairCodeAcceptedChars.find(character) == std::string_view::npos) {
+      return std::string();
     }
-    return true;
-  };
-  if (text.size() == kLegacyPairCodeLength && all_in("0123456789")) {
-    return text;
   }
-  if (text.size() == kPairCodeLength && all_in(kPairCodeAlphabet)) {
-    return text;
-  }
-  return std::string();
+  return text;
 }
 
 // 报告 code 是否**已经是**规范形式且合法。
