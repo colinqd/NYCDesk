@@ -316,7 +316,11 @@ target_compile_options(viewport_ack_truth_tests PRIVATE -Wall -Wextra -Wpedantic
 if(NYCDESK_WERROR)
   target_compile_options(viewport_ack_truth_tests PRIVATE -Werror)
 endif()
-add_test(NAME viewport_ack_truth COMMAND viewport_ack_truth_tests)
+add_test(NAME viewport_ack_truth COMMAND viewport_ack_truth_tests --filter=viewport_ack_truth)
+# 同一条「宿主侧真话」的产品判据：释放判据（静默 3 秒不许放键、Bye 才放）。它与 viewport ack
+# 共用这份可执行文件，理由同上一段——两者都必须在**真 RunHost** 里观测，而 RunHost 需要
+# 平台出口替身；替身只此一份，复制第二个可执行文件就是复制第二份替身。
+add_test(NAME session_release COMMAND viewport_ack_truth_tests --filter=session_release)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制

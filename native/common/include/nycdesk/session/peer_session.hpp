@@ -75,6 +75,11 @@ struct PeerSessionConfig {
   std::string local_holder{"local"};
   bool auto_active{false};
   bool grant_required{false};
+  // 方向静默判活（防半开 socket）：某方向曾有过入站活动、此后这么久没有一个字节，就为该方向
+  // 发一次 ReleaseEvent{SilentTimeout}。
+  // ★ 这个事件**不是**会话结束，也不许拿来放注入键（2026-12-03 审查 1.1）：用户按住左键拖
+  //   窗口、手停 3 秒不动是正常操作，而"链路还活着"与"键还按着"是两件互不相干的事实。
+  //   宿主曾把它接到 ReleaseAll 上，用户在拖拽中途掉了手。要"失联就放键"得另立判据。
   std::uint32_t silent_release_ms{3000};
 };
 

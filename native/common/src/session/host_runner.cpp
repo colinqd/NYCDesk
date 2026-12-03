@@ -199,14 +199,16 @@ Status RunHost(const HostConfig& config) {
   // 结构化日志：JSON 是机器接口，摘要行供人读；两者都不含配对码/密钥原文。
   log::EventSink event_sink(std::cout);
 
-  // 防卡键兜底：只释放一次。不依赖 config.input 是否为空 —— pipeline 的 release_all
-  // 计数也要能对上；echo-only 时后端是 NullInputBackend，同样安全。
-  bool released = false;
-  const auto release_all = [&pipeline, &released](const char* reason_text, input::ReleaseReason why) {
-    if (released) {
-      return;
-    }
-    released = true;
+  // 防卡键兜底：**每一条「会话真的结束」的出口各调一次**。不依赖 config.input 是否为空 ——
+  // pipeline 的 release_all 计数也要能对上；echo-only 时后端是 NullInputBackend，同样安全。
+  //
+  // 这里刻意**没有**"只释放一次"的闩锁（2026-12-03 删，审查 1.1）：那个布尔把「先发生的那一次」
+  // 当成唯一一次，于是任何一次提前调用都会让真正该放键的出口变成空操作——现场形态是
+  // 「静默超时先放了一次（此刻没按键，看不出来），之后 Bye 时按着的键留在被控机上」。
+  // 删掉它是安全的：`InputPipeline::ReleaseAll` 幂等（重复调用只是再抬一遍已抬起的键，
+  // 见 input_pipeline.cpp 的 ReleaseAll 注释），而"每条出口只放一次"由**出口本身唯一**保证，
+  // 不靠一个会提前被吃掉的开关。
+  const auto release_all = [&pipeline](const char* reason_text, input::ReleaseReason why) {
     const Status release_status = pipeline.ReleaseAll(why);
     if (IsOk(release_status)) {
       std::fprintf(stderr, "host: 已释放全部注入键（%s）\n", reason_text);
@@ -2517,12 +2519,17 @@ Status RunHost(const HostConfig& config) {
   });
 
   session.SetReleaseHandler([&](const ReleaseEvent& event) {
-    // 致命 session.error 与 bye 一样是「对端要求收工」：键必须放掉，但原因不是链路断了。
-    const bool peer_ended =
-        event.cause == ReleaseCause::Bye || event.cause == ReleaseCause::PeerError;
-    release_all(peer_ended ? "收到 Bye/致命错误" : "通道静默/关闭",
-                peer_ended ? input::ReleaseReason::SessionClosed
-                           : input::ReleaseReason::ChannelLost);
+    // 只有「会话真的结束了」才动注入状态，而那一步在**每条会话出口**上各做一次（见主循环
+    // 的 Bye / 通道关闭 / 外部停 / 跑满四条出口）；这里只负责把「哪一类事件」说清楚。
+    //
+    // SilentTimeout 绝不在这里放键（2026-12-03，审查 1.1）：它说的是"这个方向 3 秒没收到
+    // 字节"（防半开 socket），而此刻用户可能正按着左键拖窗口。把链路活性接到注入状态上，
+    // 用户看到的是"拖到一半掉下来"。要"失联就放键"就得另立判据（"持续无流量 **且** 有按住物"），
+    // 不能复用这 3 秒。
+    if (event.cause == ReleaseCause::SilentTimeout) {
+      std::fprintf(stderr, "host: 方向 %s 静默超时（不放键：链路活性不等于会话结束）\n",
+                   event.direction.c_str());
+    }
   });
 
   // session.error（id=10）：**可继续**的错误在这里只上报，不结束会话（NYCD-87）。
@@ -2826,6 +2833,9 @@ Status RunHost(const HostConfig& config) {
       return echo_status;
     }
     if (session.peer_bye()) {
+      // 对端要求收工（Bye，或致命 session.error）：按下的键必须放掉。这是 Bye 这条出口
+      // 的**唯一**一次释放——会话层的 ReleaseHandler 不再代劳，否则同一次结束会放两遍。
+      release_all("收到 Bye/致命错误", input::ReleaseReason::SessionClosed);
       finish_input_stats();
       print_video_stats();
       emit_session_done(nullptr);

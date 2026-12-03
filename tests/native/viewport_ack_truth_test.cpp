@@ -3,6 +3,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -16,6 +19,7 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/frame_scaler.hpp"
+#include "nycdesk/input/keymap.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/media/viewport_crop.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
@@ -28,6 +32,14 @@
 #include "session_probe.hpp"
 #include "tls_stub.hpp"
 #include "viewport_ack_truth_platform.hpp"
+// recording_input_backend.hpp 会拉进 <windows.h>，而 Windows 的 <windows.h> 把
+// `SendMessage` 宏成 `SendMessageA` —— 放在 nycdesk 头文件之后，免得整棵 Channel 被改名。
+#include "recording_input_backend.hpp"
+// <windows.h> 把 `SendMessage` 宏成 `SendMessageA`；本文件要调 Channel::SendMessage，
+// 所以只在这一个 TU 里撤掉这个宏（Windows 的窗口消息在这里一个都用不到）。
+#ifdef SendMessage
+#undef SendMessage
+#endif
 
 // `viewport_ack_truth` 用例的平台出口替身：编码器换成一个**只记录不编码**的 sink，
 // 缩放换成一个真能裁切的 CPU 实现；TLS 复用 tests/support/tls_stub.hpp 的空壳。
@@ -430,4 +442,119 @@ TEST(viewport_ack_truth_crops_for_real_with_scaler) {
   CHECK_EQ(static_cast<int>(ack.reason),
            static_cast<int>(nycdesk::protocol::ViewportReason::Normal));
   host.Stop();
+}
+
+
+// ---------------------------------------------------------------------------
+// 释放判据：静默 3 秒**不**放键，对端收工才放（2026-12-03，审查 1.1）
+// ---------------------------------------------------------------------------
+// 现场形态：用户按住左键拖窗口、手停 3 秒不动 → 会话层判"这个方向 3 秒没字节"并
+// Fire(SilentTimeout)，宿主把它当成会话结束去 ReleaseAll → 抓取中途掉手。
+// 判据收窄之后：SilentTimeout 只记一行日志；Bye / 致命错误 / 通道关闭 / 本地关闭才放键。
+//
+// 为什么真跑 RunHost：被测的是一条**接线**（会话事件 → 注入层），任何一层单独测都得在夹具里
+// 把这条线重写一遍（NYCD-18：夹具与实现错在同一个假设上，单测永远绿）。断言落在记录型输入
+// 后端上：它代表平台边界，"到没到"是它说了算，`input_stats` 说不了。
+
+namespace {
+
+std::string ReadRecord(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+bool SendJson(nycdesk::transport::Channel& channel, const std::string& body) {
+  return nycdesk::IsOk(channel.SendMessage(nycdesk::MakeSpan(
+      reinterpret_cast<const std::uint8_t*>(body.data()), body.size())));
+}
+
+}  // namespace
+
+TEST(session_release_keeps_keys_on_silent_timeout_and_releases_on_bye) {
+  namespace proto = nycdesk::protocol;
+  const std::string record_path =
+      (std::filesystem::temp_directory_path() /
+       ("nycdesk-release-" +
+        std::to_string(static_cast<unsigned long long>(::GetCurrentProcessId())) + "-" +
+        std::to_string(static_cast<unsigned long long>(::GetTickCount64())) + ".txt"))
+          .string();
+  nycdesk::test::RecordingInputBackend backend(record_path);
+  CHECK(backend.ok());
+
+  nycdesk::session::HostConfig config;
+  config.require_code = kPairCode;
+  config.input = &backend;
+  config.video = false;  // 与画面无关：不建编码器，就没有"编码失败"这条噪声路径
+
+  nycdesk::test::InProcessHost host;
+  CHECK(host.Start(config));
+  CHECK(host.Handshake(kPairCode));
+  nycdesk::transport::Channel* channel = host.channel();
+  CHECK(channel != nullptr);
+  if (channel == nullptr) {
+    return;
+  }
+
+  proto::Input down{};
+  down.kind = proto::InputKind::MouseButton;
+  down.seq = 1;
+  down.button = proto::MouseButton::Left;
+  down.down = true;
+  CHECK(SendJson(*channel, proto::EncodeInput(down)));
+  // 先证明"键真的按下了"：没有这一条，下面两条"没有释放"会被「什么都没发生」满足。
+  CHECK(nycdesk::test::PumpUntil(*channel, host.clock(), 3000, [&record_path]() {
+    return ReadRecord(record_path).find("mouse_button left down") != std::string::npos;
+  }));
+
+  // 手停 3.2 秒：会话层在这一段时间里 Fire(SilentTimeout)。
+  const std::uint64_t until_us = host.clock().NowUs() + 3200ull * 1000ull;
+  (void)nycdesk::test::PumpUntil(*channel, host.clock(), 6000,
+                                 [&host, until_us]() { return host.clock().NowUs() >= until_us; });
+
+  const std::string silent = ReadRecord(record_path);
+  CHECK(silent.find("mouse_button left down") != std::string::npos);
+  // ★ 红点：把释放判据改回"任何 cause 都放"，这两条立刻红。
+  CHECK(silent.find("release_all") == std::string::npos);
+  CHECK(silent.find("mouse_button left up") == std::string::npos);
+
+  // 静默窗口之后再按下一条键：这是"闩锁被提前吃掉"的唯一可观测形态 —— 老代码在 3 秒那一刻
+  // 已经放过一次（闩锁置位），此刻按下的键在 Bye 时就放不掉了（COL-86 那台"连续 aaaa…"的入口）。
+  // 扫描码由**产品自己的表**翻译，不在夹具里另写一个 0x1E（NYCD-18：夹具与实现各写一份编码，
+  // 33 个用例全绿而真机一个都不落）。
+  nycdesk::ScanCode scan_a = 0;
+  CHECK(nycdesk::input::TryVkToScanCode('A', &scan_a));
+  proto::Input key_down{};
+  key_down.kind = proto::InputKind::Key;
+  key_down.seq = 2;
+  key_down.scan_code = scan_a;
+  key_down.down = true;
+  CHECK(SendJson(*channel, proto::EncodeInput(key_down)));
+  CHECK(nycdesk::test::PumpUntil(*channel, host.clock(), 3000, [&record_path, scan_a]() {
+    char want[48];
+    std::snprintf(want, sizeof(want), "key down scan=0x%04X", static_cast<unsigned>(scan_a));
+    return ReadRecord(record_path).find(want) != std::string::npos;
+  }));
+
+  proto::Bye bye{};
+  bye.code = "normal";
+  CHECK(SendJson(*channel, proto::EncodeBye(bye)));
+  CHECK(nycdesk::test::PumpUntil(*channel, host.clock(), 5000, [&record_path]() {
+    return ReadRecord(record_path).find("mouse_button left up") != std::string::npos;
+  }));
+  const std::string after = ReadRecord(record_path);
+  const std::size_t release_at = after.find("release_all");
+  const std::size_t up_at = after.find("mouse_button left up");
+  CHECK(release_at != std::string::npos);
+  CHECK(up_at != std::string::npos);
+  CHECK(release_at != std::string::npos && up_at != std::string::npos && release_at < up_at);
+  // 静默窗口之后按下的那条键也必须被同一次释放抬起（闩锁在的话它不会）。
+  char key_up[48];
+  std::snprintf(key_up, sizeof(key_up), "key up scan=0x%04X", static_cast<unsigned>(scan_a));
+  const std::size_t key_up_at = after.find(key_up);
+  CHECK(key_up_at != std::string::npos);
+  CHECK(key_up_at != std::string::npos && release_at < key_up_at);
+
+  host.Stop();
+  std::error_code error;
+  std::filesystem::remove(std::filesystem::path(record_path), error);
 }
