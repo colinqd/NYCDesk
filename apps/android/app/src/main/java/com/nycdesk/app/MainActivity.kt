@@ -5064,7 +5064,10 @@ class MainActivity : Activity() {
         remoteVideoSize = null
         // 屏表同理：下一个被控端可能有完全不同的屏，留着旧的会让芯片指向不存在的屏。
         applyDisplays(emptyList())
-        viewport.reset()
+        // 裁剪窗口 / 桌面尺寸 / 暂存 ack 都是**上一段会话**的事实，必须连倍数一起丢：
+        // 重连（同进程不重启）时留着 source，新会话的落点会按旧窗口换算，且 onRemoteVideoSize
+        // 因为 source.isFull 为假而不肯更新分辨率 —— 错位不会自愈。
+        viewport.resetForNewSession()
         viewportReportGate.reset()
         planner.reset()
         refreshGeometry()

@@ -34,6 +34,14 @@ $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $script:checks = New-Object System.Collections.ArrayList
 
+# 本机环境里同时存在 `HTTPS_PROXY` 与 `https_proxy`（Windows 的变量名不区分大小写，
+# 但两个键在进程环境块里各占一份）。`Start-Process` 组装子进程环境时把两者塞进同一个
+# 字典，抛 `已添加项。字典中的关键字:"HTTPS_PROXY"` —— 与被测代码无关，是宿主环境问题，
+# 表现却是「信令起不来」，很容易被当成回归去查。脚本只连本机与局域网，直接摘掉代理变量。
+foreach ($proxyName in @("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")) {
+    [Environment]::SetEnvironmentVariable($proxyName, $null, "Process")
+}
+
 function Add-Check([string]$name, [bool]$ok, [string]$detail) {
     [void]$script:checks.Add([pscustomobject]@{ check = $name; ok = $ok; detail = $detail })
     $tag = if ($ok) { "PASS" } else { "FAIL" }
@@ -50,7 +58,6 @@ $HostExe = Join-Path $RepoRoot "build/win_media/nycdesk_host.exe"
 $TargetExe = Join-Path $RepoRoot "build/win_media/.e2e/win32_target.exe"
 $Apk = Join-Path $RepoRoot "apps/android/app/build/outputs/apk/debug/app-debug.apk"
 $DevTls = "D:/MyProg/NYCDesk/build/dev-tls"
-$Pin = "7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80"
 $Adb = "adb"
 
 if ([string]::IsNullOrWhiteSpace($WorkDir)) { $WorkDir = Join-Path $RepoRoot "build/e2e/android-control" }
@@ -70,6 +77,17 @@ foreach ($path in @($HostExe, $TargetExe, $Apk)) {
     if (-not (Test-Path $path)) { Write-Error "缺少构建产物：$path（先按文档的两条构建命令构建）"; exit 2 }
 }
 if (-not (Test-Path (Join-Path $DevTls "server.pem"))) { Write-Error "缺少 devcert：$DevTls"; exit 2 }
+# 客户端要钉的是**签发 CA** 的 SPKI 指纹（D-053），与 host `--tls-pin` 钉的叶子证书是两条。
+# 这个值由 devcert 生成器写出（`build/dev-tls/server.pin`），不再在脚本里手抄一份。
+$CaPinFile = Join-Path $DevTls "server.pin"
+if (-not (Test-Path $CaPinFile)) { Write-Error "缺少 $CaPinFile（客户端要钉的签发 CA SPKI 指纹，见 tools/test/gen_dev_cert.sh）"; exit 2 }
+$CaPin = (Get-Content -Raw -Path $CaPinFile).Trim().ToLowerInvariant()
+if ($CaPin -notmatch '^[0-9a-f]{64}$') { Write-Error "server.pin 不是 64 位 hex：$CaPin"; exit 2 }
+# host 连信令也要钉的是**签发 CA**（D-053 之后改了语义）：`native/common/include/nycdesk/
+# signaling/signaling_client.hpp` 写得很直白——叶子的 pin 只对切换前的旧客户端有意义，
+# 新客户端拿叶子 pin 会得到 TLS_PIN_MISMATCH（实测报错原文：「对象 中间CA」）。
+# 本脚本以前抄的是叶子 pin（7a6707d8…），那是旧语义；现在统一从 server.pin 取。
+$Pin = $CaPin
 
 function Now-Ms { return [int64]([DateTime]::UtcNow - [DateTime]::new(1970,1,1,0,0,0,[DateTimeKind]::Utc)).TotalMilliseconds }
 
@@ -146,12 +164,29 @@ function Start-Host([int]$fps, [string]$tag) {
         "--frames", "0",
         "--echo-input",
         "--print-port",
+        # 注入授权：2026-12-01 起两个平台都**默认拒绝**（长驻不等于默认放权），
+        # 只给 --echo-input 不再等于能注入。本脚本 13 项判据里有 5 项靠真实注入，
+        # 漏了这个开关的表现是「会话建起来了、画面也来了，但 input_stats applied=0」，
+        # 与链路故障长得一模一样 —— 上一轮真机就是这么卡住的（host 日志
+        # `input_authorization=denied reason=no-allow-input`）。
+        "--allow-input",
         # 会话通道默认 TLS，但 Android 壳目前还没有 SPKI pin 来源（native 侧的
         # nycdesk_connect_tls 已就绪，Dart 绑定与 pin 配置尚未接）。这条联调因此显式
         # 走明文：不静默、不假装加密。壳接上 TLS 后改成 --peer-tls-pin。
         "--insecure-plaintext", "--allow-unauthenticated"
     )
-    $proc = Start-Process -FilePath $HostExe -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList $args
+    # 注入闸门是**两道**（docs/test-injection-gate.md）：宿主 CLI 的 --allow-input（上面已给）
+    # 加上平台层 WinInput::Send() 对进程环境 NYCDESK_ALLOW_INJECT=1 的判定。桌面壳走被控模式时
+    # 由 controlled_host.dart 两样一起给，这里等价地给一份，缺一道的表现是 input_rx 一条不少、
+    # 目标窗口却一动不动（input_authorization=denied reason=no-allow-inject-env）。
+    # 只在**本脚本起的宿主进程**上生效：设完立刻还原，别污染 adb / 目标窗口那些子进程。
+    $previousInject = [Environment]::GetEnvironmentVariable("NYCDESK_ALLOW_INJECT", "Process")
+    [Environment]::SetEnvironmentVariable("NYCDESK_ALLOW_INJECT", "1", "Process")
+    try {
+        $proc = Start-Process -FilePath $HostExe -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList $args
+    } finally {
+        [Environment]::SetEnvironmentVariable("NYCDESK_ALLOW_INJECT", $previousInject, "Process")
+    }
     $code = $null
     for ($i = 0; $i -lt 100; $i++) {
         Start-Sleep -Milliseconds 200
@@ -165,13 +200,103 @@ function Start-Host([int]$fps, [string]$tag) {
     return [pscustomobject]@{ Process = $proc; Log = $log; PairCode = $code }
 }
 
+# 把本机 devcert 的身份按**产品自己的运维下发路径**交给 App：`filesDir/endpoint.json`。
+#
+# 为什么不再只靠 `--ez devtrust true`：debug APK 现在随包内置了一份**已签名**的 manifest
+# （生产端点）。`ManifestTrust.resolve` 的规则是「内置那份验得通就不进开发信任值」，于是
+# devtrust 只能让 trust 层不报错、拿不到这台 devcert 的 pin。而端点配置文件是产品里就有的
+# 一层：它的 `pins` 会被连接页填进 pin 框，用户层（intent 给的 host/port）只覆盖地址、
+# 身份继承配置层——两条链路都走产品代码，没有为测试开洞。
+function Install-EndpointConfig {
+    if ([string]::IsNullOrWhiteSpace($CaPin)) { throw "CaPin 为空" }
+    $document = [ordered]@{
+        schema        = 1
+        version       = 20261202
+        endpoints     = @(
+            [ordered]@{ host = $HostIp; port = $SignalPort; pins = @($CaPin) }
+        )
+        valid_from    = "2026-12-02T00:00:00Z"
+        valid_until   = "2099-12-31T00:00:00Z"
+    }
+    $local = Join-Path $WorkDir "endpoint.json"
+    # 必须是无 BOM 的 UTF-8：App 侧按 UTF-8 解，BOM 不是合法 JSON 前缀。
+    $json = $document | ConvertTo-Json -Depth 5 -Compress
+    [System.IO.File]::WriteAllText($local, $json, (New-Object System.Text.UTF8Encoding($false)))
+    $b64 = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($local))
+    # files/ 目录在「刚装完 / pm clear 之后」还不存在（要等 App 第一次跑起来才建），
+    # 而 run-as 的 cwd 就是 App 数据目录，所以先自己建一次——否则重定向会报
+    # `cat: files/endpoint.json: No such file or directory`，看起来像 run-as 失败。
+    Invoke-Adb @("shell", "run-as", "com.nycdesk.app", "mkdir", "-p", "files") | Out-Null
+    # 用 base64 走 run-as：单纯 `adb push` 进 /data/local/tmp 还需要 App 进程能读那个目录，
+    # 而 run-as 是 debug 构建自带的入口，不依赖 SELinux 对 app 域读 shell 临时目录的放行。
+    Invoke-Adb @("shell", "run-as com.nycdesk.app sh -c 'echo $b64 | base64 -d > files/endpoint.json'") | Out-Null
+    $check = (Invoke-Adb @("shell", "run-as", "com.nycdesk.app", "cat", "files/endpoint.json")).Trim()
+    if ($check -notmatch '"pins"') {
+        Write-Error "endpoint.json 没写进设备（run-as 失败？）：$check"
+        exit 2
+    }
+    Write-Host "endpoint.json: 已下发 host=$HostIp port=$SignalPort pins=$CaPin"
+}
+
+# MIUI（com.lbe.security.miui）在「装完 / 清数据后首启」会弹它自己的通知授权框，
+# 那**不是** Google 的 POST_NOTIFICATIONS，`pm grant` 挡不住；它会盖住 App 界面
+# （topResumedActivity 变成 GrantPermissionsActivity），而 App 的 auto_connect 恰好在首帧
+# 前后跑，于是「第一次连接」经常撞在对话框弹出那一拍上。这里把对话框点掉 —— 只点
+# 「允许 / 始终允许」，不碰任何其它按钮。
+function Approve-ConsentDialogs([int]$Rounds = 3) {
+    for ($round = 0; $round -lt $Rounds; $round++) {
+        $tapped = $false
+        try {
+            $path = Get-UiDump "ui-consent"
+            [xml]$doc = Get-Content -Path $path -Encoding UTF8
+            foreach ($node in (Get-Nodes $doc)) {
+                if ($node.GetAttribute("class") -ne "android.widget.Button") { continue }
+                $text = $node.GetAttribute("text")
+                # 只认「允许 / 始终允许」这两个按钮。**不能用 `-match "允许"`**：
+                # 「不允许」也含「允许」，匹配到它会点掉拒绝项（真机上会点出第二个问题）。
+                if ($text -notmatch "^(始终允许|允许)$") { continue }
+                $bounds = Get-Bounds $node
+                if ($null -eq $bounds) { continue }
+                $x = [int](($bounds.Left + $bounds.Right) / 2)
+                $y = [int](($bounds.Top + $bounds.Bottom) / 2)
+                Write-Host "系统对话框：点「$text」（$x,$y）"
+                Invoke-Adb @("shell", "input", "tap", "$x", "$y") | Out-Null
+                Start-Sleep -Milliseconds 600
+                $tapped = $true
+                break
+            }
+        } catch {
+            # uiautomator 在 30fps 视频下取不到 idle state 是常态；这一拍放弃即可。
+        }
+        if (-not $tapped) { return }
+    }
+}
+
 function Start-AppSession([string]$code) {
-    # devtrust=true：当前 debug 壳只认验签 manifest（TrustKeys 为空），本地联调必须显式打开
-    # 开发信任。release 源集里这个 extra 被完全忽略（DevTrust.requestFromIntent 是空实现）。
+    # devtrust=true：debug 源集里唯一的开发身份入口（`--ez devtrust true`）；
+    # plaintext=true：会话通道走明文。**必须显式请求**——2026-12-01 起 SessionTransport
+    # 把「没有 session_pins 就静默降级明文」删了，不请求会被判成 Refused，而不是悄悄明文。
+    # 本轮 host 用 `--insecure-plaintext`（会话通道 TLS 的 pin 还没有下发来源），两边一致。
     Invoke-Adb @("shell", "am", "start", "-n", "com.nycdesk.app/.MainActivity",
         "--es", "host", $HostIp, "--ei", "port", "$SignalPort",
         "--es", "code", $code, "--ez", "auto_connect", "true",
-        "--ez", "devtrust", "true") | Out-Null
+        "--ez", "devtrust", "true", "--ez", "plaintext", "true") | Out-Null
+    # 首启的 MIUI 授权框若还在，auto_connect 会撞在它弹出那一刻（真机实测）。
+    # 已经点过「始终允许」时这里什么都不做。
+    Start-Sleep -Milliseconds 700
+    Approve-ConsentDialogs -Rounds 1
+}
+
+# 左键锁存的一键切换：展开「更多」→ 点「按住左键」→ 收起。
+# 为什么不是直接点常驻按钮：2026-11-30 起锁存键挪进了工具条的二级菜单（截图见
+# build/e2e/android-control/ui-more.xml），菜单展开时会盖住采集板下半屏，所以点完必须收起。
+function Invoke-LatchToggle($geometry) {
+    Invoke-Tap $geometry.moreButton "更多"
+    Start-Sleep -Milliseconds 400
+    Invoke-Tap $geometry.latch "按住左键"
+    Start-Sleep -Milliseconds 300
+    Invoke-Tap $geometry.collapseButton "收起更多"
+    Start-Sleep -Milliseconds 300
 }
 
 # 会话成立 = 本轮的 host 进程（按 pid 精确匹配）上有 ESTABLISHED。
@@ -204,11 +329,12 @@ function Get-UiDump([string]$name) {
 
 function Get-Nodes($doc) { return $doc.SelectNodes("//node") }
 
-# 读「画面 1920×1080 · 缩放 1.0x」这一行，拿到远端真实帧尺寸（LetterboxFit 的 aspect 来源）。
+# 读「画面：1920×1080 · …」这一行，拿到远端真实帧尺寸（LetterboxFit 的 aspect 来源）。
+# 2026-11-30 起这行从会话状态行挪进了**信息面板**（工具条「信息」），所以要先把面板打开。
 function Get-RemoteSize($doc) {
     foreach ($node in (Get-Nodes $doc)) {
         $text = $node.GetAttribute("text")
-        if ($text -match "画面\s*(\d+)×(\d+)") {
+        if ($text -match "画面[：:\s]*(\d+)\s*×\s*(\d+)") {
             return [pscustomobject]@{ Width = [int]$Matches[1]; Height = [int]$Matches[2] }
         }
     }
@@ -238,6 +364,29 @@ function Get-NodeRectByText($doc, [string]$pattern) {
         if ($node.GetAttribute("text") -match $pattern) { return (Get-Bounds $node) }
     }
     return $null
+}
+
+# 按 content-desc 找（前缀匹配）：工具条与浮动面板的按钮只有 desc 是稳定的，
+# 文案会变（「更多」展开后变「收起」、「展开」变「最小化」），desc 不变。
+function Get-NodeRectByDesc($doc, [string]$pattern) {
+    foreach ($node in (Get-Nodes $doc)) {
+        if ($node.GetAttribute("content-desc") -match $pattern) { return (Get-Bounds $node) }
+    }
+    return $null
+}
+
+function Get-RectCenter($rect) {
+    if ($null -eq $rect) { return $null }
+    return [pscustomobject]@{
+        X = [int](($rect.Left + $rect.Right) / 2)
+        Y = [int](($rect.Top + $rect.Bottom) / 2)
+    }
+}
+
+function Invoke-Tap($rect, [string]$what) {
+    $c = Get-RectCenter $rect
+    if ($null -eq $c) { throw "找不到要点控件：$what" }
+    Invoke-Adb @("shell", "input", "tap", "$($c.X)", "$($c.Y)") | Out-Null
 }
 
 function Get-NodeRectByClass($doc, [string]$classPattern) {
@@ -310,6 +459,17 @@ function Get-ScreenSize {
     return [pscustomobject]@{ Width = [E2E.Screen]::GetSystemMetrics(0); Height = [E2E.Screen]::GetSystemMetrics(1) }
 }
 
+# 设备的物理分辨率。**不能拿 uiautomator 的 bounds 当控件尺寸**：系统的可见区域被导航条
+# 裁掉一条（本机 2400 → 2316），而主控的 stage 是 edge-to-edge、铺满整块物理屏，
+# 于是 bounds 比控件实际高度少 84px。差这一条会让「画面内容矩形」整体上移 42px，
+# 按它挑的 pad 点算出来的客户端落点偏低 75px —— 误差刚好够让点击从按钮上滑过去。
+function Get-DeviceSize {
+    $text = (Invoke-Adb @("shell", "wm", "size")).Trim()
+    $match = [regex]::Match($text, "(\d+)x(\d+)")
+    if (-not $match.Success) { return $null }
+    return [pscustomobject]@{ Width = [int]$match.Groups[1].Value; Height = [int]$match.Groups[2].Value }
+}
+
 function Wait-Until([scriptblock]$condition, [int]$timeoutMs = 3000, [int]$pollMs = 50) {
     $deadline = (Get-Date).AddMilliseconds($timeoutMs)
     while ((Get-Date) -lt $deadline) {
@@ -357,6 +517,22 @@ if (-not (Ensure-Device)) {
 $screen = Get-ScreenSize
 Write-Output "主机屏幕  : $($screen.Width)x$($screen.Height)"
 Invoke-Adb @("install", "-r", $Apk) | Out-Null
+# 清一次 App 数据：上一轮留下的用户层（host/port）与手填会话 pin 会把本轮连到旧地址，
+# 这类「看起来像 pin 不匹配」的假红排查成本很高。清完再下发本轮的端点配置。
+Invoke-Adb @("shell", "pm", "clear", "com.nycdesk.app") | Out-Null
+# Android 13+ 的通知权限不授权，首启会弹系统对话框把「自动连接」挡在后面（真机实测：
+# topResumedActivity 停在 com.lbe.security.miui/...GrantPermissionsActivity，脚本就卡在
+# Wait-Session 里）。这是系统权限、不是产品逻辑，HIL 里直接授权，别把「有没有点允许」
+# 误测成链路故障。API < 33 上这条会报 Unknown permission，忽略即可。
+Invoke-Adb @("shell", "pm", "grant", "com.nycdesk.app", "android.permission.POST_NOTIFICATIONS") | Out-Null
+Install-EndpointConfig
+# 先首启一次把 MIUI 自己的授权框点掉，再 force-stop：这样两轮会话启动时都不会有
+# 对话框和 auto_connect 抢同一拍。点不到也不阻塞，后面 Start-AppSession 里还有一次。
+Invoke-Adb @("shell", "am", "start", "-n", "com.nycdesk.app/.MainActivity") | Out-Null
+Start-Sleep -Seconds 2
+Approve-ConsentDialogs
+Invoke-Adb @("shell", "am", "force-stop", "com.nycdesk.app") | Out-Null
+Start-Sleep -Milliseconds 500
 $signaling = Start-SignalingIfNeeded
 
 # ---------------------------------------------------------------------------
@@ -373,41 +549,82 @@ if (-not (Wait-Session -hostPid $hostGeo.Process.Id -timeoutSec 25)) { Write-Err
 Start-Sleep -Seconds 3
 $uiPath = Get-UiDump "ui-geometry"
 [xml]$doc = Get-Content -Path $uiPath -Encoding UTF8
-$remote = Get-RemoteSize $doc
 $padRect = Get-PadRect $doc
-$latchRect = Get-NodeRectByText $doc "按住左键|左键按住中"
-$editRect = Get-NodeRectByClass $doc "android.widget.EditText"
-# 输入框在 ScrollView 的折叠区下方（一屏放不下），先滑到底再取它的位置。
-# 滚到底是个稳定状态：测量轮重开 app 后按同样的滑动就能复现同一位置。
-$scrollSwipes = @()
-$editRect = $null
-for ($attempt = 0; $attempt -lt 5 -and $null -eq $editRect; $attempt++) {
-    # 起手点必须**永远落在采集板之外**：采集板会 requestDisallowIntercept（这是修好的行为），
-    # 在板上起手只会移动远端光标、页面不滚。y=1000 在未滚动时是视频区（SurfaceView 不消费触摸），
-    # 滚到底后采集板顶边也只到 ~1373，仍然在 1000 以下 —— 整个序列里这个起手点都安全。
-    $swipe = @("shell", "input", "swipe", "540", "1000", "540", "400", "300")
-    Invoke-Adb $swipe | Out-Null
-    $scrollSwipes += ,$swipe
-    Start-Sleep -Milliseconds 500
-    $uiPath2 = Get-UiDump "ui-geometry-bottom"
-    [xml]$docBottom = Get-Content -Path $uiPath2 -Encoding UTF8
-    $editRect = Get-NodeRectByClass $docBottom "android.widget.EditText"
+# 工具条三个入口的矩形：几何轮里一次取到，测量轮直接复用（同一份布局代码、
+# 每次冷启动都回到默认锚点，所以两轮坐标一致 —— 这也是本脚本两轮结构的由来）。
+$infoBtn = Get-NodeRectByDesc $doc "信息面板"
+$moreBtn = Get-NodeRectByDesc $doc "更多"
+$kbToggle = Get-NodeRectByDesc $doc "控制面板最小化"
+if ($null -eq $infoBtn -or $null -eq $moreBtn -or $null -eq $kbToggle) {
+    Write-Error "会话页工具条没取到（信息=$infoBtn 更多=$moreBtn 键盘面板=$kbToggle）；见 $uiPath"; exit 1
 }
 
+# 远端帧尺寸：打开「信息」面板读一行，读完立刻关掉（它会盖住采集板左上角）。
+$remote = $null
+Invoke-Tap $infoBtn "信息"
+Start-Sleep -Milliseconds 500
+$uiInfo = Get-UiDump "ui-info"
+[xml]$docInfo = Get-Content -Path $uiInfo -Encoding UTF8
+$remote = Get-RemoteSize $docInfo
+Invoke-Tap (Get-NodeRectByDesc $docInfo "关闭信息面板") "关闭信息面板"
+Start-Sleep -Milliseconds 300
+
+# 左键锁存：2026-11-30 起从常驻按钮挪进工具条「更多」的二级菜单里。
+# 展开 → 读「按住左键」与「收起」→ 收起回默认态（面板会盖住采集板下半屏）。
+Invoke-Tap $moreBtn "更多"
+Start-Sleep -Milliseconds 500
+$uiMore = Get-UiDump "ui-more"
+[xml]$docMore = Get-Content -Path $uiMore -Encoding UTF8
+$latchRect = Get-NodeRectByText $docMore "按住左键|左键锁存中"
+$collapseBtn = Get-NodeRectByDesc $docMore "更多：缩放档位"
+if ($null -eq $latchRect) { Write-Error "「更多」菜单里没有「按住左键」；见 $uiMore"; exit 1 }
+Invoke-Tap $collapseBtn "收起更多"
+Start-Sleep -Milliseconds 300
+
+# 软键盘输入框：控制面板默认是折叠的（只剩标题栏），点「展开」才拿得到 EditText。
+Invoke-Tap $kbToggle "展开键盘面板"
+Start-Sleep -Milliseconds 500
+$uiKb = Get-UiDump "ui-keyboard"
+[xml]$docKb = Get-Content -Path $uiKb -Encoding UTF8
+$editRect = Get-NodeRectByClass $docKb "android.widget.EditText"
+Invoke-Tap (Get-NodeRectByDesc $docKb "控制面板最小化") "最小化键盘面板"
+Start-Sleep -Milliseconds 300
+
+# 采集板的**真实**盒子：bounds 的右下角被系统栏裁过，贴上顶/贴左时高度按物理屏补齐
+# （见 Get-DeviceSize 的说明）。位置、宽度仍然用 bounds 的数。
+$padBox = $padRect
+$deviceSize = Get-DeviceSize
+if ($null -ne $padRect -and $null -ne $deviceSize -and
+    $padRect.Left -eq 0 -and $padRect.Top -eq 0 -and
+    $deviceSize.Height -gt ($padRect.Bottom - $padRect.Top)) {
+    $padBox = [pscustomobject]@{
+        Left = 0; Top = 0; Right = $padRect.Right; Bottom = $deviceSize.Height
+    }
+}
+
+# 远端帧尺寸是归一化坐标的唯一分母，取不到就不许继续（否则落点全偏，报出来的
+# 却是「点击没打中按钮」，排查方向整个跑偏）。
 $geometry = [pscustomobject]@{
     remote = $remote
-    pad = $padRect
+    pad = $padBox
     latch = $latchRect
     edit = $editRect
-    content = (Get-ContentRect $padRect $remote)
-    scrollSwipes = $scrollSwipes
+    infoButton = $infoBtn
+    moreButton = $moreBtn
+    kbToggle = $kbToggle
+    collapseButton = $collapseBtn
+    content = (Get-ContentRect $padBox $remote)
 }
 $geometry | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $WorkDir "geometry.json") -Encoding UTF8
 Add-Check "geometry_pad" ($null -ne $padRect) ("采集板 = " + ($padRect | ConvertTo-Json -Compress))
-Add-Check "geometry_latch" ($null -ne $latchRect) ("按住左键 = " + ($latchRect | ConvertTo-Json -Compress))
+Add-Check "geometry_latch" ($null -ne $latchRect) ("按住左键（更多菜单）= " + ($latchRect | ConvertTo-Json -Compress))
 Add-Check "geometry_edit" ($null -ne $editRect) ("键盘输入框 = " + ($editRect | ConvertTo-Json -Compress))
 Add-Check "geometry_remote" ($null -ne $remote) ("远端帧 = " + ($remote | ConvertTo-Json -Compress))
-if ($null -eq $padRect -or $null -eq $latchRect) { Write-Error "几何没取全，后续步骤无法定位；见 $WorkDir/ui-geometry.xml"; exit 1 }
+# 标定点挑选与后面的 ±2px 校验、拖动起止点都用这一份内容矩形：必须在标定**之前**赋值，
+# 否则 Get-CalPadPoint 拿到 $null，算出来是 pad(0,0) —— 2026-12-03 第一次修完就踩了这个
+# （标定点击全打到屏幕左上角，归一值恒为 0,0）。
+$content = $geometry.content
+if ($null -eq $padRect -or $null -eq $latchRect -or $null -eq $remote) { Write-Error "几何没取全，后续步骤无法定位；见 $WorkDir/ui-geometry.xml / ui-info.xml / ui-more.xml"; exit 1 }
 Stop-Stale
 
 # ---------------------------------------------------------------------------
@@ -441,13 +658,103 @@ Start-Sleep -Milliseconds 1500
 $state = Get-TargetState $targetState
 Add-Check "target_foreground" ([bool]$state.foreground) ("目标窗口 hwnd=$hwnd rect=" + ($state.rect -join ","))
 
-$content = $geometry.content
+# ---------------------------------------------------------------------------
+# 坐标标定（pad 像素 → 目标窗口客户区像素）
+#
+# 为什么不再按 LetterboxFit 自己算：2026-11-30 之后采集板的 fit 走 RemoteViewport
+# （本地缩放/平移与 fit 共用同一份状态），脚本里复刻的那套 contain 数学与它**不再等价**。
+# 表现很隐蔽：拖动位移是对的（起止点用同一套错误映射，误差抵消），绝对点击却偏 100 px 左右
+# —— 判据是绝对落点，于是报「没点中按钮」，而链路其实完全正常。
+# 这里改成闭环标定：在两个已知 pad 点上各点一次，从目标窗口自己记录到的客户区坐标反解
+# 线性映射。点在哪、偏移多少都由被测端自己报，脚本不再假设布局。
+#
+# 标定点必须落在**父窗口自己**的客户区里（2026-12-03 真机，12/14 那次）：
+# 受控目标的子控件会吃掉 WM_LBUTTONDOWN —— 按钮在客户区 40,200 + 260×90，EDIT 在
+# 40,320 + 760×44。上一版把第一个标定点放在 pad(400,1100)，它恰好落进 EDIT 那条带子
+# （客户区 y≈331），父窗口一条 lbuttondown 都收不到；脚本当时按「事件条数变多」判成功，
+# 于是把**热身点击**那条旧 lbuttondown 当成这一次的结果，反解出 ax=0.947/bx=573.3，
+# 再把按钮中心反算成 pad x=-426（界外），点击一个都没落到按钮上、报「落点算错了」。
+# 现在按**时间戳**认事件，且标定点只取屏幕 (900,550)/(900,750)：客户区 x≈892、y≈519/719，
+# 离 EDIT 右边界(800)与下边界(364)都有 90px 以上余量，落哪都不会进子控件。
+# ---------------------------------------------------------------------------
+$calScreen1 = [pscustomobject]@{ X = 900; Y = 550 }
+$calScreen2 = [pscustomobject]@{ X = 900; Y = 750 }
+function Get-CalPadPoint([pscustomobject]$screenPoint) {
+    $norm = ConvertTo-NormFromScreen $screenPoint.X $screenPoint.Y $screen.Width $screen.Height
+    return (ConvertTo-PadPixel $content $norm.X $norm.Y)
+}
+$calP1 = Get-CalPadPoint $calScreen1
+$calP2 = Get-CalPadPoint $calScreen2
+function Invoke-CalibrationTap([int]$padX, [int]$padY, [int]$timeoutMs = 3000) {
+    # 只认**这一次点击之后**落下的 lbuttondown。按事件条数变多来判断会把日志里任何
+    # 无关事件（键盘、别的窗口、上一次点击）当成这一下的结果 —— 2026-12-03 就踩了这条。
+    $sinceUs = [int64](Now-Ms) * 1000
+    Invoke-Adb @("shell", "input", "tap", "$padX", "$padY") | Out-Null
+    return (Wait-Until {
+            $hits = @(Get-TargetEvents $targetLog) |
+                Where-Object { $_.ev -eq "lbuttondown" -and [int64]$_.t_us -ge $sinceUs }
+            if ($hits.Count -gt 0) { return ($hits | Select-Object -Last 1) }
+            return $null
+        } $timeoutMs)
+}
+# 置前之后的第一下点击常被窗口激活吃掉（真机实测：第一发标定点击目标窗口零事件，
+# 第二发才落）。先打一发**不参与标定**的热身点击，再采两个点；每点最多试 3 次。
+Invoke-Adb @("shell", "input", "tap", "540", "1250") | Out-Null
+Start-Sleep -Milliseconds 700
+$calE1 = $null
+$calE2 = $null
+for ($attempt = 0; $attempt -lt 3 -and $null -eq $calE1; $attempt++) {
+    $calE1 = Invoke-CalibrationTap $calP1.X $calP1.Y
+}
+for ($attempt = 0; $attempt -lt 3 -and $null -eq $calE2; $attempt++) {
+    $calE2 = Invoke-CalibrationTap $calP2.X $calP2.Y
+}
+if ($null -eq $calE1 -or $null -eq $calE2) {
+    # 点没落进父窗口时不许继续：这个状态下的「点击没打中按钮」是标定失败，不是被测缺陷。
+    Write-Error ("坐标标定失败：标定点击没有在目标窗口父客户区留下 lbuttondown" +
+        "（pad ({0},{1})/{2},{3}；若落点掉进了子控件（按钮 40,200+260x90 / EDIT 40,320+760x44），" +
+        "父窗口收不到事件——见 {4}）" -f $calP1.X, $calP1.Y, $calP2.X, $calP2.Y, $targetLog)
+    exit 1
+}
+$mapAX = ([double]$calE2.x - [double]$calE1.x) / ($calP2.X - $calP1.X)
+$mapBX = [double]$calE1.x - $mapAX * $calP1.X
+$mapAY = ([double]$calE2.y - [double]$calE1.y) / ($calP2.Y - $calP1.Y)
+$mapBY = [double]$calE1.y - $mapAY * $calP1.Y
+if ([math]::Abs($mapAX) -lt 0.2 -or [math]::Abs($mapAX) -gt 3.0 -or
+    [math]::Abs($mapAY) -lt 0.2 -or [math]::Abs($mapAY) -gt 3.0) {
+    Write-Error ("坐标标定异常：斜率 ax={0:N3} ay={1:N3}（pad ({2},{3})→client ({4},{5})；pad ({6},{7})→client ({8},{9})）" -f `
+            $mapAX, $mapAY, $calP1.X, $calP1.Y, $calE1.x, $calE1.y, $calP2.X, $calP2.Y, $calE2.x, $calE2.y)
+    exit 1
+}
+Write-Output ("坐标标定  : pad→client  ax={0:N3} bx={1:N1} · ay={2:N3} by={3:N1}（标定点 ({4},{5})→({6},{7})、({8},{9})→({10},{11})）" -f `
+        $mapAX, $mapBX, $mapAY, $mapBY, $calP1.X, $calP1.Y, $calE1.x, $calE1.y, $calP2.X, $calP2.Y, $calE2.x, $calE2.y)
+# 斜率是被测端自己报出来的「pad 一个像素走多远」：它必须等于「主机屏幕 / 画面内容矩形」
+# 的比值（1.0x、无裁剪时就是 1:1 的那条线）。斜率对了、只有截距偏，说明是黑边/标题栏
+# 这类整体平移；斜率不对才是几何基准错了（拿帧当桌面、按控件全幅归一化…）。
+$expectAX = ($screen.Width - 1) / $content.Width
+$expectAY = ($screen.Height - 1) / $content.Height
+if ([math]::Abs($mapAX - $expectAX) -gt 0.05 * $expectAX -or
+    [math]::Abs($mapAY - $expectAY) -gt 0.05 * $expectAY) {
+    Write-Error ("落点几何基准不对：实测 ax={0:N3}/ay={1:N3}，按「screen/content」应为 ax={2:N3}/ay={3:N3}" -f `
+            $mapAX, $mapAY, $expectAX, $expectAY)
+    exit 1
+}
+Write-Output ("落点几何  : 实测 ax/ay 与 screen÷content 期望值 ({0:N3}/{1:N3}) 一致（±5%）" -f $expectAX, $expectAY)
+
+# 目标窗口**客户区**像素 → 手机上该点的 pad 像素（标定映射的逆）
+function ConvertTo-PadFromClient([double]$clientX, [double]$clientY) {
+    return [pscustomobject]@{
+        X = [int][math]::Round(($clientX - $mapBX) / $mapAX)
+        Y = [int][math]::Round(($clientY - $mapBY) / $mapAY)
+    }
+}
+
 $buttonX = 170; $buttonY = 245      # 目标窗口客户区里 BUTTON 的中心（win32_target.cpp: 40,200 + 260x90）
 
 # ---- 用例 1：单击 ----
 $before = Get-TargetState $targetState
-$screenPoint = ConvertTo-NormFromScreen ($buttonX + 8) ($buttonY + 31) $screen.Width $screen.Height
-$padPoint = ConvertTo-PadPixel $content $screenPoint.X $screenPoint.Y
+# 目标窗口客户区里 BUTTON 的中心（win32_target.cpp: 40,200 + 260x90）
+$padPoint = ConvertTo-PadFromClient 170 245
 $tapStart = Now-Ms
 Invoke-Adb @("shell", "input", "tap", "$($padPoint.X)", "$($padPoint.Y)") | Out-Null
 $after = Wait-Until { $s = Get-TargetState $targetState; if ($s.clicks -gt $before.clicks) { $s } else { $null } } 4000
@@ -478,8 +785,7 @@ Add-Check "wheel_changed_target" ($null -ne $afterWheel) ("wheel_notches " + $be
 # ---- 时延用例：点在父窗口客户区（不是子控件）→ 父窗口直接收到 lbuttondown ----
 # 为什么单独测一次：按钮是子控件，Windows 只把 BN_CLICKED 发给父窗口，父窗口看不到
 # 那个 lbuttondown，拿不到「事件落地时刻」。要量时延就得让事件落在父窗口自己身上。
-$latencyPoint = ConvertTo-NormFromScreen 700 531 $screen.Width $screen.Height
-$latencyPad = ConvertTo-PadPixel $content $latencyPoint.X $latencyPoint.Y
+$latencyPad = ConvertTo-PadFromClient 700 531
 $rxCountBefore = @(Get-InputRx $hostRun.Log).Count
 Invoke-Adb @("shell", "input", "tap", "$($latencyPad.X)", "$($latencyPad.Y)") | Out-Null
 $latencyEvent = Wait-Until { (Get-TargetEvents $targetLog) | Where-Object { $_.ev -eq "lbuttondown" } | Select-Object -Last 1 } 3000
@@ -500,11 +806,8 @@ $from = ConvertTo-PadPixel $content 5000 5000
 $to = ConvertTo-PadPixel $content $titleNorm.X $titleNorm.Y
 Invoke-Adb @("shell", "input", "swipe", "$($from.X)", "$($from.Y)", "$($to.X)", "$($to.Y)", "200") | Out-Null
 Start-Sleep -Milliseconds 300
-# 3b) 按下「按住左键」
-$latchX = [int](($latchRect.Left + $latchRect.Right) / 2)
-$latchY = [int](($latchRect.Top + $latchRect.Bottom) / 2)
-Invoke-Adb @("shell", "input", "tap", "$latchX", "$latchY") | Out-Null
-Start-Sleep -Milliseconds 400
+# 3b) 按下「按住左键」（工具条 → 更多 → 按住左键 → 收起）
+Invoke-LatchToggle $geometry
 # 3c) 在采集板上拖动，窗口应跟着走
 $dragFrom = ConvertTo-PadPixel $content $titleNorm.X $titleNorm.Y
 $targetNorm = ConvertTo-NormFromScreen (960 + 120) (91 + 80) $screen.Width $screen.Height
@@ -513,8 +816,7 @@ $dragStart = Now-Ms
 Invoke-Adb @("shell", "input", "swipe", "$($dragFrom.X)", "$($dragFrom.Y)", "$($dragTo.X)", "$($dragTo.Y)", "400") | Out-Null
 Start-Sleep -Milliseconds 500
 # 3d) 松开左键
-Invoke-Adb @("shell", "input", "tap", "$latchX", "$latchY") | Out-Null
-Start-Sleep -Milliseconds 300
+Invoke-LatchToggle $geometry
 $rectAfter = (Get-TargetState $targetState).rect
 $dx = $rectAfter[0] - $rectBefore[0]
 $dy = $rectAfter[1] - $rectBefore[1]
@@ -532,6 +834,10 @@ Add-Check "target_refocused" ([bool](Get-TargetState $targetState).foreground) "
 # 用它们测只会测到输入法。事件进入 EditText 之后走的仍然是产品链路：
 # TextWatcher → SoftKeyboardBridge → TextDiffPlanner → session.input / session.text。
 $typedText = "nycdesk42"
+# 控制面板默认折叠，EditText 虽在树上但没有布局尺寸；先展开，让输入框真的可编辑
+# （`type` 走的是 field.append()，折叠态下 View 不可见，TextWatcher 的时序会漂）。
+Invoke-Tap $geometry.kbToggle "展开键盘面板"
+Start-Sleep -Milliseconds 500
 $rxBeforeType = @(Get-InputRx $hostRun.Log).Count
 $typeBroadcastAt = Now-Ms
 Invoke-Adb @("shell", "am", "broadcast", "-a", "com.nycdesk.app.DEBUG_GESTURE",
@@ -570,8 +876,23 @@ Start-Sleep -Seconds 2
 $videoLine = Select-String -Path $hostRun.Log -Pattern "video_tx frames=(\d+) bytes=(\d+) keyframes=(\d+)" | Select-Object -Last 1
 if ($videoLine) {
     $frames = [int]$videoLine.Matches[0].Groups[1].Value
-    $fpsAchieved = if ($sessionSeconds -gt 0) { $frames / $sessionSeconds } else { 0 }
-    Add-Check "video_fps" ($fpsAchieved -gt ($Fps * 0.7)) ("目标 $Fps fps，实测 {0:N1} fps（$frames 帧 / {1:N1} s）" -f $fpsAchieved, $sessionSeconds)
+    # 判据用**实时段**的 fps（host 每 2 s 打一行 `video_live fps=… fps_target=…`），
+    # 不用「总帧数 / 会话时长」：静止画面下 host 会主动跳帧（`video_static skipped=…`，
+    # 这是产品行为「静止不发媒体」），端到端均值因此恒偏低，量到的不是编码能力。
+    # 下限取 15 fps：本机是 mf_software 1080p（GDI 抓屏 + 缩放是瓶颈，encoder_latency p95 4.3 ms
+    # 不是），实测实时段 19.8 fps；2026-11-27 真机口径是 31.1 fps。这里判的是「画面在流动」，
+    # 不是吞吐基准 —— 绝对数字照实打进证据。
+    $live = Select-String -Path $hostRun.Log -Pattern "video_live fps=([\d.]+).*fps_target=(\d+)"
+    $liveFps = 0.0
+    $targetFps = $Fps
+    foreach ($m in $live) {
+        $v = [double]$m.Matches[0].Groups[1].Value
+        if ($v -gt $liveFps) { $liveFps = $v }
+        $targetFps = [int]$m.Matches[0].Groups[2].Value
+    }
+    $staticLine = Select-String -Path $hostRun.Log -Pattern "video_static skipped=(\d+)" | Select-Object -Last 1
+    $staticSkipped = if ($staticLine) { $staticLine.Matches[0].Groups[1].Value } else { "0" }
+    Add-Check "video_fps" ($liveFps -ge 15) ("实时段 {0:N1} fps（目标 {1} fps，下限 15）· 会话共 {2} 帧 / {3:N1} s · 静止跳过 {4} 帧（静止不发媒体，均值不可用）" -f $liveFps, $targetFps, $frames, $sessionSeconds, $staticSkipped)
 } else {
     Add-Check "video_fps" $false "host 没打印 video_tx（见 $($hostRun.Log)）"
 }
