@@ -1,0 +1,104 @@
+package com.nycdesk.app.net
+
+import com.nycdesk.app.protocol.Json
+
+/**
+ * 服务器身份的「首次信任」（TOFU），按 `host:port` 为键（方案 §2）。
+ *
+ * 为什么不是继续钉 pin：pin 是**运维才能给的东西**，而自建服务器的用户没有运维。
+ * 方案 §5 如实写了取舍——首次连接可能被中间人引导，但中间人拿不到配对码：
+ * 会话的身份与机密性由 SRP 负责，这一层只管「传输卫生 + 防误连」。
+ *
+ * 判定只有三种，且**身份变了不阻断**：返回 [Verdict.CHANGED] 交给界面出提示，
+ * 用户点「继续」就覆盖记录。把它做成异常式拒绝（像 pin 那样硬失败）就等于把
+ * 「自建服务器换了张自签证书」变成永远连不上——那正是这次要消掉的门槛。
+ *
+ * 纯 Kotlin + [Json]，JVM 单测直接跑；落盘（SharedPreferences）由调用方负责。
+ */
+object TofuStore {
+
+    /** 记录上限：每条 64 位 hex，几十条也只是几百字节；有上限是为了防写坏的配置无限增长。 */
+    const val MAX_RECORDS = 32
+
+    /** 提示里展示的指纹前缀位数（方案 §2：新旧指纹各 8 位）。 */
+    const val PREFIX_DIGITS = 8
+
+    /** 一条记录。[pin] 是 64 位小写 hex（SPKI SHA-256），[firstSeenMs] 是第一次见到它的时刻。 */
+    data class Record(val pin: String, val firstSeenMs: Long)
+
+    enum class Verdict {
+        /** 这个地址第一次见：记下来就完事（TOFU 的本义）。 */
+        FIRST_USE,
+
+        /** 与记录一致：正常连接。 */
+        MATCH,
+
+        /** 与记录不一致：**必须提示**，但允许用户一键继续。 */
+        CHANGED,
+    }
+
+    /** 一次判定。[knownPin] 只在 [Verdict.CHANGED] 时非空（提示要显示新旧两个前缀）。 */
+    data class Decision(val verdict: Verdict, val presentedPin: String, val knownPin: String?) {
+        val oldPrefix: String? get() = knownPin?.let { prefix(it) }
+        val newPrefix: String get() = prefix(presentedPin)
+    }
+
+    /**
+     * 判定「这次出示的身份」与记录的关系。
+     *
+     * 用定长比较而不是 `==`：pin 是身份，比较方式不该引入可测的早退差异
+     * （与 [TlsPin] 的 constantTimeEquals 同一条纪律，这里对它复用一个实现）。
+     */
+    fun decide(knownPin: String?, presentedPin: String): Decision {
+        val presented = TlsPin.normalizePin(presentedPin)
+        if (knownPin == null) return Decision(Verdict.FIRST_USE, presented, null)
+        val known = TlsPin.normalizePin(knownPin)
+        return if (TlsPin.samePin(known, presented)) {
+            Decision(Verdict.MATCH, presented, known)
+        } else {
+            Decision(Verdict.CHANGED, presented, known)
+        }
+    }
+
+    /** 指纹前缀（提示用）。长度不足 8 位时原文返回，不补位——补出来的位数会误导。 */
+    fun prefix(pin: String, digits: Int = PREFIX_DIGITS): String =
+        if (pin.length <= digits) pin else pin.substring(0, digits)
+
+    /**
+     * 解析磁盘形态：`{"records":[{"addr":"h:p","pin":"…","first_seen":123}]}`。
+     *
+     * 坏条目逐条跳过（理由同 [ServerBook.decode]），但**整份 JSON 坏掉时抛异常**：
+     * 读不出来与「一条记录都没有」是两件事，后者会被当成[Verdict.FIRST_USE]静默重新信任，
+     * 调用方需要知道这次是「记录没了」，并且这本身要进日志。
+     */
+    fun decode(text: String?): Map<String, Record> {
+        if (text.isNullOrBlank()) return emptyMap()
+        val root = Json.parse(text) as? Map<*, *>
+            ?: throw IllegalArgumentException("TOFU 记录根节点必须是 JSON 对象")
+        val raw = root["records"] as? List<*> ?: return emptyMap()
+        val out = LinkedHashMap<String, Record>()
+        for (item in raw) {
+            if (out.size >= MAX_RECORDS) break
+            val map = item as? Map<*, *> ?: continue
+            val addr = map["addr"] as? String ?: continue
+            val pin = map["pin"] as? String ?: continue
+            val firstSeen = (map["first_seen"] as? Number)?.toLong() ?: 0L
+            val normalized = try {
+                TlsPin.normalizePin(pin)
+            } catch (_: IllegalArgumentException) {
+                continue
+            }
+            if (addr.isBlank()) continue
+            out[addr] = Record(normalized, firstSeen)
+        }
+        return out
+    }
+
+    fun encode(records: Map<String, Record>): String = Json.stringify(
+        Json.obj(
+            "records" to records.entries.take(MAX_RECORDS).map { (addr, record) ->
+                Json.obj("addr" to addr, "pin" to record.pin, "first_seen" to record.firstSeenMs)
+            },
+        ),
+    )
+}
