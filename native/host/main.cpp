@@ -41,6 +41,7 @@
 #include "lan_address.hpp"
 #include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/common/pair_code.hpp"
 #include "nycdesk/host_settings.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/adaptive_rate.hpp"
@@ -120,7 +121,7 @@ void PrintUsage() {
       "  --echo-input           收到 Input 解码后再编码回发，并向 stdout 打印 input_rx <json>\n"
       "  --echo-only            只回声/只统计，不创建注入后端（自动化测试必用）\n"
       "  --max-messages <N>     处理 N 条后退出（0 = 不限，默认 0）\n"
-      "  --require-code <6 位配对码> 会话前强制 SRP-6a 配对（客户端须给 --code）\n"
+      "  --require-code <配对码> 会话前强制 SRP-6a 配对（6 或 8 位，A-Z、0-9；客户端须给 --code）\n"
       "  --allow-unauthenticated 显式声明本会话**不认证**（任何能连上端口的人都能看画面、发输入）。\n"
       "                         不给 --require-code 也不给这一位时宿主拒绝启动（2026-12-01）\n"
       "  --print-state          每轮打印通道状态（诊断用）\n"
@@ -161,7 +162,7 @@ void PrintUsage() {
       "                         且生产宿主在跑时拒绝启动（残留的测试台不会再顶掉正在用的被控端）。\n"
       "  --serve-backoff-max <ms> 长驻时连续失败的最大退避（默认 5000）\n"
       "  --reset-identity       删除本机设备身份后退出（下次运行会生成新身份）\n"
-      "  --pair-code <6 位数字> 自设配对码：长期有效，直到下次改码（缺省 = 服务器随机生成一次性码）\n"
+      "  --pair-code <配对码>  自设配对码：长期有效，直到下次改码（6 或 8 位，A-Z、0-9；空格与连字符忽略）\n"
       "  --settings-file <path> 自设配对码的保存位置（默认 %%LOCALAPPDATA%%\\NYCDesk\\host-settings.json）\n"
       "  --reset-pair-code      清除本机保存的自设配对码后退出（下次运行回到随机码）\n"
       "  --help                 显示本帮助\n");
@@ -493,9 +494,18 @@ int main(int argc, char** argv) {
       continue;
     }
     if (is("--require-code") && has_value) {
-      config.require_code = argv[++index];
-      if (config.require_code.empty()) {
+      // 规范化在解析这一层做一次：后面的会话层、日志、与主控端比较都只看这一个值。
+      // 空输入与"给了但不是码"必须报不同的错 —— 前者是漏参数，后者是打错了。
+      const char* raw = argv[++index];
+      if (raw[0] == '\0') {
         std::fprintf(stderr, "--require-code 不能为空\n");
+        return 2;
+      }
+      config.require_code = nycdesk::NormalizePairCode(raw);
+      if (config.require_code.empty()) {
+        // 不回显收到的值：用户可能把别的凭证粘到了这个参数上。
+        std::fprintf(stderr,
+                     "--require-code 不是合法的配对码（6 或 8 位字母数字，A-Z、0-9；空格与连字符忽略）\n");
         return 2;
       }
       continue;
@@ -891,12 +901,15 @@ int main(int argc, char** argv) {
       continue;
     }
     if (is("--pair-code") && has_value) {
-      preset_pair_code = argv[++index];
       // 格式在这里就拒：服务端也会拒（协议是公开的，本地校验不算数），但宿主先拒能给出
       // 一条"改 --pair-code"的提示，而不是连上服务器拿一句 PAIR_CODE_INVALID。
+      // 落盘与打印都用规范化后的值：否则日志里是 ABCD-1234、设置文件里是 ABCD1234，
+      // 同一个码两种写法，排查时对不上账。
       // 不回显收到的值：用户可能把别的凭证粘到了这个参数上。
-      if (!nycdesk::host::ValidPresetPairCode(preset_pair_code)) {
-        std::fprintf(stderr, "--pair-code 需要 6 位十进制数字（收到的不是）\n");
+      preset_pair_code = nycdesk::NormalizePairCode(argv[++index]);
+      if (preset_pair_code.empty()) {
+        std::fprintf(stderr,
+                     "--pair-code 需要 6 或 8 位字母数字，A-Z、0-9（空格与连字符会忽略）\n");
         return 2;
       }
       pair_code_from_cli = true;
@@ -1450,7 +1463,7 @@ int main(int argc, char** argv) {
     // 在连信令**之前**就拒，用户拿到的是一条能照做的提示，而不是一条网络错误。
     if (preset_pair_code.empty()) {
       std::fprintf(stderr,
-                   "host: 走信令必须自设配对码：--pair-code <6 位数字>\n"
+                   "host: 走信令必须自设配对码：--pair-code <配对码>（6 或 8 位，A-Z、0-9）\n"
                    "host: （设过一次会存到 %s，以后不用再带；服务端不会再替你生成随机码）\n",
                    settings_target.c_str());
       std::printf("pair_code_required reason=missing-preset\n");
@@ -1559,7 +1572,7 @@ int main(int argc, char** argv) {
     // 枚举失败（无桌面）时留空表，协议里「缺省 = 单屏」的语义仍然成立。
     request.displays = nycdesk::ToProtocolDisplays(nycdesk::platform::EnumerateDisplays());
     // 会话通道身份（schema_rev 15）：把**本次会话证书**的 SPKI pin 一并上报，lookup_reply
-    // 原样回传给主控端。用户只输 6 位配对码时，身份只能从这条路过来——这张证书是每台机器、
+    // 原样回传给主控端。用户只输配对码时，身份只能从这条路过来——这张证书是每台机器、
     // 每次换证书都不同的，内置一个全局默认根本不可能对。
     // 只报**证书**的 pin，不报设备身份公钥：前者决定"连到的 TLS 对端是不是它"，
     // 后者已经被 register.pub_key + TOFU 覆盖，混在一起会让两种信任被当成一件事。
@@ -1579,7 +1592,7 @@ int main(int argc, char** argv) {
         // 这个码的那台被控端停掉。
         std::fprintf(stderr,
                      "host: 自设配对码 %s 已被另一台**在线**被控端占用（服务端 PAIR_CODE_TAKEN）。\n"
-                     "host: 换一个码重试：--pair-code <6 位数字>；查看本机保存的位置：%s\n"
+                     "host: 换一个码重试：--pair-code <配对码>；查看本机保存的位置：%s\n"
                      "host: 本次启动已终止，没有注册，也不会改成随机码。\n",
                      preset_pair_code.c_str(), settings_target.c_str());
         std::printf("pair_code_conflict code=PAIR_CODE_TAKEN\n");
@@ -1592,7 +1605,7 @@ int main(int argc, char** argv) {
         // 只会让主控端输的码与服务器认的码不是同一个，表现为"码填对了却连不上"。
         std::fprintf(stderr,
                      "host: 这台信令服务器要求被控端自己设配对码（服务端 PAIR_CODE_REQUIRED）。\n"
-                     "host: 设一个 6 位数字的码再来：--pair-code <6 位数字>"
+                     "host: 设一个 6 或 8 位字母数字的码再来：--pair-code <配对码>"
                      "（设过一次就会存进 %s，以后不用再带）\n"
                      "host: 本次启动已终止，没有注册，也没有改用随机码。\n",
                      settings_target.c_str());

@@ -2912,7 +2912,7 @@ class SignalingRegister {
   /// `pub_key`（`bytes`）：必填。设备公钥（P1 起用于 PAKE 绑定）
   final List<int> pubKey;
 
-  /// `pair_code`（`string`）：可选。自设的 6 位数字配对码（业务上必填；缺失由服务端回 PAIR_CODE_REQUIRED）
+  /// `pair_code`（`string`）：可选。自设配对码：6 或 8 位，受理 A-Z0-9（忽略空格与连字符），生成用 31 字符集（去掉 0/O/1/I/L）；业务上必填，缺失由服务端回 PAIR_CODE_REQUIRED
   final String pairCode;
 
   /// `candidates`（`list<Candidate>`）：可选。本机候选地址列表

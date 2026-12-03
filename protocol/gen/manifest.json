@@ -2,7 +2,7 @@
   "error_count": 31,
   "files": {
     "apps/desktop_ui/lib/protocol/gen/errors_gen.dart": "69caca26361af89071339b42a2b9a1086fc6c71c555da8a180cd80ce4a71aeb0",
-    "apps/desktop_ui/lib/protocol/gen/messages_gen.dart": "a4b88956e80a045e01e6241e366972f4e443ed1297ad4814c4b98321bec87c90",
+    "apps/desktop_ui/lib/protocol/gen/messages_gen.dart": "3dec16d11acd4804a133a74010b993b08640d0952daabc07c728e49bccaaa402",
     "apps/desktop_ui/lib/protocol/gen/profiles_gen.dart": "a39c874c830d704cb2e7b1ca8bfde28a31671634f3236fed9811bc7b1edb5801",
     "native/common/include/nycdesk/errors_gen.hpp": "afbe6cbcb46f2db610424ae233a6df57e06829f1feb168df205b50aae7d0542b",
     "native/common/include/nycdesk/profiles_gen.hpp": "00e0cf8bf316ddbee2f6f89096dc1eb0eaf2e34fdb3a0fb0958eeac713a3dcf8",
@@ -22,6 +22,6 @@
   "source_hashes": {
     "protocol/profiles.toml": "349c6f479ab3a6b14036fb446647a28708e2fb4366a69ce54521c9122c974ebc",
     "protocol/schema/errors.toml": "a70b21d224410d36176a60dbf7ea96924aaa31fd3665e140106ceb4e0d145c1d",
-    "protocol/schema/protocol.toml": "98e8dae280858542e0d77a57a5098bf89f04d0b6afd13f5c88d54f455eca967d"
+    "protocol/schema/protocol.toml": "7955de555271bd174dbd54a05fbbfb3f99f092a7aedbc5f07cd65ec91fc145fd"
   }
 }

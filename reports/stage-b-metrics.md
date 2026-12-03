@@ -10,14 +10,14 @@
 
 | 目录 | 文件数 | 代码行 |
 |---|---|---|
-| `native/common` | 164 | 27909 |
+| `native/common` | 165 | 27959 |
 | `apps/desktop_ui/lib` | 63 | 18655 |
-| `server/signaling/internal` | 76 | 15467 |
+| `server/signaling/internal` | 76 | 15718 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 4 | 778 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 21 | 2655 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 |
 
-共享合计：**65703** 行。
+共享合计：**66004** 行。
 
 ### 1.2 平台适配层代码
 
@@ -29,15 +29,15 @@
 
 平台合计：**28757** 行。
 
-**复用率 = 65703 / (65703 + 28757) = 69.6%** → PASS（阈值 ≥ 60%）
+**复用率 = 66004 / (66004 + 28757) = 69.7%** → PASS（阈值 ≥ 60%）
 
 > 判定依据：平台层 LOC = 28757，分母可区分。
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：14764 / 1021354，重复率 **1.45%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 15320 / 余量 556，input_digest `b337c4132300`。
+重复 token：14874 / 1025652，重复率 **1.45%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 15385 / 余量 511，input_digest `1ea3f8fbec12`。
 
-诊断口径（额外纳入 Python 工具链）：19918 / 1106137 token，**1.80%**。
+诊断口径（额外纳入 Python 工具链）：20028 / 1110435 token，**1.80%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
@@ -54,7 +54,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
      三处「关闭幂等」→ `assertCloseIsIdempotent`、四处「协议错误 + 文案」→ `assertBadFrameMentions`、两处「跳握手 + 读帧」→ `readClientFrame`、两处 126/127 扩展长度 → `decodeTestFrameLength`（测试侧独立实现）、两处半关闭断言 → `assertServerClosedAfterHalfClose`、三处配对码失效 → `assertPairCodeInvalid`、生产侧帧组装 → `ws_frame.go`（`appendFrame`/`frameWriter`）。
   净效果：重复率由修复前的 1.83% 降到 **1.45%**（没有排除文件、没有调阈值）。
 
-剩余重复（约 1.4%）的主体是 `ws.go` ↔ `ws_client.go` 的**镜像**代码（`readFrame` / `ReadMessage`：掩码校验方向相反、错误文案不同）。硬合成一份只会引入一个「角色开关」，比两份 20 行更难读，也更容易在 F2 的校验位置上出错，故保留并在代码注释里写明理由；其余是 Go 测试的断言样板（`if err := ...; !errors.Is(...) { t.Fatalf(...) }`），再抽 helper 会把期望值与上下文藏进参数。
+剩余重复（约 1.5%）的主体是 `ws.go` ↔ `ws_client.go` 的**镜像**代码（`readFrame` / `ReadMessage`：掩码校验方向相反、错误文案不同）。硬合成一份只会引入一个「角色开关」，比两份 20 行更难读，也更容易在 F2 的校验位置上出错，故保留并在代码注释里写明理由；其余是 Go 测试的断言样板（`if err := ...; !errors.Is(...) { t.Fatalf(...) }`），再抽 helper 会把期望值与上下文藏进参数。
 
 > 生成物（`*_gen.*`、`protocol/gen/**`）与违规夹具（`tests/fixtures/**`）按 `rules.toml` 排除：
 > 协议只有一份源，生成物重复不构成「抄两份」；夹具是故意重复，用于门禁自测。
@@ -63,9 +63,9 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 目录 | 文件数 | 代码行 | 归属 |
 |---|---|---|---|
-| `native/common` | 164 | 27909 | 共享 |
+| `native/common` | 165 | 27959 | 共享 |
 | `apps/desktop_ui/lib` | 63 | 18655 | 共享 |
-| `server/signaling/internal` | 76 | 15467 | 共享 |
+| `server/signaling/internal` | 76 | 15718 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/protocol` | 4 | 778 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/net` | 21 | 2655 | 共享 |
 | `apps/android/app/src/main/java/com/nycdesk/app/crypto` | 2 | 239 | 共享 |
@@ -74,7 +74,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 | `apps/android/app/src/main` | 45 | 8326 | 平台 |
 | `protocol` | 10 | 3105 | 工具/文档（不计入复用率） |
 | `tools` | 80 | 14617 | 工具/文档（不计入复用率） |
-| `tests` | 134 | 21526 | 工具/文档（不计入复用率） |
+| `tests` | 136 | 21749 | 工具/文档（不计入复用率） |
 | `docs` | 0 | 0 | 工具/文档（不计入复用率） |
 
 平台目录单目录上限 15000 行 → PASS。
@@ -83,7 +83,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 
 | 指标 | 实测 | 阈值 | 结论 |
 |---|---|---|---|
-| 复用率 | 69.6% | ≥ 60% | PASS |
+| 复用率 | 69.7% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.45% | ≤ 3% | PASS |
 | 重复率（含 Python 工具链，诊断） | 1.80% | — | 观测项 |
 | 平台目录 LOC | 28757 | ≤ 15000 | PASS |

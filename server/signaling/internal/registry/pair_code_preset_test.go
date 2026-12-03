@@ -162,7 +162,9 @@ func TestPresetPairCodeMissingIsRejected(t *testing.T) {
 func TestPresetPairCodeFormatIsValidated(t *testing.T) {
 	reg, _ := newTestRegistry(t, nil)
 
-	for _, bad := range []PairCode{"12345", "1234567", "12a456", " 12345"} {
+	// 反例只能是**长度不对**或**含 A-Z0-9 以外字符**的输入：6 位字母数字（如 "12a456" →
+	// "12A456"）在放宽之后是合法码 —— 受理侧 36 字符、长度 6 或 8（NYCD-119）。
+	for _, bad := range []PairCode{"12345", "1234567", "12a4567", " 12345", "12_456"} {
 		_, err := registerWithCode(t, reg, "dev-bad", bad)
 		if !errors.Is(err, protocol.ErrorPairCodeInvalid) {
 			t.Fatalf("码 %q 应被 PAIR_CODE_INVALID 拒绝，实际 %v", bad, err)

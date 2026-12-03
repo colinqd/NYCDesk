@@ -368,17 +368,19 @@ stop_host "$HOST_E_PID" || fail "无法停掉直连带码的宿主"
 step "直连带码：接受并忽略（mode=direct）"
 
 # 8.5) 码格式非法：两种模式都必须在解析参数时就 exit 2（本地先拒，不浪费一次注册）。
+#      反例必须是**真的**非法：长度 5（"12345"）与长度 7（"abcdefg"）——
+#      6 位字母数字（"abcdef"）在 NYCD-119 之后是合法码（受理 A-Z0-9、长度 6 或 8）。
 echo "pair-code-preset-e2e: 8.5) 非法码格式：直连与信令都必须 exit 2"
 set +e
 "$HOST_BIN" --listen "127.0.0.1:$(pick_port)" --identity-dir "$(w "$WORK_DIR/identity-f")"   --echo-only --no-input --pair-code 12345 >"$WORK_DIR/host-badcode-direct.log" 2>&1
 BAD_DIRECT=$?
-"$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" --listen "127.0.0.1:$(pick_port)"   --advertise 127.0.0.1 --identity-dir "$(w "$WORK_DIR/identity-g")" --echo-only --no-input   --pair-code abcdef >"$WORK_DIR/host-badcode-signaling.log" 2>&1
+"$HOST_BIN" --via-signaling "$ADDR" --tls-pin "$TLS_PIN" --listen "127.0.0.1:$(pick_port)"   --advertise 127.0.0.1 --identity-dir "$(w "$WORK_DIR/identity-g")" --echo-only --no-input   --pair-code abcdefg >"$WORK_DIR/host-badcode-signaling.log" 2>&1
 BAD_SIGNALING=$?
 set -e
 [ "$BAD_DIRECT" -eq 2 ] || fail "直连模式的非法码必须 exit 2（实际 $BAD_DIRECT）"
 [ "$BAD_SIGNALING" -eq 2 ] || fail "信令模式的非法码必须 exit 2（实际 $BAD_SIGNALING）"
-assert_contains "$WORK_DIR/host-badcode-direct.log" '--pair-code 需要 6 位十进制数字' "直连模式要给格式提示"
-assert_contains "$WORK_DIR/host-badcode-signaling.log" '--pair-code 需要 6 位十进制数字' "信令模式要给格式提示"
+assert_contains "$WORK_DIR/host-badcode-direct.log" '--pair-code 需要 6 或 8 位字母数字' "直连模式要给格式提示"
+assert_contains "$WORK_DIR/host-badcode-signaling.log" '--pair-code 需要 6 或 8 位字母数字' "信令模式要给格式提示"
 step "非法码：两种模式都 exit 2"
 
 echo "PASS: 自设配对码端到端 13 组场景全部通过（服务端 $ADDR）"

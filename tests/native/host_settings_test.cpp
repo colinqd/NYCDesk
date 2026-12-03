@@ -93,11 +93,15 @@ TEST(host_settings_corrupt_json_is_reported_not_ignored) {
 TEST(host_settings_rejects_malformed_codes) {
   const ScratchSettings scratch = MakeScratch("host_settings_malformed");
 
-  // 文件里写着 5 位 / 非数字 / 空串，都算"文件不可用"，不许当成"没设过"悄悄放过去：
-  // 后者会让用户永远不知道自己设的码为什么没生效。
+  // 文件里写着长度不对 / 含非法字符 / 空串 / 非字符串，都算"文件不可用"，不许当成"没设过"
+  // 悄悄放过去：后者会让用户永远不知道自己设的码为什么没生效。
+  // 注意 "12a456" 这类 6 位字母数字**是**合法码（受理侧 36 字符、长度 6 或 8），所以这里用
+  // 长度 7 与下划线当反例。
   const char* const bodies[] = {
       "{\"version\":1,\"pair_code\":\"12345\"}",
-      "{\"version\":1,\"pair_code\":\"12a456\"}",
+      "{\"version\":1,\"pair_code\":\"12a4567\"}",
+      "{\"version\":1,\"pair_code\":\"12_456\"}",
+      "{\"version\":1,\"pair_code\":\"1234567\"}",
       "{\"version\":1,\"pair_code\":\"\"}",
       "{\"version\":1,\"pair_code\":123456}",
   };
@@ -157,15 +161,51 @@ TEST(host_settings_refuses_to_save_malformed_code) {
   RemoveScratchDirectory(scratch.directory);
 }
 
-TEST(host_settings_accepts_only_six_digits) {
+// 自设码的两种格式（P2）：新码 8 位字母数字，旧码 6 位纯数字（迁移期继续受理）。
+//
+// 入参是**用户在命令行/输入框里打的样子**，所以带连字符、空格、小写都算合法；
+// 规范形式由 NormalizePairCode 给出（与服务器、与主控端同一套，向量在
+// tests/fixtures/paircode_vectors.json）。
+TEST(host_settings_pair_code_formats) {
   CHECK(ValidPresetPairCode("000000"));
   CHECK(ValidPresetPairCode("987654"));
+  CHECK(ValidPresetPairCode("ABCD-1234"));
+  CHECK(ValidPresetPairCode("abcd1234"));
+  CHECK(ValidPresetPairCode("A1B2 C3D4"));
   CHECK(!ValidPresetPairCode(""));
   CHECK(!ValidPresetPairCode("12345"));
   CHECK(!ValidPresetPairCode("1234567"));
-  CHECK(!ValidPresetPairCode("12345a"));
+  CHECK(ValidPresetPairCode("12345a"));  // 6 位字母数字也是合法输入（受理侧 36 字符）
   CHECK(!ValidPresetPairCode(" 12345"));
   CHECK(!ValidPresetPairCode("１２３４５６"));  // 全角数字不是 ASCII 数字
+  // 受理侧是 A-Z0-9 全部 36 个（生成侧才去掉 0/O/1/I/L）：用户打进来的码不许被判成"格式不对"。
+  CHECK(ValidPresetPairCode("ABCDI234"));
+  CHECK(ValidPresetPairCode("ABCDO234"));
+  CHECK(ValidPresetPairCode("ABCD0234"));
+  CHECK(ValidPresetPairCode("ab12cd"));
+  CHECK(!ValidPresetPairCode("ABCD_1234"));  // 下划线不算分隔符，规范化后长度 9
+  CHECK(!ValidPresetPairCode("ABCD12345"));  // 长度 9
+}
+
+// 落盘与读回都是规范形式：文件是用户会拿记事本打开看的东西，也是下一条路径比较的依据。
+//
+// 反例（保存原样、读回原样）：用户设 abcd-1234、宿主注册成 ABCD1234（服务器规范化），
+// 重启后从文件读回 abcd-1234 再注册 —— 看起来同一个码，实际两处各说一套，调试时对不上账。
+TEST(host_settings_stores_normalized_pair_code) {
+  const ScratchSettings scratch = MakeScratch("host_settings_normalize");
+
+  CHECK(IsOk(SaveHostSettings(scratch.path, HostSettings{"abcd-1234"})));
+  const auto loaded = LoadHostSettings(scratch.path);
+  CHECK(loaded.status == HostSettingsLoad::kLoaded);
+  CHECK(loaded.settings.pair_code == "ABCD1234");
+
+  // 手写的旧码带空格/连字符：读进来必须换成规范形式，而不是判成"文件坏了"。
+  CHECK(WriteRawFile(scratch.path, "{\"version\":1,\"pair_code\":\"123 695\"}"));
+  const auto legacy = LoadHostSettings(scratch.path);
+  CHECK(legacy.status == HostSettingsLoad::kLoaded);
+  CHECK(legacy.settings.pair_code == "123695");
+
+  RemoveScratchDirectory(scratch.directory);
 }
 
 }  // namespace

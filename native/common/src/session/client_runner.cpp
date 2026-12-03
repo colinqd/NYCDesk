@@ -23,6 +23,7 @@
 
 #include "nycdesk/common/bytes.hpp"
 #include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/pair_code.hpp"
 #include "nycdesk/common/percentile.hpp"
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/bmp.hpp"
@@ -1414,7 +1415,14 @@ Status RunClient(const ClientConfig& config) {
   // E2：配对先于一切业务消息（含视频与 Input）。只有验过 M2 才打印 srp_ok，
   // 否则直接退出，避免「以为连上了」的脚本把未认证会话当成成功。
   if (!config.srp_code.empty()) {
-    const SrpOutcome outcome = RunClientHandshake(*channel, clock, config.srp_code, kSrpTimeoutMs);
+    // 码在**本端**先规范化并判格式：否则一个手滑的码会走成"SRP 协议错误"，
+    // 而真正的解释是"你给的不是码"。两侧用同一套规范化（nycdesk/common/pair_code.hpp）。
+    const std::string code = NormalizePairCode(config.srp_code);
+    if (code.empty()) {
+      std::fprintf(stderr, "client: --code 不是合法的配对码（8 位字母数字，或 6 位数字）\n");
+      return Status::InvalidArgument;
+    }
+    const SrpOutcome outcome = RunClientHandshake(*channel, clock, code, kSrpTimeoutMs);
     if (outcome == SrpOutcome::PinMismatch) {
       // 先于 srp_failed 返回：语义是"身份不对"，不是"配对超时/配对码错"。
       return Status::PinMismatch;

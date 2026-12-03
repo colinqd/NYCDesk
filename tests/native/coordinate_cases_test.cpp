@@ -18,6 +18,7 @@
 #include <string_view>
 #include <vector>
 
+#include "fixture_json.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/common/display_map.hpp"
 #include "nycdesk/media/viewport_crop.hpp"
@@ -34,6 +35,9 @@ using nycdesk::DisplayInfo;
 using nycdesk::DisplayMap;
 using nycdesk::NormPoint;
 using nycdesk::json::Value;
+using nycdesk::test::ReadInt;
+using nycdesk::test::ReadObject;
+using nycdesk::test::ReadString;
 
 struct Case {
   std::string id;
@@ -58,36 +62,6 @@ struct Case {
 };
 
 void Report(const std::string& message) { nycdesk::test::Fail(__FILE__, __LINE__, message); }
-
-bool ReadInt(const Value& object, const char* key, std::int64_t* out) {
-  const Value* value = object.Find(key);
-  if (value == nullptr || !value->AsI64(out)) {
-    Report(std::string("字段缺失或不是整数：") + key);
-    return false;
-  }
-  return true;
-}
-
-bool ReadString(const Value& object, const char* key, std::string* out) {
-  const Value* value = object.Find(key);
-  std::string_view text;
-  if (value == nullptr || !value->AsString(&text)) {
-    Report(std::string("字段缺失或不是字符串：") + key);
-    return false;
-  }
-  *out = std::string(text);
-  return true;
-}
-
-bool ReadObject(const Value& object, const char* key, const Value** out) {
-  const Value* value = object.Find(key);
-  if (value == nullptr || value->type() != nycdesk::json::Type::Object) {
-    Report(std::string("字段缺失或不是对象：") + key);
-    return false;
-  }
-  *out = value;
-  return true;
-}
 
 // 用例文件读不动就直接红：静默跳过会让「三端一致」变成空跑。
 std::vector<Case> LoadCases(std::int64_t* norm_scale) {
