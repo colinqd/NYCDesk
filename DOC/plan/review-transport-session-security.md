@@ -306,8 +306,8 @@
 ## 4. 安全边界
 
 核对过、**成立**的：TLS pin 校验在握手内部完成且失败即握手失败（`tls_provider.hpp:7-11`、
-`tls_schannel.cpp:353-392`，钉中间 CA 时还会先验"这张 CA 真的签了叶子"再比 SPKI，
-`FindPresentedIssuer:146-183`，没有"退回钉叶子"的降级）；空 pin 被拒；明文只剩显式开关
+`tls_schannel.cpp:354-392`，钉中间 CA 时还会先验"这张 CA 真的签了叶子"再比 SPKI，
+`tls_schannel.cpp:152-185`（FindPresentedIssuer），没有"退回钉叶子"的降级）；空 pin 被拒；明文只剩显式开关
 且 `auth_gate.py` 对每一处 `allow_unauthenticated` 声明做白名单+审计行双向断言；
 中继票据绑 `session_id + role + 代数 + nonce`（`relaytoken/token.go:200-233`）、HMAC 常量时间
 比较、密钥只走环境变量/文件（`secret.go:56-68`）；口令在 `peer_session.cpp:952-955` 就地清零。
@@ -316,7 +316,7 @@
 
 ### 4.1 [P2] pin 校验不含有效期/EKU/名称：过期或用途不符的证书仍然被接受
 
-- 证据：`native/win_media/tls_schannel.cpp:186-196` —— 凭据带
+- 证据：`native/win_media/tls_schannel.cpp:185-204` —— 凭据带
   `SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_SERVERNAME_CHECK`；`353-392` 的全部身份
   判据只有 SPKI pin 比对。
 - 根因：pin 是"身份即密钥哈希"的模型，手工验证掉的是整条链校验（含 `notAfter`）。
