@@ -531,7 +531,7 @@ class RemoteViewport(
         return overscrollX != 0.0 || overscrollY != 0.0
     }
 
-    /** 复位到 1.0x（居中、无缩放、无平移）。 */
+    /** 复位到 1.0x（居中、无缩放、无平移）。画面仍是手里这一帧，所以 [source] 不动。 */
     fun reset() {
         overscrollX = 0.0
         overscrollY = 0.0
@@ -540,6 +540,28 @@ class RemoteViewport(
         anchorV = 0.5
         panX = 0.0
         panY = 0.0
+    }
+
+    /**
+     * 会话结束时的复位：倍数、平移、**以及上一段会话的裁剪窗口与桌面尺寸**一起丢掉。
+     *
+     * 为什么不能只有 [reset]：`source` 与 `remoteWidth` 是**上一段会话**的事实。用户在 App
+     * 里点「重连」（同一个进程，不重启）时留着它们，新会话会先按旧窗口换算落点 ——
+     * 触摸被压进旧裁剪窗口那一块、并且被放大那么多倍，正好是「手指点在哪儿、远端光标不在
+     * 哪儿」；更糟的是 [MainActivity.onRemoteVideoSize] 只在 `source.isFull` 时才采纳新桌面
+     * 分辨率，于是连分辨率都停在上一段会话上，错位不会自愈。暂存的 ack 同样要丢：
+     * 它描述的是上一段会话的那一帧，留下来会在新会话第一帧上屏时被 [commitOfferedFrame] 落地。
+     *
+     * 为什么不并进 [reset]：复位入口（双击缩回 / 缩放胶囊）用的也是 [reset]，那时手里还是
+     * 裁剪帧，把 source 立刻改成「整块桌面」会让这一帧按整块桌面重摆一次 —— 画面会先跳一下
+     * 再被下一帧纠正（2026-12-02 真机「放大后平移画面缩回」的同一类症状）。
+     */
+    fun resetForNewSession() {
+        reset()
+        source = SourceRect.FULL
+        offeredFrame = null
+        hasOfferedFrame = false
+        setRemoteSize(null, null)
     }
 
     companion object {
