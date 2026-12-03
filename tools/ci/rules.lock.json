@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "fc9bef954b14709a",
-          "value": 15441,
-          "why": "会话 pin 可选（FFI 1.19）合并后 dup 基线按实测刷新"
+          "digest": "a444aa6529eccf87",
+          "value": 15454,
+          "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
         },
         "abs_headroom": {
-          "digest": "5844a72aee9269a6",
-          "value": 485,
-          "why": "会话 pin 可选（FFI 1.19）合并后 dup 基线按实测刷新"
+          "digest": "c57727d64e318e2e",
+          "value": 566,
+          "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "985a6c71882580e2",
-          "value": 14956,
-          "why": "会话 pin 可选（FFI 1.19）合并后 dup 基线按实测刷新"
+          "digest": "6179be2bae37f63d",
+          "value": 14888,
+          "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
         },
         "files": {
-          "digest": "162753c27c8b3297",
-          "value": 686,
-          "why": "会话 pin 可选（FFI 1.19）合并后 dup 基线按实测刷新"
+          "digest": "c2077253a9b10166",
+          "value": 687,
+          "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "55f687e73b062688",
-          "value": "59bc35dd67ba5d5e6f4e8fcb26f51feb08e77a674077de15e142e4565045a686",
-          "why": "会话 pin 可选（FFI 1.19）合并后 dup 基线按实测刷新"
+          "digest": "caebd11639719800",
+          "value": "466867587bc739f6caf8eea7955871476b89f46e40b268e56f95d7f32b168a67",
+          "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "b7ffa9e5b58d85e1",
-          "value": 1029383,
-          "why": "会话 pin 可选（FFI 1.19）合并后 dup 基线按实测刷新"
+          "digest": "87a3220be612c793",
+          "value": 1030292,
+          "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
