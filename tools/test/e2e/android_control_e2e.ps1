@@ -910,17 +910,26 @@ if ($rxType.Count -gt $rxBeforeType) {
 $finalState = Get-TargetState $targetState
 Add-Check "keyboard_typed_text" ($null -ne $typed) ("目标 EDIT 文本 = '" + $finalState.edit + "'（期望 $typedText）")
 
-# fps 判据要**画面真的在动**才成立：host 的「静止不发媒体」是产品行为，静止窗口里
-# `video_live fps` 量的是「有没有变化」而不是吞吐。2026-12-03 的两次跑只拿到 6~8 fps，
-# 编码侧并不慢（encoder_latency p95 6.4 ms、61 帧零丢包），是那几个 2 s 窗口里画面没变
-# （08:35 那次拿到 29.1 fps，恰恰因为当时用户正在那台机器上打字/切窗口）。
-# 这里用**本脚本自己的注入路径**制造一段持续运动（横扫 4 趟），让这个数字重新等于吞吐。
-for ($sweep = 0; $sweep -lt 4; $sweep++) {
-    $left = ConvertTo-PadPixel $content 3000 5000
-    $right = ConvertTo-PadPixel $content 7000 5000
-    Invoke-Adb @("shell", "input", "swipe", "$($left.X)", "$($left.Y)", "$($right.X)", "$($right.Y)", "300") | Out-Null
-    Invoke-Adb @("shell", "input", "swipe", "$($right.X)", "$($right.Y)", "$($left.X)", "$($left.Y)", "300") | Out-Null
+# fps 判据要**画面真的在动**才成立：host 的「静止不发媒体」是产品行为（`video_static`），
+# 静止窗口里 `video_live fps` 量的是「有没有变化」而不是吞吐；而且静止还会让自适应把目标码率
+# 压到地板（`adaptive step=bitrate from=8000 to=400 reason=rate measured_kbps=25`），
+# 之后真动起来也被码率饿住。2026-12-03 实测：只移动光标（dirty 区只有 608x112）会被静止跳过
+# 吃干净，量到 6~8 fps；靠**拖窗口**（整块窗口位移，dirty 面积接近满屏）才拿得到 14.8。
+# 所以这里用本脚本自己的受控窗口做一段大位移运动当激励，每拖一次先复位位置再拖下一次。
+function Invoke-WindowDrag([int]$dx, [int]$dy) {
+    $fromNorm = ConvertTo-NormFromScreen 960 91 $screen.Width $screen.Height
+    $from = ConvertTo-PadPixel $content $fromNorm.X $fromNorm.Y
+    $toNorm = ConvertTo-NormFromScreen (960 + $dx) (91 + $dy) $screen.Width $screen.Height
+    $to = ConvertTo-PadPixel $content $toNorm.X $toNorm.Y
+    Invoke-LatchToggle $geometry
+    Invoke-Adb @("shell", "input", "swipe", "$($from.X)", "$($from.Y)", "$($to.X)", "$($to.Y)", "300") | Out-Null
+    Start-Sleep -Milliseconds 150
+    Invoke-LatchToggle $geometry
+    # 复位到 0,0 并置前：下一次拖动必须从一个确定的位置起步（窗口挪走后标题栏已经不在原处）。
+    Set-TargetForeground $hwnd
+    Start-Sleep -Milliseconds 350
 }
+for ($i = 0; $i -lt 4; $i++) { Invoke-WindowDrag 180 120 }
 
 # ---- 端到端时延与帧率 ----
 $rxAll = Get-InputRx $hostRun.Log
