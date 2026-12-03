@@ -128,7 +128,9 @@ for arch in $ARCHS; do
 done
 
 install -m 0644 "$HERE/systemd/nycdesk-signaling.service.in" "$OUT_DIR/systemd/"
-for f in install-signaling.sh healthcheck.sh predeploy-check.sh; do
+# connect-qr.py 是装完打印二维码用的（纯标准库，不需要目标机装任何包）。
+# 漏装的表现是「装完只有地址没有码」——所以它在 predeploy 里是必检项。
+for f in install-signaling.sh healthcheck.sh predeploy-check.sh connect-qr.py; do
   install -m 0755 "$HERE/$f" "$OUT_DIR/$f"
 done
 for f in smoke-client.ps1 README.md; do

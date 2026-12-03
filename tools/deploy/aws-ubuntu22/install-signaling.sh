@@ -43,12 +43,102 @@ UNIT_PATH="/etc/systemd/system/${SERVICE}.service"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_ROOT="$SCRIPT_DIR"
 CHANGED=0
+# 终端二维码渲染器（纯标准库 python3，随部署包一起分发）。找不到 python 时只是不打图，
+# 连接串照样打印——不能让「装完没有码」和「装失败」看起来一样。
+QR_HELPER="$SCRIPT_DIR/connect-qr.py"
+
+# openssl 是原生 PE 程序（Linux 上没有 cygpath，原样返回）：不转换的话它会把
+# /c/... 当成「当前盘符下的 c\...」，读不到文件却仍然输出一个 SHA-256(空输入)——
+# 那串 hex 长得完全正常，装完的自检就会变成假绿。tools/pki/lib.sh 里同名函数同口径。
+native_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
+}
+
+# ---- 连接串与二维码（装完要发给客户端的东西） ----
+# 只有两样：
+#   * 服务器串 host:port —— 客户端的服务器地址，也是二维码的内容；
+#   * 连接串 <配对码>@host:port —— 客户端一次粘贴就能连（码由被控端自己设，见 docs §12）。
+# 为什么二维码只编码服务器串、不编码带码的整串：配对码随时可改，而二维码会印进交付文档、
+# 贴到墙上、截进聊天记录；带码的图一改码就作废，host:port 在部署生命周期内不变。
+# 为什么必须给二维码：自建场景下客户端要手打的正是 host:port，手打错一位的表现是「连不上」，
+# 与证书、pin、防火墙问题长得一模一样。
+
+# 找一个**真能跑**的 python3：Windows 的 App Execution Alias 里也放着叫 python3 的存根，
+# `command -v` 找得到、执行时直接退出 9009，只看是否存在会挑中它。
+qr_python() {
+  local cand
+  for cand in python3 python; do
+    command -v "$cand" >/dev/null 2>&1 || continue
+    if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)' >/dev/null 2>&1; then
+      printf '%s' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+render_qr() {
+  local text="$1" py
+  if [ ! -f "$QR_HELPER" ]; then
+    echo "  （跳过二维码：部署包里没有 $(basename "$QR_HELPER")）" >&2
+    return 0
+  fi
+  if ! py="$(qr_python)"; then
+    echo "  （跳过二维码：找不到能跑的 python3；连接串照上，客户端手输即可）" >&2
+    return 0
+  fi
+  # python 崩了也只打警告：二维码是交付便利，不是安装门禁。
+  # 路径要先转原生形式：Windows 的 python 是原生 PE 程序，`/c/...` 会被它当成本地盘符下的
+  # `c\...`，报 "can't open file"——与 openssl、go 是同一类坑（见 native_path）。
+  "$py" "$(native_path "$QR_HELPER")" --text "$text" 2>/dev/null || echo "  （二维码渲染失败；连接串照上）" >&2
+  return 0
+}
+
+print_connect() {
+  local host="$1" port="$2" source="$3"
+  local server="$host:$port"
+  echo
+  echo "== 发这个给客户端 =="
+  echo "  服务器串:  $server     （$source）"
+  echo "             客户端粘这一条就够；二维码内容是同一个串。"
+  echo "  连接串:    <配对码>@$server"
+  echo "             例：A1B2C3D4@$server —— 把 A1B2C3D4 换成被控端上设的那个码。"
+  echo
+  echo "  二维码（内容 = $server）："
+  render_qr "$server" | sed 's/^/    /'
+  echo
+  echo "  客户端怎么用、为什么自建不需要 pin：docs/signaling-deploy-runbook.md §13"
+}
+
+# 从证书里取「客户端会用的那个名字」：第一张 DNS SAN（去掉 localhost/回环）；
+# 没有 DNS SAN（只签了 IP）时退回第一个非回环 IP SAN。既不是手写，也不从命令行参数猜。
+cert_host() {
+  local cert="$1" sans first_dns first_ip
+  sans="$(openssl x509 -in "$(native_path "$cert")" -noout -ext subjectAltName 2>/dev/null \
+    | tr ',' '\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' || true)"
+  first_dns="$(printf '%s\n' "$sans" | sed -n 's/^DNS://p' | grep -vE '^(localhost|127\.0\.0\.1)$' | head -n 1 || true)"
+  first_ip="$(printf '%s\n' "$sans" | sed -n 's/^IP Address://p' | grep -vE '^(127\.0\.0\.1|::1)$' | head -n 1 || true)"
+  if [ -n "$first_dns" ]; then printf '%s' "$first_dns"; return 0; fi
+  printf '%s' "$first_ip"
+}
+
+# 证书 SAN 里没有这个主机名时提示一句：客户端用它连接，名字对不上就是握手期的主机名不匹配。
+warn_if_host_not_in_cert() {
+  local host="$1" cert="$2"
+  [ -s "$cert" ] || return 0
+  if ! openssl x509 -in "$(native_path "$cert")" -noout -ext subjectAltName 2>/dev/null \
+      | grep -Eq "(DNS:|IP Address:)${host//./\\.}([,[:space:]]|$)"; then
+    echo "WARN: 证书 SAN 里没有 '$host'；客户端用这个名字连会报主机名不匹配。" >&2
+    echo "      要么让客户端连证书里的名字，要么用 --hosts 含 '$host' 重签证书。" >&2
+  fi
+}
 
 usage() {
   cat >&2 <<'USAGE'
 用法:
   sudo bash install-signaling.sh <域名或IP> [端口=8443] [公网IP] [选项]
   sudo bash install-signaling.sh --uninstall [--purge-user]
+  sudo bash install-signaling.sh --print-connect [--unit <path>] [--cert <path>]
 
 选项:
   --production          历史兼容开关（现在只有生产模式，给不给都一样）
@@ -61,6 +151,11 @@ usage() {
   --purge-user          配合 --uninstall：连 nycdesk 用户一起删（确认没有其它 nycdesk 服务再用它）
   --lookup-fail-limit <n>     临时放行：单来源失败次数上限（0 = 关闭限流；默认 10）。
                               仅限联调/现场排障，同上。
+  --print-connect       只重新打印当前部署的连接串与二维码（不改系统）。端口取自单元的
+                        -listen，主机名取自证书 SAN —— 都是实际配置，不是手写。
+                        读 /opt/nycdesk/signaling/tls/server.pem 需要 root，故用 sudo 跑。
+  --unit <path>         配合 --print-connect：从这份 systemd 单元读监听端口
+                        （默认 /etc/systemd/system/nycdesk-signaling.service）
   --dry-run             只校验参数并打印计划，不改动系统
   -h | --help           显示本帮助
 USAGE
@@ -73,6 +168,8 @@ CA_SRC=""
 DRY_RUN=0
 UNINSTALL=0
 PURGE_USER=0
+PRINT_CONNECT=0
+UNIT_ARG=""
 ARCH=""
 LOOKUP_FAIL_LIMIT_ARG=""
 POSITIONAL=()
@@ -80,6 +177,8 @@ POSITIONAL=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --production) shift ;;
+    --print-connect) PRINT_CONNECT=1; shift ;;
+    --unit) UNIT_ARG="${2:?--unit 需要一个路径}"; shift 2 ;;
     --cert) CERT_SRC="${2:?--cert 需要一个路径}"; shift 2 ;;
     --key) KEY_SRC="${2:?--key 需要一个路径}"; shift 2 ;;
     --ca) CA_SRC="${2:?--ca 需要一个路径}"; shift 2 ;;
@@ -99,6 +198,61 @@ while [ "$#" -gt 0 ]; do
     *) POSITIONAL+=("$1"); shift ;;
   esac
 done
+
+# ---- --print-connect：只读地重新打印连接串与二维码 ----
+# 取值来源固定在**实际配置**上：端口 = 单元 ExecStart 里的 -listen 端口，主机名 = 证书 SAN。
+# 不接受位置参数里的地址，是因为运维常常记错当时装的是哪个名字；以配置为准才不会打印出
+# 一条「看着合理、客户端连不上」的串。
+if [ "$PRINT_CONNECT" -eq 1 ]; then
+  if [ "${#POSITIONAL[@]}" -ne 0 ]; then
+    echo "FAIL: --print-connect 不接受位置参数（收到 ${POSITIONAL[*]}）：主机名与端口都从实际配置读" >&2
+    exit 2
+  fi
+  CONNECT_UNIT="${UNIT_ARG:-$UNIT_PATH}"
+  CONNECT_CERT="${CERT_SRC:-$INSTALL_DIR/tls/server.pem}"
+  if [ ! -f "$CONNECT_UNIT" ]; then
+    echo "FAIL: 找不到单元文件 $CONNECT_UNIT（这台机器上还没装？装完才有可打印的连接串）" >&2
+    exit 1
+  fi
+  if [ ! -s "$CONNECT_CERT" ]; then
+    echo "FAIL: 读不到证书 $CONNECT_CERT（非 root 读不了 0600 的 server.pem，请用 sudo 运行；" >&2
+    echo "      或用 --cert 显式指定一份可读的叶子证书）" >&2
+    exit 1
+  fi
+  command -v openssl >/dev/null 2>&1 || { echo "FAIL: --print-connect 需要 openssl（读证书 SAN）" >&2; exit 1; }
+
+  # 取 -listen 后面的**一个 token**再剥端口：不用字符类去描述地址形状，
+  # 因为 `[::1]:8443` 这种 IPv6 写法一写字符类就会漏字（第一次实现就漏成了 "0"）。
+  LISTEN_ADDR="$(sed -n 's/.*-listen[[:space:]][[:space:]]*\([^[:space:]]*\).*/\1/p' "$CONNECT_UNIT" | tail -n 1)"
+  if [ -z "$LISTEN_ADDR" ]; then
+    echo "FAIL: $CONNECT_UNIT 的 ExecStart 里没有 -listen，无法确定端口（不要在这里猜默认值）" >&2
+    exit 1
+  fi
+  CONNECT_PORT="${LISTEN_ADDR##*:}"
+  case "$CONNECT_PORT" in
+    ''|*[!0-9]*) echo "FAIL: 单元里的监听地址 '$LISTEN_ADDR' 解析不出端口" >&2; exit 1 ;;
+  esac
+  CONNECT_HOST="$(cert_host "$CONNECT_CERT")"
+  if [ -z "$CONNECT_HOST" ]; then
+    echo "FAIL: 证书 $CONNECT_CERT 里没有任何非回环 SAN，无法确定客户端该连哪个名字" >&2
+    exit 1
+  fi
+  echo "== 当前部署（读自实际配置）=="
+  echo "  单元:      $CONNECT_UNIT"
+  echo "  监听:      $LISTEN_ADDR   -> 端口 $CONNECT_PORT"
+  echo "  证书:      $CONNECT_CERT"
+  echo "  SAN:       $(openssl x509 -in "$(native_path "$CONNECT_CERT")" -noout -ext subjectAltName 2>/dev/null | tail -n 1 | sed 's/^[[:space:]]*//')"
+  # 端口只绑回环时（前置代理/中继形态），这个串**不能直接发给客户端**：
+  # 客户端要连的是代理的对外地址。这里不猜代理地址，而是把这件事写进输出的那一行里。
+  CONNECT_NOTE="主机名取自证书 SAN，端口取自单元的 -listen"
+  case "$LISTEN_ADDR" in
+    127.*|localhost*|\[::1\]*)
+      CONNECT_NOTE="前置代理形态：端口只监听回环，客户端要连代理的对外地址，不是这个端口"
+      echo "  注意:      单元只监听 $LISTEN_ADDR；下面的串只描述信令端口本身。" >&2 ;;
+  esac
+  print_connect "$CONNECT_HOST" "$CONNECT_PORT" "$CONNECT_NOTE"
+  exit 0
+fi
 
 # ---- 架构 ----
 detect_arch() {
@@ -241,13 +395,6 @@ fi
     exit 1
   }
 
-# openssl 是原生 PE 程序（Linux 上没有 cygpath，原样返回）：不转换的话它会把
-# /c/... 当成「当前盘符下的 c\...」，读不到文件却仍然输出一个 SHA-256(空输入)——
-# 那串 hex 长得完全正常，装完的自检就会变成假绿。tools/pki/lib.sh 里同名函数同口径。
-native_path() {
-  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
-}
-
 # 证书的 SPKI pin：对 SubjectPublicKeyInfo DER 做 SHA-256（与客户端校验算法一致，
 # 不是对整张证书）。多证书 PEM 只取**第一张**，所以调用方必须先确定文件的第一张是谁。
 pin_of_cert() {
@@ -331,6 +478,11 @@ echo "  安装目录:  $INSTALL_DIR   状态目录: $STATE_DIR"
   echo "  叶子 pin:    $LEAF_PIN   <- 切换期旧客户端钉的值；审计核对用"
 
 if [ "$DRY_RUN" -eq 1 ]; then
+  # dry-run 也照样打印连接串与二维码：装箱前就能核对「发给客户端的东西」长什么样，
+  # 而不是等装完在服务器上第一次看见它。
+  warn_if_host_not_in_cert "$DOMAIN" "$CERT_SRC"
+  print_connect "$DOMAIN" "$PORT" "dry-run：按本次参数与证书预览"
+  echo
   echo "dry-run 结束：未改动系统。"
   exit 0
 fi
@@ -561,6 +713,10 @@ echo "  证书到期: $NOT_AFTER"
 echo "  签发 CA pin: $PIN   （客户端 pins；续期换叶子时它不变）"
 echo "  叶子 pin:    $LEAF_PIN   （切换期旧客户端钉的值；可直接 grep server-leaf.pin 核对）"
 echo "  健康检查: $INSTALL_DIR/bin/healthcheck.sh"
+warn_if_host_not_in_cert "$DOMAIN" "$INSTALL_DIR/tls/server.pem"
+print_connect "$DOMAIN" "$PORT" "host 取自本次安装的主机名，port 取自单元的 -listen"
+echo
+echo "  随时可重新打印这两条串与二维码: sudo bash $0 --print-connect"
 echo "  客户端 endpoint.json 的下发内容（host/port/pins 三者一起换，别只改一半）:"
 echo "    { \"schema\": 1, \"version\": $(date -u +%Y%m%d), \"endpoints\": ["
 echo "        { \"host\": \"$DOMAIN\", \"port\": $PORT, \"pins\": [\"$PIN\"] } ],"

@@ -83,7 +83,8 @@ sudo bash install-signaling.sh --uninstall --purge-user
 bin/signaling-linux-{amd64,arm64}   服务端（静态 ELF，CGO_ENABLED=0）
 bin/signtool-linux-{amd64,arm64}    自检/冒烟客户端
 systemd/nycdesk-signaling.service.in  单元模板（唯一来源，安装时渲染）
-install-signaling.sh                幂等安装 / --uninstall
+install-signaling.sh                幂等安装 / --uninstall / --print-connect（重新打印连接串与二维码）
+connect-qr.py                       终端二维码渲染（纯标准库；装完/--print-connect 用它）
 healthcheck.sh                      本地健康检查（安装后复制进 /opt/nycdesk/signaling/bin/）
 predeploy-check.sh                  上线前自检（包完整性/证书/pin/端口/单元加固项）
 smoke-client.ps1                    阶段 A 的真客户端冒烟（Windows 侧，仅开发机用）
@@ -91,3 +92,20 @@ tls/                                证书目录布局（见 tls/README.md）
 pki/                                manifest 与验签公钥（见 pki/README.md）
 VERSION / SHA256SUMS                版本与校验和
 ```
+
+## 7. 「装完给出的连接串 + 二维码」怎么验
+
+改 `install-signaling.sh` / `connect-qr.py` 之后跑这一条（不需要 root、不需要扫码器、
+不需要真的服务器，临时证书全部落在 mktemp 目录并自动删除）：
+
+```bash
+bash tools/deploy/aws-ubuntu22/test-connect-string.sh
+# 期望：test-connect-string: PASS（14 项）
+```
+
+它钉的是：dry-run 同时给出服务器串、连接串、二维码；二维码内容 = 服务器串（与直接编码
+同一个串的结果逐字符相同）；`--print-connect` 的端口跟单元的 `-listen` 走、主机名跟证书
+SAN 走；配置读不出来时**拒绝打印**而不是猜默认值。
+
+二维码「能不能被真的扫出来」不是这条测试能证明的：它用 zxing-cpp 把终端字符图还原成位图
+再解码，证据记在 `docs/signaling-deploy-runbook.md` §13。
