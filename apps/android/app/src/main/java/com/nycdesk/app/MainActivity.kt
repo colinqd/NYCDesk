@@ -3603,7 +3603,12 @@ class MainActivity : Activity() {
             // 串里的服务器优先，并记住它：下次只输码就能连。
             selectServer(ServerBook.upsert(serverBook, parsed.server!!), persist = true)
         }
-        val server = parsed.server ?: currentServer()
+        val server = try {
+            parsed.server ?: resolveServer(codeOnly = parsed.code != null)
+        } catch (e: ConnectCode.FormatException) {
+            showError(e.message ?: "服务器地址格式不对")
+            return
+        }
         if (server == null) {
             showError(NO_SERVER_HINT)
             return
@@ -3654,6 +3659,29 @@ class MainActivity : Activity() {
         }
         persistUserLayer(server.host, server.port)
         startRealConnect(server.host, server.port, code, trustPlan)
+    }
+
+    /**
+     * 服务器从哪来：串里带了就用串里的（已在调用点处理）；只输码时用**当前选中的**那台；
+     * 输入框为空时用「高级」里的地址。
+     *
+     * 为什么「高级」优先于选中项：那几个框就是手改地址的入口（老工作流与自动化 intent 都走它）。
+     * 只认选中项，用户会在高级里改了地址却连到另一台，而界面上看不出任何异常。
+     * 反过来，用户刚在列表里选了服务器又只输码时，地址必须以选中项为准——高级里的残值不许盖过它。
+     */
+    private fun resolveServer(codeOnly: Boolean): ConnectCode.Server? {
+        if (codeOnly) return currentServer()
+        val host = hostInput.text.toString().trim()
+        val port = portInput.text.toString().trim().toIntOrNull()
+        if (host.isEmpty() && port == null) return currentServer()
+        if (host.isEmpty()) throw ConnectCode.FormatException("请输入信令服务器地址")
+        if (port == null || port !in 1..65535) throw ConnectCode.FormatException("端口必须为 1..65535")
+        return try {
+            EndpointConfig.validate(EndpointConfig.Endpoint(host, port))
+            ConnectCode.Server(host, port)
+        } catch (e: EndpointConfig.ConfigException) {
+            throw ConnectCode.FormatException("服务器地址不合法：${e.message}")
+        }
     }
 
     // ---------- 服务器列表 ----------
