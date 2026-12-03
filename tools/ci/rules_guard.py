@@ -39,9 +39,9 @@ import gatelib
 
 TOML_REL = Path("tools/ci/rules.toml")
 LOCK_REL = Path("tools/ci/rules.lock.json")
-# 本批只锁 rules.toml；dup_baseline.json（dup 棘轮基线）落地后加进来——
-# 那时它才是仓库里的真文件，提前锁一个不存在的文件会让「文件没了」各处误报。
-LOCKED_FILES = (TOML_REL,)
+BASELINE_REL = Path("tools/ci/dup_baseline.json")
+# dup 棘轮基线（dup_baseline.json）也在锁内：它是棘轮判据的输入，删/改它等于动判据，与 rules.toml 同责。
+LOCKED_FILES = (TOML_REL, BASELINE_REL)
 LOCK_VERSION = 1
 
 
