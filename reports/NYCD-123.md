@@ -169,6 +169,8 @@ IDENTITY_ACCEPTED protocol=TLSv1.3 spki=dd703c5d3dc1d6329fd29339db83574125b0a19a
 只有一张时 `subject == issuer && runCatching { leaf.verify(leaf.publicKey) }`），
 `checkServerTrusted` 抛 `CertificateException`，与 Android 走同一条 JSSE 路径。
 两个宿主进程跑完都已 `Stop-Process` 收工（`--echo-only`，全程没有注入过任何输入）。
+探针源码留在 `~/.capy/work/nycd123/IdentityProbe.java`（一次性取证程序，不入库；
+`javac -encoding UTF-8 IdentityProbe.java && java IdentityProbe 127.0.0.1 <port> accept`）。
 
 ## Needs
 
