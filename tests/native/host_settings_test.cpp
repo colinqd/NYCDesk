@@ -157,15 +157,46 @@ TEST(host_settings_refuses_to_save_malformed_code) {
   RemoveScratchDirectory(scratch.directory);
 }
 
-TEST(host_settings_accepts_only_six_digits) {
+// 自设码的两种格式（P2）：新码 8 位字母数字，旧码 6 位纯数字（迁移期继续受理）。
+//
+// 入参是**用户在命令行/输入框里打的样子**，所以带连字符、空格、小写都算合法；
+// 规范形式由 NormalizePairCode 给出（与服务器、与主控端同一套，向量在
+// tests/fixtures/paircode_vectors.json）。
+TEST(host_settings_pair_code_formats) {
   CHECK(ValidPresetPairCode("000000"));
   CHECK(ValidPresetPairCode("987654"));
+  CHECK(ValidPresetPairCode("ABCD-1234"));
+  CHECK(ValidPresetPairCode("abcd1234"));
+  CHECK(ValidPresetPairCode("A1B2 C3D4"));
   CHECK(!ValidPresetPairCode(""));
   CHECK(!ValidPresetPairCode("12345"));
   CHECK(!ValidPresetPairCode("1234567"));
   CHECK(!ValidPresetPairCode("12345a"));
   CHECK(!ValidPresetPairCode(" 12345"));
   CHECK(!ValidPresetPairCode("１２３４５６"));  // 全角数字不是 ASCII 数字
+  CHECK(!ValidPresetPairCode("ABCDI234"));     // I 不在字符表里（与 1 易混）
+  CHECK(!ValidPresetPairCode("ABCD0234"));     // 0 不在字符表里（与 O 易混）
+}
+
+// 落盘与读回都是规范形式：文件是用户会拿记事本打开看的东西，也是下一条路径比较的依据。
+//
+// 反例（保存原样、读回原样）：用户设 abcd-1234、宿主注册成 ABCD1234（服务器规范化），
+// 重启后从文件读回 abcd-1234 再注册 —— 看起来同一个码，实际两处各说一套，调试时对不上账。
+TEST(host_settings_stores_normalized_pair_code) {
+  const ScratchSettings scratch = MakeScratch("host_settings_normalize");
+
+  CHECK(IsOk(SaveHostSettings(scratch.path, HostSettings{"abcd-1234"})));
+  const auto loaded = LoadHostSettings(scratch.path);
+  CHECK(loaded.status == HostSettingsLoad::kLoaded);
+  CHECK(loaded.settings.pair_code == "ABCD1234");
+
+  // 手写的旧码带空格/连字符：读进来必须换成规范形式，而不是判成"文件坏了"。
+  CHECK(WriteRawFile(scratch.path, "{\"version\":1,\"pair_code\":\"123 695\"}"));
+  const auto legacy = LoadHostSettings(scratch.path);
+  CHECK(legacy.status == HostSettingsLoad::kLoaded);
+  CHECK(legacy.settings.pair_code == "123695");
+
+  RemoveScratchDirectory(scratch.directory);
 }
 
 }  // namespace

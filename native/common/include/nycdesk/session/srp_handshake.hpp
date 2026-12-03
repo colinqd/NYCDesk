@@ -1,4 +1,4 @@
-// E2：会话层 SRP-6a 配对（6 位配对码 → 口令），含 64 位 nonce 反重放。
+// E2：会话层 SRP-6a 配对（配对码 → 口令），含 64 位 nonce 反重放。
 //
 // 分工：本文件只做「协议消息 ↔ crypto::srp6a 状态机」的翻译与线序编排。
 //   * SrpHostHandshake / SrpClientHandshake：纯状态机，不碰 socket，单测直接驱动；
@@ -34,7 +34,9 @@ namespace session {
 // 线上常量：三端（C++ host/client、未来的其他实现）必须用同一组字符串。
 inline constexpr const char* kSrpMethod = "srp6a";
 inline constexpr const char* kSrpGroup = "rfc5054-2048";
-// SRP 的 I:P 只做域分离，不是账号体系；口令才是 6 位配对码。
+// SRP 的 I:P 只做域分离，不是账号体系；口令才是配对码的**规范形式**
+// （NormalizePairCode：去空格/连字符、转大写；见 nycdesk/common/pair_code.hpp）。
+// SRP 运算本身与码长无关（口令是任意长字符串），所以 6 位旧码与 8 位新码走的是同一条路径。
 inline constexpr const char* kSrpUsername = "nycdesk";
 // 单次握手的总预算。正常本地/局域网往返在毫秒级，10s 只用来兜住死链。
 inline constexpr std::uint32_t kSrpTimeoutMs = 10000;

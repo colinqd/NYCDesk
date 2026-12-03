@@ -1,0 +1,218 @@
+// 配对码规范化与格式的 C++ 一端（P2：8 位字母数字 + 三端同一套规范化）。
+//
+// 三条断言，各自能单独变红：
+//   1. 取值向量：读 tests/fixtures/paircode_vectors.json —— 与 Go 侧**同一份**文件。
+//      三端各写一份实现是必然的（三种语言），但"怎么规范化"只能有一个来源；
+//      向量文件漂了或实现漂了，这里先红。
+//   2. 真 SRP 会话：宿主侧与主控侧用**不同写法**（ABCD-1234 / abcd1234）跑完四次握手，
+//      双方都要 Ok。只断言"能握手"不够 —— 两侧各用同一写法时，一个完全不规范化的实现
+//      也全绿，所以第一条用来钉等价性、这一条用来钉"规范化真的进了 SRP 口令"。
+//   3. 旧码仍然可用：6 位纯数字（带空格/连字符写法）走同一条路径。
+//
+// 为什么不用 InProcessHost（真 RunHost）：它要平台出口替身（TLS / 编码器 / socket），
+// 只存在于 viewport_ack_truth_tests 那个目标里；而本用例要验的是"码→口令"这一步，
+// 四次握手本身就是 SRP 的全部。宿主进程级的同一条结论由 tools/test/e2e 的脚本交叉验证。
+
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "fixture_json.hpp"
+#include "mini_test.hpp"
+#include "nycdesk/common/clock.hpp"
+#include "nycdesk/common/pair_code.hpp"
+#include "nycdesk/json/json.hpp"
+#include "nycdesk/session/srp_handshake.hpp"
+#include "nycdesk/transport/channel.hpp"
+
+#ifndef NYCDESK_PAIR_CODE_FIXTURE
+#error "NYCDESK_PAIR_CODE_FIXTURE 未定义：native/CMakeLists.txt 必须把 paircode_vectors.json 的绝对路径传进来"
+#endif
+
+namespace {
+
+using nycdesk::ByteSpan;
+using nycdesk::NormalizePairCode;
+using nycdesk::Status;
+using nycdesk::ValidPairCode;
+using nycdesk::transport::Channel;
+using nycdesk::transport::ChannelConfig;
+using nycdesk::transport::ChannelState;
+using nycdesk::transport::ChannelStats;
+using nycdesk::test::ReadBool;
+using nycdesk::test::ReadInt;
+using nycdesk::test::ReadString;
+
+void Report(const std::string& message) { nycdesk::test::Fail(__FILE__, __LINE__, message); }
+
+/**
+ * 一对互连的假通道：一方 SendMessage 写进对方待收队列。
+ *
+ * 为什么不用真 socket：本用例要验的是"两侧对同一个码算出同一个口令"，
+ * 拆包/背压/心跳与它无关；socket 一进来，红灯就说不清是被测逻辑还是夹具没走通。
+ * 传输层自身的契约由 channel_test / socket_loopback 覆盖。
+ */
+class Mailbox {
+ public:
+  void Push(const std::uint8_t* data, std::size_t size) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    queue_.emplace_back(data, data + size);
+  }
+  bool Pop(std::vector<std::uint8_t>* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (queue_.empty()) {
+      return false;
+    }
+    *out = std::move(queue_.front());
+    queue_.erase(queue_.begin());
+    return true;
+  }
+
+ private:
+  std::mutex mutex_;
+  std::vector<std::vector<std::uint8_t>> queue_;
+};
+
+class MailboxChannel final : public Channel {
+ public:
+  MailboxChannel(Mailbox* outgoing, Mailbox* incoming)
+      : outgoing_(outgoing), incoming_(incoming) {}
+
+  Status SendMessage(ByteSpan payload) override {
+    outgoing_->Push(payload.data, payload.size);
+    return Status::Ok;
+  }
+  Status PollMessage(std::vector<std::uint8_t>* out) override {
+    return incoming_->Pop(out) ? Status::Ok : Status::NotFound;
+  }
+  Status Tick(std::uint64_t) override { return Status::Ok; }
+  ChannelState state() const override { return ChannelState::Open; }
+  ChannelStats stats() const override { return ChannelStats{}; }
+  void Close() override {}
+
+ private:
+  Mailbox* outgoing_;
+  Mailbox* incoming_;
+};
+
+struct SrpSession {
+  nycdesk::session::SrpOutcome host_outcome{nycdesk::session::SrpOutcome::ProtocolError};
+  nycdesk::session::SrpOutcome client_outcome{nycdesk::session::SrpOutcome::ProtocolError};
+};
+
+/** 宿主侧与主控侧各给一个码的写法，跑完四次握手；两个结果都返回（不在这里断言）。 */
+SrpSession RunSrpSession(const std::string& host_code, const std::string& client_code) {
+  Mailbox to_host;
+  Mailbox to_client;
+  MailboxChannel host_channel(&to_client, &to_host);
+  MailboxChannel client_channel(&to_host, &to_client);
+  nycdesk::SteadyClock host_clock;
+  nycdesk::SteadyClock client_clock;
+
+  SrpSession session;
+  std::string peer;
+  std::thread host_thread([&session, &host_channel, &host_clock, &peer, host_code]() {
+    session.host_outcome = nycdesk::session::RunHostHandshake(host_channel, host_clock, host_code,
+                                                              5000, &peer);
+  });
+  session.client_outcome =
+      nycdesk::session::RunClientHandshake(client_channel, client_clock, client_code, 5000);
+  host_thread.join();
+  return session;
+}
+
+}  // namespace
+
+TEST(pair_code_constants_match_shared_fixture) {
+  std::ifstream stream(NYCDESK_PAIR_CODE_FIXTURE, std::ios::binary);
+  CHECK(static_cast<bool>(stream));
+  if (!stream) {
+    Report(std::string("读不到共享向量：") + NYCDESK_PAIR_CODE_FIXTURE);
+    return;
+  }
+  const std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+  nycdesk::json::Value document;
+  nycdesk::json::ParseError error;
+  const bool parsed = nycdesk::IsOk(nycdesk::json::Parse(text, &document, &error));
+  CHECK(parsed);
+  if (!parsed) {
+    return;
+  }
+
+  std::string alphabet;
+  CHECK(ReadString(document, "alphabet", &alphabet));
+  CHECK(alphabet == std::string(nycdesk::kPairCodeAlphabet));
+  std::int64_t new_length = 0;
+  std::int64_t legacy_length = 0;
+  CHECK(ReadInt(document, "new_length", &new_length));
+  CHECK(ReadInt(document, "legacy_length", &legacy_length));
+  CHECK(new_length == static_cast<std::int64_t>(nycdesk::kPairCodeLength));
+  CHECK(legacy_length == static_cast<std::int64_t>(nycdesk::kLegacyPairCodeLength));
+
+  const nycdesk::json::Value* vectors = document.Find("vectors");
+  CHECK(vectors != nullptr && vectors->type() == nycdesk::json::Type::Array);
+  if (vectors == nullptr) {
+    return;
+  }
+  std::size_t seen = 0;
+  for (std::size_t index = 0;; ++index) {
+    const nycdesk::json::Value* item = nullptr;
+    if (!vectors->TryAt(index, &item)) {
+      break;
+    }
+    std::string input;
+    std::string expected;
+    bool valid = false;
+    if (!ReadString(*item, "input", &input) || !ReadString(*item, "normalized", &expected)) {
+      return;
+    }
+    if (!ReadBool(*item, "valid", &valid)) {
+      return;
+    }
+    seen++;
+    const std::string normalized = NormalizePairCode(input);
+    CHECK(normalized == expected);
+    CHECK(ValidPairCode(expected) == valid);
+    // 规范形式必须是把规范化再做一遍也不变（幂等）：不幂等就说明有一次比较会落到另一侧。
+    CHECK(NormalizePairCode(expected) == (valid ? expected : std::string()));
+  }
+  // 向量文件被删空时上面全绿 —— "契约文件还在、契约没了"必须红。
+  CHECK(seen >= 20);
+}
+
+TEST(pair_code_srp_accepts_every_spelling_of_the_same_code) {
+  // 新码：宿主与主控端各用一种写法。两侧必须都 Ok —— 只在一侧规范化的话，
+  // 表现就是"码明明对、配对失败"。
+  const SrpSession new_code = RunSrpSession("ABCD-1234", "abcd1234");
+  CHECK(new_code.host_outcome == nycdesk::session::SrpOutcome::Ok);
+  CHECK(new_code.client_outcome == nycdesk::session::SrpOutcome::Ok);
+
+  // 旧 6 位码（迁移期）：空格与连字符同样等价。
+  const SrpSession legacy_code = RunSrpSession("123695", "123 695");
+  CHECK(legacy_code.host_outcome == nycdesk::session::SrpOutcome::Ok);
+  CHECK(legacy_code.client_outcome == nycdesk::session::SrpOutcome::Ok);
+
+  // 方案 §3 的展示形式（分组 A1B2-C3D4，小写输入）。
+  const SrpSession display_form = RunSrpSession("A1B2-C3D4", " a1b2 c3d4 ");
+  CHECK(display_form.host_outcome == nycdesk::session::SrpOutcome::Ok);
+  CHECK(display_form.client_outcome == nycdesk::session::SrpOutcome::Ok);
+}
+
+TEST(pair_code_srp_still_rejects_a_different_code) {
+  // 规范化不能把不同的码变相等：否则"放宽格式"就把认证放宽了。
+  const SrpSession mismatch = RunSrpSession("ABCD-1234", "ABCD-1235");
+  CHECK(mismatch.client_outcome == nycdesk::session::SrpOutcome::AuthFailed);
+}
+
+TEST(pair_code_srp_refuses_input_that_is_not_a_code) {
+  // 给的不是码时必须在握手之前就拒（ProtocolError），不能降级成"用一个奇怪的串当口令"：
+  // 那会让"码打错了"与"码的格式不对"在日志里变成同一件事。
+  const SrpSession invalid = RunSrpSession("abc1234", "abc1234");
+  CHECK(invalid.host_outcome == nycdesk::session::SrpOutcome::ProtocolError);
+  CHECK(invalid.client_outcome == nycdesk::session::SrpOutcome::ProtocolError);
+}

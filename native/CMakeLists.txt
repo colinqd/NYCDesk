@@ -121,6 +121,9 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/pin_store_test.cpp
   # 被控端自设配对码的本地存储：缺失/损坏/格式三种失败必须能被区分（宿主据此决定告警）。
   ${NYCDESK_TEST_DIR}/host_settings_test.cpp
+  # 配对码规范化（P2）：8 位字母数字 + 旧 6 位数字，取值向量与 Go 侧共用
+  # tests/fixtures/paircode_vectors.json（同一份文件，两侧单测各读一遍）。
+  ${NYCDESK_TEST_DIR}/pair_code_test.cpp
   # 宿主单实例的命名与元数据格式：桌面壳靠它判断"接管还是重起"，两端口径必须逐字节一致。
   ${NYCDESK_TEST_DIR}/host_instance_meta_test.cpp
   # 会话进行中父进程消失的端到端（NYCD-95）：真宿主进程 + 真 SRP 会话 + 记录型注入后端。
@@ -187,6 +190,8 @@ target_compile_definitions(nycdesk_tests PRIVATE
   NYCDESK_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../tests/contract/fixtures"
   # 三端坐标一致性的用例文件：路径由 CMake 传绝对路径，测试里不写死盘符。
   NYCDESK_COORDINATE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/geometry/coordinate_cases.json"
+  # 配对码取值向量：Go 侧读的是同一个文件的相对路径，C++ 侧由 CMake 给绝对路径。
+  NYCDESK_PAIR_CODE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/paircode_vectors.json"
   # 跨进程验收要起的宿主进程：路径由 CMake 传，测试里不写死盘符/相对路径。
   NYCDESK_HOST_GONE_CHILD="$<TARGET_FILE:nycdesk_host_gone_child>"
 )
@@ -225,6 +230,8 @@ foreach(suite
     replay_window
     pin_store
     host_settings
+    # 配对码规范化（P2）：不在这里登记的话用例只存在于二进制里，ctest 一条都不会跑。
+    pair_code
     # 跨进程验收：父子两个真进程，会话进行中杀父进程（不经过 echo-only，也不看注入计数）。
     host_parent_gone
     verifier_store

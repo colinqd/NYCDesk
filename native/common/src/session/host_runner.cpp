@@ -13,6 +13,7 @@
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/display_wire.hpp"
+#include "nycdesk/common/pair_code.hpp"
 #include "nycdesk/common/fault_backoff.hpp"
 #include "nycdesk/input/input_pipeline.hpp"
 #include "nycdesk/input/input_stats_throttle.hpp"
@@ -127,7 +128,7 @@ void ReportHostAuthRefusal() {
   std::fflush(stdout);
   std::fprintf(stderr,
                "host: 拒绝启动：没有配对码，也没有显式声明不认证。\n"
-               "host:   要认证：  --require-code <6 位配对码>（会话前强制 SRP-6a）\n"
+               "host:   要认证：  --require-code <配对码>（8 位字母数字，或 6 位数字；会话前强制 SRP-6a）\n"
                "host:   不认证：  --allow-unauthenticated（任何能连上端口的人都能看画面、发输入）\n");
 }
 
@@ -144,6 +145,16 @@ Status RunHost(const HostConfig& config) {
     return Status::InvalidArgument;
   }
   const bool auth_srp = !config.require_code.empty();
+  // 码的格式在**开监听之前**就判：一个手滑的 require_code 会让每个客户端都走成
+  // "SRP 协议错误"，而真实原因（给的不是码）只有宿主这边看得见。规范化与判定见
+  // pair_code.hpp —— 与主控端、与服务端是同一套。
+  if (auth_srp && NormalizePairCode(config.require_code).empty()) {
+    std::printf("auth mode=refused reason=invalid-code\n");
+    std::fflush(stdout);
+    std::fprintf(stderr,
+                 "host: 拒绝启动：--require-code 不是合法的配对码（8 位字母数字，或 6 位数字）。\n");
+    return Status::InvalidArgument;
+  }
 
   Listener* listener = nullptr;
   std::unique_ptr<Listener> owned_listener;

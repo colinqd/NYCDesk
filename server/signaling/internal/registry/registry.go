@@ -348,9 +348,17 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 	// 尤其要在 bindIdentity 之前：被拒的注册不该在 TOFU 库里留下一条身份绑定，
 	// 那是磁盘上的持久副作用（用户会因为一次从未成功的注册看到 IDENTITY_CHANGED）。
 	// 也不建立任何内存记录：不留半条注册、不占码表。
+	//
+	// 规范化也必须在 bindIdentity 之前：带空格/连字符/小写的输入落到「格式不合法」时
+	// 同样不能留下身份绑定（" " 这种输入非空但规范化后为空，走的正是这条）。
 	if req.PairCode == "" {
 		return RegisterReply{}, newError(protocol.ErrorPairCodeRequired,
-			"本服务器要求被控端自设配对码（%d 位十进制数字）：在被控端指定后再注册", PairCodeDigits)
+			"本服务器要求被控端自设配对码（%s）：在被控端指定后再注册", pairCodeFormatHint)
+	}
+	code, codeValid := NormalizePairCode(string(req.PairCode))
+	if !codeValid {
+		return RegisterReply{}, newError(protocol.ErrorPairCodeInvalid,
+			"自设配对码格式不合法（需要 %s）", pairCodeFormatHint)
 	}
 
 	// 持久 TOFU 先于内存记录：被拒的注册不能撤掉既有设备的配对码（下面重复注册会撤旧码）。
@@ -370,11 +378,6 @@ func (r *registry) Register(ctx context.Context, req RegisterRequest) (RegisterR
 		return RegisterReply{}, newError(protocol.ErrorInternal, "设备表已满（上限 %d）", r.opts.MaxDevices)
 	}
 
-	code := req.PairCode
-	if !ValidPairCode(code) {
-		return RegisterReply{}, newError(protocol.ErrorPairCodeInvalid,
-			"自设配对码格式不合法（需要 %d 位十进制数字）", PairCodeDigits)
-	}
 	// 冲突 = 这个码正被**另一台**在线设备占着。同一台设备重复注册自己的码
 	// （重连、心跳恢复、改完监听参数重来）必须成功：那是最常见的一条路，
 	// 判成冲突会让宿主再也起不来。判据因此是「映射到的 device_id 是不是自己」，
@@ -426,7 +429,25 @@ func (r *registry) Lookup(ctx context.Context, req LookupRequest) (LookupReply, 
 	if err := ctxError(ctx); err != nil {
 		return LookupReply{}, err
 	}
-	if req.Code == "" {
+	// 规范化在**进节流器之前**：单码节流按规范化后的码计数，否则 ABCD-1234 / abcd1234 /
+	// ABCD 1234 各自算一个键，同一张码的尝试次数被输入写法放大若干倍（锁就白设了）。
+	// 空输入与非空但格式不合法的输入在这里同样处置：都是 PAIR_CODE_INVALID。
+	code, codeValid := NormalizePairCode(string(req.Code))
+	if !codeValid {
+		// 没法规范化的输入键不了「单码」（它不可能是任何设备的码），但仍然是一次失败的查询：
+		// 计入 IP 维度，与「猜一个不存在的码」同等对待。不计数就等于在这里留了一条
+		// 绕过 ipLimiter 的旁路 —— 规范化改动**不能**顺手把限流放宽。
+		r.mu.Lock()
+		now := r.opts.Now()
+		allowed, retryAfter := r.limiter.allow(req.RemoteAddr, now)
+		if allowed {
+			r.limiter.fail(req.RemoteAddr, now)
+		}
+		r.mu.Unlock()
+		if !allowed {
+			return LookupReply{}, rateLimitedError(
+				fmt.Sprintf("配对码尝试次数过多（%d 次 / %s）", r.opts.MaxFailPerIP, r.opts.FailWindow), retryAfter)
+		}
 		return LookupReply{}, newError(protocol.ErrorPairCodeInvalid, invalidPairCodeMessage)
 	}
 
@@ -439,7 +460,7 @@ func (r *registry) Lookup(ctx context.Context, req LookupRequest) (LookupReply, 
 
 	// 第一道闸：单码节流（防"盯着一个码猜"）。放在 IP 限流之前——
 	// 单码锁定是更强的信号，retry_after 也更准（锁到该码过期）。
-	if allowed, retryAfter := r.codeGuard.allow(req.RemoteAddr, req.Code, now); !allowed {
+	if allowed, retryAfter := r.codeGuard.allow(req.RemoteAddr, code, now); !allowed {
 		return LookupReply{}, rateLimitedError(
 			fmt.Sprintf("该配对码尝试次数过多（上限 %d 次）", r.opts.maxAttemptsPerCode()), retryAfter)
 	}
@@ -449,15 +470,15 @@ func (r *registry) Lookup(ctx context.Context, req LookupRequest) (LookupReply, 
 			fmt.Sprintf("配对码尝试次数过多（%d 次 / %s）", r.opts.MaxFailPerIP, r.opts.FailWindow), retryAfter)
 	}
 
-	state, ok := r.deviceForCodeLocked(req.Code)
+	state, ok := r.deviceForCodeLocked(code)
 	if !ok {
-		r.rejectCodeLocked(req.Code, req.RemoteAddr, now)
+		r.rejectCodeLocked(code, req.RemoteAddr, now)
 		return LookupReply{}, newError(protocol.ErrorPairCodeInvalid, invalidPairCodeMessage)
 	}
 	// 自设码长期有效：查询**不消费**它，也不做过期判定（码没有到期时间）。
 	// 消费 = 码失效，与「自己定一个一直用」直接冲突，用户第二次连接看到的就是
 	// PAIR_CODE_INVALID（正是"连不上但不知道为什么"）。
-	r.codeGuard.reset(req.Code)
+	r.codeGuard.reset(code)
 	r.limiter.success(req.RemoteAddr)
 
 	return LookupReply{

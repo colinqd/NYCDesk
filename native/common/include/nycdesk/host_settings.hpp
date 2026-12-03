@@ -24,6 +24,7 @@
 #define NYCDESK_HOST_SETTINGS_HPP_
 
 #include <string>
+#include <string_view>
 
 #include "nycdesk/common/status.hpp"
 
@@ -31,7 +32,7 @@ namespace nycdesk {
 namespace host {
 
 struct HostSettings {
-  // 空 = 没设过自设码（沿用服务端随机码，与 rev 16 的老行为一致）。
+  // 空 = 没设过自设码；否则已经是 NormalizePairCode 的规范形式（读进来时就转好了）。
   std::string pair_code;
 };
 
@@ -58,12 +59,15 @@ Status SaveHostSettings(const std::string& path, const HostSettings& settings);
 // 清除自设码（回到随机码）。文件不存在视为成功。
 Status ClearHostSettings(const std::string& path);
 
-// 自设码格式：6 位十进制数字。
+// 自设码能不能用：规范化后是 8 位字母数字，或 6 位纯数字（旧码，迁移期继续受理）。
 //
-// 为什么与服务器 registry.PairCodeDigits 同为 6：主控端的配对码输入框（Android 与桌面壳）
-// 与 SRP 口令都按 6 位设计。服务端放长只会产出用户**打不进去**的码 —— 那不是更安全，
-// 是永远连不上。改这个数字必须三端同时改，并写进协议 rev 说明。
-bool ValidPresetPairCode(const std::string& code);
+// 判据与取值向量都在 nycdesk/common/pair_code.hpp 与 tests/fixtures/paircode_vectors.json，
+// 与服务器 registry.NormalizePairCode 是**同一套**——三端对"什么算同一个码"的答案必须
+// 逐字节相同，否则用户看到的是"码明明对、配对失败"。
+//
+// 入参允许带空格/连字符/小写（用户在命令行或输入框里就是这么打的）；落盘与上 wire 之前
+// 一律换成 NormalizePairCode 的规范形式。
+bool ValidPresetPairCode(std::string_view code);
 
 }  // namespace host
 }  // namespace nycdesk

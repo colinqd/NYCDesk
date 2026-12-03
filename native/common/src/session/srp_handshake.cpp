@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "nycdesk/common/bytes.hpp"
+#include "nycdesk/common/pair_code.hpp"
 #include "nycdesk/crypto/random.hpp"
 #include "nycdesk/json/json.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
@@ -129,10 +130,16 @@ const char* SrpOutcomeName(SrpOutcome outcome) noexcept {
 SrpHostHandshake::~SrpHostHandshake() { crypto::SrpFree(state_); }
 
 Status SrpHostHandshake::Begin(std::string_view code) {
-  if (code.empty() || state_ != nullptr || hello_seen_) {
+  if (state_ != nullptr || hello_seen_) {
     return Status::InvalidArgument;
   }
-  code_.assign(code);
+  // 口令 = 码的**规范形式**：宿主给 ABCD-1234、主控端给 abcd1234 时两边算出的 x 必须相同，
+  // 所以规范化放在这里（握手层是"码→口令"的唯一翻译点），而不是各个调用点各做一次。
+  const std::string normalized = NormalizePairCode(code);
+  if (normalized.empty()) {
+    return Status::InvalidArgument;
+  }
+  code_.assign(normalized);
   config_.username = kSrpUsername;
   config_.password = code_;
   config_.group = crypto::SrpGroup::Rfc5054_2048;
@@ -240,7 +247,7 @@ Status SrpHostHandshake::OnAuthResponse(const protocol::AuthResponse& response, 
 // 客户端（主控）
 // ---------------------------------------------------------------------------
 
-SrpClientHandshake::SrpClientHandshake(std::string_view code) : code_(code) {
+SrpClientHandshake::SrpClientHandshake(std::string_view code) : code_(NormalizePairCode(code)) {
   config_.username = kSrpUsername;
   config_.password = code_;
   config_.group = crypto::SrpGroup::Rfc5054_2048;

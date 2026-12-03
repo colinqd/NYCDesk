@@ -73,7 +73,8 @@ struct HostConfig {
   // 失败，脚本立刻红。
   bool* link_lost{nullptr};
 
-  // E2：非空时在会话主循环前强制 SRP-6a 配对，客户端必须持有同一 6 位配对码。
+  // E2：非空时在会话主循环前强制 SRP-6a 配对，客户端必须持有同一个码
+  // （两侧各自按 NormalizePairCode 规范化后才是 SRP 口令，见 nycdesk/common/pair_code.hpp）。
   std::string require_code;
   // 「本次会话不认证」的显式授权（2026-12-01，NYCD-82）。
   //

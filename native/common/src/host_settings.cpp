@@ -8,6 +8,7 @@
 #include <string_view>
 #include <system_error>
 
+#include "nycdesk/common/pair_code.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/crypto/secure_file.hpp"
 #include "nycdesk/json/json.hpp"
@@ -24,16 +25,8 @@ constexpr std::uint64_t kSettingsVersion = 1;
 
 }  // namespace
 
-bool ValidPresetPairCode(const std::string& code) {
-  if (code.size() != 6) {
-    return false;
-  }
-  for (const char character : code) {
-    if (character < '0' || character > '9') {
-      return false;
-    }
-  }
-  return true;
+bool ValidPresetPairCode(std::string_view code) {
+  return !NormalizePairCode(code).empty();
 }
 
 HostSettingsResult LoadHostSettings(const std::string& path) {
@@ -86,14 +79,18 @@ HostSettingsResult LoadHostSettings(const std::string& path) {
     result.error = "设置文件里的 pair_code 不是字符串";
     return result;
   }
-  if (!ValidPresetPairCode(std::string(code_text))) {
+  // 读进来就换成规范形式：文件是用户手写的（也可能被别的版本写过），保存一份
+  // "ABCD-1234" 与保存一份 "ABCD1234" 必须是同一件事，否则下一次比较要再规范化一次，
+  // 而漏掉的某一处就是"设上了、连不上"。
+  const std::string normalized = NormalizePairCode(code_text);
+  if (normalized.empty()) {
     result.status = HostSettingsLoad::kUnreadable;
-    result.error = "设置文件里的 pair_code 不是 6 位十进制数字";
+    result.error = "设置文件里的 pair_code 不是 8 位字母数字或 6 位数字";
     return result;
   }
 
   result.status = HostSettingsLoad::kLoaded;
-  result.settings.pair_code.assign(code_text);
+  result.settings.pair_code.assign(normalized);
   return result;
 }
 
@@ -103,7 +100,11 @@ Status SaveHostSettings(const std::string& path, const HostSettings& settings) {
   }
   // 空码不是"保存了一个空设置"，而是"没有自设码"；那种状态用 ClearHostSettings 表达。
   // 允许写空会让"文件在但没有码"与"用户清掉了码"变成两种难以区分的状态。
-  if (!ValidPresetPairCode(settings.pair_code)) {
+  //
+  // 落盘一律用规范形式：调用方给的是 CLI 原样（可能带连字符/小写），文件里只存一份口径，
+  // 下一次 LoadHostSettings 读到的就与上 wire 的值逐字节相同。
+  const std::string code = NormalizePairCode(settings.pair_code);
+  if (code.empty()) {
     return Status::InvalidArgument;
   }
 
@@ -118,7 +119,7 @@ Status SaveHostSettings(const std::string& path, const HostSettings& settings) {
 
   json::Value document = json::Value::MakeObject();
   document.Set("version", json::Value::MakeU64(kSettingsVersion));
-  document.Set("pair_code", json::Value::MakeString(settings.pair_code));
+  document.Set("pair_code", json::Value::MakeString(code));
   const std::string text = json::Write(document) + "\n";
   return crypto::WriteFileAtomically(path, text);
 }

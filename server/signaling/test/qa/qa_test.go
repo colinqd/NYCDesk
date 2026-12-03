@@ -198,13 +198,11 @@ func TestPairCodeFormatAndReuse(t *testing.T) {
 	reg := newRegistry(t, registry.Options{Now: now})
 
 	reply := register(t, reg, "dev-ttl")
-	if len(reply.PairCode) != registry.PairCodeDigits {
-		t.Fatalf("配对码长度 = %d，期望 %d（%q）", len(reply.PairCode), registry.PairCodeDigits, reply.PairCode)
-	}
-	for i := 0; i < len(reply.PairCode); i++ {
-		if reply.PairCode[i] < '0' || reply.PairCode[i] > '9' {
-			t.Fatalf("配对码含非数字：%q", reply.PairCode)
-		}
+	// 码是请求方自己设的（rev 19），服务端不再生成，所以这里能验的只有「服务端认的码
+	// 是规范形式」——长度与字符集由 tests/fixtures/paircode_vectors.json 定义，
+	// 本用例自己派生的是 6 位旧码，不拿它当格式判据（否则换个 qaPairCode 就得改断言）。
+	if !registry.ValidPairCode(reply.PairCode) {
+		t.Fatalf("服务端认下的码不是规范形式：%q", reply.PairCode)
 	}
 
 	lookup, err := lookupByCode(reg, "203.0.113.10:1000", reply.PairCode)
