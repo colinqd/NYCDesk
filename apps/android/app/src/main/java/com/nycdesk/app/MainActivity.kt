@@ -101,6 +101,7 @@ import com.nycdesk.app.session.ControlSend
 import com.nycdesk.app.session.SessionDropNotice
 import com.nycdesk.app.session.SessionLifecycle
 import com.nycdesk.app.view.FloatingToolbar
+import com.nycdesk.app.view.KeyboardDockLayout
 import com.nycdesk.app.view.MousePanelView
 import com.nycdesk.app.view.InputPadView
 import com.nycdesk.app.view.PARTIAL_HEADER
@@ -237,7 +238,7 @@ class MainActivity : Activity() {
 
     // 信息面板：用户 2026-11-30 的原话是「控制面板里面没有我需要的信息」——
     // 画面/链路/丢弃这些读数原先藏在「手势诊断」总开关后面（默认关），他根本找不到。
-    // 现在它是**一块独立的浮动窗口**，有自己的锚点与开关，与键盘输入面板互不遮挡。
+    // 现在它是**一块独立的浮动窗口**，有自己的锚点与开关，与其余浮块互不遮挡。
     private var infoPanel: LinearLayout? = null
     private var infoText: TextView? = null
     private var infoAnchor = ToolbarAnchor(INFO_DEFAULT_X, INFO_DEFAULT_Y, collapsed = false)
@@ -467,6 +468,19 @@ class MainActivity : Activity() {
     private var panelDragging = false
     private var panelWidth = 0
     private var panelHeight = 0
+
+    /// 常驻入口条（键盘输入 / 信息面板）：NYCD-126。
+    ///
+    /// 它是 stage 的直接子控件，**不在工具条或任何可折叠容器里** —— 工具条最小化、面板全关时
+    /// 这两枚入口仍然在。位置走与其余浮块同一套归一化存储（[ToolbarAnchor]），
+    /// 但收起态**不记住**：每次进会话都是收起的，见 [loadKeyboardAnchor]。
+    private var keyboardDock: LinearLayout? = null
+    private var keyboardToggle: TextView? = null
+    private var keyboardBody: View? = null
+    private var keyboardAnchor = ToolbarAnchor(KeyboardDockLayout.DEFAULT_X, KeyboardDockLayout.DEFAULT_Y, collapsed = true)
+    private var keyboardWidth = 0
+    private var keyboardHeight = 0
+    private var keyboardDragging = false
 
     /// 输入语义（绝对定位 / 相对位移）。
     ///
@@ -1289,13 +1303,14 @@ class MainActivity : Activity() {
      * 下面的 [floatingView] / [floatingAnchor] 等访问器把所有分支集中在一处，
      * 拖动实现本身不必知道自己在拖谁。
      */
-    private enum class FloatingTarget { TOOLBAR, MOUSE_PANEL, CONTROL_PANEL, INFO_PANEL }
+    private enum class FloatingTarget { TOOLBAR, MOUSE_PANEL, CONTROL_PANEL, INFO_PANEL, KEYBOARD_DOCK }
 
     private fun floatingView(target: FloatingTarget): View? = when (target) {
         FloatingTarget.TOOLBAR -> if (::toolbar.isInitialized) toolbar else null
         FloatingTarget.MOUSE_PANEL -> mousePanel
         FloatingTarget.CONTROL_PANEL -> if (::controlSheet.isInitialized) controlSheet else null
         FloatingTarget.INFO_PANEL -> infoPanel
+        FloatingTarget.KEYBOARD_DOCK -> keyboardDock
     }
 
     private fun floatingAnchor(target: FloatingTarget): ToolbarAnchor = when (target) {
@@ -1303,6 +1318,7 @@ class MainActivity : Activity() {
         FloatingTarget.MOUSE_PANEL -> panelAnchor
         FloatingTarget.CONTROL_PANEL -> controlAnchor
         FloatingTarget.INFO_PANEL -> infoAnchor
+        FloatingTarget.KEYBOARD_DOCK -> keyboardAnchor
     }
 
     private fun setFloatingAnchor(target: FloatingTarget, anchor: ToolbarAnchor) {
@@ -1311,6 +1327,7 @@ class MainActivity : Activity() {
             FloatingTarget.MOUSE_PANEL -> panelAnchor = anchor
             FloatingTarget.CONTROL_PANEL -> controlAnchor = anchor
             FloatingTarget.INFO_PANEL -> infoAnchor = anchor
+            FloatingTarget.KEYBOARD_DOCK -> keyboardAnchor = anchor
         }
     }
 
@@ -1320,6 +1337,7 @@ class MainActivity : Activity() {
             FloatingTarget.MOUSE_PANEL -> persistPanelAnchor()
             FloatingTarget.CONTROL_PANEL -> persistControlAnchor()
             FloatingTarget.INFO_PANEL -> persistInfoAnchor()
+            FloatingTarget.KEYBOARD_DOCK -> persistKeyboardAnchor()
         }
     }
 
@@ -1329,6 +1347,7 @@ class MainActivity : Activity() {
             FloatingTarget.MOUSE_PANEL -> placeMousePanel()
             FloatingTarget.CONTROL_PANEL -> placeControlPanel()
             FloatingTarget.INFO_PANEL -> placeInfoPanel()
+            FloatingTarget.KEYBOARD_DOCK -> placeKeyboardDock()
         }
     }
 
@@ -1337,6 +1356,7 @@ class MainActivity : Activity() {
         FloatingTarget.MOUSE_PANEL -> panelWidth to panelHeight
         FloatingTarget.CONTROL_PANEL -> controlWidth to controlHeight
         FloatingTarget.INFO_PANEL -> infoWidth to infoHeight
+        FloatingTarget.KEYBOARD_DOCK -> keyboardWidth to keyboardHeight
     }
 
     /** 量一次「上一帧真实尺寸」：0 尺寸（转屏瞬时）不覆盖已有值，否则会算出屏外位置。 */
@@ -1364,6 +1384,13 @@ class MainActivity : Activity() {
                     infoHeight = panel.height
                 }
             }
+            FloatingTarget.KEYBOARD_DOCK -> {
+                val dock = keyboardDock ?: return
+                if (dock.width > 0 && dock.height > 0) {
+                    keyboardWidth = dock.width
+                    keyboardHeight = dock.height
+                }
+            }
         }
     }
 
@@ -1373,6 +1400,7 @@ class MainActivity : Activity() {
             FloatingTarget.MOUSE_PANEL -> panelDragging = dragging
             FloatingTarget.CONTROL_PANEL -> controlDragging = dragging
             FloatingTarget.INFO_PANEL -> infoDragging = dragging
+            FloatingTarget.KEYBOARD_DOCK -> keyboardDragging = dragging
         }
     }
 
@@ -1583,6 +1611,201 @@ class MainActivity : Activity() {
             .apply()
     }
 
+    // ---------- 常驻入口条：键盘输入 / 信息面板（NYCD-126） ----------
+
+    /**
+     * 建这一条常驻入口。它是 stage 的直接子控件，**不在工具条里、也不在任何可折叠容器里** ——
+     * 工具条最小化、面板全关的时候它仍然在（用户 2026-12-03 的原话是「必须点开面板才能输入」）。
+     *
+     * 结构（竖向）：输入区（输入框 + 特殊键行）在上，入口行（键盘 / 信息）在下。
+     * 收起时只有入口行；展开时输入区出现在入口行**上方**，所以两枚入口的位置始终不变，
+     * 用户不必重新找一次（这正是「展开后按钮跑了」那类抱怨的来源）。
+     *
+     * z 序：在 infoWindow 之后、断线浮层之前加入，永远是所有浮动件里最上面的一块 ——
+     * 「常驻入口」如果会被面板压住，就不叫常驻了。
+     */
+    private fun buildKeyboardDock(): LinearLayout {
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        val dock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#F0161B22"))
+            layoutParams = FrameLayout.LayoutParams(wrap, wrap).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            contentDescription = "常驻入口（键盘输入 / 信息面板）"
+        }
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), 0)
+            layoutParams = LinearLayout.LayoutParams(dp(KeyboardDockLayout.WIDTH_DP), wrap)
+            visibility = View.GONE
+        }
+
+        // 软键盘输入区（K4/I4）：点一下唤起系统软键盘。
+        // ASCII 走按键通道（远端能识别快捷键），中文/emoji 走 session.text。
+        val keyboardField = EditText(this).apply {
+            hint = "点这里输入英文或中文…"
+            textSize = 14f
+            setTextColor(Color.parseColor("#C9D1D9"))
+            setHintTextColor(Color.parseColor("#6E7681"))
+            setBackgroundColor(Color.parseColor("#161B22"))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, wrap)
+            // 单行：多行会让「回车」变成换行而不是发 Enter 键。
+            inputType = 0x00000001 // TYPE_CLASS_TEXT
+            isSingleLine = true
+        }
+        softKeyboardField = keyboardField
+        body.addView(keyboardField)
+
+        // 特殊键行：软键盘上的「回车」在单行输入框里不产生 '\\n'（被 IME 当成 action），
+        // 方向键/Delete/Home 等更是打不出来。这些必须用独立按钮发扫描码，
+        // 不能指望 EditText 的文本差异表达——它们根本不改变文本。
+        val specialRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        for (spec in SPECIAL_KEYS) {
+            val btn = Button(this).apply {
+                text = spec.label
+                textSize = 11f
+                setPadding(0, 0, 0, 0)
+                isAllCaps = false
+                minimumWidth = 0
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
+                setOnClickListener {
+                    if (spec.toggle) toggleModifierKey(spec) else sendSpecialKey(spec)
+                }
+            }
+            if (spec.toggle) modifierButtons[spec] = btn
+            specialRow.addView(btn)
+        }
+        refreshModifierButtons()
+        body.addView(specialRow)
+        keyboardBody = body
+        dock.addView(body)
+
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(wrap, dp(KeyboardDockLayout.ROW_HEIGHT_DP))
+        }
+        // 键盘入口：一次点击就进「能打字」的状态（见 [setKeyboardOpen]）。文案自己说明点它会怎样。
+        val keyboardChip = barButton(KeyboardDockLayout.OPEN_LABEL) { toggleKeyboardInput() }.apply {
+            contentDescription = "键盘输入：点一下直接弹出输入法；再点「收起键盘」清焦点并收起输入法"
+        }
+        keyboardToggle = keyboardChip
+        chipRow.addView(keyboardChip)
+
+        // 信息面板的入口也挪到外边：它原先在工具条的主条上，工具条一最小化就跟着没了。
+        // 与键盘入口同一条常驻条，两样都活得比「最小化」久。
+        chipRow.addView(barButton(INFO_TOGGLE_LABEL) { toggleInfoPanel() }.apply {
+            contentDescription = "信息面板：画面 / 链路 / 丢弃 / 目标屏 / 被控端"
+        })
+        dock.addView(chipRow)
+
+        keyboardDock = dock
+        installFloatingDrag(dock, FloatingTarget.KEYBOARD_DOCK)
+        dock.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeKeyboardDock() }
+        dock.post { placeKeyboardDock() }
+        return dock
+    }
+
+    /**
+     * 键盘输入的展开 / 收起。
+     *
+     * 一次点击就要进「能打字」的状态：展开输入区 + 拿焦点 + 请求输入法，三件事一起做完。
+     * 不留下「看得见但没焦点」的中间态 —— 那一态只能靠用户再点一次输入框才走得出去，
+     * 正是用户抱怨的那一次多余的点击。
+     */
+    private fun setKeyboardOpen(open: Boolean) {
+        val dock = keyboardDock ?: return
+        if (keyboardAnchor.collapsed == !open) return
+        keyboardAnchor = keyboardAnchor.withCollapsed(!open)
+        persistKeyboardAnchor()
+        keyboardBody?.visibility = if (open) View.VISIBLE else View.GONE
+        keyboardToggle?.text = if (open) KeyboardDockLayout.CLOSE_LABEL else KeyboardDockLayout.OPEN_LABEL
+        if (open) {
+            dock.post { focusKeyboardField() }
+        } else {
+            softKeyboardField?.clearFocus()
+            hideIme()
+            // 收起时特殊键行一起藏起来：锁存的 Ctrl/Alt 不再有任何地方显示它，
+            // 留着就是「看不见但按着」（COL-86 的同一条理由）。
+            releaseAllKeys("keyboard_closed")
+        }
+        dock.post { placeKeyboardDock() }
+        Log.i("NYCDESK", "keyboard_dock_open=$open")
+    }
+
+    private fun toggleKeyboardInput() {
+        setKeyboardOpen(keyboardAnchor.collapsed)
+    }
+
+    /**
+     * 拿焦点 + 弹输入法。放在 post 里是因为输入区刚刚从 GONE 变成 VISIBLE：
+     * 不可见的 EditText 拿不到焦点，而同一帧里请求输入法会被系统当成「窗口还没准备好」忽略。
+     */
+    private fun focusKeyboardField() {
+        // 连点两下时，同步执行的那次「收起」可能已经先于这条 post 落地：
+        // 此刻再去拿焦点就会留下一个「输入区已藏起来、输入法却还弹着」的状态。
+        if (keyboardAnchor.collapsed) return
+        val field = softKeyboardField ?: return
+        field.requestFocus()
+        val manager = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        manager?.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)
+        // 真机验收读这一行：hasFocus=1 且 ime=requested 才算「点一下就进了输入态」。
+        Log.i("NYCDESK", "keyboard_input focus=" + (if (field.hasFocus()) 1 else 0) + " ime=requested")
+    }
+
+    /** 常驻入口条落位：与其余浮块同一套 place（归一化中心 + 承边夹取）。 */
+    private fun placeKeyboardDock() {
+        val dock = keyboardDock ?: return
+        if (!::stage.isInitialized || keyboardDragging) return
+        if (dock.width > 0 && dock.height > 0) {
+            keyboardWidth = dock.width
+            keyboardHeight = dock.height
+        }
+        if (keyboardWidth <= 0 || keyboardHeight <= 0) return
+        if (stage.width <= 0 || stage.height <= 0) return
+        val pos = FloatingToolbar.place(
+            keyboardAnchor, keyboardWidth, keyboardHeight,
+            stage.width, stage.height, dp(TOOLBAR_MARGIN_DP),
+        )
+        val lp = dock.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
+        lp.leftMargin = pos.left
+        lp.topMargin = pos.top
+        dock.layoutParams = lp
+        Log.i(
+            "NYCDESK",
+            "keyboard_dock_rect=" + pos.left + "," + pos.top + "," + keyboardWidth + "x" + keyboardHeight +
+                " anchor=" + keyboardAnchor.xFraction + "," + keyboardAnchor.yFraction +
+                " open=" + !keyboardAnchor.collapsed + " stage=" + stage.width + "x" + stage.height,
+        )
+    }
+
+    /**
+     * 读记住的位置。**收起态不记住**：每次进会话都是收起的。
+     *
+     * 会话一开始就展开着输入区（还没有焦点）等于「看得见但点不动」的中间态；
+     * 一进会话就弹输入法则更糟 —— 画面被自己的键盘顶掉一半，用户会以为 App 抢了键盘。
+     */
+    private fun loadKeyboardAnchor(): ToolbarAnchor {
+        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_KEYBOARD_DOCK_ANCHOR, null)
+        val remembered = if (raw.isNullOrBlank()) {
+            ToolbarAnchor(KeyboardDockLayout.DEFAULT_X, KeyboardDockLayout.DEFAULT_Y)
+        } else {
+            ToolbarAnchor.decode(raw)
+        }
+        return remembered.withCollapsed(true)
+    }
+
+    private fun persistKeyboardAnchor() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_KEYBOARD_DOCK_ANCHOR, keyboardAnchor.encode())
+            .apply()
+    }
+
     private fun loadToolbarAnchor(): ToolbarAnchor = ToolbarAnchor.decode(
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_TOOLBAR_ANCHOR, null),
     )
@@ -1682,16 +1905,8 @@ class MainActivity : Activity() {
             panel.post { placeInfoPanel() }
         } else {
             stopInfoTicker()
-            hideImeIfInfoFocusLost()
         }
         Log.i("NYCDESK", "info_panel=" + open)
-    }
-
-    /** 关面板时顺手收键盘：面板上的按钮不抢焦点，但拖过输入框再点 ✕ 时会留下 IME。 */
-    private fun hideImeIfInfoFocusLost() {
-        if (infoPanel == null) return
-        softKeyboardField?.clearFocus()
-        hideIme()
     }
 
     private fun toggleInfoPanel() {
@@ -1826,18 +2041,15 @@ class MainActivity : Activity() {
         controlBody?.visibility = if (collapsed) View.GONE else View.VISIBLE
         controlFoldButton?.text = if (collapsed) CONTROL_EXPAND_LABEL else CONTROL_COLLAPSE_LABEL
         persistControlAnchor()
-        if (collapsed) {
-            softKeyboardField?.clearFocus()
-            hideIme()
-            releaseAllKeys("panel_collapsed")
-        }
+        // 收起这块面板**不收输入法**：输入框从 NYCD-126 起在常驻入口条里，
+        // 收起「目标屏 / 连接详情」与「正在打字」是两件事（上一版在这里清焦点，
+        // 是因为输入框当时就住在这块面板里）。
         if (::controlSheet.isInitialized) controlSheet.post { placeControlPanel() }
         Log.i("NYCDESK", "control_panel_collapsed=" + collapsed)
     }
 
     /** 显示 / 隐藏整块控制面板（「面板」按钮与窗口上的 ✕ 都走这里）。 */
     private fun setControlPanelOpen(open: Boolean) {
-        val was = panelVisibility.input
         panelVisibility = PanelVisibility(diag = panelVisibility.diag, input = open)
         if (open) {
             // 打开就是「要看内容」：顺手从胶囊展开，否则用户点开却只看到一条表头。
@@ -1846,11 +2058,8 @@ class MainActivity : Activity() {
             controlFoldButton?.text = CONTROL_COLLAPSE_LABEL
             persistControlAnchor()
             if (::controlSheet.isInitialized) controlSheet.post { placeControlPanel() }
-        } else if (was) {
-            softKeyboardField?.clearFocus()
-            hideIme()
-            releaseAllKeys("panel_closed")
         }
+        // 关闭面板只关面板：输入法与键盘输入（常驻入口条）各自独立，见 [setKeyboardOpen]。
         applyPanelVisibility(persist = true)
         Log.i("NYCDESK", "control_panel_open=" + open)
     }
@@ -1903,10 +2112,6 @@ class MainActivity : Activity() {
         }
         sheetToggle?.text = if (panelVisibility.input) "收起" else "面板"
         diagToggleButton?.text = if (panelVisibility.diag) DIAG_ON_LABEL else DIAG_OFF_LABEL
-        if (!panelVisibility.input) {
-            softKeyboardField?.clearFocus()
-            hideIme()
-        }
         Log.i(
             "NYCDESK",
             "panel_visibility diag=" + panelVisibility.diag + " input=" + panelVisibility.input,
@@ -1955,7 +2160,10 @@ class MainActivity : Activity() {
      *     ├ inputPad         —— 透明输入面，铺满 stage，几何与视频共用同一个 viewport
      *     ├ statusStrip      —— 顶部细条：画面尺寸/缩放 + 收帧计数（调试读数，默认 GONE）
      *     ├ toolbar          —— 底部工具条：语义切换 / 按住左键 / 复位 / 控制面板 / 断开
-     *     └ controlSheet     —— 控制面板（浮动覆盖层）：连接详情 / 目标屏 / 键盘输入
+     *     ├ controlSheet     —— 控制面板（浮动覆盖层）：连接详情 / 目标屏
+     *     ├ infoPanel        —— 信息面板（浮动覆盖层）：画面 / 链路 / 丢弃
+     *     ├ keyboardDock     —— 常驻入口条：键盘输入 / 信息面板（不在任何折叠容器里）
+     *     └ droppedOverlay   —— 断线浮层
      *
      * 浮动覆盖层的两条约束：它的测量不参与 stage 的尺寸，所以**不影响**视频内容矩形与黑边；
      * 位置按 stage 的归一化中心算，转屏/换分辨率后重新夹进可视区。
@@ -1981,6 +2189,7 @@ class MainActivity : Activity() {
             placeToolbar()
             // 面板与工具条同一套归一化位置：转屏/换尺寸都要按新行程重新夹一次，否则会跑到屏外。
             placeMousePanel()
+            placeKeyboardDock()
             // 转屏/分屏之后「可视区」变了：不上报，被控端会继续按旧窗口裁剪，
             // 表现为"转屏后画面还是竖屏那块、旁边空一条"。
             requestViewportReport()
@@ -2194,14 +2403,10 @@ class MainActivity : Activity() {
         rotateButton = barButton(orientationState.rotateLabel) { rotateOrientation() }
         headerRow.addView(rotateButton)
 
-        // 信息面板（画面 / 链路 / 丢弃 / 目标屏）：**放在常显的这一行**，不放进「更多」。
-        //
-        // 上一版把它塞进了「更多」面板里的缩放行，于是工具条上只有 ≡ 模式 适应 旋转 更多 五样，
-        // 用户 2026-11-30 的原话是「还是看不到面板的开关」——功能做了但入口在两层后面，
-        // 等于没做。同理不用纯符号 ⓘ：符号要猜，而且某些字体的 fallback 里根本没有这个码位。
-        headerRow.addView(barButton(INFO_TOGGLE_LABEL) { toggleInfoPanel() }.apply {
-            contentDescription = "信息面板：画面 / 链路 / 丢弃 / 目标屏 / 被控端"
-        })
+        // 信息面板的入口**不在工具条上**（NYCD-126）：用户 2026-12-03 的原话是
+        // 「将信息的面板开关移到外边」。工具条能最小化成一枚胶囊，挂在它上面的入口跟着消失，
+        // 而 2026-11-30 他的原话正是「还是看不到面板的开关」—— 同一件事不能再修成两层后面。
+        // 现在它在常驻入口条上（[buildKeyboardDock]），与键盘输入并排，工具条收起了也还在。
 
         val toggle = barButton(MORE_COLLAPSED_LABEL) { toggleMorePanel() }
         toggle.contentDescription = "更多：缩放档位、方向锁定、输入设置、诊断"
@@ -2398,7 +2603,7 @@ class MainActivity : Activity() {
             layoutParams = FrameLayout.LayoutParams(dp(CONTROL_PANEL_WIDTH_DP), wrap).apply {
                 gravity = Gravity.TOP or Gravity.START
             }
-            contentDescription = "键盘输入面板（目标屏 / 键盘）"
+            contentDescription = "控制面板（目标屏 / 连接详情）"
         }
         val sheetCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2420,7 +2625,7 @@ class MainActivity : Activity() {
             contentDescription = "控制面板拖动抓手"
         })
         panelHeader.addView(TextView(this).apply {
-            text = "键盘输入"
+            text = "目标屏 / 连接详情"
             textSize = 12f
             setTextColor(Color.parseColor("#8B949E"))
             setPadding(dp(6), 0, dp(6), 0)
@@ -2492,52 +2697,8 @@ class MainActivity : Activity() {
         displayChipRow = chipRow
         sheetCol.addView(pickerRow)
 
-        // 软键盘输入区（K4/I4）：点一下唤起系统软键盘。
-        // ASCII 走按键通道（远端能识别快捷键），中文/emoji 走 session.text。
-        sheetCol.addView(TextView(this).apply {
-            text = "键盘输入（点此唤起软键盘 · 中文走文本通道）"
-            textSize = 11f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, dp(6), 0, dp(2))
-        })
-        val keyboardField = EditText(this).apply {
-            hint = "点这里输入英文或中文…"
-            textSize = 14f
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setHintTextColor(Color.parseColor("#6E7681"))
-            setBackgroundColor(Color.parseColor("#161B22"))
-            layoutParams = LinearLayout.LayoutParams(matched, wrap)
-            // 单行：多行会让「回车」变成换行而不是发 Enter 键。
-            inputType = 0x00000001 // TYPE_CLASS_TEXT
-            isSingleLine = true
-        }
-        softKeyboardField = keyboardField
-        sheetCol.addView(keyboardField)
-
-        // 特殊键行：软键盘上的「回车」在单行输入框里不产生 '\\n'（被 IME 当成 action），
-        // 方向键/Delete/Home 等更是打不出来。这些必须用独立按钮发扫描码，
-        // 不能指望 EditText 的文本差异表达——它们根本不改变文本。
-        val specialRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(6), 0, 0)
-        }
-        for (spec in SPECIAL_KEYS) {
-            val btn = Button(this).apply {
-                text = spec.label
-                textSize = 11f
-                setPadding(0, 0, 0, 0)
-                isAllCaps = false
-                minimumWidth = 0
-                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
-                setOnClickListener {
-                    if (spec.toggle) toggleModifierKey(spec) else sendSpecialKey(spec)
-                }
-            }
-            if (spec.toggle) modifierButtons[spec] = btn
-            specialRow.addView(btn)
-        }
-        refreshModifierButtons()
-        sheetCol.addView(specialRow)
+        // 键盘输入与特殊键行**不在这里**：NYCD-126 起它们在常驻入口条里（[buildKeyboardDock]），
+        // 用户不展开这块面板也能直接打字。这块面板只剩「目标屏 / 连接详情」两件事。
 
         controlSheet = panelWindow
         installFloatingDrag(panelWindow, FloatingTarget.CONTROL_PANEL)
@@ -2550,9 +2711,9 @@ class MainActivity : Activity() {
         applyPanelVisibility(persist = false)
         stage.addView(panelWindow)
 
-        // 信息面板：与键盘输入面板**分开**的一块浮动窗口（用户 2026-11-30 要求）。
+        // 信息面板：独立的一块浮动窗口（用户 2026-11-30 要求）。
         // 为什么单独一块而不是加 tab：tab 只有一个能显示，而「一边打字一边看帧率」正是
-        // 排查卡顿时最常见的动作 —— 两个入口必须能同时开着、互不遮挡。
+        // 排查卡顿时最常见的动作 —— 输入区与读数必须能同时开着、互不遮挡。
         val infoWindow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#F0161B22"))
@@ -2601,6 +2762,12 @@ class MainActivity : Activity() {
         infoWindow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeInfoPanel() }
         infoWindow.post { placeInfoPanel() }
         stage.addView(infoWindow)
+
+        // 常驻入口条（键盘输入 / 信息面板）：加在**所有浮动件之后**，所以它永远是浮在
+        // 工具条与各面板上面那一块 —— 「常驻入口」如果会被面板压住，就不叫常驻了。
+        // 它也**不跟着任何折叠态走**：工具条最小化、面板全关，这两枚入口都还在原位。
+        keyboardAnchor = loadKeyboardAnchor()
+        stage.addView(buildKeyboardDock())
 
         // 断线浮层压在最上层：铺满 stage 并吃掉触摸 —— 会话已经死了，再往关闭的 socket 写
         // 输入只会抛异常；它同时也是「画面为什么停住」的唯一解释。
@@ -3320,7 +3487,10 @@ class MainActivity : Activity() {
         /** 信息面板的位置（跨会话记住）。 */
         const val KEY_INFO_ANCHOR = "info_panel_anchor"
 
-        // 信息面板默认落在**左上**（x=0.24、y=0.30）：右下是工具条、右上是键盘输入面板，
+        /** 常驻入口条（键盘输入 / 信息）的位置（跨会话记住；收起态不记，每次进会话都收起）。 */
+        const val KEY_KEYBOARD_DOCK_ANCHOR = "keyboard_dock_anchor"
+
+        // 信息面板默认落在**左上**（x=0.24、y=0.30）：右下是工具条、右上是控制面板，
         // 三块浮动件一进会话不会叠在一起。默认关：用户不打开就不占画面。
         const val INFO_DEFAULT_X = 0.24
         const val INFO_DEFAULT_Y = 0.30
@@ -5576,8 +5746,11 @@ class MainActivity : Activity() {
         sessionPane.postDelayed({ if (connected) applyImmersive(true) }, 300)
         planner.reset()
         refreshGeometry()
-        // 第一次进会话时工具条可能还没测量过（会话层之前是 GONE）：布局落定后补一次摆位。
-        sessionPane.post { placeToolbar() }
+        // 第一次进会话时工具条与入口条可能都还没测量过（会话层之前是 GONE）：布局落定后补一次摆位。
+        sessionPane.post {
+            placeToolbar()
+            placeKeyboardDock()
+        }
     }
 
     private fun exitSessionUi() {
@@ -5593,6 +5766,11 @@ class MainActivity : Activity() {
         if (::controlSheet.isInitialized) {
             controlSheet.visibility = View.GONE
         }
+        // 常驻入口条回到收起态：会话结束时不该留着一个展开着、已经没有焦点的输入区
+        // （「看得见但点不动」正是这次要消掉的那一态）。位置仍然记住。
+        keyboardAnchor = keyboardAnchor.withCollapsed(true)
+        keyboardBody?.visibility = View.GONE
+        keyboardToggle?.text = KeyboardDockLayout.OPEN_LABEL
     }
 
     /**
@@ -5677,6 +5855,8 @@ class MainActivity : Activity() {
         sessionPane.post {
             refreshGeometry()
             placeToolbar()
+            // 入口条与面板一样是归一化锚点：转屏后按新行程重新夹一次。
+            placeKeyboardDock()
         }
     }
 
