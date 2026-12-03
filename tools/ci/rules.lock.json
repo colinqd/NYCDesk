@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "a444aa6529eccf87",
-          "value": 15454,
-          "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
+          "digest": "01bcd26a9462b992",
+          "value": 15474,
+          "why": "自签证书修复（新增 selfsigned_cert 用例）合并后 dup 基线按实测刷新"
         },
         "abs_headroom": {
-          "digest": "c57727d64e318e2e",
-          "value": 566,
-          "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
+          "digest": "219de1387a6743e5",
+          "value": 586,
+          "why": "自签证书修复（新增 selfsigned_cert 用例）合并后 dup 基线按实测刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
         },
         "files": {
-          "digest": "c2077253a9b10166",
-          "value": 687,
-          "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
+          "digest": "1c63ed9164d61acf",
+          "value": 688,
+          "why": "自签证书修复（新增 selfsigned_cert 用例）合并后 dup 基线按实测刷新"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "caebd11639719800",
-          "value": "466867587bc739f6caf8eea7955871476b89f46e40b268e56f95d7f32b168a67",
-          "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
+          "digest": "3ab8cd5c2e62341f",
+          "value": "569976afa8296a0f72ee58ab4f0a422c52739c6ba8b4e2763c7958f6990b4509",
+          "why": "自签证书修复（新增 selfsigned_cert 用例）合并后 dup 基线按实测刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "87a3220be612c793",
-          "value": 1030292,
-          "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
+          "digest": "f7759fa0fe337021",
+          "value": 1031629,
+          "why": "自签证书修复（新增 selfsigned_cert 用例）合并后 dup 基线按实测刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
