@@ -1,0 +1,45 @@
+SELFTEST dup_block_a.cpp DETECTED (dup) 与 dup_block_b.cpp 重复 591 token（本文件第 9 行起）
+SELFTEST dup_block_b.cpp DETECTED (dup) 与 dup_block_a.cpp 重复 591 token（本文件第 9 行起）
+SELFTEST massive_copy_65x.cpp DETECTED (dup) 65 份逐字节相同的文件 → dup_tokens=29250（旧实现因出现次数上限记 0）
+SELFTEST dup_cap_proportional_high_volume_low_ratio DETECTED (dup) dup 402/59605 (0.67%) cap=894(ratio) → PASS，符合预期（ratio_ok=True cap_ok=True）
+SELFTEST dup_cap_proportional_over_ratio DETECTED (dup) dup 1200/60005 (2.00%) cap=900(ratio) → FAIL，符合预期（ratio_ok=True cap_ok=False）
+SELFTEST dup_cap_floor_applies DETECTED (dup) total=366202 → cap=5700（floor），符合预期
+SELFTEST dup_cap_ratio_applies DETECTED (dup) total=395302 → cap=5930（ratio），符合预期
+SELFTEST dup_cap_explicit_override_wins DETECTED (dup) total=1000000 → cap=6000（override），符合预期
+SELFTEST boundary_cross.cpp DETECTED (boundary) 2 处违规，首条 rule1: 第 8 行 平台目录互引：include/import 了 ../../win_media/wgc_capture.hpp（另一平台目录 win_media）
+SELFTEST boundary_logic.cpp DETECTED (boundary) 6 处违规，首条 rule2: 第 9 行 业务逻辑下沉：平台层 include 了 black_frame.hpp（必须在 native/common 复用）
+SELFTEST boundary_profile_derived.cpp DETECTED (boundary) 5 处违规，首条 rule5: 第 10 行 profile 参数表下沉：平台层 include 了 profiles_gen.hpp（参数只能由 Session 注入）
+SELFTEST contract_tampered.hpp DETECTED (contract) 内容手改被捕获：首个差异在第 55 字节：4e != 73；头部标记仍在（说明不是靠缺头命中）；schema_rev=22
+SELFTEST contract_renamed_error DETECTED (contract) C++：声明顺序 第 3 项 '<未知 BusyRenamed>' != schema 'BUSY'；BUSY id=None != 3 / Go：id=1 字段名 第 1 项 'version_x' != schema 'version'；id=3 字段名 第 3 项 'version
+SELFTEST required_missing.json DETECTED (contract) fixture 缺 device + 校验路径缺失被捕获：signaling.lookup_reply.device 的 fixture required_missing.json 未包含必填 wire 名 'device'；signaling.lookup_reply.device 三端生成物的校验路径都未引用该字段（{'cpp': 
+SELFTEST v2_field_early.hpp DETECTED (contract) target_window 在 schema_rev=2 下被拦截：target_window 出现在 tests/fixtures/violations/v2_field_early.hpp，但 schema_rev=2 < 登记值 3（v2 字段偷跑）
+SELFTEST grant_missing_revoked.hpp DETECTED (contract) grant_missing_revoked.hpp 被 grant_message 捕获：cpp Grant 缺字段 revoked
+SELFTEST capability_prefix_missing.go DETECTED (contract) capability_prefix_missing.go 被 capability_prefixes 捕获：go 前缀 ['role:', 'codec:', 'render:', 'input:'] != ['role:', 'codec:', 'render:', 'input:', 'tls:']
+SELFTEST media_header_offset_missing.hpp DETECTED (contract) media_header_offset_missing.hpp 被 media_header_ext 捕获：C++ MediaHeader 缺字段 display_id
+SELFTEST input_norm_doc_missing.toml DETECTED (contract) input_norm_doc_missing.toml 被 input_norm_fields 捕获：x_norm 的 doc 必须声明「kind=MouseMove 时必填」（当前 '归一化绝对坐标 X：0..10000'）；y_norm 的 doc 必须声明「kind=MouseMove 时必填」（当前 '归一化绝对坐标 Y：0..10
+SELFTEST deprecated_input_coordinates.json DETECTED (contract) deprecated_input_coordinates.json 被 deprecated_fields_not_written 捕获：deprecated_input_coordinates.json 写入样例使用了 deprecated 字段 'x'（必须用 x_norm/y_norm）；deprecated_input_coordinates.json 写入样例使用了
+SELFTEST start_roles_wrong_type.toml DETECTED (contract) start_roles_wrong_type.toml 被 start_roles 捕获：roles 类型 'list<u8>' != 'list<string>'
+SELFTEST lease_expired_id_swapped.hpp DETECTED (contract) lease_expired_id_swapped.hpp 被 new_errors 捕获：C++ CAPABILITY_UNSUPPORTED id=17 != 16；C++ LEASE_EXPIRED id=16 != 17
+SELFTEST scancode_numlock_plain DETECTED (scancode) NumLock=E0 45 改成 0x0045 被捕获：numlock: evdev 的 NumLock = 0x0045，期望 0x0145
+SELFTEST scancode_dart_ext_bit_dropped DETECTED (scancode) Dart arrowLeft 丢 E0 位 被捕获：left: dart 的 arrowLeft = 0x004B，期望 0x014B
+SELFTEST scancode_handwritten_ext_bit DETECTED (scancode) Dart 手写 scancodeExtendedBit=0x0100 被捕获：shared_modifier_state.dart 手写了 scancodeExtendedBit = 0x…；必须引用生成常量 messages_gen.dart 的 ProtocolConstants.scancodeExtendedBit
+SELFTEST secret_in_log.cpp DETECTED (secret) 3 处泄漏，首条第 11 行 日志语句出现敏感标识符 'pairing_code'：std::cout << "pairing code: " << pairing_code << std::endl;
+SELFTEST secret_paircode_go.go DETECTED (secret) 1 处泄漏，首条第 10 行 日志语句出现敏感标识符 'pairCode'：log.Printf("register pair code = %s", pairCode)
+SELFTEST secret_pairingcode_go.go DETECTED (secret) 1 处泄漏，首条第 9 行 日志语句出现敏感标识符 'pairingCode'：log.Printf("register code = %s", pairingCode)
+SELFTEST secret_alias_go.go DETECTED (secret) 1 处泄漏，首条第 9 行 日志语句出现敏感标识符 'pairingCode'：c := pairingCode; log.Printf("c = %s", c)
+SELFTEST secret_struct_dump_go.go DETECTED (secret) 1 处泄漏，首条第 14 行 日志语句整对象转储（%+v 转储 reply，消息体内含敏感字段）：log.Printf("reply = %+v", reply)
+SELFTEST secret_object_v_go.go DETECTED (secret) 1 处泄漏，首条第 13 行 日志语句整对象转储（%v 转储整条消息 reply，消息体内含敏感字段）：log.Printf("pubkey = %v", reply)
+SELFTEST secret_kotlin_log.kt DETECTED (secret) 1 处泄漏，首条第 9 行 日志语句出现敏感标识符 'pairingCode'：Log.d("nycdesk", "code=$pairingCode")
+SELFTEST secret_kotlin_println.kt DETECTED (secret) 1 处泄漏，首条第 6 行 日志语句出现敏感标识符 'pairingCode'：println("code=$pairingCode")
+SELFTEST trustpin_hardcoded_pin.kt DETECTED (trustpin) 3 处，首条第 9 行 出现被禁的信任值常量名 DEFAULT_PIN_HEX
+SELFTEST trustpin_embedded_ca.go DETECTED (trustpin) 1 处，首条第 9 行 内嵌了 X.509 证书（MII 开头的 base64 跨行拼接）
+SELFTEST trustpin_embedded_pem.dart DETECTED (trustpin) 1 处，首条第 6 行 内嵌了 X.509 证书（PEM 头）
+SELFTEST authgate_plain_host.cpp DETECTED (authgate) 2 处，首条第 3 行 allow_unauthenticated
+SELFTEST authgate_flag_script.sh DETECTED (authgate) 2 处，首条第 4 行 allow_unauthenticated_flag
+SELFTEST rules_guard_threshold_one_char DETECTED (rules_guard) abs_cap_ratio 0.015 → 0.02（一个字符）被抓到
+SELFTEST rules_guard_lock_deleted DETECTED (rules_guard) 删掉 rules.lock.json 后判红（否则删锁文件就等于关掉这道门）
+SELFTEST partial_banner DETECTED (runall) PARTIAL: 只跑了 1/10 道门禁（--only dup）；这是局部结果，不构成全绿证据
+SELFTEST dup_ratchet_drop_over_20pct DETECTED (dup) 同 digest 下基线 765 -> 现在 602（掉 21%）→ drift FAIL（点名基线与现值）
+SELFTEST dup_ratchet_digest_changed_no_alarm DETECTED (dup) 代码变更后 digest 4b1d0f9f.. -> 4fea798d..，对旧基线判 stale（不报警，交 --update-baseline 刷新）
+SELFTEST dup_status_boundary_199_200_neg1 DETECTED (dup) headroom 199 → yellow、200 → pass、-1 → fail（YELLOW_HEADROOM=200 的边界）
+SELFTEST 44/44 DETECTED -> OK
