@@ -12,6 +12,15 @@
 // 绝不调用 LockScreen()：那会真的把跑着 CI 的这台机器锁掉，用例自己就没法收尾了。
 // 锁屏的分派链在 MinGW 侧用假后端验（tests/native/session_control_test.cpp 与
 // peer_session_test.cpp），这里只验真窗口这一半。
+//
+// 通过条件（2026-12-03 重写）：**不依赖有人在机器前**。
+// 锁状态那一块原来的断言是「初始状态必须是 false」，注释写着「跑用例的人正坐在这台机器前」——
+// 那是拿操作者的环境当通过条件：谁锁了屏、谁远程登录、谁在跑 CI，结果就变。现在改成
+// 两段独立观测的对账：先向 shell 问「用户是不是在场」（ObserveAmbientLock，不碰被测的
+// WTS 会话标志），再要求 watch 回报的初始值与它一致。锁屏时两者都是「锁着」、解锁时都是
+// 「没锁」，两种都过。独立观测在这台机器上给不出确定结论时（全屏应用、演示设置、屏保、
+// 查询失败）以 77 退出 = SKIP 并打印原因，不默默通过：「不知道真实状态」被当成「没锁」，
+// 正是这条用例此前假红的来源。
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -21,6 +30,8 @@
 #endif
 
 #include <windows.h>
+#include <shellapi.h>
+#include <shlobj_core.h>
 
 #include <atomic>
 #include <cstdio>
@@ -36,6 +47,11 @@ namespace {
 
 // 遮罩窗口的类名在实现里是常量，测试按它取窗口句柄（黑盒：不依赖任何内部结构）。
 constexpr wchar_t kOverlayClass[] = L"NYCDeskPrivacyOverlayWindow";
+
+// 本机给不出独立判据时的退出码。ctest 靠 add_test 同一个名字上的 SKIP_RETURN_CODE 把它
+// 认成 Skipped（与 inject_gate 同一套约定）；退出 0 的话「没判」会被显示成 Passed，
+// 那正是这条用例原来那种「绿但没验」。
+constexpr int kSkipExitCode = 77;
 
 HWND FindOverlay() { return FindWindowW(kOverlayClass, nullptr); }
 
@@ -84,6 +100,53 @@ double OverlayMeanLuma(HWND hwnd) {
   return luma;
 }
 
+// ---- 当前会话锁状态的**独立**观测 ----
+//
+// 为什么不能拿 WTSQuerySessionInformation 来对账：那正是被测通道查的东西
+// （session_control_win.cpp 的 QuerySessionLocked 读 WTSInfoEx 的 SessionFlags）。
+// 同一条查询既当答案又当判据，等于让被测对象给自己出题 —— 查询错了两边一起错，用例照样绿。
+//
+// 也不能用 OpenInputDesktop：2026-12-03 在本机（Win11 26100，已锁屏）实测，锁着的时候它
+// 照样回一张名为 "Default"、能枚举出资源管理器 237 个窗口的桌面，名字与调用方所在桌面相同
+// —— 「输入桌面不是我的桌面」这条判据在这台机器上恒为假，按它写断言等于恒判「没锁」。
+// 锁着时真正的证据是前台窗口属于锁屏应用（LockApp.exe，类 Windows.UI.Core.CoreWindow），
+// 那是现象，不是查询接口，所以只用来交叉确认，不作为断言来源。
+//
+// 这里用文档化的 shell 查询：SHQueryUserNotificationState。它的 QUNS_NOT_PRESENT 正是
+// 「屏保在跑、机器锁着，或者显示着一张非活动桌面」，而 QUNS_ACCEPTS_NOTIFICATIONS 是
+// 「用户在场、正常接受通知」。两条都与 WTS 会话标志不共享任何一次查询。
+//
+// 其余各档（全屏应用、演示设置、登录后第一小时的静默期、商店应用全屏、屏保）都**不能**
+// 推出锁状态，一律报「判不出来」，由调用方 SKIP —— 把「不知道」折算成「没锁」正是这条
+// 用例此前假红的来源。
+enum class AmbientLock { kLocked, kUnlocked };
+
+bool ObserveAmbientLock(AmbientLock* ambient, const char** reason) {
+  QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
+  const HRESULT hr = SHQueryUserNotificationState(&state);
+  if (FAILED(hr)) {
+    *reason = "SHQueryUserNotificationState 调用失败";
+    return false;
+  }
+  if (state == QUNS_ACCEPTS_NOTIFICATIONS) {
+    *ambient = AmbientLock::kUnlocked;
+    return true;
+  }
+  if (state == QUNS_NOT_PRESENT) {
+    // 屏保与锁屏落在同一档，而屏保并不改变会话锁状态：这时不能拿它当「锁着」。
+    BOOL screensaver = FALSE;
+    if (SystemParametersInfoW(SPI_GETSCREENSAVERRUNNING, 0, &screensaver, 0) != FALSE &&
+        screensaver != FALSE) {
+      *reason = "屏幕保护程序在跑，它不改变会话锁状态";
+      return false;
+    }
+    *ambient = AmbientLock::kLocked;
+    return true;
+  }
+  *reason = "桌面被全屏应用、演示设置或静默期占着，推不出锁状态";
+  return false;
+}
+
 }  // namespace
 
 int main() {
@@ -100,10 +163,23 @@ int main() {
   // 这里同样**不调用 LockScreen()**（理由见文件头）：锁住跑用例的机器，用例自己就收不了尾。
   // 要钉住的是这条通道的四件事：
   //   * 真通知/轮询**建得起来**（WatchLockState 回 Ok，而回 Ok 的充要条件是初始状态查到了）；
-  //   * 初始状态是**查出来的真话**：这台机器此刻没锁 → false，不等通知；
+  //   * 初始状态是**查出来的真话**：与独立观测到的锁状态一致，且不等通知就来了；
   //   * Unwatch 之后一个周期（500ms 轮询）内不许再有回调 —— 会话结束时漏掉这条就是
   //     回调一个已经销毁的监视器（偶发崩溃，只在锁屏那一刻爆发）；
   //   * 重复 Unwatch 无害（会话收尾与析构可能各走一次）。
+  //
+  // 第一件先说清楚：**真实状态是什么**。查不出来就不该往下断言——否则「不知道」会被
+  // 当成「没锁」，这条用例就又变回「谁锁了屏谁红」。SKIP 的退出码与 CMake 里
+  // SKIP_RETURN_CODE 一致（见 native/win_media/CMakeLists.txt 的 session_control_win）。
+  AmbientLock ambient = AmbientLock::kUnlocked;
+  const char* observe_reason = "";
+  if (!ObserveAmbientLock(&ambient, &observe_reason)) {
+    std::printf("  SKIP: 本机无法独立观测会话锁状态（%s），本用例不据此判通过\n", observe_reason);
+    return kSkipExitCode;
+  }
+  const bool ambient_locked = ambient == AmbientLock::kLocked;
+  std::printf("  lock_state_ambient=%s\n", ambient_locked ? "locked" : "unlocked");
+
   {
     std::atomic<int> reports{0};
     std::atomic<int> last_locked{-1};
@@ -112,12 +188,31 @@ int main() {
       reports.fetch_add(1);
     });
     EXPECT(nycdesk::IsOk(watching));
-    EXPECT(last_locked.load() == 0);  // 跑用例的人正坐在这台机器前
-    std::printf("  lock_state_watch source=%s\n",
-                control->LockStateWatchPolls() ? "poll" : "notification");
+    // 初始状态必须是**同步查到的**：WatchLockState 返回时回调已经跑过一遍，
+    // 等到通知才有的值不算（通知只在变化时来）。
+    EXPECT(reports.load() >= 1);
+    // 对账：watch 回报的初始值必须与独立观测一致。锁屏是 true、解锁是 false，
+    // 两边都过 —— 这条断言问的是「两个来源说同一件事吗」，不是「现在是几点钟」。
+    EXPECT(last_locked.load() >= 0);
+    std::printf("  lock_state_watch source=%s initial=%d\n",
+                control->LockStateWatchPolls() ? "poll" : "notification", last_locked.load());
+
+    // 复核一次：上面那次观测在 Watch 之前。若此刻结论已经变了，说明观测与查询正好卡在
+    // 锁屏/解锁的那一刻，此时「初始值该等于哪一边」本身没有定义 —— 那是不知道，不是红。
+    AmbientLock ambient_now = AmbientLock::kUnlocked;
+    const char* now_reason = "";
+    if (!(ObserveAmbientLock(&ambient_now, &now_reason) && ambient_now == ambient) &&
+        win_test::Failures() == 0) {
+      std::printf("  SKIP: watch 期间锁状态在变化（%s），初始值该等于哪一边没有定义\n",
+                  now_reason);
+      control->UnwatchLockState();
+      return kSkipExitCode;
+    }
+    EXPECT((last_locked.load() == 1) == ambient_locked);
 
     const int before = reports.load();
     control->UnwatchLockState();
+    // 一个轮询周期（500ms）以上：这段里只要再来一次回调，就是注销没摘干净。
     Sleep(700);
     EXPECT(reports.load() == before);
     EXPECT(!control->LockStateWatchPolls());
