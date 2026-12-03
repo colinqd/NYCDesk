@@ -8,67 +8,8 @@ import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
 import 'support/expect_keys.dart';
-
-/// 内存版端点存储：widget 测试跑在 FakeAsync 里，页面 initState 里 await 的真实文件 IO
-/// 永远不会完成（界面会停在「读取中」）。页面逻辑只依赖 [EndpointStore] 的四个方法，
-/// 所以在测试里覆写它们，比包一层 `tester.runAsync` 更直接、也不需要临时目录。
-class FakeEndpointStore extends EndpointStore {
-  FakeEndpointStore({this.resolved, this.loadError})
-      : super(paths: const EndpointPaths(configPath: 'unused', userPath: 'unused'));
-
-  final ResolvedEndpoint? resolved;
-  final String? loadError;
-  EndpointSpec? savedUser;
-  int clearCalls = 0;
-
-  @override
-  Future<ResolvedEndpoint> load() async {
-    final String? error = loadError;
-    if (error != null) {
-      throw EndpointConfigException(error);
-    }
-    final ResolvedEndpoint base = resolved!;
-    final EndpointSpec? user = savedUser;
-    if (user == null) {
-      return base;
-    }
-    // 与真实实现一致：用户层只覆盖地址，pins 继承配置层（所以两处来源会不同）。
-    return ResolvedEndpoint(
-      spec: user.copyWith(pins: base.spec.pins, sessionPins: base.spec.sessionPins),
-      source: EndpointSource.user,
-      pinSource: base.pinSource,
-      sessionPinSource: base.sessionPinSource,
-      version: base.version,
-    );
-  }
-
-  @override
-  Future<void> saveUser(EndpointSpec spec) async => savedUser = spec;
-
-  @override
-  Future<void> clearUser() async => clearCalls++;
-}
-
-/// 按调用顺序返回预设结果的假网关；超出后重复最后一条。
-class FakePairingGateway extends PairingGateway {
-  FakePairingGateway(this.responses);
-
-  final List<Future<PairingResult> Function()> responses;
-  int calls = 0;
-  int disconnects = 0;
-
-  @override
-  Future<PairingResult> pair(PairingRequest request) {
-    final int index = calls < responses.length ? calls : responses.length - 1;
-    calls++;
-    return responses[index]();
-  }
-
-  @override
-  Future<void> disconnect() async {
-    disconnects++;
-  }
-}
+import 'support/fixtures.dart';
+import 'support/pairing_fakes.dart';
 
 /// 带实时状态的假网关：能模拟「收到首帧 → 纹理重建 → 引擎 id 变化」。
 class LiveFakePairingGateway extends PairingGateway {
@@ -118,14 +59,18 @@ const SessionSummary kRegisteredSession = SessionSummary(
   textureRegistered: true,
 );
 
+/// 探针给出的对端指纹（TOFU 首次连接会把它交给会话通道）。
+final String kProbePin = hexPin('ab');
+
 Future<void> pumpPage(WidgetTester tester, PairingGateway gateway) async {
-  await tester.pumpWidget(MaterialApp(home: PairingPage(gateway: gateway)));
+  await tester.pumpWidget(MaterialApp(
+    home: PairingPage(gateway: gateway, probe: FakeIdentityProbe(<Object>[kProbePin])),
+  ));
 }
 
 Future<void> fillValid(WidgetTester tester) async {
-  await tester.enterText(find.byKey(const Key('pairingHostField')), '127.0.0.1');
-  await tester.enterText(find.byKey(const Key('pairingPortField')), '3389');
-  await tester.enterText(find.byKey(const Key('pairingCodeField')), '123456');
+  await tester.enterText(
+      find.byKey(const Key('pairingConnectField')), '123456@127.0.0.1:3389');
   await tester.pump();
 }
 
@@ -135,13 +80,10 @@ void main() {
       () async => const PairingTimeout(),
     ]);
     await pumpPage(tester, fake);
-    await tester.enterText(find.byKey(const Key('pairingPortField')), 'abc');
     await tester.tap(find.byKey(const Key('pairingSubmitButton')));
     await tester.pump();
 
-    expect(find.text('请输入主机地址'), findsOneWidget);
-    expect(find.text('端口必须是数字'), findsOneWidget);
-    expect(find.text('请输入 6 位配对码'), findsOneWidget);
+    expect(find.text('请输入配对码，或「配对码@主机:端口」'), findsOneWidget);
     expect(fake.calls, 0);
   });
 
@@ -160,9 +102,25 @@ void main() {
     expect(fake.calls, 1);
   });
 
-  // 2026-12-01（NYCD-82）：没有会话 pin 不再是"悄悄走明文"，而是一条用户看得懂的错误。
-  // 网关层已经钉住"连一次都不拨"（ffi_pairing_gateway_test），这里钉住"那句话真的上了屏"。
-  testWidgets('没有会话 pin：界面给出明确错误，不进入会话壳', (WidgetTester tester) async {
+  // 2026-12-03（P0）：没有 pin 不再是错误——首次连接先取对端证书指纹（TOFU），
+  // 再用它**严格**拨号。这里钉住"发出去的请求带的就是取到的那个指纹"。
+  testWidgets('首次连接：先取指纹，再用它作为会话 pin 拨号', (WidgetTester tester) async {
+    final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
+      () async => const PairingSuccess(kSession),
+    ]);
+    await pumpPage(tester, fake);
+    await fillValid(tester);
+    await tester.tap(find.byKey(const Key('pairingSubmitButton')));
+    await tester.pumpAndSettle();
+
+    expectKey('sessionShellPage');
+    expect(fake.calls, 1);
+    expect(fake.requests.single.sessionPins, <String>[kProbePin]);
+    expect(fake.requests.single.sessionPinSourceLabel, 'TOFU（首次记录）');
+  });
+
+  // 老库/老后端仍可能报"没有会话身份"：那句话必须照旧上屏，而不是被吞成"连接失败"。
+  testWidgets('网关报没有会话身份时，界面给出明确错误', (WidgetTester tester) async {
     final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
       () async => const PairingFailure(kSessionPinMissingWire),
     ]);
@@ -174,8 +132,6 @@ void main() {
     expectKey('pairingErrorText');
     expect(find.textContaining('本端没有该设备的会话 pin/证书'), findsOneWidget);
     expect(find.textContaining('不会退回明文'), findsOneWidget);
-    expectNoKey('sessionShellPage');
-    expect(fake.calls, 1);
   });
 
   testWidgets('超时后重试成功', (WidgetTester tester) async {
@@ -211,7 +167,7 @@ void main() {
     expect(find.text('127.0.0.1:3389'), findsOneWidget);
     expectKey('videoPlaceholder');
     expect(find.textContaining('原生纹理'), findsOneWidget);
-    expectNoKey('pairingHostField');
+    expectNoKey('pairingConnectField');
   });
 
   testWidgets('成功进入会话壳并挂载 FFI 纹理', (WidgetTester tester) async {
@@ -340,9 +296,10 @@ void main() {
     pending.complete(const PairingSuccess(kSession));
     await tester.pumpAndSettle();
 
-    expectKey('pairingHostField');
+    expectKey('pairingConnectField');
     expectNoKey('sessionShellPage');
-    expect(find.text('127.0.0.1'), findsOneWidget);
+    final TextField field = tester.widget<TextField>(find.byKey(const Key('pairingConnectField')));
+    expect(field.controller!.text, '123456@127.0.0.1:3389');
   });
   // 端点配置（docs/endpoint-config.md）：解析、三级优先级、持久化、页面来源展示。
   //
@@ -513,28 +470,35 @@ void main() {
       expect((await storeAt(temp.path).load()).source, EndpointSource.bundled);
     });
 
-    testWidgets('配置损坏时不回填任何局域网地址，且明确报错', (WidgetTester tester) async {
+    testWidgets('配置损坏时不留一个局域网地址当兜底，且明确报错', (WidgetTester tester) async {
+      final FakeServerBookStore books = FakeServerBookStore();
       await tester.pumpWidget(MaterialApp(
         home: PairingPage(
           gateway: FakePairingGateway(<Future<PairingResult> Function()>[
             () async => const PairingFailure('INTERNAL'),
           ]),
           endpointStore: FakeEndpointStore(loadError: '端点配置 x：配置里没有任何端点'),
+          serverBookStore: books,
         ),
       ));
       await tester.pumpAndSettle();
       expectKey('endpointOriginError');
-      final TextField host = tester.widget<TextField>(find.byKey(const Key('pairingHostField')));
-      expect(host.controller!.text, isEmpty);
+      final TextField field =
+          tester.widget<TextField>(find.byKey(const Key('pairingConnectField')));
+      expect(field.controller!.text, isEmpty);
+      // 簿里也不该冒出任何地址（"其实没配置"不能表现成"连不上某台机器"）。
+      expect(books.book.servers, isEmpty);
       expect(find.textContaining('192.168.110.228'), findsNothing);
     });
 
     testWidgets('有本地配置时按它预填，并显示「地址来源 / 身份来源」', (WidgetTester tester) async {
+      final FakeServerBookStore books = FakeServerBookStore();
       await tester.pumpWidget(MaterialApp(
         home: PairingPage(
           gateway: FakePairingGateway(<Future<PairingResult> Function()>[
             () async => const PairingFailure('INTERNAL'),
           ]),
+          serverBookStore: books,
           endpointStore: FakeEndpointStore(
             resolved: ResolvedEndpoint(
               spec: const EndpointSpec(host: 'signal.aisvr.asia', port: 3443,
@@ -548,10 +512,12 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      final TextField port = tester.widget<TextField>(find.byKey(const Key('pairingPortField')));
-      expect(port.controller!.text, '3443');
+      // 首次启动：端点层的地址被记成簿里的第一台服务器（升级不该要求人手再粘一次）。
+      expect(find.text('signal.aisvr.asia:3443'), findsWidgets);
       expect(find.textContaining('端点来源：本地配置'), findsOneWidget);
       expect(find.textContaining('身份（pin）来源：本地配置'), findsOneWidget);
+      // 端点层带 session_pins → 显式 pin，严格校验，不做 TOFU。
+      expect(find.textContaining('运维下发的 pin'), findsOneWidget);
     });
 
     testWidgets('地址与身份不同源且被证书拒绝时，错误文案点名两处来源', (WidgetTester tester) async {
@@ -574,10 +540,9 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      // 用户把地址改成另一个服务，pin 仍来自内置默认 → 两处来源不同。
-      await tester.enterText(find.byKey(const Key('pairingHostField')), 'other.example.com');
-      await tester.enterText(find.byKey(const Key('pairingPortField')), '3000');
-      await tester.enterText(find.byKey(const Key('pairingCodeField')), '123456');
+      // 用户连另一台服务器，pin 仍来自配置层 → 两处来源不同。
+      await tester.enterText(
+          find.byKey(const Key('pairingConnectField')), '123456@other.example.com:3000');
       await tester.pump();
       await tester.tap(find.byKey(const Key('pairingSubmitButton')));
       await tester.pumpAndSettle();

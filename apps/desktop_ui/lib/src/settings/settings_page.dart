@@ -665,10 +665,10 @@ class _SettingsPageState extends State<SettingsPage> {
               _section(
                 theme,
                 key: const Key('settingsEndpointSection'),
-                title: '信令端点',
-                subtitle: '地址与身份（pin）是同一个对象：换服务器通常要连 pin 一起换。'
-                    '保存后写入用户层，下一次连接用它预填。',
-                child: _buildEndpointSection(theme),
+                title: '端点（高级）',
+                subtitle: '平时不用改这里：连接页粘贴一次「配对码@主机:端口」就会记住服务器，'
+                    '首次连接自动记下对端证书指纹。这里是运维下发的默认地址与身份（pin）。',
+                child: _buildAdvancedEndpoint(theme),
               ),
               const SizedBox(height: 16),
               _section(
@@ -922,6 +922,21 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// 端点表单收进「高级」，默认收起。
+  ///
+  /// 为什么折叠而不是删掉：默认路径是"粘贴连接串就完事"，把主机地址与 64 位 pin 摆在
+  /// 第一屏只会让人以为必须先填它们；而运维下发与自建服务器仍然要用这两个字段。
+  Widget _buildAdvancedEndpoint(ThemeData theme) {
+    return ExpansionTile(
+      key: const Key('settingsEndpointAdvanced'),
+      title: const Text('地址与身份（pin）'),
+      subtitle: const Text('换服务器或换证书时才需要改'),
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: const EdgeInsets.only(top: 8),
+      children: <Widget>[_buildEndpointSection(theme)],
+    );
+  }
+
   Widget _buildEndpointSection(ThemeData theme) {
     final ResolvedEndpoint? resolved = _resolved;
     final String? error = _endpointError;
@@ -980,18 +995,20 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
         const SizedBox(height: 16),
-        Text('pin（最多 $kMaxPins 条，64 位 hex）', style: theme.textTheme.titleSmall),
+        Text('签发 CA 的 SPKI（可选，最多 $kMaxPins 条，64 位 hex）',
+            style: theme.textTheme.titleSmall),
         const SizedBox(height: 4),
         Text(
-          '留空 = 继承配置层（推荐）。只有手改了才写进用户层——否则运维轮换 pin 时会被这条过期值压住。\n'
-          '$kMaxPins 是**容量上限**（与服务端 pin.go 的 MaxPins 同值）：证书轮换时新旧 pin 并存用得上，'
-          '不是要求填满 $kMaxPins 条。',
+          '留空 = 不固定服务器身份（推荐）：首次连接会按 TOFU 记下对端证书指纹，之后指纹变了会提示。'
+          '填了就是显式固定——证书换了必须在这里一起改，否则连接被拒。\n'
+          '留空时**继承配置层**；只有手改了才写进用户层，否则运维轮换 pin 时会被这条过期值压住。'
+          '$kMaxPins 是容量上限（与服务端 pin.go 的 MaxPins 同值）：证书轮换时新旧 pin 并存用得上。',
           style: theme.textTheme.bodySmall,
         ),
         if (_draft.effectivePins.isEmpty) ...<Widget>[
           const SizedBox(height: 6),
           Text(
-            '当前生效：0 条 pin —— 身份尚未配置，连不上（连接会明确报错，不会退回明文）。',
+            '当前生效：0 条 pin —— 不固定身份，首次连接按 TOFU 记下对端证书指纹。',
             key: const Key('settingsPinsEmptyNotice'),
             style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
           ),
@@ -1280,7 +1297,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     key: const Key('settingsSignalingPinField'),
                     controller: _signalingPin,
                     decoration: const InputDecoration(
-                      labelText: '信令 CA pin（64 位 hex，留空 = 不挂信令）',
+                      labelText: '签发 CA 的 SPKI（可选；留空 = 不挂信令）',
                       border: OutlineInputBorder(),
                     ),
                   ),

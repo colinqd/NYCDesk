@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../native/desktop_native.dart';
+import '../connect/connect_string.dart';
 import 'pairing_gateway.dart';
 
 /// 连接页状态机（任务卡口径）：idle → connecting → connected / failed。
@@ -108,6 +109,18 @@ class PairingController extends ChangeNotifier {
   /// 会话页选屏入口（v1.12 多屏）。只转发，不碰 FFI。
   int selectDisplay(int displayId) => (_activeGateway ?? gateway).selectDisplay(displayId);
 
+  /// 一次设好目标三件：连接串解析出来的地址与码、以及自动连接（NYCDESK_AUTOCONNECT）都给这一个入口。
+  /// 分开调三个 update 会各自 notify 一次，表单在中间态可能闪一次"缺少主机"。
+  void setTarget({required String host, required String port, required String code}) {
+    _host = host;
+    _port = port;
+    _code = code;
+    _hostError = null;
+    _portError = null;
+    _codeError = null;
+    notifyListeners();
+  }
+
   void updateHost(String value) {
     _host = value;
     _hostError = null;
@@ -169,27 +182,31 @@ class PairingController extends ChangeNotifier {
     return null;
   }
 
+  /// 配对码判定**只依赖** [normalizePairCode]：连接页与网关必须看到同一份规范化结果，
+  /// 否则会出现"界面接受了、网关按旧规则又拒绝"或者"大小写不同的码被当成两回事"。
   static String? validateCode(String value) {
-    final String text = value.trim();
-    if (text.isEmpty) {
-      return '请输入 6 位配对码';
+    try {
+      normalizePairCode(value);
+      return null;
+    } on ConnectInputError catch (error) {
+      return error.message;
     }
-    if (!RegExp(r'^\d{6}$').hasMatch(text)) {
-      return '配对码必须是 6 位数字';
-    }
-    return null;
   }
 
-  /// 校验配对码，允许空值（空 = 不启用 SRP）。
+  /// 本次要发给网关的配对码（规范化后的形态）；null = 不合法。
   ///
   /// 空值合法这条**只对自动连接开放**：手动输入时让人轻易留空，会得到一次必然
   /// 失败的连接（对端要求配对码）或一次静默的免认证连接（对端不要求），两种都
   /// 不是用户想要的。详见 [allowEmptyCode]。
-  String? _validateCodeForRun() {
+  String? _codeForRun() {
     if (_allowEmptyCode && _code.trim().isEmpty) {
+      return '';
+    }
+    try {
+      return normalizePairCode(_code);
+    } on ConnectInputError {
       return null;
     }
-    return validateCode(_code);
   }
 
   Future<void> submit() => _run(gateway);
@@ -252,8 +269,9 @@ class PairingController extends ChangeNotifier {
     _errorWire = null;
     _hostError = validateHost(_host);
     _portError = validatePort(_port);
-    _codeError = _validateCodeForRun();
-    if (_hostError != null || _portError != null || _codeError != null) {
+    final String? code = _codeForRun();
+    _codeError = code == null ? validateCode(_code) : null;
+    if (_hostError != null || _portError != null || code == null) {
       _phase = PairingPhase.idle;
       notifyListeners();
       return;
@@ -268,7 +286,8 @@ class PairingController extends ChangeNotifier {
     final PairingRequest request = PairingRequest(
       host: _host.trim(),
       port: int.parse(_port.trim()),
-      code: _code.trim(),
+      // 规范化后的码：`abcd-1234` 与 `ABCD 1234` 发给对端的是同一个 `ABCD1234`。
+      code: code,
       sessionPins: _sessionPins,
       sessionPinSourceLabel: _sessionPinSourceLabel,
     );

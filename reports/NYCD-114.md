@@ -1,6 +1,6 @@
 # NYCD-114：帧管线真优化 —— GPU 缩放 + GDI 只读裁剪矩形
 
-分支 `perf/gpu-scale-wgc`，base `12b03d56`，已 `git merge main`（`7d5e3cde`）到 head `45cc7238`。
+分支 `perf/gpu-scale-wgc`，base `12b03d56`；已两次 `git merge main`（`7d5e3cde` → 再 `0b28e509`，NYCD-117）对齐基线。
 本文件同时放在仓库 `reports/NYCD-114.md` 与 `~/.capy/drive/captain-captain/reports/NYCD-114.md`。
 
 ## Outcome
@@ -158,7 +158,7 @@ WGC 的 1:1 裁剪同口径：`crop-wgc-drag` Σ **8.02 / 7.90 / 8.02**，周期
 | MSVC `/W4 /WX` 全量（合并 main 后） | **零告警**（`build/win_media/build.log`） |
 | MSVC `ctest --test-dir build/win_media` | **26/27**。唯一红：`session_control_win` → `FAIL line 115: last_locked.load() == 0`。用例前提是「跑用例的人正坐在这台机器前」，此刻会话报锁屏（显示器进入 Modern Standby 息屏，同一进程里 WGC 也拿不到 DWM 帧）。该用例与 `session_control_win.cpp` 在本分支上相对 main **零差异**（`git diff main --stat` 为空），且今天 09:44 同一份代码 27/27 通过、中间只隔了息屏。**判为环境红，不是回归**（未用「改断言」的方式弄绿） |
 | MinGW `ctest`（合并 main 后） | **63/63 Passed**（36s；`build/ci/common-mingw-debug`） |
-| `python tools/ci/runall.py` | **10/10 PASS**；dup `ratio=0.013902 tokens=14074/1012398 cap=15186 headroom=1112 blocks=10 input_digest=65afcd56…`（headroom 1112，绿色但已接近黄色线 200 的三倍余量，下一批新测试仍要先抽夹具） |
+| `python tools/ci/runall.py`（合并 `0b28e509` 后） | **10/10 PASS**；dup `ratio=0.014455 tokens=14764/1021354 cap=15320 headroom=556 blocks=10 input_digest=b337c413…`（headroom 556，绿但已是黄色线 200 的 2.8 倍余量，下一批新测试仍要先抽夹具，别靠抬 cap） |
 | `runall.py --selftest` | **44/44 DETECTED -> OK**（CREW 里统计数已从 36→44） |
 | `python protocol/codegen/gen.py --check` | `12 file(s) up to date (schema_rev=22, messages=49, errors=31)` |
 
