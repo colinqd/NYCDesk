@@ -52,13 +52,14 @@
 - 影响：
   1. 交互会话里，用户**按住**左键拖拽但手停 3 秒（拖滚动条、拖窗口边缘、按住 Shift 框选
      不动鼠标），远端就会收到 `ReleaseAll`，抓取断掉。用户感知是"拖到一半掉下来了"。
-  2. 只看不操作的会话（viewer-only）：客户端→宿主方向从没有流量，第 3 秒就把唯一那次
-     `release_all` 配额吃掉。
+  2. 这个闩锁**几乎每个会话都会被提前吃掉**：`last_rx_ms_` 里没有条目就不会判超时，所以
+     用户点一下（建立条目）之后静止 3 秒就触发一次 `ReleaseAll`（此刻没按键，所以看不出
+     异常），配额就此用掉——之后真正的会话终点那次释放不再发生。
   3. 之后用户开始用键鼠，会话以 Bye 正常结束 → `release_all` 变成 no-op → **此刻按下的键
      留在被控机上不抬起**。这正是 COL-86 那台"连续 aaaa…"的入口形态，只是触发条件换成
      了"先静默过一次"。
 - 修法（能删就删，不新增开关）。**改动只在 `host_runner.cpp` 这一侧**：
-  `PeerSession` 继续如实上报 `SilentTimeout`（`peer_session_test.cpp:618` 那条
+  `PeerSession` 继续如实上报 `SilentTimeout`（`peer_session_test.cpp:619` 那条
   `peer_media_silent_direction_releases_after_activity` 是有效契约，不动它）。
   - `SetReleaseHandler` 的判据从"任何 cause 都放键"收窄为
     `Bye / PeerError / ChannelClosed / LocalClose`；`SilentTimeout` 只记一行日志。
