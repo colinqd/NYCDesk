@@ -1,0 +1,50 @@
+kind	settings	rows
+[bitblt-drag] gdi_bitblt size=1920x1080 samples=150 srccopy_p50_ms=14.39 srccopy_p95_ms=18.11 captureblt_p50_ms=14.26 captureblt_p95_ms=18.34
+[scale-split] gdi_scale src=dib mode=halftone samples=150 p50_ms=9.59 p95_ms=21.21
+[scale-split] gdi_scale src=heap mode=halftone samples=150 p50_ms=9.11 p95_ms=21.29
+[scale-split] gdi_scale src=dib mode=coloroncolor samples=150 p50_ms=0.34 p95_ms=0.66
+[scale-split] gdi_scale src=heap mode=coloroncolor samples=150 p50_ms=0.32 p95_ms=0.57
+[probe-gdi-drag-like-host-text-protect] frame_pipeline level=gdi motion=drag src=1920x1080 dst=1080x606 scale=1 like_host=1 text_protect=1 encode=1 send=1 paced=0 frames=150
+[probe-gdi-drag-like-host-text-protect] stage_p50_ms capture=16.40 scale=15.11 change=0.18 text=2.43 encode=2.44 send=0.09 sum=36.66 -> ceiling=27.3 fps
+[probe-gdi-drag-like-host-text-protect] stage_p95_ms capture=22.67 scale=22.71 change=0.26 text=2.96 encode=2.94 send=0.16
+[probe-gdi-drag-like-host-text-protect] period p50_ms=40.45 p95_ms=43.56 timeouts=0 packets=150 bytes=785270 keyframes=5
+probe	probe-gdi-drag-like-host-text-protect rc=0
+[probe-gdi-drag-like-host-text-protect-paced] frame_pipeline level=gdi motion=drag src=1920x1080 dst=1080x606 scale=1 like_host=1 text_protect=1 encode=1 send=1 paced=1 frames=150
+[probe-gdi-drag-like-host-text-protect-paced] stage_p50_ms capture=17.25 scale=15.14 change=0.19 text=2.48 encode=2.78 send=0.13 sum=37.97 -> ceiling=26.3 fps
+[probe-gdi-drag-like-host-text-protect-paced] stage_p95_ms capture=22.60 scale=21.36 change=0.50 text=3.27 encode=3.75 send=0.20
+[probe-gdi-drag-like-host-text-protect-paced] period p50_ms=39.18 p95_ms=48.61 timeouts=0 packets=150 bytes=776101 keyframes=5
+probe	probe-gdi-drag-like-host-text-protect-paced rc=0
+[probe-gdi-local-like-host-text-protect] frame_pipeline level=gdi motion=local src=1920x1080 dst=1080x606 scale=1 like_host=1 text_protect=1 encode=1 send=1 paced=0 frames=150
+[probe-gdi-local-like-host-text-protect] stage_p50_ms capture=18.55 scale=13.70 change=0.19 text=2.44 encode=2.67 send=0.13 sum=37.68 -> ceiling=26.5 fps
+[probe-gdi-local-like-host-text-protect] stage_p95_ms capture=23.19 scale=20.39 change=0.35 text=2.85 encode=3.36 send=0.19
+[probe-gdi-local-like-host-text-protect] period p50_ms=38.17 p95_ms=47.35 timeouts=0 packets=150 bytes=563208 keyframes=5
+probe	probe-gdi-local-like-host-text-protect rc=0
+[probe-gdi-local-like-host-text-protect-paced] frame_pipeline level=gdi motion=local src=1920x1080 dst=1080x606 scale=1 like_host=1 text_protect=1 encode=1 send=1 paced=1 frames=150
+[probe-gdi-local-like-host-text-protect-paced] stage_p50_ms capture=18.22 scale=13.36 change=0.18 text=2.43 encode=2.59 send=0.12 sum=36.89 -> ceiling=27.1 fps
+[probe-gdi-local-like-host-text-protect-paced] stage_p95_ms capture=22.67 scale=20.44 change=0.35 text=2.80 encode=3.43 send=0.19
+[probe-gdi-local-like-host-text-protect-paced] period p50_ms=37.06 p95_ms=46.01 timeouts=0 packets=150 bytes=560229 keyframes=5
+probe	probe-gdi-local-like-host-text-protect-paced rc=0
+[probe-wgc-display-drag-like-host-text-protect] frame_pipeline level=wgc-display motion=drag src=1920x1080 dst=1080x606 scale=1 like_host=1 text_protect=1 encode=1 send=1 paced=0 frames=150
+[probe-wgc-display-drag-like-host-text-protect] stage_p50_ms capture=5.11 scale=18.91 change=0.22 text=2.52 encode=2.65 send=0.10 sum=29.51 -> ceiling=33.9 fps
+[probe-wgc-display-drag-like-host-text-protect] stage_p95_ms capture=27.23 scale=22.17 change=0.60 text=3.47 encode=3.74 send=0.23
+[probe-wgc-display-drag-like-host-text-protect] period p50_ms=30.36 p95_ms=48.46 timeouts=1 packets=150 bytes=785297 keyframes=5
+probe	probe-wgc-display-drag-like-host-text-protect rc=0
+[probe-wgc-display-drag-like-host-text-protect-paced] frame_pipeline level=wgc-display motion=drag src=1920x1080 dst=1080x606 scale=1 like_host=1 text_protect=1 encode=1 send=1 paced=1 frames=150
+[probe-wgc-display-drag-like-host-text-protect-paced] stage_p50_ms capture=3.76 scale=17.68 change=0.18 text=2.40 encode=2.49 send=0.09 sum=26.60 -> ceiling=37.6 fps
+[probe-wgc-display-drag-like-host-text-protect-paced] stage_p95_ms capture=14.42 scale=21.70 change=0.36 text=2.96 encode=3.46 send=0.18
+[probe-wgc-display-drag-like-host-text-protect-paced] period p50_ms=33.03 p95_ms=40.52 timeouts=0 packets=150 bytes=777380 keyframes=5
+probe	probe-wgc-display-drag-like-host-text-protect-paced rc=0
+[probe-wgc-display-local-like-host-text-protect] frame_pipeline level=wgc-display motion=local src=1920x1080 dst=1080x606 scale=1 like_host=1 text_protect=1 encode=1 send=1 paced=0 frames=150
+[probe-wgc-display-local-like-host-text-protect] stage_p50_ms capture=4.78 scale=19.69 change=0.21 text=2.62 encode=2.27 send=0.08 sum=29.65 -> ceiling=33.7 fps
+[probe-wgc-display-local-like-host-text-protect] stage_p95_ms capture=25.27 scale=23.18 change=0.33 text=3.27 encode=3.09 send=0.13
+[probe-wgc-display-local-like-host-text-protect] period p50_ms=30.41 p95_ms=51.38 timeouts=3 packets=150 bytes=676870 keyframes=5
+probe	probe-wgc-display-local-like-host-text-protect rc=0
+[probe-wgc-display-local-like-host-text-protect-paced] frame_pipeline level=wgc-display motion=local src=1920x1080 dst=1080x606 scale=1 like_host=1 text_protect=1 encode=1 send=1 paced=1 frames=150
+[probe-wgc-display-local-like-host-text-protect-paced] stage_p50_ms capture=15.12 scale=18.17 change=0.17 text=2.50 encode=2.32 send=0.09 sum=38.37 -> ceiling=26.1 fps
+[probe-wgc-display-local-like-host-text-protect-paced] stage_p95_ms capture=30.48 scale=23.01 change=0.29 text=3.00 encode=3.07 send=0.17
+[probe-wgc-display-local-like-host-text-protect-paced] period p50_ms=41.88 p95_ms=52.20 timeouts=3 packets=150 bytes=628003 keyframes=5
+probe	probe-wgc-display-local-like-host-text-protect-paced rc=0
+[session-gdi-drag] FAIL: 宿主没打印 port/spki_pin（见 /c/Users/DHL/.capy/worktrees/jam_01M8X9BG4C3VHJXE62GFG1WMR7/repo/reports/evidence/frame-pipeline/20261203-152455/session-gdi-drag.host.out）
+[session-gdi-local] FAIL: 宿主没打印 port/spki_pin（见 /c/Users/DHL/.capy/worktrees/jam_01M8X9BG4C3VHJXE62GFG1WMR7/repo/reports/evidence/frame-pipeline/20261203-152455/session-gdi-local.host.out）
+[session-wgc-display-drag] FAIL: 宿主没打印 port/spki_pin（见 /c/Users/DHL/.capy/worktrees/jam_01M8X9BG4C3VHJXE62GFG1WMR7/repo/reports/evidence/frame-pipeline/20261203-152455/session-wgc-display-drag.host.out）
+[session-wgc-display-local] FAIL: 宿主没打印 port/spki_pin（见 /c/Users/DHL/.capy/worktrees/jam_01M8X9BG4C3VHJXE62GFG1WMR7/repo/reports/evidence/frame-pipeline/20261203-152455/session-wgc-display-local.host.out）
