@@ -16,11 +16,35 @@
 #       -AllowRealInjection -HostIp 192.168.110.228
 #
 # 安全：真实注入会移动鼠标、点击、打字。脚本拒绝在没有 -AllowRealInjection 的情况下运行。
+#
+# 三轮结构（为什么不再是一轮量到底）：
+#   1) 几何轮（fps=2）：只为拿控件位置，fps 不是判据；
+#   2) 测量轮：**不传 --capture**，走产品自己的捕获阶梯（wgc → dxgi → wgc_window → gdi），
+#      真注入跑全部用例 + 稳态帧率；
+#   3) 显式 GDI 轮：`--capture gdi`（capture_forced=1，只试一级、失败不降级），
+#      只量稳态帧率 —— 覆盖「WGC 不可用时的兜底路径」。
+#   两轮的帧率**分开报**，不取优、不平均：它们是两条后端路径的两种能力。
+#   每条判据行都带 capture_level / fps_target / adaptive_level —— 「这次跑的是哪个后端、
+#   帧率上限是不是被自适应自己按住了」必须写在数字旁边，不能回头去翻日志猜。
 param(
     [switch]$AllowRealInjection,
     [string]$HostIp = "192.168.110.228",
     [int]$Fps = 30,
     [int]$GeometryFps = 2,
+    # 稳态运动激励：`input swipe` 的 duration 就是**连续运动**时长，期间不抬手、不复位，
+    # 静止检测不会插进来。旧写法是 4 次 300ms 短拖、每次之间约 2s 抬手 + 复位 ——
+    # 2026-12-03 真机那轮 9 个 video_live 窗口**没有一个干净**，于是「取最大值」成了
+    # 唯一还给得出数字的口径。一次拖 250 pad px（≈445 桌面 px）保证整窗平移够快，
+    # 慢到静止检测看不见的拖等同于没动。
+    [int]$SteadyDrags = 5,
+    [int]$SteadyDragMs = 2000,
+    [int]$SteadyDragPadPx = 250,
+    # 帧率判据：下限**不动**（15 fps，它就是自适应阶梯的第二档 30→15→10），
+    # 只把口径从「所有采样里的最大值」换成「稳态窗口的中位数 + p95 帧间隔」。
+    # 判定逻辑与离线重算共用 tools/test/e2e/video_fps_stats.ps1。
+    [double]$FpsFloor = 15,
+    [double]$FpsP95CapMs = 0,          # 0 = 按下限推导：1000/15 ≈ 66.7 ms
+    [int]$MinSteadyWindows = 6,
     # 证据目录默认落在仓库内（build/e2e/…）：受控目标窗口由**子进程自己写**状态文件，
     # 而本机沙箱不允许子进程写工作区之外的路径（%TEMP% 会被拒："无法写日志"）。
     [string]$WorkDir = "",
@@ -34,6 +58,16 @@ $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $script:checks = New-Object System.Collections.ArrayList
 
+# 帧率的解析与判定只写一份：在线这一轮用它，拿日志离线重算也用它。
+# 两处若各写一份，出现分歧时谁也说服不了谁 —— 这正是旧判据「取最大值」藏了半年的土壤。
+. (Join-Path $PSScriptRoot "video_fps_stats.ps1")
+
+# 当前轮的宿主日志。每条判据行都要在**当时**带上「哪个后端、自适应哪一档」，
+# 不能等汇总时再回头看：那时三轮的日志已经混在一起，说清"哪一轮"的成本比当时打一行高得多。
+$script:activeHostLog = $null
+# 逐轮的捕获事实与帧率统计，落进 summary.json 的 rounds 字段。
+$script:rounds = New-Object System.Collections.ArrayList
+
 # 本机环境里同时存在 `HTTPS_PROXY` 与 `https_proxy`（Windows 的变量名不区分大小写，
 # 但两个键在进程环境块里各占一份）。`Start-Process` 组装子进程环境时把两者塞进同一个
 # 字典，抛 `已添加项。字典中的关键字:"HTTPS_PROXY"` —— 与被测代码无关，是宿主环境问题，
@@ -42,10 +76,45 @@ foreach ($proxyName in @("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")) 
     [Environment]::SetEnvironmentVariable($proxyName, $null, "Process")
 }
 
+# 「这次跑的是哪个后端」不再靠猜：host 自己打 `host_state capture_level=… capture_degraded=…`。
+# capture_degraded=1 表示阶梯已经降过级 —— 那是运行时事实而不是缺陷，但必须可见：
+# 悄悄降级之后拿 GDI 的数字去说「WGC 行不行」，正是这轮要修的病。
+function Get-CaptureFacts([string]$logPath) {
+    $facts = [pscustomobject]@{
+        CaptureLevel = "unknown"; CaptureDegraded = "unknown"; Encoder = "unknown"
+        FpsTarget = 0; HasLive = $false
+    }
+    if ([string]::IsNullOrWhiteSpace($logPath) -or -not (Test-Path $logPath)) { return $facts }
+    $state = Select-String -Path $logPath -Pattern '^host_state capture_level=(\S+) capture_degraded=(\d+) encoder=(\S+)' |
+        Select-Object -Last 1
+    if ($state) {
+        $facts.CaptureLevel = $state.Matches[0].Groups[1].Value
+        $facts.CaptureDegraded = [int]$state.Matches[0].Groups[2].Value
+        $facts.Encoder = $state.Matches[0].Groups[3].Value
+    }
+    $live = Select-String -Path $logPath -Pattern '^video_live fps=[\d.]+ kbps=[\d.]+ target_kbps=\d+ fps_target=(\d+)' |
+        Select-Object -Last 1
+    if ($live) {
+        $facts.FpsTarget = [int]$live.Matches[0].Groups[1].Value
+        $facts.HasLive = $true
+    }
+    return $facts
+}
+
+function Format-CaptureFacts($facts) {
+    $level = if ($facts.HasLive) { Format-AdaptiveFpsLevel -FpsTarget $facts.FpsTarget } else { "n/a" }
+    return ("capture_level={0} capture_degraded={1} encoder={2} fps_target={3} adaptive_level={4}" -f `
+            $facts.CaptureLevel, $facts.CaptureDegraded, $facts.Encoder,
+            $(if ($facts.HasLive) { $facts.FpsTarget } else { "n/a（还没出现 video_live）" }), $level)
+}
+
 function Add-Check([string]$name, [bool]$ok, [string]$detail) {
-    [void]$script:checks.Add([pscustomobject]@{ check = $name; ok = $ok; detail = $detail })
+    # 每条判据都拖一条「这一轮的后端与自适应档位」：注入判据、时延判据、帧率判据全都受后端影响，
+    # 只给数字不给上下文，读的人还得回去翻日志才知道是哪条路径跑出来的。
+    $full = "$detail · " + (Format-CaptureFacts (Get-CaptureFacts $script:activeHostLog))
+    [void]$script:checks.Add([pscustomobject]@{ check = $name; ok = $ok; detail = $full })
     $tag = if ($ok) { "PASS" } else { "FAIL" }
-    Write-Output ("[{0}] {1} — {2}" -f $tag, $name, $detail)
+    Write-Output ("[{0}] {1} — {2}" -f $tag, $name, $full)
 }
 
 if (-not $AllowRealInjection) {
@@ -124,10 +193,17 @@ function Invoke-Adb([string[]]$argv) {
     }
 }
 
-function Stop-Stale {
-    Get-Process nycdesk_host, win32_target -ErrorAction SilentlyContinue | Stop-Process -Force
+# 只收宿主与 App，**不动受控目标窗口**：第三轮（显式 GDI）要复用同一个窗口做运动激励，
+# 重新拉起会让窗口回到 0,0 之外的状态，帧率激励就换了个对象。
+function Stop-Host {
+    Get-Process nycdesk_host -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep -Milliseconds 300
     Invoke-Adb @("shell", "am", "force-stop", "com.nycdesk.app") | Out-Null
+}
+
+function Stop-Stale {
+    Get-Process win32_target -ErrorAction SilentlyContinue | Stop-Process -Force
+    Stop-Host
 }
 
 function Start-SignalingIfNeeded {
@@ -151,14 +227,13 @@ function Start-SignalingIfNeeded {
     return $proc
 }
 
-function Start-Host([int]$fps, [string]$tag) {
+function Start-Host([int]$fps, [string]$tag, [string]$capture = "") {
     $log = Join-Path $WorkDir "host-$tag.log"
     if (Test-Path $log) { Remove-Item $log -Force }
     $args = @(
         "--listen", "0.0.0.0:$HostPort",
         "--via-signaling", "127.0.0.1:$SignalPort",
         "--tls-pin", $Pin,
-        "--capture", "gdi",
         "--video",
         "--fps", "$fps",
         "--frames", "0",
@@ -175,6 +250,15 @@ function Start-Host([int]$fps, [string]$tag) {
         # 走明文：不静默、不假装加密。壳接上 TLS 后改成 --peer-tls-pin。
         "--insecure-plaintext", "--allow-unauthenticated"
     )
+    # 捕获后端**默认不传**：不传 `--capture` 时宿主走产品自己的阶梯
+    # （Windows：wgc → dxgi → wgc_window → gdi，native/host/main.cpp:242），与桌面壳被控模式
+    # 的行为一致。旧版这里写死 `--capture gdi`，而 `--capture` 会把 capture_forced 置真
+    # （main.cpp:752），阶梯只剩一级、初始化失败也不降级（host_runner.cpp:542）——
+    # 于是每轮量的都是「WGC 被策略禁用时才用」的兜底路径，产品默认那条从来没进过验收
+    # （2026-12-03 之前所有 e2e 日志里 capture_level 一律是 gdi，没有一条是 wgc）。
+    if (-not [string]::IsNullOrWhiteSpace($capture)) {
+        $args += @("--capture", $capture)
+    }
     # 注入闸门是**两道**（docs/test-injection-gate.md）：宿主 CLI 的 --allow-input（上面已给）
     # 加上平台层 WinInput::Send() 对进程环境 NYCDESK_ALLOW_INJECT=1 的判定。桌面壳走被控模式时
     # 由 controlled_host.dart 两样一起给，这里等价地给一份，缺一道的表现是 input_rx 一条不少、
@@ -196,8 +280,63 @@ function Start-Host([int]$fps, [string]$tag) {
         }
     }
     if (-not $code) { Write-Error "host 没打印配对码，见 $log" ; exit 1 }
-    Write-Host "host: pid=$($proc.Id) fps=$fps pair_code=$code log=$log"
-    return [pscustomobject]@{ Process = $proc; Log = $log; PairCode = $code }
+    $captureLabel = if ([string]::IsNullOrWhiteSpace($capture)) { "<产品默认阶梯>" } else { $capture }
+    Write-Host "host: pid=$($proc.Id) fps=$fps capture=$captureLabel pair_code=$code log=$log"
+    return [pscustomobject]@{ Process = $proc; Log = $log; PairCode = $code; Args = @($args) }
+}
+
+# 一轮结束时的帧率判据 + 该轮的捕获事实。两轮（默认阶梯 / 显式 GDI）各调一次，
+# **各出一条判据**：它们是两条后端路径的两种能力，取优或平均等于什么都没说。
+# 注意它**不返回值**（记录进 $script:rounds）：判据行走 Add-Check 的 Write-Output，
+# 一旦调用处写成 `$x = Add-VideoRoundChecks …`，那几行判据就被吞进变量、屏幕上什么都看不到。
+function Add-VideoRoundChecks {
+    param([string]$tag, [string]$label, [string]$fpsCheckName)
+
+    $logPath = Join-Path $WorkDir "host-$tag.log"
+    $videoLine = Select-String -Path $logPath -Pattern "video_tx frames=(\d+) bytes=(\d+) keyframes=(\d+)" | Select-Object -Last 1
+    if (-not $videoLine) {
+        Add-Check $fpsCheckName $false "host 没打印 video_tx（见 $logPath）"
+        return
+    }
+    $frames = [int]$videoLine.Matches[0].Groups[1].Value
+    # 静止跳过数取 video_tx 行上的累计 `skipped=`。旧脚本按 `video_static skipped=N` 这个
+    # **不存在的前缀**解析（真机日志里是 `video_static leave skipped=291`），于是它永远打印
+    # 「静止跳过 0 帧」：合法的「一帧都没跳」与「什么都没解析到」在那种判据下不可区分。
+    $skippedMatch = [regex]::Match($videoLine.Line, "skipped=(\d+)")
+    $staticSkipped = if ($skippedMatch.Success) { [int]$skippedMatch.Groups[1].Value } else { "未解析到" }
+
+    $windows = @(Get-VideoLiveWindows -LogPath $logPath)
+    $verdict = Get-VideoFpsVerdict -Windows $windows -FloorFps $FpsFloor -P95CapMs $FpsP95CapMs `
+        -MinWindows $MinSteadyWindows -Label $label
+    $detail = ("{0}：{1} · 会话共 {2} 帧 / 静止跳过 {3} 帧（静止不发媒体，端到端均值不可用）" -f `
+            $label, $verdict.Detail, $frames, $staticSkipped)
+    Add-Check $fpsCheckName $verdict.Ok $detail
+
+    $facts = Get-CaptureFacts $logPath
+    $record = [pscustomobject]@{
+        round                = $label
+        log                  = $logPath
+        capture_level        = $facts.CaptureLevel
+        capture_degraded     = $facts.CaptureDegraded
+        encoder              = $facts.Encoder
+        fps_target_end       = $(if ($facts.HasLive) { $facts.FpsTarget } else { $null })
+        adaptive_level_end   = $(if ($facts.HasLive) { Format-AdaptiveFpsLevel -FpsTarget $facts.FpsTarget } else { "n/a" })
+        frames               = $frames
+        static_skipped       = $staticSkipped
+        steady_ok            = $verdict.Ok
+        steady_windows       = $verdict.SteadyCount
+        log_windows          = $verdict.WindowsTotal
+        warmup_excluded      = $verdict.WarmupOut
+        static_excluded      = $verdict.StaticOut
+        fps_median           = ConvertTo-ReportNumber $verdict.Stats.MedianFps
+        median_interval_ms   = ConvertTo-ReportNumber $verdict.Stats.MedianMs 1
+        p95_interval_ms      = ConvertTo-ReportNumber $verdict.Stats.P95Ms 1
+        fps_floor            = $FpsFloor
+        p95_cap_ms           = ConvertTo-ReportNumber $verdict.P95CapMs 1
+        min_steady_windows   = $MinSteadyWindows
+        reasons              = @($verdict.Reasons)
+    }
+    [void]$script:rounds.Add($record)
 }
 
 # 把本机 devcert 的身份按**产品自己的运维下发路径**交给 App：`filesDir/endpoint.json`。
@@ -544,6 +683,7 @@ Write-Output ""
 Write-Output "== 1) 几何探针（fps=$GeometryFps）=="
 Stop-Stale
 $hostGeo = Start-Host -fps $GeometryFps -tag "geometry"
+$script:activeHostLog = $hostGeo.Log
 Start-AppSession -code $hostGeo.PairCode
 if (-not (Wait-Session -hostPid $hostGeo.Process.Id -timeoutSec 25)) { Write-Error "几何轮：会话没建立（host 日志 $($hostGeo.Log)）"; exit 1 }
 Start-Sleep -Seconds 3
@@ -633,6 +773,7 @@ Stop-Stale
 Write-Output ""
 Write-Output "== 2) 真实注入测量轮（fps=$Fps）=="
 $hostRun = Start-Host -fps $Fps -tag "measure"
+$script:activeHostLog = $hostRun.Log
 $connectAt = Now-Ms
 Start-AppSession -code $hostRun.PairCode
 if (-not (Wait-Session -hostPid $hostRun.Process.Id -timeoutSec 25)) { Write-Error "测量轮：会话没建立（host 日志 $($hostRun.Log)）"; exit 1 }
@@ -910,26 +1051,32 @@ if ($rxType.Count -gt $rxBeforeType) {
 $finalState = Get-TargetState $targetState
 Add-Check "keyboard_typed_text" ($null -ne $typed) ("目标 EDIT 文本 = '" + $finalState.edit + "'（期望 $typedText）")
 
-# fps 判据要**画面真的在动**才成立：host 的「静止不发媒体」是产品行为（`video_static`），
-# 静止窗口里 `video_live fps` 量的是「有没有变化」而不是吞吐；而且静止还会让自适应把目标码率
-# 压到地板（`adaptive step=bitrate from=8000 to=400 reason=rate measured_kbps=25`），
-# 之后真动起来也被码率饿住。2026-12-03 实测：只移动光标（dirty 区只有 608x112）会被静止跳过
-# 吃干净，量到 6~8 fps；靠**拖窗口**（整块窗口位移，dirty 面积接近满屏）才拿得到 14.8。
-# 所以这里用本脚本自己的受控窗口做一段大位移运动当激励，每拖一次先复位位置再拖下一次。
-function Invoke-WindowDrag([int]$dx, [int]$dy) {
-    $fromNorm = ConvertTo-NormFromScreen 960 91 $screen.Width $screen.Height
-    $from = ConvertTo-PadPixel $content $fromNorm.X $fromNorm.Y
-    $toNorm = ConvertTo-NormFromScreen (960 + $dx) (91 + $dy) $screen.Width $screen.Height
-    $to = ConvertTo-PadPixel $content $toNorm.X $toNorm.Y
-    Invoke-LatchToggle $geometry
-    Invoke-Adb @("shell", "input", "swipe", "$($from.X)", "$($from.Y)", "$($to.X)", "$($to.Y)", "300") | Out-Null
-    Start-Sleep -Milliseconds 150
-    Invoke-LatchToggle $geometry
-    # 复位到 0,0 并置前：下一次拖动必须从一个确定的位置起步（窗口挪走后标题栏已经不在原处）。
-    Set-TargetForeground $hwnd
-    Start-Sleep -Milliseconds 350
+# 帧率判据要**画面真的在动**才成立：host 的「静止不发媒体」是产品行为（`video_static`），
+# 静止窗口里 `video_live fps` 量的是「有没有变化」而不是吞吐；静止还会让自适应把目标码率压到
+# 地板（`adaptive step=bitrate from=8000 to=400 reason=rate measured_kbps=25`），之后真动起来
+# 也被码率饿住。2026-12-03 实测：只移动光标（dirty 区只有 608x112）会被静止跳过吃干净，量到
+# 6~8 fps；拖窗口（整块位移、dirty 接近满屏）才拿得到 14.8。
+#
+# 但**短拖 + 抬手 + 复位**这条激励序列本身也是旧判据的一部分问题：每次拖 300ms，前后各有约 1s
+# 的抬手/点按/复位，于是每个 video_live 窗口里都夹着静止跳过 —— 真机 host-measure.log 的
+# 9 个窗口**没有一个干净**，稳态口径取不出样本，只有「取最大值」还能给出数字。
+# 现在一次 `input swipe` 走满 -SteadyDragMs，期间不抬手、不复位：这段里的窗口都是连续运动。
+function Invoke-SteadyMotion([int]$dragCount, [int]$dragMs, [int]$padPx) {
+    for ($i = 0; $i -lt $dragCount; $i++) {
+        $fromNorm = ConvertTo-NormFromScreen 960 91 $screen.Width $screen.Height
+        $from = ConvertTo-PadPixel $content $fromNorm.X $fromNorm.Y
+        # 位移在 pad 上给、在桌面上放大 1.78 倍：padPx=250 → 约 445 个桌面像素，够整窗平移。
+        $to = [pscustomobject]@{ X = $from.X + $padPx; Y = $from.Y + [int]($padPx / 4) }
+        Invoke-LatchToggle $geometry
+        Invoke-Adb @("shell", "input", "swipe", "$($from.X)", "$($from.Y)", "$($to.X)", "$($to.Y)", "$dragMs") | Out-Null
+        Start-Sleep -Milliseconds 120
+        Invoke-LatchToggle $geometry
+        # 复位到 0,0 并置前：下一次拖动必须从一个确定的位置起步（窗口挪走后标题栏已经不在原处）。
+        Set-TargetForeground $hwnd
+        Start-Sleep -Milliseconds 350
+    }
 }
-for ($i = 0; $i -lt 4; $i++) { Invoke-WindowDrag 180 120 }
+Invoke-SteadyMotion -dragCount $SteadyDrags -dragMs $SteadyDragMs -padPx $SteadyDragPadPx
 
 # ---- 端到端时延与帧率 ----
 $rxAll = Get-InputRx $hostRun.Log
@@ -950,29 +1097,28 @@ Write-Output ("会话时长（测量轮，连接成功→现在） = {0:N1} s" -
 # 断开：让 host 正常收尾并落盘 video_tx
 Invoke-Adb @("shell", "am", "force-stop", "com.nycdesk.app") | Out-Null
 Start-Sleep -Seconds 2
-$videoLine = Select-String -Path $hostRun.Log -Pattern "video_tx frames=(\d+) bytes=(\d+) keyframes=(\d+)" | Select-Object -Last 1
-if ($videoLine) {
-    $frames = [int]$videoLine.Matches[0].Groups[1].Value
-    # 判据用**实时段**的 fps（host 每 2 s 打一行 `video_live fps=… fps_target=…`），
-    # 不用「总帧数 / 会话时长」：静止画面下 host 会主动跳帧（`video_static skipped=…`，
-    # 这是产品行为「静止不发媒体」），端到端均值因此恒偏低，量到的不是编码能力。
-    # 下限取 15 fps：本机是 mf_software 1080p（GDI 抓屏 + 缩放是瓶颈，encoder_latency p95 4.3 ms
-    # 不是），实测实时段 19.8 fps；2026-11-27 真机口径是 31.1 fps。这里判的是「画面在流动」，
-    # 不是吞吐基准 —— 绝对数字照实打进证据。
-    $live = Select-String -Path $hostRun.Log -Pattern "video_live fps=([\d.]+).*fps_target=(\d+)"
-    $liveFps = 0.0
-    $targetFps = $Fps
-    foreach ($m in $live) {
-        $v = [double]$m.Matches[0].Groups[1].Value
-        if ($v -gt $liveFps) { $liveFps = $v }
-        $targetFps = [int]$m.Matches[0].Groups[2].Value
-    }
-    $staticLine = Select-String -Path $hostRun.Log -Pattern "video_static skipped=(\d+)" | Select-Object -Last 1
-    $staticSkipped = if ($staticLine) { $staticLine.Matches[0].Groups[1].Value } else { "0" }
-    Add-Check "video_fps" ($liveFps -ge 15) ("实时段 {0:N1} fps（目标 {1} fps，下限 15）· 会话共 {2} 帧 / {3:N1} s · 静止跳过 {4} 帧（静止不发媒体，均值不可用）" -f $liveFps, $targetFps, $frames, $sessionSeconds, $staticSkipped)
+# 帧率判据（默认阶梯轮）。旧写法在这里取所有 `video_live` 采样里的**最大值**、下限 15：
+# 一分钟里只要有一秒 29 就绿，而下限又恰好等于自适应阶梯的第二档（30→15→10），
+# 「贴着地板过」与「真的卡在 15」在日志里长得一模一样。现在换成「稳态窗口中位数 + p95 帧间隔」，
+# 判定逻辑在 tools/test/e2e/video_fps_stats.ps1（与离线重算共用同一份代码）。
+Add-VideoRoundChecks -tag "measure" -label "默认阶梯（产品默认，未传 --capture）" -fpsCheckName "video_fps_steady_default"
+# 「这一轮真的没钉死后端」是**脚本侧的事实**：日志里看不出来（capture_forced=0 与「WGC 初始化成功」
+# 在 host_state 上都表现为 capture_degraded=0）。所以判据同时看 argv 与 host 自报的级别 ——
+# 有人把 --capture gdi 加回默认轮，这条会立刻红。
+$captureForcedInDefault = @($hostRun.Args) -contains "--capture"
+$factsDefault = Get-CaptureFacts $hostRun.Log
+# 降级必须**在判据行里说出来**：capture_degraded=1 时这一轮量到的是兜底后端，帧率数字不能
+# 拿去代表产品默认的 WGC。本机实测（2026-12-03，agent 会话）：WGC 在 CreateForMonitor 拿
+# 0x80070005（E_ACCESSDENIED）、DXGI 拿 0x887A0004，阶梯一路降到 gdi —— 旧脚本写死
+# `--capture gdi` 时这条降级链在日志里完全看不见（capture_degraded=0）。
+$ladderNote = if ($factsDefault.CaptureDegraded -eq 1) {
+    "阶梯降级：这一轮量的是 {0}，不是首选 wgc —— 帧率只代表 {0}，不代表产品默认后端" -f $factsDefault.CaptureLevel
 } else {
-    Add-Check "video_fps" $false "host 没打印 video_tx（见 $($hostRun.Log)）"
+    "阶梯首选即生效（没有降级）"
 }
+Add-Check "capture_default_ladder" ((-not $captureForcedInDefault) -and ($factsDefault.CaptureLevel -in @("wgc", "dxgi", "wgc_window", "gdi"))) `
+    ("argv 未传 --capture；host 自报 capture_level={0} capture_degraded={1}（产品阶梯 wgc>dxgi>wgc_window>gdi；{2}）" -f `
+            $factsDefault.CaptureLevel, $factsDefault.CaptureDegraded, $ladderNote)
 
 $statsLine = Select-String -Path $hostRun.Log -Pattern "input_stats applied=(\d+) dropped_stale=(\d+) merged_moves=(\d+) rejected=(\d+) release_all=(\d+)" | Select-Object -Last 1
 if ($statsLine) {
@@ -982,13 +1128,59 @@ if ($statsLine) {
         $statsLine.Matches[0].Groups[5].Value)
 }
 
+# ---------------------------------------------------------------------------
+# 3) 显式 GDI 兜底轮：覆盖「WGC 不可用」时会走的那条路
+#
+# 为什么单独一轮而不是并进上一轮：产品默认是阶梯（首选 WGC），GDI 是兜底。两条后端的帧率
+# 不是同一个量，取优或平均都等于没测。这一轮只判后端身份与稳态帧率，不重复注入用例。
+# `--capture gdi` 会把 capture_forced 置真：只试这一级、失败不降级（host_runner.cpp:542），
+# 所以这一轮同时也在验「兜底路径本身还起得来」—— 它是产品在 WGC 不可用时唯一的退路。
+# ---------------------------------------------------------------------------
+Write-Output ""
+Write-Output "== 3) 显式 --capture gdi 兜底轮（fps=$Fps）=="
+Stop-Host
+$hostGdi = Start-Host -fps $Fps -tag "capture-gdi" -capture "gdi"
+$script:activeHostLog = $hostGdi.Log
+Start-AppSession -code $hostGdi.PairCode
+if (-not (Wait-Session -hostPid $hostGdi.Process.Id -timeoutSec 25)) {
+    Add-Check "video_fps_steady_gdi" $false ("GDI 轮会话没建立（host 日志 $($hostGdi.Log)）")
+} else {
+    # 会话建立后先静一下：首帧与编码器首次配置都落在这个窗口里，让它成为被剔除的 warmup。
+    Start-Sleep -Seconds 2
+    Set-TargetForeground $hwnd
+    Start-Sleep -Milliseconds 500
+    Invoke-SteadyMotion -dragCount $SteadyDrags -dragMs $SteadyDragMs -padPx $SteadyDragPadPx
+    Invoke-Adb @("shell", "am", "force-stop", "com.nycdesk.app") | Out-Null
+    Start-Sleep -Seconds 2
+    Add-VideoRoundChecks -tag "capture-gdi" -label "显式 --capture gdi（capture_forced=1，强制兜底）" -fpsCheckName "video_fps_steady_gdi"
+    $factsGdi = Get-CaptureFacts $hostGdi.Log
+    Add-Check "capture_gdi_forced" (($factsGdi.CaptureLevel -eq "gdi") -and ($factsGdi.CaptureDegraded -eq 0)) `
+        ("argv 显式 --capture gdi → capture_level={0} capture_degraded={1}（强制路径的语义是「只试这一级、失败不降级」）" -f `
+                $factsGdi.CaptureLevel, $factsGdi.CaptureDegraded)
+}
+
 # 收尾：只关本脚本起的进程
 if ($targetProc -and -not $targetProc.HasExited) { Stop-Process -Id $targetProc.Id -Force -ErrorAction SilentlyContinue }
 Get-Process nycdesk_host -ErrorAction SilentlyContinue | Stop-Process -Force
 if ($null -ne $signaling -and -not $signaling.HasExited) { Stop-Process -Id $signaling.Id -Force -ErrorAction SilentlyContinue }
 
-$summary = [pscustomobject]@{ checks = $script:checks }
-$summary | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $WorkDir "summary.json") -Encoding UTF8
+# summary 除逐条判据外，把**每一轮**的后端身份、自适应档位与帧率统计单列一份：
+# 判据行是一条结论，rounds 是这条结论的上下文（哪个后端、哪一档、多少个稳态窗口）。
+$summary = [pscustomobject]@{
+    checks   = $script:checks
+    rounds   = @($script:rounds)
+    criteria = [pscustomobject]@{
+        fps_floor          = $FpsFloor
+        fps_p95_cap_ms     = $(if ($FpsP95CapMs -gt 0) { $FpsP95CapMs } else { [math]::Round(1000.0 / $FpsFloor, 1) })
+        min_steady_windows = $MinSteadyWindows
+        steady_drags       = $SteadyDrags
+        steady_drag_ms     = $SteadyDragMs
+        steady_drag_pad_px = $SteadyDragPadPx
+        capture_default    = "<未传 --capture：产品阶梯>"
+        capture_gdi        = "--capture gdi"
+    }
+}
+$summary | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $WorkDir "summary.json") -Encoding UTF8
 Write-Output ""
 Write-Output "== 汇总（$WorkDir/summary.json）=="
 $failures = @($script:checks | Where-Object { -not $_.ok })

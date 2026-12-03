@@ -1,4 +1,4 @@
-# Android 主控 → Windows 被控：真实注入 E2E（可复现步骤）
+﻿# Android 主控 → Windows 被控：真实注入 E2E（可复现步骤）
 
 这份文档回答一个此前**没有证据**的问题：**在 Android 上点一下，Windows 上是不是真的发生了一次点击？**
 
@@ -25,7 +25,7 @@
 | 拖动 | 目标窗口矩形 `0,0,1920,1080 → 120,69,2040,1149`（位移 120,69） | PASS |
 | 键盘 | 目标 EDIT 文本 = `nycdesk42` | PASS |
 | 注入时延 | host 解码 → 目标窗口收到点击 | **1.49 ms** |
-| 帧率 | 目标 30 fps，实测 | **30.3 fps**（153 帧 / 5.0 s） |
+| 帧率 | 稳态窗口中位数 ≥ 15 fps 且 p95 帧间隔 ≤ 66.7 ms（2026-12-03 起，见 §3.1） | 见 §3.1；上表那次是旧口径（取最大值）的历史数字，不再作为判据 |
 
 一开始的四项全是红的，根因是 host 侧一处坐标字段读错（见 §7），修完才转绿 —— 这不是「跑个脚本就绿」。
 
@@ -89,12 +89,53 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/test/e2e/android_contr
     -AllowRealInjection -HostIp 192.168.110.228
 ```
 
-脚本分两轮，原因是**几何与帧率要分开取**：
+脚本分三轮，原因是**几何、默认后端、兜底后端要分开取**：
 
 1. **几何轮（fps=2）**：`uiautomator dump` 在 30fps 视频下必然 `could not get idle state`，
    所以先用 2fps 跑一轮，把采集板（按 `content-desc="输入采集板"`）、「按住左键」按钮的位置读出来。
    几何与帧率无关，读的就是同一份布局。
-2. **测量轮（fps=30）**：真注入跑四个用例 + 时延 + 帧率。
+2. **测量轮（fps=30，不传 `--capture`）**：走**产品自己的捕获阶梯**
+   （Windows：wgc → dxgi → wgc_window → gdi，`native/host/main.cpp:242`），真注入跑四个用例 + 时延 + 稳态帧率。
+3. **显式 GDI 轮（fps=30，`--capture gdi`）**：只量稳态帧率，覆盖「WGC 不可用时会走的那条兜底路」。
+   `--capture` 会把 `capture_forced` 置真（`main.cpp:752`），阶梯只剩一级、失败也不降级
+   （`host_runner.cpp:542`），所以这一轮同样在验兜底路径本身还起得来。
+
+**两轮的帧率分开报，不取优、不平均**：它们是两条后端路径的两种能力。判据名分别是
+`video_fps_steady_default` 与 `video_fps_steady_gdi`，两行都带 `capture_level=` / `fps_target=` /
+`adaptive_level=`。每一条判据行（含几何、注入、时延）都挂着这三个字段。
+
+> 为什么以前没发现：旧脚本第 161 行写死 `--capture gdi`，于是每轮量的都是「WGC 被策略禁用时才用」
+> 的兜底路径，而日志里 `capture_level=gdi capture_degraded=0` 与「主动选了 GDI」长得一模一样，
+> **阶梯降级在这条链路上完全不可见**。
+
+## 3.1 帧率判据（2026-12-03 改口径）
+
+```
+中位帧间隔 ≥ 下限 15 fps           —— 中位窗口（不是最好的那一秒）必须真的到 15
+p95 帧间隔 ≤ 上限 1000/15 ≈ 66.7ms —— 95% 的稳态窗口不许掉到下限以下
+稳态窗口 ≥ 6 个                     —— 样本不够直接判红，不许用 1 个窗口算出「p95」
+```
+
+- **下限不动**：15 fps 就是自适应阶梯的第二档（`adaptive_rate.cpp:8` 的 `kFpsLadder = {30,15,10}`）。
+  以前「贴着地板过」和「真的卡在 15」在日志里长得一样，现在判据行会同时打出
+  `fps_target=` 与 `adaptive_level=第N/3档`：是抓屏只能到 15，还是自适应把节拍按到了 15，一眼能分开。
+- **稳态窗口** = host 的 `video_live` 采样（每个 ≥1 s）；剔除第一个（建链/首帧）与**任何**出现过
+  静止跳过（`video_static enter/leave`）的窗口 —— 后者量的是「有没有在动」，不是吞吐。
+- **激励**：一次 `input swipe` 连续拖 `-SteadyDragMs`（默认 2000 ms）× `-SteadyDrags`（默认 5），
+  期间不抬手不复位。旧写法每次只拖 300 ms、中间约 2 s 抬手/复位，**每个窗口里都有静止跳过**：
+  真机 `host-measure.log` 的 9 个窗口无一干净，稳态口径取不出样本。
+- **离线重算 / 让它红**（同一份实现，`tools/test/e2e/video_fps_stats.ps1`）：
+
+```bash
+# 拿真机日志重算（与在线那一轮逐字同一份判定代码）
+powershell -NoProfile -File tools/test/e2e/video_fps_stats.ps1 -Log build/e2e/android-control/host-measure.log
+# 中位判据红：整段 14.9 fps
+powershell -NoProfile -File tools/test/e2e/video_fps_stats.ps1 -Samples 14.9,14.9,14.9,14.9,14.9,14.9
+# p95 判据红、中位仍绿：30 fps 里夹一个 5 fps 窗口
+powershell -NoProfile -File tools/test/e2e/video_fps_stats.ps1 -Samples 30,30,30,30,30,30,30,30,30,5
+# p95 判据红：逐帧「每三帧抖一次」
+powershell -NoProfile -File tools/test/e2e/video_fps_stats.ps1 -IntervalsMs 33.3,33.3,150,33.3,33.3,150,33.3,33.3,150,33.3,33.3,150
+```
 
 输出是一张 PASS/FAIL 表，同时把证据写到 `build/e2e/android-control/`（默认；可用 `-WorkDir` 改）：
 `host-measure.log`（含 `input_rx ... at_us=`）、`target-events.jsonl`（目标窗口逐事件）、
@@ -118,7 +159,8 @@ bin/signaling-windows.exe --listen "[::]:39000" \
 build/win_media/nycdesk_host.exe --listen 0.0.0.0:47777 \
   --via-signaling 127.0.0.1:39000 \
   --tls-pin 7a6707d8933ea52dd50cdce1429746d8fa1b354332caf4012341e2224faddc80 \
-  --capture gdi --video --fps 30 --frames 0 --echo-input --print-port --allow-unauthenticated
+  --video --fps 30 --frames 0 --echo-input --print-port --allow-unauthenticated
+# 不传 --capture = 产品阶梯（首选 WGC）。要复现兜底路径才加 `--capture gdi`。
 # → 打印 pair_code=xxxxxx
 
 # 3) 主控：intent 预填 host/port/code 自动连（省去手机上打字）
@@ -160,8 +202,9 @@ g++ -O2 -o build/win_media/.e2e/win32_target.exe tools/test/e2e/win32_target.cpp
 前缀计数的 E2E 脚本不受影响；同时补了 `fflush(stdout)`，否则重定向到文件时只有进程退出才落盘，
 联调看不到实时输入（`NYCD-16` 报告里的第 3 条建议）。
 
-帧率同理：会话时长取「连上 → 断开前」的墙钟，帧数取 host 退出时打印的 `video_tx frames=`，
-两者相除。方法写在脚本输出里，数字不修饰。
+帧率**不再**用「帧数 ÷ 会话时长」：静止不发媒体是产品行为（`video_static`），端到端均值恒偏低，
+量到的不是编码能力。现在取稳态窗口的中位数与 p95（见 §3.1），判定代码与离线重算共用
+`tools/test/e2e/video_fps_stats.ps1`；`video_tx` 里的 `skipped=` 只作旁证打进同一行。
 
 ---
 
