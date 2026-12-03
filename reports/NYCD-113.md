@@ -131,7 +131,8 @@ HALFTONE 是有意的质量选择（三倍下采样后文字还能认），所�
 ## PR
 
 不作 PR（用户 2026-11-26 明确暂不同步 GitHub）。改动都在本地分支
-`perf/capture-fullmotion-fps`（base `a086cf44`，head `dad2ff35`）：
+`perf/capture-fullmotion-fps`（base `a086cf44`；head 随文档提交变化，以
+`git -C D:/MyProg/NYCDesk log --oneline -1 perf/capture-fullmotion-fps` 为准）：
 
 | 文件 | 改动 |
 |---|---|
