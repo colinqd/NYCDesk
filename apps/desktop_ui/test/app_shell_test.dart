@@ -43,8 +43,8 @@ void main() {
     expectKey('navSettingsIcon');
     expectKey('navLogsIcon');
 
-    expectKey('pairingHostField');
-    expectKey('pairingCodeField');
+    expectKey('pairingConnectField');
+    expectKey('pairingServerSelect');
     // 嵌在壳里：不该再多出一条 AppBar 标题。
     expect(find.text('NYCDesk · 连接与配对'), findsNothing);
   });
@@ -101,6 +101,6 @@ void main() {
     await pumpShell(tester);
     expect(tester.takeException(), isNull);
     expectKey('shellNavRail');
-    expectKey('pairingHostField');
+    expectKey('pairingConnectField');
   });
 }

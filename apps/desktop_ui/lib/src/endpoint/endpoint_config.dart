@@ -29,7 +29,7 @@ String? pinEntryError(String value) {
     return '不能为空';
   }
   if (!kPinPattern.hasMatch(text)) {
-    return '必须是 64 位 hex（证书公钥 SPKI 的 SHA-256）';
+    return '必须是 64 位 hex（签发 CA 证书公钥 SPKI 的 SHA-256）';
   }
   return null;
 }

@@ -117,6 +117,7 @@ void main() {
     ValueChanged<DesktopSettings>? onSettingsChanged,
     VoidCallback? onEndpointChanged,
     Future<ManifestInspection> Function(String path)? inspectManifest,
+    bool expandAdvanced = true,
   }) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -132,6 +133,11 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
+    // 端点表单现在收在「高级」里（默认收起）：要碰主机/端口/pin 的用例先展开它。
+    if (expandAdvanced) {
+      await tester.tap(find.byKey(const Key('settingsEndpointAdvanced')));
+      await tester.pumpAndSettle();
+    }
   }
 
   Future<void> tapKey(WidgetTester tester, String key) async {
@@ -141,6 +147,21 @@ void main() {
     await tester.tap(finder);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('地址、端口、pin 默认收起在「高级」里；pin 的标签写「签发 CA 的 SPKI（可选）」',
+      (WidgetTester tester) async {
+    await pumpPage(tester, expandAdvanced: false);
+    // 默认路径是"粘贴连接串就完事"：这三个字段不该在第一屏出现。
+    expectNoKey('settingsHostField');
+    expectNoKey('settingsPortField');
+    expectNoKey('settingsPinField0');
+    expectKey('settingsEndpointAdvanced');
+
+    await tester.tap(find.byKey(const Key('settingsEndpointAdvanced')));
+    await tester.pumpAndSettle();
+    expectKey('settingsHostField');
+    expect(find.textContaining('签发 CA 的 SPKI（可选'), findsWidgets);
+  });
 
   testWidgets('初始状态：显示当前生效来源与配置层的地址', (WidgetTester tester) async {
     await pumpPage(tester);

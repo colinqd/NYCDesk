@@ -6,8 +6,7 @@ void main() {
   testWidgets('默认网关渲染连接页且不伪造成功', (WidgetTester tester) async {
     await tester.pumpWidget(const NycDeskApp());
 
-    expectKey('pairingHostField');
-    expectKey('pairingCodeField');
+    expectKey('pairingConnectField');
     expectNoKey('sessionShellPage');
   });
 }
