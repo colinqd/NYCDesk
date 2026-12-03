@@ -51,6 +51,10 @@ GATES: tuple[tuple[str, str], ...] = (
     # 这条门禁守两件事：每处显式声明都有理由（N+1 命名空间），以及 auth mode 审计行还在。
     ("authgate", "auth_gate.py"),
     ("metrics", "metrics.py"),
+    # 2026-12-03 第 10 道：阈值指纹守卫。它守的是上面九道的**输入**——
+    # 实测把 [dup] abs_cap_ratio 从 0.015 改成 0.02（一个字符），原本没有任何东西拦得住，
+    # 其余门禁照常 PASS。判据的信任根也要有东西看着。
+    ("rules_guard", "rules_guard.py"),
 )
 
 # --selftest 必须命中的夹具/场景（按门禁分组的反向断言汇总；条数以本元组为准，不另抄数字）
@@ -107,6 +111,9 @@ EXPECTED_FIXTURES: tuple[tuple[str, str], ...] = (
     # 少一种就说明「配置声明 / 命令行声明」有一环没扫到。
     ("authgate", "authgate_plain_host.cpp"),
     ("authgate", "authgate_flag_script.sh"),
+    # 2026-12-03 第 10 道门禁的两条自检：改一个字符必须被抓到；删掉锁文件本身也必须红。
+    ("rules_guard", "rules_guard_threshold_one_char"),
+    ("rules_guard", "rules_guard_lock_deleted"),
 )
 
 SELFTEST_GATES: tuple[str, ...] = (
@@ -117,6 +124,7 @@ SELFTEST_GATES: tuple[str, ...] = (
     "secret",
     "trustpin",
     "authgate",
+    "rules_guard",
 )
 
 
@@ -137,6 +145,18 @@ def _run_gate(name: str, script: str, root: Path, extra: list[str]) -> tuple[int
                     payload = None
                 break
     return result.returncode, payload, stdout, stderr
+
+
+def _short(item: dict) -> str:
+    was, now = item.get("was"), item.get("now")
+    return f"{_jwas(was)} -> {_jwas(now)}"
+
+
+def _jwas(value) -> str:
+    import json as _json
+
+    text = _json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return text if len(text) <= 40 else text[:39] + "…"
 
 
 def _summarise(name: str, payload: dict | None, stdout: str) -> str:
@@ -193,6 +213,26 @@ def _summarise(name: str, payload: dict | None, stdout: str) -> str:
             f"reuse={reuse_text} (min {payload.get('reuse_min')}) "
             f"dup={payload.get('dup_ratio')} platform_loc={payload.get('platform_loc')} "
             f"report={payload.get('report')}"
+        )
+    if name == "rules_guard":
+        changed = payload.get("changed") or []
+        added = payload.get("added") or []
+        removed = payload.get("removed") or []
+        no_why = payload.get("no_why") or []
+        first = None
+        if changed:
+            first = f"{changed[0]['file']} {changed[0]['key']} {_short(changed[0])}"
+        elif added:
+            first = f"{added[0]['file']} 新增 {added[0]['key']}"
+        elif removed:
+            first = f"{removed[0]['file']} 删除 {removed[0]['key']}"
+        elif no_why:
+            first = f"{no_why[0]['file']} {no_why[0]['key']} 无 why"
+        where = f" first={first}" if first else ""
+        missing = " 缺 rules.lock.json" if payload.get("missing_lock") else ""
+        return (
+            f"files={payload.get('files')} keys={payload.get('keys')} "
+            f"changed={len(changed)} added={len(added)} removed={len(removed)}{missing}{where}"
         )
     return "(unknown gate)"
 
