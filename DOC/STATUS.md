@@ -2,7 +2,7 @@
 status: current
 as_of: 2026-12-02
 owner: project-maintainer
-head_commit: 71482b5d
+head_commit: c70b0637
 scope: 全仓库「当前状态」的唯一入口；历史报告保留但不得冒充当前状态
 ---
 
