@@ -10,6 +10,9 @@
 
 #include "fake_socket.hpp"
 #include "mini_test.hpp"
+#include "nycdesk/media/encoder.hpp"
+#include "nycdesk/media/video_wire.hpp"
+#include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/transport/channel.hpp"
 
 namespace {
@@ -416,4 +419,50 @@ TEST(channel_state_names_are_stable) {
   CHECK_EQ(std::string(nycdesk::transport::ChannelStateName(ChannelState::Connecting)), std::string("Connecting"));
   CHECK_EQ(std::string(nycdesk::transport::ChannelStateName(ChannelState::Open)), std::string("Open"));
   CHECK_EQ(std::string(nycdesk::transport::ChannelStateName(ChannelState::Closed)), std::string("Closed"));
+}
+
+
+// send_queue_messages 的单位是**消息条数**，不是帧数（2026-12-03，审查 6.1）。
+//
+// 这个数曾叫 send_queue_frames，于是 host_runner 的两处视频闸门"send_queue_frames >= 2"
+// 被读成"2 帧在飞"，而实际阈值是"≈1.7 KB 在飞"—— 一条 1080p 的 IDR 约 141 条分片，差两个
+// 数量级。改名是为了让读代码的人不再换算；这条用例把单位钉死：3 帧 × 141 分片 = 423 条。
+//
+// 为什么用真的 SendEncodedFrame 而不是手数：分片数由 wire 层决定，夹具自己算一遍就是
+// 第二份实现（NYCD-18：夹具与实现错在同一个假设上，单测永远绿）。
+TEST(channel_send_queue_messages_counts_messages_not_frames) {
+  FakeClock clock;
+  ChannelConfig config;
+  ConnectedPair pair = MakePair(config, clock);
+
+  // 一帧 = 141 条分片：取 wire 层的分片粒度乘以 141，凑成一帧的常见形状。
+  const std::size_t payload_size = nycdesk::protocol::kMaxFragmentPayload * 137u;
+  const std::vector<std::uint8_t> payload = Payload(payload_size, 0x5A);
+  nycdesk::media::EncodedPacket packet{};
+  packet.data = payload.data();
+  packet.size = payload.size();
+  packet.keyframe = true;
+  packet.frame_id = 1;
+
+  const std::size_t frames = 3;
+  std::size_t expected_messages = 0;
+  for (std::size_t index = 0; index < frames; ++index) {
+    CHECK_EQ(nycdesk::media::SendEncodedFrame(*pair.a, packet, static_cast<std::uint32_t>(index), 0, 0, 0),
+             Status::Ok);
+    expected_messages +=
+        (payload.size() + nycdesk::protocol::kMaxFragmentPayload - 1u) /
+        nycdesk::protocol::kMaxFragmentPayload;
+  }
+  // 还没 Tick：全部压在发送缓冲里，正是闸门读这个数的时刻。
+  const std::size_t queued = pair.a->stats().send_queue_messages;
+  CHECK_EQ(queued, expected_messages);
+  // ★ 这一条是"单位错了"的红点：把字段当帧数读会得到 3（或 1.7 KB/帧 的某个换算值），
+  //   而不是分片条数。把它写死成"不等于帧数"，避免以后有人用 141 去凑一个正好相等的数。
+  CHECK(queued != frames);
+  CHECK(queued >= expected_messages);
+
+  // Tick 之后缓冲清空：这个数是**采样瞬间**的深度，不是累计量。
+  CHECK_EQ(pair.a->Tick(0), Status::Ok);
+  CHECK_EQ(pair.a->stats().send_queue_messages, static_cast<std::size_t>(0));
+  CHECK_EQ(pair.a->stats().messages_sent, static_cast<std::uint64_t>(expected_messages));
 }

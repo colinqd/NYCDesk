@@ -7,6 +7,8 @@
 #include "fake_socket.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/errors_gen.hpp"
+#include "nycdesk/json/json.hpp"
+#include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/peer_session.hpp"
 
@@ -302,6 +304,131 @@ TEST(peer_session_bare_code_message_is_still_bye) {
   CHECK_EQ(errors_reported, 0);
   CHECK_EQ(CountCause(session, ReleaseCause::Bye), static_cast<std::size_t>(2));
   CHECK_EQ(session.dropped_messages(), std::uint64_t{0});
+}
+
+// bye 是**正面**判据：带自由文本 reason 的未知消息不许把会话关掉（审查 3.1）。
+//
+// 老判据是「有 code 或 reason，且不是 error / keyframe_request」，于是 bye 成了所有未被
+// 前面分支认领的消息的归宿。已设计好的 session.cursor_fallback{baked, reason} 正是下一个
+// 形状：新端给老端发光标降级 → 老端直接 Closed + FireBoth(Bye) → "升级一端就断线"。
+//
+// 两条都要红过：
+//   ① 未知消息（带 reason）—— 改回负面判据时，这条必然红（会话被关）；
+//   ② 真 bye —— 把判据写成恒 false 时，这条必然红（会话不关）。
+TEST(peer_session_bye_is_positive_key_set_criterion) {
+  // 谓词层：三种"带自由文本 reason 的非 bye 消息"都不许是 bye（各自都有别的专有键）。
+  {
+    const char* const others[] = {
+        R"({"seq":3,"out_width":1280,"reason":"Geometry"})",          // viewport_ack
+        R"({"action":1,"running":true,"reason":"UserRequested"})",    // unlock_service_state
+        R"({"baked":true,"reason":"no_shapes"})",                     // cursor_fallback
+        R"({"fatal":false,"code":"CAPABILITY_UNSUPPORTED","message":"x"})",  // error
+        R"({"reason":"Gap","frame_id":7,"stream_id":0})",             // keyframe_request
+    };
+    for (const char* text : others) {
+      json::Value root;
+      CHECK_EQ(json::Parse(text, &root), Status::Ok);
+      CHECK(!protocol::IsByeJson(root));
+    }
+    // 正面那一侧：只有 code / reason 的才是 bye（含老对端的"只有 code"）。
+    const char* const byes[] = {R"({"code":"done"})", R"({"reason":"user quit"})",
+                                R"({"code":"done","reason":"user quit"})"};
+    for (const char* text : byes) {
+      json::Value root;
+      CHECK_EQ(json::Parse(text, &root), Status::Ok);
+      CHECK(protocol::IsByeJson(root));
+    }
+    // 例外那一条单独钉住：`{"reason":"Gap"}` 只有 reason、但 reason 是枚举名，它同时是
+    // 合法的 keyframe_request（frame_id/stream_id 在 schema 里可选）—— 按 bye 读会把一条
+    // 丢包恢复请求变成"对端退出"，所以 keyframe 在这里赢，而且这是形状判据、不靠分派顺序。
+    {
+      json::Value root;
+      CHECK_EQ(json::Parse(R"({"reason":"Gap"})", &root), Status::Ok);
+      CHECK(!protocol::IsByeJson(root));
+      CHECK(protocol::IsKeyframeRequestJson(root));
+    }
+    // 空对象从来不是 bye（与今天一致）。
+    json::Value empty = json::Value::MakeObject();
+    CHECK(!protocol::IsByeJson(empty));
+  }
+
+  // 会话层：把①真的走一遍。老判据下这一条会让 phase 变 Closed、两个方向都 Fire(Bye)。
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  PeerSession session(*pair.b, clock, config);
+
+  CHECK_EQ(pair.a->SendMessage(SpanOf(std::string(R"({"baked":true,"reason":"no_shapes"})"))),
+           Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+
+  CHECK(!session.peer_bye());                                     // ① 不许关
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+  CHECK_EQ(session.releases().size(), static_cast<std::size_t>(0));
+  // 「没关」不能靠"什么都没处理"实现：这条消息必须被认出来是**未知**并计数。
+  CHECK_EQ(session.dropped_messages(), std::uint64_t{1});
+  CHECK_EQ(session.unsupported_messages(), std::uint64_t{1});
+
+  // ② 真 bye 仍然必须关：静默收下未知消息之后，会话还必须是活的、能被 Bye 结束。
+  CHECK_EQ(pair.a->SendMessage(SpanOf(std::string(R"({"code":"normal","reason":"用户退出"})"))),
+           Status::Ok);
+  pair.a->Tick(0);
+  CHECK_EQ(session.Pump(), Status::Ok);
+  CHECK(session.peer_bye());
+  CHECK_EQ(session.phase(), SessionPhase::Closed);
+  CHECK_EQ(CountCause(session, ReleaseCause::Bye), static_cast<std::size_t>(2));
+}
+
+// 未知消息的回错要限速（审查 6.2）：老端被 60 Hz 的新端消息打成错误风暴。
+//
+// 两条都要红过：
+//   ① 同一瞬间灌 120 条 → 回包数必须远小于 120（改动前是 120 条）；
+//   ② 单独一条未知消息 → 仍然要有一条 VERSION_UNSUPPORTED（防止限速把第一条也吞掉）。
+TEST(peer_session_unknown_message_reply_is_rate_limited) {
+  FakeClock clock;
+  ConnectedPair pair = MakePair(clock);
+  PeerSessionConfig config;
+  config.auto_active = true;
+  config.local_role = protocol::Role::Host;
+  config.unsupported_reply_interval_ms = 1000;
+  PeerSession session(*pair.b, clock, config);
+
+  const std::string unknown = R"({"baked":true,"reason":"no_shapes"})";
+  const auto send_unknown = [&pair, &session, &unknown]() {
+    CHECK_EQ(pair.a->SendMessage(SpanOf(unknown)), Status::Ok);
+    pair.a->Tick(0);
+    CHECK_EQ(session.Pump(), Status::Ok);
+  };
+
+  // ② 第一条必须回：没有任何反馈的话，排障只能靠猜。
+  send_unknown();
+  CHECK_EQ(session.errors_sent(), std::uint64_t{1});
+  CHECK_EQ(session.unsupported_messages(), std::uint64_t{1});
+  CHECK_EQ(session.unsupported_replies_suppressed(), std::uint64_t{0});
+
+  // ① 同一瞬间再灌 119 条（= 一秒内 120 条，时钟不动）：一条都不再回。
+  for (int index = 0; index < 119; ++index) {
+    send_unknown();
+  }
+  CHECK_EQ(session.unsupported_messages(), std::uint64_t{120});
+  CHECK_EQ(session.errors_sent(), std::uint64_t{1});
+  // 不静默丢：被压下去的条数要查得出来（120 条里 1 条回了，119 条被限住）。
+  CHECK_EQ(session.unsupported_replies_suppressed(), std::uint64_t{119});
+  CHECK_EQ(session.dropped_messages(), std::uint64_t{120});
+
+  // 窗口过去之后，允许再回一条 —— 限速不是"只回第一条然后就永久闭嘴"。
+  clock.AdvanceUs(1100ull * 1000ull);
+  send_unknown();
+  CHECK_EQ(session.errors_sent(), std::uint64_t{2});
+  CHECK_EQ(session.unsupported_messages(), std::uint64_t{121});
+  CHECK_EQ(session.unsupported_replies_suppressed(), std::uint64_t{119});
+
+  // 会话没被这些错误带偏：仍然 Active，且没有发生任何释放。
+  CHECK_EQ(session.phase(), SessionPhase::Active);
+  CHECK_EQ(session.releases().size(), static_cast<std::size_t>(0));
 }
 
 TEST(peer_session_input_without_grant_denied) {

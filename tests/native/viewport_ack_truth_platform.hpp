@@ -51,6 +51,30 @@ void RecordEncodedInput(std::uint32_t width, std::uint32_t height, std::uint32_t
 void RecordScaledRegion(std::uint32_t crop_x, std::uint32_t crop_y, std::uint32_t crop_w,
                         std::uint32_t crop_h, std::uint32_t out_w, std::uint32_t out_h);
 
+/** 假编码器要不要真的吐包（2026-12-03 起：IDR 记账与发送失败两条判据要用真包）。 */
+enum class EncoderPacketMode : std::uint8_t {
+  /** 恒 NotFound：viewport ack 用例的形状（那里断言的是"送进去多大"，不是"码流对不对"）。 */
+  kNone = 0,
+  /** 每次 Encode 吐一个 900 B 的包；被认可的 keyframe_request 让**下一包**是 IDR。 */
+  kEmitPackets,
+  /** 每次 Encode 吐一个**空**包（data=nullptr/size=0）：宿主侧发送必失败，用来数失败帧。 */
+  kEmitEmptyPackets,
+};
+
+/** 假编码器的出包账（宿主消费之后读；宿主只认 VideoEncoder 接口）。 */
+struct EncoderPacketRecord {
+  std::uint64_t packets{0};          // TakePacket 成功交付的包数
+  std::uint64_t keyframes{0};        // 其中 keyframe=true 的（= 真正出去的 IDR）
+  std::uint64_t request_calls{0};    // RequestKeyframe 被调的次数（含被"故意吞掉"的）
+  std::uint64_t ignored_requests{0}; // 其中假编码器**假装没收到**的次数
+};
+
+void SetEncoderPacketMode(EncoderPacketMode mode);
+/** 让前 count 次 RequestKeyframe 被吞掉（模拟"编码器没收下这个请求"）。 */
+void SetEncoderIgnoredRequests(std::uint64_t count);
+void ResetEncoderPacketRecord();
+EncoderPacketRecord ReadEncoderPacketRecord();
+
 /** 记录型缩放后端（进程内一份）。没有它的时候宿主拿到的就是 nullptr。 */
 media::FrameScaler* RecordingFrameScaler();
 

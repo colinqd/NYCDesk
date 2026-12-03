@@ -1118,6 +1118,24 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
   // 与「有没有回错」是两件事，混在一起会让既有的长稳口径整体漂移。
   ++dropped_messages_;
   ++unsupported_messages_;
+  // 回错要限速（2026-12-03，审查 6.2）：这条兜底分支不只接低频控制消息，也接高频通道
+  // （光标 40–80 B、最高 60 Hz）。不限速时，新端给老端发光标 = 老端每秒回 60 条
+  // session.error，而每条都要编码、入队、写 socket，新端再逐条记日志 —— 三处同时被打，
+  // 而 fatal=false 让会话看起来还活着。第一条仍然回：没有任何反馈的话，排障只能靠猜。
+  // 判据用单调时钟（Pump 传进来的 now_ms），不用墙钟，也不看分派顺序。
+  const bool reply_due =
+      !unsupported_replied_ ||
+      (now_ms >= last_unsupported_reply_ms_ &&
+       now_ms - last_unsupported_reply_ms_ >=
+           static_cast<std::uint64_t>(config_.unsupported_reply_interval_ms));
+  if (!reply_due) {
+    // 不静默丢：压下去的条数单独计，否则「对端发了 100 条我不认识的消息」与「我只回了 1 条」
+    // 在日志里分不开，而两者的处置完全不同（前者要去改对端，后者只是节流）。
+    ++unsupported_replies_suppressed_;
+    return;
+  }
+  unsupported_replied_ = true;
+  last_unsupported_reply_ms_ = now_ms;
   (void)SendError(protocol::ErrorCode::VersionUnsupported,
                   "unsupported session message (peer may be newer than this host)", false);
 }

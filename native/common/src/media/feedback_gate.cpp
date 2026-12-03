@@ -23,7 +23,7 @@ FeedbackGateResult GateFeedback(const FeedbackGateInput& input) noexcept {
   // 2) 静止跳帧窗口：本窗口有跳过帧、没发过帧、也没丢帧/积压 → 显然不含链路信息。
   //    这条比"静止态"窄，覆盖的是刚从静止态出来、state 还没翻的那一拍。
   if (input.submitted_in_window == 0 && input.skipped_in_window > 0 &&
-      input.lost_frames == 0 && input.queue_frames == 0) {
+      input.lost_frames == 0 && input.queue_messages == 0) {
     result.ignore = true;
     result.reason = "static_skip";
     return result;
@@ -42,7 +42,7 @@ FeedbackGateResult GateFeedback(const FeedbackGateInput& input) noexcept {
   // 4) 只有本窗口真的发过帧，丢帧才是拥塞证据；否则恒为 0。
   if (input.submitted_in_window > 0) {
     result.lost_evidence =
-        input.lost_frames > input.queue_frames ? input.lost_frames : input.queue_frames;
+        input.lost_frames > input.queue_messages ? input.lost_frames : input.queue_messages;
   }
   return result;
 }

@@ -83,7 +83,11 @@ struct ChannelStats {
   std::uint64_t receive_errors{0};   // 解析/IO 错误次数（每次都会导致重连）
   // 采样瞬间的队列深度（P2-B3 观测项；不是累计量，读取时现算）。
   std::size_t send_queue_bytes{0};
-  std::size_t send_queue_frames{0};
+  // 采样瞬间还压在发送缓冲里的**消息条数**（不是帧数）：一次 SendMessage 加一。
+  // ★ 2026-12-03 由 send_queue_frames 改名（审查 6.1）：一条视频帧会被分片成上百条消息
+  //   （1080p 的 IDR 约 141 条），按"帧"读它会在"1.7 KB 在飞"时就以为"2 帧在排队"。
+  //   要按帧判积压就得另外按 MediaHeader 归集，别拿这个数做换算。
+  std::size_t send_queue_messages{0};
   std::size_t rx_queue_messages{0};
 };
 
