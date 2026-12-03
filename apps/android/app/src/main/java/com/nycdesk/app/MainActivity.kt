@@ -95,7 +95,7 @@ import com.nycdesk.app.view.OrientationChoice
 import com.nycdesk.app.view.OrientationState
 import com.nycdesk.app.view.RequestedOrientation
 import com.nycdesk.app.view.ScreenDirection
-import com.nycdesk.app.net.SessionRoute
+import com.nycdesk.app.net.SessionChannel
 import com.nycdesk.app.net.SessionRouteKind
 import com.nycdesk.app.session.ControlSend
 import com.nycdesk.app.session.SessionDropNotice
@@ -3647,11 +3647,14 @@ class MainActivity : Activity() {
         // 里回传，预检时它必然还没有。把它当「缺身份」拒绝，等于把「用户只输配对码」这条正常路径
         // 变成永远走不通。真正的拒绝发生在 connectSessionChannel（那时 lookup 已经回来了）。
         sessionPinsForConnect = configuredSessionPins(server.addr)
+        // 预检也要带上配对码：用户只输码、没有 pin 时，这条连接的身份就是那个码
+        // （TLS + SRP），不是"缺身份"。不传它，正常路径在这里就被判成 Refused。
         val sessionDecision = SessionTransport.decide(
             configured = sessionPinsForConnect,
             typed = sessionPinInput.text.toString(),
             allowPlaintext = DevTrust.allowPlaintext(),
             lookupPending = true,
+            pairingCode = ControllerAuth.srpCode(code, srpCode),
         )
         if (sessionDecision.mode == SessionTransport.Mode.Refused) {
             showError(sessionDecision.error ?: "会话通道没有可信身份")
@@ -3988,38 +3991,15 @@ class MainActivity : Activity() {
                 // 最后一项就是「用户只输 6 位码」能成立的原因：被控端在注册时上报了它自己的
                 // 会话证书 pin，服务器在 lookup_reply 里回传。
                 phase = "会话通道"
+                // 码只算一次，交给建链：判定"空 pin 能不能放行"与"走 TLS 还是明文"用的是
+                // 同一个值。以前这里只在 SRP 那一段用到它，建链那一侧拿到的是空的。
                 sess = connectSessionChannel(
                     candidate,
                     sessionPinsForConnect,
                     fromLookup = lookup.sessionPin,
+                    pairingCode = ControllerAuth.srpCode(code, srpCode),
                     relay = relayEndpoint,
                 )
-
-                // SRP-6a：只要手上有码就跑（2026-11-30 P0）。
-                //
-                // 以前只在自动化传了 srp_code 时才握手，于是**普通用户在界面上敲的码从来没进过
-                // SRP**；而被控端 GUI 启动时永远带 --require-code —— 每次连都是 SRP_TIMEOUT，
-                // 用户看到的是"没画面然后断开"。码本来就在手上（同一个 6 位数字），
-                // 会话层与信令 lookup 用同一个值，这是 GUI 启动参数里就定下的口径。
-                val codeForSrp = ControllerAuth.srpCode(code, srpCode)
-                if (codeForSrp != null) {
-                    when (val result = sess.srpHandshake(codeForSrp)) {
-                        is SessionClient.SrpResult.Ok -> {
-                            Log.i(TAG, "srp_ok role=client")
-                            Log.i(TAG, "auth mode=srp role=client")
-                        }
-                        // 对端没要求配对码：必须在日志里明写，别让"这次没做认证"变得看不出来。
-                        is SessionClient.SrpResult.NotRequired -> {
-                            Log.w(TAG, "srp=not_required reason=host_sent_traffic_before_challenge")
-                            Log.w(TAG, "auth mode=unauthenticated reason=host_sent_traffic_before_challenge")
-                        }
-                        is SessionClient.SrpResult.Failed ->
-                            throw IOException("SRP 握手失败：${result.reason}")
-                    }
-                } else {
-                    Log.w(TAG, "srp=skipped reason=no_pair_code")
-                    Log.w(TAG, "auth mode=unauthenticated reason=no_pair_code")
-                }
 
                 val sessionRef = sess
                 val echo = sessionRef.startEchoLoop(
@@ -4138,87 +4118,47 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 建立 P2P 会话通道：有 session_pins 就走 TLS 1.3 + pin（轮换期逐条试），
-     * 没有就**拒绝**——不拿信令的 pins 顶替（那是另一张证书，用它校验等于没校验）。
+     * 建立 P2P 会话通道，并把"这条路凭什么算可信"写进界面状态。
      *
-     * 明文只剩调试构建 + 显式 intent 那一条（[SessionTransport.Mode.PlaintextDev]）。
-     * 返回前把实际传输方式写进 [sessionTransportLabel]，界面直接显示它。
+     * 判定与拨号本身在 [SessionChannel.open]：它同时依赖"有没有 pin"和"这次会不会用配对码"，
+     * 两件事必须由同一个调用点给出，否则就会出现「判定说可以、客户端却不知道有码」——
+     * 那正是产品路径连不上的形态。这里只负责取值与写回界面字段。
      */
     private fun connectSessionChannel(
         candidate: Candidate,
         pins: List<String>,
         fromLookup: String,
+        pairingCode: String?,
         relay: RelayEndpoint? = null,
     ): SessionClient {
-        // 判定不在 UI 里现推：四种来源与三种结局（TLS / 调试明文 / 拒绝）都有测试，
-        // 见 SessionTransport.decide。
-        val decision = SessionTransport.decide(
-            configured = pins,
-            typed = sessionPinInput.text.toString(),
-            allowPlaintext = DevTrust.allowPlaintext(),
-            fromLookup = fromLookup,
-        )
-        sessionBadge = decision.badge
-        when (decision.mode) {
-            SessionTransport.Mode.Refused -> {
-                // 审计口径与宿主/桌面壳对齐（2026-12-01，NYCD-82）：一条会话有没有身份证据，
-                // 日志里必须能直接读出来，而不是从"没看到 srp_ok"里反推。
-                Log.w(TAG, "auth mode=refused reason=session_identity_missing")
-                throw IOException(decision.error ?: "会话通道没有可信身份")
-            }
-            // 连接时 lookup 已经回来：这里再出现 Deferred 说明调用方没把 lookup 的结果带进来，
-            // 那是接线错误，不是「身份还没到」。
-            SessionTransport.Mode.Deferred ->
-                throw IOException("会话通道身份尚未判定：连接时缺少 lookup 结果")
-            SessionTransport.Mode.PlaintextDev -> {
-                Log.w(TAG, "会话通道明文：调试开关显式打开（仅联调），界面会常驻未加密标识")
-                sessionTransportLabel = decision.label
-                sessionRouteKind = SessionRoute.classify(
-                    viaRelay = relay != null,
-                    candidateKind = candidate.kind,
-                    addr = candidate.addr,
-                    metaSent = false,
-                )
-                return SessionClient(candidate.addr, candidate.port, relay = relay).also { it.connect() }
-            }
-            SessionTransport.Mode.Tls -> Unit
+        val opened = try {
+            SessionChannel.open(
+                candidate = candidate,
+                configuredPins = pins,
+                typedPin = sessionPinInput.text.toString(),
+                fromLookup = fromLookup,
+                pairingCode = pairingCode,
+                allowPlaintext = DevTrust.allowPlaintext(),
+                relay = relay,
+            )
+        } catch (e: SessionChannel.RefusedException) {
+            // 审计口径与宿主/桌面壳对齐（2026-12-01，NYCD-82）：一条会话有没有身份证据，
+            // 日志里必须能直接读出来，而不是从"没看到 srp_ok"里反推。
+            Log.w(TAG, "auth mode=refused reason=session_identity_missing")
+            throw e
         }
-        var lastPinError: Exception? = null
-        for (pin in decision.pins) {
-            val client = SessionClient(candidate.addr, candidate.port, pinHex = pin, relay = relay)
-            try {
-                client.connect()
-                // 路由的判据在 SessionRoute：这里只把**本端确实知道的三件事**交过去 ——
-                // 是否走了中继前导、候选是不是被控端自己的本机地址、本端有没有真的设 ALPN/SNI。
-                // 不再用「协商回来的 ALPN 为空」判"未分流"：muxd 只窥探 ClientHello 后原样
-                // 转发，被控端从不回选，那条判据在这套架构里恒为「未分流」，是纯粹的误报。
-                sessionRouteKind = SessionRoute.classify(
-                    viaRelay = client.viaRelay,
-                    candidateKind = candidate.kind,
-                    addr = candidate.addr,
-                    metaSent = client.routeMetaSent,
-                )
-                sessionTransportLabel = (if (client.viaRelay) "中继 · " else "") +
-                    "TLS ${client.negotiatedProtocol ?: "?"} · pin 已校验 · " +
-                    SessionRoute.label(sessionRouteKind)
-                return client
-            } catch (e: Exception) {
-                try { client.close() } catch (_: Exception) { }
-                if (!isPinMismatch(e)) throw e
-                lastPinError = e
-            }
+        // 同一条审计的另一半：这次会话凭什么是可信的（SRP 认过 / 对端没要求 / 没有码）。
+        when (opened.srp) {
+            is SessionClient.SrpResult.Ok -> Log.i(TAG, "auth mode=srp role=client")
+            is SessionClient.SrpResult.NotRequired ->
+                Log.w(TAG, "auth mode=unauthenticated reason=host_sent_traffic_before_challenge")
+            is SessionClient.SrpResult.Failed -> Unit // open() 已经抛出了失败原因
+            null -> Log.w(TAG, "auth mode=unauthenticated reason=no_pair_code")
         }
-        throw lastPinError ?: IOException("会话通道 TLS 建链失败")
-    }
-
-    /** TLS 的 pin 不符在 SSLHandshakeException 里，也可能直接是 CertificateException，两种都要认。 */
-    private fun isPinMismatch(e: Throwable): Boolean {
-        var current: Throwable? = e
-        while (current != null) {
-            if (current.message?.contains("TLS_PIN_MISMATCH") == true) return true
-            current = current.cause
-        }
-        return false
+        sessionBadge = opened.badge
+        sessionTransportLabel = opened.label
+        sessionRouteKind = opened.route
+        return opened.client
     }
 
     private fun enterRealSession(

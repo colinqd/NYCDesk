@@ -59,12 +59,12 @@ const SessionSummary kRegisteredSession = SessionSummary(
   textureRegistered: true,
 );
 
-/// 探针给出的对端指纹（TOFU 首次连接会把它交给会话通道）。
-final String kProbePin = hexPin('ab');
+/// 首次连接里钩子交回的对端指纹（`nycdesk_peer_pin` 的观测值）。
+final String kObservedPin = hexPin('ab');
 
 Future<void> pumpPage(WidgetTester tester, PairingGateway gateway) async {
   await tester.pumpWidget(MaterialApp(
-    home: PairingPage(gateway: gateway, probe: FakeIdentityProbe(<Object>[kProbePin])),
+    home: PairingPage(gateway: gateway),
   ));
 }
 
@@ -102,9 +102,9 @@ void main() {
     expect(fake.calls, 1);
   });
 
-  // 2026-12-03（P0）：没有 pin 不再是错误——首次连接先取对端证书指纹（TOFU），
-  // 再用它**严格**拨号。这里钉住"发出去的请求带的就是取到的那个指纹"。
-  testWidgets('首次连接：先取指纹，再用它作为会话 pin 拨号', (WidgetTester tester) async {
+  // 2026-12-03（方案 §P1）：没有 pin 不再是错误，也不再预握手——首次连接以
+  // 「TLS + 配对码」建立，指纹由 `nycdesk_peer_pin` 交回。这里钉住"发出去的请求不带 pin"。
+  testWidgets('首次连接：不带 pin 拨号（身份交给配对码）', (WidgetTester tester) async {
     final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
       () async => const PairingSuccess(kSession),
     ]);
@@ -115,8 +115,8 @@ void main() {
 
     expectKey('sessionShellPage');
     expect(fake.calls, 1);
-    expect(fake.requests.single.sessionPins, <String>[kProbePin]);
-    expect(fake.requests.single.sessionPinSourceLabel, 'TOFU（首次记录）');
+    expect(fake.requests.single.sessionPins, isEmpty);
+    expect(fake.requests.single.sessionPinSourceLabel, '配对码认证（首次）');
   });
 
   // 老库/老后端仍可能报"没有会话身份"：那句话必须照旧上屏，而不是被吞成"连接失败"。

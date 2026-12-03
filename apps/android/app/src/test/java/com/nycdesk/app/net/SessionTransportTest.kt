@@ -228,6 +228,78 @@ class SessionTransportTest {
         assertNotNull(decision.badge)
     }
 
+    // —— v1.19：空 pin + 配对码 ——
+    //
+    // 用户当前最高优先级那条路径：pin 留空、只输配对码。判据与 native 的
+    // 「认证不能两头都空」同源：有码就放行走 TLS（身份交给 SRP），没码仍然拒绝。
+
+    @Test
+    fun emptyPinWithPairingCodeIsAllowedAsTlsAuthenticatedByTheCode() {
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = "",
+            allowPlaintext = false,
+            fromLookup = "",
+            pairingCode = "ABCD-1234",
+        )
+        assertEquals(SessionTransport.Mode.TlsUnpinned, decision.mode)
+        assertTrue("这一档不钉身份，pins 必须为空：${decision.pins}", decision.pins.isEmpty())
+        assertEquals(SessionTransport.SRP_LABEL, decision.label)
+        assertNull("TLS 会话不许带「未加密」标识", decision.badge)
+        assertNull(decision.error)
+    }
+
+    @Test
+    fun pinStillWinsOverPairingCode() {
+        // 有 pin 就用 pin 校验：码是兜底，不该把更可信的身份降级成"配对码认过"。
+        val decision = SessionTransport.decide(
+            configured = listOf(pinA),
+            typed = null,
+            allowPlaintext = false,
+            pairingCode = "ABCD-1234",
+        )
+        assertEquals(SessionTransport.Mode.Tls, decision.mode)
+        assertEquals(listOf(pinA), decision.pins)
+    }
+
+    @Test
+    fun blankPairingCodeIsNotACredential() {
+        // 空白码 = 没有码。空串被当成"有认证"就是这一档最危险的错法。
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = null,
+            allowPlaintext = false,
+            pairingCode = "   ",
+        )
+        assertEquals(SessionTransport.Mode.Refused, decision.mode)
+    }
+
+    @Test
+    fun pairingCodeBeatsTheDeferredWaitingRoom() {
+        // 预检时 lookup 还没发生，但码已经在手上：这次连接的身份已经确定，不必 defer。
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = null,
+            allowPlaintext = false,
+            lookupPending = true,
+            pairingCode = "ABCD-1234",
+        )
+        assertEquals(SessionTransport.Mode.TlsUnpinned, decision.mode)
+    }
+
+    @Test
+    fun pairingCodeBeatsPlaintextDev() {
+        // 联调构建也不该因为"反正允许明文"就把一条能加密的会话降级。
+        val decision = SessionTransport.decide(
+            configured = emptyList(),
+            typed = null,
+            allowPlaintext = true,
+            pairingCode = "ABCD-1234",
+        )
+        assertEquals(SessionTransport.Mode.TlsUnpinned, decision.mode)
+        assertNull(decision.badge)
+    }
+
     @Test
     fun deferredDoesNotSurviveConnectTimeWithoutARealPin() {
         // 到了连接时 lookup 已回来且是空的：这时候必须拒绝，而不是继续 Deferred。

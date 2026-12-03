@@ -1,4 +1,4 @@
-// 连接页测试夹具：假端点层、假网关、假服务器簿、假身份探针。
+// 连接页测试夹具：假端点层、假网关、假服务器簿。
 //
 // 为什么集中放这里：连接页与 TOFU 的用例需要同一套替身，而复制门禁（dupcheck.py）会把
 // 每个文件里再贴一遍的骨架算成重复。夹具本身不产生新断言。
@@ -6,7 +6,6 @@
 import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
-import 'package:nycdesk_desktop_ui/src/trust/peer_identity.dart';
 
 /// 内存版服务器簿：widget 测试跑在 FakeAsync 里，真实文件 IO 的 await 永远不会完成。
 class FakeServerBookStore extends ServerBookStore {
@@ -25,28 +24,6 @@ class FakeServerBookStore extends ServerBookStore {
   Future<void> save(ServerBook book) async {
     saves++;
     _book = book;
-  }
-}
-
-/// 假的证书指纹探针：按调用顺序返回预设值（[PeerIdentityException] 表示取不到）。
-class FakeIdentityProbe implements PeerIdentityProbe {
-  FakeIdentityProbe(this.results);
-
-  final List<Object> results;
-  final List<String> calls = <String>[];
-
-  @override
-  Future<PeerIdentity> observe(String host, int port, {Duration? timeout}) async {
-    final int index = calls.length;
-    calls.add('$host:$port');
-    if (index >= results.length) {
-      throw PeerIdentityException('探针被调用了第 ${index + 1} 次（预设只有 ${results.length} 次）');
-    }
-    final Object next = results[index];
-    if (next is PeerIdentityException) {
-      throw next;
-    }
-    return PeerIdentity(spkiSha256: next as String, subject: 'CN=test');
   }
 }
 
