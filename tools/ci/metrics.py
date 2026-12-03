@@ -99,6 +99,9 @@ def collect(root: Path, rules: dict) -> dict:
     # 诊断口径：把 Python 工具链也算进来（不属于 A5 的 3% 门禁语言清单，仅作趋势观测）
     dup_tooling = dupcheck.scan(root, rules, include_tooling=True)
     dup_config = rules.get("dup", {})
+    # dup 的三件套（cap/余量/digest）随报告一起落盘：STATUS 的门禁行要引用的就是这三个数，
+    # 报告每次重跑都带着当轮值，status_probe 才有地方 grep 到「今天的」cap 与余量。
+    dup_verdict = dupcheck.evaluate(dup_report, dup_config)
     return {
         "shared": shared,
         "platform": platform,
@@ -116,6 +119,9 @@ def collect(root: Path, rules: dict) -> dict:
         "dup_max": float(dup_config.get("ratio_max", 0.03)),
         "dup_tokens": dup_report.dup_tokens,
         "total_tokens": dup_report.total_tokens,
+        "dup_abs_cap": dup_verdict.cap,
+        "dup_abs_headroom": dup_verdict.headroom,
+        "dup_input_digest": dup_report.input_digest,
         "dup_blocks": len(dup_report.matches),
         "dup_ratio_tooling": dup_tooling.ratio,
         "dup_tokens_tooling": dup_tooling.dup_tokens,
@@ -203,7 +209,9 @@ def render_markdown(metrics: dict) -> str:
         "",
         f"重复 token：{metrics['dup_tokens']} / {metrics['total_tokens']}，"
         f"重复率 **{metrics['dup_ratio'] * 100:.2f}%** → {'PASS' if dup_ok else 'FAIL'}；"
-        f"报告重复块 {metrics['dup_blocks']} 个（详见 `runall.py` 的 dup 行）。",
+        f"报告重复块 {metrics['dup_blocks']} 个（详见 `runall.py` 的 dup 行）。"
+        f"cap {metrics['dup_abs_cap']} / 余量 {metrics['dup_abs_headroom']}，"
+        f"input_digest `{metrics['dup_input_digest'][:12]}`。",
         "",
         f"诊断口径（额外纳入 Python 工具链）：{metrics['dup_tokens_tooling']} / "
         f"{metrics['total_tokens_tooling']} token，**{metrics['dup_ratio_tooling'] * 100:.2f}%**。",
