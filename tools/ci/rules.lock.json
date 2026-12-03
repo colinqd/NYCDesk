@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "6da0039598038673",
-          "value": 15491,
-          "why": "NYCD-124 真证书夹具（8 例）合并后 dup 基线按实测刷新"
+          "digest": "857b4cd3f6a11d1b",
+          "value": 15519,
+          "why": "NYCD-126 键盘入口改造（新增 KeyboardDockLayout 6 例）合并后 dup 基线按实测刷新"
         },
         "abs_headroom": {
-          "digest": "97468f679ad305fa",
-          "value": 603,
-          "why": "NYCD-124 真证书夹具（8 例）合并后 dup 基线按实测刷新"
+          "digest": "7b81eb727ed48055",
+          "value": 631,
+          "why": "NYCD-126 键盘入口改造（新增 KeyboardDockLayout 6 例）合并后 dup 基线按实测刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "接通产品路径（SessionChannel 新文件 + 用例）合并后 dup 基线按实测刷新"
         },
         "files": {
-          "digest": "fc4fb94d36f45aa9",
-          "value": 689,
-          "why": "NYCD-124 真证书夹具（8 例）合并后 dup 基线按实测刷新"
+          "digest": "f6103ca1e01bd200",
+          "value": 690,
+          "why": "NYCD-126 键盘入口改造（新增 KeyboardDockLayout 6 例）合并后 dup 基线按实测刷新"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "0b9f189613938aea",
-          "value": "b70b5e2a4e737c02a9a4d38d321e14a3b10891fdcfab2be87fac01625dbbe925",
-          "why": "NYCD-124 真证书夹具（8 例）合并后 dup 基线按实测刷新"
+          "digest": "36af85fb1c274341",
+          "value": "3ead03f59cbf2b362af3e646d2d111eebfa985505fafc24e6188c33e55a98453",
+          "why": "NYCD-126 键盘入口改造（新增 KeyboardDockLayout 6 例）合并后 dup 基线按实测刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "b5c86228bff083d9",
-          "value": 1032741,
-          "why": "NYCD-124 真证书夹具（8 例）合并后 dup 基线按实测刷新"
+          "digest": "1a6c508aa524cc6c",
+          "value": 1034632,
+          "why": "NYCD-126 键盘入口改造（新增 KeyboardDockLayout 6 例）合并后 dup 基线按实测刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
