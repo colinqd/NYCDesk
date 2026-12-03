@@ -52,6 +52,7 @@
 #include <cstring>
 #include <cwctype>
 #include <iterator>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -72,6 +73,11 @@ using Microsoft::WRL::ComPtr;
 // 顺带提醒：同一份 interop 头里的 IGraphicsCaptureItemInterop 反而是**全局**的
 // （它用 DECLARE_INTERFACE_IID_ 宏），两者前缀不一致是 SDK 的历史包袱。
 using DxgiInterfaceAccess = Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess;
+
+// d3d_scale.hpp 是本头里的成员类型；它自己 include 本头（要用 StatusFromHr 与 OS 头），
+// 所以这里只允许前向声明 —— 直接 include 会形成循环。定义在使用它的 .cpp 里可见即可
+// （WgcCapture 的析构函数在 capture_wgc.cpp 里定义，那里有完整的类型）。
+class D3dFrameDownscaler;
 
 // ---------------------------------------------------------------------------
 // HRESULT → Status
@@ -260,10 +266,22 @@ class StagingReader {
   Status Read(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* source,
               std::vector<std::uint8_t>* buffer, FrameLayout* layout);
 
+  // 只拷 region 这一块（源像素坐标），输出就是 region 的尺寸。
+  //
+  // 为什么「1:1 裁剪」不走视频处理器：它的缩放滤波在 1:1 上也未必是恒等（浮点相位 +
+  // 色彩空间），而 1:1 模式的验收判据是**逐像素相同**（见 interfaces.hpp 的 FrameScaler
+  // 契约）。CopySubresourceRegion 是按定义精确的拷贝，这条路径不给自己留「大概相等」。
+  Status ReadRegion(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* source,
+                    const RECT& region, std::vector<std::uint8_t>* buffer, FrameLayout* layout);
+
   void Reset() noexcept;
 
  private:
   Status EnsureStaging(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& source_desc);
+  // staging 已就绪（尺寸/格式 align 好）之后的 Map + 逐行拷贝 + 填 layout。
+  // Read 与 ReadRegion 只差「怎么把像素搬进 staging」，出 CPU 的那一段必须只有一份。
+  Status CopyOut(ID3D11DeviceContext* context, std::uint32_t width, std::uint32_t height,
+                 std::vector<std::uint8_t>* buffer, FrameLayout* layout);
 
   ComPtr<ID3D11Texture2D> staging_;
   UINT staging_width_{0};
@@ -297,7 +315,7 @@ class WgcCapture final : public CaptureBackend {
   void Release(FrameBuffer* frame) override;
   std::vector<DisplayInfo> EnumerateDisplays() const override;
   void Shutdown() override;
-
+  Status SetFrameGeometry(const FrameGeometry& geometry) override;
   // 光标是否真的被合进了画面（WGC 的 IsCursorCaptureEnabled 生效才算 true）。
   // 上层据此决定本地是否要再叠一个光标，报告里也必须如实写 —— 猜 true 会导致双光标。
   bool cursor_baked() const noexcept override { return cursor_baked_; }
@@ -312,6 +330,8 @@ class WgcCapture final : public CaptureBackend {
   void ReleaseItem() noexcept;
   Status CreateSession(std::uint32_t max_fps, bool allow_cursor);
   Status RecreatePool(SIZE size);
+  // 把这一帧纹理读成 CPU 帧：整帧 / 只裁一块 / 缩到目标尺寸三条路，按 geometry_ 选。
+  Status ReadWithGeometry(ID3D11Texture2D* texture);
 
   bool window_mode_{false};
   DeviceBundle bundle_;
@@ -343,6 +363,19 @@ class WgcCapture final : public CaptureBackend {
   std::vector<std::uint8_t> buffer_;
   FrameLayout layout_{};
   std::uint64_t last_timestamp_us_{0};
+
+  // ---- 裁剪 + 缩放（SetFrameGeometry）----
+  //
+  // 帧从来不在 CPU 上，所以缩放的唯一便宜做法是在它离开 GPU 之前做完：视频处理器 Blt 到
+  // 目标尺寸的纹理上，再读回那一块（1080×606=2.6MB，不是 1920×1080=8.3MB）。
+  // 三条路按需选：只是裁 → CopySubresourceRegion（逐像素精确）；要缩 → 视频处理器；
+  // 都没有 → 整帧读回（与改前逐字节一致）。
+  FrameGeometry geometry_{};           // 最近一次请求（region 全 0 = 整帧；out 为 0 = 不缩放）
+  bool geometry_active_{false};        // 上一次 Acquire 是否真的按 geometry_ 交了帧
+  bool gpu_scale_failed_{false};       // 视频处理器不可用（一次判定）：之后不再试，直说 NotSupported
+  bool gpu_scale_reported_{false};     // 诊断行只打一次，逐帧打会把 stderr 灌满
+  std::unique_ptr<D3dFrameDownscaler> gpu_;
+  StagingReader scaled_reader_;        // 与 reader_ 分开：两条路的尺寸不同，共用一个会逐帧重建 staging
 };
 
 class DxgiCapture final : public CaptureBackend {
@@ -398,6 +431,7 @@ class GdiCapture final : public CaptureBackend {
   void Release(FrameBuffer* frame) override;
   std::vector<DisplayInfo> EnumerateDisplays() const override;
   void Shutdown() override;
+  Status SetFrameGeometry(const FrameGeometry& geometry) override;
 
   // BitBlt 不含指针，由本层每帧把系统光标合进来（见 capture_cursor.cpp）。
   bool cursor_baked() const noexcept override { return cursor_baked_; }
@@ -410,12 +444,18 @@ class GdiCapture final : public CaptureBackend {
   HBITMAP bitmap_{nullptr};
   HGDIOBJ previous_object_{nullptr};
   void* bits_{nullptr};
-  std::uint32_t width_{0};
+  std::uint32_t width_{0};   // 当前 DIB 的尺寸（= 输出尺寸，可能是裁剪后的 region）
   std::uint32_t height_{0};
+  std::uint32_t source_width_{0};   // 整个显示器的尺寸：region 的合法边界按它算
+  std::uint32_t source_height_{0};
   std::int32_t origin_x_{0};
   std::int32_t origin_y_{0};
   std::uint32_t display_id_{0};
   bool cursor_baked_{false};
+  // 只 BitBlt 这一块（SetFrameGeometry）。全 0 = 整屏，行为与改前逐字节一致。
+  // 这是 GDI 这条兜底路径唯一的便宜杠杆：读回的像素少 2/3，全量 BitBlt 的 16ms 就跟着少 2/3
+  // （NYCD-113 的 bitblt 拆分证明成本与内容无关，只与读回的像素数有关）。
+  SourceRegion region_{};
 };
 
 class WinInput final : public InputBackend {

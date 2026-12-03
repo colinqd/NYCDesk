@@ -26,8 +26,14 @@
 // 用法（仓库根，先跑 tools/build/build_win_media.sh）：
 //   build/win_media/frame_pipeline_probe.exe --level gdi --motion full
 //   build/win_media/frame_pipeline_probe.exe --level wgc-display --motion local --paced
+//   build/win_media/frame_pipeline_probe.exe --gpu-scale-split
 //   build/win_media/frame_pipeline_probe.exe --level gdi --bitblt-split
+//   build/win_media/frame_pipeline_probe.exe --level wgc-display --gpu-scale --motion drag --paced
 // 输出：一行 JSON（stdout）+ 若干人读行（stderr）。退出码 0 = 跑完（不判达标）。
+//
+// --gpu-scale / --region（NYCD-114）：把「裁剪 + 缩放」下推给捕获后端（interfaces.hpp 的
+// SetFrameGeometry）。默认**不开** —— 不加这两个开关时本探针与改前逐字节同路径，这样同一份
+// 二进制既能量「改前」也能量「改后」，A/B 不掺入探针自身的版本差异。
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -49,9 +55,17 @@
 #include <thread>
 #include <vector>
 
+#include "bmp_io.hpp"
 #include "gdi_fixture.hpp"
+#include "pattern.hpp"
 #include "probe_args.hpp"
 #include "stimulus_window.hpp"
+
+#include "nycdesk/media/frame_scaler.hpp"
+
+#include "d3d_scale.hpp"
+#include "frame_scaler_gdi.hpp"
+#include "win_internal.hpp"
 
 #include "nycdesk/common/percentile.hpp"
 #include "nycdesk/media/encoder.hpp"
@@ -71,6 +85,7 @@ using nycdesk::CaptureLevel;
 using nycdesk::media::EncodedPacket;
 using nycdesk::media::EncoderConfig;
 using nycdesk::media::FrameBuffer;
+using nycdesk::media::FrameGeometry;
 using nycdesk::media::FrameScaler;
 using nycdesk::media::MediaConfig;
 using nycdesk::media::MediaEngine;
@@ -132,6 +147,14 @@ struct Options {
   bool stimulus_only{false};
   bool bitblt_split{false};
   bool scale_split{false};
+  // GPU 缩放 vs CPU 缩放的孤立对照（不需要 DWM 出帧，锁屏时也能跑）。
+  bool gpu_scale_split{false};
+  // 把裁剪/缩放交给捕获后端（GPU 快路）。默认关，见文件头的说明。
+  bool gpu_scale{false};
+  // 只抓这一块（源像素）。宽或高为 0 = 整屏。
+  SourceRegion region{};
+  // 第一帧的最终像素写到这个 BMP（跨进程比对 GPU 缩放与 CPU 缩放的内容）。
+  std::wstring dump_bmp;
   // --like-host：把宿主 pump_video 在缩放之后、编码之前做的两件串行工作也做上
   // （静止判定、弱链路下的文字保护）。不做这一步，探针量到的只是「抓屏+缩放+编码」，
   // 而真机那轮的 T 里还压着这两跳 —— 少了它们就无法回答「为什么 28ms 的管线会掉到 15fps」。
@@ -446,6 +469,210 @@ void RunScaleSplit(int frames, int src_w, int src_h, int dst_w, int dst_h) {
   ::ReleaseDC(nullptr, screen);
 }
 
+// ---------------------------------------------------------------------------
+// GPU 缩放 vs CPU 缩放：同一张源纹理，两条路各量一次，并逐像素比对内容
+// ---------------------------------------------------------------------------
+// 为什么不复用整条管线来量：管线的 capture 段里混着「等 DWM 出帧」，而锁屏/息屏时
+// DWM 根本不出帧（实测 Acquire 连续 Timeout）—— 那会把一次纯运算的对照变成一个
+// 环境问题。这里自己造一块 1920×1080 的源纹理，量的是**这一跳本身**：
+//   cpu —— StagingReader 整帧读回（8.3MB）+ GdiFrameScaler 的 HALFTONE 重采样；
+//   gpu —— D3dFrameDownscaler（视频处理器 Blt）到目标纹理 + 只读回目标尺寸（2.6MB）。
+// 两者都跑产品里的同一份实现，探针不重写任何像素代码。
+//
+// 「内容对不对」也在这里回答：没有视觉能力时，只能靠与 CPU 路径的逐像素差。
+// 视频处理器若把源矩形搞错一格、或做了 limited-range 色彩转换，差值会立刻暴露
+// （mean_abs_diff 从个位数跳到几十）。1:1 裁剪另有一条**必须为 0** 的判据。
+int RunGpuScaleSplit(int frames, int src_w, int src_h, int dst_w, int dst_h) {
+  using namespace nycdesk;
+  using nycdesk::media::FrameBuffer;
+  using nycdesk::media::GdiFrameScaler;
+  using nycdesk::media::SourceRegion;
+  using nycdesk::media::win::CreateDeviceBundle;
+  using nycdesk::media::win::D3dFrameDownscaler;
+  using nycdesk::media::win::DeviceBundle;
+  using nycdesk::media::win::FrameLayout;
+  using Microsoft::WRL::ComPtr;
+  using nycdesk::media::win::StagingReader;
+
+  DeviceBundle bundle;
+  const Status device_status = CreateDeviceBundle(-1, &bundle);
+  if (!IsOk(device_status) || bundle.device == nullptr) {
+    std::fprintf(stderr, "gpu_scale_split: 建 D3D11 设备失败（%s）\n", StatusName(device_status));
+    return 1;
+  }
+
+  // 源：与编解码探针**同一份**图案生成器（pattern.hpp），不在这里另写一套像素。
+  std::vector<std::uint8_t> pattern;
+  if (!nycdesk::hil_probe::MakePatternFrame(src_w, src_h, 0, &pattern)) {
+    std::fprintf(stderr, "gpu_scale_split: 图案生成失败 %dx%d\n", src_w, src_h);
+    return 1;
+  }
+  D3D11_TEXTURE2D_DESC src_desc{};
+  src_desc.Width = static_cast<UINT>(src_w);
+  src_desc.Height = static_cast<UINT>(src_h);
+  src_desc.MipLevels = 1;
+  src_desc.ArraySize = 1;
+  src_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  src_desc.SampleDesc.Count = 1;
+  src_desc.Usage = D3D11_USAGE_DEFAULT;
+  src_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  D3D11_SUBRESOURCE_DATA init{};
+  init.pSysMem = pattern.data();
+  init.SysMemPitch = static_cast<UINT>(src_w) * 4u;
+  ComPtr<ID3D11Texture2D> source;
+  HRESULT hr = bundle.device->CreateTexture2D(&src_desc, &init, source.ReleaseAndGetAddressOf());
+  if (FAILED(hr) || source == nullptr) {
+    std::fprintf(stderr, "gpu_scale_split: 建源纹理失败（hr=0x%08lX）\n", static_cast<unsigned long>(hr));
+    return 1;
+  }
+
+  StagingReader reader;
+  GdiFrameScaler scaler;
+  D3dFrameDownscaler gpu;
+  StagingReader gpu_reader;
+  std::vector<std::uint8_t> cpu_pixels;
+  std::vector<std::uint8_t> gpu_pixels;
+  FrameLayout cpu_layout{};
+  FrameLayout gpu_layout{};
+  FrameBuffer cpu_scaled{};
+
+  Samples readback;
+  Samples cpu_scale;
+  Samples gpu_blt;
+  Samples gpu_readback;
+  Status gpu_status = Status::Ok;
+  for (int frame = 0; frame < frames; ++frame) {
+    std::uint64_t started = NowUs();
+    const Status read = reader.Read(bundle.device.Get(), bundle.context.Get(), source.Get(), &cpu_pixels,
+                                    &cpu_layout);
+    readback.Add(NowUs() - started);
+    if (!IsOk(read)) {
+      std::fprintf(stderr, "gpu_scale_split: 整帧读回失败（%s）\n", StatusName(read));
+      return 1;
+    }
+    started = NowUs();
+    const Status scaled = scaler.Scale(cpu_pixels.data(), cpu_layout.width, cpu_layout.height, cpu_layout.stride,
+                                       SourceRegion::Full(cpu_layout.width, cpu_layout.height),
+                                       static_cast<std::uint32_t>(dst_w), static_cast<std::uint32_t>(dst_h),
+                                       &cpu_scaled);
+    cpu_scale.Add(NowUs() - started);
+    if (!IsOk(scaled) || cpu_scaled.data == nullptr) {
+      std::fprintf(stderr, "gpu_scale_split: CPU 缩放失败（%s）\n", StatusName(scaled));
+      return 1;
+    }
+
+    started = NowUs();
+    ComPtr<ID3D11Texture2D> downscaled;
+    const RECT full{0, 0, static_cast<LONG>(src_w), static_cast<LONG>(src_h)};
+    gpu_status = gpu.Scale(bundle.device.Get(), bundle.context.Get(), source.Get(), full,
+                           static_cast<std::uint32_t>(dst_w), static_cast<std::uint32_t>(dst_h),
+                           downscaled.GetAddressOf());
+    gpu_blt.Add(NowUs() - started);
+    if (!IsOk(gpu_status)) {
+      break;  // 一次性判定：要么这台机器的视频处理器能用，要么不能
+    }
+    started = NowUs();
+    const Status gpu_read = gpu_reader.Read(bundle.device.Get(), bundle.context.Get(), downscaled.Get(),
+                                            &gpu_pixels, &gpu_layout);
+    gpu_readback.Add(NowUs() - started);
+    if (!IsOk(gpu_read)) {
+      std::fprintf(stderr, "gpu_scale_split: GPU 输出读回失败（%s）\n", StatusName(gpu_read));
+      return 1;
+    }
+  }
+
+  std::fprintf(stderr, "gpu_scale_split src=%dx%d dst=%dx%d frames=%d gpu_status=%s\n", src_w, src_h, dst_w,
+               dst_h, frames, StatusName(gpu_status));
+  std::fprintf(stderr, "cpu_readback p50_ms=%.2f p95_ms=%.2f cpu_scale p50_ms=%.2f p95_ms=%.2f\n",
+               readback.P(50) / 1000.0, readback.P(95) / 1000.0, cpu_scale.P(50) / 1000.0,
+               cpu_scale.P(95) / 1000.0);
+  std::fprintf(stderr, "gpu_blt p50_ms=%.2f p95_ms=%.2f gpu_readback p50_ms=%.2f p95_ms=%.2f\n",
+               gpu_blt.P(50) / 1000.0, gpu_blt.P(95) / 1000.0, gpu_readback.P(50) / 1000.0,
+               gpu_readback.P(95) / 1000.0);
+
+  if (IsOk(gpu_status) && gpu_layout.width == cpu_scaled.width && gpu_layout.height == cpu_scaled.height) {
+    // 内容比对：只比 BGR 三通道（A 在两条路上都可能被重写成 0/255，与画面无关）。
+    std::uint64_t total = 0;
+    std::uint64_t max_diff = 0;
+    std::uint64_t sum_b = 0;
+    std::uint64_t sum_g = 0;
+    std::uint64_t sum_r = 0;
+    std::uint64_t sum_b_cpu = 0;
+    for (std::uint32_t y = 0; y < gpu_layout.height; ++y) {
+      const std::uint8_t* cpu_row = cpu_scaled.data + static_cast<std::size_t>(y) * cpu_scaled.stride;
+      const std::uint8_t* gpu_row = gpu_pixels.data() + static_cast<std::size_t>(y) * gpu_layout.stride;
+      for (std::uint32_t x = 0; x < gpu_layout.width; ++x) {
+        for (int channel = 0; channel < 3; ++channel) {
+          const std::uint8_t a = cpu_row[static_cast<std::size_t>(x) * 4u + static_cast<std::size_t>(channel)];
+          const std::uint8_t b = gpu_row[static_cast<std::size_t>(x) * 4u + static_cast<std::size_t>(channel)];
+          const std::uint64_t diff = (a > b) ? static_cast<std::uint64_t>(a - b) : static_cast<std::uint64_t>(b - a);
+          total += diff;
+          if (diff > max_diff) {
+            max_diff = diff;
+          }
+        }
+        sum_b += gpu_row[static_cast<std::size_t>(x) * 4u];
+        sum_g += gpu_row[static_cast<std::size_t>(x) * 4u + 1u];
+        sum_r += gpu_row[static_cast<std::size_t>(x) * 4u + 2u];
+        sum_b_cpu += cpu_row[static_cast<std::size_t>(x) * 4u];
+      }
+    }
+    const double samples = static_cast<double>(gpu_layout.width) * static_cast<double>(gpu_layout.height) * 3.0;
+    const std::uint64_t pixels = static_cast<std::uint64_t>(gpu_layout.width) * gpu_layout.height;
+    std::fprintf(stderr,
+                 "gpu_vs_cpu mean_abs_diff=%.3f max_abs_diff=%llu mean_b=%.1f mean_g=%.1f mean_r=%.1f "
+                 "mean_b_cpu=%.1f\n",
+                 static_cast<double>(total) / samples, static_cast<unsigned long long>(max_diff),
+                 static_cast<double>(sum_b) / static_cast<double>(pixels),
+                 static_cast<double>(sum_g) / static_cast<double>(pixels),
+                 static_cast<double>(sum_r) / static_cast<double>(pixels),
+                 static_cast<double>(sum_b_cpu) / static_cast<double>(pixels));
+  }
+
+  // 1:1 裁剪的精确性：ReadRegion 与「整帧读回后自己 memcpy 同一块」必须逐字节相同。
+  // 判据是 0 —— 1:1 模式的验收要求逐像素一致（interfaces.hpp 的 FrameScaler 契约）。
+  const std::uint32_t crop_w = 1080;
+  const std::uint32_t crop_h = 606;
+  const std::uint32_t crop_x = 100;
+  const std::uint32_t crop_y = 100;
+  std::vector<std::uint8_t> cropped;
+  FrameLayout cropped_layout{};
+  const RECT box{static_cast<LONG>(crop_x), static_cast<LONG>(crop_y), static_cast<LONG>(crop_x + crop_w),
+                 static_cast<LONG>(crop_y + crop_h)};
+  const Status crop_status =
+      reader.ReadRegion(bundle.device.Get(), bundle.context.Get(), source.Get(), box, &cropped, &cropped_layout);
+  std::uint64_t mismatched = 0;
+  std::uint64_t compared = 0;
+  if (IsOk(crop_status) && !cpu_pixels.empty()) {
+    for (std::uint32_t y = 0; y < crop_h; ++y) {
+      const std::uint8_t* src_row = cpu_pixels.data() + static_cast<std::size_t>(crop_y + y) * cpu_layout.stride +
+                                    static_cast<std::size_t>(crop_x) * 4u;
+      const std::uint8_t* crop_row = cropped.data() + static_cast<std::size_t>(y) * cropped_layout.stride;
+      for (std::uint32_t byte = 0; byte < crop_w * 4u; ++byte) {
+        ++compared;
+        if (src_row[byte] != crop_row[byte]) {
+          ++mismatched;
+        }
+      }
+    }
+  }
+  std::fprintf(stderr, "crop_exact status=%s out=%ux%u compared_bytes=%llu mismatched_bytes=%llu\n",
+               StatusName(crop_status), cropped_layout.width, cropped_layout.height,
+               static_cast<unsigned long long>(compared), static_cast<unsigned long long>(mismatched));
+
+  std::printf("{\"probe\":\"gpu_scale_split\",\"src\":\"%dx%d\",\"dst\":\"%dx%d\",\"frames\":%d,"
+              "\"gpu_status\":\"%s\",\"cpu_readback_p50_us\":%.0f,\"cpu_readback_p95_us\":%.0f,"
+              "\"cpu_scale_p50_us\":%.0f,\"cpu_scale_p95_us\":%.0f,\"gpu_blt_p50_us\":%.0f,"
+              "\"gpu_blt_p95_us\":%.0f,\"gpu_readback_p50_us\":%.0f,\"gpu_readback_p95_us\":%.0f,"
+              "\"crop_mismatched_bytes\":%llu}\n",
+              src_w, src_h, dst_w, dst_h, frames, StatusName(gpu_status), readback.P(50), readback.P(95),
+              cpu_scale.P(50), cpu_scale.P(95), gpu_blt.P(50), gpu_blt.P(95), gpu_readback.P(50),
+              gpu_readback.P(95), static_cast<unsigned long long>(mismatched));
+  std::fflush(stdout);
+  scaler.Shutdown();
+  return 0;
+}
+
 CaptureLevel ParseLevel(const std::wstring& name) {  if (name == L"wgc-display") {
     return CaptureLevel::WgcDisplay;
   }
@@ -498,15 +725,33 @@ int RunPipeline(const Options& options) {
   }
 
   FrameScaler* scaler = engine->scaler();
-  std::uint32_t dst_w = display.width;
-  std::uint32_t dst_h = display.height;
-  const bool do_scale = options.scale && options.out_width > 0 && scaler != nullptr &&
-                        static_cast<std::uint32_t>(options.out_width) != display.width;
-  if (do_scale) {
+  // 源矩形（--region）与目标尺寸（--out-width）合成一份「想要什么几何」。
+  // 默认两者都是整屏原尺寸 = 改前行为。
+  SourceRegion region = options.region;
+  if (region.width == 0 || region.height == 0) {
+    region = SourceRegion::Full(display.width, display.height);
+  }
+  std::uint32_t dst_w = region.width;
+  std::uint32_t dst_h = region.height;
+  if (options.scale && options.out_width > 0) {
     dst_w = static_cast<std::uint32_t>(options.out_width);
-    dst_h = static_cast<std::uint32_t>((static_cast<std::uint64_t>(display.height) * dst_w) / display.width);
+    dst_h = static_cast<std::uint32_t>((static_cast<std::uint64_t>(region.height) * dst_w) / region.width);
     dst_w &= ~1u;  // 偶数：编码器与 NV12 转换都要求
     dst_h &= ~1u;
+  }
+  const bool want_resample = !region.IsFull(display.width, display.height) || dst_w != region.width ||
+                             dst_h != region.height;
+
+  // 把几何下推给捕获后端：后端答应了就按它的宽高交帧（缩放发生在 GPU 上、成本记在
+  // capture 段里）；不答应就照旧拿整帧、在 CPU 上缩。
+  bool geometry_accepted = false;
+  if (options.gpu_scale) {
+    const FrameGeometry geometry{region, dst_w, dst_h};
+    const Status requested = engine->capture().SetFrameGeometry(geometry);
+    geometry_accepted = IsOk(requested);
+    std::fprintf(stderr, "frame_geometry gpu_scale=1 region=%ux%u+%u+%u dst=%ux%u accepted=%d status=%s\n",
+                 region.width, region.height, region.x, region.y, dst_w, dst_h,
+                 geometry_accepted ? 1 : 0, StatusName(requested));
   }
 
   VideoEncoder* encoder = nullptr;
@@ -535,8 +780,11 @@ int RunPipeline(const Options& options) {
                "frame_pipeline level=%s motion=%ls src=%ux%u dst=%ux%u scale=%d like_host=%d "
                "text_protect=%d encode=%d send=%d paced=%d frames=%d\n",
                LevelArg(level).c_str(), options.motion.c_str(), display.width, display.height, dst_w, dst_h,
-               do_scale ? 1 : 0, options.like_host ? 1 : 0, options.text_protect ? 1 : 0,
+               want_resample ? 1 : 0, options.like_host ? 1 : 0, options.text_protect ? 1 : 0,
                options.encode ? 1 : 0, do_send ? 1 : 0, options.paced ? 1 : 0, options.frames);
+  std::fprintf(stderr, "frame_region src=%ux%u region=%ux%u+%u+%u want_resample=%d gpu_scale=%d\n",
+               display.width, display.height, region.width, region.height, region.x, region.y,
+               want_resample ? 1 : 0, options.gpu_scale ? 1 : 0);
 
   Samples capture;
   Samples scale;
@@ -551,6 +799,8 @@ int RunPipeline(const Options& options) {
   nycdesk::media::RegionFilterConfig filter_config;
   filter_config.text_sharpen = 1;  // 自动档的半强度（host_runner 的 text_protect auto 用 1）
   std::uint64_t timeouts = 0;
+  // 捕获后端直接交出目标几何的帧数：0 表示这一轮走的是「整帧读回 + CPU 缩放」（改前行为）。
+  std::uint64_t capture_geometry_frames = 0;
   std::uint64_t packets = 0;
   std::uint64_t bytes = 0;
   std::uint64_t keyframes = 0;
@@ -600,17 +850,36 @@ int RunPipeline(const Options& options) {
     std::uint32_t stride = frame.stride;
     std::uint32_t width = frame.width;
     std::uint32_t height = frame.height;
-    if (do_scale) {
+    // 「拿到的就是目标几何」= 捕获后端已经把裁剪/缩放做完了（这一跳的 CPU 成本为零，
+    // GPU 成本在 capture 段里）。判据只看**帧自己**的宽高，不看请求的返回码 ——
+    // 那是两层之间唯一不可能漂移的事实。
+    if (width == dst_w && height == dst_h) {
+      // 只有「本来需要重采样」时，帧已经是目标尺寸才说明这一跳是捕获后端做的；
+      // 整帧原尺寸那一路本来就等于目标，计进去会把「什么都没做」报成快路命中。
+      if (want_resample) {
+        ++capture_geometry_frames;
+      }
+    } else if (want_resample && scaler != nullptr) {
       started = NowUs();
-      const Status scaled = scaler->Scale(frame.data, frame.width, frame.height, frame.stride,
-                                          SourceRegion::Full(frame.width, frame.height), dst_w, dst_h,
-                                          &scaled_frame);
+      const Status scaled = scaler->Scale(frame.data, frame.width, frame.height, frame.stride, region,
+                                          dst_w, dst_h, &scaled_frame);
       scale.Add(NowUs() - started);
       if (IsOk(scaled) && scaled_frame.data != nullptr) {
         pixels = scaled_frame.data;
         stride = scaled_frame.stride;
         width = scaled_frame.width;
         height = scaled_frame.height;
+      }
+    }
+    if (!options.dump_bmp.empty() && produced == 0) {
+      // 跨进程比对用：把**最终**像素（缩完、锐化前）落成 BMP，另一个进程跑另一条路径，
+      // 两次内容相同时逐像素比才有意义（激励用 --motion none 保证两轮画面一致）。
+      const std::size_t dump_bytes = static_cast<std::size_t>(stride) * height;
+      if (BmpWriteBgra32(options.dump_bmp.c_str(), pixels, dump_bytes, static_cast<int>(width),
+                         static_cast<int>(height))) {
+        std::fprintf(stderr, "dump_bmp path=%ls %ux%u\n", options.dump_bmp.c_str(), width, height);
+      } else {
+        std::fprintf(stderr, "dump_bmp 写失败：%ls\n", options.dump_bmp.c_str());
       }
     }
 
@@ -694,6 +963,9 @@ int RunPipeline(const Options& options) {
   std::fprintf(stderr,
                "stage_p95_ms capture=%.2f scale=%.2f change=%.2f text=%.2f encode=%.2f send=%.2f\n",
                capture_p95, scale_p95, change_p95, text_p95, encode_p95, send_p95);
+  std::fprintf(stderr, "scale_path=%s frames=%d geometry_frames=%llu cpu_scaled=%zu\n",
+               capture_geometry_frames > 0 ? "capture" : (scale.us.empty() ? "none" : "cpu"), produced,
+               static_cast<unsigned long long>(capture_geometry_frames), scale.us.size());
   std::fprintf(stderr, "period p50_ms=%.2f p95_ms=%.2f timeouts=%llu packets=%llu bytes=%llu keyframes=%llu\n",
                period_p50, period_p95, static_cast<unsigned long long>(timeouts),
                static_cast<unsigned long long>(packets), static_cast<unsigned long long>(bytes),
@@ -705,14 +977,15 @@ int RunPipeline(const Options& options) {
       "\"text_p50_us\":%.0f,\"text_p95_us\":%.0f,\"encode_p50_us\":%.0f,\"encode_p95_us\":%.0f,"
       "\"send_p50_us\":%.0f,\"send_p95_us\":%.0f,\"sum_p50_us\":%.0f,\"ceiling_fps\":%.1f,"
       "\"period_p50_us\":%.0f,\"period_p95_us\":%.0f,\"timeouts\":%llu,\"packets\":%llu,"
-      "\"bytes\":%llu,\"keyframes\":%llu}\n",
+      "\"bytes\":%llu,\"keyframes\":%llu,\"geometry_frames\":%llu,\"gpu_scale\":%d}\n",
       LevelArg(level).c_str(), options.motion.c_str(), options.paced ? 1 : 0, produced, display.width,
       display.height, dst_w, dst_h, capture.P(50), capture.P(95), scale.P(50), scale.P(95),
       change.P(50), change.P(95), text.P(50), text.P(95), encode.P(50), encode.P(95), send.P(50),
       send.P(95), sum_p50 * 1000.0, fps_ceiling,
       period.P(50), period.P(95), static_cast<unsigned long long>(timeouts),
       static_cast<unsigned long long>(packets), static_cast<unsigned long long>(bytes),
-      static_cast<unsigned long long>(keyframes));
+      static_cast<unsigned long long>(keyframes), static_cast<unsigned long long>(capture_geometry_frames),
+      options.gpu_scale ? 1 : 0);
   std::fflush(stdout);
 
   if (encoder != nullptr) {
@@ -730,7 +1003,9 @@ void PrintUsage() {
                "用法：\n"
                "  frame_pipeline_probe --level gdi|wgc-display|dxgi --motion full|local|none [--paced]\n"
                "                       [--frames N] [--out-width W] [--bitrate K] [--no-encode] [--no-send]\n"
-               "  frame_pipeline_probe --bitblt-split [--frames N]\n");
+               "  frame_pipeline_probe --bitblt-split|--scale-split [--frames N]\n"
+               "  frame_pipeline_probe --level wgc-display --gpu-scale [--region x,y,w,h] [--out-width W]\n"
+               "                       [--dump-bmp <路径>]\n");
 }
 
 }  // namespace
@@ -769,6 +1044,23 @@ int wmain(int argc, wchar_t** argv) {
       options.bitblt_split = true;
     } else if (argument == L"--scale-split") {
       options.scale_split = true;
+    } else if (argument == L"--gpu-scale-split") {
+      options.gpu_scale_split = true;
+    } else if (argument == L"--gpu-scale") {
+      options.gpu_scale = true;
+    } else if (argument == L"--region" && has_next) {
+      const std::wstring text = argv[++index];
+      unsigned x = 0;
+      unsigned y = 0;
+      unsigned w = 0;
+      unsigned h = 0;
+      if (::swscanf_s(text.c_str(), L"%u,%u,%u,%u", &x, &y, &w, &h) != 4 || w == 0 || h == 0) {
+        std::fprintf(stderr, "--region 要写成 x,y,w,h（宽高不能为 0）：%ls\n", text.c_str());
+        return 2;
+      }
+      options.region = SourceRegion{x, y, w, h};
+    } else if (argument == L"--dump-bmp" && has_next) {
+      options.dump_bmp = argv[++index];
     } else if (argument == L"--stimulus-only") {
       options.stimulus_only = true;
       // 子进程复用 --frames 传「活多少秒」：一个探针不该为同一件事再造一个参数。
@@ -795,6 +1087,9 @@ int wmain(int argc, wchar_t** argv) {
   if (options.bitblt_split) {
     RunBitBltSplit(options.frames, ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN));
     result = 0;
+  } else if (options.gpu_scale_split) {
+    result = RunGpuScaleSplit(options.frames, ::GetSystemMetrics(SM_CXSCREEN),
+                              ::GetSystemMetrics(SM_CYSCREEN), 1080, 606);
   } else if (options.scale_split) {
     RunScaleSplit(options.frames, ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN), 1080,
                   606);

@@ -1,0 +1,1 @@
+{"probe":"gpu_scale_split","src":"1920x1080","dst":"1080x606","frames":60,"gpu_status":"Ok","cpu_readback_p50_us":1336,"cpu_readback_p95_us":1500,"cpu_scale_p50_us":8068,"cpu_scale_p95_us":9026,"gpu_blt_p50_us":62,"gpu_blt_p95_us":82,"gpu_readback_p50_us":1158,"gpu_readback_p95_us":1528,"crop_mismatched_bytes":0}

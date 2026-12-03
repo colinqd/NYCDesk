@@ -1,0 +1,9 @@
+capture_diag backend=gdi stage=ready cursor_baked=1
+session_wakelock held=1
+frame_geometry gpu_scale=1 region=1080x606+0+0 dst=1080x606 accepted=1 status=Ok
+frame_pipeline level=gdi motion=drag src=1920x1080 dst=1080x606 scale=1 like_host=1 text_protect=1 encode=1 send=1 paced=0 frames=150
+frame_region src=1920x1080 region=1080x606+0+0 want_resample=1 gpu_scale=1
+stage_p50_ms capture=8.91 scale=0.00 change=0.19 text=2.25 encode=2.27 send=0.08 sum=13.69 -> ceiling=73.0 fps
+stage_p95_ms capture=10.45 scale=0.00 change=0.27 text=3.06 encode=3.04 send=0.11
+scale_path=capture frames=150 geometry_frames=150 cpu_scaled=0
+period p50_ms=13.95 p95_ms=15.36 timeouts=0 packets=150 bytes=257392 keyframes=5

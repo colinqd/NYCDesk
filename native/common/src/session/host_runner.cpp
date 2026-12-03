@@ -267,6 +267,15 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t video_tx_keyframes = 0;
   std::uint32_t last_keyframe_id = 0;
   bool have_last_keyframe_id = false;
+  // 采集源的真实几何（上一帧实测）。裁剪/缩放要**先**向捕获后端要，而请求只能在 Acquire
+  // 之前发 —— 那时还没有这一帧，所以用上一帧的源尺寸。分辨率变了由下面的
+  // 「源几何对不上就重算」兜住（见 pump_video 里 delivered 判定那一段）。
+  std::uint32_t capture_source_width = 0;
+  std::uint32_t capture_source_height = 0;
+  // 捕获后端**已接受**的几何请求（interfaces.hpp 的 SetFrameGeometry）。请求只在它变化时发，
+  // 避免每帧一次无谓调用；被拒绝（NotSupported）就记下来，之后不再问。
+  media::FrameGeometry capture_geometry_applied{};
+  bool geometry_supported = true;
   std::uint32_t keyframe_spacing_samples = 0;
   bool gop_api_judged = false;
   std::uint32_t encoder_width = 0;
@@ -1313,13 +1322,104 @@ Status RunHost(const HostConfig& config) {
       next_frame_us = now_us + frame_interval_us;  // 不追帧：慢下来就按当前时刻重新起算
     }
 
+    // ---- 这一拍想要什么几何：必须在 Acquire **之前**定下来（NYCD-114）----
+    //
+    // 为什么顺序反过来了：WGC 的帧本来就在 D3D11 表面上，只有在我们先说要什么几何时，
+    // 它才能在 GPU 上裁好缩好再读回（读回 2.6MB 而不是 8.3MB，省掉 15–19ms 的 CPU
+    // HALFTONE —— NYCD-113 的四段测量）。改前「取整帧 → 再拿 CPU 缩」意味着缩放这一跳
+    // 永远发生在读回之后，GPU 快路没有入口。
+    //
+    // 输入（可视区、带宽上限）都是事件处理器写的，与这一帧的内容无关；只有「源多大」
+    // 依赖帧本身，所以用上一帧的实测值（capture_source_width/height）。计划仍是**同一个
+    // 纯函数**（ComputeViewportCrop / ComputeScaledSize），这里只是把调用点提前，
+    // 不是另写一份决策。
+    media::CropPlan plan{};
+    protocol::ViewportReason plan_reason = protocol::ViewportReason::Normal;
+    bool have_plan = false;
+    // 目标几何（region + 输出尺寸）。want_resample=false = 整帧原尺寸，不需要任何重采样。
+    media::FrameGeometry wanted{};
+    bool want_resample = false;
+    const auto plan_for = [&](std::uint32_t src_width, std::uint32_t src_height) {
+      have_plan = false;
+      want_resample = false;
+      wanted = media::FrameGeometry{};
+      plan = media::CropPlan{};
+      plan_reason = protocol::ViewportReason::Normal;
+      if (src_width == 0 || src_height == 0) {
+        return;
+      }
+      if (viewport_received) {
+        const media::CropRequest request{src_width,
+                                         src_height,
+                                         viewport_rect,
+                                         viewport_device_width,
+                                         viewport_device_height,
+                                         viewport_client_scale,
+                                         active_scale.max_width};
+        have_plan = media::ComputeViewportCrop(request, &plan, &plan_reason);
+      }
+      if (have_plan) {
+        wanted.region = media::SourceRegion{plan.source_x, plan.source_y, plan.source_width,
+                                            plan.source_height};
+        wanted.out_width = plan.out_width;
+        wanted.out_height = plan.out_height;
+      } else if (active_scale.requested()) {
+        std::uint32_t target_width = 0;
+        std::uint32_t target_height = 0;
+        if (media::ComputeScaledSize(src_width, src_height, active_scale, &target_width, &target_height)) {
+          wanted.region = media::SourceRegion::Full(src_width, src_height);
+          wanted.out_width = target_width;
+          wanted.out_height = target_height;
+        }
+      }
+      // 与改前的 needs_resample 同一判据：整帧 + 输出等于源尺寸 = 这一跳可以整段跳过。
+      want_resample = wanted.region.width != 0 &&
+                      (!wanted.region.IsFull(src_width, src_height) ||
+                       wanted.out_width != wanted.region.width || wanted.out_height != wanted.region.height);
+    };
+    plan_for(capture_source_width, capture_source_height);
+
     const std::uint8_t* pixels = nullptr;
     std::uint32_t stride = 0;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     bool from_capture = false;
     bool from_stimulus = false;
+    bool capture_delivered = false;  // 这一帧就是目标几何（捕获后端在 GPU 上做完的）
     media::FrameBuffer frame{};
+    if (capture != nullptr && config.stimulus_frames.empty() && stimulus.empty() && geometry_supported) {
+      // 只在**想要的东西变了**时发请求：既有裁剪又缩放的稳态（30fps）不该每帧问一次。
+      const bool identity_now = !want_resample;
+      const bool same_as_applied =
+          capture_geometry_applied.region.x == wanted.region.x &&
+          capture_geometry_applied.region.y == wanted.region.y &&
+          capture_geometry_applied.region.width == wanted.region.width &&
+          capture_geometry_applied.region.height == wanted.region.height &&
+          capture_geometry_applied.out_width == wanted.out_width &&
+          capture_geometry_applied.out_height == wanted.out_height;
+      if (!same_as_applied) {
+        const Status requested = capture->SetFrameGeometry(wanted);
+        if (IsOk(requested)) {
+          capture_geometry_applied = wanted;
+          if (!identity_now) {
+            std::printf("capture_geometry_request region=%ux%u+%u+%u dst=%ux%u\n",
+                        static_cast<unsigned>(wanted.region.width),
+                        static_cast<unsigned>(wanted.region.height),
+                        static_cast<unsigned>(wanted.region.x),
+                        static_cast<unsigned>(wanted.region.y),
+                        static_cast<unsigned>(wanted.out_width),
+                        static_cast<unsigned>(wanted.out_height));
+            std::fflush(stdout);
+          }
+        } else if (requested == Status::NotSupported) {
+          // 后端明确说做不到：之后不再问，回到「整帧读回 + CPU 缩放」的老路径。
+          geometry_supported = false;
+          std::printf("capture_geometry_request available=0 level=%s\n",
+                      capture != nullptr ? CaptureLevelLabel(capture->level()) : "none");
+          std::fflush(stdout);
+        }
+      }
+    }
     if (!config.stimulus_frames.empty()) {
       // 序列激励：按会话时间取帧，循环播放。索引由时间决定，跳帧策略不会改变内容进度。
       const std::uint64_t interval_ms =
@@ -1376,6 +1476,20 @@ Status RunHost(const HostConfig& config) {
       note_stall(clock.NowUs());
       return;
     }
+    // 捕获后端交出来的就是目标几何：裁剪与缩放都发生在 GPU 上，这一拍没有 CPU 缩放。
+    // 判据只看帧自己的宽高 —— 后端逐帧失败时会退回整帧，那时这里自然为 false。
+    capture_delivered = !from_stimulus && want_resample && wanted.out_width != 0 &&
+                        width == wanted.out_width && height == wanted.out_height;
+    if (!capture_delivered && (from_capture || from_stimulus) &&
+        (width != capture_source_width || height != capture_source_height)) {
+      // 源的几何变了（换分辨率 / 换屏 / 第一次拿到帧 / 激励图首次上屏）：上一份请求按旧源尺寸
+      // 算的，作废；用这一帧的实测尺寸重算这一拍的计划（这一帧是整帧，所以照常走 CPU 缩放）。
+      // 激励路径（--stimulus-bmp，不建 MediaEngine）也走这里：它的「源」就是那张图。
+      capture_source_width = width;
+      capture_source_height = height;
+      capture_geometry_applied = media::FrameGeometry{};
+      plan_for(capture_source_width, capture_source_height);
+    }
     // 采集侧计数放在静止判定**之前**：用户问的"为什么只有 4.3fps"要能区分是采集本来就慢，
     // 还是采集很勤但我们主动少发（content_skip）。
     ++capture_frames;
@@ -1388,7 +1502,10 @@ Status RunHost(const HostConfig& config) {
 
     // 几何变了就得重建采集：出帧尺寸与枚举到的显示器尺寸对不上时，画面要么被裁在旧尺寸
     // 里，要么整块屏的比例都不一样了。重建后这一帧作废（它还是旧几何的内容）。
-    if (from_capture && display_geometry_changed(width, height)) {
+    // 几何请求生效时帧尺寸**故意**不等于显示器尺寸，拿它去比会每 5s 重建一次采集。
+    // 分辨率变化不会因此漏掉：WGC 重建帧池后 region 越界会被捕获层拒绝并退回整帧，
+    // 上面 `width != capture_source_width` 那一段就会重新量源几何。
+    if (from_capture && !capture_delivered && !want_resample && display_geometry_changed(width, height)) {
       // 几何不符是**确定事实**，不是抖动，所以不走「连续故障」阈值；但也不能每帧重建：
       // 5s 一次的节拍足够跟上换分辨率，又不会在枚举结果长期对不上时把采集拖进重建风暴。
       constexpr std::uint64_t kGeometryReinitIntervalUs = 5000000ull;
@@ -1411,24 +1528,12 @@ Status RunHost(const HostConfig& config) {
     //   * 只有输出尺寸变了（带宽降档）→ 重配编码器，IDR 走闸门合并（adaptive 本来就要一颗）；
     //   * 与上一份逐字段相同 → 什么都不做，ack 报 Static（拖动抖动都会被合并在这里）。
     //
-    // 计划只是**想发什么**。真正发出去的是下面 crop/scale 之后的那一帧，日志与 ack 只认它：
-    // 没有缩放后端时计划落不了地，此时如实说"整帧、原尺寸"。改前这里直接抄 plan，于是
-    // --stimulus-bmp 档（不建 MediaEngine）与"平台没有缩放后端"两种情况双双谎报裁剪 ——
-    // 主控端按假 out_* 算宽高比，把 1920 宽的整帧塞进 2x 的可视区框里（2026-12-02，NYCD-105：
-    // 真机上桌面 100px 方块变成 63 宽 × 128 高，非等比正是"整帧被拉进框"的形状）。
-    media::CropPlan plan{};
-    protocol::ViewportReason plan_reason = protocol::ViewportReason::Normal;
-    bool have_plan = false;
-    if (viewport_received) {
-      const media::CropRequest request{width,
-                                       height,
-                                       viewport_rect,
-                                       viewport_device_width,
-                                       viewport_device_height,
-                                       viewport_client_scale,
-                                       active_scale.max_width};
-      have_plan = media::ComputeViewportCrop(request, &plan, &plan_reason);
-    }
+    // 计划只是**想发什么**（上面已经按这一拍的源几何算好）。真正发出去的是下面 crop/scale
+    // 之后的那一帧，日志与 ack 只认它：没有缩放后端、或捕获后端拒绝了几何请求时，计划落不了地，
+    // 此时如实说"整帧、原尺寸"。改前这里直接抄 plan，于是 --stimulus-bmp 档（不建
+    // MediaEngine）与"平台没有缩放后端"两种情况双双谎报裁剪 —— 主控端按假 out_* 算宽高比，
+    // 把 1920 宽的整帧塞进 2x 的可视区框里（2026-12-02，NYCD-105：真机上桌面 100px 方块
+    // 变成 63 宽 × 128 高，非等比正是"整帧被拉进框"的形状）。
     const std::uint32_t frame_width = width;
     const std::uint32_t frame_height = height;
     // 「这一帧实际送进编码器的几何」：默认整帧原尺寸，就是上面那两个数原样不动。
@@ -1448,17 +1553,42 @@ Status RunHost(const HostConfig& config) {
     // 有可视区计划时走**先 crop 后 scale**：只把可视区那一块重采样到原生像素，
     // 而不是"整帧缩到可视区大小再放大回去"（后者在第一次降采样时就把信息丢了，
     // 这正是改前"放大必糊"的成因）。计划是整帧且输出等于源尺寸时跳过这一跳。
-    if (have_plan && config.frame_scaler != nullptr) {
-      const media::SourceRegion region{plan.source_x, plan.source_y, plan.source_width,
-                                     plan.source_height};
+    if (capture_delivered) {
+      // 捕获后端已经把裁剪+缩放做完了（GPU）：这一拍没有 CPU 缩放，几何按计划如实上报。
+      // 打一行只在尺寸变化时出现的日志 —— 它是「产品里走的是哪条路」的唯一证据。
+      if (have_plan) {
+        const media::SourceRegion region = wanted.region;
+        plan_landed = true;
+        sent.source_x = region.x;
+        sent.source_y = region.y;
+        sent.source_width = region.width;
+        sent.source_height = region.height;
+        // 「裁了没有」按**源**尺寸判：这里的 frame_width/height 已经是输出尺寸了。
+        sent.cropped = !region.IsFull(capture_source_width, capture_source_height);
+      }
+      if (width != scaled_dst_width || height != scaled_dst_height ||
+          capture_source_width != scaled_src_width || capture_source_height != scaled_src_height) {
+        scaled_src_width = capture_source_width;
+        scaled_src_height = capture_source_height;
+        scaled_dst_width = width;
+        scaled_dst_height = height;
+        std::printf("video_scale src=%ux%u crop=%ux%u dst=%ux%u max_width=%u gpu=1 capture=%s\n",
+                    static_cast<unsigned>(capture_source_width),
+                    static_cast<unsigned>(capture_source_height),
+                    static_cast<unsigned>(wanted.region.width),
+                    static_cast<unsigned>(wanted.region.height), static_cast<unsigned>(width),
+                    static_cast<unsigned>(height), static_cast<unsigned>(active_scale.max_width),
+                    capture != nullptr ? CaptureLevelLabel(capture->level()) : "none");
+        std::fflush(stdout);
+      }
+    } else if (have_plan && config.frame_scaler != nullptr) {
+      const media::SourceRegion region = wanted.region;
       const bool region_is_full = region.IsFull(frame_width, frame_height);
-      const bool needs_resample =
-          !region_is_full || plan.out_width != frame_width || plan.out_height != frame_height;
-      if (needs_resample) {
+      if (want_resample) {
         const std::uint32_t scaled_from_width = width;
         const std::uint32_t scaled_from_height = height;
         const Status scaled = config.frame_scaler->Scale(pixels, width, height, stride, region,
-                                                         plan.out_width, plan.out_height,
+                                                         wanted.out_width, wanted.out_height,
                                                          &scaled_frame);
         if (IsOk(scaled) && scaled_frame.data != nullptr) {
           pixels = scaled_frame.data;
@@ -1496,8 +1626,8 @@ Status RunHost(const HostConfig& config) {
         plan_landed = true;
       }
     } else if (active_scale.requested()) {
-      std::uint32_t target_width = 0;
-      std::uint32_t target_height = 0;
+      const std::uint32_t target_width = wanted.out_width;
+      const std::uint32_t target_height = wanted.out_height;
       if (config.frame_scaler == nullptr) {
         if (!scale_unavailable_reported) {
           scale_unavailable_reported = true;
@@ -1507,8 +1637,7 @@ Status RunHost(const HostConfig& config) {
           std::printf("video_scale available=0\n");
           std::fflush(stdout);
         }
-      } else if (media::ComputeScaledSize(width, height, active_scale, &target_width,
-                                          &target_height)) {
+      } else if (target_width != 0 && target_height != 0) {
         const std::uint32_t scaled_from_width = width;
         const std::uint32_t scaled_from_height = height;
         const Status scaled = config.frame_scaler->Scale(

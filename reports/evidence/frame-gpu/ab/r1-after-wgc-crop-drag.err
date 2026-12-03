@@ -1,0 +1,10 @@
+capture_diag backend=wgc_display stage=Adapter requested=0 adapter="NVIDIA GeForce RTX 4050 Laptop GPU" vendor=0x10DE device=0x28E1
+capture_diag backend=wgc_display stage=ready cursor_baked=1
+session_wakelock held=1
+frame_geometry gpu_scale=1 region=1080x606+0+0 dst=1080x606 accepted=1 status=Ok
+frame_pipeline level=wgc-display motion=drag src=1920x1080 dst=1080x606 scale=1 like_host=1 text_protect=1 encode=1 send=1 paced=1 frames=150
+frame_region src=1920x1080 region=1080x606+0+0 want_resample=1 gpu_scale=1
+stage_p50_ms capture=1.72 scale=0.00 change=0.22 text=2.94 encode=3.04 send=0.11 sum=8.02 -> ceiling=124.7 fps
+stage_p95_ms capture=33.67 scale=0.00 change=0.31 text=3.91 encode=3.79 send=0.16
+scale_path=capture frames=150 geometry_frames=150 cpu_scaled=0
+period p50_ms=32.73 p95_ms=61.58 timeouts=5 packets=150 bytes=761622 keyframes=5

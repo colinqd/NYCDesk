@@ -49,6 +49,9 @@ Status GdiCapture::Init(const CaptureRequest& request) {
   origin_x_ = target.rect.left;
   origin_y_ = target.rect.top;
 
+  source_width_ = target.info.width;
+  source_height_ = target.info.height;
+  region_ = SourceRegion{};
   const Status status = RecreateSurface(target.info.width, target.info.height);
   if (!IsOk(status)) {
     Shutdown();
@@ -117,6 +120,35 @@ Status GdiCapture::RecreateSurface(std::uint32_t width, std::uint32_t height) {
   return Status::Ok;
 }
 
+Status GdiCapture::SetFrameGeometry(const FrameGeometry& geometry) {
+  // GDI 只有一条便宜的杠杆：**少读几个像素**（BitBlt 只取 region）。它不做缩放 ——
+  // 「BitBlt 完再 StretchDIBits」等于把 CPU 缩放搬进捕获层：耗时一分不省，却把缩放的成本
+  // 藏进了抓屏计时里，报告里就再也分不清「抓屏慢」和「缩放慢」（NYCD-113 花了整轮才拆开）。
+  // 所以目标尺寸与 region 尺寸不同时一律 NotSupported，由上层继续走 FrameScaler。
+  if (geometry.out_width != 0 && geometry.out_height != 0) {
+    const bool same_as_region =
+        geometry.out_width == geometry.region.width && geometry.out_height == geometry.region.height;
+    if (!same_as_region) {
+      return Status::NotSupported;
+    }
+  }
+  if (geometry.region.width == 0 || geometry.region.height == 0) {
+    region_ = SourceRegion{};  // 整屏：恢复改前行为
+    return Status::Ok;
+  }
+  if (source_width_ == 0 || source_height_ == 0) {
+    return Status::NotSupported;  // 还没 Init：没有合法边界可比
+  }
+  if (geometry.region.x >= source_width_ || geometry.region.y >= source_height_ ||
+      geometry.region.width > source_width_ - geometry.region.x ||
+      geometry.region.height > source_height_ - geometry.region.y) {
+    // 越界不裁到屏内：调用方按 region 算 ack 与尺寸，少一列会让 1:1 比对整体错位。
+    return Status::InvalidArgument;
+  }
+  region_ = geometry.region;
+  return Status::Ok;
+}
+
 Status GdiCapture::Acquire(FrameBuffer* out) {
   if (out == nullptr) {
     return Status::InvalidArgument;
@@ -124,13 +156,22 @@ Status GdiCapture::Acquire(FrameBuffer* out) {
   if (memory_dc_ == nullptr || bits_ == nullptr || bitmap_ == nullptr) {
     return Status::NotFound;
   }
+  // 表面尺寸跟着 region 走：BitBlt 的目标 DIB 只有 region 那么大，读回的字节数才真的少了。
+  // 只在 region 变化时重建（一次 DIB 创建，不是每帧）。
+  const std::uint32_t surface_width = (region_.width != 0) ? region_.width : source_width_;
+  const std::uint32_t surface_height = (region_.height != 0) ? region_.height : source_height_;
+  const Status reshaped = RecreateSurface(surface_width, surface_height);
+  if (!IsOk(reshaped)) {
+    return reshaped;
+  }
 
   // 时间线：GDI 没有「等帧」这一步（BitBlt 自己去合成表面上取），所以整段耗时记在 copy 上。
   // 两级的 copy 数字放在一起看才有意义：WGC 的 copy 是跨适配器读回，GDI 的是 BitBlt。
   const std::uint64_t started_us = NowMicros();
   // CAPTUREBLT：把分层窗口（部分游戏/叠加层）也画进来；少了它会漏抓这些内容。
   const BOOL copied = ::BitBlt(memory_dc_, 0, 0, static_cast<int>(width_), static_cast<int>(height_), screen_dc_,
-                               origin_x_, origin_y_, SRCCOPY | CAPTUREBLT);
+                               origin_x_ + static_cast<int>(region_.x),
+                               origin_y_ + static_cast<int>(region_.y), SRCCOPY | CAPTUREBLT);
   if (copied == FALSE) {
     // BitBlt 失败只给 GetLastError（Win32 错误码，不是 HRESULT，不能拿 StatusFromHr 翻）。
     // 常见原因：目标 DIB 被 GDI 回收、源坐标超出虚拟桌面、会话正被锁屏切换。
@@ -141,7 +182,9 @@ Status GdiCapture::Acquire(FrameBuffer* out) {
   if (cursor_baked_) {
     CursorState cursor;
     if (ReadSystemCursor(&cursor)) {
-      media::CompositeCursor(cursor.shape, cursor.screen_x, cursor.screen_y, origin_x_, origin_y_,
+      media::CompositeCursor(cursor.shape, cursor.screen_x, cursor.screen_y,
+                             origin_x_ + static_cast<std::int32_t>(region_.x),
+                             origin_y_ + static_cast<std::int32_t>(region_.y),
                              static_cast<std::uint8_t*>(bits_), static_cast<std::int32_t>(width_),
                              static_cast<std::int32_t>(height_), width_ * 4u);
     }
@@ -191,6 +234,9 @@ void GdiCapture::Shutdown() {
   bits_ = nullptr;
   width_ = 0;
   height_ = 0;
+  source_width_ = 0;
+  source_height_ = 0;
+  region_ = SourceRegion{};
   origin_x_ = 0;
   origin_y_ = 0;
   cursor_baked_ = false;

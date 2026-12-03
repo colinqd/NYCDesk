@@ -196,6 +196,9 @@ add_library(nycdesk_win_media STATIC
   parent_watch_win.cpp
   capture_wgc.cpp
   capture_dxgi.cpp
+  # 源还在 GPU 上时的裁剪+缩放（ID3D11VideoProcessor）：读回目标尺寸而不是整屏，
+  # 理由与实测见 d3d_scale.hpp 头注释（NYCD-113：CPU 的 HALFTONE 缩放 9.6–19ms）。
+  d3d_scale.cpp
   # 降规格的 Windows 实现（GDI StretchDIBits）：平台层只做光栅化，尺寸决策在 common/
   # media/frame_scale.cpp。分离的理由见 interfaces.hpp 的 FrameScaler 头注释。
   frame_scaler_gdi.cpp
