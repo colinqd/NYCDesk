@@ -535,7 +535,7 @@ void main() {
     expect(pairingErrorMessage(result.wire), contains('不会退回明文'));
   });
 
-  test('会话通道：没有 session_pins → 拒绝，文案点名缺 pin/证书', () async {
+  test('会话通道：没有 session_pins 也没有配对码 → 拒绝，文案点名缺 pin/证书', () async {
     final FakeDesktopNative fake = FakeDesktopNative();
     final FfiPairingGateway gateway = FfiPairingGateway(
       native: fake,
@@ -543,17 +543,83 @@ void main() {
       pollInterval: const Duration(milliseconds: 1),
     );
 
-    final PairingResult result = await gateway.pair(
-        const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456'));
+    final PairingResult result =
+        await gateway.pair(const PairingRequest(host: '127.0.0.1', port: 3389, code: ''));
 
     expect(fake.tlsConnectCalls, 0);
-    expect(fake.connectCalls, 0, reason: '没有 pin 时绝不能再走明文入口');
+    expect(fake.connectCalls, 0, reason: '两头都空时绝不能再走明文入口');
     expect(result, isA<PairingFailure>());
     expect((result as PairingFailure).wire, kSessionPinMissingWire);
     final String message = pairingErrorMessage(result.wire);
     expect(message, contains('pin'));
     expect(message, contains('无法建立 TLS'));
     expect(message, contains('不会退回明文'));
+  });
+
+  // v1.19（方案 §P1）：空 pin 不再等于拒绝，也不再等于明文——身份交给配对码（SRP-6a），
+  // 对端指纹由 `nycdesk_peer_pin` 交出。这条用例钉住"产品路径真的用了吗"。
+  test('会话通道：空 pin + 配对码 → 走 TLS 拨号，摘要写明配对码认证并交出对端指纹', () async {
+    const String observed = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    final FakeDesktopNative fake = FakeDesktopNative()..peerPinValue = observed;
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+    );
+
+    final Future<PairingResult> future = gateway.pair(const PairingRequest(
+        host: '127.0.0.1', port: 3389, code: '123456', sessionPinSourceLabel: '配对码认证（首次）'));
+    fake.running = false;
+    final PairingResult result = await future;
+
+    expect(fake.tlsConnectCalls, 1, reason: '空 pin 也必须走 TLS 入口，绝不能退回明文');
+    expect(fake.connectCalls, 0);
+    expect(fake.tlsPins, <String>[''], reason: '空 pin 要原样交给 native（那是"不钉身份"的写法）');
+    final SessionSummary session = (result as PairingSuccess).session;
+    expect(session.transport, SessionTransport.tlsUnpinned);
+    expect(session.peerPin, observed);
+    expect(session.transportLabel, contains('配对码认证'));
+    expect(session.transportLabel, isNot(contains('pin 已校验')));
+  });
+
+  test('会话通道：空 pin 拨通了却拿不到 peer_pin → 立刻断开并报错（钩子不在就不许当没身份）', () async {
+    // 这就是"把钩子拔掉"的形态：老 DLL / 没观测到证书。加密但没有身份判据的会话
+    // 比明文更危险，因为它看起来是安全的 —— 必须红，不许静默继续。
+    final FakeDesktopNative fake = FakeDesktopNative();
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+    );
+
+    final Future<PairingResult> future =
+        gateway.pair(const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456'));
+    fake.running = false;
+    final PairingResult result = await future;
+
+    expect(result, isA<PairingFailure>());
+    expect((result as PairingFailure).wire, kSessionPeerPinMissingWire);
+    expect(fake.disconnected, isTrue, reason: '拿不到身份就必须断开，不留一条无身份的加密会话');
+    expect(pairingErrorMessage(result.wire), contains('拿不到对端证书指纹'));
+  });
+
+  test('会话通道：错 pin 失败时把对端实际指纹带出来（身份变化对话框靠它）', () async {
+    const String observed = 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+    final FakeDesktopNative fake = FakeDesktopNative()..peerPinValue = observed;
+    final FfiPairingGateway gateway = FfiPairingGateway(
+      native: fake,
+      textureRegistrar: const NoopNativeTextureRegistrar(),
+      pollInterval: const Duration(milliseconds: 1),
+    );
+
+    fake.tlsErrorCode = nycdeskErrTlsPinMismatch;
+    final Future<PairingResult> future = gateway.pair(const PairingRequest(
+        host: '127.0.0.1', port: 3389, code: '123456', sessionPins: <String>[kTestSessionPin]));
+    fake.running = false;
+    final PairingResult result = await future;
+
+    expect((result as PairingFailure).wire, kTlsPinMismatchWire);
+    expect(result.peerPin, observed);
   });
 
   test('会话通道：显式 allowInsecurePlaintext 时才走明文，并带上原因', () async {
@@ -565,8 +631,9 @@ void main() {
       allowInsecurePlaintext: true,
     );
 
+    // 明文只剩"既没 pin 也没码"这一格：v1.19 之后"没 pin 但有码"必须走 TLS + SRP。
     final Future<PairingResult> future = gateway.pair(
-        const PairingRequest(host: '127.0.0.1', port: 3389, code: '123456'));
+        const PairingRequest(host: '127.0.0.1', port: 3389, code: ''));
     fake.running = false;
     final PairingResult result = await future;
 

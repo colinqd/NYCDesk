@@ -15,6 +15,12 @@ import '../../native/relative_pointer.dart';
 const String kSessionPinMissingWire = 'SESSION_PIN_MISSING';
 const String kSessionTlsUnsupportedWire = 'SESSION_TLS_UNSUPPORTED';
 
+/// 连上了，但**拿不到对端身份**（本机 DLL 没有 `nycdesk_peer_pin` 导出，或它还没观测到证书）。
+///
+/// 为什么这必须是失败而不是"先用着"：没有 pin 的 TLS 只挡被动窃听、挡不住冒充，而它看起来
+/// 是安全的。空 pin 这条路的前提就是"身份由配对码认、由对端指纹记下来"——记不下来就不该继续。
+const String kSessionPeerPinMissingWire = 'SESSION_PEER_PIN_MISSING';
+
 /// 会话通道实际用的传输。
 ///
 /// 为什么必须是枚举而不是一串文案：旧实现的 `tlsVersion` 是写死的“已协商”，
@@ -22,6 +28,10 @@ const String kSessionTlsUnsupportedWire = 'SESSION_TLS_UNSUPPORTED';
 enum SessionTransport {
   /// 会话通道 TLS 1.3，且已按配置的 pin 校验过对端证书。
   tls,
+
+  /// 会话通道 TLS 1.3，**没有 pin**：身份由配对码（SRP-6a）认，对端指纹由
+  /// `nycdesk_peer_pin` 交出（v1.19）。与 [tls] 分开，界面才写得清"凭什么信对端"。
+  tlsUnpinned,
 
   /// 明文 TCP。只允许出现在**显式开发开关**打开时（`NYCDESK_ALLOW_PLAINTEXT=1`），
   /// 而且界面必须把它显示出来——静默明文是本项目明令禁止的状态。
@@ -43,6 +53,7 @@ class SessionSummary {
     this.plaintextReason,
     this.pinSourceLabel,
     this.pinUsed,
+    this.peerPin,
     this.simulated = false,
     this.nativeBacked = false,
     this.textureId,
@@ -70,8 +81,17 @@ class SessionSummary {
   /// 实际通过握手校验的那条 pin（多 pin 轮换时可能与配置里的第一条不同）。
   final String? pinUsed;
 
+  /// 这次握手**观测到的**对端证书 SPKI（64 位 hex，v1.19 `nycdesk_peer_pin`）。
+  ///
+  /// null = 本机 DLL 没有这条导出 / 没观测到。首次连接（没有 pin）靠它把对端身份记进簿：
+  /// 以前这件事由"再握一次手"完成，现在由这条钩子给出，那次多余握手已经删掉。
+  final String? peerPin;
+
   /// 界面一行状态：说清“加密没有、身份校验过没有”。
   String get transportLabel {
+    if (transport == SessionTransport.tlsUnpinned) {
+      return 'TLS 1.3 · 身份由配对码认证${peerPin == null ? '' : ' · 对端 ${peerPin!.substring(0, 8)}…'}';
+    }
     if (transport == SessionTransport.tls) {
       final String source = pinSourceLabel == null ? '' : '（来源：$pinSourceLabel）';
       return 'TLS 1.3 · 服务端 pin 已校验$source';
@@ -125,8 +145,9 @@ class PairingRequest {
 
   /// 端点配置 `session_pins` 解析出的**会话通道**对端证书 SPKI pin（1..kMaxPins 条）。
   ///
-  /// 空 = 会话身份未配置。它与信令的 `pins` 是两张不同的证书，**不互相回退**：
-  /// 空就**拒绝建立会话**（2026-12-01，NYCD-82）——"没有身份"不能自己变成"那就明文吧"。
+  /// 空 = 本端没有 pin：这时**身份由 [code]（SRP-6a）承担**，仍然走 TLS（v1.19，方案 §P1）。
+  /// 它与信令的 `pins` 是两张不同的证书，**不互相回退**。
+  /// 空 pin + 空码 = 没有任何身份判据 → 拒绝（"没有身份"不能自己变成"那就明文吧"）。
   /// 明文只剩一条入口：显式的开发开关（`NYCDESK_ALLOW_PLAINTEXT=1`）。
   final List<String> sessionPins;
 
@@ -145,9 +166,13 @@ class PairingSuccess extends PairingResult {
 }
 
 class PairingFailure extends PairingResult {
-  const PairingFailure(this.wire);
+  const PairingFailure(this.wire, {this.peerPin});
 
   final String wire;
+
+  /// 失败时对端**实际出示**的指纹（v1.19）：错 pin / 身份变化时，这是用户改配置唯一的依据。
+  /// null = 拿不到（本机 DLL 没有这条导出，或握手没走到能看到证书那一步）。
+  final String? peerPin;
 }
 
 class PairingTimeout extends PairingResult {

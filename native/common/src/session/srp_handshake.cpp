@@ -527,13 +527,15 @@ SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::st
 }
 
 Status FailHandshake(transport::Channel& channel, SrpOutcome outcome, const char* role,
-                     log::EventSink& event_sink) {
+                     std::string_view transport, log::EventSink& event_sink) {
   const char* code = outcome == SrpOutcome::Timeout ? "SRP_TIMEOUT" : "AUTH_FAILED";
   std::printf("srp_failed code=%s reason=%s\n", code, SrpOutcomeName(outcome));
   std::fflush(stdout);
 
   log::Event failed("auth.failed");
-  failed.Role(role).Transport("tcp").ErrorCode(code);
+  // transport 由调用方按**这条链路实际的**传输报：这里原先写死 "tcp"，于是 TLS 会话配对
+  // 失败时审计日志说传输是明文——排障时会去查一个根本不存在的重传/防火墙问题。
+  failed.Role(role).Transport(transport).ErrorCode(code);
   event_sink.Write(failed);
 
   // 认证没过就必须立刻断链：绝不能让未认证的对端停留在「可以发业务消息」的状态。

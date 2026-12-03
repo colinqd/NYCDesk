@@ -1,6 +1,7 @@
 package com.nycdesk.app.net
 
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.Closeable
 import java.net.InetAddress
 import java.security.KeyFactory
@@ -29,6 +30,8 @@ internal class TlsTestServer(
     certResource: String,
     keyResource: String,
     chainResources: List<String> = emptyList(),
+    /** 握手完成后在同一条流上做什么（null = 什么都不做，只等客户端关连接）。 */
+    private val afterHandshake: ((SSLSocket) -> Unit)? = null,
 ) : Closeable {
 
     private val server: SSLServerSocket
@@ -66,6 +69,7 @@ internal class TlsTestServer(
             }
             try {
                 socket.startHandshake()
+                afterHandshake?.invoke(socket)
             } catch (_: Exception) {
                 // 客户端拒绝握手的用例走的就是这条：服务端自己不需要断言什么。
             }
@@ -83,7 +87,35 @@ internal class TlsTestServer(
     }
 
     companion object {
-        private val PASSWORD = "nycd-test".toCharArray()
+        /** PKCS#12 的口令：同一个常量给"打包"与"宿主参数"两处用。 */
+        const val PKCS12_PASSWORD = "nycd-test"
+
+        private val PASSWORD = PKCS12_PASSWORD.toCharArray()
+
+        /** 按会话帧格式（`[u32 LE 长度][payload]`）写一条控制消息。 */
+        fun writeFrame(socket: SSLSocket, text: String) {
+            val payload = text.toByteArray(Charsets.UTF_8)
+            val frame = Framing.appendFrame(payload)
+            socket.outputStream.write(frame)
+            socket.outputStream.flush()
+        }
+
+        /**
+         * 把 `/tls/` 里的一对证书/私钥打成 PKCS#12，写到 [dir] 并返回文件。
+         *
+         * 给跨进程用例用：宿主 `--tls-cert-pfx` 只认 PKCS#12。用同一份夹具而不是另生成一张，
+         * 是为了让"进程内的 TlsTestServer"与"真的宿主"出示**同一张**证书——否则两边各有一份
+         * 身份，跨进程那条证据就不知道在证哪一边。
+         */
+        fun pkcs12File(certResource: String, keyResource: String, dir: File): File {
+            val store = KeyStore.getInstance("PKCS12").apply {
+                load(null, null)
+                setKeyEntry("server", privateKey(keyResource), PASSWORD, arrayOf(certificate(certResource)))
+            }
+            val file = File(dir, "host-session.p12")
+            file.outputStream().use { store.store(it, PKCS12_PASSWORD.toCharArray()) }
+            return file
+        }
 
         fun certificate(resource: String): X509Certificate =
             CertificateFactory.getInstance("X.509")

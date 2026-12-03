@@ -13,14 +13,22 @@ const String kPairingTimeoutMessage = '连接超时，请检查地址与配对�
 /// 必须点名"pin/证书"与"不会退回明文"：用户最容易的误判是把这当成网络故障去重试，
 /// 而重试一万次也不会变对——缺的是配置，不是链路。
 const String kSessionPinMissingMessage =
-    '本端没有该设备的会话 pin/证书，无法建立 TLS 会话通道：端点配置里的 session_pins 为空，'
-    '也没有手填会话 pin。已拒绝连接（不会退回明文）。';
+    '本端没有该设备的会话 pin/证书，也没有配对码：端点配置里的 session_pins 为空、也没有手填会话 pin，'
+    '而认证不能两头都空，无法建立 TLS 会话通道。已拒绝连接（不会退回明文）。';
 
 /// 本机 FFI 没有会话通道 TLS 能力时的文案。与 [kSessionPinMissingMessage] 分开：
 /// 一个是"配置缺"，一个是"装了个老库"，处置完全不同（改配置 vs 换 DLL）。
 const String kSessionTlsUnsupportedMessage =
     '本机 nycdesk_ffi.dll 没有会话通道 TLS 导出（早于 v1.9），无法校验对端身份，已拒绝连接'
     '（不会退回明文）。';
+
+/// 连上了却拿不到对端指纹时的文案（v1.19 的 `nycdesk_peer_pin`）。
+///
+/// 空 pin 那条路的身份证据**只有**这个指纹：拿不到就没法记 TOFU，也没法在下次发现"换了张证书"。
+/// 所以它是拒绝而不是告警——一条加密但没有任何身份判据的会话，比明文更危险。
+const String kSessionPeerPinMissingMessage =
+    '会话已加密，但本机拿不到对端证书指纹（原生库没有 `nycdesk_peer_pin` 导出，或握手没走到那一步），'
+    '无法记录/核对对端身份，已断开。请升级 nycdesk_ffi.dll（≥ v1.19）后重试。';
 
 /// wire 错误码 -> 用户可读文案。协议错误码一律取生成物，手写表只限本端状态。
 ///
@@ -35,6 +43,9 @@ String pairingErrorMessage(String wire) {
   }
   if (wire == kSessionTlsUnsupportedWire) {
     return kSessionTlsUnsupportedMessage;
+  }
+  if (wire == kSessionPeerPinMissingWire) {
+    return kSessionPeerPinMissingMessage;
   }
   if (wire == kTlsPinMismatchWire) {
     return '服务器证书不匹配（$kTlsPinMismatchWire）：对端证书公钥与配置里的 pin 不一致，'

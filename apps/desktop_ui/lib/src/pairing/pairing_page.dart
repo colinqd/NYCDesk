@@ -35,7 +35,6 @@ class PairingPage extends StatefulWidget {
     this.cursorClip = const MethodChannelCursorClip(),
     this.endpointStore,
     this.serverBookStore,
-    this.probe = const TlsPeerIdentityProbe(),
     this.trust,
     this.controlled,
     this.controller,
@@ -84,9 +83,6 @@ class PairingPage extends StatefulWidget {
 
   /// 服务器簿（多服务器 + 每台的 TOFU 身份）。null = 不读写（widget 测试默认）。
   final ServerBookStore? serverBookStore;
-
-  /// 取对端身份指纹的通道。测试注入假实现（真实现要起一条真 TLS 连接）。
-  final PeerIdentityProbe probe;
 
   /// 身份（pin）来源：签名 manifest（W1.5）。null = 不取信任值（widget 测试）。
   ///
@@ -289,10 +285,12 @@ class _PairingPageState extends State<PairingPage> {
     await _connectTo(host: host, port: port, code: input.code);
   }
 
-  /// 一次连接的完整判定：目标 → 身份（显式 pin / 已记录 / 首次记录）→ 拨号 → 身份变化处置。
+  /// 一次连接的完整判定：目标 → 身份（显式 pin / 已记录 / 首次交给配对码）→ 拨号 → 记身份 / 身份变化处置。
   ///
-  /// 身份**永远以显式 pin 的形式交给会话通道**，不打开"空 pin 就放行"的口子：
-  /// `native/common` 与 FFI 都要求非空 pin 并在握手内部比对，这个不变量在这里原样保持。
+  /// 首次连接**不再先握一次手取指纹**（2026-12-03，方案 §P1）：没有 pin 时那条会话以
+  /// 「TLS + 配对码（SRP-6a）」建立，对端指纹由 v1.19 的 `nycdesk_peer_pin` 钩子在握手后
+  /// 交给 [SessionSummary.peerPin]。那次额外握手多开一条 TCP、把同一件事做两遍，又只在
+  /// **成功**时才有指纹 —— 错 pin 时恰恰拿不到，而那才是用户最需要知道对面是谁的时刻。
   Future<void> _connectTo({required String host, required int port, required String code}) async {
     if (_controller.busy || !mounted) {
       return;
@@ -308,26 +306,35 @@ class _PairingPageState extends State<PairingPage> {
       return;
     }
 
+    final bool firstUse;
     final List<String> pins;
     final String label;
     if (_explicitPins.isNotEmpty) {
+      firstUse = false;
       pins = _explicitPins;
       label = _explicitPinLabel ?? '配置下发';
     } else if (server.hasIdentity) {
+      firstUse = false;
       pins = <String>[server.identitySpki!];
       label = 'TOFU（已记录）';
     } else {
-      final PeerIdentity? observed = await _observeIdentity(host, port);
-      if (observed == null || !mounted) {
-        return;
-      }
-      await _rememberBook(_book.withIdentity('$host:$port', observed.spkiSha256, DateTime.now()));
-      pins = <String>[observed.spkiSha256];
-      label = 'TOFU（首次记录）';
+      // 首次：没有 pin 也没有记录 —— 身份交给配对码，连上之后再把指纹记下来。
+      firstUse = true;
+      pins = const <String>[];
+      label = '配对码认证（首次）';
     }
     _controller.updateSessionPins(pins, label);
     await _controller.submit();
-    if (!mounted || _controller.errorWire != kTlsPinMismatchWire) {
+    if (!mounted) {
+      return;
+    }
+    if (firstUse && _controller.phase == PairingPhase.connected) {
+      final String? observed = _controller.session?.peerPin;
+      if (observed != null && observed.isNotEmpty) {
+        await _rememberBook(_book.withIdentity('$host:$port', observed, DateTime.now()));
+      }
+    }
+    if (_controller.errorWire != kTlsPinMismatchWire) {
       return;
     }
     await _onPinMismatch(host: host, port: port, code: code, explicit: _explicitPins.isNotEmpty);
@@ -335,28 +342,34 @@ class _PairingPageState extends State<PairingPage> {
 
   /// 会话通道拒绝了证书（`TLS_PIN_MISMATCH`）。两条路分开处置：
   ///   * 显式 pin（运维下发 / 高级里手填）：**不**自动更新、不提供「继续」——钉住的身份只能由人改；
-  ///   * TOFU 记录：取一次新指纹，旧新并列给人看，由人决定是否接受（方案 §2「不阻断」）。
+  ///   * TOFU 记录：新指纹与记录并列给人看，由人决定是否接受（方案 §2「不阻断」）。
+  ///
+  /// "对面现在是谁"取自**这次失败握手里**观测到的值（`nycdesk_peer_pin` 成功失败都有），
+  /// 不再为看一眼指纹再拨一次号：那条连接既多一次 `auth.failed`，又可能撞上另一份部署。
   Future<void> _onPinMismatch({
     required String host,
     required int port,
     required String code,
     required bool explicit,
   }) async {
-    final PeerIdentity? observed = await _observeIdentity(host, port);
-    if (observed == null || !mounted) {
+    final String? observed = _controller.failurePeerPin;
+    if (observed == null || observed.isEmpty) {
+      setState(() => _connectError = '服务器证书校验失败，但本端拿不到对端现在的指纹'
+          '（原生库没有 `nycdesk_peer_pin` 导出，或握手没走到出示证书那一步）。\n'
+          '请升级 `nycdesk_ffi.dll`（≥ v1.19）后重试；确认真实身份之前不要继续。');
       return;
     }
     if (explicit) {
       setState(() => _connectError = '服务器证书与本端配置的 pin 不一致。\n'
-          '服务器出示的（叶子 SPKI）：${observed.spkiSha256}\n'
+          '服务器出示的（叶子 SPKI）：$observed\n'
           '本端配置的：${_explicitPins.join('、')}\n'
           '显式配置的身份不会自动更新：确认是换了证书，请改「高级」里的 pin。');
       return;
     }
     final String? stored = _book.entryFor('$host:$port')?.identitySpki;
-    if (stored == observed.spkiSha256) {
+    if (stored == observed) {
       setState(() => _connectError = '服务器身份校验失败，但对端现在的指纹与记录一致'
-          '（${fingerprintPrefix(observed.spkiSha256)}）：两次拨号之间证书变过。请重试。');
+          '（${fingerprintPrefix(observed)}）：两次拨号之间证书变过。请重试。');
       return;
     }
     final bool? proceed =
@@ -364,26 +377,15 @@ class _PairingPageState extends State<PairingPage> {
     if (proceed != true || !mounted) {
       return;
     }
-    await _rememberBook(_book.withIdentity('$host:$port', observed.spkiSha256, DateTime.now()));
+    await _rememberBook(_book.withIdentity('$host:$port', observed, DateTime.now()));
     await _connectTo(host: host, port: port, code: code);
-  }
-
-  Future<PeerIdentity?> _observeIdentity(String host, int port) async {
-    try {
-      return await widget.probe.observe(host, port);
-    } on PeerIdentityException catch (error) {
-      if (mounted) {
-        setState(() => _connectError = '无法取得服务器证书指纹：${error.message}');
-      }
-      return null;
-    }
   }
 
   Future<bool?> _confirmIdentityChange({
     required String host,
     required int port,
     required String? stored,
-    required PeerIdentity observed,
+    required String observed,
   }) {
     return showDialog<bool>(
       context: context,
@@ -397,8 +399,7 @@ class _PairingPageState extends State<PairingPage> {
             Text('$host:$port 出示的证书与上次记下的不是同一张。'),
             const SizedBox(height: 8),
             Text('之前：${stored == null ? '（无记录）' : fingerprintPrefix(stored)}'),
-            Text('现在：${fingerprintPrefix(observed.spkiSha256)}'),
-            if (observed.subject != null) Text('证书：${observed.subject}'),
+            Text('现在：${fingerprintPrefix(observed)}'),
             const SizedBox(height: 8),
             const Text('你自己换过证书（重装、换机器、续期）就继续；没做过这件事就先停下，确认对面是谁。'),
           ],

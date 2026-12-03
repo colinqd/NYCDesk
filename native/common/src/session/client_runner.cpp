@@ -1455,7 +1455,8 @@ Status RunClient(const ClientConfig& config) {
       std::printf("srp=not_required reason=host_business_frame_before_challenge\n");
       std::fflush(stdout);
     } else if (outcome != SrpOutcome::Ok) {
-      return FailHandshake(*channel, outcome, "client", event_sink);
+      return FailHandshake(*channel, outcome, "client", config.tls.enabled ? "tls" : "tcp",
+                           event_sink);
     }
     std::printf("srp_ok method=%s group=%s role=client\n", kSrpMethod, kSrpGroup);
     std::fflush(stdout);

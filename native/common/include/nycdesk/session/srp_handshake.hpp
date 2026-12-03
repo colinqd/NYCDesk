@@ -146,8 +146,11 @@ SrpOutcome RunClientHandshake(transport::Channel& channel, Clock& clock, std::st
 // 只在 host 补了映射，client 会静默把新原因报成 AUTH_FAILED，排障时看到的原因就是错的。
 //
 // role 取值 "host" / "client"，只用于日志标注；不参与判定。
+//
+// transport 取值 "tls" / "tcp"，是这条链路**实际**的传输（由调用方按自己的 TLS 开关给），
+// 同样只进日志。以前这里写死 "tcp"，TLS 会话配对失败时审计日志会谎报明文。
 Status FailHandshake(transport::Channel& channel, SrpOutcome outcome, const char* role,
-                     log::EventSink& event_sink);
+                     std::string_view transport, log::EventSink& event_sink);
 
 }  // namespace session
 }  // namespace nycdesk

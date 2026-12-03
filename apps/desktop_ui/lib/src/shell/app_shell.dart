@@ -28,7 +28,6 @@ import '../settings/settings_page.dart';
 import '../settings/unlock_service_control.dart';
 import '../transfer/file_transfer.dart';
 import '../trust/desktop_trust.dart';
-import '../trust/peer_identity.dart';
 import 'diagnostics_overlay.dart';
 import 'status_bar.dart';
 
@@ -60,7 +59,6 @@ class AppShell extends StatefulWidget {
     required this.controlled,
     this.endpointStore,
     this.serverBookStore,
-    this.probe = const TlsPeerIdentityProbe(),
     this.settingsStore,
     this.trust,
     this.identityProbe,
@@ -92,8 +90,6 @@ class AppShell extends StatefulWidget {
   /// 服务器簿（多服务器 + 每台的 TOFU 身份）；null = 不读写（测试默认）。
   final ServerBookStore? serverBookStore;
 
-  /// 取对端证书指纹的通道（真实 TLS 握手）；测试注入假实现。
-  final PeerIdentityProbe probe;
   final SettingsStore? settingsStore;
   final DesktopTrust? trust;
   final IdentityProbe? identityProbe;
@@ -312,7 +308,6 @@ class _AppShellState extends State<AppShell> {
       embedded: true,
       endpointStore: widget.endpointStore,
       serverBookStore: widget.serverBookStore,
-      probe: widget.probe,
       trust: widget.trust,
       controlled: widget.controlled,
       autoHost: widget.autoHost,

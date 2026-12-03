@@ -13,14 +13,27 @@ package com.nycdesk.app.net
  *   - [Mode.Tls]：有 pin 就只走 TLS 1.3 + pin 校验，**不退回**明文；
  *   - [Mode.PlaintextDev]：只有调试构建 + 显式请求（`--ez plaintext true`，或 devtrust）才允许，
  *     并且调用方必须让 [Decision.badge] **持续可见**——不是 toast，也不是一条会被状态文案冲掉的行；
- *   - [Mode.Refused]：其余一切情况，含「没有 pin」，错误信息要直接告诉用户缺什么。
+ *   - [Mode.TlsUnpinned]：**没有 pin 但有配对码**时也走 TLS 1.3，只是不钉身份，
+ *     身份由 SRP-6a 认（v1.19，方案 §P1）。它与 [Mode.Tls] 分开，界面才写得清"凭什么信对端"；
+ *   - [Mode.Refused]：其余一切情况，含「既没 pin 也没码」，错误信息要直接告诉用户缺什么。
  *
  * 纯 Kotlin，不碰 Android API，因此 JVM 单测能直接钉住每一条分支。
  */
 object SessionTransport {
 
     enum class Mode {
+        /** TLS + pin：对端身份由钉住的叶子 SPKI 校验。 */
         Tls,
+
+        /**
+         * TLS + 配对码：**不钉身份**，身份由 SRP-6a 认（v1.19，方案 §P1）。
+         *
+         * 与 [Tls] 分开而不是合成一个"TLS"档：这两种会话的身份证据不同，界面那一行
+         * 必须如实写出"是 pin 校验过，还是配对码认过"，否则「留空 pin」会被读成"没校验"。
+         * 与 native `SessionTlsConfig` 同一条判据：**认证不能两头都空**。
+         */
+        TlsUnpinned,
+
         PlaintextDev,
         Refused,
 
@@ -30,7 +43,7 @@ object SessionTransport {
 
     data class Decision(
         val mode: Mode,
-        /** 仅 TLS：要依次尝试的 pin（轮换期可能有多条，用户手填时只有一条）。 */
+        /** 仅 [Mode.Tls]：要依次尝试的 pin（轮换期可能有多条，用户手填时只有一条）。 */
         val pins: List<String>,
         /** 状态条文案（例如「TLS · pin 已校验」/「明文（联调模式）」）。 */
         val label: String,
@@ -46,6 +59,7 @@ object SessionTransport {
     const val PLAINTEXT_BADGE = "未加密 · 明文传输（仅联调）"
     const val PLAINTEXT_LABEL = "明文（联调模式）"
     const val DEFERRED_LABEL = "TLS · 身份待配对码下发"
+    const val SRP_LABEL = "TLS · 配对码认证"
 
     /**
      * 判定本次会话通道怎么连。
@@ -57,8 +71,12 @@ object SessionTransport {
      * @param lookupPending lookup **还没发生**（用户才刚填完码、还没查配对码）。这一位只区分
      *   「以后可能会到」和「到了但是空的」：前者给 [Mode.Deferred] 让流程继续走，
      *   后者照样拒绝。没有这一位，连上之前的预检会把「用户只输 6 位码」这条正常路径判成缺身份。
+     * @param pairingCode 这次连接**真的会拿去跑 SRP-6a** 的那个码（调用方传的是同一个值，
+     *   不是"界面上有个码输入框"）。非空 = 空 pin 也放行，走 [Mode.TlsUnpinned]。
+     *   为什么必须由调用方给：这一层判的是"这次连接还有没有别的身份判据"，而"会不会跑 SRP"
+     *   只有建链那一侧知道；在这里按输入框有没有内容猜，就等于把一条没认证的会话标成安全的。
      *
-     * 优先级：**手填 > 签名 manifest/端点配置 > lookup 下发 > 拒绝**。
+     * 优先级：**手填 > 签名 manifest/端点配置 > lookup 下发 > 配对码认证 > 拒绝**。
      * 为什么 manifest 排在 lookup 前面：manifest 是**签名**过的（`ManifestTrust` 验过链），
      * 而 lookup 那条只能保证「传过来的时候没被改」——它来自信令服务器，服务器本身可以替换它。
      * 两者都缺时才拒绝，并且错误信息要说清两条路（手填 / 让被控端上报）。
@@ -69,6 +87,7 @@ object SessionTransport {
         allowPlaintext: Boolean,
         fromLookup: String? = null,
         lookupPending: Boolean = false,
+        pairingCode: String? = null,
     ): Decision {
         val manual = typed?.trim()?.takeIf { it.isNotEmpty() }
         if (manual != null) {
@@ -103,6 +122,18 @@ object SessionTransport {
         if (forwarded != null) {
             return tls(listOf(forwarded))
         }
+        // 空 pin + 有码：仍然走 TLS，只是不钉身份 —— 身份由配对码（SRP-6a）承担。
+        // 这条排在明文之前：加密 + 码比"明文但刺眼"好，用户没有任何理由为了联网降级。
+        val srp = pairingCode?.trim()?.takeIf { it.isNotEmpty() }
+        if (srp != null) {
+            return Decision(
+                mode = Mode.TlsUnpinned,
+                pins = emptyList(),
+                label = SRP_LABEL,
+                badge = null,
+                error = null,
+            )
+        }
         if (allowPlaintext) {
             return Decision(
                 mode = Mode.PlaintextDev,
@@ -123,9 +154,10 @@ object SessionTransport {
             )
         }
         return refused(
-            "会话通道没有可信身份：被控端没有上报会话证书 pin（旧版本）。" +
-                "请在连接页手填「会话 pin」（被控端叶子证书的 SPKI，64 位 hex），" +
-                "或在端点配置里填 session_pins；也可以请升级被控端后重试。" +
+            "会话通道没有可信身份：没有会话 pin，也没有配对码可用。" +
+                "被控端没有上报会话证书 pin（旧版本）时，请在连接页手填「会话 pin」" +
+                "（被控端叶子证书的 SPKI，64 位 hex），或在端点配置里填 session_pins；" +
+                "也可以输入配对码（由 SRP-6a 认两端），或请升级被控端后重试。" +
                 "未加密的连接会被拒绝。",
         )
     }

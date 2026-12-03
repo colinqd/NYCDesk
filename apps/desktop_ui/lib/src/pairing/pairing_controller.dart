@@ -40,6 +40,10 @@ class PairingController extends ChangeNotifier {
   PairingGateway? _activeGateway;
   SessionSummary? _session;
   String? _errorWire;
+
+  /// 上次失败时对端**实际出示**的指纹（v1.19 `nycdesk_peer_pin`）。null = 拿不到。
+  /// 身份变化对话框靠它把"之前/现在"并列，不再为了看指纹再拨一次号。
+  String? _failurePeerPin;
   String? _hostError;
   String? _portError;
   String? _codeError;
@@ -78,6 +82,7 @@ class PairingController extends ChangeNotifier {
   bool get failed => _phase == PairingPhase.failed;
   SessionSummary? get session => _session;
   String? get errorWire => _errorWire;
+  String? get failurePeerPin => _failurePeerPin;
   String? get hostError => _hostError;
   String? get portError => _portError;
   String? get codeError => _codeError;
@@ -256,6 +261,7 @@ class PairingController extends ChangeNotifier {
     _unbindLive();
     _session = null;
     _errorWire = null;
+    _failurePeerPin = null;
     _failureKind = PairingFailureKind.none;
     _phase = PairingPhase.idle;
     unawaited(gateway.disconnect());
@@ -267,6 +273,7 @@ class PairingController extends ChangeNotifier {
       return;
     }
     _errorWire = null;
+    _failurePeerPin = null;
     _hostError = validateHost(_host);
     _portError = validatePort(_port);
     final String? code = _codeForRun();
@@ -306,8 +313,9 @@ class PairingController extends ChangeNotifier {
         _phase = PairingPhase.connected;
         _failureKind = PairingFailureKind.none;
         _bindLive(selected);
-      case PairingFailure(wire: final String wire):
+      case PairingFailure(wire: final String wire, peerPin: final String? peerPin):
         _errorWire = wire;
+        _failurePeerPin = peerPin;
         _phase = PairingPhase.failed;
         _failureKind = PairingFailureKind.wire;
       case PairingTimeout():

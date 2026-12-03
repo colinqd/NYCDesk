@@ -87,6 +87,9 @@ class FfiPairingGateway implements PairingGateway {
   String? _plaintextReasonText;
   String? _pinUsed;
 
+  /// 本次握手观测到的对端 SPKI（v1.19 `nycdesk_peer_pin`）。空 pin 那条路靠它记身份。
+  String? _observedPin;
+
   /// 注入统计轮询（Q1）。被控端本身按 1s/20 条节流推送，1s 拉一次刚好，
   /// 也不会因为「没有帧」而停更（画面卡住时用户更需要知道输入有没有被拦住）。
   Timer? _statsTimer;
@@ -142,7 +145,8 @@ class FfiPairingGateway implements PairingGateway {
       case _StartCancelled():
         return const PairingCancelled();
       case _StartFailed(wire: final String wire):
-        return PairingFailure(wire);
+        // 失败也带上"对面实际是谁"：错 pin / 换了证书时，那是用户唯一能照着改的值。
+        return PairingFailure(wire, peerPin: native.peerPin);
       case _StartOk():
         break;
     }
@@ -205,8 +209,10 @@ class FfiPairingGateway implements PairingGateway {
         // 传输方式由真正拨号的那一层写进来，不是在这里猜。
         transport: _transport,
         plaintextReason: _plaintextReasonText,
-        pinSourceLabel: _transport == SessionTransport.tls ? request.sessionPinSourceLabel : null,
+        pinSourceLabel:
+            _transport == SessionTransport.plaintext ? null : request.sessionPinSourceLabel,
         pinUsed: _pinUsed,
+        peerPin: _observedPin,
         nativeBacked: true,
         textureId: registered ? engineId : (hasTexture ? token : null),
         textureSharedHandle: hasTexture ? native.textureSharedHandle : 0,
@@ -257,11 +263,14 @@ class FfiPairingGateway implements PairingGateway {
         text: '本机 nycdesk_ffi.dll 没有会话通道 TLS 导出（早于 v1.9），无法校验对端身份',
       );
     }
-    if (request.sessionPins.isEmpty) {
-      // 不拿信令的 pins 顶替：那是另一张证书，用它会连"校验了身份"都是假的。
+    if (request.sessionPins.isEmpty && request.code.isEmpty) {
+      // 空 pin 本身不再是拒绝理由（v1.19）：那种会话的身份由配对码（SRP-6a）承担。
+      // 但**认证不能两头都空** —— 既没有 pin 也没有码的 TLS 只挡窃听、挡不住冒充。
+      // 仍然不拿信令的 pins 顶替：那是另一张证书，用它会连"校验了身份"都是假的。
       return (
         wire: kSessionPinMissingWire,
-        text: '本端没有该设备的会话 pin/证书（端点配置 session_pins 为空），无法建立 TLS',
+        text: '本端既没有该设备的会话 pin/证书（端点配置 session_pins 为空），也没有配对码：'
+            '认证不能两头都空',
       );
     }
     return null;
@@ -270,8 +279,13 @@ class FfiPairingGateway implements PairingGateway {
   /// 拨号 + 等早期失败。多 pin（轮换期 1..4 条）逐条试：pin 不符换下一条，
   /// 其余错误直接失败——把"换了证书但配置里还有旧 pin"这种正常轮换当成硬故障会误伤。
   Future<_StartOutcome> _startTls(PairingRequest request, int attempt) async {
+    _observedPin = null;
+    _pinUsed = null;
+    // 空 pin 也是一条要试的"pin"：v1.19 起它表示"不钉身份，身份交给配对码"。
+    // 写成 [''] 而不是给两套分支，是为了让"连一次、看结果"的逻辑只有一份。
+    final List<String> pins = request.sessionPins.isEmpty ? const <String>[''] : request.sessionPins;
     String? lastWire;
-    for (final String pin in request.sessionPins) {
+    for (final String pin in pins) {
       final int rc = persistentSession
           ? native.connectPersistentTls(
               host: request.host,
@@ -306,8 +320,21 @@ class FfiPairingGateway implements PairingGateway {
           }
           return _StartFailed(wireForFfiError(code));
         case _EarlyNone():
-          _transport = SessionTransport.tls;
-          _pinUsed = pin;
+          final String? observed = native.peerPin;
+          if (pin.isEmpty) {
+            // 没有 pin：身份证据只剩钩子给出的对端指纹。拿不到就不许把它当"连上了"——
+            // 加密但没有任何身份判据的会话，比明文更危险，因为它看起来是安全的。
+            if (observed == null || observed.isEmpty) {
+              native.disconnect();
+              return const _StartFailed(kSessionPeerPinMissingWire);
+            }
+            _transport = SessionTransport.tlsUnpinned;
+          } else {
+            // 有 pin：那条 pin 就是身份，钩子给出的只是"对面确实出示了它"的同一份证据。
+            _transport = SessionTransport.tls;
+            _pinUsed = pin;
+          }
+          _observedPin = observed;
           _plaintextReasonText = null;
           return const _StartOk();
       }
