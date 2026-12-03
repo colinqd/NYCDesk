@@ -19,7 +19,7 @@ const int kNycdeskFfiVersionMajor = 1;
 // v1.4：FRAME_READY 携带真实帧宽高 + FRAME_FAILED + nycdesk_frame_status；只比较 major。
 // 当前数值 = 本绑定写就时的 ABI（v1.10 加入 NYCDESK_ERR_TLS_PIN_MISMATCH）。能力探测一律走
 // 符号查找（[NycdeskFfi.supportsSessionTls]），不要拿这个常量当"有没有某功能"的判据。
-const int kNycdeskFfiAbi = 0x00010012;
+const int kNycdeskFfiAbi = 0x00010013;
 
 // 错误码（与 nycdesk_ffi.h §4 一致）。
 const int nycdeskOk = 0;
@@ -327,6 +327,10 @@ typedef _ListenTlsNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint16, 
 typedef _ListenTlsDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, Pointer<Utf8>,
     Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Utf8>, int);
 
+// v1.19 对端指纹：写 64 位 hex + NUL 到调用方给的缓冲（容量至少 65）。
+typedef _PeerPinNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint32);
+typedef _PeerPinDart = int Function(Pointer<Void>, Pointer<Utf8>, int);
+
 // v1.11 manifest 验签原语：只做 P-256 数学与编码规则，选公钥/作废/时间窗在 Dart 侧。
 // 签名值、摘要、SPKI 都是裸字节（不是 hex 字符串）：这一层不该关心文本格式。
 typedef _VerifyEcdsaP256Native = Int32 Function(
@@ -554,6 +558,9 @@ class NycdeskFfi {
   // v1.13（COL-77）：会话是否真的建立（通道 Open + 配对通过）。老 DLL 缺失 →
   // null，调用方必须退回旧判据（固定宽限期），绝不能把"不知道"当成"已建立"。
   _Int32InstanceDart? _sessionEstablished;
+  // v1.19：本次连接观察到的对端证书 SPKI（成功 = 校验过的身份，失败 = 对方实际出示的）。
+  // 老 DLL 缺失 → null，调用方必须退回"先握一次手取指纹"的老办法，而不是把"没有"当成"没有身份"。
+  _PeerPinDart? _peerPin;
   late final _TextureCreateDart _textureCreate;
   late final _Uint64InstanceDart _textureSharedHandle;
   late final _TextureResizeDart _textureResize;
@@ -673,6 +680,12 @@ class NycdeskFfi {
               'nycdesk_session_established');
     } on Object {
       _sessionEstablished = null;
+    }
+    try {
+      _peerPin = _library.lookupFunction<_PeerPinNative, _PeerPinDart>(
+          'nycdesk_peer_pin');
+    } on Object {
+      _peerPin = null;
     }
     _textureCreate = _library
         .lookupFunction<_TextureCreateNative, _TextureCreateDart>(
@@ -928,7 +941,10 @@ class NycdeskFfi {
   bool get supportsSessionTls => _connectTls != null && _connectPersistentTls != null;
 
   /// 会话通道 TLS 一次性连接；`peerSpkiPin` 是被控端叶子证书 SPKI 的 SHA-256（64 hex）。
-  /// 老 DLL 返回 [nycdeskErrUnsupported]，不会退回明文。
+  ///
+  /// v1.19 起它**可以为空**（传空串）：那时不钉身份，由配对码走 SRP 认证两端；空 pin 加空码
+  /// 会被 native 拒成 [nycdeskErrInvalidArgument]。老 DLL 返回 [nycdeskErrUnsupported]，
+  /// 不会退回明文。
   int connectTls(Pointer<Void> instance,
       {required String host,
       required int port,
@@ -1023,6 +1039,31 @@ class NycdeskFfi {
     final _Int32InstanceDart? bind = _sessionEstablished;
     return bind == null ? null : bind(instance) != 0;
   }
+
+  /// 本次连接观察到的对端证书 SPKI（v1.19+；64 位 hex）。
+  ///
+  /// null 有两种成因，调用方要分开：老 DLL 没有这条导出（用 [supportsPeerPin] 判定，
+  /// 应退回"先握一次手取指纹"的旧办法）、或本次会话还没观察到对端证书（NOT_FOUND，
+  /// 通常意味着 TCP 都没通）。两者都**不许**凭空显示一个指纹。
+  String? peerPin(Pointer<Void> instance) {
+    final _PeerPinDart? bind = _peerPin;
+    if (bind == null) {
+      return null;
+    }
+    final Pointer<Utf8> buffer = malloc<Uint8>(65).cast<Utf8>();
+    try {
+      final int rc = bind(instance, buffer, 65);
+      if (rc != nycdeskOk) {
+        return null;
+      }
+      return buffer.toDartString();
+    } finally {
+      malloc.free(buffer);
+    }
+  }
+
+  /// 本机 DLL 是否有 `nycdesk_peer_pin`（v1.19+）。
+  bool get supportsPeerPin => _peerPin != null;
 
   /// 成功返回正 token；失败返回负错误码。
   int textureCreate(Pointer<Void> instance, int width, int height) =>

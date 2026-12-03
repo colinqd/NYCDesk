@@ -14,7 +14,7 @@ Status CreateTlsProvider(TlsProvider** out) {
 
 Status DialTls(const Endpoint& /*endpoint*/, std::string_view /*spki_pin_sha256_hex*/,
                std::uint32_t /*timeout_ms*/, Socket** out, std::string* /*negotiated_version*/,
-               PeerPinSubject /*pin_subject*/) {
+               PeerPinSubject /*pin_subject*/, std::string* /*observed_peer_pin*/) {
   if (out != nullptr) {
     *out = nullptr;
   }

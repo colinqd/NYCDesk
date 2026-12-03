@@ -27,9 +27,16 @@ namespace transport {
 struct SessionTlsConfig {
   // 默认开启：这条通道承载屏幕内容与键鼠注入，明文等于把会话广播给同一网段/同一个中继。
   bool enabled{true};
-  // 对端（宿主）叶子证书 SPKI 的 SHA-256，64 位 hex。
-  // enabled 且为空 = 配置错误：没有 pin 的 TLS 只挡被动窃听，挡不住中间人。
+  // 对端（宿主）叶子证书 SPKI 的 SHA-256，64 位 hex。**可选**（方案 §P1）：
+  //   * 非空 = 用户/配置显式钉了身份，握手内部严格比对；
+  //   * 空   = 不钉身份，改由会话层 SRP-6a + 配对码认证（见 srp_authenticates）。
   std::string peer_spki_pin_sha256_hex;
+  // 本次会话会跑 SRP-6a 配对码认证（客户端配了码）。
+  //
+  // 为什么它是 pin 可以为空的前提：**认证不能两头都空**。既没有 pin 又没有码的会话就是
+  // 一条"加密但谁都能冒充"的链路——那比明文更糟，因为它看起来是安全的。
+  // 这一位由调用方按"这一次真的会拿码去配对"填，不是按"界面上有个码输入框"填。
+  bool srp_authenticates{false};
 };
 
 // 建链结果（可选出参）：协商版本与对端 pin。宿主把它写进结构化日志，
@@ -42,18 +49,20 @@ struct SessionTlsInfo {
 // 配置自检：返回非空 = 不可用的人读原因（调用方据此在拨号前失败，别先建 TCP 再报错）。
 std::string_view SessionTlsConfigError(const SessionTlsConfig& config);
 
-// 客户端拨号。TLS 开时等价于「TCP + 握手 + pin 校验」，任一步失败 *out 都是 nullptr ——
-// 调用方拿不到"握了手但没验身份"的流，也就没有"忘了校验"这种漏检。
+// 客户端拨号。TLS 开时等价于「TCP + 握手 + （钉身份时）pin 校验」，任一步失败 *out 都是
+// nullptr —— 调用方拿不到"握了手但没验身份"的流，也就没有"忘了校验"这种漏检。
+//
+// info 非空时写入本次建链的版本与对端 SPKI，**失败路径也写对端 SPKI**（"对方是谁"）。
 Status DialSession(const Endpoint& endpoint, const SessionTlsConfig& tls, std::uint32_t connect_timeout_ms,
-                   Socket** out);
+                   Socket** out, SessionTlsInfo* info = nullptr);
 
 // 客户端拨号（中继路径）：TCP 由 DialRelay 交付（已过票据前导），这里只做 TLS 握手 + pin 校验。
 //
 // 为什么单独一个入口而不是给 DialSession 加个"别拨号"开关：中继路径下 endpoint 根本没有
 // 意义（连的是中继，验的是宿主的证书），把两者塞进一个函数会让"到底连了谁"变成隐式知识。
-// target_name 只用于 SNI；身份判据始终是 pin。
+// target_name 只用于 SNI；身份判据始终是 pin（配了的话）。
 Status DialSessionOver(std::unique_ptr<Socket> tcp, const SessionTlsConfig& tls, const char* target_name,
-                       std::uint32_t handshake_timeout_ms, Socket** out);
+                       std::uint32_t handshake_timeout_ms, Socket** out, SessionTlsInfo* info = nullptr);
 
 // 服务端接受一条已 Accept 的 TCP。identity 为空 = 明文通道（调用方显式决定，会告警）。
 // 握手失败时 *out 保持 nullptr、tcp 被关闭：调用方应当**继续 accept**（老客户端或

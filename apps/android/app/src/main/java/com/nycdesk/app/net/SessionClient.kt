@@ -48,9 +48,19 @@ private const val WRITE_CLOSE_JOIN_MS = 500L
 private const val WRITE_THREAD_NAME = "nycdesk-p2p-writer"
 
 /**
+ * 会话 pin 一栏的统一文案（三端同一句，2026-12-03 方案 §P1）。
+ *
+ * 为什么要写成常量而不是让每个页面各写一份：同一条安全承诺在 Android、桌面壳、文档里
+ * 各写一遍，迟早出现「一端说必填、另一端说可选」——用户看到的说法不一致，就没法判断
+ * 留空到底意味着什么。单测按同一句字面量钉住（三端各一条）。
+ */
+const val SESSION_PIN_HINT = "会话 pin（可选）：填了就严格校验，留空则由配对码认证"
+
+/**
  * P2P 会话通道：TLS 1.3（pin 固定服务端身份）+ `[u32 LE 长度][payload]` 帧，对接被控端 host_runner。
  *
- * 传输口径与桌面端一致：**默认加密**，只有显式传 `pinHex = null` 才是明文（仅测试用）。
+ * 传输口径与桌面端一致：**默认加密**。会话 pin 可选（v1.19）——留空时身份由配对码
+ * （SRP-6a）承担；只有"没 pin 也没码"才退到明文，而那一条只剩单测与联调（见 [connect]）。
  * 被控端从 native v1.9 起在 P2P 端口终止 TLS，明文连接会被它拒绝——所以"忘了加密"的表现是
  * 连不上，而不是悄悄明文跑了一整场会话。
  *
@@ -69,9 +79,22 @@ class SessionClient(
     /**
      * 被控端叶子证书 SPKI pin（64 位 hex），来自端点配置的 `pins`。
      *
-     * null 只允许出现在单测里（假 host 没有证书）。生产路径必须给值：null 意味着明文。
+     * **可选**（v1.19，方案 §P1）：
+     *   * 非空 = 用户钉了身份，握手内部严格比对；
+     *   * 空   = 不钉身份，由 [pairingCode]（SRP-6a）认两端。见 [connect] 的三种组合。
+     *
+     * `null` 或空串都按"没填"处理；明文只剩"没 pin 也没码"这一条（只有单测的假 host 与
+     * DevTrust 的联调模式会走），与 native 的「认证不能两头都空」同一条判据。
      */
     private val pinHex: String? = null,
+    /**
+     * 本次会话的配对码（非空 = 会用 [srpHandshake] 认身份）。
+     *
+     * 它参与的是**传输口径**的选择，不只是握手参数：没有它，空 pin 的会话既没有身份也
+     * 没有兜底，只能退到明文（那是测试/联调口径）。有了它，空 pin 也能走 TLS —— 身份由
+     * SRP 承担，这正是「留空则由配对码认证」的落地方式。
+     */
+    private val pairingCode: String? = null,
     /**
      * 中继授权（信令 105 推送）。null = 直连候选，**既有路径一行未改**。
      *
@@ -324,12 +347,20 @@ class SessionClient(
      * pin 不符时 `startHandshake` 抛 CertificateException（消息里带 `TLS_PIN_MISMATCH`），
      * 上层照原样报给用户——**不重试、不降级**：重连不会让错的 pin 变对。中继路径同理：
      * [RelayPrelude.dial] 抛出的 [RelayException] 也不许被任何重连循环吃掉。
+     *
+     * 三种组合（与 native `SessionTlsConfig` 同一条判据）：
+     *   1. 有 pin          → TLS 1.3 + 严格比对叶子 SPKI；
+     *   2. 没 pin 但有配对码 → TLS 1.3，**不钉身份**，身份由 SRP-6a 认；
+     *   3. 两者都没有        → 明文（仅单测/联调；生产在 gate 处已被拒）。
      */
     fun connect() {
-        val pin = pinHex
+        val pin = pinHex?.trim()?.takeIf { it.isNotEmpty() }
+        val srp = pairingCode?.trim()?.takeIf { it.isNotEmpty() }
         val raw = openTransport()
-        if (pin == null) {
-            // 明文：只有单测会走到这里（假 host 没有证书），调用方必须自己知道它在测什么。
+        if (pin == null && srp == null) {
+            // 明文：只有单测的假 host 与 DevTrust 的联调模式会走到这里。生产由
+            // SessionTransport.decide 在拨号前就拒掉「没 pin 也没码」——与 native 的
+            // 「认证不能两头都空」同一条判据（加密但不认身份比明文更危险，因为它看起来安全）。
             socket = raw
             output = raw.getOutputStream()
             input = raw.getInputStream()
@@ -337,8 +368,15 @@ class SessionClient(
             startVideoFeedback()
             return
         }
+        // 三种组合：有 pin → 钉身份；没 pin 有码 → 身份交给 SRP（tofu 管理器只做链与有效期
+        // 检查，结论永远是 FIRST_USE 且不落盘，见 TlsPin.tofuTrustManagers 的说明）。
+        val trust = if (pin != null) {
+            TlsPin.pinOnlyTrustManagers(pin)
+        } else {
+            TlsPin.tofuTrustManagers(host, null) { }
+        }
         val context = SSLContext.getInstance("TLS").apply {
-            init(null, TlsPin.pinOnlyTrustManagers(pin), null)
+            init(null, trust, null)
         }
         val ssl = context.socketFactory.createSocket(raw, host, port, true) as SSLSocket
         try {

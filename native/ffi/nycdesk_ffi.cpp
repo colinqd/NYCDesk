@@ -50,7 +50,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.18.0";
+constexpr char kVersionString[] = "1.19.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -89,6 +89,11 @@ struct State {
   std::string last_error;
   int32_t last_error_code{NYCDESK_OK};
   bool accepting_callbacks{true};
+  // v1.19：本次会话观察到的对端证书 SPKI（64 hex）。成功时 = 校验过的身份，失败时 =
+  // 最后一次握手中对方实际出示的那个。nycdesk_peer_pin 读它，错 pin 的报错文案也用它。
+  std::string peer_pin;
+  // 本次连接配置里那条 pin（空 = 没配，身份交给配对码）。只用于「对方是 X，你配置的是 Y」。
+  std::string configured_pin;
 
   std::thread session;
   bool session_finished{true};
@@ -389,7 +394,7 @@ void FinishSession(const std::shared_ptr<State>& state) noexcept {
 // 非空 = 会话通道 TLS，pin 必须与宿主启动时打印的 spki_pin 一致。
 int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host, uint16_t port,
                            const char* code, uint32_t messages, uint32_t timeout_ms, bool persistent,
-                           const char* peer_pin) {
+                           const char* peer_pin, bool tls_requested) {
   if (!ValidHost(host) || port == 0) {
     return Fail(state, NYCDESK_ERR_INVALID_ARGUMENT, "无效的主机地址或端口");
   }
@@ -424,11 +429,20 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
   config.endpoint.port = port;
   // 会话通道默认 TLS：只有调用方显式走老签名（无 pin）时才降级为明文，并且
   // DialSession 会打 session_tls=off + stderr 告警 —— 降级不允许静默。
-  if (peer_pin != nullptr && peer_pin[0] != '\0') {
+  //
+  // v1.19（方案 §P1）：**pin 为空不再等于明文**。走 TLS 入口（tls_requested）时 pin 可以
+  // 是空的，那时身份由配对码（SRP-6a）承担；「pin 空 + 码空」在入口处就被拒了。
+  if (tls_requested || (peer_pin != nullptr && peer_pin[0] != '\0')) {
     config.tls.enabled = true;
-    config.tls.peer_spki_pin_sha256_hex = peer_pin;
+    config.tls.peer_spki_pin_sha256_hex = peer_pin == nullptr ? std::string() : std::string(peer_pin);
+    config.tls.srp_authenticates = code != nullptr && code[0] != '\0';
   } else {
     config.tls.enabled = false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->configured_pin = config.tls.peer_spki_pin_sha256_hex;
+    state->peer_pin.clear();  // 新一轮会话：上一次的对端指纹不许留在快照里
   }
   config.count = (messages == 0) ? 1u : messages;
   config.timeout_ms = (timeout_ms == 0) ? 15000u : timeout_ms;
@@ -530,6 +544,17 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
       return;
     }
     owner->session_established.store(true);
+  };
+
+  // v1.19：对端指纹（成功与失败都报）。失败时它是「对面实际是谁」——错 pin 的用户唯一
+  // 能做的是把配置改成它，所以这条比任何日志都重要。
+  config.on_peer_pin = [weak_state](std::string_view pin) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(owner->mutex);
+    owner->peer_pin.assign(pin);
   };
 
   config.on_session_start = [weak_state](const nycdesk::protocol::Start& start) {
@@ -639,6 +664,7 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
         if (code_value == NYCDESK_ERR_INTERNAL && !config.srp_code.empty()) {
           code_value = NYCDESK_ERR_AUTH;
         }
+        std::string pin_message;
         const char* message = "会话失败";
         if (code_value == NYCDESK_ERR_AUTH) {
           message = "配对认证失败";
@@ -648,7 +674,19 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
           message = "配对超时（对端没有应答配对请求）";
         } else if (code_value == NYCDESK_ERR_TLS_PIN_MISMATCH) {
           // 用户看到的是"证书不匹配"，而不是"连接失败"：前者指向配置，后者指向网络。
-          message = "服务器证书与配置的 pin 不匹配（TLS_PIN_MISMATCH）";
+          // 而且必须同时给出「对面是谁 / 你配置的是谁」：只说"不匹配"，用户唯一的动作
+          // 是去别处把指纹找出来（NYCD-118）。
+          std::string observed;
+          std::string configured;
+          {
+            std::lock_guard<std::mutex> lock(shared->mutex);
+            observed = shared->peer_pin;
+            configured = shared->configured_pin;
+          }
+          pin_message = "服务器证书与配置的 pin 不匹配（TLS_PIN_MISMATCH）：对方是 " +
+                        (observed.empty() ? std::string("（未取得）") : observed) + "，你配置的是 " +
+                        (configured.empty() ? std::string("（未配置）") : configured);
+          message = pin_message.c_str();
         }
         SetError(shared, code_value, message);
         EmitEvent(shared, NYCDESK_EVENT_FAILED, reinterpret_cast<const uint8_t*>(message),
@@ -1058,7 +1096,8 @@ int32_t nycdesk_connect(NycdeskInstance* instance, const char* endpoint) {
     if (!ParseEndpoint(endpoint, &host, &port, &code)) {
       return Fail(instance->state, NYCDESK_ERR_INVALID_ARGUMENT, "连接地址格式应为 host:port[:配对码]");
     }
-    return StartClientSession(instance->state, host.c_str(), port, code.c_str(), 1, 15000, false, nullptr);
+    return StartClientSession(instance->state, host.c_str(), port, code.c_str(), 1, 15000, false, nullptr,
+                              false);
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
   }
@@ -1070,7 +1109,7 @@ int32_t nycdesk_connect_ex(NycdeskInstance* instance, const char* host, uint16_t
     return NYCDESK_ERR_NO_INSTANCE;
   }
   try {
-    return StartClientSession(instance->state, host, port, code, messages, timeout_ms, false, nullptr);
+    return StartClientSession(instance->state, host, port, code, messages, timeout_ms, false, nullptr, false);
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
   }
@@ -1083,7 +1122,7 @@ int32_t nycdesk_connect_persistent(NycdeskInstance* instance, const char* host, 
   }
   try {
     // 每轮只发一条消息；worker 在轮次之间检查 cancel_requested。
-    return StartClientSession(instance->state, host, port, code, 1, timeout_ms, true, nullptr);
+    return StartClientSession(instance->state, host, port, code, 1, timeout_ms, true, nullptr, false);
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
   }
@@ -1120,14 +1159,18 @@ int32_t nycdesk_connect_tls(NycdeskInstance* instance, const char* host, uint16_
   if (instance == nullptr) {
     return NYCDESK_ERR_NO_INSTANCE;
   }
-  // pin 是强制的：会话通道没有"先连上再校验"的路径，没有 pin 就等于放弃对端身份。
-  if (peer_spki_pin_sha256_hex == nullptr || peer_spki_pin_sha256_hex[0] == '\0') {
+  // v1.19（方案 §P1）：pin 可选。留空 = 身份交给配对码（SRP-6a）；但**认证不能两头都空**，
+  // 既没 pin 又没码的会话是"加密但谁都能冒充"，比明文更危险（它看起来是安全的）。
+  const bool has_pin = peer_spki_pin_sha256_hex != nullptr && peer_spki_pin_sha256_hex[0] != '\0';
+  const bool has_code = code != nullptr && code[0] != '\0';
+  if (!has_pin && !has_code) {
     return Fail(instance->state, NYCDESK_ERR_INVALID_ARGUMENT,
-                "会话通道 TLS 需要宿主证书 SPKI pin（spki_pin=<64 hex>）");
+                "会话通道既没有 pin 也没有配对码：认证不能两头都空"
+                "（给 spki_pin=<64 hex>，或给配对码走 SRP）");
   }
   try {
     return StartClientSession(instance->state, host, port, code, messages, timeout_ms, false,
-                              peer_spki_pin_sha256_hex);
+                              peer_spki_pin_sha256_hex, true);
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
   }
@@ -1139,13 +1182,17 @@ int32_t nycdesk_connect_persistent_tls(NycdeskInstance* instance, const char* ho
   if (instance == nullptr) {
     return NYCDESK_ERR_NO_INSTANCE;
   }
-  if (peer_spki_pin_sha256_hex == nullptr || peer_spki_pin_sha256_hex[0] == '\0') {
+  // 同 nycdesk_connect_tls：pin 可选，但「pin 与码都没有」仍然拒绝（v1.19）。
+  const bool has_pin = peer_spki_pin_sha256_hex != nullptr && peer_spki_pin_sha256_hex[0] != '\0';
+  const bool has_code = code != nullptr && code[0] != '\0';
+  if (!has_pin && !has_code) {
     return Fail(instance->state, NYCDESK_ERR_INVALID_ARGUMENT,
-                "会话通道 TLS 需要宿主证书 SPKI pin（spki_pin=<64 hex>）");
+                "会话通道既没有 pin 也没有配对码：认证不能两头都空"
+                "（给 spki_pin=<64 hex>，或给配对码走 SRP）");
   }
   try {
     return StartClientSession(instance->state, host, port, code, 1, timeout_ms, true,
-                              peer_spki_pin_sha256_hex);
+                              peer_spki_pin_sha256_hex, true);
   } catch (...) {
     return Fail(instance->state, NYCDESK_ERR_INTERNAL, "连接参数处理异常");
   }
@@ -1215,6 +1262,27 @@ int32_t nycdesk_session_established(NycdeskInstance* instance) {
     return 0;
   }
   return instance->state->session_established.load() ? 1 : 0;
+}
+
+int32_t nycdesk_peer_pin(NycdeskInstance* instance, char* out_pin, uint32_t out_capacity) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (out_pin == nullptr || out_capacity < 65u) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  // 拷贝在锁内完成：写方（会话线程）每轮建链都会覆盖，读方拿到半条新半条旧的指纹
+  // 比拿不到更糟——那会把用户引到一个根本不存在的"对面身份"上。
+  std::string pin;
+  {
+    std::lock_guard<std::mutex> lock(instance->state->mutex);
+    pin = instance->state->peer_pin;
+  }
+  if (pin.empty()) {
+    return NYCDESK_ERR_NOT_FOUND;
+  }
+  std::memcpy(out_pin, pin.c_str(), pin.size() + 1u);
+  return NYCDESK_OK;
 }
 
 int64_t nycdesk_texture_create(NycdeskInstance* instance, int32_t width, int32_t height) {

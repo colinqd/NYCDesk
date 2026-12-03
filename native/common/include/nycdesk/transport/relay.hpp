@@ -68,8 +68,9 @@ Status DialRelay(const RelayEndpoint& endpoint, Socket** out, std::string* error
 // 为什么要收成一个函数：CLI 有两条建链路径（RunClient 的通道、RunInputMode 的通道），
 // 各写一遍的后果是"某一条忘了走中继"——那正是本次 e2e 第一版踩到的坑（输入模式直连了
 // 候选地址，端到端看起来像中继没生效）。
+// info 非空时写入本次建链的协商版本与对端 SPKI（失败路径也写对端 SPKI：见 DialTls 的同名出参）。
 Status DialSessionOrRelay(const Endpoint& endpoint, const RelayEndpoint& relay, const SessionTlsConfig& tls,
-                         std::uint32_t timeout_ms, Socket** out);
+                         std::uint32_t timeout_ms, Socket** out, SessionTlsInfo* info = nullptr);
 
 // ---- 重新授权（断链之后） ----
 //
@@ -102,7 +103,7 @@ bool IsRelayRetryable(Status status);
 // 直连或中继，且中继模式下带重新授权。tls/endpoint 对中继模式只用到 target_name。
 Status DialSessionWithRefresh(const Endpoint& endpoint, RelayEndpoint* relay, const RelayRefreshFn& refresh,
                               const RelayRetryPolicy& policy, const SessionTlsConfig& tls,
-                              std::uint32_t timeout_ms, Socket** out);
+                              std::uint32_t timeout_ms, Socket** out, SessionTlsInfo* info = nullptr);
 
 }  // namespace transport
 }  // namespace nycdesk

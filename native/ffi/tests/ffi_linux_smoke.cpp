@@ -54,7 +54,7 @@ TEST(ffi_linux_abi_matches_header) {
   // 实现与头文件一致，两边一起忘了升的时候它照样绿；而字面量是第二个独立的说法，
   // 升 ABI 漏改测试就在这里红。2026-11-29 那次（v1.13）正是漏在只有 MSVC 会编译的
   // 那份 smoke 里，Linux 侧没有第二处能发现它。
-  CHECK(std::strcmp(nycdesk_version(), "1.18.0") == 0);
+  CHECK(std::strcmp(nycdesk_version(), "1.19.0") == 0);
 }
 
 // NYCD-87：Status → FFI 错误码必须全覆盖，且新加的两种失败各占一个独立码。

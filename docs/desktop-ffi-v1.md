@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 18`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010012` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 19`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；v1.19 会话 pin 降为可选 + 新增只读导出 `nycdesk_peer_pin`（本次连接的对端 SPKI，失败时也有值）；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010013` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -30,7 +30,7 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 3. 已冻结的函数不得删除或改变参数含义；只能新增 `*_ex` 变体。
 4. 结构体只允许在**末尾**追加字段，调用方必须传 `struct_size`（`NycdeskInputEvent` 除外：
    它由 DLL 填、Dart 只读，字段只追加不改序）。
-5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.18 = `"1.18.0"`），
+5. `nycdesk_version()` 返回 `"<major>.<minor>.<patch>[+git sha]"`（v1.19 = `"1.19.0"`），
    只用于显示，不参与比较。
 6. **错误码只追加不改义**：v1.10 追加 `-11` 时没有动 `-5`（`NYCDESK_ERR_IO`）的含义，
    只是把"TLS 握手内 pin 不符"从 IO 里分出来（见 §4）。
@@ -403,6 +403,26 @@ Open（且 SRP 已过）之后回调 `ClientConfig::on_session_ready`，FFI 把�
 * 老 DLL 没有这条导出：Dart 绑定拿到 `null`，网关退回旧的"固定宽限期"判据并在日志里
   写明这件事——绝不把"不知道"当成"已建立"。
 
+### 3.7b 对端指纹（v1.19）
+
+```c
+/* 写 64 位小写 hex + NUL 到 out_pin（容量至少 65）。 */
+NYCDESK_FFI_API int32_t nycdesk_peer_pin(NycdeskInstance* instance, char* out_pin,
+                                        uint32_t out_capacity);
+```
+
+**成功时** = 握手内部实际校验过的那个身份（配了 pin 时就是那条 pin，没配时是对端自报的）；
+**失败时** = 最后一次握手中对端实际出示的指纹。失败路径的值是这条导出存在的主要理由：
+错的会话 pin 唯一的处置办法是把配置改成"对面实际是谁"，而这句话只存在于握手内部
+（NYCD-118 之前 `DialTls` 失败即销毁流，上层只能报一句"连不上"）。
+
+语义边界：
+* 本次会话还没观察到对端证书（线程没起、TCP 都没通）→ `NYCDESK_ERR_NOT_FOUND`；
+* 容量不足 → `NYCDESK_ERR_INVALID_ARGUMENT`（**不截断**：半条指纹比没有更误导）；
+* 新会话开始时清零，只读、可在任意线程调用；
+* 老 DLL 没有这条导出 → Dart 绑定拿到 `null`（`supportsPeerPin` 为 false），桌面壳退回
+  "先握一次手取叶子"的老办法。
+
 ### 3.8 多屏目标选择（v1.12）
 
 ```c
@@ -597,14 +617,17 @@ input.Stop → input.ReleaseAll → session.cancel → session.join
 | §3.5 | `nycdesk_input_enable` / `nycdesk_input_release_all` / `nycdesk_input_capturing` / `nycdesk_input_forward_relative` / `nycdesk_input_stats` |
 | §3.6 | `nycdesk_verify_ecdsa_p256` |
 | §3.7 | `nycdesk_session_established` |
+| §3.7b | `nycdesk_peer_pin` |
 | §3.8 | `nycdesk_select_display` / `nycdesk_displays` |
 
 共 42 个导出函数（v1.14 加了 Linux CPU 上屏取帧 `nycdesk_frame_copy`；v1.13 加了会话建立信号 `nycdesk_session_established`（COL-77）；v1.12 加了多屏目标选择与屏表快照；v1.11 加了 manifest 验签原语；v1.9 由 NYCD-32 加了三个会话通道 TLS 入口；v1.7 实测为 34）；
 `native/ffi/nycdesk_ffi.h` 与上表一一对应，新增函数必须同步本文并升次版本。
 
 **v1.9 会话通道 TLS 的语义**（`nycdesk_ffi.h` §3.3 有完整注释）：`nycdesk_connect_tls` /
-`nycdesk_connect_persistent_tls` 只比老入口多一个 `peer_spki_pin_sha256_hex`；空 pin 直接
-`NYCDESK_ERR_INVALID_ARGUMENT`。**返回值只说「会话线程起来了」**（这三个入口都不阻塞）：配对码
+`nycdesk_connect_persistent_tls` 只比老入口多一个 `peer_spki_pin_sha256_hex`。
+**v1.19 起 pin 可选**（信任引导方案 §P1）：pin 非空 → 严格校验，不符返回
+`NYCDESK_ERR_TLS_PIN_MISMATCH`；pin 为空且 `code` 非空 → 不钉身份、由配对码（SRP-6a）认两端；
+两者都空 → `NYCDESK_ERR_INVALID_ARGUMENT`（**认证不能两头都空**，文案说明原因）。**返回值只说「会话线程起来了」**（这三个入口都不阻塞）：配对码
 错时 `rc=0`、`last_error_code` 非 0、`session_established=0` 会同时成立，这不是矛盾而是三个字段
 各答一个问题（线程起来了吗 / 为什么没建立 / 到底建立了吗）；判「已连接」只能看
 `nycdesk_session_established`（COL-77）。老签名 `nycdesk_connect*` **保持明文语义不变**（ABI 兼容），

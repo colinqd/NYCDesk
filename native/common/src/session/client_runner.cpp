@@ -1360,14 +1360,22 @@ Status RunClient(const ClientConfig& config) {
   log::EventSink event_sink(std::cout);
   // 配置错在拨号前就拦下：TLS 开着却没有 pin 等于"加密但不验身份"，
   // 那不是能靠重试变好的问题，也不该悄悄退回明文。
-  const std::string_view tls_error = transport::SessionTlsConfigError(config.tls);
+  // 会话 pin 自方案 §P1 起可选：配了码就是"另一头"认证，两头都不空才放行；
+  // 两头都空仍然在这里被拒（加密但不验身份比明文更危险）。
+  transport::SessionTlsConfig tls = config.tls;
+  if (!config.srp_code.empty()) {
+    // 码在手上 = 这一次真的会拿它去 SRP。这一位只能在"确实会跑配对"时置起：
+    // 按界面上有没有输入框来置，会让"没码的空会话"看起来是安全的。
+    tls.srp_authenticates = true;
+  }
+  const std::string_view tls_error = transport::SessionTlsConfigError(tls);
   if (!tls_error.empty()) {
     std::fprintf(stderr, "client: %.*s\n", static_cast<int>(tls_error.size()), tls_error.data());
     return Status::InvalidArgument;
   }
   const transport::Endpoint endpoint = config.endpoint;
   const std::uint32_t connect_timeout_ms = config.channel.connect_timeout_ms;
-  const transport::SessionTlsConfig tls = config.tls;
+  const auto on_peer_pin = config.on_peer_pin;
   const transport::RelayEndpoint relay = config.relay;
   // 直连与中继在"谁先说话"上不同：中继要先过票据前导，配上了才轮到 TLS。
   // 但两边的结果都是"一条已验身份的加密流"，所以后面一行代码都不用改。
@@ -1378,16 +1386,27 @@ Status RunClient(const ClientConfig& config) {
     // 断链即 Closed 返回调用方换票重来（见 ClientConfig::relay_refresh 的注释）。
     auto live = std::make_shared<transport::RelayEndpoint>(relay);
     transport::Socket* raw = nullptr;
+    transport::SessionTlsInfo relayed_info;
     const Status relayed = transport::DialSessionWithRefresh(endpoint, live.get(), config.relay_refresh,
-                                                             config.relay_retry, tls, connect_timeout_ms, &raw);
+                                                             config.relay_retry, tls, connect_timeout_ms, &raw,
+                                                             &relayed_info);
+    if (on_peer_pin && !relayed_info.peer_pin.empty()) {
+      on_peer_pin(relayed_info.peer_pin);
+    }
     if (!IsOk(relayed) || raw == nullptr) {
       std::fprintf(stderr, "client: 中继建链失败（%s）\n", StatusName(relayed));
       return IsOk(relayed) ? Status::IoError : relayed;
     }
     channel = transport::MakeConnectedChannel(std::unique_ptr<transport::Socket>(raw), config.channel, clock);
   } else {
-    auto dial = [endpoint, connect_timeout_ms, tls, relay](transport::Socket** out) -> Status {
-      return transport::DialSessionOrRelay(endpoint, relay, tls, connect_timeout_ms, out);
+    auto dial = [endpoint, connect_timeout_ms, tls, relay, on_peer_pin](transport::Socket** out) -> Status {
+      transport::SessionTlsInfo info;
+      const Status status = transport::DialSessionOrRelay(endpoint, relay, tls, connect_timeout_ms, out, &info);
+      // 成功与失败都报：失败时它是"对方实际出示的是谁"，那正是错 pin 唯一的出路（NYCD-118）。
+      if (on_peer_pin && !info.peer_pin.empty()) {
+        on_peer_pin(info.peer_pin);
+      }
+      return status;
     };
     channel = transport::MakeMessageChannel(dial, config.channel, clock);
   }

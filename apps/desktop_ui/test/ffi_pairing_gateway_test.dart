@@ -126,7 +126,7 @@ class FakeDesktopNative implements DesktopNative {
     required String host,
     required int port,
     required String code,
-    required String peerSpkiPin,
+    String peerSpkiPin = '',
     int messages = 1,
     int timeoutMs = 15000,
   }) {
@@ -139,7 +139,7 @@ class FakeDesktopNative implements DesktopNative {
     required String host,
     required int port,
     required String code,
-    required String peerSpkiPin,
+    String peerSpkiPin = '',
     int timeoutMs = 15000,
   }) {
     tlsPersistentCalls++;
@@ -175,6 +175,12 @@ class FakeDesktopNative implements DesktopNative {
 
   @override
   bool? get sessionEstablished => established;
+
+  /// v1.19 对端指纹。null = 老 DLL 或还没观察到对端证书；用例按需设值。
+  String? peerPinValue;
+
+  @override
+  String? get peerPin => peerPinValue;
 
   @override
   int get lastErrorCode => errorCode;
@@ -1230,5 +1236,27 @@ void main() {
     expect(calls, hasLength(1));
     expect(calls.single.method, 'markFrame');
     expect(calls.single.arguments, <String, Object>{'engineTextureId': 99});
+  });
+
+  test('会话 pin 留空也走 TLS：空串原样交给 native（v1.19 §P1）', () {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    // 不给 peerSpkiPin：接口的默认值就是空串。空串**不是**"退回明文"，native 会按
+    // "不钉身份、由配对码认证"处理；这条断言钉的是"桌面壳不替用户编一个 pin"。
+    expect(fake.connectTls(host: '127.0.0.1', port: 8443, code: '123456'), nycdeskOk);
+    expect(fake.tlsPins.single, '');
+    expect(fake.connectPersistentTls(host: '127.0.0.1', port: 8443, code: '123456'), nycdeskOk);
+    expect(fake.tlsPins.last, '');
+  });
+
+  test('对端指纹入口：有值时原样给出，没有时是 null（不许编）', () {
+    final FakeDesktopNative fake = FakeDesktopNative();
+    expect(fake.peerPin, isNull);
+    fake.peerPinValue = 'a' * 64;
+    expect(fake.peerPin, 'a' * 64);
+  });
+
+  test('会话 pin 文案三端同一句', () {
+    // 与 Kotlin 的 SESSION_PIN_HINT、native 头文件里的说明必须是同一句话。
+    expect(kSessionPinHint, '会话 pin（可选）：填了就严格校验，留空则由配对码认证');
   });
 }
