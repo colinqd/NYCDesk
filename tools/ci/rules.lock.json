@@ -1,0 +1,568 @@
+{
+  "files": {
+    "tools/ci/rules.toml": {
+      "keys": {
+        "authgate.allow": {
+          "digest": "2b98a692f748bba0",
+          "value": [
+            {
+              "count": 3,
+              "path": "native/host/main.cpp",
+              "why": "被控宿主的唯一产品入口：默认拒绝（缺码 exit 3），广播/无码演示靠这个旗标显式放行"
+            },
+            {
+              "count": 1,
+              "path": "native/peer/main.cpp",
+              "why": "对端 peer 是没有配对界面的兜底工具，只能在本地显式不认证起会话"
+            },
+            {
+              "count": 1,
+              "path": "native/common/include/nycdesk/session/host_runner.hpp",
+              "why": "配置结构体与注释里必须有这个开关的定义，它是被审计的那个唯一入口"
+            },
+            {
+              "count": 2,
+              "path": "native/common/src/session/host_runner.cpp",
+              "why": "宿主侧读取开关、打 auth mode 审计行、缺码时打 refused 的现场"
+            },
+            {
+              "count": 2,
+              "path": "docs/controlled-mode.md",
+              "why": "文档必须能写出这个旗标，否则运维不知道「默认拒绝」之后的出口在哪"
+            },
+            {
+              "count": 2,
+              "path": "docs/linux-host.md",
+              "why": "文档记录 Linux 宿主的启动参数与拒绝行为（exit 3 / auth mode=refused）"
+            },
+            {
+              "count": 1,
+              "path": "native/win_media/tests/host_auth_test.cpp",
+              "why": "认证闸门用例需要一条「显式放行」的对照分支，否则只能证明拒绝、证明不了放行"
+            },
+            {
+              "count": 1,
+              "path": "native/win_media/tests/session_recovery_test.cpp",
+              "why": "恢复类用例不验身份，显式不认证以免每条用例都得造一套 SRP 夹具"
+            },
+            {
+              "count": 1,
+              "path": "native/win_media/tests/session_test_harness.hpp",
+              "why": "原生会话夹具默认不认证，需要验 SRP 的单条用例再自行覆盖"
+            },
+            {
+              "count": 1,
+              "path": "apps/desktop_ui/test/ffi_pairing_gateway_test.dart",
+              "why": "「默认拒绝」与「显式降级」两条分支都要能走到，降级分支只能由测试开启"
+            },
+            {
+              "count": 1,
+              "path": "tools/deploy/aws-ubuntu22/smoke-client.ps1",
+              "why": "部署冒烟只验通道能否建立；服务器刚起、还没有对端身份可配"
+            },
+            {
+              "count": 2,
+              "path": "tools/deploy/linux-host/install.sh",
+              "why": "安装脚本给出「无码自测」的示例命令行，是这条旗标的文档化出口"
+            },
+            {
+              "count": 1,
+              "path": "tools/hil/android_input_probe.ps1",
+              "why": "HIL 探针在隔离网段直连宿主，配对码没有意义"
+            },
+            {
+              "count": 1,
+              "path": "tools/test/android-control-e2e.md",
+              "why": "文档里的命令示例展示这个旗标的正确用法与风险提示"
+            },
+            {
+              "count": 1,
+              "path": "tools/test/e2e/android_control_e2e.ps1",
+              "why": "端到端脚本在没有配对码可用时显式放行，避免每次手工配对"
+            },
+            {
+              "count": 2,
+              "path": "tools/test/e2e/device-identity-e2e.sh",
+              "why": "身份用例里本来就有一条「不认证」对照，用来证明两种状态可区分（NYCD-40）"
+            },
+            {
+              "count": 6,
+              "path": "tools/test/e2e/pair-code-preset-e2e.sh",
+              "why": "预置配对码用例需要无码分支作对照，且 SRP 与不认证两条路径都要跑"
+            },
+            {
+              "count": 1,
+              "path": "tools/test/e2e/signaling-heartbeat-recovery-e2e.sh",
+              "why": "信令自愈用例要起一个不认证的宿主；本条验的是注册/心跳/重连，与身份无关（SRP 另有用例）"
+            },
+            {
+              "count": 1,
+              "path": "tools/test/e2e/w_w_input_e2e.ps1",
+              "why": "输入链路 e2e 与身份无关，放行后夹具不再依赖配对码"
+            },
+            {
+              "count": 2,
+              "path": "tools/test/file-transfer-e2e.ps1",
+              "why": "文件传输 e2e 只验传输正确性，不验身份"
+            },
+            {
+              "count": 1,
+              "path": "tools/test/keyframe-selftest.sh",
+              "why": "关键帧自测走本机回环，身份会引入无关等待"
+            },
+            {
+              "count": 1,
+              "path": "tools/test/longrun-video.ps1",
+              "why": "长时间稳定性跑只关心视频是否中断，认证超时会污染结论"
+            },
+            {
+              "count": 1,
+              "path": "tools/test/manual-session.ps1",
+              "why": "手工排查脚本，现场临时放行是它的用途"
+            },
+            {
+              "count": 1,
+              "path": "tools/test/matrix/run_matrix.ps1",
+              "why": "矩阵跑测要覆盖「不认证」这一组合，否则配置矩阵缺一格"
+            },
+            {
+              "count": 1,
+              "path": "tools/test/smoke-text-e2e.sh",
+              "why": "文本冒烟只验输入文本是否送达，身份与它的判定无关"
+            },
+            {
+              "count": 1,
+              "path": "tools/test/smoke-transport.sh",
+              "why": "传输冒烟不涉及身份，它的目的是最快看到「通/不通」"
+            },
+            {
+              "count": 1,
+              "path": "tools/hil/frame_pipeline_bench.sh",
+              "why": "四段管线基准走本机回环（探针 + 真宿主 + 真客户端），量的是每帧耗时；身份握手会引入与测量无关的等待"
+            }
+          ],
+          "why": "初始化：在 0489a1d8 基线上把现行 rules.toml 与 dup_baseline.json（承载本次 dup 棘轮草稿）原样锁成基线"
+        },
+        "authgate.evidence": {
+          "digest": "0c6d3744f14d2f01",
+          "value": [
+            {
+              "count": 2,
+              "must_contain": [
+                "auth mode=srp",
+                "auth mode=unauthenticated",
+                "auth mode=refused"
+              ],
+              "path": "native/common/src/session/host_runner.cpp"
+            },
+            {
+              "must_contain": [
+                "auth mode=srp",
+                "auth mode=unauthenticated",
+                "auth mode=refused"
+              ],
+              "path": "apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt"
+            },
+            {
+              "count": 3,
+              "must_contain": [
+                "被安全策略拒"
+              ],
+              "path": "native/host/main.cpp"
+            },
+            {
+              "must_contain": [
+                "kSessionPinMissingWire",
+                "kSessionTlsUnsupportedWire",
+                "拒绝建立会话"
+              ],
+              "path": "apps/desktop_ui/lib/src/pairing/ffi_pairing_gateway.dart"
+            },
+            {
+              "must_contain": [
+                "SESSION_PIN_MISSING",
+                "SESSION_TLS_UNSUPPORTED"
+              ],
+              "path": "apps/desktop_ui/lib/src/pairing/pairing_gateway.dart"
+            },
+            {
+              "must_contain": [
+                "nycdesk_listen_auth",
+                "nycdesk_listen_tls_auth"
+              ],
+              "path": "native/ffi/nycdesk_ffi.h"
+            },
+            {
+              "must_contain": [
+                "被控端监听必须表态认证方式",
+                "config.require_code = require_code"
+              ],
+              "path": "native/ffi/nycdesk_ffi.cpp"
+            }
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "authgate.exclude_globs": {
+          "digest": "552725fb196d340a",
+          "value": [
+            "tests/fixtures/**"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "authgate.scan_roots": {
+          "digest": "7d416df5ac893387",
+          "value": [
+            "apps",
+            "docs",
+            "native",
+            "server",
+            "tests",
+            "tools"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "authgate.source_suffixes": {
+          "digest": "f8d1c7aa97735bad",
+          "value": [
+            ".cpp",
+            ".hpp",
+            ".h",
+            ".cc",
+            ".dart",
+            ".kt",
+            ".go",
+            ".ps1",
+            ".sh",
+            ".md"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "boundary.logic_headers": {
+          "digest": "916e2d486c78e0ac",
+          "value": [
+            "black_frame.hpp",
+            "capture_ladder.hpp",
+            "session_state.hpp",
+            "frame_assembler.hpp",
+            "display_map.hpp"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "boundary.platform_dirs": {
+          "digest": "759c0cdafcfff3c2",
+          "value": [
+            "native/win_media",
+            "native/linux_media",
+            "apps/android/app/src/main"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "boundary.platform_max_loc": {
+          "digest": "d4c999ae43633bd2",
+          "value": 15000,
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "boundary.profile_derived_literals": {
+          "digest": "c3ab58f67ce25eb7",
+          "value": [
+            "Yuv444",
+            "Yuv420",
+            "Relative",
+            "1440",
+            "12000"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "boundary.profile_headers": {
+          "digest": "231e3d335a5c816d",
+          "value": [
+            "profiles_gen.hpp"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "boundary.profile_qualifiers": {
+          "digest": "7f9ea9d13e658580",
+          "value": [
+            "ProfileId::",
+            "Chroma::",
+            "InputMode::",
+            "ProfileParams",
+            "ProfileParamsFor",
+            "kProfileOffice",
+            "kProfileCad"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "boundary.shared_dirs": {
+          "digest": "26e1a180b69005ab",
+          "value": [
+            "apps/android/app/src/main/java/com/nycdesk/app/protocol",
+            "apps/android/app/src/main/java/com/nycdesk/app/net",
+            "apps/android/app/src/main/java/com/nycdesk/app/crypto"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "boundary.source_suffixes": {
+          "digest": "1a11886e7351362e",
+          "value": [
+            ".c",
+            ".cc",
+            ".cpp",
+            ".cxx",
+            ".h",
+            ".hpp",
+            ".hh",
+            ".kt",
+            ".java",
+            ".dart",
+            ".go"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "contract.generated_header": {
+          "digest": "e2d12798dea6fc1d",
+          "value": "Code generated by protocol/codegen; DO NOT EDIT.",
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "contract.manifest": {
+          "digest": "ce86671ccd1892c2",
+          "value": "protocol/gen/manifest.json",
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "contract.schema_rev_max": {
+          "digest": "785f3ec7eb32f30b",
+          "value": 22,
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "dup.abs_cap_ratio": {
+          "digest": "c03eeb9302509605",
+          "value": 0.015,
+          "why": "初始化：0489a1d8 基线上现行 rules.toml 原样锁成基线（此前没有任何门禁守判据的输入，实测改一个字符 abs_cap_ratio 0.015→0.02 无阻拦）"
+        },
+        "dup.abs_floor_tokens": {
+          "digest": "0a8e1918dfba7f19",
+          "value": 5700,
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "dup.exclude_globs": {
+          "digest": "7abb5ac8aa1b8d50",
+          "value": [
+            "**/*_gen.go",
+            "**/*_gen.hpp",
+            "**/*_gen.dart",
+            "protocol/gen/**",
+            "tests/fixtures/**",
+            "**/__pycache__/**",
+            "**/.gitkeep",
+            "tests/hil/**",
+            "tests/spike/**",
+            "apps/*/build/**",
+            "native/**/build/**",
+            "server/**/build/**",
+            "**/CMakeFiles/**",
+            "**/cmake-build-*/**",
+            "**/out/**",
+            "**/windows/flutter/ephemeral/**",
+            "**/.dart_tool/**"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "dup.max_blocks": {
+          "digest": "4a44dc15364204a8",
+          "value": 10,
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "dup.min_tokens_per_file": {
+          "digest": "2abaca4911e68fa9",
+          "value": 120,
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "dup.ratio_max": {
+          "digest": "773a15ec53a8a09e",
+          "value": 0.03,
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "dup.scan_roots": {
+          "digest": "1138c49d6f15ca0c",
+          "value": [
+            "native",
+            "apps",
+            "server",
+            "protocol",
+            "tools",
+            "tests"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "dup.source_suffixes": {
+          "digest": "3c1193a47a7bef7f",
+          "value": [
+            ".c",
+            ".cc",
+            ".cpp",
+            ".cxx",
+            ".h",
+            ".hpp",
+            ".hh",
+            ".dart",
+            ".go",
+            ".kt",
+            ".java"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "dup.tooling_suffixes": {
+          "digest": "196a4de85849f2c7",
+          "value": [
+            ".py",
+            ".sh"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "dup.window_tokens": {
+          "digest": "d59eced1ded07f84",
+          "value": 40,
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "metrics.platform_dirs": {
+          "digest": "759c0cdafcfff3c2",
+          "value": [
+            "native/win_media",
+            "native/linux_media",
+            "apps/android/app/src/main"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "metrics.platform_loc_max": {
+          "digest": "d4c999ae43633bd2",
+          "value": 15000,
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "metrics.report_path": {
+          "digest": "df996e976ed48d7e",
+          "value": "reports/stage-b-metrics.md",
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "metrics.reuse_min": {
+          "digest": "b4af4e0d40391d3a",
+          "value": 0.6,
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "metrics.shared_dirs": {
+          "digest": "25130d00213e2378",
+          "value": [
+            "native/common",
+            "apps/desktop_ui/lib",
+            "server/signaling/internal",
+            "apps/android/app/src/main/java/com/nycdesk/app/protocol",
+            "apps/android/app/src/main/java/com/nycdesk/app/net",
+            "apps/android/app/src/main/java/com/nycdesk/app/crypto"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "metrics.tool_dirs": {
+          "digest": "c6ba99bb84ee636f",
+          "value": [
+            "protocol",
+            "tools",
+            "tests",
+            "docs"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "secret.exclude_globs": {
+          "digest": "367594c59ed817b9",
+          "value": [
+            "tests/fixtures/**",
+            "**/README*",
+            "**/__pycache__/**",
+            "native/host/main.cpp",
+            "native/client/main.cpp",
+            "server/signaling/cmd/devcert/**"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "secret.keywords": {
+          "digest": "46eb3579de7760f2",
+          "value": [
+            "pairing",
+            "pair",
+            "proof",
+            "psk",
+            "password",
+            "token",
+            "secret",
+            "pin"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "secret.scan_roots": {
+          "digest": "6041d5a17fd63de9",
+          "value": [
+            "native",
+            "apps",
+            "server",
+            "protocol",
+            "tests"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "secret.source_suffixes": {
+          "digest": "7e26db6b27288c30",
+          "value": [
+            ".cpp",
+            ".hpp",
+            ".go",
+            ".dart",
+            ".kt",
+            ".java"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "trustpin.dev_allow_globs": {
+          "digest": "d304b6f9f182b109",
+          "value": [
+            "**/dev_trust*.dart",
+            "**/devflags_dev*.go",
+            "**/src/debug/**"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "trustpin.exclude_globs": {
+          "digest": "552725fb196d340a",
+          "value": [
+            "tests/fixtures/**"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "trustpin.scan_roots": {
+          "digest": "e20857428b36b2f7",
+          "value": [
+            "apps/android/app/src/main",
+            "apps/android/app/src/release",
+            "apps/desktop_ui/lib",
+            "native",
+            "server/signaling/internal",
+            "server/signaling/cmd"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        },
+        "trustpin.source_suffixes": {
+          "digest": "ffdc4ee2d8f25c40",
+          "value": [
+            ".kt",
+            ".dart",
+            ".go",
+            ".cpp",
+            ".hpp",
+            ".h",
+            ".cc"
+          ],
+          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+        }
+      }
+    }
+  },
+  "note": "门禁阈值的指纹锁（tools/ci/rules_guard.py 校验）。改 rules.toml / dup_baseline.json 的任何值都必须重签：python tools/ci/rules_guard.py --update-lock --why \"为什么改\"。放宽与收紧走同一条路。",
+  "version": 1
+}
