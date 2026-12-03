@@ -28,6 +28,7 @@
 // timeBeginPeriod：见 kSessionTimerPeriodMs 的说明（帧池轮询的粒度问题）。
 #include <mmsystem.h>
 
+#include "d3d_scale.hpp"
 #include "win_probe_hooks.hpp"
 
 namespace nycdesk {
@@ -240,6 +241,27 @@ bool LastWgcSessionBorderRequired() noexcept { return g_border_required; }
 // ---------------------------------------------------------------------------
 // WgcCapture
 // ---------------------------------------------------------------------------
+// 裁剪/缩放的请求登记。真正的判定（region 是否落在帧内、视频处理器能不能用）都推到
+// Acquire：只有那里知道这一帧的真实尺寸，而尺寸会随分辨率变化与帧池重建变化。
+Status WgcCapture::SetFrameGeometry(const FrameGeometry& geometry) {
+  if (gpu_scale_failed_) {
+    // 已经判死（没有视频处理器 / BGRA 不能当输入输出）：不要再让上层抱着「它答应了」的
+    // 期待，等到逐帧退化才发现。
+    return Status::NotSupported;
+  }
+  if (geometry.out_width > 0xFFFF || geometry.out_height > 0xFFFF) {
+    return Status::InvalidArgument;  // FrameBuffer 的宽高是 uint16，超了不能截断
+  }
+  if (geometry.out_width == 1 || geometry.out_height == 1) {
+    return Status::InvalidArgument;  // 输出边长为 1 一定是上层算错了
+  }
+  geometry_ = geometry;
+  if (geometry_.region.width == 0 || geometry_.region.height == 0) {
+    geometry_.region = SourceRegion{};  // 0 = 整帧，Acquire 里按真实尺寸展开
+  }
+  return Status::Ok;
+}
+
 WgcCapture::WgcCapture(bool window_mode) noexcept : window_mode_(window_mode) {}
 
 // 诊断行里的级别名：显示器级与窗口级的失败原因完全不同，日志里必须分得开。
@@ -624,7 +646,7 @@ Status WgcCapture::Acquire(FrameBuffer* out) {
           status = (FAILED(surface_hr)) ? StatusFromHr(surface_hr) : Status::NotSupported;
           break;
         }
-        status = reader_.Read(bundle_.device.Get(), bundle_.context.Get(), texture.Get(), &buffer_, &layout_);
+        status = ReadWithGeometry(texture.Get());
       } while (false);
 
     const std::uint64_t read_us = NowMicros() - read_start_us;
@@ -639,6 +661,79 @@ Status WgcCapture::Acquire(FrameBuffer* out) {
     FillFrameFromLayout(layout_, buffer_.data(), buffer_.size(), display_id_, last_timestamp_us_, cursor_baked_, out);
     return Status::Ok;
   }
+}
+
+// 三条读回路径，按 geometry_ 选（判定用的都是**这一帧**的真实尺寸，不是 Init 时的）：
+//   * 整帧、不缩 —— 与改前逐字节相同；
+//   * 只裁剪    —— CopySubresourceRegion 只读那一块（逐像素精确，1:1 模式靠它）；
+//   * 要缩放    —— 视频处理器 Blt 到目标尺寸的纹理上再读回（省掉 CPU 的 HALFTONE）。
+// 后两条都不可能「半成功」：做不到就整帧读回，并把 frame 的真实宽高如实交出去，上层据此
+// 继续走自己的 FrameScaler —— 这也是 SetFrameGeometry 说「以 frame 宽高为准」的原因。
+Status WgcCapture::ReadWithGeometry(ID3D11Texture2D* texture) {
+  D3D11_TEXTURE2D_DESC desc{};
+  texture->GetDesc(&desc);
+  const std::uint32_t width = desc.Width;
+  const std::uint32_t height = desc.Height;
+
+  SourceRegion region = geometry_.region;
+  if (region.width == 0 || region.height == 0) {
+    region = SourceRegion::Full(width, height);
+  } else if (region.x >= width || region.y >= height || region.width > width - region.x ||
+             region.height > height - region.y) {
+    // 越界（分辨率刚变、region 还没来得及重算）：这一帧退回整帧。**不裁到帧内** ——
+    // 那会让画面错位一格却看起来「正常」。
+    region = SourceRegion::Full(width, height);
+    geometry_ = FrameGeometry{};
+  }
+  const std::uint32_t out_width = geometry_.out_width != 0 ? geometry_.out_width : region.width;
+  const std::uint32_t out_height = geometry_.out_height != 0 ? geometry_.out_height : region.height;
+
+  const RECT box{static_cast<LONG>(region.x), static_cast<LONG>(region.y),
+                 static_cast<LONG>(region.x + region.width), static_cast<LONG>(region.y + region.height)};
+
+  if (out_width == region.width && out_height == region.height) {
+    geometry_active_ = !region.IsFull(width, height);
+    if (geometry_active_) {
+      return reader_.ReadRegion(bundle_.device.Get(), bundle_.context.Get(), texture, box, &buffer_, &layout_);
+    }
+    return reader_.Read(bundle_.device.Get(), bundle_.context.Get(), texture, &buffer_, &layout_);
+  }
+
+  if (gpu_scale_failed_) {
+    geometry_active_ = false;
+    return reader_.Read(bundle_.device.Get(), bundle_.context.Get(), texture, &buffer_, &layout_);
+  }
+  if (gpu_ == nullptr) {
+    gpu_ = std::make_unique<D3dFrameDownscaler>();
+  }
+  ComPtr<ID3D11Texture2D> scaled;
+  Status gpu_status = gpu_->Scale(bundle_.device.Get(), bundle_.context.Get(), texture, box, out_width,
+                                  out_height, scaled.GetAddressOf());
+  if (IsOk(gpu_status)) {
+    gpu_status = scaled_reader_.Read(bundle_.device.Get(), bundle_.context.Get(), scaled.Get(), &buffer_,
+                                     &layout_);
+    if (IsOk(gpu_status)) {
+      geometry_active_ = true;
+      if (!gpu_scale_reported_) {
+        gpu_scale_reported_ = true;
+        // 一行「这条快路真的在跑」：只打失败行的话，「GPU 缩放在工作」与「根本没请求」
+        // 在日志里长得一模一样（CREW 的「好东西必须存在」判据）。
+        std::fprintf(stderr, "capture_diag backend=%s stage=gpu_scale status=ready src=%ux%u out=%ux%u\n",
+                     backend_name(), width, height, out_width, out_height);
+        std::fflush(stderr);
+      }
+      return Status::Ok;
+    }
+  }
+  // 视频处理器不可用（NotSupported）是设备的属性，判死一次就别再试；其余（驱动抖动、
+  // 表面失效）只让这一帧走 CPU 路径，下一帧照常试。
+  if (gpu_status == Status::NotSupported && !gpu_scale_failed_) {
+    gpu_scale_failed_ = true;
+    ReportCaptureFailureStatus(backend_name(), L"gpu_scale", gpu_status);
+    gpu_.reset();
+  }
+  geometry_active_ = false;
+  return reader_.Read(bundle_.device.Get(), bundle_.context.Get(), texture, &buffer_, &layout_);
 }
 
 void WgcCapture::Release(FrameBuffer* frame) {
@@ -661,9 +756,18 @@ void WgcCapture::Shutdown() {
   dxgi_device_.Reset();
   bundle_.Reset();
   reader_.Reset();
+  scaled_reader_.Reset();
+  if (gpu_ != nullptr) {
+    gpu_->Reset();
+    gpu_.reset();
+  }
   buffer_.clear();
   buffer_.shrink_to_fit();
   layout_ = FrameLayout{};
+  geometry_ = FrameGeometry{};
+  geometry_active_ = false;
+  gpu_scale_failed_ = false;
+  gpu_scale_reported_ = false;
   pool_size_ = SIZE{0, 0};
   started_ = false;
   cursor_baked_ = false;

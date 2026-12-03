@@ -86,38 +86,6 @@ struct MediaStats {
   std::uint64_t frames_encoded{0};
 };
 
-class CaptureBackend {
- public:
-  virtual ~CaptureBackend() = default;
-  virtual CaptureLevel level() const = 0;
-  virtual Status Init(const CaptureRequest& request) = 0;
-  // 取一帧：成功后 *out 指向后端内部缓冲，调用方必须成对调用 Release。
-  virtual Status Acquire(FrameBuffer* out) = 0;
-  virtual void Release(FrameBuffer* frame) = 0;
-  virtual std::vector<DisplayInfo> EnumerateDisplays() const = 0;
-  virtual void Shutdown() = 0;
-
-  // 本后端会不会把**光标**画进帧（schema_rev 7 的 session.start.cursor_baked）。
-  //
-  // 为什么必须在接口上回答，而不是让上层按 level 猜：能画光标的是「WGC 且
-  // IsCursorCaptureEnabled 设置成功」，同是 WGC 的老系统（拿不到 session2）照样画不进去。
-  // 猜错的代价在锁定态最大：主控端藏了本地光标、画面里又没有光标 —— 用户一个光标都看不见。
-  //
-  // 默认 false = 「不确定/不画」：上层据此**不隐藏**本地光标。宁可多一个本地光标，
-  // 也不能让用户失去唯一的视觉反馈。
-  virtual bool cursor_baked() const { return false; }
-};
-
-// 帧缩放后端（降规格）：把采集/激励图的一帧缩到更小的分辨率再送编码器。
-//
-// 为什么需要它：2026-11-30 用户的家里 WiFi 只给出约 24 KB/s，而被控端在推 1080p
-// （关键帧 169 KB）。链路带宽是外部事实、改不了；能改的只有"发多少像素"。
-// 缩小分辨率是唯一能把关键帧塞进这条链路的办法——降码率只能让关键帧更糊，不能让它更小。
-//
-// 为什么尺寸决策不在这里：`ComputeScaledSize`（common/media/frame_scale.hpp）负责
-// "缩到多大"，这里只管"把字节缩过去"。平台层只认识 OS 调用（Windows 是 StretchBlt），
-// 让它去判宽高比与偶数对齐，两个平台迟早会得出不同的答案。
-//
 // 源矩形（采集帧像素）。schema_rev 22 起缩放是**先 crop 后 scale** 两步：放大时只把
 // 可视区那一块重采样到原生像素，而不是把整帧缩小之后再放大回去（后者在第一次降采样时
 // 就把信息丢了，这正是改前"放大必糊"的成因）。
@@ -138,6 +106,70 @@ struct SourceRegion {
   }
 };
 
+// 一次「让捕获后端直接交出裁剪+缩放后的帧」的请求（与 FrameScaler 的 job 同语义，只是
+// 把工作留在 GPU 上做完再读回）。
+//
+// 为什么要把几何下推给捕获层：WGC 的帧本来就在 D3D11 表面上，缩到目标尺寸只需一次 GPU
+// 采样，读回 2.6MB；而今天的路径是读回 8.3MB 再用 CPU 的 HALFTONE 重采样（NYCD-113 实测
+// 15–19ms，占掉半个 33.3ms 帧预算）。捕获层是**唯一**还看得见那块表面的地方。
+//
+// out_width/out_height 为 0 = 只裁剪不缩放（输出尺寸 = region 尺寸）。
+struct FrameGeometry {
+  SourceRegion region;
+  std::uint32_t out_width{0};
+  std::uint32_t out_height{0};
+};
+
+class CaptureBackend {
+ public:
+  virtual ~CaptureBackend() = default;
+  virtual CaptureLevel level() const = 0;
+  virtual Status Init(const CaptureRequest& request) = 0;
+  // 取一帧：成功后 *out 指向后端内部缓冲，调用方必须成对调用 Release。
+  virtual Status Acquire(FrameBuffer* out) = 0;
+  virtual void Release(FrameBuffer* frame) = 0;
+  virtual std::vector<DisplayInfo> EnumerateDisplays() const = 0;
+  virtual void Shutdown() = 0;
+
+  // 本后端会不会把**光标**画进帧（schema_rev 7 的 session.start.cursor_baked）。
+  //
+  // 为什么必须在接口上回答，而不是让上层按 level 猜：能画光标的是「WGC 且
+  // IsCursorCaptureEnabled 设置成功」，同是 WGC 的老系统（拿不到 session2）照样画不进去。
+  // 猜错的代价在锁定态最大：主控端藏了本地光标、画面里又没有光标 —— 用户一个光标都看不见。
+  //
+  // 默认 false = 「不确定/不画」：上层据此**不隐藏**本地光标。宁可多一个本地光标，
+  // 也不能让用户失去唯一的视觉反馈。
+  virtual bool cursor_baked() const { return false; }
+
+  // 请求后续 Acquire 直接交出 geometry 指定的「裁剪 + 缩放」结果（GPU 上做完再读回）。
+  //
+  // 返回码是**承诺**，不是尽力而为：Ok = 之后的每一帧都已经是 out_width×out_height，
+  // 调用方可以跳过自己的 FrameScaler；NotSupported = 本后端一点都没变（调用方保持原路径）。
+  // 为什么必须这么严格：调用方判断「缩没缩」的唯一依据是拿到手的 frame.width/height，
+  // 而"裁了没缩"这种中间态会让上层把两件事混成一件 —— NYCD-105 的假 out_* 就是这么来的。
+  // 后端做不到时**什么都不许改**：半个请求比拒绝更难查。
+  //
+  // 为什么是每帧可调的 setter 而不是 CaptureRequest 里的字段：缩放目标随码率自适应与
+  // 可视区手势变化，而 CaptureRequest 只在 Init 时给一次；走 Init 就意味着每改一次缩放
+  // 都要重建帧池（丢帧 + 阶梯重爬）。裁剪矩形只做参数、重建只发生在**输出尺寸**变化时。
+  //
+  // 默认 NotSupported 而不是纯虚：CaptureBackend 有两个平台与一批测试夹具/假后端，
+  // 一次能力扩展不该变成"所有实现都得改一遍"的编译中断（与 cursor_baked 同一条理由）。
+  virtual Status SetFrameGeometry(const FrameGeometry& geometry) {
+    (void)geometry;
+    return Status::NotSupported;
+  }
+};
+
+// 帧缩放后端（降规格）：把采集/激励图的一帧缩到更小的分辨率再送编码器。
+//
+// 为什么需要它：2026-11-30 用户的家里 WiFi 只给出约 24 KB/s，而被控端在推 1080p
+// （关键帧 169 KB）。链路带宽是外部事实、改不了；能改的只有"发多少像素"。
+// 缩小分辨率是唯一能把关键帧塞进这条链路的办法——降码率只能让关键帧更糊，不能让它更小。
+//
+// 为什么尺寸决策不在这里：`ComputeScaledSize`（common/media/frame_scale.hpp）负责
+// "缩到多大"，这里只管"把字节缩过去"。平台层只认识 OS 调用（Windows 是 StretchBlt），
+// 让它去判宽高比与偶数对齐，两个平台迟早会得出不同的答案。
 class FrameScaler {
  public:
   virtual ~FrameScaler() = default;

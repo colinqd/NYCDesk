@@ -395,11 +395,9 @@ Status StagingReader::Read(ID3D11Device* device, ID3D11DeviceContext* context, I
     return Status::NotSupported;  // 多重采样的表面不能 CopyResource 到 STAGING
   }
 
-  PixelFmt format = PixelFmt::BGRA8;
   switch (desc.Format) {
     case DXGI_FORMAT_B8G8R8A8_UNORM:
     case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-      format = PixelFmt::BGRA8;
       break;
     default:
       // HDR 桌面（R10G10B10A2 / R16G16B16A16_FLOAT）走到这里。返回 NotSupported 并让上层
@@ -414,7 +412,46 @@ Status StagingReader::Read(ID3D11Device* device, ID3D11DeviceContext* context, I
   }
 
   context->CopyResource(staging_.Get(), source);
+  return CopyOut(context, desc.Width, desc.Height, buffer, layout);
+}
 
+// 只拷 region 这一块（见头文件里的理由：1:1 裁剪必须逐像素精确，不走视频处理器）。
+Status StagingReader::ReadRegion(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* source,
+                                 const RECT& region, std::vector<std::uint8_t>* buffer, FrameLayout* layout) {
+  if (device == nullptr || context == nullptr || source == nullptr || buffer == nullptr || layout == nullptr) {
+    return Status::InvalidArgument;
+  }
+  D3D11_TEXTURE2D_DESC desc{};
+  source->GetDesc(&desc);
+  if (region.left < 0 || region.top < 0 || region.right <= region.left || region.bottom <= region.top ||
+      static_cast<UINT>(region.right) > desc.Width || static_cast<UINT>(region.bottom) > desc.Height) {
+    // 越界不裁到帧内：调用方按 region 算尺寸与 ack，少一列会让 1:1 比对整体错位。
+    return Status::InvalidArgument;
+  }
+  const std::uint32_t width = static_cast<std::uint32_t>(region.right - region.left);
+  const std::uint32_t height = static_cast<std::uint32_t>(region.bottom - region.top);
+  if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) {
+    return Status::NotSupported;  // 与 Read 同一口径：HDR 桌面不在这里截断通道
+  }
+
+  D3D11_TEXTURE2D_DESC region_desc = desc;
+  region_desc.Width = width;
+  region_desc.Height = height;
+  region_desc.MipLevels = 1;
+  region_desc.ArraySize = 1;
+  const Status staging_status = EnsureStaging(device, region_desc);
+  if (!IsOk(staging_status)) {
+    return staging_status;
+  }
+
+  const D3D11_BOX box{static_cast<UINT>(region.left), static_cast<UINT>(region.top), 0,
+                      static_cast<UINT>(region.right), static_cast<UINT>(region.bottom), 1};
+  context->CopySubresourceRegion(staging_.Get(), 0, 0, 0, 0, source, 0, &box);
+  return CopyOut(context, width, height, buffer, layout);
+}
+
+Status StagingReader::CopyOut(ID3D11DeviceContext* context, std::uint32_t width, std::uint32_t height,
+                              std::vector<std::uint8_t>* buffer, FrameLayout* layout) {
   D3D11_MAPPED_SUBRESOURCE mapped{};
   const HRESULT map_hr = context->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
   if (FAILED(map_hr)) {
@@ -423,22 +460,22 @@ Status StagingReader::Read(ID3D11Device* device, ID3D11DeviceContext* context, I
 
   // 逐行拷贝：GPU 的 RowPitch 通常大于「宽×4」（对齐到 256 字节），整块 memcpy 会把
   // 行尾填充当像素，画面表现为每行尾部在下一行开头「斜切」。
-  const std::size_t row_bytes = static_cast<std::size_t>(desc.Width) * 4u;
-  const std::size_t total_bytes = row_bytes * static_cast<std::size_t>(desc.Height);
+  const std::size_t row_bytes = static_cast<std::size_t>(width) * 4u;
+  const std::size_t total_bytes = row_bytes * static_cast<std::size_t>(height);
   buffer->resize(total_bytes);
 
   const auto* source_bytes = static_cast<const std::uint8_t*>(mapped.pData);
-  for (UINT row = 0; row < desc.Height; ++row) {
+  for (std::uint32_t row = 0; row < height; ++row) {
     std::memcpy(buffer->data() + (static_cast<std::size_t>(row) * row_bytes),
                 source_bytes + (static_cast<std::size_t>(row) * mapped.RowPitch), row_bytes);
   }
   context->Unmap(staging_.Get(), 0);
 
-  layout->width = static_cast<std::uint16_t>(desc.Width);
-  layout->height = static_cast<std::uint16_t>(desc.Height);
+  layout->width = static_cast<std::uint16_t>(width);
+  layout->height = static_cast<std::uint16_t>(height);
   layout->stride = static_cast<std::uint32_t>(row_bytes);
   layout->size = total_bytes;
-  layout->format = format;
+  layout->format = PixelFmt::BGRA8;  // 两条读回路径都只接受 BGRA8（上面各自挡掉了其余格式）
   return Status::Ok;
 }
 
@@ -497,6 +534,15 @@ class SwitchableCapture final : public CaptureBackend {
     if (active_ != nullptr) {
       active_->Release(frame);
     }
+  }
+
+  // 几何请求必须跟着**当前**后端走：切级（WGC → GDI）之后旧后端的裁剪矩形毫无意义，
+  // 而新后端的尺寸边界完全可能不同。没切成功时如实 NotSupported。
+  Status SetFrameGeometry(const FrameGeometry& geometry) override {
+    if (active_ == nullptr) {
+      return Status::NotFound;
+    }
+    return active_->SetFrameGeometry(geometry);
   }
 
   std::vector<DisplayInfo> EnumerateDisplays() const override { return wgc_display_.EnumerateDisplays(); }
@@ -641,6 +687,10 @@ class WinMediaEngine final : public MediaEngine, public CaptureBackend {
     const Status status = capture_.Acquire(out);
     NoteCapture(status);
     return status;
+  }
+
+  Status SetFrameGeometry(const FrameGeometry& geometry) override {
+    return capture_.SetFrameGeometry(geometry);
   }
 
   void Release(FrameBuffer* frame) override { capture_.Release(frame); }

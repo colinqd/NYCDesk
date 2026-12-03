@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "6751fca908b38c66",
-          "value": 15254,
-          "why": "dup 基线随合并后的实测刷新（Android 连接串 + 桌面服务器簿新增测试）"
+          "digest": "07517da0077c5af7",
+          "value": 15320,
+          "why": "dup 棘轮基线刷新：合并 main（NYCD-117 桌面连接串）后代码变化，按 dupcheck --update-baseline 提示重写 tools/ci/dup_baseline.json；ratio_max=0.03 未改"
         },
         "abs_headroom": {
-          "digest": "15a26c6fa5151c71",
-          "value": 386,
-          "why": "dup 基线随合并后的实测刷新（Android 连接串 + 桌面服务器簿新增测试）"
+          "digest": "9d6aa3d89c0171b9",
+          "value": 556,
+          "why": "dup 棘轮基线刷新：合并 main（NYCD-117 桌面连接串）后代码变化，按 dupcheck --update-baseline 提示重写 tools/ci/dup_baseline.json；ratio_max=0.03 未改"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "f6af135361fa39be",
-          "value": 14868,
-          "why": "dup 基线随合并后的实测刷新（Android 连接串 + 桌面服务器簿新增测试）"
+          "digest": "e2fa281fb59fae14",
+          "value": 14764,
+          "why": "dup 棘轮基线刷新：合并 main（NYCD-117 桌面连接串）后代码变化，按 dupcheck --update-baseline 提示重写 tools/ci/dup_baseline.json；ratio_max=0.03 未改"
         },
         "files": {
-          "digest": "a4c6af0cb6f02dff",
-          "value": 680,
-          "why": "dup 基线随合并后的实测刷新（Android 连接串 + 桌面服务器簿新增测试）"
+          "digest": "ec1c7d93ba051204",
+          "value": 682,
+          "why": "dup 棘轮基线刷新：合并 main（NYCD-117 桌面连接串）后代码变化，按 dupcheck --update-baseline 提示重写 tools/ci/dup_baseline.json；ratio_max=0.03 未改"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "40cae80e14f65d3f",
-          "value": "dbe09d81b3767c377f0c9da5c40c0ec4ea27aa41d3becf8d55b9d079a4fdc5bb",
-          "why": "dup 基线随合并后的实测刷新（Android 连接串 + 桌面服务器簿新增测试）"
+          "digest": "e03bcf826a4ba5b4",
+          "value": "b337c413230021139bae26f1e8f1e12b299d7d20d486c654a06849ac476d5223",
+          "why": "dup 棘轮基线刷新：合并 main（NYCD-117 桌面连接串）后代码变化，按 dupcheck --update-baseline 提示重写 tools/ci/dup_baseline.json；ratio_max=0.03 未改"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "7dcf74cf4efc7f59",
-          "value": 1016935,
-          "why": "dup 基线随合并后的实测刷新（Android 连接串 + 桌面服务器簿新增测试）"
+          "digest": "6d14ed7f5c8b8014",
+          "value": 1021354,
+          "why": "dup 棘轮基线刷新：合并 main（NYCD-117 桌面连接串）后代码变化，按 dupcheck --update-baseline 提示重写 tools/ci/dup_baseline.json；ratio_max=0.03 未改"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
