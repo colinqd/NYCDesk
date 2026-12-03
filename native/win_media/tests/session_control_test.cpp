@@ -89,8 +89,13 @@ double OverlayMeanLuma(HWND hwnd) {
 int main() {
   auto* control = nycdesk::platform::WindowSessionControl();
   EXPECT(control != nullptr);
+  // 前置守卫：拿到 nullptr 还继续往下走，第一次解引用就把用例崩成「崩溃」而不是
+  // 「哪条契约坏了」，整段锁状态断言也会被跳过 —— 那正是它此前一直假绿的原因。
   if (control == nullptr) {
-    // ---- 会话锁状态观察（schema_rev 13） ----
+    return win_test::Finish("session_control_win");
+  }
+
+  // ---- 会话锁状态观察（schema_rev 13） ----
   //
   // 这里同样**不调用 LockScreen()**（理由见文件头）：锁住跑用例的机器，用例自己就收不了尾。
   // 要钉住的是这条通道的四件事：
@@ -118,9 +123,6 @@ int main() {
     EXPECT(!control->LockStateWatchPolls());
     control->UnwatchLockState();  // 幂等
     EXPECT(reports.load() == before);
-  }
-
-  return win_test::Finish("session_control_win");
   }
 
   // ---- 开启 ----
