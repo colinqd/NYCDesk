@@ -80,7 +80,7 @@ ssh -i "$KEY" "$SSH_USER@$HOST" \
   'sudo mkdir -p /opt && sudo rm -rf /opt/signaling-deploy && sudo mv /tmp/signaling-deploy /opt/ && ls /opt/signaling-deploy'
 ```
 
-预期：`README.md  SHA256SUMS  VERSION  bin  endpoint.json  healthcheck.sh  install-signaling.sh  pki  predeploy-check.sh  smoke-client.ps1  systemd  tls`
+预期：`README.md  SHA256SUMS  VERSION  bin  connect-qr.py  endpoint.json  healthcheck.sh  install-signaling.sh  pki  predeploy-check.sh  smoke-client.ps1  systemd  tls`
 
 ### ④ 校验包完整性
 
@@ -118,7 +118,15 @@ signtool ping 通过（TLS 1.3 + 签发 CA 校验 + pin）
   服务: systemctl status nycdesk-signaling
   端口: TCP 8443（同时需在云安全组放行）
   签发 CA pin: <64 hex>   （客户端 pins；续期换叶子时它不变）
+
+== 发这个给客户端 ==
+  服务器串:  signal.example.com:8443     （host 取自本次安装的主机名，port 取自单元的 -listen）
+  连接串:    <配对码>@signal.example.com:8443
+  二维码（内容 = signal.example.com:8443）：
+    ▀▄▀▀▄ …
 ```
+
+最后那段「发这个给客户端」是什么、该发给谁、`--print-connect` 怎么重新打印，见 §13。
 
 ### ⑦ 单元状态
 
@@ -397,3 +405,115 @@ pair_code_source=preset expires=never
 | 注册收到 `PAIR_CODE_REQUIRED` | 该被控端版本还在走无码注册 | 升级被控端并设码 |
 | 主控端输码 `PAIR_CODE_INVALID` | 输的不是被控端设的那个码 | 看宿主日志 `pair_code=…` 那一行 |
 | 宿主 `PAIR_CODE_TAKEN` | 这个码被另一台**在线**被控端占着 | 换码，或把占用的那台停掉 |
+
+## 13. 装完之后：把哪个串发给客户端、客户端怎么用
+
+自建服务器最费口舌的一步一直是「告诉别人怎么连」。现在安装脚本最后会直接打印出来，
+不用再从证书、单元、防火墙规则里拼地址。
+
+### 13.1 脚本给什么
+
+安装结束（以及 `--dry-run`）都会打印这么一段：
+
+```
+== 发这个给客户端 ==
+  服务器串:  signal.example.com:8443     （host 取自本次安装的主机名，port 取自单元的 -listen）
+             客户端粘这一条就够；二维码内容是同一个串。
+  连接串:    <配对码>@signal.example.com:8443
+             例：A1B2C3D4@signal.example.com:8443 —— 把 A1B2C3D4 换成被控端上设的那个码。
+
+  二维码（内容 = signal.example.com:8443）：
+    ▀▄▀▀▄ …（终端里是半块字符；控制台编码放不下半块时自动退成两倍宽的 ASCII 方块）
+```
+
+三者的关系只有一句：**连接串 = 配对码 + `@` + 服务器串**，二维码画的只是服务器串。
+
+- **为什么不把码画进二维码**：配对码由被控端自己设、随时会改（`docs` §12），而二维码会被印进
+  交付文档、贴在墙上、截进聊天记录。带码的图一改码就作废，`host:port` 在整个部署生命周期里不变。
+- **为什么服务器串是 `host:port` 而不是只给 host**：客户端要填的就是这两段；端口是安装脚本
+  第二个参数，靠记忆复述最容易错一位，而错了的表现是「连不上」，与证书、pin、防火墙问题
+  长得一模一样。
+
+### 13.2 把哪个发给谁
+
+| 你手上是什么 | 发给谁 | 对方怎么用 |
+|---|---|---|
+| **服务器串** `host:port` | 第一次用这套服务器的客户端 | 填「信令服务器地址」+「信令端口」两项（今天是两个框，见下），之后记住 |
+| **二维码**（内容 = 服务器串） | 同上，适合面对面或截图 | 扫码得到服务器地址 |
+| **连接串** `<配对码>@host:port` | 每次要连的客户端 | 一个输入框粘贴：`@` 前是配对码（被控端设的），后面是服务器 |
+
+**今天的客户端（main 分支）**是两个/四个独立输入框，扫码与「一框粘贴连接串」属于
+`DOC/plan/trust-bootstrap-2026-12-03.md` §2 的 P0，落地前请按下面这样发：
+
+- **Android**：设置页依次填「信令服务器地址」「信令端口」「配对码」（`apps/android/app/src/main/java/com/nycdesk/app/MainActivity.kt:974-977`）；
+  「TLS pin」一栏今天仍是必填，值就是脚本打印的**签发 CA pin**（见 13.3）。
+- **Windows 冒烟/命令行**：`nycdesk_client.exe --via-signaling <host:port> --code <码> --tls-pin <pin>`
+  （`native/client/main.cpp:1007-1010` 在 `--tls-pin` 为空时直接退出 2）。
+
+P0 落地后这两处都会收敛成一个输入框：粘连接串或扫码，只输码（或只粘串）。本文 13.3 讲的是那时的口径。
+
+### 13.3 自建不需要 pin（TOFU）：它今天意味着什么
+
+**结论**：会话的认证边界是 **SRP-6a + 配对码**，不是证书 pin（`DOC/plan/trust-bootstrap-2026-12-03.md` §1：
+`native/common/src/session/host_runner.cpp:146` 的 `auth_srp = !require_code.empty()`）。所以：
+
+- **服务器身份（TLS）走 TOFU**：客户端第一次连上记下服务器的身份指纹，之后变了只提示、不阻断。
+  自建场景**不需要给任何客户端分发 pin，也不需要公信 CA** —— 自签证书完全够用，因为客户端信任的是
+  「第一次见到的那台服务器」，不是系统根证书。中间人拿不到配对码，做不到冒充（同一份方案 §5）。
+- **当前实现的差额**（照实写，别当已验证）：仓库 main 上的客户端**还没落地 TOFU**——
+  `endpointconfig` 允许 `pins` 为空（`server/signaling/internal/endpointconfig/config.go:149,184`），
+  但客户端仍要求 pin。P0 合入前，自建部署的一次性动作是：把脚本打印的**签发 CA pin** 填进客户端
+  （Android 的「TLS pin」框）或 `--tls-pin`。P0 合入后这一项变成「高级（可选）」。
+- **服务端侧今天就没有要分发的东西**：脚本只是把 pin 打出来给你参考/核对，
+  服务端自己不出示任何「需要客户端预装」的文件。
+
+> 想提前按 TOFU 口径验收的人：现在给它填一个错的 pin，会得到 `TLS_PIN_MISMATCH`（故意的显式失败，
+> 不会静默降级）。P0 合入后同样的错 pin 才会变成「提示可继续」。
+
+### 13.4 随时重新打印：`--print-connect`
+
+运维不必翻安装日志，也不必记得当时填了什么：
+
+```bash
+sudo bash /opt/signaling-deploy/install-signaling.sh --print-connect
+```
+
+它**只读不改**，取值来源固定为实际配置，不接受手写地址：
+
+| 字段 | 取自 |
+|---|---|
+| 端口 | systemd 单元 `ExecStart=` 里的 `-listen <addr>:<port>`（`/etc/systemd/system/nycdesk-signaling.service`） |
+| 主机名 | 证书 `server.pem` 里的第一张 DNS SAN（没有就用第一个非回环 IP SAN） |
+| SAN 列表 | 原样打印出来，便于核对客户端该用哪个名字 |
+
+输出样例：
+
+```
+== 当前部署（读自实际配置）==
+  单元:      /etc/systemd/system/nycdesk-signaling.service
+  监听:      0.0.0.0:8443   -> 端口 8443
+  证书:      /opt/nycdesk/signaling/tls/server.pem
+  SAN:       DNS:signal.example.com, IP Address:203.0.113.10, DNS:localhost
+
+== 发这个给客户端 ==
+  服务器串:  signal.example.com:8443     （主机名取自证书 SAN，端口取自单元的 -listen）
+  …
+```
+
+几个刻意的拒绝：
+
+- 单元里没有 `-listen` → **退出 1**，不猜默认端口（猜出来的串与真实监听不一致，比不给更糟）。
+- 带位置参数（例如 `--print-connect 1.2.3.4 8443`）→ **退出 2**：要打印就必须以配置为准。
+- 读 `server.pem` 需要 root（它是 `0600 root:nycdesk`），所以用 `sudo`；确实拿不到时
+  用 `--cert <可读的叶子证书>` 指定一份，或 `--unit <路径>` 指向别的单元。
+
+### 13.5 三件容易踩的事
+
+| 现象 | 原因 | 处置 |
+|---|---|---|
+| 装完多一行 `WARN: 证书 SAN 里没有 '<域名>'` | 客户端会用这个域名连，但证书没签它 | 要么让客户端连证书里的名字，要么用 `--hosts` 含该域名重签证书（重签 = 换 pin，见 §6） |
+| `--print-connect` 说「前置代理形态：端口只监听回环」 | 单元是 `-listen 127.0.0.1:<port>`（muxd/nginx 转发形态） | 客户端要连代理的**对外地址**；脚本不猜代理地址，只把这件事指出来 |
+| 装完只有串、没有二维码 | 服务器上没有可用的 `python3` | 连接串照用（手输即可）；`apt install python3` 后重跑 `--print-connect` 就有码 |
+
+二维码渲染器是部署包自带的 `connect-qr.py`（纯标准库，不需要目标机装任何包）；
+`predeploy-check.sh` 会先跑一次它的自检，编码器坏在打包机上就会被拦住。

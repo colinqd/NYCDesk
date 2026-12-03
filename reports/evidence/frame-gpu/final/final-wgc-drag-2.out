@@ -1,2 +1,0 @@
-encoder_mf gop_api=set interval=60 set_hr=0x00000000 stored=60 get_hr=0x00000000 verified=1
-encoder_mf rate_control mode=peak_vbr target_kbps=1200 max_kbps=1800 stored_kbps=1200 verified=1 hardware=0

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import json
 import re
 import sys
 import tempfile
@@ -45,6 +46,13 @@ DEFAULT_ABS_FLOOR_TOKENS = 5700
 # 为什么比例是 1.5%：它是「绝对上限随规模放大」的斜率，必须比质量线 ratio_max（3%）紧，
 # 否则绝对上限永远不起作用；1.5% 是当期实测（1.43%）再往上留一点余量的位置。
 DEFAULT_ABS_CAP_RATIO = 0.015
+# dup 棘轮基线（tools/ci/dup_baseline.json，由 --update-baseline 写成、被本脚本校验）。
+BASELINE_REL = Path("tools/ci/dup_baseline.json")
+# 余量低于这个数打 YELLOW：仍算通过，但下一批要先抽公共段再写新测试（不许抬 cap）。
+# 为什么是 200：约等于一份 40 行测试夹具的 token 量——到这一步说明再来一份就撞墙。
+YELLOW_HEADROOM = 200
+# 重复量较基线下降超过这个比例判红：见 ratchet() 的说明。
+BASELINE_DROP_MAX = 0.20
 
 
 @dataclass(frozen=True)
@@ -323,6 +331,66 @@ def resolve_abs_cap(config: dict, total_tokens: int) -> tuple[int, str]:
     return floor, "floor"
 
 
+def load_baseline(root: Path) -> dict | None:
+    path = root / BASELINE_REL
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+
+
+def ratchet(report: Report, config: dict, baseline: dict | None) -> dict:
+    """棘轮：dup 较基线的变动要有说法。
+
+    比较前先对 input_digest（它覆盖窗口长度 + token 流）：
+      * digest 不同 = 代码变了 → 与基线不可比，本轮不报警，只提示用 --update-baseline
+        把本次实测值写成新记录（基线文件由提交者显式刷新，门禁自己不写）；
+      * digest 相同而 dup_tokens 变了 = 工具或口径变了（results 不该变）→ FAIL 人工确认；
+        其中下降 > BASELINE_DROP_MAX 的按「基线 X → 现在 Y」点名。
+    """
+    if baseline is None:
+        return {
+            "status": "missing",
+            "detail": f"{BASELINE_REL.as_posix()} 不存在：没有基线就没有棘轮（删基线 = 关这条闸），跑 --update-baseline 生成",
+            "baseline_dup_tokens": None,
+        }
+    base = baseline.get("dup_tokens")
+    base_digest = baseline.get("input_digest")
+    if base_digest != report.input_digest:
+        return {
+            "status": "stale",
+            "detail": (
+                f"与基线不可比：input_digest 变了（基线 {str(base_digest)[:12]} → 本次 {report.input_digest[:12]}，代码变了）。"
+                "本轮不报警；提交前跑 --update-baseline 把本次实测值写成新记录"
+            ),
+            "baseline_dup_tokens": base,
+        }
+    if not isinstance(base, int) or base <= 0:
+        return {"status": "drift", "detail": "基线里 dup_tokens 缺失或非法，需人工确认后 --update-baseline 重写", "baseline_dup_tokens": base}
+    if report.dup_tokens != base:
+        drop = 1.0 - (report.dup_tokens / float(base))
+        where = (
+            f"基线 {base} → 现在 {report.dup_tokens}，掉了 {drop:.0%}（> {BASELINE_DROP_MAX:.0%}）"
+            if drop > BASELINE_DROP_MAX
+            else f"基线 {base} → 现在 {report.dup_tokens}"
+        )
+        detail = (
+            f"input_digest 相同但 dup_tokens 变了（{where}）：同一份输入不该测出不同结果——"
+            "工具或口径被动过，需人工确认（排除工具变更后 --update-baseline 重写）"
+        )
+        return {"status": "drift", "detail": detail, "baseline_dup_tokens": base}
+    return {"status": "ok", "detail": f"与基线一致（{base}）且 input_digest 相同", "baseline_dup_tokens": base}
+
+
+def dup_status(headroom: int, passed: bool) -> str:
+    """三态：fail / yellow（余量 < YELLOW_HEADROOM，仍通过但显眼）/ pass。"""
+    if not passed:
+        return "fail"
+    return "yellow" if headroom < YELLOW_HEADROOM else "pass"
+
+
 @dataclass(frozen=True)
 class Verdict:
     """一次判定的结果：两道闸各自是否满足，以及生效的上限来自哪里。"""
@@ -385,7 +453,7 @@ def scan(root: Path, rules: dict, files: list[Path] | None = None, include_tooli
 
 # 除 dup_block_*.cpp 之外的固定反证条数：1 个巨量复制构造 + 2 个比例上限场景 + 3 个上限推导边界。
 # 写死成常量是为了让「少了一条」显示成 MISS，而不是悄悄少检一条还报 OK。
-_FIXED_SELFTEST_CASES = 6
+_FIXED_SELFTEST_CASES = 9
 
 
 def _selftest(root: Path, rules: dict) -> tuple[list[dict], int, bool]:
@@ -410,6 +478,8 @@ def _selftest(root: Path, rules: dict) -> tuple[list[dict], int, bool]:
     detected.extend(_selftest_massive_copy(root, rules))
     detected.extend(_selftest_proportional_cap(root))
     detected.extend(_selftest_cap_resolution())
+    detected.extend(_selftest_ratchet(root))
+    detected.extend(_selftest_dup_status())
     expected = len(fixtures) + _FIXED_SELFTEST_CASES
     return detected, expected, len(detected) >= expected
 
@@ -530,7 +600,81 @@ def _selftest_cap_resolution() -> list[dict]:
     return detected
 
 
+def _selftest_ratchet(root: Path) -> list[dict]:
+    """棘轮反证：同一 input_digest 下，dup_tokens 凭空掉 >20% 必须判红。
+
+    用临时小树走 analyse -> evaluate -> ratchet 同一条代码路径：第一遍扫描定出真值，
+    然后在不动文件清单、不动口径的前提下把基线数值抬高 27%——等价于「同一份输入
+    测出凭空下降」，棘轮必须点名「基线 X -> 现在 Y」。基线文件在真仓库里还有
+    tools/ci/rules_guard.py 的指纹锁，这里只验判据本身。
+    """
+    rules = {"dup": dict(_SCALED_SELFTEST_RULES)}
+    body = "\n".join(f"int twin_{index} = {index};" for index in range(60))
+    detected: list[dict] = []
+    with tempfile.TemporaryDirectory(prefix="nycdesk-dup-ratchet-") as tmp:
+        base = Path(tmp)
+        left = base / "left.cpp"
+        right = base / "right.cpp"
+        left.write_text(body + "\nint tail_left = 1;\n", encoding="utf-8")
+        right.write_text(body + "\nint tail_right = 2;\n", encoding="utf-8")
+        first = scan(root, rules, [left, right])
+        inflated_baseline = {
+            "dup_tokens": round(first.dup_tokens * 1.27),
+            "input_digest": first.input_digest,
+        }
+        state = ratchet(first, rules["dup"], inflated_baseline)
+        base_tokens = inflated_baseline["dup_tokens"]
+        if state["status"] == "drift" and str(base_tokens) in state["detail"] and str(first.dup_tokens) in state["detail"]:
+            detected.append(
+                {
+                    "fixture": "dup_ratchet_drop_over_20pct",
+                    "detail": (
+                        f"同 digest 下基线 {base_tokens} -> 现在 {first.dup_tokens}"
+                        f"（掉 {1 - first.dup_tokens / base_tokens:.0%}）→ drift FAIL（点名基线与现值）"
+                    ),
+                }
+            )
+        # 第二条反证：代码真的变了（digest 不同）时不得报警——「digest 不同只更新记录」的一半。
+        right.write_text(
+            chr(10).join(f"int unique_after_edit_{index} = {index};" for index in range(60)) + chr(10),
+            encoding="utf-8",
+        )
+        second = scan(root, rules, [left, right])
+        stale_baseline = {"dup_tokens": second.dup_tokens, "input_digest": first.input_digest}
+        state = ratchet(second, rules["dup"], stale_baseline)
+        if state["status"] == "stale" and first.input_digest != second.input_digest:
+            detected.append(
+                {
+                    "fixture": "dup_ratchet_digest_changed_no_alarm",
+                    "detail": (
+                        f"代码变更后 digest {first.input_digest[:8]}.. -> {second.input_digest[:8]}..，"
+                        "对旧基线判 stale（不报警，交 --update-baseline 刷新）"
+                    ),
+                }
+            )
+    return detected
+
+
+def _selftest_dup_status() -> list[dict]:
+    """余量三态边界一次验三条：199 → yellow、200 → pass、-1 → fail。
+
+    钉住的是「快撞墙要提前喊」这条判据本身：把 YELLOW_HEADROOM 改小，199/200 这条
+    立刻变 pass，自测就缺一条。三条都断在同一个 fixture 里，只占自测清单一行。
+    """
+    cases = [(199, True, "yellow"), (200, True, "pass"), (-1, False, "fail")]
+    actual = [(headroom, passed, dup_status(headroom, passed)) for headroom, passed, _ in cases]
+    if actual == cases:
+        return [
+            {
+                "fixture": "dup_status_boundary_199_200_neg1",
+                "detail": "headroom 199 → yellow、200 → pass、-1 → fail（YELLOW_HEADROOM=200 的边界）",
+            }
+        ]
+    return []
+
+
 def scan_name_set(report: Report) -> set[str]:
+
     """把 files_with_dup 里的相对路径归一成文件名集合（夹具目录是扁平结构）。"""
     return {Path(path).name for path in report.files_with_dup}
 
@@ -541,6 +685,11 @@ def main(argv: list[str]) -> int:
         "--include-tooling",
         action="store_true",
         help="额外扫描 Python/shell 工具链（诊断用，不属于 A5 的 3%% 门禁口径）",
+    )
+    parser.add_argument(
+        "--update-baseline",
+        action="store_true",
+        help="把当次实测写成 dup 棘轮基线（tools/ci/dup_baseline.json；提交前代码变更后刷新）",
     )
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
@@ -553,10 +702,42 @@ def main(argv: list[str]) -> int:
         return gatelib.emit_selftest("dup", detected, expected, args.json)
 
     report = scan(root, rules, include_tooling=args.include_tooling)
+
+    if args.update_baseline:
+        if args.include_tooling:
+            raise SystemExit("--update-baseline 只对门禁口径生效；--include-tooling 是诊断口径，不能当基线")
+        payload = {
+            "note": (
+                "dup 棘轮基线（dupcheck.py 校验）。input_digest 与本次相同而数值不同 = 工具/口径变动，判红；"
+                "代码变更后 digest 必然不同，由提交者跑 --update-baseline 显式刷新。"
+                "本文件被 tools/ci/rules_guard.py 的锁机制覆盖（改它也要重签 rules.lock.json）。"
+            ),
+            "gate": "dup",
+            "dup_tokens": report.dup_tokens,
+            "total_tokens": report.total_tokens,
+            "abs_cap": int(evaluate(report, config).cap),
+            "abs_headroom": int(evaluate(report, config).headroom),
+            "yellow_headroom": YELLOW_HEADROOM,
+            "drop_max": BASELINE_DROP_MAX,
+            "files": report.files,
+            "input_digest": report.input_digest,
+        }
+        (root / BASELINE_REL).write_text(json.dumps(payload, ensure_ascii=False, indent=2) + chr(10), encoding="utf-8")
+        print(
+            f"UPDATED dup baseline dup={report.dup_tokens} cap={payload['abs_cap']} "
+            f"headroom={payload['abs_headroom']} input={report.input_digest[:12]}"
+        )
+        print('  记得同步重签 rules_guard：python tools/ci/rules_guard.py --update-lock --why "..."')
+        return 0
+
     # 双判据：比值 + 绝对 token 上限。比值管「占比」，绝对上限管「重复总量无界增长」。
     # 绝对上限随规模推导（见 resolve_abs_cap），不是写死的常数。
     verdict = evaluate(report, config)
-    abs_cap, abs_mode, passed = verdict.cap, verdict.mode, verdict.passed
+    ratchet_state = ratchet(report, config, load_baseline(root))
+    abs_cap, abs_mode = verdict.cap, verdict.mode
+    # 棘轮「基线缺失 / digest 相同而数值漂移」判红；digest 不同（代码变了）不报警，只提示刷新。
+    passed = verdict.passed and ratchet_state["status"] in ("ok", "stale")
+    status = dup_status(verdict.headroom, passed)
     payload = {
         "gate": "dup",
         "status": "pass" if passed else "fail",
@@ -573,6 +754,10 @@ def main(argv: list[str]) -> int:
         "ratio_ok": verdict.ratio_ok,
         "abs_ok": verdict.cap_ok,
         "files": report.files,
+        # 棘轮结果与三态：yellow 不是失败，但必须显眼（下一批先抽公共段）。
+        "ratchet": ratchet_state,
+        "dup_status": status,
+        "yellow_headroom": YELLOW_HEADROOM,
         "tooling": bool(args.include_tooling),
         # 口径参数一并落进载荷：两份报告数字不同时，先看 window/min 是不是同一套。
         "window_tokens": int(config.get("window_tokens", 40)),
@@ -587,13 +772,19 @@ def main(argv: list[str]) -> int:
             for m in report.matches
         ],
     }
+    verdict_text = {"fail": "FAIL", "yellow": "YELLOW", "pass": "PASS"}[status]
     lines = [
-        f"{'PASS' if passed else 'FAIL'} dup {report.dup_tokens}/{report.total_tokens} ({report.ratio:.2%}) "
+        f"{verdict_text} dup {report.dup_tokens}/{report.total_tokens} ({report.ratio:.2%}) "
         f"cap={abs_cap}({float(config.get('abs_cap_ratio', DEFAULT_ABS_CAP_RATIO)):.2%}) "
         f"headroom={verdict.headroom} "
         f"[{_cap_note(abs_cap, abs_mode, config, report.total_tokens)}, ratio_max {threshold:.2%}, "
         f"{report.files} files, input {report.input_digest[:12]}]"
     ]
+    if status == "yellow":
+        lines.append(
+            f"  YELLOW 余量 {verdict.headroom} < {YELLOW_HEADROOM}：下一批先抽公共段再写新测试（不许抬 cap）"
+        )
+    lines.append(f"  ratchet={ratchet_state['status']} {ratchet_state['detail']}")
     lines += [f"  {m.file_a}:{m.line_a} <-> {m.file_b}:{m.line_b} ({m.tokens} tokens)" for m in report.matches]
     return gatelib.emit_gate(payload, lines, args.json)
 
