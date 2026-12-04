@@ -27,13 +27,11 @@
 #include <string>
 
 #include "host_log_line.hpp"
-#include "inproc_host_probe.hpp"
+#include "host_session_harness.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/session/host_runner.hpp"
-#include "session_probe.hpp"
-#include "stdout_capture.hpp"
 #include "uniform_capture_backend.hpp"
 #include "viewport_ack_truth_platform.hpp"
 
@@ -44,18 +42,14 @@ constexpr std::uint16_t kFrameWidth = 64;
 constexpr std::uint16_t kFrameHeight = 64;
 constexpr std::uint32_t kFps = 20;
 
-struct Run {
-  bool started{false};
-  bool handshook{false};
+// 会话本身的结局（started / handshook / log）由 support 给；这里只多挂一个这条用例
+// 要断言的事实：宿主到底拉了多少帧（"没降级"必须配"真的在取帧"，见 Acquire 的注释）。
+struct Run : nycdesk::test::HostSession {
   std::uint32_t acquires{0};
-  std::string log;
 };
 
 // 跑一段真宿主会话：捕获后端按 [black_frames] 先交全黑帧、之后交有内容的棋盘。
-// 期间不断 Tick 客户端通道 —— 不推进就让宿主在 ~9s 后自己判死，那时用例看到的"结束"是
-// 链路超时，不是它真正在等的那个事件。
 Run RunHostFrames(std::uint32_t black_frames, std::uint32_t run_ms) {
-  Run run;
   nycdesk::test::UniformCaptureBackend backend(kFrameWidth, kFrameHeight, black_frames);
   nycdesk::session::HostConfig config;
   config.require_code = kPairCode;
@@ -71,20 +65,8 @@ Run RunHostFrames(std::uint32_t black_frames, std::uint32_t run_ms) {
   nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kEmitPackets);
   nycdesk::test::ResetEncoderPacketRecord();
 
-  {
-    nycdesk::test::StdoutCapture capture(nycdesk::test::TempLogPath("black"));
-    if (capture.active()) {
-      nycdesk::test::InProcessHost host;
-      run.started = host.Start(config);
-      if (run.started && host.channel() != nullptr) {
-        run.handshook = host.Handshake(kPairCode);
-        // 宿主按 video_duration_ms 自己收工；这一段只负责让会话活着。
-        (void)nycdesk::test::PumpUntil(*host.channel(), host.clock(), run_ms + 600, nullptr);
-      }
-      host.Stop();
-    }
-    run.log = capture.Read();
-  }
+  Run run;
+  nycdesk::test::RunHostSession(config, "black", &run);
   run.acquires = backend.acquires();
   return run;
 }

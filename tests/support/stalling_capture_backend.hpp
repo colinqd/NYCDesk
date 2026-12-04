@@ -23,13 +23,14 @@
 #include <thread>
 #include <vector>
 
+#include "frame_buffer_shape.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/interfaces.hpp"
 
 namespace nycdesk {
 namespace test {
 
-class StallingCaptureBackend final : public media::CaptureBackend {
+class StallingCaptureBackend final : public BufferBackedCaptureBackend {
  public:
   StallingCaptureBackend(std::uint16_t width, std::uint16_t height) : width_(width), height_(height) {}
 
@@ -67,25 +68,9 @@ class StallingCaptureBackend final : public media::CaptureBackend {
       failed_ = true;
       return fail_status_;
     }
-    *out = media::FrameBuffer{};
-    out->data = buffer_.data();
-    out->capacity = buffer_.size();
-    out->size = buffer_.size();
-    out->width = width_;
-    out->height = height_;
-    out->stride = stride_;
-    out->format = PixelFmt::BGRA8;
+    AttachBuffer(out, buffer_, width_, height_, stride_);
     return Status::Ok;
   }
-
-  void Release(media::FrameBuffer* frame) override {
-    if (frame != nullptr) {
-      *frame = media::FrameBuffer{};
-    }
-  }
-
-  std::vector<DisplayInfo> EnumerateDisplays() const override { return {}; }
-  void Shutdown() override { buffer_.clear(); }
 
   // 当前这一代（最近一次 Init 之后）的取帧次数。
   std::uint32_t acquires() const { return acquires_; }
@@ -103,7 +88,6 @@ class StallingCaptureBackend final : public media::CaptureBackend {
   std::uint32_t acquires_{0};
   std::uint32_t acquires_total_{0};
   CaptureLevel level_{CaptureLevel::WgcDisplay};
-  std::vector<std::uint8_t> buffer_;
 };
 
 }  // namespace test

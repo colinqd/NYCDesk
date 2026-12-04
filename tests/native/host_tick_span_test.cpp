@@ -21,21 +21,20 @@
 #include <vector>
 
 #include "host_log_line.hpp"
-#include "inproc_host_probe.hpp"
+#include "host_session_harness.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/media/tick_span.hpp"
 #include "nycdesk/session/host_runner.hpp"
-#include "session_probe.hpp"
 #include "stalling_capture_backend.hpp"
-#include "stdout_capture.hpp"
 #include "viewport_ack_truth_platform.hpp"
 
 namespace {
 
 using nycdesk::test::Field;
 using nycdesk::test::HasLine;
+using nycdesk::test::HostSession;
 using nycdesk::test::LastLine;
 
 constexpr const char* kPairCode = "134013";
@@ -43,21 +42,14 @@ constexpr std::uint16_t kFrameWidth = 64;
 constexpr std::uint16_t kFrameHeight = 64;
 constexpr std::uint32_t kFps = 10;
 
-struct Run {
-  bool started{false};
-  bool handshook{false};
-  std::string log;
-};
-
 std::vector<nycdesk::CaptureLevel> DefaultLadder() {
   return {nycdesk::CaptureLevel::WgcDisplay, nycdesk::CaptureLevel::GdiDesktop};
 }
 
 // 用给定后端跑一段真宿主会话（真 TCP、真 SRP、真会话循环），取回宿主的 stdout。
 // forced = 命令行给了 `--capture <level>`：只试那一档，超时也不许换后端。
-Run RunHostWith(nycdesk::test::StallingCaptureBackend& backend, std::uint32_t run_ms,
-                bool forced = false) {
-  Run run;
+HostSession RunHostWith(nycdesk::test::StallingCaptureBackend& backend, std::uint32_t run_ms,
+                        bool forced = false) {
   nycdesk::session::HostConfig config;
   config.require_code = kPairCode;
   config.video = true;
@@ -72,19 +64,8 @@ Run RunHostWith(nycdesk::test::StallingCaptureBackend& backend, std::uint32_t ru
   nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kEmitPackets);
   nycdesk::test::ResetEncoderPacketRecord();
 
-  {
-    nycdesk::test::StdoutCapture capture(nycdesk::test::TempLogPath(forced ? "tick_forced" : "tick_span"));
-    if (capture.active()) {
-      nycdesk::test::InProcessHost host;
-      run.started = host.Start(config);
-      if (run.started && host.channel() != nullptr) {
-        run.handshook = host.Handshake(kPairCode);
-        (void)nycdesk::test::PumpUntil(*host.channel(), host.clock(), run_ms + 600, nullptr);
-      }
-      host.Stop();
-    }
-    run.log = capture.Read();
-  }
+  HostSession run;
+  nycdesk::test::RunHostSession(config, forced ? "tick_forced" : "tick_span", &run);
   return run;
 }
 
@@ -122,7 +103,7 @@ TEST(host_tick_span_budget_red_on_stall_green_on_normal) { CheckBudgetJudgment()
 TEST(host_tick_span_stalled_capture_is_measured_outside_pump) {
   nycdesk::test::StallingCaptureBackend backend(kFrameWidth, kFrameHeight);
   backend.StallFor(2000);  // 每次采集卡 2 秒 —— 与现场 7–9 秒停顿同一形状，只是缩短到用例能忍
-  const Run run = RunHostWith(backend, 2600);
+  const HostSession run = RunHostWith(backend, 2600);
   CHECK(run.started);
   CHECK(run.handshook);
   CHECK(backend.acquires() > 0);
@@ -138,7 +119,7 @@ TEST(host_tick_span_stalled_capture_is_measured_outside_pump) {
 
 TEST(host_tick_span_normal_capture_stays_green) {
   nycdesk::test::StallingCaptureBackend backend(kFrameWidth, kFrameHeight);
-  const Run run = RunHostWith(backend, 1200);
+  const HostSession run = RunHostWith(backend, 1200);
   CHECK(run.started);
   CHECK(run.handshook);
   CHECK(backend.acquires() > 0);
@@ -153,7 +134,7 @@ TEST(host_tick_span_acquire_timeout_falls_back_to_next_level) {
   nycdesk::test::StallingCaptureBackend backend(kFrameWidth, kFrameHeight);
   // 第 2 帧之后一律报 Busy（= 后端把无限等待改成了有界等待，见 StagingReader::CopyOut）。
   backend.FailAfter(2, nycdesk::Status::Busy);
-  const Run run = RunHostWith(backend, 1500);
+  const HostSession run = RunHostWith(backend, 1500);
   CHECK(run.started);
   CHECK(run.handshook);
   CHECK(backend.acquires_total() > 2);
@@ -170,7 +151,7 @@ TEST(host_tick_span_forced_level_never_switches_backend) {
   // `--capture X` 是显式选择：超时也不许偷偷换后端（否则「查 WGC 的问题」变成「看到的是 GDI」）。
   nycdesk::test::StallingCaptureBackend backend(kFrameWidth, kFrameHeight);
   backend.FailAfter(0, nycdesk::Status::Busy);
-  const Run run = RunHostWith(backend, 1200, /*forced=*/true);
+  const HostSession run = RunHostWith(backend, 1200, /*forced=*/true);
   CHECK(run.started);
   CHECK(run.handshook);
   const std::string fallback = LastLine(run.log, "capture_fallback ");
