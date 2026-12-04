@@ -20,13 +20,14 @@
 #include <cstring>
 #include <vector>
 
+#include "frame_buffer_shape.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/interfaces.hpp"
 
 namespace nycdesk {
 namespace test {
 
-class UniformCaptureBackend final : public media::CaptureBackend {
+class UniformCaptureBackend final : public BufferBackedCaptureBackend {
  public:
   // black_frames = 前多少次 Acquire 交出全黑帧；之后交出有内容的棋盘。
   UniformCaptureBackend(std::uint16_t width, std::uint16_t height, std::uint32_t black_frames)
@@ -54,26 +55,9 @@ class UniformCaptureBackend final : public media::CaptureBackend {
     }
     Paint(filled_ < black_frames_);
     ++filled_;
-    *out = media::FrameBuffer{};
-    out->data = buffer_.data();
-    out->capacity = buffer_.size();
-    out->size = buffer_.size();
-    out->width = width_;
-    out->height = height_;
-    out->stride = stride_;
-    out->format = PixelFmt::BGRA8;
+    AttachBuffer(out, buffer_, width_, height_, stride_);
     return Status::Ok;
   }
-
-  void Release(media::FrameBuffer* frame) override {
-    if (frame != nullptr) {
-      *frame = media::FrameBuffer{};
-    }
-  }
-
-  std::vector<DisplayInfo> EnumerateDisplays() const override { return {}; }
-
-  void Shutdown() override { buffer_.clear(); }
 
   // 宿主到底拉了多少帧。断言要先证「宿主真的在取帧」，否则"没有降级日志"会被
   // "什么都没跑"满足（CREW：空断言与真断言长得一样）。
@@ -106,7 +90,6 @@ class UniformCaptureBackend final : public media::CaptureBackend {
   std::uint32_t black_frames_{0};
   std::uint32_t stride_{0};
   std::uint32_t filled_{0};
-  std::vector<std::uint8_t> buffer_;
 };
 
 }  // namespace test
