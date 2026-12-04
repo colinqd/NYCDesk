@@ -1,6 +1,7 @@
 # NYCD-132 恢复后 10 秒内升到 6400 kbps + 发送不再阻塞会话 Tick
 
-分支 `fix/recovery-and-nonblocking-write`（基于 main `21ffc7c4`，本地提交，未 push）。
+分支 `fix/recovery-and-nonblocking-write`，head **`6e179a2b`**（本地提交，未 push；
+已合并 main 的 `21ffc7c4` 与 `c6de2374`，后者只带来 `tools/ci/{dup_baseline,rules.lock}.json`）。
 全部数字都是本机实测，命令与日志目录写在每节里。**没有验证过的写「未验证」**（§6）。
 
 ## 0. 结论
@@ -213,7 +214,7 @@ e2e 的断言都是 awk 算出来的数，对它们单独做一次"喂坏输入�
 | MinGW 单测 | `ctest --test-dir build/ci/common-mingw-debug -E local_input` | **67/67 passed**（`nycdesk_tests` 648 例 0 失败、0 断言失败） |
 | MSVC 全量 | `bash tools/build/build_win_media.sh`（`/W4 /WX`） | **零告警，PASS** |
 | MSVC ctest | `ctest --test-dir build/win_media` | **28/28 passed** |
-| 门禁 | `python tools/ci/runall.py` | **10/10 PASS**；dup `ratio=0.014374`（阈值 0.03）`cap=15683` `headroom=654`，`input_digest=d42578873324`（基线 `287fbb9e841a`，代码已变 → 门禁判 `ratchet[stale]` 不报警，提示提交前 `--update-baseline`；按任务书**没有**改 `dup_baseline.json`） |
+| 门禁 | `python tools/ci/runall.py`（合并 main 之后再跑一次） | **10/10 PASS**；dup `ratio=0.014374`（阈值 0.03）`cap=15683` `headroom=654`，`input_digest=d42578873324`（基线 `c0739e081dac`，代码已变 → 门禁判 `ratchet[stale]` 不报警，提示提交前 `--update-baseline`；按任务书**没有**改 `dup_baseline.json`） |
 | 门禁自检 | `python tools/ci/runall.py --selftest` | **44/44 DETECTED** |
 | 协议生成物 | `python protocol/codegen/gen.py --check` | `12 file(s) up to date (schema_rev=22, messages=49, errors=31)` |
 | e2e（绿） | `bash tools/test/e2e/video_congestion_e2e.sh --work .../after4` | **RESULT: PASS**（13 条断言，恢复 7 s，抖动 0，tick p90 8 µs/max 4858 µs，反馈 p90 3.3 ms） |
@@ -222,6 +223,9 @@ e2e 的断言都是 awk 算出来的数，对它们单独做一次"喂坏输入�
 
 e2e 跑的是 `build/win_media/nycdesk_{host,client}.exe`（MSVC `/W4 /WX` 那棵树）。
 没有跑 Flutter / Android / Go：本次没有碰 `apps/` 与 `server/`，`git diff --stat` 可核。
+最后一次合并 main 之后只多了 `tools/ci/{dup_baseline,rules.lock}.json`（
+`git diff --name-only 75f2699b HEAD -- native tests apps server protocol` 为空），
+所以上表的构建与测试数字对最终树仍然成立；门禁是全量重跑的。
 
 ## 7. 未验证 / 风险（逐条给原因）
 
