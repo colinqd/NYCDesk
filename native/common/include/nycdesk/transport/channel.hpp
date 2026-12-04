@@ -35,6 +35,7 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/protocol_gen.hpp"
 #include "nycdesk/transport/framing.hpp"
+#include "nycdesk/transport/message_sink.hpp"
 #include "nycdesk/transport/net.hpp"
 
 namespace nycdesk {
@@ -81,6 +82,15 @@ struct ChannelStats {
   std::uint64_t timeouts{0};         // 心跳超时判死的次数
   std::uint64_t send_rejected{0};    // 队列满被拒的次数（Busy）
   std::uint64_t receive_errors{0};   // 解析/IO 错误次数（每次都会导致重连）
+  // ★ 写 socket 这一跳的累计/最大阻塞时长（微秒）。
+  //
+  // 为什么必须量它：`Tick` 是单线程的，`FlushLocked` 一次把整个发送缓冲交给 `send()`，
+  // 而 `send()` 在发送缓冲满时会**同步阻塞**到对端把窗口让出来。那一段时间里这一侧既写不出
+  // 任何消息、也读不到任何消息 —— 于是"反馈排在视频后面"在代码里没有任何一处队列看起来是满的，
+  // 表现却是反馈整整迟到一个帧的时间。队列深度看不出的东西，只能靠这一项看出来。
+  std::uint64_t tx_blocked_us{0};
+  std::uint64_t tx_blocked_max_us{0};
+  std::uint64_t tx_flushes{0};
   // 采样瞬间的队列深度（P2-B3 观测项；不是累计量，读取时现算）。
   std::size_t send_queue_bytes{0};
   // 采样瞬间还压在发送缓冲里的**消息条数**（不是帧数）：一次 SendMessage 加一。
@@ -94,13 +104,17 @@ struct ChannelStats {
 // 拨号函数：成功时把新建的 socket 交给 out（所有权转移给 Channel）。
 using DialFn = std::function<Status(Socket**)>;
 
-class Channel {
+class Channel : public MessageSink {
  public:
   virtual ~Channel() = default;
 
   // 入队一条消息（线程安全）。载荷会被包成帧。
   // 返回 Busy = 队列满（调用方可稍后重试）；InvalidArgument = 载荷超限或已关闭。
   virtual Status SendMessage(ByteSpan payload) = 0;
+
+  // MessageSink 的实现一律忽略分类：一条 TCP 流本来就没有"道"，通道里的顺序就是到达顺序。
+  // 它存在只是为了让 wire 层能对着"一个发送口"编程 —— 会话层装的是分级队列，单测装的是通道。
+  Status Send(SendClass /*cls*/, ByteSpan payload) override { return SendMessage(payload); }
 
   // 非阻塞取一条完整消息。无消息返回 NotFound。
   // 空载荷帧（心跳）在这里被吞掉，不会作为消息返回。

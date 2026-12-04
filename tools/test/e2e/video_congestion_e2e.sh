@@ -13,9 +13,14 @@
 #      分辨率回到满档；A2b 要求这个恢复发生在放开后 RECOVERY_BUDGET 秒内。
 #   A3 拿到整帧：客户端落了最后一帧 BMP，尺寸等于目标宽度且不是全黑。
 #
-# **没有**的断言（不做假验收）：自适应降档在真拥塞下**不可证**，见 reports/NYCD-128.md §4。
-# 实测三条降档证据在同步阻塞的发送路径上一律为 0，且反馈样本本身被视频堵在同一条 TCP 上
-# （40 秒会话只到达 2 个样本）。这条能力缺口写在文档里，不留一条永远绿不了的断言。
+#   A4 真拥塞下自适应**真的降档**：限速窗口内至少一条 `adaptive step= reason=loss`，
+#      降档顺序是 码率 → 帧率 → 分辨率，放开后升回满档。NYCD-128 曾把这条记为"不可证"
+#      （reports/NYCD-128.md §3.4）—— 当时的真因不是判定规则错，而是宿主把整帧同步写进
+#      socket，会话循环被堵到 ~0.8 Hz、"发送队列积压"永远采到 0，三条降档证据结构性为 0。
+#      NYCD-129 把视频接进分级队列、把"在途积压折成链路毫秒"接成证据之后它变成可观测的，
+#      所以这里必须有断言：没有断言的缺陷等于没人守着。
+#   A4 还钉住一条硬指标：限速窗口内宿主收到的反馈样本率 >= 0.5 个/秒（NYCD-128 报的是
+#      0.05 个/秒，而那个数字其实是把去重后的日志行数当成了样本数）。
 #
 # 用法：
 #   bash tools/test/e2e/video_congestion_e2e.sh                      # 限速 400 kbps，14s 后放开
@@ -25,8 +30,8 @@ set -u
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 WORK="${NYCD_E2E_WORK:-$HOME/.capy/work/nycd-128/e2e-congestion}"
 RATE_KBPS=400
-RELEASE_AT=12
-RECEIVE_SEC=42
+RELEASE_AT=20
+RECEIVE_SEC=100
 RECOVERY_BUDGET=40
 EXPECT=congestion
 SCENE="$HOME/.capy/work/nycd-128/desk-scaled"
@@ -98,6 +103,10 @@ CLIENT_PID=$!
 
 # 停手：把限速改成 0（不限）。不重启进程、不断连接——否则恢复路径根本测不到。
 sleep "$RELEASE_AT"
+# 放开前一刻的三个计数：反馈样本数、已经发生的降档步数、以及 video_live 行数。
+# 必须在改速率**之前**取：改动之后到达的样本已经属于"链路变好"的那一段。
+FB_AT_RELEASE=$(grep -c '^fb_rx ' "$WORK/host.log" 2>/dev/null || true)
+DEGRADE_AT_RELEASE=$(grep -c '^adaptive step=.* reason=loss' "$WORK/host.log" 2>/dev/null || true)
 echo 0 > "$RATE_FILE"
 LIVE_AT_RELEASE=$(grep -c '^video_live ' "$WORK/host.log" 2>/dev/null || true)
 echo "released at +${RELEASE_AT}s（宿主已打 ${LIVE_AT_RELEASE} 行 video_live，1 行/秒）"
@@ -180,7 +189,7 @@ echo "recovery: ${RECOVER_AFTER_RELEASE}s（预算 ${RECOVERY_BUDGET}s，-1=整�
 check A2a-recovered "[ ${LAST_WIDTH:-0} -eq $FULL_WIDTH ] && [ ${RECOVER_AFTER_RELEASE:--1} -ge 0 ]"   "width=${LAST_WIDTH:-0}/$FULL_WIDTH 连续 3 行 ≥25fps/≥$RECOVER_CAP kbps：${RECOVER_AFTER_RELEASE}s"
 check A2b-recovery-budget "[ ${RECOVER_AFTER_RELEASE:--1} -ge 0 ] && [ ${RECOVER_AFTER_RELEASE:--1} -le $RECOVERY_BUDGET ]"   "回到满档用了 ${RECOVER_AFTER_RELEASE}s / 预算 ${RECOVERY_BUDGET}s"
 
-# A4：整帧——落盘的最后一帧尺寸对得上、不是全黑（黑帧会是"收到了但拼不出来"的假通过）。
+# A3：整帧——落盘的最后一帧尺寸对得上、不是全黑（黑帧会是"收到了但拼不出来"的假通过）。
 FRAME_OK=0
 if [ -f "$WORK/last-frame.bmp" ]; then
   FRAME_OK=$(python - "$(cygpath -w "$WORK/last-frame.bmp")" "$FULL_WIDTH" <<'PY'
@@ -195,6 +204,35 @@ print(ok)
 PY
 )
 fi
+# ---- A4：真拥塞下的自适应（NYCD-129）----
+if [ "$EXPECT" = "congestion" ]; then
+  FB_RATE=$(awk -v n="${FB_AT_RELEASE:-0}" -v sec="$RELEASE_AT" 'BEGIN { printf "%.2f", (sec > 0 ? n / sec : 0) }')
+  # 用 awk 比小数：bash 的 [ -ge ] 只认整数，1.55 会报 integer expression expected。
+  check A4a-feedback-rate "awk 'BEGIN{exit !(${FB_RATE:-0} >= 0.5)}'"     "限速窗口内宿主收到 ${FB_AT_RELEASE:-0} 个反馈样本（${FB_RATE} 个/秒，要求 >= 0.5）"
+  check A4b-degrade-happened "[ ${DEGRADE_AT_RELEASE:-0} -ge 1 ]"     "限速窗口内降档步数=${DEGRADE_AT_RELEASE:-0}（要求 >= 1）"
+  # 顺序：码率 → 帧率 → 分辨率。用每条的 rank 单调不减来判，顺带数出三类各出现没有。
+  ORDER=$(awk '
+    /^adaptive step=.* reason=loss/ {
+      match($0, /step=[a-z]+/); kind = substr($0, RSTART + 5, RLENGTH - 5)
+      rank = (kind == "bitrate") ? 0 : ((kind == "fps") ? 1 : 2)
+      if (rank < last) bad = 1
+      last = rank; seen[kind] = 1
+    }
+    END { print (bad ? 0 : 1), (seen["bitrate"] ? 1 : 0), (seen["fps"] ? 1 : 0), (seen["resolution"] ? 1 : 0) }'     "$WORK/host.log")
+  ORDER_OK=$(echo "$ORDER" | cut -d' ' -f1)
+  SEEN_B=$(echo "$ORDER" | cut -d' ' -f2)
+  SEEN_F=$(echo "$ORDER" | cut -d' ' -f3)
+  SEEN_R=$(echo "$ORDER" | cut -d' ' -f4)
+  echo "degrade ladder: bitrate=$SEEN_B fps=$SEEN_F resolution=$SEEN_R 顺序正确=$ORDER_OK"
+  # 断言的是**顺序**，不是"三档都要走到"：控制器只降到够用的那一档（降档只认拥塞证据，
+  # 见 adaptive_rate.cpp），要求三档必然出现等于要求它过度降档 —— 那种断言会在"降到帧率
+  # 就够"的场合假红，反过来逼人去改判据。
+  check A4c-ladder-order "[ $ORDER_OK -eq 1 ] && [ $SEEN_B -eq 1 ]"     "降档顺序 码率→帧率→分辨率（依次出现 $SEEN_B/$SEEN_F/$SEEN_R，顺序正确=$ORDER_OK）"
+  RECOVER_STEPS=$(grep -c '^adaptive step=.* reason=recover' "$WORK/host.log" 2>/dev/null || true)
+  LAST_FPS_TARGET=$(echo "$LAST_LIVE" | grep -o "fps_target=[0-9]*" | cut -d= -f2)
+  check A4d-ladder-recovers "[ ${RECOVER_STEPS:-0} -ge 1 ] && [ "${LAST_FPS_TARGET:-0}" = "30" ] && [ ${LAST_KBPS:-0} -ge $RECOVER_CAP ]"     "放开后升档步数=${RECOVER_STEPS:-0}、最后一帧 target_fps=${LAST_FPS_TARGET:-?}、target_kbps=${LAST_KBPS:-?}"
+fi
+
 check A3-whole-frame "[ ${FRAME_OK:-0} -eq 1 ]" "最后一帧 bmp 尺寸/亮度检查=${FRAME_OK:-0}"
 
 if [ "$FAILED" -eq 0 ]; then

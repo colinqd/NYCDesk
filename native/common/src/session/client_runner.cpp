@@ -689,6 +689,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   // 视频反馈（schema_rev 18）：每秒一次「我实际收到多少」。不发反馈的对端（旧版被控端）
   // 完全不受影响；而认它的被控端据此做自适应 —— 这条上行是拥塞控制的唯一输入。
   std::uint64_t last_feedback_ms = 0;
+  std::uint64_t feedback_samples_sent = 0;
   media::VideoRecvStats last_feedback_stats{};
   // 空闲计时（2026-11-30 P0 根因之一）：`lost_frames` 以前报的是组帧器四类丢弃之和，
   // 空闲期一次组帧静默超时就被当成"链路丢了帧"，于是静止桌面被降档。
@@ -939,7 +940,26 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
       feedback.rtt_ms = observed_rtt_ms;
       last_feedback_stats = live;
       last_feedback_ms = now_ms - start_ms;
-      (void)session.SendVideoFeedback(feedback);
+      const Status fb_sent = session.SendVideoFeedback(feedback);
+      // 反馈样本的**发出时刻**（墙钟，跨进程可比）：三列时刻表的第一列，见
+      // reports/NYCD-129.md §1。只认实测：没有这一行就无法回答"是没发出去、还是没到"。
+      const transport::ChannelStats fb_channel = channel.stats();
+      std::printf(
+          "fb_tx wall_us=%llu n=%llu status=%s recv_bytes=%llu recv_frames=%u lost=%u idle_ms=%u "
+          "txbuf=%llu txq=%llu tx_blocked_us=%llu flush_max_us=%llu\n",
+          static_cast<unsigned long long>(WallUs()),
+          static_cast<unsigned long long>(feedback_samples_sent),
+          StatusName(fb_sent),
+          static_cast<unsigned long long>(feedback.recv_bytes),
+          static_cast<unsigned>(feedback.recv_frames),
+          static_cast<unsigned>(feedback.lost_frames),
+          static_cast<unsigned>(feedback.idle_ms),
+          static_cast<unsigned long long>(fb_channel.send_queue_bytes),
+          static_cast<unsigned long long>(fb_channel.send_queue_messages),
+          static_cast<unsigned long long>(fb_channel.tx_blocked_us),
+          static_cast<unsigned long long>(fb_channel.tx_blocked_max_us));
+      std::fflush(stdout);
+      ++feedback_samples_sent;
     }
 
 

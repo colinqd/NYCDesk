@@ -26,30 +26,10 @@
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/transport/channel.hpp"
+#include "nycdesk/transport/message_sink.hpp"
 
 namespace nycdesk {
 namespace transport {
-
-// 数字越小越优先。顺序是产品口径：输入可靠性 > 文件 > 视频。
-enum class SendClass : std::uint8_t {
-  Reliable = 0,
-  File = 1,
-  Video = 2,
-};
-
-const char* SendClassName(SendClass cls) noexcept;
-
-// 已编码消息的发送口。文件传输核心只认识这个接口（不认识 Channel、不认识 TCP），
-// 单测因此可以拿一个收集器把消息解回来验字段。
-class MessageSink {
- public:
-  virtual ~MessageSink() = default;
-  virtual Status Send(SendClass cls, ByteSpan payload) = 0;
-  // 链路速率的当前估计（字节/秒），0 = 还不知道。文件传输用它决定"一块切多大"：
-  // 慢链路上一个 64 KB 块本身就要好几秒，输入排在一个块后面就已经不可接受了，
-  // 所以块大小必须跟着带宽走，而不是写死 64 KB。
-  virtual std::uint64_t link_bytes_per_second() const { return 0; }
-};
 
 struct SendQueueConfig {
   // ★ 每轮最多连续发几个文件块。默认 8 块 × 64 KB = 512 KB。

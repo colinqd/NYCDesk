@@ -245,7 +245,16 @@ class MessageChannel final : public Channel {
       return Status::Ok;
     }
     const ByteSpan span = MakeSpan(tx_buf_.data() + tx_offset_, tx_buf_.size() - tx_offset_);
+    // 这一跳的墙钟耗时就是"发送侧被链路卡住多久"（见 ChannelStats::tx_blocked_us 的注释）。
+    // 用 MonotonicUs 而不是注入的 Clock：阻塞的是系统调用本身，与 FakeClock 的测试语义无关。
+    const std::uint64_t block_begin_us = MonotonicUs();
     const Status status = socket_->Send(span);
+    const std::uint64_t block_us = MonotonicUs() - block_begin_us;
+    stats_.tx_blocked_us += block_us;
+    if (block_us > stats_.tx_blocked_max_us) {
+      stats_.tx_blocked_max_us = block_us;
+    }
+    ++stats_.tx_flushes;
     if (!IsOk(status)) {
       return status;
     }

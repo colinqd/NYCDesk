@@ -85,13 +85,24 @@ def pump_limited(src: socket.socket, dst: socket.socket, gate: RateGate) -> None
                 pass
 
 
-def pump_plain(src: socket.socket, dst: socket.socket) -> None:
+def _wall_us() -> int:
+    return int(time.time() * 1_000_000)
+
+
+def pump_plain(src: socket.socket, dst: socket.socket, tag: str = "up") -> None:
+    """不限速方向的转发，**每块打一行**墙钟时刻。
+
+    为什么这一列必须单独有：宿主与主控端是两个进程，各自的 `fb_tx` / `fb_rx` 之间还有很多
+    可能被堵的地方（客户端的写、内核、代理、宿主的读）。代理是这条通路上唯一"在中间"的证据源，
+    它的转发时刻把"客户端发出了"与"宿主收到了"之间的空白填上。
+    """
     try:
         while True:
             chunk = src.recv(READ_CHUNK)
             if not chunk:
                 break
             dst.sendall(chunk)
+            print(f"fwd dir={tag} wall_us={_wall_us()} bytes={len(chunk)}", flush=True)
     except OSError:
         pass
     finally:

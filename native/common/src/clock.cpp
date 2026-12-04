@@ -16,9 +16,18 @@ std::uint64_t SinceStartUs() noexcept {
   return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(delta).count());
 }
 
+using WallBase = std::chrono::system_clock;
+
+std::uint64_t WallSinceEpochUs() noexcept {
+  const auto delta = WallBase::now().time_since_epoch();
+  return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(delta).count());
+}
+
 }  // namespace
 
 std::uint64_t MonotonicUs() noexcept { return SinceStartUs(); }
+
+std::uint64_t WallUs() noexcept { return WallSinceEpochUs(); }
 
 std::uint64_t SteadyClock::NowUs() const { return SinceStartUs(); }
 

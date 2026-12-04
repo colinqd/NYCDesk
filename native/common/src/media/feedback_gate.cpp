@@ -6,11 +6,15 @@ namespace {
 
 /** 客户端"整帧都没收到"多久才算"我们没在发"（见 rx_idle 那条判据）。 */
 constexpr std::uint32_t kIdleEvidenceMs = 500;
-/** 发送队列压着的消息条数到多少才算"写不出去了"（与 host_runner 的丢帧判据同一口径）。 */
-constexpr std::uint32_t kQueueBacklogMessages = 2;
-/** 一秒内因队列满丢掉的帧数到多少才算拥塞（一颗 IDR 的写队列抖动不算）。 */
-constexpr std::uint64_t kStaleDropEvidenceFrames = 3;
-
+/**
+ * 在途视频折成链路时间到多少毫秒才算拥塞证据。
+ *
+ * 与 host_runner 的 kVideoBacklogBudgetMs 是**同一个数**：那边用它决定"还收不收新帧"，
+ * 这边用它决定"这个样本算不算拥塞"。两个数必须相等 —— 否则会出现"我们在丢帧，而判定
+ * 说不算拥塞"这种自相矛盾的现场，查起来只能靠猜。为什么不做成参数：它是一条产品判据
+ * （250 ms 就是用户还能接受的最大画面延迟），不是一个可调旋钮。
+ */
+constexpr std::uint32_t kBacklogEvidenceMs = 250;
 }  // namespace
 
 FeedbackGateResult GateFeedback(const FeedbackGateInput& input) noexcept {
@@ -26,8 +30,7 @@ FeedbackGateResult GateFeedback(const FeedbackGateInput& input) noexcept {
 
   // 2) 静止跳帧窗口：本窗口有跳过帧、没发过帧、也没丢帧/积压 → 显然不含链路信息。
   //    这条比"静止态"窄，覆盖的是刚从静止态出来、state 还没翻的那一拍。
-  if (input.submitted_in_window == 0 && input.skipped_in_window > 0 &&
-      input.lost_frames == 0 && input.queue_messages == 0) {
+  if (input.submitted_in_window == 0 && input.skipped_in_window > 0 && input.lost_frames == 0) {
     result.ignore = true;
     result.reason = "static_skip";
     return result;
@@ -43,24 +46,19 @@ FeedbackGateResult GateFeedback(const FeedbackGateInput& input) noexcept {
     return result;
   }
 
-  // 4) 只有本窗口真的发过帧，丢帧才是拥塞证据；否则恒为 0。
+  // 4) 只有本窗口真的发过帧，证据才有意义；否则恒为 0。
   //
-  // 三条证据取最大：客户端序号跳空 / 发送队列积压 / 本端因队列满丢帧。**实测码率不在其中**
-  // —— 内容便宜时编码器发不满目标码率，那不是链路问题（2026-12-03 现场）。
+  // 两类证据，谁先非 0 就用谁：客户端序号跳空（链路真的吃了帧）/ 本端在途积压
+  // （我们产出的比链路送得出去的多）。**实测码率不在其中** —— 内容便宜时编码器发不满
+  // 目标码率，那不是链路问题（2026-12-03 现场）。
   if (input.submitted_in_window > 0) {
-    std::uint32_t evidence = input.lost_frames;
-    if (input.queue_messages >= kQueueBacklogMessages && input.queue_messages > evidence) {
-      evidence = input.queue_messages;
+    if (input.lost_frames > 0) {
+      result.evidence = input.lost_frames;
+      result.evidence_kind = "loss";
+    } else if (input.video_backlog_ms >= kBacklogEvidenceMs) {
+      result.evidence = input.video_backlog_ms;
+      result.evidence_kind = "backlog";
     }
-    if (input.dropped_stale_in_window >= kStaleDropEvidenceFrames) {
-      const std::uint32_t stale = input.dropped_stale_in_window > 0xFFFFFFFFull
-                                      ? 0xFFFFFFFFu
-                                      : static_cast<std::uint32_t>(input.dropped_stale_in_window);
-      if (stale > evidence) {
-        evidence = stale;
-      }
-    }
-    result.lost_evidence = evidence;
   }
   return result;
 }
