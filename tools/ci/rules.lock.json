@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "4d14a5995da4ce5d",
-          "value": 15984,
-          "why": "NYCD-140 FFI v1.20 摄像头入口（新增 19 例 Dart + 4 例 native）合并后 dup 基线按实测刷新"
+          "digest": "e40c9777eb839f77",
+          "value": 16242,
+          "why": "NYCD-141 Android 发文件（新增 47 例）合并后 dup 基线按实测刷新"
         },
         "abs_headroom": {
-          "digest": "97a6d21df7c51e82",
-          "value": 567,
-          "why": "NYCD-140 FFI v1.20 摄像头入口（新增 19 例 Dart + 4 例 native）合并后 dup 基线按实测刷新"
+          "digest": "a43231c2216f23db",
+          "value": 363,
+          "why": "NYCD-141 Android 发文件（新增 47 例）合并后 dup 基线按实测刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "0468eabdcd833e18",
-          "value": 15417,
-          "why": "NYCD-140 FFI v1.20 摄像头入口（新增 19 例 Dart + 4 例 native）合并后 dup 基线按实测刷新"
+          "digest": "85cbbd526c593b15",
+          "value": 15879,
+          "why": "NYCD-141 Android 发文件（新增 47 例）合并后 dup 基线按实测刷新"
         },
         "files": {
-          "digest": "c66bbe9d118f554b",
-          "value": 714,
-          "why": "NYCD-140 FFI v1.20 摄像头入口（新增 19 例 Dart + 4 例 native）合并后 dup 基线按实测刷新"
+          "digest": "509694b0a010c643",
+          "value": 729,
+          "why": "NYCD-141 Android 发文件（新增 47 例）合并后 dup 基线按实测刷新"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "0a3f773f5e2b44a7",
-          "value": "aec6fe9e458e66faedb52389f8931f2ea8e3ec0a4cb7e24f94539e76c5084f05",
-          "why": "NYCD-140 FFI v1.20 摄像头入口（新增 19 例 Dart + 4 例 native）合并后 dup 基线按实测刷新"
+          "digest": "c325754fe78eea3d",
+          "value": "85b79555ecc5822a8deaf649257ba141a6661c1314b7952e5f084a159c5cad45",
+          "why": "NYCD-141 Android 发文件（新增 47 例）合并后 dup 基线按实测刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "8f2896fc9cfe069d",
-          "value": 1065628,
-          "why": "NYCD-140 FFI v1.20 摄像头入口（新增 19 例 Dart + 4 例 native）合并后 dup 基线按实测刷新"
+          "digest": "ccd8b4cd9158838d",
+          "value": 1082817,
+          "why": "NYCD-141 Android 发文件（新增 47 例）合并后 dup 基线按实测刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
