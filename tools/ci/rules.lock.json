@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "e98a237fdc1bc286",
-          "value": 15625,
-          "why": "NYCD-133 全黑帧判据（新增 host_black_frame）合并后 dup 基线按实测刷新"
+          "digest": "0ea9cf52f582cc8e",
+          "value": 15710,
+          "why": "NYCD-132 非阻塞部分写 + 成倍升档 + Linux WriteSome/FIFO（新增 tls_openssl 慢对端用例）合并后 dup 基线按实测刷新"
         },
         "abs_headroom": {
-          "digest": "162753c27c8b3297",
-          "value": 686,
-          "why": "NYCD-133 全黑帧判据（新增 host_black_frame）合并后 dup 基线按实测刷新"
+          "digest": "e078af3026edb42c",
+          "value": 467,
+          "why": "NYCD-132 非阻塞部分写 + 成倍升档 + Linux WriteSome/FIFO（新增 tls_openssl 慢对端用例）合并后 dup 基线按实测刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,9 +18,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "2b8297bc9de9c76f",
-          "value": 14939,
-          "why": "NYCD-133 全黑帧判据（新增 host_black_frame）合并后 dup 基线按实测刷新"
+          "digest": "4c0233563b7ba4e2",
+          "value": 15243,
+          "why": "NYCD-132 非阻塞部分写 + 成倍升档 + Linux WriteSome/FIFO（新增 tls_openssl 慢对端用例）合并后 dup 基线按实测刷新"
         },
         "files": {
           "digest": "c9a5da075f9e5c3e",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d3215449b693872c",
-          "value": "c0739e081dac35091668f145436e810e1c0c74eb8ef48b0ce9831793d20d9c2e",
-          "why": "NYCD-133 全黑帧判据（新增 host_black_frame）合并后 dup 基线按实测刷新"
+          "digest": "d0ccf05c3a55e6ea",
+          "value": "891736e8b739c35e835ff5db6b55f1fb8dbb35ce29b7cec047e3cd8770bf556a",
+          "why": "NYCD-132 非阻塞部分写 + 成倍升档 + Linux WriteSome/FIFO（新增 tls_openssl 慢对端用例）合并后 dup 基线按实测刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a29a249cc2b76b8f",
-          "value": 1041646,
-          "why": "NYCD-133 全黑帧判据（新增 host_black_frame）合并后 dup 基线按实测刷新"
+          "digest": "24adab221c14510c",
+          "value": 1047300,
+          "why": "NYCD-132 非阻塞部分写 + 成倍升档 + Linux WriteSome/FIFO（新增 tls_openssl 慢对端用例）合并后 dup 基线按实测刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
