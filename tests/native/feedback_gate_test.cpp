@@ -80,6 +80,41 @@ TEST(feedback_gate_active_stream_without_loss_reports_zero) {
   CHECK_EQ(gate.lost_evidence, 0u);
 }
 
+TEST(feedback_gate_stale_drops_need_a_burst) {
+  // 本端因通道写不出去而丢帧，是**发送侧**能自己看见的拥塞证据（2026-12-03）。
+  // 阈值存在的理由：一颗 1080p 的 IDR 有 141 条消息，写队列在那一瞬间超 2 条是常态，
+  // 拿那一下当拥塞会让健康链路每 2 秒被降一档。一秒里丢 ≥3 帧才是"产出的东西送不出去"。
+  FeedbackGateInput input = Streaming();
+  input.dropped_stale_in_window = 1;
+  CHECK_EQ(GateFeedback(input).lost_evidence, 0u);
+  input.dropped_stale_in_window = 2;
+  CHECK_EQ(GateFeedback(input).lost_evidence, 0u);
+  input.dropped_stale_in_window = 3;
+  const FeedbackGateResult burst = GateFeedback(input);
+  CHECK(!burst.ignore);
+  CHECK_EQ(burst.lost_evidence, 3u);
+}
+
+TEST(feedback_gate_single_queued_message_is_not_backlog) {
+  // 队列里压着 1 条是"正在写"，不是积压。旧判据把 ≥1 条都算证据，与 host_runner 里
+  // "≥2 条才丢帧"的同一事实用了两个阈值 —— 两处必须对齐（这里是被测的那一处）。
+  FeedbackGateInput input = Streaming();
+  input.queue_messages = 1;
+  CHECK_EQ(GateFeedback(input).lost_evidence, 0u);
+  input.queue_messages = 2;
+  CHECK_EQ(GateFeedback(input).lost_evidence, 2u);
+}
+
+TEST(feedback_gate_static_state_hides_stale_drops) {
+  // 静止态仍然先判：我们本来就只发心跳，这一拍丢不丢帧与我们自己的节奏无关。
+  FeedbackGateInput input = Streaming();
+  input.static_active = true;
+  input.dropped_stale_in_window = 9;
+  const FeedbackGateResult gate = GateFeedback(input);
+  CHECK(gate.ignore);
+  CHECK_EQ(gate.lost_evidence, 0u);
+}
+
 TEST(feedback_gate_queue_backlog_outweighs_reported_loss) {
   FeedbackGateInput input = Streaming();
   input.lost_frames = 1;

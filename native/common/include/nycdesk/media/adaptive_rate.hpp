@@ -1,16 +1,20 @@
-// 拥塞自适应（AIMD）：把接收端每秒上报的「实收」变成编码器的目标。
+// 拥塞自适应（AIMD）：把接收端每秒上报的「实收」与本端自己的积压变成编码器的目标。
 //
 // 为什么需要它：2026-11-30 现场，被控端固定推 1545–2271 kbps，而家里 WiFi 只给约
 // 24 KB/s（192 kbps）。多出来的字节不会消失，只会堆在发送队列与 TCP 缓冲里，表现为
 // 「关键帧永远拼不齐 → 一直黑屏」和「画面延迟越拖越大」。降规格（--max-width）能治，
 // 但那是人工的；这条是让被控端**自己**跟着链路走。
 //
-// 三条纪律（Captain 2026-11-30 定）：
+// 三条纪律（Captain 2026-11-30 定，第 2 条 2026-12-03 按现场改写）：
 //   1. 降级顺序写死：码率 → 帧率(30→15→10) → 分辨率(1080→720→540)。顺序不能由数据
 //      决定：先降码率只损失画质，先降分辨率会让文字先糊掉。
-//   2. 降档快、升档慢（经典 AIMD）：实测低于目标 15% 立刻降（1 个反馈周期内），
-//      升档要连续 3 秒有余量，且不超过上次失败峰值的 80% —— 否则临界链路上会来回抖，
-//      用户看到的是画面忽清忽糊。
+//   2. **降档只认拥塞证据，不认「实测低于目标」**：桌面内容便宜时（拖动时只有一个光标
+//      在动、静止窗口）编码器本来就不会发满目标码率，拿"它没想发更多"当"链路塞不下"
+//      会一路把画面按到地板。2026-12-03 现场就是这样：拖动 → 实测 232 kbps 而链路零
+//      丢包、发送队列空 → 目标 8000 直接掉到 1200，画面糊成一团。
+//      升档同样是「没有拥塞证据就慢升」（3 秒一档 ×1.25）：编码器被目标码率封住之后
+//      「实测 > 目标×1.15」永远不成立，按那个签降下去就再也上不来 —— 同一现场的另一半
+//      症状（"变清楚要等很久"）正是它。
 //   3. 每一次跨档都要能解释：调用方拿 last_step() 打一行 `adaptive step=.. from=.. to=..`。
 //
 // 这个类**不碰编码器**：它只产出目标值。谁去 Configure、谁去请求 IDR 是会话层的事，
@@ -102,11 +106,14 @@ class AdaptiveRateController {
   /**
    * 喂一次接收端反馈。返回 true = 目标变了（调用方必须重配编码器并请求一次 IDR）。
    *
-   * interval_ms == 0 的样本必须被忽略：它会被算成 0 kbps，进而把码率压到地板 ——
-   * 一条畸形反馈足以让画面永久糊掉。
+   * `congestion_evidence` 是**本窗口的拥塞证据条数**（客户端报的序号跳空、发送队列积压、
+   * 本端因队列满而丢掉的帧），由会话层的 feedback_gate 汇总；0 = 这一秒链路没出问题。
+   * 它同时是「能不能拿帧率/分辨率换带宽」的唯一前提：没有积压证据时，一帧都不许降。
+   *
+   * interval_ms == 0 的样本必须被忽略：畸形样本没有可测量的量，混进来只会让目标乱动。
    */
   bool OnFeedback(std::uint64_t recv_bytes, std::uint32_t interval_ms, std::uint32_t recv_frames,
-                  std::uint32_t lost_frames, std::uint16_t rtt_ms, std::uint64_t now_ms);
+                  std::uint32_t congestion_evidence, std::uint16_t rtt_ms, std::uint64_t now_ms);
 
   const AdaptiveTarget& target() const { return target_; }
   /** 最近一次变化；调用方打完日志后可以不清零（下一次变化会覆盖）。 */
@@ -114,7 +121,7 @@ class AdaptiveRateController {
   std::uint32_t last_from() const { return last_from_; }
   std::uint32_t last_to() const { return last_to_; }
   const char* last_reason() const { return last_reason_; }
-  /** 最近一次实测码率（kbps），日志用。 */
+  /** 最近一次实测码率（kbps），日志用。它不再是降档判据（见头注释第 2 条）。 */
   std::uint32_t measured_kbps() const { return measured_kbps_; }
 
   /**
@@ -149,6 +156,16 @@ class AdaptiveRateController {
    */
   void SetMaxWidth(std::uint32_t width) noexcept;
 
+  /**
+   * 撤销分辨率降档（主控端上报可视区时调）。
+   *
+   * 为什么单列一个入口：可视区大小在一次会话里几乎不变，SetMaxWidth 的"变了才重建"那条
+   * 路因此不会触发；而**每一次上报都是一次「用户要像素」的声明** —— 缩放到 1:1、放大看
+   * 细节时，编码器还停在 960 宽就等于替用户把刚要到的那点清晰度又拿走了。
+   * 返回 true = 档位真的回去了（调用方据此重配编码器并请求 IDR）。
+   */
+  bool RestoreResolution(std::uint64_t now_ms) noexcept;
+
  private:
   /** 分辨率档位（宽的绝对值）：下标越大越低。0 表示"按源分辨率"。 */
   void BuildResolutionLadder();
@@ -165,9 +182,9 @@ class AdaptiveRateController {
   bool last_floor_hit_{false};
   /** 已收到的反馈样本数（前几个只记账，不做判断）。 */
   std::uint32_t samples_{0};
-  /** 最近一个样本里的丢帧数（含被控端自己丢的旧帧）：帧率/分辨率降档的唯一前提。 */
-  std::uint32_t last_lost_frames_{0};
-  /** 上次降档前的目标：升档不许超过它的 80%。 */
+  /** 最近一个样本里的拥塞证据条数：帧率/分辨率降档的唯一前提。 */
+  std::uint32_t last_evidence_{0};
+  /** 上次降档前的目标：升档不许超过它的 80%（只记**最高**的那一次，见 Degrade）。 */
   std::uint32_t peer_peak_kbps_{0};
   std::uint64_t last_change_ms_{0};
   /** 分辨率档位表（宽），下标 0 = 最高档。 */

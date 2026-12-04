@@ -6,6 +6,10 @@ namespace {
 
 /** 客户端"整帧都没收到"多久才算"我们没在发"（见 rx_idle 那条判据）。 */
 constexpr std::uint32_t kIdleEvidenceMs = 500;
+/** 发送队列压着的消息条数到多少才算"写不出去了"（与 host_runner 的丢帧判据同一口径）。 */
+constexpr std::uint32_t kQueueBacklogMessages = 2;
+/** 一秒内因队列满丢掉的帧数到多少才算拥塞（一颗 IDR 的写队列抖动不算）。 */
+constexpr std::uint64_t kStaleDropEvidenceFrames = 3;
 
 }  // namespace
 
@@ -40,9 +44,23 @@ FeedbackGateResult GateFeedback(const FeedbackGateInput& input) noexcept {
   }
 
   // 4) 只有本窗口真的发过帧，丢帧才是拥塞证据；否则恒为 0。
+  //
+  // 三条证据取最大：客户端序号跳空 / 发送队列积压 / 本端因队列满丢帧。**实测码率不在其中**
+  // —— 内容便宜时编码器发不满目标码率，那不是链路问题（2026-12-03 现场）。
   if (input.submitted_in_window > 0) {
-    result.lost_evidence =
-        input.lost_frames > input.queue_messages ? input.lost_frames : input.queue_messages;
+    std::uint32_t evidence = input.lost_frames;
+    if (input.queue_messages >= kQueueBacklogMessages && input.queue_messages > evidence) {
+      evidence = input.queue_messages;
+    }
+    if (input.dropped_stale_in_window >= kStaleDropEvidenceFrames) {
+      const std::uint32_t stale = input.dropped_stale_in_window > 0xFFFFFFFFull
+                                      ? 0xFFFFFFFFu
+                                      : static_cast<std::uint32_t>(input.dropped_stale_in_window);
+      if (stale > evidence) {
+        evidence = stale;
+      }
+    }
+    result.lost_evidence = evidence;
   }
   return result;
 }

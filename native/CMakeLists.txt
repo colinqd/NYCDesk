@@ -328,6 +328,10 @@ add_test(NAME viewport_ack_truth COMMAND viewport_ack_truth_tests --filter=viewp
 # 共用这份可执行文件，理由同上一段——两者都必须在**真 RunHost** 里观测，而 RunHost 需要
 # 平台出口替身；替身只此一份，复制第二个可执行文件就是复制第二份替身。
 add_test(NAME session_release COMMAND viewport_ack_truth_tests --filter=session_release)
+# 「变清楚」的上限（2026-12-03，NYCD-125）：上报可视区 → 按新几何编码的那一帧 ≤300ms。
+# 单独注册一条 ctest：用例名不含 viewport_ack_truth，挂在原来那两条下面会变成
+# "注册了但一条都没跑"（CREW：`-R` 拼不中就打印 [no tests to run] 并照常退 0）。
+add_test(NAME viewport_clear_budget COMMAND viewport_ack_truth_tests --filter=viewport_clear_budget)
 # 同一条「宿主侧真话」的第三、四条产品判据：IDR 的账（请求 vs 兑现）与视频发送失败计数。
 add_test(NAME session_video COMMAND viewport_ack_truth_tests --filter=session_video)
 
