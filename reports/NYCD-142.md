@@ -6,8 +6,9 @@ Android 主控端的会话界面按用户的原话「重建归类、布局」重
 浮窗** 换成了 **一个常驻底栏（≤6 槽）+ 一块共用几何的面板区（同一时刻只开一块）**。功能一个没丢，
 键盘与文件仍是一级一次点击；控制面板与信息面板合并成一个「详情」抽屉。
 
-- 分支 `feat/android-ui-refresh`，head **`55705f8ac2e79b248ba886f1aeb94d961a04f590`**
-  （两个提交：`bcc12ab0` 布局重建 + `55705f8a` 修掉一处 `as Button` 的运行时崩溃，见 §「提交后自查」）。
+- 分支 `feat/android-ui-refresh`，head **`7f87149c2a058c8789df29e938e823f54c83b95f`**
+  （四个提交：`bcc12ab0` 布局重建 → `55705f8a` 修掉一处 `as Button` 的运行时崩溃（见 §「提交后自查」）
+  → `c9c849d8`、`7f87149c` 两次报告更新）。
   从 `main@f58cde79` 切出；未 push、未开 PR、未合并。
 - 只动 `apps/android`：`MainActivity.kt`（会话页 UI 层）、`view/UiPalette.kt`、`view/SessionDock.kt`、
   `session/SessionOverlay.kt`、`res/drawable/ic_dock_*.xml`（8 个自绘 vector）、`AndroidManifest.xml`
