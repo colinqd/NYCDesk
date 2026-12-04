@@ -14,6 +14,13 @@ namespace nycdesk {
 // 单调微秒计时（进程内单调，不随系统改时间回退）。
 std::uint64_t MonotonicUs() noexcept;
 
+// 墙钟微秒（epoch 1970）。**只用于跨进程对时间轴**，进程内判定一律用 MonotonicUs。
+//
+// 为什么需要它：端到端复现里宿主与主控端是同一台机器上的两个进程，而"反馈样本在哪一段被堵"
+// 只能靠三条日志的时刻表对齐 —— 两个进程的 MonotonicUs 各有各的原点，减出来的差是垃圾。
+// 墙钟会因校时跳变，所以它不许进任何超时/退避/窗口判定（那些全部有 FakeClock 单测钉着）。
+std::uint64_t WallUs() noexcept;
+
 class Clock {
  public:
   virtual ~Clock() = default;

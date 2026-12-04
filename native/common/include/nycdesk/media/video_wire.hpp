@@ -42,7 +42,7 @@ bool LooksLikeMediaPacket(ByteSpan /*bytes*/) noexcept;
 // stream_id 自 schema_rev 21 起必须由调用方**显式**给出：0 = 桌面，1 = 摄像头。
 // 不给默认值是有意的 —— 第二路流忘记填时，默认 0 会让摄像头帧混进桌面流，客户端
 // 拿它去解桌面解码器，画面不是花屏就是整个断掉，而线上没有任何字段能指认这个错误。
-Status SendEncodedFrame(transport::Channel& /*channel*/, const EncodedPacket& /*packet*/,
+Status SendEncodedFrame(transport::MessageSink& /*sink*/, const EncodedPacket& /*packet*/,
                         std::uint32_t /*frame_id*/, std::uint32_t /*timestamp_ms*/,
                         std::uint16_t /*display_id*/, std::uint8_t /*stream_id*/);
 

@@ -35,7 +35,7 @@ bool LooksLikeMediaPacket(ByteSpan bytes) noexcept {
          bytes.data[0] == static_cast<std::uint8_t>(protocol::kProtocolVersion);
 }
 
-Status SendEncodedFrame(transport::Channel& channel, const EncodedPacket& packet,
+Status SendEncodedFrame(transport::MessageSink& sink, const EncodedPacket& packet,
                         std::uint32_t frame_id, std::uint32_t timestamp_ms,
                         std::uint16_t display_id, std::uint8_t stream_id) {
   if (packet.data == nullptr || packet.size == 0) {
@@ -77,10 +77,13 @@ Status SendEncodedFrame(transport::Channel& channel, const EncodedPacket& packet
     std::memcpy(wire.data() + protocol::kMediaHeaderSize, packet.data + offset, chunk);
     const ByteSpan span = MakeSpan(wire.data(), protocol::kMediaHeaderSize + chunk);
 
-    Status sent = channel.SendMessage(span);
+    // 走 MessageSink 而不是 Channel：会话层把它接在分级队列上（视频排在输入与文件之后），
+    // 单测接在通道上。以前这里只认识 Channel，于是视频绕过了分级队列 —— 发送队列的积压
+    // 采样点永远是 0，拥塞证据长不出来（NYCD-129 实测）。
+    Status sent = sink.Send(transport::SendClass::Video, span);
     for (int retry = 0; sent == Status::Busy && retry < kBusyRetries; ++retry) {
       std::this_thread::sleep_for(kBusyBackoff);
-      sent = channel.SendMessage(span);
+      sent = sink.Send(transport::SendClass::Video, span);
     }
     if (!IsOk(sent)) {
       return sent;

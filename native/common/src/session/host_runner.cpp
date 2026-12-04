@@ -48,6 +48,42 @@ using transport::Socket;
 
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
 
+// ---- 视频积压预算（NYCD-129）----
+//
+// 视频道上允许多少积压之后就不再收新帧。250 ms 是"用户还能当它实时"的上限：超过它，
+// 屏幕上的一帧就已经比桌面晚了四分之一秒，再多压只会把延迟继续推高（而用户要的是最新一帧）。
+//
+// 折算用的是**主控端回报的实收速率**，不是本端 SendQueue 的速率估计。为什么：那份估计要
+// 速率采样窗口攒满（8 x 250 ms）之后才有效，而链路饱和时会话循环一次阻塞一帧的时长、采样
+// 变得稀疏，估计迟迟不收敛 —— 实测同一套参数下"收敛了"就降一次档、"没收敛"就一次都没有
+// （NYCD-129 §3）。实收速率是主控端当场数出来的字节数，与我们的发送节奏无关，而且它正是
+// 控制器"降多少"用的同一个数，两处口径因此天然一致。
+constexpr std::uint32_t kVideoBacklogBudgetMs = 250;
+// 还没收到过反馈（会话刚开始）时的宽松定值：那时按 250 ms 折算会得到 0 字节、第一帧就被丢，
+// "还不知道带宽就把画面丢光"比多压一点严重得多。
+constexpr std::size_t kVideoBacklogUnknownRateBytes = 512u * 1024u;
+
+/** 视频道当前允许的积压字节数；link_kbps == 0（还没收到过反馈）时给上面那个宽松定值。 */
+std::size_t VideoBacklogLimit(std::uint32_t link_kbps) noexcept {
+  if (link_kbps == 0) {
+    return kVideoBacklogUnknownRateBytes;
+  }
+  return static_cast<std::size_t>(link_kbps) * 1000u / 8u * kVideoBacklogBudgetMs / 1000u;
+}
+
+/**
+ * 在途视频折成链路时间的**毫秒数**。link_kbps == 0 时返回 0 = "没法判"，
+ * 不返回假的 0 ms 或无限大 —— 两种假值都会让自适应在还不知道带宽时下判断。
+ */
+std::uint32_t VideoBacklogMs(std::size_t queued_bytes, std::uint32_t link_kbps) noexcept {
+  if (link_kbps == 0) {
+    return 0;
+  }
+  const std::uint64_t ms =
+      static_cast<std::uint64_t>(queued_bytes) * 8000ull / static_cast<std::uint64_t>(link_kbps);
+  return static_cast<std::uint32_t>(ms > 0xFFFFFFFFull ? 0xFFFFFFFFull : ms);
+}
+
 // echo-only（或宿主没拿到平台后端）时的占位实现：只吞事件、不碰 OS。
 // 有了它，InputPipeline 的统计仍然可观测，E2E 脚本也能断言策略层确实跑了。
 class NullInputBackend final : public media::InputBackend {
@@ -358,13 +394,17 @@ Status RunHost(const HostConfig& config) {
   // 上一次反馈窗口结束时的跳过计数（判「这一秒有没有被我们主动跳过帧」）与一次性的抑制日志开关。
   std::uint64_t feedback_skipped_mark = 0;
   std::uint64_t feedback_tx_mark = 0;
-  // 上一次反馈窗口结束时「因队列满被丢掉的最新帧」计数：差分进 feedback_gate。
-  std::uint64_t feedback_stale_mark = 0;
+  // 主控端回报的实收速率（kbps）。0 = 还没收到过反馈。视频积压预算与"积压折成毫秒"都用它
+  // 折算（理由见 kVideoBacklogBudgetMs 上面那段）。
+  std::uint32_t feedback_link_kbps = 0;
   // 本窗口累计被阻塞的发送时长（微秒）与上一窗口末的值：差分进 feedback_gate。
   // 同步阻塞的发送路径上，这是真拥塞唯一看得见的事实。
   std::uint64_t tx_blocked_us = 0;
   std::uint64_t feedback_blocked_mark = 0;
   bool feedback_skip_reported = false;
+  // 到达本端处理函数的反馈样本总数。NYCD-128 §3.4 说"40 秒只到 2 个"，而当时的日志只打
+  // 第一个被忽略的样本，数不出真实条数 —— 这个计数就是为了让那句话能被复核。
+  std::uint64_t feedback_samples_received = 0;
   bool adaptive_width_known = false;
   // IDR 策略（2026-12-01）：周期性关键帧的间距按码率分档（见 KeyframeIntervalForKbps），
   // 由 CodecAPI 的 GOP 属性落到 MF；实测间距与期望不符时打 gop_api=ignored。
@@ -386,6 +426,18 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t frames_skipped_budget = 0;
   media::BitrateBudget bitrate_budget(config.video_bitrate_kbps);
   std::uint64_t video_submitted = 0;
+  // 循环拍数。诊断「谁把会话循环堵住了」的唯一直接量：拍数掉下来就说明某一跳是同步的。
+  std::uint64_t loop_iters = 0;
+  std::uint64_t pump_video_calls = 0;
+  std::uint64_t tick_loop_iters = 0;
+  std::uint64_t tick_video_calls = 0;
+  std::uint64_t tick_flush_mark_us = 0;
+  std::uint64_t tick_capture = 0;
+  std::uint64_t tick_submit = 0;
+  std::uint64_t tick_tx = 0;
+  std::uint64_t tick_stale = 0;
+  std::uint64_t tick_budget = 0;
+  std::uint64_t tick_skip = 0;
   // 编码器已经交出来的包数。它与 video_submitted 的差就是**队列深度**（喂进去但还没
   // 出来的帧）。用它而不是"已发送数"：发送失败时（对端已断）已发送数永远不涨，
   // 差值就再也回不到 0 —— 那会把"对端断了"变成"本端永久丢帧"。
@@ -801,6 +853,18 @@ Status RunHost(const HostConfig& config) {
   std::unique_ptr<Channel> channel =
       transport::MakeConnectedChannel(std::move(session_socket), config.channel, clock);
 
+  // ---- 分级发送队列（先于 pump_video 声明：视频必须排在它后面才能被"编排"）----
+  //
+  // ★ NYCD-129：桌面与摄像头视频以前是**直接写通道**的（SendEncodedFrame(*channel, ...)），
+  //   于是两件事同时成立：(1) 一次 Tick 就把整帧交给 send()，链路饱和时 send() 同步阻塞
+  //   整帧的传输时间（400 kbps 的链路上实测单次 1.3 s），那一整段里这一侧既发不出也读不到
+  //   任何消息 —— 反馈样本只能在下一拍才被读到；(2) `channel.stats().send_queue_messages`
+  //   在 Tick 之后必然是 0，所以"发送队列积压"这条拥塞证据**永远采不到**，自适应一次都不会降。
+  //   走分级队列之后，真正在途的字节由 SendQueue 按链路速率折算的时间预算夹住
+  //   （channel_queue_budget_ms），写 socket 那一跳最多阻塞一个预算的量级；积压落在视频道上，
+  //   是任何时刻都读得到的实数。
+  transport::SendQueue send_queue(*channel, clock, transport::SendQueueConfig{});
+
   // 日志口径必须与实际链路一致：否则"看过 TLS 的会话"和"明文会话"在日志里分不开。
   const bool session_tls = config.tls_identity != nullptr;
   if (session_tls && config.tls_info != nullptr) {
@@ -1116,7 +1180,7 @@ Status RunHost(const HostConfig& config) {
       // 围住这一跳的墙钟差 = 本帧在链路上被阻塞的时长（真拥塞的唯一直接证据）。
       const std::uint64_t tx_before_us = clock.NowUs();
       const Status sent = media::SendEncodedFrame(
-          *channel, packet, packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
+          send_queue, packet, packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
           static_cast<std::uint16_t>(capture_display_id), 0);
       tx_blocked_us += clock.NowUs() - tx_before_us;
       if (!IsOk(sent)) {
@@ -1330,6 +1394,7 @@ Status RunHost(const HostConfig& config) {
   };
 
   const auto pump_video = [&]() {
+    ++pump_video_calls;
     desktop_sent_this_tick = false;
     if (video_done) {
       return;
@@ -1988,19 +2053,23 @@ Status RunHost(const HostConfig& config) {
       encoder_height = height;
     }
 
-    // 最新帧优先：编码器/发送队列里已压着 2 帧以上时，这一帧**直接丢**。弱网下排队只会
-    // 把延迟越推越大，而用户要的是最新的一帧，不是每一帧。单独计数：这和"链路丢包"是两件事。
     // 先 drain 再看积压。
     drain_encoded();
-    // 判据是**通道发送队列**的深度，不是"喂进去多少帧还没出来"：编码器（MF）本来就有
-    // 一帧左右的流水线延迟，而它内部要等下一帧才吐出上一帧 —— 拿提交/产出差判积压会
-    // 永久停在 2，于是每帧都被丢、编码器再也收不到输入，画面直接停死（session_recovery
-    // 连红两次都是这个）。发送队列才是真正的队头：那里积压说明链路写不出去。
-    // ★ 这个数的单位是**消息条数**（≈分片数），不是帧：一条 1080p 的 IDR 约 141 条。
-    //   所以"≥2"实际含义是"还有 ≥2 条没写出去"，量级约 1.7 KB —— 2026-12-03 之前
-    //   这里读的是 send_queue_frames，名字让人以为是 2 帧（≈340 KB），差两个数量级。
-    const std::size_t send_queue_messages = channel->stats().send_queue_messages;
-    if (send_queue_messages >= 2) {
+    // 最新帧优先：在途的视频已经排了超过「链路 250ms 的量」时，这一帧**直接丢**。
+    //
+    // ★ NYCD-129 改判据：以前看的是 `channel.stats().send_queue_messages >= 2`，而那个数在
+    //   本拍被采样时**恒为 0** —— Tick 刚把整个发送缓冲同步写完并清零，紧接着才轮到 pump_video。
+    //   于是"我们产出的比链路送得出去的多"这件事实从来没被记下来过，`frames_dropped_stale`
+    //   永远是 0，自适应的三条降档证据全都不响（400 kbps 限速 14 秒、29 个样本、一次 `adaptive
+    //   step=` 都没有）。现在视频走分级队列，积压落在视频道上，是一个任何时刻都读得到的实数。
+    //
+    // 判据用**时间**而不是消息条数：一条 1080p 的帧约 50 条分片，而不同分辨率/内容的帧差三倍，
+    // "≥2 条"在不同帧上对应的等待时间相差一个数量级。按链路实测速率折算成毫秒，
+    // 含义才与 SendQueue 的 channel_queue_budget_ms 一致（同一个字节预算在快慢链路上
+    // 对应的时间差三个数量级）。速率未知（会话刚开始）时给一个大预算：宁可短暂多压一点，
+    // 也不要在还不知道带宽的时候把画面全丢光。
+    const std::size_t video_queued_bytes = send_queue.stats().video.queued_bytes;
+    if (video_queued_bytes >= VideoBacklogLimit(feedback_link_kbps)) {
       ++frames_dropped_stale;
       if (from_capture) {
         (void)capture->Release(&frame);
@@ -2098,7 +2167,6 @@ Status RunHost(const HostConfig& config) {
   //
   // 所有出站控制消息与视频/文件块都经过同一个分级队列：Input.reliable 插在最前，
   // 文件块每 8 块让一次视频（口径见 transport/send_queue.hpp）。
-  transport::SendQueue send_queue(*channel, clock, transport::SendQueueConfig{});
   session.SetSendQueue(&send_queue);
 
   FileReceivePolicy file_policy;
@@ -2449,34 +2517,50 @@ Status RunHost(const HostConfig& config) {
     gate_input.skipped_in_window = video_skipped_frames - feedback_skipped_mark;
     gate_input.submitted_in_window = video_tx_frames - feedback_tx_mark;
     gate_input.lost_frames = feedback.lost_frames;
-    // 发送侧的证据：这一秒里有多少帧因为通道写不出去而被丢掉。客户端序号跳空要靠对方
-    // 配合才会报，队列积压是我们自己就看得见的（2026-12-03）。
-    gate_input.dropped_stale_in_window =
-        frames_dropped_stale >= feedback_stale_mark ? frames_dropped_stale - feedback_stale_mark : 0;
-    // feedback_gate 的队列证据：单位是**消息条数**（见 channel.hpp 的字段注释），
-    // 它在这里只当"链路里还有东西没出去"的一个下限用，不与 lost_frames 做单位换算。
-    gate_input.queue_messages = static_cast<std::uint32_t>(channel->stats().send_queue_messages);
+    // 发送侧的证据：本拍**在途视频**折成链路时间是多少毫秒（视频道积压字节 / 实测速率）。
+    // 用状态量而不是"这一秒丢了几帧"：丢帧速率会被链路拖住的抓帧能力压下去（见
+    // feedback_gate.hpp 头注释 2026-12-04 那段）。
+    gate_input.video_backlog_ms = VideoBacklogMs(send_queue.stats().video.queued_bytes, feedback_link_kbps);
     // 本窗口里发送被阻塞的累计毫秒。**不进 feedback_gate**：2026-12-04 实测限速到
-    // 400 kbps 时它恒为 0（发送不阻塞、不失败、不拒收），链路把帧吃在 tcp 缓冲里，于是
-    // 降档证据一条都不响。它留在这里是诊断：报告里「不是阻塞」这条结论就是它给的。
+    // 400 kbps 时它为 12.7 s/30 s（阻塞是真的，但它是"一帧写多久"，不是"我们有没有把
+    // 东西丢掉"）。它留在这里是诊断：报告里「哪一段被堵」那条结论就是它给的。
     const std::uint64_t blocked_delta_us =
         tx_blocked_us >= feedback_blocked_mark ? tx_blocked_us - feedback_blocked_mark : 0;
     const unsigned long long blocked_ms = blocked_delta_us / 1000ull;
     gate_input.idle_ms = feedback.idle_ms;
-    feedback_skipped_mark = video_skipped_frames;
-    feedback_tx_mark = video_tx_frames;
-    feedback_stale_mark = frames_dropped_stale;
     feedback_blocked_mark = tx_blocked_us;
+    // 反馈样本的**到达处理时刻**（墙钟）：三列时刻表的第三列。每一条都打，不去重 ——
+    // 去重之后就数不出"这一秒到底到了几个样本"，而那个数正是 NYCD-128 §3.4 的判断依据。
+    const transport::ChannelStats fb_channel = channel->stats();
+    std::printf(
+        "fb_rx wall_us=%llu n=%llu interval_ms=%u recv_bytes=%llu recv_frames=%u lost=%u "
+        "idle_ms=%u submitted=%llu backlog_ms=%llu txbuf=%llu rx_queue=%llu tx_blocked_us=%llu "
+        "flush_max_us=%llu\n",
+        static_cast<unsigned long long>(WallUs()),
+        static_cast<unsigned long long>(feedback_samples_received),
+        static_cast<unsigned>(feedback.interval_ms),
+        static_cast<unsigned long long>(feedback.recv_bytes),
+        static_cast<unsigned>(feedback.recv_frames),
+        static_cast<unsigned>(feedback.lost_frames),
+        static_cast<unsigned>(feedback.idle_ms),
+        static_cast<unsigned long long>(gate_input.submitted_in_window),
+        static_cast<unsigned long long>(gate_input.video_backlog_ms),
+        static_cast<unsigned long long>(fb_channel.send_queue_bytes),
+        static_cast<unsigned long long>(fb_channel.rx_queue_messages),
+        static_cast<unsigned long long>(fb_channel.tx_blocked_us),
+        static_cast<unsigned long long>(fb_channel.tx_blocked_max_us));
+    std::fflush(stdout);
+    ++feedback_samples_received;
     const media::FeedbackGateResult gate = media::GateFeedback(gate_input);
     if (gate.ignore) {
       if (!feedback_skip_reported) {
         feedback_skip_reported = true;
         std::printf("adaptive sample_ignored reason=%s skipped=%llu submitted=%llu "
-                    "lost=%u stale=%llu blocked_ms=%u sends_fail=%llu recv_kbps=%llu\n",
+                    "lost=%u backlog_ms=%u blocked_ms=%u sends_fail=%llu recv_kbps=%llu\n",
                     gate.reason, static_cast<unsigned long long>(video_skipped_frames),
                     static_cast<unsigned long long>(gate_input.submitted_in_window),
                     static_cast<unsigned>(feedback.lost_frames),
-                    static_cast<unsigned long long>(gate_input.dropped_stale_in_window),
+                    static_cast<unsigned>(gate_input.video_backlog_ms),
                     static_cast<unsigned>(blocked_ms),
                     static_cast<unsigned long long>(video_send_failures),
                     static_cast<unsigned long long>(
@@ -2488,9 +2572,17 @@ Status RunHost(const HostConfig& config) {
       return;
     }
     feedback_skip_reported = false;
-    // 队列深度（发送队列里压着的视频帧）也算"证据"：它比接收端回报的速率更早暴露问题
-    // （Captain 2026-11-30 的口径）。有积压就按 lost 处理，于是帧率/分辨率才允许降档。
-    const std::uint32_t lost = gate.lost_evidence;
+    // 被接受的样本才推进"上一拍发到哪一帧"的水位。**忽略的样本不推**：链路把会话循环堵住时，
+    // 两个样本会挤在同一拍里被读到，第二个的差分恒为 0，于是被判成 rx_idle 丢掉 ——
+    // 实测 29 个样本里有 2 个是这么没的，而它们的"本窗口发了 N 帧"其实是同一个事实。
+    // 把水位留给下一个被接受的样本，它就看得到真实的 N。
+    feedback_skipped_mark = video_skipped_frames;
+    feedback_tx_mark = video_tx_frames;
+    if (feedback.interval_ms > 0 && feedback.recv_bytes > 0) {
+      const std::uint64_t kbps = feedback.recv_bytes * 8000ull / feedback.interval_ms;
+      feedback_link_kbps = static_cast<std::uint32_t>(kbps > 0xFFFFFFFFull ? 0xFFFFFFFFull : kbps);
+    }
+    const std::uint32_t lost = gate.evidence;
     if (!adaptive.OnFeedback(feedback.recv_bytes, feedback.interval_ms, feedback.recv_frames,
                              lost, feedback.rtt_ms, clock.NowUs() / 1000ull)) {
       return;
@@ -2844,7 +2936,7 @@ Status RunHost(const HostConfig& config) {
         break;
       }
       const Status sent = media::SendEncodedFrame(
-          *channel, packet, packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
+          send_queue, packet, packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
           0, 1);
       if (!IsOk(sent)) {
         ++camera_send_failures;
@@ -2917,9 +3009,11 @@ Status RunHost(const HostConfig& config) {
       camera.Release(&frame);
       return;
     }
-    // 与桌面同一条「最新帧优先」判据：通道发送队列已经积压时，摄像头帧直接丢 ——
-    // 它的优先级更低，排队只会把桌面的延迟一起推高。判据单位同上：消息条数，不是帧。
-    if (channel->stats().send_queue_messages >= 2) {
+    // 与桌面同一条「最新帧优先」判据：视频道已经积压时，摄像头帧直接丢 ——
+    // 它的优先级更低，排队只会把桌面的延迟一起推高。判据与 pump_video 同源
+    // （VideoBacklogLimit），否则两路视频会在"什么时候算积压"上给出两个答案。
+    if (send_queue.stats().video.queued_bytes >=
+        VideoBacklogLimit(feedback_link_kbps)) {
       ++camera_dropped_stale;
       camera.Release(&frame);
       return;
@@ -2953,7 +3047,25 @@ Status RunHost(const HostConfig& config) {
       emit_session_done(nullptr);
       return Status::Ok;
     }
+    ++loop_iters;
+    // 慢拍留痕：会话循环被某一跳同步堵住时，这里会打出被堵了多久、堵的是多少字节。
+    // 2026-12-04 归因（反馈样本迟到 = Tick 的同步写堵住了读）靠的就是这一行。
+    const std::uint64_t tick_begin_us = clock.NowUs();
+    const std::size_t txbuf_before = channel->stats().send_queue_bytes;
     (void)session.Pump();
+    const std::uint64_t tick_us = clock.NowUs() - tick_begin_us;
+    if (tick_us >= 100000ull) {
+      std::printf("host_slow_tick dur_us=%llu txbuf_before=%llu txbuf_after=%llu backlog_ms=%llu "
+                  "limit=%llu\n",
+                  static_cast<unsigned long long>(tick_us),
+                  static_cast<unsigned long long>(txbuf_before),
+                  static_cast<unsigned long long>(channel->stats().send_queue_bytes),
+                  static_cast<unsigned long long>(
+                      VideoBacklogMs(send_queue.stats().video.queued_bytes, feedback_link_kbps)),
+                  static_cast<unsigned long long>(
+                      VideoBacklogLimit(feedback_link_kbps)));
+      std::fflush(stdout);
+    }
     pump_video();
     if (viewport_ack_pending) {
       viewport_ack_pending = false;
@@ -3061,6 +3173,39 @@ Status RunHost(const HostConfig& config) {
           stats.target_height = static_cast<std::uint16_t>(scaled_height & ~1u);
         }
         (void)session.SendStats(stats);
+        // 每秒一行"会话循环长什么样"：拍数 + 每一跳花掉的时间 + 视频各路计数。
+        // 为什么要它：`video_live` 只告诉你"发出去了多少帧"，说不出"为什么只有 2 fps"。
+        // 2026-12-04 的归因（反馈样本迟到是 Tick 的同步写堵住了读）就是从这一行读出来的。
+        const transport::ChannelStats tick_channel = channel->stats();
+        const std::size_t tick_lane_bytes = send_queue.stats().video.queued_bytes;
+        std::printf(
+            "host_tick iters=%llu flush_us=%llu rx_msgs=%llu video_calls=%llu capture=%llu "
+            "submit=%llu tx=%llu stale=%llu budget=%llu skip=%llu lane=%llu rate=%llu "
+            "limit=%llu txbuf=%llu\n",
+            static_cast<unsigned long long>(loop_iters - tick_loop_iters),
+            static_cast<unsigned long long>(tick_channel.tx_blocked_us - tick_flush_mark_us),
+            static_cast<unsigned long long>(tick_channel.rx_queue_messages),
+            static_cast<unsigned long long>(pump_video_calls - tick_video_calls),
+            static_cast<unsigned long long>(capture_frames - tick_capture),
+            static_cast<unsigned long long>(video_submitted - tick_submit),
+            static_cast<unsigned long long>(video_tx_frames - tick_tx),
+            static_cast<unsigned long long>(frames_dropped_stale - tick_stale),
+            static_cast<unsigned long long>(frames_skipped_budget - tick_budget),
+            static_cast<unsigned long long>(video_skipped_frames - tick_skip),
+            static_cast<unsigned long long>(tick_lane_bytes),
+            static_cast<unsigned long long>(feedback_link_kbps),
+            static_cast<unsigned long long>(VideoBacklogLimit(feedback_link_kbps)),
+            static_cast<unsigned long long>(tick_channel.send_queue_bytes));
+        std::fflush(stdout);
+        tick_loop_iters = loop_iters;
+        tick_video_calls = pump_video_calls;
+        tick_flush_mark_us = tick_channel.tx_blocked_us;
+        tick_capture = capture_frames;
+        tick_submit = video_submitted;
+        tick_tx = video_tx_frames;
+        tick_stale = frames_dropped_stale;
+        tick_budget = frames_skipped_budget;
+        tick_skip = video_skipped_frames;
       }
     }
 

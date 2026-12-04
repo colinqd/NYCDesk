@@ -10,7 +10,7 @@
 //   * 本窗口一帧没发、客户端报长时间没收到整帧 → 忽略（reason=rx_idle）；
 //   * 本窗口发过帧且客户端报丢帧 → 不忽略，丢帧作为证据透传；
 //   * 本窗口发过帧但没丢帧 → 不忽略，证据为 0（不能凭空造丢包）；
-//   * 队列积压比客户端回报更早暴露问题 → 证据取两者的较大值。
+//   * 本端在途积压超过链路 250ms → 不忽略，evidence_kind=backlog。
 
 #include <cstdint>
 #include <string>
@@ -42,7 +42,7 @@ TEST(feedback_gate_static_state_ignores_even_with_loss) {
   const FeedbackGateResult gate = GateFeedback(input);
   CHECK(gate.ignore);
   CHECK(std::string(gate.reason) == "static_state");
-  CHECK_EQ(gate.lost_evidence, 0u);
+  CHECK_EQ(gate.evidence, 0u);
 }
 
 TEST(feedback_gate_static_skip_window_has_no_evidence) {
@@ -51,7 +51,7 @@ TEST(feedback_gate_static_skip_window_has_no_evidence) {
   const FeedbackGateResult gate = GateFeedback(input);
   CHECK(gate.ignore);
   CHECK(std::string(gate.reason) == "static_skip");
-  CHECK_EQ(gate.lost_evidence, 0u);
+  CHECK_EQ(gate.evidence, 0u);
 }
 
 TEST(feedback_gate_idle_receiver_without_submissions_is_ignored) {
@@ -61,7 +61,7 @@ TEST(feedback_gate_idle_receiver_without_submissions_is_ignored) {
   const FeedbackGateResult gate = GateFeedback(input);
   CHECK(gate.ignore);
   CHECK(std::string(gate.reason) == "rx_idle");
-  CHECK_EQ(gate.lost_evidence, 0u);
+  CHECK_EQ(gate.evidence, 0u);
 }
 
 TEST(feedback_gate_active_stream_passes_loss_through) {
@@ -70,58 +70,48 @@ TEST(feedback_gate_active_stream_passes_loss_through) {
   const FeedbackGateResult gate = GateFeedback(input);
   CHECK(!gate.ignore);
   CHECK(gate.reason == nullptr);
-  CHECK_EQ(gate.lost_evidence, 3u);
+  CHECK_EQ(gate.evidence, 3u);
 }
 
 TEST(feedback_gate_active_stream_without_loss_reports_zero) {
   FeedbackGateInput input = Streaming();
   const FeedbackGateResult gate = GateFeedback(input);
   CHECK(!gate.ignore);
-  CHECK_EQ(gate.lost_evidence, 0u);
+  CHECK_EQ(gate.evidence, 0u);
 }
 
-TEST(feedback_gate_stale_drops_need_a_burst) {
-  // 本端因通道写不出去而丢帧，是**发送侧**能自己看见的拥塞证据（2026-12-03）。
-  // 阈值存在的理由：一颗 1080p 的 IDR 有 141 条消息，写队列在那一瞬间超 2 条是常态，
-  // 拿那一下当拥塞会让健康链路每 2 秒被降一档。一秒里丢 ≥3 帧才是"产出的东西送不出去"。
+TEST(feedback_gate_backlog_below_budget_is_not_evidence) {
+  // 发送侧证据是"在途视频折成链路时间"的毫秒数，阈值 250ms（与 host_runner 的
+  // kVideoBacklogBudgetMs 同一个数）。低于预算说明队列里压的东西还不到用户能感知的量。
   FeedbackGateInput input = Streaming();
-  input.dropped_stale_in_window = 1;
-  CHECK_EQ(GateFeedback(input).lost_evidence, 0u);
-  input.dropped_stale_in_window = 2;
-  CHECK_EQ(GateFeedback(input).lost_evidence, 0u);
-  input.dropped_stale_in_window = 3;
-  const FeedbackGateResult burst = GateFeedback(input);
-  CHECK(!burst.ignore);
-  CHECK_EQ(burst.lost_evidence, 3u);
+  input.video_backlog_ms = 249;
+  CHECK_EQ(GateFeedback(input).evidence, 0u);
+  input.video_backlog_ms = 250;
+  const FeedbackGateResult backed = GateFeedback(input);
+  CHECK(!backed.ignore);
+  CHECK_EQ(backed.evidence, 250u);
+  CHECK(std::string(backed.evidence_kind) == "backlog");
 }
 
-TEST(feedback_gate_single_queued_message_is_not_backlog) {
-  // 队列里压着 1 条是"正在写"，不是积压。旧判据把 ≥1 条都算证据，与 host_runner 里
-  // "≥2 条才丢帧"的同一事实用了两个阈值 —— 两处必须对齐（这里是被测的那一处）。
-  FeedbackGateInput input = Streaming();
-  input.queue_messages = 1;
-  CHECK_EQ(GateFeedback(input).lost_evidence, 0u);
-  input.queue_messages = 2;
-  CHECK_EQ(GateFeedback(input).lost_evidence, 2u);
-}
-
-TEST(feedback_gate_static_state_hides_stale_drops) {
-  // 静止态仍然先判：我们本来就只发心跳，这一拍丢不丢帧与我们自己的节奏无关。
+TEST(feedback_gate_static_state_hides_backlog) {
+  // 静止态仍然先判：我们本来就只发心跳，这一拍积压多少都跟我们自己的节奏无关。
   FeedbackGateInput input = Streaming();
   input.static_active = true;
-  input.dropped_stale_in_window = 9;
+  input.video_backlog_ms = 900;
   const FeedbackGateResult gate = GateFeedback(input);
   CHECK(gate.ignore);
-  CHECK_EQ(gate.lost_evidence, 0u);
+  CHECK_EQ(gate.evidence, 0u);
 }
 
-TEST(feedback_gate_queue_backlog_outweighs_reported_loss) {
+TEST(feedback_gate_reported_loss_outweighs_backlog_in_kind) {
+  // 两路都有时以客户端回报的序号跳空定性（那是链路真的吃了帧），积压只是旁证。
   FeedbackGateInput input = Streaming();
   input.lost_frames = 1;
-  input.queue_messages = 5;
+  input.video_backlog_ms = 5000;
   const FeedbackGateResult gate = GateFeedback(input);
   CHECK(!gate.ignore);
-  CHECK_EQ(gate.lost_evidence, 5u);
+  CHECK_EQ(gate.evidence, 1u);
+  CHECK(std::string(gate.evidence_kind) == "loss");
 }
 
 TEST(feedback_gate_idle_below_threshold_does_not_hide_real_loss) {
@@ -131,5 +121,5 @@ TEST(feedback_gate_idle_below_threshold_does_not_hide_real_loss) {
   input.lost_frames = 4;
   const FeedbackGateResult gate = GateFeedback(input);
   CHECK(!gate.ignore);
-  CHECK_EQ(gate.lost_evidence, 4u);
+  CHECK_EQ(gate.evidence, 4u);
 }

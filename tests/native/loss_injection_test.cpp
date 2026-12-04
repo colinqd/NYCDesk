@@ -83,8 +83,8 @@ TEST(loss_injection_feeds_adaptive_only_through_gate) {
   input.lost_frames = 1;   // 30 帧里丢 1 帧 ≈ 3%，与 2% 同量级
   const auto gate = GateFeedback(input);
   CHECK(!gate.ignore);
-  CHECK_EQ(gate.lost_evidence, 1u);
-  CHECK(controller.OnFeedback(250000ull, 1000, 30, gate.lost_evidence, 0, 1000));
+  CHECK_EQ(gate.evidence, 1u);
+  CHECK(controller.OnFeedback(250000ull, 1000, 30, gate.evidence, 0, 1000));
   CHECK(controller.target().kbps < 8000u);
 
   // 丢包消失（同一档分辨率、码率有余量）：3 秒观察窗之后必须能升回去。
@@ -106,5 +106,5 @@ TEST(loss_injection_idle_is_not_loss) {
   input.idle_ms = 900;
   const auto gate = GateFeedback(input);
   CHECK(gate.ignore);
-  CHECK_EQ(gate.lost_evidence, 0u);
+  CHECK_EQ(gate.evidence, 0u);
 }
