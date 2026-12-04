@@ -8,8 +8,6 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
 import java.io.OutputStream
-import java.util.Collections
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -26,45 +24,11 @@ import kotlin.concurrent.thread
  */
 class SessionClientWriteThreadTest {
 
-    /**
-     * 假输出流：记录每条帧**由哪条线程写进来**，可选在第一条帧上卡住以制造满队列。
-     *
-     * 卡住必须是"写线程卡在 write 里"——这正是真实场景（对端零窗口 / 链路半死）里
-     * 队列被顶满的方式，只有这样才能验证队列满时的策略，而不是验证一个假想的满队列。
-     */
-    private class RecordingOutput(private val blockFirstWrite: Boolean = false) : OutputStream() {
-        val writeThreads: MutableList<String> = Collections.synchronizedList(mutableListOf())
-        val payloads: MutableList<String> = Collections.synchronizedList(mutableListOf())
-        val firstWriteStarted = CountDownLatch(1)
-        val releaseFirstWrite = CountDownLatch(1)
-
-        override fun write(b: Int) = throw UnsupportedOperationException("帧必须整条写")
-
-        override fun write(b: ByteArray, off: Int, len: Int) {
-            val length = Framing.readLength(b.copyOfRange(off, off + Framing.HEADER_BYTES)).toInt()
-            writeThreads += Thread.currentThread().name
-            payloads += String(b, off + Framing.HEADER_BYTES, length, Charsets.UTF_8)
-            if (blockFirstWrite && firstWriteStarted.count > 0L) {
-                firstWriteStarted.countDown()
-                releaseFirstWrite.await(5, TimeUnit.SECONDS)
-            }
-        }
-    }
-
     /** 不连 socket 的会话：只把输出流挂成假流，写线程在第一次入队时自己起来。 */
     private fun clientWith(out: OutputStream): SessionClient =
         SessionClient("127.0.0.1", 1, timeoutMs = 500, pinHex = null).also {
             it.attachStreamsForTest(out)
         }
-
-    private fun waitUntil(what: String, timeoutMs: Long = 5_000, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (condition()) return
-            Thread.sleep(10)
-        }
-        fail("等待超时（${timeoutMs}ms）：$what")
-    }
 
     /** 从帧载荷里取出文本帧的正文，用来辨认"哪一条输入活下来了"。 */
     private fun textOf(payload: String): String? =

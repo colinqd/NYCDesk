@@ -6,6 +6,8 @@ import com.nycdesk.app.media.KeyframeResync
 import com.nycdesk.app.media.MediaHeader
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.protocol.Base64
+import com.nycdesk.app.protocol.FileInbound
+import com.nycdesk.app.protocol.FileMsg
 import com.nycdesk.app.protocol.Json
 import com.nycdesk.app.protocol.Msg
 import com.nycdesk.app.protocol.long
@@ -46,6 +48,9 @@ private const val WRITE_CONTROL_TIMEOUT_MS = 2_000L
 private const val WRITE_CLOSE_JOIN_MS = 500L
 
 private const val WRITE_THREAD_NAME = "nycdesk-p2p-writer"
+
+/** 链路速率估计的滑窗（毫秒）。见 [SessionClient.trackLinkRate]。 */
+private const val RATE_WINDOW_MS = 250L
 
 /**
  * 会话 pin 一栏的统一文案（三端同一句，2026-12-03 方案 §P1）。
@@ -221,8 +226,19 @@ class SessionClient(
     /** 队列里当前待写的帧数（测试用来钉住"丢最旧"的精确语义）。 */
     internal val queuedFrames: Int get() = writeLock.withLock { writeQueue.size }
 
-    /** 队列元素：载荷 + 类别（控制帧有优先权）+ 标签（只进断言与诊断文案）。 */
-    private class QueuedFrame(val payload: ByteArray, val control: Boolean, val label: String)
+    /**
+     * 队列元素的类别。本端只有一条写队列（一个 socket 一条写线程），所以"优先级"只能由
+     * 入队规则表达：
+     *
+     *   * [INPUT] —— 人手动作，过期即无用：队列满时**挤掉最旧的自己人**，从不阻塞；
+     *   * [CONTROL] —— 丢了就是"用户以为做了、其实没做"：队列满时挤掉一条输入，仍满才等；
+     *   * [BULK] —— 文件块/结束包：**绝不挤掉任何东西**，队列满就拒收、由发送端下一拍重试。
+     *     这一条是"传大文件不拖累输入"的落地点：文件块永远不可能把一条待发的输入挤掉。
+     */
+    private enum class FrameClass { INPUT, CONTROL, BULK }
+
+    /** 队列元素：载荷 + 类别（决定满队列时的策略）+ 标签（只进断言与诊断文案）。 */
+    private class QueuedFrame(val payload: ByteArray, val cls: FrameClass, val label: String)
 
     /**
      * 本端推算的「远端光标现在在哪」（归一化 0..10000）。
@@ -279,6 +295,15 @@ class SessionClient(
     /** 媒体帧回调（整帧 Annex-B + PTS），由解码线程消费；设置后收到完整帧即回调。 */
     var onFrame: ((VideoFrameAssembler.CompleteFrame) -> Unit)? = null
 
+    /**
+     * 入站的文件族消息（schema_rev 21）。在**读线程**上回调，只能做状态更新，别碰 UI。
+     *
+     * 与 session.stats / viewport_ack 同一条纪律：这些是**推送**，不是谁在等它。塞进
+     * [pending] 会让它一直涨到下一次有人来取 —— 而文件会话里几乎没人取。
+     */
+    @Volatile
+    var onFileMessage: ((FileInbound) -> Unit)? = null
+
     /** 分流一条完整帧：媒体包喂重组器，JSON 进 pending。 */
     private fun dispatchFrame(frame: ByteArray) {
         framesReceived++
@@ -301,6 +326,15 @@ class SessionClient(
             // 与 stats 同一条纪律：ack 是**推送**，不是谁在等它。塞进 pending 会让它
             // 一直涨到下一场比赛没人来取。
             if (consumeViewportAckIfAny(text)) return
+            // 文件族同理，但更不能进 pending：一次 100 MB 的传输是几千条消息，
+            // 而文件会话里没有人调 readEcho —— 那个队列会一路涨到会话结束。
+            if (text.contains("\"transfer_id\"")) {
+                val file = FileMsg.parse(text)
+                if (file != null) {
+                    onFileMessage?.invoke(file)
+                    return
+                }
+            }
             pending.add(text)
         }
     }
@@ -680,9 +714,40 @@ class SessionClient(
                 "写线程=${writer?.name ?: "未启动"} 调用栈=$where"
         }
         val out = output ?: throw IOException("输入通道未连接")
-        out.write(Framing.appendFrame(payload))
+        val framed = Framing.appendFrame(payload)
+        out.write(framed)
         out.flush()
+        trackLinkRate(framed.size)
     }
+
+    /**
+     * 发送口速率估计（字节/秒），按 250ms 的滑窗刷新。
+     *
+     * 存在的理由只有一个：文件块的大小要跟着带宽变。固定 64 KB 的块在 24 KB/s 的链路上
+     * 要占住发送口 2.7 秒，输入在这段时间里一条都出不去 —— 让路粒度必须以**时间**为单位，
+     * 而时间只能由实测速率折算出来。窗口取 250ms：比一次 RTT 大一个量级，抖动不至于把
+     * 块切到最小。
+     */
+    private fun trackLinkRate(framedBytes: Int) {
+        val now = SystemClock.elapsedRealtime()
+        if (rateWindowStartMs == 0L) {
+            rateWindowStartMs = now
+            rateWindowBytes = 0L
+            return
+        }
+        rateWindowBytes += framedBytes.toLong()
+        val span = now - rateWindowStartMs
+        if (span < RATE_WINDOW_MS) return
+        if (span > 0L) rateBytesPerSecond = rateWindowBytes * 1000L / span
+        rateWindowStartMs = now
+        rateWindowBytes = 0L
+    }
+
+    private var rateWindowStartMs: Long = 0L
+    private var rateWindowBytes: Long = 0L
+
+    @Volatile
+    private var rateBytesPerSecond: Long = 0L
 
     /**
      * 入队一条帧；**调用方可以是任意线程**，包括 UI 线程。
@@ -713,32 +778,70 @@ class SessionClient(
      * @return true = 已入队；false = 输入帧被丢弃（队列满或链路已死）。控制帧要么入队，
      *   要么抛 `IOException`，不存在"悄悄没了"。
      */
-    private fun enqueue(payload: ByteArray, control: Boolean, label: String): Boolean {
+    private fun enqueue(payload: ByteArray, control: Boolean, label: String): Boolean =
+        enqueueFrame(payload, if (control) FrameClass.CONTROL else FrameClass.INPUT, label)
+
+    /**
+     * 文件块/结束包入队：**大宗类别**，队列满即拒收（返回 false），由发送端下一拍重试。
+     *
+     * 为什么不抛异常、也不等：这两种做法的代价都落在会话循环上，而文件传输是唯一
+     * "可以晚一点"的流量。拒收 + 重试让背压回到发送端自己的节拍里，输入与视频完全不受影响。
+     */
+    internal fun queueFileFrame(json: String): Boolean =
+        enqueueFrame(json.toByteArray(StandardCharsets.UTF_8), FrameClass.BULK, "file")
+
+    /**
+     * 文件族的可靠帧（offer / reject / cancel）：丢了就没有第二次，按控制帧走。
+     *
+     * @throws IOException 会话已关闭或写通道已断开。
+     */
+    @Throws(IOException::class)
+    internal fun sendFileControl(json: String) {
+        enqueueFrame(json.toByteArray(StandardCharsets.UTF_8), FrameClass.CONTROL, "file:control")
+    }
+
+    /** 有没有输入帧在排队（文件发送端据此让路）。 */
+    val inputFramesPending: Boolean
+        get() = writeLock.withLock { writeQueue.any { it.cls == FrameClass.INPUT } }
+
+    /** 发送口对链路速率的估计（字节/秒）：文件块大小据它折成约 50ms 的字节数。0 = 还不知道。 */
+    val linkBytesPerSecond: Long get() = rateBytesPerSecond
+
+    private fun enqueueFrame(payload: ByteArray, cls: FrameClass, label: String): Boolean {
         writeLock.lock()
         try {
             if (writerClosed || writerFailure != null) {
-                if (!control) {
-                    inputFramesDropped++
-                    return false
+                when (cls) {
+                    FrameClass.INPUT -> {
+                        inputFramesDropped++
+                        return false
+                    }
+                    // 链路已死：文件块没有任何语义，静默拒收；发送端由入站断链感知结局。
+                    FrameClass.BULK -> return false
+                    FrameClass.CONTROL -> throw IOException(if (writerClosed) {
+                        "会话已关闭，未发送 $label"
+                    } else {
+                        "会话写通道已断开（${writerFailure?.message}），未发送 $label"
+                    })
                 }
-                throw IOException(if (writerClosed) {
-                    "会话已关闭，未发送 $label"
-                } else {
-                    "会话写通道已断开（${writerFailure?.message}），未发送 $label"
-                })
             }
             ensureWriterLocked()
-            if (writeQueue.size >= WRITE_QUEUE_CAPACITY && !evictOldestInputLocked()) {
-                if (!control) {
-                    inputFramesDropped++
-                    return false
+            if (writeQueue.size >= WRITE_QUEUE_CAPACITY && !evictOldestInputLocked(cls)) {
+                when (cls) {
+                    FrameClass.INPUT -> {
+                        inputFramesDropped++
+                        return false
+                    }
+                    FrameClass.BULK -> return false
+                    FrameClass.CONTROL -> {
+                        if (!awaitQueueSpaceLocked()) {
+                            throw IOException("写队列拥塞（$WRITE_QUEUE_CAPACITY 帧全是控制帧），$label 未发送")
+                        }
+                        if (writerClosed) throw IOException("会话已关闭，未发送 $label")
+                    }
                 }
-                if (!awaitQueueSpaceLocked()) {
-                    throw IOException("写队列拥塞（$WRITE_QUEUE_CAPACITY 帧全是控制帧），$label 未发送")
-                }
-                if (writerClosed) throw IOException("会话已关闭，未发送 $label")
             }
-            writeQueue.addLast(QueuedFrame(payload, control, label))
+            writeQueue.addLast(QueuedFrame(payload, cls, label))
             frameQueued.signal()
             return true
         } finally {
@@ -804,11 +907,17 @@ class SessionClient(
         Log.w(TAG, "写线程退出：${e.javaClass.simpleName} ${e.message}")
     }
 
-    /** 队列满时挤掉最旧的一条**输入**帧；队列里全是控制帧则返回 false（控制帧不丢）。 */
-    private fun evictOldestInputLocked(): Boolean {
+    /**
+     * 队列满时挤掉最旧的一条**输入**帧；队列里全是控制帧则返回 false（控制帧不丢）。
+     *
+     * 大宗帧（[FrameClass.BULK]）**不参与**挤人：文件块把一条待发的输入挤掉，等于用
+     * "一份可以晚点的数据"推迟"用户的手指"，方向正好反了。
+     */
+    private fun evictOldestInputLocked(cls: FrameClass): Boolean {
+        if (cls == FrameClass.BULK) return false
         val it = writeQueue.iterator()
         while (it.hasNext()) {
-            if (!it.next().control) {
+            if (it.next().cls == FrameClass.INPUT) {
                 it.remove()
                 inputFramesDropped++
                 return true

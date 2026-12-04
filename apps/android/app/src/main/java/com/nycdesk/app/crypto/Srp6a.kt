@@ -159,7 +159,7 @@ class Srp6a(
         val obj = com.nycdesk.app.protocol.Json.obj(
             "version" to 2,
             "platform" to "Android",
-            "capabilities" to emptyList<String>(),
+            "capabilities" to listOf(com.nycdesk.app.protocol.FileMsg.CAP_FILE_TRANSFER),
             "device_id" to deviceId,
             "srp_client_A" to Base64.encode(pad(aPub)),
             "srp_nonce" to Base64.encode(nonce8),

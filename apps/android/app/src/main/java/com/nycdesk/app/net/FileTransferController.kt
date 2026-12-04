@@ -1,0 +1,408 @@
+package com.nycdesk.app.net
+
+import com.nycdesk.app.protocol.FileInbound
+import com.nycdesk.app.protocol.FileMsg
+import com.nycdesk.app.protocol.FileRejectReason
+import java.io.IOException
+import java.security.MessageDigest
+
+/** 传输在界面上处于哪一段。与 [FileSender.State] 分开是因为「正在算校验值」不属于协议状态。 */
+enum class TransferStage { HASHING, OFFERING, SENDING, VERIFYING, DONE, FAILED, CANCELLED }
+
+/**
+ * 界面上的一行传输。**不可变**：进度更新一律换一个新对象，UI 不会读到半个状态。
+ *
+ * [stage] 是唯一的成功判据来源：没有一条路径能在没有对端确认的情况下把它写成 [DONE]。
+ */
+data class TransferRow(
+    val id: String,
+    val name: String,
+    val totalBytes: Long,
+    val sentBytes: Long,
+    val stage: TransferStage,
+    val detail: String = "",
+    val rateBytesPerSecond: Long = 0,
+    val etaMs: Long = 0,
+) {
+    val active: Boolean
+        get() = stage == TransferStage.HASHING || stage == TransferStage.OFFERING ||
+            stage == TransferStage.SENDING || stage == TransferStage.VERIFYING
+}
+
+/** 对端发来的接收要约（file_offer，方向 host_to_client）。 */
+data class IncomingOffer(val id: String, val name: String, val size: Long)
+
+/** 面板一屏需要的东西。控制器每次变化推一份，UI 只负责画。 */
+data class FileTransferSnapshot(
+    val rows: List<TransferRow> = emptyList(),
+    val offers: List<IncomingOffer> = emptyList(),
+) {
+    val activeCount: Int get() = rows.count { it.active }
+}
+
+/**
+ * 发送侧控制器：把 [FileSender] 挂到一条自己的线程上按时拍推进，并把状态换成界面行。
+ *
+ * 为什么单独一条线程：`pump()` 里要做「读盘 + base64 + JSON 编码」，那是纯 CPU/IO，
+ * 放进会话读线程会推迟入站帧处理，放进 UI 线程就是 NYCD-100 那类
+ * `NetworkOnMainThreadException`。这条线程只碰**出站**（写队列），socket 仍然只有
+ * SessionClient 的写线程碰。
+ *
+ * 线程纪律：所有对 [FileSender] 的访问都在 [lock] 里；[onChanged] 在锁外调用，
+ * 且来自这条线程或会话读线程 —— 实现方（UI）必须自己 post 回主线程。
+ */
+class FileTransferController(
+    private val transport: FileTransport,
+    private val hasher: (FileSource) -> ByteArray = ::sha256Of,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val onChanged: (FileTransferSnapshot) -> Unit = {},
+    private val maxHistory: Int = 6,
+) {
+    private val lock = Any()
+    private val sender = FileSender(transport, clock)
+    private val history = ArrayDeque<TransferRow>()
+
+    private var pendingSource: FileSource? = null
+    private var pendingName: String = ""
+    private var hashing = false
+    private var currentName = ""
+    private var currentTotal = 0L
+    private var rateBytesPerSecond = 0L
+
+    private var lastSampleMs = 0L
+    private var lastSampleBytes = 0L
+    private var lastPublishMs = 0L
+    private var lastPublishKey = ""
+
+    @Volatile
+    private var stopped = true
+    private var worker: Thread? = null
+
+    private val offers = mutableListOf<IncomingOffer>()
+
+    /** 启动推进线程（一次一个连接一个控制器，与 SessionClient 同寿）。 */
+    fun start() {
+        if (worker != null) return
+        stopped = false
+        val thread = Thread({ pumpLoop() }, "nycdesk-file-send")
+        thread.isDaemon = true
+        worker = thread
+        thread.start()
+    }
+
+    /** 收工：取消进行中的传输（对端据此删掉 .part），停线程，关源。 */
+    fun stop() {
+        stopped = true
+        worker?.interrupt()
+        worker = null
+        synchronized(lock) {
+            if (sender.active) sender.cancel("client closed")
+            pendingSource?.closeQuietly()
+            pendingSource = null
+        }
+        publish()
+    }
+
+    /**
+     * 请求发送一份文件。**在推进线程上**算 SHA-256 并发 offer —— 调用方（UI 线程）立刻返回。
+     *
+     * 同一时刻只允许一次发送：协议的两端各有发送队列，但本端界面一次只摆一行，多份并发的
+     * 进度条只会让人分不清哪个在动。第二份请求会如实排在当前传输之后吗？——不，会被拒绝并
+     * 提示"先等当前这一份发完"，因为窗口信用是整条通道的，排队反而更慢。
+     */
+    fun send(source: FileSource): Boolean {
+        synchronized(lock) {
+            if (sender.active || pendingSource != null) {
+                source.closeQuietly()
+                return false
+            }
+            pendingSource = source
+            pendingName = source.name
+            lastSampleMs = clock()
+            lastSampleBytes = 0L
+        }
+        publish()
+        wake()
+        return true
+    }
+
+    /** 用户取消当前这一份。 */
+    fun cancel(id: String = "") {
+        synchronized(lock) {
+            if (sender.active && (id.isEmpty() || id == sender.transferId)) sender.cancel("user cancelled")
+        }
+        publish()
+        wake()
+    }
+
+    /** 会话读线程转来的文件族消息。 */
+    fun onFileInbound(message: FileInbound) {
+        if (message is FileInbound.Offer) {
+            if (message.direction != FileMsg.DIRECTION_HOST_TO_CLIENT) return
+            synchronized(lock) {
+                offers.removeAll { it.id == message.transferId }
+                offers += IncomingOffer(message.transferId, message.name, message.size)
+            }
+            publish()
+            wake()
+            return
+        }
+        synchronized(lock) { sender.onInbound(message) }
+        publish()
+        wake()
+    }
+
+    /**
+     * 对端要约的处置。
+     *
+     * 本版**没有接收实现**（下一段的事），所以「接收」在当前构建里必须如实拒绝而不是假装
+     * 接受：假装接受之后一条 chunk 都写不出去，对端会一直等 —— 而用户手里会有一个看起来
+     * 已经"接受"的记录。这里统一回 `Unsupported`，并把原因写进那一行。
+     */
+    fun decideOffer(id: String, accept: Boolean) {
+        val offer = synchronized(lock) {
+            offers.firstOrNull { it.id == id }.also { found ->
+                if (found != null) offers.removeAll { it.id == id }
+            }
+        } ?: return
+        val reason = if (accept) FileRejectReason.Unsupported else FileRejectReason.Denied
+        transport.sendControl(FileMsg.reject(offer.id, reason))
+        val detail = if (accept) {
+            "本版还没有接收功能，已如实告诉对方「不支持接收」（原因 Unsupported）；下一版接入"
+        } else {
+            "已拒绝接收（原因 Denied）"
+        }
+        addHistory(
+            TransferRow(
+                id = offer.id,
+                name = offer.name,
+                totalBytes = offer.size,
+                sentBytes = 0,
+                stage = TransferStage.CANCELLED,
+                detail = detail,
+            ),
+        )
+        publish()
+    }
+
+    fun snapshot(): FileTransferSnapshot = synchronized(lock) {
+        val rows = ArrayList<TransferRow>(history.size + 1)
+        currentRowLocked()?.let { rows += it }
+        rows += history
+        FileTransferSnapshot(rows.take(maxHistory + 1), offers.toList())
+    }
+
+    private fun pumpLoop() {
+        while (!stopped) {
+            var progressed = false
+            synchronized(lock) {
+                val pending = pendingSource
+                if (pending != null) {
+                    pendingSource = null
+                    progressed = beginLocked(pending)
+                } else if (sender.active) {
+                    progressed = sender.pump()
+                } else {
+                    sampleRateLocked()
+                }
+            }
+            publish()
+            if (retireIfFinished()) publish()
+            if (progressed) continue
+            val busy = synchronized(lock) { sender.active || pendingSource != null || hashing }
+            try {
+                Thread.sleep(if (busy) IDLE_SLEEP_MS else DEEP_IDLE_MS)
+            } catch (_: InterruptedException) {
+                if (stopped) return
+            }
+        }
+    }
+
+    /** 叫醒推进线程：新请求、入站消息、取消都要立刻生效，不该等空闲轮询周期。 */
+    private fun wake() {
+        worker?.interrupt()
+    }
+
+    /** 算校验值 → 发 offer。返回 true = 这一拍往前走了。 */
+    private fun beginLocked(source: FileSource): Boolean {
+        currentName = pendingName.ifBlank { source.name }
+        currentTotal = source.size
+        hashing = true
+        val sha = try {
+            hasher(source)
+        } catch (e: IOException) {
+            hashing = false
+            retire(TransferRow(
+                id = "",
+                name = currentName,
+                totalBytes = currentTotal,
+                sentBytes = 0,
+                stage = TransferStage.FAILED,
+                detail = FileTransferText.failure(
+                    FileSendFailure.SourceBroken(e.message ?: e.javaClass.simpleName),
+                ),
+            ))
+            source.closeQuietly()
+            return true
+        }
+        hashing = false
+        val ok = sender.offer(source, sha)
+        if (!ok) {
+            source.closeQuietly()
+            val failure = sender.failure
+            if (failure != null) {
+                retire(TransferRow(
+                    id = sender.transferId,
+                    name = currentName,
+                    totalBytes = currentTotal,
+                    sentBytes = 0,
+                    stage = TransferStage.FAILED,
+                    detail = FileTransferText.failure(failure),
+                ))
+            }
+            return true
+        }
+        return true
+    }
+
+    /** 传输结束就把这一行从「当前」搬到历史里：失败的那一行必须留在面板上，而不是消失。 */
+    private fun retireIfFinished(): Boolean {
+        var retireRow: TransferRow? = null
+        synchronized(lock) {
+            if (sender.active || history.any { it.id == sender.transferId && sender.transferId.isNotEmpty() }) {
+                return false
+            }
+            if (hashing || pendingSource != null) return false
+            val failure = sender.failure
+            val row = TransferRow(
+                id = sender.transferId,
+                name = currentName.ifBlank { sender.name },
+                totalBytes = currentTotal,
+                sentBytes = sender.sentBytes,
+                stage = when (sender.state) {
+                    FileSender.State.Done -> TransferStage.DONE
+                    FileSender.State.Cancelled -> TransferStage.CANCELLED
+                    FileSender.State.Failed -> TransferStage.FAILED
+                    else -> return false
+                },
+                detail = failure?.let { FileTransferText.failure(it) } ?: "",
+                rateBytesPerSecond = rateBytesPerSecond,
+            )
+            if (row.id.isNotEmpty()) retireRow = row
+        }
+        val retired = retireRow ?: return false
+        addHistory(retired)
+        return true
+    }
+
+    private fun retire(row: TransferRow) {
+        addHistory(row)
+    }
+
+    private fun addHistory(row: TransferRow) {
+        synchronized(lock) {
+            history.removeAll { it.id == row.id && row.id.isNotEmpty() }
+            history.addFirst(row)
+            while (history.size > maxHistory) history.removeLast()
+        }
+    }
+
+    private fun currentRowLocked(): TransferRow? {
+        if (hashing) {
+            return TransferRow(
+                id = "",
+                name = currentName.ifBlank { pendingName },
+                totalBytes = currentTotal,
+                sentBytes = 0,
+                stage = TransferStage.HASHING,
+            )
+        }
+        if (sender.transferId.isEmpty()) return null
+        if (!sender.active && history.any { it.id == sender.transferId }) return null
+        val stage = when (sender.state) {
+            FileSender.State.Offering -> TransferStage.OFFERING
+            FileSender.State.Sending ->
+                if (sender.awaitingVerify) TransferStage.VERIFYING else TransferStage.SENDING
+            FileSender.State.Done -> TransferStage.DONE
+            FileSender.State.Failed -> TransferStage.FAILED
+            FileSender.State.Cancelled -> TransferStage.CANCELLED
+            FileSender.State.Idle -> return null
+        }
+        val total = if (sender.totalBytes > 0) sender.totalBytes else currentTotal
+        val remaining = (total - sender.sentBytes).coerceAtLeast(0L)
+        return TransferRow(
+            id = sender.transferId,
+            name = currentName.ifBlank { sender.name },
+            totalBytes = total,
+            sentBytes = sender.sentBytes,
+            stage = stage,
+            detail = sender.failure?.let { FileTransferText.failure(it) } ?: "",
+            rateBytesPerSecond = rateBytesPerSecond,
+            etaMs = if (rateBytesPerSecond > 0) remaining * 1000L / rateBytesPerSecond else 0L,
+        )
+    }
+
+    /** 速率按 ~500ms 一档采样并做 0.4 的指数平滑：单块抖动不该让「剩余时间」来回跳。 */
+    private fun sampleRateLocked() {
+        val now = clock()
+        val bytes = sender.sentBytes
+        val elapsed = now - lastSampleMs
+        if (elapsed < RATE_SAMPLE_MS) return
+        val delta = (bytes - lastSampleBytes).coerceAtLeast(0L)
+        val instant = delta * 1000L / elapsed
+        rateBytesPerSecond = if (rateBytesPerSecond <= 0L) {
+            instant
+        } else {
+            (rateBytesPerSecond * 6L + instant * 4L) / 10L
+        }
+        lastSampleMs = now
+        lastSampleBytes = bytes
+    }
+
+    /**
+     * 推一份快照给 UI。
+     *
+     * 节奏卡在 ~150ms：传输中每拍都在变，而 250 次/秒的界面重建既没有信息量，又会跟
+     * 视频解码抢主线程。阶段变化（含对端要约）**立刻**推，不受这个节奏限制 ——
+     * "对方想发文件"晚 150ms 才出现，用户会觉得点了没反应。
+     */
+    private fun publish() {
+        val snap = snapshot()
+        val now = clock()
+        val key = snap.rows.joinToString("|") { "${it.id}:${it.stage}" } + "#" + snap.offers.size
+        if (key == lastPublishKey && now - lastPublishMs < PUBLISH_INTERVAL_MS) return
+        lastPublishKey = key
+        lastPublishMs = now
+        onChanged(snap)
+    }
+
+    companion object {
+        /** 窗口耗尽时的空转间隔：1ms 在 Windows 上实为 15.6ms，4ms 留一点余量给对端的信用包。 */
+        const val IDLE_SLEEP_MS: Long = 4L
+
+        /** 速率采样窗口。 */
+        const val RATE_SAMPLE_MS: Long = 500L
+
+        /** 没有传输在跑时的轮询周期：醒着只为接住下一次 send() 的叫醒。 */
+        const val DEEP_IDLE_MS: Long = 100L
+
+        /** 进度推送的最小间隔（阶段变化不受它限制）。 */
+        const val PUBLISH_INTERVAL_MS: Long = 150L
+
+        /** 整文件 SHA-256：按 1 MB 顺序读，读不满（文件被截短）如实抛错。 */
+        fun sha256Of(source: FileSource): ByteArray {
+            val digest = MessageDigest.getInstance("SHA-256")
+            var offset = 0L
+            while (offset < source.size) {
+                val want = minOf(HASH_READ_BYTES.toLong(), source.size - offset).toInt()
+                val chunk = source.read(offset, want)
+                if (chunk.isEmpty()) throw IOException("计算校验值时读取失败 @$offset")
+                digest.update(chunk)
+                offset += chunk.size
+            }
+            return digest.digest()
+        }
+
+        private const val HASH_READ_BYTES = 1024 * 1024
+    }
+}

@@ -3,6 +3,7 @@ package com.nycdesk.app
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -62,7 +63,14 @@ import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.media.VideoSize
+import com.nycdesk.app.net.ContentFileSource
 import com.nycdesk.app.net.DevTrust
+import com.nycdesk.app.net.FileTransferController
+import com.nycdesk.app.net.FileTransferSnapshot
+import com.nycdesk.app.net.FileTransferText
+import com.nycdesk.app.net.SessionFileTransport
+import com.nycdesk.app.net.TransferRow
+import com.nycdesk.app.net.TransferStage
 import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
 import com.nycdesk.app.net.ConnectCode
@@ -106,6 +114,7 @@ import com.nycdesk.app.view.MousePanelView
 import com.nycdesk.app.view.InputPadView
 import com.nycdesk.app.view.PARTIAL_HEADER
 import com.nycdesk.app.view.RemoteViewport
+import com.nycdesk.app.view.ResidentBarLayout
 import com.nycdesk.app.view.LinkRate
 import com.nycdesk.app.view.SessionInfoState
 import com.nycdesk.app.view.SessionInfoText
@@ -247,6 +256,24 @@ class MainActivity : Activity() {
     private var infoDragging = false
     private val infoRate = LinkRate()
     private val infoTicker = Handler(Looper.getMainLooper())
+
+    // 文件传输面板（NYCD-141）：一块独立浮动窗口，入口与键盘输入/信息同在那条常驻条上。
+    // 入口必须**一级可见** —— 用户 2026-12-04 的要求原话是「不许藏在菜单里」。
+    private var filePanel: LinearLayout? = null
+    private var fileBody: LinearLayout? = null
+    private var fileRowsContainer: LinearLayout? = null
+    private var fileOffersContainer: LinearLayout? = null
+    private var fileEmptyHint: TextView? = null
+    private var fileToggle: TextView? = null
+    private var fileAnchor = ToolbarAnchor(FILE_DEFAULT_X, FILE_DEFAULT_Y, collapsed = false)
+    private var fileWidth = 0
+    private var fileHeight = 0
+    private var fileDragging = false
+    private var fileTransfer: FileTransferController? = null
+    private var fileSnapshot = FileTransferSnapshot()
+    /// SAF 选文件后的打开 + 建源在后台线程做：`openFileDescriptor` 是 I/O，主线程碰它就是
+    /// 一次 StrictMode 违规（NYCD-100 的同一类病）。
+    private val fileIo: ExecutorService = Executors.newSingleThreadExecutor()
     // 被控端设备 id（短指纹显示用）：扫码/配对回包里拿到，断开就清。
     private var peerDeviceId: String? = null
     // COL-86：「发出过 down、还没 up」的远端按键账本。任何中断都靠它判断要不要清空远端。
@@ -1303,7 +1330,9 @@ class MainActivity : Activity() {
      * 下面的 [floatingView] / [floatingAnchor] 等访问器把所有分支集中在一处，
      * 拖动实现本身不必知道自己在拖谁。
      */
-    private enum class FloatingTarget { TOOLBAR, MOUSE_PANEL, CONTROL_PANEL, INFO_PANEL, KEYBOARD_DOCK }
+    private enum class FloatingTarget {
+        TOOLBAR, MOUSE_PANEL, CONTROL_PANEL, INFO_PANEL, KEYBOARD_DOCK, FILE_PANEL
+    }
 
     private fun floatingView(target: FloatingTarget): View? = when (target) {
         FloatingTarget.TOOLBAR -> if (::toolbar.isInitialized) toolbar else null
@@ -1311,6 +1340,7 @@ class MainActivity : Activity() {
         FloatingTarget.CONTROL_PANEL -> if (::controlSheet.isInitialized) controlSheet else null
         FloatingTarget.INFO_PANEL -> infoPanel
         FloatingTarget.KEYBOARD_DOCK -> keyboardDock
+        FloatingTarget.FILE_PANEL -> filePanel
     }
 
     private fun floatingAnchor(target: FloatingTarget): ToolbarAnchor = when (target) {
@@ -1319,6 +1349,7 @@ class MainActivity : Activity() {
         FloatingTarget.CONTROL_PANEL -> controlAnchor
         FloatingTarget.INFO_PANEL -> infoAnchor
         FloatingTarget.KEYBOARD_DOCK -> keyboardAnchor
+        FloatingTarget.FILE_PANEL -> fileAnchor
     }
 
     private fun setFloatingAnchor(target: FloatingTarget, anchor: ToolbarAnchor) {
@@ -1328,6 +1359,7 @@ class MainActivity : Activity() {
             FloatingTarget.CONTROL_PANEL -> controlAnchor = anchor
             FloatingTarget.INFO_PANEL -> infoAnchor = anchor
             FloatingTarget.KEYBOARD_DOCK -> keyboardAnchor = anchor
+            FloatingTarget.FILE_PANEL -> fileAnchor = anchor
         }
     }
 
@@ -1338,6 +1370,7 @@ class MainActivity : Activity() {
             FloatingTarget.CONTROL_PANEL -> persistControlAnchor()
             FloatingTarget.INFO_PANEL -> persistInfoAnchor()
             FloatingTarget.KEYBOARD_DOCK -> persistKeyboardAnchor()
+            FloatingTarget.FILE_PANEL -> persistFileAnchor()
         }
     }
 
@@ -1348,6 +1381,7 @@ class MainActivity : Activity() {
             FloatingTarget.CONTROL_PANEL -> placeControlPanel()
             FloatingTarget.INFO_PANEL -> placeInfoPanel()
             FloatingTarget.KEYBOARD_DOCK -> placeKeyboardDock()
+            FloatingTarget.FILE_PANEL -> placeFilePanel()
         }
     }
 
@@ -1357,6 +1391,7 @@ class MainActivity : Activity() {
         FloatingTarget.CONTROL_PANEL -> controlWidth to controlHeight
         FloatingTarget.INFO_PANEL -> infoWidth to infoHeight
         FloatingTarget.KEYBOARD_DOCK -> keyboardWidth to keyboardHeight
+        FloatingTarget.FILE_PANEL -> fileWidth to fileHeight
     }
 
     /** 量一次「上一帧真实尺寸」：0 尺寸（转屏瞬时）不覆盖已有值，否则会算出屏外位置。 */
@@ -1391,6 +1426,13 @@ class MainActivity : Activity() {
                     keyboardHeight = dock.height
                 }
             }
+            FloatingTarget.FILE_PANEL -> {
+                val panel = filePanel ?: return
+                if (panel.width > 0 && panel.height > 0) {
+                    fileWidth = panel.width
+                    fileHeight = panel.height
+                }
+            }
         }
     }
 
@@ -1401,6 +1443,7 @@ class MainActivity : Activity() {
             FloatingTarget.CONTROL_PANEL -> controlDragging = dragging
             FloatingTarget.INFO_PANEL -> infoDragging = dragging
             FloatingTarget.KEYBOARD_DOCK -> keyboardDragging = dragging
+            FloatingTarget.FILE_PANEL -> fileDragging = dragging
         }
     }
 
@@ -1687,20 +1730,24 @@ class MainActivity : Activity() {
 
         val chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(wrap, dp(KeyboardDockLayout.ROW_HEIGHT_DP))
+            layoutParams = LinearLayout.LayoutParams(wrap, dp(ResidentBarLayout.ENTRY_HEIGHT_DP))
         }
-        // 键盘入口：一次点击就进「能打字」的状态（见 [setKeyboardOpen]）。文案自己说明点它会怎样。
-        val keyboardChip = barButton(KeyboardDockLayout.OPEN_LABEL) { toggleKeyboardInput() }.apply {
-            contentDescription = "键盘输入：点一下直接弹出输入法；再点「收起键盘」清焦点并收起输入法"
+        // 入口的顺序与内容由 [ResidentBarLayout.entries] 一处决定：宽度与"不重叠"的判据在
+        // 那边有单测，界面如果另写一套顺序，单测验的就不是用户看到的那一行了。
+        for (entry in ResidentBarLayout.entries(
+            keyboardLabel = KeyboardDockLayout.OPEN_LABEL,
+            infoLabel = INFO_TOGGLE_LABEL,
+            fileLabel = FileTransferText.entryLabel(0),
+        )) {
+            val chip = barButton(entry.label) { onResidentEntryTapped(entry.id) }.apply {
+                contentDescription = residentEntryDescription(entry.id)
+            }
+            chipRow.addView(chip)
+            when (entry.id) {
+                ResidentBarLayout.ENTRY_KEYBOARD -> keyboardToggle = chip
+                ResidentBarLayout.ENTRY_FILE -> fileToggle = chip
+            }
         }
-        keyboardToggle = keyboardChip
-        chipRow.addView(keyboardChip)
-
-        // 信息面板的入口也挪到外边：它原先在工具条的主条上，工具条一最小化就跟着没了。
-        // 与键盘入口同一条常驻条，两样都活得比「最小化」久。
-        chipRow.addView(barButton(INFO_TOGGLE_LABEL) { toggleInfoPanel() }.apply {
-            contentDescription = "信息面板：画面 / 链路 / 丢弃 / 目标屏 / 被控端"
-        })
         dock.addView(chipRow)
 
         keyboardDock = dock
@@ -1708,6 +1755,30 @@ class MainActivity : Activity() {
         dock.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeKeyboardDock() }
         dock.post { placeKeyboardDock() }
         return dock
+    }
+
+    /**
+     * 常驻入口被点：三个入口各自一件事，点一次就到位。
+     *
+     * 为什么要有这道分发而不是每枚按钮各绑一个 lambda：入口集合由 [ResidentBarLayout]
+     * 决定（顺序与宽度有单测），按下之后的行为必须与之一一对应；漏绑一枚的表现是
+     * "按钮在、点了没反应"，而这恰恰是最难在真机上归因的一种。
+     */
+    private fun onResidentEntryTapped(id: String) {
+        when (id) {
+            ResidentBarLayout.ENTRY_KEYBOARD -> toggleKeyboardInput()
+            ResidentBarLayout.ENTRY_INFO -> toggleInfoPanel()
+            ResidentBarLayout.ENTRY_FILE -> toggleFilePanel()
+        }
+    }
+
+    /** 读屏软件与自动化用的稳定描述：每枚入口一句，不靠类型或位置猜。 */
+    private fun residentEntryDescription(id: String): String = when (id) {
+        ResidentBarLayout.ENTRY_KEYBOARD ->
+            "键盘输入：点一下直接弹出输入法；再点「收起键盘」清焦点并收起输入法"
+        ResidentBarLayout.ENTRY_INFO -> "信息面板：画面 / 链路 / 丢弃 / 目标屏 / 被控端"
+        ResidentBarLayout.ENTRY_FILE -> "文件：发送文件 / 正在传输 / 接收要约（点一次就打开面板）"
+        else -> ""
     }
 
     /**
@@ -1928,6 +1999,287 @@ class MainActivity : Activity() {
 
     private fun stopInfoTicker() {
         infoTicker.removeCallbacks(infoTickTask)
+    }
+
+    // ---------- 文件传输面板（NYCD-141）：入口 / 选文件 / 进度 / 结局 ----------
+
+    /**
+     * 文件面板开合。
+     *
+     * 入口在**常驻条**上（与「⌨ 键盘输入」「信息」同一条，见 [buildKeyboardDock]），
+     * 点一次就到这里 —— 没有「先展开面板、再找一行、再点一个小图标」那一串。理由与
+     * NYCD-126 的键盘入口同源：折叠的目的是让出画面，不是把功能藏起来。
+     */
+    private fun setFilePanelOpen(open: Boolean) {
+        val panel = filePanel ?: return
+        panel.visibility = if (open) View.VISIBLE else View.GONE
+        if (open) {
+            renderFileSnapshot(fileSnapshot)
+            panel.post { placeFilePanel() }
+        }
+        Log.i("NYCDESK", "file_panel=" + open)
+    }
+
+    private fun toggleFilePanel() {
+        setFilePanelOpen(filePanel?.visibility != View.VISIBLE)
+    }
+
+    private fun persistFileAnchor() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_FILE_PANEL_ANCHOR, fileAnchor.encode())
+            .apply()
+    }
+
+    private fun loadFileAnchor(): ToolbarAnchor {
+        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_FILE_PANEL_ANCHOR, null)
+        return if (raw.isNullOrBlank()) fileAnchor else ToolbarAnchor.decode(raw)
+    }
+
+    private fun placeFilePanel() {
+        val panel = filePanel ?: return
+        if (!::stage.isInitialized || fileDragging) return
+        if (panel.width > 0 && panel.height > 0) {
+            fileWidth = panel.width
+            fileHeight = panel.height
+        }
+        if (fileWidth <= 0 || fileHeight <= 0) return
+        if (stage.width <= 0 || stage.height <= 0) return
+        val pos = FloatingToolbar.place(
+            fileAnchor, fileWidth, fileHeight,
+            stage.width, stage.height, dp(TOOLBAR_MARGIN_DP),
+        )
+        val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
+        lp.leftMargin = pos.left
+        lp.topMargin = pos.top
+        panel.layoutParams = lp
+        Log.i(
+            "NYCDESK",
+            "file_panel_rect=" + pos.left + "," + pos.top + "," + fileWidth + "x" + fileHeight +
+                " anchor=" + fileAnchor.xFraction + "," + fileAnchor.yFraction,
+        )
+    }
+
+    /**
+     * 让系统文件选择器出马（SAF `ACTION_OPEN_DOCUMENT`）。
+     *
+     * 为什么不用 `GET_CONTENT`：`OPEN_DOCUMENT` 给的是**长期可读的 content URI** 与真实
+     * 大小，而这份文件可能要读好几分钟；`GET_CONTENT` 的实现方可能给一个一次性临时副本，
+     * 传一半就没了。类型用通配（任意文件）：传文件就是"任意文件"，不该只让用户挑图片。
+     */
+    private fun pickFileForSend() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try {
+            startActivityForResult(intent, REQ_PICK_FILE)
+        } catch (e: Exception) {
+            Toast.makeText(this, "打不开系统文件选择器：${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PICK_FILE) return
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return
+        startFileSend(uri)
+    }
+
+    /**
+     * 开始发送一个 SAF 文件。打开 fd 是 I/O，放后台线程；主线程只负责把面板摆出来 ——
+     * 用户点了「发送文件」，最迟一次点击内就该看到东西。
+     */
+    private fun startFileSend(uri: android.net.Uri) {
+        val controller = fileTransfer
+        if (controller == null) {
+            Toast.makeText(this, "当前没有会话，无法发送文件", Toast.LENGTH_SHORT).show()
+            return
+        }
+        setFilePanelOpen(true)
+        fileIo.execute {
+            val source = try {
+                ContentFileSource.open(contentResolver, uri)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "读不了这个文件：${e.message ?: e.javaClass.simpleName}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return@execute
+            }
+            if (!controller.send(source)) {
+                runOnUiThread {
+                    Toast.makeText(this, "还有一份文件在传，等它结束再发下一份", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    /** 把控制器的最新快照画成面板内容；入口按钮上的字也在这里跟着状态走。 */
+    private fun renderFileSnapshot(snapshot: FileTransferSnapshot) {
+        fileSnapshot = snapshot
+        fileToggle?.text = FileTransferText.entryLabel(snapshot.activeCount)
+        val rows = fileRowsContainer
+        val offers = fileOffersContainer
+        if (rows == null || offers == null) return
+        rows.removeAllViews()
+        for (row in snapshot.rows) rows.addView(fileRowView(row))
+        offers.removeAllViews()
+        for (offer in snapshot.offers) offers.addView(fileOfferView(offer))
+        fileEmptyHint?.visibility =
+            if (snapshot.rows.isEmpty() && snapshot.offers.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    /** 一行传输：文件名 / 进度 / 状态 / 取消。**失败的那一行留在面板上**，不静默消失。 */
+    private fun fileRowView(row: TransferRow): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        column.addView(TextView(this).apply {
+            text = row.name
+            textSize = 13f
+            setTextColor(Color.parseColor("#E6EDF3"))
+            isSingleLine = true
+        })
+        column.addView(TextView(this).apply {
+            text = FileTransferText.progress(
+                row.sentBytes, row.totalBytes, row.rateBytesPerSecond, row.etaMs,
+            )
+            textSize = 11f
+            setTextColor(Color.parseColor("#8B949E"))
+        })
+        column.addView(TextView(this).apply {
+            text = FileTransferText.status(row)
+            textSize = 11f
+            // 失败/被拒是红，成功是绿，进行中是蓝：三种结局在面板上一眼分得开。
+            setTextColor(
+                Color.parseColor(
+                    when (row.stage) {
+                        TransferStage.FAILED -> "#F85149"
+                        TransferStage.CANCELLED -> "#D29922"
+                        TransferStage.DONE -> "#3FB950"
+                        else -> "#58A6FF"
+                    },
+                ),
+            )
+        })
+        if (row.active && row.stage != TransferStage.HASHING) {
+            column.addView(barButton("取消发送") { fileTransfer?.cancel(row.id) }.apply {
+                contentDescription = "取消发送 " + row.name
+            })
+        }
+        return column
+    }
+
+    /**
+     * 一条接收要约：文件名与大小摆在按钮旁边，两个显式按钮。
+     *
+     * 「接收」在本版**如实回 Unsupported**：接收端的落盘实现是下一段的事，假装接受会让
+     * 对端一直等一个永远不来的 chunk。按钮留着是因为面板结构这一轮就要定型，而
+     * "按下去会怎样"必须写在按钮旁边。
+     */
+    private fun fileOfferView(offer: com.nycdesk.app.net.IncomingOffer): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        column.addView(TextView(this).apply {
+            text = FileTransferText.offer(offer.name, offer.size)
+            textSize = 12f
+            setTextColor(Color.parseColor("#E6EDF3"))
+        })
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        row.addView(barButton("接收") { fileTransfer?.decideOffer(offer.id, accept = true) }.apply {
+            contentDescription = "接收 " + offer.name + "（本版暂不支持，会如实拒绝并说明原因）"
+        }, LinearLayout.LayoutParams(0, dp(TOOLBAR_BUTTON_DP), 1f))
+        row.addView(barButton("拒绝") { fileTransfer?.decideOffer(offer.id, accept = false) }.apply {
+            contentDescription = "拒绝 " + offer.name + "（把原因回给对端）"
+        }, LinearLayout.LayoutParams(0, dp(TOOLBAR_BUTTON_DP), 1f))
+        column.addView(row)
+        column.addView(TextView(this).apply {
+            text = "接收需要下一版（本版只有发送）；点「接收」会如实告诉对方本机暂不支持"
+            textSize = 10f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(2), 0, 0)
+        })
+        return column
+    }
+
+    /**
+     * 建文件面板：标题栏（抓手 / 标题 / 关闭）+ 发送按钮 + 接收要约区 + 传输列表。
+     *
+     * 与信息面板同一套浮动机制（归一化锚点 + 夹取 + 吸边），因为它同样要能挪开让出画面。
+     */
+    private fun buildFilePanel(): LinearLayout {
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        val window = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#F0161B22"))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(dp(FILE_PANEL_WIDTH_DP), wrap).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            contentDescription = "文件面板（发送文件 / 正在传输 / 接收要约）"
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), 0)
+        }
+        header.addView(TextView(this).apply {
+            text = TOOLBAR_GRIP
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#C9D1D9"))
+            layoutParams = LinearLayout.LayoutParams(dp(TOOLBAR_GRIP_DP), dp(TOOLBAR_BUTTON_DP))
+            contentDescription = "文件面板拖动抓手"
+        })
+        header.addView(TextView(this).apply {
+            text = "文件"
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(dp(6), 0, dp(6), 0)
+            layoutParams = LinearLayout.LayoutParams(0, wrap, 1f)
+        })
+        header.addView(barButton("✕") { setFilePanelOpen(false) }.apply {
+            contentDescription = "关闭文件面板"
+        })
+        window.addView(header)
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(10))
+        }
+        body.addView(Button(this).apply {
+            text = "发送文件…"
+            isAllCaps = false
+            textSize = 14f
+            contentDescription = "发送文件：打开系统文件选择器"
+            setOnClickListener { pickFileForSend() }
+        })
+        fileEmptyHint = TextView(this).apply {
+            text = "还没有传输。点上面的「发送文件…」选一份文件，发给对面的电脑。"
+            textSize = 11f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, dp(8), 0, 0)
+        }
+        body.addView(fileEmptyHint)
+        fileOffersContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(fileOffersContainer)
+        fileRowsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(fileRowsContainer)
+        window.addView(body)
+        fileBody = body
+        filePanel = window
+        return window
     }
 
     /** 把当前会话的真实数字拼进面板。所有字段都取自会话对象，不猜、不留上一次的值。 */
@@ -2190,6 +2542,7 @@ class MainActivity : Activity() {
             // 面板与工具条同一套归一化位置：转屏/换尺寸都要按新行程重新夹一次，否则会跑到屏外。
             placeMousePanel()
             placeKeyboardDock()
+            placeFilePanel()
             // 转屏/分屏之后「可视区」变了：不上报，被控端会继续按旧窗口裁剪，
             // 表现为"转屏后画面还是竖屏那块、旁边空一条"。
             requestViewportReport()
@@ -2766,6 +3119,13 @@ class MainActivity : Activity() {
         // 常驻入口条（键盘输入 / 信息面板）：加在**所有浮动件之后**，所以它永远是浮在
         // 工具条与各面板上面那一块 —— 「常驻入口」如果会被面板压住，就不叫常驻了。
         // 它也**不跟着任何折叠态走**：工具条最小化、面板全关，这两枚入口都还在原位。
+        val fileWindow = buildFilePanel()
+        fileAnchor = loadFileAnchor()
+        installFloatingDrag(fileWindow, FloatingTarget.FILE_PANEL)
+        fileWindow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeFilePanel() }
+        fileWindow.post { placeFilePanel() }
+        stage.addView(fileWindow)
+
         keyboardAnchor = loadKeyboardAnchor()
         stage.addView(buildKeyboardDock())
 
@@ -3492,6 +3852,15 @@ class MainActivity : Activity() {
 
         // 信息面板默认落在**左上**（x=0.24、y=0.30）：右下是工具条、右上是控制面板，
         // 三块浮动件一进会话不会叠在一起。默认关：用户不打开就不占画面。
+        /** 文件面板：默认落在左下方 —— 四块浮动件（信息/控制/鼠标/工具条）与键盘入口都在别处。 */
+        const val KEY_FILE_PANEL_ANCHOR = "file_panel_anchor"
+        const val FILE_DEFAULT_X = 0.20
+        const val FILE_DEFAULT_Y = 0.72
+        const val FILE_PANEL_WIDTH_DP = 280
+
+        /** SAF 选文件的活动结果码（只在本 Activity 内用，取一个不会与系统请求撞的值）。 */
+        const val REQ_PICK_FILE = 0x4A21
+
         const val INFO_DEFAULT_X = 0.24
         const val INFO_DEFAULT_Y = 0.30
         const val INFO_PANEL_WIDTH_DP = 260
@@ -4194,6 +4563,7 @@ class MainActivity : Activity() {
                     signaling = sigRef
                     session = sessionRef
                     echoThread = echo
+                    attachFileTransfer(sessionRef)
                     enterRealSession(host, port, sigRef, ping, lookup, candidate)
                 }
             } catch (e: Exception) {
@@ -4329,6 +4699,24 @@ class MainActivity : Activity() {
         sessionTransportLabel = opened.label
         sessionRouteKind = opened.route
         return opened.client
+    }
+
+    /**
+     * 把文件传输挂到这一次会话上：入站消息走读线程回调，出站走 [SessionFileTransport]。
+     *
+     * 为什么每条会话重建一个控制器：写队列属于 SessionClient（一个连接一个实例），
+     * 复用一个控制器会让上一场的进度条接着下一场跑。
+     */
+    private fun attachFileTransfer(client: SessionClient) {
+        fileTransfer?.stop()
+        val controller = FileTransferController(
+            transport = SessionFileTransport(client),
+            onChanged = { snapshot -> runOnUiThread { renderFileSnapshot(snapshot) } },
+        )
+        client.onFileMessage = { message -> controller.onFileInbound(message) }
+        controller.start()
+        fileTransfer = controller
+        renderFileSnapshot(FileTransferSnapshot())
     }
 
     private fun enterRealSession(
@@ -5611,6 +5999,9 @@ class MainActivity : Activity() {
         // 会话没了，占位读数也就没有刷新对象：节拍必须停，否则每秒空转一次。
         videoDiagHandler.removeCallbacks(videoDiagTick)
         decoderErrorText = null
+        // 文件传输与会话同寿：断开时取消进行中的那份（对端据此删掉 .part），再停推进线程。
+        fileTransfer?.stop()
+        fileTransfer = null
         echoThread?.interrupt()
         session?.close()
         signaling?.close()
