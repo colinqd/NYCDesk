@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "7d96699d54cb4cca",
-          "value": 15536,
-          "why": "NYCD-127 设置页简化（删 pin 编辑与冗余项、抽测试搭台）合并后 dup 基线按实测刷新"
+          "digest": "5e301268b40c2931",
+          "value": 15567,
+          "why": "NYCD-128 地板重算 + 发送端码率预算（新增 bitrate_budget 套件）合并后 dup 基线按实测刷新"
         },
         "abs_headroom": {
-          "digest": "61182f39851829ca",
-          "value": 730,
-          "why": "NYCD-127 设置页简化（删 pin 编辑与冗余项、抽测试搭台）合并后 dup 基线按实测刷新"
+          "digest": "b967fb22d506bda1",
+          "value": 759,
+          "why": "NYCD-128 地板重算 + 发送端码率预算（新增 bitrate_budget 套件）合并后 dup 基线按实测刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "4af95edfc55e0c4a",
-          "value": 14806,
-          "why": "NYCD-127 设置页简化（删 pin 编辑与冗余项、抽测试搭台）合并后 dup 基线按实测刷新"
+          "digest": "19dd924fa9064e12",
+          "value": 14808,
+          "why": "NYCD-128 地板重算 + 发送端码率预算（新增 bitrate_budget 套件）合并后 dup 基线按实测刷新"
         },
         "files": {
-          "digest": "8b7fb6aee1c63e17",
-          "value": 693,
-          "why": "NYCD-127 设置页简化（删 pin 编辑与冗余项、抽测试搭台）合并后 dup 基线按实测刷新"
+          "digest": "677fe64a8ea7e98a",
+          "value": 696,
+          "why": "NYCD-128 地板重算 + 发送端码率预算（新增 bitrate_budget 套件）合并后 dup 基线按实测刷新"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "9cc9636b09cd5624",
-          "value": "dd39258a743601a2a63f9deac40f305457905726f95a6c430f446a4689ecb5ff",
-          "why": "NYCD-127 设置页简化（删 pin 编辑与冗余项、抽测试搭台）合并后 dup 基线按实测刷新"
+          "digest": "d4997e4c4648e6df",
+          "value": "904fbcae95034b9a8e236e9c9809dce55f5d283977597b6aafc8054bd17fce9d",
+          "why": "NYCD-128 地板重算 + 发送端码率预算（新增 bitrate_budget 套件）合并后 dup 基线按实测刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a4d6629d912e4ccb",
-          "value": 1035736,
-          "why": "NYCD-127 设置页简化（删 pin 编辑与冗余项、抽测试搭台）合并后 dup 基线按实测刷新"
+          "digest": "a8a6509c0c40a971",
+          "value": 1037803,
+          "why": "NYCD-128 地板重算 + 发送端码率预算（新增 bitrate_budget 套件）合并后 dup 基线按实测刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
