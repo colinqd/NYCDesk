@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "d7dbdb3949ce15ea",
-          "value": 15584,
-          "why": "NYCD-130 合入（WSLg 诊断行 + 文档口径）后重签 lock"
+          "digest": "e98a237fdc1bc286",
+          "value": 15625,
+          "why": "NYCD-133 全黑帧判据（新增 host_black_frame）合并后 dup 基线按实测刷新"
         },
         "abs_headroom": {
-          "digest": "8ef532f440c91b5d",
-          "value": 674,
-          "why": "NYCD-130 合入（WSLg 诊断行 + 文档口径）后重签 lock"
+          "digest": "162753c27c8b3297",
+          "value": 686,
+          "why": "NYCD-133 全黑帧判据（新增 host_black_frame）合并后 dup 基线按实测刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "a0082f39b13a6246",
-          "value": 14910,
-          "why": "NYCD-129 视频走发送队列视频道 + 积压证据改在途毫秒（新增 message_sink）合并后 dup 基线按实测刷新"
+          "digest": "2b8297bc9de9c76f",
+          "value": 14939,
+          "why": "NYCD-133 全黑帧判据（新增 host_black_frame）合并后 dup 基线按实测刷新"
         },
         "files": {
-          "digest": "677fe64a8ea7e98a",
-          "value": 696,
-          "why": "NYCD-128 地板重算 + 发送端码率预算（新增 bitrate_budget 套件）合并后 dup 基线按实测刷新"
+          "digest": "c9a5da075f9e5c3e",
+          "value": 699,
+          "why": "NYCD-133 全黑帧判据（新增 host_black_frame）合并后 dup 基线按实测刷新"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "ec0e267899592fb9",
-          "value": "287fbb9e841a6753680052954929aa39d188ca3576b1d53f6867a204903c33dc",
-          "why": "NYCD-130 合入（WSLg 诊断行 + 文档口径）后重签 lock"
+          "digest": "d3215449b693872c",
+          "value": "c0739e081dac35091668f145436e810e1c0c74eb8ef48b0ce9831793d20d9c2e",
+          "why": "NYCD-133 全黑帧判据（新增 host_black_frame）合并后 dup 基线按实测刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "0bc70fbce1a5877b",
-          "value": 1038916,
-          "why": "NYCD-130 合入（WSLg 诊断行 + 文档口径）后重签 lock"
+          "digest": "a29a249cc2b76b8f",
+          "value": 1041646,
+          "why": "NYCD-133 全黑帧判据（新增 host_black_frame）合并后 dup 基线按实测刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
