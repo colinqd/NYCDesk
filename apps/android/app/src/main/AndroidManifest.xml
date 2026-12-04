@@ -14,7 +14,18 @@
     <!-- 拒绝通知不等于不能开会话：服务照常保活，只是通知不显示（保活强度低一档）。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- allowBackup=false + dataExtractionRules 一起把「设备本地状态」钉在这台手机上：
+         应用私有数据里装的是「连哪台、信哪张证书」（files/endpoint.json 与 last-good 副本、
+         用户地址、会话 pin、服务器列表、TOFU 记录），换一台手机这些值一条都不成立。
+         缺这一条时 Android 会按包名把它们搬到新机（云备份 + 设备间迁移），新机于是拿着一台
+         它从没连过的机器的身份去握手 —— 现场表现就是「换手机连不上」，而失败点看着像 pin。
+         targetSdk ≥ 31 之后 allowBackup 只挡云备份，设备间迁移看 dataExtractionRules，
+         所以两条都在，理由见 res/xml/data_extraction_rules.xml。
+         反方向不要加：这些文件里没有任何"值得跟着用户走"的东西，速度参数与界面偏好重建一次
+         的代价远小于拿着一台陌生机器的身份去连接。 -->
     <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="NYCDesk"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
