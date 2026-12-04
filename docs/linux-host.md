@@ -234,6 +234,6 @@ macOS）都要照此处理，否则 Windows 主控连不上。
 |---|---|---|
 | X11 真桌面手感（输入法、特殊键、多屏热插拔） | **未验** | 只在 Xvfb 1280x800 上验过鼠标落点与扫描码；真机桌面、多屏热插拔没跑过 |
 | 真实开机自启（重启机器后自动起来） | **未验** | 只验了 `systemctl --user` 下的安装/自动重启/卸载；没重启过机器 |
-| Wayland 会话 | **不支持** | 捕获与注入都基于 X11（`XDG_SESSION_TYPE=wayland` 时会走 XWayland，行为未验） |
+| Wayland 会话 / WSLg 的 `:0` | **抓不到窗口内容**（2026-12-04 实测） | 捕获与注入都基于 X11；Wayland 会话里连的是 **rootless Xwayland**，根窗口里没有画面：`XShmGetImage(root)` 会「成功」地交回一张全零图、`XGetImage(root)` 直接 `BadMatch`（WSL2 + WSLg 1.0.79 实测，证据见 [reports/NYCD-130.md](../reports/NYCD-130.md)），而宿主此时仍报 `capture_degraded=0`。注入（XTest）不受影响。**WSL 里调试请用 Xvfb**：`Xvfb :130 -screen 0 1600x900x24` 后 `DISPLAY=:130 ./nycdesk_host ...`，同一批二进制在两个显示上的 A/B 是 `x11_capture` 失败 vs 全过。`Init` 检出 `XWAYLAND` 扩展时会打一行 `x11_capture: 检出 XWAYLAND 扩展…` |
 | 会话通道的 manifest ECDSA 验签 | **UNSUPPORTED** | `nycdesk_verify_ecdsa_p256` 在 Linux 侧如实返回 `NYCDESK_ERR_UNSUPPORTED`（未移植），Windows 侧照旧 |
 | 硬件编码（VA-API） | 未接 | 只走 OpenH264 软编；`encoder=openh264` 是当前唯一取值 |
