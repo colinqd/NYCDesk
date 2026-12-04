@@ -343,6 +343,10 @@ class FragmentingSocket final : public Socket {
   FragmentingSocket(Socket* inner, std::size_t chunk) : inner_(inner), chunk_(chunk) {}
 
   Status Send(nycdesk::ByteSpan data) override { return inner_->Send(data); }
+  // 外层（TlsSocket）在热循环里走 SendSome；测试替身原样转交，写语义不变。
+  Status SendSome(nycdesk::ByteSpan data, std::size_t* sent) override {
+    return inner_->SendSome(data, sent);
+  }
 
   Status Recv(void* out, std::size_t cap, std::size_t* got) override {
     if (chunk_ != 0 && cap > chunk_) {

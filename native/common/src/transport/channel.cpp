@@ -79,7 +79,9 @@ class MessageChannel final : public Channel {
     if (!IsOk(status)) {
       return status;
     }
-    ++pending_messages_;
+    // 记下这条消息在缓冲里的结束位置：写只写了一部分时，只有"整条都出去了"才算发出去
+    // （见 FlushLocked 里对 messages_sent 的说明）。
+    msg_ends_.push_back(tx_buf_.size());
     return Status::Ok;
   }
 
@@ -122,10 +124,17 @@ class MessageChannel final : public Channel {
       // 连上了就继续往下走，让**同一拍**把积压的队列写出去 ——
       // 否则"连上后的第一个 Tick 什么都不发"，调用方会以为消息丢了。
     }
+    // 写一部分就返回（SendSome 不等待）。**写失败不再判链路死**（NYCD-132）：
+    //   旧的判据是"写不出去 → 断开重连"，而 400 kbps 链路上一次写会堵 1.25 秒直接被判超时，
+    //   于是一条完好的链路被自己写堵的这件事杀掉。写侧现在只提供两个事实：
+    //   「这一拍写了多少」（进 bytes_sent）与「卡了多久」（tx_stall_ms，诊断）。
+    //   链路死活的唯一事实源是"对端还发不发光字节"（下面的心跳超时）。
+    //   硬错误同理不上断链：真断了下一步的 Recv 会报错（那是读侧的事实），
+    //   而只凭一次写错误就丢弃整个发送缓冲，等于替对端宣布它走了。
     const Status flushed = FlushLocked();
     if (!IsOk(flushed)) {
-      LinkLostLocked(now_ms);
-      return flushed;
+      ++stats_.tx_write_errors;
+      return flushed;   // 如实上报，但不在这里断链
     }
     // 先把可读的字节全部泵进 rx 队列：**存活判定必须基于"真的收到了字节"**，
     // 而不是基于"应用层有没有调 PollMessage"——否则一个忙于渲染、暂时没轮询的调用方
@@ -135,15 +144,18 @@ class MessageChannel final : public Channel {
       return IsOk(pumped) ? Status::IoError : pumped;  // 泵的时候链路就断了
     }
     // 心跳：这段时间没发过任何字节就补一个空帧（对端用它续命，不会当成消息）。
+    // ★ 它走**发送队列**（NYCD-132）：直接写 socket 会和"写一部分"打架 ——
+    //   4 字节的空帧被写进去 2 字节，整条流就错位了。进队列之后由 FlushLocked 按序写完。
     if (now_ms >= last_tx_ms_ && now_ms - last_tx_ms_ >= config_.heartbeat_ms) {
+      // 心跳是**长度 0 的帧**（`[0,0,0,0]`），不是"4 字节载荷的消息"——
+      // 用 AppendFrame 包一层会变成一条 4 字节的真消息，对端会把它当业务消息下交
+      // （channel_heartbeat_sent_after_interval 先红过一次）。
       std::uint8_t header[kFrameHeaderBytes] = {0, 0, 0, 0};
-      const Status status = socket_->Send(MakeSpan(header, sizeof(header)));
-      if (!IsOk(status)) {
-        LinkLostLocked(now_ms);
-        return status;
-      }
+      tx_buf_.insert(tx_buf_.end(), header, header + sizeof(header));
+      msg_ends_.push_back(tx_buf_.size());
       last_tx_ms_ = now_ms;
       ++stats_.heartbeats_sent;
+      (void)FlushLocked();   // 顺手把包括心跳在内的积压推一次，别等下一拍
     }
     // 无损背压（R-12）：rx 队列满时我们主动停读，对端会被 TCP 窗口拖慢，
     // 这段时间「没收到字节」是预期行为，不能据此判链死；把存活计时前移，
@@ -172,8 +184,15 @@ class MessageChannel final : public Channel {
     std::lock_guard<std::mutex> lock(mu_);
     ChannelStats snapshot = stats_;
     snapshot.send_queue_bytes = tx_buf_.size() - tx_offset_;
-    snapshot.send_queue_messages = pending_messages_;
+    snapshot.send_queue_messages = msg_ends_.size();
     snapshot.rx_queue_messages = rx_queue_.size();
+    // 「卡了多久」是状态量不是累计量：读取时现算，否则调用方拿到的会是上一拍的旧值。
+    if (tx_stalled_ && now_ms_ >= tx_stall_since_ms_) {
+      snapshot.tx_stall_ms = now_ms_ - tx_stall_since_ms_;
+    }
+    if (snapshot.tx_stall_ms > snapshot.tx_stall_max_ms) {
+      snapshot.tx_stall_max_ms = snapshot.tx_stall_ms;
+    }
     return snapshot;
   }
 
@@ -190,8 +209,10 @@ class MessageChannel final : public Channel {
     }
     reader_.Reset();
     tx_buf_.clear();
+    msg_ends_.clear();
     tx_offset_ = 0;
-    pending_messages_ = 0;
+    tx_stalled_ = false;
+    tx_stall_since_ms_ = 0;
     rx_queue_.clear();
   }
 
@@ -237,18 +258,24 @@ class MessageChannel final : public Channel {
     return Status::Ok;
   }
 
-  // 把队列里的字节尽量写出去。Send 是"全量或错误"，所以成功即整块写完。
+  // 把队列里的字节**尽量**写出去：这一拍能写多少写多少，写不动的留在缓冲里（NYCD-132）。
+  // 返回值只区分「没有错误」与「硬错误」；写 0 字节是正常状态，不是错误。
   Status FlushLocked() {
     if (tx_offset_ >= tx_buf_.size()) {
       tx_buf_.clear();
       tx_offset_ = 0;
       return Status::Ok;
     }
+    // 有字节要发就把"最后发过东西"的时刻前移：心跳的意义是让对端知道我们还在，
+    // 而我们已经有消息排在它前面 —— 再塞一个空帧只会排在同一个队尾。
+    last_tx_ms_ = now_ms_;
     const ByteSpan span = MakeSpan(tx_buf_.data() + tx_offset_, tx_buf_.size() - tx_offset_);
-    // 这一跳的墙钟耗时就是"发送侧被链路卡住多久"（见 ChannelStats::tx_blocked_us 的注释）。
+    // 这一跳的墙钟耗时现在应该 ≈0（SendSome 不等待）；量它是因为"改回阻塞路径"这件事
+    // 必须立刻在日志里看得见（见 ChannelStats::tx_blocked_us）。
     // 用 MonotonicUs 而不是注入的 Clock：阻塞的是系统调用本身，与 FakeClock 的测试语义无关。
     const std::uint64_t block_begin_us = MonotonicUs();
-    const Status status = socket_->Send(span);
+    std::size_t written = 0;
+    const Status status = socket_->SendSome(span, &written);
     const std::uint64_t block_us = MonotonicUs() - block_begin_us;
     stats_.tx_blocked_us += block_us;
     if (block_us > stats_.tx_blocked_max_us) {
@@ -258,12 +285,26 @@ class MessageChannel final : public Channel {
     if (!IsOk(status)) {
       return status;
     }
-    stats_.bytes_sent += static_cast<std::uint64_t>(span.size);
-    stats_.messages_sent += static_cast<std::uint64_t>(pending_messages_);
-    pending_messages_ = 0;
-    tx_buf_.clear();
-    tx_offset_ = 0;
-    last_tx_ms_ = now_ms_;
+    if (written > 0) {
+      stats_.bytes_sent += static_cast<std::uint64_t>(written);
+      tx_offset_ += written;
+      tx_stalled_ = false;
+      tx_stall_since_ms_ = 0;
+      // 只有**整条消息**都写出去才算"发出去了"：消息边界记在 msg_ends_ 里，
+      // 否则半条消息也会被记进 messages_sent（数字会虚高，故障时看不出丢了多少）。
+      while (!msg_ends_.empty() && msg_ends_.front() <= tx_offset_) {
+        msg_ends_.pop_front();
+        ++stats_.messages_sent;
+      }
+    } else if (!tx_stalled_) {
+      tx_stalled_ = true;
+      tx_stall_since_ms_ = now_ms_;
+    }
+    if (tx_offset_ >= tx_buf_.size()) {
+      tx_buf_.clear();
+      tx_offset_ = 0;
+      msg_ends_.clear();
+    }
     return Status::Ok;
   }
 
@@ -334,8 +375,10 @@ class MessageChannel final : public Channel {
     // 未写出的字节**丢弃**，不跨连接续写：对端已经是另一条连接，
     // 续写半条消息会把新连接的第一帧写坏（比丢消息严重得多）。
     tx_buf_.clear();
+    msg_ends_.clear();
     tx_offset_ = 0;
-    pending_messages_ = 0;
+    tx_stalled_ = false;
+    tx_stall_since_ms_ = 0;
     // ⚠ **不清 rx 队列**：里面是已经完整解析出来的消息，对端确实发出去了。
     // 链路断了就丢掉它们，等于惩罚"接收方慢了一拍"——而 P1-3 的判据正是"零丢失"。
     // 重连后的新旧顺序由上层按 seq 判断，传输层不替它猜。
@@ -360,7 +403,13 @@ class MessageChannel final : public Channel {
   FrameReader reader_{kMaxMessageBytes};
   std::vector<std::uint8_t> tx_buf_;
   std::size_t tx_offset_{0};
-  std::size_t pending_messages_{0};
+  // 每条还没写完的消息在 tx_buf_ 里的结束偏移（升序）。写只写了前半条时它不动，
+  // 所以 messages_sent 数的是**真的整条发出去**的条数。
+  std::deque<std::size_t> msg_ends_;
+  /** 当前这一波「想写却写不出一个字节」是否还在持续。 */
+  bool tx_stalled_{false};
+  /** 这一波的起始时刻（毫秒）。 */
+  std::uint64_t tx_stall_since_ms_{0};
   std::deque<std::vector<std::uint8_t>> rx_queue_;
   std::vector<std::vector<std::uint8_t>> frames_;
 

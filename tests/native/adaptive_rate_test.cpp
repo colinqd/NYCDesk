@@ -10,7 +10,9 @@
 //   * 有拥塞证据 → 先降码率（降到实测的 80%）；
 //   * 码率到底后继续有证据 → 帧率 30→15→10 → 再降 → 分辨率 1920→1280→960；
 //   * interval_ms = 0 的畸形样本必须被忽略；
-//   * 升档：没有拥塞证据时 3 秒一档 ×1.25，先还分辨率；码率不超过下次失败峰值的 80%；
+//   * 升档（2026-12-04 NYCD-132 改口径）：连续 2 个样本有余量（实收 ≥ 目标×90% 且无拥塞
+//     证据）才动；一次升档 = 每一维各上一档、码率 ×2；上限是下次失败峰值的 80%；
+//     从地板升到 6400 必须 ≤10 秒（旧口径"3 秒一档 ×1.25"实测要 39 秒，见 §6）。
 //   * 主控端上报可视区（用户要像素）→ 分辨率降档立刻撤销；
 //   * 每一步都留下 step/from/to/reason 供日志使用。
 //   * 分辨率地板（2026-12-04 NYCD-128 按实测重算）：1920 档≥2300、1280/1080/960≥1700、540≥850；到底停住并置
@@ -203,21 +205,112 @@ TEST(adaptive_rate_ignores_empty_interval) {
   CHECK(controller.last_step() == AdaptiveStepKind::None);
 }
 
-TEST(adaptive_rate_improves_slowly_and_restores_resolution_first) {
+TEST(adaptive_rate_upgrade_needs_two_headroom_samples) {
+  // 2026-12-04（NYCD-132）改口径：升档的闸门是**证据**不是时间 —— 连续两个样本显示
+  // 链路有余量才动，动的时候每一维各上一档、码率 ×2。旧口径"每 3 秒 +25%"实测要 39 秒
+  // 才从地板回到清晰（reports/NYCD-129.md §6），那就是用户投诉的"变清楚太慢"。
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
-  // 降到 960 宽 + 10fps。
+  // 降到 960 宽 + 10fps + 地板 1700。
   std::uint64_t t = 0;
   CHECK(DegradeUntilWidth(&controller, 960u, &t));
   CHECK_EQ(controller.target().fps, 10u);
-  // 链路恢复（这一秒没有拥塞证据）。3 秒观察窗内一次都不许动。
-  CHECK(!Feed(&controller, 5000, t + 1000));   // 距上次变化 1.0s
-  CHECK(!Feed(&controller, 5000, t + 2500));   // 2.5s：仍然不许动
+  CHECK_EQ(controller.target().kbps, 1700u);
+  // 链路恢复。第一个有余量的样本只记账：**一个数都不许动**。
+  CHECK(!Feed(&controller, 5000, t + 1000));
   CHECK_EQ(controller.target().width, 960u);
-  // 满 3 秒后：先还分辨率，而不是先涨码率。
-  CHECK(Feed(&controller, 5000, t + 3500));
+  CHECK_EQ(controller.target().fps, 10u);
+  CHECK_EQ(controller.target().kbps, 1700u);
+  // 第二个样本 → 一次升档事件：分辨率、帧率各上一档，码率 ×2。
+  CHECK(Feed(&controller, 5000, t + 2000));
   CHECK_EQ(controller.target().width, 1280u);
+  CHECK_EQ(controller.target().fps, 15u);
+  CHECK_EQ(controller.target().kbps, 3400u);
+  // 报哪一维：用户最先感知清晰度，所以 width 动了就以 resolution 命名。
   CHECK(controller.last_step() == AdaptiveStepKind::Resolution);
+  CHECK(std::string(controller.last_reason()) == "recover");
+  CHECK_EQ(controller.last_from(), 960u);
+  CHECK_EQ(controller.last_to(), 1280u);
+  // 第三个样本还不足以再来一次：上一次变化把那段证据消费掉了。
+  CHECK(!Feed(&controller, 5000, t + 3000));
+  CHECK_EQ(controller.target().kbps, 3400u);
+}
+
+TEST(adaptive_rate_low_measured_rate_still_counts_as_headroom) {
+  // 「实测低」**不是**「链路窄」的证据 —— feedback_gate.hpp 2026-12-03 那条教训的另一半。
+  // 内容便宜时编码器本来就发不满目标：放开限速后目标 1700、逐秒实收 1206–1675（一个 10fps
+  // 的 VBR 编码器就这样，见 reports/NYCD-132.md §2 的时刻表）。旧口径要求实收 ≥ 目标×90%，
+  // 两个连续样本迟迟凑不齐，实测把恢复从 ~2 秒拖成 14 秒，于是这条闸门被删掉：
+  // 真正的余量证据是 feedback_gate 的 loss/backlog（发了的都到了、本端没排队）。
+  AdaptiveRateController controller(DefaultLimits());
+  Warm(&controller);
+  std::uint64_t t = 0;
+  CHECK(DegradeUntilWidth(&controller, 960u, &t));
+  const std::uint32_t target = controller.target().kbps;   // 1700
+  // 只有目标的 55%：判据该看拥塞证据，不看这个比值。
+  CHECK(!Feed(&controller, target * 55u / 100u, t + 1000));
+  CHECK_EQ(controller.target().kbps, target);
+  CHECK(Feed(&controller, target * 55u / 100u, t + 2000));
+  CHECK_EQ(controller.target().kbps, target * 2u);
+}
+
+TEST(adaptive_rate_headroom_streak_breaks_after_a_gap) {
+  // 「连续」按时间算：中间断了 3 秒以上（被 feedback_gate 忽略的样本根本到不了控制器，
+  // 比如静止态或"本窗口一帧没发"），之前那半个证据作废 —— 两个不相干的时刻不许凑成一次证明。
+  AdaptiveRateController controller(DefaultLimits());
+  Warm(&controller);
+  std::uint64_t t = 0;
+  CHECK(DegradeUntilWidth(&controller, 960u, &t));   // 目标 1700
+  CHECK(!Feed(&controller, 2000, t + 1000));         // 第 1 个证据
+  CHECK(!Feed(&controller, 2000, t + 8000));         // 断了 7 秒（> kHeadroomGapMs）：重新从 1 数
+  CHECK_EQ(controller.target().kbps, 1700u);
+  CHECK(Feed(&controller, 2000, t + 9000));          // 紧跟着的第 2 个才算连续
+  CHECK_EQ(controller.target().kbps, 3400u);
+}
+
+TEST(adaptive_rate_congestion_resets_the_headroom_streak) {
+  // 攒了一半的证据不算数：中间来一个拥塞样本就要重新攒。
+  AdaptiveRateController controller(DefaultLimits());
+  Warm(&controller);
+  CHECK(Feed(&controller, 6400, 0, 3));   // 8000 → 5120（实测的 80%）
+  CHECK_EQ(controller.target().kbps, 5120u);
+  std::uint64_t t = 1000;
+  CHECK(!Feed(&controller, 6000, t));          // 第 1 个有余量的样本
+  CHECK(Feed(&controller, 1000, t + 1000, 3)); // 拥塞：证据作废，并降一档
+  CHECK_EQ(controller.target().kbps, 2300u);   // 800 被 1920 档地板夹住
+  // 只有一个有余量的样本：不许升（旧实现等够 3 秒就升了）。
+  CHECK(!Feed(&controller, 2300, t + 2000));
+  CHECK_EQ(controller.target().kbps, 2300u);
+  // 第二个 → 升档，×2（不越过 8000×80% 的天花板）。
+  CHECK(Feed(&controller, 2300, t + 3000));
+  CHECK_EQ(controller.target().kbps, 4600u);
+  CHECK(controller.last_step() == AdaptiveStepKind::Bitrate);
+}
+
+TEST(adaptive_rate_floor_reaches_6400_within_ten_seconds) {
+  // 验收条（Captain 2026-12-04）：从地板升到 6400 kbps 的时间 ≤ 10 秒。
+  // 这里用 1 秒一个反馈样本的节拍模拟真会话；真闭环在
+  // tools/test/e2e/video_congestion_e2e.sh 的 A2b 里（RECOVERY_BUDGET=10）。
+  AdaptiveRateController controller(DefaultLimits());
+  Warm(&controller);
+  std::uint64_t t = 0;
+  CHECK(DegradeUntilWidth(&controller, 960u, &t));
+  CHECK_EQ(controller.target().kbps, 1700u);
+  const std::uint64_t release = t;
+  std::uint64_t reached_s = 0;
+  for (std::uint64_t second = 1; second <= 40 && reached_s == 0; ++second) {
+    (void)Feed(&controller, controller.target().kbps, release + second * 1000);
+    if (controller.target().kbps >= 6400u) {
+      reached_s = second;
+    }
+  }
+  CHECK(reached_s >= 1);
+  CHECK(reached_s <= 10);
+  // 天花板是上次失败峰值（8000）的 80%：6400 之后不许再涨。
+  for (std::uint64_t second = 1; second <= 10; ++second) {
+    (void)Feed(&controller, 8000, release + 100000 + second * 1000);
+  }
+  CHECK_EQ(controller.target().kbps, 6400u);
 }
 
 TEST(adaptive_rate_recovers_without_overshoot) {
@@ -234,30 +327,17 @@ TEST(adaptive_rate_recovers_without_overshoot) {
   CHECK_EQ(controller.target().kbps, 1700u);
   CHECK_EQ(controller.target().fps, 10u);
   CHECK_EQ(controller.target().width, 960u);
-  // 链路恢复：每秒一个**没有**超发余量的样本（实测正好等于目标），旧判据在这里永不升档。
-  // 顺序必须是 分辨率 → 帧率 → 码率。
-  t += 3000;
-  CHECK(Feed(&controller, controller.target().kbps, t));
-  CHECK_EQ(controller.target().width, 1280u);
-  t += 3000;
-  CHECK(Feed(&controller, controller.target().kbps, t));
-  CHECK_EQ(controller.target().width, 1920u);
-  t += 3000;
-  CHECK(Feed(&controller, controller.target().kbps, t));
-  CHECK_EQ(controller.target().fps, 15u);
-  t += 3000;
-  CHECK(Feed(&controller, controller.target().kbps, t));
-  CHECK_EQ(controller.target().fps, 30u);
-  // 码率只许一档一档地涨（×1.25），但必须**能涨**：旧实现的上限是"上次失败峰值×80%"，
-  // 而峰值在每个降档点都被覆盖成当前值，于是这里一步都涨不动。
-  const std::uint32_t from_floor = controller.target().kbps;
-  for (int step = 0; step < 5; ++step) {
-    t += 3000;
-    CHECK(Feed(&controller, controller.target().kbps, t));
+  // 链路恢复：每秒一个**没有**超发余量的样本（实测正好等于目标）。旧判据在这里永不升档，
+  // 升上去之后也涨不过一档——现在每一维都真的回去了。
+  for (int round = 0; round < 2; ++round) {
+    t += 1000;
+    (void)Feed(&controller, controller.target().kbps, t);   // 第 1 个：只记账
+    t += 1000;
+    CHECK(Feed(&controller, controller.target().kbps, t));  // 第 2 个：升一档
   }
-  CHECK(controller.target().kbps > from_floor);
-  // 必须真的涨过地板（1700）：只起步但涨不动不算恢复。
-  CHECK(controller.target().kbps > 1700u);
+  CHECK_EQ(controller.target().width, 1920u);   // 960 → 1280 → 1920
+  CHECK_EQ(controller.target().fps, 30u);       // 10 → 15 → 30
+  CHECK_EQ(controller.target().kbps, 6400u);    // 1700 → 3400 → 6400（峰值上限）
 }
 
 TEST(adaptive_rate_bitrate_upgrade_caps_at_eighty_percent_of_peak) {
@@ -267,14 +347,14 @@ TEST(adaptive_rate_bitrate_upgrade_caps_at_eighty_percent_of_peak) {
   // 地板 2300 夹住，测不到这条上限公式。
   Feed(&controller, 4000, 0, 3);
   CHECK_EQ(controller.target().kbps, 3200u);
-  // 长时间没有拥塞证据：升档一次 +25%，但绝不允许一次跳回 8000。
-  std::uint64_t t = 3000;
-  for (int index = 0; index < 6; ++index) {
+  // 长时间没有拥塞证据：每次变化只许 ×2（穿过一次 3200→6400 到顶），绝不允许一次跳回 8000。
+  std::uint64_t t = 1000;
+  for (int index = 0; index < 12; ++index) {
     Feed(&controller, 8000, t);
-    t += 3000;
+    t += 1000;
+    CHECK(controller.target().kbps == 3200u || controller.target().kbps == 6400u);
   }
-  CHECK(controller.target().kbps > 3200u);
-  CHECK(controller.target().kbps <= 6400u);   // 8000 * 0.8
+  CHECK_EQ(controller.target().kbps, 6400u);   // 8000 * 0.8 是天花板，不是"慢慢逼近"
 }
 
 TEST(adaptive_rate_peak_does_not_follow_the_descent) {
@@ -289,19 +369,19 @@ TEST(adaptive_rate_peak_does_not_follow_the_descent) {
   t += 1000;
   CHECK(Feed(&controller, 900, t, 3));
   CHECK_EQ(controller.target().kbps, 2300u);   // 夹到地板，不跟着实测继续掉
-  // 链路恢复：满 3 秒后必须能升回去，先还帧率（升档顺序 分辨率→帧率→码率）。
-  t += 3000;
-  CHECK(Feed(&controller, 1200, t));
-  CHECK_EQ(controller.target().fps, 30u);
-  CHECK_EQ(controller.target().kbps, 2300u);   // 这一步还没轮到我码率
+  // 链路恢复：两个有余量的样本之后必升（旧实现在这里要等 3 秒，而且只 +25%）。
+  t += 1000;
+  CHECK(!Feed(&controller, 2300, t));
+  t += 1000;
+  CHECK(Feed(&controller, 2300, t));
+  CHECK_EQ(controller.target().kbps, 4600u);
+  CHECK_EQ(controller.target().fps, 30u);      // 帧率在这一档之前没降过
   for (int index = 0; index < 6; ++index) {
-    t += 3000;
-    // 涨到峰值上限之后就涨不动了（那是有意的），所以这里只喂不逐拍断言。
+    t += 1000;
     (void)Feed(&controller, controller.target().kbps, t);
   }
   // 码率真的涨起来了，且上限来自**第一次**失败（8000×80%=6400），不是地板。
-  CHECK(controller.target().kbps > 2300u);
-  CHECK(controller.target().kbps <= 6400u);
+  CHECK_EQ(controller.target().kbps, 6400u);
 }
 
 TEST(adaptive_rate_loss_reason_is_distinguishable) {

@@ -57,6 +57,19 @@ class FakeProvider final : public TlsProvider {
     return Status::Ok;
   }
 
+  // 假流永远"一口气全收下"：这个替身只用来验握手/pin 口径，不模拟慢链路。
+  Status WriteSome(nycdesk::ByteSpan data, std::size_t* written) override {
+    if (written == nullptr) {
+      return Status::InvalidArgument;
+    }
+    *written = 0;
+    const Status status = Write(data);
+    if (nycdesk::IsOk(status)) {
+      *written = data.size;
+    }
+    return status;
+  }
+
   Status Read(void* out, std::size_t cap, std::size_t* got) override {
     if (!handshaken_) {
       return Status::IoError;

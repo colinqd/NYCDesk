@@ -125,6 +125,50 @@ class OpenSslStream : public TlsStream {
     return Status::Ok;
   }
 
+  // 写一部分（与 Socket::SendSome / TlsStream::WriteSome 同一条契约，理由见 net.hpp）。
+  // 出站字节本来就先落在内存 BIO 里（ssl 的记录层），所以这里只多两件事：
+  //   1. 先把上一拍没推完的 BIO 内容推一次（不等待）；
+  //   2. 推不完就不再收新的明文 —— 顺序靠 BIO 天然保住，BIO 的积压量也就有界。
+  Status WriteSome(ByteSpan data, std::size_t* written) override {
+    if (written == nullptr) {
+      return Status::InvalidArgument;
+    }
+    *written = 0;
+    if (ssl_ == nullptr || tcp_ == nullptr) {
+      return Status::IoError;
+    }
+    const Status drained = DrainOutgoingOnce();
+    if (!IsOk(drained)) {
+      return drained;
+    }
+    BIO* wbio = SSL_get_wbio(ssl_);
+    if (wbio == nullptr) {
+      return Status::IoError;
+    }
+    // 出站还堵着（本层 FIFO 或 BIO 里还有没推完的记录）就不再收新明文：
+    // 收进来的话它只能排在那些记录后面，要么顺序错、要么本层要无界地攒。
+    if (!out_pending_.empty() || BIO_ctrl_pending(wbio) > 0 || data.size == 0) {
+      return Status::Ok;
+    }
+    ERR_clear_error();
+    const int chunk = SSL_write(ssl_, data.data,
+                                static_cast<int>(data.size > 16384 ? 16384 : data.size));
+    if (chunk <= 0) {
+      const int error = SSL_get_error(ssl_, chunk);
+      const Status after = DrainOutgoingOnce();
+      if (!IsOk(after)) {
+        return after;
+      }
+      if (error == SSL_ERROR_WANT_WRITE || error == SSL_ERROR_WANT_READ) {
+        return Status::Ok;    // 0 字节：下一拍再来
+      }
+      return Status::IoError;
+    }
+    *written = static_cast<std::size_t>(chunk);
+    const Status after = DrainOutgoingOnce();
+    return IsOk(after) ? Status::Ok : after;
+  }
+
   Status Read(void* out, std::size_t cap, std::size_t* got) override {
     if (got == nullptr) {
       return Status::InvalidArgument;
@@ -284,9 +328,67 @@ class OpenSslStream : public TlsStream {
   void set_peer_pin(std::string pin) { peer_pin_ = std::move(pin); }
 
  private:
+  // 推一次出站字节，**不等待**。两个缓冲按 FIFO 接力，顺序由 out_pending_ 保证：
+  //   1. 本层 FIFO 里还有没送出去的字节就先推它；
+  //   2. FIFO 空了才从 BIO 取下一段，推不完的尾巴放进 FIFO。
+  //
+  // 为什么不把尾巴塞回 BIO（第一版就是这么写的）：mem BIO 只能**尾部追加**，
+  // 一旦 BIO 里已经排着后面的记录（SSL_write 连续产生多条时必然如此），塞回去的尾巴
+  // 就排到了它们后面 —— 实测 4 MB 穿过一条每次只吃 4 KB 的连接，第二条记录之后流就
+  // 错位，对端解密直接 IoError（用例 tls_openssl_write_some_through_a_slow_peer）。
+  Status DrainOutgoingOnce() {
+    if (ssl_ == nullptr || tcp_ == nullptr) {
+      return Status::IoError;
+    }
+    if (!out_pending_.empty()) {
+      std::size_t sent = 0;
+      const Status status = tcp_->SendSome(
+          MakeSpan(reinterpret_cast<const std::uint8_t*>(out_pending_.data()), out_pending_.size()),
+          &sent);
+      if (!IsOk(status)) {
+        return status;
+      }
+      if (sent > 0) {
+        out_pending_.erase(0, sent);
+      }
+      return Status::Ok;
+    }
+    BIO* wbio = SSL_get_wbio(ssl_);
+    if (wbio == nullptr) {
+      return Status::IoError;
+    }
+    if (BIO_ctrl_pending(wbio) <= 0) {
+      return Status::Ok;
+    }
+    char buffer[16384];
+    const int chunk = BIO_read(wbio, buffer, sizeof(buffer));
+    if (chunk <= 0) {
+      return Status::Ok;
+    }
+    std::size_t sent = 0;
+    const Status status = tcp_->SendSome(
+        MakeSpan(reinterpret_cast<const std::uint8_t*>(buffer), static_cast<std::size_t>(chunk)),
+        &sent);
+    if (!IsOk(status)) {
+      return status;
+    }
+    if (sent < static_cast<std::size_t>(chunk)) {
+      out_pending_.assign(buffer + sent, static_cast<std::size_t>(chunk) - sent);
+    }
+    return Status::Ok;
+  }
+
   Status FlushOutgoing() {
     if (ssl_ == nullptr || tcp_ == nullptr) {
       return Status::IoError;
+    }
+    if (!out_pending_.empty()) {
+      const Status sent = tcp_->Send(
+          MakeSpan(reinterpret_cast<const std::uint8_t*>(out_pending_.data()), out_pending_.size()));
+      if (!IsOk(sent)) {
+        return sent;
+      }
+      out_pending_.clear();
     }
     BIO* wbio = SSL_get_wbio(ssl_);
     if (wbio == nullptr) {
@@ -342,6 +444,14 @@ class OpenSslStream : public TlsStream {
   std::uint32_t read_timeout_ms_{200};
   std::uint32_t send_wait_ms_{200};
   std::string peer_pin_;
+  /**
+   * 已经加密、还没交给内核的字节（按记录顺序）。
+   *
+   * 为什么需要它：mem BIO 只能尾部追加，推不完的尾巴塞回去会排到后面的记录之后（见
+   * DrainOutgoingOnce）。这份 FIFO 与 Windows 侧的 `out_pending_` 是同一条设计：
+   * 谁都不能越过它去写后面的字节。
+   */
+  std::string out_pending_;
 };
 
 SSL_CTX* NewClientContext() {
@@ -411,6 +521,11 @@ class OpenSslClient final : public TlsProvider {
   }
 
   Status Write(ByteSpan data) override { return stream_ == nullptr ? Status::IoError : stream_->Write(data); }
+  // TlsProvider 继承 TlsStream，所以会话热循环用的 WriteSome 也必须在这里转发一份：
+  // 少了它 OpenSslClient 就是抽象类，Linux 侧编不过（Windows 侧是另一份实现，看不出来）。
+  Status WriteSome(ByteSpan data, std::size_t* written) override {
+    return stream_ == nullptr ? Status::IoError : stream_->WriteSome(data, written);
+  }
   Status Read(void* out, std::size_t cap, std::size_t* got) override {
     return stream_ == nullptr ? Status::IoError : stream_->Read(out, cap, got);
   }

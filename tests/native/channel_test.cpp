@@ -179,12 +179,19 @@ TEST(channel_send_queue_limit_returns_busy) {
   CHECK_EQ(pair.a->SendMessage(SpanOf(message)), Status::Ok);
 }
 
-// 「对端不读」注入：发送缓冲满时 Send 返回 Timeout（FakeSocket::SetSendStalled）。
-// 钉住既有语义：
-//   1) 入队侧在 send_queue_limit_bytes 处提前返回 Busy —— 内存有界，不无限堆积；
-//   2) Tick 写不出去就判链路死（Timeout），未写出的字节丢弃、**不跨连接续写**；
-//   3) 接收侧一条消息都收不到，messages_sent 不虚报。
-TEST(channel_stalled_peer_bounds_queue_and_drops_unsent) {
+// 「对端不读」注入：发送缓冲满时写一个字节都写不出去（FakeSocket::SetSendStalled）。
+//
+// 2026-12-04（NYCD-132）**改写**了这条用例的契约。旧契约是"Tick 返回 Timeout → 判链路死
+// → 丢掉未写出的字节"。那是错的两次：写不出去只是"内核这会儿吞不下"，而 400 kbps 链路上
+// 这种情况一持续就是 1.25 秒（实测一次写 4.9 KB 堵 1.25 s）—— 按旧契约，一条完全正常的
+// 慢链路会被自己写堵的这件事杀掉并重连，反馈样本也跟着一起迟到（reports/NYCD-129.md §1）。
+// 现在的契约：
+//   1) 入队侧仍然在 send_queue_limit_bytes 处提前返回 Busy（内存有界，不无限堆积）；
+//   2) Tick 写不出去返回 **Ok**、链路**保持 Open**、字节**留在队列里**，卡了多久记进
+//      tx_stall_ms（诊断，不是死亡信号）；
+//   3) 对端一读得动，积压的字节就按序、一条不少地到达 —— 这是"没有丢字节"的证据。
+//   4) 链路死只由心跳超时判（下面 channel_declares_dead_after_silence 钉着）。
+TEST(channel_write_stall_keeps_link_open_and_loses_nothing) {
   FakeClock clock;
   ChannelConfig config;
   config.send_queue_limit_bytes = 100;
@@ -197,15 +204,80 @@ TEST(channel_stalled_peer_bounds_queue_and_drops_unsent) {
   CHECK_EQ(pair.a->SendMessage(SpanOf(message)), Status::Busy);
   CHECK_EQ(pair.a->stats().send_rejected, static_cast<std::uint64_t>(1));
 
-  CHECK_EQ(pair.a->Tick(0), Status::Timeout);       // 对端不读 → 写失败
-  CHECK_EQ(pair.a->state(), ChannelState::Closed);  // 无拨号能力：终态关闭，由外层重建
+  // 写不动 ≠ 断链：Tick 是 Ok、状态还是 Open、字节一个都没丢。
+  CHECK_EQ(pair.a->Tick(0), Status::Ok);
+  CHECK_EQ(pair.a->state(), ChannelState::Open);
   CHECK_EQ(pair.a->stats().messages_sent, static_cast<std::uint64_t>(0));
   CHECK_EQ(pair.a->stats().bytes_sent, static_cast<std::uint64_t>(0));
+  CHECK_EQ(pair.a->stats().send_queue_bytes, static_cast<std::size_t>(64));
+  CHECK_EQ(pair.sockets.link()->a_to_b.size(), static_cast<std::size_t>(0));
+  // 卡住的时长被记下来（0 是"没卡住"的哨兵，所以第一次卡住要从非 0 的时刻算起）。
+  CHECK_EQ(pair.a->Tick(500), Status::Ok);
+  CHECK_EQ(pair.a->stats().tx_stall_ms, static_cast<std::uint64_t>(500));
+  CHECK_EQ(pair.a->stats().tx_stall_max_ms, static_cast<std::uint64_t>(500));
 
-  // 一个字节都没上"线缆"：对端不可能收到任何消息。
-  CHECK(pair.sockets.link()->a_to_b.empty());
-  // 关闭后的 Tick 是空操作，不会反复报错/空转。
+  // 对端读得动了：同一批字节按序到达，一条不少。
+  pair.sockets.a()->SetSendStalled(false);
+  CHECK_EQ(pair.a->Tick(600), Status::Ok);
+  std::vector<std::uint8_t> received;
+  CHECK_EQ(pair.b->PollMessage(&received), Status::Ok);
+  CHECK_EQ(received, message);
+  CHECK_EQ(pair.a->stats().messages_sent, static_cast<std::uint64_t>(1));
+  CHECK_EQ(pair.a->stats().send_queue_bytes, static_cast<std::size_t>(0));
+  CHECK_EQ(pair.a->stats().tx_stall_ms, static_cast<std::uint64_t>(0));   // 卡住结束
+}
+
+// 半写：每次 SendSome 只能交出 10 字节，4 条消息（64 字节帧）要好几拍才写完。
+// 钉住两件事：**顺序不变**（对端收到的 4 条与发出的顺序逐字节相同）、**一条不丢**。
+TEST(channel_partial_writes_preserve_order_and_lose_nothing) {
+  FakeClock clock;
+  ChannelConfig config;
+  config.send_queue_limit_bytes = 1u << 20;
+  ConnectedPair pair = MakePair(config, clock);
+  pair.sockets.a()->SetSendBudget(10);
+
+  std::vector<std::vector<std::uint8_t>> messages;
+  for (std::uint8_t index = 0; index < 4; ++index) {
+    messages.push_back(Payload(20, static_cast<std::uint8_t>(index * 40)));
+    CHECK_EQ(pair.a->SendMessage(SpanOf(messages.back())), Status::Ok);
+  }
+  // 4 条 = 4×24 = 96 字节，每拍 10 字节 ⇒ 至少 10 拍才写完。
+  int ticks = 0;
+  for (; ticks < 40 && pair.a->stats().send_queue_bytes > 0; ++ticks) {
+    CHECK_EQ(pair.a->Tick(static_cast<std::uint64_t>(ticks)), Status::Ok);
+    pair.sockets.a()->RefillSendBudget(10);
+  }
+  CHECK(ticks >= 10);
+  CHECK(ticks < 40);
+  // 全程没出现"写失败"：半写不是错误。
+  CHECK_EQ(pair.a->stats().tx_write_errors, static_cast<std::uint64_t>(0));
+  CHECK_EQ(pair.a->stats().messages_sent, static_cast<std::uint64_t>(4));
+  for (const std::vector<std::uint8_t>& expected : messages) {
+    std::vector<std::uint8_t> received;
+    CHECK_EQ(pair.b->PollMessage(&received), Status::Ok);
+    CHECK_EQ(received, expected);
+  }
+  CHECK_EQ(pair.b->PollMessage(nullptr), Status::InvalidArgument);
+}
+
+// 半写期间 messages_sent 不许虚报：写了半条消息不等于发出去了一条。
+TEST(channel_partial_message_is_not_counted_as_sent) {
+  FakeClock clock;
+  ChannelConfig config;
+  ConnectedPair pair = MakePair(config, clock);
+  pair.sockets.a()->SetSendBudget(6);   // 帧头 4 字节 + 载荷 10 = 14 字节
+
+  const std::vector<std::uint8_t> payload = Payload(10, 0x5A);
+  CHECK_EQ(pair.a->SendMessage(SpanOf(payload)), Status::Ok);
+  CHECK_EQ(pair.a->Tick(0), Status::Ok);
+  CHECK_EQ(pair.a->stats().bytes_sent, static_cast<std::uint64_t>(6));
+  CHECK_EQ(pair.a->stats().messages_sent, static_cast<std::uint64_t>(0));
+  CHECK_EQ(pair.a->stats().send_queue_bytes, static_cast<std::size_t>(8));
+  // 剩下的 8 字节写完，这时才算发出去一条。
+  pair.sockets.a()->RefillSendBudget(64);
   CHECK_EQ(pair.a->Tick(1), Status::Ok);
+  CHECK_EQ(pair.a->stats().messages_sent, static_cast<std::uint64_t>(1));
+  CHECK_EQ(pair.a->stats().send_queue_bytes, static_cast<std::size_t>(0));
 }
 
 TEST(channel_heartbeat_sent_after_interval) {
@@ -375,7 +447,14 @@ TEST(channel_reconnects_after_peer_killed) {
   CHECK_EQ(channel->Tick(600), Status::Ok);
 }
 
-TEST(channel_send_failure_triggers_reconnect) {
+// 写 socket 报硬错误（EPIPE/ECONNRESET 那一类）：**不判死、不重连、不丢字节**。
+//
+// 这条用例原来叫 channel_send_failure_triggers_reconnect，钉的是"写失败即链路死"。
+// 2026-12-04（NYCD-132）按 Captain 的口径把那条判据删了：一次写错误不足以宣布对端走了，
+// 而"写不动"在慢链路上是常态（上面 channel_write_stall_keeps_link_open_and_loses_nothing）。
+// 链路死活的唯一事实源是"心跳窗口内一个字节都没收到"——channel_declares_dead_after_silence
+// 钉着它，所以这里删掉的只是那条假判据，不是覆盖。
+TEST(channel_write_error_does_not_kill_link) {
   FakeClock clock;
   ChannelConfig config;
   FakeSocketPair first_link;
@@ -389,12 +468,20 @@ TEST(channel_send_failure_triggers_reconnect) {
   std::unique_ptr<Channel> channel = MakeMessageChannel(dial, config, clock);
   CHECK_EQ(channel->Tick(0), Status::Ok);
 
-  // 发送时 IoError（本地写失败）：必须判死并重连，而不是把消息静默丢掉继续跑。
   const std::vector<std::uint8_t> payload = Payload(32, 0);
   CHECK_EQ(channel->SendMessage(SpanOf(payload)), Status::Ok);
   first_link.a()->FailNextSend();
+  // 错误如实上抛（调用方能看见），但链路还在、也没有重连。
   CHECK_EQ(channel->Tick(10), Status::IoError);
-  CHECK_EQ(channel->state(), ChannelState::Connecting);
+  CHECK_EQ(channel->state(), ChannelState::Open);
+  CHECK_EQ(channel->stats().tx_write_errors, static_cast<std::uint64_t>(1));
+  CHECK_EQ(dial_count, 1);
+  // 那条消息一个字节都没丢：下一次写成功就整条发出去。
+  CHECK_EQ(channel->stats().send_queue_bytes, static_cast<std::size_t>(36));
+  CHECK_EQ(channel->Tick(20), Status::Ok);
+  CHECK_EQ(channel->stats().send_queue_bytes, static_cast<std::size_t>(0));
+  CHECK_EQ(channel->stats().messages_sent, static_cast<std::uint64_t>(1));
+  CHECK_EQ(first_link.link()->a_to_b.size(), static_cast<std::size_t>(36));
 }
 
 TEST(channel_close_is_terminal) {

@@ -38,14 +38,41 @@ constexpr std::uint32_t kFloorWideKbps = 2300;
 constexpr std::uint32_t kFloorMidKbps = 1700;
 constexpr std::uint32_t kFloorNarrowKbps = 850;
 
-/** 升档观察窗：连续 3 秒没有拥塞证据才动一次（Captain 定的下限）。 */
-constexpr std::uint64_t kImproveHoldMs = 3000;
-/** 升档幅度与上限：目标不超过上次失败峰值的 80%。 */
-constexpr std::uint32_t kImproveStepPercent = 125;
+// ---- 升档（NYCD-132，Captain 2026-12-04 拍板）----
+//
+// 旧策略是「每 3 秒 +25%」：从地板 1700 爬到 6400 要 5 档 + 3 个还原档，
+// 实测放开链路后要 **39 秒** 才回到清晰 —— 而这正是用户原话「缩放变清楚的延迟会高」
+// 的现代版（reports/NYCD-129.md §6）。
+//
+// 新的判据把「慢」从"等时间"换成"等证据"，两个方向都不再数秒：
+//   * 连续 kHeadroomSamples 个样本都没有拥塞证据 → 一次升档事件；
+//   * 一次升档事件 = **每一维各上一档**（分辨率、帧率各上一档，码率 ×2），
+//     受 peer_peak×80% 与档位上限约束。维度内的顺序与旧 Improve 相同（分辨率 → 帧率 →
+//     码率），但它们本来就是同一次 Configure 里一起生效的东西：拆成三拍只是把"一次变清楚"
+//     拆成三次请求 IDR，用户看到的还是一段一段地变。
+//
+// 降档仍然是**一次一档、按写死的顺序**（见 Degrade）：拥塞证据只说明"这个目标太高"，
+// 说不清能装多少，所以往下降要保守；往上升则是"链路刚刚证明它装得下"，可以迈大步。
+//
+// kImproveHoldMs 不是"观察窗"，是**反馈频率的保险**：判据按样本数计，而样本率由对端决定
+// （今天的客户端 1 秒一个；一个 100 ms 一报的对端会把"2 个样本"变成 200 ms 一次的电梯，
+// 把上行速率推成方波）。1 秒只是"别比人的感知还快"，不是"慢升"的残留。
+constexpr std::uint64_t kImproveHoldMs = 1000;
+/** 判「链路有余量」要几个连续样本。 */
+constexpr std::uint32_t kHeadroomSamples = 2;
+/**
+ * 「连续」按时间算：两个样本之间超过这么久就不是连续了，streak 归零。
+ *
+ * 为什么不能只数次数：被 feedback_gate 忽略的样本（静止态、本窗口没发帧）根本到不了这里，
+ * 一条 30 秒的静止期之后来的第一个样本如果接着之前的 streak 计数，就等于把两个不相干的
+ * 时刻当成"连续两次证明"。5 秒是给"今天的对端 1 秒一报"留的 5 倍余量：更慢的对端
+ * （或者一次调度抖动）不该因为这条被判成"没有证据"。
+ */
+constexpr std::uint64_t kHeadroomGapMs = 5000;
 /** 预热样本数：头 2 个反馈周期只记账不下判断（理由见 OnFeedback 里的注释）。 */
 constexpr std::uint32_t kMinSamplesBeforeJudge = 2;
+/** 升档上限：目标不超过上次失败峰值的 80%。 */
 constexpr std::uint32_t kPeakCapPercent = 80;
-
 }  // namespace
 
 std::uint32_t ResolutionBitrateFloor(std::uint32_t target_width) noexcept {
@@ -232,29 +259,33 @@ bool AdaptiveRateController::Degrade(std::uint64_t now_ms, const char* reason) {
 }
 
 bool AdaptiveRateController::Improve(std::uint64_t now_ms) {
+  // 升档只认「链路已经证明装得下」：连续 kHeadroomSamples 个样本有余量。
+  // 不是"等 3 秒"——用户投诉的就是它（39 秒才变清楚，见文件头 kImproveHoldMs 那段）。
+  if (headroom_streak_ < kHeadroomSamples) {
+    return false;
+  }
   if (now_ms - last_change_ms_ < kImproveHoldMs) {
     return false;
   }
-  // 升档顺序与降档相反：先把分辨率还回去（用户最先感知的是清晰度），再帧率，再码率。
+  // 这次变化消费掉这段证据：下一次升档必须重新证一遍"链路装得下"，
+  // 否则一个长窗口会把目标一路推上去，而中间谁也没再看链路一眼。
+  headroom_streak_ = 0;
+  const std::uint32_t from_width = target_.width;
+  const std::uint32_t from_fps = target_.fps;
+  const std::uint32_t from_kbps = target_.kbps;
+  // 每一维各上一档，顺序与旧实现相同（分辨率 → 帧率 → 码率）。
   if (resolution_level_ > 0) {
-    const std::uint32_t from = target_.width;
     --resolution_level_;
     target_.width = widths_[resolution_level_];
-    NoteChange(AdaptiveStepKind::Resolution, from, target_.width, "recover", now_ms);
-    return true;
   }
   if (fps_level_ > 0) {
-    const std::uint32_t from = target_.fps;
     --fps_level_;
     target_.fps = kFpsLadder[fps_level_];
-    NoteChange(AdaptiveStepKind::Fps, from, target_.fps, "recover", now_ms);
-    return true;
   }
   if (target_.kbps < limits_.max_kbps) {
-    std::uint32_t next = target_.kbps * kImproveStepPercent / 100u;
-    if (next > limits_.max_kbps) {
-      next = limits_.max_kbps;
-    }
+    // ×2：有余量就成倍往上跳。上限一是档位上限（--bitrate），二是上次失败峰值的 80%——
+    // 后者是唯一"被链路打过回票"的证据，跳过去只会在同一个地方再失败一次。
+    std::uint32_t next = target_.kbps > limits_.max_kbps / 2 ? limits_.max_kbps : target_.kbps * 2;
     if (peer_peak_kbps_ > 0) {
       const std::uint32_t cap = peer_peak_kbps_ * kPeakCapPercent / 100u;
       if (next > cap) {
@@ -262,13 +293,22 @@ bool AdaptiveRateController::Improve(std::uint64_t now_ms) {
       }
     }
     if (next > target_.kbps) {
-      const std::uint32_t from = target_.kbps;
       target_.kbps = next;
-      NoteChange(AdaptiveStepKind::Bitrate, from, target_.kbps, "recover", now_ms);
-      return true;
     }
   }
-  return false;
+  if (target_.width == from_width && target_.fps == from_fps && target_.kbps == from_kbps) {
+    return false;   // 三维都到头了：不报价、不请求 IDR
+  }
+  // 报哪一维：用户最先感知的是清晰度，所以宽度动了就以它命名；其次帧率；最后码率。
+  // 一次升档可能三维同时动（见文件头），日志里的 target_* 三个数才是"动到了哪"的全貌。
+  if (target_.width != from_width) {
+    NoteChange(AdaptiveStepKind::Resolution, from_width, target_.width, "recover", now_ms);
+  } else if (target_.fps != from_fps) {
+    NoteChange(AdaptiveStepKind::Fps, from_fps, target_.fps, "recover", now_ms);
+  } else {
+    NoteChange(AdaptiveStepKind::Bitrate, from_kbps, target_.kbps, "recover", now_ms);
+  }
+  return true;
 }
 
 bool AdaptiveRateController::OnFeedback(std::uint64_t recv_bytes, std::uint32_t interval_ms,
@@ -296,12 +336,32 @@ bool AdaptiveRateController::OnFeedback(std::uint64_t recv_bytes, std::uint32_t 
   measured_kbps_ = static_cast<std::uint32_t>(recv_bytes * 8ull /
                                               static_cast<std::uint64_t>(interval_ms));
   last_evidence_ = congestion_evidence;
-  // 两个方向都看同一个量：这一秒有没有拥塞证据。有就降（一次一档），没有就按 3 秒窗
-  // 慢升。改前是"实测低于目标 85% 降 / 高于 115% 升"，两头都错（头注释第 2 条）。
+  // 两个方向都看同一个量：这一秒有没有拥塞证据。有就降（一次一档），没有就按"连续几个
+  // 样本有余量"升（见 Improve）。改前是"实测低于目标 85% 降 / 高于 115% 升"，两头都错
+  // （头注释第 2 条）。
   if (congestion_evidence > 0) {
+    headroom_streak_ = 0;
     // reason 一律记 "loss"：它覆盖三种证据（序号跳空 / 队列积压 / 本端丢帧），
     // 哪一种在会话层那一行 `adaptive sample_ignored` 里分得清。
     return Degrade(now_ms, "loss");
+  }
+  // 这个样本能算「链路还有余量」的证据，前提是它没被拥塞打过回票。
+  //
+  // **不再要求「实收 ≥ 目标×90%」**（2026-12-04 实测推翻）：内容便宜时编码器本来就发不满
+  // 目标，实测低不是"链路窄"的证据 —— feedback_gate.hpp 头注释 2026-12-03 那段已经为
+  // 降档方向记过同一条教训，升档方向同样成立。代价是它曾经把恢复拖长：
+  // 放开限速后目标 1700、逐秒实收 1206–1675（70–98%，一个 10fps 的 VBR 编码器就这样），
+  // 90% 这条线让「连续 2 个样本」迟迟凑不齐，实测升档从 ~2 秒拖到 **14 秒**
+  // （reports/NYCD-132.md §2 时刻表）。真正的余量证据是 feedback_gate 的 loss/backlog：
+  // 它证明"我们发的都到了、本端也没有排不出去的队"，这已经足够支撑一次 ×2 的试探。
+  if (last_feedback_ms_ != 0 && now_ms > last_feedback_ms_ &&
+      now_ms - last_feedback_ms_ > kHeadroomGapMs) {
+    headroom_streak_ = 0;
+  }
+  last_feedback_ms_ = now_ms;
+  // 连续计数不设上限：目标已经到顶时它照样涨，下一次降档会把它清零。
+  if (headroom_streak_ < 0xFFFFFFFFu) {
+    ++headroom_streak_;
   }
   return Improve(now_ms);
 }

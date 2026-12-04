@@ -8,10 +8,12 @@
 //
 // 能力：
 //   * `Send` 把字节追加到**对端**的接收缓冲（模拟线缆）；
+//   * `SendSome` 按 `SetSendBudget(k)` 每次最多收下 k 字节（模拟内核缓冲满的半写）；
+//     预算为 0 时一个字节都不收、返回 Ok —— 那就是"慢链路上这一拍写不动"；
 //   * `SetDeliverChunk(k)` 让 Recv 每次最多给 k 字节 —— 这就是**半包**；
 //   * `Close` 后对端 Recv 返回 IoError（模拟对端进程被杀/RST）；
-//   * `FailNextSend()` 让下一次 Send 返回 IoError（模拟本地写失败）；
-//   * `SetSendStalled(true)` 让 Send 返回 Timeout（模拟**对端不读**导致发送缓冲满）。
+//   * `FailNextSend()` 让下一次写返回 IoError（模拟本地写失败）；
+//   * `SetSendStalled(true)` 让写返回 Timeout（模拟**对端不读**导致发送缓冲满）。
 
 #ifndef NYCDESK_TESTS_FAKE_SOCKET_HPP_
 #define NYCDESK_TESTS_FAKE_SOCKET_HPP_
@@ -68,6 +70,47 @@ class FakeSocket final : public transport::Socket {
     return Status::Ok;
   }
 
+  // 半写替身：`send_budget_` > 0 时每次最多交出这么多字节，交不完就把预算清零 ——
+  // 于是"下一次调用一个字节都不收"，和真实内核缓冲满完全同一个形状。
+  Status SendSome(ByteSpan data, std::size_t* sent) override {
+    if (sent == nullptr) {
+      return Status::InvalidArgument;
+    }
+    *sent = 0;
+    if (send_stalled_) {
+      return Status::Ok;   // 内核满了：不算错误，只是一个字节都没写出去
+    }
+    if (!open_) {
+      return Status::IoError;
+    }
+    if (fail_next_send_) {
+      fail_next_send_ = false;
+      return Status::IoError;
+    }
+    if (!PeerOpen()) {
+      return Status::IoError;
+    }
+    if (send_budget_set_) {
+      if (send_budget_ == 0) {
+        return Status::Ok;
+      }
+      if (data.size > send_budget_) {
+        const Status status = Send(MakeSpan(data.data, send_budget_));
+        if (!IsOk(status)) {
+          return status;
+        }
+        *sent = send_budget_;
+        send_budget_ = 0;   // 预算用完了：下一拍一个字节都收不下
+        return Status::Ok;
+      }
+    }
+    const Status status = Send(data);
+    if (IsOk(status)) {
+      *sent = data.size;
+    }
+    return status;
+  }
+
   Status Recv(void* out, std::size_t cap, std::size_t* got) override {
     if (got == nullptr || out == nullptr) {
       return Status::InvalidArgument;
@@ -118,6 +161,13 @@ class FakeSocket final : public transport::Socket {
   // ---- 测试控制面（不属于 Socket 接口）----
   void FailNextSend() { fail_next_send_ = true; }
   void SetSendStalled(bool stalled) { send_stalled_ = stalled; }
+  // 每两次 SendSome 之间最多收下 k 字节（模拟内核发送缓冲的容量）。恢复时传一个很大的值。
+  void SetSendBudget(std::size_t bytes) {
+    send_budget_ = bytes;
+    send_budget_set_ = true;
+  }
+  // 把预算补满（模拟"对端读走了一些，内核又有空间了"）。
+  void RefillSendBudget(std::size_t bytes) { send_budget_ = bytes; }
   std::uint32_t recv_timeout_ms() const { return recv_timeout_ms_; }
   std::uint32_t send_timeout_ms() const { return send_timeout_ms_; }
   std::uint64_t send_calls() const { return send_calls_; }
@@ -135,6 +185,8 @@ class FakeSocket final : public transport::Socket {
   bool open_{true};
   bool fail_next_send_{false};
   bool send_stalled_{false};
+  bool send_budget_set_{false};
+  std::size_t send_budget_{0};
   std::uint32_t recv_timeout_ms_{0};
   std::uint32_t send_timeout_ms_{0};
   std::uint64_t send_calls_{0};

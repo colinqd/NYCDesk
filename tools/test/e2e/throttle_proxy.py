@@ -124,7 +124,9 @@ def watch_rate_file(path: str, gate: RateGate) -> None:
         if value is not None and value != last:
             gate.set_rate(value)
             last = value
-            print(f"throttle rate_kbps={value}", flush=True)
+            # 带墙钟：三个时刻表（客户端发出 / 代理转发 / 宿主处理）里，
+            # "链路什么时候被放开"是第四个锚点，抖动窗口要从它开始数（NYCD-132）。
+            print(f"throttle rate_kbps={value} wall_us={_wall_us()}", flush=True)
         time.sleep(0.2)
 
 

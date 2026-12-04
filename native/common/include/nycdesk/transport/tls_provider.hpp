@@ -51,6 +51,10 @@ class TlsStream {
   // 与 Socket 同语义：Write 全量或错误；Read 可能只给 1 字节；
   // 超时返回 Timeout（正常空轮询），链路断开返回 IoError。
   virtual Status Write(ByteSpan data) = 0;
+  // 写**这一拍能写的那一部分**并报告写了几字节（与 Socket::SendSome 同一条契约，
+  // 理由见 net.hpp 头部第 2 条）。*written > 0 的明文字节已经归本层持有
+  // （记录加密完成，最多一条待发），后续由本层按序写出，调用方不许重发。
+  virtual Status WriteSome(ByteSpan data, std::size_t* written) = 0;
   virtual Status Read(void* out, std::size_t cap, std::size_t* got) = 0;
   virtual Status SetTimeout(std::uint32_t recv_ms, std::uint32_t send_ms) = 0;
 
@@ -169,6 +173,15 @@ class TlsSocket final : public Socket {
 
   Status Send(ByteSpan data) override {
     return stream_ == nullptr ? Status::IoError : stream_->Write(data);
+  }
+
+  // 会话热循环走这一条：写一部分就返回，剩下的留在加密流的出站缓冲里（见 TlsStream::WriteSome）。
+  Status SendSome(ByteSpan data, std::size_t* sent) override {
+    if (sent == nullptr) {
+      return Status::InvalidArgument;
+    }
+    *sent = 0;
+    return stream_ == nullptr ? Status::IoError : stream_->WriteSome(data, sent);
   }
 
   Status Recv(void* out, std::size_t cap, std::size_t* got) override {
