@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "8f0e22c95187f893",
-          "value": 15726,
-          "why": "NYCD-134 Map 有界 + 整拍台账、NYCD-135 抽共用测试 helper 合并后 dup 基线按实测刷新（headroom 561）"
+          "digest": "84f0c3d4751ca7c0",
+          "value": 15739,
+          "why": "NYCD-137 缩放锚点修正（新增 4 例）合并后 dup 基线按实测刷新"
         },
         "abs_headroom": {
-          "digest": "04edd1d773688319",
-          "value": 561,
-          "why": "NYCD-134 Map 有界 + 整拍台账、NYCD-135 抽共用测试 helper 合并后 dup 基线按实测刷新（headroom 561）"
+          "digest": "a77b6cbdf6fae167",
+          "value": 488,
+          "why": "NYCD-137 缩放锚点修正（新增 4 例）合并后 dup 基线按实测刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,9 +18,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "a2f522d37effe45f",
-          "value": 15165,
-          "why": "NYCD-134 Map 有界 + 整拍台账、NYCD-135 抽共用测试 helper 合并后 dup 基线按实测刷新（headroom 561）"
+          "digest": "c8285074e21d37cf",
+          "value": 15251,
+          "why": "NYCD-137 缩放锚点修正（新增 4 例）合并后 dup 基线按实测刷新"
         },
         "files": {
           "digest": "35254aa9a21444e5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "a81b5c3f69ae7d8d",
-          "value": "d34b4127f4902d51288d54b0d30a2dd567f584c5a4664de4927fc1e704e1a990",
-          "why": "NYCD-134 Map 有界 + 整拍台账、NYCD-135 抽共用测试 helper 合并后 dup 基线按实测刷新（headroom 561）"
+          "digest": "135fa9c4533ff0d2",
+          "value": "83a0c3c22f70ec1b4e449b961d16490b9dced35b0023734b2c2a37edca3632eb",
+          "why": "NYCD-137 缩放锚点修正（新增 4 例）合并后 dup 基线按实测刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "82437d14f8c8d2c8",
-          "value": 1048400,
-          "why": "NYCD-134 Map 有界 + 整拍台账、NYCD-135 抽共用测试 helper 合并后 dup 基线按实测刷新（headroom 561）"
+          "digest": "1abc833c68b14bff",
+          "value": 1049276,
+          "why": "NYCD-137 缩放锚点修正（新增 4 例）合并后 dup 基线按实测刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
