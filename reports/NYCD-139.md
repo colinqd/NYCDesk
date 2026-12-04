@@ -135,3 +135,12 @@ dup：`headroom=546`（黄线 200 以上），三数一并按 CREW 口径报 —
 - **`case 2.2` 的替身只在 MinGW 侧存在**：MSVC 侧链的是真 TLS 与真解码器，用例仍然走明文（它问的是"发了什么"，与加密无关）。
 - 构建目录 `D:/CapyData/build/nycd139/mingw` 在一次构建完成后**整目录消失过**（同一次调用里 `cmake` 报告写入成功、`[187/187]` 链接完成，紧接的 `ls` 却是空目录）。重配重建后产物稳定存在，两套 ctest 都是在这之后跑的。原因未查明（同期还有一个 MSYS `fork: Resource temporarily unavailable`），记在这里供 Captain 留意 D: 上是否有别的清理动作。
 - 没有 push、没有开 PR、没有合并（按任务与 CREW 第 4 条）。
+
+## 6. 交付
+
+- 分支：`test/echo-probe-guard`（基于 `main` 54366d0a，未 push、未开 PR —— CREW 第 4 条）
+- 提交：
+  - `18ccd155` test(session): 回声探针不许发 session.input 的回归断言（NYCD-139）
+  - `6c4cf7dd` / `e8229dd4` chore(ci): 门禁指标重生成（dup 15205/1050076、平台 LOC 29604）
+- 本报告最后由 docs 提交补入，head sha 以 message_agent 汇报为准。
+- 本线程自建的 worktree 已按要求 `git worktree remove`（分支留在 `D:\MyProg\NYCDesk`）。
