@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "6bfa662a91659d00",
-          "value": 15839,
-          "why": "NYCD-136 GPU 缩放所有权修复（新增 d3d_scale 与 crash_handler 用例）合并后 dup 基线按实测刷新"
+          "digest": "4d14a5995da4ce5d",
+          "value": 15984,
+          "why": "NYCD-140 FFI v1.20 摄像头入口（新增 19 例 Dart + 4 例 native）合并后 dup 基线按实测刷新"
         },
         "abs_headroom": {
-          "digest": "6e2d4d3a3d4c4bb2",
-          "value": 548,
-          "why": "NYCD-136 GPU 缩放所有权修复（新增 d3d_scale 与 crash_handler 用例）合并后 dup 基线按实测刷新"
+          "digest": "97a6d21df7c51e82",
+          "value": 567,
+          "why": "NYCD-140 FFI v1.20 摄像头入口（新增 19 例 Dart + 4 例 native）合并后 dup 基线按实测刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "444bd2f66fdc237b",
-          "value": 15291,
-          "why": "NYCD-139 回声探针守卫（新增 echo_probe_guard 套件）合并后 dup 基线按实测刷新"
+          "digest": "0468eabdcd833e18",
+          "value": 15417,
+          "why": "NYCD-140 FFI v1.20 摄像头入口（新增 19 例 Dart + 4 例 native）合并后 dup 基线按实测刷新"
         },
         "files": {
-          "digest": "4ec24a2d7f1dfae1",
-          "value": 710,
-          "why": "NYCD-136 GPU 缩放所有权修复（新增 d3d_scale 与 crash_handler 用例）合并后 dup 基线按实测刷新"
+          "digest": "c66bbe9d118f554b",
+          "value": 714,
+          "why": "NYCD-140 FFI v1.20 摄像头入口（新增 19 例 Dart + 4 例 native）合并后 dup 基线按实测刷新"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "8e2cdff015edd5ac",
-          "value": "c7808845633d2b277e506f95cb7267f6c95987173cc5c3a9329a616192dbe924",
-          "why": "NYCD-136 GPU 缩放所有权修复（新增 d3d_scale 与 crash_handler 用例）合并后 dup 基线按实测刷新"
+          "digest": "0a3f773f5e2b44a7",
+          "value": "aec6fe9e458e66faedb52389f8931f2ea8e3ec0a4cb7e24f94539e76c5084f05",
+          "why": "NYCD-140 FFI v1.20 摄像头入口（新增 19 例 Dart + 4 例 native）合并后 dup 基线按实测刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a39355f12ee47676",
-          "value": 1055926,
-          "why": "NYCD-136 GPU 缩放所有权修复（新增 d3d_scale 与 crash_handler 用例）合并后 dup 基线按实测刷新"
+          "digest": "8f2896fc9cfe069d",
+          "value": 1065628,
+          "why": "NYCD-140 FFI v1.20 摄像头入口（新增 19 例 Dart + 4 例 native）合并后 dup 基线按实测刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
