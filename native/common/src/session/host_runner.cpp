@@ -548,6 +548,23 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t static_enter_us = 0;
   std::uint64_t static_report_us = 0;
   bool static_active = false;
+  // 全黑帧的账（NYCD-133）。为什么它与静止**分两套**：静止的语义是「这一帧和上一次发出去的
+  // 一样」，全黑帧当然也一样 —— 改前两者共用 static_active / video_skipped_frames，于是
+  // 「一片漆黑」与「一屏静止文档」在日志里逐字相同（`video_static enter` + skipped 一路涨），
+  // 而 capture_degraded 只由「捕获级别降级 / 硬错误 / 编码器建不起来」产生，它从没看过帧的内容：
+  // WSLg 抓到全零帧的宿主就报 capture_degraded=0（NYCD-130 实测，frames=3 bytes=6232）。
+  //
+  // 判据不在这里另立一份：BlackFrameDetector 是 G0「黑屏可恢复」唯一的那套阈值（引擎与
+  // 回退阶梯用的都是它）；连黑阈值取 LadderPolicy 的同一个数，也不另立第二处。
+  BlackFrameDetector black_detector;
+  const std::uint32_t black_frames_to_degrade = LadderPolicy{}.black_frames_to_fallback;
+  std::uint64_t capture_black_frames = 0;     // 判黑帧总数（含被发送的那些）
+  std::uint64_t capture_black_skipped = 0;    // 其中没有编码/发送的
+  std::uint32_t capture_black_streak = 0;     // 当前连续判黑帧数
+  std::uint32_t capture_black_degradations = 0;
+  std::uint64_t capture_black_since_us = 0;   // 本次连黑从哪一刻开始
+  std::uint64_t capture_black_report_us = 0;
+  bool capture_black_active = false;
   // 像素级复核的账：跑了多少帧、其中多少帧靠复核翻回「在变」。这两个数直接回答
   // 「复核是不是湿的」—— 永远为 0 的计数器看起来和「修好了」一模一样（NYCD-23 的教训）。
   std::uint64_t edge_recheck_frames = 0;
@@ -974,6 +991,15 @@ Status RunHost(const HostConfig& config) {
         static_cast<unsigned long long>(edge_changed_frames),
         static_cast<unsigned long long>(scattered_bbox_reports));
     std::fflush(stdout);
+    // 全黑帧的账（NYCD-133）：一张「合法但没有任何内容」的帧既不算静止，也不能让
+    // capture_degraded 一直是 0。不塞进上面那两行是同一理由（各有老脚本按前缀解析）；
+    // frames 含被发送的黑帧，skipped 是其中没编码的。
+    std::printf("capture_black frames=%llu skipped=%llu threshold=%u degradations=%u\n",
+                static_cast<unsigned long long>(capture_black_frames),
+                static_cast<unsigned long long>(capture_black_skipped),
+                static_cast<unsigned>(black_frames_to_degrade),
+                static_cast<unsigned>(capture_black_degradations));
+    std::fflush(stdout);
     // 「最新帧优先」丢了多少、以及拥塞自适应到底有没有接上。老客户端（不发反馈）就是 off，
     // 行为与 schema_rev 17 逐字节一致 —— 这条结论必须能一眼看到，不靠推断。
     // 编码延迟：一帧进来多久能出去。软/硬编的差别在这个数上最直接，而它此前只进过
@@ -1317,7 +1343,10 @@ Status RunHost(const HostConfig& config) {
   const auto note_stall = [&](std::uint64_t now_us) {
     // 静止跳帧是**产品行为**，不是停滞：链路好好的，只是画面真的没变。
     // 不排除掉它，用户开着一屏静止文档时日志会每 2 秒刷一条 video_stall，把真故障埋掉。
-    if (!config.video || video_done || capture_idle || static_active) {
+    // 连黑同理但不是同一个理由：它已经有自己那一行（capture_black skipped，每 5 秒一次，
+    // 带连黑帧数与静默毫秒），再叠一条 video_stall 只是把同一件事说两遍；而锁屏/关显示器
+    // 这种**合法**的黑会因此每 2 秒刷一条，反而埋掉真故障。
+    if (!config.video || video_done || capture_idle || static_active || capture_black_active) {
       return;
     }
     const std::uint64_t reference = last_tx_us != 0 ? last_tx_us : next_frame_us;
@@ -1573,6 +1602,76 @@ Status RunHost(const HostConfig& config) {
     if (pixels == nullptr || width == 0 || height == 0) {
       note_stall(clock.NowUs());
       return;
+    }
+    // ---- 判黑：这一帧到底有没有内容（NYCD-133）----
+    //
+    // 必须在**静止判定之前**判，理由见上面那组变量的注释。为什么放在会话层而不是只在引擎里：
+    // 产品的视频路是 `capture->Acquire` 直接取帧（引擎只贡献 capture 后端），所以
+    // LinuxMediaEngine::PumpFrame 里那份判黑在产品里一次都没被调用过；而这里拿到的是
+    // 采集/激励给出的**源帧**，两个平台、两种来源走的是同一条路。
+    // 判源帧而不是缩放过的那张：缩放（含裁剪）不会凭空造出内容，空的缩完还是空的；
+    // 而静止判据必须看真正要发出去的那张图，两者的取材点不同是刻意的。
+    //
+    // 宽高超过 65535 的帧跳过判定（判据接口是 uint16，截断会把一张大图判成"上半截不黑"）：
+    // 那种几何本来就过不了编码器。
+    FrameVerdict frame_verdict = FrameVerdict::Content;
+    if (width <= 65535u && height <= 65535u) {
+      const std::size_t pixel_bytes =
+          from_capture ? frame.size : static_cast<std::size_t>(stride) * height;
+      frame_verdict = black_detector.Inspect(ByteSpan{pixels, pixel_bytes},
+                                             static_cast<std::uint16_t>(width),
+                                             static_cast<std::uint16_t>(height), stride,
+                                             from_capture ? frame.format : PixelFmt::BGRA8);
+    }
+    const bool black_frame = frame_verdict == FrameVerdict::UniformBlack;
+    if (black_frame) {
+      ++capture_black_frames;
+      if (capture_black_streak != 0xFFFFFFFFu) {
+        ++capture_black_streak;
+      }
+      const std::uint64_t black_now_us = clock.NowUs();
+      if (!capture_black_active) {
+        // 进黑是**事件**（与 video_static enter 同一理由）：事后要能回答「这几秒宿主在发什么」。
+        capture_black_active = true;
+        capture_black_since_us = black_now_us;
+        capture_black_report_us = black_now_us;
+        std::printf("capture_black enter streak=1 frames=%llu level=%s\n",
+                    static_cast<unsigned long long>(capture_black_frames),
+                    capture != nullptr ? CaptureLevelLabel(capture->level()) : "none");
+        std::fflush(stdout);
+      }
+      if (capture_black_streak == black_frames_to_degrade) {
+        // 恰好跨过阈值：只报一次。这里改的是**健康指标本身** —— 改前那一栏从不改变，
+        // 于是「黑了却报健康」根本无从观察。
+        ++capture_black_degradations;
+        capture_degraded = true;
+        std::printf(
+            "capture_black degraded=1 black_frames=%llu streak=%u threshold=%u level=%s\n",
+            static_cast<unsigned long long>(capture_black_frames),
+            static_cast<unsigned>(capture_black_streak),
+            static_cast<unsigned>(black_frames_to_degrade),
+            capture != nullptr ? CaptureLevelLabel(capture->level()) : "none");
+        // host_state 是脚本读 capture_degraded 的唯一出口，而它只在启动时打过一次 ——
+        // 那一刻还没有任何帧。所以降级必须在这里补一行（同一格式；「取最后一行」才是对的读法，
+        // 「取第一行」正是改前假健康的读法）。
+        std::printf(
+            "host_state capture_level=%s capture_degraded=1 encoder=%s reason=black_frames\n",
+            capture != nullptr ? CaptureLevelLabel(capture->level()) : "none",
+            video_encoder.encoder != nullptr ? media::EncoderKindName(video_encoder.encoder->kind())
+                                             : "none");
+        std::fflush(stdout);
+      }
+    } else if (frame_verdict == FrameVerdict::Content && capture_black_streak != 0) {
+      // 画面回来了：清连黑计数、解除「正在黑」标记（恢复路径必须能自愈）。
+      // capture_degraded 是**本会话出现过降级**的口径（与捕获级别降级同一个语义），不回落；
+      // 瞬时状态由这一行说清。
+      std::printf("capture_black leave black_frames=%llu streak=%u after_ms=%llu\n",
+                  static_cast<unsigned long long>(capture_black_frames),
+                  static_cast<unsigned>(capture_black_streak),
+                  static_cast<unsigned long long>((clock.NowUs() - capture_black_since_us) / 1000ull));
+      std::fflush(stdout);
+      capture_black_streak = 0;
+      capture_black_active = false;
     }
     // 捕获后端交出来的就是目标几何：裁剪与缩放都发生在 GPU 上，这一拍没有 CPU 缩放。
     // 判据只看帧自己的宽高 —— 后端逐帧失败时会退回整帧，那时这里自然为 false。
@@ -1878,6 +1977,24 @@ Status RunHost(const HostConfig& config) {
       if (!must_send) {
         if (from_capture) {
           (void)capture->Release(&frame);
+        }
+        // 全黑帧不走「静止」这条账（NYCD-133）：它没有被编码，但**不是**「内容没变、一切正常」。
+        // 改前两者共用 static_active / video_skipped_frames，一屏漆黑于是在日志里与一屏静止
+        // 文档逐字相同（`video_static enter` + `skipped` 一路涨），而健康那一栏照旧是 0。
+        // 带宽行为不变（仍然不重复编码一张一模一样的黑图），变的只是**说法**。
+        if (black_frame) {
+          ++capture_black_skipped;
+          const std::uint64_t black_skip_us = clock.NowUs();
+          if (black_skip_us - capture_black_report_us >= 5000000ull) {
+            // 每 5 秒一行：长稳日志里能看出「黑了多久」，又不至于每秒刷屏。
+            capture_black_report_us = black_skip_us;
+            std::printf("capture_black skipped=%llu streak=%u silent_ms=%llu\n",
+                        static_cast<unsigned long long>(capture_black_skipped),
+                        static_cast<unsigned>(capture_black_streak),
+                        static_cast<unsigned long long>((black_skip_us - last_tx_us) / 1000ull));
+            std::fflush(stdout);
+          }
+          return;
         }
         ++video_skipped_frames;
         const std::uint64_t skip_now_us = gate_now_us;
