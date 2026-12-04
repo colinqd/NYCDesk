@@ -235,6 +235,26 @@ fi
 
 check A3-whole-frame "[ ${FRAME_OK:-0} -eq 1 ]" "最后一帧 bmp 尺寸/亮度检查=${FRAME_OK:-0}"
 
+# ---- A7：单拍时长（NYCD-134）----
+# 量的是**一整轮会话循环**（读 socket + 采集 + 编码 + 发送），窗口 60 秒。
+# 为什么必须进 e2e 而且要进断言：NYCD-132 在这同一条链路上实测到 7–9 秒的完全停顿，
+# 而当时唯一的慢拍计时区间只包着 `session.Pump()` —— 采集侧的停顿在日志里没有家，
+# 于是原因只能从「后端名是 wgc」去猜（那次猜错了，见 reports/NYCD-134.md §1）。
+# `loop_span` 是那一拍的分布账；坏输入下它会红，红/绿记录见同报告 §5。
+field_of() {  # $1 = 一整行，$2 = 键名（按 ^key= 精确匹配，budget_p99_us 不会被当成 p99_us）
+  printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1
+}
+SPAN_LINE=$(awk '/^loop_span /{line=$0} END{print line}' "$WORK/host.log")
+SPAN_WINDOW=$(field_of "$SPAN_LINE" window_s)
+SPAN_SAMPLES=$(field_of "$SPAN_LINE" samples)
+SPAN_P99=$(field_of "$SPAN_LINE" p99_us)
+SPAN_MAX=$(field_of "$SPAN_LINE" max_us)
+SPAN_OK=$(field_of "$SPAN_LINE" budget_ok)
+check A7-tick-span "[ -n \"${SPAN_LINE:-}\" ] && [ ${SPAN_WINDOW:-0} -ge 60 ] && [ ${SPAN_SAMPLES:-0} -gt 0 ] && [ \"${SPAN_OK:-0}\" -eq 1 ] && [ ${SPAN_P99:-999999999} -le 100000 ] && [ ${SPAN_MAX:-999999999} -le 250000 ]" "60s 窗口 samples=${SPAN_SAMPLES:-?} p99=${SPAN_P99:-?}us max=${SPAN_MAX:-?}us（要求 p99<=100000、max<=250000）"
+# 同一件事的单拍明细：`host_slow_loop` 记的是"哪一拍慢、慢在哪一侧"（pump_us = 读/写 socket）。
+SLOW_LOOP_MAX=$(awk '/^host_slow_loop /{for(i=1;i<=NF;i++) if ($i ~ /^dur_us=/) {sub("dur_us=","",$i); if ($i+0 > m) m = $i+0}} END{print m+0}' "$WORK/host.log")
+check A7b-slow-loop "[ ${SLOW_LOOP_MAX:-0} -le 250000 ]" "最慢一整拍=${SLOW_LOOP_MAX:-0}us（host_slow_loop 的最大 dur_us，0 = 一条都没有）"
+
 if [ "$FAILED" -eq 0 ]; then
   echo "RESULT: PASS expect=$EXPECT"
 else

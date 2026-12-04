@@ -132,6 +132,9 @@ add_library(nycdesk_common STATIC
   # 发送侧硬码率上限（NYCD-128）：host_runner 在发布构建里调用它，少这行就是 LNK2019。
   ${NYCDESK_COMMON_DIR}/src/media/bitrate_budget.cpp
   ${NYCDESK_COMMON_DIR}/src/media/capture_plan.cpp
+  # 单拍时长的分布与判据（NYCD-134）：host_runner 在发布构建里直接调用它，
+  # 少这行就是 LNK2019（common_sync 门禁盯的正是「MinGW 绿、发布构建炸」—— 这次正是它先炸的）。
+  ${NYCDESK_COMMON_DIR}/src/media/tick_span.cpp
   # 静止检测 / 文字区检测 / 区域处理：host_runner 在发布构建里直接调用它们，
   # 少一行就是 LNK2019（common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。
   ${NYCDESK_COMMON_DIR}/src/media/frame_change.cpp
