@@ -104,6 +104,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/viewport_crop_test.cpp
   # 拥塞自适应的 AIMD 判据（降级顺序 / 迟滞带 / 升档上限）。
   ${NYCDESK_TEST_DIR}/adaptive_rate_test.cpp
+  # 发送侧硬码率上限（NYCD-128）：编码器不执行码控时的兜底；它的错不会崩，只会让 --bitrate 变成空话。
+  ${NYCDESK_TEST_DIR}/bitrate_budget_test.cpp
   # 反馈样本要不要当真（2026-11-30 P0）：静止态/空闲窗口的样本一律无信息，否则静止桌面
   # 会被自己的心跳反馈一路降档。判据抽成纯函数就是为了能在这里被钉住。
   ${NYCDESK_TEST_DIR}/feedback_gate_test.cpp
@@ -224,6 +226,7 @@ foreach(suite
     frame_scale
     viewport_crop
     adaptive_rate
+    bitrate_budget
     srp6a
     srp_handshake
     crypto_kdf

@@ -20,6 +20,7 @@
 #include "nycdesk/log/event.hpp"
 #include "nycdesk/media/adaptive_rate.hpp"
 #include "nycdesk/media/config_trace.hpp"
+#include "nycdesk/media/bitrate_budget.hpp"
 #include "nycdesk/media/feedback_gate.hpp"
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/encoder.hpp"
@@ -270,6 +271,9 @@ Status RunHost(const HostConfig& config) {
   bool video_done = false;
   std::uint64_t video_tx_frames = 0;
   std::uint64_t video_tx_bytes = 0;
+  // 本帧发出去的字节数（drain_encoded 里累加）与上一帧的大小（作为下一帧的预算估计）。
+  std::uint64_t frame_wire_bytes = 0;
+  std::uint32_t last_frame_bytes = 4096;
   // 被控端 GUI 的「帧率 / 码率」心跳（每秒一行）。为什么要在这里发而不是让 GUI 猜：
   // 这两个量只有宿主自己知道（编码器产出多少帧、多少字节），界面拿不到就不该编一个出来。
   std::uint64_t video_live_last_us = 0;
@@ -356,6 +360,10 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t feedback_tx_mark = 0;
   // 上一次反馈窗口结束时「因队列满被丢掉的最新帧」计数：差分进 feedback_gate。
   std::uint64_t feedback_stale_mark = 0;
+  // 本窗口累计被阻塞的发送时长（微秒）与上一窗口末的值：差分进 feedback_gate。
+  // 同步阻塞的发送路径上，这是真拥塞唯一看得见的事实。
+  std::uint64_t tx_blocked_us = 0;
+  std::uint64_t feedback_blocked_mark = 0;
   bool feedback_skip_reported = false;
   bool adaptive_width_known = false;
   // IDR 策略（2026-12-01）：周期性关键帧的间距按码率分档（见 KeyframeIntervalForKbps），
@@ -370,6 +378,13 @@ Status RunHost(const HostConfig& config) {
   std::uint32_t last_rx_late_dropped = 0;
   std::uint32_t last_rx_superseded = 0;
   std::uint64_t frames_dropped_stale = 0;
+  // 超码率预算被拒发的帧数（BitrateBudget 否决）。为什么要有它：MS 软编在不可压内容上
+  // 根本不执行码控（NYCD-128 实测 target 8000 实发 20137 kbps，换 CBR/改 max 逐字节相同），
+  // `--bitrate` 想真的约束住'实际发出去多少'只剩发送端这一处。
+  // 它**不进拥塞证据**：进证据会形成「拒发→降目标→上限更低→更多拒发」的螺旋
+  // （实测一路降到 428 kbps / 1 fps）。降档只认链路/队列的证据。
+  std::uint64_t frames_skipped_budget = 0;
+  media::BitrateBudget bitrate_budget(config.video_bitrate_kbps);
   std::uint64_t video_submitted = 0;
   // 编码器已经交出来的包数。它与 video_submitted 的差就是**队列深度**（喂进去但还没
   // 出来的帧）。用它而不是"已发送数"：发送失败时（对端已断）已发送数永远不涨，
@@ -415,6 +430,7 @@ Status RunHost(const HostConfig& config) {
     if (video_encoder.encoder != nullptr && encoder_config.target_bitrate_kbps != target.kbps) {
       encoder_config.target_bitrate_kbps = target.kbps;
       encoder_config.max_bitrate_kbps = target.kbps * 3u / 2u;
+      bitrate_budget.SetTargetKbps(target.kbps);
       // GOP 跟着码率档走（60/40/25 帧）：IDR 开销与"恢复延迟"的平衡点是码率的函数。
       encoder_config.keyframe_interval =
           static_cast<std::uint8_t>(media::KeyframeIntervalForKbps(target.kbps));
@@ -1097,9 +1113,12 @@ Status RunHost(const HostConfig& config) {
         std::fflush(stdout);
         continue;
       }
+      // 围住这一跳的墙钟差 = 本帧在链路上被阻塞的时长（真拥塞的唯一直接证据）。
+      const std::uint64_t tx_before_us = clock.NowUs();
       const Status sent = media::SendEncodedFrame(
           *channel, packet, packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
           static_cast<std::uint16_t>(capture_display_id), 0);
+      tx_blocked_us += clock.NowUs() - tx_before_us;
       if (!IsOk(sent)) {
         // 半帧发出去了，对端要等组帧静默超时才会看出"这一帧没了"；面板上必须能数到这条。
         // 不并进 stats.dropped_frames：那一项只记"本端主动丢的最新帧"（五类分账是刻意的，
@@ -1123,6 +1142,7 @@ Status RunHost(const HostConfig& config) {
       desktop_sent_this_tick = true;
       ++video_tx_frames;
       video_tx_bytes += packet.size;
+      frame_wire_bytes += packet.size;
       // 心跳：首帧建立基线，之后每满 1 秒打一行。数值是「这一秒内」的量，
       // 不是累计值——累计值的差分要 GUI 自己做，而 GUI 断线重连后就对不上了。
       const std::uint64_t live_now_us = last_tx_us;
@@ -1988,6 +2008,25 @@ Status RunHost(const HostConfig& config) {
       return;
     }
 
+    // 超出码率预算就不发这一帧。为什么在编码之前判：编了再丢是白花 CPU，而且帧率也不会降。
+    // 为什么必须在这里判：编码器自己在不可压内容上根本不执行码控（BitrateBudget 头注释的实测）。
+    if (!bitrate_budget.TryAdmit(clock.NowUs() / 1000ull, last_frame_bytes)) {
+      ++frames_skipped_budget;
+      if (from_capture) {
+        (void)capture->Release(&frame);
+      }
+      // 每 30 次打一行：这是'目标码率真的在管住实际输出'的唯一直接证据，但不能刷屏。
+      if (frames_skipped_budget % 30u == 1u) {
+        std::printf("video_budget refused=%llu cap_kbps=%u target_kbps=%u last_frame_bytes=%u"
+                    "%c",
+                    static_cast<unsigned long long>(frames_skipped_budget),
+                    static_cast<unsigned>(bitrate_budget.cap_kbps()),
+                    static_cast<unsigned>(bitrate_budget.target_kbps()),
+                    static_cast<unsigned>(last_frame_bytes), 10);
+        std::fflush(stdout);
+      }
+      return;
+    }
     const std::size_t bytes = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
     const std::uint64_t pts_us = video_frame_index * frame_interval_us;
     ++video_submitted;
@@ -2033,6 +2072,15 @@ Status RunHost(const HostConfig& config) {
     viewport_refresh_pending = false;
     ++video_frame_index;
     drain_encoded();
+    // 按**真实**字节数记账：估计值只用来判'放不放行'，账只记一次。
+    bitrate_budget.Commit(clock.NowUs() / 1000ull,
+                          static_cast<std::uint32_t>(frame_wire_bytes > 0xFFFFFFFFull
+                                                            ? 0xFFFFFFFFull
+                                                            : frame_wire_bytes));
+    last_frame_bytes = static_cast<std::uint32_t>(frame_wire_bytes > 0xFFFFFFFFull
+                                                       ? 0xFFFFFFFFull
+                                                       : frame_wire_bytes);
+    frame_wire_bytes = 0;
   };
 
 
@@ -2408,20 +2456,29 @@ Status RunHost(const HostConfig& config) {
     // feedback_gate 的队列证据：单位是**消息条数**（见 channel.hpp 的字段注释），
     // 它在这里只当"链路里还有东西没出去"的一个下限用，不与 lost_frames 做单位换算。
     gate_input.queue_messages = static_cast<std::uint32_t>(channel->stats().send_queue_messages);
+    // 本窗口里发送被阻塞的累计毫秒。**不进 feedback_gate**：2026-12-04 实测限速到
+    // 400 kbps 时它恒为 0（发送不阻塞、不失败、不拒收），链路把帧吃在 tcp 缓冲里，于是
+    // 降档证据一条都不响。它留在这里是诊断：报告里「不是阻塞」这条结论就是它给的。
+    const std::uint64_t blocked_delta_us =
+        tx_blocked_us >= feedback_blocked_mark ? tx_blocked_us - feedback_blocked_mark : 0;
+    const unsigned long long blocked_ms = blocked_delta_us / 1000ull;
     gate_input.idle_ms = feedback.idle_ms;
     feedback_skipped_mark = video_skipped_frames;
     feedback_tx_mark = video_tx_frames;
     feedback_stale_mark = frames_dropped_stale;
+    feedback_blocked_mark = tx_blocked_us;
     const media::FeedbackGateResult gate = media::GateFeedback(gate_input);
     if (gate.ignore) {
       if (!feedback_skip_reported) {
         feedback_skip_reported = true;
         std::printf("adaptive sample_ignored reason=%s skipped=%llu submitted=%llu "
-                    "lost=%u stale=%llu recv_kbps=%llu\n",
+                    "lost=%u stale=%llu blocked_ms=%u sends_fail=%llu recv_kbps=%llu\n",
                     gate.reason, static_cast<unsigned long long>(video_skipped_frames),
                     static_cast<unsigned long long>(gate_input.submitted_in_window),
                     static_cast<unsigned>(feedback.lost_frames),
                     static_cast<unsigned long long>(gate_input.dropped_stale_in_window),
+                    static_cast<unsigned>(blocked_ms),
+                    static_cast<unsigned long long>(video_send_failures),
                     static_cast<unsigned long long>(
                         feedback.interval_ms == 0
                             ? 0
