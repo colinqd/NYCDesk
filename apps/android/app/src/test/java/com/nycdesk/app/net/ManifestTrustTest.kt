@@ -6,10 +6,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
-import java.security.KeyPairGenerator
-import java.security.Signature
-import java.security.interfaces.ECPublicKey
-import java.security.spec.ECGenParameterSpec
 
 /**
  * 签名 manifest 的验签与取值（`docs/pin-manifest.md`）。
@@ -62,8 +58,10 @@ class ManifestTrustTest {
         val keys = ManifestTrust.KeySet(listOf(vector.key()))
         val verified = ManifestTrust.verify(vector.manifestText.toByteArray(), keys, nowInside)
         assertEquals("nycd-test-vector-1", verified.keyId)
-        assertEquals(1, verified.endpoint.pins.size)
-        assertEquals("signal.aisvr.asia", verified.endpoint.host)
+        val described = verified.endpointFor("signal.aisvr.asia:3000")
+        assertEquals("身份必须按地址取：向量描述的是 signal.aisvr.asia:3000", 1, described!!.pins.size)
+        assertEquals("signal.aisvr.asia", described.host)
+        assertNull("向量里的地址是 *:3000，问同主机别的端口必须什么也拿不到", verified.endpointFor("signal.aisvr.asia:8443"))
     }
 
     @Test
@@ -71,7 +69,10 @@ class ManifestTrustTest {
         val vector = readVector("vector-v2-session-pins.json")
         val keys = ManifestTrust.KeySet(listOf(vector.key()))
         val verified = ManifestTrust.verify(vector.manifestText.toByteArray(), keys, nowInside)
-        assertTrue("v2 向量的 session_pins 要原样解析出来", verified.endpoint.sessionPins.isNotEmpty())
+        assertTrue(
+            "v2 向量的 session_pins 要原样解析出来",
+            verified.endpointFor("signal.aisvr.asia:3000")!!.sessionPins.isNotEmpty(),
+        )
     }
 
     // ---------------------------------------------------------------- 正例：现签的 manifest
@@ -81,7 +82,7 @@ class ManifestTrustTest {
         val fixture = fixture()
         val verified = ManifestTrust.verify(fixture.signed.toByteArray(), fixture.keySet, nowInside)
         assertEquals(fixture.keyId, verified.keyId)
-        assertEquals(listOf(fixture.pin), verified.endpoint.pins)
+        assertEquals(listOf(fixture.pin), verified.endpointFor("127.0.0.1:3443")!!.pins)
         assertEquals(20261201L, verified.version)
     }
 
@@ -173,7 +174,7 @@ class ManifestTrustTest {
             options(dir, fixture.keySet, devTrust = true, devDocument = DevTrust.DEV_DOCUMENT),
         )
         assertEquals(ManifestTrust.Source.DEV_TRUST, resolved.source)
-        assertTrue(resolved.pins.isNotEmpty())
+        assertTrue(resolved.pinsFor("signal.aisvr.asia:3000").isNotEmpty())
     }
 
     @Test
@@ -261,94 +262,23 @@ class ManifestTrustTest {
         val spki: ByteArray,
     )
 
-    /** 一次性生成签名密钥；私钥只在本进程内存里，不入库、不落盘（契约 §9）。 */
-    private class FixtureKey {
-        private val pair = KeyPairGenerator.getInstance("EC")
-            .apply { initialize(ECGenParameterSpec("secp256r1")) }
-            .generateKeyPair()
-        val privateKey = pair.private
-        val spki: ByteArray = (pair.public as ECPublicKey).encoded
-    }
+    private val fixtureKey = SigningKey()
 
-    private val fixtureKey = FixtureKey()
-
+    /** 单端点夹具（127.0.0.1:3443）；签名与公钥表来自公共夹具 [signManifest]。 */
     private fun fixture(
         version: Long = 20261201,
         pin: String = "a".repeat(64),
         validUntil: String = "2027-03-01T00:00:00Z",
         keyId: String = "nycd-test-2026a",
     ): Fixture {
-        val keyId_ = keyId
-        val key = ManifestTrust.Key(keyId_, fixtureKey.spki)
-        val unsigned = """{"schema":1,"version":$version,"endpoints":[{"host":"127.0.0.1",""" +
-            """"port":3443,"pins":["$pin"]}],"valid_from":"2026-11-01T00:00:00Z",""" +
-            """"valid_until":"$validUntil","signing_key_id":"$keyId_"}"""
-        val document = EndpointConfig.parse(unsigned)
-        val scope = ManifestTrust.canonicalBytes(document, keyId_)
-        val signature = hex(signLowS(scope))
-        val signed = unsigned.removeSuffix("}") + ",\"signature\":\"$signature\"}"
-        return Fixture(signed, ManifestTrust.KeySet(listOf(key)), keyId_, pin, fixtureKey.spki)
-    }
-
-    /**
-     * 签一个**低 S** 的 ECDSA 签名。
-     *
-     * `SHA256withECDSA` 不归一 s（`(r,s)` 与 `(r,n-s)` 都合法），而契约 §1.2 要求签发端归一、
-     * 验签端拒绝高 S——否则同一份内容有两种合法字节表示。所以夹具在这里自己归一，
-     * 这正是任何一个合规签发工具（`manifesttool sign`）要做的事。
-     */
-    private fun signLowS(scope: ByteArray): ByteArray {
-        val signer = Signature.getInstance("SHA256withECDSA")
-        signer.initSign(fixtureKey.privateKey)
-        signer.update(scope)
-        val der = signer.sign()
-        val (r, s) = parseDer(der)
-        val order = java.security.spec.ECParameterSpec::class.java.let {
-            java.security.AlgorithmParameters.getInstance("EC")
-                .apply { init(ECGenParameterSpec("secp256r1")) }
-                .getParameterSpec(java.security.spec.ECParameterSpec::class.java)
-                .order
-        }
-        val half = order.shiftRight(1)
-        val normalized = if (s > half) order.subtract(s) else s
-        return encodeDer(r, normalized)
-    }
-
-    private fun parseDer(der: ByteArray): Pair<java.math.BigInteger, java.math.BigInteger> {
-        var index = 0
-        fun byte(): Int = der[index++].toInt() and 0xFF
-        fun length(): Int {
-            val first = byte()
-            if (first < 0x80) return first
-            var value = 0
-            repeat(first and 0x7F) { value = (value shl 8) or byte() }
-            return value
-        }
-        require(byte() == 0x30) { "DER 不是 SEQUENCE" }
-        length()
-        fun integer(): java.math.BigInteger {
-            require(byte() == 0x02) { "DER 里不是 INTEGER" }
-            val size = length()
-            val raw = der.copyOfRange(index, index + size)
-            index += size
-            return java.math.BigInteger(1, raw)
-        }
-        return integer() to integer()
-    }
-
-    private fun encodeDer(r: java.math.BigInteger, s: java.math.BigInteger): ByteArray {
-        fun integerBytes(value: java.math.BigInteger): ByteArray {
-            val raw = value.toByteArray()
-            return if (raw.size > 33) raw.copyOfRange(raw.size - 33, raw.size) else raw
-        }
-        val rBytes = integerBytes(r)
-        val sBytes = integerBytes(s)
-        val body = 2 + rBytes.size + 2 + sBytes.size
-        fun lengthBytes(total: Int): ByteArray =
-            if (total < 0x80) byteArrayOf(total.toByte()) else byteArrayOf(0x81.toByte(), total.toByte())
-        return byteArrayOf(0x30) + lengthBytes(body) +
-            byteArrayOf(0x02) + lengthBytes(rBytes.size) + rBytes +
-            byteArrayOf(0x02) + lengthBytes(sBytes.size) + sBytes
+        val signed = signManifest(
+            fixtureKey,
+            listOf(ManifestEndpoint("127.0.0.1", 3443, listOf(pin))),
+            version = version,
+            validUntil = validUntil,
+            keyId = keyId,
+        )
+        return Fixture(signed.text, signed.keys, signed.keyId, pin, signed.signerSpki)
     }
 
     private fun options(
@@ -380,8 +310,6 @@ class ManifestTrustTest {
             it.mkdirs()
             it
         }
-
-    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
     private class Vector(
         val keyId: String,
