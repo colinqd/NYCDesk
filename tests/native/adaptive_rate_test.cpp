@@ -262,9 +262,9 @@ TEST(adaptive_rate_headroom_streak_breaks_after_a_gap) {
   std::uint64_t t = 0;
   CHECK(DegradeUntilWidth(&controller, 960u, &t));   // 目标 1700
   CHECK(!Feed(&controller, 2000, t + 1000));         // 第 1 个证据
-  CHECK(!Feed(&controller, 2000, t + 6000));         // 断了 5 秒：重新从 1 数
+  CHECK(!Feed(&controller, 2000, t + 8000));         // 断了 7 秒（> kHeadroomGapMs）：重新从 1 数
   CHECK_EQ(controller.target().kbps, 1700u);
-  CHECK(Feed(&controller, 2000, t + 7000));          // 紧跟着的第 2 个才算连续
+  CHECK(Feed(&controller, 2000, t + 9000));          // 紧跟着的第 2 个才算连续
   CHECK_EQ(controller.target().kbps, 3400u);
 }
 

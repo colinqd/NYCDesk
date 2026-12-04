@@ -65,9 +65,10 @@ constexpr std::uint32_t kHeadroomSamples = 2;
  *
  * 为什么不能只数次数：被 feedback_gate 忽略的样本（静止态、本窗口没发帧）根本到不了这里，
  * 一条 30 秒的静止期之后来的第一个样本如果接着之前的 streak 计数，就等于把两个不相干的
- * 时刻当成"连续两次证明"。今天的对端 1 秒一报，2 秒即"中间至少漏了一个样本"。
+ * 时刻当成"连续两次证明"。5 秒是给"今天的对端 1 秒一报"留的 5 倍余量：更慢的对端
+ * （或者一次调度抖动）不该因为这条被判成"没有证据"。
  */
-constexpr std::uint64_t kHeadroomGapMs = 2000;
+constexpr std::uint64_t kHeadroomGapMs = 5000;
 /** 预热样本数：头 2 个反馈周期只记账不下判断（理由见 OnFeedback 里的注释）。 */
 constexpr std::uint32_t kMinSamplesBeforeJudge = 2;
 /** 升档上限：目标不超过上次失败峰值的 80%。 */

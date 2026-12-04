@@ -3190,7 +3190,8 @@ Status RunHost(const HostConfig& config) {
     // 慢拍留痕：会话循环被某一跳同步堵住时，这里会打出被堵了多久、堵的是多少字节。
     // 2026-12-04 归因（反馈样本迟到 = Tick 的同步写堵住了读）靠的就是这一行。
     const std::uint64_t tick_begin_us = clock.NowUs();
-    const std::size_t txbuf_before = channel->stats().send_queue_bytes;
+    const transport::ChannelStats tick_before = channel->stats();
+    const std::size_t txbuf_before = tick_before.send_queue_bytes;
     (void)session.Pump();
     const std::uint64_t tick_us = clock.NowUs() - tick_begin_us;
     // 记录每一拍（上界 kTickUsWindowCap）：验收要的是这一跳的**分布**，
@@ -3200,11 +3201,19 @@ Status RunHost(const HostConfig& config) {
                                                        : static_cast<std::uint32_t>(tick_us));
     }
     if (tick_us >= 100000ull) {
-      std::printf("host_slow_tick dur_us=%llu txbuf_before=%llu txbuf_after=%llu backlog_ms=%llu "
-                  "limit=%llu\n",
+      // `blocked_us` 是这一拍里**花在写 socket 上**的时间（ChannelStats::tx_blocked_us 的差分）。
+      // 慢拍必须分得清"写不出去"与"别的原因"：NYCD-132 的验收就是"慢拍不许由写造成"，
+      // 而慢拍的总时长回答不了这件事（实测有一次 7 秒的慢拍全程一个字节都没写）。
+      const transport::ChannelStats tick_after = channel->stats();
+      const std::uint64_t blocked_us = tick_after.tx_blocked_us > tick_before.tx_blocked_us
+                                           ? tick_after.tx_blocked_us - tick_before.tx_blocked_us
+                                           : 0;
+      std::printf("host_slow_tick dur_us=%llu blocked_us=%llu txbuf_before=%llu txbuf_after=%llu "
+                  "backlog_ms=%llu limit=%llu\n",
                   static_cast<unsigned long long>(tick_us),
+                  static_cast<unsigned long long>(blocked_us),
                   static_cast<unsigned long long>(txbuf_before),
-                  static_cast<unsigned long long>(channel->stats().send_queue_bytes),
+                  static_cast<unsigned long long>(tick_after.send_queue_bytes),
                   static_cast<unsigned long long>(
                       VideoBacklogMs(send_queue.stats().video.queued_bytes, feedback_link_kbps)),
                   static_cast<unsigned long long>(
@@ -3337,7 +3346,7 @@ Status RunHost(const HostConfig& config) {
             "host_tick iters=%llu flush_us=%llu rx_msgs=%llu video_calls=%llu capture=%llu "
             "submit=%llu tx=%llu stale=%llu budget=%llu skip=%llu lane=%llu rate=%llu "
             "limit=%llu txbuf=%llu tick_p50_us=%u tick_p90_us=%u tick_max_us=%u stall_ms=%llu"
-            " txerr=%llu\n",
+            " txerr=%llu wall_us=%llu\n",
             static_cast<unsigned long long>(loop_iters - tick_loop_iters),
             static_cast<unsigned long long>(tick_channel.tx_blocked_us - tick_flush_mark_us),
             static_cast<unsigned long long>(tick_channel.rx_queue_messages),
@@ -3356,7 +3365,8 @@ Status RunHost(const HostConfig& config) {
             static_cast<unsigned>(tick_p90_us),
             static_cast<unsigned>(tick_max_us),
             static_cast<unsigned long long>(tick_channel.tx_stall_ms),
-            static_cast<unsigned long long>(tick_channel.tx_write_errors));
+            static_cast<unsigned long long>(tick_channel.tx_write_errors),
+            static_cast<unsigned long long>(WallUs()));
         std::fflush(stdout);
         tick_us_window.clear();
         tick_loop_iters = loop_iters;
