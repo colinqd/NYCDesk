@@ -142,6 +142,15 @@ input_stats applied=1 rejected=0 release_all=1
 `frames=3 / bytes=6232` —— 因为**抓到的每一帧都是全黑的静态图**，`video_static` 把它当「静止画面」跳过了。
 这就是 §0 第 2 条的现场。
 
+两处容易误读的日志，先说清：
+
+- 会话前那两条 `session_tls=failed … error_code=TLS_HANDSHAKE_FAILED`（01:57:44.9 / 01:57:45.5）是
+  **我在 Windows 侧做的 `Test-NetConnection -Port 17812` 探活**（连上就关，不握手）。宿主按设计
+  「继续监听下一条连接」，不是缺陷。
+- `:130` 上那个「60 帧」的会话，宿主侧同时有 `video_live fps=15.1 kbps=208.2 target_kbps=8000`，
+  `video_tx frames=60 bytes=116403`；208 kbps 是因为画面里只有一个滚动窗口在动（静止区被跳过），
+  不是码率没生效。
+
 ## 4. 第 3 项：RandR 屏表 / 捕获 / 注入，逐项实测
 
 ### 4.1 `:0`（WSLg，rootless Xwayland）
