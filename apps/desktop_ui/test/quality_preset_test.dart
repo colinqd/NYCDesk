@@ -9,8 +9,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
-import 'package:nycdesk_desktop_ui/src/settings/settings_page.dart';
 import 'support/expect_keys.dart';
+import 'support/settings_page_harness.dart';
 
 void main() {
   group('三档映射', () {
@@ -179,16 +179,13 @@ void main() {
 
   testWidgets('设置页：选均衡会把两个值一起写进去，并如实显示当前生效', (WidgetTester tester) async {
     final List<DesktopSettings> saved = <DesktopSettings>[];
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: SettingsPage(
-          initialSettings: const DesktopSettings(
-            controlled: ControlledSettings(maxWidth: 640, bitrateKbps: 800),
-          ),
-          onSettingsChanged: saved.add,
-        ),
+    await pumpSettingsPage(
+      tester,
+      initial: const DesktopSettings(
+        controlled: ControlledSettings(maxWidth: 640, bitrateKbps: 800),
       ),
-    ));
+      onSettingsChanged: saved.add,
+    );
 
     final ChoiceChip balanced = tester.widget<ChoiceChip>(
       find.byKey(const Key('settingsQualityPreset_balanced')),
@@ -211,17 +208,14 @@ void main() {
   });
 
   testWidgets('设置页：迁移说明会显示出来，改档位后撤掉', (WidgetTester tester) async {
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: SettingsPage(
-          initialSettings: const DesktopSettings(
-            controlled: ControlledSettings(maxWidth: 1280, bitrateKbps: 2000),
-            qualityMigrationApplied: true,
-            qualityMigrationNotice: '检测到旧的省流设置，已切到「均衡」',
-          ),
-        ),
+    await pumpSettingsPage(
+      tester,
+      initial: const DesktopSettings(
+        controlled: ControlledSettings(maxWidth: 1280, bitrateKbps: 2000),
+        qualityMigrationApplied: true,
+        qualityMigrationNotice: '检测到旧的省流设置，已切到「均衡」',
       ),
-    ));
+    );
 
     expectKey('settingsQualityMigrationNotice');
 
@@ -268,18 +262,16 @@ void main() {
 
   testWidgets('设置页：1080p 上选 300 kbps 会被当场纠正，保存写不进 300', (WidgetTester tester) async {
     final List<DesktopSettings> saved = <DesktopSettings>[];
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: SettingsPage(
-          initialSettings: const DesktopSettings(
-            controlled: ControlledSettings(pairCode: '123456', maxWidth: 0, bitrateKbps: 2000),
-          ),
-          onSettingsChanged: saved.add,
-        ),
+    // 单独调码率的下拉框收在「高级」里（首屏只给档位）：展开之后这一档在
+    // 「不缩放（1080p）」上撑不住。
+    await pumpSettingsPage(
+      tester,
+      initial: const DesktopSettings(
+        controlled: ControlledSettings(pairCode: '123456', maxWidth: 0, bitrateKbps: 2000),
       ),
-    ));
-
-    // 打开码率下拉框，选 300：这一档在「不缩放（1080p）」上撑不住。
+      onSettingsChanged: saved.add,
+      advanced: true,
+    );
     await tester.ensureVisible(find.byKey(const Key('settingsBitrateDropdown')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('settingsBitrateDropdown')));
@@ -307,16 +299,12 @@ void main() {
   });
 
   testWidgets('设置页：违规的 initialSettings 进页面就被纠正，下拉框不会挂', (WidgetTester tester) async {
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: SettingsPage(
-          initialSettings: const DesktopSettings(
-            controlled: ControlledSettings(maxWidth: 0, bitrateKbps: 300),
-          ),
-        ),
+    await pumpSettingsPage(
+      tester,
+      initial: const DesktopSettings(
+        controlled: ControlledSettings(maxWidth: 0, bitrateKbps: 300),
       ),
-    ));
-    await tester.pumpAndSettle();
+    );
 
     expect(
       tester.widget<Text>(find.byKey(const Key('settingsQualityEffective'))).data,

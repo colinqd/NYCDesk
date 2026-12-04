@@ -18,21 +18,9 @@ const int kMaxPins = 4;
 
 /// 单条 pin 的形状：64 位 hex（大小写不敏感，内部归一化成小写）。
 ///
-/// 提取成常量是因为设置页要做**逐条**就地提示：同一份正则被两处引用，
-/// 就不会出现"表单说合法、解析层说非法"的分裂。
+/// 界面不再提供 pin 编辑入口（读取方是信任层，它永远用 manifest 覆盖端点层），
+/// 但解析与校验必须留着：手改 `endpoint-user.json` 塞进来的 pin 仍然要被逐条判。
 final RegExp kPinPattern = RegExp(r'^[0-9A-Fa-f]{64}$');
-
-/// 单条 pin 的格式校验；null = 合法。文案给用户看，不含字段名（调用方补上下文）。
-String? pinEntryError(String value) {
-  final String text = value.trim();
-  if (text.isEmpty) {
-    return '不能为空';
-  }
-  if (!kPinPattern.hasMatch(text)) {
-    return '必须是 64 位 hex（签发 CA 证书公钥 SPKI 的 SHA-256）';
-  }
-  return null;
-}
 
 /// 随包内置默认（三端逐字段相同）：**只有地址，没有身份**。
 ///

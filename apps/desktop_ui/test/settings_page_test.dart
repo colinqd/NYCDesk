@@ -5,13 +5,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/settings/manifest_import.dart';
-import 'package:nycdesk_desktop_ui/src/settings/settings_page.dart';
 import 'package:nycdesk_desktop_ui/src/trust/desktop_trust.dart';
 import 'package:nycdesk_desktop_ui/src/trust/manifest_trust.dart';
 import 'support/expect_keys.dart';
+import 'support/settings_page_harness.dart';
 
+/// 配置层自带一条 pin：用来证明"设置页不再把它抄进用户层"。
 final String _pinA = 'aa' * 32;
-final String _pinB = 'bb' * 32;
 
 ResolvedEndpoint _resolved({String host = 'a.example.com', int port = 3000}) {
   return ResolvedEndpoint(
@@ -117,50 +117,31 @@ void main() {
     ValueChanged<DesktopSettings>? onSettingsChanged,
     VoidCallback? onEndpointChanged,
     Future<ManifestInspection> Function(String path)? inspectManifest,
-    bool expandAdvanced = true,
-  }) async {
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: SettingsPage(
-          endpointStore: endpointStore,
-          settingsStore: settingsStore,
-          trust: trust,
-          initialSettings: initial,
-          onSettingsChanged: onSettingsChanged,
-          onEndpointChanged: onEndpointChanged,
-          inspectManifest: inspectManifest,
-        ),
-      ),
-    ));
-    await tester.pumpAndSettle();
-    // 端点表单现在收在「高级」里（默认收起）：要碰主机/端口/pin 的用例先展开它。
-    if (expandAdvanced) {
-      await tester.tap(find.byKey(const Key('settingsEndpointAdvanced')));
-      await tester.pumpAndSettle();
-    }
+    bool advanced = true,
+  }) {
+    return pumpSettingsPage(
+      tester,
+      endpointStore: endpointStore,
+      settingsStore: settingsStore,
+      trust: trust,
+      initial: initial,
+      onSettingsChanged: onSettingsChanged,
+      onEndpointChanged: onEndpointChanged,
+      inspectManifest: inspectManifest,
+      advanced: advanced,
+    );
   }
 
-  Future<void> tapKey(WidgetTester tester, String key) async {
-    final Finder finder = find.byKey(Key(key));
-    await tester.ensureVisible(finder);
-    await tester.pumpAndSettle();
-    await tester.tap(finder);
-    await tester.pumpAndSettle();
-  }
-
-  testWidgets('地址、端口、pin 默认收起在「高级」里；pin 的标签写「签发 CA 的 SPKI（可选）」',
-      (WidgetTester tester) async {
-    await pumpPage(tester, expandAdvanced: false);
-    // 默认路径是"粘贴连接串就完事"：这三个字段不该在第一屏出现。
+  testWidgets('地址与端口收在「高级」里；高级默认收起', (WidgetTester tester) async {
+    await pumpPage(tester, advanced: false);
+    // 默认路径是"粘贴连接串就完事"：运维字段不该在第一屏。
     expectNoKey('settingsHostField');
     expectNoKey('settingsPortField');
-    expectNoKey('settingsPinField0');
-    expectKey('settingsEndpointAdvanced');
+    expectKey('settingsAdvancedSection');
 
-    await tester.tap(find.byKey(const Key('settingsEndpointAdvanced')));
-    await tester.pumpAndSettle();
+    await expandAdvanced(tester);
     expectKey('settingsHostField');
-    expect(find.textContaining('签发 CA 的 SPKI（可选'), findsWidgets);
+    expectKey('settingsPortField');
   });
 
   testWidgets('初始状态：显示当前生效来源与配置层的地址', (WidgetTester tester) async {
@@ -168,10 +149,10 @@ void main() {
     final Text source = tester.widget<Text>(find.byKey(const Key('settingsEndpointSource')));
     expect(source.data, contains('本地配置'));
     expect(source.data, contains('a.example.com:3000'));
-    expectKey('settingsHostField');
-    // pin 输入框按配置层预填。
-    final TextField pin0 = tester.widget<TextField>(find.byKey(const Key('settingsPinField0')));
-    expect(pin0.controller!.text, _pinA);
+    expect(
+      tester.widget<TextField>(find.byKey(const Key('settingsHostField'))).controller!.text,
+      'a.example.com',
+    );
   });
 
   testWidgets('非法 host：就地报错且不保存', (WidgetTester tester) async {
@@ -185,60 +166,29 @@ void main() {
     expect(find.textContaining('未保存'), findsWidgets);
   });
 
-  testWidgets('非法端口与非法 pin：都不让保存', (WidgetTester tester) async {
+  testWidgets('非法端口：不让保存', (WidgetTester tester) async {
     await pumpPage(tester);
     await tester.enterText(find.byKey(const Key('settingsPortField')), '0');
     await tester.pumpAndSettle();
     expect(find.textContaining('越界'), findsWidgets);
     await tapKey(tester, 'settingsSaveEndpointButton');
     expect(endpointStore.saved, isNull);
-
-    await tester.enterText(find.byKey(const Key('settingsPortField')), '3000');
-    await tester.enterText(find.byKey(const Key('settingsPinField0')), 'zz');
-    await tester.pumpAndSettle();
-    expect(find.textContaining('64 位 hex'), findsWidgets);
-    await tapKey(tester, 'settingsSaveEndpointButton');
-    expect(endpointStore.saved, isNull);
   });
 
-  testWidgets('改 host 而 pin 未动：保存前弹确认；取消则不保存', (WidgetTester tester) async {
-    await pumpPage(tester);
-    await tester.enterText(find.byKey(const Key('settingsHostField')), 'b.example.com');
-    await tester.pumpAndSettle();
-    await tapKey(tester, 'settingsSaveEndpointButton');
-
-    expectKey('settingsPinStaleDialog');
-    expect(find.textContaining('TLS_PIN_MISMATCH'), findsOneWidget);
-
-    await tapKey(tester, 'settingsPinStaleCancel');
-    expectNoKey('settingsPinStaleDialog');
-    expect(endpointStore.saved, isNull);
-  });
-
-  testWidgets('改 host 而 pin 未动：确认后只写 host/port（pin 继承配置层）',
+  testWidgets('改地址保存：用户层只有 host/port，不抄配置层的 pin，并通知配对页',
       (WidgetTester tester) async {
     int endpointChanges = 0;
     await pumpPage(tester, onEndpointChanged: () => endpointChanges++);
     await tester.enterText(find.byKey(const Key('settingsHostField')), 'b.example.com');
     await tester.pumpAndSettle();
     await tapKey(tester, 'settingsSaveEndpointButton');
-    await tapKey(tester, 'settingsPinStaleConfirm');
 
     expect(endpointStore.saved?.host, 'b.example.com');
     expect(endpointStore.saved?.port, 3000);
+    // 端点 pin 的读取方是信任层（manifest 覆盖端点层），设置页不再有编辑入口，
+    // 也就不该把配置层那条 pin 抄进用户层——抄了就是给运维轮换留一个过期值。
     expect(endpointStore.saved?.pins, isEmpty);
     expect(endpointChanges, 1);
-  });
-
-  testWidgets('同时改了 pin：不弹确认，用户层带上 pins', (WidgetTester tester) async {
-    await pumpPage(tester);
-    await tester.enterText(find.byKey(const Key('settingsHostField')), 'b.example.com');
-    await tester.enterText(find.byKey(const Key('settingsPinField0')), _pinB);
-    await tester.pumpAndSettle();
-    await tapKey(tester, 'settingsSaveEndpointButton');
-
-    expectNoKey('settingsPinStaleDialog');
-    expect(endpointStore.saved?.pins, <String>[_pinB]);
   });
 
   testWidgets('填成配置层的值 → 删除用户层（恢复配置默认）', (WidgetTester tester) async {
@@ -249,9 +199,49 @@ void main() {
     await tester.enterText(find.byKey(const Key('settingsPortField')), '3000');
     await tester.pumpAndSettle();
     await tapKey(tester, 'settingsSaveEndpointButton');
-    // 地址没变（与当前生效一致）→ 不弹 pin 提醒；值等于配置层 → 删用户层。
     expect(endpointStore.cleared, isTrue);
     expect(find.textContaining('已恢复配置默认'), findsWidgets);
+  });
+
+  testWidgets('画质与帧率改完立刻写盘（首屏没有保存按钮）', (WidgetTester tester) async {
+    await pumpPage(tester, advanced: false);
+    expectNoKey('settingsSaveControlledButton');
+
+    await tester.tap(find.byKey(const Key('settingsQualityPreset_economy')));
+    await tester.pumpAndSettle();
+    expect(settingsStore.savedSettings?.controlled.maxWidth, 960);
+    expect(settingsStore.savedSettings?.controlled.bitrateKbps, 800);
+
+    await tester.tap(find.byKey(const Key('settingsFpsSelector')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('60 fps').last);
+    await tester.pumpAndSettle();
+    expect(settingsStore.savedSettings?.controlled.fps, 60);
+  });
+
+  testWidgets('首屏保存不会把「关窗提示已关闭」冲回默认（页面不显示的字段要原样带回去）',
+      (WidgetTester tester) async {
+    const DesktopSettings initial = DesktopSettings(closeToTrayNoticeDisabled: true);
+    settingsStore.savedSettings = initial;
+    await pumpPage(tester, initial: initial, advanced: false);
+
+    await tester.tap(find.byKey(const Key('settingsQualityPreset_sharp')));
+    await tester.pumpAndSettle();
+    expect(settingsStore.savedSettings?.controlled.maxWidth, 0);
+    expect(settingsStore.savedSettings?.closeToTrayNoticeDisabled, isTrue,
+        reason: '托盘那边写下的字段不许被这一页的整份重建冲掉');
+  });
+
+  testWidgets('配对码：填满 6 位立刻写盘，不满 6 位不写', (WidgetTester tester) async {
+    await pumpPage(tester, advanced: false);
+    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '12345');
+    await tester.pumpAndSettle();
+    expect(settingsStore.savedSettings, isNull);
+    expect(find.textContaining('需要 6 位数字'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123456');
+    await tester.pumpAndSettle();
+    expect(settingsStore.savedSettings?.controlled.pairCode, '123456');
   });
 
   testWidgets('保存被控端参数：写盘并回调新值；明文带红字警告', (WidgetTester tester) async {

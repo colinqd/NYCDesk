@@ -7,8 +7,6 @@ import 'support/fixtures.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 
-String _pin(String hex) => hex * (64 ~/ hex.length);
-
 void main() {
   group('默认值与 JSON 往返', () {
     test('默认：自动捕获 / 30fps / 内核分配端口 / TLS / 允许输入', () {
@@ -126,67 +124,6 @@ void main() {
       expect(EndpointDraft(host: 'a.example.com', port: '65535').portError, isNull);
     });
 
-    test('pin：63 位 / 非 hex / 超过 4 条都不合法；64 hex 归一化成小写', () {
-      final String good = _pin('ab');
-      expect(EndpointDraft(host: 'a.example.com', port: '1', pins: <String>['ab' * 31])
-          .pinsError, isNotNull);
-      expect(EndpointDraft(host: 'a.example.com', port: '1', pins: <String>['zz' * 32])
-          .pinsError, isNotNull);
-      expect(
-        EndpointDraft(host: 'a.example.com', port: '1', pins: List<String>.filled(kMaxPins + 1, good))
-            .pinsError,
-        contains('最多 $kMaxPins 条'),
-      );
-      final EndpointDraft upper = EndpointDraft(host: 'a.example.com', port: '1', pins: <String>[
-        good.toUpperCase(),
-      ]);
-      expect(upper.pinsError, isNull);
-      expect(upper.spec!.pins.single, good);
-    });
-
-    test('空 pin 行被忽略（界面允许留空行）', () {
-      final EndpointDraft draft =
-          EndpointDraft(host: 'a.example.com', port: '1', pins: <String>['', '  ', _pin('cd')]);
-      expect(draft.effectivePins, <String>[_pin('cd')]);
-      expect(draft.pinsError, isNull);
-    });
-
-    test('改 host 而 pin 未动 → 提示 pin 很可能也要换', () {
-      const EndpointSpec current = EndpointSpec(host: 'a.example.com', port: 3000, pins: <String>['aa']);
-      expect(
-        endpointPinsLikelyStale(
-          current: current,
-          draft: const EndpointDraft(host: 'b.example.com', port: '3000', pins: <String>['aa']),
-        ),
-        isTrue,
-      );
-      // 只改端口也算"换了入口"。
-      expect(
-        endpointPinsLikelyStale(
-          current: current,
-          draft: const EndpointDraft(host: 'a.example.com', port: '3001', pins: <String>['aa']),
-        ),
-        isTrue,
-      );
-    });
-
-    test('pin 也一起改了 → 不再提示；地址没变 → 不提示', () {
-      const EndpointSpec current = EndpointSpec(host: 'a.example.com', port: 3000, pins: <String>['aa']);
-      expect(
-        endpointPinsLikelyStale(
-          current: current,
-          draft: EndpointDraft(host: 'b.example.com', port: '3000', pins: <String>[_pin('ff')]),
-        ),
-        isFalse,
-      );
-      expect(
-        endpointPinsLikelyStale(
-          current: current,
-          draft: const EndpointDraft(host: 'a.example.com', port: '3000', pins: <String>['aa']),
-        ),
-        isFalse,
-      );
-    });
   });
 
   group('端点用户层写盘', () {
@@ -215,7 +152,7 @@ void main() {
           userPath: '${dir.path}/endpoint-user.json',
         ),
       );
-      final String pin = _pin('ab');
+      final String pin = 'ab' * 32;
       await store.saveUser(EndpointSpec(host: 'b.example.com', port: 3001, pins: <String>[pin]));
       final EndpointSpec parsed = parseEndpointSpec(File('${dir.path}/endpoint-user.json').readAsStringSync());
       expect(parsed.host, 'b.example.com');

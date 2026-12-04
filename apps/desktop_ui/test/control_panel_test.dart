@@ -12,6 +12,7 @@ import 'package:nycdesk_desktop_ui/native/ffi.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/session/control_panel.dart';
 import 'support/expect_keys.dart';
+import 'support/window.dart';
 
 const RemoteDisplay kPrimary = RemoteDisplay(
   id: 1, x: 0, y: 0, width: 1920, height: 1080, scale: 1.0,
@@ -50,9 +51,7 @@ Future<void> pumpPanel(
   VoidCallback? onDisconnect,
   Size size = const Size(1000, 700),
 }) async {
-  tester.view.devicePixelRatio = 1.0;
-  tester.view.physicalSize = size;
-  addTearDown(tester.view.reset);
+  useFixedWindow(tester, size);
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(

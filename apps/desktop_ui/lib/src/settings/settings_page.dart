@@ -1,13 +1,16 @@
-// 设置页：把原本散在启动参数与配置文件里的东西摆到界面上。
+// 设置页：首屏只放日常真的要调的，运维与排障用的折进一层「高级」。
 //
-// 四个分区各自有明确的"什么时候生效"，而且必须**写在界面上**：
-//   * 信令端点：保存即生效（下一次连接用它预填），写用户层 endpoint-user.json；
-//   * 被控端参数：下一次点「允许被控」时生效（宿主进程按这些参数启动）；
-//   * 身份：只能重新生成，不可编辑——它是一把密钥，不是一个名字；
-//   * 信任：导入并验签后才落盘，失败必须给出原因。
+// 为什么这么分（用户 2026-12-03 反馈"设置页太长，不需要的内容可以删"）：
+// 普通用户只关心三件事——画面清不清晰、配对码是多少、开机/远程解锁开没开。
+// 端点地址、捕获级别、单独的分辨率与码率、设备身份、信任 manifest 是运维下发或排障才碰的：
+// 折叠一次点击就能到，删掉会让运维没路走，所以折而不删。
+// 「为什么不像以前那样每段都展开」：六段默认展开等于没有优先级，用户在第一屏看到的
+// 一半是 pin 与 manifest 明细，而他要找的帧率在第二屏。
 //
-// 这里刻意不做"改了但没作用"的开关：每一项都能指到具体读取它的代码
-// （docs/desktop-settings.md 有逐项对照表）。
+// 每一项仍然必须能指到读取它的代码（docs/desktop-settings.md §3 是逐项对照表）：
+// 首屏的画质/帧率/配对码**改完立刻写盘**——它们的值全部来自固定候选，不存在"改了一半"的
+// 中间态，所以不需要一个"保存"按钮；高级里的监听端口与信令仍然是显式保存，那两项有
+// 跨字段校验（端口范围、pin 必须与地址端口三样齐备）。
 
 import 'dart:async';
 import 'dart:io';
@@ -64,7 +67,6 @@ class SettingsPage extends StatefulWidget {
   /// 远程解锁服务（SCM）的查询/启停；null = 不显示这一格。
   ///
   /// 与「被控端参数」是**两件事**：这里管的是系统服务，被控端授权管的是本机键鼠注入。
-  /// 界面上分成两节，就是为了不让用户以为关掉这个就等于停止被控。
   final UnlockServiceControl? unlockService;
 
   @override
@@ -72,17 +74,14 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  // ---- 端点 ----
+  // ---- 端点（高级） ----
   final TextEditingController _host = TextEditingController();
   final TextEditingController _port = TextEditingController();
-  late final List<TextEditingController> _pins =
-      List<TextEditingController>.generate(kMaxPins, (_) => TextEditingController());
   ResolvedEndpoint? _resolved;
   ResolvedEndpoint? _base;
   String? _endpointError;
   String? _endpointMessage;
   bool _endpointAttempted = false;
-  List<String> _initialPins = const <String>[];
   bool _endpointBusy = false;
 
   // ---- 被控端参数 ----
@@ -153,9 +152,6 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     _host.dispose();
     _port.dispose();
-    for (final TextEditingController controller in _pins) {
-      controller.dispose();
-    }
     _listenPort.dispose();
     _pairCode.dispose();
     _signalingHost.dispose();
@@ -165,21 +161,7 @@ class _SettingsPageState extends State<SettingsPage> {
     super.dispose();
   }
 
-  EndpointDraft get _draft => EndpointDraft(
-        host: _host.text,
-        port: _port.text,
-        pins: _pins.map((TextEditingController controller) => controller.text).toList(),
-      );
-
-  bool get _pinsEdited {
-    final List<String> current = _draft.effectivePins
-        .map((String value) => value.trim().toLowerCase())
-        .toList(growable: false);
-    final List<String> initial = _initialPins
-        .map((String value) => value.trim().toLowerCase())
-        .toList(growable: false);
-    return !_sameList(current, initial);
-  }
+  EndpointDraft get _draft => EndpointDraft(host: _host.text, port: _port.text);
 
   Future<void> _loadEndpoint() async {
     final EndpointStore? store = widget.endpointStore;
@@ -196,12 +178,8 @@ class _SettingsPageState extends State<SettingsPage> {
         _resolved = resolved;
         _base = base;
         _endpointError = null;
-        _initialPins = List<String>.unmodifiable(resolved.spec.pins);
         _host.text = resolved.spec.host;
         _port.text = resolved.spec.port.toString();
-        for (int index = 0; index < _pins.length; index++) {
-          _pins[index].text = index < resolved.spec.pins.length ? resolved.spec.pins[index] : '';
-        }
       });
     } on EndpointConfigException catch (error) {
       if (!mounted) {
@@ -235,37 +213,17 @@ class _SettingsPageState extends State<SettingsPage> {
       setState(() => _endpointMessage = '当前没有配置来源，无法保存');
       return;
     }
-    final EndpointSpec spec = draft.spec!;
+    final EndpointSpec spec = EndpointSpec(host: draft.trimmedHost, port: draft.parsedPort!);
     final ResolvedEndpoint? base = _base;
-    final bool sameAsConfig = base != null &&
-        base.spec.host == spec.host &&
-        base.spec.port == spec.port &&
-        !_pinsEdited;
-    // 先判"是否等于配置默认"：填回配置层的地址时，pin 本来就该是配置层那份，
-    // 这时提醒"pin 可能也要换"纯属噪音（它是同一个入口，不存在自相矛盾）。
-    final ResolvedEndpoint? current = _resolved;
-    if (!sameAsConfig &&
-        current != null &&
-        endpointPinsLikelyStale(current: current.spec, draft: draft)) {
-      final bool confirmed = await _confirmPinStale(current.spec, draft) ?? false;
-      if (!confirmed) {
-        setState(() => _endpointMessage = '已取消保存');
-        return;
-      }
-    }
+    // 填回配置层的地址 = 删掉用户层（回到配置默认）。这也是「恢复配置默认」唯一要做的事，
+    // 所以它不再单独占一个按钮：配对页「高级」里已经有一个干同样事的入口。
+    final bool sameAsConfig = base != null && base.spec.addr == spec.addr;
     setState(() => _endpointBusy = true);
     try {
       if (sameAsConfig) {
         await store.clearUser();
       } else {
-        await store.saveUser(
-          EndpointSpec(
-            host: spec.host,
-            port: spec.port,
-            // 只有用户真的改了 pin 才写进用户层（docs §4.2 的继承规则）。
-            pins: _pinsEdited ? spec.pins : const <String>[],
-          ),
-        );
+        await store.saveUser(spec);
       }
       await _loadEndpoint();
       if (!mounted) {
@@ -273,7 +231,7 @@ class _SettingsPageState extends State<SettingsPage> {
       }
       setState(() => _endpointMessage = sameAsConfig
           ? '已恢复配置默认（用户层已删除）'
-          : '已保存：下次连接使用 ${spec.host}:${spec.port}');
+          : '已保存：下次连接使用 ${spec.addr}');
       widget.onEndpointChanged?.call();
     } on FileSystemException catch (error) {
       if (mounted) {
@@ -285,58 +243,6 @@ class _SettingsPageState extends State<SettingsPage> {
         setState(() => _endpointBusy = false);
       }
     }
-  }
-
-  /// 改地址而 pin 未动 → 保存前显式确认。
-  ///
-  /// 这条不是"多一步烦人"：endpoint_config 把 host/port/pins 绑成同一个对象，
-  /// 换服务器必然换证书。静默保存的结果是握手时报 `TLS_PIN_MISMATCH`，
-  /// 而用户看到的是"连不上"——他会去查网络，而不是回来看自己改过什么。
-  Future<bool?> _confirmPinStale(EndpointSpec current, EndpointDraft draft) {
-    return showDialog<bool>(
-      context: context,
-      builder: (BuildContext context) => AlertDialog(
-        key: const Key('settingsPinStaleDialog'),
-        title: const Text('地址改了，pin 没改'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text('地址：${current.addr} → ${draft.trimmedHost}:${draft.parsedPort}'),
-            const SizedBox(height: 12),
-            const Text('pin 是服务端证书公钥的指纹，换服务器通常必须同时换 pin。'
-                '只改地址会在握手时报 TLS_PIN_MISMATCH（表现为"连不上"）。'),
-            const SizedBox(height: 12),
-            const Text('如果这台服务器用的是同一张证书（例如只换了 IP），可以继续保存。'),
-          ],
-        ),
-        actions: <Widget>[
-          TextButton(
-            key: const Key('settingsPinStaleCancel'),
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            key: const Key('settingsPinStaleConfirm'),
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('仍然保存'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _resetEndpoint() async {
-    final EndpointStore? store = widget.endpointStore;
-    if (store == null) {
-      return;
-    }
-    await store.clearUser();
-    await _loadEndpoint();
-    if (mounted) {
-      setState(() => _endpointMessage = '已删除用户层，恢复配置默认');
-    }
-    widget.onEndpointChanged?.call();
   }
 
   /// 落一次「分辨率 × 码率」的改动，并保证结果合法。
@@ -355,6 +261,61 @@ class _SettingsPageState extends State<SettingsPage> {
       _qualityMigrationNotice = null;
     }
     _controlled = next;
+  }
+
+  /// 首屏的画质/帧率：值只可能来自固定候选，改完立刻写盘。
+  ///
+  /// 为什么不要「保存」按钮：这两项没有跨字段校验，一个按钮只能换来一个"忘了按"的坑。
+  Future<void> _applyQuality(ControlledSettings next) async {
+    setState(() {
+      _controlled = next;
+      _qualityMigrationNotice = null;
+    });
+    await _persist();
+  }
+
+  /// 本机偏好的当前快照：以盘上那份为底，只覆盖这一页管的三个字段。
+  ///
+  /// 为什么不是 new 一份：`DesktopSettings` 还有页面不显示的字段（`close_to_tray_notice_disabled`
+  /// 是托盘那边写的）。整份重建会把它们静默冲回默认值——用户勾过"关窗不再提示"，
+  /// 来这一页调一下帧率就又会被问一次。
+  DesktopSettings get _snapshot {
+    final DesktopSettings base = widget.settingsStore?.current ?? widget.initialSettings;
+    return base.copyWith(
+      controlled: _controlled,
+      diagnosticsOverlay: _diagnosticsOverlay,
+      qualityMigrationApplied: _qualityMigrationApplied,
+    );
+  }
+
+  /// 写一份本机偏好；失败只留一条可见警告（这是体验偏好，不该把用户挡在外面）。
+  ///
+  /// 写盘一律取调用当下的整份 `_controlled`：分字段写盘会出现"改了 A 顺手把 B 写回旧值"。
+  Future<void> _persist() async {
+    final DesktopSettings updated = _snapshot;
+    try {
+      await widget.settingsStore?.save(updated);
+      if (mounted) {
+        setState(() => _settingsWarning = null);
+      }
+    } on FileSystemException catch (error) {
+      if (mounted) {
+        setState(() => _settingsWarning =
+            '设置未能保存：${error.osError?.message ?? error.message}');
+      }
+    }
+    widget.onSettingsChanged?.call(updated);
+  }
+
+  /// 配对码：够 6 位数字就落盘（它是唯一凭证，改完就该生效，不该等一个保存按钮）。
+  Future<void> _onPairCodeChanged(String raw) async {
+    final String code = raw.trim();
+    setState(() {});
+    if (!RegExp(r'^[0-9]{6}$').hasMatch(code) || code == _controlled.pairCode) {
+      return;
+    }
+    _controlled = _controlled.copyWith(pairCode: code);
+    await _persist();
   }
 
   Future<void> _saveControlled() async {
@@ -399,7 +360,7 @@ class _SettingsPageState extends State<SettingsPage> {
       setState(() => _controlledError = '挂了信令 pin 就必须同时给信令地址与端口');
       return;
     }
-    final DesktopSettings updated = DesktopSettings(
+    final DesktopSettings updated = _snapshot.copyWith(
       controlled: _controlled.copyWith(
         listenPort: port,
         pairCode: pairCode,
@@ -407,13 +368,10 @@ class _SettingsPageState extends State<SettingsPage> {
         signalingPort: signalingPort ?? _controlled.signalingPort,
         signalingPin: signalingPin.toLowerCase(),
       ),
-      diagnosticsOverlay: _diagnosticsOverlay,
-      qualityMigrationApplied: _qualityMigrationApplied,
     );
     setState(() => _controlledBusy = true);
     try {
-      final SettingsStore? store = widget.settingsStore;
-      await store?.save(updated);
+      await widget.settingsStore?.save(updated);
       if (!mounted) {
         return;
       }
@@ -435,23 +393,10 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  /// 诊断叠加层是**本端界面**开关，立即生效（不经过宿主进程），所以单独保存。
+  /// 诊断叠加层是**本端界面**开关，立即生效（不经过宿主进程），所以立即写盘。
   Future<void> _setDiagnosticsOverlay(bool value) async {
-    final DesktopSettings updated = DesktopSettings(
-      controlled: _controlled,
-      diagnosticsOverlay: value,
-      qualityMigrationApplied: _qualityMigrationApplied,
-    );
     setState(() => _diagnosticsOverlay = value);
-    try {
-      await widget.settingsStore?.save(updated);
-    } on FileSystemException catch (error) {
-      if (mounted) {
-        setState(() => _settingsWarning =
-            '诊断叠加层未能保存：${error.osError?.message ?? error.message}');
-      }
-    }
-    widget.onSettingsChanged?.call(updated);
+    await _persist();
   }
 
   Future<void> _loadIdentity() async {
@@ -651,7 +596,7 @@ class _SettingsPageState extends State<SettingsPage> {
             children: <Widget>[
               Text('设置', style: theme.textTheme.headlineSmall),
               const SizedBox(height: 4),
-              Text('这些值都保存在本机，不需要重新安装或改启动参数。',
+              Text('保存在本机；改完下次点「允许被控」时生效。',
                   style: theme.textTheme.bodySmall),
               if (_settingsWarning != null) ...<Widget>[
                 const SizedBox(height: 12),
@@ -664,50 +609,9 @@ class _SettingsPageState extends State<SettingsPage> {
               const SizedBox(height: 20),
               _section(
                 theme,
-                key: const Key('settingsEndpointSection'),
-                title: '端点（高级）',
-                subtitle: '平时不用改这里：连接页粘贴一次「配对码@主机:端口」就会记住服务器，'
-                    '首次连接自动记下对端证书指纹。这里是运维下发的默认地址与身份（pin）。',
-                child: _buildAdvancedEndpoint(theme),
-              ),
-              const SizedBox(height: 16),
-              _section(
-                theme,
-                key: const Key('settingsControlledSection'),
-                title: '被控端参数',
-                subtitle: '下次点「允许被控」时生效（宿主进程按这些参数启动）。',
-                child: _buildControlledSection(theme),
-              ),
-              const SizedBox(height: 16),
-              _section(
-                theme,
-                key: const Key('settingsIdentitySection'),
-                title: '身份',
-                subtitle: '这台机器的设备身份（Windows CNG 密钥）。只显示，不可编辑。',
-                child: _buildIdentitySection(theme),
-              ),
-              const SizedBox(height: 16),
-              _section(
-                theme,
-                key: const Key('settingsTrustSection'),
-                title: '信任',
-                subtitle: '当前生效的 trust manifest，以及导入一份新的（导入前当场验签）。',
-                child: _buildTrustSection(theme),
-              ),
-              const SizedBox(height: 16),
-              _section(
-                theme,
-                key: const Key('settingsDiagnosticsSection'),
-                title: '诊断',
-                subtitle: '会话叠加层显示远端分辨率、传输方式与注入统计（本端显示，立即生效）。',
-                child: SwitchListTile(
-                  key: const Key('settingsDiagnosticsSwitch'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('显示诊断叠加层'),
-                  subtitle: const Text('在会话画面上叠一层实时指标；关闭后恢复干净画面'),
-                  value: _diagnosticsOverlay,
-                  onChanged: _setDiagnosticsOverlay,
-                ),
+                key: const Key('settingsCommonSection'),
+                title: '常用',
+                child: _buildCommonSection(theme),
               ),
               if (widget.autostart != null || widget.unlockService != null) ...<Widget>[
                 const SizedBox(height: 16),
@@ -715,16 +619,106 @@ class _SettingsPageState extends State<SettingsPage> {
                   theme,
                   key: const Key('settingsStartupSection'),
                   title: '启动与远程服务',
-                  subtitle: '登录自启让被控端重启后还会回来；远程解锁服务是独立的一个系统服务'
-                      '（与「被控端参数」不是一回事）。两项都不弹 UAC：权限在安装时授予。',
                   child: _buildStartupSection(theme),
                 ),
               ],
+              const SizedBox(height: 16),
+              _advancedCard(theme),
               const SizedBox(height: 24),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  /// 首屏：画面质量（含帧率）与配对码。
+  Widget _buildCommonSection(ThemeData theme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Column(
+          key: const Key('settingsQualityGroup'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Text('画面质量', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: <Widget>[
+                for (final QualityPreset preset in QualityPreset.values)
+                  ChoiceChip(
+                    key: Key('settingsQualityPreset_${preset.name}'),
+                    label: Text(preset.label),
+                    selected: _controlled.qualityPreset == preset,
+                    onSelected: (bool selected) {
+                      if (!selected) {
+                        return;
+                      }
+                      unawaited(_applyQuality(_controlled.withQualityPreset(preset)));
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '当前生效：${describeControlledQuality(_controlled)}',
+              key: const Key('settingsQualityEffective'),
+              style: theme.textTheme.bodySmall,
+            ),
+            if (_qualityMigrationNotice != null) ...<Widget>[
+              const SizedBox(height: 8),
+              Container(
+                key: const Key('settingsQualityMigrationNotice'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(_qualityMigrationNotice!, style: theme.textTheme.bodySmall),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Row(
+              children: <Widget>[
+                Text('帧率', style: theme.textTheme.titleSmall),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: SegmentedButton<int>(
+                    key: const Key('settingsFpsSelector'),
+                    segments: <ButtonSegment<int>>[
+                      for (final int fps in kAllowedFps)
+                        ButtonSegment<int>(value: fps, label: Text('$fps fps')),
+                    ],
+                    selected: <int>{_controlled.fps},
+                    onSelectionChanged: (Set<int> selection) => unawaited(
+                        _applyQuality(_controlled.copyWith(fps: selection.first))),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        const Divider(height: 32),
+        // 配对码是**唯一凭证**：没有码就起不了被控端，而服务端拒的是"没带码的注册"，
+        // 用户会以为是网络问题。它必须留在首屏，不能折进高级。
+        TextField(
+          key: const Key('settingsPairCodeField'),
+          controller: _pairCode,
+          keyboardType: TextInputType.number,
+          inputFormatters: <TextInputFormatter>[
+            FilteringTextInputFormatter.digitsOnly,
+            LengthLimitingTextInputFormatter(6),
+          ],
+          decoration: InputDecoration(
+            labelText: '配对码（必填，6 位数字）',
+            helperText: '长期有效，直到你修改；改码后旧码立即失效。填满 6 位即保存。',
+            errorText: _pairCode.text.trim().length == 6 ? null : '需要 6 位数字',
+            border: const OutlineInputBorder(),
+          ),
+          onChanged: (String value) => unawaited(_onPairCodeChanged(value)),
+        ),
+      ],
     );
   }
 
@@ -735,7 +729,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (widget.autostart != null) ...<Widget>[
+        if (widget.autostart != null)
           SwitchListTile(
             key: const Key('settingsAutostartSwitch'),
             contentPadding: EdgeInsets.zero,
@@ -754,62 +748,60 @@ class _SettingsPageState extends State<SettingsPage> {
                 ? null
                 : (bool value) => _setAutostart(value),
           ),
-          const Divider(height: 24),
+        if (widget.unlockService != null) ...<Widget>[
+          SwitchListTile(
+            key: const Key('settingsUnlockServiceSwitch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('接受远程解锁请求'),
+            subtitle: Text(
+              unlock == null ? '查询中…' : '状态：${unlock.label} · 只影响解锁',
+              key: const Key('settingsUnlockServiceStatus'),
+            ),
+            value: unlock?.running ?? false,
+            onChanged: unlock == null || !unlock.manageable || _serviceBusy
+                ? null
+                : (bool value) => _setUnlockService(value),
+          ),
+          if (unlock != null && !unlock.manageable)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                unlock.state == UnlockServiceState.notInstalled
+                    ? '这一版安装包里没有这个服务，或它还没被安装。'
+                    : 'SCM 拒绝了查询；可尝试下面的「以管理员重新授权」。',
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          if (_unlockMessage != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Text(
+                _unlockMessage!,
+                key: const Key('settingsUnlockServiceMessage'),
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+            ),
+          // 两个按钮只在"状态不对"时出现：查询正常时它们都是噪音，而它们正好占掉
+          // 首屏 48 px——首屏放不下「高级」入口就是从这类常驻按钮里丢的。
+          if (unlock != null && (!unlock.manageable || _unlockMessage != null))
+            Row(
+              children: <Widget>[
+                if (!unlock.manageable)
+                  TextButton.icon(
+                    key: const Key('settingsUnlockServiceElevate'),
+                    onPressed: _serviceBusy ? null : () => unawaited(_elevateUnlockService()),
+                    icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
+                    label: const Text('以管理员重新授权'),
+                  ),
+                IconButton(
+                  key: const Key('settingsUnlockServiceRefresh'),
+                  tooltip: '重新查询服务状态',
+                  onPressed: _serviceBusy ? null : () => unawaited(_loadUnlockService()),
+                  icon: const Icon(Icons.refresh, size: 18),
+                ),
+              ],
+            ),
         ],
-        Row(
-          children: <Widget>[
-            Expanded(child: Text('远程解锁服务（SCM）', style: theme.textTheme.titleSmall)),
-            IconButton(
-              key: const Key('settingsUnlockServiceRefresh'),
-              tooltip: '重新查询服务状态',
-              onPressed: _serviceBusy ? null : () => unawaited(_loadUnlockService()),
-              icon: const Icon(Icons.refresh, size: 18),
-            ),
-          ],
-        ),
-        Text(
-          unlock == null ? '查询中…' : '状态：${unlock.label}',
-          key: const Key('settingsUnlockServiceStatus'),
-          style: theme.textTheme.bodyMedium,
-        ),
-        if (unlock != null && !unlock.manageable)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              unlock.state == UnlockServiceState.notInstalled
-                  ? '这一版安装包里没有这个服务，或它还没被安装。'
-                  : 'SCM 拒绝了查询；可尝试下面的「以管理员重新查询」。',
-              style: theme.textTheme.bodySmall,
-            ),
-          ),
-        SwitchListTile(
-          key: const Key('settingsUnlockServiceSwitch'),
-          contentPadding: EdgeInsets.zero,
-          title: const Text('接受远程解锁请求'),
-          subtitle: const Text('开启 = 启动服务；关闭 = 停止服务。只影响解锁，不影响被控端授权。'),
-          value: unlock?.running ?? false,
-          onChanged: unlock == null || !unlock.manageable || _serviceBusy
-              ? null
-              : (bool value) => _setUnlockService(value),
-        ),
-        if (_unlockMessage != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(
-              _unlockMessage!,
-              key: const Key('settingsUnlockServiceMessage'),
-              style: TextStyle(color: theme.colorScheme.error),
-            ),
-          ),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            key: const Key('settingsUnlockServiceElevate'),
-            onPressed: _serviceBusy ? null : () => unawaited(_elevateUnlockService()),
-            icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
-            label: const Text('以管理员重新授权（运行安装脚本，弹一次 UAC）'),
-          ),
-        ),
       ],
     );
   }
@@ -901,19 +893,21 @@ class _SettingsPageState extends State<SettingsPage> {
     ThemeData theme, {
     required Key key,
     required String title,
-    required String subtitle,
+    String? subtitle,
     required Widget child,
   }) {
     return Card(
       key: key,
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Text(title, style: theme.textTheme.titleLarge),
-            const SizedBox(height: 4),
-            Text(subtitle, style: theme.textTheme.bodySmall),
+            if (subtitle != null) ...<Widget>[
+              const SizedBox(height: 4),
+              Text(subtitle, style: theme.textTheme.bodySmall),
+            ],
             const SizedBox(height: 16),
             child,
           ],
@@ -922,18 +916,49 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  /// 端点表单收进「高级」，默认收起。
+  /// 「高级」：一个折叠区装下运维下发与排障要的全部，默认收起。
   ///
-  /// 为什么折叠而不是删掉：默认路径是"粘贴连接串就完事"，把主机地址与 64 位 pin 摆在
-  /// 第一屏只会让人以为必须先填它们；而运维下发与自建服务器仍然要用这两个字段。
-  Widget _buildAdvancedEndpoint(ThemeData theme) {
-    return ExpansionTile(
-      key: const Key('settingsEndpointAdvanced'),
-      title: const Text('地址与身份（pin）'),
-      subtitle: const Text('换服务器或换证书时才需要改'),
-      tilePadding: EdgeInsets.zero,
-      childrenPadding: const EdgeInsets.only(top: 8),
-      children: <Widget>[_buildEndpointSection(theme)],
+  /// 为什么只折一层：以前是六段各自展开，用户在第一屏看到的是 pin 与 manifest 明细。
+  /// 折成一层之后，"到底哪些是高级的"只需要记一件事——不在这里面的都是日常的。
+  Widget _advancedCard(ThemeData theme) {
+    return Card(
+      child: ExpansionTile(
+        key: const Key('settingsAdvancedSection'),
+        title: const Text('高级', style: TextStyle(fontSize: 20)),
+        subtitle: const Text('端点地址、被控端参数、设备身份、信任清单、诊断叠加层：运维下发或排障时才改'),
+        tilePadding: const EdgeInsets.symmetric(horizontal: 20),
+        childrenPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _groupTitle(theme, '端点地址'),
+          _buildEndpointSection(theme),
+          const Divider(height: 32),
+          _groupTitle(theme, '被控端参数'),
+          _buildControlledSection(theme),
+          const Divider(height: 32),
+          _groupTitle(theme, '设备身份'),
+          _buildIdentitySection(theme),
+          const Divider(height: 32),
+          _groupTitle(theme, '信任清单'),
+          _buildTrustSection(theme),
+          const Divider(height: 32),
+          SwitchListTile(
+            key: const Key('settingsDiagnosticsSwitch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('显示诊断叠加层'),
+            subtitle: const Text('会话画面上叠一层实时指标（本端显示，立即生效）'),
+            value: _diagnosticsOverlay,
+            onChanged: _setDiagnosticsOverlay,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _groupTitle(ThemeData theme, String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Text(text, style: theme.textTheme.titleMedium),
     );
   }
 
@@ -941,6 +966,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final ResolvedEndpoint? resolved = _resolved;
     final String? error = _endpointError;
     return Column(
+      key: const Key('settingsEndpointSection'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Text(
@@ -949,8 +975,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ? '端点配置不可用：$error'
               : resolved == null
                   ? '读取中…'
-                  : '当前生效：${resolved.source.label} · 身份（pin）来源：${resolved.pinSource.label}'
-                      ' · ${resolved.spec.addr}',
+                  : '当前生效：${resolved.source.label} · ${resolved.spec.addr}',
           style: theme.textTheme.bodyMedium?.copyWith(
             color: error != null ? theme.colorScheme.error : null,
           ),
@@ -994,51 +1019,6 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
         ),
-        const SizedBox(height: 16),
-        Text('签发 CA 的 SPKI（可选，最多 $kMaxPins 条，64 位 hex）',
-            style: theme.textTheme.titleSmall),
-        const SizedBox(height: 4),
-        Text(
-          '留空 = 不固定服务器身份（推荐）：首次连接会按 TOFU 记下对端证书指纹，之后指纹变了会提示。'
-          '填了就是显式固定——证书换了必须在这里一起改，否则连接被拒。\n'
-          '留空时**继承配置层**；只有手改了才写进用户层，否则运维轮换 pin 时会被这条过期值压住。'
-          '$kMaxPins 是容量上限（与服务端 pin.go 的 MaxPins 同值）：证书轮换时新旧 pin 并存用得上。',
-          style: theme.textTheme.bodySmall,
-        ),
-        if (_draft.effectivePins.isEmpty) ...<Widget>[
-          const SizedBox(height: 6),
-          Text(
-            '当前生效：0 条 pin —— 不固定身份，首次连接按 TOFU 记下对端证书指纹。',
-            key: const Key('settingsPinsEmptyNotice'),
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
-          ),
-        ],
-        const SizedBox(height: 8),
-        for (int index = 0; index < kMaxPins; index++) ...<Widget>[
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: TextField(
-              key: Key('settingsPinField$index'),
-              controller: _pins[index],
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-              decoration: InputDecoration(
-                labelText: 'pin ${index + 1}',
-                border: const OutlineInputBorder(),
-                isDense: true,
-                errorText: _pins[index].text.trim().isEmpty
-                    ? null
-                    : pinEntryError(_pins[index].text),
-              ),
-              onChanged: (_) => setState(() {}),
-            ),
-          ),
-        ],
-        if (_draft.pinsError != null)
-          Text(
-            key: const Key('settingsPinsError'),
-            _draft.pinsError!,
-            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
-          ),
         const SizedBox(height: 12),
         Wrap(
           spacing: 12,
@@ -1050,11 +1030,6 @@ class _SettingsPageState extends State<SettingsPage> {
               onPressed: _endpointBusy ? null : _saveEndpoint,
               child: Text(_endpointBusy ? '保存中…' : '保存端点'),
             ),
-            OutlinedButton(
-              key: const Key('settingsResetEndpointButton'),
-              onPressed: _endpointBusy ? null : _resetEndpoint,
-              child: const Text('恢复配置默认'),
-            ),
             if (_endpointMessage != null)
               Text(
                 _endpointMessage!,
@@ -1062,6 +1037,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 style: theme.textTheme.bodySmall,
               ),
           ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '连接页粘贴「配对码@主机:端口」就会记下服务器；这里只是运维下发的默认地址。',
+          style: theme.textTheme.bodySmall,
         ),
       ],
     );
@@ -1072,6 +1052,7 @@ class _SettingsPageState extends State<SettingsPage> {
     // 不标的话用户会以为"点了没反应"。
     final int floorKbps = qualityFloorKbps(_controlled.maxWidth);
     return Column(
+      key: const Key('settingsControlledSection'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         DropdownButtonFormField<CapturePreference>(
@@ -1079,6 +1060,7 @@ class _SettingsPageState extends State<SettingsPage> {
           value: _controlled.capture,
           decoration: const InputDecoration(
             labelText: '捕获级别',
+            helperText: '默认「自动」；画不出画面时才逐级换',
             border: OutlineInputBorder(),
           ),
           items: <DropdownMenuItem<CapturePreference>>[
@@ -1092,116 +1074,50 @@ class _SettingsPageState extends State<SettingsPage> {
           },
         ),
         const SizedBox(height: 16),
-        Text('画面质量', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 4),
-        Text(
-          '分辨率和码率各管一件事：宽度决定"糊不糊"，码率决定"动起来之后糊不糊"。'
-          '两个都压低就是又糊又卡，只压一个是半吊子。所以下面一次给一档。',
-          style: theme.textTheme.bodySmall,
-        ),
-        if (_qualityMigrationNotice != null) ...<Widget>[
-          const SizedBox(height: 8),
-          Container(
-            key: const Key('settingsQualityMigrationNotice'),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text(_qualityMigrationNotice!, style: theme.textTheme.bodySmall),
+        Text('单独调分辨率与码率', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<int>(
+          key: const Key('settingsMaxWidthDropdown'),
+          value: _controlled.maxWidth,
+          decoration: const InputDecoration(
+            labelText: '分辨率上限',
+            border: OutlineInputBorder(),
           ),
-        ],
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          children: <Widget>[
-            for (final QualityPreset preset in QualityPreset.values)
-              ChoiceChip(
-                key: Key('settingsQualityPreset_${preset.name}'),
-                label: Text(preset.label),
-                selected: _controlled.qualityPreset == preset,
-                onSelected: (bool selected) {
-                  if (!selected) {
-                    return;
-                  }
-                  setState(() {
-                    _controlled = _controlled.withQualityPreset(preset);
-                    _qualityMigrationNotice = null;
-                  });
-                },
+          items: <DropdownMenuItem<int>>[
+            for (final int width in kAllowedMaxWidths)
+              DropdownMenuItem<int>(
+                value: width,
+                child: Text(width == 0 ? '不缩放（原分辨率）' : '≤ $width 宽'),
               ),
           ],
-        ),
-        const SizedBox(height: 8),
-        Text(
-          '当前生效：${describeControlledQuality(_controlled)}',
-          key: const Key('settingsQualityEffective'),
-          style: theme.textTheme.bodySmall,
-        ),
-        ExpansionTile(
-          key: const Key('settingsQualityAdvanced'),
-          tilePadding: EdgeInsets.zero,
-          initiallyExpanded: _controlled.qualityPreset == QualityPreset.custom,
-          title: const Text('高级：单独调分辨率与码率'),
-          subtitle: const Text('只在预设都不合适时用；两个值分开调很容易调出"又糊又卡"'),
-          children: <Widget>[
-            DropdownButtonFormField<int>(
-              key: const Key('settingsMaxWidthDropdown'),
-              value: _controlled.maxWidth,
-              decoration: const InputDecoration(
-                labelText: '分辨率上限',
-                border: OutlineInputBorder(),
-              ),
-              items: <DropdownMenuItem<int>>[
-                for (final int width in kAllowedMaxWidths)
-                  DropdownMenuItem<int>(
-                    value: width,
-                    child: Text(width == 0 ? '不缩放（原分辨率）' : '≤ $width 宽'),
-                  ),
-              ],
-              onChanged: (int? value) {
-                if (value != null) {
-                  setState(() => _setQuality(maxWidth: value));
-                }
-              },
-            ),
-            const SizedBox(height: 16),
-            DropdownButtonFormField<int>(
-              key: const Key('settingsBitrateDropdown'),
-              value: _controlled.bitrateKbps,
-              decoration: const InputDecoration(
-                labelText: '目标码率',
-                border: OutlineInputBorder(),
-              ),
-              items: <DropdownMenuItem<int>>[
-                for (final int kbps in kAllowedBitrates)
-                  DropdownMenuItem<int>(
-                    value: kbps,
-                    child: Text(kbps == 0
-                        ? '不限制'
-                        : (kbps < floorKbps ? '$kbps kbps（这一档会糊）' : '$kbps kbps')),
-                  ),
-              ],
-              onChanged: (int? value) {
-                if (value != null) {
-                  setState(() => _setQuality(bitrateKbps: value));
-                }
-              },
-            ),
-          ],
+          onChanged: (int? value) {
+            if (value != null) {
+              setState(() => _setQuality(maxWidth: value));
+            }
+          },
         ),
         const SizedBox(height: 16),
-        Text('帧率', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 8),
-        SegmentedButton<int>(
-          key: const Key('settingsFpsSelector'),
-          segments: <ButtonSegment<int>>[
-            for (final int fps in kAllowedFps)
-              ButtonSegment<int>(value: fps, label: Text('$fps fps')),
+        DropdownButtonFormField<int>(
+          key: const Key('settingsBitrateDropdown'),
+          value: _controlled.bitrateKbps,
+          decoration: const InputDecoration(
+            labelText: '目标码率',
+            helperText: '比地板低会被当场抬到地板；省流量请降分辨率',
+            border: OutlineInputBorder(),
+          ),
+          items: <DropdownMenuItem<int>>[
+            for (final int kbps in kAllowedBitrates)
+              DropdownMenuItem<int>(
+                value: kbps,
+                child: Text(kbps == 0
+                    ? '不限制'
+                    : (kbps < floorKbps ? '$kbps kbps（这一档会糊）' : '$kbps kbps')),
+              ),
           ],
-          selected: <int>{_controlled.fps},
-          onSelectionChanged: (Set<int> selection) {
-            setState(() => _controlled = _controlled.copyWith(fps: selection.first));
+          onChanged: (int? value) {
+            if (value != null) {
+              setState(() => _setQuality(bitrateKbps: value));
+            }
           },
         ),
         const SizedBox(height: 16),
@@ -1217,96 +1133,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         const SizedBox(height: 8),
-        const SizedBox(height: 16),
-        // 配对码是**唯一凭证**：服务端不再下发随机码，没有码就起不了被控端，
-        // 所以它不能藏在折叠区里——服务端拒的是 "没带码的注册"，用户却会以为是网络问题。
-        TextField(
-          key: const Key('settingsPairCodeField'),
-          controller: _pairCode,
-          keyboardType: TextInputType.number,
-          inputFormatters: <TextInputFormatter>[
-            FilteringTextInputFormatter.digitsOnly,
-            LengthLimitingTextInputFormatter(6),
-          ],
-          decoration: InputDecoration(
-            labelText: '配对码（必填，6 位数字）',
-            helperText: '长期有效，直到你修改；改码后旧码立即失效。没有码不能启动被控端。',
-            errorText: _pairCode.text.trim().isEmpty || _pairCode.text.trim().length != 6
-                ? "需要 6 位数字"
-                : null,
-            border: const OutlineInputBorder(),
-          ),
-          onChanged: (_) => setState(() {}),
-        ),
-        const SizedBox(height: 8),
-        // 折叠起来：这两项是可选的高级项，展开会把「保存被控端参数」顶到屏幕外，
-        // 而用户日常只改帧率/端口/开关。默认收起，需要时再展开。
-        ExpansionTile(
-          key: const Key('settingsAdvancedControlledTile'),
-          tilePadding: EdgeInsets.zero,
-          title: Text('高级：固定配对码与信令', style: theme.textTheme.titleSmall),
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.only(top: 8, bottom: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text('信令（可选）', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 4),
-                  Text(
-                    '给宿主挂 --via-signaling 后，被控端会注册到信令服务器，主控端凭配对码就能查到它。'
-                    'pin 是信令中间 CA 的 SPKI（64 位 hex），按设计来自运维下发的签名 manifest——'
-                    '不写进代码里。',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        flex: 3,
-                        child: TextField(
-                          key: const Key('settingsSignalingHostField'),
-                          controller: _signalingHost,
-                          decoration: const InputDecoration(
-                            labelText: '信令地址',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      SizedBox(
-                        width: 120,
-                        child: TextField(
-                          key: const Key('settingsSignalingPortField'),
-                          controller: _signalingPort,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: <TextInputFormatter>[
-                            FilteringTextInputFormatter.digitsOnly,
-                            LengthLimitingTextInputFormatter(5),
-                          ],
-                          decoration: const InputDecoration(
-                            labelText: '端口',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    key: const Key('settingsSignalingPinField'),
-                    controller: _signalingPin,
-                    decoration: const InputDecoration(
-                      labelText: '签发 CA 的 SPKI（可选；留空 = 不挂信令）',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                ],
-              ),
-            ),
-          ],
-        ),
         SwitchListTile(
           key: const Key('settingsAllowInputSwitch'),
           contentPadding: EdgeInsets.zero,
@@ -1334,6 +1160,56 @@ class _SettingsPageState extends State<SettingsPage> {
                 '仅限开发/联调，用完请改回 TLS。',
           ),
         const SizedBox(height: 16),
+        Text('信令（可选）', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 4),
+        Text(
+          '给宿主挂 --via-signaling 后，被控端注册到信令服务器，主控端凭配对码查到它。'
+          'pin 来自运维下发的 manifest；三项不齐就不挂信令。',
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            Expanded(
+              flex: 3,
+              child: TextField(
+                key: const Key('settingsSignalingHostField'),
+                controller: _signalingHost,
+                decoration: const InputDecoration(
+                  labelText: '信令地址',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            SizedBox(
+              width: 120,
+              child: TextField(
+                key: const Key('settingsSignalingPortField'),
+                controller: _signalingPort,
+                keyboardType: TextInputType.number,
+                inputFormatters: <TextInputFormatter>[
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(5),
+                ],
+                decoration: const InputDecoration(
+                  labelText: '端口',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('settingsSignalingPinField'),
+          controller: _signalingPin,
+          decoration: const InputDecoration(
+            labelText: '签发 CA 的 SPKI（可选；留空 = 不挂信令）',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 16),
         Wrap(
           spacing: 12,
           runSpacing: 8,
@@ -1356,18 +1232,18 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// 身份：只显示"对方会看到的那一台"是谁，以及重新生成。
+  ///
+  /// 身份目录、CNG 容器名与设备 ID 都去掉了：前两个用户无从操作，设备 ID 就是
+  /// 「nycdesk-host-」加短指纹（见 `identity_probe.dart` 的输出形状），摆着只是噪音。
   Widget _buildIdentitySection(ThemeData theme) {
     final IdentitySnapshot? identity = _identity;
     return Column(
+      key: const Key('settingsIdentitySection'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _factRow(theme, '设备指纹（短）', identity?.shortFingerprint ?? '—',
             key: const Key('settingsFingerprint')),
-        _factRow(theme, '设备 ID', identity?.deviceId ?? '—'),
-        _factRow(theme, '身份目录', identity?.directory ?? '—',
-            key: const Key('settingsIdentityDir')),
-        _factRow(theme, '密钥容器', identity?.containerName ?? '—',
-            key: const Key('settingsContainerName')),
         if (_identityError != null)
           Text(
             _identityError!,
@@ -1415,11 +1291,15 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// 信任：只回答"当前用的是哪一份"，以及导入入口。
+  ///
+  /// 版本 / key_id / 有效期 / 两条 pin 明细都删了：它们是排障时看日志的东西，
+  /// 摆在设置页只会让"我现在到底信谁"更难回答。候选被拒仍然要说，那是"用的不是你以为的那份"。
   Widget _buildTrustSection(ThemeData theme) {
     final ResolvedTrust? trust = _resolvedTrust;
-    final VerifiedManifest? verified = trust?.verified;
     final ManifestInspection? inspection = _inspection;
     return Column(
+      key: const Key('settingsTrustSection'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         if (_trustError != null)
@@ -1433,22 +1313,6 @@ class _SettingsPageState extends State<SettingsPage> {
         else ...<Widget>[
           _factRow(theme, '来源', trust.source.label,
               key: const Key('settingsTrustSource')),
-          _factRow(theme, '内容版本', '${verified?.version ?? '—'}'),
-          _factRow(theme, '签名 key_id', verified?.keyId ?? '—'),
-          _factRow(
-            theme,
-            '有效期',
-            '${_isoDate(verified?.document.validFrom)} → ${_isoDate(verified?.document.validUntil)}',
-          ),
-          _factRow(theme, '信令 pin', trust.pins.isEmpty ? '—' : trust.pins.join('\n'),
-              key: const Key('settingsTrustPins')),
-          _factRow(
-            theme,
-            '会话 pin',
-            trust.sessionPins.isEmpty
-                ? '未配置（会话通道连不上：没有身份证据）'
-                : trust.sessionPins.join('\n'),
-          ),
           if (trust.rejected != null)
             _Banner(
               tone: _BannerTone.warning,
@@ -1460,7 +1324,7 @@ class _SettingsPageState extends State<SettingsPage> {
         Text('导入 manifest', style: theme.textTheme.titleSmall),
         const SizedBox(height: 4),
         Text(
-          '选择一份运维下发的 manifest 文件，先验签再写入 ${widget.endpointStore?.paths.configPath ?? '本机配置'}。',
+          '选择一份运维下发的 manifest，先验签再写入 ${widget.endpointStore?.paths.configPath ?? '本机配置'}。',
           style: theme.textTheme.bodySmall,
         ),
         const SizedBox(height: 8),
@@ -1516,27 +1380,6 @@ class _SettingsPageState extends State<SettingsPage> {
       ],
     );
   }
-}
-
-String _isoDate(DateTime? value) {
-  if (value == null) {
-    return '—';
-  }
-  final DateTime utc = value.toUtc();
-  return '${utc.year}-${utc.month.toString().padLeft(2, '0')}-'
-      '${utc.day.toString().padLeft(2, '0')}';
-}
-
-bool _sameList(List<String> a, List<String> b) {
-  if (a.length != b.length) {
-    return false;
-  }
-  for (int index = 0; index < a.length; index++) {
-    if (a[index] != b[index]) {
-      return false;
-    }
-  }
-  return true;
 }
 
 enum _BannerTone { ok, warning, error }
