@@ -13,7 +13,7 @@ import 'dart:io';
 
 import 'signaling_file.dart';
 
-import 'package:flutter/foundation.dart' show debugPrint, listEquals;
+import 'package:flutter/foundation.dart' show debugPrint;
 
 import '../endpoint/endpoint_config.dart';
 
@@ -592,32 +592,26 @@ class SettingsStore {
   }
 }
 
-/// 信令端点表单的草稿：三个字段各自的就地错误，以及"能不能存"。
+/// 信令端点表单的草稿：两个字段各自的就地错误，以及"能不能存"。
 ///
-/// 校验一律**委托给 endpoint_config 的既有判定**（[validateEndpoint] / [pinEntryError]），
-/// 这里只负责把异常拆成字段级提示。另写一套规则必然与解析层走样，而走样的表现是
-/// "界面说合法、存盘后连不上"。
+/// 校验一律**委托给 endpoint_config 的既有判定**（[validateEndpoint]），这里只负责把异常
+/// 拆成字段级提示。另写一套规则必然与解析层走样，而走样的表现是"界面说合法、存盘后连不上"。
+///
+/// 为什么没有 pin：端点 pin 的读取方是信任层，而信任层永远用 manifest 的 pin 覆盖端点层
+/// （`desktop_trust.dart` 的 `merged`），所以设置页写进用户层的 pins 在生产路径上没有任何
+/// 消费者。编辑入口已删除，校验（`endpoint_config.dart` 的 `validateEndpoint`）原样保留，
+/// 手改 endpoint-user.json 塞进来的非法 pin 仍然会被拒。
 class EndpointDraft {
-  const EndpointDraft({
-    required this.host,
-    required this.port,
-    this.pins = const <String>[],
-  });
+  const EndpointDraft({required this.host, required this.port});
 
   final String host;
 
   /// 端口保持字符串形态：用户正在输入时 "3" / "" 都是中间态，先 parse 再判会丢掉这个信息。
   final String port;
 
-  final List<String> pins;
-
   String get trimmedHost => host.trim();
 
   int? get parsedPort => int.tryParse(port.trim());
-
-  /// 去掉空行后的 pin（界面允许留空行）。
-  List<String> get effectivePins =>
-      pins.map((String value) => value.trim()).where((String value) => value.isNotEmpty).toList();
 
   String? get hostError {
     try {
@@ -641,50 +635,5 @@ class EndpointDraft {
     }
   }
 
-  String? get pinsError {
-    final List<String> entries = effectivePins;
-    if (entries.length > kMaxPins) {
-      return '最多 $kMaxPins 条 pin，当前 ${entries.length} 条';
-    }
-    for (int index = 0; index < entries.length; index++) {
-      final String? error = pinEntryError(entries[index]);
-      if (error != null) {
-        return '第 ${index + 1} 条 pin $error';
-      }
-    }
-    return null;
-  }
-
-  bool get isValid => hostError == null && portError == null && pinsError == null;
-
-  /// 合法时给出可存盘的 [EndpointSpec]（pin 已归一化成小写）。
-  EndpointSpec? get spec {
-    if (!isValid) {
-      return null;
-    }
-    return EndpointSpec(
-      host: trimmedHost,
-      port: parsedPort!,
-      pins: effectivePins.map((String value) => value.toLowerCase()).toList(growable: false),
-    );
-  }
+  bool get isValid => hostError == null && portError == null;
 }
-
-/// 改 host/port 时 pin 是否很可能也要换。
-///
-/// 依据是 `endpoint_config.dart` 开篇那条设计理由：host/port/pins 在配置里是**同一个对象**，
-/// 换服务器必然换证书（pin 是证书公钥的指纹）。所以地址变了而 pin 一个字都没动，
-/// 就是一个高概率的"自相矛盾配置"，保存前必须让用户显式确认，而不是静默写盘。
-bool endpointPinsLikelyStale({required EndpointSpec current, required EndpointDraft draft}) {
-  final bool addressChanged =
-      current.host != draft.trimmedHost || current.port != draft.parsedPort;
-  if (!addressChanged) {
-    return false;
-  }
-  // 用 listEquals 而不是 `==`：Dart 的 List 相等是同一性比较，两个内容相同的列表
-  // 会被判成"不同"，于是"pin 没改"这条永远不成立——提醒就永远弹不出来。
-  return listEquals(_normalised(draft.effectivePins), _normalised(current.pins));
-}
-
-List<String> _normalised(List<String> pins) =>
-    pins.map((String value) => value.trim().toLowerCase()).toList(growable: false);

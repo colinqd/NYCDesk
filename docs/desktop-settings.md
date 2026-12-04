@@ -8,8 +8,8 @@
 | 文件 | 位置 | 谁写 | 坏了怎么办 |
 |---|---|---|---|
 | `endpoint.json` | `%PROGRAMDATA%\nycdesk\endpoint.json` | 运维下发（签名 manifest） | **拒绝连接并报错**：它是安全输入，静默回退等于"连到旧服务器却以为切换完成" |
-| `endpoint-user.json` | `%APPDATA%\nycdesk\endpoint-user.json` | 设置页「保存端点」 | 同上报错（层名会出现在文案里） |
-| `desktop-settings.json` | `%APPDATA%\nycdesk\desktop-settings.json` | 设置页「保存被控端参数」/ 诊断开关 | **回落默认值 + 界面留一条警告**：这是本机偏好，坏文件不该把用户挡在设置页外面 |
+| `endpoint-user.json` | `%APPDATA%\nycdesk\endpoint-user.json` | 设置页「保存端点」（只写 host/port） | 同上报错（层名会出现在文案里） |
+| `desktop-settings.json` | `%APPDATA%\nycdesk\desktop-settings.json` | 设置页首屏的画质/帧率/配对码（改完即写）、高级里的「保存被控端参数」与诊断开关 | **回落默认值 + 界面留一条警告**：这是本机偏好，坏文件不该把用户挡在设置页外面 |
 
 前两者的格式与校验见 `docs/endpoint-config.md`（唯一权威）。本文件只讲第三个，以及界面上每个开关的去向。
 
@@ -33,7 +33,7 @@
 |---|---|---|---|
 | `schema` | 整数，目前只认 `1` | 1 | 不认识的版本整体回落默认值并留警告（不猜新格式） |
 | `controlled.capture` | `auto` \| `wgc` \| `dxgi` \| `gdi` | `auto` | 捕获档位；`auto` = 不传 `--capture`，由宿主的平台档位表选（Windows: WGC→DXGI→GDI） |
-| `controlled.fps` | `15` \| `30` \| `60` | `30` | 视频帧率，映射到 `--fps` |
+| `controlled.fps` | `10` \| `15` \| `20` \| `30` \| `60`（`kAllowedFps`） | `30` | 视频帧率，映射到 `--fps` |
 | `controlled.listen_port` | `0..65535` | `0` | 被控宿主监听端口。**`--serve` 下 0 不成立**：宿主报「需要固定端口」并以 `exit code=2` 退出（2026-11-30 真机），所以 0 由 `controlledHostArguments()` 落到固定值 `7812`（`kControlledServeListenPort`），界面显示宿主报回的 `port=` |
 | `controlled.pair_code` | 6 位数字（**必填**） | 空 | 唯一凭证：主控端靠它找到并接入这台被控端。空码时「允许被控」不可点（服务端也会用 `PAIR_CODE_REQUIRED` 拒掉不带码的注册）。改码后旧码立即失效 |
 | `controlled.max_width` | `0` / `1280` / `960` / `640` | `0` | 画面宽度上限，映射到 `--max-width`；`0` = 不缩放（不传参数） |
@@ -60,7 +60,7 @@
 `ResolutionBitrateFloor` 与 `apps/desktop_ui/lib/src/settings/desktop_settings.dart` 的 `qualityFloorKbps`）：
 
 1. **设置页**：选了「不缩放 + 300 kbps」这种组合时，码率下拉框里那一项标着「这一档会糊」，
-   选中后当场被改成该档地板的最近一档（1080p → 1500 kbps），并把原因写在画质区；
+   选中后当场被改成该档地板的最近一档（1080p → 1500 kbps），并把原因写在首屏的画质区；
    「保存被控端参数」也再判一次——判不过就不写盘。
 2. **读设置文件**：手改出来的违规组合（例如 `0 / 300`）在 `DesktopSettings.decode` 里被纠正，
    纠正后的值会写回文件，并给一条说明。这一条**不受 `quality_migration` 旗子保护**——它是硬约束。
@@ -73,33 +73,53 @@
 
 ## 3. 每个开关在哪生效
 
-| 界面项 | 落到哪里 | 生效时机 |
-|---|---|---|
-| 捕获级别 | `controlledHostArguments()` → `nycdesk_host.exe --capture <wgc\|dxgi\|gdi>` | 下一次点「允许被控」 |
-| 帧率 | 同上 → `--fps <15\|30\|60>` | 同上 |
-| 监听端口 | 同上 → `--listen 0.0.0.0:<port>`（0 → 7812，见上表） | 同上 |
-| 允许远程输入 | 同上 → `--no-input`（宿主 `native/host/main.cpp` 据此不创建注入后端） | 同上 |
-| 会话通道 TLS | 同上 → 不传（TLS，宿主默认）/ `--insecure-plaintext` | 同上 |
-| 信令端点 host/port/pins | `EndpointStore.saveUser()` → `endpoint-user.json` | 立即（配对页下一次连接用它预填） |
-| 诊断叠加层 | `SessionShellPage.showDiagnostics` / `AppDiagnosticsOverlay` | 立即（本端界面，不经过宿主进程） |
-| 重新生成身份 | `nycdesk_host.exe --reset-identity`（删除 CNG 密钥容器） | 立即 |
-| 导入 manifest | 验签通过后复制到 `%PROGRAMDATA%\nycdesk\endpoint.json` | 立即（重新读取信任） |
-| 登录时自动启动 | HKCU `...\CurrentVersion\Run\NYCDesk`（值 = `"<exe>" --autostart`） | 立即（下次登录生效） |
-| 远程解锁服务（SCM） | `nycdesk_unlock_ctl.exe status --json` / `service on\|off --json`（NYCD-61 定的契约） | 立即（实查 SCM，不缓存） |
+界面分两层（`apps/desktop_ui/lib/src/settings/settings_page.dart`）：**首屏**只留日常要调的，
+其余全部折进一个「高级」区（默认收起，一次点击展开）。这条版面本身被测试钉住：
+`apps/desktop_ui/test/settings_layout_test.dart` 断言首屏设置项 ≤ 4、1200×800 窗口里不滚动就能看完，
+且首屏没有"声明之外"的控件（同一方法在改动前实测 16 项）。
+
+| 界面项 | 位置 | 落到哪里 | 生效时机 |
+|---|---|---|---|
+| 画面质量（档位） | 首屏 | `controlledHostArguments()` → `--max-width` + `--bitrate` | 改完立即写盘；下一次点「允许被控」生效 |
+| 帧率 | 首屏 | 同上 → `--fps` | 同上 |
+| 配对码 | 首屏 | 同上 → `--require-code` / `--pair-code` | 填满 6 位立即写盘；下一次被控生效 |
+| 登录时自动启动 | 首屏（接 `autostart` 时） | HKCU `...\CurrentVersion\Run\NYCDesk` | 立即（下次登录生效） |
+| 接受远程解锁请求 | 首屏（接 `unlockService` 时） | `nycdesk_unlock_ctl.exe service on\|off --json` | 立即（实查 SCM，不缓存） |
+| 端点 host/port | 高级 | `EndpointStore.saveUser()` → `endpoint-user.json` | 立即（配对页下一次连接用它预填） |
+| 捕获级别 | 高级 | `--capture <wgc\|dxgi\|gdi>` | 下一次点「允许被控」 |
+| 单独调分辨率/码率 | 高级 | `--max-width` / `--bitrate` | 同上（这一组显式保存） |
+| 监听端口 | 高级 | `--listen 0.0.0.0:<port>`（0 → 7812，见上表） | 同上 |
+| 允许远程输入 | 高级 | `--no-input`（宿主 `native/host/main.cpp` 据此不创建注入后端） | 同上 |
+| 会话通道 TLS | 高级 | 不传（TLS，宿主默认）/ `--insecure-plaintext` | 同上 |
+| 信令地址/端口/pin | 高级 | `--via-signaling` + `--tls-pin`（三样齐备才挂） | 同上 |
+| 设备身份（短指纹 / 重新生成） | 高级 | `nycdesk_host.exe --print-identity` / `--reset-identity` | 立即 |
+| 信任清单（来源 / 导入 manifest） | 高级 | 验签通过后复制到 `%PROGRAMDATA%\nycdesk\endpoint.json` | 立即（重新读取信任） |
+| 诊断叠加层 | 高级 | `SessionShellPage.showDiagnostics` / `AppDiagnosticsOverlay` | 立即（本端界面，不经过宿主进程） |
+
+**首屏那几项没有「保存」按钮**：画质、帧率、配对码的取值全部来自固定候选，不存在"改了一半"的中间态，
+一个按钮只能换来一个"忘了按"的坑。高级里的监听端口与信令仍然是显式保存——它们有跨字段校验
+（端口范围、pin 必须与地址端口三样齐备），半个配置写盘等于"以为注册了其实没有"。
 
 **没有"重启生效"的开关**：上表每一项都能指到读取它的代码。宿主进程的参数在每次 `allow()` 时重新读设置
 （`ProcessControlledHostLauncher` 持有 `ControlledSettings Function()`，而不是构造时快照），
 所以改完不需要重启 App。
 
-### 3.1 为什么改 host/port 要确认 pin
+### 3.1 为什么设置页没有 pin 输入框（2026-12-03 删除，NYCD-127）
 
-`endpoint_config.dart` 把 host/port/pins 绑成**同一个对象**：pin 是服务端证书公钥的指纹，换服务器必然换证书。
-只改地址不改 pin 的中间态会在握手时报 `TLS_PIN_MISMATCH`，而用户看到的是"连不上"——他会去查网络，而不是回来看自己改过什么。
-所以设置页在"地址变了、pin 一个字没动"时**保存前**弹一次确认（`endpointPinsLikelyStale()`），取消即不写盘。
+pin 的读取方只有信任层，而信任层永远用 manifest 的 pin 覆盖端点层：
 
-反方向的规则来自 `docs/endpoint-config.md` §4.2：**用户层只有在用户真的手改了 pin 时才写 `pins`**，
-否则一条抄下来的旧 pin 会永久压住运维之后轮换的新 pin。设置页用"pin 输入框与预填值逐条比对"实现这条规则；
-填成与配置层完全相同的值时，直接删除用户层（恢复配置默认）。
+- `lib/src/trust/desktop_trust.dart` 的 `merged` 把 `pins` / `sessionPins` 直接换成 manifest 那份；
+- 连接路径只读 `merged.sessionPins`（`lib/src/pairing/pairing_page.dart`）。
+
+所以设置页写进 `endpoint-user.json` 的 `pins` 在生产路径上**没有任何消费者**——留着只让用户面对四个
+64 位 hex 输入框。随之删掉的还有"地址改了、pin 没改"的保存前确认：它保护的正是界面自己能制造出来的
+矛盾配置，入口没了之后它只会在每次改地址时弹一次。
+
+校验**没有删**：`lib/src/endpoint/endpoint_config.dart` 的 `_normalisePins` / `validateEndpoint` 仍然逐条判
+64 位 hex、超过 `kMaxPins`（4）就拒；手改 `endpoint-user.json` 塞进来的非法 pin 照样报错。
+历史上写进过用户层的 pins 继续被 `resolve` 合并（再被 manifest 覆盖）；要清掉就删用户层——
+配对页「高级 → 恢复配置默认」（`endpointResetButton`），或者在设置页把地址填回配置层的值
+（保存时检测到与配置层相同就 `clearUser()`，这条仍在）。
 
 ### 3.2 启动与远程服务（两个都**实查**，都不弹 UAC）
 
@@ -113,7 +133,7 @@
   `install-service.cmd` 里的 `grant_user_control`）。之后启停都是普通权限调用。
 - 万一没有权限：界面显示 ctl 给的 `reason`，并给一个「以管理员重新授权」按钮——它跑的是
   **安装脚本**（权限是安装脚本给的；提权跑 `sc start` 只会白弹一次 UAC 且注定失败）。
-- 这条与「被控端参数」无关：**关掉远程解锁服务不会停止被控**，反过来也一样。界面上分两节写，
+- 这条与「被控端参数」无关：**关掉远程解锁服务不会停止被控**，反过来也一样。界面上分两处写，
   就是为了不让用户把两件事当成一件。
 - 安装口径（用户 2026-11-28 要求）：安装包默认按"启用远程解锁服务 + 被控端入口"的样子装，
   **装机时需要一次管理员授权**把服务装上并授权；此后每次启动仍然停在"未被控"，
@@ -122,11 +142,14 @@
 
 ## 4. 身份与信任
 
-- **身份**（`lib/src/settings/identity_probe.dart`）：起 `nycdesk_host.exe --print-identity` 读短指纹/设备 ID/身份目录/CNG 容器名；
+- **身份**（`lib/src/settings/identity_probe.dart`）：起 `nycdesk_host.exe --print-identity` 读短指纹；
   重置走 `--reset-identity`（删容器，下次运行生成新的）。UI 要求**两次确认**并逐条写出后果（新设备、需重新配对、旧密钥不可恢复）。
   界面不自己派生容器名——派生规则在 `native/win_media/device_identity.cpp`，写两遍必然走样。
-- **信任**（`lib/src/settings/manifest_import.dart`）：显示当前生效 manifest 的来源/版本/key_id/有效期/pins；
+  身份目录、CNG 容器名与设备 ID 不再显示：前两个用户无从操作，设备 ID 就是 `nycdesk-host-` 加短指纹
+  （见 `identity_probe.dart` 的输出形状），排障看日志即可。
+- **信任**（`lib/src/settings/manifest_import.dart`）：显示当前生效 manifest 的**来源**，以及候选被拒的原因；
   导入时**先验签再落盘**，失败显示分类 + 细节（`ManifestFailure.label` + `detail`），并说明文件未导入。
+  版本 / key_id / 有效期 / 两条 pin 明细不再上屏（它们是日志里的东西）。
   本构建的内置验签公钥表为空（`lib/src/trust/trust_keys.dart` 的 `kProductionKeys`），
   所以导入的真实结果是「本构建没有内置 manifest 验签公钥」——这条如实显示，不伪装成验签通过。
 
@@ -134,7 +157,8 @@
 
 - **来源只有用户自己设定**：壳不再生成随机码，也不接受「留空自动编一个」。服务端即将删除随机码下发，
   `register` 不带 `pair_code` 会回 `PAIR_CODE_REQUIRED`。
-- 没设码时被控端页的「允许被控」**不可点**，旁边写明「需要先在设置里设定 6 位配对码」。
+- 设置页首屏就摆着它（填满 6 位即保存）；没设码时被控端页的「允许被控」**不可点**，旁边写明
+  「需要先在设置里设定 6 位配对码」。
 - `ControlledSessionController.allow()` 同样会拒绝（不只是界面禁用）：`fixedPairCode` 不是 6 位数字就
   直接 `failed`，不会起宿主。两层都拦是因为界面禁用挡不住托盘菜单那条入口。
 - **换码＝换凭证**：改码后旧码立即失效；正在连着的主控端不会自动切换，需要重新输新码。
@@ -144,17 +168,16 @@
 | 是什么 | 谁的证书 | 从哪来 | 作用 |
 |---|---|---|---|
 | 端点（addr） | —— | 内置默认 `100.27.204.28:8443` < 本地 `endpoint.json` < 界面手填；被控端另走 `signaling.json` | 撮合服务器地址：主控端与被控端在这里互相找到 |
-| `pins`（服务端 CA pin） | 信令服务**证书链**的 SPKI | 验签 manifest / 界面手填 / 被控端 `signaling.json` 的 `ca_pin` | 证明"我连到的信令服务就是它" |
+| `pins`（服务端 CA pin） | 信令服务**证书链**的 SPKI | 验签 manifest / 被控端 `signaling.json` 的 `ca_pin` | 证明"我连到的信令服务就是它" |
 | `session_pins`（会话 pin） | **每台被控端各自**的会话证书 SPKI | 服务端注册回报 / 运维下发 | 证明"我连到的被控端就是它" |
 
 - **2026-12-03（P0）起，桌面连接页不再让用户填地址/端口/pin**：只有一个输入框
   （配对码，或 `配对码@主机:端口`）+ 服务器列表；服务器与每台的对端指纹记在
-  `%APPDATA%\nycdesk\servers.json`（`ServerBookStore`）。设置页的地址/端口/pin 折进
-  「端点（高级）」里的「地址与身份（pin）」，默认收起；pin 的标签按统一文案写
-  「签发 CA 的 SPKI（可选）」。
-- `MaxPins = 4` 是**容量上限**（与 `server/signaling/internal/secure/pin.go` 同值），用于证书轮换时新旧 pin 并存，
-  **不是要求填 4 个**。用户界面上四个空槽各有标签，并在生效 pin 为 0 时显式写明
-  「0 条 pin = 身份尚未配置，连不上（不会退回明文）」，不让人对着空槽猜。
+  `%APPDATA%\nycdesk\servers.json`（`ServerBookStore`）。设置页只剩地址与端口，折进「高级」。
+- **同日（NYCD-127）删掉桌面设置页的 pin 编辑入口**：读取方是信任层（manifest 覆盖端点层，见 §3.1），
+  写进用户层的 pin 没有消费者。界面上不再有 pin 输入框，校验仍在 `endpoint_config.dart`。
+- `MaxPins = 4` 仍是**容量上限**（与 `server/signaling/internal/secure/pin.go` 同值），用于证书轮换时新旧 pin
+  并存，由 manifest 与配置文件表达，**不是要求填 4 个**。
 - 内置默认端点 `100.27.204.28:8443` 指向**这套部署实际在用的服务器**；早期计划稿里的
   `signal.aisvr.asia:3000` 那台从未部署，已从内置默认移除。
 
@@ -197,8 +220,9 @@
 ## 6. 已知边界（不做假验收）
 
 - **桌面端不走信令**：FFI 直接拨被控端的会话端口，所以状态条里的"连接"指的是这条 P2P 会话通道，
-  文案明确写「桌面端直连被控端（不经信令服务器）」。设置页的端点 host/port 因此同时是"配对页预填值"，
-  pins 字段写入用户层后与 Android/工具链共用同一份配置口径（`docs/endpoint-config.md` §4.5 的留白仍在）。
+  文案明确写「桌面端直连被控端（不经信令服务器）」。设置页的端点 host/port 因此同时是"配对页预填值"；
+  桌面端设置页不再写 `pins`（见 §3.1），用户层的 pin 字段仍归 Android/工具链使用
+  （`docs/endpoint-config.md` §4.5 的留白仍在）。
 - **诊断叠加层是本端显示**，不需要宿主参数：它读的是会话实时状态（分辨率/传输/输入 RTT/拒收条数）与被控宿主的
   stdout 统计（`input_stats`），宿主没有"叠加层"这种东西。
 - **被控授权不落盘**：设置页保存的是参数，不是"允许被控"这个状态。重启 App 仍然回到未被控。

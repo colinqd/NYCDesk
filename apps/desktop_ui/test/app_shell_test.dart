@@ -82,7 +82,8 @@ void main() {
     await tester.tap(find.byKey(const Key('navSettingsIcon')));
     await tester.pumpAndSettle();
     expectKey('settingsPage');
-    expectKey('settingsEndpointSection');
+    // 端点/身份/信任都折在「高级」里，首屏是「常用」那张卡。
+    expectKey('settingsCommonSection');
 
     await tester.tap(find.byKey(const Key('navLogsIcon')));
     await tester.pumpAndSettle();

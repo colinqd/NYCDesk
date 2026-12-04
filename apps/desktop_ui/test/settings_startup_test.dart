@@ -6,30 +6,22 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/autostart.dart';
-import 'package:nycdesk_desktop_ui/src/settings/settings_page.dart';
 import 'package:nycdesk_desktop_ui/src/settings/unlock_service_control.dart';
 
 import 'support/fake_commands.dart';
 import 'support/expect_keys.dart';
+import 'support/settings_page_harness.dart';
 
 Future<void> pumpSettings(
   WidgetTester tester, {
   AutostartController? autostart,
   UnlockServiceControl? unlockService,
-}) async {
-  tester.view.devicePixelRatio = 1.0;
-  tester.view.physicalSize = const Size(1200, 2400);
-  addTearDown(tester.view.reset);
-  await tester.pumpWidget(MaterialApp(
-    home: Scaffold(
-      body: SettingsPage(
-        autostart: autostart,
-        unlockService: unlockService,
-      ),
-    ),
-  ));
-  await tester.pumpAndSettle();
-}
+}) =>
+    pumpSettingsPage(
+      tester,
+      autostart: autostart,
+      unlockService: unlockService,
+    );
 
 void main() {
   testWidgets('两格都不接线时不渲染这一节（widget 测试的默认路径）', (WidgetTester tester) async {
