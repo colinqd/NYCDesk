@@ -14,6 +14,7 @@
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/common/pair_code.hpp"
+#include "nycdesk/common/percentile.hpp"
 #include "nycdesk/common/fault_backoff.hpp"
 #include "nycdesk/input/input_pipeline.hpp"
 #include "nycdesk/input/input_stats_throttle.hpp"
@@ -438,6 +439,11 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t tick_stale = 0;
   std::uint64_t tick_budget = 0;
   std::uint64_t tick_skip = 0;
+  // 这一秒里每一拍 `session.Pump()` 的耗时（微秒）。要**分布**而不是单点：验收判据是
+  // 「p90 ≤ 50 ms、max ≤ 200 ms」（NYCD-132），而一条慢拍说明不了"这是常态还是意外"。
+  // 有上界：拍数跟着会话循环跑，不设界的话一个跑很久的会话就能把这一项撑成内存泄漏。
+  std::vector<std::uint32_t> tick_us_window;
+  constexpr std::size_t kTickUsWindowCap = 131072;   // ≈ 2 万拍/秒的会话循环跑 6 秒
   // 编码器已经交出来的包数。它与 video_submitted 的差就是**队列深度**（喂进去但还没
   // 出来的帧）。用它而不是"已发送数"：发送失败时（对端已断）已发送数永远不涨，
   // 差值就再也回不到 0 —— 那会把"对端断了"变成"本端永久丢帧"。
@@ -480,16 +486,31 @@ Status RunHost(const HostConfig& config) {
                               : 33333ull;
     }
     if (video_encoder.encoder != nullptr && encoder_config.target_bitrate_kbps != target.kbps) {
-      encoder_config.target_bitrate_kbps = target.kbps;
-      encoder_config.max_bitrate_kbps = target.kbps * 3u / 2u;
-      bitrate_budget.SetTargetKbps(target.kbps);
-      // GOP 跟着码率档走（60/40/25 帧）：IDR 开销与"恢复延迟"的平衡点是码率的函数。
-      encoder_config.keyframe_interval =
-          static_cast<std::uint8_t>(media::KeyframeIntervalForKbps(target.kbps));
-      const Status reconfigured = video_encoder.encoder->Configure(encoder_config);
-      if (!IsOk(reconfigured)) {
-        std::fprintf(stderr, "host: 自适应重配码率失败（%s）\n", StatusName(reconfigured));
+      const auto configure_at = [&](std::uint32_t kbps) {
+        encoder_config.target_bitrate_kbps = kbps;
+        encoder_config.max_bitrate_kbps = kbps * 3u / 2u;
+        bitrate_budget.SetTargetKbps(kbps);
+        // GOP 跟着码率档走（60/40/25 帧）：IDR 开销与"恢复延迟"的平衡点是码率的函数。
+        encoder_config.keyframe_interval =
+            static_cast<std::uint8_t>(media::KeyframeIntervalForKbps(kbps));
+        const Status reconfigured = video_encoder.encoder->Configure(encoder_config);
+        if (!IsOk(reconfigured)) {
+          std::fprintf(stderr, "host: 自适应重配码率失败（%s）\n", StatusName(reconfigured));
+        }
+      };
+      // 一次升档可能把目标抬 2–4 倍（NYCD-132：有余量就成倍往上跳）。**目标**可以一步到位，
+      // 编码器的均值不行：实测同一台 NVENC、同一份画面，
+      //   * 1700 → 6400 一次 Configure：稳态实发 **3.4 Mbps**（目标的 53%），100 秒后仍在 3.4；
+      //   * 把这次重配摊到 8 秒里（仍是 2 次 Configure）：3.4 Mbps，没有改善；
+      //   * 按 ≤+25% 逐档重新 Configure（同一拍里走完，与旧阶梯是同一组值）：**5.2 Mbps**（82%）。
+      // 也就是说驱动吃的是"每一档都真的配一次"，不是"隔多久配"。旧阶梯的 39 秒慢，慢在
+      // 控制器每 3 秒才肯动一档；这里只把那组台阶挪到同一拍里，不加任何等待。
+      std::uint32_t step_kbps = encoder_config.target_bitrate_kbps;
+      while (step_kbps > 0 && step_kbps + step_kbps / 4u < target.kbps) {
+        step_kbps += step_kbps / 4u;
+        configure_at(step_kbps);
       }
+      configure_at(target.kbps);
     }
     // 降档之后立刻要一个 IDR：不请求的话，新目标要等下一个 GOP（最长 2 秒）才见效，
     // 而这两秒正是用户看着花屏的那两秒。
@@ -2535,7 +2556,7 @@ Status RunHost(const HostConfig& config) {
     std::printf(
         "fb_rx wall_us=%llu n=%llu interval_ms=%u recv_bytes=%llu recv_frames=%u lost=%u "
         "idle_ms=%u submitted=%llu backlog_ms=%llu txbuf=%llu rx_queue=%llu tx_blocked_us=%llu "
-        "flush_max_us=%llu\n",
+        "flush_max_us=%llu stall_ms=%llu\n",
         static_cast<unsigned long long>(WallUs()),
         static_cast<unsigned long long>(feedback_samples_received),
         static_cast<unsigned>(feedback.interval_ms),
@@ -2548,7 +2569,8 @@ Status RunHost(const HostConfig& config) {
         static_cast<unsigned long long>(fb_channel.send_queue_bytes),
         static_cast<unsigned long long>(fb_channel.rx_queue_messages),
         static_cast<unsigned long long>(fb_channel.tx_blocked_us),
-        static_cast<unsigned long long>(fb_channel.tx_blocked_max_us));
+        static_cast<unsigned long long>(fb_channel.tx_blocked_max_us),
+        static_cast<unsigned long long>(fb_channel.tx_stall_ms));
     std::fflush(stdout);
     ++feedback_samples_received;
     const media::FeedbackGateResult gate = media::GateFeedback(gate_input);
@@ -3054,6 +3076,12 @@ Status RunHost(const HostConfig& config) {
     const std::size_t txbuf_before = channel->stats().send_queue_bytes;
     (void)session.Pump();
     const std::uint64_t tick_us = clock.NowUs() - tick_begin_us;
+    // 记录每一拍（上界 kTickUsWindowCap）：验收要的是这一跳的**分布**，
+    // 见 tick_us_window 的注释。超上限后不再采集，宁可少报也不让诊断拖垮会话循环。
+    if (tick_us_window.size() < kTickUsWindowCap) {
+      tick_us_window.push_back(tick_us > 0xFFFFFFFFull ? 0xFFFFFFFFu
+                                                       : static_cast<std::uint32_t>(tick_us));
+    }
     if (tick_us >= 100000ull) {
       std::printf("host_slow_tick dur_us=%llu txbuf_before=%llu txbuf_after=%llu backlog_ms=%llu "
                   "limit=%llu\n",
@@ -3178,10 +3206,21 @@ Status RunHost(const HostConfig& config) {
         // 2026-12-04 的归因（反馈样本迟到是 Tick 的同步写堵住了读）就是从这一行读出来的。
         const transport::ChannelStats tick_channel = channel->stats();
         const std::size_t tick_lane_bytes = send_queue.stats().video.queued_bytes;
+        // 这一秒里 `session.Pump()` 的分布：验收判据是 p90 ≤ 50 ms、max ≤ 200 ms（NYCD-132）。
+        // 改前这里只打 ≥100 ms 的单点（host_slow_tick），答不出"是常态还是意外"。
+        const std::uint32_t tick_p50_us = PercentileMs(tick_us_window, 50.0);
+        const std::uint32_t tick_p90_us = PercentileMs(tick_us_window, 90.0);
+        std::uint32_t tick_max_us = 0;
+        for (const std::uint32_t value : tick_us_window) {
+          if (value > tick_max_us) {
+            tick_max_us = value;
+          }
+        }
         std::printf(
             "host_tick iters=%llu flush_us=%llu rx_msgs=%llu video_calls=%llu capture=%llu "
             "submit=%llu tx=%llu stale=%llu budget=%llu skip=%llu lane=%llu rate=%llu "
-            "limit=%llu txbuf=%llu\n",
+            "limit=%llu txbuf=%llu tick_p50_us=%u tick_p90_us=%u tick_max_us=%u stall_ms=%llu"
+            " txerr=%llu\n",
             static_cast<unsigned long long>(loop_iters - tick_loop_iters),
             static_cast<unsigned long long>(tick_channel.tx_blocked_us - tick_flush_mark_us),
             static_cast<unsigned long long>(tick_channel.rx_queue_messages),
@@ -3195,8 +3234,14 @@ Status RunHost(const HostConfig& config) {
             static_cast<unsigned long long>(tick_lane_bytes),
             static_cast<unsigned long long>(feedback_link_kbps),
             static_cast<unsigned long long>(VideoBacklogLimit(feedback_link_kbps)),
-            static_cast<unsigned long long>(tick_channel.send_queue_bytes));
+            static_cast<unsigned long long>(tick_channel.send_queue_bytes),
+            static_cast<unsigned>(tick_p50_us),
+            static_cast<unsigned>(tick_p90_us),
+            static_cast<unsigned>(tick_max_us),
+            static_cast<unsigned long long>(tick_channel.tx_stall_ms),
+            static_cast<unsigned long long>(tick_channel.tx_write_errors));
         std::fflush(stdout);
+        tick_us_window.clear();
         tick_loop_iters = loop_iters;
         tick_video_calls = pump_video_calls;
         tick_flush_mark_us = tick_channel.tx_blocked_us;

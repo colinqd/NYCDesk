@@ -2,6 +2,7 @@
 //
 // 这里放的每一条都是「不随 OS 变」的规则，逐条对应 net.hpp 头部的一种真实故障：
 //   * Send 全量或错误：半写会让后续每一帧错位，而错位后的报错点离原因很远；
+//   * SendSome 只写这一拍能写的部分：慢链路上"等写完"会把整拍 Tick 堵住（NYCD-132）；
 //   * Recv 的超时是空轮询而不是「无限等待」：跳过等待直接 recv 会让阻塞套接字
 //     永久卡住调用方（host/client 首拍就死锁）；
 //   * chunk == 0 是对端关闭（链路没了），不是「暂时没数据」；
@@ -20,6 +21,9 @@ namespace transport {
 namespace {
 
 constexpr std::uint32_t kDefaultSendTimeoutMs = 30000;
+// 一次 SendSome 最多做几轮 send()。有界是为了让"每次只吞 1 字节"的病态对端不能把
+// 一拍 Tick 拖成几万次系统调用；正常情况下第一轮就把 data 全部交出去了。
+constexpr int kSendSomeRounds = 16;
 
 // 把平台错误分类翻成收发的三种结局：继续、超时、链路错误。
 // 单独写成一处的理由是 Send 与 Recv 对 kWouldBlock 的反应不同（Send 等一下继续写，
@@ -63,6 +67,49 @@ class HandleSocket final : public Socket {
       return IoSendFailure(error);
     }
     return Status::Ok;
+  }
+
+  // 非阻塞写：能塞多少塞多少，塞不下就**立刻返回**（*sent 是已经交出去的字节数）。
+  // 与 Send 的唯一区别就是"不在这里等" —— 等的代价是整拍 Tick（见 net.hpp 第 2 条）。
+  Status SendSome(ByteSpan data, std::size_t* sent) override {
+    if (sent == nullptr) {
+      return Status::InvalidArgument;
+    }
+    *sent = 0;
+    if (handle_ == kInvalidNetHandle) {
+      return Status::IoError;
+    }
+    if (data.size == 0) {
+      return Status::Ok;
+    }
+    // 先问一次"现在能写吗"，超时 0：这就是"非阻塞"。不能写 = 内核缓冲满，
+    // 对端只是还没读走，**不是**链路故障。
+    if (!net_.wait(handle_, true, 0)) {
+      return Status::Ok;
+    }
+    for (int round = 0; round < kSendSomeRounds; ++round) {
+      const long chunk = net_.send(handle_, reinterpret_cast<const char*>(data.data) + *sent,
+                                   data.size - *sent);
+      if (chunk > 0) {
+        *sent += static_cast<std::size_t>(chunk);
+        if (*sent >= data.size) {
+          return Status::Ok;
+        }
+        continue;
+      }
+      if (chunk == 0) {
+        return Status::IoError;  // len > 0 时 send 返回 0 只可能是异常实现
+      }
+      const NetError error = net_.last_error();
+      if (error == NetError::kInterrupted) {
+        continue;
+      }
+      if (error == NetError::kWouldBlock || error == NetError::kTimedOut) {
+        return Status::Ok;   // 内核吞不下了：剩下的下一拍继续
+      }
+      return IoSendFailure(error);
+    }
+    return Status::Ok;   // 这一拍已经写够了，剩的下一拍再说
   }
 
   Status Recv(void* out, std::size_t cap, std::size_t* got) override {

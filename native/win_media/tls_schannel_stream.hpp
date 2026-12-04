@@ -24,12 +24,14 @@
 #include <sspi.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "nycdesk/common/bytes.hpp"
@@ -98,6 +100,8 @@ inline ReadOutcome ReadRecord(Socket* tcp, std::vector<char>* pending, Deadline 
 }
 
 // 全量发送或失败。Socket::Send 已保证"全量或错误"，这里只负责把剩余预算交给它。
+// 只用于**握手**：握手有 Deadline 兜底，而且发生在会话循环之前，阻塞在这里不会堵住任何一拍的读。
+// 会话热循环一律走 WriteSome（见 SchannelStream::WriteSome 的注释）。
 inline bool SendAll(Socket* tcp, const char* data, std::size_t size, Deadline deadline) {
   if (size == 0) {
     return true;
@@ -229,20 +233,42 @@ class SchannelStream : public TlsStream {
  public:
   ~SchannelStream() override { Close(); }
 
+  // 全量写或错误（握手、信令这类"要么整条发出去、要么算失败"的调用方用它）。
+  // 实现就是"反复 WriteSome 直到写完"，因此两条路径的记录顺序一定一致：
+  // 谁都不能越过 out_pending_ 里没写完的那半条记录。
   Status Write(ByteSpan data) override {
     std::lock_guard<std::mutex> guard(mu_);
     if (!handshaken_ || tcp_ == nullptr) {
       return Status::IoError;
     }
+    const Deadline deadline = Deadline::AfterMillis(send_timeout_ms_);
     std::size_t offset = 0;
     while (offset < data.size) {
-      const std::size_t chunk = std::min<std::size_t>(data.size - offset, sizes_.cbMaximumMessage);
-      if (!SendChunkLocked(data.data + offset, chunk)) {
-        return Status::IoError;
+      std::size_t chunk = 0;
+      const Status status = WriteSomeLocked(
+          MakeSpan(data.data + offset, data.size - offset), &chunk);
+      if (!IsOk(status)) {
+        return status;
       }
       offset += chunk;
+      if (chunk > 0) {
+        continue;
+      }
+      // 内核满了：阻塞调用的语义就是"等对端把窗口让出来"，预算由 deadline 卡住。
+      if (deadline.expired()) {
+        return Status::Timeout;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return Status::Ok;
+  }
+
+  Status WriteSome(ByteSpan data, std::size_t* written) override {
+    if (written == nullptr) {
+      return Status::InvalidArgument;
+    }
+    std::lock_guard<std::mutex> guard(mu_);
+    return WriteSomeLocked(data, written);
   }
 
   Status Read(void* out, std::size_t cap, std::size_t* got) override {
@@ -302,6 +328,9 @@ class SchannelStream : public TlsStream {
     }
     pending_.clear();
     plain_.clear();
+    // 没写出去的那半条记录也一起丢掉：清空之后这条流就是"没有未完成的事"，
+    // 下一次写从干净状态开始（Close/重连时要的正是这个）。
+    out_pending_.clear();
     handshaken_ = false;
   }
 
@@ -320,7 +349,10 @@ class SchannelStream : public TlsStream {
     return Status::Ok;
   }
 
-  bool SendChunkLocked(const std::uint8_t* data, std::size_t size) {
+  // 加密一条记录（载荷 ≤ cbMaximumMessage）到 out_pending_。它**不写 socket**：
+  // 写由 FlushPendingLocked 一次做完，这样"加密完成但没写出去"的那条记录有确定的家，
+  // 下一拍接着写它，不会重新加密（重新加密＝重发，对端会看到重复字节）。
+  bool EncryptLocked(const std::uint8_t* data, std::size_t size) {
     const std::size_t header = sizes_.cbHeader;
     const std::size_t trailer = sizes_.cbTrailer;
     std::vector<char> buffer(header + size + trailer, 0);
@@ -345,7 +377,57 @@ class SchannelStream : public TlsStream {
     const std::size_t total = static_cast<std::size_t>(buffers[0].cbBuffer) +
                               static_cast<std::size_t>(buffers[1].cbBuffer) +
                               static_cast<std::size_t>(buffers[2].cbBuffer);
-    return SendAll(tcp_, buffer.data(), total, Deadline::AfterMillis(send_timeout_ms_));
+    out_pending_.assign(buffer.data(), buffer.data() + total);
+    return true;
+  }
+
+  // 把 out_pending_ 里那条记录尽量写出去（一次非阻塞写）。Ok = 没出错，可能还剩一截。
+  Status FlushPendingLocked() {
+    if (out_pending_.empty()) {
+      return Status::Ok;
+    }
+    std::size_t sent = 0;
+    const Status status = tcp_->SendSome(
+        MakeSpan(reinterpret_cast<const std::uint8_t*>(out_pending_.data()), out_pending_.size()),
+        &sent);
+    if (!IsOk(status)) {
+      return status;
+    }
+    if (sent >= out_pending_.size()) {
+      out_pending_.clear();
+      return Status::Ok;
+    }
+    out_pending_.erase(out_pending_.begin(),
+                       out_pending_.begin() + static_cast<std::ptrdiff_t>(sent));
+    return Status::Ok;
+  }
+
+  // 写一部分明文字节。每拍最多把内核能吞的那些记录写出去，遇到第一条写不完的记录就停 ——
+  // 剩下的明文字节**不再从调用方取**（*written 停在已经加密完的那条记录边界上）。
+  Status WriteSomeLocked(ByteSpan data, std::size_t* written) {
+    *written = 0;
+    if (!handshaken_ || tcp_ == nullptr) {
+      return Status::IoError;
+    }
+    for (;;) {
+      // 上一拍没写完的那条记录优先：记录顺序就是字节顺序，新记录只能排在它后面。
+      const Status flushed = FlushPendingLocked();
+      if (!IsOk(flushed)) {
+        return flushed;
+      }
+      if (!out_pending_.empty()) {
+        return Status::Ok;   // 内核还是满的
+      }
+      if (*written >= data.size) {
+        return Status::Ok;
+      }
+      const std::size_t chunk =
+          std::min<std::size_t>(data.size - *written, sizes_.cbMaximumMessage);
+      if (!EncryptLocked(data.data + *written, chunk)) {
+        return Status::IoError;
+      }
+      *written += chunk;
+    }
   }
 
   Status DecryptLocked(void* out, std::size_t cap, std::size_t* got) {
@@ -452,8 +534,9 @@ class SchannelStream : public TlsStream {
   bool context_started_{false};
   bool handshaken_{false};
   SecPkgContext_StreamSizes sizes_{};
-  std::vector<char> pending_;
-  std::vector<char> plain_;
+  std::vector<char> pending_;      // 入站：还没解完的记录
+  std::vector<char> plain_;        // 入站：已解出、还没交给调用方的明文
+  std::vector<char> out_pending_;  // 出站：已加密、还没写完的那条记录（≤1 条，有界）
   std::string negotiated_version_;
   std::string peer_pin_;
   mutable std::mutex mu_;

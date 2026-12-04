@@ -9,8 +9,14 @@
 # 断言只覆盖**实测能成立**的部分（2026-12-04 三次实测后重写）：
 #   A1 拥塞真的压住了发送：限速窗口内宿主 `video_live` 的均值 fps ≤ 12、kbps ≤ 1.6×限速值
 #      （实测量级：30 fps/8000 kbps → 0.8–10.8 fps/197–1406 kbps）。
-#   A2 放开后恢复：连续 3 行 `video_live` 达到 fps ≥ 25 且 kbps ≥ 6400，且整段结束时
-#      分辨率回到满档；A2b 要求这个恢复发生在放开后 RECOVERY_BUDGET 秒内。
+#   A2 放开后恢复（2026-12-04 NYCD-132 改口径）：连续 3 行 `video_live` 的
+#      **target_kbps ≥ 6400 且 target_fps = 30 且宽度回到满档**；A2b 要求这个恢复发生在
+#      放开后 RECOVERY_BUDGET(=10) 秒内。
+#      为什么从"实测 kbps"改成"target_kbps"：实测那一版的通过与否取决于编码器的码控噪声 ——
+#      同一个二进制两次跑，一次 28 s 过、一次 31 s 过，而它的稳态实发只有 3.9–6.8 Mbps 在
+#      6400 上下抖（reports/NYCD-132.md §5.1 有逐行数据）。target 是**产品自己决定**的数，
+#      不受编码器状态影响；实发速率另行如实报告，不作为恢复判据。
+#   A2c 放抖：放开后 30 秒内，降档**簇**（3 秒内的连续降档算一次）≤ 2。
 #   A3 拿到整帧：客户端落了最后一帧 BMP，尺寸等于目标宽度且不是全黑。
 #
 #   A4 真拥塞下自适应**真的降档**：限速窗口内至少一条 `adaptive step= reason=loss`，
@@ -22,17 +28,23 @@
 #   A4 还钉住一条硬指标：限速窗口内宿主收到的反馈样本率 >= 0.5 个/秒（NYCD-128 报的是
 #      0.05 个/秒，而那个数字其实是把去重后的日志行数当成了样本数）。
 #
+#   A5（NYCD-132）会话循环不再被写 socket 堵住：限速窗口内 `host_tick` 的
+#      `tick_p90_us` 的最大值 ≤ 50 ms、`tick_max_us` 的最大值 ≤ 200 ms。
+#      改前实测一拍堵 1.25 s（16 条 ≥100 ms 的 host_slow_tick，累计 18.7 s/100 s）。
+#   A6（NYCD-132）反馈样本端到端时延：限速窗口内 p90 ≤ 100 ms（改前 p90 652 ms / max 1163 ms）。
+#
 # 用法：
-#   bash tools/test/e2e/video_congestion_e2e.sh                      # 限速 400 kbps，14s 后放开
+#   bash tools/test/e2e/video_congestion_e2e.sh                      # 限速 400 kbps，20s 后放开
 #   bash tools/test/e2e/video_congestion_e2e.sh --rate-kbps 0 --expect clean  # 反证：不限速不该变差
 #   bash tools/test/e2e/video_congestion_e2e.sh --release-at 9999 --receive-sec 20  # 反证：不放开就不恢复
 set -u
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 WORK="${NYCD_E2E_WORK:-$HOME/.capy/work/nycd-128/e2e-congestion}"
 RATE_KBPS=400
+BITRATE=8000
 RELEASE_AT=20
 RECEIVE_SEC=100
-RECOVERY_BUDGET=40
+RECOVERY_BUDGET=10
 EXPECT=congestion
 SCENE="$HOME/.capy/work/nycd-128/desk-scaled"
 HOST_BIN="$REPO/build/win_media/nycdesk_host.exe"
@@ -41,6 +53,7 @@ CLIENT_BIN="$REPO/build/win_media/nycdesk_client.exe"
 while [ $# -gt 0 ]; do
   case "$1" in
     --rate-kbps) RATE_KBPS="$2"; shift 2 ;;
+    --bitrate) BITRATE="$2"; shift 2 ;;
     --release-at) RELEASE_AT="$2"; shift 2 ;;
     --receive-sec) RECEIVE_SEC="$2"; shift 2 ;;
     --scene) SCENE="$2"; shift 2 ;;
@@ -64,7 +77,7 @@ echo "scene=$SCENE rate_kbps=$RATE_KBPS release_at=${RELEASE_AT}s receive_sec=${
   --settings-file "$(cygpath -w "$WORK/iso/host-settings.json")" \
   --require-code ABCD12 \
   --listen 127.0.0.1:0 --print-port \
-  --video --bitrate 8000 --fps 30 --print-state --echo-only \
+  --video --bitrate "$BITRATE" --fps 30 --print-state --echo-only \
   --stimulus-seq "$(cygpath -w "$SCENE")" \
   > "$WORK/host.log" 2>&1 &
 HOST_PID=$!
@@ -113,9 +126,24 @@ echo "released at +${RELEASE_AT}s（宿主已打 ${LIVE_AT_RELEASE} 行 video_li
 
 wait $CLIENT_PID; CLIENT_EXIT=$?
 sleep 1
-kill $PROXY_PID 2>/dev/null
-kill $HOST_PID 2>/dev/null
-wait $HOST_PID 2>/dev/null
+# 停进程要走 Windows 的 taskkill：MSYS 的 `kill` 对原生 exe 只是发信号，实测经常收不掉
+# （残留的宿主会一直持有 `Local\` 单实例互斥量，下一次跑就报 `held_without_metadata`）。
+# MSYS2_ARG_CONV_EXCL 是必须的：否则 `-F`/`-PID` 会被 MSYS 揉成路径（CREW 2026-11-26 的坑）。
+stop_pid() {
+  local pid="$1"
+  [ -z "$pid" ] && return 0
+  if command -v taskkill >/dev/null 2>&1; then
+    MSYS2_ARG_CONV_EXCL="*" taskkill -F -PID "$pid" >/dev/null 2>&1
+  fi
+  kill "$pid" 2>/dev/null
+  for _ in $(seq 1 50); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  echo "warning: 进程 $pid 没能在 5 秒内退出"
+}
+stop_pid "$PROXY_PID"
+stop_pid "$HOST_PID"
 echo "client exit=$CLIENT_EXIT（0=收满时长正常退出，1=有错误）"
 
 # ---- 断言 ----
@@ -173,20 +201,25 @@ echo "final: target_kbps=${LAST_KBPS:-?} width_target=${LAST_WIDTH:-?} (满档 w
 # width_target=0 是协议里的「不缩放」（等于满档宽度），不是「没宽度」。
 if [ "${LAST_WIDTH:-0}" = "0" ]; then LAST_WIDTH=$FULL_WIDTH; fi
 
-RECOVER_AFTER_RELEASE=$(awk -v start="${LIVE_AT_RELEASE:-0}" -v cap="$RECOVER_CAP" '
+# 恢复判据用 **target**（产品自己决定的数），不用实测 kbps：实测的通过与否取决于编码器
+# 码控噪声（同一二进制两次 28 s / 31 s，稳态实发 3.9–6.8 Mbps 在 6400 上下抖）。
+# 判据是**连续 3 行**都达到，避免抢拍一行就宣布恢复。
+RECOVER_AFTER_RELEASE=$(awk -v start="${LIVE_AT_RELEASE:-0}" -v cap="$RECOVER_CAP" -v full="$FULL_WIDTH" '
   /^video_live / {
     n++
     if (n > start) {
-      match($0, /fps=[0-9.]+/); fps = substr($0, RSTART + 4, RLENGTH - 4) + 0
-      match($0, / kbps=[0-9.]+/); kbps = substr($0, RSTART + 6, RLENGTH - 6) + 0
-      if (fps >= 25 && kbps >= cap) { run++; if (run >= 3 && !found) { found = n - start } }
+      match($0, /target_kbps=[0-9]+/); kb = substr($0, RSTART + 12, RLENGTH - 12) + 0
+      match($0, /fps_target=[0-9]+/); ft = substr($0, RSTART + 11, RLENGTH - 11) + 0
+      match($0, /width_target=[0-9]+/); wt = substr($0, RSTART + 13, RLENGTH - 13) + 0
+      if (wt == 0) { wt = full }   # width_target=0 = 不缩放 = 满档
+      if (kb >= cap && ft == 30 && wt == full) { run++; if (run >= 3 && !found) { found = n - start } }
       else { run = 0 }
     }
   }
   END { print (found ? found : -1) }' "$WORK/host.log")
-echo "recovery: ${RECOVER_AFTER_RELEASE}s（预算 ${RECOVERY_BUDGET}s，-1=整段没回到满档）"
+echo "recovery: ${RECOVER_AFTER_RELEASE}s（预算 ${RECOVERY_BUDGET}s，-1=整段没回到满档；判据 target_kbps≥$RECOVER_CAP 且 fps=30 且 width=$FULL_WIDTH，连续 3 行）"
 
-check A2a-recovered "[ ${LAST_WIDTH:-0} -eq $FULL_WIDTH ] && [ ${RECOVER_AFTER_RELEASE:--1} -ge 0 ]"   "width=${LAST_WIDTH:-0}/$FULL_WIDTH 连续 3 行 ≥25fps/≥$RECOVER_CAP kbps：${RECOVER_AFTER_RELEASE}s"
+check A2a-recovered "[ ${LAST_WIDTH:-0} -eq $FULL_WIDTH ] && [ ${RECOVER_AFTER_RELEASE:--1} -ge 0 ]"   "width=${LAST_WIDTH:-0}/$FULL_WIDTH 连续 3 行 target≥$RECOVER_CAP kbps / 30fps：${RECOVER_AFTER_RELEASE}s"
 check A2b-recovery-budget "[ ${RECOVER_AFTER_RELEASE:--1} -ge 0 ] && [ ${RECOVER_AFTER_RELEASE:--1} -le $RECOVERY_BUDGET ]"   "回到满档用了 ${RECOVER_AFTER_RELEASE}s / 预算 ${RECOVERY_BUDGET}s"
 
 # A3：整帧——落盘的最后一帧尺寸对得上、不是全黑（黑帧会是"收到了但拼不出来"的假通过）。
@@ -231,6 +264,94 @@ if [ "$EXPECT" = "congestion" ]; then
   RECOVER_STEPS=$(grep -c '^adaptive step=.* reason=recover' "$WORK/host.log" 2>/dev/null || true)
   LAST_FPS_TARGET=$(echo "$LAST_LIVE" | grep -o "fps_target=[0-9]*" | cut -d= -f2)
   check A4d-ladder-recovers "[ ${RECOVER_STEPS:-0} -ge 1 ] && [ "${LAST_FPS_TARGET:-0}" = "30" ] && [ ${LAST_KBPS:-0} -ge $RECOVER_CAP ]"     "放开后升档步数=${RECOVER_STEPS:-0}、最后一帧 target_fps=${LAST_FPS_TARGET:-?}、target_kbps=${LAST_KBPS:-?}"
+fi
+
+# ---- A2c：放开之后不许来回抖（NYCD-132）----
+# 抖动 = 一次**孤立**的降档：降档后 3 秒内又降一次算同一簇，簇才计数。
+# 口径来自任务书：「降档后 3 秒内不再降第二档算一次抖动」。放开后 30 秒的窗口。
+RELEASE_WALL=$(grep -m1 -o 'throttle rate_kbps=0 wall_us=[0-9]*' "$WORK/proxy.log" 2>/dev/null | sed 's/.*wall_us=//')
+JITTER=$(awk -v release="${RELEASE_WALL:-0}" -v gap=3000000 -v win=30000000 '
+  /^fb_rx / {
+    match($0, /wall_us=[0-9]+/); now = substr($0, RSTART + 8, RLENGTH - 8) + 0
+    next
+  }
+  /^adaptive step=.* reason=loss/ {
+    if (release > 0 && (now < release || now > release + win)) next
+    if (last == 0 || now - last >= gap) { clusters++ }
+    last = now
+  }
+  END { print (clusters ? clusters : 0) }' "$WORK/host.log")
+echo "jitter: ${JITTER} 簇（放开后 30s 内，release_wall=${RELEASE_WALL:-未知}）"
+if [ "$EXPECT" = "congestion" ] && [ -n "${RELEASE_WALL:-}" ]; then
+  check A2c-no-flap "[ ${JITTER:-99} -le 2 ]" "放开后 30 秒内降档簇=${JITTER}（要求 ≤ 2，3 秒内的连续降档算一簇）"
+fi
+
+# ---- A5：会话循环不再被写 socket 堵住（NYCD-132）----
+# 判据：限速窗口内每一秒的 p90 取最大 ≤ 50 ms，且全局单拍最长 ≤ 200 ms。
+# 改前实测：一拍堵 1.25 s（host_slow_tick），30 秒累计阻塞 12.7 s。
+TICK_STATS=$(awk -v start="${LIVE_AT_RELEASE:-0}" -v rate="$RATE_KBPS" '
+  /^host_tick / {
+    n++
+    if (n > start + 0 && rate > 0) next        # 只统计限速窗口
+    match($0, /tick_p90_us=[0-9]+/); p90 = substr($0, RSTART + 12, RLENGTH - 12) + 0
+    match($0, /tick_max_us=[0-9]+/); mx = substr($0, RSTART + 12, RLENGTH - 12) + 0
+    rows++; if (p90 > worst_p90) worst_p90 = p90
+    if (mx > worst_max) worst_max = mx
+  }
+  END { printf "%d %d %d", rows + 0, worst_p90 + 0, worst_max + 0 }' "$WORK/host.log")
+TICK_ROWS=$(echo "$TICK_STATS" | cut -d' ' -f1)
+TICK_P90=$(echo "$TICK_STATS" | cut -d' ' -f2)
+TICK_MAX=$(echo "$TICK_STATS" | cut -d' ' -f3)
+SLOW_TICKS=$(grep -c '^host_slow_tick ' "$WORK/host.log" 2>/dev/null || true)
+echo "tick: ${TICK_ROWS} 行（限速窗口），最差 p90=${TICK_P90}us 单拍最长=${TICK_MAX}us，host_slow_tick=${SLOW_TICKS:-0} 条"
+if [ "$EXPECT" = "congestion" ]; then
+  check A5a-tick-p90 "[ ${TICK_ROWS:-0} -ge 3 ] && [ ${TICK_P90:-999999999} -le 50000 ]"     "限速窗口内 Tick p90 最差 ${TICK_P90}us（要求 ≤ 50000us，共 ${TICK_ROWS} 行）"
+  check A5b-tick-max "[ ${TICK_MAX:-999999999} -le 200000 ]"     "限速窗口内单拍最长 ${TICK_MAX}us（要求 ≤ 200000us）；≥100ms 的慢拍 ${SLOW_TICKS:-0} 条"
+fi
+
+# ---- A6：反馈样本端到端时延（NYCD-132）----
+# 宿主与客户端是同一台机器上的两个进程，两边都打墙钟微秒（WallUs）：按样本序号 n 配对，
+# 时延 = fb_rx.wall_us - fb_tx.wall_us。只统计**限速窗口内发出**的样本（那里才被堵过）。
+FB_LAT=$(awk -v release="${RELEASE_WALL:-0}" '
+  FNR == NR {
+    if ($1 == "fb_tx") {
+      for (i = 1; i <= NF; ++i) {
+        if ($i ~ /^n=/) { split($i, a, "="); n = a[2] + 0 }
+        if ($i ~ /^wall_us=/) { split($i, b, "="); t = b[2] + 0 }
+      }
+      tx[n] = t
+    }
+    next
+  }
+  /^fb_rx / {
+    nn = -1; w = 0
+    for (i = 1; i <= NF; ++i) {
+      if ($i ~ /^n=/) { split($i, a, "="); nn = a[2] + 0 }
+      if ($i ~ /^wall_us=/) { split($i, b, "="); w = b[2] + 0 }
+    }
+    if (nn < 0 || !(nn in tx)) next
+    if (release > 0 && tx[nn] > release) next      # 只算放开之前发出的样本
+    d = w - tx[nn]
+    if (d < 0) next
+    lat[++cnt] = d
+  }
+  END {
+    for (i = 2; i <= cnt; ++i) { v = lat[i]; j = i - 1
+      while (j >= 1 && lat[j] > v) { lat[j + 1] = lat[j]; --j }
+      lat[j + 1] = v }
+    if (cnt == 0) { print "0 0 0 0"; exit }
+    p = function_p ? 0 : 0
+    p50 = lat[int((cnt - 1) * 0.50) + 1]
+    p90 = lat[int((cnt - 1) * 0.90) + 1]
+    printf "%d %.1f %.1f %.1f", cnt, p50 / 1000.0, p90 / 1000.0, lat[cnt] / 1000.0
+  }' "$WORK/client.log" "$WORK/host.log")
+FB_N=$(echo "$FB_LAT" | cut -d' ' -f1)
+FB_P50=$(echo "$FB_LAT" | cut -d' ' -f2)
+FB_P90=$(echo "$FB_LAT" | cut -d' ' -f3)
+FB_MAX=$(echo "$FB_LAT" | cut -d' ' -f4)
+echo "feedback latency (限速窗口): n=${FB_N} p50=${FB_P50}ms p90=${FB_P90}ms max=${FB_MAX}ms"
+if [ "$EXPECT" = "congestion" ]; then
+  check A6a-feedback-latency-p90 "[ ${FB_N:-0} -ge 5 ] && awk 'BEGIN{exit !(${FB_P90:-999} <= 100)}'"     "反馈样本 ${FB_N} 个，端到端 p90=${FB_P90}ms（要求 ≤ 100ms）"
 fi
 
 check A3-whole-frame "[ ${FRAME_OK:-0} -eq 1 ]" "最后一帧 bmp 尺寸/亮度检查=${FRAME_OK:-0}"

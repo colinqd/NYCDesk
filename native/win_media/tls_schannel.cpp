@@ -415,6 +415,10 @@ class SchannelTlsProvider final : public TlsProvider {
   }
 
   Status Write(ByteSpan data) override { return stream_->Write(data); }
+  // 会话热循环走这一条（SchannelStream 里写一部分就返回，剩下的留在出站缓冲）。
+  Status WriteSome(ByteSpan data, std::size_t* written) override {
+    return stream_->WriteSome(data, written);
+  }
   Status Read(void* out, std::size_t cap, std::size_t* got) override { return stream_->Read(out, cap, got); }
   Status SetTimeout(std::uint32_t recv_ms, std::uint32_t send_ms) override {
     return stream_->SetTimeout(recv_ms, send_ms);

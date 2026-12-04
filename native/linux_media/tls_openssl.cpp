@@ -125,6 +125,48 @@ class OpenSslStream : public TlsStream {
     return Status::Ok;
   }
 
+  // 写一部分（与 Socket::SendSome / TlsStream::WriteSome 同一条契约，理由见 net.hpp）。
+  // 出站字节本来就先落在内存 BIO 里（ssl 的记录层），所以这里只多两件事：
+  //   1. 先把上一拍没推完的 BIO 内容推一次（不等待）；
+  //   2. 推不完就不再收新的明文 —— 顺序靠 BIO 天然保住，BIO 的积压量也就有界。
+  Status WriteSome(ByteSpan data, std::size_t* written) override {
+    if (written == nullptr) {
+      return Status::InvalidArgument;
+    }
+    *written = 0;
+    if (ssl_ == nullptr || tcp_ == nullptr) {
+      return Status::IoError;
+    }
+    const Status drained = DrainOutgoingOnce();
+    if (!IsOk(drained)) {
+      return drained;
+    }
+    BIO* wbio = SSL_get_wbio(ssl_);
+    if (wbio == nullptr) {
+      return Status::IoError;
+    }
+    if (BIO_ctrl_pending(wbio) > 0 || data.size == 0) {
+      return Status::Ok;   // 底层还塞不下（或没有新数据）
+    }
+    ERR_clear_error();
+    const int chunk = SSL_write(ssl_, data.data,
+                                static_cast<int>(data.size > 16384 ? 16384 : data.size));
+    if (chunk <= 0) {
+      const int error = SSL_get_error(ssl_, chunk);
+      const Status after = DrainOutgoingOnce();
+      if (!IsOk(after)) {
+        return after;
+      }
+      if (error == SSL_ERROR_WANT_WRITE || error == SSL_ERROR_WANT_READ) {
+        return Status::Ok;    // 0 字节：下一拍再来
+      }
+      return Status::IoError;
+    }
+    *written = static_cast<std::size_t>(chunk);
+    const Status after = DrainOutgoingOnce();
+    return IsOk(after) ? Status::Ok : after;
+  }
+
   Status Read(void* out, std::size_t cap, std::size_t* got) override {
     if (got == nullptr) {
       return Status::InvalidArgument;
@@ -284,6 +326,38 @@ class OpenSslStream : public TlsStream {
   void set_peer_pin(std::string pin) { peer_pin_ = std::move(pin); }
 
  private:
+  // 推一次出站字节，**不等待**：内核吞不下就把没写完的那截回写给 BIO（mem BIO 是尾部追加，
+  // 而此刻没有别人往它里面写，所以顺序仍然是原来的顺序）。
+  Status DrainOutgoingOnce() {
+    if (ssl_ == nullptr || tcp_ == nullptr) {
+      return Status::IoError;
+    }
+    BIO* wbio = SSL_get_wbio(ssl_);
+    if (wbio == nullptr) {
+      return Status::IoError;
+    }
+    if (BIO_ctrl_pending(wbio) <= 0) {
+      return Status::Ok;
+    }
+    char buffer[16384];
+    const int chunk = BIO_read(wbio, buffer, sizeof(buffer));
+    if (chunk <= 0) {
+      return Status::Ok;
+    }
+    std::size_t sent = 0;
+    const Status status = tcp_->SendSome(
+        MakeSpan(reinterpret_cast<const std::uint8_t*>(buffer), static_cast<std::size_t>(chunk)), &sent);
+    if (!IsOk(status)) {
+      return status;
+    }
+    if (sent < static_cast<std::size_t>(chunk)) {
+      if (BIO_write(wbio, buffer + sent, chunk - static_cast<int>(sent)) <= 0) {
+        return Status::IoError;
+      }
+    }
+    return Status::Ok;
+  }
+
   Status FlushOutgoing() {
     if (ssl_ == nullptr || tcp_ == nullptr) {
       return Status::IoError;

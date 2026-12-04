@@ -4,13 +4,16 @@
 // 一旦在这里写 `#ifdef _WIN32` + `<winsock2.h>`，那条自检就失效了，而且这是平台代码下沉的入口。
 // 接口放 common 的好处是 framing / channel / 重连策略全部可单测（用 tests/native/fake_socket.hpp 的内存管道）。
 //
-// 语义约定（四条，都直接对应一种真实故障）：
+// 语义约定（五条，都直接对应一种真实故障）：
 //   1. `Send` 是**全量或错误**：不允许返回"写了半条"。半写会让后续每一帧都错位，
 //      而错位后的报错点离原因很远。平台实现自己循环 send。
-//   2. `Recv` 带超时且**不保证**一次给一整帧：它只搬运当前可读的字节（可能 1 字节）。
+//   2. `SendSome` 是**写一部分并报告字节数**（NYCD-132）：慢链路上"这一拍写了多少"才是
+//      事实，"等它写完"会把整拍 Tick 堵住（400 kbps 上实测一次写 4.9 KB 堵 1.25 秒）。
+//      它和 `Send` 的职责分工：既要"整块按序"的调用方用 `Send`，热循环用 `SendSome`。
+//   3. `Recv` 带超时且**不保证**一次给一整帧：它只搬运当前可读的字节（可能 1 字节）。
 //      消息边界由 transport/framing.hpp 负责，socket 层不懂消息。
-//   3. `Close` 幂等；`Close` 之后再调用任何方法都不得崩溃（返回 IoError）。
-//   4. 所有"总超时"必须用 `Deadline`（绝对时刻），禁止在重试循环里每轮重置超时 ——
+//   4. `Close` 幂等；`Close` 之后再调用任何方法都不得崩溃（返回 IoError）。
+//   5. 所有"总超时"必须用 `Deadline`（绝对时刻），禁止在重试循环里每轮重置超时 ——
 //      后者会让慢发送/分片无限续期，握手能挂死到进程退出。
 
 #ifndef NYCDESK_TRANSPORT_NET_HPP_
@@ -65,6 +68,13 @@ class Socket {
   virtual ~Socket() = default;
   // 全量发送或返回错误。Ok 表示"整块都交给内核了"。
   virtual Status Send(ByteSpan data) = 0;
+  // 写**这一拍能写的那一部分**并报告写了几字节。契约见文件头第 2 条，细则：
+  //   * Ok 只表示"这次调用没出错"，不代表 data 写完了；*sent ∈ [0, data.size]；
+  //   * *sent 的那些字节已经交给了本层（内核缓冲或本层自己的出站缓冲），**不许再发**，
+  //     调用方从 data.data + *sent 继续；
+  //   * *sent == 0 且 Ok = 内核这会儿一个字节都吞不下。这**不是**链路故障 ——
+  //     对端只是还没读走。判链路死活看心跳（见 channel.cpp 的 Tick 注释）。
+  virtual Status SendSome(ByteSpan data, std::size_t* sent) = 0;
   // 收当前可读字节。got 可以为 0 且返回 Ok（对端还没发东西）。
   // timeout_ms 到点无数据返回 Status::Timeout（**不是**错误，是正常的空轮询）。
   virtual Status Recv(void* out, std::size_t cap, std::size_t* got) = 0;
