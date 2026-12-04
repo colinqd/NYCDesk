@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.PorterDuff
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Bundle
@@ -22,6 +23,8 @@ import android.text.TextWatcher
 import android.util.Log
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -42,13 +45,13 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import com.nycdesk.app.R
 import com.nycdesk.app.crypto.DeviceIdentity
 import com.nycdesk.app.crypto.IdentityState
 import com.nycdesk.app.crypto.KeystoreIdentityProvider
 import com.nycdesk.app.input.ButtonChange
 import com.nycdesk.app.input.ButtonLatch
 import com.nycdesk.app.input.InputMapper
-import com.nycdesk.app.session.PanelVisibility
 import com.nycdesk.app.input.MouseButtons
 import com.nycdesk.app.input.ModifierState
 import com.nycdesk.app.input.NormalizedPoint
@@ -95,7 +98,9 @@ import com.nycdesk.app.protocol.RemoteDisplay
 import com.nycdesk.app.protocol.RemoteControlInbound
 import com.nycdesk.app.protocol.Reply
 import com.nycdesk.app.protocol.SessionControlAck
+import com.nycdesk.app.session.DiagReadout
 import com.nycdesk.app.session.RemoteControlState
+import com.nycdesk.app.session.SessionOverlay
 import com.nycdesk.app.session.RemoteUnlockState
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.EdgeAutoPan
@@ -109,12 +114,15 @@ import com.nycdesk.app.session.ControlSend
 import com.nycdesk.app.session.SessionDropNotice
 import com.nycdesk.app.session.SessionLifecycle
 import com.nycdesk.app.view.FloatingToolbar
-import com.nycdesk.app.view.KeyboardDockLayout
+import com.nycdesk.app.view.MousePanelPalette
 import com.nycdesk.app.view.MousePanelView
 import com.nycdesk.app.view.InputPadView
 import com.nycdesk.app.view.PARTIAL_HEADER
+import com.nycdesk.app.view.DockRect
 import com.nycdesk.app.view.RemoteViewport
-import com.nycdesk.app.view.ResidentBarLayout
+import com.nycdesk.app.view.SessionDock
+import com.nycdesk.app.view.SessionDockLayout
+import com.nycdesk.app.view.UiPalette
 import com.nycdesk.app.view.LinkRate
 import com.nycdesk.app.view.SessionInfoState
 import com.nycdesk.app.view.SessionInfoText
@@ -228,47 +236,46 @@ class MainActivity : Activity() {
     private lateinit var geometryLabel: TextView
     /// 顶部状态条（帧尺寸/缩放 + 收帧计数）：**调试读数**，默认整条不占位，跟着诊断开关走。
     private lateinit var statusStrip: LinearLayout
-    /// 常驻的缩放比例胶囊（`1.4x`）：既是读数，也是一键回 1x/居中的入口。
-    private lateinit var zoomChip: TextView
     private lateinit var coordReadout: TextView
-    /// 会话控制面板（目标屏 / 键盘 / 连接详情）：COL-81 起是**一块浮动窗口**，默认收起成胶囊。
-    private lateinit var controlSheet: LinearLayout
-    private var sheetToggle: TextView? = null
-    // COL-80：顶部诊断条与输入面板各自独立开关，状态跨会话记住。
-    private var panelVisibility = PanelVisibility.DEFAULT
-    // COL-81：整个控制面板（连接详情 / 目标屏 / 键盘输入）是**一个浮动窗口**。
-    // 位置与收起态走 ToolbarAnchor（归一化中心），转屏/分辨率/沉浸式都不用另存。
-    private var controlAnchor = ToolbarAnchor(CONTROL_DEFAULT_X, CONTROL_DEFAULT_Y, collapsed = true)
-    private var controlWidth = 0
-    private var controlHeight = 0
-    private var controlDragging = false
-    private var controlFoldButton: TextView? = null
-    private var controlBody: View? = null
 
-    // 信息面板：用户 2026-11-30 的原话是「控制面板里面没有我需要的信息」——
-    // 画面/链路/丢弃这些读数原先藏在「手势诊断」总开关后面（默认关），他根本找不到。
-    // 现在它是**一块独立的浮动窗口**，有自己的锚点与开关，与其余浮块互不遮挡。
-    private var infoPanel: LinearLayout? = null
+    // ---- 底栏 / 抽屉（NYCD-142：重建归类与布局）----
+    //
+    // 改前是「两条条 + 四块各自记锚点的浮窗」：工具条能拖能收，控制面板、信息面板、文件面板、
+    // 输入条各有一个归一化锚点 —— 横竖屏各摆一次就必然互相压。现在只剩**一个**常驻底栏与
+    // **一块**面板几何（同一时刻只开一块），见 [SessionDock] 与 [SessionOverlay]。
+
+    /// 常驻底栏本体，以及它的槽位视图（槽位 id → 整块 / 图标 / 小字）。
+    private var dock: LinearLayout? = null
+    private val dockSlots = LinkedHashMap<String, View>()
+    private val dockSlotLabels = LinkedHashMap<String, TextView>()
+    private val dockSlotIcons = LinkedHashMap<String, ImageView>()
+
+    /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
+    private var overlay = SessionOverlay.NONE
+
+    /// 四块面板：更多 / 详情 / 文件 / 键盘输入。共用 [SessionDockLayout.sheet] 这一块几何。
+    private var moreSheet: LinearLayout? = null
+    private var detailSheet: LinearLayout? = null
+    private var keyboardSheet: LinearLayout? = null
+
+    /// 抽屉里每一行的整行视图与「当前值」：状态只从状态机推、只经 [setDockRowValue] 落字。
+    private val dockRows = LinkedHashMap<String, View>()
+    private val dockRowValues = LinkedHashMap<String, TextView>()
+
+    /// 详情抽屉里的读数（画面 / 链路 / 丢弃 / 目标屏）：1Hz 刷新，**不跟帧走**。
     private var infoText: TextView? = null
-    private var infoAnchor = ToolbarAnchor(INFO_DEFAULT_X, INFO_DEFAULT_Y, collapsed = false)
-    private var infoWidth = 0
-    private var infoHeight = 0
-    private var infoDragging = false
     private val infoRate = LinkRate()
     private val infoTicker = Handler(Looper.getMainLooper())
 
-    // 文件传输面板（NYCD-141）：一块独立浮动窗口，入口与键盘输入/信息同在那条常驻条上。
+    /// 诊断读数（顶上那条调试读数 + 详情里的连接详情块）：跨会话记住，与哪块面板开着无关。
+    private var diagReadout = DiagReadout()
+
+    // 文件传输面板（NYCD-141）：入口是底栏上的「文件」槽，点一次就进面板。
     // 入口必须**一级可见** —— 用户 2026-12-04 的要求原话是「不许藏在菜单里」。
     private var filePanel: LinearLayout? = null
-    private var fileBody: LinearLayout? = null
     private var fileRowsContainer: LinearLayout? = null
     private var fileOffersContainer: LinearLayout? = null
     private var fileEmptyHint: TextView? = null
-    private var fileToggle: TextView? = null
-    private var fileAnchor = ToolbarAnchor(FILE_DEFAULT_X, FILE_DEFAULT_Y, collapsed = false)
-    private var fileWidth = 0
-    private var fileHeight = 0
-    private var fileDragging = false
     private var fileTransfer: FileTransferController? = null
     private var fileSnapshot = FileTransferSnapshot()
     /// SAF 选文件后的打开 + 建源在后台线程做：`openFileDescriptor` 是 I/O，主线程碰它就是
@@ -280,26 +287,11 @@ class MainActivity : Activity() {
     private val remoteKeys = RemoteKeyLatch()
     private var diagInfoBlock: LinearLayout? = null
 
-    /// 浮动工具条本体、拖动抓手、以及「收起时要藏起来的那一行按钮」。
-    private lateinit var toolbar: LinearLayout
-    private lateinit var toolbarGrip: TextView
-    private lateinit var toolbarActionsRow: LinearLayout
-
-    /// 收起态唯一露出来的那个小胶囊（写明「展开」，不是靠抓手形状让用户猜）。
-    private lateinit var toolbarExpand: TextView
-
-    /// 工具条位置状态（两个轴的归一化位置 / 是否收起）。改它必同时落盘，下次进会话还在原位。
-    private var toolbarAnchor: ToolbarAnchor = ToolbarAnchor.DEFAULT
-
-    /// 屏幕方向偏好（自动/强制横/强制竖 + 是否钉住当前）。落盘；按钮上直接显示当前规则。
+    /// 屏幕方向偏好（自动/强制横/强制竖 + 是否钉住当前）。落盘；抽屉里那一行直接显示当前规则。
     private var orientationState: OrientationState = OrientationState()
 
-    /// 滚轮灵敏度（0.5–3.0，1.0 = 原始手感）。落盘，滑杆在工具条的「更多」里。
+    /// 滚轮灵敏度（0.5–3.0，1.0 = 原始手感）。落盘，滑杆在「更多」抽屉的最后一行。
     private var wheelSensitivity: Float = TouchGestureTracker.DEFAULT_WHEEL_SENSITIVITY
-
-    /// 「更多」面板的开关/本体。
-    private var moreToggle: TextView? = null
-    private var morePanel: LinearLayout? = null
 
     /// 灵敏度那一行的读数与滑杆（只在「更多」展开时可见）。
     private lateinit var sensitivityLabel: TextView
@@ -321,10 +313,6 @@ class MainActivity : Activity() {
      */
     private val remoteUnlock = RemoteUnlockState()
     private var remoteNotice: TextView? = null
-    private var lockScreenButton: TextView? = null
-    private var unlockButton: TextView? = null
-    private var unlockServiceButton: TextView? = null
-    private var privacyScreenButton: TextView? = null
 
     /// 边缘自动平移：当前推力与最近一次指尖上报时刻（手指停住就不推）。
     private var edgePanPush = EdgeAutoPan.Push()
@@ -336,27 +324,16 @@ class MainActivity : Activity() {
     private var lastTrackX = 0f
     private var lastTrackY = 0f
 
-    /// 方向两个按钮与手势诊断开关（诊断在控制面板里，默认关）。
-    private lateinit var rotateButton: TextView
-    private lateinit var lockOrientationButton: TextView
-    private lateinit var diagToggleButton: TextView
+    /// 方向、诊断与指针模式的当前值都落在「更多」抽屉的那几行上（[setDockRowValue]），
+    /// 不再各有一颗常驻按钮 —— 改前那几颗正是在画面上抢位置的那一批。
 
-    /// 手势诊断总开关（默认关）：一个状态管两处调试读数 —— 输入面的判定叠加层与顶部状态条。
-    private var gestureDiag = false
+    // 「诊断」现在只有一个开关：`diagReadout`（顶上那条读数 + 详情里的连接详情块 + 边缘平移日志）。
+    // 改前另有 gestureDiag 一个字段，但它从来没被置真过（只读不写），等于一个永远关着的开关 ——
+    // 一并删掉，少一处「看起来能开、其实开不了」的东西。
 
-    /// 正在被手指拖动。拖动期间禁止按锚点重排 —— 否则 stage 的 layout 回调会
-    /// 在每个 MOVE 之后把工具条拽回原位，手感是「怎么拖都不动」（真机踩过）。
-    private var toolbarDragging = false
-
-    /// 工具条最近一次**量到**的尺寸。
-    ///
-    /// 为什么要单独记：转屏后旧边距在新方向里放不下（例如竖屏 1933px 的上边距落在 1080px 高的
-    /// 横屏里），FrameLayout 给子控件的可用高度会被夹成 0，于是 `toolbar.height == 0`；
-    /// 而 `placeToolbar` 又靠「量到了尺寸」才肯算位置 —— 两边互锁，工具条从此在横屏里高度 0、
-    /// 看不见也点不到，转回竖屏才自己好。用上一次有效尺寸重排就解开了这个锁（真机复现过）。
-    private var toolbarWidth = 0
-    private var toolbarHeight = 0
-
+    /// 鼠标面板正在被手指拖动。拖动期间禁止按锚点重排 —— 否则 stage 的 layout 回调会
+    /// 在每个 MOVE 之后把面板拽回原位，手感是「怎么拖都不动」（真机踩过）。
+    /// 底栏与四块面板不拖（位置由几何决定），所以只有这一个「正在拖」的标志。
     /// 顶栏与页签：进入会话时隐藏，让画面占满整块屏幕；退出时恢复。
     private lateinit var headerBar: View
     private lateinit var tabBar: View
@@ -481,14 +458,9 @@ class MainActivity : Activity() {
     /// 最近一次上报给远端的归一化坐标。锁存左键时就按这个点按下，避免「按下」与「光标所在处」不一致。
     private var lastPoint = NormalizedPoint(5000, 5000)
 
-    private lateinit var leftLatchButton: TextView
-    private lateinit var middleLatchButton: TextView
-
     /// 浮动鼠标控制器（画成一只小鼠标）：三颗锁存键 + 中缝滚轮的 ▲/▼ + 全部释放。
     /// 位置与展开态与工具条同一套归一化存储。
     private var mousePanel: MousePanelView? = null
-    private var mousePanelToggle: TextView? = null
-
     /// 面板中缝箭头用的滚轮发送器：与手势滚轮是**同一个** handler（同一条 sendWheel、同一份日志）。
     private val verticalWheel: (delta: Int, x: Int, y: Int) -> Unit by lazy { wheelHandler(horizontal = false) }
     private var panelAnchor: ToolbarAnchor = PANEL_ANCHOR_DEFAULT
@@ -496,18 +468,8 @@ class MainActivity : Activity() {
     private var panelWidth = 0
     private var panelHeight = 0
 
-    /// 常驻入口条（键盘输入 / 信息面板）：NYCD-126。
-    ///
-    /// 它是 stage 的直接子控件，**不在工具条或任何可折叠容器里** —— 工具条最小化、面板全关时
-    /// 这两枚入口仍然在。位置走与其余浮块同一套归一化存储（[ToolbarAnchor]），
-    /// 但收起态**不记住**：每次进会话都是收起的，见 [loadKeyboardAnchor]。
-    private var keyboardDock: LinearLayout? = null
-    private var keyboardToggle: TextView? = null
-    private var keyboardBody: View? = null
-    private var keyboardAnchor = ToolbarAnchor(KeyboardDockLayout.DEFAULT_X, KeyboardDockLayout.DEFAULT_Y, collapsed = true)
-    private var keyboardWidth = 0
-    private var keyboardHeight = 0
-    private var keyboardDragging = false
+    /// 输入区（底栏「键盘」槽展开的那块）：输入框 + 两行特殊键，落在底栏上方。
+    private var softKeyboardField: EditText? = null
 
     /// 输入语义（绝对定位 / 相对位移）。
     ///
@@ -519,17 +481,14 @@ class MainActivity : Activity() {
     /// 只有相对位移能靠「多次短扫」慢慢逼近。切换见 [setInputMode]。
     private var inputMode: PointerMotionPlanner.Mode = PointerMotionPlanner.Mode.Absolute
 
-    private var modeToggle: TextView? = null
-
     /// 粘滞锁存的修饰键（Ctrl/Alt）。软键盘输入与特殊键共用这一份状态，不各算各的，
     /// 否则一边锁着 Ctrl、另一边按掩码 0 发键，远端会把 Ctrl 掐掉。
     private val modifierState = ModifierState()
 
     /// 修饰键按钮 → 锁存可视化。锁存时高亮，用户才知道现在按着 Ctrl。
-    private val modifierButtons = LinkedHashMap<SpecialKey, Button>()
+    private val modifierButtons = LinkedHashMap<SpecialKey, TextView>()
 
-    /// 软键盘输入框：把 EditText 的编辑动作经 SoftKeyboardBridge 转成协议发送。
-    private var softKeyboardField: EditText? = null
+    /// 软键盘桥：把 EditText 的编辑动作经 [SoftKeyboardBridge] 转成协议发送（输入框本身在输入区里）。
     private var softKeyboardBridge: SoftKeyboardBridge? = null
 
     // 真实连接句柄（后台线程创建，UI 线程持有）
@@ -1204,267 +1163,111 @@ class MainActivity : Activity() {
      *
      * 不做成独立的控制面板行：那些行会把画面挤成一条缝，而画面才是这一页的主体。
      */
+    /**
+     * 抽屉 / 面板里的一枚按钮：高度钉在 [UiPalette.TOUCH_DP]（触摸目标下限），宽度由文字决定。
+     *
+     * 用 TextView + 自绘底而不是平台 Button：Button 的主题里带着 88dp 的最小宽度，
+     * wrap_content 于是变成「每个按钮 88dp」（改前工具条被它撑回 1038px，真机实测）。
+     */
     private fun barButton(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
-        textSize = 11f
+        textSize = 12f
         gravity = Gravity.CENTER
-        setTextColor(Color.parseColor("#E6EDF3"))
-        setPadding(dp(7), 0, dp(7), 0)
-        // 用 TextView + 自绘底，而不是 Button：平台 Button 的主题里带着 88dp 的最小宽度，
-        // wrap_content 于是变成「每个按钮 88dp」——四颗按钮 968px，工具条又被撑回 1038px，
-        // 和改造前那条铺满底边的底栏一模一样（真机实测，`minWidth`/`minimumWidth` 都压不住：
-        // 主题给的是 View 那一层的最小宽度，Button 量尺寸时照样取最大值）。
-        // 工具栏要的是「宽度由文字决定」，所以换成没有这套主题约束的 TextView。
+        setTextColor(UiPalette.INK_ARGB)
+        setPadding(dp(12), 0, dp(12), 0)
         background = barButtonBackground()
         isClickable = true
         isFocusable = true
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            dp(TOOLBAR_BUTTON_DP),
+            dp(UiPalette.TOUCH_DP),
         )
         setOnClickListener { onClick() }
     }
 
-    /** 工具条按钮底：常态几乎透明、按下时亮一点。没有最小宽度，宽度完全由文字决定。 */
+    /** 按钮的两态底：常态几乎透明、按下亮一点。整个 App 只有这一处画它。 */
     private fun barButtonBackground(): Drawable = StateListDrawable().apply {
         addState(
             intArrayOf(android.R.attr.state_pressed),
             GradientDrawable().apply {
-                setColor(Color.parseColor("#40FFFFFF"))
-                cornerRadius = dp(8).toFloat()
+                setColor(UiPalette.TILE_PRESSED_ARGB)
+                cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
             },
         )
         addState(
             intArrayOf(),
             GradientDrawable().apply {
-                setColor(Color.parseColor("#14FFFFFF"))
-                cornerRadius = dp(8).toFloat()
+                setColor(UiPalette.TILE_ARGB)
+                cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
             },
         )
     }
 
     /**
-     * 工具条底色：半透明圆角（展开）/ 半透明大圆角（收起）。
+     * 面板 / 底栏底：半透明 + 1dp 细边框。
      *
-     * 65% 不透明（0xA6）是有意的：按钮文字要读得清，下面的画面也要透得出来 ——
-     * 旧版是 0xB3 压满整条底边，把画面数据整个遮掉一行。
+     * 半透明是刻意的（远端画面要透得出来），但**必须有一条边**：不加描边，压在浅色画面上
+     * 面板边界会「化开」，用户分不清哪里是自己点到的地方。
      */
-    private fun toolbarBackground(collapsed: Boolean): GradientDrawable = GradientDrawable().apply {
+    private fun surfaceBackground(cornerDp: Int): Drawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
-        setColor(Color.parseColor("#A6161B22"))
-        // 描边跟着圆角走：同一张 drawable 的两个属性，分开设就不会出现「直角描边套圆角底」。
-        setStroke(dp(FloatingToolbar.STROKE_DP), FloatingToolbar.STROKE_COLOR_ARGB)
-        cornerRadius = dp(if (collapsed) 24 else 12).toFloat()
+        setColor(UiPalette.SURFACE_ARGB)
+        setStroke(dp(UiPalette.STROKE_DP), UiPalette.STROKE_ARGB)
+        cornerRadius = dp(cornerDp).toFloat()
+    }
+
+    /** 底栏槽位的底：常态透明（底栏本身够浅了）、按下亮一点、生效中描一圈强调色。 */
+    private fun dockTileBackground(active: Boolean): Drawable {
+        val idle = GradientDrawable().apply {
+            cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
+            setColor(if (active) UiPalette.TILE_PRESSED_ARGB else Color.TRANSPARENT)
+            if (active) setStroke(dp(UiPalette.STROKE_DP), UiPalette.ACCENT_ARGB)
+        }
+        return StateListDrawable().apply {
+            addState(
+                intArrayOf(android.R.attr.state_pressed),
+                GradientDrawable().apply {
+                    setColor(UiPalette.TILE_PRESSED_ARGB)
+                    cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
+                },
+            )
+            addState(intArrayOf(), idle)
+        }
+    }
+
+    /** 危险动作那一行：1dp 红边 + 极淡红底。红字、红边、电源图标，三重标识。 */
+    private fun dangerRowBackground(): Drawable = GradientDrawable().apply {
+        setColor(0x1AF85149)
+        setStroke(dp(UiPalette.STROKE_DP), UiPalette.DANGER_ARGB)
+        cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
+    }
+
+    /** 自绘图标 → drawable 资源。模型里只有名字（[SessionDock.Icon]），映射只此一处。 */
+    private fun iconRes(icon: SessionDock.Icon): Int = when (icon) {
+        SessionDock.Icon.KEYBOARD -> R.drawable.ic_dock_keyboard
+        SessionDock.Icon.FILE -> R.drawable.ic_dock_file
+        SessionDock.Icon.MOUSE -> R.drawable.ic_dock_mouse
+        SessionDock.Icon.VIEW -> R.drawable.ic_dock_view
+        SessionDock.Icon.DETAIL -> R.drawable.ic_dock_detail
+        SessionDock.Icon.MORE -> R.drawable.ic_dock_more
+        SessionDock.Icon.POWER -> R.drawable.ic_dock_power
+        SessionDock.Icon.CAMERA -> R.drawable.ic_dock_camera
     }
 
     /**
-     * 收起 / 展开工具条。
+     * 浮动鼠标面板的拖动：按下后跟手移动，松手**停在放手的地方**（离边缘 8dp 以内才吸边）。
      *
-     * 收起态只留一个写着「展开」的小胶囊：上一版收起后只剩抓手 `≡`，用户得先猜出「点它一下会展开」。
-     * 两个方向各有一个**写明用途**的按钮（展开态最右是「收起」），抓手从此只负责拖动。
-     * 位置与收起态一起落盘；收起改变尺寸，必须等下一帧量过新尺寸再摆，
-     * 否则按旧尺寸算出的位置会让它半个身子出屏。
-     */
-    private fun setToolbarCollapsed(collapsed: Boolean) {
-        if (!::toolbar.isInitialized || !::toolbarActionsRow.isInitialized) return
-        if (toolbarAnchor.collapsed == collapsed) return
-        toolbarAnchor = toolbarAnchor.withCollapsed(collapsed)
-        toolbarActionsRow.visibility = if (collapsed) View.GONE else View.VISIBLE
-        toolbarGrip.visibility = if (collapsed) View.GONE else View.VISIBLE
-        // 收起时「更多」跟着收；展开时回到收起态（否则一展开就顶出一个三行高的面板）。
-        morePanel?.visibility = View.GONE
-        moreToggle?.text = MORE_COLLAPSED_LABEL
-        if (::toolbarExpand.isInitialized) {
-            toolbarExpand.visibility = if (collapsed) View.VISIBLE else View.GONE
-        }
-        toolbar.background = toolbarBackground(collapsed)
-        toolbar.contentDescription =
-            if (collapsed) "会话工具条（已收起，点「展开」展开）" else "会话工具条"
-        persistToolbarAnchor()
-        toolbar.post { placeToolbar() }
-    }
-
-    /** 量到的尺寸有效就记下来；0 尺寸（转屏瞬时）不覆盖已有值。 */
-    private fun rememberToolbarSize() {
-        if (toolbar.width > 0 && toolbar.height > 0) {
-            toolbarWidth = toolbar.width
-            toolbarHeight = toolbar.height
-        }
-    }
-
-    /**
-     * 按锚点把工具条摆进 stage。
-     *
-     * 未测量（宽高还是 0）时直接返回，由 layout 回调再进来一次 —— 在 0 尺寸上算位置
-     * 会得到 0，工具条就贴在左上角，看起来像「位置没记住」。
-     */
-    private fun placeToolbar() {
-        if (!::toolbar.isInitialized || !::stage.isInitialized) return
-        if (toolbarDragging) return
-        rememberToolbarSize()
-        if (toolbarWidth <= 0 || toolbarHeight <= 0) return
-        if (stage.width <= 0 || stage.height <= 0) return
-        val pos = FloatingToolbar.place(
-            toolbarAnchor, toolbarWidth, toolbarHeight,
-            stage.width, stage.height, dp(TOOLBAR_MARGIN_DP),
-        )
-        val lp = toolbar.layoutParams as? FrameLayout.LayoutParams ?: return
-        if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
-        lp.leftMargin = pos.left
-        lp.topMargin = pos.top
-        toolbar.layoutParams = lp
-        // 工具条的位置与收起态都要在 logcat 里可查：真机上「它到底贴在哪一侧、有没有出屏」
-        // 没法靠 uiautomator（30fps 视频下 dump 取不到 idle），只能由控件自己报。
-        Log.i(
-            "NYCDESK",
-            "toolbar_rect=${pos.left},${pos.top},${toolbarWidth}x${toolbarHeight} " +
-                "anchor=${toolbarAnchor.xFraction},${toolbarAnchor.yFraction} " +
-                "collapsed=${toolbarAnchor.collapsed} stage=${stage.width}x${stage.height}",
-        )
-    }
-
-    /**
-     * 浮动块的种类：位置语义完全相同（归一化锚点 + 夹取 + 吸边），只有所属控件与存储键不同。
-     *
-     * 用一个枚举而不是布尔参数，是为了让「拖动哪一块」在两个调用点上都读得出意思；
-     * 下面的 [floatingView] / [floatingAnchor] 等访问器把所有分支集中在一处，
-     * 拖动实现本身不必知道自己在拖谁。
-     */
-    private enum class FloatingTarget {
-        TOOLBAR, MOUSE_PANEL, CONTROL_PANEL, INFO_PANEL, KEYBOARD_DOCK, FILE_PANEL
-    }
-
-    private fun floatingView(target: FloatingTarget): View? = when (target) {
-        FloatingTarget.TOOLBAR -> if (::toolbar.isInitialized) toolbar else null
-        FloatingTarget.MOUSE_PANEL -> mousePanel
-        FloatingTarget.CONTROL_PANEL -> if (::controlSheet.isInitialized) controlSheet else null
-        FloatingTarget.INFO_PANEL -> infoPanel
-        FloatingTarget.KEYBOARD_DOCK -> keyboardDock
-        FloatingTarget.FILE_PANEL -> filePanel
-    }
-
-    private fun floatingAnchor(target: FloatingTarget): ToolbarAnchor = when (target) {
-        FloatingTarget.TOOLBAR -> toolbarAnchor
-        FloatingTarget.MOUSE_PANEL -> panelAnchor
-        FloatingTarget.CONTROL_PANEL -> controlAnchor
-        FloatingTarget.INFO_PANEL -> infoAnchor
-        FloatingTarget.KEYBOARD_DOCK -> keyboardAnchor
-        FloatingTarget.FILE_PANEL -> fileAnchor
-    }
-
-    private fun setFloatingAnchor(target: FloatingTarget, anchor: ToolbarAnchor) {
-        when (target) {
-            FloatingTarget.TOOLBAR -> toolbarAnchor = anchor
-            FloatingTarget.MOUSE_PANEL -> panelAnchor = anchor
-            FloatingTarget.CONTROL_PANEL -> controlAnchor = anchor
-            FloatingTarget.INFO_PANEL -> infoAnchor = anchor
-            FloatingTarget.KEYBOARD_DOCK -> keyboardAnchor = anchor
-            FloatingTarget.FILE_PANEL -> fileAnchor = anchor
-        }
-    }
-
-    private fun persistFloatingAnchor(target: FloatingTarget) {
-        when (target) {
-            FloatingTarget.TOOLBAR -> persistToolbarAnchor()
-            FloatingTarget.MOUSE_PANEL -> persistPanelAnchor()
-            FloatingTarget.CONTROL_PANEL -> persistControlAnchor()
-            FloatingTarget.INFO_PANEL -> persistInfoAnchor()
-            FloatingTarget.KEYBOARD_DOCK -> persistKeyboardAnchor()
-            FloatingTarget.FILE_PANEL -> persistFileAnchor()
-        }
-    }
-
-    private fun placeFloating(target: FloatingTarget) {
-        when (target) {
-            FloatingTarget.TOOLBAR -> placeToolbar()
-            FloatingTarget.MOUSE_PANEL -> placeMousePanel()
-            FloatingTarget.CONTROL_PANEL -> placeControlPanel()
-            FloatingTarget.INFO_PANEL -> placeInfoPanel()
-            FloatingTarget.KEYBOARD_DOCK -> placeKeyboardDock()
-            FloatingTarget.FILE_PANEL -> placeFilePanel()
-        }
-    }
-
-    private fun floatingSize(target: FloatingTarget): Pair<Int, Int> = when (target) {
-        FloatingTarget.TOOLBAR -> toolbarWidth to toolbarHeight
-        FloatingTarget.MOUSE_PANEL -> panelWidth to panelHeight
-        FloatingTarget.CONTROL_PANEL -> controlWidth to controlHeight
-        FloatingTarget.INFO_PANEL -> infoWidth to infoHeight
-        FloatingTarget.KEYBOARD_DOCK -> keyboardWidth to keyboardHeight
-        FloatingTarget.FILE_PANEL -> fileWidth to fileHeight
-    }
-
-    /** 量一次「上一帧真实尺寸」：0 尺寸（转屏瞬时）不覆盖已有值，否则会算出屏外位置。 */
-    private fun rememberFloatingSize(target: FloatingTarget) {
-        when (target) {
-            FloatingTarget.TOOLBAR -> rememberToolbarSize()
-            FloatingTarget.MOUSE_PANEL -> {
-                val panel = mousePanel ?: return
-                if (panel.width > 0 && panel.height > 0) {
-                    panelWidth = panel.width
-                    panelHeight = panel.height
-                }
-            }
-            FloatingTarget.CONTROL_PANEL -> {
-                if (!::controlSheet.isInitialized) return
-                if (controlSheet.width > 0 && controlSheet.height > 0) {
-                    controlWidth = controlSheet.width
-                    controlHeight = controlSheet.height
-                }
-            }
-            FloatingTarget.INFO_PANEL -> {
-                val panel = infoPanel ?: return
-                if (panel.width > 0 && panel.height > 0) {
-                    infoWidth = panel.width
-                    infoHeight = panel.height
-                }
-            }
-            FloatingTarget.KEYBOARD_DOCK -> {
-                val dock = keyboardDock ?: return
-                if (dock.width > 0 && dock.height > 0) {
-                    keyboardWidth = dock.width
-                    keyboardHeight = dock.height
-                }
-            }
-            FloatingTarget.FILE_PANEL -> {
-                val panel = filePanel ?: return
-                if (panel.width > 0 && panel.height > 0) {
-                    fileWidth = panel.width
-                    fileHeight = panel.height
-                }
-            }
-        }
-    }
-
-    private fun setFloatingDragging(target: FloatingTarget, dragging: Boolean) {
-        when (target) {
-            FloatingTarget.TOOLBAR -> toolbarDragging = dragging
-            FloatingTarget.MOUSE_PANEL -> panelDragging = dragging
-            FloatingTarget.CONTROL_PANEL -> controlDragging = dragging
-            FloatingTarget.INFO_PANEL -> infoDragging = dragging
-            FloatingTarget.KEYBOARD_DOCK -> keyboardDragging = dragging
-            FloatingTarget.FILE_PANEL -> fileDragging = dragging
-        }
-    }
-
-    /**
-     * 浮动块拖动：按下后跟手移动，松手**停在放手的地方**（离边缘 8dp 以内才吸边）。
-     *
-     * 上一版松手一律吸到最近的左右边，等于把浮条钉死在两条边上；用户要的是把它挪到
-     * 不挡画面的位置，中间区域才是常用位置，所以吸附收窄成「真的到边了」这一种意图。
+     * 整个会话里只剩这一块可以拖 —— 它是拇指要够的那块，必须能挪到舒服的位置；其余面板都由
+     * 底栏定位，于是改前那六个归一化锚点只剩这一个（NYCD-142 的「减少浮窗」就是这一步）。
      *
      * 位移按 rawX/rawY 算（屏幕坐标），不按 View 内坐标：拖动过程中 View 自己在动，
-     * 用它自己的坐标系算会让「手指不动、工具条自己滑走」—— 位移与位置互为参照的经典自激。
-     *
-     * 浮动控件的「拖动 + 轻点」处理。
+     * 用它自己的坐标系算会让「手指不动、面板自己滑走」—— 位移与位置互为参照的经典自激。
      *
      * [onBackgroundTap] 是给「面板上有一颗不在视图里的热区」准备的（鼠标面板的关闭按钮）：
-     * 轻点（按下后没拖动就抬手）先问它一句，返回 true 就表示这一下已经被那个热区吃掉，
-     * 不再走 performClick。默认 null —— 工具条不传，行为与改造前逐字节一致。
+     * 轻点（按下后没拖动就抬手）先问它一句，返回 true 就表示这一下已经被那个热区吃掉。
      */
-    private fun installFloatingDrag(
+    private fun installPanelDrag(
         view: View,
-        target: FloatingTarget,
         onBackgroundTap: ((Float, Float) -> Boolean)? = null,
     ) {
         var downRawX = 0f
@@ -1472,9 +1275,9 @@ class MainActivity : Activity() {
         var startLeft = 0
         var startTop = 0
         var moving = false
-        val slop = dp(TOOLBAR_DRAG_SLOP_DP).toFloat()
+        val slop = dp(DRAG_SLOP_DP).toFloat()
         view.setOnTouchListener { v, event ->
-            val host = floatingView(target) ?: return@setOnTouchListener false
+            val host = mousePanel ?: return@setOnTouchListener false
             val lp = host.layoutParams as? FrameLayout.LayoutParams
                 ?: return@setOnTouchListener false
             when (event.actionMasked) {
@@ -1484,7 +1287,7 @@ class MainActivity : Activity() {
                     startLeft = lp.leftMargin
                     startTop = lp.topMargin
                     moving = false
-                    setFloatingDragging(target, true)
+                    panelDragging = true
                     true
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
@@ -1502,21 +1305,20 @@ class MainActivity : Activity() {
                     true
                 }
                 android.view.MotionEvent.ACTION_UP -> {
-                    setFloatingDragging(target, false)
+                    panelDragging = false
                     if (moving) {
-                        rememberFloatingSize(target)
-                        val (width, height) = floatingSize(target)
-                        setFloatingAnchor(
-                            target,
-                            FloatingToolbar.normalize(
-                                lp.leftMargin + width / 2,
-                                lp.topMargin + height / 2,
-                                width, height, stage.width, stage.height,
-                                dp(TOOLBAR_MARGIN_DP), dp(TOOLBAR_SNAP_DP), floatingAnchor(target),
-                            ),
+                        if (host.width > 0 && host.height > 0) {
+                            panelWidth = host.width
+                            panelHeight = host.height
+                        }
+                        panelAnchor = FloatingToolbar.normalize(
+                            lp.leftMargin + panelWidth / 2,
+                            lp.topMargin + panelHeight / 2,
+                            panelWidth, panelHeight, stage.width, stage.height,
+                            dp(UiPalette.MARGIN_DP), dp(TOOLBAR_SNAP_DP), panelAnchor,
                         )
-                        persistFloatingAnchor(target)
-                        placeFloating(target)
+                        persistPanelAnchor()
+                        placeMousePanel()
                     } else if (onBackgroundTap?.invoke(event.x, event.y) != true) {
                         // 轻点一律交回控件自己：状态切换只写在 OnClickListener 一处，
                         // 这里再切一次就会「点一下又弹回去」。
@@ -1525,8 +1327,8 @@ class MainActivity : Activity() {
                     true
                 }
                 android.view.MotionEvent.ACTION_CANCEL -> {
-                    setFloatingDragging(target, false)
-                    if (moving) placeFloating(target)
+                    panelDragging = false
+                    if (moving) placeMousePanel()
                     true
                 }
                 else -> false
@@ -1537,19 +1339,19 @@ class MainActivity : Activity() {
     /**
      * 浮动鼠标控制器：一只画出来的小鼠标（形状与面积见 [MousePanelLayout]）。
      *
-     * 三颗按键走的是**同一个** [toggleMouseButton]（同一个 ButtonLatch），所以面板与工具条
-     * 上的锁存键天然一致：任何一边切换，[refreshMouseButtons] 一次刷新两边。
-     * 中缝的 ▲/▼ 是滚轮，走 [SessionClient.sendWheel] —— 与手势滚轮同一条通道、同一份格宽
-     * （[WheelFeel.WHEEL_UNIT]），落点是光标当前所在的归一化坐标。
+     * 三颗按键走**同一个** [toggleMouseButton]（同一个 ButtonLatch），所以面板与抽屉里的
+     * 锁存行天然一致；中缝的 ▲/▼ 是滚轮，走 [SessionClient.sendWheel] —— 与手势滚轮同一条
+     * 通道、同一份格宽，落点是光标当前所在的归一化坐标。它是唯一还浮着的一块（可拖）。
      */
     private fun buildMousePanel(): MousePanelView {
+        panelAnchor = loadPanelAnchor()
         val panel = MousePanelView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { gravity = Gravity.TOP or Gravity.START }
             contentDescription = "鼠标控制面板"
-            visibility = if (panelAnchor.collapsed) View.GONE else View.VISIBLE
+            visibility = View.GONE
             onToggleButton = { button -> toggleMouseButton(button) }
             onClose = { closeMousePanel() }
             onWheelNotch = { direction -> sendPanelWheel(direction) }
@@ -1560,10 +1362,7 @@ class MainActivity : Activity() {
         // 拖动：三颗键与两个箭头各自吃点/吃按住，按在掌托与中缝空白处才移动面板
         // （子控件先拿到触摸，所以「控件可点、空白可拖」互不抢手势）。
         panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeMousePanel() }
-        installFloatingDrag(
-            panel, FloatingTarget.MOUSE_PANEL,
-            onBackgroundTap = { x, y -> panel.tryBackgroundTap(x, y) },
-        )
+        installPanelDrag(panel) { x, y -> panel.tryBackgroundTap(x, y) }
         panel.post { placeMousePanel() }
         return panel
     }
@@ -1585,33 +1384,15 @@ class MainActivity : Activity() {
     }
 
     /** 面板的显示/隐藏：与工具条的收起态一样是持久化的（用户不想每次都重新打开）。 */
-    private fun setMousePanelOpen(open: Boolean) {
-        val panel = mousePanel ?: return
-        if (panelAnchor.collapsed == !open) return
-        panelAnchor = panelAnchor.withCollapsed(!open)
-        panel.visibility = if (open) View.VISIBLE else View.GONE
-        persistPanelAnchor()
-        if (open) {
-            // 展开要等下一帧量到尺寸再摆，否则用旧尺寸算位置（与工具条同一个坑）。
-            panel.post { placeMousePanel() }
-        }
-        mousePanelToggle?.text = if (open) MOUSE_PANEL_OPEN_LABEL else MOUSE_PANEL_LABEL
-        Log.i("NYCDESK", "mouse_panel=$open")
-    }
-
-    private fun toggleMousePanel() {
-        setMousePanelOpen(mousePanel?.visibility != View.VISIBLE)
-    }
-
     /**
      * 面板上的 ✕：**先松开所有被锁存的键，再收起面板**。
      *
-     * 顺序不能反：面板一收起，锁存状态就没有任何界面能继续用它（工具条那两颗按钮还看得见，
-     * 但用户刚点的是「关掉」），远端会留着一个永远按着的键。松手是幂等的，没锁存时什么都不发。
+     * 顺序不能反：面板一收起，锁存状态就没有任何界面上还能用它，远端会留着一个永远按着的键。
+     * 松手是幂等的，没锁存时什么都不发。
      */
     private fun closeMousePanel() {
         releaseMouseButtons("panel_close")
-        setMousePanelOpen(false)
+        applyOverlay(SessionOverlay.NONE, "close_mouse")
     }
 
     /** 按锚点把面板摆进 stage（与工具条同一套几何，只是尺寸不同）。 */
@@ -1627,7 +1408,7 @@ class MainActivity : Activity() {
         if (stage.width <= 0 || stage.height <= 0) return
         val pos = FloatingToolbar.place(
             panelAnchor, panelWidth, panelHeight,
-            stage.width, stage.height, dp(TOOLBAR_MARGIN_DP),
+            stage.width, stage.height, dp(UiPalette.MARGIN_DP),
         )
         val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
         if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
@@ -1654,162 +1435,647 @@ class MainActivity : Activity() {
             .apply()
     }
 
-    // ---------- 常驻入口条：键盘输入 / 信息面板（NYCD-126） ----------
+    // ---------- 常驻底栏与四块面板（NYCD-142：重建归类与布局） ----------
 
     /**
-     * 建这一条常驻入口。它是 stage 的直接子控件，**不在工具条里、也不在任何可折叠容器里** ——
-     * 工具条最小化、面板全关的时候它仍然在（用户 2026-12-03 的原话是「必须点开面板才能输入」）。
+     * 建常驻底栏：竖屏贴底、横屏贴右侧，最多 [SessionDock.SLOT_MAX] 个槽位。
      *
-     * 结构（竖向）：输入区（输入框 + 特殊键行）在上，入口行（键盘 / 信息）在下。
-     * 收起时只有入口行；展开时输入区出现在入口行**上方**，所以两枚入口的位置始终不变，
-     * 用户不必重新找一次（这正是「展开后按钮跑了」那类抱怨的来源）。
-     *
-     * z 序：在 infoWindow 之后、断线浮层之前加入，永远是所有浮动件里最上面的一块 ——
-     * 「常驻入口」如果会被面板压住，就不叫常驻了。
+     * 槽位由 [SessionDock.slots] 一处决定（顺序、图标、读屏文案、上限都在那边，有单测）。
+     * 界面若另写一套顺序，单测验的就不是用户看到的那一行了。
      */
-    private fun buildKeyboardDock(): LinearLayout {
-        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
-        val dock = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#F0161B22"))
-            layoutParams = FrameLayout.LayoutParams(wrap, wrap).apply {
-                gravity = Gravity.TOP or Gravity.START
-            }
-            contentDescription = "常驻入口（键盘输入 / 信息面板）"
-        }
-
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(8), dp(10), 0)
-            layoutParams = LinearLayout.LayoutParams(dp(KeyboardDockLayout.WIDTH_DP), wrap)
-            visibility = View.GONE
-        }
-
-        // 软键盘输入区（K4/I4）：点一下唤起系统软键盘。
-        // ASCII 走按键通道（远端能识别快捷键），中文/emoji 走 session.text。
-        val keyboardField = EditText(this).apply {
-            hint = "点这里输入英文或中文…"
-            textSize = 14f
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setHintTextColor(Color.parseColor("#6E7681"))
-            setBackgroundColor(Color.parseColor("#161B22"))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, wrap)
-            // 单行：多行会让「回车」变成换行而不是发 Enter 键。
-            inputType = 0x00000001 // TYPE_CLASS_TEXT
-            isSingleLine = true
-        }
-        softKeyboardField = keyboardField
-        body.addView(keyboardField)
-
-        // 特殊键行：软键盘上的「回车」在单行输入框里不产生 '\\n'（被 IME 当成 action），
-        // 方向键/Delete/Home 等更是打不出来。这些必须用独立按钮发扫描码，
-        // 不能指望 EditText 的文本差异表达——它们根本不改变文本。
-        val specialRow = LinearLayout(this).apply {
+    private fun buildDock(): View {
+        val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(6), 0, 0)
+            background = surfaceBackground(UiPalette.RADIUS_DP)
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            contentDescription = "会话底栏"
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { gravity = Gravity.TOP or Gravity.START }
         }
-        for (spec in SPECIAL_KEYS) {
-            val btn = Button(this).apply {
-                text = spec.label
-                textSize = 11f
-                setPadding(0, 0, 0, 0)
-                isAllCaps = false
-                minimumWidth = 0
-                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
-                setOnClickListener {
-                    if (spec.toggle) toggleModifierKey(spec) else sendSpecialKey(spec)
-                }
-            }
-            if (spec.toggle) modifierButtons[spec] = btn
-            specialRow.addView(btn)
-        }
-        refreshModifierButtons()
-        body.addView(specialRow)
-        keyboardBody = body
-        dock.addView(body)
-
-        val chipRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(wrap, dp(ResidentBarLayout.ENTRY_HEIGHT_DP))
-        }
-        // 入口的顺序与内容由 [ResidentBarLayout.entries] 一处决定：宽度与"不重叠"的判据在
-        // 那边有单测，界面如果另写一套顺序，单测验的就不是用户看到的那一行了。
-        for (entry in ResidentBarLayout.entries(
-            keyboardLabel = KeyboardDockLayout.OPEN_LABEL,
-            infoLabel = INFO_TOGGLE_LABEL,
-            fileLabel = FileTransferText.entryLabel(0),
-        )) {
-            val chip = barButton(entry.label) { onResidentEntryTapped(entry.id) }.apply {
-                contentDescription = residentEntryDescription(entry.id)
-            }
-            chipRow.addView(chip)
-            when (entry.id) {
-                ResidentBarLayout.ENTRY_KEYBOARD -> keyboardToggle = chip
-                ResidentBarLayout.ENTRY_FILE -> fileToggle = chip
-            }
-        }
-        dock.addView(chipRow)
-
-        keyboardDock = dock
-        installFloatingDrag(dock, FloatingTarget.KEYBOARD_DOCK)
-        dock.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeKeyboardDock() }
-        dock.post { placeKeyboardDock() }
-        return dock
+        rebuildDockSlots(bar)
+        dock = bar
+        return bar
     }
 
     /**
-     * 常驻入口被点：三个入口各自一件事，点一次就到位。
+     * 按当前倍数重建槽位，并把排列方向跟屏幕方向对齐（竖屏横排、横屏竖排）。
      *
-     * 为什么要有这道分发而不是每枚按钮各绑一个 lambda：入口集合由 [ResidentBarLayout]
-     * 决定（顺序与宽度有单测），按下之后的行为必须与之一一对应；漏绑一枚的表现是
-     * "按钮在、点了没反应"，而这恰恰是最难在真机上归因的一种。
+     * 为什么整排重建而不是只改 orientation：槽位的宽度分配在两个方向上是两种 layoutParams
+     * （横排是 weight 撑宽、竖排是 weight 撑高），只改方向会让「竖屏横排的那套尺寸」留在
+     * 竖排里，结果是一列很宽的方块。
      */
-    private fun onResidentEntryTapped(id: String) {
-        when (id) {
-            ResidentBarLayout.ENTRY_KEYBOARD -> toggleKeyboardInput()
-            ResidentBarLayout.ENTRY_INFO -> toggleInfoPanel()
-            ResidentBarLayout.ENTRY_FILE -> toggleFilePanel()
+    private fun rebuildDockSlots(bar: LinearLayout) {
+        val portrait = portrait()
+        bar.orientation = if (portrait) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        bar.removeAllViews()
+        dockSlots.clear()
+        dockSlotLabels.clear()
+        dockSlotIcons.clear()
+        for (slot in SessionDock.slots(currentZoomLabel())) {
+            val tile = buildDockSlot(slot)
+            val lp = if (portrait) {
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            } else {
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            }
+            bar.addView(tile, lp)
         }
-    }
-
-    /** 读屏软件与自动化用的稳定描述：每枚入口一句，不靠类型或位置猜。 */
-    private fun residentEntryDescription(id: String): String = when (id) {
-        ResidentBarLayout.ENTRY_KEYBOARD ->
-            "键盘输入：点一下直接弹出输入法；再点「收起键盘」清焦点并收起输入法"
-        ResidentBarLayout.ENTRY_INFO -> "信息面板：画面 / 链路 / 丢弃 / 目标屏 / 被控端"
-        ResidentBarLayout.ENTRY_FILE -> "文件：发送文件 / 正在传输 / 接收要约（点一次就打开面板）"
-        else -> ""
+        updateDockStates()
     }
 
     /**
-     * 键盘输入的展开 / 收起。
+     * 一枚槽位：图标为主、下面一行小字（用户 2026-12-04 的原话是「图标为主、文字为辅」）。
      *
-     * 一次点击就要进「能打字」的状态：展开输入区 + 拿焦点 + 请求输入法，三件事一起做完。
-     * 不留下「看得见但没焦点」的中间态 —— 那一态只能靠用户再点一次输入框才走得出去，
-     * 正是用户抱怨的那一次多余的点击。
+     * 整块就是按钮 —— 点击目标不小于 [UiPalette.TOUCH_DP]，读屏读的是
+     * [SessionDock.Slot.description]（图标与字都标成不入无障碍树，免得同一句话被念两遍）。
      */
-    private fun setKeyboardOpen(open: Boolean) {
-        val dock = keyboardDock ?: return
-        if (keyboardAnchor.collapsed == !open) return
-        keyboardAnchor = keyboardAnchor.withCollapsed(!open)
-        persistKeyboardAnchor()
-        keyboardBody?.visibility = if (open) View.VISIBLE else View.GONE
-        keyboardToggle?.text = if (open) KeyboardDockLayout.CLOSE_LABEL else KeyboardDockLayout.OPEN_LABEL
-        if (open) {
-            dock.post { focusKeyboardField() }
-        } else {
+    private fun buildDockSlot(slot: SessionDock.Slot): View {
+        val tile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = dockTileBackground(active = false)
+            contentDescription = slot.description
+            isClickable = true
+            isFocusable = true
+        }
+        val icon = ImageView(this).apply {
+            setImageResource(iconRes(slot.icon))
+            setColorFilter(UiPalette.INK_ARGB, PorterDuff.Mode.SRC_IN)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+        }
+        val label = TextView(this).apply {
+            text = slot.label
+            textSize = 9f
+            gravity = Gravity.CENTER
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setPadding(0, dp(2), 0, 0)
+        }
+        tile.addView(icon)
+        tile.addView(label)
+        tile.setOnClickListener { onDockSlotTapped(slot.id) }
+        dockSlots[slot.id] = tile
+        dockSlotIcons[slot.id] = icon
+        dockSlotLabels[slot.id] = label
+        return tile
+    }
+
+    /**
+     * 底栏槽位被点：键盘 / 文件 / 鼠标 / 详情 / 更多各自一件事，**点一次就到位**。
+     *
+     * 「画面」槽不是开关而是动作（复位到整幅适应并居中）：它不改变哪块面板开着，
+     * 所以不走 [applyOverlay]。
+     */
+    private fun onDockSlotTapped(id: String) {
+        if (id == SessionDock.VIEW) {
+            resetZoomToFit()
+            Log.i("NYCDESK", "dock_tap=view action=fit")
+            return
+        }
+        applyOverlay(overlay.tap(id), "dock_" + id)
+    }
+
+    /**
+     * 面板可见性的**唯一**落地点：从 [SessionOverlay] 推出来，五块一起摆。
+     *
+     * 一次点击只改这一处状态，界面就不会出现「两块同时开着」或「按钮说不开、其实开着」。
+     * 收起键盘时顺手清焦点、收输入法、抬起远端按键；收起鼠标面板时松开锁存键 ——
+     * 这两条收尾与改前逐字节相同，只是入口从「各自的开合函数」收成了这一个。
+     */
+    private fun applyOverlay(next: SessionOverlay, reason: String) {
+        val previous = overlay
+        overlay = next
+        if (previous.keyboard && !next.keyboard) {
             softKeyboardField?.clearFocus()
             hideIme()
             // 收起时特殊键行一起藏起来：锁存的 Ctrl/Alt 不再有任何地方显示它，
             // 留着就是「看不见但按着」（COL-86 的同一条理由）。
             releaseAllKeys("keyboard_closed")
         }
-        dock.post { placeKeyboardDock() }
-        Log.i("NYCDESK", "keyboard_dock_open=$open")
+        if (previous.mouse && !next.mouse) releaseMouseButtons("panel_close")
+
+        showSheet(moreSheet, SessionDock.MORE)
+        showSheet(detailSheet, SessionDock.DETAIL)
+        showSheet(filePanel, SessionDock.FILE)
+        showSheet(keyboardSheet, SessionDock.KEYBOARD)
+
+        mousePanel?.let { panel ->
+            panelAnchor = panelAnchor.withCollapsed(!next.mouse)
+            panel.visibility = if (next.mouse) View.VISIBLE else View.GONE
+            if (next.mouse) panel.post { placeMousePanel() }
+        }
+
+        if (next.detail) {
+            refreshInfoPanel()
+            startInfoTicker()
+        } else if (previous.detail) {
+            // 读数随面板一起停：后台每 1Hz 刷一块看不见的文字只是白烧电。
+            stopInfoTicker()
+        }
+        if (next.file) renderFileSnapshot(fileSnapshot)
+        if (next.keyboard) keyboardSheet?.post { focusKeyboardField() }
+
+        updateDockStates()
+        placeSheet()
+        Log.i("NYCDESK", "overlay open=" + (overlay.openId ?: "none") + " reason=" + reason)
     }
 
-    private fun toggleKeyboardInput() {
-        setKeyboardOpen(keyboardAnchor.collapsed)
+    /**
+     * 让某一块面板「该可见就淡入、该收起就淡出」。进出都 [UiPalette.ANIM_MS]，
+     * 缓动是 ease-out（[UiPalette.easeOutCubic] 的口径），**不过冲** —— 用户明说不要弹跳。
+     */
+    private fun showSheet(sheet: View?, id: String) {
+        if (sheet == null) return
+        if (overlay.isOpen(id)) {
+            if (sheet.visibility == View.VISIBLE) return
+            sheet.animate().cancel()
+            val offset = dp(UiPalette.SHEET_GAP_DP).toFloat()
+            sheet.alpha = 0f
+            sheet.translationY = if (portrait()) offset else 0f
+            sheet.translationX = if (portrait()) 0f else offset
+            sheet.visibility = View.VISIBLE
+            sheet.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .translationX(0f)
+                .setDuration(UiPalette.ANIM_MS)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else if (sheet.visibility == View.VISIBLE) {
+            sheet.animate().cancel()
+            sheet.animate()
+                .alpha(0f)
+                .setDuration(UiPalette.ANIM_MS)
+                .setInterpolator(AccelerateInterpolator())
+                .withEndAction {
+                    // 淡出这 200ms 里用户可能又点开了它：那时 alpha 已经被新的一次淡入接管。
+                    if (!overlay.isOpen(id)) {
+                        sheet.visibility = View.GONE
+                        sheet.alpha = 1f
+                    }
+                }
+                .start()
+        }
+    }
+
+    /** 底栏的状态投影：哪一枚生效中（强调色 + 描边）、当前倍数、文件活动计数。 */
+    private fun updateDockStates() {
+        setSlotActive(SessionDock.KEYBOARD, overlay.keyboard)
+        setSlotActive(SessionDock.FILE, overlay.file)
+        setSlotActive(SessionDock.MOUSE, overlay.mouse || mouseButtons.held != null)
+        setSlotActive(SessionDock.DETAIL, overlay.detail)
+        setSlotActive(SessionDock.MORE, overlay.more)
+        val zoom = currentZoomLabel()
+        dockSlotLabels[SessionDock.VIEW]?.text = zoom
+        dockSlots[SessionDock.VIEW]?.contentDescription =
+            "画面：整幅适应屏幕并居中（当前 " + zoom + "）"
+        val fileLabel = FileTransferText.entryLabel(fileSnapshot.activeCount)
+        dockSlotLabels[SessionDock.FILE]?.text = fileLabel
+        dockSlots[SessionDock.FILE]?.contentDescription =
+            "文件：发送文件 / 正在传输 / 接收要约（点一次就打开面板）· " + fileLabel
+    }
+
+    /** 一枚槽位的两种外观：生效中 = 强调色图标 + 描边；其余 = 前景色 + 透明底。 */
+    private fun setSlotActive(id: String, active: Boolean) {
+        dockSlots[id]?.background = dockTileBackground(active)
+        val color = if (active) UiPalette.ACCENT_ARGB else UiPalette.INK_ARGB
+        dockSlotIcons[id]?.setColorFilter(color, PorterDuff.Mode.SRC_IN)
+        dockSlotLabels[id]?.setTextColor(if (active) UiPalette.ACCENT_ARGB else UiPalette.INK_MUTED_ARGB)
+    }
+
+    /** 当前倍数，两位小数：`1.00x` 与 `1.40x` 的差别必须看得出来（.1f 会把它抹平）。 */
+    private fun currentZoomLabel(): String = String.format(Locale.US, "%.2fx", viewport.scale)
+
+    /** 竖屏（高 ≥ 宽）—— 底栏贴底；横屏贴右侧。stage 还没测量时按竖屏算。 */
+    private fun portrait(): Boolean =
+        !::stage.isInitialized || stage.width <= 0 ||
+            SessionDockLayout.isPortrait(stage.width, stage.height)
+
+    /**
+     * 底栏与四块面板落位。改前这里有五个 place 函数（工具条 / 控制面板 / 信息面板 /
+     * 文件面板 / 键盘条），各自夹一次边；现在只有一个底栏 + 一块面板几何，
+     * 转屏、换尺寸、弹输入法（Activity 是 adjustResize，stage 会缩）都走这一条。
+     */
+    private fun placeSheet() {
+        if (!::stage.isInitialized) return
+        val stageW = stage.width
+        val stageH = stage.height
+        if (stageW <= 0 || stageH <= 0) return
+        val bar = SessionDockLayout.bar(
+            stageW, stageH, resources.displayMetrics.density,
+            SessionDock.slots(currentZoomLabel()).size,
+        )
+        dock?.let { view ->
+            val wantPortrait = SessionDockLayout.isPortrait(stageW, stageH)
+            if ((view.orientation == LinearLayout.HORIZONTAL) != wantPortrait) rebuildDockSlots(view)
+            val lp = view.layoutParams as? FrameLayout.LayoutParams ?: return@let
+            if (lp.width != bar.width || lp.height != bar.height ||
+                lp.leftMargin != bar.left || lp.topMargin != bar.top
+            ) {
+                lp.width = bar.width
+                lp.height = bar.height
+                lp.leftMargin = bar.left
+                lp.topMargin = bar.top
+                view.layoutParams = lp
+            }
+            Log.i(
+                "NYCDESK",
+                "dock_rect=" + bar.left + "," + bar.top + "," + bar.width + "x" + bar.height +
+                    " stage=" + stageW + "x" + stageH,
+            )
+        }
+        placeOneSheet(moreSheet, SessionDock.MORE, bar, MORE_SHEET_HEIGHT_DP)
+        placeOneSheet(detailSheet, SessionDock.DETAIL, bar, DETAIL_SHEET_HEIGHT_DP)
+        placeOneSheet(filePanel, SessionDock.FILE, bar, FILE_SHEET_HEIGHT_DP)
+        placeOneSheet(keyboardSheet, SessionDock.KEYBOARD, bar, KEYBOARD_SHEET_HEIGHT_DP)
+    }
+
+    /** 一块面板：宽「能用多少用多少」，高度取它想要的内容高度，再被可用区域夹一次。 */
+    private fun placeOneSheet(sheet: View?, id: String, bar: DockRect, heightDp: Int) {
+        if (sheet == null) return
+        val rect = SessionDockLayout.sheet(
+            stage.width, stage.height, resources.displayMetrics.density, bar, 0, heightDp,
+        )
+        val lp = sheet.layoutParams as? FrameLayout.LayoutParams ?: return
+        if (lp.width == rect.width && lp.height == rect.height &&
+            lp.leftMargin == rect.left && lp.topMargin == rect.top
+        ) {
+            return
+        }
+        lp.width = rect.width
+        lp.height = rect.height
+        lp.leftMargin = rect.left
+        lp.topMargin = rect.top
+        sheet.layoutParams = lp
+        Log.i(
+            "NYCDESK",
+            "sheet_rect=" + id + "," + rect.left + "," + rect.top + "," + rect.width + "x" + rect.height,
+        )
+    }
+
+    /** 面板外壳：统一底色 + 1dp 边框 + 表头（标题 + 关闭）。四块面板共用，样式因此天然一致。 */
+    private fun sheetContainer(title: String, closeDescription: String): LinearLayout {
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = surfaceBackground(UiPalette.RADIUS_DP)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { gravity = Gravity.TOP or Gravity.START }
+            contentDescription = title
+        }
+        sheet.addView(
+            buildSheetHeader(title, closeDescription) {
+                applyOverlay(SessionOverlay.NONE, "close_" + title)
+            },
+        )
+        return sheet
+    }
+
+    private fun buildSheetHeader(title: String, closeDescription: String, onClose: () -> Unit): View =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(4), dp(4), 0)
+            addView(
+                TextView(this@MainActivity).apply {
+                    text = title
+                    textSize = 13f
+                    setTextColor(UiPalette.INK_ARGB)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                },
+            )
+            addView(barButton("✕", onClose).apply { contentDescription = closeDescription })
+        }
+
+    /** 面板正文：内容长了就滚，而不是把面板撑出屏幕。 */
+    private fun scrollBody(content: View): ScrollView = ScrollView(this).apply {
+        isFillViewport = false
+        addView(content, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
+    private fun groupHeader(name: String): View = TextView(this).apply {
+        text = name
+        textSize = 11f
+        setTextColor(UiPalette.INK_MUTED_ARGB)
+        setPadding(dp(4), dp(8), dp(4), 0)
+    }
+
+    /**
+     * 「更多」抽屉：断开 + 显示 + 输入/方向 + 远端 + 设置，分组由 [SessionDock.rows] 决定。
+     *
+     * 为什么低频动作全在这一层而不是再开一层：抽屉本身就是一级入口（底栏「更多」），
+     * 进来之后一行一件事，**不再有第二个折叠层** —— 改前「展开工具条 → 更多 → 面板」那串
+     * 就死在这儿。危险动作单独一行、红字红边、摆在最上面（它是要命的那一件）。
+     */
+    private fun buildMoreSheet(): LinearLayout {
+        val sheet = sheetContainer("更多", "关闭更多")
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, dp(12), dp(12))
+        }
+        var group = ""
+        for (row in SessionDock.rows()) {
+            if (row.group != group) {
+                group = row.group
+                body.addView(groupHeader(group))
+            }
+            if (row.id == SessionDock.ROW_SENSITIVITY) {
+                body.addView(buildSensitivityRow())
+            } else {
+                body.addView(buildDrawerRow(row))
+            }
+        }
+        sheet.addView(scrollBody(body), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
+        ))
+        moreSheet = sheet
+        return sheet
+    }
+
+    /**
+     * 抽屉里的一行：左边名字、右边当前值。整行可点，高度 [UiPalette.TOUCH_DP]。
+     *
+     * [SessionDock.Row.description] 是稳定的人话（含状态时见 [setDockRowValue]），
+     * 自动化与读屏都靠它定位，不靠行号或文字猜。
+     */
+    private fun buildDrawerRow(row: SessionDock.Row): View {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(12), 0)
+            isClickable = true
+            isFocusable = true
+            contentDescription = row.description
+            background = if (row.danger) dangerRowBackground() else barButtonBackground()
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+            ).apply { topMargin = dp(UiPalette.GRID_DP) }
+            setOnClickListener { onDrawerRowTapped(row.id) }
+        }
+        if (row.danger) {
+            container.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_dock_power)
+                setColorFilter(UiPalette.DANGER_INK_ARGB, PorterDuff.Mode.SRC_IN)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { rightMargin = dp(8) }
+            })
+        }
+        container.addView(TextView(this).apply {
+            text = row.label
+            textSize = 13f
+            setTextColor(if (row.danger) UiPalette.DANGER_INK_ARGB else UiPalette.INK_ARGB)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val value = TextView(this).apply {
+            text = ""
+            textSize = 12f
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+            gravity = Gravity.END
+        }
+        container.addView(value)
+        dockRows[row.id] = container
+        dockRowValues[row.id] = value
+        return container
+    }
+
+    /** 滚轮灵敏度：读数 + 滑杆。落盘规则没变（只有 fromUser 才写），只是搬进了抽屉。 */
+    private fun buildSensitivityRow(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+            )
+        }
+        sensitivityLabel = TextView(this).apply {
+            textSize = 12f
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+        }
+        row.addView(sensitivityLabel)
+        sensitivityBar = SeekBar(this).apply {
+            max = ((TouchGestureTracker.MAX_WHEEL_SENSITIVITY -
+                TouchGestureTracker.MIN_WHEEL_SENSITIVITY) * SENSITIVITY_STEPS_PER_UNIT).toInt()
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            contentDescription = "滚轮灵敏度"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    // fromUser 才落盘：程序化的 setProgress（进会话/还原）不该反过来改写配置。
+                    if (!fromUser) return
+                    setWheelSensitivity(
+                        TouchGestureTracker.MIN_WHEEL_SENSITIVITY +
+                            progress.toFloat() / SENSITIVITY_STEPS_PER_UNIT,
+                    )
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(bar: SeekBar?) = Unit
+            })
+        }
+        row.addView(sensitivityBar)
+        return row
+    }
+
+    /**
+     * 抽屉里的一行被点。
+     *
+     * 每一行只做一件事，而且**都不关抽屉**（除了断开）：用户常常要连着调两项
+     * （放大一档再看诊断读数），每点一次就收起来是最烦的一种交互。
+     */
+    private fun onDrawerRowTapped(id: String) {
+        when (id) {
+            SessionDock.ROW_DISCONNECT -> confirmDisconnect()
+            SessionDock.ROW_FIT -> resetZoomToFit()
+            SessionDock.ROW_ACTUAL -> zoomToActualSize()
+            SessionDock.ROW_ZOOM_IN -> zoomStep(ZOOM_STEP_FACTOR)
+            SessionDock.ROW_ZOOM_OUT -> zoomStep(1.0 / ZOOM_STEP_FACTOR)
+            SessionDock.ROW_DIAG -> toggleDiag()
+            SessionDock.ROW_ROTATE -> rotateOrientation()
+            SessionDock.ROW_LOCK -> toggleOrientationLock()
+            SessionDock.ROW_LATCH_LEFT -> toggleMouseButton(MouseButtons.LEFT)
+            SessionDock.ROW_LATCH_MIDDLE -> toggleMouseButton(MouseButtons.MIDDLE)
+            SessionDock.ROW_MODE -> setInputMode(
+                if (inputMode == PointerMotionPlanner.Mode.Absolute) {
+                    PointerMotionPlanner.Mode.Incremental
+                } else {
+                    PointerMotionPlanner.Mode.Absolute
+                },
+            )
+            SessionDock.ROW_LOCK_SCREEN -> onLockScreenTapped()
+            SessionDock.ROW_PRIVACY -> onPrivacyScreenTapped()
+            SessionDock.ROW_UNLOCK -> onUnlockTapped()
+            SessionDock.ROW_UNLOCK_SERVICE -> onUnlockServiceTapped()
+        }
+        Log.i("NYCDESK", "drawer_row=" + id)
+    }
+
+    /** 一行「当前值」的唯一落字点：读到的人与读屏软件看到的是同一句。 */
+    private fun setDockRowValue(id: String, value: String) {
+        dockRowValues[id]?.text = value
+    }
+
+    /** 一行的可用性：不可点时压透明度 —— 自绘行没有 disabled 态，「按不动」与「没反应」得分开。 */
+    private fun setDockRowEnabled(id: String, enabled: Boolean) {
+        dockRows[id]?.let { row ->
+            row.isEnabled = enabled
+            row.isClickable = enabled
+            row.alpha = if (enabled) 1f else 0.45f
+        }
+    }
+
+    /** 一行「当前值」的语义变化（锁存中 / 方向已锁定）要能读出来，不只是颜色变。 */
+    private fun setDockRowContentDescription(id: String, text: String) {
+        dockRows[id]?.contentDescription = text
+    }
+
+    /**
+     * 详情抽屉：目标屏 + 画面 / 链路 / 丢弃 + 连接详情（诊断块）。
+     *
+     * 它把改前**两块**浮窗（控制面板、「信息」面板）合成一块 —— 它们本来就是同一类东西
+     * （这条连接现在怎么样），分开只是多一个锚点、多一个遮挡源。诊断块仍按 [diagReadout]
+     * 单独开关：排查时打开、平时嫌它吵的那条需求没变。
+     */
+    private fun buildDetailSheet(): LinearLayout {
+        val sheet = sheetContainer("详情", "关闭详情")
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(12))
+        }
+        body.addView(buildDisplayPicker())
+        infoText = TextView(this).apply {
+            textSize = 11f
+            setTextColor(UiPalette.INK_ARGB)
+            // 逐行读数对齐；等宽字体让「fps / kbps / 丢弃」三行一眼扫得下来。
+            typeface = Typeface.MONOSPACE
+            text = SessionInfoText.compose(SessionInfoState(connected = false))
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        body.addView(infoText)
+
+        // 连接详情（信令 / IP / 坐标 / 回包）：与「画面读数」是两个开关，见 [diagReadout]。
+        val diagBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sessionMeta = TextView(this).apply {
+            textSize = 11f
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+        }
+        diagBlock.addView(sessionMeta)
+        coordReadout = TextView(this).apply {
+            text = "坐标：—  ·  状态：未捕获"
+            textSize = 11f
+            setTextColor(UiPalette.ACCENT_ARGB)
+            setPadding(0, dp(4), 0, 0)
+        }
+        diagBlock.addView(coordReadout)
+        diagInfoBlock = diagBlock
+        body.addView(diagBlock)
+
+        sheet.addView(scrollBody(body), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
+        ))
+        detailSheet = sheet
+        return sheet
+    }
+
+    /**
+     * 目标屏选择器（多屏）：屏表 ≤1 时整行隐藏 —— 绝大多数用户是单屏，
+     * 不该为了一个用不到的功能多出两行控件。芯片横向滚动，避免窄屏换行。
+     */
+    private fun buildDisplayPicker(): View {
+        val pickerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        pickerRow.addView(TextView(this).apply {
+            text = "目标屏"
+            textSize = 12f
+            setTextColor(UiPalette.INK_MUTED_ARGB)
+            setPadding(0, 0, dp(8), 0)
+        })
+        val chipScroller = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            // contentDescription 给的是一个**稳定标识**：自动化按它定位，不靠控件高度猜。
+            contentDescription = "目标屏选择器"
+        }
+        chipScroller.addView(chipRow, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        pickerRow.addView(chipScroller, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        displayRow = pickerRow
+        displayChipRow = chipRow
+        return pickerRow
+    }
+
+    /**
+     * 键盘输入区（底栏「键盘」槽展开的那块）。
+     *
+     * 点一次就进「能打字」：面板出现 + 拿焦点 + 请求输入法（见 [applyOverlay] 与
+     * [focusKeyboardField]）。它落在底栏**上方**，而 Activity 声明了 adjustResize ——
+     * 输入法弹出时整块被顶到键盘上方，不会被自己的键盘盖住（改前把输入区放在屏幕顶部，
+     * 正是为了绕开这一点；有了 adjustResize 就不必再牺牲位置）。
+     *
+     * 十个特殊键分两行排：一行十个在 360dp 宽的屏上每颗只有 33dp，手指点不准。
+     */
+    private fun buildKeyboardSheet(): LinearLayout {
+        val sheet = sheetContainer("键盘输入", "收起键盘")
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(12))
+        }
+        val field = EditText(this).apply {
+            hint = "点这里输入英文或中文…"
+            textSize = 14f
+            setTextColor(UiPalette.INK_ARGB)
+            setHintTextColor(UiPalette.INK_MUTED_ARGB)
+            setBackgroundColor(UiPalette.SINK_ARGB)
+            setPadding(dp(8), 0, dp(8), 0)
+            // 单行：多行会让「回车」变成换行而不是发 Enter 键。
+            inputType = 0x00000001 // TYPE_CLASS_TEXT
+            isSingleLine = true
+            contentDescription = "输入框：输入的文字按字符发给远端"
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+            )
+        }
+        softKeyboardField = field
+        body.addView(field)
+
+        // 特殊键：软键盘上的「回车」在单行输入框里不产生 '\n'（被 IME 当成 action），
+        // 方向键/Delete/Home 更打不出来。这些必须用独立按钮发扫描码。
+        var row: LinearLayout? = null
+        for ((index, spec) in SPECIAL_KEYS.withIndex()) {
+            if (index % KEY_PER_ROW == 0) {
+                row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(4), 0, 0)
+                }
+                body.addView(row)
+            }
+            val btn = barButton(spec.label) {
+                if (spec.toggle) toggleModifierKey(spec) else sendSpecialKey(spec)
+            }.apply {
+                contentDescription = if (spec.toggle) {
+                    "锁存 " + spec.label + "（再按一次松开，下一次击键时生效）"
+                } else {
+                    "发送 " + spec.label + " 键"
+                }
+                layoutParams = LinearLayout.LayoutParams(0, dp(UiPalette.TOUCH_DP), 1f)
+            }
+            if (spec.toggle) modifierButtons[spec] = btn as Button
+            row?.addView(btn)
+        }
+        refreshModifierButtons()
+        sheet.addView(body, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ))
+        keyboardSheet = sheet
+        return sheet
     }
 
     /**
@@ -1819,7 +2085,7 @@ class MainActivity : Activity() {
     private fun focusKeyboardField() {
         // 连点两下时，同步执行的那次「收起」可能已经先于这条 post 落地：
         // 此刻再去拿焦点就会留下一个「输入区已藏起来、输入法却还弹着」的状态。
-        if (keyboardAnchor.collapsed) return
+        if (!overlay.keyboard) return
         val field = softKeyboardField ?: return
         field.requestFocus()
         val manager = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -1828,63 +2094,19 @@ class MainActivity : Activity() {
         Log.i("NYCDESK", "keyboard_input focus=" + (if (field.hasFocus()) 1 else 0) + " ime=requested")
     }
 
-    /** 常驻入口条落位：与其余浮块同一套 place（归一化中心 + 承边夹取）。 */
-    private fun placeKeyboardDock() {
-        val dock = keyboardDock ?: return
-        if (!::stage.isInitialized || keyboardDragging) return
-        if (dock.width > 0 && dock.height > 0) {
-            keyboardWidth = dock.width
-            keyboardHeight = dock.height
-        }
-        if (keyboardWidth <= 0 || keyboardHeight <= 0) return
-        if (stage.width <= 0 || stage.height <= 0) return
-        val pos = FloatingToolbar.place(
-            keyboardAnchor, keyboardWidth, keyboardHeight,
-            stage.width, stage.height, dp(TOOLBAR_MARGIN_DP),
-        )
-        val lp = dock.layoutParams as? FrameLayout.LayoutParams ?: return
-        if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
-        lp.leftMargin = pos.left
-        lp.topMargin = pos.top
-        dock.layoutParams = lp
-        Log.i(
-            "NYCDESK",
-            "keyboard_dock_rect=" + pos.left + "," + pos.top + "," + keyboardWidth + "x" + keyboardHeight +
-                " anchor=" + keyboardAnchor.xFraction + "," + keyboardAnchor.yFraction +
-                " open=" + !keyboardAnchor.collapsed + " stage=" + stage.width + "x" + stage.height,
-        )
-    }
-
     /**
-     * 读记住的位置。**收起态不记住**：每次进会话都是收起的。
+     * 「断开连接」的二次确认。
      *
-     * 会话一开始就展开着输入区（还没有焦点）等于「看得见但点不动」的中间态；
-     * 一进会话就弹输入法则更糟 —— 画面被自己的键盘顶掉一半，用户会以为 App 抢了键盘。
+     * 它现在在抽屉里、挨着一堆其它行，误触的代价却是整条会话 —— 改前它在一排按钮里挨着
+     * 「最小化」，点错只是收起工具条；位置变了，防护也得跟着变。
      */
-    private fun loadKeyboardAnchor(): ToolbarAnchor {
-        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_KEYBOARD_DOCK_ANCHOR, null)
-        val remembered = if (raw.isNullOrBlank()) {
-            ToolbarAnchor(KeyboardDockLayout.DEFAULT_X, KeyboardDockLayout.DEFAULT_Y)
-        } else {
-            ToolbarAnchor.decode(raw)
-        }
-        return remembered.withCollapsed(true)
-    }
-
-    private fun persistKeyboardAnchor() {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_KEYBOARD_DOCK_ANCHOR, keyboardAnchor.encode())
-            .apply()
-    }
-
-    private fun loadToolbarAnchor(): ToolbarAnchor = ToolbarAnchor.decode(
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_TOOLBAR_ANCHOR, null),
-    )
-
-    private fun persistToolbarAnchor() {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_TOOLBAR_ANCHOR, toolbarAnchor.encode())
-            .apply()
+    private fun confirmDisconnect() {
+        AlertDialog.Builder(this)
+            .setTitle("断开连接？")
+            .setMessage("当前会话会立刻停止，被控端回到等待状态。要再连得重新发起。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("断开") { _, _ -> leaveSession() }
+            .show()
     }
 
     /**
@@ -1935,58 +2157,13 @@ class MainActivity : Activity() {
             }
         }
 
-    /** 信息面板落位：与其余浮动件同一套 place（归一化中心 + 承边夹取）。 */
-    private fun placeInfoPanel() {
-        val panel = infoPanel ?: return
-        if (!::stage.isInitialized || infoDragging) return
-        if (panel.width > 0 && panel.height > 0) {
-            infoWidth = panel.width
-            infoHeight = panel.height
-        }
-        if (infoWidth <= 0 || infoHeight <= 0) return
-        if (stage.width <= 0 || stage.height <= 0) return
-        val pos = FloatingToolbar.place(
-            infoAnchor, infoWidth, infoHeight,
-            stage.width, stage.height, dp(TOOLBAR_MARGIN_DP),
-        )
-        val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
-        if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
-        lp.leftMargin = pos.left
-        lp.topMargin = pos.top
-        panel.layoutParams = lp
-        Log.i(
-            "NYCDESK",
-            "info_panel_rect=" + pos.left + "," + pos.top + "," + infoWidth + "x" + infoHeight +
-                " anchor=" + infoAnchor.xFraction + "," + infoAnchor.yFraction,
-        )
-    }
-
     /**
-     * 信息面板开合。打开时立刻刷一次并起 1Hz 心跳：
-     *
-     * **不跟帧走**是刻意的 —— 没帧的时候（黑屏、卡死、断流）恰恰是最需要看读数的时候，
-     * 而「跟帧刷新」在那时一行都不会更新，看起来像界面死了。
+     * 刷新详情抽屉里的读数。**不跟帧走**是刻意的 —— 没帧的时候（黑屏、卡死、断流）
+     * 恰恰是最需要看读数的时候，而「跟帧刷新」在那时一行都不会更新，看起来像界面死了。
      */
-    private fun setInfoPanelOpen(open: Boolean) {
-        val panel = infoPanel ?: return
-        panel.visibility = if (open) View.VISIBLE else View.GONE
-        if (open) {
-            refreshInfoPanel()
-            startInfoTicker()
-            panel.post { placeInfoPanel() }
-        } else {
-            stopInfoTicker()
-        }
-        Log.i("NYCDESK", "info_panel=" + open)
-    }
-
-    private fun toggleInfoPanel() {
-        setInfoPanelOpen(infoPanel?.visibility != View.VISIBLE)
-    }
-
     private val infoTickTask = object : Runnable {
         override fun run() {
-            if (infoPanel?.visibility != View.VISIBLE) return
+            if (infoText == null) return
             refreshInfoPanel()
             infoTicker.postDelayed(this, INFO_REFRESH_MS)
         }
@@ -2004,60 +2181,10 @@ class MainActivity : Activity() {
     // ---------- 文件传输面板（NYCD-141）：入口 / 选文件 / 进度 / 结局 ----------
 
     /**
-     * 文件面板开合。
-     *
-     * 入口在**常驻条**上（与「⌨ 键盘输入」「信息」同一条，见 [buildKeyboardDock]），
-     * 点一次就到这里 —— 没有「先展开面板、再找一行、再点一个小图标」那一串。理由与
-     * NYCD-126 的键盘入口同源：折叠的目的是让出画面，不是把功能藏起来。
+     * 「发送文件」这一条路要把面板打开：SAF 回来时用户最迟一次点击内就该看到东西。
      */
-    private fun setFilePanelOpen(open: Boolean) {
-        val panel = filePanel ?: return
-        panel.visibility = if (open) View.VISIBLE else View.GONE
-        if (open) {
-            renderFileSnapshot(fileSnapshot)
-            panel.post { placeFilePanel() }
-        }
-        Log.i("NYCDESK", "file_panel=" + open)
-    }
-
-    private fun toggleFilePanel() {
-        setFilePanelOpen(filePanel?.visibility != View.VISIBLE)
-    }
-
-    private fun persistFileAnchor() {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_FILE_PANEL_ANCHOR, fileAnchor.encode())
-            .apply()
-    }
-
-    private fun loadFileAnchor(): ToolbarAnchor {
-        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_FILE_PANEL_ANCHOR, null)
-        return if (raw.isNullOrBlank()) fileAnchor else ToolbarAnchor.decode(raw)
-    }
-
-    private fun placeFilePanel() {
-        val panel = filePanel ?: return
-        if (!::stage.isInitialized || fileDragging) return
-        if (panel.width > 0 && panel.height > 0) {
-            fileWidth = panel.width
-            fileHeight = panel.height
-        }
-        if (fileWidth <= 0 || fileHeight <= 0) return
-        if (stage.width <= 0 || stage.height <= 0) return
-        val pos = FloatingToolbar.place(
-            fileAnchor, fileWidth, fileHeight,
-            stage.width, stage.height, dp(TOOLBAR_MARGIN_DP),
-        )
-        val lp = panel.layoutParams as? FrameLayout.LayoutParams ?: return
-        if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
-        lp.leftMargin = pos.left
-        lp.topMargin = pos.top
-        panel.layoutParams = lp
-        Log.i(
-            "NYCDESK",
-            "file_panel_rect=" + pos.left + "," + pos.top + "," + fileWidth + "x" + fileHeight +
-                " anchor=" + fileAnchor.xFraction + "," + fileAnchor.yFraction,
-        )
+    private fun openFileSheet() {
+        applyOverlay(SessionOverlay(file = true), "file")
     }
 
     /**
@@ -2097,7 +2224,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "当前没有会话，无法发送文件", Toast.LENGTH_SHORT).show()
             return
         }
-        setFilePanelOpen(true)
+        openFileSheet()
         fileIo.execute {
             val source = try {
                 ContentFileSource.open(contentResolver, uri)
@@ -2122,7 +2249,7 @@ class MainActivity : Activity() {
     /** 把控制器的最新快照画成面板内容；入口按钮上的字也在这里跟着状态走。 */
     private fun renderFileSnapshot(snapshot: FileTransferSnapshot) {
         fileSnapshot = snapshot
-        fileToggle?.text = FileTransferText.entryLabel(snapshot.activeCount)
+        updateDockStates()
         val rows = fileRowsContainer
         val offers = fileOffersContainer
         if (rows == null || offers == null) return
@@ -2199,10 +2326,10 @@ class MainActivity : Activity() {
         }
         row.addView(barButton("接收") { fileTransfer?.decideOffer(offer.id, accept = true) }.apply {
             contentDescription = "接收 " + offer.name + "（本版暂不支持，会如实拒绝并说明原因）"
-        }, LinearLayout.LayoutParams(0, dp(TOOLBAR_BUTTON_DP), 1f))
+        }, LinearLayout.LayoutParams(0, dp(UiPalette.TOUCH_DP), 1f))
         row.addView(barButton("拒绝") { fileTransfer?.decideOffer(offer.id, accept = false) }.apply {
             contentDescription = "拒绝 " + offer.name + "（把原因回给对端）"
-        }, LinearLayout.LayoutParams(0, dp(TOOLBAR_BUTTON_DP), 1f))
+        }, LinearLayout.LayoutParams(0, dp(UiPalette.TOUCH_DP), 1f))
         column.addView(row)
         column.addView(TextView(this).apply {
             text = "接收需要下一版（本版只有发送）；点「接收」会如实告诉对方本机暂不支持"
@@ -2218,57 +2345,30 @@ class MainActivity : Activity() {
      *
      * 与信息面板同一套浮动机制（归一化锚点 + 夹取 + 吸边），因为它同样要能挪开让出画面。
      */
-    private fun buildFilePanel(): LinearLayout {
-        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
-        val window = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#F0161B22"))
-            visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(dp(FILE_PANEL_WIDTH_DP), wrap).apply {
-                gravity = Gravity.TOP or Gravity.START
-            }
-            contentDescription = "文件面板（发送文件 / 正在传输 / 接收要约）"
-        }
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(4), dp(8), 0)
-        }
-        header.addView(TextView(this).apply {
-            text = TOOLBAR_GRIP
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#C9D1D9"))
-            layoutParams = LinearLayout.LayoutParams(dp(TOOLBAR_GRIP_DP), dp(TOOLBAR_BUTTON_DP))
-            contentDescription = "文件面板拖动抓手"
-        })
-        header.addView(TextView(this).apply {
-            text = "文件"
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(dp(6), 0, dp(6), 0)
-            layoutParams = LinearLayout.LayoutParams(0, wrap, 1f)
-        })
-        header.addView(barButton("✕") { setFilePanelOpen(false) }.apply {
-            contentDescription = "关闭文件面板"
-        })
-        window.addView(header)
-
+    /**
+     * 文件面板（NYCD-141 的入口与内容都在这里）：发送文件 / 传输列表 / 接收要约。
+     *
+     * 外壳换成统一的 [sheetContainer]：同一个 App 的面板必须是同一种样子 —— 改前这块是
+     * `setBackgroundColor("#F0161B22")` 的直角方框，旁边那块控制面板是圆角，一眼就看得出
+     * 是两次不同时期贴上去的。
+     */
+    private fun buildFileSheet(): LinearLayout {
+        val sheet = sheetContainer("文件", "关闭文件面板")
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(4), dp(12), dp(10))
+            setPadding(dp(12), dp(4), dp(12), dp(12))
         }
-        body.addView(Button(this).apply {
-            text = "发送文件…"
-            isAllCaps = false
-            textSize = 14f
+        val pick = barButton("发送文件…") { pickFileForSend() }.apply {
             contentDescription = "发送文件：打开系统文件选择器"
-            setOnClickListener { pickFileForSend() }
-        })
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(UiPalette.TOUCH_DP),
+            )
+        }
+        body.addView(pick)
         fileEmptyHint = TextView(this).apply {
             text = "还没有传输。点上面的「发送文件…」选一份文件，发给对面的电脑。"
             textSize = 11f
-            setTextColor(Color.parseColor("#8B949E"))
+            setTextColor(UiPalette.INK_MUTED_ARGB)
             setPadding(0, dp(8), 0, 0)
         }
         body.addView(fileEmptyHint)
@@ -2276,10 +2376,11 @@ class MainActivity : Activity() {
         body.addView(fileOffersContainer)
         fileRowsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(fileRowsContainer)
-        window.addView(body)
-        fileBody = body
-        filePanel = window
-        return window
+        sheet.addView(scrollBody(body), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
+        ))
+        filePanel = sheet
+        return sheet
     }
 
     /** 把当前会话的真实数字拼进面板。所有字段都取自会话对象，不猜、不留上一次的值。 */
@@ -2315,16 +2416,7 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun persistInfoAnchor() {
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_INFO_ANCHOR, infoAnchor.encode())
-            .apply()
-    }
 
-    private fun loadInfoAnchor(): ToolbarAnchor {
-        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_INFO_ANCHOR, null)
-        return if (raw.isNullOrBlank()) infoAnchor else ToolbarAnchor.decode(raw)
-    }
 
     /** 浮动控制面板落位：与工具条、鼠标面板同一套 place（归一化中心 + 承边夹取）。 */
     /**
@@ -2357,149 +2449,40 @@ class MainActivity : Activity() {
         refreshMouseButtons()
     }
 
-    private fun placeControlPanel() {
-        if (!::controlSheet.isInitialized || !::stage.isInitialized) return
-        if (controlDragging) return
-        if (controlSheet.width > 0 && controlSheet.height > 0) {
-            controlWidth = controlSheet.width
-            controlHeight = controlSheet.height
-        }
-        if (controlWidth <= 0 || controlHeight <= 0) return
-        if (stage.width <= 0 || stage.height <= 0) return
-        val pos = FloatingToolbar.place(
-            controlAnchor, controlWidth, controlHeight,
-            stage.width, stage.height, dp(TOOLBAR_MARGIN_DP),
-        )
-        val lp = controlSheet.layoutParams as? FrameLayout.LayoutParams ?: return
-        if (lp.leftMargin == pos.left && lp.topMargin == pos.top) return
-        lp.leftMargin = pos.left
-        lp.topMargin = pos.top
-        controlSheet.layoutParams = lp
-        Log.i(
-            "NYCDESK",
-            "control_panel_rect=" + pos.left + "," + pos.top + "," + controlWidth + "x" + controlHeight +
-                " anchor=" + controlAnchor.xFraction + "," + controlAnchor.yFraction +
-                " collapsed=" + controlAnchor.collapsed,
-        )
-    }
-
     /**
-     * 收起 / 展开整块控制面板。收起时**必须**主动收掉软键盘并清焦点：输入框已经不可见，
-     * 留着 IME 既占屏又会把点击吃掉（用户会以为面板卡住了）。
+     * 诊断读数的开关：顶上那条调试读数 + 详情抽屉里的连接详情块。
+     *
+     * 它**不改变哪块面板开着**（那是 [SessionOverlay] 的事）：想看读数就开，嫌它吵就关。
+     * 改前两者共用一个可见性，于是「想看图就得忍着信息条」—— 这一版把两件事拆干净了。
      */
-    private fun setControlCollapsed(collapsed: Boolean) {
-        if (controlAnchor.collapsed == collapsed) return
-        controlAnchor = controlAnchor.withCollapsed(collapsed)
-        controlBody?.visibility = if (collapsed) View.GONE else View.VISIBLE
-        controlFoldButton?.text = if (collapsed) CONTROL_EXPAND_LABEL else CONTROL_COLLAPSE_LABEL
-        persistControlAnchor()
-        // 收起这块面板**不收输入法**：输入框从 NYCD-126 起在常驻入口条里，
-        // 收起「目标屏 / 连接详情」与「正在打字」是两件事（上一版在这里清焦点，
-        // 是因为输入框当时就住在这块面板里）。
-        if (::controlSheet.isInitialized) controlSheet.post { placeControlPanel() }
-        Log.i("NYCDESK", "control_panel_collapsed=" + collapsed)
-    }
-
-    /** 显示 / 隐藏整块控制面板（「面板」按钮与窗口上的 ✕ 都走这里）。 */
-    private fun setControlPanelOpen(open: Boolean) {
-        panelVisibility = PanelVisibility(diag = panelVisibility.diag, input = open)
-        if (open) {
-            // 打开就是「要看内容」：顺手从胶囊展开，否则用户点开却只看到一条表头。
-            controlAnchor = controlAnchor.withCollapsed(false)
-            controlBody?.visibility = View.VISIBLE
-            controlFoldButton?.text = CONTROL_COLLAPSE_LABEL
-            persistControlAnchor()
-            if (::controlSheet.isInitialized) controlSheet.post { placeControlPanel() }
-        }
-        // 关闭面板只关面板：输入法与键盘输入（常驻入口条）各自独立，见 [setKeyboardOpen]。
-        applyPanelVisibility(persist = true)
-        Log.i("NYCDESK", "control_panel_open=" + open)
-    }
-
-    private fun persistControlAnchor() {
+    private fun toggleDiag() {
+        diagReadout = diagReadout.toggled()
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(KEY_CONTROL_ANCHOR, controlAnchor.encode())
+            .putBoolean(KEY_DIAG_READOUT, diagReadout.on)
             .apply()
+        applyDiagReadout()
+        Log.i("NYCDESK", "diag_readout=" + diagReadout.on)
     }
 
-    /**
-     * 读记住的位置/收起态。第一次进会话用 [CONTROL_DEFAULT_X] / [CONTROL_DEFAULT_Y] 且收起：
-     * 默认收起成胶囊、位置避开画面中心，理由写在常量注释与报告里。
-     */
-    private fun loadControlAnchor(): ToolbarAnchor {
-        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_CONTROL_ANCHOR, null)
-        return if (raw.isNullOrBlank()) controlAnchor else ToolbarAnchor.decode(raw)
-    }
-
-    /**
-     * 面板可见性落地（COL-80 的开关 + COL-81 的浮动窗口）。
-     *
-     * 两块内容各管各的开关：
-     *   * 连接详情（信令/IP/坐标/回包）走 [PanelVisibility.diag]；
-     *   * 窗口本身（目标屏/软键盘/鼠标锁存）走 [PanelVisibility.input]。
-     * COL-81 之后窗口就是「输入面板」那件东西，所以 `input` 直接决定窗口显隐；
-     * 诊断条只是窗口里的一块，不跟着它把整个窗口拖出来或收掉。
-     *
-     * 错误提示不在这里：连接失败在连接页、锁屏/降级在 `remoteNotice`，两者都在窗口之外，
-     * 所以「面板收起时错误仍然可见」是结构上成立的，不靠记得去显示它。
-     */
-    private fun applyPanelVisibility(persist: Boolean) {
-        if (persist) {
-            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-                .putBoolean(KEY_DIAG_PANEL, panelVisibility.diag)
-                .putBoolean(KEY_INPUT_PANEL, panelVisibility.input)
-                .apply()
+    /** 诊断读数的落地：调试条与详情块一起跟着这一个状态走，不各记一份。 */
+    private fun applyDiagReadout() {
+        if (::statusStrip.isInitialized) {
+            statusStrip.visibility = if (diagReadout.on) View.VISIBLE else View.GONE
         }
-        diagInfoBlock?.visibility = if (panelVisibility.diag) View.VISIBLE else View.GONE
-        // COL-81：窗口显隐就是「输入面板」开关；诊断条是窗口里的一块，不再拖着容器走。
-        val shown = panelVisibility.input
-        if (::controlSheet.isInitialized) {
-            controlSheet.visibility = if (shown) View.VISIBLE else View.GONE
-            if (shown) controlSheet.post { placeControlPanel() }
-            if (shown && ::toolbar.isInitialized) {
-                // 工具条是浮动的，可能正压在面板上：展开时把它提到最前面，
-                // 否则「收起」按钮会被面板自己盖住，用户就再也关不掉它了。
-                toolbar.bringToFront()
-            }
-        }
-        sheetToggle?.text = if (panelVisibility.input) "收起" else "面板"
-        diagToggleButton?.text = if (panelVisibility.diag) DIAG_ON_LABEL else DIAG_OFF_LABEL
-        Log.i(
-            "NYCDESK",
-            "panel_visibility diag=" + panelVisibility.diag + " input=" + panelVisibility.input,
+        diagInfoBlock?.visibility = if (diagReadout.on) View.VISIBLE else View.GONE
+        setDockRowValue(SessionDock.ROW_DIAG, if (diagReadout.on) "开" else "关")
+        setDockRowContentDescription(
+            SessionDock.ROW_DIAG,
+            "诊断读数：顶上那条调试读数与详情里的连接详情（当前" +
+                (if (diagReadout.on) "开" else "关") + "，点一下切换）",
         )
     }
 
-    /**
-     * 「面板」按钮：显示/隐藏整个浮动控制面板。
-     *
-     * COL-81 之后容器与输入面板是同一件事（窗口本身），所以这里不再是「切开关再让容器跟」。
-     */
-    private fun toggleInputPanel() {
-        setControlPanelOpen(!panelVisibility.input)
-    }
-
-    /**
-     * 「诊断」按钮：只切换连接详情那一块，不动窗口本身 —— 但只有窗口在才看得见，
-     * 所以「打开诊断」顺带把窗口打开（否则这个按钮按下去什么都没发生，是最糟的一种交互）。
-     */
-    private fun toggleDiagPanel() {
-        panelVisibility = panelVisibility.toggledDiag()
-        if (panelVisibility.diag && !panelVisibility.input) {
-            setControlPanelOpen(true)
-        } else {
-            applyPanelVisibility(persist = true)
-        }
-    }
-
-    /** 记住的开关状态；读坏了就回到默认（两个都开），不让界面因为一条坏配置起不来。 */
-    private fun loadPanelVisibility(): PanelVisibility {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        return PanelVisibility(
-            diag = prefs.getBoolean(KEY_DIAG_PANEL, PanelVisibility.DEFAULT.diag),
-            input = prefs.getBoolean(KEY_INPUT_PANEL, PanelVisibility.DEFAULT.input),
-        )
-    }
+    /** 记住的开关；读坏了就回到默认（开），不让界面因为一条坏配置起不来。 */
+    private fun loadDiagReadout(): DiagReadout = DiagReadout(
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(KEY_DIAG_READOUT, DiagReadout().on),
+    )
 
     /**
      * 会话页：**画面与输入面合成一块**。
@@ -2511,10 +2494,12 @@ class MainActivity : Activity() {
      *     ├ videoPlaceholder —— 首帧前的 PARTIAL 提示（不拦触摸）
      *     ├ inputPad         —— 透明输入面，铺满 stage，几何与视频共用同一个 viewport
      *     ├ statusStrip      —— 顶部细条：画面尺寸/缩放 + 收帧计数（调试读数，默认 GONE）
-     *     ├ toolbar          —— 底部工具条：语义切换 / 按住左键 / 复位 / 控制面板 / 断开
-     *     ├ controlSheet     —— 控制面板（浮动覆盖层）：连接详情 / 目标屏
-     *     ├ infoPanel        —— 信息面板（浮动覆盖层）：画面 / 链路 / 丢弃
-     *     ├ keyboardDock     —— 常驻入口条：键盘输入 / 信息面板（不在任何折叠容器里）
+     *     ├ moreSheet        ┐
+     *     ├ detailSheet      │ 四块面板，共用一块几何（[SessionDockLayout.sheet]），
+     *     ├ filePanel        │ 同一时刻最多一块可见（[SessionOverlay]）
+     *     ├ keyboardSheet    ┘
+     *     ├ mousePanel       —— 浮动鼠标面板（唯一可拖动的一块，位置走 ToolbarAnchor）
+     *     ├ dock             —— 常驻底栏：键盘 / 文件 / 鼠标 / 画面 / 详情 / 更多（≤6 槽）
      *     └ droppedOverlay   —— 断线浮层
      *
      * 浮动覆盖层的两条约束：它的测量不参与 stage 的尺寸，所以**不影响**视频内容矩形与黑边；
@@ -2534,15 +2519,13 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#010409"))
         }
         this.stage = stage
-        // 尺寸一变（转屏 / 缩放 / 分辨率变化）就重算画面内容矩形，否则黑边会停在旧比例上；
-        // 工具条的位置是归一化的，每次重排都要按新尺寸重新夹一次（转屏后不许跑出屏幕）。
+        // 尺寸一变（转屏 / 缩放 / 分辨率变化 / 输入法弹出把 stage 压矮）就重算画面内容矩形，
+        // 否则黑边会停在旧比例上；底栏与面板也按新尺寸重摆一次（竖屏贴底、横屏贴右）。
         stage.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             applyVideoGeometry()
-            placeToolbar()
-            // 面板与工具条同一套归一化位置：转屏/换尺寸都要按新行程重新夹一次，否则会跑到屏外。
+            placeSheet()
+            // 鼠标面板仍是归一化锚点：转屏/换尺寸都要按新行程重新夹一次，否则会跑到屏外。
             placeMousePanel()
-            placeKeyboardDock()
-            placeFilePanel()
             // 转屏/分屏之后「可视区」变了：不上报，被控端会继续按旧窗口裁剪，
             // 表现为"转屏后画面还是竖屏那块、旁边空一条"。
             requestViewportReport()
@@ -2592,25 +2575,9 @@ class MainActivity : Activity() {
         pad.panMode = viewport.isPannable
         pad.wheelSensitivity = wheelSensitivity
 
-        // 常驻的缩放比例胶囊：既是读数，也是回 1x 的入口。放在**底部靠右**而不是状态条里 ——
-        // 状态条随画面顶边走，转屏后位置会变；胶囊要一直待在同一个角落，用户才摸得到。
-        zoomChip = TextView(this).apply {
-            textSize = 11f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#E6EDF3"))
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            background = barButtonBackground()
-            isClickable = true
-            isFocusable = true
-            contentDescription = "缩放比例（点一下回到 1x 并居中）"
-            layoutParams = FrameLayout.LayoutParams(wrap, wrap).apply {
-                gravity = Gravity.BOTTOM or Gravity.START
-                leftMargin = dp(8)
-                bottomMargin = dp(96)
-            }
-            setOnClickListener { resetZoomToFit() }
-        }
-        stage.addView(zoomChip)
+        // 倍率读数改住在底栏「画面」槽的小字里（[updateDockStates]）：那一枚既是读数，
+        // 也是「点一下回到整幅适应并居中」的入口 —— 于是专门显示倍数的浮动胶囊可以不要了，
+        // 画面上又少一块会挡东西的矩形。
 
         // 顶部状态条：把「真实帧尺寸」和「本地缩放」摆在明面上——这两项是几何验收的对象，
         // 不能只靠目测。做成细条且不拦触摸，压的一般是黑边。
@@ -2638,9 +2605,9 @@ class MainActivity : Activity() {
         // 默认 GONE 而不是 INVISIBLE：这条只有调试价值（帧尺寸/缩放倍数/收帧与丢弃计数），
         // 常驻会占掉画面最上面一条、还压着黑边；用户 2026-11-28 要求「取消或隐藏」。
         // 跟手势诊断同一个开关 —— 两者都是「看判定与读数」，没有理由让用户分两处去找。
-        statusStrip = strip.apply {
-            visibility = if (gestureDiag) View.VISIBLE else View.GONE
-        }
+        // 显隐由 applyDiagReadout() 按「诊断读数」开关（与 debug 的手势开关）决定，
+        // 建的时候先收起来，免得建完到应用之间闪一下。
+        statusStrip = strip.apply { visibility = View.GONE }
 
         // 远端控制状态条（锁屏 / 隐私屏，schema_rev 12）：贴在顶部状态条**下面**一行。
         //
@@ -2698,442 +2665,41 @@ class MainActivity : Activity() {
         }
         stage.addView(unencryptedBadge)
 
-        // 浮动工具条：半透明、可拖到**任意位置**、可收起。
+        // ---- 面板与底栏（NYCD-142）----
         //
-        // 为什么不再是一条铺满宽度的底栏：MATCH_PARENT 的底栏压住整个画面下沿，
-        // 用户的原话是「挡住画面」。改成 wrap_content + 绝对定位之后，工具条只占自己那一块，
-        // 它以外的每一寸画面都还是输入面（触摸不会被它吃掉）。
-        //
-        // 收起态只留一个写着「展开」的小胶囊：收起是为了「看画面」，不是为了「关掉功能」——
-        // 所以它必须一直在、仍可拖动，而且**写明怎么展开**（上一版只留 `≡`，得靠猜）。
-        toolbarAnchor = loadToolbarAnchor()
-        val bar = LinearLayout(this).apply {
-            // 竖向：主条一行 + 「更多」面板（两行按钮 + 一行滑杆）。横着排不下这么多按钮，
-            // 而铺满一行的工具条正是用户抱怨「挡住画面」的形态。
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = toolbarBackground(toolbarAnchor.collapsed)
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            layoutParams = FrameLayout.LayoutParams(wrap, wrap).apply {
-                gravity = Gravity.TOP or Gravity.START
-            }
-            contentDescription = "会话工具条"
-        }
-        toolbar = bar
+        // z 序（自下而上）：四块面板 → 鼠标面板 → 常驻底栏 → 断线浮层。
+        // 底栏在面板之上：它是**常驻**入口，如果会被自己的面板压住，用户就再也关不掉那块面板。
+        // 同一时刻只有一块面板可见（[SessionOverlay]），所以「面板互相遮挡」在结构上不存在。
+        val more = buildMoreSheet()
+        stage.addView(more)
+        val detail = buildDetailSheet()
+        stage.addView(detail)
+        val fileWindow = buildFileSheet()
+        stage.addView(fileWindow)
+        val keyboard = buildKeyboardSheet()
+        stage.addView(keyboard)
 
-        // 抓手只负责拖动（轻点无事发生）：收起/展开各有一个写明用途的按钮，
-        // 一个控件只干一件事，才不会出现「想拖却把它点收了」。
-        toolbarGrip = TextView(this).apply {
-            text = TOOLBAR_GRIP
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#C9D1D9"))
-            contentDescription = "工具条拖动抓手"
-            visibility = if (toolbarAnchor.collapsed) View.GONE else View.VISIBLE
-            layoutParams = LinearLayout.LayoutParams(
-                dp(TOOLBAR_GRIP_DP),
-                dp(TOOLBAR_BUTTON_DP),
-            )
-        }
-        // 主条：抓手 + 最常用的四个按钮（模式 / 适应屏幕 / 旋转 / 更多）。
-        // 收起只藏这一条与「更多」面板，各按钮自己的按需显隐继续在内部生效。
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = if (toolbarAnchor.collapsed) View.GONE else View.VISIBLE
-        }
-        toolbarActionsRow = headerRow
-        headerRow.addView(toolbarGrip)
-        bar.addView(headerRow)
-
-        // 「适应屏幕」是放大后最常用的一步：一个按钮回到完整可见并居中。
-        headerRow.addView(barButton(ZOOM_FIT_LABEL) { resetZoomToFit() }.apply {
-            contentDescription = "适应屏幕：整幅画面完整可见"
-        })
-
-        // 方向：用户机器上系统自动旋转是关的（`accelerometer_rotation=0`），「跟随系统」等于永远不转。
-        // 这个按钮是**目标**规则（自动/横屏/竖屏），点一下转一档；锁定在「更多」里。
-        rotateButton = barButton(orientationState.rotateLabel) { rotateOrientation() }
-        headerRow.addView(rotateButton)
-
-        // 信息面板的入口**不在工具条上**（NYCD-126）：用户 2026-12-03 的原话是
-        // 「将信息的面板开关移到外边」。工具条能最小化成一枚胶囊，挂在它上面的入口跟着消失，
-        // 而 2026-11-30 他的原话正是「还是看不到面板的开关」—— 同一件事不能再修成两层后面。
-        // 现在它在常驻入口条上（[buildKeyboardDock]），与键盘输入并排，工具条收起了也还在。
-
-        val toggle = barButton(MORE_COLLAPSED_LABEL) { toggleMorePanel() }
-        toggle.contentDescription = "更多：缩放档位、方向锁定、输入设置、诊断"
-        moreToggle = toggle
-        headerRow.addView(toggle)
-
-        // 「更多」面板：两行按钮 + 一行灵敏度滑杆。这里的按钮都不是每秒要用一次的东西。
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-        morePanel = panel
-        bar.addView(panel)
-        val zoomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val toggleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val controlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        panel.addView(zoomRow)
-        panel.addView(toggleRow)
-        panel.addView(controlRow)
-
-        // 锁屏 / 隐私屏（schema_rev 12）。放在「更多」里而不是主条：两者都不是每秒用一次
-        // 的动作，而锁屏更是「点了就回不去」的那一类（解锁只能在被控端的本机键盘上做）。
-        lockScreenButton = barButton("锁屏") { onLockScreenTapped() }.apply {
-            contentDescription = "锁屏远端：二次确认后执行；解锁只能在被控端本机键盘上做"
-        }
-        controlRow.addView(lockScreenButton)
-        privacyScreenButton = barButton("隐私屏") { onPrivacyScreenTapped() }.apply {
-            contentDescription = "隐私屏开关：被控端屏幕变黑、远端画面不受影响"
-        }
-        controlRow.addView(privacyScreenButton)
-
-        // 远程解锁（schema_rev 14）：只有被控端**确实锁着**时才可点（canAttempt 判的就是
-        // 「宿主说锁着」）。锁着的时候画面是黑的，用户只能靠这颗按钮回来。
-        unlockButton = barButton("解锁") { onUnlockTapped() }.apply {
-            contentDescription = "远程解锁：向被控端输入 Windows 口令（仅在其处于锁屏状态时可用）"
-        }
-        controlRow.addView(unlockButton)
-
-        // 服务开关（SCM 启停）：真值来自被控端实查，不可用就显示「未知/已停止」，不猜。
-        unlockServiceButton = barButton("解锁服务") { onUnlockServiceTapped() }.apply {
-            contentDescription = "启停被控端的远程解锁服务（需要安装时已授予该账户权限）"
-        }
-        controlRow.addView(unlockServiceButton)
-
-        zoomRow.addView(barButton(ZOOM_ACTUAL_LABEL) { zoomToActualSize() }.apply {
-            contentDescription = "100%：1 远端像素对 1 设备像素"
-        })
-        zoomRow.addView(barButton("＋") { zoomStep(ZOOM_STEP_FACTOR) }.apply {
-            contentDescription = "放大一级"
-        })
-        zoomRow.addView(barButton("−") { zoomStep(1.0 / ZOOM_STEP_FACTOR) }.apply {
-            contentDescription = "缩小一级"
-        })
-        lockOrientationButton = barButton(orientationState.lockLabel(currentDirection())) {
-            toggleOrientationLock()
-        }
-        zoomRow.addView(lockOrientationButton)
-        // 诊断条开关（COL-80）：控制顶部那条信息（信令 / IP / 坐标 / 回包），与输入面板互不连动。
-        // 手势叠加层（判定 / 进度 / 已发格数）仍只由 `--ez diag_gesture true` 打开：它是自动化用的，
-        // 一个按钮同时管两件事正是上一版「诊断开关到底管哪块」的由来。
-        diagToggleButton = barButton(DIAG_ON_LABEL) { toggleDiagPanel() }
-        diagToggleButton.contentDescription = "诊断信息条开关（信令 / IP / 坐标 / 回包）"
-        zoomRow.addView(diagToggleButton)
-
-        val sliderRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        panel.addView(sliderRow)
-        sensitivityLabel = TextView(this).apply {
-            textSize = 11f
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setPadding(dp(6), 0, dp(6), 0)
-        }
-        sliderRow.addView(sensitivityLabel)
-        sensitivityBar = SeekBar(this).apply {
-            max = ((TouchGestureTracker.MAX_WHEEL_SENSITIVITY -
-                TouchGestureTracker.MIN_WHEEL_SENSITIVITY) * SENSITIVITY_STEPS_PER_UNIT).toInt()
-            layoutParams = LinearLayout.LayoutParams(dp(150), wrap)
-            contentDescription = "滚轮灵敏度"
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    // fromUser 才落盘：程序化的 setProgress（进会话/还原）不该反过来改写配置。
-                    if (!fromUser) return
-                    setWheelSensitivity(
-                        TouchGestureTracker.MIN_WHEEL_SENSITIVITY +
-                            progress.toFloat() / SENSITIVITY_STEPS_PER_UNIT,
-                    )
-                }
-                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
-                override fun onStopTrackingTouch(bar: SeekBar?) = Unit
-            })
-        }
-        sliderRow.addView(sensitivityBar)
-
-        modeToggle = barButton("") {
-            setInputMode(
-                if (inputMode == PointerMotionPlanner.Mode.Absolute) {
-                    PointerMotionPlanner.Mode.Incremental
-                } else {
-                    PointerMotionPlanner.Mode.Absolute
-                }
-            )
-        }
-        toggleRow.addView(modeToggle)
-
-        // 左键锁存：「按住左键拖动」是移动窗口/拖选文本/拖文件的唯一途径。
-        // 手势层表达不了持续按住（单击已占用「按下并立刻抬起」，长按被右键占用），
-        // 所以给一个显式开关：按下它 → 在画面上滑 → 再按一次松开，与真实鼠标一致。
-        leftLatchButton = barButton(LATCH_IDLE_LABEL) { toggleMouseButton(MouseButtons.LEFT) }
-        toggleRow.addView(leftLatchButton)
-
-        // 中键锁存：3D 视图旋转、画布拖拽、「在新标签打开链接」这类中键动作同样需要
-        // 「按住中键移动」。与左键互斥（同一个状态机），所以两颗按钮不会同时亮。
-        middleLatchButton = barButton(MIDDLE_LATCH_IDLE_LABEL) { toggleMouseButton(MouseButtons.MIDDLE) }
-        toggleRow.addView(middleLatchButton)
-
-        // 浮动鼠标面板：三颗大按钮 + 全部释放。它是**独立**的一块（不是把工具条撑长），
-        // 因为工具条已经在画面边上占了一行，再加三颗大按钮会把画面挤掉一条。
-        val panelToggle = barButton(MOUSE_PANEL_LABEL) { toggleMousePanel() }
-        panelToggle.contentDescription = "鼠标控制面板（左/中/右锁存 + 全部释放）"
-        mousePanelToggle = panelToggle
-        toggleRow.addView(panelToggle)
-
-        val sheet = barButton("面板") { toggleInputPanel() }
-        sheet.contentDescription = "输入面板开关（目标屏 / 软键盘 / 鼠标锁存）"
-        sheetToggle = sheet
-        toggleRow.addView(sheet)
-
-        toggleRow.addView(barButton("断开") { leaveSession() })
-
-        // 明确的最小化按钮：上一版「点抓手收起」是个要猜的交互，按钮上直接写清楚。
-        toggleRow.addView(
-            barButton("最小化") { setToolbarCollapsed(true) }.apply {
-                contentDescription = "最小化工具条（收起成一枚「展开」胶囊）"
-            },
-        )
-
-        // 收起态的那枚小胶囊：整块面积就是它的点击目标，写明「展开」。
-        toolbarExpand = TextView(this).apply {
-            text = TOOLBAR_EXPAND
-            textSize = 11f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#E6EDF3"))
-            setPadding(dp(10), 0, dp(10), 0)
-            background = barButtonBackground()
-            isClickable = true
-            isFocusable = true
-            contentDescription = "展开工具条"
-            layoutParams = LinearLayout.LayoutParams(wrap, dp(TOOLBAR_PILL_HEIGHT_DP))
-            visibility = if (toolbarAnchor.collapsed) View.VISIBLE else View.GONE
-            setOnClickListener { setToolbarCollapsed(false) }
-        }
-        bar.addView(toolbarExpand)
-
-        stage.addView(bar)
-        // 拖动有三处入口：抓手、工具条空白处、收起态那枚胶囊（轻点是展开、拖动是移动）。
-        // 展开态那一排按钮不装监听，点击与拖动因此互不抢手势。
-        installFloatingDrag(toolbarGrip, FloatingTarget.TOOLBAR)
-        installFloatingDrag(bar, FloatingTarget.TOOLBAR)
-        installFloatingDrag(toolbarExpand, FloatingTarget.TOOLBAR)
-
-        // 浮动鼠标控制面板：**独立**的一块，不是工具条的一行。
-        //
-        // 用户的原话是「点中键 → 进入按下态 → 去拖动或点击远程桌面 → 再点一次 → 释放」。
-        // 所以它必须是浮动的、可拖到任意位置、可收起：它盖住的那一小块之外，触摸照常
-        // 传给下面的输入面（FrameLayout 的子控件只吃自己矩形内的触摸）。
-        // 位置与展开态和工具条同一套归一化存储（ToolbarAnchor），转屏后夹回屏内。
-        panelAnchor = loadPanelAnchor()
         stage.addView(buildMousePanel())
 
-        // 持久化的灵敏度：滑杆与判定器在这里对齐一次。
+        // 底栏最后加：它永远是所有面板上面那一块。
+        stage.addView(buildDock())
+
+        // 灵敏度滑杆与判定器在这里对齐一次（滑杆随「更多」抽屉一起建好）。
         setWheelSensitivity(loadWheelSensitivity(), persist = false)
-        // 锁存键与面板按钮的初值：都从 mouseButtons.held（此刻必然是 null）推出来，
-        // 不存在「先写死文案、再被状态覆盖」的中间态。
-        refreshMouseButtons()
-        mousePanelToggle?.text = if (panelAnchor.collapsed) MOUSE_PANEL_LABEL else MOUSE_PANEL_OPEN_LABEL
-        // 开关状态跨会话记住（COL-80 / COL-81）：位置、收起态、窗口是否显示都从配置读回来，
-        // 等容器建好（controlSheet 赋值处）再应用。
-        panelVisibility = loadPanelVisibility()
-        controlAnchor = loadControlAnchor()
-        infoAnchor = loadInfoAnchor()
-
-        // 控制面板（COL-81）：连接详情 / 目标屏 / 键盘输入合起来是**一个浮动窗口**。
-        //
-        // 为什么不再贴底：固定贴底等于用画面高度换输入区（上一版一展开就把画面挤掉一条），
-        // 而远程操作里最常做的是「一边看画面一边敲键盘/切目标屏」。浮动之后可以拖到任意角落，
-        // 也能缩成一颗胶囊让位给画面；位置用归一化中心存，转屏/换分辨率/沉浸式都不用另存。
-        // 它是 stage 里的覆盖层，测量不改 stage，所以不参与视频区域尺寸与 letterbox 计算。
-        val panelWindow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#F0161B22"))
-            visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(dp(CONTROL_PANEL_WIDTH_DP), wrap).apply {
-                gravity = Gravity.TOP or Gravity.START
-            }
-            contentDescription = "控制面板（目标屏 / 连接详情）"
-        }
-        val sheetCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), 0, dp(12), dp(12))
-        }
-        // 表头常驻：收起成胶囊时，拖动 / 展开 / 关闭三件事必须都还够得着，
-        // 否则缩下去就再也放不大。
-        val panelHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(4), dp(8), 0)
-        }
-        panelHeader.addView(TextView(this).apply {
-            text = TOOLBAR_GRIP
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#C9D1D9"))
-            layoutParams = LinearLayout.LayoutParams(dp(TOOLBAR_GRIP_DP), dp(TOOLBAR_BUTTON_DP))
-            contentDescription = "控制面板拖动抓手"
-        })
-        panelHeader.addView(TextView(this).apply {
-            text = "目标屏 / 连接详情"
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(dp(6), 0, dp(6), 0)
-            layoutParams = LinearLayout.LayoutParams(0, wrap, 1f)
-        })
-        val foldButton = barButton(CONTROL_COLLAPSE_LABEL) { setControlCollapsed(!controlAnchor.collapsed) }
-        foldButton.contentDescription = "控制面板最小化 / 展开"
-        controlFoldButton = foldButton
-        panelHeader.addView(foldButton)
-        val closeButton = barButton("✕") { setControlPanelOpen(false) }
-        closeButton.contentDescription = "关闭控制面板"
-        panelHeader.addView(closeButton)
-        panelWindow.addView(panelHeader)
-
-        val sheetScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(matched, dp(CONTROL_PANEL_BODY_DP))
-        }
-        sheetScroll.addView(sheetCol, LinearLayout.LayoutParams(matched, wrap))
-        panelWindow.addView(sheetScroll)
-        controlBody = sheetScroll
-        // 读回来的收起态落到视图上：胶囊就是「表头在、内容不在」。
-        sheetScroll.visibility = if (controlAnchor.collapsed) View.GONE else View.VISIBLE
-        foldButton.text = if (controlAnchor.collapsed) CONTROL_EXPAND_LABEL else CONTROL_COLLAPSE_LABEL
-
-        // 诊断信息块（信令 / IP / 坐标 / 回包）：独立容器，因为它的开关与输入面板是两回事。
-        val infoBlock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        diagInfoBlock = infoBlock
-
-        sessionMeta = TextView(this).apply {
-            textSize = 11f
-            setTextColor(Color.parseColor("#8B949E"))
-        }
-        infoBlock.addView(sessionMeta)
-
-        coordReadout = TextView(this).apply {
-            text = "坐标：—  ·  状态：未捕获"
-            textSize = 11f
-            setTextColor(Color.parseColor("#58A6FF"))
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        infoBlock.addView(coordReadout)
-        sheetCol.addView(infoBlock)
-
-        // 目标屏选择器（多屏）：屏表 ≤1 时整行隐藏 —— 绝大多数用户是单屏，
-        // 不该为了一个用不到的功能多出两行控件。芯片横向滚动，避免窄屏换行。
-        val pickerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            visibility = View.GONE
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        pickerRow.addView(TextView(this).apply {
-            text = "目标屏"
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(0, 0, dp(8), 0)
-        })
-        val chipScroller = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-        }
-        val chipRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            // contentDescription 给的是一个**稳定标识**：自动化按它定位，不靠控件高度猜。
-            contentDescription = "目标屏选择器"
-        }
-        chipScroller.addView(chipRow, ViewGroup.LayoutParams(wrap, wrap))
-        pickerRow.addView(chipScroller, LinearLayout.LayoutParams(0, wrap, 1f))
-        displayRow = pickerRow
-        displayChipRow = chipRow
-        sheetCol.addView(pickerRow)
-
-        // 键盘输入与特殊键行**不在这里**：NYCD-126 起它们在常驻入口条里（[buildKeyboardDock]），
-        // 用户不展开这块面板也能直接打字。这块面板只剩「目标屏 / 连接详情」两件事。
-
-        controlSheet = panelWindow
-        installFloatingDrag(panelWindow, FloatingTarget.CONTROL_PANEL)
-        panelWindow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeControlPanel() }
-        panelWindow.setOnClickListener {
-            // 收起态下轻点整块 = 展开（与工具条胶囊同一条可访问性路径）。
-            if (controlAnchor.collapsed) setControlCollapsed(false)
-        }
-        // 容器就位后才应用开关：早一步调用的那次只会设到子块，外层容器的可见性会漏。
-        applyPanelVisibility(persist = false)
-        stage.addView(panelWindow)
-
-        // 信息面板：独立的一块浮动窗口（用户 2026-11-30 要求）。
-        // 为什么单独一块而不是加 tab：tab 只有一个能显示，而「一边打字一边看帧率」正是
-        // 排查卡顿时最常见的动作 —— 输入区与读数必须能同时开着、互不遮挡。
-        val infoWindow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#F0161B22"))
-            visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(dp(INFO_PANEL_WIDTH_DP), wrap).apply {
-                gravity = Gravity.TOP or Gravity.START
-            }
-            contentDescription = "信息面板（画面 / 链路 / 丢弃 / 目标屏）"
-        }
-        val infoHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(4), dp(8), 0)
-        }
-        infoHeader.addView(TextView(this).apply {
-            text = TOOLBAR_GRIP
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#C9D1D9"))
-            layoutParams = LinearLayout.LayoutParams(dp(TOOLBAR_GRIP_DP), dp(TOOLBAR_BUTTON_DP))
-            contentDescription = "信息面板拖动抓手"
-        })
-        infoHeader.addView(TextView(this).apply {
-            text = "信息"
-            textSize = 12f
-            setTextColor(Color.parseColor("#8B949E"))
-            setPadding(dp(6), 0, dp(6), 0)
-            layoutParams = LinearLayout.LayoutParams(0, wrap, 1f)
-        })
-        val infoClose = barButton("✕") { setInfoPanelOpen(false) }
-        infoClose.contentDescription = "关闭信息面板"
-        infoHeader.addView(infoClose)
-        infoWindow.addView(infoHeader)
-
-        infoText = TextView(this).apply {
-            textSize = 11f
-            setTextColor(Color.parseColor("#C9D1D9"))
-            setPadding(dp(12), dp(4), dp(12), dp(10))
-            // 逐行读数对齐；等宽字体让「fps / kbps / 丢弃」三行一眼扫得下来。
-            typeface = Typeface.MONOSPACE
-            text = SessionInfoText.compose(SessionInfoState(connected = false))
-        }
-        infoWindow.addView(infoText)
-        infoPanel = infoWindow
-        installFloatingDrag(infoWindow, FloatingTarget.INFO_PANEL)
-        infoWindow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeInfoPanel() }
-        infoWindow.post { placeInfoPanel() }
-        stage.addView(infoWindow)
-
-        // 常驻入口条（键盘输入 / 信息面板）：加在**所有浮动件之后**，所以它永远是浮在
-        // 工具条与各面板上面那一块 —— 「常驻入口」如果会被面板压住，就不叫常驻了。
-        // 它也**不跟着任何折叠态走**：工具条最小化、面板全关，这两枚入口都还在原位。
-        val fileWindow = buildFilePanel()
-        fileAnchor = loadFileAnchor()
-        installFloatingDrag(fileWindow, FloatingTarget.FILE_PANEL)
-        fileWindow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeFilePanel() }
-        fileWindow.post { placeFilePanel() }
-        stage.addView(fileWindow)
-
-        keyboardAnchor = loadKeyboardAnchor()
-        stage.addView(buildKeyboardDock())
 
         // 断线浮层压在最上层：铺满 stage 并吃掉触摸 —— 会话已经死了，再往关闭的 socket 写
         // 输入只会抛异常；它同时也是「画面为什么停住」的唯一解释。
         droppedOverlay = buildDroppedOverlay()
         stage.addView(droppedOverlay)
+
+        // 进场初始化：诊断开关（跨会话记住）、方向与指针模式的当前值、远端控制行的可用性。
+        // 全部走「从状态机推」这一条路，界面不自己攒第二份状态。
+        diagReadout = loadDiagReadout()
+        applyDiagReadout()
         refreshModeLabel()
+        refreshOrientationLabels()
+        applyRemoteControlUi()
+        updateDockStates()
         return stage
     }
 
@@ -3360,31 +2926,31 @@ class MainActivity : Activity() {
      * 各写一份布尔就会出现「面板说按住了、工具条说松开了」，而那正是用户最先看到的矛盾。
      */
     private fun refreshMouseButtons() {
-        if (::leftLatchButton.isInitialized) {
-            val visual = MouseButtons.toolbarVisual(MouseButtons.LEFT, mouseButtons.held)
-            leftLatchButton.text = visual.label
-            leftLatchButton.background = latchButtonBackground(visual.latched)
-            leftLatchButton.contentDescription =
-                if (visual.latched) "左键锁存中（点一下松开）" else "按住左键（点一下锁存）"
-        }
-        if (::middleLatchButton.isInitialized) {
-            val visual = MouseButtons.toolbarVisual(MouseButtons.MIDDLE, mouseButtons.held)
-            middleLatchButton.text = visual.label
-            middleLatchButton.background = latchButtonBackground(visual.latched)
-            middleLatchButton.contentDescription =
-                if (visual.latched) "中键锁存中（点一下松开）" else "按住中键（点一下锁存）"
-        }
+        val left = MouseButtons.toolbarVisual(MouseButtons.LEFT, mouseButtons.held)
+        val middle = MouseButtons.toolbarVisual(MouseButtons.MIDDLE, mouseButtons.held)
+        setDockRowValue(SessionDock.ROW_LATCH_LEFT, if (left.latched) "按着" else "松开")
+        setDockRowValue(SessionDock.ROW_LATCH_MIDDLE, if (middle.latched) "按着" else "松开")
+        setDockRowContentDescription(
+            SessionDock.ROW_LATCH_LEFT,
+            if (left.latched) "左键锁存中（点一下松开）" else "按住左键（点一下锁存）",
+        )
+        setDockRowContentDescription(
+            SessionDock.ROW_LATCH_MIDDLE,
+            if (middle.latched) "中键锁存中（点一下松开）" else "按住中键（点一下锁存）",
+        )
         // 面板上的亮灭与中缝指示只从同一个 held 投影出来（视图里没有第二份状态）。
         mousePanel?.renderLatched(mouseButtons.held)
         // 锁存状态同时喂给输入面：按住时在指尖画环，用户才看得见「现在滑动就是拖动」。
         inputPad?.latchedButton = mouseButtons.held
-        // 真机验收要的是「工具条与面板显示一致」的**现场**，而这只有刷新那一刻能取证：
-        // 两边的文案与亮灭都从同一个 held 推出来，日志里把它们并排摆着，读的人不必信代码。
+        // 底栏「鼠标」槽在锁存时点亮：用户不用打开面板就知道「现在还按着」。
+        setSlotActive(SessionDock.MOUSE, overlay.mouse || mouseButtons.held != null)
+        // 真机验收要的是「面板与底栏显示一致」的**现场**：两边都从同一个 held 推出来，
+        // 日志里并排摆着，读的人不必信代码。
         Log.i(
             "NYCDESK",
             "latch_state held=" + mouseButtons.held +
-                " toolbar_left=" + (if (::leftLatchButton.isInitialized) leftLatchButton.text else "-") +
-                " toolbar_middle=" + (if (::middleLatchButton.isInitialized) middleLatchButton.text else "-") +
+                " dock_left=" + (dockRowValues[SessionDock.ROW_LATCH_LEFT]?.text ?: "-") +
+                " dock_middle=" + (dockRowValues[SessionDock.ROW_LATCH_MIDDLE]?.text ?: "-") +
                 " panel_left_lit=" + MouseButtons.panelVisual(MouseButtons.LEFT, mouseButtons.held).latched +
                 " panel_middle_lit=" + MouseButtons.panelVisual(MouseButtons.MIDDLE, mouseButtons.held).latched +
                 " panel_right_lit=" + MouseButtons.panelVisual(MouseButtons.RIGHT, mouseButtons.held).latched +
@@ -3400,9 +2966,9 @@ class MainActivity : Activity() {
      */
     private fun latchButtonBackground(latched: Boolean): Drawable {
         val solid = GradientDrawable().apply {
-            cornerRadius = dp(8).toFloat()
-            setColor(Color.parseColor(if (latched) "#CC2F81F7" else "#14FFFFFF"))
-            if (latched) setStroke(dp(1), Color.parseColor("#7DC4FF"))
+            cornerRadius = dp(UiPalette.RADIUS_TILE_DP).toFloat()
+            setColor(if (latched) MousePanelPalette.LATCH_ARGB else UiPalette.TILE_ARGB)
+            if (latched) setStroke(dp(UiPalette.STROKE_DP), MousePanelPalette.LATCH_EDGE_ARGB)
         }
         return StateListDrawable().apply {
             if (!latched) {
@@ -3515,12 +3081,17 @@ class MainActivity : Activity() {
     }
 
     private fun refreshModeLabel() {
-        val button = modeToggle ?: return
         val absolute = inputMode == PointerMotionPlanner.Mode.Absolute
-        button.text = if (absolute) MODE_ABSOLUTE_LABEL else MODE_RELATIVE_LABEL
-        // contentDescription 是稳定可读标识，E2E 断言模式状态时不依赖按钮文案
-        // （沿用改造前的 mode:direct / mode:touchpad 词表，脚本不用跟着改）。
-        button.contentDescription = if (absolute) "mode:direct" else "mode:touchpad"
+        val label = if (absolute) MODE_ABSOLUTE_LABEL else MODE_RELATIVE_LABEL
+        setDockRowValue(SessionDock.ROW_MODE, label)
+        // 稳定可读标识留在描述末尾（沿用改造前的 mode:direct / mode:touchpad 词表）：
+        // E2E 断言模式状态时不依赖文案，脚本不用跟着改。
+        setDockRowContentDescription(
+            SessionDock.ROW_MODE,
+            "指针模式：当前" + label + "，点一下切换到" +
+                (if (absolute) MODE_RELATIVE_LABEL else MODE_ABSOLUTE_LABEL) +
+                "（mode:" + (if (absolute) "direct" else "touchpad") + "）",
+        )
     }
 
     /**
@@ -3771,8 +3342,8 @@ class MainActivity : Activity() {
                 planner.reset()
                 refreshGeometry()
             },
-            { if (::toolbar.isInitialized) toolbar else null },
-            { if (::zoomChip.isInitialized) zoomChip else null },
+            { dock },
+            { null },
             panelProvider = { mousePanel },
             zoomProvider = { value ->
                 when (value.lowercase(Locale.US)) {
@@ -3836,47 +3407,24 @@ class MainActivity : Activity() {
         /// 橡皮筋每帧回收比例（9 帧 ≈ 150ms 收干净）。
         const val OVERSCROLL_SETTLE_STEP = 0.35
 
-        /// 交互模式（"MOUSE" / "NAVIGATE"）。
-        /** COL-80：两块面板各自的开关状态（跨会话记住）。 */
-        const val KEY_DIAG_PANEL = "panel_diag_visible"
-        const val KEY_INPUT_PANEL = "panel_input_visible"
+        /** 诊断读数（顶上调试条 + 详情里的连接详情块）的开关，跨会话记住。 */
+        const val KEY_DIAG_READOUT = "diag_readout"
 
-        /** COL-81：浮动控制面板的位置 + 收起态（跨会话记住）。 */
-        const val KEY_CONTROL_ANCHOR = "control_panel_anchor"
-
-        /** 信息面板的位置（跨会话记住）。 */
-        const val KEY_INFO_ANCHOR = "info_panel_anchor"
-
-        /** 常驻入口条（键盘输入 / 信息）的位置（跨会话记住；收起态不记，每次进会话都收起）。 */
-        const val KEY_KEYBOARD_DOCK_ANCHOR = "keyboard_dock_anchor"
-
-        // 信息面板默认落在**左上**（x=0.24、y=0.30）：右下是工具条、右上是控制面板，
-        // 三块浮动件一进会话不会叠在一起。默认关：用户不打开就不占画面。
-        /** 文件面板：默认落在左下方 —— 四块浮动件（信息/控制/鼠标/工具条）与键盘入口都在别处。 */
-        const val KEY_FILE_PANEL_ANCHOR = "file_panel_anchor"
-        const val FILE_DEFAULT_X = 0.20
-        const val FILE_DEFAULT_Y = 0.72
-        const val FILE_PANEL_WIDTH_DP = 280
+        /**
+         * 四块面板想要的**内容高度**（dp）。真实高度还要被 `SessionDockLayout.sheet` 夹一次：
+         * 竖屏最多占画面 55%、横屏最多占可用宽度的 90% —— 抽屉打开时画面还得看得见。
+         */
+        const val MORE_SHEET_HEIGHT_DP = 420
+        const val DETAIL_SHEET_HEIGHT_DP = 380
+        const val FILE_SHEET_HEIGHT_DP = 340
+        const val KEYBOARD_SHEET_HEIGHT_DP = 176
 
         /** SAF 选文件的活动结果码（只在本 Activity 内用，取一个不会与系统请求撞的值）。 */
         const val REQ_PICK_FILE = 0x4A21
 
-        const val INFO_DEFAULT_X = 0.24
-        const val INFO_DEFAULT_Y = 0.30
-        const val INFO_PANEL_WIDTH_DP = 260
-        const val INFO_TOGGLE_LABEL = "信息"
         // 1 秒一次：读数要「现在」的值，比这更快只是在刷屏（没有帧时也不会更新，因为
         // 帧率本来就来自帧）。
         const val INFO_REFRESH_MS = 1000L
-
-        // 默认落在**右上方**（x=0.78、y=0.30）：避开画面中心（远程操作最常看的地方），
-        // 也避开工具条与鼠标面板的默认位置，三块浮动件一进会话不会叠在一起。
-        const val CONTROL_DEFAULT_X = 0.78
-        const val CONTROL_DEFAULT_Y = 0.30
-        const val CONTROL_PANEL_WIDTH_DP = 300
-        const val CONTROL_PANEL_BODY_DP = 300
-        const val CONTROL_COLLAPSE_LABEL = "最小化"
-        const val CONTROL_EXPAND_LABEL = "展开"
 
 
         /// 保存的服务器列表 + 上次选中的那台（JSON；[ServerBook] 是格式的唯一权威）。
@@ -3896,52 +3444,20 @@ class MainActivity : Activity() {
         /// 滚轮灵敏度（Float，0.5–3.0）。
         const val KEY_WHEEL_SENSITIVITY = "wheel_sensitivity"
 
+        /// 特殊键一行几颗：十个挤一行时每颗只有 33dp，手指点不准（48dp 是下限）。
+        const val KEY_PER_ROW = 5
+
         /// 灵敏度滑杆每一单位对应几档（0.05 一档：0.5–3.0 是 50 档，手指够分）。
         const val SENSITIVITY_STEPS_PER_UNIT = 20f
-
-        /// 主条与「更多」的文案。
-        const val MORE_COLLAPSED_LABEL = "更多"
-        const val MORE_EXPANDED_LABEL = "收起"
-        const val ZOOM_FIT_LABEL = "适应"
-        const val ZOOM_ACTUAL_LABEL = "100%"
 
         /// 缩放按钮每一档的倍数（＋ / −）。
         const val ZOOM_STEP_FACTOR = 1.25
 
-        /// 手势诊断开关的两种文案（按钮本身就当状态指示用）。
-        const val DIAG_ON_LABEL = "诊断：开"
-        const val DIAG_OFF_LABEL = "诊断：关"
-
-        /// 工具条与画面边缘的留白：贴边不等于压边，深色背景上留一点才看得出是浮起来的。
-        const val TOOLBAR_MARGIN_DP = 6
-
-        /// 工具条按钮高度（与改造前的 36dp 一致，避免手感变化）。
-        const val TOOLBAR_BUTTON_DP = 36
-
-        /// 展开态抓手宽度（高度与按钮同高）。
-        const val TOOLBAR_GRIP_DP = 22
-
-        /// 收起态胶囊的高度：比 44dp 小一号（用户要的是「不挡画面」），宽度由文字决定。
-        const val TOOLBAR_PILL_HEIGHT_DP = 30
-
-        /// 收起态胶囊上写什么。写清楚比画个图标省事，也不会被用户读成「哪些别的意思」。
-        const val TOOLBAR_EXPAND = "展开"
-
         /// 松手时离边缘多近才吸边（dp）：只有「真的到边了」才吸，其余按放手的位置停。
         const val TOOLBAR_SNAP_DP = 8
 
-        /// 抓手上的图形。用「≡」而不是图标：零资源依赖，深浅色下都看得清。
-        const val TOOLBAR_GRIP = "≡"
-
-        /// 拖动判定阈值：小于它算轻点（抓手用来收起/展开）。
-        const val TOOLBAR_DRAG_SLOP_DP = 8
-        const val LATCH_IDLE_LABEL = "按住左键"
-        const val MIDDLE_LATCH_IDLE_LABEL = "按住中键"
-
-        /// 浮动鼠标面板在工具条上的开关键文案。
-        /// 面板本身没有标题行（形状与高亮已经说明它是什么），尺寸全在 [MousePanelLayout] 里。
-        const val MOUSE_PANEL_LABEL = "鼠标面板"
-        const val MOUSE_PANEL_OPEN_LABEL = "收起面板"
+        /// 鼠标面板的拖动判定阈值：小于它算轻点（轻点交给面板自己的热区）。
+        const val DRAG_SLOP_DP = 8
 
         /// 鼠标面板的位置与展开态（与工具条同一套归一化格式）。
         const val KEY_MOUSE_PANEL_ANCHOR = "mouse_panel_anchor"
@@ -4028,10 +3544,16 @@ class MainActivity : Activity() {
     }
 
     /** 锁存可视化：锁存 → 高亮底色，未锁存 → 常态底色。 */
+    /** 锁存可视化：锁存 → 强调色填充，未锁存 → 凹槽底（与输入框同色，一眼看得出谁按着）。 */
     private fun refreshModifierButtons() {
         for ((spec, button) in modifierButtons) {
             val locked = modifierState.isLocked(spec.scanCode)
-            button.background = roundedBox(Color.parseColor(if (locked) "#2F81F7" else "#21262D"))
+            button.background = roundedBox(
+                if (locked) MousePanelPalette.LATCH_ARGB else UiPalette.SINK_ARGB,
+            )
+            button.setTextColor(
+                if (locked) MousePanelPalette.LATCH_INK_ARGB else UiPalette.INK_ARGB,
+            )
         }
     }
 
@@ -5222,13 +4744,13 @@ class MainActivity : Activity() {
         override fun run() {
             edgePanScheduled = false
             if ((inputPad?.activePointers ?: 0) != 1) {
-                if (gestureDiag) Log.i("NYCDESK", "edge_pan_stop why=not_single pan=" + fmtPan())
+                if (diagReadout.on) Log.i("NYCDESK", "edge_pan_stop why=not_single pan=" + fmtPan())
                 edgePanLastMs = 0L
                 return
             }
             edgePanPush = edgePushAt(lastTrackX, lastTrackY)
             if (!edgePanPush.active) {
-                if (gestureDiag) Log.i("NYCDESK", "edge_pan_stop why=push_zero pan=" + fmtPan())
+                if (diagReadout.on) Log.i("NYCDESK", "edge_pan_stop why=push_zero pan=" + fmtPan())
                 edgePanLastMs = 0L
                 return
             }
@@ -5240,7 +4762,7 @@ class MainActivity : Activity() {
                 stage.width.toDouble(), stage.height.toDouble(),
                 dx.toDouble(), dy.toDouble(),
             )
-            if (gestureDiag) logEdgePan(dx, dy, moved)
+            if (diagReadout.on) logEdgePan(dx, dy, moved)
             if (!moved) {
                 // 到边了：夹取自己说这一帧一像素都挪不动。**不注销** —— 指尖位置一变，
                 // onTrack 会重新排帧，用户不必抬手重来。
@@ -5370,6 +4892,30 @@ class MainActivity : Activity() {
     private fun toggleOrientationLock() = applyOrientation(orientationState.toggleLock())
 
     /**
+     * 方向的两行读数（抽屉里「旋转方向」与「锁定方向」）。
+     *
+     * 为什么要在这里刷：`onConfigurationChanged` 只在**真的转了**的时候来；用户点了而系统
+     * 因故没转（例如已经在这一极），读数也必须立刻反映他按到了什么。
+     */
+    private fun refreshOrientationLabels() {
+        setDockRowValue(SessionDock.ROW_ROTATE, orientationState.rotateLabel)
+        setDockRowContentDescription(
+            SessionDock.ROW_ROTATE,
+            "旋转屏幕方向（自动 → 横屏 → 竖屏 循环，当前 " +
+                orientationState.choice.label + "）",
+        )
+        setDockRowValue(SessionDock.ROW_LOCK, orientationState.lockLabel(currentDirection()))
+        setDockRowContentDescription(
+            SessionDock.ROW_LOCK,
+            if (orientationState.locked) {
+                "当前方向已锁定，点一下解锁（回到 " + orientationState.choice.label + "）"
+            } else {
+                "锁定当前屏幕方向"
+            },
+        )
+    }
+
+    /**
      * 落定方向偏好：按钮文案、落盘、把期望方向交给系统。
      *
      * 为什么文案要在这里刷：`onConfigurationChanged` 只在**真的转了**的时候来；
@@ -5377,17 +4923,7 @@ class MainActivity : Activity() {
      */
     private fun applyOrientation(state: OrientationState) {
         orientationState = state
-        if (::rotateButton.isInitialized) {
-            rotateButton.text = state.rotateLabel
-            rotateButton.contentDescription =
-                "旋转屏幕方向（自动 → 横屏 → 竖屏 循环，当前 ${state.choice.label}）"
-            lockOrientationButton.text = state.lockLabel(currentDirection())
-            lockOrientationButton.contentDescription = if (state.locked) {
-                "当前方向已锁定，点一下解锁（回到 ${state.choice.label}）"
-            } else {
-                "锁定当前屏幕方向"
-            }
-        }
+        refreshOrientationLabels()
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
             .putString(KEY_ORIENTATION, state.encode())
             .apply()
@@ -5428,14 +4964,7 @@ class MainActivity : Activity() {
     }
 
     /** 「更多」面板展开/收起；展开后要重摆工具条（它变高了，贴底时会跑出屏幕）。 */
-    private fun toggleMorePanel() {
-        val panel = morePanel ?: return
-        val show = panel.visibility != View.VISIBLE
-        panel.visibility = if (show) View.VISIBLE else View.GONE
-        moreToggle?.text = if (show) MORE_EXPANDED_LABEL else MORE_COLLAPSED_LABEL
-        toolbar.post { placeToolbar() }
-        Log.i("NYCDESK", "toolbar_more=$show")
-    }
+
 
     /** 「100%」：1 远端像素对 1 设备像素（不是 1.0x 的 contain 比例）。 */
     private fun zoomToActualSize() {
@@ -5492,14 +5021,9 @@ class MainActivity : Activity() {
             Locale.US, "画面 %s · 缩放 %.1fx%s · %s", size, viewport.scale,
             if (viewport.isPanned) " · 已偏移" else "", lastAckText,
         )
-        if (::zoomChip.isInitialized) {
-            // 常驻显示倍数：.2f 才看得见 1.00x 与 1.40x 的差别（.1f 会把 1.004 显示成 1.0x，
-            // 而那种「看不见的放大」正是 2026-11-28 双指拖不动事件的放大器）。
-            zoomChip.text = String.format(Locale.US, "%.2fx", viewport.scale)
-            zoomChip.alpha = if (viewport.isPanned) 1f else 0.72f
-            zoomChip.contentDescription =
-                String.format(Locale.US, "当前缩放 %.2fx（点一下回到 1x 并居中）", viewport.scale)
-        }
+        // 倍率读数落在底栏「画面」槽上：.2f 才看得见 1.00x 与 1.40x 的差别（.1f 会把 1.004
+        // 显示成 1.0x，而那种「看不见的放大」正是 2026-11-28 双指拖不动事件的放大器）。
+        updateDockStates()
         // 双指拖动走哪条路由只由一条派生：**放大到有得挪了吗**。每帧重算，
         // 因为用户在双击缩放的同一瞬间也可能正在双指拖动。
         inputPad?.panMode = viewport.isPannable
@@ -5841,18 +5365,15 @@ class MainActivity : Activity() {
                 notice.visibility = View.VISIBLE
             }
         }
-        lockScreenButton?.let { button ->
-            button.text = snapshot.lockLabel
-            button.isEnabled = !snapshot.lockRequested && !snapshot.lockBusy
-            // 工具条按钮是自绘的 TextView，没有 disabled 态：不压透明度的话「按不动」
-            // 和「按了没反应」在用户眼里是同一件事。
-            button.alpha = if (button.isEnabled) 1f else 0.45f
-        }
-        privacyScreenButton?.let { button ->
-            button.text = snapshot.privacyLabel
-            button.isEnabled = !snapshot.privacyBusy
-            button.alpha = if (button.isEnabled) 1f else 0.45f
-        }
+        setDockRowValue(SessionDock.ROW_LOCK_SCREEN, snapshot.lockLabel)
+        // 抽屉里的行是自绘的，没有 disabled 态：不压透明度的话「按不动」和「按了没反应」
+        // 在用户眼里是同一件事。
+        setDockRowEnabled(
+            SessionDock.ROW_LOCK_SCREEN,
+            !snapshot.lockRequested && !snapshot.lockBusy,
+        )
+        setDockRowValue(SessionDock.ROW_PRIVACY, snapshot.privacyLabel)
+        setDockRowEnabled(SessionDock.ROW_PRIVACY, !snapshot.privacyBusy)
         applyUnlockUi()
     }
 
@@ -5864,23 +5385,14 @@ class MainActivity : Activity() {
      * 比没有按钮更让人以为软件坏了。
      */
     private fun applyUnlockUi() {
-        unlockButton?.let { button ->
-            val allowed = remoteUnlock.canAttempt
-            button.text = if (remoteUnlock.attemptsLeft < remoteUnlock.maxAttempts &&
-                remoteUnlock.peerLocked == true
-            ) {
-                "解锁（剩 ${remoteUnlock.attemptsLeft} 次）"
-            } else {
-                "解锁"
-            }
-            button.isEnabled = allowed
-            button.alpha = if (allowed) 1f else 0.45f
-        }
-        unlockServiceButton?.let { button ->
-            button.text = remoteUnlock.serviceLabel()
-            button.isEnabled = !remoteUnlock.serviceBusy
-            button.alpha = if (button.isEnabled) 1f else 0.45f
-        }
+        val remaining = remoteUnlock.maxAttempts - remoteUnlock.attemptsLeft
+        setDockRowValue(
+            SessionDock.ROW_UNLOCK,
+            if (remaining > 0 && remoteUnlock.peerLocked == true) "剩 " + remoteUnlock.attemptsLeft + " 次" else "",
+        )
+        setDockRowEnabled(SessionDock.ROW_UNLOCK, remoteUnlock.canAttempt)
+        setDockRowValue(SessionDock.ROW_UNLOCK_SERVICE, remoteUnlock.serviceLabel())
+        setDockRowEnabled(SessionDock.ROW_UNLOCK_SERVICE, !remoteUnlock.serviceBusy)
     }
 
     private fun onEchoReceived(text: String) {
@@ -5954,7 +5466,7 @@ class MainActivity : Activity() {
         stopInfoTicker()
         infoRate.reset()
         peerDeviceId = null
-        setInfoPanelOpen(false)
+        applyOverlay(SessionOverlay.NONE, "leave_session")
         // 断开会话就清掉几何：下一个被控端的分辨率与本次无关，留着旧比例会先摆错一帧。
         remoteVideoSize = null
         // 屏表同理：下一个被控端可能有完全不同的屏，留着旧的会让芯片指向不存在的屏。
@@ -6137,11 +5649,8 @@ class MainActivity : Activity() {
         sessionPane.postDelayed({ if (connected) applyImmersive(true) }, 300)
         planner.reset()
         refreshGeometry()
-        // 第一次进会话时工具条与入口条可能都还没测量过（会话层之前是 GONE）：布局落定后补一次摆位。
-        sessionPane.post {
-            placeToolbar()
-            placeKeyboardDock()
-        }
+        // 第一次进会话时底栏与面板可能都还没测量过（会话层之前是 GONE）：布局落定后补一次摆位。
+        sessionPane.post { placeSheet() }
     }
 
     private fun exitSessionUi() {
@@ -6151,17 +5660,9 @@ class MainActivity : Activity() {
         headerBar.visibility = View.VISIBLE
         tabBar.visibility = View.VISIBLE
         applyImmersive(false)
-        // 面板的**显示**不能带到下一次会话（键盘还挂着、面板还开着，用户不知道该从哪下手），
-        // 但开关的**状态**要留着（COL-80：跨会话记住）。所以这里只隐藏容器，不改 panelVisibility ——
-        // 下一次进会话 applyPanelVisibility 会按记住的值重新摆一次。
-        if (::controlSheet.isInitialized) {
-            controlSheet.visibility = View.GONE
-        }
-        // 常驻入口条回到收起态：会话结束时不该留着一个展开着、已经没有焦点的输入区
-        // （「看得见但点不动」正是这次要消掉的那一态）。位置仍然记住。
-        keyboardAnchor = keyboardAnchor.withCollapsed(true)
-        keyboardBody?.visibility = View.GONE
-        keyboardToggle?.text = KeyboardDockLayout.OPEN_LABEL
+        // 面板一律收起：会话结束了还开着输入区或详情，用户不知道该从哪下手。
+        // 诊断读数与鼠标面板的位置仍然记住（它们跨会话有意义）。
+        applyOverlay(SessionOverlay.NONE, "exit_session")
     }
 
     /**
@@ -6238,16 +5739,14 @@ class MainActivity : Activity() {
         // 黑边、输入面的归一化基准、相对位移增益全都要跟着变。
         planner.reset()
         refreshGeometry()
-        // 锁定态下按钮写的是「锁定·横/竖」，转屏之后那一极也变了。
-        if (::lockOrientationButton.isInitialized) {
-            lockOrientationButton.text = orientationState.lockLabel(currentDirection())
-        }
+        // 锁定态下那一行写的是「锁定·横/竖」，转屏之后那一极也变了。
+        refreshOrientationLabels()
         // 回调里读到的宽高可能还是旧值（布局在下一帧才落定），再补一次。
         sessionPane.post {
             refreshGeometry()
-            placeToolbar()
-            // 入口条与面板一样是归一化锚点：转屏后按新行程重新夹一次。
-            placeKeyboardDock()
+            // 底栏在横竖屏之间换边（竖屏贴底 / 横屏贴右）：这一下会把槽位重排一次。
+            placeSheet()
+            placeMousePanel()
         }
     }
 

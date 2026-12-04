@@ -64,6 +64,10 @@ object FileTransferText {
     }
 
     /** 常驻入口按钮上的字：无传输就是「📁 文件」，有传输时带数量 —— 入口本身就是状态。 */
+    /**
+     * 底栏「文件」槽下面的小字。**不带 emoji**：图标由 vector drawable 画（NYCD-142），
+     * 文案里再塞一个 📁 就是同一个意思画两遍，而且 emoji 在不同 ROM 上形状/宽度都不一样。
+     */
     fun entryLabel(activeCount: Int): String =
         if (activeCount <= 0) ENTRY_LABEL else "$ENTRY_LABEL · $activeCount"
 
@@ -93,5 +97,5 @@ object FileTransferText {
     }
 
     /** 常驻入口的固定文案（图标 + 中文：不写只画图标，某些字体的 fallback 里没有那个码位）。 */
-    const val ENTRY_LABEL = "📁 文件"
+    const val ENTRY_LABEL = "文件"
 }

@@ -21,8 +21,13 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|navigation|uiMode">
-            <!-- configChanges 是刚需：不声明的话转屏会重建 Activity，P2P 会话、解码器、
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|navigation|uiMode"
+            android:windowSoftInputMode="adjustResize">
+            <!-- windowSoftInputMode=adjustResize 是底栏布局的前提：输入法弹出时 stage 会变矮，
+                 底栏与输入区因此被顶到键盘之上。不声明的话系统可能选 adjustPan，
+                 整块画面被推走、底栏跑到看不见的地方。
+
+                 configChanges 是刚需：不声明的话转屏会重建 Activity，P2P 会话、解码器、
                  手势状态会一起丢掉 —— 用户看到的是「一横屏就断线」。
                  声明之后由 MainActivity.onConfigurationChanged 自己重算几何。 -->
             <intent-filter>
