@@ -35,13 +35,13 @@
 
 ## 2. 复制检测（阈值 ≤ 3%）
 
-重复 token：15165 / 1048400，重复率 **1.45%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 15726 / 余量 561，input_digest `d34b4127f490`。
+重复 token：15251 / 1049276，重复率 **1.45%** → PASS；报告重复块 10 个（详见 `runall.py` 的 dup 行）。cap 15739 / 余量 488，input_digest `83a0c3c22f70`。
 
-诊断口径（额外纳入 Python 工具链）：21155 / 1140463 token，**1.85%**。
+诊断口径（额外纳入 Python 工具链）：21241 / 1141339 token，**1.86%**。
 Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在任务书 §1 A5 列出的门禁语言（C++/Dart/Go/Kotlin）内，故不参与 3% 判定；这里列出是为了可复现、可追踪。
 **降重记录（门禁口径 = C++/Dart/Go/Kotlin 产品代码）**
 
-- Stage A：抽出 `tools/ci/gatelib.py`（rules/参数/输出骨架）、`model.py` 的三语言类型映射与 `banner_lines`、媒体包头读写表驱动化；工具链（Python）重复率由 15.98% 降至当前 1.85%。
+- Stage A：抽出 `tools/ci/gatelib.py`（rules/参数/输出骨架）、`model.py` 的三语言类型映射与 `banner_lines`、媒体包头读写表驱动化；工具链（Python）重复率由 15.98% 降至当前 1.86%。
 - Stage B（本阶段门禁从「扫不到文件」变成「扫 45 个文件」后暴露的真实重复，全部按消除重复处理、没有放宽阈值）：
   1. `cmd/signaling-{windows,linux}/main.go` 逐行同构（184 token）→ flag 与生命周期收进 `internal/app/launch.go` 的 `Main`，两个入口各剩 10 行；
   2. `internal/app` 集成测试与 `test/e2e` 各自抄了一份「起服务/连接/收发/解析」夹具（354 token）→ 抽出 `test/harness`（单文件、只被 _test.go 引用）；
@@ -54,7 +54,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
      三处「关闭幂等」→ `assertCloseIsIdempotent`、四处「协议错误 + 文案」→ `assertBadFrameMentions`、两处「跳握手 + 读帧」→ `readClientFrame`、两处 126/127 扩展长度 → `decodeTestFrameLength`（测试侧独立实现）、两处半关闭断言 → `assertServerClosedAfterHalfClose`、三处配对码失效 → `assertPairCodeInvalid`、生产侧帧组装 → `ws_frame.go`（`appendFrame`/`frameWriter`）。
   净效果：重复率由修复前的 1.83% 降到 **1.45%**（没有排除文件、没有调阈值）。
 
-剩余重复（约 1.4%）的主体是 `ws.go` ↔ `ws_client.go` 的**镜像**代码（`readFrame` / `ReadMessage`：掩码校验方向相反、错误文案不同）。硬合成一份只会引入一个「角色开关」，比两份 20 行更难读，也更容易在 F2 的校验位置上出错，故保留并在代码注释里写明理由；其余是 Go 测试的断言样板（`if err := ...; !errors.Is(...) { t.Fatalf(...) }`），再抽 helper 会把期望值与上下文藏进参数。
+剩余重复（约 1.5%）的主体是 `ws.go` ↔ `ws_client.go` 的**镜像**代码（`readFrame` / `ReadMessage`：掩码校验方向相反、错误文案不同）。硬合成一份只会引入一个「角色开关」，比两份 20 行更难读，也更容易在 F2 的校验位置上出错，故保留并在代码注释里写明理由；其余是 Go 测试的断言样板（`if err := ...; !errors.Is(...) { t.Fatalf(...) }`），再抽 helper 会把期望值与上下文藏进参数。
 
 > 生成物（`*_gen.*`、`protocol/gen/**`）与违规夹具（`tests/fixtures/**`）按 `rules.toml` 排除：
 > 协议只有一份源，生成物重复不构成「抄两份」；夹具是故意重复，用于门禁自测。
@@ -85,7 +85,7 @@ Python 工具链（`protocol/codegen`、`tools/ci`）是构建期工具，不在
 |---|---|---|---|
 | 复用率 | 69.2% | ≥ 60% | PASS |
 | 重复率（门禁口径） | 1.45% | ≤ 3% | PASS |
-| 重复率（含 Python 工具链，诊断） | 1.85% | — | 观测项 |
+| 重复率（含 Python 工具链，诊断） | 1.86% | — | 观测项 |
 | 平台目录 LOC | 29596 | ≤ 15000 | PASS |
 
 ## 5. QA 缺陷修复（F1–F11）对本报告指标的影响
