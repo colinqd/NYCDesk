@@ -133,7 +133,8 @@ cd apps/android && ./gradlew --init-script <build-dir.init.gradle.kts> :app:test
 ### 门禁与其它
 
 - `python tools/ci/runall.py`：**10/10 PASS**。
-  dup **15973 / 1084740 = 1.4725%**，cap 16271，**headroom 298**，blocks 10，input_digest `4475162ccc5e`，
+  dup **15973 / 1084738 = 1.4725%**，cap 16271，**headroom 298**，blocks 10，input_digest `44854b5b36c6`
+  （在最终树 `c9c849d8` 上实测），
   `ratchet[stale]`（与基线不可比：代码变了；按红线**没有**刷新 `dup_baseline.json`）。
 - `python tools/ci/runall.py --selftest`：**44/44**。
 - `python protocol/codegen/gen.py --check`：12 file(s) up to date（schema_rev 22，49 消息，31 错误）。
