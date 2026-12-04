@@ -28,6 +28,7 @@
 #include "nycdesk/media/frame_change.hpp"
 #include "nycdesk/media/region_filter.hpp"
 #include "nycdesk/media/text_mask.hpp"
+#include "nycdesk/media/tick_span.hpp"
 #include "nycdesk/media/viewport_crop.hpp"
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
@@ -1132,6 +1133,65 @@ Status RunHost(const HostConfig& config) {
     return true;
   };
 
+  // 采集调用**超时**的处置（NYCD-134）：换下一档后端，而不是在同一级重试。
+  //
+  // 为什么不能像别的硬错误那样只 reinit 同一级：超时的阻塞点固定在那一级的调用实现里
+  // （WGC 的帧池与 GPU 读回、GDI 的 BitBlt 都可能在驱动里无限等），同一级重建只会再撞一次，
+  // 而每撞一次的代价是整个会话循环停住 —— 用户看到的就是「卡住几秒」。
+  // 降一档的代价是画面质量/CPU（GDI 走 CPU 复制），换回来的是「不再整进程停顿」。
+  const auto fallback_capture = [&](const char* reason) {
+    if (capture == nullptr) {
+      return false;
+    }
+    const CaptureLevel from_level = capture->level();
+    const char* from = CaptureLevelLabel(from_level);
+    if (config.capture_forced || config.capture_ladder.empty()) {
+      // `--capture X` 是用户的显式选择：**不许**偷偷换成别的后端（那会把「我要看 WGC 的
+      // 问题」变成「看到的是 GDI」）。如实说没有下一档，交给同一级的退避重建。
+      std::printf("capture_fallback from=%s reason=%s to=none forced=1\n", from, reason);
+      std::fflush(stdout);
+      return false;
+    }
+    const std::vector<CaptureLevel>& ladder = config.capture_ladder;
+    std::size_t from_index = 0;
+    bool found = false;
+    for (std::size_t i = 0; i < ladder.size(); ++i) {
+      if (ladder[i] == from_level) {
+        from_index = i;
+        found = true;
+        break;
+      }
+    }
+    const std::size_t first_candidate = found ? from_index + 1 : 0;
+    if (first_candidate >= ladder.size()) {
+      // 已经在阶梯的最后一档：没有下一档可降。这里**不打印** to=none —— 每拍都打一行
+      // "没有下一档"会把日志灌满，而 `capture_fault ... level=<最后一档>` 已经把这件事说清楚了。
+      return false;
+    }
+    media::CaptureRequest request;
+    request.display_id = capture_display_id;
+    request.max_fps = config.video_fps;
+    for (std::size_t i = first_candidate; i < ladder.size(); ++i) {
+      request.preferred = ladder[i];
+      if (!IsOk(capture->Init(request))) {
+        continue;
+      }
+      ++capture_recoveries;
+      capture_degraded = true;
+      std::printf("capture_fallback from=%s reason=%s to=%s\n", from, reason,
+                  CaptureLevelLabel(ladder[i]));
+      std::fflush(stdout);
+      // 换后端期间丢掉的帧让对端的参考帧断了：补一颗 IDR，否则画面要等下一个 GOP。
+      if (video_encoder.encoder != nullptr && IsOk(video_encoder.encoder->RequestKeyframe())) {
+        forced_keyframe_pending = true;
+      }
+      return true;
+    }
+    std::printf("capture_fallback from=%s reason=%s to=none\n", from, reason);
+    std::fflush(stdout);
+    return false;
+  };
+
   // 显示器几何变了没：每秒最多问一次 EnumerateDisplays，连续两次不符才算数。
   //
   // 为什么必须主动比对：分辨率/DPI 变了之后 GDI 的 DIB 表面不会自己重生，BitBlt 仍然
@@ -1614,6 +1674,13 @@ Status RunHost(const HostConfig& config) {
           std::printf("capture_fault reason=%s level=%s\n", StatusName(acquired),
                       capture != nullptr ? CaptureLevelLabel(capture->level()) : "none");
           std::fflush(stdout);
+          if (acquired == Status::Busy) {
+            // 采集调用**超时**（后端把无限等待改成了有界等待，见 StagingReader::CopyOut）：
+            // 这不是"这一拍没帧"，是那一级后端卡住了。降档，不在同一级重试 —— 理由见
+            // fallback_capture 的注释。只在**进入**故障的这一拍降一次：每帧都试一遍只会
+            // 把日志灌满，而"已经降到最后一档还卡"这件事由上面的 capture_fault 说清楚了。
+            (void)fallback_capture("acquire_timeout");
+          }
         }
         if (capture_backoff.NoteFault()) {
           reinit_capture(StatusName(acquired));
@@ -3175,7 +3242,37 @@ Status RunHost(const HostConfig& config) {
   if (config.allow_camera) {
     announce_camera_list();
   }
+  // 单拍时长（NYCD-134）：量的是**一整轮会话循环** —— 读 socket、采集、编码、发送全都在一轮里。
+  //
+  // 为什么要重开一只表：宿主此前唯一的慢拍证据 `host_slow_tick` 的计时区间只有
+  // `session.Pump()`，而**所有采集调用都在紧随其后的 `pump_video()` 里**。于是 NYCD-132
+  // 实测到的「整个进程停 7–9 秒」在日志里无家可归，只能从 `level=wgc` 这个后端名去猜；
+  // 猜错的方向（"WGC 卡住了主循环"）被写进了报告，而那条路上一个计时点都没有。
+  media::TickSpanWindow loop_span;
+  media::TickSpanBudget loop_span_budget{};
+  std::uint64_t loop_span_window_us = clock.NowUs();
+  // RAII 而不是在循环末尾累加：这一轮里有好几个 `return` 出口（父进程退出、Bye、通道关闭），
+  // 手写累加必然漏一条，而漏的那条恰好是"会话被某一跳堵住"最可能走的那条。
+  struct LoopSpanMark {
+    SteadyClock& clock_ref;
+    media::TickSpanWindow& window;
+    const std::uint64_t begin_us;
+    std::uint64_t pump_us{0};
+    ~LoopSpanMark() {
+      const std::uint64_t dur_us = clock_ref.NowUs() - begin_us;
+      if (dur_us >= 100000ull) {
+        // `pump_us` 与 `dur_us` 一起打，是为了把「读/写 socket 堵住」与「采集/编码堵住」
+        // 当场分开：这两个数相差一个大数时，问题不在同一层。
+        std::printf("host_slow_loop dur_us=%llu pump_us=%llu\n",
+                    static_cast<unsigned long long>(dur_us),
+                    static_cast<unsigned long long>(pump_us));
+        std::fflush(stdout);
+      }
+      window.Add(dur_us);
+    }
+  };
   while (config.max_messages == 0 || handled < config.max_messages) {
+    LoopSpanMark loop_span_mark{clock, loop_span, clock.NowUs()};
     if (config.stop_requested != nullptr && config.stop_requested->load()) {
       // 外部要求停（桌面壳退出 → 父进程看门狗置位）。**不能**在这里 _exit：
       // 放键（release_all）、关通道、会话日志都得照常走完 —— 强杀会把按下的键留在
@@ -3200,6 +3297,9 @@ Status RunHost(const HostConfig& config) {
       tick_us_window.push_back(tick_us > 0xFFFFFFFFull ? 0xFFFFFFFFu
                                                        : static_cast<std::uint32_t>(tick_us));
     }
+    // 整拍台账（NYCD-134）：loop_span 记的是「一整轮循环」的时长，pump_us 只是其中
+    // 花在会话泵上的一段。两者都要：慢拍拍得出来，还得答得出慢在哪一段。
+    loop_span_mark.pump_us = tick_us;
     if (tick_us >= 100000ull) {
       // `blocked_us` 是这一拍里**花在写 socket 上**的时间（ChannelStats::tx_blocked_us 的差分）。
       // 慢拍必须分得清"写不出去"与"别的原因"：NYCD-132 的验收就是"慢拍不许由写造成"，
@@ -3399,6 +3499,30 @@ Status RunHost(const HostConfig& config) {
     const int lock_state_change = pending_lock_state.exchange(-1);
     if (lock_state_change >= 0) {
       push_lock_state(lock_state_change == 1);
+    }
+
+    // 单拍分布（60 秒窗口）：判据 p99 ≤ 100 ms、max ≤ 250 ms（TickSpanBudget）。
+    // 为什么按窗口而不是全程：30 分钟长稳里几十万拍会把一次 2 秒的停顿稀释掉，
+    // p99 再也看不见它 —— 而「偶尔卡两秒」正是用户能感觉到的那种故障。
+    {
+      const std::uint64_t span_now_us = clock.NowUs();
+      if (span_now_us >= loop_span_window_us &&
+          span_now_us - loop_span_window_us >= 60000000ull) {
+        std::printf(
+            "loop_span window_s=%llu samples=%llu p50_us=%u p99_us=%u max_us=%llu "
+            "budget_p99_us=%u budget_max_us=%llu budget_ok=%d\n",
+            static_cast<unsigned long long>((span_now_us - loop_span_window_us) / 1000000ull),
+            static_cast<unsigned long long>(loop_span.count()),
+            static_cast<unsigned>(loop_span.PercentileUs(50.0)),
+            static_cast<unsigned>(loop_span.PercentileUs(99.0)),
+            static_cast<unsigned long long>(loop_span.max_us()),
+            static_cast<unsigned>(loop_span_budget.p99_us),
+            static_cast<unsigned long long>(loop_span_budget.max_us),
+            loop_span.WithinBudget(loop_span_budget) ? 1 : 0);
+        std::fflush(stdout);
+        loop_span.Reset();
+        loop_span_window_us = span_now_us;
+      }
     }
 
     if (!IsOk(echo_status)) {

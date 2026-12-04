@@ -452,8 +452,30 @@ Status StagingReader::ReadRegion(ID3D11Device* device, ID3D11DeviceContext* cont
 
 Status StagingReader::CopyOut(ID3D11DeviceContext* context, std::uint32_t width, std::uint32_t height,
                               std::vector<std::uint8_t>* buffer, FrameLayout* layout) {
+  // Map 是这条链上**唯一按定义等待**的调用：flags=0 时它一直等到 GPU 把 CopyResource 做完，
+  // 没有任何上界。而它每取一帧都走一次（WGC 30fps 下每秒 30 次）。
+  //
+  // 为什么必须改成有界（NYCD-134）：会话主循环、读 socket、发心跳都在同一条线程上，
+  // 这里等多久，整个进程就停多久 —— 用户看到的是「卡住几秒」。D3D11_MAP_FLAG_DO_NOT_WAIT
+  // 让资源没就绪时立刻返回 DXGI_ERROR_WAS_STILL_DRAWING，于是"等多久"变成我们自己的
+  // 截止时间（100ms：正常一次 1080p CopyResource 是毫秒级，100ms 已经是两百倍的余量）。
+  constexpr std::uint64_t kGpuReadDeadlineUs = 100'000;
+  const std::uint64_t deadline_us = NowMicros() + kGpuReadDeadlineUs;
   D3D11_MAPPED_SUBRESOURCE mapped{};
-  const HRESULT map_hr = context->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  HRESULT map_hr = context->Map(staging_.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT,
+                                &mapped);
+  while (map_hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+    if (NowMicros() >= deadline_us) {
+      // 放弃这张 staging：它的拷贝还在 GPU 队列里，下一帧复用它就会读到半张图 ——
+      // 那张图尺寸对、内容也对，只有一条带子是旧的，是最难认的一类画面故障。
+      Reset();
+      // Busy = 「这一拍没拿到，稍后重试」，不是 IoError：链路与设备都还活着，
+      // 只是这一级的调用卡住了。会话层据此降档（capture_fallback from=<level>）。
+      return Status::Busy;
+    }
+    ::Sleep(1);
+    map_hr = context->Map(staging_.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+  }
   if (FAILED(map_hr)) {
     return StatusFromHr(map_hr);
   }

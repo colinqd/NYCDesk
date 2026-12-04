@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <string>
 
+#include "host_log_line.hpp"
 #include "inproc_host_probe.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/common/status.hpp"
@@ -88,31 +89,9 @@ Run RunHostFrames(std::uint32_t black_frames, std::uint32_t run_ms) {
   return run;
 }
 
-bool Has(const std::string& log, const char* needle) {
-  return log.find(needle) != std::string::npos;
-}
-
-// 所有以 [prefix] 开头的行里最后一行（同一行格式会打印多次：启动行 + 降级时补报）。
-std::string LastLine(const std::string& log, const char* prefix) {
-  std::string found;
-  std::size_t pos = 0;
-  while ((pos = log.find(prefix, pos)) != std::string::npos) {
-    const std::size_t end = log.find('\n', pos);
-    found = log.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
-    pos = end == std::string::npos ? log.size() : end + 1;
-  }
-  return found;
-}
-
-// 从一行 `k=v` 里取值（找不到就返回 fallback，断言会把它当成失败）。
-std::uint64_t Field(const std::string& line, const char* key, std::uint64_t fallback = 0) {
-  const std::string needle = std::string(key) + "=";
-  const std::size_t at = line.find(needle);
-  if (at == std::string::npos) {
-    return fallback;
-  }
-  return std::strtoull(line.c_str() + at + needle.size(), nullptr, 10);
-}
+using nycdesk::test::Field;
+using nycdesk::test::HasLine;
+using nycdesk::test::LastLine;
 
 // 会话起没起来：这两条是**前提**，不成立时后面的断言全部无意义（会以"没东西输出"假绿）。
 bool SessionWasReal(const Run& run) {
@@ -150,7 +129,7 @@ TEST(host_black_frame_all_black_degrades_and_is_not_static) {
   CHECK_EQ(Field(host_state, "capture_degraded"), static_cast<std::uint64_t>(1));
 
   // 3) 全黑帧**不得**计入静止：不行 enter、静态跳帧计数保持 0。
-  CHECK(!Has(run.log, "video_static enter"));
+  CHECK(!HasLine(run.log, "video_static enter"));
   CHECK_EQ(Field(LastLine(run.log, "video_tx "), "skipped"), static_cast<std::uint64_t>(0));
   // 4) 但它也不是"什么都没发生"：跳过多少帧有自己的一行账。
   CHECK(Field(LastLine(run.log, "capture_black frames="), "skipped") > 0);
@@ -168,7 +147,7 @@ TEST(host_black_frame_recovers_when_content_returns) {
     return;
   }
 
-  CHECK(Has(run.log, "capture_black degraded=1"));
+  CHECK(HasLine(run.log, "capture_black degraded=1"));
   const std::string left = LastLine(run.log, "capture_black leave");
   CHECK(!left.empty());
   CHECK_EQ(Field(left, "streak"), static_cast<std::uint64_t>(12));
@@ -192,12 +171,12 @@ TEST(host_black_frame_content_is_never_reported_black) {
     return;
   }
 
-  CHECK(!Has(run.log, "capture_black enter"));
-  CHECK(!Has(run.log, "capture_black degraded=1"));
+  CHECK(!HasLine(run.log, "capture_black enter"));
+  CHECK(!HasLine(run.log, "capture_black degraded=1"));
   const std::string host_state = LastLine(run.log, "host_state ");
   CHECK_EQ(Field(host_state, "capture_degraded"), static_cast<std::uint64_t>(0));
   // 而且静止跳帧必须照常工作：一屏不变的内容进静止、跳过帧（这正是不该被修掉的行为）。
-  CHECK(Has(run.log, "video_static enter"));
+  CHECK(HasLine(run.log, "video_static enter"));
   CHECK(Field(LastLine(run.log, "video_tx "), "skipped") > 0);
   CHECK_EQ(Field(LastLine(run.log, "capture_black frames="), "frames"),
            static_cast<std::uint64_t>(0));

@@ -316,6 +316,9 @@ add_executable(viewport_ack_truth_tests
   # "总是交出全黑帧"的假后端；编码器/TLS 替身与上面同一个可执行文件共用（复制第二份
   # 替身就是第二份语义）。
   ${NYCDESK_TEST_DIR}/host_black_frame_test.cpp
+  # 一整拍花了多久（NYCD-134）：同样必须真跑 RunHost，捕获后端换成"按命令卡住/超时"的假后端。
+  # 理由与上一条相同 —— 慢拍要能在**真会话循环**里量出来，而不是在一个自己拼的循环里。
+  ${NYCDESK_TEST_DIR}/host_tick_span_test.cpp
   # TLS 出口替身（与 host_parent_gone_child 共用同一份实现）。
   ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support/tls_stub.cpp
   # 中继拨号是 common 的纯逻辑，只是历史上只进 win_media 清单（与 host_parent_gone_child 同一条先例）。
@@ -343,6 +346,9 @@ add_test(NAME viewport_clear_budget COMMAND viewport_ack_truth_tests --filter=vi
 add_test(NAME session_video COMMAND viewport_ack_truth_tests --filter=session_video)
 # 全黑帧的账（NYCD-133）：捕获交出合法但全空的帧时，宿主必须降级、且不许把它当"静止"。
 add_test(NAME host_black_frame COMMAND viewport_ack_truth_tests --filter=host_black_frame)
+# 单拍时长（NYCD-134）：坏输入（每次采集卡 2 秒）必须让 `host_slow_loop` 记到 2 秒、且记在采集
+# 侧（pump_us 很小）；采集超时报 Busy 必须降一档并打 capture_fallback。用例名前缀就是这条 ctest 的过滤词。
+add_test(NAME host_tick_span COMMAND viewport_ack_truth_tests --filter=host_tick_span)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制
