@@ -1,6 +1,6 @@
 # NYCD-132 恢复后 10 秒内升到 6400 kbps + 发送不再阻塞会话 Tick
 
-分支 `fix/recovery-and-nonblocking-write`，代码 head **`6e179a2b`**（其后只有本报告这一次 docs 提交；本地提交，未 push；
+分支 `fix/recovery-and-nonblocking-write`，代码 head **`bd724a3e`**（Linux 侧补课，§10；本地提交，未 push；
 已合并 main 的 `21ffc7c4` 与 `c6de2374`，后者只带来 `tools/ci/{dup_baseline,rules.lock}.json`）。
 全部数字都是本机实测，命令与日志目录写在每节里。**没有验证过的写「未验证」**（§6）。
 
