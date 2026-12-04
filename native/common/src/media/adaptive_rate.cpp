@@ -11,11 +11,7 @@ constexpr std::uint32_t kWidthLadder[] = {1920, 1280, 960};
 constexpr std::uint32_t kFpsLevels = sizeof(kFpsLadder) / sizeof(kFpsLadder[0]);
 constexpr std::uint32_t kWidthLevels = sizeof(kWidthLadder) / sizeof(kWidthLadder[0]);
 
-/** 实测低于目标的 85% 就降：留 15% 余量，避免正常抖动被当成拥塞。 */
-constexpr std::uint32_t kDegradeRatioPercent = 85;
-/** 实测高于目标的 115% 才考虑升：与降档留同样的迟滞带，消灭抖动。 */
-constexpr std::uint32_t kImproveRatioPercent = 115;
-/** 升档观察窗：连续 3 秒有余量才动一次（Captain 定的下限）。 */
+/** 升档观察窗：连续 3 秒没有拥塞证据才动一次（Captain 定的下限）。 */
 constexpr std::uint64_t kImproveHoldMs = 3000;
 /** 升档幅度与上限：目标不超过上次失败峰值的 80%。 */
 constexpr std::uint32_t kImproveStepPercent = 125;
@@ -85,6 +81,17 @@ void AdaptiveRateController::SetMaxWidth(std::uint32_t width) noexcept {
   target_.width = widths_[0];
 }
 
+bool AdaptiveRateController::RestoreResolution(std::uint64_t now_ms) noexcept {
+  if (resolution_level_ == 0) {
+    return false;
+  }
+  const std::uint32_t from = target_.width;
+  resolution_level_ = 0;
+  target_.width = widths_[0];
+  NoteChange(AdaptiveStepKind::Resolution, from, target_.width, "viewport", now_ms);
+  return true;
+}
+
 AdaptiveRateController::AdaptiveRateController(const AdaptiveLimits& limits) : limits_(limits) {
   if (limits_.min_kbps == 0) {
     limits_.min_kbps = 200;
@@ -145,12 +152,17 @@ void AdaptiveRateController::NoteChange(AdaptiveStepKind kind, std::uint32_t fro
 }
 
 bool AdaptiveRateController::Degrade(std::uint64_t now_ms, const char* reason) {
+  // **只有拥塞证据才降**（头注释第 2 条）：证据由 feedback_gate 汇总——客户端报的序号跳空、
+  // 发送队列积压、本端因队列满丢掉的帧。实测码率低本身不算证据：内容便宜时编码器本来就
+  // 不会发满目标码率，拿它降档就是"拖动一下就糊"。
+  if (last_evidence_ == 0) {
+    return false;
+  }
   // 顺序是写死的：码率 → 帧率 → 分辨率。理由见头注释第 1 条。
   //
-  // 但**帧率与分辨率只在"真的丢东西"时才降**（lost_frames > 0，含被控端自己丢的旧帧）：
-  // 实测码率低本身不能说明链路挤 —— 桌面静止时编码器就是只产出几十 kbps，拿它降帧率
-  // 会把一条好链路的画面从 30fps 打到 10fps（session_recovery 用例就是这么红的）。
-  // 这也是 Captain 2026-11-30 那条口径的落地点：积压/丢帧比带宽更早暴露问题。
+  // 三档都只在有证据时走：码率先降只是少花点，帧率/分辨率是拿用户看得见的东西换带宽，
+  // 前者代价小所以排在前面。这也是 Captain 2026-11-30 那条口径的落地点：积压/丢帧比
+  // 带宽更早暴露问题。
   // 地板按**当前分辨率**算（Captain 2026-11-30 现场：1080p 被降到 200 kbps，画面糊成一团）。
   // 到了地板就停在板上并记 last_floor_hit_，让会话层能打一行
   // `adaptive floor=<kbps> reason=resolution_floor` —— 不然日志里只有"不降了"，看不出为什么。
@@ -160,7 +172,11 @@ bool AdaptiveRateController::Degrade(std::uint64_t now_ms, const char* reason) {
     const std::uint32_t clamped = next_kbps < floor_kbps ? floor_kbps : next_kbps;
     if (clamped < target_.kbps) {
       last_floor_hit_ = clamped == floor_kbps;
-      peer_peak_kbps_ = target_.kbps;   // 这一档失败了，记下来：升档不许超过它的 80%
+      // 峰值只记**最高**的那一次失败：写成"每次都覆盖"的话，一路降下来时它跟着降，
+      // 于是升档上限（峰值×80%）永远等于当前目标 —— 降下去就再也升不回来（2026-12-03 现场）。
+      if (target_.kbps > peer_peak_kbps_) {
+        peer_peak_kbps_ = target_.kbps;
+      }
       const std::uint32_t from = target_.kbps;
       target_.kbps = clamped;
       NoteChange(AdaptiveStepKind::Bitrate, from, target_.kbps, reason, now_ms);
@@ -170,9 +186,6 @@ bool AdaptiveRateController::Degrade(std::uint64_t now_ms, const char* reason) {
     // 已经在板上：这一次降档被地板挡住。记下来，会话层据此打日志（不打的话运维只能看到
     // "目标码率不动"，猜不出是链路好了还是被地板挡住了）。
     last_floor_hit_ = true;
-  }
-  if (last_lost_frames_ == 0) {
-    return false;   // 没丢东西：码率已经降了，帧率/分辨率不动（见上面的注释）
   }
   if (fps_level_ + 1 < kFpsLevels) {
     const std::uint32_t from = target_.fps;
@@ -232,37 +245,38 @@ bool AdaptiveRateController::Improve(std::uint64_t now_ms) {
 }
 
 bool AdaptiveRateController::OnFeedback(std::uint64_t recv_bytes, std::uint32_t interval_ms,
-                                        std::uint32_t recv_frames, std::uint32_t lost_frames,
-                                        std::uint16_t rtt_ms, std::uint64_t now_ms) {
+                                        std::uint32_t recv_frames,
+                                        std::uint32_t congestion_evidence, std::uint16_t rtt_ms,
+                                        std::uint64_t now_ms) {
   (void)rtt_ms;   // 暂时只进日志：RTT 的判据阈值要先有真机数据才敢定，不拍脑袋降档
   if (interval_ms == 0) {
-    return false;   // 畸形样本：算出来是 0 kbps，会把码率永久压到地板
+    return false;   // 畸形样本：没有可测量的量
   }
   // 启动预热：会话刚建立的头两秒样本没有代表性（首个关键帧还没拼完、SRP/start 往返占掉
-  // 大半区间），拿它当"链路只有 40 kbps"会把码率一上来就按到地板。
+  // 大半区间），拿它当"链路出问题"会把码率一上来就按到地板。
   if (samples_ < kMinSamplesBeforeJudge) {
     ++samples_;
     return false;
   }
   if (recv_bytes == 0 && recv_frames == 0) {
     // 一整秒什么都没收到：这**不是**"链路只有 0 带宽"，而是"这一秒没有画面"（桌面静止、
-    // 帧率已降到 10、或本端正好在解上一帧）。拿它当样本会让控制器自己把自己按到地板，
-    // 然后每次都从地板往上试探 —— 用户看到的是反复糊/清。样本必须带信息才用。
+    // 帧率已降到 10、或本端正好在解上一帧）。样本必须带信息才用。
     return false;
   }
   // kbps = 字节 × 8 / 毫秒 —— 注意**不是** ×1000：乘了 1000 的话 250 KB/s 会被算成
   // 200 万 kbps，自适应会认为链路宽得没边，永远不降档（这条单测先红过一次）。
+  // 这个数只进日志与"降多少"的算式，**不再**用来判断"链路是不是变差了"。
   measured_kbps_ = static_cast<std::uint32_t>(recv_bytes * 8ull /
                                               static_cast<std::uint64_t>(interval_ms));
-  last_lost_frames_ = lost_frames;
-  const char* reason = lost_frames > 0 ? "loss" : "rate";
-  if (measured_kbps_ * 100u < target_.kbps * kDegradeRatioPercent) {
-    return Degrade(now_ms, reason);
+  last_evidence_ = congestion_evidence;
+  // 两个方向都看同一个量：这一秒有没有拥塞证据。有就降（一次一档），没有就按 3 秒窗
+  // 慢升。改前是"实测低于目标 85% 降 / 高于 115% 升"，两头都错（头注释第 2 条）。
+  if (congestion_evidence > 0) {
+    // reason 一律记 "loss"：它覆盖三种证据（序号跳空 / 队列积压 / 本端丢帧），
+    // 哪一种在会话层那一行 `adaptive sample_ignored` 里分得清。
+    return Degrade(now_ms, "loss");
   }
-  if (measured_kbps_ * 100u > target_.kbps * kImproveRatioPercent) {
-    return Improve(now_ms);
-  }
-  return false;
+  return Improve(now_ms);
 }
 
 }  // namespace media

@@ -426,13 +426,13 @@ nycdesk::session::HostConfig MakeConfig(bool with_scaler) {
   return config;
 }
 
-/** 上报一次可视区，然后等宿主的 ack；成功时写入 *ack。 */
-bool ReportAndAwaitAck(nycdesk::test::InProcessHost& host, nycdesk::protocol::ViewportAck* ack,
-                       std::uint32_t timeout_ms) {
-  nycdesk::transport::Channel* channel = host.channel();
-  if (channel == nullptr || ack == nullptr) {
-    return false;
-  }
+/**
+ * 上报一次可视区用的消息体：桌面正中间的一半、scale = 2、1:1 目标 320x180。
+ *
+ * 抽成一处是因为下面有两条用例都要发**同一条**上报（一条验 ack 与编码器输入，一条验
+ * 从上报到新几何帧的延迟）；各写一份的代价是两份夹具会慢慢漂成两种"可比"的前提。
+ */
+std::string EncodeCenterViewportBody() {
   nycdesk::protocol::Viewport viewport{};
   viewport.seq = 1;
   viewport.left = kRectLeftQ16;
@@ -442,7 +442,17 @@ bool ReportAndAwaitAck(nycdesk::test::InProcessHost& host, nycdesk::protocol::Vi
   viewport.device_px_width = kDevicePxWidth;
   viewport.device_px_height = kDevicePxHeight;
   viewport.scale = 2.0f;
-  const std::string body = nycdesk::protocol::EncodeViewport(viewport);
+  return nycdesk::protocol::EncodeViewport(viewport);
+}
+
+/** 上报一次可视区，然后等宿主的 ack；成功时写入 *ack。 */
+bool ReportAndAwaitAck(nycdesk::test::InProcessHost& host, nycdesk::protocol::ViewportAck* ack,
+                       std::uint32_t timeout_ms) {
+  nycdesk::transport::Channel* channel = host.channel();
+  if (channel == nullptr || ack == nullptr) {
+    return false;
+  }
+  const std::string body = EncodeCenterViewportBody();
   const Status sent = channel->SendMessage(nycdesk::MakeSpan(
       reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
   if (!IsOk(sent)) {
@@ -534,6 +544,60 @@ TEST(viewport_ack_truth_crops_for_real_with_scaler) {
   CHECK_EQ(static_cast<int>(ack.out_height), static_cast<int>(kDevicePxHeight));
   CHECK_EQ(static_cast<int>(ack.reason),
            static_cast<int>(nycdesk::protocol::ViewportReason::Normal));
+  host.Stop();
+}
+
+
+// ---------------------------------------------------------------------------
+// 「变清楚」的上限：上报可视区 → 按新几何编码的那一帧（2026-12-03，NYCD-125）
+// ---------------------------------------------------------------------------
+// 用户现场：「缩放变清楚的延迟会高」。松手/缩放到 1:1 之后，屏幕上什么时候换成按新几何
+// 编码的那一帧，取决于 上报 → 算计划 → 裁剪/缩放 → 送进编码器 这一段。
+//
+// 断言钉的是**宿主这一侧能自己保证**的那一段：收到上报之后多久真的把新几何的帧交给了
+// 编码器。300ms 是产品口径（本机实测 apply_ms=25、客户端 latency_ms=49，见
+// reports/NYCD-125.md）；30fps 下一拍是 33ms，所以这个预算留足了 8 拍的余量，不是"钉死
+// 一拍"的脆断言。
+TEST(viewport_clear_budget_report_to_full_frame) {
+  nycdesk::session::HostConfig config = MakeConfig(/*with_scaler=*/true);
+  config.video_fps = 30;   // 33ms 一拍：预算里绝大部分该留给接线，而不是帧间隔
+  nycdesk::test::InProcessHost host;
+  CHECK(host.Start(config));
+  CHECK(host.Handshake(kPairCode));
+  nycdesk::transport::Channel* channel = host.channel();
+  CHECK(channel != nullptr);
+  if (channel == nullptr) {
+    return;
+  }
+  // 先让它按整帧跑起来：没有这一段，"第一拍就裁好了"与"什么都没在跑"分不开。
+  CHECK(nycdesk::test::PumpUntil(*channel, host.clock(), 3000,
+                                 []() { return nycdesk::test::ReadEncodedInput().encodes > 0; }));
+  nycdesk::test::ResetScaledRegion();
+
+  const std::string body = EncodeCenterViewportBody();
+  const std::uint64_t sent_us = host.clock().NowUs();
+  CHECK(IsOk(channel->SendMessage(nycdesk::MakeSpan(
+      reinterpret_cast<const std::uint8_t*>(body.data()), body.size()))));
+  std::uint64_t landed_us = 0;
+  (void)nycdesk::test::PumpUntil(*channel, host.clock(), 3000, [&landed_us, &host]() {
+    const nycdesk::test::ScaledRegion scaled = nycdesk::test::ReadScaledRegion();
+    if (scaled.calls > 0 && scaled.out_w == kDevicePxWidth && scaled.out_h == kDevicePxHeight) {
+      landed_us = host.clock().NowUs();
+      return true;
+    }
+    return false;
+  });
+  // 好消息先证：真的有一张新几何的帧被裁出来了（没有这一条，下面的上限会被"什么都没发生"满足）。
+  CHECK(landed_us != 0);
+  CHECK(landed_us >= sent_us);
+  const std::uint64_t elapsed_ms = landed_us >= sent_us ? (landed_us - sent_us) / 1000ull : 0;
+  if (elapsed_ms > 300ull) {
+    std::fprintf(stderr, "viewport→新几何帧 用了 %llu ms（预算 300）\n",
+                 static_cast<unsigned long long>(elapsed_ms));
+  }
+  CHECK(elapsed_ms <= 300ull);
+  CHECK_EQ(static_cast<int>(nycdesk::test::ReadEncodedInput().width),
+           static_cast<int>(kDevicePxWidth));
   host.Stop();
 }
 

@@ -354,6 +354,8 @@ Status RunHost(const HostConfig& config) {
   // 上一次反馈窗口结束时的跳过计数（判「这一秒有没有被我们主动跳过帧」）与一次性的抑制日志开关。
   std::uint64_t feedback_skipped_mark = 0;
   std::uint64_t feedback_tx_mark = 0;
+  // 上一次反馈窗口结束时「因队列满被丢掉的最新帧」计数：差分进 feedback_gate。
+  std::uint64_t feedback_stale_mark = 0;
   bool feedback_skip_reported = false;
   bool adaptive_width_known = false;
   // IDR 策略（2026-12-01）：周期性关键帧的间距按码率分档（见 KeyframeIntervalForKbps），
@@ -2353,8 +2355,22 @@ Status RunHost(const HostConfig& config) {
     // 主控端上报的可视区像素宽度就是这一轮「最多发多宽」，它取代 --max-width 的静态上限
     // （即 ToDesk 那条「传输分辨率跟随控制端窗口」）。裁剪开启之后这个上限仍然生效，
     // 只是作用在**输出**上：带宽不足只降输出，裁剪窗口不动。
+    //
+    // 每一次上报都是一次「用户要像素」的声明（缩放到 1:1、放大看细节、拖完手回正）：分辨率
+    // 降档不许跨过它。可视区大小在一次会话里几乎不变，SetMaxWidth 的"变了才重建"因此不会
+    // 触发，必须显式撤销（2026-12-03：用户要清晰的那一刻，编码器还停在 960 宽）。
     if (viewport.device_px_width > 0) {
       adaptive.SetMaxWidth(viewport.device_px_width);
+      if (adaptive.RestoreResolution(clock.NowUs() / 1000ull)) {
+        std::printf("adaptive step=resolution from=%u to=%u reason=viewport target_kbps=%u "
+                    "target_fps=%u target_width=%u measured_kbps=%u\n",
+                    static_cast<unsigned>(adaptive.last_from()),
+                    static_cast<unsigned>(adaptive.last_to()),
+                    static_cast<unsigned>(adaptive.target().kbps),
+                    static_cast<unsigned>(adaptive.target().fps),
+                    static_cast<unsigned>(adaptive.target().width),
+                    static_cast<unsigned>(adaptive.measured_kbps()));
+      }
       active_scale.max_width = adaptive.target().width;
     }
   });
@@ -2385,21 +2401,27 @@ Status RunHost(const HostConfig& config) {
     gate_input.skipped_in_window = video_skipped_frames - feedback_skipped_mark;
     gate_input.submitted_in_window = video_tx_frames - feedback_tx_mark;
     gate_input.lost_frames = feedback.lost_frames;
+    // 发送侧的证据：这一秒里有多少帧因为通道写不出去而被丢掉。客户端序号跳空要靠对方
+    // 配合才会报，队列积压是我们自己就看得见的（2026-12-03）。
+    gate_input.dropped_stale_in_window =
+        frames_dropped_stale >= feedback_stale_mark ? frames_dropped_stale - feedback_stale_mark : 0;
     // feedback_gate 的队列证据：单位是**消息条数**（见 channel.hpp 的字段注释），
     // 它在这里只当"链路里还有东西没出去"的一个下限用，不与 lost_frames 做单位换算。
     gate_input.queue_messages = static_cast<std::uint32_t>(channel->stats().send_queue_messages);
     gate_input.idle_ms = feedback.idle_ms;
     feedback_skipped_mark = video_skipped_frames;
     feedback_tx_mark = video_tx_frames;
+    feedback_stale_mark = frames_dropped_stale;
     const media::FeedbackGateResult gate = media::GateFeedback(gate_input);
     if (gate.ignore) {
       if (!feedback_skip_reported) {
         feedback_skip_reported = true;
         std::printf("adaptive sample_ignored reason=%s skipped=%llu submitted=%llu "
-                    "lost=%u recv_kbps=%llu\n",
+                    "lost=%u stale=%llu recv_kbps=%llu\n",
                     gate.reason, static_cast<unsigned long long>(video_skipped_frames),
                     static_cast<unsigned long long>(gate_input.submitted_in_window),
                     static_cast<unsigned>(feedback.lost_frames),
+                    static_cast<unsigned long long>(gate_input.dropped_stale_in_window),
                     static_cast<unsigned long long>(
                         feedback.interval_ms == 0
                             ? 0

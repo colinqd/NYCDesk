@@ -4,16 +4,26 @@
 // 码率降不下来（黑屏）、降了不升（永远糊）、升降来回抖（忽清忽糊）。三种都只能在
 // 真机弱网下看到，而真机弱网没法天天复现，所以判据必须在这里被钉死。
 //
-// 覆盖矩阵：
+// 覆盖矩阵（2026-12-03 按现场改写，见下）：
 //   * 没反馈时保持上限（老客户端 = 固定码率，逐字节不变）；
-//   * 实测低于目标 85% → 先降码率（降到实测的 80%）；
-//   * 码率到底后再降 → 帧率 30→15→10 → 再降 → 分辨率 1920→1280；
-//   * interval_ms = 0 的畸形样本必须被忽略（否则会把码率永久压到地板）；
-//   * 升档：3 秒内不动、3 秒后先还分辨率、码率不超过上次失败峰值的 80%；
+//   * **内容便宜不是拥塞**：实测远低于目标、但没有任何拥塞证据 → 目标一个数都不许动；
+//   * 有拥塞证据 → 先降码率（降到实测的 80%）；
+//   * 码率到底后继续有证据 → 帧率 30→15→10 → 再降 → 分辨率 1920→1280→960；
+//   * interval_ms = 0 的畸形样本必须被忽略；
+//   * 升档：没有拥塞证据时 3 秒一档 ×1.25，先还分辨率；码率不超过下次失败峰值的 80%；
+//   * 主控端上报可视区（用户要像素）→ 分辨率降档立刻撤销；
 //   * 每一步都留下 step/from/to/reason 供日志使用。
 //   * 分辨率地板（2026-11-30 P0）：1080p≥1200、720p≥700、540p≥400 kbps；到底停住并置
 //     last_floor_hit()，会话层据此打 `adaptive floor=.. reason=resolution_floor`。
-//     用户现场就是"什么都没动，1080p 被一路降到 200 kbps"，画面糊成一团。
+//
+// 2026-12-03 现场改的口径（NYCD-125）：「实测低于目标 85% 就降」这条判据本身是错的。
+// 用户拖动时桌面上只有一个光标在动，编码器本来就不需要发满 8000 kbps，宿主实测 232 kbps、
+// 客户端零丢包、发送队列空 —— 旧判据把这种样本当成"链路只剩 232 kbps"，目标 8000 直落
+// 1200，画面糊成一团；升档又要求"实测 > 目标×1.15"，而被封在 1200 的编码器永远发不出
+// 1380，于是降下去就再也上不来。现在两个方向都只看**拥塞证据**（序号跳空 / 队列积压 /
+// 本端丢帧）。原来那两条用例（`..._low_sample_degrades_bitrate_first`、
+// `..._floor_stops_degrade_and_is_reported`）的断言没删，改成了"喂同样的低实测、同时给
+// 拥塞证据"的形状 —— 少的是「低实测本身算数」这个前提，不是覆盖。
 
 #include <cstdint>
 #include <string>
@@ -48,15 +58,20 @@ void Warm(nycdesk::media::AdaptiveRateController* controller) {
   }
 }
 
-/** 一次反馈：按 kbps 与 1 秒区间造字节数。 */
+/**
+ * 一次反馈：按 kbps 与 1 秒区间造字节数。
+ *
+ * `evidence` = 本窗口的拥塞证据条数（feedback_gate 的结论），0 = 链路没出问题。
+ * 这是"降不降"的唯一判据（2026-12-03），所以凡是期望降档的用例都必须给非 0。
+ */
 bool Feed(AdaptiveRateController* controller, std::uint32_t kbps, std::uint64_t now_ms,
-          std::uint32_t lost = 0) {
+          std::uint32_t evidence = 0) {
   const std::uint64_t bytes = static_cast<std::uint64_t>(kbps) * 1000ull / 8ull;
-  return controller->OnFeedback(bytes, 1000, 30, lost, 0, now_ms);
+  return controller->OnFeedback(bytes, 1000, 30, evidence, 0, now_ms);
 }
 
 /**
- * 一直喂「没带宽 + 有丢帧」的样本，直到分辨率降到目标档。
+ * 一直喂「没带宽 + 有积压证据」的样本，直到分辨率降到目标档。
  *
  * 为什么要循环而不是数拍子：加了分辨率地板之后，每次降分辨率都会重新打开一段码率余量
  * （1280 宽的地板是 700，比 1920 宽的 1200 低），所以"降码率"这一步会在地板下移后再走一次。
@@ -81,28 +96,40 @@ TEST(adaptive_rate_starts_at_limits) {
   CHECK(controller.last_step() == AdaptiveStepKind::None);
 }
 
-TEST(adaptive_rate_low_sample_degrades_bitrate_first) {
+TEST(adaptive_rate_low_sample_alone_does_not_degrade) {
+  // 2026-12-03 现场的形状：桌面上只有一个光标在动，编码器 1 秒只产出 232 kbps。
+  // 客户端零丢包、发送队列空 —— 链路好得很，这不是拥塞。旧判据在这里直接把目标按到地板。
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
-  // 实测 192 kbps（用户家里 WiFi 的真实数字）：目标应立即降到 192*0.8 = 153 → 夹到
-  // 1080p 的地板 1200（以前夹到全局下限 200，那正是"画面糊成一团"的来源）。
-  CHECK(controller.OnFeedback(24000, 1000, 30, 0, 0, 0));
-  CHECK_EQ(controller.measured_kbps(), 192u);
+  std::uint64_t t = 0;
+  for (int index = 0; index < 8; ++index) {
+    t += 1000;
+    CHECK(!Feed(&controller, 232, t, /*evidence=*/0));
+  }
+  CHECK_EQ(controller.measured_kbps(), 232u);
+  CHECK_EQ(controller.target().kbps, 8000u);
+  CHECK_EQ(controller.target().fps, 30u);
+  CHECK_EQ(controller.target().width, 1920u);
+  CHECK(controller.last_step() == AdaptiveStepKind::None);
+  CHECK(!controller.last_floor_hit());
+
+  // 同一份低实测、但客户端报了序号跳空（3 条）→ 真的在丢，这时才降，且夹到 1080p 地板。
+  CHECK(Feed(&controller, 232, t + 1000, /*evidence=*/3));
   CHECK_EQ(controller.target().kbps, 1200u);
   CHECK(controller.last_floor_hit());
-  // 降的是码率，帧率与分辨率这一拍不动。
   CHECK_EQ(controller.target().fps, 30u);
   CHECK_EQ(controller.target().width, 1920u);
   CHECK(controller.last_step() == AdaptiveStepKind::Bitrate);
   CHECK_EQ(controller.last_from(), 8000u);
   CHECK_EQ(controller.last_to(), 1200u);
+  CHECK(std::string(controller.last_reason()) == "loss");
 }
 
 TEST(adaptive_rate_bitrate_lands_on_eighty_percent_of_measured) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
-  // 实测 2000 kbps：目标 = 1600，不是"直接跳到实测值"（留 20% 余量给它涨回去）。
-  CHECK(controller.OnFeedback(250000, 1000, 30, 0, 0, 0));
+  // 实测 2000 kbps + 有积压证据：目标 = 1600，不是"直接跳到实测值"（留 20% 余量给它涨回去）。
+  CHECK(controller.OnFeedback(250000, 1000, 30, 2, 0, 0));
   CHECK_EQ(controller.target().kbps, 1600u);
 }
 
@@ -110,14 +137,14 @@ TEST(adaptive_rate_degrades_fps_then_resolution) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
   std::uint64_t t = 0;
-  // 连续低样本：先把码率打到 1080p 的地板（1200）。
-  Feed(&controller, 100, t);
+  // 连续低实测 + 有积压证据：先把码率打到 1080p 的地板（1200）。
+  Feed(&controller, 100, t, 3);
   CHECK_EQ(controller.target().kbps, 1200u);
   CHECK_EQ(controller.target().fps, 30u);
-  // 地板之后仍然不够，但**没丢帧**：帧率不动（桌面静止时码率低是正常的）。
-  CHECK(!Feed(&controller, 100, t + 1000));
+  // 同样的低实测，但**没有**积压证据：一个数都不许动（内容便宜 ≠ 拥塞）。
+  CHECK(!Feed(&controller, 100, t + 1000, 0));
   CHECK_EQ(controller.target().fps, 30u);
-  // 有丢帧（真正的积压证据）→ 帧率 30 → 15。
+  // 有积压证据 → 帧率 30 → 15。
   CHECK(Feed(&controller, 100, t + 1500, 3));
   CHECK_EQ(controller.target().fps, 15u);
   CHECK(controller.last_step() == AdaptiveStepKind::Fps);
@@ -159,10 +186,10 @@ TEST(adaptive_rate_warmup_samples_do_not_change_target) {
   AdaptiveRateController controller(DefaultLimits());
   // 头两个样本即使看起来"链路只有 40 kbps"也不许降：那是启动阶段，不是带宽事实。
   CHECK(!controller.OnFeedback(5000ull, 1000, 1, 0, 0, 0));
-  CHECK(!controller.OnFeedback(5000ull, 1000, 1, 0, 0, 0));
+  CHECK(!controller.OnFeedback(5000ull, 1000, 1, 3, 0, 0));
   CHECK_EQ(controller.target().kbps, 8000u);
   // 第三个样本才是真判据（夹到 1080p 地板 1200）。
-  CHECK(controller.OnFeedback(5000ull, 1000, 1, 0, 0, 3000));
+  CHECK(controller.OnFeedback(5000ull, 1000, 1, 3, 0, 3000));
   CHECK_EQ(controller.target().kbps, 1200u);
 }
 
@@ -181,7 +208,7 @@ TEST(adaptive_rate_improves_slowly_and_restores_resolution_first) {
   std::uint64_t t = 0;
   CHECK(DegradeUntilWidth(&controller, 960u, &t));
   CHECK_EQ(controller.target().fps, 10u);
-  // 链路恢复：实测远高于目标。3 秒观察窗内一次都不许动。
+  // 链路恢复（这一秒没有拥塞证据）。3 秒观察窗内一次都不许动。
   CHECK(!Feed(&controller, 5000, t + 1000));   // 距上次变化 1.0s
   CHECK(!Feed(&controller, 5000, t + 2500));   // 2.5s：仍然不许动
   CHECK_EQ(controller.target().width, 960u);
@@ -191,13 +218,52 @@ TEST(adaptive_rate_improves_slowly_and_restores_resolution_first) {
   CHECK(controller.last_step() == AdaptiveStepKind::Resolution);
 }
 
+TEST(adaptive_rate_recovers_without_overshoot) {
+  // 2026-12-03 现场的另半边：「变清楚要等很久」。旧判据要求实测 > 目标×1.15 才升档，
+  // 而编码器被目标码率封住之后实测永远到不了那个数 —— 降下去就再也升不回来。
+  AdaptiveRateController controller(DefaultLimits());
+  Warm(&controller);
+  std::uint64_t t = 0;
+  // 真的被拥塞打到地板（有证据），并一路降到底：960 宽 + 10fps + 400 kbps。
+  CHECK(DegradeUntilWidth(&controller, 960u, &t));
+  t += 500;
+  CHECK(Feed(&controller, 50, t, 4));
+  CHECK_EQ(controller.target().kbps, 400u);
+  CHECK_EQ(controller.target().fps, 10u);
+  CHECK_EQ(controller.target().width, 960u);
+  // 链路恢复：每秒一个**没有**超发余量的样本（实测正好等于目标），旧判据在这里永不升档。
+  // 顺序必须是 分辨率 → 帧率 → 码率。
+  t += 3000;
+  CHECK(Feed(&controller, controller.target().kbps, t));
+  CHECK_EQ(controller.target().width, 1280u);
+  t += 3000;
+  CHECK(Feed(&controller, controller.target().kbps, t));
+  CHECK_EQ(controller.target().width, 1920u);
+  t += 3000;
+  CHECK(Feed(&controller, controller.target().kbps, t));
+  CHECK_EQ(controller.target().fps, 15u);
+  t += 3000;
+  CHECK(Feed(&controller, controller.target().kbps, t));
+  CHECK_EQ(controller.target().fps, 30u);
+  // 码率只许一档一档地涨（×1.25），但必须**能涨**：旧实现的上限是"上次失败峰值×80%"，
+  // 而峰值在每个降档点都被覆盖成当前值，于是这里一步都涨不动。
+  const std::uint32_t from_floor = controller.target().kbps;
+  for (int step = 0; step < 5; ++step) {
+    t += 3000;
+    CHECK(Feed(&controller, controller.target().kbps, t));
+  }
+  CHECK(controller.target().kbps > from_floor);
+  // 越过旧实现的"560 kbps"死限（700 × 80%）才算真的恢复了：那是 720p 档上那次失败留下的。
+  CHECK(controller.target().kbps > 560u);
+}
+
 TEST(adaptive_rate_bitrate_upgrade_caps_at_eighty_percent_of_peak) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
-  // 8000 → 实测 2000 时降到 1600（峰值记 8000）。
-  Feed(&controller, 2000, 0);
+  // 8000 → 实测 2000 且有积压时降到 1600（峰值记 8000）。
+  Feed(&controller, 2000, 0, 3);
   CHECK_EQ(controller.target().kbps, 1600u);
-  // 长时间余量充足：升档一次 +25%，但绝不允许一次跳回 8000。
+  // 长时间没有拥塞证据：升档一次 +25%，但绝不允许一次跳回 8000。
   std::uint64_t t = 3000;
   for (int index = 0; index < 6; ++index) {
     Feed(&controller, 8000, t);
@@ -207,12 +273,40 @@ TEST(adaptive_rate_bitrate_upgrade_caps_at_eighty_percent_of_peak) {
   CHECK(controller.target().kbps <= 6400u);   // 8000 * 0.8
 }
 
+TEST(adaptive_rate_peak_does_not_follow_the_descent) {
+  // 一路降下来时，"上次失败峰值"如果每降一步就被覆盖，升档上限（峰值×80%）会跟着当前
+  // 目标一起往下走 —— 降得越多，理论上限越低，恢复就越没指望（2026-12-03 现场）。
+  AdaptiveRateController controller(DefaultLimits());
+  Warm(&controller);
+  std::uint64_t t = 0;
+  // 多步降：8000 → 1280（实测 1600 的 80%）→ 1200（1080p 地板）。
+  CHECK(Feed(&controller, 1600, t, 3));
+  CHECK_EQ(controller.target().kbps, 1280u);
+  t += 1000;
+  CHECK(Feed(&controller, 900, t, 3));
+  CHECK_EQ(controller.target().kbps, 1200u);   // 夹到地板，不跟着实测继续掉
+  // 链路恢复：满 3 秒后必须能升回去，而且上限来自**第一次**失败（8000），不是 1200。
+  t += 3000;
+  CHECK(Feed(&controller, 1200, t));
+  CHECK(controller.target().kbps > 1200u);
+  for (int index = 0; index < 6; ++index) {
+    t += 3000;
+    CHECK(Feed(&controller, controller.target().kbps, t));
+  }
+  CHECK(controller.target().kbps > 2400u);
+}
+
 TEST(adaptive_rate_loss_reason_is_distinguishable) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
   CHECK(controller.OnFeedback(1000, 1000, 30, 3, 40, 0));
-  // 有丢帧时 reason=loss（事后要能分开"链路挤"与"链路丢"）。
+  // 有拥塞证据时 reason=loss（事后要能分开"链路挤"与"内容便宜"）。
   CHECK(std::string(controller.last_reason()) == "loss");
+  // 对照：同样的实测、没有证据 → 没有任何 step。
+  AdaptiveRateController quiet(DefaultLimits());
+  Warm(&quiet);
+  CHECK(!quiet.OnFeedback(1000, 1000, 30, 0, 40, 0));
+  CHECK(std::string(quiet.last_reason()) == "none");
 }
 
 // ---- 分辨率地板（2026-11-30 P0）----
@@ -245,7 +339,7 @@ TEST(adaptive_rate_source_width_arrives_after_construction) {
   CHECK_EQ(controller.bitrate_floor_kbps(), 1200u);   // 未知宽度 -> 最高档
   controller.SetSourceWidth(1280);
   CHECK_EQ(controller.bitrate_floor_kbps(), 700u);    // 720p 档
-  // 现在档位表有了：有丢帧且码率到了地板，分辨率能降。
+  // 现在档位表有了：有积压证据且码率到了地板，分辨率能降。
   std::uint64_t t = 0;
   for (int guard = 0; guard < 6; ++guard) {
     t += 1000;
@@ -255,18 +349,19 @@ TEST(adaptive_rate_source_width_arrives_after_construction) {
   CHECK_EQ(controller.bitrate_floor_kbps(), 400u);
 }
 
-TEST(adaptive_rate_floor_stops_degrade_and_is_reported) {
+TEST(adaptive_rate_floor_caps_bitrate_under_backlog) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
   CHECK_EQ(controller.bitrate_floor_kbps(), 1200u);
   std::uint64_t t = 0;
-  // 一路喂"几乎没有带宽"的样本：码率不许低于地板，帧率也不许因此掉（没丢帧）。
-  for (int index = 0; index < 6; ++index) {
+  // 一路喂"几乎没有带宽 + 有积压"的样本：码率不许低于地板。帧率会降（那是有意的：
+  // 有积压时先拿时间分辨率换），但 1080p 这一档一帧都不许被糊成 400 kbps。
+  for (int index = 0; index < 4; ++index) {
     t += 1000;
-    Feed(&controller, 50, t);
+    (void)Feed(&controller, 50, t, 3);
     CHECK(controller.target().kbps >= 1200u);
-    CHECK_EQ(controller.target().fps, 30u);
   }
+  CHECK_EQ(controller.target().fps, 10u);
   CHECK(controller.last_floor_hit());
 }
 
@@ -274,16 +369,20 @@ TEST(adaptive_rate_floor_follows_resolution_steps) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
   std::uint64_t t = 0;
-  // 有丢帧 → 帧率先降到底，再降分辨率到 1280：码率地板随之从 1200 变成 700。
+  // 有积压 → 帧率先降到底，再降分辨率到 1280：码率地板随之从 1200 变成 700。
   t = 0;
   CHECK(DegradeUntilWidth(&controller, 1280u, &t));
   CHECK_EQ(controller.bitrate_floor_kbps(), 700u);
-  // 在 720p 档上继续降：停在 700，不再往下。
-  for (int index = 0; index < 4; ++index) {
-    t += 1000;
-    Feed(&controller, 50, t + 2000);
-    CHECK(controller.target().kbps >= 700u);
-  }
+  // 地板跟着分辨率下移之后，降码率这一步会重新走一次：1200 → 700，正好停在 720p 档的板上。
+  t += 1000;
+  CHECK(Feed(&controller, 50, t, 3));
+  CHECK_EQ(controller.target().kbps, 700u);
+  CHECK_EQ(controller.target().width, 1280u);
+  // 再多一拍证据：码率已经压在地板上，不许再掉；这一拍动的是分辨率（1280 → 960）。
+  t += 1000;
+  CHECK(Feed(&controller, 50, t, 3));
+  CHECK_EQ(controller.target().kbps, 700u);
+  CHECK_EQ(controller.target().width, 960u);
   CHECK(controller.last_floor_hit());
 }
 
@@ -298,8 +397,53 @@ TEST(adaptive_rate_floor_never_exceeds_configured_bitrate) {
   Warm(&controller);
   CHECK_EQ(controller.target().kbps, 300u);
   CHECK_EQ(controller.bitrate_floor_kbps(), 300u);
+  // 没有证据：什么都不动。
   CHECK(!Feed(&controller, 50, 1000));
   CHECK_EQ(controller.target().kbps, 300u);
+  // 有证据：帧率可以让（那是时间分辨率），但码率一步都不许离开 300 —— 地板 = 上限。
+  CHECK(Feed(&controller, 50, 2000, 3));
+  CHECK_EQ(controller.target().kbps, 300u);
+  CHECK_EQ(controller.target().fps, 15u);
+}
+
+// ---- 可视区上报 = 用户要像素（2026-12-03，NYCD-125）----
+//
+// 现场：拖完手松手要看清细节时，编码器还停在降档后的 960 宽 —— 用户刚要到的那点清晰度
+// 又被替她拿走了。可视区大小一次会话里几乎不变，SetMaxWidth 的"变了才重建"不会触发，
+// 所以必须有一个显式的「撤销分辨率降档」。
+
+TEST(adaptive_rate_viewport_restores_resolution) {
+  AdaptiveRateController controller(DefaultLimits());
+  Warm(&controller);
+  // 先按主控端可视区把上限收到 1080（手机竖屏），再被拥塞降到 960。
+  controller.SetMaxWidth(1080);
+  CHECK_EQ(controller.target().width, 1080u);
+  std::uint64_t t = 0;
+  CHECK(DegradeUntilWidth(&controller, 960u, &t));
+  CHECK_EQ(controller.target().width, 960u);
+  // 用户上报可视区：立刻回到上限档，并留下一条可解释的 step（reason=viewport）。
+  CHECK(controller.RestoreResolution(t + 100));
+  CHECK_EQ(controller.target().width, 1080u);
+  CHECK(controller.last_step() == AdaptiveStepKind::Resolution);
+  CHECK(std::string(controller.last_reason()) == "viewport");
+  CHECK_EQ(controller.last_from(), 960u);
+  CHECK_EQ(controller.last_to(), 1080u);
+  // 再报一次：已经在最高档 → 空操作（不然每次上报都会白请求一颗 IDR）。
+  CHECK(!controller.RestoreResolution(t + 200));
+}
+
+TEST(adaptive_rate_viewport_never_exceeds_the_new_cap) {
+  // 撤销降档不能把宽度还回到"比用户的可视区还大"的档上去。
+  AdaptiveRateController controller(DefaultLimits());
+  Warm(&controller);
+  controller.SetMaxWidth(1280);
+  std::uint64_t t = 0;
+  CHECK(DegradeUntilWidth(&controller, 960u, &t));
+  // 用户把窗口变小了：上限变成 1080 时档位表重建、目标回到 1080；此时再撤销也只是同一档。
+  controller.SetMaxWidth(1080);
+  CHECK_EQ(controller.target().width, 1080u);
+  (void)controller.RestoreResolution(t + 100);
+  CHECK_EQ(controller.target().width, 1080u);
 }
 
 // ---- 启动期的地板兜底（2026-12-01）----
