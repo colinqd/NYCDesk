@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 底栏「键盘」槽的图标：一台键盘（外框 + 键位 + 空格条）。
+     单色 + 白色描边，运行时按状态 tint（强调色 / 前景色），所以这里不写死主题色。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:pathData="M3,7h18v10h-18z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:pathData="M6.4,10.6h0.8M10.1,10.6h0.8M13.8,10.6h0.8M17.5,10.6h0.8M8,13.8h8" />
+</vector>

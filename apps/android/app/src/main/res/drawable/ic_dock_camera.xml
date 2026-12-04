@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 预留：摄像头槽（NYCD-140 的 Android 侧还没做，本轮不接进底栏）。
+     先画好，落地时只换 SessionDock.slots(cameraReady = true)，不用再补一枚图标。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineJoin="round"
+        android:pathData="M3,8h4l2,-3h6l2,3h4v12h-18z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:pathData="M12,9.6a3.6,3.6 0 1 1 0,7.2a3.6,3.6 0 1 1 0,-7.2z" />
+</vector>

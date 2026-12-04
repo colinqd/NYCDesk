@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 底栏「更多」槽的图标：三个点。放进抽屉的都是低频动作，但抽屉本身就是一级入口。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6,10.6a1.4,1.4 0 1 1 0,2.8a1.4,1.4 0 1 1 0,-2.8zM12,10.6a1.4,1.4 0 1 1 0,2.8a1.4,1.4 0 1 1 0,-2.8zM18,10.6a1.4,1.4 0 1 1 0,2.8a1.4,1.4 0 1 1 0,-2.8z" />
+</vector>

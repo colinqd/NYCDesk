@@ -86,10 +86,15 @@ class FileTransferTextTest {
     }
 
     @Test
-    fun `入口文案随传输数量变化`() {
-        assertEquals("📁 文件", FileTransferText.entryLabel(0))
-        assertEquals("📁 文件 · 2", FileTransferText.entryLabel(2))
+    fun `入口文案随传输数量变化，且不再带 emoji`() {
+        assertEquals("文件", FileTransferText.entryLabel(0))
+        assertEquals("文件 · 2", FileTransferText.entryLabel(2))
         assertNotEquals(FileTransferText.entryLabel(0), FileTransferText.entryLabel(1))
+        // 图标由底栏的 vector drawable 画（NYCD-142）：文案里再带一个 emoji 就是同一个意思画两遍，
+        // 而且 emoji 的字宽在不同 ROM 上不一样，会让底栏那枚槽位忽宽忽窄。
+        val label = FileTransferText.entryLabel(2)
+        val emoji = label.any { it.code in 0x1F300..0x1FAFF || it.code in 0x2600..0x27BF }
+        assertFalse("文案里不许再有 emoji：$label", emoji)
     }
 
     @Test
