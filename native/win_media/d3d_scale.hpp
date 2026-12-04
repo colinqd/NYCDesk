@@ -33,9 +33,18 @@ class D3dFrameDownscaler {
 
   void Reset() noexcept;
 
-  // 把 src 的 region（源像素）缩到 out_width×out_height，结果纹理交给 *out（本对象持有，
-  // 下一次 Scale 前有效）。region 必须是整帧或帧内矩形：越界在这里当非法参数拒绝，
-  // 不裁到帧内 —— 与 FrameScalerBase 同一条理由（静默裁剪会让 1:1 比对整体错位）。
+  // 把 src 的 region（源像素）缩到 out_width×out_height，结果纹理交给 *out
+  // （**已 AddRef**：调用方拿到一个自己持有的引用，用完必须 Release；用 ComPtr 接住即正确）。
+  // 纹理本身是内部复用的那块，下一次 Scale 会改写它的内容，所以「持有人」只是引用计数上的事，
+  // 不代表内容稳定 —— 要在多帧之间保留画面请自己拷走。
+  //
+  // 为什么必须交出**计过数的**引用（NYCD-136 现场）：本函数过去的契约是「纹理归我，调用方
+  // 只借看」。而调用点写的是 `ComPtr scaled; Scale(..., scaled.GetAddressOf())` ——
+  // GetAddressOf 的语义是「把所有权交给我」，于是那个局部 ComPtr 每帧析构时都把别人的纹理
+  // Release 一次。引用计数被逐帧吃掉，纹理与输出视图在第三帧前后就被销毁，下一次
+  // VideoProcessorBlt 拿的是一个已释放的输出视图：那就是真机上 0xc0000005 / 故障地址 0x2
+  // （取指失败）与 d3d11/UMD 帧的来源。只在注释里写「归我」挡不住这种写法，所以改成
+  // 交出去就算数：谁接住谁负责放，接不接都不会踩到别人。
   Status Scale(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* src,
                const RECT& region, std::uint32_t out_width, std::uint32_t out_height,
                ID3D11Texture2D** out);
