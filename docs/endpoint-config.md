@@ -163,6 +163,16 @@ now >= valid_until → 拒绝：配置已过期（valid_until=…，请更新 en
   升级/重装会连配置一起删掉。`%PROGRAMDATA%` 是"服务/程序给本机下发配置"的既定位置。
 - **Android 用应用私有目录**：`/data/data/com.nycdesk.app/files/endpoint.json` 不需要任何存储权限，
   `adb push`（debug 包）或运维下发流程都能写进去，且不会被"清理缓存"误删。
+
+  **应用私有 ≠ 设备本地**（NYCD-144）：这个目录装的全是「连哪台、信哪张证书」——本文件、
+  `endpoint.last-good.json`、`SharedPreferences` 里的用户地址 / 会话 pin / 服务器列表 / TOFU 记录。
+  Android 的 Auto Backup 与**设备间迁移**默认就是把它们按包名搬到另一台物理设备上，
+  于是换手机（或换机迁移、覆盖安装后沿用的旧数据）会带着**上一台设备**的地址与 pin 过去。
+  旧机的 pin 在新机上看起来完全合法（就是一张正常证书的指纹），运行期分辨不出来，
+  所以这条边界钉在清单里：`android:allowBackup="false"` + `res/xml/data_extraction_rules.xml`
+  整份排除（`<cloud-backup>` 与 `<device-transfer>` 两份都要，targetSdk ≥ 31 之后
+  前者只挡云备份）。验收在 `DeviceLocalTrustStateTest`。
+
 - **Go 用显式 `--endpoint-config`**：调试工具不该去猜路径；脚本里给路径最清楚。
 
 ### 4.2 用户层为什么允许"只有 host/port"，以及身份为什么只跟地址走

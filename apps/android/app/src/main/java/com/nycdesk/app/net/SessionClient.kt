@@ -108,6 +108,15 @@ class SessionClient(
      * 下面同一段代码——中继只换传输，不换身份判据。
      */
     private val relay: RelayEndpoint? = null,
+    /**
+     * **直连**那一段 TCP 的建连预算（毫秒）。默认与 [timeoutMs] 相同 = 既有行为。
+     *
+     * 单独一个参数是因为它回答的问题不一样：`timeoutMs` 是"这一段链路允许有多慢"（公网可行），
+     * 而直连到局域网候选时同网段 RTT 是个位数毫秒，2 秒不答就是不在了——等 6 秒只是把
+     * 一次必然失败的连接拖长给用户看（见 [CandidateRouting]）。
+     * 中继路径不看这个值：中继地址是公网，票据还是一次性的，预算仍按 [timeoutMs]。
+     */
+    private val connectTimeoutMs: Int = timeoutMs,
 ) : Closeable {
     private var socket: Socket? = null
 
@@ -460,7 +469,7 @@ class SessionClient(
             return relayed
         }
         val raw = Socket()
-        raw.connect(InetSocketAddress(host, port), timeoutMs)
+        raw.connect(InetSocketAddress(host, port), connectTimeoutMs)
         raw.soTimeout = timeoutMs
         return raw
     }

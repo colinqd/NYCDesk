@@ -60,6 +60,11 @@ object SessionChannel {
         pairingCode: String?,
         allowPlaintext: Boolean,
         relay: RelayEndpoint? = null,
+        /**
+         * 直连那一段 TCP 的建连预算（见 [SessionClient.connectTimeoutMs]）。
+         * 由调用方按候选的可达性给出：局域网直连 2s，公网直连保持既有 6s。
+         */
+        directConnectTimeoutMs: Int = CandidateRouting.WAN_DIAL_TIMEOUT_MS,
     ): Opened {
         val decision = SessionTransport.decide(
             configured = configuredPins,
@@ -77,14 +82,25 @@ object SessionChannel {
                 throw IOException("会话通道身份尚未判定：连接时缺少 lookup 结果")
             SessionTransport.Mode.PlaintextDev -> {
                 Log.w(TAG, "会话通道明文：调试开关显式打开（仅联调），界面会常驻未加密标识")
-                SessionClient(candidate.addr, candidate.port, relay = relay).also { it.connect() }
+                SessionClient(
+                    candidate.addr,
+                    candidate.port,
+                    relay = relay,
+                    connectTimeoutMs = directConnectTimeoutMs,
+                ).also { it.connect() }
             }
             // 空 pin + 有码：TLS 不钉身份，身份交给 SRP。码在这里交给客户端——这条参数
             // 就是"产品路径到底会不会用配对码认证"的唯一事实来源。
             SessionTransport.Mode.TlsUnpinned ->
-                SessionClient(candidate.addr, candidate.port, pairingCode = pairingCode, relay = relay)
-                    .also { it.connect() }
-            SessionTransport.Mode.Tls -> connectPinned(decision.pins, candidate, relay)
+                SessionClient(
+                    candidate.addr,
+                    candidate.port,
+                    pairingCode = pairingCode,
+                    relay = relay,
+                    connectTimeoutMs = directConnectTimeoutMs,
+                ).also { it.connect() }
+            SessionTransport.Mode.Tls ->
+                connectPinned(decision.pins, candidate, relay, directConnectTimeoutMs)
         }
         // 路由的判据在 SessionRoute：这里只把**本端确实知道的三件事**交过去 ——
         // 是否走了中继前导、候选是不是被控端自己的本机地址、本端有没有真的设 ALPN/SNI。
@@ -115,10 +131,17 @@ object SessionChannel {
         pins: List<String>,
         candidate: Candidate,
         relay: RelayEndpoint?,
+        directConnectTimeoutMs: Int,
     ): SessionClient {
         var lastPinError: Exception? = null
         for (pin in pins) {
-            val client = SessionClient(candidate.addr, candidate.port, pinHex = pin, relay = relay)
+            val client = SessionClient(
+                candidate.addr,
+                candidate.port,
+                pinHex = pin,
+                relay = relay,
+                connectTimeoutMs = directConnectTimeoutMs,
+            )
             try {
                 client.connect()
                 return client

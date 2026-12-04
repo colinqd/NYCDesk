@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  「设备本地状态」的备份边界：两边都整份排除。
+
+  为什么不是挑几个文件排除：应用私有数据里每一项都是「这台手机与那台服务器之间的关系」——
+  files/endpoint.json（运维下发的地址 + pins，TrustResolver 还把它当签名 manifest 读）、
+  files/endpoint.last-good.json（验过的副本）、SharedPreferences 里的用户地址、会话 pin、
+  服务器列表与 TOFU 记录。它们全部换成另一台物理设备就不成立，而旧机的值在新机上看起来
+  完全合法（就是一张正常证书的 pin），运行期分辨不出来。
+
+  为什么两份都要：targetSdk ≥ 31 之后 <cloud-backup> 与 <device-transfer> 是两条独立的通道，
+  android:allowBackup="false" 只挡前者；只写 allowBackup 的话，换手机走「设备间迁移」
+  仍然会把旧机的身份搬过去 —— 那正是「换手机连不上」的传播路径。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>

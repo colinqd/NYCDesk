@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "a9647e6573e84e81",
-          "value": 16312,
-          "why": "NYCD-143 合并后 dup 基线随代码变化刷新（input_digest d5508e2b），门禁阈值未变"
+          "digest": "dd2da03193ab0df1",
+          "value": 16349,
+          "why": "NYCD-144 rebase 到含 NYCD-143 的 main（437db8c6）后 dup 基线随代码刷新：16177→16224 tokens、headroom 135→125、比例 1.4886% 仍远低于 3% 上限；未改公式与阈值"
         },
         "abs_headroom": {
-          "digest": "13671077b66a2987",
-          "value": 135,
-          "why": "NYCD-143 合并后 dup 基线随代码变化刷新（input_digest d5508e2b），门禁阈值未变"
+          "digest": "0f8ef3377b30fc47",
+          "value": 125,
+          "why": "NYCD-144 rebase 到含 NYCD-143 的 main（437db8c6）后 dup 基线随代码刷新：16177→16224 tokens、headroom 135→125、比例 1.4886% 仍远低于 3% 上限；未改公式与阈值"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "a053c1eb7e37dfd3",
-          "value": 16177,
-          "why": "NYCD-143 合并后 dup 基线随代码变化刷新（input_digest d5508e2b），门禁阈值未变"
+          "digest": "85c53827f6ac19a7",
+          "value": 16224,
+          "why": "NYCD-144 rebase 到含 NYCD-143 的 main（437db8c6）后 dup 基线随代码刷新：16177→16224 tokens、headroom 135→125、比例 1.4886% 仍远低于 3% 上限；未改公式与阈值"
         },
         "files": {
-          "digest": "1a42d5267aba37d7",
-          "value": 735,
-          "why": "NYCD-143 合并后 dup 基线随代码变化刷新（input_digest d5508e2b），门禁阈值未变"
+          "digest": "40962624bfc23688",
+          "value": 739,
+          "why": "NYCD-144 rebase 到含 NYCD-143 的 main（437db8c6）后 dup 基线随代码刷新：16177→16224 tokens、headroom 135→125、比例 1.4886% 仍远低于 3% 上限；未改公式与阈值"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7e053a955cb3e4f7",
-          "value": "d5508e2b48439317e3ad5a2a3d22fa0a86c467db9cd7073af41817d5928080b2",
-          "why": "NYCD-143 合并后 dup 基线随代码变化刷新（input_digest d5508e2b），门禁阈值未变"
+          "digest": "8768e7831b138b7e",
+          "value": "f054ec7588f8a926d4028f42e0e147c656f8d9a75781f482c590d5cfddf7295a",
+          "why": "NYCD-144 rebase 到含 NYCD-143 的 main（437db8c6）后 dup 基线随代码刷新：16177→16224 tokens、headroom 135→125、比例 1.4886% 仍远低于 3% 上限；未改公式与阈值"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "4422bf4cf7248170",
-          "value": 1087482,
-          "why": "NYCD-143 合并后 dup 基线随代码变化刷新（input_digest d5508e2b），门禁阈值未变"
+          "digest": "a1574cd4c3c21b7f",
+          "value": 1089907,
+          "why": "NYCD-144 rebase 到含 NYCD-143 的 main（437db8c6）后 dup 基线随代码刷新：16177→16224 tokens、headroom 135→125、比例 1.4886% 仍远低于 3% 上限；未改公式与阈值"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
