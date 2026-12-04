@@ -6,7 +6,9 @@ Android 主控端的会话界面按用户的原话「重建归类、布局」重
 浮窗** 换成了 **一个常驻底栏（≤6 槽）+ 一块共用几何的面板区（同一时刻只开一块）**。功能一个没丢，
 键盘与文件仍是一级一次点击；控制面板与信息面板合并成一个「详情」抽屉。
 
-- 分支 `feat/android-ui-refresh`（从 `main@f58cde79` 切出；未 push、未开 PR、未合并）。
+- 分支 `feat/android-ui-refresh`，head **`55705f8ac2e79b248ba886f1aeb94d961a04f590`**
+  （两个提交：`bcc12ab0` 布局重建 + `55705f8a` 修掉一处 `as Button` 的运行时崩溃，见 §「提交后自查」）。
+  从 `main@f58cde79` 切出；未 push、未开 PR、未合并。
 - 只动 `apps/android`：`MainActivity.kt`（会话页 UI 层）、`view/UiPalette.kt`、`view/SessionDock.kt`、
   `session/SessionOverlay.kt`、`res/drawable/ic_dock_*.xml`（8 个自绘 vector）、`AndroidManifest.xml`
   一行 `windowSoftInputMode`。协议、宿主、会话/传输逻辑、生成物一律未动（`gen.py --check` 12 文件 up to date）。
@@ -138,11 +140,26 @@ cd apps/android && ./gradlew --init-script <build-dir.init.gradle.kts> :app:test
 - `:app:assembleDebug`：BUILD SUCCESSFUL。
 - 未改 `tools/ci/dup_baseline.json`、`tools/ci/rules.lock.json`（`rules_guard` 显示 changed=0）。
 
+### 提交后自查发现并修掉的一个运行时崩溃（只有真机能撞）
+
+自查 diff 时发现 `buildKeyboardSheet` 里还留着一句 `modifierButtons[spec] = btn as Button`：
+特殊键按钮在 NYCD-126 之前是平台 `Button`，这一轮统一换成了 `barButton`（`TextView`），
+而 `Button` 是 `TextView` 的子类，于是 **Kotlin 编译通过、756 条 JVM 单测全绿**（构造视图要
+Robolectric，本仓库的单测一律不碰 `android.*`），但它会在**建输入区那一刻**抛
+`ClassCastException` —— 装上这个包，点「键盘」就崩。
+
+- 修法：直接赋值（那张表本来就是 `LinkedHashMap<SpecialKey, TextView>`），见第二个提交。
+- 教训（写给下一轮）：**「为了迁就旧类型留下的 cast」是这一轮最容易漏的一类**。`as Button`
+  在没有真实 View 树的地方永远是绿的；在真机（或 Robolectric）之前，唯一能挡它的是
+  「改完回头读一遍 diff」这一步。这也正是真机验收本轮只能记 DEFERRED 的实际代价。
+
 ### APK（按用户新口令：只出包，由用户自己安装）
 
-- 路径：`D:\CapyData\build\nycd142\NYCDesk-NYCD-142-app-debug.apk`（1,261,794 B）
-- sha256 前 16 位：**`1e98fe5af6f941f5`**
-- 由本分支工作树构建（`D:/CapyData/build/nycd142` 为构建目录）。**本轮没有装到手机、没有抓图。**
+- 路径：`D:\CapyData\build\nycd142\NYCDesk-NYCD-142-app-debug.apk`（1,261,778 B）
+- sha256 前 16 位：**`61f35a243c26de01`**
+  （完整 `61f35a243c26de01d86747132caec9d773ecde96aa277b7c32e868d398cedb50`）
+- 由本分支工作树构建（`D:/CapyData/build/nycd142` 为构建目录），**含上面那个崩溃修复**。
+  本轮没有装到手机、没有抓图。
 
 ### 真机截图：DEFERRED
 
