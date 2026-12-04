@@ -309,6 +309,10 @@ class _SessionShellPageState extends State<SessionShellPage>
   void initState() {
     super.initState();
     _watchIncoming();
+    // 小窗标题必须写清"是谁的摄像头"。这一步以前没人做：CameraController 有
+    // bindPeer，但生产路径上没有任何地方调用，于是窗口永远显示"远端摄像头"，
+    // 用户在同一屏上同时看到会话画面和它时只能猜。
+    _camera.bindPeer(widget.session.deviceName);
     unawaited(_applyLocalIme(_localImeEnabled));
     _modifiers = widget.modifierState ?? SharedModifierState();
     _createMouseLock();

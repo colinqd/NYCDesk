@@ -101,6 +101,31 @@ void main() {
     expect(valueOf(args, '--pair-code'), '739214');
   });
 
+  test('摄像头默认不给：不加 --allow-camera（长驻被控 ≠ 默认把摄像头交出去）', () {
+    expect(argsFor(const ControlledSettings()), isNot(contains('--allow-camera')));
+  });
+
+  test('用户显式打开摄像头才传 --allow-camera', () {
+    expect(
+      argsFor(const ControlledSettings(allowRemoteCamera: true)),
+      contains('--allow-camera'),
+    );
+  });
+
+  test('摄像头开关随设置落盘并可读回（默认关闭）', () {
+    const ControlledSettings defaults = ControlledSettings();
+    expect(defaults.allowRemoteCamera, isFalse);
+    expect(ControlledSettings.fromJson(defaults.toJson()).allowRemoteCamera, isFalse);
+    final ControlledSettings on = defaults.copyWith(allowRemoteCamera: true);
+    expect(ControlledSettings.fromJson(on.toJson()).allowRemoteCamera, isTrue);
+    // 类型不对时回落默认（关），绝不把"读不懂"当成"同意"。
+    expect(
+      ControlledSettings.fromJson(<String, Object?>{'allow_remote_camera': 'yes'})
+          .allowRemoteCamera,
+      isFalse,
+    );
+  });
+
   test('端口 0 在 --serve 下落到固定 7812（宿主拒绝端口 0）', () {
     expect(valueOf(argsFor(const ControlledSettings()), '--listen'), '0.0.0.0:7812');
   });

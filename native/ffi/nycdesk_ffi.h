@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define NYCDESK_FFI_VERSION_MAJOR 1
-#define NYCDESK_FFI_VERSION_MINOR 19
+#define NYCDESK_FFI_VERSION_MINOR 20
 /* major << 16 | minor；Dart 侧只比较 major。 */
 /* v1.15：nycdesk_send_text 增加 covered_key（同一物理键的跨通道去重凭据）。
    旧 DLL 没有这个参数，第五个入参会被忽略 → 去重退化成「客户端自己丢」，主版本号未变。
@@ -40,8 +40,12 @@ extern "C" {
    INTERNAL，那正是 NYCD-86 修掉的病）。没有新增导出，老 DLL 按次版本能力探测即可。
    v1.19：会话 pin 降为可选（信任引导方案 §P1）。新增只读导出 nycdesk_peer_pin（本次连接
    实际校验过的对端 SPKI，失败时为最后观察到的），nycdesk_connect[_persistent]_tls 的 pin 允许
-   为空（此时必须给配对码）；老导出一个都没动，调用方按次版本能力探测即可。 */
-#define NYCDESK_FFI_ABI 0x00010013
+   为空（此时必须给配对码）；老导出一个都没动，调用方按次版本能力探测即可。
+   v1.20：摄像头（NYCD-140）。协议（schema_rev 21）与宿主侧早就有了，桌面壳一直没有入口，
+   所以「主控端有摄像头功能」只是文档里的话。新增 §3.x 的 nycdesk_camera_* 一组导出 +
+   两个事件（CAMERA_STATE / CAMERA_FRAME_READY）；老导出与老事件一个都没动，没有摄像头
+   的调用方行为逐字节不变。 */
+#define NYCDESK_FFI_ABI 0x00010014
 
 /* ------------------------------------------------------------------------- */
 /* 错误码（0 成功，负数失败；与 docs/desktop-ffi-v1.md §4 一一对应）           */
@@ -507,6 +511,67 @@ NYCDESK_FFI_API int32_t nycdesk_select_display(NycdeskInstance* instance, uint32
    永不因「没有屏表」返回错误：空表是合法状态（单屏 / 老被控端），调用方不需要为它分支。 */
 NYCDESK_FFI_API int32_t nycdesk_displays(NycdeskInstance* instance, NycdeskDisplayInfo* out,
                                         uint32_t capacity, uint32_t* count);
+
+/* ------------------------------------------------------------------------- */
+/* §3.x 摄像头（v1.20）                                                       */
+/* ------------------------------------------------------------------------- */
+/* 主控端看被控端的摄像头：协议与宿主侧在 schema_rev 21 就有了，缺的只是这条 C 入口。
+   语义照抄 `session.camera_start/stop/state`，本层只做搬运：
+   * 起流要用户按按钮才发生（被控端的 --allow-camera 是对方的事，两边都要同意）；
+   * `Denied` 与 `Error` 必须能分开：前者是对面没授权（重试不会变对），后者是本机/链路
+     出错（可以再试一次）。界面拿 state 决定文案，不许把它折叠成一个"失败"。
+   * 摄像头帧走**独立的**共享纹理：与桌面共用一块会让两路互相顶掉（桌面 60fps 覆盖
+     摄像头 15fps 的帧，用户看到的是跳帧的摄像头画面）。 */
+
+/* 对端回报的摄像头状态变化（payload = 4 字节小端 int32，见 NYCDESK_CAMERA_STATE_*）。
+   只在状态真的变了时发一次；细计数走 nycdesk_camera_status 快照。 */
+#define NYCDESK_EVENT_CAMERA_STATE 11
+/* 摄像头帧已写入**摄像头那块**纹理（payload = 8 字节：uint32 宽、uint32 高）。
+   与 FRAME_READY 同一条纪律：调用方据此 markFrame，不读 payload 指针以外的任何东西。 */
+#define NYCDESK_EVENT_CAMERA_FRAME_READY 12
+
+#define NYCDESK_CAMERA_STATE_OFF 0       /* 没起流（或被控端已确认停止） */
+#define NYCDESK_CAMERA_STATE_STARTING 1  /* 请求已发出，等对端回状态 */
+#define NYCDESK_CAMERA_STATE_STREAMING 2 /* 正在看 */
+#define NYCDESK_CAMERA_STATE_DENIED 3    /* 对端未授权（--allow-camera）；重试同一请求不会变对 */
+#define NYCDESK_CAMERA_STATE_ERROR 4     /* 无设备 / 被占用 / 链路失败 */
+
+/* v1.20 摄像头状态快照。调用方先置 struct_size = sizeof(NycdeskCameraStatus)。
+   只写 struct_size 覆盖到的字段（老调用方传旧 size 时后面的字段不会被碰）。 */
+typedef struct NycdeskCameraStatus {
+  uint32_t struct_size;
+  int32_t state;        /* NYCDESK_CAMERA_STATE_* */
+  uint32_t frames;      /* 已解码并落进摄像头纹理的帧数（累计；0 = 还没有画面） */
+  uint32_t width;       /* 对端回报的流尺寸；0 = 还没收到状态 */
+  uint32_t height;
+  uint32_t fps;
+} NycdeskCameraStatus;
+
+/* 摄像头通道是否可用：常驻会话在跑 + 本构建有摄像头控制。
+   0 = 界面不显示开关（宁可没有入口，也不要一个按下去永远失败的按钮）。 */
+NYCDESK_FFI_API int32_t nycdesk_camera_available(NycdeskInstance* instance);
+/* 请求起流（只入队）。camera_id 为空 = 让被控端选第一台。宽/高/帧率/码率必须是
+   正数；被控端会按设备能力夹取并在 CAMERA_STATE 里回报**实际**值。 */
+NYCDESK_FFI_API int32_t nycdesk_camera_start(NycdeskInstance* instance, const char* camera_id,
+                                             int32_t width, int32_t height, int32_t fps,
+                                             int32_t kbps);
+/* 请求停流（只入队）。关窗就必须调它：摄像头是"被看"的设备，窗口关了还开着摄像头
+   等于用户以为自己已经关了。 */
+NYCDESK_FFI_API int32_t nycdesk_camera_stop(NycdeskInstance* instance);
+/* 状态快照。没有摄像头会话时返回全零（state=OFF），不返回错误。 */
+NYCDESK_FFI_API int32_t nycdesk_camera_status(NycdeskInstance* instance,
+                                              NycdeskCameraStatus* out);
+/* 最近一次对端状态里的说明文字（例如 denied 的原因）。空串 = 没有说明。
+   线程私有副本，下次同线程调用或 destroy 后失效；UTF-8、只读、不得 free。 */
+NYCDESK_FFI_API const char* nycdesk_camera_message(NycdeskInstance* instance);
+/* 摄像头纹理：成功返回正 token（失败 0 或负错误码）。与 texture_create 同一套
+   生命周期，只是**另一块**资源 —— 两路帧不许共用一块纹理。 */
+NYCDESK_FFI_API int64_t nycdesk_camera_texture_create(NycdeskInstance* instance, int32_t width,
+                                                      int32_t height);
+/* 摄像头纹理的共享句柄；没有纹理/本平台无共享纹理时为 0。 */
+NYCDESK_FFI_API uint64_t nycdesk_camera_texture_shared_handle(NycdeskInstance* instance);
+/* 释放摄像头纹理（已在途的那一帧会跑完再析构）。 */
+NYCDESK_FFI_API void nycdesk_camera_texture_release(NycdeskInstance* instance);
 
 /* ------------------------------------------------------------------------- */
 /* §3.x 文件互传（v1.16）                                                     */

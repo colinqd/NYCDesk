@@ -259,6 +259,64 @@ class DisplayTarget {
   bool pending_{false};
 };
 
+// 摄像头起停请求（主控端按钮 → 会话线程）。
+//
+// 为什么不是「直接调一次 SendCameraStart」：FFI 暴露的是**线程安全**的 C 入口，而
+// SendCameraStart 只能在会话线程上碰通道。与 DisplayTarget 同形：UI 线程登记请求，
+// 会话线程每拍取一次。差别只在请求有两个方向（起/停）且带一组起流参数。
+struct CameraRequest {
+  bool start{false};
+  std::string camera_id;  // 空 = 让被控端选第一台
+  std::uint16_t width{0};
+  std::uint16_t height{0};
+  std::uint16_t fps{0};
+  std::uint32_t kbps{0};
+};
+
+class CameraControl {
+ public:
+  // UI 线程：请求起流。同一把锁里写参数与「待发送」标志，避免会话线程拿到
+  // 上一组参数却以为是这一次的。
+  void RequestStart(const CameraRequest& request) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    request_ = request;
+    request_.start = true;
+    pending_ = true;
+  }
+
+  // UI 线程：请求停流。camera_id 留空 = 被控端停当前那台。
+  void RequestStop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    request_ = CameraRequest{};
+    request_.start = false;
+    pending_ = true;
+  }
+
+  // 会话线程：取出待发送的请求；没有返回 false。
+  bool TakePending(CameraRequest* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!pending_) {
+      return false;
+    }
+    pending_ = false;
+    if (out != nullptr) {
+      *out = request_;
+    }
+    return true;
+  }
+
+  // 会话线程：这条请求没发出去（通道忙）。重新挂起，下一拍照最新值重发。
+  void MarkPending() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pending_ = true;
+  }
+
+ private:
+  mutable std::mutex mutex_;
+  CameraRequest request_{};
+  bool pending_{false};
+};
+
 // 可视区切换的主动驱动（schema_rev 22 的验收入口）。
 //
 // 为什么放在 client runner 而不是另写一个「测量程序」：首帧延迟、单次切换的 IDR 颗数、
@@ -399,6 +457,13 @@ struct ClientConfig {
   // 输入那一路的 display_id 不在这里填：它由调用方（FFI/壳）按同一个值写进每条
   // session.input —— 两条通道共用同一个 id，是「看着哪块屏就点哪块屏」的前提。
   std::shared_ptr<DisplayTarget> display_target;
+
+  // 摄像头运行时起停（主控端按钮驱动）。非空时：
+  //   * 会话一开始就建好摄像头解码器（与 request_camera 同样的独立性要求），但**不**自动
+  //     发 camera_start —— 起流是用户按按钮才发生的事；
+  //   * 每一拍检查还有没有未发出的起/停请求，通道忙就下一拍重发。
+  // 留空 = 老行为（request_camera 一次性起流，CLI/脚本一个字节都不变）。
+  std::shared_ptr<CameraControl> camera_control;
 
   // 被控端注入统计（session.input_stats，Q1）。默认空，CLI 行为完全不变。
   //

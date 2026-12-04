@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/native/desktop_native.dart';
+import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/session/session_shell_page.dart';
 
@@ -52,6 +53,7 @@ Future<void> pumpSessionShellPage(
   int Function(String text, int replaceLen, int coveredKey)? onText,
   SessionLiveState? live,
   bool initialLocalImeEnabled = false,
+  CameraGateway? cameraGateway,
   int pumps = 1,
   bool enterCapture = true,
 }) async {
@@ -67,6 +69,7 @@ Future<void> pumpSessionShellPage(
       onInput: onInput,
       onText: onText,
       live: live,
+      cameraGateway: cameraGateway,
     ),
   ));
   for (int index = 0; index < pumps; ++index) {

@@ -369,6 +369,12 @@ List<String> controlledHostArguments({
     // 不传 = 宿主按平台档位表自己选（Windows: WGC→DXGI→GDI）。
     arguments.addAll(<String>['--capture', capture]);
   }
+  if (settings.allowRemoteCamera) {
+    // 摄像头默认拒绝（宿主侧 --allow-camera 是唯一放行入口）。这里是把用户的
+    // 显式同意传过去；不加这一条时宿主回 session.camera_state(denied)，
+    // 主控端会看到「对方未允许打开摄像头」。
+    arguments.add('--allow-camera');
+  }
   if (!settings.allowRemoteInput) {
     arguments.add('--no-input');
   } else {

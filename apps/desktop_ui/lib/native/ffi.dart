@@ -55,6 +55,19 @@ const int nycdeskEventTextureReady = 5;
 const int nycdeskEventFileIncoming = 8;
 const int nycdeskEventFileProgress = 9;
 const int nycdeskEventFileResult = 10;
+// v1.20 摄像头：状态变化（payload = 4 字节 state）与**摄像头纹理**落帧。
+// 与 FRAME_READY 分成两个 kind 而不是加一个 stream 字段：两路帧的消费者不同，
+// 共用一条事件会让 Dart 必须再查一次「这是哪一路」才能 markFrame。
+const int nycdeskEventCameraState = 11;
+const int nycdeskEventCameraFrameReady = 12;
+
+// 摄像头状态（与 nycdesk_ffi.h 的 NYCDESK_CAMERA_STATE_* 同值）。
+// denied 与 error 必须分开：前者是对面没授权（重试不会变对），后者可以再试一次。
+const int nycdeskCameraStateOff = 0;
+const int nycdeskCameraStateStarting = 1;
+const int nycdeskCameraStateStreaming = 2;
+const int nycdeskCameraStateDenied = 3;
+const int nycdeskCameraStateError = 4;
 const int nycdeskEventFrameReady = 6;
 const int nycdeskEventFrameFailed = 7;
 
@@ -240,6 +253,27 @@ final class NycdeskDisplayInfo extends Struct {
   external int primary;
 }
 
+/// v1.20 摄像头状态快照（`nycdesk_camera_status` 的 out 参数）。
+final class NycdeskCameraStatus extends Struct {
+  @Uint32()
+  external int structSize;
+
+  @Int32()
+  external int state;
+
+  @Uint32()
+  external int frames;
+
+  @Uint32()
+  external int width;
+
+  @Uint32()
+  external int height;
+
+  @Uint32()
+  external int fps;
+}
+
 typedef _DisplaysNative = Int32 Function(
     Pointer<Void>, Pointer<NycdeskDisplayInfo>, Uint32, Pointer<Uint32>);
 typedef _DisplaysDart = int Function(
@@ -353,6 +387,14 @@ typedef _SendTextDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, int
 typedef _ListenNative = Int32 Function(
     Pointer<Void>, Pointer<Utf8>, Uint16, Int32, Pointer<Utf8>, Int32);
 typedef _ListenDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, Pointer<Utf8>, int);
+
+// v1.20 摄像头：起流带一组规格（空 camera_id = 让被控端选第一台）。
+typedef _CameraStartNative = Int32 Function(
+    Pointer<Void>, Pointer<Utf8>, Int32, Int32, Int32, Int32);
+typedef _CameraStartDart = int Function(Pointer<Void>, Pointer<Utf8>, int, int, int, int);
+
+typedef _CameraStatusNative = Int32 Function(Pointer<Void>, Pointer<NycdeskCameraStatus>);
+typedef _CameraStatusDart = int Function(Pointer<Void>, Pointer<NycdeskCameraStatus>);
 
 typedef _VoidInstanceNative = Void Function(Pointer<Void>);
 typedef _VoidInstanceDart = void Function(Pointer<Void>);
@@ -468,6 +510,29 @@ class FrameStatusSnapshot {
   final int cursorBaked;
 
   bool get remoteCursorBaked => cursorBaked != 0;
+}
+
+/// v1.20 摄像头状态快照（`NycdeskCameraStatus` 的 Dart 视图，纯值）。
+class CameraStatusSnapshot {
+  const CameraStatusSnapshot({
+    this.state = nycdeskCameraStateOff,
+    this.frames = 0,
+    this.width = 0,
+    this.height = 0,
+    this.fps = 0,
+  });
+
+  /// 见 nycdeskCameraState*。**denied 与 error 是两件事**：前者是对面没授权，
+  /// 重试同一请求不会变对；后者本机/链路出错，值得再试一次。
+  final int state;
+
+  /// 已上屏的帧数（累计）。0 = 还没有画面 —— 与「对端没推流」要能分开看。
+  final int frames;
+
+  /// 对端回报的流尺寸/帧率；0 = 还没收到状态。
+  final int width;
+  final int height;
+  final int fps;
 }
 
 /// 注入统计（Q1）：被控端 `session.input_stats` 的快照。
@@ -587,6 +652,16 @@ class NycdeskFfi {
   _CharPtrInstanceDart? _transferDetail;
   _DisplaysDart? _displays;
   _Int32InstanceUint32Dart? _selectDisplay;
+  // v1.20 摄像头；老 DLL 没有这些导出 → null，界面据此说「本版本没有摄像头通道」，
+  // 而不是给一个按下去必然失败的开关。
+  _Int32InstanceDart? _cameraAvailable;
+  _CameraStartDart? _cameraStart;
+  _Int32InstanceDart? _cameraStop;
+  _CameraStatusDart? _cameraStatus;
+  _CharPtrInstanceDart? _cameraMessage;
+  _TextureCreateDart? _cameraTextureCreate;
+  _Uint64InstanceDart? _cameraTextureSharedHandle;
+  _VoidInstanceDart? _cameraTextureRelease;
   late final _RendererCreateDart _rendererCreate;
   late final _VoidInstanceDart _rendererDestroy;
   late final _RendererCreateForTextureDart _rendererCreateForTexture;
@@ -738,6 +813,53 @@ class NycdeskFfi {
           'nycdesk_frame_status');
     } on Object {
       _frameStatus = null;
+    }
+    // 摄像头整组一起绑：只绑到一半时按「没有摄像头通道」处理。半套符号能让
+    // start 成功、status 永远读不到 —— 用户看到的是「点了没反应」，比没有入口更糟。
+    _cameraAvailable = null;
+    _cameraStart = null;
+    _cameraStop = null;
+    _cameraStatus = null;
+    _cameraMessage = null;
+    _cameraTextureCreate = null;
+    _cameraTextureSharedHandle = null;
+    _cameraTextureRelease = null;
+    try {
+      final _Int32InstanceDart available = _library
+          .lookupFunction<_Int32InstanceNative, _Int32InstanceDart>('nycdesk_camera_available');
+      final _CameraStartDart start = _library
+          .lookupFunction<_CameraStartNative, _CameraStartDart>('nycdesk_camera_start');
+      final _Int32InstanceDart stop =
+          _library.lookupFunction<_Int32InstanceNative, _Int32InstanceDart>('nycdesk_camera_stop');
+      final _CameraStatusDart status = _library
+          .lookupFunction<_CameraStatusNative, _CameraStatusDart>('nycdesk_camera_status');
+      final _CharPtrInstanceDart message = _library
+          .lookupFunction<_CharPtrInstanceNative, _CharPtrInstanceDart>('nycdesk_camera_message');
+      final _TextureCreateDart textureCreate = _library
+          .lookupFunction<_TextureCreateNative, _TextureCreateDart>(
+              'nycdesk_camera_texture_create');
+      final _Uint64InstanceDart sharedHandle = _library
+          .lookupFunction<_Uint64InstanceNative, _Uint64InstanceDart>(
+              'nycdesk_camera_texture_shared_handle');
+      final _VoidInstanceDart release = _library
+          .lookupFunction<_VoidInstanceNative, _VoidInstanceDart>('nycdesk_camera_texture_release');
+      _cameraAvailable = available;
+      _cameraStart = start;
+      _cameraStop = stop;
+      _cameraStatus = status;
+      _cameraMessage = message;
+      _cameraTextureCreate = textureCreate;
+      _cameraTextureSharedHandle = sharedHandle;
+      _cameraTextureRelease = release;
+    } on Object {
+      _cameraAvailable = null;
+      _cameraStart = null;
+      _cameraStop = null;
+      _cameraStatus = null;
+      _cameraMessage = null;
+      _cameraTextureCreate = null;
+      _cameraTextureSharedHandle = null;
+      _cameraTextureRelease = null;
     }
     try {
       _transferAvailable = _library.lookupFunction<_Int32InstanceNative, _Int32InstanceDart>(
@@ -1187,6 +1309,85 @@ class NycdeskFfi {
     final Pointer<Utf8> text = bind(instance);
     return text == nullptr ? '' : text.toDartString();
   }
+
+  /// 本 DLL 是否有摄像头这一组导出（v1.20）。没有就是「本版本不接入」，
+  /// 界面不显示开关，而不是显示一个永远失败的按钮。
+  bool get supportsCamera => _cameraStart != null && _cameraStatus != null;
+
+  int cameraAvailable(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _cameraAvailable;
+    if (bind == null) {
+      return 0;
+    }
+    return bind(instance);
+  }
+
+  int cameraStart(Pointer<Void> instance,
+      {required String cameraId,
+      required int width,
+      required int height,
+      required int fps,
+      required int kbps}) {
+    final _CameraStartDart? bind = _cameraStart;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return using((Arena arena) {
+      final Pointer<Utf8> id = cameraId.toNativeUtf8(allocator: arena);
+      return bind(instance, id, width, height, fps, kbps);
+    });
+  }
+
+  int cameraStop(Pointer<Void> instance) {
+    final _Int32InstanceDart? bind = _cameraStop;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return bind(instance);
+  }
+
+  CameraStatusSnapshot? cameraStatus(Pointer<Void> instance) {
+    final _CameraStatusDart? bind = _cameraStatus;
+    if (bind == null) {
+      return null;
+    }
+    return using((Arena arena) {
+      final Pointer<NycdeskCameraStatus> out = arena<NycdeskCameraStatus>();
+      out.ref.structSize = sizeOf<NycdeskCameraStatus>();
+      if (bind(instance, out) != nycdeskOk) {
+        return null;
+      }
+      return CameraStatusSnapshot(
+        state: out.ref.state,
+        frames: out.ref.frames,
+        width: out.ref.width,
+        height: out.ref.height,
+        fps: out.ref.fps,
+      );
+    });
+  }
+
+  /// 对端给的原因说明（denied 时写的是"start with --allow-camera"这类话）。
+  String cameraMessage(Pointer<Void> instance) => _readString(_cameraMessage, instance);
+
+  /// 摄像头那块**独立**纹理。成功返回正 token；老 DLL 返回 unsupported。
+  int cameraTextureCreate(Pointer<Void> instance, {required int width, required int height}) {
+    final _TextureCreateDart? bind = _cameraTextureCreate;
+    if (bind == null) {
+      return nycdeskErrUnsupported;
+    }
+    return bind(instance, width, height);
+  }
+
+  int cameraTextureSharedHandle(Pointer<Void> instance) {
+    final _Uint64InstanceDart? bind = _cameraTextureSharedHandle;
+    if (bind == null) {
+      return 0;
+    }
+    return bind(instance);
+  }
+
+  void cameraTextureRelease(Pointer<Void> instance) => _cameraTextureRelease?.call(instance);
 
   FrameStatusSnapshot? frameStatus(Pointer<Void> instance) {
     final _FrameStatusDart? bind = _frameStatus;

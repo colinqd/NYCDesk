@@ -314,8 +314,68 @@ abstract class DesktopNative {
   void dispose();
 }
 
+/// 摄像头通道（FFI v1.20）：主控端看被控端摄像头。
+///
+/// 为什么单独一条接口而不是塞进 [DesktopNative]：桌面会话与摄像头是两条互不相交的
+/// 能力，老 DLL 只有前者。混在一个抽象类里会让每个假后端都被迫实现一组永远用不上的
+/// 方法，而「本机没有摄像头通道」这件事就没法用类型表达出来。
+abstract class CameraChannel {
+  /// 这个 DLL 是否带摄像头导出。false = 界面不显示开关。
+  bool get cameraSupported;
+
+  /// 现在能不能起流（常驻会话在跑）。0 = 不能：界面据此禁用入口，而不是给一个
+  /// 按下去永远失败的开关。
+  bool get cameraAvailable;
+
+  /// 起流（只入队，真正的发送在会话线程）。返回 FFI 错误码，0 = 已排队。
+  int cameraStart({
+    String cameraId = '',
+    int width = 640,
+    int height = 480,
+    int fps = 15,
+    int kbps = 800,
+  });
+
+  /// 停流（只入队）。关窗必须调它。
+  int cameraStop();
+
+  /// 状态快照；null = 老 DLL 没有这条导出。
+  CameraStatusSnapshot? get cameraStatus;
+
+  /// 对端给的原因说明（denied 时是"start with --allow-camera"那类话）。
+  String get cameraMessage;
+
+  /// 摄像头状态变化：payload 在异步派发后已失效，所以这里带的是**快照后的 state**。
+  Stream<CameraStateEvent> get cameraStateEvents;
+
+  /// 摄像头帧已落进摄像头纹理。
+  Stream<DesktopFrame> get cameraFrameEvents;
+
+  /// 建摄像头纹理（与桌面纹理分开的一块）。正数 = token。
+  int createCameraTexture({required int width, required int height});
+  int get cameraTextureSharedHandle;
+  void releaseCameraTexture();
+}
+
+/// 一次摄像头状态变化（快照后的值，不是指针）。
+class CameraStateEvent {
+  const CameraStateEvent({
+    required this.state,
+    required this.message,
+    this.width = 0,
+    this.height = 0,
+    this.fps = 0,
+  });
+
+  final int state;
+  final String message;
+  final int width;
+  final int height;
+  final int fps;
+}
+
 /// `nycdesk_ffi.dll` 上的实现。
-class FfiDesktopNative implements DesktopNative, TransferChannel {
+class FfiDesktopNative implements DesktopNative, TransferChannel, CameraChannel {
   FfiDesktopNative._(this._ffi) {
     _instance = _ffi.create();
     if (_instance == nullptr) {
@@ -347,6 +407,55 @@ class FfiDesktopNative implements DesktopNative, TransferChannel {
   @override
   int transferCancel(int id) => _ffi.transferCancel(_instance, id);
 
+  // ---- v1.20 摄像头 ----
+
+  @override
+  bool get cameraSupported => _ffi.supportsCamera;
+
+  @override
+  bool get cameraAvailable => cameraSupported && _ffi.cameraAvailable(_instance) != 0;
+
+  @override
+  int cameraStart({
+    String cameraId = '',
+    int width = 640,
+    int height = 480,
+    int fps = 15,
+    int kbps = 800,
+  }) =>
+      _ffi.cameraStart(_instance,
+          cameraId: cameraId, width: width, height: height, fps: fps, kbps: kbps);
+
+  @override
+  int cameraStop() => _ffi.cameraStop(_instance);
+
+  @override
+  CameraStatusSnapshot? get cameraStatus => _ffi.cameraStatus(_instance);
+
+  @override
+  String get cameraMessage => _ffi.cameraMessage(_instance);
+
+  @override
+  Stream<CameraStateEvent> get cameraStateEvents => _cameraStates.stream;
+
+  @override
+  Stream<DesktopFrame> get cameraFrameEvents => _cameraFrames.stream;
+
+  @override
+  int createCameraTexture({required int width, required int height}) =>
+      _ffi.cameraTextureCreate(_instance, width: width, height: height);
+
+  @override
+  int get cameraTextureSharedHandle => _ffi.cameraTextureSharedHandle(_instance);
+
+  @override
+  void releaseCameraTexture() => _ffi.cameraTextureRelease(_instance);
+
+  final StreamController<CameraStateEvent> _cameraStates =
+      StreamController<CameraStateEvent>.broadcast();
+  final StreamController<DesktopFrame> _cameraFrames =
+      StreamController<DesktopFrame>.broadcast();
+
   void _onNativeEvent(Pointer<Void> ctx, int kind, Pointer<Uint8> payload, int len) {
     if (kind == nycdeskEventFrameReady) {
       final FrameStatusSnapshot? snapshot = _ffi.frameStatus(_instance);
@@ -375,6 +484,30 @@ class FfiDesktopNative implements DesktopNative, TransferChannel {
         peer: _ffi.transferPeer(_instance),
         path: _ffi.transferPath(_instance),
         detail: _ffi.transferDetail(_instance),
+      ));
+    } else if (kind == nycdeskEventCameraState) {
+      // 状态与尺寸一律取快照：payload 是 DLL 内的固定缓冲，异步派发后已失效。
+      final CameraStatusSnapshot? status = _ffi.cameraStatus(_instance);
+      if (status == null) {
+        return; // 老 DLL：不发半真半假的状态
+      }
+      _cameraStates.add(CameraStateEvent(
+        state: status.state,
+        message: _ffi.cameraMessage(_instance),
+        width: status.width,
+        height: status.height,
+        fps: status.fps,
+      ));
+    } else if (kind == nycdeskEventCameraFrameReady) {
+      final CameraStatusSnapshot? status = _ffi.cameraStatus(_instance);
+      if (status == null) {
+        return;
+      }
+      // 帧尺寸在 CAMERA_FRAME_READY 的 payload 里，同样只能靠快照/上报尺寸：
+      // 这里用上一次成功落帧的流尺寸（纹理按它建、引擎按它 markFrame）。
+      _cameraFrames.add(DesktopFrame(
+        width: status.width,
+        height: status.height,
       ));
     } else if (kind == nycdeskEventConnected ||
         kind == nycdeskEventDisconnected ||

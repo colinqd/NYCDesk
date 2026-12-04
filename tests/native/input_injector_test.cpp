@@ -454,3 +454,84 @@ TEST(display_target_requeue_after_send_failure) {
   CHECK_EQ(out, static_cast<std::uint32_t>(2));
   CHECK(!target.TakePending(&out));
 }
+
+// ---------------------------------------------------------------------------
+// CameraControl：主控端「打开对端摄像头」按钮的请求语义
+//
+// 守三件事：
+//   1. 会话建立本身**不**产生请求（不看按钮就不该碰对方的摄像头）；
+//   2. 起流请求里带的是用户这一次点下去的规格，不是上一次的残留；
+//   3. 通道忙时请求不能丢 —— 丢了就是「点了没反应」，而界面上还显示"正在启动"。
+// ---------------------------------------------------------------------------
+TEST(camera_control_has_no_request_until_requested) {
+  nycdesk::session::CameraControl control;
+  nycdesk::session::CameraRequest request;
+  CHECK(!control.TakePending(&request));
+}
+
+TEST(camera_control_start_carries_latest_request) {
+  nycdesk::session::CameraControl control;
+  nycdesk::session::CameraRequest first;
+  first.start = true;
+  first.width = 640;
+  first.height = 480;
+  first.fps = 15;
+  first.kbps = 800;
+  control.RequestStart(first);
+
+  nycdesk::session::CameraRequest second;
+  second.start = true;
+  second.camera_id = "cam-2";
+  second.width = 1280;
+  second.height = 720;
+  second.fps = 30;
+  second.kbps = 2000;
+  control.RequestStart(second);  // 第一次还没发出去就又点了一次：只发最新那一次
+
+  nycdesk::session::CameraRequest out;
+  CHECK(control.TakePending(&out));
+  CHECK(out.start);
+  CHECK_EQ(out.camera_id, std::string("cam-2"));
+  CHECK_EQ(out.width, static_cast<std::uint16_t>(1280));
+  CHECK_EQ(out.height, static_cast<std::uint16_t>(720));
+  CHECK_EQ(out.fps, static_cast<std::uint16_t>(30));
+  CHECK_EQ(out.kbps, static_cast<std::uint32_t>(2000));
+  CHECK(!control.TakePending(&out));
+}
+
+TEST(camera_control_stop_overrides_pending_start) {
+  nycdesk::session::CameraControl control;
+  nycdesk::session::CameraRequest start;
+  start.start = true;
+  start.width = 640;
+  start.height = 480;
+  start.fps = 15;
+  start.kbps = 800;
+  control.RequestStart(start);
+  control.RequestStop();  // 用户打开后立刻又关掉：不能先起流再停
+
+  nycdesk::session::CameraRequest out;
+  CHECK(control.TakePending(&out));
+  CHECK(!out.start);
+  CHECK(out.camera_id.empty());
+  CHECK(!control.TakePending(&out));
+}
+
+TEST(camera_control_requeue_after_send_failure) {
+  nycdesk::session::CameraControl control;
+  nycdesk::session::CameraRequest start;
+  start.start = true;
+  start.width = 640;
+  start.height = 480;
+  start.fps = 15;
+  start.kbps = 800;
+  control.RequestStart(start);
+  nycdesk::session::CameraRequest out;
+  CHECK(control.TakePending(&out));
+  control.MarkPending();  // 通道忙：这条 camera_start 没发出去
+  nycdesk::session::CameraRequest again;
+  CHECK(control.TakePending(&again));
+  CHECK(again.start);
+  CHECK_EQ(again.width, static_cast<std::uint16_t>(640));
+  CHECK(!control.TakePending(&again));
+}

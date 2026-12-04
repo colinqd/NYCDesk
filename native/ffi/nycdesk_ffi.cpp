@@ -50,7 +50,7 @@ using nycdesk::media::LocalInputEvent;
 using nycdesk::media::LocalInputSource;
 using nycdesk::media::VideoRenderer;
 
-constexpr char kVersionString[] = "1.19.0";
+constexpr char kVersionString[] = "1.20.0";
 
 // 单条文本上限（UTF-8 字节）。文本是整段发送，64 KiB 已远超正常输入法一次上屏的
 // 长度；允许任意长度只会让一次误传把发送队列占满，挤掉后续所有输入事件。
@@ -144,6 +144,25 @@ struct State {
   std::array<std::uint8_t, 12> frame_failed_payload{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
   // v1.16 文件互传桥（schema_rev 21）。常驻会话才挂；空 = 这条通道不存在。
   std::shared_ptr<nycdesk::session::FileTransferBridge> file_transfer{nullptr};
+  // v1.20 摄像头：起停请求（UI 线程登记，会话线程发出去）。
+  std::shared_ptr<nycdesk::session::CameraControl> camera_control{nullptr};
+  // 摄像头那块**独立**的共享纹理。与桌面纹理分开是刻意的：共用一个渲染器时，
+  // 两路帧会互相覆盖（桌面 60fps 会把 15fps 的摄像头帧盖成跳帧）。
+  std::shared_ptr<VideoRenderer> camera_renderer{nullptr};
+  int64_t camera_texture_token{0};
+  std::shared_ptr<FrameEventCtx> camera_frame_ctx{nullptr};
+  int32_t camera_state{NYCDESK_CAMERA_STATE_OFF};
+  std::string camera_message;
+  std::uint32_t camera_frame_width{0};
+  std::uint32_t camera_frame_height{0};
+  std::uint32_t camera_stream_width{0};
+  std::uint32_t camera_stream_height{0};
+  std::uint32_t camera_stream_fps{0};
+  std::uint64_t camera_frames{0};
+  // 事件 payload 缓冲：回调是异步派发的，指针必须指向活到下一次派发的地方。
+  std::array<std::uint8_t, 4> camera_state_payload{{0, 0, 0, 0}};
+  std::array<std::uint8_t, 8> camera_frame_payload{{0, 0, 0, 0, 0, 0, 0, 0}};
+
   // 最近一次传输事件的快照：payload 只在回调期间有效，异步的 Dart 必须从这里取。
   NycdeskTransferInfo transfer_snapshot{};
   std::string transfer_name;
@@ -471,14 +490,27 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     // 而桌面壳不经信令。单屏主机收到的是空表，线上只多这一条消息。
     display_target->Set(0);
     config.display_target = display_target;
+    // v1.20 摄像头：请求通道挂在常驻会话上。初始**没有**待发请求 —— 起流是用户
+    // 按下按钮才发生的事，会话建立不等于同意被看。
+    auto camera_control = std::make_shared<nycdesk::session::CameraControl>();
+    config.camera_control = camera_control;
     std::lock_guard<std::mutex> lock(state->mutex);
     state->injector = std::move(injector);
     state->display_target = std::move(display_target);
+    state->camera_control = std::move(camera_control);
+    // 新一轮会话：上一轮的摄像头状态不能残留（否则界面会在没起流时显示"正在看"）。
+    state->camera_state = NYCDESK_CAMERA_STATE_OFF;
+    state->camera_message.clear();
+    state->camera_frames = 0;
+    state->camera_stream_width = 0;
+    state->camera_stream_height = 0;
+    state->camera_stream_fps = 0;
   } else {
     // 一次性会话（connect/connect_ex）绝不挂输入队列，CLI 行为保持原样。
     std::lock_guard<std::mutex> lock(state->mutex);
     state->injector.reset();
     state->display_target.reset();
+    state->camera_control.reset();
     state->selected_display = 0;
   }
   if (code != nullptr) {
@@ -516,6 +548,78 @@ int32_t StartClientSession(const std::shared_ptr<State>& state, const char* host
     const Status presented = renderer->Present(frame);
     if (!IsOk(presented)) {
       ReportFrameFailure(owner, renderer.get(), frame.width, frame.height);
+    }
+  };
+
+  // 摄像头状态：对端的 session.camera_state 是**唯一**真相（denied / error / streaming
+  // 都由被控端判定），这里只搬运，不自己推断状态。
+  config.on_camera_state = [weak_state](const nycdesk::protocol::CameraState& camera) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner) {
+      return;
+    }
+    int32_t ffi_state = NYCDESK_CAMERA_STATE_STARTING;
+    switch (camera.state) {
+      case nycdesk::protocol::CameraStreamState::Streaming:
+        ffi_state = NYCDESK_CAMERA_STATE_STREAMING;
+        break;
+      case nycdesk::protocol::CameraStreamState::Stopped:
+        ffi_state = NYCDESK_CAMERA_STATE_OFF;
+        break;
+      case nycdesk::protocol::CameraStreamState::Denied:
+        ffi_state = NYCDESK_CAMERA_STATE_DENIED;
+        break;
+      case nycdesk::protocol::CameraStreamState::Error:
+        ffi_state = NYCDESK_CAMERA_STATE_ERROR;
+        break;
+      case nycdesk::protocol::CameraStreamState::Starting:
+      default:
+        ffi_state = NYCDESK_CAMERA_STATE_STARTING;
+        break;
+    }
+    {
+      std::lock_guard<std::mutex> lock(owner->mutex);
+      owner->camera_state = ffi_state;
+      owner->camera_message = camera.message;
+      if (ffi_state == NYCDESK_CAMERA_STATE_STREAMING) {
+        owner->camera_stream_width = camera.width;
+        owner->camera_stream_height = camera.height;
+        owner->camera_stream_fps = camera.fps;
+      }
+      std::memcpy(owner->camera_state_payload.data(), &ffi_state, sizeof(ffi_state));
+    }
+    EmitEvent(owner, NYCDESK_EVENT_CAMERA_STATE, owner->camera_state_payload.data(),
+              static_cast<std::uint32_t>(owner->camera_state_payload.size()));
+  };
+
+  // 摄像头帧：走**摄像头那块**纹理。没有纹理（界面还没建）就只计数 —— 这与桌面帧
+  // 「没有纹理就静默跳过」同一条纪律，区别是这里要留下计数，否则界面无法区分
+  // 「对端没推流」和「推了但没上屏」。
+  config.on_camera_frame = [weak_state](const nycdesk::media::DecodedFrame& decoded) {
+    const std::shared_ptr<State> owner = weak_state.lock();
+    if (!owner || decoded.data == nullptr || decoded.width == 0 || decoded.height == 0) {
+      return;
+    }
+    RendererHandle renderer;
+    {
+      std::lock_guard<std::mutex> lock(owner->mutex);
+      renderer = owner->camera_renderer;
+    }
+    if (!renderer) {
+      return;
+    }
+    nycdesk::media::FrameBuffer frame{};
+    frame.data = const_cast<std::uint8_t*>(decoded.data);  // PresentNv12 只读
+    frame.size = decoded.size;
+    frame.width = decoded.width;
+    frame.height = decoded.height;
+    frame.stride = decoded.stride;
+    frame.format = decoded.format;
+    frame.timestamp_us = decoded.pts_us;
+    // 与桌面帧一样不在锁内 Present：相机落帧回调会再锁同一把 mutex。
+    if (IsOk(renderer->Present(frame))) {
+      std::lock_guard<std::mutex> lock(owner->mutex);
+      ++owner->camera_frames;
     }
   };
 
@@ -874,6 +978,32 @@ void OnRendererFrameReady(void* ctx, std::int64_t /*texture_id*/, std::uint16_t 
   }
   EmitEvent(state, NYCDESK_EVENT_FRAME_READY, state->frame_ready_payload.data(),
             static_cast<std::uint32_t>(state->frame_ready_payload.size()));
+}
+
+// 摄像头纹理落帧的回调。与 OnRendererFrameReady 分开而不是带一个 stream 参数：
+// 两条帧流的消费者不同（桌面画面 vs 会话里的小窗），共用一个事件会让 Dart 侧
+// 必须先去查「这一帧到底是哪一路」再决定 markFrame 哪个纹理 —— 那就是一次竞态。
+void OnCameraFrameReady(void* ctx, std::int64_t /*texture_id*/, std::uint16_t width,
+                        std::uint16_t height) noexcept {
+  auto* frame_ctx = static_cast<FrameEventCtx*>(ctx);
+  if (frame_ctx == nullptr) {
+    return;
+  }
+  const std::shared_ptr<State> state = frame_ctx->state.lock();
+  if (!state) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->camera_frame_width = width;
+    state->camera_frame_height = height;
+    std::memcpy(state->camera_frame_payload.data(), &state->camera_frame_width,
+                sizeof(state->camera_frame_width));
+    std::memcpy(state->camera_frame_payload.data() + 4, &state->camera_frame_height,
+                sizeof(state->camera_frame_height));
+  }
+  EmitEvent(state, NYCDESK_EVENT_CAMERA_FRAME_READY, state->camera_frame_payload.data(),
+            static_cast<std::uint32_t>(state->camera_frame_payload.size()));
 }
 
 }  // namespace
@@ -1839,6 +1969,221 @@ const char* TransferString(const std::shared_ptr<State>& state, const std::strin
 }  // namespace
 
 extern "C" {
+// ---------------------------------------------------------------------------
+// v1.20 摄像头入口
+// ---------------------------------------------------------------------------
+//
+// 这一组只做三件事：把请求登记进 CameraControl（真正的发送在会话线程）、
+// 把快照读出来、把摄像头纹理的句柄交给壳。状态判定全在被控端（camera_session），
+// 本层不许自己推断 "denied" 或 "error"。
+
+int32_t nycdesk_camera_available(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    // 两个条件都要：通道挂了（常驻会话）**且**线程在跑。只有前者时用户会在
+    // 会话未建立时看到一个按下去没反应的开关。
+    return (state->camera_control != nullptr && state->session_running.load()) ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+int32_t nycdesk_camera_start(NycdeskInstance* instance, const char* camera_id, int32_t width,
+                             int32_t height, int32_t fps, int32_t kbps) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  // 尺寸与帧率是 uint16、码率是 uint32：越界在这里拒，而不是截断成一个用户
+  // 没要求过的规格（截断后界面显示的值会对不上实际流）。
+  if (width <= 0 || height <= 0 || fps <= 0 || kbps <= 0 || width > 0xFFFF || height > 0xFFFF ||
+      fps > 0xFFFF) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::session::CameraControl> control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      control = state->camera_control;
+      if (control == nullptr) {
+        // 一次性会话没有摄像头通道：如实说"这条路径不支持"，不假装排了队。
+        state->last_error_code = NYCDESK_ERR_UNSUPPORTED;
+        state->last_error = "本会话没有摄像头通道（需要常驻会话）";
+        return NYCDESK_ERR_UNSUPPORTED;
+      }
+      state->camera_state = NYCDESK_CAMERA_STATE_STARTING;
+      state->camera_message.clear();
+    }
+    nycdesk::session::CameraRequest request{};
+    request.start = true;
+    if (camera_id != nullptr) {
+      request.camera_id = camera_id;
+    }
+    request.width = static_cast<std::uint16_t>(width);
+    request.height = static_cast<std::uint16_t>(height);
+    request.fps = static_cast<std::uint16_t>(fps);
+    request.kbps = static_cast<std::uint32_t>(kbps);
+    control->RequestStart(request);
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_camera_stop(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::shared_ptr<nycdesk::session::CameraControl> control;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      control = state->camera_control;
+    }
+    if (control == nullptr) {
+      return NYCDESK_ERR_UNSUPPORTED;
+    }
+    // 只有真的在跑才发 stop：关一个没开的摄像头不该在线上多出一条消息，
+    // 也不该把状态从 denied 抹成 OFF（用户还没看到那条拒绝的说明）。
+    control->RequestStop();
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+int32_t nycdesk_camera_status(NycdeskInstance* instance, NycdeskCameraStatus* out) {
+  if (instance == nullptr || out == nullptr) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  const std::size_t reported = out->struct_size;
+  constexpr std::size_t kMinimumSize =
+      offsetof(NycdeskCameraStatus, fps) + sizeof(std::uint32_t);
+  if (reported < kMinimumSize) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    out->state = state->camera_state;
+    out->frames = static_cast<std::uint32_t>(state->camera_frames);
+    out->width = state->camera_stream_width;
+    out->height = state->camera_stream_height;
+    out->fps = state->camera_stream_fps;
+    return NYCDESK_OK;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+const char* nycdesk_camera_message(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return "";
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    thread_local std::string buffer;
+    buffer = state->camera_message;
+    return buffer.c_str();
+  } catch (...) {
+    return "";
+  }
+}
+
+int64_t nycdesk_camera_texture_create(NycdeskInstance* instance, int32_t width, int32_t height) {
+  if (instance == nullptr) {
+    return NYCDESK_ERR_NO_INSTANCE;
+  }
+  if (width <= 0 || height <= 0) {
+    return NYCDESK_ERR_INVALID_ARGUMENT;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->camera_renderer != nullptr) {
+      return NYCDESK_ERR_BUSY;
+    }
+    const int64_t token = g_next_texture_token.fetch_add(1);
+    RendererHandle renderer = MakeRendererHandle(token);
+    if (renderer == nullptr) {
+      state->last_error_code = NYCDESK_ERR_INTERNAL;
+      state->last_error = "无法创建摄像头纹理渲染器";
+      return NYCDESK_ERR_INTERNAL;
+    }
+    nycdesk::media::RenderTarget target{};
+    target.native_handle = static_cast<std::uint64_t>(token);
+    target.width = static_cast<std::uint16_t>(width);
+    target.height = static_cast<std::uint16_t>(height);
+    const Status status = renderer->Init(target);
+    if (!nycdesk::IsOk(status)) {
+      renderer.reset();
+      const int32_t code = ToFfi(status);
+      state->last_error_code = code;
+      state->last_error = "摄像头纹理初始化失败";
+      return code;
+    }
+    auto frame_ctx = std::make_shared<FrameEventCtx>();
+    frame_ctx->state = state;
+    nycdesk::ffi_platform::SetRendererFrameReadyCallback(renderer.get(), OnCameraFrameReady,
+                                                         frame_ctx.get());
+    state->camera_renderer = std::move(renderer);
+    state->camera_frame_ctx = std::move(frame_ctx);
+    state->camera_texture_token = token;
+    state->camera_frame_width = 0;
+    state->camera_frame_height = 0;
+    return token;
+  } catch (...) {
+    return NYCDESK_ERR_INTERNAL;
+  }
+}
+
+uint64_t nycdesk_camera_texture_shared_handle(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return 0;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->camera_renderer == nullptr) {
+      return 0;
+    }
+    return nycdesk::ffi_platform::RendererSharedHandleForTest(state->camera_renderer.get());
+  } catch (...) {
+    return 0;
+  }
+}
+
+void nycdesk_camera_texture_release(NycdeskInstance* instance) {
+  if (instance == nullptr) {
+    return;
+  }
+  try {
+    const std::shared_ptr<State> state = instance->state;
+    RendererHandle renderer;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      renderer = state->camera_renderer;
+      state->camera_renderer.reset();
+      state->camera_texture_token = 0;
+      state->camera_frame_width = 0;
+      state->camera_frame_height = 0;
+    }
+    if (renderer != nullptr) {
+      // 先摘回调再释放：否则在途的那一帧会 markFrame 一个已被引擎注销的纹理。
+      nycdesk::ffi_platform::SetRendererFrameReadyCallback(renderer.get(), nullptr, nullptr);
+    }
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->camera_frame_ctx.reset();
+  } catch (...) {
+  }
+}
+
 // ---------------------------------------------------------------------------
 // v1.16 文件互传入口
 // ---------------------------------------------------------------------------

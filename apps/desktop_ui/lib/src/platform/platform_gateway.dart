@@ -1,4 +1,6 @@
 import '../../native/desktop_native.dart';
+import '../camera/camera_ffi_gateway.dart';
+import '../camera/camera_window.dart';
 import '../pairing/ffi_pairing_gateway.dart';
 import '../pairing/pairing_gateway.dart';
 import '../transfer/file_transfer.dart';
@@ -11,13 +13,18 @@ import '../trust/dev_trust.dart';
 /// 另开一个 `FfiDesktopNative` 就是第二个会话、第二个 `nycdesk_create`，
 /// 传的既不是这条会话也不是这条链路。
 class PlatformGateways {
-  const PlatformGateways({required this.pairing, this.fileTransfer});
+  const PlatformGateways({required this.pairing, this.fileTransfer, this.camera});
 
   final PairingGateway pairing;
 
   /// 原生库缺失或 ABI 太老（没有 v1.16 的 transfer 导出）时为 null：
   /// 界面据此禁用「发送文件…」，而不是给一个按下去必失败的按钮。
   final FileTransferGateway? fileTransfer;
+
+  /// 原生库没有 v1.20 的摄像头导出时为 null：界面据此不显示摄像头入口，
+  /// 而不是给一个按下去必失败的按钮（NYCD-140 之前这里恒为 null，
+  /// 于是「主控端有摄像头功能」只是文档里的话）。
+  final CameraGateway? camera;
 }
 
 /// 生产入口：Windows/Linux 上尝试加载对应平台的原生库（`nycdesk_ffi.dll` /
@@ -45,5 +52,7 @@ PlatformGateways createPlatformGateways({String? libraryName}) {
     // 所以这里的转换必须显式写出来。
     fileTransfer:
         native is TransferChannel ? FfiFileTransferGateway(native as TransferChannel) : null,
+    // 摄像头与文件通道一样是**挂在会话线程上的另一条能力**：没有导出就没有入口。
+    camera: native is CameraChannel ? FfiCameraGateway(channel: native as CameraChannel) : null,
   );
 }

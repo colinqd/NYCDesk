@@ -156,6 +156,13 @@ void PrintUsage() {
       "  --stats-interval <sec> 每 N 秒打印一行 video_progress（长稳采样用；0 = 不打，默认 0）\n"
       "  --max-recv-kbps <kbps> 弱网复现：按这个速率读 socket（真回压；0 = 不限，默认 0）\n"
       "  --no-video-feedback    不发 video_feedback（模拟老客户端：被控端回落固定码率）\n"
+      "  --camera               请求被控端打开摄像头（第二路流 stream_id=1）\n"
+      "  --camera-id <id>       指定设备（不给 = 被控端选第一台）\n"
+      "  --camera-size <WxH>    请求的尺寸（被控端按设备能力夹取），默认 640x480\n"
+      "  --camera-fps <n>       请求帧率，默认 15\n"
+      "  --camera-kbps <n>      请求码率，默认 800（被控端上限 4000）\n"
+      "  --camera-frames <N>    收满 N 帧摄像头帧即收工（打印 camera_rx）\n"
+      "  --save-camera-frame <path> 把第一帧摄像头画面写成 BMP（证明解码出了像素）\n"
       "  --save-frame <path>    把收到的第一帧写成 BMP\n"
       "  --save-frame-last      改为保存最后一帧（配合 --save-frame）\n"
       "  --reference-bmp <path> 与解码帧比较并打印 video_quality\n"
@@ -882,6 +889,51 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(flag, "--stats-interval") == 0 && index + 1 < argc) {
       config.stats_interval_sec = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      continue;
+    }
+    // ---- 摄像头（schema_rev 21 的第二路流）：CLI 一侧的验收入口 ----
+    //
+    // 为什么放在 CLI：ClientConfig 里这组字段本来就是为"证明画面真的出来了"准备的，
+    // 但一直没有任何调用方设置它们 —— 于是 camera_start 这条链只有单测，没有端到端。
+    if (std::strcmp(flag, "--camera") == 0) {
+      config.request_camera = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-id") == 0 && index + 1 < argc) {
+      config.camera_id = argv[++index];
+      config.request_camera = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-size") == 0 && index + 1 < argc) {
+      unsigned width = 0;
+      unsigned height = 0;
+      if (std::sscanf(argv[++index], "%ux%u", &width, &height) != 2 || width == 0 || height == 0) {
+        std::fprintf(stderr, "client: --camera-size 需要 WxH\n");
+        return 2;
+      }
+      config.camera_width = static_cast<std::uint16_t>(width);
+      config.camera_height = static_cast<std::uint16_t>(height);
+      config.request_camera = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-fps") == 0 && index + 1 < argc) {
+      config.camera_fps = static_cast<std::uint16_t>(std::strtoul(argv[++index], nullptr, 10));
+      config.request_camera = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-kbps") == 0 && index + 1 < argc) {
+      config.camera_kbps = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      config.request_camera = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--camera-frames") == 0 && index + 1 < argc) {
+      config.camera_frames = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
+      config.request_camera = true;
+      continue;
+    }
+    if (std::strcmp(flag, "--save-camera-frame") == 0 && index + 1 < argc) {
+      config.save_camera_frame = argv[++index];
+      config.request_camera = true;
       continue;
     }
     if (std::strcmp(flag, "--save-frame") == 0 && index + 1 < argc) {

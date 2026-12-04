@@ -204,6 +204,7 @@ class ControlledSettings {
     this.fps = 30,
     this.listenPort = 0,
     this.allowRemoteInput = true,
+    this.allowRemoteCamera = false,
     this.tls = SessionTlsMode.tls,
     this.pairCode = '',
     this.signalingHost = '',
@@ -244,6 +245,13 @@ class ControlledSettings {
   /// 是否允许远端注入键鼠。false = 只传画面（看屏/演示场景）。
   final bool allowRemoteInput;
 
+  /// 是否允许对端打开本机摄像头，映射到宿主的 `--allow-camera`。
+  ///
+  /// 默认**关**：长驻被控不等于默认把摄像头交给对方。宿主自己的默认也是拒绝
+  /// （收到 camera_start 回 denied），这里的开关只是把"用户显式同意"这件事搬到界面上，
+  /// 不是给它开一个新的默认值。
+  final bool allowRemoteCamera;
+
   final SessionTlsMode tls;
 
   /// 配对码：空 = 每次启动由本机生成（默认）；非空 = 用这一个，方便"固定码"场景。
@@ -281,6 +289,7 @@ class ControlledSettings {
     int? fps,
     int? listenPort,
     bool? allowRemoteInput,
+    bool? allowRemoteCamera,
     SessionTlsMode? tls,
     String? pairCode,
     String? signalingHost,
@@ -294,6 +303,7 @@ class ControlledSettings {
         fps: fps ?? this.fps,
         listenPort: listenPort ?? this.listenPort,
         allowRemoteInput: allowRemoteInput ?? this.allowRemoteInput,
+        allowRemoteCamera: allowRemoteCamera ?? this.allowRemoteCamera,
         tls: tls ?? this.tls,
         pairCode: pairCode ?? this.pairCode,
         signalingHost: signalingHost ?? this.signalingHost,
@@ -308,6 +318,7 @@ class ControlledSettings {
         'fps': fps,
         'listen_port': listenPort,
         'allow_remote_input': allowRemoteInput,
+        'allow_remote_camera': allowRemoteCamera,
         'tls': tls.name,
         'pair_code': pairCode,
         'signaling_host': signalingHost,
@@ -323,6 +334,7 @@ class ControlledSettings {
     final Object? fps = raw['fps'];
     final Object? port = raw['listen_port'];
     final Object? input = raw['allow_remote_input'];
+    final Object? cameraAllowed = raw['allow_remote_camera'];
     final Object? pairCode = raw['pair_code'];
     final Object? signalingHost = raw['signaling_host'];
     final Object? signalingPort = raw['signaling_port'];
@@ -334,6 +346,8 @@ class ControlledSettings {
       fps: fps is int && kAllowedFps.contains(fps) ? fps : defaults.fps,
       listenPort: port is int && port >= 0 && port <= 65535 ? port : defaults.listenPort,
       allowRemoteInput: input is bool ? input : defaults.allowRemoteInput,
+      allowRemoteCamera:
+          cameraAllowed is bool ? cameraAllowed : defaults.allowRemoteCamera,
       tls: SessionTlsMode.parse(raw['tls']),
       // 配对码只认 6 位数字：别的形态宿主会拒（--require-code 的解析），
       // 与其在这里"清洗"成看似合法的串，不如回落默认让用户重新输。
@@ -364,10 +378,12 @@ class ControlledSettings {
       other.fps == fps &&
       other.listenPort == listenPort &&
       other.allowRemoteInput == allowRemoteInput &&
+      other.allowRemoteCamera == allowRemoteCamera &&
       other.tls == tls;
 
   @override
-  int get hashCode => Object.hash(capture, fps, listenPort, allowRemoteInput, tls);
+  int get hashCode =>
+      Object.hash(capture, fps, listenPort, allowRemoteInput, allowRemoteCamera, tls);
 }
 
 /// 被控端页上那一行「画质：…」的文案（纯函数，便于单测）。
