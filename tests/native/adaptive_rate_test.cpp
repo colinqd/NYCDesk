@@ -13,17 +13,17 @@
 //   * 升档：没有拥塞证据时 3 秒一档 ×1.25，先还分辨率；码率不超过下次失败峰值的 80%；
 //   * 主控端上报可视区（用户要像素）→ 分辨率降档立刻撤销；
 //   * 每一步都留下 step/from/to/reason 供日志使用。
-//   * 分辨率地板（2026-11-30 P0）：1080p≥1200、720p≥700、540p≥400 kbps；到底停住并置
+//   * 分辨率地板（2026-12-04 NYCD-128 按实测重算）：1920 档≥2300、1280/1080/960≥1700、540≥850；到底停住并置
 //     last_floor_hit()，会话层据此打 `adaptive floor=.. reason=resolution_floor`。
 //
-// 2026-12-03 现场改的口径（NYCD-125）：「实测低于目标 85% 就降」这条判据本身是错的。
+// 2026-12-03 现场改的口径（NYCD-125）："实测低于目标 85% 就降"这条判据本身是错的。
 // 用户拖动时桌面上只有一个光标在动，编码器本来就不需要发满 8000 kbps，宿主实测 232 kbps、
 // 客户端零丢包、发送队列空 —— 旧判据把这种样本当成"链路只剩 232 kbps"，目标 8000 直落
 // 1200，画面糊成一团；升档又要求"实测 > 目标×1.15"，而被封在 1200 的编码器永远发不出
 // 1380，于是降下去就再也上不来。现在两个方向都只看**拥塞证据**（序号跳空 / 队列积压 /
 // 本端丢帧）。原来那两条用例（`..._low_sample_degrades_bitrate_first`、
 // `..._floor_stops_degrade_and_is_reported`）的断言没删，改成了"喂同样的低实测、同时给
-// 拥塞证据"的形状 —— 少的是「低实测本身算数」这个前提，不是覆盖。
+// 拥塞证据"的形状 —— 少的是"低实测本身算数"这个前提，不是覆盖。
 
 #include <cstdint>
 #include <string>
@@ -71,7 +71,7 @@ bool Feed(AdaptiveRateController* controller, std::uint32_t kbps, std::uint64_t 
 }
 
 /**
- * 一直喂「没带宽 + 有积压证据」的样本，直到分辨率降到目标档。
+ * 一直喂"没带宽 + 有积压证据"的样本，直到分辨率降到目标档。
  *
  * 为什么要循环而不是数拍子：加了分辨率地板之后，每次降分辨率都会重新打开一段码率余量
  * （1280 宽的地板是 700，比 1920 宽的 1200 低），所以"降码率"这一步会在地板下移后再走一次。
@@ -115,31 +115,33 @@ TEST(adaptive_rate_low_sample_alone_does_not_degrade) {
 
   // 同一份低实测、但客户端报了序号跳空（3 条）→ 真的在丢，这时才降，且夹到 1080p 地板。
   CHECK(Feed(&controller, 232, t + 1000, /*evidence=*/3));
-  CHECK_EQ(controller.target().kbps, 1200u);
+  CHECK_EQ(controller.target().kbps, 2300u);
   CHECK(controller.last_floor_hit());
   CHECK_EQ(controller.target().fps, 30u);
   CHECK_EQ(controller.target().width, 1920u);
   CHECK(controller.last_step() == AdaptiveStepKind::Bitrate);
   CHECK_EQ(controller.last_from(), 8000u);
-  CHECK_EQ(controller.last_to(), 1200u);
+  CHECK_EQ(controller.last_to(), 2300u);
   CHECK(std::string(controller.last_reason()) == "loss");
 }
 
 TEST(adaptive_rate_bitrate_lands_on_eighty_percent_of_measured) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
-  // 实测 2000 kbps + 有积压证据：目标 = 1600，不是"直接跳到实测值"（留 20% 余量给它涨回去）。
-  CHECK(controller.OnFeedback(250000, 1000, 30, 2, 0, 0));
-  CHECK_EQ(controller.target().kbps, 1600u);
+  // 实测 4000 kbps + 有积压证据：目标 = 3200（实测的 80%，留 20% 余量给它涨回去）。
+  // 为什么把实测改成 4000 而不是原来的 2000：2000 的 80% 是 1600，已经低于 1920 档地板
+  // 2300（NYCD-128 实测重算），那一档会被地板夹住，用例就测不到 80% 这条公式了。
+  CHECK(controller.OnFeedback(500000, 1000, 30, 2, 0, 0));
+  CHECK_EQ(controller.target().kbps, 3200u);
 }
 
 TEST(adaptive_rate_degrades_fps_then_resolution) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
   std::uint64_t t = 0;
-  // 连续低实测 + 有积压证据：先把码率打到 1080p 的地板（1200）。
+  // 连续低实测 + 有积压证据：先把码率打到 1920 宽的地板（2300）。
   Feed(&controller, 100, t, 3);
-  CHECK_EQ(controller.target().kbps, 1200u);
+  CHECK_EQ(controller.target().kbps, 2300u);
   CHECK_EQ(controller.target().fps, 30u);
   // 同样的低实测，但**没有**积压证据：一个数都不许动（内容便宜 ≠ 拥塞）。
   CHECK(!Feed(&controller, 100, t + 1000, 0));
@@ -159,17 +161,17 @@ TEST(adaptive_rate_degrades_fps_then_resolution) {
   CHECK_EQ(controller.target().fps, 10u);
   // 再降 → 960。
   CHECK(DegradeUntilWidth(&controller, 960u, &t));
-  CHECK_EQ(controller.bitrate_floor_kbps(), 400u);
-  // 960 宽的码率地板是 400：再走一步码率就该停在 400，之后不许再有任何"降"
+  CHECK_EQ(controller.bitrate_floor_kbps(), 1700u);
+  // 960 宽与 1080 可视区同档，地板是 1700（NYCD-128 实测）：再走码率就该停在 1700，
   // （再降就是没画面）。
   for (int guard = 0; guard < 5; ++guard) {
     t += 500;
     (void)Feed(&controller, 100, t, 3);
   }
-  CHECK_EQ(controller.target().kbps, 400u);
+  CHECK_EQ(controller.target().kbps, 1700u);
   CHECK_EQ(controller.target().width, 960u);
   CHECK(!Feed(&controller, 100, t + 1000, 3));
-  CHECK_EQ(controller.target().kbps, 400u);
+  CHECK_EQ(controller.target().kbps, 1700u);
   CHECK(controller.last_floor_hit());
 }
 
@@ -188,9 +190,9 @@ TEST(adaptive_rate_warmup_samples_do_not_change_target) {
   CHECK(!controller.OnFeedback(5000ull, 1000, 1, 0, 0, 0));
   CHECK(!controller.OnFeedback(5000ull, 1000, 1, 3, 0, 0));
   CHECK_EQ(controller.target().kbps, 8000u);
-  // 第三个样本才是真判据（夹到 1080p 地板 1200）。
+  // 第三个样本才是真判据（夹到 1920 宽的地板 2300）。
   CHECK(controller.OnFeedback(5000ull, 1000, 1, 3, 0, 3000));
-  CHECK_EQ(controller.target().kbps, 1200u);
+  CHECK_EQ(controller.target().kbps, 2300u);
 }
 
 TEST(adaptive_rate_ignores_empty_interval) {
@@ -219,16 +221,17 @@ TEST(adaptive_rate_improves_slowly_and_restores_resolution_first) {
 }
 
 TEST(adaptive_rate_recovers_without_overshoot) {
-  // 2026-12-03 现场的另半边：「变清楚要等很久」。旧判据要求实测 > 目标×1.15 才升档，
+  // 2026-12-03 现场的另半边："变清楚要等很久"。旧判据要求实测 > 目标×1.15 才升档，
   // 而编码器被目标码率封住之后实测永远到不了那个数 —— 降下去就再也升不回来。
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
   std::uint64_t t = 0;
-  // 真的被拥塞打到地板（有证据），并一路降到底：960 宽 + 10fps + 400 kbps。
+  // 真的被拥塞打到地板（有证据），并一路降到底：960 宽 + 10fps + 1700 kbps。
   CHECK(DegradeUntilWidth(&controller, 960u, &t));
   t += 500;
-  CHECK(Feed(&controller, 50, t, 4));
-  CHECK_EQ(controller.target().kbps, 400u);
+  // 已经压在地板上、帧率也到底了：这一拍一个数都不该动（再降就是没画面）。
+  CHECK(!Feed(&controller, 50, t, 4));
+  CHECK_EQ(controller.target().kbps, 1700u);
   CHECK_EQ(controller.target().fps, 10u);
   CHECK_EQ(controller.target().width, 960u);
   // 链路恢复：每秒一个**没有**超发余量的样本（实测正好等于目标），旧判据在这里永不升档。
@@ -253,23 +256,24 @@ TEST(adaptive_rate_recovers_without_overshoot) {
     CHECK(Feed(&controller, controller.target().kbps, t));
   }
   CHECK(controller.target().kbps > from_floor);
-  // 越过旧实现的"560 kbps"死限（700 × 80%）才算真的恢复了：那是 720p 档上那次失败留下的。
-  CHECK(controller.target().kbps > 560u);
+  // 必须真的涨过地板（1700）：只起步但涨不动不算恢复。
+  CHECK(controller.target().kbps > 1700u);
 }
 
 TEST(adaptive_rate_bitrate_upgrade_caps_at_eighty_percent_of_peak) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
-  // 8000 → 实测 2000 且有积压时降到 1600（峰值记 8000）。
-  Feed(&controller, 2000, 0, 3);
-  CHECK_EQ(controller.target().kbps, 1600u);
+  // 8000 → 实测 4000 且有积压时降到 3200（峰值记 8000）。实测 2000 的 80% 会被 1920 档
+  // 地板 2300 夹住，测不到这条上限公式。
+  Feed(&controller, 4000, 0, 3);
+  CHECK_EQ(controller.target().kbps, 3200u);
   // 长时间没有拥塞证据：升档一次 +25%，但绝不允许一次跳回 8000。
   std::uint64_t t = 3000;
   for (int index = 0; index < 6; ++index) {
     Feed(&controller, 8000, t);
     t += 3000;
   }
-  CHECK(controller.target().kbps > 1600u);
+  CHECK(controller.target().kbps > 3200u);
   CHECK(controller.target().kbps <= 6400u);   // 8000 * 0.8
 }
 
@@ -279,21 +283,25 @@ TEST(adaptive_rate_peak_does_not_follow_the_descent) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
   std::uint64_t t = 0;
-  // 多步降：8000 → 1280（实测 1600 的 80%）→ 1200（1080p 地板）。
+  // 8000 → 实测 1600 的 80% = 1280，低于 1920 档地板 2300 → 一步就夹到 2300。
   CHECK(Feed(&controller, 1600, t, 3));
-  CHECK_EQ(controller.target().kbps, 1280u);
+  CHECK_EQ(controller.target().kbps, 2300u);
   t += 1000;
   CHECK(Feed(&controller, 900, t, 3));
-  CHECK_EQ(controller.target().kbps, 1200u);   // 夹到地板，不跟着实测继续掉
-  // 链路恢复：满 3 秒后必须能升回去，而且上限来自**第一次**失败（8000），不是 1200。
+  CHECK_EQ(controller.target().kbps, 2300u);   // 夹到地板，不跟着实测继续掉
+  // 链路恢复：满 3 秒后必须能升回去，先还帧率（升档顺序 分辨率→帧率→码率）。
   t += 3000;
   CHECK(Feed(&controller, 1200, t));
-  CHECK(controller.target().kbps > 1200u);
+  CHECK_EQ(controller.target().fps, 30u);
+  CHECK_EQ(controller.target().kbps, 2300u);   // 这一步还没轮到我码率
   for (int index = 0; index < 6; ++index) {
     t += 3000;
-    CHECK(Feed(&controller, controller.target().kbps, t));
+    // 涨到峰值上限之后就涨不动了（那是有意的），所以这里只喂不逐拍断言。
+    (void)Feed(&controller, controller.target().kbps, t);
   }
-  CHECK(controller.target().kbps > 2400u);
+  // 码率真的涨起来了，且上限来自**第一次**失败（8000×80%=6400），不是地板。
+  CHECK(controller.target().kbps > 2300u);
+  CHECK(controller.target().kbps <= 6400u);
 }
 
 TEST(adaptive_rate_loss_reason_is_distinguishable) {
@@ -316,17 +324,21 @@ TEST(adaptive_rate_loss_reason_is_distinguishable) {
 
 TEST(adaptive_rate_floor_values_by_resolution) {
   using nycdesk::media::ResolutionBitrateFloor;
-  CHECK_EQ(ResolutionBitrateFloor(1920), 1200u);
-  CHECK_EQ(ResolutionBitrateFloor(2560), 1200u);
-  CHECK_EQ(ResolutionBitrateFloor(1600), 1200u);   // 分界：1600 起算 1080p 档
-  CHECK_EQ(ResolutionBitrateFloor(1599), 700u);
-  CHECK_EQ(ResolutionBitrateFloor(1280), 700u);
-  CHECK_EQ(ResolutionBitrateFloor(1100), 700u);    // 分界：1100 起算 720p 档
-  CHECK_EQ(ResolutionBitrateFloor(1099), 400u);
-  CHECK_EQ(ResolutionBitrateFloor(960), 400u);
-  CHECK_EQ(ResolutionBitrateFloor(640), 400u);
+  // 三档，分界落在真实分辨率阶梯上（NYCD-128 按实测重算，依据见 adaptive_rate.cpp）。
+  CHECK_EQ(ResolutionBitrateFloor(1920), 2300u);   // 1920 档
+  CHECK_EQ(ResolutionBitrateFloor(2560), 2300u);   // 比源还宽也按最高档
+  CHECK_EQ(ResolutionBitrateFloor(1600), 2300u);   // 分界：1600 起算最高档
+  CHECK_EQ(ResolutionBitrateFloor(1599), 1700u);   // 1280 档
+  CHECK_EQ(ResolutionBitrateFloor(1280), 1700u);
+  CHECK_EQ(ResolutionBitrateFloor(1080), 1700u);   // 手机竖屏最常用的可视区宽度
+  CHECK_EQ(ResolutionBitrateFloor(1100), 1700u);
+  CHECK_EQ(ResolutionBitrateFloor(1099), 1700u);   // 旧表在这里掉到 400 —— 现场那条
+  CHECK_EQ(ResolutionBitrateFloor(960), 1700u);    // 分界：900 起算中档
+  CHECK_EQ(ResolutionBitrateFloor(900), 1700u);
+  CHECK_EQ(ResolutionBitrateFloor(899), 850u);     // 540 档
+  CHECK_EQ(ResolutionBitrateFloor(640), 850u);
   // 宽度未知按最高档：猜成 540p 就是现场那条"1080p 被压到 400 kbps"。
-  CHECK_EQ(ResolutionBitrateFloor(0), 1200u);
+  CHECK_EQ(ResolutionBitrateFloor(0), 2300u);
 }
 
 TEST(adaptive_rate_source_width_arrives_after_construction) {
@@ -336,9 +348,9 @@ TEST(adaptive_rate_source_width_arrives_after_construction) {
   limits.source_width = 0;
   AdaptiveRateController controller(limits);
   Warm(&controller);
-  CHECK_EQ(controller.bitrate_floor_kbps(), 1200u);   // 未知宽度 -> 最高档
+  CHECK_EQ(controller.bitrate_floor_kbps(), 2300u);   // 未知宽度 -> 最高档
   controller.SetSourceWidth(1280);
-  CHECK_EQ(controller.bitrate_floor_kbps(), 700u);    // 720p 档
+  CHECK_EQ(controller.bitrate_floor_kbps(), 1700u);   // 1280 档
   // 现在档位表有了：有积压证据且码率到了地板，分辨率能降。
   std::uint64_t t = 0;
   for (int guard = 0; guard < 6; ++guard) {
@@ -346,20 +358,21 @@ TEST(adaptive_rate_source_width_arrives_after_construction) {
     (void)Feed(&controller, 50, t, 3);
   }
   CHECK_EQ(controller.target().width, 960u);
-  CHECK_EQ(controller.bitrate_floor_kbps(), 400u);
+  // 960 与 1080 可视区同档：地板不随这一步下移（1700）—— 这正是新表刻意的合并。
+  CHECK_EQ(controller.bitrate_floor_kbps(), 1700u);
 }
 
 TEST(adaptive_rate_floor_caps_bitrate_under_backlog) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
-  CHECK_EQ(controller.bitrate_floor_kbps(), 1200u);
+  CHECK_EQ(controller.bitrate_floor_kbps(), 2300u);
   std::uint64_t t = 0;
   // 一路喂"几乎没有带宽 + 有积压"的样本：码率不许低于地板。帧率会降（那是有意的：
-  // 有积压时先拿时间分辨率换），但 1080p 这一档一帧都不许被糊成 400 kbps。
+  // 有积压时先拿时间分辨率换），但 1920 这一档一帧都不许被糊到地板以下。
   for (int index = 0; index < 4; ++index) {
     t += 1000;
     (void)Feed(&controller, 50, t, 3);
-    CHECK(controller.target().kbps >= 1200u);
+    CHECK(controller.target().kbps >= 2300u);
   }
   CHECK_EQ(controller.target().fps, 10u);
   CHECK(controller.last_floor_hit());
@@ -369,19 +382,20 @@ TEST(adaptive_rate_floor_follows_resolution_steps) {
   AdaptiveRateController controller(DefaultLimits());
   Warm(&controller);
   std::uint64_t t = 0;
-  // 有积压 → 帧率先降到底，再降分辨率到 1280：码率地板随之从 1200 变成 700。
+  // 有积压 → 帧率先降到底，再降分辨率到 1280：码率地板随之从 2300 变成 1700。
   t = 0;
   CHECK(DegradeUntilWidth(&controller, 1280u, &t));
-  CHECK_EQ(controller.bitrate_floor_kbps(), 700u);
-  // 地板跟着分辨率下移之后，降码率这一步会重新走一次：1200 → 700，正好停在 720p 档的板上。
+  CHECK_EQ(controller.bitrate_floor_kbps(), 1700u);
+  // 地板跟着分辨率下移之后，降码率这一步会重新走一次，正好停在 1280 档的地板上。
   t += 1000;
   CHECK(Feed(&controller, 50, t, 3));
-  CHECK_EQ(controller.target().kbps, 700u);
+  CHECK_EQ(controller.target().kbps, 1700u);
   CHECK_EQ(controller.target().width, 1280u);
   // 再多一拍证据：码率已经压在地板上，不许再掉；这一拍动的是分辨率（1280 → 960）。
   t += 1000;
   CHECK(Feed(&controller, 50, t, 3));
-  CHECK_EQ(controller.target().kbps, 700u);
+  // 960 与 1280 同档地板（1700）：这一步动的是分辨率，码率停在板上不动。
+  CHECK_EQ(controller.target().kbps, 1700u);
   CHECK_EQ(controller.target().width, 960u);
   CHECK(controller.last_floor_hit());
 }
@@ -410,7 +424,7 @@ TEST(adaptive_rate_floor_never_exceeds_configured_bitrate) {
 //
 // 现场：拖完手松手要看清细节时，编码器还停在降档后的 960 宽 —— 用户刚要到的那点清晰度
 // 又被替她拿走了。可视区大小一次会话里几乎不变，SetMaxWidth 的"变了才重建"不会触发，
-// 所以必须有一个显式的「撤销分辨率降档」。
+// 所以必须有一个显式的"撤销分辨率降档"。
 
 TEST(adaptive_rate_viewport_restores_resolution) {
   AdaptiveRateController controller(DefaultLimits());
@@ -455,22 +469,26 @@ TEST(adaptive_rate_viewport_never_exceeds_the_new_cap) {
 TEST(adaptive_rate_enforce_floor_on_startup) {
   using nycdesk::media::BitrateFloorDecision;
   using nycdesk::media::EnforceBitrateFloor;
-  // 用户现场那一组：不缩放（宽度未知 → 按 1080p 档）+ 300 kbps。
+  // 用户现场那一组：不缩放（宽度未知 → 按最高档）+ 300 kbps。
   const BitrateFloorDecision unscaled = EnforceBitrateFloor(0, 300);
   CHECK(unscaled.corrected);
   CHECK_EQ(unscaled.requested_kbps, 300u);
-  CHECK_EQ(unscaled.effective_kbps, 1200u);
-  // 显式 --max-width 1280：地板是 700，别拿 1080p 的数去抬它。
+  CHECK_EQ(unscaled.effective_kbps, 2300u);
+  // 显式 --max-width 1280：地板是 1700，别拿最高档的数去抬它。
   const BitrateFloorDecision wide = EnforceBitrateFloor(1280, 300);
   CHECK(wide.corrected);
-  CHECK_EQ(wide.effective_kbps, 700u);
+  CHECK_EQ(wide.effective_kbps, 1700u);
+  // 手机竖屏最常用的可视区宽度（1080）：这一档正是旧表判成 540 档、按到 400 的那一档。
+  const BitrateFloorDecision viewport = EnforceBitrateFloor(1080, 300);
+  CHECK(viewport.corrected);
+  CHECK_EQ(viewport.effective_kbps, 1700u);
   // 合法值一个字都不许动：兜底只处理"低于地板"。
   const BitrateFloorDecision legal = EnforceBitrateFloor(1920, 4000);
   CHECK(!legal.corrected);
   CHECK_EQ(legal.effective_kbps, 4000u);
-  const BitrateFloorDecision legal720 = EnforceBitrateFloor(1280, 800);
+  const BitrateFloorDecision legal720 = EnforceBitrateFloor(1280, 2000);
   CHECK(!legal720.corrected);
-  CHECK_EQ(legal720.effective_kbps, 800u);
+  CHECK_EQ(legal720.effective_kbps, 2000u);
   // 0 = 不限（CLI 没给值时另有默认 8000）：不许被抬成一个具体上限。
   const BitrateFloorDecision unlimited = EnforceBitrateFloor(0, 0);
   CHECK(!unlimited.corrected);
@@ -479,7 +497,7 @@ TEST(adaptive_rate_enforce_floor_on_startup) {
 
 // ---- 关键帧间距策略（2026-12-01，Captain 定三档）----
 //
-// 「一颗 IDR 值多少秒预算」是码率的函数：1080p 一颗关键帧 60–120 KB，在 300 kbps 下就是
+// "一颗 IDR 值多少秒预算"是码率的函数：1080p 一颗关键帧 60–120 KB，在 300 kbps 下就是
 // 1.6–3.2 秒的预算。这三档不是美学选择，是算出来的。
 
 TEST(adaptive_rate_keyframe_interval_by_bitrate) {

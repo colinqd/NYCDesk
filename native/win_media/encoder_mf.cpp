@@ -422,6 +422,7 @@ void MfH264Encoder::ApplyRateControl(std::uint32_t bitrate_kbps) {
   SetCodecApiUInt32(kCodecApiMeanBitRate, bitrate_kbps * 1000u);
   SetCodecApiUInt32(kCodecApiMaxBitRate, max_kbps * 1000u);
   // 回读：设了不等于生效，这条日志是"HDR 式"的证据，也是 A/B 里 kbps_avg 的解释。
+  // 三个属性都要回读：只看 mean 会得出"码控已生效"的结论，而真正约束上限的是 mode 与 max。
   VARIANT readback;
   ::VariantInit(&readback);
   std::uint32_t stored = 0;
@@ -430,6 +431,25 @@ void MfH264Encoder::ApplyRateControl(std::uint32_t bitrate_kbps) {
     stored = readback.ulVal / 1000u;
   }
   ::VariantClear(&readback);
+  VARIANT mode_read{};
+  ::VariantInit(&mode_read);
+  std::uint32_t stored_mode = 0xFFFFFFFFu;
+  const HRESULT get_mode = codec_api_->GetValue(&kCodecApiRateControlMode, &mode_read);
+  if (SUCCEEDED(get_mode) && mode_read.vt == VT_UI4) {
+    stored_mode = mode_read.ulVal;
+  }
+  ::VariantClear(&mode_read);
+  VARIANT max_read{};
+  ::VariantInit(&max_read);
+  std::uint32_t stored_max = 0;
+  const HRESULT get_max = codec_api_->GetValue(&kCodecApiMaxBitRate, &max_read);
+  if (SUCCEEDED(get_max) && max_read.vt == VT_UI4) {
+    stored_max = max_read.ulVal / 1000u;
+  }
+  ::VariantClear(&max_read);
+  std::printf("encoder_mf rate_ctrl_readback mode=%lu max_kbps=%u\x0A",
+              static_cast<unsigned long>(stored_mode), static_cast<unsigned>(stored_max));
+  std::fflush(stdout);
   std::printf("encoder_mf rate_control mode=peak_vbr target_kbps=%u max_kbps=%u stored_kbps=%u"
               " verified=%d hardware=%d\n",
               static_cast<unsigned>(bitrate_kbps), static_cast<unsigned>(max_kbps),

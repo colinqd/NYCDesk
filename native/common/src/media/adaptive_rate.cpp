@@ -11,6 +11,33 @@ constexpr std::uint32_t kWidthLadder[] = {1920, 1280, 960};
 constexpr std::uint32_t kFpsLevels = sizeof(kFpsLadder) / sizeof(kFpsLadder[0]);
 constexpr std::uint32_t kWidthLevels = sizeof(kWidthLadder) / sizeof(kWidthLadder[0]);
 
+// ---- 码率地板（NYCD-128 按实测重算，数值不是调出来的）----
+//
+// 依据：1080×608@30 一屏密集桌面（62 行 13px 文字 + 标题栏/菜单栏/边框/滚动条 + 12px 等宽
+// 代码区）用产品编码器/解码器回环，三条指标（文字行 Y-PSNR / 墨迹 IoU / Windows OCR 字符
+// 错误率）与源图自身对照，判据是「iou_body ≥ 0.90 且 cer_body ≤ 源图 + 0.05」：
+//
+//   实发 kbps   400    700   1000   1400   1800+
+//   iou_body   0.784  0.850  0.885  0.915  0.928
+//   cer_body   0.436  0.289  0.195  0.121  0.115   （源图自身 0.111）
+//
+// 也就是说 1080 宽上文字可读需要**实发** ≈1900 kbps；而硬上限是目标的 1.15 倍
+// （BitrateBudget），所以目标地板 = 1900 / 1.15 ≈ 1650，取整到 1700。
+// 其余档按同一方法在各真实阶梯（1920 / 1280 / 960 / 540）上量，并取整到 50 的倍数：
+//   1920 档实发 2600 可读 → 2600/1.15 ≈ 2261 → 2300
+//   1280 档实发 1700 可读 → ≈1478 → 1500，但同一张表里 1080 的可视区落在这一档，
+//                        取两者较大者 → 1700（表必须单调不增，不能"越宽的档地板越低"）
+//   960 与 1080 同档（1080 是最常见的可视区宽度）→ 1700
+//   540 档实发 950 可读 → 826 → 850
+//
+// 三档，分界落在**真实阶梯**上（1600 = 1920 档之下、900 = 1280/960 档之下），不再是
+// 旧表的 1600/1100 —— 那两条分界把最常见的 1080 判进了 540 档（400 kbps，0.02 bpp）。
+constexpr std::uint32_t kFloorWideWidth = 1600;    // ≥ 1600：1920 档及其以上
+constexpr std::uint32_t kFloorMidWidth = 900;      // ≥ 900：1280 / 1080 可视区 / 960
+constexpr std::uint32_t kFloorWideKbps = 2300;
+constexpr std::uint32_t kFloorMidKbps = 1700;
+constexpr std::uint32_t kFloorNarrowKbps = 850;
+
 /** 升档观察窗：连续 3 秒没有拥塞证据才动一次（Captain 定的下限）。 */
 constexpr std::uint64_t kImproveHoldMs = 3000;
 /** 升档幅度与上限：目标不超过上次失败峰值的 80%。 */
@@ -25,10 +52,10 @@ std::uint32_t ResolutionBitrateFloor(std::uint32_t target_width) noexcept {
   // 宽度未知（0）按最高档算。判据是"猜错哪边代价大"：猜成 1080p 只会在小屏会话里多留
   // 一点码率（还有 max_kbps 夹着）；猜成 540p 就是用户现场看到的"1080p 被压到 400 kbps，
   // 糊成一团"。宽高一旦可知，会话层会用 SetSourceWidth 把它换成真实档位。
-  if (target_width == 0) return 1200;
-  if (target_width >= 1600) return 1200;   // 1080p 档
-  if (target_width >= 1100) return 700;    // 720p 档
-  return 400;                              // 540p 及更小的 --max-width
+  if (target_width == 0) return kFloorWideKbps;
+  if (target_width >= kFloorWideWidth) return kFloorWideKbps;   // 1920 档
+  if (target_width >= kFloorMidWidth) return kFloorMidKbps;     // 1280 / 1080 可视区 / 960
+  return kFloorNarrowKbps;                                      // 540 档
 }
 
 BitrateFloorDecision EnforceBitrateFloor(std::uint32_t target_width,

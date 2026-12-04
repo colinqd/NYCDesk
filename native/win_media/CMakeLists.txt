@@ -129,6 +129,8 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/media/config_trace.cpp
   ${NYCDESK_COMMON_DIR}/src/session/inject_gate.cpp
   ${NYCDESK_COMMON_DIR}/src/media/adaptive_rate.cpp
+  # 发送侧硬码率上限（NYCD-128）：host_runner 在发布构建里调用它，少这行就是 LNK2019。
+  ${NYCDESK_COMMON_DIR}/src/media/bitrate_budget.cpp
   ${NYCDESK_COMMON_DIR}/src/media/capture_plan.cpp
   # 静止检测 / 文字区检测 / 区域处理：host_runner 在发布构建里直接调用它们，
   # 少一行就是 LNK2019（common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。
@@ -313,6 +315,14 @@ add_executable(mf_decode_probe ${NYCDESK_PROBE_DIR}/mf_decode_probe.cpp)
 target_include_directories(mf_decode_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(mf_decode_probe PRIVATE ${NYCDESK_MSVC_FLAGS})
 target_link_libraries(mf_decode_probe PRIVATE nycdesk_win_media)
+
+# 码率—画质回环探针（NYCD-128）：一屏真实桌面（含文字/边框）的 BMP 序列 →
+# 产品编码器 → 产品解码器 → 逐帧对**同一帧的源图**算 PSNR/SSIM 与每秒峰值码率。
+# 地板值与码率硬上限都是它量出来的，见 reports/NYCD-128.md。
+add_executable(seq_roundtrip_probe ${NYCDESK_PROBE_DIR}/seq_roundtrip_probe.cpp)
+target_include_directories(seq_roundtrip_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(seq_roundtrip_probe PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(seq_roundtrip_probe PRIVATE nycdesk_win_media)
 
 # 四段管线探针：一帧拆成 抓屏 / 缩放 / 编码 / 发送 四段各给 p50/p95（NYCD-113）。
 # 需要 ws2_32：发送这一跳是本机回环 TCP，不用产品的 SendQueue（那一层有自己的单测）。
