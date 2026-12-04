@@ -120,7 +120,19 @@ object ManifestTrust {
         val keyId: String,
         val version: Long,
     ) {
-        val endpoint: EndpointConfig.Endpoint get() = document.endpoints.first()
+        /**
+         * 这份 manifest 对**这个地址**的描述；null = 它没描述过这台。
+         *
+         * 为什么是方法而不是 `endpoints.first()`：pin 是**某个地址**的身份，脱离地址流传就会
+         * 拿 A 机的 pin 去校验 B 机（现场：配置里只有一台局域网机器的 pin，用户把地址改成
+         * 域名之后握手用的还是那条 pin，报的却是「你配置的 pin 不对」）。地址维度只能在这里，
+         * 因为这是唯一一处"从文档里取出身份"的地方。
+         */
+        fun endpointFor(addr: String): EndpointConfig.Endpoint? =
+            document.endpoints.firstOrNull { it.addr == addr }
+
+        /** 这份 manifest 描述的所有地址：日志与文案要说清"我的身份属于哪几台"，否则失败无法解释。 */
+        val addresses: List<String> get() = document.endpoints.map { it.addr }
     }
 
     /** 信任值来源。与 Go 端 `manifesttrust.Source` 同一套取值。 */
@@ -138,8 +150,22 @@ object ManifestTrust {
         /** 候选被拒但回退成功的原因；null = 候选直接通过。调用方**必须**把它打出来。 */
         val rejected: TrustException?,
     ) {
-        val pins: List<String> get() = verified.endpoint.pins
-        val sessionPins: List<String> get() = verified.endpoint.sessionPins
+        /** 这个地址的信令身份；空 = 这份 manifest 没描述过它（调用方据此走 TOFU，不是"拒绝连接"）。 */
+        fun pinsFor(addr: String): List<String> = verified.endpointFor(addr)?.pins.orEmpty()
+
+        /** 这个地址的会话通道身份（同上，只对自己列出的地址生效）。 */
+        fun sessionPinsFor(addr: String): List<String> = verified.endpointFor(addr)?.sessionPins.orEmpty()
+
+        /**
+         * 交给 [ServerIdentity] 的全部候选身份：**不在这里挑**，挑地址是它的事。
+         *
+         * 为什么不在这一层过滤：过滤一次就有第二套口径（这里挑地址、那里再挑一次），
+         * 两处只要有一处漏了，用的是谁的 pin 就没人说得清。这里只负责把"哪台 → 哪些 pin"
+         * 原样交出去，来源标签进日志。
+         */
+        fun identities(): List<ServerIdentity.Identity> = verified.document.endpoints.map {
+            ServerIdentity.Identity(it.addr, it.pins, source.label)
+        }
     }
 
     /** 取值输入。三端同名同义（见 `docs/pin-manifest.md` §8）。 */

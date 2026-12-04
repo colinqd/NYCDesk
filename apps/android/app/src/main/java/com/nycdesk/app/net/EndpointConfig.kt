@@ -64,9 +64,12 @@ object EndpointConfig {
         BUNDLED("内置默认"),
         FILE("本地配置"),
         USER("用户填写"),
+
+        /** 这一层**没有**为这个地址给出身份（不是"漏填"，是"没有"）。 */
+        NONE("无（该层未给出身份）"),
     }
 
-    /** 一个信令入口。用户层允许 [pins] / [sessionPins] 为空 = 继承配置层。 */
+    /** 一个信令入口。用户层允许 [pins] / [sessionPins] 为空 = 继承配置层里**同一地址**的那一条。 */
     data class Endpoint(
         val host: String,
         val port: Int,
@@ -95,8 +98,9 @@ object EndpointConfig {
     /**
      * 解析结果：地址与身份各自的来源分别带出来。
      *
-     * 为什么是两个字段：用户层只覆盖 host/port 时，地址来自用户填写、pins 继承配置文件。
-     * 界面必须能分别显示，否则「改了地址没改身份」这类事故无处可查。
+     * 为什么是两个字段：用户层只覆盖 host/port 时，地址来自用户填写、身份可能来自配置层
+     * （**只在配置层描述的就是这个地址时**，见 [resolve]）。界面必须能分别显示，
+     * 否则「改了地址没改身份」这类事故无处可查。
      */
     data class Resolved(
         val endpoint: Endpoint,
@@ -105,11 +109,23 @@ object EndpointConfig {
         /** 会话通道身份（`session_pins`）来自哪一层。 */
         val sessionPinSource: Source,
         val version: Long,
+        /**
+         * 配置层为**别的地址**列了身份，而本次地址不在那份配置里：文案要能点名它是谁。
+         *
+         * 为什么留着这个值：只换了地址的用户需要一句「配置里的身份属于另一台」，
+         * 而不是旧那句「地址与身份来自不同来源」——后者只把两层的名字并列，读起来仍然
+         * 像「你自己填错了 pin」。
+         */
+        val identityElsewhere: String? = null,
     ) {
-        val pinFromDifferentSource: Boolean get() = source != pinSource
-
         val originLabel: String
             get() = "端点来源：${source.label} · 身份（pin）来源：${pinSource.label} · ${endpoint.addr}"
+
+        /** 「只换了地址、配置里那条身份是另一台的」这个人话；null = 没有这回事。 */
+        val identityElsewhereNote: String?
+            get() = identityElsewhere?.let {
+                "（配置里的身份属于 $it，与当前地址 ${endpoint.addr} 不匹配：本机按该地址自己的身份走 TOFU）"
+            }
     }
 
     /** 解析/校验失败。文案必须点名「哪个字段 / 为什么」。 */
@@ -282,6 +298,11 @@ object EndpointConfig {
      *
      * 任何一层只要**存在**就必须合法：坏配置绝不静默回退到下一层——运维改了文件却连到旧服务器，
      * 比直接报错难查得多。
+     *
+     * 身份（`pins` / `session_pins`）**只跟着地址走**：用户层写了一个配置里没有的地址时，
+     * 它拿不到那张配置的身份。旧实现无条件继承配置层第一条端点的 pins，于是「只换了地址」
+     * 等于「拿另一台的 pin 去握手」——现场（NYCD-143）的失败与那句「地址与身份来自不同来源」
+     * 都是这条无条件继承做出来的。
      */
     fun resolve(
         nowMs: Long,
@@ -289,8 +310,10 @@ object EndpointConfig {
         configName: String = "endpoint.json",
         user: Endpoint? = null,
     ): Resolved {
-        val base: Resolved = if (configText != null) {
-            val document = try {
+        val document: Document
+        val source: Source
+        if (configText != null) {
+            document = try {
                 parse(configText)
             } catch (e: ConfigException) {
                 throw ConfigException("端点配置 $configName：${e.message}")
@@ -300,15 +323,9 @@ object EndpointConfig {
             } catch (e: ConfigException) {
                 throw ConfigException("端点配置 $configName：${e.message}")
             }
-            Resolved(
-                document.endpoints.first(),
-                Source.FILE,
-                Source.FILE,
-                Source.FILE,
-                document.version,
-            )
+            source = Source.FILE
         } else {
-            val document = try {
+            document = try {
                 parseBundled()
             } catch (e: ConfigException) {
                 throw ConfigException("内置默认端点配置损坏：${e.message}")
@@ -318,26 +335,32 @@ object EndpointConfig {
             } catch (e: ConfigException) {
                 throw ConfigException("内置默认端点配置不可用（没有下发 endpoint.json）：${e.message}")
             }
-            Resolved(
-                document.endpoints.first(),
-                Source.BUNDLED,
-                Source.BUNDLED,
-                Source.BUNDLED,
-                document.version,
-            )
+            source = Source.BUNDLED
         }
+        // 配置层给的是**建议地址**：它自己列的第一条（本轮不做 failover，docs §2.3）。
+        // 这条端点的身份与它自己的地址天然同源，不需要任何判断。
+        val suggested = document.endpoints.first()
+        val base = Resolved(
+            suggested,
+            source,
+            if (suggested.pins.isEmpty()) Source.NONE else source,
+            if (suggested.sessionPins.isEmpty()) Source.NONE else source,
+            document.version,
+        )
         if (user == null) return base
         val validated = try {
             validate(user)
         } catch (e: ConfigException) {
             throw ConfigException("用户填写的端点非法：${e.message}")
         }
-        // 两个身份各自继承（用户层通常只写地址），但**不跨字段回退**：
-        // 没有 session_pins 就是没有会话身份，不拿信令的 pins 顶替。
+        // 配置层里**这个地址**的那一条：只有它描述的地址与用户填的一致，它的身份才跟着过来。
+        val owned = document.endpoints.firstOrNull { it.addr == validated.addr }
+        // 两个身份各自继承，且**不跨字段回退**：没有 session_pins 就是没有会话身份，
+        // 不拿信令的 pins 顶替。
         val merged = validated.copy(
-            pins = if (validated.pins.isEmpty()) base.endpoint.pins else validated.pins,
+            pins = if (validated.pins.isEmpty()) owned?.pins.orEmpty() else validated.pins,
             sessionPins = if (validated.sessionPins.isEmpty()) {
-                base.endpoint.sessionPins
+                owned?.sessionPins.orEmpty()
             } else {
                 validated.sessionPins
             },
@@ -345,13 +368,30 @@ object EndpointConfig {
         return Resolved(
             merged,
             Source.USER,
-            if (validated.pins.isEmpty()) base.pinSource else Source.USER,
-            if (validated.sessionPins.isEmpty()) base.sessionPinSource else Source.USER,
+            if (validated.pins.isNotEmpty()) {
+                Source.USER
+            } else if (merged.pins.isNotEmpty()) {
+                source
+            } else {
+                Source.NONE
+            },
+            if (validated.sessionPins.isNotEmpty()) {
+                Source.USER
+            } else if (merged.sessionPins.isNotEmpty()) {
+                source
+            } else {
+                Source.NONE
+            },
             base.version,
+            identityElsewhere = if (owned == null) {
+                document.endpoints.firstOrNull { it.pins.isNotEmpty() }?.addr
+            } else {
+                null
+            },
         )
     }
 
-    /** 用户层的磁盘形态：只存 host/port（pins 继承配置层）。 */
+    /** 用户层的磁盘形态：只存 host/port（身份只在配置层描述的是同一个地址时才继承）。 */
     fun encodeUserLayer(endpoint: Endpoint): String =
         Json.stringify(Json.obj("host" to endpoint.host, "port" to endpoint.port))
 

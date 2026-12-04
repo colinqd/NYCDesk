@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -45,15 +46,18 @@ class BundledManifestTest {
         val verified = ManifestTrust.verify(assetBytes(), TrustKeys.keySet(), insideWindowMs)
         assertEquals("nycd-prod-2026a", verified.keyId)
         assertEquals(20261128L, verified.version)
-        assertEquals("100.27.204.28", verified.endpoint.host)
-        assertEquals(8443L, verified.endpoint.port.toLong())
+        val production = verified.endpointFor("100.27.204.28:8443")
+        assertNotNull("内置 manifest 必须描述生产地址（100.27.204.28:8443）", production)
+        assertEquals("100.27.204.28", production!!.host)
         assertEquals(
             listOf("b4dda2d562468a1ef4bace50bd49b6cc7d7bcafc5aa009c22d6512cd683d5d9f"),
-            verified.endpoint.pins,
+            verified.endpointFor("100.27.204.28:8443")!!.pins,
         )
         // 会话 pin 故意不进 manifest：宿主会话证书是进程内自签、每次启动都换，
         // 它只能由宿主注册时上报、经 lookup_reply 下发（docs/session-identity.md）。
-        assertTrue("manifest 里不该有 session_pins", verified.endpoint.sessionPins.isEmpty())
+        assertTrue("manifest 里不该有 session_pins", production.sessionPins.isEmpty())
+        // 身份只对**它列出的地址**生效：别的地址问它要身份必须什么也拿不到。
+        assertNull("内置 manifest 没有描述过 signal.aisvr.asia:8443", verified.endpointFor("signal.aisvr.asia:8443"))
     }
 
     @Test
@@ -68,8 +72,9 @@ class BundledManifestTest {
                 bundled = assetBytes(),
             )
             assertEquals(ManifestTrust.Source.BUNDLED, resolved.source)
-            assertEquals("100.27.204.28", resolved.verified.endpoint.host)
-            assertEquals(1, resolved.pins.size)
+            assertEquals("100.27.204.28", resolved.verified.endpointFor("100.27.204.28:8443")!!.host)
+            assertEquals(1, resolved.pinsFor("100.27.204.28:8443").size)
+            assertTrue("别的地址没有身份", resolved.pinsFor("signal.aisvr.asia:8443").isEmpty())
         } finally {
             dir.deleteRecursively()
         }

@@ -41,14 +41,21 @@ object TrustResolver {
         )
     }
 
-    /** 给界面/日志的一句话：来源 + 命中的 key_id + 条数。pin 值本身不上日志。 */
+    /**
+     * 给界面/日志的一句话：来源 + 命中的 key_id + **这份身份描述的地址**。
+     *
+     * 为什么打地址而不是条数：出问题的永远是"这条身份属于哪台"（NYCD-143）。只报「pin=1 条」
+     * 的话，配置里躺着一台局域网机器这件事在日志里完全看不见。pin 值本身仍不上日志。
+     */
     fun describe(resolved: ManifestTrust.Resolved): String = buildString {
         append("身份来源：").append(resolved.source.label)
         if (resolved.verified.keyId.isNotEmpty()) {
             append(" · key_id=").append(resolved.verified.keyId)
         }
         append(" · 版本=").append(resolved.verified.version)
-        append(" · pin=").append(resolved.pins.size).append(" 条")
+        append(" · 描述端点：").append(
+            resolved.verified.addresses.joinToString("、").ifEmpty { "无" },
+        )
         resolved.rejected?.let { append("（候选被拒：").append(it.message).append("）") }
     }
 }

@@ -3,6 +3,7 @@ package com.nycdesk.app.net
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -107,18 +108,29 @@ class EndpointConfigTest {
         EndpointConfig.parse(doc(ep("a.example.com", 3000, listOf(pinA), listOf("not-a-pin"))))
     }
 
-    // 三级优先级：用户层只写地址时，会话身份按**同名字段**继承配置层。
+    // 用户层只写地址时，会话身份按**同名字段**继承配置层——**且只在同一地址上**继承（NYCD-143）。
     @Test
-    fun resolve_sessionPinsInheritWithinSameField() {
+    fun resolve_sessionPinsInheritWithinSameFieldAndOnlyForTheSameAddress() {
         val fileText = doc(ep("file.example.com", 4000, listOf(pinA), listOf(pinB)))
-        val fromUser = EndpointConfig.resolve(
+        val sameAddr = EndpointConfig.resolve(
+            now,
+            fileText,
+            "endpoint.json",
+            EndpointConfig.Endpoint(host = "file.example.com", port = 4000),
+        )
+        assertEquals(listOf(pinB), sameAddr.endpoint.sessionPins)
+        assertEquals(EndpointConfig.Source.FILE, sameAddr.sessionPinSource)
+
+        // 换了地址：被控端跟着换，会话证书也换——把旧那条继承过来只会得到一条看不懂的
+        // TLS_PIN_MISMATCH（会话身份也在这一条规则里，和信令的 pins 同源）。
+        val moved = EndpointConfig.resolve(
             now,
             fileText,
             "endpoint.json",
             EndpointConfig.Endpoint(host = "user.example.com", port = 5000),
         )
-        assertEquals(listOf(pinB), fromUser.endpoint.sessionPins)
-        assertEquals(EndpointConfig.Source.FILE, fromUser.sessionPinSource)
+        assertTrue("换了地址之后会话 pin 不许跟过来：${moved.endpoint.sessionPins}", moved.endpoint.sessionPins.isEmpty())
+        assertEquals(EndpointConfig.Source.NONE, moved.sessionPinSource)
 
         // 内置默认**只给地址，不给身份**（W1.5）：身份只能来自验签通过的 manifest。
         // 这条断言的用途是防止有人"顺手"把开发 pin 又写回内置层——那会让
@@ -127,7 +139,9 @@ class EndpointConfigTest {
         assertEquals("100.27.204.28", bundled.endpoint.host)
         assertTrue(bundled.endpoint.pins.isEmpty())
         assertTrue(bundled.endpoint.sessionPins.isEmpty())
-        assertEquals(EndpointConfig.Source.BUNDLED, bundled.sessionPinSource)
+        // 内置默认层没有身份，来源就是 none —— 报 BUNDLED 会让界面看起来"有身份可用"。
+        assertEquals(EndpointConfig.Source.NONE, bundled.sessionPinSource)
+        assertEquals(EndpointConfig.Source.NONE, bundled.pinSource)
     }
 
     // 解析合法：pin 大小写归一 + 去重，签名字段原样接受但既不验签也不报错。
@@ -200,9 +214,10 @@ class EndpointConfigTest {
         assertEquals("10.0.0.9:9000", overridden.endpoint.addr)
     }
 
-    // 三级优先级：内置默认 < 本地配置 < 用户填写；用户省略 pins 时继承配置层。
+    // 三级优先级：内置默认 < 本地配置 < 用户填写。身份**只跟地址走**（NYCD-143）：
+    // 用户层写的是配置里那条端点，就继承它的 pins；写了别的地址，就不继承并点名那条身份属于谁。
     @Test
-    fun resolve_prefersFileThenUserAndInheritsPins() {
+    fun resolve_prefersFileThenUserAndInheritsPinsOnlyForTheSameAddress() {
         val fromBundled = EndpointConfig.resolve(now, null)
         assertEquals(EndpointConfig.Source.BUNDLED, fromBundled.source)
         assertEquals("100.27.204.28:8443", fromBundled.endpoint.addr)
@@ -212,14 +227,22 @@ class EndpointConfigTest {
         assertEquals(EndpointConfig.Source.FILE, fromFile.source)
         assertEquals("file.example.com:4000", fromFile.endpoint.addr)
 
-        val inherited = EndpointConfig.resolve(
+        val sameAddr = EndpointConfig.resolve(
+            now, fileText, "endpoint.json", EndpointConfig.Endpoint("file.example.com", 4000),
+        )
+        assertEquals(listOf(pinB), sameAddr.endpoint.pins)
+        assertEquals(EndpointConfig.Source.FILE, sameAddr.pinSource)
+        assertNull(sameAddr.identityElsewhere)
+
+        val moved = EndpointConfig.resolve(
             now, fileText, "endpoint.json", EndpointConfig.Endpoint("user.example.com", 5000),
         )
-        assertEquals(EndpointConfig.Source.USER, inherited.source)
-        assertEquals("user.example.com:5000", inherited.endpoint.addr)
-        assertEquals(listOf(pinB), inherited.endpoint.pins)
-        assertEquals(EndpointConfig.Source.FILE, inherited.pinSource)
-        assertTrue(inherited.pinFromDifferentSource)
+        assertEquals(EndpointConfig.Source.USER, moved.source)
+        assertEquals("user.example.com:5000", moved.endpoint.addr)
+        assertTrue("改了地址之后配置层的身份不许跟过来：${moved.endpoint.pins}", moved.endpoint.pins.isEmpty())
+        assertEquals(EndpointConfig.Source.NONE, moved.pinSource)
+        assertEquals("那条身份属于谁要能点名", "file.example.com:4000", moved.identityElsewhere)
+        assertTrue(moved.identityElsewhereNote!!.contains("file.example.com:4000"))
     }
 
     @Test(expected = EndpointConfig.ConfigException::class)

@@ -613,8 +613,16 @@ class MainActivity : Activity() {
     /// 本机记下的服务器身份（TOFU）。键是 `host:port`，值是第一次见到的 SPKI 指纹。
     private var tofu: Map<String, TofuStore.Record> = emptyMap()
 
-    /// pin 输入框里的值是**配置层预填**的（不是用户手填）。只有手填才算显式 pin（见 [typedSignalingPin]）。
+    /// pin 输入框里的值是**预填**的（不是用户手填）。预填值带着它所属的地址（[autoSignalingPinAddr]），
+    /// 只有用户真的改过框里的内容才算「为当前地址手填」。
     private var autoSignalingPin: String? = null
+
+    /// [autoSignalingPin] 属于哪个地址。地址不一样就不参与握手（见 [typedSignalingPin]）。
+    private var autoSignalingPinAddr: String? = null
+
+    /// 最近一次连接的身份判定与它的地址：失败文案要说清「这次用的是什么身份」，而不只是「pin 不匹配」。
+    private var lastIdentity: ServerIdentity.Decision? = null
+    private var lastIdentityAddr: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -652,7 +660,8 @@ class MainActivity : Activity() {
      */
     private fun loadEndpoint() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val trusted = loadTrust()
+        // 只为副作用调用（它把结果写进 `trust`）：身份取值必须在端点解析之前完成。
+        loadTrust()
         val userText = prefs.getString(KEY_USER_ENDPOINT, null)
         val configFile = File(filesDir, EndpointConfig.CONFIG_FILE_NAME)
         val configText = if (configFile.exists()) runCatching { configFile.readText() }.getOrNull() else null
@@ -678,19 +687,22 @@ class MainActivity : Activity() {
             val migratedStalePin = storedPin.isNotEmpty() && pinnedAddr != null &&
                 pinnedAddr != resolved.endpoint.addr
             if (migratedStalePin) clearSavedSessionPin(notify = false)
-            endpointInfo.text = if (migratedStalePin) {
-                resolved.originLabel + " · 已清除上一台被控端的会话 pin（换被控端必须重新取身份）"
-            } else {
-                resolved.originLabel
+            endpointInfo.text = buildString {
+                append(resolved.originLabel)
+                resolved.identityElsewhereNote?.let { append(" · ").append(it) }
+                if (migratedStalePin) append(" · 已清除上一台被控端的会话 pin（换被控端必须重新取身份）")
             }
             endpointInfo.setTextColor(Color.parseColor("#8B949E"))
             hostInput.setText(resolved.endpoint.host)
             portInput.setText(resolved.endpoint.port.toString())
-            if (resolved.endpoint.pins.isNotEmpty()) {
-                pinInput.setText(resolved.endpoint.pins.first())
-                autoSignalingPin = resolved.endpoint.pins.first()
+            // 信令 pin 框**不预填配置层的值**（NYCD-143）：端点配置的 pins 不是本次握手的信任源
+            // （信任源只有手填 + 验签 manifest），把它填进框里等于给用户看一条"会生效的身份"，
+            // 而它其实只是另一台机器在文件里的残留。真正属于当前地址的身份由
+            // refreshSignalingPinPrefill() 从验签 manifest 里按地址取。
+            // 会话 pin 不同：它**确实**参与会话通道的判定，所以照旧预填。
+            resolved.identityElsewhere?.let {
+                Log.i(TAG, "endpoint.identity.elsewhere addr=${resolved.endpoint.addr} owner=$it")
             }
-            // 会话 pin 同理：用户手填过就尊重手填，否则用配置层给的第一条。
             if (sessionPinInput.text.isNullOrBlank()) {
                 resolved.endpoint.sessionPins.firstOrNull()?.let {
                     sessionPinInput.setText(it)
@@ -834,31 +846,58 @@ class MainActivity : Activity() {
         }
         val base = endpoint
         if (base != null) {
-            val shown = if (addr == configLayerAddr) base.pinSource else EndpointConfig.Source.USER
-            val source = if (addr == configLayerAddr) base.source else EndpointConfig.Source.USER
-            endpointInfo.text = "端点来源：${source.label} · 身份（pin）来源：${shown.label} · $addr"
+            // 身份那一栏显示**这次真的会用的**那条（判定刚在 buildTrust 里做完）：并列
+            // 「地址来自用户、pin 来自本地配置」那种写法只会让人以为问题出在自己填的 pin 上。
+            val addrSource = if (addr == configLayerAddr) base.source else EndpointConfig.Source.USER
+            val identity = lastIdentity?.takeIf { lastIdentityAddr == addr }?.source
+                ?: ServerIdentity.Source.FIRST_USE
+            endpointInfo.text = "端点来源：${addrSource.label} · 本次身份：${identity.label} · $addr"
             endpointInfo.setTextColor(Color.parseColor("#8B949E"))
         }
     }
 
     /**
-     * 证书/pin 被拒时的附加诊断：地址与身份来自不同层级时明说病根。
+     * pin 被拒时的附加诊断：**这条 pin 本来属于谁**。
      *
-     * 只报 `TLS_PIN_MISMATCH` 会让运维去查 pin，而真实原因是「他改了地址没换身份」
-     * （pin 是证书公钥的指纹，换服务器必然换 pin）。所以这里把两个来源分别点名。
+     * 只报 `TLS_PIN_MISMATCH` 会让运维去查 pin，而真实病根常常是「这条身份本来是另一台机器的」：
+     * 旧文案「地址与身份来自不同来源」只是把两层的名字并列，用户读完仍然以为自己填错了 pin。
+     * 现在分三种说人话的情形，且**绝不淡化 pin 失败本身**：
+     *   - 这次用的是手填值 → 说清「清空 pin 框就按该地址自己的身份走 TOFU」；
+     *   - 配置层为别的地址列了身份 → 点名那台地址（这句话是真病根）；
+     *   - 都不是 → 不附加（错误本身就是答案：manifest 为**这个地址**签的 pin 与它出示的身份不符）。
      */
     private fun mismatchHint(host: String, port: Int): String {
-        if (endpoint?.pinFromDifferentSource != true) return ""
         val addr = "$host:$port"
-        val addrSource = if (configLayerAddr != null && addr == configLayerAddr) {
-            endpoint?.source ?: EndpointConfig.Source.FILE
-        } else {
-            EndpointConfig.Source.USER
+        val parts = mutableListOf<String>()
+        val decision = lastIdentity
+        if (lastIdentityAddr == addr && decision is ServerIdentity.Decision.Pinned) {
+            if (decision.source == ServerIdentity.Source.TYPED) {
+                parts += "这次用的是你手填的 pin；清空高级里的 pin 就改成首次信任（TOFU）"
+            } else {
+                parts += "这条 pin 来自${decision.source.label}（${decision.from}），它描述的地址就是 $addr"
+            }
         }
-        val pinSource = endpoint?.pinSource ?: return ""
-        if (addrSource == pinSource) return ""
-        return "（地址与身份来自不同来源：地址「${addrSource.label}」，pin「${pinSource.label}」" +
-            " —— 换服务器必须同时换 pin）"
+        endpoint?.identityElsewhere?.let {
+            parts += "配置里另有一条身份属于 $it，本次没有使用它（身份只对各自的地址生效）"
+        }
+        if (parts.isEmpty()) return ""
+        return "（" + parts.joinToString("；") + "）"
+    }
+
+    /**
+     * 输入框（或连接串）此刻指向的地址；拿不到一个合法 `host:port` 时返回 null。
+     *
+     * 给「带进来的 pin 属于谁」用：预填值与 intent 传进来的值都必须钉在**当时那个地址**上，
+     * 否则用户改了地址之后它还会被当成"为当前地址手填的"。
+     */
+    private fun inputAddr(): String? {
+        val fromConnect = runCatching {
+            ConnectCode.parse(connectStringInput.text.toString())
+        }.getOrNull()?.server
+        if (fromConnect != null) return fromConnect.addr
+        val host = hostInput.text.toString().trim()
+        val port = portInput.text.toString().trim().toIntOrNull() ?: return null
+        return if (host.isEmpty() || port !in 1..65535) null else "$host:$port"
     }
 
     /** 允许用 intent extras 预填（配对二维码/自动化联调用），默认不自动连接。 */
@@ -870,7 +909,14 @@ class MainActivity : Activity() {
         intent.getStringExtra("code")?.let { codeInput.setText(it) }
         // 连接串（`--es connect 'ABCD-1234@主机:端口'`）：真机联调、扫码回调都走这一个入口。
         intent.getStringExtra("connect")?.let { connectStringInput.setText(it) }
-        intent.getStringExtra("pin")?.let { pinInput.setText(it) }
+        // 信令 pin（`--es pin <64 hex>`）：**记下它属于哪个地址**，否则用户随后把地址一改，
+        // 这条值还会被当成"为当前地址手填的"——现场 NYCD-143 就是这么把一台机器的 pin
+        // 用到了另一台上的。归属取这一刻输入框里的地址（上面的 host/port extras 已经写进去了）。
+        intent.getStringExtra("pin")?.let {
+            pinInput.setText(it)
+            autoSignalingPin = it.trim()
+            autoSignalingPinAddr = inputAddr()
+        }
         // 会话通道的服务端 pin：真机联调时用 `--es session_pin <64 hex>` 传，
         // 免得在手机上逐个字符敲 64 位 hex（敲错的表现只是 TLS_PIN_MISMATCH）。
         intent.getStringExtra("session_pin")?.let { sessionPinInput.setText(it) }
@@ -3888,56 +3934,64 @@ class MainActivity : Activity() {
     }
 
     /**
-     * pin 输入框的预填：只在「当前地址就是 manifest 描述的那台」时填。
+     * pin 输入框的预填：只在「当前地址就是 manifest 描述的那台」时填，并且**记下这个值属于哪个地址**。
      *
-     * 旧实现不看地址，把生产端点的 pin 填在任何地址旁边 —— 自建服务器于是必然报
+     * 旧实现不看地址（也不记归属），把生产端点的 pin 填在任何地址旁边 —— 自建服务器于是必然报
      * `TLS_PIN_MISMATCH`，而那句话读起来像「你填错了 pin」，实际上没有人为那台填过。
      */
     private fun refreshSignalingPinPrefill() {
         val addr = currentServer()?.addr
-        val pins = trust?.pins.orEmpty()
-        val trustedAddr = trust?.verified?.endpoint?.addr
+        val pins = addr?.let { trust?.pinsFor(it) }.orEmpty()
         val typed = pinInput.text.toString().trim()
         val mayOverwrite = typed.isEmpty() || typed == autoSignalingPin
-        if (addr != null && addr == trustedAddr && pins.isNotEmpty()) {
+        if (addr != null && pins.isNotEmpty()) {
             if (mayOverwrite) {
                 pinInput.setText(pins.first())
                 autoSignalingPin = pins.first()
+                autoSignalingPinAddr = addr
             }
         } else if (mayOverwrite) {
             pinInput.setText("")
             autoSignalingPin = null
+            autoSignalingPinAddr = null
         }
     }
 
-    /** 用户**手填**的 pin；空 = 没填。预填进来的值不算手填（否则运维下发的轮换 pin 会被它压住）。 */
-    private fun typedSignalingPin(): String? {
+    /**
+     * pin 框里那个值能不能用于 [addr]。
+     *
+     * 框里的值可能**带着归属地址**（manifest 预填、intent 带进来的），也可能没有（用户手敲）：
+     * 用户刚刚就是为眼前这个地址敲的，预填值则只属于它被取出来的那个地址。
+     * 归属别的地址的值**不参与这一跳** —— 否则「配置里另一台的 pin」就等于「用户填了一条错的 pin」。
+     */
+    private fun typedSignalingPin(addr: String): String? {
         val text = pinInput.text.toString().trim()
-        if (text.isEmpty()) return null
-        if (text == autoSignalingPin) return null
-        return text
+        val owner = if (text == autoSignalingPin) autoSignalingPinAddr else null
+        val value = ServerIdentity.typedValue(text, owner, addr)
+        if (value == null && text.isNotEmpty() && owner != null) {
+            Log.i(TAG, "identity.typed.ignored addr=$addr owner=$owner")
+        }
+        return value
     }
 
     /**
      * 这一跳信不信、凭什么信（方案 §P0）。判定在 [ServerIdentity]，这里只搬值并记一行日志。
      *
-     * 日志每次连接都打：事后排查「这次为什么没校验/为什么弹了身份变化」时，
-     * 只有这一行能回答当时走的是哪条分支。
+     * 日志每次连接都打：事后排查「这次凭什么信了这台」时，只有这一行能回答当时走的是哪条分支
+     * —— 地址、来源、身份指纹前缀。旧实现这里只记 `Pinned/Tofu` 与 manifest 名字，于是
+     * 「用的是哪一台的 pin」在日志里根本不存在（NYCD-143 现场无法从日志自证）。
      */
     private fun buildTrust(addr: String): SignalingTrust {
-        val typed = typedSignalingPin()
+        val typed = typedSignalingPin(addr)
         val decision = ServerIdentity.decide(
             targetAddr = addr,
             typedPin = typed,
-            trustedAddr = trust?.verified?.endpoint?.addr,
-            trustedPins = trust?.pins.orEmpty(),
+            trusted = trust?.identities().orEmpty(),
             knownTofuPin = tofu[addr]?.pin,
         )
-        Log.i(
-            TAG,
-            "identity addr=$addr $decision typed=${typed != null} " +
-                "manifest=${trust?.source?.label ?: "none"}",
-        )
+        Log.i(TAG, "identity " + ServerIdentity.describe(addr, decision) + " typed=${typed != null}")
+        lastIdentity = decision
+        lastIdentityAddr = addr
         return when (decision) {
             is ServerIdentity.Decision.Pinned -> SignalingTrust.Pinned(decision.pins)
             is ServerIdentity.Decision.Tofu ->
