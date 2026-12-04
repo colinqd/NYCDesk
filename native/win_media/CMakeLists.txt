@@ -561,6 +561,21 @@ target_compile_definitions(host_parent_gone_tests PRIVATE
   NYCDESK_HOST_GONE_CHILD="$<TARGET_FILE:nycdesk_host_gone_child_msvc>")
 add_test(NAME host_parent_gone COMMAND host_parent_gone_tests --filter=host_parent_gone)
 
+# ---------------------------------------------------------------------------
+# 回声探针发什么（NYCD-139）：真 RunClient 跑 count 模式，假被控端在线上抓每一条载荷。
+# ---------------------------------------------------------------------------
+# 同一份用例在 MinGW 的 nycdesk_tests 里也跑着，理由同 peer_session：回声循环里没有一行
+# 平台代码，而发布构建走 MSVC，/W4 与 -Wall 不是一套告警。这里不链替身 —— 本工程有真
+# TLS 与真解码器，用例仍然走明文（它问的是"发了什么"，与加密无关）。
+add_executable(echo_probe_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/echo_probe_test.cpp)
+target_include_directories(echo_probe_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(echo_probe_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(echo_probe_tests PRIVATE
+  nycdesk_win_media ws2_32 secur32 crypt32 advapi32 bcrypt ncrypt)
+add_test(NAME echo_probe_guard COMMAND echo_probe_tests --filter=echo_probe_guard)
+
 # 验收用的宿主子进程。这里**不**编 tests/native/host_parent_gone_child_stubs.cpp：
 # 本工程链接 nycdesk_win_media，TLS/编码器都是真实现（MinGW 侧没有平台层，才需要替身）。
 add_executable(nycdesk_host_gone_child_msvc ${NYCDESK_TEST_DIR}/host_parent_gone_child.cpp)

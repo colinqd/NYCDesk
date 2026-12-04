@@ -131,6 +131,9 @@ set(NYCDESK_TEST_SOURCES
   # 会话进行中父进程消失的端到端（NYCD-95）：真宿主进程 + 真 SRP 会话 + 记录型注入后端。
   # 起两个进程（壳 + 宿主），杀掉壳，断言 exit 0 / session.done / 记录被删 / 具体扫描码被抬起。
   ${NYCDESK_TEST_DIR}/host_parent_gone_test.cpp
+  # 回声探针发什么（NYCD-139）：真 RunClient 跑 count 模式，假被控端在**线上**抓每一条载荷，
+  # 断言没有 session.input、且探针确实发了。2026-11-30「幽灵 a」的根因就是这条路径发 Key。
+  ${NYCDESK_TEST_DIR}/echo_probe_test.cpp
   ${NYCDESK_TEST_DIR}/session_pin_test.cpp
   ${NYCDESK_TEST_DIR}/verifier_store_test.cpp
   ${NYCDESK_TEST_DIR}/input_pipeline_test.cpp
@@ -198,6 +201,16 @@ target_compile_definitions(nycdesk_tests PRIVATE
   NYCDESK_HOST_GONE_CHILD="$<TARGET_FILE:nycdesk_host_gone_child>"
 )
 target_compile_options(nycdesk_tests PRIVATE -Wall -Wextra -Wpedantic)
+# 回声探针用例要链真 RunClient，而它把两个平台出口拖进链接（本工程没有平台层）：
+#   * DialTls / CreateTlsProvider —— 只此一份替身，与 host_parent_gone_child 共用；
+#   * CreateVideoDecoder —— RunClient 与 RunVideoClient 在同一个 TU；
+#   * relay —— 建链路径里的中继拨号，历史上只进 win_media 清单。
+# 两者都如实返回 NotSupported：本用例走明文回声，它们一次都不会被调用。
+target_sources(nycdesk_tests PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support/tls_stub.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support/decoder_stub.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/common/src/transport/relay.cpp
+)
 if(NYCDESK_WERROR)
   target_compile_options(nycdesk_tests PRIVATE -Werror)
 endif()
@@ -237,6 +250,9 @@ foreach(suite
     pair_code
     # 跨进程验收：父子两个真进程，会话进行中杀父进程（不经过 echo-only，也不看注入计数）。
     host_parent_gone
+    # 回声探针发什么（NYCD-139）：真 RunClient 跑 count 模式，假被控端在线上抓每一条载荷。
+    # 用例名以 echo_probe_guard 开头，所以这条 ctest 名必须与它一致（拼错会变成"注册了但一条没跑"）。
+    echo_probe_guard
     verifier_store
     input_pipeline
     input_injector
