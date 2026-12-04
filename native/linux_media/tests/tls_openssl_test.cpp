@@ -15,6 +15,7 @@
 #include <openssl/ssl.h>
 #include <sys/socket.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -401,5 +402,199 @@ TEST(tls_server_sends_no_post_handshake_session_ticket) {
   CHECK_EQ(g_tickets_seen, 0);
 }
 
+
+// 一条"每次只肯吃 4 KB"的连接：模拟内核发送缓冲快满时的真实链路。
+// 为什么包一层而不是调小 SO_SNDBUF：上限必须**确定**，否则用例会随内核自动调优漂移，
+// 变成"这台机器上过、另一台上飘"的假绿。
+class CappedSendSocket final : public nycdesk::transport::Socket {
+ public:
+  CappedSendSocket(std::unique_ptr<nycdesk::transport::Socket> inner, std::size_t cap)
+      : inner_(std::move(inner)), cap_(cap == 0 ? 1 : cap) {}
+
+  Status Send(ByteSpan data) override {
+    std::size_t done = 0;
+    while (done < data.size) {
+      std::size_t sent = 0;
+      const Status status = SendSome(MakeSpan(data.data + done, data.size - done), &sent);
+      if (!nycdesk::IsOk(status)) {
+        return status;
+      }
+      if (sent > 0) {
+        done += sent;
+        continue;
+      }
+      // 内核一个字节都吞不下：真实调用方这时候会走下一拍，这里等一小会儿再来。
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return Status::Ok;
+  }
+
+  Status SendSome(ByteSpan data, std::size_t* sent) override {
+    const std::size_t allowed = data.size < cap_ ? data.size : cap_;
+    return inner_->SendSome(MakeSpan(data.data, allowed), sent);
+  }
+  Status Recv(void* out, std::size_t cap, std::size_t* got) override {
+    return inner_->Recv(out, cap, got);
+  }
+  Status SetTimeout(std::uint32_t recv_ms, std::uint32_t send_ms) override {
+    return inner_->SetTimeout(recv_ms, send_ms);
+  }
+  void Close() override { inner_->Close(); }
+
+ private:
+  std::unique_ptr<nycdesk::transport::Socket> inner_;
+  std::size_t cap_;
+};
+
+// 慢对端下的 WriteSome（NYCD-132）：4 MB 穿过一条一次只吃 4 KB 的连接，
+// 必须**累计交出 4 MB 且一次都不报错**，服务端逐字节收齐。
+//
+// 红点（怎么让它红过）：把 `OpenSslStream::WriteSome` 里"BIO 还塞不下 → Ok(0)"那一条
+// 改成返回 IoError（等于把"这一拍推不完"当成链路故障），这个用例立刻红在
+// `first_error == Ok` 与 `written_total == kTotal` 上。Windows 侧的等价用例是
+// channel_write_stall_keeps_link_open_and_loses_nothing。
+TEST(tls_openssl_write_some_through_a_slow_peer) {
+  constexpr std::size_t kTotal = 4u << 20;
+  constexpr std::size_t kCap = 4096;
+
+  TlsServerIdentity* raw_identity = nullptr;
+  TlsServerIdentityOptions options;
+  const Status created = CreateTlsServerIdentity(options, &raw_identity);
+  CHECK_EQ(created, Status::Ok);
+  if (!nycdesk::IsOk(created) || raw_identity == nullptr) {
+    return;
+  }
+  std::unique_ptr<TlsServerIdentity> identity(raw_identity);
+  const std::string pin(identity->SpkiPin());
+
+  std::uint16_t port = 0;
+  const auto listener = MakeListener(&port);
+  CHECK(listener != nullptr);
+  CHECK(port != 0);
+
+  std::size_t server_bytes = 0;
+  Status server_drain = Status::IoError;
+  // 收齐就置位：客户端要靠它决定"尾巴推完了没有"，否则只能猜（见下面的收尾循环）。
+  std::atomic<bool> server_done{false};
+  std::atomic<bool> stop{false};
+  std::thread server([&]() {
+    nycdesk::transport::Socket* raw = nullptr;
+    const Status accepted = listener->Accept(&raw, 5000);
+    if (!nycdesk::IsOk(accepted) || raw == nullptr) {
+      server_drain = accepted;
+      return;
+    }
+    std::unique_ptr<nycdesk::transport::Socket> tcp(raw);
+    TlsServerProvider* provider = nullptr;
+    if (!nycdesk::IsOk(identity->MakeProvider(&provider)) || provider == nullptr) {
+      server_drain = Status::Internal;
+      return;
+    }
+    std::unique_ptr<TlsServerProvider> provider_guard(provider);
+    TlsStream* stream = nullptr;
+    const Status handshaked = provider->HandshakeServer(tcp.get(), 5000, &stream);
+    if (!nycdesk::IsOk(handshaked) || stream == nullptr) {
+      server_drain = handshaked;
+      return;
+    }
+    std::unique_ptr<TlsStream> stream_guard(stream);
+    (void)stream->SetTimeout(2000, 2000);
+    std::vector<std::uint8_t> buffer(65536);
+    while (server_bytes < kTotal && !stop.load()) {
+      std::size_t got = 0;
+      const Status status = stream->Read(buffer.data(), buffer.size(), &got);
+      if (status == Status::Timeout) {
+        continue;   // 空轮询是正常状态，不是链路故障
+      }
+      if (!nycdesk::IsOk(status)) {
+        server_drain = status;
+        return;
+      }
+      for (std::size_t index = 0; index < got; ++index) {
+        const std::size_t offset = server_bytes + index;
+        if (offset < kTotal && buffer[index] != static_cast<std::uint8_t>(offset * 31u + 7u)) {
+          server_drain = Status::IoError;   // 顺序错了：半写把流写坏就是这个形态
+          return;
+        }
+      }
+      server_bytes += got;
+    }
+    server_drain = server_bytes == kTotal ? Status::Ok : server_drain;
+    server_done.store(server_bytes == kTotal);
+  });
+
+  const Endpoint endpoint = MakeEndpoint(port);
+  nycdesk::transport::Socket* raw_socket = nullptr;
+  const Status dialed = Dial(endpoint, 5000, &raw_socket);
+  CHECK_EQ(dialed, Status::Ok);
+  if (!nycdesk::IsOk(dialed) || raw_socket == nullptr) {
+    server.join();
+    return;
+  }
+  std::unique_ptr<nycdesk::transport::Socket> plain(raw_socket);
+  std::unique_ptr<nycdesk::transport::Socket> capped(
+      new CappedSendSocket(std::move(plain), kCap));
+  TlsProvider* raw_provider = nullptr;
+  CHECK_EQ(CreateTlsProvider(&raw_provider), Status::Ok);
+  std::unique_ptr<TlsProvider> provider(raw_provider);
+  const Status handshaked =
+      provider->Handshake(capped.get(), "127.0.0.1", pin, PeerPinSubject::kLeaf, 5000);
+  CHECK_EQ(handshaked, Status::Ok);
+  if (!nycdesk::IsOk(handshaked)) {
+    server.join();
+    return;
+  }
+
+  std::vector<std::uint8_t> payload(kTotal);
+  for (std::size_t index = 0; index < kTotal; ++index) {
+    payload[index] = static_cast<std::uint8_t>(index * 31u + 7u);
+  }
+
+  std::size_t written_total = 0;
+  std::size_t zero_rounds = 0;
+  int calls = 0;
+  Status first_error = Status::Ok;
+  while (written_total < kTotal && calls < 200000) {
+    std::size_t written = 0;
+    const Status status = provider->WriteSome(
+        MakeSpan(payload.data() + written_total, kTotal - written_total), &written);
+    ++calls;
+    if (!nycdesk::IsOk(status)) {
+      first_error = status;   // 推不完被当成故障：这正是要钉住的那条
+      break;
+    }
+    written_total += written;
+    if (written == 0) {
+      ++zero_rounds;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  std::fprintf(stdout, "  write_some calls=%d written=%zu zero_rounds=%zu\n", calls, written_total,
+               zero_rounds);
+  CHECK_EQ(first_error, Status::Ok);
+  CHECK_EQ(written_total, kTotal);
+  // 4 KB 的连接上不可能每次调用都有进展：这条路真的走到了才说明用例在测它。
+  CHECK(zero_rounds > 0);
+
+  // 收尾：`written_total` 到 4 MB 只表示"TLS 层收下了"，最后那截可能还在本层的出站 FIFO 里。
+  // 契约就是"交给本层的不许重发"，所以这里用空 span 继续驱动它把尾巴推完（与 Channel
+  // 每拍调一次 SendSome 是同一条路径），推到服务端收齐为止。
+  for (int round = 0; round < 3000 && !server_done.load(); ++round) {
+    std::size_t ignored = 0;
+    const Status status = provider->WriteSome(MakeSpan(payload.data() + kTotal, 0), &ignored);
+    CHECK_EQ(status, Status::Ok);
+    if (!nycdesk::IsOk(status)) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  stop.store(true);
+  provider->Close();
+  server.join();
+  std::fprintf(stdout, "  server_bytes=%zu drain=%d\n", server_bytes,
+               static_cast<int>(server_drain));
+  CHECK_EQ(server_drain, Status::Ok);
+  CHECK_EQ(server_bytes, kTotal);
+}
 
 }  // namespace

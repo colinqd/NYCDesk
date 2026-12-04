@@ -213,8 +213,8 @@ e2e 的断言都是 awk 算出来的数，对它们单独做一次"喂坏输入�
 |---|---|---|
 | MinGW 单测 | `ctest --test-dir build/ci/common-mingw-debug -E local_input` | **67/67 passed**（`nycdesk_tests` 648 例 0 失败、0 断言失败） |
 | MSVC 全量 | `bash tools/build/build_win_media.sh`（`/W4 /WX`） | **零告警，PASS** |
-| MSVC ctest | `ctest --test-dir build/win_media` | **28/28 passed** |
-| 门禁 | `python tools/ci/runall.py`（合并 main 之后再跑一次） | **10/10 PASS**；dup `ratio=0.014374`（阈值 0.03）`cap=15683` `headroom=654`，`input_digest=d42578873324`（基线 `c0739e081dac`，代码已变 → 门禁判 `ratchet[stale]` 不报警，提示提交前 `--update-baseline`；按任务书**没有**改 `dup_baseline.json`） |
+| MSVC ctest | `ctest --test-dir build/win_media -E local_input` | **27/27 passed**（全量 28 条里 `local_input` 在并行跑时偶发失败，单跑 0.03 s 通过；本轮三次全量里两过一败，属既有的共享桌面/顺序 flake，与本次改动无关——本次不碰输入） |
+| 门禁 | `python tools/ci/runall.py`（Linux 补课之后再跑一次） | **10/10 PASS**；dup `ratio=0.014555`（阈值 0.03）`cap=15710` `headroom=467`（新用例吃掉了约 190 token 余量，仍 > 200 的黄线），`input_digest=891736e8b739`（基线 `c0739e081dac` → 门禁判 `ratchet[stale]` 不报警；基线由 Captain 刷，我没有动 `dup_baseline.json`） |
 | 门禁自检 | `python tools/ci/runall.py --selftest` | **44/44 DETECTED** |
 | 协议生成物 | `python protocol/codegen/gen.py --check` | `12 file(s) up to date (schema_rev=22, messages=49, errors=31)` |
 | e2e（绿） | `bash tools/test/e2e/video_congestion_e2e.sh --work .../after4` | **RESULT: PASS**（13 条断言，恢复 7 s，抖动 0，tick p90 8 µs/max 4858 µs，反馈 p90 3.3 ms） |
@@ -229,11 +229,10 @@ e2e 跑的是 `build/win_media/nycdesk_{host,client}.exe`（MSVC `/W4 /WX` 那�
 
 ## 7. 未验证 / 风险（逐条给原因）
 
-**7.1 `tls_openssl.cpp` 的两处改动未编译**：`WriteSome` / `DrainOutgoingOnce`
-（`native/linux_media/tls_openssl.cpp:128-160`）本机没有 Linux 工具链，**既没编译也没运行**。
-它是照 `Socket::SendSome` 的 5 条契约写的（半条记录留在 OpenSSL 的 BIO 里、
-`SSL_ERROR_WANT_WRITE` 时把剩余字节留着、下一次先 drain），但"照契约写"不是证据。
-合进 main 前必须在 Linux 上跑一次 `linux_media` 的 ctest。
+**7.1 Linux 侧（已补，见 §10）**：第一版 `tls_openssl.cpp` 是"没编译过"的状态，Captain 在 WSL 里
+编出了两件事——`OpenSslClient` 少一个 `WriteSome`（抽象类，编不过），以及我原来"把推不完的尾巴
+塞回 mem BIO"的顺序错误（BIO 只能尾部追加，塞回去的尾巴会排到后面的记录之后，流当场错位）。
+两处都已修，并在 WSL 里跑绿（§10）。这一条现在不再是"未验证"。
 
 **7.2 采集层能让整个进程停 7 秒（after2）**：证据见 §3.3。它不在本任务范围里，但意味着
 "tick max ≤ 200 ms"这条验收在这台机器上偶尔会因采集层而红。目前的处理是**如实红、并靠 A5c 归因**
@@ -255,7 +254,7 @@ e2e 跑的是 `build/win_media/nycdesk_{host,client}.exe`（MSVC `/W4 /WX` 那�
 1. **删掉「实收 ≥ 目标×90%」升档闸门**（§2.2）。依据是它与 `feedback_gate.hpp` 2026-12-03 的既有结论
    冲突、且实测让恢复从 4.3 s 变成 14 s。这是对任务书原话的偏离，需要 Captain 明示。
 2. **A2 用 target 判恢复、A1b 用客户端实收**（§4.1/§4.4）——两处都是"原口径量错对象"，需要追认。
-3. **`tls_openssl.cpp` 的改动谁来在 Linux 上编译验证**（§7.1）。
+3. ~~Linux 侧谁来编译验证~~ —— 已由 Captain 在 WSL 里验出两处问题并在 §10 修完跑绿，这条结案。
 4. **dup 基线是否更新**（`runall.py --update-baseline`，会把 `input_digest=d42578873324` /
    `ratio=0.014374` 记成新记录）。按任务书我没动它，现在门禁对旧基线判 stale。
 
@@ -273,3 +272,62 @@ bash tools/test/e2e/video_congestion_e2e.sh --work ~/.capy/work/nycd-132/after5
 # 两张表
 python ~/.capy/work/nycd-132/tables.py ~/.capy/work/nycd-132/after5
 ```
+
+## 10. Linux 侧（OpenSSL）的补课
+
+### 10.1 编不过的两件事
+
+1. **`OpenSslClient` 少一个 `WriteSome`**：`TlsProvider : public TlsStream`，所以 TlsProvider 的实现
+   也必须转发 `WriteSome`。第一版只在 `OpenSslStream` 上实现了，Windows 侧是另一份实现，
+   所以 MSVC 全绿也看不出来（这正是"标了未验证"的那一条，标对了）。
+   修法：`native/linux_media/tls_openssl.cpp` 的 `OpenSslClient` 里加一行转发。
+2. **出站顺序错误（真 bug，用例当场抓到）**：`DrainOutgoingOnce` 从 mem BIO 读一段、
+   发掉一部分、把尾巴**塞回 BIO 尾部**。mem BIO 只能尾部追加，BIO 里一旦排着后面的记录
+   （连续 `SSL_write` 必然产生多条），塞回去的尾巴就排到了它们后面 —— 流错位，对端解密直接 `IoError`。
+   Windows 侧没这个问题：Schannel 那边本来就是记录级 `out_pending_` FIFO。
+   修法：Linux 侧照同一条设计加 `out_pending_`：出站先推 FIFO，FIFO 空了才从 BIO 取下一段，
+   推不完的尾巴进 FIFO；`WriteSome` 在 FIFO 或 BIO 还有积压时返回 `Ok(0)`（不收新明文，
+   顺序与内存都有界）；阻塞路径 `FlushOutgoing` 先清 FIFO 再走 BIO。
+
+### 10.2 新用例：`tls_openssl_write_some_through_a_slow_peer`
+
+`native/linux_media/tests/tls_openssl_test.cpp`：4 MB 穿过一条**每次只肯吃 4 KB** 的连接
+（`CappedSendSocket` 包一层，而不是调小 SO_SNDBUF —— 上限必须确定，否则用例会随内核调优漂移）。
+
+断言：累计 `written == 4 MB`、**一次都不返回错误**、`zero_rounds > 0`（"塞不下就 Ok(0)"这条路真的走到）、
+服务端逐字节收齐 4 MB 且内容逐字节对得上（错位会在这里红）。
+
+红证据（R4）：把"尾巴进 FIFO"改回"塞回 BIO"，同一条用例立刻红：
+
+```
+write_some calls=7 written=32768 zero_rounds=4
+FAIL CHECK_EQ: first_error == Status::Ok，实际 5（IoError）
+FAIL CHECK_EQ: written_total == kTotal，实际 32768
+server_bytes=0 drain=5
+FAIL CHECK_EQ: server_drain == Status::Ok，实际 5
+FAIL CHECK_EQ: server_bytes == kTotal，实际 0
+```
+
+### 10.3 WSL 里的验证（Ubuntu-22.04，g++ 11.4，openh264 私有前缀）
+
+```
+export PKG_CONFIG_PATH=$HOME/oh264/usr/lib/x86_64-linux-gnu/pkgconfig
+export CPATH=$HOME/oh264/usr/include LIBRARY_PATH=$HOME/oh264/usr/lib/x86_64-linux-gnu
+export LD_LIBRARY_PATH=$HOME/oh264/usr/lib/x86_64-linux-gnu     # 不加这个 tls 用例连启动都失败
+cd native/linux_media && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release   -DNYCDESK_LINUX_MEDIA=ON -DNYCDESK_LINUX_CAPTURE=ON && cmake --build build -j 8
+cd build && xvfb-run -a ctest
+```
+
+| 项 | 结果 |
+|---|---|
+| 编译 `linux_media_tests` + `linux_media_capture_tests` | 通过（0 error） |
+| `ctest -R tls_openssl` | **5/5 用例通过**（含新用例；`write_some calls=1021 written=4194304 zero_rounds=765`、`server_bytes=4194304`） |
+| `xvfb-run -a ctest` 全量 | **14/14 passed** |
+| 不带 Xvfb 直接 ctest | 10/14（`x11_capture` / `xtest` / `media_engine` / 聚合套件失败，`media_engine` 是"抓到全黑帧"）。**加 Xvfb 后全绿**：这四条要 X display，与本次改动无关 |
+
+### 10.4 一处已知的有界延迟（记录，不在本次改）
+
+`Channel::FlushLocked` 在没有字节要发时会直接返回，不会调用 `SendSome`。所以 TLS 层
+`out_pending_` 里那截尾巴（最多一条记录的量）要等下一个消息或下一个心跳才被推出去，
+上限是 `heartbeat_ms`（1 秒），视频路径上是下一帧（≤33 ms）。要消掉它得让 `Tick` 在空闲时也拨一次
+`SendSome`（空 span），那要动 Windows 侧并重跑 A/B，本次不做。
