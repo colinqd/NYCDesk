@@ -312,6 +312,10 @@ add_executable(viewport_ack_truth_tests
   # 用例 + 平台替身（记录型编码器 / CPU 裁剪缩放器）同一个 TU：这份可执行文件的全部
   # 夹具与断言都在这里，理由见该文件头。
   ${NYCDESK_TEST_DIR}/viewport_ack_truth_test.cpp
+  # 全黑帧不许被当「静止」（NYCD-133）：同样必须真跑 RunHost，只是捕获后端换成
+  # "总是交出全黑帧"的假后端；编码器/TLS 替身与上面同一个可执行文件共用（复制第二份
+  # 替身就是第二份语义）。
+  ${NYCDESK_TEST_DIR}/host_black_frame_test.cpp
   # TLS 出口替身（与 host_parent_gone_child 共用同一份实现）。
   ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support/tls_stub.cpp
   # 中继拨号是 common 的纯逻辑，只是历史上只进 win_media 清单（与 host_parent_gone_child 同一条先例）。
@@ -337,6 +341,8 @@ add_test(NAME session_release COMMAND viewport_ack_truth_tests --filter=session_
 add_test(NAME viewport_clear_budget COMMAND viewport_ack_truth_tests --filter=viewport_clear_budget)
 # 同一条「宿主侧真话」的第三、四条产品判据：IDR 的账（请求 vs 兑现）与视频发送失败计数。
 add_test(NAME session_video COMMAND viewport_ack_truth_tests --filter=session_video)
+# 全黑帧的账（NYCD-133）：捕获交出合法但全空的帧时，宿主必须降级、且不许把它当"静止"。
+add_test(NAME host_black_frame COMMAND viewport_ack_truth_tests --filter=host_black_frame)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制

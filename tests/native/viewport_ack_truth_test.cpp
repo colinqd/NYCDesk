@@ -20,9 +20,6 @@
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/frame_scaler.hpp"
-#include <fcntl.h>
-#include <io.h>
-#include <sys/stat.h>
 
 #include "nycdesk/input/keymap.hpp"
 #include "nycdesk/media/interfaces.hpp"
@@ -35,6 +32,7 @@
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "session_probe.hpp"
+#include "stdout_capture.hpp"
 #include "tls_stub.hpp"
 #include "viewport_ack_truth_platform.hpp"
 // recording_input_backend.hpp 会拉进 <windows.h>，而 Windows 的 <windows.h> 把
@@ -731,56 +729,9 @@ TEST(session_release_keeps_keys_on_silent_timeout_and_releases_on_bye) {
 
 namespace {
 
-// 把 fd 1 接到临时文件。为什么不用 freopen：stdout 是共用对象，重定向之后本用例自己的
-// CHECK 输出也会进文件（于是失败信息丢失）。这里只在"宿主跑着"的那一段接过去，
-// 期间不做任何 CHECK，只记布尔，断言全部放在还原之后。
-class StdoutCapture {
- public:
-  explicit StdoutCapture(std::string path) : path_(std::move(path)) {
-    std::fflush(stdout);
-    saved_ = ::_dup(::_fileno(stdout));
-    const int fd = ::_open(path_.c_str(), _O_CREAT | _O_WRONLY | _O_TRUNC | _O_BINARY,
-                           _S_IREAD | _S_IWRITE);
-    if (saved_ < 0 || fd < 0) {
-      return;
-    }
-    (void)::_dup2(fd, ::_fileno(stdout));
-    ::_close(fd);
-    active_ = true;
-  }
-  ~StdoutCapture() { Restore(); }
-
-  void Restore() {
-    if (!active_) {
-      return;
-    }
-    std::fflush(stdout);
-    (void)::_dup2(saved_, ::_fileno(stdout));
-    ::_close(saved_);
-    saved_ = -1;
-    active_ = false;
-  }
-
-  bool active() const { return active_; }
-  std::string Read() {
-    Restore();
-    std::ifstream in(path_, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-  }
-
- private:
-  std::string path_;
-  int saved_{-1};
-  bool active_{false};
-};
-
-std::string TempPath(const char* tag) {
-  return (std::filesystem::temp_directory_path() /
-          (std::string("nycdesk-") + tag + "-" +
-           std::to_string(static_cast<unsigned long long>(::GetCurrentProcessId())) + "-" +
-           std::to_string(static_cast<unsigned long long>(::GetTickCount64())) + ".log"))
-      .string();
-}
+// 宿主 stdout 的接管夹具已抽到 tests/support/stdout_capture.hpp（NYCD-133 的
+// host_black_frame 用例也要同一份："宿主这一侧说了什么"必须从产品自己的输出里读）。
+using nycdesk::test::StdoutCapture;
 
 /** 出包模式下的宿主配置：小帧、关闭静止跳帧（每拍都要有一帧进编码器）。 */
 nycdesk::session::HostConfig MakePacketConfig() {
@@ -808,7 +759,7 @@ TEST(session_video_idr_accounting_follows_the_real_idr) {
   // "请求成功但画面上没有"的现场。
   nycdesk::test::SetEncoderIgnoredRequests(1);
 
-  const std::string log_path = TempPath("idr");
+  const std::string log_path = nycdesk::test::TempLogPath("idr");
   StdoutCapture capture(log_path);
   CHECK(capture.active());
 
@@ -900,7 +851,7 @@ TEST(session_video_send_failure_is_counted) {
   // 也就是"这一帧没发出去"那条路径。
   nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kEmitEmptyPackets);
 
-  const std::string log_path = TempPath("sendfail");
+  const std::string log_path = nycdesk::test::TempLogPath("sendfail");
   StdoutCapture capture(log_path);
   CHECK(capture.active());
 
