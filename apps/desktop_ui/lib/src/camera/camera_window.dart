@@ -7,6 +7,7 @@
 // 关闭窗口＝`camera_stop`：摄像头是"被看"的场景，关掉窗口却还开着摄像头，
 // 等于用户以为自己已经关了。
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 /// 摄像头会话的状态。`denied` 与 `failed` 必须分开：前者是对面点了拒绝（不用重试），
@@ -21,6 +22,19 @@ abstract class CameraGateway {
   /// 后端是否接上了。false 时界面不显示开关，而不是显示一个永远失败的按钮。
   bool get available;
 }
+
+/// 能给出**画面**的摄像头网关（FFI v1.20 的共享纹理）。
+///
+/// 为什么单列一条接口而不是塞进 [CameraGateway]：`implements` 不会继承默认实现，
+/// 把纹理塞进主接口会让每个只关心状态的假网关/未来网关都要补一行空实现；
+/// 而小窗自己判断「这个网关有没有画面」也更诚实——没有画面的网关显示占位说明，
+/// 与「本平台没有共享纹理」是同一种界面。
+abstract class CameraTextureSource {
+  /// 远端画面的引擎纹理 id；null = 还没有画面。
+  ValueListenable<int?> get textureId;
+}
+
+
 
 class UnavailableCameraGateway implements CameraGateway {
   const UnavailableCameraGateway();
@@ -223,10 +237,31 @@ class _CameraWindowState extends State<CameraWindow> {
       case CameraState.failed:
         return _banner(theme, controller.message ?? '摄像头打不开', isError: true);
       case CameraState.on:
-        // 画面由平台的摄像头渲染面提供；后端未接线时这里如实说"还没有画面"，
-        // 不摆一个假的预览图。
-        return Center(
-          child: Text('画面由对端推送', style: theme.textTheme.bodySmall),
+        // 有纹理就画真画面（FFI v1.20 的共享纹理）；没有就如实说"还没有画面"，
+        // 绝不摆一个假的预览图 —— 那会让人以为摄像头在别人那边已经开了。
+        final CameraGateway gateway = controller.gateway;
+        final Widget placeholder = Center(
+          child: Text(
+            '画面由对端推送',
+            key: const Key('cameraWindowPlaceholder'),
+            style: theme.textTheme.bodySmall,
+          ),
+        );
+        if (gateway is! CameraTextureSource) {
+          return placeholder;
+        }
+        return ValueListenableBuilder<int?>(
+          valueListenable: (gateway as CameraTextureSource).textureId,
+          builder: (BuildContext context, int? textureId, Widget? _) {
+            if (textureId == null || textureId <= 0) {
+              return placeholder;
+            }
+            return ClipRRect(
+              key: const Key('cameraWindowTexture'),
+              borderRadius: BorderRadius.circular(4),
+              child: Texture(textureId: textureId),
+            );
+          },
         );
       case CameraState.off:
         return const SizedBox.shrink();

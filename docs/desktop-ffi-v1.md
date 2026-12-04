@@ -16,8 +16,8 @@ FFI 层不做协议编解码、不做会话状态机、不碰 D3D11 细节。
 | 项 | 值 |
 |---|---|
 | ABI 主版本 | `NYCDESK_FFI_VERSION_MAJOR = 1` |
-| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 19`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；v1.19 会话 pin 降为可选 + 新增只读导出 `nycdesk_peer_pin`（本次连接的对端 SPKI，失败时也有值）；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改） |
-| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010013` |
+| ABI 次版本 | `NYCDESK_FFI_VERSION_MINOR = 20`（v1.1 常驻会话；v1.2 帧就绪通知与模拟帧源；v1.3 主控端输入注入；v1.4 帧真实尺寸 + 帧级失败上报 + 文本注入；v1.5 锁定态相对位移直送；v1.6 帧状态追加 cursor_baked；v1.7 注入统计快照；v1.8 注入统计追加 rtt_ms；v1.9 会话通道 TLS 三个导出；v1.10 新增错误码 `NYCDESK_ERR_TLS_PIN_MISMATCH`；v1.11 manifest 验签原语 `nycdesk_verify_ecdsa_p256`；v1.12 多屏目标选择 `nycdesk_select_display`；v1.13 会话建立信号 `nycdesk_session_established`（COL-77）；v1.14 Linux CPU 上屏取帧 `nycdesk_frame_copy` + `NycdeskFrameView`；v1.15 `nycdesk_send_text` 增加 `covered_key`：同一物理键「扫描码 + 上屏文本」双通道的去重凭据，由被控端按实际注入过的键丢弃副本（schema_rev 20）。旧 DLL 会忽略该入参，桌面壳据此退回「客户端自己丢副本」；v1.16 文件互传导出；v1.17 监听必须表态认证方式（`nycdesk_listen_auth` / `nycdesk_listen_tls_auth`）；v1.18 新增错误码 `NYCDESK_ERR_ACCESS_DENIED` / `NYCDESK_ERR_ALREADY_EXISTS`（`Status::AccessDenied` / `AlreadyExists` 的原样映射，不再折叠成 `INTERNAL`）；v1.19 会话 pin 降为可选 + 新增只读导出 `nycdesk_peer_pin`（本次连接的对端 SPKI，失败时也有值）；v1.20 摄像头 `nycdesk_camera_*` 一组导出 + `CAMERA_STATE` / `CAMERA_FRAME_READY` 两个事件（协议早在 schema_rev 21 就有，缺的是桌面主控端的入口，见 §3.7c）；次版本 ←→ schema 变更的对照表写在 `native/win_media/tests/ffi_smoke_test.cpp` 的 ABI 断言旁，抬号时两边一起改） |
+| 打包版本 | `NYCDESK_FFI_ABI = (major << 16) | minor = 0x00010014` |
 | 运行时查询 | `int32_t nycdesk_abi_version(void)`、`const char* nycdesk_version(void)` |
 
 规则：
@@ -422,6 +422,41 @@ NYCDESK_FFI_API int32_t nycdesk_peer_pin(NycdeskInstance* instance, char* out_pi
 * 新会话开始时清零，只读、可在任意线程调用；
 * 老 DLL 没有这条导出 → Dart 绑定拿到 `null`（`supportsPeerPin` 为 false），桌面壳退回
   "先握一次手取叶子"的老办法。
+
+### 3.7c 摄像头（v1.20）
+
+```c
+int32_t  nycdesk_camera_available(NycdeskInstance* instance);
+int32_t  nycdesk_camera_start(NycdeskInstance* instance, const char* camera_id,
+                              int32_t width, int32_t height, int32_t fps, int32_t kbps);
+int32_t  nycdesk_camera_stop(NycdeskInstance* instance);
+int32_t  nycdesk_camera_status(NycdeskInstance* instance, NycdeskCameraStatus* out);
+const char* nycdesk_camera_message(NycdeskInstance* instance);
+int64_t  nycdesk_camera_texture_create(NycdeskInstance* instance, int32_t width, int32_t height);
+uint64_t nycdesk_camera_texture_shared_handle(NycdeskInstance* instance);
+void     nycdesk_camera_texture_release(NycdeskInstance* instance);
+```
+
+`start` / `stop` **只入队**：真正的 `session.camera_start` / `session.camera_stop` 由会话线程
+在下一拍发出（与 `nycdesk_select_display` 同一条纪律，UI 线程不碰通道）。因此
+`start` 返回 `NYCDESK_OK` 只表示"请求已排好"，起流结果只经 `CAMERA_STATE` 事件回报：
+
+| state | 含义 | 界面处置 |
+|---|---|---|
+| `STARTING` (1) | 请求已发出，等对端判定 | 显示"正在启动" |
+| `STREAMING` (2) | 对端在推 `stream_id=1` | 建/复用摄像头纹理，`CAMERA_FRAME_READY` 每帧一条 |
+| `DENIED` (3) | 对端未授权（`--allow-camera`） | **不重试**：重试同一请求不会变对 |
+| `ERROR` (4) | 无设备 / 被占用 / 枚举失败 | 可以再试一次 |
+| `OFF` (0) | 没起流或被控端已确认停止 | 回到"可以打开" |
+
+语义边界：
+* `nycdesk_camera_available` = 常驻会话在跑 **且** 本 DLL 有这组导出；0 时界面不显示入口。
+* `start` 的宽/高/帧率非正或超过 `uint16` → `NYCDESK_ERR_INVALID_ARGUMENT`（**不截断**：
+  截断后界面显示的值会对不上对端实际在推的流）。
+* 一次性会话（`nycdesk_connect` / `_ex`）没有摄像头通道 → `NYCDESK_ERR_UNSUPPORTED`。
+* 摄像头纹理与桌面纹理是**两块**资源：共用一个渲染器时两路帧互相覆盖，
+  表现为"摄像头画面跳帧"（桌面 60fps 会盖掉 15fps 的那一路）。
+* 老 DLL 没有这组导出 → Dart 绑定整组降级为 null（`supportsCamera` 为 false）。
 
 ### 3.8 多屏目标选择（v1.12）
 

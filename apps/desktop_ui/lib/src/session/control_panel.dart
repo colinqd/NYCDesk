@@ -553,30 +553,64 @@ class _ControlPanelState extends State<ControlPanel> {
           ListenableBuilder(
             listenable: camera,
             builder: (BuildContext context, Widget? _) {
-              final bool on = camera.state == CameraState.on ||
-                  camera.state == CameraState.starting;
               final bool unavailable = !camera.available;
+              final bool busy = camera.state == CameraState.starting;
+              final bool on = camera.state == CameraState.on;
               final String? message = camera.message;
+              // 一个**写明动作**的按钮，而不是一个要人猜此刻含义的开关：
+              // 开关状态 = 「现在是不是在看」，而用户要决定的是「按下去会发生什么」。
+              final String action = unavailable
+                  ? '不可用'
+                  : on
+                      ? '关闭摄像头'
+                      : busy
+                          ? '正在打开…'
+                          : (camera.state == CameraState.denied ||
+                                  camera.state == CameraState.failed)
+                              ? '重试打开摄像头'
+                              : '打开摄像头';
+              final String status = unavailable
+                  ? '本版本未接入摄像头后端'
+                  : switch (camera.state) {
+                      CameraState.off => '打开对端摄像头',
+                      CameraState.starting => '正在启动：已请求对端打开摄像头…',
+                      CameraState.on => '正在看对端摄像头（关闭即停止）',
+                      CameraState.denied => '对方未允许打开摄像头',
+                      CameraState.failed => '打开失败，可以再试一次',
+                    };
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  SwitchListTile(
-                    key: const Key('controlPanelCamera'),
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    value: on,
-                    onChanged: unavailable ? null : (bool _) => camera.toggle(),
-                    title: const Text('摄像头'),
-                    subtitle: Text(
-                      unavailable
-                          ? '本版本未接入摄像头后端'
-                          : on
-                              ? '正在看对端摄像头（关掉即停止）'
-                              : '打开对端摄像头',
-                      style: const TextStyle(fontSize: 11),
+                  Row(
+                    children: <Widget>[
+                      Icon(Icons.videocam,
+                          size: 16,
+                          color: unavailable
+                              ? theme.colorScheme.outline
+                              : theme.colorScheme.primary),
+                      const SizedBox(width: 6),
+                      const Text('摄像头'),
+                      const Spacer(),
+                      TextButton(
+                        key: const Key('controlPanelCamera'),
+                        onPressed: unavailable || busy ? null : () => camera.toggle(),
+                        child: Text(action),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    status,
+                    key: const Key('controlPanelCameraStatus'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontSize: 11,
+                      color: camera.state == CameraState.on
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.outline,
                     ),
                   ),
-                  if (message != null && camera.state != CameraState.off)
+                  if (message != null &&
+                      message.isNotEmpty &&
+                      camera.state != CameraState.off)
                     Text(
                       message,
                       key: const Key('controlPanelCameraMessage'),

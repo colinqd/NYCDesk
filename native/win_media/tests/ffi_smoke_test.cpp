@@ -419,13 +419,15 @@ int main() {
   //                          （NYCD-86 的 Status 一路映射到 ABI，不折叠成 INTERNAL）
   //   v1.19 / 无协议变更   ：nycdesk_peer_pin（本次连接的对端 SPKI，失败时也有值）+
   //                          会话 pin 降为可选（空 pin 必须配配对码；信任引导方案 §P1）
+  //   v1.20 / 无协议变更   ：nycdesk_camera_* + CAMERA_STATE / CAMERA_FRAME_READY
+  //                          （协议是 schema_rev 21 就有的；NYCD-140 补的是主控端入口）
   // v1.16：文件互传（事件 8/9/10 + 快照 + send/accept/reject/cancel）。
   // v1.17：常量写死，不写 NYCDESK_FFI_ABI —— 这条断言的意义就是"升了 ABI 必须来改这一处"。
-  CHECK(NYCDESK_FFI_ABI == 0x00010013);
+  CHECK(NYCDESK_FFI_ABI == 0x00010014);
   const char* version = nycdesk_version();
   // 版本串精确比对（不是前缀）：次版本号是能力探测的依据，只比 "1.11." 会放过
   // "1.11.7-rc1" 这类串；精确相等才说明 DLL 就是本绑定写就的那一版。
-  CHECK(version != nullptr && std::strcmp(version, "1.19.0") == 0);
+  CHECK(version != nullptr && std::strcmp(version, "1.20.0") == 0);
   std::printf("abi=0x%08x version=%s\n", static_cast<unsigned>(nycdesk_abi_version()), version);
 
   // 1a) Status → FFI 错误码全覆盖（NYCD-87）。这条是 MSVC 侧唯一的证据：
@@ -579,6 +581,38 @@ int main() {
     too_small.struct_size = 4;
     CHECK(nycdesk_input_stats(instance, &too_small) == NYCDESK_ERR_INVALID_ARGUMENT);
     CHECK(nycdesk_input_stats(nullptr, &stats) == NYCDESK_ERR_INVALID_ARGUMENT);
+  }
+
+  // 7b) v1.20 摄像头：**没有常驻会话**时的边界。
+  //
+  // 这一段守的是"界面拿到的每个答案都有依据"：没有会话时 available 必须是 0（按钮不显示），
+  // 起流必须是明确的 UNSUPPORTED（而不是静默排进一个永远不消费的队列），
+  // 状态快照必须是 OFF + OK（「还没起流」不是错误）。
+  {
+    CHECK(nycdesk_camera_available(instance) == 0);
+    CHECK(nycdesk_camera_start(instance, "", 640, 480, 15, 800) == NYCDESK_ERR_UNSUPPORTED);
+    CHECK(nycdesk_camera_stop(instance) == NYCDESK_ERR_UNSUPPORTED);
+    NycdeskCameraStatus camera{};
+    camera.state = 99;  // 弄脏，确认函数真的在写
+    camera.struct_size = sizeof(NycdeskCameraStatus);
+    CHECK(nycdesk_camera_status(instance, &camera) == NYCDESK_OK);
+    CHECK(camera.state == NYCDESK_CAMERA_STATE_OFF);
+    CHECK(camera.frames == 0);
+    NycdeskCameraStatus tiny{};
+    tiny.struct_size = 4;
+    CHECK(nycdesk_camera_status(instance, &tiny) == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_camera_status(nullptr, &camera) == NYCDESK_ERR_INVALID_ARGUMENT);
+    // 尺寸/帧率非法必须当场拒：截断成一个用户没要求过的规格会让界面显示的值对不上实际流。
+    CHECK(nycdesk_camera_start(instance, "", 0, 480, 15, 800) == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_camera_start(instance, "", 640, 480, 15, 0) == NYCDESK_ERR_INVALID_ARGUMENT);
+    CHECK(nycdesk_camera_start(instance, "", 70000, 480, 15, 800) == NYCDESK_ERR_INVALID_ARGUMENT);
+    // 没有纹理时句柄为 0；释放是幂等的（关窗会调它）。
+    CHECK(nycdesk_camera_texture_shared_handle(instance) == 0);
+    nycdesk_camera_texture_release(instance);
+    nycdesk_camera_texture_release(instance);
+    // 说明文字在没有状态时是空串，不是野指针。
+    const char* message = nycdesk_camera_message(instance);
+    CHECK(message != nullptr && message[0] == '\0');
   }
 
   // 8) 纹理释放后不再有帧事件，模拟帧源也必须报 NOT_FOUND 而不是野指针。

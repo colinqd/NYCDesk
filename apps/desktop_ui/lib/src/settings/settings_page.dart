@@ -1143,6 +1143,18 @@ class _SettingsPageState extends State<SettingsPage> {
               setState(() => _controlled = _controlled.copyWith(allowRemoteInput: value)),
         ),
         SwitchListTile(
+          key: const Key('settingsAllowCameraSwitch'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('允许远程查看本机摄像头'),
+          subtitle: const Text(
+            '开启等于允许对端打开并看你这台电脑的摄像头。默认关闭；关闭时对方请求会被明确拒绝'
+            '（对方看到「对方未允许打开摄像头」，而不是一直转圈）',
+          ),
+          value: _controlled.allowRemoteCamera,
+          onChanged: (bool value) =>
+              setState(() => _controlled = _controlled.copyWith(allowRemoteCamera: value)),
+        ),
+        SwitchListTile(
           key: const Key('settingsTlsSwitch'),
           contentPadding: EdgeInsets.zero,
           title: const Text('会话通道使用 TLS'),

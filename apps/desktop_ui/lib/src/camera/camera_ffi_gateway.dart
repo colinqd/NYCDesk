@@ -1,0 +1,231 @@
+// 真实会话上的摄像头网关（FFI v1.20）。
+//
+// 为什么需要它：CameraGateway 这个抽象早就在，但生产路径从来没给它传过值
+// （session_shell_page 一直拿到 UnavailableCameraGateway），所以"主控端能看对端摄像头"
+// 只存在于文档里 —— 界面上连按钮都不会出现。这里补的是**最后一段接线**：
+//
+//   Dart 按钮 → nycdesk_camera_start（入队）→ 会话线程发 session.camera_start
+//   → 被控端 camera_session 判定（allowed? 有设备?）→ 回 session.camera_state
+//   → 这里把 streaming / denied / error 翻译成 CameraState → 界面文案
+//
+// 三条不能丢的语义（都在 camera_window.dart 的契约里）：
+//   1. `available == false` 时界面不显示开关，而不是给一个永远失败的按钮；
+//   2. `denied` 与 `failed` 分开：前者是对面拒绝，重试同一请求不会变对；
+//   3. 关窗即 `camera_stop` —— 窗口关了摄像头还开着，等于用户以为自己已经关了。
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../../native/desktop_native.dart';
+import '../../native/ffi.dart' show nycdeskCameraStateDenied, nycdeskCameraStateStarting,
+    nycdeskCameraStateError, nycdeskCameraStateOff, nycdeskCameraStateStreaming,
+    nycdeskErrBusy, nycdeskErrUnsupported, nycdeskOk;
+import '../../native/texture_registrar.dart';
+import 'camera_window.dart';
+
+/// 起流要等多久才判定"对面没回话"。
+///
+/// 为什么是 12 秒：被控端要先枚举设备、打开 Media Foundation 源，冷启动实测在 1~3 秒；
+/// 12 秒既容得下慢机器，也不会让用户对着一个转圈的窗口等到怀疑程序卡死。
+const Duration kCameraStartTimeout = Duration(seconds: 12);
+
+class FfiCameraGateway implements CameraGateway, CameraTextureSource {
+  FfiCameraGateway({
+    required this.channel,
+    this.registrar = const MethodChannelNativeTextureRegistrar(),
+    this.startTimeout = kCameraStartTimeout,
+    this.width = 640,
+    this.height = 480,
+    this.fps = 15,
+    this.kbps = 800,
+  });
+
+  final CameraChannel channel;
+  final NativeTextureRegistrar registrar;
+  final Duration startTimeout;
+  final int width;
+  final int height;
+  final int fps;
+  final int kbps;
+
+  final ValueNotifier<int?> _texture = ValueNotifier<int?>(null);
+  StreamSubscription<CameraStateEvent>? _stateSubscription;
+  StreamSubscription<DesktopFrame>? _frameSubscription;
+  Completer<void>? _pendingStart;
+  int? _engineTextureId;
+  bool _disposed = false;
+
+  @override
+  bool get available => channel.cameraSupported;
+
+  @override
+  ValueListenable<int?> get textureId => _texture;
+
+  /// 起流并等到对端确认 streaming。
+  ///
+  /// 只有三种结局：正常返回（已出画面）、抛 [CameraDeniedException]（对面没授权）、
+  /// 抛其它异常（本机/链路失败）。**不在这里重试**：重试属于用户按第二次按钮，
+  /// 不属于网关 —— 自动重试会把"对面拒绝"变成"一直在转圈"。
+  @override
+  Future<void> start() async {
+    if (!available) {
+      throw UnsupportedError('本机 DLL 没有摄像头通道（需要 FFI v1.20）');
+    }
+    if (!channel.cameraAvailable) {
+      throw StateError('会话还没建立，起不了摄像头');
+    }
+    _listen();
+    final Completer<void> pending = Completer<void>();
+    _pendingStart = pending;
+    final int rc = channel.cameraStart(
+      // 空 = 让被控端选第一台设备：主控端不知道对方有几台摄像头，猜一台更坏。
+      cameraId: '',
+      width: width,
+      height: height,
+      fps: fps,
+      kbps: kbps,
+    );
+    if (rc != nycdeskOk) {
+      _pendingStart = null;
+      throw StateError(_errorText(rc));
+    }
+    await pending.future.timeout(
+      startTimeout,
+      onTimeout: () {
+        // 超时不是 denied：对面可能压根没收到这条请求。用户可以再点一次。
+        _pendingStart = null;
+        throw TimeoutException('对端没有在 ${startTimeout.inSeconds} 秒内回报摄像头状态',
+            startTimeout);
+      },
+    );
+  }
+
+  @override
+  Future<void> stop() async {
+    _pendingStart = null;
+    try {
+      channel.cameraStop();
+    } finally {
+      await _releaseTexture();
+    }
+  }
+
+  void _listen() {
+    _stateSubscription ??= channel.cameraStateEvents.listen(_onState);
+    _frameSubscription ??= channel.cameraFrameEvents.listen(_onFrame);
+  }
+
+  void _onState(CameraStateEvent event) {
+    switch (event.state) {
+      case nycdeskCameraStateStreaming:
+        unawaited(_ensureTexture(event.width, event.height));
+        _finish(null);
+        break;
+      case nycdeskCameraStateDenied:
+        _finish(CameraDeniedException(
+          event.message.isEmpty ? '对方未允许打开摄像头' : '对方未允许打开摄像头（${event.message}）',
+        ));
+        break;
+      case nycdeskCameraStateError:
+        _finish(StateError(
+          event.message.isEmpty ? '对端摄像头打不开' : '对端摄像头打不开：${event.message}',
+        ));
+        break;
+      case nycdeskCameraStateOff:
+        // 开始之前就 off：被控端已经把我们这条请求收敛掉了，别让界面一直转圈。
+        _finish(StateError('对端已停止摄像头'));
+        break;
+      case nycdeskCameraStateStarting:
+      default:
+        break;
+    }
+  }
+
+  /// 起流等待只结算一次：先到的那条状态说了算。
+  void _finish(Object? error) {
+    final Completer<void>? pending = _pendingStart;
+    if (pending == null || pending.isCompleted) {
+      return;
+    }
+    _pendingStart = null;
+    if (error == null) {
+      pending.complete();
+    } else {
+      pending.completeError(error);
+    }
+  }
+
+  void _onFrame(DesktopFrame frame) {
+    final int? engineId = _engineTextureId;
+    if (engineId == null) {
+      // 纹理还没注册好：丢掉这一帧比 markFrame 一个不存在的 id 好。
+      return;
+    }
+    unawaited(registrar.markFrame(engineId));
+  }
+
+  Future<void> _ensureTexture(int width, int height) async {
+    if (_engineTextureId != null || _disposed) {
+      return;
+    }
+    _listen();
+    final int token = channel.createCameraTexture(
+      width: width > 0 ? width : this.width,
+      height: height > 0 ? height : this.height,
+    );
+    if (token <= 0) {
+      // 建不出纹理不是致命错：状态是 streaming，界面会显示"画面由对端推送"占位。
+      debugPrint('[nycdesk] 摄像头纹理创建失败 rc=$token');
+      return;
+    }
+    final int sharedHandle = channel.cameraTextureSharedHandle;
+    if (sharedHandle == 0) {
+      // 平台没有共享纹理（Linux 主控）：没有画面通道，运行日志说清楚而不是静默黑块。
+      debugPrint('[nycdesk] 摄像头纹理没有共享句柄：本平台暂无画面通道');
+      channel.releaseCameraTexture();
+      return;
+    }
+    final int? engineId = await registrar.register(
+      token: token,
+      sharedHandle: sharedHandle,
+      width: width > 0 ? width : this.width,
+      height: height > 0 ? height : this.height,
+    );
+    if (engineId == null || engineId <= 0 || _disposed) {
+      channel.releaseCameraTexture();
+      return;
+    }
+    _engineTextureId = engineId;
+    _texture.value = engineId;
+  }
+
+  Future<void> _releaseTexture() async {
+    final int? engineId = _engineTextureId;
+    _engineTextureId = null;
+    _texture.value = null;
+    if (engineId != null) {
+      await registrar.unregister(engineId);
+    }
+    channel.releaseCameraTexture();
+  }
+
+  String _errorText(int rc) {
+    if (rc == nycdeskErrUnsupported) {
+      return '摄像头通道未接入（需要常驻会话 + FFI v1.20）';
+    }
+    if (rc == nycdeskErrBusy) {
+      return '摄像头请求队列忙，请稍后再试';
+    }
+    return '摄像头请求没有发出去（错误码 $rc）';
+  }
+
+  void dispose() {
+    _disposed = true;
+    _stateSubscription?.cancel();
+    _frameSubscription?.cancel();
+    _stateSubscription = null;
+    _frameSubscription = null;
+    _texture.dispose();
+  }
+}

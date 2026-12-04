@@ -240,8 +240,11 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
   std::uint64_t camera_start_sent_ms = 0;
   bool camera_first_saved = false;
   bool camera_streaming = false;
+  // CLI 验收口径：收满 N 帧摄像头帧就收工（0 = 不限）。放进主循环判据而不是只 break
+  // 内层排空循环 —— 后者只退出"这一拍把积压帧取完"，主循环还会再等下一拍，永远不结束。
+  bool camera_finished = false;
   protocol::CameraState camera_last_state{};
-  if (config.request_camera) {
+  if (config.request_camera || config.camera_control != nullptr) {
     media::VideoDecoder* raw_camera_decoder = nullptr;
     const Status camera_decoder_status =
         media::CreateVideoDecoder(decoder_config, &raw_camera_decoder);
@@ -827,7 +830,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
     std::fflush(stdout);
   }
 
-  while ((!has_frame_target || frames_done < config.frames) &&
+  while (!camera_finished && (!has_frame_target || frames_done < config.frames) &&
          (!config.viewport.enabled || !vp_finished)) {
     const std::uint64_t now_ms = NowMs(clock);
     {
@@ -1038,7 +1041,54 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         }
       }
     }
-    // 运行时输入注入：会话存活期间把 UI 线程入队的输入以裸 JSON session.input 发给 host。
+    if (config.camera_control != nullptr) {
+    // 摄像头由 UI 按钮驱动：这里只把请求送出去。发不出去（通道忙）就挂回去，
+    // 下一拍重发最新值 —— 与切屏同一条纪律，不在这里死等。
+    CameraRequest camera_request;
+    if (config.camera_control->TakePending(&camera_request)) {
+      Status camera_sent = Status::Ok;
+      if (camera_request.start) {
+        if (camera_decoder_owner.decoder == nullptr) {
+          // 建不起来也要回一条状态，否则界面停在「正在启动」等超时。
+          media::VideoDecoder* raw_camera_decoder = nullptr;
+          const Status created_camera_decoder =
+              media::CreateVideoDecoder(decoder_config, &raw_camera_decoder);
+          if (!IsOk(created_camera_decoder) || raw_camera_decoder == nullptr) {
+            std::printf("camera_decoder ok=0 reason=%s\n", StatusName(created_camera_decoder));
+            std::fflush(stdout);
+          } else {
+            camera_decoder_owner.decoder = raw_camera_decoder;
+          }
+        }
+        protocol::CameraStart request{};
+        request.camera_id = camera_request.camera_id;
+        request.width = camera_request.width;
+        request.height = camera_request.height;
+        request.fps = camera_request.fps;
+        request.kbps = camera_request.kbps;
+        camera_sent = session.SendCameraStart(request);
+        if (IsOk(camera_sent)) {
+          camera_start_sent_ms = NowMs(clock);
+          std::printf("camera_start_sent camera_id=%s width=%u height=%u fps=%u kbps=%u\n",
+                      request.camera_id.c_str(), static_cast<unsigned>(request.width),
+                      static_cast<unsigned>(request.height), static_cast<unsigned>(request.fps),
+                      static_cast<unsigned>(request.kbps));
+          std::fflush(stdout);
+        }
+      } else {
+        protocol::CameraStop stop{};
+        camera_sent = session.SendCameraStop(stop);
+        if (IsOk(camera_sent)) {
+          std::printf("camera_stop_sent\n");
+          std::fflush(stdout);
+        }
+      }
+      if (!IsOk(camera_sent)) {
+        config.camera_control->MarkPending();
+      }
+    }
+  }
+  // 运行时输入注入：会话存活期间把 UI 线程入队的输入以裸 JSON session.input 发给 host。
     // 未挂载 injector（CLI / 一次性会话）时整段空跑，既有行为完全不变。
     if (config.injector != nullptr) {
       bool drained = true;
@@ -1123,6 +1173,7 @@ Status RunVideoClient(const ClientConfig& config, transport::Channel& channel, C
         camera_bytes += annexb.size;
         drain_camera_decoded();
         if (config.camera_frames > 0 && camera_frames_done >= config.camera_frames) {
+          camera_finished = true;
           break;
         }
         continue;
@@ -1496,7 +1547,8 @@ Status RunClient(const ClientConfig& config) {
   }
 
   // P1-5 会话端到端：收帧模式与 Input 回声模式互斥（--frames / --receive-sec 明确要求视频接收）。
-  if (config.frames > 0 || config.receive_sec > 0) {
+  if (config.frames > 0 || config.receive_sec > 0 ||
+      (config.request_camera && config.camera_frames > 0)) {
     return RunVideoClient(config, *channel, clock);
   }
 

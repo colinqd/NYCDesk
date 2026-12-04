@@ -1,0 +1,112 @@
+// FfiCameraGateway：把「对端回了什么」翻译成界面能用的三种结局。
+//
+// 每个用例都在守一条会让人做错决定的行为：
+//   * 按下按钮真的发出了 camera_start（否则界面是装饰品）；
+//   * denied 是**单独**一种结局，而且只发一次请求（自动重试会把"对面拒绝"变成"一直转圈"）；
+//   * 关窗真的发出 camera_stop 并释放纹理（否则用户以为关了，其实还开着）。
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/native/ffi.dart';
+import 'package:nycdesk_desktop_ui/src/camera/camera_ffi_gateway.dart';
+import 'package:nycdesk_desktop_ui/src/camera/camera_window.dart';
+
+import 'support/camera_fakes.dart';
+
+void main() {
+  late FakeCameraChannel channel;
+  late RecordingTextureRegistrar registrar;
+  late FfiCameraGateway gateway;
+
+  setUp(() {
+    channel = FakeCameraChannel();
+    registrar = RecordingTextureRegistrar();
+    gateway = FfiCameraGateway(
+      channel: channel,
+      registrar: registrar,
+      startTimeout: const Duration(seconds: 2),
+    );
+  });
+
+  tearDown(() async {
+    gateway.dispose();
+    await channel.close();
+  });
+
+  test('没有摄像头导出时 available=false：界面据此不显示入口', () {
+    final FakeCameraChannel bare = FakeCameraChannel(supported: false);
+    final FfiCameraGateway local = FfiCameraGateway(channel: bare, registrar: registrar);
+    expect(local.available, isFalse);
+    local.dispose();
+  });
+
+  test('start 发出 camera_start；对端回 streaming 后纹理注册成功', () async {
+    final Future<void> started = gateway.start();
+    expect(channel.starts, 1);
+    expect(channel.lastCameraId, isEmpty, reason: '空 id = 让被控端选第一台，不猜');
+
+    channel.emitState(nycdeskCameraStateStreaming, width: 640, height: 480, fps: 15);
+    await started;
+    await Future<void>.delayed(Duration.zero);
+
+    expect(channel.texturesCreated, 1);
+    expect(registrar.registrations, 1);
+    expect(gateway.textureId.value, registrar.engineId);
+
+    channel.emitFrame();
+    await Future<void>.delayed(Duration.zero);
+    expect(registrar.markFrames, 1, reason: '有帧就要让引擎重绘，否则纹理停在第一帧');
+  });
+
+  test('denied 抛出 CameraDeniedException，且不会自动重试', () async {
+    final Future<void> started = gateway.start();
+    channel.emitState(nycdeskCameraStateDenied, message: 'start with --allow-camera');
+
+    await expectLater(started, throwsA(isA<CameraDeniedException>()));
+    expect(channel.starts, 1, reason: '对面拒绝再点也还是拒绝：网关不许自己重试');
+    expect(gateway.textureId.value, isNull, reason: '被拒绝时不该建一块空纹理');
+  });
+
+  test('error 与 denied 分开：前者是一般失败，界面可以再试一次', () async {
+    final Future<void> started = gateway.start();
+    channel.emitState(nycdeskCameraStateError, message: 'camera enumeration failed');
+
+    await expectLater(started, throwsA(isA<StateError>()));
+    expect(channel.starts, 1);
+  });
+
+  test('对端一直不回话：超时，而不是永远转圈', () async {
+    final FfiCameraGateway tight = FfiCameraGateway(
+      channel: channel,
+      registrar: registrar,
+      startTimeout: const Duration(milliseconds: 30),
+    );
+    await expectLater(tight.start(), throwsA(isA<Object>()));
+    tight.dispose();
+  });
+
+  test('stop 发出 camera_stop 并注销/释放纹理', () async {
+    final Future<void> started = gateway.start();
+    channel.emitState(nycdeskCameraStateStreaming);
+    await started;
+    await Future<void>.delayed(Duration.zero);
+    expect(registrar.registrations, 1);
+
+    await gateway.stop();
+    expect(channel.stops, 1, reason: '关窗就是 camera_stop');
+    expect(registrar.unregistrations, 1);
+    expect(channel.texturesReleased, 1);
+    expect(gateway.textureId.value, isNull);
+  });
+
+  test('起流命令没发出去时立刻报错，不会挂在等状态上', () async {
+    channel.startResult = nycdeskErrUnsupported;
+    await expectLater(gateway.start(), throwsA(isA<StateError>()));
+    expect(channel.starts, 1);
+  });
+
+  test('会话未建立时拒绝起流，而不是发一条没人收的请求', () async {
+    channel.available = false;
+    await expectLater(gateway.start(), throwsA(isA<StateError>()));
+    expect(channel.starts, 0);
+  });
+}

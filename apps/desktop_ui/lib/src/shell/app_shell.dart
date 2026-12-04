@@ -11,6 +11,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../camera/camera_window.dart';
 import '../connect/server_book.dart';
 import '../controlled/autostart.dart';
 import '../session/control_panel.dart';
@@ -74,6 +75,7 @@ class AppShell extends StatefulWidget {
     this.initialTab = ShellTab.control,
     this.tabRequest,
     this.fileTransfer,
+    this.camera,
   });
 
   /// 托盘菜单「设置」用它把壳切到设置页；null = 没人从外部切页（测试）。
@@ -84,6 +86,10 @@ class AppShell extends StatefulWidget {
 
   /// 文件互传通道；null = 原生库没有 transfer 导出（或测试没注入），会话页禁用入口。
   final FileTransferGateway? fileTransfer;
+
+  /// 摄像头通道；null = 原生库没有 v1.20 的 camera 导出（或测试没注入），
+  /// 会话页不显示入口 —— 这正是 NYCD-140 之前的状态。
+  final CameraGateway? camera;
 
   final EndpointStore? endpointStore;
 
@@ -304,6 +310,7 @@ class _AppShellState extends State<AppShell> {
     final Widget controlPage = PairingPage(
       gateway: widget.gateway,
       fileTransfer: widget.fileTransfer,
+      camera: widget.camera,
       controller: _pairing,
       embedded: true,
       endpointStore: widget.endpointStore,
