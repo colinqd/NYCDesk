@@ -243,6 +243,20 @@ Status X11CaptureBackend::Init(const media::CaptureRequest& request) {
   state.visual = DefaultVisual(state.display, state.screen);
   state.depth = DefaultDepth(state.display, state.screen);
 
+  // WSLg / Wayland 会话里的 :0 是 **rootless Xwayland**：每个窗口是各自的 Wayland surface，
+  // 根窗口里没有画面。此时 `XShmGetImage(root)` 会「成功」地交回一张全零图（`XGetImage` 则
+  // 直接 BadMatch），上层拿到的是一张全黑帧而不是一个错误 —— 2026-12-04 在 WSL2 + WSLg
+  // 1.0.79 上实测（`reports/NYCD-130.md` §3）。这一行只说事实、不改行为：没有它，用户
+  // 能看到的只有「连上了但画面不动」，而日志里 `capture_degraded` 还是 0。
+  int wayland_opcode = 0;
+  int wayland_event = 0;
+  int wayland_error = 0;
+  if (XQueryExtension(state.display, "XWAYLAND", &wayland_opcode, &wayland_event, &wayland_error) != 0) {
+    std::fprintf(stderr,
+                 "x11_capture: 检出 XWAYLAND 扩展（rootless Xwayland）：根窗口不含窗口内容，"
+                 "抓帧会得到全黑画面。改用 Xvfb 显示或真实 X 桌面，见 docs/linux-host.md §9\n");
+  }
+
   // 屏表另开一次连接（display_enum.cpp 内部持有），不复用 state.display：
   // 屏表只有一份实现，且屏可能在 Init 之后就变了 —— 让枚举走同一条路径比省一次 connect 重要。
   const std::vector<MonitorGeometry> monitors = EnumerateMonitors();
