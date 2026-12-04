@@ -133,6 +133,9 @@ if (FAILED(copied)) { return StatusFromHr(copied); }
   （`MiniDumpNormal | WithThreadInfo | WithUnloadedModules`：够回答「哪个模块 + 偏移 + 调用链」，
   不写几百 MB —— 真机 C: 盘只剩几十 GB）。
 - **绝不吞崩溃**：UEF 返回 `EXCEPTION_CONTINUE_SEARCH`，进程照原样按 `0xC0000005` 死。
+- **快照必须就是致死的那一个**：first-chance 看见的异常有可能被别人的 SEH 接住（本仓库没有
+  `__try/__except`，但驱动内部有）。UEF 里先比对 `ExceptionCode` / `ExceptionAddress`，
+  对不上就整份作废、只报当前这一条 —— 把下一个人引到一个已经活下来的异常上，比少打一行更糟。
 - **没有开关**：可执行文件的固定行为。宿主崩了而日志里没有 `_crash` 行，本身就等于
   「这次没走到取证」。
 - 地址不在任何映像里时 `module=unknown offset=<地址本身>`，与事件日志同一口径。
@@ -243,8 +246,8 @@ device 1080x1072）。宿主默认不授权注入（日志 `input_authorization=
 | 门禁自测 | **44/44 DETECTED** | `python tools/ci/runall.py --selftest` |
 | 协议生成物 | 一致（schema_rev=22，messages=49，errors=31） | `python protocol/codegen/gen.py --check` |
 
-dup 三数（本轮工作区实测）：**dup 15165 / 总 1053297 = 1.44%**（阈值 3%），
-**cap 15799 / headroom 634**，`input_digest c25e6103ae2d`（基线 d34b4127f490 → 变了，
+dup 三数（本轮工作区实测）：**dup 15165 / 总 1053374 = 1.44%**（阈值 3%），
+**cap 15801 / headroom 636**，`input_digest abeb7c48fd1e`（基线 d34b4127f490 → 变了，
 门禁判 `ratchet[stale]`，不报警）。未改 `dup_baseline.json`、未改 `rules.lock.json`。
 门禁跑过之后 `reports/stage-b-metrics.md` 被它按本轮数字重写，一并进提交（那是门禁的输出，
 不是手改）。
