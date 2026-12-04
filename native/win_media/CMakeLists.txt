@@ -199,6 +199,9 @@ add_library(nycdesk_win_media STATIC
   host_instance_win.cpp
   # 生命周期归属：桌面壳退出后宿主自己收工（等父进程句柄，判定在 native/host/main.cpp）。
   parent_watch_win.cpp
+  # 顶层异常取证（NYCD-136）：进程死前打出「故障地址 + 模块 + 每一帧落点」并写 minidump。
+  # 只有一个 OS API 实现的文件，判定与文案都在这里、不散到会话层。
+  crash_handler_win.cpp
   capture_wgc.cpp
   capture_dxgi.cpp
   # 源还在 GPU 上时的裁剪+缩放（ID3D11VideoProcessor）：读回目标尺寸而不是整屏，
@@ -259,6 +262,9 @@ target_link_libraries(nycdesk_win_media
     # imm32：ImmIsIME —— 前台挂着输入法时，注入的扫描码先进 IME 组合缓冲、此刻不出
     # WM_CHAR；判断「这条键产不产字符」必须把这个事实算进去（见 input_win.cpp）。
     d3d11 dxgi windowsapp user32 gdi32 shcore ole32 ws2_32 imm32
+    # dbghelp：MiniDumpWriteDump 是系统自带 DLL，随系统走（不需要分发）。只被
+    # crash_handler_win.cpp 用到，PUBLIC 是为了宿主壳拿同一份定义、不必各写一遍。
+    dbghelp
     # wtsapi32：会话锁状态观察（WTSRegisterSessionNotification / WTSQuerySessionInformation）。
     # 只有系统能回答「此刻这台机器的会话是不是锁着」——事件日志、LockApp 是否在跑都不算
     # （LockApp 可以常驻），所以这条依赖不能换成 user32 里的近似。
@@ -674,6 +680,24 @@ add_executable(wheel_axis_test tests/wheel_axis_test.cpp)
 target_include_directories(wheel_axis_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(wheel_axis_test PRIVATE ${NYCDESK_MSVC_FLAGS})
 add_test(NAME wheel_axis COMMAND wheel_axis_test)
+
+# 顶层异常取证（NYCD-136）：必须真的崩一次才能证明「崩了会自己说话」。
+# 与 wheel_axis 放在一起的理由相同：它验的是**只有跑起来才成立**的一类契约
+# （崩溃行 + 原始退出码 + 转储），进程内怎么写都证明不了。
+add_executable(crash_handler_test tests/crash_handler_test.cpp)
+target_include_directories(crash_handler_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_ROOT}/tests/support)
+target_compile_options(crash_handler_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(crash_handler_test PRIVATE nycdesk_win_media)
+add_test(NAME crash_handler COMMAND crash_handler_test)
+
+# GPU 缩放快路的**所有权**契约（NYCD-136，就是这次真机崩溃的根因）：
+# 只碰 D3D11，不需要 WGC/桌面，所以锁屏/无人值守的机器上也能跑 —— 现场那种
+# 「拖一分钟才炸」的两帧窗口，靠真机碰运气抓不住。
+add_executable(d3d_scale_test tests/d3d_scale_test.cpp)
+target_include_directories(d3d_scale_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NYCDESK_ROOT}/tests/support)
+target_compile_options(d3d_scale_test PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(d3d_scale_test PRIVATE nycdesk_win_media d3d11)
+add_test(NAME d3d_scale COMMAND d3d_scale_test)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制（host + client 合一，`--both` 同进程自连）

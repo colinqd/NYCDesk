@@ -74,6 +74,9 @@
 // 会话控制（锁屏 + 隐私遮罩）只有 Windows 实现。非 Windows 宿主不注入后端，
 // 收到请求一律回 CAPABILITY_UNSUPPORTED —— 如实说不支持，不假装做了。
 #include "session_control_win.hpp"
+// 顶层异常取证（NYCD-136）：真机上崩一次只留下事件日志的一行「模块 unknown / 偏移 0x2」，
+// 没有调用方、没有符号，归因无从上手。Windows 侧在进程内把「死在哪」写下来。
+#include "crash_handler.hpp"
 #endif
 
 namespace {
@@ -411,6 +414,15 @@ class LinkStateReporter final : public nycdesk::signaling::Observer {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+  // 第一件事就装，参数解析期崩了也要有归因。没有开关：宿主一旦崩了，日志里没有
+  // `host_crash` 那一行本身就是「这次没走到取证」的证据，而不是「取证被关掉了」。
+  {
+    const std::string app_data = nycdesk::platform::DefaultAppDataDirectory();
+    const std::string crash_dir = app_data.empty() ? std::string() : app_data + "/crashes";
+    nycdesk::platform::InstallCrashHandler("nycdesk_host", crash_dir.c_str());
+  }
+#endif
   nycdesk::session::HostConfig config;
   char signaling_host[64] = {0};
   std::uint16_t signaling_port = 0;

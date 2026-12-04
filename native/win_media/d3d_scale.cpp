@@ -242,7 +242,13 @@ Status D3dFrameDownscaler::Scale(ID3D11Device* device, ID3D11DeviceContext* cont
     }
     return rebuilt;
   }
-  *out = output_.Get();
+  // 交出去就算数：CopyTo 会 AddRef，调用方拿到的是自己持有的引用（见头注释的现场说明）。
+  // 这一行以前是 `*out = output_.Get()` —— 借出而不计数，调用方的 ComPtr 每帧替我们
+  // Release 一次，第三帧前后把输出纹理与输出视图一起销毁。
+  const HRESULT copied = output_.CopyTo(out);
+  if (FAILED(copied)) {
+    return StatusFromHr(copied);
+  }
   return Status::Ok;
 }
 
