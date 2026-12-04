@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.roundToInt
 
 /**
  * 画面几何（letterbox + 本地缩放）的单测。
@@ -560,4 +561,142 @@ class RemoteViewportTest {
         assertEquals(RemoteViewport.MAX_SCALE, vp.scaleForActualSize(1080.0, 2400.0)!!, 1e-9)
     }
 
+    // ---------- 等比缩放（NYCD-137：用户真机「缩放不是同比例进行」） ----------
+
+    /**
+     * 判据：远端 1920×1080、视口 1080×2400（手机竖屏），任意倍数 z 下渲染出来的内容
+     * 宽高比必须等于**远端**宽高比（1e-3），且两轴放大倍数相同（= z）。
+     *
+     * 为什么要连「渲染矩形」一起断言：SurfaceView 是按 [LetterboxFit] 取整后的宽高摆的
+     * （`MainActivity.applyVideoGeometry`），纯数学等比而上屏矩形不等比，用户看到的仍然是变形。
+     *
+     * 为什么两轴倍数也要单独断言：宽高比相等也可能来自「两轴都乘了错的同一个数」，
+     * 那在 1x 上就红，但单看比例看不出是哪一步错的。
+     */
+    @Test
+    fun fit_keepsRemoteAspectAtEveryZoomLevel() {
+        val remoteAspect = 1920.0 / 1080.0
+        val base = LetterboxFit.contain(BOX_WIDTH, BOX_HEIGHT, remoteAspect)
+        for (z in listOf(1.0, 1.5, 2.0, 3.0)) {
+            val vp = RemoteViewport()
+            vp.setRemoteSize(1920, 1080)
+            if (z != 1.0) {
+                assertTrue("倍数 $z 捏合没有落地", vp.applyPinch(BOX_WIDTH, BOX_HEIGHT, 540.0, 1200.0, z))
+            }
+            val fit = vp.fit(BOX_WIDTH, BOX_HEIGHT)
+            assertEquals("倍数 $z：内容宽高比", remoteAspect, fit.contentWidth / fit.contentHeight, ASPECT_TOL)
+            // 上屏矩形是取整后的那个（`MainActivity.applyVideoGeometry` 交给 SurfaceView 的宽高）。
+            // 取整只允许带来**半个像素**的误差：1x 时高 607.5 → 608，宽高比因此差 8.2e-4，
+            // 那是像素栅格的事实，不是缩放口径的问题（真机上 1x 的 0.08% 变形肉眼不可见）。
+            val w = fit.contentWidth.roundToInt()
+            val h = fit.contentHeight.roundToInt()
+            assertTrue("倍数 $z：宽度取整误差超过半个像素", kotlin.math.abs(w - fit.contentWidth) <= 0.5)
+            assertTrue("倍数 $z：高度取整误差超过半个像素", kotlin.math.abs(h - fit.contentHeight) <= 0.5)
+            assertEquals("倍数 $z：横向放大倍数", z, fit.contentWidth / base.contentWidth, 1e-6)
+            assertEquals("倍数 $z：纵向放大倍数", z, fit.contentHeight / base.contentHeight, 1e-6)
+            // 居中：溢出时两侧对称（多出的部分被 stage 裁掉），没溢出时上下/左右留等宽黑边。
+            assertEquals(
+                "倍数 $z：横向居中",
+                0.0, fit.offsetX - (BOX_WIDTH - fit.contentWidth) / 2.0, 1e-6,
+            )
+            assertEquals(
+                "倍数 $z：纵向居中",
+                0.0, fit.offsetY - (BOX_HEIGHT - fit.contentHeight) / 2.0, 1e-6,
+            )
+        }
+    }
+
+    /**
+     * 裁剪帧同样要等比：帧覆盖桌面左半 + 全高（schema_rev 22 放大后平移的常见形态）。
+     *
+     * 帧矩形 = 桌面矩形 × 裁剪窗口，所以它的宽高比是「桌面比例 × 0.5」，既不是桌面比例、
+     * 也不是帧自己的像素比例。拿帧的像素尺寸去乘某一轴，正好在这一支上把画面压扁。
+     */
+    @Test
+    fun fit_keepsTheCropWindowProportionsAtEveryZoomLevel() {
+        val remoteAspect = 1920.0 / 1080.0
+        for (z in listOf(1.0, 2.0)) {
+            val vp = RemoteViewport()
+            vp.setRemoteSize(1920, 1080)
+            vp.setSource(SourceRect(0.0, 0.0, 0.5, 1.0))
+            if (z != 1.0) {
+                assertTrue("倍数 $z 捏合没有落地", vp.applyPinch(BOX_WIDTH, BOX_HEIGHT, 540.0, 1200.0, z))
+            }
+            val fit = vp.fit(BOX_WIDTH, BOX_HEIGHT)
+            assertEquals(
+                "倍数 $z：裁剪帧宽高比",
+                remoteAspect * 0.5, fit.contentWidth / fit.contentHeight, ASPECT_TOL,
+            )
+            assertEquals("倍数 $z：裁剪帧仍然是 w 的 0.5 倍", fit.contentHeight * remoteAspect * 0.5, fit.contentWidth, 1e-6)
+        }
+    }
+
+    /**
+     * 裁剪帧的形状：上屏矩形的宽高比必须等于**这一帧覆盖的那块桌面**的宽高比。
+     *
+     * 这是「缩放不把画面拉扁」的另一半：帧的像素尺寸只决定清晰度，矩形由「桌面比例 ×
+     * 裁剪窗口」给出，两者一致，被控端换裁剪窗口时画面才不会被重新拉伸一次。
+     */
+    @Test
+    fun fit_drawsTheCropFrameAtItsOwnAspect() {
+        val vp = RemoteViewport()
+        vp.setRemoteSize(1920, 1080)
+        assertTrue(vp.applyPinch(BOX_WIDTH, BOX_HEIGHT, 540.0, 1200.0, 2.0))
+        // 桌面正中的一半（960×1080）：竖屏 2x 上报可视区、被控端按它裁剪后回来的那一块。
+        vp.offerFrame(SourceRect.fromCrop(1920, 1080, 480, 0, 960, 1080), 1920, 1080)
+        assertTrue(vp.commitOfferedFrame())
+        val fit = vp.fit(BOX_WIDTH, BOX_HEIGHT)
+        assertEquals(
+            "裁剪帧矩形的宽高比必须等于裁剪窗口的",
+            960.0 / 1080.0, fit.contentWidth / fit.contentHeight, ASPECT_TOL,
+        )
+    }
+
+    /**
+     * 捏合时手指下那一点必须落在同一像素上 —— **两轴都要**（用户 2026-12-04 真机：
+     * 「缩放不是同比例进行」）。
+     *
+     * 竖屏（1080×2400）看 16:9 桌面：1x 时内容只有 1080×607.5，纵向在 3.95x 之前永远不溢出。
+     * 而「不溢出」只说明不需要**平移**，不说明缩放中心可以不要：用户在纵向任意位置捏合，
+     * 那一轴仍要以手指为中心。旧实现把不溢出的一轴直接钉在居中位（见 [clampOffsetX]），
+     * 于是横向跟手、纵向从手指下面滑走 —— 两轴以不同的中心缩放，摸起来就是「不同比例」。
+     */
+    @Test
+    fun pinch_keepsTheFingerPointFixedOnBothAxes() {
+        for (z in listOf(1.5, 2.0)) {
+            val vp = RemoteViewport()
+            vp.setRemoteSize(1920, 1080)
+            val focusX = 300.0
+            val focusY = 950.0
+            val before = vp.fit(BOX_WIDTH, BOX_HEIGHT)
+            val u = (focusX - before.offsetX) / before.contentWidth
+            val v = (focusY - before.offsetY) / before.contentHeight
+            assertTrue("倍数 $z 捏合没有落地", vp.applyPinch(BOX_WIDTH, BOX_HEIGHT, focusX, focusY, z))
+            val after = vp.fit(BOX_WIDTH, BOX_HEIGHT)
+            assertEquals("倍数 $z：焦点 x 漂移", focusX, after.offsetX + u * after.contentWidth, 1.0)
+            assertEquals("倍数 $z：焦点 y 漂移", focusY, after.offsetY + v * after.contentHeight, 1.0)
+        }
+        // 3x：内容高 1822.5 快贴满视口，再按焦点精确摆位就会让内容底部出界 211px。
+        // 这时只允许「整幅可见」带子 `[0, 视口 - 内容]` 里离焦点最近的位置 —— 贴着下边界，
+        // 焦点让位给「画面必须整幅看得见」，而不是反过来把画面裁掉一半。
+        val vp = RemoteViewport()
+        vp.setRemoteSize(1920, 1080)
+        assertTrue(vp.applyPinch(BOX_WIDTH, BOX_HEIGHT, 300.0, 950.0, 3.0))
+        val fit = vp.fit(BOX_WIDTH, BOX_HEIGHT)
+        assertTrue("内容必须整幅可见（上边 ${fit.offsetY}）", fit.offsetY >= -1e-6)
+        assertTrue(
+            "内容必须整幅可见（下边 ${fit.offsetY + fit.contentHeight}）",
+            fit.offsetY + fit.contentHeight <= BOX_HEIGHT + 1e-6,
+        )
+        assertEquals("贴着下边界（离焦点最近的可放位置）", BOX_HEIGHT - fit.contentHeight, fit.offsetY, 1e-6)
+    }
+
+    private companion object {
+        /** 用户真机口径：1080×2400 竖屏。 */
+        const val BOX_WIDTH = 1080.0
+        const val BOX_HEIGHT = 2400.0
+
+        /** 任务书容差：宽高比偏差不超过千分之一。 */
+        const val ASPECT_TOL = 1e-3
+    }
 }

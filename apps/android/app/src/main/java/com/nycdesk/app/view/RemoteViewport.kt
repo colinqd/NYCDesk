@@ -370,8 +370,12 @@ class RemoteViewport(
      *
      * 分两段，与 `coordinate_cases.json` 的 `spec.derive` 同口径：
      *
-     * * 内容**不大于**视口（没得拖）：直接取 `contain` 的居中位。任何偏离都会在画面边
-     *   露出背景色，看起来像缺了一块。1x 必须落在这一支 —— 夹具在 1x 上带 0 容差。
+     * * 内容**不大于**视口（没得拖）：偏移只在「整幅都可见」的带子 `[0, 视口 - 内容]` 里，
+     *   位置取**锚点基准位**（[anchorBaseX]）而不是居中位。为什么不能钉在居中位：钉住就等于
+     *   这一轴不认缩放锚点 —— 竖屏看 16:9 桌面时纵向在 3.95x 之前永远走这一支，于是横向
+     *   跟着手指、纵向从手指下面滑走（2026-12-04 真机「缩放不是同比例进行」）。
+     *   `scale = 1` 时 `anchorBaseX` 恰好等于居中位，三端一致性夹具（1x、0 容差）逐位不变。
+     *   拖动仍然推不动这一轴：偏移与 `pan` 无关，[applyPan] 消费到的是 0 增量。
      * * 内容**大于**视口（拖得动）：区间必须**盖住整个内容** —— `[居中 - slack, 居中 + slack]`
      *   正好把内容的两条边送到视口的两条边上，所以任何锚点放大后都能把任意一侧推到位。
      *   再把当前的锚点基准位并进区间：捏合刚落地时内容还停在锚点基准位上（例如在左侧
@@ -380,7 +384,7 @@ class RemoteViewport(
      */
     private fun clampOffsetX(boxWidth: Double, width: Double, base: LetterboxFit, pan: Double): Double {
         val centered = (boxWidth - width) / 2.0
-        if (width <= boxWidth) return centered
+        if (width <= boxWidth) return anchorBaseX(base, boxWidth).coerceIn(0.0, boxWidth - width)
         val slack = horizontalSlack(boxWidth, width)
         val anchor = anchorBaseX(base, boxWidth)
         val lo = minOf(anchor, centered - slack)
@@ -389,10 +393,10 @@ class RemoteViewport(
         return wanted.coerceIn(lo, hi)
     }
 
-    /** 纵向偏移的钳制，与 [clampOffsetX] 同构。 */
+    /** 纵向偏移的钳制，与 [clampOffsetX] 同构（含「放得下的一轴也认锚点」那一条）。 */
     private fun clampOffsetY(boxHeight: Double, height: Double, base: LetterboxFit, pan: Double): Double {
         val centered = (boxHeight - height) / 2.0
-        if (height <= boxHeight) return centered
+        if (height <= boxHeight) return anchorBaseY(base, boxHeight).coerceIn(0.0, boxHeight - height)
         val slack = verticalSlack(boxHeight, height)
         val anchor = anchorBaseY(base, boxHeight)
         val lo = minOf(anchor, centered - slack)
@@ -438,7 +442,9 @@ class RemoteViewport(
         anchorV = v
         // 锚点那一点在缩放前后落在同一像素：它的位置就是 anchorBaseX/Y。pan 的基准是
         // 居中位，所以这里把落点换算成「相对居中」的偏移一次性写进 pan。
-        // 这一步只搬一次：此后拖动只挪 pan，不会再去反解锚点。该轴没得拖时居中摆放。
+        // 这一步只搬一次：此后拖动只挪 pan，不会再去反解锚点。
+        // 该轴没得拖（内容比视口小）时 pan 保持 0 —— 摆位仍由 [clampOffsetX]/[clampOffsetY]
+        // 按锚点给出，否则这一轴就会钉在居中位、焦点在缩放前后从手指下面滑走。
         val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
         val width = base.contentWidth * scale
         val height = base.contentHeight * scale
