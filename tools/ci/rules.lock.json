@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "5e301268b40c2931",
-          "value": 15567,
-          "why": "NYCD-128 地板重算 + 发送端码率预算（新增 bitrate_budget 套件）合并后 dup 基线按实测刷新"
+          "digest": "27ec8c4eeb510018",
+          "value": 15583,
+          "why": "NYCD-129 视频走发送队列视频道 + 积压证据改在途毫秒（新增 message_sink）合并后 dup 基线按实测刷新"
         },
         "abs_headroom": {
-          "digest": "b967fb22d506bda1",
-          "value": 759,
-          "why": "NYCD-128 地板重算 + 发送端码率预算（新增 bitrate_budget 套件）合并后 dup 基线按实测刷新"
+          "digest": "f4466a4b51d21014",
+          "value": 673,
+          "why": "NYCD-129 视频走发送队列视频道 + 积压证据改在途毫秒（新增 message_sink）合并后 dup 基线按实测刷新"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,9 +18,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "19dd924fa9064e12",
-          "value": 14808,
-          "why": "NYCD-128 地板重算 + 发送端码率预算（新增 bitrate_budget 套件）合并后 dup 基线按实测刷新"
+          "digest": "a0082f39b13a6246",
+          "value": 14910,
+          "why": "NYCD-129 视频走发送队列视频道 + 积压证据改在途毫秒（新增 message_sink）合并后 dup 基线按实测刷新"
         },
         "files": {
           "digest": "677fe64a8ea7e98a",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d4997e4c4648e6df",
-          "value": "904fbcae95034b9a8e236e9c9809dce55f5d283977597b6aafc8054bd17fce9d",
-          "why": "NYCD-128 地板重算 + 发送端码率预算（新增 bitrate_budget 套件）合并后 dup 基线按实测刷新"
+          "digest": "6f5a4a6f3d97e9f3",
+          "value": "a9acc268973a0cdaeefc907e70a55580fa780620a530183596ae57536e60cb15",
+          "why": "NYCD-129 视频走发送队列视频道 + 积压证据改在途毫秒（新增 message_sink）合并后 dup 基线按实测刷新"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "a8a6509c0c40a971",
-          "value": 1037803,
-          "why": "NYCD-128 地板重算 + 发送端码率预算（新增 bitrate_budget 套件）合并后 dup 基线按实测刷新"
+          "digest": "442df7331a384b76",
+          "value": 1038868,
+          "why": "NYCD-129 视频走发送队列视频道 + 积压证据改在途毫秒（新增 message_sink）合并后 dup 基线按实测刷新"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
