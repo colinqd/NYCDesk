@@ -2067,7 +2067,7 @@ class MainActivity : Activity() {
                 }
                 layoutParams = LinearLayout.LayoutParams(0, dp(UiPalette.TOUCH_DP), 1f)
             }
-            if (spec.toggle) modifierButtons[spec] = btn as Button
+            if (spec.toggle) modifierButtons[spec] = btn
             row?.addView(btn)
         }
         refreshModifierButtons()
