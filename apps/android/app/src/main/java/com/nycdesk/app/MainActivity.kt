@@ -64,6 +64,7 @@ import com.nycdesk.app.input.TextDiffPlanner
 import com.nycdesk.app.input.WheelFeel
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.VideoDecoder
+import com.nycdesk.app.media.FirstFrameWatchdog
 import com.nycdesk.app.media.VideoFrameAssembler
 import com.nycdesk.app.media.VideoSize
 import com.nycdesk.app.net.ContentFileSource
@@ -122,6 +123,8 @@ import com.nycdesk.app.view.InputPadView
 import com.nycdesk.app.view.PARTIAL_HEADER
 import com.nycdesk.app.view.DockRect
 import com.nycdesk.app.view.RemoteViewport
+import com.nycdesk.app.view.RenderRect
+import com.nycdesk.app.view.VideoGeometry
 import com.nycdesk.app.view.SessionDock
 import com.nycdesk.app.view.SessionDockLayout
 import com.nycdesk.app.view.UiPalette
@@ -132,7 +135,6 @@ import com.nycdesk.app.view.ViewportReportGate
 import com.nycdesk.app.view.report
 import com.nycdesk.app.view.ToolbarAnchor
 import com.nycdesk.app.view.VideoDiagSnapshot
-import com.nycdesk.app.view.VideoGeometry
 import com.nycdesk.app.view.renderSummaryText
 import com.nycdesk.app.view.videoPlaceholderText
 import java.io.File
@@ -554,9 +556,14 @@ class MainActivity : Activity() {
     /// 不按帧刷的理由：帧率未知（远端可能 5fps 也可能 60fps），按帧刷会把 UI 线程拖进
     /// 无谓的布局；更要紧的是帧**不来**时按帧刷就永远不更新，而那正是最需要读数的时候。
     private val videoDiagHandler = Handler(Looper.getMainLooper())
+
+    /// 首帧兜底：解码器起来 1 秒还没有输出帧就主动要一颗 IDR（见 [FirstFrameWatchdog]）。
+    private val firstFrameWatchdog = FirstFrameWatchdog()
+
     private val videoDiagTick = object : Runnable {
         override fun run() {
             updateVideoPlaceholder()
+            watchFirstFrame()
             if (connected) videoDiagHandler.postDelayed(this, VIDEO_DIAG_TICK_MS)
         }
     }
@@ -4393,6 +4400,32 @@ class MainActivity : Activity() {
      *
      * 只在占位可见时写：首帧上屏后它已经 GONE，再改文本没有意义。
      */
+    /**
+     * 首帧兜底的一拍：解码器起来 1 秒还没有任何输出帧，就主动向被控端要一颗 IDR。
+     *
+     * 为什么是"按时间"而不是"按丢帧"：现场第二种形态是 `收帧 30 · 首帧=无` —— 帧在到，
+     * 但一个 IDR 也没有，闸门只能一直等；这时没有任何"丢了什么"可以当触发条件，只有时间。
+     * 日志同时把"等了多久、收到了几帧、解码器起没起来"写在一行里（`first_frame=none`），
+     * 下一条现场读数不必再靠推理。
+     */
+    private fun watchFirstFrame() {
+        if (!connected || firstFrameRendered) return
+        if (!firstFrameWatchdog.isArmed) return
+        val now = SystemClock.elapsedRealtime()
+        if (!firstFrameWatchdog.poll(now)) return
+        val waited = now - firstFrameWatchdog.waitingSinceMs
+        val sess = session
+        Log.w(
+            TAG,
+            "first_frame=none reason=no_output_in_1s waited_ms=$waited" +
+                " frames=${sess?.frameCount ?: 0} drop_timeout=${sess?.droppedTimeout ?: 0}" +
+                " drops_keyframe=${sess?.droppedKeyframes ?: 0}" +
+                " decoder=${decoderSlot.current() != null} size=${remoteVideoSize ?: "unreported"}" +
+                " request=keyframe_request",
+        )
+        sess?.requestKeyframe()
+    }
+
     private fun updateVideoPlaceholder() {
         if (videoPlaceholder.visibility != View.VISIBLE) return
         val sess = session
@@ -4422,6 +4455,9 @@ class MainActivity : Activity() {
     private fun startVideoDecoder() {
         val sess = session ?: return
         firstFrameRendered = false
+        // 每段会话都重新武装首帧兜底：第二次连接的解码器是干净的，等不到 IDR 就是黑屏
+        // （2026-12-05 第三次现场），而这条等待只能按时间判（见 [FirstFrameWatchdog]）。
+        firstFrameWatchdog.onDecoderStarted(SystemClock.elapsedRealtime())
         // 可视区的回答在这里落地：收到 ack 才知道被控端实际裁了哪一块、输出多大。
         sess.onViewportAck = { ack -> onViewportAck(ack) }
         // 新会话：新的被控端还不知道我们在看哪一块，去重登记必须从零开始
@@ -4476,6 +4512,13 @@ class MainActivity : Activity() {
                     onFirstFrame = {
                         runOnUiThread {
                             firstFrameRendered = true
+                            val waited = firstFrameWatchdog.waitingSinceMs
+                            firstFrameWatchdog.onFirstFrame()
+                            Log.i(
+                                TAG,
+                                "first_frame=ok waited_ms=" +
+                                    if (waited < 0) "-" else (SystemClock.elapsedRealtime() - waited).toString(),
+                            )
                             videoPlaceholder.visibility = View.GONE
                             // 首帧上屏后占位不再显示，节拍也就没有意义了。
                             videoDiagHandler.removeCallbacks(videoDiagTick)
@@ -4501,6 +4544,8 @@ class MainActivity : Activity() {
                 ).also { it.start() }
             }) {
                 Log.i(TAG, "video decoder created for new surface")
+                // 新解码器 = 一条新的首帧等待：换 Surface（切后台回来/转屏）与第二次连接都走这里。
+                firstFrameWatchdog.onDecoderStarted(SystemClock.elapsedRealtime())
                 // 会话中途换 Surface（切后台回来、转屏）时，新解码器必须先吃到一个 IDR 才出画面，
                 // 而宿主下一个 GOP 最长 2s。第一帧已经上过屏说明这不是首次建链，主动要一帧，
                 // 比让用户对着黑屏等下一个 GOP 更合理。
@@ -4594,10 +4639,51 @@ class MainActivity : Activity() {
             }
             return
         }
-        val width = fit.contentWidth.roundToInt()
-        val height = fit.contentHeight.roundToInt()
-        val left = fit.offsetX.roundToInt()
-        val top = fit.offsetY.roundToInt()
+        val computed = RenderRect(
+            left = fit.offsetX,
+            top = fit.offsetY,
+            width = fit.contentWidth,
+            height = fit.contentHeight,
+            letterboxed = false,
+        )
+        val applied = RenderRect(
+            left = computed.left.roundToInt().toDouble(),
+            top = computed.top.roundToInt().toDouble(),
+            width = computed.width.roundToInt().toDouble(),
+            height = computed.height.roundToInt().toDouble(),
+            letterboxed = false,
+        )
+        // 运行期自查（NYCD-152）：三次修法都在改"哪个字段算形状"，却没有人检查**真正设到
+        // SurfaceView 上的**矩形与这一帧的像素是不是同一件事 —— 于是"读数自洽、画面不全"
+        // 连活三轮。这里三个数一起比：算出来的、交出去的、帧的像素。不成立就落一行
+        // `video_geom_mismatch`，并按帧锁形之后的矩形上屏（不是静默接受错的）。
+        val frame = remoteVideoSize
+        val audit = VideoGeometry.audit(
+            computed = computed,
+            applied = applied,
+            frameWidth = frame?.width,
+            frameHeight = frame?.height,
+            viewportWidth = boxWidth.toDouble(),
+            viewportHeight = boxHeight.toDouble(),
+            scale = viewport.scale,
+            usedDesktopAspect = viewport.aspectRatio,
+            ackDesktopAspect = viewport.declaredAspect,
+            source = viewport.source,
+        )
+        lastGeomAudit = if (audit.ok) "ok" else audit.reason
+        var rect = computed
+        if (!audit.ok) {
+            logGeomMismatch(audit)
+            if (audit.reason == "aspect" || audit.reason == "override") {
+                rect = VideoGeometry.frameLocked(computed, frame?.width, frame?.height)
+            }
+        } else {
+            logGeomCropMismatch(audit)
+        }
+        val width = rect.width.roundToInt()
+        val height = rect.height.roundToInt()
+        val left = rect.left.roundToInt()
+        val top = rect.top.roundToInt()
         // 缩放后内容可能大于控件：负 margin + 父容器裁剪，等于把放大的画面「探出」可视区。
         if (current.width == width && current.height == height &&
             current.leftMargin == left && current.topMargin == top
@@ -4609,6 +4695,42 @@ class MainActivity : Activity() {
             leftMargin = left
             topMargin = top
         }
+    }
+
+    /// 上一行 `video_geom_mismatch` 的原文：只在变化时打，避免每帧刷屏（与 geometry= 同口径）。
+    private var lastGeomMismatch: String = ""
+
+    /// 最近一次自查的结论，进 `geometry=` 那一行（下一条现场读数不用再推理"护栏在不在"）。
+    private var lastGeomAudit: String = ""
+
+    /**
+     * 自查不通过：矩形的形状/位置/尺寸与事实对不上。
+     *
+     * 调试与验收只认这一行 —— 它同时带上计算值、上交值、帧像素与视口，四个数一起才判得清
+     * 是"算错了"还是"被谁覆盖了"（第三次复报的教训：分开看每一段都自洽）。
+     */
+    private fun logGeomMismatch(audit: VideoGeometry.GeomAudit) {
+        val text = "video_geom_mismatch reason=${audit.reason} ${audit.detail} ${audit.cageDetail}"
+        if (text == lastGeomMismatch) return
+        lastGeomMismatch = text
+        Log.w(TAG, text)
+    }
+
+    /**
+     * 帧的像素形状与 ack 描述的那块桌面不一致（不是矩形的错，是上游两条消息对不上）。
+     *
+     * 现场（2026-12-05 第三次）：`画面 796×1080` 而 `裁剪 … 906×1080`，两者宽高比差 13.8% ——
+     * 这行日志把"到底哪个数在撒谎"直接摆在宿主与解码器责任人面前。矩形已经按帧锁形
+     * 上屏（见的 [logGeomMismatch] 之外的 [VideoGeometry.frameRect]），所以这里只记不改。
+     */
+    private fun logGeomCropMismatch(audit: VideoGeometry.GeomAudit) {
+        if (!audit.cropMismatch) return
+        val text = "video_geom_mismatch reason=frame_vs_crop ${audit.cageDetail} " +
+            "frame=${remoteVideoSize?.width}x${remoteVideoSize?.height} " +
+            "ack=${lastAckDesktop?.first}x${lastAckDesktop?.second} see=${lastAckText}"
+        if (text == lastGeomMismatch) return
+        lastGeomMismatch = text
+        Log.w(TAG, text)
     }
 
     /**
@@ -5162,8 +5284,10 @@ class MainActivity : Activity() {
         // "裁剪生效了（Native）"与"被带宽降了（Bandwidth）"，否则两者都只表现为"有点糊"。
         // 末尾那段是**这一帧画成什么样**（渲染矩形 + 等比与否）：用户口述一句「绘 908×551 等比」
         // 就够定位「是不是被拉变形」，不必再猜是画面、落点还是面板的问题（NYCD-149）。
+        // 倍率两位小数：一位小数会把连续变化的 1.51/1.53/1.55 全写成 1.5x/1.5x/1.6x ——
+        // 「缩放像固定档位」这个抱怨有一半来自读数本身（2026-12-05 第三次现场）。
         geometryLabel.text = String.format(
-            Locale.US, "画面 %s · 缩放 %.1fx%s · %s%s", size, viewport.scale,
+            Locale.US, "画面 %s · 缩放 %.2fx%s · %s%s", size, viewport.scale,
             if (viewport.isPanned) " · 已偏移" else "", lastAckText,
             if (render.isEmpty()) "" else " · $render",
         )
@@ -5199,10 +5323,12 @@ class MainActivity : Activity() {
         val buffer = surfaceBuffer?.let { "${it.first}x${it.second}" } ?: "跟随视图"
         val text = String.format(
             Locale.US,
-            "%s|frame=%s|view=%dx%d|draw=%s|surface=%s|buf=%s|pan=%.0f,%.0f|rubber=%.0f,%.0f",
+            "%s|frame=%s|view=%dx%d|draw=%s|surface=%s|buf=%s|pan=%.0f,%.0f|rubber=%.0f,%.0f" +
+                "|desktop=%.4f|audit=%s",
             geometryLabel.text, frame, stage.width, stage.height, draw, surface, buffer,
             viewport.panOffsetX, viewport.panOffsetY,
             viewport.overscrollDisplayX, viewport.overscrollDisplayY,
+            viewport.aspectRatio, if (lastGeomAudit.isEmpty()) "-" else lastGeomAudit,
         )
         if (text != loggedGeometry) {
             loggedGeometry = text
@@ -5230,7 +5356,11 @@ class MainActivity : Activity() {
             frameHeight = remoteVideoSize?.height,
             ackDesktopWidth = ack?.first,
             ackDesktopHeight = ack?.second,
-            derivedDesktopWidth = viewport.remoteWidth,
+            // 对照值取**帧**反推的桌面宽度，不取 `remoteWidth`：后者现在就是 ack 的声明，
+            // 拿它跟 ack 比永远相等，这段诊断（现场 `ack桌面 908×932 ≠ 1216`）会变成哑的。
+            derivedDesktopWidth = remoteVideoSize?.let {
+                VideoGeometry.desktopWidth(it.width, viewport.source)
+            },
             sourceIsFull = viewport.source.isFull,
         )
     }

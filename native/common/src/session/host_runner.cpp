@@ -448,6 +448,11 @@ Status RunHost(const HostConfig& config) {
   // 而静止桌面上帧数永远少 —— 那正是对端被永久压掉的原因。
   std::uint64_t peer_recv_at_last_idr = 0;
   std::uint64_t idr_tx_frame = 0;
+  // 本会话是否已经在开头主动要过 IDR（NYCD-152）。`--serve` 每场都新建编码器，但"新编码器
+  // 的第一包是不是 IDR"从来没有被判据盯着：换一版编码器/驱动、或者编码器从上一场继承了
+  // 参考帧，首包就可能是 P 帧 —— 而对端每场都是**干净的解码器**，没有 IDR 只能等下一个 GOP，
+  // 按需 IDR 闸门又按"距上一颗多久"合并，第二次连接于是可以黑很久（现场 `收帧 30 · 首帧=无`）。
+  bool session_start_idr_done = false;
   // 帧节拍（微秒）：拥塞自适应会改它，所以不能是 const。
   std::uint64_t frame_interval_us =
       config.video_fps > 0 ? 1000000ull / static_cast<std::uint64_t>(config.video_fps) : 33333ull;
@@ -1629,6 +1634,19 @@ Status RunHost(const HostConfig& config) {
     next_frame_us += frame_interval_us;
     if (next_frame_us <= now_us) {
       next_frame_us = now_us + frame_interval_us;  // 不追帧：慢下来就按当前时刻重新起算
+    }
+
+    // 会话开头的第一拍：无条件要一颗 IDR（NYCD-152）。
+    //
+    // 为什么在这里而不是等对端来要：对端这时还不知道自己缺 IDR（它连解码器都刚起来，
+    // 帧还没到过），而等它丢掉几帧再要就是几百毫秒到几秒的黑屏。为什么 bypass 闸门：
+    // 这时 `last_on_demand_us` 还是 0，闸门本来就会放行；写成 bypass 是为了让"这一颗是
+    // 会话契约的一部分"在代码里说清楚 —— 它不该被将来任何闸门判据压掉。
+    if (!session_start_idr_done) {
+      session_start_idr_done = true;
+      if (video_encoder.encoder != nullptr) {
+        (void)request_idr_gated("first_frame_session_start", 0, /*bypass_gate=*/true);
+      }
     }
 
     // ---- 这一拍想要什么几何：必须在 Acquire **之前**定下来（NYCD-114）----

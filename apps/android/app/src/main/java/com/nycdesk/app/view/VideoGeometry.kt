@@ -17,6 +17,9 @@ data class RenderRect(
     val isEmpty: Boolean get() = width <= 0.0 || height <= 0.0
 }
 
+/** 渲染矩形 → 布局矩形（读数/自查用；两个类型都表示「这一帧画在哪儿」，只是用途不同）。 */
+fun RenderRect.asLetterboxFit(): LetterboxFit = LetterboxFit(width, height, left, top)
+
 /**
  * 画面几何的**唯一形状来源**：宽高比只认解码出来的帧像素。
  *
@@ -77,6 +80,196 @@ object VideoGeometry {
             return frame
         }
         return frame * source.height / source.width
+    }
+
+    /**
+     * 桌面宽高比：**被控端声明的桌面尺寸优先**，帧像素只在没有声明时兜底。
+     *
+     * 为什么不永远用「帧 ÷ 裁剪窗口」（NYCD-149 的口径）：那个式子是
+     * `帧宽高比 × source.h / source.w`，它把**帧自身的测量误差按 1:1 带进桌面**，而
+     * `source` 与帧是两条消息（ack 与媒体帧），到达时刻不同。2026-12-05 第三次现场
+     * （`画面 796×1080`、`裁剪 591,0 906×1080`）就是这个组合：帧 796 宽而 ack 说这一块
+     * 是 906 宽，桌面比例被算成 1.56（真值 1.78），于是裁剪槽位画成 853×1157 而不是
+     * 853×1017，落点还偏到视口右外 —— 用户看到的就是「画面不全」。
+     *
+     * 声明的桌面尺寸是**一条消息里的两个数**（`source_width:source_height`），与裁剪多少
+     * 无关，会话内恒定；NYCD-151 之后它报的是采集源（桌面）而不是交付帧。所以它更稳。
+     * 两者不一致这件事本身要被记下来（见 [cropDrift]），但**不许**让它改写桌面的形状。
+     */
+    fun desktopAspectFor(
+        declaredWidth: Int?,
+        declaredHeight: Int?,
+        frameWidth: Int?,
+        frameHeight: Int?,
+        source: SourceRect,
+    ): Double {
+        // 整帧：帧就是桌面，帧的像素直接说了算（NYCD-149 的现场就是这一支 —— ack 把桌面
+        // 说成主控端自己的渲染区尺寸，帧一到就当场失效）。
+        if (source.isFull && isFrameSize(frameWidth, frameHeight)) {
+            return frameAspect(frameWidth, frameHeight)
+        }
+        // 裁剪帧：帧只是一块，"桌面多大"要靠 `帧 ÷ 裁剪窗口` 反推，而这个式子把帧与 ack
+        // 两条独立消息的误差乘在一起（NYCD-152 现场：796 宽的帧 vs 906 宽的裁剪块 → 桌面
+        // 被算成 1.56）。声明的桌面尺寸是一条消息里的两个数、会话内恒定，所以这一支用它。
+        if (declaredWidth != null && declaredHeight != null && declaredWidth > 0 && declaredHeight > 0) {
+            return declaredWidth.toDouble() / declaredHeight.toDouble()
+        }
+        return desktopAspect(frameWidth, frameHeight, source)
+    }
+
+    /**
+     * 「这一帧的像素形状」与「它覆盖的那块桌面」偏差多少（相对值，0 = 一致）。
+     *
+     * 它不是变形指标（变形由 [frameRect] 挡住），而是**上游不一致**的指标：帧 796×1080
+     * 覆盖一块 906×1080 的桌面矩形，两者的宽高比差 13.8%，说明 ack 描述的不是这帧、
+     * 或者解码器报的不是这帧 —— 无论哪种，都是日志里必须出现的事实，不是可以静默吞掉的。
+     */
+    fun cropDrift(
+        frameWidth: Int?,
+        frameHeight: Int?,
+        source: SourceRect,
+        desktopAspect: Double,
+    ): Double {
+        if (!isFrameSize(frameWidth, frameHeight)) return Double.NaN
+        if (!(desktopAspect > 0.0) || !desktopAspect.isFinite()) return Double.NaN
+        if (!(source.width > 0.0) || !(source.height > 0.0)) return Double.NaN
+        val slotAspect = desktopAspect * source.width / source.height
+        if (!(slotAspect > 0.0)) return Double.NaN
+        return abs(frameAspect(frameWidth, frameHeight) / slotAspect - 1.0)
+    }
+
+    /**
+     * 一次「交给渲染器的矩形」的自查结论。
+     *
+     * [ok] 只回答一件事：这个矩形能不能直接用。**帧与裁剪窗口不一致（[cropMismatch]）
+     * 不算**，因为那不是矩形的错 —— 矩形已经按帧锁住了（见 [frameRect]），错的是上游那条
+     * 消息；它该被记下来（宿主/解码器要查），但不该再改一遍画面。
+     */
+    data class GeomAudit(
+        val ok: Boolean,
+        val reason: String,
+        val detail: String,
+        val cropMismatch: Boolean,
+        val cageDetail: String,
+    )
+
+    /** 帧宽高比偏差的硬阈值：比它大的偏差只能来自几何错误，不可能是像素栅格（NYCD-152）。 */
+    const val ASPECT_EPSILON: Double = 1e-6
+
+    /**
+     * 运行期几何自查：拿「算出来的矩形」「真正交给渲染器的矩形」「这一帧的像素」三者互相比。
+     *
+     * 为什么必须有它（第三次复报）：三次修法都在改**输入**（哪个字段当形状），没有人检查
+     * **输出**（真正设到 SurfaceView 上的宽高）与帧是不是同一件事。于是"读数自洽、画面不全"
+     * 可以连续活过三轮。判据三条：
+     *   * 算出来的矩形必须与帧等比（1e-6）—— [frameRect] 的护栏没被绕过；
+     *   * 真正交给渲染器的矩形必须就是算出来的那一个（±1px 取整）—— 没有第三方覆盖它；
+     *   * `scale ≤ 1` 时矩形不许超出视口 —— 没放大却看不见全部，只能是几何错了。
+     * [cageDetail] 按帧锁形的矩形：`ok = false` 时调用方必须改用它（不是静默接受错的）。
+     */
+    fun audit(
+        computed: RenderRect,
+        applied: RenderRect,
+        frameWidth: Int?,
+        frameHeight: Int?,
+        viewportWidth: Double,
+        viewportHeight: Double,
+        scale: Double,
+        usedDesktopAspect: Double,
+        ackDesktopAspect: Double?,
+        source: SourceRect,
+    ): GeomAudit {
+        val cage = if (computed.isEmpty) computed else frameLocked(computed, frameWidth, frameHeight)
+        val cageRect = "cage=${fmt(cage.width)}x${fmt(cage.height)}"
+        if (computed.isEmpty) {
+            return GeomAudit(true, "", "empty", false, cageRect)
+        }
+        val cropMismatchDrift = cropDrift(frameWidth, frameHeight, source, usedDesktopAspect)
+        val cropBad = !cropMismatchDrift.isNaN() && cropMismatchDrift > ASPECT_EPSILON
+        val cageDetail = if (cropBad) {
+            "$cageRect src=${pct(source.width, false)}x${pct(source.height, false)} " +
+                "crop_drift=${pct(cropMismatchDrift, true)}"
+        } else {
+            cageRect
+        }
+        val detailBase = "frame=$frameWidth x $frameHeight view=${fmt(viewportWidth)}x${fmt(viewportHeight)} " +
+            "scale=${fmt(scale)} src=${fmt(source.left)},${fmt(source.top)},${fmt(source.width)},${fmt(source.height)} " +
+            "desktop=${fmt(usedDesktopAspect)}"
+        fun detail(extra: String) = "$detailBase $extra"
+
+        val computedDrift = aspectDrift(computed.asLetterboxFit(), frameWidth, frameHeight)
+        if (!computedDrift.isNaN() && computedDrift > ASPECT_EPSILON) {
+            return GeomAudit(
+                false, "aspect", detail("draw=${fmt(computed.width)}x${fmt(computed.height)} drift=${pct(computedDrift)}"),
+                cropBad, cageDetail,
+            )
+        }
+        val override = abs(applied.left - computed.left) > 1.0 || abs(applied.top - computed.top) > 1.0 ||
+            abs(applied.width - computed.width) > 1.0 || abs(applied.height - computed.height) > 1.0
+        if (override) {
+            return GeomAudit(
+                false, "override",
+                detail("draw=${fmt(computed.width)}x${fmt(computed.height)}@${fmt(computed.left)},${fmt(computed.top)} " +
+                    "applied=${fmt(applied.width)}x${fmt(applied.height)}@${fmt(applied.left)},${fmt(applied.top)}"),
+                cropBad, cageDetail,
+            )
+        }
+        // 上屏矩形是取整后的整数：半个像素的量化误差是像素栅格的事实，不是变形。
+        val appliedDrift = aspectDrift(applied.asLetterboxFit(), frameWidth, frameHeight)
+        val roundingBound = 0.5 / maxOf(applied.width, 1.0) + 0.5 / maxOf(applied.height, 1.0)
+        if (!appliedDrift.isNaN() && appliedDrift > roundingBound + ASPECT_EPSILON) {
+            return GeomAudit(
+                false, "aspect",
+                detail("draw=${fmt(applied.width)}x${fmt(applied.height)} drift=${pct(appliedDrift)} " +
+                    "bound=${pct(roundingBound)}"),
+                cropBad, cageDetail,
+            )
+        }
+        val zoom = if (scale.isFinite() && scale > 0.0) scale else 1.0
+        val outside = zoom <= 1.0 + ASPECT_EPSILON &&
+            (applied.width > viewportWidth + 1.0 || applied.height > viewportHeight + 1.0 ||
+                applied.left < -1.0 || applied.top < -1.0 ||
+                applied.left + applied.width > viewportWidth + 1.0 ||
+                applied.top + applied.height > viewportHeight + 1.0)
+        if (outside) {
+            return GeomAudit(
+                false, "outside",
+                detail("draw=${fmt(applied.width)}x${fmt(applied.height)}@${fmt(applied.left)},${fmt(applied.top)}"),
+                cropBad, cageDetail,
+            )
+        }
+        if (ackDesktopAspect != null && ackDesktopAspect > 0.0 && usedDesktopAspect > 0.0) {
+            val desktopDrift = abs(usedDesktopAspect / ackDesktopAspect - 1.0)
+            if (desktopDrift > ASPECT_TOLERANCE) {
+                return GeomAudit(
+                    false, "desktop",
+                    detail("used=${fmt(usedDesktopAspect)} ack=${fmt(ackDesktopAspect)} drift=${pct(desktopDrift)}"),
+                    cropBad, cageDetail,
+                )
+            }
+        }
+        return GeomAudit(true, "", "", cropBad, cageDetail)
+    }
+
+    /**
+     * 把矩形锁回帧的宽高比（保持中心，缩掉多出来的那一轴）。
+     *
+     * 只在 [audit] 判不通过时用：宁可两边各多一条几像素的黑边，也不许把一个已经知道
+     * 不等比的矩形交给渲染器 —— 用户看到的是唯一的判据。
+     */
+    fun frameLocked(rect: RenderRect, frameWidth: Int?, frameHeight: Int?): RenderRect {
+        if (rect.isEmpty || !isFrameSize(frameWidth, frameHeight)) return rect
+        val aspect = frameAspect(frameWidth, frameHeight)
+        val current = rect.width / rect.height
+        if (!current.isFinite() || current <= 0.0) return rect
+        if (abs(current - aspect) <= ASPECT_EPSILON) return rect
+        return if (current > aspect) {
+            val width = rect.height * aspect
+            rect.copy(left = rect.left + (rect.width - width) / 2.0, width = width)
+        } else {
+            val height = rect.width / aspect
+            rect.copy(top = rect.top + (rect.height - height) / 2.0, height = height)
+        }
     }
 
     /**
@@ -208,6 +401,17 @@ object VideoGeometry {
         val slack = (content - box) / 2.0
         return (centered + pan).coerceIn(centered - slack, centered + slack)
     }
+
+    /** 日志里的尺寸：整数原样、带小数的保留一位（读数要与现场念出来的一致）。 */
+    private fun fmt(value: Double): String =
+        if (!value.isFinite()) "nan"
+        else if (abs(value - value.roundToInt()) < 1e-9) value.roundToInt().toString()
+        else String.format(java.util.Locale.US, "%.1f", value)
+
+    /** 日志里的比例：默认表示「比例值」（乘 100 才是百分数），[asPercent] 时直接给百分数。 */
+    private fun pct(value: Double, asPercent: Boolean = false): String =
+        if (!value.isFinite()) "nan"
+        else String.format(java.util.Locale.US, "%.2f", if (asPercent) value * 100.0 else value)
 
     private const val SUBPIXEL = 0.5
 }
