@@ -284,3 +284,102 @@ PASS dup [yellow] ratio=0.014902 threshold=0.03 files=834 tokens=18409/1235304
 | 协议 | `gen.py --check` | 12 文件 up to date（`schema_rev=24`，55 消息，34 错误码） |
 
 MSVC 见 §5 的更新（`/W4 /WX` 全量构建 46/46 目标，零告警；ctest 结果见提交后实测）。
+
+---
+
+# 阶段二（Android 主体）：`feat/NYCD-158b-android-p2p`，起点 main `19b40fb6`
+
+Captain 裁决：Android 是第一优先，从合并后的 main 重开 worktree（`C:\Users\DHL\.capy\work\nycd158b\repo`），
+不再往旧分支加提交。执行顺序 `StunProbe` → `PunchLoop` → `UdpStream` → `SessionClient` 接线，每段单独汇报、
+每条判据附"怎么让它红过"。
+
+## 12. `StunProbe`：映射探测（本段的全部代码）
+
+`apps/android/app/src/main/java/com/nycdesk/app/net/StunProbe.kt`（新）
+
+| 组成 | 为什么 |
+| --- | --- |
+| `StunTransport` 接口 | 生产是 `SocketTransport`（包在**打洞要用的那同一张 socket** 上：NAT 映射按 socket 算，探测换一张就等于换个公网端口）；单测是假传输，能把重传/txid 错配/发不出去这些真机偶发路径钉死 |
+| `NatMapping` 枚举 | 名字与 `protocol/schema/protocol.toml:307` 的 `NatMapping` 逐字一致（`PunchEndpoint.mapping` 上报的就是这些串） |
+| `StunProbe.probe()` | 先问 srflx，再打第二目标；两次公网 `ip:port` 相同 → `EndpointIndependent`，不同 → `AddressPortDependent`；第二目标没回包时**保留映射、行为报 `Unknown`**（不许猜成锥型） |
+| `secondTarget` 参数 | 自建 STUN 常常只开一个端口（实测 `100.27.204.28:3479` 无回包），此时换一个**不同 IP** 的第二目标是同样有效的判据（对称型会在两个目标上给出不同端口） |
+| 失败原因 | 一律带目标地址与次数（`STUN 无回包（host:port，第 2/2 次，每次 500ms）`）；未配置时报"未配置 STUN 服务器地址"，**不发包、不说成网络故障** |
+
+与 native `ProbeReflexiveAddress` 的两处**刻意差异**（都在注释里写明理由）：
+
+1. **重传 2 次**（native 一次）。实测链路上 1% 丢包就足以让单次探测失败，而"丢了一个包"被报成
+   "你的网络不支持打洞"是最不该发生的误判。
+2. **逐字节校验 txid**（native `QueryStun` 不校验）。打洞阶段会同时问多个目标，一条迟到的回包被当成
+   另一个目标的答案，就会把映射行为判反 —— 锥型判成对称型会白白放弃一条能走的直连。
+
+**开口项（不是本线程任务书路径，未改）**：`native/common/src/transport/udp_punch.cpp` 的 `QueryStun`
+不比对 txid，与上面第 2 条是同一个缺陷。多目标探测接上线之后它会真的咬人，建议下一批一并修（或由我修，需 Captain 一句）。
+
+## 13. `StunProbe` 的判据与红证据
+
+`apps/android/app/src/test/java/com/nycdesk/app/net/StunProbeTest.kt`（新，**12 条**，全绿）。
+回包字节在测试里**独立编码**（`successResponse`/`xorAddress`）：生产侧只有解析器，若测试复用生产编码路径，
+解析器的偏移写错也照样绿。
+
+| 判据 | 怎么让它红过（实测原文） |
+| --- | --- |
+| `foreignTransactionIdIsIgnored` | 把 `Stun.parseBindingResponse(..., expectedTxid = id)` 的 `expectedTxid` 改成 `null` → `org.junit.ComparisonFailure: expected:<[203.0.113.5]> but was:<[198.18.0.1]>`（冒名回包被当成答案） |
+| `addressPortDependentWhenPortsDiffer` | 把判据改成永远锥型 → `AssertionError: expected:<AddressPortDependent> but was:<EndpointIndependent>` |
+| `otherAddressWinsOverPortPlusOne` | 把 `firstResult.other` 那一支删掉 → `ComparisonFailure: expected:<[203.0.113.9:4000]> but was:<[test.stun.invalid:3479]>` |
+| `retriesOnceWhenFirstAttemptTimesOut` | 把循环改成 `0 until 1`（不重传）→ `AssertionError: STUN 无回包（test.stun.invalid:3478，第 1/2 次，每次 500ms）…` |
+| `noReplyNamesTheTargetAndAttempts` | 把原因换成固定串"STUN 超时" → `AssertionError: STUN 超时` |
+| `explicitSecondTargetWins` | 把 `secondTarget?.let { … }` 那一支删掉 → 第二个包打到 `test.stun.invalid:3479`，两条断言红 |
+| `malformedSecondTargetIsReported` | 删掉 `port !in 1..65535` 那一支 → `transport.sent.size` 变成 2（真去发了） |
+| 其余 5 条（锥型/端口相关/port+1 退回/未配置/发不出去/第二目标缺失） | 每次改坏都只影响自己那一条，红点在上表同名的断言上 |
+
+## 14. 真网实测：这台机器**能打洞**（锥型 NAT）
+
+live 用例 `StunProbeLiveTest`（默认 `assumeTrue` 跳过，不依赖外网的构建）：
+
+```
+NYCDESK_STUN_LIVE=<host:port> [NYCDESK_STUN_LIVE_SECOND=<host:port>] \
+  ./gradlew :app:testDebugUnitTest --tests '*StunProbeLiveTest*'
+```
+
+**实测 1**（Captain 给的 `100.27.204.28:3478`，第二目标走服务端缺省 = 同 IP `3479`）：
+
+```
+LIVE_STUN target=100.27.204.28:3478 local=0:0:0:0:0:0:0:0:49390 ok=true mapping=Unknown rtt_ms=237
+ second=100.27.204.28:3479 detail=srflx=58.58.42.170:49390 second=100.27.204.28:3479 mapping=Unknown
+ （第二目标无回包，映射行为不明：STUN 无回包（100.27.204.28:3479，第 2/2 次，每次 500ms）：未开端口/被防火墙拦/地址写错）
+```
+
+→ 映射拿到了：**公网 `58.58.42.170:49390`，本机端口也是 `49390`（端口保持）**；到这台美东机器的 STUN RTT **237 ms**。
+→ 但 `3479` 没有服务：**服务器只开了 3478 一个 STUN 端口**，所以"同 IP 换端口"这条判据在这台机器上用不了。
+
+**实测 2**（第二目标换成 `stun.l.google.com:19302`，两个不同 IP）：
+
+```
+LIVE_STUN target=100.27.204.28:3478 local=0:0:0:0:0:0:0:0:62274 ok=true mapping=EndpointIndependent rtt_ms=245
+ second=stun.l.google.com:19302 detail=srflx=58.58.42.170:62274 second=stun.l.google.com:19302
+ second_srflx=58.58.42.170:62274 mapping=EndpointIndependent rtt=245ms
+```
+
+→ **两个不同 IP 的 STUN 看到的是同一个公网 ip:port（`58.58.42.170:62274`）= `EndpointIndependent`（锥型）**。
+这条结论直接决定打洞值不值得做：本机 NAT 不是对称型，**对端按 srflx 打过来是能到的**。
+（这也正是 native 侧 `kSymmetricToSymmetric` 判死不成立的那一半前提 —— 现在有实测数字了。）
+
+**要用户/服务端配合的一条**：自建 STUN 若只开一个端口，标准判据（`OTHER-ADDRESS` / 同 IP `port+1`）就失效，
+客户端必须显式给第二目标。建议服务端按 `internal/stun` 的设计同时绑 `3478` 与 `3479`（或在回包里带
+`OTHER-ADDRESS`），这样换节点只需改地址，不用再教用户填第二个目标。
+
+## 15. dup 门禁（本阶段新增两个文件之后）
+
+```
+PASS dup [yellow] tokens=18541/1238684 cap=18580 headroom=+39  （input_digest=b4be58b0df6c）
+```
+
+三数如实报：`dup 18541 / cap 18580 / headroom +39` —— **+39 是黄区下限，不是"宽裕"**。
+新文件本身没有出现在 top-10 重复窗口（`matches` 里没有 `StunProbe*`），吃量的是它们带来的总量增长。
+下一批（`PunchLoop`/`UdpStream`）开工前必须先补余量，否则第一版就会红。可用的手段按代价排序：
+
+1. 把 `StunProbeTest` 的假时钟/回包编码抽成 `app/src/test/java/com/nycdesk/app/net/` 下的共享夹具，
+   供 `PunchLoop`/`UdpStream` 的用例复用（这三个阶段用的是同一种"脚本化 UDP 收发"）；
+2. 平台层既有的三处重复（`socket_win.cpp` × `socket_linux.cpp` 98/84/84 token）与两处 Android 用例
+   文件头（`FileSenderTest` × `FileTransferControllerTest` 91 token）是当前最大的存量；
+   **不是本线程负责的文件**，要不要动请 Captain 定。
