@@ -31,25 +31,25 @@ object P2pWire {
     const val PUNCH_KIND_PROBE: Int = 1
     const val PUNCH_KIND_ACK: Int = 2
 
-    private fun putU32BE(out: ByteArray, offset: Int, value: Long) {
+    internal fun putU32BE(out: ByteArray, offset: Int, value: Long) {
         out[offset] = ((value ushr 24) and 0xFF).toByte()
         out[offset + 1] = ((value ushr 16) and 0xFF).toByte()
         out[offset + 2] = ((value ushr 8) and 0xFF).toByte()
         out[offset + 3] = (value and 0xFF).toByte()
     }
 
-    private fun getU32BE(data: ByteArray, offset: Int): Long =
+    internal fun getU32BE(data: ByteArray, offset: Int): Long =
         ((data[offset].toLong() and 0xFF) shl 24) or
             ((data[offset + 1].toLong() and 0xFF) shl 16) or
             ((data[offset + 2].toLong() and 0xFF) shl 8) or
             (data[offset + 3].toLong() and 0xFF)
 
-    private fun putU64BE(out: ByteArray, offset: Int, value: Long) {
+    internal fun putU64BE(out: ByteArray, offset: Int, value: Long) {
         putU32BE(out, offset, value ushr 32)
         putU32BE(out, offset + 4, value and 0xFFFFFFFFL)
     }
 
-    private fun getU64BE(data: ByteArray, offset: Int): Long =
+    internal fun getU64BE(data: ByteArray, offset: Int): Long =
         (getU32BE(data, offset) shl 32) or getU32BE(data, offset + 4)
 
     /** 一条可靠流的数据报头。ackBits 的 bit0 = ack+1 已收到（TCP SACK 同口径）。 */

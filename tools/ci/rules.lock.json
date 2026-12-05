@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "4effa7119626c2f9",
-          "value": 18475,
-          "why": "NYCD-158 第 4 条：输入合并队列 + 单测落地后的 dup 实测值（headroom 从 +129 变 +70，是新增 Kotlin 用例带来的净增，cap 公式未改）"
+          "digest": "e7a1bda6296d8891",
+          "value": 18530,
+          "why": "NYCD-158 dup 门禁：把 P2pWire/Stun 各自一份大端 u32 与 native 测试的 hex lambda 抽成共用，dup 18581→18409，headroom -49→+121"
         },
         "abs_headroom": {
-          "digest": "ff5a1ae012afa5d4",
-          "value": 70,
-          "why": "NYCD-158 第 4 条：输入合并队列 + 单测落地后的 dup 实测值（headroom 从 +129 变 +70，是新增 Kotlin 用例带来的净增，cap 公式未改）"
+          "digest": "89aa1e580023722d",
+          "value": 121,
+          "why": "NYCD-158 dup 门禁：把 P2pWire/Stun 各自一份大端 u32 与 native 测试的 hex lambda 抽成共用，dup 18581→18409，headroom -49→+121"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "0f3a92fd742f4fa4",
-          "value": 18405,
-          "why": "NYCD-158 第 4 条：输入合并队列 + 单测落地后的 dup 实测值（headroom 从 +129 变 +70，是新增 Kotlin 用例带来的净增，cap 公式未改）"
+          "digest": "e4da627ac0613c7b",
+          "value": 18409,
+          "why": "NYCD-158 dup 门禁：把 P2pWire/Stun 各自一份大端 u32 与 native 测试的 hex lambda 抽成共用，dup 18581→18409，headroom -49→+121"
         },
         "files": {
-          "digest": "209eb5f20ab018ff",
-          "value": 831,
-          "why": "NYCD-158 第 4 条：输入合并队列 + 单测落地后的 dup 实测值（headroom 从 +129 变 +70，是新增 Kotlin 用例带来的净增，cap 公式未改）"
+          "digest": "5c344ba7044815dd",
+          "value": 834,
+          "why": "NYCD-158 dup 门禁：把 P2pWire/Stun 各自一份大端 u32 与 native 测试的 hex lambda 抽成共用，dup 18581→18409，headroom -49→+121"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "8d996fb7e7736e96",
-          "value": "f49a9916eee597d6461c3dfb181b5e3fe22a18d88ffe3c6b1c08f023d8c2d0e9",
-          "why": "NYCD-158 第 4 条：输入合并队列 + 单测落地后的 dup 实测值（headroom 从 +129 变 +70，是新增 Kotlin 用例带来的净增，cap 公式未改）"
+          "digest": "840a313d3331d8a7",
+          "value": "2cf0be837d07254d0acb2a5c46fa8526a91356b9dc384e67948ed123a93f1cc0",
+          "why": "NYCD-158 dup 门禁：把 P2pWire/Stun 各自一份大端 u32 与 native 测试的 hex lambda 抽成共用，dup 18581→18409，headroom -49→+121"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "2e406a7ae42195d9",
-          "value": 1231696,
-          "why": "NYCD-158 第 4 条：输入合并队列 + 单测落地后的 dup 实测值（headroom 从 +129 变 +70，是新增 Kotlin 用例带来的净增，cap 公式未改）"
+          "digest": "21c185846cd18714",
+          "value": 1235304,
+          "why": "NYCD-158 dup 门禁：把 P2pWire/Stun 各自一份大端 u32 与 native 测试的 hex lambda 抽成共用，dup 18581→18409，headroom -49→+121"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

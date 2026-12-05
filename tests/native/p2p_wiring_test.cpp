@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "mini_test.hpp"
+#include "nycdesk/common/hex.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/p2p_wiring.hpp"
 #include "nycdesk/transport/channel.hpp"
@@ -629,14 +630,9 @@ TEST(p2p_wiring_wire_vectors_match_fixture) {
   }
   CHECK(!text.empty());
 
+  // 十六进制用 common/hex.hpp 那一份（同一个转换写两遍是 dup 门禁里最容易被漏掉的一类重复）。
   const auto hex = [](const std::uint8_t* data, std::size_t size) {
-    static const char* digits = "0123456789abcdef";
-    std::string out;
-    for (std::size_t index = 0; index < size; ++index) {
-      out.push_back(digits[(data[index] >> 4) & 0xF]);
-      out.push_back(digits[data[index] & 0xF]);
-    }
-    return out;
+    return nycdesk::HexLower(nycdesk::MakeSpan(data, size));
   };
 
   // 3 档流头：全 1、高位 ack_bits、真实票据。

@@ -27,12 +27,6 @@ object Stun {
     private fun getU16BE(data: ByteArray, offset: Int): Int =
         ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
 
-    private fun getU32BE(data: ByteArray, offset: Int): Long =
-        ((data[offset].toLong() and 0xFF) shl 24) or
-            ((data[offset + 1].toLong() and 0xFF) shl 16) or
-            ((data[offset + 2].toLong() and 0xFF) shl 8) or
-            (data[offset + 3].toLong() and 0xFF)
-
     /** Binding Request：20 字节、无属性。txid 必须 12 字节（回包按它匹配）。 */
     fun buildBindingRequest(txid: ByteArray): ByteArray {
         require(txid.size == TXID_BYTES) { "STUN txid 必须 $TXID_BYTES 字节" }
@@ -62,7 +56,7 @@ object Stun {
         if (family != 0x01) return null // 只支持 IPv4（与 native 同一口径）
         val xorPort = getU16BE(data, offset + 2)
         val port = xorPort xor ((MAGIC_COOKIE ushr 16).toInt() and 0xFFFF)
-        val address = getU32BE(data, offset + 4) xor MAGIC_COOKIE
+        val address = P2pWire.getU32BE(data, offset + 4) xor MAGIC_COOKIE
         val host = "${(address ushr 24) and 0xFF}.${(address ushr 16) and 0xFF}." +
             "${(address ushr 8) and 0xFF}.${address and 0xFF}"
         return Mapped(host, port)
@@ -76,7 +70,7 @@ object Stun {
     fun parseBindingResponse(data: ByteArray, length: Int = data.size, expectedTxid: ByteArray? = null): BindingResult? {
         if (length < HEADER_BYTES) return null
         if (getU16BE(data, 0) != TYPE_BINDING_SUCCESS) return null
-        if (getU32BE(data, 4) != MAGIC_COOKIE) return null
+        if (P2pWire.getU32BE(data, 4) != MAGIC_COOKIE) return null
         val txid = data.copyOfRange(8, 8 + TXID_BYTES)
         if (expectedTxid != null) {
             if (expectedTxid.size != TXID_BYTES) return null
