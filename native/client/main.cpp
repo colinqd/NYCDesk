@@ -19,17 +19,6 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
-// 路由探测用到的 OS 调用：只用 udp socket + connect + getsockname + inet_ntop，不发包。
-#if defined(_WIN32)
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#endif
-
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
