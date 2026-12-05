@@ -307,6 +307,28 @@ Linux 上 `common-gcc-debug` 因此整个测试二进制编不过。改动：
 
 Windows 侧行为不变（重编后仍 `73/73 passed`，`host_parent_gone` 仍在套件里）。
 
+## 8.1 一个必须让 Captain 知道的合并事实：把当前 main 并进来，dup 会红
+
+我按惯例试图先把 `main`（现在是 `fc8b204a`，含 NYCD-146 多候选竞速与端口映射）并进本分支，
+然后重测。结果**没有提交那次合并**，而是 `git merge --abort` 退回了 `70b626d2`：
+
+```
+（合并 main 后的树）FAIL dup 17162/1139643 (1.51%) cap=17095(1.50%) headroom=-67 files=770 input=5c1e57a3d848
+（本分支 70b626d2）  YELLOW dup 16641/1111079 (1.50%) cap=16666 headroom=+25 files=757 input=1583b6c17035
+```
+
+合并树上 ctest **75/75 通过**（main 多出的 `candidate_race`/`port_map` 两条套件全过）、
+`go test -race -p 1` 全绿、`gen.py --check` 一致——**功能层面这次合并是干净的**，红的只有 dup。
+dup 的 top10 分块在合并前后**完全一样**（就是我上面列的那三对 socket 段、Android 两个测试文件等
+既有跨平台重复），也就是说 −67 不是因为谁写了新重复，而是**两边的净增代码一起把比例顶过了 1.5%**：
+分母 1111079 → 1139643（+28564），dup 16641 → 17162（+521）。
+
+按 CREW「合并引发的 dup 红，责任在合并者，只能抽公共段、不许抬 cap」，正确做法是抽走 top10 里
+任一大块（`socket_win ↔ socket_linux` 的 98+84+84、Android `FileSenderTest ↔ FileTransferControllerTest` 91）。
+这些文件都不在本任务书范围内，我没有在交付时间窗里去改别人的平台/Android 文件，
+所以选择**不带这次合并交付**，把数字和判断留给 Captain。合并 main 之后需要先做一次公共段抽取，
+本分支再跟进；届时 dup 基线与 `rules.lock` 各重跑一次即可（两处都是生成物，重跑而不是手解冲突）。
+
 ## 9. 门禁与棘轮
 
 | 项 | 值 |
