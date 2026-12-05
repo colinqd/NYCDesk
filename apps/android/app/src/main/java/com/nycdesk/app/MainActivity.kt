@@ -2598,7 +2598,11 @@ class MainActivity : Activity() {
         // 否则旧解码器绑在已销毁的 Surface 上，用户看到的是「画面冻在最后一帧」。
         videoSurface.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) = launchDecoder(holder.surface)
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                // surface 重建（转屏/切后台回来）之后缓冲的钉法要重新落一次：`setFixedSize`
+                // 是绑在 Surface 上的，新 Surface 不会继承旧的那一份。
+                pinSurfaceBuffer()
+            }
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 // 按 surface 身份拆，不按「当前解码器」拆：换 surface 时新的 created 可能
                 // 先于旧的 destroyed 投递，无条件关闭会把刚建好的解码器一起拆掉。
@@ -4519,7 +4523,44 @@ class MainActivity : Activity() {
         if (remoteVideoSize == size) return
         remoteVideoSize = size
         viewport.setFrameSize(size.width, size.height)
+        pinSurfaceBuffer()
         refreshGeometry()
+    }
+
+    /**
+     * 把 SurfaceView 的**缓冲**尺寸钉在解码帧的像素上（而不是图层矩形上）。
+     *
+     * 为什么不钉（= 默认行为）会花屏：SurfaceView 的缓冲几何跟随视图尺寸，而视图矩形在
+     * 每次缩放/拖动里都会变（见 [applyVideoGeometry]）。`MediaCodec` 是按 configure 时的
+     * 输出格式分配缓冲的，它**不知道**缓冲被换了几何，于是继续往一块形状已经变了的缓冲里写 ——
+     * 2026-12-05 真机「缩放/拖动就花屏、同一段文字在不同位置反复出现」正是这种撕裂 + 重采样。
+     *
+     * 钉住之后：缓冲只随**帧像素**变（那是解码器自己报的格式，它当然知道），图层矩形只管
+     * 「画多大」，由 SurfaceFlinger 整帧采样 —— 缩放/平移于是不可能再改到解码器的缓冲。
+     *
+     * 还没有任何帧时 `setSizeFromLayout()` 回到跟随视图：那一刻没有形状可说，猜一个不如不猜。
+     */
+    /// 最近一次钉给 SurfaceView 的缓冲尺寸（null = 跟随视图）。只用于读数与日志：
+    /// 「算出来的矩形」与「真正落到 Surface 上的尺寸」必须是两个可分别断言的值。
+    private var surfaceBuffer: Pair<Int, Int>? = null
+
+    private fun pinSurfaceBuffer() {
+        val holder = videoSurface.holder
+        if (holder.surface == null || !holder.surface.isValid) {
+            // surface 还没建好：surfaceChanged 会再来一次（SurfaceHolder 的约定）。
+            return
+        }
+        val size = remoteVideoSize
+        if (size == null) {
+            surfaceBuffer = null
+            holder.setSizeFromLayout()
+            return
+        }
+        val buffer = VideoGeometry.surfaceBufferSize(
+            size.width, size.height, stage.width, stage.height,
+        )
+        surfaceBuffer = buffer
+        holder.setFixedSize(buffer.first, buffer.second)
     }
 
     /**
@@ -4532,6 +4573,9 @@ class MainActivity : Activity() {
      * 自己的宽高比），所以这里给出的矩形就是画面最终的形状 —— 宽高比算错一次，画面就变形一次。
      * 形状的口径只有 `RemoteViewport.fit`（最终由帧像素定，见 `VideoGeometry`）。唯一的
      * MATCH_PARENT 分支是 stage 还没有尺寸（`fit.isEmpty`）：那一刻什么都没显示，谈不上变形。
+     *
+     * 这里只改**图层矩形**；buffer 的几何由 [pinSurfaceBuffer] 钉在帧像素上 —— 两者分开
+     * 之后，缩放/平移动的是"画多大"，不是"解码器往多大的缓冲里写"（2026-12-05 花屏的机制）。
      */
     private fun applyVideoGeometry() {
         // 验收 A/B 的旁路：关掉「手势期间本地变换」= L1 存在之前的行为。只由
@@ -5133,10 +5177,30 @@ class MainActivity : Activity() {
         updatePointerGain()
         // 几何是输入路由的判据之一（双指拖动是平移还是滚页面）。真机上
         // 面板上看不到这行字时，logcat 里必须有据可查，否则「为什么不发滚轮包」只能靠猜。
+        // 四组数必须**同时**出现在一行里（2026-12-05 两条现场读数都卡在"算出来的矩形"
+        // 与"实际设置的尺寸"分不开）：帧像素（形状事实）、视口（contain 的盒子）、
+        // 算出来的绘制矩形、真正落到 SurfaceView 上的尺寸与缓冲尺寸。
+        val fit = if (stage.width > 0 && stage.height > 0) {
+            viewport.fit(stage.width.toDouble(), stage.height.toDouble())
+        } else {
+            null
+        }
+        val frame = remoteVideoSize?.let { "${it.width}x${it.height}" } ?: "-"
+        val draw = fit?.let {
+            "${it.contentWidth.roundToInt()}x${it.contentHeight.roundToInt()}" +
+                "@${it.offsetX.roundToInt()},${it.offsetY.roundToInt()}"
+        } ?: "-"
+        val lp = videoSurface.layoutParams as? FrameLayout.LayoutParams
+        val surface = if (lp == null) {
+            "${videoSurface.width}x${videoSurface.height}"
+        } else {
+            "${lp.width}x${lp.height}@${lp.leftMargin},${lp.topMargin}"
+        }
+        val buffer = surfaceBuffer?.let { "${it.first}x${it.second}" } ?: "跟随视图"
         val text = String.format(
             Locale.US,
-            "%s|%dx%d|pan=%.0f,%.0f|rubber=%.0f,%.0f",
-            geometryLabel.text, stage.width, stage.height,
+            "%s|frame=%s|view=%dx%d|draw=%s|surface=%s|buf=%s|pan=%.0f,%.0f|rubber=%.0f,%.0f",
+            geometryLabel.text, frame, stage.width, stage.height, draw, surface, buffer,
             viewport.panOffsetX, viewport.panOffsetY,
             viewport.overscrollDisplayX, viewport.overscrollDisplayY,
         )

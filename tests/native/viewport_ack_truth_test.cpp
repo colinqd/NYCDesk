@@ -35,6 +35,7 @@
 #include "stdout_capture.hpp"
 #include "tls_stub.hpp"
 #include "viewport_ack_truth_platform.hpp"
+#include "delivering_capture_backend.hpp"
 // recording_input_backend.hpp 会拉进 <windows.h>，而 Windows 的 <windows.h> 把
 // `SendMessage` 宏成 `SendMessageA` —— 放在 nycdesk 头文件之后，免得整棵 Channel 被改名。
 #include "recording_input_backend.hpp"
@@ -572,6 +573,65 @@ TEST(viewport_ack_truth_crops_for_real_with_scaler) {
   host.Stop();
 }
 
+
+// ---------------------------------------------------------------------------
+// ack 的 source_* 必须是**桌面**，不是这一拍交付的那一块（2026-12-05，NYCD-151）
+// ---------------------------------------------------------------------------
+// 现场：Android 主控经中继连 Windows（GDI 捕获），缩放 0.8x 拖动之后读数写着
+// `整帧 572×1080 → 572×1080 (Normal)`，同一行还写着 `ack桌面 572×1080 ≠ 618`。
+// 两句话一起读才是结论：ack 的 source 与 crop **相等**，而那一帧只有 572 宽 ——
+// 它把「这一拍交付的那一块」当成了桌面。主控端按 source 反算归一矩形，
+// 于是把这一块当成整块桌面铺满渲染区：画面比例与落点一起偏，而 ack 自身完全自洽。
+//
+// 为什么只有这条路径才现形：`--stimulus-bmp` 与「没有缩放后端」都交付整帧，那时
+// source 与桌面尺寸恰好相等。本用例注入一只**GPU 交付型**后端
+// （tests/support/delivering_capture_backend.hpp），让交付尺寸真的与桌面不同。
+
+TEST(viewport_ack_truth_declares_desktop_not_delivered_frame) {
+  // 桌面的物理像素是 640×360；后端接受几何请求之后，每一帧都是裁剪+缩放后的 320×180。
+  nycdesk::test::DeliveringCaptureBackend backend(kSourceWidth, kSourceHeight);
+  nycdesk::session::HostConfig config;
+  config.require_code = kPairCode;
+  config.video = true;
+  config.video_fps = 20;
+  config.video_bitrate_kbps = 2000;
+  config.static_skip = false;
+  config.capture = &backend;
+  nycdesk::test::ResetEncodedInput();
+
+  nycdesk::test::InProcessHost host;
+  CHECK(host.Start(config));
+  CHECK(host.Handshake(kPairCode));
+  nycdesk::transport::Channel* channel = host.channel();
+  CHECK(channel != nullptr);
+  if (channel == nullptr) {
+    host.Stop();
+    return;
+  }
+  // 先让它按整帧跑起来：源几何只有在一张**整帧**上才量得到（与产品的首帧同一条路）。
+  CHECK(nycdesk::test::PumpUntil(*channel, host.clock(), 3000,
+                                 []() { return nycdesk::test::ReadEncodedInput().encodes > 0; }));
+  CHECK(backend.acquires() > 0);
+
+  nycdesk::protocol::ViewportAck ack{};
+  CHECK(ReportAndAwaitAck(host, &ack, 5000));
+  const nycdesk::test::EncodedInput encoded = nycdesk::test::ReadEncodedInput();
+
+  // 好消息先证：这一帧真的被裁成 320×180 交付了 —— 否则下面 source 的断言会被"整帧"满足。
+  CHECK(backend.geometry_applied());
+  CHECK_EQ(static_cast<int>(ack.crop_w), static_cast<int>(kDevicePxWidth));
+  CHECK_EQ(static_cast<int>(ack.crop_h), static_cast<int>(kDevicePxHeight));
+  CHECK_EQ(static_cast<int>(ack.out_width), static_cast<int>(kDevicePxWidth));
+  CHECK_EQ(static_cast<int>(ack.out_height), static_cast<int>(kDevicePxHeight));
+  CHECK_EQ(static_cast<int>(encoded.width), static_cast<int>(kDevicePxWidth));
+  // 被测命题：source 报的是**桌面**，所以 crop/source = 一半，主控端才不会把这一块
+  // 当成整块桌面。
+  CHECK_EQ(static_cast<int>(ack.source_width), static_cast<int>(kSourceWidth));
+  CHECK_EQ(static_cast<int>(ack.source_height), static_cast<int>(kSourceHeight));
+  CHECK(ack.crop_w < ack.source_width);
+  CHECK(ack.crop_h < ack.source_height);
+  host.Stop();
+}
 
 // ---------------------------------------------------------------------------
 // 「变清楚」的上限：上报可视区 → 按新几何编码的那一帧（2026-12-03，NYCD-125）

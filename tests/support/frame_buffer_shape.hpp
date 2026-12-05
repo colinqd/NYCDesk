@@ -40,6 +40,25 @@ inline void AttachBuffer(media::FrameBuffer* out, std::vector<std::uint8_t>& buf
   out->format = PixelFmt::BGRA8;
 }
 
+// 8px 棋盘（一半像素 luma 0、一半 255）填进一块 BGRA8 buffer：两份假捕获后端都要一帧
+// "合法、有内容、不会被判黑"的画面，各写一份就是 dup 门禁数的重复块（NYCD-151：
+// dup 红只能抽公共段，不许抬 cap）。
+inline void PaintCheckerboard(std::vector<std::uint8_t>& buffer, std::uint32_t stride,
+                              std::uint16_t width, std::uint16_t height) {
+  for (std::uint16_t y = 0; y < height; ++y) {
+    std::uint8_t* row = buffer.data() + static_cast<std::size_t>(y) * stride;
+    for (std::uint16_t x = 0; x < width; ++x) {
+      const bool lit = ((x / 8u) + (y / 8u)) % 2u == 0u;
+      const std::uint8_t value = lit ? 0xFFu : 0x00u;
+      std::uint8_t* pixel = row + static_cast<std::size_t>(x) * 4u;
+      pixel[0] = value;  // B
+      pixel[1] = value;  // G
+      pixel[2] = value;  // R
+      pixel[3] = 0xFFu;
+    }
+  }
+}
+
 // 假捕获后端的公共形状：一块内部 buffer，加上三个与"哪个后端"无关的接口义务。
 // 它们的实现与两份假后端里原来逐字相同的那三份一一对应（不新增判断）。
 class BufferBackedCaptureBackend : public media::CaptureBackend {

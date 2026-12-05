@@ -243,12 +243,12 @@ class _PairingPageState extends State<PairingPage> {
     if (!mounted) {
       return;
     }
-    final ResolvedEndpoint? seed = _resolved;
-    if (book.servers.isEmpty && seed != null) {
-      book = book.ensureServer(seed.spec.host, seed.spec.port).select(seed.spec.addr);
-      await _rememberBook(book);
-      return;
-    }
+    // 端点层（endpoint.json / endpoint-user.json）是**信令地址**，不是可直连的桌面主机
+    // （docs/endpoint-config.md 标题与 §1：host/port/pins 三件是同一个对象，绑在信令服务器上）。
+    // 改前这里把它当对端播种进服务器簿，于是桌面端直接拨信令服务器：TCP 与 TLS 都能通
+    // （那本来就是一台 TLS 服务），会话协议永远没有回应 —— 12s 后只剩一句「握手超时」，
+    // 服务端看不到任何 lookup、宿主看不到任何 session.start，现场无从判断拨错了对象
+    // （2026-12-05 现场，NYCD-151）。地址的权威是服务器簿；簿为空时不猜，让用户填。
     setState(() {
       _book = book;
       _persistWarning = store.lastWarning;
@@ -770,14 +770,20 @@ class _PairingPageState extends State<PairingPage> {
     if (resolved == null) {
       return Text(key: const Key('endpointOriginText'), '端点来源：读取中…', style: theme.textTheme.bodySmall);
     }
-    final EndpointSource source = _currentSource(resolved);
-    final String addr = _book.selected?.address ?? resolved.spec.addr;
+    // 端点层是**信令地址**，它不是可直连的对端：写成「信令地址 …」才不会让人以为
+    // 那一串就是"对面这台机器"，也不会再被播种进服务器簿去直拨（2026-12-05 现场）。
+    final ServerEntry? selected = _book.selected;
+    final String addr = selected != null
+        ? '服务器簿里选中的 ${selected.address}'
+        : '信令地址 ${resolved.spec.addr}（不是被控端的直连地址：请在连接串里填对面主机的地址）';
     return Row(
       children: <Widget>[
         Expanded(
           child: Text(
             key: const Key('endpointOriginText'),
-            '端点来源：${source.label} · 身份（pin）来源：${resolved.pinSource.label} · $addr',
+            // 「端点来源」这个说法在地址不再来自端点层之后会误导：这一行说的是**信令配置**
+            // 与身份的来源，不是"要拨的那台机器从哪来"（那由连接串 / 服务器簿决定）。
+            '信令配置：${resolved.source.label} · 身份（pin）来源：${resolved.pinSource.label} · $addr',
             style: theme.textTheme.bodySmall,
           ),
         ),

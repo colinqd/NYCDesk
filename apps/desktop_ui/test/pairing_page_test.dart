@@ -512,9 +512,14 @@ void main() {
         ),
       ));
       await tester.pumpAndSettle();
-      // 首次启动：端点层的地址被记成簿里的第一台服务器（升级不该要求人手再粘一次）。
-      expect(find.text('signal.aisvr.asia:3443'), findsWidgets);
-      expect(find.textContaining('端点来源：本地配置'), findsOneWidget);
+      // 端点层是**信令地址**，不是可直连的对端（docs/endpoint-config.md §1）。改前这里把它
+      // 播种进服务器簿并当成对端去拨 —— 桌面端于是直拨信令服务器：TCP/TLS 都通、会话协议
+      // 永远没回应，12s 后只剩一句「握手超时」，服务端看不到 lookup、宿主看不到 session.start
+      // （2026-12-05 现场，NYCD-151）。所以：簿必须保持为空，且界面上说清那一串是什么。
+      expect(books.book.servers, isEmpty);
+      expect(find.textContaining('信令地址 signal.aisvr.asia:3443'), findsOneWidget);
+      expect(find.textContaining('不是被控端的直连地址'), findsOneWidget);
+      expect(find.textContaining('信令配置：本地配置'), findsOneWidget);
       expect(find.textContaining('身份（pin）来源：本地配置'), findsOneWidget);
       // 端点层带 session_pins → 显式 pin，严格校验，不做 TOFU。
       expect(find.textContaining('运维下发的 pin'), findsOneWidget);

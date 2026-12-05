@@ -246,6 +246,44 @@ void main() {
       controller.dispose();
     });
 
+    test('长驻宿主：会话正常结束（session.done）回到「在线」，新会话立刻能接上', () async {
+      // 现场（2026-12-05）：主控端断开后，被控桌面端仍写着「当前状态：有会话」，还给一颗
+      // 「断开被控」。宿主日志证明那一场是**正常收工**（`session.done` + `serve_session_end
+      // index=1 status=Ok`），进程按 --serve 接着等下一场 —— 所以卡住的是壳的状态机。
+      final FakeLauncher launcher = FakeLauncher();
+      final ControlledSessionController controller =
+          ControlledSessionController(hostInstances: FakeHostInstanceService(), launcher: launcher, fixedPairCode: () => '246810');
+      await controller.allow();
+      final FakeHostProcess process = launcher.started.single;
+      await process.emit('port=52001');
+      await process.emit('session_tls=on spki_pin=${'cd' * 32}');
+      await process.emit('srp_ok method=SRP-6a group=3072 role=host peer=colin-win');
+      await process.emit('input_stats applied=12 dropped_stale=0 merged_moves=0 rejected=0 '
+          'release_all=0');
+      expect(controller.phase, ControlledPhase.controlling);
+
+      // 会话结束只打一行事件，进程**不退出**（长驻）。断言必须在这一刻就回头看状态：
+      // 等进程退出再断言，就会被 _onExit 的收尾掩盖掉「界面停在有会话」这个缺陷。
+      await process.emit('{"event":"session.done","role":"host","error_code":null}');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(controller.phase, ControlledPhase.waiting,
+          reason: '宿主还在等下一场会话，界面必须回到「在线」，不能停在「有会话」');
+      expect(controller.isBeingControlled, isFalse);
+      expect(controller.isListening, isTrue);
+      expect(controller.controllingSince, isNull);
+      expect(controller.peerName, isNull);
+      expect(controller.appliedInputs, 0);
+      // 授权的两样（配对码、端口）留着：新会话要能立刻建起来。
+      expect(controller.port, 52001);
+      expect(controller.pairCode, '246810');
+
+      // 新会话能立刻建立：不需要重新点「允许被控」。
+      await process.emit('srp_ok method=SRP-6a group=3072 role=host peer=null');
+      expect(controller.phase, ControlledPhase.controlling);
+      controller.dispose();
+    });
+
     test('会话自然结束（宿主退出）回到 idle，授权不残留', () async {
       final FakeLauncher launcher = FakeLauncher();
       final ControlledSessionController controller =

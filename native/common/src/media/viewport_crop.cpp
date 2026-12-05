@@ -169,5 +169,24 @@ bool PlanNeedsReconfigure(const CropPlan& previous, const CropPlan& next) {
   return previous.out_width != next.out_width || previous.out_height != next.out_height;
 }
 
+SourceExtent AckSourceExtent(std::uint32_t delivered_width, std::uint32_t delivered_height,
+                             std::uint32_t capture_source_width,
+                             std::uint32_t capture_source_height) {
+  SourceExtent extent{};
+  // 「桌面多大」只有采集源知道。交付帧的尺寸是"这一拍发出去的那一块"，裁剪之后它比桌面小 ——
+  // 拿它当 source 会让 connectivity 收到 source == crop，于是把这**一块**当成整块桌面：
+  // 画面按错的比例铺满渲染区、落点整体偏，而 ack 自己看着完全自洽（source == crop == out），
+  // 现场只能从「帧宽与被声明的桌面宽不等」才反推得到（2026-12-05 真机 572×1080 ≠ 618）。
+  if (capture_source_width > 0 && capture_source_height > 0) {
+    extent.width = capture_source_width;
+    extent.height = capture_source_height;
+    return extent;
+  }
+  // 还没量到源几何（首帧之前）：只能报交付尺寸，主控端会在帧尺寸已知之后以帧为准。
+  extent.width = delivered_width;
+  extent.height = delivered_height;
+  return extent;
+}
+
 }  // namespace media
 }  // namespace nycdesk
