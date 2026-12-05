@@ -65,6 +65,34 @@ class SessionInfoTextTest {
         assertEquals(false, text.contains("未分流"))
     }
 
+    /**
+     * 回落要能读出来（NYCD-157）：面板只写「中继」时，用户分不清是自己选错了还是探测判错了。
+     */
+    @Test
+    fun relayFallbackIsSpelledOutNextToTheRoute() {
+        val text = SessionInfoText.compose(
+            SessionInfoState(
+                connected = true,
+                tls = "TLSv1.3",
+                route = SessionRouteKind.RELAY,
+                pathNote = "直连 192.168.110.228:7812 不通（SocketTimeoutException）→ 中继",
+                pinVerified = true,
+            ),
+        )
+        val link = text.lines().first { it.startsWith("链路：") }
+        assertTrue("链路那行必须同时有路由与回落事实：$link", link.contains("中继"))
+        assertTrue(link.contains("直连 192.168.110.228:7812 不通"))
+        assertTrue("加密与身份那两段不许被挤掉：$link", link.contains("TLSv1.3") && link.contains("pin 已校验"))
+    }
+
+    @Test
+    fun noFallbackMeansNoExtraPhrase() {
+        val text = SessionInfoText.compose(
+            SessionInfoState(connected = true, tls = "TLSv1.3", route = SessionRouteKind.DIRECT, pinVerified = true),
+        )
+        assertEquals(false, text.contains("不通"))
+    }
+
     @Test
     fun dropsAreShown() {
         val text = SessionInfoText.compose(

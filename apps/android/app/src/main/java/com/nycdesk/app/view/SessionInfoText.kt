@@ -35,6 +35,13 @@ data class SessionInfoState(
      * 「未分流」。状态有四种，用一个布尔表达必然至少说错一种。
      */
     val route: SessionRouteKind = SessionRouteKind.NO_META,
+    /**
+     * 选路那一步的事实（「直连 192.168.110.228:7812 不通 → 中继」）；null = 没发生回落。
+     *
+     * 与 [route] 并排显示：只有「中继」两个字时，用户分不清是自己选错了、还是探测判错了
+     * （NYCD-157 现场面板只写「中继」，而同一次连接里探测明明报过"可直连"）。
+     */
+    val pathNote: String? = null,
     /** 会话 pin 是否校验通过。 */
     val pinVerified: Boolean = false,
     val dropTimeout: Int = 0,
@@ -114,7 +121,9 @@ object SessionInfoText {
         // 架构里根本不会发生。
         val route = SessionRoute.label(state.route)
         val pin = if (state.pinVerified) "pin 已校验" else "pin 未校验"
-        lines.add("链路：" + tls + " · " + route + " · " + pin)
+        // 回落事实跟在路由后面：读「中继」的人紧接着就能读到「为什么不是直连」。
+        val note = state.pathNote?.let { " · " + it }.orEmpty()
+        lines.add("链路：" + tls + " · " + route + note + " · " + pin)
 
         lines.add(
             "丢弃：超时 " + state.dropTimeout + " · 错片 " + state.dropMismatch +

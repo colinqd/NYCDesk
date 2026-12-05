@@ -46,6 +46,25 @@ class KeyframeResyncTest {
         assertFalse(resync.onKeyframeDropped(1_200))
     }
 
+    /**
+     * 会话起步那一刻只要**一颗**（NYCD-157 的启动时延改动）。
+     *
+     * `startVideoDecoder` 在会话刚建好时要一颗、解码器创建时再要一颗、解码闸门每等一帧也要一次，
+     * 三处都走 [KeyframeResync.whileWaitingForIdr]。同一秒里它们必须合并成一条请求：
+     * 起步本来是为了抢在宿主 GOP 之前拿到画面，变成三颗 120 KB 的 IDR 就只会更慢。
+     */
+    @Test
+    fun `会话起步要一颗，同一秒内的闸门与兜底请求合并`() {
+        val resync = KeyframeResync()
+        assertTrue("起步：解码器一建立就要", resync.whileWaitingForIdr(0))
+        assertFalse("同一毫秒解码器创建时再要：合并", resync.whileWaitingForIdr(0))
+        assertFalse("闸门第一个 delta 被丢时再要：合并", resync.whileWaitingForIdr(120))
+        assertFalse("首帧兜底 1s 周期的第一拍：仍在 1s 窗口内", resync.whileWaitingForIdr(900))
+        assertEquals("一秒之内只许发一颗", 1, resync.requestCount)
+        assertTrue("满 1 秒才轮到第二颗（之后按退避）", resync.whileWaitingForIdr(1_000))
+        assertEquals(2, resync.requestCount)
+    }
+
     @Test
     fun `窗口可以按调用方给的间隔调`() {
         // 间隔放大到 2s：证明限频不是写死 1s，而是真的按参数走。

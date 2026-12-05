@@ -47,6 +47,15 @@ internal class RecordingOutput(private val blockFirstWrite: Boolean = false) : O
 }
 
 /** 轮询等待；超时直接判失败并说清在等什么（不抛自己造的超时异常，免得被当成"被测对象超时"）。 */
+/**
+ * `src/test/resources/tls/selfsigned.pem` 的 SPKI pin。
+ *
+ * 为什么放在这里：四个用例都要"钉住这张自签叶子"（会话通道、可选 pin、按地址钉、回落），
+ * 各写一份 `TlsPin.spkiPin(TlsTestServer.certificate(...))` 就是同一段夹具抄四遍。
+ */
+internal val SELF_SIGNED_PIN: String
+    get() = TlsPin.spkiPin(TlsTestServer.certificate("selfsigned.pem").publicKey.encoded)
+
 internal fun waitUntil(what: String, timeoutMs: Long = 5_000, condition: () -> Boolean) {
     val deadline = System.currentTimeMillis() + timeoutMs
     while (System.currentTimeMillis() < deadline) {

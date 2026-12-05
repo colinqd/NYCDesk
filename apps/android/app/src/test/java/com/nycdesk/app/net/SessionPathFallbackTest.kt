@@ -1,0 +1,214 @@
+package com.nycdesk.app.net
+
+import com.nycdesk.app.net.CandidateRouting.Local
+import com.nycdesk.app.protocol.Candidate
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.Closeable
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 「直连先拨、不通才回落中继」的端到端验收（NYCD-157）。
+ *
+ * 这里不用假 `SessionClient`：中继那一段走的是**真**前导 + **真** TLS 握手，只是把中继换成
+ * 一个把字节原样转给 `TlsTestServer` 的代理。要证明的东西只有一条 —— 回落之后拿到的是一条
+ * 真的建起来的会话（而不是"日志说回落了、socket 却还指着直连"）。
+ *
+ * 两个方向都钉：
+ *   * 直连**连不上**（端口没开）→ 回落，且中继真的被拨过、前导行带对了 session_id；
+ *   * 直连**pin 不符** → **不**回落（中继一次都没被拨）：换了路它还会以同样的方式失败，
+ *     而"用中继再试一次"会把「这台机器的身份变了」洗成「直连偶发不通」（NYCD-34/NYCD-40）。
+ */
+class SessionPathFallbackTest {
+
+    private fun candidate(port: Int) =
+        Candidate(addr = "127.0.0.1", port = port, proto = "tcp", kind = "host", priority = 100)
+
+    /** 本机回环：候选是回环地址时，探测只在"本机也有一块回环"时才判可直连。 */
+    private val loopback = listOf(Local("127.0.0.1", 8))
+
+    private fun grant(port: Int) = RelayEndpoint(
+        addr = "127.0.0.1",
+        port = port,
+        token = "nrt1.payload.sig",
+        sessionId = "android-1764925632000",
+        expiresAtMs = System.currentTimeMillis() + 60_000,
+    )
+
+    @Test
+    fun `直连不通 → 回落到中继，Opened 带着回落事实`() {
+        TlsTestServer("selfsigned.pem", "selfsigned.key").use { host ->
+            FakeRelay(host.port).use { relay ->
+                // 端口上没有任何监听：直连必然 ConnectException（不是超时，用例才跑得快）。
+                val closedPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+                val candidatePlan = CandidateRouting.plan(listOf(candidate(closedPort)), loopback)
+                val plan = SessionPath.plan(candidatePlan, grant(relay.port), System.currentTimeMillis())
+                assertTrue("这条必须判成「可直连、有后备」：$plan", plan is SessionPath.Plan.DirectFirst)
+
+                val opened = SessionChannel.openPlanned(
+                    plan = plan,
+                    configuredPins = listOf(SELF_SIGNED_PIN),
+                    typedPin = "",
+                    fromLookup = SELF_SIGNED_PIN,
+                    pairingCode = null,
+                    allowPlaintext = false,
+                )
+                try {
+                    assertEquals("回落之后这条会话是经中继的", SessionRouteKind.RELAY, opened.route)
+                    assertTrue(
+                        "TLS 真的握上了（中继只是搬字节）：${opened.client.negotiatedProtocol}",
+                        opened.client.negotiatedProtocol == "TLSv1.3",
+                    )
+                    val note = opened.fallback
+                    assertNotNull("回落必须留事实，界面要显示「直连失败→中继」", note)
+                    assertTrue("事实里要写清哪个地址不通：$note", note!!.contains("127.0.0.1:$closedPort"))
+                    assertEquals("中继被拨了一次", 1, relay.accepted.get())
+                    assertEquals(
+                        "前导行必须带本次会话的 role/session_id/ticket",
+                        "NYCDESK-RELAY/1 viewer android-1764925632000 nrt1.payload.sig",
+                        relay.preludes.first(),
+                    )
+                } finally {
+                    opened.client.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `直连 pin 不符 → 不许换中继再试`() {
+        TlsTestServer("selfsigned.pem", "selfsigned.key").use { host ->
+            FakeRelay(host.port).use { relay ->
+                val candidatePlan = CandidateRouting.plan(listOf(candidate(host.port)), loopback)
+                val plan = SessionPath.plan(candidatePlan, grant(relay.port), System.currentTimeMillis())
+                val wrongPin = "11".repeat(32)
+                val failure = try {
+                    SessionChannel.openPlanned(
+                        plan = plan,
+                        configuredPins = listOf(wrongPin),
+                        typedPin = wrongPin,
+                        fromLookup = SELF_SIGNED_PIN,
+                        pairingCode = null,
+                        allowPlaintext = false,
+                    )
+                    throw AssertionError("错 pin 必须失败")
+                } catch (e: Exception) {
+                    e
+                }
+                // 错 pin 在 JSSE 里是 `SSLHandshakeException` 包着裸 `CertificateException`
+                // （消息 `TLS_PIN_MISMATCH: …`）——按类型判会把它当成"握不上手"，也就是会回落。
+                // 断言放在**用户看到什么**上：必须读到身份变了，而不是一句"连不上"。
+                assertTrue(
+                    "用户看到的必须是身份错误本身，不是「连不上」：$failure",
+                    failure.message?.contains("TLS_PIN_MISMATCH") == true,
+                )
+                assertFalse(
+                    "错 pin 绝不许被当成路径问题：$failure",
+                    SessionPath.isConnectivityFailure(failure),
+                )
+                assertEquals("身份类错误一次都不许拨中继", 0, relay.accepted.get())
+            }
+        }
+    }
+}
+
+/**
+ * 假中继：读一行前导、回 `OK` + `PAIRED`，然后把字节原样转给 [upstreamPort]（真 TLS 服务端）。
+ *
+ * 与 `RelayPreludeTest` 里那个"只回一行就关"的假中继不同：这里要的是一条**能跑完 TLS** 的流，
+ * 所以多一段双向转发；前导字符串的契约仍以 `RelayPreludeTest` 为准，这里只数"拨了几次"。
+ */
+private class FakeRelay(private val upstreamPort: Int) : Closeable {
+
+    private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+    private val threads = CopyOnWriteArrayList<Thread>()
+
+    /** 被拨过几次（用来证明"身份类错误没换路"）。 */
+    val accepted = AtomicInteger()
+
+    /** 依次收到的前导行。 */
+    val preludes = CopyOnWriteArrayList<String>()
+
+    val port: Int get() = server.localPort
+
+    private val acceptLoop = Thread({ loop() }, "fake-relay").apply { isDaemon = true; start() }
+
+    private fun loop() {
+        while (true) {
+            val client = try {
+                server.accept()
+            } catch (_: Exception) {
+                return
+            }
+            accepted.incrementAndGet()
+            Thread({ serve(client) }, "fake-relay-conn").apply {
+                isDaemon = true
+                threads.add(this)
+                start()
+            }
+        }
+    }
+
+    private fun serve(client: Socket) {
+        try {
+            val input = client.getInputStream()
+            preludes.add(readLine(input))
+            client.getOutputStream().apply {
+                write("OK android-1764925632000\nPAIRED\n".toByteArray())
+                flush()
+            }
+            Socket(InetAddress.getByName("127.0.0.1"), upstreamPort).use { upstream ->
+                val up = pipe(input, upstream.getOutputStream())
+                val down = pipe(upstream.getInputStream(), client.getOutputStream())
+                up.join(5_000)
+                down.join(5_000)
+            }
+        } catch (_: Exception) {
+            // 客户端主动关连接是正常收尾。
+        } finally {
+            runCatching { client.close() }
+        }
+    }
+
+    private fun pipe(from: InputStream, to: OutputStream): Thread {
+        val thread = Thread({
+            val buffer = ByteArray(8 * 1024)
+            try {
+                while (true) {
+                    val n = from.read(buffer)
+                    if (n < 0) return@Thread
+                    to.write(buffer, 0, n)
+                    to.flush()
+                }
+            } catch (_: Exception) {
+            }
+        }, "fake-relay-pipe").apply { isDaemon = true; start() }
+        threads.add(thread)
+        return thread
+    }
+
+    private fun readLine(input: InputStream): String {
+        val text = StringBuilder()
+        while (true) {
+            val byte = input.read()
+            if (byte < 0 || byte == '\n'.code) break
+            text.append(byte.toChar())
+        }
+        return text.toString()
+    }
+
+    override fun close() {
+        runCatching { server.close() }
+        acceptLoop.join(1_000)
+        threads.forEach { runCatching { it.join(500) } }
+    }
+}
