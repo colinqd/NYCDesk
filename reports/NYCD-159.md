@@ -273,3 +273,30 @@ dup 与 main 对比（同一把尺子，分支自报）：
   （Android 16 + Play 分发才会遇到），或退回 `gomobile bind`（同时要改拓扑，需 Captain 拍板）。
 - **下一步（按性价比）**：① 真机跑 §7 六步；② 蜂窝场景下把客户端 STUN 指向手机 3478 实测打洞；
   ③ 网络切换检测（`ConnectivityManager` 回调 → 提示「地址已变，请停止后重启」），而不是自动重启。
+
+## 9. 合并提示（本分支提交后 main 又前进了）
+
+我开工时 main 是 `ddfbf50a`；收尾时 main 已到 `1e91d7ec`（NYCD-158b PunchLoop）。
+在 **主工作区之外**跑了一次合并预演：
+
+```
+$ git merge-tree --write-tree --name-only main feat/NYCD-159-android-server
+tools/ci/dup_baseline.json
+tools/ci/rules.lock.json
+CONFLICT (content): Merge conflict in tools/ci/dup_baseline.json
+CONFLICT (content): Merge conflict in tools/ci/rules.lock.json
+rc=1
+```
+
+**只有两个门禁文件冲突，代码零冲突**（两条线都刷新过 dup 基线与锁）。合并时按这个顺序处理：
+
+1. 解冲突（两份都不是"谁对"，取合并后的树）；
+2. `python tools/ci/dupcheck.py --update-baseline`
+3. `python tools/ci/rules_guard.py --update-lock --why "NYCD-159 合并后刷新 dup 基线"`
+4. `python tools/ci/runall.py`（应 10/10）
+
+本文 §4.4 的 dup 数字是**在 `ddfbf50a` 基线树上**测的（分支自报），合并后必须按上面重测 ——
+两行数字不是同一个样本，别直接比。
+
+另一处口径：main 上的 `reports/stage-b-metrics.md` 已落后于工作树（门禁每次跑都会重写它，
+本轮我没有把这份自动重写带进提交）。
