@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "f957373d2a222c4e",
-          "value": 17578,
-          "why": "NYCD-152 合并后 dup 基线刷新（阈值未改）"
+          "digest": "62fcdb6ab7d86646",
+          "value": 17596,
+          "why": "NYCD-152b: 首帧组帧水位线判据 + IDR 退避 + LinkRate 分母，Android 用例净增 6 条"
         },
         "abs_headroom": {
-          "digest": "e9ad42e2c3f48056",
-          "value": 651,
-          "why": "NYCD-152 合并后 dup 基线刷新（阈值未改）"
+          "digest": "bf31e6128301d31b",
+          "value": 669,
+          "why": "NYCD-152b: 首帧组帧水位线判据 + IDR 退避 + LinkRate 分母，Android 用例净增 6 条"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "2f1db7c07bf02f2d",
-          "value": "c24f1ed03c7448a2ca17fddd04f07359e53b5031b7427215d3dee8a1e95b5f7c",
-          "why": "NYCD-152 合并后 dup 基线刷新（阈值未改）"
+          "digest": "5e514678bbc852c0",
+          "value": "687813fe9372f4ca2e42afb03fb37107dd49869297391aea5321525be5a32f52",
+          "why": "NYCD-152b: 首帧组帧水位线判据 + IDR 退避 + LinkRate 分母，Android 用例净增 6 条"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "1df98598937abf1b",
-          "value": 1171857,
-          "why": "NYCD-152 合并后 dup 基线刷新（阈值未改）"
+          "digest": "caaeaff31c58611e",
+          "value": 1173034,
+          "why": "NYCD-152b: 首帧组帧水位线判据 + IDR 退避 + LinkRate 分母，Android 用例净增 6 条"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
