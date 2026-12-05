@@ -88,6 +88,18 @@ enum class AudioStartOutcome : std::uint8_t {
   Failed = 4,
 };
 
+// 后端 Start 的统一前置：三个出参必须有效，且 *outcome 先置 Failed（调用方据此区分
+// "没有结果"与"有结果但没起"）。三个实现（WASAPI / 合成 / Linux 占位）逐字相同 ——
+// 判据只留一份，否则某天只在一个实现里补上空指针检查，就是三个后端行为不一致的开头。
+inline bool BeginAudioStart(std::uint16_t* sample_rate, std::uint8_t* channels,
+                            AudioStartOutcome* outcome) {
+  if (sample_rate == nullptr || channels == nullptr || outcome == nullptr) {
+    return false;
+  }
+  *outcome = AudioStartOutcome::Failed;
+  return true;
+}
+
 // 一块 PCM。data 指向后端内部缓冲（或后端的环形缓冲里的连续段），只在下一次 Acquire 之前
 // 有效；frames 是**采样帧数**（单声道下等于样本数），不是字节数。
 struct PcmBlock {

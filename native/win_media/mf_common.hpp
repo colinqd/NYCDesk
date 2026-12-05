@@ -325,6 +325,24 @@ inline Status CreateMemorySample(std::size_t capacity, ComPtr<IMFSample>* out_sa
   return Status::Ok;
 }
 
+// MFT 不自带 sample 时的输出缓冲：缓存复用，容量不够就扩到至少 min_capacity。
+// H.264 与 AAC 两个编码器的 ensure_sample 回调逐字相同，所以判据只留这一份。
+inline Status EnsureOutputSample(ComPtr<IMFSample>* cache, DWORD cb_size, std::size_t min_capacity,
+                                 IMFSample** out) {
+  if (cache == nullptr || out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  if (cache->Get() == nullptr) {
+    const std::size_t wanted = std::max<std::size_t>(static_cast<std::size_t>(cb_size), min_capacity);
+    const Status created = CreateMemorySample(wanted, cache, nullptr);
+    if (!IsOk(created)) {
+      return created;
+    }
+  }
+  *out = cache->Get();
+  return Status::Ok;
+}
+
 // 把一段字节拷进新 sample（解码器喂 Annex-B 用）。时间戳单位 100ns。
 inline Status MakeSampleFromBytes(const std::uint8_t* data, std::size_t size, std::uint64_t pts_us,
                                   ComPtr<IMFSample>* out_sample) {

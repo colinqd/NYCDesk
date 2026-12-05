@@ -323,17 +323,7 @@ class MfAacEncoder final : public AudioEncoder {
     for (int attempt = 0; attempt < 2; ++attempt) {
       const mf_detail::OutputFetch fetched = mf_detail::FetchOutput(
           transform_.Get(), kTag, [this](DWORD cb_size, IMFSample** sample) -> Status {
-            if (output_sample_) {
-              *sample = output_sample_.Get();
-              return Status::Ok;
-            }
-            const Status created = mf_detail::CreateMemorySample(
-                std::max<std::size_t>(cb_size, 4096u), &output_sample_, nullptr);
-            if (!IsOk(created)) {
-              return created;
-            }
-            *sample = output_sample_.Get();
-            return Status::Ok;
+            return mf_detail::EnsureOutputSample(&output_sample_, cb_size, 4096u, sample);
           });
       if (fetched.kind == mf_detail::OutputKind::kStreamChange) {
         // 编码器换了输出类型（码率/帧长协商）：重新读 ASC 并继续。

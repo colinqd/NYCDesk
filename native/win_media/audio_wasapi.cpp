@@ -182,10 +182,9 @@ class WasapiCaptureBackend final : public AudioCaptureBackend {
 
   Status Start(const AudioCaptureRequest& request, std::uint16_t* actual_sample_rate,
                std::uint8_t* actual_channels, AudioStartOutcome* outcome) override {
-    if (actual_sample_rate == nullptr || actual_channels == nullptr || outcome == nullptr) {
+    if (!BeginAudioStart(actual_sample_rate, actual_channels, outcome)) {
       return Status::InvalidArgument;
     }
-    *outcome = AudioStartOutcome::Failed;
     (void)Stop();
     lost_.store(false);
 

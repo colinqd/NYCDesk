@@ -53,13 +53,16 @@ namespace media {
 class FakeAacEncoder final : public AudioEncoder {
  public:
   Status Configure(const AudioEncoderConfig& config) override {
-    if (!IsOk(ValidateAudioEncoderConfig(config))) {
-      return ValidateAudioEncoderConfig(config);
+    const Status valid = ValidateAudioEncoderConfig(config);
+    if (!IsOk(valid)) {
+      return valid;
     }
     config_ = config;
     // 48 kHz 单声道 AAC-LC 的 ASC：objectType=2(5b) | freqIdx=3(4b) | channels=1(4b) | 000
     // → 0b00010_0011_0001_000 = 0x11 0x88。别的采样率不在本轮范围（配置会被上面拒掉）。
     asc_ = {0x11, 0x88};
+    framer_.Reset();
+    queue_.clear();
     configured_ = true;
     return Status::Ok;
   }
@@ -74,20 +77,17 @@ class FakeAacEncoder final : public AudioEncoder {
     auto& record = test::MutableAudioRecord();
     ++record.encodes;
     record.frames_in += frames;
-    if (pending_frames_ == 0) {
-      pending_pts_us_ = pts_us;
-    }
-    pending_frames_ += frames;
-    // 攒够一帧（1024 样本）才"编"一包：与 MF 的 AAC Encoder 对输入样本的要求同构。
-    while (pending_frames_ >= kAacFrameSamples) {
+    // 攒帧用产品那一份（common 的 AacPcmFramer）：替身若自己另攒一套，
+    // "每拍都喂、不是每拍出包"这条被测行为就可能与真编码器不一致。
+    framer_.Push(reinterpret_cast<const std::int16_t*>(pcm_s16le.data), frames, pts_us,
+                 config_.sample_rate);
+    std::uint64_t frame_pts_us = 0;
+    while (framer_.TakeFrame(&frame_pcm_, &frame_pts_us)) {
       Queued queued{};
-      queued.pts_us = pending_pts_us_;
+      queued.pts_us = frame_pts_us;
       queued.frame_id = next_frame_id_++;
       queued.data.assign(32, 0x5A);  // 固定内容：本替身只回答"有没有帧在流"
       queue_.push_back(std::move(queued));
-      pending_frames_ -= kAacFrameSamples;
-      pending_pts_us_ += static_cast<std::uint64_t>(kAacFrameSamples) * 1000000ull /
-                         config_.sample_rate;
     }
     return Status::Ok;
   }
@@ -99,19 +99,18 @@ class FakeAacEncoder final : public AudioEncoder {
     if (queue_.empty()) {
       return Status::NotFound;
     }
-    const Queued& front = queue_.front();
-    scratch_ = front.data;
+    auto& record = test::MutableAudioRecord();
+    ++record.packets;
+    record.bytes += queue_.front().data.size();
+    record.pts_us.push_back(queue_.front().pts_us);
+    record.frame_ids.push_back(queue_.front().frame_id);
+    scratch_ = queue_.front().data;
+    queue_.pop_front();
     out->data = scratch_.data();
     out->size = scratch_.size();
     out->frames = kAacFrameSamples;
-    out->pts_us = front.pts_us;
-    out->frame_id = front.frame_id;
-    auto& record = test::MutableAudioRecord();
-    ++record.packets;
-    record.bytes += scratch_.size();
-    record.pts_us.push_back(front.pts_us);
-    record.frame_ids.push_back(front.frame_id);
-    queue_.pop_front();
+    out->pts_us = record.pts_us.back();
+    out->frame_id = record.frame_ids.back();
     return Status::Ok;
   }
 
@@ -127,6 +126,7 @@ class FakeAacEncoder final : public AudioEncoder {
 
   void Shutdown() override {
     queue_.clear();
+    framer_.Reset();
     configured_ = false;
   }
 
@@ -139,12 +139,12 @@ class FakeAacEncoder final : public AudioEncoder {
 
   AudioEncoderConfig config_{};
   std::vector<std::uint8_t> asc_;
-  bool configured_{false};
+  AacPcmFramer framer_;
+  std::vector<std::int16_t> frame_pcm_;
   std::deque<Queued> queue_;
   std::vector<std::uint8_t> scratch_;
-  std::uint32_t pending_frames_{0};
-  std::uint64_t pending_pts_us_{0};
   std::uint32_t next_frame_id_{0};
+  bool configured_{false};
 };
 
 // 定义放在 viewport_ack_truth_test.cpp（那个可执行文件里放平台出口的替身，与

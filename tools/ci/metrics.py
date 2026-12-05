@@ -47,8 +47,16 @@ class DirStat:
     loc: int
 
 
-def dir_stat(root: Path, relative: str, exclude: list[str] | None = None) -> DirStat:
-    """统计一个目录的文件数与代码行（exclude 里的子目录不计入）。"""
+def dir_stat(root: Path, relative: str, exclude: list[str] | None = None,
+             suffixes: set[str] | None = None) -> DirStat:
+    """统计一个目录的文件数与代码行（exclude 里的子目录不计入）。
+
+    suffixes 给定时只统计这些后缀 —— 平台目录的 LOC 预算（[boundary].platform_max_loc）
+    判的是**源码行**：CMakeLists.txt 与排除清单不是代码。改前这里把目录下所有非文档文件
+    都算进来，于是同一份预算在两道门禁里给出两个数（2026-12-05 实测：boundary 15080、
+    metrics 15475，差的 395 行全是 CMakeLists.txt 391 + common_sources_excluded.txt 4）。
+    同一个判据不许有两个口径。
+    """
     base = root / relative
     files = 0
     loc = 0
@@ -61,6 +69,8 @@ def dir_stat(root: Path, relative: str, exclude: list[str] | None = None) -> Dir
             if any(relative_path == item or relative_path.startswith(item + "/") for item in skip):
                 continue
             if candidate.suffix.lower() in (".md", ".json", ".lock", ".png", ".jpg"):
+                continue
+            if suffixes is not None and candidate.suffix.lower() not in suffixes:
                 continue
             if "__pycache__" in relative_path:
                 continue
@@ -81,8 +91,11 @@ def collect(root: Path, rules: dict) -> dict:
     # 但它们物理上落在 platform_dirs 目录树内：统计平台层时剔除，否则同一份代码两边都算，
     # 复用率会被抬高一截（2026-11-26 复核：0.7749 → 剔除后约 0.72，虚高约 5.7 个百分点）。
     nested_shared = list(rules.get("boundary", {}).get("shared_dirs", []))
-    shared = [dir_stat(root, item) for item in shared_dirs]
-    platform = [dir_stat(root, item, exclude=nested_shared) for item in platform_dirs]
+    # 与 boundary 门禁**同一个文件集合**：它判平台目录 LOC 预算，这里算复用率，两者共用
+    # 一个「平台层有多少代码」的分母，口径不一致就会一边绿一边红（见 dir_stat 的注释）。
+    suffixes = {item.lower() for item in rules.get("boundary", {}).get("source_suffixes", [])} or None
+    shared = [dir_stat(root, item, suffixes=suffixes) for item in shared_dirs]
+    platform = [dir_stat(root, item, exclude=nested_shared, suffixes=suffixes) for item in platform_dirs]
     tools = [dir_stat(root, item) for item in tool_dirs]
 
     shared_loc = sum(stat.loc for stat in shared)

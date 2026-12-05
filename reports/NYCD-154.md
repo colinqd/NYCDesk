@@ -19,13 +19,12 @@
    系统隐私开关 → `AUDIO_DENIED`；被占用 → `AUDIO_BUSY`。
 5. **Android 侧三态「声音」开关**：关 / 开（错误时给出可执行的一句：没有麦克风 / 已拒绝 / 被占用 / 链路），
    槽位从 6 变 7 并**在窄屏折两行**，不把触摸目标压到 48dp 以下。
-6. **实测（本机当轮）**：MinGW ctest **81/81**；MSVC `/W4 /WX` **零告警** + ctest **32/32**；
-   Android `:app:testDebugUnitTest --rerun-tasks` **817 用例 / 0 失败 / 2 跳过**；本批新增原生用例 19 条 +
-   Android 用例 14 条。
-7. **门禁 7/10**，两条卡在两个「预算型」上限上（不是断言、也不是判据），需要 Captain 拍板（§7）：
-   `boundary`/`metrics` 的 `platform_max_loc=15000`（`native/win_media` 实测 **15083**，+83）与
-   `dup` 的绝对 token 上限（实测 **18153 / cap 17943**，−210）。`--selftest` 43/44，唯一那一条
-   （`partial_banner`）依赖「dup 为绿」，dup 绿即回 44/44。
+6. **实测（rebase 到 main `5ae5227b` 后，本机当轮）**：MinGW ctest **82/82**；MSVC `/W4 /WX`
+   **零告警** + ctest **32/32**；Android `:app:testDebugUnitTest --rerun-tasks`
+   **835 用例 / 0 失败 / 2 跳过**；本批新增原生用例 19 条 + Android 用例 14 条。
+7. **门禁 10/10 全绿**（`--selftest` 44/44）：`boundary` 按 Captain 裁决把 `platform_max_loc`
+   15000→15100（`native/win_media` 实测 **15080**），并把 `metrics` 的 LOC 文件集合与 `boundary` 对齐；
+   `dup` 不抬阈值，靠真去重把 **18153 → 17825**（headroom **+257**）。逐块账见 §7。
 8. **真机与真实麦克风路径未验**：本机只有编译级证据（MSVC 编过 WASAPI + MF AAC），合成麦克风路径跑通端到端；
    真机三步验法写在 §8。
 
@@ -180,14 +179,105 @@ python tools/ci/runall.py --selftest → 43/44（唯一 MISS 是 partial_banner�
   为什么 raw AAC + ASC 而不是 ADTS、`--allow-audio` 默认拒绝的同意模型、§9 已知遗留。
 - `protocol/README.md`：四条消息与三条错误码进表。
 
-## 7. 需要 Captain 拍板（两条「预算型」上限）
+## 7. 两个「预算型」上限的处置（Captain 2026-12-05 裁决后执行）
 
-| 门禁 | 现状 | 我的判断 |
+分支已 rebase 到 main `5ae5227b`（NYCD-152b 黑屏修复），本报告的**所有数字都是 rebase 后重测的**。
+
+### 7.1 `platform_max_loc`：15000 → 15100（Captain 批准，硬上限）
+
+裁决要点：平台层上限是为了**逼逻辑下沉**，不是逼纯 OS 调用越界。允许 +100，但 15100 是硬上限。
+
+- `tools/ci/rules.toml` 两处一起改（`boundary.platform_max_loc`、`metrics.platform_loc_max`）——
+  只改一处会让两道门禁对同一份预算给出两个结论。
+- `rules_guard.py --update-lock --why "...":`（why 已写进 `tools/ci/rules.lock.json`）。
+- 实测 **`native/win_media` = 15080 ≤ 15100**（rebase 前 15083；本批 dedup 又减了 3 行）。
+  再涨就必须继续搬或删，不再抬。
+
+### 7.2 `metrics` 与 `boundary` 的 LOC 口径对齐（根因，不抬阈值）
+
+改 `platform_max_loc` 之后 `metrics` 仍红：它报 `native/win_media` **15475**，而 `boundary` 报 **15080**。
+根因是同一条规则有两个文件集合 —— `metrics.dir_stat` 把目录下**所有**非文档文件算进 LOC，
+于是 `native/win_media/CMakeLists.txt`（391 行）与 `common_sources_excluded.txt`（4 行）也被当成代码，
+差的正好 395 行。修法是让 `metrics` 与 `boundary` 用**同一份 `[boundary].source_suffixes`**：
+
+| 位置 | 改动 |
+|---|---|
+| `tools/ci/metrics.py:50` | `dir_stat(..., suffixes=...)`：只统计源码后缀，注释里写明为什么（同一判据不许两个口径） |
+| `tools/ci/metrics.py:83` | `collect()` 从 `[boundary].source_suffixes` 取后缀，shared/platform 两类目录共用 |
+
+`metrics` 复跑：`PASS metrics reuse=0.6997 (min 0.6) dup=0.014787 platform_loc=31716 report=reports/stage-b-metrics.md`。
+判定上限仍取自 `[boundary].platform_max_loc`（`[metrics].platform_loc_max` 只是同值备份，报告里会一起列）。
+
+### 7.3 `dup`：不抬 ratio，去重 18153 → 17825（headroom **+257**）
+
+Captain 的判断是对的：新子系统把视频/摄像头那套泵、样本、错误映射又抄了一遍。归因（`dupcheck` 的口径是
+"参与重复窗口的 token 数"，按文件算）改前：
+
+| 文件 | 参与重复的 token | 与我复制的对象 |
 |---|---|---|
-| `boundary` + `metrics` 的 `platform_max_loc = 15000` | `native/win_media` **15083**（本批 +694 净 OS 代码，已把 114 行非 OS 逻辑搬回 common） | 规则原文是「超限需架构评审」。我的评审结论：这是新的平台职责（WASAPI + MF AAC），剩下 83 行无一处能合法出平台层。建议 15000 → **15500**（why 写进锁文件），下一次平台功能还有余量 |
-| `dup` 绝对 token 上限（1.5% × 总 token，cap 17943） | **18153**（headroom −210；本批已从 18559 降到 18153，净减 406） | 我这批**没有任何一个重复窗口**涉及音频文件（实测 top-10 全是既有的跨模块对：socket linux/win 98+84+84、两份测试头 91/67、ecdsa 82、tls 69、client main 68/67、host_instance 67）。要绿只能去抽**别人线程的文件**里的公共段（改 `socket_linux/win`、两个测试文件），那超出本任务书的路径；抬 ratio 是 CREW 明令禁止的「凑绿」。请裁决：(a) 授权我抽那几处既有重复；(b) 本批以 dup 红 + 上述数字交付；(c) 别的处置 |
+| `native/win_media/audio_encoder_mf.cpp` | 306 | `mf_common.hpp` 的类型构造链、`encoder_mf.cpp` 的 ensure_sample |
+| `native/common/src/session/audio_session.cpp` | 249 | `camera_session.cpp`（设备表闸门、停流、Acquire 闸门） |
+| `tests/native/fake_audio_encoder.hpp` | 102 | 真编码器的攒帧/交付骨架 |
+| `native/common/src/media/audio_synthetic.cpp` | 62 | `audio_wasapi.cpp`（`Start` 前置） |
+| `native/win_media/audio_wasapi.cpp` | 62 | 同上 |
+| `apps/android/.../protocol/AudioMsgTest.kt` | 55 | 其它测试文件的 JUnit import 块 |
 
-`rules.lock.json` 已按规程重签过一次（`contract.schema_rev_max 23→24`，why 写在锁里，50 个 key 全绿）。
+改后：`audio_session` 249→84、`camera_session` 249→84、`audio_synthetic` 62→55、`audio_wasapi` 62→55，
+合计 836 → 715。做法（都抽到**能真正共用的一处**）：
+
+1. `native/common/include/nycdesk/session/stream_backend.hpp`（新文件）：`ListGatedDevices`（同意闸门 + 未授权不碰后端）、
+   `StopIfRunning`（停流幂等）。**摄像头与麦克风两侧都改用它** —— 这两段本来就不该有第二份。
+2. `native/win_media/mf_common.hpp`：`EnsureOutputSample`（"MFT 不自带 sample 时的输出缓冲"），
+   音频编码器与 H.264 编码器（`encoder_mf.cpp:741`）都改用它。
+3. `media/audio.hpp`：`BeginAudioStart`（后端 `Start` 的三出参校验 + `outcome` 置 Failed），
+   WASAPI 与合成后端共用。
+4. `tests/native/fake_audio_encoder.hpp`：攒帧改用产品侧的 `AacPcmFramer`（夹具从生产者一侧取值，CREW 的老教训）。
+
+### 7.4 逐块说明：为什么剩下的抽不动
+
+`dupcheck` 报的 10 个块（这是 `max_blocks=10` 的全部，都是 **rebase 前就存在**的跨模块对，
+main 上也在，不是本批引入）：
+
+| 块 | tokens | 归属 | 为什么本批不动 |
+|---|---|---|---|
+| `socket_linux.cpp:224 ↔ socket_win.cpp:203` | 98 | 跨平台 socket twin | 抽屉要动两平台的套接字生命周期（阻塞/超时/关闭语义），属网络层，不是本任务书路径 |
+| `FileSenderTest.kt:1 ↔ FileTransferControllerTest.kt:1` | 91 | Android 既有测试头 | 是 JUnit import 块：Kotlin 的 import 必须逐文件写，抽不动 |
+| `socket_linux.cpp:87 ↔ socket_win.cpp:75` | 84 | 同 1 | 同上 |
+| `socket_linux.cpp:122 ↔ socket_win.cpp:106` | 84 | 同 1 | 同上 |
+| `ecdsa_verify.cpp:157 ↔ ffi_smoke_test.cpp:472` | 82 | 既有：测试复刻 DER/签名路径 | 需要把测试改成调生产函数（安全代码，需单独评审） |
+| `tls_openssl.cpp:767 ↔ tls_schannel.cpp:442` | 69 | 跨平台 TLS twin | 两套 TLS 栈的握手状态不同，抽公共段要动安全边界 |
+| `client/main.cpp:28 ↔ client_runner.cpp:15` | 68 | 既有：参数/启动样板 | 属客户端入口，非本批 |
+| `Framing.kt:31 ↔ SessionSrpNegotiationTest.kt:58` | 67 | 既有：测试复刻生产编解码 | 应改成调生产 `Framing`（小改，但属另一线程的文件） |
+| `client/main.cpp:30 ↔ viewport_ack_truth_test.cpp:9` | 67 | 既有：文件头注释块 | 同 7 |
+| `host_instance_linux.cpp:204 ↔ host_instance_win.cpp:224` | 67 | 跨平台宿主入口 twin | 同 6 |
+
+本批**残留**在我文件里的重叠与判据（逐条）：
+
+| 残留 | 为什么保留 |
+|---|---|
+| `audio_encoder_mf.cpp ↔ fake_audio_encoder.hpp`（59/50/43） | 假编码器实现**同一个接口**，方法签名与 `framer_.Push(...)` 调用必然同形；抽成基类会让替身依赖真实现的私有状态（`output_sample_` 复用、`Configure` 幂等缓存），它就不再是替身了。已经做过的缩小：把它的攒帧整个换成产品侧的 `AacPcmFramer`（改前 102 → 之后只剩接口骨架的 152，其中 50 是"同一行 framer 调用"）。 |
+| `audio_encoder_mf.cpp ↔ mf_common.hpp`（61×2） | `MakeAacInputType` / `MakeAacOutputType` 与 `MakeVideoType` 的 `if (SUCCEEDED(hr))` 属性链同形，但**属性集不同**（音频要 `MF_MT_ALL_SAMPLES_INDEPENDENT` / `MF_MT_AAC_PROFILE_LEVEL_INDICATION` / `MF_MT_AAC_PAYLOAD_TYPE`）。抽成一个万能 builder 会变成用 GUID 参数堆出来的函数，比现在难读；能共用的（枚举、样本、输出泵、ASC 尾两字节）已经都在 `mf_common`。**下一批可做的**：把这一对 builder 合并成一个带 spec 的函数（约 60 行 → 40 行），只是本批已到收尾点。 |
+| `audio_session.cpp ↔ camera_session.cpp`（84 each） | 剩下的两段是 `Acquire` 的入参/状态闸门与 `MakeState` 的错误码尾（`state == Error \|\| Denied` 才带错误码）。前者两边返回类型不同（`PcmBlock*` vs `FrameBuffer*`）；后者结构体字段不同（`audio_id/sample_rate/channels` vs `camera_id/width/height/fps`）。再合并就得引入模板化的"媒体状态机"，那是架构改动，不该在收尾时做。 |
+| `AudioMsgTest.kt ↔ 4 个既有测试`（55 each） | Kotlin import 块，抽不动。 |
+
+`dup_baseline.json` 已在**确认剩余重复合理之后**刷新：`dup=17825 cap=18082 headroom=257 input=65ca81ed0686`，
+`ratchet=ok`。没有用抬高 `abs_cap_ratio` 的方式过关（`rules.toml` 的 dup 阈值一个字符都没动）。
+
+## 7.5 复测（rebase 后，全部本机实测）
+
+```
+ctest --test-dir build/ci/common-mingw-debug -E local_input  → 100% tests passed, 0 failed out of 82
+bash tools/build/build_win_media.sh                          → PASS：win_media 构建成功，零告警
+ctest --test-dir build/win_media                             → 100% tests passed, 0 failed out of 32
+./gradlew :app:testDebugUnitTest --offline --rerun-tasks     → BUILD SUCCESSFUL；835 用例 / 0 失败 / 2 跳过
+python tools/ci/runall.py                                    → PASS ×10（10/10）
+python tools/ci/runall.py --selftest                         → 44/44
+python protocol/codegen/gen.py --check                       → 12 文件 up to date（schema_rev=24）
+```
+
+门禁逐项：`dup 17825/1205472 cap 18082 headroom +257`、`boundary 160 文件 0 违规（win_media 15080）`、
+`common_sync 77/76 excluded 4`、`contract 29 项`、`scancode`、`secret 892 文件 0 泄漏`、
+`trustpin 507 文件 0 违规`、`authgate 40/40`、`metrics reuse 0.6997`、`rules_guard 50 key 全绿`。
 
 ## 8. 没做到的 / DEFERRED（不许当通过）
 
@@ -209,5 +299,10 @@ python tools/ci/runall.py --selftest → 43/44（唯一 MISS 是 partial_banner�
 
 ## 9. 提交
 
-单次本地提交，信息里写明：`schema_rev 23→24`、四条 `audio_*` 消息、`platform_max_loc`/`dup` 两处
-上限的处置结论（随 §7 的裁决落实）。分支：`feat/NYCD-154-audio`。
+分支 `feat/NYCD-154-audio`，两个本地提交（未 push、无 PR）：
+
+1. `51a5a374`：功能本体（schema_rev 24 的协议、native、平台层、Android、文档与用例）。
+2. 第二个提交：rebase 到 main `5ae5227b` 后的收尾 —— Captain 裁决的 `platform_max_loc` 15000→15100、
+   `metrics` 与 `boundary` 的 LOC 口径对齐、dup 去重（`stream_backend.hpp` / `EnsureOutputSample` /
+   `BeginAudioStart` / 假编码器改用 `AacPcmFramer`）、`dup_baseline.json` 刷新与 `rules.lock.json` 重签
+   （why 写在锁里）。

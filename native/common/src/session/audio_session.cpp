@@ -14,6 +14,7 @@
 
 #include "nycdesk/errors_gen.hpp"
 #include "nycdesk/media/audio_encoder.hpp"
+#include "nycdesk/session/stream_backend.hpp"
 
 namespace nycdesk {
 namespace session {
@@ -21,14 +22,7 @@ namespace session {
 AudioSession::AudioSession(AudioSessionConfig config) : config_(config) {}
 
 Status AudioSession::ListDevices(std::vector<AudioDeviceInfo>* out) const {
-  if (out == nullptr) {
-    return Status::InvalidArgument;
-  }
-  out->clear();
-  if (!config_.allowed || config_.backend == nullptr) {
-    return Status::Ok;  // 未授权/无后端：空表是**正确**的答案，不是错误
-  }
-  return config_.backend->Enumerate(out);
+  return ListGatedDevices(config_.allowed, config_.backend, out);
 }
 
 protocol::AudioState AudioSession::MakeState(protocol::AudioStreamState state,
@@ -132,9 +126,7 @@ protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
 
   // 先停旧设备：麦克风在独占模式驱动上是独占资源，共享模式下重开也要先释放上一次的
   // 捕获客户端，否则某些驱动会把新流报成 Busy。
-  if (config_.backend->running()) {
-    (void)config_.backend->Stop();
-  }
+  StopIfRunning(config_.backend);
   state_ = protocol::AudioStreamState::Starting;
   active_audio_id_ = device->audio_id;
   media::AudioCaptureRequest capture{};
@@ -172,9 +164,7 @@ protocol::AudioState AudioSession::Start(const protocol::AudioStart& request) {
 
 protocol::AudioState AudioSession::Stop(const std::string& reason) {
   // 幂等：没在推流也回 stopped（调用方据此确认设备已释放）。
-  if (config_.backend != nullptr && config_.backend->running()) {
-    (void)config_.backend->Stop();
-  }
+  StopIfRunning(config_.backend);
   const std::string stopped_id = active_audio_id_;
   state_ = protocol::AudioStreamState::Stopped;
   protocol::AudioState out{};
@@ -219,9 +209,7 @@ bool AudioSession::TakeDeviceLost(protocol::AudioState* out) {
 }
 
 void AudioSession::Shutdown() {
-  if (config_.backend != nullptr && config_.backend->running()) {
-    (void)config_.backend->Stop();
-  }
+  StopIfRunning(config_.backend);
   ResetToStopped();
 }
 

@@ -738,18 +738,7 @@ Status MfH264Encoder::PumpOutput() {
     const mf_detail::OutputFetch fetched = mf_detail::FetchOutput(
         transform_.Get(), "encoder_mf", [this](DWORD cb_size, IMFSample** sample) -> Status {
           // 路径 A：MFT 不自带 sample，必须由我们提供（否则部分 MFT 直接 E_INVALIDARG）。
-          if (output_sample_) {
-            *sample = output_sample_.Get();
-            return Status::Ok;
-          }
-          const DWORD requested = (cb_size >= nv12_size_) ? cb_size : static_cast<DWORD>(nv12_size_);
-          const Status created = mf_detail::CreateMemorySample(requested, &output_sample_, nullptr);
-          if (!IsOk(created)) {
-            NoteHr("output sample 初始化", E_OUTOFMEMORY);
-            return created;
-          }
-          *sample = output_sample_.Get();
-          return Status::Ok;
+          return mf_detail::EnsureOutputSample(&output_sample_, cb_size, nv12_size_, sample);
         });
     if (fetched.kind == mf_detail::OutputKind::kStreamChange) {
       // 输出格式在流中变化：按 MF 文档重新取一次协商类型再重设，然后重试。
