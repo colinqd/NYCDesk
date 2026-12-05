@@ -21,11 +21,18 @@
 namespace nycdesk {
 namespace transport {
 
-// 数字越小越优先。顺序是产品口径：输入可靠性 > 文件 > 视频。
+// 数字越小越优先。顺序是产品口径：输入可靠性 > 音频 > 文件 > 视频。
+//
+// 音频为什么夹在输入与文件之间（schema_rev 24）：它是**实时**的 —— 一帧 21 ms，排在
+// 512 KB 的文件块后面就是几秒钟的静音。但它也不能越过输入：输入一条几十字节，
+// 晚 100 ms 用户就点不准；音频晚几毫秒没人听得出来。所以 Audio 只越过 File/Video，
+// 不越过 Reliable。这是**新增一类**而不是复用 BULK：复用会把音频的排队延迟算进文件
+// 的账本里，而这两个数字要分开报（丢一帧音频与丢一个文件块不是同一件事）。
 enum class SendClass : std::uint8_t {
   Reliable = 0,
-  File = 1,
-  Video = 2,
+  Audio = 1,
+  File = 2,
+  Video = 3,
 };
 
 const char* SendClassName(SendClass cls) noexcept;

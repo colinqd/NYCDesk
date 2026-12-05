@@ -37,6 +37,7 @@
 #include "nycdesk/media/config_trace.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/platform/user_directories.hpp"
+#include "nycdesk/media/audio.hpp"
 #include "nycdesk/media/camera.hpp"
 #include "nycdesk/media/frame_scale.hpp"
 #include "nycdesk/media/interfaces.hpp"
@@ -148,6 +149,8 @@ void PrintUsage() {
       "  --insecure-plaintext  会话通道**明文 TCP**（仅开发/回环；启动时打印 session_tls=off 并告警）\n"
       "  --no-input             只传画面、不注入键鼠（被控端设置里关掉「允许远程输入」时用）\n"
       "  --allow-input          显式授权远程注入（Linux 默认**不授权**：长驻不等于默认放权）\n"
+      "  --allow-audio          显式授权采集本机麦克风并推给主控端（默认**拒绝**；与 --allow-camera 互不牵连）\n"
+      "  --audio-synthetic      用合成麦克风替代真实设备（没有声卡的机器/CI；仍需 --allow-audio）\n"
       "  --serve                长驻：一条会话结束后继续等会话（直连或中继，先到先得；需固定 --listen 端口）\n"
       "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
       "                         收工路径退出（放锁、删实例记录、停采集）。不给 = 手工起的，\n"
@@ -400,6 +403,10 @@ int main(int argc, char** argv) {
   // 摄像头默认拒绝：--allow-camera 是唯一放行入口（与 --allow-input 同一条纪律）。
   bool allow_camera = false;
   bool camera_synthetic = false;
+  // 麦克风默认拒绝：--allow-audio 是唯一放行入口（与 --allow-input / --allow-camera 同一条纪律）。
+  // 它与 --allow-camera **互不牵连**：只开麦克风、只开摄像头、两个都开都是合法配置。
+  bool allow_audio = false;
+  bool audio_synthetic = false;
   // 长驻：一条会话结束后继续监听。systemd 的 Restart=always 兜的是**进程崩溃**，
   // 这个循环兜的是「会话正常结束」—— 两者不是一回事，缺一个就会表现为「连一次就再也连不上」。
   bool serve_forever = false;
@@ -795,6 +802,14 @@ int main(int argc, char** argv) {
     }
     if (is("--camera-synthetic")) {
       camera_synthetic = true;
+      continue;
+    }
+    if (is("--allow-audio")) {
+      allow_audio = true;
+      continue;
+    }
+    if (is("--audio-synthetic")) {
+      audio_synthetic = true;
       continue;
     }
     if (is("--serve")) {
@@ -1296,6 +1311,32 @@ int main(int argc, char** argv) {
   }
   config.allow_camera = allow_camera;
   config.camera_backend = camera_backend.get();
+
+  // 麦克风后端：与摄像头同一套纪律 —— 未授权时连创都不创。
+  std::unique_ptr<nycdesk::media::AudioCaptureBackend> audio_backend;
+  if (allow_audio) {
+    nycdesk::media::AudioCaptureBackend* raw_audio = nullptr;
+    const nycdesk::Status audio_created =
+        audio_synthetic ? nycdesk::media::CreateSyntheticAudioCaptureBackend(&raw_audio)
+                        : nycdesk::media::CreateAudioCaptureBackend(&raw_audio);
+    if (!nycdesk::IsOk(audio_created) || raw_audio == nullptr) {
+      // 创建失败不是"拒绝"：仍然把 allow_audio 置真（会话层据此区分 denied 与 error），
+      // 但明确说清本进程没有可用后端 —— 静默降级会让客户端以为对方没有麦克风。
+      std::fprintf(stderr, "host: 麦克风后端创建失败（%s），本机麦克风不可用\n",
+                   nycdesk::StatusName(audio_created));
+      std::printf("audio_backend ok=0 reason=%s\n", nycdesk::StatusName(audio_created));
+      std::fflush(stdout);
+    } else {
+      audio_backend.reset(raw_audio);
+      std::printf("audio_backend ok=1 synthetic=%d\n", audio_synthetic ? 1 : 0);
+      std::fflush(stdout);
+    }
+  } else {
+    std::printf("audio_authorization=denied reason=no-allow-audio\n");
+    std::fflush(stdout);
+  }
+  config.allow_audio = allow_audio;
+  config.audio_backend = audio_backend.get();
 
   if (need_engine) {
     nycdesk::media::MediaEngine* raw_engine = nullptr;

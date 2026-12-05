@@ -30,7 +30,7 @@
 # 通用 ErrorCode：那五种原因的处置各不相同（换目录 / 开授权 / 稍后重试 / 放弃 / 升级），
 # 而通用错误码是"会话级"的，用它表达一次传输的拒绝会让客户端分不清"会话坏了"还是
 # "这一份文件不行"。版本号仍然上移：三份事实源必须声明同一个 schema_rev。
-schema_rev = "23"
+schema_rev = "24"
 generator_version = "1"
 
 [error.AUTH_FAILED]
@@ -245,3 +245,28 @@ id = 31
 retryable = false
 added = true
 doc = "新增：被控端未授权摄像头（--allow-camera）；不是链路故障，不许按可重试处理"
+
+# 被控端麦克风（schema_rev 24，NYCD-154）。与摄像头族一一对应，理由相同：三种失败对应
+# 三种完全不同的用户动作 —— 换设备 / 关掉占用它的程序 / 去被控端打开开关。
+# AUDIO_DENIED 就是任务书里说的「AUDIO_NOT_ALLOWED 类」：语义是**被控端的同意判定**，
+# 不是链路故障，重试一万次也不会变。按 CREW「安全/策略类失败必须在两个层面与网络故障
+# 区分开」，它单独成条且 retryable=false —— 不加进白名单的任何重连循环都不会碰它。
+# AUDIO_BUSY 在独占模式（WASAPI 独占 / 会议软件占用）下才出现：共享模式默认不该撞它，
+# 真撞上了就是「关掉那个程序再试」，所以它是唯一 retryable=true 的一条。
+[error.AUDIO_NO_DEVICE]
+id = 32
+retryable = false
+added = true
+doc = "新增：本机没有可用麦克风（或指定的 audio_id 不存在 / 推流中设备被拔掉）"
+
+[error.AUDIO_BUSY]
+id = 33
+retryable = true
+added = true
+doc = "新增：麦克风被独占占用（WASAPI 打不开设备；关掉占用它的进程后重试可能成功）"
+
+[error.AUDIO_DENIED]
+id = 34
+retryable = false
+added = true
+doc = "新增：被控端未授权麦克风（--allow-audio）；不是链路故障，不许按可重试处理"

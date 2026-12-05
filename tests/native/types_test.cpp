@@ -147,9 +147,12 @@ TEST(types_protocol_constants_come_from_generated_header) {
   // lock_screen / lock_screen_ack / privacy_screen / privacy_screen_ack，19 = lock_state，
   // 20/21 = unlock / unlock_ack，22..24 = unlock_service_get / set / state，
   // 25 = video_feedback，26..31 = 文件互传六条 file_offer / accept / reject / chunk / done / cancel
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 51);
+  // schema_rev 24（NYCD-154）起 55 = 41 会话 + 14 信令：38..41 = audio_list / audio_start /
+  // audio_stop / audio_state（麦克风这一族）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kMessageCount), 55);
   // （口令被拒 / 非锁屏态 / 执行端不可用 / 内部失败 / 服务被关闭）+ rev 16 的 3 条中继
   // （授权过期 / 中继不可达 / 中继拒票）+ rev 17 的 PAIR_CODE_TAKEN（自设码被占）
   // + rev 21 的 3 条 CAMERA_*（无设备 / 被占用 / 未授权）。
-  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 31);
+  // schema_rev 24 起 34 条：+ AUDIO_NO_DEVICE / AUDIO_BUSY / AUDIO_DENIED（32..34）。
+  CHECK_EQ(static_cast<int>(nycdesk::protocol::kErrorCount), 34);
 }

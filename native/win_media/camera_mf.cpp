@@ -32,6 +32,10 @@
 #include <vector>
 
 #include "mf_common.hpp"
+
+// 宽字符串转与句柄摘要在这里（Utf8FromWide / HandleDigest）：与 OS 句柄打交道的代码
+// 只应有一份。
+#include "win_internal.hpp"
 // SourceReader 的头（IMFSourceReader / MF_SOURCE_READER_*）不在 mf_common 里：
 // 编码器/解码器用的是 MFT 接口，只有摄像头采集需要它。
 #include <mfreadwrite.h>
@@ -42,36 +46,6 @@ namespace media {
 namespace {
 
 using mf_detail::ComPtr;
-
-// 设备名是 UTF-8 进协议（protocol arena 全是 UTF-8）：这里只做一次代码页转换。
-std::string ToUtf8(const wchar_t* wide) {
-  if (wide == nullptr || wide[0] == L'\0') {
-    return std::string();
-  }
-  const int needed = ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
-  if (needed <= 1) {
-    return std::string();
-  }
-  std::string out(static_cast<std::size_t>(needed - 1), '\0');
-  ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), needed, nullptr, nullptr);
-  return out;
-}
-
-// camera_id：设备符号链接的 FNV-1a 64 摘要（16 位小写 hex）。
-// 为什么不是直接把符号链接当 id：它含 `\\?\` 前缀、上百字符且可能带不可见字符，进 JSON 与
-// 日志都没有价值。为什么不是下标：插拔顺序变了 id 就变，主控端记住的设置全部失效。
-std::string IdFromLink(const wchar_t* link) {
-  std::uint64_t hash = 1469598103934665603ull;
-  if (link != nullptr) {
-    for (const wchar_t* it = link; *it != L'\0'; ++it) {
-      hash ^= static_cast<std::uint64_t>(*it);
-      hash *= 1099511628211ull;
-    }
-  }
-  char text[17] = {};
-  std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(hash));
-  return std::string(text);
-}
 
 std::uint64_t SteadyUs() {
   using namespace std::chrono;
@@ -220,7 +194,7 @@ class MfCameraBackend final : public CameraBackend {
       if (SUCCEEDED(activation->GetAllocatedString(
               MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &link, &link_len)) &&
           link != nullptr) {
-        entry.info.camera_id = IdFromLink(link);
+        entry.info.camera_id = win::HandleDigest(link);
         ::CoTaskMemFree(link);
       }
       wchar_t* name = nullptr;
@@ -228,7 +202,7 @@ class MfCameraBackend final : public CameraBackend {
       if (SUCCEEDED(activation->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &name,
                                                    &name_len)) &&
           name != nullptr) {
-        entry.info.name = ToUtf8(name);
+        entry.info.name = win::Utf8FromWide(name);
         ::CoTaskMemFree(name);
       }
       if (entry.info.camera_id.empty()) {

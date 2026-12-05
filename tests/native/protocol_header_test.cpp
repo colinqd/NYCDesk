@@ -45,7 +45,7 @@ MediaHeader MakeSampleHeader() {
   header.frag_total = 0x3344;
   header.timestamp_ms = 0x0A0B0C0D;
   header.stream_id = 0x05;
-  header.reserved = 0x06;
+  header.duration_ms = 0x06;
   header.display_id = 0x7788;
   return header;
 }
@@ -61,7 +61,7 @@ MediaHeader MakeSentinelHeader() {
   header.frag_total = 0xCCCC;
   header.timestamp_ms = 0xCCCCCCCC;
   header.stream_id = 0xCC;
-  header.reserved = 0xCC;
+  header.duration_ms = 0xCC;
   header.display_id = 0xCCCC;
   return header;
 }
@@ -72,14 +72,14 @@ bool IsSentinelIntact(const MediaHeader& header) {
          header.flags == sentinel.flags && header.frame_id == sentinel.frame_id &&
          header.frag_index == sentinel.frag_index && header.frag_total == sentinel.frag_total &&
          header.timestamp_ms == sentinel.timestamp_ms && header.stream_id == sentinel.stream_id &&
-         header.reserved == sentinel.reserved && header.display_id == sentinel.display_id;
+         header.duration_ms == sentinel.duration_ms && header.display_id == sentinel.display_id;
 }
 
 bool SameHeader(const MediaHeader& left, const MediaHeader& right) {
   return left.version == right.version && left.kind == right.kind && left.flags == right.flags &&
          left.frame_id == right.frame_id && left.frag_index == right.frag_index &&
          left.frag_total == right.frag_total && left.timestamp_ms == right.timestamp_ms &&
-         left.stream_id == right.stream_id && left.reserved == right.reserved &&
+         left.stream_id == right.stream_id && left.duration_ms == right.duration_ms &&
          left.display_id == right.display_id;
 }
 
@@ -103,7 +103,7 @@ static_assert(offsetof(MediaHeader, frag_index) == 8, "frag_index 必须在 offs
 static_assert(offsetof(MediaHeader, frag_total) == 10, "frag_total 必须在 offset 10");
 static_assert(offsetof(MediaHeader, timestamp_ms) == 12, "timestamp_ms 必须在 offset 12");
 static_assert(offsetof(MediaHeader, stream_id) == 16, "stream_id 必须在 offset 16");
-static_assert(offsetof(MediaHeader, reserved) == 17, "reserved 必须在 offset 17");
+static_assert(offsetof(MediaHeader, duration_ms) == 17, "duration_ms 必须在 offset 17（schema_rev 24 把保留字节改成帧时长；字节数没变）");
 static_assert(offsetof(MediaHeader, display_id) == 18, "display_id 必须在 offset 18");
 
 TEST(protocol_header_layout_is_fixed) {
@@ -118,7 +118,7 @@ TEST(protocol_header_layout_is_fixed) {
   CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, frag_total)), static_cast<std::size_t>(10));
   CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, timestamp_ms)), static_cast<std::size_t>(12));
   CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, stream_id)), static_cast<std::size_t>(16));
-  CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, reserved)), static_cast<std::size_t>(17));
+  CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, duration_ms)), static_cast<std::size_t>(17));
   CHECK_EQ(static_cast<std::size_t>(offsetof(MediaHeader, display_id)), static_cast<std::size_t>(18));
 }
 
@@ -156,7 +156,7 @@ TEST(protocol_header_pack_is_little_endian) {
   CHECK_EQ(static_cast<unsigned>(packed[14]), 0x0Bu);
   CHECK_EQ(static_cast<unsigned>(packed[15]), 0x0Au);
 
-  // stream_id=[16]、reserved=[17]；display_id = 0x7788 → [18]=0x88，[19]=0x77。
+  // stream_id=[16]、duration_ms=[17]（旧名 reserved）；display_id = 0x7788 → [18]=0x88，[19]=0x77。
   CHECK_EQ(static_cast<unsigned>(packed[16]), 0x05u);
   CHECK_EQ(static_cast<unsigned>(packed[17]), 0x06u);
   CHECK_EQ(static_cast<unsigned>(packed[18]), 0x88u);

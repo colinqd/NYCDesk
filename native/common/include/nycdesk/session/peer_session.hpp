@@ -38,9 +38,16 @@
 namespace nycdesk {
 namespace session {
 
-// 媒体流向（生产者 → 消费者）。stream_id 1/0 归 host_to_client，2 归 client_to_host。
+// 媒体流向（生产者 → 消费者）。stream_id 1/0/3 归 host_to_client，2 归 client_to_host。
 inline constexpr const char* kDirectionHostToClient = "host_to_client";
 inline constexpr const char* kDirectionClientToHost = "client_to_host";
+
+// host→client 的媒体流号（schema_rev 24 起三路）：0 桌面、1 摄像头、3 麦克风。
+// 2 被 client→host 占用（见上面的注释），所以音频不能取 2 —— 同一条 TCP 上两个方向
+// 共用 stream_id 空间，撞号会让客户端把对端发来的音频当成自己这一侧的流。
+inline constexpr std::uint8_t kDesktopStreamId = 0;
+inline constexpr std::uint8_t kCameraStreamId = 1;
+inline constexpr std::uint8_t kAudioStreamId = 3;
 
 enum class SessionPhase : std::uint8_t {
   Idle = 0,
@@ -191,6 +198,20 @@ class PeerSession {
   using CameraStopHandler =
       std::function<void(const protocol::CameraStop&, protocol::CameraState* response)>;
 
+  // 麦克风族（schema_rev 24，NYCD-154）。与摄像头族**逐条同构**，理由也一样：
+  //   * start/stop 的处理器直接填一条 audio_state —— 「拒绝 / 无设备 / 被占用 / 隐私开关」
+  //     这四种结果对客户端的下一步动作完全不同，让会话层从 Status 反推就是把业务语义
+  //     复制一份，而副本一定会在下一版与真实原因漂移；
+  //   * list/state 是只读推送（客户端 UI 更新），回调即可。
+  // 为什么单独一族而不是复用 camera_*：两条流的同意开关不同（--allow-audio /
+  // --allow-camera），主控端也要求能只开麦克风不开摄像头。合成一族就把两个同意绑死了。
+  using AudioListHandler = std::function<void(const protocol::AudioList&)>;
+  using AudioStateHandler = std::function<void(const protocol::AudioState&)>;
+  using AudioStartHandler =
+      std::function<void(const protocol::AudioStart&, protocol::AudioState* response)>;
+  using AudioStopHandler =
+      std::function<void(const protocol::AudioStop&, protocol::AudioState* response)>;
+
   // 可视区（schema_rev 22）：主控端上报「在看哪一块」，被控端回报「实际裁了哪一块」。
   //
   // 为什么是两个独立回调而不是一个双向 handler：两条消息的消费者完全不同 —— 被控端拿
@@ -237,6 +258,11 @@ class PeerSession {
   Status SendCameraStart(const protocol::CameraStart& start);
   Status SendCameraStop(const protocol::CameraStop& stop);
   Status SendCameraState(const protocol::CameraState& state);
+  // 麦克风族（schema_rev 24）。
+  Status SendAudioList(const protocol::AudioList& list);
+  Status SendAudioStart(const protocol::AudioStart& start);
+  Status SendAudioStop(const protocol::AudioStop& stop);
+  Status SendAudioState(const protocol::AudioState& state);
 
   // 回一条控制应答（schema_rev 12）。为什么单独两个方法而不是 AcceptMessage：
   // 两条 ack 的结构不同，合成一个「万能 ack」就得在会话层做字段裁剪，而裁剪规则
@@ -359,6 +385,12 @@ class PeerSession {
   void SetCameraStopHandler(CameraStopHandler handler) {
     camera_stop_handler_ = std::move(handler);
   }
+  void SetAudioListHandler(AudioListHandler handler) { audio_list_handler_ = std::move(handler); }
+  void SetAudioStateHandler(AudioStateHandler handler) { audio_state_handler_ = std::move(handler); }
+  void SetAudioStartHandler(AudioStartHandler handler) {
+    audio_start_handler_ = std::move(handler);
+  }
+  void SetAudioStopHandler(AudioStopHandler handler) { audio_stop_handler_ = std::move(handler); }
   void SetLockScreenHandler(LockScreenHandler handler) { lock_screen_handler_ = std::move(handler); }
   void SetPrivacyScreenHandler(PrivacyScreenHandler handler) {
     privacy_screen_handler_ = std::move(handler);
@@ -437,6 +469,11 @@ class PeerSession {
   CameraStartHandler camera_start_handler_;
   CameraStopHandler camera_stop_handler_;
   std::uint64_t camera_requests_handled_{0};
+  AudioListHandler audio_list_handler_;
+  AudioStateHandler audio_state_handler_;
+  AudioStartHandler audio_start_handler_;
+  AudioStopHandler audio_stop_handler_;
+  std::uint64_t audio_requests_handled_{0};
 
   std::vector<std::uint8_t> incoming_;
   std::map<std::string, std::unique_ptr<media::VideoReceiver>> receivers_;

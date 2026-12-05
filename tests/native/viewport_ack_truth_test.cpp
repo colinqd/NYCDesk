@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "fake_audio_encoder.hpp"
 #include "inproc_host_probe.hpp"
 #include "mini_test.hpp"
 #include "nycdesk/common/bytes.hpp"
@@ -356,6 +357,23 @@ Status CreateVideoEncoder(const EncoderConfig& config, VideoEncoder** out) {
   }
   *out = nullptr;
   auto* encoder = new RecordingEncoder();
+  const Status configured = encoder->Configure(config);
+  if (!IsOk(configured)) {
+    delete encoder;
+    return configured;
+  }
+  *out = encoder;
+  return Status::Ok;
+}
+
+// 麦克风编码器的替身（schema_rev 24，NYCD-154）：与视频同一个道理 —— 真 MFT 只在 MSVC
+// 工程里，而"三条媒体源互不依赖"必须在真 RunHost 里观测。实现在fake_audio_encoder.hpp。
+Status CreateAudioEncoder(const AudioEncoderConfig& config, AudioEncoder** out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  *out = nullptr;
+  auto* encoder = new FakeAacEncoder();
   const Status configured = encoder->Configure(config);
   if (!IsOk(configured)) {
     delete encoder;

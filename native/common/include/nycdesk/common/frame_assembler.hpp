@@ -11,7 +11,7 @@
 //   * 上限：分片数上限由单帧字节上限**推导**（AssemblerConfig::max_fragments），
 //     在飞字节超预算时丢最旧的那一帧（见 frame_assembler.cpp 的 EnforceBudget）；
 //   * 多流并行：每个已知 stream_id 有**独立的**重组状态（当前帧 / 已交付帧号 / NACK 节拍）。
-//     桌面（0）与摄像头（1）走同一条通道，两路帧交错到达；单槽状态会把它们判成
+//     桌面（0）、摄像头（1）与麦克风（3）走同一条通道，各路帧交错到达；单槽状态会把它们判成
 //     「同帧 frag_total 突变」或 TooOld，两路同时花屏。这不是前瞻设计，是第二路流的前提；
 //   * 未知流：stream_id 超出协议定义的流号，直接丢弃并计数 —— 否则一个乱发流号的对端
 //     会在会话层造出无数组帧器；
@@ -64,10 +64,11 @@ struct AssemblerConfig {
   // 这道闸只兜「上层长期不取帧」的意外，正常路径永远碰不到。
   std::uint32_t max_in_flight_bytes{2u * max_frame_bytes};
 
-  // 已知媒体流的序号上限：协议只定义 0/1（host→client 桌面 0 / 摄像头 1）与 2（client→host），见
-  // session/peer_session.hpp:40。更大的 stream_id 属于未知流，丢弃并计数。
+  // 已知媒体流的序号上限：协议定义 0/1/3（host→client：桌面 0 / 摄像头 1 / 麦克风 3，
+  // schema_rev 24）与 2（client→host），见 session/peer_session.hpp 的 kDirection* 注释。
+  // 更大的 stream_id 属于未知流，丢弃并计数。
   // 每个流一份重组状态，所以这个数字同时是状态数组的上限（实现里另夹到 255）。
-  std::uint8_t max_known_stream_id{2};
+  std::uint8_t max_known_stream_id{3};
 };
 
 enum class AssemblyStatus : std::uint8_t {

@@ -22,6 +22,9 @@
 #include "nycdesk/media/adaptive_rate.hpp"
 #include "nycdesk/media/config_trace.hpp"
 #include "nycdesk/media/bitrate_budget.hpp"
+#include "nycdesk/media/audio.hpp"
+#include "nycdesk/media/audio_encoder.hpp"
+#include "nycdesk/media/audio_timing.hpp"
 #include "nycdesk/media/feedback_gate.hpp"
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/encoder.hpp"
@@ -34,6 +37,8 @@
 #include "nycdesk/media/viewport_crop.hpp"
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
+#include "nycdesk/session/audio_session.hpp"
+#include "nycdesk/session/audio_wire.hpp"
 #include "nycdesk/session/camera_session.hpp"
 #include "nycdesk/session/camera_wire.hpp"
 #include "nycdesk/session/peer_error_report.hpp"
@@ -126,6 +131,20 @@ struct VideoEncoderOwner {
   VideoEncoderOwner(const VideoEncoderOwner&) = delete;
   VideoEncoderOwner& operator=(const VideoEncoderOwner&) = delete;
   ~VideoEncoderOwner() {
+    if (encoder != nullptr) {
+      encoder->Shutdown();
+      delete encoder;
+    }
+  }
+};
+
+// 音频编码器的生命周期：与 VideoEncoderOwner 同一条理由（MF 的 MFT 要显式释放）。
+struct AudioEncoderOwner {
+  media::AudioEncoder* encoder{nullptr};
+  AudioEncoderOwner() = default;
+  AudioEncoderOwner(const AudioEncoderOwner&) = delete;
+  AudioEncoderOwner& operator=(const AudioEncoderOwner&) = delete;
+  ~AudioEncoderOwner() {
     if (encoder != nullptr) {
       encoder->Shutdown();
       delete encoder;
@@ -907,6 +926,70 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t camera_send_failures = 0;
   bool camera_congested = false;
 
+  // ---- 麦克风（schema_rev 24）----
+  //
+  // 与摄像头同构，但有三处**刻意**的不同，三条都是需求本身：
+  //   1. 不看桌面这一拍有没有帧。音频是实时流：视频静止时它必须照常出声（static_skip
+  //      一跳帧，用户听到的就是断续的音频）。摄像头反过来是「桌面优先」，因为它是辅助画面。
+  //   2. 有自己的编码器与自己的发车道：桌面/摄像头的编码器重建不会碰它，文件传输也不会
+  //      把它顶成几秒静音。
+  //   3. 设备在推流中消失 → 立刻转 Error{AUDIO_NO_DEVICE} 并回报，**绝不**用静音续命。
+  AudioSession audio({config.allow_audio, config.audio_backend});
+  AudioEncoderOwner audio_encoder;
+  media::AudioEncoderConfig audio_encoder_config;
+  std::uint64_t audio_frame_index = 0;
+  std::uint64_t audio_tx_frames = 0;
+  std::uint64_t audio_tx_bytes = 0;
+  std::uint64_t audio_send_failures = 0;
+  // 设备消失/编码失败时那一段没发出去的帧数：丢帧要如实记账，
+  // 不许让它悄悄表现为"对端那边一直很安静"。
+  std::uint64_t audio_dropped_frames = 0;
+  // 采集时间戳（微秒）→ 线上 timestamp_ms 的基准：录音卡的第一块通常不从 0 起，
+  // 减掉第一块的时间戳，主控端的抖动缓冲才有可比的时间轴。
+  std::uint64_t audio_first_pts_us = 0;
+  bool audio_have_first_pts = false;
+  // 退出时释放麦克风（隐私设备不能留在后台采着）。
+  struct AudioShutdownGuard {
+    AudioSession* session{nullptr};
+    ~AudioShutdownGuard() {
+      if (session != nullptr) {
+        session->Shutdown();
+      }
+    }
+  } audio_shutdown{&audio};
+
+  const auto release_audio_encoder = [&]() {
+    if (audio_encoder.encoder != nullptr) {
+      audio_encoder.encoder->Shutdown();
+      delete audio_encoder.encoder;
+      audio_encoder.encoder = nullptr;
+    }
+  };
+  const auto ensure_audio_encoder = [&]() -> bool {
+    if (audio_encoder.encoder != nullptr) {
+      return true;
+    }
+    audio_encoder_config.sample_rate = audio.sample_rate();
+    audio_encoder_config.channels = audio.channels();
+    audio_encoder_config.bitrate_kbps = audio.kbps();
+    media::AudioEncoder* raw = nullptr;
+    const Status created = media::CreateAudioEncoder(audio_encoder_config, &raw);
+    if (!IsOk(created) || raw == nullptr) {
+      std::printf("audio_encoder ok=0 reason=%s\n", StatusName(created));
+      std::fflush(stdout);
+      return false;
+    }
+    audio_encoder.encoder = raw;
+    const std::string_view kind = raw->kind();
+    std::printf("audio_encoder ok=1 sample_rate=%u channels=%u kbps=%u frame_ms=%u kind=%.*s\n",
+                static_cast<unsigned>(audio.sample_rate()),
+                static_cast<unsigned>(audio.channels()), static_cast<unsigned>(audio.kbps()),
+                static_cast<unsigned>(raw->frame_ms()), static_cast<int>(kind.size()),
+                kind.data());
+    std::fflush(stdout);
+    return true;
+  };
+
   const auto release_camera_encoder = [&]() {
     if (camera_encoder.encoder != nullptr) {
       camera_encoder.encoder->Shutdown();
@@ -1062,6 +1145,19 @@ Status RunHost(const HostConfig& config) {
           static_cast<unsigned long long>(camera_send_failures),
           static_cast<int>(protocol::CameraStreamStateName(camera.state()).size()),
           protocol::CameraStreamStateName(camera.state()).data());
+      std::fflush(stdout);
+    }
+    // 麦克风这一路同样单独一行：它的帧率是**产品承诺**（约 48 帧/秒 = 21ms 一帧），
+    // 与视频的 fps 不是同一个口径，混进 video_tx 会让两个数都读不出来。
+    if (config.allow_audio) {
+      const std::string_view audio_state_name =
+          protocol::AudioStreamStateName(audio.state());
+      std::printf("audio_tx frames=%llu bytes=%llu send_failures=%llu dropped=%llu state=%.*s\n",
+                  static_cast<unsigned long long>(audio_tx_frames),
+                  static_cast<unsigned long long>(audio_tx_bytes),
+                  static_cast<unsigned long long>(audio_send_failures),
+                  static_cast<unsigned long long>(audio_dropped_frames),
+                  static_cast<int>(audio_state_name.size()), audio_state_name.data());
       std::fflush(stdout);
     }
     if (!config.video) {
@@ -2741,6 +2837,60 @@ Status RunHost(const HostConfig& config) {
     std::fflush(stdout);
   };
 
+  // 一条 audio_state 的**唯一**出口：协议回报、日志行、可见指示三件事必须同时发生。
+  // 与 publish_camera_state 同构；多做的唯一一件事是把 ASC 填进 streaming 状态 ——
+  // 主控端没有 ASC 就建不起 MediaCodec（Android 的 csd-0），而会话层不持有编码器，
+  // 所以只能在这个"编码器已经存在"的出口补上。
+  //
+  // ★ 为什么要拆成两个：audio_start/stop 的响应由 PeerSession **在处理器返回后**统一发出，
+  //   而"设备消失 / 编码器建不起来 / 发送失败"这几条只有我们自己知道、必须主动发。
+  //   合成一个"记账 + 发送"的 lambda 会让每个请求在线上产生两条一模一样的 audio_state
+  //   （实测：客户端收到 2 条 denied，用例红）。摄像头那一路今天就是这个形状，留待
+  //   合并前统一处理（不在本任务范围内改它）。
+  const auto report_audio_state = [&](protocol::AudioState state) {
+    PrintAudioStateLine(state);
+    log::Event audio_event("audio.state");
+    audio_event.Role("host")
+        .Text("state", std::string(protocol::AudioStreamStateName(state.state)))
+        .Text("audio_id", state.audio_id)
+        .Text("error_code", state.error_code);
+    event_sink.Write(audio_event);
+    if (state.state == protocol::AudioStreamState::Denied) {
+      // 隐私审计行：未授权时的请求必须留下这一行（谁在什么时候要过麦克风）。
+      std::printf("audio_denied audio_id=%s reason=%s\n", state.audio_id.c_str(),
+                  state.message.c_str());
+      std::fflush(stdout);
+    }
+    // 可见指示：与摄像头同一条纪律 —— 用户必须能从本机看到"麦克风正在被远端使用"。
+    std::printf("audio_indicator state=%.*s user_visible=1\n",
+                static_cast<int>(protocol::AudioStreamStateName(state.state).size()),
+                protocol::AudioStreamStateName(state.state).data());
+    std::fflush(stdout);
+  };
+  // 主动推送（不是对某条请求的响应）：记账 + 上线。
+  const auto publish_audio_state = [&](protocol::AudioState state) {
+    report_audio_state(state);
+    (void)session.SendAudioState(state);
+  };
+
+  // 设备表：会话建立时推一次（未授权也推 —— allowed=false 与空表是两件事，主控端要能
+  // 区分「这台机器没有麦克风」与「对方没允许打开麦克风」）。
+  const auto announce_audio_list = [&]() {
+    std::vector<media::AudioDeviceInfo> devices;
+    (void)audio.ListDevices(&devices);
+    protocol::AudioList list{};
+    list.allowed = audio.allowed();
+    for (const media::AudioDeviceInfo& device : devices) {
+      protocol::AudioDevice item{};
+      item.audio_id = device.audio_id;
+      item.name = device.name;
+      item.is_default = device.is_default;
+      list.devices.push_back(std::move(item));
+    }
+    (void)session.SendAudioList(list);
+    PrintAudioListLine(list);
+  };
+
   // 多屏：主控端在会话中用 session.start(display_id) 请求换采集目标 —— 这是「观看目标」
   // 唯一的重定向入口。只切输入不切采集的话，点击会落到一块**画面里看不见**的屏上，
   // 用户看不到自己点到哪，比不切更糟。
@@ -2843,6 +2993,49 @@ Status RunHost(const HostConfig& config) {
         release_camera_encoder();
         next_camera_us = 0;
         publish_camera_state(*response);
+      });
+
+  // ---- 麦克风消息接线（schema_rev 24）----
+  session.SetAudioStartHandler(
+      [&](const protocol::AudioStart& request, protocol::AudioState* response) {
+        std::printf("audio_request audio_id=%s kbps=%u allow=%d\n", request.audio_id.c_str(),
+                    static_cast<unsigned>(request.kbps), config.allow_audio ? 1 : 0);
+        std::fflush(stdout);
+        *response = audio.Start(request);
+        if (audio.streaming()) {
+          // 每次起流都重建 AAC 编码器：码率/采样率是这一段会话的属性，复用上一段的实例
+          // 会让客户端先收到几条与它手里的 ASC 不一致的帧。
+          release_audio_encoder();
+          if (!ensure_audio_encoder()) {
+            (void)audio.Stop("audio encoder unavailable");
+            response->state = protocol::AudioStreamState::Error;
+            response->error_code =
+                std::string(protocol::ErrorCodeName(protocol::ErrorCode::CaptureFailed));
+            response->message = "this build has no AAC encoder";
+          } else {
+            audio_frame_index = 0;
+            audio_tx_frames = 0;
+            audio_tx_bytes = 0;
+            audio_send_failures = 0;
+            audio_dropped_frames = 0;
+            audio_have_first_pts = false;
+            // ASC 必须随这条 streaming 状态一起到客户端（MediaCodec 的 csd-0），
+            // 而发送在 PeerSession 那一侧、处理器返回之后 —— 所以在这里填好。
+            if (audio_encoder.encoder != nullptr) {
+              (void)audio_encoder.encoder->AudioSpecificConfig(&response->asc);
+            }
+          }
+        }
+        report_audio_state(*response);
+      });
+  session.SetAudioStopHandler(
+      [&](const protocol::AudioStop& request, protocol::AudioState* response) {
+        std::printf("audio_stop audio_id=%s detail=%s\n", request.audio_id.c_str(),
+                    request.detail.c_str());
+        std::fflush(stdout);
+        *response = audio.Stop(request.detail);
+        release_audio_encoder();
+        report_audio_state(*response);
       });
 
   // 把 pipeline 统计推给主控端（Q1：注入失败可观测）。
@@ -3524,6 +3717,112 @@ Status RunHost(const HostConfig& config) {
     ++camera_frame_index;
     drain_camera_encoded();
   };
+  // 音频编码帧 → 线上（kind=Audio、stream_id=3、Audio 道）。
+  //
+  // 为什么走 SendMediaPacket 而不是自己拼包头：20 字节头的字段口径是协议事实，
+  // 第二个实现者迟早把 frag_total/frag_index 写成别的口径，而症状是「对端每隔几帧
+  // 乱一下」，最难归因。为什么发送失败只记账不重试：音频帧有**时效**，重试一帧 21ms
+  // 前的音频只会把延迟越推越大；丢帧由 audio_dropped_frames 如实记账。
+  const auto drain_audio_encoded = [&]() {
+    if (audio_encoder.encoder == nullptr) {
+      return;
+    }
+    for (;;) {
+      media::AudioEncodedPacket packet{};
+      const Status taken = audio_encoder.encoder->TakePacket(&packet);
+      if (taken == Status::NotFound) {
+        break;
+      }
+      if (!IsOk(taken)) {
+        ++audio_send_failures;
+        release_audio_encoder();
+        break;
+      }
+      media::EncodedPacket wire{};
+      wire.data = packet.data;
+      wire.size = packet.size;
+      wire.pts_us = packet.pts_us;
+      const std::uint8_t duration_ms = static_cast<std::uint8_t>(media::AudioFrameDurationMs(
+          packet.frame_id, media::kAacFrameSamples, audio.sample_rate()));
+      const Status sent = media::SendMediaPacket(
+          send_queue, transport::SendClass::Audio, protocol::MediaKind::Audio, wire,
+          packet.frame_id, static_cast<std::uint32_t>(packet.pts_us / 1000u),
+          /*display_id=*/0, kAudioStreamId, duration_ms);
+      if (!IsOk(sent)) {
+        ++audio_send_failures;
+        ++audio_dropped_frames;
+        std::printf("audio_send_failed frame_id=%u reason=%s\n", packet.frame_id,
+                    StatusName(sent));
+        std::fflush(stdout);
+        continue;
+      }
+      ++audio_tx_frames;
+      audio_tx_bytes += packet.size;
+    }
+  };
+
+  // 每一拍都跑，**不看**桌面这一拍有没有帧（与 pump_camera 的桌面优先相反，理由见声明处）。
+  const auto pump_audio = [&]() {
+    if (!audio.streaming()) {
+      return;
+    }
+    // 设备在推流中消失：如实回报并收工，**不发静音**。
+    protocol::AudioState lost{};
+    if (audio.TakeDeviceLost(&lost)) {
+      release_audio_encoder();
+      publish_audio_state(lost);
+      return;
+    }
+    if (!ensure_audio_encoder()) {
+      release_audio_encoder();
+      protocol::AudioState failed{};
+      failed.state = protocol::AudioStreamState::Error;
+      failed.audio_id = audio.active_audio_id();
+      failed.error_code =
+          std::string(protocol::ErrorCodeName(protocol::ErrorCode::CaptureFailed));
+      failed.message = "audio encoder could not be created";
+      (void)audio.Stop("audio encoder unavailable");
+      publish_audio_state(failed);
+      return;
+    }
+    for (;;) {
+      media::PcmBlock block{};
+      const Status got = audio.Acquire(&block);
+      if (got == Status::NotFound) {
+        break;  // 这一拍还没有新数据：不是错误
+      }
+      if (!IsOk(got)) {
+        // 采集侧的硬错误：停流并如实回报（不许继续空转，也不许发静音）。
+        const protocol::AudioState failed = audio.Stop(StatusName(got));
+        release_audio_encoder();
+        publish_audio_state(failed);
+        return;
+      }
+      if (!audio_have_first_pts) {
+        audio_first_pts_us = block.timestamp_us;
+        audio_have_first_pts = true;
+      }
+      const std::uint64_t pts_us =
+          block.timestamp_us >= audio_first_pts_us ? block.timestamp_us - audio_first_pts_us : 0;
+      const Status encoded = audio_encoder.encoder->Encode(
+          MakeSpan(reinterpret_cast<const std::uint8_t*>(block.data),
+                   static_cast<std::size_t>(block.frames) * sizeof(std::int16_t)),
+          block.frames, pts_us);
+      if (!IsOk(encoded)) {
+        std::printf("audio_fault encode=%s\n", StatusName(encoded));
+        std::fflush(stdout);
+        release_audio_encoder();
+        const protocol::AudioState failed = audio.Stop("encode failed");
+        publish_audio_state(failed);
+        return;
+      }
+      drain_audio_encoded();
+    }
+  };
+  // 未授权也推一次（allowed=false + 空表）：主控端在用户点之前就能给出可执行文案
+  // 「对方未允许打开麦克风」，而不是让用户点了才收到一条 denied。摄像头那边只在授权时推，
+  // 因为它的设备表本身就是隐私；麦克风的 allowed 位不泄露设备数量，推出去没有代价。
+  announce_audio_list();
   if (config.allow_camera) {
     announce_camera_list();
   }
@@ -3633,6 +3932,7 @@ Status RunHost(const HostConfig& config) {
       break;
     }
     pump_camera();
+    pump_audio();
     if (config.video && congestion_reported) {
       const std::uint64_t stats_now_ms = clock.NowUs() / 1000ull;
       if (stats_now_ms - last_stats_push_ms >= 1000ull) {

@@ -153,3 +153,57 @@ TEST(send_queue_drop_class) {
   CHECK_EQ(channel.sent.size(), static_cast<std::size_t>(0));
   CHECK_EQ(queue.stats().file.queued_messages, static_cast<std::size_t>(0));
 }
+
+// 音频自己的道（schema_rev 24，NYCD-154）：排在 Reliable 之后、File 之前。
+//
+// 为什么这一条必须单独钉：需求是「音频不得被视频与文件阻塞」。文件块一轮 8 块共 512 KB，
+// 在 24 KB/s 的链路上就是二十几秒 —— 音频排在文件后面等于一段时间完全没声音。
+// 同时它也不能越过 Reliable：输入一条几十字节，晚 100ms 用户就点不准。
+TEST(send_queue_audio_lane_precedes_file_and_video) {
+  RecordingChannel channel;
+  FakeClock clock;
+  SendQueueConfig config;
+  SendQueue queue(channel, clock, config);
+
+  CHECK_EQ(SendText(queue, SendClass::Video, "V"), Status::Ok);
+  for (int index = 0; index < 4; ++index) {
+    CHECK_EQ(SendText(queue, SendClass::File, "F" + std::to_string(index)), Status::Ok);
+  }
+  CHECK_EQ(SendText(queue, SendClass::Audio, "A0"), Status::Ok);
+  CHECK_EQ(SendText(queue, SendClass::Audio, "A1"), Status::Ok);
+  CHECK_EQ(SendText(queue, SendClass::Reliable, "R"), Status::Ok);
+  CHECK_EQ(queue.Pump(), Status::Ok);
+
+  // 期望：R（输入永远第一）→ A0,A1（音频整轮发完，不受 file_burst 限制）→ 文件块 → 视频。
+  std::vector<std::string> expected{"R", "A0", "A1"};
+  for (int index = 0; index < 4; ++index) {
+    expected.push_back("F" + std::to_string(index));
+  }
+  expected.push_back("V");
+  CHECK_EQ(channel.sent.size(), expected.size());
+  if (channel.sent.size() == expected.size()) {
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+      CHECK_EQ(channel.sent[index], expected[index]);
+    }
+  }
+  const nycdesk::transport::SendQueueStats stats = queue.stats();
+  CHECK_EQ(stats.audio.messages_sent, static_cast<std::uint64_t>(2));
+  CHECK_EQ(stats.audio.bytes_sent, static_cast<std::uint64_t>(4));
+}
+
+// 音频的容量上限是**安全阀**（256 KB ≈ 32 秒），不是「能排多久」：满了要返回 Busy
+// 让调用方丢帧，而不是无声地把队列撑到几 MB、恢复后一股脑涌出 30 秒前的语音。
+TEST(send_queue_audio_queue_cap_returns_busy) {
+  RecordingChannel channel;
+  FakeClock clock;
+  SendQueueConfig config;
+  // 通道积压使它不能发出去：音频积在队列里才能碰到上限。
+  channel.queue_bytes = config.channel_queue_limit_bytes;
+  SendQueue queue(channel, clock, config);
+
+  std::string blob(config.max_audio_queue_bytes / 2u + 1u, 'a');
+  CHECK_EQ(SendText(queue, SendClass::Audio, blob), Status::Ok);
+  CHECK_EQ(SendText(queue, SendClass::Audio, blob), Status::Busy);
+  // 别的道不受影响：音频满了不许把视频一起挡掉。
+  CHECK_EQ(SendText(queue, SendClass::Video, "V"), Status::Ok);
+}
