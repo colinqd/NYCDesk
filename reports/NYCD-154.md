@@ -17,8 +17,10 @@
    `audio_list` 回 `allowed=false` 且**一次后端都不碰**（设备表本身就是隐私）；拒绝路径有单测钉住。
 4. **失败必须如实上报**：设备消失 → `AUDIO_NO_DEVICE` 并停流，**不**用持续交静音续命（本轮需求点名的错法）；
    系统隐私开关 → `AUDIO_DENIED`；被占用 → `AUDIO_BUSY`。
-5. **Android 侧三态「声音」开关**：关 / 开（错误时给出可执行的一句：没有麦克风 / 已拒绝 / 被占用 / 链路），
-   槽位从 6 变 7 并**在窄屏折两行**，不把触摸目标压到 48dp 以下。
+5. **Android 侧接 NYCD-156 的 `MediaSwitch` 缝**（main `1b7a2ac3`）：`MediaLink.startAudio/stopAudio`
+   从「返回 AUDIO_UNSUPPORTED」换成真发消息，`RemoteControlInbound.AudioState` → `MediaSwitches.onState`，
+   ASC 到了才起 `AudioPlayer`，每秒把播出去的帧数喂成「声音 N/s」。三态小字与文案归 156 的
+   `MediaSwitch`，本批**没有**再写第二套界面状态机（rebase 时把我自己那套底栏改动让掉了）。
 6. **实测（rebase 到 main `5ae5227b` 后，本机当轮）**：MinGW ctest **82/82**；MSVC `/W4 /WX`
    **零告警** + ctest **32/32**；Android `:app:testDebugUnitTest --rerun-tasks`
    **835 用例 / 0 失败 / 2 跳过**；本批新增原生用例 19 条 + Android 用例 14 条。
@@ -78,16 +80,25 @@
 
 ### 1.4 Android（主控端）
 
+**接线点是 NYCD-156 留的缝，不是我自己另起一套界面。** 156（`9007ac40`，main `1b7a2ac3`）
+已经把两个媒体开关抽象成 `session/MediaSwitch.kt`：`MediaLink` 接口（`startCamera/stopCamera/
+startAudio/stopAudio`）、`MediaSwitch` 状态机（OFF/STARTING/ON/DENIED/ERROR/UNSUPPORTED + 三态小字 +
+`hint()`）、`MediaSwitches` 协调器，并在 `SessionClient` 里留了「本基线没有 audio_* 消息 → 返回
+`AUDIO_UNSUPPORTED`」的占位与 `RemoteControlInbound` 的 `TODO(NYCD-154)`。本批做的是**把那两条占位换成真实现**：
+
 | 位置 | 作用 |
 |---|---|
-| `protocol/AudioMsg.kt` | audio_list/start/stop/state 的编解码（只读 x_norm 那套约定不涉及）+ ASC 与设备表 |
+| `protocol/AudioMsg.kt` | `audio_start` / `audio_stop` 的构造、`audio_list` / `audio_state` 的解析。**`audio_state` 的判据只有这一份**：文本入口与 Map 入口共用 `parseState(Map)`，`RemoteControlInbound.AudioState` 调它（同一帧不许被解析两次、两份判据迟早分叉） |
+| `protocol/RemoteControlAck.kt` | 新增 `RemoteControlInbound.AudioState`（判据 `sample_rate`，`audio_id` 可缺省）+ `parseAudioState(root)` 委托给 `AudioMsg` |
 | `media/AudioJitterBuffer.kt` | 目标水位 80 ms（60–120 区间）、补静音不提前播、超 120 ms 丢最旧 |
-| `media/AudioPlayer.kt` | `MediaCodec(audio/mp4a-latm)` + `AudioTrack` 播放线程；ASC 来自 `audio_state` |
+| `media/AudioPlayer.kt` | `MediaCodec(audio/mp4a-latm)` + `AudioTrack` 播放线程；ASC 来自 `audio_state`（没有就报错，不猜） |
 | `media/MediaHeader.kt` | `durationMs`、`KIND_AUDIO`、`STREAM_AUDIO = 3` |
-| `net/SessionClient.kt` | 音频包回调 + `sendAudioStart/Stop` |
-| `view/SessionDock.kt` | AUDIO 槽（`SLOT_MAX` 6→7）+ `SessionDockLayout.perLine/lines`：一排放不下就**折行**，底栏按行数变厚 |
-| `MainActivity.kt:5882-6014` | `toggleAudio` / `onAudioList` / `onAudioState` / `applyAudioUi`（三态文案）/ `refreshAudioReadout` / `stopAudioPlayback`；`rebuildDockSlots` 改行列网格（几何仍由 `SessionDockLayout` 一处算） |
-| `res/drawable/ic_dock_audio.xml` | 图标（仓库无图标库，自绘 vector） |
+| `net/SessionClient.kt` | ① `dispatchFrame` 里按 `kind=Audio + stream_id=3` 就地分流（不进视频组帧器，否则日志里全是"未知流丢弃"）→ `onAudioPacket`；② `MediaLink.startAudio/stopAudio` 从 `AUDIO_UNSUPPORTED` 换成真发 `AudioMsg.start()/stop()`（`audio_id` 必填，还没收到 `audio_state` 就点关时发占位 `default`，被控端 `AudioSession::Stop` 停的是当前那一路，不会关错设备） |
+| `MainActivity.kt` | `onAudioState()`：`MediaSwitches.onState(AUDIO, …)` 落状态 → Streaming 且拿到 ASC 才 `audioPlayer.start()` → Stopped/Denied/Error 一律停播；`refreshAudioRate()` 每秒把**播放线程实际写出的帧数**喂 `MediaSwitch.setRate`，底栏小字显示「声音 N/s」（收到包但没播出去时读数是 0 —— 那是唯一能看见这种失败的地方）；`leaveSession` 里停播 |
+
+**本批从 156 那里让掉的**（我自己实现过、rebase 时按 Captain 的原则丢掉）：底栏 6→7 槽与折行几何
+（156 已做 7 槽 / 48dp / 可拖）、`SessionDock.AudioPhase` 那套三态文案（156 的 `MediaSwitch` 已有）、
+自绘 `ic_dock_audio.xml`（156 自带）。两套底栏几何留着就是两份互相打架的判据。
 
 ### 1.5 测试（新断言必须能红，红过的记录在 §3）
 
@@ -269,15 +280,16 @@ main 上也在，不是本批引入）：
 ctest --test-dir build/ci/common-mingw-debug -E local_input  → 100% tests passed, 0 failed out of 82
 bash tools/build/build_win_media.sh                          → PASS：win_media 构建成功，零告警
 ctest --test-dir build/win_media                             → 100% tests passed, 0 failed out of 32
-./gradlew :app:testDebugUnitTest --offline --rerun-tasks     → BUILD SUCCESSFUL；835 用例 / 0 失败 / 2 跳过
+./gradlew :app:testDebugUnitTest --offline --rerun-tasks     → BUILD SUCCESSFUL；861 用例 / 0 失败 / 2 跳过
 python tools/ci/runall.py                                    → PASS ×10（10/10）
 python tools/ci/runall.py --selftest                         → 44/44
 python protocol/codegen/gen.py --check                       → 12 文件 up to date（schema_rev=24）
 ```
 
-门禁逐项：`dup 17825/1205472 cap 18082 headroom +257`、`boundary 160 文件 0 违规（win_media 15080）`、
+门禁逐项（rebase 到 `1b7a2ac3` 后）：`dup 17927/1211825 cap 18177 headroom +250 input db79fc126439`、`boundary 0 违规（win_media 15080 ≤ 15100）`、
 `common_sync 77/76 excluded 4`、`contract 29 项`、`scancode`、`secret 892 文件 0 泄漏`、
-`trustpin 507 文件 0 违规`、`authgate 40/40`、`metrics reuse 0.6997`、`rules_guard 50 key 全绿`。
+`trustpin 507 文件 0 违规`、`authgate 40/40`、`metrics reuse 0.699`、`rules_guard 50 key 全绿`。
+Android 基线在 156 合并后是 847/0/2，本批新增 14 条（`AudioJitterBufferTest` 7 + `AudioMsgTest` 7），实测 861/0/2。
 
 ## 8. 没做到的 / DEFERRED（不许当通过）
 
