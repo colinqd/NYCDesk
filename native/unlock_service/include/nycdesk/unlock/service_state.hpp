@@ -46,6 +46,10 @@ struct ServiceStatusInfo {
   // 开机是否自启（AUTO_START）。只用于诊断与文档，不参与开关判断：
   // 判断「现在开不开」只看 state。
   bool auto_start{false};
+  // SCM 里现在登记的 binPath（QueryServiceConfig 的原样，可能带引号）。
+  // 空 = 服务不在或查不到。install 靠它判断「这次是迁移还是幂等重写」：
+  // 登记在别的目录时，跳过就等于机器上一直跑着旧位置那份（NYCD-155）。
+  std::string binary_path;
 };
 
 // 查服务真状态。只请求 SERVICE_QUERY_STATUS（不需要更高权限）。

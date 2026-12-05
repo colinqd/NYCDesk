@@ -91,20 +91,49 @@ struct InstallFiles {
   std::string target;
 };
 
+// 这一次 install 属于哪一种。日志与用例都读它：从 sc 计划里反推「是不是迁移」会
+// 把「计划没变但意图变了」这种情况藏起来。
+enum class InstallAction : std::uint8_t {
+  // 服务不在 SCM 里：create。
+  Fresh = 0,
+  // 服务在，且登记着一个**不同**的 binPath（旧构建目录、旧安装路径）：要把它迁到安装目录。
+  Migrate = 1,
+  // 服务在，登记的已经是安装目录那份（或登记路径查不到）：把 binPath/自启幂等地写回一遍。
+  Repair = 2,
+};
+const char* InstallActionName(InstallAction action) noexcept;
+
 // 一次安装要做的全部动作：先复制（copies），再登记（sc）。执行顺序就是这个顺序。
 struct FullInstallPlan {
   InstallLayout layout;
   std::vector<InstallFiles> copies;
   std::vector<std::vector<std::string>> sc;
+  InstallAction action{InstallAction::Fresh};
+  // 迁移前 SCM 里登记着的 binPath（空 = 服务不在，或查不到）。
+  std::string registered_bin_path;
+  // 装完之后 SCM 里应当登记的路径：永远是安装目录里的那份。
+  std::string final_bin_path;
 };
 
 InstallLayout BuildInstallLayout(const std::string& program_files_dir);
-// already_installed = 服务已在 SCM 里：此时是「改成这台机器现在该有的样子」
-// （换 binPath + 确保自启），但落点仍然是安装目录，不是安装器所在目录。
+// already_installed = 服务已在 SCM 里；registered_bin_path = 它此刻登记的 binPath
+// （空 = 查不到）。已存在时一律走「改成这台机器现在该有的样子」（换 binPath + 确保自启），
+// 落点仍然是安装目录，不是安装器所在目录；登记路径与落点不同的那次要记成 Migrate，
+// 因为它是「把服务从旧位置搬过来」，不是「已是该版本所以跳过」（NYCD-155）。
 FullInstallPlan BuildFullInstallPlan(const std::string& installer_exe_path,
-                                     const std::string& program_files_dir, bool already_installed);
+                                     const std::string& program_files_dir, bool already_installed,
+                                     const std::string& registered_bin_path);
 // 路径所在的目录（按 \ 与 / 两种分隔符切）。没有分隔符时返回空串——不猜「当前目录」。
 std::string DirectoryOf(const std::string& path);
+// 两个路径是否指同一个文件（sc 存下来的 binPath 可能带引号、斜杠方向与大小写都不同）。
+// 空串表示「不知道」，一律不算相同：宁可多写一次 sc config，也不要把未知当成已知。
+bool SamePath(const std::string& left, const std::string& right);
+// 逐级建目录时要创建的每一级（**不含**根），最后一级就是 directory 本身：
+// "C:\a\NYCDesk\unlock" → {"C:\a", "C:\a\NYCDesk", "C:\a\NYCDesk\unlock"}。
+// 为什么返回整条链而不是让调用方自己拼：%ProgramFiles%\NYCDesk 本身在多数机器上不存在，
+// 单层 CreateDirectoryW 会返回 ERROR_PATH_NOT_FOUND（NYCD-155 的根因）。
+// 不是带盘符/UNC 的绝对路径时返回空——相对路径不猜「当前目录」。
+std::vector<std::string> DirectoryLevels(const std::string& directory);
 
 // 会话内助手的投放参数。口令**不在**这里：进程列表对全机可见，口令只经匿名管道
 // （见 helper_win.cpp）；这里只决定「哪个 exe、在哪个会话、挂在哪个桌面」。

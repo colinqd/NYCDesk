@@ -43,6 +43,9 @@ target_compile_options(nycdesk_unlock_core PRIVATE ${NYCDESK_UNLOCK_WARNINGS})
 
 if(WIN32)
   add_library(nycdesk_unlock_platform STATIC
+    # UTF-8 ⇄ UTF-16 转换单独一个 TU：安装落地的单测要链它（见下），而不该为此把
+    # 整条命名管道链路链进单测。
+    src/utf8_win.cpp
     src/pipe_win.cpp
     src/inject_win.cpp
     src/service_win.cpp
@@ -97,6 +100,10 @@ target_link_libraries(unlock_service_tests PRIVATE nycdesk_unlock_core)
 if(WIN32)
   # 密钥生成走 BCryptGenRandom、原子写的 DACL 走 advapi32：两个系统库都只在这条路径上需要。
   target_link_libraries(unlock_service_tests PRIVATE bcrypt advapi32)
+  # 安装落地的目录链**必须在真磁盘上验**：NYCD-155 的根因是单层 CreateDirectoryW 在
+  # 父目录缺失时返回 ERROR_PATH_NOT_FOUND，而这件事只有真的去建一次目录才看得见。
+  # 安装本身要管理员权限，这里只调纯函数（建目录/分类错误码），一次都不碰 SCM。
+  target_sources(unlock_service_tests PRIVATE src/utf8_win.cpp src/install_win.cpp)
 endif()
 target_compile_options(unlock_service_tests PRIVATE ${NYCDESK_UNLOCK_WARNINGS})
 if(TARGET nycdesk_mingw_static_runtime)

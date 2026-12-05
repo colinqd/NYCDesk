@@ -45,7 +45,18 @@ nycdesk_unlock_service.exe install
 启停：nycdesk_unlock_ctl.exe service on|off     # 设置页「接受远程解锁请求」走的就是这条
 ```
 
-`install` 可重复执行：已装过时走 upgrade 计划（改 `binPath` + 确保自启），落点仍然是安装目录。
+`install` 可重复执行，三种情况各走一条明确的路（进程输出的第一行就是 `install action=`）：
+
+| action | 什么时候 | 做什么 |
+|---|---|---|
+| `Fresh` | 服务不在 SCM 里 | 建目录 → 复制两个 exe → `sc create … binPath=<安装目录>` |
+| `Migrate` | 服务在，但登记的 `binPath` 在**别处**（旧构建目录、旧安装路径） | 建目录 → 复制 → `sc config binPath=<安装目录>`：把它迁过来，不当成「已是该版本」跳过 |
+| `Repair` | 服务在，登记的已经是安装目录那份（或查不到） | 建目录（已存在就只收窄 DACL）→ 复制（源=目标时跳过）→ 幂等地写回 `binPath` 与自启 |
+
+安装目录是**逐级建**出来的：`%ProgramFiles%\NYCDesk` 在多数机器上本来就不存在，单层
+`CreateDirectoryW` 会以 `ERROR_PATH_NOT_FOUND(3)` 失败（NYCD-155）。失败时报错会点名**哪一级**、
+带 win32 码；只有 `ERROR_ACCESS_DENIED` 才说「需要管理员」，路径不存在/只读盘/被占用各自是一句话。
+装完打印的 `registered_bin_path=` 是从 SCM **读回来**的值，不是回显我们传进去的那份。
 
 ## 协议（本机 IPC，与三端 wire 协议无关）
 

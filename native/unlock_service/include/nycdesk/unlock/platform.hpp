@@ -72,16 +72,26 @@ std::unique_ptr<RequestHandler::Sink> CreateSystemInputSink(int target_session);
 // 宿主侧：连到 `\\.\pipe\nycdesk-input-<session>` 的传输实现。
 std::unique_ptr<PipeTransport> CreateNamedPipeTransport(int session_id);
 
-// 跑一条 `sc.exe` 计划（逐条执行，遇非零立即返回该退出码）。返回 0 = 全部成功。
 // 安装落地（平台层）：复制文件 + 收窄目录 DACL / 卸载时删掉安装目录。
 // 复制与 ACL 是同一件事的两半——只复制不收窄，等于把一个可写的 exe 交给 SCM 以 SYSTEM 启动。
+// copies 为空是合法的（在安装目录里重跑 install：没有文件要更新，只剩 DACL 与登记）。
+// 返回值的类别就是「用户下一步该做什么」：AccessDenied 才是提权能解决的，
+// InvalidArgument/NotSupported/Busy/IoError 提权重跑都不会有变化（见 InstallErrorHint）。
 Status StageInstallFiles(const std::vector<InstallFiles>& copies, const InstallLayout& layout,
                          std::string* detail);
+// 逐级建出 layout.directory 的整条父链（%ProgramFiles%\NYCDesk 本身往往不存在）。
+// 失败时 *detail 点名**哪一级**、win32 码与系统原文；*detail 与返回值同源，不要各印一份。
+Status CreateDirectoryChain(const std::string& directory, std::string* detail);
+// win32 错误码 → 失败类别（纯查表：OS 错误码是平台知识，处置决定它属于哪一类）。
+Status ClassifyInstallError(std::uint32_t win32_error) noexcept;
+// 给用户看的一句话：**只有** AccessDenied 才说「需要管理员」。
+const char* InstallErrorHint(Status kind) noexcept;
 Status RemoveInstallDir(const InstallLayout& layout, std::string* detail);
 // %ProgramFiles%：读环境变量而不是拼死路径（用户可能改过程序目录）。
 // 取不到时回退到 C:\Program Files —— 安装本来就要管理员，那条路径几乎总在。
 std::string DefaultProgramFilesDir();
 
+// 跑一条 `sc.exe` 计划（逐条执行，遇非零立即返回该退出码）。返回 0 = 全部成功。
 int RunScPlan(const std::vector<std::vector<std::string>>& plan);
 
 // 当前进程的映像路径（install 的默认 binPath）。
