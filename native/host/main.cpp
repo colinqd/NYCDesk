@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "lan_address.hpp"
+#include "port_map.hpp"
 #include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/common/pair_code.hpp"
@@ -1444,6 +1445,12 @@ int main(int argc, char** argv) {
   std::thread heartbeat;
   // 监护对象与它引用的注册请求都必须活到 main 结束：心跳线程在会话期间一直在跑。
   nycdesk::protocol::SignalingRegister register_request{};
+  // NYCD-146：端口映射会话与它换来的那一条公网候选。声明在这里（而不是 register 附近）
+  // 是为了让映射发生在**连信令之前** —— 协商最长要几秒，压在注册之前会把"注册太久"
+  // 变成另一个问题。对象活到 main 结束，析构时主动回收映射。
+  std::unique_ptr<nycdesk::host::PortMapSession> port_map;
+  nycdesk::protocol::Candidate wan_candidate{};
+  bool has_wan_candidate = false;
   std::unique_ptr<ClientLink> signaling_link;
   std::unique_ptr<nycdesk::signaling::LinkSupervisor> supervisor;
   LinkStateReporter link_reporter;
@@ -1497,6 +1504,56 @@ int main(int argc, char** argv) {
       config.port = probe->bound_port();
       probe->Close();
       delete probe;
+    }
+
+    // NYCD-146：为本机监听端口要一条**公网可达**的候选（路由器端口映射）。
+    //
+    // 为什么必须在注册之前：register 里登记的候选是主控端唯一的信息来源。只登记局域网地址，
+    // 主控端在移动网络/别的局域网时就必然超时（现场：192.168.110.228:7812）。
+    // 证书：PCP → NAT-PMP → UPnP-IGD 依次尝试（见 port_map.hpp）。
+    //
+    // 不谎报：映射成功但 WAN IP 是 CGNAT/RFC1918 时**不登记**（登记出去等于宣称公网可达），
+    // 打一行 wan_map=cgnat 并立刻回收，不在路由器上留一条没人用的映射。
+    if (config.port != 0) {
+      nycdesk::host::PortMapConfig map_config;
+      map_config.internal_port = config.port;
+      // 只映射这一个监听端口、只映射 TCP（安全边界：不做全端口映射）。
+      map_config.internal_ipv4 = nycdesk::host::SelectLanIPv4(ProbeLocalIPv4());
+      map_config.timeout_ms = 500;
+      map_config.ssdp_timeout_ms = 1000;
+      port_map = std::make_unique<nycdesk::host::PortMapSession>(
+          map_config, nycdesk::host::CreatePortMapIo());
+      (void)port_map->Start(nullptr);
+      const nycdesk::host::PortMapOutcome& mapped_outcome = port_map->outcome();
+      const nycdesk::host::WanRegistration registration =
+          nycdesk::host::DecideWanRegistration(map_config, mapped_outcome);
+      std::printf("%s\n", registration.log_line.c_str());
+      if (registration.register_candidate) {
+        wan_candidate.addr = mapped_outcome.external_ipv4;
+        // 外部端口可能与内部端口不同：登记的是**外部**那个，否则主控端连不到。
+        wan_candidate.port = mapped_outcome.external_port;
+        wan_candidate.proto = "tcp";
+        wan_candidate.kind = "wan";
+        // 比局域网低：同网段直连永远更优；priority 只在同族（同为 wan）内排序。
+        wan_candidate.priority = 50;
+        has_wan_candidate = true;
+        port_map->StartMaintenance([](const nycdesk::host::PortMapOutcome& renewed) {
+          if (renewed.reachable()) {
+            std::printf("wan_map=renew provider=%s wan_ip=%s ext_port=%u lease_s=%u\n",
+                        renewed.provider.c_str(), renewed.external_ipv4.c_str(),
+                        static_cast<unsigned>(renewed.external_port),
+                        static_cast<unsigned>(renewed.lease_seconds));
+          } else {
+            std::printf("wan_map=renew_failed provider=%s reason=%s\n",
+                        renewed.provider.c_str(), renewed.reason.c_str());
+          }
+          std::fflush(stdout);
+        });
+      } else if (mapped_outcome.external_port != 0) {
+        // 映射建出来了但不可达（CGNAT / 上一级私有）：立刻回收，不留僵尸映射。
+        port_map->Release();
+      }
+      std::fflush(stdout);
     }
 
     signaling = std::make_unique<nycdesk::signaling::Client>();
@@ -1577,6 +1634,11 @@ int main(int argc, char** argv) {
     candidate.kind = "host";
     candidate.priority = 100;
     request.candidates.push_back(candidate);
+    // 公网那条（映射成功才有）：kind="wan"，proto 与局域网那条一致。
+    // 协议不新增字段 —— Candidate 的 addr/port/proto/kind/priority 本来就是按列表设计的。
+    if (has_wan_candidate) {
+      request.candidates.push_back(wan_candidate);
+    }
     request.capabilities = allow_camera ? std::vector<std::string>{"input", "video", "camera"}
                                         : std::vector<std::string>{"input", "video"};
     request.profile = "office";

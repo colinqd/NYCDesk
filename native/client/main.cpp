@@ -42,6 +42,7 @@
 #include "nycdesk/common/text.hpp"
 #include "nycdesk/crypto/session_pin.hpp"
 #include "nycdesk/log/event.hpp"
+#include "nycdesk/net/candidate_race.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/protocol_gen.hpp"
@@ -54,6 +55,7 @@
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/net_local.hpp"
 #include "nycdesk/transport/relay.hpp"
 
 // 设备身份是平台无关契约（声明在 common/platform，实现在平台层）：
@@ -1106,22 +1108,69 @@ int main(int argc, char** argv) {
         return looked_up;
       }
 
-      // 候选按 priority 取最大；同优先级保持服务器给出的顺序。
-      const nycdesk::protocol::Candidate* best = nullptr;
-      for (const nycdesk::protocol::Candidate& candidate : reply.candidates) {
-        if (candidate.addr.empty() || candidate.port == 0) {
-          continue;
+      // 候选选择（NYCD-146）。
+      //
+      // 旧行为：按 priority 取一条，拨不通就等满一次超时（跨网络时 6 秒起步），而真正能用的
+      // 公网候选排在后面根本没被拨过。现在：多条候选**并行**拨，同网段优先、公网/中继错开
+      // 300ms，先连上的赢；没有一条可用时给出「为什么 + 该做什么」而不是等超时。
+      //
+      // 中继路径不竞速：中继地址由服务器下发，候选在这条路径上只是兜底。
+      std::string candidate_addr;
+      std::uint16_t candidate_port = 0;
+      if (via_relay) {
+        const nycdesk::protocol::Candidate* best = nullptr;
+        for (const nycdesk::protocol::Candidate& candidate : reply.candidates) {
+          if (candidate.addr.empty() || candidate.port == 0) {
+            continue;
+          }
+          if (best == nullptr || candidate.priority > best->priority) {
+            best = &candidate;
+          }
         }
-        if (best == nullptr || candidate.priority > best->priority) {
-          best = &candidate;
+        if (best == nullptr) {
+          std::fprintf(stderr, "pairing_failed code=NO_CANDIDATE device=%s\n",
+                       reply.device.device_id.c_str());
+          return Status::NotFound;
         }
+        candidate_addr = best->addr;
+        candidate_port = best->port;
+      } else {
+        // 竞速只拨 TCP（TLS 与身份校验在赢家上做一次，理由见 candidate_race.hpp）。
+        const std::unique_ptr<nycdesk::net::CandidateDialer> race_dialer =
+            nycdesk::net::CreateTransportDialer();
+        // 本机网段：候选是否"同一网段"只能由本机回答（net_local.hpp 的实现是 OS 调用）。
+        std::vector<nycdesk::transport::LocalIpv4> local_ipv4;
+        (void)nycdesk::transport::EnumerateLocalIpv4(&local_ipv4);
+        std::vector<nycdesk::net::LocalV4> local;
+        local.reserve(local_ipv4.size());
+        for (const nycdesk::transport::LocalIpv4& entry : local_ipv4) {
+          local.push_back(nycdesk::net::LocalV4{entry.addr, entry.prefix});
+        }
+        const nycdesk::net::RaceResult raced = nycdesk::net::RaceCandidates(
+            reply.candidates, local, nycdesk::net::RaceOptions{}, race_dialer.get());
+        for (const std::string& line : raced.trace) {
+          std::printf("candidate_race %s\n", line.c_str());
+        }
+        if (!raced.connected()) {
+          std::printf("candidate_race failed status=%s elapsed_ms=%llu\n",
+                      nycdesk::StatusName(raced.status),
+                      static_cast<unsigned long long>(raced.elapsed_ms));
+          std::fflush(stdout);
+          std::fprintf(stderr, "client: %s\n", raced.message.c_str());
+          return IsOk(raced.status) ? Status::NotFound : raced.status;
+        }
+        std::printf("candidate_race winner=%s:%u kind=%s elapsed_ms=%llu\n",
+                    raced.winner.addr.c_str(), static_cast<unsigned>(raced.winner.port),
+                    raced.winner.kind.c_str(),
+                    static_cast<unsigned long long>(raced.elapsed_ms));
+        candidate_addr = raced.winner.addr;
+        candidate_port = raced.winner.port;
+        // 竞速只验 TCP 可达性；这条 socket 在这里关掉，真正的会话由 RunClient 重新拨号
+        // 并做 TLS（身份校验只做一次，也不占用竞速的切片预算）。
       }
-      if (best == nullptr) {
-        std::fprintf(stderr, "pairing_failed code=NO_CANDIDATE device=%s\n", reply.device.device_id.c_str());
-        return Status::NotFound;
-      }
-      nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host), best->addr.c_str());
-      config.endpoint.port = best->port;
+      nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host),
+                                 candidate_addr.c_str());
+      config.endpoint.port = candidate_port;
       std::printf("pairing_ok pair_code=%s device_id=%s candidate=%s:%u tls=%s\n", pair_code.c_str(),
                   reply.device.device_id.c_str(), config.endpoint.host,
                   static_cast<unsigned>(config.endpoint.port), client.tls_version().c_str());

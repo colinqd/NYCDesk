@@ -10,13 +10,19 @@
 
 #include "nycdesk/transport/net_bsd.hpp"
 
+#include "nycdesk/transport/net_local.hpp"
+
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <vector>
 
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
 #else
+#include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -52,6 +58,73 @@ Status ResolveTcpAddress(const char* host, std::uint16_t port, bool passive, Res
   out->protocol = found->ai_protocol;
   ::freeaddrinfo(found);
   return Status::Ok;
+}
+
+Status EnumerateLocalIpv4(std::vector<LocalIpv4>* out) {
+  if (out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  out->clear();
+#if defined(_WIN32)
+  static std::once_flag once;
+  std::call_once(once, [] {
+    WSADATA data{};
+    (void)::WSAStartup(MAKEWORD(2, 2), &data);
+  });
+  ULONG size = 16 * 1024;
+  std::vector<char> buffer(size);
+  auto* addresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+  const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+  if (::GetAdaptersAddresses(AF_INET, flags, nullptr, addresses, &size) != NO_ERROR) {
+    return Status::IoError;
+  }
+  for (auto* adapter = addresses; adapter != nullptr; adapter = adapter->Next) {
+    if (adapter->OperStatus != IfOperStatusUp) {
+      continue;
+    }
+    for (auto* unicast = adapter->FirstUnicastAddress; unicast != nullptr;
+         unicast = unicast->Next) {
+      if (unicast->Address.lpSockaddr == nullptr ||
+          unicast->Address.lpSockaddr->sa_family != AF_INET) {
+        continue;
+      }
+      const sockaddr_in* address = reinterpret_cast<const sockaddr_in*>(unicast->Address.lpSockaddr);
+      LocalIpv4 entry;
+      if (::inet_ntop(AF_INET, &address->sin_addr, entry.addr, sizeof(entry.addr)) == nullptr) {
+        continue;
+      }
+      entry.prefix = unicast->OnLinkPrefixLength;
+      out->push_back(entry);
+    }
+  }
+  return Status::Ok;
+#else
+  ifaddrs* list = nullptr;
+  if (::getifaddrs(&list) != 0) {
+    return Status::IoError;
+  }
+  for (ifaddrs* entry = list; entry != nullptr; entry = entry->ifa_next) {
+    if (entry->ifa_addr == nullptr || entry->ifa_addr->sa_family != AF_INET ||
+        entry->ifa_netmask == nullptr) {
+      continue;
+    }
+    const sockaddr_in* address = reinterpret_cast<const sockaddr_in*>(entry->ifa_addr);
+    const sockaddr_in* mask = reinterpret_cast<const sockaddr_in*>(entry->ifa_netmask);
+    LocalIpv4 local;
+    if (::inet_ntop(AF_INET, &address->sin_addr, local.addr, sizeof(local.addr)) == nullptr) {
+      continue;
+    }
+    const std::uint32_t bits = ntohl(mask->sin_addr.s_addr);
+    unsigned prefix = 0;
+    for (std::uint32_t remaining = bits; remaining != 0; remaining &= (remaining - 1)) {
+      ++prefix;
+    }
+    local.prefix = prefix;
+    out->push_back(local);
+  }
+  ::freeifaddrs(list);
+  return Status::Ok;
+#endif
 }
 
 }  // namespace transport
