@@ -147,6 +147,23 @@ sealed class RemoteControlInbound {
         val reason: String,
     ) : RemoteControlInbound()
 
+    /**
+     * `session.camera_state`（id=35，schema_rev 21）：摄像头这一路的状态，拒绝与错误也走这条。
+     *
+     * 判别不看 `action`（这条没有），而看 `state` 的**取值**落在 CameraStreamState 里：
+     * lock_state 也用 `state`，但它的取值是 Locked/Unlocked，两组 wire 名不相交。
+     *
+     * TODO(NYCD-154)：麦克风的 `audio_state`（schema_rev 24）落地后，照这里加一条
+     * `AudioState`（判据是 `audio_id` 这个键），并接进 `MediaSwitches.onState(AUDIO, …)`。
+     * 本基线没有这条消息，所以只留调用点、不猜格式。
+     */
+    data class CameraState(
+        val state: String,
+        val cameraId: String,
+        val errorCode: String,
+        val message: String,
+    ) : RemoteControlInbound()
+
     companion object {
         /**
          * 解析一帧会话 JSON。不是控制相关的帧返回 null（调用方继续按回显处理）。
@@ -156,17 +173,37 @@ sealed class RemoteControlInbound {
          */
         fun parse(text: String): RemoteControlInbound? {
             if (!text.startsWith("{")) return null
-            if (!text.contains("\"action\"") && !text.contains("\"code\"")) return null
+            if (!text.contains("\"action\"") && !text.contains("\"code\"") && !text.contains("\"state\"")) {
+                return null
+            }
             val root = try {
                 Json.parse(text) as? Map<*, *> ?: return null
             } catch (_: Exception) {
                 return null
             }
             parseLockState(root)?.let { return it }
+            parseCameraState(root)?.let { return it }
             parseUnlockServiceState(root)?.let { return it }
             SessionControlAck.parse(root)?.let { return Ack(it) }
             SessionErrorWire.parse(root)?.let { return PeerError(it) }
             return null
+        }
+
+        /**
+         * 摄像头状态。判据是 `state` 的取值能落进 CameraStreamState（与 lock_state 的
+         * Locked/Unlocked 不相交），且这条没有 `action`（带 action 的是控制族）。
+         * 未知取值一律返回 null：宁可当无关帧，也不许把「不认识的状态」当成「开着」。
+         */
+        private fun parseCameraState(root: Map<*, *>): CameraState? {
+            if (root.containsKey("action")) return null
+            val state = root.str("state") ?: return null
+            if (!CAMERA_STATES.contains(state)) return null
+            return CameraState(
+                state = state,
+                cameraId = root.str("camera_id") ?: "",
+                errorCode = root.str("error_code") ?: "",
+                message = root.str("message") ?: "",
+            )
         }
 
         /**
@@ -200,5 +237,8 @@ sealed class RemoteControlInbound {
                 else -> null
             }
         }
+
+        /** CameraStreamState 的 wire 名（schema [enums].CameraStreamState）。 */
+        private val CAMERA_STATES = setOf("Starting", "Streaming", "Stopped", "Denied", "Error")
     }
 }

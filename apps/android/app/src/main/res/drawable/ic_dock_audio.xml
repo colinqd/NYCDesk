@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 声音开关（NYCD-156）：麦克风。与其余自绘图标同一套约定（24×24 视口、白色笔画、运行时 tint）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineJoin="round"
+        android:pathData="M12,3a2.4,2.4 0 0 1 2.4,2.4v5.2a2.4,2.4 0 0 1 -4.8,0V5.4A2.4,2.4 0 0 1 12,3z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M6.6,10.6v0.4a5.4,5.4 0 0 0 10.8,0v-0.4" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M12,16.4v3.2M8.8,19.8h6.4" />
+</vector>

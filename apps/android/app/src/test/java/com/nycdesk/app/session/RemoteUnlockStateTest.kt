@@ -156,6 +156,79 @@ class RemoteUnlockStateTest {
         assertEquals("解锁服务：运行中", state.serviceLabel())
     }
 
+    /**
+     * 底栏「远程解锁」这一格的三态（用户 2026-12-05：详情按钮改为远程解锁按钮）。
+     *
+     * 三态来自服务真值（`unlock_service_state` 的 running/available，NYCD-153 的
+     * `service=… available=…` 语义），不是本地记忆值 —— 所以每一条都要能被一条回执推动。
+     */
+    @Test
+    fun gateHasTheThreeStatesTheButtonMustShow() {
+        val ready = lockedState()
+        ready.onServiceState(ready.beginServiceQuery(), running = true, available = true, reason = "")
+        assertEquals(UnlockGate.READY, ready.gate())
+
+        val stopped = lockedState()
+        stopped.onServiceState(stopped.beginServiceQuery(), running = false, available = false, reason = "远程解锁服务已停止")
+        assertEquals("服务没跑 = 第二个态", UnlockGate.SERVICE_STOPPED, stopped.gate())
+        assertTrue("必须说清去哪开：${stopped.gateReason()}", stopped.gateReason().contains("解锁服务"))
+
+        val noSession = lockedState()
+        noSession.onServiceState(noSession.beginServiceQuery(), running = true, available = false, reason = "没有交互会话")
+        assertEquals("服务在跑但没人登录 = 第三个态", UnlockGate.NO_INTERACTIVE_SESSION, noSession.gate())
+        assertTrue("必须说清是「无人登录」而不是「服务停了」：${noSession.gateReason()}", noSession.gateReason().contains("登录"))
+    }
+
+    @Test
+    fun gateStaysHonestWhenTheTruthIsNotKnownYet() {
+        val locked = lockedState()
+        assertEquals("还没查服务状态：不许假装可用", UnlockGate.SERVICE_UNKNOWN, locked.gate())
+        val unknownLock = RemoteUnlockState()
+        assertEquals("还没收到锁屏状态", UnlockGate.LOCK_UNKNOWN, unknownLock.gate())
+        val unlocked = RemoteUnlockState().apply { onPeerLockState(false, seq = 1) }
+        assertEquals(UnlockGate.NOT_LOCKED, unlocked.gate())
+    }
+
+    @Test
+    fun gateOrderPutsTheImpossibleCasesFirst() {
+        // 解锁服务停了 + 机器本来就开着：用户要看到的是「不需要解锁」（那是现在的事实），
+        // 而不是一句与当下无关的服务告警。
+        val state = RemoteUnlockState().apply { onPeerLockState(false, seq = 1) }
+        state.onServiceState(state.beginServiceQuery(), running = false, available = false, reason = "")
+        assertEquals(UnlockGate.NOT_LOCKED, state.gate())
+
+        // 锁着 + 服务停了：这时「服务已停止」才是拦路的那个原因。
+        val locked = lockedState()
+        locked.onServiceState(locked.beginServiceQuery(), running = false, available = false, reason = "")
+        assertEquals(UnlockGate.SERVICE_STOPPED, locked.gate())
+
+        // 锁着 + 可用 + 次数用尽：先说次数，再说别的。
+        val exhausted = lockedState()
+        exhausted.onServiceState(exhausted.beginServiceQuery(), running = true, available = true, reason = "")
+        repeat(RemoteUnlockState.MAX_ATTEMPTS) {
+            val seq = exhausted.beginAttempt("pw")!!
+            exhausted.noteAttemptSent(seq)
+            exhausted.onAck(seq, ok = false, errorCode = RemoteUnlockState.ERROR_WRONG_PASSWORD, message = "")
+        }
+        assertEquals(UnlockGate.EXHAUSTED, exhausted.gate())
+        assertTrue(exhausted.gateReason().contains("本机键盘"))
+    }
+
+    @Test
+    fun gateLabelIsShortButNeverClaimsTheWrongState() {
+        assertEquals("解锁", lockedState().gateLabel())
+        val stopped = lockedState()
+        stopped.onServiceState(stopped.beginServiceQuery(), running = false, available = false, reason = "")
+        assertEquals("解锁·停", stopped.gateLabel())
+        val noSession = lockedState()
+        noSession.onServiceState(noSession.beginServiceQuery(), running = true, available = false, reason = "")
+        assertEquals("解锁·无人", noSession.gateLabel())
+        // 可用态 + 锁着：小字要顺带报剩余次数（一次机会都没有时才是「用尽」）。
+        val ready = lockedState()
+        ready.onServiceState(ready.beginServiceQuery(), running = true, available = true, reason = "")
+        assertEquals("解锁 3", ready.gateLabel())
+    }
+
     @Test
     fun staleServiceStateIsIgnored() {
         val state = RemoteUnlockState()

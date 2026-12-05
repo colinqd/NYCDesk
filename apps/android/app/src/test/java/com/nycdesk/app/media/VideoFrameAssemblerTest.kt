@@ -9,34 +9,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VideoFrameAssemblerTest {
-    /** 按 20B 小端头构造媒体包（首字节 version=2）。 */
-    private fun pkt(
-        frameId: Long,
-        fragIndex: Int,
-        fragTotal: Int,
-        payload: ByteArray,
-        timestampMs: Long = 1000L,
-        streamId: Int = 0,
-        flags: Int = 0,
-        displayId: Int = 0,
-    ): ByteArray {
-        val f = ByteArray(MediaHeader.SIZE + payload.size)
-        fun u8(i: Int, v: Int) { f[i] = (v and 0xFF).toByte() }
-        fun u16(i: Int, v: Int) { u8(i, v); u8(i + 1, v ushr 8) }
-        fun u32(i: Int, v: Long) {
-            u8(i, v.toInt()); u8(i + 1, (v ushr 8).toInt())
-            u8(i + 2, (v ushr 16).toInt()); u8(i + 3, (v ushr 24).toInt())
-        }
-        u8(0, MediaHeader.VERSION); u8(1, MediaHeader.KIND_VIDEO)
-        u16(2, flags); u32(4, frameId); u16(8, fragIndex); u16(10, fragTotal)
-        u32(12, timestampMs); u8(16, streamId); u8(17, 0); u16(18, displayId)
-        System.arraycopy(payload, 0, f, MediaHeader.SIZE, payload.size)
-        return f
-    }
-
     @Test
     fun header_littleEndianParse() {
-        val p = pkt(0x01020304L, 2, 5, byteArrayOf(0xAA.toByte()), timestampMs = 0x05060708L,
+        val p = mediaPacket(0x01020304L, 2, 5, byteArrayOf(0xAA.toByte()), timestampMs = 0x05060708L,
             streamId = 1, flags = MediaHeader.FLAG_KEYFRAME, displayId = 3)
         val h = MediaHeader.parse(p)!!
         assertEquals(2, h.version)
@@ -55,9 +30,9 @@ class VideoFrameAssemblerTest {
     @Test
     fun completesInOrderAndOutOfOrder() {
         val a = VideoFrameAssembler()
-        val p0 = pkt(1, 0, 3, byteArrayOf(1, 2), flags = MediaHeader.FLAG_KEYFRAME)
-        val p1 = pkt(1, 1, 3, byteArrayOf(3, 4))
-        val p2 = pkt(1, 2, 3, byteArrayOf(5), timestampMs = 9999L)
+        val p0 = mediaPacket(1, 0, 3, byteArrayOf(1, 2), flags = MediaHeader.FLAG_KEYFRAME)
+        val p1 = mediaPacket(1, 1, 3, byteArrayOf(3, 4))
+        val p2 = mediaPacket(1, 2, 3, byteArrayOf(5), timestampMs = 9999L)
         assertNull(a.onPacket(p0, 0))
         assertNull(a.onPacket(p1, 0))
         val f = a.onPacket(p2, 0)!!
@@ -69,31 +44,31 @@ class VideoFrameAssemblerTest {
 
         // 乱序：末片先到
         val b = VideoFrameAssembler()
-        assertNull(b.onPacket(pkt(2, 2, 3, byteArrayOf(5)), 0))
-        assertNull(b.onPacket(pkt(2, 0, 3, byteArrayOf(1, 2)), 0))
-        val g = b.onPacket(pkt(2, 1, 3, byteArrayOf(3, 4)), 0)!!
+        assertNull(b.onPacket(mediaPacket(2, 2, 3, byteArrayOf(5)), 0))
+        assertNull(b.onPacket(mediaPacket(2, 0, 3, byteArrayOf(1, 2)), 0))
+        val g = b.onPacket(mediaPacket(2, 1, 3, byteArrayOf(3, 4)), 0)!!
         assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5), g.annexB)
     }
 
     @Test
     fun duplicateFragmentIsIdempotent() {
         val a = VideoFrameAssembler()
-        a.onPacket(pkt(3, 0, 2, byteArrayOf(1)), 0)
-        a.onPacket(pkt(3, 0, 2, byteArrayOf(9)), 0)  // 重复 index=0，不应再增加计数
-        assertNull(a.onPacket(pkt(3, 0, 2, byteArrayOf(9)), 0))
-        val f = a.onPacket(pkt(3, 1, 2, byteArrayOf(2)), 0)!!
+        a.onPacket(mediaPacket(3, 0, 2, byteArrayOf(1)), 0)
+        a.onPacket(mediaPacket(3, 0, 2, byteArrayOf(9)), 0)  // 重复 index=0，不应再增加计数
+        assertNull(a.onPacket(mediaPacket(3, 0, 2, byteArrayOf(9)), 0))
+        val f = a.onPacket(mediaPacket(3, 1, 2, byteArrayOf(2)), 0)!!
         assertArrayEquals(byteArrayOf(1, 2), f.annexB)  // 保留首次到达的片
     }
 
     @Test
     fun fragTotalMismatchResets() {
         val a = VideoFrameAssembler()
-        a.onPacket(pkt(4, 0, 3, byteArrayOf(1)), 0)
-        a.onPacket(pkt(4, 1, 3, byteArrayOf(2)), 0)
+        a.onPacket(mediaPacket(4, 0, 3, byteArrayOf(1)), 0)
+        a.onPacket(mediaPacket(4, 1, 3, byteArrayOf(2)), 0)
         // 同 frame_id 突然 fragTotal=2：丢弃旧状态重建
-        assertNull(a.onPacket(pkt(4, 0, 2, byteArrayOf(7)), 0))
+        assertNull(a.onPacket(mediaPacket(4, 0, 2, byteArrayOf(7)), 0))
         assertEquals(1, a.droppedMismatchCount)
-        val f = a.onPacket(pkt(4, 1, 2, byteArrayOf(8)), 0)!!
+        val f = a.onPacket(mediaPacket(4, 1, 2, byteArrayOf(8)), 0)!!
         assertArrayEquals(byteArrayOf(7, 8), f.annexB)
     }
 
@@ -101,15 +76,15 @@ class VideoFrameAssemblerTest {
     fun streamFilterAndTimeout() {
         val a = VideoFrameAssembler()
         // stream_id=2（client→host）应被丢弃
-        assertNull(a.onPacket(pkt(5, 0, 1, byteArrayOf(1), streamId = 2), 0))
+        assertNull(a.onPacket(mediaPacket(5, 0, 1, byteArrayOf(1), streamId = 2), 0))
         assertEquals(1, a.droppedStreamCount)
 
         // stream 0/1 正常
-        assertNotNull(a.onPacket(pkt(6, 0, 1, byteArrayOf(1), streamId = 1), 0))
+        assertNotNull(a.onPacket(mediaPacket(6, 0, 1, byteArrayOf(1), streamId = 1), 0))
 
         // 超时：单片帧在 121ms 后 prune 应丢弃
         val b = VideoFrameAssembler(timeoutMs = 120)
-        b.onPacket(pkt(7, 0, 2, byteArrayOf(1)), 0)
+        b.onPacket(mediaPacket(7, 0, 2, byteArrayOf(1)), 0)
         assertEquals(1, b.prune(121))
         assertEquals(1, b.droppedTimeoutCount)
         assertEquals(0, b.inFlightCount)
@@ -134,7 +109,7 @@ class VideoFrameAssemblerTest {
         var complete: VideoFrameAssembler.CompleteFrame? = null
         for (i in 0 until total) {
             val flags = if (i == 0) MediaHeader.FLAG_KEYFRAME else 0
-            complete = a.onPacket(pkt(1, i, total, payload, flags = flags), now) ?: complete
+            complete = a.onPacket(mediaPacket(1, i, total, payload, flags = flags), now) ?: complete
             assertEquals("收到第 $i 片时不该判整帧超时", 0, a.droppedTimeoutCount)
             now += 20
         }
@@ -152,7 +127,7 @@ class VideoFrameAssemblerTest {
         var complete: VideoFrameAssembler.CompleteFrame? = null
         for (i in (0 until total).reversed()) {
             val flags = if (i == 0) MediaHeader.FLAG_KEYFRAME else 0
-            complete = a.onPacket(pkt(2, i, total, payload, flags = flags), now) ?: complete
+            complete = a.onPacket(mediaPacket(2, i, total, payload, flags = flags), now) ?: complete
             now += 20
         }
         assertNotNull(complete)
@@ -164,10 +139,10 @@ class VideoFrameAssemblerTest {
     fun aStalledFrameIsStillDropped() {
         // 「还在收」不等于「永不超时」：同一帧静默超过 idle 超时，仍然要丢，否则内存被僵尸帧占住。
         val a = VideoFrameAssembler(timeoutMs = 120)
-        a.onPacket(pkt(3, 0, 5, byteArrayOf(1)), 0)
-        a.onPacket(pkt(3, 1, 5, byteArrayOf(2)), 100)
+        a.onPacket(mediaPacket(3, 0, 5, byteArrayOf(1)), 0)
+        a.onPacket(mediaPacket(3, 1, 5, byteArrayOf(2)), 100)
         assertEquals(0, a.droppedTimeoutCount)
-        a.onPacket(pkt(3, 2, 5, byteArrayOf(3)), 260) // 距上一片 160ms > 120ms
+        a.onPacket(mediaPacket(3, 2, 5, byteArrayOf(3)), 260) // 距上一片 160ms > 120ms
         assertEquals(1, a.droppedTimeoutCount)
     }
 
@@ -178,7 +153,7 @@ class VideoFrameAssemblerTest {
         var now = 0L
         var dropped = 0
         for (i in 0 until 40) {
-            a.onPacket(pkt(4, i % 8, 8, byteArrayOf(9)), now)
+            a.onPacket(mediaPacket(4, i % 8, 8, byteArrayOf(9)), now)
             now += 100
             dropped = a.droppedTimeoutCount
             if (dropped > 0) break
@@ -190,14 +165,14 @@ class VideoFrameAssemblerTest {
     fun overflowDropsTheOldestFrameAndCountsIt() {
         // 4 个并发帧 × 169KB 之上还有余量；上限只兜意外，不参与正常路径。
         val a = VideoFrameAssembler(maxInFlightFrames = 2)
-        a.onPacket(pkt(10, 0, 4, byteArrayOf(1)), 0)
-        a.onPacket(pkt(11, 0, 4, byteArrayOf(2)), 1)
-        a.onPacket(pkt(12, 0, 4, byteArrayOf(3)), 2)
+        a.onPacket(mediaPacket(10, 0, 4, byteArrayOf(1)), 0)
+        a.onPacket(mediaPacket(11, 0, 4, byteArrayOf(2)), 1)
+        a.onPacket(mediaPacket(12, 0, 4, byteArrayOf(3)), 2)
         assertEquals(2, a.inFlightCount)
         assertEquals(1, a.droppedOverflowCount)
         // 最旧的（frame 10）被丢，新的两帧还在。
-        a.onPacket(pkt(11, 1, 4, byteArrayOf(4)), 3)
-        a.onPacket(pkt(12, 1, 4, byteArrayOf(5)), 4)
+        a.onPacket(mediaPacket(11, 1, 4, byteArrayOf(4)), 3)
+        a.onPacket(mediaPacket(12, 1, 4, byteArrayOf(5)), 4)
         assertEquals(1, a.droppedOverflowCount)
     }
 }

@@ -1,6 +1,24 @@
 package com.nycdesk.app.session
 
 /**
+ * 远程解锁入口的可用性（用户 2026-12-05：底栏「详情」那一格换成「远程解锁」）。
+ *
+ * 三态是用户点名的那三个：可用 / 服务未运行 / 无交互会话；其余四个是「还不知道」与
+ * 「现在不该点」的如实表达 —— 少写任何一个，界面就会把「不知道」画成「可用」。
+ */
+enum class UnlockGate {
+    READY,
+    SERVICE_STOPPED,
+    NO_INTERACTIVE_SESSION,
+    SERVICE_UNKNOWN,
+    LOCK_UNKNOWN,
+    NOT_LOCKED,
+    EXHAUSTED,
+    PENDING,
+}
+
+
+/**
  * 远程解锁的界面状态机（纯 Kotlin，零 `android.*` 依赖，JVM 单测钉住每一次迁移）。
  *
  * 为什么这些判断必须在这里而不是散在对话框回调里，和三件「看起来对」的事有关：
@@ -207,6 +225,64 @@ class RemoteUnlockState(private var nextSeq: Long = 5000L) {
         if (!running) return "解锁服务：已停止"
         if (!serviceAvailable) return "解锁服务：运行中（无交互会话）"
         return "解锁服务：运行中"
+    }
+
+    /**
+     * 底栏「远程解锁」这一格现在处于什么状态（[UnlockGate]）。
+     *
+     * 为什么要有它、而不是让界面直接读 [canAttempt]：`canAttempt` 只回答「锁着没有」，
+     * 而用户 2026-12-05 的要求是**服务不可用时要说明原因**。真值有两个来源 ——
+     * `session.start.unlock_available`（能力位）与 `unlock_service_state` 的
+     * running/available（SCM 实查，NYCD-153 的 `service=… available=…`）—— 后者在本仓库
+     * 是**唯一有生产者**的那一份（NYCD-153 报告：`unlock_available` 至今没有生产者），
+     * 所以这里以它为准，并把它翻译成用户能照着做的一句话。
+     *
+     * 顺序是刻意的：先说当下的事实（没锁 / 不知道锁没锁），再说拦路的原因（服务停了 /
+     * 没人登录），最后才是次数与在途。反过来的话，用户会在「根本不需要解锁」的时候
+     * 被告知「服务已停止」，而那是一条与当下无关的告警。
+     */
+    fun gate(): UnlockGate = when {
+        peerLocked == null -> UnlockGate.LOCK_UNKNOWN
+        peerLocked == false -> UnlockGate.NOT_LOCKED
+        serviceRunning == false -> UnlockGate.SERVICE_STOPPED
+        serviceRunning == true && !serviceAvailable -> UnlockGate.NO_INTERACTIVE_SESSION
+        attemptsLeft <= 0 -> UnlockGate.EXHAUSTED
+        pendingSeq != null -> UnlockGate.PENDING
+        serviceRunning == null -> UnlockGate.SERVICE_UNKNOWN
+        else -> UnlockGate.READY
+    }
+
+    /**
+     * 不可用时的原因（可执行的一句）；可用时返回空串。
+     *
+     * 每一条都要能照着做：去开服务 / 去被控端登录 / 去本机键盘解锁 / 等一秒。
+     * 只说「不可用」等于把用户丢在原地。
+     */
+    fun gateReason(): String = when (gate()) {
+        UnlockGate.READY -> ""
+        UnlockGate.LOCK_UNKNOWN -> "还没收到被控端的锁屏状态，稍等一秒"
+        UnlockGate.NOT_LOCKED -> "被控端当前未锁屏，不需要解锁"
+        UnlockGate.SERVICE_STOPPED ->
+            "被控端的远程解锁服务已停止：在「更多 → 解锁服务」里打开它再回来"
+        UnlockGate.NO_INTERACTIVE_SESSION ->
+            "解锁服务在运行，但被控端此刻没有可登录的会话：需要有人在被控端登录一次"
+        UnlockGate.EXHAUSTED ->
+            "已用完全部 $MAX_ATTEMPTS 次尝试。请在被控端本机键盘上解锁 —— 再试只会触发账户锁定"
+        UnlockGate.PENDING -> "正在等待被控端回应"
+        UnlockGate.SERVICE_UNKNOWN -> "正在向被控端查询解锁服务状态…"
+    }
+
+    /**
+     * 底栏那一格的小字（图标下面，最多五六个字）。
+     *
+     * 「·停 / ·无人」把两个不可用态写在用户眼前：用户不必先点一下才知道服务没跑。
+     * 可用时顺带报剩余次数（3 → 2 → 1），那是用户唯一能自己判断「还能试几次」的地方。
+     */
+    fun gateLabel(): String = when (gate()) {
+        UnlockGate.SERVICE_STOPPED -> "解锁·停"
+        UnlockGate.NO_INTERACTIVE_SESSION -> "解锁·无人"
+        UnlockGate.READY -> "解锁 $attemptsLeft"
+        else -> "解锁"
     }
 
     private var lastLockSeq: Long = 0L

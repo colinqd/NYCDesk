@@ -1,0 +1,276 @@
+package com.nycdesk.app.session
+
+/**
+ * 摄像头 / 麦克风两个开关的状态与文案（纯 Kotlin，零 `android.*` 依赖，JVM 单测钉死）。
+ *
+ * 用户 2026-12-05 的原话是「整体按钮缩小后，增加开关摄像头和声音的按钮」。两个开关的**行为**
+ * 是同一条链：发请求 → 等被控端的 `camera_state` / `audio_state` → 按回执显示。所以它们共用
+ * 一个状态机，只在文案与错误码上分开 —— 两份实现迟早出现「摄像头被拒会解释、麦克风被拒只是
+ * 变灰」这种不对称。
+ *
+ * 三条不能退让的纪律：
+ *
+ *  1. **发了不等于开了。** 点一下只进 [MediaPhase.STARTING]；只有回执说 `Streaming` 才是开着。
+ *     网络上一秒的延迟里，界面写着「已开」就是骗人。
+ *  2. **被拒不是失败。** `Denied` 的下一步是去被控端开授权（`--allow-camera` / `--allow-audio`），
+ *     重试一万次也不会变；`Error` 的下一步取决于错误码（没设备 / 被占用 / 内部错误）。
+ *     合成一句「打开失败」会把用户推到一条永远走不通的路上。
+ *  3. **迟到的回执不许复活已经停掉的流。** 停流之后收到的 `Streaming`（通道乱序、对端重复推送）
+ *     一律忽略，否则用户点「关」之后画面又回来了。
+ *
+ * 发送端为什么是个接口（[MediaLink]）：这一层的判据要能被单测逐条驱动，而真实发送在
+ * `SessionClient`（只在会话线程上碰通道）。接口也让「这一版还没有麦克风控制消息」这件事
+ * 变成一个**明确返回值**，而不是让按钮静默不响。
+ */
+
+/** 一路媒体开关的状态。UNSUPPORTED = 这一版根本没有对应的协议消息（不是失败，是能力缺失）。 */
+enum class MediaPhase { OFF, STARTING, ON, DENIED, ERROR, UNSUPPORTED }
+
+enum class MediaKind { CAMERA, AUDIO }
+
+/**
+ * 摄像头 / 麦克风控制消息的发送端。返回 null = 已发出；返回字符串 = 发不出去的那一句原因。
+ *
+ * 为什么用「返回原因」而不是抛异常：调用点就在点击回调里，抛异常会把「还没连上」这种
+ * 常规情况变成崩溃现场；而原因本身就是要显示给用户的那句话。
+ */
+interface MediaLink {
+    fun startCamera(): String?
+
+    fun stopCamera(cameraId: String): String?
+
+    fun startAudio(): String?
+
+    fun stopAudio(audioId: String): String?
+}
+
+/** 一路开关的状态机。迁移只有：OFF → STARTING → ON / DENIED / ERROR / UNSUPPORTED → OFF。 */
+class MediaSwitch(val kind: MediaKind) {
+
+    var phase: MediaPhase = MediaPhase.OFF
+        private set
+
+    /** 被控端回执里实际在用的那台设备（停流时要原样带回去）。 */
+    var deviceId: String = ""
+        private set
+
+    var errorCode: String = ""
+        private set
+
+    var message: String = ""
+        private set
+
+    /** 实测帧率（摄像头）/ 每秒包数（麦克风）：由调用方按秒喂进来，用来证明「真的在来」。 */
+    var rate: Int = 0
+        private set
+
+    /** 最近一次发送失败/超时的原因（显示给用户）。 */
+    var lastProblem: String = ""
+        private set
+
+    val isOn: Boolean get() = phase == MediaPhase.ON
+
+    fun setRate(perSecond: Int) {
+        rate = perSecond.coerceAtLeast(0)
+    }
+
+    /** 用户点了「开」：先落到 STARTING，再由发送结果决定是继续等还是当场失败。 */
+    fun beginStart() {
+        reset()
+        phase = MediaPhase.STARTING
+    }
+
+    /** 用户点了「关」：立刻算关（停流是本地决定，不需要对端同意）。 */
+    fun beginStop() {
+        phase = MediaPhase.OFF
+        errorCode = ""
+        message = ""
+        lastProblem = ""
+    }
+
+    /**
+     * 发送本身失败（没有会话、通道已断、这一版没有对应消息）：不许停在 STARTING，否则按钮
+     * 永远转圈。[unsupported] = 这是能力缺失而不是失败 —— 用户该看到「等版本」，不是「重试」。
+     */
+    fun onSendRefused(reason: String, unsupported: Boolean = false) {
+        phase = if (unsupported) MediaPhase.UNSUPPORTED else MediaPhase.ERROR
+        lastProblem = reason
+        errorCode = ""
+        message = reason
+    }
+
+    /**
+     * 收到 `camera_state` / `audio_state`。
+     *
+     * 返回 true = 这条回执改了这一路的状态（调用方据此刷新界面）。
+     */
+    fun onState(state: String, deviceId: String, errorCode: String, message: String): Boolean {
+        val next = when (state) {
+            STATE_STARTING -> MediaPhase.STARTING
+            STATE_STREAMING -> MediaPhase.ON
+            STATE_STOPPED -> MediaPhase.OFF
+            STATE_DENIED -> MediaPhase.DENIED
+            STATE_ERROR -> MediaPhase.ERROR
+            else -> return false
+        }
+        // 已经停掉的流，迟到的 Streaming/Starting 一概不认（对端重复推送或通道乱序）。
+        if (phase == MediaPhase.OFF && (next == MediaPhase.ON || next == MediaPhase.STARTING)) {
+            return false
+        }
+        if (phase == next && next == MediaPhase.ON && deviceId == this.deviceId) return false
+        phase = next
+        if (deviceId.isNotEmpty()) this.deviceId = deviceId
+        this.errorCode = if (next == MediaPhase.ON || next == MediaPhase.OFF) "" else errorCode
+        this.message = message
+        if (next == MediaPhase.ON || next == MediaPhase.OFF) lastProblem = ""
+        return true
+    }
+
+    /** 图标下面的小字：三态各不相同，开着的时候带上实测帧率（证明真的在来）。 */
+    fun label(): String {
+        val noun = if (kind == MediaKind.CAMERA) "相机" else "声音"
+        return when (phase) {
+            MediaPhase.STARTING -> "$noun…"
+            MediaPhase.ON -> if (rate > 0) "$noun $rate/s" else "$noun 已开"
+            else -> noun
+        }
+    }
+
+    /** 点的时候（或不可用时）给用户看的那一句：每一句都要能照着做。 */
+    fun hint(): String {
+        val noun = if (kind == MediaKind.CAMERA) "摄像头" else "麦克风"
+        return when (phase) {
+            MediaPhase.OFF -> "点一下打开被控端的$noun"
+            MediaPhase.STARTING -> "正在打开被控端的$noun…"
+            MediaPhase.ON -> onHint()
+            MediaPhase.DENIED -> deniedHint()
+            MediaPhase.UNSUPPORTED -> unsupportedHint()
+            MediaPhase.ERROR -> if (lastProblem.isNotEmpty()) {
+                lastProblem
+            } else {
+                errorHint()
+            }
+        }
+    }
+
+    private fun onHint(): String {
+        val noun = if (kind == MediaKind.CAMERA) "摄像头" else "麦克风"
+        // 摄像头这一版没有预览窗口：这句必须如实写出来，否则用户会在整块画面上找那路画面。
+        return if (kind == MediaKind.CAMERA) {
+            "被控端" + noun + "正在推送（这一版没有预览窗口，帧在后台解码统计）"
+        } else {
+            "被控端" + noun + "正在播放"
+        }
+    }
+
+    private fun deniedHint(): String = if (kind == MediaKind.CAMERA) {
+        "对方未允许打开摄像头：需要在被控端启动时加 --allow-camera"
+    } else {
+        "对方未允许打开麦克风：需要在被控端启动时加 --allow-audio"
+    }
+
+    private fun unsupportedHint(): String = if (kind == MediaKind.CAMERA) {
+        "被控端版本不支持摄像头（需要 schema_rev 21）"
+    } else {
+        "这一版主控端没有麦克风控制消息（等 NYCD-154 的 schema_rev 24 落地后可用）"
+    }
+
+    private fun errorHint(): String = when (errorCode) {
+        "CAMERA_NO_DEVICE" -> "被控端没有可用摄像头（或设备已被拔掉）"
+        "CAMERA_BUSY" -> "被控端的摄像头被别的程序占用，请关掉它再试"
+        "CAMERA_DENIED" -> deniedHint()
+        "AUDIO_NO_DEVICE" -> "被控端没有可用的麦克风（或设备已被拔掉）"
+        "AUDIO_BUSY" -> "被控端的麦克风被别的程序独占，请关掉它再试"
+        "AUDIO_DENIED" -> deniedHint()
+        else -> if (message.isNotEmpty()) message else "打开" + kindLabel() + "失败（" + errorCode + "）"
+    }
+
+    private fun kindLabel() = if (kind == MediaKind.CAMERA) "摄像头" else "麦克风"
+
+    private fun reset() {
+        deviceId = ""
+        errorCode = ""
+        message = ""
+        lastProblem = ""
+        rate = 0
+    }
+
+    companion object {
+        const val STATE_STARTING = "Starting"
+        const val STATE_STREAMING = "Streaming"
+        const val STATE_STOPPED = "Stopped"
+        const val STATE_DENIED = "Denied"
+        const val STATE_ERROR = "Error"
+    }
+}
+
+/**
+ * 两个开关的协调：点谁发谁、会话结束时把两条都停掉。
+ *
+ * 为什么「停」要两条都发：摄像头/麦克风是**被控端的设备**。会话断了而设备还开着，等于
+ * 别人的机器上有一支摄像头一直亮着 —— 这不是「省一条消息」能换的。
+ */
+class MediaSwitches {
+
+    val camera = MediaSwitch(MediaKind.CAMERA)
+    val audio = MediaSwitch(MediaKind.AUDIO)
+
+    /** 用户点了摄像头：返回 null = 消息已发出；否则是要显示给用户的那句话。 */
+    fun toggleCamera(link: MediaLink?): String? = toggle(camera, link, camera = true)
+
+    fun toggleAudio(link: MediaLink?): String? = toggle(audio, link, camera = false)
+
+    private fun toggle(sw: MediaSwitch, link: MediaLink?, camera: Boolean): String? {
+        if (link == null) return NOT_CONNECTED
+        val stopping = sw.isOn || sw.phase == MediaPhase.STARTING
+        val reason = if (stopping) {
+            if (camera) link.stopCamera(sw.deviceId) else link.stopAudio(sw.deviceId)
+        } else {
+            sw.beginStart()
+            if (camera) link.startCamera() else link.startAudio()
+        }
+        if (reason == null) {
+            if (stopping) sw.beginStop()
+            return null
+        }
+        sw.onSendRefused(reason, unsupported = reason == AUDIO_UNSUPPORTED)
+        // 能力缺失时把**那个常量**原样交回：调用方（与单测）要能按同一个值判断「等版本」，
+        // 而不是去比对一段文案。文案在 [MediaSwitch.hint] 里。
+        return if (reason == AUDIO_UNSUPPORTED) AUDIO_UNSUPPORTED else sw.hint()
+    }
+
+    /** 回执落到对应那一路；不是这两条流的消息返回 false。 */
+    fun onState(
+        kind: MediaKind,
+        deviceId: String,
+        state: String,
+        errorCode: String,
+        message: String,
+    ): Boolean = when (kind) {
+        MediaKind.CAMERA -> camera.onState(state, deviceId, errorCode, message)
+        MediaKind.AUDIO -> audio.onState(state, deviceId, errorCode, message)
+    }
+
+    /** 会话结束/断开：两条都停（能发就发，发不出去也不改本地状态）。 */
+    fun stopAll(link: MediaLink?) {
+        if (camera.isOn || camera.phase == MediaPhase.STARTING) {
+            link?.stopCamera(camera.deviceId)
+            camera.beginStop()
+        }
+        if (audio.isOn || audio.phase == MediaPhase.STARTING) {
+            link?.stopAudio(audio.deviceId)
+            audio.beginStop()
+        }
+    }
+
+    companion object {
+        /** 「还没连上」：不是失败，是当下的事实。 */
+        const val NOT_CONNECTED = "尚未连接，无法开关摄像头或麦克风"
+
+        /**
+         * 这一版主控端没有麦克风控制消息（`session.audio_*` 属于 schema_rev 24，NYCD-154）。
+         * 发送端用这个值告诉界面「是能力缺失，不是对端拒绝」。
+         */
+        const val AUDIO_UNSUPPORTED = "这一版主控端没有麦克风控制消息（等 NYCD-154 落地）"
+    }
+}
