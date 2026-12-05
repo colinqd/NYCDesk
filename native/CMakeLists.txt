@@ -109,6 +109,9 @@ set(NYCDESK_TEST_SOURCES
   # 反馈样本要不要当真（2026-11-30 P0）：静止态/空闲窗口的样本一律无信息，否则静止桌面
   # 会被自己的心跳反馈一路降档。判据抽成纯函数就是为了能在这里被钉住。
   ${NYCDESK_TEST_DIR}/feedback_gate_test.cpp
+  # 「对端到底有没有画面」（NYCD-148）：主机侧的指标全在量自己，而对端屏幕是黑的这件事
+  # 只有接收侧的自报（video_feedback.recv_frames）说得清。判据是纯状态机，假时钟钉住。
+  ${NYCDESK_TEST_DIR}/peer_picture_test.cpp
   # 确定性丢包（2%）：不用 netem，丢包注入只活在测试二进制里。
   ${NYCDESK_TEST_DIR}/loss_injection_test.cpp
   # UDP 可靠流（schema_rev 23 的 UDP 打洞）：5% 丢包 + 乱序下 1 MiB 逐字节正确。
@@ -306,6 +309,8 @@ set(NYCDESK_TEST_SUITES
     relay_prelude
     candidate_reach
     capture_plan
+    # 「对端到底有没有画面」（NYCD-148）：用例名前缀即过滤词；不登记就是"写了但一条没跑"。
+    peer_picture
     frame_change
     text_mask
     region_filter

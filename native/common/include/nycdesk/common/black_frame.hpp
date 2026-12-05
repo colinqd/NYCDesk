@@ -138,6 +138,17 @@ enum class FrameVerdict : std::uint8_t {
 
 const char* FrameVerdictName(FrameVerdict verdict) noexcept;
 
+// 「这一帧能不能让远端看见」比「这一帧是不是全黑」宽一档：整屏平均 luma 低于该值时，
+// 远端看到的是一片漆黑，与全黑**无法区分**，但 UniformBlack 的判据（非黑占比 <= 2%）
+// 会放它过去 —— 一条 2% 的亮带、一个烘焙进画面的光标、一屏「暗到几乎全黑」的合成结果，
+// 都能把占比顶过判据，于是 capture_black 一次都不响（NYCD-148 现场就是这样：
+// `capture_black frames=0` 与 `video_static skipped=1368` 并存）。
+//
+// 12 的来历：BlackFrameConfig::luma_black 是逐像素的黑电平（16，limited range）。
+// 一帧的平均 luma **低于黑电平**，说明几乎没有像素在黑电平之上 —— 那不是「暗色主题的界面」
+// （深色主题带文字时均值在 20~30），而是「没有画面」。留 4 的余量给采样与压缩抖动。
+// 与占比判据互补：占比管「有多少内容是亮的」，均值管「整体亮不亮」，任一命中都算看不清。
+constexpr float kUnreadableLumaMean = 12.0f;
 struct BlackFrameStats {
   std::uint64_t inspected{0};        // 累计采样点
   std::uint64_t black{0};            // 累计判黑采样点

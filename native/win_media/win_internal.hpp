@@ -183,10 +183,37 @@ struct DeviceBundle {
 // 所属的那块适配器，跨适配器复制会返回 DXGI_ERROR_UNSUPPORTED）。
 Status CreateDeviceBundle(int adapter_index, DeviceBundle* out);
 
+// DXGI 的 LUID 是高低两半：拼成一个 u64 才能进 common 的纯数据表（那边不认识 LUID 结构体）。
+// 0 是「未知」的哨兵值，而 LUID{0,0} 在真实系统上不会出现（ALL_LUID 只用于特殊 API），
+// 所以这里不需要再额外带一个 valid 位。
+inline std::uint64_t PackLuid(const LUID& luid) noexcept {
+  return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(luid.HighPart)) << 32) |
+         static_cast<std::uint64_t>(static_cast<std::uint32_t>(luid.LowPart));
+}
+
+// 这块输出自报的父适配器 LUID（取不到返回 0）。
+inline std::uint64_t OutputOwnerLuid(IDXGIOutput* output) noexcept {
+  if (output == nullptr) {
+    return 0;
+  }
+  ComPtr<IDXGIAdapter> parent;
+  DXGI_ADAPTER_DESC desc{};
+  if (FAILED(output->GetParent(IID_PPV_ARGS(parent.ReleaseAndGetAddressOf()))) || parent == nullptr ||
+      FAILED(parent->GetDesc(&desc))) {
+    return 0;
+  }
+  return PackLuid(desc.AdapterLuid);
+}
+
 // 目标输出落在哪块适配器上（DXGI 的枚举序，与 CreateDeviceBundle 的下标同一套编号）。
 struct OutputAdapterRef {
   int adapter_index{-1};     // -1 = 没枚举到（虚拟显示器/远程会话/输出未挂到桌面）
   unsigned output_index{0};  // 命中时为目标适配器内的输出序
+  // 以下四个是 NYCD-148 加的**身份**事实（改前只有上面两个枚举序）：
+  unsigned matches{0};             // 与目标矩形完全一致的输出个数（>1 = 同一矩形被多处上报/克隆）
+  bool owner_verified{false};      // 目标输出的父适配器 LUID 在适配器表里对上了
+  int reported_adapter_index{-1};  // 目标输出**自报**在哪块适配器下（可能与 adapter_index 不同）
+  std::uint64_t expected_luid{0};  // 目标输出的父适配器 LUID；设备建好后要拿它核对
 };
 
 // 按虚拟桌面矩形找「由哪块适配器扫描输出这块区域」。
@@ -194,15 +221,22 @@ struct OutputAdapterRef {
 // 为什么两条捕获路径都要问这一句：WGC 的帧是 DWM 合成结果的**共享纹理**，设备建在别的适配器上时
 // 每一帧都要走一次跨适配器拷贝；DXGI 的 DuplicateOutput 更是直接返回 DXGI_ERROR_UNSUPPORTED。
 // 两者都不会以「错误」的形式出现，只表现为「很慢」或「这一级不可用」。
-// 判定规则（完全一致/克隆取第一条/未命中返回 -1）在 common 的 MatchOutputAdapter 里，有单测。
+// 判定规则在 common 的 PickCaptureAdapter 里（有单测）：只认完全一致；**身份优先于枚举序**
+// —— 输出自报在哪块适配器下不算数，IDXGIOutput::GetParent 给出的父适配器 LUID 才算。
+// 这条是 2026-12-05 现场归因的结论：混合显卡机器上「枚举序」与「输出属于谁」是两件事，
+// 而按枚举序建设备的故障形态是「帧出得来、永远不变、没有错误码」。
 OutputAdapterRef FindOutputAdapter(const RECT& rect) noexcept;
 
-// 把「这次设备到底建在哪块适配器」写进 capture_diag。
+// 把「这次设备到底建在哪块适配器、核对过没有」写进 capture_diag。
 // 「输出在哪块 / 设备在哪块」必须同时出现在日志里：只有一块的时候，跨适配器这条故障
 // 无法从报告里复核，只能看到一句「WGC 很慢」。
 // stage 传调用点（WGC 用 "Adapter"，DXGI 保留原来的 "DuplicateOutputAdapter"）——
 // 这两行各自都有历史证据按 stage 名 grep，形状不能因为共用实现就改掉。
-void ReportCaptureAdapter(const char* backend, const wchar_t* stage, int requested_adapter_index,
+//
+// ref 给的是「被采集输出属于谁」（expected_luid），actual 是这次真正建出来的设备所在适配器：
+// 两者 LUID 不一致时**另起一行** cross_adapter=1，而不是塞进同一行 —— 前一行是现场报告里
+// 第一眼要读的结论，多一个字段就少一次误读。
+void ReportCaptureAdapter(const char* backend, const wchar_t* stage, const OutputAdapterRef& ref,
                           IDXGIAdapter1* actual) noexcept;
 
 // ---------------------------------------------------------------------------

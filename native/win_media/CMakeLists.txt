@@ -141,6 +141,9 @@ add_library(nycdesk_common STATIC
   # 发送侧硬码率上限（NYCD-128）：host_runner 在发布构建里调用它，少这行就是 LNK2019。
   ${NYCDESK_COMMON_DIR}/src/media/bitrate_budget.cpp
   ${NYCDESK_COMMON_DIR}/src/media/capture_plan.cpp
+  # 「对端到底有没有画面」的判据（NYCD-148）：被控端宿主（会话层）用它决定要不要强行发帧，
+  # 所以它必须在产品的目标文件里，不能只活在小整数单测里。
+  ${NYCDESK_COMMON_DIR}/src/media/peer_picture.cpp
   # 单拍时长的分布与判据（NYCD-134）：host_runner 在发布构建里直接调用它，
   # 少这行就是 LNK2019（common_sync 门禁盯的正是「MinGW 绿、发布构建炸」—— 这次正是它先炸的）。
   ${NYCDESK_COMMON_DIR}/src/media/tick_span.cpp

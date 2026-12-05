@@ -26,6 +26,7 @@
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/frame_change.hpp"
+#include "nycdesk/media/peer_picture.hpp"
 #include "nycdesk/media/region_filter.hpp"
 #include "nycdesk/media/text_mask.hpp"
 #include "nycdesk/media/tick_span.hpp"
@@ -677,11 +678,21 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t capture_black_skipped = 0;    // 其中没有编码/发送的
   std::uint32_t capture_black_streak = 0;     // 当前连续判黑帧数
   std::uint32_t capture_black_degradations = 0;
+  // 「这一帧也不能拿去编码」的帧（NoData / BlankSurface）单独记一笔：它们比全黑更严重
+  // （缓冲本身不合法），处置也不一样 —— 绝不送进编码器（编码器会按 stride×height 读，
+  // 短缓冲那一下是越界读），只记账 + 跳过。
+  std::uint64_t capture_unusable_frames = 0;
   std::uint64_t capture_black_since_us = 0;   // 本次连黑从哪一刻开始
   std::uint64_t capture_black_report_us = 0;
   bool capture_black_active = false;
   // 像素级复核的账：跑了多少帧、其中多少帧靠复核翻回「在变」。这两个数直接回答
   // 「复核是不是湿的」—— 永远为 0 的计数器看起来和「修好了」一模一样（NYCD-23 的教训）。
+  // 「对端有没有画面」（NYCD-148）。判据与理由在 media/peer_picture.hpp；这里只做两件事：
+  // 把接收侧自报的 recv_frames 累计起来，以及在静止判定的那一拍问一句「该不该强行发」。
+  media::PeerPictureGate peer_picture;
+  std::uint64_t peer_recv_frames_total = 0;  // 对端累计收到的完整帧数（接收侧自报）
+  std::uint64_t peer_norecv_reports = 0;     // 我们为「对端一帧没有」强制发送过多少次
+  std::uint64_t peer_norecv_report_us = 0;   // 这一行的节流（每 5 秒最多一行）
   std::uint64_t edge_recheck_frames = 0;
   std::uint64_t edge_changed_frames = 0;
   std::uint64_t scattered_bbox_reports = 0;
@@ -1081,6 +1092,11 @@ Status RunHost(const HostConfig& config) {
     // 全黑帧的账（NYCD-133）：一张「合法但没有任何内容」的帧既不算静止，也不能让
     // capture_degraded 一直是 0。不塞进上面那两行是同一理由（各有老脚本按前缀解析）；
     // frames 含被发送的黑帧，skipped 是其中没编码的。
+    std::printf("video_peer recv_frames=%llu feedback_samples=%llu forced=%llu\n",
+                static_cast<unsigned long long>(peer_recv_frames_total),
+                static_cast<unsigned long long>(feedback_samples_received),
+                static_cast<unsigned long long>(peer_norecv_reports));
+    std::fflush(stdout);
     std::printf("capture_black frames=%llu skipped=%llu threshold=%u degradations=%u\n",
                 static_cast<unsigned long long>(capture_black_frames),
                 static_cast<unsigned long long>(capture_black_skipped),
@@ -1776,8 +1792,27 @@ Status RunHost(const HostConfig& config) {
                                              static_cast<std::uint16_t>(height), stride,
                                              from_capture ? frame.format : PixelFmt::BGRA8);
     }
+    // ---- 「对端没有画面」的三档，共用一本账（NYCD-148）----
+    //
+    // 改前只有 UniformBlack 一档进账，于是另外两种「远端看到的是一片黑」在日志里根本不存在：
+    //   * NoData / BlankSurface —— 这块缓冲不合法（短缓冲、宽高为零），比全黑更严重；
+    //   * 平均 luma 低于 kUnreadableLumaMean —— 非黑占比被一条亮带/一个烘焙光标顶过 2% 判据，
+    //     UniformBlack 判不出来，可远端看到的就是黑屏（现场 `capture_black frames=0` 与
+    //     `video_static skipped=1368` 并存的成因之一）。
+    //
+    // 为什么三档共用同一个连黑计数与阈值：在对端看来它们是同一件事（没有画面），带宽处置也
+    // 相同（都不值得重复编码同一张图）；分开计数只会让每档各自再发明一遍阈值。
     const bool black_frame = frame_verdict == FrameVerdict::UniformBlack;
-    if (black_frame) {
+    const bool unusable_frame = frame_verdict == FrameVerdict::NoData ||
+                                frame_verdict == FrameVerdict::BlankSurface;
+    const float frame_luma_mean = black_detector.stats().last_luma_mean;
+    const float frame_non_black = black_detector.stats().last_non_black_ratio;
+    const bool dark_frame = !black_frame && !unusable_frame && frame_luma_mean <= kUnreadableLumaMean;
+    const bool unreadable_frame = black_frame || unusable_frame || dark_frame;
+    if (unusable_frame) {
+      ++capture_unusable_frames;
+    }
+    if (unreadable_frame) {
       ++capture_black_frames;
       if (capture_black_streak != 0xFFFFFFFFu) {
         ++capture_black_streak;
@@ -1785,12 +1820,18 @@ Status RunHost(const HostConfig& config) {
       const std::uint64_t black_now_us = clock.NowUs();
       if (!capture_black_active) {
         // 进黑是**事件**（与 video_static enter 同一理由）：事后要能回答「这几秒宿主在发什么」。
+        // verdict / luma_mean / non_black 必须同现：只说「黑」的日志分不出「真全黑」与
+        // 「暗到看不清」，而两者的下一步处置（等锁屏解开 vs 换捕获后端）正好相反。
         capture_black_active = true;
         capture_black_since_us = black_now_us;
         capture_black_report_us = black_now_us;
-        std::printf("capture_black enter streak=1 frames=%llu level=%s\n",
-                    static_cast<unsigned long long>(capture_black_frames),
-                    capture != nullptr ? CaptureLevelLabel(capture->level()) : "none");
+        std::printf(
+            "capture_black enter streak=1 frames=%llu level=%s verdict=%s luma_mean=%.1f "
+            "non_black=%.4f\n",
+            static_cast<unsigned long long>(capture_black_frames),
+            capture != nullptr ? CaptureLevelLabel(capture->level()) : "none",
+            FrameVerdictName(frame_verdict), static_cast<double>(frame_luma_mean),
+            static_cast<double>(frame_non_black));
         std::fflush(stdout);
       }
       if (capture_black_streak == black_frames_to_degrade) {
@@ -1799,11 +1840,14 @@ Status RunHost(const HostConfig& config) {
         ++capture_black_degradations;
         capture_degraded = true;
         std::printf(
-            "capture_black degraded=1 black_frames=%llu streak=%u threshold=%u level=%s\n",
+            "capture_black degraded=1 black_frames=%llu streak=%u threshold=%u level=%s verdict=%s "
+            "luma_mean=%.1f non_black=%.4f\n",
             static_cast<unsigned long long>(capture_black_frames),
             static_cast<unsigned>(capture_black_streak),
             static_cast<unsigned>(black_frames_to_degrade),
-            capture != nullptr ? CaptureLevelLabel(capture->level()) : "none");
+            capture != nullptr ? CaptureLevelLabel(capture->level()) : "none",
+            FrameVerdictName(frame_verdict), static_cast<double>(frame_luma_mean),
+            static_cast<double>(frame_non_black));
         // host_state 是脚本读 capture_degraded 的唯一出口，而它只在启动时打过一次 ——
         // 那一刻还没有任何帧。所以降级必须在这里补一行（同一格式；「取最后一行」才是对的读法，
         // 「取第一行」正是改前假健康的读法）。
@@ -1813,6 +1857,37 @@ Status RunHost(const HostConfig& config) {
             video_encoder.encoder != nullptr ? media::EncoderKindName(video_encoder.encoder->kind())
                                              : "none");
         std::fflush(stdout);
+        // **阶梯往下走**（NYCD-148）。改前这里只「报」不「切」：连黑到阈值只把
+        // capture_degraded 置 1，捕获后端一动不动 —— 「这一级交出来的画面不可用」在日志里
+        // 喊了，产品却继续用同一级失败。现场 GDI 能出画面（capture_level=gdi 供货正常），
+        // 所以降一档是**当场就能恢复**的那条路；不降就只能等下一次会话。
+        //
+        // 换级会重建后端（buffer 会被 Shutdown 释放），所以这一帧立刻作废、直接返回：
+        // 继续用 pixels 是悬垂指针。`--capture X` 显式指定时不换级（用户要看的就是这一级），
+        // 那一侧由 fallback_capture 自己如实打 to=none forced=1。
+        if (from_capture) {
+          (void)capture->Release(&frame);
+        }
+        const bool switched = fallback_capture("black_frames");
+        if (switched) {
+          capture_black_streak = 0;  // 换了一级就重新计数：新一级还黑才继续往下走
+        }
+        return;
+      }
+      if (unusable_frame) {
+        // 缓冲不合法：绝不送进编码器（它会按 stride×height 读一整帧，短缓冲那一下是越界读），
+        // 记账后跳过这一拍。
+        std::printf("capture_unusable frames=%llu verdict=%s size=%llu stride=%u\n",
+                    static_cast<unsigned long long>(capture_unusable_frames),
+                    FrameVerdictName(frame_verdict),
+                    static_cast<unsigned long long>(from_capture ? frame.size : 0ull),
+                    static_cast<unsigned>(stride));
+        std::fflush(stdout);
+        if (from_capture) {
+          (void)capture->Release(&frame);
+        }
+        note_stall(clock.NowUs());
+        return;
       }
     } else if (frame_verdict == FrameVerdict::Content && capture_black_streak != 0) {
       // 画面回来了：清连黑计数、解除「正在黑」标记（恢复路径必须能自愈）。
@@ -2124,18 +2199,47 @@ Status RunHost(const HostConfig& config) {
       // 帧率塌到 4.3"的一半。活性改由会话层承担：`session.stats` 每秒一条、TCP 自身的
       // 存活判定、主控端每秒的 video_feedback 都是双向的。媒体帧只在**画面真的变了**
       // （或对端要 IDR、或首帧）时发。
+      // 对端有没有画面（NYCD-148）：判据只看接收侧的自报，不看我们自己发了多少。
+      // 为什么这个位置：静止闸门是「这一帧要不要走编码器」的唯一决定点，而现场的症状正是
+      // 「对端一帧都没解开」却一路走静止跳过 —— 拦在这里才能让「对端黑屏」这一次自我纠正。
+      media::PeerPictureGate::Input peer_input;
+      peer_input.feedback_seen = feedback_samples_received > 0;
+      peer_input.recv_frames = peer_recv_frames_total;
+      peer_input.tx_frames = video_tx_frames;
+      peer_input.now_us = gate_now_us;
+      const media::PeerPictureGate::Decision peer_decision = peer_picture.Observe(peer_input);
+      if (peer_decision.force_send) {
+        ++peer_norecv_reports;
+        if (peer_norecv_report_us == 0 || gate_now_us - peer_norecv_report_us >= 5000000ull) {
+          peer_norecv_report_us = gate_now_us;
+          std::printf(
+              "video_peer_norecv sent=%llu recv=0 samples=%u forced=%llu keyframe=1 "
+              "encoder=%s\n",
+              static_cast<unsigned long long>(video_tx_frames),
+              static_cast<unsigned>(peer_decision.zero_samples),
+              static_cast<unsigned long long>(peer_norecv_reports),
+              video_encoder.encoder != nullptr ? media::EncoderKindName(video_encoder.encoder->kind())
+                                               : "none");
+          std::fflush(stdout);
+        }
+        if (peer_decision.force_keyframe) {
+          (void)request_idr_gated("peer_norecv", 0, /*bypass_gate=*/true);
+        }
+      }
       const bool must_send = change.changed || !change_detector.static_mode() ||
                              forced_keyframe_pending || video_tx_frames == 0 ||
-                             viewport_refresh_pending;
+                             viewport_refresh_pending || peer_decision.force_send;
       if (!must_send) {
         if (from_capture) {
           (void)capture->Release(&frame);
         }
-        // 全黑帧不走「静止」这条账（NYCD-133）：它没有被编码，但**不是**「内容没变、一切正常」。
-        // 改前两者共用 static_active / video_skipped_frames，一屏漆黑于是在日志里与一屏静止
-        // 文档逐字相同（`video_static enter` + `skipped` 一路涨），而健康那一栏照旧是 0。
-        // 带宽行为不变（仍然不重复编码一张一模一样的黑图），变的只是**说法**。
-        if (black_frame) {
+        // 「对端没有画面」的帧不走「静止」这条账（NYCD-133，NYCD-148 扩到三档）：它没有被编码，
+        // 但**不是**「内容没变、一切正常」。改前两者共用 static_active / video_skipped_frames，
+        // 一屏漆黑于是在日志里与一屏静止文档逐字相同（`video_static enter` + `skipped` 一路涨），
+        // 而健康那一栏照旧是 0。带宽行为不变（仍然不重复编码一张一模一样的黑图），
+        // 变的只是**说法**。三档（全黑/暗到看不清/缓冲不合法）在这里必须同口径 ——
+        // 只把 UniformBlack 排除在外，正是「暗到看不清」还会掉进静止账的原因。
+        if (unreadable_frame) {
           ++capture_black_skipped;
           const std::uint64_t black_skip_us = clock.NowUs();
           if (black_skip_us - capture_black_report_us >= 5000000ull) {
@@ -2164,9 +2268,14 @@ Status RunHost(const HostConfig& config) {
         } else if (skip_now_us - static_report_us >= 5000000ull) {
           // 每 5 秒一行心跳：长稳日志里能看出「静止了多久」，又不至于每秒刷屏。
           static_report_us = skip_now_us;
-          std::printf("video_static skipped=%llu silent_ms=%llu\n",
+          // luma_mean / non_black 是这两秒**实际采集到的那张图**的实测值（NYCD-148）：
+          // 静止那一行原来看不出「对端手里那张图是亮的还是黑的」，于是「一屏静止的桌面」
+          // 与「一片漆黑」在这条心跳上逐字相同 —— 现场正是靠这两个数才分得开。
+          std::printf("video_static skipped=%llu silent_ms=%llu luma_mean=%.1f non_black=%.4f\n",
                       static_cast<unsigned long long>(video_skipped_frames),
-                      static_cast<unsigned long long>((skip_now_us - last_tx_us) / 1000ull));
+                      static_cast<unsigned long long>((skip_now_us - last_tx_us) / 1000ull),
+                      static_cast<double>(black_detector.stats().last_luma_mean),
+                      static_cast<double>(black_detector.stats().last_non_black_ratio));
           std::fflush(stdout);
         }
         return;  // 既不编码也不发：这才是「不烧带宽」
@@ -2776,6 +2885,11 @@ Status RunHost(const HostConfig& config) {
     // 用户看到的是"什么都没动，画面却越来越糊"。判据用"这一秒有没有被我们跳过帧"，
     // 不用"实测低"，因为实测低本身正是要排除的那个假象。
     last_rx_frames = feedback.recv_frames;
+    // 累计值：判据要的是「从会话开始到现在一帧都没有」，而不是「这一秒收了 0 帧」
+    // （静止桌面上后者完全正常）。饱和加法：长稳会话里它只用于 == 0 的比较。
+    if (peer_recv_frames_total <= 0xFFFFFFFFFFFFull) {
+      peer_recv_frames_total += feedback.recv_frames;
+    }
     last_rx_partial_drops = feedback.partial_frame_drops;
     last_rx_idle_ms = feedback.idle_ms;
     last_rx_rtt_ms = feedback.rtt_ms;

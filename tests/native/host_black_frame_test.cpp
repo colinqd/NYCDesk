@@ -25,6 +25,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "host_log_line.hpp"
 #include "host_session_harness.hpp"
@@ -48,9 +50,12 @@ struct Run : nycdesk::test::HostSession {
   std::uint32_t acquires{0};
 };
 
-// 跑一段真宿主会话：捕获后端按 [black_frames] 先交全黑帧、之后交有内容的棋盘。
-Run RunHostFrames(std::uint32_t black_frames, std::uint32_t run_ms) {
-  nycdesk::test::UniformCaptureBackend backend(kFrameWidth, kFrameHeight, black_frames);
+// 跑一段真宿主会话：捕获后端按 [black_frames] 先交 [kind] 帧、之后交有内容的棋盘。
+// [ladder] 非空时按它注入级别表 —— 连黑降级的「阶梯往下走」要靠它才有一档可降。
+Run RunHostFrames(std::uint32_t black_frames, std::uint32_t run_ms,
+                  nycdesk::test::UniformFrameKind kind = nycdesk::test::UniformFrameKind::kBlack,
+                  std::vector<nycdesk::CaptureLevel> ladder = {}) {
+  nycdesk::test::UniformCaptureBackend backend(kFrameWidth, kFrameHeight, black_frames, kind);
   nycdesk::session::HostConfig config;
   config.require_code = kPairCode;
   config.video = true;
@@ -59,6 +64,7 @@ Run RunHostFrames(std::uint32_t black_frames, std::uint32_t run_ms) {
   // 产品默认：静止跳帧开着。被测的正是这条路上「全黑被当成静止」。
   config.static_skip = true;
   config.capture = &backend;
+  config.capture_ladder = std::move(ladder);
   config.video_duration_ms = run_ms;
   // 假编码器要真的吐包：没有包，`video_tx frames=` 永远是 0，`video_tx_frames == 0`
   // 会一直把帧强行发出去 —— 那样"全黑帧被跳过了"这件事根本不会发生。
@@ -81,6 +87,10 @@ bool SessionWasReal(const Run& run) {
 }
 
 void PrintEvidence(const Run& run) {
+  for (std::size_t at = run.log.find("capture_fallback"); at != std::string::npos;
+       at = run.log.find("capture_fallback", at + 1)) {
+    std::printf("  fallback=[%s]\n", LastLine(run.log.substr(at), "capture_fallback ").c_str());
+  }
   std::printf("  acquires=%u host_state=[%s]\n", static_cast<unsigned>(run.acquires),
               LastLine(run.log, "host_state ").c_str());
   std::printf("  capture_black=[%s]\n", LastLine(run.log, "capture_black frames=").c_str());
@@ -162,4 +172,74 @@ TEST(host_black_frame_content_is_never_reported_black) {
   CHECK(Field(LastLine(run.log, "video_tx "), "skipped") > 0);
   CHECK_EQ(Field(LastLine(run.log, "capture_black frames="), "frames"),
            static_cast<std::uint64_t>(0));
+}
+
+// ---------------------------------------------------------------------------
+// NYCD-148：另外两种「远端没有画面」必须进同一本账，而且连黑要**真的**换捕获后端
+// ---------------------------------------------------------------------------
+
+// 「暗到看不清」：非黑占比 4.7%（过 2% 判据 → UniformBlack 判不出来），整屏平均 luma ≈0.9。
+// 现场的同形是 `capture_black frames=0` 与 `video_static skipped=1368` 并存 —— 对端看到的是
+// 一片黑，三层指标全是 0。
+TEST(host_black_frame_dark_capture_is_counted_not_static) {
+  constexpr std::uint32_t kRunMs = 1200;
+  const Run run = RunHostFrames(/*black_frames=*/0xFFFFFFFFu, kRunMs,
+                                nycdesk::test::UniformFrameKind::kDark);
+  PrintEvidence(run);
+  CHECK(SessionWasReal(run));
+  if (!SessionWasReal(run)) {
+    return;
+  }
+
+  const std::string enter = LastLine(run.log, "capture_black enter");
+  CHECK(!enter.empty());  // 改前：这一行根本不存在（verdict=Content）
+  // 判据必须说清「是哪种黑」：verdict 仍是 Content（占比判据放它过去），**均值**才是本次
+  // 的判据 —— 这两个字段同现，读日志的人才知道下一次该改哪一侧。
+  CHECK(enter.find("verdict=Content") != std::string::npos);
+  CHECK(Field(enter, "luma_mean") <= 12);  // kUnreadableLumaMean
+  CHECK(Field(enter, "non_black") <= 2);   // 占比读数（整数截断）仍在判据附近，不是 50%
+  // 而且它必须写进脚本读的那一行。
+  CHECK_EQ(Field(LastLine(run.log, "host_state "), "capture_degraded"), static_cast<std::uint64_t>(1));
+  // 暗帧不许被当成「一屏静止的桌面」。
+  CHECK(!HasLine(run.log, "video_static enter"));
+}
+
+// 缓冲不合法（NoData）：绝不能送进编码器（那一下是按 stride×height 读整帧），
+// 但也绝不能静默 —— 改前它既不计数也不降级，与「健康」无法区分。
+TEST(host_black_frame_short_buffer_is_counted_and_not_encoded) {
+  constexpr std::uint32_t kRunMs = 1200;
+  const Run run = RunHostFrames(/*black_frames=*/0xFFFFFFFFu, kRunMs,
+                                nycdesk::test::UniformFrameKind::kShortBuffer);
+  PrintEvidence(run);
+  CHECK(SessionWasReal(run));
+  if (!SessionWasReal(run)) {
+    return;
+  }
+
+  const std::string unusable = LastLine(run.log, "capture_unusable frames=");
+  CHECK(!unusable.empty());
+  CHECK(unusable.find("verdict=NoData") != std::string::npos);
+  CHECK(LastLine(run.log, "capture_black enter").find("verdict=NoData") != std::string::npos);
+  CHECK_EQ(Field(LastLine(run.log, "host_state "), "capture_degraded"), static_cast<std::uint64_t>(1));
+  // 「没送进编码器」必须配「真的没送」：提交计数在整段会话里保持 0。
+  CHECK_EQ(Field(LastLine(run.log, "video_tx "), "submitted"), static_cast<std::uint64_t>(0));
+}
+
+// 连黑到阈值必须**换档**（改前只报 capture_degraded=1，捕获后端一动不动）。
+TEST(host_black_frame_degrades_steps_down_the_ladder) {
+  constexpr std::uint32_t kRunMs = 1500;
+  std::vector<nycdesk::CaptureLevel> ladder = {nycdesk::CaptureLevel::WgcDisplay,
+                                                       nycdesk::CaptureLevel::GdiDesktop};
+  const Run run = RunHostFrames(/*black_frames=*/0xFFFFFFFFu, kRunMs,
+                                nycdesk::test::UniformFrameKind::kBlack, std::move(ladder));
+  PrintEvidence(run);
+  CHECK(SessionWasReal(run));
+  if (!SessionWasReal(run)) {
+    return;
+  }
+
+  const std::string fallback = LastLine(run.log, "capture_fallback ");
+  CHECK(!fallback.empty());
+  CHECK(fallback.find("reason=black_frames") != std::string::npos);
+  CHECK(fallback.find("to=gdi") != std::string::npos);
 }

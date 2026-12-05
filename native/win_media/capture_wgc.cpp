@@ -335,21 +335,23 @@ Status WgcCapture::Init(const CaptureRequest& request) {
   // 3) GPU 设备：建在目标输出所属适配器上。
   //    WGC 的帧是 DWM 合成结果的共享纹理；设备建在另一块适配器上时，每一帧都要多走一次
   //    跨适配器拷贝，表现是「帧还在，但一直比 GDI 慢、还周期性超时」——这条从来不以错误形式出现。
-  int adapter_index = -1;
+  OutputAdapterRef adapter_ref;
   if (have_target_rect) {
-    adapter_index = FindOutputAdapter(target_rect).adapter_index;
+    adapter_ref = FindOutputAdapter(target_rect);
   }
-  Status device_status = CreateDeviceBundle(adapter_index, &bundle_);
-  if (!IsOk(device_status) && adapter_index >= 0) {
+  Status device_status = CreateDeviceBundle(adapter_ref.adapter_index, &bundle_);
+  if (!IsOk(device_status) && adapter_ref.adapter_index >= 0) {
     // 指定适配器建不出来（驱动/会话限制）就退回系统默认：跨适配器只是慢，整级失效是全黑。
+    // 退回时清掉身份事实：expected_luid 留着会把「默认适配器恰好是它」误报成核对通过。
     ReportCaptureFailureStatus(backend_name(), L"CreateDeviceBundle(adapter)", device_status);
-    adapter_index = -1;
+    adapter_ref = OutputAdapterRef{};
     device_status = CreateDeviceBundle(-1, &bundle_);
   }
   if (!IsOk(device_status)) {
     return CaptureFailureStatus(backend_name(), L"CreateDeviceBundle", device_status);
   }
-  ReportCaptureAdapter(backend_name(), L"Adapter", adapter_index, bundle_.adapter.Get());
+  // 身份核对在设备建好之后：这里的 actual 是**真的**建出来的那块适配器，不是我们请求的那块。
+  ReportCaptureAdapter(backend_name(), L"Adapter", adapter_ref, bundle_.adapter.Get());
 
   // item 复用（句柄泄漏 + 重建开销）：目标没变且系统没关掉它，就接着用同一个 item，
   // 只重建帧池与会话。切级（eg. WGC → GDI → WGC）因此不产生新的内核句柄。

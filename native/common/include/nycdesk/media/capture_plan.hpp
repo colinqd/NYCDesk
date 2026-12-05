@@ -24,17 +24,54 @@ struct OutputRect {
   long top{0};
   long right{0};
   long bottom{0};
+  // 这块输出的**父适配器** LUID（`IDXGIOutput::GetParent` → `IDXGIAdapter::GetDesc`
+  // 的 AdapterLuid 高低两半拼成 u64）；0 = 取不到。（放在末尾，已有的按位置初始化不受影响。）
+  //
+  // 为什么要它：`adapter_index` 是「在哪块适配器下枚举到的」，那是**枚举序**，不是身份。
+  // 混合显卡机器上输出被报在 A 而真正驱动它的适配器是 B 的形态是存在的（克隆投屏、
+  // 驱动把内屏挂在独显的输出表上），此时按枚举序建设备 = 每帧跨适配器，而故障形态是
+  // 「帧出得来、永远不变、没有错误码」。按 LUID 认身份才能问出「这块输出到底属于谁」。
+  std::uint64_t owner_luid{0};
 };
 
-// 找出与给定矩形**完全一致**的输出，返回它的适配器枚举序；没有匹配返回 -1。
+// 一次枚举里看到的一块适配器：枚举序 + 它的 LUID（同上，高低两半拼成 u64）。
+struct AdapterRecord {
+  int index{0};
+  std::uint64_t luid{0};
+};
+
+// 选适配器的结论。`adapter_index` 是**建设备**要用的枚举序；其余字段是给日志与断言用的
+// 事实，区分「按身份认出来的」与「只按枚举序猜的」——这两种在改前长得一模一样。
+struct AdapterPick {
+  int adapter_index{-1};
+  unsigned output_index{0};
+  int reported_adapter_index{-1};  // 命中的输出**自报**在哪块适配器下（枚举序）
+  unsigned matches{0};             // 与目标矩形完全一致的输出个数（>1 = 同一矩形被多处上报）
+  bool owner_verified{false};      // 父适配器 LUID 在适配器表里对上了（身份可信）
+};
+
+// 选出「设备该建在哪块适配器上」。没有匹配返回 adapter_index = -1。
 //
-// 三条刻意的取舍：
-//   ① 只认完全一致。部分重叠/包含都退回 -1 —— 按重叠猜一块适配器的代价是「画面出得来、
+// 四条刻意的取舍：
+//   ① 只认完全一致。部分重叠/包含都落空 —— 按重叠猜一块适配器的代价是「画面出得来、
 //      但每帧跨适配器」，这种故障看起来像性能问题，永远不会以错误形式浮出来；
-//   ② 克隆显示时同一矩形会在多块适配器上各出现一次：按传入顺序取第一条，结果可复现，
-//      不依赖 DXGI 的枚举顺序抖动；
-//   ③ output_index 只在命中时写，未命中不动 —— 调用方拿它去 EnumOutputs，写个 0 进去
-//      会静默变成「第一块输出」。
+//   ② **身份优先于枚举序**：命中输出的父适配器 LUID 一旦在适配器表里找到，就建在那块上，
+//      即使它不是枚举出这块输出的那块（`reported_adapter_index` 会与 `adapter_index` 不同，
+//      调用方据此打一行诊断）。这是「设备必须建在被采集输出所属的适配器上」的落地形态：
+//      按身份认，不按位置认；
+//   ③ LUID 取不到（老驱动/查询失败）时退回枚举序，并把 owner_verified 报成 false ——
+//      不假装验证过；
+//   ④ 同一矩形在多块适配器上各报一次时，取**第一个身份可验证**的候选（结果可复现、
+//      不依赖 DXGI 枚举顺序抖动），并把 matches 如实报出去，让「这块屏归谁」在日志里有据可查。
+AdapterPick PickCaptureAdapter(const OutputRect* outputs, std::size_t output_count,
+                               const AdapterRecord* adapters, std::size_t adapter_count, long left,
+                               long top, long right, long bottom) noexcept;
+
+// 只要适配器枚举序的老入口（不关心 LUID 身份，等价于 PickCaptureAdapter 传空适配器表）。
+// 留它是因为「按矩形找输出」这条规则本身有一条不依赖任何显卡事实的契约（被单测钉住）。
+//
+//   output_index 只在命中时写，未命中不动 —— 调用方拿它去 EnumOutputs，写个 0 进去
+//   会静默变成「第一块输出」。
 int MatchOutputAdapter(const OutputRect* outputs, std::size_t count, long left, long top, long right,
                        long bottom, unsigned* output_index) noexcept;
 

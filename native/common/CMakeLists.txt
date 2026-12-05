@@ -109,6 +109,7 @@ add_library(nycdesk_common STATIC
   # 发送侧硬码率上限（NYCD-128）：编码器不执行码控时的兜底，host_runner 直接调用。
   src/media/bitrate_budget.cpp
   src/media/capture_plan.cpp
+  src/media/peer_picture.cpp
   # 单拍时长的分布与判据（NYCD-134）：会话循环的一整轮（读、采集、编码、发送）都要计时。
   # 放进 common 的理由与 capture_plan 相同 —— 判据的边界值必须被单测钉住，而"停了几秒"
   # 这种数字在真机上只能靠日志采，不能进 CI。
