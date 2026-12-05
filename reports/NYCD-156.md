@@ -26,7 +26,7 @@
 
 ## PR
 
-无（CREW：不 push、不开 PR）。分支 `feat/NYCD-156-toolbar`，head **`a98a86c1`**。
+无（CREW：不 push、不开 PR）。分支 `feat/NYCD-156-toolbar`；功能提交 `31c2c766`、合并 main 的提交 `36bf2f49`，其后是记录与文档提交 —— **分支 head 以 `git rev-parse feat/NYCD-156-toolbar` 为准**。
 
 提交序列（本分支自己的，不 push）：
 
