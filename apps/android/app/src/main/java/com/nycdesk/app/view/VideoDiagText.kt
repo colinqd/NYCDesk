@@ -58,3 +58,61 @@ fun videoPlaceholderText(snapshot: VideoDiagSnapshot?): String {
         append("解码器: $decoder")
     }
 }
+
+/**
+ * 几何读数末尾那一段「这一帧画成什么样」：渲染矩形的像素尺寸 + 等比与否 + 黑边/裁切。
+ *
+ * 为什么它必须在读数里（而不是只写日志）：真机验收只能看这一行字，而「画面被拉宽」在截图
+ * 上得靠肉眼量；写成 `绘 908×551 等比 上下黑边` 之后是一眼可判的事实（NYCD-149）。
+ *
+ * 偏差超过千分之一才写「非等比」：更小的差来自编码端的偶数对齐，不是变形。
+ * 帧尺寸未知时**不给**等比结论 —— 那一刻形状只是 16:9 兜底，说「等比」等于报假。
+ *
+ * 最后那段 `ack桌面 … ≠ …` 是给谎报的 ack 留的现场证据：整帧时被控端声明的桌面宽度
+ * 必须等于帧宽，不等就说明它对「我发的是哪一块」说了错话（2026-12-05 真机就是这种形态）。
+ * 裁剪帧不比：那时帧的像素是 `out_*`，与桌面不是同一刻度。
+ */
+fun renderSummaryText(
+    fit: LetterboxFit,
+    viewportWidth: Double,
+    viewportHeight: Double,
+    frameWidth: Int?,
+    frameHeight: Int?,
+    ackDesktopWidth: Int?,
+    ackDesktopHeight: Int?,
+    derivedDesktopWidth: Int?,
+    sourceIsFull: Boolean,
+): String {
+    if (fit.isEmpty) return ""
+    val text = StringBuilder("绘 ")
+    text.append(Math.round(fit.contentWidth)).append('×').append(Math.round(fit.contentHeight))
+    val drift = VideoGeometry.aspectDrift(fit, frameWidth, frameHeight)
+    if (!drift.isNaN()) {
+        if (drift <= 1e-3) {
+            text.append(" 等比")
+        } else {
+            text.append(" 非等比 ").append(String.format(java.util.Locale.US, "%.2f", drift * 100.0)).append('%')
+        }
+    }
+    text.append(
+        when {
+            fit.contentWidth > viewportWidth + SUBPIXEL_PX || fit.contentHeight > viewportHeight + SUBPIXEL_PX ->
+                " 裁切"
+            fit.contentWidth < viewportWidth - SUBPIXEL_PX && fit.contentHeight < viewportHeight - SUBPIXEL_PX ->
+                " 四周黑边"
+            fit.contentHeight < viewportHeight - SUBPIXEL_PX -> " 上下黑边"
+            fit.contentWidth < viewportWidth - SUBPIXEL_PX -> " 左右黑边"
+            else -> ""
+        },
+    )
+    if (sourceIsFull && ackDesktopWidth != null && derivedDesktopWidth != null &&
+        Math.abs(ackDesktopWidth - derivedDesktopWidth) > 2
+    ) {
+        text.append(" · ack桌面 ").append(ackDesktopWidth).append('×').append(ackDesktopHeight)
+            .append(" ≠ ").append(derivedDesktopWidth)
+    }
+    return text.toString()
+}
+
+/** 亚像素判定：半个像素以内算「没留边」（与 `RemoteViewport` 的回弹收尾同口径）。 */
+private const val SUBPIXEL_PX = 0.5

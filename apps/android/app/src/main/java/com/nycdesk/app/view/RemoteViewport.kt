@@ -13,7 +13,7 @@ import kotlin.math.abs
  * 纯数学、零 `android.*` 依赖：JVM 单测可以逐次捏合地驱动它，把「反复缩放会漂移」这种
  * 只能靠手感才发现的问题钉死。
  *
- * 状态只有三个自由度：（锚点 u, v）+ 缩放倍数 + 平移。**内容矩形是桌面，不是帧**：
+ * 状态只有三个自由度：（锚点 u, v）+ 缩放倍数 + 平移。**内容矩形是桌面，不是这一帧的像素**：
  *
  *   base   = contain(控件, 桌面宽高比)      ← 桌面的宽高比，与当前帧的像素尺寸无关
  *   offset = 居中位 + pan
@@ -25,9 +25,13 @@ import kotlin.math.abs
  * 为什么基准必须是桌面而不是帧（2026-12-02 真机「放大后平移回缩」）：被控端按可视区
  * 裁剪之后（schema_rev 22），回来的帧只是桌面的一块，宽高比随裁剪窗口变。帧若进了基准，
  * 同一个 `scale` 乘在新的 contain 上就等于把画面「重新适应」一次 —— 用户放大到 2x、
- * 双指一平移（松手触发上报 → 裁剪 → ack），画面反而缩回 0.5x。帧的像素尺寸只决定
- * 这一帧有多清晰，不决定它摆多大：桌面坐标 → 屏幕坐标的映射全部由本类给出，
- * 帧按 [source] 铺在对应的那一块上（见 [fit]）。
+ * 双指一平移（松手触发上报 → 裁剪 → ack），画面反而缩回 0.5x。桌面坐标 → 屏幕坐标的映射
+ * 全部由本类给出，帧按 [source] 铺在对应的那一块上（见 [fit]）。
+ *
+ * 而**桌面宽高比取自哪一对数字**是另一件事（2026-12-05 真机「画面被横向拉宽」）：以前取
+ * ack 声明的桌面尺寸，那是个线上字段，被控端把它填成这一帧的交付尺寸，于是 16:9 的帧被塞进
+ * 一个接近方形的矩形。现在只由 [VideoGeometry.desktopAspect] 从帧像素反推（见 [setFrameSize]），
+ * 并且 [fit] 的出口再用帧宽高比核一次 —— 桌面矩形说错，最多让画面位置偏一点，不会是变形。
  *
  * [applyPinch] 定 anchor（让手指下那一点在缩放前后落在同一像素），并把落点一次性
  * 换算成 pan；[applyPan] 只负责挪 pan（1:1 跟手）。两个方法各管一个自由度，互不反解，
@@ -40,8 +44,14 @@ class RemoteViewport(
     /**
      * 远端**桌面**宽高比（宽/高）；未知时按 16:9 兜底。
      *
-     * 注意不是当前帧的宽高比：裁剪帧的宽高比随窗口变，进了这里就会让 [scale] 的含义
-     * 跟着窗口漂（见类注释）。换分辨率要改它，换裁剪窗口不能改。
+     * 它由 [VideoGeometry.desktopAspect] 从**帧像素 + 这一帧覆盖的桌面矩形**反推，
+     * 不读 `viewport_ack` 声明的桌面尺寸 —— 那一对数字是线上字段，2026-12-05 真机上它报成
+     * 主控端自己的渲染区尺寸（`908×932`），于是 1216×738 的帧被塞进 908:932 的矩形、横向拉宽
+     * 40.9%（NYCD-149）。帧的像素尺寸是链路上唯一不可能说谎的形状事实。
+     *
+     * 注意不是「当前帧的宽高比」：裁剪帧的宽高比随窗口变，直接拿它当基准会让 [scale] 的
+     * 含义跟着窗口漂（NYCD-102）。两条要求的交点是「帧宽高比 ÷ 裁剪窗口宽高比 = 桌面宽高比」，
+     * 整帧时自然退化成帧的宽高比。
      */
     var aspectRatio: Double = LetterboxFit.DEFAULT_ASPECT
         private set
@@ -49,6 +59,14 @@ class RemoteViewport(
     /** 远端桌面宽度（像素）；「100%」与可视区上报都要它。未知时 null。 */
     var remoteWidth: Int? = null
         private set
+
+    /** 解码器报的**帧像素**尺寸（形状的唯一事实）；还没上屏过任何一帧时为 null。 */
+    private var frameWidth: Int? = null
+    private var frameHeight: Int? = null
+
+    /** `viewport_ack` 声明的桌面尺寸：只当帧尺寸未知时的兜底，以及读数里的对照。 */
+    private var declaredWidth: Int? = null
+    private var declaredHeight: Int? = null
 
     /** 本地缩放倍数，恒在 [minScale]×[maxScale] 内。 */
     var scale: Double = 1.0
@@ -160,8 +178,6 @@ class RemoteViewport(
         val source: SourceRect,
         val desktopWidth: Int?,
         val desktopHeight: Int?,
-        /** 桌面宽高比，与 [aspectRatio] 同口径；只在去重时用。 */
-        val aspect: Double,
     )
 
     /**
@@ -172,6 +188,7 @@ class RemoteViewport(
      */
     fun setSource(rect: SourceRect) {
         source = rect
+        applySizeFacts()
     }
 
     /**
@@ -183,16 +200,18 @@ class RemoteViewport(
      *
      * 能改的只有两件事：帧覆盖哪一块、桌面多大。缩放倍数、锚点、平移一个字节都不动 ——
      * 裁剪帧的像素尺寸（`out_*`）刻意不进签名：它只决定这一帧有多清晰，不决定画面摆多大。
+     *
+     * [desktopWidth]/[desktopHeight] 是 ack 的**声明**：帧尺寸已知时它只当读数的对照
+     * （见 [applySizeFacts]），帧尺寸未知时才临时充当形状。
      */
     fun offerFrame(rect: SourceRect, desktopWidth: Int?, desktopHeight: Int?) {
-        val desktopAspect = LetterboxFit.aspectRatioOf(desktopWidth, desktopHeight)
         // 与正在显示的那一帧逐字段相同：没有新几何，也就不需要等一帧（ack 的 Static 分支）。
-        if (rect == source && desktopWidth == remoteWidth && desktopAspect == aspectRatio) {
+        if (rect == source && desktopWidth == declaredWidth && desktopHeight == declaredHeight) {
             offeredFrame = null
             hasOfferedFrame = false
             return
         }
-        offeredFrame = OfferedFrame(rect, desktopWidth, desktopHeight, desktopAspect)
+        offeredFrame = OfferedFrame(rect, desktopWidth, desktopHeight)
         hasOfferedFrame = true
     }
 
@@ -249,17 +268,50 @@ class RemoteViewport(
     }
 
     /**
-     * 更新远端**桌面**分辨率（不是当前帧的像素尺寸）。
+     * 更新远端**桌面**尺寸（像素）。
+     *
+     * 它是兜底口径：帧尺寸未知（首帧之前）时，只能拿被控端声明的这一对数当形状；
+     * 帧尺寸一到，[setFrameSize] 的事实就盖过它（见 [applySizeFacts]）。
      *
      * 刻意**不**重置缩放：被控端换分辨率时用户的缩放意图依然有效，清掉会像画面自己跳了一下。
      * 锚点是归一化坐标，换分辨率后仍指向同一处内容。
      *
-     * 调用方的判据只有一条：**这个数是不是整块桌面**。整帧时帧尺寸就是桌面尺寸；
-     * 裁剪帧的尺寸只是桌面的一块，传进来会把画面按错的形状重摆一次。
+     * 调用方的判据只有一条：**这个数是不是整块桌面**。裁剪帧的尺寸只是桌面的一块，
+     * 传进来会把画面按错的形状重摆一次 —— 那种情况应该喂 [setFrameSize]。
      */
     fun setRemoteSize(width: Int?, height: Int?) {
-        aspectRatio = LetterboxFit.aspectRatioOf(width, height)
-        remoteWidth = if (width != null && width > 0) width else null
+        declaredWidth = width
+        declaredHeight = height
+        applySizeFacts()
+    }
+
+    /**
+     * 解码器报来一帧的**真实像素尺寸**：画面形状的唯一事实。
+     *
+     * 为什么必须与 [setRemoteSize] 分开：桌面尺寸可以是裁剪帧的反推值、也可以是被控端
+     * 声明的值（两者都可能错），而「这一帧是 1216×738」是解码器从码流里解出来的，没有第二种
+     * 说法。形状一旦以帧为准，任何一方说错桌面多大，最坏也只是画面位置偏一点，不会是变形
+     * （2026-12-05 真机「1216×738 的桌面被拉成 908×932」，NYCD-149）。
+     */
+    fun setFrameSize(width: Int?, height: Int?) {
+        frameWidth = width
+        frameHeight = height
+        applySizeFacts()
+    }
+
+    /**
+     * 落定 [aspectRatio] 与 [remoteWidth]。
+     *
+     * 优先级：帧像素（+ 当前 [source]）> ack 声明的桌面尺寸 > 16:9 兜底。
+     */
+    private fun applySizeFacts() {
+        if (VideoGeometry.isFrameSize(frameWidth, frameHeight)) {
+            aspectRatio = VideoGeometry.desktopAspect(frameWidth, frameHeight, source)
+            remoteWidth = VideoGeometry.desktopWidth(frameWidth, source)
+            return
+        }
+        aspectRatio = LetterboxFit.aspectRatioOf(declaredWidth, declaredHeight)
+        remoteWidth = declaredWidth?.takeIf { it > 0 }
     }
 
     /**
@@ -295,13 +347,9 @@ class RemoteViewport(
     fun fit(boxWidth: Double, boxHeight: Double): LetterboxFit {
         val content = contentLayout(boxWidth, boxHeight, withOverscroll = true)
         if (content.isEmpty) return content
-        return LetterboxFit(
-            contentWidth = content.contentWidth * source.width,
-            contentHeight = content.contentHeight * source.height,
-            offsetX = content.offsetX + source.left * content.contentWidth,
-            offsetY = content.offsetY + source.top * content.contentHeight,
-            source = source,
-        )
+        // 出口再核一次宽高比：稳态是恒等变换，凡是「桌面矩形 × source」与帧像素对不上
+        // （ack 说错了形状，或者帧刚换、ack 还没到）都按帧重摆。宁可多一圈黑边，不许变形。
+        return VideoGeometry.frameRect(content, source, frameWidth, frameHeight)
     }
 
     /**
@@ -567,6 +615,10 @@ class RemoteViewport(
         source = SourceRect.FULL
         offeredFrame = null
         hasOfferedFrame = false
+        // 帧尺寸也是上一段会话的事实（同一个进程里点「重连」不会重建解码器之外的任何东西，
+        // 留着它新会话第一帧会先按旧分辨率摆一次）。
+        frameWidth = null
+        frameHeight = null
         setRemoteSize(null, null)
     }
 
