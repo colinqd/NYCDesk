@@ -187,3 +187,6 @@ SessionPathFallbackTest:5` 43、`RelayPreludeTest:3 ↔ SessionPathPlanTest:5` 4
 `python tools/ci/dupcheck.py --update-baseline` 刷新棘轮（ratchet 目前 stale）。
 
 **最终 head**：合并后再次重生成度量报告的那个提交（`git log -1 fix/NYCD-157-direct-path`）。
+
+**更正**：上一条 `chore(ci)` 提交里误带进了我用来数重复块的临时分析脚本 `dupmine.py`（19 行，仓库根）。
+本提交把它删掉；工作树最终 `git status` 为空。文件仍在历史里（无凭据、无逻辑），不为它改写已提交的历史。
