@@ -30,17 +30,25 @@ data class RelayEndpoint(
     fun isExpired(nowMs: Long): Boolean = expiresAtMs > 0 && nowMs >= expiresAtMs
 
     /**
+     * 四个字段齐不齐：选路那层要在拨号**之前**判它能不能当中继后备。
+     *
+     * [requireComplete] 与它同一份判据：分开写两遍，迟早有一边漏掉一个字段。
+     */
+    val isComplete: Boolean
+        get() = addr.isNotBlank() && port in 1..65535 && token.isNotBlank() && sessionId.isNotBlank()
+
+    /**
      * 四个字段缺一个都不许拨：缺 addr/port 不知道拨哪、缺 ticket 进不去、缺 session_id
      * 不知道该跟谁配。缺任何一个都不是"降级使用"的场景，而是版本不匹配（服务端没填满），
      * 与 native 侧 `ApplyRelayGrant` 的判据逐条对齐。
      */
     fun requireComplete() {
+        if (isComplete) return
         val missing = when {
             addr.isBlank() -> "addr"
             port !in 1..65535 -> "port"
             token.isBlank() -> "token"
-            sessionId.isBlank() -> "session_id"
-            else -> return
+            else -> "session_id"
         }
         throw RelayException.Rejected(
             reason = "grant_incomplete",

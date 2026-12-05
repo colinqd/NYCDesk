@@ -580,6 +580,8 @@ class SessionClient(
             return relayed
         }
         val raw = Socket()
+        // 缓冲在 connect **之前**设：接收窗与窗口扩大因子在握手时协商（见 [LinkTuning]）。
+        LinkTuning.apply(raw)
         raw.connect(InetSocketAddress(host, port), connectTimeoutMs)
         raw.soTimeout = timeoutMs
         return raw

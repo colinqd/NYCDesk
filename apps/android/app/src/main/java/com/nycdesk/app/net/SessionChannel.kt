@@ -40,6 +40,13 @@ object SessionChannel {
         val badge: String?,
         /** SRP 的结果；null = 本次没有码，没跑。 */
         val srp: SessionClient.SrpResult?,
+        /**
+         * 回落事实：可直连的候选先拨了、没通，才用中继。null = 这次没发生回落。
+         *
+         * 单独一个字段而不是拼进 [label]：面板那行要能说「直连失败→中继」，
+         * 而 [label] 说的是"这一跳加密到哪一档"。两件事分开，界面才能各放各的位置。
+         */
+        val fallback: String? = null,
     )
 
     /**
@@ -123,6 +130,79 @@ object SessionChannel {
         } catch (e: Exception) {
             try { client.close() } catch (_: Exception) { }
             throw e
+        }
+    }
+
+    /**
+     * 按 [SessionPath.Plan] 建链：可直连的候选**先用**，直连真的不通才用中继后备。
+     *
+     * 为什么直连失败要在**这里**重来一次整条建链（而不是在 [SessionClient] 里换 socket）：
+     * 中继是另一条 TCP（先跑票据前导，再在同一流上做会话 TLS），换路等于换一条连接；
+     * 而"先直连还是先中继"这个判断属于计划层，不属于传输层。
+     *
+     * 回落的三个约束：
+     *   1. 只有 [SessionPath.isConnectivityFailure] 白名单里的失败才回落（身份类错误不换路再试：
+     *      换了也一样失败，还会把「身份变了」洗成「直连偶发不通」）；
+     *   2. 回落必须留痕：日志一行 `path=direct→relay reason=…`，界面拿到 [Opened.fallback]；
+     *   3. 没有后备票据（服务器没配中继 / 票据过期或残缺）时，直连的失败原样抛出 ——
+     *      那才是"这次真的连不上"。
+     */
+    fun openPlanned(
+        plan: SessionPath.Plan,
+        configuredPins: List<String>,
+        typedPin: String,
+        fromLookup: String?,
+        pairingCode: String?,
+        allowPlaintext: Boolean,
+    ): Opened = when (plan) {
+        is SessionPath.Plan.Unreachable -> throw IOException(plan.reason)
+        is SessionPath.Plan.RelayFirst -> open(
+            candidate = plan.target,
+            configuredPins = configuredPins,
+            typedPin = typedPin,
+            fromLookup = fromLookup,
+            pairingCode = pairingCode,
+            allowPlaintext = allowPlaintext,
+            relay = plan.endpoint,
+            directConnectTimeoutMs = plan.dialTimeoutMs,
+        )
+        is SessionPath.Plan.DirectFirst -> {
+            val candidate = plan.target
+            val directTarget = "${candidate.addr}:${candidate.port}"
+            try {
+                open(
+                    candidate = candidate,
+                    configuredPins = configuredPins,
+                    typedPin = typedPin,
+                    fromLookup = fromLookup,
+                    pairingCode = pairingCode,
+                    allowPlaintext = allowPlaintext,
+                    relay = null,
+                    directConnectTimeoutMs = plan.dialTimeoutMs,
+                )
+            } catch (e: Exception) {
+                val grant = plan.relayFallback
+                if (grant == null || !SessionPath.isConnectivityFailure(e)) throw e
+                Log.w(TAG, SessionPath.fallbackLine(directTarget, "${grant.addr}:${grant.port}", e))
+                val relayed = open(
+                    candidate = candidate,
+                    configuredPins = configuredPins,
+                    typedPin = typedPin,
+                    fromLookup = fromLookup,
+                    pairingCode = pairingCode,
+                    allowPlaintext = allowPlaintext,
+                    relay = grant,
+                    directConnectTimeoutMs = plan.dialTimeoutMs,
+                )
+                Opened(
+                    client = relayed.client,
+                    label = relayed.label,
+                    route = relayed.route,
+                    badge = relayed.badge,
+                    srp = relayed.srp,
+                    fallback = "$directTarget 不通（${e.javaClass.simpleName}）",
+                )
+            }
         }
     }
 

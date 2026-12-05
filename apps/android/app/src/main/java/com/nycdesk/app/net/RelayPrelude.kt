@@ -100,6 +100,9 @@ object RelayPrelude {
         }
         val socket = Socket()
         try {
+            // 缓冲在 connect 之前设：中继这条路上就这么一段 TCP（前导与 TLS 都走它），
+            // 一颗 120 KB 的 IDR 要一个窗口装得下（见 [LinkTuning]）。
+            LinkTuning.apply(socket)
             try {
                 socket.connect(InetSocketAddress(endpoint.addr, endpoint.port), timeoutMs)
             } catch (e: IOException) {

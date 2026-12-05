@@ -87,9 +87,9 @@ import com.nycdesk.app.net.SignalingTrust
 import com.nycdesk.app.net.TlsIdentityChangedException
 import com.nycdesk.app.net.TlsPinMismatchException
 import com.nycdesk.app.net.TofuStore
-import com.nycdesk.app.net.RelayPolicy
 import com.nycdesk.app.net.ControllerAuth
 import com.nycdesk.app.net.CandidateRouting
+import com.nycdesk.app.net.SessionPath
 import com.nycdesk.app.net.PinField
 import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.net.SessionTransport
@@ -575,6 +575,15 @@ class MainActivity : Activity() {
      * 状态条上写候选就是在撒谎，而用户排查"为什么这么慢"时第一眼看的就是这一行。
      */
     private var sessionChannelTarget: String = ""
+
+    /**
+     * 选路那一步的事实（例如「直连 192.168.110.228:7812 不通 → 中继」）；null = 没发生回落。
+     *
+     * 与 [sessionRouteKind] 分开：路由说"现在走的是中继"，这条说"为什么不是直连"。
+     * 只报前者的时候，用户没法判断是该去查网络还是查配置（NYCD-157 现场就是这样：
+     * 面板只写「中继」，而探测明明说过同网段可直连）。
+     */
+    private var sessionPathNote: String? = null
 
     /**
      * 会话页必须**持续可见**的未加密标识；null = 这条会话是加密的（没有要提醒的）。
@@ -2757,6 +2766,7 @@ class MainActivity : Activity() {
             frames = sess?.frameCount ?: 0,
             tls = sess?.negotiatedProtocol,
             route = sessionRouteKind,
+            pathNote = sessionPathNote,
             pinVerified = sess?.verifiedPin != null,
             dropTimeout = sess?.droppedTimeout ?: 0,
             dropMismatch = sess?.droppedMismatch ?: 0,
@@ -4419,22 +4429,22 @@ class MainActivity : Activity() {
                 sig.connectSession(sessionId, lookup.deviceId, boundPubKey)
 
                 // 中继（schema_rev 16）：会话已经建起来，才能申请中继授权（服务器按会话两端
-                // 各签一张票）。拿到授权就走中继，没拿到（本服务器没配中继 → RELAY_REQUIRED）
-                // 就保持直连候选这条既有路径。授权过期/被拒是明确失败，不回落 —— 那会把
-                // 「中继为什么没生效」变成一次静默降级，用户在外面只会看到直连超时。
-                val relayDecision = RelayPolicy.decide(requestRelayGrant(sig, sessionId), System.currentTimeMillis())
-                val relayEndpoint = (relayDecision as? RelayPolicy.Decision.ViaRelay)?.endpoint
+                // 各签一张票）。拿到授权**不等于**就走中继（NYCD-157）：候选探测已经判定可直连时，
+                // 直连先用、票据留作后备；只有候选本来就不可达，或直连真的不通，才走中继。
+                // 授权过期/被拒仍然是明确失败，不回落成一次静默降级。
+                val pathPlan = SessionPath.plan(
+                    candidatePlan,
+                    requestRelayGrant(sig, sessionId),
+                    System.currentTimeMillis(),
+                )
+                Log.i(TAG, "path plan " + pathPlan.describe())
                 // 候选不可直连、服务器又没给中继（生产 `relay=off`）：到这里立刻失败，
                 // **不拨**那条一定不可达的地址。文案直接给两条出路，而不是抛底层异常原文
                 // —— 那句话说的是"连不上某个 IP"，用户据此做不了任何事。
-                if (relayEndpoint == null && candidatePlan.relayRequired) {
-                    throw IOException(CandidateRouting.unreachableMessage(candidate, localV4))
+                if (pathPlan is SessionPath.Plan.Unreachable) {
+                    throw IOException(SessionPath.unreachableMessage(pathPlan, localV4))
                 }
-                sessionChannelTarget = if (relayEndpoint != null) {
-                    "${relayEndpoint.addr}:${relayEndpoint.port}（中继）"
-                } else {
-                    "${candidate.addr}:${candidate.port}"
-                }
+                sessionChannelTarget = plannedChannelTarget(pathPlan)
 
                 // P2P 会话通道：身份来自配置里的 session_pins（被控端证书），不是信令那份 pins。
                 // 会话身份的三级来源（schema_rev 15）：手填 > 签名 manifest/端点配置 > 信令下发。
@@ -4444,12 +4454,10 @@ class MainActivity : Activity() {
                 // 码只算一次，交给建链：判定"空 pin 能不能放行"与"走 TLS 还是明文"用的是
                 // 同一个值。以前这里只在 SRP 那一段用到它，建链那一侧拿到的是空的。
                 sess = connectSessionChannel(
-                    candidate,
+                    pathPlan,
                     sessionPinsForConnect,
                     fromLookup = lookup.sessionPin,
                     pairingCode = ControllerAuth.srpCode(code, srpCode),
-                    relay = relayEndpoint,
-                    directConnectTimeoutMs = candidatePlan.dialTimeoutMs,
                 )
 
                 val sessionRef = sess
@@ -4570,23 +4578,35 @@ class MainActivity : Activity() {
     }
 
     /**
+     * 计划层给出的"这次连什么"那行字（[sessionChannelTarget] 的初值）。
+     *
+     * 走中继时候选地址**不是**连上的地址，两个都要写：前一个是用户认得的被控端地址，
+     * 后一个才是字节实际经过的那一跳。
+     */
+    private fun plannedChannelTarget(plan: SessionPath.Plan): String = when (plan) {
+        is SessionPath.Plan.DirectFirst -> "${plan.target.addr}:${plan.target.port}（直连）"
+        is SessionPath.Plan.RelayFirst ->
+            "${plan.target.addr}:${plan.target.port} → ${plan.endpoint.addr}:${plan.endpoint.port}（中继）"
+        is SessionPath.Plan.Unreachable -> ""
+    }
+
+    /**
      * 建立 P2P 会话通道，并把"这条路凭什么算可信"写进界面状态。
      *
-     * 判定与拨号本身在 [SessionChannel.open]：它同时依赖"有没有 pin"和"这次会不会用配对码"，
-     * 两件事必须由同一个调用点给出，否则就会出现「判定说可以、客户端却不知道有码」——
-     * 那正是产品路径连不上的形态。这里只负责取值与写回界面字段。
+     * 判定与拨号本身在 [SessionChannel.openPlanned]：它按 [SessionPath.Plan] 先拨直连、
+     * 直连不通才回落中继。这里只负责取值与写回界面字段 —— 回落之后，
+     * [sessionChannelTarget] 与 [sessionPathNote] 必须改写成"从哪条路掉下来的"，
+     * 否则面板会显示"中继"却没有一个字解释为什么同网段没走直连。
      */
     private fun connectSessionChannel(
-        candidate: Candidate,
+        plan: SessionPath.Plan,
         pins: List<String>,
         fromLookup: String,
         pairingCode: String?,
-        relay: RelayEndpoint? = null,
-        directConnectTimeoutMs: Int = CandidateRouting.WAN_DIAL_TIMEOUT_MS,
     ): SessionClient {
         val opened = try {
-            SessionChannel.open(
-                candidate = candidate,
+            SessionChannel.openPlanned(
+                plan = plan,
                 configuredPins = pins,
                 // 只交**用户手填**的那个 pin。[autoSessionPin] 是应用自己填进框里的值
                 // （预填的配置层 pin、或上次沿用下来的一条），它对这台服务器没有任何人的判断：
@@ -4596,8 +4616,6 @@ class MainActivity : Activity() {
                 fromLookup = fromLookup,
                 pairingCode = pairingCode,
                 allowPlaintext = DevTrust.allowPlaintext(),
-                relay = relay,
-                directConnectTimeoutMs = directConnectTimeoutMs,
             )
         } catch (e: SessionChannel.RefusedException) {
             // 审计口径与宿主/桌面壳对齐（2026-12-01，NYCD-82）：一条会话有没有身份证据，
@@ -4616,6 +4634,17 @@ class MainActivity : Activity() {
         sessionBadge = opened.badge
         sessionTransportLabel = opened.label
         sessionRouteKind = opened.route
+        val fellBack = opened.fallback
+        sessionPathNote = fellBack
+        if (fellBack != null && plan is SessionPath.Plan.DirectFirst) {
+            val relay = plan.relayFallback
+            sessionChannelTarget = if (relay == null) {
+                "${plan.target.addr}:${plan.target.port}（直连不通）"
+            } else {
+                "${plan.target.addr}:${plan.target.port} 直连失败 → " +
+                    "${relay.addr}:${relay.port}（中继）"
+            }
+        }
         return opened.client
     }
 
@@ -4766,6 +4795,11 @@ class MainActivity : Activity() {
         // 首帧之后立刻上报一次：被控端据此按可视区定第一帧的编码分辨率（它此前只知道
         // --max-width 的静态上限，也就是改前"整屏降分辨率再放大"的那条路）。
         requestViewportReport()
+        // 起步就要一颗 IDR（NYCD-157）：宿主自己的 GOP 最长 2s，2026-12-05 现场那颗关键帧
+        // 比解码器起来晚 1.1 秒才发出——而这 1.1 秒只是"在等下一个 GOP"。要一颗比等 GOP 快。
+        // 限频在 SessionClient 的 KeyframeResync 里：这一次算"第一次"，同一秒内解码闸门与
+        // 首帧兜底再来要都属于合并，不会变成 IDR 风暴。
+        sess.onDecoderWaitingForIdr()
         // 远端音频：读线程只投递，解码与播放都在 AudioPlayer 自己的线程。
         sess.onAudioPacket = { packet ->
             audioPlayer.push(AudioPlayer.Packet(packet.seq, packet.aac, packet.durationMs))
@@ -4853,7 +4887,9 @@ class MainActivity : Activity() {
                 // 会话中途换 Surface（切后台回来、转屏）时，新解码器必须先吃到一个 IDR 才出画面，
                 // 而宿主下一个 GOP 最长 2s。第一帧已经上过屏说明这不是首次建链，主动要一帧，
                 // 比让用户对着黑屏等下一个 GOP 更合理。
-                if (firstFrameRendered) requestKeyframe()
+                // 首帧还没上屏时同样要一颗，但走**限频**那条：解码器刚起来、参考帧是空的，
+                // 此刻等 GOP 又是一整个 GOP 的白等（NYCD-157：那颗关键帧晚 1.1 秒才发出）。
+                if (firstFrameRendered) requestKeyframe() else session?.onDecoderWaitingForIdr()
             }
         }
     }
