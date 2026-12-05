@@ -21,6 +21,7 @@ __pycache__/
 /build/
 /out/
 apps/android/app/build/
+apps/android_server/app/build/
 server/signaling/build/
 cmake-build-*/
 # 本机验证用的临时 CMake 输出（native/build-mingw、native/build-verify 等）

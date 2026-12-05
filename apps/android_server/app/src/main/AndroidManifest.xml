@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 服务器要被人连：入口 TCP、STUN UDP 都要出/入网。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- 服务器必须活在被切走的时刻：前台服务 + 常驻通知，另加 CPU 唤醒锁。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Android 13 起通知要单独授权：拒了也能跑，只是用户看不到状态与停止按钮。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 不申请电池优化豁免时，Doze 会在几分钟后掐掉 socket；这里是用户点了按钮才申请。 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 只用于读本机地址（NetworkInterface 不需要它，但网络切换时用来提示重启）。 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- allowBackup=false：应用私有目录里是**这台手机的服务器身份**（CA 私钥、中继密钥、
+         设备信任记录）。搬到另一台手机上那条身份不成立，而客户端钉的正是它的指纹 ——
+         备份恢复后表现是「连上了但 pin 不匹配」，排查看不出是搬家造成的。 -->
+    <application
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|navigation|uiMode"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- specialUse 而不是 dataSync：这个服务提供的是「本机监听端口」，与任何云端同步无关；
+             dataSync 会被系统按 6 小时/次的时间窗压掉。subtype 是 Android 14 起对该类型的
+             强制说明，会显示在系统的耗电页面里。 -->
+        <service
+            android:name=".ServerService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="self-hosted signaling/relay server for remote desktop sessions" />
+        </service>
+    </application>
+</manifest>

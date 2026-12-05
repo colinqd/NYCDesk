@@ -1,0 +1,255 @@
+package com.nycdesk.server.core
+
+import java.io.File
+import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** 服务器的状态。界面只读这一个值。 */
+sealed class ServerState {
+    object Stopped : ServerState()
+    data class Starting(val step: String) : ServerState()
+    object Running : ServerState()
+    object Stopping : ServerState()
+    data class Failed(val message: String) : ServerState()
+
+    fun label(): String = when (this) {
+        is Stopped -> "已停止"
+        is Starting -> "启动中（$step）"
+        is Running -> "运行中"
+        is Stopping -> "停止中"
+        is Failed -> "已停止（$message）"
+    }
+}
+
+/** 一次启动需要的全部输入（端口、命令行、环境变量、工作目录）。 */
+data class ServerLaunch(
+    val plan: LaunchPlan,
+    val ports: ServerPorts,
+    val ipv6: Boolean,
+    val workDir: File,
+    val env: Map<String, String>,
+    val advertisedHost: String,
+)
+
+sealed class StartOutcome {
+    object Started : StartOutcome()
+
+    /** 启动前就被拒（端口被占/配置不合法）：一个进程都没起。 */
+    data class Rejected(val message: String, val conflicts: List<PortConflict> = emptyList()) : StartOutcome()
+
+    /** 起了又倒下（进程退出/就绪超时）：已把起过的全部收掉。 */
+    data class Failed(val message: String) : StartOutcome()
+}
+
+/**
+ * 三条常驻进程的启动/停止/就绪判定。
+ *
+ * 为什么是「一个类管三条」而不是三个各自的状态机：它们是一条链——muxd 把 8443 拆给
+ * signaling 与 relay，任何一个没起来整条都不可用。分开管会得到「信令在跑、入口没在跑」
+ * 这种既不能说成功也不能说失败的状态，界面上无法给出一个动作。
+ *
+ * 停止顺序固定：**先 muxd**（不再接新连接），再 relay，最后 signaling；反过来会让入口在
+ * 后端已经关掉之后还继续把新连接转过去，用户看到的是「连上了但立刻断」。
+ */
+class ServerController(
+    private val runner: ProcessRunner,
+    private val probe: PortProbe,
+    private val log: LogRing,
+    private val readyTimeoutMs: Long = DEFAULT_READY_TIMEOUT_MS,
+) : ProcessSink {
+
+    @Volatile
+    var state: ServerState = ServerState.Stopped
+        private set
+
+    private val lock = Any()
+    private val running = LinkedHashMap<String, ManagedProcess>()
+    private val monitors = ConcurrentHashMap<String, Monitor>()
+
+    fun isRunning(): Boolean = synchronized(lock) {
+        state is ServerState.Running || state is ServerState.Starting
+    }
+
+    /** 当前活着的进程名 → 是否存活（界面「三个组件」那一行读的就是它）。 */
+    fun components(): Map<String, Boolean> = synchronized(lock) {
+        running.mapValues { (_, process) -> process.isAlive() }
+    }
+
+    /**
+     * 同步启动：返回时要么三件都在跑，要么一件都没在跑（失败路径会把已起的收掉）。
+     * 调用方负责放到后台线程（起进程要几十到上百毫秒，主线程会被 ANR）。
+     */
+    fun start(launch: ServerLaunch): StartOutcome {
+        synchronized(lock) {
+            if (isRunning()) {
+                return StartOutcome.Failed("服务器已经在运行（${state.label()}），先停止再启动")
+            }
+        }
+        val ports = launch.ports
+        log.append(LOG_SOURCE_APP, "启动：入口=${ports.entry} 信令=${ports.signaling} 中继=${ports.relay} STUN=${ports.stun}/udp")
+
+        val conflicts = PortChecks.blocking(probe, ports, launch.ipv6)
+        if (conflicts.isNotEmpty()) {
+            val message = conflicts.joinToString("\n") { it.message() }
+            fail(message)
+            return StartOutcome.Rejected(message, conflicts)
+        }
+        PortChecks.warnings(probe, ports, launch.ipv6).forEach { log.append(LOG_SOURCE_APP, "注意：$it") }
+
+        val steps = listOf(
+            Step("signaling", launch.plan.signaling, READY_SIGNALING),
+            Step("relay", launch.plan.relay, READY_RELAY),
+            Step("muxd", launch.plan.muxd, READY_MUXD),
+        )
+        for (step in steps) {
+            state = ServerState.Starting(step.name)
+            val monitor = Monitor(step.name, step.readyToken)
+            monitors[step.name] = monitor
+            log.append(LOG_SOURCE_APP, "拉起 ${step.name}：${step.argv.joinToString(" ")}")
+            val process = try {
+                runner.start(step.name, step.argv, launch.env, launch.workDir, this)
+            } catch (error: Exception) {
+                val message = "${step.name} 起不来（${error.message ?: error.javaClass.simpleName}）：" +
+                    "二进制缺失或不可执行，重新安装 App"
+                fail(message)
+                stopAll()
+                return StartOutcome.Failed(message)
+            }
+            synchronized(lock) { running[step.name] = process }
+            val outcome = awaitReady(monitor)
+            if (outcome != null) {
+                stopAll()
+                fail(outcome)
+                return StartOutcome.Failed(outcome)
+            }
+        }
+        state = ServerState.Running
+        log.append(
+            LOG_SOURCE_APP,
+            "运行中：入口 ${PortChecks.wildcardHost(launch.ipv6)}:${ports.entry}，中继下发地址 ${launch.advertisedHost}:${ports.entry}",
+        )
+        return StartOutcome.Started
+    }
+
+    fun stop() {
+        synchronized(lock) {
+            if (state is ServerState.Stopped) {
+                return
+            }
+            state = ServerState.Stopping
+        }
+        stopAll()
+        state = ServerState.Stopped
+        log.append(LOG_SOURCE_APP, "已停止")
+    }
+
+    /** 就绪等待：返回 null 表示继续（就绪、或进程仍活着只是没打就绪行）。 */
+    private fun awaitReady(monitor: Monitor): String? {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(readyTimeoutMs)
+        while (System.nanoTime() < deadline && monitor.ready.count > 0) {
+            monitor.ready.await(50, TimeUnit.MILLISECONDS)
+        }
+        monitor.exitCode?.let { code ->
+            return "${monitor.name} 启动即退出（code=$code）${monitor.tailHint()}"
+        }
+        if (monitor.ready.count > 0) {
+            val alive = synchronized(lock) { running[monitor.name]?.isAlive() == true }
+            if (!alive) {
+                return "${monitor.name} 在 ${readyTimeoutMs}ms 内既没就绪也不在了${monitor.tailHint()}"
+            }
+            log.append(LOG_SOURCE_APP, "${monitor.name} 在 ${readyTimeoutMs}ms 内没有就绪行，进程仍在运行，继续")
+        }
+        return null
+    }
+
+    private fun stopAll() {
+        val processes = synchronized(lock) {
+            val snapshot = running.entries.sortedBy { STOP_ORDER.indexOf(it.key) }.map { it.value }
+            running.clear()
+            snapshot
+        }
+        for (process in processes) {
+            val exited = try {
+                process.stop()
+            } catch (error: Exception) {
+                log.append(LOG_SOURCE_APP, "停止 ${process.name} 出错：${error.message}")
+                false
+            }
+            log.append(
+                LOG_SOURCE_APP,
+                if (exited) {
+                    "停止 ${process.name}：已退出（pid=${process.pid}）"
+                } else {
+                    "停止 ${process.name}：强制杀掉（pid=${process.pid}）"
+                },
+            )
+        }
+        monitors.clear()
+    }
+
+    private fun fail(message: String) {
+        state = ServerState.Failed(message)
+        log.append(LOG_SOURCE_APP, "失败：$message")
+    }
+
+    override fun line(source: String, text: String) {
+        log.append(source, text)
+        val monitor = monitors[source] ?: return
+        monitor.remember(text)
+        if (text.contains(monitor.readyToken)) {
+            monitor.ready.countDown()
+        }
+    }
+
+    override fun exited(source: String, code: Int) {
+        val monitor = monitors[source]
+        monitor?.let {
+            it.exitCode = code
+            it.ready.countDown()
+        }
+        if (state is ServerState.Running) {
+            // 运行中突然少一件 = 整条链不可用。把剩下的收掉，不要让用户对着一个半死的
+            // 服务器查客户端为什么连不上。
+            fail("$source 意外退出（code=$code）${monitor?.tailHint() ?: ""}")
+            Thread({ stopAll() }, "nycdesk-stop-after-exit").apply { isDaemon = true }.start()
+        }
+    }
+
+    private class Monitor(val name: String, val readyToken: String) {
+        val ready = CountDownLatch(1)
+
+        @Volatile
+        var exitCode: Int? = null
+
+        private val recent = ArrayDeque<String>()
+
+        fun remember(line: String) = synchronized(recent) {
+            recent.addLast(line)
+            while (recent.size > TAIL_LINES) {
+                recent.removeFirst()
+            }
+        }
+
+        fun tailHint(): String = synchronized(recent) {
+            if (recent.isEmpty()) "" else "。最后日志：" + recent.joinToString(" | ")
+        }
+    }
+
+    private data class Step(val name: String, val argv: List<String>, val readyToken: String)
+
+    private companion object {
+        const val LOG_SOURCE_APP = "app"
+        const val DEFAULT_READY_TIMEOUT_MS = 8000L
+        const val TAIL_LINES = 3
+
+        /** 三个入口各自打印的就绪行（见 server/signaling/internal/app/launch.go、muxdcmd、relay）。 */
+        const val READY_SIGNALING = "ready="
+        const val READY_RELAY = "event=relay_ready"
+        const val READY_MUXD = "event=muxd_ready"
+
+        /** 停止顺序：入口先停，后端后停。 */
+        val STOP_ORDER = listOf("muxd", "relay", "signaling")
+    }
+}
