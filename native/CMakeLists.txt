@@ -315,18 +315,15 @@ set(NYCDESK_TEST_SUITES
     media_bmp
     file_ops
     signaling_link
-<<<<<<< HEAD
     # UDP 打洞（schema_rev 23）：用例名以 udp_stream_ / udp_punch_ / udp_stun_ 开头，
     # 三个前缀各一条 ctest —— 前缀拼错会变成"注册了但一条没跑"（CREW 2026-11-26 的教训）。
     udp_stream
     udp_punch
     udp_stun
     p2p_path
-=======
     # 多候选竞速与端口映射（NYCD-146）：用例名前缀即过滤词，注册名拼错 = 一条都没跑。
     candidate_race
     port_map
->>>>>>> main
   )
 if(WIN32)
   list(APPEND NYCDESK_TEST_SUITES host_parent_gone)
