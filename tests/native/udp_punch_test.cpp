@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "mini_test.hpp"
 #include "nycdesk/transport/stun.hpp"
@@ -53,6 +55,151 @@ PunchPeer PeerOf(const UdpHost& other, NatMapping mapping) {
 }  // namespace
 
 // ---- STUN 编解码（独立向量，不用自己编自己解） ----
+
+namespace {
+
+// 只做一件事的 UDP 替身：把每一次 Binding Request 的**事务 ID** 记下来，并按脚本回包。
+// 用它才能造出"第一个目标的回包迟到、落到第二个目标的查询窗口里"这个真实时序。
+class ScriptedStunSocket final : public nycdesk::transport::UdpSocket {
+ public:
+  ScriptedStunSocket(nycdesk::FakeClock* clock, std::uint16_t first_port, std::uint16_t second_port)
+      : clock_(clock), first_port_(first_port), second_port_(second_port) {}
+
+  nycdesk::Status SendTo(const nycdesk::transport::UdpAddress& to,
+                         nycdesk::ByteSpan payload) override {
+    if (payload.size < 20) {
+      return nycdesk::Status::IoError;
+    }
+    requests_.emplace_back(to.port, std::vector<std::uint8_t>(payload.data, payload.data + payload.size));
+    if (!first_answered_ && to.port == first_port_) {
+      // 第一个目标的回包：映射端口 50000。
+      Enqueue(to, requests_.back().second.data() + 8, 50000);
+      first_answered_ = true;
+    } else if (!second_answered_ && to.port == second_port_) {
+      // 第二个目标的窗口里：**先**递第一个目标的迟到回包（事务 ID 是第一次那个），
+      // 再递真正的回包（映射端口 50001，与第一个不同 = 端口相关型）。
+      // 不校验事务 ID 的实现会拿走前者，于是两次"看到的映射"成了同一个值。
+      Enqueue(to, requests_.front().second.data() + 8, 50000);
+      Enqueue(to, requests_.back().second.data() + 8, 50001);
+      second_answered_ = true;
+    }
+    return nycdesk::Status::Ok;
+  }
+
+  nycdesk::Status RecvFrom(void* out, std::size_t cap, std::size_t* got,
+                           nycdesk::transport::UdpAddress* from,
+                           std::uint32_t timeout_ms) override {
+    if (!queue_.empty()) {
+      // 回包只递一次，不按时间重排：信任"先入先出"正是不校验事务 ID 的实现会犯的错。
+    }
+    if (queue_.empty()) {
+      clock_->AdvanceMs(timeout_ms == 0 ? 1 : timeout_ms);
+      return nycdesk::Status::Timeout;
+    }
+    const Pending pending = queue_.front();
+    queue_.erase(queue_.begin());
+    const std::size_t size = pending.bytes.size() > cap ? cap : pending.bytes.size();
+    std::memcpy(out, pending.bytes.data(), size);
+    if (got != nullptr) {
+      *got = size;
+    }
+    if (from != nullptr) {
+      *from = pending.from;
+    }
+    return nycdesk::Status::Ok;
+  }
+
+  std::uint16_t bound_port() const override { return 41000; }
+
+  void Close() override {}
+
+ private:
+  struct Pending {
+    std::vector<std::uint8_t> bytes;
+    nycdesk::transport::UdpAddress from;
+  };
+
+  nycdesk::transport::UdpAddress AddressOf(std::uint16_t port) const {
+    nycdesk::transport::UdpAddress address;
+    std::snprintf(address.host, sizeof(address.host), "%s", "198.51.100.10");
+    address.port = port;
+    return address;
+  }
+
+  bool SawRequestTo(std::uint16_t port) const {
+    for (const auto& request : requests_) {
+      if (request.first == port) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 手写一条 Binding Success：type/length/cookie + 给定事务 ID + XOR-MAPPED-ADDRESS。
+  void Enqueue(const nycdesk::transport::UdpAddress& from, const std::uint8_t* transaction,
+               std::uint16_t mapped_port) {
+    std::vector<std::uint8_t> bytes(32, 0);
+    bytes[0] = 0x01;
+    bytes[1] = 0x01;
+    bytes[3] = 0x0C;
+    bytes[4] = 0x21;
+    bytes[5] = 0x12;
+    bytes[6] = 0xA4;
+    bytes[7] = 0x42;
+    std::memcpy(bytes.data() + 8, transaction, 12);
+    bytes[20] = 0x00;
+    bytes[21] = 0x20;
+    bytes[22] = 0x00;
+    bytes[23] = 0x08;
+    bytes[24] = 0x00;
+    bytes[25] = 0x01;
+    const std::uint16_t xport = static_cast<std::uint16_t>(mapped_port ^ 0x2112u);
+    bytes[26] = static_cast<std::uint8_t>(xport >> 8);
+    bytes[27] = static_cast<std::uint8_t>(xport & 0xFF);
+    // 203.0.113.5 ^ 0x2112A442
+    bytes[28] = 0xE1;
+    bytes[29] = 0x12;
+    bytes[30] = 0xA6;
+    bytes[31] = 0x47;
+    queue_.push_back(Pending{bytes, from});
+  }
+
+  nycdesk::FakeClock* clock_;
+  std::uint16_t first_port_;
+  std::uint16_t second_port_;
+  bool first_answered_{false};
+  bool second_answered_{false};
+  std::vector<std::pair<std::uint16_t, std::vector<std::uint8_t>>> requests_;
+  std::vector<Pending> queue_;
+};
+
+}  // namespace
+
+// 第一个目标迟到的回包不许被当成第二个目标的答案。
+//
+// 为什么这条是真风险：打洞前要连问两个目标来判映射行为。第一个目标的回包若晚到、
+// 正好落进第二个目标的等待窗口，不校验事务 ID 的实现会把它当答案 —— 两次"看到的映射"
+// 就成了同一个值，**端口相关型 NAT 会被判成锥型**，于是白打 3 秒再回落，用户看到"超时"。
+//
+// 怎么让它红过：把 QueryStun 里那句 memcmp 删掉，本用例的 mapping 会变成
+// EndpointIndependent（实测原文见 reports/NYCD-158.md）。
+TEST(udp_stun_late_reply_from_first_target_is_ignored) {
+  constexpr std::uint16_t kFirstPort = 3478;
+  constexpr std::uint16_t kSecondPort = 3479;
+  nycdesk::FakeClock clock;
+  ScriptedStunSocket socket(&clock, kFirstPort, kSecondPort);
+  nycdesk::transport::UdpAddress server;
+  std::snprintf(server.host, sizeof(server.host), "%s", "198.51.100.10");
+  server.port = kFirstPort;
+  const nycdesk::transport::MappingProbe probe =
+      nycdesk::transport::ProbeReflexiveAddress(socket, server, 300, clock);
+  CHECK(probe.ok);
+  CHECK_EQ(probe.mapped.port, static_cast<std::uint16_t>(50000));
+  // 第二个目标的真实映射是 50001：与第一个不同 → 端口相关型（对称型）。
+  CHECK(probe.mapping == NatMapping::AddressPortDependent);
+}
+
+
 
 TEST(udp_stun_builds_binding_request_matching_rfc5769) {
   // RFC 5769 §2.1 的样例请求前 20 字节（事务 ID b7e7a701bc34d686fa87dfae）。

@@ -276,6 +276,11 @@ bool QueryStun(UdpSocket& socket, const UdpAddress& target, std::uint32_t timeou
     if (!ParseBindingResponse(MakeSpan(buffer.data(), got), &result)) {
       continue;  // 不是一条可用的 Binding Success
     }
+    // 事务 ID 必须逐字节对上：打洞阶段会连着问两个目标，第一个目标迟到的回包若被当成
+    // 第二个目标的答案，两次映射就成了同一个值 —— 端口相关型 NAT 会被误判成锥型。
+    if (std::memcmp(result.transaction_id, transaction, kStunTransactionIdBytes) != 0) {
+      continue;
+    }
     *out = result;
     return true;
   }

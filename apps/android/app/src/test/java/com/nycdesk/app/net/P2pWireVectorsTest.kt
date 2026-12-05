@@ -120,39 +120,9 @@ class P2pWireVectorsTest {
         val mappedPort = 62011
         val other = "198.51.100.1"
         val otherPort = 3479
-        fun addressAttr(type: Int, host: String, port: Int): ByteArray {
-            val out = ByteArray(12)
-            out[0] = ((type ushr 8) and 0xFF).toByte()
-            out[1] = (type and 0xFF).toByte()
-            out[2] = 0
-            out[3] = 8
-            out[4] = 0
-            out[5] = 0x01
-            val xport = port xor 0x2112
-            out[6] = ((xport ushr 8) and 0xFF).toByte()
-            out[7] = (xport and 0xFF).toByte()
-            val parts = host.split(".").map { it.toLong() }
-            val address = (parts[0] shl 24) or (parts[1] shl 16) or (parts[2] shl 8) or parts[3]
-            val xaddr = address xor 0x2112A442L
-            out[8] = ((xaddr ushr 24) and 0xFF).toByte()
-            out[9] = ((xaddr ushr 16) and 0xFF).toByte()
-            out[10] = ((xaddr ushr 8) and 0xFF).toByte()
-            out[11] = (xaddr and 0xFF).toByte()
-            return out
-        }
-        val attrs = addressAttr(Stun.ATTR_XOR_MAPPED_ADDRESS, mapped, mappedPort) +
-            addressAttr(Stun.ATTR_OTHER_ADDRESS, other, otherPort)
-        val response = ByteArray(20 + attrs.size)
-        response[0] = 0x01
-        response[1] = 0x01
-        response[2] = 0
-        response[3] = attrs.size.toByte()
-        response[4] = 0x21.toByte()
-        response[5] = 0x12.toByte()
-        response[6] = 0xA4.toByte()
-        response[7] = 0x42.toByte()
-        System.arraycopy(txid, 0, response, 8, 12)
-        System.arraycopy(attrs, 0, response, 20, attrs.size)
+        // 回包字节用三段共用的夹具编出来（P2pTestSupport）：这里再写一份，解析器的偏移写错也照样绿，
+        // 而且同一段编码会在两处慢慢分叉。
+        val response = stunSuccess(txid, mapped, mappedPort, "$other:$otherPort")
 
         val parsed = Stun.parseBindingResponse(response, expectedTxid = txid)
         assertNotNull(parsed)

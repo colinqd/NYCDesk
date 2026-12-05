@@ -41,6 +41,9 @@ struct StunBindingResult {
   bool ok{false};
   char mapped_host[64]{};
   std::uint16_t mapped_port{0};
+  // 回包里的事务 ID。调用方**必须**拿它和自己请求的那一个比：并发探测多个目标时，
+  // 一条迟到的回包被当成另一个目标的答案，会把映射行为判反（锥型判成对称型就白丢一条直连）。
+  std::uint8_t transaction_id[kStunTransactionIdBytes]{};
   // OTHER-ADDRESS（RFC 5780 §6.2）：服务端建议的"换这个目标再问一次"。
   // 单 IP 部署时它是同 IP、另一个端口；服务端没给（或绑在通配地址上）时 port 为 0，
   // 客户端退回"服务器端口 + 1"的约定（见 udp_punch.cpp 的映射行为探测）。

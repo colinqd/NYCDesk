@@ -36,7 +36,7 @@ class StunProbeLiveTest {
         DatagramSocket().use { socket ->
             // 端口 0 = 让系统分配：探测用的 socket 必须就是打洞要用的那一张（映射按 socket 算）。
             socket.soTimeout = StunProbe.DEFAULT_TIMEOUT_MS
-            val result = StunProbe.probe(StunProbe.SocketTransport(socket), host, port, secondTarget = second)
+            val result = StunProbe.probe(UdpIo.SocketIo(socket), host, port, secondTarget = second)
             val line = "LIVE_STUN target=$target local=${socket.localAddress.hostAddress}:${socket.localPort}" +
                 " ok=${result.ok} mapping=${result.mapping} rtt_ms=${result.rttMs}" +
                 " second=${result.secondTarget} detail=${result.detail}"
