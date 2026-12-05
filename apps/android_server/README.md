@@ -1,0 +1,61 @@
+# NYCDesk 手机端服务器（NYCD-159）
+
+把信令 / 中继 / 入口分流原样搬到手机上，让一台 Android 手机就能当 NYCDesk 的服务器
+（用户 2026-12-05：「我是用手机做服务器，所以给我信令服务器的 Android 版 apk」）。
+
+这个目录**只做打包与包装**：服务端代码一行没改（`server/signaling`、`server/ingress`
+的协议语义、日志口径、参数全部保持原样），连证书工具也复用仓库里既有的 `cmd/devcert`（它本来就是「生成自签证书链并输出 pin」）。
+
+## 拓扑（与生产完全相同，只是全在一台手机上）
+
+```
+客户端 ──8443──► muxd（首字节/SNI 分流）
+                   ├─ 中继前导 ──► relay    127.0.0.1:9444
+                   └─ 其余 TLS  ──► signaling 127.0.0.1:9443
+STUN 3478/udp（alternate 3479，绑不上就只跑主端口）
+```
+
+## 构建
+
+```bash
+cd apps/android_server
+./scripts/build_native.sh          # 可选：只编 Go 二进制
+./gradlew :app:assembleDebug       # 编 APK（preBuild 会先交叉编译四个 .so）
+```
+
+产物：`app/build/outputs/apk/debug/app-debug.apk`。
+
+前提：出包机上有 `go`（1.22+）与 Android SDK（platforms;android-35、build-tools;34+）。
+Gradle 任务在找不到 `go` 时会直接失败并说明原因，不会产出一个「没有服务器二进制」的 APK。
+
+## 二进制怎么跑（为什么是 `lib*.so`）
+
+`CGO_ENABLED=0 GOOS=android GOARCH=arm64` 编出的是静态 ELF，不需要 NDK、不需要 gomobile。
+Android 10 起禁止从应用数据目录 exec ELF（W^X），而 `nativeLibraryDir` 一直是允许的，
+所以四个二进制以 `lib<name>.so` 的名字打进 `jniLibs/arm64-v8a/`，并用
+`packaging.jniLibs.useLegacyPackaging = true` 保证安装时**解压**到磁盘（否则它们留在
+APK 里，`nativeLibraryDir` 是空的，exec 直接 ENOENT）。运行时用 `ProcessBuilder` 起，
+stdout/stderr 收进 App 内的 200 行环形缓冲。
+
+## 证书与指纹
+
+- 首次启动调 `libnycdesk-cert.so`（= 仓库既有的 `cmd/devcert` → `internal/secure/devcert`）生成
+  **自签 CA + 叶子证书链**，写到应用私有目录 `files/tls/`（`ca.pem` / `server.pem` / `server.key` / `server.pin`）。
+- 之后**只复用不重建**。界面显示的指纹 = `ca.pem` 的 SPKI SHA-256（64 位小写 hex），
+  与客户端 `TlsPin.spkiPin` / Go `secure.FingerprintSPKI` 同一算法：
+  钉的是**签发叶子的 CA**（D-053），所以叶子续期不需要重配客户端。
+- `server.pin` 丢了按 `ca.pem` 重算，**不换证书**；只有 `ca.pem`/`server.pem`/`server.key`
+  缺失才会重新生成（那时指纹会变，界面会明确提示客户端要重填）。
+
+## 界面上有什么
+
+启动/停止、本机地址（IPv4/IPv6，带是否为局域网/公网/运营商 NAT 的标注）、可复制的证书指纹、
+四个端口、日志尾巴 200 行、以及蜂窝网络（CGNAT）下「外网连不进来」的明确提示。
+
+## 已知边界（如实口径）
+
+- **蜂窝网络下大概率不能被外网连入**：运营商给的是 `100.64.0.0/10` 的 NAT 地址，没有公网 IPv4；
+  只有在同一局域网、或运营商分配了公网 IPv6（入口用 `[::]` 绑定时）才能被远程连到。
+- **真机未验证（DEFERRED）**：本仓库的 CI 机器与开发机没有授权测试机，装包与真机验收
+  由用户完成，判据见 `reports/NYCD-159.md`。
+- 只出 `arm64-v8a`：Go 交叉编译能出其他 ABI，但四个二进制会让 APK 大一倍，而现实中的手机都是 arm64。

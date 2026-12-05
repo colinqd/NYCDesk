@@ -1,0 +1,382 @@
+package com.nycdesk.server
+
+import android.Manifest
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.nycdesk.server.core.NetworkAddresses
+import com.nycdesk.server.core.ServerPorts
+import com.nycdesk.server.core.ServerState
+
+/**
+ * 手机端服务器的界面。
+ *
+ * 界面上只摆「用户必须知道」的四件事：**它现在活着吗**、**别人该连哪个地址**、
+ * **客户端要填的指纹是哪一串**、**为什么连不进来**（蜂窝 CGNAT）。其余（端口、日志）
+ * 是排查用的，放在下面。
+ *
+ * 全部用代码建视图而不是 XML：这个界面没有需要预览或多语言复用的布局，一份代码比
+ * 布局 + id + findViewById 三段更容易跟上「界面上有什么」。
+ */
+class MainActivity : Activity() {
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    private lateinit var stateText: TextView
+    private lateinit var componentsText: TextView
+    private lateinit var errorText: TextView
+    private lateinit var addressText: TextView
+    private lateinit var warningText: TextView
+    private lateinit var pinText: TextView
+    private lateinit var noteText: TextView
+    private lateinit var logText: TextView
+    private lateinit var logScroll: ScrollView
+    private lateinit var startButton: Button
+    private lateinit var stopButton: Button
+    private lateinit var batteryButton: Button
+    private lateinit var advertiseField: EditText
+    private lateinit var entryField: EditText
+    private lateinit var signalingField: EditText
+    private lateinit var relayField: EditText
+    private lateinit var stunField: EditText
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            render()
+            handler.postDelayed(this, REFRESH_MS)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ServerRuntime.init(this)
+        setContentView(buildLayout())
+        render()
+        requestNotificationPermission()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ServerRuntime.refreshNetwork()
+        handler.post(ticker)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(ticker)
+        super.onPause()
+    }
+
+    // --- 视图 ---
+
+    private fun buildLayout(): View {
+        val root = ScrollView(this)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(24))
+        }
+        root.addView(column)
+
+        column.addView(label("NYCDesk 服务器（手机端）", 22f, bold = true))
+        column.addView(label("信令 + 中继 + 入口分流，全部跑在这台手机上", 13f, color = MUTED))
+
+        stateText = label("", 18f, bold = true)
+        column.addView(spacer(8))
+        column.addView(stateText)
+        componentsText = label("", 13f, color = MUTED)
+        column.addView(componentsText)
+        // 启动前就被拒的那些原因（没有对外地址、二进制不可执行、证书生成失败）不会让控制器
+        // 进入 Failed —— 一个进程都还没起。这一行负责把它们摆出来，否则用户只看到「已停止」。
+        errorText = label("", 13f, color = ERROR)
+        column.addView(errorText)
+
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        startButton = button("启动服务器") { startServer() }
+        stopButton = button("停止") { stopServer() }
+        actions.addView(startButton, weight())
+        actions.addView(space(8))
+        actions.addView(stopButton, weight())
+        column.addView(spacer(12))
+        column.addView(actions)
+
+        batteryButton = button("忽略电池优化（后台保活）") { requestIgnoreBatteryOptimizations() }
+        column.addView(spacer(8))
+        column.addView(batteryButton)
+
+        column.addView(section("别人该连的地址"))
+        addressText = mono("")
+        addressText.setTextIsSelectable(true)
+        column.addView(addressText)
+        warningText = label("", 13f, color = WARN)
+        column.addView(warningText)
+
+        advertiseField = EditText(this).apply {
+            hint = "对外地址（留空 = 自动）"
+            inputType = InputType.TYPE_CLASS_TEXT
+            setSingleLine(true)
+            setText(ServerRuntime.advertisedHostOverride)
+            textSize = 13f
+        }
+        column.addView(advertiseField)
+        column.addView(button("应用对外地址") {
+            ServerRuntime.updateAdvertisedHost(advertiseField.text.toString())
+            toast("已保存；下次启动生效")
+        })
+
+        column.addView(section("服务器证书指纹（填进客户端的 pin）"))
+        pinText = mono("")
+        pinText.setTextIsSelectable(true)
+        column.addView(pinText)
+        noteText = label("", 12f, color = MUTED)
+        column.addView(noteText)
+        column.addView(button("复制指纹") {
+            val pin = ServerRuntime.pin
+            if (pin == null) {
+                toast("还没有指纹：先点启动")
+            } else {
+                copy("nycdesk-pin", pin)
+                toast("指纹已复制")
+            }
+        })
+
+        column.addView(section("端口（停止后才能改）"))
+        entryField = portField("入口", ServerRuntime.ports.entry)
+        signalingField = portField("信令", ServerRuntime.ports.signaling)
+        relayField = portField("中继", ServerRuntime.ports.relay)
+        stunField = portField("STUN", ServerRuntime.ports.stun)
+        for (field in listOf(entryField, signalingField, relayField, stunField)) {
+            column.addView(field)
+        }
+        column.addView(button("应用端口") { applyPorts() })
+
+        column.addView(section("日志（最近 ${ServerRuntime.log.capacity} 行）"))
+        logScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(280),
+            )
+        }
+        logText = mono("")
+        logText.textSize = 11f
+        logScroll.addView(logText)
+        column.addView(logScroll)
+
+        val logActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        logActions.addView(button("复制日志") {
+            copy("nycdesk-log", ServerRuntime.log.asText())
+            toast("日志已复制")
+        }, weight())
+        logActions.addView(space(8))
+        logActions.addView(button("清空日志") {
+            ServerRuntime.log.clear()
+            render()
+        }, weight())
+        column.addView(logActions)
+
+        column.addView(section("说明"))
+        column.addView(
+            label(
+                "· 服务器的三个组件（muxd 8443 / signaling 9443 / relay 9444）与 STUN 3478 一起启动。\n" +
+                    "· 蜂窝网络下运营商给的是 NAT 内网地址（100.64.0.0/10），外网无法主动连入；" +
+                    "只有在同一个局域网内、或运营商分配了公网 IPv6 时才能被远程连到。\n" +
+                    "· 证书首次启动时生成并保存在应用私有目录；指纹不变就说明还是同一台服务器，" +
+                    "不要删除 App 数据（那会换证书，所有客户端都要重新填指纹）。\n" +
+                    "· 指纹是签发 CA 的 SPKI SHA-256（64 位小写 hex），与客户端钉的是同一个值。",
+                12f,
+                color = MUTED,
+            ),
+        )
+        return root
+    }
+
+    private fun portField(name: String, value: Int): EditText =
+        EditText(this).apply {
+            hint = "$name 端口"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            setText(value.toString())
+            textSize = 14f
+        }
+
+    // --- 动作 ---
+
+    private fun startServer() {
+        ServerRuntime.refreshNetwork()
+        if (ServerRuntime.advertisedHost().isEmpty()) {
+            toast(ServerRuntime.reachabilityWarning() ?: "没有可对外的地址")
+        }
+        startForegroundService(ServerService.startIntent(this))
+    }
+
+    private fun stopServer() {
+        startService(ServerService.stopIntent(this))
+    }
+
+    private fun applyPorts() {
+        when (val parsed = ServerPorts.parse(
+            entryField.text.toString(),
+            signalingField.text.toString(),
+            relayField.text.toString(),
+            stunField.text.toString(),
+        )) {
+            is ServerPorts.Parsed.Invalid -> toast(parsed.errors.joinToString("\n"))
+            is ServerPorts.Parsed.Ok -> {
+                val problems = ServerRuntime.updatePorts(parsed.ports)
+                if (problems.isEmpty()) {
+                    toast("端口已保存：入口 ${parsed.ports.entry}。客户端要改成这个端口")
+                } else {
+                    toast(problems.joinToString("\n"))
+                }
+            }
+        }
+    }
+
+    private fun requestIgnoreBatteryOptimizations() {
+        val power = getSystemService(PowerManager::class.java)
+        if (power?.isIgnoringBatteryOptimizations(packageName) == true) {
+            toast("已经不受电池优化限制")
+            return
+        }
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            .setData(Uri.parse("package:$packageName"))
+        runCatching { startActivity(intent) }.onFailure {
+            // 部分 ROM 移除了这个页面：退回应用详情页，让用户自己关掉「省电策略」。
+            toast("这台手机没有该设置页：请在「应用信息 → 电池」里把省电策略设为无限制")
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+        }
+    }
+
+    private fun copy(label: String, text: String) {
+        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    // --- 渲染 ---
+
+    private fun render() {
+        val state = ServerRuntime.state
+        stateText.text = state.label()
+        stateText.setTextColor(
+            when (state) {
+                is ServerState.Running -> OK
+                is ServerState.Failed -> ERROR
+                is ServerState.Starting -> MUTED
+                else -> Color.DKGRAY
+            },
+        )
+        componentsText.text = ServerRuntime.componentsSummary()
+        val failure = ServerRuntime.lastError
+        errorText.text = failure?.let { "最近一次启动失败：$it" }.orEmpty()
+        errorText.visibility = if (failure == null) View.GONE else View.VISIBLE
+        startButton.isEnabled = state !is ServerState.Running && state !is ServerState.Starting
+        stopButton.isEnabled = state !is ServerState.Stopped
+
+        val port = ServerRuntime.ports.entry
+        val addresses = ServerRuntime.addresses
+        addressText.text = if (addresses.isEmpty()) {
+            "（还没有可用的本机地址：连上 Wi-Fi 或等网络就绪）"
+        } else {
+            addresses.joinToString("\n") { NetworkAddresses.display(it, port) }
+        }
+        warningText.text = ServerRuntime.reachabilityWarning().orEmpty()
+        warningText.visibility = if (warningText.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+
+        val pin = ServerRuntime.pin
+        pinText.text = pin ?: "（还没有证书：第一次点「启动」时生成）"
+        val notes = buildList {
+            ServerRuntime.notes.forEach { add(it) }
+            if (ServerRuntime.certificateRegenerated && pin != null) {
+                add("这是本次新生成的证书：客户端要重新填这条指纹（服务器换了一张身份）")
+            }
+        }
+        noteText.text = notes.joinToString("\n")
+        noteText.visibility = if (notes.isEmpty()) View.GONE else View.VISIBLE
+
+        val atBottom = logScroll.scrollY + logScroll.height >= logText.height - dp(32)
+        val text = ServerRuntime.log.tail().joinToString("\n")
+        if (logText.text?.toString() != text) {
+            logText.text = text
+            if (atBottom) {
+                logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+            }
+        }
+    }
+
+    // --- 小工具 ---
+
+    private fun label(text: String, size: Float, bold: Boolean = false, color: Int = Color.DKGRAY) =
+        TextView(this).apply {
+            this.text = text
+            textSize = size
+            if (bold) typeface = Typeface.DEFAULT_BOLD
+            setTextColor(color)
+        }
+
+    private fun mono(text: String) = TextView(this).apply {
+        this.text = text
+        typeface = Typeface.MONOSPACE
+        textSize = 13f
+        setTextColor(Color.DKGRAY)
+    }
+
+    private fun section(title: String) = label(title, 15f, bold = true).apply {
+        setPadding(0, dp(20), 0, dp(4))
+    }
+
+    private fun button(text: String, action: () -> Unit) = Button(this).apply {
+        this.text = text
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setOnClickListener { action() }
+    }
+
+    private fun weight() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+
+    private fun space(width: Int) = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(width), 1)
+    }
+
+    private fun spacer(height: Int) = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(1, dp(height))
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    private companion object {
+        const val REFRESH_MS = 700L
+        const val REQUEST_NOTIFICATIONS = 19
+        val OK = Color.rgb(0x1B, 0x7A, 0x35)
+        val WARN = Color.rgb(0xB0, 0x5A, 0x00)
+        val ERROR = Color.rgb(0xB3, 0x26, 0x1E)
+        val MUTED = Color.rgb(0x60, 0x60, 0x60)
+    }
+}

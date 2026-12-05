@@ -1,0 +1,295 @@
+package com.nycdesk.server
+
+import android.content.Context
+import com.nycdesk.server.core.CertificateStore
+import com.nycdesk.server.core.LaunchPlans
+import com.nycdesk.server.core.LogRing
+import com.nycdesk.server.core.NativeBinaries
+import com.nycdesk.server.core.NetworkAddresses
+import com.nycdesk.server.core.RelaySecret
+import com.nycdesk.server.core.RuntimeProcessRunner
+import com.nycdesk.server.core.ServerController
+import com.nycdesk.server.core.ServerLaunch
+import com.nycdesk.server.core.ServerPaths
+import com.nycdesk.server.core.ServerPorts
+import com.nycdesk.server.core.ServerState
+import com.nycdesk.server.core.StartOutcome
+import com.nycdesk.server.core.SystemPortProbe
+import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+
+/**
+ * 进程内的服务器门面：界面与服务共用同一份状态。
+ *
+ * 为什么是 object 而不是「Activity 持有 + 服务再持有一份」：前台服务可能比界面活得久
+ * （用户切走、旋屏、锁屏），状态必须有一个不随 Activity 销毁的地方；反过来界面要能看到
+ * 服务里那份状态，两边指向同一个对象最省事。
+ *
+ * 所有方法里只有 [start] 会阻塞（起进程 + 等就绪，最多几秒），调用方必须放到后台线程。
+ */
+object ServerRuntime {
+    private const val PREFS = "nycdesk_server"
+
+    val log = LogRing(LogRing.DEFAULT_CAPACITY)
+
+    @Volatile
+    private var appContext: Context? = null
+    private var binaries: NativeBinaries? = null
+    private var paths: ServerPaths? = null
+    private var controller: ServerController? = null
+
+    @Volatile
+    var ports: ServerPorts = ServerPorts()
+        private set
+
+    /** 用户手填的对外地址（空 = 自动挑一个）。 */
+    @Volatile
+    var advertisedHostOverride: String = ""
+        private set
+
+    @Volatile
+    var pin: String? = null
+        private set
+
+    /** 本次运行新建了证书（指纹变了，要提醒用户重配客户端）。 */
+    @Volatile
+    var certificateRegenerated: Boolean = false
+        private set
+
+    @Volatile
+    var addresses: List<String> = emptyList()
+        private set
+
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    /** 证书/日志里的补充说明（例如 pin 文件按 ca.pem 重算）。 */
+    @Volatile
+    var notes: List<String> = emptyList()
+        private set
+
+    val state: ServerState
+        get() = controller?.state ?: ServerState.Stopped
+
+    fun init(context: Context) {
+        if (controller != null) {
+            return
+        }
+        val app = context.applicationContext
+        appContext = app
+        binaries = NativeBinaries(File(app.applicationInfo.nativeLibraryDir))
+        paths = ServerPaths(app.filesDir)
+        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        ports = ServerPorts(
+            entry = prefs.getInt(KEY_ENTRY, ServerPorts.DEFAULT_ENTRY),
+            signaling = prefs.getInt(KEY_SIGNALING, ServerPorts.DEFAULT_SIGNALING),
+            relay = prefs.getInt(KEY_RELAY, ServerPorts.DEFAULT_RELAY),
+            stun = prefs.getInt(KEY_STUN, ServerPorts.DEFAULT_STUN),
+        )
+        advertisedHostOverride = prefs.getString(KEY_ADVERTISE, "").orEmpty()
+        refreshNetwork()
+        controller?.stop()
+        controller = ServerController(RuntimeProcessRunner(), SystemPortProbe, log)
+        pin = certificateStore().currentPin()
+    }
+
+    fun bind(context: Context) {
+        init(context)
+    }
+
+    fun components(): Map<String, Boolean> = controller?.components().orEmpty()
+
+    fun updatePorts(next: ServerPorts): List<String> {
+        if (state is ServerState.Running || state is ServerState.Starting) {
+            return listOf("服务器正在运行：先停止才能改端口（端口一改，客户端要填的地址也跟着变）")
+        }
+        val problems = next.problems()
+        if (problems.isNotEmpty()) {
+            return problems
+        }
+        ports = next
+        persist()
+        log.append("app", "端口已改为 入口=${next.entry} 信令=${next.signaling} 中继=${next.relay} STUN=${next.stun}")
+        return emptyList()
+    }
+
+    fun updateAdvertisedHost(text: String) {
+        advertisedHostOverride = text.trim()
+        persist()
+    }
+
+    /** 重新枚举本机地址（网络切换后调用）。 */
+    fun refreshNetwork() {
+        addresses = NetworkAddresses.rank(collectAddresses())
+    }
+
+    /** 下发给客户端/中继的 host：用户手填优先，否则自动挑。 */
+    fun advertisedHost(): String =
+        advertisedHostOverride.ifEmpty { NetworkAddresses.preferred(addresses).orEmpty() }
+
+    fun reachabilityWarning(): String? = NetworkAddresses.reachabilityWarning(addresses)
+
+    fun start(): StartOutcome {
+        init(appContext ?: error("ServerRuntime 未初始化"))
+        val currentState = state
+        if (currentState is ServerState.Running || currentState is ServerState.Starting) {
+            return StartOutcome.Failed("服务器已经在运行（${currentState.label()}）")
+        }
+        lastError = null
+        notes = emptyList()
+        refreshNetwork()
+        val path = paths ?: error("ServerRuntime 未初始化")
+        val bin = binaries ?: error("ServerRuntime 未初始化")
+
+        val host = advertisedHost()
+        val ipv6 = ipv6WildcardUsable()
+        if (host.isEmpty()) {
+            val message = "找不到可对外的地址：先连上 Wi-Fi 或等蜂窝网络就绪；" +
+                "也可以在上面手填一个地址再启动。"
+            lastError = message
+            return StartOutcome.Rejected(message)
+        }
+
+        val missingBinaries = listOf(bin.muxd, bin.signaling, bin.relay, bin.cert)
+            .filterNot { File(it).canExecute() }
+        if (missingBinaries.isNotEmpty()) {
+            val message = "服务器的二进制缺失或不可执行：${missingBinaries.joinToString("、") { File(it).name }}；" +
+                "重新安装 App（APK 里没带 arm64 二进制时会这样）"
+            lastError = message
+            return StartOutcome.Rejected(message)
+        }
+
+        val secret = try {
+            RelaySecret.ensure(path.relaySecret)
+        } catch (error: Exception) {
+            val message = "写入中继密钥失败（${error.message}）：应用私有目录不可写，重装 App 再试"
+            lastError = message
+            return StartOutcome.Rejected(message)
+        }
+
+        val certificate = CertificateStore(path) { hosts ->
+            generateCertificate(LaunchPlans.certificate(bin, path, hosts))
+        }.ensure(LaunchPlans.hostsForCertificate(addresses))
+        when (certificate) {
+            is CertificateStore.Result.Error -> {
+                lastError = certificate.message
+                return StartOutcome.Rejected(certificate.message)
+            }
+            is CertificateStore.Result.Ok -> {
+                pin = certificate.pin
+                certificateRegenerated = certificate.generated
+                certificate.note?.let { notes = notes + it }
+                if (certificate.generated) {
+                    // 指纹不进日志：它已经显示在界面上，而日志会被复制粘贴到处发。
+                    log.append("cert", "新建了服务器证书（客户端要重新填界面上的指纹）")
+                }
+            }
+        }
+
+        val launch = ServerLaunch(
+            plan = LaunchPlans.plan(bin, path, ports, host, ipv6),
+            ports = ports,
+            ipv6 = ipv6,
+            workDir = path.workDir,
+            env = mapOf(LaunchPlans.RELAY_SECRET_ENV to secret),
+            advertisedHost = host,
+        )
+        val outcome = controller?.start(launch) ?: StartOutcome.Failed("控制器未初始化")
+        if (outcome is StartOutcome.Rejected) {
+            lastError = outcome.message
+        } else if (outcome is StartOutcome.Failed) {
+            lastError = outcome.message
+        }
+        return outcome
+    }
+
+    fun stop() {
+        controller?.stop()
+    }
+
+    private fun generateCertificate(argv: List<String>): String? {
+        log.append("cert", argv.joinToString(" "))
+        return try {
+            val builder = java.lang.ProcessBuilder(argv)
+                .directory(paths?.workDir ?: File("."))
+                .redirectErrorStream(true)
+            val process = builder.start()
+            val output = process.inputStream.bufferedReader().readText()
+            val code = process.waitFor()
+            output.lineSequence().filter { it.isNotBlank() }.forEach { log.append("cert", it) }
+            if (code == 0) null else "certgen 退出码 $code（$output）"
+        } catch (error: Exception) {
+            error.message ?: error.javaClass.simpleName
+        }
+    }
+
+    private fun certificateStore(): CertificateStore {
+        val path = paths ?: error("ServerRuntime 未初始化")
+        val bin = binaries ?: error("ServerRuntime 未初始化")
+        return CertificateStore(path) { hosts ->
+            generateCertificate(LaunchPlans.certificate(bin, path, hosts))
+        }
+    }
+
+    private fun persist() {
+        val app = appContext ?: return
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_ENTRY, ports.entry)
+            .putInt(KEY_SIGNALING, ports.signaling)
+            .putInt(KEY_RELAY, ports.relay)
+            .putInt(KEY_STUN, ports.stun)
+            .putString(KEY_ADVERTISE, advertisedHostOverride)
+            .apply()
+    }
+
+    /** 本机所有非回环地址（链路本地也留着：界面要如实显示「只有链路本地」）。 */
+    private fun collectAddresses(): List<String> {
+        val result = mutableListOf<String>()
+        val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return emptyList()
+        for (iface in interfaces) {
+            if (!iface.isUp) continue
+            for (address in iface.inetAddresses) {
+                val host = address.hostAddress ?: continue
+                // 去掉 zone id（fe80::1%wlan0）：它不是地址的一部分，填进客户端会直接解析失败。
+                val clean = host.substringBefore('%')
+                if (clean != "127.0.0.1" && clean != "::1") {
+                    result += clean
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * 能不能用 `[::]` 绑入口。用临时端口探一次：手机在只有 IPv4 的网络上绑 `[::]` 会失败，
+     * 而失败就意味着入口只能用 `0.0.0.0`（IPv6 客户端也就连不进来）。
+     */
+    private fun ipv6WildcardUsable(): Boolean = try {
+        ServerSocket().use { socket ->
+            socket.bind(InetSocketAddress(InetAddress.getByName("::"), 0))
+        }
+        true
+    } catch (error: Exception) {
+        false
+    }
+
+    private const val KEY_ENTRY = "port_entry"
+    private const val KEY_SIGNALING = "port_signaling"
+    private const val KEY_RELAY = "port_relay"
+    private const val KEY_STUN = "port_stun"
+    private const val KEY_ADVERTISE = "advertise_host"
+
+    /** 供界面显示「这三个组件现在活着吗」。 */
+    fun componentsSummary(): String {
+        val alive = components()
+        if (alive.isEmpty()) return "未启动"
+        return listOf("signaling", "relay", "muxd").joinToString("  ") { name ->
+            val ok = alive[name] == true
+            "$name ${if (ok) "✓" else "✗"}"
+        }
+    }
+}
