@@ -136,3 +136,62 @@ cap 公式与阈值一个字没改；`tools/ci/dup_baseline.json` 只是把本�
 3. `UdpStreamConfig::rto_ms` 由测得 RTT 推导（需拍板）。
 4. 主控端壳 `native/client/main.cpp` 接信令打洞（`ClientConfig::udp_punch` 已在，缺壳里那 30 行）。
 5. 中继节点地理位置（不在本线程范围，用户决定）。
+
+---
+
+## 9. 追加（Captain 2026-12-05 裁决 1/2 + 新范围 4）
+
+head 从 `6c1120d2` 前进到 `80a0e31d`，三件事：
+
+### 9.1 裁决 1：RTO 按实测 RTT 自适应（`051e9813`）
+
+- 打洞探测头把 `reserved(2)` 用成 `token(2)`：probe 带本轮 token、ack **原样回带** → 一条真实 RTT 样本（EWMA 1/8）。
+  `PunchStats` 增 `rtt_ms` / `rtt_samples`。
+- `DeriveInitialRtoMs(rtt)` = 2×RTT，夹在 **150 ms ~ 2 s**，没样本用地板 150 ms；在
+  `PuncherImpl::TakeStream` 里落到 `UdpStreamConfig::rto_ms`（打洞是唯一知道 RTT 的一层）。
+- 实测：注入 **150 / 300 / 600 ms 单向** → `rtt_ms = 309 / 609 / 1209`，`derived_rto = 618 / 1218 / 2000`
+  （600 ms 时封顶，证明它跟着链路变，不是常数）。
+- p2p_wiring 加两条断言把「推导结果真的落到这条流上」钉住：`punch_rtt_ms=610 stream_rto_ms=1220`；
+  300 ms 单向 + 1% 丢包下 `retx=0 rto_fires=0`、`segs=8`、三轮往返 600 ms 全在预算内。
+- 用例：`udp_stream_rto_derived_from_measured_rtt`（纯函数 7 档）、
+  `udp_punch_rtt_sample_tracks_injected_delay`（三档延迟）。
+
+### 9.2 裁决 2：`warmup_rtt_ms=20300` 的根因 —— **纯确认包占了序号**（`051e9813`）
+
+`udp_stream.cpp` 发包侧用 `SendDatagram(nullptr, 0, now)` 发确认，`seq` 走缺省 0；接收侧不看载荷
+长度就按 seq 记 —— 于是一条**确认包被当成「seq 0 的空片」**，`recv_next_` 从 0 跳到 1，对端真正的
+第一片（seq 0）随后到达被判成重复丢掉。**字节流整体错位且不报错**（TLS 上表现为握手解不出来，或等一片永远不来的片）。
+
+- 触发条件：一端在发出自己第一片**之前**先发过一条确认（回显 / 心跳 / ACK 都是这个顺序）——
+  正是用户「第一次点击 / 第一帧永远到不了」的形状。
+- 修法：接收侧对**零载荷片**直接 return（只改接收侧、不动线上格式；零载荷本来就不是字节流的一部分，
+  老版本发的确认包同样零载荷 + seq 0，两端都安全）。
+- 红证据：`udp_stream_ack_before_first_data_keeps_sequence` 反向那步 **`iters=900 got=0 waiting_for=1`**
+  → 修好后 `299 got=4`；p2p_wiring 的 `warmup_rtt_ms` 从 **20300 / warmup_ok=0** → **600 / ok=1**，
+  `segs` 从 43 → 8（那 35 条是补这个幻影空洞的）。
+- **为什么以前没发现**：既有用例（`TransferBytes`、1 MiB 搬运）都是两端从第 0 毫秒同时发数据，
+  seq 0 总在对方确认之前落地，这个错位永远轮不到发生。
+
+### 9.3 新范围 4：移动事件按最新状态合并（`80a0e31d`）
+
+- `apps/android/.../input/InputCoalescer.kt`（纯 Kotlin）：连续移动合并成一条（后到覆盖）；
+  写队列满时**保留**最新那条下次重试（不产生第二条、也不丢）；非移动帧之前先 flush。
+- `SessionClient`：`sendPoint` 走合并队列 + `drain`（每拍最多一条在途，**不等回显**）；
+  `sendClick` / `sendRelease` / `sendWheel` / `sendRelative` 先 `flushPendingMoves()`（拖拽顺序不乱）。
+- 4 条单测：1000 事件塌成 1 条且留最后坐标；一拍 5 个 × 1000 拍 → 发 1000 条而不是 5000 条、
+  每拍发的是那一拍最新；写队列满保留重试；flush 顺序 `move→button→move→button`。
+
+### 9.4 追加后的数字
+
+| 项 | 结果 |
+| --- | --- |
+| Android `:app:testDebugUnitTest --rerun-tasks` | **899 通过 / 0 失败 / 2 跳过**（基线 895/0/2，+4） |
+| MinGW ctest | **83/83** |
+| MSVC | 零告警，ctest **31/31** |
+| 门禁 | **10/10**，dup **18405 / 18475，headroom +70（黄色，PASS）**，`input_digest=f49a9916eee5` |
+| 环境事实 | 本机 `./gradlew` 默认 JDK 11 会被 AGP 拒绝，必须 `JAVA_HOME="/c/Program Files/Java/jdk-17"` |
+
+### 9.5 还没做
+
+**第 3 条（Android/Kotlin 的 STUN + 打洞 + 可靠流）没开工**，契约仍按 §7。下一段第一件事是
+「Kotlin 实现 ↔ native 实现真字节对接」：共享向量文件 + 两端各自的用例读同一份（不是两边各写一套自洽的假货）。
