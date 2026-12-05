@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "166572dff8d5aeda",
-          "value": 17634,
-          "why": "NYCD-155 刷新 dup 棘轮基线：安装落地新增递归建目录/迁移判定/用例（dup 块数不变 16927，total 1171857→1175629）"
+          "digest": "eb266a6ddf70e17e",
+          "value": 17768,
+          "why": "NYCD-156 合并后刷新 dup 基线（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "5b60f221d4a1852a",
-          "value": 707,
-          "why": "NYCD-155 刷新 dup 棘轮基线：安装落地新增递归建目录/迁移判定/用例（dup 块数不变 16927，total 1171857→1175629）"
+          "digest": "40962624bfc23688",
+          "value": 739,
+          "why": "NYCD-156 合并后刷新 dup 基线（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "df7276b5ac83e5ca",
-          "value": 16927,
-          "why": "NYCD-152 合并后 dup 基线刷新（阈值未改）"
+          "digest": "401c06318c53f444",
+          "value": 17029,
+          "why": "NYCD-156 合并后刷新 dup 基线（阈值未改）"
         },
         "files": {
-          "digest": "0b0fc3be2ee8d1d3",
-          "value": 791,
-          "why": "NYCD-155 刷新 dup 棘轮基线：安装落地新增递归建目录/迁移判定/用例（dup 块数不变 16927，total 1171857→1175629）"
+          "digest": "724213d95916de04",
+          "value": 796,
+          "why": "NYCD-156 合并后刷新 dup 基线（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f6d422348c4807a5",
-          "value": "f5bdce8637cb9e0b8fa891d5da5db490a94597b50686f633d807a7b48a956c48",
-          "why": "NYCD-155 刷新 dup 棘轮基线：安装落地新增递归建目录/迁移判定/用例（dup 块数不变 16927，total 1171857→1175629）"
+          "digest": "3b8802c08b849fb4",
+          "value": "e0148ba7f4527155fd1d379bff3f5fdf620ce3467e629038eb988ccd2c0ec68f",
+          "why": "NYCD-156 合并后刷新 dup 基线（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "3338ca8601447b67",
-          "value": 1175629,
-          "why": "NYCD-155 刷新 dup 棘轮基线：安装落地新增递归建目录/迁移判定/用例（dup 块数不变 16927，total 1171857→1175629）"
+          "digest": "abfe73c09293964d",
+          "value": 1184512,
+          "why": "NYCD-156 合并后刷新 dup 基线（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
