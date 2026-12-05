@@ -29,25 +29,6 @@ struct CollectContext {
   std::vector<MonitorRecord>* out{nullptr};
 };
 
-std::string ToUtf8(const wchar_t* text) {
-  if (text == nullptr) {
-    return std::string();
-  }
-  const int needed = ::WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
-  if (needed <= 1) {
-    return std::string();
-  }
-  // 按 needed 分配（含结尾 NUL），转换完再缩掉 NUL：少给一个字节会让
-  // WideCharToMultiByte 直接失败返回 0，显示器名字变成空串。
-  std::string result(static_cast<std::size_t>(needed), '\0');
-  const int written = ::WideCharToMultiByte(CP_UTF8, 0, text, -1, result.data(), needed, nullptr, nullptr);
-  if (written <= 0) {
-    return std::string();
-  }
-  result.resize(static_cast<std::size_t>(written - 1));
-  return result;
-}
-
 // 主屏排在最前，其余按 (x, y) 升序：同一布局下 id 恒定，跨布局变化时只影响发生位移的屏。
 bool MonitorOrder(const MonitorRecord& lhs, const MonitorRecord& rhs) {
   if (lhs.info.primary != rhs.info.primary) {
@@ -75,7 +56,7 @@ BOOL CALLBACK CollectMonitor(HMONITOR monitor, HDC /*device_context*/, LPRECT /*
   record.monitor = monitor;
   record.rect = info.rcMonitor;
   record.info.id = 0;  // 排序后再分配
-  record.info.name = ToUtf8(info.szDevice);
+  record.info.name = Utf8FromWide(info.szDevice);
   record.info.x = info.rcMonitor.left;
   record.info.y = info.rcMonitor.top;
   record.info.width = static_cast<std::uint32_t>(info.rcMonitor.right - info.rcMonitor.left);

@@ -13,6 +13,10 @@
 
 #include "mf_common.hpp"
 
+// 宽字符串转与句柄摘要在这里（Utf8FromWide / HandleDigest）：与 OS 句柄打交道的代码
+// 只应有一份。
+#include "win_internal.hpp"
+
 #include <icodecapi.h>
 #include <codecapi.h>
 
@@ -31,19 +35,6 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-std::string Narrow(const wchar_t* text) {
-  if (text == nullptr || text[0] == L'\0') {
-    return std::string();
-  }
-  const int needed = ::WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
-  if (needed <= 1) {
-    return std::string();
-  }
-  std::string out(static_cast<std::size_t>(needed - 1), '\0');
-  ::WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), needed, nullptr, nullptr);
-  return out;
-}
-
 std::string FriendlyName(IMFActivate* activate) {
   wchar_t buffer[512] = {};
   UINT32 length = 0;
@@ -53,7 +44,7 @@ std::string FriendlyName(IMFActivate* activate) {
     return std::string();
   }
   buffer[std::size(buffer) - 1] = L'\0';
-  return Narrow(buffer);
+  return win::Utf8FromWide(buffer);
 }
 
 UINT32 AttrU32(IMFAttributes* attributes, const GUID& key, UINT32 fallback) {

@@ -23,6 +23,7 @@
 #include <string_view>
 
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/media/audio_encoder.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/tls.hpp"
@@ -33,6 +34,15 @@ namespace nycdesk {
 namespace media {
 
 Status CreateVideoEncoder(const EncoderConfig& /*config*/, VideoEncoder** out) {
+  if (out != nullptr) {
+    *out = nullptr;
+  }
+  return Status::NotSupported;
+}
+
+// 麦克风（schema_rev 24）：本可执行文件不跑音频，如实说"本平台没有"。
+// 不给它一个定义会让 RunHost 的引用变成链接期的 undefined reference。
+Status CreateAudioEncoder(const AudioEncoderConfig& /*config*/, AudioEncoder** out) {
   if (out != nullptr) {
     *out = nullptr;
   }

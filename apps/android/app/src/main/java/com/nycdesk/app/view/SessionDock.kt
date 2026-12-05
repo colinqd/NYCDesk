@@ -9,19 +9,22 @@ package com.nycdesk.app.view
  *
  * 现在的规矩（每条都有单测 [SessionDockTest] / [SessionDockLayoutTest]）：
  *
- *  1. **一个**常驻底栏：竖屏贴底、横屏贴右侧；**槽位不超过 [SLOT_MAX] 个**。
+ *  1. **一个**底栏，**槽位不超过 [SLOT_MAX] 个**；它不再贴死某条边，位置由用户拖（见
+ *     [FloatingToolbar]），尺寸只由槽位数决定（[SessionDockLayout.bar]）。
  *  2. 槽位按功能归类，顺序固定（用户的位置记忆不会跳）：键盘(输入) → 文件(传输) →
- *     鼠标(输入) → 画面(显示) → 详情(信息) → 更多(系统)。
+ *     鼠标(输入) → 声音(输入/同意) → 摄像头(显示) → 远程解锁(信息) → 更多(系统)。
  *  3. **键盘与文件是一级**：点一次就到位，不许经过任何抽屉。其余入口也都是一级，
  *     只是它们的动作（断开、旋转、锁屏…）收在「更多」里。
  *  4. **同一时刻只有一个面板**（见 [com.nycdesk.app.session.SessionOverlay]）：抽屉 / 详情 /
  *     文件 / 输入区共用同一块几何（[SessionDockLayout.sheet]），所以它们不可能互相遮挡 ——
  *     这是「减少锚点」的直接结果，不是又加了一条摆放规则。
- *  5. 摄像头入口（NYCD-140 的桌面侧）**本轮不实现**，但位置已经留好：它落地时**替换**
- *     「画面」槽而不是追加，槽位数仍然是 6（[slots] 的 cameraReady 参数与单测都在钉这条）。
+ *  5. 「详情」**不在底栏**（用户 2026-12-05：「详情按钮改为远程解锁按钮，详情放到更多菜单里」）：
+ *     它的位置由远程解锁顶上，抽屉入口变成 [ROW_DETAIL]。
+ *  6. 「摄像头」「声音」是两条独立的同意开关（用户 2026-12-05）：只开声音不开画面是合理需求，
+ *     所以它们各占一格，**不互相替换**。
  *
- * 图标为什么用自绘 vector：仓库没有任何图标库，引一个依赖只为 6 个图标不合算；而文字
- * （「⌨ 键盘输入」那类）在 360dp 宽的竖屏上根本排不下 6 个，正是改前常驻条撑出屏幕的原因。
+ * 图标为什么用自绘 vector：仓库没有任何图标库，引一个依赖只为几枚图标不合算；而文字
+ * （「⌨ 键盘输入」那类）在 360dp 宽的竖屏上根本排不下 7 个，正是改前常驻条撑出屏幕的原因。
  */
 object SessionDock {
 
@@ -30,15 +33,22 @@ object SessionDock {
     const val KEYBOARD = "keyboard"
     const val FILE = "file"
     const val MOUSE = "mouse"
-    const val VIEW = "view"
+    /** 声音开关（NYCD-156）：开关，不是面板；点了立刻开/关被控端麦克风。 */
+    const val AUDIO = "audio"
+    /** 摄像头开关（NYCD-156）：与 [AUDIO] 独立，只开声音不开画面是合理需求。 */
+    const val CAMERA = "camera"
+    /** 远程解锁（用户 2026-12-05：取代「详情」占用底栏那一格）。 */
+    const val UNLOCK = "unlock"
+    /** 详情抽屉的 id：**不再是槽位**，入口在「更多」抽屉里（[ROW_DETAIL]）。 */
     const val DETAIL = "detail"
     const val MORE = "more"
 
-    /** 预留：手机摄像头（NYCD-140 的 Android 侧还没做）。落地时替换 [VIEW] 槽。 */
-    const val CAMERA = "camera"
-
-    /** 槽位上限。改大之前先问：360dp 宽的竖屏放得下几个 56dp 的槽？ */
-    const val SLOT_MAX = 6
+    /**
+     * 槽位上限。改大之前先问：360dp 宽的竖屏放得下几个槽？
+     * 7 枚 × 48dp = 336dp，加两侧 8dp 边距正好 352dp ≤ 360dp；再往上加就必须先把
+     * 每枚压到 48dp 以下（触摸下限），或者改成两行。
+     */
+    const val SLOT_MAX = 7
 
     // ---------------- 分组名（抽屉里的分组标题，也是归类的口径） ----------------
 
@@ -56,7 +66,7 @@ object SessionDock {
     )
 
     /** 自绘图标的名字。Activity 把它映射成 `R.drawable.*`，单测按同一份名字找资源文件。 */
-    enum class Icon { KEYBOARD, FILE, MOUSE, VIEW, DETAIL, MORE, POWER, CAMERA }
+    enum class Icon { KEYBOARD, FILE, MOUSE, AUDIO, CAMERA, UNLOCK, DETAIL, MORE, POWER }
 
     /**
      * 一个槽位。
@@ -99,73 +109,96 @@ object SessionDock {
     const val ROW_UNLOCK_SERVICE = "unlock_service"
     const val ROW_SENSITIVITY = "sensitivity"
 
+    /** 详情抽屉的入口（用户 2026-12-05：从底栏搬进「更多」）。 */
+    const val ROW_DETAIL = "detail_panel"
+
     /**
      * 底栏槽位（一级入口）。
      *
-     * [zoomLabel] 是「画面」槽下面的小字：显示**当前**倍数（`1.40x`），于是这枚按钮同时是
-     * 读数与「点一下回到适应屏幕」的入口 —— 改前那个专门显示倍数的浮动胶囊因此可以不要了。
-     *
-     * [cameraReady] = true 时摄像头**替换**「画面」槽（它也是"显示"类），不追加：
-     * 追加会变成 7 个槽，360dp 的竖屏就装不下了（单测钉住这条）。
+     * 三个开关（解锁 / 摄像头 / 声音）的小字由调用方传进来，因为它们**只认回执**：
+     * 解锁的「停 / 无人」来自 `unlock_service_state` 的 running/available，摄像头与声音的
+     * 「已开」来自 `camera_state` / `audio_state`。在这里默认写死一个「可用」，界面就会在
+     * 服务没跑的时候显示得跟跑着一样 —— 那正是用户 2026-12-05 说的「不要静默变灰」的反面。
      */
-    fun slots(zoomLabel: String, cameraReady: Boolean = false): List<Slot> {
-        val view = if (cameraReady) {
-            Slot(CAMERA, "相机", "摄像头画面：把手机摄像头接进这条会话（点一次就打开）", Icon.CAMERA, GROUP_VIEW)
-        } else {
-            Slot(VIEW, zoomLabel, "画面：整幅适应屏幕并居中（当前 $zoomLabel）", Icon.VIEW, GROUP_VIEW)
-        }
-        return listOf(
-            Slot(
-                KEYBOARD, "键盘", "键盘输入：点一下直接弹出输入法并停在输入框里；再点一次收起",
-                Icon.KEYBOARD, GROUP_INPUT,
-            ),
-            Slot(
-                FILE, "文件", "文件：发送文件 / 正在传输 / 接收要约（点一次就打开面板）",
-                Icon.FILE, GROUP_TRANSFER,
-            ),
-            Slot(
-                MOUSE, "鼠标", "鼠标面板：左 / 中 / 右键锁存与滚轮（按住左键才能拖窗口、拖选）",
-                Icon.MOUSE, GROUP_INPUT,
-            ),
-            view,
-            Slot(
-                DETAIL, "详情", "详情：目标屏 / 画面 / 链路 / 丢弃 / 被控端（点一次就打开）",
-                Icon.DETAIL, GROUP_INFO,
-            ),
-            Slot(
-                MORE, "更多", "更多：断开连接、旋转与锁定、缩放档位、诊断、锁屏与解锁、灵敏度",
-                Icon.MORE, GROUP_SYSTEM,
-            ),
-        ).also { require(it.size <= SLOT_MAX) { "槽位超过 $SLOT_MAX 个：${it.map { slot -> slot.id }}" } }
-    }
+    fun slots(
+        unlockLabel: String = "解锁",
+        cameraLabel: String = "相机",
+        audioLabel: String = "声音",
+    ): List<Slot> = listOf(
+        Slot(
+            KEYBOARD, "键盘", "键盘输入：点一下直接弹出输入法并停在输入框里；再点一次收起",
+            Icon.KEYBOARD, GROUP_INPUT,
+        ),
+        Slot(
+            FILE, "文件", "文件：发送文件 / 正在传输 / 接收要约（点一次就打开面板）",
+            Icon.FILE, GROUP_TRANSFER,
+        ),
+        Slot(
+            MOUSE, "鼠标", "鼠标面板：左 / 中 / 右键锁存与滚轮（按住左键才能拖窗口、拖选）",
+            Icon.MOUSE, GROUP_INPUT,
+        ),
+        Slot(
+            AUDIO, audioLabel,
+            "声音开关：$audioLabel —— 把被控端的麦克风接到这台手机上（点一次开，再点一次关）",
+            Icon.AUDIO, GROUP_INPUT,
+        ),
+        Slot(
+            CAMERA, cameraLabel,
+            "摄像头开关：$cameraLabel —— 打开被控端的摄像头（点一次开，再点一次关）",
+            Icon.CAMERA, GROUP_VIEW,
+        ),
+        Slot(
+            UNLOCK, unlockLabel,
+            "远程解锁：$unlockLabel —— 向被控端输入 Windows 口令（只在其锁屏时可用；" +
+                "不可用时会说明原因）",
+            Icon.UNLOCK, GROUP_INFO,
+        ),
+        Slot(
+            MORE, "更多",
+            "更多：断开连接、旋转与锁定、缩放档位、诊断、详情、锁屏与解锁、灵敏度",
+            Icon.MORE, GROUP_SYSTEM,
+        ),
+    ).also { require(it.size <= SLOT_MAX) { "槽位超过 $SLOT_MAX 个：${it.map { slot -> slot.id }}" } }
 
     /**
      * 「更多」抽屉的行，按 [GROUP_ORDER] 排好序。
      *
      * 只有**不属于一级动作**的东西才在这里 —— 一级动作在底栏上点了就到，进抽屉是多余的两次。
      */
-    fun rows(): List<Row> = listOf(
-        Row(
-            ROW_DISCONNECT, "断开连接",
-            "断开当前会话：连接立刻停止，被控端回到等待状态；要再连得重新发起",
-            GROUP_SYSTEM, danger = true,
-        ),
-        Row(ROW_FIT, "适应屏幕", "整幅画面完整可见并居中", GROUP_VIEW),
-        Row(ROW_ACTUAL, "100%", "1 个远端像素对 1 个设备像素（不是 1.0x 的整幅适应）", GROUP_VIEW),
-        Row(ROW_ZOOM_IN, "放大", "以画面中心为锚放大一档（1.25×）", GROUP_VIEW),
-        Row(ROW_ZOOM_OUT, "缩小", "以画面中心为锚缩小一档（0.8×）", GROUP_VIEW),
-        Row(ROW_DIAG, "诊断读数", "顶上那条调试读数（帧尺寸 / 缩放 / 回包）与本抽屉的详情块", GROUP_VIEW),
-        Row(ROW_ROTATE, "旋转方向", "目标方向：跟随系统 → 横屏 → 竖屏，点一次转一档", GROUP_INPUT),
-        Row(ROW_LOCK, "锁定方向", "把当前方向钉住，转屏时不再跟着系统走", GROUP_INPUT),
-        Row(ROW_LATCH_LEFT, "按住左键", "按下锁存左键，再按一次松开（拖窗口 / 拖选文本 / 拖文件）", GROUP_INPUT),
-        Row(ROW_LATCH_MIDDLE, "按住中键", "按下锁存中键，再按一次松开（3D 旋转 / 画布拖拽）", GROUP_INPUT),
-        Row(ROW_MODE, "指针模式", "绝对定位（指哪打哪）与触摸板（手指走多少光标走多少）", GROUP_INPUT),
-        Row(ROW_LOCK_SCREEN, "锁屏远端", "锁屏远端：二次确认后执行；解锁只能在被控端本机键盘上做", GROUP_REMOTE),
-        Row(ROW_PRIVACY, "隐私屏", "被控端本地屏幕变黑，远端画面不受影响", GROUP_REMOTE),
-        Row(ROW_UNLOCK, "远程解锁", "向被控端输入 Windows 口令（仅其处于锁屏状态时可用）", GROUP_REMOTE),
-        Row(ROW_UNLOCK_SERVICE, "解锁服务", "启停被控端的远程解锁服务（需要安装时已授予该账户权限）", GROUP_REMOTE),
-        Row(ROW_SENSITIVITY, "滚轮灵敏度", "一根手指划过画面时，远端滚多少格", GROUP_PREF),
-    ).sortedBy { GROUP_ORDER.indexOf(it.group).coerceAtLeast(GROUP_ORDER.size) }
+    fun rows(): List<Row> {
+        // 分组顺序由 [GROUP_ORDER] 决定，**逐组取**而不是最后 sort 一把：
+        // 「先按书写顺序列全部、再 sortBy 分组」在多轮构建里出现过「分组 key 正确但顺序没变」的
+        // 现象（key 打印出来是 0/1/4/2…，列表却还是书写顺序，重编与清增量缓存都不变）。
+        // 逐组 flatMap 的意图是结构性的：先所有「系统」行，再「显示」行……与比较器实现无关。
+        val all = listOf(
+            Row(
+                ROW_DISCONNECT, "断开连接",
+                "断开当前会话：连接立刻停止，被控端回到等待状态；要再连得重新发起",
+                GROUP_SYSTEM, danger = true,
+            ),
+            Row(ROW_FIT, "适应屏幕", "整幅画面完整可见并居中", GROUP_VIEW),
+            Row(ROW_ACTUAL, "100%", "1 个远端像素对 1 个设备像素（不是 1.0x 的整幅适应）", GROUP_VIEW),
+            Row(ROW_ZOOM_IN, "放大", "以画面中心为锚放大一档（1.25×）", GROUP_VIEW),
+            Row(ROW_ZOOM_OUT, "缩小", "以画面中心为锚缩小一档（0.8×）", GROUP_VIEW),
+            Row(ROW_DIAG, "诊断读数", "顶上那条调试读数（帧尺寸 / 缩放 / 回包）与本抽屉的详情块", GROUP_VIEW),
+            // 详情（用户 2026-12-05：详情按钮放到更多菜单里面）。它与底栏那枚「解锁」互不相干：
+            // 一个是看读数，一个是开锁，混成一格会让「点开锁却弹出读数」这种事真的发生。
+            Row(ROW_DETAIL, "详情", "详情：目标屏 / 画面 / 链路 / 丢弃 / 被控端（点一次就打开）", GROUP_INFO),
+            Row(ROW_ROTATE, "旋转方向", "目标方向：跟随系统 → 横屏 → 竖屏，点一次转一档", GROUP_INPUT),
+            Row(ROW_LOCK, "锁定方向", "把当前方向钉住，转屏时不再跟着系统走", GROUP_INPUT),
+            Row(ROW_LATCH_LEFT, "按住左键", "按下锁存左键，再按一次松开（拖窗口 / 拖选文本 / 拖文件）", GROUP_INPUT),
+            Row(ROW_LATCH_MIDDLE, "按住中键", "按下锁存中键，再按一次松开（3D 旋转 / 画布拖拽）", GROUP_INPUT),
+            Row(ROW_MODE, "指针模式", "绝对定位（指哪打哪）与触摸板（手指走多少光标走多少）", GROUP_INPUT),
+            Row(ROW_LOCK_SCREEN, "锁屏远端", "锁屏远端：二次确认后执行；解锁只能在被控端本机键盘上做", GROUP_REMOTE),
+            Row(ROW_PRIVACY, "隐私屏", "被控端本地屏幕变黑，远端画面不受影响", GROUP_REMOTE),
+            Row(ROW_UNLOCK, "远程解锁", "向被控端输入 Windows 口令（仅其处于锁屏状态时可用）", GROUP_REMOTE),
+            Row(ROW_UNLOCK_SERVICE, "解锁服务", "启停被控端的远程解锁服务（需要安装时已授予该账户权限）", GROUP_REMOTE),
+            Row(ROW_SENSITIVITY, "滚轮灵敏度", "一根手指划过画面时，远端滚多少格", GROUP_PREF),
+        )
+        // 表里没有的分组排在最后（新增一行忘了登记分组时，它不会插到别的分组中间去）。
+        val ordered = GROUP_ORDER.flatMap { group -> all.filter { row -> row.group == group } }
+        return ordered + all.filter { row -> !GROUP_ORDER.contains(row.group) }
+    }
 
     /** 必须一级可见的入口：点一次就到位，任何一层抽屉里出现它们都算错。 */
     val LEVEL_ONE: List<String> = listOf(KEYBOARD, FILE)
@@ -189,12 +222,17 @@ data class DockRect(val left: Int, val top: Int, val right: Int, val bottom: Int
 /**
  * 底栏 / 抽屉 / 面板的摆放数学。
  *
- * 竖屏贴底、横屏贴右侧（`h >= w` 判竖屏，与 RemoteViewport 的口径一致）：
- * 竖屏时画面是高的，底边那一条最不挡内容；横屏时画面是宽的，右边那一条最不挡。
+ * 底栏**不再贴在固定的一条边上**（用户 2026-12-05：「1页面的菜单栏应该可以随意拖动」）：
+ * 它的**尺寸**只由槽位数决定（[bar]），**位置**由归一化锚点算（[FloatingToolbar.place]，
+ * 与鼠标面板同一套 `ToolbarAnchor`）。所以这一层只回答两件事：底栏多大、抽屉开在哪。
  *
- * 抽屉（更多 / 详情 / 文件 / 输入区）与底栏**永远不重叠**：它们从前一条边向内让出
- * `bar + gap`。这一条是几何上成立的，不是摆放顺序凑出来的 —— 单测按 1080×2400 与
- * 2400×1080 两组像素各算一遍。
+ * 抽屉（更多 / 详情 / 文件 / 输入区）与底栏**永远不重叠**：抽屉开在底栏所在一侧**之外**的
+ * 那一半（底栏在下半屏就往上方开，在上半屏就往下方开；横屏同理左右）。这一条是几何上成立的，
+ * 不是摆放顺序凑出来的 —— 单测按 1080×2400 与 2400×1080、以及 11 个拖动位置各算一遍。
+ *
+ * 为什么不是「抽屉固定在屏幕底边」：底栏拖到屏幕正中时，固定的抽屉会正好压住它，用户就没法
+ * 用同一枚按钮把抽屉收回去。跟着底栏开则永远不会挡住它 —— 代价是抽屉的位置会随底栏移动，
+ * 但那是用户自己刚拖出来的位置，不意外。
  */
 object SessionDockLayout {
 
@@ -209,24 +247,24 @@ object SessionDockLayout {
 
     fun isPortrait(stageWidth: Int, stageHeight: Int): Boolean = stageHeight >= stageWidth
 
-    /** 槽位数量决定底栏长短：竖屏是宽度、横屏是高度。 */
+    /**
+     * 底栏尺寸（左上角恒为 (0,0)）：竖屏横排、横屏竖排，长度 = 槽位数 × [UiPalette.SLOT_DP]，
+     * 厚度 = [UiPalette.DOCK_DP]，两个方向都被「屏内 + 两侧边距」夹一次。
+     *
+     * 为什么返回的是尺寸而不是坐标：底栏现在可以拖到任意位置，坐标由锚点算
+     * （见 [FloatingToolbar.place]）。把小屏夹取留在这里，是因为「放不下的那部分」是屏幕事实，
+     * 与用户拖到哪儿无关 —— 调用方只拿尺寸去摆，不会各写一份夹取。
+     */
     fun bar(stageWidth: Int, stageHeight: Int, density: Float, slotCount: Int): DockRect {
         val margin = marginPx(density)
         val thickness = dockPx(density)
         val slots = slotPx(density) * slotCount.coerceAtLeast(1)
         return if (isPortrait(stageWidth, stageHeight)) {
-            val left = margin
-            val right = (stageWidth - margin).coerceAtLeast(left)
-            val bottom = (stageHeight - margin).coerceAtLeast(0)
-            DockRect(left, (bottom - thickness).coerceAtLeast(0), right, bottom)
+            val width = minOf(slots, (stageWidth - 2 * margin).coerceAtLeast(thickness))
+            DockRect(0, 0, width, minOf(thickness, stageHeight))
         } else {
-            val top = margin
-            val bottom = (stageHeight - margin).coerceAtLeast(top)
-            val right = (stageWidth - margin).coerceAtLeast(0)
-            // 横屏的底栏是竖排的：长度由槽位数决定，在可用高度里居中，剩下的空间留给画面。
-            val length = minOf(slots, (bottom - top).coerceAtLeast(0))
-            val start = top + ((bottom - top - length) / 2).coerceAtLeast(0)
-            DockRect((right - thickness).coerceAtLeast(0), start, right, start + length)
+            val height = minOf(slots, (stageHeight - 2 * margin).coerceAtLeast(thickness))
+            DockRect(0, 0, minOf(thickness, stageWidth), height)
         }
     }
 
@@ -260,11 +298,13 @@ object SessionDockLayout {
     }
 
     /**
-     * 抽屉 / 面板的矩形：竖屏在底栏**上方**、横屏在底栏**左侧**，从底栏让出 `gap`。
+     * 抽屉 / 面板的矩形：开在底栏**空间更大的那一侧**，与底栏之间留 `gap`。
      *
-     * [widthDp]、[heightDp] 是内容想要的名义尺寸；实际尺寸还要被「可用区域」夹一次，
-     * 否则横屏里一个 360dp 高的抽屉会伸出屏外。`fractionCap` 是它最多占画面多少
-     * （竖屏 0.55、横屏 0.45），保证「抽屉打开时画面还看得见」。
+     * 竖屏：底栏在下半屏 → 抽屉在它上方；底栏在上半屏 → 抽屉在它下方（否则抽屉会被顶出屏幕）。
+     * 横屏同理左右。抽屉的长度方向仍然占满可用宽度/高度，因为它是「表格式的一列行」。
+     *
+     * [widthDp]、[heightDp] 是内容想要的名义尺寸；实际尺寸还要被「可用区域」夹一次：
+     * 一是那一侧真的有多少空间，二是「最多占画面多少」（竖屏 0.55），保证抽屉打开时画面还看得见。
      */
     fun sheet(
         stageWidth: Int,
@@ -279,26 +319,30 @@ object SessionDockLayout {
         return if (isPortrait(stageWidth, stageHeight)) {
             val left = margin
             val right = (stageWidth - margin).coerceAtLeast(left)
-            val maxHeight = ((stageHeight - bar.height - gap - 2 * margin) * 0.55).toInt().coerceAtLeast(0)
-            val height = if (heightDp <= 0) {
-                maxHeight
-            } else {
-                minOf(UiPalette.px(heightDp, density), maxHeight)
-            }
-            val bottom = (bar.top - gap).coerceAtLeast(0)
-            DockRect(left, (bottom - height).coerceAtLeast(0), right, bottom)
+            val above = (bar.top - gap - margin).coerceAtLeast(0)
+            val below = (stageHeight - margin - (bar.bottom + gap)).coerceAtLeast(0)
+            val openBelow = below > above
+            val room = if (openBelow) below else above
+            val cap = ((stageHeight - bar.height - gap - 2 * margin) * 0.55).toInt().coerceAtLeast(0)
+            val wanted = if (heightDp <= 0) cap else UiPalette.px(heightDp, density)
+            val height = minOf(wanted, cap, room)
+            val rawTop = if (openBelow) bar.bottom + gap else bar.top - gap - height
+            val sheetTop = rawTop.coerceIn(0, (stageHeight - height).coerceAtLeast(0))
+            DockRect(left, sheetTop, right, sheetTop + height)
         } else {
             val top = margin
             val bottom = (stageHeight - margin).coerceAtLeast(top)
-            // widthDp = 0 表示「能用多少用多少」：横屏里就是底栏左侧剩下来的那块。
-            val maxWidth = ((bar.left - gap - margin) * 0.9).toInt().coerceAtLeast(0)
-            val width = if (widthDp <= 0) {
-                maxWidth
-            } else {
-                minOf(UiPalette.px(widthDp, density), maxWidth)
-            }
-            val right = (bar.left - gap).coerceAtLeast(0)
-            DockRect((right - width).coerceAtLeast(0), top, right, bottom)
+            val toLeft = (bar.left - gap - margin).coerceAtLeast(0)
+            val toRight = (stageWidth - margin - (bar.right + gap)).coerceAtLeast(0)
+            val openRight = toRight > toLeft
+            val room = if (openRight) toRight else toLeft
+            // widthDp = 0 表示「能用多少用多少」：横屏里就是底栏那一侧剩下来的那块。
+            val cap = (stageWidth * 3 / 4).coerceAtLeast(0)
+            val wanted = if (widthDp <= 0) room else UiPalette.px(widthDp, density)
+            val width = minOf(wanted, cap, room)
+            val rawLeft = if (openRight) bar.right + gap else bar.left - gap - width
+            val sheetLeft = rawLeft.coerceIn(0, (stageWidth - width).coerceAtLeast(0))
+            DockRect(sheetLeft, top, sheetLeft + width, bottom)
         }
     }
 }

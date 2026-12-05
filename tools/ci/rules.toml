@@ -1,7 +1,7 @@
 # NYCDesk CI 门禁阈值（唯一集中处，禁止散落在脚本里）
 #
 # 依据 DOC/NYCDesk-评审结论与最终方案-v1.1.md §3.5 防复制工程门禁表：
-#   复制检测 >3% 失败；平台目录互引/业务下沉零容忍；每平台 LOC ≤ 15000；复用率 ≥ 60%。
+#   复制检测 >3% 失败；平台目录互引/业务下沉零容忍；每平台 LOC ≤ 15100；复用率 ≥ 60%。
 
 [dup]
 # 重复 token 体积 / 总体积的阈值（> 该值判失败）
@@ -126,7 +126,7 @@ profile_qualifiers = [
 profile_derived_literals = ["Yuv444", "Yuv420", "Relative", "1440", "12000"]
 source_suffixes = [".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".kt", ".java", ".dart", ".go"]
 # 单个平台目录代码行上限（超出需架构评审）
-platform_max_loc = 15000
+platform_max_loc = 15100
 
 [contract]
 # 生成物第一行必须以此开头（前面加 "// "）
@@ -199,7 +199,7 @@ manifest = "protocol/gen/manifest.json"
 #   既有消息的 wire 字段名/类型一个没动；老被控端收到 115 回 VERSION_UNSUPPORTED，主控端
 #   据此走回退路径（打洞是可选加速，不是会话建立的前提）。上限**随 schema 走**，不是质量线：
 #   dup / ratio / metrics 三个阈值本轮一个都没动。
-schema_rev_max = 23
+schema_rev_max = 24
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。
@@ -443,7 +443,7 @@ must_contain = ["被控端监听必须表态认证方式", "config.require_code 
 [metrics]
 # 复用率下限：共享（common + Dart 共享 + Go core）/（共享 + 平台）
 reuse_min = 0.60
-platform_loc_max = 15000
+platform_loc_max = 15100
 # Android 的 protocol/ + net/ + crypto/ 已在 [boundary].shared_dirs 里声明为共享层：
 # 它们落在下面的 platform_dirs 目录树内，统计平台层时会剔除（否则同一份代码两边都算）。
 shared_dirs = [

@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "nycdesk/errors_gen.hpp"
+#include "nycdesk/session/stream_backend.hpp"
 
 namespace nycdesk {
 namespace session {
@@ -16,14 +17,7 @@ namespace {
 CameraSession::CameraSession(CameraSessionConfig config) : config_(config) {}
 
 Status CameraSession::ListDevices(std::vector<media::CameraDeviceInfo>* out) const {
-  if (out == nullptr) {
-    return Status::InvalidArgument;
-  }
-  out->clear();
-  if (!config_.allowed || config_.backend == nullptr) {
-    return Status::Ok;  // 未授权/无后端：空表是**正确**的答案，不是错误
-  }
-  return config_.backend->Enumerate(out);
+  return ListGatedDevices(config_.allowed, config_.backend, out);
 }
 
 protocol::CameraState CameraSession::MakeState(protocol::CameraStreamState state,
@@ -182,9 +176,7 @@ protocol::CameraState CameraSession::Start(const protocol::CameraStart& request)
 
 protocol::CameraState CameraSession::Stop(const std::string& reason) {
   // 幂等：没在推流也回 stopped（调用方据此确认设备已释放）。
-  if (config_.backend != nullptr && config_.backend->running()) {
-    (void)config_.backend->Stop();
-  }
+  StopIfRunning(config_.backend);
   const std::string stopped_id = active_camera_id_;
   state_ = protocol::CameraStreamState::Stopped;
   protocol::CameraState out{};

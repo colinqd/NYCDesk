@@ -138,17 +138,19 @@ inline void ReleaseMf() noexcept {
 // 带显式枚举标志的版本。硬件编码器必须用 MFT_ENUM_FLAG_HARDWARE 枚举：
 // 不带这个标志时 MFTEnumEx 返回的是系统默认（通常是软件 MFT），"硬件"就只是日志里的一句话。
 // 同理，MFT_ENUM_FLAG_SYNCMFT 也不能少 —— 异步 MFT 要额外的事件循环，本层不支持。
+// major_type 默认视频：当前唯一的不同用户是 AAC 编码器（MFMediaType_Audio）。
 inline Status ActivateSyncTransformWithFlags(REFGUID category, const GUID& input_subtype,
                                              const GUID& output_subtype, UINT32 enum_flags,
                                              ComPtr<IMFTransform>* out,
                                              IMFActivate*** activations_out = nullptr,
-                                             UINT32* count_out = nullptr) {
+                                             UINT32* count_out = nullptr,
+                                             const GUID& major_type = MFMediaType_Video) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
   out->Reset();
-  MFT_REGISTER_TYPE_INFO input_info{MFMediaType_Video, input_subtype};
-  MFT_REGISTER_TYPE_INFO output_info{MFMediaType_Video, output_subtype};
+  MFT_REGISTER_TYPE_INFO input_info{major_type, input_subtype};
+  MFT_REGISTER_TYPE_INFO output_info{major_type, output_subtype};
 
   IMFActivate** activations = nullptr;
   UINT32 count = 0;
@@ -320,6 +322,24 @@ inline Status CreateMemorySample(std::size_t capacity, ComPtr<IMFSample>* out_sa
   if (out_buffer != nullptr) {
     *out_buffer = buffer;
   }
+  return Status::Ok;
+}
+
+// MFT 不自带 sample 时的输出缓冲：缓存复用，容量不够就扩到至少 min_capacity。
+// H.264 与 AAC 两个编码器的 ensure_sample 回调逐字相同，所以判据只留这一份。
+inline Status EnsureOutputSample(ComPtr<IMFSample>* cache, DWORD cb_size, std::size_t min_capacity,
+                                 IMFSample** out) {
+  if (cache == nullptr || out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  if (cache->Get() == nullptr) {
+    const std::size_t wanted = std::max<std::size_t>(static_cast<std::size_t>(cb_size), min_capacity);
+    const Status created = CreateMemorySample(wanted, cache, nullptr);
+    if (!IsOk(created)) {
+      return created;
+    }
+  }
+  *out = cache->Get();
   return Status::Ok;
 }
 

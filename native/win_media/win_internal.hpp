@@ -49,10 +49,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <cwctype>
 #include <iterator>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -560,6 +562,44 @@ class WinInput final : public InputBackend {
 typedef void (*FrameReadyCallback)(void* ctx, std::int64_t texture_id, std::uint16_t width,
                                    std::uint16_t height);
 void SetRendererFrameReadyCallback(void* renderer, FrameReadyCallback callback, void* ctx);
+
+// 宽字符串 → UTF-8。设备、显示器、编码器的友好名都是宽字符，
+// 而协议 arena 全是 UTF-8。**只该有一份**：改前 audio_wasapi / camera_mf /
+// display_win / encoder_probe 各贴一遍，失败语义还各不相同（有的少分配一个字节
+// 就让 WideCharToMultiByte 直接失败、名字变空串）。这里按 needed 分配、转换完再缩掉 NUL。
+inline std::string Utf8FromWide(const wchar_t* wide) {
+  if (wide == nullptr || wide[0] == L'\0') {
+    return std::string();
+  }
+  const int needed = ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+  if (needed <= 1) {
+    return std::string();
+  }
+  std::string out(static_cast<std::size_t>(needed), '\0');
+  const int written = ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), needed, nullptr, nullptr);
+  if (written <= 0) {
+    return std::string();
+  }
+  out.resize(static_cast<std::size_t>(written - 1));
+  return out;
+}
+
+// 从不透明的 OS 句柄字符串（音频端点 id、摄像头符号链接…）算一个稳定的短 id：
+// FNV-1a 64 的 16 位小写 hex。为什么不用原文：它含 `\\?\` 前缀、上百字符且可能
+// 带不可见字符，进 JSON 与日志都没价值。为什么不用下标：插拔顺序一变 id 就变，
+// 主控端记住的设备就对不上了。
+inline std::string HandleDigest(const wchar_t* handle) {
+  std::uint64_t hash = 1469598103934665603ull;
+  if (handle != nullptr) {
+    for (const wchar_t* it = handle; *it != L'\0'; ++it) {
+      hash ^= static_cast<std::uint64_t>(*it);
+      hash *= 1099511628211ull;
+    }
+  }
+  char text[17] = {};
+  std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(hash));
+  return std::string(text);
+}
 
 // 帧级失败原因。为什么需要它：Status 只有 7 个值，而 Present 的「帧数据非法 / 尺寸不支持 /
 // 设备丢失 / 其它」都会落在 InvalidArgument / Internal 上；上层要给用户一句有意义的提示

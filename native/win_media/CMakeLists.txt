@@ -121,6 +121,11 @@ add_library(nycdesk_common STATIC
   # （common_sync 门禁盯的正是「MinGW 绿、发布构建炸」）。
   ${NYCDESK_COMMON_DIR}/src/session/camera_session.cpp
   ${NYCDESK_COMMON_DIR}/src/media/camera_synthetic.cpp
+  # schema_rev 24：麦克风（NYCD-154）的会话状态机与合成后端。
+  ${NYCDESK_COMMON_DIR}/src/session/audio_session.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/audio_synthetic.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/audio_pcm_ring.cpp
+  ${NYCDESK_COMMON_DIR}/src/media/audio_encoder.cpp
   # P1-4/P1-5/P1-6 起加入：密码学原语、媒体转换、输入策略都是**产品代码**，
   # 同样必须在 MSVC /W4 /WX 下编过（MinGW 绿不等于发布构建绿）。
   ${NYCDESK_COMMON_DIR}/src/media/bgra_to_nv12.cpp
@@ -238,6 +243,11 @@ add_library(nycdesk_win_media STATIC
   decoder_mf.cpp
   # schema_rev 21：摄像头采集（MF SourceReader，独立采集线程 + 最新帧槽）。
   camera_mf.cpp
+  # schema_rev 24（NYCD-154）：麦克风采集（WASAPI 共享模式 + AUTOCONVERTPCM）与
+  # AAC-LC 编码（MF AAC Encoder MFT）。两者分开是因为一个是音频引擎、一个是 MFT，
+  # 失败原因与处置完全不同（无设备 vs 没有编码器）。
+  audio_wasapi.cpp
+  audio_encoder_mf.cpp
   tls_schannel.cpp
   # 会话通道的服务端 TLS（Schannel INBOUND + 服务端身份）：被控端不再接受明文对端。
   tls_schannel_server.cpp
@@ -295,7 +305,8 @@ target_link_libraries(nycdesk_win_media
     # oleaut32 供 ICodecAPI 的 VARIANT 使用。
     # mf（schema_rev 21）：MFEnumDeviceSources 与 MFCreateSourceReaderFromMediaSource 都在
     # mf.lib 里，不在 mfplat —— 摄像头的设备枚举与 SourceReader 就是这条依赖的唯一用户。
-    mfplat mfuuid oleaut32 mf
+    # mmdevapi：WASAPI 的 IAudioClient/IMMDeviceEnumerator（麦克风采集，NYCD-154）。
+    mfplat mfuuid oleaut32 mf mmdevapi
     # E7 TLS 1.3：secur32 是 SSPI/Schannel 的入口（AcquireCredentialsHandleW 等），
     # crypt32 提供 X509_PUBLIC_KEY_INFO 的 DER 编码（SPKI pin 计算）。
     secur32 crypt32

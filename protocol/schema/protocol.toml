@@ -212,7 +212,16 @@ protocol_version = 2
 # 为什么不是破坏性变更：两条都是**新增消息**，既有消息的 wire 字段名/类型一个没动；
 # 老被控端收到 113 走「未知消息 id → VERSION_UNSUPPORTED」，主控端据此直接走回退路径
 # （打洞是可选加速，不是会话建立的前提）。
-schema_rev = "23"
+#
+# schema_rev 24（被控端麦克风，NYCD-154）：新增 session.audio_list(38) / audio_start(39) /
+# audio_stop(40) / audio_state(41) 与 [enums].AudioStreamState、[struct.AudioDevice]。
+# 为什么必须是**自己一族**而不是给摄像头加个字段：三条媒体源（桌面视频 / 摄像头 / 音频）
+# 的要求是各自能单独开、单独关，互不影响。把麦克风挂进 camera_state 就等于把两件独立的
+# 同意（--allow-camera / --allow-audio）绑成一件事，关掉一个会连带影响另一个。
+# 另外 media.header 的保留字节改名为 duration_ms（offset 17 不变、仍写 0 时语义为「未知」）：
+# 音频每帧的时长不能靠「采样率推出来」放在文档里，它要随帧走 —— 抖动缓冲按它排程，
+# 而一次 AAC 编码帧是 1024 样本（48 kHz 下 21.33ms），用整数毫秒累计必然漂移。
+schema_rev = "24"
 generator_version = "1"
 
 [constants]
@@ -301,6 +310,13 @@ NatMapping = ["Unknown", "EndpointIndependent", "AddressDependent", "AddressPort
 # session.camera_state 的 struct 名，同名 enum 会让 C++ 生成物直接冲突。
 CameraStreamState = ["Starting", "Streaming", "Stopped", "Denied", "Error"]
 
+# schema_rev 24（被控端麦克风）：音频这一路的状态。取值与 CameraStreamState 同名但**是另一
+# 个枚举**——两条流的同意开关不同（--allow-audio / --allow-camera），状态机也各自独立，
+# 合成一个枚举会让「摄像头 denied」和「麦克风 denied」在主控端分不清。
+# 线上判别**不能**靠 audio_id：它可缺省（denied / 无设备时生成器不写空串），
+# 判别键是 sample_rate（只有 audio_state 带它），见 protocol_dispatch.hpp。
+AudioStreamState = ["Starting", "Streaming", "Stopped", "Denied", "Error"]
+
 # ---------------------------------------------------------------------------
 # 公共结构体（消息字段里以 list<Candidate> 引用）
 # ---------------------------------------------------------------------------
@@ -377,6 +393,18 @@ doc = "一台可用摄像头（设备表项；被控端只在已授权时上报�
 camera_id = { type = "string", required = true, doc = "设备稳定标识（同一台设备跨启动不变）" }
 name = { type = "string", doc = "人类可读设备名（缺失时主控端显示 camera_id）" }
 formats = { type = "list<CameraFormat>", doc = "可用格式表（空 = 设备只接受默认格式，按 640x480@15）" }
+
+[struct.AudioDevice]
+doc = "一个可用采集设备（麦克风；被控端只在已授权时上报）"
+
+[struct.AudioDevice.fields]
+# audio_id 是设备稳定标识（Windows 上是采集端点 id，如 `{0.0.1.00000000}.{...}` 的摘要），不是数组下标：下标会随
+# 插拔顺序漂移，而主控端会把它记进设置，下次就对不上了。
+audio_id = { type = "string", required = true, doc = "设备稳定标识（同一台设备跨启动不变）" }
+name = { type = "string", doc = "人类可读设备名（缺失时主控端显示 audio_id）" }
+# 默认设备单独一位而不是「排在第一个」：WASAPI 的默认设备会随用户插拔耳机而变，
+# 「第一台」只是枚举顺序，两者不是一回事；主控端不指定设备时应跟随系统默认。
+is_default = { type = "bool", doc = "是否为系统默认采集设备（缺省 false）" }
 
 [struct.DeviceInfo]
 doc = "设备公开信息：**只含对端建连必需的字段**（禁止 addr / last_seen 等服务器内部状态）"
@@ -1399,6 +1427,82 @@ matched = { type = "bool", doc = "服务器是否已经有对端 endpoint（fals
 peer = { type = "PunchEndpoint", doc = "对端打洞端点；matched=false 时为空" }
 
 # ---------------------------------------------------------------------------
+# 被控端麦克风（schema_rev 24，NYCD-154）：id 38..41。
+#
+# 与摄像头族同构（list / start / stop / state 四条），但**同意开关独立**：--allow-audio 是
+# 唯一放行入口，默认拒绝。三条媒体源（桌面视频 / 摄像头 / 音频）互不依赖 —— 任何一条单独
+# 开、单独关都不影响另外两条，这是本族存在的理由，也是别把它塞进 camera_* 的理由。
+#
+# 为什么音频是一条独立的媒体流（media.header.kind=Audio、stream_id=3）而不是塞进视频流：
+#   两者的排程与丢包策略不同。音频一帧 21ms，丢了要补静音、要按抖动缓冲排程；视频一帧
+#   33ms，丢了等关键帧。「只开音频不开视频也要出声」在共用流里根本做不到。
+# 为什么不是破坏性变更：纯新增消息、枚举与结构体；老主控端不发 audio_*，老被控端收到
+#   audio_start 会走「未知消息」分支并回一条明确的拒绝，不静默。
+# ---------------------------------------------------------------------------
+
+[session.audio_list]
+id = 38
+direction = "server_to_client"
+encoding = "json"
+doc = "AUDIO_LIST：被控端可用采集设备表（会话建立时推一次；未授权时 allowed=false 且表为空）"
+
+[session.audio_list.fields]
+# 与 camera_list 同一条理由：空表有两种成因 —— 本机没有麦克风，与本机拒绝授权。主控端
+# 对这两种要给完全不同的提示（「这台机器没有麦克风」 vs 「对方没有允许打开麦克风」）。
+allowed = { type = "bool", doc = "本机是否已授权麦克风（--allow-audio）；缺省 false = 拒绝" }
+devices = { type = "list<AudioDevice>", doc = "可用采集设备表（allowed=false 时为空）" }
+
+[session.audio_start]
+id = 39
+direction = "client_to_server"
+encoding = "json"
+doc = "AUDIO_START：请被控端开始采集并推送麦克风音频（是否接受由被控端的显式授权决定）"
+
+[session.audio_start.fields]
+# 可选：空 = 系统默认设备。**不能设为必填** —— 生成器对必填 string 会拒收空串，而
+# 「默认设备」正是主控端在拿到设备表之前最自然的请求形态。
+audio_id = { type = "string", doc = "目标设备（取自 audio_list；缺省/空串 = 系统默认设备）" }
+# 期望码率（kbps，缺省 64）。被控端夹到 32..128 并如实回报实际值。
+kbps = { type = "u32", doc = "期望码率（缺省 64；被控端夹到 32..128）" }
+
+[session.audio_stop]
+id = 40
+direction = "both"
+encoding = "json"
+doc = "AUDIO_STOP：停止音频推流（双向：主控端关闭开关、被控端本机取消都能发）"
+
+[session.audio_stop.fields]
+# 必填非空：判别键就是它。原因字段叫 detail 不叫 reason —— 叫 reason 的停流消息会被
+# BYE 分支吃掉（「有 code 或 reason」），会话直接被关掉（与 camera_stop 同一条边界）。
+audio_id = { type = "string", required = true, doc = "要停的设备（客户端从 audio_state 里拿到实际 id）" }
+detail = { type = "string", doc = "停止原因（人类可读；本机取消时用于日志）" }
+
+[session.audio_state]
+id = 41
+direction = "server_to_client"
+encoding = "json"
+doc = "AUDIO_STATE：音频这一路的状态与实测参数（拒绝/错误也走这条，绝不静默）"
+
+[session.audio_state.fields]
+state = { type = "enum:AudioStreamState", required = true, doc = "starting / streaming / stopped / denied / error" }
+# 判别不能用 audio_id：它是可选的，设备未定时（denied / 无设备）生成器会**省略**这个键，
+# 而那正是最该被用户看到的两条状态。线上判别键是 sample_rate（数值字段，恒写出，
+# 且在全协议里只属于本消息），见 protocol_dispatch.hpp 的 IsAudioStateJson。
+# audio_id 只用于「这条状态说的是哪台设备」，客户端从 Streaming 那条里取它做 audio_stop。
+audio_id = { type = "string", doc = "本条状态对应的设备（缺省 = 尚未选定）" }
+error_code = { type = "string", doc = "失败错误码（AUDIO_NO_DEVICE / AUDIO_BUSY / AUDIO_DENIED）" }
+message = { type = "string", doc = "人类可读补充说明（不含任何本机路径之外的信息）" }
+# 实际参数：编码口径固定为 48 kHz 单声道 AAC-LC，**raw 帧 + AudioSpecificConfig（ASC）**。
+# 为什么 ASC 随状态发而不塞进每个媒体包：它是**流的属性**不是帧的属性；客户端拿不到它就
+# 建不起 MediaCodec（Android 的 csd-0）。为什么不是 ADTS：ADTS 每帧多 7 字节头，且各家
+# 解码器对 sync/CRC 的容错不同；raw 与 MP4 里的写法一致，是 Android 最稳的一侧。
+sample_rate = { type = "u16", doc = "实际采样率（Hz，当前固定 48000）" }
+channels = { type = "u8", doc = "实际声道数（当前固定 1）" }
+kbps = { type = "u32", doc = "实际目标码率（kbps）" }
+frame_ms = { type = "u16", doc = "一帧编码数据的名义时长（毫秒，48 kHz AAC 为 21）" }
+asc = { type = "bytes", doc = "AAC AudioSpecificConfig（Android csd-0）；streaming 时必有" }
+
+# ---------------------------------------------------------------------------
 # 媒体包头：固定 20 字节，小端序，offset 连续（0/1/2/4/8/10/12/16/17/18）
 # ---------------------------------------------------------------------------
 
@@ -1416,5 +1520,9 @@ frag_total = { offset = 10, type = "u16", doc = "该帧分片总数" }
 timestamp_ms = { offset = 12, type = "u32", doc = "采集时间戳（毫秒，单调时钟）" }
 # schema v3（F-03）：双向媒体必须能区分「哪一路流」与「哪块显示器」。
 stream_id = { offset = 16, type = "u8", doc = "媒体流标识（多路流区分；0 为默认流）" }
-reserved = { offset = 17, type = "u8", doc = "保留字节，必须写 0（解码时忽略）" }
+# schema_rev 24（NYCD-154）：这一字节原先叫 reserved（「必须写 0」）。现在承载
+# **本帧时长（毫秒）**：音频的抖动缓冲必须知道每帧多长才能排程，而 AAC 一帧是 1024 样本
+# （48 kHz 下 21.33ms），用整数毫秒按帧数累加会一直漂。视频帧不必填（写 0 = 未知），
+# 于是老读者（把它当 reserved 忽略）与老写者（写 0）都仍然成立，字节数没变。
+duration_ms = { offset = 17, type = "u8", doc = "本帧时长（毫秒，音频必填；0 = 未知/不适用）" }
 display_id = { offset = 18, type = "u16", doc = "显示器 ID（与 session.start.display_id 对齐；0 表示主屏）" }

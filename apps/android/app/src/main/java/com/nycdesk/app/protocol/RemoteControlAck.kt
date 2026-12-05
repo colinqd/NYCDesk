@@ -147,6 +147,42 @@ sealed class RemoteControlInbound {
         val reason: String,
     ) : RemoteControlInbound()
 
+    /**
+     * `session.camera_state`（id=35，schema_rev 21）：摄像头这一路的状态，拒绝与错误也走这条。
+     *
+     * 判别不看 `action`（这条没有），而看 `state` 的**取值**落在 CameraStreamState 里：
+     * lock_state 也用 `state`，但它的取值是 Locked/Unlocked，两组 wire 名不相交。
+     *
+     * 麦克风那一路的状态见下面的 [AudioState]。
+     */
+    data class CameraState(
+        val state: String,
+        val cameraId: String,
+        val errorCode: String,
+        val message: String,
+    ) : RemoteControlInbound()
+
+    /**
+     * `session.audio_state`（id=41，schema_rev 24）：麦克风这一路的状态，拒绝与错误也走这条。
+     *
+     * **判据是 `sample_rate`，不是 `audio_id`**：`audio_id` 是可选字段，设备未定时（denied /
+     * 无设备）生成器会**省略**这个键，拿它做判据会把这两条状态整个吞掉（实测红过：被拒的
+     * 请求在主控端显示成"一直在转圈"）。`sample_rate` 只有音频状态带。
+     *
+     * `asc` 是 Android 建解码器要的 `csd-0`（AudioSpecificConfig）：空的意思是"被控端没给"
+     * （旧版本 / 编码器没起来），不能猜一份 —— 猜错只会让对方静默不出声，而那是最难查的一种。
+     */
+    data class AudioState(
+        val state: String,
+        val audioId: String,
+        val sampleRate: Int,
+        val channels: Int,
+        val kbps: Int,
+        val errorCode: String,
+        val message: String,
+        val asc: ByteArray,
+    ) : RemoteControlInbound()
+
     companion object {
         /**
          * 解析一帧会话 JSON。不是控制相关的帧返回 null（调用方继续按回显处理）。
@@ -156,17 +192,59 @@ sealed class RemoteControlInbound {
          */
         fun parse(text: String): RemoteControlInbound? {
             if (!text.startsWith("{")) return null
-            if (!text.contains("\"action\"") && !text.contains("\"code\"")) return null
+            if (!text.contains("\"action\"") && !text.contains("\"code\"") && !text.contains("\"state\"")) {
+                return null
+            }
             val root = try {
                 Json.parse(text) as? Map<*, *> ?: return null
             } catch (_: Exception) {
                 return null
             }
             parseLockState(root)?.let { return it }
+            parseAudioState(root)?.let { return it }
+            parseCameraState(root)?.let { return it }
             parseUnlockServiceState(root)?.let { return it }
             SessionControlAck.parse(root)?.let { return Ack(it) }
             SessionErrorWire.parse(root)?.let { return PeerError(it) }
             return null
+        }
+
+        /**
+         * 摄像头状态。判据是 `state` 的取值能落进 CameraStreamState（与 lock_state 的
+         * Locked/Unlocked 不相交），且这条没有 `action`（带 action 的是控制族）。
+         * 未知取值一律返回 null：宁可当无关帧，也不许把「不认识的状态」当成「开着」。
+         */
+        private fun parseCameraState(root: Map<*, *>): CameraState? {
+            if (root.containsKey("action")) return null
+            val state = root.str("state") ?: return null
+            if (!CAMERA_STATES.contains(state)) return null
+            return CameraState(
+                state = state,
+                cameraId = root.str("camera_id") ?: "",
+                errorCode = root.str("error_code") ?: "",
+                message = root.str("message") ?: "",
+            )
+        }
+
+        /**
+         * 麦克风状态。判据是 `sample_rate`（schema_rev 24 的 audio_state 独有）：`audio_id` 可缺省，
+         * 拿它判会把 denied / 无设备两条吞掉。未知取值一律返回 null（宁可当无关帧，也不许把
+         * "不认识的状态"当成"开着"）。
+         */
+        private fun parseAudioState(root: Map<*, *>): AudioState? {
+            if (root.containsKey("action")) return null
+            // 判据在 AudioMsg 里只有一份（文本与 Map 两个入口共用同一个实现）。
+            val parsed = AudioMsg.parseState(root) ?: return null
+            return AudioState(
+                state = parsed.state,
+                audioId = parsed.audioId,
+                sampleRate = parsed.sampleRate,
+                channels = parsed.channels,
+                kbps = parsed.kbps,
+                errorCode = parsed.errorCode,
+                message = parsed.message,
+                asc = parsed.asc,
+            )
         }
 
         /**
@@ -200,5 +278,8 @@ sealed class RemoteControlInbound {
                 else -> null
             }
         }
+
+        /** CameraStreamState 的 wire 名（schema [enums].CameraStreamState）。 */
+        private val CAMERA_STATES = setOf("Starting", "Streaming", "Stopped", "Denied", "Error")
     }
 }

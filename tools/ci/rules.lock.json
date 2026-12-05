@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "166572dff8d5aeda",
-          "value": 17634,
-          "why": "NYCD-155 刷新 dup 棘轮基线：安装落地新增递归建目录/迁移判定/用例（dup 块数不变 16927，total 1171857→1175629）"
+          "digest": "87f6d0004a9cc775",
+          "value": 18177,
+          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
         },
         "abs_headroom": {
-          "digest": "5b60f221d4a1852a",
-          "value": 707,
-          "why": "NYCD-155 刷新 dup 棘轮基线：安装落地新增递归建目录/迁移判定/用例（dup 块数不变 16927，total 1171857→1175629）"
+          "digest": "1e472b39b105d349",
+          "value": 250,
+          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "df7276b5ac83e5ca",
-          "value": 16927,
-          "why": "NYCD-152 合并后 dup 基线刷新（阈值未改）"
+          "digest": "1c74dd0c87312999",
+          "value": 17927,
+          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
         },
         "files": {
-          "digest": "0b0fc3be2ee8d1d3",
-          "value": 791,
-          "why": "NYCD-155 刷新 dup 棘轮基线：安装落地新增递归建目录/迁移判定/用例（dup 块数不变 16927，total 1171857→1175629）"
+          "digest": "bc57590a33fe355e",
+          "value": 819,
+          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f6d422348c4807a5",
-          "value": "f5bdce8637cb9e0b8fa891d5da5db490a94597b50686f633d807a7b48a956c48",
-          "why": "NYCD-155 刷新 dup 棘轮基线：安装落地新增递归建目录/迁移判定/用例（dup 块数不变 16927，total 1171857→1175629）"
+          "digest": "475d17103eeb274e",
+          "value": "db79fc126439b189e7f6136c56a5323f42046fb6b2a246788fdb5f7c0ecec4c2",
+          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "3338ca8601447b67",
-          "value": 1175629,
-          "why": "NYCD-155 刷新 dup 棘轮基线：安装落地新增递归建目录/迁移判定/用例（dup 块数不变 16927，total 1171857→1175629）"
+          "digest": "ef1d17aa17003f13",
+          "value": 1211825,
+          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -312,9 +312,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "boundary.platform_max_loc": {
-          "digest": "d4c999ae43633bd2",
-          "value": 15000,
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "digest": "d0c15345f88c852c",
+          "value": 15100,
+          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
         },
         "boundary.profile_derived_literals": {
           "digest": "c3ab58f67ce25eb7",
@@ -384,9 +384,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "535fa30d7e25dd8a",
-          "value": 23,
-          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
+          "digest": "c2356069e9d1e79c",
+          "value": 24,
+          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
@@ -488,9 +488,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "metrics.platform_loc_max": {
-          "digest": "d4c999ae43633bd2",
-          "value": 15000,
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "digest": "d0c15345f88c852c",
+          "value": 15100,
+          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
         },
         "metrics.report_path": {
           "digest": "df996e976ed48d7e",

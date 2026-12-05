@@ -1,10 +1,13 @@
 package com.nycdesk.app.net
 
+import com.nycdesk.app.session.MediaLink
+import com.nycdesk.app.session.MediaSwitches
 import com.nycdesk.app.crypto.Srp6a
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.media.KeyframeResync
 import com.nycdesk.app.media.MediaHeader
 import com.nycdesk.app.media.VideoFrameAssembler
+import com.nycdesk.app.protocol.AudioMsg
 import com.nycdesk.app.protocol.Base64
 import com.nycdesk.app.protocol.FileInbound
 import com.nycdesk.app.protocol.FileMsg
@@ -117,7 +120,7 @@ class SessionClient(
      * 中继路径不看这个值：中继地址是公网，票据还是一次性的，预算仍按 [timeoutMs]。
      */
     private val connectTimeoutMs: Int = timeoutMs,
-) : Closeable {
+) : Closeable, MediaLink {
     private var socket: Socket? = null
 
     /**
@@ -162,7 +165,18 @@ class SessionClient(
     /** 最近一次收到**完整帧**的时刻（空闲时长的来源）。0 = 还没收到过。 */
     private var lastCompleteFrameAtMs: Long = 0
     private val pending = ArrayDeque<String>()
-    private val assembler = VideoFrameAssembler()
+
+    /**
+     * 桌面那一路的组帧器：**只收 stream_id=0**。
+     *
+     * 为什么流号要在这里拦住：摄像头是第二路流（`stream_id=1`，schema_rev 21），两路的
+     * `frame_id` 各自从 0 起，而组帧器按 `frame_id` 索引分片。一个组装器收两路 = 同号帧互相
+     * 吃分片：轻则整帧被判「片数突变」丢掉（画面卡），重则把摄像头的 NAL 拼进桌面帧（花屏）。
+     */
+    private val assembler = VideoFrameAssembler(acceptedStreams = setOf(STREAM_DESKTOP))
+
+    /** 摄像头那一路的组帧器：**只收 stream_id=1**，与桌面那一路互不相干。 */
+    private val cameraAssembler = VideoFrameAssembler(acceptedStreams = setOf(STREAM_CAMERA))
 
     /**
      * 「要不要向对端要一个 IDR」的判定与限频。
@@ -305,6 +319,32 @@ class SessionClient(
     var onFrame: ((VideoFrameAssembler.CompleteFrame) -> Unit)? = null
 
     /**
+     * 摄像头那一路的完整帧（stream_id=1）。null = 这一版没有预览窗口，帧组好后丢弃。
+     *
+     * 为什么仍要回调而不是干脆不组帧：这两条流共用一条 TCP 通道，摄像头帧**必须**从桌面
+     * 那一路里分出去（见 [assembler] 的注释），分出去之后至少要能被观察到 —— 界面上
+     * 「相机 12/s」这个读数就是从这里来的。
+     */
+    var onCameraFrame: ((VideoFrameAssembler.CompleteFrame) -> Unit)? = null
+
+    /**
+     * 入站的一帧远端音频（schema_rev 24）：raw AAC + 序号 + 时长，已从 20 字节媒体头剥离。
+     *
+     * 为什么在 [dispatchFrame] 里就地分流、不进组帧器：音频帧永远只有一个分片
+     * （64 kbps 下约 170 字节，远小于 1200 的 MTU）。判据是 kind=Audio + stream_id=3。
+     */
+    data class AudioPacket(val seq: Long, val aac: ByteArray, val durationMs: Int)
+
+    /** 音频帧回调（读线程）。只投递给播放线程，别在这里解码/播放。 */
+    @Volatile
+    var onAudioPacket: ((AudioPacket) -> Unit)? = null
+
+    /** 摄像头这一路收到的完整帧数（读数用；断开时清零）。 */
+    @Volatile
+    var cameraFrames: Long = 0
+        private set
+
+    /**
      * 入站的文件族消息（schema_rev 21）。在**读线程**上回调，只能做状态更新，别碰 UI。
      *
      * 与 session.stats / viewport_ack 同一条纪律：这些是**推送**，不是谁在等它。塞进
@@ -313,18 +353,47 @@ class SessionClient(
     @Volatile
     var onFileMessage: ((FileInbound) -> Unit)? = null
 
-    /** 分流一条完整帧：媒体包喂重组器，JSON 进 pending。 */
+    /** 分流一条完整帧：媒体包按**流号**喂各自的组帧器，JSON 进 pending。 */
     private fun dispatchFrame(frame: ByteArray) {
         framesReceived++
         if (MediaHeader.isMedia(frame)) {
             // 反馈口径与 native client_runner 一致：整包字节（含媒体头），不是解出来的载荷。
             mediaBytes += frame.size.toLong()
+            // 音频（schema_rev 24）：自己的流号、自己的消费方，**不进**视频组帧器 ——
+            // 组帧器只认 0/1 两路，喂进去只会被记成"未知流丢弃"，日志里凭空多出一堆丢帧。
+            val header = MediaHeader.parse(frame)
+            if (header != null && header.kind == MediaHeader.KIND_AUDIO) {
+                if (header.streamId != MediaHeader.STREAM_AUDIO || header.fragTotal != 1) {
+                    return  // 不是本端认识的音频包：丢掉，不冒充成视频帧
+                }
+                onAudioPacket?.invoke(
+                    AudioPacket(
+                        header.frameId,
+                        frame.copyOfRange(MediaHeader.SIZE, frame.size),
+                        header.durationMs,
+                    ),
+                )
+                return
+            }
             // 单调时钟：装配超时是纯粹的时间间隔问题，墙上时钟被 NTP 拨一下就成批误判。
-            val complete = assembler.onPacket(frame, SystemClock.elapsedRealtime()) ?: return
-            frameCount++
-            lastCompleteFrameAtMs = SystemClock.elapsedRealtime()
-            trackGapLost(complete.frameId)
-            onFrame?.invoke(complete)
+            val now = SystemClock.elapsedRealtime()
+            // 流号来自**这一片**的头：两路流的 frame_id 各自独立，混在一起就会互相吃分片。
+            when (MediaHeader.parse(frame)?.streamId) {
+                STREAM_CAMERA -> {
+                    val complete = cameraAssembler.onPacket(frame, now) ?: return
+                    cameraFrames++
+                    onCameraFrame?.invoke(complete)
+                }
+                // 桌面流与「不认识的流号」都走桌面这一路：后者会被组装器按 droppedStream 计数，
+                // 于是「用户看不到画面」时至少有一条读数说明是被丢的，而不是凭空少了。
+                else -> {
+                    val complete = assembler.onPacket(frame, now) ?: return
+                    frameCount++
+                    lastCompleteFrameAtMs = SystemClock.elapsedRealtime()
+                    trackGapLost(complete.frameId)
+                    onFrame?.invoke(complete)
+                }
+            }
         } else {
             // 控制消息是 UTF-8 JSON（首字节 '{'）；非媒体一律按字符串处理，保持既有 echo/SRP 口径。
             val text = String(frame, StandardCharsets.UTF_8)
@@ -629,6 +698,10 @@ class SessionClient(
     }
 
     companion object {
+        /** 流号（schema_rev 21 的 media header）：0 = 桌面，1 = 摄像头。两路各自独立组帧。 */
+        const val STREAM_DESKTOP = 0
+        const val STREAM_CAMERA = 1
+
         /** 序号跳空的"不合理"阈值：300 帧 ≈ 10 秒 @30fps，远大于真实抖动、远小于重连跳变。 */
         private const val MAX_PLAUSIBLE_GAP = 300L
         /** 空载荷：Framing.appendFrame 后恰好 4 字节 [0,0,0,0]。 */
@@ -1391,6 +1464,58 @@ class SessionClient(
      */
     private fun sendRaw(json: String, label: String = "control") =
         enqueue(json.toByteArray(StandardCharsets.UTF_8), control = true, label = label)
+
+    // ---------- 媒体开关（NYCD-156：底栏的摄像头 / 声音按钮从这里发） ----------
+
+    /**
+     * `session.camera_start`（id=33，schema_rev 21）。期望值只是「期望」：实际分辨率/帧率由
+     * 被控端夹到设备能力内，并在 `camera_state` 里如实回报 —— 所以这里不猜、也不回填。
+     */
+    override fun startCamera(): String? = trySendMedia("摄像头") { sendRaw(Msg.cameraStart(), "camera_start") }
+
+    /** `session.camera_stop`：带的是 `camera_state` 里那台**实际在推**的设备 id。 */
+    override fun stopCamera(cameraId: String): String? =
+        trySendMedia("摄像头") { sendRaw(Msg.cameraStop(cameraId, "client_closed"), "camera_stop") }
+
+    /**
+     * 麦克风（`session.audio_start` / `audio_stop`，schema_rev 24，NYCD-154）。
+     *
+     * 空 audio_id = 系统默认设备：这是用户在拿到设备表之前最自然的请求形态，被控端会按默认
+     * 设备解析并在 `audio_state` 里回报实际是哪一台。回执走 `RemoteControlInbound.AudioState`
+     * → [com.nycdesk.app.session.MediaSwitches.onState]（界面只认回执，不认点击）。
+     */
+    override fun startAudio(): String? =
+        trySendMedia("麦克风") { sendRaw(AudioMsg.start(), "audio_start") }
+
+    /**
+     * `session.audio_stop`：`audio_id` 必填（它就是这条消息的判别键）。
+     *
+     * 正常路径带的是 `audio_state` 里那台**实际在开**的设备 id；还没收到第一条 `audio_state`
+     * 就点"关"时是空的，此时发 [PLACEHOLDER_AUDIO_ID]：被控端的 `AudioSession::Stop` 停的是
+     * 当前在推的那一路（不信这个 id 挑设备），所以占位值不会关错设备，只是日志里难看一点。
+     */
+    override fun stopAudio(audioId: String): String? =
+        trySendMedia("麦克风") {
+            sendRaw(AudioMsg.stop(audioId.ifEmpty { PLACEHOLDER_AUDIO_ID }), "audio_stop")
+        }
+
+    /** `audio_stop` 的占位 id：只在"还没收到 audio_state 就点关"时用（见 [stopAudio]）。 */
+    private val PLACEHOLDER_AUDIO_ID = "default"
+
+    /**
+     * 媒体开关的发送包装：**返回原因**而不是抛异常。
+     *
+     * 调用点是底栏的一枚按钮，而「还没连上」「写通道已断」在这里都是常规情况；抛出去就变成
+     * 一次崩溃现场，而用户真正需要的是那句原因（它同时被塞进状态机的 hint）。
+     */
+    private inline fun trySendMedia(what: String, send: () -> Unit): String? = try {
+        send()
+        null
+    } catch (e: IOException) {
+        what + "开关发送失败：" + (e.message ?: e.javaClass.simpleName)
+    } catch (e: RuntimeException) {
+        what + "开关发送失败：" + e.javaClass.simpleName
+    }
 
     /** 在 deadline 内读一条完整帧；复用 frameReader+pending，超时返回 null。 */
     private fun readFrameTimeout(timeoutMs: Int): String? {

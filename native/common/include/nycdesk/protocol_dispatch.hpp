@@ -242,6 +242,14 @@ inline bool IsCameraStateJson(const json::Value& root) noexcept {
   if (!root.IsObject()) {
     return false;
   }
+  // schema_rev 24：audio_state 与本消息的 state 取值**同名**（两条流描述的是同一件事），
+  // 所以这里必须显式排除麦克风状态 —— 不排除的话麦克风的状态会被当成摄像头状态处理，
+  // 主控端看到的「对方没允许开麦克风」会变成「摄像头被拒绝」。
+  // 排除判据取 audio_state 独有、且**总是写出**的数值键（`sample_rate`）：不取 audio_id，
+  // 因为它在设备未定时会被生成器省略（见 IsAudioStateJson 的注释，实测踩过）。
+  if (root.Find("sample_rate") != nullptr || root.Find("audio_id") != nullptr) {
+    return false;
+  }
   const json::Value* state = root.Find("state");
   if (state == nullptr) {
     return false;
@@ -280,6 +288,72 @@ inline bool IsCameraStopJson(const json::Value& root) noexcept {
     return false;
   }
   return root.Find("width") == nullptr && root.Find("height") == nullptr;
+}
+
+// 麦克风（schema_rev 24，NYCD-154）：audio_list(38) / audio_start(39) / audio_stop(40) /
+// audio_state(41)。与摄像头族同构，但判别有两条**必须**写死的规则，否则两条流互相吃：
+//
+//   1. `AudioStreamState` 与 `CameraStreamState` 的 wire 名是**同一组**（Starting/Streaming/
+//      Stopped/Denied/Error，这是刻意的：它们描述的是同一件事的两条流）。所以 audio_state
+//      不能靠 state 的取值与 camera_state 区分，只能靠 `audio_id` 这个键 —— 反过来，
+//      IsCameraStateJson 也必须显式排除「带 audio_id」的消息。
+//   2. `audio_start.audio_id` 为空时生成器**省略该键**（空串不写），所以「有没有 audio_id」
+//      不是 start 的判据。start 的判据是 `kbps`（u32，必写）且没有 width/height/detail；
+//      stop 的判据是「有 audio_id 且没有 kbps」。两条互斥，且都不与 camera_* 相交：
+//      camera_start 必有 width+height，camera_stop 必有 camera_id。
+inline bool IsAudioListJson(const json::Value& root) noexcept {
+  return root.IsObject() && root.Find("devices") != nullptr &&
+         root.Find("cameras") == nullptr;
+}
+
+inline bool IsAudioStateJson(const json::Value& root) noexcept {
+  if (!root.IsObject()) {
+    return false;
+  }
+  // ★ 判别键是 `sample_rate`，**不是** `audio_id`。这一条是实测踩出来的：
+  //   audio_id 是可选字符串，生成器对空串**直接省略该键**，而 denied / 无设备的 audio_state
+  //   恰恰没有具体设备可报 —— 用 audio_id 判会让「对方没允许开麦克风」这条最该被用户看到的
+  //   状态在线上消失（宿主发了、客户端不认，实测 host_audio 用例红）。
+  //   sample_rate / channels / kbps / frame_ms 是数值字段，生成器**总是写出**；
+  //   `sample_rate` 在全协议里只属于本消息，`width/height` 只属于 camera_state ——
+  //   两侧互斥，所以这是穷举后的唯一解释，不是"看起来像"。
+  if (root.Find("sample_rate") == nullptr) {
+    return false;
+  }
+  if (root.Find("width") != nullptr || root.Find("height") != nullptr) {
+    return false;
+  }
+  const json::Value* state = root.Find("state");
+  if (state == nullptr) {
+    return false;
+  }
+  std::string_view text;
+  if (!state->AsString(&text)) {
+    return false;
+  }
+  AudioStreamState parsed{};
+  return ParseAudioStreamState(text, &parsed);
+}
+
+inline bool IsAudioStartJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("kbps") == nullptr) {
+    return false;
+  }
+  if (root.Find("width") != nullptr || root.Find("height") != nullptr ||
+      root.Find("detail") != nullptr || root.Find("kind") != nullptr ||
+      root.Find("session_id") != nullptr || root.Find("role") != nullptr ||
+      root.Find("profile") != nullptr) {
+    return false;
+  }
+  return true;
+}
+
+inline bool IsAudioStopJson(const json::Value& root) noexcept {
+  if (!root.IsObject() || root.Find("audio_id") == nullptr) {
+    return false;
+  }
+  return root.Find("kbps") == nullptr && root.Find("width") == nullptr &&
+         root.Find("height") == nullptr;
 }
 
 // 可视区（schema_rev 22）：viewport(36) / viewport_ack(37)。

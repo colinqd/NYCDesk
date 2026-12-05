@@ -73,6 +73,14 @@ add_library(nycdesk_common STATIC
   # 摄像头会话状态机（schema_rev 21）：同意判定 + 起停 + 带宽从属策略。纯逻辑，
   # 平台后端由壳注入 —— MinGW 单测用合成后端把拒绝/无设备/被占用三条路径钉住。
   src/session/camera_session.cpp
+  # 麦克风会话状态机（schema_rev 24，NYCD-154）：与摄像头同构，但同意开关独立。
+  src/session/audio_session.cpp
+  # 合成麦克风：没有麦克风的机器也能跑第三路流的端到端验证（宿主 --audio-synthetic 显式选择）。
+  src/media/audio_synthetic.cpp
+  # 采集侧的 PCM 环形缓冲（引擎线程 push、主循环 take）与 AAC 攒帧/ASC 解析：
+  # 这两件与操作系统无关，所以在 common 而不在平台层（平台层只调 OS API）。
+  src/media/audio_pcm_ring.cpp
+  src/media/audio_encoder.cpp
   # 合成摄像头：没有镜头的机器也能跑第二路流的端到端验证（宿主 --camera-synthetic 显式选择）。
   src/media/camera_synthetic.cpp
   src/media/bgra_to_nv12.cpp

@@ -345,6 +345,58 @@ Status PeerSession::SendCameraState(const protocol::CameraState& state) {
   return sent;
 }
 
+Status PeerSession::SendAudioList(const protocol::AudioList& list) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeAudioList(list);
+  const Status sent = channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: audio_list send failed (%s)\n", StatusName(sent));
+  }
+  return sent;
+}
+
+Status PeerSession::SendAudioStart(const protocol::AudioStart& start) {
+  if (phase_ != SessionPhase::Active) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeAudioStart(start);
+  const Status sent = channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: audio_start send failed (%s)\n", StatusName(sent));
+  }
+  return sent;
+}
+
+Status PeerSession::SendAudioStop(const protocol::AudioStop& stop) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeAudioStop(stop);
+  const Status sent = channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: audio_stop send failed (%s)\n", StatusName(sent));
+  }
+  return sent;
+}
+
+Status PeerSession::SendAudioState(const protocol::AudioState& state) {
+  if (phase_ == SessionPhase::Closed) {
+    return Status::InvalidArgument;
+  }
+  const std::string body = protocol::EncodeAudioState(state);
+  const Status sent = channel_.SendMessage(
+      MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()));
+  if (!IsOk(sent)) {
+    std::fprintf(stderr, "peer_session: audio_state send failed (%s)\n", StatusName(sent));
+  }
+  return sent;
+}
+
 void PeerSession::PumpReceiverKeyframeRequests() {
   for (auto& item : receivers_) {
     for (;;) {
@@ -858,6 +910,88 @@ void PeerSession::HandleJson(std::string_view body, std::uint64_t now_ms) {
       }
     }
     (void)SendCameraState(response);
+    return;
+  }
+  // 麦克风族（schema_rev 24，NYCD-154）。位置必须在摄像头族与锁状态族**同一段**里，
+  // 且四条判据互斥（见 protocol_dispatch.hpp 的 IsAudio*Json）：
+  //   * audio_list  —— 有 devices（本协议里唯一的麦克风表键）；
+  //   * audio_state —— 有 audio_id 且 state 能按 AudioStreamState 解析；
+  //   * audio_start —— 有 kbps、没有 width/height/detail；
+  //   * audio_stop  —— 有 audio_id、没有 kbps。
+  if (protocol::IsAudioListJson(root)) {
+    protocol::AudioList list{};
+    if (!protocol::DecodeAudioList(body, &list)) {
+      ++dropped_messages_;
+      return;
+    }
+    if (audio_list_handler_) {
+      try {
+        audio_list_handler_(list);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+  if (protocol::IsAudioStateJson(root)) {
+    protocol::AudioState state{};
+    if (!protocol::DecodeAudioState(body, &state)) {
+      ++dropped_messages_;
+      return;
+    }
+    if (audio_state_handler_) {
+      try {
+        audio_state_handler_(state);
+      } catch (...) {
+      }
+    }
+    return;
+  }
+  if (protocol::IsAudioStartJson(root)) {
+    protocol::AudioStart request{};
+    if (!protocol::DecodeAudioStart(body, &request)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++audio_requests_handled_;
+    protocol::AudioState response{};
+    response.audio_id = request.audio_id;
+    if (audio_start_handler_) {
+      try {
+        audio_start_handler_(request, &response);
+      } catch (...) {
+        response.state = protocol::AudioStreamState::Error;
+        response.error_code =
+            std::string(protocol::ErrorCodeName(protocol::ErrorCode::Internal));
+        response.message = "host audio handler threw";
+      }
+    } else {
+      // 没有处理器 = 本端不是被控端或本构建没有麦克风能力：如实说「不支持」，
+      // 不冒充 denied（denied 的处置是"去被控端开授权"，不支持只能换端/升级）。
+      response.state = protocol::AudioStreamState::Error;
+      response.error_code =
+          std::string(protocol::ErrorCodeName(protocol::ErrorCode::CapabilityUnsupported));
+      response.message = "this endpoint has no audio support";
+    }
+    (void)SendAudioState(response);
+    return;
+  }
+  if (protocol::IsAudioStopJson(root)) {
+    protocol::AudioStop request{};
+    if (!protocol::DecodeAudioStop(body, &request)) {
+      ++dropped_messages_;
+      return;
+    }
+    ++audio_requests_handled_;
+    protocol::AudioState response{};
+    response.audio_id = request.audio_id;
+    response.state = protocol::AudioStreamState::Stopped;
+    if (audio_stop_handler_) {
+      try {
+        audio_stop_handler_(request, &response);
+      } catch (...) {
+      }
+    }
+    (void)SendAudioState(response);
     return;
   }
   // 会话控制族（schema_rev 12）：lock_screen / privacy_screen。
