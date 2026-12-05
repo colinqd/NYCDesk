@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "2d0840703c98c227",
-          "value": 16850,
-          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
+          "digest": "9a057ff381852e86",
+          "value": 16856,
+          "why": "NYCD-145 文档修正（--relay-addr 是下发地址不是绑定地址）+ 信令启动期 relay_advertise_loopback 护栏后刷新 dup 棘轮：16700/16856 headroom +156，digest f7509feda676"
         },
         "abs_headroom": {
-          "digest": "9ae2bdd7beedc2e7",
-          "value": 150,
-          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
+          "digest": "0fecf9247f3ddc84",
+          "value": 156,
+          "why": "NYCD-145 文档修正（--relay-addr 是下发地址不是绑定地址）+ 信令启动期 relay_advertise_loopback 护栏后刷新 dup 棘轮：16700/16856 headroom +156，digest f7509feda676"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "1480d4a3f3bbac1c",
-          "value": "cd30669f613c954bd67a318193288810528e762bcaa9b1dc2efed46642abba90",
-          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
+          "digest": "6c888d03b0284234",
+          "value": "f7509feda6766a1ab058383befef35d00a1652d2f61abab50943957e96b8a594",
+          "why": "NYCD-145 文档修正（--relay-addr 是下发地址不是绑定地址）+ 信令启动期 relay_advertise_loopback 护栏后刷新 dup 棘轮：16700/16856 headroom +156，digest f7509feda676"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "15d31672dfec386d",
-          "value": 1123361,
-          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
+          "digest": "871404ca4885fc2b",
+          "value": 1123728,
+          "why": "NYCD-145 文档修正（--relay-addr 是下发地址不是绑定地址）+ 信令启动期 relay_advertise_loopback 护栏后刷新 dup 棘轮：16700/16856 headroom +156，digest f7509feda676"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
