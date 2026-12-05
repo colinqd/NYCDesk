@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "9a057ff381852e86",
-          "value": 16856,
-          "why": "NYCD-145 文档修正（--relay-addr 是下发地址不是绑定地址）+ 信令启动期 relay_advertise_loopback 护栏后刷新 dup 棘轮：16700/16856 headroom +156，digest f7509feda676"
+          "digest": "a89015277066b06c",
+          "value": 16926,
+          "why": "NYCD-149：读数文案抽成纯函数 renderSummaryText（VideoDiagText.kt）+ 两条读数用例后刷新 dup 棘轮基线（dup 16700 / cap 16926 / headroom 226）"
         },
         "abs_headroom": {
-          "digest": "0fecf9247f3ddc84",
-          "value": 156,
-          "why": "NYCD-145 文档修正（--relay-addr 是下发地址不是绑定地址）+ 信令启动期 relay_advertise_loopback 护栏后刷新 dup 棘轮：16700/16856 headroom +156，digest f7509feda676"
+          "digest": "8f1f64db81c40ea1",
+          "value": 226,
+          "why": "NYCD-149：读数文案抽成纯函数 renderSummaryText（VideoDiagText.kt）+ 两条读数用例后刷新 dup 棘轮基线（dup 16700 / cap 16926 / headroom 226）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
         },
         "files": {
-          "digest": "a7f0b84de7a450ea",
-          "value": 756,
-          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
+          "digest": "f15223dcc0da9020",
+          "value": 758,
+          "why": "NYCD-149：新增 VideoGeometry.kt/VideoGeometryTest.kt 后代码变了，按规程刷新 dup 棘轮基线（dup 16700 / cap 16919 / headroom 219，实测与基线逐 token 相同）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "6c888d03b0284234",
-          "value": "f7509feda6766a1ab058383befef35d00a1652d2f61abab50943957e96b8a594",
-          "why": "NYCD-145 文档修正（--relay-addr 是下发地址不是绑定地址）+ 信令启动期 relay_advertise_loopback 护栏后刷新 dup 棘轮：16700/16856 headroom +156，digest f7509feda676"
+          "digest": "aaeb90ef51508d00",
+          "value": "47e279d1bc491c74a12fdd3addb482144de13aab6a08bbfde2a8c2f8a822b57e",
+          "why": "NYCD-149：读数文案抽成纯函数 renderSummaryText（VideoDiagText.kt）+ 两条读数用例后刷新 dup 棘轮基线（dup 16700 / cap 16926 / headroom 226）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "871404ca4885fc2b",
-          "value": 1123728,
-          "why": "NYCD-145 文档修正（--relay-addr 是下发地址不是绑定地址）+ 信令启动期 relay_advertise_loopback 护栏后刷新 dup 棘轮：16700/16856 headroom +156，digest f7509feda676"
+          "digest": "53c4587fb1b616d9",
+          "value": 1128416,
+          "why": "NYCD-149：读数文案抽成纯函数 renderSummaryText（VideoDiagText.kt）+ 两条读数用例后刷新 dup 棘轮基线（dup 16700 / cap 16926 / headroom 226）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

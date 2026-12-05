@@ -132,6 +132,8 @@ import com.nycdesk.app.view.ViewportReportGate
 import com.nycdesk.app.view.report
 import com.nycdesk.app.view.ToolbarAnchor
 import com.nycdesk.app.view.VideoDiagSnapshot
+import com.nycdesk.app.view.VideoGeometry
+import com.nycdesk.app.view.renderSummaryText
 import com.nycdesk.app.view.videoPlaceholderText
 import java.io.File
 import java.io.IOException
@@ -431,6 +433,9 @@ class MainActivity : Activity() {
 
     /** 最近一次 ack 的一句话说明（面板上直接显示，见 [refreshGeometry]）。 */
     private var lastAckText: String = "未上报"
+
+    /** ack 声明的桌面尺寸：只用于读数里与帧反推值对照（谎报时现场能一眼看出来）。 */
+    private var lastAckDesktop: Pair<Int, Int>? = null
 
     private var inputPad: InputPadView? = null
 
@@ -4501,18 +4506,19 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 远端画面尺寸变化：换分辨率、换被控端都走这里。
+     * 远端画面尺寸变化：换分辨率、换被控端、被控端按可视区裁剪都走这里。
      *
-     * 只有**整帧**时帧尺寸才等于桌面尺寸。裁剪帧（schema_rev 22）只是桌面的一块，
-     * 它的宽高比随裁剪窗口变 —— 把它当桌面宽高比会按错的形状重摆一次画面，真机上
-     * 表现为「放大后双指平移，画面缩回去」。裁剪时的桌面尺寸来自 ack 的 source_*。
+     * 这里喂的是**解码器解出来的帧像素**，它是画面形状的唯一事实（见 [RemoteViewport.setFrameSize]）：
+     * 桌面多大、裁了哪一块都可以从线上字段来，唯独"这一帧长什么样"不行。改前只在整帧时
+     * 才更新宽高比，裁剪帧的形状只能靠 ack 声明 —— 2026-12-05 真机上 ack 把桌面报成
+     * 主控端的渲染区尺寸，16:9 的帧被拉开（NYCD-149）。
      *
-     * 两种情况下都保留缩放倍数（用户的缩放意图仍然有效），然后重排画面与输入面。
+     * 保留缩放倍数（用户的缩放意图仍然有效），然后重排画面与输入面。
      */
     private fun onRemoteVideoSize(size: VideoSize) {
         if (remoteVideoSize == size) return
         remoteVideoSize = size
-        if (viewport.source.isFull) viewport.setRemoteSize(size.width, size.height)
+        viewport.setFrameSize(size.width, size.height)
         refreshGeometry()
     }
 
@@ -4521,6 +4527,11 @@ class MainActivity : Activity() {
      *
      * 为什么不能继续用 MATCH_PARENT：那等于把画面拉伸填满控件，比例不对时人物会变形，
      * 而且一旦按内容矩形归一化落点，画面与落点又会各算一套。
+     *
+     * SurfaceView 的 buffer 会被 SurfaceFlinger **直接拉伸到这一层的大小**（它不认 buffer
+     * 自己的宽高比），所以这里给出的矩形就是画面最终的形状 —— 宽高比算错一次，画面就变形一次。
+     * 形状的口径只有 `RemoteViewport.fit`（最终由帧像素定，见 `VideoGeometry`）。唯一的
+     * MATCH_PARENT 分支是 stage 还没有尺寸（`fit.isEmpty`）：那一刻什么都没显示，谈不上变形。
      */
     private fun applyVideoGeometry() {
         // 验收 A/B 的旁路：关掉「手势期间本地变换」= L1 存在之前的行为。只由
@@ -4659,6 +4670,7 @@ class MainActivity : Activity() {
     private fun onViewportAck(ack: ViewportAck) {
         runOnUiThread {
             lastAckText = ack.describe()
+            lastAckDesktop = ack.sourceWidth to ack.sourceHeight
             if (gestureReleaseMs >= 0 && gestureAckMs < 0) {
                 gestureAckMs = SystemClock.uptimeMillis()
             }
@@ -5101,11 +5113,15 @@ class MainActivity : Activity() {
         if (relayout) applyVideoGeometry()
         inputPad?.invalidate()
         val size = remoteVideoSize?.let { "${it.width}×${it.height}" } ?: "未知（按 16:9 摆放）"
+        val render = renderSummary()
         // 面板直接给出「被控端实际裁了哪一块、输出多大、为什么」：用户据此分得清
         // "裁剪生效了（Native）"与"被带宽降了（Bandwidth）"，否则两者都只表现为"有点糊"。
+        // 末尾那段是**这一帧画成什么样**（渲染矩形 + 等比与否）：用户口述一句「绘 908×551 等比」
+        // 就够定位「是不是被拉变形」，不必再猜是画面、落点还是面板的问题（NYCD-149）。
         geometryLabel.text = String.format(
-            Locale.US, "画面 %s · 缩放 %.1fx%s · %s", size, viewport.scale,
+            Locale.US, "画面 %s · 缩放 %.1fx%s · %s%s", size, viewport.scale,
             if (viewport.isPanned) " · 已偏移" else "", lastAckText,
+            if (render.isEmpty()) "" else " · $render",
         )
         // 倍率读数落在底栏「画面」槽上：.2f 才看得见 1.00x 与 1.40x 的差别（.1f 会把 1.004
         // 显示成 1.0x，而那种「看不见的放大」正是 2026-11-28 双指拖不动事件的放大器）。
@@ -5134,6 +5150,26 @@ class MainActivity : Activity() {
 
     /// 上一次打进日志的几何读数（只在变化时打，避免每帧刷屏）。
     private var loggedGeometry: String = ""
+
+    /** 读数里「这一帧画成什么样」那一段：把当前几何交给 [renderSummaryText] 拼。 */
+    private fun renderSummary(): String {
+        val boxWidth = stage.width.toDouble()
+        val boxHeight = stage.height.toDouble()
+        if (boxWidth <= 0.0 || boxHeight <= 0.0) return ""
+        val fit = viewport.fit(boxWidth, boxHeight)
+        val ack = lastAckDesktop
+        return renderSummaryText(
+            fit = fit,
+            viewportWidth = boxWidth,
+            viewportHeight = boxHeight,
+            frameWidth = remoteVideoSize?.width,
+            frameHeight = remoteVideoSize?.height,
+            ackDesktopWidth = ack?.first,
+            ackDesktopHeight = ack?.second,
+            derivedDesktopWidth = viewport.remoteWidth,
+            sourceIsFull = viewport.source.isFull,
+        )
+    }
 
     /** 当前会话的 SRP 状态（null 表示未握手/无需握手）。 */
     private fun sig0SrpState(): Boolean? = session?.srpAuthenticated
@@ -5555,11 +5591,13 @@ class MainActivity : Activity() {
         applyOverlay(SessionOverlay.NONE, "leave_session")
         // 断开会话就清掉几何：下一个被控端的分辨率与本次无关，留着旧比例会先摆错一帧。
         remoteVideoSize = null
+        // ack 的那句话描述的是上一段会话的那一帧，留着它读数会拿旧桌面尺寸跟新帧对照。
+        lastAckDesktop = null
         // 屏表同理：下一个被控端可能有完全不同的屏，留着旧的会让芯片指向不存在的屏。
         applyDisplays(emptyList())
         // 裁剪窗口 / 桌面尺寸 / 暂存 ack 都是**上一段会话**的事实，必须连倍数一起丢：
-        // 重连（同进程不重启）时留着 source，新会话的落点会按旧窗口换算，且 onRemoteVideoSize
-        // 因为 source.isFull 为假而不肯更新分辨率 —— 错位不会自愈。
+        // 重连（同进程不重启）时留着 source，新会话的落点会先按旧窗口换算，错位不会自愈。
+        // 帧尺寸也在这一跳里清掉（见 RemoteViewport.resetForNewSession）。
         viewport.resetForNewSession()
         viewportReportGate.reset()
         planner.reset()
