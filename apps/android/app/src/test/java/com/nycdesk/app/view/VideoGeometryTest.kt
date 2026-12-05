@@ -198,14 +198,22 @@ class VideoGeometryTest {
         assertEquals("桌面宽高比 = 帧宽高比 ÷ 裁剪窗口宽高比", 16.0 / 9.0, viewport.aspectRatio, 1e-9)
         assertEquals("桌面宽度同样由帧反推", 1920, viewport.remoteWidth)
 
-        // 而 ack 若把桌面说成另一对数（例如把交付尺寸当桌面），形状只能来自帧。
+        // ack 若把桌面说成另一对数（例如把交付尺寸当桌面，NYCD-151 之前宿主就这么报）：
+        // 桌面比例**改口径**（NYCD-152）—— 裁剪帧的桌面宽高比取 ack 的声明，因为
+        // `帧 ÷ 裁剪窗口` 把两条独立消息的误差乘在一起（现场 796 vs 906 → 桌面 1.56）。
+        // 但 149 那条底线一条不少：**画面形状仍然只来自帧**（drift = 0），并且这条不一致
+        // 必须能被算成一个数（cropDrift ≠ 0），而不是静默消失。
         val liar = RemoteViewport()
         liar.setFrameSize(960, 1080)
         liar.offerFrame(SourceRect.fromCrop(1920, 1080, 404, 0, 960, 1080), 960, 1080)
         liar.commitOfferedFrame()
-        assertEquals("谎报的桌面尺寸不许改形状", 16.0 / 9.0, liar.aspectRatio, 1e-9)
+        assertEquals("裁剪帧的桌面比例取声明", 960.0 / 1080.0, liar.aspectRatio, 1e-9)
         val rect = liar.fit(908.0, 932.0)
-        assertEquals(0.0, drift(rect, 960, 1080), 1e-9)
+        assertEquals("谎报的桌面尺寸不许改画面形状", 0.0, drift(rect, 960, 1080), 1e-9)
+        assertTrue(
+            "帧与声明对不上这件事必须能被算出来",
+            VideoGeometry.cropDrift(960, 1080, liar.source, liar.aspectRatio) > 1e-3,
+        )
     }
 
     @Test
@@ -405,4 +413,194 @@ class VideoGeometryTest {
             }
         }
     }
+    // ---------- 4. 第三次复报：矩形与事实互相证明（NYCD-152） ----------
+
+    /**
+     * 任务书给的精确值：906×1080 的帧、1080×2400 的视口、1.5 倍。
+     *
+     * 这条是"几何能不能自我证明"的基准 —— 数字全部手算得出，任何一处宽高来源串了都会红：
+     * contain = min(1080/906, 2400/1080) = 1.192…（宽顶满），内容 1080×1287.417，
+     * ×1.5 = 1620×1931.126，横向居中 (-270)、纵向 (2400−1931.126)/2 = 234.437。
+     */
+    @Test
+    fun `906x1080 帧在 1080x2400 视口 1_5 倍的矩形是精确值`() {
+        val rect = VideoGeometry.fit(906, 1080, 1080.0, 2400.0, scale = 1.5)
+        val wantWidth = 1620.0
+        val wantHeight = 1620.0 * 1080.0 / 906.0
+        assertEquals(wantWidth, rect.width, 1e-9)
+        assertEquals(wantHeight, rect.height, 1e-9)
+        assertEquals(-270.0, rect.left, 1e-9)
+        assertEquals((2400.0 - wantHeight) / 2.0, rect.top, 1e-9)
+        assertEquals(0.0, drift(rect, 906, 1080), VideoGeometry.ASPECT_EPSILON)
+    }
+
+    /**
+     * 现场那个矩形（853×1157，宽高比 0.7372）**不是** 906×1080 这一帧该有的形状。
+     *
+     * 这是第三次复报的核心：读数写着 `绘 853×1157 等比`，而"等比"比的是**帧**（796×1080），
+     * 不是 ack 说这一帧覆盖的那块桌面（906×1080）。自查必须把这种矩形判成不成立，并按帧锁形。
+     */
+    @Test
+    fun `现场矩形 853x1157 对 906x1080 的帧判不成立且锁回帧形`() {
+        val field = RenderRect(left = 557.0, top = 0.0, width = 853.0, height = 1157.0, letterboxed = false)
+        val audit = VideoGeometry.audit(
+            computed = field,
+            applied = field,
+            frameWidth = 906,
+            frameHeight = 1080,
+            viewportWidth = 1205.0,
+            viewportHeight = 2400.0,
+            scale = 1.5,
+            usedDesktopAspect = 16.0 / 9.0,
+            ackDesktopAspect = 16.0 / 9.0,
+            source = SourceRect(0.3078, 0.0, 0.4719, 1.0),
+        )
+        assertTrue("13.8% 的宽高比偏差必须被判不成立", !audit.ok)
+        assertEquals("aspect", audit.reason)
+        val locked = VideoGeometry.frameLocked(field, 906, 1080)
+        assertEquals("锁形之后必须与帧等比", 0.0, drift(locked, 906, 1080), VideoGeometry.ASPECT_EPSILON)
+        // 锁形只许缩多出来的那一轴：这一帧按 853 宽应该只有 853×1080/906 高，多出来的
+        // 141px 被收掉；宽度不动，纵向保持中心。
+        assertEquals(853.0, locked.width, 1e-9)
+        assertEquals(853.0 * 1080.0 / 906.0, locked.height, 1e-9)
+        assertEquals(557.0, locked.left, 1e-9)
+        assertEquals((1157.0 - locked.height) / 2.0, locked.top, 1e-9)
+    }
+
+    /**
+     * 自查的第二条：交出去的矩形必须就是算出来的那一个。
+     *
+     * 为什么单独一条：第三次复报的假设一路都在问"算得对不对"，而"设到 SurfaceView 上的"
+     * 可能是另一个值（另一处布局、旧值、被谁覆盖）。差 1px 以内算取整，超过就是不成立。
+     */
+    @Test
+    fun `交出去的矩形与算出来的差超过一像素判不成立`() {
+        val computed = RenderRect(0.0, 190.0, 908.0, 908.0 * 738.0 / 1216.0, true)
+        val audit = VideoGeometry.audit(
+            computed = computed,
+            applied = RenderRect(0.0, 190.0, 908.0, 932.0, false),
+            frameWidth = 1216,
+            frameHeight = 738,
+            viewportWidth = 908.0,
+            viewportHeight = 932.0,
+            scale = 1.0,
+            usedDesktopAspect = 1216.0 / 738.0,
+            ackDesktopAspect = 1216.0 / 738.0,
+            source = SourceRect.FULL,
+        )
+        assertTrue(!audit.ok)
+        assertEquals("override", audit.reason)
+        // 取整误差（半个像素以内）不算不成立。
+        val rounded = VideoGeometry.audit(
+            computed = computed,
+            applied = RenderRect(0.0, 190.0, 908.0, (908.0 * 738.0 / 1216.0).roundToInt().toDouble(), true),
+            frameWidth = 1216,
+            frameHeight = 738,
+            viewportWidth = 908.0,
+            viewportHeight = 932.0,
+            scale = 1.0,
+            usedDesktopAspect = 1216.0 / 738.0,
+            ackDesktopAspect = 1216.0 / 738.0,
+            source = SourceRect.FULL,
+        )
+        assertTrue("半像素取整不该被判成覆盖", rounded.ok)
+    }
+
+    /**
+     * 自查的第三条：没放大时矩形不许超出视口。
+     *
+     * 「缩放后画面不全」在现场是 1.5x，但也有 1x 就出界的形态（stage 尺寸与视口不是同一个数）；
+     * 1x 出界只能是几何错了 —— 这条把它变成一行日志，而不是用户的抱怨。
+     */
+    @Test
+    fun `1x 时矩形超出视口判不成立`() {
+        val rect = RenderRect(-10.0, 0.0, 1080.0, 607.5, false)
+        val audit = VideoGeometry.audit(
+            computed = rect,
+            applied = rect,
+            frameWidth = 1920,
+            frameHeight = 1080,
+            viewportWidth = 1080.0,
+            viewportHeight = 2400.0,
+            scale = 1.0,
+            usedDesktopAspect = 16.0 / 9.0,
+            ackDesktopAspect = 16.0 / 9.0,
+            source = SourceRect.FULL,
+        )
+        assertTrue(!audit.ok)
+        assertEquals("outside", audit.reason)
+    }
+
+    /**
+     * 桌面比例必须**由声明的桌面尺寸**给出（现场那一对错帧也不能改写它）。
+     *
+     * 现场：`画面 796×1080`（解码器报的帧）、`裁剪 591,0 906×1080 → 906×1080`、桌面 1920×1080。
+     * 帧优先的算法（NYCD-149）算出 796/1080 ÷ (906/1920) = 1.56，于是桌面被当成 16:10，
+     * 裁剪槽位画成 853×1157（真值 853×1017），落点还偏到视口外。
+     */
+    @Test
+    fun `桌面比例取声明的桌面尺寸，帧的测量误差不改写它`() {
+        val source = SourceRect.fromCrop(1920, 1080, 591, 0, 906, 1080)
+        val used = VideoGeometry.desktopAspectFor(1920, 1080, 796, 1080, source)
+        assertEquals("桌面比例必须是 16:9", 16.0 / 9.0, used, 1e-9)
+        val driftFromFrame = VideoGeometry.desktopAspect(796, 1080, source)
+        assertEquals("帧口径算出的是那个错值（钉住它为什么错）", 1.56, driftFromFrame, 5e-3)
+        // 帧与它覆盖的桌面块不一致这件事必须被算成一个可断言的数（13.8%）。
+        val crop = VideoGeometry.cropDrift(796, 1080, source, used)
+        assertEquals(0.1214, crop, 5e-4)
+        assertEquals("帧与桌面块一致时必须是 0", 0.0,
+            VideoGeometry.cropDrift(906, 1080, source, used), 1e-9)
+    }
+
+    /**
+     * 生产链路（`RemoteViewport`）在**现场那一对数字**下的结论：桌面 16:9、裁剪槽位 853×1017。
+     *
+     * 改前（帧优先）这里算出来的是 853×1157：桌面被当成 16:10，画面比它覆盖的那块桌面
+     * 高 13.8%，位置还偏到视口右外 —— 读数仍然自洽（"等比"比的是帧），用户看到的是画面不全。
+     */
+    @Test
+    fun `现场的数字下生产链路的桌面比例与槽位必须是 16 比 9 的`() {
+        val vp = RemoteViewport()
+        vp.setRemoteSize(1920, 1080)
+        vp.setFrameSize(796, 1080)
+        vp.setSource(SourceRect.fromCrop(1920, 1080, 591, 0, 906, 1080))
+        assertTrue(vp.applyPinch(1205.0, 2400.0, 602.5, 1200.0, 1.5))
+        assertEquals("桌面比例被帧的测量误差改写", 16.0 / 9.0, vp.aspectRatio, 1e-9)
+        val fit = vp.fit(1205.0, 2400.0)
+        // 桌面内容：1205 宽 ×1.5 = 1807.5；高 1807.5×9/16 = 1016.72。
+        // 裁剪槽位是整个桌面高度（source.height = 1），所以"没有变形时"这一帧的高度就是 1016.72。
+        assertEquals(1205.0 * 1.5 * 9.0 / 16.0, fit.contentHeight, 1e-6)
+        assertEquals("这一帧的宽高比必须等于帧自己的", 0.0, drift(fit, 796, 1080), VideoGeometry.ASPECT_EPSILON)
+    }
+
+    /**
+     * 捏合增量 → 倍数**逐帧线性**（任务书要求的那条断言）。
+     *
+     * 改前的问题不在乘法（`applyPinch` 一直是 `scale × factor`），而在**读数只有一位小数**：
+     * 1.51/1.53/1.55 全写成 `1.5x`，用户看到的就是"固定档位"。这条钉住两件事：
+     * 倍数严格等于逐帧连乘（没有量化、没有只在松手时应用一次），且画面宽度每帧都在变、
+     * 相邻增量之比恒等于手势增量之比（没有吸附/跳档）。
+     */
+    @Test
+    fun `捏合增量逐帧线性且画面宽度连续变化`() {
+        val vp = RemoteViewport()
+        vp.setRemoteSize(1920, 1080)
+        val factor = 1.02
+        var expected = 1.0
+        var lastWidth = vp.fit(1205.0, 2400.0).contentWidth
+        val deltas = mutableListOf<Double>()
+        repeat(40) { step ->
+            assertTrue(vp.applyPinch(1205.0, 2400.0, 602.5, 1200.0, factor))
+            expected *= factor
+            assertEquals("第 $step 帧之后倍数必须等于逐帧连乘", expected, vp.scale, 1e-12)
+            val width = vp.fit(1205.0, 2400.0).contentWidth
+            assertTrue("第 $step 帧画面宽度没有变（= 只在松手时应用一次）", width > lastWidth)
+            deltas += width - lastWidth
+            lastWidth = width
+        }
+        for (i in 1 until deltas.size) {
+            assertEquals("第 ${i} 帧的增量跳档了", factor, deltas[i] / deltas[i - 1], 1e-6)
+        }
+    }
+
 }

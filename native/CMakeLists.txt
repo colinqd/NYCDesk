@@ -424,6 +424,9 @@ add_test(NAME host_black_frame COMMAND viewport_ack_truth_tests --filter=host_bl
 # 单拍时长（NYCD-134）：坏输入（每次采集卡 2 秒）必须让 `host_slow_loop` 记到 2 秒、且记在采集
 # 侧（pump_us 很小）；采集超时报 Busy 必须降一档并打 capture_fallback。用例名前缀就是这条 ctest 的过滤词。
 add_test(NAME host_tick_span COMMAND viewport_ack_truth_tests --filter=host_tick_span)
+# 新会话首帧必须是 IDR（NYCD-152）：`--serve` 每场新建编码器，而会话开头从来没有人请求过
+# IDR —— 第二次连接的主控端是干净解码器，首包是 P 帧就黑到下一个 GOP。
+add_test(NAME session_first_frame_idr COMMAND viewport_ack_truth_tests --filter=session_first_frame_idr)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制

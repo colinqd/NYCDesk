@@ -302,17 +302,46 @@ class RemoteViewport(
     /**
      * 落定 [aspectRatio] 与 [remoteWidth]。
      *
-     * 优先级：帧像素（+ 当前 [source]）> ack 声明的桌面尺寸 > 16:9 兜底。
+     * 优先级：**ack 声明的桌面尺寸**（它是一条消息里的两个数、会话内恒定）> 帧像素 ÷ 当前
+     * 裁剪窗口 > 16:9 兜底。反过来（帧优先）是 NYCD-149 的口径，被 2026-12-05 第三次现场
+     * 推翻：帧与 ack 是两条消息，谁晚到都可能，把帧的测量误差按 1:1 带进桌面比例之后，
+     * 裁剪槽位的形状跟着错（现场 1.56 而不是 1.78），画面被摆到视口外面去。
+     * 两者不一致这件事由 [VideoGeometry.cropDrift] 记进日志，不改桌面形状。
      */
     private fun applySizeFacts() {
-        if (VideoGeometry.isFrameSize(frameWidth, frameHeight)) {
-            aspectRatio = VideoGeometry.desktopAspect(frameWidth, frameHeight, source)
-            remoteWidth = VideoGeometry.desktopWidth(frameWidth, source)
-            return
-        }
-        aspectRatio = LetterboxFit.aspectRatioOf(declaredWidth, declaredHeight)
-        remoteWidth = declaredWidth?.takeIf { it > 0 }
+        aspectRatio = VideoGeometry.desktopAspectFor(
+            declaredWidth, declaredHeight, frameWidth, frameHeight, source,
+        )
+        remoteWidth =
+            if (source.isFull && VideoGeometry.isFrameSize(frameWidth, frameHeight)) {
+                // 整帧：帧宽就是桌面宽（ack 说什么都不算数，NYCD-149）。
+                frameWidth
+            } else {
+                declaredWidth?.takeIf { it > 0 }
+                    ?: VideoGeometry.desktopWidth(frameWidth, source)
+            }
     }
+
+    /** ack 声明的桌面宽度（像素）；没有时 null。给运行期自查用（见 [VideoGeometry.audit]）。 */
+    val declaredDesktopWidth: Int? get() = declaredWidth
+
+    /** ack 声明的桌面宽高比；没声明时 null。 */
+    val declaredAspect: Double?
+        get() = if (declaredWidth != null && declaredHeight != null &&
+            declaredWidth!! > 0 && declaredHeight!! > 0
+        ) {
+            declaredWidth!!.toDouble() / declaredHeight!!
+        } else {
+            null
+        }
+
+    /** 解码器报的帧像素尺寸（形状事实）；还没上屏过任何一帧时为 null。 */
+    val framePixelSize: Pair<Int, Int>?
+        get() {
+            val w = frameWidth
+            val h = frameHeight
+            return if (w != null && h != null && w > 0 && h > 0) w to h else null
+        }
 
     /**
      * 「100%」对应的缩放倍数：1 远端**桌面**像素对 1 设备像素。

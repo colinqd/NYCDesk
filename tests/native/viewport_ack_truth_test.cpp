@@ -842,9 +842,13 @@ TEST(session_video_idr_accounting_follows_the_real_idr) {
   namespace proto = nycdesk::protocol;
   nycdesk::test::ResetEncoderPacketRecord();
   nycdesk::test::SetEncoderPacketMode(nycdesk::test::EncoderPacketMode::kEmitPackets);
-  // 第一次 RequestKeyframe 被编码器"吞掉"：它回 Ok，但不出 IDR —— 正是 6.3 说的那种
+  // 前两次 RequestKeyframe 被编码器"吞掉"：它回 Ok，但不出 IDR —— 正是 6.3 说的那种
   // "请求成功但画面上没有"的现场。
-  nycdesk::test::SetEncoderIgnoredRequests(1);
+  //
+  // 为什么是 2 而不是 1：第一次是**会话开头**那颗（NYCD-152：宿主在每个会话的第一拍无条件
+  // 要一颗 IDR，见 host_runner 的 `first_frame_session_start`）。本用例要验的"被吞掉的
+  // 对端请求"从第二次算起，所以注入次数跟着加一 —— 账目里多出的正是那颗契约 IDR。
+  nycdesk::test::SetEncoderIgnoredRequests(2);
 
   const std::string log_path = nycdesk::test::TempLogPath("idr");
   StdoutCapture capture(log_path);
@@ -910,22 +914,22 @@ TEST(session_video_idr_accounting_follows_the_real_idr) {
   CHECK(handshaken);
   CHECK(frames_flowed);
   // ★ 红点：账记在"请求"处时，第二次请求被 backoff 闸门压掉，这两条先红。
-  //   编码器被调用两次 = 两次请求都真的到了编码器（第一次被它吞掉、第二次兑现）。
-  CHECK_EQ(static_cast<int>(record.request_calls), 2);
-  CHECK_EQ(static_cast<int>(record.ignored_requests), 1);
+  //   编码器被调用三次 = 会话开头那颗 + 两次对端请求都真的到了编码器（一次被吞掉、一次兑现）。
+  CHECK_EQ(static_cast<int>(record.request_calls), 3);
+  CHECK_EQ(static_cast<int>(record.ignored_requests), 2);
   CHECK(first_request_seen);
   CHECK(second_request_seen);
   CHECK(honored_seen);
   // 好消息存在：真的出了 IDR（首包 + 兑现的那一次），否则下面的"未兑现=1"会被"什么都没出"满足。
   CHECK(record.keyframes >= 2);
 
-  // 产品自己吐出的账：请求 2 次、其中 1 次没兑现、闸门没吞（gate_suppressed=0）、
+  // 产品自己吐出的账：请求 3 次（含会话开头那颗）、其中 1 次没兑现、闸门没吞（gate_suppressed=0）、
   // 发送失败 0。这一行就是排障时能对上"用户说花屏"的那一格。
   const std::size_t at = log.find("video_idr ");
   CHECK(at != std::string::npos);
   if (at != std::string::npos) {
     const std::string line = log.substr(at, log.find('\n', at) - at);
-    CHECK(line.find("video_idr requests=2 ") != std::string::npos);
+    CHECK(line.find("video_idr requests=3 ") != std::string::npos);
     CHECK(line.find("unfulfilled=1 ") != std::string::npos);
     CHECK(line.find("gate_suppressed=0 ") != std::string::npos);
     CHECK(line.find("send_failures=0") != std::string::npos);
@@ -985,4 +989,77 @@ TEST(session_video_send_failure_is_counted) {
       CHECK(counted >= 5);  // 至少把探针产出的那 5 帧都数到了
     }
   }
+}
+
+// 「每个会话的第一拍就主动要一颗 IDR」（NYCD-152）。
+//
+// 现场（2026-12-05，断开后第二次连接黑屏）：`收帧 30 · 首帧=无 · 解码器: 已启动 未上报` ——
+// 帧在到，但主控端的新解码器一个 IDR 也没等到。宿主这一侧的问题是：会话开头**从来没有人
+// 要过** IDR，首包是不是 IDR 完全靠编码器自觉（`--serve` 每场都会新建编码器，但产品没有
+// 任何一条判据盯住"新会话的第一包必须是 IDR"）。主控端换了新会话就是一套干净的解码器，
+// 首包是 P 帧的话它只能一直等下一颗 GOP —— 而按需 IDR 闸门还要看"距上一颗多久"，
+// 于是第二次连接可以黑到用户放弃。
+//
+// 判据（两条同时成立才算"真的做到了"）：
+//   1. 宿主自己吐出 `keyframe_force reason=first_frame_session_start`；
+//   2. 同一场会话里编码器**真的**被请求过（`request_calls ≥ 1`），而且真的有帧流出
+//      （`packets ≥ 1`）—— 否则"没出现某行"会被"什么都没跑"满足（CREW：好东西存在）。
+// 跑两场连续会话：第二次连接是现场那一形态，只钉第一场等于没钉。
+TEST(session_first_frame_idr_on_every_session) {
+  namespace test = nycdesk::test;
+  const char* const kMark = "keyframe_force reason=first_frame_session_start";
+  int sessions_with_request = 0;
+  int sessions_with_frames = 0;
+  int marks_total = 0;
+  std::string first_log;
+  for (int index = 0; index < 2; ++index) {
+    test::ResetEncoderPacketRecord();
+    test::SetEncoderPacketMode(test::EncoderPacketMode::kEmitPackets);
+    // 不注入"编码器吞掉请求"：本用例要的是宿主**发出请求**这个事实，不是它是否兑现。
+    test::SetEncoderIgnoredRequests(0);
+    const std::string tag = index == 0 ? "idr_session_1" : "idr_session_2";
+    const std::string path = test::TempLogPath(tag.c_str());
+    StdoutCapture capture(path);
+    nycdesk::test::InProcessHost host;
+    bool started = host.Start(MakePacketConfig());
+    bool handshook = false;
+    bool flowed = false;
+    if (started) {
+      handshook = host.Handshake(kPairCode);
+    }
+    if (handshook) {
+      flowed = nycdesk::test::PumpUntil(*host.channel(), host.clock(), 3000, []() {
+        return test::ReadEncoderPacketRecord().packets >= 1;
+      });
+    }
+    const test::EncoderPacketRecord record = test::ReadEncoderPacketRecord();
+    host.Stop();
+    const std::string log = capture.Read();
+    std::error_code ignored;
+    std::filesystem::remove(std::filesystem::path(path), ignored);
+    if (index == 0) {
+      first_log = log;
+    }
+    CHECK(started);
+    CHECK(handshook);
+    CHECK(flowed);
+    if (flowed) {
+      ++sessions_with_frames;
+    }
+    if (record.request_calls >= 1) {
+      ++sessions_with_request;
+    }
+    std::size_t at = 0;
+    while ((at = log.find(kMark, at)) != std::string::npos) {
+      ++marks_total;
+      at += std::char_traits<char>::length(kMark);
+    }
+  }
+  test::SetEncoderPacketMode(test::EncoderPacketMode::kNone);
+  // ★ 红点：加会话开头这一跳之前，`keyframe_force` 一次都不出现（宿主从没要过 IDR）。
+  CHECK_EQ(marks_total, 2);
+  CHECK_EQ(sessions_with_request, 2);
+  CHECK_EQ(sessions_with_frames, 2);
+  // 同一场会话里也不许刷屏：一拍一颗就够（闸门的 500ms 合并窗口之外没有别的请求方）。
+  CHECK(first_log.find(kMark) != std::string::npos);
 }
