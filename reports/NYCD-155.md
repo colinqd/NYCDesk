@@ -1,6 +1,7 @@
 # NYCD-155 解锁服务安装器：递归建目录 + 迁移旧登记 + 诚实报错
 
-分支 `fix/NYCD-155-unlock-install`，head `8a234cc2f33bddf1b515f7f19de5b3b4ad3b8aa1`（父 `124b3f01`）。
+分支 `fix/NYCD-155-unlock-install`：功能提交 `8a234cc2f33bddf1b515f7f19de5b3b4ad3b8aa1`（父 `124b3f01`），
+本报告是它后面的那次提交（分支 head 用 `git -C D:/MyProg/NYCDesk rev-parse fix/NYCD-155-unlock-install` 取准）。
 未 push、未开 PR（用户 2026-11-26 明示暂不同步 GitHub）。
 
 ## 1. 根因
