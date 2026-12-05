@@ -26,7 +26,21 @@
 
 ## PR
 
-无（CREW：不 push、不开 PR）。分支 `feat/NYCD-156-toolbar`，基 `main`（`ca63a895`，NYCD-155 合并后）。
+无（CREW：不 push、不开 PR）。分支 `feat/NYCD-156-toolbar`，head **`a98a86c1`**。
+
+提交序列（本分支自己的，不 push）：
+
+| sha | 内容 |
+|---|---|
+| `31c2c766` | 功能提交（基 `ca63a895` = NYCD-155 合并后的 main） |
+| `36bf2f49` | 把 `main@5ae5227b`（NYCD-152b 组帧水位线）合进来 |
+| `a98a86c1` | 合并后刷新的门禁 metrics 报告（纯记录，无逻辑） |
+
+**合并已完成、冲突已解**（Captain 只需要把这条分支合进 main）：
+唯一冲突是 `VideoFrameAssemblerTest.kt` —— 我把媒体包夹具抽成了 `MediaPacketFixtures.kt`，
+NYCD-152b 在同一文件里重写了用例。解法：**保留 main 的用例全文**，删掉它本地那份 `pkt` 构造器，
+调用点改名成共用的 `mediaPacket()`（夹具只留一份，符合 dup 门禁的「复用夹具」要求）。
+合并后重跑：Android **847/0/2**、门禁 **10/10**（数字见 §4）。
 
 ## 根因（为什么以前是那样）
 
@@ -73,7 +87,7 @@
 | `…/MainActivity.kt:5978` | 断开前把摄像头/麦克风都停掉（别在别人机器上留一支亮着的摄像头） |
 | `res/drawable/ic_dock_audio.xml`、`ic_dock_unlock.xml`（新） | 两枚自绘图标；删除 `ic_dock_view.xml`（随之没有任何引用了） |
 
-测试（新增 3 个文件、改 6 个文件，Android 侧用例 814 → **841**）：
+测试（新增 3 个文件、改 6 个文件；Android 侧用例 814 → **847**，其中 27 条是本批新增、6 条来自合并进来的 NYCD-152b）：
 
 - 新 `MediaSwitchTest.kt`（10 条）：开关真发/真停、只认回执、四种拒绝各有出路、迟到回执不复活、断开两条都停。
 - 新 `SessionMediaStreamTest.kt`（4 条）：两路流同 frame_id 不串、交错单片各自成套、越界流号计数、没人接也绝不混进桌面。
@@ -183,14 +197,14 @@ SessionMediaStreamTest > 多片交错到达时两路各自成套——不是把�
 
 | 项 | 命令 | 结果 |
 |---|---|---|
-| Android 单测 | `./gradlew :app:testDebugUnitTest --rerun-tasks`（build 目录丢到 `D:/CapyData/build/nycd156`） | **841 通过 / 0 失败 / 2 跳过**（基线 814/0/2，净增 27，一条没删） |
+| Android 单测 | `./gradlew :app:testDebugUnitTest --rerun-tasks`（build 目录丢到 `D:/CapyData/build/nycd156`，**不在主工作区跑**） | 分支自身树 **841/0/2**（基线 814/0/2，净增 27，一条没删）；**合并 main@5ae5227b 之后 847/0/2** |
 | 协议生成物 | `python protocol/codegen/gen.py --check` | `12 file(s) up to date (schema_rev=23, messages=51, errors=31)` |
-| 门禁 | `python tools/ci/runall.py` | **10/10 PASS**；dup `ratio=0.014391 threshold=0.03 tokens=17029/1183335 cap=17750 headroom=721 blocks=10 input_digest 9a54b846168e ratchet[stale]`；boundary 156 文件 0 违规；contract 29 项；secret 0 |
+| 门禁 | `python tools/ci/runall.py` | 合并后的树：**10/10 PASS**；dup `ratio=0.014376 threshold=0.03 tokens=17029/1184512 cap=17768 headroom=739 blocks=10 input_digest e0148ba7f452 ratchet[stale]`；boundary 156 文件 0 违规；contract 29 项；secret 0；（合并前同一分支：ratio 0.014391 / headroom 721 / digest 9a54b846168e） |
 | 门禁自检 | `python tools/ci/runall.py --selftest` | **44/44** |
 | Flutter | 未跑 | 本批**没有**动 `apps/desktop_ui`（`git status` 里零文件），按口径未跑 |
 
 数字口径：841/0/2 是**本分支自己的树**测出来的（基 `ca63a895` + 本批改动），不是合并后的数。
-dup 的 `ratchet[stale]` 是因为代码变了、digest 与基线不同（`f5bdce8637cb → 9a54b846168e`），
+dup 的 `ratchet[stale]` 是因为代码变了、digest 与基线不同（基线 `f5bdce8637cb` → 合并后 `e0148ba7f452`），
 **合并者**在合并时跑一次 `--update-baseline` 并重签 `rules.lock.json`（本线程按规矩不动阈值）。
 
 ## 5. Needs（请 Captain 决定 / 需要人做的）
