@@ -27,16 +27,37 @@ class FirstFrameWatchdogTest {
     }
 
     @Test
-    fun `一秒到点发一次，之后每秒一次`() {
+    fun `到点发一次，之后按 1s 2s 4s 8s 10s 退避`() {
         val dog = FirstFrameWatchdog()
-        dog.onDecoderStarted(1_000)
-        assertTrue("2_000ms 到点", dog.poll(2_000))
+        dog.onDecoderStarted(0)
+        assertTrue("1_000ms 到点", dog.poll(1_000))
         assertEquals(1, dog.requests)
         // 同一拍里被问两次也只发一次（宿主闸门有 500ms 合并窗口，这里不该制造第二个请求）。
-        assertFalse(dog.poll(2_000))
-        assertFalse(dog.poll(2_999))
+        assertFalse(dog.poll(1_000))
+        assertFalse("下一次间隔 2s", dog.poll(2_999))
         assertTrue(dog.poll(3_000))
-        assertEquals(2, dog.requests)
+        assertFalse("下一次间隔 4s", dog.poll(6_999))
+        assertTrue(dog.poll(7_000))
+        assertFalse("下一次间隔 8s", dog.poll(14_999))
+        assertTrue(dog.poll(15_000))
+        assertFalse("之后封顶 10s", dog.poll(24_999))
+        assertTrue(dog.poll(25_000))
+        assertEquals(5, dog.requests)
+    }
+
+    /**
+     * 84 秒黑屏的请求数必须是个位数到十几（现场 59 次）：每一次都往拥塞链路里塞一颗大 IDR。
+     */
+    @Test
+    fun `84 秒黑屏不发几十次请求`() {
+        val dog = FirstFrameWatchdog()
+        dog.onDecoderStarted(0)
+        var t = 0L
+        while (t <= 84_000) {
+            dog.poll(t)
+            t += 100
+        }
+        assertTrue("84 秒发了 ${dog.requests} 次请求，退避没生效", dog.requests <= 12)
     }
 
     @Test
@@ -71,6 +92,7 @@ class FirstFrameWatchdogTest {
         assertFalse(dog.poll(9_000))
         assertEquals(0, dog.requests)
         assertTrue(dog.poll(11_000))
-        assertTrue(dog.poll(12_000))
+        assertFalse("发过一颗之后间隔翻倍", dog.poll(12_000))
+        assertTrue(dog.poll(13_000))
     }
 }

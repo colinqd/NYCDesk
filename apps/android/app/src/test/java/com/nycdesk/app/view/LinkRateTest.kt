@@ -52,4 +52,22 @@ class LinkRateTest {
         // 只有一条样本时跨度是 0：这时说「0 fps」比说「无穷大 fps」诚实。
         assertEquals(0.0, rate.fps(), 0.001)
     }
+    /**
+     * 读线程卡顿后的一串帧不许把帧率算成 `6000.0 fps`（2026-12-05 现场读数原文）。
+     *
+     * 现场：`画面 1920x1080 · 6000.0 fps · 6344 kbps`，同一时刻客户端在丢关键帧。
+     * 6000 = 6 帧 / 1ms —— 分母取的是**两次采样之间的间隔**，于是"卡了 2 秒之后一次处理完
+     * 6 帧"被读成 6000 fps。分母必须是一秒窗口本身（会话不足一秒时才用实际跨度）。
+     */
+    @Test
+    fun burstAfterAStallIsNotSixThousandFps() {
+        val rate = LinkRate()
+        rate.sample(0, 10_000)
+        // 2 秒没有帧（现场那一段），然后 6 帧在同一毫秒里补齐。
+        for (i in 0 until 6) rate.sample(2_000, 10_000)
+        assertTrue("fps=" + rate.fps(), rate.fps() in 5.5..6.5)
+        // 同一份样本的码率也必须按一秒窗口算：6×80kbit / 1s = 480 kbps。
+        assertTrue("kbps=" + rate.kbps(), rate.kbps() in 470.0..490.0)
+    }
+
 }

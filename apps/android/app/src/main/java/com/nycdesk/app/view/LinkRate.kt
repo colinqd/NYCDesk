@@ -14,10 +14,20 @@ package com.nycdesk.app.view
 class LinkRate(private val windowMs: Long = 1000) {
     private val samples = ArrayDeque<Sample>()
 
+    /**
+     * 会话里**第一条**样本的时刻（[reset] 清掉）。窗口跨度的基准。
+     *
+     * 为什么不能用"最早与最晚两条样本的差"当分母（2026-12-05 现场 `6000.0 fps`）：
+     * 读线程卡了 2 秒之后一次处理完 6 帧，6 条样本的跨度是 **1ms**，于是 6/1ms = 6000 fps。
+     * 分母必须是**一秒窗口本身**，会话不足一秒时才退回实际跨度 —— 那才是"最近一秒几帧"。
+     */
+    private var sessionStartMs = NO_TIME
+
     private class Sample(val atMs: Long, val bytes: Int)
 
     /** 记一帧。[atMs] 必须单调不减（调用方用同一个时钟，别混用墙钟与 elapsed）。 */
     fun sample(atMs: Long, bytes: Int) {
+        if (sessionStartMs == NO_TIME) sessionStartMs = atMs
         samples.addLast(Sample(atMs, if (bytes > 0) bytes else 0))
         // 只清**窗口外**的样本；恰好落在窗口边界上的那条留着，否则「整 1 秒刚满」时会瞬时归零。
         while (samples.isNotEmpty() && atMs - samples.first().atMs > windowMs) {
@@ -44,15 +54,23 @@ class LinkRate(private val windowMs: Long = 1000) {
     /** 清空：会话断开或重建时不能把上一条会话的样本混进来。 */
     fun reset() {
         samples.clear()
+        sessionStartMs = NO_TIME
     }
 
     /**
-     * 窗口的实际跨度：从最早样本到现在。
+     * 分母：**一秒窗口本身**；会话还不满一秒时用"从会话第一帧到现在"的实际跨度。
      *
-     * 只有 1 条样本时跨度为 0，此时返回 null（读数是「还测不出来」，不是 0 fps 就是对的）。
+     * 只有 1 条样本时返回 null（读数是「还测不出来」，不是 0 fps 就是对的）。
+     * 卡顿后一次补齐的一串帧跨度可能是 1ms，拿它当分母会印出 6000 fps（见 [sessionStartMs]）。
      */
     private fun spanMs(): Long? {
         if (samples.size < 2) return null
-        return (samples.last().atMs - samples.first().atMs).coerceAtLeast(1)
+        val last = samples.last().atMs
+        val sinceStart = last - sessionStartMs
+        return sinceStart.coerceIn(1L, windowMs)
+    }
+
+    private companion object {
+        const val NO_TIME = Long.MIN_VALUE
     }
 }

@@ -4583,7 +4583,9 @@ class MainActivity : Activity() {
      * 为什么是"按时间"而不是"按丢帧"：现场第二种形态是 `收帧 30 · 首帧=无` —— 帧在到，
      * 但一个 IDR 也没有，闸门只能一直等；这时没有任何"丢了什么"可以当触发条件，只有时间。
      * 日志同时把"等了多久、收到了几帧、解码器起没起来"写在一行里（`first_frame=none`），
-     * 下一条现场读数不必再靠推理。
+     * 下一条现场读数不必再靠推理。`reason=no_output` 只说明"还没有输出帧"；重问的节拍由
+     * [FirstFrameWatchdog] 退避（1s→2s→4s→8s→10s），所以 `waited_ms` 可以是几十秒 ——
+     * 那不是"每秒都在要"，2026-12-05 现场那 59 次重问已经不再可能。
      */
     private fun watchFirstFrame() {
         if (!connected || firstFrameRendered) return
@@ -4594,7 +4596,7 @@ class MainActivity : Activity() {
         val sess = session
         Log.w(
             TAG,
-            "first_frame=none reason=no_output_in_1s waited_ms=$waited" +
+            "first_frame=none reason=no_output waited_ms=$waited" +
                 " frames=${sess?.frameCount ?: 0} drop_timeout=${sess?.droppedTimeout ?: 0}" +
                 " drops_keyframe=${sess?.droppedKeyframes ?: 0}" +
                 " decoder=${decoderSlot.current() != null} size=${remoteVideoSize ?: "unreported"}" +
