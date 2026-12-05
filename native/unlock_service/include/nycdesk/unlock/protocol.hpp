@@ -30,7 +30,13 @@ namespace unlock {
 
 // 消息版本：**与 protocol 的 schema_rev 无关**。两者演进速度不同，绑在一起只会逼着
 // 一边为另一边的字段变化升版本。服务与宿主总是同机、同一次安装，版本不同即拒绝。
-inline constexpr std::uint8_t kProtocolVersion = 1;
+//
+// v2 = 先握手后请求。v1 的帧只带 HMAC（完整性），口令在载荷里是明文的，而管道名对同机
+// 任何进程都不是秘密：谁先把 `\.\pipe\...` 建起来，谁就能在服务连上来之前读到账户口令。
+// v2 要求服务端先用会话密钥证明自己（见 BuildHelloAck），客户端验过才发请求。
+// 旧版本帧一律 BadVersion 拒绝——不做「按版本降级」开关：一个能退回 v1 的开关，等于
+// 那个漏洞仍然在。
+inline constexpr std::uint8_t kProtocolVersion = 2;
 // 'N''Y''U''I'（小端写出后字节序即这四个字母）：用来在字节流错位时立刻判死。
 inline constexpr std::uint32_t kMagic = 0x4955594E;
 inline constexpr std::size_t kMacBytes = 32;
@@ -42,6 +48,8 @@ inline constexpr std::uint32_t kMaxPasswordBytes = 256;
 inline constexpr std::uint32_t kMaxBodyBytes = kMaxPasswordBytes + 2;
 // 响应里的诊断串上限（只进日志/响应体，不进任何 UI 文案常量表）。
 inline constexpr std::size_t kMaxDetailBytes = 96;
+// 握手的 nonce 长度：与 HMAC-SHA256 的输出同长，重放窗口在没有密钥的情况下不可枚举。
+inline constexpr std::size_t kNonceBytes = 32;
 
 // `inject_key` 的 mods 位（与 session.input 的 modifiers 同位序：Ctrl/Alt/Shift/Meta）。
 inline constexpr std::uint16_t kModifierCtrl = 0x0001;
@@ -57,10 +65,14 @@ enum class Kind : std::uint8_t {
   // 远程解锁：口令随请求一起送进服务，服务再交给**目标会话里的助手进程**。
   // 口令只存在于这条本机管道的帧里（HMAC + ACL），不落盘、不进日志、不进命令行。
   Unlock = 4,
+  // 握手：客户端发 32 字节 nonce，服务端回「服务端 nonce + 会话密钥证明」。
+  // 它是**唯一**在拿到会话密钥之前被接受的请求，也是口令不落到冒充者手里的全部依据。
+  Hello = 5,
   Pong = 0x81,
   KeyAck = 0x82,
   MouseAck = 0x83,
   UnlockAck = 0x84,
+  HelloAck = 0x85,
 };
 
 // 响应状态。**认证/重放失败必须与「暂时不可用」分开**：前者重试一万次也不会变对，
@@ -156,6 +168,9 @@ struct Request {
   // 仅 Kind::Unlock。**这是整条协议里唯一的秘密**：处理完必须立刻清零
   // （见 RequestHandler::Handle 的 ZeroizePassword），调用方不得拷贝它。
   std::string password;
+  // 仅 Kind::Hello：客户端 nonce。它本身不是秘密（会随帧发出去），作用是与服务端 nonce
+  // 一起把这一次连接绑成一把独一无二的会话密钥，让上一会话的帧在下一会话里验不过。
+  std::array<std::uint8_t, kNonceBytes> client_nonce{};
 };
 
 struct Response {
@@ -163,12 +178,28 @@ struct Response {
   std::uint64_t seq{0};
   AckStatus status{AckStatus::Ok};
   std::string detail;
+  // 仅 Kind::HelloAck：服务端 nonce 与「会话密钥证明」。
+  std::array<std::uint8_t, kNonceBytes> server_nonce{};
+  std::array<std::uint8_t, kNonceBytes> proof{};
 };
 
 // 反应：Ok / InvalidArgument（调用方给的字段非法）/ Internal（内存）。out 只有在返回 Ok 时
 // 才是完整一帧，因此调用方不会把半帧写进管道。
 Status EncodeRequest(const HmacKey& key, const Request& request, std::vector<std::uint8_t>* out);
 Status EncodeResponse(const HmacKey& key, const Response& response, std::vector<std::uint8_t>* out);
+
+// 握手（见 kProtocolVersion 的说明）。
+//
+// 服务端：拿客户端 nonce 与自己生成的 server_nonce 算出 HelloAck 载荷（server_nonce ||
+// proof），并顺手给出这条连接后续要用的会话密钥。proof 与密钥的输入不同（两个 domain
+// 分离标签），所以证明不能当密钥用，密钥泄露也不等于证明可伪造。
+Status BuildHelloAck(const HmacKey& key, ByteSpan client_nonce,
+                     const std::array<std::uint8_t, kNonceBytes>& server_nonce,
+                     Response* response, HmacKey* session_key);
+// 客户端：验 HelloAck 载荷。证明不对 = 对端不持有会话密钥 = 这条管道是冒充者，**必须**
+// 在发任何请求（尤其口令）之前失败返回 false。
+bool VerifyHelloAck(const HmacKey& key, ByteSpan client_nonce, ByteSpan server_nonce,
+                    ByteSpan proof, HmacKey* session_key);
 
 struct Decoded {
   Reject reject{Reject::None};

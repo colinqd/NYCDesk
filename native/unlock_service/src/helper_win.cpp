@@ -16,6 +16,7 @@
 
 #include "win_detail.hpp"
 
+#include "nycdesk/unlock/control.hpp"
 #include "nycdesk/unlock/inject_guard.hpp"
 #include "nycdesk/unlock/platform.hpp"
 
@@ -295,11 +296,17 @@ int LaunchUnlockHelper(int session_id, const std::string& exe_path, const std::s
                          TokenPrimary, &session_token)) {
     DWORD target = static_cast<DWORD>(session_id);
     if (::SetTokenInformation(session_token, TokenSessionId, &target, sizeof(target))) {
-      std::wstring command = L"\"" + Widen(exe_path) + L"\" helper --session " +
-                             std::to_wstring(session_id);
+      // 命令行与桌面名都来自纯逻辑的 BuildHelperLaunch（单测钉住：会话号进命令行、
+      // 口令不进、桌面必须是交互窗口站的 winsta0\default）。
+      const HelperLaunch plan = BuildHelperLaunch(exe_path, session_id);
+      std::wstring command = Widen(plan.command_line);
+      // lpDesktop 必须显式给：留空时子进程继承服务的 Service-0x0-3e7$，那个窗口站在
+      // 目标会话里不存在，OpenInputDesktop 永远拿不到锁屏的 winlogon 桌面。
+      std::wstring desktop = Widen(plan.desktop);
       STARTUPINFOW startup{};
       startup.cb = sizeof(startup);
       startup.dwFlags = STARTF_USESTDHANDLES;
+      startup.lpDesktop = desktop.empty() ? nullptr : desktop.data();
       startup.hStdInput = read_end;
       // 子进程的任何输出都不该回到服务的控制台/管道（服务没有控制台，这里给 NUL）。
       HANDLE nul = ::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &attributes, OPEN_EXISTING,

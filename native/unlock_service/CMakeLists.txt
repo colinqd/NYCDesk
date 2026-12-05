@@ -48,6 +48,8 @@ if(WIN32)
     src/service_win.cpp
     # 服务的 SCM 真状态与启停：客户端设置里的「远程解锁」开关就是它，不是进程内标志。
     src/service_state_win.cpp
+  # 安装落地：复制进 Program Files + 收窄目录 DACL（SCM 以 SYSTEM 启动那里的文件）。
+  src/install_win.cpp
     # 会话内助手：唯一在锁屏安全桌面上输入口令的地方（CreateProcessAsUser 投放 + 匿名管道送口令）。
     src/helper_win.cpp
   )

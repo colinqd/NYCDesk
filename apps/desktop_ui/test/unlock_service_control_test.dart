@@ -180,6 +180,20 @@ void main() {
               'C:\\pkg\\desktop${Platform.pathSeparator}unlock_service${Platform.pathSeparator}nycdesk_unlock_ctl.exe'));
     });
 
+    test('管理员安装目录（Program Files）也在候选里', () {
+      // 安装器把 ctl 放进 <ProgramFiles>\NYCDesk\unlock，桌面端不在那个目录里；
+      // 少了这条候选，装好服务之后设置页照样报「找不到 ctl」。
+      final String sep = Platform.pathSeparator;
+      final List<String> candidates = unlockCtlCandidates(
+        appDirectory: r'C:\pkg\desktop',
+        environment: <String, String>{'ProgramFiles': r'C:\Program Files'},
+      );
+      expect(
+        candidates,
+        contains('C:\\Program Files${sep}NYCDesk${sep}unlock${sep}nycdesk_unlock_ctl.exe'),
+      );
+    });
+
     test('只返回真实存在的那个；都不存在返回 null', () {
       expect(
         resolveUnlockCtl(

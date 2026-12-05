@@ -30,10 +30,10 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "%s\n\n%s", request.error.c_str(), ServiceUsage().c_str());
       return 2;
     case ControlCommand::Install: {
-      const std::string exe =
+      const std::string installer =
           request.exe_path.empty() ? CurrentProcessImagePath() : request.exe_path;
-      if (exe.empty()) {
-        std::fprintf(stderr, "取不到当前可执行文件路径，请用 --exe 指定\n");
+      if (installer.empty() || DirectoryOf(installer).empty()) {
+        std::fprintf(stderr, "取不到当前可执行文件的完整路径，请用 --exe 指定\n");
         return 2;
       }
       // 重跑 install 的语义是「把服务改成这台机器现在该有的样子」：已经装过就换 binPath
@@ -42,9 +42,21 @@ int main(int argc, char** argv) {
       // 换一个 Windows 版本就可能变，而「服务在不在」是可查的事实）。
       const bool installed =
           QueryServiceState(kServiceName).state != ServiceState::NotInstalled;
-      int code = RunScPlan(installed ? BuildUpgradePlan(exe) : BuildInstallPlan(exe));
+      // 先落地到 %ProgramFiles%\NYCDesk\unlock，再按那份登记：SCM 以 SYSTEM 启动的是
+      // 安装目录里的文件，构建目录/下载目录可写与否不再影响服务的安全性。
+      const FullInstallPlan plan =
+          BuildFullInstallPlan(installer, DefaultProgramFilesDir(), installed);
+      std::string stage_detail;
+      if (!nycdesk::IsOk(StageInstallFiles(plan.copies, plan.layout, &stage_detail))) {
+        std::fprintf(stderr,
+                     "安装失败：无法把文件放进 %s（%s）。install 需要**管理员**命令提示符。\n",
+                     plan.layout.directory.c_str(), stage_detail.c_str());
+        return 1;
+      }
+      std::printf("staged=%s\n", plan.layout.directory.c_str());
+      int code = RunScPlan(plan.sc);
       if (!installed && code == 1073) {
-        code = RunScPlan(BuildUpgradePlan(exe));
+        code = RunScPlan(BuildUpgradePlan(plan.layout.service_exe));
       }
       if (code == 0) {
         // 安装即默认开启：把启动也做掉，并对**安装者本人**授予启停权限。
@@ -77,7 +89,20 @@ int main(int argc, char** argv) {
     }
     case ControlCommand::Uninstall: {
       const int code = RunScPlan(BuildUninstallPlan());
-      return code == 0 ? 0 : 1;
+      if (code != 0) {
+        return 1;
+      }
+      // 服务注销之后再删文件：反过来会让 SCM 指向一个不存在的 exe（下次启动报错，服务还在）。
+      std::string detail;
+      const FullInstallPlan plan =
+          BuildFullInstallPlan(CurrentProcessImagePath(), DefaultProgramFilesDir(), false);
+      if (!nycdesk::IsOk(RemoveInstallDir(plan.layout, &detail))) {
+        std::fprintf(stderr, "服务已注销，但安装目录没有删干净（%s）：%s\n",
+                     plan.layout.directory.c_str(), detail.c_str());
+        return 1;
+      }
+      std::printf("卸载完成：服务已注销，%s 已删除\n", plan.layout.directory.c_str());
+      return 0;
     }
     case ControlCommand::Start: {
       const int code = RunScPlan(BuildStartPlan());

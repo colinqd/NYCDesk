@@ -283,6 +283,73 @@ ControlRequest ParseControlArgs(int argc, const char* const* argv, bool service)
   return service ? ParseServiceArgs(args) : ParseClientArgs(args);
 }
 
+namespace {
+
+// 安装目录跟在传入的根目录同一种分隔符下：调用方（真实安装）给的是 %ProgramFiles%，
+// 单测给的是字面量，两边都不该被强行改成另一种写法。
+char SeparatorFor(const std::string& path) {
+  const std::size_t back = path.find_last_of('\\');
+  const std::size_t slash = path.find_last_of('/');
+  if (back == std::string::npos && slash == std::string::npos) {
+    return '\\';
+  }
+  return back == std::string::npos || (slash != std::string::npos && slash > back) ? '/' : '\\';
+}
+
+}  // namespace
+
+std::string DirectoryOf(const std::string& path) {
+  const std::size_t cut = path.find_last_of("\\/");
+  if (cut == std::string::npos) {
+    return std::string();
+  }
+  return path.substr(0, cut);
+}
+
+InstallLayout BuildInstallLayout(const std::string& program_files_dir) {
+  InstallLayout layout;
+  const char separator = SeparatorFor(program_files_dir);
+  std::string base = program_files_dir;
+  while (!base.empty() && (base.back() == '\\' || base.back() == '/')) {
+    base.pop_back();
+  }
+  layout.directory = base + separator + "NYCDesk" + separator + "unlock";
+  layout.service_exe = layout.directory + separator + "nycdesk_unlock_service.exe";
+  layout.ctl_exe = layout.directory + separator + "nycdesk_unlock_ctl.exe";
+  return layout;
+}
+
+FullInstallPlan BuildFullInstallPlan(const std::string& installer_exe_path,
+                                     const std::string& program_files_dir, bool already_installed) {
+  FullInstallPlan plan;
+  plan.layout = BuildInstallLayout(program_files_dir);
+  // 两个 exe 都从**安装器所在目录**复制到安装目录：服务与 ctl 必须同版本，
+  // 只复制一个会让「状态查询」在装好之后找不到程序。
+  const std::string source_dir = DirectoryOf(installer_exe_path);
+  if (!source_dir.empty()) {
+    plan.copies.push_back({installer_exe_path, plan.layout.service_exe});
+    plan.copies.push_back({source_dir + SeparatorFor(source_dir) + "nycdesk_unlock_ctl.exe",
+                           plan.layout.ctl_exe});
+  }
+  // binPath 永远是安装目录里的那份：安装器自己被放在构建目录/下载目录/共享目录里，
+  // 那些位置别人可写。
+  plan.sc = already_installed ? BuildUpgradePlan(plan.layout.service_exe)
+                              : BuildInstallPlan(plan.layout.service_exe);
+  return plan;
+}
+
+HelperLaunch BuildHelperLaunch(const std::string& exe_path, int session_id) {
+  HelperLaunch launch;
+  launch.session_id = session_id;
+  launch.command_line = "\"" + exe_path + "\" helper --session " + std::to_string(session_id);
+  // 目标会话的**交互窗口站**。CreateProcessAsUser 在 lpDesktop 为空时让子进程继承父进程
+  // 的窗口站/桌面，而服务的父窗口站是会话 0 的 Service-0x0-3e7$ —— 那个窗口站在目标会话
+  // 里根本不存在。于是子进程的 OpenInputDesktop 拿不到 winsta0，锁屏的 winlogon 桌面
+  // 也就永远打不开（表现是「助手进程不可用」，而代码看起来一切正常）。
+  launch.desktop = R"(winsta0\default)";
+  return launch;
+}
+
 std::vector<std::vector<std::string>> BuildInstallPlan(const std::string& exe_path) {
   // 恢复动作：立即重启（5s）→ 30s → 60s，之后每天重置计数。崩溃循环退避而不是无限
   // 1 秒一崩，是「服务装好了但机器被拖垮」与「服务停着没人知道」之间的折中。

@@ -57,12 +57,12 @@ std::uint64_t ReadU64(const std::uint8_t* p) {
 
 bool IsRequestKind(Kind kind) {
   return kind == Kind::Ping || kind == Kind::InjectKey || kind == Kind::InjectMouse ||
-         kind == Kind::Unlock;
+         kind == Kind::Unlock || kind == Kind::Hello;
 }
 
 bool IsResponseKind(Kind kind) {
   return kind == Kind::Pong || kind == Kind::KeyAck || kind == Kind::MouseAck ||
-         kind == Kind::UnlockAck;
+         kind == Kind::UnlockAck || kind == Kind::HelloAck;
 }
 
 // 把「头 + 载荷 + MAC」拼成一帧。载荷内容由调用方先写进 scratch。
@@ -290,6 +290,8 @@ Status EncodeRequest(const HmacKey& key, const Request& request, std::vector<std
     if (!EncodeMouseBody(request.mouse, &body)) return Status::InvalidArgument;
   } else if (request.kind == Kind::Unlock) {
     if (!EncodePasswordBody(request.password, &body)) return Status::InvalidArgument;
+  } else if (request.kind == Kind::Hello) {
+    body.assign(request.client_nonce.begin(), request.client_nonce.end());
   }
   return Seal(key, request.kind, request.seq, MakeSpan(body.data(), body.size()), out);
 }
@@ -299,9 +301,16 @@ Status EncodeResponse(const HmacKey& key, const Response& response, std::vector<
     return Status::InvalidArgument;
   }
   std::vector<std::uint8_t> body;
-  body.push_back(static_cast<std::uint8_t>(response.status));
-  body.push_back(static_cast<std::uint8_t>(response.detail.size()));
-  body.insert(body.end(), response.detail.begin(), response.detail.end());
+  if (response.kind == Kind::HelloAck) {
+    // 握手应答不带状态/文案：它的载荷就是两个 nonce 大小的定长字段，任何可变长字段
+    // 都会让「证明」与「诊断信息」混在一起，而前者是安全边界上的东西。
+    body.insert(body.end(), response.server_nonce.begin(), response.server_nonce.end());
+    body.insert(body.end(), response.proof.begin(), response.proof.end());
+  } else {
+    body.push_back(static_cast<std::uint8_t>(response.status));
+    body.push_back(static_cast<std::uint8_t>(response.detail.size()));
+    body.insert(body.end(), response.detail.begin(), response.detail.end());
+  }
   return Seal(key, response.kind, response.seq, MakeSpan(body.data(), body.size()), out);
 }
 
@@ -335,6 +344,10 @@ Decoded DecodeRequest(const HmacKey& key, ByteSpan frame, Request* out) {
         return Decoded{Reject::Malformed};
       }
       break;
+    case Kind::Hello:
+      if (parsed.body.size != kNonceBytes) return Decoded{Reject::Malformed};
+      std::copy(parsed.body.data, parsed.body.data + kNonceBytes, request.client_nonce.begin());
+      break;
     default:
       return Decoded{Reject::BadKind};
   }
@@ -350,6 +363,19 @@ Decoded DecodeResponse(const HmacKey& key, ByteSpan frame, Response* out) {
   if (out == nullptr || !IsResponseKind(parsed.kind)) {
     return Decoded{Reject::BadKind};
   }
+  Response response;
+  response.kind = parsed.kind;
+  response.seq = parsed.seq;
+  if (parsed.kind == Kind::HelloAck) {
+    if (parsed.body.size != kNonceBytes * 2) {
+      return Decoded{Reject::Malformed};
+    }
+    std::copy(parsed.body.data, parsed.body.data + kNonceBytes, response.server_nonce.begin());
+    std::copy(parsed.body.data + kNonceBytes, parsed.body.data + kNonceBytes * 2,
+              response.proof.begin());
+    *out = response;
+    return Decoded{};
+  }
   if (parsed.body.size < kAckPrefix) {
     return Decoded{Reject::Malformed};
   }
@@ -359,17 +385,65 @@ Decoded DecodeResponse(const HmacKey& key, ByteSpan frame, Response* out) {
       detail_len > kMaxDetailBytes || parsed.body.size != kAckPrefix + detail_len) {
     return Decoded{Reject::Malformed};
   }
-  Response response;
-  response.kind = parsed.kind;
-  response.seq = parsed.seq;
   response.status = static_cast<AckStatus>(status);
   response.detail.assign(reinterpret_cast<const char*>(parsed.body.data + kAckPrefix), detail_len);
   *out = response;
   return Decoded{};
 }
 
-bool ReplayGuard::Accept(std::uint64_t seq) noexcept {
-  if (seq <= last_) {
+// 握手用的两个 domain 分离标签。证明与密钥都由「密钥 + 两个 nonce」派生，但输入带不同
+// 前缀：证明拿出去对端验，验过之后用的密钥是另一条派生，两者不可互换。
+constexpr std::string_view kHelloProofLabel = "NYCDesk-unlock-hello-v2";
+constexpr std::string_view kHelloSessionLabel = "NYCDesk-unlock-session-v2";
+
+crypto::Sha256Digest DeriveHello(const HmacKey& key, std::string_view label, ByteSpan client_nonce,
+                                ByteSpan server_nonce) {
+  std::vector<std::uint8_t> input(label.begin(), label.end());
+  input.insert(input.end(), client_nonce.data, client_nonce.data + client_nonce.size);
+  input.insert(input.end(), server_nonce.data, server_nonce.data + server_nonce.size);
+  return crypto::HmacSha256(MakeSpan(key.bytes.data(), key.bytes.size()),
+                            MakeSpan(input.data(), input.size()));
+}
+
+Status BuildHelloAck(const HmacKey& key, ByteSpan client_nonce,
+                     const std::array<std::uint8_t, kNonceBytes>& server_nonce,
+                     Response* response, HmacKey* session_key) {
+  if (response == nullptr || session_key == nullptr || client_nonce.data == nullptr ||
+      client_nonce.size != kNonceBytes) {
+    return Status::InvalidArgument;
+  }
+  const ByteSpan server = MakeSpan(server_nonce.data(), server_nonce.size());
+  const crypto::Sha256Digest proof = DeriveHello(key, kHelloProofLabel, client_nonce, server);
+  const crypto::Sha256Digest session = DeriveHello(key, kHelloSessionLabel, client_nonce, server);
+  response->kind = Kind::HelloAck;
+  response->status = AckStatus::Ok;
+  response->server_nonce = server_nonce;
+  std::copy(proof.begin(), proof.end(), response->proof.begin());
+  std::copy(session.begin(), session.end(), session_key->bytes.begin());
+  return Status::Ok;
+}
+
+bool VerifyHelloAck(const HmacKey& key, ByteSpan client_nonce, ByteSpan server_nonce,
+                    ByteSpan proof, HmacKey* session_key) {
+  if (client_nonce.data == nullptr || server_nonce.data == nullptr || proof.data == nullptr ||
+      client_nonce.size != kNonceBytes || server_nonce.size != kNonceBytes ||
+      proof.size != kNonceBytes) {
+    return false;
+  }
+  const crypto::Sha256Digest expected = DeriveHello(key, kHelloProofLabel, client_nonce, server_nonce);
+  if (!crypto::ConstantTimeEqual(MakeSpan(expected.data(), expected.size()),
+                                 MakeSpan(proof.data, proof.size))) {
+    return false;
+  }
+  if (session_key != nullptr) {
+    const crypto::Sha256Digest session =
+        DeriveHello(key, kHelloSessionLabel, client_nonce, server_nonce);
+    std::copy(session.begin(), session.end(), session_key->bytes.begin());
+  }
+  return true;
+}
+
+bool ReplayGuard::Accept(std::uint64_t seq) noexcept {  if (seq <= last_) {
     return false;
   }
   last_ = seq;
