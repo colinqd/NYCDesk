@@ -9,20 +9,20 @@ package com.nycdesk.app.media
  *   - frag_index 归位后按序拼接；重复分片幂等（native :133-139）。
  *   - frag_total 突变 → 丢弃旧状态并重建（native TotalMismatch :125-130）。
  *   - 只消费 stream_id ∈ {0,1}（host→client，peer_session.cpp:300-303）。
- *   - **超时按「还在不在收」判，不按「本帧活了多久」判**：同一帧两片之间静默超过
- *     [timeoutMs] 才算超时，另有一条 [maxFrameAgeMs] 绝对上限兜住挤牙膏的对端。
- *     native `frame_assembler.hpp:30` 的 120ms 是**局域网**口径（同机/千兆），
- *     手机上这条链路是 4G + 反向隧道：一个 169 KB / 141 片的关键帧要 0.5~1.5 s，
- *     按「活了多久」判会把**每一个关键帧**都丢掉（2026-11-29 现场：界面永久
- *     「等待远端 H.264 画面」）。改判据而不是放大常数，是因为「活了多久」是对链路
- *     带宽的猜测，猜错就丢画面；「还在收」是观测事实。
+ *   - **判丢只看两条可观测的事实**：①对端已经**完整**发过一个更晚的 `frame_id`
+ *     （`highestCompletedFrameId`）—— 有序链路上，更晚的帧都齐了，说明这一帧缺的片
+ *     永远不会再来；②超过 [maxFrameAgeMs] 绝对年龄。
+ *     不再用「片间静默 > 120ms」：那是**本端**时钟的猜测。2026-12-05 第二次现场
+ *     （中继 RTT 869 ms、6 Mbps、IDR 40–131 KB）里，一个 131 KB 的关键帧本身就要 175 ms
+ *     传完，片间隙跨过 120 ms 是**正常**的，于是**每一个 IDR 都被判死**
+ *     （`drops_keyframe=183`、`收帧 61` 全是小 P 帧、首帧 83 秒未出现），而每次判死
+ *     又触发一次 `keyframe_request`、宿主再发一颗同样大的 IDR —— 自激励闭环。
+ *     静默判据的每一次误判都不只是丢一帧，而是丢掉了唯一能恢复画面的那颗 IDR。
  *   - timestamp_ms / display_id 取**完成那一片**的 header（对齐 native 回填，video_wire.cpp:111-112）。
  *
  * 非线程安全：由单条读取线程串行调用（SessionClient 的读循环）。
  */
 class VideoFrameAssembler(
-    /** 同一帧两片之间允许的最大静默；超过即认为这条链路把剩下的片丢了。 */
-    private val timeoutMs: Long = 120L,
     private val acceptedStreams: Set<Int> = setOf(0, 1),
     /** 一帧从首片算起的绝对上限：兜住「刚好不超时地挤牙膏」的对端。 */
     private val maxFrameAgeMs: Long = 5_000L,
@@ -44,7 +44,6 @@ class VideoFrameAssembler(
         var received: Int,
         var keyframe: Boolean,
         val createdAtMs: Long,
-        var lastProgressMs: Long,
         var bytes: Int,
     )
 
@@ -65,6 +64,19 @@ class VideoFrameAssembler(
     private var droppedStream = 0
     private var droppedOverflow = 0
 
+    /**
+     * 已经**完整收到过**的最大 frame_id：这是"对端走过某一帧"的唯一事实（见 [prune]）。
+     *
+     * 为什么是"完整收到"而不是"收到过某一片"：半个帧的形态在线上只由宿主半帧发送失败
+     * 产生（`video_send_failures`）；而顺序链路上只要有一片更晚帧的数据到了，前面那一帧
+     * 缺的片就一定已经全部交付过。用"完整到达"当水位线，语义最窄、最不容易误伤。
+     */
+    private var highestCompletedFrameId = Long.MIN_VALUE
+
+    /**
+     * 判丢的帧数（面板上仍显示为 `drop 超时=`：字段名沿用历史，判据已经不是"超时"而是
+     * "对端走过 / 活过头"两个事实，见 [prune]）。名字没改是为了不打断现场读数的 grep。
+     */
     val droppedTimeoutCount: Int get() = droppedTimeouts
     val droppedMismatchCount: Int get() = droppedMismatch
     val droppedStreamCount: Int get() = droppedStream
@@ -72,7 +84,7 @@ class VideoFrameAssembler(
     /** 超出在飞预算被丢的最旧帧数（兜意外，不参与正常路径）。 */
     val droppedOverflowCount: Int get() = droppedOverflow
 
-    /** 超时被丢的帧里有多少是**关键帧**——这几个才会触发 keyframe_request。 */
+    /** 被判丢（水位线越过或活过头）的帧里有多少是**关键帧**——这几个才触发 keyframe_request。 */
     val droppedKeyframeCount: Int get() = droppedKeyframes
 
     /**
@@ -107,7 +119,6 @@ class VideoFrameAssembler(
                 received = 0,
                 keyframe = false,
                 createdAtMs = nowMs,
-                lastProgressMs = nowMs,
                 bytes = 0,
             )
             inFlight[header.frameId] = slot
@@ -119,7 +130,6 @@ class VideoFrameAssembler(
             slot.received++
             slot.bytes += payload.size
         }
-        slot.lastProgressMs = nowMs
         enforceBudget()
 
         // 成帧唯一条件：收齐 frag_total（不读 EndOfFrame）
@@ -133,6 +143,7 @@ class VideoFrameAssembler(
             offset += frag.size
         }
         inFlight.remove(header.frameId)
+        if (header.frameId > highestCompletedFrameId) highestCompletedFrameId = header.frameId
         return CompleteFrame(
             frameId = header.frameId,
             timestampMs = header.timestampMs,
@@ -143,25 +154,29 @@ class VideoFrameAssembler(
     }
 
     /**
-     * 清理超时未完成的帧；返回被丢弃的 frame_id 数量。
+     * 清理**对端已经走过**或**活过头**的帧；返回被丢弃的 frame_id 数量。
      *
-     * 两条判据都必须成立才丢：**静默**超过 [timeoutMs]，或**总寿命**超过 [maxFrameAgeMs]。
-     * 只看 `createdAtMs` 会把慢链路上的大关键帧全部判死（见类注释）。
+     * 两条判据（都见类注释）：水位线越过这一帧，或超过绝对年龄。
+     * 没有"片间静默"这一条 —— 理由写进类注释了：静默是**本端**的时钟，中继+大关键帧下
+     * 它每一次都判错，而它判掉的是唯一能恢复画面的那颗 IDR。
      */
     fun prune(nowMs: Long): Int {
         var count = 0
-        val it = inFlight.values.iterator()
+        val it = inFlight.entries.iterator()
         while (it.hasNext()) {
-            val slot = it.next()
-            val idleMs = nowMs - slot.lastProgressMs
+            val entry = it.next()
+            val slot = entry.value
             val ageMs = nowMs - slot.createdAtMs
-            if (idleMs > timeoutMs || ageMs > maxFrameAgeMs) {
+            val superseded = entry.key < highestCompletedFrameId
+            if (superseded || ageMs > maxFrameAgeMs) {
                 it.remove()
                 droppedTimeouts++
                 count++
                 if (slot.keyframe) {
                     // 所有分片都带 Keyframe 标志（video_wire.cpp 逐片写 flags），
-                    // 所以只要收到过任意一片就知道这帧是不是关键帧。
+                    // 所以只要收到过任意一片就知道这帧是不是关键帧。这里的回调是
+                    // "对端确实走过了一颗没拼出来的关键帧"的证据，上层据此（限频后退避地）
+                    // 重新要一颗 —— 与"静默超时"不同，这个信号不会在慢链路上误报。
                     droppedKeyframes++
                     onKeyframeDropped?.invoke()
                 }
@@ -197,6 +212,8 @@ class VideoFrameAssembler(
 
     fun reset() {
         inFlight.clear()
+        // 水位线也是**这条链路**的事实：换会话/重建通道后，上一场的 frame_id 不能拿来判这一场。
+        highestCompletedFrameId = Long.MIN_VALUE
     }
 
     val inFlightCount: Int get() = inFlight.size
