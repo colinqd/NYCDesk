@@ -259,4 +259,104 @@ class VideoFrameAssemblerTest {
         assertEquals(1, a.droppedTimeoutCount)
     }
 
+
+    // ---- 两路各自一份状态（2026-12-05 第三次现场「每 8 秒丢一颗关键帧」）----
+    //
+    // 桌面上线 stream_id=0、摄像头 stream_id=1，两路各有自己的 frame_id 递增序列。改前按
+    // frame_id 单键存在飞帧、水位线全局一个，于是摄像头那一路的帧一完成就把桌面还在拼的关键帧
+    // 判成"被越过"—— 下面是那件事的反面：两路交错时谁都不许判死谁。
+
+    @Test
+    fun `摄像头那一路的帧完成不许把桌面那颗关键帧判死`() {
+        val a = VideoFrameAssembler()
+        var dropped = 0
+        a.onKeyframeDropped = { dropped++ }
+        // 桌面关键帧 frame_id=100，只到了首片。
+        assertNull(a.onPacket(mediaPacket(100, 0, 2, byteArrayOf(1), flags = MediaHeader.FLAG_KEYFRAME), 0))
+        // 摄像头一路更高序号的帧接连完成（两个编码器，序号没有可比性）。
+        assertNotNull(a.onPacket(mediaPacket(500, 0, 1, byteArrayOf(9), streamId = 1), 10))
+        assertNotNull(a.onPacket(mediaPacket(501, 0, 1, byteArrayOf(9), streamId = 1), 20))
+        assertEquals(0, a.droppedKeyframeCount)
+        assertEquals(0, dropped)
+        // 桌面那颗关键帧的尾片终于到了：它必须还能成帧。
+        val frame = a.onPacket(mediaPacket(100, 1, 2, byteArrayOf(2)), 30)
+        assertNotNull("桌面关键帧被另一路的水位线判死了", frame)
+        assertTrue(frame!!.keyframe)
+        assertEquals(0, frame.streamId)
+    }
+
+    @Test
+    fun `两路的同号帧不许互相拼接`() {
+        val a = VideoFrameAssembler()
+        // 同一时刻两路都在 frame_id=7，但分片数不同（不同的编码器、不同的帧大小）。
+        assertNull(a.onPacket(mediaPacket(7, 0, 2, byteArrayOf(0xA0.toByte())), 0))
+        assertNull(a.onPacket(mediaPacket(7, 0, 3, byteArrayOf(0xB0.toByte()), streamId = 1), 1))
+        assertEquals(0, a.droppedMismatchCount)
+        assertNull(a.onPacket(mediaPacket(7, 1, 3, byteArrayOf(0xB1.toByte()), streamId = 1), 2))
+        val camera = a.onPacket(mediaPacket(7, 2, 3, byteArrayOf(0xB2.toByte()), streamId = 1), 3)
+        assertNotNull("摄像头那一路的同号帧被桌面那一路的片数判成错片", camera)
+        assertArrayEquals(byteArrayOf(0xB0.toByte(), 0xB1.toByte(), 0xB2.toByte()), camera!!.annexB)
+        assertEquals(1, camera.streamId)
+        val desktop = a.onPacket(mediaPacket(7, 1, 2, byteArrayOf(0xA1.toByte())), 4)
+        assertNotNull(desktop)
+        assertArrayEquals(byteArrayOf(0xA0.toByte(), 0xA1.toByte()), desktop!!.annexB)
+        assertEquals(0, desktop.streamId)
+        assertEquals(0, a.droppedMismatchCount)
+    }
+
+    @Test
+    fun `对端换了编码器序号从头重来之后这一路还活得下去`() {
+        val a = VideoFrameAssembler()
+        // 旧编码器：已经完整收到过 600。
+        assertNotNull(a.onPacket(mediaPacket(600, 0, 1, byteArrayOf(1)), 0))
+        assertEquals(0, a.streamRelaunchCount)
+        // 重建之后新编码器从 0 开始：不重置水位线的话，这一路之后每一帧都会被判成"被越过"。
+        assertNull(a.onPacket(mediaPacket(0, 0, 2, byteArrayOf(2)), 10))
+        val first = a.onPacket(mediaPacket(0, 1, 2, byteArrayOf(3)), 11)
+        assertNotNull("重建后的第一帧被判成被越过", first)
+        assertNotNull(a.onPacket(mediaPacket(1, 0, 1, byteArrayOf(4)), 12))
+        assertEquals(0, a.droppedTimeoutCount)
+        assertEquals(1, a.streamRelaunchCount)
+    }
+
+    @Test
+    fun `被判越过的关键帧要报出是被谁越过、缺了哪几片`() {
+        val a = VideoFrameAssembler()
+        val seen = mutableListOf<VideoFrameAssembler.Superseded>()
+        a.onKeyframeDropped = { seen.add(it) }
+        // 关键帧 frame_id=10 共 5 片，只到了前 3 片（尾巴被吃了）。
+        repeat(3) { assertNull(a.onPacket(mediaPacket(10, it, 5, byteArrayOf(1), flags = MediaHeader.FLAG_KEYFRAME), 0)) }
+        // 同一路后一帧完整到了：水位线越过 10。
+        assertNotNull(a.onPacket(mediaPacket(11, 0, 1, byteArrayOf(2)), 100))
+        // 下一条包触发 prune。
+        a.onPacket(mediaPacket(12, 0, 2, byteArrayOf(3)), 120)
+        assertEquals(1, seen.size)
+        val info = seen.single()
+        assertEquals(0, info.streamId)
+        assertEquals(10L, info.frameId)
+        assertEquals(11L, info.byFrameId)
+        assertEquals(5, info.fragTotal)
+        assertEquals(2, info.missing)
+        assertEquals(3, info.missingFrom)
+        assertTrue("缺的是末尾连续两片，应当认成截断", info.tailLoss)
+        assertEquals(120L, info.ageMs)
+    }
+
+    @Test
+    fun `中间有洞不算截断`() {
+        val a = VideoFrameAssembler()
+        val seen = mutableListOf<VideoFrameAssembler.Superseded>()
+        a.onKeyframeDropped = { seen.add(it) }
+        // 第 2 片缺、第 4 片到了：末尾是齐的，洞在中间。
+        listOf(0, 1, 3, 4).forEach {
+            assertNull(a.onPacket(mediaPacket(20, it, 5, byteArrayOf(1), flags = MediaHeader.FLAG_KEYFRAME), 0))
+        }
+        assertNotNull(a.onPacket(mediaPacket(21, 0, 1, byteArrayOf(2)), 10))
+        a.onPacket(mediaPacket(22, 0, 2, byteArrayOf(3)), 20)
+        val info = seen.single()
+        assertEquals(1, info.missing)
+        assertEquals(2, info.missingFrom)
+        assertFalse("缺口在中间，不是尾巴", info.tailLoss)
+    }
+
 }
