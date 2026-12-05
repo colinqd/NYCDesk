@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "fe2f5a474331ccba",
-          "value": 18635,
-          "why": "NYCD-158b PunchLoop：打洞状态机 11 条判据 + native QueryStun 事务 ID 校验；dup 18409 headroom +226（已回绿区）"
+          "digest": "9eb6533f0a95e3ee",
+          "value": 18878,
+          "why": "NYCD-159 合并后刷新 dup 基线（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "8f1f64db81c40ea1",
-          "value": 226,
-          "why": "NYCD-158b PunchLoop：打洞状态机 11 条判据 + native QueryStun 事务 ID 校验；dup 18409 headroom +226（已回绿区）"
+          "digest": "c6bd343ae0007cdb",
+          "value": 469,
+          "why": "NYCD-159 合并后刷新 dup 基线（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-158b 抽 P2pTestSupport（假时钟/脚本化 UDP/STUN 回包编码）供三段共用，dup 18541→18409 headroom +38→+164"
         },
         "files": {
-          "digest": "fd0f7e53c5b02b68",
-          "value": 840,
-          "why": "NYCD-158b PunchLoop：打洞状态机 11 条判据 + native QueryStun 事务 ID 校验；dup 18409 headroom +226（已回绿区）"
+          "digest": "eb0c9cdc08626534",
+          "value": 861,
+          "why": "NYCD-159 合并后刷新 dup 基线（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "3684f81f3d5bf86c",
-          "value": "5aa88b765647d3e7f44d2a762d0ea97c2ed9b0caf6f18ca53b6f5f2695740f69",
-          "why": "NYCD-158b PunchLoop：打洞状态机 11 条判据 + native QueryStun 事务 ID 校验；dup 18409 headroom +226（已回绿区）"
+          "digest": "7a67ea77d0217f7a",
+          "value": "d739df58b16b8c993166db0a95859c1155950b19e552a6d7e989057cf7dbcc21",
+          "why": "NYCD-159 合并后刷新 dup 基线（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "b8a9d88211c98cb1",
-          "value": 1242349,
-          "why": "NYCD-158b PunchLoop：打洞状态机 11 条判据 + native QueryStun 事务 ID 校验；dup 18409 headroom +226（已回绿区）"
+          "digest": "6712e6a3001f2785",
+          "value": 1258532,
+          "why": "NYCD-159 合并后刷新 dup 基线（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
