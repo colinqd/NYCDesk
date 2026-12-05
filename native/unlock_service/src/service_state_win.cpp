@@ -71,8 +71,12 @@ bool QueryWith(SC_HANDLE service, ServiceStatusInfo* out) {
     std::unique_ptr<std::uint8_t[]> config(new std::uint8_t[config_bytes]);
     if (::QueryServiceConfigW(service, reinterpret_cast<LPQUERY_SERVICE_CONFIGW>(config.get()),
                               config_bytes, &config_bytes)) {
-      out->auto_start =
-          reinterpret_cast<LPQUERY_SERVICE_CONFIGW>(config.get())->dwStartType == SERVICE_AUTO_START;
+      const LPQUERY_SERVICE_CONFIGW queried =
+          reinterpret_cast<LPQUERY_SERVICE_CONFIGW>(config.get());
+      out->auto_start = queried->dwStartType == SERVICE_AUTO_START;
+      if (queried->lpBinaryPathName != nullptr) {
+        out->binary_path = Narrow(queried->lpBinaryPathName);
+      }
     }
   }
   switch (out->state) {

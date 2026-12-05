@@ -296,6 +296,38 @@ char SeparatorFor(const std::string& path) {
   return back == std::string::npos || (slash != std::string::npos && slash > back) ? '/' : '\\';
 }
 
+bool IsSeparator(char c) { return c == '\\' || c == '/'; }
+
+// 绝对路径的根前缀长度（含目录分隔符）：`C:\`、`\\server\share\`。0 = 不是绝对路径。
+// 只认这两种：`\a\b`（缺盘符，会被当前盘解释）与 `\\?\`（扩展前缀）都不在安装路径上出现，
+// 认不出来就如实拒绝，而不是替调用方猜一个盘。
+std::size_t AbsoluteRootLength(const std::string& path) {
+  if (path.size() >= 2 && IsSeparator(path[0]) && IsSeparator(path[1])) {
+    std::size_t index = 2;
+    int parts = 0;
+    while (parts < 2 && index < path.size()) {
+      const std::size_t start = index;
+      while (index < path.size() && !IsSeparator(path[index])) {
+        ++index;
+      }
+      if (index == start) {
+        return 0;
+      }
+      ++parts;
+      if (index < path.size()) {
+        ++index;
+      }
+    }
+    return parts == 2 ? index : 0;
+  }
+  const bool drive = path.size() >= 3 &&
+                     ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+                     path[1] == ':' && IsSeparator(path[2]);
+  return drive ? 3 : 0;
+}
+
+char LowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+
 }  // namespace
 
 std::string DirectoryOf(const std::string& path) {
@@ -319,17 +351,100 @@ InstallLayout BuildInstallLayout(const std::string& program_files_dir) {
   return layout;
 }
 
+const char* InstallActionName(InstallAction action) noexcept {
+  switch (action) {
+    case InstallAction::Fresh:
+      return "Fresh";
+    case InstallAction::Migrate:
+      return "Migrate";
+    case InstallAction::Repair:
+      return "Repair";
+  }
+  return "Unknown";
+}
+
+bool SamePath(const std::string& left, const std::string& right) {
+  if (left.empty() || right.empty()) {
+    return false;
+  }
+  // sc 把 binPath 原样存进注册表：带引号、正斜杠、盘符大小写都可能与本地拼出来的不同。
+  std::string a = left;
+  std::string b = right;
+  for (std::string* text : {&a, &b}) {
+    while (!text->empty() && (text->front() == ' ' || text->front() == '"')) {
+      text->erase(text->begin());
+    }
+    while (!text->empty() && (text->back() == ' ' || text->back() == '"')) {
+      text->pop_back();
+    }
+    for (char& c : *text) {
+      c = IsSeparator(c) ? '\\' : LowerAscii(c);
+    }
+  }
+  return a == b;
+}
+
+std::vector<std::string> DirectoryLevels(const std::string& directory) {
+  std::vector<std::string> levels;
+  const std::size_t root = AbsoluteRootLength(directory);
+  if (root == 0) {
+    return levels;
+  }
+  std::string current = directory.substr(0, root);
+  if (current.empty() || !IsSeparator(current.back())) {
+    current += '\\';
+  }
+  std::size_t index = root;
+  while (index < directory.size()) {
+    const std::size_t start = index;
+    while (index < directory.size() && !IsSeparator(directory[index])) {
+      ++index;
+    }
+    const std::string segment = directory.substr(start, index - start);
+    while (index < directory.size() && IsSeparator(directory[index])) {
+      ++index;
+    }
+    if (segment.empty()) {
+      continue;
+    }
+    current += segment;
+    levels.push_back(current);
+    current += '\\';
+  }
+  return levels;
+}
+
 FullInstallPlan BuildFullInstallPlan(const std::string& installer_exe_path,
-                                     const std::string& program_files_dir, bool already_installed) {
+                                     const std::string& program_files_dir, bool already_installed,
+                                     const std::string& registered_bin_path) {
   FullInstallPlan plan;
   plan.layout = BuildInstallLayout(program_files_dir);
+  plan.registered_bin_path = already_installed ? registered_bin_path : std::string();
+  plan.final_bin_path = plan.layout.service_exe;
+  if (!already_installed) {
+    plan.action = InstallAction::Fresh;
+  } else if (!registered_bin_path.empty() && !SamePath(registered_bin_path, plan.final_bin_path)) {
+    // 服务登记在别处（旧构建目录、旧安装路径、另一份拷贝）：这一次是**迁移**。
+    // 当成「已是该版本」跳过，机器上就会一直跑着旧位置那份，而新装的文件永远不被 SCM 使用。
+    plan.action = InstallAction::Migrate;
+  } else {
+    plan.action = InstallAction::Repair;
+  }
   // 两个 exe 都从**安装器所在目录**复制到安装目录：服务与 ctl 必须同版本，
   // 只复制一个会让「状态查询」在装好之后找不到程序。
+  // 源与目标同一个文件时（在安装目录里重跑 install）不复制：把正在运行的映像复制到自己
+  // 身上必然失败（共享冲突），而这一趟本来就没有文件要更新。
   const std::string source_dir = DirectoryOf(installer_exe_path);
   if (!source_dir.empty()) {
-    plan.copies.push_back({installer_exe_path, plan.layout.service_exe});
-    plan.copies.push_back({source_dir + SeparatorFor(source_dir) + "nycdesk_unlock_ctl.exe",
-                           plan.layout.ctl_exe});
+    const InstallFiles service_copy{installer_exe_path, plan.layout.service_exe};
+    const InstallFiles ctl_copy{source_dir + SeparatorFor(source_dir) + "nycdesk_unlock_ctl.exe",
+                                plan.layout.ctl_exe};
+    if (!SamePath(service_copy.source, service_copy.target)) {
+      plan.copies.push_back(service_copy);
+    }
+    if (!SamePath(ctl_copy.source, ctl_copy.target)) {
+      plan.copies.push_back(ctl_copy);
+    }
   }
   // binPath 永远是安装目录里的那份：安装器自己被放在构建目录/下载目录/共享目录里，
   // 那些位置别人可写。

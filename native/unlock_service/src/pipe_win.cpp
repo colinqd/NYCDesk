@@ -113,35 +113,6 @@ bool FrameLengthFromHeader(const std::vector<std::uint8_t>& buffer, std::size_t*
 
 }  // namespace
 
-std::string Narrow(const std::wstring& wide) {
-  if (wide.empty()) {
-    return std::string();
-  }
-  const int size = ::WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()),
-                                         nullptr, 0, nullptr, nullptr);
-  if (size <= 0) {
-    return std::string();
-  }
-  std::string out(static_cast<std::size_t>(size), '\0');
-  ::WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), out.data(), size,
-                        nullptr, nullptr);
-  return out;
-}
-
-std::wstring Widen(const std::string& utf8) {
-  if (utf8.empty()) {
-    return std::wstring();
-  }
-  const int size = ::MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()),
-                                         nullptr, 0);
-  if (size <= 0) {
-    return std::wstring();
-  }
-  std::wstring out(static_cast<std::size_t>(size), L'\0');
-  ::MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), out.data(), size);
-  return out;
-}
-
 int CurrentProcessSession() {
   DWORD session = 0;
   if (!::ProcessIdToSessionId(::GetCurrentProcessId(), &session)) {

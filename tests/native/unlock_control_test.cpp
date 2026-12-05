@@ -11,6 +11,18 @@
 #include "mini_test.hpp"
 #include "nycdesk/unlock/control.hpp"
 
+#if defined(_WIN32)
+#include <process.h>
+
+#include <cstdint>
+#include <filesystem>
+
+// 安装落地的用例要真的在磁盘上建目录、要按 win32 码分类：这两个头只在 Windows 上有意义
+// （install_win.cpp 本身也只在 Windows 上编）。
+#include "fs_test_support.hpp"
+#include "nycdesk/unlock/platform.hpp"
+#endif
+
 namespace {
 
 using namespace nycdesk::unlock;
@@ -223,7 +235,9 @@ TEST(unlock_control_install_stages_under_program_files) {
   const std::string program_files = std::string("C:") + '\\' + "Program Files";
   const std::string build_dir = std::string("D:") + '\\' + "build";
   const std::string installer = build_dir + '\\' + "nycdesk_unlock_service.exe";
-  const FullInstallPlan plan = BuildFullInstallPlan(installer, program_files, false);
+  const FullInstallPlan plan =
+      BuildFullInstallPlan(installer, program_files, false, std::string());
+  CHECK_EQ(static_cast<int>(plan.action), static_cast<int>(InstallAction::Fresh));
 
   // 落点固定：<ProgramFiles>\NYCDesk\unlock
   const std::string expected_dir =
@@ -257,7 +271,8 @@ TEST(unlock_control_install_stages_under_program_files) {
 TEST(unlock_control_reinstall_keeps_staged_path) {
   const std::string program_files = std::string("C:") + '\\' + "Program Files";
   const std::string installer = std::string("E:") + '\\' + "tmp" + '\\' + "nycdesk_unlock_service.exe";
-  const FullInstallPlan plan = BuildFullInstallPlan(installer, program_files, true);
+  const FullInstallPlan plan =
+      BuildFullInstallPlan(installer, program_files, true, std::string());
   CHECK_EQ(plan.copies.size(), static_cast<std::size_t>(2));
   bool has_config = false;
   bool registered_staged = false;
@@ -273,9 +288,256 @@ TEST(unlock_control_reinstall_keeps_staged_path) {
   CHECK(registered_staged);
 }
 
+// 迁移：服务在 SCM 里，但登记的是**别处**那份（旧构建目录 / 旧安装路径）。
+// 现场（NYCD-155 之前）是「服务已在就算装好」，于是机器上一直跑着旧位置那份。
+// 这里不真跑 sc，只断言计划里确实有一条 `sc config <名> binPath= <安装目录>`。
+TEST(unlock_control_install_migrates_foreign_registration) {
+  const std::string program_files = std::string("C:") + '\\' + "Program Files";
+  const std::string installer = std::string("D:") + '\\' + "build" + '\\' + "unlock_service" +
+                                '\\' + "nycdesk_unlock_service.exe";
+  const std::string stale_exe =
+      std::string("D:") + '\\' + "old" + '\\' + "nycdesk_unlock_service.exe";
+
+  const FullInstallPlan plan = BuildFullInstallPlan(installer, program_files, true, stale_exe);
+  CHECK_EQ(static_cast<int>(plan.action), static_cast<int>(InstallAction::Migrate));
+  CHECK_EQ(plan.registered_bin_path, stale_exe);
+  CHECK_EQ(plan.final_bin_path, plan.layout.service_exe);
+
+  // 迁移 = 先复制（源是安装器自己所在目录那份），再改登记。
+  CHECK_EQ(plan.copies.size(), static_cast<std::size_t>(2));
+  if (plan.copies.size() == 2) {
+    CHECK_EQ(plan.copies[0].source, installer);
+    CHECK_EQ(plan.copies[0].target, plan.layout.service_exe);
+  }
+
+  bool config_bin_path = false;
+  bool has_create = false;
+  for (const std::vector<std::string>& step : plan.sc) {
+    if (step.size() == 4 && step[0] == "config" && step[1] == kServiceName &&
+        step[2] == "binPath=" && step[3] == plan.layout.service_exe) {
+      config_bin_path = true;
+    }
+    if (!step.empty() && step[0] == "create") {
+      has_create = true;
+    }
+  }
+  CHECK(config_bin_path);
+  // 服务已经在了：再 create 只会撞「已存在」。
+  CHECK(!has_create);
+
+  // 登记的**就是**目标路径时是 Repair —— 两种动作类别必须分得开，
+  // 否则「迁移」与「已是该版本所以什么都没做」在日志里长得一样。
+  const FullInstallPlan same =
+      BuildFullInstallPlan(installer, program_files, true, plan.layout.service_exe);
+  CHECK_EQ(static_cast<int>(same.action), static_cast<int>(InstallAction::Repair));
+  CHECK_EQ(static_cast<int>(plan.action), static_cast<int>(InstallAction::Migrate));
+}
+
+// 在安装目录里重跑 install（源与目标同一个文件）：没有文件要复制，但登记仍要写回去。
+// 把正在运行的映像复制到它自己身上必然失败（共享冲突），旧实现会让这一步整体失败。
+TEST(unlock_control_install_from_install_dir_copies_nothing) {
+  const std::string program_files = std::string("C:") + '\\' + "Program Files";
+  const std::string installed = program_files + '\\' + "NYCDesk" + '\\' + "unlock" + '\\' +
+                                "nycdesk_unlock_service.exe";
+  const FullInstallPlan plan = BuildFullInstallPlan(installed, program_files, true, installed);
+  CHECK_EQ(static_cast<int>(plan.action), static_cast<int>(InstallAction::Repair));
+  CHECK(plan.copies.empty());
+
+  bool config_bin_path = false;
+  for (const std::vector<std::string>& step : plan.sc) {
+    if (step.size() == 4 && step[0] == "config" && step[2] == "binPath=" &&
+        step[3] == plan.layout.service_exe) {
+      config_bin_path = true;
+    }
+  }
+  CHECK(config_bin_path);
+}
+
+// sc 存下来的 binPath 带引号、正斜杠、盘符大小写都可能与本地拼出来的不同。
+TEST(unlock_control_same_path_ignores_sc_spelling) {
+  const std::string canonical = std::string("C:") + '\\' + "Program Files" + '\\' + "NYCDesk" +
+                                '\\' + "unlock" + '\\' + "nycdesk_unlock_service.exe";
+  CHECK(SamePath(canonical, canonical));
+  CHECK(SamePath(canonical, std::string(1, '"') + "c:/program files/nycdesk/unlock/" +
+                                 "nycdesk_unlock_service.exe" + std::string(1, '"')));
+  CHECK(!SamePath(canonical,
+                  std::string("C:") + '\\' + "old" + '\\' + "nycdesk_unlock_service.exe"));
+  // 空串 = 「不知道」：不许把「查不到登记路径」当成「就是它」。
+  CHECK(!SamePath(canonical, std::string()));
+  CHECK(!SamePath(std::string(), std::string()));
+}
+
+// 逐级建目录的链：根不在链里，每一级父目录都在，尾部/重复分隔符不产生"空的一级"。
+TEST(unlock_control_directory_levels_walks_each_missing_parent) {
+  const std::string program_files = std::string("C:") + '\\' + "Program Files";
+  const std::string target = program_files + '\\' + "NYCDesk" + '\\' + "unlock";
+  const std::vector<std::string> levels = DirectoryLevels(target);
+  CHECK_EQ(levels.size(), static_cast<std::size_t>(3));
+  if (levels.size() == 3) {
+    CHECK_EQ(levels[0], program_files);
+    CHECK_EQ(levels[1], program_files + '\\' + "NYCDesk");
+    CHECK_EQ(levels[2], target);
+  }
+  // 尾部与重复分隔符：C:\\a\\b\\ 只有两级。
+  CHECK_EQ(DirectoryLevels(std::string("C:") + "\\\\a\\\\b\\\\").size(),
+           static_cast<std::size_t>(2));
+  // UNC：根是 \\server\share\，共享名不是要创建的一级。
+  CHECK_EQ(DirectoryLevels(std::string("\\\\server\\share\\a\\b")).size(),
+           static_cast<std::size_t>(2));
+  // 相对路径、「缺盘符」的 \a\b、盘符本身：都不猜，返回空。
+  CHECK(DirectoryLevels(std::string("a") + '\\' + "b").empty());
+  CHECK(DirectoryLevels(std::string(1, '\\') + "a").empty());
+  CHECK(DirectoryLevels(std::string("C:") + '\\').empty());
+}
+
 TEST(unlock_control_layout_rejects_relative_installer) {
   // 相对路径不带目录：DirectoryOf 回空串，安装器必须据此拒绝，而不是悄悄用当前目录。
   CHECK_EQ(DirectoryOf("nycdesk_unlock_service.exe"), std::string());
   CHECK_EQ(DirectoryOf(std::string("C:") + '\\' + "a" + '\\' + "b.exe"),
            std::string("C:") + '\\' + "a");
 }
+
+#if defined(_WIN32)
+// —— 安装目录的创建（NYCD-155）——
+//
+// 现场：本机没有 C:\Program Files\NYCDesk。旧实现只调一次 CreateDirectoryW 就收工，
+// 父目录缺失时拿到 ERROR_PATH_NOT_FOUND(3)，文案却把它说成「需要管理员」——用户在管理员
+// 会话里重跑，得到一模一样的失败。这里把「祖父目录全缺也能建」「点名失败的那一级」
+// 「失败类别」三件事钉在真磁盘上：只调纯函数，一次都不碰 SCM，也不需要提权。
+
+namespace {
+
+// %TEMP%\<唯一名>。基目录用真实临时目录（生产里对应 %ProgramFiles%），因为要验的正是
+// 「带盘符的绝对路径上祖父目录全缺」。名字带进程号与序号：同机并发跑两份单测不会互相覆盖，
+// 析构时整棵树删掉（测试不许在用户机器上留持久状态）。
+class TempChainRoot {
+ public:
+  TempChainRoot() {
+    std::error_code error;
+    std::filesystem::path base = std::filesystem::temp_directory_path(error);
+    if (error || base.empty()) {
+      error.clear();
+      base = std::filesystem::current_path(error);
+    }
+    if (error) {
+      return;
+    }
+    const std::filesystem::path candidate =
+        base / ("nycd155-" + std::to_string(::_getpid()) + "-" + std::to_string(++Counter()));
+    std::filesystem::remove_all(candidate, error);
+    error.clear();
+    std::filesystem::create_directories(candidate, error);
+    if (error) {
+      return;
+    }
+    path_ = candidate.u8string();
+  }
+  ~TempChainRoot() {
+    std::error_code error;
+    std::filesystem::remove_all(std::filesystem::u8path(path_), error);
+  }
+  TempChainRoot(const TempChainRoot&) = delete;
+  TempChainRoot& operator=(const TempChainRoot&) = delete;
+
+  // 空 = 连临时根都建不出来。用例据此报失败，不跳过。
+  const std::string& path() const { return path_; }
+
+ private:
+  static int& Counter() {
+    static int value = 0;
+    return value;
+  }
+
+  std::string path_;
+};
+
+bool IsDirectory(const std::string& path) {
+  std::error_code error;
+  return std::filesystem::is_directory(std::filesystem::u8path(path), error);
+}
+
+}  // namespace
+
+TEST(unlock_control_install_dir_creates_missing_grandparents) {
+  TempChainRoot root;
+  CHECK(!root.path().empty());
+  if (root.path().empty()) {
+    return;
+  }
+  const std::string target = root.path() + "\\a\\b\\unlock";
+  // 前提先立住：a、b、unlock 三级都不存在。少了这两句，用例在「目录本来就都在」的机器上
+  // 也会绿，而它要证的恰恰是「祖父目录缺失时也能建出来」。
+  CHECK(!IsDirectory(root.path() + "\\a"));
+  CHECK(!IsDirectory(target));
+
+  std::string detail;
+  const nycdesk::Status status = CreateDirectoryChain(target, &detail);
+  CHECK_EQ(static_cast<int>(status), static_cast<int>(nycdesk::Status::Ok));
+  CHECK(detail.empty());
+  CHECK(IsDirectory(root.path() + "\\a"));
+  CHECK(IsDirectory(root.path() + "\\a\\b"));
+  CHECK(IsDirectory(target));
+
+  // 重跑（升级/重装走的就是这条）必须同样成功：目录已存在不是失败。
+  std::string again_detail;
+  CHECK_EQ(static_cast<int>(CreateDirectoryChain(target, &again_detail)),
+           static_cast<int>(nycdesk::Status::Ok));
+  CHECK(IsDirectory(target));
+}
+
+TEST(unlock_control_install_dir_names_the_level_it_failed_on) {
+  TempChainRoot root;
+  CHECK(!root.path().empty());
+  if (root.path().empty()) {
+    return;
+  }
+  // 第 2 级用非法字符（`|` 在 NTFS 上不是合法字符）：报错必须点名是哪一级、带 win32 码。
+  const std::string second_level = root.path() + "\\a\\bad|name";
+  std::string detail;
+  const nycdesk::Status status = CreateDirectoryChain(second_level + "\\unlock", &detail);
+  CHECK_EQ(static_cast<int>(status), static_cast<int>(nycdesk::Status::InvalidArgument));
+  CHECK(detail.find(second_level) != std::string::npos);
+  CHECK(detail.find("win32=123") != std::string::npos);
+  // 路径错不许说成「需要管理员」——那正是 NYCD-155 的症状。
+  CHECK(std::string(InstallErrorHint(status)).find("管理员") == std::string::npos);
+}
+
+TEST(unlock_control_install_dir_reports_file_in_the_way) {
+  TempChainRoot root;
+  CHECK(!root.path().empty());
+  if (root.path().empty()) {
+    return;
+  }
+  const std::string occupied = root.path() + "\\occupied";
+  CHECK(nycdesk::test::WriteRawFile(std::filesystem::u8path(occupied), "x"));
+  std::string detail;
+  const nycdesk::Status status = CreateDirectoryChain(occupied + "\\a\\unlock", &detail);
+  CHECK_EQ(static_cast<int>(status), static_cast<int>(nycdesk::Status::InvalidArgument));
+  CHECK(detail.find(occupied) != std::string::npos);
+  CHECK(std::string(InstallErrorHint(status)).find("管理员") == std::string::npos);
+}
+
+// 失败类别：只有 ERROR_ACCESS_DENIED 才是「提权能解决」的；路径/只读/占用/磁盘错各自
+// 是不同的处置。这里是纯查表用例——真造一个 ACCESS_DENIED 需要管理员，本机不能假设。
+TEST(unlock_control_install_error_classes_are_distinct) {
+  const auto status_of = [](std::uint32_t code) {
+    return static_cast<int>(ClassifyInstallError(code));
+  };
+  CHECK_EQ(status_of(ERROR_ACCESS_DENIED), static_cast<int>(nycdesk::Status::AccessDenied));
+  CHECK_EQ(status_of(ERROR_PRIVILEGE_NOT_HELD), static_cast<int>(nycdesk::Status::AccessDenied));
+  CHECK_EQ(status_of(ERROR_PATH_NOT_FOUND), static_cast<int>(nycdesk::Status::InvalidArgument));
+  CHECK_EQ(status_of(ERROR_INVALID_NAME), static_cast<int>(nycdesk::Status::InvalidArgument));
+  CHECK_EQ(status_of(ERROR_ALREADY_EXISTS), static_cast<int>(nycdesk::Status::InvalidArgument));
+  CHECK_EQ(status_of(ERROR_WRITE_PROTECT), static_cast<int>(nycdesk::Status::NotSupported));
+  CHECK_EQ(status_of(ERROR_SHARING_VIOLATION), static_cast<int>(nycdesk::Status::Busy));
+  CHECK_EQ(status_of(ERROR_DISK_FULL), static_cast<int>(nycdesk::Status::IoError));
+  // 文案方向：权限类必须提管理员，其余四类必须不提（提权重跑不会有变化）。
+  CHECK(std::string(InstallErrorHint(nycdesk::Status::AccessDenied)).find("管理员") !=
+        std::string::npos);
+  for (const nycdesk::Status kind :
+       {nycdesk::Status::InvalidArgument, nycdesk::Status::NotSupported, nycdesk::Status::Busy,
+        nycdesk::Status::IoError}) {
+    CHECK(std::string(InstallErrorHint(kind)).find("管理员") == std::string::npos);
+  }
+}
+#endif  // _WIN32
