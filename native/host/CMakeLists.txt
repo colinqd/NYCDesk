@@ -73,7 +73,11 @@ target_link_libraries(nycdesk_linux_runtime INTERFACE
   nycdesk_linux_capture nycdesk_linux_transport nycdesk_common
 )
 
-add_executable(nycdesk_host ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp)
+add_executable(nycdesk_host
+  ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp
+  # NYCD-146：端口映射（PCP / NAT-PMP / UPnP-IGD）。与 Windows 侧同一份源码。
+  ${CMAKE_CURRENT_SOURCE_DIR}/port_map.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/port_map_net.cpp)
 add_executable(nycdesk_client ${CMAKE_CURRENT_SOURCE_DIR}/../client/main.cpp)
 
 foreach(shell nycdesk_host nycdesk_client)

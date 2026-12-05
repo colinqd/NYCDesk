@@ -39,6 +39,9 @@ add_library(nycdesk_common STATIC
   # 中继授权 → 接入参数的唯一转换点（host/client 两个薄壳共用）
   src/session/relay_grant.cpp
   src/session/client_runner.cpp
+  # 多候选竞速（NYCD-146）：lookup 给了多条候选时并行拨，先连上的赢。
+  # 纯策略 + 可注入拨号器，判据（同网段优先、300ms 错开、单条预算、失败文案）可单测。
+  src/net/candidate_race.cpp
   # 信令注册的存活监护（P0，2026-12-02）：心跳失败 → 退避重连 + 重新注册。
   # 纯策略（不含 IO、不睡眠），所以进 common 才能被 MinGW 单测用假时钟钉住。
   # 真正建连的 signaling_client.cpp 依赖平台 DialTls，仍只进平台工程。
@@ -127,7 +130,9 @@ target_include_directories(nycdesk_common PUBLIC
 # random.cpp 走 BCryptGenRandom（D-018）；secure_file.cpp 的 DACL 走 advapi32（P1-4）。
 # 两个系统库都由静态库消费者继承。
 if(WIN32)
-  target_link_libraries(nycdesk_common PUBLIC bcrypt advapi32)
+  # iphlpapi：本机网卡枚举（net_local.hpp 的实现，GetAdaptersAddresses）与宿主探默认网关。
+  # 两件事都是 OS 调用，没有平台中立的替代实现。
+  target_link_libraries(nycdesk_common PUBLIC bcrypt advapi32 iphlpapi)
 endif()
 
 target_compile_options(nycdesk_common PRIVATE -Wall -Wextra -Wpedantic)
