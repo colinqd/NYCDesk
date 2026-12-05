@@ -24,15 +24,16 @@ class KeyframeResyncTest {
     }
 
     @Test
-    fun `等 IDR 时第一次就要，之后每满一秒再要`() {
+    fun `等 IDR 时第一次立刻要，之后的间隔只增不减`() {
         val resync = KeyframeResync()
         assertTrue("新解码器等不起 3s 的 GOP，第一次必须立刻要", resync.whileWaitingForIdr(0))
         assertFalse(resync.whileWaitingForIdr(400))
         assertFalse(resync.whileWaitingForIdr(999))
         assertTrue(resync.whileWaitingForIdr(1_000))
+        // 第二次之后间隔翻倍（2s），所以 2_000 这个"一秒一次"的老节奏不再成立 —— 见退避用例。
         assertFalse(resync.whileWaitingForIdr(1_500))
-        assertTrue(resync.whileWaitingForIdr(2_000))
-        assertEquals(3, resync.requestCount)
+        assertFalse(resync.whileWaitingForIdr(2_000))
+        assertEquals(2, resync.requestCount)
     }
 
     @Test
@@ -48,10 +49,41 @@ class KeyframeResyncTest {
     @Test
     fun `窗口可以按调用方给的间隔调`() {
         // 间隔放大到 2s：证明限频不是写死 1s，而是真的按参数走。
-        val resync = KeyframeResync(minIntervalMs = 2_000L, gopWaitMs = 2_000L)
+        val resync = KeyframeResync(minIntervalMs = 2_000L, backoffBaseMs = 2_000L)
         assertTrue(resync.onKeyframeDropped(0))
         assertFalse(resync.onKeyframeDropped(1_999))
         assertTrue(resync.onKeyframeDropped(2_000))
+    }
+
+    /**
+     * 等 IDR 的重问必须**退避**（2026-12-05 现场：84 秒里发了 59 次 `reason=dropped`，
+     * 宿主每次回一颗 40–131 KB 的 IDR，等于往已经拥塞的链路里继续加压）。
+     *
+     * 判据：第一次立刻要，之后 1s、2s、4s、8s、封顶 10s；84 秒黑屏不超过 12 次（现场 59 次）。
+     */
+    @Test
+    fun `等 IDR 的重复请求按指数退避，不再每秒一次`() {
+        val resync = KeyframeResync()
+        assertTrue(resync.whileWaitingForIdr(0))
+        assertFalse("1s 之内不再问", resync.whileWaitingForIdr(999))
+        assertTrue(resync.whileWaitingForIdr(1_000))
+        assertFalse("下一次间隔 2s", resync.whileWaitingForIdr(2_900))
+        assertTrue(resync.whileWaitingForIdr(3_000))
+        assertFalse("下一次间隔 4s", resync.whileWaitingForIdr(6_900))
+        assertTrue(resync.whileWaitingForIdr(7_000))
+        assertFalse("下一次间隔 8s", resync.whileWaitingForIdr(14_900))
+        assertTrue(resync.whileWaitingForIdr(15_000))
+        assertFalse("之后封顶 10s", resync.whileWaitingForIdr(24_900))
+        assertTrue(resync.whileWaitingForIdr(25_000))
+
+        // 84 秒黑屏：从 0 到 84s 每 100ms 问一次，请求数必须是个位数（现场是 59 次）。
+        val black = KeyframeResync()
+        var t = 0L
+        while (t <= 84_000) {
+            black.whileWaitingForIdr(t)
+            t += 100
+        }
+        assertTrue("84 秒黑屏请求 ${black.requestCount} 次，退避没生效", black.requestCount <= 12)
     }
 
     @Test

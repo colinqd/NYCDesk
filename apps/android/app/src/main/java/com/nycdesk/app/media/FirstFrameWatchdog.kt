@@ -15,15 +15,20 @@ package com.nycdesk.app.media
  * 多久"；而"等了 1 秒还没有画面"是宿主/会话层才有的时钟。两个判据各自单薄，合起来才覆盖
  * 「没帧」「有帧但没 IDR」「有 IDR 但解不出来」三种形态。
  *
- * [firstIntervalMs] 与 [repeatIntervalMs] 都给 1 秒：一颗 IDR 的往返通常是几百毫秒，
- * 重问得比它更勤只会让上行与编码器预算互相抵消（宿主的闸门也在 1 秒量级上合并）。
+ * 重问**必须退避**（2026-12-05 第二次现场）：中继 RTT 869 ms，一颗 IDR 40–131 KB 自己就要
+ * 60–175 ms；固定每秒重问一次，等于每秒往一条已经拥塞的链路里再塞一颗大 IDR，画面只会更晚。
+ * 现场 84 秒发了 59 次请求。节拍改成 1s → 2s → 4s → 8s → 封顶 10s：一条健康链路在 10 秒内
+ * 一定给得出下一颗 GOP，比 10 秒还慢的链路也不是多要几颗就能救的。
  */
 class FirstFrameWatchdog(
     private val firstIntervalMs: Long = DEFAULT_FIRST_INTERVAL_MS,
-    private val repeatIntervalMs: Long = DEFAULT_REPEAT_INTERVAL_MS,
+    private val backoffCapMs: Long = DEFAULT_BACKOFF_CAP_MS,
 ) {
     private var nextDueMs = NO_TIME
     private var armedAtMs = NO_TIME
+
+    /** 下一次重问的退避档：1s → 2s → 4s → 8s → [backoffCapMs]。 */
+    private var backoff = 0
 
     /** 已经发过几次（只进日志：这是修复动作，不该变成用户的读数）。 */
     var requests: Int = 0
@@ -40,6 +45,7 @@ class FirstFrameWatchdog(
      */
     fun onDecoderStarted(nowMs: Long) {
         requests = 0
+        backoff = 0
         nextDueMs = nowMs + firstIntervalMs
         armedAtMs = nowMs
     }
@@ -65,7 +71,8 @@ class FirstFrameWatchdog(
         // 是 1 秒级，回退不会把它推到"永远"（[KeyframeResync] 那些长窗口才需要把回退当过期处理）。
         if (nowMs < due) return false
         requests++
-        nextDueMs = nowMs + repeatIntervalMs
+        backoff = (backoff + 1).coerceAtMost(MAX_BACKOFF_SHIFT)
+        nextDueMs = nowMs + minOf(firstIntervalMs shl backoff, backoffCapMs)
         return true
     }
 
@@ -76,7 +83,9 @@ class FirstFrameWatchdog(
         /** 首帧等待 1 秒：局域网一颗 IDR 往返是百毫秒量级，1 秒还没出画面就是真的缺。 */
         const val DEFAULT_FIRST_INTERVAL_MS: Long = 1_000L
 
-        /** 重问 1 秒一次：与宿主闸门的合并窗口同量级。 */
-        const val DEFAULT_REPEAT_INTERVAL_MS: Long = 1_000L
+        /** 重问的退避上限 10 秒：与 [com.nycdesk.app.media.KeyframeResync] 同一上限。 */
+        const val DEFAULT_BACKOFF_CAP_MS: Long = 10_000L
+
+        private const val MAX_BACKOFF_SHIFT = 8
     }
 }
