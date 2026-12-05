@@ -136,7 +136,10 @@ import com.nycdesk.app.view.VideoGeometry
 import com.nycdesk.app.view.SessionDock
 import com.nycdesk.app.view.SessionDockLayout
 import com.nycdesk.app.view.UiPalette
+import com.nycdesk.app.view.CropPolicy
 import com.nycdesk.app.view.LinkRate
+import com.nycdesk.app.view.ViewportMode
+import com.nycdesk.app.view.ViewportReport
 import com.nycdesk.app.view.SessionInfoState
 import com.nycdesk.app.view.SessionInfoText
 import com.nycdesk.app.view.ViewportReportGate
@@ -407,6 +410,13 @@ class MainActivity : Activity() {
     //   release → frame   与新几何配对的**首帧上屏**（用户看到的「变清晰/换区」）
     //   local_frames      拖动/捏合期间本地画面重排了几次（L1 是否在跟手）
     private var gestureReleaseMs = -1L
+
+    /** 上一次用户动画面（捏合/平移/双击）的时刻：静止判据的唯一来源（见 [CropPolicy]）。 */
+    private var lastInteractionMs = 0L
+
+    /** 当前上报模式与上一次的理由：只在模式变化时打一行，现场据此对时间轴。 */
+    private var viewportMode = ViewportMode.Full
+    private var viewportModeReason = "init"
     private var gestureReportMs = -1L
     private var gestureAckMs = -1L
     private var gestureFirstFrameMs = -1L
@@ -433,6 +443,8 @@ class MainActivity : Activity() {
 
     /** 手势期间第一次本地几何变化：开测（幂等）。 */
     private fun noteLocalTransform(role: String) {
+        // 一动手就不要裁剪（见 [CropPolicy]）：裁剪态下平移要等一个往返才有新像素。
+        onViewportInteraction()
         if (gestureActive) return
         gestureActive = true
         gestureRole = role
@@ -443,6 +455,8 @@ class MainActivity : Activity() {
 
     /** 松手：记下 0 点，等上报 / ack / 首帧各自补齐后再打一行。 */
     private fun finishGesture() {
+        // 静止从松手那一刻起算：手指还按着就谈不上"用户不会再动"。
+        lastInteractionMs = SystemClock.uptimeMillis()
         if (!gestureActive) return
         gestureActive = false
         gestureUiFrames = gestureProbeFrames
@@ -5036,13 +5050,65 @@ class MainActivity : Activity() {
      */
     private fun requestViewportReport() {
         if (session == null) return
-        val report = viewport.report(stage.width.toDouble(), stage.height.toDouble()) ?: return
+        val report = currentViewportReport() ?: return
         if (!viewportReportGate.accept(report)) {
             // 几何没变（轻点一下也会走到这里）：没有要等的东西，别把这一条取证窗口留着。
             resetSmoothnessWindow()
             return
         }
         scheduleViewportReport()
+    }
+
+    /**
+     * 当前该报的那一份（含上报模式）。**两个调用点（去重与真发）必须走同一个函数**：
+     * 分开算的话，去重比的是"整帧的报告"、真发的是"裁剪的报告"，于是模式一变就被去重掉 ——
+     * 画面会永远停在裁剪档上（或反之，每条布局 pass 都重发一次）。
+     */
+    private fun currentViewportReport(): ViewportReport? {
+        if (session == null) return null
+        val now = SystemClock.uptimeMillis()
+        val decision = CropPolicy.decide(idleSinceInteractionMs(now), session?.targets?.kbps ?: 0)
+        applyViewportMode(decision)
+        return viewport.report(stage.width.toDouble(), stage.height.toDouble(), decision.mode)
+    }
+
+    /** 距上一次用户动画面过了多久；从没动过时返回 Long.MAX_VALUE（= 一直是静止的）。 */
+    private fun idleSinceInteractionMs(nowMs: Long): Long =
+        if (lastInteractionMs <= 0L) Long.MAX_VALUE else (nowMs - lastInteractionMs).coerceAtLeast(0L)
+
+    /**
+     * 模式落定 + 变化时打一行 `viewport_mode`。不排上报 —— 触发上报的是几何事件与手势，
+     * 在这里再排一次会让"计算读数"变成"产生上报"，那条 3.3Hz 自激（NYCD-105）正是这么来的。
+     */
+    private fun applyViewportMode(decision: CropPolicy.Decision) {
+        if (decision.mode == viewportMode) {
+            viewportModeReason = decision.reason
+            return
+        }
+        if (decision.mode == ViewportMode.Full) {
+            // 切回整帧：手上还只有旧的那一块，先冻住几何直到盖得住视口的一帧上屏。
+            viewport.freezePanUntilCovered()
+        }
+        Log.i(
+            TAG,
+            "viewport_mode ${if (decision.cropped) "cropped" else "full"} reason=${decision.reason}" +
+                " idle_ms=${idleSinceInteractionMs(SystemClock.uptimeMillis())}" +
+                " target_kbps=${session?.targets?.kbps ?: 0}" +
+                " scale=${fmt2(viewport.scale)} frozen=${viewport.isPanFrozen}",
+        )
+        viewportMode = decision.mode
+        viewportModeReason = decision.reason
+    }
+
+    /** 用户开始动画面：静止计时归零、立刻回到整帧，并排一次上报把新窗口送出去。 */
+    private fun onViewportInteraction() {
+        lastInteractionMs = SystemClock.uptimeMillis()
+        if (viewportMode == ViewportMode.Cropped) {
+            applyViewportMode(CropPolicy.Decision(ViewportMode.Full, "interaction"))
+            requestViewportReport()
+        } else {
+            viewportModeReason = "interaction"
+        }
     }
 
     /**
@@ -5072,7 +5138,7 @@ class MainActivity : Activity() {
     private fun emitViewport() {
         val s = session ?: return
         // 发的时候重算一次：上报必须是**当前**几何（排期到执行之间可能又变过）。
-        val report = viewport.report(stage.width.toDouble(), stage.height.toDouble()) ?: return
+        val report = currentViewportReport() ?: return
         // 主线程只负责「读几何 + 入队」；写 socket 的是 SessionClient 的写线程。
         // 发送失败（通道已坏）在这里接住并按断线收场，不让一条 IOException 崩在 UI 线程上。
         if (!sendControl("可视区上报") {
@@ -5101,7 +5167,9 @@ class MainActivity : Activity() {
             "viewport_out rect=${fmt4(report.left / norm)},${fmt4(report.top / norm)}" +
                 " ${fmt4(report.width / norm)}x${fmt4(report.height / norm)}" +
                 " device=${report.devicePxWidth}x${report.devicePxHeight}" +
-                " scale=${fmt2(report.scale)}",
+                " scale=${fmt2(report.scale)}" +
+                " mode=${if (report.cropped) "cropped" else "full"}" +
+                " why=$viewportModeReason",
         )
     }
 
@@ -5550,9 +5618,11 @@ class MainActivity : Activity() {
             Log.i("NYCDESK", "zoom_$reason=unchanged scale=${String.format(Locale.US, "%.2f", viewport.scale)}")
             return
         }
+        onViewportInteraction()
         viewport.applyPinch(w, h, w / 2.0, h / 2.0, factor)
         planner.reset()
         refreshGeometry()
+        requestViewportReport()
         Log.i(
             "NYCDESK",
             "gesture_out=zoom_set reason=$reason scale=${String.format(Locale.US, "%.2f", viewport.scale)}",

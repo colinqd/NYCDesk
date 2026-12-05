@@ -189,6 +189,7 @@ class RemoteViewport(
     fun setSource(rect: SourceRect) {
         source = rect
         applySizeFacts()
+        releasePanIfCovered()
     }
 
     /**
@@ -227,7 +228,34 @@ class RemoteViewport(
         hasOfferedFrame = false
         source = next.source
         setRemoteSize(next.desktopWidth, next.desktopHeight)
+        releasePanIfCovered()
         return true
+    }
+
+    /**
+     * 手上这一帧盖不盖得住整个视口（= 它是整帧）。盖不住时 [applyPan]/[applyPinch] 一律
+     * 不动几何，理由见 [freezePanUntilCovered]。
+     */
+    @Volatile
+    private var panFrozen = false
+
+    val isPanFrozen: Boolean get() = panFrozen
+
+    /**
+     * 从「只收到可视区那一块」切回整帧时**冻结平移/缩放**，直到盖得住视口的一帧上屏。
+     *
+     * 为什么必须冻：切换那一瞬间手里只有旧的那一块像素，用户在等新帧的那一个往返
+     * （现场 RTT 869 ms）里平移视口，新露出的桌面区域根本没有任何像素可画 —— 那正是
+     * 「拖的时候显示不全」。冻结期间画面**不动**（旧的那一块仍然铺满视口，没有一个空洞），
+     * 帧一到就放开，用户的手势从那一刻起继续生效。代价是这一段里的位移被吃掉，而代价的方向
+     * 是对的：宁可慢半拍，也不给用户看一块背景色。
+     */
+    fun freezePanUntilCovered() {
+        panFrozen = !source.isFull
+    }
+
+    private fun releasePanIfCovered() {
+        if (panFrozen && source.isFull) panFrozen = false
     }
 
     /** 待落地的那一帧覆盖桌面的哪一块；没有暂存时就是当前显示的那一块。 */
@@ -265,6 +293,31 @@ class RemoteViewport(
         val content = contentLayout(boxWidth, boxHeight, withOverscroll = false)
         if (content.isEmpty) return 0.0 to 0.0
         return minOf(content.contentWidth, boxWidth) to minOf(content.contentHeight, boxHeight)
+    }
+
+    /**
+     * **整块桌面**该按多少像素发（宽, 高）：整帧模式下的 `device_px_*` 口径。
+     *
+     * 算法就是"可视区像素 ÷ 可视区占桌面的比例"——用户看到的那一块有多少像素，整块桌面在
+     * 同样的像素密度下就有多少。1x 适应窗口时可视区就是整块桌面，返回值与 [visiblePixels]
+     * 逐值相同（升级不改变稳态）；放大 2x 时翻倍，整帧仍然按用户正在看的密度给。
+     *
+     * 上限是**桌面自己的像素**：桌面 1920 宽、屏幕只有 1216，再高的密度也换不来新像素，
+     * 只是把同一个像素发两遍。桌面尺寸未知（首帧之前）时不设这个上限。
+     */
+    fun fullDevicePixels(boxWidth: Double, boxHeight: Double): Pair<Double, Double> {
+        val (visibleWidth, visibleHeight) = visiblePixels(boxWidth, boxHeight)
+        if (visibleWidth <= 0.0 || visibleHeight <= 0.0) return 0.0 to 0.0
+        val rect = visibleRect(boxWidth, boxHeight)
+        val width = if (rect.width > 0.0) visibleWidth / rect.width else visibleWidth
+        val height = if (rect.height > 0.0) visibleHeight / rect.height else visibleHeight
+        val desktopWidth = remoteWidth?.toDouble()?.takeIf { it > 0.0 }
+        val cappedWidth = if (desktopWidth != null) minOf(width, desktopWidth) else width
+        val desktopHeight = desktopWidth?.let { w ->
+            if (aspectRatio > 0.0) w / aspectRatio else null
+        }
+        val cappedHeight = if (desktopHeight != null) minOf(height, desktopHeight) else height
+        return cappedWidth to cappedHeight
     }
 
     /**
@@ -499,6 +552,8 @@ class RemoteViewport(
         factor: Double,
     ): Boolean {
         if (!factor.isFinite() || factor <= 0.0) return false
+        // 手上的帧盖不住视口时缩放会立刻露出没有像素的桌面区域（见 freezePanUntilCovered）。
+        if (panFrozen) return false
         // 捏合与橡皮筋是两回事：开始缩放就把那条一次性的视觉位移收掉。
         overscrollX = 0.0
         overscrollY = 0.0
@@ -562,6 +617,8 @@ class RemoteViewport(
     ): Boolean {
         if (!dxPx.isFinite() || !dyPx.isFinite()) return false
         if (dxPx == 0.0 && dyPx == 0.0) return false
+        // 同上：整帧还没到就平移，露出来的是没有像素的那一块。
+        if (panFrozen) return false
         if (!isZoomed) return false
         val base = LetterboxFit.contain(boxWidth, boxHeight, aspectRatio)
         if (base.isEmpty) return false

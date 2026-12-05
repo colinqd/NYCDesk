@@ -23,7 +23,17 @@ data class ViewportReport(
     val devicePxWidth: Int,
     val devicePxHeight: Int,
     val scale: Double,
-)
+    /**
+     * 这份上报要的是整块桌面还是可视区那一块（见 [CropPolicy]）。
+     *
+     * 它进 [ViewportReport] 而不是留在调用方，是因为**它本身就是几何的一部分**：模式一变，
+     * 被控端要发的就是另一个矩形，[ViewportReportGate] 必须认得出"这份上报是新的"。留在
+     * 调用方时，"带宽好起来了但几何没变"会被去重掉，画面永远停在裁剪档上。
+     */
+    val mode: ViewportMode = ViewportMode.Full,
+) {
+    val cropped: Boolean get() = mode == ViewportMode.Cropped
+}
 
 /**
  * 当前几何 → 上报值。框尺寸非法（还没布局完）时返回 null：宁可这一拍不报，也不要发一条
@@ -31,9 +41,30 @@ data class ViewportReport(
  *
  * 刻度与主控端的其它归一量一致（`InputMapper.NORM_MAX`）：两端各写一遍换算就会出现
  * "本端按 10000 刻度、被控端按 65535 刻度"的错位。
+ *
+ * [mode] 默认 [ViewportMode.Full]：**整块桌面**（`0,0,10000,10000`）配上"整块桌面该有多少
+ * 像素"。裁剪只在 [CropPolicy] 明确判出"带宽不足且用户静止"时才传 [ViewportMode.Cropped]。
  */
-fun RemoteViewport.report(boxWidth: Double, boxHeight: Double): ViewportReport? {
+fun RemoteViewport.report(
+    boxWidth: Double,
+    boxHeight: Double,
+    mode: ViewportMode = ViewportMode.Full,
+): ViewportReport? {
     if (boxWidth <= 0.0 || boxHeight <= 0.0) return null
+    if (mode == ViewportMode.Full) {
+        val (pxWidth, pxHeight) = fullDevicePixels(boxWidth, boxHeight)
+        if (pxWidth <= 0.0 || pxHeight <= 0.0) return null
+        return ViewportReport(
+            left = 0,
+            top = 0,
+            width = InputMapper.NORM_MAX,
+            height = InputMapper.NORM_MAX,
+            devicePxWidth = pxWidth.roundToInt().coerceIn(2, MAX_DEVICE_PX),
+            devicePxHeight = pxHeight.roundToInt().coerceIn(2, MAX_DEVICE_PX),
+            scale = scale,
+            mode = ViewportMode.Full,
+        )
+    }
     val rect = visibleRect(boxWidth, boxHeight)
     if (rect.width <= 0.0 || rect.height <= 0.0) return null
     val (pxWidth, pxHeight) = visiblePixels(boxWidth, boxHeight)
@@ -49,6 +80,7 @@ fun RemoteViewport.report(boxWidth: Double, boxHeight: Double): ViewportReport? 
         devicePxWidth = pxWidth.roundToInt().coerceIn(2, MAX_DEVICE_PX),
         devicePxHeight = pxHeight.roundToInt().coerceIn(2, MAX_DEVICE_PX),
         scale = scale,
+        mode = ViewportMode.Cropped,
     )
 }
 

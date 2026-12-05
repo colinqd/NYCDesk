@@ -138,8 +138,14 @@ class SessionClient(
     /** 收到的媒体字节累计（Annex-B 整包，含媒体头）——video_feedback 的 recv_bytes 来源。 */
     private var mediaBytes: Long = 0
 
-    /** 被控端回报的自适应目标（session.stats 的 target_*）：全 0 = 未启用。 */
-    private var targets: SessionTargets = SessionTargets()
+    /**
+     * 被控端回报的自适应目标（session.stats 的 target_*）：全 0 = 未启用。
+     *
+     * 读线程写、UI 线程读（裁剪降级判据要看目标码率，见 [com.nycdesk.app.view.CropPolicy]）。
+     */
+    @Volatile
+    var targets: SessionTargets = SessionTargets()
+        private set
 
     /** 被控端上报的 QoS 五类计数（schema_rev 20 追加；未上报时 reported=false）。 */
     private var qos: SessionQos = SessionQos()
@@ -187,12 +193,48 @@ class SessionClient(
     private val keyframeResync = KeyframeResync()
 
     init {
-        assembler.onKeyframeDropped = {
-            if (keyframeResync.onKeyframeDropped(SystemClock.elapsedRealtime())) {
-                sendKeyframeRequest("dropped")
-            }
+        assembler.onKeyframeDropped = { info -> onKeyframeDropped(info, STREAM_DESKTOP) }
+        cameraAssembler.onKeyframeDropped = { info -> onKeyframeDropped(info, STREAM_CAMERA) }
+    }
+
+    /** 摄像头那一路被判越过的关键帧数（这一路目前只会记账，见 [onKeyframeDropped]）。 */
+    private var cameraKeyframeDrops = 0
+
+    /**
+     * 两路关键帧被判越过时的统一处置：一行取证 + 限频要 IDR。
+     *
+     * 取证那行是给现场用的（"为什么丢"要靠这几个数分辨：换编码器 / 尾巴被吃 / 中间丢片）：
+     * `keyframe_superseded stream=0 frame_id=182 by=190 missing=2/84 from=82 tail=true …`。
+     *
+     * 为什么摄像头那一路**不要** IDR：宿主的 `keyframe_request` 处理器不看 `stream_id`
+     * （`native/common/src/session/host_runner.cpp:3121` 一律落到桌面编码器），所以为摄像头
+     * 发一条请求换回来的是一颗**桌面** IDR —— 摄像头照旧冻着，桌面白吃一颗大包，
+     * 正是这一批在修的放大环。这一路先如实记账，等宿主按 `stream_id` 分派之后再打开
+     * （那时只需去掉这里的提前返回）。
+     */
+    private fun onKeyframeDropped(info: VideoFrameAssembler.Superseded, streamId: Int) {
+        val relaunched = if (streamId == STREAM_CAMERA) {
+            cameraAssembler.streamRelaunchCount
+        } else {
+            assembler.streamRelaunchCount
+        }
+        Log.i(
+            TAG,
+            "keyframe_superseded stream=$streamId frame_id=${info.frameId}" +
+                " by=${info.byFrameId} missing=${info.missing}/${info.fragTotal}" +
+                " from=${info.missingFrom} tail=${info.tailLoss}" +
+                " age_ms=${info.ageMs} inflight=${info.inFlightFrames}" +
+                " relaunched=$relaunched",
+        )
+        if (streamId != STREAM_DESKTOP) {
+            cameraKeyframeDrops++
+            return
+        }
+        if (keyframeResync.onKeyframeDropped(SystemClock.elapsedRealtime())) {
+            sendKeyframeRequest("dropped")
         }
     }
+
     private var seq = 0L
 
     /**
