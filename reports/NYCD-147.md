@@ -1,6 +1,7 @@
 # NYCD-147 UDP 打洞（ICE-lite 风格）第一段：信令撮合 + STUN + 探测 + 可靠 UDP 通道 + 3 秒回退
 
-分支 `feat/NYCD-147-udp-punch`，基线 main `437db8c6`，本地提交（**未 push、未开 PR**，
+分支 `feat/NYCD-147-udp-punch`，head **`1e6febff`**，起点 main `437db8c6`、已并入当前 main `fc8b204a`
+（NYCD-146 多候选竞速/端口映射），本地提交（**未 push、未开 PR**，
 用户 2026-11-26 明确「暂不同步 GitHub」）。所有数字都是本机当轮实测，命令写在对应小节里；
 **没跑过的写 DEFERRED + 三步验法，不冒充通过**（§10）。
 
@@ -104,7 +105,7 @@ NYCD-34 / NYCD-40 的教训是**分类**会把安全/策略错误洗成超时；
 ```
 cd native && cmake --preset common-mingw-debug && cmake --build --preset common-mingw-debug
 ctest --test-dir ../build/ci/common-mingw-debug -E local_input
-→ 100% tests passed, 0 tests failed out of 73   （61.85 s）
+→ 100% tests passed, 0 tests failed out of 76   （82.75 s，并入 main 之后的树；未合并时是 73）
 ```
 
 打洞与可靠流逐条输出（`./nycdesk_tests.exe --filter=udp`，12 个用例、0 失败）：
@@ -165,11 +166,11 @@ python tools/ci/runall.py              → 10/10 PASS（contract 29 项、common
 python tools/ci/runall.py --selftest   → 44/44 DETECTED
 python tools/ci/rules_guard.py --update-lock --why "..."
 python tools/ci/dupcheck.py --update-baseline
-dup 16487/1111107 (=1.4838%) cap=16667(1.50%) headroom=180 input=6eb47b195678
+dup [pass] 17010/1147353 (=1.4825%) cap=17210(1.50%) headroom=200 input=f6dbbc5be9b9   ← 并入 main 之后
 ```
 
-`dup` 是 **YELLOW（headroom 180 < 200）**，不是 FAIL。这一轮按 Captain 指派做了三处公共段抽取（见 §3.5），
-headroom 从 **+25 → +180**，全程**没有动 cap、没有改任何阈值**（`ratio_max` 仍是 1.5%，`max_blocks` 仍 10）。
+`dup` 在并入 main 之后是 **PASS（headroom 200）**；`dup` 在只含本任务的树上曾是 YELLOW **+180**（16487/1111107，`input=6eb47b195678`）。按 Captain 指派抽了两处公共段（见 §3.5），
+headroom 从 **+25 → +180 →（并入 main 后）+200**，全程**没有动 cap、没有改任何阈值**（`ratio_max` 仍是 1.5%，`max_blocks` 仍 10）。
 
 ## 3.5 公共段抽取（Captain 2026-12-05 指派）
 
@@ -346,27 +347,29 @@ Linux 上 `common-gcc-debug` 因此整个测试二进制编不过。改动：
 
 Windows 侧行为不变（重编后仍 `73/73 passed`，`host_parent_gone` 仍在套件里）。
 
-## 8.1 一个必须让 Captain 知道的合并事实：把当前 main 并进来，dup 会红
+## 8.1 并入当前 main 的经过（先红后绿）
 
-我按惯例试图先把 `main`（现在是 `fc8b204a`，含 NYCD-146 多候选竞速与端口映射）并进本分支，
-然后重测。结果**没有提交那次合并**，而是 `git merge --abort` 退回了 `70b626d2`：
+第一次试并 main（`fc8b204a`）：功能全绿（ctest 75/75、go -race、codegen 一致），但 dup
+**17162/1139643，cap 17095，headroom −67（红）**；top10 分块与合并前完全相同，说明不是谁新写了重复，
+而是两边净增代码一起把比例顶过 1.5%。当时我 `merge --abort` 退回 +25 的树，把判断交给 Captain。
+
+按 Captain 指派抽完公共段之后重做这次合并（提交 `6306faa4`）：
 
 ```
-（合并 main 后的树）FAIL dup 17162/1139643 (1.51%) cap=17095(1.50%) headroom=-67 files=770 input=5c1e57a3d848
-（本分支 70b626d2）  YELLOW dup 16641/1111079 (1.50%) cap=16666 headroom=+25 files=757 input=1583b6c17035
+（并入 main 后，抽完公共段）PASS dup 17010/1147353 (1.48%) cap=17210 headroom=200 files=778 input=f6dbbc5be9b9
 ```
 
-合并树上 ctest **75/75 通过**（main 多出的 `candidate_race`/`port_map` 两条套件全过）、
-`go test -race -p 1` 全绿、`gen.py --check` 一致——**功能层面这次合并是干净的**，红的只有 dup。
-dup 的 top10 分块在合并前后**完全一样**（就是我上面列的那三对 socket 段、Android 两个测试文件等
-既有跨平台重复），也就是说 −67 不是因为谁写了新重复，而是**两边的净增代码一起把比例顶过了 1.5%**：
-分母 1111079 → 1139643（+28564），dup 16641 → 17162（+521）。
+冲突只有五处：三处生成物（`reports/stage-b-metrics.md` / `tools/ci/dup_baseline.json` /
+`tools/ci/rules.lock.json`）重跑工具而不是手解；`native/CMakeLists.txt` 与
+`native/common/src/transport/net_bsd.cpp` 是**两边语义都留**
+（我的 `ResolveUdpAddress` + main 的 `EnumerateLocalIpv4`；我的 `udp_stream/udp_punch/udp_stun/p2p_path`
+套件 + main 的 `candidate_race/port_map`）。
 
-按 CREW「合并引发的 dup 红，责任在合并者，只能抽公共段、不许抬 cap」，正确做法是抽走 top10 里
-任一大块（`socket_win ↔ socket_linux` 的 98+84+84、Android `FileSenderTest ↔ FileTransferControllerTest` 91）。
-这些文件都不在本任务书范围内，我没有在交付时间窗里去改别人的平台/Android 文件，
-所以选择**不带这次合并交付**，把数字和判断留给 Captain。合并 main 之后需要先做一次公共段抽取，
-本分支再跟进；届时 dup 基线与 `rules.lock` 各重跑一次即可（两处都是生成物，重跑而不是手解冲突）。
+**一次自己造的坑，记在这里**：第一次解 `native/CMakeLists.txt` 时，脚本只替换了**第一个**冲突段，
+残留的 `<<<<<<< HEAD` / `=======` / `>>>>>>> main` 被 CMake 当成套件名，于是 ctest 跑出
+`<<<<<<<`、`HEAD`、`=======`、`>>>>>>>` 四条「用例」并报 `4 failed out of 81`。
+两处冲突段都解开、重建构建目录之后 `76/76 passed`（提交 `1e6febff`）。
+这正是 CREW「解完冲突立刻跑编译器」那条纪律要防的东西：`git merge` 干净、门禁全绿，ctest 才发现。
 
 ## 9. 门禁与棘轮
 
@@ -376,10 +379,10 @@ dup 的 top10 分块在合并前后**完全一样**（就是我上面列的那�
 | `runall.py` | **10/10 PASS**（其中 dup 为 YELLOW） |
 | `runall.py --selftest` | **44/44 DETECTED** |
 | `rules.lock.json` | 已重签（2 个文件 / 50 个 key），why 写入命令历史 |
-| `dup` | **16487 / 1111107 = 1.4838%**，cap 16667，**headroom +180**，`input_digest=6eb47b195678` |
+| `dup` | **17010 / 1147353 = 1.4825%**，cap 17210，**headroom +200（PASS）**，`input_digest=f6dbbc5be9b9` |
 | dup 棘轮基线 | 已 `--update-baseline` 刷新到本次实测 |
 
-dup 的口径说明见 §3.4/§3.5：headroom 180 仍是 YELLOW（阈线 200），下一批的候选块与「不该合并」的判定都写在 §3.5；我没有抬 cap。
+dup 的口径说明见 §3.4/§3.5：并入 main 后 headroom 正好 200（阈线也是 200，再掉 1 就退回 YELLOW），下一批的候选块与「不该合并」的判定都写在 §3.5；我没有抬 cap。
 
 ## 10. 下一步建议（给 Captain 排期用）
 
