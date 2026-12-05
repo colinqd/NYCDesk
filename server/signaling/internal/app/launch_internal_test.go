@@ -2,9 +2,11 @@ package app
 
 import (
 	"crypto/tls"
+	"strings"
 	"testing"
 	"time"
 
+	"nycdesk/signaling/internal/registry"
 	"nycdesk/signaling/internal/relaytoken"
 )
 
@@ -124,5 +126,46 @@ func TestRelayOptionsResolvesEffectiveTTL(t *testing.T) {
 	}
 	if disabled.Enabled() {
 		t.Fatalf("addr/port 都为空时不应启用中继")
+	}
+}
+
+// 下发的回环中继地址必须报警（NYCD-145，2026-12-05 生产部署踩到）。
+//
+// 现场：`docs/ingress.md` §3.5 曾把 `--relay-addr` 写成 relay 的绑定地址（127.0.0.1），
+// 于是信令把 `127.0.0.1:9444` 下发给会话两端，客户端去拨**自己的**回环，红字是
+// `relay_dial=failed phase=tcp peer=127.0.0.1:9444` + `中继建链失败（Timeout）`。
+// 这条用例钉两件事：正常配置**不**报警（否则警告会被忽略成噪音）、回环配置必须报警
+// 且带上正确配法。
+func TestRelayAdvertiseLoopbackWarns(t *testing.T) {
+	secret := []byte("00112233445566778899aabbccddeeff")
+	loopback := registry.RelayOptions{Addr: "127.0.0.1", Port: 9444, Secret: secret, TTL: time.Minute}
+	warning := relayAdvertiseWarning(loopback)
+	if warning == "" {
+		t.Fatalf("下发回环地址时必须有 relay_advertise_loopback 警告")
+	}
+	if !strings.Contains(warning, "relay_advertise_loopback") {
+		t.Fatalf("警告行必须带 event 名，实际：%s", warning)
+	}
+	// 正确配法要在同一行里，否则运维还得回去翻文档。
+	if !strings.Contains(warning, "8443") {
+		t.Fatalf("警告里要给出经入口部署时的正确配法，实际：%s", warning)
+	}
+	for _, addr := range []string{"127.0.0.1", "127.1.2.3", "::1", "[::1]", "127.0.0.1:9444"} {
+		if !relayAdvertiseIsLoopback(addr) {
+			t.Fatalf("%q 应判成回环", addr)
+		}
+	}
+	for _, addr := range []string{"100.27.204.28", "10.0.0.5", "relay.example.com", ""} {
+		if relayAdvertiseIsLoopback(addr) {
+			t.Fatalf("%q 不应判成回环", addr)
+		}
+	}
+	public := registry.RelayOptions{Addr: "100.27.204.28", Port: 8443, Secret: secret, TTL: time.Minute}
+	if warning := relayAdvertiseWarning(public); warning != "" {
+		t.Fatalf("公网下发地址不应报警，实际：%s", warning)
+	}
+	// 中继没启用时更不能报警（否则没配中继的部署每次启动都多一行噪音）。
+	if warning := relayAdvertiseWarning(registry.RelayOptions{}); warning != "" {
+		t.Fatalf("中继未启用时不应报警，实际：%s", warning)
 	}
 }

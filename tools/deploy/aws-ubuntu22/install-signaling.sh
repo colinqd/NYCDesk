@@ -151,8 +151,10 @@ usage() {
   --purge-user          配合 --uninstall：连 nycdesk 用户一起删（确认没有其它 nycdesk 服务再用它）
   --lookup-fail-limit <n>     临时放行：单来源失败次数上限（0 = 关闭限流；默认 10）。
                               仅限联调/现场排障，同上。
-  --relay-addr <host>         打开中继：信令把中继地址下发给会话两端（NYCD-145）。
-  --relay-port <port>         中继监听端口（与 relay 单元的 -listen 一致）。与 --relay-addr
+  --relay-addr <host>         打开中继：这是**下发给会话两端去拨**的地址（NYCD-145），
+                              经 8443 入口部署时给公网入口（如 100.27.204.28），
+                              **不是** relay 单元的 -listen（那是 127.0.0.1:9444）。
+  --relay-port <port>         下发地址的端口：经入口部署时是入口端口 8443。与 --relay-addr
                               必须成对给出；不给 = 不启用中继，单元与旧部署逐字节相同。
   --relay-secret-env <NAME>   中继密钥的环境变量名（默认 NYCDESK_RELAY_SECRET）。密钥值本身
                               只在 EnvironmentFile 里，不进命令行、不进单元。

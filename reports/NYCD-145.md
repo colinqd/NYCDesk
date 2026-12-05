@@ -1,7 +1,9 @@
 # NYCD-145 中继端到端：蜂窝网络下能连回家里的被控端
 
 分支 `feat/NYCD-145-relay-e2e`，**已 rebase 到 `fc8b204a`**（含 NYCD-143 / 144 / 146）。
-**只提交本地，未 push、未开 PR。** 本文所有结论都附命令或日志原文；做不到的写「未验证 + 原因」。
+**生产环境已部署并通过冒烟**（2026-12-05，Captain 执行；我未登录生产）。部署过程中暴露了本文档
+一处错误：`--relay-addr/--relay-port` 是**下发给会话两端的地址**、不是中继的绑定地址——见 §5。
+本文所有结论都附命令或日志原文；做不到的写「未验证 + 原因」。
 
 ## 0. 一句话结论
 
@@ -236,13 +238,21 @@ PASS rules_guard files=2 keys=50 changed=0 added=0 removed=0
    + `docs/ingress.md` §3.1~3.3（编 `muxd-linux-amd64` → 对 sha → 装单元 → `muxd_ready`）。
 2. **中继**：`server/relay/nycdesk-relay.service`（`-listen 127.0.0.1:9444`、
    `LoadCredential=relay.secret:/etc/nycdesk/relay.secret`）+ `docs/ingress.md` §3.4。
-3. **信令**：`install-signaling.sh --relay-addr 127.0.0.1 --relay-port 9444`，脚本渲染
+3. **信令**：`install-signaling.sh --relay-addr <公网入口> --relay-port 8443`，脚本渲染
    `EnvironmentFile=-/opt/nycdesk/signaling/relay.env`（0640 root:nycdesk，内容是 `NAME=<64 hex>`）
    与 `-relay-addr/-relay-port/-relay-secret-env`；不带 `--relay-*` 时单元逐字节不变（升级脚本
    不会被动打开中继）；只给一半或密钥文件缺失 → FAIL 退出 2。见 `docs/ingress.md` §3.5。
 
+**两个地址别混（2026-12-05 生产部署踩到，是我的文档写错）**：`--relay-addr/--relay-port` 是
+**下发地址**——信令把它发给会话两端去拨；relay 的 `-listen` 才是**绑定地址**。经 8443 入口部署时
+绑定是 `127.0.0.1:9444`、下发是**公网入口**`<公网IP>:8443`（前导首字节 `'N'` 由入口分流到 9444）。
+写成同一个回环时，客户端会去拨自己的回环，现场红字 `relay_dial=failed phase=tcp
+peer=127.0.0.1:9444` + `中继建链失败（Timeout）`。为此加了启动期护栏：下发地址是回环时信令多打
+一行 `relay_advertise_loopback …`（不阻断启动，同机联调时回环是对的），单测
+`TestRelayAdvertiseLoopbackWarns` 钉住"回环必报、公网不报"。
+
 两条硬证据：`journalctl -u nycdesk-muxd` 里 `event=muxd_ready … relay=127.0.0.1:9444`；
-信令日志 `relay=127.0.0.1:9444 ttl=1m0s secret_fp=<8 hex>` 与中继日志的 `secret_fp` **相同**
+信令日志 `relay=<公网入口IP>:8443 ttl=1m0s secret_fp=<8 hex>` 与中继日志的 `secret_fp` **相同**
 （不同 = 两把密钥 = 客户端拿到票后中继回 `ERR bad_token`）。回滚见 §4（恢复单元备份 + 旧二进制；
 中继/信令侧是纯增量，不回滚也不影响原直连链路）。
 
@@ -253,6 +263,8 @@ PASS rules_guard files=2 keys=50 changed=0 added=0 removed=0
    三步验法：① 家里 `nycdesk_host.exe --via-signaling <公网>:8443 --listen 0.0.0.0:9443 --serve`；
    ② 手机关 WiFi 用蜂窝，主控端 `--via-signaling <公网>:8443 --code <码>`（**不带** `--via-relay`）；
    ③ 期望主控端日志 `transport_choice=relay`（不该出现直连的 18s 等待），宿主 `session_link=relay`。
+   （经入口的那一跳已在生产上验通——`session_link=relay`、`relay_prelude=pairing_done`，
+   所以这里剩下的只是"手机换到蜂窝网络"这一半。）
 2. **宿主并发两个观众 = DEFERRED**（架构改动，见 §2 决定 1）。
 3. **Android 主控端 = 归 NYCD-144**，本轮没改 `MainActivity.kt`，也没碰任何手机。
 4. **线上旧 `muxd` 的其它行为未验证**（除三路分流；仓库里没有源码可比对，`docs/ingress.md` §5 已写）。
