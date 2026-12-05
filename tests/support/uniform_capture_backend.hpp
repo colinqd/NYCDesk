@@ -27,11 +27,26 @@
 namespace nycdesk {
 namespace test {
 
+// 前 N 帧画成什么。为什么这几种要放在同一只夹具里（NYCD-148）：它们都是「对端没有画面」
+// 的不同形态，而**判据必须能分开报**——真全黑、暗到看不清、缓冲不合法三者的下一步处置
+// 不同（等锁屏解开 / 换捕获后端 / 换捕获后端并拒绝编码），复制三份夹具只会让三处各自漂移。
+enum class UniformFrameKind : std::uint8_t {
+  kBlack,        // 全 0：WSLg 的 XShmGetImage 交出来的样子
+  kContent,      // 8px 棋盘：有内容（对照）
+  kDark,         // 全 0 + 顶部 3 行 luma 20：非黑占比过 2% 判据，但整屏平均 luma 只有 ~1
+  kShortBuffer,  // 棋盘 + **size 只有一半**：缓冲装不下一帧（NoData），绝不能送编码器
+};
+
 class UniformCaptureBackend final : public BufferBackedCaptureBackend {
  public:
   // black_frames = 前多少次 Acquire 交出全黑帧；之后交出有内容的棋盘。
   UniformCaptureBackend(std::uint16_t width, std::uint16_t height, std::uint32_t black_frames)
-      : width_(width), height_(height), black_frames_(black_frames) {}
+      : UniformCaptureBackend(width, height, black_frames, UniformFrameKind::kBlack) {}
+
+  // 前 odd_frames 帧画成 odd_kind，之后交给有内容的棋盘。
+  UniformCaptureBackend(std::uint16_t width, std::uint16_t height, std::uint32_t odd_frames,
+                        UniformFrameKind odd_kind)
+      : width_(width), height_(height), black_frames_(odd_frames), odd_kind_(odd_kind) {}
 
   // 报 WgcDisplay：本夹具代表的是 Windows 侧的捕获后端（这个用例在 MinGW 的 ctest 里跑），
   // 用 X11Shm 会让日志把一条并不存在的 Linux 捕获路径写成现场。
@@ -53,9 +68,14 @@ class UniformCaptureBackend final : public BufferBackedCaptureBackend {
       // Init 之前取帧是调用方错，不是"暂时没有新帧"：如实报错而不是给一张空图。
       return Status::InvalidArgument;
     }
-    Paint(filled_ < black_frames_);
+    const bool odd = filled_ < black_frames_;
+    Paint(odd ? odd_kind_ : UniformFrameKind::kContent);
     ++filled_;
     AttachBuffer(out, buffer_, width_, height_, stride_);
+    if (odd && odd_kind_ == UniformFrameKind::kShortBuffer) {
+      // 只把**声明的长度**砍一半：内存还在，所以「越界读」是产品自己的事，夹具不替它兜住。
+      out->size = buffer_.size() / 2u;
+    }
     return Status::Ok;
   }
 
@@ -66,9 +86,25 @@ class UniformCaptureBackend final : public BufferBackedCaptureBackend {
  private:
   // 黑 = 全 0（与 WSLg 上 XShmGetImage 交出来的一模一样）；有内容 = 8px 棋盘，
   // 一半像素 luma 0、一半 255（非黑占比 50%，离判据最远的一侧，不会被判黑）。
-  void Paint(bool black) {
+  void Paint(UniformFrameKind kind) {
     std::memset(buffer_.data(), 0, buffer_.size());
-    if (black) {
+    if (kind == UniformFrameKind::kBlack) {
+      return;
+    }
+    if (kind == UniformFrameKind::kDark) {
+      // 3/64 = 4.7% 的行是 luma 20 的灰（高于判据 2%，所以 UniformBlack 判不出来），
+      // 其余全黑 —— 整屏平均 luma ≈ 0.94，远低于 kUnreadableLumaMean。
+      const std::uint16_t rows = static_cast<std::uint16_t>(height_ / 21u + 1u);
+      for (std::uint16_t y = 0; y < rows && y < height_; ++y) {
+        std::uint8_t* row = buffer_.data() + static_cast<std::size_t>(y) * stride_;
+        for (std::uint16_t x = 0; x < width_; ++x) {
+          std::uint8_t* pixel = row + static_cast<std::size_t>(x) * 4u;
+          pixel[0] = 20u;
+          pixel[1] = 20u;
+          pixel[2] = 20u;
+          pixel[3] = 0xFFu;
+        }
+      }
       return;
     }
     for (std::uint16_t y = 0; y < height_; ++y) {
@@ -88,6 +124,7 @@ class UniformCaptureBackend final : public BufferBackedCaptureBackend {
   std::uint16_t width_{0};
   std::uint16_t height_{0};
   std::uint32_t black_frames_{0};
+  UniformFrameKind odd_kind_{UniformFrameKind::kBlack};
   std::uint32_t stride_{0};
   std::uint32_t filled_{0};
 };

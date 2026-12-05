@@ -10,9 +10,12 @@
 
 namespace {
 
+using nycdesk::media::AdapterPick;
+using nycdesk::media::AdapterRecord;
 using nycdesk::media::FrameAcquireBudgetUs;
 using nycdesk::media::MatchOutputAdapter;
 using nycdesk::media::OutputRect;
+using nycdesk::media::PickCaptureAdapter;
 
 // 本机的真实形状（2026-11-27 实测）：唯一输出 1920×1080 在适配器 0 上，
 // 另一块 APU 适配器有输出但矩形不同。夹具按「已枚举到的原始数据」给，不按期望结果反推。
@@ -90,4 +93,96 @@ TEST(capture_plan_budget_clamps_both_ends) {
   // 低帧率：1fps 会推出 1 秒 —— 那是把主循环（连输入注入）卡死一秒，夹到 100ms。
   CHECK_EQ(FrameAcquireBudgetUs(1), 100000u);
   CHECK_EQ(FrameAcquireBudgetUs(5), 100000u);
+}
+
+// ---------------------------------------------------------------------------
+// 「设备必须建在被采集输出所属的适配器上」（NYCD-148）
+// ---------------------------------------------------------------------------
+//
+// 夹具取自**生产侧**：2026-12-05 在这台笔记本上用 DXGI 枚举读出来的原始事实
+// （本机双显卡，`Win32_VideoController` 报内屏分辨率挂在核显上）：
+//
+//   adapter[0] "NVIDIA GeForce RTX 4050 Laptop GPU" luid=0x00011165
+//     output[0] "\.\DISPLAY1" rect=(0,0)-(1920,1080) attached=1 parent_luid=0x00011165
+//   adapter[1] "AMD Radeon(TM) 780M"                luid=0x0000F7E5   （不报输出）
+//
+// 所以 kFieldAdapters / kFieldOutputs 逐字对应这台机器：内屏**是**独显的 output，
+// 父适配器 LUID 也是独显。这条事实推翻「设备建在适配器 0 就是跨适配器」的猜测，
+// 由 capture_plan_pick_follows_measured_machine 钉住。
+constexpr AdapterRecord kFieldAdapters[] = {
+    {0, 0x0000000000011165ull},
+    {1, 0x000000000000F7E5ull},
+};
+constexpr OutputRect kFieldOutputs[] = {
+    {0, 0, 0, 0, 1920, 1080, 0x0000000000011165ull},
+};
+
+TEST(capture_plan_pick_follows_measured_machine) {
+  const AdapterPick pick =
+      PickCaptureAdapter(kFieldOutputs, 1, kFieldAdapters, 2, 0, 0, 1920, 1080);
+  CHECK_EQ(pick.adapter_index, 0);
+  CHECK_EQ(pick.output_index, 0u);
+  CHECK_EQ(pick.reported_adapter_index, 0);
+  CHECK(pick.owner_verified);
+  CHECK_EQ(pick.matches, 1u);
+}
+
+// 缺陷形态：输出被**报在**适配器 A 的输出表里，但它的父适配器是 B。
+// 按枚举序建设备 = 每帧跨适配器（帧出得来、永远不变、没有错误码）；按身份建 = 建在 B 上。
+// 改前这条会红在 `adapter_index == 0`（只有矩形匹配，没有身份校验）。
+TEST(capture_plan_pick_follows_output_owner_over_enumeration_order) {
+  constexpr OutputRect kReportedOnWrongAdapter[] = {
+      {0, 0, 0, 0, 1920, 1080, 0x000000000000F7E5ull},  // 报在 0 上，父适配器是 1
+  };
+  const AdapterPick pick =
+      PickCaptureAdapter(kReportedOnWrongAdapter, 1, kFieldAdapters, 2, 0, 0, 1920, 1080);
+  CHECK_EQ(pick.adapter_index, 1);
+  CHECK_EQ(pick.reported_adapter_index, 0);
+  CHECK(pick.owner_verified);
+}
+
+// 克隆投屏：同一矩形在两块适配器上各报一次。结果必须可复现（取第一条身份可验证的），
+// 同时把「这块屏被报了几次」如实说出去 —— 两个候选都是合法父适配器，DXGI 不回答
+// 「谁在合成桌面」，所以这里能承诺的只有「说得清」，不是「猜得对」。
+TEST(capture_plan_pick_reports_clone_ambiguity) {
+  constexpr OutputRect kPercentClone[] = {
+      {0, 0, 0, 0, 1920, 1080, 0x0000000000011165ull},
+      {1, 0, 0, 0, 1920, 1080, 0x000000000000F7E5ull},
+  };
+  const AdapterPick pick = PickCaptureAdapter(kPercentClone, 2, kFieldAdapters, 2, 0, 0, 1920, 1080);
+  CHECK_EQ(pick.adapter_index, 0);
+  CHECK_EQ(pick.matches, 2u);
+  CHECK(pick.owner_verified);
+}
+
+// 老驱动/查询失败：拿不到父适配器 LUID 就退回枚举序，但**不许**把 owner_verified 报成 true
+// ——「没验证」与「验证通过」在日志里必须分得开。
+TEST(capture_plan_pick_without_owner_luid_is_not_verified) {
+  constexpr OutputRect kNoParent[] = {
+      {0, 0, 0, 0, 1920, 1080, 0},
+  };
+  const AdapterPick pick = PickCaptureAdapter(kNoParent, 1, kFieldAdapters, 2, 0, 0, 1920, 1080);
+  CHECK_EQ(pick.adapter_index, 0);
+  CHECK(!pick.owner_verified);
+  CHECK_EQ(pick.matches, 1u);
+  // 表里有 LUID 但输出自报的那块已经不在（热插拔/驱动重启）同样退回枚举序。
+  constexpr OutputRect kStaleParent[] = {
+      {1, 0, 0, 0, 1920, 1080, 0x000000000000ABCDull},
+  };
+  const AdapterPick stale = PickCaptureAdapter(kStaleParent, 1, kFieldAdapters, 2, 0, 0, 1920, 1080);
+  CHECK_EQ(stale.adapter_index, 1);
+  CHECK(!stale.owner_verified);
+}
+
+// 传空适配器表 = 只要枚举序（老入口的语义），且空输出表/零个数一律落空。
+TEST(capture_plan_pick_without_adapters_keeps_enumeration_order) {
+  constexpr OutputRect kReportedOnWrongAdapter[] = {
+      {0, 0, 0, 0, 1920, 1080, 0x000000000000F7E5ull},
+  };
+  const AdapterPick pick =
+      PickCaptureAdapter(kReportedOnWrongAdapter, 1, nullptr, 0, 0, 0, 1920, 1080);
+  CHECK_EQ(pick.adapter_index, 0);
+  CHECK(!pick.owner_verified);
+  CHECK_EQ(PickCaptureAdapter(kFieldOutputs, 1, kFieldAdapters, 2, 0, 0, 1280, 720).adapter_index, -1);
+  CHECK_EQ(PickCaptureAdapter(nullptr, 0, kFieldAdapters, 2, 0, 0, 1920, 1080).adapter_index, -1);
 }

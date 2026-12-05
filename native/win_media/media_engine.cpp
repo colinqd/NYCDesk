@@ -264,10 +264,17 @@ void FormatAdapterName(IDXGIAdapter1* adapter, char* buffer, std::size_t capacit
   ::WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, buffer, static_cast<int>(capacity), nullptr, nullptr);
 }
 
-// 枚举所有「挂在桌面上」的输出。不挂桌面的输出（虚拟显示器驱动的空槽位）要排除：
-// 它们的矩形是 0×0，混进来只会让「完全一致」的匹配多几个假候选。
-std::vector<OutputRect> EnumerateOutputRects() {
+// 枚举所有「挂在桌面上」的输出，连同每块输出的**父适配器 LUID** 与适配器表。
+// 不挂桌面的输出（虚拟显示器驱动的空槽位）要排除：它们的矩形是 0×0，混进来只会让
+// 「完全一致」的匹配多几个假候选。
+//
+// 父适配器 LUID 是这条链上唯一能回答「这块屏到底归谁」的事实：adapter_pos 只是枚举序，
+// 而混合显卡机器上两者可以不是同一件事（见 capture_plan.hpp 的 PickCaptureAdapter）。
+std::vector<OutputRect> EnumerateOutputRects(std::vector<AdapterRecord>* adapters_out) {
   std::vector<OutputRect> outputs;
+  if (adapters_out != nullptr) {
+    adapters_out->clear();
+  }
   ComPtr<IDXGIFactory1> factory;
   if (FAILED(::CreateDXGIFactory1(IID_PPV_ARGS(factory.ReleaseAndGetAddressOf())))) {
     return outputs;
@@ -276,6 +283,18 @@ std::vector<OutputRect> EnumerateOutputRects() {
     ComPtr<IDXGIAdapter1> adapter;
     if (factory->EnumAdapters1(adapter_pos, adapter.ReleaseAndGetAddressOf()) == DXGI_ERROR_NOT_FOUND) {
       break;
+    }
+    if (adapter == nullptr) {
+      continue;
+    }
+    if (adapters_out != nullptr) {
+      DXGI_ADAPTER_DESC1 adapter_desc{};
+      AdapterRecord record;
+      record.index = static_cast<int>(adapter_pos);
+      if (SUCCEEDED(adapter->GetDesc1(&adapter_desc))) {
+        record.luid = PackLuid(adapter_desc.AdapterLuid);
+      }
+      adapters_out->push_back(record);
     }
     for (UINT output_pos = 0;; ++output_pos) {
       ComPtr<IDXGIOutput> output;
@@ -293,6 +312,12 @@ std::vector<OutputRect> EnumerateOutputRects() {
       record.top = desc.DesktopCoordinates.top;
       record.right = desc.DesktopCoordinates.right;
       record.bottom = desc.DesktopCoordinates.bottom;
+      ComPtr<IDXGIAdapter> parent;
+      DXGI_ADAPTER_DESC parent_desc{};
+      if (SUCCEEDED(output->GetParent(IID_PPV_ARGS(parent.ReleaseAndGetAddressOf()))) &&
+          parent != nullptr && SUCCEEDED(parent->GetDesc(&parent_desc))) {
+        record.owner_luid = PackLuid(parent_desc.AdapterLuid);
+      }
       outputs.push_back(record);
     }
   }
@@ -302,31 +327,57 @@ std::vector<OutputRect> EnumerateOutputRects() {
 }  // namespace
 
 OutputAdapterRef FindOutputAdapter(const RECT& rect) noexcept {
-  const std::vector<OutputRect> outputs = EnumerateOutputRects();
-  unsigned output_index = 0;
-  const int adapter_index = MatchOutputAdapter(outputs.data(), outputs.size(), rect.left, rect.top, rect.right,
-                                               rect.bottom, &output_index);
+  std::vector<AdapterRecord> adapters;
+  const std::vector<OutputRect> outputs = EnumerateOutputRects(&adapters);
+  const AdapterPick pick = PickCaptureAdapter(outputs.data(), outputs.size(), adapters.data(),
+                                              adapters.size(), rect.left, rect.top, rect.right,
+                                              rect.bottom);
   OutputAdapterRef result;
-  result.adapter_index = adapter_index;
-  result.output_index = output_index;
+  result.adapter_index = pick.adapter_index;
+  result.output_index = pick.output_index;
+  result.matches = pick.matches;
+  result.owner_verified = pick.owner_verified;
+  result.reported_adapter_index = pick.reported_adapter_index;
+  for (const AdapterRecord& adapter : adapters) {
+    if (adapter.index == pick.adapter_index) {
+      result.expected_luid = adapter.luid;
+      break;
+    }
+  }
   return result;
 }
 
-void ReportCaptureAdapter(const char* backend, const wchar_t* stage, int requested_adapter_index,
+void ReportCaptureAdapter(const char* backend, const wchar_t* stage, const OutputAdapterRef& ref,
                           IDXGIAdapter1* actual) noexcept {
   const wchar_t* where = (stage != nullptr) ? stage : L"Adapter";
   char name[128] = {0};
   FormatAdapterName(actual, name, sizeof(name));
   DXGI_ADAPTER_DESC1 desc{};
   if (actual != nullptr && SUCCEEDED(actual->GetDesc1(&desc))) {
+    const std::uint64_t actual_luid = PackLuid(desc.AdapterLuid);
     std::fprintf(stderr,
-                 "capture_diag backend=%s stage=%ls requested=%d adapter=\"%s\" vendor=0x%04X device=0x%04X\n",
-                 (backend != nullptr) ? backend : "?", where, requested_adapter_index, name,
-                 static_cast<unsigned>(desc.VendorId), static_cast<unsigned>(desc.DeviceId));
+                 "capture_diag backend=%s stage=%ls requested=%d adapter=\"%s\" vendor=0x%04X device=0x%04X"
+                 " verified=%d matches=%u reported=%d\n",
+                 (backend != nullptr) ? backend : "?", where, ref.adapter_index, name,
+                 static_cast<unsigned>(desc.VendorId), static_cast<unsigned>(desc.DeviceId),
+                 ref.owner_verified ? 1 : 0, ref.matches, ref.reported_adapter_index);
+    // 设备不在被采集输出所属的适配器上：这是**慢而无声**的那一类故障（每帧多一次跨适配器
+    // 拷贝；DXGI 复制直接 UNSUPPORTED），所以单独一行说清楚，别让它藏在上一行的字段里。
+    if (ref.expected_luid != 0 && actual_luid != ref.expected_luid) {
+      std::fprintf(stderr,
+                   "capture_diag backend=%s stage=%ls cross_adapter=1 expected_luid=%016llX "
+                   "device_luid=%016llX\n",
+                   (backend != nullptr) ? backend : "?", where,
+                   static_cast<unsigned long long>(ref.expected_luid),
+                   static_cast<unsigned long long>(actual_luid));
+    }
   } else {
     // 设备拿不到父适配器（理论上不该发生）：如实说「不知道」，不要伪造一个下标。
-    std::fprintf(stderr, "capture_diag backend=%s stage=%ls requested=%d adapter=unknown\n",
-                 (backend != nullptr) ? backend : "?", where, requested_adapter_index);
+    std::fprintf(stderr,
+                 "capture_diag backend=%s stage=%ls requested=%d adapter=unknown verified=%d matches=%u"
+                 " reported=%d\n",
+                 (backend != nullptr) ? backend : "?", where, ref.adapter_index,
+                 ref.owner_verified ? 1 : 0, ref.matches, ref.reported_adapter_index);
   }
   std::fflush(stderr);
 }
