@@ -150,7 +150,15 @@ keyframe=1` 并强行发帧 + 补 IDR；收工行补 `video_peer recv_frames=…
 | `python protocol/codegen/gen.py --check` | 12 file(s) up to date（schema_rev=22，未动协议） |
 | `python tools/ci/runall.py` | **10/10 PASS** |
 | `python tools/ci/runall.py --selftest` | **44/44** |
-| dup | `dup=16702 cap=16918 headroom=216 ratio=0.014809 input_digest=1d9699b00d6e`（已 `--update-baseline` 刷成新记录；headroom 216 偏黄，见 Lesson） |
+| dup | `dup=16702 cap=16918 headroom=216 ratio=0.014809 input_digest=1d9699b00d6e`（已 `--update-baseline` 刷成新记录，并按 `rules_guard.py --update-lock` 重签；headroom 216 偏黄，见 Needs 4） |
+
+提交顺序：`4ca50dd0` fix（产品 + 用例 + 夹具）→ `66b29505` docs（报告 + dup 基线）→ `906751fd` chore（重签 rules_guard）。
+第一次提交后的门禁跑报 `rules_guard FAIL … dup_baseline.json abs_cap 16850 -> 16918` —— 那是**设计如此**：
+基线文件的值也在签名单里，改了基线必须重签并写 why。重签后 10/10。
+
+一次偶发红（记录在案）：提交后第一轮 `ctest -j 4` 有一条失败而 `tail` 里那行被截掉、`LastTest.log` 随后被
+下一次运行覆盖，**没能留下用例名**。之后连跑三轮（`-j 4`、`-j 4`、`-j 1`）都是 **73/73**，串行那一轮零失败。
+按 CREW「只出现一次先记录」，不作为回归处理；下次再见到同样的形态先抓全量输出。
 
 `common_sync` 第一次跑是**红**的（`missing=1`）：新文件 `media/peer_picture.cpp` 没进 `native/win_media` 的手写清单。
 这道门禁正是为这种事写的（2026-11-29 的 LNK2019 事故），补进清单后转绿 —— 记在这里是因为"补清单"这个动作本身
