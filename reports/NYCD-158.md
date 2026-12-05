@@ -437,3 +437,45 @@ FAIL udp_stun_late_reply_from_first_target_is_ignored
 ```
 
 MinGW 全量 ctest **83/83**（含这条新用例）。
+
+## 19. `UdpStream`：可靠有序流（Android 侧），与 native 同口径
+
+`apps/android/app/src/main/java/com/nycdesk/app/net/UdpStream.kt`（新）
+
+| 组成 | 与 native 的对应 |
+| --- | --- |
+| 20 字节头：`ticket\|seq\|ack\|ack_bits`（大端） | `P2pWire.encodeStreamHeader`，被跨语言金标钉在 native 字节上 |
+| 分片 ≤ mtu−20（缺省 1180），重传沿用原序号 | `payload_per_segment_` |
+| 累计 ack + 32 位 SACK 位图（bit0 = ack+1）；SACK 只标已确认、释放只从队首连续进行 | `HandleAck` |
+| RTO 超时：cwnd→1、ssthresh 减半、RTO×2 封顶 3s；有进展就恢复初值 | `MaybeRetransmit` |
+| 三个重复确认 → 快速重传队首 | `kFastRetransmitDupAcks = 3` |
+| 初值 cwnd 10 / ssthresh 64 / 上限 256 | 同值 |
+| 收：乱序缓冲 ≤ 96 片、重复片只更新确认位图、**零载荷 = 纯确认不占序号** | `HandleDatagram` 的 NYCD-158 根因修复 |
+
+有两处刻意比 native 更严：`txUnacked` 只数**未确认**的片（native 的窗口限流也是这么数的，
+但 stats 里原来数的是在途集合大小，被 SACK 标过却因空洞未能释放的片会被算成"还满着"）；
+`peer` 会跟着最近一条合法数据报的来源更新（NAT 重映射后回包才不会打不回去）。
+
+## 20. `UdpStream` 的判据与红证据（11 条，9 条实测改坏就红）
+
+| # | 判据 | 改坏方式 → 红的原文 |
+| --- | --- | --- |
+| U1 | `zeroPayloadAckDoesNotConsumeSequence` | 删掉 `if (payloadSize <= 0) return` → `expected:<HELLO> but was:<null>`（确认包占掉了 seq 0，真数据被判重复丢掉） |
+| U2 | `outOfOrderSegmentsAreReassembled` | 不缓冲乱序片 → `expected:<HELLO-[WORLD]> but was:<HELLO-[]>` |
+| U3 | `sackMarksAheadSegmentsAsReceived` | 不认 ack_bits → `SACK 之后只剩序号 1 该在途 expected:<1> but was:<3>` |
+| U4 | `rtoFiresOnlyAfterTimeAdvances` | 收包不按切片等待（等价 `step(0)`）→ `RTO 到期必须重传：0` |
+| U5 | `threeDuplicateAcksTriggerFastRetransmit` | 去掉快速重传分支 → `expected:<1> but was:<0>` |
+| U6 | `foreignTicketIsDropped` | 不校验票 → `expected null, but was:<[B@…>`（上一场会话的残留被交付） |
+| U7 | `progressRestoresBackedOffRto` | 有进展不恢复初值 → `expected:<200> but was:<400>` |
+| U8 | `windowLimitsInFlightAndAdvancesOnAck` | 去掉 cwnd 限流 → `expected:<10> but was:<12>` |
+| U9 | `peerFollowsSenderAddress` | 不跟来源地址 → `expected:<PunchAddress(198.51.100.1, 3478)> but was:<PunchAddress(203.0.113.77, 51000)>` |
+| — | `initialRtoFollowsPunchRttNotAConstant` | 裁决 1：`deriveInitialRtoMs(600) == 1200`、`(40) == 150`，且流内 `currentRtoMs` 分别 1200/150（不是常量 200） |
+| — | `handcraftedHeaderBytesAreUnderstood` | 20 字节头**逐字节手写**（不经过任何编码器）也能被正确解析 —— 这一条防的是"编解两端自洽" |
+
+**关于"两端自洽"的防法**（Captain 要求 1）：编对端数据报用的是 `P2pWire.encodeStreamHeader`，
+而这一份编码器本身被 `tests/fixtures/p2p_wire_vectors.json` 钉在 native 的字节上（两条用例、
+同一份文件）；另外 U11 手写头部字节，绕过编码器直接验收包路径的偏移。
+
+**时间纪律**（Captain 要求 2）：U4 证明"不前进就永不触发"，U5 与 U7 分别在"只有重复确认"
+与"退避之后又有进展"两条时间轴上验证；`ScriptedIo` 在没有回包时按等待窗口推进假时钟，
+所以这三条都不依赖真 sleep。
