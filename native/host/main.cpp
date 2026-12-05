@@ -134,7 +134,9 @@ void PrintUsage() {
       "  --drop-video-burst <period>:<len> 故障注入：每 period 帧丢前 len 帧（造可重复的丢包簇）\n"
       "  --advertise <addr[:port]> 登记到信令服务的候选地址（默认自动探测 LAN IPv4；显式给 127.0.0.1\n"
       "                         即回环自测；带端口 = 登记端口的覆盖值，走中继/隧道时用；暂不支持 IPv6 字面量）\n"
-      "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
+      "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听；\n"
+      "                         挂上信令后同时接受推送来的中继票（直连与中继两条路同时武装，\n"
+      "                         没有「切换模式」这种参数）\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
       "  --identity-dir <dir>   设备身份密钥目录（默认 %%LOCALAPPDATA%%/NYCDesk/identity）\n"
       "  --instance-dir <dir>   实例锁记录的目录（默认 %%LOCALAPPDATA%%/NYCDesk；只给联调/验收用，\n"
@@ -146,7 +148,7 @@ void PrintUsage() {
       "  --insecure-plaintext  会话通道**明文 TCP**（仅开发/回环；启动时打印 session_tls=off 并告警）\n"
       "  --no-input             只传画面、不注入键鼠（被控端设置里关掉「允许远程输入」时用）\n"
       "  --allow-input          显式授权远程注入（Linux 默认**不授权**：长驻不等于默认放权）\n"
-      "  --serve                长驻：一条会话结束后继续监听同一端口（需固定 --listen 端口）\n"
+      "  --serve                长驻：一条会话结束后继续等会话（直连或中继，先到先得；需固定 --listen 端口）\n"
       "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
       "                         收工路径退出（放锁、删实例记录、停采集）。不给 = 手工起的，\n"
       "                         不受任何人收走。\n"
@@ -375,13 +377,12 @@ int main(int argc, char** argv) {
   std::string identity_dir;
   // 实例锁记录的落盘目录：默认与身份同族；显式给值只出现在验收脚本里（隔离真实用户目录）。
   std::string instance_dir;
-  // --via-relay：强制走中继（不监听本地端口）。票据由信令服务签发，本进程只等推送。
-  bool via_relay = false;
-  std::uint32_t relay_wait_ms = 20000;
-  // 重新授权默认**关**：打开它意味着"一条会话结束后不退出，继续等下一张票"，
-  // 那会改变所有既有脚本的退出时机（宿主不再自己收工）。需要长驻中继宿主时显式打开。
-  bool relay_reauth = false;
-  std::uint32_t relay_sessions = 4;
+  // 中继不再是"模式"（2026-12-04，NYCD-145）：只要挂了信令，宿主就**同时**监听本地端口
+  // 并接受推送来的中继票。通道选择从参数空间里删掉之后，就没有"换网络要换启动参数"这件事。
+  // 因此 --via-relay 收下但不改变任何行为（旧脚本不会因为这一位而失效），
+  // --relay-reauth / --relay-sessions / --relay-wait-ms 一并删除：它们的语义已经被
+  // --serve 的会话获取循环整体取代，留成"不起作用但能传"的开关会把运维骗进错误的预期。
+  bool legacy_via_relay = false;
   bool print_identity = false;
   // 只传画面、不注入：被控端设置页的「允许远程输入」关闭时由桌面壳传进来。
   // 做成显式参数而不是环境变量：宿主是一份可独立运行的 CLI，参数就是它的契约。
@@ -731,24 +732,18 @@ int main(int argc, char** argv) {
       continue;
     }
     if (is("--via-relay")) {
-      via_relay = true;
+      // 收下但不改变行为：中继与直连现在是同一个进程的两条路（见上面的注释）。
+      // 打一行是必须的——不说话地忽略会让运维以为"没给这一位，所以没开中继"。
+      legacy_via_relay = true;
       continue;
     }
-    if (is("--relay-wait-ms") && has_value) {
-      relay_wait_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
-      continue;
-    }
-    if (is("--relay-reauth")) {
-      relay_reauth = true;
-      continue;
-    }
-    if (is("--relay-sessions") && has_value) {
-      relay_sessions = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
-      if (relay_sessions == 0) {
-        std::fprintf(stderr, "--relay-sessions 必须 >= 1\n");
-        return 2;
-      }
-      continue;
+    if (is("--relay-reauth") || is("--relay-sessions") || is("--relay-wait-ms")) {
+      std::fprintf(stderr,
+                   "host: %s 已删除（2026-12-04）：中继现在与直连**同时**武装，"
+                   "会话获取由 --serve 统一承担，不再有\"只等中继\"的循环与次数上限。\n"
+                   "host: 长驻请用 --serve；去掉这一位重跑即可。\n",
+                   flag);
+      return 2;
     }
     if (is("--identity-dir") && has_value) {
       identity_dir = argv[++index];
@@ -1249,10 +1244,12 @@ int main(int argc, char** argv) {
     }
     session_identity.reset(raw_identity);
     config.tls_identity = session_identity.get();
-    if (via_relay) {
-      // 中继模式下对端不在同一台机器上，拿不到本机 stdout。这里在**等授权之前**就把
-      // 会话 pin 打出来，联调脚本才能把它喂给客户端；生产环境由端点配置/PKI 下发给主控端。
+    if (signaling_host[0] != '\0') {
+      // 挂信令时对端（主控端）不在同一台机器上，读不到本机 stdout。这里在**连信令之前**
+      // 就把会话 pin 打出来，联调脚本才能把它喂给客户端；生产环境由 lookup_reply 下发。
       // RunHost 还会再打一次同样的行（直连脚本按那次解析），所以这里用 first-match 就能读。
+      // 以前这条只在 --via-relay 下打；现在两条路同时武装，中继会话随时可能来，
+      // 所以判据改成"挂了信令"。
       const std::string_view early_pin = config.tls_identity->SpkiPin();
       std::printf("session_tls=on spki_pin=%.*s\n", static_cast<int>(early_pin.size()), early_pin.data());
       std::fflush(stdout);
@@ -1697,24 +1694,6 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
   }
 
-  // 等观众申请中继时服务器推过来的授权。它会同时推给会话两端，本进程拿到的是 host 票。
-  // 抽成 lambda：重新授权时同一段逻辑要再跑一次（每次会话一张新票），复制一份必然走样。
-  auto obtain_relay_grant = [&]() -> nycdesk::Status {
-    nycdesk::protocol::SignalingRelay grant{};
-    const nycdesk::Status waited = signaling->WaitRelayGrant(&grant, relay_wait_ms);
-    if (!nycdesk::IsOk(waited)) {
-      std::fprintf(stderr, "host: 等中继授权失败（%s，预算 %ums）\n", nycdesk::StatusName(waited), relay_wait_ms);
-      return waited;
-    }
-    std::string grant_error;
-    const nycdesk::Status applied =
-        nycdesk::session::ApplyAndLogRelayGrant(grant, &config.relay, "host", &grant_error);
-    if (!nycdesk::IsOk(applied)) {
-      std::fprintf(stderr, "host: %s\n", grant_error.c_str());
-    }
-    return applied;
-  };
-
   // 停心跳：先置位（监护线程在下一个 Step 前会看到），再唤醒等待。
   // 两步缺一不可 —— 只置位的话线程正睡在退避里，最长要等 30s 才退出。
   const auto stop_heartbeat = [&] {
@@ -1729,75 +1708,78 @@ int main(int argc, char** argv) {
   };
 
   nycdesk::Status status = nycdesk::Status::Ok;
-  if (via_relay) {
-    if (signaling == nullptr) {
-      std::fprintf(stderr, "host: --via-relay 必须同时给 --via-signaling（中继票据由信令服务签发）\n");
+  if (signaling == nullptr) {
+    if (legacy_via_relay) {
+      // 给了 --via-relay 却没挂信令：中继票只能由信令签发，这条组合没有意义。
+      // 明确拒绝而不是静默忽略——静默忽略会让脚本以为"这次是中继会话"。
+      std::fprintf(stderr, "host: --via-relay 需要同时给 --via-signaling（中继票由信令服务签发）\n");
       return 2;
     }
-    const nycdesk::Status first = obtain_relay_grant();
-    if (!nycdesk::IsOk(first)) {
-      stop_heartbeat();
-      return 1;
-    }
+  } else {
+    // 中继与直连**同时**武装（2026-12-04，NYCD-145）：这里只提供"取一张票"的回调，
+    // 调度交给 RunHost —— 它在等会话时同时轮询监听与这张票，先到先得。
+    //
+    // 为什么回调是**非阻塞**的（1ms 的等待预算）：RunHost 每 200ms 问一次，票晚 200ms
+    // 被取走无关紧要（票有效期 60s），但阻塞在这里会让直连侧整整一段都接不到人。
+    config.relay_grant = [&signaling](nycdesk::transport::RelayEndpoint* out) -> nycdesk::Status {
+      if (signaling == nullptr || out == nullptr) {
+        return nycdesk::Status::InvalidArgument;
+      }
+      nycdesk::protocol::SignalingRelay grant{};
+      const nycdesk::Status waited = signaling->WaitRelayGrant(&grant, 1);
+      if (!nycdesk::IsOk(waited)) {
+        return waited;  // Timeout = 这一刻没有票（正常的空轮询）
+      }
+      std::string grant_error;
+      const nycdesk::Status applied =
+          nycdesk::session::ApplyAndLogRelayGrant(grant, out, "host", &grant_error);
+      if (!nycdesk::IsOk(applied)) {
+        // 票过期/字段缺失：说清是哪一张、为什么用不了，然后照常等下一张。
+        std::fprintf(stderr, "host: 中继票不可用（%s）\n", grant_error.c_str());
+        return applied;
+      }
+      std::printf("relay_grant role=host session=%s addr=%s port=%u\n", out->session_id.c_str(), out->host,
+                  static_cast<unsigned>(out->port));
+      std::fflush(stdout);
+      return nycdesk::Status::Ok;
+    };
   }
 
-  bool link_lost = false;
-  if (via_relay) {
-    config.link_lost = &link_lost;
-  }
-
-  // 长驻：一条会话结束后**继续监听同一端口**。与 systemd 的 Restart=always 是两件事 ——
-  // 后者兜进程崩溃，这里兜「会话正常结束」（对端 Bye、max_messages 到点、握手失败）。
+  // 长驻：一条会话结束后**继续等会话**（直连或中继，先到先得）。与 systemd 的
+  // Restart=always 是两件事 —— 后者兜进程崩溃，这里兜「会话正常结束」（对端 Bye、
+  // max_messages 到点、握手失败、中继链路断开）。
   // 端口必须固定：端口 0 会让每次重启换一个端口，而信令服务里登记的候选地址就作废了。
   if (serve_forever && config.port == 0) {
     std::fprintf(stderr, "host: --serve 需要固定端口（--listen <addr>:<port>），端口 0 会每次换端口\n");
     return 2;
   }
-  if (serve_forever) {
+  {
     std::uint32_t backoff_ms = 200;
     std::uint32_t session_index = 0;
     while (true) {
       status = nycdesk::session::RunHost(config);
+      ++session_index;
       if (config.stop_requested != nullptr && config.stop_requested->load()) {
         break;
       }
-      ++session_index;
-      std::printf("serve_session_end index=%u status=%s\n", session_index,
-                  nycdesk::StatusName(status));
+      if (!serve_forever) {
+        // 一次性会话：跑完就退（既有行为，脚本按退出码判定）。
+        // 中继票还在往队列里来也无所谓 —— 一次性宿主不承诺"接下一张"。
+        break;
+      }
+      std::printf("serve_session_end index=%u status=%s\n", session_index, nycdesk::StatusName(status));
       std::fflush(stdout);
-      // 正常收工就立刻回到监听；连续失败才退避（否则一个坏掉的端口会把 CPU 打满）。
+      // 正常收工就立刻回到等会话；连续失败才退避（否则一个坏掉的端口会把 CPU 打满）。
       if (nycdesk::IsOk(status)) {
         backoff_ms = 200;
         continue;
       }
-      std::fprintf(stderr, "host: 会话以 %s 结束，%ums 后重新监听（长驻模式）\n",
+      std::fprintf(stderr, "host: 会话以 %s 结束，%ums 后重新等会话（长驻模式）\n",
                    nycdesk::StatusName(status), backoff_ms);
       std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
       backoff_ms = backoff_ms * 2 > serve_backoff_max_ms ? serve_backoff_max_ms : backoff_ms * 2;
       status = nycdesk::Status::Ok;  // 重试本身不算失败
     }
-  } else {
-    status = nycdesk::session::RunHost(config);
-  }
-  // 重新授权：一条中继会话结束后再等下一张票。
-  //
-  // 票据一次性，所以"接着跑"只可能是新票 + 新会话 —— 旧连接在中继侧已经随它作废。
-  // 上限是会话条数（不是重试次数）：这样"宿主长驻"这件事有明确边界，脚本能等它自己退。
-  for (std::uint32_t served = 1; via_relay && relay_reauth && served < relay_sessions; ++served) {
-    if (config.stop_requested != nullptr && config.stop_requested->load()) {
-      break;
-    }
-    std::printf("relay_reauth role=host session=%u link_lost=%s status=%s waiting_for_grant\n", served + 1u,
-                link_lost ? "true" : "false", nycdesk::StatusName(status));
-    std::fflush(stdout);
-    // 授权拿不到就不再空转：信令侧没票意味着"没有观众要来"，继续等只是拖着进程不退出。
-    const nycdesk::Status regranted = obtain_relay_grant();
-    if (!nycdesk::IsOk(regranted)) {
-      status = regranted;
-      break;
-    }
-    link_lost = false;
-    status = nycdesk::session::RunHost(config);
   }
   stop_heartbeat();
   if (signaling != nullptr) {

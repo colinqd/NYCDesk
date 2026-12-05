@@ -1,0 +1,58 @@
+# NYCDesk 入口分流器 systemd 单元（muxd）。
+#
+# 安装：见 docs/ingress.md §3。这份单元是**给运维照抄的**，不是脚本渲染的模板——
+# 它的参数很少（三个后端地址），模板化只会让"线上到底跑的是哪一版"更难确认。
+#
+# 为什么入口要有中继后端（-relay，2026-12-04 NYCD-145）：
+#   中继前导是明文一行、首字节 'N'（0x4E），与 TLS（首字节 0x16）在同一个端口上用
+#   一个字节就能分开。中继因此不需要额外的公网端口，也不需要动云安全组。
+#
+# 硬性设计：
+#   - Restart=always：入口是所有人的第一跳，进程"自己退出"只有可能是异常。
+#   - 只监听公网那一张网卡上的 8443；三个后端全在本机回环上，不对外暴露。
+#   - 不落盘、不加能力、不解析 TLS：它只搬字节，被完全拿下也读不到任何会话内容。
+[Unit]
+Description=NYCDesk ingress mux (signaling / tunnel / relay on one port)
+Documentation=https://github.com/colinqd/NYCDesk/blob/main/docs/ingress.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nycdesk
+Group=nycdesk
+# 中继后端（127.0.0.1:9444）由 nycdesk-relay.service 提供；它没起来时入口不会挂，
+# 而是每条中继连接留一行 route=relay reason=backend_dial 后关闭——信令不受影响。
+ExecStart=/opt/nycdesk/muxd \
+    -listen 0.0.0.0:8443 \
+    -signaling 127.0.0.1:9443 \
+    -tunnel 127.0.0.1:9477 \
+    -sni-prefix nycdesk-tunnel. \
+    -relay 127.0.0.1:9444 \
+    -sniff-timeout 10s \
+    -dial-timeout 5s
+
+Restart=always
+RestartSec=2s
+TimeoutStopSec=10
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# 会话是长连接：一个文件描述符对应一条会话（入口只做透传，每会话两条 fd）。
+LimitNOFILE=65536
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=nycdesk-muxd
+
+[Install]
+WantedBy=multi-user.target

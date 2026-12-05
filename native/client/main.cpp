@@ -46,6 +46,7 @@
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
 #include "nycdesk/protocol_gen.hpp"
+#include "nycdesk/session/candidate_reach.hpp"
 #include "nycdesk/session/client_runner.hpp"
 #include "nycdesk/session/inject_gate.hpp"
 #include "nycdesk/session/relay_grant.hpp"
@@ -140,7 +141,11 @@ void PrintUsage() {
       "                         配合 --via-signaling 时改为向信令服务 lookup\n"
       "  --via-signaling <addr:port> 先向信令服务查找（TLS 1.3 + SPKI pin）再连宿主\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
-      "  --via-relay           不走直连：向信令申请中继授权，经中继与宿主建立会话\n"
+      "  --via-relay           **强制**走中继：向信令申请中继授权，完全不尝试直连\n"
+      "                         不给这一位时按候选自动判定：候选是私网地址、而本机不在那个\n"
+      "                         网络里（例如手机在蜂窝网络上）就直接申请中继，不花时间拨直连；\n"
+      "                         直连失败且服务器提供中继时会自动改走中继一次（日志\n"
+      "                         transport_choice= / transport_fallback= 两行说明选了哪条路）\n"
       "  --relay-wait-ms <n>   等中继授权的预算（默认 20000）\n"
       "  --relay-reauth        断链后重新申请中继票并重连（默认关：断链即终态）\n"
       "  --relay-attempts <n>  --relay-reauth 时最多尝试几次（默认 4）\n"
@@ -184,6 +189,19 @@ void PrintUsage() {
 }
 
 std::uint64_t NowMs(Clock& clock) { return clock.NowUs() / 1000u; }
+
+// 本机网段视图（候选"值得不值得拨"的输入）：枚举走 common 的 net_local.hpp，
+// 与宿主侧 LocalIPv4Addresses 同一份实现（NYCD-146 之后不再有第二份 OS 调用）。
+std::vector<nycdesk::net::LocalV4> LocalView() {
+  std::vector<nycdesk::transport::LocalIpv4> found;
+  (void)nycdesk::transport::EnumerateLocalIpv4(&found);
+  std::vector<nycdesk::net::LocalV4> local;
+  local.reserve(found.size());
+  for (const nycdesk::transport::LocalIpv4& entry : found) {
+    local.push_back(nycdesk::net::LocalV4{entry.addr, entry.prefix});
+  }
+  return local;
+}
 
 std::unique_ptr<Channel> DialChannel(const nycdesk::session::ClientConfig& config, Clock& clock) {
   const nycdesk::transport::Endpoint endpoint = config.endpoint;
@@ -1066,6 +1084,15 @@ int main(int argc, char** argv) {
   // known 与空表是两件事：known=false 表示「没问过」，空表表示「问了，对端没报（旧 host）」。
   std::vector<nycdesk::protocol::Display> remote_displays;
   bool remote_displays_known = false;
+  // 这次会话想不想走中继：`--via-relay` 是**强制**（永不尝试直连），lookup 之后的
+  // 可达性判定也可以把它置真（候选是私网地址、本机不在那个网络里）。
+  bool relay_wanted = via_relay;
+  // 服务端到底给没给出票：`RELAY_REQUIRED`（服务器没配中继）时必须能回落到直连，
+  // 否则"没有中继的部署"会因为这条自动判定而变得连不上。
+  bool relay_offered = false;
+  // 服务器已经明确说过"我没有中继"：直连再失败时不要再申请一次（那只会再拿到同一个
+  // RELAY_REQUIRED，把一次失败变成两次往返）。
+  bool relay_refused = false;
   if (signaling_host[0] != '\0') {
     if (tls_pin.empty()) {
       std::fprintf(stderr, "client: --via-signaling 必须同时给 --tls-pin（TLS 1.3 SPKI pin）\n");
@@ -1086,7 +1113,11 @@ int main(int argc, char** argv) {
     }
     // 中继授权是推送语义（105 由服务器推给会话两端），一请求一回复的读循环收不到它。
     // 泵一旦启动就是这条连接唯一的读者，之后所有 RPC 都改由泵分发回复。
-    if (via_relay) {
+    //
+    // 以前只在 --via-relay 下启动。现在"要不要走中继"是 lookup 之后才判定的（候选是不是
+    // 本机到不了的私网地址），所以泵必须无条件启动——否则自动判定选中中继时，票已经被
+    // 服务器推过来了却没人收，表现成"服务器说发了、客户端说没收到"。
+    {
       const nycdesk::Status pumped = client.StartPushPump();
       if (!nycdesk::IsOk(pumped)) {
         std::fprintf(stderr, "client: 信令入站泵启动失败（%s）\n", nycdesk::StatusName(pumped));
@@ -1108,65 +1139,90 @@ int main(int argc, char** argv) {
         return looked_up;
       }
 
-      // 候选选择（NYCD-146）。
+      // 候选选择：两层（NYCD-146 竞速 + NYCD-145 可达性）。
       //
-      // 旧行为：按 priority 取一条，拨不通就等满一次超时（跨网络时 6 秒起步），而真正能用的
-      // 公网候选排在后面根本没被拨过。现在：多条候选**并行**拨，同网段优先、公网/中继错开
-      // 300ms，先连上的赢；没有一条可用时给出「为什么 + 该做什么」而不是等超时。
+      // NYCD-146 的竞速解决的是"多条候选里先拨哪条"：并行拨，同网段优先、公网/中继错开
+      // 300ms，先连上的赢。它解决不了"一条候选都不值得拨"——跨网络时那批私网候选拨了白拨，
+      // 竞速只会把 4 秒预算耗在一条注定失败的路上，而这 4 秒里客户端连中继票都没申请过
+      // （2026-12-04 现场：`failed to connect to /192.168.110.228 … after 6000ms`）。
       //
-      // 中继路径不竞速：中继地址由服务器下发，候选在这条路径上只是兜底。
+      // 所以先答**列表级**的问题（纯函数，`session/candidate_reach.hpp`）：
+      //   * 至少有一条值得拨 → 交给竞速（可达性判据与竞速共用 net/candidate_race.hpp）；
+      //   * 一条都不值得 → 一次都不拨，直接申请中继；中继不可用时再由壳回落到直连
+      //     （`relay_unavailable … fallback=direct`）。
+      //
+      // `--via-relay` 是强制中继：那时判定不生效（用户点名要走中继），候选只作兜底。
       std::string candidate_addr;
       std::uint16_t candidate_port = 0;
+      const nycdesk::protocol::Candidate* best = nullptr;
+      for (const nycdesk::protocol::Candidate& candidate : reply.candidates) {
+        if (candidate.addr.empty() || candidate.port == 0) {
+          continue;
+        }
+        if (best == nullptr || candidate.priority > best->priority) {
+          best = &candidate;
+        }
+      }
+      if (best == nullptr) {
+        std::fprintf(stderr, "pairing_failed code=NO_CANDIDATE device=%s\n",
+                     reply.device.device_id.c_str());
+        return Status::NotFound;
+      }
       if (via_relay) {
-        const nycdesk::protocol::Candidate* best = nullptr;
-        for (const nycdesk::protocol::Candidate& candidate : reply.candidates) {
-          if (candidate.addr.empty() || candidate.port == 0) {
-            continue;
-          }
-          if (best == nullptr || candidate.priority > best->priority) {
-            best = &candidate;
-          }
-        }
-        if (best == nullptr) {
-          std::fprintf(stderr, "pairing_failed code=NO_CANDIDATE device=%s\n",
-                       reply.device.device_id.c_str());
-          return Status::NotFound;
-        }
+        // 中继路径不竞速：中继地址由服务器下发，候选在这条路径上只是 endpoint 的兜底值。
         candidate_addr = best->addr;
         candidate_port = best->port;
       } else {
-        // 竞速只拨 TCP（TLS 与身份校验在赢家上做一次，理由见 candidate_race.hpp）。
-        const std::unique_ptr<nycdesk::net::CandidateDialer> race_dialer =
-            nycdesk::net::CreateTransportDialer();
-        // 本机网段：候选是否"同一网段"只能由本机回答（net_local.hpp 的实现是 OS 调用）。
-        std::vector<nycdesk::transport::LocalIpv4> local_ipv4;
-        (void)nycdesk::transport::EnumerateLocalIpv4(&local_ipv4);
-        std::vector<nycdesk::net::LocalV4> local;
-        local.reserve(local_ipv4.size());
-        for (const nycdesk::transport::LocalIpv4& entry : local_ipv4) {
-          local.push_back(nycdesk::net::LocalV4{entry.addr, entry.prefix});
+        // 本机网段视图：候选"是不是同一个网络"只能由本机回答（net_local.hpp 的实现是 OS 调用）。
+        const std::vector<nycdesk::net::LocalV4> local = LocalView();
+        const std::size_t dialable =
+            nycdesk::session::DialableCandidateCount(reply.candidates, local);
+        relay_wanted =
+            nycdesk::session::ChooseDirectAttempt(reply.candidates, local) ==
+            nycdesk::session::DirectChoice::kPreferRelay;
+        std::string local_text;
+        for (const nycdesk::net::LocalV4& entry : local) {
+          if (!local_text.empty()) {
+            local_text += ",";
+          }
+          local_text += entry.addr;
         }
-        const nycdesk::net::RaceResult raced = nycdesk::net::RaceCandidates(
-            reply.candidates, local, nycdesk::net::RaceOptions{}, race_dialer.get());
-        for (const std::string& line : raced.trace) {
-          std::printf("candidate_race %s\n", line.c_str());
-        }
-        if (!raced.connected()) {
-          std::printf("candidate_race failed status=%s elapsed_ms=%llu\n",
-                      nycdesk::StatusName(raced.status),
+        std::printf("transport_choice=%s candidates=%u dialable=%u local=%s\n",
+                    relay_wanted ? "relay" : "direct",
+                    static_cast<unsigned>(reply.candidates.size()),
+                    static_cast<unsigned>(dialable),
+                    local_text.empty() ? "-" : local_text.c_str());
+        std::fflush(stdout);
+        if (relay_wanted) {
+          // 候选留作 endpoint 的兜底值：中继票到手后真正拨的是中继地址。
+          candidate_addr = best->addr;
+          candidate_port = best->port;
+        } else {
+          // 竞速只拨 TCP（TLS 与身份校验在赢家上做一次，理由见 candidate_race.hpp）。
+          const std::unique_ptr<nycdesk::net::CandidateDialer> race_dialer =
+              nycdesk::net::CreateTransportDialer();
+          const nycdesk::net::RaceResult raced = nycdesk::net::RaceCandidates(
+              reply.candidates, local, nycdesk::net::RaceOptions{}, race_dialer.get());
+          for (const std::string& line : raced.trace) {
+            std::printf("candidate_race %s\n", line.c_str());
+          }
+          if (!raced.connected()) {
+            std::printf("candidate_race failed status=%s elapsed_ms=%llu\n",
+                        nycdesk::StatusName(raced.status),
+                        static_cast<unsigned long long>(raced.elapsed_ms));
+            std::fflush(stdout);
+            std::fprintf(stderr, "client: %s\n", raced.message.c_str());
+            return IsOk(raced.status) ? Status::NotFound : raced.status;
+          }
+          std::printf("candidate_race winner=%s:%u kind=%s elapsed_ms=%llu\n",
+                      raced.winner.addr.c_str(), static_cast<unsigned>(raced.winner.port),
+                      raced.winner.kind.c_str(),
                       static_cast<unsigned long long>(raced.elapsed_ms));
-          std::fflush(stdout);
-          std::fprintf(stderr, "client: %s\n", raced.message.c_str());
-          return IsOk(raced.status) ? Status::NotFound : raced.status;
+          candidate_addr = raced.winner.addr;
+          candidate_port = raced.winner.port;
+          // 竞速只验 TCP 可达性；这条 socket 在这里关掉，真正的会话由 RunClient 重新拨号
+          // 并做 TLS（身份校验只做一次，也不占用竞速的切片预算）。
         }
-        std::printf("candidate_race winner=%s:%u kind=%s elapsed_ms=%llu\n",
-                    raced.winner.addr.c_str(), static_cast<unsigned>(raced.winner.port),
-                    raced.winner.kind.c_str(),
-                    static_cast<unsigned long long>(raced.elapsed_ms));
-        candidate_addr = raced.winner.addr;
-        candidate_port = raced.winner.port;
-        // 竞速只验 TCP 可达性；这条 socket 在这里关掉，真正的会话由 RunClient 重新拨号
-        // 并做 TLS（身份校验只做一次，也不占用竞速的切片预算）。
       }
       nycdesk::CopyTextTruncated(config.endpoint.host, sizeof(config.endpoint.host),
                                  candidate_addr.c_str());
@@ -1277,21 +1333,37 @@ int main(int argc, char** argv) {
       std::printf("signaling_connect session=%s\n", connect_reply.session_id.c_str());
       std::fflush(stdout);
     }
-    if (via_relay) {
+    if (relay_wanted) {
       nycdesk::protocol::SignalingRelay request{};
       request.session_id = connect.session_id;
       nycdesk::protocol::SignalingRelay grant{};
       const nycdesk::Status asked = client.RequestRelay(request, &grant, relay_wait_ms);
       if (!nycdesk::IsOk(asked)) {
-        std::fprintf(stderr, "client: 申请中继授权失败（%s）\n", nycdesk::StatusName(asked));
-        return asked;
-      }
-      std::string grant_error;
-      const Status applied =
-          nycdesk::session::ApplyAndLogRelayGrant(grant, &config.relay, "viewer", &grant_error);
-      if (!IsOk(applied)) {
-        std::fprintf(stderr, "client: %s\n", grant_error.c_str());
-        return applied;
+        const std::string code = client.last_error().code;
+        // 自动模式下"服务器没配中继"是一个部署事实，不是故障：回落到直连，并**说出来**。
+        // 显式 --via-relay 仍然当场失败——用户点名要走中继时，静默改走直连等于骗他。
+        const bool server_has_no_relay = code == "RELAY_REQUIRED" || code == "VERSION_UNSUPPORTED";
+        const bool fallback_allowed = !via_relay && (server_has_no_relay || asked == Status::Timeout);
+        if (fallback_allowed) {
+          std::printf("relay_unavailable code=%s fallback=direct\n",
+                      code.empty() ? nycdesk::StatusName(asked) : code.c_str());
+          std::fflush(stdout);
+          relay_wanted = false;
+          relay_refused = server_has_no_relay;
+        } else {
+          std::fprintf(stderr, "client: 申请中继授权失败（%s code=%s）\n", nycdesk::StatusName(asked),
+                       code.c_str());
+          return asked;
+        }
+      } else {
+        std::string grant_error;
+        const Status applied =
+            nycdesk::session::ApplyAndLogRelayGrant(grant, &config.relay, "viewer", &grant_error);
+        if (!IsOk(applied)) {
+          std::fprintf(stderr, "client: %s\n", grant_error.c_str());
+          return applied;
+        }
+        relay_offered = true;
       }
     }
     client.Close();
@@ -1305,7 +1377,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  if (config.endpoint.port == 0 && !via_relay) {
+  if (config.endpoint.port == 0 && !config.relay.configured()) {
     std::fprintf(stderr, "--port 必填（宿主启动时打印 port=<N>）\n");
     return 2;
   }
@@ -1475,6 +1547,27 @@ int main(int argc, char** argv) {
                                                 : nycdesk::session::RunClient(config));
   };
   Status status = run_session();
+  // 自动回落（2026-12-04，NYCD-145）：这次是**直连**、失败了、错误是链路层的（不是 pin、
+  // 不是身份、不是票据），而且服务端愿意给中继票 → 换中继再跑一次。
+  //
+  // 为什么需要它：上面的可达性判定是启发式的（按 /24 判"同一网段"）。判成"直连值得试"
+  // 但其实到不了的情形（/16 大内网、被控端端口被防火墙拦掉）不该让用户彻底连不上——
+  // 那正是中继存在的理由。只重试一次，且只用白名单（IsRelayRetryable）：安全错误必须
+  // 当场停下（NYCD-34：重试循环会把 TLS_PIN_MISMATCH 洗成"连接超时"）。
+  if (!IsOk(status) && !via_relay && !relay_offered && !relay_refused && config.relay.host[0] == '\0' &&
+      signaling_host[0] != '\0' && nycdesk::transport::IsRelayRetryable(status)) {
+    std::printf("transport_fallback=relay reason=%s\n", nycdesk::StatusName(status));
+    std::fflush(stdout);
+    relay_wanted = true;
+    const Status regranted = obtain_relay_grant();
+    if (IsOk(regranted) && config.relay.configured()) {
+      relay_offered = true;
+      status = run_session();
+    } else {
+      std::printf("transport_fallback=failed reason=%s\n", nycdesk::StatusName(regranted));
+      std::fflush(stdout);
+    }
+  }
   // 重新授权：中继模式下会话断了就换票重来（一次完整会话，不是透明续传 —— 旧连接在中继侧
   // 已经随它作废，续传是做不到的，所以断链点之前的进度会丢，这里如实重放）。
   //

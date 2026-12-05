@@ -3,6 +3,9 @@ package app
 import (
 	"crypto/tls"
 	"testing"
+	"time"
+
+	"nycdesk/signaling/internal/relaytoken"
 )
 
 // launch 内部用例（package app，白盒）：flag 解析与"明文护栏"是本任务新增的
@@ -90,5 +93,36 @@ func TestMainFailsWhenCertificateUnreadable(t *testing.T) {
 	})
 	if code != 1 {
 		t.Fatalf("证书不可读时退出码 = %d，期望 1", code)
+	}
+}
+
+// 中继配置的启动日志必须与**生效值**一致（NYCD-145）。
+//
+// 为什么值得一条用例：`--relay-ttl` 不传时 registry 会用 60s 的默认值，而日志以前打的是
+// 传入的 0（`relay=host:port ttl=0s`）。运维照那一行核对"票多久过期"会得出"永不过期"，
+// 与实际相反——日志与实现相反比没有日志更贵。
+func TestRelayOptionsResolvesEffectiveTTL(t *testing.T) {
+	t.Setenv("NYCDESK_TEST_RELAY_SECRET", "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")
+	options, err := relayOptions("127.0.0.1", 9444, 0, "NYCDESK_TEST_RELAY_SECRET")
+	if err != nil {
+		t.Fatalf("relayOptions: %v", err)
+	}
+	if options.TTL != relaytoken.DefaultTTL {
+		t.Fatalf("未给 --relay-ttl 时应落成默认 %s，实际 %s", relaytoken.DefaultTTL, options.TTL)
+	}
+	custom, err := relayOptions("127.0.0.1", 9444, 5*time.Second, "NYCDESK_TEST_RELAY_SECRET")
+	if err != nil {
+		t.Fatalf("relayOptions: %v", err)
+	}
+	if custom.TTL != 5*time.Second {
+		t.Fatalf("显式 TTL 被改写成了 %s", custom.TTL)
+	}
+	// 没配中继时必须**完全不启用**（客户端据此回 RELAY_REQUIRED 并回落直连）。
+	disabled, err := relayOptions("", 0, 0, "NYCDESK_TEST_RELAY_SECRET")
+	if err != nil {
+		t.Fatalf("relayOptions: %v", err)
+	}
+	if disabled.Enabled() {
+		t.Fatalf("addr/port 都为空时不应启用中继")
 	}
 }

@@ -44,6 +44,12 @@ func relayOptions(addr string, port int, ttl time.Duration, secretEnv string) (r
 		return registry.RelayOptions{}, fmt.Errorf(
 			"中继密钥不可用（%v）；本服务器要签中继票就必须与中继共用同一把密钥", err)
 	}
+	// TTL 在这里就落成**生效值**，而不是把 0 交给签发票之后再默认：
+	// 启动日志打的是这个值，运维核对"票多久过期"时读的就是那一行。0 原样打出来
+	// （`ttl=0s`）会让人以为票永不过期——而真实值是 60s，日志与实现相反比没有日志更贵。
+	if ttl <= 0 {
+		ttl = relaytoken.DefaultTTL
+	}
 	return registry.RelayOptions{Addr: addr, Port: uint16(port), Secret: secret, TTL: ttl}, nil
 }
 
