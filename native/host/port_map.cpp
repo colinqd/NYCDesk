@@ -7,6 +7,7 @@
 #include "port_map.hpp"
 
 #include "nycdesk/net/ipv4.hpp"
+#include "nycdesk/transport/net.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -239,20 +240,17 @@ Status PcpMap(const PortMapConfig& config, PortMapIo& io, const std::string& gat
     return sent;
   }
   // 等一个**属于本例**的响应：路由器可能同时回多个（重传），按 version/opcode 过滤。
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::milliseconds(config.timeout_ms);
+  nycdesk::transport::Deadline deadline =
+      nycdesk::transport::Deadline::AfterMillis(config.timeout_ms);
   for (;;) {
-    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          deadline - std::chrono::steady_clock::now())
-                          .count();
-    if (left <= 0) {
+    if (deadline.expired()) {
       result->detail = "PCP 请求无响应（路由器未启用 PCP）";
       return Status::Timeout;
     }
     std::uint8_t buffer[256]{};
     std::size_t got = 0;
-    const Status received = datagram->RecvFrom(static_cast<std::uint32_t>(left), buffer,
-                                               sizeof(buffer), &got, nullptr, nullptr);
+    const Status received =
+        datagram->RecvFrom(deadline.RemainingMs(), buffer, sizeof(buffer), &got, nullptr, nullptr);
     if (received == Status::Timeout) {
       result->detail = "PCP 请求无响应（路由器未启用 PCP）";
       return Status::Timeout;

@@ -80,26 +80,31 @@ void DialLoop(Shared& shared, int index, const protocol::Candidate& candidate,
               std::uint32_t delay_ms, std::uint32_t budget_ms, const RaceOptions& options,
               CandidateDialer* dialer,
               std::chrono::steady_clock::time_point start) {
-  const auto begin = start + std::chrono::milliseconds(delay_ms);
-  while (std::chrono::steady_clock::now() < begin) {
-    if (shared.cancel.load()) {
-      bool notify = false;
-      RecordFinished(shared, index, Status::Timeout,
-                     "cancelled before start", notify);
-      if (notify) {
-        shared.cv.notify_all();
+  // 两段预算都用 transport::Deadline 表达：它只算一次绝对时刻，重试不会把超时续上
+  // （手写 now+duration 的循环在"每次醒来重算"里很容易写成"永远还剩一点"）。
+  const long long elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - start)
+                                   .count();
+  const long long remaining_ms = static_cast<long long>(delay_ms) - elapsed_ms;
+  if (remaining_ms > 0) {
+    transport::Deadline start_deadline =
+        transport::Deadline::AfterMillis(static_cast<std::uint32_t>(remaining_ms));
+    while (!start_deadline.expired()) {
+      if (shared.cancel.load()) {
+        bool notify = false;
+        RecordFinished(shared, index, Status::Timeout, "cancelled before start", notify);
+        if (notify) {
+          shared.cv.notify_all();
+        }
+        return;
       }
-      return;
+      // 等错开时间：按 slice 粒度唤醒，才能在赢家出现后立刻收手。
+      const std::uint32_t nap = std::min(start_deadline.RemainingMs(), options.slice_ms);
+      std::this_thread::sleep_for(std::chrono::milliseconds(nap));
     }
-    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          begin - std::chrono::steady_clock::now())
-                          .count();
-    const auto nap = std::min<long long>(left > 0 ? left : 1,
-                                         static_cast<long long>(options.slice_ms));
-    std::this_thread::sleep_for(std::chrono::milliseconds(nap));
   }
 
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget_ms);
+  transport::Deadline deadline = transport::Deadline::AfterMillis(budget_ms);
   for (;;) {
     if (shared.cancel.load()) {
       bool notify = false;
@@ -109,10 +114,7 @@ void DialLoop(Shared& shared, int index, const protocol::Candidate& candidate,
       }
       return;
     }
-    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                          deadline - std::chrono::steady_clock::now())
-                          .count();
-    if (left <= 0) {
+    if (deadline.expired()) {
       bool notify = false;
       RecordFinished(shared, index, Status::Timeout, "timeout", notify);
       if (notify) {
@@ -120,8 +122,7 @@ void DialLoop(Shared& shared, int index, const protocol::Candidate& candidate,
       }
       return;
     }
-    const std::uint32_t slice = static_cast<std::uint32_t>(
-        std::min<long long>(left, static_cast<long long>(options.slice_ms)));
+    const std::uint32_t slice = std::min(deadline.RemainingMs(), options.slice_ms);
     std::unique_ptr<transport::Socket> socket;
     const Status dialed = dialer->Dial(candidate, slice, &socket);
     if (IsOk(dialed) && socket != nullptr) {

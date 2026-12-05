@@ -73,8 +73,11 @@ inline std::string HttpHeaderValue(std::string_view head, std::string_view name)
   std::size_t at = 0;
   while (at < head.size()) {
     const std::size_t line_end = head.find("\r\n", at);
-    const std::string_view line =
-        head.substr(at, line_end == std::string_view::npos ? std::string_view::npos : line_end - at);
+    // 长度显式算出来：把 npos 当 count 传给 substr 会让 GCC 11 报一条 stringop-overread
+    // （-Werror 下直接编译失败），而这里的读取本来就有界。
+    const std::size_t line_length =
+        (line_end == std::string_view::npos ? head.size() : line_end) - at;
+    const std::string_view line = head.substr(at, line_length);
     const std::size_t colon = line.find(':');
     if (colon != std::string_view::npos) {
       std::string lowered(line.substr(0, colon));

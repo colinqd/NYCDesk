@@ -8,19 +8,6 @@
 // 另外一处同样是**入参规范化**而不是会话策略：`--bitrate` 不得低于该分辨率档位的码率地板，
 // 参数定型后立刻纠正并留 reason=below_floor（见下面 bitrate_floor 那段）。
 
-// Winsock2 必须在任何 windows.h 之前；这里只用到 socket/connect/getsockname，
-// 库由 win_media 目标已有的 ws2_32 提供，不需要引入新的链接依赖。
-#if defined(_WIN32)
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <mutex>
-#elif defined(__linux__) || defined(__APPLE__)
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#endif
-
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -62,6 +49,7 @@
 #include "nycdesk/signaling/link_supervisor.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/net_local.hpp"
 
 // 设备身份是**平台无关契约**（声明在 common/platform，实现在平台层）：
 // Windows = CNG 容器 + 不可导出策略，Linux = 本用户私有的 EC 密钥文件。
@@ -251,61 +239,17 @@ constexpr nycdesk::CaptureLevel kPlatformCaptureLadder[] = {
 constexpr nycdesk::CaptureLevel kPlatformCaptureLadder[] = {nycdesk::CaptureLevel::X11Shm};
 #endif
 
-// 探测「内核会用它回公网」的那张网卡的本机 IPv4。UDP connect 只查路由表、
-// 不会真的发包，因此离线也能拿到 LAN IP；拿不到时返回空列表，由纯决策逻辑兜底。
-std::vector<std::string> ProbeLocalIPv4() {
-  std::vector<std::string> found;
-#if defined(_WIN32)
-  static std::once_flag once;
-  static bool ready = false;
-  std::call_once(once, [] {
-    WSADATA data{};
-    ready = (::WSAStartup(MAKEWORD(2, 2), &data) == 0);
-  });
-  if (!ready) {
-    return found;
+// 本机 IPv4（含前缀）：枚举走 common 的 net_local.hpp（net_bsd.cpp 里唯一一份实现），
+// 这里只把结果摊成地址表交给纯决策逻辑 —— 候选地址挑谁由 lan_address.hpp 决定。
+std::vector<std::string> LocalIPv4Addresses() {
+  std::vector<nycdesk::transport::LocalIpv4> found;
+  (void)nycdesk::transport::EnumerateLocalIpv4(&found);
+  std::vector<std::string> addresses;
+  addresses.reserve(found.size());
+  for (const nycdesk::transport::LocalIpv4& entry : found) {
+    addresses.emplace_back(entry.addr);
   }
-  const SOCKET fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-  if (fd == INVALID_SOCKET) {
-    return found;
-  }
-  sockaddr_in remote{};
-  remote.sin_family = AF_INET;
-  remote.sin_port = htons(9);
-  remote.sin_addr.s_addr = htonl(0xC0000201u);  // 192.0.2.1 TEST-NET-1
-  if (::connect(fd, reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)) == 0) {
-    sockaddr_in local{};
-    int length = static_cast<int>(sizeof(local));
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) == 0) {
-      char text[INET_ADDRSTRLEN]{};
-      if (::inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text)) != nullptr) {
-        found.emplace_back(text);
-      }
-    }
-  }
-  ::closesocket(fd);
-#else
-  const int fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-  if (fd < 0) {
-    return found;
-  }
-  sockaddr_in remote{};
-  remote.sin_family = AF_INET;
-  remote.sin_port = htons(9);
-  remote.sin_addr.s_addr = htonl(0xC0000201u);  // 192.0.2.1 TEST-NET-1
-  if (::connect(fd, reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)) == 0) {
-    sockaddr_in local{};
-    socklen_t length = sizeof(local);
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) == 0) {
-      char text[INET_ADDRSTRLEN]{};
-      if (::inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text)) != nullptr) {
-        found.emplace_back(text);
-      }
-    }
-  }
-  ::close(fd);
-#endif
-  return found;
+  return addresses;
 }
 
 // 建信令连接的超时：一次 TLS 1.3 握手 + 一个 RTT，5s 对跨洲链路也够；
@@ -1260,7 +1204,7 @@ int main(int argc, char** argv) {
   nycdesk::host::CandidateAddressPlan address_plan;
   if (signaling_host[0] != '\0') {
     address_plan = nycdesk::host::PlanCandidateAddress(config.bind_addr, advertise_addr,
-                                                       ProbeLocalIPv4());
+                                                       LocalIPv4Addresses());
     if (!address_plan.error.empty()) {
       std::fprintf(stderr, "host: %s\n", address_plan.error.c_str());
       return 2;
@@ -1518,7 +1462,7 @@ int main(int argc, char** argv) {
       nycdesk::host::PortMapConfig map_config;
       map_config.internal_port = config.port;
       // 只映射这一个监听端口、只映射 TCP（安全边界：不做全端口映射）。
-      map_config.internal_ipv4 = nycdesk::host::SelectLanIPv4(ProbeLocalIPv4());
+      map_config.internal_ipv4 = nycdesk::host::SelectLanIPv4(LocalIPv4Addresses());
       map_config.timeout_ms = 500;
       map_config.ssdp_timeout_ms = 1000;
       port_map = std::make_unique<nycdesk::host::PortMapSession>(
