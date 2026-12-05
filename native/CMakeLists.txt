@@ -250,6 +250,8 @@ target_compile_definitions(nycdesk_tests PRIVATE
   NYCDESK_COORDINATE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/geometry/coordinate_cases.json"
   # 配对码取值向量：Go 侧读的是同一个文件的相对路径，C++ 侧由 CMake 给绝对路径。
   NYCDESK_PAIR_CODE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/paircode_vectors.json"
+  # P2P 线上格式的金标向量（NYCD-158）：Kotlin 侧对着同一份文件断言，见 P2pWireVectorsTest。
+  NYCDESK_P2P_VECTOR_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/p2p_wire_vectors.json"
   # 跨进程验收要起的宿主进程：路径由 CMake 传，测试里不写死盘符/相对路径。
   NYCDESK_HOST_GONE_CHILD="$<TARGET_FILE:nycdesk_host_gone_child>"
 )

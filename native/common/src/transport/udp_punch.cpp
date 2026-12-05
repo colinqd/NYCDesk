@@ -139,11 +139,7 @@ class PuncherImpl final : public UdpPuncher {
 
   void SendPunchDatagram(const UdpAddress& to, std::uint8_t kind, std::uint16_t token) {
     std::uint8_t datagram[kPunchHeaderBytes] = {0};
-    std::memcpy(datagram, kPunchMagic, sizeof(kPunchMagic));
-    datagram[4] = kPunchVersion;
-    datagram[5] = kind;
-    wire::WriteU16(datagram + 6, token);
-    wire::WriteU64(datagram + 8, ticket_);
+    EncodePunchDatagram(kind, token, ticket_, datagram);
     socket_->SendTo(to, MakeSpan(datagram, sizeof(datagram)));
   }
 
@@ -303,6 +299,18 @@ const char* PunchFailureText(PunchFailure failure) noexcept {
       return "Timeout";
   }
   return "Unknown";
+}
+
+void EncodePunchDatagram(std::uint8_t kind, std::uint16_t token, std::uint64_t ticket,
+                         std::uint8_t out[kPunchDatagramBytes]) {
+  if (out == nullptr) {
+    return;
+  }
+  std::memcpy(out, kPunchMagic, sizeof(kPunchMagic));
+  out[4] = kPunchVersion;
+  out[5] = kind;
+  wire::WriteU16(out + 6, token);
+  wire::WriteU64(out + 8, ticket);
 }
 
 std::unique_ptr<UdpPuncher> MakeUdpPuncher(std::unique_ptr<UdpSocket> socket, PunchPeer peer,

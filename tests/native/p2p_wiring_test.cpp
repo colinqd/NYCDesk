@@ -609,3 +609,86 @@ TEST(p2p_wiring_relay_path_rtt_is_sum_of_hops) {
   CHECK(rtt2 >= relay_floor);
   CHECK(rtt2 <= 2 * (2 * kOneWayMs) + 200);
 }
+
+// 线上格式的**跨语言**金标（NYCD-158）：native 的编码器与 Kotlin 的 `P2pWire`/`Stun`
+// 对着同一份 `tests/fixtures/p2p_wire_vectors.json` 断言。任何一侧改了字节序或偏移，
+// 都会在那一侧先红 —— 而不是等到真机上"两边各写一个自洽的假实现"互相点头。
+//
+// 红过的方式：把 EncodeUdpStreamHeader 里的 ack_bits 写到 +12（与 ack 重叠）→ 第一条断言红。
+TEST(p2p_wiring_wire_vectors_match_fixture) {
+  std::FILE* file = std::fopen(NYCDESK_P2P_VECTOR_FIXTURE, "rb");
+  CHECK(file != nullptr);
+  std::string text;
+  if (file != nullptr) {
+    char buffer[4096];
+    std::size_t got = 0;
+    while ((got = std::fread(buffer, 1, sizeof(buffer), file)) > 0) {
+      text.append(buffer, got);
+    }
+    std::fclose(file);
+  }
+  CHECK(!text.empty());
+
+  const auto hex = [](const std::uint8_t* data, std::size_t size) {
+    static const char* digits = "0123456789abcdef";
+    std::string out;
+    for (std::size_t index = 0; index < size; ++index) {
+      out.push_back(digits[(data[index] >> 4) & 0xF]);
+      out.push_back(digits[data[index] & 0xF]);
+    }
+    return out;
+  };
+
+  // 3 档流头：全 1、高位 ack_bits、真实票据。
+  struct StreamCase {
+    std::uint64_t ticket;
+    std::uint32_t seq;
+    std::uint32_t ack;
+    std::uint32_t bits;
+    const char* expected;
+  };
+  const StreamCase streams[] = {
+      {0x5151515151515151ULL, 0, 0, 0, "5151515151515151000000000000000000000000"},
+      {0x0102030405060708ULL, 1, 2, 0x80000001u, "0102030405060708000000010000000280000001"},
+      {0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFu, 0x80000000u, 0x01020304u,
+       "ffffffffffffffffffffffff8000000001020304"},
+  };
+  for (const StreamCase& item : streams) {
+    std::uint8_t header[nycdesk::transport::kUdpStreamHeaderBytes] = {0};
+    nycdesk::transport::EncodeUdpStreamHeader(item.ticket, item.seq, item.ack, item.bits, header);
+    CHECK_EQ(hex(header, sizeof(header)), std::string(item.expected));
+    CHECK(text.find(item.expected) != std::string::npos);  // 同一个字节串必须在夹具里
+  }
+
+  // 3 档探测头：probe / ack / 大 token。
+  struct PunchCase {
+    std::uint8_t kind;
+    std::uint16_t token;
+    std::uint64_t ticket;
+    const char* expected;
+  };
+  const PunchCase punches[] = {
+      {nycdesk::transport::kPunchKindProbe, 1, 0x5151515151515151ULL,
+       "4e594350010100015151515151515151"},
+      {nycdesk::transport::kPunchKindAck, 1, 0x5151515151515151ULL, "4e594350010200015151515151515151"},
+      {nycdesk::transport::kPunchKindProbe, 0x1234, 0x00000000000000FFULL,
+       "4e5943500101123400000000000000ff"},
+  };
+  for (const PunchCase& item : punches) {
+    std::uint8_t datagram[nycdesk::transport::kPunchDatagramBytes] = {0};
+    nycdesk::transport::EncodePunchDatagram(item.kind, item.token, item.ticket, datagram);
+    CHECK_EQ(hex(datagram, sizeof(datagram)), std::string(item.expected));
+    CHECK(text.find(item.expected) != std::string::npos);
+  }
+
+  // STUN Binding Request（固定 txid → 固定 20 字节）。
+  std::uint8_t transaction[nycdesk::transport::kStunTransactionIdBytes] = {0x01, 0x02, 0x03, 0x04,
+                                                                         0x05, 0x06, 0x07, 0x08,
+                                                                         0x09, 0x0a, 0x0b, 0x0c};
+  std::vector<std::uint8_t> request;
+  nycdesk::transport::BuildBindingRequest(transaction, &request);
+  const std::string request_hex = hex(request.data(), request.size());
+  std::printf("    [wire] stun_request=%s%c", request_hex.c_str(), static_cast<char>(10));
+  CHECK_EQ(request_hex, std::string("000100002112a4420102030405060708090a0b0c"));
+  CHECK(text.find(request_hex) != std::string::npos);
+}

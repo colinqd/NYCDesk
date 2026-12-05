@@ -381,10 +381,7 @@ class UdpStreamImpl final : public UdpStreamSocket {
   void SendDatagram(const std::uint8_t* payload, std::size_t size, std::uint32_t /*now_ms*/,
                     std::uint32_t seq = 0) {
     std::vector<std::uint8_t> datagram(kUdpStreamHeaderBytes + size);
-    wire::WriteU64(datagram.data(), ticket_);
-    wire::WriteU32(datagram.data() + 8, seq);
-    wire::WriteU32(datagram.data() + 12, recv_next_);
-    wire::WriteU32(datagram.data() + 16, BuildAckBits());
+    EncodeUdpStreamHeader(ticket_, seq, recv_next_, BuildAckBits(), datagram.data());
     if (size > 0) {
       std::memcpy(datagram.data() + kUdpStreamHeaderBytes, payload, size);
     }
@@ -441,6 +438,17 @@ class UdpStreamImpl final : public UdpStreamSocket {
 };
 
 }  // namespace
+
+void EncodeUdpStreamHeader(std::uint64_t ticket, std::uint32_t seq, std::uint32_t ack,
+                           std::uint32_t ack_bits, std::uint8_t out[kUdpStreamHeaderBytes]) {
+  if (out == nullptr) {
+    return;
+  }
+  wire::WriteU64(out, ticket);
+  wire::WriteU32(out + 8, seq);
+  wire::WriteU32(out + 12, ack);
+  wire::WriteU32(out + 16, ack_bits);
+}
 
 std::unique_ptr<UdpStreamSocket> MakeUdpStreamSocket(std::unique_ptr<UdpSocket> socket,
                                                      const UdpAddress& peer, std::uint64_t ticket,

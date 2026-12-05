@@ -12,7 +12,8 @@
 //      三个重复确认触发快速重传。没有这三条时，5% 丢包就足以让握手永远卡在同一片
 //      （见 reports/NYCD-147.md 的红实验：会话卡在第 0 片、一个字节都推进不了）。
 //
-// 数据报格式（20 字节头 + ≤ mtu-20 字节载荷，小端序）：
+// 数据报格式（20 字节头 + ≤ mtu-20 字节载荷，**大端序** —— 由 be_wire.hpp 那一份
+// WriteU32/WriteU64 决定；头注释曾写"小端序"，NYCD-158 的跨语言金标用例把它逮了出来）：
 //   u64 ticket    打洞票据：用来把本次会话与端口上的杂包/上一次会话的残留分开；
 //   u32 seq       本端发送序号（从 0 起，每片 +1，**重传沿用原序号**）；
 //   u32 ack       期望的对端下一个序号（累计确认）；
@@ -112,6 +113,12 @@ class UdpStreamSocket : public Socket {
   // 当前对端端点（打洞阶段可能从"服务器给的观测地址"换成"对端实际发包的地址"）。
   virtual UdpAddress peer() const = 0;
 };
+
+// 20 字节头的**唯一编码器**（NYCD-158：Kotlin 侧要逐字节一致，所以这里必须是被实现自己
+// 调用的那一份，而不是测试另写一遍）。
+//   u64 ticket | u32 seq | u32 ack | u32 ack_bits，小端序。
+void EncodeUdpStreamHeader(std::uint64_t ticket, std::uint32_t seq, std::uint32_t ack,
+                           std::uint32_t ack_bits, std::uint8_t out[kUdpStreamHeaderBytes]);
 
 // 建一条可靠通道。socket 的所有权转移进来；peer 是首包的目的地址。
 //
