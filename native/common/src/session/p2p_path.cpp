@@ -1,4 +1,4 @@
-// 会话路径选择（UDP 这一级）的唯一实现。
+// 会话路径选择（UDP 这一级）的唯一实现；设计取舍见 p2p_path.hpp，这里只落动作。
 
 #include "nycdesk/session/p2p_path.hpp"
 
@@ -49,8 +49,6 @@ UdpPathResult OpenUdpPath(UdpPathRequest request, Clock& clock,
   result.failure = PathFailure::kPunchFailed;
   result.punch_failure = puncher->failure();
   result.fallback_required = true;
-  // 原因里必须同时有「打洞这一级为什么失败」与「下一步去哪」：
-  // 只有前者，用户看到的是"连不上"；只有后者，排障的人不知道为什么。
   result.reason = puncher->reason() + " → 走下一级（中继/直连）";
   Emit(log, "p2p_path=udp_failed failure=" + std::string(transport::PunchFailureText(puncher->failure())) +
                 " reason=" + result.reason);

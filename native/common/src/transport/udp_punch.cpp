@@ -7,6 +7,7 @@
 #include <cstring>
 #include <vector>
 
+#include "be_wire.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/crypto/random.hpp"
 
@@ -21,21 +22,6 @@ constexpr std::uint8_t kKindProbe = 1;
 constexpr std::uint8_t kKindAck = 2;
 constexpr std::size_t kPunchHeaderBytes = 16;
 constexpr std::uint32_t kMaxDatagramsPerStep = 32;
-
-std::uint64_t ReadU64(const std::uint8_t* data) {
-  std::uint64_t value = 0;
-  for (int index = 0; index < 8; ++index) {
-    value = (value << 8) | static_cast<std::uint64_t>(data[index]);
-  }
-  return value;
-}
-
-void WriteU64(std::uint8_t* data, std::uint64_t value) {
-  for (int index = 7; index >= 0; --index) {
-    data[index] = static_cast<std::uint8_t>(value & 0xFF);
-    value >>= 8;
-  }
-}
 
 class PuncherImpl final : public UdpPuncher {
  public:
@@ -139,13 +125,13 @@ class PuncherImpl final : public UdpPuncher {
     std::memcpy(datagram, kPunchMagic, sizeof(kPunchMagic));
     datagram[4] = kPunchVersion;
     datagram[5] = kind;
-    WriteU64(datagram + 8, ticket_);
+    wire::WriteU64(datagram + 8, ticket_);
     socket_->SendTo(to, MakeSpan(datagram, sizeof(datagram)));
   }
 
   void HandleDatagram(std::size_t size, const UdpAddress& from, std::uint32_t now) {
     if (size < kPunchHeaderBytes || std::memcmp(buffer_.data(), kPunchMagic, sizeof(kPunchMagic)) != 0 ||
-        buffer_[4] != kPunchVersion || ReadU64(buffer_.data() + 8) != ticket_) {
+        buffer_[4] != kPunchVersion || wire::ReadU64(buffer_.data() + 8) != ticket_) {
       // 别的会话的探测、扫描器、上一次打洞的残留：票不对就一律丢弃。
       ++stats_.datagrams_dropped;
       return;
@@ -179,29 +165,33 @@ class PuncherImpl final : public UdpPuncher {
   void Fail(PunchFailure failure) {
     state_ = PunchState::kFailed;
     failure_ = failure;
-    char text[256];
+    // 四种"确定打不通"的原因各有一句固定的话，只有超时需要带上诊断数字。
+    // 合并成一条 switch + 一处 snprintf：五个分支各写一次 snprintf 只是把同一行抄五遍。
+    const char* fixed = nullptr;
     switch (failure) {
       case PunchFailure::kPeerUnsupported:
-        std::snprintf(text, sizeof(text), "对端不支持 UDP 打洞（supports=false）：直接走回退路径");
+        fixed = "对端不支持 UDP 打洞（supports=false）：直接走回退路径";
         break;
       case PunchFailure::kNoPeerAddress:
-        std::snprintf(text, sizeof(text),
-                      "对端没有可用地址（srflx 与本机端口都为空）：对端多半没有 STUN 结果，走回退路径");
+        fixed = "对端没有可用地址（srflx 与本机端口都为空）：对端多半没有 STUN 结果，走回退路径";
         break;
       case PunchFailure::kSymmetricToSymmetric:
-        std::snprintf(text, sizeof(text),
-                      "两端都是端口相关型 NAT（对称型）：对端看到的端口与它发包用的映射必然不同，"
-                      "打洞无解，直接走中继");
+        fixed = "两端都是端口相关型 NAT（对称型）：对端看到的端口与它发包用的映射必然不同，"
+                "打洞无解，直接走中继";
         break;
-      case PunchFailure::kTimeout:
       default:
-        std::snprintf(text, sizeof(text),
-                      "打洞超时 %ums：%u 轮探测、目标 %zu 个、收到 %u 个探测 / %u 个 ack —— "
-                      "两侧之外的路径被 NAT 过滤掉了",
-                      config_.timeout_ms, rounds_, targets_.size(), stats_.probes_received,
-                      stats_.acks_received);
         break;
     }
+    if (fixed != nullptr) {
+      failure_reason_ = fixed;
+      return;
+    }
+    char text[256];
+    std::snprintf(text, sizeof(text),
+                  "打洞超时 %ums：%u 轮探测、目标 %zu 个、收到 %u 个探测 / %u 个 ack —— "
+                  "两侧之外的路径被 NAT 过滤掉了",
+                  config_.timeout_ms, rounds_, targets_.size(), stats_.probes_received,
+                  stats_.acks_received);
     failure_reason_ = text;
   }
 

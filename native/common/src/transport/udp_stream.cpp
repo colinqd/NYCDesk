@@ -12,6 +12,8 @@
 #include <map>
 #include <vector>
 
+#include "be_wire.hpp"
+
 namespace nycdesk {
 namespace transport {
 namespace {
@@ -23,27 +25,6 @@ constexpr double kMaxCwnd = 256.0;
 constexpr std::uint32_t kFastRetransmitDupAcks = 3;
 constexpr std::uint32_t kMaxDatagramsPerPump = 64;
 constexpr std::uint32_t kMaxSegmentsPerSend = 32;
-
-std::uint32_t ReadU32(const std::uint8_t* data) {
-  return (static_cast<std::uint32_t>(data[0]) << 24) | (static_cast<std::uint32_t>(data[1]) << 16) |
-         (static_cast<std::uint32_t>(data[2]) << 8) | static_cast<std::uint32_t>(data[3]);
-}
-
-void WriteU32(std::uint8_t* data, std::uint32_t value) {
-  data[0] = static_cast<std::uint8_t>(value >> 24);
-  data[1] = static_cast<std::uint8_t>((value >> 16) & 0xFF);
-  data[2] = static_cast<std::uint8_t>((value >> 8) & 0xFF);
-  data[3] = static_cast<std::uint8_t>(value & 0xFF);
-}
-
-std::uint64_t ReadU64(const std::uint8_t* data) {
-  return (static_cast<std::uint64_t>(ReadU32(data)) << 32) | static_cast<std::uint64_t>(ReadU32(data + 4));
-}
-
-void WriteU64(std::uint8_t* data, std::uint64_t value) {
-  WriteU32(data, static_cast<std::uint32_t>(value >> 32));
-  WriteU32(data + 4, static_cast<std::uint32_t>(value & 0xFFFFFFFFu));
-}
 
 struct SentSegment {
   std::vector<std::uint8_t> data;
@@ -194,7 +175,7 @@ class UdpStreamImpl final : public UdpStreamSocket {
       ++stats_.foreign_datagrams;
       return;
     }
-    if (ReadU64(rx_.data()) != ticket_) {
+    if (wire::ReadU64(rx_.data()) != ticket_) {
       // 端口上来历不明的数据报（上一次会话的残留、扫描器、别人的流）：每一片都必须对票据，
       // 否则"重连之后旧的重传把新会话的序号打乱"会成为一类只在长期运行里出现的故障。
       ++stats_.foreign_datagrams;
@@ -207,11 +188,11 @@ class UdpStreamImpl final : public UdpStreamSocket {
     }
     stats_.bytes_received += size;
 
-    const std::uint32_t ack = ReadU32(rx_.data() + 12);
-    const std::uint32_t ack_bits = ReadU32(rx_.data() + 16);
+    const std::uint32_t ack = wire::ReadU32(rx_.data() + 12);
+    const std::uint32_t ack_bits = wire::ReadU32(rx_.data() + 16);
     HandleAck(now_ms, ack, ack_bits);
 
-    const std::uint32_t seq = ReadU32(rx_.data() + 8);
+    const std::uint32_t seq = wire::ReadU32(rx_.data() + 8);
     const std::uint8_t* payload = rx_.data() + kUdpStreamHeaderBytes;
     const std::size_t payload_size = size - kUdpStreamHeaderBytes;
 
@@ -385,10 +366,10 @@ class UdpStreamImpl final : public UdpStreamSocket {
   void SendDatagram(const std::uint8_t* payload, std::size_t size, std::uint32_t /*now_ms*/,
                     std::uint32_t seq = 0) {
     std::vector<std::uint8_t> datagram(kUdpStreamHeaderBytes + size);
-    WriteU64(datagram.data(), ticket_);
-    WriteU32(datagram.data() + 8, seq);
-    WriteU32(datagram.data() + 12, recv_next_);
-    WriteU32(datagram.data() + 16, BuildAckBits());
+    wire::WriteU64(datagram.data(), ticket_);
+    wire::WriteU32(datagram.data() + 8, seq);
+    wire::WriteU32(datagram.data() + 12, recv_next_);
+    wire::WriteU32(datagram.data() + 16, BuildAckBits());
     if (size > 0) {
       std::memcpy(datagram.data() + kUdpStreamHeaderBytes, payload, size);
     }

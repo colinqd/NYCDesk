@@ -4,6 +4,8 @@
 // 打洞失败后直接拿一个没打通的通道去做 TLS 握手，于是用户看到的是一句
 // `handshake timeout`，而真正的原因是"NAT 把入站全过滤了"。现在的原因里既有打洞这一级
 // 的失败（几轮、几个包），也有下一步去哪。
+//
+// 夹具在 udp_test_support.hpp（建 NAT / 建机器 / 映射），本文件只写"这一级的返回形状"。
 
 #include <cstdio>
 #include <memory>
@@ -13,6 +15,7 @@
 #include "mini_test.hpp"
 #include "nycdesk/session/p2p_path.hpp"
 #include "udp_nat_sim.hpp"
+#include "udp_test_support.hpp"
 
 namespace {
 
@@ -21,23 +24,11 @@ using nycdesk::session::OpenUdpPath;
 using nycdesk::session::PathFailure;
 using nycdesk::session::UdpPathRequest;
 using nycdesk::session::UdpPathResult;
+using nycdesk::test::MakeUdpHost;
 using nycdesk::test::NatKind;
 using nycdesk::test::SimNat;
 using nycdesk::test::VirtualNet;
 using nycdesk::transport::PunchPeer;
-using nycdesk::transport::UdpAddress;
-
-UdpAddress StunServer() {
-  UdpAddress address;
-  std::snprintf(address.host, sizeof(address.host), "198.51.100.1");
-  address.port = 3478;
-  return address;
-}
-
-// 把"STUN 探测之后"的公网映射建出来（TranslateOutbound 的副作用就是建映射）。
-UdpAddress ObservedOf(SimNat* nat, const UdpAddress& inner) {
-  return nat->TranslateOutbound(inner, StunServer());
-}
 
 }  // namespace
 
@@ -50,12 +41,11 @@ TEST(p2p_path_udp_returns_stream_when_punched) {
   FakeClock clock;
   VirtualNet net(clock);
   SimNat* nat = net.AddNat(NatKind::kCone);
-  auto socket = net.AddHostSocket(nat, "path-self");
-  const UdpAddress inner = net.AddressOf(socket.get());
+  nycdesk::test::UdpHost host = MakeUdpHost(net, nat, "path-self");
 
   UdpPathRequest request;
-  request.socket = std::move(socket);
-  request.peer.observed = ObservedOf(nat, inner);
+  request.socket = std::move(host.socket);
+  request.peer.observed = host.observed;
   request.peer.supports = true;
   request.ticket = 0x5151515151515151ULL;
 
@@ -77,12 +67,11 @@ TEST(p2p_path_udp_failure_is_readable_and_requests_fallback) {
   FakeClock clock;
   VirtualNet net(clock);
   SimNat* nat = net.AddNat(NatKind::kBlocked);
-  auto socket = net.AddHostSocket(nat, "path-blocked");
-  const UdpAddress inner = net.AddressOf(socket.get());
+  nycdesk::test::UdpHost host = MakeUdpHost(net, nat, "path-blocked");
 
   UdpPathRequest request;
-  request.socket = std::move(socket);
-  request.peer.observed = ObservedOf(nat, inner);  // 指向自己：没有任何路径能打进来
+  request.socket = std::move(host.socket);
+  request.peer.observed = host.observed;  // 指向自己：没有任何路径能打进来
   request.peer.supports = true;
   request.ticket = 7;
 

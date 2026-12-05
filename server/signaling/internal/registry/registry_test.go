@@ -603,3 +603,38 @@ func TestNewAppliesProtocolHeartbeatDefault(t *testing.T) {
 		t.Fatalf("超过阈值 1ms 应清理，实际 %d", removed)
 	}
 }
+
+// newViewerSession 起一条"被控端已注册 + 主控端已 connect"的会话，并把两端的转推
+// 落到调用方给的切片里。w16、relay 与 punch 三族用例的 setup 逐行相同 —— 各抄一遍
+// 就是门禁要抓的那类重复（dup 是比例制，多写一份不会变安全）。
+func newViewerSession(t *testing.T, sessionID SessionID, hostSink, viewerSink *[]any) (Registry, Peer, Peer) {
+	t.Helper()
+	reg, hostPeer, viewerPeer, _ := newViewerSessionWith(t, nil, sessionID, hostSink, viewerSink)
+	return reg, hostPeer, viewerPeer
+}
+
+// newViewerSessionWith 同上，额外允许改 Options（中继那类用例要 withRelay），并交出 clock。
+func newViewerSessionWith(t *testing.T, mutate func(*Options), sessionID SessionID, hostSink,
+	viewerSink *[]any) (Registry, Peer, Peer, *fakeClock) {
+	t.Helper()
+	reg, clock := newTestRegistry(t, mutate)
+	ctx := context.Background()
+	registerDevice(t, reg, "dev-host")
+	if hostSink == nil {
+		hostSink = new([]any)
+	}
+	if viewerSink == nil {
+		viewerSink = new([]any)
+	}
+	hostPeer := collectPeer("p-host", "dev-host", hostSink)
+	viewerPeer := collectPeer("p-view", "", viewerSink)
+	if err := reg.AttachPeer(ctx, hostPeer); err != nil {
+		t.Fatalf("AttachPeer(host): %v", err)
+	}
+	if err := reg.ConnectWithPeer(ctx, ConnectRequest{
+		SessionID: sessionID, Target: "dev-host", Requester: viewerPeer,
+	}); err != nil {
+		t.Fatalf("ConnectWithPeer: %v", err)
+	}
+	return reg, hostPeer, viewerPeer, clock
+}

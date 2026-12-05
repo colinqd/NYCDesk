@@ -27,21 +27,10 @@ func collectPeer(id string, device DeviceID, sink *[]any) Peer {
 }
 
 func TestCandidateForwardsToPeerAndNotToSender(t *testing.T) {
-	reg, _ := newTestRegistry(t, nil)
 	ctx := context.Background()
-	registerDevice(t, reg, "dev-host")
 
 	var hostGot, viewerGot []any
-	hostPeer := collectPeer("p-host", "dev-host", &hostGot)
-	viewerPeer := collectPeer("p-view", "", &viewerGot)
-	if err := reg.AttachPeer(ctx, hostPeer); err != nil {
-		t.Fatalf("AttachPeer: %v", err)
-	}
-	if err := reg.ConnectWithPeer(ctx, ConnectRequest{
-		SessionID: "sess-1", Target: "dev-host", Requester: viewerPeer,
-	}); err != nil {
-		t.Fatalf("ConnectWithPeer: %v", err)
-	}
+	reg, hostPeer, viewerPeer := newViewerSession(t, "sess-1", &hostGot, &viewerGot)
 
 	// 观众上报候选：只到被控端，不回给发送方。
 	if err := reg.ExchangeCandidateFrom(ctx, "sess-1", viewerPeer.ID,
@@ -82,21 +71,9 @@ func TestCandidateForwardsToPeerAndNotToSender(t *testing.T) {
 }
 
 func TestRelayToDeliversGrantToAllPeers(t *testing.T) {
-	reg, clock := newTestRegistry(t, withRelay)
 	ctx := context.Background()
-	registerDevice(t, reg, "dev-host")
-
 	var hostGot, viewerGot []any
-	hostPeer := collectPeer("p-host", "dev-host", &hostGot)
-	viewerPeer := collectPeer("p-view", "", &viewerGot)
-	if err := reg.AttachPeer(ctx, hostPeer); err != nil {
-		t.Fatalf("AttachPeer: %v", err)
-	}
-	if err := reg.ConnectWithPeer(ctx, ConnectRequest{
-		SessionID: "sess-relay", Target: "dev-host", Requester: viewerPeer,
-	}); err != nil {
-		t.Fatalf("ConnectWithPeer: %v", err)
-	}
+	reg, _, viewerPeer, clock := newViewerSessionWith(t, withRelay, "sess-relay", &hostGot, &viewerGot)
 
 	grant, err := reg.RelayTo(ctx, "sess-relay", viewerPeer)
 	if err != nil {

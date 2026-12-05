@@ -5,17 +5,12 @@
 // 一版在 5% 丢包下**永远卡在第一片**（红实验原文见 reports/NYCD-147.md §红实验），
 // 表现是握手 Recv 一直 Timeout，而不是任何可读的报错。
 
-#include <algorithm>
 #include <cstdio>
-#include <cstring>
-#include <memory>
-#include <string>
-#include <vector>
 
 #include "mini_test.hpp"
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/transport/udp_stream.hpp"
-#include "udp_nat_sim.hpp"
+#include "udp_test_support.hpp"
 
 namespace {
 
@@ -27,14 +22,10 @@ using nycdesk::transport::MakeUdpStreamSocket;
 using nycdesk::transport::UdpAddress;
 using nycdesk::transport::UdpStreamConfig;
 using nycdesk::transport::UdpStreamSocket;
-using nycdesk::transport::UdpStreamStats;
+using nycdesk::test::MakeUdpHost;
+using nycdesk::test::TransferBytes;
+using nycdesk::test::UdpHost;
 using nycdesk::test::VirtualNet;
-
-// 确定性的载荷：第 i 个字节 = (i*31 + (i>>8)*7 + 0x5A) & 0xFF。
-// 用算式而不是随机数：测试失败时要能一眼看出"第几个字节开始不对"。
-std::uint8_t PatternAt(std::size_t index) {
-  return static_cast<std::uint8_t>(((index * 31u) + ((index >> 8) * 7u) + 0x5A) & 0xFF);
-}
 
 struct StreamPair {
   std::unique_ptr<UdpStreamSocket> a;
@@ -43,78 +34,14 @@ struct StreamPair {
 
 // 在虚拟网络上建一对可靠流（直连，没有 NAT：这一条验的是可靠层，不是打洞）。
 StreamPair MakePair(VirtualNet& net, std::uint64_t ticket, const UdpStreamConfig& config) {
-  auto socket_a = net.AddHostSocket(nullptr, "stream-a");
-  auto socket_b = net.AddHostSocket(nullptr, "stream-b");
-  const UdpAddress address_a = net.AddressOf(socket_a.get());
-  const UdpAddress address_b = net.AddressOf(socket_b.get());
-  StreamPair pair;
-  pair.a = MakeUdpStreamSocket(std::move(socket_a), address_b, ticket, config, net.clock());
-  pair.b = MakeUdpStreamSocket(std::move(socket_b), address_a, ticket, config, net.clock());
-  pair.a->SetTimeout(50, 50);
-  pair.b->SetTimeout(50, 50);
-  return pair;
-}
-
-// 单线程驱动：A 发、B 收。返回收到的字节数；stalls 记录"连续多少轮没有任何进展"。
-struct TransferResult {
-  std::size_t received{0};
-  bool verified{true};
-  std::size_t first_bad_offset{0};
-  std::uint32_t stalls{0};
-  UdpStreamStats stats{};
-};
-
-TransferResult Transfer(UdpStreamSocket* sender, UdpStreamSocket* receiver, std::size_t total) {
-  TransferResult result;
-  std::vector<std::uint8_t> chunk(4096);
-  std::vector<std::uint8_t> read_buffer(4096);
-  std::size_t sent = 0;
-  std::uint32_t idle_rounds = 0;
-  while (result.received < total) {
-    bool progressed = false;
-    if (sent < total) {
-      const std::size_t want = std::min(chunk.size(), total - sent);
-      // 载荷必须按**全局偏移**生成：每块都从 offset 0 开始填，会让"内容对不上"看起来像协议错。
-      for (std::size_t index = 0; index < want; ++index) {
-        chunk[index] = PatternAt(sent + index);
-      }
-      std::size_t accepted = 0;
-      const Status status = sender->SendSome(MakeSpan(chunk.data(), want), &accepted);
-      if (status == Status::Ok || status == Status::Busy) {
-        sent += accepted;
-        progressed = progressed || accepted > 0;
-      }
-    }
-    // 驱动发送侧一次（空载荷 = 纯 tick）：生产里两端各有自己的循环，单线程测试里必须
-    // 显式推它，否则"数据发完之后丢的那片永远没人重传"——那是测试脚手架的假死锁。
-    std::size_t tick = 0;
-    sender->SendSome(MakeSpan(nullptr, 0), &tick);
-    std::size_t got = 0;
-    const Status read = receiver->Recv(read_buffer.data(), read_buffer.size(), &got);
-    if (read == Status::Ok && got > 0) {
-      for (std::size_t index = 0; index < got; ++index) {
-        const std::size_t offset = result.received + index;
-        if (offset >= total) {
-          break;
-        }
-        if (result.verified && read_buffer[index] != PatternAt(offset)) {
-          result.verified = false;
-          result.first_bad_offset = offset;
-        }
-      }
-      result.received += got;
-      progressed = true;
-    }
-    if (progressed) {
-      idle_rounds = 0;
-    } else if (++idle_rounds > 200) {
-      // 200 轮没有任何进展 = 卡死。把"卡在第几片、重传了几次"带出去，别让它变成静默超时。
-      result.stalls = idle_rounds;
-      break;
-    }
-  }
-  result.stats = receiver->stats();
-  return result;
+  UdpHost host_a = MakeUdpHost(net, nullptr, "stream-a");
+  UdpHost host_b = MakeUdpHost(net, nullptr, "stream-b");
+  StreamPair duo;
+  duo.a = MakeUdpStreamSocket(std::move(host_a.socket), host_b.inner, ticket, config, net.clock());
+  duo.b = MakeUdpStreamSocket(std::move(host_b.socket), host_a.inner, ticket, config, net.clock());
+  duo.a->SetTimeout(50, 50);
+  duo.b->SetTimeout(50, 50);
+  return duo;
 }
 
 }  // namespace
@@ -132,18 +59,19 @@ TEST(udp_stream_delivers_one_megabyte_under_loss_and_reorder) {
   CHECK(duo.b != nullptr);
 
   constexpr std::size_t kTotal = 1024 * 1024;
-  const TransferResult result = Transfer(duo.a.get(), duo.b.get(), kTotal);
+  const nycdesk::test::TransferOutcome result =
+      TransferBytes(duo.a.get(), duo.b.get(), kTotal, 4096);
 
   std::printf("    [udp_stream] 1MiB: received=%zu verified=%d stalls=%u segments_tx=%llu rx=%llu "
               "retx=%llu rto_fires=%llu fast_retx=%llu ooo=%llu dup=%llu net_dropped=%llu reordered=%llu\n",
               result.received, result.verified ? 1 : 0, result.stalls,
               static_cast<unsigned long long>(duo.a->stats().segments_sent),
-              static_cast<unsigned long long>(result.stats.segments_received),
+              static_cast<unsigned long long>(duo.b->stats().segments_received),
               static_cast<unsigned long long>(duo.a->stats().segments_retransmitted),
               static_cast<unsigned long long>(duo.a->stats().rto_fires),
               static_cast<unsigned long long>(duo.a->stats().fast_retransmits),
-              static_cast<unsigned long long>(result.stats.out_of_order_buffered),
-              static_cast<unsigned long long>(result.stats.duplicates_dropped),
+              static_cast<unsigned long long>(duo.b->stats().out_of_order_buffered),
+              static_cast<unsigned long long>(duo.b->stats().duplicates_dropped),
               static_cast<unsigned long long>(net.dropped()),
               static_cast<unsigned long long>(net.reordered()));
 

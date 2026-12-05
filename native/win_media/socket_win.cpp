@@ -181,79 +181,48 @@ void SetKeepAlive(NetHandle handle, bool enabled) {
 //
 // 与 TCP 的两处差别值得写下来：
 //   1. **SO_EXCLUSIVEADDRUSE 同样要开**：UDP 端口被别的进程抢绑时，症状是"探测包发出去、
-//      回包永远不来"，比 TCP 抢绑更难查（TCP 至少会 RST）。
-//   2. recvfrom 之前先 select：空轮询语义（timeout 0 立即返回）要求不能阻塞在 recvfrom 上。
-
-Status BindUdp(const char* bind_addr, std::uint16_t port, NetHandle* out, std::uint16_t* real_port) {
-  ResolvedTcp address;
-  const Status resolved = ResolveUdpAddress(bind_addr, port, true, &address);
-  if (!IsOk(resolved)) {
-    return resolved;
-  }
-  const sockaddr* target = reinterpret_cast<const sockaddr*>(address.bytes);
-  const SOCKET handle = ::socket(address.family, address.type, address.protocol);
-  if (handle == INVALID_SOCKET) {
-    return Status::IoError;
-  }
-  SetOption(handle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
-  if (::bind(handle, target, static_cast<int>(address.length)) != 0) {
-    ::closesocket(handle);
-    return Status::IoError;
-  }
-  sockaddr_in local{};
-  int length = static_cast<int>(sizeof(local));
-  *real_port = port;
-  if (::getsockname(handle, reinterpret_cast<sockaddr*>(&local), &length) == 0) {
-    *real_port = ::ntohs(local.sin_port);
-  }
-  // UDP socket 必须非阻塞：RecvFrom 的超时由 select 负责，0 就是立即返回。
-  u_long nonblocking = 1;
-  ::ioctlsocket(handle, FIONBIO, &nonblocking);
-  *out = static_cast<NetHandle>(handle);
-  return Status::Ok;
-}
-
-long SendToUdp(NetHandle handle, const char* data, std::size_t size, const void* addr,
-               unsigned int addr_len) {
-  return ::sendto(static_cast<SOCKET>(handle), data, static_cast<int>(size), 0,
-                  static_cast<const sockaddr*>(addr), static_cast<int>(addr_len));
-}
-
-long RecvFromUdp(NetHandle handle, char* out, std::size_t size, char* from_host, std::size_t host_cap,
-                 std::uint16_t* from_port, std::uint32_t timeout_ms) {
-  const SOCKET socket_handle = static_cast<SOCKET>(handle);
-  fd_set read_set;
-  FD_ZERO(&read_set);
-  FD_SET(socket_handle, &read_set);
-  timeval timeout{};
-  timeout.tv_sec = static_cast<long>(timeout_ms / 1000u);
-  timeout.tv_usec = static_cast<long>((timeout_ms % 1000u) * 1000u);
-  const int ready = ::select(0, &read_set, nullptr, nullptr, &timeout);
-  if (ready == 0) {
-    return 0;  // 超时：正常空轮询
-  }
-  if (ready < 0) {
-    return -1;
-  }
-  sockaddr_in from{};
-  int from_length = static_cast<int>(sizeof(from));
-  const int read = ::recvfrom(socket_handle, out, static_cast<int>(size), 0,
-                              reinterpret_cast<sockaddr*>(&from), &from_length);
-  if (read < 0) {
-    return -1;
-  }
-  if (from_host != nullptr && host_cap > 0) {
-    // 数值地址即可（打洞用的永远是字面量），不做反解 —— 反解会引入 DNS，且在超时路径上。
-    *from_host = '\0';
-    ::inet_ntop(AF_INET, &from.sin_addr, from_host, static_cast<socklen_t>(host_cap));
-  }
-  if (from_port != nullptr) {
-    *from_port = ::ntohs(from.sin_port);
-  }
-  return read;
-}
-
-const NetUdpBackend kWinsockUdp{&BindUdp, &SendToUdp, &RecvFromUdp};
+//      回包永远不来"，比 TCP 抢绑更难查（TCP 至少会 RST）；
+//   2. 数据报 socket 也必须非阻塞：等待由 NetBackend::wait（select）负责，超时 0 就是立即返回。
+const NetUdpBackend kWinsockUdp{
+    [](int family, int type, int protocol) -> NetHandle {
+      const SOCKET handle = ::socket(family, type, protocol);
+      if (handle == INVALID_SOCKET) {
+        return kInvalidNetHandle;
+      }
+      SetOption(handle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
+      u_long nonblocking = 1;
+      ::ioctlsocket(handle, FIONBIO, &nonblocking);
+      return static_cast<NetHandle>(handle);
+    },
+    [](NetHandle handle, const void* addr, unsigned int addr_len, std::uint16_t* out_port) -> Status {
+      const SOCKET fd = static_cast<SOCKET>(handle);
+      if (::bind(fd, static_cast<const sockaddr*>(addr), static_cast<int>(addr_len)) != 0) {
+        return Status::IoError;
+      }
+      sockaddr_in local{};
+      int length = static_cast<int>(sizeof(local));
+      if (out_port == nullptr || ::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) != 0) {
+        return Status::IoError;
+      }
+      *out_port = ::ntohs(local.sin_port);
+      return Status::Ok;
+    },
+    [](NetHandle handle, const char* data, std::size_t size, const void* addr,
+       unsigned int addr_len) -> long {
+      return ::sendto(static_cast<SOCKET>(handle), data, static_cast<int>(size), 0,
+                      static_cast<const sockaddr*>(addr), static_cast<int>(addr_len));
+    },
+    [](NetHandle handle, char* out, std::size_t size, unsigned char* from_addr,
+       unsigned int* from_len) -> long {
+      int length = static_cast<int>(sizeof(sockaddr_in));
+      const int read = ::recvfrom(static_cast<SOCKET>(handle), out, static_cast<int>(size), 0,
+                                  reinterpret_cast<sockaddr*>(from_addr), &length);
+      if (read >= 0 && from_len != nullptr) {
+        *from_len = static_cast<unsigned int>(length);
+      }
+      return read;
+    },
+};
 
 const NetBackend kWinsockNet{
     &EnsureWinsock, &ListenTcp,     &ConnectTcp,     &AcceptRaw,  &PrepareAccepted,

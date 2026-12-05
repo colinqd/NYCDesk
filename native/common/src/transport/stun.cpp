@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "be_wire.hpp"
+
 namespace nycdesk {
 namespace transport {
 namespace {
@@ -21,27 +23,6 @@ constexpr std::uint16_t kTypeBindingSuccess = 0x0101;
 constexpr std::uint16_t kAttrXorMappedAddress = 0x0020;
 constexpr std::uint16_t kAttrOtherAddress = 0x802C;
 constexpr std::uint8_t kFamilyIPv4 = 0x01;
-
-std::uint16_t ReadU16(const std::uint8_t* data) {
-  return static_cast<std::uint16_t>((static_cast<std::uint16_t>(data[0]) << 8) | data[1]);
-}
-
-std::uint32_t ReadU32(const std::uint8_t* data) {
-  return (static_cast<std::uint32_t>(data[0]) << 24) | (static_cast<std::uint32_t>(data[1]) << 16) |
-         (static_cast<std::uint32_t>(data[2]) << 8) | static_cast<std::uint32_t>(data[3]);
-}
-
-void WriteU16(std::uint8_t* data, std::uint16_t value) {
-  data[0] = static_cast<std::uint8_t>(value >> 8);
-  data[1] = static_cast<std::uint8_t>(value & 0xFF);
-}
-
-void WriteU32(std::uint8_t* data, std::uint32_t value) {
-  data[0] = static_cast<std::uint8_t>(value >> 24);
-  data[1] = static_cast<std::uint8_t>((value >> 16) & 0xFF);
-  data[2] = static_cast<std::uint8_t>((value >> 8) & 0xFF);
-  data[3] = static_cast<std::uint8_t>(value & 0xFF);
-}
 
 // 读一条 MAPPED-ADDRESS 形状的属性值（8 字节：reserved, family, port, ipv4）。
 // xor_port/xor_ip 决定是否按 XOR-MAPPED-ADDRESS 解（OTHER-ADDRESS 不异或）。
@@ -55,7 +36,7 @@ void ReadAddressAttribute(const std::uint8_t* value, bool xor_mapped, char* host
     }
     return;
   }
-  std::uint16_t raw_port = ReadU16(value + 2);
+  std::uint16_t raw_port = wire::ReadU16(value + 2);
   std::uint8_t raw_ip[4] = {value[4], value[5], value[6], value[7]};
   if (xor_mapped) {
     raw_port = static_cast<std::uint16_t>(raw_port ^ static_cast<std::uint16_t>(kMagicCookie >> 16));
@@ -81,9 +62,9 @@ void BuildBindingRequest(const std::uint8_t transaction_id[kStunTransactionIdByt
     return;
   }
   out->assign(kStunHeaderBytes, 0);
-  WriteU16(out->data(), kTypeBindingRequest);
-  WriteU16(out->data() + 2, 0);  // 无属性
-  WriteU32(out->data() + 4, kMagicCookie);
+  wire::WriteU16(out->data(), kTypeBindingRequest);
+  wire::WriteU16(out->data() + 2, 0);  // 无属性
+  wire::WriteU32(out->data() + 4, kMagicCookie);
   if (transaction_id != nullptr) {
     std::memcpy(out->data() + 8, transaction_id, kStunTransactionIdBytes);
   }
@@ -98,11 +79,11 @@ bool ParseBindingResponse(ByteSpan datagram, StunBindingResult* out) {
     return false;
   }
   // 高 2 位必须为 0，类型必须是 Binding Success，magic cookie 必须对 —— 三条一起才叫"确实是 STUN"。
-  if ((datagram.data[0] & 0xC0) != 0 || ReadU16(datagram.data) != kTypeBindingSuccess ||
-      ReadU32(datagram.data + 4) != kMagicCookie) {
+  if ((datagram.data[0] & 0xC0) != 0 || wire::ReadU16(datagram.data) != kTypeBindingSuccess ||
+      wire::ReadU32(datagram.data + 4) != kMagicCookie) {
     return false;
   }
-  const std::size_t body_length = ReadU16(datagram.data + 2);
+  const std::size_t body_length = wire::ReadU16(datagram.data + 2);
   if (kStunHeaderBytes + body_length > datagram.size) {
     return false;
   }
@@ -111,8 +92,8 @@ bool ParseBindingResponse(ByteSpan datagram, StunBindingResult* out) {
   std::size_t offset = kStunHeaderBytes;
   const std::size_t end = kStunHeaderBytes + body_length;
   while (offset + 4 <= end) {
-    const std::uint16_t attr_type = ReadU16(datagram.data + offset);
-    const std::size_t attr_length = ReadU16(datagram.data + offset + 2);
+    const std::uint16_t attr_type = wire::ReadU16(datagram.data + offset);
+    const std::size_t attr_length = wire::ReadU16(datagram.data + offset + 2);
     const std::size_t value_offset = offset + 4;
     if (value_offset + attr_length > end) {
       return false;  // 长度字段越界：整条不可信，别按它继续读

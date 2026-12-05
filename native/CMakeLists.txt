@@ -134,9 +134,6 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/pair_code_test.cpp
   # 宿主单实例的命名与元数据格式：桌面壳靠它判断"接管还是重起"，两端口径必须逐字节一致。
   ${NYCDESK_TEST_DIR}/host_instance_meta_test.cpp
-  # 会话进行中父进程消失的端到端（NYCD-95）：真宿主进程 + 真 SRP 会话 + 记录型注入后端。
-  # 起两个进程（壳 + 宿主），杀掉壳，断言 exit 0 / session.done / 记录被删 / 具体扫描码被抬起。
-  ${NYCDESK_TEST_DIR}/host_parent_gone_test.cpp
   # 回声探针发什么（NYCD-139）：真 RunClient 跑 count 模式，假被控端在**线上**抓每一条载荷，
   # 断言没有 session.input、且探针确实发了。2026-11-30「幽灵 a」的根因就是这条路径发 Key。
   ${NYCDESK_TEST_DIR}/echo_probe_test.cpp
@@ -185,6 +182,11 @@ set(NYCDESK_TEST_SOURCES
 )
 
 add_executable(nycdesk_tests ${NYCDESK_TEST_SOURCES})
+if(WIN32)
+  # 会话进行中父进程消失的端到端（NYCD-95）：它靠 TerminateProcess 杀壳进程，源码直接
+  # #include <windows.h>。放进主清单会让 Linux 的 common-gcc-debug 整个测试二进制编不过。
+  target_sources(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR}/host_parent_gone_test.cpp)
+endif()
 # tests/support 这一层是公共夹具（check.hpp / unlock_fixture.hpp / check_text.hpp /
 # recording_channel.hpp），按裸名引用；NYCDESK_TEST_DIR 仍是 tests/native。
 target_include_directories(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support)
@@ -223,7 +225,7 @@ endif()
 
 # 一个二进制跑全部用例（不引入 gtest）；每个套件另注册一条 CTest，
 # 这样 `ctest -R "black_frame|capture_ladder"` 也能按套件跑。
-foreach(suite
+set(NYCDESK_TEST_SUITES
     types
     black_frame
     capture_ladder
@@ -255,7 +257,6 @@ foreach(suite
     # 配对码规范化（P2）：不在这里登记的话用例只存在于二进制里，ctest 一条都不会跑。
     pair_code
     # 跨进程验收：父子两个真进程，会话进行中杀父进程（不经过 echo-only，也不看注入计数）。
-    host_parent_gone
     # 回声探针发什么（NYCD-139）：真 RunClient 跑 count 模式，假被控端在线上抓每一条载荷。
     # 用例名以 echo_probe_guard 开头，所以这条 ctest 名必须与它一致（拼错会变成"注册了但一条没跑"）。
     echo_probe_guard
@@ -290,6 +291,10 @@ foreach(suite
     udp_stun
     p2p_path
   )
+if(WIN32)
+  list(APPEND NYCDESK_TEST_SUITES host_parent_gone)
+endif()
+foreach(suite IN LISTS NYCDESK_TEST_SUITES)
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
 endforeach()
 add_test(NAME all_suites COMMAND nycdesk_tests)

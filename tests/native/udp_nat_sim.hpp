@@ -193,9 +193,6 @@ class SimSocket final : public UdpSocket {
 
   Status RecvFrom(void* out, std::size_t cap, std::size_t* got, UdpAddress* from,
                   std::uint32_t timeout_ms) override {
-    if (got == nullptr || (out == nullptr && cap != 0)) {
-      return Status::InvalidArgument;
-    }
     *got = 0;
     if (closed_) {
       return Status::IoError;
