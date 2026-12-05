@@ -41,6 +41,8 @@ add_library(nycdesk_common STATIC
   src/transport/udp_punch.cpp
   # 会话路径（UDP 这一级）：打洞结果 → 可读原因 → 回退标志 → 会话 TLS 的唯一入口。
   src/session/p2p_path.cpp
+  # 把打洞接进会话（NYCD-158）：信令交换 → STUN → 打洞 → 交出通道；两端共用的那一份。
+  src/session/p2p_wiring.cpp
   # 会话通道的 TLS 建链（客户端 Dial / 服务端 Accept）：媒体与输入的加密入口。
   src/transport/session_tls.cpp
   # 中继前导协议的纯逻辑（格式化/解析）：无平台依赖，所以能进 MinGW 的 ctest。

@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "a07d228b5015bbd1",
-          "value": 18233,
-          "why": "NYCD-152c rebase 到 6d61c3e6（schema_rev 24）后刷新：默认整帧 + 组帧器按路拆分"
+          "digest": "e7a1bda6296d8891",
+          "value": 18530,
+          "why": "NYCD-158 dup 门禁：把 P2pWire/Stun 各自一份大端 u32 与 native 测试的 hex lambda 抽成共用，dup 18581→18409，headroom -49→+121"
         },
         "abs_headroom": {
-          "digest": "38b83caefa1ef269",
-          "value": 306,
-          "why": "NYCD-152c rebase 到 6d61c3e6（schema_rev 24）后刷新：默认整帧 + 组帧器按路拆分"
+          "digest": "89aa1e580023722d",
+          "value": 121,
+          "why": "NYCD-158 dup 门禁：把 P2pWire/Stun 各自一份大端 u32 与 native 测试的 hex lambda 抽成共用，dup 18581→18409，headroom -49→+121"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "1c74dd0c87312999",
-          "value": 17927,
-          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
+          "digest": "e4da627ac0613c7b",
+          "value": 18409,
+          "why": "NYCD-158 dup 门禁：把 P2pWire/Stun 各自一份大端 u32 与 native 测试的 hex lambda 抽成共用，dup 18581→18409，headroom -49→+121"
         },
         "files": {
-          "digest": "af5422f824076084",
-          "value": 821,
-          "why": "NYCD-152c rebase 到 6d61c3e6（schema_rev 24）后刷新：默认整帧 + 组帧器按路拆分"
+          "digest": "5c344ba7044815dd",
+          "value": 834,
+          "why": "NYCD-158 dup 门禁：把 P2pWire/Stun 各自一份大端 u32 与 native 测试的 hex lambda 抽成共用，dup 18581→18409，headroom -49→+121"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "51aa8583e30c87e2",
-          "value": "fdbd3b7238cefbe95f0d6549bdb6d4624f4dedc6fb9ea8b68e2ba77e3a35847e",
-          "why": "NYCD-152c rebase 到 6d61c3e6（schema_rev 24）后刷新：默认整帧 + 组帧器按路拆分"
+          "digest": "840a313d3331d8a7",
+          "value": "2cf0be837d07254d0acb2a5c46fa8526a91356b9dc384e67948ed123a93f1cc0",
+          "why": "NYCD-158 dup 门禁：把 P2pWire/Stun 各自一份大端 u32 与 native 测试的 hex lambda 抽成共用，dup 18581→18409，headroom -49→+121"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "015e81581075aad3",
-          "value": 1215501,
-          "why": "NYCD-152c rebase 到 6d61c3e6（schema_rev 24）后刷新：默认整帧 + 组帧器按路拆分"
+          "digest": "21c185846cd18714",
+          "value": 1235304,
+          "why": "NYCD-158 dup 门禁：把 P2pWire/Stun 各自一份大端 u32 与 native 测试的 hex lambda 抽成共用，dup 18581→18409，headroom -49→+121"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

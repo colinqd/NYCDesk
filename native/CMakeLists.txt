@@ -123,6 +123,8 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/udp_punch_test.cpp
   # 会话路径：打洞失败 3 秒必须给出可读原因并要求回退（不许静默变成某条 TCP 的超时）。
   ${NYCDESK_TEST_DIR}/p2p_path_test.cpp
+  # 打洞接线（NYCD-158）：两端顺序、失败带 reason 回退、注入 300ms/1% 下的输入往返数字。
+  ${NYCDESK_TEST_DIR}/p2p_wiring_test.cpp
   # 生效参数的三级诊断（设置值 → 生效值 → 实际输出）：用户定位"200 kbps"时缺的那一行。
   ${NYCDESK_TEST_DIR}/config_trace_test.cpp
   ${NYCDESK_TEST_DIR}/srp6a_test.cpp
@@ -248,6 +250,8 @@ target_compile_definitions(nycdesk_tests PRIVATE
   NYCDESK_COORDINATE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/geometry/coordinate_cases.json"
   # 配对码取值向量：Go 侧读的是同一个文件的相对路径，C++ 侧由 CMake 给绝对路径。
   NYCDESK_PAIR_CODE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/paircode_vectors.json"
+  # P2P 线上格式的金标向量（NYCD-158）：Kotlin 侧对着同一份文件断言，见 P2pWireVectorsTest。
+  NYCDESK_P2P_VECTOR_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/p2p_wire_vectors.json"
   # 跨进程验收要起的宿主进程：路径由 CMake 传，测试里不写死盘符/相对路径。
   NYCDESK_HOST_GONE_CHILD="$<TARGET_FILE:nycdesk_host_gone_child>"
 )
@@ -336,6 +340,8 @@ set(NYCDESK_TEST_SUITES
     udp_punch
     udp_stun
     p2p_path
+    # 打洞接线（NYCD-158）：判据是"注入链路成本之后，打洞路径的输入往返 ≤ 1.2×RTT+50"。
+    p2p_wiring
     # 麦克风会话状态机（schema_rev 24）：用例名前缀即过滤词。
     audio_session
     audio_timing

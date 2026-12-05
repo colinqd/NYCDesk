@@ -56,6 +56,17 @@ struct UdpPathResult {
   std::unique_ptr<transport::UdpStreamSocket> stream;  // punched 时非空
 };
 
+// 下一级是谁。两端、两条路径、每一个失败原因都以这一句结尾 —— 它是"打洞失败 ≠ 会话失败"
+// 在文案上的唯一落点，所以只能有一份（NYCD-158：以前 wiring 与 p2p_path 各写一遍）。
+inline constexpr const char* kNextLevelSuffix = " → 走下一级（中继/直连）";
+
+// 打在日志回调上的一行。极薄，但两个 TU 都要用，所以放头文件（inline）。
+inline void EmitPathLog(const std::function<void(std::string_view)>& log, const std::string& line) {
+  if (log) {
+    log(line);
+  }
+}
+
 // 跑这一级：打洞（预算 3 秒）→ 成功则交出可靠通道，失败则填 reason 并置 fallback_required。
 // log 收到的行带 `p2p_path=udp_*` 前缀，便于脚本与真机排障按前缀抓。
 UdpPathResult OpenUdpPath(UdpPathRequest request, Clock& clock,
@@ -71,6 +82,16 @@ Status DialSessionOverPunchedUdp(std::unique_ptr<transport::Socket> stream,
                                  const transport::SessionTlsConfig& tls,
                                  std::uint32_t handshake_timeout_ms, transport::Socket** out,
                                  transport::SessionTlsInfo* info = nullptr);
+
+// 在打洞出来的通道上接受会话（被控端侧）。与上面那条同一条纪律：TlsServerIdentity 与
+// 服务端 pin 判定全部由 session_tls 的 AcceptSession 决定，本层不出现任何 TLS 细节。
+// 两侧对称地各有一个入口，是为了让「UDP 路径也用同一套 pin 校验」在两端都是**结构事实**
+// —— 只有客户端那一侧固定住，被控端仍然可能被写成"另起一条 Accept"。
+Status AcceptSessionOverPunchedUdp(std::unique_ptr<transport::Socket> stream,
+                                   transport::TlsServerIdentity* identity,
+                                   std::uint32_t handshake_timeout_ms,
+                                   std::unique_ptr<transport::Socket>* out,
+                                   transport::SessionTlsInfo* info = nullptr);
 
 }  // namespace session
 }  // namespace nycdesk

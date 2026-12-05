@@ -1,0 +1,182 @@
+// 打洞接线的唯一实现；取舍见 p2p_wiring.hpp，这里只落顺序与失败原因。
+
+#include "nycdesk/session/p2p_wiring.hpp"
+
+#include <cstdio>
+#include <utility>
+
+namespace nycdesk {
+namespace session {
+namespace {
+
+std::string WithNext(std::string reason) { return reason + kNextLevelSuffix; }
+
+}  // namespace
+
+transport::PunchPeer ToPunchPeer(const protocol::PunchEndpoint& endpoint, const char* peer_local_addr) {
+  transport::PunchPeer peer;
+  peer.supports = endpoint.supports;
+  peer.mapping = endpoint.mapping;
+  if (!endpoint.observed_addr.empty() && endpoint.observed_port != 0) {
+    transport::UdpAddress observed;
+    std::snprintf(observed.host, sizeof(observed.host), "%s", endpoint.observed_addr.c_str());
+    observed.port = endpoint.observed_port;
+    peer.observed = observed;
+  }
+  if (peer_local_addr != nullptr && peer_local_addr[0] != '\0' && endpoint.local_port != 0) {
+    transport::UdpAddress local;
+    std::snprintf(local.host, sizeof(local.host), "%s", peer_local_addr);
+    local.port = endpoint.local_port;
+    peer.local = local;
+  }
+  return peer;
+}
+
+protocol::PunchEndpoint MakePunchEndpoint(const transport::UdpAddress& local,
+                                          const transport::UdpAddress& observed,
+                                          protocol::NatMapping mapping, std::uint64_t ticket,
+                                          bool supports) {
+  protocol::PunchEndpoint endpoint;
+  endpoint.supports = supports;
+  endpoint.mapping = mapping;
+  endpoint.ticket = ticket;
+  endpoint.local_port = local.port;
+  if (observed.valid()) {
+    endpoint.observed_addr = observed.host;
+    endpoint.observed_port = observed.port;
+  }
+  return endpoint;
+}
+
+PunchAttempt RunPunchExchange(PunchRole role, PunchExchange& exchange,
+                              const PunchWiringConfig& config, Clock& clock,
+                              const std::function<void(std::string_view)>& log) {
+  PunchAttempt attempt;
+  // stage= 是给脚本的分辨位：peer = 还没轮到自己开 socket（对端没来 / 对端不支持），
+  // socket/stun/exchange = 本端这一段的问题，punch = 真打了但没打通（那一行由 p2p_path 打）。
+  const auto give_up = [&](const char* stage, const std::string& reason,
+                           bool next_level) -> PunchAttempt {
+    attempt.outcome = PunchOutcome::kFallback;
+    attempt.reason = next_level ? WithNext(reason) : reason;
+    EmitPathLog(log, std::string("p2p_path=udp_failed stage=") + stage + " reason=" + attempt.reason);
+    return std::move(attempt);  // 只交出这一次的结论：流（如果有）在上面已搬进 attempt
+  };
+
+  if (!config.open_socket) {
+    return give_up("socket", "UDP 打洞不可用：本端没有 UDP socket 工厂（平台不支持）", true);
+  }
+
+  protocol::PunchEndpoint peer_endpoint;
+  bool have_peer = false;
+
+  const auto take_offer = [&](const protocol::SignalingPunchOffer& offer) {
+    if (!config.session_id.empty() && !offer.session_id.empty() &&
+        offer.session_id != config.session_id) {
+      return false;
+    }
+    peer_endpoint = offer.endpoint;
+    return true;
+  };
+
+  if (role == PunchRole::kHost) {
+    protocol::SignalingPunchOffer offer;
+    const Status waited = exchange.WaitPeerOffer(&offer, config.peer_wait_ms);
+    if (waited == Status::Timeout) {
+      // 这一句必须说清"没人要打洞"而不是"我打洞失败了"：被控端不主动开 UDP 是设计，
+      // 把"对端还没来"写成"打洞超时"会让排障的人去查 NAT。
+      return give_up("peer", "没有收到对端的打洞请求（punch_offer）：本端不主动开 UDP", true);
+    }
+    if (!IsOk(waited)) {
+      return give_up("peer", std::string("读取对端 punch_offer 失败（") + StatusName(waited) + "）", true);
+    }
+    if (!take_offer(offer)) {
+      return give_up("peer", "对端 punch_offer 的 session_id 与本次会话不一致", true);
+    }
+    have_peer = true;
+    // 对端明说自己不支持打洞：连端口都不用开。放在开 socket 之前，是因为"开一个端口、
+    // 问一次 STUN、再打 3 秒"会让一次注定失败的尝试看起来像一次网络故障。
+    if (!peer_endpoint.supports) {
+      return give_up("peer", "对端不支持 UDP 打洞（punch_offer.supports=false）", true);
+    }
+  }
+
+  transport::UdpSocket* raw = config.open_socket(config.bind_port).release();
+  std::unique_ptr<transport::UdpSocket> socket(raw);
+  if (socket == nullptr) {
+    return give_up("socket", "UDP 打洞不可用：本端开不出 UDP socket（端口被占或平台不支持）", true);
+  }
+
+  // STUN 只回答"我是谁"。它不通不让整级失败 —— 还有 local 那条路（同 NAT 内）。
+  attempt.mapping = transport::ProbeReflexiveAddress(*socket, config.stun_server,
+                                                     config.stun_timeout_ms, clock);
+  transport::UdpAddress local;
+  local.port = socket->bound_port();
+  std::snprintf(local.host, sizeof(local.host), "%s", "0.0.0.0");
+
+  const std::uint64_t ticket = config.ticket != 0 ? config.ticket : (have_peer ? peer_endpoint.ticket : 0);
+  attempt.self = MakePunchEndpoint(local, attempt.mapping.mapped, attempt.mapping.mapping, ticket, true);
+
+  protocol::SignalingPunchOffer self_offer;
+  self_offer.session_id = config.session_id;
+  self_offer.endpoint = attempt.self;
+  protocol::SignalingPunchReply reply;
+  const Status submitted = exchange.SubmitSelf(self_offer, &reply, config.punch.timeout_ms);
+  if (!IsOk(submitted)) {
+    return give_up("exchange", std::string("提交本端打洞端点失败（") + StatusName(submitted) + "）", true);
+  }
+  if (reply.matched) {
+    // 服务器手上的对端端点比转推过来的那条更新（对端可能刚换了端口/票据）。
+    peer_endpoint = reply.peer;
+    have_peer = true;
+  }
+
+  if (role == PunchRole::kClient && !have_peer) {
+    protocol::SignalingPunchOffer offer;
+    const Status waited = exchange.WaitPeerOffer(&offer, config.punch.timeout_ms);
+    if (waited == Status::Timeout) {
+      return give_up("peer", "对端没有提交打洞端点（punch_offer 超时）", true);
+    }
+    if (!IsOk(waited)) {
+      return give_up("peer", std::string("读取对端 punch_offer 失败（") + StatusName(waited) + "）", true);
+    }
+    if (!take_offer(offer)) {
+      return give_up("peer", "对端 punch_offer 的 session_id 与本次会话不一致", true);
+    }
+    have_peer = true;
+  }
+
+  if (!have_peer) {
+    return give_up("peer", "对端没有提交打洞端点（punch_offer 未到）", true);
+  }
+  attempt.peer = peer_endpoint;
+  if (!peer_endpoint.supports) {
+    return give_up("peer", "对端不支持 UDP 打洞（punch_offer.supports=false）", true);
+  }
+
+  UdpPathRequest request;
+  request.socket = std::move(socket);
+  request.peer = ToPunchPeer(peer_endpoint,
+                             config.peer_local_addr.empty() ? nullptr : config.peer_local_addr.c_str());
+  request.ticket = ticket;
+  request.punch = config.punch;
+  request.stream = config.stream;
+
+  UdpPathResult result = config.run_punch
+                             ? config.run_punch(std::move(request), clock, log)
+                             : OpenUdpPath(std::move(request), clock, log);
+  attempt.stats = result.stats;
+  if (!result.punched) {
+    // 这一级自己的失败行已由 OpenUdpPath 打出（带 failure= 与 reason=），这里不重复打，
+    // 但要把它原样交上去 —— 调用方靠 fallback_required 换路。
+    attempt.outcome = PunchOutcome::kFallback;
+    attempt.reason = result.reason;
+    return attempt;
+  }
+  attempt.outcome = PunchOutcome::kPunched;
+  attempt.reason = result.reason;
+  attempt.stream = std::move(result.stream);
+  return attempt;
+}
+
+}  // namespace session
+}  // namespace nycdesk

@@ -12,7 +12,8 @@
 //      三个重复确认触发快速重传。没有这三条时，5% 丢包就足以让握手永远卡在同一片
 //      （见 reports/NYCD-147.md 的红实验：会话卡在第 0 片、一个字节都推进不了）。
 //
-// 数据报格式（20 字节头 + ≤ mtu-20 字节载荷，小端序）：
+// 数据报格式（20 字节头 + ≤ mtu-20 字节载荷，**大端序** —— 由 be_wire.hpp 那一份
+// WriteU32/WriteU64 决定；头注释曾写"小端序"，NYCD-158 的跨语言金标用例把它逮了出来）：
 //   u64 ticket    打洞票据：用来把本次会话与端口上的杂包/上一次会话的残留分开；
 //   u32 seq       本端发送序号（从 0 起，每片 +1，**重传沿用原序号**）；
 //   u32 ack       期望的对端下一个序号（累计确认）；
@@ -44,10 +45,35 @@ namespace transport {
 inline constexpr std::size_t kUdpStreamHeaderBytes = 20;
 inline constexpr std::uint16_t kUdpStreamMtu = 1200;
 
+// 初值 RTO 的地板与天花板（NYCD-158）。
+//
+// 为什么不能再用一个固定 200ms：那是按"跨城 RTT 60~120ms"定的。用户现场单向 >200ms 时，
+// RTO < RTT 意味着**每一片都被当成丢包**——重传放大拥塞、窗口退到 1，首帧就会被自己拖死。
+// 反过来把定值放大到 1s，局域网里一次真丢包要等 1s 才重传，同样是把首帧拖死。
+// 唯一正确的来源是**这条路径自己量到的 RTT**（打洞阶段已经有现成的样本）。
+inline constexpr std::uint32_t kUdpStreamRtoFloorMs = 150;
+inline constexpr std::uint32_t kUdpStreamRtoCapMs = 2000;
+
+// 由实测 RTT 推初值 RTO：2×RTT（RTT 里已经含了往返两段，再乘 2 是给抖动留余量），
+// 夹在 [150ms, 2s]。rtt_ms = 0 表示没量到（STUN/打洞都没成功拿到样本）→ 用地板。
+inline std::uint32_t DeriveInitialRtoMs(std::uint32_t rtt_ms) {
+  if (rtt_ms == 0) {
+    return kUdpStreamRtoFloorMs;
+  }
+  const std::uint64_t doubled = static_cast<std::uint64_t>(rtt_ms) * 2u;
+  if (doubled < kUdpStreamRtoFloorMs) {
+    return kUdpStreamRtoFloorMs;
+  }
+  if (doubled > kUdpStreamRtoCapMs) {
+    return kUdpStreamRtoCapMs;
+  }
+  return static_cast<std::uint32_t>(doubled);
+}
+
 struct UdpStreamConfig {
   std::uint16_t mtu{kUdpStreamMtu};
-  // 初始重传超时。200ms 是按"跨城 RTT 60~120ms"取的：太短会把正常抖动当丢包，
-  // 太长会让一次真丢包吃掉打洞/握手预算。
+  // 初始重传超时。**不要手填一个定值**：打洞成功后由 MeasuredRtt 推（见 DeriveInitialRtoMs），
+  // 没有样本时会落到地板 150ms。留 200 只是给"不经打洞直接建流"的调用方一个保守缺省。
   std::uint32_t rto_ms{200};
   std::uint32_t max_rto_ms{3000};
   // 单次阻塞等待的上限。它决定 TLS 在 UDP 上的响应延迟（对端刚发的记录最多晚这么多才被处理），
@@ -87,6 +113,12 @@ class UdpStreamSocket : public Socket {
   // 当前对端端点（打洞阶段可能从"服务器给的观测地址"换成"对端实际发包的地址"）。
   virtual UdpAddress peer() const = 0;
 };
+
+// 20 字节头的**唯一编码器**（NYCD-158：Kotlin 侧要逐字节一致，所以这里必须是被实现自己
+// 调用的那一份，而不是测试另写一遍）。
+//   u64 ticket | u32 seq | u32 ack | u32 ack_bits，小端序。
+void EncodeUdpStreamHeader(std::uint64_t ticket, std::uint32_t seq, std::uint32_t ack,
+                           std::uint32_t ack_bits, std::uint8_t out[kUdpStreamHeaderBytes]);
 
 // 建一条可靠通道。socket 的所有权转移进来；peer 是首包的目的地址。
 //

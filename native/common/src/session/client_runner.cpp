@@ -33,6 +33,7 @@
 #include "nycdesk/media/video_wire.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/protocol_dispatch.hpp"
+#include "nycdesk/session/p2p_path.hpp"
 #include "nycdesk/session/peer_error_report.hpp"
 #include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
@@ -1451,7 +1452,39 @@ Status RunClient(const ClientConfig& config) {
   // 直连与中继在"谁先说话"上不同：中继要先过票据前导，配上了才轮到 TLS。
   // 但两边的结果都是"一条已验身份的加密流"，所以后面一行代码都不用改。
   std::unique_ptr<Channel> channel;
-  if (relay.configured()) {
+  // 打洞优先（NYCD-158）：成功就省掉中继那一整跳，失败不影响下面任何一条路。
+  // 失败原因由回调自己打了 `p2p_path=udp_failed …`，这里只留一行归属清楚的记录。
+  bool punched = false;
+  if (config.udp_punch) {
+    std::unique_ptr<transport::Socket> punched_stream;
+    std::string punch_reason;
+    const Status punch_status = config.udp_punch(&punched_stream, &punch_reason);
+    if (IsOk(punch_status) && punched_stream != nullptr) {
+      transport::Socket* raw = nullptr;
+      transport::SessionTlsInfo punched_info;
+      const Status punched_tls = DialSessionOverPunchedUdp(
+          std::move(punched_stream), tls, connect_timeout_ms, &raw, &punched_info);
+      if (on_peer_pin && !punched_info.peer_pin.empty()) {
+        on_peer_pin(punched_info.peer_pin);
+      }
+      if (IsOk(punched_tls) && raw != nullptr) {
+        std::printf("path=udp_punched session=%s\n", config.session_id.c_str());
+        std::fflush(stdout);
+        channel = transport::MakeConnectedChannel(std::unique_ptr<transport::Socket>(raw),
+                                                  config.channel, clock);
+        punched = true;
+      } else {
+        std::fprintf(stderr, "client: 打洞通道上的会话 TLS 握手失败（%s），改走下一级\n",
+                     StatusName(punched_tls));
+      }
+    } else if (punch_status != Status::Timeout && punch_status != Status::NotFound) {
+      std::printf("path=udp_fallback reason=%s\n",
+                  punch_reason.empty() ? StatusName(punch_status) : punch_reason.c_str());
+      std::fflush(stdout);
+    }
+  }
+  // punched 时 channel 已经是一条已验身份的加密流，下面两条拨号分支都不该再跑。
+  if (!punched && relay.configured()) {
     // 中继模式不走 channel 自己的重拨：那张票已经用掉了，重拨只会被中继按 replay
     // 拒掉，把"授权过期"伪装成"网络抖动"。这里建链一次就交给 Connected 通道，
     // 断链即 Closed 返回调用方换票重来（见 ClientConfig::relay_refresh 的注释）。
@@ -1469,7 +1502,7 @@ Status RunClient(const ClientConfig& config) {
       return IsOk(relayed) ? Status::IoError : relayed;
     }
     channel = transport::MakeConnectedChannel(std::unique_ptr<transport::Socket>(raw), config.channel, clock);
-  } else {
+  } else if (!punched) {
     auto dial = [endpoint, connect_timeout_ms, tls, relay, on_peer_pin](transport::Socket** out) -> Status {
       transport::SessionTlsInfo info;
       const Status status = transport::DialSessionOrRelay(endpoint, relay, tls, connect_timeout_ms, out, &info);

@@ -87,6 +87,7 @@ void Client::Close() {
   pump_broken_ = true;
   reply_pending_ = false;
   grants_.clear();
+  punch_offers_.clear();
 }
 
 Status Client::StartPushPump() {
@@ -182,6 +183,15 @@ void Client::Dispatch(std::string_view line) {
     }
     return;
   }
+  if (received_id == protocol::MsgID::SignalingPunchOffer) {
+    // 转推过来的对端端点：与 relay 授权同一条理由排队等 Wait*，不让它和 RPC 回复抢那条连接。
+    protocol::SignalingPunchOffer offer{};
+    if (protocol::DecodeSignalingPunchOffer(body_text, &offer)) {
+      punch_offers_.push_back(std::move(offer));
+      cv_.notify_all();
+    }
+    return;
+  }
   if (reply_pending_ && received_id == reply_id_) {
     reply_body_ = body_text;
     reply_ready_ = true;
@@ -258,6 +268,47 @@ Status Client::WaitRelayGrant(protocol::SignalingRelay* grant, std::uint32_t tim
   return Status::Ok;
 }
 
+Status Client::SubmitPunch(const protocol::SignalingPunchOffer& request,
+                            protocol::SignalingPunchReply* reply, std::uint32_t timeout_ms) {
+  if (reply == nullptr) {
+    return Status::InvalidArgument;
+  }
+  std::string reply_body;
+  const Status status =
+      RoundTrip(protocol::MsgID::SignalingPunchOffer, protocol::EncodeSignalingPunchOffer(request),
+                protocol::MsgID::SignalingPunchReply, &reply_body, timeout_ms);
+  if (status == Status::Timeout) {
+    return status;
+  }
+  if (!IsOk(status)) {
+    return status;
+  }
+  return protocol::DecodeSignalingPunchReply(reply_body, reply) ? Status::Ok : Status::Internal;
+}
+
+Status Client::WaitPunchOffer(protocol::SignalingPunchOffer* offer, std::uint32_t timeout_ms) {
+  if (offer == nullptr) {
+    return Status::InvalidArgument;
+  }
+  std::unique_lock<std::mutex> lock(mu_);
+  if (socket_ == nullptr || !pump_active_) {
+    return Status::InvalidArgument;  // 没有泵就没有人能分发转推
+  }
+  const std::uint32_t budget = timeout_ms == 0 ? rpc_timeout_ms_ : timeout_ms;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget);
+  while (punch_offers_.empty()) {
+    if (pump_broken_) {
+      return Status::IoError;
+    }
+    if (cv_.wait_until(lock, deadline) == std::cv_status::timeout) {
+      return Status::Timeout;
+    }
+  }
+  *offer = punch_offers_.front();
+  punch_offers_.pop_front();
+  return Status::Ok;
+}
+
 Status Client::WriteAll(std::string_view text) {
   if (socket_ == nullptr) {
     return Status::IoError;
@@ -294,7 +345,7 @@ Status Client::ReadLine(std::string* line) {
 }
 
 Status Client::RoundTrip(protocol::MsgID request_id, const std::string& body, protocol::MsgID reply_id,
-                         std::string* reply_body) {
+                         std::string* reply_body, std::uint32_t timeout_ms) {
   // unique_lock 而不是 lock_guard：泵模式下这里要在这把锁上等条件变量。
   std::unique_lock<std::mutex> guard(mu_);
   if (socket_ == nullptr) {
@@ -314,7 +365,7 @@ Status Client::RoundTrip(protocol::MsgID request_id, const std::string& body, pr
     reply_is_error_ = false;
     reply_id_ = reply_id;
     reply_body_.clear();
-    const bool ready = WaitForReplyLocked(guard, rpc_timeout_ms_);
+    const bool ready = WaitForReplyLocked(guard, timeout_ms == 0 ? rpc_timeout_ms_ : timeout_ms);
     reply_pending_ = false;
     if (!ready) {
       return pump_broken_ ? Status::IoError : Status::Timeout;

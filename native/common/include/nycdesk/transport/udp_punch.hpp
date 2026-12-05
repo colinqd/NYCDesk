@@ -8,7 +8,9 @@
 //     这种情况**直接判死**（reason 写清楚），不要白打 3 秒再报超时。
 //
 // 探测报文（16 字节，与 udp_stream.hpp 同一口径：传输层分帧不占 schema 的消息 id）：
-//   'N''Y''C''P' | version(1) | kind(1) | reserved(2) | ticket(8)
+//   'N''Y''C''P' | version(1) | kind(1) | token(2) | ticket(8)
+// token：probe 带本轮序号，ack **原样回带** —— 一来一往就是一条真实的 RTT 样本。
+// （NYCD-147 里这两个字节是 reserved；现在用它，是因为可靠流的初始 RTO 必须由实测 RTT 推。）
 // kind：1 = probe（我要打进你），2 = ack（我收到了，并且这个地址对我可达）。
 // 「双向成立」的判据是**两头都收到过 probe**（只有 ack 不够：ack 只证明一个方向）。
 
@@ -28,6 +30,14 @@
 
 namespace nycdesk {
 namespace transport {
+
+// 16 字节探测头的**唯一编码器**（Kotlin 侧要逐字节一致，见 udp_stream 同名函数的注释）。
+//   'N''Y''C''P' | version(1) | kind(1) | token(2) | ticket(8)，小端序；kind：1=probe，2=ack。
+inline constexpr std::size_t kPunchDatagramBytes = 16;
+inline constexpr std::uint8_t kPunchKindProbe = 1;
+inline constexpr std::uint8_t kPunchKindAck = 2;
+void EncodePunchDatagram(std::uint8_t kind, std::uint16_t token, std::uint64_t ticket,
+                         std::uint8_t out[kPunchDatagramBytes]);
 
 // 对端参与打洞的全部事实（来自 signaling.punch_offer(113) 的 PunchEndpoint）。
 //
@@ -77,6 +87,10 @@ struct PunchStats {
   std::uint32_t acks_received{0};
   std::uint32_t peer_reflexive_targets{0};
   std::uint32_t datagrams_dropped{0};
+  // 打洞阶段量到的**对端 RTT**（EWMA，毫秒；0 = 一条样本都没有）。
+  // 它是可靠流初始 RTO 的唯一来源（`DeriveInitialRtoMs`），也是日志里 rtt= 那个数。
+  std::uint32_t rtt_ms{0};
+  std::uint32_t rtt_samples{0};
 };
 
 // 打洞状态机（**非阻塞**：Step 推进一次，测试用 FakeClock 与用户态 NAT 替身确定性驱动）。

@@ -72,6 +72,17 @@ class Client {
   // 只等推送（被控端：服务器在观众申请时把授权推给它）。
   Status WaitRelayGrant(protocol::SignalingRelay* grant, std::uint32_t timeout_ms);
 
+  // ---- UDP 打洞撮合（schema_rev 23，NYCD-158）----
+  //
+  // 提交本端打洞端点并拿回服务器手上现有的对端端点。**不幂等**：重复提交 = 重新打洞，
+  // 服务端会覆盖并再次转推（见 registry.SubmitPunch 的注释），所以这条路不能像候选那样去重。
+  Status SubmitPunch(const protocol::SignalingPunchOffer& request,
+                     protocol::SignalingPunchReply* reply, std::uint32_t timeout_ms);
+
+  // 等**对端**的 punch_offer 转推。被控端用它：它不认识会话，直到有人想打洞才动。
+  // Timeout = 这一刻还没有（正常空轮询），不是错误。
+  Status WaitPunchOffer(protocol::SignalingPunchOffer* offer, std::uint32_t timeout_ms);
+
   // 最近一次 server_to_client 的 signaling.error（无错误时 code 为空）。
   // 失败原因和"网络断了"是两回事：前者从线上拿到，后者只有 Status。
   const protocol::SignalingError& last_error() const noexcept { return last_error_; }
@@ -85,8 +96,9 @@ class Client {
  private:
   // body 为已编码的 JSON 对象文本；reply_id 是调用方期望的回复 id，
   // 收到 SignalingError 时填 last_error_ 并返回 Status::Internal（错误码在 last_error().code）。
+  // timeout_ms = 0 用本连接的缺省预算（rpc_timeout_ms_）。
   Status RoundTrip(protocol::MsgID request_id, const std::string& body, protocol::MsgID reply_id,
-                   std::string* reply_body);
+                   std::string* reply_body, std::uint32_t timeout_ms = 0);
   Status ReadLine(std::string* line);
   Status WriteAll(std::string_view text);
 
@@ -114,6 +126,7 @@ class Client {
   protocol::MsgID reply_id_{protocol::MsgID::SignalingPingReply};
   std::string reply_body_;
   std::deque<protocol::SignalingRelay> grants_;
+  std::deque<protocol::SignalingPunchOffer> punch_offers_;
   std::uint32_t rpc_timeout_ms_{10000};
 };
 
