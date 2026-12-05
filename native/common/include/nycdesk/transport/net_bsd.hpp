@@ -31,6 +31,13 @@ struct ResolvedTcp {
 // 两者对上层都是「这个地址用不了」。
 Status ResolveTcpAddress(const char* host, std::uint16_t port, bool passive, ResolvedTcp* out);
 
+// 同上，但解析成**数据报**地址（SOCK_DGRAM/IPPROTO_UDP）。
+//
+// 为什么必须单独一个入口而不是给上面加个 socktype 参数：TCP 与 UDP 的地址用法不同 ——
+// 前者 connect/bind 一次就定下来，后者每条数据报都要重新给目标。共用一个解析器时，
+// 谁把 ai_socktype 改错都会在另一条路径上表现成「建连正常、打洞不通」。
+Status ResolveUdpAddress(const char* host, std::uint16_t port, bool passive, ResolvedTcp* out);
+
 }  // namespace transport
 }  // namespace nycdesk
 

@@ -72,8 +72,32 @@ struct NetBackend {
   void (*set_keepalive)(NetHandle handle, bool enabled);
 };
 
+// UDP 的三次系统调用（schema_rev 23 的 UDP 打洞，NYCD-147）。
+//
+// 为什么单独一张表而不是往 NetBackend 里加字段：TCP 与 UDP 的生命周期完全不同
+// （监听/accept/建连 vs 绑定/收发数据报），合成一张表会让每个平台的 TCP 实现
+// 都被迫写三个 UDP 空桩 —— 那正是"为了对称而对称"的伪抽象。
+struct NetUdpBackend {
+  // 绑定一个数据报端点。port = 0 由内核分配，真实端口写进 real_port。
+  Status (*bind_udp)(const char* bind_addr, std::uint16_t port, NetHandle* out,
+                     std::uint16_t* real_port);
+  // 发一条数据报：> 0 = 发出的字节数（UDP 上等于 size），< 0 = 失败（分类见 last_error，
+  // last_error 仍取自 net 那张表 —— 两个后端在同一进程里用同一套 errno/WSA 码）。
+  // 目标是**已解析**的地址字节（ResolveUdpAddress 的产物）：可靠通道每秒要发上千条分片，
+  // 每条都做一次 getaddrinfo 会把链路变成解析器风暴，所以解析与缓存都在 common 侧做一次。
+  long (*sendto)(NetHandle handle, const char* data, std::size_t size, const void* addr,
+                 unsigned int addr_len);
+  // 等一条数据报，最多 timeout_ms。> 0 = 字节数，0 = 超时（**正常空轮询**），< 0 = 失败。
+  // from_host/from_port 非空时写入来源；host_cap 是 from_host 的容量（含结尾 0）。
+  long (*recvfrom)(NetHandle handle, char* out, std::size_t size, char* from_host,
+                   std::size_t host_cap, std::uint16_t* from_port, std::uint32_t timeout_ms);
+};
+
 // 平台实现：native/win_media/socket_win.cpp、native/linux_media/socket_linux.cpp。
 const NetBackend& PlatformNet();
+
+// 平台实现（同上两个文件）。
+const NetUdpBackend& PlatformUdp();
 
 }  // namespace transport
 }  // namespace nycdesk

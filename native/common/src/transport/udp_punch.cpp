@@ -1,0 +1,356 @@
+// 打洞状态机与 STUN 映射探测的唯一实现（见 udp_punch.hpp 的设计说明）。
+
+#include "nycdesk/transport/udp_punch.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "nycdesk/common/status.hpp"
+#include "nycdesk/crypto/random.hpp"
+
+namespace nycdesk {
+namespace transport {
+namespace {
+
+// 探测报文：'N''Y''C''P' | version | kind | reserved(2) | ticket(8)
+constexpr std::uint8_t kPunchMagic[4] = {'N', 'Y', 'C', 'P'};
+constexpr std::uint8_t kPunchVersion = 1;
+constexpr std::uint8_t kKindProbe = 1;
+constexpr std::uint8_t kKindAck = 2;
+constexpr std::size_t kPunchHeaderBytes = 16;
+constexpr std::uint32_t kMaxDatagramsPerStep = 32;
+
+std::uint64_t ReadU64(const std::uint8_t* data) {
+  std::uint64_t value = 0;
+  for (int index = 0; index < 8; ++index) {
+    value = (value << 8) | static_cast<std::uint64_t>(data[index]);
+  }
+  return value;
+}
+
+void WriteU64(std::uint8_t* data, std::uint64_t value) {
+  for (int index = 7; index >= 0; --index) {
+    data[index] = static_cast<std::uint8_t>(value & 0xFF);
+    value >>= 8;
+  }
+}
+
+class PuncherImpl final : public UdpPuncher {
+ public:
+  PuncherImpl(std::unique_ptr<UdpSocket> socket, PunchPeer peer, std::uint64_t ticket,
+              const PunchConfig& config, Clock& clock)
+      : socket_(std::move(socket)), peer_(peer), ticket_(ticket), config_(config), clock_(clock) {
+    buffer_.resize(1500);
+    deadline_ms_ = NowMs() + config_.timeout_ms;
+    if (peer_.observed.valid()) {
+      targets_.push_back(peer_.observed);
+    }
+    if (peer_.local.valid() && peer_.local != peer_.observed) {
+      targets_.push_back(peer_.local);
+    }
+    // 判死优先于任何发包：两端都是端口相关型 NAT 时，对端看到的端口与它发包用的映射
+    // 必然不同，打洞概率为零 —— 再打 3 秒只会把回退推后 3 秒。
+    if (config_.local_mapping == protocol::NatMapping::AddressPortDependent &&
+        peer_.mapping == protocol::NatMapping::AddressPortDependent) {
+      Fail(PunchFailure::kSymmetricToSymmetric);
+    } else if (!peer_.supports) {
+      Fail(PunchFailure::kPeerUnsupported);
+    } else if (targets_.empty()) {
+      Fail(PunchFailure::kNoPeerAddress);
+    }
+  }
+
+  PunchState Step(std::uint32_t wait_ms) override {
+    if (state_ != PunchState::kProbing) {
+      return state_;
+    }
+    const std::uint32_t now = NowMs();
+    if (static_cast<std::int32_t>(now - deadline_ms_) >= 0) {
+      Fail(PunchFailure::kTimeout);
+      return state_;
+    }
+    for (std::uint32_t index = 0; index < kMaxDatagramsPerStep; ++index) {
+      UdpAddress from;
+      std::size_t got = 0;
+      const Status status =
+          socket_->RecvFrom(buffer_.data(), buffer_.size(), &got, &from, index == 0 ? wait_ms : 0);
+      if (status != Status::Ok) {
+        break;
+      }
+      HandleDatagram(got, from, now);
+      if (state_ == PunchState::kPunched) {
+        return state_;
+      }
+    }
+    if (last_probe_ms_ == 0 || now - last_probe_ms_ >= config_.probe_interval_ms) {
+      SendProbes(now);
+    }
+    // 双向成立：我们收到过对端的探测（它进得来），对端的 ack 也回来过（我们出得去）。
+    if (got_probe_ && got_ack_) {
+      punched_peer_ = last_probe_source_.valid() ? last_probe_source_ : peer_.observed;
+      state_ = PunchState::kPunched;
+    }
+    return state_;
+  }
+
+  PunchFailure failure() const override { return failure_; }
+
+  std::string reason() const override {
+    if (state_ == PunchState::kPunched) {
+      char text[160];
+      std::snprintf(text, sizeof(text), "打洞成功 peer=%s rounds=%u probe_tx=%u probe_rx=%u ack_rx=%u",
+                    UdpAddressText(punched_peer_).c_str(), rounds_, stats_.probes_sent,
+                    stats_.probes_received, stats_.acks_received);
+      return text;
+    }
+    if (state_ == PunchState::kFailed) {
+      return failure_reason_;
+    }
+    return "打洞进行中";
+  }
+
+  PunchStats stats() const override { return stats_; }
+
+  std::vector<UdpAddress> targets() const override { return targets_; }
+
+  std::unique_ptr<UdpStreamSocket> TakeStream(const UdpStreamConfig& config) override {
+    if (state_ != PunchState::kPunched || socket_ == nullptr) {
+      return nullptr;
+    }
+    return MakeUdpStreamSocket(std::move(socket_), punched_peer_, ticket_, config, clock_);
+  }
+
+ private:
+  std::uint32_t NowMs() const { return static_cast<std::uint32_t>(clock_.NowUs() / 1000u); }
+
+  void SendProbes(std::uint32_t now) {
+    last_probe_ms_ = now == 0 ? 1 : now;  // 0 是"还没发过"的哨兵，撞上就挪一毫秒
+    for (const UdpAddress& target : targets_) {
+      SendPunchDatagram(target, kKindProbe);
+      ++stats_.probes_sent;
+    }
+    ++rounds_;
+  }
+
+  void SendPunchDatagram(const UdpAddress& to, std::uint8_t kind) {
+    std::uint8_t datagram[kPunchHeaderBytes] = {0};
+    std::memcpy(datagram, kPunchMagic, sizeof(kPunchMagic));
+    datagram[4] = kPunchVersion;
+    datagram[5] = kind;
+    WriteU64(datagram + 8, ticket_);
+    socket_->SendTo(to, MakeSpan(datagram, sizeof(datagram)));
+  }
+
+  void HandleDatagram(std::size_t size, const UdpAddress& from, std::uint32_t now) {
+    if (size < kPunchHeaderBytes || std::memcmp(buffer_.data(), kPunchMagic, sizeof(kPunchMagic)) != 0 ||
+        buffer_[4] != kPunchVersion || ReadU64(buffer_.data() + 8) != ticket_) {
+      // 别的会话的探测、扫描器、上一次打洞的残留：票不对就一律丢弃。
+      ++stats_.datagrams_dropped;
+      return;
+    }
+    (void)now;
+    const std::uint8_t kind = buffer_[5];
+    if (kind == kKindProbe) {
+      ++stats_.probes_received;
+      got_probe_ = true;
+      last_probe_source_ = from;
+      // 来自意料之外的地址（对端是对称型 NAT）：把它加进目标 —— 这条路径已经由对端
+      // 主动建立，是唯一能回得去的路。不加的后果是"我们收到了探测却永远回不去"。
+      if (from.valid() && std::find(targets_.begin(), targets_.end(), from) == targets_.end() &&
+          targets_.size() < config_.max_targets) {
+        targets_.push_back(from);
+        ++stats_.peer_reflexive_targets;
+      }
+      SendPunchDatagram(from, kKindAck);
+      ++stats_.acks_sent;
+      return;
+    }
+    if (kind == kKindAck) {
+      ++stats_.acks_received;
+      // ack 也必须来自我们对得上的地址，否则"打向某个空闲端口得到 ICMP/杂包"会被当成成功。
+      if (std::find(targets_.begin(), targets_.end(), from) != targets_.end()) {
+        got_ack_ = true;
+      }
+    }
+  }
+
+  void Fail(PunchFailure failure) {
+    state_ = PunchState::kFailed;
+    failure_ = failure;
+    char text[256];
+    switch (failure) {
+      case PunchFailure::kPeerUnsupported:
+        std::snprintf(text, sizeof(text), "对端不支持 UDP 打洞（supports=false）：直接走回退路径");
+        break;
+      case PunchFailure::kNoPeerAddress:
+        std::snprintf(text, sizeof(text),
+                      "对端没有可用地址（srflx 与本机端口都为空）：对端多半没有 STUN 结果，走回退路径");
+        break;
+      case PunchFailure::kSymmetricToSymmetric:
+        std::snprintf(text, sizeof(text),
+                      "两端都是端口相关型 NAT（对称型）：对端看到的端口与它发包用的映射必然不同，"
+                      "打洞无解，直接走中继");
+        break;
+      case PunchFailure::kTimeout:
+      default:
+        std::snprintf(text, sizeof(text),
+                      "打洞超时 %ums：%u 轮探测、目标 %zu 个、收到 %u 个探测 / %u 个 ack —— "
+                      "两侧之外的路径被 NAT 过滤掉了",
+                      config_.timeout_ms, rounds_, targets_.size(), stats_.probes_received,
+                      stats_.acks_received);
+        break;
+    }
+    failure_reason_ = text;
+  }
+
+  std::unique_ptr<UdpSocket> socket_;
+  PunchPeer peer_;
+  std::uint64_t ticket_;
+  PunchConfig config_;
+  Clock& clock_;
+  std::vector<std::uint8_t> buffer_;
+  std::vector<UdpAddress> targets_;
+
+  PunchState state_{PunchState::kProbing};
+  PunchFailure failure_{PunchFailure::kNone};
+  std::string failure_reason_;
+  UdpAddress punched_peer_;
+  UdpAddress last_probe_source_;
+  bool got_probe_{false};
+  bool got_ack_{false};
+  std::uint32_t deadline_ms_{0};
+  std::uint32_t last_probe_ms_{0};
+  std::uint32_t rounds_{0};
+  PunchStats stats_{};
+};
+
+// 发一条 Binding Request 并等回包；成功时写入映射地址与 OTHER-ADDRESS。
+bool QueryStun(UdpSocket& socket, const UdpAddress& target, std::uint32_t timeout_ms, Clock& clock,
+               StunBindingResult* out, std::string* detail) {
+  std::uint8_t transaction[kStunTransactionIdBytes] = {0};
+  if (!IsOk(crypto::RandomBytes(transaction, sizeof(transaction)))) {
+    *detail = "随机源不可用（无法生成 STUN 事务 ID）";
+    return false;
+  }
+  std::vector<std::uint8_t> request;
+  BuildBindingRequest(transaction, &request);
+  if (socket.SendTo(target, MakeSpan(request.data(), request.size())) != Status::Ok) {
+    *detail = "STUN 请求发不出去（" + UdpAddressText(target) + "）";
+    return false;
+  }
+  const std::uint64_t deadline_us = clock.NowUs() + static_cast<std::uint64_t>(timeout_ms) * 1000u;
+  std::vector<std::uint8_t> buffer(1500);
+  while (clock.NowUs() < deadline_us) {
+    UdpAddress from;
+    std::size_t got = 0;
+    const std::uint32_t remaining_ms =
+        static_cast<std::uint32_t>((deadline_us - clock.NowUs()) / 1000u);
+    const Status status = socket.RecvFrom(buffer.data(), buffer.size(), &got, &from,
+                                          std::min<std::uint32_t>(remaining_ms, 20));
+    if (status != Status::Ok) {
+      continue;  // 空轮询：时间由 clock 推进（测试里是 FakeClock，生产里是真实等待）
+    }
+    StunBindingResult result;
+    if (!ParseBindingResponse(MakeSpan(buffer.data(), got), &result)) {
+      continue;  // 不是一条可用的 Binding Success
+    }
+    *out = result;
+    return true;
+  }
+  *detail = "STUN 无回包（" + UdpAddressText(target) + "）：未开端口/被防火墙拦/地址写错";
+  return false;
+}
+
+}  // namespace
+
+const char* PunchFailureText(PunchFailure failure) noexcept {
+  switch (failure) {
+    case PunchFailure::kNone:
+      return "None";
+    case PunchFailure::kPeerUnsupported:
+      return "PeerUnsupported";
+    case PunchFailure::kNoPeerAddress:
+      return "NoPeerAddress";
+    case PunchFailure::kSymmetricToSymmetric:
+      return "SymmetricToSymmetric";
+    case PunchFailure::kTimeout:
+      return "Timeout";
+  }
+  return "Unknown";
+}
+
+std::unique_ptr<UdpPuncher> MakeUdpPuncher(std::unique_ptr<UdpSocket> socket, PunchPeer peer,
+                                           std::uint64_t ticket, const PunchConfig& config,
+                                           Clock& clock) {
+  if (socket == nullptr) {
+    return nullptr;
+  }
+  return std::unique_ptr<UdpPuncher>(
+      new PuncherImpl(std::move(socket), peer, ticket, config, clock));
+}
+
+PunchState RunPunch(UdpPuncher* puncher, Clock& clock, std::uint32_t max_steps) {
+  if (puncher == nullptr) {
+    return PunchState::kFailed;
+  }
+  // 步数上限是防守：状态机自己按 clock 判超时（生产时钟一定在走）。唯一的例外是
+  // 忘了推进的 FakeClock —— 那时候宁可停下来返回"仍在探测"，也不要在这个循环里空转。
+  for (std::uint32_t step = 0; step < max_steps; ++step) {
+    const PunchState state = puncher->Step(20);
+    if (state != PunchState::kProbing) {
+      return state;
+    }
+    if (clock.NowUs() > 0 && puncher->stats().probes_sent == 0) {
+      continue;
+    }
+  }
+  return puncher->Step(0);
+}
+
+MappingProbe ProbeReflexiveAddress(UdpSocket& socket, const UdpAddress& stun_server,
+                                   std::uint32_t timeout_ms, Clock& clock) {
+  MappingProbe probe;
+  if (!stun_server.valid()) {
+    probe.detail = "未配置 STUN 服务器地址（信令侧 --stun-addr 没开或客户端没配置）";
+    return probe;
+  }
+  StunBindingResult first;
+  std::string detail;
+  if (!QueryStun(socket, stun_server, timeout_ms, clock, &first, &detail)) {
+    probe.detail = detail;
+    return probe;
+  }
+  probe.ok = true;
+  std::snprintf(probe.mapped.host, sizeof(probe.mapped.host), "%s", first.mapped_host);
+  probe.mapped.port = first.mapped_port;
+
+  // 第二个目标：服务端给的 OTHER-ADDRESS，没有就用同 IP 的 port+1（本仓库的服务端
+  // 就是按"主端口 +1"绑定的，见 internal/stun/server.go）。
+  UdpAddress second;
+  if (first.other_port != 0) {
+    std::snprintf(second.host, sizeof(second.host), "%s", first.other_host);
+    second.port = first.other_port;
+  } else {
+    std::snprintf(second.host, sizeof(second.host), "%s", stun_server.host);
+    second.port = static_cast<std::uint16_t>(stun_server.port + 1);
+  }
+  StunBindingResult again;
+  if (!QueryStun(socket, second, timeout_ms, clock, &again, &detail)) {
+    probe.mapping = protocol::NatMapping::Unknown;
+    probe.detail = "第一次映射已拿到，但第二目标无回包（映射行为 Unknown）：" + detail;
+    return probe;
+  }
+  const bool same_host = std::strcmp(first.mapped_host, again.mapped_host) == 0;
+  probe.mapping = (same_host && first.mapped_port == again.mapped_port)
+                      ? protocol::NatMapping::EndpointIndependent
+                      : protocol::NatMapping::AddressPortDependent;
+  probe.detail = std::string("srflx=") + UdpAddressText(probe.mapped) +
+                 " second_target=" + UdpAddressText(second) + " mapping=" +
+                 std::string(protocol::NatMappingName(probe.mapping));
+  return probe;
+}
+
+}  // namespace transport
+}  // namespace nycdesk

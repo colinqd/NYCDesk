@@ -25,14 +25,19 @@
 namespace nycdesk {
 namespace transport {
 
-Status ResolveTcpAddress(const char* host, std::uint16_t port, bool passive, ResolvedTcp* out) {
+namespace {
+
+// TCP 与 UDP 共用同一段 getaddrinfo 骨架（只有 socktype/protocol 不同）。
+// 抽成函数而不是复制两份：flags 改一处漏一处，症状是「某个地址在一个协议上通、另一个不通」。
+Status ResolveAddress(const char* host, std::uint16_t port, bool passive, int sock_type, int protocol,
+                      ResolvedTcp* out) {
   if (out == nullptr) {
     return Status::InvalidArgument;
   }
   addrinfo hints{};
   hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  hints.ai_protocol = IPPROTO_TCP;
+  hints.ai_socktype = sock_type;
+  hints.ai_protocol = protocol;
   hints.ai_flags = passive ? AI_PASSIVE : 0;
   addrinfo* found = nullptr;
   char service[8] = {0};
@@ -52,6 +57,16 @@ Status ResolveTcpAddress(const char* host, std::uint16_t port, bool passive, Res
   out->protocol = found->ai_protocol;
   ::freeaddrinfo(found);
   return Status::Ok;
+}
+
+}  // namespace
+
+Status ResolveTcpAddress(const char* host, std::uint16_t port, bool passive, ResolvedTcp* out) {
+  return ResolveAddress(host, port, passive, SOCK_STREAM, IPPROTO_TCP, out);
+}
+
+Status ResolveUdpAddress(const char* host, std::uint16_t port, bool passive, ResolvedTcp* out) {
+  return ResolveAddress(host, port, passive, SOCK_DGRAM, IPPROTO_UDP, out);
 }
 
 }  // namespace transport

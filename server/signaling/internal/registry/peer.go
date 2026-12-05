@@ -91,6 +91,9 @@ func (r *registry) DetachPeer(ctx context.Context, peerID string) {
 	delete(r.peers, peerID)
 	for _, session := range r.sessions {
 		delete(session.peers, peerID)
+		// 打洞端点只在"这条连接"有效：连接没了，它记的 NAT 映射也随时可能被回收，
+		// 留着会让重连的那一端拿到一个必然打不通的旧端口（表现为 3 秒超时而不是新打洞）。
+		delete(session.punch, peerID)
 	}
 	for _, state := range r.devices {
 		if state.peerID == peerID {

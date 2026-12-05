@@ -198,6 +198,79 @@ void SetKeepAlive(NetHandle handle, bool enabled) {
   SetOption(static_cast<int>(handle), SOL_SOCKET, SO_KEEPALIVE, enabled ? 1 : 0);
 }
 
+// ---- UDP（schema_rev 23 的 UDP 打洞） ----
+//
+// 与 TCP 的差别：sendto 每条数据报都要重新给目标（所以地址解析在 common 侧缓存），
+// recvfrom 之前先 poll —— timeout 0 必须是「立即返回」，否则打洞状态机会被一条空轮询卡住。
+
+Status BindUdp(const char* bind_addr, std::uint16_t port, NetHandle* out, std::uint16_t* real_port) {
+  ResolvedTcp address;
+  const Status resolved = ResolveUdpAddress(bind_addr, port, true, &address);
+  if (!IsOk(resolved)) {
+    return resolved;
+  }
+  const sockaddr* target = reinterpret_cast<const sockaddr*>(address.bytes);
+  const int fd = ::socket(address.family, address.type, address.protocol);
+  if (fd < 0) {
+    return Status::IoError;
+  }
+  SetOption(fd, SOL_SOCKET, SO_REUSEADDR, 1);
+  if (::bind(fd, target, static_cast<socklen_t>(address.length)) != 0) {
+    ::close(fd);
+    return Status::IoError;
+  }
+  sockaddr_in local{};
+  socklen_t length = static_cast<socklen_t>(sizeof(local));
+  *real_port = port;
+  if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) == 0) {
+    *real_port = ::ntohs(local.sin_port);
+  }
+  if (!SetNonBlocking(fd)) {
+    ::close(fd);
+    return Status::IoError;
+  }
+  *out = static_cast<NetHandle>(fd);
+  return Status::Ok;
+}
+
+long SendToUdp(NetHandle handle, const char* data, std::size_t size, const void* addr,
+               unsigned int addr_len) {
+  return static_cast<long>(::sendto(static_cast<int>(handle), data, size, kSendFlags,
+                                    static_cast<const sockaddr*>(addr),
+                                    static_cast<socklen_t>(addr_len)));
+}
+
+long RecvFromUdp(NetHandle handle, char* out, std::size_t size, char* from_host, std::size_t host_cap,
+                 std::uint16_t* from_port, std::uint32_t timeout_ms) {
+  const int fd = static_cast<int>(handle);
+  pollfd entry{};
+  entry.fd = fd;
+  entry.events = POLLIN;
+  const int ready = ::poll(&entry, 1, static_cast<int>(timeout_ms));
+  if (ready == 0) {
+    return 0;  // 超时：正常空轮询
+  }
+  if (ready < 0) {
+    return errno == EINTR ? 0 : -1;
+  }
+  sockaddr_in from{};
+  socklen_t from_length = static_cast<socklen_t>(sizeof(from));
+  const ssize_t read = ::recvfrom(fd, out, size, 0, reinterpret_cast<sockaddr*>(&from), &from_length);
+  if (read < 0) {
+    return (errno == EAGAIN || errno == EWOULDBLOCK) ? 0 : -1;
+  }
+  if (from_host != nullptr && host_cap > 0) {
+    *from_host = '\0';
+    ::inet_ntop(AF_INET, &from.sin_addr, from_host, static_cast<socklen_t>(host_cap));
+  }
+  if (from_port != nullptr) {
+    *from_port = ::ntohs(from.sin_port);
+  }
+  return static_cast<long>(read);
+}
+
+const NetUdpBackend kPosixUdp{&BindUdp, &SendToUdp, &RecvFromUdp};
+
 const NetBackend kPosixNet{
     &InitPosix,   &ListenTcp,  &ConnectTcp,   &AcceptRaw,    &PrepareAccepted,
     &WaitReady,   &SendRaw,    &RecvRaw,      &LastErrno,    &CloseHandle,
@@ -207,6 +280,8 @@ const NetBackend kPosixNet{
 }  // namespace
 
 const NetBackend& PlatformNet() { return kPosixNet; }
+
+const NetUdpBackend& PlatformUdp() { return kPosixUdp; }
 
 }  // namespace transport
 }  // namespace nycdesk

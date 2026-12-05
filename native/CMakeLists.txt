@@ -111,6 +111,12 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/feedback_gate_test.cpp
   # 确定性丢包（2%）：不用 netem，丢包注入只活在测试二进制里。
   ${NYCDESK_TEST_DIR}/loss_injection_test.cpp
+  # UDP 可靠流（schema_rev 23 的 UDP 打洞）：5% 丢包 + 乱序下 1 MiB 逐字节正确。
+  ${NYCDESK_TEST_DIR}/udp_stream_test.cpp
+  # UDP 打洞 + STUN 编解码 + 用户态 NAT 替身（对称型/锥型/全过滤三种）。
+  ${NYCDESK_TEST_DIR}/udp_punch_test.cpp
+  # 会话路径：打洞失败 3 秒必须给出可读原因并要求回退（不许静默变成某条 TCP 的超时）。
+  ${NYCDESK_TEST_DIR}/p2p_path_test.cpp
   # 生效参数的三级诊断（设置值 → 生效值 → 实际输出）：用户定位"200 kbps"时缺的那一行。
   ${NYCDESK_TEST_DIR}/config_trace_test.cpp
   ${NYCDESK_TEST_DIR}/srp6a_test.cpp
@@ -277,6 +283,12 @@ foreach(suite
     media_bmp
     file_ops
     signaling_link
+    # UDP 打洞（schema_rev 23）：用例名以 udp_stream_ / udp_punch_ / udp_stun_ 开头，
+    # 三个前缀各一条 ctest —— 前缀拼错会变成"注册了但一条没跑"（CREW 2026-11-26 的教训）。
+    udp_stream
+    udp_punch
+    udp_stun
+    p2p_path
   )
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
 endforeach()

@@ -31,6 +31,16 @@ add_library(nycdesk_common STATIC
   src/transport/net_socket.cpp
   # getaddrinfo 的骨架（两端逐行相同）：第三个用 #if 分派平台头的例外，理由见文件头。
   src/transport/net_bsd.cpp
+  # UDP 数据报端点（schema_rev 23 的 UDP 打洞）：契约逻辑，平台侧只填 PlatformUdp 那张表。
+  src/transport/udp_socket.cpp
+  # RFC 5389 Binding 的客户端编解码：拿 srflx 用。标准协议由这一份承接，平台层不碰字节。
+  src/transport/stun.cpp
+  # 可靠有序 UDP 字节流：会话 TLS 跑在它上面的那一层（分片/确认/重传/拥塞退避）。
+  src/transport/udp_stream.cpp
+  # 打洞状态机（多轮探测 + peer-reflexive 学地址 + 对称×对称判死）。
+  src/transport/udp_punch.cpp
+  # 会话路径（UDP 这一级）：打洞结果 → 可读原因 → 回退标志 → 会话 TLS 的唯一入口。
+  src/session/p2p_path.cpp
   # 会话通道的 TLS 建链（客户端 Dial / 服务端 Accept）：媒体与输入的加密入口。
   src/transport/session_tls.cpp
   # 中继前导协议的纯逻辑（格式化/解析）：无平台依赖，所以能进 MinGW 的 ctest。

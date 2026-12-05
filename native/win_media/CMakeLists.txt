@@ -91,6 +91,15 @@ add_library(nycdesk_common STATIC
   # getaddrinfo 骨架（与 POSIX 侧同一份实现）：socket_win.cpp 的 ListenTcp/ConnectTcp 调它。
   # 少这一行就是 LNK2019 —— MinGW 那套 CMake 收进 nycdesk_common 了，这份清单是手写的。
   ${NYCDESK_COMMON_DIR}/src/transport/net_bsd.cpp
+  # UDP 打洞（schema_rev 23）：端点契约 / STUN 编解码 / 可靠流 / 打洞状态机。
+  # 宿主与主控端都要用，且 MinGW 的 common 清单与 MSVC 这份手写清单必须同步，
+  # 否则表现是 MSVC 全量构建才炸 LNK2019。
+  ${NYCDESK_COMMON_DIR}/src/transport/udp_socket.cpp
+  ${NYCDESK_COMMON_DIR}/src/transport/stun.cpp
+  ${NYCDESK_COMMON_DIR}/src/transport/udp_stream.cpp
+  ${NYCDESK_COMMON_DIR}/src/transport/udp_punch.cpp
+  # 会话路径（UDP 这一级）：打洞结果 → 可读原因 → 回退标志 → 会话 TLS 入口。
+  ${NYCDESK_COMMON_DIR}/src/session/p2p_path.cpp
   ${NYCDESK_COMMON_DIR}/src/fault_backoff.cpp
   # host_settings：被控端自设配对码的本地存储。host 的主壳直接调它，
   # 少这一行就是 LNK2019（MinGW 那套收在 native/common 的清单里，这份是手写的）。

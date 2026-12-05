@@ -1,0 +1,55 @@
+# NYCDesk STUN 响应器（systemd 模板，NYCD-147）
+#
+# 作用：一端要打洞时，先用 RFC 5389 Binding Request 问它"我在 NAT 外面是哪个 ip:port"。
+# 没有这一块端口，跨 CGNAT 的直连就完全不可能（对端只能往一个错的端口打）。
+#
+# 构建（在 server/signaling 目录下，只需 Go 标准库）：
+#   GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+#     go build -trimpath -ldflags "-s -w" -o nycdesk-stun ./cmd/stun
+#
+# 安装：
+#   useradd --system --no-create-home --shell /usr/sbin/nologin nycdesk-stun || true
+#   install -m 0755 nycdesk-stun /usr/local/bin/nycdesk-stun
+#   install -m 0644 nycdesk-stun.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now nycdesk-stun
+#
+# 安全组：只放行 **UDP 3478**（以及下面提到的 3479）。不需 TCP。
+#   3479 是 RFC 5780 的"另一端口"：客户端从同一个 socket 换端口再问一次，两次的公网端口
+#   相同还是不同，就是"锥型 / 对称型"的判据。它绑不上不算失败（日志里 alternate=off），
+#   只是客户端会把 NAT 映射行为报成 Unknown，然后照常打洞、照常 3 秒回退。
+#
+# 安全检查点（写进单元文件是为了让部署者能一眼核对）：
+#   * 只用非特权端口 3478/3479，不需要任何 capability；
+#   * 只读网络、不写盘（ProtectSystem=strict + 不挂任何可写目录），也不读用户密钥材料；
+#   * 进程不记录来源 IP（日志只有 listen=/alternate= 两行与启动错误），
+#     单条响应的字节数小于等于请求的 2.2 倍（20 字节请求 → 44 字节响应），不构成放大器。
+
+[Unit]
+Description=NYCDesk STUN responder (RFC 5389 Binding only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nycdesk-stun
+Group=nycdesk-stun
+ExecStart=/usr/local/bin/nycdesk-stun -addr 0.0.0.0:3478
+
+# STUN 是反射型服务：不需要写盘、不需要额外能力、不碰 home。
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target
