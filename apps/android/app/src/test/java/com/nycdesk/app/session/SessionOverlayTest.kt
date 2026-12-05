@@ -45,11 +45,13 @@ class SessionOverlayTest {
         for (id in listOf(keyboard, file, mouse, detail, more)) {
             assertTrue("$id 应当一次点击就开", SessionOverlay.usableAfterOneTap(id))
         }
-        // 反向：不在槽位表里的 id（例如「画面」，它是动作不是开关）不改变任何状态。
-        assertFalse(
-            "画面槽是动作，不该被当成开关",
-            SessionOverlay.usableAfterOneTap(SessionDock.VIEW),
-        )
+        // 反向：底栏上的一次性动作槽（摄像头 / 声音 / 解锁）不是面板 —— 点它们不该打开任何面板。
+        for (id in listOf(SessionDock.CAMERA, SessionDock.AUDIO, SessionDock.UNLOCK)) {
+            assertFalse(
+                "$id 是动作不是面板，点它不该让某块面板开起来",
+                SessionOverlay.usableAfterOneTap(id),
+            )
+        }
     }
 
     @Test

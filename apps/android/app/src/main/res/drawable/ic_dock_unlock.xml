@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 远程解锁（NYCD-156）：开口的挂锁。锁梁朝上开口 = 「要把它打开」这件事本身，
+     不是「锁着」（锁着是远端的状态，由小字与文案说明，图标不兼任状态灯）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineJoin="round"
+        android:pathData="M8.2,10.2V7.4a4.2,4.2 0 0 1 8,-1.6" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineJoin="round"
+        android:pathData="M4.8,10.2h12v9.6H4.8z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M10.8,15.4a1.2,1.2 0 1 1 0,2.4a1.2,1.2 0 1 1 0,-2.4z" />
+</vector>

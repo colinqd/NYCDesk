@@ -35,6 +35,7 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -105,6 +106,10 @@ import com.nycdesk.app.session.DiagReadout
 import com.nycdesk.app.session.RemoteControlState
 import com.nycdesk.app.session.SessionOverlay
 import com.nycdesk.app.session.RemoteUnlockState
+import com.nycdesk.app.session.MediaKind
+import com.nycdesk.app.session.MediaPhase
+import com.nycdesk.app.session.MediaSwitches
+import com.nycdesk.app.session.UnlockGate
 import com.nycdesk.app.session.SessionForegroundService
 import com.nycdesk.app.view.EdgeAutoPan
 import com.nycdesk.app.view.OrientationChoice
@@ -256,6 +261,18 @@ class MainActivity : Activity() {
     private val dockSlotLabels = LinkedHashMap<String, TextView>()
     private val dockSlotIcons = LinkedHashMap<String, ImageView>()
 
+    /// 底栏在屏幕上的位置（归一化，与鼠标面板同一套 [ToolbarAnchor]）与「正在拖」标志。
+    ///
+    /// 用户 2026-12-05 的原话是「1页面的菜单栏应该可以随意拖动」。存归一化而不是像素的理由
+    /// 与 [FloatingToolbar] 里那条一样：像素只在当次的方向/分辨率里成立，转屏后会跑到屏外。
+    /// 落盘（[KEY_DOCK_ANCHOR]）而不是只记在内存：用户挪开它是为了不挡画面，重进会话又跳回
+    /// 右下角就等于每次都要重新挪一遍。
+    private var dockAnchor: ToolbarAnchor = DOCK_ANCHOR_DEFAULT
+    private var dockDragging = false
+
+    /// 摄像头 / 麦克风两个开关的状态（`session/MediaSwitch.kt`，纯 Kotlin + JVM 单测）。
+    private val mediaSwitches = MediaSwitches()
+
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     private var overlay = SessionOverlay.NONE
 
@@ -339,7 +356,8 @@ class MainActivity : Activity() {
 
     /// 鼠标面板正在被手指拖动。拖动期间禁止按锚点重排 —— 否则 stage 的 layout 回调会
     /// 在每个 MOVE 之后把面板拽回原位，手感是「怎么拖都不动」（真机踩过）。
-    /// 底栏与四块面板不拖（位置由几何决定），所以只有这一个「正在拖」的标志。
+    /// 底栏同理（[dockDragging]）：两者都走同一个拖动安装器 [installAnchoredDrag]，
+    /// 区别只在「怎么起步」——鼠标面板越过 slop 就拖，底栏要先长按（整条都是按钮，见那个函数的注释）。
     /// 顶栏与页签：进入会话时隐藏，让画面占满整块屏幕；退出时恢复。
     private lateinit var headerBar: View
     private lateinit var tabBar: View
@@ -564,9 +582,18 @@ class MainActivity : Activity() {
         override fun run() {
             updateVideoPlaceholder()
             watchFirstFrame()
+            // 摄像头这一路的实测帧率：小字上写着「相机 12/s」时，那是**真的在来帧**的证据，
+            // 而不是「按钮亮着」。这一版没有预览窗口，所以它是用户唯一能看到的证据。
+            val frames = session?.cameraFrames ?: lastCameraFrames
+            mediaSwitches.camera.setRate((frames - lastCameraFrames).toInt().coerceAtLeast(0))
+            lastCameraFrames = frames
+            applyMediaUi()
             if (connected) videoDiagHandler.postDelayed(this, VIDEO_DIAG_TICK_MS)
         }
     }
+
+    /// 上一次 1 秒节拍看到的摄像头完整帧数（差值 = 帧率）。
+    private var lastCameraFrames: Long = 0
 
     /**
      * 会话生命周期状态机：切后台要不要保活、回来该重绘还是报断开、断线后界面显示什么。
@@ -1314,37 +1341,56 @@ class MainActivity : Activity() {
         SessionDock.Icon.KEYBOARD -> R.drawable.ic_dock_keyboard
         SessionDock.Icon.FILE -> R.drawable.ic_dock_file
         SessionDock.Icon.MOUSE -> R.drawable.ic_dock_mouse
-        SessionDock.Icon.VIEW -> R.drawable.ic_dock_view
+        SessionDock.Icon.AUDIO -> R.drawable.ic_dock_audio
+        SessionDock.Icon.CAMERA -> R.drawable.ic_dock_camera
+        SessionDock.Icon.UNLOCK -> R.drawable.ic_dock_unlock
         SessionDock.Icon.DETAIL -> R.drawable.ic_dock_detail
         SessionDock.Icon.MORE -> R.drawable.ic_dock_more
         SessionDock.Icon.POWER -> R.drawable.ic_dock_power
-        SessionDock.Icon.CAMERA -> R.drawable.ic_dock_camera
     }
 
     /**
-     * 浮动鼠标面板的拖动：按下后跟手移动，松手**停在放手的地方**（离边缘 8dp 以内才吸边）。
+     * 归一化锚点拖动的**唯一**安装器（鼠标面板与底栏共用）。
      *
-     * 整个会话里只剩这一块可以拖 —— 它是拇指要够的那块，必须能挪到舒服的位置；其余面板都由
-     * 底栏定位，于是改前那六个归一化锚点只剩这一个（NYCD-142 的「减少浮窗」就是这一步）。
+     * 手势：按下跟手移动，松手**停在放手的地方**（离边缘 8dp 以内才吸边），并把结果归一化后
+     * 交给调用方落盘。位移按 rawX/rawY 算（屏幕坐标），不按 View 内坐标：拖动过程中 View 自己
+     * 在动，用它自己的坐标系算会让「手指不动、面板自己滑走」—— 位移与位置互为参照的经典自激。
      *
-     * 位移按 rawX/rawY 算（屏幕坐标），不按 View 内坐标：拖动过程中 View 自己在动，
-     * 用它自己的坐标系算会让「手指不动、面板自己滑走」—— 位移与位置互为参照的经典自激。
+     * [startDelayMs] 决定**怎么起步**，两条路各有理由：
+     *   * 鼠标面板传 0：越过 slop 就拖。它有一块明显的掌托空白，按在控件上是点击、按在空白上
+     *     是拖动，两者不打架。
+     *   * 底栏传 [ViewConfiguration.getLongPressTimeout]：**长按起步**。底栏每一个像素都是按钮
+     *     （7 枚槽位 + 内部 padding），普通按下即拖会让「手抖 10dp」变成「工具条挪了位、按钮没
+     *     点到」；而 360dp 宽的竖屏也再塞不下一条专门的拖动手柄（7×48dp 已占满，见
+     *     [SessionDock.SLOT_MAX]）。
      *
-     * [onBackgroundTap] 是给「面板上有一颗不在视图里的热区」准备的（鼠标面板的关闭按钮）：
-     * 轻点（按下后没拖动就抬手）先问它一句，返回 true 就表示这一下已经被那个热区吃掉。
+     * [onTap] 是轻点（长按没触发、也没移动）时的回调；返回 true 表示这一下已经被它吃掉，
+     * 否则交给控件自己的 click（底栏的点击只写在 OnClickListener 一处，这里再切一次就会「点一下又弹回去」）。
      */
-    private fun installPanelDrag(
-        view: View,
-        onBackgroundTap: ((Float, Float) -> Boolean)? = null,
+    private fun installAnchoredDrag(
+        handle: View,
+        target: () -> View?,
+        anchorRead: () -> ToolbarAnchor,
+        anchorWrite: (ToolbarAnchor) -> Unit,
+        place: () -> Unit,
+        draggingWrite: (Boolean) -> Unit,
+        startDelayMs: Long,
+        onTap: ((Float, Float) -> Boolean)? = null,
     ) {
         var downRawX = 0f
         var downRawY = 0f
         var startLeft = 0
         var startTop = 0
         var moving = false
+        var started = false
         val slop = dp(DRAG_SLOP_DP).toFloat()
-        view.setOnTouchListener { v, event ->
-            val host = mousePanel ?: return@setOnTouchListener false
+        val arm = Runnable {
+            started = true
+            draggingWrite(true)
+            handle.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        }
+        handle.setOnTouchListener { v, event ->
+            val host = target() ?: return@setOnTouchListener false
             val lp = host.layoutParams as? FrameLayout.LayoutParams
                 ?: return@setOnTouchListener false
             when (event.actionMasked) {
@@ -1354,13 +1400,19 @@ class MainActivity : Activity() {
                     startLeft = lp.leftMargin
                     startTop = lp.topMargin
                     moving = false
-                    panelDragging = true
+                    started = false
+                    if (startDelayMs <= 0) {
+                        started = true
+                        draggingWrite(true)
+                    } else {
+                        handle.postDelayed(arm, startDelayMs)
+                    }
                     true
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (!moving && hypot(dx, dy) > slop) moving = true
+                    if (started && !moving && hypot(dx, dy) > slop) moving = true
                     if (moving) {
                         // 拖动全程只夹在 stage 内：松手位置就是最终位置（8dp 内才吸边）。
                         lp.leftMargin = (startLeft + dx).roundToInt()
@@ -1372,30 +1424,28 @@ class MainActivity : Activity() {
                     true
                 }
                 android.view.MotionEvent.ACTION_UP -> {
-                    panelDragging = false
-                    if (moving) {
-                        if (host.width > 0 && host.height > 0) {
-                            panelWidth = host.width
-                            panelHeight = host.height
-                        }
-                        panelAnchor = FloatingToolbar.normalize(
-                            lp.leftMargin + panelWidth / 2,
-                            lp.topMargin + panelHeight / 2,
-                            panelWidth, panelHeight, stage.width, stage.height,
-                            dp(UiPalette.MARGIN_DP), dp(TOOLBAR_SNAP_DP), panelAnchor,
+                    handle.removeCallbacks(arm)
+                    draggingWrite(false)
+                    if (moving && host.width > 0 && host.height > 0) {
+                        anchorWrite(
+                            FloatingToolbar.normalize(
+                                lp.leftMargin + host.width / 2,
+                                lp.topMargin + host.height / 2,
+                                host.width, host.height, stage.width, stage.height,
+                                dp(UiPalette.MARGIN_DP), dp(TOOLBAR_SNAP_DP), anchorRead(),
+                            ),
                         )
-                        persistPanelAnchor()
-                        placeMousePanel()
-                    } else if (onBackgroundTap?.invoke(event.x, event.y) != true) {
-                        // 轻点一律交回控件自己：状态切换只写在 OnClickListener 一处，
-                        // 这里再切一次就会「点一下又弹回去」。
+                        place()
+                    } else if (onTap?.invoke(event.x, event.y) != true) {
+                        // 轻点一律交回控件自己：状态切换只写在 OnClickListener 一处。
                         v.performClick()
                     }
                     true
                 }
                 android.view.MotionEvent.ACTION_CANCEL -> {
-                    panelDragging = false
-                    if (moving) placeMousePanel()
+                    handle.removeCallbacks(arm)
+                    draggingWrite(false)
+                    if (moving) place()
                     true
                 }
                 else -> false
@@ -1429,7 +1479,23 @@ class MainActivity : Activity() {
         // 拖动：三颗键与两个箭头各自吃点/吃按住，按在掌托与中缝空白处才移动面板
         // （子控件先拿到触摸，所以「控件可点、空白可拖」互不抢手势）。
         panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeMousePanel() }
-        installPanelDrag(panel) { x, y -> panel.tryBackgroundTap(x, y) }
+        installAnchoredDrag(
+            handle = panel,
+            target = { mousePanel },
+            anchorRead = { panelAnchor },
+            anchorWrite = { next ->
+                panelAnchor = next
+                if (panel.width > 0 && panel.height > 0) {
+                    panelWidth = panel.width
+                    panelHeight = panel.height
+                }
+                persistPanelAnchor()
+            },
+            place = { placeMousePanel() },
+            draggingWrite = { panelDragging = it },
+            startDelayMs = 0,
+            onTap = { x, y -> panel.tryBackgroundTap(x, y) },
+        )
         panel.post { placeMousePanel() }
         return panel
     }
@@ -1505,23 +1571,27 @@ class MainActivity : Activity() {
     // ---------- 常驻底栏与四块面板（NYCD-142：重建归类与布局） ----------
 
     /**
-     * 建常驻底栏：竖屏贴底、横屏贴右侧，最多 [SessionDock.SLOT_MAX] 个槽位。
+     * 建常驻底栏：尺寸由槽位数决定，位置由 [dockAnchor] 决定（默认右下），最多 [SessionDock.SLOT_MAX] 个槽位。
      *
      * 槽位由 [SessionDock.slots] 一处决定（顺序、图标、读屏文案、上限都在那边，有单测）。
      * 界面若另写一套顺序，单测验的就不是用户看到的那一行了。
+     *
+     * 拖动：每一枚槽位**长按起步**（见 [installAnchoredDrag]）把整条底栏挪走。整条可拖、但必须
+     * 长按，是因为底栏上没有任何空白区域可以当手柄，而 360dp 竖屏也再塞不下一根专门的手柄。
      */
     private fun buildDock(): View {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = surfaceBackground(UiPalette.RADIUS_DP)
             setPadding(dp(2), dp(2), dp(2), dp(2))
-            contentDescription = "会话底栏"
+            contentDescription = "会话底栏（长按任意按钮可拖动整条底栏）"
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { gravity = Gravity.TOP or Gravity.START }
         }
         rebuildDockSlots(bar)
+        dockAnchor = loadDockAnchor()
         dock = bar
         return bar
     }
@@ -1540,7 +1610,11 @@ class MainActivity : Activity() {
         dockSlots.clear()
         dockSlotLabels.clear()
         dockSlotIcons.clear()
-        for (slot in SessionDock.slots(currentZoomLabel())) {
+        for (slot in SessionDock.slots(
+            unlockLabel = remoteUnlock.gateLabel(),
+            cameraLabel = mediaSwitches.camera.label(),
+            audioLabel = mediaSwitches.audio.label(),
+        )) {
             val tile = buildDockSlot(slot)
             val lp = if (portrait) {
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
@@ -1584,6 +1658,20 @@ class MainActivity : Activity() {
         tile.addView(icon)
         tile.addView(label)
         tile.setOnClickListener { onDockSlotTapped(slot.id) }
+        // 长按整条底栏一起走：底栏上没有空白可以当手柄（每一枚都是按钮），
+        // 而 360dp 竖屏也放不下第八格专门的手柄（见 SessionDock.SLOT_MAX）。
+        installAnchoredDrag(
+            handle = tile,
+            target = { dock },
+            anchorRead = { dockAnchor },
+            anchorWrite = { next ->
+                dockAnchor = next
+                persistDockAnchor()
+            },
+            place = { placeSheet() },
+            draggingWrite = { dockDragging = it },
+            startDelayMs = ViewConfiguration.getLongPressTimeout().toLong(),
+        )
         dockSlots[slot.id] = tile
         dockSlotIcons[slot.id] = icon
         dockSlotLabels[slot.id] = label
@@ -1591,18 +1679,75 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 底栏槽位被点：键盘 / 文件 / 鼠标 / 详情 / 更多各自一件事，**点一次就到位**。
+     * 底栏槽位被点：键盘 / 文件 / 鼠标 / 声音 / 摄像头 / 解锁 / 更多各自一件事，**点一次就到位**。
      *
-     * 「画面」槽不是开关而是动作（复位到整幅适应并居中）：它不改变哪块面板开着，
-     * 所以不走 [applyOverlay]。
+     * 三个开关里有两条是「立即执行的一次性动作」，不是面板：
+     *   * 声音 / 摄像头：发控制消息，状态只认回执（见 [MediaSwitches]）；
+     *   * 解锁：不可用时**当场说原因**（[RemoteUnlockState.gateReason]），不静默压灰 ——
+     *     用户 2026-12-05 的原话是「服务不可用时按钮要显式说明原因而不是静默变灰」。
      */
     private fun onDockSlotTapped(id: String) {
-        if (id == SessionDock.VIEW) {
-            resetZoomToFit()
-            Log.i("NYCDESK", "dock_tap=view action=fit")
-            return
+        when (id) {
+            SessionDock.AUDIO -> onAudioToggled()
+            SessionDock.CAMERA -> onCameraToggled()
+            SessionDock.UNLOCK -> onUnlockSlotTapped()
+            else -> applyOverlay(overlay.tap(id), "dock_" + id)
         }
-        applyOverlay(overlay.tap(id), "dock_" + id)
+    }
+
+    /** 摄像头开关：发 camera_start / camera_stop，结果以 camera_state 为准。 */
+    private fun onCameraToggled() {
+        val reason = mediaSwitches.toggleCamera(session)
+        Log.i("NYCDESK", "dock_tap=camera phase=" + mediaSwitches.camera.phase + " reason=" + (reason ?: "-"))
+        if (reason != null) showError(reason) else clearErrorIfMedia()
+        applyMediaUi()
+    }
+
+    /** 声音开关：本基线没有 audio_* 消息时，这里显示的是「等 NYCD-154」而不是静默。 */
+    private fun onAudioToggled() {
+        val reason = mediaSwitches.toggleAudio(session)
+        Log.i("NYCDESK", "dock_tap=audio phase=" + mediaSwitches.audio.phase + " reason=" + (reason ?: "-"))
+        if (reason != null) showError(reason) else clearErrorIfMedia()
+        applyMediaUi()
+    }
+
+    /** 两个开关的界面投影：小字、强调色、读屏文案三者一起刷。 */
+    private fun applyMediaUi() {
+        val camera = mediaSwitches.camera
+        val audio = mediaSwitches.audio
+        dockSlotLabels[SessionDock.CAMERA]?.text = camera.label()
+        dockSlots[SessionDock.CAMERA]?.contentDescription =
+            "摄像头开关：" + camera.label() + " —— " + camera.hint()
+        setSlotActive(SessionDock.CAMERA, camera.isOn)
+        dockSlotLabels[SessionDock.AUDIO]?.text = audio.label()
+        dockSlots[SessionDock.AUDIO]?.contentDescription =
+            "声音开关：" + audio.label() + " —— " + audio.hint()
+        setSlotActive(SessionDock.AUDIO, audio.isOn)
+    }
+
+    private fun clearErrorIfMedia() {
+        if (errorText.visibility == View.VISIBLE) errorText.visibility = View.GONE
+    }
+
+    /**
+     * 底栏「远程解锁」被点。
+     *
+     * 不可用**也要能点**：点了就给一句能照着做的原因（去开服务 / 去被控端登录 / 去本机键盘）。
+     * 服务状态还没查到（[UnlockGate.SERVICE_UNKNOWN]）时顺手发一次查询 —— 那是用户这一次
+     * 点击唯一能推进的事情。
+     */
+    private fun onUnlockSlotTapped() {
+        val gate = remoteUnlock.gate()
+        Log.i("NYCDESK", "dock_tap=unlock gate=$gate")
+        when (gate) {
+            UnlockGate.READY -> onUnlockTapped()
+            UnlockGate.SERVICE_UNKNOWN -> {
+                requestUnlockServiceState()
+                showError(remoteUnlock.gateReason())
+            }
+            else -> showError(remoteUnlock.gateReason())
+        }
+        applyUnlockUi()
     }
 
     /**
@@ -1688,21 +1833,21 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 底栏的状态投影：哪一枚生效中（强调色 + 描边）、当前倍数、文件活动计数。 */
+    /** 底栏的状态投影：哪一枚生效中（强调色 + 描边）、文件活动计数、三个开关的小字。 */
     private fun updateDockStates() {
         setSlotActive(SessionDock.KEYBOARD, overlay.keyboard)
         setSlotActive(SessionDock.FILE, overlay.file)
         setSlotActive(SessionDock.MOUSE, overlay.mouse || mouseButtons.held != null)
-        setSlotActive(SessionDock.DETAIL, overlay.detail)
         setSlotActive(SessionDock.MORE, overlay.more)
-        val zoom = currentZoomLabel()
-        dockSlotLabels[SessionDock.VIEW]?.text = zoom
-        dockSlots[SessionDock.VIEW]?.contentDescription =
-            "画面：整幅适应屏幕并居中（当前 " + zoom + "）"
         val fileLabel = FileTransferText.entryLabel(fileSnapshot.activeCount)
         dockSlotLabels[SessionDock.FILE]?.text = fileLabel
         dockSlots[SessionDock.FILE]?.contentDescription =
             "文件：发送文件 / 正在传输 / 接收要约（点一次就打开面板）· " + fileLabel
+        // 倍数读数从底栏搬到了「更多 → 适应屏幕」那一行：底栏这一格让给了摄像头开关
+        // （8 枚 48dp 放不进 360dp 竖屏，见 SessionDock.SLOT_MAX）。
+        setDockRowValue(SessionDock.ROW_FIT, currentZoomLabel())
+        applyUnlockUi()
+        applyMediaUi()
     }
 
     /** 一枚槽位的两种外观：生效中 = 强调色图标 + 描边；其余 = 前景色 + 透明底。 */
@@ -1722,23 +1867,30 @@ class MainActivity : Activity() {
             SessionDockLayout.isPortrait(stage.width, stage.height)
 
     /**
-     * 底栏与四块面板落位。改前这里有五个 place 函数（工具条 / 控制面板 / 信息面板 /
-     * 文件面板 / 键盘条），各自夹一次边；现在只有一个底栏 + 一块面板几何，
-     * 转屏、换尺寸、弹输入法（Activity 是 adjustResize，stage 会缩）都走这一条。
+     * 底栏与四块面板落位。
+     *
+     * 底栏：尺寸只由槽位数决定（[SessionDockLayout.bar]），位置由 [dockAnchor] 算
+     * （[FloatingToolbar.place]，与鼠标面板同一套）。转屏、换尺寸、弹输入法（Activity 是
+     * adjustResize，stage 会缩）都走这一条 —— 归一化锚点在这里自动重新展开成像素。
+     * 拖动过程中跳过重排：否则 stage 的 layout 回调会在每个 MOVE 之后把底栏拽回原位。
      */
     private fun placeSheet() {
         if (!::stage.isInitialized) return
         val stageW = stage.width
         val stageH = stage.height
         if (stageW <= 0 || stageH <= 0) return
-        val bar = SessionDockLayout.bar(
-            stageW, stageH, resources.displayMetrics.density,
-            SessionDock.slots(currentZoomLabel()).size,
+        val density = resources.displayMetrics.density
+        val size = SessionDockLayout.bar(
+            stageW, stageH, density, SessionDock.slots().size,
         )
+        val margin = dp(UiPalette.MARGIN_DP)
+        val pos = FloatingToolbar.place(dockAnchor, size.width, size.height, stageW, stageH, margin)
+        val bar = DockRect(pos.left, pos.top, pos.left + size.width, pos.top + size.height)
         dock?.let { view ->
             val wantPortrait = SessionDockLayout.isPortrait(stageW, stageH)
             if ((view.orientation == LinearLayout.HORIZONTAL) != wantPortrait) rebuildDockSlots(view)
             val lp = view.layoutParams as? FrameLayout.LayoutParams ?: return@let
+            if (dockDragging) return@let
             if (lp.width != bar.width || lp.height != bar.height ||
                 lp.leftMargin != bar.left || lp.topMargin != bar.top
             ) {
@@ -1751,6 +1903,7 @@ class MainActivity : Activity() {
             Log.i(
                 "NYCDESK",
                 "dock_rect=" + bar.left + "," + bar.top + "," + bar.width + "x" + bar.height +
+                    " anchor=" + dockAnchor.xFraction + "," + dockAnchor.yFraction +
                     " stage=" + stageW + "x" + stageH,
             )
         }
@@ -1758,6 +1911,18 @@ class MainActivity : Activity() {
         placeOneSheet(detailSheet, SessionDock.DETAIL, bar, DETAIL_SHEET_HEIGHT_DP)
         placeOneSheet(filePanel, SessionDock.FILE, bar, FILE_SHEET_HEIGHT_DP)
         placeOneSheet(keyboardSheet, SessionDock.KEYBOARD, bar, KEYBOARD_SHEET_HEIGHT_DP)
+    }
+
+    private fun loadDockAnchor(): ToolbarAnchor {
+        val raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_DOCK_ANCHOR, null)
+            ?: return DOCK_ANCHOR_DEFAULT
+        return ToolbarAnchor.decode(raw)
+    }
+
+    private fun persistDockAnchor() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(KEY_DOCK_ANCHOR, dockAnchor.encode())
+            .apply()
     }
 
     /** 一块面板：宽「能用多少用多少」，高度取它想要的内容高度，再被可用区域夹一次。 */
@@ -1976,6 +2141,8 @@ class MainActivity : Activity() {
             SessionDock.ROW_PRIVACY -> onPrivacyScreenTapped()
             SessionDock.ROW_UNLOCK -> onUnlockTapped()
             SessionDock.ROW_UNLOCK_SERVICE -> onUnlockServiceTapped()
+            // 详情从底栏搬到了这里（用户 2026-12-05）：它是「看读数」，与解锁是两件事。
+            SessionDock.ROW_DETAIL -> applyOverlay(overlay.tap(SessionDock.DETAIL), "row_detail")
         }
         Log.i("NYCDESK", "drawer_row=" + id)
     }
@@ -3533,6 +3700,12 @@ class MainActivity : Activity() {
         /// 鼠标面板的位置与展开态（与工具条同一套归一化格式）。
         const val KEY_MOUSE_PANEL_ANCHOR = "mouse_panel_anchor"
 
+        /// 底栏的位置（归一化）。默认右下角 = 改前「贴底 / 贴右」的同一个位置，
+        /// 所以老用户升级后看到的还是那条贴着边缘的底栏，只是现在可以拖走（用户 2026-12-05）。
+        const val KEY_DOCK_ANCHOR = "dock_anchor"
+
+        val DOCK_ANCHOR_DEFAULT = ToolbarAnchor(1.0, 1.0)
+
         /**
          * 面板默认落在右侧中下、**收起**：它盖住画面的面积比工具条大得多，
          * 用户第一次进会话该看到的是画面，而不是一块挡在中间的控制块。
@@ -4383,6 +4556,10 @@ class MainActivity : Activity() {
         // PARTIAL 占位在首帧真正上屏前一直显示，期间由 videoDiagTick 每秒补一行读数。
         coordReadout.text = "坐标：—  ·  已连接  ·  已发送 0 / 回显 0"
         startVideoDecoder()
+        // 解锁服务真值：一进会话就问一次（SCM 实查）。不问的话底栏那一格会停在「不知道」，
+        // 用户第一次点它只会得到「正在查询」—— 那是可以避免的一次等待。
+        requestUnlockServiceState()
+        applyMediaUi()
         // 首帧前那块占位要能自证：立刻写一次，之后每秒刷一次（不跟帧走，见 videoDiagTick）。
         videoDiagHandler.removeCallbacks(videoDiagTick)
         updateVideoPlaceholder()
@@ -5696,11 +5873,11 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 解锁相关的界面（入口 + 服务开关）。
+     * 解锁相关的界面（底栏那一格 + 抽屉里的两行）。
      *
-     * 入口的可用性只由 [RemoteUnlockState.canAttempt] 决定：状态未知、未锁屏、次数用尽、
-     * 有待回包，四种情况都必须压住按钮并说清原因 —— 一颗永远可点、点了什么都不发生的按钮
-     * 比没有按钮更让人以为软件坏了。
+     * 可用性只由 [RemoteUnlockState.gate] 决定：服务没跑、被控端没有交互会话、不知道锁没锁、
+     * 次数用尽、有待回包 —— 每一种都必须**写清原因**（[RemoteUnlockState.gateReason]）。
+     * 底栏那一格永远可点：点了就给原因，而不是压灰让用户猜「为什么不能点」。
      */
     private fun applyUnlockUi() {
         val remaining = remoteUnlock.maxAttempts - remoteUnlock.attemptsLeft
@@ -5711,6 +5888,12 @@ class MainActivity : Activity() {
         setDockRowEnabled(SessionDock.ROW_UNLOCK, remoteUnlock.canAttempt)
         setDockRowValue(SessionDock.ROW_UNLOCK_SERVICE, remoteUnlock.serviceLabel())
         setDockRowEnabled(SessionDock.ROW_UNLOCK_SERVICE, !remoteUnlock.serviceBusy)
+
+        val gate = remoteUnlock.gate()
+        dockSlotLabels[SessionDock.UNLOCK]?.text = remoteUnlock.gateLabel()
+        dockSlots[SessionDock.UNLOCK]?.contentDescription = "远程解锁：" + remoteUnlock.gateLabel() +
+            " —— " + remoteUnlock.gateReason().ifEmpty { "点一下输入被控端的 Windows 口令" }
+        setSlotActive(SessionDock.UNLOCK, gate == UnlockGate.READY)
     }
 
     private fun onEchoReceived(text: String) {
@@ -5752,6 +5935,26 @@ class MainActivity : Activity() {
                 }
                 return
             }
+            // 摄像头这一路的状态（schema_rev 21）：拒绝与错误都走这条，绝不静默。
+            is RemoteControlInbound.CameraState -> {
+                if (mediaSwitches.onState(
+                        MediaKind.CAMERA,
+                        inbound.cameraId,
+                        inbound.state,
+                        inbound.errorCode,
+                        inbound.message,
+                    )
+                ) {
+                    applyMediaUi()
+                    // 被拒/失败要让用户看到那一句（不是只把小字变回去）。
+                    if (mediaSwitches.camera.phase == MediaPhase.DENIED ||
+                        mediaSwitches.camera.phase == MediaPhase.ERROR
+                    ) {
+                        showError(mediaSwitches.camera.hint())
+                    }
+                }
+                return
+            }
             null -> Unit
         }
         coordReadout.text =
@@ -5773,6 +5976,9 @@ class MainActivity : Activity() {
         softKeyboardField?.clearFocus()
         hideIme()
 
+        // 摄像头 / 麦克风是**被控端的设备**：断开前先发 stop，别在别人机器上留一支亮着的摄像头。
+        mediaSwitches.stopAll(session)
+        applyMediaUi()
         closeSessionResources()
         // 断开：先清状态再发 up（socket 已经关掉了，up 发不出去也必须把状态清掉）。
         releaseMouseButtons("disconnect")

@@ -371,6 +371,51 @@ object Msg {
     const val LOCK_STATE_LOCKED: String = "Locked"
     const val LOCK_STATE_UNLOCKED: String = "Unlocked"
 
+    // schema_rev 21：被控端摄像头。start/stop 是本端要发的两条；state 只解析、不构造。
+    const val CAMERA_START_DEFAULT_WIDTH: Int = 640
+    const val CAMERA_START_DEFAULT_HEIGHT: Int = 480
+    const val CAMERA_START_DEFAULT_FPS: Int = 15
+    const val CAMERA_START_DEFAULT_KBPS: Int = 800
+
+    /**
+     * `session.camera_start`（id=33，schema_rev 21）：请被控端开始推某台摄像头的画面。
+     *
+     * 判别键是 **width + height 同现**（`protocol_dispatch.hpp:IsCameraStartJson`），所以这两
+     * 个键**不许省**；反过来，session_id / role / profile / left / top 一个都不能有 ——
+     * 带上它们这条就会被认成 `session.start` 或 `viewport`，宿主那边表现为「收到了却又不是
+     * 任何消息」。空 [cameraId] = 任选第一台：生成器对空串会省略该键，这里照做（它是可选键，
+     * 不参与判别；写个空串进去反而让「任选」变成「一台叫空串的设备」）。
+     */
+    fun cameraStart(
+        cameraId: String = "",
+        width: Int = CAMERA_START_DEFAULT_WIDTH,
+        height: Int = CAMERA_START_DEFAULT_HEIGHT,
+        fps: Int = CAMERA_START_DEFAULT_FPS,
+        kbps: Int = CAMERA_START_DEFAULT_KBPS,
+    ): String {
+        val body = linkedMapOf<String, Any?>(
+            "width" to width,
+            "height" to height,
+            "fps" to fps,
+            "kbps" to kbps,
+        )
+        if (cameraId.isNotEmpty()) body["camera_id"] = cameraId
+        return Json.stringify(body)
+    }
+
+    /**
+     * `session.camera_stop`（id=34）：停止摄像头推流。
+     *
+     * [cameraId] 必填非空（它是这一条与 start 的分界：stop 有 camera_id 而没有 width/height）。
+     * 原因字段叫 `detail` 而**不能**叫 `reason`：带 reason 的一条会被宿主当 BYE，会话直接被关掉
+     * —— 用户点「关摄像头」，整条连接断了。
+     */
+    fun cameraStop(cameraId: String, detail: String = ""): String {
+        val body = linkedMapOf<String, Any?>("camera_id" to cameraId)
+        if (detail.isNotEmpty()) body["detail"] = detail
+        return Json.stringify(body)
+    }
+
     /** `session.lock_screen`（裸 JSON，无信封）。[seq] 由状态机分配，ack 原样回显。 */
     fun lockScreen(seq: Long): String =
         Json.stringify(

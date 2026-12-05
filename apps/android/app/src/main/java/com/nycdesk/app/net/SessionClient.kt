@@ -1,5 +1,7 @@
 package com.nycdesk.app.net
 
+import com.nycdesk.app.session.MediaLink
+import com.nycdesk.app.session.MediaSwitches
 import com.nycdesk.app.crypto.Srp6a
 import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.media.KeyframeResync
@@ -117,7 +119,7 @@ class SessionClient(
      * 中继路径不看这个值：中继地址是公网，票据还是一次性的，预算仍按 [timeoutMs]。
      */
     private val connectTimeoutMs: Int = timeoutMs,
-) : Closeable {
+) : Closeable, MediaLink {
     private var socket: Socket? = null
 
     /**
@@ -162,7 +164,18 @@ class SessionClient(
     /** 最近一次收到**完整帧**的时刻（空闲时长的来源）。0 = 还没收到过。 */
     private var lastCompleteFrameAtMs: Long = 0
     private val pending = ArrayDeque<String>()
-    private val assembler = VideoFrameAssembler()
+
+    /**
+     * 桌面那一路的组帧器：**只收 stream_id=0**。
+     *
+     * 为什么流号要在这里拦住：摄像头是第二路流（`stream_id=1`，schema_rev 21），两路的
+     * `frame_id` 各自从 0 起，而组帧器按 `frame_id` 索引分片。一个组装器收两路 = 同号帧互相
+     * 吃分片：轻则整帧被判「片数突变」丢掉（画面卡），重则把摄像头的 NAL 拼进桌面帧（花屏）。
+     */
+    private val assembler = VideoFrameAssembler(acceptedStreams = setOf(STREAM_DESKTOP))
+
+    /** 摄像头那一路的组帧器：**只收 stream_id=1**，与桌面那一路互不相干。 */
+    private val cameraAssembler = VideoFrameAssembler(acceptedStreams = setOf(STREAM_CAMERA))
 
     /**
      * 「要不要向对端要一个 IDR」的判定与限频。
@@ -305,6 +318,20 @@ class SessionClient(
     var onFrame: ((VideoFrameAssembler.CompleteFrame) -> Unit)? = null
 
     /**
+     * 摄像头那一路的完整帧（stream_id=1）。null = 这一版没有预览窗口，帧组好后丢弃。
+     *
+     * 为什么仍要回调而不是干脆不组帧：这两条流共用一条 TCP 通道，摄像头帧**必须**从桌面
+     * 那一路里分出去（见 [assembler] 的注释），分出去之后至少要能被观察到 —— 界面上
+     * 「相机 12/s」这个读数就是从这里来的。
+     */
+    var onCameraFrame: ((VideoFrameAssembler.CompleteFrame) -> Unit)? = null
+
+    /** 摄像头这一路收到的完整帧数（读数用；断开时清零）。 */
+    @Volatile
+    var cameraFrames: Long = 0
+        private set
+
+    /**
      * 入站的文件族消息（schema_rev 21）。在**读线程**上回调，只能做状态更新，别碰 UI。
      *
      * 与 session.stats / viewport_ack 同一条纪律：这些是**推送**，不是谁在等它。塞进
@@ -313,18 +340,31 @@ class SessionClient(
     @Volatile
     var onFileMessage: ((FileInbound) -> Unit)? = null
 
-    /** 分流一条完整帧：媒体包喂重组器，JSON 进 pending。 */
+    /** 分流一条完整帧：媒体包按**流号**喂各自的组帧器，JSON 进 pending。 */
     private fun dispatchFrame(frame: ByteArray) {
         framesReceived++
         if (MediaHeader.isMedia(frame)) {
             // 反馈口径与 native client_runner 一致：整包字节（含媒体头），不是解出来的载荷。
             mediaBytes += frame.size.toLong()
             // 单调时钟：装配超时是纯粹的时间间隔问题，墙上时钟被 NTP 拨一下就成批误判。
-            val complete = assembler.onPacket(frame, SystemClock.elapsedRealtime()) ?: return
-            frameCount++
-            lastCompleteFrameAtMs = SystemClock.elapsedRealtime()
-            trackGapLost(complete.frameId)
-            onFrame?.invoke(complete)
+            val now = SystemClock.elapsedRealtime()
+            // 流号来自**这一片**的头：两路流的 frame_id 各自独立，混在一起就会互相吃分片。
+            when (MediaHeader.parse(frame)?.streamId) {
+                STREAM_CAMERA -> {
+                    val complete = cameraAssembler.onPacket(frame, now) ?: return
+                    cameraFrames++
+                    onCameraFrame?.invoke(complete)
+                }
+                // 桌面流与「不认识的流号」都走桌面这一路：后者会被组装器按 droppedStream 计数，
+                // 于是「用户看不到画面」时至少有一条读数说明是被丢的，而不是凭空少了。
+                else -> {
+                    val complete = assembler.onPacket(frame, now) ?: return
+                    frameCount++
+                    lastCompleteFrameAtMs = SystemClock.elapsedRealtime()
+                    trackGapLost(complete.frameId)
+                    onFrame?.invoke(complete)
+                }
+            }
         } else {
             // 控制消息是 UTF-8 JSON（首字节 '{'）；非媒体一律按字符串处理，保持既有 echo/SRP 口径。
             val text = String(frame, StandardCharsets.UTF_8)
@@ -627,6 +667,10 @@ class SessionClient(
     }
 
     companion object {
+        /** 流号（schema_rev 21 的 media header）：0 = 桌面，1 = 摄像头。两路各自独立组帧。 */
+        const val STREAM_DESKTOP = 0
+        const val STREAM_CAMERA = 1
+
         /** 序号跳空的"不合理"阈值：300 帧 ≈ 10 秒 @30fps，远大于真实抖动、远小于重连跳变。 */
         private const val MAX_PLAUSIBLE_GAP = 300L
         /** 空载荷：Framing.appendFrame 后恰好 4 字节 [0,0,0,0]。 */
@@ -1389,6 +1433,46 @@ class SessionClient(
      */
     private fun sendRaw(json: String, label: String = "control") =
         enqueue(json.toByteArray(StandardCharsets.UTF_8), control = true, label = label)
+
+    // ---------- 媒体开关（NYCD-156：底栏的摄像头 / 声音按钮从这里发） ----------
+
+    /**
+     * `session.camera_start`（id=33，schema_rev 21）。期望值只是「期望」：实际分辨率/帧率由
+     * 被控端夹到设备能力内，并在 `camera_state` 里如实回报 —— 所以这里不猜、也不回填。
+     */
+    override fun startCamera(): String? = trySendMedia("摄像头") { sendRaw(Msg.cameraStart(), "camera_start") }
+
+    /** `session.camera_stop`：带的是 `camera_state` 里那台**实际在推**的设备 id。 */
+    override fun stopCamera(cameraId: String): String? =
+        trySendMedia("摄像头") { sendRaw(Msg.cameraStop(cameraId, "client_closed"), "camera_stop") }
+
+    /**
+     * 麦克风（`session.audio_start` / `audio_stop`，schema_rev 24）。
+     *
+     * TODO(NYCD-154)：本基线（schema_rev 23）**没有**这两条消息，生成物里也没有对应构造函数。
+     * NYCD-154 落地后，这里换成 `sendRaw(AudioMsg.start(audioId, kbps), "audio_start")` 与
+     * `sendRaw(AudioMsg.stop(audioId, detail), "audio_stop")`，并把 `RemoteControlInbound` 里的
+     * `audio_state` 解析接到 [com.nycdesk.app.session.MediaSwitches.onState]。在它合入之前不让按钮
+     * 静默：返回值就是给用户看的那句话（[MediaSwitches.AUDIO_UNSUPPORTED]）。
+     */
+    override fun startAudio(): String? = MediaSwitches.AUDIO_UNSUPPORTED
+
+    override fun stopAudio(audioId: String): String? = MediaSwitches.AUDIO_UNSUPPORTED
+
+    /**
+     * 媒体开关的发送包装：**返回原因**而不是抛异常。
+     *
+     * 调用点是底栏的一枚按钮，而「还没连上」「写通道已断」在这里都是常规情况；抛出去就变成
+     * 一次崩溃现场，而用户真正需要的是那句原因（它同时被塞进状态机的 hint）。
+     */
+    private inline fun trySendMedia(what: String, send: () -> Unit): String? = try {
+        send()
+        null
+    } catch (e: IOException) {
+        what + "开关发送失败：" + (e.message ?: e.javaClass.simpleName)
+    } catch (e: RuntimeException) {
+        what + "开关发送失败：" + e.javaClass.simpleName
+    }
 
     /** 在 deadline 内读一条完整帧；复用 frameReader+pending，超时返回 null。 */
     private fun readFrameTimeout(timeoutMs: Int): String? {
