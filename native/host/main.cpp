@@ -47,7 +47,10 @@
 #include "nycdesk/session/inject_gate.hpp"
 #include "nycdesk/session/relay_grant.hpp"
 #include "nycdesk/transport/tls_provider.hpp"
+#include "nycdesk/session/p2p_wiring.hpp"
 #include "nycdesk/signaling/link_supervisor.hpp"
+#include "nycdesk/signaling/punch_exchange.hpp"
+#include "nycdesk/transport/udp_socket.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/net.hpp"
 #include "nycdesk/transport/net_local.hpp"
@@ -376,6 +379,10 @@ int main(int argc, char** argv) {
   nycdesk::session::HostConfig config;
   char signaling_host[64] = {0};
   std::uint16_t signaling_port = 0;
+  // UDP 打洞用的 STUN 服务器（NYCD-158）。缺省跟信令服务同一个 IP 的 3478 ——
+  // 服务端的主端口与 port+1（3478/3479）就是 RFC 5780 的"两个目标"，映射行为靠它们区分。
+  char stun_host[64] = {0};
+  std::uint16_t stun_port = 0;
   std::string tls_pin;
   std::string identity_dir;
   // 实例锁记录的落盘目录：默认与身份同族；显式给值只出现在验收脚本里（隔离真实用户目录）。
@@ -736,6 +743,13 @@ int main(int argc, char** argv) {
     }
     if (is("--tls-pin") && has_value) {
       tls_pin = argv[++index];
+      continue;
+    }
+    if (is("--stun") && has_value) {
+      if (!ParseEndpoint(argv[++index], stun_host, sizeof(stun_host), &stun_port)) {
+        std::fprintf(stderr, "--stun 需要 <addr:port>，收到: %s\n", argv[index]);
+        return 2;
+      }
       continue;
     }
     if (is("--via-relay")) {
@@ -1748,6 +1762,17 @@ int main(int argc, char** argv) {
     }
   };
 
+  // 打洞用的 STUN 目标：显式 --stun 优先，否则跟信令服务同一个 IP 的 3478。
+  // 没有信令就没有 punch_offer 的交换，所以这条只在 --via-signaling 下存在。
+  nycdesk::transport::UdpAddress stun_endpoint{};
+  if (stun_host[0] != '\0') {
+    std::snprintf(stun_endpoint.host, sizeof(stun_endpoint.host), "%s", stun_host);
+    stun_endpoint.port = stun_port != 0 ? stun_port : 3478;
+  } else if (signaling_host[0] != '\0') {
+    std::snprintf(stun_endpoint.host, sizeof(stun_endpoint.host), "%s", signaling_host);
+    stun_endpoint.port = 3478;
+  }
+
   nycdesk::Status status = nycdesk::Status::Ok;
   if (signaling == nullptr) {
     if (legacy_via_relay) {
@@ -1782,6 +1807,58 @@ int main(int argc, char** argv) {
       std::printf("relay_grant role=host session=%s addr=%s port=%u\n", out->session_id.c_str(), out->host,
                   static_cast<unsigned>(out->port));
       std::fflush(stdout);
+      return nycdesk::Status::Ok;
+    };
+
+    // 第三路：UDP 打洞（NYCD-158）。被控端只在对端发起 punch_offer(113) 时才动 ——
+    // 没人想打洞就一个 socket 都不开（理由见 p2p_wiring.hpp 的 PunchRole）。
+    //
+    // 这里会阻塞最多 PunchConfig::timeout_ms（3s）把打洞跑完：这是**故意的**。打洞必须
+    // 两端的探测在同一时间窗里互相穿过，中途放弃等于白打；而 3s 之后无论成败都回到
+    // accept 循环，直连与中继两条路一秒都不会被永久占掉。
+    config.udp_punch = [&signaling, &stun_endpoint](std::unique_ptr<nycdesk::transport::Socket>* out,
+                                                    std::string* reason) -> nycdesk::Status {
+      if (signaling == nullptr || out == nullptr) {
+        return nycdesk::Status::InvalidArgument;
+      }
+      nycdesk::protocol::SignalingPunchOffer offer{};
+      const nycdesk::Status waited = signaling->WaitPunchOffer(&offer, 1);
+      if (!nycdesk::IsOk(waited)) {
+        return waited;  // Timeout = 这一刻没有对端在打洞（正常的空轮询）
+      }
+      nycdesk::signaling::ClientPunchExchange exchange(signaling.get());
+      exchange.SeedOffer(offer);
+      nycdesk::session::PunchWiringConfig punch;
+      punch.session_id = offer.session_id;
+      punch.stun_server = stun_endpoint;
+      punch.ticket = offer.endpoint.ticket;
+      punch.open_socket = [](std::uint16_t bind_port) -> std::unique_ptr<nycdesk::transport::UdpSocket> {
+        nycdesk::transport::UdpSocket* raw = nullptr;
+        if (!nycdesk::IsOk(nycdesk::transport::OpenUdpSocket("0.0.0.0", bind_port, &raw))) {
+          return nullptr;
+        }
+        return std::unique_ptr<nycdesk::transport::UdpSocket>(raw);
+      };
+      nycdesk::SteadyClock clock;
+      const auto sink = [](std::string_view line) {
+        std::printf("%.*s\n", static_cast<int>(line.size()), line.data());
+        std::fflush(stdout);
+      };
+      nycdesk::session::PunchAttempt attempt = nycdesk::session::RunPunchExchange(
+          nycdesk::session::PunchRole::kHost, exchange, punch, clock, sink);
+      if (attempt.outcome != nycdesk::session::PunchOutcome::kPunched ||
+          attempt.stream == nullptr) {
+        if (reason != nullptr) {
+          *reason = attempt.reason;
+        }
+        return nycdesk::Status::IoError;  // 原因已由 p2p_path=udp_failed 一行带出
+      }
+      std::printf("p2p=punched role=host session=%s peer=%s:%u mapping=%s stats=%u/%u/%u\n",
+                  offer.session_id.c_str(), attempt.peer.observed_addr.c_str(),
+                  static_cast<unsigned>(attempt.peer.observed_port), attempt.mapping.detail.c_str(),
+                  attempt.stats.probes_sent, attempt.stats.probes_received, attempt.stats.acks_received);
+      std::fflush(stdout);
+      *out = std::move(attempt.stream);
       return nycdesk::Status::Ok;
     };
   }

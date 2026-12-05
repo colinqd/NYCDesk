@@ -6,16 +6,6 @@
 
 namespace nycdesk {
 namespace session {
-namespace {
-
-void Emit(const std::function<void(std::string_view)>& log, const std::string& line) {
-  if (log) {
-    log(line);
-  }
-}
-
-}  // namespace
-
 UdpPathResult OpenUdpPath(UdpPathRequest request, Clock& clock,
                           const std::function<void(std::string_view)>& log) {
   UdpPathResult result;
@@ -23,7 +13,7 @@ UdpPathResult OpenUdpPath(UdpPathRequest request, Clock& clock,
     result.failure = PathFailure::kSocketUnavailable;
     result.fallback_required = true;
     result.reason = "UDP 打洞不可用：本端开不出 UDP socket（平台不支持或端口被占）→ 走下一级";
-    Emit(log, "p2p_path=udp_unavailable reason=socket_unavailable");
+    EmitPathLog(log, "p2p_path=udp_unavailable reason=socket_unavailable");
     return result;
   }
   auto puncher = transport::MakeUdpPuncher(std::move(request.socket), request.peer, request.ticket,
@@ -32,7 +22,7 @@ UdpPathResult OpenUdpPath(UdpPathRequest request, Clock& clock,
     result.failure = PathFailure::kSocketUnavailable;
     result.fallback_required = true;
     result.reason = "UDP 打洞不可用：打洞器初始化失败 → 走下一级";
-    Emit(log, "p2p_path=udp_unavailable reason=init_failed");
+    EmitPathLog(log, "p2p_path=udp_unavailable reason=init_failed");
     return result;
   }
 
@@ -42,15 +32,15 @@ UdpPathResult OpenUdpPath(UdpPathRequest request, Clock& clock,
     result.punched = true;
     result.stream = puncher->TakeStream(request.stream);
     result.reason = puncher->reason();
-    Emit(log, "p2p_path=udp_punched " + result.reason);
+    EmitPathLog(log, "p2p_path=udp_punched " + result.reason);
     return result;
   }
 
   result.failure = PathFailure::kPunchFailed;
   result.punch_failure = puncher->failure();
   result.fallback_required = true;
-  result.reason = puncher->reason() + " → 走下一级（中继/直连）";
-  Emit(log, "p2p_path=udp_failed failure=" + std::string(transport::PunchFailureText(puncher->failure())) +
+  result.reason = puncher->reason() + kNextLevelSuffix;
+  EmitPathLog(log, "p2p_path=udp_failed failure=" + std::string(transport::PunchFailureText(puncher->failure())) +
                 " reason=" + result.reason);
   return result;
 }
@@ -65,6 +55,18 @@ Status DialSessionOverPunchedUdp(std::unique_ptr<transport::Socket> stream,
   // 走的仍是 session_tls 那一份：pin 校验、版本协商、失败路径的 observed pin 全都不变。
   // SNI 传空：会话通道的宿主身份是自签证书，判据永远是 pin（见 session_tls.hpp）。
   return transport::DialSessionOver(std::move(stream), tls, "", handshake_timeout_ms, out, info);
+}
+
+Status AcceptSessionOverPunchedUdp(std::unique_ptr<transport::Socket> stream,
+                                   transport::TlsServerIdentity* identity,
+                                   std::uint32_t handshake_timeout_ms,
+                                   std::unique_ptr<transport::Socket>* out,
+                                   transport::SessionTlsInfo* info) {
+  if (stream == nullptr || out == nullptr) {
+    return Status::InvalidArgument;
+  }
+  // 与直连/中继两条路落在同一个 AcceptSession 上：错 pin 仍在这里被拒，reason 仍是 pinned 那句。
+  return transport::AcceptSession(std::move(stream), identity, handshake_timeout_ms, out, info);
 }
 
 }  // namespace session

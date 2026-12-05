@@ -75,6 +75,19 @@ struct HostConfig {
   using RelayGrantSource = std::function<Status(transport::RelayEndpoint*)>;
   RelayGrantSource relay_grant;
 
+  // ---- UDP 打洞（NYCD-158）：与直连、中继**同时**武装的第三条路 ----
+  //
+  // 非空时 RunHost 每等一拍就顺带问一次"有没有对端想打洞"。返回 Ok 且 *out 非空 = 一条
+  // **已经打通**的通道（打洞 + 可靠流都在回调里做完了），RunHost 拿它跑与另外两条路完全
+  // 相同的 AcceptSession —— pin 校验、版本协商、SRP 一字不改。
+  //
+  // 为什么把打洞放在回调里而不是 RunHost 里：打洞要信令（punch_offer 的转推），而 common
+  // 不认识信令连接；回调是两者之间唯一的接口，失败原因由它自己打成 `p2p_path=udp_failed …`
+  // 一行（不许被吞成 accept 超时）。回调必须不阻塞：返回 Timeout/NotFound = 这一刻没有对端在打洞。
+  using UdpPunchSource =
+      std::function<Status(std::unique_ptr<transport::Socket>* out, std::string* reason)>;
+  UdpPunchSource udp_punch;
+
   // E2：非空时在会话主循环前强制 SRP-6a 配对，客户端必须持有同一个码
   // （两侧各自按 NormalizePairCode 规范化后才是 SRP 口令，见 nycdesk/common/pair_code.hpp）。
   std::string require_code;

@@ -100,6 +100,8 @@ add_library(nycdesk_common STATIC
   ${NYCDESK_COMMON_DIR}/src/transport/udp_punch.cpp
   # 会话路径（UDP 这一级）：打洞结果 → 可读原因 → 回退标志 → 会话 TLS 入口。
   ${NYCDESK_COMMON_DIR}/src/session/p2p_path.cpp
+  # 打洞接线（NYCD-158）：信令交换 → STUN → 打洞 → 交出通道。两端共用的那一份。
+  ${NYCDESK_COMMON_DIR}/src/session/p2p_wiring.cpp
   ${NYCDESK_COMMON_DIR}/src/fault_backoff.cpp
   # host_settings：被控端自设配对码的本地存储。host 的主壳直接调它，
   # 少这一行就是 LNK2019（MinGW 那套收在 native/common 的清单里，这份是手写的）。

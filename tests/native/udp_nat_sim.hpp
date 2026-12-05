@@ -127,6 +127,21 @@ class VirtualNet {
   // 丢包与乱序（只作用于已排队但尚未投递的包）。
   void SetLoss(double ratio, std::uint64_t seed);
   void SetReorderMs(std::uint32_t max_delay_ms);
+  // 固定**单向**延迟（每条数据报都晚这么多才可投递）。
+  //
+  // 为什么要有它：SetReorderMs 是"0..max 的随机抖动"，它能把包打乱，却表达不了
+  // "这段链路每一跳都是 300ms" —— 而用户现场的 894ms 正是这种**确定的、按跳累积的**
+  // 成本（手机→美东→家宽）。延迟成本是这一条判据的被测量，所以它必须能被设成常数。
+  void SetBaseDelayMs(std::uint32_t base_ms);
+  // 让"公网 STUN 服务端"（AddPublicEndpoint 建的那些）对 Binding Request 立刻回一条
+  // Success Response，XOR-MAPPED-ADDRESS 填**发送方被 NAT 翻译后**的地址。
+  //
+  // 为什么替身里必须有这一条：打洞接线的第一步是"问 STUN 我是谁"，而 PunchEndpoint.observed
+  // 是打洞的唯一可达目标。没有应答方，接线用例就只能跳过 STUN、手填一个映射 ——
+  // 那等于把被验证的"STUN → 端点"这一段短路掉。应答走的是真 ParseBindingResponse。
+  void EnableStunResponder(bool enabled);
+  // 往返延迟是否也加 base_delay（默认加，与真实链路一致）。
+  void SetStunReplyDelay(bool delayed);
 
   // 统计（证据用）。
   std::uint64_t delivered() const { return delivered_; }
@@ -158,6 +173,9 @@ class VirtualNet {
   double loss_{0.0};
   bool loss_enabled_{false};
   std::uint32_t reorder_ms_{0};
+  std::uint32_t base_delay_ms_{0};
+  bool stun_responder_{false};
+  bool stun_reply_delay_{true};
   std::uint64_t order_{0};
   std::uint64_t delivered_{0};
   std::uint64_t dropped_{0};
@@ -165,6 +183,55 @@ class VirtualNet {
 };
 
 namespace detail {
+
+// RFC 5389 Binding Success Response 的最小拼装（只有 XOR-MAPPED-ADDRESS 一条属性）。
+//
+// 为什么连应答都要自己写：仓库里只有**解析**（stun.hpp 的 ParseBindingResponse），
+// 服务端那一端在 Go 里。要在 C++ 用例里让"问 STUN 我是谁"真的走一遍线上字节，
+// 就必须有一个会应答的东西，而这个替身自己就是答案 —— 它答错时 ParseBindingResponse
+// 会解析失败，用例当场红（不是"假装探测过"）。
+inline bool BuildStunBindingSuccess(const UdpAddress& /*server*/, const std::uint8_t* request,
+                                    std::size_t request_size, const UdpAddress& mapped,
+                                    std::uint8_t* out, std::size_t cap, std::size_t* wrote) {
+  constexpr std::uint32_t kMagic = 0x2112A442u;
+  if (request == nullptr || out == nullptr || wrote == nullptr || request_size < 20 || cap < 32) {
+    return false;
+  }
+  if (!(request[4] == 0x21 && request[5] == 0x12 && request[6] == 0xA4 && request[7] == 0x42)) {
+    return false;
+  }
+  unsigned a = 0;
+  unsigned b = 0;
+  unsigned c = 0;
+  unsigned d = 0;
+  if (std::sscanf(mapped.host, "%u.%u.%u.%u", &a, &b, &c, &d) != 4 || a > 255u || b > 255u ||
+      c > 255u || d > 255u) {
+    return false;
+  }
+  const std::uint32_t address = (a << 24) | (b << 16) | (c << 8) | d;
+  const std::uint16_t xport = static_cast<std::uint16_t>(mapped.port ^ 0x2112u);
+  out[0] = 0x01;  // Binding Success Response
+  out[1] = 0x01;
+  out[2] = 0x00;  // length = 12（一条 XOR-MAPPED-ADDRESS）
+  out[3] = 12;
+  std::memcpy(out + 4, request + 4, 4);
+  std::memcpy(out + 8, request + 8, 12);
+  out[20] = 0x00;  // attribute type = XOR-MAPPED-ADDRESS
+  out[21] = 0x20;
+  out[22] = 0x00;  // attribute length = 8
+  out[23] = 0x08;
+  out[24] = 0x00;  // reserved
+  out[25] = 0x01;  // family = IPv4
+  out[26] = static_cast<std::uint8_t>(xport >> 8);
+  out[27] = static_cast<std::uint8_t>(xport & 0xFF);
+  const std::uint32_t xaddr = address ^ kMagic;
+  out[28] = static_cast<std::uint8_t>((xaddr >> 24) & 0xFF);
+  out[29] = static_cast<std::uint8_t>((xaddr >> 16) & 0xFF);
+  out[30] = static_cast<std::uint8_t>((xaddr >> 8) & 0xFF);
+  out[31] = static_cast<std::uint8_t>(xaddr & 0xFF);
+  *wrote = 32;
+  return true;
+}
 
 inline UdpAddress MakeAddress(const char* host, std::uint16_t port) {
   UdpAddress address;
@@ -211,7 +278,10 @@ class SimSocket final : public UdpSocket {
       return Status::Ok;
     }
     // 没有包：把时间推到位（真实实现里这就是"等到了超时"）。
-    net_->clock().AdvanceMs(timeout_ms == 0 ? 1 : timeout_ms);
+    // 非阻塞轮询（timeout 0）不推进时间：那是"看一眼就有/没有"，等 0 毫秒。
+    // 以前这里无条件推 1ms，于是"每拍多花 1ms"会被算进被测的往返里 —— 量延迟的用例
+    // 会量到轮的次数乘 1ms，而不是链路成本（NYCD-158 撞到过一次）。
+    net_->clock().AdvanceMs(timeout_ms);
     net_->Pump();
     return Status::Timeout;
   }
@@ -314,6 +384,12 @@ inline void VirtualNet::SetLoss(double ratio, std::uint64_t seed) {
 
 inline void VirtualNet::SetReorderMs(std::uint32_t max_delay_ms) { reorder_ms_ = max_delay_ms; }
 
+inline void VirtualNet::SetBaseDelayMs(std::uint32_t base_ms) { base_delay_ms_ = base_ms; }
+
+inline void VirtualNet::EnableStunResponder(bool enabled) { stun_responder_ = enabled; }
+
+inline void VirtualNet::SetStunReplyDelay(bool delayed) { stun_reply_delay_ = delayed; }
+
 inline bool VirtualNet::RollDrop() {
   if (!loss_enabled_) {
     return false;
@@ -373,7 +449,11 @@ inline void VirtualNet::Deliver(const UdpAddress& from, const UdpAddress& to, co
   // 判定必须在**翻译之前**做：翻译之后的目的地已经是内网地址，那时再比就已经晚了。
   if (destination_nat == nullptr) {
     SimEndpoint* raw_receiver = FindEndpoint(to);
-    if (raw_receiver != nullptr && NatOfHost(raw_receiver->internal) != sender_nat) {
+    // "跨 NAT 不可达"只对**两台各自在自己 NAT 后面**的机器成立。公网目的地（NatOfHost
+    // 返回空：STUN 服务端、中继）从任何地方都可达 —— 这正是打洞与中继存在的理由；
+    // 把公网目的地也判成不可达，会让夹具里的 STUN 探测与中继转发永远没有回包。
+    SimNat* receiver_nat = raw_receiver == nullptr ? nullptr : NatOfHost(raw_receiver->internal);
+    if (raw_receiver != nullptr && receiver_nat != nullptr && receiver_nat != sender_nat) {
       ++dropped_;
       return;
     }
@@ -383,6 +463,25 @@ inline void VirtualNet::Deliver(const UdpAddress& from, const UdpAddress& to, co
   UdpAddress source = from;
   if (sender_nat != nullptr && sender_nat != destination_nat) {
     source = sender_nat->TranslateOutbound(sender->internal, to);
+  }
+
+  // STUN 应答平替（见 EnableStunResponder）。判定放在翻译之后：XOR-MAPPED-ADDRESS 要的
+  // 正是 source（服务端"看到"的那个地址），先算好再回答才不会把内网地址答回去。
+  if (stun_responder_ && destination_nat == nullptr && size >= 20 && data[0] == 0x00 &&
+      data[1] == 0x01) {
+    std::uint8_t reply[40];
+    std::size_t wrote = 0;
+    if (detail::BuildStunBindingSuccess(to, data, size, source, reply, sizeof(reply), &wrote)) {
+      Packet packet;
+      packet.from = to;
+      packet.to = from;  // 回给发送方的**内网**地址：入站过滤已经在上面的逻辑里体现过
+      packet.data.assign(reply, reply + wrote);
+      packet.order = ++order_;
+      packet.deliver_at_ms = now_ms() + (stun_reply_delay_ ? base_delay_ms_ : 0u);
+      inflight_.push_back(std::move(packet));
+    }
+    ++dropped_;  // 请求本身不投递给"服务端"（它没有 socket）
+    return;
   }
 
   UdpAddress destination = to;
@@ -415,7 +514,7 @@ inline void VirtualNet::Deliver(const UdpAddress& from, const UdpAddress& to, co
   if (delay > 0) {
     ++reordered_;
   }
-  packet.deliver_at_ms = now_ms() + delay;
+  packet.deliver_at_ms = now_ms() + base_delay_ms_ + delay;
   inflight_.push_back(std::move(packet));
 }
 

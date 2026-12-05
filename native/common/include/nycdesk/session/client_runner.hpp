@@ -420,6 +420,19 @@ struct ClientConfig {
   transport::RelayRefreshFn relay_refresh;
   transport::RelayRetryPolicy relay_retry;
 
+  // ---- UDP 打洞（NYCD-158）：比中继少一整跳的那条路 ----
+  //
+  // 非空时在**拨号之前**先试一次打洞：Ok 且 *out 非空 = 一条已打通的通道（打洞与可靠流
+  // 都在回调里做完），本函数拿它跑 DialSessionOverPunchedUdp —— 与直连、中继**同一个**
+  // session_tls（pin/版本/防重放一字不改）。
+  //
+  // 为什么放在"拨号之前"：用户现场的 894ms 里，中继那一跳是物理成本；打洞成功就是省掉
+  // 它。而失败的回调必须把原因打成 `p2p_path=udp_failed …` 一行，然后这里**接着拨**——
+  // 打洞失败不等于这次会话失败，只等于这次多花了几秒。
+  using UdpPunchSource =
+      std::function<Status(std::unique_ptr<transport::Socket>* out, std::string* reason)>;
+  UdpPunchSource udp_punch;
+
   // 可选帧落地回调：解码帧有效后立即调用（在落盘/质量比较之前）。
   // 运行在会话线程，回调内不得阻塞；默认空，CLI 调用方行为完全不变。
   // 用途：Flutter 桌面壳把 NV12 帧 Present 到 FFI 持有的共享纹理。

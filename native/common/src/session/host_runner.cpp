@@ -42,6 +42,7 @@
 #include "nycdesk/session/camera_session.hpp"
 #include "nycdesk/session/camera_wire.hpp"
 #include "nycdesk/session/peer_error_report.hpp"
+#include "nycdesk/session/p2p_path.hpp"
 #include "nycdesk/session/peer_session.hpp"
 #include "nycdesk/session/srp_handshake.hpp"
 #include "nycdesk/transport/net.hpp"
@@ -180,10 +181,18 @@ UnlockResult PerformUnlock(SessionControlBackend* backend, const protocol::Unloc
 
 // 一条会话是从哪条路来的。日志与脚本都按这两个词读（`session_link=`）：它是"这次到底走了
 // 哪条路"的唯一答案，也是"两种传输同时武装着"这条性质的证据。
-enum class LinkKind : std::uint8_t { kDirect = 0, kRelay = 1 };
+enum class LinkKind : std::uint8_t { kDirect = 0, kRelay = 1, kUdp = 2 };
 
 const char* LinkKindName(LinkKind kind) noexcept {
-  return kind == LinkKind::kRelay ? "relay" : "direct";
+  switch (kind) {
+    case LinkKind::kRelay:
+      return "relay";
+    case LinkKind::kUdp:
+      return "udp_punched";
+    case LinkKind::kDirect:
+      break;
+  }
+  return "direct";
 }
 
 // 等一条会话连接：直连监听与中继票**同时**武装，先到先得。
@@ -229,6 +238,34 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     if (!IsOk(accepted) && accepted != Status::Timeout) {
       std::fprintf(stderr, "host: accept 失败（%s）\n", StatusName(accepted));
       return accepted;
+    }
+    // 第三路：打洞。放在中继之前问，因为它是**对端主动发起**的那条路（对端已经等在那里），
+    // 而中继票是服务器推的、有效期 60s，晚几百毫秒取走无所谓。
+    if (config.udp_punch) {
+      std::unique_ptr<transport::Socket> punched;
+      std::string punch_reason;
+      const Status punch_status = config.udp_punch(&punched, &punch_reason);
+      if (punch_status == Status::Timeout || punch_status == Status::NotFound) {
+        // 这一刻没有对端在打洞：正常空轮询，不是错误。
+      } else if (!IsOk(punch_status) || punched == nullptr) {
+        // 打洞这一级自己已经把原因打成 p2p_path=udp_failed …；这里只留一行归属清楚的记录。
+        std::printf("session_link=udp_skipped reason=%s\n",
+                    punch_reason.empty() ? StatusName(punch_status) : punch_reason.c_str());
+        std::fflush(stdout);
+      } else {
+        std::unique_ptr<transport::Socket> session_socket;
+        const Status udp_tls = AcceptSessionOverPunchedUdp(
+            std::move(punched), config.tls_identity, config.tls_handshake_timeout_ms,
+            &session_socket, config.tls_info);
+        if (!IsOk(udp_tls) || session_socket == nullptr) {
+          std::fprintf(stderr, "host: 打洞通道上的会话 TLS 握手失败（%s），继续等直连/中继\n",
+                       StatusName(udp_tls));
+          continue;
+        }
+        *kind = LinkKind::kUdp;
+        *out = std::move(session_socket);
+        return Status::Ok;
+      }
     }
     if (!config.relay_grant) {
       continue;  // 只听直连：没有第二路可等
