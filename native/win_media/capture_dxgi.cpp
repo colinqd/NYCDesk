@@ -42,10 +42,8 @@ CaptureLevel DxgiCapture::level() const noexcept { return CaptureLevel::DxgiDupl
 
 Status DxgiCapture::Init(const CaptureRequest& request) {
   Shutdown();
-  EnsureDpiAwareness();
-
   MonitorRecord target;
-  const Status target_status = ResolveCaptureTarget(request, &target);
+  const Status target_status = BeginCaptureInit(request, &target);
   if (!IsOk(target_status)) {
     return target_status;
   }

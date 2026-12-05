@@ -192,11 +192,21 @@ endif()
 target_include_directories(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support)
 # pin_store 的并发首连用例用 std::thread 制造竞争；POSIX 线程模型下需要 -pthread。
 find_package(Threads REQUIRED)
-# 平台 net 实现（socket_win.cpp）要一起编进测试二进制：socket_loopback 用例验的是
-# listen/connect/accept 的真实行为，而 transport_contract 只覆盖假后端上的契约逻辑。
-target_sources(nycdesk_tests PRIVATE win_media/socket_win.cpp)
-target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads
-  nycdesk_mingw_static_runtime ws2_32)
+# 平台 net 实现要一起编进测试二进制：socket_loopback 用例验的是 listen/connect/accept
+# 的真实行为，而 transport_contract 只覆盖假后端上的契约逻辑。
+# 每个平台只编自己的那份：之前这里无条件编 socket_win.cpp，Linux 上整个测试二进制
+# 因为 winsock2.h 编不过（2026-12-05 修）。
+if(WIN32)
+  target_sources(nycdesk_tests PRIVATE win_media/socket_win.cpp)
+else()
+  target_sources(nycdesk_tests PRIVATE linux_media/socket_linux.cpp)
+endif()
+if(WIN32)
+  target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads
+    nycdesk_mingw_static_runtime ws2_32)
+else()
+  target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads)
+endif()
 # 三端共用的协议样本目录（P1-10 会拿同一批文件喂 Go / Dart）；
 # 传绝对路径是为了让 ctest 在任何工作目录下都能跑。
 target_compile_definitions(nycdesk_tests PRIVATE

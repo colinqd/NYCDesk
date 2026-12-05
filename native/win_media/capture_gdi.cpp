@@ -38,10 +38,8 @@ CaptureLevel GdiCapture::level() const noexcept { return CaptureLevel::GdiDeskto
 
 Status GdiCapture::Init(const CaptureRequest& request) {
   Shutdown();
-  EnsureDpiAwareness();
-
   MonitorRecord target;
-  const Status target_status = ResolveCaptureTarget(request, &target);
+  const Status target_status = BeginCaptureInit(request, &target);
   if (!IsOk(target_status)) {
     return target_status;
   }

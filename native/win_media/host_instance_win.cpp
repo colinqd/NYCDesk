@@ -190,19 +190,8 @@ std::string SelfExecutablePath() {
 HostInstanceResult AcquireHostInstance(const HostInstanceRequest& request) {
   HostInstanceResult result;
   result.self_pid = static_cast<int>(::GetCurrentProcessId());
-  if (g_mutex != nullptr) {
-    result.kind = HostInstanceResult::Kind::kUnavailable;
-    result.reason = "already_acquired";
-    return result;
-  }
-  if (request.metadata_directory.empty() || request.scope.empty()) {
-    result.kind = HostInstanceResult::Kind::kUnavailable;
-    result.reason = request.metadata_directory.empty() ? "no_app_data_directory" : "empty_scope";
-    return result;
-  }
-
-  // 测试档位先看生产（NYCD-75 现场）：判定与"怎么算活着"分开放，前者在 common。
-  if (HostInstanceTestProfileBlocked(request, &HostInstanceProcessMatches, &result)) {
+  // 已持有 / 目录为空 / 测试档位被生产占用：顺序与措辞在 common 里只有一份（NYCD-75 现场）。
+  if (HostInstancePrecheck(request, g_mutex != nullptr, &HostInstanceProcessMatches, &result)) {
     return result;
   }
 

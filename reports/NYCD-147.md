@@ -165,15 +165,37 @@ python tools/ci/runall.py              → 10/10 PASS（contract 29 项、common
 python tools/ci/runall.py --selftest   → 44/44 DETECTED
 python tools/ci/rules_guard.py --update-lock --why "..."
 python tools/ci/dupcheck.py --update-baseline
-dup 16641/1111079 cap=16666(1.50%) headroom=25 input=1583b6c17035
+dup 16487/1111107 (=1.4838%) cap=16667(1.50%) headroom=180 input=6eb47b195678
 ```
 
-`dup` 是 **YELLOW（headroom 25 < 200）**，不是 FAIL。这一轮已经抽了三处公共段
-（`bind_to` 与 `local_port` 合成一次调用、平台表 lambda 压平、`udp_stream_test` 改用 `MakeUdpHost`），
-实测 top10 分块里占位的主要是**既有**跨平台重复：
-`socket_linux.cpp ↔ socket_win.cpp` 98/84/84（我新加的 UDP 平台表只剩 98 那一块，各 OS 一份是固有形态）、
-Android 两个测试文件 91、`capture_dxgi ↔ capture_gdi` 70。把 headroom 抬到 200 需要跨线程文件的
-公共段抽取，属 Captain 的活，我没越界，也**没有动 cap 与阈值**。
+`dup` 是 **YELLOW（headroom 180 < 200）**，不是 FAIL。这一轮按 Captain 指派做了三处公共段抽取（见 §3.5），
+headroom 从 **+25 → +180**，全程**没有动 cap、没有改任何阈值**（`ratio_max` 仍是 1.5%，`max_blocks` 仍 10）。
+
+## 3.5 公共段抽取（Captain 2026-12-05 指派）
+
+标准是「同一件事只应有一份实现」，不是「让数字变绿」。三处都抽了，另有三处**判定为不该合并**：
+
+| 抽走的块 | 原来多少 token | 现在 | 为什么它是一件事 |
+|---|---|---|---|
+| `host_instance_linux.cpp:179 ↔ host_instance_win.cpp:193` | 73 | `common/platform/host_instance.hpp` 新增 `HostInstancePrecheck()` | 「已持有 / 实例目录为空 / 测试档位被生产占用」三条前置与**它们的顺序**是契约（"已持有"必须先判，否则会被 `no_app_data_directory` 掩盖真实原因），两个平台各写一遍迟早分叉 |
+| `capture_dxgi.cpp:43 ↔ capture_gdi.cpp:39` | 70 | `win_internal.hpp` 新增 `BeginCaptureInit()` | 头部注释本来就写着「GDI 与 DXGI 的 Init 前半段本来就逐字相同」，只是上次只抽了 `ResolveCaptureTarget`；提 DPI 感知必须先于枚举显示器，这条顺序也只该有一份 |
+| 本任务自己新写的 UDP 平台表 | 98 | 仍在（见下） | 抽不动：两个平台各自的一次系统调用序列，`net_platform.hpp` 里已经写明"这两步平台语义确实相反" |
+
+**判定为不该合并、故没动的三处**：
+
+1. `linux_media/socket_linux.cpp:87/122 ↔ win_media/socket_win.cpp:75/106`（84+84）——
+   `ListenTcp` / `ConnectTcp`。`net_platform.hpp` 头部有一段现成的设计理由：POSIX 的 REUSEADDR 与
+   Windows 的 EXCLUSIVEADDRUSE、Linux 常驻非阻塞与 Windows 建连后回阻塞，是**真的相反的语义**，
+   硬合成一个算法需要一个「建连后是否回阻塞」的平台开关，那是伪抽象的开始。抽它是错的，所以我把它留在原处。
+2. `ecdsa_verify.cpp:157 ↔ tests/ffi_smoke_test.cpp:472`（82）—— 测试里硬编码 P-256 SPKI 前缀是**故意的**：
+   它与生产实现是两份独立拷贝，抽成共用常量会让这条测试失去"第二个来源"的意义。
+3. `FileSenderTest.kt ↔ FileTransferControllerTest.kt`（91）、`client/main.cpp ↔ client_runner.cpp`（68）、
+   `client/main.cpp ↔ viewport_ack_truth_test.cpp`（67）—— 这三块是 **import / #include 清单**，不是实现。
+
+剩下 180 到 200 的差距，我建议的下一块是 `tls_openssl.cpp:767 ↔ tls_schannel.cpp:442`（69）的 `DialTls` 前半段
+（参数与 pin 口径自检 → 建 TCP）。它确实是"同一件事"（pin 口径矛盾在 NYCD-34 上出过事故），
+但它同时改两条 TLS 拨号路径、且本机 MinGW 侧没有能覆盖 `DialTls` 的用例，
+在交付时间窗里动安全代码不划算——留作下一批，并且要**先补一条覆盖 pin 口径矛盾的用例**再抽。
 
 ## 4. 证据：红（先红后绿，命令与原文）
 
@@ -238,22 +260,30 @@ LAN TCP → WAN TCP（NYCD-146 端口映射） → UDP 打洞（本任务） →
 总预算 ≤ 6 秒。打洞这一级**唯一**允许把控制权交给下一级的出口是 `UdpPathResult.fallback_required`；
 `p2p_path.hpp:11-13` 把这条写成契约注释，R2 是它的红证据。
 
-## 6. 部署（systemd）
+## 6. 部署（systemd）—— 交付物给了 Captain，生产由 Captain 装
 
-`packaging/linux/nycdesk-stun.service`：
+单元文件：`packaging/linux/nycdesk-stun.service`（完整内容就在那个文件里，含构建/安装/安全点注释）。
 
 ```
-# 构建
-cd server/signaling && go build -trimpath -o /usr/local/bin/nycdesk-stun ./cmd/stun
+# 构成（server/signaling 目录下，只用 Go 标准库）
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0   go build -trimpath -ldflags "-s -w" -o nycdesk-stun ./cmd/stun
+
 # 安装
-install -m 0644 packaging/linux/nycdesk-stun.service /etc/systemd/system/
+useradd --system --no-create-home --shell /usr/sbin/nologin nycdesk-stun || true
+install -m 0755 nycdesk-stun /usr/local/bin/nycdesk-stun
+install -m 0644 nycdesk-stun.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now nycdesk-stun
 ```
 
-- 只监听 **0.0.0.0:3478/udp（主）与 3479/udp（alternate）**，与中继的 8443/TCP、9444 完全分开。
-- 安全检查点（报告承诺、代码可 grep）：① 只回答 RFC 5389 Binding，其它一律不回（§3.2 四类坏包实测）；
-  ② 响应不放大（44 B / 20 B = 2.20×，断言上限 3×）；③ **不把来源 IP 落盘**——
-  `server.go` 的日志行只有 `listen/alternate`，`registry/punch.go` 只把观测地址转给对端、不写文件。
+- **端口：UDP 3478（主）+ UDP 3479（= 3478+1，alternate）**，安全组两条都要放行，**不需要 TCP**。
+  3479 是 RFC 5780 的「另一端口」：客户端从同一个 socket 换端口再问一次，两次的公网端口相同/不同
+  就是锥型/对称型的判据。3479 绑不上**不算失败**（日志 `alternate=off`），客户端会把 NAT 映射报成
+  `Unknown`，然后照常打洞、照常 3 秒回退。
+- 与本项目其它端口完全分开：信令 8443/TCP、中继 9444、9443/8444 都不碰。
+- 安全检查点（写进单元文件，让部署者能一眼核对）：① 只回答 RFC 5389 Binding，其它一律不回
+  （§3.2 四类坏包跨进程实测）；② 不放大（44 B / 20 B = 2.20×，断言上限 3×）；③ **不把来源 IP 落盘**
+  ——日志只有 `listen=`/`alternate=` 与启动错误，`registry/punch.go` 只把观测地址转给对端、不写文件；
+  ④ `ProtectSystem=strict` + `ProtectHome=yes` + 无 capability + 非特权端口。
 
 ## 7. 未验证 / DEFERRED（含三步验法）
 
@@ -280,16 +310,25 @@ systemctl daemon-reload && systemctl enable --now nycdesk-stun
 2. 断言握手产物（导出密钥/证书链校验结果）与走 TCP 时逐字节相同；
 3. 在握手中途注入 5% 丢包 + 乱序，断言握手仍成功、且失败时是 TLS 错误码而不是 `连接超时`。
 
-### 7.3 Linux 全量 ctest —— 部分（capture=OFF 绿，capture=ON 缺依赖）
+### 7.3 Linux 全量 ctest —— 部分
 
 - 仓库自己的 Linux 入口 `native/linux_media/container/run-ci.sh`（`NYCDESK_LINUX_CAPTURE=OFF`）：
   **BUILD-OK**，`100% tests passed, 0 failed out of 3`（`linux_media_transport_all_suites` 15 个用例全过）。
   这条覆盖了我改的 `linux_media/socket_linux.cpp` UDP 表与 common 侧 `udp_socket.cpp` 的编译与回环。
 - `NYCDESK_LINUX_CAPTURE=ON`：configure 阶段失败，`No package 'openh264' found`
   （需要 `apt install libopenh264-dev` 或 `NYCDESK_OPENH264_ROOT`）。**未验证**，不是代码问题。
-- `common-gcc-debug` 预设（common 全量单测）在 Linux 上**仍然编不过**：`native/CMakeLists.txt:197`
-  无条件把 `win_media/socket_win.cpp` 编进 `nycdesk_tests`（需要 `winsock2.h`）。
-  这是 main 上就有的问题，不是我引入的；本轮只修了其中一处（见 §8），剩下的留在原处如实报告。
+- **common 测试二进制的 Linux 阻断已修**（Captain 2026-12-05 指派）：`native/CMakeLists.txt` 里
+  `win_media/socket_win.cpp` 按平台二选一（Linux 编 `linux_media/socket_linux.cpp`），
+  `nycdesk_mingw_static_runtime ws2_32` 也收进 `if(WIN32)`。Windows 侧重编后仍 `73/73 passed`。
+- **但这处修改在 Linux 上没能复验**：WSL 的 Ubuntu-22.04 现在起不来 ——
+  `wsl -d Ubuntu-22.04 -e bash -c "uname -a"` 返回 `Wsl/Service/E_UNEXPECTED`（`vmmemWSL` 进程不存在，
+  `wsl -l -v` 显示 Stopped），`wsl --shutdown` 后重试同样失败。起因是我为了给 MinGW 链接器腾内存执行过
+  `wsl --shutdown`（当时 27.8 G 的机器只剩 3.2 G 空闲），此后 WSL VM 再也起不来。
+  **所以"Linux 上 common 单测能跑多少"这一条本轮没有新数字**：已有的 Linux 证据只有上面那条 CAPTURE=OFF。
+  下一步：宿主 WSL 恢复后跑
+  `cmake -S native -B /tmp/n147 -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++ -DNYCDESK_WERROR=ON
+  && cmake --build /tmp/n147 -- -j 4 && ctest --test-dir /tmp/n147 -E local_input`，
+  把新数字补进本节。
 
 ### 7.4 第二段（保活 / 路径失效重打洞 / 多候选统一竞速）—— 未开始
 
@@ -337,10 +376,10 @@ dup 的 top10 分块在合并前后**完全一样**（就是我上面列的那�
 | `runall.py` | **10/10 PASS**（其中 dup 为 YELLOW） |
 | `runall.py --selftest` | **44/44 DETECTED** |
 | `rules.lock.json` | 已重签（2 个文件 / 50 个 key），why 写入命令历史 |
-| `dup` | **16641 / 1111079 = 1.50%**，cap 16666，**headroom +25**，`input_digest=1583b6c17035` |
+| `dup` | **16487 / 1111107 = 1.4838%**，cap 16667，**headroom +180**，`input_digest=6eb47b195678` |
 | dup 棘轮基线 | 已 `--update-baseline` 刷新到本次实测 |
 
-dup 的口径说明见 §3.4：headroom 25 是 YELLOW，下一批必须先抽公共段；我没有抬 cap。
+dup 的口径说明见 §3.4/§3.5：headroom 180 仍是 YELLOW（阈线 200），下一批的候选块与「不该合并」的判定都写在 §3.5；我没有抬 cap。
 
 ## 10. 下一步建议（给 Captain 排期用）
 

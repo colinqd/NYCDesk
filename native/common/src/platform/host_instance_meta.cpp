@@ -315,6 +315,22 @@ HostInstanceResult HostInstanceRefusedByHolder(const HostInstanceRequest& reques
   return result;
 }
 
+bool HostInstancePrecheck(const HostInstanceRequest& request, bool already_held,
+                          bool (*is_live)(const HostInstanceOwner&),
+                          HostInstanceResult* result) {
+  if (already_held) {
+    result->kind = HostInstanceResult::Kind::kUnavailable;
+    result->reason = "already_acquired";
+    return true;
+  }
+  if (request.metadata_directory.empty() || request.scope.empty()) {
+    result->kind = HostInstanceResult::Kind::kUnavailable;
+    result->reason = request.metadata_directory.empty() ? "no_app_data_directory" : "empty_scope";
+    return true;
+  }
+  return HostInstanceTestProfileBlocked(request, is_live, result);
+}
+
 bool HostInstanceTestProfileBlocked(const HostInstanceRequest& request,
                                     bool (*is_live)(const HostInstanceOwner&),
                                     HostInstanceResult* result) {
