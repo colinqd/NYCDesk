@@ -510,6 +510,19 @@ inline bool LooksLikeSessionControl(std::string_view text) {
   return IsSessionControlJson(root);
 }
 
+// 回声探针的**回包类型判别**，只问「action 是不是 unlock_service_state」。
+//
+// 为什么要与 Decode 分开（NYCD-150）：探针路径对"不是回包"的消息一律跳过并计数，
+// 只有这一条既 action 对得上、字段又解不出来时才是真的坏了（截断/类型错），
+// 必须当场判失败。两者混用只有一个后果：一条截断的回包被"未知就跳过"洗成一次超时。
+inline bool LooksLikeUnlockServiceState(std::string_view text) {
+  json::Value root;
+  if (!IsOk(json::Parse(text, &root))) {
+    return false;
+  }
+  return IsUnlockServiceStateJson(root);
+}
+
 }  // namespace protocol
 }  // namespace nycdesk
 

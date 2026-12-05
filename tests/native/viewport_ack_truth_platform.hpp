@@ -78,6 +78,15 @@ EncoderPacketRecord ReadEncoderPacketRecord();
 /** 记录型缩放后端（进程内一份）。没有它的时候宿主拿到的就是 nullptr。 */
 media::FrameScaler* RecordingFrameScaler();
 
+/**
+ * 让那个缩放器交出"尺寸正确、内容全 0"的帧（NYCD-150 故障注入，默认关）。
+ *
+ * 为什么需要它：判黑一直看的是**源帧**，而 CPU 缩放会把要发出去的 pixels 换成另一块内存。
+ * 这块内存全 0 时，源帧有内容 → `capture_black frames=0` → 三层指标全绿，对端全黑。
+ * 不注入这种输出，这条判据就永远测不到（它只在"缩放器把好画面弄黑"时才红）。
+ */
+void SetRecordingScalerEmitsBlack(bool on);
+
 }  // namespace test
 }  // namespace nycdesk
 

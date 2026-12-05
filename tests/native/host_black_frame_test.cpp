@@ -54,7 +54,7 @@ struct Run : nycdesk::test::HostSession {
 // [ladder] 非空时按它注入级别表 —— 连黑降级的「阶梯往下走」要靠它才有一档可降。
 Run RunHostFrames(std::uint32_t black_frames, std::uint32_t run_ms,
                   nycdesk::test::UniformFrameKind kind = nycdesk::test::UniformFrameKind::kBlack,
-                  std::vector<nycdesk::CaptureLevel> ladder = {}) {
+                  std::vector<nycdesk::CaptureLevel> ladder = {}, std::uint32_t max_width = 0) {
   nycdesk::test::UniformCaptureBackend backend(kFrameWidth, kFrameHeight, black_frames, kind);
   nycdesk::session::HostConfig config;
   config.require_code = kPairCode;
@@ -65,6 +65,10 @@ Run RunHostFrames(std::uint32_t black_frames, std::uint32_t run_ms,
   config.static_skip = true;
   config.capture = &backend;
   config.capture_ladder = std::move(ladder);
+  // 降规格（NYCD-150）：给了 max_width 就真的挂上缩放后端 —— 那条路上"判黑看源帧、
+  // 发出去的是缩放器的另一块内存"，两者可以一黑一亮。
+  config.scale.max_width = max_width;
+  config.frame_scaler = (max_width != 0) ? nycdesk::test::RecordingFrameScaler() : nullptr;
   config.video_duration_ms = run_ms;
   // 假编码器要真的吐包：没有包，`video_tx frames=` 永远是 0，`video_tx_frames == 0`
   // 会一直把帧强行发出去 —— 那样"全黑帧被跳过了"这件事根本不会发生。
@@ -242,4 +246,51 @@ TEST(host_black_frame_degrades_steps_down_the_ladder) {
   CHECK(!fallback.empty());
   CHECK(fallback.find("reason=black_frames") != std::string::npos);
   CHECK(fallback.find("to=gdi") != std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// NYCD-150：判黑必须也落在**真正送进编码器的那块 buffer** 上
+// ---------------------------------------------------------------------------
+//
+// 现场（2026-12-05）：手机端全黑，而宿主 `capture_black frames=0`、`capture_degraded=0`、
+// `video_static` 一切照常 —— 三层指标全绿。机制：判黑看的是**源帧**，而 CPU 缩放会把要发
+// 出去的 pixels 换成另一块内存（`scaled_frame`）。缩放器交出一块尺寸正确、内容全 0 的缓冲
+// （未初始化的目标 buffer / HALFTONE 目标 DC 没配好 / GPU 读回失败后填零）时，源帧有内容，
+// 于是判据与被判对象不是同一块内存，而对端拿到的是纯黑。
+//
+// 本用例注入的正是这种缩放器：源 = 有内容的棋盘，缩放输出 = 全 0。三条断言：
+//   1. 必须进账（`capture_scale_black`，且 `src_luma` 高、`sent_luma` 低 —— 两者同现才说明
+//      是"源好、送出去的坏"，不是"本来就黑"）；
+//   2. 必须写进脚本读的那一行（`host_state capture_degraded=1`）；
+//   3. 必须自愈：停用缩放这一跳（`video_scale disabled=1`），并且之后的帧**真的**发出去了。
+//
+// 第 3 条的配重是"好东西存在"：如果修法只是把帧丢掉，`video_tx frames=` 会停在 0 ——
+// 那不是修好，是把画面彻底停了。
+TEST(host_black_frame_scaler_output_is_judged_before_encode) {
+  constexpr std::uint32_t kRunMs = 1500;
+  nycdesk::test::SetRecordingScalerEmitsBlack(true);
+  const Run run = RunHostFrames(/*black_frames=*/0, kRunMs,
+                                nycdesk::test::UniformFrameKind::kContent, {}, /*max_width=*/32);
+  nycdesk::test::SetRecordingScalerEmitsBlack(false);
+  PrintEvidence(run);
+  for (std::size_t at = run.log.find("capture_scale_black"); at != std::string::npos;
+       at = run.log.find("capture_scale_black", at + 1)) {
+    std::printf("  scale_black=[%s]\n", LastLine(run.log.substr(at), "capture_scale_black ").c_str());
+  }
+  CHECK(SessionWasReal(run));
+  if (!SessionWasReal(run)) {
+    return;
+  }
+
+  const std::string line = LastLine(run.log, "capture_scale_black frames=");
+  CHECK(!line.empty());  // 改前：这一行根本不存在（判的是源帧，源帧有内容）
+  // 源亮、送出黑 —— 两个数同现才说明判据落在了"另一块内存"上。
+  CHECK(Field(line, "src_luma") > 30);
+  CHECK(Field(line, "sent_luma") <= 12);  // kUnreadableLumaMean
+  CHECK(line.find("sent=32x32") != std::string::npos);
+  // 健康指标必须说话（脚本读的那一行）。
+  CHECK_EQ(Field(LastLine(run.log, "host_state "), "capture_degraded"), static_cast<std::uint64_t>(1));
+  // 自愈：停用缩放这一跳，并且之后的整帧**真的**发出去了。
+  CHECK(HasLine(run.log, "video_scale disabled=1"));
+  CHECK(Field(LastLine(run.log, "video_tx "), "frames") >= static_cast<std::uint64_t>(1));
 }
