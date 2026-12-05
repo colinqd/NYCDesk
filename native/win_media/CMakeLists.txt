@@ -445,6 +445,20 @@ target_link_libraries(frame_assembler_tests PRIVATE nycdesk_common)
 add_test(NAME frame_assembler COMMAND frame_assembler_tests)
 
 # ---------------------------------------------------------------------------
+# 按需 IDR 的闸门（NYCD-150）：静止桌面上「30 帧内又出问题」恒成立，旧判据因此把对端的
+# 恢复请求永久压掉（现场：对端每秒 keyframe_request，宿主每秒 keyframe_suppressed
+# reason=backoff，对端永久黑屏而三层指标全绿）。判据被提成纯函数正是为了能在假时钟下
+# 把「每秒要一次、要 9 秒」摆成数据 —— 发布构建走 MSVC，所以这里也编一遍。
+# ---------------------------------------------------------------------------
+add_executable(idr_gate_tests
+  ${NYCDESK_TEST_DIR}/run_tests.cpp
+  ${NYCDESK_TEST_DIR}/idr_gate_test.cpp)
+target_include_directories(idr_gate_tests PRIVATE ${NYCDESK_COMMON_INCLUDE} ${NYCDESK_TEST_DIR})
+target_compile_options(idr_gate_tests PRIVATE ${NYCDESK_MSVC_FLAGS})
+target_link_libraries(idr_gate_tests PRIVATE nycdesk_common)
+add_test(NAME idr_gate COMMAND idr_gate_tests)
+
+# ---------------------------------------------------------------------------
 # 双向文件互传（schema_rev 21）：分块/CRC/sha256/取消/续传/重名/磁盘满 + 分级发送队列
 # ---------------------------------------------------------------------------
 # 这两份用例在 MinGW 的 nycdesk_tests 里已经跑着，但发布构建走 MSVC（/W4 /WX 与 -Wall

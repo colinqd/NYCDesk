@@ -112,6 +112,9 @@ set(NYCDESK_TEST_SOURCES
   # 「对端到底有没有画面」（NYCD-148）：主机侧的指标全在量自己，而对端屏幕是黑的这件事
   # 只有接收侧的自报（video_feedback.recv_frames）说得清。判据是纯状态机，假时钟钉住。
   ${NYCDESK_TEST_DIR}/peer_picture_test.cpp
+  # 按需 IDR 的闸门（NYCD-150）：静止桌面上「30 帧内又出问题」恒成立，旧判据因此把对端的
+  # 恢复请求永久压掉。判据是纯函数，假时钟把「每秒要一次、要 9 秒」直接摆成数据。
+  ${NYCDESK_TEST_DIR}/idr_gate_test.cpp
   # 确定性丢包（2%）：不用 netem，丢包注入只活在测试二进制里。
   ${NYCDESK_TEST_DIR}/loss_injection_test.cpp
   # UDP 可靠流（schema_rev 23 的 UDP 打洞）：5% 丢包 + 乱序下 1 MiB 逐字节正确。

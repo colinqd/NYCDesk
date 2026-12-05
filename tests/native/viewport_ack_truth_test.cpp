@@ -296,6 +296,21 @@ class RecordingEncoder final : public VideoEncoder {
 class RecordingScaler final : public FrameScalerBase {
  protected:
   Status Render(const ScaleJob& job) override {
+    if (emit_black_) {
+      // NYCD-150 的故障注入：重采样**成功**、尺寸正确、内容全 0。
+      // 现场那一类缩放器的失效形态（未初始化的目标 buffer / HALFTONE 目标 DC 没配好 /
+      // GPU 读回失败后填零）在宿主看来与"缩了一张黑图"完全一样：不报错、尺寸对。
+      const std::uint32_t black_stride = job.out_width * 4u;
+      buffer_.assign(static_cast<std::size_t>(black_stride) * job.out_height, 0);
+      job.out->data = buffer_.data();
+      job.out->capacity = buffer_.size();
+      job.out->size = buffer_.size();
+      job.out->width = static_cast<std::uint16_t>(job.out_width);
+      job.out->height = static_cast<std::uint16_t>(job.out_height);
+      job.out->stride = black_stride;
+      job.out->format = PixelFmt::BGRA8;
+      return Status::Ok;
+    }
     if (job.out_width != job.region.width || job.out_height != job.region.height) {
       return Status::NotSupported;
     }
@@ -323,8 +338,13 @@ class RecordingScaler final : public FrameScalerBase {
  public:
   void Shutdown() override {}
 
+ public:
+  // NYCD-150：让这个替身交出"尺寸对、内容全 0"的帧（故障注入，默认关）。
+  void SetEmitsBlack(bool on) { emit_black_ = on; }
+
  private:
   std::vector<std::uint8_t> buffer_;
+  bool emit_black_{false};
 };
 
 }  // namespace
@@ -350,6 +370,13 @@ namespace test {
 media::FrameScaler* RecordingFrameScaler() {
   static media::RecordingScaler scaler;  // 记录型后端只此一份：RunHost 只按指针持有它。
   return &scaler;
+}
+
+// 同一个替身、同一条创建入口：只把"输出什么"打开成故障注入，不另造第二个缩放器
+// （两份替身 = 两份语义，正是 dup 门禁与 NYCD-18 都在防的那种事）。
+void SetRecordingScalerEmitsBlack(bool on) {
+  auto* scaler = static_cast<media::RecordingScaler*>(RecordingFrameScaler());
+  scaler->SetEmitsBlack(on);
 }
 }  // namespace test
 }  // namespace nycdesk

@@ -1560,11 +1560,20 @@ Status RunClient(const ClientConfig& config) {
   std::uint32_t received = 0;
   std::uint32_t expected_seq = 0;
   bool ordered = true;
+  // 会话通道上"不是本探针回包"的流量（NYCD-150）。三类分开记：
+  // media = 视频/摄像头分片；known_push = 今天已知的 JSON 推送；unknown = 没人认领的。
+  std::uint32_t skipped_media = 0;
+  std::uint32_t skipped_known_push = 0;
+  std::uint32_t skipped_unknown = 0;
+  constexpr std::uint32_t kMaxUnknownSkipsLogged = 3;
 
   while (received < config.count) {
     const std::uint64_t now_ms = NowMs(clock);
     if (now_ms - start_ms > config.timeout_ms) {
-      std::fprintf(stderr, "client: 超时（已收 %u/%u）\n", received, config.count);
+      // 超时时把"跳过了多少条"一起说：一条都没跳过却超时，是回包没来；跳过了很多条，
+      // 是对端在推别的东西（或回包被淹掉了）。两种情况的下一步动作完全不同。
+      std::fprintf(stderr, "client: 超时（已收 %u/%u，跳过 media=%u known=%u unknown=%u）\n",
+                   received, config.count, skipped_media, skipped_known_push, skipped_unknown);
       return Status::Timeout;
     }
     const Status ticked = channel->Tick(now_ms);
@@ -1625,15 +1634,41 @@ Status RunClient(const ClientConfig& config) {
       const std::string_view body(reinterpret_cast<const char*>(incoming.data()), incoming.size());
       protocol::UnlockServiceState reply{};
       if (!protocol::DecodeUnlockServiceState(body, &reply)) {
-        // 会话通道上还有别的推送（锁状态、解锁服务状态变更、诊断通道）。它们不是本探针的
-        // 回包，跳过；早先这里一律判失败，于是"宿主每秒推一条状态"就把长会话打成红。
-        if (protocol::LooksLikeInputStats(body) || protocol::LooksLikeInputAck(body) ||
-            protocol::LooksLikeSessionControl(body) || protocol::LooksLikeLockState(body) ||
-            protocol::LooksLikeViewportAck(body)) {
-          continue;
+        // 会话通道是**共用**的：媒体分片（视频/摄像头）与各种 JSON 推送都会混进同一个 rx
+        // 队列。它们不是本探针的回包，**跳过并计数**即可。
+        //
+        // 为什么这条判据必须是"未知就跳过"而不是白名单（NYCD-150，2026-12-05 现场）：
+        // 白名单只认得"今天存在的那几种推送"。宿主一建立会话就无条件发首帧
+        // （`video_tx_frames == 0`），那条 1220 字节的关键帧分片（20 字节包头 + 1200 载荷）
+        // 只要比回包先到，整轮就被判成 `Internal` —— 现场表现为 CLI 退出、
+        // 桌面壳停在"握手/心跳/IO 未在约定时间完成"。协议新增任何一条推送都会重演一遍，
+        // 而失败点与真正的原因（"这条不是给我的"）离得很远。未知 = 跳过并计数。
+        if (media::LooksLikeMediaPacket(ByteSpan{incoming.data(), incoming.size()})) {
+          // 媒体分片单独记一笔：它证明"这一轮确实有视频在共用通道上"，
+          // 是排障时把"宿主在推视频"与"别的推送"分开的唯一证据。
+          ++skipped_media;
+        } else if (protocol::LooksLikeUnlockServiceState(body)) {
+          // action 是本探针的回包、字段却解不出来（截断/类型错）：这一条**确实**是给我们
+          // 的坏消息，必须当场说清楚，不能被"未知就跳过"洗成一次超时。
+          std::fprintf(stderr, "client: 探针回包损坏（%zu 字节，action 对但字段不合法）\n",
+                       incoming.size());
+          return Status::Internal;
+        } else if (protocol::LooksLikeInputStats(body) || protocol::LooksLikeInputAck(body) ||
+                   protocol::LooksLikeSessionControl(body) || protocol::LooksLikeLockState(body) ||
+                   protocol::LooksLikeViewportAck(body)) {
+          // 今天已知的推送：与改前同一口径跳过，但单独计数 —— 它们与"真未知"在排障时
+          // 是两件事（前者说明对端在正常工作，后者说明有人加了一条没人认领的推送）。
+          ++skipped_known_push;
+        } else {
+          ++skipped_unknown;
+          if (skipped_unknown <= kMaxUnknownSkipsLogged) {
+            // 只打前几条：未知推送若是每条都打，长会话的 stderr 会被灌满，
+            // 真故障反而被埋掉（与宿主诊断行的节流同一理由）。
+            std::fprintf(stderr, "client: 跳过非回包消息（%zu 字节，已跳过 %u 条）\n",
+                         incoming.size(), skipped_unknown);
+          }
         }
-        std::fprintf(stderr, "client: 探针回包无法解码（%zu 字节）\n", incoming.size());
-        return Status::Internal;
+        continue;
       }
       if (reply.seq != expected_seq) {
         ordered = false;
@@ -1651,12 +1686,19 @@ Status RunClient(const ClientConfig& config) {
   }
 
   const transport::ChannelStats stats = channel->stats();
+  if (skipped_media + skipped_known_push + skipped_unknown > 0) {
+    // 一行收口：这一轮在共用通道上**绕过**了多少条非回包消息。没有这一行，
+    // "跳过了"与"根本没收到"在日志里是同一种静默。
+    std::fprintf(stderr, "client: 本轮跳过非回包消息 media=%u known=%u unknown=%u\n",
+                 skipped_media, skipped_known_push, skipped_unknown);
+  }
   std::printf(
       "{\"client\":\"done\",\"sent\":%u,\"received\":%u,\"ordered\":%s,"
-      "\"rtt_us\":{\"p50\":%u,\"p95\":%u,\"max\":%u},\"reconnects\":%llu,\"timeouts\":%llu}\n",
+      "\"rtt_us\":{\"p50\":%u,\"p95\":%u,\"max\":%u},\"reconnects\":%llu,\"timeouts\":%llu,"
+      "\"skipped_media\":%u,\"skipped_unknown\":%u}\n",
       next_to_send, received, ordered ? "true" : "false", rtt.Percentile(0.50), rtt.Percentile(0.95),
       rtt.Percentile(1.0), static_cast<unsigned long long>(stats.reconnects),
-      static_cast<unsigned long long>(stats.timeouts));
+      static_cast<unsigned long long>(stats.timeouts), skipped_media, skipped_unknown);
   std::fflush(stdout);
   log::Event done("session.done");
   done.Role("client")
@@ -1671,7 +1713,9 @@ Status RunClient(const ClientConfig& config) {
       .Count("reconnects", stats.reconnects)
       .Count("timeouts", stats.timeouts)
       .Count("receive_errors", stats.receive_errors)
-      .Count("send_rejected", stats.send_rejected);
+      .Count("send_rejected", stats.send_rejected)
+      .Count("skipped_media", skipped_media)
+      .Count("skipped_unknown", skipped_unknown);
   event_sink.Write(done);
   channel->Close();
   if (!ordered) {

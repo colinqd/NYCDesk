@@ -24,6 +24,7 @@
 // 运行：ctest -R echo_probe_guard。
 
 #include <atomic>
+#include <cstring>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -112,6 +113,15 @@ class ProbePeer {
   const std::vector<std::string>& others() const { return others_; }
   std::uint32_t probes() const { return probes_; }
   std::uint32_t heartbeats() const { return heartbeats_; }
+  std::uint32_t media_injected() const { return media_injected_; }
+  std::uint32_t unknown_injected() const { return unknown_injected_; }
+
+  // NYCD-150：在**回包之前**先推一条媒体分片 + 一条不认识的 JSON 推送。
+  //
+  // 为什么必须在回包之前：现场那一轮就是「宿主的首个 IDR（66 个 1200 字节分片）比
+  // unlock_service_state 先到」，客户端于是判整条链路失败。注入放在回包之后的话，
+  // 用例永远测不到那个顺序，红不了。
+  void InjectPushesBeforeReply(bool enabled) { inject_pushes_ = enabled; }
 
  private:
   void Serve() {
@@ -170,10 +180,56 @@ class ProbePeer {
     UnlockServiceGet probe{};
     if (nycdesk::protocol::DecodeUnlockServiceGet(body, &probe)) {
       ++probes_;
+      if (inject_pushes_) {
+        PushMediaFragment(socket);
+        PushUnknownJson(socket);
+      }
       ReplyState(socket, probe.seq);
       return;
     }
     others_.emplace_back(std::string(body));
+  }
+
+  // 一条**真的**媒体分片：包头由协议生成物编码，不手写结构（CREW：协议走 schema）。
+  // 1220 = 20 字节包头 + 1200 字节载荷，与现场那条一模一样。
+  void PushMediaFragment(nycdesk::transport::Socket& socket) {
+    nycdesk::protocol::MediaHeader header{};
+    header.version = static_cast<std::uint8_t>(nycdesk::protocol::kProtocolVersion);
+    header.kind = static_cast<std::uint8_t>(nycdesk::protocol::MediaKind::Video);
+    header.flags = static_cast<std::uint16_t>(1u << static_cast<unsigned>(nycdesk::protocol::MediaFlags::Keyframe));
+    header.frame_id = 0;
+    header.frag_index = 0;
+    header.frag_total = 66;
+    header.timestamp_ms = 0;
+    header.stream_id = 0;
+    header.display_id = 0;
+    std::string payload(nycdesk::protocol::kMediaHeaderSize + nycdesk::protocol::kMaxFragmentPayload, static_cast<char>(0));
+    const auto packed = nycdesk::protocol::PackMediaHeader(header);
+    std::memcpy(&payload[0], packed.data(), packed.size());
+    // Annex-B 起始码 + 一个 SPS 形状的头，让「这是 H.264」在 hex 里也认得出。
+    payload[nycdesk::protocol::kMediaHeaderSize + 0] = 0x00;
+    payload[nycdesk::protocol::kMediaHeaderSize + 1] = 0x00;
+    payload[nycdesk::protocol::kMediaHeaderSize + 2] = 0x00;
+    payload[nycdesk::protocol::kMediaHeaderSize + 3] = 0x01;
+    payload[nycdesk::protocol::kMediaHeaderSize + 4] = 0x67;
+    SendBody(socket, payload);
+    ++media_injected_;
+  }
+
+  // 一条**将来才会有消费者**的 JSON 推送：它不在今天任何白名单里。客户端要么跳过并
+  // 计数，要么整轮红 —— 后者正是「新增一条推送就打红所有老客户端」的形状。
+  void PushUnknownJson(nycdesk::transport::Socket& socket) {
+    SendBody(socket, R"({"action":"future_push","seq":0,"x":[1,2,3]})");
+    ++unknown_injected_;
+  }
+
+  void SendBody(nycdesk::transport::Socket& socket, const std::string& body) {
+    std::vector<std::uint8_t> framed;
+    if (!IsOk(nycdesk::transport::AppendFrame(
+            MakeSpan(reinterpret_cast<const std::uint8_t*>(body.data()), body.size()), &framed))) {
+      return;
+    }
+    (void)socket.Send(MakeSpan(framed.data(), framed.size()));
   }
 
   void ReplyState(nycdesk::transport::Socket& socket, std::uint32_t seq) {
@@ -201,6 +257,9 @@ class ProbePeer {
   std::vector<std::string> others_;
   std::uint32_t probes_{0};
   std::uint32_t heartbeats_{0};
+  std::uint32_t media_injected_{0};
+  std::uint32_t unknown_injected_{0};
+  bool inject_pushes_{false};
 };
 
 }  // namespace
@@ -244,4 +303,48 @@ TEST(echo_probe_guard_client_emits_no_session_input) {
   std::fprintf(stdout, "echo_probe: captured=%zu probes=%u inputs=%zu others=%zu heartbeats=%u\n",
                peer.bodies().size(), peer.probes(), peer.inputs().size(), peer.others().size(),
                peer.heartbeats());
+}
+
+// ---------------------------------------------------------------------------
+// NYCD-150：会话通道上「不是本探针回包」的消息不许把整轮打成失败
+// ---------------------------------------------------------------------------
+//
+// 现场（2026-12-05）：CLI/桌面壳的 count 模式连上宿主后立刻退出，报
+// `client: 探针回包无法解码（1220 字节）`。取证（临时 hex，取证后已删）：
+//   02 00 01 00 | frame_id=0 | frag=0/66 | ts=0 | stream=0 | display=0 | 00 00 00 01 67 ...
+// 即一条 **视频关键帧的 0 号分片**（20 字节媒体包头 + 1200 字节载荷 = 1220）。宿主在会话
+// 一建立就无条件发首帧（`video_tx_frames == 0`），所以它不是新推送，而是**一直在第一条路上
+// 就存在的流量**：改前只是靠「回包先到」赢了竞速。
+//
+// 三条断言，缺一不可：
+//   1. 这一轮**跑完了**并收满 count 条（不是"什么都没跑"）；
+//   2. 两个推送**确实被推过去过**（好东西存在，否则第 1 条会被"没注入"满足）；
+//   3. 一条媒体分片 + 一条不认识的 JSON 推送都没有让客户端退出。
+TEST(echo_probe_skips_media_and_unknown_pushes) {
+  ProbePeer peer;
+  CHECK(peer.Start());
+  if (peer.port() == 0) {
+    return;
+  }
+  peer.InjectPushesBeforeReply(true);
+
+  nycdesk::session::ClientConfig config{};
+  std::snprintf(config.endpoint.host, sizeof(config.endpoint.host), "%s", "127.0.0.1");
+  config.endpoint.port = peer.port();
+  config.tls.enabled = false;
+  config.count = kProbes;
+  config.timeout_ms = kClientTimeoutMs;
+
+  const Status status = nycdesk::session::RunClient(config);
+  peer.Stop();
+
+  std::fprintf(stdout, "echo_probe_push: status=%s probes=%u media=%u unknown=%u\n",
+               nycdesk::StatusName(status), peer.probes(), peer.media_injected(),
+               peer.unknown_injected());
+  // (2) 先证明注入真的发生了：每次回包前各一条。
+  CHECK_EQ(peer.media_injected(), kProbes);
+  CHECK_EQ(peer.unknown_injected(), kProbes);
+  CHECK_EQ(peer.probes(), kProbes);
+  // (1)(3) 未知推送 = 跳过并计数，不是 Internal。
+  CHECK_EQ(static_cast<int>(status), static_cast<int>(Status::Ok));
 }

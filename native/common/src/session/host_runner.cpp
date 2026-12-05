@@ -26,6 +26,7 @@
 #include "nycdesk/media/bmp.hpp"
 #include "nycdesk/media/encoder.hpp"
 #include "nycdesk/media/frame_change.hpp"
+#include "nycdesk/media/idr_gate.hpp"
 #include "nycdesk/media/peer_picture.hpp"
 #include "nycdesk/media/region_filter.hpp"
 #include "nycdesk/media/text_mask.hpp"
@@ -442,6 +443,10 @@ Status RunHost(const HostConfig& config) {
   std::uint64_t video_send_failures = 0;
   std::uint64_t suppressed_report_us = 0;
   std::uint64_t last_on_demand_idr_us = 0;
+  // 上一颗按需 IDR 那一刻的对端累计收帧数：退避判据的证据基准（NYCD-150）。
+  // 「对端到底收没收到」是这条闸门唯一拿得到的事实；没有它就只剩「帧数少」可猜，
+  // 而静止桌面上帧数永远少 —— 那正是对端被永久压掉的原因。
+  std::uint64_t peer_recv_at_last_idr = 0;
   std::uint64_t idr_tx_frame = 0;
   // 帧节拍（微秒）：拥塞自适应会改它，所以不能是 const。
   std::uint64_t frame_interval_us =
@@ -682,6 +687,11 @@ Status RunHost(const HostConfig& config) {
   // （缓冲本身不合法），处置也不一样 —— 绝不送进编码器（编码器会按 stride×height 读，
   // 短缓冲那一下是越界读），只记账 + 跳过。
   std::uint64_t capture_unusable_frames = 0;
+  // 「缩放这一步把好画面变成了黑画面」（NYCD-150）：判黑只看源帧时，这一类故障在日志里
+  // 完全不存在。计数 + 自愈（停用缩放，退回整帧）两件事，理由见 pump_video 里那一处。
+  std::uint64_t capture_scale_black = 0;
+  std::uint64_t scale_black_report_us = 0;
+  bool scale_disabled = false;
   std::uint64_t capture_black_since_us = 0;   // 本次连黑从哪一刻开始
   std::uint64_t capture_black_report_us = 0;
   bool capture_black_active = false;
@@ -1549,13 +1559,22 @@ Status RunHost(const HostConfig& config) {
     }
     const std::uint64_t gate_now_us = clock.NowUs();
     const std::uint64_t frames_since_idr = video_tx_frames - idr_tx_frame;
-    const bool too_soon = last_on_demand_idr_us != 0 && gate_now_us > last_on_demand_idr_us &&
-                          gate_now_us - last_on_demand_idr_us < 500000ull;
-    const bool still_losing = frames_since_idr < 30ull &&
-                              last_on_demand_idr_us != 0 && video_tx_frames > 0;
-    if (!bypass_gate && (too_soon || still_losing)) {
+    // 判据本身是纯函数（NYCD-150）：静止桌面上「30 帧内又出问题」恒成立，旧的内联版本
+    // 因此把对端的恢复请求**永久**压掉。输入全部是本进程已有的事实，没有为它新造指标；
+    // 为什么改成"以对端自报的进展为证据"、老客户端为什么不退避 —— 见 idr_gate.hpp 头注释。
+    media::IdrRequestInput idr_in;
+    idr_in.bypass_gate = bypass_gate;
+    idr_in.now_us = gate_now_us;
+    idr_in.last_on_demand_us = last_on_demand_idr_us;
+    idr_in.frames_since_idr = frames_since_idr;
+    idr_in.tx_frames = video_tx_frames;
+    idr_in.peer_feedback_seen = feedback_samples_received > 0;
+    idr_in.peer_recv_frames = peer_recv_frames_total;
+    idr_in.peer_recv_at_last_idr = peer_recv_at_last_idr;
+    const media::IdrVerdict verdict = media::DecideIdrRequest(idr_in);
+    if (verdict != media::IdrVerdict::Allow) {
       ++keyframe_suppressed;
-      const char* why = too_soon ? "rate" : "backoff";
+      const char* why = (verdict == media::IdrVerdict::Merge) ? "rate" : "backoff";
       if (gate_now_us >= suppressed_report_us + 1000000ull) {
         suppressed_report_us = gate_now_us;
         std::printf("keyframe_suppressed reason=%s total=%llu frames_since_idr=%llu reason_str=%s\n",
@@ -1568,6 +1587,7 @@ Status RunHost(const HostConfig& config) {
     // 只记"请求时刻"（闸门的 500ms 合并窗口用它），不记"出过 IDR 的帧号"——
     // 后者只属于 drain_encoded 里真正产出一颗 IDR 的那一处。
     last_on_demand_idr_us = gate_now_us;
+    peer_recv_at_last_idr = peer_recv_frames_total;
     if (forced_keyframe_pending) {
       // 上一颗请求到现在还没兑现就又来了一个：那一颗是"请求了但没产出"，单独记账。
       ++idr_requests_unfulfilled;
@@ -1662,7 +1682,7 @@ Status RunHost(const HostConfig& config) {
         }
       }
       // 与改前的 needs_resample 同一判据：整帧 + 输出等于源尺寸 = 这一跳可以整段跳过。
-      want_resample = wanted.region.width != 0 &&
+      want_resample = !scale_disabled && wanted.region.width != 0 &&
                       (!wanted.region.IsFull(src_width, src_height) ||
                        wanted.out_width != wanted.region.width || wanted.out_height != wanted.region.height);
     };
@@ -1971,6 +1991,9 @@ Status RunHost(const HostConfig& config) {
         have_plan ? plan_reason : protocol::ViewportReason::Geometry;
     // 计划里的裁剪/缩放是否**真的**作用在这一帧上：false 时 sent 保持整帧，ack 如实回。
     bool plan_landed = false;
+    // 这一帧的 pixels 是否被缩放器换成了**另一块内存**（NYCD-150）：换了就必须在送编码器
+    // 之前重新判一次黑，否则判的是源帧、发的是另一块，两者可以一黑一亮。
+    bool pixels_scaled = false;
 
     // 降规格：放在几何校验**之后**——那一步比对的是采集源尺寸与显示器尺寸，
     // 拿缩放后的尺寸去比会永远不符，于是每秒重建一次采集。
@@ -2017,6 +2040,7 @@ Status RunHost(const HostConfig& config) {
                                                          &scaled_frame);
         if (IsOk(scaled) && scaled_frame.data != nullptr) {
           pixels = scaled_frame.data;
+          pixels_scaled = true;
           stride = scaled_frame.stride;
           width = scaled_frame.width;
           height = scaled_frame.height;
@@ -2050,7 +2074,7 @@ Status RunHost(const HostConfig& config) {
         // 计划就是"整帧原尺寸"：不重采样也是落地了（sent 已经是这份几何）。
         plan_landed = true;
       }
-    } else if (active_scale.requested()) {
+    } else if (active_scale.requested() && !scale_disabled) {
       const std::uint32_t target_width = wanted.out_width;
       const std::uint32_t target_height = wanted.out_height;
       if (config.frame_scaler == nullptr) {
@@ -2070,6 +2094,7 @@ Status RunHost(const HostConfig& config) {
             target_height, &scaled_frame);
         if (IsOk(scaled) && scaled_frame.data != nullptr) {
           pixels = scaled_frame.data;
+          pixels_scaled = true;
           stride = scaled_frame.stride;
           width = scaled_frame.width;
           height = scaled_frame.height;
@@ -2093,6 +2118,62 @@ Status RunHost(const HostConfig& config) {
           std::printf("video_scale failed=%s\n", StatusName(scaled));
           std::fflush(stdout);
         }
+      }
+    }
+    // ---- 判黑必须也落在**这一帧真的要送出去的那块 buffer** 上（NYCD-150）----
+    //
+    // 上面那次判黑看的是**源帧**。CPU 缩放会把 pixels 换成 scaled_frame —— 两块不同的内存。
+    // 缩放器交出一块尺寸正确、内容全 0 的缓冲时（未初始化的目标 buffer / HALFTONE 的目标 DC
+    // 没配好 / GPU 读回失败后填零），源帧有内容，于是 `capture_black frames=0`、
+    // `capture_degraded=0`、`video_static` 一切照常，而对端拿到的是纯黑。
+    // 这就是现场「三层指标全绿而画面全黑」的机制：判据与被判的对象不是同一块内存。
+    //
+    // GPU 快路（capture_delivered）不走这里：那条路上 width/height 就是 frame 的实测值，
+    // pixels 仍是 frame.data，判过的就是发出去的（同一个指针，同一帧）。
+    if (pixels_scaled && width <= 65535u && height <= 65535u && scaled_frame.data != nullptr) {
+      const FrameVerdict sent_verdict = black_detector.Inspect(
+          ByteSpan{pixels, scaled_frame.size}, static_cast<std::uint16_t>(width),
+          static_cast<std::uint16_t>(height), stride, PixelFmt::BGRA8);
+      const float sent_luma = black_detector.stats().last_luma_mean;
+      const bool sent_unreadable = sent_verdict != FrameVerdict::Content ||
+                                   sent_luma <= kUnreadableLumaMean;
+      if (sent_unreadable) {
+        ++capture_scale_black;
+        capture_degraded = true;
+        const std::uint64_t scale_black_us = clock.NowUs();
+        if (scale_black_report_us == 0 || scale_black_us - scale_black_report_us >= 5000000ull) {
+          scale_black_report_us = scale_black_us;
+          std::printf(
+              "capture_scale_black frames=%llu src_luma=%.1f sent_luma=%.1f sent=%ux%u "
+              "verdict=%s level=%s\n",
+              static_cast<unsigned long long>(capture_scale_black),
+              static_cast<double>(frame_luma_mean), static_cast<double>(sent_luma),
+              static_cast<unsigned>(width), static_cast<unsigned>(height),
+              FrameVerdictName(sent_verdict),
+              capture != nullptr ? CaptureLevelLabel(capture->level()) : "none");
+          std::printf("host_state capture_level=%s capture_degraded=1 encoder=%s reason=scale_black\n",
+                      capture != nullptr ? CaptureLevelLabel(capture->level()) : "none",
+                      video_encoder.encoder != nullptr
+                          ? media::EncoderKindName(video_encoder.encoder->kind())
+                          : "none");
+          std::fflush(stdout);
+        }
+        // 自愈：不再用这一跳。黑的是缩放器的输出，源帧是好的 —— 继续缩只会每帧丢一张黑图，
+        // 而换捕获后端解决不了（GDI 也走同一个 CPU 缩放器）。退回原尺寸发整帧，
+        // 代价是带宽，收益是画面回来；下一帧会重算 plan，ack 如实说 Geometry。
+        if (!scale_disabled) {
+          scale_disabled = true;
+          std::fprintf(stderr,
+                       "host: 缩放后端交出全黑帧（源 luma=%.1f，输出 luma=%.1f），本次会话不再缩放\n",
+                       static_cast<double>(frame_luma_mean), static_cast<double>(sent_luma));
+          std::printf("video_scale disabled=1 reason=black_output\n");
+          std::fflush(stdout);
+        }
+        if (from_capture) {
+          (void)capture->Release(&frame);
+        }
+        note_stall(clock.NowUs());
+        return;
       }
     }
     // 到这里 width/height 就是编码器马上要吃的那一帧的尺寸 —— ack 的输出尺寸只能来自它。
