@@ -111,6 +111,12 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/feedback_gate_test.cpp
   # 确定性丢包（2%）：不用 netem，丢包注入只活在测试二进制里。
   ${NYCDESK_TEST_DIR}/loss_injection_test.cpp
+  # UDP 可靠流（schema_rev 23 的 UDP 打洞）：5% 丢包 + 乱序下 1 MiB 逐字节正确。
+  ${NYCDESK_TEST_DIR}/udp_stream_test.cpp
+  # UDP 打洞 + STUN 编解码 + 用户态 NAT 替身（对称型/锥型/全过滤三种）。
+  ${NYCDESK_TEST_DIR}/udp_punch_test.cpp
+  # 会话路径：打洞失败 3 秒必须给出可读原因并要求回退（不许静默变成某条 TCP 的超时）。
+  ${NYCDESK_TEST_DIR}/p2p_path_test.cpp
   # 生效参数的三级诊断（设置值 → 生效值 → 实际输出）：用户定位"200 kbps"时缺的那一行。
   ${NYCDESK_TEST_DIR}/config_trace_test.cpp
   ${NYCDESK_TEST_DIR}/srp6a_test.cpp
@@ -128,9 +134,6 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/pair_code_test.cpp
   # 宿主单实例的命名与元数据格式：桌面壳靠它判断"接管还是重起"，两端口径必须逐字节一致。
   ${NYCDESK_TEST_DIR}/host_instance_meta_test.cpp
-  # 会话进行中父进程消失的端到端（NYCD-95）：真宿主进程 + 真 SRP 会话 + 记录型注入后端。
-  # 起两个进程（壳 + 宿主），杀掉壳，断言 exit 0 / session.done / 记录被删 / 具体扫描码被抬起。
-  ${NYCDESK_TEST_DIR}/host_parent_gone_test.cpp
   # 回声探针发什么（NYCD-139）：真 RunClient 跑 count 模式，假被控端在**线上**抓每一条载荷，
   # 断言没有 session.input、且探针确实发了。2026-11-30「幽灵 a」的根因就是这条路径发 Key。
   ${NYCDESK_TEST_DIR}/echo_probe_test.cpp
@@ -192,12 +195,33 @@ set(NYCDESK_TEST_SOURCES
 )
 
 add_executable(nycdesk_tests ${NYCDESK_TEST_SOURCES})
+if(WIN32)
+  # 会话进行中父进程消失的端到端（NYCD-95）：它靠 TerminateProcess 杀壳进程，源码直接
+  # #include <windows.h>。放进主清单会让 Linux 的 common-gcc-debug 整个测试二进制编不过。
+  target_sources(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR}/host_parent_gone_test.cpp)
+endif()
 # tests/support 这一层是公共夹具（check.hpp / unlock_fixture.hpp / check_text.hpp /
 # recording_channel.hpp），按裸名引用；NYCDESK_TEST_DIR 仍是 tests/native。
 target_include_directories(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support
   ${CMAKE_CURRENT_SOURCE_DIR}/host)
 # pin_store 的并发首连用例用 std::thread 制造竞争；POSIX 线程模型下需要 -pthread。
 find_package(Threads REQUIRED)
+# 平台 net 实现要一起编进测试二进制：socket_loopback 用例验的是 listen/connect/accept
+# 的真实行为，而 transport_contract 只覆盖假后端上的契约逻辑。
+# 每个平台只编自己的那份：之前这里无条件编 socket_win.cpp，Linux 上整个测试二进制
+# 因为 winsock2.h 编不过（2026-12-05 修）。
+if(WIN32)
+  target_sources(nycdesk_tests PRIVATE win_media/socket_win.cpp)
+else()
+  target_sources(nycdesk_tests PRIVATE linux_media/socket_linux.cpp)
+endif()
+if(WIN32)
+  target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads
+    nycdesk_mingw_static_runtime ws2_32)
+else()
+  target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads)
+endif()
+
 # 平台 net 实现（socket_win.cpp）要一起编进测试二进制：socket_loopback 用例验的是
 # listen/connect/accept 的真实行为，而 transport_contract 只覆盖假后端上的契约逻辑。
 target_sources(nycdesk_tests PRIVATE win_media/socket_win.cpp)
@@ -231,7 +255,7 @@ endif()
 
 # 一个二进制跑全部用例（不引入 gtest）；每个套件另注册一条 CTest，
 # 这样 `ctest -R "black_frame|capture_ladder"` 也能按套件跑。
-foreach(suite
+set(NYCDESK_TEST_SUITES
     types
     black_frame
     capture_ladder
@@ -263,7 +287,6 @@ foreach(suite
     # 配对码规范化（P2）：不在这里登记的话用例只存在于二进制里，ctest 一条都不会跑。
     pair_code
     # 跨进程验收：父子两个真进程，会话进行中杀父进程（不经过 echo-only，也不看注入计数）。
-    host_parent_gone
     # 回声探针发什么（NYCD-139）：真 RunClient 跑 count 模式，假被控端在线上抓每一条载荷。
     # 用例名以 echo_probe_guard 开头，所以这条 ctest 名必须与它一致（拼错会变成"注册了但一条没跑"）。
     echo_probe_guard
@@ -292,10 +315,20 @@ foreach(suite
     media_bmp
     file_ops
     signaling_link
+    # UDP 打洞（schema_rev 23）：用例名以 udp_stream_ / udp_punch_ / udp_stun_ 开头，
+    # 三个前缀各一条 ctest —— 前缀拼错会变成"注册了但一条没跑"（CREW 2026-11-26 的教训）。
+    udp_stream
+    udp_punch
+    udp_stun
+    p2p_path
     # 多候选竞速与端口映射（NYCD-146）：用例名前缀即过滤词，注册名拼错 = 一条都没跑。
     candidate_race
     port_map
   )
+if(WIN32)
+  list(APPEND NYCDESK_TEST_SUITES host_parent_gone)
+endif()
+foreach(suite IN LISTS NYCDESK_TEST_SUITES)
   add_test(NAME ${suite} COMMAND nycdesk_tests --filter=${suite})
 endforeach()
 add_test(NAME all_suites COMMAND nycdesk_tests)

@@ -177,6 +177,53 @@ void SetKeepAlive(NetHandle handle, bool enabled) {
   SetOption(static_cast<SOCKET>(handle), SOL_SOCKET, SO_KEEPALIVE, enabled ? 1 : 0);
 }
 
+// ---- UDP（schema_rev 23 的 UDP 打洞） ----
+//
+// 与 TCP 的两处差别值得写下来：
+//   1. **SO_EXCLUSIVEADDRUSE 同样要开**：UDP 端口被别的进程抢绑时，症状是"探测包发出去、
+//      回包永远不来"，比 TCP 抢绑更难查（TCP 至少会 RST）；
+//   2. 数据报 socket 也必须非阻塞：等待由 NetBackend::wait（select）负责，超时 0 就是立即返回。
+const NetUdpBackend kWinsockUdp{
+    [](int family, int type, int protocol) -> NetHandle {
+      const SOCKET handle = ::socket(family, type, protocol);
+      if (handle == INVALID_SOCKET) {
+        return kInvalidNetHandle;
+      }
+      SetOption(handle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
+      u_long nonblocking = 1;
+      ::ioctlsocket(handle, FIONBIO, &nonblocking);
+      return static_cast<NetHandle>(handle);
+    },
+    [](NetHandle handle, const void* addr, unsigned int addr_len, std::uint16_t* out_port) -> Status {
+      const SOCKET fd = static_cast<SOCKET>(handle);
+      if (::bind(fd, static_cast<const sockaddr*>(addr), static_cast<int>(addr_len)) != 0) {
+        return Status::IoError;
+      }
+      sockaddr_in local{};
+      int length = static_cast<int>(sizeof(local));
+      if (out_port == nullptr || ::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) != 0) {
+        return Status::IoError;
+      }
+      *out_port = ::ntohs(local.sin_port);
+      return Status::Ok;
+    },
+    [](NetHandle handle, const char* data, std::size_t size, const void* addr,
+       unsigned int addr_len) -> long {
+      return ::sendto(static_cast<SOCKET>(handle), data, static_cast<int>(size), 0,
+                      static_cast<const sockaddr*>(addr), static_cast<int>(addr_len));
+    },
+    [](NetHandle handle, char* out, std::size_t size, unsigned char* from_addr,
+       unsigned int* from_len) -> long {
+      int length = static_cast<int>(sizeof(sockaddr_in));
+      const int read = ::recvfrom(static_cast<SOCKET>(handle), out, static_cast<int>(size), 0,
+                                  reinterpret_cast<sockaddr*>(from_addr), &length);
+      if (read >= 0 && from_len != nullptr) {
+        *from_len = static_cast<unsigned int>(length);
+      }
+      return read;
+    },
+};
+
 const NetBackend kWinsockNet{
     &EnsureWinsock, &ListenTcp,     &ConnectTcp,     &AcceptRaw,  &PrepareAccepted,
     &WaitReady,     &SendRaw,       &RecvRaw,        &LastWsaError, &CloseHandle,
@@ -186,6 +233,8 @@ const NetBackend kWinsockNet{
 }  // namespace
 
 const NetBackend& PlatformNet() { return kWinsockNet; }
+
+const NetUdpBackend& PlatformUdp() { return kWinsockUdp; }
 
 }  // namespace transport
 }  // namespace nycdesk

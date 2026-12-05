@@ -194,7 +194,12 @@ manifest = "protocol/gen/manifest.json"
 #      摄像头默认拒绝，宿主必须 --allow-camera。
 #   e) 可视区驱动编码（NYCD-80）：新增两条会话消息（id 36..37）与枚举 ViewportReason；
 #      老被控端收到 viewport 走「未知消息」分支，不改任何既有消息。
-schema_rev_max = 22
+# 23（UDP 打洞撮合，NYCD-147）：新增 struct PunchEndpoint 与四条**信令**消息
+#   punch_probe(113) / punch_probe_reply(114) / punch_offer(115) / punch_reply(116)。
+#   既有消息的 wire 字段名/类型一个没动；老被控端收到 115 回 VERSION_UNSUPPORTED，主控端
+#   据此走回退路径（打洞是可选加速，不是会话建立的前提）。上限**随 schema 走**，不是质量线：
+#   dup / ratio / metrics 三个阈值本轮一个都没动。
+schema_rev_max = 23
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

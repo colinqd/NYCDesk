@@ -139,6 +139,11 @@ std::vector<MonitorRecord> EnumerateMonitors() {
   return monitors;
 }
 
+Status BeginCaptureInit(const CaptureRequest& request, MonitorRecord* target) {
+  EnsureDpiAwareness();
+  return ResolveCaptureTarget(request, target);
+}
+
 Status ResolveCaptureTarget(const CaptureRequest& request, MonitorRecord* target) {
   if (target == nullptr) {
     return Status::InvalidArgument;

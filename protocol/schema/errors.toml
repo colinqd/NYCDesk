@@ -30,7 +30,7 @@
 # 通用 ErrorCode：那五种原因的处置各不相同（换目录 / 开授权 / 稍后重试 / 放弃 / 升级），
 # 而通用错误码是"会话级"的，用它表达一次传输的拒绝会让客户端分不清"会话坏了"还是
 # "这一份文件不行"。版本号仍然上移：三份事实源必须声明同一个 schema_rev。
-schema_rev = "22"
+schema_rev = "23"
 generator_version = "1"
 
 [error.AUTH_FAILED]

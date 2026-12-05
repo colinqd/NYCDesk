@@ -198,6 +198,54 @@ void SetKeepAlive(NetHandle handle, bool enabled) {
   SetOption(static_cast<int>(handle), SOL_SOCKET, SO_KEEPALIVE, enabled ? 1 : 0);
 }
 
+// ---- UDP（schema_rev 23 的 UDP 打洞） ----
+//
+// 与 TCP 的差别：sendto 每条数据报都要重新给目标（地址解析在 common 侧缓存），
+// 等待由 NetBackend::wait（poll）负责 —— 这里只做"已就绪之后的那一次系统调用"。
+const NetUdpBackend kPosixUdp{
+    [](int family, int type, int protocol) -> NetHandle {
+      const int fd = ::socket(family, type, protocol);
+      if (fd < 0) {
+        return kInvalidNetHandle;
+      }
+      SetOption(fd, SOL_SOCKET, SO_REUSEADDR, 1);
+      if (!SetNonBlocking(fd)) {
+        ::close(fd);
+        return kInvalidNetHandle;
+      }
+      return static_cast<NetHandle>(fd);
+    },
+    [](NetHandle handle, const void* addr, unsigned int addr_len, std::uint16_t* out_port) -> Status {
+      const int fd = static_cast<int>(handle);
+      if (::bind(fd, static_cast<const sockaddr*>(addr), static_cast<socklen_t>(addr_len)) != 0) {
+        return Status::IoError;
+      }
+      sockaddr_in local{};
+      socklen_t length = static_cast<socklen_t>(sizeof(local));
+      if (out_port == nullptr || ::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) != 0) {
+        return Status::IoError;
+      }
+      *out_port = ::ntohs(local.sin_port);
+      return Status::Ok;
+    },
+    [](NetHandle handle, const char* data, std::size_t size, const void* addr,
+       unsigned int addr_len) -> long {
+      return static_cast<long>(::sendto(static_cast<int>(handle), data, size, kSendFlags,
+                                        static_cast<const sockaddr*>(addr),
+                                        static_cast<socklen_t>(addr_len)));
+    },
+    [](NetHandle handle, char* out, std::size_t size, unsigned char* from_addr,
+       unsigned int* from_len) -> long {
+      socklen_t length = static_cast<socklen_t>(sizeof(sockaddr_in));
+      const ssize_t read = ::recvfrom(static_cast<int>(handle), out, size, 0,
+                                      reinterpret_cast<sockaddr*>(from_addr), &length);
+      if (read >= 0 && from_len != nullptr) {
+        *from_len = static_cast<unsigned int>(length);
+      }
+      return static_cast<long>(read);
+    },
+};
+
 const NetBackend kPosixNet{
     &InitPosix,   &ListenTcp,  &ConnectTcp,   &AcceptRaw,    &PrepareAccepted,
     &WaitReady,   &SendRaw,    &RecvRaw,      &LastErrno,    &CloseHandle,
@@ -207,6 +255,8 @@ const NetBackend kPosixNet{
 }  // namespace
 
 const NetBackend& PlatformNet() { return kPosixNet; }
+
+const NetUdpBackend& PlatformUdp() { return kPosixUdp; }
 
 }  // namespace transport
 }  // namespace nycdesk

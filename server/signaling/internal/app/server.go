@@ -35,6 +35,7 @@ import (
 	"nycdesk/signaling/internal/protocol"
 	"nycdesk/signaling/internal/registry"
 	"nycdesk/signaling/internal/secure"
+	"nycdesk/signaling/internal/stun"
 	"nycdesk/signaling/internal/wire"
 )
 
@@ -86,6 +87,17 @@ type Config struct {
 	// HookReady 在 hook 监听成功后回调（测试用；生产靠启动日志）。
 	HookReady func(net.Addr)
 	Logger    *log.Logger
+	// StunUDPAddr 是内建 STUN 响应器的监听地址（RFC 5389），生产固定 "0.0.0.0:3478"。
+	//
+	// 空 = 不启用：服务端仍能做 punch_offer 撮合（113/114），但客户端拿不到自己的 srflx
+	// （STUN 没人回），于是打洞退化成"只有同网段/已知端口能通"。这是**可解释的降级**，
+	// 不是静默失败：客户端会把 observed_port=0 写进 offer，并在 3 秒后给出 reason。
+	//
+	// 端口写死的理由：它要和信令地址一起下发到 endpoints 配置里（运维只改一处），
+	// 而且 NAT 映射行为测试还要用它 +1 的另一个端口，两个端口的相对关系是判据本身。
+	StunUDPAddr string
+	// StunReady 在 STUN 主端口绑定成功后回调（测试据此取内核分配的真实端口）。
+	StunReady func(net.Addr)
 }
 
 const defaultSweepInterval = 200 * time.Millisecond
@@ -191,6 +203,28 @@ func Run(ctx context.Context, cfg Config) error {
 
 	// hook（健康检查）必须在**监听阶段**就成功或失败：先 Listen 再异步 Serve，
 	// 绑定失败直接返回错误，不会出现「进程起来了、钩子却连不上」的假接口窗口。
+	// STUN 端口必须在**监听阶段**就成功或失败（与 hook 同一条理由：先起来再异步绑，
+	// 会留下一个"服务端在跑、客户端却拿不到公网地址"的假接口窗口）。
+	var stunServer *stun.Server
+	if cfg.StunUDPAddr != "" {
+		bound, stunErr := stun.Start(ctx, cfg.StunUDPAddr, logger.Printf)
+		if stunErr != nil {
+			return stunErr
+		}
+		stunServer = bound
+		defer func() { _ = stunServer.Close() }()
+		if cfg.StunReady != nil {
+			cfg.StunReady(stunServer.Addr())
+		}
+		alternate := "off"
+		if alt := stunServer.AlternateAddr(); alt != nil {
+			alternate = alt.String()
+		}
+		logger.Printf("stun_udp=%s alternate=%s", stunServer.Addr().String(), alternate)
+	} else {
+		logger.Printf("stun_udp=off（未配置 --stun-addr：客户端拿不到 srflx，打洞只剩同网段直连）")
+	}
+
 	var hook *hookServer
 	if cfg.HookAddr != "" {
 		hook, err = startHookServer(cfg.HookAddr, reg)
@@ -496,6 +530,29 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			debugf(logger, "candidate_forward session=%s from=%s addr=%s:%d",
 				message.SessionID, peer.ID, message.Addr, message.Port)
 			out(protocol.MsgSignalingCandidateReply, protocol.SignalingCandidateReply{SessionID: message.SessionID})
+
+		case protocol.MsgSignalingPunchOffer:
+			// punch_offer(115)：direction=both —— 入站是「本端上报打洞端点」，
+			// 出站是服务器把**同一条消息**转给会话内另一端（由 registry 的 Deliver 完成）。
+			var message protocol.SignalingPunchOffer
+			if !decode(conn, envelope.Body, &message, logger) || !validate(conn, &message, logger) {
+				continue
+			}
+			result, regErr := reg.SubmitPunch(ctx, registry.SessionID(message.SessionID), peer.ID, message.Endpoint)
+			if regErr != nil {
+				replyRegistryError(conn, regErr, logger)
+				continue
+			}
+			// 不把观测到的公网 IP 打进日志：它是用户出口地址，日志会落盘/被采集。
+			// 排障需要的是"有没有拿到映射"与端口（端口决定能不能打），不是那串地址。
+			logger.Printf("punch_offer session=%s from=%s matched=%t observed_port=%d local_port=%d ticket=%d",
+				message.SessionID, peer.ID, result.Matched,
+				message.Endpoint.ObservedPort, message.Endpoint.LocalPort, message.Endpoint.Ticket)
+			out(protocol.MsgSignalingPunchReply, protocol.SignalingPunchReply{
+				SessionID: message.SessionID,
+				Matched:   result.Matched,
+				Peer:      result.Peer,
+			})
 
 		case protocol.MsgSignalingRelay:
 			// relay 的方向是 both：入站就是「申请中继」，只带 session_id；

@@ -181,6 +181,7 @@ type Registry interface {
 	DetachPeer(ctx context.Context, peerID string)
 	ConnectWithPeer(ctx context.Context, req ConnectRequest) error
 	ExchangeCandidateFrom(ctx context.Context, sid SessionID, fromPeerID string, c Candidate) error
+	SubmitPunch(ctx context.Context, sid SessionID, fromPeerID string, self PunchEndpoint) (PunchResult, error)
 	RelayTo(ctx context.Context, sid SessionID, requester Peer) (RelayGrant, error)
 	Stats() Stats
 }
@@ -255,6 +256,11 @@ type sessionState struct {
 	created  time.Time
 	// peers 是会话内可接收转推的连接（请求方 + 目标设备连接）。
 	peers map[string]Peer
+	// punch 按连接 ID 记这一端最近一次上报的 UDP 打洞端点（schema_rev 23）。
+	//
+	// 为什么按连接而不是按设备：打洞端点是**这条连接这次会话**的映射，设备重连之后
+	// NAT 可能已经换了端口，按设备存会让新连接继承一个必然失效的旧值。
+	punch map[string]PunchEndpoint
 }
 
 type registry struct {

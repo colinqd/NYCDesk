@@ -66,10 +66,13 @@ BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 
 # 合并顺序（2026-12-01）：摄像头先合入占 32..35，本族的 32/33 随之平移到 36/37 ——
 # 会话 id 必须从 1 连续（validate 硬约束），所以"谁先合谁占号"是唯一可行的规则。
 SESSION_COUNT = 37
-# 信令消息 id 101..112：7 条请求/推送（register/lookup/connect/candidate/relay/ping/error）
-# + 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/ping_reply）。
+# 信令消息 id 101..114：8 条请求/推送（register/lookup/connect/candidate/relay/ping/error
+# + punch_offer）+ 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/
+# ping_reply）+ 1 条回执（punch_reply）。
 # 数量只在这里声明一次：validate() 用它拦截「漏加 / 多加了消息但没改计数」的漂移。
-SIGNALING_COUNT = 12
+# schema_rev 23 起 14 条：UDP 打洞撮合（NYCD-147）追加 punch_offer(113) / punch_reply(114)。
+# 公网映射走标准 STUN（RFC 5389），不占本协议的 id。
+SIGNALING_COUNT = 14
 MESSAGE_COUNT = SESSION_COUNT + SIGNALING_COUNT
 # schema_rev 16 起 26 条：中继授权在客户端侧的三种失败（RELAY_GRANT_EXPIRED 24 /
 # RELAY_UNAVAILABLE 25 / RELAY_REJECTED 26）。它们不是信令服务端发出的错误，而是

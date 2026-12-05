@@ -72,8 +72,49 @@ struct NetBackend {
   void (*set_keepalive)(NetHandle handle, bool enabled);
 };
 
+// UDP 的五次系统调用（schema_rev 23 的 UDP 打洞，NYCD-147）。
+//
+// 为什么单独一张表而不是往 NetBackend 里加字段：TCP 与 UDP 的生命周期完全不同
+// （监听/accept/建连 vs 绑定/收发数据报），合成一张表会让每个平台的 TCP 实现
+// 都被迫写三个 UDP 空桩 —— 那正是"为了对称而对称"的伪抽象。
+//
+// 为什么条目切得这么细（连 "给我本端端口" 都单独一项）：契约（解析绑定、等待超时、
+// 空轮询语义、来源地址回填）在 common 里只能有一份 —— 两个平台各写一遍"先 poll 再
+// recvfrom"的后果，是其中一处漏掉就变成"某个平台上打洞永远收不到回包"。平台侧每一步
+// 都只有一行系统调用，多出来的判断全部留在 udp_socket.cpp。
+struct NetUdpBackend {
+  // 建一个数据报 socket 并按平台惯例设好选项（Windows 用 SO_EXCLUSIVEADDRUSE 防抢绑，
+  // POSIX 用 SO_REUSEADDR 便于重启；两端都必须是非阻塞的，超时由 wait 负责）。
+  NetHandle (*open)(int family, int type, int protocol);
+  // 绑定并把**本端真实端口**写回 out_port（port = 0 时由内核分配，打洞信令要用它，
+  // 所以"绑完顺手取回端口"是一件事，不是两件）。
+  Status (*bind_to)(NetHandle handle, const void* addr, unsigned int addr_len, std::uint16_t* out_port);
+  // 发一条数据报：> 0 = 发出的字节数（UDP 上等于 size），< 0 = 失败（分类见 last_error，
+  // last_error 仍取自 net 那张表 —— 两个后端在同一进程里用同一套 errno/WSA 码）。
+  // 目标是**已解析**的地址字节（ResolveUdpAddress 的产物）：可靠通道每秒要发上千条分片，
+  // 每条都做一次 getaddrinfo 会把链路变成解析器风暴，所以解析与缓存都在 common 侧做一次。
+  long (*sendto)(NetHandle handle, const char* data, std::size_t size, const void* addr,
+                 unsigned int addr_len);
+  // 收一条**已就绪**的数据报（调用方先用 NetBackend::wait 等就绪）。
+  // from_addr/from_len 是 16 字节的 sockaddr_in 原始字节：Windows 与 POSIX 的这个结构
+  // ABI 完全一致（family 2 字节 + 端口 2 字节大端 + 地址 4 字节），所以解释它的是 common，
+  // 平台侧只做一次 recvfrom。
+  long (*recvfrom)(NetHandle handle, char* out, std::size_t size, unsigned char* from_addr,
+                   unsigned int* from_len);
+};
+
 // 平台实现：native/win_media/socket_win.cpp、native/linux_media/socket_linux.cpp。
 const NetBackend& PlatformNet();
+
+// 平台实现（同上两个文件）。
+const NetUdpBackend& PlatformUdp();
+
+// 把一份 sockaddr_in 的原始字节转成 host/port 文本。
+//
+// 放在 common 的理由：两端 ABI 相同（AF_INET == 2，端口与地址都是网络序），
+// 而"来源地址"是打洞判据的全部输入 —— 这段只能有一份实现在检查它。
+void DescribeSockaddrIn(const unsigned char* raw, unsigned int raw_len, char* host,
+                        std::size_t host_cap, std::uint16_t* port);
 
 }  // namespace transport
 }  // namespace nycdesk

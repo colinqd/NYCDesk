@@ -174,6 +174,12 @@ HostInstanceResult HostInstanceRefusedByHolder(const HostInstanceRequest& reques
                                                bool (*is_live)(const HostInstanceOwner&),
                                                const char* missing_reason);
 
+// 取锁**之前**的三条共同前置：已经持有 / 实例目录或 scope 为空 / 测试档位被生产占用。
+// 命中时填好 result 并返回 true（调用方立即 return result）。三条的顺序与措辞也是契约：
+// "已持有"必须先于其它判断，否则第二次获取会用 "no_app_data_directory" 掩盖真实原因。
+bool HostInstancePrecheck(const HostInstanceRequest& request, bool already_held,
+                          bool (*is_live)(const HostInstanceOwner&), HostInstanceResult* result);
+
 // 测试档位取锁**之前**的生产检查：同一实例目录里有活着的生产宿主就填好 result 并返回 true。
 bool HostInstanceTestProfileBlocked(const HostInstanceRequest& request,
                                     bool (*is_live)(const HostInstanceOwner&),

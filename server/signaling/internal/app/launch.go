@@ -148,6 +148,10 @@ func Main(program string, argv []string) int {
 	relayTTL := flags.Duration("relay-ttl", 0, "中继授权有效期（0 = 默认 60s）")
 	relaySecretEnv := flags.String("relay-secret-env", "NYCDESK_RELAY_SECRET",
 		"保存中继票据 HMAC 密钥的环境变量名（值必须与中继侧一致）")
+	// --- schema_rev 23：UDP 打洞（NYCD-147） ---
+	// STUN 端口写死 3478 的理由见 app.Config.StunUDPAddr：映射行为测试要用它 +1 的端口。
+	stunAddr := flags.String("stun-addr", "",
+		"内建 STUN 响应器监听地址（生产 0.0.0.0:3478；空 = 不启用，客户端拿不到 srflx）")
 
 	if err := flags.Parse(argv); err != nil {
 		if err == flag.ErrHelp {
@@ -240,6 +244,7 @@ func Main(program string, argv []string) int {
 		SweepInterval: *sweep,
 		RequireTLS:    *requireTLS,
 		LogPin:        *logPin,
+		StunUDPAddr:   *stunAddr,
 		Options: registry.Options{
 			HeartbeatTimeout:   *heartbeat,
 			MaxFailPerIP:       failLimit,

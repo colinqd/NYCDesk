@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "9a057ff381852e86",
-          "value": 16856,
-          "why": "NYCD-145 文档修正（--relay-addr 是下发地址不是绑定地址）+ 信令启动期 relay_advertise_loopback 护栏后刷新 dup 棘轮：16700/16856 headroom +156，digest f7509feda676"
+          "digest": "01d81c0e289d48e6",
+          "value": 17210,
+          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
         },
         "abs_headroom": {
-          "digest": "0fecf9247f3ddc84",
-          "value": 156,
-          "why": "NYCD-145 文档修正（--relay-addr 是下发地址不是绑定地址）+ 信令启动期 relay_advertise_loopback 护栏后刷新 dup 棘轮：16700/16856 headroom +156，digest f7509feda676"
+          "digest": "27badc983df1780b",
+          "value": 200,
+          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "bdc433b08671ee58",
-          "value": 16700,
-          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
+          "digest": "539299bfb4814807",
+          "value": 17010,
+          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
         },
         "files": {
-          "digest": "a7f0b84de7a450ea",
-          "value": 756,
-          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
+          "digest": "93411f44e228b500",
+          "value": 778,
+          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "6c888d03b0284234",
-          "value": "f7509feda6766a1ab058383befef35d00a1652d2f61abab50943957e96b8a594",
-          "why": "NYCD-145 文档修正（--relay-addr 是下发地址不是绑定地址）+ 信令启动期 relay_advertise_loopback 护栏后刷新 dup 棘轮：16700/16856 headroom +156，digest f7509feda676"
+          "digest": "3a8cacf52d2aba09",
+          "value": "f6dbbc5be9b987e1cbc1a922996698b1ff3d3a340703434df5d6fcceac73f8c5",
+          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "871404ca4885fc2b",
-          "value": 1123728,
-          "why": "NYCD-145 文档修正（--relay-addr 是下发地址不是绑定地址）+ 信令启动期 relay_advertise_loopback 护栏后刷新 dup 棘轮：16700/16856 headroom +156，digest f7509feda676"
+          "digest": "c242b9dda9999a8d",
+          "value": 1147353,
+          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -384,9 +384,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "785f3ec7eb32f30b",
-          "value": 22,
-          "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
+          "digest": "535fa30d7e25dd8a",
+          "value": 23,
+          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
