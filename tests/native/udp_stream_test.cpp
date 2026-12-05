@@ -47,6 +47,22 @@ StreamPair MakePair(VirtualNet& net, std::uint64_t ticket, const UdpStreamConfig
 }  // namespace
 
 // 绿：5% 丢包 + 0~20ms 乱序下，1 MiB 按序、逐字节正确送达。
+// 初值 RTO 的推导规则（NYCD-158 裁决 1）：2×RTT，夹在 [150ms, 2s]；没样本 → 地板。
+//
+// 为什么单独立一条：它是"远程场景不能用定值 200ms"这一条裁决的唯一实现，
+// 而上层（打洞 → TakeStream）只有在它正确时才可能正确。
+// 红过的方式：把上限 2000 改成 5000 → 5000 那一档断言红；把θ地板 150 改 100 → 50 那一档红。
+TEST(udp_stream_rto_derived_from_measured_rtt) {
+  using nycdesk::transport::DeriveInitialRtoMs;
+  CHECK_EQ(DeriveInitialRtoMs(0), 150u);    // 没量到 → 地板
+  CHECK_EQ(DeriveInitialRtoMs(50), 150u);   // 2×50=100 < 地板
+  CHECK_EQ(DeriveInitialRtoMs(75), 150u);   // 正好踩地板
+  CHECK_EQ(DeriveInitialRtoMs(300), 600u);  // 跨城
+  CHECK_EQ(DeriveInitialRtoMs(600), 1200u);  // 用户现场 300ms 单向
+  CHECK_EQ(DeriveInitialRtoMs(1200), 2000u); // 2×1200=2400 → 封顶
+  CHECK_EQ(DeriveInitialRtoMs(5000), 2000u);
+}
+
 TEST(udp_stream_delivers_one_megabyte_under_loss_and_reorder) {
   FakeClock clock;
   VirtualNet net(clock);
@@ -121,4 +137,96 @@ TEST(udp_stream_rejects_foreign_ticket) {
   CHECK_EQ(got, 0u);
   CHECK(receiver->stats().foreign_datagrams > 0);
   CHECK_EQ(receiver->stats().duplicates_dropped, 0u);
+}
+
+// 反向首包：打通之后**由对端先发**，另一端必须能收到。
+//
+// NYCD-158 判据里撞到过：正向首包 300ms 就到，反向首包 20000 轮才到（第二、三轮又正常）。
+// 这条用例把那个现象缩小到可靠流这一层，用来判断它是流状态机的问题还是夹具的问题。
+TEST(udp_stream_reverse_first_packet_is_delivered) {
+  FakeClock clock;
+  VirtualNet net(clock);
+  net.SetBaseDelayMs(300);
+  UdpStreamConfig config;
+  StreamPair duo = MakePair(net, 0x515151ULL, config);
+  auto& stream_a = duo.a;
+  auto& stream_b = duo.b;
+  CHECK(stream_a != nullptr && stream_b != nullptr);
+  stream_a->SetTimeout(0, 0);
+  stream_b->SetTimeout(0, 0);
+
+  // 反向：**b 先发**，a 收。
+  std::size_t accepted = 0;
+  const std::uint8_t first[4] = {1, 2, 3, 4};
+  CHECK(nycdesk::IsOk(stream_b->SendSome(nycdesk::MakeSpan(first, sizeof(first)), &accepted)));
+  std::vector<std::uint8_t> buffer(64);
+  std::size_t got = 0;
+  int iters = 0;
+  for (; iters < 2000; ++iters) {
+    (void)stream_a->SendSome(nycdesk::MakeSpan(nullptr, 0), &accepted);
+    (void)stream_b->SendSome(nycdesk::MakeSpan(nullptr, 0), &accepted);
+    clock.AdvanceMs(1);
+    got = 0;
+    if (stream_a->Recv(buffer.data(), buffer.size(), &got) == Status::Ok && got == sizeof(first)) {
+      break;
+    }
+  }
+  std::printf("    [reverse first] iters=%d received=%zu a_stats=%llu/%llu b_stats=%llu/%llu%c",
+              iters, got, static_cast<unsigned long long>(stream_a->stats().segments_sent),
+              static_cast<unsigned long long>(stream_a->stats().segments_received),
+              static_cast<unsigned long long>(stream_b->stats().segments_sent),
+              static_cast<unsigned long long>(stream_b->stats().segments_received),
+              static_cast<char>(10));
+  CHECK_EQ(got, sizeof(first));
+  CHECK(iters < 700);  // 300ms 单向 → 600ms 往返，700 轮是"真的到了"而不是"等到了上限"
+}
+
+// 纯确认包不占序号：一端**先回确认、后发数据**时，对端必须仍能收到它的第一片。
+//
+// 根因（NYCD-158，2026-12-05）：发包侧用 `SendDatagram(nullptr, 0, now)` 发确认，seq 字段
+// 走缺省 0；接收侧以前不看载荷长度就按 seq 记，于是一条**确认包被当成"seq 0 的空片"**，
+// `recv_next_` 从 0 跳到 1，而对端真正的第一片（seq 0）随后到达时被判成重复丢掉 ——
+// 字节流整体错位、**且不报错**（TLS 上表现为握手解不出来，或等一个永远不来的片）。
+// 触发条件恰好是"先收到对方的确认，才轮到对方发数据"，也就是现实里的回显/心跳/ACK 顺序。
+//
+// 为什么以前的用例没发现：既有用例（`TransferBytes`、1 MiB 搬运）都是**两端从第 0 毫秒
+// 同时发数据**，seq 0 总在对方的确认之前落地，于是这个错位永远轮不到发生。
+//
+// 红过的方式（原文在 reports/NYCD-158.md §6.2）：把 `payload_size == 0 → return` 那段删掉，
+// 本用例反向那一步 `iters=3000 got=0`（上限跑满仍收不到），p2p_wiring 的 `warmup_rtt_ms`
+// 从 600 变成 20300 且 `warmup_ok=0`。
+TEST(udp_stream_ack_before_first_data_keeps_sequence) {
+  FakeClock clock;
+  VirtualNet net(clock);
+  net.SetBaseDelayMs(300);
+  UdpStreamConfig config;
+  StreamPair duo = MakePair(net, 0x616161ULL, config);
+  CHECK(duo.a != nullptr && duo.b != nullptr);
+  duo.a->SetTimeout(0, 0);
+  duo.b->SetTimeout(0, 0);
+
+  // 一步：from 发 4 字节，to 收到就停（此时 to 已经回过一条确认，而它自己还没发过数据）。
+  const auto one_way = [&](UdpStreamSocket& from, UdpStreamSocket& to, std::uint8_t value,
+                           const char* tag) {
+    std::size_t accepted = 0;
+    const std::uint8_t payload[4] = {value, value, value, value};
+    CHECK(nycdesk::IsOk(from.SendSome(nycdesk::MakeSpan(payload, sizeof(payload)), &accepted)));
+    std::vector<std::uint8_t> buffer(64);
+    std::size_t got = 0;
+    int iters = 0;
+    for (; iters < 900; ++iters) {
+      (void)from.SendSome(nycdesk::MakeSpan(nullptr, 0), &accepted);
+      (void)to.SendSome(nycdesk::MakeSpan(nullptr, 0), &accepted);
+      clock.AdvanceMs(1);
+      got = 0;
+      if (to.Recv(buffer.data(), buffer.size(), &got) == Status::Ok && got == sizeof(payload)) {
+        break;
+      }
+    }
+    std::printf("    [%s] iters=%d got=%zu waiting_for=%u%c", tag, iters, got,
+                to.stats().rx_waiting_for, static_cast<char>(10));
+    return got == sizeof(payload);
+  };
+  CHECK(one_way(*duo.a, *duo.b, 1, "a->b"));
+  CHECK(one_way(*duo.b, *duo.a, 2, "b->a"));
 }

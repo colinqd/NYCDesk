@@ -146,6 +146,48 @@ TEST(udp_punch_cone_to_cone_establishes_stream) {
   CHECK_EQ(moved, 64u * 1024u);
 }
 
+// ---- 打洞阶段量到的 RTT 必须跟着注入的延迟走（NYCD-158 裁决 1）----
+//
+// 为什么这一条单独存在：可靠流的初始 RTO 从 `stats().rtt_ms` 推，而 RTO 只比 RTT 小一点
+// 就会"每一片都被当成丢包"。所以量到的 RTT 必须是真的往返，不是某一轮的间隔。
+//
+// 红过的方式：把 ack 里回带的 token 改成固定 0（即回到 reserved 语义）→ 一对 (probe, ack)
+// 对不上，`rtt_samples` 恒 0、`rtt_ms` 恒 0，本用例第一条断言红。
+TEST(udp_punch_rtt_sample_tracks_injected_delay) {
+  struct Case {
+    std::uint32_t one_way_ms;
+    const char* label;
+  };
+  for (const Case& item : {Case{150, "150ms"}, Case{300, "300ms"}, Case{600, "600ms"}}) {
+    FakeClock clock;
+    VirtualNet net(clock);
+    net.SetBaseDelayMs(item.one_way_ms);
+    SimNat* nat_a = net.AddNat(NatKind::kCone);
+    SimNat* nat_b = net.AddNat(NatKind::kCone);
+    UdpHost host_a = MakeUdpHost(net, nat_a, "rtt-a");
+    UdpHost host_b = MakeUdpHost(net, nat_b, "rtt-b");
+
+    PunchConfig config;
+    config.timeout_ms = 8000;  // 600ms 单向时第一轮样本要 1.2s 才回来，3000ms 预算勉强够，留余量
+    auto puncher_a = MakeUdpPuncher(std::move(host_a.socket),
+                                    PeerOf(host_b, NatMapping::EndpointIndependent), kTicket, config,
+                                    clock);
+    auto puncher_b = MakeUdpPuncher(std::move(host_b.socket),
+                                    PeerOf(host_a, NatMapping::EndpointIndependent), kTicket, config,
+                                    clock);
+    const PunchState state = DrivePunch(puncher_a.get(), puncher_b.get(), net, config.timeout_ms);
+    const nycdesk::transport::PunchStats stats = puncher_a->stats();
+    std::printf("    [rtt sample %s] state=%d rtt_ms=%u samples=%u derived_rto=%u%c", item.label,
+                static_cast<int>(state), stats.rtt_ms, stats.rtt_samples,
+                nycdesk::transport::DeriveInitialRtoMs(stats.rtt_ms), static_cast<char>(10));
+    CHECK(state == PunchState::kPunched);
+    CHECK(stats.rtt_samples > 0);
+    // 往返 ≈ 2×单向。下界是硬的（样本不可能小于 2×单向），上界给 1.5 倍余量（EWMA + 轮次粒度）。
+    CHECK(stats.rtt_ms >= 2 * item.one_way_ms);
+    CHECK(stats.rtt_ms <= (2 * item.one_way_ms) * 3 / 2);
+  }
+}
+
 // ---- 打洞：对称型 ↔ 锥型（仍可打通，靠 peer-reflexive 学习） ----
 
 TEST(udp_punch_symmetric_to_cone_still_works) {

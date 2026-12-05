@@ -44,10 +44,35 @@ namespace transport {
 inline constexpr std::size_t kUdpStreamHeaderBytes = 20;
 inline constexpr std::uint16_t kUdpStreamMtu = 1200;
 
+// 初值 RTO 的地板与天花板（NYCD-158）。
+//
+// 为什么不能再用一个固定 200ms：那是按"跨城 RTT 60~120ms"定的。用户现场单向 >200ms 时，
+// RTO < RTT 意味着**每一片都被当成丢包**——重传放大拥塞、窗口退到 1，首帧就会被自己拖死。
+// 反过来把定值放大到 1s，局域网里一次真丢包要等 1s 才重传，同样是把首帧拖死。
+// 唯一正确的来源是**这条路径自己量到的 RTT**（打洞阶段已经有现成的样本）。
+inline constexpr std::uint32_t kUdpStreamRtoFloorMs = 150;
+inline constexpr std::uint32_t kUdpStreamRtoCapMs = 2000;
+
+// 由实测 RTT 推初值 RTO：2×RTT（RTT 里已经含了往返两段，再乘 2 是给抖动留余量），
+// 夹在 [150ms, 2s]。rtt_ms = 0 表示没量到（STUN/打洞都没成功拿到样本）→ 用地板。
+inline std::uint32_t DeriveInitialRtoMs(std::uint32_t rtt_ms) {
+  if (rtt_ms == 0) {
+    return kUdpStreamRtoFloorMs;
+  }
+  const std::uint64_t doubled = static_cast<std::uint64_t>(rtt_ms) * 2u;
+  if (doubled < kUdpStreamRtoFloorMs) {
+    return kUdpStreamRtoFloorMs;
+  }
+  if (doubled > kUdpStreamRtoCapMs) {
+    return kUdpStreamRtoCapMs;
+  }
+  return static_cast<std::uint32_t>(doubled);
+}
+
 struct UdpStreamConfig {
   std::uint16_t mtu{kUdpStreamMtu};
-  // 初始重传超时。200ms 是按"跨城 RTT 60~120ms"取的：太短会把正常抖动当丢包，
-  // 太长会让一次真丢包吃掉打洞/握手预算。
+  // 初始重传超时。**不要手填一个定值**：打洞成功后由 MeasuredRtt 推（见 DeriveInitialRtoMs），
+  // 没有样本时会落到地板 150ms。留 200 只是给"不经打洞直接建流"的调用方一个保守缺省。
   std::uint32_t rto_ms{200};
   std::uint32_t max_rto_ms{3000};
   // 单次阻塞等待的上限。它决定 TLS 在 UDP 上的响应延迟（对端刚发的记录最多晚这么多才被处理），

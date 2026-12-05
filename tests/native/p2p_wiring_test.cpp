@@ -501,6 +501,17 @@ TEST(p2p_wiring_punched_input_rtt_under_injected_delay) {
   CHECK(third <= kPunchedBudgetMs);
   // 下界：往返必须真的包含两倍单向延迟（否则量到的不是这条链路）。
   CHECK(second >= 2 * kOneWayMs);
+  // 裁决 1（NYCD-158）：可靠流的初值 RTO 必须由打洞量到的 RTT 推，而不是写死 200ms。
+  // 这两条一起钉：rtt 是真的往返，而且**推导结果真的落到了这条流上**（不是死代码）。
+  std::printf("    [punched] punch_rtt_ms=%u stream_rto_ms=%u retx=%llu rto_fires=%llu%c",
+              client_attempt.stats.rtt_ms, st.rto_current_ms,
+              static_cast<unsigned long long>(st.segments_retransmitted),
+              static_cast<unsigned long long>(st.rto_fires), static_cast<char>(10));
+  CHECK(client_attempt.stats.rtt_ms >= 2 * kOneWayMs);
+  CHECK(client_attempt.stats.rtt_ms <= 2 * kOneWayMs * 3 / 2);
+  CHECK_EQ(st.rto_current_ms, nycdesk::transport::DeriveInitialRtoMs(client_attempt.stats.rtt_ms));
+  // 1% 丢包下三轮往返的重传次数必须有界（RTO 小于 RTT 时这个数会飙起来）。
+  CHECK(st.segments_retransmitted <= 3);
 }
 
 namespace {

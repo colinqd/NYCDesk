@@ -196,6 +196,21 @@ class UdpStreamImpl final : public UdpStreamSocket {
     const std::uint8_t* payload = rx_.data() + kUdpStreamHeaderBytes;
     const std::size_t payload_size = size - kUdpStreamHeaderBytes;
 
+    // 纯确认包（没有载荷）**不占序号**（NYCD-158 的根因修复）。
+    //
+    // 发包侧用 `SendDatagram(nullptr, 0, now)` 发确认，seq 字段走的是缺省 0。接收侧以前不看
+    // 载荷长度就按 seq 记，于是一条**确认包**被当成"seq 0 的空片"：recv_next_ 直接从 0 跳到 1，
+    // 而对端真正的第一片（seq 0）随后到达时被判成重复丢掉 —— 这条流从此少了一个片，
+    // 字节流整体错位，而且**不报错**（TLS 上表现为握手解不出来，或者等一个永远不来的片）。
+    // 触发条件很具体：一端在发出自己的第一片**之前**先发过一条确认（回显、心跳、ACK 都会），
+    // 另一方随后才发数据。这正是"第一次点击 / 第一帧永远到不了"的形状。
+    //
+    // 只改接收侧、不改线上格式：零载荷的片本来就不可能是字节流的一部分，忽略它对两端都安全
+    // （老版本发出的确认包同样是零载荷 + seq 0）。
+    if (payload_size == 0) {
+      return;
+    }
+
     if (seq == recv_next_) {
       DeliverInOrder(payload, payload_size);
       ack_pending_ = true;

@@ -3,6 +3,7 @@
 #include "nycdesk/transport/udp_punch.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -15,12 +16,20 @@ namespace nycdesk {
 namespace transport {
 namespace {
 
-// 探测报文：'N''Y''C''P' | version | kind | reserved(2) | ticket(8)
+// 探测报文：'N''Y''C''P' | version | kind | token(2) | ticket(8)
+//
+// token 原来是 reserved（永远是 0，NYCD-147）。NYCD-158 把它用起来：probe 带本轮 token，
+// ack **原样回带**收到的 token。这一来一往就是一条真实的**对端 RTT 样本** —— 而可靠流的
+// 初始 RTO 必须由它推（见 DeriveInitialRtoMs：定值 200ms 在 300ms 单向的链路上会让每一片
+// 都被当成丢包）。on-wire 兼容性：老实现对这两个字节是"读到不看"，新实现发出去的非 0 值
+// 对老实现无影响；只有两端都是新实现时才产生 RTT 样本。
 constexpr std::uint8_t kPunchMagic[4] = {'N', 'Y', 'C', 'P'};
 constexpr std::uint8_t kPunchVersion = 1;
 constexpr std::uint8_t kKindProbe = 1;
 constexpr std::uint8_t kKindAck = 2;
 constexpr std::size_t kPunchHeaderBytes = 16;
+// 记住最近多少轮的 token → 发送时刻（RTT 样本用）。64 轮 × 150ms ≈ 9.6s，够覆盖 3 秒预算。
+constexpr std::size_t kTokenHistory = 64;
 constexpr std::uint32_t kMaxDatagramsPerStep = 32;
 
 class PuncherImpl final : public UdpPuncher {
@@ -105,7 +114,11 @@ class PuncherImpl final : public UdpPuncher {
     if (state_ != PunchState::kPunched || socket_ == nullptr) {
       return nullptr;
     }
-    return MakeUdpStreamSocket(std::move(socket_), punched_peer_, ticket_, config, clock_);
+    // 可靠流的初始 RTO 由**这条路径自己量到的 RTT** 推（NYCD-158 裁决 1）。
+    // 放在这里而不是各调用点：打洞是唯一知道 RTT 的一层，调用方再抄一遍就成了第二份事实源。
+    UdpStreamConfig derived = config;
+    derived.rto_ms = DeriveInitialRtoMs(stats_.rtt_ms);
+    return MakeUdpStreamSocket(std::move(socket_), punched_peer_, ticket_, derived, clock_);
   }
 
  private:
@@ -113,20 +126,37 @@ class PuncherImpl final : public UdpPuncher {
 
   void SendProbes(std::uint32_t now) {
     last_probe_ms_ = now == 0 ? 1 : now;  // 0 是"还没发过"的哨兵，撞上就挪一毫秒
+    token_ = static_cast<std::uint16_t>(rounds_ + 1);
+    const std::size_t slot = token_ % kTokenHistory;
+    token_sent_ms_[slot] = last_probe_ms_;
+    token_valid_[slot] = true;
     for (const UdpAddress& target : targets_) {
-      SendPunchDatagram(target, kKindProbe);
+      SendPunchDatagram(target, kKindProbe, token_);
       ++stats_.probes_sent;
     }
     ++rounds_;
   }
 
-  void SendPunchDatagram(const UdpAddress& to, std::uint8_t kind) {
+  void SendPunchDatagram(const UdpAddress& to, std::uint8_t kind, std::uint16_t token) {
     std::uint8_t datagram[kPunchHeaderBytes] = {0};
     std::memcpy(datagram, kPunchMagic, sizeof(kPunchMagic));
     datagram[4] = kPunchVersion;
     datagram[5] = kind;
+    wire::WriteU16(datagram + 6, token);
     wire::WriteU64(datagram + 8, ticket_);
     socket_->SendTo(to, MakeSpan(datagram, sizeof(datagram)));
+  }
+
+  // 一条 RTT 样本：token 对得上我们 **这一轮** 才记（历史里更早的同位 token 会被覆盖）。
+  void NoteRttSample(std::uint16_t token, std::uint32_t now) {
+    const std::size_t slot = token % kTokenHistory;
+    if (!token_valid_[slot] || now < token_sent_ms_[slot]) {
+      return;
+    }
+    const std::uint32_t sample = now - token_sent_ms_[slot];
+    ++stats_.rtt_samples;
+    // EWMA（与 TCP 的 srtt 同口径，1/8 权重）：单次尖峰不该改写下一条流的初值。
+    stats_.rtt_ms = stats_.rtt_ms == 0 ? sample : (stats_.rtt_ms * 7u + sample) / 8u;
   }
 
   void HandleDatagram(std::size_t size, const UdpAddress& from, std::uint32_t now) {
@@ -136,7 +166,6 @@ class PuncherImpl final : public UdpPuncher {
       ++stats_.datagrams_dropped;
       return;
     }
-    (void)now;
     const std::uint8_t kind = buffer_[5];
     if (kind == kKindProbe) {
       ++stats_.probes_received;
@@ -149,12 +178,14 @@ class PuncherImpl final : public UdpPuncher {
         targets_.push_back(from);
         ++stats_.peer_reflexive_targets;
       }
-      SendPunchDatagram(from, kKindAck);
+      // ack 回带 probe 的 token：对端据此得到一条真实 RTT 样本（见 NoteRttSample）。
+      SendPunchDatagram(from, kKindAck, wire::ReadU16(buffer_.data() + 6));
       ++stats_.acks_sent;
       return;
     }
     if (kind == kKindAck) {
       ++stats_.acks_received;
+      NoteRttSample(wire::ReadU16(buffer_.data() + 6), now);
       // ack 也必须来自我们对得上的地址，否则"打向某个空闲端口得到 ICMP/杂包"会被当成成功。
       if (std::find(targets_.begin(), targets_.end(), from) != targets_.end()) {
         got_ack_ = true;
@@ -213,6 +244,9 @@ class PuncherImpl final : public UdpPuncher {
   std::uint32_t deadline_ms_{0};
   std::uint32_t last_probe_ms_{0};
   std::uint32_t rounds_{0};
+  std::uint16_t token_{0};
+  std::array<std::uint32_t, kTokenHistory> token_sent_ms_{};
+  std::array<bool, kTokenHistory> token_valid_{};
   PunchStats stats_{};
 };
 
