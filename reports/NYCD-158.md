@@ -195,3 +195,36 @@ head 从 `6c1120d2` 前进到 `80a0e31d`，三件事：
 
 **第 3 条（Android/Kotlin 的 STUN + 打洞 + 可靠流）没开工**，契约仍按 §7。下一段第一件事是
 「Kotlin 实现 ↔ native 实现真字节对接」：共享向量文件 + 两端各自的用例读同一份（不是两边各写一套自洽的假货）。
+
+---
+
+## 10. Android 侧第一增量（`9ca2d550`）：线上格式的 Kotlin 实现 + 跨语言金标
+
+**这一步只做字节契约**（Captain：优先 Android；先做 native↔Kotlin 真字节互通）。
+
+| 文件 | 内容 |
+| --- | --- |
+| `apps/android/.../net/P2pWire.kt`（新） | 20 字节可靠流头 + 16 字节打洞探测头的唯一编解码点；MTU 1200、单片载荷 1180 |
+| `apps/android/.../net/Stun.kt`（新） | RFC 5389 Binding Request 编码 + Success Response 解析（XOR-MAPPED / OTHER-ADDRESS，4 字节对齐，IPv4，txid 必须匹配） |
+| `tests/fixtures/p2p_wire_vectors.json`（新） | 金标向量：3 档流头 + 3 档探测头 + 1 条 STUN 请求 |
+| `tests/native/p2p_wiring_test.cpp:p2p_wiring_wire_vectors_match_fixture` | native 侧读同一份文件断言 |
+| `apps/android/.../P2pWireVectorsTest.kt` | Kotlin 侧读同一份文件断言（4 条） |
+| `udp_stream.hpp:119` / `udp_punch.hpp` | 两个编码器抽成公共函数（被金标验的是实现自己用的那一份） |
+
+**金标第一次跑就逮出一个真问题**：`udp_stream.hpp` 头注释写「小端序」，而实现
+（`transport/be_wire.hpp` 的 `WriteU32/WriteU64`）是**大端**。Kotlin 第一版照文档写小端 →
+native 侧 5 处断言红。已改：Kotlin 改大端、文档改大端并注明这处更正。
+这条正是「两边各写一个自洽的假实现」与「共用一份金标」的差别 —— 否则它会等到真机上
+表现为「打洞不通 / TLS 握手解不出来」。
+
+数字：Kotlin `P2pWireVectorsTest` **4/4**；native `p2p_wiring_wire_vectors_match_fixture` 绿。
+
+### 还没做的（下一增量，按此顺序）
+
+1. Kotlin `StunProbe`：真 UDP socket 上发 Binding Request、拿 srflx、向 3478/3479 各问一次判映射行为。
+2. Kotlin `PunchLoop`：probe/ack + peer-reflexive 学地址 + 3 s 预算（与 native 状态机同一口径）。
+3. Kotlin `UdpStream`：20 字节头、SACK、RTO（**初值由实测 RTT 推**，`DeriveInitialRtoMs` 同一公式）。
+   注意 §9.2 的教训：**纯确认包不占序号**（零载荷片直接忽略）。
+4. `SessionClient` 接线：打洞成功 → `path=udp_punched` + 面板显示实际路径与 RTT；
+   失败 → 回落 TCP/中继并打印 `path=udp_fallback reason=…`。
+5. pin/TLS：Android 侧已有一份 `TlsPin`，新通道必须复用它（不许复制一份校验逻辑）。
