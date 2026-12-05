@@ -228,3 +228,59 @@ native 侧 5 处断言红。已改：Kotlin 改大端、文档改大端并注明
 4. `SessionClient` 接线：打洞成功 → `path=udp_punched` + 面板显示实际路径与 RTT；
    失败 → 回落 TCP/中继并打印 `path=udp_fallback reason=…`。
 5. pin/TLS：Android 侧已有一份 `TlsPin`，新通道必须复用它（不许复制一份校验逻辑）。
+
+---
+
+## 11. 门禁修复（`39de92b8`）：dup 由红转绿，且根因是"同一个转换写了两遍"
+
+**红证据（原文）**：
+
+```
+FAIL dup [fail] ratio=0.01504 threshold=0.03 files=834 tokens=18581/1235442
+     cap=18532(ratio) headroom=-49 ...
+```
+
+**根因**（`dupcheck.py --json` 的 `matches` 直接指出）：
+
+```
+{"a": ".../net/P2pWire.kt:41", "b": ".../net/Stun.kt:30", "tokens": 88}
+```
+
+`P2pWire.kt` 与 `Stun.kt` 各写了一份大端 u32 读写。我第一版修法是去动 native 测试的 hex lambda
+（换成 `nycdesk::HexLower`），**headroom 只从 −49 走到 −54 —— 方向对但打偏了**：真正吃量的是 88 token 那一对。
+这也说明一件值得记的事：**dup 红的时候不要凭直觉找"我最新写的文件"，要看 `matches` 点名的窗口。**
+
+**修法**：
+
+| 文件 | 改动 |
+| --- | --- |
+| `apps/android/.../net/P2pWire.kt:34-50` | `putU32BE/getU32BE/putU64BE/getU64BE` 由 `private` 改 `internal`（成为唯一一份大端 u32 编解码） |
+| `apps/android/.../net/Stun.kt` | 删掉自己那份 `getU32BE`，改调 `P2pWire.getU32BE`；只保留 STUN 特有的 u16 与 4 字节对齐逻辑 |
+| `tests/native/p2p_wiring_test.cpp` | 本地 `hex` lambda 改为 `nycdesk::HexLower`（`common/hex.hpp` 那一份） |
+
+**绿证据（原文）**：
+
+```
+PASS dup [yellow] ratio=0.014902 threshold=0.03 files=834 tokens=18409/1235304
+     cap=18530(ratio) headroom=121 blocks=10
+```
+
+三数：`dup 18409 / cap 18530 / headroom +121`，`input_digest=2cf0be837d07`。
+**+121 仍在黄区（CREW 规定 <200 要说明）**：剩余 top 重复全在平台层既有代码
+（`socket_win.cpp` × `socket_linux.cpp` 三段 84–98 token），不在本任务书路径内，不是我该动的文件。
+下一批 Android 主体直接复用现成的 `P2pWire`/`Stun` 编码器与测试夹具，不新增一份编码逻辑。
+
+按规程重签：`--update-baseline`（`dup_baseline.json`）+ `rules_guard.py --update-lock --why "…"`（`rules.lock.json`）。
+**未改 cap 公式、未删任何断言。**
+
+### 修完后的全量验证（同一棵树 `39de92b8` 的父提交内容 + 本提交只动上面三个文件）
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| Android | `JAVA_HOME=jdk-17 ./gradlew :app:testDebugUnitTest --rerun-tasks` | **903 通过 / 0 失败 / 2 跳过**（基线 895，+8 = `InputCoalescerTest` 4 + `P2pWireVectorsTest` 4；本线程早前报的 899 是中间数，以本轮 903 为准） |
+| MinGW | `ctest --test-dir ../build/ci/common-mingw-debug -E local_input` | **83/83**（88–90 s） |
+| 门禁 | `runall.py` | **10/10 PASS**（dup 黄） |
+| 自检 | `runall.py --selftest` | **44/44** |
+| 协议 | `gen.py --check` | 12 文件 up to date（`schema_rev=24`，55 消息，34 错误码） |
+
+MSVC 见 §5 的更新（`/W4 /WX` 全量构建 46/46 目标，零告警；ctest 结果见提交后实测）。
