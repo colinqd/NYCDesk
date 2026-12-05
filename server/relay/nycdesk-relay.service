@@ -6,6 +6,11 @@
 #   install -m 0644 nycdesk-relay.service /etc/systemd/system/
 #   systemctl daemon-reload && systemctl enable --now nycdesk-relay
 #
+# 监听地址：127.0.0.1:9444 是**经入口分流**的形态（8443 的 muxd 把首字节 != 0x16 的连接
+# 转到这里，见 docs/ingress.md）。中继前导是明文，它不该有自己的公网端口——多开一个口
+# 就多一份暴露面，而 8443 上一个字节就能分开两种流量（TLS 记录恒以 0x16 开头）。
+# 独立端口形态（无 muxd 的调试部署）把这一行换成 -listen 0.0.0.0:3002，且只用在受控内网。
+#
 # 为什么用 LoadCredential 而不是 Environment= 塞明文：
 # 环境变量对同用户的其它进程可见（/proc/<pid>/environ），而票据密钥等于
 # "任意会话的入场券"。LoadCredential 把密钥文件以只读 0400 挂进私有命名空间。
@@ -23,7 +28,7 @@ Type=simple
 User=nycdesk
 Group=nycdesk
 ExecStart=/usr/local/bin/nycdesk-relay \
-    -listen 0.0.0.0:3002 \
+    -listen 127.0.0.1:9444 \
     -hook-addr 127.0.0.1:3003 \
     -secret-file /run/credentials/nycdesk-relay.service/relay.secret \
     -chunk-size 32768 \

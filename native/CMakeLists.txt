@@ -152,6 +152,10 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/log_event_test.cpp
   ${NYCDESK_TEST_DIR}/receive_sec_test.cpp
   ${NYCDESK_TEST_DIR}/relay_prelude_test.cpp
+  # 候选可达性（NYCD-145）：蜂窝网络下拿到被控端的私网候选时不该死等 6 秒。
+  # 判据必须是纯函数才测得了——真实现场的输入（本机 10.69.x / 候选 192.168.110.x）
+  # 在这里就是几行数据。
+  ${NYCDESK_TEST_DIR}/candidate_reach_test.cpp
   ${NYCDESK_TEST_DIR}/capture_plan_test.cpp
   # 静止检测 / 文字保护区 / 区域处理：都是产品判据（噪声不误判、脏区宏块对齐、
   # 强度为 0 时逐字节不变），用合成帧钉住。
@@ -277,6 +281,7 @@ foreach(suite
     log_event
     receive_sec
     relay_prelude
+    candidate_reach
     capture_plan
     frame_change
     text_mask
