@@ -28,6 +28,9 @@ class ScriptedIo(private val clock: FakeClock) : UdpIo {
 
     val sent = mutableListOf<Sent>()
     var sendFailure: IOException? = null
+
+    /** 每发出一条就回调一次：用例据此扮演对端（收到 probe 就回 probe/ack）。 */
+    var onSend: ((Sent) -> Unit)? = null
     private val pending = mutableListOf<Pending>()
 
     /** 让下一次 [receive] 在 [delayMs] 之后拿到 [payload]。 */
@@ -37,7 +40,9 @@ class ScriptedIo(private val clock: FakeClock) : UdpIo {
 
     override fun send(datagram: ByteArray, host: String, port: Int) {
         sendFailure?.let { throw it }
-        sent += Sent(host, port, datagram)
+        val record = Sent(host, port, datagram)
+        sent += record
+        onSend?.invoke(record)
     }
 
     override fun receive(timeoutMs: Int): UdpIo.Datagram? {

@@ -383,3 +383,57 @@ PASS dup [yellow] tokens=18541/1238684 cap=18580 headroom=+39  （input_digest=b
 2. 平台层既有的三处重复（`socket_win.cpp` × `socket_linux.cpp` 98/84/84 token）与两处 Android 用例
    文件头（`FileSenderTest` × `FileTransferControllerTest` 91 token）是当前最大的存量；
    **不是本线程负责的文件**，要不要动请 Captain 定。
+
+## 16. `PunchLoop`：打洞状态机（Android 侧），与 native 同口径
+
+`apps/android/app/src/main/java/com/nycdesk/app/net/PunchLoop.kt`（新）
+
+| 组成 | 与 native 的对应 |
+| --- | --- |
+| 16 字节探测包（`NYCP`\|ver\|kind\|token\|ticket） | `P2pWire.encodePunchDatagram`（同一份金标向量钉着） |
+| 目标集 = srflx + 对端自报本机端口 + 学到的 peer-reflexive（封顶 `maxTargets=4`） | `PuncherImpl` 构造器 |
+| 判死优先于发包：`localMapping == AddressPortDependent && peer.mapping == AddressPortDependent` | 同一分支，**一条包都不发、0ms 都不耗** |
+| 双向成立 = 收到过 probe **且** 收到过 ack，且 ack 来源必须在目标集里 | 同一判据 |
+| 150ms 一轮、3s 预算、失败原因带"几轮/几个目标/收到几条" | `PunchConfig` 与 `Fail(kTimeout)` 的数字 |
+| token 环形历史（16）+ EWMA(1/8) 记 RTT → `initialRtoMs = deriveInitialRtoMs(rtt)` | `kTokenHistory` 与 `NoteRttSample` |
+
+**测试逮出来的一个真 bug（不是断言问题）**：`run()` 一开始用 `step(0)` 推进 —— 收包等待为 0 时
+时间根本不前进，状态机永远越过不了 3s 的 deadline，8 条用例全卡在 `expected Punched but was Probing`。
+改成按 `recvPollSliceMs`（20ms，与 native `RunPunch` 同值）等待之后才正确。这条记在这里是因为
+**如果只在真机上跑，它会表现为"打洞永远不结束"**，而单测里表现为 8 条一起红 —— 后者便宜得多。
+
+## 17. `PunchLoop` 的判据与红证据（11 条，全部实测改坏就红）
+
+| # | 判据 | 改坏方式 → 红的原文 |
+| --- | --- | --- |
+| R1 | `symmetricToSymmetricIsJudgedDeadBeforeAnyPacket` | 删掉构造器里的对称×对称分支 → `AssertionError: expected:<Failed> but was:<Probing>` |
+| R2 | `ackAloneIsNotEnough` | `gotProbe && gotAck` 改成 `gotAck` → `expected:<Failed> but was:<Punched>`（只回 ack 的对端被当成打通） |
+| R3 | `peerReflexiveAddressIsLearnedAndAcked` | 去掉"学到陌生来源地址"那一支 → `expected:<Punched> but was:<Failed>` |
+| R4 | `foreignTicketIsDropped` | `decodePunchDatagram(..., expectedTicket = ticket)` 传 null → `必须记入 dropped：0` |
+| R5 | `ackFromUnknownAddressDoesNotCount` | 去掉 `if (from in targets)` → `expected:<Failed> but was:<Punched>` |
+| R6 | `learnedTargetsAreCapped` | 去掉 `targets.size < maxTargets` → `expected:<4> but was:<8>` |
+| — | `coneToConePunches` / `unsupportedPeerFailsFast` / `peerWithoutAddressFailsFast` / `timeoutCarriesDiagnostics` / `initialRtoFollowsMeasuredRtt` | 分别钉住"锥型↔锥型打通 + 真实 RTT"、"不支持"、"没地址"、"超时带数字"、"RTO 跟 RTT 走" |
+
+R5 第一版**没红**（改坏后仍绿）：因为那条用例里 ack 来自陌生地址、但 probe 也没到目标地址，
+`gotProbe` 本身就是 false，删掉收件人条件也判不出差别。重写成"probe 从目标地址来、ack 从陌生地址来"
+才真正隔离这条规则。**这正是"每条断言都要亲手试红"的价值：试不红的断言在守着一件不存在的事。**
+
+## 18. native `QueryStun` 的事务 ID 校验（Captain 裁决 1）
+
+- `native/common/include/nycdesk/transport/stun.hpp`：`StunBindingResult` 增加 `transaction_id[12]`
+- `native/common/src/transport/stun.cpp`：解析时把头部 8..20 原样带出
+- `native/common/src/transport/udp_punch.cpp`：`QueryStun` 里 `memcmp(transaction)` 不一致就 `continue`
+- `tests/native/udp_punch_test.cpp:udp_stun_late_reply_from_first_target_is_ignored`：
+  脚本 socket 让**第一个目标的迟到回包先落进第二个目标的窗口**，第二个目标的真实映射是 50001（与 50000 不同 → 端口相关型）
+
+**红→绿原文**：
+
+```
+# 删掉那句 memcmp
+FAIL udp_stun_late_reply_from_first_target_is_ignored
+  CHECK 失败: probe.mapping == NatMapping::AddressPortDependent
+# 加回去
+用例 4 个，失败 0 个
+```
+
+MinGW 全量 ctest **83/83**（含这条新用例）。

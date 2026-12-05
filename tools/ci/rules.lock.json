@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "75ff89966e7d3603",
-          "value": 18573,
-          "why": "NYCD-158b 抽 P2pTestSupport（假时钟/脚本化 UDP/STUN 回包编码）供三段共用，dup 18541→18409 headroom +38→+164"
+          "digest": "fe2f5a474331ccba",
+          "value": 18635,
+          "why": "NYCD-158b PunchLoop：打洞状态机 11 条判据 + native QueryStun 事务 ID 校验；dup 18409 headroom +226（已回绿区）"
         },
         "abs_headroom": {
-          "digest": "3f9807cb9ae9fb6c",
-          "value": 164,
-          "why": "NYCD-158b 抽 P2pTestSupport（假时钟/脚本化 UDP/STUN 回包编码）供三段共用，dup 18541→18409 headroom +38→+164"
+          "digest": "8f1f64db81c40ea1",
+          "value": 226,
+          "why": "NYCD-158b PunchLoop：打洞状态机 11 条判据 + native QueryStun 事务 ID 校验；dup 18409 headroom +226（已回绿区）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-158b 抽 P2pTestSupport（假时钟/脚本化 UDP/STUN 回包编码）供三段共用，dup 18541→18409 headroom +38→+164"
         },
         "files": {
-          "digest": "cef5838d118dccd9",
-          "value": 838,
-          "why": "NYCD-158b 抽 P2pTestSupport（假时钟/脚本化 UDP/STUN 回包编码）供三段共用，dup 18541→18409 headroom +38→+164"
+          "digest": "fd0f7e53c5b02b68",
+          "value": 840,
+          "why": "NYCD-158b PunchLoop：打洞状态机 11 条判据 + native QueryStun 事务 ID 校验；dup 18409 headroom +226（已回绿区）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "7d769c1ab932057e",
-          "value": "15dfe98c463c95e989cd78ebe102b800023f839692e11b7444d46dec0356ffe4",
-          "why": "NYCD-158b 抽 P2pTestSupport（假时钟/脚本化 UDP/STUN 回包编码）供三段共用，dup 18541→18409 headroom +38→+164"
+          "digest": "3684f81f3d5bf86c",
+          "value": "5aa88b765647d3e7f44d2a762d0ea97c2ed9b0caf6f18ca53b6f5f2695740f69",
+          "why": "NYCD-158b PunchLoop：打洞状态机 11 条判据 + native QueryStun 事务 ID 校验；dup 18409 headroom +226（已回绿区）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "9e549411893caf2d",
-          "value": 1238221,
-          "why": "NYCD-158b 抽 P2pTestSupport（假时钟/脚本化 UDP/STUN 回包编码）供三段共用，dup 18541→18409 headroom +38→+164"
+          "digest": "b8a9d88211c98cb1",
+          "value": 1242349,
+          "why": "NYCD-158b PunchLoop：打洞状态机 11 条判据 + native QueryStun 事务 ID 校验；dup 18409 headroom +226（已回绿区）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

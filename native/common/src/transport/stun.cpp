@@ -88,6 +88,8 @@ bool ParseBindingResponse(ByteSpan datagram, StunBindingResult* out) {
     return false;
   }
 
+  // 事务 ID 原样带出来，供调用方匹配（见 StunBindingResult::transaction_id 的注释）。
+  std::memcpy(out->transaction_id, datagram.data + 8, kStunTransactionIdBytes);
   bool found_mapped = false;
   std::size_t offset = kStunHeaderBytes;
   const std::size_t end = kStunHeaderBytes + body_length;
