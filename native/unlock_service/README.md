@@ -1,68 +1,96 @@
-# native/unlock_service —— SYSTEM 助手服务（远程解锁阶段 1）
+# native/unlock_service —— SYSTEM 助手服务（远程解锁）
 
 一个 Windows 服务（`NYCDeskInput`，`SERVICE_WIN32_OWN_PROCESS`）+ 一条本机命名管道 +
-三个命令（`ping` / `inject_key` / `inject_mouse`）。它是「远端在锁屏/登录界面上输入」这条
-能力的执行端：登录界面在 Winlogon 安全桌面上，只有 SYSTEM 权限的进程才能 `OpenInputDesktop`
-+ `SetThreadDesktop` 之后把输入送上去。
+四个请求（`ping` / `inject_key` / `inject_mouse` / `unlock`）。它是「远端在锁屏/登录界面上
+输入口令」这条能力的执行端：登录界面在 Winlogon 安全桌面上，只有 SYSTEM 权限、且位于
+**目标用户会话**的进程才能 `OpenInputDesktop` + `SetThreadDesktop` 之后把输入送上去。
 
-当前交付到**阶段 1**：管道、认证、注入链路与安装/卸载全部就位，并用会话内实例验到
-「目标窗口确实收到按键与点击」。安全桌面（锁屏）与跨会话投递是阶段 2，见文末。
+交付形态（2026-12-05）：管道 + 双向认证 + **跨会话投放**（会话内助手）+ 安全桌面注入 +
+安装/卸载/状态查询闭环。真机验收（锁屏后用手机解锁）需要用户手动做一次，见文末「验收」。
 
 ## 组成
 
 | 文件 | 作用 |
 |---|---|
-| `src/protocol.cpp` | 定长头（20B）+ 载荷 + HMAC-SHA256 尾的消息编解码；严格拒绝截断/尾随/超长/错版本 |
-| `src/control.cpp` | 控制命令解析 + `sc.exe` 安装计划（install/uninstall/start/stop/query） |
-| `src/client.cpp` | 宿主侧 `UnlockClient`（结论分类）与服务端 `RequestHandler`（重放守卫、修饰键状态） |
+| `src/protocol.cpp` | 定长头（20B）+ 载荷 + HMAC-SHA256 尾；**v2 握手**（服务端证明 + 会话密钥派生） |
+| `src/control.cpp` | 控制命令解析 + `sc.exe` 安装计划 + 安装布局/复制计划 + 助手投放参数 |
+| `src/client.cpp` | 宿主侧 `UnlockClient`（握手 + 结论分类）与服务端 `RequestHandler`（握手状态机、重放守卫） |
 | `src/keyfile.cpp` | 会话密钥文件（原子写 + 收窄 DACL；**密钥永不上管道**） |
 | `src/pipe_win.cpp` | 命名管道实例（ACL）+ 客户端令牌校验 + 带截止时间的读写 |
-| `src/inject_win.cpp` | `OpenInputDesktop` + `SetThreadDesktop` + `SendInput` |
+| `src/inject_win.cpp` | 同会话的 `OpenInputDesktop` + `SetThreadDesktop` + `SendInput`；把 `unlock` 交给助手 |
+| `src/helper_win.cpp` | **会话内助手**：`CreateProcessAsUser` 投放进目标会话，锁屏校验后逐字符输入口令 |
+| `src/install_win.cpp` | 安装落地：复制进 `%ProgramFiles%\NYCDesk\unlock` + 收窄目录 DACL；卸载时删除 |
 | `src/service_win.cpp` | SCM 状态机、管道循环、每条连接的身份校验与请求分发 |
-| `src/service_main.cpp` / `src/ctl_main.cpp` | 两个 exe 的入口（服务/控制 与 宿主侧客户端） |
+| `src/service_main.cpp` / `src/ctl_main.cpp` | 两个 exe 的入口（服务/安装 与 宿主侧客户端/诊断） |
 | `scripts/*.cmd` | 管理员用的安装/卸载入口（只转调 exe，参数只有一份） |
 
-## 用法
+## 部署（一次，管理员）
 
-```
-# 安装（管理员；服务名 NYCDeskInput，自启 + 三次退避重启）
-scripts\install-service.cmd
+需要管理员的原因只有两条：① `sc create` 登记 SYSTEM 自启服务；② 往 `%ProgramFiles%` 写文件，
+并把那个目录的 DACL 收窄成「SYSTEM / Administrators 可写，其他用户只读+执行」。
+第②条不是洁癖：`binPath` 指向一个用户可写的目录，等于让任何能写那个目录的人在下次开机时
+以 SYSTEM 执行任意代码。
 
-# 前台调试（不需要管理员；在**当前会话**里注入，阶段 1 的验证方式）
-nycdesk_unlock_service.exe serve --console
-
-# 宿主侧：先为本会话生成密钥，再打命令
-nycdesk_unlock_ctl.exe keygen
-nycdesk_unlock_ctl.exe ping
-nycdesk_unlock_ctl.exe key 30 down
-nycdesk_unlock_ctl.exe key 30 up
-nycdesk_unlock_ctl.exe mouse move 5000 5000
-nycdesk_unlock_ctl.exe mouse button left down 5000 5000
-nycdesk_unlock_ctl.exe mouse button left up 5000 5000
+```bat
+:: 管理员命令提示符；装好并启动，然后给**当前登录的管理员账户**授予启停权限（之后设置页不再弹 UAC）
+cd /d <仓库>\build\ci\common-mingw-debug\unlock_service
+nycdesk_unlock_service.exe install
 ```
 
-退出码：`0` 成功 / `2` 用法错误 / `3` 服务不可达 / `4` 认证失败 / `5` 请求被拒 / `6` 响应非法。
-认证失败与「服务不可达」必须是两个码：前者重试一万次也不会变对。
+或用脚本（它只转调上面那条命令）：`scripts\install-service.cmd`。
 
-## 三条安全边界（都写进了代码与用例）
+```
+卸载：nycdesk_unlock_service.exe uninstall      # 注销服务 + 删除 %ProgramFiles%\NYCDesk\unlock
+状态：nycdesk_unlock_ctl.exe status [--json]    # SCM 实查，不需要密钥、不需要管理员
+启停：nycdesk_unlock_ctl.exe service on|off     # 设置页「接受远程解锁请求」走的就是这条
+```
 
-1. **密钥不经过管道**：宿主每会话用 CSPRNG 生成 32 字节，经 `crypto::WriteFileAtomically`
-   落盘（DACL = 所有者 + SYSTEM），服务每次连接时读。管道上只有 HMAC 结果。
-2. **先认人再谈消息**：管道 ACL 只放行 SYSTEM / Administrators / 目标会话用户；
-   连接建立后再按令牌确认会话号、SID 与完整性级别（≥ Medium）。
-3. **单调序号**：每条请求自增，服务端按连接维护最大值；重放的合法帧一律拒。
+`install` 可重复执行：已装过时走 upgrade 计划（改 `binPath` + 确保自启），落点仍然是安装目录。
 
-## 已知边界（阶段 2 的工作）
+## 协议（本机 IPC，与三端 wire 协议无关）
 
-- **跨会话**：服务跑在会话 0，用户桌面在会话 1。阶段 1 只服务「与自身同一会话」的连接；
-  跨会话注入会**明确返回 `UnsupportedDesktop`**，不会假装成功（`service_win.cpp` 的
-  `SessionGuardSink`）。阶段 2 需要会话内助手（`WTSQueryUserToken` + `CreateProcessAsUser`）。
-- **安全桌面**：`OpenInputDesktop` 已经返回访问掩码 `0x000F01FF` 的句柄并 `SetThreadDesktop`
-  ——锁屏时它会拿到 Winlogon 桌面，这就是阶段 2 的入口动作；`BitBlt` 抓该桌面同属阶段 2。
-- **文本**：本阶段只有 `inject_key`/`inject_mouse`。锁屏密码要逐字符进 `WM_CHAR`，
-  需要一条 `inject_text`（`KEYEVENTF_UNICODE`，实现已在 `win_media/input_win.cpp`），列入阶段 2。
-- **多屏坐标**：`inject_mouse` 按整块虚拟桌面归一（单屏正确）。多屏要接 `DisplayMap`
-  的两步换算，与 `session.input` 的 `display_id` 一起做。
-- **前置设计文档冲突**：`docs/service-ipc-preprint.md`（E9 预研稿，未冻结）写的是
-  「服务不代为注入」。远程解锁的登录界面没有用户态代理可代劳，本交付按任务书改为
-  服务在活动桌面上注入；该文档需要随评审更新，本次未改文档。
+| 帧 | 谁发 | 载荷 |
+|---|---|---|
+| `Hello`(5) | 客户端 | 32 字节 nonce |
+| `HelloAck`(0x85) | 服务端 | 32 字节 nonce + 32 字节证明 `HMAC(key, "NYCDesk-unlock-hello-v2"‖c‖s)` |
+| `Ping`/`InjectKey`/`InjectMouse`/`Unlock` | 客户端 | 见 `protocol.hpp` |
+| `Pong`/`KeyAck`/`MouseAck`/`UnlockAck` | 服务端 | 状态 + ≤96 字节诊断 |
+
+握手之后所有帧用派生密钥 `HMAC(key, "NYCDesk-unlock-session-v2"‖c‖s)` 封 MAC。
+v1（只加 HMAC、载荷明文）已被删除，**没有降级开关**：管道名对同机任何进程都不是秘密，
+谁先占住管道名谁就会拿到口令。
+
+## 四条安全边界（都写进了代码与用例）
+
+1. **密钥不经过管道**：宿主每会话用 CSPRNG 生成 32 字节落盘（DACL = 所有者 + SYSTEM），服务每次连接时读。
+2. **先认人再谈消息**：管道 ACL 只放行 SYSTEM / Administrators / 目标会话用户；连接后按令牌确认会话号、
+   SID 与完整性级别（≥ Medium）；**先完成握手**，未握手的请求一条都不执行（不回包，直接断开）。
+3. **单调序号**：每条请求自增，服务端按连接维护最大值；重放一律拒。
+4. **口令只走匿名管道**：助手进程的口令不在命令行（进程列表全机可见），不进日志，不回显进 ack；
+   口令缓冲与 `INPUT` 数组用完即清零。
+
+## 解锁的执行路径
+
+```
+宿主(会话 1) --UnlockClient--> 管道 --> 服务(会话 0) --> CreateProcessAsUser(SYSTEM 令牌, 会话 1,
+    lpDesktop=winsta0\default) --> 助手 --> WTSSessionInfoEx 确认锁定 --> OpenInputDesktop
+    --> 桌面名必须是 Winlogon --> Enter(唤出口令框) --> 逐字符 UNICODE 输入 --> Enter
+    --> 轮询 WTSSessionInfoEx 直到「不再锁定」
+```
+
+失败一律**不重试**：`WrongPassword`（口令被拒或输入没到口令框——安全桌面上这两者无法区分）、
+`NotLocked`（此刻不是锁屏态，拒绝注入）、`Unavailable`（没有交互会话/助手起不来/权限不足）。
+
+## 已知边界
+
+- **多屏坐标**：`inject_mouse` 按整块虚拟桌面归一（单屏正确）；多屏要接 `DisplayMap` 的两步换算。
+- **文本注入**：只有 `inject_key`/`inject_mouse`，没有通用 `inject_text`。
+- **跨会话的键鼠**：`inject_key`/`inject_mouse` 仍只服务同会话连接，跨会话回 `UnsupportedDesktop`
+  ——解锁本身不需要它们（解锁由助手在安全桌面上完成），解锁之后的正常控制走会话内的宿主直连路径。
+- **前置设计文档冲突**：`docs/service-ipc-preprint.md`（E9 预研稿，未冻结）写的是「服务不代为注入」，
+  与本交付不一致，需要随评审更新。
+
+## 验收（需要人做的那一步）
+
+自动化测试**不得**向用户真实桌面/安全桌面注入输入（CREW 铁律）。所以「锁屏后用手机解锁」
+这条只能由用户手动验收，步骤见交付报告 `reports/NYCD-153.md` 的 DEFERRED 一节。

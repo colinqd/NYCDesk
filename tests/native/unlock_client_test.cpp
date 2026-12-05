@@ -3,6 +3,7 @@
 // 这一层就是宿主将来要接的那个类；管道换成内存假传输之后，「服务没装」「密钥不一致」
 // 「服务明确拒绝」三种情形的**结论分类**都能在没有管理员权限的机器上验到。
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -91,6 +92,30 @@ class LoopbackTransport : public PipeTransport {
   RequestHandler* handler_;
 };
 
+// 握手交给真处理器（否则连不上就没法验后面的分类），之后的每条响应由子类决定。
+// 为什么要这层：v2 起每条连接的第一帧是握手，任何「伪造响应」的用例都得先过握手这一关。
+class PostHandshakeTransport : public PipeTransport {
+ public:
+  explicit PostHandshakeTransport(RequestHandler* handler) : handler_(handler) {}
+  Status Connect(std::uint32_t) override { return Status::Ok; }
+  Status Exchange(ByteSpan request, std::vector<std::uint8_t>* response, std::uint32_t) override {
+    if (!handshaken_) {
+      const Status status = handler_->Handle(request, response);
+      handshaken_ = status == Status::Ok;
+      return status;
+    }
+    return Answer(request, response);
+  }
+  void Close() override {}
+
+ protected:
+  virtual Status Answer(ByteSpan request, std::vector<std::uint8_t>* response) = 0;
+  RequestHandler* handler_;
+
+ private:
+  bool handshaken_{false};
+};
+
 // 固定回一帧（用于伪造「对端签名不对」「回错类型」这类处理器造不出来的响应）。
 class StaticResponseTransport : public PipeTransport {
  public:
@@ -101,6 +126,26 @@ class StaticResponseTransport : public PipeTransport {
   }
   void Close() override {}
   std::vector<std::uint8_t> frame;
+};
+
+// 冒充服务的对端：它先占了同名管道，但没有会话密钥。它做的事只有一件——把收到的字节
+// 全记下来（**这正是 v1 泄露口令的方式**：载荷是明文，HMAC 只保完整性）。
+class ImpostorTransport : public PipeTransport {
+ public:
+  Status Connect(std::uint32_t) override { return Status::Ok; }
+  Status Exchange(ByteSpan request, std::vector<std::uint8_t>* response, std::uint32_t) override {
+    sent.insert(sent.end(), request.data, request.data + request.size);
+    // 没有密钥，造不出能通过校验的帧：回空帧即可（真实冒充者会回任意字节）。
+    response->clear();
+    return Status::Ok;
+  }
+  void Close() override {}
+
+  bool ContainsAscii(const std::string& needle) const {
+    return std::search(sent.begin(), sent.end(), needle.begin(), needle.end()) != sent.end();
+  }
+
+  std::vector<std::uint8_t> sent;
 };
 
 KeyEvent Down(std::uint16_t scan, std::uint16_t mods) {
@@ -123,11 +168,12 @@ TEST(unlock_client_ping_roundtrip) {
   const ClientResult result = client.Ping();
   CHECK(result.outcome == ClientOutcome::Ok);
   CHECK_EQ(static_cast<int>(result.ack), static_cast<int>(AckStatus::Ok));
-  CHECK_EQ(transport.exchange_calls, 1);
+  // 一次握手 + 一次 ping：v2 不握手就不会有请求被接受。
+  CHECK_EQ(transport.exchange_calls, 2);
   CHECK_EQ(sink.key_calls, 0);
   CHECK_EQ(sink.desktop_calls, 0);
-  // 序号从 1 起：0 在协议里是非法值。
-  CHECK_EQ(client.next_seq(), static_cast<std::uint64_t>(2));
+  // 序号从 1 起（0 在协议里是非法值），且握手本身占一帧：握手 = 1，ping = 2。
+  CHECK_EQ(client.next_seq(), static_cast<std::uint64_t>(3));
 }
 
 TEST(unlock_client_injections_reach_sink) {
@@ -215,51 +261,75 @@ TEST(unlock_client_response_signed_with_other_key_is_auth_failure) {
   CHECK(!result.degradable_to_local());
 }
 
-TEST(unlock_client_mismatched_response_is_bad_response) {
-  const HmacKey key = KeyWithSeed(0x19);
-  Response response;
-  // 期望 Pong，却回 KeyAck：说明对端处理错乱或有人在转发，不能当成功。
-  response.kind = Kind::KeyAck;
-  response.seq = 1;
-  StaticResponseTransport transport;
-  CHECK(EncodeResponse(key, response, &transport.frame) == Status::Ok);
-  UnlockClient client(&transport, key);
-  CHECK(client.Ping().outcome == ClientOutcome::BadResponse);
+// 握手过关之后，请求的响应可以被人为伪造（没有会话密钥的人造不出能验过的帧，
+// 所以这里伪造的是「帧本身是垃圾」这一档）。
+class CannedAnswerTransport : public PostHandshakeTransport {
+ public:
+  using PostHandshakeTransport::PostHandshakeTransport;
+  std::vector<std::uint8_t> frame;
 
-  // 序号对不上同样不算成功。
-  Response wrong_seq;
-  wrong_seq.kind = Kind::Pong;
-  wrong_seq.seq = 99;
-  CHECK(EncodeResponse(key, wrong_seq, &transport.frame) == Status::Ok);
-  UnlockClient second(&transport, key);
+ protected:
+  Status Answer(ByteSpan, std::vector<std::uint8_t>* response) override {
+    *response = frame;
+    return Status::Ok;
+  }
+};
+
+TEST(unlock_client_garbage_response_is_not_success) {
+  const HmacKey key = KeyWithSeed(0x19);
+  FakeSink sink;
+  RequestHandler handler(&sink, key);
+  CannedAnswerTransport transport(&handler);
+  // 一帧既不是 Pong 也验不过 MAC 的字节：**绝不许**被当成成功。
+  transport.frame = {0x4E, 0x59, 0x55, 0x49, 0x02, 0x81, 0x00, 0x00};
+  UnlockClient client(&transport, key);
+  const ClientResult result = client.Ping();
+  CHECK(result.outcome == ClientOutcome::BadResponse);
+  CHECK(result.outcome != ClientOutcome::Ok);
+
+  // 握手正常、请求却一声不响：同样是 BadResponse（空帧不是任何结论）。
+  // 用**新的**处理器接这条连接：RequestHandler 是一条连接的会话状态，复用它会先被 MAC 拒掉。
+  FakeSink other_sink;
+  RequestHandler other_handler(&other_sink, key);
+  CannedAnswerTransport silent(&other_handler);
+  UnlockClient second(&silent, key);
   CHECK(second.Ping().outcome == ClientOutcome::BadResponse);
 }
+
+// 把第二条请求原样换成第一条请求的字节：MAC 合法（同一把会话密钥），只有序号能拦。
+class ReplayTransport : public PostHandshakeTransport {
+ public:
+  using PostHandshakeTransport::PostHandshakeTransport;
+
+ protected:
+  Status Answer(ByteSpan request, std::vector<std::uint8_t>* response) override {
+    if (captured.empty()) {
+      captured.assign(request.data, request.data + request.size);
+      return handler_->Handle(request, response);
+    }
+    return handler_->Handle(MakeSpan(captured.data(), captured.size()), response);
+  }
+
+ private:
+  std::vector<std::uint8_t> captured;
+};
 
 TEST(unlock_client_replay_is_rejected) {
   const HmacKey key = KeyWithSeed(0x1A);
   FakeSink sink;
   RequestHandler handler(&sink, key);
+  ReplayTransport transport(&handler);
+  UnlockClient client(&transport, key);
 
-  Request request;
-  request.kind = Kind::InjectKey;
-  request.seq = 5;
-  request.key = Down(0x1E, 0);
-  std::vector<std::uint8_t> frame;
-  CHECK(EncodeRequest(key, request, &frame) == Status::Ok);
-
-  std::vector<std::uint8_t> first;
-  CHECK(handler.Handle(MakeSpan(frame.data(), frame.size()), &first) == Status::Ok);
-  Response first_response;
-  CHECK(DecodeResponse(key, MakeSpan(first.data(), first.size()), &first_response).ok());
-  CHECK(first_response.status == AckStatus::Ok);
+  CHECK(client.InjectKey(Down(0x1E, 0), 0).outcome == ClientOutcome::Ok);
   CHECK_EQ(sink.key_calls, 1);
 
-  // 同一帧再放一次：MAC 是合法的，只有序号能拦。
-  std::vector<std::uint8_t> second;
-  CHECK(handler.Handle(MakeSpan(frame.data(), frame.size()), &second) == Status::Ok);
-  Response second_response;
-  CHECK(DecodeResponse(key, MakeSpan(second.data(), second.size()), &second_response).ok());
-  CHECK(second_response.status == AckStatus::Replay);
+  // 第二次请求被换回第一条的字节：服务端回 Replay，而那条响应的 seq 是**第一条**的，
+  // 客户端因此不能把任何结论记到当前请求上（BadResponse）。两条都必须是非成功。
+  const ClientResult replayed = client.InjectKey(Down(0x1E, 0), 0);
+  CHECK(replayed.outcome == ClientOutcome::BadResponse);
+  CHECK(replayed.outcome != ClientOutcome::Ok);
+  // 第二条键**没有**落到注入后端。
   CHECK_EQ(sink.key_calls, 1);
 }
 
@@ -406,4 +476,69 @@ TEST(unlock_client_refuses_empty_or_oversized_password_locally) {
   CHECK(huge.outcome == ClientOutcome::BadResponse);
   CHECK_EQ(transport.exchange_calls, 0);
   CHECK_EQ(sink.unlock_calls, 0);
+}
+
+// —— 口令不许发给没有证明过身份的对端（v2 握手的唯一目的）——
+TEST(unlock_client_password_never_reaches_an_unauthenticated_peer) {
+  const HmacKey key = KeyWithSeed(0x2A);
+  FakeSink sink;
+  ImpostorTransport transport;
+  UnlockClient client(&transport, key);
+
+  const std::string password = "hunter2-明文口令";
+  const ClientResult result = client.Unlock(password);
+
+  // 结论必须是「身份没确认」：这一类失败不许被洗成超时/网络错误并被重试。
+  CHECK(result.outcome == ClientOutcome::AuthenticationFailed);
+  CHECK(!result.retryable());
+  CHECK(!result.degradable_to_local());
+  // 真正要守的那条：冒充者的字节流里**没有**口令。v1 在这里是红的（载荷明文）。
+  CHECK(!transport.ContainsAscii(password));
+  CHECK(!transport.ContainsAscii("hunter2"));
+}
+
+// 握手成功之前，服务端一个请求都不许执行。
+TEST(unlock_service_handler_executes_nothing_before_handshake) {
+  const HmacKey key = KeyWithSeed(0x2B);
+  FakeSink sink;
+  RequestHandler handler(&sink, key);
+
+  Request ping;
+  ping.kind = Kind::Ping;
+  ping.seq = 1;
+  std::vector<std::uint8_t> frame;
+  CHECK(EncodeRequest(key, ping, &frame) == Status::Ok);
+
+  std::vector<std::uint8_t> response;
+  // 没握手就发来的请求：**不回包**（未认证的对端不该拿到任何可观测信号），连接断开。
+  CHECK(handler.Handle(MakeSpan(frame.data(), frame.size()), &response) == Status::IoError);
+  CHECK(response.empty());
+  CHECK(!handler.handshaken());
+
+  Request unlock;
+  unlock.kind = Kind::Unlock;
+  unlock.seq = 2;
+  unlock.password = "pw";
+  std::vector<std::uint8_t> unlock_frame;
+  CHECK(EncodeRequest(key, unlock, &unlock_frame) == Status::Ok);
+  std::vector<std::uint8_t> unlock_response;
+  CHECK(handler.Handle(MakeSpan(unlock_frame.data(), unlock_frame.size()),
+                       &unlock_response) == Status::IoError);
+  CHECK_EQ(sink.unlock_calls, 0);
+  CHECK_EQ(handler.unlock_attempts(), static_cast<std::uint64_t>(0));
+}
+
+// 握手只做一次：后续请求复用同一条会话密钥，不是每条请求都握手。
+TEST(unlock_client_handshakes_once_per_connection) {
+  const HmacKey key = KeyWithSeed(0x2C);
+  FakeSink sink;
+  RequestHandler handler(&sink, key);
+  LoopbackTransport transport(&handler);
+  UnlockClient client(&transport, key);
+
+  CHECK(client.Ping().outcome == ClientOutcome::Ok);
+  CHECK(client.InjectKey(Down(0x1E, 0), 0).outcome == ClientOutcome::Ok);
+  CHECK(handler.handshaken());
+  // 一次握手 + 两次请求。
+  CHECK_EQ(transport.exchange_calls, 3);
 }

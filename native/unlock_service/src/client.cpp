@@ -2,7 +2,10 @@
 
 #include "nycdesk/unlock/client.hpp"
 
+#include <array>
 #include <utility>
+
+#include "nycdesk/crypto/random.hpp"
 
 namespace nycdesk {
 namespace unlock {
@@ -82,19 +85,69 @@ bool WriteResponse(std::vector<std::uint8_t>* response, const HmacKey& key, Kind
 UnlockClient::UnlockClient(PipeTransport* transport, const HmacKey& key)
     : transport_(transport), key_(key) {}
 
-ClientResult UnlockClient::Send(const Request& request, Kind expected_response,
+ClientResult UnlockClient::Handshake(std::uint32_t timeout_ms) {
+  ClientResult result;
+  Request hello;
+  hello.kind = Kind::Hello;
+  hello.seq = ++seq_;
+  if (crypto::RandomBytes(hello.client_nonce.data(), hello.client_nonce.size()) != Status::Ok) {
+    result.outcome = ClientOutcome::BadResponse;
+    result.status = Status::Internal;
+    result.detail = "拿不到握手随机数";
+    return result;
+  }
+  std::vector<std::uint8_t> frame;
+  if (EncodeRequest(key_, hello, &frame) != Status::Ok) {
+    result.outcome = ClientOutcome::BadResponse;
+    result.status = Status::Internal;
+    result.detail = "握手帧编码失败";
+    return result;
+  }
+  std::vector<std::uint8_t> reply;
+  const Status exchanged =
+      transport_->Exchange(MakeSpan(frame.data(), frame.size()), &reply, timeout_ms);
+  if (exchanged != Status::Ok) {
+    result.status = exchanged;
+    result.outcome = ClientOutcome::TransportError;
+    result.detail = "握手未完成";
+    return result;
+  }
+  Response response;
+  const Decoded decoded = DecodeResponse(key_, MakeSpan(reply.data(), reply.size()), &response);
+  if (!decoded.ok() || response.kind != Kind::HelloAck || response.seq != hello.seq) {
+    // 对端连「自己是谁」都证明不了（或者根本不是一个解锁服务）：在发任何请求之前止步。
+    // 这一条必须是最内层的短路——口令一旦发出去就收不回来。
+    result.outcome = ClientOutcome::AuthenticationFailed;
+    result.status = Status::IoError;
+    result.detail = "服务端未能证明持有会话密钥";
+    return result;
+  }
+  if (!VerifyHelloAck(key_, MakeSpan(hello.client_nonce.data(), hello.client_nonce.size()),
+                      MakeSpan(response.server_nonce.data(), response.server_nonce.size()),
+                      MakeSpan(response.proof.data(), response.proof.size()), &session_key_)) {
+    result.outcome = ClientOutcome::AuthenticationFailed;
+    result.status = Status::IoError;
+    result.detail = "服务端握手证明不对（会话密钥不一致）";
+    return result;
+  }
+  handshaken_ = true;
+  result.outcome = ClientOutcome::Ok;
+  result.status = Status::Ok;
+  return result;
+}
+
+ClientResult UnlockClient::Send(Request* request, Kind expected_response,
                                 std::uint32_t timeout_ms) {
+  if (request == nullptr) {
+    ClientResult invalid;
+    invalid.outcome = ClientOutcome::BadResponse;
+    invalid.detail = "没有请求";
+    return invalid;
+  }
   ClientResult result;
   if (transport_ == nullptr) {
     result.outcome = ClientOutcome::BadResponse;
     result.detail = "没有传输层";
-    return result;
-  }
-  std::vector<std::uint8_t> frame;
-  if (EncodeRequest(key_, request, &frame) != Status::Ok) {
-    result.outcome = ClientOutcome::BadResponse;
-    result.status = Status::InvalidArgument;
-    result.detail = "请求字段非法，未发送";
     return result;
   }
   const Status connected = transport_->Connect(timeout_ms);
@@ -109,6 +162,25 @@ ClientResult UnlockClient::Send(const Request& request, Kind expected_response,
     transport_->Close();
     return result;
   }
+  if (!handshaken_) {
+    const ClientResult hello = Handshake(timeout_ms);
+    if (hello.outcome != ClientOutcome::Ok) {
+      transport_->Close();
+      return hello;
+    }
+  }
+  // 序号在握手之后才分配：握手本身也是这条连接上的一帧，线上顺序必须单调递增，
+  // 否则请求会被服务端的重放守卫当成「回退」拒掉（v2 的第一版就是这么红的）。
+  request->seq = ++seq_;
+  // 真正的请求必须用**握手派生出来的会话密钥**封帧：冒充者拿不到这把密钥，也就既验不了
+  // 我们的请求，也没法让它的响应通过我们的校验。
+  std::vector<std::uint8_t> frame;
+  if (EncodeRequest(session_key_, *request, &frame) != Status::Ok) {
+    result.outcome = ClientOutcome::BadResponse;
+    result.status = Status::InvalidArgument;
+    result.detail = "请求字段非法，未发送";
+    return result;
+  }
   std::vector<std::uint8_t> reply;
   const Status exchanged = transport_->Exchange(MakeSpan(frame.data(), frame.size()), &reply, timeout_ms);
   if (exchanged != Status::Ok) {
@@ -119,7 +191,7 @@ ClientResult UnlockClient::Send(const Request& request, Kind expected_response,
     return result;
   }
   Response response;
-  const Decoded decoded = DecodeResponse(key_, MakeSpan(reply.data(), reply.size()), &response);
+  const Decoded decoded = DecodeResponse(session_key_, MakeSpan(reply.data(), reply.size()), &response);
   if (!decoded.ok()) {
     // 消息坏了或 MAC 不对：对端拿不出我们能验的响应，就等于身份没被确认。
     result.outcome = decoded.reject == Reject::BadMac ? ClientOutcome::AuthenticationFailed
@@ -129,7 +201,7 @@ ClientResult UnlockClient::Send(const Request& request, Kind expected_response,
     transport_->Close();
     return result;
   }
-  if (response.kind != expected_response || response.seq != request.seq) {
+  if (response.kind != expected_response || response.seq != request->seq) {
     result.outcome = ClientOutcome::BadResponse;
     result.detail = "响应与请求不对应";
     transport_->Close();
@@ -159,8 +231,7 @@ ClientResult UnlockClient::Send(const Request& request, Kind expected_response,
 ClientResult UnlockClient::Ping(std::uint32_t timeout_ms) {
   Request request;
   request.kind = Kind::Ping;
-  request.seq = ++seq_;
-  return Send(request, Kind::Pong, timeout_ms);
+  return Send(&request, Kind::Pong, timeout_ms);
 }
 
 ClientResult UnlockClient::InjectKey(const KeyEvent& event, std::uint32_t timeout_ms) {
@@ -173,17 +244,15 @@ ClientResult UnlockClient::InjectKey(const KeyEvent& event, std::uint32_t timeou
   }
   Request request;
   request.kind = Kind::InjectKey;
-  request.seq = ++seq_;
   request.key = event;
-  return Send(request, Kind::KeyAck, timeout_ms);
+  return Send(&request, Kind::KeyAck, timeout_ms);
 }
 
 ClientResult UnlockClient::InjectMouse(const MouseEvent& event, std::uint32_t timeout_ms) {
   Request request;
   request.kind = Kind::InjectMouse;
-  request.seq = ++seq_;
   request.mouse = event;
-  return Send(request, Kind::MouseAck, timeout_ms);
+  return Send(&request, Kind::MouseAck, timeout_ms);
 }
 
 ClientResult UnlockClient::Unlock(const std::string& password, std::uint32_t timeout_ms) {
@@ -196,18 +265,56 @@ ClientResult UnlockClient::Unlock(const std::string& password, std::uint32_t tim
   }
   Request request;
   request.kind = Kind::Unlock;
-  request.seq = ++seq_;
   request.password = password;
-  const ClientResult result = Send(request, Kind::UnlockAck, timeout_ms);
+  const ClientResult result = Send(&request, Kind::UnlockAck, timeout_ms);
   ZeroizeString(&request.password);
   return result;
 }
 
-RequestHandler::RequestHandler(Sink* sink, const HmacKey& key) : sink_(sink), key_(key) {}
+RequestHandler::RequestHandler(Sink* sink, const HmacKey& key)
+    : sink_(sink), key_(key), session_key_(key) {}
+
+Status RequestHandler::HandleHello(ByteSpan frame, std::vector<std::uint8_t>* response) {
+  Request hello;
+  const Decoded decoded = DecodeRequest(key_, frame, &hello);
+  if (!decoded.ok()) {
+    if (decoded.reject == Reject::BadMac) {
+      mac_failed_ = true;
+    }
+    ++rejected_;
+    return Status::IoError;
+  }
+  // 握手之前只接受 Hello。不认识的其他帧**不回包**：此刻对端还没被认成「宿主」，
+  // 回一帧就是给未认证的对端一个可观测的信号（管道名对同机其他进程并非秘密）。
+  if (hello.kind != Kind::Hello || !replay_.Accept(hello.seq)) {
+    ++rejected_;
+    return Status::IoError;
+  }
+  std::array<std::uint8_t, kNonceBytes> server_nonce{};
+  if (crypto::RandomBytes(server_nonce.data(), server_nonce.size()) != Status::Ok) {
+    ++rejected_;
+    return Status::Internal;
+  }
+  Response ack;
+  ack.seq = hello.seq;
+  if (BuildHelloAck(key_, MakeSpan(hello.client_nonce.data(), hello.client_nonce.size()),
+                    server_nonce, &ack, &session_key_) != Status::Ok) {
+    ++rejected_;
+    return Status::Internal;
+  }
+  handshaken_ = true;
+  if (EncodeResponse(key_, ack, response) != Status::Ok) {
+    return Status::Internal;
+  }
+  return Status::Ok;
+}
 
 Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* response) {
+  if (!handshaken_) {
+    return HandleHello(frame, response);
+  }
   Request request;
-  const Decoded decoded = DecodeRequest(key_, frame, &request);
+  const Decoded decoded = DecodeRequest(session_key_, frame, &request);
   if (!decoded.ok()) {
     // 解码失败一律断开且不回包：MAC 不对说明双方密钥不同（回包对方也验不过），
     // 其余解码失败说明帧边界已不可信（继续读只会把垃圾当消息）。
@@ -219,7 +326,7 @@ Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* respons
   }
   if (!replay_.Accept(request.seq)) {
     ++rejected_;
-    if (!WriteResponse(response, key_, ResponseKindFor(request.kind), request.seq, AckStatus::Replay,
+    if (!WriteResponse(response, session_key_, ResponseKindFor(request.kind), request.seq, AckStatus::Replay,
                        "序号未递增")) {
       return Status::Internal;
     }
@@ -227,7 +334,7 @@ Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* respons
   }
   if (sink_ == nullptr) {
     ++rejected_;
-    return WriteResponse(response, key_, ResponseKindFor(request.kind), request.seq,
+    return WriteResponse(response, session_key_, ResponseKindFor(request.kind), request.seq,
                          AckStatus::Internal, "注入后端不可用")
                ? Status::Ok
                : Status::Internal;
@@ -250,7 +357,7 @@ Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* respons
       } else {
         ++rejected_;
       }
-      if (!WriteResponse(response, key_, Kind::UnlockAck, request.seq, AckFor(unlock),
+      if (!WriteResponse(response, session_key_, Kind::UnlockAck, request.seq, AckFor(unlock),
                          unlock == UnlockOutcome::Ok ? std::string() : detail)) {
         return Status::Internal;
       }
@@ -278,7 +385,7 @@ Status RequestHandler::Handle(ByteSpan frame, std::vector<std::uint8_t>* respons
   } else {
     ++rejected_;
   }
-  if (!WriteResponse(response, key_, ResponseKindFor(request.kind), request.seq, AckFor(outcome),
+  if (!WriteResponse(response, session_key_, ResponseKindFor(request.kind), request.seq, AckFor(outcome),
                      outcome == Status::Ok ? std::string() : detail)) {
     return Status::Internal;
   }

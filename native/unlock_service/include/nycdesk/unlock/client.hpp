@@ -73,10 +73,17 @@ class UnlockClient {
   std::uint64_t next_seq() const noexcept { return seq_ + 1; }
 
  private:
-  ClientResult Send(const Request& request, Kind expected_response, std::uint32_t timeout_ms);
+  // 握手：先让服务端证明它持有会话密钥，再用派生出来的密钥封帧。失败时**没有任何请求
+  // 被发出**（口令尤其不能）。Send 在第一次 Exchange 之前自动调用它。
+  ClientResult Handshake(std::uint32_t timeout_ms);
+  // 序号由 Send 在握手之后分配（线上的第一帧是握手），所以这里收指针。
+  ClientResult Send(Request* request, Kind expected_response, std::uint32_t timeout_ms);
 
   PipeTransport* transport_;
   HmacKey key_;
+  // 握手之后所有帧都用它（由密钥 + 两个 nonce 派生）。握手前它是全零，且不会被用到。
+  HmacKey session_key_;
+  bool handshaken_{false};
   std::uint64_t seq_{0};
 };
 
@@ -107,12 +114,18 @@ class RequestHandler {
   std::uint64_t unlock_attempts() const noexcept { return unlock_attempts_; }
   UnlockOutcome last_unlock_outcome() const noexcept { return last_unlock_outcome_; }
   bool mac_failed() const noexcept { return mac_failed_; }
+  // 这条连接是否已经完成握手。**没握手之前任何请求都不执行**（见 Handle）。
+  bool handshaken() const noexcept { return handshaken_; }
   // 最近一次「宿主报的 mods 与本端记录不一致」的事件（诊断用，不影响注入）。
   bool modifier_mismatch() const noexcept { return modifier_mismatch_; }
 
  private:
+  Status HandleHello(ByteSpan frame, std::vector<std::uint8_t>* response);
+
   Sink* sink_;
   HmacKey key_;
+  HmacKey session_key_;
+  bool handshaken_{false};
   ReplayGuard replay_;
   ModifierLatch mods_;
   std::uint64_t applied_{0};

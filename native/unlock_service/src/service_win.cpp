@@ -81,10 +81,12 @@ std::string KeyPathFor(const ServiceOptions& options, int session_id) {
   return options.key_path.empty() ? KeyPathForSession(session_id) : options.key_path;
 }
 
-// 阶段 1 的诚实边界：服务进程不在客户端会话里时，注入**不可能**落到那个会话的桌面上。
-// 与其让 SendInput 在服务会话的桌面上「成功」而用户什么都收不到（注入计数照涨，
-// 这一类假绿在本项目已经吃过一次），不如明确回 UnsupportedDesktop。
-// 跨会话投递属于阶段 2 的会话内助手（WTSQueryUserToken + CreateProcessAsUser）。
+// 服务进程不在客户端会话里时，键鼠注入**不可能**落到那个会话的桌面上：SendInput 会在
+// 服务自己的桌面上「成功」，注入计数照涨，用户什么都收不到（这一类假绿本项目已经吃过一次）。
+// 所以这一类请求明确回 UnsupportedDesktop，而不是假装成功。
+//
+// 只有 unlock 例外：它的执行者是投放进目标会话的助手进程（见 helper_win.cpp），口令本身
+// 不经过服务自己的桌面，所以它不受这条限制。
 class SessionGuardSink : public RequestHandler::Sink {
  public:
   SessionGuardSink(RequestHandler::Sink* inner, bool same_session, int service_session,
@@ -122,7 +124,7 @@ class SessionGuardSink : public RequestHandler::Sink {
   Status CrossSession(std::string* detail) {
     if (detail != nullptr) {
       *detail = "服务在会话 " + std::to_string(service_session_) + "，目标桌面在会话 " +
-                std::to_string(target_session_) + "：阶段 1 不支持跨会话注入";
+                std::to_string(target_session_) + "：键鼠注入不支持跨会话（解锁走会话内助手，不受此限）";
     }
     return Status::NotSupported;
   }

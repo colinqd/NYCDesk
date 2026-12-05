@@ -80,19 +80,31 @@ class UnlockServiceResult {
 }
 
 /// ctl 可执行文件的候选位置（与 `nycdesk_host.exe` 同一条三层解析纪律）。
+///
+/// 顺序上「应用自己那份」优先（portable 包/构建树不需要安装），管理员安装的
+/// `%ProgramFiles%\NYCDesk\unlock` 放最后：那是**装好服务之后**的默认位置，桌面端
+/// 不在那里，少了这条候选，设置页会在装好之后照样报「找不到 ctl」。
 List<String> unlockCtlCandidates({
   required String appDirectory,
   Map<String, String>? environment,
   String exe = 'nycdesk_unlock_ctl.exe',
-}) =>
-    executableCandidates(
-      appDirectory: appDirectory,
-      environment: environment,
-      envVariable: 'NYCDESK_UNLOCK_CTL_EXE',
-      executable: exe,
-      // 构建树与 portable 包把 ctl 放在 `unlock_service/` 子目录里。
-      subdirectory: 'unlock_service',
-    );
+}) {
+  final List<String> candidates = executableCandidates(
+    appDirectory: appDirectory,
+    environment: environment,
+    envVariable: 'NYCDESK_UNLOCK_CTL_EXE',
+    executable: exe,
+    // 构建树与 portable 包把 ctl 放在 `unlock_service/` 子目录里。
+    subdirectory: 'unlock_service',
+  );
+  final String separator = Platform.pathSeparator;
+  final String? programFiles = (environment ?? Platform.environment)['ProgramFiles'];
+  if (programFiles != null && programFiles.trim().isNotEmpty) {
+    candidates.add(
+        <String>[programFiles.trim(), 'NYCDesk', 'unlock', exe].join(separator));
+  }
+  return candidates;
+}
 
 String? resolveUnlockCtl({
   required String appDirectory,

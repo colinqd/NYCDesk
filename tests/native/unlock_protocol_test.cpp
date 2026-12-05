@@ -3,7 +3,9 @@
 // 这些用例的共同前提：**先把「谁在说话」验掉，再信内容**。所以每一条都以「正常往返」
 // 为基线，再只改一个字节，断言拒绝的位置与原因都对得上（原因分不清时，现场只能靠猜）。
 
+#include <array>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -290,4 +292,79 @@ TEST(unlock_protocol_rejects_bad_password_bodies) {
   request.password.clear();
   std::vector<std::uint8_t> empty_frame;
   CHECK(EncodeRequest(key, request, &empty_frame) == Status::InvalidArgument);
+}
+
+// —— 握手（v2）——
+//
+// v1 的帧只带 HMAC：完整性有了，机密性没有。管道名对同机任何进程都不是秘密，谁先建起
+// 同名管道谁就能在服务到达之前读到账户口令。下面三条钉的是「服务端必须先证明自己」。
+TEST(unlock_protocol_hello_proof_and_session_key) {
+  const HmacKey key = KeyWithSeed(0x30);
+  std::array<std::uint8_t, kNonceBytes> client_nonce{};
+  std::array<std::uint8_t, kNonceBytes> server_nonce{};
+  for (std::size_t index = 0; index < kNonceBytes; ++index) {
+    client_nonce[index] = static_cast<std::uint8_t>(index + 1);
+    server_nonce[index] = static_cast<std::uint8_t>(0xF0 - index);
+  }
+  const ByteSpan client_span = MakeSpan(client_nonce.data(), client_nonce.size());
+  const ByteSpan server_span = MakeSpan(server_nonce.data(), server_nonce.size());
+
+  Response ack;
+  HmacKey server_session;
+  CHECK(BuildHelloAck(key, client_span, server_nonce, &ack, &server_session) == Status::Ok);
+  CHECK_EQ(static_cast<int>(ack.kind), static_cast<int>(Kind::HelloAck));
+
+  HmacKey client_session;
+  CHECK(VerifyHelloAck(key, client_span, server_span,
+                       MakeSpan(ack.proof.data(), ack.proof.size()), &client_session));
+  // 两端派生出同一把会话密钥，且它不是主密钥本身。
+  CHECK(std::memcmp(server_session.bytes.data(), client_session.bytes.data(), kNonceBytes) == 0);
+  CHECK(std::memcmp(server_session.bytes.data(), key.bytes.data(), kNonceBytes) != 0);
+  // 证明与密钥做了 domain 分离：拿到证明的人不能拿它当密钥用。
+  CHECK(std::memcmp(ack.proof.data(), server_session.bytes.data(), kNonceBytes) != 0);
+
+  // 换了密钥就验不过（冒充者没有会话密钥）。
+  CHECK(!VerifyHelloAck(KeyWithSeed(0x31), client_span, server_span,
+                        MakeSpan(ack.proof.data(), ack.proof.size()), nullptr));
+  // 篡改证明里任意一个 bit 都必须被拒。
+  std::array<std::uint8_t, kNonceBytes> tampered = ack.proof;
+  tampered[7] ^= 0x01;
+  CHECK(!VerifyHelloAck(key, client_span, server_span,
+                        MakeSpan(tampered.data(), tampered.size()), nullptr));
+  // 服务端 nonce 变了，会话密钥必须跟着变（否则上一会话的帧能在下一会话里复用）。
+  server_nonce[0] ^= 0xFF;
+  HmacKey other_session;
+  CHECK(VerifyHelloAck(key, client_span, MakeSpan(server_nonce.data(), server_nonce.size()),
+                       MakeSpan(ack.proof.data(), ack.proof.size()), nullptr) == false);
+  Response ack2;
+  CHECK(BuildHelloAck(key, client_span, server_nonce, &ack2, &other_session) == Status::Ok);
+  CHECK(std::memcmp(other_session.bytes.data(), server_session.bytes.data(), kNonceBytes) != 0);
+}
+
+TEST(unlock_protocol_hello_frame_roundtrip) {
+  const HmacKey key = KeyWithSeed(0x32);
+  Request hello;
+  hello.kind = Kind::Hello;
+  hello.seq = 1;
+  hello.client_nonce[0] = 0x5A;
+  std::vector<std::uint8_t> frame;
+  CHECK(EncodeRequest(key, hello, &frame) == Status::Ok);
+  // 握手载荷就是定长 nonce：既不多一个字段，也不带任何可以当口令看的东西。
+  CHECK_EQ(frame.size(), kHeaderBytes + kNonceBytes + kMacBytes);
+
+  Request decoded;
+  CHECK(DecodeRequest(key, MakeSpan(frame.data(), frame.size()), &decoded).ok());
+  CHECK_EQ(static_cast<int>(decoded.kind), static_cast<int>(Kind::Hello));
+  CHECK_EQ(decoded.client_nonce[0], static_cast<std::uint8_t>(0x5A));
+
+  // 载荷长度不对的 Hello 是 Malformed，不是「取前 32 字节」。
+  std::vector<std::uint8_t> short_frame;
+  Response ack;
+  HmacKey session;
+  CHECK(BuildHelloAck(key, MakeSpan(hello.client_nonce.data(), 8u), hello.client_nonce, &ack,
+                      &session) == Status::InvalidArgument);
+  short_frame = frame;
+  CHECK(!DecodeRequest(key, MakeSpan(short_frame.data(), short_frame.size() - kMacBytes - 1),
+                       &decoded)
+             .ok());
 }

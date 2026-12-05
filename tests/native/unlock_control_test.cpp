@@ -4,6 +4,7 @@
 // 必须在这一层逐条钉死。计划是产品代码（Install 走的就是 BuildInstallPlan），
 // 这里断言的就是将来真装机时那条路径。
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -196,4 +197,85 @@ TEST(unlock_control_usage_mentions_admin_requirement) {
   CHECK(ServiceUsage().find("--console") != std::string::npos);
   CHECK(!ClientUsage().empty());
   CHECK(ClientUsage().find("ping") != std::string::npos);
+}
+
+// 助手进程的投放参数：会话号进命令行，口令不进；桌面必须**显式**指定交互窗口站。
+TEST(unlock_control_helper_launch_targets_interactive_window_station) {
+  const std::string exe = "C:\\Program Files\\NYCDesk\\unlock\\nycdesk_unlock_service.exe";
+  const HelperLaunch launch = BuildHelperLaunch(exe, 3);
+  CHECK_EQ(launch.session_id, 3);
+    const std::string quoted = std::string(1, '"') + exe + std::string(1, '"');
+  CHECK_EQ(launch.command_line, quoted + " helper --session 3");
+  // 口令不在命令行里：进程列表对同机所有用户可见。
+  CHECK(launch.command_line.find("password") == std::string::npos);
+  // lpDesktop 必须显式给 winsta0\\default。留空时子进程继承**服务自己**的
+  // Service-0x0-3e7$，那个窗口站在目标会话里不存在 —— OpenInputDesktop 拿到的
+  // 就不会是锁屏的 winlogon 桌面，跨会话解锁永远只会回「不可用」。
+  CHECK_EQ(launch.desktop, std::string("winsta0\\default"));
+}
+
+// —— 安装闭环：服务必须从管理员可写、普通用户不可写的目录被 SYSTEM 拉起 ——
+//
+// 旧口径（v1 安装器）是「把当前 exe 原地登记成 LocalSystem 自启」。在构建目录里跑那次
+// install，等于把 SYSTEM 自启指向一个用户可写的路径：谁换掉那个文件，下次开机就是 SYSTEM
+// 执行它。这里钉的是「安装计划里没有这种事」。
+TEST(unlock_control_install_stages_under_program_files) {
+  const std::string program_files = std::string("C:") + '\\' + "Program Files";
+  const std::string build_dir = std::string("D:") + '\\' + "build";
+  const std::string installer = build_dir + '\\' + "nycdesk_unlock_service.exe";
+  const FullInstallPlan plan = BuildFullInstallPlan(installer, program_files, false);
+
+  // 落点固定：<ProgramFiles>\NYCDesk\unlock
+  const std::string expected_dir =
+      program_files + '\\' + "NYCDesk" + '\\' + "unlock";
+  CHECK_EQ(plan.layout.directory, expected_dir);
+  CHECK_EQ(plan.layout.service_exe, expected_dir + '\\' + "nycdesk_unlock_service.exe");
+  CHECK_EQ(plan.layout.ctl_exe, expected_dir + '\\' + "nycdesk_unlock_ctl.exe");
+
+  // 两个 exe 都要先复制进去：只登记服务、不复制 ctl 的话，设置页的「状态查询」
+  // 会在安装后的机器上找不到可执行文件。
+  CHECK_EQ(plan.copies.size(), static_cast<std::size_t>(2));
+  if (plan.copies.size() == 2) {
+    CHECK_EQ(plan.copies[0].source, installer);
+    CHECK_EQ(plan.copies[0].target, plan.layout.service_exe);
+  }
+
+  // 登记的 binPath 必须是安装目录里的那份，**不是**安装器所在的路径。
+  bool registered_staged = false;
+  bool registered_installer = false;
+  for (const std::vector<std::string>& step : plan.sc) {
+    for (const std::string& argument : step) {
+      registered_staged = registered_staged || argument == plan.layout.service_exe;
+      registered_installer = registered_installer || argument == installer;
+    }
+  }
+  CHECK(registered_staged);
+  CHECK(!registered_installer);
+}
+
+// 已经装过时走 upgrade 计划，但落点不许变回安装器目录（否则「重跑 install」就是降级）。
+TEST(unlock_control_reinstall_keeps_staged_path) {
+  const std::string program_files = std::string("C:") + '\\' + "Program Files";
+  const std::string installer = std::string("E:") + '\\' + "tmp" + '\\' + "nycdesk_unlock_service.exe";
+  const FullInstallPlan plan = BuildFullInstallPlan(installer, program_files, true);
+  CHECK_EQ(plan.copies.size(), static_cast<std::size_t>(2));
+  bool has_config = false;
+  bool registered_staged = false;
+  for (const std::vector<std::string>& step : plan.sc) {
+    if (!step.empty() && step[0] == "config") {
+      has_config = true;
+    }
+    for (const std::string& argument : step) {
+      registered_staged = registered_staged || argument == plan.layout.service_exe;
+    }
+  }
+  CHECK(has_config);
+  CHECK(registered_staged);
+}
+
+TEST(unlock_control_layout_rejects_relative_installer) {
+  // 相对路径不带目录：DirectoryOf 回空串，安装器必须据此拒绝，而不是悄悄用当前目录。
+  CHECK_EQ(DirectoryOf("nycdesk_unlock_service.exe"), std::string());
+  CHECK_EQ(DirectoryOf(std::string("C:") + '\\' + "a" + '\\' + "b.exe"),
+           std::string("C:") + '\\' + "a");
 }

@@ -73,6 +73,15 @@ std::unique_ptr<RequestHandler::Sink> CreateSystemInputSink(int target_session);
 std::unique_ptr<PipeTransport> CreateNamedPipeTransport(int session_id);
 
 // 跑一条 `sc.exe` 计划（逐条执行，遇非零立即返回该退出码）。返回 0 = 全部成功。
+// 安装落地（平台层）：复制文件 + 收窄目录 DACL / 卸载时删掉安装目录。
+// 复制与 ACL 是同一件事的两半——只复制不收窄，等于把一个可写的 exe 交给 SCM 以 SYSTEM 启动。
+Status StageInstallFiles(const std::vector<InstallFiles>& copies, const InstallLayout& layout,
+                         std::string* detail);
+Status RemoveInstallDir(const InstallLayout& layout, std::string* detail);
+// %ProgramFiles%：读环境变量而不是拼死路径（用户可能改过程序目录）。
+// 取不到时回退到 C:\Program Files —— 安装本来就要管理员，那条路径几乎总在。
+std::string DefaultProgramFilesDir();
+
 int RunScPlan(const std::vector<std::vector<std::string>>& plan);
 
 // 当前进程的映像路径（install 的默认 binPath）。

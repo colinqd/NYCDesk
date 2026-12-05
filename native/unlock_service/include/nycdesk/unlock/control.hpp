@@ -75,8 +75,50 @@ struct ControlRequest {
 // 让进程静默挂在那儿）。
 ControlRequest ParseControlArgs(int argc, const char* const* argv, bool service);
 
+// 安装布局：**服务必须从管理员可写、普通用户不可写的目录被 SYSTEM 拉起**。
+// 按构建目录里的 exe 登记 binPath 时，任何能写那个目录的人（开发机上的用户自己、
+// 共享目录上的同事）换掉这个文件，下一次开机就是 SYSTEM 执行它 —— 那是一条默认开启的
+// 注入后门，而它看起来只是「装了个服务」。
+struct InstallLayout {
+  std::string directory;    // <ProgramFiles>\NYCDesk\unlock
+  std::string service_exe;  // directory\nycdesk_unlock_service.exe（SCM 的 binPath）
+  std::string ctl_exe;      // directory\nycdesk_unlock_ctl.exe（宿主/设置页调用的诊断入口）
+};
+
+// 一次安装里的一条复制：source 是安装器所在目录里的那份，target 是安装目录里的落点。
+struct InstallFiles {
+  std::string source;
+  std::string target;
+};
+
+// 一次安装要做的全部动作：先复制（copies），再登记（sc）。执行顺序就是这个顺序。
+struct FullInstallPlan {
+  InstallLayout layout;
+  std::vector<InstallFiles> copies;
+  std::vector<std::vector<std::string>> sc;
+};
+
+InstallLayout BuildInstallLayout(const std::string& program_files_dir);
+// already_installed = 服务已在 SCM 里：此时是「改成这台机器现在该有的样子」
+// （换 binPath + 确保自启），但落点仍然是安装目录，不是安装器所在目录。
+FullInstallPlan BuildFullInstallPlan(const std::string& installer_exe_path,
+                                     const std::string& program_files_dir, bool already_installed);
+// 路径所在的目录（按 \ 与 / 两种分隔符切）。没有分隔符时返回空串——不猜「当前目录」。
+std::string DirectoryOf(const std::string& path);
+
+// 会话内助手的投放参数。口令**不在**这里：进程列表对全机可见，口令只经匿名管道
+// （见 helper_win.cpp）；这里只决定「哪个 exe、在哪个会话、挂在哪个桌面」。
+struct HelperLaunch {
+  // "<exe>" helper --session <n>（CreateProcessAsUser 的 lpCommandLine）
+  std::string command_line;
+  // STARTUPINFO::lpDesktop。空 = 让子进程继承父进程的窗口站/桌面。
+  std::string desktop;
+  int session_id{-1};
+};
+
 // `sc.exe` 的参数计划（不含 "sc" 本身，逐条按顺序执行）。
 // 用 `<vector<string>>` 而不是拼一整条命令行：路径里有空格时，拼串是最常见的安装失败原因。
+HelperLaunch BuildHelperLaunch(const std::string& exe_path, int session_id);
 std::vector<std::vector<std::string>> BuildInstallPlan(const std::string& exe_path);
 // 服务已存在时的「改成现在该有的样子」：改 binPath + 确保自启（不重建、不删配置）。
 std::vector<std::vector<std::string>> BuildUpgradePlan(const std::string& exe_path);
