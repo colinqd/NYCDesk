@@ -157,3 +157,33 @@ dup 绝对值 1.45%、余量 600（> 200 黄色线）。
 - 工作树 `C:\Users\DHL\.capy\work\nycd157\repo` 用完即 `git worktree remove`（分支保留）；
   `git status --porcelain` 只有本次改动的 9 个源文件 + 3 个报告/度量文件。
 - 临时实验（把 `isConnectivityFailure` 退回类型判据）已还原，备份文件已删，无遗留脚本。
+
+## 8. 与 main@6d61c3e6 的合并（本线程追加）
+
+分支起点是 `5ae5227b`；本线程工作期间 main 前进到 **`6d61c3e6`**
+（`merge(audio): NYCD-154 麦克风第三路媒体源（schema_rev 24）`、NYCD-156 工具条）。
+为避免把 MainActivity 的冲突留给合并线程，我在干净 worktree 里 `git merge main` 后交付：
+分支 head 变成合并提交（见文末「最终 head」）。
+
+**冲突两处，按「两边语义都留」解**：
+1. `MainActivity.startVideoDecoder`：NYCD-157 的「起步就要一颗 IDR」与 NYCD-154 的
+   `sess.onAudioPacket = { … audioPlayer.push(…) }` 落在同一位置 —— 两段都保留
+   （代码里是先 `sess.onDecoderWaitingForIdr()` 再 `onAudioPacket`；合并提交信息里
+   「音频在前、IDR 在后」那句写反了，以代码为准）。
+2. `reports/stage-b-metrics.md` 是生成物：取 main 版本后重跑门禁重新生成。
+
+**合并树实测**：`gen.py --check` 12 文件一致（schema_rev=24, 55 消息）；
+`:app:testDebugUnitTest --rerun-tasks` **880 / 0 / 2**（main 自身 861 + 我的 19）；
+`runall.py` **10/10 PASS**，但 **dup 转黄：ratio 0.014897、cap 18242、tokens 18117/1216128、
+headroom=125**（< 200 的黄色线）。
+
+**归因（不是猜的，是同一台机器上量的）**：`main@6d61c3e6` 单跑 `--only dup` 是
+`dup 17927 / cap 18177 / headroom 250`；本分支 3 个新测试文件与已有文件的 import 段形成 3 个匹配
+（`SessionPathFallbackTest:1 ↔ SessionPathPlanTest:1` 53 tokens、`SessionFileQueueTest:5 ↔
+SessionPathFallbackTest:5` 43、`RelayPreludeTest:3 ↔ SessionPathPlanTest:5` 41），把余量吃掉约 125。
+**下一批怎么补**：`SessionChannelTest` / `SessionPinOptionalTest` / `PinByAddressTest` 各自还有一份
+私有的 `selfSignedPin` getter，改成复用本批新增的 `TestSupport.SELF_SIGNED_PIN` 即可回收一部分；
+再不够就按 CREW 的规矩抽公共段，**不抬 cap**。合并前建议 Captain 跑
+`python tools/ci/dupcheck.py --update-baseline` 刷新棘轮（ratchet 目前 stale）。
+
+**最终 head**：合并后再次重生成度量报告的那个提交（`git log -1 fix/NYCD-157-direct-path`）。
