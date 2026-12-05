@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "c79848378e74450d",
-          "value": 17390,
-          "why": "NYCD-150 合并后 dup 基线刷新（阈值未改）"
+          "digest": "60c4893828c76fb1",
+          "value": 17426,
+          "why": "NYCD-151 合并后 dup 基线刷新（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "5426d2ca50f244fb",
-          "value": 330,
-          "why": "NYCD-150 合并后 dup 基线刷新（阈值未改）"
+          "digest": "88820462180e5c89",
+          "value": 320,
+          "why": "NYCD-151 合并后 dup 基线刷新（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "5182d66d0aacb188",
-          "value": 17060,
-          "why": "NYCD-150 合并后 dup 基线刷新（阈值未改）"
+          "digest": "39210a3c6fd62426",
+          "value": 17106,
+          "why": "NYCD-151 合并后 dup 基线刷新（阈值未改）"
         },
         "files": {
-          "digest": "87c7965a1cc6c11a",
-          "value": 786,
-          "why": "NYCD-150 合并后 dup 基线刷新（阈值未改）"
+          "digest": "fc091d39524c9d4b",
+          "value": 787,
+          "why": "NYCD-151 合并后 dup 基线刷新（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "cce72cf9c4971ce4",
-          "value": "fe67fc176df4a3c936bf67a1d20c23b31a4a5786d3f9225459605fa58d0bb9ba",
-          "why": "NYCD-150 合并后 dup 基线刷新（阈值未改）"
+          "digest": "c4bc8452e94acf28",
+          "value": "3105ba5f7f226306e4915c365b0ff60e232ceccc2cf5d1903212cd2dbd80675a",
+          "why": "NYCD-151 合并后 dup 基线刷新（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "d920c2ea0c8dbba3",
-          "value": 1159361,
-          "why": "NYCD-150 合并后 dup 基线刷新（阈值未改）"
+          "digest": "3b8cbe1378ff6fdd",
+          "value": 1161735,
+          "why": "NYCD-151 合并后 dup 基线刷新（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
