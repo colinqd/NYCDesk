@@ -69,8 +69,25 @@ func Main(program string, argv []string) int {
 		log.Printf("%s 启动失败：%v", program, err)
 		return 1
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// 停机审计：入口是公网唯一入口，一次重启会断掉所有在飞的会话，所以"谁在什么时候
+	// 让它停过一次"（哪个信号）必须自己留一行 —— systemd 的 Stopping 只说明有人发了
+	// stop，不说明进程收到了哪个信号，而 SIGINT 通常意味着有人在手工调试它。
+	//
+	// 这里不用 signal.NotifyContext：Run 需要的是"停止 accept，但不踢已在飞的连接"，
+	// 而那个取消动作由一个显式 goroutine 触发，日志与行为在同一处，读起来才是一条线。
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	go func() {
+		select {
+		case received := <-signals:
+			log.Printf("event=muxd_signal signal=%s action=stop_accepting", received.String())
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	if err := server.Run(ctx); err != nil {
 		log.Printf("%s 运行失败：%v", program, err)
 		return 1

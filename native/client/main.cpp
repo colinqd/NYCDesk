@@ -1164,8 +1164,7 @@ int main(int argc, char** argv) {
         }
       }
       if (best == nullptr) {
-        std::fprintf(stderr, "pairing_failed code=NO_CANDIDATE device=%s
-",
+        std::fprintf(stderr, "pairing_failed code=NO_CANDIDATE device=%s\n",
                      reply.device.device_id.c_str());
         return Status::NotFound;
       }
@@ -1188,8 +1187,7 @@ int main(int argc, char** argv) {
           }
           local_text += entry.addr;
         }
-        std::printf("transport_choice=%s candidates=%u dialable=%u local=%s
-",
+        std::printf("transport_choice=%s candidates=%u dialable=%u local=%s\n",
                     relay_wanted ? "relay" : "direct",
                     static_cast<unsigned>(reply.candidates.size()),
                     static_cast<unsigned>(dialable),
@@ -1206,21 +1204,17 @@ int main(int argc, char** argv) {
           const nycdesk::net::RaceResult raced = nycdesk::net::RaceCandidates(
               reply.candidates, local, nycdesk::net::RaceOptions{}, race_dialer.get());
           for (const std::string& line : raced.trace) {
-            std::printf("candidate_race %s
-", line.c_str());
+            std::printf("candidate_race %s\n", line.c_str());
           }
           if (!raced.connected()) {
-            std::printf("candidate_race failed status=%s elapsed_ms=%llu
-",
+            std::printf("candidate_race failed status=%s elapsed_ms=%llu\n",
                         nycdesk::StatusName(raced.status),
                         static_cast<unsigned long long>(raced.elapsed_ms));
             std::fflush(stdout);
-            std::fprintf(stderr, "client: %s
-", raced.message.c_str());
+            std::fprintf(stderr, "client: %s\n", raced.message.c_str());
             return IsOk(raced.status) ? Status::NotFound : raced.status;
           }
-          std::printf("candidate_race winner=%s:%u kind=%s elapsed_ms=%llu
-",
+          std::printf("candidate_race winner=%s:%u kind=%s elapsed_ms=%llu\n",
                       raced.winner.addr.c_str(), static_cast<unsigned>(raced.winner.port),
                       raced.winner.kind.c_str(),
                       static_cast<unsigned long long>(raced.elapsed_ms));

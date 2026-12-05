@@ -151,6 +151,13 @@ usage() {
   --purge-user          配合 --uninstall：连 nycdesk 用户一起删（确认没有其它 nycdesk 服务再用它）
   --lookup-fail-limit <n>     临时放行：单来源失败次数上限（0 = 关闭限流；默认 10）。
                               仅限联调/现场排障，同上。
+  --relay-addr <host>         打开中继：信令把中继地址下发给会话两端（NYCD-145）。
+  --relay-port <port>         中继监听端口（与 relay 单元的 -listen 一致）。与 --relay-addr
+                              必须成对给出；不给 = 不启用中继，单元与旧部署逐字节相同。
+  --relay-secret-env <NAME>   中继密钥的环境变量名（默认 NYCDESK_RELAY_SECRET）。密钥值本身
+                              只在 EnvironmentFile 里，不进命令行、不进单元。
+  --relay-secret-file <path>  要装成 EnvironmentFile 的密钥文件（默认 /etc/nycdesk/relay.secret，
+                              与 relay 单元 LoadCredential 的来源同一份）。
   --print-connect       只重新打印当前部署的连接串与二维码（不改系统）。端口取自单元的
                         -listen，主机名取自证书 SAN —— 都是实际配置，不是手写。
                         读 /opt/nycdesk/signaling/tls/server.pem 需要 root，故用 sudo 跑。
@@ -172,6 +179,10 @@ PRINT_CONNECT=0
 UNIT_ARG=""
 ARCH=""
 LOOKUP_FAIL_LIMIT_ARG=""
+RELAY_ADDR=""
+RELAY_PORT=""
+RELAY_SECRET_ENV="NYCDESK_RELAY_SECRET"
+RELAY_SECRET_FILE="/etc/nycdesk/relay.secret"
 POSITIONAL=()
 
 while [ "$#" -gt 0 ]; do
@@ -190,6 +201,16 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       shift 2 ;;
+    --relay-addr) RELAY_ADDR="${2:?--relay-addr 需要主机名或 IP}"; shift 2 ;;
+    --relay-port)
+      RELAY_PORT="${2:?--relay-port 需要端口}"
+      if ! printf '%s' "$RELAY_PORT" | grep -Eq '^[0-9]+$' || [ "$RELAY_PORT" -lt 1 ] || [ "$RELAY_PORT" -gt 65535 ]; then
+        echo "FAIL: --relay-port 只接受 1-65535，收到：$RELAY_PORT" >&2
+        exit 2
+      fi
+      shift 2 ;;
+    --relay-secret-env) RELAY_SECRET_ENV="${2:?--relay-secret-env 需要变量名}"; shift 2 ;;
+    --relay-secret-file) RELAY_SECRET_FILE="${2:?--relay-secret-file 需要路径}"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge-user) PURGE_USER=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -598,6 +619,30 @@ if [ -n "$LOOKUP_FAIL_LIMIT_ARG" ]; then
   echo "WARN: 本次安装带临时放行参数：$RELAXED_ARGS（联调专用，用完请重跑安装去掉）"
 fi
 
+# 中继（NYCD-145）：两个参数成对给出才启用；常态为空串，渲染出的单元与旧部署逐字节相同。
+# 密钥不写进单元也不进命令行：单元里只放 EnvironmentFile 的路径与变量名，值在 0600 文件里。
+RELAY_ARGS=""
+RELAY_ENV=""
+if [ -n "$RELAY_ADDR" ] || [ -n "$RELAY_PORT" ]; then
+  if [ -z "$RELAY_ADDR" ] || [ -z "$RELAY_PORT" ]; then
+    echo "FAIL: --relay-addr 与 --relay-port 必须成对给出（收到 addr='$RELAY_ADDR' port='$RELAY_PORT'）" >&2
+    exit 2
+  fi
+  if [ ! -s "$RELAY_SECRET_FILE" ]; then
+    echo "FAIL: 读不到中继密钥 $RELAY_SECRET_FILE（先按 docs/ingress.md 3.4 生成一次；" >&2
+    echo "      中继与信令必须用同一份密钥，两份就是两把密钥，客户端拿到票后中继回 ERR bad_token）" >&2
+    exit 1
+  fi
+  RELAY_ARGS=" -relay-addr $RELAY_ADDR -relay-port $RELAY_PORT -relay-secret-env $RELAY_SECRET_ENV"
+  # EnvironmentFile 里是 KEY=VALUE 纯文本：权限 0640 root:nycdesk，属主 root 才不会被服务自身改写。
+  RELAY_ENV_FILE="$INSTALL_DIR/relay.env"
+  write_if_changed "$(printf '%s=%s\n' "$RELAY_SECRET_ENV" "$(tr -d '\n' < "$RELAY_SECRET_FILE")")" "$RELAY_ENV_FILE"
+  chown root:"$SVC_USER" "$RELAY_ENV_FILE"
+  chmod 0640 "$RELAY_ENV_FILE"
+  RELAY_ENV="EnvironmentFile=-$RELAY_ENV_FILE"
+  echo "已启用中继：-relay-addr $RELAY_ADDR -relay-port $RELAY_PORT（密钥经 $RELAY_ENV_FILE）"
+fi
+
 TMP_DIR="${TMP_DIR:-$(mktemp -d)}"
 RENDERED_UNIT="$TMP_DIR/nycdesk-signaling.service"
 sed -e "s|@INSTALL_DIR@|$INSTALL_DIR|g" \
@@ -607,6 +652,8 @@ sed -e "s|@INSTALL_DIR@|$INSTALL_DIR|g" \
     -e "s|@HOOK_PORT@|$HOOK_PORT|g" \
     -e "s|@AMBIENT_CAPS@|$AMBIENT_CAPS|g" \
     -e "s|@RELAXED_ARGS@|$RELAXED_ARGS|g" \
+    -e "s|@RELAY_ARGS@|$RELAY_ARGS|g" \
+    -e "s|@RELAY_ENV@|$RELAY_ENV|g" \
     "$UNIT_TEMPLATE" > "$RENDERED_UNIT"
 
 if [ -f "$UNIT_PATH" ] && cmp -s "$RENDERED_UNIT" "$UNIT_PATH"; then

@@ -93,24 +93,42 @@ TLS 且 SNI 命中 `nycdesk-tunnel.` → 会话隧道，其余 TLS → 信令（
 **降级的唯一形态是"没有授权 → 直连"**，它是静默的、也是有意的。除此之外任何失败都必须
 让用户看见，且文案要指出下一步动作（重新发起连接 / 换网络 / 让被控端上线）。
 
-### 4.1 桌面 CLI 的自动判定（2026-12-04，NYCD-145）
+### 4.1 桌面 CLI 的自动判定（2026-12-04，NYCD-145；2026-12-05 与 NYCD-146 合流）
 
-`nycdesk_client` 不带 `--via-relay` 时不再"先死拨候选 6 秒再报错"。lookup 之后立刻做一次
-**本机可达性判定**（`native/common/include/nycdesk/session/candidate_reach.hpp`，纯函数）：
+`nycdesk_client` 不带 `--via-relay` 时不再"先死拨候选 6 秒再报错"。lookup 之后先答**列表级**
+的问题：这一批候选里还有没有值得拨的？
 
-| 候选 | 本机探测（UDP connect + getsockname，不发包） | 结论 |
+判定分两层，职责不重叠：
+
+1. **可达性（决定性）** —— `native/common/include/nycdesk/session/candidate_reach.hpp` 的
+   `DialableCandidateCount` / `ChooseDirectAttempt`。它不自己分类地址，用的是
+   `net/candidate_race.hpp` 的 `AssessCandidate`（NYCD-146 的端口映射与竞速在用同一份：
+   同网段 / 公网 / 中继 / 拨了也白拨，前缀感知、含 CGNAT 与链路本地）。
+   一条值得拨的都没有 → **一次都不拨**，直接申请中继票。
+2. **竞速（优化）** —— `net::RaceCandidates`：并行拨多条，同网段优先、公网/中继错开 300ms，
+   先连上的赢；整轮上限 2.3 秒。
+
+两层分开的理由：可达性是"拨了白拨"，竞速是"谁先连上"。混在一起会让"全都不可达"表现为一次
+注定失败的竞速，日志里看不出真正的原因。
+
+| 候选（本机在 10.69.x 的移动网络） | 归类 | 结论 |
 |---|---|---|
-| 域名 / IPv6 / 回环 / 公网 | — | 先直连（今天的行为） |
-| 私有地址（RFC1918 / 100.64/10 / 169.254/16） | 内核没有路由 | 先申请中继 |
-| 同上 | 有路由，但源地址与候选不在同一 /24 | 先申请中继 |
-| 同上 | 同一 /24（家里同一个网络） | 先直连 |
+| 家里的私网地址 `192.168.110.228` | `kUnusable`（私有的异地地址） | 先申请中继 |
+| 端口映射出来的公网地址 `203.0.113.7` | `kWan` | 交给竞速 |
+| 同网段私网地址（家里同一个网络） | `kLan` | 交给竞速（第一条先发） |
+| `kind=relay` 的中继地址 | `kRelay` | 不算直连目标 |
 
-日志两行就能复核：`transport_choice=relay|direct candidate=… local=… route=1|0`，以及
-回落时的 `relay_unavailable code=RELAY_REQUIRED fallback=direct`。直连失败（链路层错误，
-白名单 `IsRelayRetryable`）而服务器提供中继时，会再试一次中继：`transport_fallback=relay reason=…`。
+日志：
 
-判据为什么按 /24：判错的两种代价不对称——判成"到不了"其实是 /16 大内网（多一次往返，
-中继不可用时自动回落直连）；判成"到得了"其实是蜂窝网络（用户吃满一个超时然后还是失败）。
+- `transport_choice=relay|direct candidates=N dialable=M local=…` —— 第一层的结论与依据；
+- `candidate_race winner=…:… kind=… elapsed_ms=…`（或 `candidate_race failed status=…`）—— 第二层；
+- 回落时 `relay_unavailable code=RELAY_REQUIRED fallback=direct`；直连失败（链路层错误，白名单
+  `IsRelayRetryable`）而服务器提供中继时会再试一次中继：`transport_fallback=relay reason=…`。
+
+判错的两种代价不对称：判成"到不了"其实是能到的（多一次往返，中继不可用时自动回落直连）；
+判成"到得了"其实是蜂窝网络（用户吃满一个超时然后还是失败）。所以全不可达时先申请中继。
+
+`--via-relay` 仍然**强制**走中继：那时这一层判定不生效，候选只作 `endpoint` 的兜底值。
 
 错误码（`protocol/schema/errors.toml`，schema_rev 16）：
 
@@ -129,7 +147,7 @@ TLS 且 SNI 命中 `nycdesk-tunnel.` → 会话隧道，其余 TLS → 信令（
 | 授权 | `server/signaling/internal/registry/peer.go` `RelayTo` | 按会话内每个连接各签一张票并推送 105（角色取自连接身份，不由客户端自报） |
 | 入口 | `server/ingress`（`cmd/muxd` + `internal/muxd`） | 8443 一个端口按首字节/SNI 分流到信令 / 隧道 / 中继；**可重建**（2026-12-04 之前线上那份没有源码） |
 | 被控端 | `native/common/src/transport/relay.cpp` `DialRelay`、`session/host_runner.cpp` `AcquireSessionSocket` | **同时**监听本地端口并接受推送来的中继票，先到先得；每条会话打 `session_link=direct\|relay` |
-| 桌面主控端 | `native/client/main.cpp`、`session/candidate_reach.hpp`、`transport/relay.cpp` `DialSessionOrRelay` | 默认按候选可达性自动选传输（见 §4.1）；`--via-relay` 是"强制走中继" |
+| 桌面主控端 | `native/client/main.cpp`、`session/candidate_reach.hpp`（列表级判定）、`net/candidate_race.hpp`（竞速，NYCD-146）、`transport/relay.cpp` `DialSessionOrRelay` | 默认按候选可达性自动选传输（见 §4.1）；`--via-relay` 是"强制走中继" |
 | **Android 主控端** | `apps/android/app/src/main/java/com/nycdesk/app/net/RelayPrelude.kt` | 前导的格式化/解析/拨号（逐字节对齐 native） |
 | | `.../net/RelayEndpoint.kt` | 授权参数、过期判定、三类失败（`RelayException`）、回落判据（`RelayPolicy`） |
 | | `.../net/SessionClient.kt` `openTransport()` | 唯一的传输分岔点：中继前导 vs 直连；TLS 与 pin 校验一行未改 |

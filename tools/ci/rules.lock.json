@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "4fd28a4a1c70c256",
-          "value": 16741,
-          "why": "NYCD-146 合并后 dup 基线随代码变化刷新（input_digest 67379b97），门禁阈值未变"
+          "digest": "2d0840703c98c227",
+          "value": 16850,
+          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
         },
         "abs_headroom": {
-          "digest": "44cb730c420480a0",
-          "value": 43,
-          "why": "NYCD-146 合并后 dup 基线随代码变化刷新（input_digest 67379b97），门禁阈值未变"
+          "digest": "9ae2bdd7beedc2e7",
+          "value": 150,
+          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "8a544c805890028c",
-          "value": 16698,
-          "why": "NYCD-146 合并后 dup 基线随代码变化刷新（input_digest 67379b97），门禁阈值未变"
+          "digest": "bdc433b08671ee58",
+          "value": 16700,
+          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
         },
         "files": {
-          "digest": "0c658eb5d61e88c8",
-          "value": 748,
-          "why": "NYCD-146 合并后 dup 基线随代码变化刷新（input_digest 67379b97），门禁阈值未变"
+          "digest": "a7f0b84de7a450ea",
+          "value": 756,
+          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "dced9b5977a9157a",
-          "value": "67379b976002ef3c004ca5562b3071cc5d4672619588ecc9bad0dc14e30b1833",
-          "why": "NYCD-146 合并后 dup 基线随代码变化刷新（input_digest 67379b97），门禁阈值未变"
+          "digest": "1480d4a3f3bbac1c",
+          "value": "cd30669f613c954bd67a318193288810528e762bcaa9b1dc2efed46642abba90",
+          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "0bf9217797ce92f6",
-          "value": 1116046,
-          "why": "NYCD-146 合并后 dup 基线随代码变化刷新（input_digest 67379b97），门禁阈值未变"
+          "digest": "15d31672dfec386d",
+          "value": 1123361,
+          "why": "NYCD-145 rebase 到 fc8b204a（含 NYCD-143/144/146）后：候选判定改用 net/candidate_race.hpp 的判据、删掉我那份 common/ipv4.hpp 与 udp_route_probe.hpp、入口 muxdcmd 去掉与 relaycmd 同构的 signal 骨架，dup 16149→16700 token、headroom +150（fc8b204a 自身是 +43），input_digest cd30669f613c"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

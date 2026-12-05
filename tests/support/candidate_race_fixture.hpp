@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include "fake_socket.hpp"
 #include "nycdesk/net/candidate_race.hpp"
@@ -24,7 +25,7 @@ using nycdesk::net::CandidateDialer;
 using nycdesk::protocol::Candidate;
 using nycdesk::Status;
 
-Candidate MakeCandidate(const std::string& addr, std::uint16_t port, std::uint32_t priority,
+inline Candidate MakeCandidate(const std::string& addr, std::uint16_t port, std::uint32_t priority,
                         const std::string& kind) {
   Candidate candidate;
   candidate.addr = addr;

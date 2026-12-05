@@ -119,23 +119,30 @@ ssh -i "$KEY" "$SSH_USER@$HOST" \
 信令要在启动时就知道"中继在哪"，否则 `signaling.relay(105)` 一律回 `RELAY_REQUIRED`，
 客户端按设计回落直连（于是蜂窝网络下仍然是那条 6 秒超时）。
 
+`install-signaling.sh` 直接支持这一段，**不要手改线上单元**（手改会在下次安装时被模板静默覆盖，
+而"放行/中继被悄悄关掉"比没开更难查）：
+
 ```bash
-# 单元里给信令加三个参数（密钥走环境变量名，值从文件读，不进命令行）
-#   --relay-addr 127.0.0.1 --relay-port 9444 --relay-secret-env NYCDESK_RELAY_SECRET
-# 中继密钥用 systemd 的 EnvironmentFile 交给进程（0600，属主 root）：
-ssh -i "$KEY" "$SSH_USER@$HOST" 'sudo sh -c "umask 077; echo NYCDESK_RELAY_SECRET=\$(cat /etc/nycdesk/relay.secret) > /etc/nycdesk/signaling-relay.env" && \
-  sudo chmod 0640 /etc/nycdesk/signaling-relay.env && sudo chown root:nycdesk /etc/nycdesk/signaling-relay.env'
+# 把部署包里的 install-signaling.sh 连同证书一起拷过去后，带 --relay-* 重跑一次安装：
+#   --relay-addr/--relay-port  信令下发给会话两端的中继地址（与 relay 单元的 -listen 一致）
+#   --relay-secret-file        密钥来源，默认 /etc/nycdesk/relay.secret（与 relay 单元同一份）
+#   --relay-secret-env         变量名，默认 NYCDESK_RELAY_SECRET
+sudo bash install-signaling.sh --cert /tmp/cert.pem --key /tmp/key.pem \
+  --relay-addr 127.0.0.1 --relay-port 9444
 ```
 
-然后按 `docs/signaling-deploy-runbook.md` §11 的方式**改单元的 ExecStart**（不要手改线上文件：
-走安装脚本的模板参数，手改会在下次安装时被静默覆盖），加：
+脚本会据此渲染出两行，并且**密钥不进单元、不进命令行**：
 
 ```
-EnvironmentFile=-/etc/nycdesk/signaling-relay.env
+EnvironmentFile=-/opt/nycdesk/signaling/relay.env     # 0640 root:nycdesk，内容是 NAME=<64 hex>
 ExecStart=... -relay-addr 127.0.0.1 -relay-port 9444 -relay-secret-env NYCDESK_RELAY_SECRET
 ```
 
-改完 `sudo systemctl restart nycdesk-signaling`，证据是启动日志里那一行：
+不带 `--relay-*` 时这两行是空的，渲染出来的单元与旧部署逐字节相同（不会因为升级脚本而
+被动打开中继）；只给 `--relay-addr` 或只给 `--relay-port` 会直接 FAIL 退出 2；
+密钥文件不存在也会 FAIL（中继与信令必须用**同一份**密钥，各自生成一份就是两把密钥）。
+
+证据是重启日志里那一行：
 
 ```
 relay=127.0.0.1:9444 ttl=1m0s secret_fp=<8 hex>

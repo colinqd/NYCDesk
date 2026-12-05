@@ -29,6 +29,7 @@ namespace {
 
 using nycdesk::test::MakeCandidate;
 using Candidate = nycdesk::protocol::Candidate;
+using nycdesk::net::CandidateDialer;
 using nycdesk::test::ScriptedDialer;
 using nycdesk::Status;
 using nycdesk::net::AssessCandidate;
