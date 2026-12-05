@@ -1,5 +1,7 @@
 package com.nycdesk.app.net
 
+import com.nycdesk.app.input.InputCoalescer
+
 import com.nycdesk.app.session.MediaLink
 import com.nycdesk.app.session.MediaSwitches
 import com.nycdesk.app.crypto.Srp6a
@@ -1132,6 +1134,15 @@ class SessionClient(
     private var viewportSeq: Long = 0
 
     /**
+     * 移动事件的合并队列（NYCD-158 第 4 条）。
+     *
+     * 为什么在客户端这一层合并：中继路径一个来回 894 ms，手指每秒几十个事件，每一帧都排队
+     * 只会让光标"追手指"。中间坐标对结果没有影响，被控端最终只按最后一条定位。
+     * 非移动帧（按下/抬起/滚轮/键盘/滚轮）走前先 flush，所以拖拽与点击的顺序一条都不会乱。
+     */
+    private val inputCoalescer = InputCoalescer()
+
+    /**
      * 若 [text] 是一条 `session.viewport_ack`，更新状态并返回 true（**不入队**）。
      *
      * 判据与 native `protocol_dispatch.hpp:IsViewportAckJson` 同一份：有 crop_x + out_width、
@@ -1168,7 +1179,21 @@ class SessionClient(
     /** 发送绝对坐标 MouseMove（x_norm/y_norm 已由 InputMapper 归一化）。 */
     fun sendPoint(point: NormalizedPoint): Unit {
         rememberCursor(point)
-        send(Msg.mouseMove(++seq, point, displayId))
+        inputCoalescer.submitMove(Msg.mouseMove(++seq, point, displayId))
+        drainCoalescedMoves()
+    }
+
+    /**
+     * 把待发的移动交出去（写队列满时**保留**最新那条，下一拍重试 —— 不产生第二条、也不丢）。
+     * 发送侧不等回显：等价于"每拍最多一条移动在路上"，这正是用户要的"最新位置优先"。
+     */
+    private fun drainCoalescedMoves() {
+        inputCoalescer.drain { frame -> sendInputMaybe(frame) }
+    }
+
+    /** 非移动输入帧之前先让移动让路：保证「按下/抬起/滚轮/键盘」不会越过它前面的定位帧。 */
+    private fun flushPendingMoves() {
+        inputCoalescer.flush { frame -> sendInputMaybe(frame) }
     }
 
     /** 记下「远端光标已被这条绝对定位帧挪到哪」，后续按键帧复述它。 */
@@ -1178,7 +1203,10 @@ class SessionClient(
     }
 
     /** 发送 ReleaseAll（抬起/释放所有按键），仍带 x_norm/y_norm 必填字段。 */
-    fun sendRelease() = send(Msg.releaseAll(++seq))
+    fun sendRelease() {
+        flushPendingMoves()
+        send(Msg.releaseAll(++seq))
+    }
 
     /**
      * 在 [point] 处点击（button 取 Msg.BUTTON_* 口径）：**先绝对定位，再按键**。
@@ -1190,6 +1218,7 @@ class SessionClient(
      * 换「点哪落哪」这条承诺成立。
      */
     fun sendClick(point: NormalizedPoint, button: String, down: Boolean) {
+        flushPendingMoves()
         rememberCursor(point)
         val frames = Msg.clickFrames(seq + 1, point, button, down, displayId)
         seq += frames.size
@@ -1229,7 +1258,10 @@ class SessionClient(
     }
 
     /** 发送相对移动（dx/dy 相对位移）。 */
-    fun sendRelative(dx: Int, dy: Int) = send(Msg.mouseRelative(++seq, dx, dy))
+    fun sendRelative(dx: Int, dy: Int) {
+        flushPendingMoves()
+        send(Msg.mouseRelative(++seq, dx, dy))
+    }
 
     /**
      * 请求宿主立刻发一个关键帧。
@@ -1330,6 +1362,15 @@ class SessionClient(
      * `sentValue` 记的是"入队成功"，不是"已经写到 socket 上"——它只用于界面上的
      * 「已发送」读数，而真实的写结果由写线程的失败状态反映（失败后每次入队都报错）。
      */
+    /** 发一条输入帧并如实报告它有没有入队（写队列满 / 链路死 = false）。 */
+    private fun sendInputMaybe(json: String): Boolean {
+        val queued = enqueue(json.toByteArray(StandardCharsets.UTF_8), control = false, label = "input")
+        if (queued) {
+            sentValue.incrementAndGet()
+        }
+        return queued
+    }
+
     private fun send(json: String) {
         // 只数真正入队的：被丢弃的输入帧如果也算"已发送"，界面那个读数会在弱网里虚高，
         // 而它正是用户判断"我的手势到底有没有出去"的唯一依据。

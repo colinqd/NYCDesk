@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "fad218dcf8a22c00",
-          "value": 18440,
-          "why": "NYCD-158: dup_baseline 记录打洞接线后的实测值（dup 18311 / cap 18440 / headroom +129）；cap 公式与阈值未改，只是把本次测量写成新棘轮基线"
+          "digest": "4effa7119626c2f9",
+          "value": 18475,
+          "why": "NYCD-158 第 4 条：输入合并队列 + 单测落地后的 dup 实测值（headroom 从 +129 变 +70，是新增 Kotlin 用例带来的净增，cap 公式未改）"
         },
         "abs_headroom": {
-          "digest": "6566230e3a3ce377",
-          "value": 129,
-          "why": "NYCD-158: dup_baseline 记录打洞接线后的实测值（dup 18311 / cap 18440 / headroom +129）；cap 公式与阈值未改，只是把本次测量写成新棘轮基线"
+          "digest": "ff5a1ae012afa5d4",
+          "value": 70,
+          "why": "NYCD-158 第 4 条：输入合并队列 + 单测落地后的 dup 实测值（headroom 从 +129 变 +70，是新增 Kotlin 用例带来的净增，cap 公式未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "bc5f603192884052",
-          "value": 18311,
-          "why": "NYCD-158: dup_baseline 记录打洞接线后的实测值（dup 18311 / cap 18440 / headroom +129）；cap 公式与阈值未改，只是把本次测量写成新棘轮基线"
+          "digest": "0f3a92fd742f4fa4",
+          "value": 18405,
+          "why": "NYCD-158 第 4 条：输入合并队列 + 单测落地后的 dup 实测值（headroom 从 +129 变 +70，是新增 Kotlin 用例带来的净增，cap 公式未改）"
         },
         "files": {
-          "digest": "a807c0dc0a5b5ea4",
-          "value": 829,
-          "why": "NYCD-158: dup_baseline 记录打洞接线后的实测值（dup 18311 / cap 18440 / headroom +129）；cap 公式与阈值未改，只是把本次测量写成新棘轮基线"
+          "digest": "209eb5f20ab018ff",
+          "value": 831,
+          "why": "NYCD-158 第 4 条：输入合并队列 + 单测落地后的 dup 实测值（headroom 从 +129 变 +70，是新增 Kotlin 用例带来的净增，cap 公式未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "8da2d13c9f43f4ef",
-          "value": "ebc66283052ccba47b8a5b9ec3df6529008cef82965c5f5f1516a20c762103c7",
-          "why": "NYCD-158: dup_baseline 记录打洞接线后的实测值（dup 18311 / cap 18440 / headroom +129）；cap 公式与阈值未改，只是把本次测量写成新棘轮基线"
+          "digest": "8d996fb7e7736e96",
+          "value": "f49a9916eee597d6461c3dfb181b5e3fe22a18d88ffe3c6b1c08f023d8c2d0e9",
+          "why": "NYCD-158 第 4 条：输入合并队列 + 单测落地后的 dup 实测值（headroom 从 +129 变 +70，是新增 Kotlin 用例带来的净增，cap 公式未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "9877a0fd96b3ff4a",
-          "value": 1229329,
-          "why": "NYCD-158: dup_baseline 记录打洞接线后的实测值（dup 18311 / cap 18440 / headroom +129）；cap 公式与阈值未改，只是把本次测量写成新棘轮基线"
+          "digest": "2e406a7ae42195d9",
+          "value": 1231696,
+          "why": "NYCD-158 第 4 条：输入合并队列 + 单测落地后的 dup 实测值（headroom 从 +129 变 +70，是新增 Kotlin 用例带来的净增，cap 公式未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
