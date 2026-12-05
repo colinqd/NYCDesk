@@ -433,9 +433,25 @@ class FfiPairingGateway implements PairingGateway {
     }
     // 到点还没结果 = 这次握手不会有了。把会话线程收掉再报超时，否则它会带着一个
     // "正在跑"的句柄留到下一次 pair（那时用户会看到上一条会话的残留状态）。
-    debugPrint('[nycdesk] 握手在 ${handshakeTimeout.inMilliseconds}ms 内没有结果，按超时处理');
+    //
+    // 一行里必须能分开三段（2026-12-05 现场只有一句「12000ms 没结果」，查不出卡在哪）：
+    //   * 对端证书都没拿到 → TCP/TLS 没完成，或者**拨的不是 NYCDesk 主机**（例如把信令
+    //     服务器当成了对端地址：TLS 照样通，会话协议永远没有回应）；
+    //   * 拿到了证书 → TLS 已通，卡在会话握手（SRP/首条会话消息）。
+    debugPrint('[nycdesk] 握手在 ${handshakeTimeout.inMilliseconds}ms 内没有结果，按超时处理'
+        '（${_stallPhase()}）');
     native.disconnect();
     return const _EarlyError(nycdeskErrTimeout);
+  }
+
+  /// 超时那一刻卡在哪一段（只看 DLL 已经告诉我们的事实，不猜）。
+  String _stallPhase() {
+    final String? pin = native.peerPin;
+    if (pin != null && pin.isNotEmpty) {
+      return 'TLS 已通（对端出示 ${pin.substring(0, pin.length < 12 ? pin.length : 12)}…）、'
+          '会话握手没有回应';
+    }
+    return 'TLS 未完成或对端不是 NYCDesk 主机（没有拿到对端证书）';
   }
 
   /// 起注入统计轮询；已有轮询先停掉（重连后不要留两个）。

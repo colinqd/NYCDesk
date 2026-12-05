@@ -112,6 +112,32 @@ bool ComputeViewportCrop(const CropRequest& request, CropPlan* plan,
  */
 bool PlanNeedsReconfigure(const CropPlan& previous, const CropPlan& next);
 
+/**
+ * 一块矩形的像素尺寸。单独一个类型只为一件事：把「哪个数是桌面、哪个数是这一帧」
+ * 变成签名的一部分，调用点没法把两个同类型的 uint32 位置传反。
+ */
+struct SourceExtent {
+  std::uint32_t width{0};
+  std::uint32_t height{0};
+};
+
+/**
+ * `session.viewport_ack` 的 `source_width/source_height` 要报的尺寸 = **桌面**尺寸。
+ *
+ * 为什么不能直接报交付帧（[delivered_width]）：GPU 捕获后端（`SetFrameGeometry` 承诺 Ok 的
+ * WGC/GDI 路径）交付的已经是**裁剪 + 缩放后**的那一块，它的宽高是 out_*，不是桌面。
+ * 拿它当 source，`crop/source` 就恒等于整帧，主控端于是把这一块当成整块桌面去摆放 ——
+ * 画面比例与落点一起偏，而 ack 自身完全自洽（source == crop == out），现场没有日志能看出来
+ * （2026-12-05 真机 `ack桌面 572×1080 ≠ 618`，NYCD-151）。
+ *
+ * [capture_source_width]/[capture_source_height] 是采集源（桌面的物理像素）的实测尺寸：
+ * 会话层每拿到一张**整帧**就重新量一次，所以它才是"桌面多大"的唯一事实。
+ * 还没量到（首帧之前为 0）时退回交付尺寸 —— 那时主控端也还没有帧，谁说了都不算。
+ */
+SourceExtent AckSourceExtent(std::uint32_t delivered_width, std::uint32_t delivered_height,
+                             std::uint32_t capture_source_width,
+                             std::uint32_t capture_source_height);
+
 }  // namespace media
 }  // namespace nycdesk
 

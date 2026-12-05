@@ -2147,10 +2147,17 @@ Status RunHost(const HostConfig& config) {
       viewport_pending = false;
       protocol::ViewportAck ack{};
       ack.seq = viewport_seq;
+      // source_* 是**桌面**尺寸，不是这一帧（NYCD-151）。GPU 捕获后端交出来的已经是裁剪+
+      // 缩放后的那一块，用 frame_width 会让 crop/source 恒等于整帧 —— 主控端把这一块当成
+      // 整块桌面摆放，画面比例与落点一起偏，而 ack 自身看着完全自洽（2026-12-05 现场
+      // `整帧 572×1080 → 572×1080`，同时 `ack桌面 572×1080 ≠ 618`）。
+      const media::SourceExtent source_extent = media::AckSourceExtent(
+          frame_width, frame_height, capture_source_width, capture_source_height);
       ack.source_width =
-          static_cast<std::uint16_t>(frame_width > 65535u ? 65535u : frame_width);
-      ack.source_height =
-          static_cast<std::uint16_t>(frame_height > 65535u ? 65535u : frame_height);
+          static_cast<std::uint16_t>(source_extent.width > 65535u ? 65535u : source_extent.width);
+      ack.source_height = static_cast<std::uint16_t>(source_extent.height > 65535u
+                                                        ? 65535u
+                                                        : source_extent.height);
       ack.crop_x = sent.source_x;
       ack.crop_y = sent.source_y;
       ack.crop_w = sent.source_width;

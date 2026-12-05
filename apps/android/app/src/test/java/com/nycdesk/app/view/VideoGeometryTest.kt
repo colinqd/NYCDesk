@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * 画面几何必须是**纯函数**且**只能等比**（NYCD-149）。
@@ -316,6 +317,69 @@ class VideoGeometryTest {
         val unknown = VideoGeometry.frameRect(liar, SourceRect.FULL, null, null)
         assertEquals(liar.contentWidth, unknown.contentWidth, 1e-9)
         assertEquals(liar.contentHeight, unknown.contentHeight, 1e-9)
+    }
+
+    // ---------- 5. 图层矩形 vs 解码器写的缓冲（2026-12-05「缩放/拖动就花屏」） ----------
+
+    @Test
+    fun `缩放与拖动只改图层矩形，解码器写的那块缓冲一直是帧像素`() {
+        // 现场读数：`画面 618×1080 · 缩放 0.8x · 整帧 572×1080 → 572×1080 (Normal) · 绘 947×1655`。
+        // 0.8x / 1.0x / 2.1x 的图层矩形差很多（而且放大后比视口还大），但解码器写的那块缓冲
+        // 必须一直是 572×1080：SurfaceView 的缓冲几何若跟着图层每帧换一次，媒体解码器就在往
+        // 一块**它没有被通知过**的缓冲里写 —— 现场看到的「同一段文字在不同位置反复出现」
+        // 正是这种撕裂 + 重采样的形状。
+        val viewport = RemoteViewport()
+        viewport.setFrameSize(572, 1080)
+        viewport.offerFrame(SourceRect.FULL, 572, 1080)
+        viewport.commitOfferedFrame()
+        val rects = mutableListOf<LetterboxFit>()
+        for (scale in listOf(0.8, 1.0, 2.1)) {
+            viewport.applyPinch(618.0, 1080.0, 309.0, 540.0, scale / viewport.scale)
+            val rect = viewport.fit(618.0, 1080.0)
+            rects.add(rect)
+            val buffer = VideoGeometry.surfaceBufferSize(
+                572, 1080, rect.contentWidth.roundToInt(), rect.contentHeight.roundToInt(),
+            )
+            assertEquals("${scale}x 下缓冲被跟着图层尺寸改了", 572, buffer.first)
+            assertEquals("${scale}x 下缓冲被跟着图层尺寸改了", 1080, buffer.second)
+        }
+        // 对照：图层矩形确实随倍率变了（否则上面那三条会被「什么都没变」满足）。
+        assertTrue("0.8x 的图层必须比 2.1x 小，否则这条用例没在测缩放", rects[0].contentWidth < rects[2].contentWidth)
+        assertTrue("0.8x 的图层必须比视口小", rects[0].contentWidth < 618.0)
+
+        // 还没有帧的时候没有形状可说：缓冲只能跟随视图（旧行为，不崩）。
+        val unknown = VideoGeometry.surfaceBufferSize(null, null, 618, 1080)
+        assertEquals(618, unknown.first)
+        assertEquals(1080, unknown.second)
+    }
+
+    @Test
+    fun `frameRect 幂等：已经按帧摆好的矩形再钳一次一分不动`() {
+        // 裁剪帧 + 谎报的桌面矩形：第一次收敛到帧宽高比，再钳一次必须逐位相同 ——
+        // 不幂等就会在「每帧重新摆放」的热路径上一点点漂（拖动时表现为画面缓慢变形）。
+        val once = VideoGeometry.frameRect(LetterboxFit(947.0, 1655.0, -100.0, -200.0), SourceRect.FULL, 572, 1080)
+        val twice = VideoGeometry.frameRect(once, SourceRect.FULL, 572, 1080)
+        assertEquals(once, twice)
+        assertEquals(572.0 / 1080.0, once.contentWidth / once.contentHeight, VideoGeometry.ASPECT_TOLERANCE)
+    }
+
+    @Test
+    fun `拖动只平移不改尺寸，重复读同一份几何不累积`() {
+        // 2.1x 下横向拖 100px：宽度与高度一个像素都不变，只有 left 跟着走。
+        val viewport = RemoteViewport()
+        viewport.setFrameSize(1216, 738)
+        viewport.offerFrame(SourceRect.FULL, 1216, 738)
+        viewport.commitOfferedFrame()
+        viewport.applyPinch(908.0, 932.0, 454.0, 466.0, 2.1)
+        val before = viewport.fit(908.0, 932.0)
+        viewport.applyPan(908.0, 932.0, -100.0, 0.0)
+        val after = viewport.fit(908.0, 932.0)
+        assertEquals(before.contentWidth, after.contentWidth, 1e-9)
+        assertEquals(before.contentHeight, after.contentHeight, 1e-9)
+        assertEquals(before.offsetX - 100.0, after.offsetX, 1e-9)
+        assertEquals(before.offsetY, after.offsetY, 1e-9)
+        // 纯函数：同一份几何连读两次逐位相同（没有随机/累积状态）。
+        assertEquals(after, viewport.fit(908.0, 932.0))
     }
 
     @Test

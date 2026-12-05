@@ -149,6 +149,32 @@ object VideoGeometry {
     }
 
     /**
+     * `SurfaceView` 的**缓冲**尺寸（像素）：解码器写的那块内存必须一直是帧像素。
+     *
+     * 为什么不能让它跟着图层矩形走（2026-12-05 真机「缩放/拖动就花屏」）：`SurfaceView` 没调
+     * `setFixedSize` 时，缓冲几何**跟随视图尺寸** —— 而 [fit] 的矩形在每次缩放/拖动里都会变
+     * （放大后甚至比视口还大，现场读数 `绘 947×1655`）。也就是说用户每挪一下画面，SurfaceView
+     * 就换一次缓冲几何，而 `MediaCodec` 是在 `configure` 时按固定输出格式分配缓冲的：
+     * 它没有被通知过尺寸变了，于是继续往一块形状已经变了的缓冲里写 —— 现场看到的是
+     * 「同一段文字在不同位置反复出现」的撕裂与错位条带。
+     *
+     * 分开之后两者的职责才清楚：缓冲 = **这一帧**（只由解码器报的像素决定），图层矩形 =
+     * **画多大**（缓存缩放/平移，由 SurfaceFlinger 整帧采样）。帧尺寸未知时没有形状可说，
+     * 退回跟随视图 —— 那也是 `setFixedSize` 之前的默认行为，不会因为猜错而不显示。
+     */
+    fun surfaceBufferSize(
+        frameWidth: Int?,
+        frameHeight: Int?,
+        viewWidth: Int,
+        viewHeight: Int,
+    ): Pair<Int, Int> =
+        if (isFrameSize(frameWidth, frameHeight)) {
+            frameWidth!! to frameHeight!!
+        } else {
+            viewWidth to viewHeight
+        }
+
+    /**
      * 渲染矩形相对帧宽高比的偏差（相对值，0 = 等比）。帧尺寸未知时返回 NaN。
      *
      * 读数与日志用它把「这一帧画得对不对」变成可读的一个数：现场验收只要看它是不是 0，

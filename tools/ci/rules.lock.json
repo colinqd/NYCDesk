@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "b80cea717e15a88c",
-          "value": 17348,
-          "why": "NYCD-147/148/149 合并后 dup 基线随代码变化刷新（阈值未改）"
+          "digest": "2ece38fb001c7705",
+          "value": 17384,
+          "why": "NYCD-151：Dart/Kotlin 改动后刷新 dup 棘轮基线（阈值未变）"
         },
         "abs_headroom": {
-          "digest": "eaa0689a095d4394",
-          "value": 336,
-          "why": "NYCD-147/148/149 合并后 dup 基线随代码变化刷新（阈值未改）"
+          "digest": "a4e987d17584557e",
+          "value": 326,
+          "why": "NYCD-151：Dart/Kotlin 改动后刷新 dup 棘轮基线（阈值未变）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "e157048c2e0ae60e",
-          "value": 17012,
-          "why": "NYCD-147/148/149 合并后 dup 基线随代码变化刷新（阈值未改）"
+          "digest": "6022f32eeeb41508",
+          "value": 17058,
+          "why": "NYCD-151：抽公共棋盘夹具后刷新 dup 棘轮基线（17058/17382，headroom +324）；阈值未变"
         },
         "files": {
-          "digest": "ff108b68b0e9bc1e",
-          "value": 784,
-          "why": "NYCD-147/148/149 合并后 dup 基线随代码变化刷新（阈值未改）"
+          "digest": "9e04a49e57866951",
+          "value": 785,
+          "why": "NYCD-151：抽公共棋盘夹具后刷新 dup 棘轮基线（17058/17382，headroom +324）；阈值未变"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "a876c88e7ea6d049",
-          "value": "4d19cbc66ff87d26e7c9540db57fcab056a590756b223fda14f281fad5824707",
-          "why": "NYCD-147/148/149 合并后 dup 基线随代码变化刷新（阈值未改）"
+          "digest": "aebdabaa880e60f8",
+          "value": "ea1d0621861117c19c065ec47f54ceb80b2be5f08390f1e2bb7b8f666eafd124",
+          "why": "NYCD-151：Dart/Kotlin 改动后刷新 dup 棘轮基线（阈值未变）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "1075824888be7e05",
-          "value": 1156530,
-          "why": "NYCD-147/148/149 合并后 dup 基线随代码变化刷新（阈值未改）"
+          "digest": "72985989c7e3cdfd",
+          "value": 1158904,
+          "why": "NYCD-151：Dart/Kotlin 改动后刷新 dup 棘轮基线（阈值未变）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

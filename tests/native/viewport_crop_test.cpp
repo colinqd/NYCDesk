@@ -191,3 +191,27 @@ TEST(viewport_crop_pan_keeps_output_size_so_no_reconfigure) {
   CHECK_EQ(zoomed.out_width, 640u);
   CHECK(nycdesk::media::PlanNeedsReconfigure(before, zoomed));
 }
+
+// ack 的 source_* 报的是**桌面**，不是这一拍交付的那一块（2026-12-05，NYCD-151）。
+//
+// 现场：GPU 捕获后端交付的已经是裁剪+缩放后的帧（572×1080），会话层把交付尺寸当成桌面
+// 上报，于是 crop/source 恒等于整帧 —— 主控端把这一块当成整块桌面摆放，画面比例与落点
+// 一起偏，而 ack 自身完全自洽（`整帧 572×1080 → 572×1080` 与 `ack桌面 572×1080 ≠ 618`
+// 出现在同一行读数里）。
+TEST(viewport_crop_ack_source_is_desktop_not_delivered_crop) {
+  // 桌面 879 × 1080 的一屏，裁出来交付的是 572×1080（现场那一组比例）。
+  nycdesk::media::SourceExtent extent =
+      nycdesk::media::AckSourceExtent(572, 1080, 879, 1080);
+  CHECK_EQ(extent.width, 879u);
+  CHECK_EQ(extent.height, 1080u);
+
+  // 首帧之前量不到源几何：只能报交付尺寸（那一刻主控端手里也没有帧，谁说了都不算）。
+  extent = nycdesk::media::AckSourceExtent(572, 1080, 0, 0);
+  CHECK_EQ(extent.width, 572u);
+  CHECK_EQ(extent.height, 1080u);
+
+  // 只量到一维（源几何半残）也退回：source 的宽高来自两个时代比报错更贵。
+  extent = nycdesk::media::AckSourceExtent(572, 1080, 879, 0);
+  CHECK_EQ(extent.width, 572u);
+  CHECK_EQ(extent.height, 1080u);
+}

@@ -107,18 +107,7 @@ class UniformCaptureBackend final : public BufferBackedCaptureBackend {
       }
       return;
     }
-    for (std::uint16_t y = 0; y < height_; ++y) {
-      std::uint8_t* row = buffer_.data() + static_cast<std::size_t>(y) * stride_;
-      for (std::uint16_t x = 0; x < width_; ++x) {
-        const bool lit = ((x / 8u) + (y / 8u)) % 2u == 0u;
-        const std::uint8_t value = lit ? 0xFFu : 0x00u;
-        std::uint8_t* pixel = row + static_cast<std::size_t>(x) * 4u;
-        pixel[0] = value;  // B
-        pixel[1] = value;  // G
-        pixel[2] = value;  // R
-        pixel[3] = 0xFFu;
-      }
-    }
+    PaintCheckerboard(buffer_, stride_, width_, height_);
   }
 
   std::uint16_t width_{0};

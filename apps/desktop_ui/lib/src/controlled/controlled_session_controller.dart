@@ -4,8 +4,12 @@
 //   * 默认 idle —— 不起进程、不监听任何端口，App 启动不被控；
 //   * 只有 [allow] 会开被控，而它只由本机用户的显式动作调用（页面按钮 / 托盘菜单）；
 //   * 授权**不落盘**：进程内状态，App 重启回到 idle；
-//   * 一条授权只服务一条会话（host_runner 跑完一条就退出），会话结束即回到 idle ——
-//     「对方掉线了但东西还开着」这种状态在这里不存在。
+//   * 一条授权服务宿主进程的一生，不是一场会话：`--serve` 的宿主长驻（NYCD-145 之后更是
+//     刻意如此），一场会话结束它接着等下一场 —— 于是「这一场结束」只把界面收回「在线」，
+//     授权仍然有效；只有进程退出（或用户点断开）才回到 idle。
+//   * 「对面断开了」的唯一机器信号是宿主的 `session.done`（JSON 事件行）：它必须让界面
+//     在同一个事件里回到 waiting，否则界面停在「有会话」+「断开被控」——一场已经不存在的
+//     会话（2026-12-05 现场）。
 
 import 'dart:async';
 
@@ -767,6 +771,26 @@ class ControlledSessionController extends ChangeNotifier {
     }
     if (signal.peerName != null) {
       _peerName = signal.peerName;
+    }
+    if (signal.sessionDone) {
+      // 一条会话结束**不等于**授权结束：`--serve` 起的宿主是长驻的（NYCD-145 双路武装之后
+      // 更是刻意如此，一场跑完它接着等下一个主控端）。界面必须跟着回到「在线」，
+      // 否则主控端已经断开，本机还写着「有会话」并给一颗「断开被控」——那个按钮对着一场
+      // 不存在的会话（2026-12-05 现场）。进程真的退出时由 [_onExit] 收尾（现在它不会）。
+      //
+      // 只清**这一场**的量：配对码与端口是授权的，留着才能立刻接下一场。
+      _appliedInputs = 0;
+      _controllingSince = null;
+      _sessionPin = null;
+      _framesPerSecond = null;
+      _kilobitsPerSecond = null;
+      _peerName = null;
+      if (_process != null && _phase == ControlledPhase.controlling) {
+        _setPhase(ControlledPhase.waiting);
+        return;
+      }
+      _notify();
+      return;
     }
     if (signal.srpOk) {
       // 配对通过 = 注入路径已开：从这一刻起本机真的能被操作。
