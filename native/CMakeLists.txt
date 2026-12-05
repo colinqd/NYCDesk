@@ -151,6 +151,13 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/video_wire_test.cpp
   # 摄像头会话状态机（schema_rev 21）：拒绝/无设备/被占用三条失败路径 + 降档顺序。
   ${NYCDESK_TEST_DIR}/camera_session_test.cpp
+  # 麦克风会话状态机（schema_rev 24）：默认拒绝且不碰后端、设备消失必须报 AUDIO_NO_DEVICE、
+  # 起停与换设备先停旧的。后半段的判别用例同时钉住 audio_* 与 camera_* 的线上互斥。
+  ${NYCDESK_TEST_DIR}/audio_session_test.cpp
+  # 音频帧时长换算：AAC 一帧 21.333ms，按整数毫秒累加必然漂移，差分取整才不漂。
+  ${NYCDESK_TEST_DIR}/audio_timing_test.cpp
+  # 音频链路与 OS 无关的两段纯逻辑：PCM 环形缓冲（丢最旧 + 计数）与 AAC 攒帧/ASC 解析。
+  ${NYCDESK_TEST_DIR}/audio_codec_test.cpp
   ${NYCDESK_TEST_DIR}/quality_test.cpp
   ${NYCDESK_TEST_DIR}/input_grant_test.cpp
   ${NYCDESK_TEST_DIR}/peer_session_test.cpp
@@ -329,6 +336,10 @@ set(NYCDESK_TEST_SUITES
     udp_punch
     udp_stun
     p2p_path
+    # 麦克风会话状态机（schema_rev 24）：用例名前缀即过滤词。
+    audio_session
+    audio_timing
+    audio_codec
     # 多候选竞速与端口映射（NYCD-146）：用例名前缀即过滤词，注册名拼错 = 一条都没跑。
     candidate_race
     port_map
@@ -394,6 +405,9 @@ add_executable(viewport_ack_truth_tests
   # 一整拍花了多久（NYCD-134）：同样必须真跑 RunHost，捕获后端换成"按命令卡住/超时"的假后端。
   # 理由与上一条相同 —— 慢拍要能在**真会话循环**里量出来，而不是在一个自己拼的循环里。
   ${NYCDESK_TEST_DIR}/host_tick_span_test.cpp
+  # 三条媒体源互不依赖（NYCD-154）：只开音频也要出声、开视频不影响音频时序、关音频后
+  # 视频不掉帧、未授权时拒绝且不发一个字节。判据读的是**线上**的音频包/视频包。
+  ${NYCDESK_TEST_DIR}/host_audio_test.cpp
   # TLS 出口替身（与 host_parent_gone_child 共用同一份实现）。
   ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support/tls_stub.cpp
   # 中继拨号是 common 的纯逻辑，只是历史上只进 win_media 清单（与 host_parent_gone_child 同一条先例）。
@@ -427,6 +441,8 @@ add_test(NAME host_tick_span COMMAND viewport_ack_truth_tests --filter=host_tick
 # 新会话首帧必须是 IDR（NYCD-152）：`--serve` 每场新建编码器，而会话开头从来没有人请求过
 # IDR —— 第二次连接的主控端是干净解码器，首包是 P 帧就黑到下一个 GOP。
 add_test(NAME session_first_frame_idr COMMAND viewport_ack_truth_tests --filter=session_first_frame_idr)
+# 三条媒体源的独立性（NYCD-154）：用例名前缀即这条 ctest 的过滤词。
+add_test(NAME host_audio COMMAND viewport_ack_truth_tests --filter=host_audio)
 
 # ---------------------------------------------------------------------------
 # W2.3 peer 单二进制

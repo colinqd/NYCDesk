@@ -7,6 +7,7 @@ import com.nycdesk.app.input.NormalizedPoint
 import com.nycdesk.app.media.KeyframeResync
 import com.nycdesk.app.media.MediaHeader
 import com.nycdesk.app.media.VideoFrameAssembler
+import com.nycdesk.app.protocol.AudioMsg
 import com.nycdesk.app.protocol.Base64
 import com.nycdesk.app.protocol.FileInbound
 import com.nycdesk.app.protocol.FileMsg
@@ -326,6 +327,18 @@ class SessionClient(
      */
     var onCameraFrame: ((VideoFrameAssembler.CompleteFrame) -> Unit)? = null
 
+    /**
+     * 入站的一帧远端音频（schema_rev 24）：raw AAC + 序号 + 时长，已从 20 字节媒体头剥离。
+     *
+     * 为什么在 [dispatchFrame] 里就地分流、不进组帧器：音频帧永远只有一个分片
+     * （64 kbps 下约 170 字节，远小于 1200 的 MTU）。判据是 kind=Audio + stream_id=3。
+     */
+    data class AudioPacket(val seq: Long, val aac: ByteArray, val durationMs: Int)
+
+    /** 音频帧回调（读线程）。只投递给播放线程，别在这里解码/播放。 */
+    @Volatile
+    var onAudioPacket: ((AudioPacket) -> Unit)? = null
+
     /** 摄像头这一路收到的完整帧数（读数用；断开时清零）。 */
     @Volatile
     var cameraFrames: Long = 0
@@ -346,6 +359,22 @@ class SessionClient(
         if (MediaHeader.isMedia(frame)) {
             // 反馈口径与 native client_runner 一致：整包字节（含媒体头），不是解出来的载荷。
             mediaBytes += frame.size.toLong()
+            // 音频（schema_rev 24）：自己的流号、自己的消费方，**不进**视频组帧器 ——
+            // 组帧器只认 0/1 两路，喂进去只会被记成"未知流丢弃"，日志里凭空多出一堆丢帧。
+            val header = MediaHeader.parse(frame)
+            if (header != null && header.kind == MediaHeader.KIND_AUDIO) {
+                if (header.streamId != MediaHeader.STREAM_AUDIO || header.fragTotal != 1) {
+                    return  // 不是本端认识的音频包：丢掉，不冒充成视频帧
+                }
+                onAudioPacket?.invoke(
+                    AudioPacket(
+                        header.frameId,
+                        frame.copyOfRange(MediaHeader.SIZE, frame.size),
+                        header.durationMs,
+                    ),
+                )
+                return
+            }
             // 单调时钟：装配超时是纯粹的时间间隔问题，墙上时钟被 NTP 拨一下就成批误判。
             val now = SystemClock.elapsedRealtime()
             // 流号来自**这一片**的头：两路流的 frame_id 各自独立，混在一起就会互相吃分片。
@@ -1447,17 +1476,29 @@ class SessionClient(
         trySendMedia("摄像头") { sendRaw(Msg.cameraStop(cameraId, "client_closed"), "camera_stop") }
 
     /**
-     * 麦克风（`session.audio_start` / `audio_stop`，schema_rev 24）。
+     * 麦克风（`session.audio_start` / `audio_stop`，schema_rev 24，NYCD-154）。
      *
-     * TODO(NYCD-154)：本基线（schema_rev 23）**没有**这两条消息，生成物里也没有对应构造函数。
-     * NYCD-154 落地后，这里换成 `sendRaw(AudioMsg.start(audioId, kbps), "audio_start")` 与
-     * `sendRaw(AudioMsg.stop(audioId, detail), "audio_stop")`，并把 `RemoteControlInbound` 里的
-     * `audio_state` 解析接到 [com.nycdesk.app.session.MediaSwitches.onState]。在它合入之前不让按钮
-     * 静默：返回值就是给用户看的那句话（[MediaSwitches.AUDIO_UNSUPPORTED]）。
+     * 空 audio_id = 系统默认设备：这是用户在拿到设备表之前最自然的请求形态，被控端会按默认
+     * 设备解析并在 `audio_state` 里回报实际是哪一台。回执走 `RemoteControlInbound.AudioState`
+     * → [com.nycdesk.app.session.MediaSwitches.onState]（界面只认回执，不认点击）。
      */
-    override fun startAudio(): String? = MediaSwitches.AUDIO_UNSUPPORTED
+    override fun startAudio(): String? =
+        trySendMedia("麦克风") { sendRaw(AudioMsg.start(), "audio_start") }
 
-    override fun stopAudio(audioId: String): String? = MediaSwitches.AUDIO_UNSUPPORTED
+    /**
+     * `session.audio_stop`：`audio_id` 必填（它就是这条消息的判别键）。
+     *
+     * 正常路径带的是 `audio_state` 里那台**实际在开**的设备 id；还没收到第一条 `audio_state`
+     * 就点"关"时是空的，此时发 [PLACEHOLDER_AUDIO_ID]：被控端的 `AudioSession::Stop` 停的是
+     * 当前在推的那一路（不信这个 id 挑设备），所以占位值不会关错设备，只是日志里难看一点。
+     */
+    override fun stopAudio(audioId: String): String? =
+        trySendMedia("麦克风") {
+            sendRaw(AudioMsg.stop(audioId.ifEmpty { PLACEHOLDER_AUDIO_ID }), "audio_stop")
+        }
+
+    /** `audio_stop` 的占位 id：只在"还没收到 audio_state 就点关"时用（见 [stopAudio]）。 */
+    private val PLACEHOLDER_AUDIO_ID = "default"
 
     /**
      * 媒体开关的发送包装：**返回原因**而不是抛异常。

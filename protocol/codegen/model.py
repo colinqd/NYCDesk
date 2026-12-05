@@ -59,13 +59,15 @@ BYTE_WIDTH = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i16": 2, "i32": 4, "f32": 
 #     protocol_dispatch.hpp 文件头记录过的那种判别漂移。
 #   * 摄像头（schema_rev 22，NYCD-75）：camera_list(32) / camera_start(33) /
 #     camera_stop(34) / camera_state(35)。
+#   * 麦克风（schema_rev 24，NYCD-154）：audio_list(38) / audio_start(39) /
+#     audio_stop(40) / audio_state(41)。与摄像头族同构但同意开关独立（--allow-audio）。
 #   * 可视区（schema_rev 22）：viewport(36) / viewport_ack(37)。为什么是两条而不是
 #     给 config 加字段：config 表达「整帧最多输出多宽」，对「裁哪一块」没有位置可填；
 #     而 ack 必须回报**被控端实际采用的**矩形（它可能因为带宽或几何拒绝了这次裁剪），
 #     主控端据此才能决定「零缩放直出」还是「照旧缩放显示」。
 # 合并顺序（2026-12-01）：摄像头先合入占 32..35，本族的 32/33 随之平移到 36/37 ——
 # 会话 id 必须从 1 连续（validate 硬约束），所以"谁先合谁占号"是唯一可行的规则。
-SESSION_COUNT = 37
+SESSION_COUNT = 41
 # 信令消息 id 101..114：8 条请求/推送（register/lookup/connect/candidate/relay/ping/error
 # + punch_offer）+ 5 条应答（register_reply/lookup_reply/connect_reply/candidate_reply/
 # ping_reply）+ 1 条回执（punch_reply）。
@@ -80,7 +82,7 @@ MESSAGE_COUNT = SESSION_COUNT + SIGNALING_COUNT
 # 客户端要报一个码就必须在这里登记，否则 App 只能自己编字符串。
 # schema_rev 17 起 27 条：PAIR_CODE_TAKEN（register 的拒绝原因，被控端据此换码而不是静默降级）。
 # schema_rev 18 起 28 条：PAIR_CODE_REQUIRED（服务端不再替被控端生成随机码时，无码注册的拒绝原因）。
-ERROR_COUNT = 31
+ERROR_COUNT = 34
 NEW_ERROR_NAMES = (
     "VERSION_UNSUPPORTED",
     "PAIR_CODE_INVALID",

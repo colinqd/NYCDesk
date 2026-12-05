@@ -384,9 +384,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "535fa30d7e25dd8a",
-          "value": 23,
-          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
+          "digest": "c2356069e9d1e79c",
+          "value": 24,
+          "why": "schema_rev_max 23 -> 24：NYCD-154 让被控端的麦克风成为独立于桌面视频与摄像头的第三路媒体源（session.audio_list/audio_start/audio_stop/audio_state 四条消息 + AudioStreamState/AudioDevice + AUDIO_NO_DEVICE/AUDIO_BUSY/AUDIO_DENIED 三条错误码，全部由 protocol/codegen/gen.py 生成）。这是协议版本本身要往前走，不是判据放宽：contract 门禁的 29 项（三端常量/枚举/消息字段/错误码全等）在 rev=24 上逐项仍绿。顺手记：media.header 的第 17 字节由 reserved 改名为 duration_ms（偏移/字节数/类型不变），W1_MEDIA_EXT 的判据措辞随名字更新，守的东西没变。"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

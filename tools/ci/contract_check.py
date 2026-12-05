@@ -1025,7 +1025,11 @@ W1_GRANT_FIELDS = (
     ("expires_at_ms", "u64"),
     ("revoked", "bool"),
 )
-W1_MEDIA_EXT = (("stream_id", 16, "u8"), ("reserved", 17, "u8"), ("display_id", 18, "u16"))
+# offset 17 的字节：schema_rev 24 起名字由 `reserved` 改成 `duration_ms`（音频每帧的时长，
+# 视频写 0 = 未知）。**字节数、偏移、类型都没变**，所以这条判据守住的东西没变 ——
+# "第 17 字节必须是 u8 且三端都有这个字段"。改名而不是新增字段，是因为 20 字节的头已经没有
+# 空位，而时长必须随帧走（抖动缓冲按它排程）。
+W1_MEDIA_EXT = (("stream_id", 16, "u8"), ("duration_ms", 17, "u8"), ("display_id", 18, "u16"))
 W1_NEW_ERRORS = (
     ("ROLE_CONFLICT", 14, False),
     ("GRANT_DENIED", 15, True),
@@ -1154,7 +1158,8 @@ def check_media_header_ext(root: Path, artifacts: Artifacts, cpp_override: str |
     for name, _offset, _type in W1_MEDIA_EXT:
         if not _mentions(dart_body, name):
             problems.append(f"Dart MediaHeader 缺字段 {name}")
-    return verdict("media_header_ext", problems, "媒体头 20 字节，stream_id/reserved/display_id 位于 16/17/18 且三端一致")
+    return verdict("media_header_ext", problems,
+                   "媒体头 20 字节，stream_id/duration_ms(旧名 reserved)/display_id 位于 16/17/18 且三端一致")
 
 
 def check_input_norm(root: Path, protocol_override: dict | None = None) -> Check:

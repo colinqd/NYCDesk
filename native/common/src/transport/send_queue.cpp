@@ -36,6 +36,8 @@ const char* SendClassName(SendClass cls) noexcept {
   switch (cls) {
     case SendClass::Reliable:
       return "reliable";
+    case SendClass::Audio:
+      return "audio";
     case SendClass::File:
       return "file";
     case SendClass::Video:
@@ -59,6 +61,8 @@ SendQueue::SendQueue(Channel& channel, Clock& clock, SendQueueConfig config)
 
 SendQueue::Lane& SendQueue::LaneFor(SendClass cls) noexcept {
   switch (cls) {
+    case SendClass::Audio:
+      return audio_;
     case SendClass::File:
       return file_;
     case SendClass::Video:
@@ -71,6 +75,8 @@ SendQueue::Lane& SendQueue::LaneFor(SendClass cls) noexcept {
 
 const SendQueue::Lane& SendQueue::LaneFor(SendClass cls) const noexcept {
   switch (cls) {
+    case SendClass::Audio:
+      return audio_;
     case SendClass::File:
       return file_;
     case SendClass::Video:
@@ -93,8 +99,11 @@ Status SendQueue::Send(SendClass cls, ByteSpan payload) {
   }
   Lane& lane = LaneFor(cls);
   if (cls != SendClass::Reliable) {
-    const std::size_t limit =
-        cls == SendClass::File ? config_.max_file_queue_bytes : config_.max_video_queue_bytes;
+    // 三类的上限各自回答一个不同的问题（见 SendQueueConfig），不能用三元表达式挤成两档 ——
+    // 那样音频会拿到视频的 4 MB 上限，而它的"安全阀"语义是 256 KB。
+    const std::size_t limit = cls == SendClass::Audio ? config_.max_audio_queue_bytes
+                              : cls == SendClass::File ? config_.max_file_queue_bytes
+                                                       : config_.max_video_queue_bytes;
     if (lane.queued_bytes + payload.size > limit) {
       ++stats_.enqueue_rejected;
       return Status::Busy;
@@ -214,7 +223,34 @@ Status SendQueue::Pump() {
       budget = size >= budget ? 0 : budget - size;
     }
 
-    // 2) File：最多 file_burst_chunks 块，然后让出。通道缓冲已满就整段跳过（下一拍再来）。
+    // 2) Audio：一轮内全部发掉（与 Reliable 同一条理由，但受通道背压约束）。
+    //
+    // 为什么必须在 File 之前：一条 21 ms 的音频帧排在 512 KB 的文件块后面，就是几秒钟
+    // 静音。为什么受 ChannelBackedUp 约束而不是无条件放行：音频是无界流量，无条件写会让
+    // 通道缓冲里堆满音频，反而把视频与文件全部挤成超时（那正是「音频把链路吃满」）。
+    // 背压时丢弃由调用方负责（它有自己的丢帧账），这里不做"降质"。
+    while (!audio_.queue.empty() && budget > 0) {
+      if (ChannelBackedUp()) {
+        ++stats_.deferred_for_backpressure;
+        break;
+      }
+      const std::size_t size = audio_.queue.front().payload.size();
+      const Status sent = SendFront(audio_, SendClass::Audio);
+      if (sent == Status::Busy) {
+        ++stats_.deferred_for_backpressure;
+        break;
+      }
+      if (!IsOk(sent)) {
+        DropQueued(SendClass::Audio);
+        DropQueued(SendClass::File);
+        DropQueued(SendClass::Video);
+        return sent;
+      }
+      sent_any = true;
+      budget = size >= budget ? 0 : budget - size;
+    }
+
+    // 3) File：最多 file_burst_chunks 块，然后让出。通道缓冲已满就整段跳过（下一拍再来）。
     if (!ChannelBackedUp()) {
       // 每块之前都复核一次：一轮 8 个块是"让路粒度"，不是"可以超发的许可证"。
       // 只在循环外查一次，实测积压会冲到 allowance + 8 块（24 KB/s 上多压出 200 ms）。
@@ -239,7 +275,7 @@ Status SendQueue::Pump() {
       ++stats_.deferred_for_backpressure;
     }
 
-    // 3) Video：让路一次 = 一条消息（一个分片）。分片本身不可再切（见 session-channels §2.2）。
+    // 4) Video：让路一次 = 一条消息（一个分片）。分片本身不可再切（见 session-channels §2.2）。
     if (!video_.queue.empty()) {
       if (ChannelBackedUp()) {
         ++stats_.deferred_for_backpressure;
@@ -264,15 +300,19 @@ Status SendQueue::Pump() {
   }
 
   RecomputeDelayStats(reliable_);
+  RecomputeDelayStats(audio_);
   RecomputeDelayStats(file_);
   RecomputeDelayStats(video_);
   stats_.reliable = reliable_.stats;
+  stats_.audio = audio_.stats;
   stats_.file = file_.stats;
   stats_.video = video_.stats;
   stats_.reliable.queued_messages = reliable_.queue.size();
+  stats_.audio.queued_messages = audio_.queue.size();
   stats_.file.queued_messages = file_.queue.size();
   stats_.video.queued_messages = video_.queue.size();
   stats_.reliable.queued_bytes = reliable_.queued_bytes;
+  stats_.audio.queued_bytes = audio_.queued_bytes;
   stats_.file.queued_bytes = file_.queued_bytes;
   stats_.video.queued_bytes = video_.queued_bytes;
   return Status::Ok;

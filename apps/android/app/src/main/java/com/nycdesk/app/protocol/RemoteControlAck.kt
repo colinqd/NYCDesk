@@ -153,15 +153,34 @@ sealed class RemoteControlInbound {
      * 判别不看 `action`（这条没有），而看 `state` 的**取值**落在 CameraStreamState 里：
      * lock_state 也用 `state`，但它的取值是 Locked/Unlocked，两组 wire 名不相交。
      *
-     * TODO(NYCD-154)：麦克风的 `audio_state`（schema_rev 24）落地后，照这里加一条
-     * `AudioState`（判据是 `audio_id` 这个键），并接进 `MediaSwitches.onState(AUDIO, …)`。
-     * 本基线没有这条消息，所以只留调用点、不猜格式。
+     * 麦克风那一路的状态见下面的 [AudioState]。
      */
     data class CameraState(
         val state: String,
         val cameraId: String,
         val errorCode: String,
         val message: String,
+    ) : RemoteControlInbound()
+
+    /**
+     * `session.audio_state`（id=41，schema_rev 24）：麦克风这一路的状态，拒绝与错误也走这条。
+     *
+     * **判据是 `sample_rate`，不是 `audio_id`**：`audio_id` 是可选字段，设备未定时（denied /
+     * 无设备）生成器会**省略**这个键，拿它做判据会把这两条状态整个吞掉（实测红过：被拒的
+     * 请求在主控端显示成"一直在转圈"）。`sample_rate` 只有音频状态带。
+     *
+     * `asc` 是 Android 建解码器要的 `csd-0`（AudioSpecificConfig）：空的意思是"被控端没给"
+     * （旧版本 / 编码器没起来），不能猜一份 —— 猜错只会让对方静默不出声，而那是最难查的一种。
+     */
+    data class AudioState(
+        val state: String,
+        val audioId: String,
+        val sampleRate: Int,
+        val channels: Int,
+        val kbps: Int,
+        val errorCode: String,
+        val message: String,
+        val asc: ByteArray,
     ) : RemoteControlInbound()
 
     companion object {
@@ -182,6 +201,7 @@ sealed class RemoteControlInbound {
                 return null
             }
             parseLockState(root)?.let { return it }
+            parseAudioState(root)?.let { return it }
             parseCameraState(root)?.let { return it }
             parseUnlockServiceState(root)?.let { return it }
             SessionControlAck.parse(root)?.let { return Ack(it) }
@@ -203,6 +223,27 @@ sealed class RemoteControlInbound {
                 cameraId = root.str("camera_id") ?: "",
                 errorCode = root.str("error_code") ?: "",
                 message = root.str("message") ?: "",
+            )
+        }
+
+        /**
+         * 麦克风状态。判据是 `sample_rate`（schema_rev 24 的 audio_state 独有）：`audio_id` 可缺省，
+         * 拿它判会把 denied / 无设备两条吞掉。未知取值一律返回 null（宁可当无关帧，也不许把
+         * "不认识的状态"当成"开着"）。
+         */
+        private fun parseAudioState(root: Map<*, *>): AudioState? {
+            if (root.containsKey("action")) return null
+            // 判据在 AudioMsg 里只有一份（文本与 Map 两个入口共用同一个实现）。
+            val parsed = AudioMsg.parseState(root) ?: return null
+            return AudioState(
+                state = parsed.state,
+                audioId = parsed.audioId,
+                sampleRate = parsed.sampleRate,
+                channels = parsed.channels,
+                kbps = parsed.kbps,
+                errorCode = parsed.errorCode,
+                message = parsed.message,
+                asc = parsed.asc,
             )
         }
 

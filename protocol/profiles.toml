@@ -19,7 +19,7 @@
 # 16 -> 17 同理：只随「被控端自设配对码」的字段与 PAIR_CODE_TAKEN 上移，profile 参数没动。
 # 20 -> 21 同理：只随「双向文件互传」的六条消息与 FileRejectReason 上移版本号，
 # profile 参数一个都没动（文件传输与画质档位无关）。
-schema_rev = "23"
+schema_rev = "24"
 generator_version = "1"
 
 [profile.office]

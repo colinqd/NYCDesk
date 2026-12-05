@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "nycdesk/common/status.hpp"
+#include "nycdesk/media/audio.hpp"
 #include "nycdesk/media/frame_change.hpp"
 #include "nycdesk/media/frame_scale.hpp"
 #include "nycdesk/media/region_filter.hpp"
@@ -209,6 +210,15 @@ struct HostConfig {
   bool allow_camera{false};
   // 平台后端（由壳注入）。空 = 本平台没有摄像头实现；--camera-synthetic 时壳注入合成后端。
   media::CameraBackend* camera_backend{nullptr};
+
+  // 麦克风（schema_rev 24）：与摄像头**同级但独立**的同意开关。
+  //
+  // 默认拒绝，--allow-audio 是唯一放行入口（与 --allow-input / --allow-camera 同一条纪律）。
+  // 为什么必须是两个开关而不是一个「允许媒体设备」：用户要能只开麦克风（说话）不开摄像头
+  // （不露脸），也要能只开摄像头。合成一个开关就把这两种最常见的组合变成了「两个都要」。
+  bool allow_audio{false};
+  // 平台后端（由壳注入）。空 = 本平台没有麦克风实现；--audio-synthetic 时壳注入合成后端。
+  media::AudioCaptureBackend* audio_backend{nullptr};
 
   // ---- 故障注入：跳过 [from, from+count) 这些帧不发送 ----
   // 只服务 --keyframe-selftest：要证明「组帧器请求 → 线上 keyframe_request → 编码器强制

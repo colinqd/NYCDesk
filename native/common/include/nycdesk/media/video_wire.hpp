@@ -39,12 +39,28 @@ bool LooksLikeMediaPacket(ByteSpan /*bytes*/) noexcept;
 //   * Busy（发送队列满）做 ≤5 次、间隔 1ms 的有限重试；仍失败则**原样返回 Busy**，
 //     由调用方决定丢弃并计入丢帧统计（本函数不吞错误，也不无限阻塞）。
 // display_id 自 schema v3 起进入 MediaHeader（offset 18），随每个分片一起发送。
-// stream_id 自 schema_rev 21 起必须由调用方**显式**给出：0 = 桌面，1 = 摄像头。
+// stream_id 自 schema_rev 21 起必须由调用方**显式**给出：0 = 桌面，1 = 摄像头，
+// 3 = 麦克风（schema_rev 24；2 是 client→host 方向，见 peer_session.hpp）。
 // 不给默认值是有意的 —— 第二路流忘记填时，默认 0 会让摄像头帧混进桌面流，客户端
 // 拿它去解桌面解码器，画面不是花屏就是整个断掉，而线上没有任何字段能指认这个错误。
 Status SendEncodedFrame(transport::MessageSink& /*sink*/, const EncodedPacket& /*packet*/,
                         std::uint32_t /*frame_id*/, std::uint32_t /*timestamp_ms*/,
                         std::uint16_t /*display_id*/, std::uint8_t /*stream_id*/);
+
+// 通用的一帧媒体包（schema_rev 24 起音频也走这里）：kind 决定线上媒体类型，
+// cls 决定排在哪条道上，duration_ms 写进包头 offset 17（视频帧传 0 = 未知）。
+//
+// 为什么不让音频自己拼包头：20 字节包的字段口径（version/flags/frag/stream）是协议事实，
+// 第二个实现者迟早把 frag_total 与 frag_index 写成别的口径，而那种错误的症状是
+// 「对端解出来的音频每隔几帧乱一下」，最难归因。一个打包函数，两条流共用。
+//
+// 为什么 cls 是参数而不是按 kind 推：排程是**会话策略**，不是线上格式。同一类媒体将来
+// 若需要换道（例如音频降级到 BULK），改调用点即可，不必动协议。
+Status SendMediaPacket(transport::MessageSink& /*sink*/, transport::SendClass /*cls*/,
+                       protocol::MediaKind /*kind*/, const EncodedPacket& /*packet*/,
+                       std::uint32_t /*frame_id*/, std::uint32_t /*timestamp_ms*/,
+                       std::uint16_t /*display_id*/, std::uint8_t /*stream_id*/,
+                       std::uint8_t /*duration_ms*/);
 
 // 每路流各一份接收计数。为什么必须分路：客户端上报的 rate feedback 决定被控端**桌面**
 // 码率，把摄像头流量算进 recv_bytes 等于告诉被控端"链路凭空变宽了"——桌面该降档时不降，
@@ -102,7 +118,7 @@ class VideoReceiver {
 
   const VideoRecvStats& stats() const noexcept { return stats_; }
 
-  // 单路流的统计。流号超出槽位（协议只定义 0/1/2）时退回全量：那种流号本来就会被
+  // 单路流的统计。流号超出槽位（协议定义 0/1/2/3）时退回全量：那种流号本来就会被
   // 组帧器判成未知流丢弃，不该让调用方拿到一份"看起来正常"的空账本。
   const VideoRecvStats& stream_stats(std::uint8_t /*stream_id*/) const noexcept;
 

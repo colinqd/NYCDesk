@@ -63,6 +63,7 @@ import com.nycdesk.app.input.SoftKeyboardBridge
 import com.nycdesk.app.input.TouchGestureTracker
 import com.nycdesk.app.input.TextDiffPlanner
 import com.nycdesk.app.input.WheelFeel
+import com.nycdesk.app.media.AudioPlayer
 import com.nycdesk.app.media.DecoderSlot
 import com.nycdesk.app.media.VideoDecoder
 import com.nycdesk.app.media.FirstFrameWatchdog
@@ -99,6 +100,7 @@ import com.nycdesk.app.net.TrustKeys
 import com.nycdesk.app.net.TrustResolver
 import com.nycdesk.app.protocol.Candidate
 import com.nycdesk.app.protocol.RemoteDisplay
+import com.nycdesk.app.protocol.AudioMsg
 import com.nycdesk.app.protocol.RemoteControlInbound
 import com.nycdesk.app.protocol.Reply
 import com.nycdesk.app.protocol.SessionControlAck
@@ -108,6 +110,7 @@ import com.nycdesk.app.session.SessionOverlay
 import com.nycdesk.app.session.RemoteUnlockState
 import com.nycdesk.app.session.MediaKind
 import com.nycdesk.app.session.MediaPhase
+import com.nycdesk.app.session.MediaSwitch
 import com.nycdesk.app.session.MediaSwitches
 import com.nycdesk.app.session.UnlockGate
 import com.nycdesk.app.session.SessionForegroundService
@@ -272,6 +275,17 @@ class MainActivity : Activity() {
 
     /// 摄像头 / 麦克风两个开关的状态（`session/MediaSwitch.kt`，纯 Kotlin + JVM 单测）。
     private val mediaSwitches = MediaSwitches()
+
+    /**
+     * 远端音频的播放器（schema_rev 24）：自己的线程、自己的抖动缓冲。
+     *
+     * 为什么状态不在这里再存一份：开/关/被拒由 [MediaSwitches.audio] 一处持有（只认被控端的
+     * `audio_state`）。这里只管"解码器起来没有"与"每秒真的播出去几帧" —— 后者是 MediaSwitch
+     * 显示 "声音 N/s" 的来源，也是"收到包但一点声音没有"唯一能看见的地方。
+     */
+    private val audioPlayer = AudioPlayer()
+    private var audioAscReady = false
+    private var audioLastPlayed = 0L
 
     /// 同一时刻最多一块面板开着；它也是「哪块可见」的唯一来源。
     private var overlay = SessionOverlay.NONE
@@ -581,6 +595,7 @@ class MainActivity : Activity() {
     private val videoDiagTick = object : Runnable {
         override fun run() {
             updateVideoPlaceholder()
+            refreshAudioRate()
             watchFirstFrame()
             // 摄像头这一路的实测帧率：小字上写着「相机 12/s」时，那是**真的在来帧**的证据，
             // 而不是「按钮亮着」。这一版没有预览窗口，所以它是用户唯一能看到的证据。
@@ -1727,6 +1742,98 @@ class MainActivity : Activity() {
 
     private fun clearErrorIfMedia() {
         if (errorText.visibility == View.VISIBLE) errorText.visibility = View.GONE
+    }
+
+    /**
+     * 收到 `session.audio_state`（schema_rev 24）。
+     *
+     * 三件事，顺序有意义：
+     *  1. 状态交给 [MediaSwitches]（它只认回执，不认点击）—— 界面因此不会在请求发出的一瞬间
+     *     就写「已开」；
+     *  2. 真正开起来（Streaming）时按回执里的 ASC 起解码器/播放器；**没有 ASC 就报错**，
+     *     不猜一份 —— 猜错只会让对端静默不出声，那是最难查的一种失败；
+     *  3. 停止/被拒/出错一律停播：声音不许在状态已经变了之后还在响。
+     */
+    private fun onAudioState(state: RemoteControlInbound.AudioState) {
+        val changed = mediaSwitches.onState(
+            MediaKind.AUDIO,
+            state.audioId,
+            state.state,
+            state.errorCode,
+            state.message,
+        )
+        when (state.state) {
+            MediaSwitch.STATE_STREAMING -> {
+                if (state.asc.isEmpty()) {
+                    mediaSwitches.audio.onState(
+                        MediaSwitch.STATE_ERROR,
+                        state.audioId,
+                        AudioMsg.ERROR_NO_DEVICE,
+                        "被控端没有给出 AudioSpecificConfig（编码器未就绪）",
+                    )
+                    stopAudioPlayback("no_asc")
+                } else if (!audioAscReady) {
+                    audioPlayer.start(state.asc, state.sampleRate, state.channels)
+                    audioAscReady = true
+                    audioLastPlayed = 0L
+                }
+            }
+            MediaSwitch.STATE_STOPPED -> stopAudioPlayback("peer_stopped")
+            MediaSwitch.STATE_DENIED -> stopAudioPlayback("denied")
+            MediaSwitch.STATE_ERROR -> stopAudioPlayback("peer_error")
+            else -> Unit
+        }
+        if (changed) {
+            applyMediaUi()
+            val phase = mediaSwitches.audio.phase
+            if (phase == MediaPhase.DENIED || phase == MediaPhase.ERROR) {
+                showError(mediaSwitches.audio.hint())
+            }
+        }
+        Log.i(
+            TAG,
+            "audio_state state=" + state.state + " error=" + state.errorCode +
+                " device=" + state.audioId + " asc=" + state.asc.size + "B",
+        )
+    }
+
+    /**
+     * 每秒把「播放线程实际写出去的帧数」喂给开关，底栏小字显示成「声音 N/s」。
+     *
+     * 为什么用播出去的帧数而不是收到的包数：用户关心的是"有没有声音出来"。收到 48 包/秒但
+     * 一帧都没播出去（解码器坏了 / 音频路由到不了）时，按收到的算会给出一个漂亮的读数 ——
+     * 而那正是最需要看见的一种失败。
+     */
+    private fun refreshAudioRate() {
+        if (!audioAscReady) {
+            mediaSwitches.audio.setRate(0)
+            return
+        }
+        val played = audioPlayer.stats.framesPlayed
+        val rate = if (played >= audioLastPlayed) (played - audioLastPlayed).toInt() else 0
+        audioLastPlayed = played
+        mediaSwitches.audio.setRate(rate)
+        audioPlayer.lastError?.let { error ->
+            if (mediaSwitches.audio.phase == MediaPhase.ON) {
+                Log.w(TAG, "audio_decoder_failed reason=" + error)
+                mediaSwitches.audio.onState(
+                    MediaSwitch.STATE_ERROR, "", "DECODER", error,
+                )
+                stopAudioPlayback("decoder_error")
+            }
+        }
+        applyMediaUi()
+    }
+
+    /** 停播（幂等）：状态机已经在别处改好了，这里只负责把声音与账清零。 */
+    private fun stopAudioPlayback(reason: String) {
+        if (audioAscReady) {
+            Log.i(TAG, "audio_playback_stop reason=" + reason)
+        }
+        audioPlayer.stop()
+        audioAscReady = false
+        audioLastPlayed = 0L
+        mediaSwitches.audio.setRate(0)
     }
 
     /**
@@ -4645,6 +4752,10 @@ class MainActivity : Activity() {
         // 首帧之后立刻上报一次：被控端据此按可视区定第一帧的编码分辨率（它此前只知道
         // --max-width 的静态上限，也就是改前"整屏降分辨率再放大"的那条路）。
         requestViewportReport()
+        // 远端音频：读线程只投递，解码与播放都在 AudioPlayer 自己的线程。
+        sess.onAudioPacket = { packet ->
+            audioPlayer.push(AudioPlayer.Packet(packet.seq, packet.aac, packet.durationMs))
+        }
         sess.onFrame = { frame ->
             // 解码器可能正在重建（surface 刚回来）：这一帧直接丢，等新解码器起来后由下一个
             // IDR 接上，而不是把帧塞进一个已经不存在的解码器。
@@ -5955,6 +6066,11 @@ class MainActivity : Activity() {
                 }
                 return
             }
+            // 麦克风这一路的状态（schema_rev 24）：与摄像头同一条链，只在解码/播放这一侧多一步。
+            is RemoteControlInbound.AudioState -> {
+                onAudioState(inbound)
+                return
+            }
             null -> Unit
         }
         coordReadout.text =
@@ -5978,6 +6094,7 @@ class MainActivity : Activity() {
 
         // 摄像头 / 麦克风是**被控端的设备**：断开前先发 stop，别在别人机器上留一支亮着的摄像头。
         mediaSwitches.stopAll(session)
+        stopAudioPlayback("leave_session")
         applyMediaUi()
         closeSessionResources()
         // 断开：先清状态再发 up（socket 已经关掉了，up 发不出去也必须把状态清掉）。

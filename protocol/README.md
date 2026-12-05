@@ -38,6 +38,7 @@ protocol/
 | 拥塞自适应 | 25 | `video_feedback`（主控端测到的收帧情况；与 `stats` 的方向和语义都不同） |
 | 文件互传 | 26–31 | `file_offer` / `file_accept` / `file_reject` / `file_chunk` / `file_done` / `file_cancel` |
 | 摄像头 | 32–35 | `camera_list` / `camera_start` / `camera_stop` / `camera_state`（第二路流走 `stream_id=1`） |
+| 麦克风 | 38–41 | `audio_list` / `audio_start` / `audio_stop` / `audio_state`（第三路流走 `stream_id=3`、`kind=1`，schema_rev 24） |
 | 可视区 | 36–37 | `viewport` / `viewport_ack`（主控端报可视区，被控端回**实际采用的**矩形） |
 | 信令 | 101–112 | `register` / `lookup` / `connect` / `candidate` / `relay` / `ping` / `error` + 5 条 reply |
 
@@ -83,8 +84,8 @@ protocol/
 | 8 | `frag_index` | u16 | 分片下标（从 0 开始） |
 | 10 | `frag_total` | u16 | 该帧分片总数 |
 | 12 | `timestamp_ms` | u32 | 采集时间戳（单调时钟毫秒） |
-| 16 | `stream_id` | u8 | 媒体流标识（多路流区分，0 = 默认流） |
-| 17 | `reserved` | u8 | 保留字节，写入必须为 0 |
+| 16 | `stream_id` | u8 | 媒体流标识：0 桌面 / 1 摄像头 / 3 麦克风（host→client），2 = client→host |
+| 17 | `duration_ms` | u8 | 本帧时长（毫秒）。音频必填（21/22），视频写 0 = 未知。schema_rev 24 由 `reserved` 改名，字节数与偏移都没变 |
 | 18 | `display_id` | u16 | 显示器 ID（与 `start.display_id` 对齐，0 = 主屏） |
 
 校验：`validate()` 强制 offset 从 0 连续、无重叠、累计字节数 = `[media.header].size` = `constants.media_header_size`。

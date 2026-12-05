@@ -199,7 +199,7 @@ manifest = "protocol/gen/manifest.json"
 #   既有消息的 wire 字段名/类型一个没动；老被控端收到 115 回 VERSION_UNSUPPORTED，主控端
 #   据此走回退路径（打洞是可选加速，不是会话建立的前提）。上限**随 schema 走**，不是质量线：
 #   dup / ratio / metrics 三个阈值本轮一个都没动。
-schema_rev_max = 23
+schema_rev_max = 24
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

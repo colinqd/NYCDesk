@@ -10,7 +10,7 @@ struct MediaHeader {
   std::uint16_t frag_total{};
   std::uint32_t timestamp_ms{};
   std::uint8_t stream_id{};
-  std::uint8_t reserved{};
+  std::uint8_t duration_ms{};
 };
 
 static_assert(sizeof(MediaHeader) == kMediaHeaderSize, "MediaHeader must be exactly 20 bytes");
