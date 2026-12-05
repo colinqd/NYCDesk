@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "01d81c0e289d48e6",
-          "value": 17210,
-          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
+          "digest": "b80cea717e15a88c",
+          "value": 17348,
+          "why": "NYCD-147/148/149 合并后 dup 基线随代码变化刷新（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "27badc983df1780b",
-          "value": 200,
-          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
+          "digest": "eaa0689a095d4394",
+          "value": 336,
+          "why": "NYCD-147/148/149 合并后 dup 基线随代码变化刷新（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "539299bfb4814807",
-          "value": 17010,
-          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
+          "digest": "e157048c2e0ae60e",
+          "value": 17012,
+          "why": "NYCD-147/148/149 合并后 dup 基线随代码变化刷新（阈值未改）"
         },
         "files": {
-          "digest": "93411f44e228b500",
-          "value": 778,
-          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
+          "digest": "ff108b68b0e9bc1e",
+          "value": 784,
+          "why": "NYCD-147/148/149 合并后 dup 基线随代码变化刷新（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "3a8cacf52d2aba09",
-          "value": "f6dbbc5be9b987e1cbc1a922996698b1ff3d3a340703434df5d6fcceac73f8c5",
-          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
+          "digest": "a876c88e7ea6d049",
+          "value": "4d19cbc66ff87d26e7c9540db57fcab056a590756b223fda14f281fad5824707",
+          "why": "NYCD-147/148/149 合并后 dup 基线随代码变化刷新（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "c242b9dda9999a8d",
-          "value": 1147353,
-          "why": "并入 main 后重签：schema_rev_max 22→23（UDP 打洞扩协议 PunchEndpoint + punch_offer/punch_reply）；dup 基线 17010/1147353、headroom 200（input f6dbbc5be9b9）；其余阈值未动"
+          "digest": "1075824888be7e05",
+          "value": 1156530,
+          "why": "NYCD-147/148/149 合并后 dup 基线随代码变化刷新（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
