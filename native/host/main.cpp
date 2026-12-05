@@ -8,19 +8,6 @@
 // 另外一处同样是**入参规范化**而不是会话策略：`--bitrate` 不得低于该分辨率档位的码率地板，
 // 参数定型后立刻纠正并留 reason=below_floor（见下面 bitrate_floor 那段）。
 
-// Winsock2 必须在任何 windows.h 之前；这里只用到 socket/connect/getsockname，
-// 库由 win_media 目标已有的 ws2_32 提供，不需要引入新的链接依赖。
-#if defined(_WIN32)
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <mutex>
-#elif defined(__linux__) || defined(__APPLE__)
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#endif
-
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -39,6 +26,7 @@
 #include <vector>
 
 #include "lan_address.hpp"
+#include "port_map.hpp"
 #include "nycdesk/common/display_wire.hpp"
 #include "nycdesk/common/status.hpp"
 #include "nycdesk/common/pair_code.hpp"
@@ -61,6 +49,7 @@
 #include "nycdesk/signaling/link_supervisor.hpp"
 #include "nycdesk/signaling/signaling_client.hpp"
 #include "nycdesk/transport/net.hpp"
+#include "nycdesk/transport/net_local.hpp"
 
 // 设备身份是**平台无关契约**（声明在 common/platform，实现在平台层）：
 // Windows = CNG 容器 + 不可导出策略，Linux = 本用户私有的 EC 密钥文件。
@@ -145,7 +134,9 @@ void PrintUsage() {
       "  --drop-video-burst <period>:<len> 故障注入：每 period 帧丢前 len 帧（造可重复的丢包簇）\n"
       "  --advertise <addr[:port]> 登记到信令服务的候选地址（默认自动探测 LAN IPv4；显式给 127.0.0.1\n"
       "                         即回环自测；带端口 = 登记端口的覆盖值，走中继/隧道时用；暂不支持 IPv6 字面量）\n"
-      "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听\n"
+      "  --via-signaling <addr:port> 先向信令服务注册（TLS 1.3 + SPKI pin）再监听；\n"
+      "                         挂上信令后同时接受推送来的中继票（直连与中继两条路同时武装，\n"
+      "                         没有「切换模式」这种参数）\n"
       "  --tls-pin <64 hex>    信令服务证书 SPKI SHA-256（--via-signaling 时必填）\n"
       "  --identity-dir <dir>   设备身份密钥目录（默认 %%LOCALAPPDATA%%/NYCDesk/identity）\n"
       "  --instance-dir <dir>   实例锁记录的目录（默认 %%LOCALAPPDATA%%/NYCDesk；只给联调/验收用，\n"
@@ -157,7 +148,7 @@ void PrintUsage() {
       "  --insecure-plaintext  会话通道**明文 TCP**（仅开发/回环；启动时打印 session_tls=off 并告警）\n"
       "  --no-input             只传画面、不注入键鼠（被控端设置里关掉「允许远程输入」时用）\n"
       "  --allow-input          显式授权远程注入（Linux 默认**不授权**：长驻不等于默认放权）\n"
-      "  --serve                长驻：一条会话结束后继续监听同一端口（需固定 --listen 端口）\n"
+      "  --serve                长驻：一条会话结束后继续等会话（直连或中继，先到先得；需固定 --listen 端口）\n"
       "  --parent-pid <pid>     生命周期归属：起我的那个进程（桌面壳）。它一消失，本进程走正常\n"
       "                         收工路径退出（放锁、删实例记录、停采集）。不给 = 手工起的，\n"
       "                         不受任何人收走。\n"
@@ -250,61 +241,17 @@ constexpr nycdesk::CaptureLevel kPlatformCaptureLadder[] = {
 constexpr nycdesk::CaptureLevel kPlatformCaptureLadder[] = {nycdesk::CaptureLevel::X11Shm};
 #endif
 
-// 探测「内核会用它回公网」的那张网卡的本机 IPv4。UDP connect 只查路由表、
-// 不会真的发包，因此离线也能拿到 LAN IP；拿不到时返回空列表，由纯决策逻辑兜底。
-std::vector<std::string> ProbeLocalIPv4() {
-  std::vector<std::string> found;
-#if defined(_WIN32)
-  static std::once_flag once;
-  static bool ready = false;
-  std::call_once(once, [] {
-    WSADATA data{};
-    ready = (::WSAStartup(MAKEWORD(2, 2), &data) == 0);
-  });
-  if (!ready) {
-    return found;
+// 本机 IPv4（含前缀）：枚举走 common 的 net_local.hpp（net_bsd.cpp 里唯一一份实现），
+// 这里只把结果摊成地址表交给纯决策逻辑 —— 候选地址挑谁由 lan_address.hpp 决定。
+std::vector<std::string> LocalIPv4Addresses() {
+  std::vector<nycdesk::transport::LocalIpv4> found;
+  (void)nycdesk::transport::EnumerateLocalIpv4(&found);
+  std::vector<std::string> addresses;
+  addresses.reserve(found.size());
+  for (const nycdesk::transport::LocalIpv4& entry : found) {
+    addresses.emplace_back(entry.addr);
   }
-  const SOCKET fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-  if (fd == INVALID_SOCKET) {
-    return found;
-  }
-  sockaddr_in remote{};
-  remote.sin_family = AF_INET;
-  remote.sin_port = htons(9);
-  remote.sin_addr.s_addr = htonl(0xC0000201u);  // 192.0.2.1 TEST-NET-1
-  if (::connect(fd, reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)) == 0) {
-    sockaddr_in local{};
-    int length = static_cast<int>(sizeof(local));
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) == 0) {
-      char text[INET_ADDRSTRLEN]{};
-      if (::inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text)) != nullptr) {
-        found.emplace_back(text);
-      }
-    }
-  }
-  ::closesocket(fd);
-#else
-  const int fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-  if (fd < 0) {
-    return found;
-  }
-  sockaddr_in remote{};
-  remote.sin_family = AF_INET;
-  remote.sin_port = htons(9);
-  remote.sin_addr.s_addr = htonl(0xC0000201u);  // 192.0.2.1 TEST-NET-1
-  if (::connect(fd, reinterpret_cast<const sockaddr*>(&remote), sizeof(remote)) == 0) {
-    sockaddr_in local{};
-    socklen_t length = sizeof(local);
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) == 0) {
-      char text[INET_ADDRSTRLEN]{};
-      if (::inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text)) != nullptr) {
-        found.emplace_back(text);
-      }
-    }
-  }
-  ::close(fd);
-#endif
-  return found;
+  return addresses;
 }
 
 // 建信令连接的超时：一次 TLS 1.3 握手 + 一个 RTT，5s 对跨洲链路也够；
@@ -430,13 +377,12 @@ int main(int argc, char** argv) {
   std::string identity_dir;
   // 实例锁记录的落盘目录：默认与身份同族；显式给值只出现在验收脚本里（隔离真实用户目录）。
   std::string instance_dir;
-  // --via-relay：强制走中继（不监听本地端口）。票据由信令服务签发，本进程只等推送。
-  bool via_relay = false;
-  std::uint32_t relay_wait_ms = 20000;
-  // 重新授权默认**关**：打开它意味着"一条会话结束后不退出，继续等下一张票"，
-  // 那会改变所有既有脚本的退出时机（宿主不再自己收工）。需要长驻中继宿主时显式打开。
-  bool relay_reauth = false;
-  std::uint32_t relay_sessions = 4;
+  // 中继不再是"模式"（2026-12-04，NYCD-145）：只要挂了信令，宿主就**同时**监听本地端口
+  // 并接受推送来的中继票。通道选择从参数空间里删掉之后，就没有"换网络要换启动参数"这件事。
+  // 因此 --via-relay 收下但不改变任何行为（旧脚本不会因为这一位而失效），
+  // --relay-reauth / --relay-sessions / --relay-wait-ms 一并删除：它们的语义已经被
+  // --serve 的会话获取循环整体取代，留成"不起作用但能传"的开关会把运维骗进错误的预期。
+  bool legacy_via_relay = false;
   bool print_identity = false;
   // 只传画面、不注入：被控端设置页的「允许远程输入」关闭时由桌面壳传进来。
   // 做成显式参数而不是环境变量：宿主是一份可独立运行的 CLI，参数就是它的契约。
@@ -786,24 +732,18 @@ int main(int argc, char** argv) {
       continue;
     }
     if (is("--via-relay")) {
-      via_relay = true;
+      // 收下但不改变行为：中继与直连现在是同一个进程的两条路（见上面的注释）。
+      // 打一行是必须的——不说话地忽略会让运维以为"没给这一位，所以没开中继"。
+      legacy_via_relay = true;
       continue;
     }
-    if (is("--relay-wait-ms") && has_value) {
-      relay_wait_ms = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
-      continue;
-    }
-    if (is("--relay-reauth")) {
-      relay_reauth = true;
-      continue;
-    }
-    if (is("--relay-sessions") && has_value) {
-      relay_sessions = static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 10));
-      if (relay_sessions == 0) {
-        std::fprintf(stderr, "--relay-sessions 必须 >= 1\n");
-        return 2;
-      }
-      continue;
+    if (is("--relay-reauth") || is("--relay-sessions") || is("--relay-wait-ms")) {
+      std::fprintf(stderr,
+                   "host: %s 已删除（2026-12-04）：中继现在与直连**同时**武装，"
+                   "会话获取由 --serve 统一承担，不再有\"只等中继\"的循环与次数上限。\n"
+                   "host: 长驻请用 --serve；去掉这一位重跑即可。\n",
+                   flag);
+      return 2;
     }
     if (is("--identity-dir") && has_value) {
       identity_dir = argv[++index];
@@ -1259,7 +1199,7 @@ int main(int argc, char** argv) {
   nycdesk::host::CandidateAddressPlan address_plan;
   if (signaling_host[0] != '\0') {
     address_plan = nycdesk::host::PlanCandidateAddress(config.bind_addr, advertise_addr,
-                                                       ProbeLocalIPv4());
+                                                       LocalIPv4Addresses());
     if (!address_plan.error.empty()) {
       std::fprintf(stderr, "host: %s\n", address_plan.error.c_str());
       return 2;
@@ -1304,10 +1244,12 @@ int main(int argc, char** argv) {
     }
     session_identity.reset(raw_identity);
     config.tls_identity = session_identity.get();
-    if (via_relay) {
-      // 中继模式下对端不在同一台机器上，拿不到本机 stdout。这里在**等授权之前**就把
-      // 会话 pin 打出来，联调脚本才能把它喂给客户端；生产环境由端点配置/PKI 下发给主控端。
+    if (signaling_host[0] != '\0') {
+      // 挂信令时对端（主控端）不在同一台机器上，读不到本机 stdout。这里在**连信令之前**
+      // 就把会话 pin 打出来，联调脚本才能把它喂给客户端；生产环境由 lookup_reply 下发。
       // RunHost 还会再打一次同样的行（直连脚本按那次解析），所以这里用 first-match 就能读。
+      // 以前这条只在 --via-relay 下打；现在两条路同时武装，中继会话随时可能来，
+      // 所以判据改成"挂了信令"。
       const std::string_view early_pin = config.tls_identity->SpkiPin();
       std::printf("session_tls=on spki_pin=%.*s\n", static_cast<int>(early_pin.size()), early_pin.data());
       std::fflush(stdout);
@@ -1444,6 +1386,12 @@ int main(int argc, char** argv) {
   std::thread heartbeat;
   // 监护对象与它引用的注册请求都必须活到 main 结束：心跳线程在会话期间一直在跑。
   nycdesk::protocol::SignalingRegister register_request{};
+  // NYCD-146：端口映射会话与它换来的那一条公网候选。声明在这里（而不是 register 附近）
+  // 是为了让映射发生在**连信令之前** —— 协商最长要几秒，压在注册之前会把"注册太久"
+  // 变成另一个问题。对象活到 main 结束，析构时主动回收映射。
+  std::unique_ptr<nycdesk::host::PortMapSession> port_map;
+  nycdesk::protocol::Candidate wan_candidate{};
+  bool has_wan_candidate = false;
   std::unique_ptr<ClientLink> signaling_link;
   std::unique_ptr<nycdesk::signaling::LinkSupervisor> supervisor;
   LinkStateReporter link_reporter;
@@ -1497,6 +1445,56 @@ int main(int argc, char** argv) {
       config.port = probe->bound_port();
       probe->Close();
       delete probe;
+    }
+
+    // NYCD-146：为本机监听端口要一条**公网可达**的候选（路由器端口映射）。
+    //
+    // 为什么必须在注册之前：register 里登记的候选是主控端唯一的信息来源。只登记局域网地址，
+    // 主控端在移动网络/别的局域网时就必然超时（现场：192.168.110.228:7812）。
+    // 证书：PCP → NAT-PMP → UPnP-IGD 依次尝试（见 port_map.hpp）。
+    //
+    // 不谎报：映射成功但 WAN IP 是 CGNAT/RFC1918 时**不登记**（登记出去等于宣称公网可达），
+    // 打一行 wan_map=cgnat 并立刻回收，不在路由器上留一条没人用的映射。
+    if (config.port != 0) {
+      nycdesk::host::PortMapConfig map_config;
+      map_config.internal_port = config.port;
+      // 只映射这一个监听端口、只映射 TCP（安全边界：不做全端口映射）。
+      map_config.internal_ipv4 = nycdesk::host::SelectLanIPv4(LocalIPv4Addresses());
+      map_config.timeout_ms = 500;
+      map_config.ssdp_timeout_ms = 1000;
+      port_map = std::make_unique<nycdesk::host::PortMapSession>(
+          map_config, nycdesk::host::CreatePortMapIo());
+      (void)port_map->Start(nullptr);
+      const nycdesk::host::PortMapOutcome& mapped_outcome = port_map->outcome();
+      const nycdesk::host::WanRegistration registration =
+          nycdesk::host::DecideWanRegistration(map_config, mapped_outcome);
+      std::printf("%s\n", registration.log_line.c_str());
+      if (registration.register_candidate) {
+        wan_candidate.addr = mapped_outcome.external_ipv4;
+        // 外部端口可能与内部端口不同：登记的是**外部**那个，否则主控端连不到。
+        wan_candidate.port = mapped_outcome.external_port;
+        wan_candidate.proto = "tcp";
+        wan_candidate.kind = "wan";
+        // 比局域网低：同网段直连永远更优；priority 只在同族（同为 wan）内排序。
+        wan_candidate.priority = 50;
+        has_wan_candidate = true;
+        port_map->StartMaintenance([](const nycdesk::host::PortMapOutcome& renewed) {
+          if (renewed.reachable()) {
+            std::printf("wan_map=renew provider=%s wan_ip=%s ext_port=%u lease_s=%u\n",
+                        renewed.provider.c_str(), renewed.external_ipv4.c_str(),
+                        static_cast<unsigned>(renewed.external_port),
+                        static_cast<unsigned>(renewed.lease_seconds));
+          } else {
+            std::printf("wan_map=renew_failed provider=%s reason=%s\n",
+                        renewed.provider.c_str(), renewed.reason.c_str());
+          }
+          std::fflush(stdout);
+        });
+      } else if (mapped_outcome.external_port != 0) {
+        // 映射建出来了但不可达（CGNAT / 上一级私有）：立刻回收，不留僵尸映射。
+        port_map->Release();
+      }
+      std::fflush(stdout);
     }
 
     signaling = std::make_unique<nycdesk::signaling::Client>();
@@ -1577,6 +1575,11 @@ int main(int argc, char** argv) {
     candidate.kind = "host";
     candidate.priority = 100;
     request.candidates.push_back(candidate);
+    // 公网那条（映射成功才有）：kind="wan"，proto 与局域网那条一致。
+    // 协议不新增字段 —— Candidate 的 addr/port/proto/kind/priority 本来就是按列表设计的。
+    if (has_wan_candidate) {
+      request.candidates.push_back(wan_candidate);
+    }
     request.capabilities = allow_camera ? std::vector<std::string>{"input", "video", "camera"}
                                         : std::vector<std::string>{"input", "video"};
     request.profile = "office";
@@ -1691,24 +1694,6 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
   }
 
-  // 等观众申请中继时服务器推过来的授权。它会同时推给会话两端，本进程拿到的是 host 票。
-  // 抽成 lambda：重新授权时同一段逻辑要再跑一次（每次会话一张新票），复制一份必然走样。
-  auto obtain_relay_grant = [&]() -> nycdesk::Status {
-    nycdesk::protocol::SignalingRelay grant{};
-    const nycdesk::Status waited = signaling->WaitRelayGrant(&grant, relay_wait_ms);
-    if (!nycdesk::IsOk(waited)) {
-      std::fprintf(stderr, "host: 等中继授权失败（%s，预算 %ums）\n", nycdesk::StatusName(waited), relay_wait_ms);
-      return waited;
-    }
-    std::string grant_error;
-    const nycdesk::Status applied =
-        nycdesk::session::ApplyAndLogRelayGrant(grant, &config.relay, "host", &grant_error);
-    if (!nycdesk::IsOk(applied)) {
-      std::fprintf(stderr, "host: %s\n", grant_error.c_str());
-    }
-    return applied;
-  };
-
   // 停心跳：先置位（监护线程在下一个 Step 前会看到），再唤醒等待。
   // 两步缺一不可 —— 只置位的话线程正睡在退避里，最长要等 30s 才退出。
   const auto stop_heartbeat = [&] {
@@ -1723,75 +1708,78 @@ int main(int argc, char** argv) {
   };
 
   nycdesk::Status status = nycdesk::Status::Ok;
-  if (via_relay) {
-    if (signaling == nullptr) {
-      std::fprintf(stderr, "host: --via-relay 必须同时给 --via-signaling（中继票据由信令服务签发）\n");
+  if (signaling == nullptr) {
+    if (legacy_via_relay) {
+      // 给了 --via-relay 却没挂信令：中继票只能由信令签发，这条组合没有意义。
+      // 明确拒绝而不是静默忽略——静默忽略会让脚本以为"这次是中继会话"。
+      std::fprintf(stderr, "host: --via-relay 需要同时给 --via-signaling（中继票由信令服务签发）\n");
       return 2;
     }
-    const nycdesk::Status first = obtain_relay_grant();
-    if (!nycdesk::IsOk(first)) {
-      stop_heartbeat();
-      return 1;
-    }
+  } else {
+    // 中继与直连**同时**武装（2026-12-04，NYCD-145）：这里只提供"取一张票"的回调，
+    // 调度交给 RunHost —— 它在等会话时同时轮询监听与这张票，先到先得。
+    //
+    // 为什么回调是**非阻塞**的（1ms 的等待预算）：RunHost 每 200ms 问一次，票晚 200ms
+    // 被取走无关紧要（票有效期 60s），但阻塞在这里会让直连侧整整一段都接不到人。
+    config.relay_grant = [&signaling](nycdesk::transport::RelayEndpoint* out) -> nycdesk::Status {
+      if (signaling == nullptr || out == nullptr) {
+        return nycdesk::Status::InvalidArgument;
+      }
+      nycdesk::protocol::SignalingRelay grant{};
+      const nycdesk::Status waited = signaling->WaitRelayGrant(&grant, 1);
+      if (!nycdesk::IsOk(waited)) {
+        return waited;  // Timeout = 这一刻没有票（正常的空轮询）
+      }
+      std::string grant_error;
+      const nycdesk::Status applied =
+          nycdesk::session::ApplyAndLogRelayGrant(grant, out, "host", &grant_error);
+      if (!nycdesk::IsOk(applied)) {
+        // 票过期/字段缺失：说清是哪一张、为什么用不了，然后照常等下一张。
+        std::fprintf(stderr, "host: 中继票不可用（%s）\n", grant_error.c_str());
+        return applied;
+      }
+      std::printf("relay_grant role=host session=%s addr=%s port=%u\n", out->session_id.c_str(), out->host,
+                  static_cast<unsigned>(out->port));
+      std::fflush(stdout);
+      return nycdesk::Status::Ok;
+    };
   }
 
-  bool link_lost = false;
-  if (via_relay) {
-    config.link_lost = &link_lost;
-  }
-
-  // 长驻：一条会话结束后**继续监听同一端口**。与 systemd 的 Restart=always 是两件事 ——
-  // 后者兜进程崩溃，这里兜「会话正常结束」（对端 Bye、max_messages 到点、握手失败）。
+  // 长驻：一条会话结束后**继续等会话**（直连或中继，先到先得）。与 systemd 的
+  // Restart=always 是两件事 —— 后者兜进程崩溃，这里兜「会话正常结束」（对端 Bye、
+  // max_messages 到点、握手失败、中继链路断开）。
   // 端口必须固定：端口 0 会让每次重启换一个端口，而信令服务里登记的候选地址就作废了。
   if (serve_forever && config.port == 0) {
     std::fprintf(stderr, "host: --serve 需要固定端口（--listen <addr>:<port>），端口 0 会每次换端口\n");
     return 2;
   }
-  if (serve_forever) {
+  {
     std::uint32_t backoff_ms = 200;
     std::uint32_t session_index = 0;
     while (true) {
       status = nycdesk::session::RunHost(config);
+      ++session_index;
       if (config.stop_requested != nullptr && config.stop_requested->load()) {
         break;
       }
-      ++session_index;
-      std::printf("serve_session_end index=%u status=%s\n", session_index,
-                  nycdesk::StatusName(status));
+      if (!serve_forever) {
+        // 一次性会话：跑完就退（既有行为，脚本按退出码判定）。
+        // 中继票还在往队列里来也无所谓 —— 一次性宿主不承诺"接下一张"。
+        break;
+      }
+      std::printf("serve_session_end index=%u status=%s\n", session_index, nycdesk::StatusName(status));
       std::fflush(stdout);
-      // 正常收工就立刻回到监听；连续失败才退避（否则一个坏掉的端口会把 CPU 打满）。
+      // 正常收工就立刻回到等会话；连续失败才退避（否则一个坏掉的端口会把 CPU 打满）。
       if (nycdesk::IsOk(status)) {
         backoff_ms = 200;
         continue;
       }
-      std::fprintf(stderr, "host: 会话以 %s 结束，%ums 后重新监听（长驻模式）\n",
+      std::fprintf(stderr, "host: 会话以 %s 结束，%ums 后重新等会话（长驻模式）\n",
                    nycdesk::StatusName(status), backoff_ms);
       std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
       backoff_ms = backoff_ms * 2 > serve_backoff_max_ms ? serve_backoff_max_ms : backoff_ms * 2;
       status = nycdesk::Status::Ok;  // 重试本身不算失败
     }
-  } else {
-    status = nycdesk::session::RunHost(config);
-  }
-  // 重新授权：一条中继会话结束后再等下一张票。
-  //
-  // 票据一次性，所以"接着跑"只可能是新票 + 新会话 —— 旧连接在中继侧已经随它作废。
-  // 上限是会话条数（不是重试次数）：这样"宿主长驻"这件事有明确边界，脚本能等它自己退。
-  for (std::uint32_t served = 1; via_relay && relay_reauth && served < relay_sessions; ++served) {
-    if (config.stop_requested != nullptr && config.stop_requested->load()) {
-      break;
-    }
-    std::printf("relay_reauth role=host session=%u link_lost=%s status=%s waiting_for_grant\n", served + 1u,
-                link_lost ? "true" : "false", nycdesk::StatusName(status));
-    std::fflush(stdout);
-    // 授权拿不到就不再空转：信令侧没票意味着"没有观众要来"，继续等只是拖着进程不退出。
-    const nycdesk::Status regranted = obtain_relay_grant();
-    if (!nycdesk::IsOk(regranted)) {
-      status = regranted;
-      break;
-    }
-    link_lost = false;
-    status = nycdesk::session::RunHost(config);
   }
   stop_heartbeat();
   if (signaling != nullptr) {

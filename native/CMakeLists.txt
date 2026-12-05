@@ -155,6 +155,10 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/log_event_test.cpp
   ${NYCDESK_TEST_DIR}/receive_sec_test.cpp
   ${NYCDESK_TEST_DIR}/relay_prelude_test.cpp
+  # 候选可达性（NYCD-145）：蜂窝网络下拿到被控端的私网候选时不该死等 6 秒。
+  # 判据必须是纯函数才测得了——真实现场的输入（本机 10.69.x / 候选 192.168.110.x）
+  # 在这里就是几行数据。
+  ${NYCDESK_TEST_DIR}/candidate_reach_test.cpp
   ${NYCDESK_TEST_DIR}/capture_plan_test.cpp
   # 静止检测 / 文字保护区 / 区域处理：都是产品判据（噪声不误判、脏区宏块对齐、
   # 强度为 0 时逐字节不变），用合成帧钉住。
@@ -179,6 +183,15 @@ set(NYCDESK_TEST_SOURCES
   ${NYCDESK_TEST_DIR}/signaling_link_supervisor_test.cpp
   # 只含 static_assert + 取函数地址的编译门禁 TU（MSVC 侧由 win_media 的 CMake 编同一份文件）
   ${NYCDESK_TEST_DIR}/codec_compile_check.cpp
+  # 多候选竞速（NYCD-146）：同网段优先、300ms 错开、单条预算、身份错误短路、
+  # 失败文案的"为什么 + 该做什么"。拨号器脚本化，只有最后一条用真 loopback。
+  ${NYCDESK_TEST_DIR}/candidate_race_test.cpp
+  # 端口映射（NYCD-146）：PCP / NAT-PMP / UPnP 的报文布局 + 真 loopback 假服务器 +
+  # 续租/回收 + CGNAT 不登记。假服务器验的是 port_map_net.cpp 的真 UDP/HTTP。
+  ${NYCDESK_TEST_DIR}/port_map_test.cpp
+  # 端口映射与竞速的**产品源码**（薄壳目标里也编同一份）。
+  ${CMAKE_CURRENT_SOURCE_DIR}/host/port_map.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/host/port_map_net.cpp
 )
 
 add_executable(nycdesk_tests ${NYCDESK_TEST_SOURCES})
@@ -189,7 +202,8 @@ if(WIN32)
 endif()
 # tests/support 这一层是公共夹具（check.hpp / unlock_fixture.hpp / check_text.hpp /
 # recording_channel.hpp），按裸名引用；NYCDESK_TEST_DIR 仍是 tests/native。
-target_include_directories(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support)
+target_include_directories(nycdesk_tests PRIVATE ${NYCDESK_TEST_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../tests/support
+  ${CMAKE_CURRENT_SOURCE_DIR}/host)
 # pin_store 的并发首连用例用 std::thread 制造竞争；POSIX 线程模型下需要 -pthread。
 find_package(Threads REQUIRED)
 # 平台 net 实现要一起编进测试二进制：socket_loopback 用例验的是 listen/connect/accept
@@ -207,6 +221,12 @@ if(WIN32)
 else()
   target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads)
 endif()
+
+# 平台 net 实现（socket_win.cpp）要一起编进测试二进制：socket_loopback 用例验的是
+# listen/connect/accept 的真实行为，而 transport_contract 只覆盖假后端上的契约逻辑。
+target_sources(nycdesk_tests PRIVATE win_media/socket_win.cpp)
+target_link_libraries(nycdesk_tests PRIVATE nycdesk_common nycdesk_viewer_offscreen Threads::Threads
+  nycdesk_mingw_static_runtime ws2_32 iphlpapi)
 # 三端共用的协议样本目录（P1-10 会拿同一批文件喂 Go / Dart）；
 # 传绝对路径是为了让 ctest 在任何工作目录下都能跑。
 target_compile_definitions(nycdesk_tests PRIVATE
@@ -284,6 +304,7 @@ set(NYCDESK_TEST_SUITES
     log_event
     receive_sec
     relay_prelude
+    candidate_reach
     capture_plan
     frame_change
     text_mask
@@ -294,12 +315,18 @@ set(NYCDESK_TEST_SUITES
     media_bmp
     file_ops
     signaling_link
+<<<<<<< HEAD
     # UDP 打洞（schema_rev 23）：用例名以 udp_stream_ / udp_punch_ / udp_stun_ 开头，
     # 三个前缀各一条 ctest —— 前缀拼错会变成"注册了但一条没跑"（CREW 2026-11-26 的教训）。
     udp_stream
     udp_punch
     udp_stun
     p2p_path
+=======
+    # 多候选竞速与端口映射（NYCD-146）：用例名前缀即过滤词，注册名拼错 = 一条都没跑。
+    candidate_race
+    port_map
+>>>>>>> main
   )
 if(WIN32)
   list(APPEND NYCDESK_TEST_SUITES host_parent_gone)

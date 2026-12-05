@@ -9,6 +9,8 @@
 # 产物布局（dist/signaling-deploy/）：
 #   bin/signaling-linux-{amd64,arm64}   服务端（静态、无 cgo）
 #   bin/signtool-linux-{amd64,arm64}    装完自检/冒烟用的客户端
+#   bin/muxd-linux-{amd64,arm64}        8443 入口分流器（信令/隧道/中继共用一个端口）
+#   bin/nycdesk-relay-linux-{amd64,arm64} 中继服务（NAT 后面被控端的那条路）
 #   systemd/nycdesk-signaling.service.in  单元模板（安装脚本渲染）
 #   install-signaling.sh               幂等安装 / --uninstall
 #   healthcheck.sh                     服务器本地健康检查（服务自带一份）
@@ -27,6 +29,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 SIGNALING_DIR="$REPO/server/signaling"
+INGRESS_DIR="$REPO/server/ingress"
 
 ARCHS="amd64 arm64"
 SKIP_BUILD=0
@@ -96,9 +99,9 @@ native_path() {
   if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
 }
 
-build_one() {  # <arch> <cmd包名> <输出路径>
-  local arch="$1" pkg="$2" out="$3"
-  ( cd "$SIGNALING_DIR" && \
+build_one() {  # <arch> <模块目录> <cmd包名> <输出路径>
+  local arch="$1" mod="$2" pkg="$3" out="$4"
+  ( cd "$mod" && \
     CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false \
       -ldflags '-s -w' -o "$(native_path "$out")" "./cmd/$pkg" )
   if [ ! -s "$out" ]; then
@@ -114,7 +117,8 @@ build_one() {  # <arch> <cmd包名> <输出路径>
 
 for arch in $ARCHS; do
   if [ "$SKIP_BUILD" -eq 1 ]; then
-    if [ ! -s "$OUT_DIR/bin/signaling-linux-$arch" ] || [ ! -s "$OUT_DIR/bin/signtool-linux-$arch" ]; then
+    if [ ! -s "$OUT_DIR/bin/signaling-linux-$arch" ] || [ ! -s "$OUT_DIR/bin/signtool-linux-$arch" ] ||
+       [ ! -s "$OUT_DIR/bin/muxd-linux-$arch" ] || [ ! -s "$OUT_DIR/bin/nycdesk-relay-linux-$arch" ]; then
       echo "FAIL: --skip-build 但 $OUT_DIR/bin 里没有 $arch 的二进制" >&2
       exit 1
     fi
@@ -122,12 +126,21 @@ for arch in $ARCHS; do
     continue
   fi
   echo "  构建 linux/$arch ..."
-  build_one "$arch" signaling-linux "$OUT_DIR/bin/signaling-linux-$arch"
-  build_one "$arch" signtool "$OUT_DIR/bin/signtool-linux-$arch"
-  ls -l "$OUT_DIR/bin/signaling-linux-$arch" "$OUT_DIR/bin/signtool-linux-$arch" | sed 's/^/    /'
+  build_one "$arch" "$SIGNALING_DIR" signaling-linux "$OUT_DIR/bin/signaling-linux-$arch"
+  build_one "$arch" "$SIGNALING_DIR" signtool "$OUT_DIR/bin/signtool-linux-$arch"
+  # 入口与中继各自独立成进程、独立端口：入口是所有人的第一跳，它挂了不该连带中继；
+  # 中继只被入口以回环地址访问，公网入口仍然只有 8443 一个（docs/ingress.md）。
+  build_one "$arch" "$INGRESS_DIR" muxd "$OUT_DIR/bin/muxd-linux-$arch"
+  build_one "$arch" "$SIGNALING_DIR" relay "$OUT_DIR/bin/nycdesk-relay-linux-$arch"
+  ls -l "$OUT_DIR/bin/signaling-linux-$arch" "$OUT_DIR/bin/signtool-linux-$arch" \
+        "$OUT_DIR/bin/muxd-linux-$arch" "$OUT_DIR/bin/nycdesk-relay-linux-$arch" | sed 's/^/    /'
 done
 
 install -m 0644 "$HERE/systemd/nycdesk-signaling.service.in" "$OUT_DIR/systemd/"
+# 入口与中继的单元是**成品**而不是模板：参数就是那几个后端地址，模板化只会让"线上跑的是
+# 哪一版"更难确认。两份都必须进包——线上手抄单元正是"仓库里的单元与线上不一致"的来源。
+install -m 0644 "$INGRESS_DIR/nycdesk-muxd.service" "$OUT_DIR/systemd/"
+install -m 0644 "$REPO/server/relay/nycdesk-relay.service" "$OUT_DIR/systemd/"
 # connect-qr.py 是装完打印二维码用的（纯标准库，不需要目标机装任何包）。
 # 漏装的表现是「装完只有地址没有码」——所以它在 predeploy 里是必检项。
 for f in install-signaling.sh healthcheck.sh predeploy-check.sh connect-qr.py; do
@@ -157,5 +170,6 @@ echo "== 产物 =="
 ( cd "$OUT_DIR" && find . -maxdepth 2 -type f | sort | sed 's/^/  /' )
 echo
 echo "部署包: $OUT_DIR"
-echo "下一步: bash tools/deploy/aws-ubuntu22/gen-server-cert.sh --hosts <信令地址>,127.0.0.1,localhost --port 8443"
+echo "下一步: 中继链路按 docs/ingress.md §3 装（secret → 中继 → 信令 --relay-* → 入口单元）"
+echo "      证书: bash tools/deploy/aws-ubuntu22/gen-server-cert.sh --hosts <信令地址>,127.0.0.1,localhost --port 8443"
 echo "      然后: bash $OUT_DIR/predeploy-check.sh --port 8443"

@@ -184,12 +184,19 @@ add_library(nycdesk_common STATIC
   # 信令存活监护（P0）：纯策略、无平台依赖，native/common 的 CMakeLists 里也有同一行
   # （MinGW 单测要编它）。这份是 MSVC 发布构建的口径，两处都要有 —— 缺这边就是 LNK2019。
   ${NYCDESK_COMMON_DIR}/src/signaling/link_supervisor.cpp
+  # 多候选竞速（NYCD-146）：client 薄壳按它选入口，纯策略无平台依赖。
+  # native/common 的 CMakeLists 里也有同一行（MinGW 单测要编）；这份是 MSVC 发布口径，
+  # 缺这边就是 LNK2019。
+  ${NYCDESK_COMMON_DIR}/src/net/candidate_race.cpp
   # W2.4：中继拨号用平台的 transport::Dial，因此只进 MSVC 这份清单
   # （与 signaling_client.cpp 同一条理由：MinGW 测试不链接平台 Dial）。
   ${NYCDESK_COMMON_DIR}/src/transport/relay_prelude.cpp
   ${NYCDESK_COMMON_DIR}/src/transport/relay.cpp
 )
 target_include_directories(nycdesk_common PUBLIC ${NYCDESK_COMMON_INCLUDE})
+# iphlpapi：net_bsd.cpp 的本机网卡枚举（GetAdaptersAddresses）。PUBLIC 是因为它编进
+# 这个静态库、所有链 nycdesk_common 的目标都要能解到这个符号（否则只在链接期报 LNK2019）。
+target_link_libraries(nycdesk_common PUBLIC iphlpapi)
 target_compile_options(nycdesk_common PRIVATE ${NYCDESK_MSVC_FLAGS})
 
 # ---------------------------------------------------------------------------
@@ -370,7 +377,11 @@ set(NYCDESK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 # 独立 ctest 可执行文件共用的夹具（tests/support/check.hpp、gdi_fixture.hpp）。按裸名引用
 # （与 tests/native 里 recording_channel.hpp 同一口径）—— 各用例不再各自抄一份 CHECK/失败计数。
 include_directories(${NYCDESK_ROOT}/tests/support)
-add_executable(nycdesk_host ${NYCDESK_ROOT}/native/host/main.cpp)
+# NYCD-146：端口映射（PCP/NAT-PMP/UPnP）是宿主侧的启动动作，源码与 MinGW 单测同一份。
+add_executable(nycdesk_host
+  ${NYCDESK_ROOT}/native/host/main.cpp
+  ${NYCDESK_ROOT}/native/host/port_map.cpp
+  ${NYCDESK_ROOT}/native/host/port_map_net.cpp)
 add_executable(nycdesk_client ${NYCDESK_ROOT}/native/client/main.cpp)
 foreach(shell nycdesk_host nycdesk_client)
   # 平台目录本身也要进 include：两个薄壳要用 device_identity.hpp 拿设备身份公钥。
@@ -382,8 +393,10 @@ foreach(shell nycdesk_host nycdesk_client)
   # nycdesk_unlock_platform：宿主侧要连本机 SYSTEM 助手服务的命名管道（远程解锁的
   # session.unlock 一族）。放在这里而不是 win_media 库里，是因为客户端壳不接这条能力，
   # 但它与宿主共用同一个循环，多链一份是零成本的；缺链接的症状是 host 链接期缺符号。
+  # iphlpapi：宿主用来探默认网关（GetBestRoute），主控端用来枚举本机 IPv4 与前缀
+  # （GetAdaptersAddresses，候选竞速判"同一网段"）。两者都是系统库。
   target_link_libraries(${shell} PRIVATE nycdesk_win_media nycdesk_common nycdesk_unlock_platform
-    ws2_32)
+    ws2_32 iphlpapi)
 endforeach()
 
 # ---------------------------------------------------------------------------

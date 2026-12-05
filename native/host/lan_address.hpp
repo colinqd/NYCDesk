@@ -15,44 +15,16 @@
 #include <string_view>
 #include <vector>
 
+#include "nycdesk/net/ipv4.hpp"
+
 namespace nycdesk {
 namespace host {
 
 // 严格解析点分十进制 IPv4（不接受前导空格、+ 号、段数不符、段值 >255）。
+// 实现与候选竞速 / 端口映射共用一份（nycdesk/net/ipv4.hpp）：解析口径分叉，
+// 同一串地址就会在两个环节被判成两种东西。
 inline bool ParseIPv4(std::string_view text, unsigned char octets[4]) {
-  if (text.empty() || text.size() > 15) {
-    return false;
-  }
-  int values[4] = {0, 0, 0, 0};
-  int count = 0;
-  std::size_t start = 0;
-  for (std::size_t index = 0; index <= text.size(); ++index) {
-    if (index != text.size() && text[index] != '.') {
-      continue;
-    }
-    if (count >= 4 || index == start || index - start > 3) {
-      return false;
-    }
-    int value = 0;
-    for (std::size_t digit = start; digit < index; ++digit) {
-      if (text[digit] < '0' || text[digit] > '9') {
-        return false;
-      }
-      value = value * 10 + (text[digit] - '0');
-    }
-    if (value > 255) {
-      return false;
-    }
-    values[count++] = value;
-    start = index + 1;
-  }
-  if (count != 4) {
-    return false;
-  }
-  for (int index = 0; index < 4; ++index) {
-    octets[index] = static_cast<unsigned char>(values[index]);
-  }
-  return true;
+  return nycdesk::net::ParseIpv4Dotted(text, octets);
 }
 
 // 127.0.0.0/8 与 IPv6 回环：只能给本机自连用，绝不作为远端候选公布。

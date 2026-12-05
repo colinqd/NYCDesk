@@ -93,6 +93,43 @@ TLS 且 SNI 命中 `nycdesk-tunnel.` → 会话隧道，其余 TLS → 信令（
 **降级的唯一形态是"没有授权 → 直连"**，它是静默的、也是有意的。除此之外任何失败都必须
 让用户看见，且文案要指出下一步动作（重新发起连接 / 换网络 / 让被控端上线）。
 
+### 4.1 桌面 CLI 的自动判定（2026-12-04，NYCD-145；2026-12-05 与 NYCD-146 合流）
+
+`nycdesk_client` 不带 `--via-relay` 时不再"先死拨候选 6 秒再报错"。lookup 之后先答**列表级**
+的问题：这一批候选里还有没有值得拨的？
+
+判定分两层，职责不重叠：
+
+1. **可达性（决定性）** —— `native/common/include/nycdesk/session/candidate_reach.hpp` 的
+   `DialableCandidateCount` / `ChooseDirectAttempt`。它不自己分类地址，用的是
+   `net/candidate_race.hpp` 的 `AssessCandidate`（NYCD-146 的端口映射与竞速在用同一份：
+   同网段 / 公网 / 中继 / 拨了也白拨，前缀感知、含 CGNAT 与链路本地）。
+   一条值得拨的都没有 → **一次都不拨**，直接申请中继票。
+2. **竞速（优化）** —— `net::RaceCandidates`：并行拨多条，同网段优先、公网/中继错开 300ms，
+   先连上的赢；整轮上限 2.3 秒。
+
+两层分开的理由：可达性是"拨了白拨"，竞速是"谁先连上"。混在一起会让"全都不可达"表现为一次
+注定失败的竞速，日志里看不出真正的原因。
+
+| 候选（本机在 10.69.x 的移动网络） | 归类 | 结论 |
+|---|---|---|
+| 家里的私网地址 `192.168.110.228` | `kUnusable`（私有的异地地址） | 先申请中继 |
+| 端口映射出来的公网地址 `203.0.113.7` | `kWan` | 交给竞速 |
+| 同网段私网地址（家里同一个网络） | `kLan` | 交给竞速（第一条先发） |
+| `kind=relay` 的中继地址 | `kRelay` | 不算直连目标 |
+
+日志：
+
+- `transport_choice=relay|direct candidates=N dialable=M local=…` —— 第一层的结论与依据；
+- `candidate_race winner=…:… kind=… elapsed_ms=…`（或 `candidate_race failed status=…`）—— 第二层；
+- 回落时 `relay_unavailable code=RELAY_REQUIRED fallback=direct`；直连失败（链路层错误，白名单
+  `IsRelayRetryable`）而服务器提供中继时会再试一次中继：`transport_fallback=relay reason=…`。
+
+判错的两种代价不对称：判成"到不了"其实是能到的（多一次往返，中继不可用时自动回落直连）；
+判成"到得了"其实是蜂窝网络（用户吃满一个超时然后还是失败）。所以全不可达时先申请中继。
+
+`--via-relay` 仍然**强制**走中继：那时这一层判定不生效，候选只作 `endpoint` 的兜底值。
+
 错误码（`protocol/schema/errors.toml`，schema_rev 16）：
 
 | 码 | id | retryable | 含义 |
@@ -108,8 +145,9 @@ TLS 且 SNI 命中 `nycdesk-tunnel.` → 会话隧道，其余 TLS → 信令（
 | 中继服务 | `server/signaling/internal/relay/relay.go` | 监听、票据校验、配对、双向透传、空闲/僵死断开、`/metrics` |
 | 票据 | `server/signaling/internal/relaytoken/` | HMAC-SHA256 签发/校验，TTL 60s，一次性（replay 窗口） |
 | 授权 | `server/signaling/internal/registry/peer.go` `RelayTo` | 按会话内每个连接各签一张票并推送 105（角色取自连接身份，不由客户端自报） |
-| 被控端 | `native/common/src/transport/relay.cpp` `DialRelay`、`session/host_runner.cpp` | `--via-relay`：不监听本地端口，等推送的授权后向中继拨号 |
-| 桌面主控端 | `native/client/main.cpp` `--via-relay`、`transport/relay.cpp` `DialSessionOrRelay` | 同样的前导，之后在其上做会话 TLS |
+| 入口 | `server/ingress`（`cmd/muxd` + `internal/muxd`） | 8443 一个端口按首字节/SNI 分流到信令 / 隧道 / 中继；**可重建**（2026-12-04 之前线上那份没有源码） |
+| 被控端 | `native/common/src/transport/relay.cpp` `DialRelay`、`session/host_runner.cpp` `AcquireSessionSocket` | **同时**监听本地端口并接受推送来的中继票，先到先得；每条会话打 `session_link=direct\|relay` |
+| 桌面主控端 | `native/client/main.cpp`、`session/candidate_reach.hpp`（列表级判定）、`net/candidate_race.hpp`（竞速，NYCD-146）、`transport/relay.cpp` `DialSessionOrRelay` | 默认按候选可达性自动选传输（见 §4.1）；`--via-relay` 是"强制走中继" |
 | **Android 主控端** | `apps/android/app/src/main/java/com/nycdesk/app/net/RelayPrelude.kt` | 前导的格式化/解析/拨号（逐字节对齐 native） |
 | | `.../net/RelayEndpoint.kt` | 授权参数、过期判定、三类失败（`RelayException`）、回落判据（`RelayPolicy`） |
 | | `.../net/SessionClient.kt` `openTransport()` | 唯一的传输分岔点：中继前导 vs 直连；TLS 与 pin 校验一行未改 |
@@ -121,29 +159,60 @@ TLS 且 SNI 命中 `nycdesk-tunnel.` → 会话隧道，其余 TLS → 信令（
 
 ## 6. 验证到哪一跳（如实口径）
 
-已验证：
+已验证（2026-12-04，NYCD-145）：
 
+- **真中继 + 真信令 + 真入口 + 真宿主 + 真客户端**跑通一次中继会话，且同一个宿主进程
+  随后又跑通一次局域网直连会话（`tools/test/e2e/relay-dual-e2e.sh` 场景 1；宿主日志
+  `session_link=relay` / `session_link=direct`，中继日志 `relay_paired`）；
+- 远网主控端的自动判定：候选 = 到不了的私网地址时 **1383ms 内**经中继建立会话
+  （同一场景修复前：拨满 18322ms 后失败，见报告的"红证据"）；
+- 服务器没配中继时：`relay_unavailable code=RELAY_REQUIRED fallback=direct`，同网段照旧直连成功；
+- 入口的首字节分流：一条假票的明文前导经 8443 到达中继并拿到 `ERR bad_token`
+  （不是被入口吞掉 0 字节）；
 - 前导行的**字节顺序**：先一行明文前导，`PAIRED` 之后的第一个字节是 `0x16`
   （`RelayPreludeTest.dial_sendsPreludeFirstThenTlsClientHello`，假中继逐字节断言）；
-- 三类失败的区分（过期 / 不可达 / 拒票）与"过期不拨号"；
-- 没有授权时直连路径**一个前导字节都不发**，且 `viaRelay=false`；
-- 授权过期**不会**静默回落直连；
-- `muxd` 三路分流：明文前导 → 中继、无 SNI 的 TLS → 信令、`nycdesk-tunnel.` SNI → 隧道
-  （本地三假后端实测，日志 `route=relay(prelude)` / `route=signaling` / `route=tunnel(sni)`）。
+- 三类失败的区分（过期 / 不可达 / 拒票）与"过期不拨号"；票据一次性与代数作废（Go 单测）。
 
-未验证（需要真实部署，属于运维/真机动作）：
+已验证（2026-12-05，**生产服务器**，由运维执行，不是本机）：
 
-- Android 经**真实中继**与真实被控端完成一次端到端会话（生产机尚未部署中继）；
-- 中继路径上的 pin 校验端到端（本次只证明 TLS 在 `PAIRED` 之后开始，没有真证书链）；
-- `muxd` 在生产机上的实际分流（本次只在本地用假后端验证规则）。
+- 换掉线上旧 `muxd`、起中继、信令加 `--relay-*` 后，经公网入口走通一次真实中继会话：
+  `session_link=relay`、`relay_prelude=pairing_done`、`session.done sent=1 received=1`；
+- 生产日志三处对得上：信令 `relay=100.27.204.28:8443 ttl=1m0s secret_fp=bd2fbcaa`、
+  中继监听 `127.0.0.1:9444`、入口 `event=muxd_ready … relay=127.0.0.1:9444`。
+  **这一跳同时也验出了文档的错误**：`--relay-addr` 曾被写成中继的绑定地址（`127.0.0.1`），
+  客户端于是去拨自己的回环——见 §7 第 4 条与 `docs/ingress.md` §3.5。
 
-## 7. 部署要点（由运维执行，不在本仓库）
+未验证（需要真机/终端用户动作）：
 
-1. 中继进程：`server/signaling/cmd/relay`，`-relay-addr/-relay-port/-relay-secret-env`
-   与信令共用同一把 HMAC 密钥（密钥只走环境变量/文件，**不进命令行**）。
-2. 中继只监听回环（`127.0.0.1:9444`），公网入口是 8443 上的 `muxd`；
-3. `muxd` 必须在解析 TLS 之前先判首字节：`!= 0x16` → 中继后端。顺序不能反——先按 TLS
-   解析只会得到"不是 TLS"，把中继流量丢给信令后端，表现是"授权拿到了但连上就被踢"；
+- Android 经**真实中继**与真实被控端完成一次端到端会话（本次验的是 CLI 客户端；
+  Android 侧的候选判定归 NYCD-144 跟进 `candidate_reach.hpp` 的同一条判据）；
+- 蜂窝网络真机（用户自己点，`DEFERRED`）。
+
+## 7. 部署要点
+
+**可执行的完整步骤（含回滚）在 `docs/ingress.md` §3**：建密钥 → 装中继（绑定
+`127.0.0.1:9444`）→ 信令加 `--relay-addr <公网入口> --relay-port 8443 --relay-secret-env`（下发地址，
+不是绑定地址）→ 装入口单元（`-relay 127.0.0.1:9444`）→ 冒烟三步。这里只列不可省的约束：
+
+1. 中继与信令必须共用同一把 HMAC 密钥（密钥只走环境变量/文件，**不进命令行**）。两侧启动
+   日志的 `secret_fp=` 必须相同；不同就是两把密钥，表现为客户端拿到票后中继回 `bad_token`。
+2. 中继只监听回环（`127.0.0.1:9444`），公网入口是 8443 上的 `muxd`（`server/ingress`）。
+   多开一个公网端口就多一份暴露面，而 8443 上一个字节就能分开两种流量。
+3. 入口必须在**解析 TLS 之前**先判首字节：`!= 0x16` → 中继后端。顺序不能反——先按 TLS
+   解析只会得到"不是 TLS"，把中继流量丢给信令后端，表现是"授权拿到了但连上就被踢"。
+   入口把分流读走的字节**原样先写回后端**，少了这一步后端看到的握手是残缺的。
 4. 信令需要配置 `--relay-addr/--relay-port`（否则 `RelayTo` 回 `RELAY_REQUIRED`，
-   客户端按 §4 回落直连）；
-5. 被控端用 `--via-relay --via-signaling …` 启动：它不监听本地端口，只等推送的授权。
+   客户端按 §4 回落直连）。**这一对是"下发地址"，不是中继的绑定地址**（2026-12-05 生产
+   部署踩过一次，症状在客户端侧：`relay_dial=failed phase=tcp peer=127.0.0.1:9444` →
+   中继建链失败（Timeout））：
+
+   | 形态 | 中继 `-listen`（绑定） | 信令 `--relay-addr/--relay-port`（下发） |
+   |---|---|---|
+   | 经 8443 入口（推荐） | `127.0.0.1:9444` | `<公网IP或域名>:8443`（客户端拨入口，首字节 `'N'` 由入口分流到 9444） |
+   | 独立端口 | `0.0.0.0:3002` | `<公网IP>:3002`（客户端直接拨中继） |
+
+   信令启动时若发现下发地址是回环，会多打一行 `relay_advertise_loopback …`（不阻断启动，
+   同机联调时回环是对的；经入口部署时看到它就是配错了——客户端会去拨它自己的回环）。
+5. 被控端**只需要** `--via-signaling`：中继与直连是同时武装的两条路，没有"切模式"这种参数。
+   `--via-relay` 仍被接受但已不改变行为；`--relay-reauth/--relay-sessions/--relay-wait-ms`
+   已删除（长驻统一由 `--serve` 承担）。

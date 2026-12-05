@@ -79,15 +79,21 @@
 应该 +1；如果持续增长而会话反复断，说明两端在互相踢（同一会话两端拿到了不同代的票却都
 在重连），要查信令侧的签发而不是中继。
 
-两端的自动重连由壳负责，默认**关**：
+被控端的"再来一次"不再是一组开关：中继不是模式（2026-12-04，NYCD-145），挂了信令的宿主
+**同时**监听本地端口并接受推送来的票，`--serve` 的会话获取循环就是它的重连——一条会话结束
+后继续等下一次（直连或中继，先到先得）。`--relay-reauth / --relay-sessions / --relay-wait-ms`
+已删除并显式报错退出（2），`--via-relay` 仍被接受但不改变任何行为，免得旧脚本静默跑错。
 
 ```bash
-# 被控端：一条会话结束后继续等下一张票（最多 4 条会话）
-nycdesk_host.exe --via-signaling … --via-relay --relay-reauth --relay-sessions 4
+# 被控端：固定端口长驻，直连与中继同时可接
+nycdesk_host.exe --via-signaling <host:port> --listen 0.0.0.0:9443 --serve
 
-# 主控端：断链后重新申请票并重跑一次完整会话（最多 4 次、总预算 60s）
-nycdesk_client.exe --via-signaling … --via-relay --relay-reauth --relay-attempts 4
+# 主控端：断链后重新申请票并重跑一次完整会话（最多 4 次、总预算 60s）；默认关
+nycdesk_client.exe --via-signaling … --relay-reauth --relay-attempts 4
 ```
+
+主控端不带 `--via-relay` 时按候选可达性自动选传输（见 docs/relay.md §4.1）：候选不可达
+就申请中继；`--via-relay` 是想"强制走中继"时才用的。
 
 重连是**换票 + 新会话**，不是透明续传：断链那一刻之前的进度会丢（重放而不是续传）。
 只有链路层错误（`IoError`/`Timeout`）会触发重试；`replay`/`superseded`/`expired`、

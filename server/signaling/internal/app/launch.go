@@ -44,6 +44,12 @@ func relayOptions(addr string, port int, ttl time.Duration, secretEnv string) (r
 		return registry.RelayOptions{}, fmt.Errorf(
 			"中继密钥不可用（%v）；本服务器要签中继票就必须与中继共用同一把密钥", err)
 	}
+	// TTL 在这里就落成**生效值**，而不是把 0 交给签发票之后再默认：
+	// 启动日志打的是这个值，运维核对"票多久过期"时读的就是那一行。0 原样打出来
+	// （`ttl=0s`）会让人以为票永不过期——而真实值是 60s，日志与实现相反比没有日志更贵。
+	if ttl <= 0 {
+		ttl = relaytoken.DefaultTTL
+	}
 	return registry.RelayOptions{Addr: addr, Port: uint16(port), Secret: secret, TTL: ttl}, nil
 }
 
@@ -59,6 +65,40 @@ func logRelayConfig(relay registry.RelayOptions) {
 	fingerprint := sha256.Sum256(relay.Secret)
 	log.Printf("relay=%s:%d ttl=%s secret_fp=%s", relay.Addr, relay.Port, relay.TTL,
 		hex.EncodeToString(fingerprint[:4]))
+	if warning := relayAdvertiseWarning(relay); warning != "" {
+		log.Printf("%s", warning)
+	}
+}
+
+// relayAdvertiseIsLoopback 判断**下发给会话两端的中继地址**是不是回环。
+//
+// 信令看不到入口的监听地址（那是 muxd 的配置），所以护栏能用的判据只有这一个：
+// 下发的地址是回环，等价于"只有在这台机器上跑的会话才拨得通"。接受 host 或 host:port
+// 两种写法（运维手册里两种都出现过），不认识的形状一律按"不是回环"处理——宁可少报警，
+// 也不要对一个域名瞎断言。
+func relayAdvertiseIsLoopback(addr string) bool {
+	host := strings.TrimSpace(addr)
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		host = parsed
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+// relayAdvertiseWarning 在"下发的地址是回环"时返回一段可执行的话；正常配置返回空串。
+//
+// 这条不是参数错误，不阻断启动：同一台机器上跑信令 + 宿主 + 客户端的联调场景里，
+// 回环地址是**对的**。但经 8443 入口部署时它一定是错的，而且症状出现在客户端侧
+// （`relay_dial=failed phase=tcp peer=127.0.0.1:9444` → `中继建链失败（Timeout）`），
+// 运维不会想到回头看信令的启动参数——所以必须让这一行在启动日志里自己跳出来。
+func relayAdvertiseWarning(relay registry.RelayOptions) string {
+	if !relay.Enabled() || !relayAdvertiseIsLoopback(relay.Addr) {
+		return ""
+	}
+	return fmt.Sprintf(
+		"relay_advertise_loopback addr=%s port=%d 说明=下发给会话两端的中继地址是回环，只有本机拨得通；"+
+			"经 8443 入口部署时应给公网入口（如 --relay-addr 203.0.113.7 --relay-port 8443），"+
+			"relay 自己的 -listen 仍是 127.0.0.1:9444", relay.Addr, relay.Port)
 }
 
 // Main 是一个信令进程的完整生命周期：解析 flag → 组 Config → Run → 处理退出信号。
@@ -103,8 +143,8 @@ func Main(program string, argv []string) int {
 		"设备身份信任记录路径（device_id → 公钥；空 = <用户配置目录>/nycdesk/signaling/device_identities.json）")
 	// --- W2.3 中继授权 ---
 	// 密钥**不**提供 flag：flag 会留在进程列表与 shell 历史里，而它能给任意会话签入场票。
-	relayAddr := flags.String("relay-addr", "", "中继对外地址（空 = 本服务器不提供中继，relay 请求回 RELAY_REQUIRED）")
-	relayPort := flags.Int("relay-port", 0, "中继 TCP 端口（与 --relay-addr 必须同时给）")
+	relayAddr := flags.String("relay-addr", "", "中继**下发地址**：发给会话两端去拨的地址（经 8443 入口部署时给公网入口，不是中继的 -listen；空 = 不提供中继，relay 请求回 RELAY_REQUIRED）")
+	relayPort := flags.Int("relay-port", 0, "下发地址的端口（经入口部署时是入口端口 8443；与 --relay-addr 必须同时给）")
 	relayTTL := flags.Duration("relay-ttl", 0, "中继授权有效期（0 = 默认 60s）")
 	relaySecretEnv := flags.String("relay-secret-env", "NYCDESK_RELAY_SECRET",
 		"保存中继票据 HMAC 密钥的环境变量名（值必须与中继侧一致）")

@@ -86,6 +86,8 @@ import com.nycdesk.app.net.TlsPinMismatchException
 import com.nycdesk.app.net.TofuStore
 import com.nycdesk.app.net.RelayPolicy
 import com.nycdesk.app.net.ControllerAuth
+import com.nycdesk.app.net.CandidateRouting
+import com.nycdesk.app.net.PinField
 import com.nycdesk.app.net.SessionClient
 import com.nycdesk.app.net.SessionTransport
 import com.nycdesk.app.net.SignalingClient
@@ -837,7 +839,9 @@ class MainActivity : Activity() {
         } else {
             editor.putString(KEY_SESSION_PIN, typedSessionPin)
             editor.putString(KEY_SESSION_PIN_ADDR, addr)
-            autoSessionPin = typedSessionPin
+            // 故意**不**把它记成 autoSessionPin：那个字段的意思是「应用自己填进框里的值」，
+            // 而这里存的是用户手敲的 pin —— 记成 auto 会让它在同一次运行的下一次连接里
+            // 被 [PinField] 判成"不是用户填的"，用户刚敲的那个值就等于没说。
         }
         editor.apply()
         lastEndpointAddr = addr
@@ -865,6 +869,11 @@ class MainActivity : Activity() {
      *   - 这次用的是手填值 → 说清「清空 pin 框就按该地址自己的身份走 TOFU」；
      *   - 配置层为别的地址列了身份 → 点名那台地址（这句话是真病根）；
      *   - 都不是 → 不附加（错误本身就是答案：manifest 为**这个地址**签的 pin 与它出示的身份不符）。
+     *
+     * 「一条 pin 都没有」也走第三支：上面两支都要求**真的有一条 pin 在起作用**（手填/manifest 的
+     * Pinned，或配置里另一台的身份），所以配置层与内置层都没给身份时这句话不会出现。
+     * 这一点是硬要求：线上一台手机（NYCD-144）就是被一句"地址与身份来自不同来源"把
+     * "网络不可达"诊断成了"pin 问题"，方向整个跑偏。
      */
     private fun mismatchHint(host: String, port: Int): String {
         val addr = "$host:$port"
@@ -4046,9 +4055,19 @@ class MainActivity : Activity() {
                 sig.connect()                       // TCP + TLS 1.3 + CA 链校验 + pin 固定
                 val ping = sig.ping()               // 协议握手往返（nonce 回显）
                 val lookup = sig.lookup(code)       // 配对码查被控端（随机码用后失效；自设码可重复查）
-                val candidate = lookup.candidates.firstOrNull {
-                    it.addr.isNotBlank() && it.port in 1..65535
-                } ?: throw IOException("lookup_reply 未返回可用候选（被控端未注册或配对码已用）")
+                // 候选的可达性在**拨号之前**判（NYCD-144）：被控端登记的是它自己看到的地址，
+                // 主控端换了网络（蜂窝 ↔ 家里 WiFi）时那个地址可能根本不在本机可达的网段里。
+                // 拨出去只会换来一次 6 秒超时加一句 `failed to connect to /192.168…`。
+                val localV4 = CandidateRouting.localV4()
+                val candidatePlan = CandidateRouting.plan(lookup.candidates, localV4)
+                val candidate = candidatePlan.candidate
+                    ?: throw IOException(candidatePlan.reason)
+                Log.i(
+                    TAG,
+                    "candidate plan=${candidatePlan.route} addr=${candidate.addr}:${candidate.port} " +
+                        "local=${localV4.joinToString(",") { it.addr + "/" + it.prefix }} " +
+                        "reason=${candidatePlan.reason}",
+                )
 
                 // 设备身份（P2.1）。本地身份照旧加载并显示指纹（它是这台手机的稳定标识），
                 // 但**不再**用它去 signaling.register —— 见下面那段（rev 19 的语义变更）。
@@ -4095,6 +4114,12 @@ class MainActivity : Activity() {
                 // 「中继为什么没生效」变成一次静默降级，用户在外面只会看到直连超时。
                 val relayDecision = RelayPolicy.decide(requestRelayGrant(sig, sessionId), System.currentTimeMillis())
                 val relayEndpoint = (relayDecision as? RelayPolicy.Decision.ViaRelay)?.endpoint
+                // 候选不可直连、服务器又没给中继（生产 `relay=off`）：到这里立刻失败，
+                // **不拨**那条一定不可达的地址。文案直接给两条出路，而不是抛底层异常原文
+                // —— 那句话说的是"连不上某个 IP"，用户据此做不了任何事。
+                if (relayEndpoint == null && candidatePlan.relayRequired) {
+                    throw IOException(CandidateRouting.unreachableMessage(candidate, localV4))
+                }
                 sessionChannelTarget = if (relayEndpoint != null) {
                     "${relayEndpoint.addr}:${relayEndpoint.port}（中继）"
                 } else {
@@ -4114,6 +4139,7 @@ class MainActivity : Activity() {
                     fromLookup = lookup.sessionPin,
                     pairingCode = ControllerAuth.srpCode(code, srpCode),
                     relay = relayEndpoint,
+                    directConnectTimeoutMs = candidatePlan.dialTimeoutMs,
                 )
 
                 val sessionRef = sess
@@ -4246,16 +4272,22 @@ class MainActivity : Activity() {
         fromLookup: String,
         pairingCode: String?,
         relay: RelayEndpoint? = null,
+        directConnectTimeoutMs: Int = CandidateRouting.WAN_DIAL_TIMEOUT_MS,
     ): SessionClient {
         val opened = try {
             SessionChannel.open(
                 candidate = candidate,
                 configuredPins = pins,
-                typedPin = sessionPinInput.text.toString(),
+                // 只交**用户手填**的那个 pin。[autoSessionPin] 是应用自己填进框里的值
+                // （预填的配置层 pin、或上次沿用下来的一条），它对这台服务器没有任何人的判断：
+                // 当它压过 lookup 刚下发的会话身份时，用户看到的就是一条他无法理解的
+                // TLS_PIN_MISMATCH —— 换被控端、换手机、覆盖安装后都长这样。
+                typedPin = PinField.typed(sessionPinInput.text.toString(), autoSessionPin).orEmpty(),
                 fromLookup = fromLookup,
                 pairingCode = pairingCode,
                 allowPlaintext = DevTrust.allowPlaintext(),
                 relay = relay,
+                directConnectTimeoutMs = directConnectTimeoutMs,
             )
         } catch (e: SessionChannel.RefusedException) {
             // 审计口径与宿主/桌面壳对齐（2026-12-01，NYCD-82）：一条会话有没有身份证据，

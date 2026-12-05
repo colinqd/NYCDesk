@@ -157,6 +157,100 @@ UnlockResult PerformUnlock(SessionControlBackend* backend, const protocol::Unloc
 
 }  // namespace
 
+// 一条会话是从哪条路来的。日志与脚本都按这两个词读（`session_link=`）：它是"这次到底走了
+// 哪条路"的唯一答案，也是"两种传输同时武装着"这条性质的证据。
+enum class LinkKind : std::uint8_t { kDirect = 0, kRelay = 1 };
+
+const char* LinkKindName(LinkKind kind) noexcept {
+  return kind == LinkKind::kRelay ? "relay" : "direct";
+}
+
+// 等一条会话连接：直连监听与中继票**同时**武装，先到先得。
+//
+// 返回 Ok 且 *out == nullptr = 收到停止请求（与旧的 accept 循环同一个出口：不是错误）。
+//
+// 为什么每拍先看监听再看票：直连是"本机已经有人在等"的那条路，让它在每一拍都先被看一眼，
+// 中继票最多晚这么多毫秒被取走——票的有效期是 60s，这点延迟无所谓。
+//
+// 为什么中继失败**不**让宿主退出：宿主是长驻的被控端，一张过期票、一次中继抖动都不该把
+// 局域网直连一起带走（"两条路互不影响"的一半就在这里）。每条失败都留 reason。
+namespace {
+
+constexpr std::uint32_t kDirectPollMs = 200;
+
+Status AcquireSessionSocket(const HostConfig& config, transport::Listener& listener,
+                            log::EventSink& event_sink, std::unique_ptr<Socket>* out, LinkKind* kind) {
+  while (true) {
+    if (config.stop_requested != nullptr && config.stop_requested->load()) {
+      return Status::Ok;
+    }
+    Socket* raw_socket = nullptr;
+    const Status accepted = listener.Accept(&raw_socket, kDirectPollMs);
+    if (IsOk(accepted) && raw_socket != nullptr) {
+      std::unique_ptr<Socket> accepted_owner(raw_socket);
+      std::unique_ptr<Socket> session_socket;
+      const Status tls_status =
+          transport::AcceptSession(std::move(accepted_owner), config.tls_identity,
+                                   config.tls_handshake_timeout_ms, &session_socket, config.tls_info);
+      if (!IsOk(tls_status) || session_socket == nullptr) {
+        // 留一行机器可读的失败记录：复核时要能区分"没人连"与"连上了但身份不对"。
+        std::fprintf(stderr, "host: 会话 TLS 握手失败（%s），继续监听下一条连接\n", StatusName(tls_status));
+        log::Event rejected("session.tls_rejected");
+        rejected.Role("host").ErrorCode(tls_status == Status::Timeout ? "TLS_TIMEOUT"
+                                                                     : "TLS_HANDSHAKE_FAILED");
+        event_sink.Write(rejected);
+        continue;
+      }
+      *kind = LinkKind::kDirect;
+      *out = std::move(session_socket);
+      return Status::Ok;
+    }
+    if (!IsOk(accepted) && accepted != Status::Timeout) {
+      std::fprintf(stderr, "host: accept 失败（%s）\n", StatusName(accepted));
+      return accepted;
+    }
+    if (!config.relay_grant) {
+      continue;  // 只听直连：没有第二路可等
+    }
+    transport::RelayEndpoint grant;
+    const Status polled = config.relay_grant(&grant);
+    if (polled == Status::Timeout) {
+      continue;  // 这一刻没有票：正常空轮询，不是错误
+    }
+    if (!IsOk(polled)) {
+      // 票本身不可用（过期/字段缺失）：壳已打过具体原因，这里只留一行归属清楚的记录。
+      std::printf("relay_grant_skipped reason=%s\n", StatusName(polled));
+      std::fflush(stdout);
+      continue;
+    }
+    if (!grant.configured()) {
+      continue;
+    }
+    std::string reason;
+    Socket* relayed_raw = nullptr;
+    const Status relayed = transport::DialRelay(grant, &relayed_raw, &reason);
+    if (!IsOk(relayed) || relayed_raw == nullptr) {
+      std::fprintf(stderr, "host: 中继接入失败（%s reason=%s），继续等直连会话\n", StatusName(relayed),
+                   reason.c_str());
+      continue;
+    }
+    std::unique_ptr<Socket> joined(relayed_raw);
+    std::unique_ptr<Socket> session_socket;
+    const Status relay_tls =
+        transport::AcceptSession(std::move(joined), config.tls_identity, config.tls_handshake_timeout_ms,
+                                 &session_socket, config.tls_info);
+    if (!IsOk(relay_tls) || session_socket == nullptr) {
+      std::fprintf(stderr, "host: 中继会话 TLS 握手失败（%s），继续等直连会话\n", StatusName(relay_tls));
+      continue;
+    }
+    *kind = LinkKind::kRelay;
+    *out = std::move(session_socket);
+    return Status::Ok;
+  }
+}
+
+}  // namespace
+
 bool HostAuthConfigured(const HostConfig& config) noexcept {
   return !config.require_code.empty() || config.allow_unauthenticated;
 }
@@ -198,23 +292,22 @@ Status RunHost(const HostConfig& config) {
   Listener* listener = nullptr;
   std::unique_ptr<Listener> owned_listener;
   Status status = Status::Ok;
-  if (!config.relay.configured()) {
-    status = transport::OpenListener(config.bind_addr, config.port, &listener);
-    if (!IsOk(status)) {
-      std::fprintf(stderr, "host: 监听 %s:%u 失败（%s）\n", config.bind_addr, static_cast<unsigned>(config.port),
-                   StatusName(status));
-      return status;
-    }
-    owned_listener.reset(listener);
+  // 监听**永远**开着：直连与中继是两条同时武装的路，不是二选一（2026-12-04，NYCD-145）。
+  // 以前这里是 `if (!config.relay.configured())`：选中继就不监听，等于把局域网直连关掉；
+  // 反过来只监听时，蜂窝网络上的主控端拿着一个私网地址，无论等多久都到不了。
+  status = transport::OpenListener(config.bind_addr, config.port, &listener);
+  if (!IsOk(status)) {
+    std::fprintf(stderr, "host: 监听 %s:%u 失败（%s）\n", config.bind_addr, static_cast<unsigned>(config.port),
+                 StatusName(status));
+    return status;
   }
+  owned_listener.reset(listener);
   // 端口 0 时这里打印的是**内核分配的真实端口**：联调脚本靠它拿到端口，不靠猜。
-  // 中继模式没有本地端口，打 port=0 并另给 relay= 一行：脚本按 port= 定位，不会读错行。
+  // 紧跟一行 link_armed：报告与排障要能一眼看出"这一版是不是两条路都开着"，
+  // 而不是靠"日志里有没有 relay= 那一行"去猜。
   if (config.print_port) {
-    std::printf("port=%u\n", static_cast<unsigned>(owned_listener == nullptr ? 0 : owned_listener->bound_port()));
-    if (config.relay.configured()) {
-      std::printf("relay=%s:%u role=%s\n", config.relay.host, static_cast<unsigned>(config.relay.port),
-                  config.relay.role.c_str());
-    }
+    std::printf("port=%u\n", static_cast<unsigned>(owned_listener->bound_port()));
+    std::printf("link_armed direct=1 relay=%d\n", config.relay_grant ? 1 : 0);
     std::fflush(stdout);
   }
   // 会话通道的加密口径必须**在第一条连接之前**说清楚，否则"看起来连上了"可能其实是明文：
@@ -837,58 +930,28 @@ Status RunHost(const HostConfig& config) {
     return true;
   };
 
-  Socket* raw_socket = nullptr;
-  // 接受一条连接。超时只是"还没人来"，继续等；联调脚本会在超时后判定失败并杀进程。
+  // 等一条会话连接：直连与中继两条路**同时**武装，先到先得。
   //
   // TLS 握手放在 accept 之后、Channel 之前：Channel 只认识"已加密、已验身份"的流。
-  // 握手失败（老客户端明文直连、错 pin 的客户端、半开连接）**继续 accept 而不是退出**：
+  // 握手失败（老客户端明文直连、错 pin 的客户端、半开连接）**继续接而不是退出**：
   // 一次坏连接不该把被控端带走 —— 这就是"新宿主 × 老客户端"那一格的行为定义。
   std::unique_ptr<Socket> session_socket;
-  // 中继模式：向中继拨号一次，**不重试**。票据一次性，重试必然被 replay 拒，
-  // 只会把"授权过期"伪装成"网络抖动"，所以这里一次就报错退回。
-  if (config.relay.configured()) {
-    std::string reason;
-    const Status relayed = transport::DialRelay(config.relay, &raw_socket, &reason);
-    if (!IsOk(relayed) || raw_socket == nullptr) {
-      std::fprintf(stderr, "host: 中继接入失败（%s reason=%s）\n", StatusName(relayed), reason.c_str());
-      return IsOk(relayed) ? Status::IoError : relayed;
+  LinkKind link = LinkKind::kDirect;
+  {
+    std::unique_ptr<Socket> acquired;
+    const Status acquired_status =
+        AcquireSessionSocket(config, *owned_listener, event_sink, &acquired, &link);
+    if (!IsOk(acquired_status)) {
+      return acquired_status;
     }
-    std::unique_ptr<Socket> joined(raw_socket);
-    raw_socket = nullptr;
-    const Status relay_tls =
-        transport::AcceptSession(std::move(joined), config.tls_identity, config.tls_handshake_timeout_ms,
-                                 &session_socket, config.tls_info);
-    if (!IsOk(relay_tls) || session_socket == nullptr) {
-      std::fprintf(stderr, "host: 中继会话 TLS 握手失败（%s）\n", StatusName(relay_tls));
-      return IsOk(relay_tls) ? Status::IoError : relay_tls;
-    }
-  }
-  while (session_socket == nullptr && !config.relay.configured()) {
-    if (config.stop_requested != nullptr && config.stop_requested->load()) {
+    if (acquired == nullptr) {
       return Status::Ok;  // 外部要求停：没有会话在跑，按正常退出处理
     }
-    status = owned_listener->Accept(&raw_socket, 500);
-    if (!IsOk(status)) {
-      if (status != Status::Timeout) {
-        std::fprintf(stderr, "host: accept 失败（%s）\n", StatusName(status));
-        return status;
-      }
-      continue;
-    }
-    std::unique_ptr<Socket> accepted(raw_socket);
-    raw_socket = nullptr;
-    const Status tls_status = transport::AcceptSession(std::move(accepted), config.tls_identity,
-                                                       config.tls_handshake_timeout_ms, &session_socket,
-                                                       config.tls_info);
-    if (!IsOk(tls_status)) {
-      // 留一行机器可读的失败记录：复核时要能区分"没人连"与"连上了但身份不对"。
-      std::fprintf(stderr, "host: 会话 TLS 握手失败（%s），继续监听下一条连接\n", StatusName(tls_status));
-      log::Event rejected("session.tls_rejected");
-      rejected.Role("host").ErrorCode(tls_status == Status::Timeout ? "TLS_TIMEOUT" : "TLS_HANDSHAKE_FAILED");
-      event_sink.Write(rejected);
-      continue;
-    }
+    session_socket = std::move(acquired);
   }
+  // 这一行是"这一版真的有两条路"的逐会话证据：报告、脚本与现场排障都按它读。
+  std::printf("session_link=%s\n", LinkKindName(link));
+  std::fflush(stdout);
   std::unique_ptr<Channel> channel =
       transport::MakeConnectedChannel(std::move(session_socket), config.channel, clock);
 
@@ -937,7 +1000,9 @@ Status RunHost(const HostConfig& config) {
     std::printf("auth mode=srp peer=%s\n", peer_device.c_str());
     std::fflush(stdout);
     log::Event started("session.start");
-    started.Role("host").Transport(session_tls ? "tls" : "tcp");
+    // link= 是**部署形态**（direct / relay），transport= 是**通道加密**（tls / tcp）。
+    // 两件事分开说：混成一个字段之后，"经中继但明文"与"直连且 TLS"会被读成同一格。
+    started.Role("host").Transport(session_tls ? "tls" : "tcp").Text("link", LinkKindName(link));
     event_sink.Write(started);
   } else {
     // 显式不认证（--allow-unauthenticated）：这条会话没有任何身份证据。每次连接都打一行，
@@ -947,9 +1012,9 @@ Status RunHost(const HostConfig& config) {
   }
 
   // 所有退出路径都要留下 session.done：长稳脚本按它统计会话次数/错误率。
-  const auto emit_session_done = [&event_sink, session_tls](const char* error_code) {
+  const auto emit_session_done = [&event_sink, session_tls, link](const char* error_code) {
     log::Event done("session.done");
-    done.Role("host").Transport(session_tls ? "tls" : "tcp");
+    done.Role("host").Transport(session_tls ? "tls" : "tcp").Text("link", LinkKindName(link));
     if (error_code != nullptr) {
       done.ErrorCode(error_code);
     }
@@ -3542,11 +3607,9 @@ Status RunHost(const HostConfig& config) {
     }
     if (channel->state() == transport::ChannelState::Closed) {
       // 对端正常关闭：按"跑完"处理（不是错误 —— 联调脚本发完就退）。
-      // 中继模式下这同时也是"链路断了"的唯一信号，所以先置 link_lost 再收工，
-      // 让壳自己决定要不要换票重连（它知道还有没有授权可申请）。
-      if (config.link_lost != nullptr) {
-        *config.link_lost = true;
-      }
+      // 中继会话断了也一样：票据一次性，重连只能是"换一张票"+一条新会话，而取票与建链
+      // 现在都在建造会话之前（见 AcquireSessionSocket），所以这里不需要向壳报告
+      // "链路丢了"——壳只要接着跑同一个会话获取循环就行。
       release_all("通道关闭", input::ReleaseReason::ChannelLost);
       finish_input_stats();
       print_video_stats();
@@ -3583,6 +3646,7 @@ Status RunHost(const HostConfig& config) {
   log::Event done("session.done");
   done.Role("host")
       .Transport(session_tls ? "tls" : "tcp")
+      .Text("link", LinkKindName(link))
       .Count("handled", handled)
       .Count("received", stats.messages_received)
       .Count("sent", stats.messages_sent)
