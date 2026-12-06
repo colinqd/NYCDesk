@@ -157,6 +157,106 @@ object StunProbe {
     }
 
     /**
+     * 一条候选链的探测结果：**用的是哪个、前面哪些被跳过、为什么**。
+     *
+     * 为什么必须把它做成结构体而不是只返回最后那个 [StunProbeResult]：换成第二个目标才成功时，
+     * 用户面板上若不写"第一项为什么被跳过"，他没法判断是节点没开 UDP 还是自己配错了地址 ——
+     * 而这两种处置完全相反。
+     */
+    data class Chain(
+        val result: StunProbeResult,
+        val target: PunchAddress?,
+        val skipped: List<Skipped>,
+        val tried: List<PunchAddress>,
+        /**
+         * 全失败时**最后一项**的原始 detail。
+         *
+         * 为什么单独留：笼统的"全都不通"对用户没用 —— 他要看的是最后那个地址为什么不通
+         * （没开端口？被拦？地址写错？），那句话决定他去改什么。
+         */
+        val lastFailure: String = "",
+    ) {
+        /** 跳过项的短原因（稳定词，进面板）。 */
+        data class Skipped(val target: PunchAddress, val reason: String)
+
+        val ok: Boolean get() = result.ok
+
+        /**
+         * 面板/日志里的 `stun=` 那一段。
+         *
+         * 三条形状：
+         *   * 第一项就成：`stun=host:port(default)` 或 `(config)`（由调用方决定后缀）；
+         *   * 换过目标：`stun=<成功项>(fallback#2 from=<第一项> reason=unreachable)`；
+         *   * 全失败：`stun=none tried=<a,b,c>`。
+         */
+        fun describe(signalingHost: String): String {
+            if (!ok) {
+                val triedText = tried.joinToString(",") { it.text() }
+                return if (lastFailure.isBlank()) {
+                    "stun=none tried=$triedText"
+                } else {
+                    "stun=none tried=$triedText detail=\"${lastFailure}\""
+                }
+            }
+            val used = target ?: return "stun=none tried=" + tried.joinToString(",") { it.text() }
+            if (skipped.isEmpty()) {
+                return "stun=${used.text()}" + if (used.host == signalingHost) "(default)" else "(config)"
+            }
+            val previous = skipped.first().target
+            val reason = skipped.first().reason
+            return "stun=${used.text()}(fallback#${skipped.size + 1} from=${previous.text()} reason=$reason)"
+        }
+    }
+
+    /**
+     * 沿候选链探测：**每项 [timeoutMs]，失败换下一个**，最多 [maxTargets] 项。
+     *
+     * 换目标必须留痕（[Chain.describe]）：静默换会让"节点没开端口"和"地址写错"看起来一样。
+     */
+    fun probeChain(
+        io: UdpIo,
+        targets: List<PunchAddress>,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS,
+        maxTargets: Int = 3,
+        attempts: Int = DEFAULT_ATTEMPTS,
+        nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        txid: () -> ByteArray = { randomTxid() },
+    ): Chain {
+        val tried = mutableListOf<PunchAddress>()
+        val skipped = mutableListOf<Chain.Skipped>()
+        var lastFailure = ""
+        for (target in targets.take(maxTargets)) {
+            if (tried.any { it.text() == target.text() }) continue
+            tried += target
+            val result = probe(
+                io = io,
+                serverHost = target.host,
+                serverPort = target.port,
+                timeoutMs = timeoutMs,
+                attempts = attempts,
+                nowMs = nowMs,
+                txid = txid,
+            )
+            if (result.ok) {
+                return Chain(result, target, skipped.toList(), tried.toList())
+            }
+            skipped += Chain.Skipped(target, if (target.valid) "unreachable" else "bad_target")
+            lastFailure = result.detail
+        }
+        // 全败：把**最后一项**的原因原样带出去（"最后一个为什么不通"比"都不通"有用得多）。
+        val last = skipped.lastOrNull()
+        val detail = if (tried.isEmpty()) {
+            "没有可用的 STUN 候选（列表为空）"
+        } else {
+            "全部 STUN 候选都不通（${tried.joinToString(",") { it.text() }}）"
+        }
+        return Chain(
+            StunProbeResult(false, null, NatMapping.Unknown, 0, "", detail),
+            null, skipped.toList(), tried.toList(), lastFailure,
+        )
+    }
+
+    /**
      * 第二目标该打哪里：**服务端给的 OTHER-ADDRESS > 手工指定的 > 服务器端口 +1**。
      *
      * 为什么 OTHER-ADDRESS 优先：它是服务端自己声称的"换这个地址再问一次"（RFC 5780 §6.2），

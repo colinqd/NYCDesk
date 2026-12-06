@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -41,6 +42,9 @@ using nycdesk::session::PunchOutcome;
 using nycdesk::session::PunchRole;
 using nycdesk::session::PunchWiringConfig;
 using nycdesk::session::RunPunchExchange;
+using nycdesk::session::BuildStunCandidates;
+using nycdesk::session::ProbeStunChain;
+using nycdesk::session::StunChainResult;
 using nycdesk::session::ToPunchPeer;
 using nycdesk::session::MakePunchEndpoint;
 using nycdesk::transport::UdpAddress;
@@ -56,6 +60,12 @@ constexpr std::uint32_t kPunchedBudgetMs = 300 * 2 + 50;  // 判据上界：注�
 // 是 dup 门禁里最容易被漏掉的一类重复（它不叫"重复"，它叫"顺手"）。
 UdpAddress PbxAddress(const char* host, std::uint16_t port) {
   return nycdesk::test::detail::MakeAddress(host, port);
+}
+
+std::string Text(const UdpAddress& address) {
+  char buffer[96] = {0};
+  std::snprintf(buffer, sizeof(buffer), "%s:%u", address.host, static_cast<unsigned>(address.port));
+  return buffer;
 }
 
 // 信令替身：两端各一个实例，共享同一个 Rendezvous。
@@ -435,6 +445,17 @@ TEST(p2p_wiring_blocked_nat_reports_fallback_reason) {
     }
   }
   CHECK(punch_line);
+  // STUN 的判定必须进日志：面板/日志里那一行是用户唯一能反馈的东西。
+  // 换过目标的形状由下面两条链用例单独钉（这条只钉"行进了日志、且与 attempt 一致"）。
+  // 红过的方式：把 ProbeStunChain 之后那行 EmitPathLog 删掉 -> 本段红。
+  bool stun_line_logged = false;
+  for (const std::string& line : logs) {
+    if (line.rfind("stun=", 0) == 0 && line == attempt.stun_line) {
+      stun_line_logged = true;
+    }
+  }
+  CHECK(stun_line_logged);
+  CHECK(!attempt.stun_line.empty());
 }
 
 // 打洞成功之后，输入往返必须落进「注入 RTT×1.2 + 50」。
@@ -698,4 +719,127 @@ TEST(p2p_wiring_wire_vectors_match_fixture) {
   std::printf("    [wire] stun_request=%s%c", request_hex.c_str(), static_cast<char>(10));
   CHECK_EQ(request_hex, std::string("000100002112a4420102030405060708090a0b0c"));
   CHECK(text.find(request_hex) != std::string::npos);
+}
+
+// ---- STUN 候选链（NYCD-158）：配置 → 信令主机 → 内置兜底，去重保序 ----
+//
+// 为什么要链：用户自建的信令机实测只有 8443/TCP 通、3478/UDP 不回包，单目标实现会让整条
+// 打洞先白等一轮 STUN 超时，日志里看起来却像"对端不可达"。
+// 红过的方式：把 BuildStunCandidates 里的去重循环去掉 → 第一条断言红（重复项吃掉名额）；
+// 去掉 kFallbackStunHost 的 append_host → 第二条红。
+TEST(p2p_wiring_stun_candidates_order_and_dedupe) {
+  const UdpAddress configured = PbxAddress("203.0.113.9", 3478);
+  const std::vector<UdpAddress> chain = BuildStunCandidates({configured, configured}, "119.166.153.113");
+  CHECK_EQ(chain.size(), static_cast<std::size_t>(3));
+  CHECK_EQ(std::string(chain[0].host), std::string("203.0.113.9"));
+  CHECK_EQ(std::string(chain[1].host), std::string("119.166.153.113"));
+  CHECK_EQ(chain[1].port, static_cast<std::uint16_t>(3478));
+  CHECK_EQ(std::string(chain[2].host), std::string("100.27.204.28"));
+
+  // 用户现场这条：显式配置就等于信令主机时，链里不许出现两遍同一个地址。
+  const UdpAddress signaling_stun = PbxAddress("119.166.153.113", 3478);
+  const std::vector<UdpAddress> live = BuildStunCandidates({signaling_stun}, "119.166.153.113");
+  CHECK_EQ(live.size(), static_cast<std::size_t>(2));
+  CHECK_EQ(std::string(live[1].host), std::string("100.27.204.28"));
+
+  const std::vector<UdpAddress> fallback_only = BuildStunCandidates({}, "100.27.204.28");
+  CHECK_EQ(fallback_only.size(), static_cast<std::size_t>(1));
+  CHECK_EQ(std::string(fallback_only[0].host), std::string("100.27.204.28"));
+
+  // 上限 3：每项一次探测预算，再多就把打洞那 3 秒吃掉。
+  const std::vector<UdpAddress> many =
+      BuildStunCandidates({PbxAddress("203.0.113.1", 3478), PbxAddress("203.0.113.2", 3478),
+                           PbxAddress("203.0.113.3", 3478), PbxAddress("203.0.113.4", 3478)},
+                          "");
+  CHECK_EQ(many.size(), static_cast<std::size_t>(3));
+}
+
+// 只回一个目标的 STUN 替身：live 上的 Binding Request 立刻回，其它一律超时（推进假时钟）。
+//
+// 为什么不用 VirtualNet 的 STUN 应答器：它对**任何**公网目的地址都会回包，所以"这一项不通、
+// 下一项通"这个时序根本造不出来 —— 第一版链用例就是这么假绿的（死地址活得好好的）。
+class OneTargetStunSocket final : public nycdesk::transport::UdpSocket {
+ public:
+  OneTargetStunSocket(FakeClock* clock, const UdpAddress& live) : clock_(clock), live_(live) {}
+
+  Status SendTo(const UdpAddress& to, ByteSpan payload) override {
+    if (!to.valid() || payload.size < 20) {
+      return Status::InvalidArgument;
+    }
+    if (std::strcmp(to.host, live_.host) != 0 || to.port != live_.port) {
+      return Status::Ok;
+    }
+    std::uint8_t reply[40] = {0};
+    std::size_t wrote = 0;
+    const UdpAddress mapped = nycdesk::test::detail::MakeAddress("203.0.113.77", 50000);
+    if (nycdesk::test::detail::BuildStunBindingSuccess(to, payload.data, payload.size, mapped, reply,
+                                                      sizeof(reply), &wrote)) {
+      pending_.assign(reply, reply + wrote);
+      from_ = to;
+    }
+    return Status::Ok;
+  }
+
+  Status RecvFrom(void* out, std::size_t cap, std::size_t* got, UdpAddress* from,
+                  std::uint32_t timeout_ms) override {
+    *got = 0;
+    if (!pending_.empty()) {
+      const std::size_t size = pending_.size() < cap ? pending_.size() : cap;
+      std::memcpy(out, pending_.data(), size);
+      *got = size;
+      if (from != nullptr) {
+        *from = from_;
+      }
+      pending_.clear();
+      return Status::Ok;
+    }
+    clock_->AdvanceMs(timeout_ms == 0 ? 1 : timeout_ms);
+    return Status::Timeout;
+  }
+
+  std::uint16_t bound_port() const override { return 50000; }
+  void Close() override {}
+
+ private:
+  FakeClock* clock_;
+  UdpAddress live_;
+  UdpAddress from_{};
+  std::vector<std::uint8_t> pending_;
+};
+
+// 换目标必须留痕：行里写清用的是哪个、前一个为什么被跳过。
+// 红过的方式：把 ProbeStunChain 成功分支里的 `(fallback#...)` 段删掉 → 第二条断言红；
+// 把换目标前的探测删掉（直接跳到最后一项）→ 第一条（used_index/时间下界）红。
+TEST(p2p_wiring_stun_chain_falls_back_and_says_why) {
+  FakeClock clock;
+  const UdpAddress live = PbxAddress("198.51.100.1", 3478);
+  const UdpAddress dead = PbxAddress("203.0.113.7", 3478);
+  OneTargetStunSocket socket(&clock, live);
+  const StunChainResult chain = ProbeStunChain(socket, {dead, live}, 500, clock);
+  std::printf("    [chain] %s\n", chain.line.c_str());
+  CHECK(chain.mapping.ok);
+  CHECK_EQ(chain.used_index, static_cast<std::size_t>(2));
+  CHECK_EQ(chain.line, std::string("stun=") + Text(live) + "(fallback#2 from=" + Text(dead) +
+                           " reason=unreachable)");
+  // 第一项真的等满一轮才换（不是被跳过）：少了这一条，"立刻换下一个"也能让上面全绿。
+  CHECK(clock.NowUs() / 1000u >= 500);
+}
+
+// 全失败：行里必须带**最后一项**的原始 detail —— "都不通"对用户没用，最后那句才指向去改什么。
+// 红过的方式：把 ProbeStunChain 全失败分支里的 detail 段删掉 → 第一条红；
+// 把 `chain.mapping` 留在第一项（不覆盖成最后一项）→ 第二条红。
+TEST(p2p_wiring_stun_chain_all_unreachable_keeps_last_detail) {
+  FakeClock clock;
+  const UdpAddress first = PbxAddress("203.0.113.7", 3478);
+  const UdpAddress last = PbxAddress("203.0.113.8", 3478);
+  OneTargetStunSocket socket(&clock, PbxAddress("198.51.100.1", 3478));
+  const StunChainResult chain = ProbeStunChain(socket, {first, last}, 500, clock);
+  std::printf("    [chain-dead] %s\n", chain.line.c_str());
+  CHECK(!chain.mapping.ok);
+  CHECK_EQ(chain.used_index, static_cast<std::size_t>(0));
+  CHECK(chain.line.find("stun=none tried=" + Text(first) + "," + Text(last)) == 0);
+  CHECK(chain.line.find("detail=") != std::string::npos);
+  // detail 必须是**最后一项**的原因，而不是第一项的。
+  CHECK(chain.line.find("STUN 无回包（" + Text(last) + "）") != std::string::npos);
+  CHECK(chain.line.find("未开端口") != std::string::npos);
 }

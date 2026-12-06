@@ -3,7 +3,9 @@
 #include "nycdesk/session/p2p_wiring.hpp"
 
 #include <cstdio>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace nycdesk {
 namespace session {
@@ -11,7 +13,106 @@ namespace {
 
 std::string WithNext(std::string reason) { return reason + kNextLevelSuffix; }
 
+std::string AddressText(const transport::UdpAddress& address) {
+  char buffer[96] = {0};
+  std::snprintf(buffer, sizeof(buffer), "%s:%u", address.host, static_cast<unsigned>(address.port));
+  return buffer;
+}
+
+bool SameAddress(const transport::UdpAddress& a, const transport::UdpAddress& b) {
+  return a.port == b.port && std::string_view(a.host) == std::string_view(b.host);
+}
+
 }  // namespace
+
+std::vector<transport::UdpAddress> BuildStunCandidates(
+    const std::vector<transport::UdpAddress>& configured, std::string_view signaling_host,
+    std::size_t max_candidates) {
+  std::vector<transport::UdpAddress> ordered = configured;
+  const auto append_host = [&ordered](std::string_view host) {
+    if (host.empty()) {
+      return;
+    }
+    transport::UdpAddress address;
+    std::snprintf(address.host, sizeof(address.host), "%.*s", static_cast<int>(host.size()), host.data());
+    address.port = 3478;
+    ordered.push_back(address);
+  };
+  // 信令服务与打洞端口通常在同一台机器上（用户自建就是这样），所以信令主机自己也是一项候选：
+  // 它没开 3478 时只白等一拍 500ms，开了就直接省掉一次跨境探测。
+  append_host(signaling_host);
+  append_host(kFallbackStunHost);
+
+  // 去重**在截断之前**：同一个地址占两个名额会白白少试一个真实候选。
+  std::vector<transport::UdpAddress> unique;
+  for (const transport::UdpAddress& address : ordered) {
+    if (!address.valid()) {
+      continue;
+    }
+    bool seen = false;
+    for (const transport::UdpAddress& kept : unique) {
+      if (SameAddress(kept, address)) {
+        seen = true;
+        break;
+      }
+    }
+    if (!seen) {
+      unique.push_back(address);
+    }
+  }
+  if (unique.size() > max_candidates) {
+    unique.resize(max_candidates);
+  }
+  return unique;
+}
+
+StunChainResult ProbeStunChain(transport::UdpSocket& socket,
+                               const std::vector<transport::UdpAddress>& candidates,
+                               std::uint32_t timeout_ms, Clock& clock) {
+  StunChainResult chain;
+  std::string tried;
+  std::string previous;
+  std::string previous_reason;
+  for (std::size_t index = 0; index < candidates.size(); ++index) {
+    const transport::UdpAddress& target = candidates[index];
+    chain.mapping = transport::ProbeReflexiveAddress(socket, target, timeout_ms, clock);
+    if (!tried.empty()) {
+      tried += ",";
+    }
+    tried += AddressText(target);
+    if (chain.mapping.ok) {
+      chain.used_index = index + 1;
+      chain.line = "stun=" + AddressText(target);
+      if (!previous.empty()) {
+        chain.line += "(fallback#" + std::to_string(chain.used_index) + " from=" + previous +
+                      " reason=" + previous_reason + ")";
+      } else {
+        chain.line += std::string_view(target.host) == std::string_view(kFallbackStunHost) ? "(default)"
+                                                                                           : "(config)";
+      }
+      return chain;
+    }
+    previous = AddressText(target);
+    // 与 Android 侧 StunTargets/StunProbe 用同一套词：地址本身就不合法才算 bad_target，
+    // 否则一律 unreachable —— 用户要能拿这个词去查端口/安全组，而不是读到一句新造的措辞。
+    previous_reason = target.valid() ? "unreachable" : "bad_target";
+  }
+
+  // 全失败：把**最后一项**的原始 detail 带上。"都不通"对用户没用，最后那句才指向去改什么。
+  chain.used_index = 0;
+  chain.line = "stun=none tried=" + tried;
+  std::string detail = chain.mapping.detail;
+  for (char& ch : detail) {
+    // 10/13 = \n / \r：这两个字符混进日志会把一行拆成两行，引号会把格式搞坏。
+    if (ch == '"' || ch == static_cast<char>(10) || ch == static_cast<char>(13)) {
+      ch = ' ';
+    }
+  }
+  if (!detail.empty()) {
+    chain.line += " detail=\"" + detail + "\"";
+  }
+  return chain;
+}
 
 transport::PunchPeer ToPunchPeer(const protocol::PunchEndpoint& endpoint, const char* peer_local_addr) {
   transport::PunchPeer peer;
@@ -112,8 +213,22 @@ PunchAttempt RunPunchExchange(PunchRole role, PunchExchange& exchange,
   }
 
   // STUN 只回答"我是谁"。它不通不让整级失败 —— 还有 local 那条路（同 NAT 内）。
-  attempt.mapping = transport::ProbeReflexiveAddress(*socket, config.stun_server,
-                                                     config.stun_timeout_ms, clock);
+  //
+  // 候选链而不是单目标（NYCD-158）：用户自建的信令机实测只有 8443/TCP 通、3478/UDP 不回包，
+  // 单目标实现会让整条打洞先白等一轮 STUN 超时，再在日志里表现为"对端不可达"。
+  // 空链退回 stun_server：老配置与测试都只给一项。
+  std::vector<transport::UdpAddress> candidates = config.stun_candidates;
+  if (candidates.empty() && config.stun_server.valid()) {
+    candidates.push_back(config.stun_server);
+  }
+  if (!candidates.empty()) {
+    const StunChainResult chain =
+        ProbeStunChain(*socket, candidates, config.stun_timeout_ms, clock);
+    attempt.mapping = chain.mapping;
+    attempt.stun_line = chain.line;
+    // 一行进日志、与控制端面板同格式：换过目标就写清用的是哪个、前一个为什么跳过。
+    EmitPathLog(log, chain.line);
+  }
   transport::UdpAddress local;
   local.port = socket->bound_port();
   std::snprintf(local.host, sizeof(local.host), "%s", "0.0.0.0");

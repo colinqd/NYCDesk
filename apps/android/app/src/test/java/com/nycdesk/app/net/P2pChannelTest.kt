@@ -23,16 +23,15 @@ class P2pChannelTest {
     }
 
     private fun offer(
-        stunHost: String = "stun.example",
-        stunPort: Int = 3478,
+        stunTargets: List<PunchAddress> = listOf(PunchAddress("stun.example", 3478)),
         peerMapping: NatMapping = NatMapping.EndpointIndependent,
         localMapping: NatMapping = NatMapping.EndpointIndependent,
         baselineRttMs: Long? = 890,
         punchTimeoutMs: Long = 3000,
         secondTarget: String? = null,
     ) = P2pChannel.Offer(
-        stunHost = stunHost,
-        stunPort = stunPort,
+        stunTargets = stunTargets,
+        signalingHost = "signal.example",
         secondTarget = secondTarget,
         peerObserved = PEER,
         peerLocal = PEER_LOCAL,
@@ -169,13 +168,13 @@ class P2pChannelTest {
     /**
      * 没配置 STUN：stage=config，**连 socket 都不建**（这是配置问题，不是网络问题）。
      *
-     * 怎么让它红过：把 `stunHost.isBlank()` 那一支删掉，`opened` 变成 1（真去建 socket 了），本用例红。
+     * 怎么让它红过：把 `stunTargets.none { it.valid }` 那一支删掉，`opened` 变成 1（真去建 socket 了），本用例红。
      */
     @Test
     fun missingStunIsGradedConfigWithoutOpeningSocket() {
         var opened = 0
         val outcome = P2pChannel.attempt(
-            offer(stunHost = ""),
+            offer(stunTargets = emptyList()),
             openIo = {
                 opened += 1
                 ScriptedIo(FakeClock())

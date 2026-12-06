@@ -4480,9 +4480,8 @@ class MainActivity : Activity() {
                         sig = sig,
                         sessionId = sessionId,
                         serverHost = host,
-                        // STUN 目标：配置里有就用（用户可以让 STUN 走另一台、信令走国内节点），
-                        // 缺省是「信令主机 : 3478」。
-                        stun = StunTargets.resolve(endpoint?.endpoint?.stun, host),
+                        // STUN 目标是一条链：显式配置 → 信令主机 → 已知可用（见 StunTargets）。
+                        stun = StunTargets.candidates(endpoint?.endpoint?.stun, host),
                         baselineRttMs = (ping.serverAtMs - ping.sentAtMs).coerceAtLeast(0L),
                     ),
                 )
@@ -4640,13 +4639,13 @@ class MainActivity : Activity() {
         sig: SignalingClient,
         sessionId: String,
         serverHost: String,
-        stun: PunchAddress,
+        stun: List<PunchAddress>,
         baselineRttMs: Long,
     ): P2pChannel.Offer {
         val ticket = java.security.SecureRandom().nextLong()
         return P2pChannel.Offer(
-            stunHost = stun.host,
-            stunPort = stun.port,
+            stunTargets = stun,
+            signalingHost = serverHost,
             // 对端端点要等 STUN 之后交换，这两个占位值不会参与打洞（见 onProbed）。
             peerObserved = PunchAddress("", 0),
             peerLocal = PunchAddress("", 0),
@@ -4792,7 +4791,9 @@ class MainActivity : Activity() {
             "$host:$port · 信令 TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
             "设备 ${lookup.deviceId} · P2P $sessionTransportLabel ${sessionChannelTarget.ifBlank { "${candidate.addr}:${candidate.port}" }} · RTT ${rtt}ms" +
             (sessionUdpLine?.let { " · $it" } ?: "") +
-            " · ${StunTargets.describe(StunTargets.resolve(endpoint?.endpoint?.stun, host), host)}" +
+            " · " + StunTargets.describeFallback(
+                StunTargets.candidates(endpoint?.endpoint?.stun, host), host,
+            ) +
             "$srpLabel$identityLabel"
         // 屏表：空/单屏时选择器整行隐藏，输入 display_id 保持 0（与既有行为一致）；
         // 多屏时把上次的选择下发给被控端，并让每条输入带上同一个 id。
