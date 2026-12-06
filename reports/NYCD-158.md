@@ -656,3 +656,67 @@ Linux 这一列以前是"未验证"：这台机器只有 MinGW/MSVC。本机有 
 | 协议 | `gen.py --check` | 12 文件 up to date（`schema_rev=25`） |
 | 门禁 | `runall.py` / `--selftest` | **10/10** / **44/44** |
 | dup | `dupcheck.py --json` | `18313 / cap 18782 / headroom +469` |
+
+## 26. STUN 候选链：配置 → 信令主机 → 兜底（两端同格式）
+
+用户那台手改服务器实测只有 **8443/TCP** 通，**3478/UDP 无回包**。单目标 STUN 的表现是：
+整条打洞先白等一轮探测才失败，而日志里那句话看起来像"对端不可达"——用户没法判断该去开端口、
+改配置，还是这端只能走中继。这一节把"用哪个 STUN、前一个为什么被跳过"变成一行可截图的话。
+
+### 26.1 形状（两端逐字相同）
+
+| 情形 | 一行 |
+| --- | --- |
+| 首个候选就通 | `stun=119.166.153.113:3478(default)`（显式配置且不同于信令主机时是 `(config)`） |
+| 换过目标 | `stun=100.27.204.28:3478(fallback#2 from=119.166.153.113:3478 reason=unreachable)` |
+| 全失败 | `stun=none tried=119.166.153.113:3478,100.27.204.28:3478 detail="STUN 无回包（100.27.204.28:3478，第 2/2 次，每次 500ms）：未开端口/被防火墙拦/地址写错"` |
+
+顺序 ①显式配置 ②信令主机:3478 ③`100.27.204.28:3478`；每项一次探测预算（客户端 500ms）、
+最多 3 项、去重**发生在截断之前**（重复项占名额 = 少试一个真实候选）。
+reason 词表两端一致：`unreachable`（有应答能力但这次没回）/ `bad_target`（地址本身不合法）。
+全失败带的是**最后一项**的 detail，不是"都不通"。
+
+### 26.2 改动
+
+- Android：`net/StunTargets.kt`（`KNOWN_GOOD`/`MAX_CANDIDATES`/`candidates`/`describeFallback`）、
+  `net/StunProbe.kt`（`Chain`、`probeChain`、`lastFailure`、`describe`）、
+  `net/P2pChannel.kt`（`Offer.stunTargets`/`signalingHost`，单次 500ms）、
+  `MainActivity.kt`（`buildUdpOffer(stun: List<PunchAddress>)` + 面板 `describeFallback`）
+- native：`p2p_wiring.hpp`（`PunchWiringConfig.stun_candidates`、`BuildStunCandidates`、
+  `ProbeStunChain`、`StunChainResult`、`kFallbackStunHost`、`PunchAttempt.stun_line`）、
+  `p2p_wiring.cpp`（链式探测 + `EmitPathLog(log, chain.line)`）、
+  `host/main.cpp`（`--stun` → 信令主机 → 兜底建链，`punch.stun_candidates`）
+
+### 26.3 判据与红证据
+
+| 判据 | 内容 | 怎么让它红过（实测） |
+| --- | --- | --- |
+| `StunChainTest.configuredWinsAndListIsDeduped` | 链顺序 配置→信令→兜底，重复项只留一次 | 去重失效 → `expected:[119.166.153.113:3478, 100.27.204.28:3478] but was:[…4 项…]` |
+| `StunChainTest.signalingHostUnreachableFallsBackAndSaysWhy` | 换目标写清 `fallback#2 from=… reason=unreachable` | 不记跳过项 → 行缺 `fallback#2 from=…` |
+| `StunChainTest.allUnreachableReportsTheLastDetail` | 全失败带最后一项原始 detail | 不记 `lastFailure` → 行只剩 `stun=none tried=…` |
+| `StunChainTest.duplicateTargetInChainIsProbedOnce` | 同一地址只探一次 | 挡不住重复 → `expected:<2> but was:<4>` 次探测 |
+| `StunChainTest.firstCandidateSucceedsWithoutFallbackNote` | 首个成功不许带 fallback 形状 | 成功也走 fallback 分支 → `NoSuchElementException: List is empty` |
+| `p2p_wiring_stun_candidates_order_and_dedupe` | native 同一条链：顺序、去重、上限 3 | `SameAddress` 恒 false → 5 处断言红（链序、live.size 3≠2） |
+| `p2p_wiring_stun_chain_falls_back_and_says_why` | native 行与客户端逐字同格式；第一项真的等满一轮 | 删 `(fallback#…)` 段 → 行不符 |
+| `p2p_wiring_stun_chain_all_unreachable_keeps_last_detail` | native 全失败：`tried=` 顺序 + 最后一项 detail | 删 `detail=` 段 → 三条断言红 |
+| `p2p_wiring_blocked_nat_reports_fallback_reason`（扩充） | STUN 决策行必须进日志，且与 `attempt.stun_line` 一致 | 删那行 `EmitPathLog` → `stun_line_logged` 红 |
+
+**假绿记录（值得留着）**：native 链用例第一版用 `VirtualNet` 的 STUN 应答器，
+随便编的"死地址"（198.51.100.7:3478）**照样收到回包** —— 应答器对任何公网目的地址都会回，
+所以"这一项死、下一项活"的时序根本造不出来，用例看起来绿、其实没量到换目标。
+改成脚本化 `OneTargetStunSocket`（只回指定目标，其余推进假时钟超时）才有意义。
+判据纪律的同一句话：**先造一个到了自己那份证据上必须变红的输入**。
+
+### 26.4 本轮全量验证（commit `75c868c4`）
+
+| 项 | 结果 |
+| --- | --- |
+| Android `:app:testDebugUnitTest --rerun-tasks`（JDK 17） | **962 通过 / 0 失败 / 3 跳过**（957 → +5 链用例） |
+| MinGW ctest | **83/83**（`nycdesk_tests` 748 条用例） |
+| MSVC `/W4 /WX` + ctest | 零告警，**31/31**（含 `nycdesk_host.exe`：`host/main.cpp` 建链编过） |
+| 门禁 / selftest / codegen | **10/10** / **44/44** / 12 文件 up to date（`schema_rev=25`） |
+| dup | `18685 / cap 18840 / headroom 155`（input `651ceead83ee`，**黄色**：下一批先抽公共段） |
+| 真机（5G、3478 不通、面板三行） | **DEFERRED** —— 不碰任何手机，包由 Captain 出、用户自己装 |
+
+已知未覆盖：Linux 侧只做过 `g++ -fsyntax-only`；`linux_media` 与 host-build 的 ctest 没在本轮重跑
+（本轮未改平台层文件）；两端链的**真实时延差**要等用户在 5G 上实测才成立 —— 本地数字只证明接线与判据。
