@@ -479,3 +479,113 @@ MinGW 全量 ctest **83/83**（含这条新用例）。
 **时间纪律**（Captain 要求 2）：U4 证明"不前进就永不触发"，U5 与 U7 分别在"只有重复确认"
 与"退避之后又有进展"两条时间轴上验证；`ScriptedIo` 在没有回包时按等待窗口推进假时钟，
 所以这三条都不依赖真 sleep。
+
+## 21. `SessionClient` 接线（阶段二最后一块）
+
+### 21.1 新文件与职责
+
+| 文件 | 职责 |
+| --- | --- |
+| `net/P2pChannel.kt` | STUN → 打洞 → 可靠流 → **一个 `Socket`**（`P2pSocket`）。失败分级见 §21.2 |
+| `net/P2pChannel.kt:PathSpeed` | "UDP 到底快了没有"的自检：`udp_rtt` vs 基线（信令 RTT），**没有基线就不许声称更快**（`faster=null`） |
+| `net/PunchExchange.kt` | `punch_offer(113)` / `punch_reply(114)` 交换（对端已 offer / 还没 offer / 声明不支持 三条分支） |
+| `protocol/Msg.kt` | 新增 113/114 常量、`Msg.punchOffer()`、`Reply.Punch`/`Reply.PunchReply`、`PunchEndpoint`（字段名与 schema 逐字一致） |
+| `net/SessionClient.kt` | 构造参数 `udpOffer`；`openTransport()` 先试打洞，失败回落原路径；`viaUdpPunched`/`udpPunchRttMs`/`udpPathLine`/`udpFallbackLine` |
+| `net/SessionChannel.kt` | `open`/`openPlanned`/`connectPinned` 透传 `udpOffer`（null = 既有路径一行未改） |
+| `MainActivity.kt` | `buildUdpOffer()`（STUN 目标 = 信令服务器自身 UDP 3478；票据由主控端生成；`onProbed` 里做端点交换）+ 面板追加 `sessionUdpLine` |
+
+### 21.2 失败分级（Captain 硬要求）
+
+`reason=` 是**稳定词**，`detail="…"` 是人读的一句：
+
+| stage | reason | 谁产生 | 用户该做什么 |
+| --- | --- | --- | --- |
+| `config` | `stun_not_configured` | 没配置 STUN 地址 | 改配置 |
+| `stun` | `stun_unreachable` | 探测无回包（**新节点 119.166.153.113 现在就是这一档**） | 去服务器开 UDP 3478 |
+| `stun` | `stun_failed` | 建 socket/解析等异常 | 看 detail |
+| `punch` | `punch_symmetric` | 两端端口相关型 | 只能走中继 |
+| `punch` | `punch_peer_unsupported` / `punch_peer_no_address` | 对端声明不支持 / 没端点 | 升级对端 |
+| `punch` | `punch_timeout` | 3 秒预算用尽（原因带轮数/目标数/收到几条） | 看 detail |
+| `tls` | `tls_handshake` | 洞通了但流上 TLS 没成（**只有连接类失败**才回退 TCP；身份类错误原样抛，见 NYCD-34） | 看 detail |
+
+### 21.3 面板那一行长什么样
+
+```
+P2P TLS · pin 已校验 100.27.204.28:8443 · path=udp_punched rtt=37ms srflx=58.58.42.170:62294
+    mapping=EndpointIndependent rto=150ms udp_rtt=37ms baseline=245ms gain=6.6x · SRP-6a 已验
+```
+
+打洞没成时同一位置换成：
+
+```
+… · path=udp_fallback stage=stun reason=stun_unreachable stun=119.166.153.113:3478
+    detail="STUN 无回包（119.166.153.113:3478，第 2/2 次，每次 500ms）：未开端口/被防火墙拦/地址写错"
+```
+
+### 21.4 判据
+
+| 判据 | 内容 | 怎么让它红过 |
+| --- | --- | --- |
+| `P2pChannelTest.punchesAndCarriesBytesBothWays` | 三段串起来：探测→打洞→流，**双向真的搬了字节**（写 PING、读 PONG） | 把 `UdpStream` 的 ticket 换成 `TICKET+1` → 对端回的包被判外来，读超时 |
+| `…stunFailureIsGradedAndStopsBeforePunching` | STUN 不通 = `stage=stun reason=stun_unreachable`，且**一个打洞包都不发** | 删掉 `if (!stun.ok)` 分支 → stage 变 punch、探测包出现 |
+| `…symmetricToSymmetricIsGradedPunchWithItsOwnReason` | 实测端口相关型 = `reason=punch_symmetric`，不耗满预算 | 删掉判死分支 → 变成 `punch_timeout`，原因断言红 |
+| `…missingStunIsGradedConfigWithoutOpeningSocket` | 没配置 = `reason=stun_not_configured`，**连 socket 都不建** | 删掉空地址分支 → `opened` 变 1 |
+| `…speedVerdictDoesNotClaimWithoutABaseline` | 没基线不许声称更快（`faster=null`）；37 vs 890 → `gain=24.1x` | 把无基线分支改成返回 true |
+| `PunchExchangeTest.matchedReplyYieldsPeer` | 对端已 offer 时一次 `punch_reply` 就够 | 删 `matched` 判据 |
+| `…unmatchedReplyKeepsWaitingForForwardedOffer` | `matched=false` 继续等 113 转推 | 把 `continue` 改成失败 |
+| `…unsupportedPeerFailsImmediatelyWithItsOwnReason` | `supports=false` 立刻失败（不耗预算） | 删 `!peer.supports` 分支 |
+| `…timeoutNamesWhatWasMissing` | 超时要说"对端没有报 endpoint" | 换成固定串"连接超时" |
+| `…signalingErrorSurfacesCode` | 信令拒绝的 code/message 原样带出 | 删 `Reply.Error` 分支 |
+| `…endpointRoundTripsThroughTheWire` | `Msg.punchOffer` → `Reply.parse` 字段逐个相同 | 把 `observed_port` 写成驼峰 → 读回 0 |
+
+### 21.5 已知的 schema 缺口（不是本线程能改）
+
+`struct.PunchEndpoint` 只有 `local_port`、**没有本机地址**，而 native 的 `PunchPeer.local` 是完整
+`UdpAddress`。所以"两台机器在同一个 NAT 后面，只有本机那条路能通"这一支目前在 Android 上无法使用
+（我把 `peerLocal` 置空，只用 observed）。补 host 需要动 schema（`local_addr`），属扩协议，报 Captain。
+
+## 22. 存量去重：`socket_win` × `socket_linux`（Captain 授权）
+
+原始三块：**98 / 84 / 84** token（`socket_linux.cpp:224 × socket_win.cpp:203`、`:87 × :75`、`:122 × :106`）。
+
+**做法**：把"两端逐行相同、只差句柄/长度类型"的那几步抽进新头
+`native/common/include/nycdesk/transport/net_socket_ops.hpp`：
+
+| 抽出来的 | 收进来的判据 | 两边怎么用 |
+| --- | --- | --- |
+| `BindAndQueryPort<Handle, Length>` | bind → getsockname → ntohs，逐行相同 | `BindAndQueryPort<SOCKET, int>` / `<int, socklen_t>` |
+| `SendToRaw<Handle, Length>` | sendto，唯一差异是 flags（POSIX 要 `MSG_NOSIGNAL`） | 同上，flags 作参数 |
+| `ListenAndQueryPort<Handle, Length, CloseFn>` | bind → listen → getsockname → 交出句柄（**共同尾巴**） | 各自做完自己的选项那一步再进来 |
+
+**没抽的两步，理由不是我懒，是 `net_platform.hpp` 头注释里已经写过的判断**：
+
+> 表里**没有**的两步是平台语义确实相反的：监听端口（POSIX 的 SO_REUSEADDR 只解决
+> TIME_WAIT 重绑，Windows 必须用 SO_EXCLUSIVEADDRUSE 否则端口可被抢绑）与带超时建连
+> （Linux 常驻非阻塞，Windows 建连成功后回到阻塞模式 + select）。把这两步硬合成一个
+> 算法需要一个「建连后是否回阻塞」这类平台开关 —— 那是伪抽象的开始。
+
+我照这条判断只合并了**尾巴**（顺序与语义都不变），把"怎么建 socket、建连后回不回阻塞"
+留在各自平台文件里。剩下那一块 84 token 就是 `ConnectTcp` 的差异段，**故意留着**。
+要强行合并，我需要一个 `restore_blocking` 之类的开关，那正是上面这段注释否掉的东西 ——
+Captain 若仍要求，我照做，但会在代码里留一句"这是被否过的伪抽象，理由见 §22"。
+
+**数字**：
+
+```
+之前 dup 18399 / cap 18764 / headroom +263（SessionClient 接线之后）
+现在 dup 18313 / cap 18764 / headroom +451（input_digest=2a664b805fa2）
+```
+
+**验证**（这次三端都真的编了）：
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| Windows | `tools/build/build_win_media.sh`（`/W4 /WX`） | 零告警，30/30 目标 |
+| Windows 测试 | `ctest --test-dir D:/CapyData/build/nycd158b -E local_input` | **31/31** |
+| **Linux** | WSL Ubuntu-22.04：`g++ -std=c++17 -fsyntax-only -Wall -Wextra -Wpedantic -Werror linux_media/socket_linux.cpp` | `LINUX_OK`（**首次做到真 Linux 编译**；只到语法/类型层，未链接未运行） |
+| MinGW | `ctest --test-dir ../build/ci/common-mingw-debug -E local_input` | **83/83** |
+| 门禁 | `runall.py` | **10/10** |
+
+Linux 这一列以前是"未验证"：这台机器只有 MinGW/MSVC。本机有 WSL Ubuntu-22.04 + g++ 11.4，
+所以这轮把 `socket_linux.cpp` 真的编了一遍（`-Werror` 下干净）。**它不等于"Linux 端到端跑过"**：
+没链接、没跑 linux_media 的测试 —— 那需要 X11/OpenSSL 依赖与整套 run-ci，仍属 DEFERRED。

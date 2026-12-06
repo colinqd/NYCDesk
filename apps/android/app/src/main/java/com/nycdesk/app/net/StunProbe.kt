@@ -20,12 +20,22 @@ interface UdpIo {
     /** 收一条数据报；超时返回 null（调用方按 deadline 决定还要不要再来一次）。 */
     fun receive(timeoutMs: Int): Datagram?
 
+    /** 关掉这张收发口。假传输不需要做什么，所以缺省是空操作。 */
+    fun close() {}
+
     class Datagram(val bytes: ByteArray, val length: Int, val host: String, val port: Int)
 
     /** 生产用的那张 socket；调用方负责 `use {}` 关它。 */
     class SocketIo(private val socket: DatagramSocket) : UdpIo {
         override fun send(datagram: ByteArray, host: String, port: Int) {
             socket.send(DatagramPacket(datagram, datagram.size, InetAddress.getByName(host), port))
+        }
+
+        override fun close() {
+            try {
+                socket.close()
+            } catch (_: IOException) {
+            }
         }
 
         override fun receive(timeoutMs: Int): Datagram? {

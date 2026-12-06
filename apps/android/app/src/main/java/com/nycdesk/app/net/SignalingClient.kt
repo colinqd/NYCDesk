@@ -75,6 +75,17 @@ class SignalingClient(
         }
     }
 
+    /**
+     * 打洞端点交换（NYCD-158）：把自己的 endpoint 交给服务器，换回对端的那一份。
+     *
+     * 为什么走这条已 pin 的信令连接而不是另开一条：这条连接是本次会话唯一的、已经验证过
+     * 身份的控制通道（[SignalingTrust]），打洞端点属于会话身份的一部分 —— 另开一条等于
+     * 给"谁能告诉我往哪打"再造一个未验证的入口。
+     */
+    fun punchExchange(sessionId: String, local: com.nycdesk.app.protocol.PunchEndpoint, waitMs: Long = 2_000) =
+        PunchExchange(send = { line -> send(line) }, receive = { receiveReply() })
+            .exchange(sessionId, local, waitMs)
+
     /** 真实 ping/ping_reply 往返；nonce 回显一致才算链路按协议打通。 */
     fun ping(): Reply.Ping {
         val nonce = System.currentTimeMillis() and 0x7FFF_FFFFL

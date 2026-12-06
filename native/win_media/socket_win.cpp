@@ -23,6 +23,7 @@
 
 #include "nycdesk/transport/net_bsd.hpp"
 #include "nycdesk/transport/net_platform.hpp"
+#include "nycdesk/transport/net_socket_ops.hpp"
 
 namespace nycdesk {
 namespace transport {
@@ -89,22 +90,8 @@ Status ListenTcp(const char* bind_addr, std::uint16_t port, NetHandle* out,
   }
   // 见文件头第 2 点：Windows 上必须用 EXCLUSIVEADDRUSE，否则端口可被别的进程抢绑。
   SetOption(handle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
-  if (::bind(handle, target, static_cast<int>(address.length)) != 0) {
-    ::closesocket(handle);
-    return Status::IoError;
-  }
-  if (::listen(handle, SOMAXCONN) != 0) {
-    ::closesocket(handle);
-    return Status::IoError;
-  }
-  sockaddr_in local{};
-  int length = static_cast<int>(sizeof(local));
-  *real_port = port;
-  if (::getsockname(handle, reinterpret_cast<sockaddr*>(&local), &length) == 0) {
-    *real_port = ::ntohs(local.sin_port);  // 端口 0 绑定：这里拿内核分配的真实端口
-  }
-  *out = static_cast<NetHandle>(handle);
-  return Status::Ok;
+  return ListenAndQueryPort<SOCKET, int>(handle, target, address.length, port, out, real_port,
+                                         [](SOCKET fd) { ::closesocket(fd); });
 }
 
 Status ConnectTcp(const char* host, std::uint16_t port, std::uint32_t timeout_ms, NetHandle* out) {
@@ -195,22 +182,11 @@ const NetUdpBackend kWinsockUdp{
       return static_cast<NetHandle>(handle);
     },
     [](NetHandle handle, const void* addr, unsigned int addr_len, std::uint16_t* out_port) -> Status {
-      const SOCKET fd = static_cast<SOCKET>(handle);
-      if (::bind(fd, static_cast<const sockaddr*>(addr), static_cast<int>(addr_len)) != 0) {
-        return Status::IoError;
-      }
-      sockaddr_in local{};
-      int length = static_cast<int>(sizeof(local));
-      if (out_port == nullptr || ::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) != 0) {
-        return Status::IoError;
-      }
-      *out_port = ::ntohs(local.sin_port);
-      return Status::Ok;
+      return BindAndQueryPort<SOCKET, int>(static_cast<SOCKET>(handle), addr, addr_len, out_port);
     },
     [](NetHandle handle, const char* data, std::size_t size, const void* addr,
        unsigned int addr_len) -> long {
-      return ::sendto(static_cast<SOCKET>(handle), data, static_cast<int>(size), 0,
-                      static_cast<const sockaddr*>(addr), static_cast<int>(addr_len));
+      return SendToRaw<SOCKET, int>(static_cast<SOCKET>(handle), data, size, 0, addr, addr_len);
     },
     [](NetHandle handle, char* out, std::size_t size, unsigned char* from_addr,
        unsigned int* from_len) -> long {

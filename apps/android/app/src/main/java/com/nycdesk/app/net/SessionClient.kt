@@ -122,6 +122,13 @@ class SessionClient(
      * 中继路径不看这个值：中继地址是公网，票据还是一次性的，预算仍按 [timeoutMs]。
      */
     private val connectTimeoutMs: Int = timeoutMs,
+    /**
+     * UDP 打洞参数（NYCD-158）。null = 本次会话不试打洞，**既有路径一行未改**。
+     *
+     * 非 null 时先试打洞：成功则把"已经打通的可靠流"当成原始流交给会话 TLS（pin/SRP 一字不改）；
+     * 失败则回落下面原有的 TCP/中继路径，并把**卡在哪一级**写进 [udpFallbackLine]。
+     */
+    private val udpOffer: P2pChannel.Offer? = null,
 ) : Closeable, MediaLink {
     private var socket: Socket? = null
 
@@ -134,6 +141,27 @@ class SessionClient(
 
     /** 本次会话是否真的经中继建立（界面据此显示"中继"，而不是把直连谎报成中继）。 */
     var viaRelay: Boolean = false
+        private set
+
+    /** 本次会话是否真的走成了打洞（界面据此显示 `udp_punched`）。 */
+    var viaUdpPunched: Boolean = false
+        private set
+
+    /** 打洞阶段量到的往返 RTT（毫秒；0 = 没量到）。面板那一行 `rtt=` 用它。 */
+    var udpPunchRttMs: Long = 0
+        private set
+
+    /** 打洞成功时面板/日志的那一行（含 srflx、映射行为、初始 RTO 与"是否更快"的对照）。 */
+    var udpPathLine: String? = null
+        private set
+
+    /**
+     * 打洞失败时的那一行：`path=udp_fallback stage=<config|stun|punch|tls> reason=…`。
+     *
+     * 单独留一个字段是因为它要**原样**进日志与面板：用户反馈"连不上"时，
+     * 这一行是唯一能看出卡在哪一级的东西（STUN 不通 vs 打洞不通 vs 流上 TLS 没成）。
+     */
+    var udpFallbackLine: String? = null
         private set
     private val frameReader = FrameReader()
 
@@ -510,9 +538,27 @@ class SessionClient(
      *   3. 两者都没有        → 明文（仅单测/联调；生产在 gate 处已被拒）。
      */
     fun connect() {
+        val raw = openTransport()
+        try {
+            establish(raw)
+        } catch (e: Exception) {
+            // 洞打通了、但流上的 TLS 没成：**只有连接类失败**才允许换回 TCP 再试一次。
+            // 身份类失败（pin 不符、身份变更、明文被拒）换路还会以同样方式失败，
+            // 而"再试一次"会把「这台被控端的身份变了」洗成「UDP 偶发不通」（NYCD-34 的老病）。
+            if (!viaUdpPunched || !SessionPath.isConnectivityFailure(e)) throw e
+            udpFallbackLine = "path=udp_fallback stage=tls reason=tls_handshake detail=\"${e.javaClass.simpleName}: ${e.message}\""
+            android.util.Log.w("nycdesk", udpFallbackLine.orEmpty())
+            viaUdpPunched = false
+            udpPunchRttMs = 0
+            udpPathLine = null
+            establish(openTcpTransport())
+        }
+    }
+
+    /** 拿到一条原始流之后的全部动作（明文/TLS + 保活），与"这条流从哪来"无关。 */
+    private fun establish(raw: Socket) {
         val pin = pinHex?.trim()?.takeIf { it.isNotEmpty() }
         val srp = pairingCode?.trim()?.takeIf { it.isNotEmpty() }
-        val raw = openTransport()
         if (pin == null && srp == null) {
             // 明文：只有单测的假 host 与 DevTrust 的联调模式会走到这里。生产由
             // SessionTransport.decide 在拨号前就拒掉「没 pin 也没码」——与 native 的
@@ -574,7 +620,9 @@ class SessionClient(
      * 为什么必须返回**同一条** socket 而不是"连两次"：中继按 (session_id, role) 把两条 TCP
      * 接起来，换一条连接等于换了一个配对槽，票据也已经用掉了。
      */
-    private fun openTransport(): Socket {
+    private fun openTransport(): Socket = udpTransport() ?: openTcpTransport()
+
+    private fun openTcpTransport(): Socket {
         val grant = relay
         if (grant != null) {
             val relayed = RelayPrelude.dial(grant, timeoutMs)
@@ -587,6 +635,38 @@ class SessionClient(
         raw.connect(InetSocketAddress(host, port), connectTimeoutMs)
         raw.soTimeout = timeoutMs
         return raw
+    }
+
+    /**
+     * 试打洞，成功就那条可靠流交给会话 TLS。
+     *
+     * 失败**不是错误**：它返回 null 让调用方走原有的直连/中继，只把原因留在 [udpFallbackLine]。
+     * 这是"中继只兜底"的落地方式 —— 打洞能成就不该有任何一条包绕服务器。
+     */
+    private fun udpTransport(): Socket? {
+        val offer = udpOffer ?: return null
+        val outcome = try {
+            P2pChannel.attempt(offer)
+        } catch (e: Exception) {
+            // 打洞阶段的异常（socket 建不出来、权限、地址解析）同样只是"这一路没成"。
+            udpFallbackLine = "path=udp_fallback stage=stun reason=stun_failed detail=\"${e.javaClass.simpleName}: ${e.message}\""
+            android.util.Log.w("nycdesk", udpFallbackLine.orEmpty())
+            return null
+        }
+        return when (outcome) {
+            is P2pChannel.Outcome.Punched -> {
+                viaUdpPunched = true
+                udpPunchRttMs = outcome.rttMs
+                udpPathLine = outcome.line
+                android.util.Log.i("nycdesk", outcome.line)
+                outcome.socket
+            }
+            is P2pChannel.Outcome.Unavailable -> {
+                udpFallbackLine = outcome.line
+                android.util.Log.w("nycdesk", outcome.line)
+                null
+            }
+        }
     }
 
     /**
