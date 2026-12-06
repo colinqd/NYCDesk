@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "ca401cddfa207a19",
-          "value": 18929,
-          "why": "NYCD-158b 合并后刷新 dup 基线（阈值未改）"
+          "digest": "bff2d91f6c6fde77",
+          "value": 19006,
+          "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "cbf2f7864f1c9883",
-          "value": 428,
-          "why": "NYCD-158b 合并后刷新 dup 基线（阈值未改）"
+          "digest": "8b7fb6aee1c63e17",
+          "value": 693,
+          "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "b7ca172e79925803",
-          "value": 18501,
-          "why": "NYCD-158b 合并后刷新 dup 基线（阈值未改）"
+          "digest": "8058d4b45aba27e0",
+          "value": 18313,
+          "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
         },
         "files": {
-          "digest": "c62ce8b4e927f02f",
-          "value": 863,
-          "why": "NYCD-158b 合并后刷新 dup 基线（阈值未改）"
+          "digest": "d2e655334ee2e484",
+          "value": 868,
+          "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "1a063ebf070b3a95",
-          "value": "69bdb038168c1378429f0c4bdcb8be179c23b57dddfa1c199b7aec1b86c50a2e",
-          "why": "NYCD-158b 合并后刷新 dup 基线（阈值未改）"
+          "digest": "d18f30dd5319b6dc",
+          "value": "019d74515f81652b2a5785f6e9dc263fa1b0dbd66d3892b77f53f4a7dc5f9724",
+          "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "02b8e54122e4cd7f",
-          "value": 1261954,
-          "why": "NYCD-158b 合并后刷新 dup 基线（阈值未改）"
+          "digest": "2addbb372db5f5e0",
+          "value": 1267098,
+          "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
