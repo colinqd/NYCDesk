@@ -479,3 +479,67 @@ MinGW 全量 ctest **83/83**（含这条新用例）。
 **时间纪律**（Captain 要求 2）：U4 证明"不前进就永不触发"，U5 与 U7 分别在"只有重复确认"
 与"退避之后又有进展"两条时间轴上验证；`ScriptedIo` 在没有回包时按等待窗口推进假时钟，
 所以这三条都不依赖真 sleep。
+
+## 21. `SessionClient` 接线（阶段二最后一块）
+
+### 21.1 新文件与职责
+
+| 文件 | 职责 |
+| --- | --- |
+| `net/P2pChannel.kt` | STUN → 打洞 → 可靠流 → **一个 `Socket`**（`P2pSocket`）。失败分级见 §21.2 |
+| `net/P2pChannel.kt:PathSpeed` | "UDP 到底快了没有"的自检：`udp_rtt` vs 基线（信令 RTT），**没有基线就不许声称更快**（`faster=null`） |
+| `net/PunchExchange.kt` | `punch_offer(113)` / `punch_reply(114)` 交换（对端已 offer / 还没 offer / 声明不支持 三条分支） |
+| `protocol/Msg.kt` | 新增 113/114 常量、`Msg.punchOffer()`、`Reply.Punch`/`Reply.PunchReply`、`PunchEndpoint`（字段名与 schema 逐字一致） |
+| `net/SessionClient.kt` | 构造参数 `udpOffer`；`openTransport()` 先试打洞，失败回落原路径；`viaUdpPunched`/`udpPunchRttMs`/`udpPathLine`/`udpFallbackLine` |
+| `net/SessionChannel.kt` | `open`/`openPlanned`/`connectPinned` 透传 `udpOffer`（null = 既有路径一行未改） |
+| `MainActivity.kt` | `buildUdpOffer()`（STUN 目标 = 信令服务器自身 UDP 3478；票据由主控端生成；`onProbed` 里做端点交换）+ 面板追加 `sessionUdpLine` |
+
+### 21.2 失败分级（Captain 硬要求）
+
+`reason=` 是**稳定词**，`detail="…"` 是人读的一句：
+
+| stage | reason | 谁产生 | 用户该做什么 |
+| --- | --- | --- | --- |
+| `config` | `stun_not_configured` | 没配置 STUN 地址 | 改配置 |
+| `stun` | `stun_unreachable` | 探测无回包（**新节点 119.166.153.113 现在就是这一档**） | 去服务器开 UDP 3478 |
+| `stun` | `stun_failed` | 建 socket/解析等异常 | 看 detail |
+| `punch` | `punch_symmetric` | 两端端口相关型 | 只能走中继 |
+| `punch` | `punch_peer_unsupported` / `punch_peer_no_address` | 对端声明不支持 / 没端点 | 升级对端 |
+| `punch` | `punch_timeout` | 3 秒预算用尽（原因带轮数/目标数/收到几条） | 看 detail |
+| `tls` | `tls_handshake` | 洞通了但流上 TLS 没成（**只有连接类失败**才回退 TCP；身份类错误原样抛，见 NYCD-34） | 看 detail |
+
+### 21.3 面板那一行长什么样
+
+```
+P2P TLS · pin 已校验 100.27.204.28:8443 · path=udp_punched rtt=37ms srflx=58.58.42.170:62294
+    mapping=EndpointIndependent rto=150ms udp_rtt=37ms baseline=245ms gain=6.6x · SRP-6a 已验
+```
+
+打洞没成时同一位置换成：
+
+```
+… · path=udp_fallback stage=stun reason=stun_unreachable stun=119.166.153.113:3478
+    detail="STUN 无回包（119.166.153.113:3478，第 2/2 次，每次 500ms）：未开端口/被防火墙拦/地址写错"
+```
+
+### 21.4 判据
+
+| 判据 | 内容 | 怎么让它红过 |
+| --- | --- | --- |
+| `P2pChannelTest.punchesAndCarriesBytesBothWays` | 三段串起来：探测→打洞→流，**双向真的搬了字节**（写 PING、读 PONG） | 把 `UdpStream` 的 ticket 换成 `TICKET+1` → 对端回的包被判外来，读超时 |
+| `…stunFailureIsGradedAndStopsBeforePunching` | STUN 不通 = `stage=stun reason=stun_unreachable`，且**一个打洞包都不发** | 删掉 `if (!stun.ok)` 分支 → stage 变 punch、探测包出现 |
+| `…symmetricToSymmetricIsGradedPunchWithItsOwnReason` | 实测端口相关型 = `reason=punch_symmetric`，不耗满预算 | 删掉判死分支 → 变成 `punch_timeout`，原因断言红 |
+| `…missingStunIsGradedConfigWithoutOpeningSocket` | 没配置 = `reason=stun_not_configured`，**连 socket 都不建** | 删掉空地址分支 → `opened` 变 1 |
+| `…speedVerdictDoesNotClaimWithoutABaseline` | 没基线不许声称更快（`faster=null`）；37 vs 890 → `gain=24.1x` | 把无基线分支改成返回 true |
+| `PunchExchangeTest.matchedReplyYieldsPeer` | 对端已 offer 时一次 `punch_reply` 就够 | 删 `matched` 判据 |
+| `…unmatchedReplyKeepsWaitingForForwardedOffer` | `matched=false` 继续等 113 转推 | 把 `continue` 改成失败 |
+| `…unsupportedPeerFailsImmediatelyWithItsOwnReason` | `supports=false` 立刻失败（不耗预算） | 删 `!peer.supports` 分支 |
+| `…timeoutNamesWhatWasMissing` | 超时要说"对端没有报 endpoint" | 换成固定串"连接超时" |
+| `…signalingErrorSurfacesCode` | 信令拒绝的 code/message 原样带出 | 删 `Reply.Error` 分支 |
+| `…endpointRoundTripsThroughTheWire` | `Msg.punchOffer` → `Reply.parse` 字段逐个相同 | 把 `observed_port` 写成驼峰 → 读回 0 |
+
+### 21.5 已知的 schema 缺口（不是本线程能改）
+
+`struct.PunchEndpoint` 只有 `local_port`、**没有本机地址**，而 native 的 `PunchPeer.local` 是完整
+`UdpAddress`。所以"两台机器在同一个 NAT 后面，只有本机那条路能通"这一支目前在 Android 上无法使用
+（我把 `peerLocal` 置空，只用 observed）。补 host 需要动 schema（`local_addr`），属扩协议，报 Captain。

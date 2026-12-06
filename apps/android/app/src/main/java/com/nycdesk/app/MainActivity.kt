@@ -80,6 +80,11 @@ import com.nycdesk.app.net.TransferStage
 import com.nycdesk.app.net.EndpointConfig
 import com.nycdesk.app.net.ManifestTrust
 import com.nycdesk.app.net.ConnectCode
+import com.nycdesk.app.net.NatMapping
+import com.nycdesk.app.net.P2pChannel
+import com.nycdesk.app.net.PunchAddress
+import com.nycdesk.app.net.PunchExchange
+import com.nycdesk.app.net.PunchPeer
 import com.nycdesk.app.net.RelayEndpoint
 import com.nycdesk.app.net.ServerBook
 import com.nycdesk.app.net.ServerIdentity
@@ -584,6 +589,18 @@ class MainActivity : Activity() {
      * 面板只写「中继」，而探测明明说过同网段可直连）。
      */
     private var sessionPathNote: String? = null
+
+    /**
+     * 打洞那一条腿的事实（NYCD-158）：成功是 `path=udp_punched rtt=…`，失败是
+     * `path=udp_fallback stage=… reason=…`。null = 这次没试打洞。
+     *
+     * 为什么原样保留整行而不是自己拼一句话：那一行里的 stage/reason 是**稳定词**，
+     * 用户截图给我就能直接判断该做什么（开服务器 UDP 端口 / 只能走中继 / TLS 没握上）。
+     */
+    private var sessionUdpLine: String? = null
+
+    /** 自建节点的 STUN 缺省端口（与 native 宿主 `--stun` 的缺省一致）。 */
+    private val DEFAULT_STUN_PORT = 3478
 
     /**
      * 会话页必须**持续可见**的未加密标识；null = 这条会话是加密的（没有要提醒的）。
@@ -4458,6 +4475,14 @@ class MainActivity : Activity() {
                     sessionPinsForConnect,
                     fromLookup = lookup.sessionPin,
                     pairingCode = ControllerAuth.srpCode(code, srpCode),
+                    // 打洞参数：STUN 目标就是**信令服务器自己**的 UDP 3478（自建节点默认端口）。
+                    // 它不通时打洞会干净降级（`reason=stun_unreachable`），不影响下面任何一条路。
+                    udpOffer = buildUdpOffer(
+                        sig = sig,
+                        sessionId = sessionId,
+                        serverHost = host,
+                        baselineRttMs = (ping.serverAtMs - ping.sentAtMs).coerceAtLeast(0L),
+                    ),
                 )
 
                 val sessionRef = sess
@@ -4598,11 +4623,73 @@ class MainActivity : Activity() {
      * [sessionChannelTarget] 与 [sessionPathNote] 必须改写成"从哪条路掉下来的"，
      * 否则面板会显示"中继"却没有一个字解释为什么同网段没走直连。
      */
+    /**
+     * 本次会话的打洞参数（NYCD-158）。
+     *
+     * STUN 目标 = **信令服务器自己**的 UDP 3478：自建节点（用户现在把服务端跑在手机上并暴露
+     * 公网）默认就是这形状，客户端不需要另一个地址配置项，换节点只改信令地址。
+     * 那台机器 3478/UDP 没开（实测无回包）时，打洞会以 `reason=stun_unreachable` 干净降级，
+     * 一条包都不多打 —— 这是"中继只兜底"失败时的正确姿势，而不是把会话拖住。
+     *
+     * 票据由**主控端**生成（schema：被控端回填，0 = 还没看到主控端）；断线重连必须换新票据。
+     */
+    private fun buildUdpOffer(
+        sig: SignalingClient,
+        sessionId: String,
+        serverHost: String,
+        baselineRttMs: Long,
+    ): P2pChannel.Offer {
+        val ticket = java.security.SecureRandom().nextLong()
+        return P2pChannel.Offer(
+            stunHost = serverHost,
+            stunPort = DEFAULT_STUN_PORT,
+            // 对端端点要等 STUN 之后交换，这两个占位值不会参与打洞（见 onProbed）。
+            peerObserved = PunchAddress("", 0),
+            peerLocal = PunchAddress("", 0),
+            peerSupports = true,
+            peerMapping = NatMapping.Unknown,
+            localMapping = NatMapping.Unknown,
+            ticket = ticket,
+            // 信令 RTT 是"老路径"的实测基线：面板那行据此说明 UDP 到底快了没有。
+            baselineRttMs = baselineRttMs.takeIf { it > 0 },
+            onProbed = { stun ->
+                val local = com.nycdesk.app.protocol.PunchEndpoint(
+                    observedAddr = stun.mapped?.host ?: "",
+                    observedPort = stun.mapped?.port ?: 0,
+                    localPort = 0,
+                    supports = true,
+                    mapping = stun.mapping.name,
+                    ticket = ticket,
+                )
+                when (val exchanged = sig.punchExchange(sessionId, local)) {
+                    is PunchExchange.Result.Peer -> PunchPeer(
+                        // schema 的 PunchEndpoint 只有 local_port、**没有本机地址**，
+                        // 所以"同机/同网段那条路"目前只能靠对端的 observed；补 host 是 schema 的事。
+                        observed = PunchAddress(exchanged.endpoint.observedAddr, exchanged.endpoint.observedPort),
+                        local = PunchAddress("", 0),
+                        supports = exchanged.endpoint.supports,
+                        mapping = when (exchanged.endpoint.mapping) {
+                            "EndpointIndependent" -> NatMapping.EndpointIndependent
+                            "AddressDependent" -> NatMapping.AddressDependent
+                            "AddressPortDependent" -> NatMapping.AddressPortDependent
+                            else -> NatMapping.Unknown
+                        },
+                    )
+                    is PunchExchange.Result.Failure -> {
+                        Log.w(TAG, "punch exchange failed: ${exchanged.reason}")
+                        null
+                    }
+                }
+            },
+        )
+    }
+
     private fun connectSessionChannel(
         plan: SessionPath.Plan,
         pins: List<String>,
         fromLookup: String,
         pairingCode: String?,
+        udpOffer: P2pChannel.Offer?,
     ): SessionClient {
         val opened = try {
             SessionChannel.openPlanned(
@@ -4616,6 +4703,7 @@ class MainActivity : Activity() {
                 fromLookup = fromLookup,
                 pairingCode = pairingCode,
                 allowPlaintext = DevTrust.allowPlaintext(),
+                udpOffer = udpOffer,
             )
         } catch (e: SessionChannel.RefusedException) {
             // 审计口径与宿主/桌面壳对齐（2026-12-01，NYCD-82）：一条会话有没有身份证据，
@@ -4632,6 +4720,10 @@ class MainActivity : Activity() {
             null -> Log.w(TAG, "auth mode=unauthenticated reason=no_pair_code")
         }
         sessionBadge = opened.badge
+        // 打洞那一行：成功是 `path=udp_punched rtt=…gain=…`，失败是
+        // `path=udp_fallback stage=… reason=…`。两行都原样进面板 —— 用户反馈"连不上"时，
+        // 这是他唯一能给的信息（卡在 STUN、打洞还是流上的 TLS，三种处置完全不同）。
+        sessionUdpLine = opened.client.udpPathLine ?: opened.client.udpFallbackLine
         sessionTransportLabel = opened.label
         sessionRouteKind = opened.route
         val fellBack = opened.fallback
@@ -4693,6 +4785,7 @@ class MainActivity : Activity() {
         sessionMeta.text =
             "$host:$port · 信令 TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
             "设备 ${lookup.deviceId} · P2P $sessionTransportLabel ${sessionChannelTarget.ifBlank { "${candidate.addr}:${candidate.port}" }} · RTT ${rtt}ms" +
+            (sessionUdpLine?.let { " · $it" } ?: "") +
             "$srpLabel$identityLabel"
         // 屏表：空/单屏时选择器整行隐藏，输入 display_id 保持 0（与既有行为一致）；
         // 多屏时把上次的选择下发给被控端，并让每条输入带上同一个 id。

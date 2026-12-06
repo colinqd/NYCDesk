@@ -32,6 +32,8 @@ object Msg {
     const val SIGNALING_LOOKUP_REPLY: Int = 109
     const val SIGNALING_CONNECT_REPLY: Int = 110
     const val SIGNALING_PING_REPLY: Int = 112
+    const val SIGNALING_PUNCH_OFFER: Int = 113
+    const val SIGNALING_PUNCH_REPLY: Int = 114
 
     // ---- InputKind wire 值（schema [enums].InputKind）----
     const val KIND_MOUSE_MOVE: String = "MouseMove"
@@ -63,6 +65,19 @@ object Msg {
     /** 包一层 `{id, body}`，与 app.Envelope 一致（NDJSON 一行一条）。 */
     fun envelope(id: Int, body: Map<String, Any?>): String =
         Json.stringify(Json.obj("id" to id, "body" to body))
+
+    /**
+     * 打洞端点交换（schema_rev 23 的 punch_offer 113）。
+     *
+     * 为什么两端都要发：服务器只撮合、不解包 —— 没有自己的 endpoint 报上去，对端就不知道
+     * 往哪个公网地址打。"不支持"必须用 `supports=false` 表达而不是**不发**：不发等于让对端
+     * 死等一个永远不会到的 offer（见 protocol.toml 的 113 段）。
+     */
+    fun punchOffer(sessionId: String, endpoint: PunchEndpoint): String =
+        envelope(
+            SIGNALING_PUNCH_OFFER,
+            Json.obj("session_id" to sessionId, "endpoint" to endpoint.toJson()),
+        )
 
     /** 信令 ping：回显 nonce 用于确认「对端真的按协议回了」。 */
     fun ping(nonce: Long, sentAtMs: Long): String =
@@ -586,6 +601,49 @@ data class Candidate(
     val priority: Long,
 )
 
+/**
+ * 本端/对端的打洞端点（`struct.PunchEndpoint`，schema_rev 23）。
+ *
+ * `observed` 是 STUN 报告的公网映射，`localPort` 是本机 UDP 监听端口：两个都试是刻意的 ——
+ * 家宽里两台机器在同一个 NAT 后面时，只有本机那条路能通（互相的公网映射是同一个 IP 的不同端口）。
+ * `ticket` 只由**主控端**生成，被控端回填（0 = 还没看到主控端的 offer）。
+ */
+data class PunchEndpoint(
+    val observedAddr: String = "",
+    val observedPort: Int = 0,
+    val localPort: Int = 0,
+    val supports: Boolean = false,
+    val mapping: String = "Unknown",
+    val ticket: Long = 0,
+) {
+    fun toJson(): Map<String, Any?> = mapOf(
+        "observed_addr" to observedAddr,
+        "observed_port" to observedPort,
+        "local_port" to localPort,
+        "supports" to supports,
+        "mapping" to mapping,
+        "ticket" to ticket,
+    )
+
+    companion object {
+        fun fromJson(body: Map<*, *>?): PunchEndpoint? {
+            if (body == null) return null
+            return PunchEndpoint(
+                observedAddr = body.str("observed_addr") ?: "",
+                observedPort = (body.long("observed_port") ?: 0L).toInt(),
+                localPort = (body.long("local_port") ?: 0L).toInt(),
+                supports = when (val flag = body["supports"]) {
+                    is Boolean -> flag
+                    is Number -> flag.toDouble() != 0.0
+                    else -> false
+                },
+                mapping = body.str("mapping") ?: "Unknown",
+                ticket = body.long("ticket") ?: 0L,
+            )
+        }
+    }
+}
+
 /** 已解析的服务端应答。 */
 sealed class Reply {
     data class Ping(
@@ -635,6 +693,16 @@ sealed class Reply {
         val port: Int,
         val token: String,
         val expiresAtMs: Long,
+    ) : Reply()
+
+    /** 对端打洞端点（`punch_offer` 113，服务器把同一条消息转给会话另一端）。 */
+    data class Punch(val sessionId: String, val endpoint: PunchEndpoint?) : Reply()
+
+    /** `punch_reply` 114：回执，并顺带服务器手上现有的对端 endpoint（matched=false 时为空）。 */
+    data class PunchReply(
+        val sessionId: String,
+        val matched: Boolean,
+        val peer: PunchEndpoint?,
     ) : Reply()
 
     data class Error(
@@ -689,6 +757,23 @@ sealed class Reply {
 
                 Msg.SIGNALING_REGISTER_REPLY.toLong() -> Register(
                     deviceId = body.str("device_id") ?: "",
+                )
+
+                Msg.SIGNALING_PUNCH_OFFER.toLong() -> Punch(
+                    sessionId = body.str("session_id") ?: "",
+                    endpoint = PunchEndpoint.fromJson(body.obj("endpoint")),
+                )
+
+                Msg.SIGNALING_PUNCH_REPLY.toLong() -> PunchReply(
+                    sessionId = body.str("session_id") ?: "",
+                    // `matched` 允许是 bool 或 0/1：三端各用各的 JSON 实现，按 bool 硬取会把
+                    // "服务器说对端还没 offer" 读成"匹配了但 peer 为空"。
+                    matched = when (val flag = body["matched"]) {
+                        is Boolean -> flag
+                        is Number -> flag.toDouble() != 0.0
+                        else -> false
+                    },
+                    peer = PunchEndpoint.fromJson(body.obj("peer")),
                 )
 
                 Msg.SIGNALING_RELAY.toLong() -> Relay(

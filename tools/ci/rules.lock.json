@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "ab50671392b466b8",
-          "value": 18687,
-          "why": "NYCD-158b UdpStream：可靠流 11 条判据（含零载荷不占序号/乱序/SACK/RTO 退避），dup 18501 headroom +186"
+          "digest": "dcb581b502342bcb",
+          "value": 18764,
+          "why": "NYCD-158b SessionClient 接线（P2pChannel/PunchExchange/113-114 协议 + 面板行）：dup 18501 headroom +263"
         },
         "abs_headroom": {
-          "digest": "2811745d7b8d8874",
-          "value": 186,
-          "why": "NYCD-158b UdpStream：可靠流 11 条判据（含零载荷不占序号/乱序/SACK/RTO 退避），dup 18501 headroom +186"
+          "digest": "4be84111a613654b",
+          "value": 263,
+          "why": "NYCD-158b SessionClient 接线（P2pChannel/PunchExchange/113-114 协议 + 面板行）：dup 18501 headroom +263"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-158b UdpStream：可靠流 11 条判据（含零载荷不占序号/乱序/SACK/RTO 退避），dup 18501 headroom +186"
         },
         "files": {
-          "digest": "ac93f3a0fee5afa2",
-          "value": 842,
-          "why": "NYCD-158b UdpStream：可靠流 11 条判据（含零载荷不占序号/乱序/SACK/RTO 退避），dup 18501 headroom +186"
+          "digest": "6cb6d4b2fa122bf8",
+          "value": 846,
+          "why": "NYCD-158b SessionClient 接线（P2pChannel/PunchExchange/113-114 协议 + 面板行）：dup 18501 headroom +263"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "ffbe12a94001de7c",
-          "value": "6a04e6b5a76205b1bee0ead268391b524036dbb193305335d1348cbc5a07e99e",
-          "why": "NYCD-158b UdpStream：可靠流 11 条判据（含零载荷不占序号/乱序/SACK/RTO 退避），dup 18501 headroom +186"
+          "digest": "f994e7af24b31b97",
+          "value": "7997468e46eac65b4c96beedfa54a898fa808adb36d6975c6b88020e7645b5f2",
+          "why": "NYCD-158b SessionClient 接线（P2pChannel/PunchExchange/113-114 协议 + 面板行）：dup 18501 headroom +263"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "cca532b655673b96",
-          "value": 1245771,
-          "why": "NYCD-158b UdpStream：可靠流 11 条判据（含零载荷不占序号/乱序/SACK/RTO 退避），dup 18501 headroom +186"
+          "digest": "87dce0f5cfdd0539",
+          "value": 1250900,
+          "why": "NYCD-158b SessionClient 接线（P2pChannel/PunchExchange/113-114 协议 + 面板行）：dup 18501 headroom +263"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

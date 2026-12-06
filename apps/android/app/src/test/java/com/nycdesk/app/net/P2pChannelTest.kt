@@ -1,0 +1,212 @@
+package com.nycdesk.app.net
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 打洞通道整段（[P2pChannel]）：STUN → 打洞 → 可靠流 → 一个能交给会话 TLS 的 [P2pSocket]。
+ *
+ * 这里是三段第一次**串起来**跑：假对端（[ScriptedIo]）同时扮演 STUN 服务器、打洞对端与流的
+ * 对端，所以"探测拿到的映射能不能拿去打洞、打通的洞能不能承载字节"这两件必须一起成立。
+ * 三段各自的判据在 [StunProbeTest]/[PunchLoopTest]/[UdpStreamTest]；这里只钉"接起来还成立"。
+ *
+ * 失败分级（Captain 硬要求）：每种失败都必须能一眼看出卡在哪一级 —— 用例直接断言 stage。
+ */
+class P2pChannelTest {
+
+    private companion object {
+        const val TICKET = 0x0BADC0DE11223344L
+        val PEER = PunchAddress("203.0.113.77", 51000)
+        val PEER_LOCAL = PunchAddress("192.168.1.9", 41000)
+    }
+
+    private fun offer(
+        stunHost: String = "stun.example",
+        stunPort: Int = 3478,
+        peerMapping: NatMapping = NatMapping.EndpointIndependent,
+        localMapping: NatMapping = NatMapping.EndpointIndependent,
+        baselineRttMs: Long? = 890,
+        punchTimeoutMs: Long = 3000,
+        secondTarget: String? = null,
+    ) = P2pChannel.Offer(
+        stunHost = stunHost,
+        stunPort = stunPort,
+        secondTarget = secondTarget,
+        peerObserved = PEER,
+        peerLocal = PEER_LOCAL,
+        peerSupports = true,
+        peerMapping = peerMapping,
+        localMapping = localMapping,
+        ticket = TICKET,
+        baselineRttMs = baselineRttMs,
+        punchTimeoutMs = punchTimeoutMs,
+    )
+
+    /**
+     * 假对端：同时扮演 STUN 服务器、打洞对端与流对端。
+     *
+     * 它只在**收到**相应的包之后回包 —— 这条性质让"我们真的发出了那一步"也成为被测事实。
+     */
+    private fun fullPeer(io: ScriptedIo, streamReply: String? = "PONG", secondMappedPort: Int = 62000) {
+        io.onSend = reply@ { sent ->
+            val bytes = sent.bytes
+            val header = P2pWire.decodeStreamHeader(bytes)
+            val punch = P2pWire.decodePunchDatagram(bytes, expectedTicket = TICKET)
+            if (bytes.size == Stun.HEADER_BYTES && bytes[0] == 0x00.toByte() && bytes[1] == 0x01.toByte()) {
+                // STUN 请求：第一个目标回映射 + OTHER-ADDRESS；第二个目标回 secondMappedPort
+                //（同 = 锥型，不同 = 端口相关型）。
+                if (sent.port == 3478) {
+                    io.replyAfter(10, stunSuccess(bytes.copyOfRange(8, 20), "198.51.100.5", 62000,
+                        other = "203.0.113.200:3479"))
+                } else {
+                    io.replyAfter(10, stunSuccess(bytes.copyOfRange(8, 20), "198.51.100.5", secondMappedPort))
+                }
+            } else if (punch != null && punch.kind == P2pWire.PUNCH_KIND_PROBE) {
+                io.replyAfter(10, P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_PROBE, 7, TICKET),
+                    PEER.host, PEER.port)
+                io.replyAfter(10, P2pWire.encodePunchDatagram(P2pWire.PUNCH_KIND_ACK, punch.token, TICKET),
+                    PEER.host, PEER.port)
+            } else if (header != null && bytes.size > P2pWire.STREAM_HEADER_BYTES) {
+                // 流上的数据：先确认收到（累计 ack = seq+1），再把 PONG 发回去。
+                io.replyAfter(10, P2pWire.encodeStreamHeader(TICKET, 0, header.seq + 1, 0),
+                    PEER.host, PEER.port)
+                if (streamReply != null) {
+                    io.replyAfter(20, P2pWire.encodeStreamHeader(TICKET, 0, header.seq + 1, 0) +
+                        streamReply.toByteArray(Charsets.US_ASCII), PEER.host, PEER.port)
+                }
+            }
+            Unit
+        }
+    }
+
+    /**
+     * 打通之后这条流**真的能承载字节**（双向）：写出去的对端按流格式解出来了，
+     * 对端写回来的也能从 [P2pSocket] 读出来。
+     *
+     * 怎么让它红过：把 `P2pChannel.attempt` 里 `UdpStream(...)` 的 ticket 换成 `TICKET + 1`
+     * → 对端回的流包被判成外来包，`read()` 超时返回 0 字节，本用例红。
+     */
+    @Test
+    fun punchesAndCarriesBytesBothWays() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock)
+        fullPeer(io)
+        val outcome = P2pChannel.attempt(offer(), openIo = { io }, nowMs = { clock.now })
+        assertTrue(outcome is P2pChannel.Outcome.Punched)
+        val punched = outcome as P2pChannel.Outcome.Punched
+        assertTrue(punched.line, punched.line.contains("path=udp_punched"))
+        assertTrue("RTT 必须是量出来的：${punched.rttMs} line=${punched.line}", punched.rttMs > 0)
+        // 更快自检：基线 890ms，实测 UDP 若干十毫秒 → faster=true 且带 gain。
+        assertEquals(true, punched.comparison.faster)
+        assertTrue(punched.comparison.line!!, punched.comparison.line!!.contains("baseline=890ms"))
+
+        val socket = punched.socket
+        socket.soTimeout = 400
+        socket.getOutputStream().write("PING".toByteArray(Charsets.US_ASCII))
+        socket.getOutputStream().flush()
+        val buffer = ByteArray(16)
+        val read = socket.getInputStream().read(buffer, 0, buffer.size)
+        assertEquals("PONG", String(buffer, 0, read, Charsets.US_ASCII))
+        val streamed = io.sent.mapNotNull { P2pWire.decodeStreamHeader(it.bytes) }
+            .isNotEmpty()
+        assertTrue("必须真的按流格式发过包", streamed)
+        socket.close()
+        assertTrue(socket.isClosed)
+    }
+
+    /**
+     * STUN 不通：stage=stun，且**一个打洞包都没发**（那条腿根本没开始）。
+     *
+     * 怎么让它红过：把 `if (!stun.ok)` 那一支删掉，会带着空映射去包对端地址，
+     * stage 变成 punch、`io.sent` 里出现探测包，两条断言红。
+     */
+    @Test
+    fun stunFailureIsGradedAndStopsBeforePunching() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock) // 谁都不回
+        val outcome = P2pChannel.attempt(
+            offer(punchTimeoutMs = 500),
+            openIo = { io },
+            nowMs = { clock.now },
+        )
+        assertTrue(outcome is P2pChannel.Outcome.Unavailable)
+        val failed = outcome as P2pChannel.Outcome.Unavailable
+        assertEquals(P2pChannel.Stage.Stun, failed.stage)
+        assertEquals("stun_unreachable", failed.code)
+        assertTrue(failed.line, failed.line.contains("stage=stun reason=stun_unreachable"))
+        val punchDatagrams = io.sent.count {
+            P2pWire.decodePunchDatagram(it.bytes, expectedTicket = TICKET) != null
+        }
+        assertEquals("STUN 都没通，不许发打洞包", 0, punchDatagrams)
+    }
+
+    /**
+     * 两端都是端口相关型：stage=punch，原因直说"打洞无解"，且不白打 3 秒。
+     *
+     * 怎么让它红过：把 `Offer.localMapping` 的判死前提去掉（PunchLoop 构造器那一支），
+     * 就会白打到预算用尽，stage 仍是 punch 但原因变成"打洞超时"，本用例的原因断言红。
+     */
+    @Test
+    fun symmetricToSymmetricIsGradedPunchWithItsOwnReason() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock)
+        // 两个 STUN 目标看到不同的公网端口 = 本端实测为端口相关型（对称型）。
+        fullPeer(io, secondMappedPort = 62001)
+        val outcome = P2pChannel.attempt(
+            offer(peerMapping = NatMapping.AddressPortDependent, localMapping = NatMapping.Unknown),
+            openIo = { io },
+            nowMs = { clock.now },
+        )
+        val failed = outcome as P2pChannel.Outcome.Unavailable
+        assertEquals(P2pChannel.Stage.Punch, failed.stage)
+        assertTrue(failed.reason, failed.reason.contains("两端都是端口相关型 NAT"))
+        assertTrue(failed.line, failed.line.contains("stage=punch reason=punch_symmetric"))
+        assertTrue("判死不该耗满预算", clock.now < 3000)
+    }
+
+    /**
+     * 没配置 STUN：stage=config，**连 socket 都不建**（这是配置问题，不是网络问题）。
+     *
+     * 怎么让它红过：把 `stunHost.isBlank()` 那一支删掉，`opened` 变成 1（真去建 socket 了），本用例红。
+     */
+    @Test
+    fun missingStunIsGradedConfigWithoutOpeningSocket() {
+        var opened = 0
+        val outcome = P2pChannel.attempt(
+            offer(stunHost = ""),
+            openIo = {
+                opened += 1
+                ScriptedIo(FakeClock())
+            },
+        )
+        val failed = outcome as P2pChannel.Outcome.Unavailable
+        assertEquals(P2pChannel.Stage.Config, failed.stage)
+        assertEquals(0, opened)
+        assertTrue(failed.line, failed.line.contains("stage=config reason=stun_not_configured"))
+        assertEquals("stun_not_configured", failed.code)
+    }
+
+    /**
+     * "UDP 是否更快"的判据：没有基线就**不许**声称更快（null 而不是 false）。
+     *
+     * 怎么让它红过：把 `baselineRttMs == null` 那一支改成返回 `faster = true`，
+     * 第一条断言（null）红 —— 那正是"没人量过却宣称快了"的形状。
+     */
+    @Test
+    fun speedVerdictDoesNotClaimWithoutABaseline() {
+        val unknown = PathSpeed.verdict(37, null)
+        assertNull(unknown.faster)
+        assertNull(unknown.gainX)
+        assertNull(unknown.line)
+
+        val faster = PathSpeed.verdict(37, 890)
+        assertEquals(true, faster.faster)
+        assertTrue(faster.line!!, faster.line!!.contains("gain=24.1x"))
+
+        val slower = PathSpeed.verdict(1200, 890)
+        assertEquals(false, slower.faster)
+        assertTrue(slower.line!!, slower.line!!.contains("UDP 没有更快"))
+    }
+}
