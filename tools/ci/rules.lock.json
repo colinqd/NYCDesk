@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "0594317f9dc6a10c",
-          "value": 19025,
-          "why": "NYCD-158b STUN 配置合并后刷新 dup 基线（阈值未改）"
+          "digest": "481f47d7520d814e",
+          "value": 19083,
+          "why": "NYCD-158b STUN 候选链合并后刷新 dup 基线（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "9b09d7f65345fc85",
-          "value": 712,
-          "why": "NYCD-158b STUN 配置合并后刷新 dup 基线（阈值未改）"
+          "digest": "188c1fdca79d927f",
+          "value": 398,
+          "why": "NYCD-158b STUN 候选链合并后刷新 dup 基线（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "8058d4b45aba27e0",
-          "value": 18313,
-          "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
+          "digest": "c971d6653750daea",
+          "value": 18685,
+          "why": "NYCD-158b STUN 候选链合并后刷新 dup 基线（阈值未改）"
         },
         "files": {
-          "digest": "5b7c4e75c9485e2e",
-          "value": 869,
-          "why": "NYCD-158b STUN 配置合并后刷新 dup 基线（阈值未改）"
+          "digest": "062f50753b9095ee",
+          "value": 871,
+          "why": "NYCD-158b STUN 候选链合并后刷新 dup 基线（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "3a664a449be92b88",
-          "value": "c2cc1699cbb9e9ca2936b9fce8e3cea2396b0a7c6b1c027cb411212ae7ffad98",
-          "why": "NYCD-158b STUN 配置合并后刷新 dup 基线（阈值未改）"
+          "digest": "eb0f1d8695317422",
+          "value": "23b6d70d963a4a036a00e5a3b9ba9a436ae781bc2383fa98f43bbf48895097fe",
+          "why": "NYCD-158b STUN 候选链合并后刷新 dup 基线（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "18b1a7b6d27be452",
-          "value": 1268322,
-          "why": "NYCD-158b STUN 配置合并后刷新 dup 基线（阈值未改）"
+          "digest": "0e9d35f86918d1c6",
+          "value": 1272196,
+          "why": "NYCD-158b STUN 候选链合并后刷新 dup 基线（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
