@@ -6,10 +6,12 @@
 交付的 APK（用户自己装）：
 
 ```
-D:\CapyData\build\nycd159\apk\nycdesk-server-nycd159-debug.apk
-size     9,040,064 字节
-sha256   1eea7072e4d27d60…（前 16 位 1eea7072e4d27d60）
-包名     com.nycdesk.server     versionName 0.1.0-nycd159     minSdk 26 / targetSdk 35
+D:\CapyData\build\nycd159\apk\nycdesk-server-nycd159-api21-dualabi-debug.apk
+size     17,885,636 字节
+sha256   d6e739c321cddc08…（前 16 位 d6e739c321cddc08）
+包名     com.nycdesk.server     versionName 0.2.0-nycd159-api21
+minSdk   21（Android 5.0）      targetSdk 35
+ABI      arm64-v8a + armeabi-v7a（两套都打进 APK）
 ```
 
 ## 0. 一句话结论
@@ -20,7 +22,7 @@ App）：点一次「启动」，在前台服务里把**与生产完全一样的
 并把**客户端要钉的 CA 指纹**、本机地址、日志尾巴 200 行摆在界面上。
 
 服务端代码**一行没改**（`git diff --stat server/` 为空；证书用仓库既有的 `cmd/devcert`），
-只做了交叉编译与包装。59 条 Kotlin 单测全绿；十道门禁 10/10（dup 18541/18822，headroom +281）；
+只做了交叉编译与包装。69 条 Kotlin 单测全绿；十道门禁 10/10（dup 18541/18852，headroom +311）；
 `gen.py --check` 12 文件 up to date；主控端测试基线未下降。
 真机（装包、exec、通知保活、省电策略）全部 **DEFERRED**，判据见 §7。
 
@@ -42,7 +44,7 @@ RTT ≈ 894ms；用户手上常开的、自己可控的机器就是手机。
 
 | 文件 | 行 | 职责 |
 |---|---|---|
-| `apps/android_server/app/build.gradle.kts` | 139 | 交叉编译四个 Go 二进制到 `jniLibs/arm64-v8a`，`useLegacyPackaging = true`（:39），preBuild 依赖 `buildGoBinaries`（:89/:134） |
+| `apps/android_server/app/build.gradle.kts` | 232 | 两套 ABI 的四个 Go 二进制 → `jniLibs/{arm64-v8a,armeabi-v7a}`，`useLegacyPackaging = true`，preBuild 依赖 `buildGoBinaries`（32 位走 NDK 的 clang，见 §10） |
 | `apps/android_server/app/src/main/AndroidManifest.xml` | 50 | 前台服务 `specialUse`、wakelock、通知、电池优化豁免；`allowBackup=false` |
 | `core/ServerPorts.kt` | 115 | 四个端口的默认值/校验/解析（含 STUN alternate 冲突） |
 | `core/LaunchPlan.kt` | 134 | 四条命令行 + `ServerPaths`（`plan()` :86，`wildcard()` :129） |
@@ -77,7 +79,7 @@ $ git -C <worktree> status --porcelain     # 提交前
 ### 3.1 Go 二进制怎么跑：`CGO_ENABLED=0 GOOS=android` + `lib*.so` + `exec`（没用 gomobile，也没用 NDK）
 
 - Android 10 起禁止从应用数据目录 exec ELF（W^X），而 `nativeLibraryDir` 一直是允许执行的位置，
-  所以四个静态二进制以 `lib<name>.so` 命名打进 `jniLibs/arm64-v8a/`；
+  所以四个二进制以 `lib<name>.so` 命名打进 `jniLibs/<abi>/`（arm64 + armeabi-v7a，见 §10）；
 - `useLegacyPackaging = true` → 合并后的清单里 `extractNativeLibs=true`（实测，见下），
   安装时系统把它们**解压**到 `nativeLibraryDir`，运行时 `ProcessBuilder` 直接 exec；
 - `GOOS=android` 是硬条件：`GOOS=linux` 产物的 `PT_INTERP` 指向 `/lib/ld-linux-aarch64.so.1`，
@@ -166,11 +168,11 @@ event=muxd_route route=relay reason=first_byte_relay backend=127.0.0.1:29444
 三件事同时成立才算通：**TLS 真的被转到了 signaling**（链 2 张、issuer 是 CA）、
 **明文前导真的被分给了 relay**（有回应，不是 0 字节）、**指纹与链上 CA 一致**（两套实现）。
 
-### 4.2 Kotlin 单测：59 条
+### 4.2 Kotlin 单测：69 条
 
 ```
 $ cd apps/android_server && ./gradlew :app:testDebugUnitTest --rerun-tasks
-BUILD SUCCESSFUL；ANDROID_SERVER tests 59 failures 0 skipped 0
+BUILD SUCCESSFUL；ANDROID_SERVER tests 69 failures 0 skipped 0
 ```
 
 | 用例类 | 条 | 覆盖 |
@@ -182,6 +184,8 @@ BUILD SUCCESSFUL；ANDROID_SERVER tests 59 failures 0 skipped 0
 | `CertificateStoreTest` | 8 | 首次生成、**复用同一指纹**、pin 丢失只重算、ca 缺失才重建、失败给原因 |
 | `ServerControllerTest` | 10 | 启动顺序/就绪判定/失败收尸/**停止后进程真的没了**/重复启动/重启 |
 | `CoreUnitTest`（RelaySecret/LogRing/NetworkAddresses） | 13 | 密钥复用、200 行环、地址分类与 CGNAT 提示 |
+| `PlatformCompatTest` | 8 | 21/23/26/33/35 五档版本分叉（§10） |
+| `ProcessRunnerCompatTest` | 2 | 没有 `Process.isAlive()` 的平台上，真进程退出/被杀仍能被观察到 |
 
 ### 4.3 变异红：每条关键断言都红过一次
 
@@ -201,7 +205,7 @@ BUILD SUCCESSFUL；ANDROID_SERVER tests 59 failures 0 skipped 0
 
 ```
 $ python tools/ci/runall.py                       # 10/10
-PASS dup        ratio=0.014775 files=858 tokens=18541/1254867 cap=18823 headroom=+282
+PASS dup        ratio=0.014753 files=860 tokens=18541/1256773 cap=18852 headroom=+311
 PASS boundary   files=163 violations=0
 PASS common_sync common=78 win=77 excluded=4 missing=0 stale=0
 PASS contract   checks=29 files=11 schema_rev=24
@@ -209,7 +213,7 @@ PASS scancode   102 条共用期望 …
 PASS secret     files=937 leaks=0
 PASS trustpin   files=518 violations=0
 PASS authgate   declarations=40 allowlisted=40 unlisted=0 evidence=16/16
-PASS metrics    reuse=0.6998 dup=0.014775 platform_loc=32151
+PASS metrics    reuse=0.6998 dup=0.014753 platform_loc=32151
 PASS rules_guard files=2 keys=50 changed=0 added=0 removed=0
 $ python protocol/codegen/gen.py --check
 codegen check: 12 file(s) up to date (schema_rev=24, messages=55, errors=34)
@@ -220,7 +224,7 @@ dup 与 main 对比（同一把尺子，分支自报）：
 | 树 | dup tokens | cap | headroom | input_digest |
 |---|---|---|---|---|
 | `main`（`ddfbf50a`，独立 worktree 实测） | 18541 | 18580 | **+39（黄）** | `b4be58b0df6c` |
-| 本分支 | 18541 | 18823 | **+282（绿）** | `bce7b04dac05` |
+| 本分支 | 18541 | 18852 | **+311（绿）** | `9ee0651ad85f` |
 
 新增代码**自身 0 重复 token**（第一次测量 19283，duplicated 全部来自新增的 `cmd/androidcert`
 与前后的 import 段；删掉那个入口改用既有 `cmd/devcert`、把测试 import 写成显式类名后回到 18541）。
@@ -247,7 +251,7 @@ dup 与 main 对比（同一把尺子，分支自报）：
    （入口用 `[::]` 绑定）时才可能。这是网络事实，不是实现缺陷 —— 写进了界面提示与 README。
 3. **网络切换**：Wi-Fi ↔ 蜂窝 后本机地址会变，下发给客户端的中继地址（`-relay-addr`）是启动时算的，
    需要**停止再启动**才会更新；界面没有自动重启。这是刻意的（自动重启会打断正在进行的会话）。
-4. **只出 arm64-v8a**：x86_64 模拟器装不上（Go 的 android/amd64 需要 CGO 与 NDK）。
+4. **x86_64 模拟器装不上**：只出 arm64 + armeabi-v7a（真机都是 ARM；模拟器要另编 x86_64）。
 5. **APK 是 debug 签名**：可以 sideload，不适合分发；正式发布要换 release 签名（本轮不做）。
 6. **生产证书**：手机端用的是自签 CA（`cmd/devcert`），没有接运维 PKI；对「一人一机」的服务器，
    自签 + 客户端 pin 就是设计上的形态，但它**不适合多台手机共用一个客户端**（每台手机一张身份）。
@@ -300,3 +304,125 @@ rc=1
 
 另一处口径：main 上的 `reports/stage-b-metrics.md` 已落后于工作树（门禁每次跑都会重写它，
 本轮我没有把这份自动重写带进提交）。
+
+## 10. 第二轮（2026-12-06）：minSdk 21 + 双 ABI
+
+用户新要求：服务端 APK 要能装在 Android 5.0 的老手机上（原来 minSdk 26 装不上）。
+
+### 10.1 先红：把 minSdk 改成 21，跑 lint 的 NewApi
+
+```
+$ ./gradlew :app:lintDebug
+Lint found 19 errors, 9 warnings. First failure:
+  MainActivity.kt:227: Error: Call requires API level 26 (current min is 21):
+    android.content.ContextWrapper#startForegroundService [NewApi]
+```
+
+19 条错误按「需要的 API」分组（原文在 `app/build/intermediates/lint_.../lint-results-debug.txt`）：
+
+| 类别 | 处 | 需要 | 处理 |
+|---|---|---|---|
+| `startForegroundService` | 1 | 26 | <26 用 `startService`（服务里照样 `startForeground`） |
+| `NotificationChannel` / `Notification.Builder(ctx, channel)` | 3 | 26 | <26 用 `Builder(ctx)` + `PRIORITY_LOW` |
+| `stopForeground(int)` / `STOP_FOREGROUND_REMOVE` | 2 | 24 | <24 用 `stopForeground(true)` |
+| `getSystemService(Class)` | 3 | 23 | 改 `getSystemService(Context.X_SERVICE)` |
+| `checkSelfPermission` / `requestPermissions` | 2 | 23 | 版本门；且只有 33+ 才需要申请 |
+| `isIgnoringBatteryOptimizations` | 1 | 23 | <23 直接告诉用户去系统白名单里加 |
+| `Process.isAlive` / `waitFor(timeout)` / `destroyForcibly` | 7 | 26 | 换 `exitValue()` 轮询 + `destroy()`；强杀按版本分派 |
+
+### 10.2 绿：版本分叉抽成一张表，按 21/23/26/33/35 断言
+
+- `core/PlatformCompat.kt`：阈值全是 `const val`，另有几个纯函数（`serviceStart` /
+  `pendingIntentFlags` / `needsNotificationChannel` / …）。生产代码用同一个常量做版本门
+  （lint 的 NewApi 从编译器一侧证明调用点真的被挡住），单测按五档断言这张表。
+- `PlatformCompatTest`（8 条）：21/23/26/33/35 五档 × 六个决定，外加「手写的平台常量
+  必须等于 AOSP 数值」（`FLAG_IMMUTABLE=0x04000000`）。
+- `ProcessRunnerCompatTest`（2 条）：用**真进程**证明「没有 `Process.isAlive()` 的平台上
+  仍能观察到进程退出 / 被 `destroy()` 杀掉」——那是 21 与 26 之间唯一的行为差异所在。
+
+从用例读出来的表：
+
+| sdk | 通知渠道 | 启动前台服务 | POST_NOTIFICATIONS | 免电池优化 | PendingIntent 不可变 | `stopForeground(int)` |
+|---|---|---|---|---|---|---|
+| 21 | ✗ | `startService` | ✗ | ✗ | 0 | ✗ |
+| 23 | ✗ | `startService` | ✗ | ✓ | `FLAG_IMMUTABLE` | ✗ |
+| 26 | ✓ | `startForegroundService` | ✗ | ✓ | ✓ | ✓ |
+| 33 | ✓ | `startForegroundService` | ✓ | ✓ | ✓ | ✓ |
+| 35 | ✓ | `startForegroundService` | ✓ | ✓ | ✓ | ✓ |
+
+lint 结果：**19 errors → 0**（`BUILD SUCCESSFUL`），剩 7 条 warning，逐条理由见 §10.5。
+
+### 10.3 32 位 ABI：`android/arm` 不能用纯 Go 编（这是本轮的硬坑）
+
+```
+$ CGO_ENABLED=0 GOOS=android GOARCH=arm GOARM=7 go build ./cmd/signaling-linux
+android/arm requires external (cgo) linking, but cgo is not enabled
+```
+
+退而求其次的两条路都走不通：
+- `GOOS=linux GOARCH=arm` 能编出 ELF，但解释器是 `/lib/ld-linux-armhf.so.3` —— Android 上没有这个文件，
+  exec 直接 `ENOENT`（「文件明明在却说找不到」的经典形态）；
+- 加 `-buildmode=pie` 又要求 `CGO_ENABLED=1`（同上一条错误）。
+
+所以 32 位只能走 NDK：`CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 CC=<NDK>/armv7a-linux-androideabi21-clang`。
+构建脚本按 `ANDROID_NDK_HOME` → `<sdk>/ndk/<最大版本>` 的顺序找 NDK，找不到就**直接失败**并说明装什么，
+不会静默产出一个少了 32 位的 APK。
+
+两套 ABI 的 ELF（实测，`python elfcheck.py app/src/main/jniLibs/*/*.so`）：
+
+```
+libnycdesk-cert.so         64-bit EM_AARCH64 ET_DYN  interp=/system/bin/linker64 align=['0x10000'×4] size=3604776
+libnycdesk-muxd.so         64-bit EM_AARCH64 ET_DYN  interp=/system/bin/linker64 align=['0x10000'×4] size=2687272
+libnycdesk-relay.so        64-bit EM_AARCH64 ET_DYN  interp=/system/bin/linker64 align=['0x10000'×4] size=6422824
+libnycdesk-signaling.so    64-bit EM_AARCH64 ET_DYN  interp=/system/bin/linker64 align=['0x10000'×4] size=7012648
+libnycdesk-cert.so         32-bit EM_ARM(32) ET_DYN  interp=/system/bin/linker  align=['0x1000'×4] size=3710076
+libnycdesk-muxd.so         32-bit EM_ARM(32) ET_DYN  interp=/system/bin/linker  align=['0x1000'×4] size=2475572
+libnycdesk-relay.so        32-bit EM_ARM(32) ET_DYN  interp=/system/bin/linker  align=['0x1000'×4] size=6350604
+libnycdesk-signaling.so    32-bit EM_ARM(32) ET_DYN  interp=/system/bin/linker  align=['0x1000'×4] size=6971476
+```
+
+APK 里两套都在，且清单/打包口径正确（`aapt2` 原文）：
+
+```
+$ aapt2 dump badging app-debug.apk | head -3
+package: name='com.nycdesk.server' versionCode='2' versionName='0.2.0-nycd159-api21' ...
+minSdkVersion:'21'
+targetSdkVersion:'35'
+$ aapt2 dump badging app-debug.apk | grep native-code
+native-code: 'arm64-v8a' 'armeabi-v7a'
+$ aapt2 dump xmltree --file AndroidManifest.xml app-debug.apk | grep -E 'minSdk|extractNativeLibs'
+minSdkVersion(0x0101020c)=21
+extractNativeLibs(0x010104ea)=true
+```
+
+`extractNativeLibs=true` 是 `packaging.jniLibs.useLegacyPackaging = true` 在 AGP 8.7.3 上
+渲染出来的同一个属性（21-25 本来就没有这个开关，系统一定会把 lib 解压到 `nativeLibraryDir`）。
+
+### 10.4 顺带修掉一个竞态（69 条全跑时抓到的）
+
+`ServerController.stopAll()` 原来先 `running.clear()` 再逐个 `stop()`，于是 `components()`
+在「停止中」有一瞬报「三个组件全没了」，而进程其实还在跑。`ServerControllerTest` 里
+`运行中某个组件意外退出会把剩下的收掉并置为失败` 因此红了（`assertFalse(signaling.isAlive())`）。
+改成「停一个、删一个」之后该用例恢复——这正是「停止之后进程真的没了」这条判据的价值：
+它抓的不是被测对象，而是**读状态的那一侧**在说谎。
+
+### 10.5 保留的 7 条 lint warning（逐条理由）
+
+| warning | 为什么保留 |
+|---|---|
+| `WakelockTimeout` | 服务器要一直收包；超时释放不会有任何回调提醒用户，代价是「几小时后连接开始超时、重启就好」 |
+| `BatteryLife` | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 是用户点的按钮，不是偷偷要权限；本 App 不走 Play 分发 |
+| `MissingApplicationIcon` | 还没有图标资源（不阻塞安装），正式发布再补 |
+| `InlinedApi` | `POST_NOTIFICATIONS` 的字符串常量被内联，21 上无害（那段代码根本不会执行） |
+| `DataExtractionRules` | `allowBackup=false` 对 12+ 已不足以挡住设备迁移；本轮没有加 `dataExtractionRules`（见 §8 风险） |
+| `SetTextI18n` | 一句 toast 里拼了端口号，不涉及数字本地化 |
+| `OldTargetApi` | targetSdk 35（AGP 8.7.3 支持的上界），36 要等工具链升级 |
+
+### 10.6 仍然 DEFERRED（与本轮直接相关）
+
+- **32 位真机**上 exec 未验证（ELF 形状对，但没有设备）。
+- **21-25 真机**上：无渠道通知、`startService` 启动路径、没有运行时权限时的首次启动，
+  一条都没在设备上走过。
+- 装到 32 位手机上后，系统只会解压 `armeabi-v7a` 那一套（APK 里两套都在，由设备自己挑）。
+  界面上能直接看出来：日志里 `拉起 signaling：<nativeLibraryDir>/lib/armeabi-v7a/libnycdesk-signaling.so …`
+  这一行打的就是实际 exec 的路径。

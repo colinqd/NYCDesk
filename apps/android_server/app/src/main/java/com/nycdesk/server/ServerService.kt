@@ -4,6 +4,7 @@ import android.app.*
 import android.content.Context
 import android.content.Intent
 import android.os.*
+import com.nycdesk.server.core.PlatformCompat
 import com.nycdesk.server.core.ServerState
 import com.nycdesk.server.core.StartOutcome
 
@@ -15,8 +16,8 @@ import com.nycdesk.server.core.StartOutcome
  * 再加一把 PARTIAL_WAKE_LOCK，否则锁屏后 CPU 睡下去，进来的包要等到下一次唤醒才被处理
  * （表现是客户端握手超时，而服务器日志里一切正常）。
  *
- * 服务只做三件事：把状态摆在通知里、持有唤醒锁、把 [ServerRuntime] 的启动/停止放到后台线程。
- * 服务器本身的逻辑一律不在这一层（见 core/）。
+ * 这里所有 API 都按 **minSdk 21** 写：通知渠道、`startForegroundService`、
+ * `stopForeground(int)` 都是 24/26 才有的，21-25 上走各自的退路（见 [PlatformCompat]）。
  */
 class ServerService : Service() {
 
@@ -79,29 +80,44 @@ class ServerService : Service() {
 
     private fun shutdownSelf() {
         releaseWakeLock()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (Build.VERSION.SDK_INT >= PlatformCompat.MIN_SDK_STOP_FOREGROUND_REMOVE) {
+            stopForeground(Service.STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
         stopSelf()
     }
 
     private fun updateNotification() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        manager.notify(NOTIFICATION_ID, buildNotification(notificationText()))
+    }
+
+    private fun notificationText(): String {
         val state = ServerRuntime.state
-        val text = when (state) {
+        return when (state) {
             is ServerState.Running -> "运行中 · 入口 ${ServerRuntime.ports.entry} · ${ServerRuntime.componentsSummary()}"
             is ServerState.Failed -> "启动失败：${state.message}"
             else -> state.label()
         }
-        val manager = getSystemService(NotificationManager::class.java)
-        manager?.notify(NOTIFICATION_ID, buildNotification(text))
     }
 
+    @Suppress("DEPRECATION")
     private fun buildNotification(text: String): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= PlatformCompat.MIN_SDK_NOTIFICATION_CHANNEL) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            // 21-25：没有渠道，重要度由优先级表达；PRIORITY_LOW 让它不出声、不弹头。
+            Notification.Builder(this).setPriority(Notification.PRIORITY_LOW)
+        }
         val pending = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            PlatformCompat.pendingIntentFlags(Build.VERSION.SDK_INT) or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return Notification.Builder(this, CHANNEL_ID)
+        return builder
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("NYCDesk 服务器")
             .setContentText(text)
@@ -111,7 +127,10 @@ class ServerService : Service() {
     }
 
     private fun createChannel() {
-        val manager = getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT < PlatformCompat.MIN_SDK_NOTIFICATION_CHANNEL) {
+            return
+        }
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
             "服务器状态",
@@ -127,10 +146,12 @@ class ServerService : Service() {
         if (wakeLock?.isHeld == true) {
             return
         }
-        val power = getSystemService(PowerManager::class.java) ?: return
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
             setReferenceCounted(false)
         }
+        // 不设超时是刻意的：服务器要一直收包。超时到了锁会自动释放，而没有任何回调能提醒，
+        // 表现就是「过几小时连接开始超时、重启就好」—— 那比多耗一点电难查得多。
         wakeLock?.acquire()
     }
 
@@ -153,5 +174,24 @@ class ServerService : Service() {
 
         fun stopIntent(context: Context): Intent =
             Intent(context, ServerService::class.java).setAction(ACTION_STOP)
+
+        /**
+         * 启动服务的版本分叉：26+ 用 `startForegroundService`（系统给 5 秒窗口去
+         * `startForeground`），21-25 只有 `startService`。
+         */
+        fun startFrom(context: Context) {
+            val intent = startIntent(context)
+            // 日志里写明这次走的是哪条路：21-25 没有 startForegroundService，
+            // 用户报「点了启动没反应」时，这一行能立刻区分「服务没起来」与「服务起来了但服务器没起」。
+            ServerRuntime.log.append(
+                "app",
+                "启动服务：${PlatformCompat.serviceStart(Build.VERSION.SDK_INT)}（sdk=${Build.VERSION.SDK_INT}）",
+            )
+            if (Build.VERSION.SDK_INT >= PlatformCompat.MIN_SDK_FOREGROUND_SERVICE) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
     }
 }

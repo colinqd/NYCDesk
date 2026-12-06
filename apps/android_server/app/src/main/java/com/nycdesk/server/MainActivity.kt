@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -25,6 +26,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.nycdesk.server.core.NetworkAddresses
+import com.nycdesk.server.core.PlatformCompat
 import com.nycdesk.server.core.ServerPorts
 import com.nycdesk.server.core.ServerState
 
@@ -224,7 +226,7 @@ class MainActivity : Activity() {
         if (ServerRuntime.advertisedHost().isEmpty()) {
             toast(ServerRuntime.reachabilityWarning() ?: "没有可对外的地址")
         }
-        startForegroundService(ServerService.startIntent(this))
+        ServerService.startFrom(this)
     }
 
     private fun stopServer() {
@@ -251,7 +253,15 @@ class MainActivity : Activity() {
     }
 
     private fun requestIgnoreBatteryOptimizations() {
-        val power = getSystemService(PowerManager::class.java)
+        if (!PlatformCompat.supportsBatteryOptimizationExemption(Build.VERSION.SDK_INT)) {
+            // 21-22 没有「忽略电池优化」这套机制，只能让用户去系统的「受保护应用」名单里手动加。
+            toast("这台 Android 没有「忽略电池优化」设置：请在系统设置里把本应用加入受保护应用/自启动白名单")
+            return
+        }
+        if (Build.VERSION.SDK_INT < PlatformCompat.MIN_SDK_BATTERY_OPTIMIZATION) {
+            return
+        }
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
         if (power?.isIgnoringBatteryOptimizations(packageName) == true) {
             toast("已经不受电池优化限制")
             return
@@ -265,7 +275,10 @@ class MainActivity : Activity() {
     }
 
     private fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        if (!PlatformCompat.needsPostNotificationsPermission(Build.VERSION.SDK_INT)) {
+            return
+        }
+        if (Build.VERSION.SDK_INT < PlatformCompat.MIN_SDK_RUNTIME_PERMISSIONS) {
             return
         }
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -274,7 +287,7 @@ class MainActivity : Activity() {
     }
 
     private fun copy(label: String, text: String) {
-        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 

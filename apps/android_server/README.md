@@ -19,20 +19,32 @@ STUN 3478/udp（alternate 3479，绑不上就只跑主端口）
 
 ```bash
 cd apps/android_server
-./scripts/build_native.sh          # 可选：只编 Go 二进制
-./gradlew :app:assembleDebug       # 编 APK（preBuild 会先交叉编译四个 .so）
+./scripts/build_native.sh          # 可选：只编 Go 二进制（两套 ABI）
+./gradlew :app:assembleDebug       # 编 APK（preBuild 会先交叉编译八个 .so）
 ```
 
 产物：`app/build/outputs/apk/debug/app-debug.apk`。
 
-前提：出包机上有 `go`（1.22+）与 Android SDK（platforms;android-35、build-tools;34+）。
-Gradle 任务在找不到 `go` 时会直接失败并说明原因，不会产出一个「没有服务器二进制」的 APK。
+前提：出包机上有 `go`（1.22+）与 Android SDK（platforms;android-35、build-tools;34+），
+**32 位 arm 还需要 NDK**（任选一个版本，放在 `<sdk>/ndk/<version>/` 或设 `ANDROID_NDK_HOME`）。
+Gradle 任务在缺 `go`/缺 NDK 时会直接失败并说明原因，不会产出一个「少了某个 ABI」的 APK。
+
+## 两套 ABI（minSdk 21）
+
+| ABI | 编译方式 | 解释器 |
+|---|---|---|
+| `arm64-v8a` | `CGO_ENABLED=0 GOOS=android GOARCH=arm64`（纯 Go 交叉编译，不需要 NDK） | `/system/bin/linker64` |
+| `armeabi-v7a` | `CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 CC=<NDK>/armv7a-linux-androideabi21-clang` | `/system/bin/linker` |
+
+为什么 32 位必须拉 NDK：`GOOS=android GOARCH=arm` 在 `CGO_ENABLED=0` 下**编不出来**
+（`android/arm requires external (cgo) linking`），而改用 `GOOS=linux` 得到的解释器是
+`/lib/ld-linux-armhf.so.3`，Android 上 exec 直接 `ENOENT`。arm64 则相反：纯 Go 就能出 PIE。
 
 ## 二进制怎么跑（为什么是 `lib*.so`）
 
-`CGO_ENABLED=0 GOOS=android GOARCH=arm64` 编出的是静态 ELF，不需要 NDK、不需要 gomobile。
+四个二进制都是 PIE 可执行文件（arm64 纯 Go 交叉编译，32 位走 NDK 的 clang），不需要 gomobile。
 Android 10 起禁止从应用数据目录 exec ELF（W^X），而 `nativeLibraryDir` 一直是允许的，
-所以四个二进制以 `lib<name>.so` 的名字打进 `jniLibs/arm64-v8a/`，并用
+所以它们以 `lib<name>.so` 的名字打进 `jniLibs/<abi>/`，并用
 `packaging.jniLibs.useLegacyPackaging = true` 保证安装时**解压**到磁盘（否则它们留在
 APK 里，`nativeLibraryDir` 是空的，exec 直接 ENOENT）。运行时用 `ProcessBuilder` 起，
 stdout/stderr 收进 App 内的 200 行环形缓冲。
@@ -58,4 +70,7 @@ stdout/stderr 收进 App 内的 200 行环形缓冲。
   只有在同一局域网、或运营商分配了公网 IPv6（入口用 `[::]` 绑定时）才能被远程连到。
 - **真机未验证（DEFERRED）**：本仓库的 CI 机器与开发机没有授权测试机，装包与真机验收
   由用户完成，判据见 `reports/NYCD-159.md`。
-- 只出 `arm64-v8a`：Go 交叉编译能出其他 ABI，但四个二进制会让 APK 大一倍，而现实中的手机都是 arm64。
+- **Android 5.0-7.1（API 21-25）的差异**（代码里都按版本分叉，单测按 21/23/26/33/35 钉住）：
+  没有通知渠道（用优先级代替）、只能 `startService` 而不是 `startForegroundService`、
+  没有「忽略电池优化」设置页（只能去系统的自启动/受保护应用名单手动加）、
+  没有运行时权限（安装时一次给全）。

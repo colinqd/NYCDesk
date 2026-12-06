@@ -1,11 +1,13 @@
 package com.nycdesk.server
 
 import android.content.Context
+import android.os.Build
 import com.nycdesk.server.core.CertificateStore
 import com.nycdesk.server.core.LaunchPlans
 import com.nycdesk.server.core.LogRing
 import com.nycdesk.server.core.NativeBinaries
 import com.nycdesk.server.core.NetworkAddresses
+import com.nycdesk.server.core.ProcessIdent
 import com.nycdesk.server.core.RelaySecret
 import com.nycdesk.server.core.RuntimeProcessRunner
 import com.nycdesk.server.core.ServerController
@@ -93,7 +95,7 @@ object ServerRuntime {
         advertisedHostOverride = prefs.getString(KEY_ADVERTISE, "").orEmpty()
         refreshNetwork()
         controller?.stop()
-        controller = ServerController(RuntimeProcessRunner(), SystemPortProbe, log)
+        controller = ServerController(RuntimeProcessRunner(killHard = ::killHard), SystemPortProbe, log)
         pin = certificateStore().currentPin()
     }
 
@@ -102,6 +104,26 @@ object ServerRuntime {
     }
 
     fun components(): Map<String, Boolean> = controller?.components().orEmpty()
+
+    /**
+     * 宽限期过了还没退出的进程怎么强杀。
+     *
+     * `Process.destroyForcibly()` 是 API 26 才有的；21-25 只能按 pid 调
+     * `android.os.Process.killProcess`（API 1 就有）。pid 拿不到时退回再 `destroy()`
+     * 一次 —— 能做的都做了，日志里会写明是「强制杀掉」还是「仍然在跑」。
+     */
+    private fun killHard(process: Process) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            process.destroyForcibly()
+            return
+        }
+        val pid = ProcessIdent.pidOf(process)
+        if (pid > 0) {
+            android.os.Process.killProcess(pid.toInt())
+        } else {
+            process.destroy()
+        }
+    }
 
     fun updatePorts(next: ServerPorts): List<String> {
         if (state is ServerState.Running || state is ServerState.Starting) {

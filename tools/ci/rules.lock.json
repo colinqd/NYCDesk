@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "22eb821b3f7d2887",
-          "value": 18823,
-          "why": "NYCD-159 手机端服务器 APK：新增 apps/android_server（Kotlin 包装 + 59 条单测），新代码自身 0 重复 token；dup 18541/18823 headroom +282（比值口径仍 1.50%，未改 ratio_max），本次只刷新基线与随总 token 推导的 cap"
+          "digest": "14968d4315738f5e",
+          "value": 18852,
+          "why": "NYCD-159 第二轮：minSdk 21 + 双 ABI（PlatformCompat 版本表 + 两个兼容性用例），新代码自身仍 0 重复 token；dup 18541/18852 headroom +311（比值仍 1.50%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
         },
         "abs_headroom": {
-          "digest": "27e1615212f3c6ea",
-          "value": 282,
-          "why": "NYCD-159 手机端服务器 APK：新增 apps/android_server（Kotlin 包装 + 59 条单测），新代码自身 0 重复 token；dup 18541/18823 headroom +282（比值口径仍 1.50%，未改 ratio_max），本次只刷新基线与随总 token 推导的 cap"
+          "digest": "20e9c64c05a54d19",
+          "value": 311,
+          "why": "NYCD-159 第二轮：minSdk 21 + 双 ABI（PlatformCompat 版本表 + 两个兼容性用例），新代码自身仍 0 重复 token；dup 18541/18852 headroom +311（比值仍 1.50%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-158b StunProbe：新增映射探测与 12 条判据，dup 18541/18580 headroom +39（黄区），未改 cap 公式"
         },
         "files": {
-          "digest": "8e46760943785a93",
-          "value": 858,
-          "why": "NYCD-159 手机端服务器 APK：新增 apps/android_server（Kotlin 包装 + 59 条单测），新代码自身 0 重复 token；dup 18541/18822 headroom +281（比值口径仍 1.50%，未改 ratio_max），本次只刷新基线与随总 token 推导的 cap"
+          "digest": "02f99d2002c703f1",
+          "value": 860,
+          "why": "NYCD-159 第二轮：minSdk 21 + 双 ABI（PlatformCompat 版本表 + 两个兼容性用例），新代码自身仍 0 重复 token；dup 18541/18852 headroom +311（比值仍 1.50%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "2eac08dee1a1cfb2",
-          "value": "bce7b04dac0554d9b06a14036e9ef661049b5d58c07851c2fa36e81a8f034c43",
-          "why": "NYCD-159 手机端服务器 APK：新增 apps/android_server（Kotlin 包装 + 59 条单测），新代码自身 0 重复 token；dup 18541/18823 headroom +282（比值口径仍 1.50%，未改 ratio_max），本次只刷新基线与随总 token 推导的 cap"
+          "digest": "14b5ff2d37f0f6ef",
+          "value": "9ee0651ad85fd7249f8e21c2281517c8a9c177efc3c03a89b2ad5ca3485cef63",
+          "why": "NYCD-159 第二轮：minSdk 21 + 双 ABI（PlatformCompat 版本表 + 两个兼容性用例），新代码自身仍 0 重复 token；dup 18541/18852 headroom +311（比值仍 1.50%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "e7dad407796636e2",
-          "value": 1254867,
-          "why": "NYCD-159 手机端服务器 APK：新增 apps/android_server（Kotlin 包装 + 59 条单测），新代码自身 0 重复 token；dup 18541/18823 headroom +282（比值口径仍 1.50%，未改 ratio_max），本次只刷新基线与随总 token 推导的 cap"
+          "digest": "eeeaa7506ba53158",
+          "value": 1256773,
+          "why": "NYCD-159 第二轮：minSdk 21 + 双 ABI（PlatformCompat 版本表 + 两个兼容性用例），新代码自身仍 0 重复 token；dup 18541/18852 headroom +311（比值仍 1.50%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
