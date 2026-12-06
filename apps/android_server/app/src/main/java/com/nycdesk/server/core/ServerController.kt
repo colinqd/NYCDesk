@@ -165,12 +165,13 @@ class ServerController(
     }
 
     private fun stopAll() {
+        // 不一次性把 running 清空：`components()` 是界面与测试读的"现在谁还活着"，
+        // 先清表再逐个停的那一瞬间会报"全都没在跑"，而进程其实还在——
+        // 这正是「停止之后进程真的没了」那条用例抓到的竞态（2026-12-06）。
         val processes = synchronized(lock) {
-            val snapshot = running.entries.sortedBy { STOP_ORDER.indexOf(it.key) }.map { it.value }
-            running.clear()
-            snapshot
+            running.entries.sortedBy { STOP_ORDER.indexOf(it.key) }.map { it.key to it.value }
         }
-        for (process in processes) {
+        for ((name, process) in processes) {
             val exited = try {
                 process.stop()
             } catch (error: Exception) {
@@ -185,6 +186,7 @@ class ServerController(
                     "停止 ${process.name}：强制杀掉（pid=${process.pid}）"
                 },
             )
+            synchronized(lock) { running.remove(name) }
         }
         monitors.clear()
     }
