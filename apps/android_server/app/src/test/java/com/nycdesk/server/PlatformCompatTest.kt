@@ -123,7 +123,7 @@ class ProcessRunnerCompatTest {
     fun `真进程退出后 isAlive 变 false 且退出码与输出都被收到`() {
         val sink = Sink()
         val runner = RuntimeProcessRunner()
-        val windows = System.getProperty("os.name").lowercase().contains("win")
+        val windows = (System.getProperty("os.name") ?: "").lowercase().contains("win")
         val command = if (windows) {
             listOf("cmd", "/c", "echo hello-from-test")
         } else {
@@ -147,7 +147,7 @@ class ProcessRunnerCompatTest {
     fun `停止一个还在跑的进程时 destroy 之后 isAlive 变 false`() {
         val sink = Sink()
         val runner = RuntimeProcessRunner()
-        val windows = System.getProperty("os.name").lowercase().contains("win")
+        val windows = (System.getProperty("os.name") ?: "").lowercase().contains("win")
         val command = if (windows) {
             listOf("cmd", "/c", "ping", "-n", "30", "127.0.0.1")
         } else {

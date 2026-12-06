@@ -64,6 +64,35 @@ stdout/stderr 收进 App 内的 200 行环形缓冲。
 启动/停止、本机地址（IPv4/IPv6，带是否为局域网/公网/运营商 NAT 的标注）、可复制的证书指纹、
 四个端口、日志尾巴 200 行、以及蜂窝网络（CGNAT）下「外网连不进来」的明确提示。
 
+## 保活与可观测性（2026-12-06 现场「周期性掉线」之后补齐）
+
+四层保活，缺一层都会在某个厂商 ROM 上表现为「服务器自己没了」：
+
+1. 前台服务（`specialUse`）+ 常驻通知 —— 进程不被冻结；
+2. `PARTIAL_WAKE_LOCK` —— 锁屏后 CPU 不睡；
+3. `WIFI_MODE_FULL_HIGH_PERF` —— Wi-Fi 射频不休眠。**只持 CPU 锁时射频照样省电，
+   路由器那一侧的 NAT 表项会过期，外面看到的是 `ECONNREFUSED`（路由器回 RST），
+   而手机上的服务一直活着** —— 这是本卡最可能的现场原因；
+4. `START_STICKY` + `onTaskRemoved` 里的延时自重启（AlarmManager + `RestartReceiver`）。
+
+所有锁由 `core/ServerLocks` 统一管理，停止时逐把释放；`ServerLocksTest` 逐条断言
+「停止后没有锁还持有」（漏放一把锁 = 用户关了服务器手机还在发热）。
+
+日志（500 行环形缓冲）里固定有这些事件，掉线时截图即可归因：
+
+| 事件 | 含义 |
+|---|---|
+| `event=service_create` / `service_start_command` / `service_destroy` | 服务生命周期（含 sdk/model） |
+| `event=service_recreated_by_system` | START_STICKY 把它从死亡里拉回来了 |
+| `event=service_restart_scheduled` / `service_restart_fired` / `service_restart_failed` | 划掉任务后的自重启链路 |
+| `event=component_exit name=… exit=…` | 某个 Go 进程退出（带退出码与当时状态） |
+| `event=network_available` / `network_lost` / `network_changed` | 网络跳变时刻（判断「服务没了」还是「手机掉网了」） |
+| `lock cpu(wake) 已持有` / `锁 … 已释放` | 每把锁的拿与放 |
+| `event=service_alive uptime=…min restarts=…` | 每 5 分钟一条心跳 |
+
+界面上还有一行「已连续运行 X 分钟 · 服务重建 N 次」；地址列表每一行都可点复制
+（`192.168.1.x:8443`），同网段直连是个位数毫秒，比绕公网强得多。
+
 ## 已知边界（如实口径）
 
 - **蜂窝网络下大概率不能被外网连入**：运营商给的是 `100.64.0.0/10` 的 NAT 地址，没有公网 IPv4；

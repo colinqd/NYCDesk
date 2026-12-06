@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "14968d4315738f5e",
-          "value": 18852,
-          "why": "NYCD-159 第二轮：minSdk 21 + 双 ABI（PlatformCompat 版本表 + 两个兼容性用例），新代码自身仍 0 重复 token；dup 18541/18852 headroom +311（比值仍 1.50%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
+          "digest": "2d8169b99b738665",
+          "value": 18885,
+          "why": "NYCD-159 第三轮：服务生命周期日志（500 行）+ WifiLock/START_STICKY/自重启 + ServerLocks，新代码自身 0 重复 token；dup 18541/18885 headroom +344（比值仍 1.47%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
         },
         "abs_headroom": {
-          "digest": "20e9c64c05a54d19",
-          "value": 311,
-          "why": "NYCD-159 第二轮：minSdk 21 + 双 ABI（PlatformCompat 版本表 + 两个兼容性用例），新代码自身仍 0 重复 token；dup 18541/18852 headroom +311（比值仍 1.50%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
+          "digest": "02e6295d8f522840",
+          "value": 344,
+          "why": "NYCD-159 第三轮：服务生命周期日志（500 行）+ WifiLock/START_STICKY/自重启 + ServerLocks，新代码自身 0 重复 token；dup 18541/18885 headroom +344（比值仍 1.47%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-158b StunProbe：新增映射探测与 12 条判据，dup 18541/18580 headroom +39（黄区），未改 cap 公式"
         },
         "files": {
-          "digest": "02f99d2002c703f1",
-          "value": 860,
-          "why": "NYCD-159 第二轮：minSdk 21 + 双 ABI（PlatformCompat 版本表 + 两个兼容性用例），新代码自身仍 0 重复 token；dup 18541/18852 headroom +311（比值仍 1.50%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
+          "digest": "ee9d527a0a610847",
+          "value": 862,
+          "why": "NYCD-159 第三轮：服务生命周期日志（500 行）+ WifiLock/START_STICKY/自重启 + ServerLocks，新代码自身 0 重复 token；dup 18541/18885 headroom +344（比值仍 1.47%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "14b5ff2d37f0f6ef",
-          "value": "9ee0651ad85fd7249f8e21c2281517c8a9c177efc3c03a89b2ad5ca3485cef63",
-          "why": "NYCD-159 第二轮：minSdk 21 + 双 ABI（PlatformCompat 版本表 + 两个兼容性用例），新代码自身仍 0 重复 token；dup 18541/18852 headroom +311（比值仍 1.50%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
+          "digest": "277e1e14dd4066ce",
+          "value": "1672cfd874f2cf8320a6e9e693b202411adb6074f088e13a5f31969a04856e0f",
+          "why": "NYCD-159 第三轮：服务生命周期日志（500 行）+ WifiLock/START_STICKY/自重启 + ServerLocks，新代码自身 0 重复 token；dup 18541/18885 headroom +344（比值仍 1.47%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "eeeaa7506ba53158",
-          "value": 1256773,
-          "why": "NYCD-159 第二轮：minSdk 21 + 双 ABI（PlatformCompat 版本表 + 两个兼容性用例），新代码自身仍 0 重复 token；dup 18541/18852 headroom +311（比值仍 1.50%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
+          "digest": "12fb0b9181521fca",
+          "value": 1259020,
+          "why": "NYCD-159 第三轮：服务生命周期日志（500 行）+ WifiLock/START_STICKY/自重启 + ServerLocks，新代码自身 0 重复 token；dup 18541/18885 headroom +344（比值仍 1.47%，未改 ratio_max），只刷新基线与随总 token 推导的 cap"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

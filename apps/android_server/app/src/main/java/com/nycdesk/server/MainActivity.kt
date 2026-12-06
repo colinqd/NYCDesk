@@ -46,8 +46,11 @@ class MainActivity : Activity() {
 
     private lateinit var stateText: TextView
     private lateinit var componentsText: TextView
+    private lateinit var uptimeText: TextView
     private lateinit var errorText: TextView
-    private lateinit var addressText: TextView
+    private lateinit var addressList: LinearLayout
+    private lateinit var addressHint: TextView
+    private var addressKey: String = ""
     private lateinit var warningText: TextView
     private lateinit var pinText: TextView
     private lateinit var noteText: TextView
@@ -106,6 +109,8 @@ class MainActivity : Activity() {
         column.addView(stateText)
         componentsText = label("", 13f, color = MUTED)
         column.addView(componentsText)
+        uptimeText = label("", 12f, color = MUTED)
+        column.addView(uptimeText)
         // 启动前就被拒的那些原因（没有对外地址、二进制不可执行、证书生成失败）不会让控制器
         // 进入 Failed —— 一个进程都还没起。这一行负责把它们摆出来，否则用户只看到「已停止」。
         errorText = label("", 13f, color = ERROR)
@@ -124,10 +129,11 @@ class MainActivity : Activity() {
         column.addView(spacer(8))
         column.addView(batteryButton)
 
-        column.addView(section("别人该连的地址"))
-        addressText = mono("")
-        addressText.setTextIsSelectable(true)
-        column.addView(addressText)
+        column.addView(section("别人该连的地址（点一下复制）"))
+        addressList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(addressList)
+        addressHint = label("（还没有可用的本机地址：连上 Wi-Fi 或等网络就绪）", 13f, color = MUTED)
+        column.addView(addressHint)
         warningText = label("", 13f, color = WARN)
         column.addView(warningText)
 
@@ -313,10 +319,15 @@ class MainActivity : Activity() {
 
         val port = ServerRuntime.ports.entry
         val addresses = ServerRuntime.addresses
-        addressText.text = if (addresses.isEmpty()) {
-            "（还没有可用的本机地址：连上 Wi-Fi 或等网络就绪）"
+        val addressCacheKey = addresses.joinToString(",") + "#" + port
+        if (addressCacheKey != addressKey) {
+            addressKey = addressCacheKey
+            renderAddresses(addresses, port)
+        }
+        uptimeText.text = if (state is ServerState.Running) {
+            "已连续运行 ${ServerRuntime.uptimeMinutes()} 分钟 · 服务重建 ${ServerRuntime.serviceRestarts} 次"
         } else {
-            addresses.joinToString("\n") { NetworkAddresses.display(it, port) }
+            ""
         }
         warningText.text = ServerRuntime.reachabilityWarning().orEmpty()
         warningText.visibility = if (warningText.text.isNullOrEmpty()) View.GONE else View.VISIBLE
@@ -339,6 +350,35 @@ class MainActivity : Activity() {
             if (atBottom) {
                 logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
             }
+        }
+    }
+
+    /**
+     * 每个地址一行、可点复制。
+     *
+     * 为什么值得做成可点：用户两台手机都在同一个 192.168.1.x 网段，走内网地址是个位数毫秒，
+     * 比绕公网（含 894ms 的往返）强得多。地址不能复制，用户就只能手抄一串数字，抄错一位
+     * 就是「连不上」。
+     */
+    private fun renderAddresses(addresses: List<String>, port: Int) {
+        addressList.removeAllViews()
+        addressHint.visibility = if (addresses.isEmpty()) View.VISIBLE else View.GONE
+        for (host in addresses) {
+            val endpoint = NetworkAddresses.endpoint(host, port)
+            val row = TextView(this).apply {
+                text = "📋 $endpoint（${NetworkAddresses.classify(host).label}）"
+                typeface = Typeface.MONOSPACE
+                textSize = 14f
+                setPadding(0, dp(7), 0, dp(7))
+                setTextColor(
+                    if (NetworkAddresses.isAdvertisable(NetworkAddresses.classify(host))) OK else MUTED,
+                )
+                setOnClickListener {
+                    copy("nycdesk-addr", endpoint)
+                    toast("已复制 $endpoint")
+                }
+            }
+            addressList.addView(row)
         }
     }
 

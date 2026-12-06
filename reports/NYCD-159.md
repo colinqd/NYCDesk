@@ -6,10 +6,10 @@
 交付的 APK（用户自己装）：
 
 ```
-D:\CapyData\build\nycd159\apk\nycdesk-server-nycd159-api21-dualabi-debug.apk
-size     17,885,636 字节
-sha256   d6e739c321cddc08…（前 16 位 d6e739c321cddc08）
-包名     com.nycdesk.server     versionName 0.2.0-nycd159-api21
+D:\CapyData\build\nycd159\apk\nycdesk-server-nycd159-api21-dualabi-keepalive-debug.apk
+size     17,894,382 字节
+sha256   5b8f118e2f2f2d96…（前 16 位 5b8f118e2f2f2d96）
+包名     com.nycdesk.server     versionName 0.3.0-nycd159-keepalive
 minSdk   21（Android 5.0）      targetSdk 35
 ABI      arm64-v8a + armeabi-v7a（两套都打进 APK）
 ```
@@ -22,7 +22,7 @@ App）：点一次「启动」，在前台服务里把**与生产完全一样的
 并把**客户端要钉的 CA 指纹**、本机地址、日志尾巴 200 行摆在界面上。
 
 服务端代码**一行没改**（`git diff --stat server/` 为空；证书用仓库既有的 `cmd/devcert`），
-只做了交叉编译与包装。69 条 Kotlin 单测全绿；十道门禁 10/10（dup 18541/18852，headroom +311）；
+只做了交叉编译与包装。74 条 Kotlin 单测全绿；十道门禁 10/10（dup 18541/18885，headroom +344）；
 `gen.py --check` 12 文件 up to date；主控端测试基线未下降。
 真机（装包、exec、通知保活、省电策略）全部 **DEFERRED**，判据见 §7。
 
@@ -168,11 +168,11 @@ event=muxd_route route=relay reason=first_byte_relay backend=127.0.0.1:29444
 三件事同时成立才算通：**TLS 真的被转到了 signaling**（链 2 张、issuer 是 CA）、
 **明文前导真的被分给了 relay**（有回应，不是 0 字节）、**指纹与链上 CA 一致**（两套实现）。
 
-### 4.2 Kotlin 单测：69 条
+### 4.2 Kotlin 单测：74 条
 
 ```
 $ cd apps/android_server && ./gradlew :app:testDebugUnitTest --rerun-tasks
-BUILD SUCCESSFUL；ANDROID_SERVER tests 69 failures 0 skipped 0
+BUILD SUCCESSFUL；ANDROID_SERVER tests 74 failures 0 skipped 0
 ```
 
 | 用例类 | 条 | 覆盖 |
@@ -186,6 +186,7 @@ BUILD SUCCESSFUL；ANDROID_SERVER tests 69 failures 0 skipped 0
 | `CoreUnitTest`（RelaySecret/LogRing/NetworkAddresses） | 13 | 密钥复用、200 行环、地址分类与 CGNAT 提示 |
 | `PlatformCompatTest` | 8 | 21/23/26/33/35 五档版本分叉（§10） |
 | `ProcessRunnerCompatTest` | 2 | 没有 `Process.isAlive()` 的平台上，真进程退出/被杀仍能被观察到 |
+| `ServerLocksTest` | 5 | 停止后**所有锁都释放**、一把拿不到不影响另一把、释放抛异常也不漏放（§11） |
 
 ### 4.3 变异红：每条关键断言都红过一次
 
@@ -205,7 +206,7 @@ BUILD SUCCESSFUL；ANDROID_SERVER tests 69 failures 0 skipped 0
 
 ```
 $ python tools/ci/runall.py                       # 10/10
-PASS dup        ratio=0.014753 files=860 tokens=18541/1256773 cap=18852 headroom=+311
+PASS dup        ratio=0.014727 files=862 tokens=18541/1259020 cap=18885 headroom=+344
 PASS boundary   files=163 violations=0
 PASS common_sync common=78 win=77 excluded=4 missing=0 stale=0
 PASS contract   checks=29 files=11 schema_rev=24
@@ -213,7 +214,7 @@ PASS scancode   102 条共用期望 …
 PASS secret     files=937 leaks=0
 PASS trustpin   files=518 violations=0
 PASS authgate   declarations=40 allowlisted=40 unlisted=0 evidence=16/16
-PASS metrics    reuse=0.6998 dup=0.014753 platform_loc=32151
+PASS metrics    reuse=0.6998 dup=0.014727 platform_loc=32151
 PASS rules_guard files=2 keys=50 changed=0 added=0 removed=0
 $ python protocol/codegen/gen.py --check
 codegen check: 12 file(s) up to date (schema_rev=24, messages=55, errors=34)
@@ -224,7 +225,7 @@ dup 与 main 对比（同一把尺子，分支自报）：
 | 树 | dup tokens | cap | headroom | input_digest |
 |---|---|---|---|---|
 | `main`（`ddfbf50a`，独立 worktree 实测） | 18541 | 18580 | **+39（黄）** | `b4be58b0df6c` |
-| 本分支 | 18541 | 18852 | **+311（绿）** | `9ee0651ad85f` |
+| 本分支 | 18541 | 18885 | **+344（绿）** | `1672cfd874f2` |
 
 新增代码**自身 0 重复 token**（第一次测量 19283，duplicated 全部来自新增的 `cmd/androidcert`
 与前后的 import 段；删掉那个入口改用既有 `cmd/devcert`、把测试 import 写成显式类名后回到 18541）。
@@ -426,3 +427,100 @@ extractNativeLibs(0x010104ea)=true
 - 装到 32 位手机上后，系统只会解压 `armeabi-v7a` 那一套（APK 里两套都在，由设备自己挑）。
   界面上能直接看出来：日志里 `拉起 signaling：<nativeLibraryDir>/lib/armeabi-v7a/libnycdesk-signaling.so …`
   这一行打的就是实际 exec 的路径。
+
+## 11. 第三轮（2026-12-06 08:11）：现场「周期性掉线」——先让它可观测，再抗休眠
+
+### 11.1 现场事实与判断
+
+- 用户手机主控端报 `ECONNREFUSED`（明确被拒，不是超时）；
+- Captain 本机 80 秒 20 次探测：`--++++++----++++++--`，12/20 成功，周期约 16 秒；
+- 同一时段从 AWS（真正外网）能连上 8443。
+
+**一个必须先说清的技术点**：`ECONNREFUSED` 是 TCP RST，它至少有**两个**来源 ——
+「手机上没人监听」和「路由器把 DNAT 打给一台暂时不在网上的手机，然后自己回 RST」。
+16 秒级的周期性起落 + 服务重启需要 1–3 秒才能重新 bind，更像是后者的形态（Wi-Fi 射频节能 /
+周期性重关联）。所以本轮第一件事**不是猜着修**，而是把「掉线窗口里服务到底还在不在」
+变成日志里的一行事实；抗休眠补丁是随后的**缓解**，不是对根因的断言。
+
+### 11.2 加了什么
+
+**① 服务生命周期全部进日志（500 行环形缓冲，约 30 小时）**
+
+| 事件行 | 什么时候打 | 它能回答什么 |
+|---|---|---|
+| `event=service_create sdk=… model=… brand=… battery_optimization_exempt=…` | 服务创建 | 这台机器是不是需要额外白名单 |
+| `event=service_start_command action=… startId=… flags=… state=…` | 每次启动指令 | 是用户点的、系统重建的、还是重复点击 |
+| `event=service_recreated_by_system` | START_STICKY 把服务拉回来 | 上一段是被系统杀掉的 |
+| `event=service_task_removed` / `service_restart_scheduled` / `service_restart_fired` / `service_restart_failed` | 划掉任务后的自重启链路 | 自重启有没有触发、有没有被系统拒绝 |
+| `event=service_destroy state=… uptime=…min` | 服务销毁 | 活到第几分钟被收掉 |
+| `event=component_exit name=… exit=… state=…` | 任一 Go 进程退出 | **哪个进程、退出码、当时状态** |
+| `event=component_stop name=… pid=… graceful=…` | 主动停止 | 是「优雅退出」还是「强杀」 |
+| `event=network_available / network_lost / network_changed addrs=…` | 网络跳变 | 掉线的那一刻手机是不是掉网了 |
+| `锁 cpu(wake)/wifi(high_perf)：已持有 / 已释放` | 拿锁、放锁 | 锁有没有漏放 |
+| `event=service_alive uptime=…min restarts=… state=… components=…` | 每 5 分钟 | **连续运行的证据**（截图里最有用的那行） |
+
+界面上同时有一行「已连续运行 X 分钟 · 服务重建 N 次」。
+
+**② 抗休眠四层**
+
+1. 前台服务 + 常驻通知（原有）；
+2. `PARTIAL_WAKE_LOCK`（原有）；
+3. `WifiManager.WIFI_MODE_FULL_HIGH_PERF`（新增）—— 只持 CPU 锁时射频照样省电，
+   AP 侧可能把手机判成休眠、NAT 表项过期；
+4. `START_STICKY` + `onTaskRemoved` 里用 `AlarmManager` 留一个 3 秒后的
+   `PendingIntent` → `RestartReceiver` 把前台服务拉起来（新增）。12+ 后台启动前台服务
+   可能被 `ForegroundServiceStartNotAllowedException` 拒绝，**允许失败但把失败写进日志**
+   （`service_restart_failed`），因为「被拒绝」和「没触发」是两条完全不同的排查路径。
+
+另加 `android.os.Process.setThreadPriority(THREAD_PRIORITY_FOREGROUND)`（便宜，失败无害）。
+
+**③ 锁的统一生命周期**
+
+`core/ServerLocks.kt`：一组锁一起拿、一起放、随时可查；`ServerLocksTest` 5 条断言，
+其中两条专门盯「停止后所有锁都释放」与「一把锁释放抛异常时其余照样释放」。
+`ServerService` 在 `shutdownSelf()` 与 `onDestroy()` 两条路径都调 `releaseAll()`。
+
+**④ 界面：地址可点复制**
+
+「别人该连的地址」现在每个地址一行、**点一下就把 `192.168.1.x:8443` 复制到剪贴板**
+（IPv6 自动加方括号），旁边标注「局域网 IPv4 / 公网 IPv6 / 运营商 NAT」。
+用户两台手机都在 `192.168.1.x`，走内网是个位数毫秒，比绕公网强得多 —— 前提是地址能一键复制。
+
+### 11.3 怎么用日志判因（给用户的表）
+
+| 掉线窗口里日志的样子 | 结论 | 下一步 |
+|---|---|---|
+| `service_alive` 连续、没有 `component_exit`，但有 `network_lost` | 服务没死，是手机掉网了 | 换 5GHz / 关 AP 节能；本轮 WifiLock 就是治这个 |
+| `service_alive` 连续、**也没有** `network_lost` | 服务和网络都活着 → 问题在路由器 NAT 或公网路径 | 先试内网地址直连；再查端口转发 |
+| 出现 `component_exit name=… exit=…` | 那个 Go 进程退了，退出码就是原因 | 把那一行截图发回来 |
+| `service_destroy` 之后又 `service_create` / `service_recreated_by_system` | 系统把服务杀了（厂商省电策略） | 关电池优化 + 自启动白名单 |
+| 日志在某刻直接断掉，下一段从 `service_create` 开始 | 进程被硬杀（没有 onDestroy） | 同上 |
+
+### 11.4 验证
+
+- Kotlin 单测 **74/0/0**（新增 `ServerLocksTest` 5 条；`ServerControllerTest` 增加一条
+  「退出必须留 `event=component_exit … exit=`」）。
+- **变异红**：
+  - `releaseAll` 漏放最后一把 → `ServerLocksTest` 3 条红（`停止后所有锁都必须释放` 等）；
+  - 去掉 `event=component_exit` 那行 → `组件启动即退出时整体失败并且已起的被收掉` 红。
+- `:app:lintDebug` **0 error**（版本门与 API-21 口径不回归）。
+- 门禁 10/10。
+
+### 11.5 仍然 DEFERRED（这一轮最该说清的部分）
+
+- **没有在真机上复现「16 秒周期」**，所以「WifiLock 是否真的治好」**未验证**。
+  这一轮交付的是**判据**：下次掉线时日志能直接指认是「服务没了 / 掉网了 / 被杀」，
+  而不是继续在三种可能里猜。
+- `onTaskRemoved` 的自重启在 Android 12+ 可能被系统拒绝（已如实写日志，不假装成功）。
+- 21-25 上没有 `registerDefaultNetworkCallback`，用的是已废弃的 `CONNECTIVITY_ACTION` 广播，
+  手机厂商的定制 ROM 上可能少投递（日志里会缺 `network_*` 行，缺了本身也是线索）。
+
+### 11.6 本轮交付
+
+```
+D:\CapyData\build\nycd159\apk\nycdesk-server-nycd159-api21-dualabi-keepalive-debug.apk
+size     17,894,382 字节
+sha256   5b8f118e2f2f2d96…（前 16 位 5b8f118e2f2f2d96）
+versionCode 3 / versionName 0.3.0-nycd159-keepalive     minSdk 21 / targetSdk 35
+ABI      arm64-v8a + armeabi-v7a
+```

@@ -180,11 +180,8 @@ class ServerController(
             }
             log.append(
                 LOG_SOURCE_APP,
-                if (exited) {
-                    "停止 ${process.name}：已退出（pid=${process.pid}）"
-                } else {
-                    "停止 ${process.name}：强制杀掉（pid=${process.pid}）"
-                },
+                "event=component_stop name=${process.name} pid=${process.pid} " +
+                    "graceful=$exited",
             )
             synchronized(lock) { running.remove(name) }
         }
@@ -211,6 +208,8 @@ class ServerController(
             it.exitCode = code
             it.ready.countDown()
         }
+        // 每条退出都留一行带 exit= 的日志：「服务为什么掉了」的第一个判据就是它。
+        log.append(LOG_SOURCE_APP, "event=component_exit name=$source exit=$code state=${state.label()}")
         if (state is ServerState.Running) {
             // 运行中突然少一件 = 整条链不可用。把剩下的收掉，不要让用户对着一个半死的
             // 服务器查客户端为什么连不上。

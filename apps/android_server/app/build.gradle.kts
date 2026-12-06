@@ -21,8 +21,8 @@ android {
         // 21 是 AGP 8.x 支持的下界，也是绝大多数「还能开机」的老安卓机的下界。
         minSdk = 21
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0-nycd159-api21"
+        versionCode = 3
+        versionName = "0.3.0-nycd159-keepalive"
     }
 
     buildTypes {

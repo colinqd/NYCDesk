@@ -92,12 +92,16 @@ object NetworkAddresses {
         Kind.OTHER -> 7
     }
 
-    /** 界面显示用：`192.168.1.5:8443（局域网 IPv4）`。IPv6 加方括号，免得用户把它当端口分隔。 */
-    fun display(host: String, port: Int): String {
-        val kind = classify(host)
-        val formatted = if (host.contains(':')) "[$host]:$port" else "$host:$port"
-        return "$formatted（${kind.label}）"
-    }
+    /**
+     * 可以直接填进客户端的 `host:port`。IPv6 必须加方括号，否则 `::1:8443` 会被当成地址的一部分。
+     * 这个串就是「点一下复制」复制出去的东西，和界面上显示的文字保持同源。
+     */
+    fun endpoint(host: String, port: Int): String =
+        if (host.contains(':')) "[$host]:$port" else "$host:$port"
+
+    /** 界面显示用：`192.168.1.5:8443（局域网 IPv4）`。 */
+    fun display(host: String, port: Int): String =
+        "${endpoint(host, port)}（${classify(host).label}）"
 
     /** 下发给会话两端的中继地址用哪个 host：取排序后第一个「可对外」的。 */
     fun preferred(hosts: List<String>): String? =
