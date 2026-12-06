@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "bff2d91f6c6fde77",
-          "value": 19006,
-          "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
+          "digest": "0594317f9dc6a10c",
+          "value": 19025,
+          "why": "NYCD-158b STUN 配置合并后刷新 dup 基线（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "8b7fb6aee1c63e17",
-          "value": 693,
-          "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
+          "digest": "9b09d7f65345fc85",
+          "value": 712,
+          "why": "NYCD-158b STUN 配置合并后刷新 dup 基线（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
         },
         "files": {
-          "digest": "d2e655334ee2e484",
-          "value": 868,
-          "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
+          "digest": "5b7c4e75c9485e2e",
+          "value": 869,
+          "why": "NYCD-158b STUN 配置合并后刷新 dup 基线（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "d18f30dd5319b6dc",
-          "value": "019d74515f81652b2a5785f6e9dc263fa1b0dbd66d3892b77f53f4a7dc5f9724",
-          "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
+          "digest": "3a664a449be92b88",
+          "value": "c2cc1699cbb9e9ca2936b9fce8e3cea2396b0a7c6b1c027cb411212ae7ffad98",
+          "why": "NYCD-158b STUN 配置合并后刷新 dup 基线（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "2addbb372db5f5e0",
-          "value": 1267098,
-          "why": "NYCD-158b 接线合并后刷新 dup 基线（阈值未改）"
+          "digest": "18b1a7b6d27be452",
+          "value": 1268322,
+          "why": "NYCD-158b STUN 配置合并后刷新 dup 基线（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -384,9 +384,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "c2356069e9d1e79c",
-          "value": 24,
-          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
+          "digest": "b7a56873cd771f2c",
+          "value": 25,
+          "why": "NYCD-158b STUN 配置合并后刷新 dup 基线（阈值未改）"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",
