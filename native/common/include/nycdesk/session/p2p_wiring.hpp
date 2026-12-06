@@ -23,6 +23,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "nycdesk/common/clock.hpp"
 #include "nycdesk/common/status.hpp"
@@ -86,6 +87,9 @@ struct PunchWiringConfig {
   std::uint64_t ticket{0};
   // 空地址 = 没配 STUN：照样试打洞，只是 self.observed 为空（对端只能打 local）。
   transport::UdpAddress stun_server;
+  // STUN 候选链（NYCD-158）：非空时逐项探测、首个成功即停；空则只试 stun_server。
+  // 顺序由调用方决定（显式配置 → 信令主机:3478 → 内置兜底），本层只负责"换目标要留痕"。
+  std::vector<transport::UdpAddress> stun_candidates;
   std::uint32_t stun_timeout_ms{800};
   // 等对端 offer 的预算（只对 kHost 有意义；kClient 用 punch.timeout_ms 里的一部分）。
   std::uint32_t peer_wait_ms{3000};
@@ -113,9 +117,35 @@ struct PunchAttempt {
   protocol::PunchEndpoint self;
   protocol::PunchEndpoint peer;
   transport::MappingProbe mapping;
+  // 用的是哪个 STUN、前一个为什么被跳过（`stun=…(fallback#2 from=… reason=…)`）。
+  std::string stun_line;
   transport::PunchStats stats;
   std::unique_ptr<transport::UdpStreamSocket> stream;  // kPunched 时非空
 };
+
+// 内置兜底 STUN（腾讯云，用户实测可用）。候选链**不许只靠配置文件**：配置文件写错、
+// 或用户自建节点没开 3478/UDP，都会让整条打洞在上面白等两轮再失败。
+constexpr const char* kFallbackStunHost = "100.27.204.28";
+
+struct StunChainResult {
+  transport::MappingProbe mapping;  // 命中那一项的结果；全失败时是最后一项的
+  // 一行人读结论，格式与控制端面板一致：
+  //   stun=100.27.204.28:3478(fallback#2 from=119.166.153.113:3478 reason=unreachable)
+  //   stun=none tried=a,b detail="<最后一项的 detail>"
+  std::string line;
+  std::size_t used_index{0};  // 命中第几个候选（1 起）；0 = 全失败
+};
+
+// 候选链：显式配置 → 信令主机:3478 → kFallbackStunHost:3478，去重保序、截到 max_candidates。
+std::vector<transport::UdpAddress> BuildStunCandidates(
+    const std::vector<transport::UdpAddress>& configured, std::string_view signaling_host,
+    std::size_t max_candidates = 3);
+
+// 沿候选逐个探测（每项 timeout_ms），首个 ok 即停；全失败时 line 带最后一项的 detail ——
+// "都不通"对用户没用，他要看的是最后那个地址为什么不通。
+StunChainResult ProbeStunChain(transport::UdpSocket& socket,
+                               const std::vector<transport::UdpAddress>& candidates,
+                               std::uint32_t timeout_ms, Clock& clock);
 
 // 跑完这一级。日志行统一带 `p2p_path=` 前缀（成功 `udp_punched`，失败 `udp_failed`），
 // 成功时随行带上实际路径，便于真机按前缀抓一次会话走了哪条路。

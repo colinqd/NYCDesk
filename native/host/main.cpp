@@ -1762,15 +1762,25 @@ int main(int argc, char** argv) {
     }
   };
 
-  // 打洞用的 STUN 目标：显式 --stun 优先，否则跟信令服务同一个 IP 的 3478。
+  // 打洞用的 STUN 候选链（NYCD-158）：显式 --stun → 信令主机:3478 → 内置兜底。
+  // 为什么不再是单目标：用户自建的信令机实测只有 8443/TCP 通、3478/UDP 不回包，单目标
+  // 会让整条打洞先白等一轮 STUN 超时，日志里看起来却像"对端不可达"。换目标必须留痕
+  // （ProbeStunChain 打 `stun=…(fallback#N from=… reason=…)`），否则用户不知道自己在用谁。
   // 没有信令就没有 punch_offer 的交换，所以这条只在 --via-signaling 下存在。
+  std::vector<nycdesk::transport::UdpAddress> stun_candidates;
+  {
+    std::vector<nycdesk::transport::UdpAddress> configured_stun;
+    if (stun_host[0] != '\0') {
+      nycdesk::transport::UdpAddress explicit_stun{};
+      std::snprintf(explicit_stun.host, sizeof(explicit_stun.host), "%s", stun_host);
+      explicit_stun.port = stun_port != 0 ? stun_port : 3478;
+      configured_stun.push_back(explicit_stun);
+    }
+    stun_candidates = nycdesk::session::BuildStunCandidates(configured_stun, signaling_host);
+  }
   nycdesk::transport::UdpAddress stun_endpoint{};
-  if (stun_host[0] != '\0') {
-    std::snprintf(stun_endpoint.host, sizeof(stun_endpoint.host), "%s", stun_host);
-    stun_endpoint.port = stun_port != 0 ? stun_port : 3478;
-  } else if (signaling_host[0] != '\0') {
-    std::snprintf(stun_endpoint.host, sizeof(stun_endpoint.host), "%s", signaling_host);
-    stun_endpoint.port = 3478;
+  if (!stun_candidates.empty()) {
+    stun_endpoint = stun_candidates.front();
   }
 
   nycdesk::Status status = nycdesk::Status::Ok;
@@ -1816,7 +1826,7 @@ int main(int argc, char** argv) {
     // 这里会阻塞最多 PunchConfig::timeout_ms（3s）把打洞跑完：这是**故意的**。打洞必须
     // 两端的探测在同一时间窗里互相穿过，中途放弃等于白打；而 3s 之后无论成败都回到
     // accept 循环，直连与中继两条路一秒都不会被永久占掉。
-    config.udp_punch = [&signaling, &stun_endpoint](std::unique_ptr<nycdesk::transport::Socket>* out,
+    config.udp_punch = [&signaling, &stun_candidates](std::unique_ptr<nycdesk::transport::Socket>* out,
                                                     std::string* reason) -> nycdesk::Status {
       if (signaling == nullptr || out == nullptr) {
         return nycdesk::Status::InvalidArgument;
@@ -1830,7 +1840,10 @@ int main(int argc, char** argv) {
       exchange.SeedOffer(offer);
       nycdesk::session::PunchWiringConfig punch;
       punch.session_id = offer.session_id;
-      punch.stun_server = stun_endpoint;
+      if (!stun_candidates.empty()) {
+        punch.stun_server = stun_candidates.front();
+      }
+      punch.stun_candidates = stun_candidates;
       punch.ticket = offer.endpoint.ticket;
       punch.open_socket = [](std::uint16_t bind_port) -> std::unique_ptr<nycdesk::transport::UdpSocket> {
         nycdesk::transport::UdpSocket* raw = nullptr;

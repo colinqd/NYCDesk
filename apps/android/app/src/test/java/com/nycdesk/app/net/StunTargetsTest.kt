@@ -114,8 +114,7 @@ class StunTargetsTest {
             Unit
         }
         val offer = P2pChannel.Offer(
-            stunHost = "100.27.204.28",
-            stunPort = 3478,
+            stunTargets = listOf(PunchAddress("100.27.204.28", 3478)),
             peerObserved = PunchAddress("", 0),
             peerLocal = PunchAddress("", 0),
             peerSupports = true,

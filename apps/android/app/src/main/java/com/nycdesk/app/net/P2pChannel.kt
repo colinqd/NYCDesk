@@ -30,8 +30,8 @@ object P2pChannel {
 
     /** 打洞所需的全部输入。节点地址一律来自配置/信令，不在这里写死任何 IP。 */
     data class Offer(
-        val stunHost: String,
-        val stunPort: Int,
+        /** 依次要试的 STUN 目标（见 [StunTargets.candidates]）：每项 500ms，失败换下一个。 */
+        val stunTargets: List<PunchAddress>,
         /** 手工第二目标（自建 STUN 只开一个端口时用）；null = 按 OTHER-ADDRESS / port+1。 */
         val secondTarget: String? = null,
         val peerObserved: PunchAddress,
@@ -45,7 +45,10 @@ object P2pChannel {
         /** 用于"UDP 是否更快"的对照基线（信令 RTT / 上一场会话的路径 RTT）；null = 没有基线。 */
         val baselineRttMs: Long? = null,
         val punchTimeoutMs: Long = 3000,
-        val stunTimeoutMs: Int = StunProbe.DEFAULT_TIMEOUT_MS,
+        /** 每个 STUN 候选的预算（Captain：500ms）。 */
+        val stunTimeoutMs: Int = 500,
+        /** 成功的 stun= 后面跟 (config)/(default) 时要对照的信令主机。 */
+        val signalingHost: String = "",
         /**
          * STUN 探测之后、打洞之前的回调：**本端公网映射只有这一刻才知道**，而要交换它必须
          * 先把本端 endpoint 报给信令服务器、再等对端的那一份。返回 null = 交换失败（调用方
@@ -100,34 +103,33 @@ object P2pChannel {
         nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
         txid: (() -> ByteArray)? = null,
     ): Outcome {
-        if (offer.stunHost.isBlank() || offer.stunPort !in 1..65535) {
+        if (offer.stunTargets.none { it.valid }) {
             return Outcome.Unavailable(
                 Stage.Config, "stun_not_configured",
-                "未配置 STUN 服务器地址（stun=${offer.stunHost}:${offer.stunPort}）",
+                "没有可用的 STUN 候选（列表为空或全部非法）",
                 null, null,
-                "path=udp_fallback stage=config reason=stun_not_configured " +
-                    "stun=${offer.stunHost}:${offer.stunPort}",
+                "path=udp_fallback stage=config reason=stun_not_configured stun=none",
             )
         }
         val io = openIo()
         var keepOpen = false
         try {
-            val stun = StunProbe.probe(
+            val chain = StunProbe.probeChain(
                 io = io,
-                serverHost = offer.stunHost,
-                serverPort = offer.stunPort,
-                secondTarget = offer.secondTarget,
+                targets = offer.stunTargets,
                 timeoutMs = offer.stunTimeoutMs,
                 nowMs = nowMs,
                 txid = txid ?: { ByteArray(Stun.TXID_BYTES).also { bytes ->
                     java.security.SecureRandom().nextBytes(bytes)
                 } },
             )
+            val stun = chain.result
+            val stunLine = chain.describe(offer.signalingHost)
             if (!stun.ok) {
                 return Outcome.Unavailable(
                     Stage.Stun, "stun_unreachable", stun.detail, stun, null,
-                    "path=udp_fallback stage=stun reason=stun_unreachable " +
-                        "stun=${offer.stunHost}:${offer.stunPort} detail=\"${sanitize(stun.detail)}\"",
+                    "path=udp_fallback stage=stun reason=stun_unreachable $stunLine" +
+                        " detail=\"${sanitize(stun.detail)}\"",
                 )
             }
             // 用测到的本端映射行为（Offer 里给的是打洞前的估计；STUN 刚刚给的是实测）。
@@ -169,7 +171,7 @@ object P2pChannel {
             val punchedSocket = P2pSocket(stream)
             keepOpen = true
             val comparison = PathSpeed.verdict(punch.stats.rttMs, offer.baselineRttMs)
-            val line = "path=udp_punched rtt=${punch.stats.rttMs}ms stun=${offer.stunHost}:${offer.stunPort}" +
+            val line = "path=udp_punched rtt=${punch.stats.rttMs}ms $stunLine" +
                 " srflx=${stun.mapped?.host}:${stun.mapped?.port}" +
                 " mapping=${localMapping.name} rto=${punch.initialRtoMs}ms" +
                 (if (comparison.line.isNullOrBlank()) "" else " ${comparison.line}")
