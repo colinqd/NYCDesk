@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "481f47d7520d814e",
-          "value": 19083,
-          "why": "NYCD-158b STUN 候选链合并后刷新 dup 基线（阈值未改）"
+          "digest": "e0687f1cb50c824e",
+          "value": 19112,
+          "why": "NYCD-159 api21 合并后刷新 dup 基线（阈值未改）"
         },
         "abs_headroom": {
-          "digest": "188c1fdca79d927f",
-          "value": 398,
-          "why": "NYCD-158b STUN 候选链合并后刷新 dup 基线（阈值未改）"
+          "digest": "42f25adecf476298",
+          "value": 427,
+          "why": "NYCD-159 api21 合并后刷新 dup 基线（阈值未改）"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-158b STUN 候选链合并后刷新 dup 基线（阈值未改）"
         },
         "files": {
-          "digest": "062f50753b9095ee",
-          "value": 871,
-          "why": "NYCD-158b STUN 候选链合并后刷新 dup 基线（阈值未改）"
+          "digest": "46f9d22816179479",
+          "value": 873,
+          "why": "NYCD-159 api21 合并后刷新 dup 基线（阈值未改）"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "eb0f1d8695317422",
-          "value": "23b6d70d963a4a036a00e5a3b9ba9a436ae781bc2383fa98f43bbf48895097fe",
-          "why": "NYCD-158b STUN 候选链合并后刷新 dup 基线（阈值未改）"
+          "digest": "9a82b7fa25818e25",
+          "value": "2f736d989c9d68d927c8d06e1baf02869f6ce06deefd12be36e2e158fa08497b",
+          "why": "NYCD-159 api21 合并后刷新 dup 基线（阈值未改）"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "0e9d35f86918d1c6",
-          "value": 1272196,
-          "why": "NYCD-158b STUN 候选链合并后刷新 dup 基线（阈值未改）"
+          "digest": "68bd6313d8e59450",
+          "value": 1274102,
+          "why": "NYCD-159 api21 合并后刷新 dup 基线（阈值未改）"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
