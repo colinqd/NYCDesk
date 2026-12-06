@@ -69,6 +69,18 @@ object ServerRuntime {
     var lastError: String? = null
         private set
 
+    /** 前台服务第一次 onCreate 的时间（用于「连续运行 X 分钟」）。 */
+    @Volatile
+    private var serviceStartedAt: Long = 0L
+
+    /** 服务被系统重建（START_STICKY）或任务被划掉后自重启的次数。 */
+    @Volatile
+    var serviceRestarts: Int = 0
+        private set
+
+    @Volatile
+    private var deviceInfoLogged = false
+
     /** 证书/日志里的补充说明（例如 pin 文件按 ca.pem 重算）。 */
     @Volatile
     var notes: List<String> = emptyList()
@@ -76,6 +88,53 @@ object ServerRuntime {
 
     val state: ServerState
         get() = controller?.state ?: ServerState.Stopped
+
+    /** 服务已连续运行的分钟数（没启动过就是 0）。这是「掉线窗口里服务还在不在」的唯一判据。 */
+    fun uptimeMinutes(): Long {
+        val started = serviceStartedAt
+        if (started <= 0L) return 0L
+        return (System.currentTimeMillis() - started) / 60_000L
+    }
+
+    @Synchronized
+    fun onServiceCreated() {
+        if (serviceStartedAt == 0L) {
+            serviceStartedAt = System.currentTimeMillis()
+        }
+        logDeviceInfoOnce()
+    }
+
+    @Synchronized
+    fun onServiceDestroyed() {
+        serviceStartedAt = 0L
+    }
+
+    @Synchronized
+    fun noteServiceRecreated() {
+        serviceStartedAt = System.currentTimeMillis()
+        serviceRestarts += 1
+    }
+
+    /**
+     * 把设备与省电状态记一次：排查「周期性掉线」时，这几行决定了下一步查哪儿
+     * （厂商省电策略 / 电池优化豁免 / Wi-Fi 射频）。
+     */
+    private fun logDeviceInfoOnce() {
+        if (deviceInfoLogged) return
+        deviceInfoLogged = true
+        val context = appContext ?: return
+        val power = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val ignoring = if (Build.VERSION.SDK_INT >= 23 && power != null) {
+            runCatching { power.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
+        } else {
+            false
+        }
+        log.append(
+            "app",
+            "event=device_info sdk=${Build.VERSION.SDK_INT} model=${Build.MODEL} " +
+                "brand=${Build.BRAND} battery_optimization_exempt=$ignoring",
+        )
+    }
 
     fun init(context: Context) {
         if (controller != null) {

@@ -81,9 +81,9 @@ class ServerControllerTest {
         controller.start(launch())
         // 用日志里的停止顺序断言：控制器按 STOP_ORDER 遍历，写入日志的就是实际顺序。
         controller.stop()
-        val stopLines = log.snapshot().filter { it.contains("停止 ") && it.contains("已退出") }
+        val stopLines = log.snapshot().filter { it.contains("event=component_stop") }
         assertEquals(3, stopLines.size)
-        order += stopLines.map { line -> listOf("muxd", "relay", "signaling").first { line.contains(it) } }
+        order += stopLines.map { line -> listOf("muxd", "relay", "signaling").first { line.contains("name=$it ") } }
         assertEquals(listOf("muxd", "relay", "signaling"), order)
     }
 
@@ -106,6 +106,8 @@ class ServerControllerTest {
         assertTrue("失败原因里要带上游日志：$message", message.contains("--tls-cert"))
         assertTrue(controller.state is ServerState.Failed)
         assertTrue("失败后不能留下孤儿进程", runner.started.none { it.isAlive() })
+        // 「掉线时能指认是哪个组件退的」：退出必须留下带 exit= 的一行，而不是只有一句"失败"。
+        assertTrue(log.asText(), log.asText().contains("event=component_exit name=signaling exit="))
     }
 
     @Test

@@ -13,6 +13,9 @@ import java.util.Locale
  *
  * 容量是**行数**，不是字节数：一条被截断的日志线常常是二进制垃圾或超长堆栈，
  * 单行超过 [MAX_LINE_CHARS] 会被截断，避免一行吃掉整个缓冲。
+ *
+ * 500 行（2026-12-06 起）是为「周期性掉线」留的取证窗：服务生命周期 + 三个组件的退出 +
+ * 每 5 分钟一条心跳，500 行大约覆盖 30 小时，够用户第二天截图。
  */
 class LogRing(
     val capacity: Int = DEFAULT_CAPACITY,
@@ -47,7 +50,7 @@ class LogRing(
     fun clear() = synchronized(lock) { lines.clear() }
 
     companion object {
-        const val DEFAULT_CAPACITY = 200
+        const val DEFAULT_CAPACITY = 500
         const val MAX_LINE_CHARS = 2000
     }
 }

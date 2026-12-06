@@ -41,10 +41,17 @@
         <service
             android:name=".ServerService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="self-hosted signaling/relay server for remote desktop sessions" />
         </service>
+
+        <!-- 划掉任务后的自重启（见 ServerService.onTaskRemoved）：AlarmManager 留的 PendingIntent
+             到点投递到这里。exported=false：只有系统（拿着我们自己的 PendingIntent）能触发它。 -->
+        <receiver
+            android:name=".RestartReceiver"
+            android:exported="false" />
     </application>
 </manifest>
