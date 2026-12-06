@@ -82,6 +82,14 @@ object EndpointConfig {
          * 而且必须让用户看见。
          */
         val sessionPins: List<String> = emptyList(),
+        /**
+         * 打洞用的 STUN 目标（NYCD-158）。null = 用「信令主机 : 3478」这条缺省。
+         *
+         * 为什么要能单独配：自建节点的 UDP 端口常常没放行（用户那台手机服务器 3478 现在就没开），
+         * 而"信令走国内节点、STUN 走另一台"是完全合理的组合 —— 缺省值让普通用户不用配，
+         * 显式值让验证/联调不必等路由器开端口。
+         */
+        val stun: PunchAddress? = null,
     ) {
         val addr: String get() = "$host:$port"
     }
@@ -195,7 +203,24 @@ object EndpointConfig {
             throw ConfigException("endpoint 至少要有一条 pin（没有身份固定就不该连）")
         }
         val sessionPins = normalisePins(raw["session_pins"], "session_pins")
-        return validate(Endpoint(host, port.toInt(), pins, sessionPins))
+        return validate(Endpoint(host, port.toInt(), pins, sessionPins, parseStun(raw["stun"])))
+    }
+
+    /**
+     * `"stun": "host:port"`（可省）。格式错就报错，不做"猜一个"：
+     * 一个写错的 STUN 地址会让打洞静默失败（`reason=stun_unreachable`），而用户以为是网络问题。
+     */
+    private fun parseStun(raw: Any?): PunchAddress? {
+        if (raw == null) return null
+        val text = (raw as? String)?.trim()
+            ?: throw ConfigException("stun 必须是 \"host:port\" 字符串")
+        if (text.isEmpty()) return null
+        val host = text.substringBeforeLast(':', missingDelimiterValue = "")
+        val port = text.substringAfterLast(':', missingDelimiterValue = "").toIntOrNull()
+        if (host.isBlank() || port == null || port !in 1..65535) {
+            throw ConfigException("stun 不是合法的 host:port（收到 \"$text\"）")
+        }
+        return PunchAddress(host, port)
     }
 
     /** 校验 host / port / pins 条数（pins 允许为空 = 继承）。 */

@@ -545,9 +545,11 @@ func Serve(ctx context.Context, conn wire.Conn, reg registry.Registry, logger Lo
 			}
 			// 不把观测到的公网 IP 打进日志：它是用户出口地址，日志会落盘/被采集。
 			// 排障需要的是"有没有拿到映射"与端口（端口决定能不能打），不是那串地址。
-			logger.Printf("punch_offer session=%s from=%s matched=%t observed_port=%d local_port=%d ticket=%d",
+			// local_addr（schema_rev 25）同样不进日志（内网地址也是地址），只报"有没有"。
+			logger.Printf("punch_offer session=%s from=%s matched=%t observed_port=%d local_port=%d local_addr=%t ticket=%d",
 				message.SessionID, peer.ID, result.Matched,
-				message.Endpoint.ObservedPort, message.Endpoint.LocalPort, message.Endpoint.Ticket)
+				message.Endpoint.ObservedPort, message.Endpoint.LocalPort,
+				message.Endpoint.LocalAddr != "", message.Endpoint.Ticket)
 			out(protocol.MsgSignalingPunchReply, protocol.SignalingPunchReply{
 				SessionID: message.SessionID,
 				Matched:   result.Matched,

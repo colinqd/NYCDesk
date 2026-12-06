@@ -296,6 +296,45 @@ class PunchLoopTest {
     }
 
     /**
+     * 同一个 NAT 后面的两台机器：observed 打不通，**只有对端自报的本机地址那条路能通**。
+     *
+     * 为什么这条必须单独钉住：家宽里常见的形状是"两台机器在同一个 NAT 后面"，它们的 observed
+     * 是同一个公网 IP 的不同端口，互相打过去会绕回 NAT 再被丢弃；只有 local 候选能通。
+     * schema_rev 25 之前线上没有 local_addr，这一支在 Android 上根本写不出来。
+     *
+     * 怎么让它红过：把 `PunchLoop` 构造器里的 `if (peer.local.valid && ...) targets += peer.local`
+     * 删掉 → 只打 observed、永远没人回 → `expected:<Punched> but was:<Failed>`。
+     */
+    @Test
+    fun localCandidateCarriesThePunchWhenObservedIsFiltered() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock)
+        // 只从"本机地址"那条路回包；observed 方向一个包都不回来（NAT 回环被丢）。
+        peerAnswers(io, clock, delayMs = 10, replyFrom = PEER_LOCAL)
+        val punch = loop(io, clock, config = PunchConfig(timeoutMs = 600))
+        assertEquals(PunchState.Punched, punch.run())
+        assertTrue(punch.currentTargets.contains(PEER_LOCAL))
+        assertEquals("打中的是本机那条路", PEER_LOCAL.text(), punch.reason.substringAfter("peer=").substringBefore(' '))
+    }
+
+    /**
+     * 对端没上报本机地址（rev 24 的老对端）：只打 observed，行为与以前一致。
+     *
+     * 怎么让它红过：把 `peer.local.valid` 的判据改成只看端口（不看地址是否为空），
+     * 目标集里会多出一个 `""` 地址，`currentTargets.size` 从 1 变 2，本用例红。
+     */
+    @Test
+    fun absentLocalAddressFallsBackToObservedOnly() {
+        val clock = FakeClock()
+        val io = ScriptedIo(clock)
+        peerAnswers(io, clock, delayMs = 10)
+        val punch = loop(io, clock, peer = peer(local = PunchAddress("", 0)))
+        assertEquals(PunchState.Punched, punch.run())
+        assertEquals(1, punch.currentTargets.size)
+        assertEquals(PEER_OBSERVED.text(), punch.currentTargets.first().text())
+    }
+
+    /**
      * 初始 RTO 由实测 RTT 推（裁决 1）：40ms → 地板 150；100ms → 200；2s 以上 → 天花板 2000。
      *
      * 怎么让它红过：把 [deriveInitialRtoMs] 的地板与天花板对调 → 第二次断言变 2000、第三次变 150。

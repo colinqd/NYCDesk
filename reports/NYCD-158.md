@@ -589,3 +589,70 @@ Captain 若仍要求，我照做，但会在代码里留一句"这是被否过�
 Linux 这一列以前是"未验证"：这台机器只有 MinGW/MSVC。本机有 WSL Ubuntu-22.04 + g++ 11.4，
 所以这轮把 `socket_linux.cpp` 真的编了一遍（`-Werror` 下干净）。**它不等于"Linux 端到端跑过"**：
 没链接、没跑 linux_media 的测试 —— 那需要 X11/OpenSSL 依赖与整套 run-ci，仍属 DEFERRED。
+
+## 23. STUN 目标可独立配置（Captain 裁决 3）
+
+现场：用户把服务器跑在手机上暴露到公网，**TCP 8443 通、UDP 3478 没开**（实测 `stun_unreachable`）。
+"STUN 只能取信令主机:3478"这条缺省等于断掉了用户自测打洞的唯一路径。
+
+| 位置 | 改动 |
+| --- | --- |
+| `EndpointConfig.Endpoint` | 新增可选 `stun: PunchAddress?`，配置写法 `"stun": "100.27.204.28:3478"` |
+| `EndpointConfig.parseStun` | 格式错**当场报错**（不许猜："猜错的后果是静默 stun_unreachable，用户会去查网络"） |
+| `net/StunTargets` | `resolve(configured, signalingHost)`：配置优先、缺省回落；`describe()` 标 `(config)` / `(default)` |
+| `MainActivity.buildUdpOffer` | STUN 目标来自 `endpoint.stun`，缺省信令主机 + 3478 |
+| `P2pChannel` 成功行 | 加 `stun=host:port`；面板再追加 `StunTargets.describe(...)` |
+
+面板（信令走手机节点、STUN 走另一台）：
+
+```
+… · path=udp_punched rtt=37ms stun=100.27.204.28:3478 srflx=58.58.42.170:62294 mapping=… · stun=100.27.204.28:3478(config)
+```
+
+判据 `StunTargetsTest` 5 条（全绿）：
+`configuredStunWinsOverSignalingHost`（Captain 的验收原话）/ `absentStunFallsBackToSignalingHostAndDefaultPort` /
+`malformedStunIsRejectedWithAClearMessage` / `invalidConfiguredTargetFallsBack` / `punchedLineNamesTheStunTarget`。
+
+## 24. schema_rev 25：`PunchEndpoint.local_addr`（Captain 立项）
+
+**为什么必须加**：家宽里两台机器在**同一个 NAT 后面**时，observed 是同一个公网 IP 的不同端口，
+互相打过去会绕回 NAT 再被丢；只有"本机地址 + local_port"那条路能通。rev 24 的端点里没有地址字段，
+这一支在任何一端都写不出来。
+
+- `protocol/schema/protocol.toml`：`local_addr = { type = "string" }`（**可选**，空串 = 没有本机候选）+ rev 注释
+- `protocol/schema/errors.toml`、`protocol/profiles.toml`：三份事实源同步 rev 25
+- `python protocol/codegen/gen.py`：**12 文件重新生成**（`gen.py --check` 12 up to date, schema_rev=25）
+- `tools/ci/rules.toml`：`schema_rev_max 24 → 25`，理由写在条目里（上限随 schema 走，不是质量线；
+  `dup` / `ratio` / `metrics` 一个没动），按规程 `rules_guard --update-lock --why` 重签
+- native `ToPunchPeer`：**端点自带 local_addr 时以它为准**，老对端不发才退回调用方从候选里带的地址
+- native `MakePunchEndpoint`：本机地址有效时一并写进 `local_addr`
+- Go 信令：日志加 `local_addr=%t`（只报有没有，**地址不进日志**，与 observed 同一口径）
+- Kotlin `PunchEndpoint`：`localAddr` + `toJson/fromJson`；`MainActivity` 把对端的 `local_addr/local_port`
+  填进 `PunchPeer.local`
+
+判据（全绿）：
+
+| 判据 | 内容 | 怎么让它红过 |
+| --- | --- | --- |
+| `p2p_wiring_endpoint_maps_both_directions` | 往返无损：`local_addr` 优先于调用方候选；rev 24 老对端仍按候选地址走；两者都空则 local 为空 | 把 `ToPunchPeer` 里的 `local_host` 换回 `peer_local_addr` → `strcmp(peer.local.host, "0.0.0.0")` 红（本轮实测过，见下） |
+| `PunchLoopTest.localCandidateCarriesThePunchWhenObservedIsFiltered` | observed 方向被 NAT 回环丢掉、只有本机地址回包时**仍能打通**，且打中的是那条路 | 删掉构造器里 `targets += peer.local` → `expected:<Punched> but was:<Failed>` |
+| `PunchLoopTest.absentLocalAddressFallsBackToObservedOnly` | 老对端不发 local_addr：只打 observed，目标集 1 个 | 判据只看端口不看地址为空 → 目标集 2 个，红 |
+| `PunchExchangeTest.endpointRoundTripsThroughTheWire` | `local_addr/local_port` 走一遍 JSON 逐字回来 | 把 `local_addr` 写成驼峰 → 读回空串，红 |
+
+**过程中的一条真教训**：我第一版 `ToPunchPeer` 的改动**没打上去**（python 替换的 `'\0'` 转义没命中），
+而 `MakePunchEndpoint` 那半改上去了 —— 于是测试红在"local 从哪来"，我一度以为是生成结构体字段名的问题。
+真正定位它的动作是把断言拆成 `valid() / strcmp(host) / port` 三条平写：`valid()` 绿、`strcmp` 红，
+立刻说明"local 有值但来自另一条来源"。**断言拆细不是为了好看，是为了让红的形状能指认原因。**
+
+## 25. 本轮全量验证（schema_rev 25 + STUN 配置）
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| Android | `:app:testDebugUnitTest --rerun-tasks`（JDK 17） | **957 通过 / 0 失败 / 3 跳过**（950 → +7：StunTargets 5 + PunchLoop 2） |
+| MinGW | `ctest --test-dir ../build/ci/common-mingw-debug -E local_input` | **83/83** |
+| MSVC | `tools/build/build_win_media.sh`（`/W4 /WX`）+ ctest | 零告警，**31/31** |
+| Linux | WSL `g++ -Werror -fsyntax-only linux_media/socket_linux.cpp` | `LINUX_OK`（未链接未运行，DEFERRED） |
+| Go | `go vet ./...` + `go test ./... -count=1` | vet 干净；**全部包 ok**（含 e2e 4.5s、qa 26.8s） |
+| 协议 | `gen.py --check` | 12 文件 up to date（`schema_rev=25`） |
+| 门禁 | `runall.py` / `--selftest` | **10/10** / **44/44** |
+| dup | `dupcheck.py --json` | `18313 / cap 18782 / headroom +469` |

@@ -20,7 +20,8 @@ class PunchExchangeTest {
         fun local() = PunchEndpoint(
             observedAddr = "198.51.100.5",
             observedPort = 62000,
-            localPort = 0,
+            localAddr = "192.168.1.20",
+            localPort = 41111,
             supports = true,
             mapping = "EndpointIndependent",
             ticket = 0x0BADC0DE11223344L,
@@ -161,6 +162,8 @@ class PunchExchangeTest {
         val endpoint = parsed.endpoint!!
         assertEquals(local().observedAddr, endpoint.observedAddr)
         assertEquals(local().observedPort, endpoint.observedPort)
+        assertEquals(local().localAddr, endpoint.localAddr)
+        assertEquals(local().localPort, endpoint.localPort)
         assertEquals(local().mapping, endpoint.mapping)
         assertEquals(local().ticket, endpoint.ticket)
         assertTrue(endpoint.supports)

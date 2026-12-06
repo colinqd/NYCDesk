@@ -221,7 +221,12 @@ protocol_version = 2
 # 另外 media.header 的保留字节改名为 duration_ms（offset 17 不变、仍写 0 时语义为「未知」）：
 # 音频每帧的时长不能靠「采样率推出来」放在文档里，它要随帧走 —— 抖动缓冲按它排程，
 # 而一次 AAC 编码帧是 1024 样本（48 kHz 下 21.33ms），用整数毫秒累计必然漂移。
-schema_rev = "24"
+# schema_rev 25（打洞的本机候选地址，NYCD-158）：`struct.PunchEndpoint` 增加 **可选**
+# `local_addr`。为什么是可选新增字段：商家宽里两台机器在**同一个 NAT 后面**时，它们的
+# observed 是同一个公网 IP 的不同端口，互相打过去会绕回 NAT 再被丢弃 —— 只有"本机地址 +
+# local_port"这条路能通。rev 24 只有 local_port 没有地址，这一支在任何一端都写不出来。
+# 老对端不发即为空串，接收侧按"没有本机候选"处理（退回只用 observed），行为与 rev 24 相同。
+schema_rev = "25"
 generator_version = "1"
 
 [constants]
@@ -332,9 +337,11 @@ proto = { type = "string", doc = "传输协议：udp / tcp" }
 kind = { type = "string", doc = "候选类型：host / srflx / relay" }
 
 [struct.PunchEndpoint]
-doc = "一端参与 UDP 打洞的全部事实（schema_rev 23）：本机 UDP 端口 + 服务器观测到的公网映射 + 是否支持"
+doc = "一端参与 UDP 打洞的全部事实（schema_rev 23/25）：本机地址与端口 + 服务器观测到的公网映射 + 是否支持"
 # 为什么这三个数必须同时出现、缺一不可：
-#   * local_port 是**本机**端口（同局域网/同机回环时对端直接打这里）；
+#   * local_addr/local_port 是**本机**地址与端口（同局域网/同机回环时对端直接打这里）。
+#     local_addr 是 schema_rev 25 加的可选字段：缺了它，"同一个 NAT 后面的两台机器"这一支
+#     根本写不出来 —— observed 是同一个公网 IP 的不同端口，打过去会绕回 NAT 再被丢；
 #   * observed_addr/port 是**信令服务器**看到的 source，也就是 NAT 给这个 UDP socket 分配的
 #     公网映射 —— 对端只有往这里发才可能穿过两边的 NAPT。它只有在客户端真的从同一个 UDP
 #     socket 向服务器探测过之后才有值；没探测过就是空串/0，绝不能拿 TCP 的来源地址冒充。
@@ -343,6 +350,7 @@ doc = "一端参与 UDP 打洞的全部事实（schema_rev 23）：本机 UDP �
 [struct.PunchEndpoint.fields]
 observed_addr = { type = "string", doc = "STUN 报告的公网地址（srflx）；未探测为空串" }
 observed_port = { type = "u16", doc = "STUN 报告的公网端口；未探测为 0" }
+local_addr = { type = "string", doc = "本机地址（host 候选，schema_rev 25）；未上报为空串 = 只用 observed" }
 local_port = { type = "u16", doc = "本机 UDP 监听端口（host 候选）；未绑定为 0" }
 supports = { type = "bool", doc = "本端是否具备 UDP 打洞能力（false = 请求方应当直接走回退路径）" }
 # mapping 是**本端 NAPT 的映射行为**（RFC 5780 §4.3 的三分法，用 STUN 的两个目标端口测出来）。

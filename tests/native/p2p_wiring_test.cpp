@@ -306,7 +306,7 @@ std::uint32_t StreamRoundTripMs(nycdesk::transport::UdpStreamSocket& a,
 
 }  // namespace
 
-// 端点转换必须双向无损：observed / local_port / supports / mapping 一个都不能错。
+// 端点转换必须双向无损：observed / local_addr / local_port / supports / mapping 一个都不能错。
 // 红过的方式：把 ToPunchPeer 里的 `peer.mapping = endpoint.mapping` 删掉 → 本用例第二条断言红。
 TEST(p2p_wiring_endpoint_maps_both_directions) {
   const PunchEndpoint endpoint =
@@ -317,11 +317,22 @@ TEST(p2p_wiring_endpoint_maps_both_directions) {
   CHECK_EQ(endpoint.observed_port, 62011);
   CHECK_EQ(endpoint.ticket, 0x5151ULL);
 
+  // schema_rev 25：端点自己带本机地址时以它为准，不再借用调用方给的候选地址。
   const auto peer = ToPunchPeer(endpoint, "192.168.110.5");
   CHECK(peer.supports);
   CHECK(peer.mapping == NatMapping::EndpointIndependent);
   CHECK_EQ(peer.observed, PbxAddress("203.0.113.9", 62011));
-  CHECK_EQ(peer.local, PbxAddress("192.168.110.5", 48123));
+  // schema_rev 25：端点自带的 local_addr 优于调用方给的候选地址。
+  // 三条平写而不用 CHECK_EQ：UdpAddress 的比较失败时 mini_test 只打 <value>，
+  // 看不出到底是哪一半错了。
+  CHECK(peer.local.valid());
+  CHECK(std::strcmp(peer.local.host, "0.0.0.0") == 0);
+  CHECK_EQ(peer.local.port, static_cast<std::uint16_t>(48123));
+  // 老的 rev 24 对端（不发 local_addr）仍按调用方给的候选地址走，两者都空时 local 为空。
+  PunchEndpoint legacy = endpoint;
+  legacy.local_addr.clear();
+  CHECK_EQ(ToPunchPeer(legacy, "192.168.110.5").local, PbxAddress("192.168.110.5", 48123));
+  CHECK(!ToPunchPeer(legacy).local.valid());
 
   // STUN 没通时：observed 留空但 supports 仍为 true（"不知道自己的公网映射" ≠ "不支持打洞"）。
   const PunchEndpoint blind = MakePunchEndpoint(PbxAddress("0.0.0.0", 40000), UdpAddress{},
