@@ -37,15 +37,15 @@ namespace session {
 
 // ---- 端点 ↔ 协议结构：这一对是全仓库唯一的转换点 ----
 //
-// PunchEndpoint 在线上只有 observed_addr / observed_port / local_port（schema_rev 23），
+// PunchEndpoint 在线上有 observed_addr / observed_port / local_addr / local_port（schema_rev 25），
 // 而打洞状态机要的是两个完整的 UdpAddress。转换处是"两边字段名看起来一样、语义却不同"
 // 的经典落点（local_port 是**对端**的本机端口、observed 是**对端**的公网映射），
 // 所以只允许有一份实现，并且有往返用例钉住。
 
-// 对端端点 → 打洞输入。peer_local_addr 为空时 local 留空（只打 observed）。
-// 为什么要这个参数：家宽里"两台机器在同一个 NAT 后面"时，observed 是同一个公网 IP 的
-// 不同端口，打过去会被 NAT 回环丢掉；只有对端自报的**内网地址**那条路能通。那个地址
-// 不在 PunchEndpoint 里（它是候选 104 的事），所以由调用方从候选里带进来。
+// 对端端点 → 打洞输入。端点自带 local_addr（schema_rev 25）时用它；没有（老对端）才用
+// 调用方给的 peer_local_addr；两者都空 → local 留空（只打 observed）。
+// 为什么这一支必须存在：家宽里"两台机器在同一个 NAT 后面"时，observed 是同一个公网 IP 的
+// 不同端口，打过去会被 NAT 回环丢掉；只有对端自报的**内网地址**那条路能通。
 transport::PunchPeer ToPunchPeer(const protocol::PunchEndpoint& endpoint,
                                  const char* peer_local_addr = nullptr);
 

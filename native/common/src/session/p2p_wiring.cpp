@@ -23,9 +23,11 @@ transport::PunchPeer ToPunchPeer(const protocol::PunchEndpoint& endpoint, const 
     observed.port = endpoint.observed_port;
     peer.observed = observed;
   }
-  if (peer_local_addr != nullptr && peer_local_addr[0] != '\0' && endpoint.local_port != 0) {
+  // schema_rev 25：端点自带本机地址时以它为准，老对端不发（空串）才退回调用方给的候选地址。
+  const char* local_host = !endpoint.local_addr.empty() ? endpoint.local_addr.c_str() : peer_local_addr;
+  if (local_host != nullptr && local_host[0] != '\0' && endpoint.local_port != 0) {
     transport::UdpAddress local;
-    std::snprintf(local.host, sizeof(local.host), "%s", peer_local_addr);
+    std::snprintf(local.host, sizeof(local.host), "%s", local_host);
     local.port = endpoint.local_port;
     peer.local = local;
   }
@@ -41,6 +43,9 @@ protocol::PunchEndpoint MakePunchEndpoint(const transport::UdpAddress& local,
   endpoint.mapping = mapping;
   endpoint.ticket = ticket;
   endpoint.local_port = local.port;
+  if (local.valid()) {
+    endpoint.local_addr = local.host;
+  }
   if (observed.valid()) {
     endpoint.observed_addr = observed.host;
     endpoint.observed_port = observed.port;

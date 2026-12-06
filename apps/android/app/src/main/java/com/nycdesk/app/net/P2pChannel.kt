@@ -169,7 +169,8 @@ object P2pChannel {
             val punchedSocket = P2pSocket(stream)
             keepOpen = true
             val comparison = PathSpeed.verdict(punch.stats.rttMs, offer.baselineRttMs)
-            val line = "path=udp_punched rtt=${punch.stats.rttMs}ms srflx=${stun.mapped?.host}:${stun.mapped?.port}" +
+            val line = "path=udp_punched rtt=${punch.stats.rttMs}ms stun=${offer.stunHost}:${offer.stunPort}" +
+                " srflx=${stun.mapped?.host}:${stun.mapped?.port}" +
                 " mapping=${localMapping.name} rto=${punch.initialRtoMs}ms" +
                 (if (comparison.line.isNullOrBlank()) "" else " ${comparison.line}")
             return Outcome.Punched(

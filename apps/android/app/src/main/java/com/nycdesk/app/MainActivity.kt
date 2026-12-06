@@ -85,6 +85,7 @@ import com.nycdesk.app.net.P2pChannel
 import com.nycdesk.app.net.PunchAddress
 import com.nycdesk.app.net.PunchExchange
 import com.nycdesk.app.net.PunchPeer
+import com.nycdesk.app.net.StunTargets
 import com.nycdesk.app.net.RelayEndpoint
 import com.nycdesk.app.net.ServerBook
 import com.nycdesk.app.net.ServerIdentity
@@ -599,8 +600,6 @@ class MainActivity : Activity() {
      */
     private var sessionUdpLine: String? = null
 
-    /** 自建节点的 STUN 缺省端口（与 native 宿主 `--stun` 的缺省一致）。 */
-    private val DEFAULT_STUN_PORT = 3478
 
     /**
      * 会话页必须**持续可见**的未加密标识；null = 这条会话是加密的（没有要提醒的）。
@@ -4481,6 +4480,9 @@ class MainActivity : Activity() {
                         sig = sig,
                         sessionId = sessionId,
                         serverHost = host,
+                        // STUN 目标：配置里有就用（用户可以让 STUN 走另一台、信令走国内节点），
+                        // 缺省是「信令主机 : 3478」。
+                        stun = StunTargets.resolve(endpoint?.endpoint?.stun, host),
                         baselineRttMs = (ping.serverAtMs - ping.sentAtMs).coerceAtLeast(0L),
                     ),
                 )
@@ -4626,8 +4628,9 @@ class MainActivity : Activity() {
     /**
      * 本次会话的打洞参数（NYCD-158）。
      *
-     * STUN 目标 = **信令服务器自己**的 UDP 3478：自建节点（用户现在把服务端跑在手机上并暴露
-     * 公网）默认就是这形状，客户端不需要另一个地址配置项，换节点只改信令地址。
+     * STUN 目标缺省是**信令服务器自己**的 UDP 3478（自建节点的默认形状），也可以在
+     * endpoint 配置里用 `"stun": "host:port"` 单独指定（见 [StunTargets]）——
+     * 用户那台手机服务器没放行 UDP 时，这一项是他自己就能做的绕过。
      * 那台机器 3478/UDP 没开（实测无回包）时，打洞会以 `reason=stun_unreachable` 干净降级，
      * 一条包都不多打 —— 这是"中继只兜底"失败时的正确姿势，而不是把会话拖住。
      *
@@ -4637,12 +4640,13 @@ class MainActivity : Activity() {
         sig: SignalingClient,
         sessionId: String,
         serverHost: String,
+        stun: PunchAddress,
         baselineRttMs: Long,
     ): P2pChannel.Offer {
         val ticket = java.security.SecureRandom().nextLong()
         return P2pChannel.Offer(
-            stunHost = serverHost,
-            stunPort = DEFAULT_STUN_PORT,
+            stunHost = stun.host,
+            stunPort = stun.port,
             // 对端端点要等 STUN 之后交换，这两个占位值不会参与打洞（见 onProbed）。
             peerObserved = PunchAddress("", 0),
             peerLocal = PunchAddress("", 0),
@@ -4656,6 +4660,8 @@ class MainActivity : Activity() {
                 val local = com.nycdesk.app.protocol.PunchEndpoint(
                     observedAddr = stun.mapped?.host ?: "",
                     observedPort = stun.mapped?.port ?: 0,
+                    // 本端自己的内网地址由信令连接的本地地址给出（对端同网段时才用得上）。
+                    localAddr = "",
                     localPort = 0,
                     supports = true,
                     mapping = stun.mapping.name,
@@ -4663,10 +4669,10 @@ class MainActivity : Activity() {
                 )
                 when (val exchanged = sig.punchExchange(sessionId, local)) {
                     is PunchExchange.Result.Peer -> PunchPeer(
-                        // schema 的 PunchEndpoint 只有 local_port、**没有本机地址**，
-                        // 所以"同机/同网段那条路"目前只能靠对端的 observed；补 host 是 schema 的事。
                         observed = PunchAddress(exchanged.endpoint.observedAddr, exchanged.endpoint.observedPort),
-                        local = PunchAddress("", 0),
+                        // 本机候选（schema_rev 25）。对端没上报时为空，`PunchLoop` 就只打 observed ——
+                        // 老对端的行为与 rev 24 完全一致。
+                        local = PunchAddress(exchanged.endpoint.localAddr, exchanged.endpoint.localPort),
                         supports = exchanged.endpoint.supports,
                         mapping = when (exchanged.endpoint.mapping) {
                             "EndpointIndependent" -> NatMapping.EndpointIndependent
@@ -4786,6 +4792,7 @@ class MainActivity : Activity() {
             "$host:$port · 信令 TLS ${sig.negotiatedProtocol ?: "?"} · pin 已校验(${sig.verifiedPin?.take(12)}…) · " +
             "设备 ${lookup.deviceId} · P2P $sessionTransportLabel ${sessionChannelTarget.ifBlank { "${candidate.addr}:${candidate.port}" }} · RTT ${rtt}ms" +
             (sessionUdpLine?.let { " · $it" } ?: "") +
+            " · ${StunTargets.describe(StunTargets.resolve(endpoint?.endpoint?.stun, host), host)}" +
             "$srpLabel$identityLabel"
         // 屏表：空/单屏时选择器整行隐藏，输入 display_id 保持 0（与既有行为一致）；
         // 多屏时把上次的选择下发给被控端，并让每条输入带上同一个 id。

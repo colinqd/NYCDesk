@@ -199,7 +199,13 @@ manifest = "protocol/gen/manifest.json"
 #   既有消息的 wire 字段名/类型一个没动；老被控端收到 115 回 VERSION_UNSUPPORTED，主控端
 #   据此走回退路径（打洞是可选加速，不是会话建立的前提）。上限**随 schema 走**，不是质量线：
 #   dup / ratio / metrics 三个阈值本轮一个都没动。
-schema_rev_max = 24
+# 25（打洞的本机候选地址，NYCD-158）：`struct.PunchEndpoint` 增加**可选** `local_addr`。
+#   为什么必须有它：家宽里两台机器在同一个 NAT 后面时，observed 是同一个公网 IP 的不同端口，
+#   互相打过去会被 NAT 回环丢掉 —— 只有"本机地址 + local_port"那条路能通，而 rev 24 的
+#   端点里根本没有地址字段，这一支在任何一端都写不出来。老对端不发 = 空串，接收侧按
+#   "没有本机候选"处理（退回只用 observed），行为与 rev 24 逐字节相同。
+#   上限**随 schema 走**，不是质量线：dup / ratio / metrics 三个阈值本轮一个都没动。
+schema_rev_max = 25
 
 [secret]
 # 日志泄漏门禁：产品源码里「日志调用链」不得出现敏感标识符。

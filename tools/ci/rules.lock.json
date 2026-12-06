@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "dcb581b502342bcb",
-          "value": 18764,
-          "why": "NYCD-158b SessionClient 接线（P2pChannel/PunchExchange/113-114 协议 + 面板行）：dup 18501 headroom +263"
+          "digest": "4582d47727a9403d",
+          "value": 18782,
+          "why": "NYCD-158b schema_rev 25：PunchEndpoint 增加可选 local_addr（含 rules.toml 的 schema_rev_max 24→25，理由写在条目里）；dup 18313 headroom +469"
         },
         "abs_headroom": {
-          "digest": "caa1aedb2a6ce96b",
-          "value": 451,
-          "why": "NYCD-158b 存量去重：抽出 BindAndQueryPort/SendToRaw/ListenAndQueryPort 到 net_socket_ops.hpp，dup 18313 headroom +451"
+          "digest": "c6bd343ae0007cdb",
+          "value": 469,
+          "why": "NYCD-158b schema_rev 25：PunchEndpoint 增加可选 local_addr（含 rules.toml 的 schema_rev_max 24→25，理由写在条目里）；dup 18313 headroom +469"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -23,9 +23,9 @@
           "why": "NYCD-158b 存量去重：抽出 BindAndQueryPort/SendToRaw/ListenAndQueryPort 到 net_socket_ops.hpp，dup 18313 headroom +451"
         },
         "files": {
-          "digest": "19e68d9fe08f7c4a",
-          "value": 847,
-          "why": "NYCD-158b 存量去重：抽出 BindAndQueryPort/SendToRaw/ListenAndQueryPort 到 net_socket_ops.hpp，dup 18313 headroom +451"
+          "digest": "de498b9901677f58",
+          "value": 848,
+          "why": "NYCD-158b schema_rev 25：PunchEndpoint 增加可选 local_addr（含 rules.toml 的 schema_rev_max 24→25，理由写在条目里）；dup 18313 headroom +469"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "bb3b7dff7123bc9f",
-          "value": "2a664b805fa28322ecdb67b6eb002ad111c5e43bcae76bca76fe0b27bc74ed31",
-          "why": "NYCD-158b 存量去重：抽出 BindAndQueryPort/SendToRaw/ListenAndQueryPort 到 net_socket_ops.hpp，dup 18313 headroom +451"
+          "digest": "8c89a148125ad6f3",
+          "value": "fc00cdc1d9e6cabdd34ccfc0152dbc25ffcbe8deb4f63a897ae7213bcc83f60f",
+          "why": "NYCD-158b schema_rev 25：PunchEndpoint 增加可选 local_addr（含 rules.toml 的 schema_rev_max 24→25，理由写在条目里）；dup 18313 headroom +469"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "46fbfa490cbf3c6b",
-          "value": 1250915,
-          "why": "NYCD-158b 存量去重：抽出 BindAndQueryPort/SendToRaw/ListenAndQueryPort 到 net_socket_ops.hpp，dup 18313 headroom +451"
+          "digest": "4d1a3dc9ebf6dd63",
+          "value": 1252139,
+          "why": "NYCD-158b schema_rev 25：PunchEndpoint 增加可选 local_addr（含 rules.toml 的 schema_rev_max 24→25，理由写在条目里）；dup 18313 headroom +469"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",
@@ -384,9 +384,9 @@
           "why": "初始化：把现行 rules.toml 与 dup_baseline.json 原样锁成基线（本批新增第 10 道门禁，之前全仓没有守卫）"
         },
         "contract.schema_rev_max": {
-          "digest": "c2356069e9d1e79c",
-          "value": 24,
-          "why": "platform_max_loc / platform_loc_max 15000 -> 15100（Captain 2026-12-05 裁决：平台层上限是为了逼逻辑下沉，不是逼纯 OS 调用越界）。NYCD-154 新增 win_media 音频采集（纯 Win32/COM：WASAPI IAudioClient 与 MF IMFTransform），可移植逻辑已搬回 native/common（PCM 环形缓冲、AAC 攒帧、ASC 解析、设备表与停流判据 session/stream_backend.hpp），剩余 80 行出平台层会造成二次归属错误；实测 native/win_media = 15080 <= 15100，这是硬上限，再涨必须继续搬或删。同时把 metrics 的平台 LOC 口径与 boundary 对齐（同为 [boundary].source_suffixes 的文件集合；改前同一份预算在两处差 395 行 = CMakeLists.txt 391 + common_sources_excluded.txt 4）。dup 基线随本次 rebase 刷新：17927 / cap 18177 / headroom 250（NYCD-156 的 27 条 Android 用例与工具条代码进来后 total token 变了，与上一轮 17825 不可比；dup 的 ratio 阈值一个字符都没动）。"
+          "digest": "b7a56873cd771f2c",
+          "value": 25,
+          "why": "NYCD-158b schema_rev 25：PunchEndpoint 增加可选 local_addr（含 rules.toml 的 schema_rev_max 24→25，理由写在条目里）；dup 18313 headroom +469"
         },
         "dup.abs_cap_ratio": {
           "digest": "c03eeb9302509605",

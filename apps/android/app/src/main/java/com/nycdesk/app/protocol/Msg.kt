@@ -611,6 +611,8 @@ data class Candidate(
 data class PunchEndpoint(
     val observedAddr: String = "",
     val observedPort: Int = 0,
+    /** 本机地址（schema_rev 25）。空串 = 对端是 rev 24 或没上报 → 只用 observed。 */
+    val localAddr: String = "",
     val localPort: Int = 0,
     val supports: Boolean = false,
     val mapping: String = "Unknown",
@@ -619,6 +621,7 @@ data class PunchEndpoint(
     fun toJson(): Map<String, Any?> = mapOf(
         "observed_addr" to observedAddr,
         "observed_port" to observedPort,
+        "local_addr" to localAddr,
         "local_port" to localPort,
         "supports" to supports,
         "mapping" to mapping,
@@ -631,6 +634,7 @@ data class PunchEndpoint(
             return PunchEndpoint(
                 observedAddr = body.str("observed_addr") ?: "",
                 observedPort = (body.long("observed_port") ?: 0L).toInt(),
+                localAddr = body.str("local_addr") ?: "",
                 localPort = (body.long("local_port") ?: 0L).toInt(),
                 supports = when (val flag = body["supports"]) {
                     is Boolean -> flag
