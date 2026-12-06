@@ -8,9 +8,9 @@
           "why": "NYCD-158b SessionClient 接线（P2pChannel/PunchExchange/113-114 协议 + 面板行）：dup 18501 headroom +263"
         },
         "abs_headroom": {
-          "digest": "4be84111a613654b",
-          "value": 263,
-          "why": "NYCD-158b SessionClient 接线（P2pChannel/PunchExchange/113-114 协议 + 面板行）：dup 18501 headroom +263"
+          "digest": "caa1aedb2a6ce96b",
+          "value": 451,
+          "why": "NYCD-158b 存量去重：抽出 BindAndQueryPort/SendToRaw/ListenAndQueryPort 到 net_socket_ops.hpp，dup 18313 headroom +451"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "b7ca172e79925803",
-          "value": 18501,
-          "why": "NYCD-158b UdpStream：可靠流 11 条判据（含零载荷不占序号/乱序/SACK/RTO 退避），dup 18501 headroom +186"
+          "digest": "8058d4b45aba27e0",
+          "value": 18313,
+          "why": "NYCD-158b 存量去重：抽出 BindAndQueryPort/SendToRaw/ListenAndQueryPort 到 net_socket_ops.hpp，dup 18313 headroom +451"
         },
         "files": {
-          "digest": "6cb6d4b2fa122bf8",
-          "value": 846,
-          "why": "NYCD-158b SessionClient 接线（P2pChannel/PunchExchange/113-114 协议 + 面板行）：dup 18501 headroom +263"
+          "digest": "19e68d9fe08f7c4a",
+          "value": 847,
+          "why": "NYCD-158b 存量去重：抽出 BindAndQueryPort/SendToRaw/ListenAndQueryPort 到 net_socket_ops.hpp，dup 18313 headroom +451"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "f994e7af24b31b97",
-          "value": "7997468e46eac65b4c96beedfa54a898fa808adb36d6975c6b88020e7645b5f2",
-          "why": "NYCD-158b SessionClient 接线（P2pChannel/PunchExchange/113-114 协议 + 面板行）：dup 18501 headroom +263"
+          "digest": "bb3b7dff7123bc9f",
+          "value": "2a664b805fa28322ecdb67b6eb002ad111c5e43bcae76bca76fe0b27bc74ed31",
+          "why": "NYCD-158b 存量去重：抽出 BindAndQueryPort/SendToRaw/ListenAndQueryPort 到 net_socket_ops.hpp，dup 18313 headroom +451"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "87dce0f5cfdd0539",
-          "value": 1250900,
-          "why": "NYCD-158b SessionClient 接线（P2pChannel/PunchExchange/113-114 协议 + 面板行）：dup 18501 headroom +263"
+          "digest": "46fbfa490cbf3c6b",
+          "value": 1250915,
+          "why": "NYCD-158b 存量去重：抽出 BindAndQueryPort/SendToRaw/ListenAndQueryPort 到 net_socket_ops.hpp，dup 18313 headroom +451"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

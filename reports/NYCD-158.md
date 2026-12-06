@@ -543,3 +543,49 @@ P2P TLS · pin 已校验 100.27.204.28:8443 · path=udp_punched rtt=37ms srflx=5
 `struct.PunchEndpoint` 只有 `local_port`、**没有本机地址**，而 native 的 `PunchPeer.local` 是完整
 `UdpAddress`。所以"两台机器在同一个 NAT 后面，只有本机那条路能通"这一支目前在 Android 上无法使用
 （我把 `peerLocal` 置空，只用 observed）。补 host 需要动 schema（`local_addr`），属扩协议，报 Captain。
+
+## 22. 存量去重：`socket_win` × `socket_linux`（Captain 授权）
+
+原始三块：**98 / 84 / 84** token（`socket_linux.cpp:224 × socket_win.cpp:203`、`:87 × :75`、`:122 × :106`）。
+
+**做法**：把"两端逐行相同、只差句柄/长度类型"的那几步抽进新头
+`native/common/include/nycdesk/transport/net_socket_ops.hpp`：
+
+| 抽出来的 | 收进来的判据 | 两边怎么用 |
+| --- | --- | --- |
+| `BindAndQueryPort<Handle, Length>` | bind → getsockname → ntohs，逐行相同 | `BindAndQueryPort<SOCKET, int>` / `<int, socklen_t>` |
+| `SendToRaw<Handle, Length>` | sendto，唯一差异是 flags（POSIX 要 `MSG_NOSIGNAL`） | 同上，flags 作参数 |
+| `ListenAndQueryPort<Handle, Length, CloseFn>` | bind → listen → getsockname → 交出句柄（**共同尾巴**） | 各自做完自己的选项那一步再进来 |
+
+**没抽的两步，理由不是我懒，是 `net_platform.hpp` 头注释里已经写过的判断**：
+
+> 表里**没有**的两步是平台语义确实相反的：监听端口（POSIX 的 SO_REUSEADDR 只解决
+> TIME_WAIT 重绑，Windows 必须用 SO_EXCLUSIVEADDRUSE 否则端口可被抢绑）与带超时建连
+> （Linux 常驻非阻塞，Windows 建连成功后回到阻塞模式 + select）。把这两步硬合成一个
+> 算法需要一个「建连后是否回阻塞」这类平台开关 —— 那是伪抽象的开始。
+
+我照这条判断只合并了**尾巴**（顺序与语义都不变），把"怎么建 socket、建连后回不回阻塞"
+留在各自平台文件里。剩下那一块 84 token 就是 `ConnectTcp` 的差异段，**故意留着**。
+要强行合并，我需要一个 `restore_blocking` 之类的开关，那正是上面这段注释否掉的东西 ——
+Captain 若仍要求，我照做，但会在代码里留一句"这是被否过的伪抽象，理由见 §22"。
+
+**数字**：
+
+```
+之前 dup 18399 / cap 18764 / headroom +263（SessionClient 接线之后）
+现在 dup 18313 / cap 18764 / headroom +451（input_digest=2a664b805fa2）
+```
+
+**验证**（这次三端都真的编了）：
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| Windows | `tools/build/build_win_media.sh`（`/W4 /WX`） | 零告警，30/30 目标 |
+| Windows 测试 | `ctest --test-dir D:/CapyData/build/nycd158b -E local_input` | **31/31** |
+| **Linux** | WSL Ubuntu-22.04：`g++ -std=c++17 -fsyntax-only -Wall -Wextra -Wpedantic -Werror linux_media/socket_linux.cpp` | `LINUX_OK`（**首次做到真 Linux 编译**；只到语法/类型层，未链接未运行） |
+| MinGW | `ctest --test-dir ../build/ci/common-mingw-debug -E local_input` | **83/83** |
+| 门禁 | `runall.py` | **10/10** |
+
+Linux 这一列以前是"未验证"：这台机器只有 MinGW/MSVC。本机有 WSL Ubuntu-22.04 + g++ 11.4，
+所以这轮把 `socket_linux.cpp` 真的编了一遍（`-Werror` 下干净）。**它不等于"Linux 端到端跑过"**：
+没链接、没跑 linux_media 的测试 —— 那需要 X11/OpenSSL 依赖与整套 run-ci，仍属 DEFERRED。
