@@ -117,6 +117,17 @@ BUILD SUCCESSFUL（android_server 109/0/0）
 - 分支：`feat/NYCD-162-remote-upgrade`
 - head sha：见提交（`git -C <worktree> log -1`；worktree 在 `C:\Users\DHL\.capy\work\nycd162\repo`）
 
+## 合并注意（2026-12-07 收尾时 main 已前进 8 个提交）
+
+本分支基于 `f0ca1369`；收尾时 `main` 已到 `4de34c77`（NYCD-160 等 8 个提交）。
+与本批改动**重叠的文件只有三个生成物**：`reports/stage-b-metrics.md`、
+`tools/ci/dup_baseline.json`、`tools/ci/rules.lock.json` —— 源码零冲突。
+
+合并后**不要**直接取任何一侧的 dup 基线：在合并后的树上跑
+`python tools/ci/dupcheck.py --update-baseline` →
+`python tools/ci/rules_guard.py --update-lock --why "…"` → `python tools/ci/runall.py`，
+以新树的实测值为准（本报告的 18943/19476/533 只对应本分支的树）。
+
 ## Needs
 
 按任务书边界，以下留到第二批，**需要 Captain 确认后再动**：
