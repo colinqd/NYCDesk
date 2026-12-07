@@ -635,20 +635,23 @@ sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --dry-run \
 
 ## 产物（绝对路径，本机）
 
+> 重建说明：第一次出包时 `VERSION` 的改动**还没提交**，包内 `commit=` 是 `735abcb7`（旧 head）。
+> 为了满足"包内 `commit=<新 head>`"，提交后又用同一份源码重建了一次，下面**全部是新值**，旧值作废。
+
 `C:/Users/DHL/.capy/work/nycd162-0.4.1/upgrade/`
 
 | 文件 | sha256 | 用途 |
 |---|---|---|
-| `manifest.unsigned.json` | `31f5670e4677347d1859e5827408216ab11cec77696866967a7d132d5398a7ab` | **Captain 用发布私钥签名**的输入 |
-| `nycdesk-server-0.4.1-linux-amd64.tar.gz` | `47cfb1494316dde59aecce362a1282637281a0761a00f418bc56e58e8f4d2f9c` | amd64 产物（6 514 073 字节） |
-| `nycdesk-server-0.4.1-linux-arm64.tar.gz` | `a53dde5610a25496fbdf0c4e9893cbf71b39ca69f2fe0303de8d5d7fef048667` | arm64 产物（5 867 641 字节） |
-| `manifest.json` | `58a23856eedfb17c291cfbc9121fba2cb278268d8198dc647e64fd6c9d5fd83c` | ⚠️ **用本线程临时测试密钥签的，只用于验证通路，绝不能发布** |
-| `upgrade-pub.pem` | `a406793cb392fe13417b1adf35079377a6cad55afffa4038d762f5e014c56fbe` | 上面那把临时密钥的公钥（同一条说明） |
+| `manifest.unsigned.json` | `5cf0e4a57db9c193b0c08d70358453885a49228c846d6a58c5ba405af03f2048` | **Captain 用发布私钥签名**的输入 |
+| `nycdesk-server-0.4.1-linux-amd64.tar.gz` | `4390e9503b8b28f4460c198961c5676594c5662871feba0f5616cdf37712c1ae` | amd64 产物（6 513 992 字节） |
+| `nycdesk-server-0.4.1-linux-arm64.tar.gz` | `ae357d878adc4da7ce4ba22eb148228257a798ac0ac962e1c3de035712872222` | arm64 产物（5 867 631 字节） |
+| `manifest.json` | `6b3465bd5bd098af9c87220598a2ed96589b00f4b9ecc1d6226684844de3efbb` | ⚠️ **用本线程临时测试密钥签的，只用于验证通路，绝不能发布** |
+| `upgrade-pub.pem` | `652760c0da553326e39c6e51596acddb7c77366a01c65a1ef5a2a149719882d1` | 上面那把临时密钥的公钥（同一条说明） |
 
 部署包（`dist/signaling-deploy/`，`.gitignore` 覆盖）关键行：
 
 ```
-commit=735abcb7
+commit=10365817
 app_version=0.4.1
 arch=amd64 arm64
 ```
@@ -656,7 +659,7 @@ arch=amd64 arm64
 **未签名清单内容**（逐字）：
 
 ```json
-{"schema":1,"channel":"prod","version":"0.4.1","released_at":"2026-12-07T03:51:50Z","min_from_version":"0.4.0","signing_key_id":"nycd-upgrade-thread-test","artifacts":[{"platform":"linux-amd64","url":"https://100.27.204.28:8443/upgrade/nycdesk-server-0.4.1-linux-amd64.tar.gz","sha256":"47cfb149…","size":6514073},{"platform":"linux-arm64","url":"https://100.27.204.28:8443/upgrade/nycdesk-server-0.4.1-linux-arm64.tar.gz","sha256":"a53dde56…","size":5867641}]}
+{"schema":1,"channel":"prod","version":"0.4.1","released_at":"2026-12-07T03:55:31Z","min_from_version":"0.4.0","signing_key_id":"nycd-upgrade-thread-test","artifacts":[{"platform":"linux-amd64","url":"https://100.27.204.28:8443/upgrade/nycdesk-server-0.4.1-linux-amd64.tar.gz","sha256":"4390e950…","size":6513992},{"platform":"linux-arm64","url":"https://100.27.204.28:8443/upgrade/nycdesk-server-0.4.1-linux-arm64.tar.gz","sha256":"ae357d87…","size":5867631}]}
 ```
 
 注意 `signing_key_id` 是临时值 `nycd-upgrade-thread-test`：**Captain 重签时必须换成发布 key_id**
@@ -682,8 +685,8 @@ arm64 的四个二进制在 amd64 主机上**跑不了**（`Exec format error`�
 3. **`--min-from 0.4.0` 的判定**（`manifesttool upgrade-verify`，每个平台各一次；临时密钥）：
 
 ```
-installed=0.4.0 -> OK version=0.4.1 platform=linux-amd64 upgrade=true  sha256=47cfb149… size=6514073
-installed=0.4.1 -> OK version=0.4.1 platform=linux-amd64 upgrade=false sha256=47cfb149… size=6514073
+installed=0.4.0 -> OK version=0.4.1 platform=linux-amd64 upgrade=true  sha256=4390e950… size=6513992
+installed=0.4.1 -> OK version=0.4.1 platform=linux-amd64 upgrade=false sha256=4390e950… size=6513992
 （打包脚本对 linux-arm64 同样打印 `upgrade=true`，见上一节的原始输出）
 ```
 
