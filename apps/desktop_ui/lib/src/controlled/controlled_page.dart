@@ -17,6 +17,7 @@ import '../settings/log_buffer.dart';
 import 'controlled_host.dart';
 import 'controlled_session_controller.dart';
 import 'lan_addresses.dart';
+import 'listen_port.dart';
 import 'duplicate_host_probe.dart';
 
 class ControlledPage extends StatefulWidget {
@@ -25,6 +26,7 @@ class ControlledPage extends StatefulWidget {
     required this.controller,
     this.embedded = false,
     this.identityProbe,
+    this.lanAddressProbe,
   });
 
   final ControlledSessionController controller;
@@ -35,6 +37,12 @@ class ControlledPage extends StatefulWidget {
   /// 设备身份探针：被控端要把"对方凭什么相信这台机器"摆出来（指纹），
   /// null = 不显示这一格（widget 测试）。
   final IdentityProbe? identityProbe;
+
+  /// 本机地址探测的替身：null = 读真实网卡。
+  ///
+  /// widget 测试必须可控：这台开发机上有几块网卡决定了页面长什么样，而"多网卡各列一行"
+  /// 与"只有回环就明说"是两条必须各自钉住的分支。
+  final Future<List<String>> Function()? lanAddressProbe;
 
   @override
   State<ControlledPage> createState() => _ControlledPageState();
@@ -93,6 +101,15 @@ class _ControlledPageState extends State<ControlledPage> {
   Future<void> _loadLanAddresses() async {
     List<String> found;
     try {
+      final Future<List<String>> Function()? probe = widget.lanAddressProbe;
+      if (probe != null) {
+        found = await probe();
+        if (!mounted) {
+          return;
+        }
+        setState(() => _lanAddresses = found);
+        return;
+      }
       final List<NetworkInterface> interfaces = await NetworkInterface.list(
         type: InternetAddressType.IPv4,
         includeLoopback: false,
@@ -190,7 +207,7 @@ class _ControlledPageState extends State<ControlledPage> {
     final String? signaling = controller.signalingAddress;
     final String direct = port == null
         ? '尚未监听：点下面的按钮开始，端口出来后主控端才能连'
-        : '本机端口 $port（主控端填「被控端地址 + 端口 + 配对码」直接连）';
+        : '正在监听本机端口 $port（对方怎么连见下方「把这个告诉控制端」）';
     final String signalingText = signaling == null
         ? '未启用（本次启动没挂信令，主控端只能直连）'
         : '$signaling（${_controlledSignalingWord()}）';
@@ -439,17 +456,12 @@ class _ControlledPageState extends State<ControlledPage> {
             Text('把这个告诉控制端', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 4),
             Text(
-              '对方用「连接与配对」连进来：地址、端口、配对码、会话 pin 缺一不可。'
-              '地址就是下面这一行的本机 IP（局域网内可达）。',
+              '主控端在「连接与配对」里粘一行就能连：配对码@地址:端口（下面的复制按钮已经是整行）。'
+              '分项填也可以。',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
-            _valueRow(
-              context,
-              '本机地址',
-              _lanAddresses.isEmpty ? '（未探测到，可运行 ipconfig 查看）' : _lanAddresses.join(' / '),
-              const Key('controlledLanAddr'),
-            ),
+            _buildAddressBlock(context),
             const SizedBox(height: 8),
             _valueRow(
               context,
@@ -473,6 +485,7 @@ class _ControlledPageState extends State<ControlledPage> {
               controller.sessionPin ?? '（等待证书就绪）',
               const Key('controlledPin'),
             ),
+            ..._buildRouteExtras(context),
             const SizedBox(height: 16),
             Text('连接详情', style: Theme.of(context).textTheme.titleSmall),
             const SizedBox(height: 4),
@@ -523,6 +536,157 @@ class _ControlledPageState extends State<ControlledPage> {
         ),
       ),
     );
+  }
+
+  /// 地址区：每块能到的网卡一行，外加「复制全部」。
+  ///
+  /// 为什么不是只给一个地址：多网卡（有线 + Wi-Fi、Hyper-V/VMware 虚拟网卡）时排第一的
+  /// 不一定是对方能到的那条。列出候选，并让每行的复制按钮直接产出主控端能粘的整行
+  /// 「配对码@地址:端口」——用户抱怨的就是"端口要手抄"。
+  Widget _buildAddressBlock(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final int port = controller.port ?? 0;
+    final String? code = controller.pairCode;
+    final List<String> hosts = _lanAddresses;
+    final String? all = connectStrings(pairCode: code, hosts: hosts, port: port);
+    final int lineCount = all?.split('\n').length ?? 0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            SizedBox(
+              width: 88,
+              child: Text('对方要连的地址', style: theme.textTheme.bodyMedium),
+            ),
+            if (hosts.isNotEmpty)
+              Expanded(
+                child: Text(
+                  hosts.length == 1 ? '本机在局域网里的地址' : '${hosts.length} 个候选，每行都能整条复制',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
+            IconButton(
+              key: const Key('controlledAddressRefresh'),
+              tooltip: '重新探测本机地址',
+              onPressed: () => unawaited(_loadLanAddresses()),
+              icon: const Icon(Icons.refresh, size: 18),
+            ),
+            if (lineCount > 1)
+              TextButton.icon(
+                key: const Key('controlledCopyAll'),
+                onPressed: () => _copyText(all!, '$lineCount 行连接串'),
+                icon: const Icon(Icons.copy_all, size: 16),
+                label: const Text('复制全部'),
+              ),
+          ],
+        ),
+        if (hosts.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 88, bottom: 4),
+            // 不拿 127.0.0.1 顶上：那是一个对方永远拨不通的地址，看起来像"能连"。
+            child: Text(
+              kNoLanAddressNotice,
+              key: const Key('controlledNoLanAddress'),
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+            ),
+          )
+        else
+          ...<Widget>[for (final String host in hosts) _addressRow(context, host, port, code)],
+      ],
+    );
+  }
+
+  Widget _addressRow(BuildContext context, String host, int port, String? code) {
+    final ThemeData theme = Theme.of(context);
+    final bool pasteable = controllerAcceptsHost(host);
+    final String? line =
+        pasteable ? connectString(pairCode: code, host: host, port: port) : null;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          const SizedBox(width: 88),
+          Expanded(
+            child: Row(
+              children: <Widget>[
+                SelectableText(
+                  formatHostPort(host, port),
+                  key: Key('controlledAddress-$host'),
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 15),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  pasteable ? '局域网' : 'IPv6 字面量：主控端暂不支持',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: Key('controlledCopyAddress-$host'),
+            tooltip: line == null ? '这个地址主控端填不进去' : '复制「$line」',
+            onPressed: line == null ? null : () => _copyText(line, '连接串'),
+            icon: const Icon(Icons.copy, size: 18),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _copyText(String text, String what) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已复制$what：$text')));
+  }
+
+  /// 端口/路由这两条补充事实。
+  ///
+  /// 「改端口要重启宿主」必须写在端口旁边：设置页改完，正在跑的宿主仍旧听老端口，
+  /// 用户以为已经换了，下一步就是"对方怎么连都连不上"。
+  List<Widget> _buildRouteExtras(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final List<Widget> out = <Widget>[];
+    final int? configured = controller.configuredListenPort;
+    final int? actual = controller.port;
+    if (configured != null && actual != null) {
+      final String? restart = listenPortRestartNotice(configured: configured, actual: actual);
+      if (restart != null) {
+        out.add(Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            restart,
+            key: const Key('controlledPortRestartNotice'),
+            style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+          ),
+        ));
+      }
+    }
+    final String? address = controller.signalingAddress;
+    if (address != null) {
+      final bool online = controller.signalingLinkState == ControlledSignalingLinkState.online;
+      out.add(const SizedBox(height: 8));
+      out.add(_valueRow(
+        context,
+        '经服务器',
+        online
+            ? '$address（已注册：主控端连这台服务器，凭配对码找到本机，不需要本机地址）'
+            : '$address（${_controlledSignalingWord()}：暂时不可用，主控端此时只能走直连）',
+        const Key('controlledServerRoute'),
+        copyable: false,
+      ));
+    }
+    out.add(const SizedBox(height: 6));
+    // 不承诺做不到的事：本机没有"公网地址探测"，公网直连靠用户自己的端口映射。
+    out.add(Text(
+      '公网直连需要你在路由器上做端口映射，本页不探测公网地址；跨网络请让主控端走信令。',
+      key: const Key('controlledPublicNote'),
+      style: theme.textTheme.bodySmall,
+    ));
+    return out;
   }
 
   /// 身份卡片：对方凭什么相信"这台机器就是上次那台"。

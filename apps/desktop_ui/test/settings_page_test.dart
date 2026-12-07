@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/controlled/listen_port.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/settings/desktop_settings.dart';
 import 'package:nycdesk_desktop_ui/src/settings/manifest_import.dart';
@@ -264,6 +265,25 @@ void main() {
       tester.widget<Text>(find.byKey(const Key('settingsControlledMessage'))).data,
       contains('下次点「允许被控」时生效'),
     );
+  });
+
+  testWidgets('监听端口：说明写的是真实语义（0 = 默认 7812），越界不让保存', (WidgetTester tester) async {
+    await pumpPage(tester);
+    // 旧文案「0 = 由系统分配」与实际行为相反（宿主拒绝端口 0、落到 7812），这里钉住新文案。
+    expect(find.text(kListenPortHelperText), findsOneWidget);
+    expect(find.textContaining('由系统分配'), findsNothing);
+    expect(find.textContaining('自动分配'), findsNothing);
+
+    await tester.enterText(find.byKey(const Key('settingsListenPortField')), '70000');
+    await tester.enterText(find.byKey(const Key('settingsPairCodeField')), '123456');
+    await tapKey(tester, 'settingsSaveControlledButton');
+    expect(
+      tester.widget<Text>(find.byKey(const Key('settingsControlledError'))).data,
+      kListenPortErrorText,
+    );
+    // 配对码是"填满即写盘"的独立入口；这里要断言的是**端口没被写进去**。
+    expect(settingsStore.savedSettings?.controlled.listenPort, isNot(70000),
+        reason: '判不过就不写盘，端口保持原值');
   });
 
   testWidgets('诊断开关立即保存（本端界面开关，不经过宿主进程）', (WidgetTester tester) async {

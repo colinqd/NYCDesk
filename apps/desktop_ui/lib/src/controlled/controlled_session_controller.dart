@@ -125,6 +125,7 @@ class ControlledSessionController extends ChangeNotifier {
     Duration? adoptedProbeInterval = const Duration(seconds: 3),
     Duration? signalingTickerInterval = const Duration(seconds: 1),
     String Function()? qualitySummary,
+    int Function()? configuredListenPort,
   })  : _launcher = launcher ?? ProcessControlledHostLauncher(),
         _signalingTickerInterval = signalingTickerInterval,
         _fixedPairCode = fixedPairCode,
@@ -133,6 +134,7 @@ class ControlledSessionController extends ChangeNotifier {
         _hostInstances = hostInstances ?? SystemHostInstanceService(),
         _adoptedProbeInterval = adoptedProbeInterval,
         _qualitySummary = qualitySummary,
+        _configuredListenPort = configuredListenPort,
         _now = now ?? DateTime.now,
         _restart = restart;
 
@@ -152,6 +154,10 @@ class ControlledSessionController extends ChangeNotifier {
   /// 被控页那行「画质：≤640 宽 · ≤300 kbps · 15 fps」的数据源（读当前设置）。
   final String Function()? _qualitySummary;
 
+  /// 设置里当前的监听端口（读当前设置）。用来对比"设置里写的"与"宿主实际在听的"：
+  /// 端口只在下一次授权时绑定，两者不一致就是用户改了设置却以为已经生效。
+  final int Function()? _configuredListenPort;
+
   /// 设置里有没有一个合法的 6 位配对码。没有就**不让点**「允许被控」：
   /// 码是唯一凭证，点下去只会得到一个服务端错误。null = 没有设置源（测试里恒真）。
   bool get hasPairCode {
@@ -164,6 +170,9 @@ class ControlledSessionController extends ChangeNotifier {
 
   /// 当前画质档位的一句话；null = 没有设置源（widget 测试）。
   String? get qualitySummary => _qualitySummary?.call();
+
+  /// 设置里当前的监听端口；null = 没有设置源（widget 测试）。
+  int? get configuredListenPort => _configuredListenPort?.call();
 
   /// 本机实例盘点（锁记录 + 进程）。默认实现要 shell 出去查一次进程，
   /// widget 测试一律注入替身：点一次「允许被控」不该等一个 PowerShell。

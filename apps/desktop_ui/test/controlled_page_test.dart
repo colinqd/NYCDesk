@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_host.dart';
 import 'package:nycdesk_desktop_ui/src/controlled/controlled_page.dart';
@@ -8,11 +9,32 @@ import 'package:nycdesk_desktop_ui/src/controlled/duplicate_host_probe.dart';
 import 'support/controlled_fakes.dart';
 import 'support/expect_keys.dart';
 
-Future<void> _pumpPage(WidgetTester tester, ControlledSessionController controller) async {
+Future<void> _pumpPage(
+  WidgetTester tester,
+  ControlledSessionController controller, {
+  Future<List<String>> Function()? lanAddressProbe,
+}) async {
   await tester.pumpWidget(MaterialApp(
     theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2F81F7))),
-    home: ControlledPage(controller: controller),
+    home: ControlledPage(controller: controller, lanAddressProbe: lanAddressProbe),
   ));
+}
+
+/// 记下剪贴板写入的内容：复制按钮的价值全在"写进去的到底是什么串"，
+/// 断言按钮存在而不看内容，等于没测。
+Future<void> _captureClipboard(WidgetTester tester, void Function(String) onWrite) async {
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    SystemChannels.platform,
+    (MethodCall call) async {
+      if (call.method == 'Clipboard.setData') {
+        final Map<Object?, Object?> args = call.arguments as Map<Object?, Object?>;
+        onWrite(args['text']! as String);
+      }
+      return null;
+    },
+  );
+  addTearDown(() => tester.binding.defaultBinaryMessenger
+      .setMockMethodCallHandler(SystemChannels.platform, null));
 }
 
 void main() {
@@ -349,5 +371,114 @@ void main() {
     expect(launcher.started, isEmpty);
     // 已经在用那个宿主了，卡片不该继续推销"接管"。
     expectNoKey('controlledRunningHostCard');
+  });
+
+  group('对方怎么连我', () {
+    /// 起一条授权并推到「在线等待」，同时固定本机地址探测结果。
+    Future<FakeHostProcess> listening(
+      WidgetTester tester, {
+      required List<String> lan,
+    }) async {
+      await _pumpPage(
+        tester,
+        controller,
+        lanAddressProbe: () async => lan,
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('controlledAllowButton')));
+      await tester.pump();
+      final FakeHostProcess process = launcher.started.single;
+      await process.emit('port=7812');
+      await tester.pump();
+      return process;
+    }
+
+    testWidgets('多网卡：每块一张完整「地址:端口」，复制出来是整条连接串', (WidgetTester tester) async {
+      String? copied;
+      await _captureClipboard(tester, (String text) => copied = text);
+      await listening(tester, lan: <String>['192.168.1.5', '10.0.0.7']);
+
+      // 主控端看到的必须是「地址:端口」，而不是只有端口。
+      expect(find.text('192.168.1.5:7812'), findsOneWidget);
+      expect(find.text('10.0.0.7:7812'), findsOneWidget);
+
+      final Finder firstCopy = find.byKey(const Key('controlledCopyAddress-192.168.1.5'));
+      await tester.ensureVisible(firstCopy);
+      await tester.pump();
+      await tester.tap(firstCopy);
+      await tester.pump();
+      expect(
+        copied,
+        '246810@192.168.1.5:7812',
+        reason: '粘到主控端「连接与配对」里必须能直接解析：配对码@主机:端口',
+      );
+
+      final Finder copyAll = find.byKey(const Key('controlledCopyAll'));
+      await tester.ensureVisible(copyAll);
+      await tester.pump();
+      await tester.tap(copyAll);
+      await tester.pump();
+      expect(copied, '246810@192.168.1.5:7812\n246810@10.0.0.7:7812');
+    });
+
+    testWidgets('只有回环：明说没有可被局域网访问的地址，不给拨不通的地址', (WidgetTester tester) async {
+      await listening(tester, lan: const <String>[]);
+
+      final String notice =
+          tester.widget<Text>(find.byKey(const Key('controlledNoLanAddress'))).data!;
+      expect(notice, contains('请检查网络'));
+      expect(find.textContaining('127.0.0.1'), findsNothing);
+      expect(find.text('192.168.1.5:7812'), findsNothing);
+      expectNoKey('controlledCopyAll');
+    });
+
+    testWidgets('IPv6 只展示、不给复制：主控端的解析器收不了这个字面量', (WidgetTester tester) async {
+      await listening(tester, lan: <String>['fe80::1']);
+
+      expect(find.text('[fe80::1]:7812'), findsOneWidget, reason: '字面量要加方括号');
+      final IconButton copy = tester.widget<IconButton>(
+        find.byKey(const Key('controlledCopyAddress-fe80::1')),
+      );
+      expect(copy.onPressed, isNull);
+    });
+
+    testWidgets('设置里改了端口而宿主还在听老端口：页面说清要重新允许', (WidgetTester tester) async {
+      controller.dispose();
+      controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+        configuredListenPort: () => 9000,
+      );
+      await listening(tester, lan: <String>['192.168.1.5']);
+
+      final String note =
+          tester.widget<Text>(find.byKey(const Key('controlledPortRestartNotice'))).data!;
+      expect(note, contains('9000'));
+      expect(note, contains('7812'));
+      expect(note, contains('允许被控'));
+    });
+
+    testWidgets('已注册信令：单列一条「经服务器」，主控端不需要本机地址', (WidgetTester tester) async {
+      controller.dispose();
+      controller = ControlledSessionController(
+        hostInstances: hostInstances,
+        launcher: launcher,
+        fixedPairCode: () => '246810',
+        adoptedProbeInterval: null,
+        signalingAddress: '100.27.204.28:8443',
+      );
+      final FakeHostProcess process = await listening(tester, lan: <String>['192.168.1.5']);
+      await process.emit('signaling_state state=online attempt=0');
+      await tester.pump();
+
+      expect(find.text('经服务器'), findsOneWidget);
+      final String route =
+          tester.widget<SelectableText>(find.byKey(const Key('controlledServerRoute'))).data!;
+      expect(route, contains('100.27.204.28:8443'));
+      expect(route, contains('已注册'));
+      expect(route, contains('不需要本机地址'));
+    });
   });
 }

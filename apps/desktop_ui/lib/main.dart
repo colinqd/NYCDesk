@@ -155,6 +155,9 @@ Future<void> main() async {
     // 被控页那行「画质：…」用当前设置拼，改完设置不必重启 App 才看到数字。
     qualitySummary: () =>
         describeControlledQuality(settingsStore.current?.controlled ?? const ControlledSettings()),
+    // 被控页拿它对比"设置里写的端口"与"宿主实际在听的端口"：两者不一致时明说改端口
+    // 只在下一次授权生效，而不是让用户以为设置已经改到了正在跑的宿主上。
+    configuredListenPort: () => settingsStore.current?.controlled.listenPort ?? 0,
     signalingAddress: controlledSettings.signalingEnabled
         ? '${controlledSettings.signalingHost}:${controlledSettings.signalingPort}'
         : null,

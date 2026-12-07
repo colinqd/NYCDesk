@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../controlled/autostart.dart';
+import '../controlled/listen_port.dart';
 import '../endpoint/endpoint_config.dart';
 import '../trust/desktop_trust.dart';
 import '../trust/manifest_trust.dart';
@@ -335,9 +336,9 @@ class _SettingsPageState extends State<SettingsPage> {
       });
       return;
     }
-    final int? port = int.tryParse(_listenPort.text.trim());
-    if (port == null || port < 0 || port > 65535) {
-      setState(() => _controlledError = '监听端口必须是 0–65535（0 = 自动分配）');
+    final int? port = parseListenPort(_listenPort.text);
+    if (port == null) {
+      setState(() => _controlledError = kListenPortErrorText);
       return;
     }
     final String pairCode = _pairCode.text.trim();
@@ -1128,7 +1129,8 @@ class _SettingsPageState extends State<SettingsPage> {
           inputFormatters: <TextInputFormatter>[FilteringTextInputFormatter.digitsOnly],
           decoration: const InputDecoration(
             labelText: '监听端口',
-            helperText: '0 = 由系统分配（推荐）；固定端口在端口被占用时会让被控启动失败',
+            helperText: kListenPortHelperText,
+            helperMaxLines: 3,
             border: OutlineInputBorder(),
           ),
         ),
@@ -1237,6 +1239,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   key: const Key('settingsControlledMessage'), style: theme.textTheme.bodySmall),
             if (_controlledError != null)
               Text(_controlledError!,
+                  key: const Key('settingsControlledError'),
                   style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error)),
           ],
         ),
