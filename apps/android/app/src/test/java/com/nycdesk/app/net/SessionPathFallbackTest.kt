@@ -119,6 +119,57 @@ class SessionPathFallbackTest {
             }
         }
     }
+    /**
+     * 中继候选链（2026-12-07 现场）：广告地址不通时必须换**本次会话已验证过**的信令入口。
+     *
+     * 现场那条是服务端把中继广告成自己的全局 IPv6、用户 5G 上没有路由；这里用"本机一个没开的
+     * 端口"复现同一种失败（ConnectException，秒失败），因为拿真 IPv6 写字面量会让用例依赖
+     * 跑测机器有没有 v6 默认路由 —— 那就不是确定性的判据了。分类与字面量本身由
+     * [RelayChainTest] 用注入的 opener 钉住。
+     *
+     * 怎么让它红过：把 [RelayTargets.chain] 的第二项删掉（只留广告地址）→ 这里拿到
+     * RelayException.Unavailable，用例红。
+     */
+    @Test
+    fun `中继广告地址不通 → 改用信令入口建立会话，并把尝试过的地址记下来`() {
+        TlsTestServer("selfsigned.pem", "selfsigned.key").use { host ->
+            FakeRelay(host.port).use { relay ->
+                val closedPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+                val grant = grant(closedPort)
+                val plan = SessionPath.Plan.RelayFirst(
+                    candidate(closedPort),
+                    grant,
+                    CandidateRouting.WAN_DIAL_TIMEOUT_MS,
+                    SessionPath.REASON_CANDIDATE_UNREACHABLE,
+                )
+                val targets = RelayTargets.chain(grant, "127.0.0.1", relay.port)
+                assertEquals("广告地址 + 信令入口", 2, targets.size)
+                val opened = SessionChannel.openPlanned(
+                    plan = plan,
+                    configuredPins = listOf(SELF_SIGNED_PIN),
+                    typedPin = "",
+                    fromLookup = SELF_SIGNED_PIN,
+                    pairingCode = null,
+                    allowPlaintext = false,
+                    relayTargets = targets,
+                )
+                try {
+                    assertEquals(SessionRouteKind.RELAY, opened.route)
+                    assertEquals("TLSv1.3", opened.client.negotiatedProtocol)
+                    val tried = opened.client.relayTriedLine
+                    assertNotNull("换过地址必须留痕（面板要显示）：$tried", tried)
+                    assertTrue(
+                        "要写清是哪个地址、怎么失败的：$tried",
+                        tried!!.contains("127.0.0.1:$closedPort(refused)"),
+                    )
+                    assertEquals("信令入口那条被拨了一次", 1, relay.accepted.get())
+                } finally {
+                    opened.client.close()
+                }
+            }
+        }
+    }
+
 }
 
 /**

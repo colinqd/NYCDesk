@@ -57,6 +57,28 @@ class ScriptedIo(private val clock: FakeClock) : UdpIo {
     }
 }
 
+/**
+ * 让假传输扮演 STUN 服务器：第一个目标（3478）带 OTHER-ADDRESS，第二个目标回同一个映射。
+ *
+ * [onOther] 接非 STUN 的包（打洞/流）：同一张 io 上既有 STUN 又有对端行为时用它，
+ * 免得每个用例都把这段 if/else 再抄一遍（dup 是比例制，抄的越多余量越少）。
+ */
+fun answerStun(io: ScriptedIo, mappedPort: Int = 62000, onOther: ((ScriptedIo.Sent) -> Unit)? = null) {
+    io.onSend = { sent ->
+        val bytes = sent.bytes
+        if (bytes.size == Stun.HEADER_BYTES && bytes[0] == 0x00.toByte() && bytes[1] == 0x01.toByte()) {
+            val txid = bytes.copyOfRange(8, 20)
+            if (sent.port == 3478) {
+                io.replyAfter(10, stunSuccess(txid, "198.51.100.5", mappedPort, other = "203.0.113.200:3479"))
+            } else {
+                io.replyAfter(10, stunSuccess(txid, "198.51.100.5", mappedPort))
+            }
+        } else {
+            onOther?.invoke(sent)
+        }
+    }
+}
+
 /** 用例里固定的事务 ID（01..0C）。 */
 fun txidBytes(): ByteArray = ByteArray(Stun.TXID_BYTES) { index -> (index + 1).toByte() }
 
