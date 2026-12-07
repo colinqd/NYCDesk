@@ -2,8 +2,8 @@
 
 ## Outcome
 
-**分支 `feat/NYCD-160-lan-direct`，代码 head `28a67eaed`，分支末端是本报告的提交**（基线 `main@2b970962`），未 push、未开 PR。
-代码两个提交：`9343fa26` 功能与文档、`28a67eae` 刷新 metrics / dup 基线并重签 lock（其后是报告提交）。
+**分支 `feat/NYCD-160-lan-direct`，起点 `main@2b970962`，代码 head `926f06ed`（已自行合入 `main@f0ca1369`）**，未 push、未开 PR。
+提交：`9343fa26` 功能与文档 → `28a67eae` 刷新 metrics/dup 基线并重签 lock → `926f06ed` merge main（冲突只有生成物）→ 报告提交。
 
 **结论**：局域网直连的**主链路是完备的**——输入解析、同网段判定、2 秒拨号预算、直连优先/中继兜底、
 首帧兜底、主动断开与重连，都有实现和断言（NYCD-144/157/158 打下的底子）。本次审计出的缺口集中在
@@ -116,14 +116,15 @@ lan_ipv4 in prior header: 0
 | 项 | 命令 | 结果 |
 |---|---|---|
 | Android 基线（改前） | `:app:testDebugUnitTest --rerun-tasks` | **962 / 0 / 3** |
-| Android 本分支 | 同上 | **971 / 0 / 3**（+9，只增不减） |
+| Android 本分支（合并 main 前） | 同上 | **971 / 0 / 3**（基线 962，+9） |
+| Android 合并 main 后 | 同上 | **982 / 0 / 3**（main 新增 11 条，全绿） |
 | MinGW ctest | `ctest --test-dir build/ci/common-mingw-debug -E local_input` | **83/83 passed**，95.60 s |
 | MSVC 构建 | `CMAKE_BUILD_PARALLEL_LEVEL=1 NYCDESK_WIN_MEDIA_BUILD_DIR=D:/CapyData/build/nycd160 bash tools/build/build_win_media.sh` | **零告警**（`/W4 /WX`），产出 host/client/ffi |
 | MSVC ctest | `ctest --test-dir D:/CapyData/build/nycd160 -E local_input` | **31/31 passed**，101.73 s |
 | Flutter analyze | `flutter analyze` | **No issues found!** |
 | Flutter test | `flutter test -j 1` | **634 通过 / 2 跳过**（-j 1） |
 | 门禁 | `python tools/ci/runall.py` | **10/10 PASS** |
-| dup | 同上 | ratio **0.014659**、cap **19185**、**headroom 437**、`input_digest=08bfe1e306c9`、ratchet ok（已 `--update-baseline`） |
+| dup | 同上 | ratio **0.014587**、cap **19290**、**headroom 532**、`input_digest=1a69fe0162e6`、ratchet ok（合并 main 后已 `--update-baseline`） |
 | 门禁自检 | `python tools/ci/runall.py --selftest` | **44/44 DETECTED** |
 | 协议生成物 | `python protocol/codegen/gen.py --check` | 12 文件一致（schema_rev=25，本轮未改 schema） |
 
