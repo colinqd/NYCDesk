@@ -161,7 +161,7 @@ install -m 0644 "$INGRESS_DIR/nycdesk-muxd.service" "$OUT_DIR/systemd/"
 install -m 0644 "$REPO/server/relay/nycdesk-relay.service" "$OUT_DIR/systemd/"
 # connect-qr.py 是装完打印二维码用的（纯标准库，不需要目标机装任何包）。
 # 漏装的表现是「装完只有地址没有码」——所以它在 predeploy 里是必检项。
-for f in install-signaling.sh healthcheck.sh predeploy-check.sh connect-qr.py; do
+for f in install-signaling.sh healthcheck.sh predeploy-check.sh unit-effective.sh connect-qr.py; do
   install -m 0755 "$HERE/$f" "$OUT_DIR/$f"
 done
 for f in smoke-client.ps1 README.md; do
