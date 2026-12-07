@@ -5,11 +5,21 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
 	"nycdesk/ingress/internal/muxdcmd"
 )
 
+// version 由构建脚本用 -X main.version 注入；"dev" 表示手工构建（升级工具会拒绝它）。
+var version = "dev"
+
 func main() {
+	// 版本必须在参数非法、配置缺失时也能回答：升级工具正是在服务可能已经装坏的
+	// 场景下来问它。所以这一种参数在交给 muxdcmd 之前先拦掉。
+	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		fmt.Printf("muxd %s\n", version)
+		return
+	}
 	os.Exit(muxdcmd.Main("muxd", os.Args[1:]))
 }

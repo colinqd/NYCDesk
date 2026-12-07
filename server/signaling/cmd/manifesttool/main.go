@@ -34,6 +34,7 @@ import (
 
 	"nycdesk/signaling/internal/endpointconfig"
 	"nycdesk/signaling/internal/pinmanifest"
+	"nycdesk/signaling/internal/upgrademanifest"
 )
 
 const (
@@ -59,6 +60,10 @@ func main() {
 		status = runVector(os.Args[2:])
 	case "load":
 		status = runLoad(os.Args[2:])
+	case "upgrade-sign":
+		status = runUpgradeSign(os.Args[2:])
+	case "upgrade-verify":
+		status = runUpgradeVerify(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		status = exitOK
@@ -77,6 +82,8 @@ func usage() {
   manifesttool verify  --manifest signed.json --key-id id --pub key.pem [--now RFC3339]
   manifesttool vector  --key key.pem --key-id id --out vector.json
   manifesttool load    --manifest candidate.json --key-id id --pub key.pem --store last-good.json [--bundled b.json] [--now RFC3339]
+  manifesttool upgrade-sign   --key key.pem --in upgrade.json [--out signed.json] [--key-id id]
+  manifesttool upgrade-verify --manifest upgrade.json --key-id id --pub key.pem --platform linux-amd64 [--version 0.4.0]
 `)
 }
 
@@ -399,13 +406,9 @@ func parseNow(text string) (time.Time, error) {
 }
 
 func loadPrivateKey(path string) (*ecdsa.PrivateKey, error) {
-	data, err := os.ReadFile(path)
+	block, err := pinmanifest.ReadPEMBlock(path)
 	if err != nil {
-		return nil, fmt.Errorf("读私钥 %s 失败：%w", path, err)
-	}
-	block, _ := pem.Decode(data)
-	if block == nil {
-		return nil, fmt.Errorf("%s 不是 PEM", path)
+		return nil, err
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
@@ -419,23 +422,7 @@ func loadPrivateKey(path string) (*ecdsa.PrivateKey, error) {
 }
 
 func loadPublicKey(path string) (*ecdsa.PublicKey, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("读公钥 %s 失败：%w", path, err)
-	}
-	block, _ := pem.Decode(data)
-	if block == nil {
-		return nil, fmt.Errorf("%s 不是 PEM", path)
-	}
-	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("%s 不是 PKIX 公钥：%w", path, err)
-	}
-	key, ok := parsed.(*ecdsa.PublicKey)
-	if !ok || key.Curve != elliptic.P256() {
-		return nil, fmt.Errorf("%s 不是 P-256 公钥", path)
-	}
-	return key, nil
+	return pinmanifest.LoadPublicKeyPEM(path)
 }
 
 func spkiHex(public *ecdsa.PublicKey) string {
@@ -508,4 +495,140 @@ func orKeyID(keyID string) string {
 		return "test-manifest-key"
 	}
 	return keyID
+}
+
+// runUpgradeSign 给升级清单签名（契约见 docs/signaling-upgrade.md）。与 pin manifest
+// 共用密钥格式与 P-256 约束，但用**另一个域分隔前缀**：同一把密钥为两类文档签的字不能互相顶用。
+func runUpgradeSign(args []string) int {
+	flags := flag.NewFlagSet("upgrade-sign", flag.ContinueOnError)
+	keyPath := flags.String("key", "", "P-256 私钥（PEM PKCS#8）")
+	inPath := flags.String("in", "", "未签名的升级清单")
+	outPath := flags.String("out", "", "输出路径（缺省写到 stdout）")
+	keyID := flags.String("key-id", "", "可选：要求清单里的 signing_key_id 与这把钥匙一致")
+	if err := flags.Parse(args); err != nil {
+		return exitUsage
+	}
+	if *keyPath == "" || *inPath == "" {
+		fmt.Fprintln(os.Stderr, "manifesttool: 必须给 --key、--in")
+		return exitUsage
+	}
+	key, err := loadPrivateKey(*keyPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: %v\n", err)
+		return exitUsage
+	}
+	document, err := os.ReadFile(*inPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: 读 %s 失败：%v\n", *inPath, err)
+		return exitUsage
+	}
+	manifest, err := upgrademanifest.Parse(document)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "REJECT %v\n", err)
+		return exitReject
+	}
+	// 签出"标签写着 A、实际由 B 签"的文档，出事时无法追溯（与 pin manifest 同一条纪律）。
+	if *keyID != "" && manifest.SigningKeyID != *keyID {
+		fmt.Fprintf(os.Stderr, "REJECT: 清单 signing_key_id=%q 与 --key-id=%q 不一致\n",
+			manifest.SigningKeyID, *keyID)
+		return exitReject
+	}
+	signature, err := upgrademanifest.Sign(key, document)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: 签名失败：%v\n", err)
+		return exitReject
+	}
+	signed := appendSignature(document, signature)
+	public, err := pinmanifest.NewKey(manifest.SigningKeyID, &key.PublicKey)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: %v\n", err)
+		return exitReject
+	}
+	keys, err := pinmanifest.NewKeySet([]pinmanifest.Key{public}, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: 自验密钥表构造失败：%v\n", err)
+		return exitReject
+	}
+	// 签完立刻自验：签发端不验，等于把"规范化不一致"留到服务器上才暴露。
+	if _, err := upgrademanifest.Verify(signed, keys); err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: 自验失败：%v\n", err)
+		return exitReject
+	}
+	fmt.Fprintf(os.Stderr, "signed key_id=%s fingerprint=%s version=%s\n",
+		manifest.SigningKeyID, public.LogFingerprint(), manifest.Version)
+	if *outPath == "" {
+		os.Stdout.Write(signed)
+		os.Stdout.Write([]byte("\n"))
+		return exitOK
+	}
+	if err := os.WriteFile(*outPath, signed, 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: 写 %s 失败：%v\n", *outPath, err)
+		return exitUsage
+	}
+	return exitOK
+}
+
+// runUpgradeVerify 在一台有 Go 的机器上复核一份升级清单：这把钥匙签的、这个平台的、
+// 相对某个已安装版本会得出什么结论。运维手里没有服务器时最需要的正是这条命令。
+func runUpgradeVerify(args []string) int {
+	flags := flag.NewFlagSet("upgrade-verify", flag.ContinueOnError)
+	manifestPath := flags.String("manifest", "", "已签名的升级清单")
+	keyID := flags.String("key-id", "", "清单签名密钥的 key_id")
+	pubPath := flags.String("pub", "", "验签公钥（PEM PKIX）")
+	platform := flags.String("platform", "linux-amd64", "要检查的平台")
+	version := flags.String("version", "", "可选：按这个已安装版本判断会得出什么结论")
+	channel := flags.String("channel", "prod", "发布渠道")
+	if err := flags.Parse(args); err != nil {
+		return exitUsage
+	}
+	if *manifestPath == "" || *keyID == "" || *pubPath == "" {
+		fmt.Fprintln(os.Stderr, "manifesttool: 必须给 --manifest、--key-id、--pub")
+		return exitUsage
+	}
+	public, err := loadPublicKey(*pubPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: %v\n", err)
+		return exitUsage
+	}
+	key, err := pinmanifest.NewKey(*keyID, public)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: %v\n", err)
+		return exitReject
+	}
+	keys, err := pinmanifest.NewKeySet([]pinmanifest.Key{key}, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: %v\n", err)
+		return exitReject
+	}
+	document, err := os.ReadFile(*manifestPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: 读 %s 失败：%v\n", *manifestPath, err)
+		return exitUsage
+	}
+	verified, err := upgrademanifest.Verify(document, keys)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "REJECT %v\n", err)
+		return exitReject
+	}
+	if *version == "" {
+		fmt.Printf("OK key_id=%s fingerprint=%s version=%s channel=%s artifacts=%d\n",
+			verified.KeyID, verified.KeyFingerprint[:16], verified.Manifest.Version,
+			verified.Manifest.Channel, len(verified.Manifest.Artifacts))
+		return exitOK
+	}
+	current, err := upgrademanifest.ParseVersion(*version)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: --version %q 不是 semver：%v\n", *version, err)
+		return exitUsage
+	}
+	plan, err := upgrademanifest.Evaluate(document, upgrademanifest.Options{
+		Keys: keys, Platform: *platform, Channel: *channel, Current: current,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "REJECT %v\n", err)
+		return exitReject
+	}
+	fmt.Printf("OK version=%s platform=%s upgrade=%t sha256=%s size=%d\n",
+		plan.Manifest.Version, plan.Artifact.Platform, plan.Upgrade, plan.Artifact.SHA256, plan.Artifact.Size)
+	return exitOK
 }

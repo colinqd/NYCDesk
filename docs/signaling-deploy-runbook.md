@@ -260,6 +260,22 @@ ssh -i "$KEY" "$SSH_USER@$HOST" \
 只有「二进制 / 证书 / 单元」内容变了才重启；没变就保持进程。
 会话是长连接，重启会断掉所有在线会话——**不要**用"多跑一次装脚本"来确保生效。
 
+### 4.1 远程升级（签名清单 + `nycdesk-upgrade`，2026-12-07 起）
+
+部署包现在带 `bin/nycdesk-upgrade`（第一批只有 `--check`）。契约、清单格式、
+退出码与手机端判定见 `docs/signaling-upgrade.md`。最小用法：
+
+```bash
+sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --check   --manifest https://<信令地址>/upgrade/manifest.json   --pub /opt/nycdesk/signaling/pki/upgrade-pub.pem   --key-id <签发密钥 id> --channel prod
+```
+
+退出码 0=已最新，10=有新版本，3=清单/策略拒绝（签名不对、版本回退、平台不匹配），
+1=网络或本机 IO。**线上第一次跑必然得到 3（`unversioned_component`）**：早于本批
+构建的二进制没有 `--version`，必须先用部署包手工重装一次。
+
+`--apply`（下载 → 校验 → 原子替换 → `systemctl restart` → 健康检查 → 失败回滚）
+在第二批交付；在那之前升级仍然走上面的 `scp` + 安装脚本。
+
 ## 5. 续期（同 CA 换叶子，pin 不变）
 
 1. 在签发机上用同一张 CA 签新叶子（step-ca / `tools/pki/issue-leaf.sh`），或对 devcert 方案重签

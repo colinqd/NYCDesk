@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "bda1da2ec30c888d",
-          "value": 19250,
-          "why": "NYCD-158b 中继候选链合并后刷新 dup 基线（阈值未改）"
+          "digest": "6c621f68b91a8c43",
+          "value": 19476,
+          "why": "dup 基线随本批代码刷新（+248 dup token，headroom 533）；cap 19250→19476 是 1.5% × 总 token 的推导结果。阈值本身（ratio_max 3% / abs_cap_ratio 1.5% / abs_floor 5700）一个都没改。"
         },
         "abs_headroom": {
-          "digest": "91a73fd806ab2c00",
-          "value": 555,
-          "why": "NYCD-158b 中继候选链合并后刷新 dup 基线（阈值未改）"
+          "digest": "fb8a0d2da8683cec",
+          "value": 533,
+          "why": "dup 基线随本批代码刷新（+248 dup token，headroom 533）；cap 19250→19476 是 1.5% × 总 token 的推导结果。阈值本身（ratio_max 3% / abs_cap_ratio 1.5% / abs_floor 5700）一个都没改。"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "d88a5f27417711f7",
-          "value": 18695,
-          "why": "NYCD-158b 中继候选链合并后刷新 dup 基线（阈值未改）"
+          "digest": "3166bfbd51d01c91",
+          "value": 18943,
+          "why": "dup 基线随本批代码刷新（+248 dup token，headroom 533）；cap 19250→19476 是 1.5% × 总 token 的推导结果。阈值本身（ratio_max 3% / abs_cap_ratio 1.5% / abs_floor 5700）一个都没改。"
         },
         "files": {
-          "digest": "3055e0d8130c7a19",
-          "value": 883,
-          "why": "NYCD-158b 中继候选链合并后刷新 dup 基线（阈值未改）"
+          "digest": "eaa1938017b2d55e",
+          "value": 894,
+          "why": "dup 基线随本批代码刷新（+248 dup token，headroom 533）；cap 19250→19476 是 1.5% × 总 token 的推导结果。阈值本身（ratio_max 3% / abs_cap_ratio 1.5% / abs_floor 5700）一个都没改。"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "5e9e98af0b551044",
-          "value": "ece4e1e65a208f48a73c4d9db5b7aa9d4969153b9a2356dae39b9f837a532627",
-          "why": "NYCD-158b 中继候选链合并后刷新 dup 基线（阈值未改）"
+          "digest": "6b856afdb308405a",
+          "value": "8161ec5c53336375dff8b3ea939bd43741d96aac810401cd123bf0931876252f",
+          "why": "dup 基线随本批代码刷新（+248 dup token，headroom 533）；cap 19250→19476 是 1.5% × 总 token 的推导结果。阈值本身（ratio_max 3% / abs_cap_ratio 1.5% / abs_floor 5700）一个都没改。"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "6f775e77cd4892bc",
-          "value": 1283352,
-          "why": "NYCD-158b 中继候选链合并后刷新 dup 基线（阈值未改）"
+          "digest": "0087fc35434d5c71",
+          "value": 1298392,
+          "why": "dup 基线随本批代码刷新（+248 dup token，headroom 533）；cap 19250→19476 是 1.5% × 总 token 的推导结果。阈值本身（ratio_max 3% / abs_cap_ratio 1.5% / abs_floor 5700）一个都没改。"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

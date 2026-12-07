@@ -5,28 +5,26 @@
 // 这份内容比客户端已经接受的那份新吗。把「合法性」与「可信性」分开，才能让
 // docs/endpoint-config.md 的三级来源语义保持原样，也才能让读盘层（Store）单独测回退链。
 //
-// 本包**不**做自研密码学：只用 crypto/ecdsa、crypto/sha256、crypto/x509、encoding/asn1、
-// encoding/json。曲线固定 P-256（理由见契约 §5：Android minSdk=24 没有平台 Ed25519）。
+// 数学部分（DER / 低 S）在 internal/ecdsasig，与升级 manifest 共用一份：
+// 本包只用 crypto/ecdsa、crypto/sha256、crypto/x509、encoding/json。曲线固定 P-256（理由见契约 §5：Android minSdk=24 没有平台 Ed25519）。
 package pinmanifest
 
 import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/asn1"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"strconv"
 	"strings"
 	"time"
 
+	"nycdesk/signaling/internal/ecdsasig"
 	"nycdesk/signaling/internal/endpointconfig"
+	"nycdesk/signaling/internal/jsonwriter"
 )
 
 // domainPrefix 签名范围的域分隔前缀（契约 §2）。
@@ -58,11 +56,6 @@ type Verified struct {
 	KeyID string
 	// KeyFingerprint 公钥 SPKI SHA-256 的 hex；日志只打前 16 位（§1.1）。
 	KeyFingerprint string
-}
-
-// ecdsaSignature ASN.1 DER 的 ECDSA-Sig-Value，与 JCA / CNG / Go 的原生输出一致。
-type ecdsaSignature struct {
-	R, S *big.Int
 }
 
 // Canonical 返回规范化后的 JSON（不含域分隔前缀，§2.1）。
@@ -114,19 +107,11 @@ func Sign(key *ecdsa.PrivateKey, doc []byte) (string, error) {
 		return "", err
 	}
 	digest := sha256.Sum256(scope)
-	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+	signature, err := ecdsasig.Sign(key, digest[:])
 	if err != nil {
-		return "", fmt.Errorf("pinmanifest: 签名失败：%w", err)
+		return "", fmt.Errorf("pinmanifest: %w", err)
 	}
-	order := key.Curve.Params().N
-	if half := new(big.Int).Rsh(new(big.Int).Set(order), 1); s.Cmp(half) > 0 {
-		s = new(big.Int).Sub(order, s)
-	}
-	der, err := asn1.Marshal(ecdsaSignature{R: r, S: s})
-	if err != nil {
-		return "", fmt.Errorf("pinmanifest: 签名编码失败：%w", err)
-	}
-	return hex.EncodeToString(der), nil
+	return signature, nil
 }
 
 // Verify 验签并按契约 §6 的顺序判定：结构 → 签名 → 时间。
@@ -204,13 +189,13 @@ func canonicalJSON(config *endpointconfig.Config) ([]byte, error) {
 			out.WriteString(",")
 		}
 		out.WriteString(`{"host":`)
-		writeJSONString(&out, strings.ToLower(endpoint.Host))
+		jsonwriter.String(&out, strings.ToLower(endpoint.Host))
 		out.WriteString(`,"pins":[`)
 		for pinIndex, pin := range endpoint.Pins {
 			if pinIndex > 0 {
 				out.WriteString(",")
 			}
-			writeJSONString(&out, pin)
+			jsonwriter.String(&out, pin)
 		}
 		out.WriteString(`],"port":`)
 		out.WriteString(strconv.Itoa(endpoint.Port))
@@ -223,7 +208,7 @@ func canonicalJSON(config *endpointconfig.Config) ([]byte, error) {
 				if pinIndex > 0 {
 					out.WriteString(",")
 				}
-				writeJSONString(&out, pin)
+				jsonwriter.String(&out, pin)
 			}
 			out.WriteString("]")
 		}
@@ -232,7 +217,7 @@ func canonicalJSON(config *endpointconfig.Config) ([]byte, error) {
 	out.WriteString(`],"schema":`)
 	out.WriteString(strconv.Itoa(endpointconfig.Schema))
 	out.WriteString(`,"signing_key_id":`)
-	writeJSONString(&out, *config.SigningKeyID)
+	jsonwriter.String(&out, *config.SigningKeyID)
 	if !config.ValidFrom.IsZero() {
 		out.WriteString(`,"valid_from":"`)
 		out.WriteString(config.ValidFrom.UTC().Format(rfc3339Seconds))
@@ -246,50 +231,12 @@ func canonicalJSON(config *endpointconfig.Config) ([]byte, error) {
 	return []byte(out.String()), nil
 }
 
-// writeJSONString 最小转义：只有 " \ 与控制字符需要转义，其余原样输出 UTF-8（§2.1 规则 3）。
-func writeJSONString(out *strings.Builder, text string) {
-	out.WriteByte('"')
-	for _, ch := range text {
-		switch {
-		case ch == '"':
-			out.WriteString(`\"`)
-		case ch == '\\':
-			out.WriteString(`\\`)
-		case ch < 0x20:
-			out.WriteString(`\u00`)
-			out.WriteByte("0123456789abcdef"[ch>>4])
-			out.WriteByte("0123456789abcdef"[ch&0x0f])
-		default:
-			out.WriteRune(ch)
-		}
-	}
-	out.WriteByte('"')
-}
-
 func verifySignature(public *ecdsa.PublicKey, scope []byte, signatureHex string) error {
-	raw, err := hex.DecodeString(signatureHex)
-	if err != nil {
-		return fmt.Errorf("%w: 签名不是 hex：%v", ErrBadSignature, err)
-	}
-	var signature ecdsaSignature
-	rest, err := asn1.Unmarshal(raw, &signature)
-	if err != nil || len(rest) > 0 || signature.R == nil || signature.S == nil {
-		return fmt.Errorf("%w: 签名不是合法的 DER ECDSA-Sig-Value", ErrBadSignature)
-	}
-	if public == nil {
-		return fmt.Errorf("%w: 公钥为空", ErrBadSignature)
-	}
-	order := public.Curve.Params().N
-	half := new(big.Int).Rsh(new(big.Int).Set(order), 1)
-	if signature.R.Sign() <= 0 || signature.R.Cmp(order) >= 0 ||
-		signature.S.Sign() <= 0 || signature.S.Cmp(half) > 0 {
-		// 高 S 不是"另一段坏签名"，而是同一签名的第二种合法编码：放行它就等于允许
-		// 同一份内容有两种字节表示（契约 §1.2）。
-		return fmt.Errorf("%w: 签名标量越界或非低 S", ErrBadSignature)
-	}
 	digest := sha256.Sum256(scope)
-	if !ecdsa.Verify(public, digest[:], signature.R, signature.S) {
-		return fmt.Errorf("%w: ECDSA 校验不通过", ErrBadSignature)
+	if err := ecdsasig.Verify(public, digest[:], signatureHex); err != nil {
+		// 高 S 不是"另一段坏签名"，而是同一签名的第二种合法编码：ecdsasig 拒绝它，
+		// 否则同一份内容会有两种合法字节表示（契约 §1.2）。
+		return fmt.Errorf("%w: %v", ErrBadSignature, err)
 	}
 	return nil
 }
