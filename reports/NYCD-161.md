@@ -90,13 +90,13 @@ e: ConnectScreenTest.kt:3:29 Unresolved reference: ConnectScreen
 | Flutter `flutter test -j 1` | 630 / 2 | **646 / 2**（`All tests passed!`） |
 | `flutter analyze` | No issues | **No issues** |
 | `python tools/ci/runall.py` | 10/10 | **10/10** |
-| dup | tokens 18695，headroom 555（`f0ca1369`） | **tokens 19124 / total 1307952，ratio 0.014621，cap 19619，headroom 495，blocks 10，files 902，digest `019b2cf1e82c…`** |
+| dup | tokens 18695，headroom 555（`f0ca1369`） | **tokens 19242 / total 1323745，ratio 0.014536，cap 19856，headroom 614，blocks 10，files 911，digest `b632da224422…`** |
 | `runall.py --selftest` | 44/44 | **44/44** |
 | `python protocol/codegen/gen.py --check` | — | 12 个生成文件 up to date（schema_rev=25、messages=55、errors=34） |
 
-dup 在 main 的基线（digest `824b721447ec…`）上显示 `ratchet[stale]`：本轮代码变了，digest 必然不同；
+上面的数字是在 `main@e65368fa` 上 rebase 后实测的（分支 head `361d793c` 之后的报告提交）。dup 在 main 的基线（digest `b44552b9a51c…`）上显示 `ratchet[stale]`：本轮代码变了，digest 必然不同；
 按 Captain 2026-12-07 的指示**不动** `dup_baseline.json` / `rules.lock.json` / `stage-b-metrics.md`，
-所以这里只报实测值，不刷基线。headroom 495 > 200（黄色阈值），下一批仍有余量。
+所以这里只报实测值，不刷基线。headroom 614 > 200（黄色阈值），下一批仍有余量。
 `reports/stage-b-metrics.md` 也被门禁在每次运行时重写（它量的是工作区），按 Captain 指示**不改**，
 收尾已还原成 main 的版本；下一次合并刷新时自然会带上本分支的行数。
 
