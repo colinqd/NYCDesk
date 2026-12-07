@@ -23,10 +23,15 @@
          所以两条都在，理由见 res/xml/data_extraction_rules.xml。
          反方向不要加：这些文件里没有任何"值得跟着用户走"的东西，速度参数与界面偏好重建一次
          的代价远小于拿着一台陌生机器的身份去连接。 -->
+    <!-- 启动器图标（NYCD-173）：底板用 UiPalette.SINK 的深色，因为源图是白底板 +
+         淡蓝字形，白底板放进浅色启动器主题里会连轮廓一起消失。产物由
+         tools/icons/make_icons.py 生成，出处与许可见 apps/desktop_ui/assets/icons/README.md。 -->
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:icon="@mipmap/ic_launcher"
         android:label="NYCDesk"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity

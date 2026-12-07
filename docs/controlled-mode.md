@@ -43,8 +43,10 @@
 
 ## 3. 可见指示（消失 = 不知道自己被控，所以三处同时给）
 
-1. **托盘图标**：未被控是灰环（`assets/tray/tray_idle.ico`），等待/被控是红点
-   （`assets/tray/tray_controlled.ico`），tooltip 同步变化。
+1. **托盘图标**：同一枚 YC 字形、换底色 —— 未被控是深灰底 + 灰字形
+   （`assets/tray/tray_idle.ico`），等待/被控是红底 + 白字形
+   （`assets/tray/tray_controlled.ico`），tooltip 同步变化。两态的亮度差 24 倍，
+   红绿色觉异常也分得出（NYCD-173）。
 2. **顶部常驻条**：挂在 `MaterialApp.builder` 上，跨页面可见——灰色「等待控制端接入」、
    红色「本机正在被远程控制 · 已注入 N 条输入 · 已持续 mm:ss」，右侧带「断开」。
 3. **被控页**：状态卡的标题与颜色（未被控 / 等待连接 / 正在被控制 / 正在断开 / 被控未启动）。
