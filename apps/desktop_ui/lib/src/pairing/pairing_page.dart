@@ -8,6 +8,7 @@ import '../../native/cursor_clip.dart';
 import '../../native/ffi_error_map.dart';
 import '../../protocol/gen/errors_gen.dart';
 import '../connect/connect_string.dart';
+import '../connect/link_mode.dart';
 import '../connect/server_book.dart';
 import '../controlled/controlled_page.dart';
 import '../controlled/controlled_session_controller.dart';
@@ -118,6 +119,15 @@ class _PairingPageState extends State<PairingPage> {
 
   /// 服务器簿（含每台的 TOFU 身份）。null/空 = 还没读或这次没接存储。
   ServerBook _book = const ServerBook();
+
+  /// 连接方式：桌面端只有直连可用（信令查找未实现），默认直连。
+  /// 角色在本页固定是「主控端」：被控端是壳里的另一个导航项。
+  LinkMode _mode = LinkMode.direct;
+
+  /// 详情卡默认展开：桌面端宽度够，收起只是给「只想连一次」的人少看点东西。
+  bool _detailsOpen = true;
+
+  LinkPlan get _plan => planFor(LinkRole.controller, _mode, kDesktopCapability);
 
   /// 输入框自己的错误（与控制器里三个字段的错误分开：它判的是"这串字能不能读懂"）。
   String? _connectError;
@@ -275,6 +285,12 @@ class _PairingPageState extends State<PairingPage> {
 
   /// 提交：把那一串字读懂，再交给 [_connectTo]。
   Future<void> _onSubmit() async {
+    // 信令方式在桌面端没有实现路径：按钮是禁用的，但自动连接之类的入口会绕过按钮，
+    // 所以这里也拦一次，别去走一条不存在的分支。
+    if (_mode != LinkMode.direct) {
+      setState(() => _connectError = '本端暂不支持信令服务器。下一步：改用直连。');
+      return;
+    }
     final ConnectInput input;
     try {
       input = parseConnectInput(_connectController.text);
@@ -630,79 +646,133 @@ class _PairingPageState extends State<PairingPage> {
 
   Widget _buildPairingCard(ThemeData theme) {
     final ServerEntry? selected = _book.selected;
+    final LinkPlan plan = _plan;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Text('连接到被控端', style: theme.textTheme.titleLarge),
-            const SizedBox(height: 4),
-            Text(
-              '粘贴配对码就能连当前选中的服务器；要连别的机器就写「配对码@主机:端口」。'
-              '第一次连某台机器时会记下它的证书指纹，之后指纹变了会提示你。',
-              style: theme.textTheme.bodySmall,
-            ),
+            Text('连接', style: theme.textTheme.titleLarge),
             const SizedBox(height: 12),
+            // 连接方式是**两个入口**，不是同一个输入框的两种写法（用户 2026-12-07）。
             Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
                 Expanded(
-                  child: DropdownButtonFormField<String>(
-                    key: const Key('pairingServerSelect'),
-                    value: selected?.address,
-                    isDense: true,
-                    // 地址可能比下拉框宽（IPv4:端口已近 20 字符）：不展开就横向溢出，
-                    // widget 测试会直接判失败，真机上则是被裁掉的地址。
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: '服务器',
-                      border: OutlineInputBorder(),
-                    ),
-                    hint: const Text('还没有服务器'),
-                    // 空簿时 items 不能为空：否则 Dropdown 在 hint 之外还会画一个空菜单。
-                    items: <DropdownMenuItem<String>>[
-                      for (final ServerEntry entry in _book.servers)
-                        DropdownMenuItem<String>(value: entry.address, child: Text(entry.address)),
-                    ],
-                    onChanged: _controller.busy
-                        ? null
-                        : (String? value) {
-                            if (value != null) {
-                              unawaited(_selectServer(value));
-                            }
-                          },
-                  ),
+                  child: _modeButton(theme, LinkMode.direct, const Key('pairingModeDirect')),
                 ),
                 const SizedBox(width: 8),
-                IconButton(
-                  key: const Key('pairingAddServerButton'),
-                  tooltip: '添加服务器',
-                  onPressed: _controller.busy ? null : _addServer,
-                  icon: const Icon(Icons.add),
-                ),
-                IconButton(
-                  key: const Key('pairingRemoveServerButton'),
-                  tooltip: '移除这台',
-                  onPressed: (_controller.busy || selected == null) ? null : _removeServer,
-                  icon: const Icon(Icons.delete_outline),
+                Expanded(
+                  child: _modeButton(theme, LinkMode.signaling, const Key('pairingModeSignaling')),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            _field(
-              fieldKey: const Key('pairingConnectField'),
-              controller: _connectController,
-              label: '配对码 / 连接串',
-              hint: 'A1B2-C3D4 或 A1B2C3D4@example.com:9443',
-              errorText: _connectError ?? _controller.codeError,
-              enabled: !_controller.busy,
-              onChanged: (_) {
-                if (_connectError != null) {
-                  setState(() => _connectError = null);
-                }
-              },
+            const SizedBox(height: 6),
+            Text(
+              plan.mode.tagline,
+              key: const Key('pairingModeTagline'),
+              style: theme.textTheme.bodySmall,
             ),
+            const SizedBox(height: 12),
+            if (plan.mode == LinkMode.direct) ...<Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      key: const Key('pairingServerSelect'),
+                      value: selected?.address,
+                      isDense: true,
+                      // 地址可能比下拉框宽（IPv4:端口已近 20 字符）：不展开就横向溢出，
+                      // widget 测试会直接判失败，真机上则是被裁掉的地址。
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: '被控端地址',
+                        border: OutlineInputBorder(),
+                      ),
+                      hint: const Text('还没有被控端，点右边的 + 添加'),
+                      // 空簿时 items 不能为空：否则 Dropdown 在 hint 之外还会画一个空菜单。
+                      items: <DropdownMenuItem<String>>[
+                        for (final ServerEntry entry in _book.servers)
+                          DropdownMenuItem<String>(
+                              value: entry.address, child: Text(entry.address)),
+                      ],
+                      onChanged: _controller.busy
+                          ? null
+                          : (String? value) {
+                              if (value != null) {
+                                unawaited(_selectServer(value));
+                              }
+                            },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton(
+                    key: const Key('pairingAddServerButton'),
+                    tooltip: '添加被控端地址',
+                    onPressed: _controller.busy ? null : _addServer,
+                    icon: const Icon(Icons.add),
+                  ),
+                  IconButton(
+                    key: const Key('pairingRemoveServerButton'),
+                    tooltip: '移除这台',
+                    onPressed: (_controller.busy || selected == null) ? null : _removeServer,
+                    icon: const Icon(Icons.delete_outline),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _field(
+                fieldKey: const Key('pairingConnectField'),
+                controller: _connectController,
+                label: '配对码',
+                hint: 'A1B2-C3D4（也可写 A1B2C3D4@主机:端口）',
+                errorText: _connectError ?? _controller.codeError,
+                enabled: !_controller.busy,
+                onChanged: (_) {
+                  if (_connectError != null) {
+                    setState(() => _connectError = null);
+                  }
+                },
+              ),
+            ] else ...<Widget>[
+              // 本端暂不支持信令：字段照 IA 摆出来（服务器 + 配对码），但只读 ——
+              // 能填却按不动，比灰掉更容易让人以为是自己填错了。
+              const TextField(
+                key: Key('pairingSignalingServerField'),
+                enabled: false,
+                decoration: InputDecoration(
+                  labelText: '服务器',
+                  hintText: '例如 signal.example.com:8443',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              const TextField(
+                key: Key('pairingSignalingCodeField'),
+                enabled: false,
+                decoration: InputDecoration(
+                  labelText: '配对码',
+                  hintText: '例如 ABCD-1234',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+            if (plan.notice != null) ...<Widget>[
+              const SizedBox(height: 12),
+              Container(
+                key: const Key('pairingModeNotice'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.tertiaryContainer,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  plan.notice!,
+                  style: TextStyle(color: theme.colorScheme.onTertiaryContainer),
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             if (_controller.busy)
               const LinearProgressIndicator(key: Key('pairingProgress')),
@@ -717,9 +787,16 @@ class _PairingPageState extends State<PairingPage> {
               children: <Widget>[
                 FilledButton(
                   key: const Key('pairingSubmitButton'),
-                  onPressed: _controller.busy ? null : _onSubmit,
-                  child: Text(_controller.busy ? '连接中…' : '连接'),
+                  onPressed: (_controller.busy || !plan.primaryEnabled) ? null : _onSubmit,
+                  child: Text(_controller.busy ? '连接中…' : plan.primaryLabel),
                 ),
+                if (plan.alt != null)
+                  TextButton(
+                    key: const Key('pairingAltMode'),
+                    onPressed:
+                        _controller.busy ? null : () => _switchMode(plan.alt!.mode),
+                    child: Text(plan.alt!.label),
+                  ),
                 if (_controller.busy)
                   OutlinedButton(
                     key: const Key('pairingCancelButton'),
@@ -751,6 +828,26 @@ class _PairingPageState extends State<PairingPage> {
         ),
       ),
     );
+  }
+
+  /// 一枚连接方式按钮：选中用实心 tonal，未选中用描边。
+  Widget _modeButton(ThemeData theme, LinkMode mode, Key key) {
+    final bool selected = _mode == mode;
+    void onTap() => _switchMode(mode);
+    return selected
+        ? FilledButton.tonal(key: key, onPressed: onTap, child: Text(mode.label))
+        : OutlinedButton(key: key, onPressed: onTap, child: Text(mode.label));
+  }
+
+  /// 切连接方式：只改这一个值，摆什么由 [planFor] 决定。换了方式就不该带着上一方式的报错。
+  void _switchMode(LinkMode mode) {
+    if (_mode == mode) {
+      return;
+    }
+    setState(() {
+      _mode = mode;
+      _connectError = null;
+    });
   }
 
   /// 「高级」那一层的来源。地址的权威是服务器簿，这里只回答"配置下发的是什么"。
@@ -839,7 +936,18 @@ class _PairingPageState extends State<PairingPage> {
         '——换服务器必须同时换 pin（pin 是叶子证书公钥的指纹）。';
   }
 
+  /// 详情卡：连接方式 / 信令服务器 / pin 来源 / 端点来源 / 诊断。
+  ///
+  /// 调问题时先要回答的三件事（用户 2026-12-07）：这次走的是直连还是信令、哪台服务器、
+  /// pin 从哪来。三条都摆在第一屏，不让人去别的页面拼。
   Widget _buildInfoCard(ThemeData theme) {
+    final LinkPlan plan = _plan;
+    final String route = plan.mode == LinkMode.direct
+        ? '直连 · 对端 ${_book.selected?.address ?? '未选择'}'
+        : '信令服务器（本端暂不支持）';
+    final String signaling = _resolved == null
+        ? '未配置'
+        : '${_resolved!.spec.addr}（只用于配置展示；桌面主控不执行信令查找）';
     return Card(
       key: const Key('pairingStaticInfo'),
       child: Padding(
@@ -847,24 +955,39 @@ class _PairingPageState extends State<PairingPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text('设备与安全信息', style: theme.textTheme.titleLarge),
-            const SizedBox(height: 16),
-            const _InfoRow(label: '设备发现', value: '未发现设备（待原生后端）'),
-            const _InfoRow(label: '会话通道', value: 'TLS 1.3（握手时以 pin 校验服务端证书）'),
-            // 身份这一行是**连接前的事实**：显式 pin / 已记录 / 未记录（首次连接后记住）。
-            _InfoRow(label: '服务器身份', value: _identitySummary),
-            const _InfoRow(
-              label: '配对码',
-              value: '$kPairCodeLength 位字母数字，旧式 $kLegacyPairCodeLength 位数字仍可用（不分大小写、忽略空格与 -）',
+            Row(
+              children: <Widget>[
+                Expanded(child: Text('详情', style: theme.textTheme.titleLarge)),
+                IconButton(
+                  key: const Key('pairingDetailsToggle'),
+                  tooltip: _detailsOpen ? '收起详情' : '展开详情',
+                  onPressed: () => setState(() => _detailsOpen = !_detailsOpen),
+                  icon: Icon(_detailsOpen ? Icons.expand_less : Icons.expand_more),
+                ),
+              ],
             ),
-            const SizedBox(height: 12),
-            _buildEndpointOrigin(theme),
-            const SizedBox(height: 12),
-            Text(
-              'FFI v1 已接线：连接走 nycdesk_ffi.dll 的既有会话 runner；'
-              '远端画面纹理的引擎注册仍为 PARTIAL（详见 docs/desktop-ffi-v1.md）。',
-              style: theme.textTheme.bodySmall,
-            ),
+            if (_detailsOpen) ...<Widget>[
+              const SizedBox(height: 8),
+              _InfoRow(label: '连接方式', value: route),
+              _InfoRow(label: '信令服务器', value: signaling),
+              _InfoRow(label: '身份来源', value: _identitySummary),
+              const _InfoRow(label: '设备发现', value: '未发现设备（待原生后端）'),
+              const _InfoRow(
+                  label: '会话通道', value: 'TLS 1.3（握手时以 pin 校验服务端证书）'),
+              const _InfoRow(
+                label: '配对码',
+                value:
+                    '$kPairCodeLength 位字母数字，旧式 $kLegacyPairCodeLength 位数字仍可用（不分大小写、忽略空格与 -）',
+              ),
+              const SizedBox(height: 12),
+              _buildEndpointOrigin(theme),
+              const SizedBox(height: 12),
+              Text(
+                'FFI v1 已接线：连接走 nycdesk_ffi.dll 的既有会话 runner；'
+                '远端画面纹理的引擎注册仍为 PARTIAL（详见 docs/desktop-ffi-v1.md）。',
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
           ],
         ),
       ),

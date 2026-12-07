@@ -86,7 +86,7 @@ scope: 三端（Android / Windows / Linux 桌面）连接界面统一：角色�
 签发 CA 的 SPKI、会话 pin（含「清除会话 pin」）、端点配置来源、界面预览（模拟）、
 连接诊断读数。默认收起，展开状态跨启动记住（沿用 Android 既有 `advanced_open` 偏好）。
 
-## 4. 每端今天能做什么（能力表，2026-12-07）
+## 4. 每端今天能做什么（能力表，2026-12-07 复核）
 
 这张表是**已实现并验证过**的路径，不是路线图。界面按它把入口标成可用/「本端暂不支持」。
 
@@ -95,10 +95,15 @@ scope: 三端（Android / Windows / Linux 桌面）连接界面统一：角色�
 | 主控端 / 直连 | **缺**：`startRealConnect` 从信令 `lookup` 起手，没有跳过信令的分支（NYCD-81 §1.5 估算约 2 人日） | 可用（`pairing_controller` → `connectTls(host, port, code, pin)`） |
 | 主控端 / 信令服务器 | 可用（`SignalingClient.lookup` + `SessionPath`） | **缺**：桌面主控没有 lookup 路径（`grep lookup apps/desktop_ui/lib` 只命中 FFI 符号） |
 | 被控端 / 直连 | **缺**：Android 没有被控端实现 | 可用（`controlled_page` + `--serve`） |
-| 被控端 / 信令服务器 | **缺** | 可用（启动参数挂信令后注册） |
+| 被控端 / 信令服务器 | **缺** | 可用（启动时挂信令即注册；`controlled_host.dart` 的 `--signal` 参数） |
 
-结论（也是 NYCD-161 第一版的边界）：**两端各实现了一个方向的一半**。信息架构先把两个角色、
-两种方式都摆正，能力缺口在界面上写明；补齐缺口是后续任务（Android 直连分支、桌面主控信令查找）。
+结论（也是 NYCD-161 这一版的边界）：**两端各实现了一个方向的一半**：Android 主控只能经信令，
+桌面主控只能直连；被控端只有桌面端有，且两条路同时成立。信息架构先把两个角色、两种方式都摆正，
+能力缺口在界面上写明「本端暂不支持」并给出路；补齐缺口是后续任务（Android 无信令直连、桌面主控的信令查找）。
+
+**被控端不用分段控件**：桌面宿主同时监听本机端口并（可选）注册到信令，两条路是同时成立的。
+所以被控页写的是两行事实（「直连：本机端口 7812」/「信令服务器：addr（已注册）」），
+画一个切不过去的开关只会骗人。主控端才是真正的二选一。
 
 ## 5. 实现
 
@@ -106,8 +111,19 @@ scope: 三端（Android / Windows / Linux 桌面）连接界面统一：角色�
   —— 纯 Kotlin `plan(role, mode, capability)`，返回本次要显示的字段、主操作文案/可用性、
   能力说明、出路、是否显示详情。表驱动单测 `ConnectScreenTest`（角色 2 × 方式 2，两张能力表）。
   `MainActivity` 只做「按返回结果摆控件」，不自己再判一次。
-- 桌面端（待做）：同一张表在 `apps/desktop_ui/lib/src/connect/` 下实现一份 Dart 版本，
-  页面抽成共享组件，Windows 与 Linux 共用。
+- 桌面端（Windows / Linux 共用一份）：`apps/desktop_ui/lib/src/connect/link_mode.dart`
+  —— 与 Kotlin 一一对应的 `planFor(role, mode, capability)`；表驱动测试 `test/link_mode_test.dart`
+  （同一张表 × 两张能力表）。页面：`pairing_page.dart`（主控端：方式分段、按模式换字段、
+  能力说明与出路、「详情」卡）与 `controlled_page.dart`（被控端：两行事实）。
+- 状态词：三端共用 `未连接 / 连接中 / 已连接 / 失败`；桌面状态条把「会话结束后」显示成
+  「未连接 + 一句怎么结束的」，不另造第五个词。
+
+**「详情」的硬要求**（Captain 2026-12-07）：任何一端的详情都必须能读出①这次走的是直连还是信令、
+②用的是哪台服务器、③pin 从哪来。Android 在详情第一行写「连接方式：… · 当前服务器：…」，
+下一行是端点来源与「本次身份」；桌面详情卡的第一组行是「连接方式 / 信令服务器 / 身份来源」。
+
+**呈现差异**（同一套词与分组，不要求像素级一致）：桌面详情卡默认展开（宽度够，可一键收起），
+手机默认收起。
 
 ## 6. 直连（无信令）的语义 —— 第二阶段
 
@@ -132,6 +148,9 @@ Captain 补充范围）。两者的区别必须在界面上看得出来，否则
 
 ## 7. 验收
 
-1. 表驱动单测：Android `ConnectScreenTest`（JVM）；桌面端 `flutter test` 的同名表。
-2. 截图：主控端/信令、主控端/直连、被控端 三张（Android 用模拟器；桌面端用 Windows 构建）。
-3. 真机：未在真机上点过的一律写 `DEFERRED`，不用模拟器截图冒充真机验收。
+1. 表驱动单测：Android `ConnectScreenTest`（JVM）；桌面端 `test/link_mode_test.dart`（`flutter test`）。
+2. 页面测试：Android 只有 JVM 单测（没有 instrumented 层）；桌面端 `pairing_page_test.dart`
+   覆盖「默认直连 / 切到信令（不可用 + 出路）/ 出路能切回 / 详情三行 / 详情可收起」，
+   `controlled_page_test.dart` 覆盖被控页的两行事实。
+3. 截图：Android 四张（模拟器）；桌面端 Windows 构建两张（主控端直连、被控端）。
+4. 真机：未在真机上点过的一律写 `DEFERRED`，不用模拟器/桌面截图冒充真机验收。

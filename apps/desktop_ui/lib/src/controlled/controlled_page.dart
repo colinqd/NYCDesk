@@ -9,6 +9,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../connect/link_mode.dart';
 import '../settings/identity_probe.dart';
 import '../settings/signaling_file.dart';
 import '../settings/signaling_probe.dart';
@@ -142,6 +143,8 @@ class _ControlledPageState extends State<ControlledPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   _StatusCard(controller: controller),
+                  const SizedBox(height: 12),
+                  _buildRoleCard(context),
                   if (controller.phase == ControlledPhase.waiting ||
                       controller.phase == ControlledPhase.controlling) ...<Widget>[
                     const SizedBox(height: 12),
@@ -174,6 +177,64 @@ class _ControlledPageState extends State<ControlledPage> {
       appBar: AppBar(title: const Text('NYCDesk · 被控端')),
       body: body,
     );
+  }
+
+  /// 本机角色与两条连接方式（docs/ui-ia.md §2/§4）。
+  ///
+  /// 被控端这里**不用分段控件**：桌面宿主同时监听本机端口并（可选）注册到信令，
+  /// 两条路是同时成立的 —— 画一个切不过去的开关只会骗人。这里写事实：
+  /// 直连在哪个端口、信令注册到哪台 / 有没有挂上。主控端那边才是「二选一」。
+  Widget _buildRoleCard(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final int? port = controller.port;
+    final String? signaling = controller.signalingAddress;
+    final String direct = port == null
+        ? '尚未监听：点下面的按钮开始，端口出来后主控端才能连'
+        : '本机端口 $port（主控端填「被控端地址 + 端口 + 配对码」直接连）';
+    final String signalingText = signaling == null
+        ? '未启用（本次启动没挂信令，主控端只能直连）'
+        : '$signaling（${_controlledSignalingWord()}）';
+    return Card(
+      key: const Key('controlledRoleCard'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Text(LinkRole.controlled.label, style: theme.textTheme.titleMedium),
+                const SizedBox(width: 8),
+                Text(LinkRole.controlled.tagline, style: theme.textTheme.bodySmall),
+              ],
+            ),
+            const SizedBox(height: 8),
+            _valueRow(context, LinkMode.direct.label, direct, const Key('controlledRoleDirect'),
+                copyable: false),
+            const SizedBox(height: 4),
+            _valueRow(context, LinkMode.signaling.label, signalingText,
+                const Key('controlledRoleSignaling'),
+                copyable: false),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 信令那一条的状态词（与状态条的四个词不同：这是被控端注册关系的状态）。
+  String _controlledSignalingWord() {
+    switch (controller.signalingLinkState) {
+      case ControlledSignalingLinkState.online:
+        return '已注册';
+      case ControlledSignalingLinkState.reconnecting:
+        return '掉线重连中';
+      case ControlledSignalingLinkState.stopped:
+        return '已停止';
+      case ControlledSignalingLinkState.disabled:
+        return '未启用';
+      case null:
+        return '连接中';
+    }
   }
 
   /// 当前信令端点：正文一行，不进设置折叠区。
