@@ -122,17 +122,20 @@ _Link _link({
     case PairingPhase.idle:
       final String? note = endedNote;
       if (note != null) {
-        return _Link(LinkPhase.ended, '已断开', StatusTone.neutral, detail: note);
+        // 状态词只留四个（未连接 / 连接中 / 已连接 / 失败）：结束也显示「未连接」。
+        // 内部仍用 [LinkPhase.ended] 区分「有过会话、现在结束了」，壳据此把 detail 那行
+        // （怎么结束的）显示出来 —— 文字口径统一，不丢信息。
+        return _Link(LinkPhase.ended, '未连接', StatusTone.neutral, detail: note);
       }
       return const _Link(
         LinkPhase.idle,
         '未连接',
         StatusTone.neutral,
-        // 说清"这条链路是什么"：桌面端不经过信令服务器，直接连被控端的会话端口。
-        detail: '桌面端直连被控端（不经信令服务器）：填地址与配对码后连接',
+        // 说清"这条链路是什么"：主控端这一版只有直连，不经过信令服务器。
+        detail: '直连（不经信令服务器）：填被控端地址与配对码后连接',
       );
     case PairingPhase.connecting:
-      return const _Link(LinkPhase.connecting, '连接中…', StatusTone.progress);
+      return const _Link(LinkPhase.connecting, '连接中', StatusTone.progress);
     case PairingPhase.connected:
       final String peer = session == null ? '未知对端' : '${session.host}:${session.port}';
       final String? transport = session?.transportLabel;
@@ -149,7 +152,7 @@ _Link _link({
       final String reason = failureKind == PairingFailureKind.timeout
           ? kPairingTimeoutMessage
           : pairingErrorMessage(errorWire ?? '');
-      return _Link(LinkPhase.failed, '连接失败', StatusTone.error, detail: reason);
+      return _Link(LinkPhase.failed, '失败', StatusTone.error, detail: reason);
   }
 }
 

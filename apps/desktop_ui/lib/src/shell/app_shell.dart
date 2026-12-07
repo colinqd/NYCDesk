@@ -256,7 +256,7 @@ class _AppShellState extends State<AppShell> {
                           NavigationRailDestination(
                             icon: Icon(Icons.desktop_windows_outlined, key: Key('navControlIcon')),
                             selectedIcon: Icon(Icons.desktop_windows, key: Key('navControlIcon')),
-                            label: Text('控制端'),
+                            label: Text('主控端'),
                           ),
                           NavigationRailDestination(
                             icon: Icon(Icons.screen_share_outlined, key: Key('navControlledIcon')),
