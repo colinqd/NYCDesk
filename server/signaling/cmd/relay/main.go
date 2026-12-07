@@ -9,8 +9,15 @@ import (
 	"os"
 
 	"nycdesk/signaling/internal/relaycmd"
+	"nycdesk/signaling/internal/versionflag"
 )
 
+// version 由构建脚本注入，含义见 cmd/signaling-linux/main.go。
+var version = "dev"
+
 func main() {
+	if code, handled := versionflag.Handle("relay", version, os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	os.Exit(relaycmd.Main("relay", os.Args[1:]))
 }

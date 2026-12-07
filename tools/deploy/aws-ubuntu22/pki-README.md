@@ -8,6 +8,7 @@
 | `manifest.unsigned.json` | 待签名 manifest（与 `endpoint.json` 同内容 + `signing_key_id`） | 可以（不含秘密） |
 | `manifest.json` | 已签名 manifest（本机用 `manifesttool verify` 验过） | 可以（不含秘密） |
 | `manifest-pub.pem` | manifest 验签公钥（P-256） | 可以；**必须内置进客户端**才会被接受 |
+| `upgrade-pub.pem` | **升级清单**验签公钥（P-256，与上面那把不同的 key_id） | 可以；`install-signaling.sh` 装到 `/opt/nycdesk/signaling/pki/` |
 
 manifest 签名私钥在 `dist/signaling-secrets/<key_id>.key`（0600），**不在**部署包里，
 也不应该出现在服务器上：签名是离线动作（`docs/pin-manifest.md` §9）。

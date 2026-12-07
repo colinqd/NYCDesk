@@ -11,6 +11,7 @@
 #   bin/signtool-linux-{amd64,arm64}    装完自检/冒烟用的客户端
 #   bin/muxd-linux-{amd64,arm64}        8443 入口分流器（信令/隧道/中继共用一个端口）
 #   bin/nycdesk-relay-linux-{amd64,arm64} 中继服务（NAT 后面被控端的那条路）
+#   bin/nycdesk-upgrade-linux-{amd64,arm64} 自升级工具（第一批只有 --check）
 #   systemd/nycdesk-signaling.service.in  单元模板（安装脚本渲染）
 #   install-signaling.sh               幂等安装 / --uninstall
 #   healthcheck.sh                     服务器本地健康检查（服务自带一份）
@@ -60,6 +61,19 @@ esac
 
 command -v go >/dev/null 2>&1 || { echo "build-deploy: 需要 go 工具链" >&2; exit 1; }
 
+# 版本号的唯一真源是仓库根 VERSION：二进制里用 -X main.version 注入，升级工具拿它
+# 与清单比。缺这个文件时**不能**猜一个版本 —— 猜出来的数会让"要不要升级"变成掷骰子。
+VERSION_FILE="$REPO/VERSION"
+if [ ! -f "$VERSION_FILE" ]; then
+  echo "FAIL: 缺 $VERSION_FILE（版本号唯一真源）" >&2
+  exit 1
+fi
+APP_VERSION="$(tr -d '[:space:]' < "$VERSION_FILE")"
+if ! printf '%s' "$APP_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$'; then
+  echo "FAIL: $VERSION_FILE 的内容 '$APP_VERSION' 不是 semver（升级判定需要可比较的版本号）" >&2
+  exit 1
+fi
+
 echo "== 打部署包 =="
 echo "  repo=$REPO"
 echo "  out=$OUT_DIR"
@@ -99,11 +113,11 @@ native_path() {
   if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
 }
 
-build_one() {  # <arch> <模块目录> <cmd包名> <输出路径>
-  local arch="$1" mod="$2" pkg="$3" out="$4"
+build_one() {  # <arch> <模块目录> <cmd包名> <输出路径> [额外 ldflags]
+  local arch="$1" mod="$2" pkg="$3" out="$4" extra="${5:-}"
   ( cd "$mod" && \
     CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false \
-      -ldflags '-s -w' -o "$(native_path "$out")" "./cmd/$pkg" )
+      -ldflags "-s -w $extra" -o "$(native_path "$out")" "./cmd/$pkg" )
   if [ ! -s "$out" ]; then
     echo "FAIL: go build 没有产出 $out（路径转换问题？）" >&2
     exit 1
@@ -118,7 +132,8 @@ build_one() {  # <arch> <模块目录> <cmd包名> <输出路径>
 for arch in $ARCHS; do
   if [ "$SKIP_BUILD" -eq 1 ]; then
     if [ ! -s "$OUT_DIR/bin/signaling-linux-$arch" ] || [ ! -s "$OUT_DIR/bin/signtool-linux-$arch" ] ||
-       [ ! -s "$OUT_DIR/bin/muxd-linux-$arch" ] || [ ! -s "$OUT_DIR/bin/nycdesk-relay-linux-$arch" ]; then
+       [ ! -s "$OUT_DIR/bin/muxd-linux-$arch" ] || [ ! -s "$OUT_DIR/bin/nycdesk-relay-linux-$arch" ] ||
+       [ ! -s "$OUT_DIR/bin/nycdesk-upgrade-linux-$arch" ]; then
       echo "FAIL: --skip-build 但 $OUT_DIR/bin 里没有 $arch 的二进制" >&2
       exit 1
     fi
@@ -126,14 +141,17 @@ for arch in $ARCHS; do
     continue
   fi
   echo "  构建 linux/$arch ..."
-  build_one "$arch" "$SIGNALING_DIR" signaling-linux "$OUT_DIR/bin/signaling-linux-$arch"
+  build_one "$arch" "$SIGNALING_DIR" signaling-linux "$OUT_DIR/bin/signaling-linux-$arch" "-X main.version=$APP_VERSION"
   build_one "$arch" "$SIGNALING_DIR" signtool "$OUT_DIR/bin/signtool-linux-$arch"
   # 入口与中继各自独立成进程、独立端口：入口是所有人的第一跳，它挂了不该连带中继；
   # 中继只被入口以回环地址访问，公网入口仍然只有 8443 一个（docs/ingress.md）。
-  build_one "$arch" "$INGRESS_DIR" muxd "$OUT_DIR/bin/muxd-linux-$arch"
-  build_one "$arch" "$SIGNALING_DIR" relay "$OUT_DIR/bin/nycdesk-relay-linux-$arch"
+  build_one "$arch" "$INGRESS_DIR" muxd "$OUT_DIR/bin/muxd-linux-$arch" "-X main.version=$APP_VERSION"
+  build_one "$arch" "$SIGNALING_DIR" relay "$OUT_DIR/bin/nycdesk-relay-linux-$arch" "-X main.version=$APP_VERSION"
+  # 升级工具自己也进包：线上没有 go 工具链，缺了它就等于"只能人工 scp"。
+  build_one "$arch" "$SIGNALING_DIR" nycdesk-upgrade "$OUT_DIR/bin/nycdesk-upgrade-linux-$arch"
   ls -l "$OUT_DIR/bin/signaling-linux-$arch" "$OUT_DIR/bin/signtool-linux-$arch" \
-        "$OUT_DIR/bin/muxd-linux-$arch" "$OUT_DIR/bin/nycdesk-relay-linux-$arch" | sed 's/^/    /'
+        "$OUT_DIR/bin/muxd-linux-$arch" "$OUT_DIR/bin/nycdesk-relay-linux-$arch" \
+        "$OUT_DIR/bin/nycdesk-upgrade-linux-$arch" | sed 's/^/    /'
 done
 
 install -m 0644 "$HERE/systemd/nycdesk-signaling.service.in" "$OUT_DIR/systemd/"
@@ -157,6 +175,7 @@ if [ -f "$HERE/pki-README.md" ]; then install -m 0644 "$HERE/pki-README.md" "$OU
 VERSION="$(git -C "$(native_path "$REPO")" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 {
   echo "commit=$VERSION"
+  echo "app_version=$APP_VERSION"
   echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "go=$(go version | awk '{print $3}')"
   echo "arch=$ARCHS"

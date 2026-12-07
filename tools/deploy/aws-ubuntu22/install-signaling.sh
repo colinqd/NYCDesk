@@ -578,6 +578,21 @@ write_if_changed() {
 install_if_changed "$SIGNALING_SRC" "$INSTALL_DIR/bin/$SIGNALING_BIN" 0755 "$SVC_USER:$SVC_USER"
 install_if_changed "$SIGNTOOL_SRC" "$INSTALL_DIR/bin/signtool" 0755 "$SVC_USER:$SVC_USER"
 
+# 自升级工具与它的验签公钥。工具以 root 跑（要替换二进制、重启单元），所以属主 root、
+# 不属 nycdesk：一个能改自己二进制的服务用户等于把提权路径留在那里。
+UPGRADE_SRC="$PKG_ROOT/bin/nycdesk-upgrade-linux-$ARCH"
+if [ -f "$UPGRADE_SRC" ]; then
+  install_if_changed "$UPGRADE_SRC" "$INSTALL_DIR/bin/nycdesk-upgrade" 0755 "root:root"
+else
+  echo "注意: 部署包里没有 nycdesk-upgrade（--arch $ARCH）；自升级不可用，仍然可以手工重装。"
+fi
+install -d -m 0755 -o root -g root "$INSTALL_DIR/pki"
+for f in upgrade-pub.pem manifest-pub.pem; do
+  if [ -f "$PKG_ROOT/pki/$f" ]; then
+    install_if_changed "$PKG_ROOT/pki/$f" "$INSTALL_DIR/pki/$f" 0644 "root:$SVC_USER"
+  fi
+done
+
 if [ -f "$PKG_ROOT/healthcheck.sh" ]; then
   install_if_changed "$PKG_ROOT/healthcheck.sh" "$INSTALL_DIR/bin/healthcheck.sh" 0755 "$SVC_USER:$SVC_USER"
 fi

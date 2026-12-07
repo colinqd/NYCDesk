@@ -6,10 +6,18 @@ import java.util.concurrent.TimeUnit
 // 服务器的本体是三个 Go 进程（muxd / signaling / relay）+ 一个一次性证书工具，
 // 这里只做三件事：把 Go 二进制编成 arm64 + armeabi-v7a 两套 ELF 放进 jniLibs、
 // 打包成 APK、跑纯 Kotlin 单测。业务逻辑一律不写在 Android 层（见 core/ 下的说明）。
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// 版本号的唯一真源是仓库根 VERSION：APK 的 versionName 与四个 Go 二进制的
+// main.version 都从它来。分开写两份的后果是「App 说是 0.4.1、内嵌的服务器说 0.4.0」，
+// 而升级判定正是拿这两个数比。
+val appVersion: String = File(rootProject.projectDir.parentFile.parentFile, "VERSION")
+    .takeIf { it.isFile }?.readText()?.trim()
+    ?.takeIf { it.isNotEmpty() } ?: "0.0.0-dev"
 
 android {
     namespace = "com.nycdesk.server"
@@ -22,7 +30,7 @@ android {
         minSdk = 21
         targetSdk = 35
         versionCode = 4
-        versionName = "0.4.0-nycd159-relayentry"
+        versionName = appVersion
     }
 
     buildTypes {
@@ -171,7 +179,8 @@ val buildGoBinaries = tasks.register("buildGoBinaries") {
             for ((output, source) in goBinaries) {
                 val moduleDir = repoRoot.resolve(source.first)
                 val command = listOf(
-                    "go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w",
+                    "go", "build", "-trimpath", "-buildvcs=false",
+                    "-ldflags=-s -w -X main.version=$appVersion",
                     "-o", File(dir, output).absolutePath, source.second,
                 )
                 val builder = ProcessBuilder(command)
@@ -222,4 +231,8 @@ tasks.named("preBuild") {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    // org.json 在 android.jar 里只是桩：JVM 单测调用会抛 "not mocked"。清单解析是
+    // 纯 Kotlin 逻辑，测试要用真的实现，而不是给整套测试打开 returnDefaultValues
+    // （那会把其它所有 Android API 的静默空值也一起放进来）。
+    testImplementation("org.json:json:20180813")
 }
