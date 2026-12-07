@@ -14,6 +14,9 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 只用于读本机地址（NetworkInterface 不需要它，但网络切换时用来提示重启）。 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 更新安装包需要这一条（API 26+）；用户仍要在系统界面点一次「安装」，
+         并在设置里允许本应用安装未知应用。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- allowBackup=false：应用私有目录里是**这台手机的服务器身份**（CA 私钥、中继密钥、
          设备信任记录）。搬到另一台手机上那条身份不成立，而客户端钉的正是它的指纹 ——
@@ -52,6 +55,12 @@
              到点投递到这里。exported=false：只有系统（拿着我们自己的 PendingIntent）能触发它。 -->
         <receiver
             android:name=".RestartReceiver"
+            android:exported="false" />
+
+        <!-- 安装结果回调。STATUS_PENDING_USER_ACTION 携带系统安装界面的 Intent，
+             必须由这里 startActivity，否则用户看不到确认框。 -->
+        <receiver
+            android:name=".UpdateInstallReceiver"
             android:exported="false" />
     </application>
 </manifest>

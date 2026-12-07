@@ -260,21 +260,40 @@ ssh -i "$KEY" "$SSH_USER@$HOST" \
 只有「二进制 / 证书 / 单元」内容变了才重启；没变就保持进程。
 会话是长连接，重启会断掉所有在线会话——**不要**用"多跑一次装脚本"来确保生效。
 
-### 4.1 远程升级（签名清单 + `nycdesk-upgrade`，2026-12-07 起）
+### 4.1 远程升级（签名清单 + `nycdesk-upgrade`）
 
-部署包现在带 `bin/nycdesk-upgrade`（第一批只有 `--check`）。契约、清单格式、
-退出码与手机端判定见 `docs/signaling-upgrade.md`。最小用法：
+契约、清单格式、退出码与手机端判定见 `docs/signaling-upgrade.md`。线上已经用带版本号的
+部署包重装过（三个服务都报 `0.4.0`），所以下面这套现在可以直接跑。
+
+**第一次上线的顺序（照做）**：
 
 ```bash
-sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --check   --manifest https://<信令地址>/upgrade/manifest.json   --pub /opt/nycdesk/signaling/pki/upgrade-pub.pem   --key-id <签发密钥 id> --channel prod
+# 1) 发布目录：muxd 单元已带 -upgrade-dir /var/lib/nycdesk/upgrade
+sudo install -d -m 0750 -o root -g nycdesk /var/lib/nycdesk/upgrade
+# 2) 打包机上出包（tarball + 签名清单 + 自验）
+bash tools/deploy/aws-ubuntu22/build-upgrade-bundle.sh --package dist/signaling-deploy \
+  --version 0.5.0 --base-url https://<入口地址>/upgrade --min-from 0.4.0 \
+  --key /secure/nycd-upgrade-2026a.key --key-id nycd-upgrade-2026a
+# 3) 把 manifest.json 与 tar.gz 放进发布目录
+scp -i "$KEY" dist/upgrade/manifest.json dist/upgrade/*.tar.gz "$SSH_USER@$HOST:/tmp/upgrade/"
+ssh -i "$KEY" "$SSH_USER@$HOST" 'sudo install -m 0644 /tmp/upgrade/* /var/lib/nycdesk/upgrade/'
+# 4) 服务器上只读检查：0 或 10 才是对的
+sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --check \
+  --manifest https://<入口地址>/upgrade/manifest.json \
+  --pub /opt/nycdesk/signaling/pki/upgrade-pub.pem --key-id nycd-upgrade-2026a
+# 5) 人执行升级（会重启服务、断开在线会话）
+sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --manifest … --pub … --key-id …
 ```
 
-退出码 0=已最新，10=有新版本，3=清单/策略拒绝（签名不对、版本回退、平台不匹配），
-1=网络或本机 IO。**线上第一次跑必然得到 3（`unversioned_component`）**：早于本批
-构建的二进制没有 `--version`，必须先用部署包手工重装一次。
+退出码：0 已最新/成功，10 有新版（`--check`），1 网络，2 参数，3 清单/策略拒绝，
+**4 升级失败但已回滚**（旧版本健康，可看日志后重试），**5 回滚失败或回滚后仍不健康**
+（立刻人工），**6 有未完成升级**（先 `--recover`）。
 
-`--apply`（下载 → 校验 → 原子替换 → `systemctl restart` → 健康检查 → 失败回滚）
-在第二批交付；在那之前升级仍然走上面的 `scp` + 安装脚本。
+半升级态（断电/被 kill）：`--check` 与 `--apply` 都会报 6 并打印 `PENDING`；处置只有
+`sudo nycdesk-upgrade --recover`（把文件放回旧版本并重启）或人工核对。
+
+无人值守定时升级**未启用**：本批不带 systemd timer 单元。启用它等于授权自动重启，
+而重启会断掉所有在线会话，这件事必须由运维显式决定（见 `docs/signaling-upgrade.md` §2.5）。
 
 ## 5. 续期（同 CA 换叶子，pin 不变）
 

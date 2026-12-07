@@ -3,14 +3,14 @@
     "tools/ci/dup_baseline.json": {
       "keys": {
         "abs_cap": {
-          "digest": "7c3cedf60e766e88",
-          "value": 19515,
-          "why": "NYCD-162 合并后刷新 dup 基线（阈值未改）"
+          "digest": "7af7aa4e9120a33b",
+          "value": 19752,
+          "why": "第二批（NYCD-162）收尾刷新：本批新增事务升级/入口托管/Android 更新流程，dup 绝对值 19124、headroom 628（比例 1.45% < 3%）。阈值 ratio_max 3% / abs_cap_ratio 1.5% / abs_floor 5700 一个都没改，cap 变化来自 1.5% × 总 token 的推导。"
         },
         "abs_headroom": {
-          "digest": "a05198938c6ca8cd",
-          "value": 509,
-          "why": "NYCD-162 合并后刷新 dup 基线（阈值未改）"
+          "digest": "67c312330b0371a0",
+          "value": 628,
+          "why": "第二批（NYCD-162）收尾刷新：本批新增事务升级/入口托管/Android 更新流程，dup 绝对值 19124、headroom 628（比例 1.45% < 3%）。阈值 ratio_max 3% / abs_cap_ratio 1.5% / abs_floor 5700 一个都没改，cap 变化来自 1.5% × 总 token 的推导。"
         },
         "drop_max": {
           "digest": "44896b09365746b5",
@@ -18,14 +18,14 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "dup_tokens": {
-          "digest": "bff2d91f6c6fde77",
-          "value": 19006,
-          "why": "NYCD-162 合并后刷新 dup 基线（阈值未改）"
+          "digest": "5c6187c65607bf25",
+          "value": 19124,
+          "why": "第二批（NYCD-162）收尾刷新：本批新增事务升级/入口托管/Android 更新流程，dup 绝对值 19124、headroom 628（比例 1.45% < 3%）。阈值 ratio_max 3% / abs_cap_ratio 1.5% / abs_floor 5700 一个都没改，cap 变化来自 1.5% × 总 token 的推导。"
         },
         "files": {
-          "digest": "1bde41ce9b4fccbf",
-          "value": 898,
-          "why": "NYCD-162 合并后刷新 dup 基线（阈值未改）"
+          "digest": "c8c9cad7b920b50f",
+          "value": 907,
+          "why": "第二批（NYCD-162）收尾刷新：本批新增事务升级/入口托管/Android 更新流程，dup 绝对值 19124、headroom 628（比例 1.45% < 3%）。阈值 ratio_max 3% / abs_cap_ratio 1.5% / abs_floor 5700 一个都没改，cap 变化来自 1.5% × 总 token 的推导。"
         },
         "gate": {
           "digest": "3418624665558924",
@@ -33,9 +33,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "input_digest": {
-          "digest": "3c4ade92c6c25193",
-          "value": "824b721447eccab6dd56377d64384fd05733197ba4df91e662d084a3d5130cc8",
-          "why": "NYCD-162 合并后刷新 dup 基线（阈值未改）"
+          "digest": "12ec233ca8698570",
+          "value": "b44552b9a51ccfc0f1b07a95048fb7b6e790065c097f7278b4059a5eec9f618e",
+          "why": "第二批（NYCD-162）收尾刷新：本批新增事务升级/入口托管/Android 更新流程，dup 绝对值 19124、headroom 628（比例 1.45% < 3%）。阈值 ratio_max 3% / abs_cap_ratio 1.5% / abs_floor 5700 一个都没改，cap 变化来自 1.5% × 总 token 的推导。"
         },
         "note": {
           "digest": "297d1771d4e1699a",
@@ -43,9 +43,9 @@
           "why": "加入 dup 棘轮基线（dup_baseline.json）：它是棘轮判据的输入，与 rules.toml 同责；同时把基线重签到 88346348 的实测值"
         },
         "total_tokens": {
-          "digest": "46d9e14af686f594",
-          "value": 1301018,
-          "why": "NYCD-162 合并后刷新 dup 基线（阈值未改）"
+          "digest": "cf7e3e5f0f6faae6",
+          "value": 1316811,
+          "why": "第二批（NYCD-162）收尾刷新：本批新增事务升级/入口托管/Android 更新流程，dup 绝对值 19124、headroom 628（比例 1.45% < 3%）。阈值 ratio_max 3% / abs_cap_ratio 1.5% / abs_floor 5700 一个都没改，cap 变化来自 1.5% × 总 token 的推导。"
         },
         "yellow_headroom": {
           "digest": "27badc983df1780b",

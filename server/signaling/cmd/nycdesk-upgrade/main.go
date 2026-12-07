@@ -9,8 +9,16 @@ import (
 	"os"
 
 	"nycdesk/signaling/internal/upgradecmd"
+	"nycdesk/signaling/internal/versionflag"
 )
 
+// version 由构建脚本用 -X main.version 注入。工具自己也必须有版本号：排查现场时第一个
+// 要问的正是"这个 nycdesk-upgrade 是哪个版本"（三个服务二进制早就有 --version 了）。
+var version = "dev"
+
 func main() {
+	if code, handled := versionflag.Handle("nycdesk-upgrade", version, os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	os.Exit(upgradecmd.Main("nycdesk-upgrade", os.Args[1:]))
 }
