@@ -283,6 +283,8 @@ sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --check \
   --manifest https://<入口地址>/upgrade/manifest.json \
   --pub /opt/nycdesk/signaling/pki/upgrade-pub.pem --key-id nycd-upgrade-2026a \
   --ca /opt/nycdesk/signaling/tls/ca.pem
+# 4b) 预演（零副作用）：先看要换哪些文件、要重启哪些单元；0/10 与 --check 同义
+sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --dry-run --manifest … --pub … --key-id … --ca …
 # 5) 人执行升级（会重启服务、断开在线会话）
 sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --manifest … --pub … --key-id …
 ```

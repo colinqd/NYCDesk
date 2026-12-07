@@ -553,3 +553,77 @@ tokens 从 19462 涨到 19944 是 main 上前几个合并（161/164 等，`apps/
   将重启的单元」后返回 0，**不下载、不落 journal、不重启**；测试用假 Prober/Runner 断言"没有一次
   Runner 调用"。留到下一批做，避免收口这一轮再动事务代码。
 - 真 systemd 上的 `--apply`：仍待 Captain 低峰期实跑。
+
+# 第五批（2026-12-07，收口）：`--apply --dry-run` 预演
+
+用途：Captain 在低峰期跑真 `--apply` 之前，先看"会发生什么"。前提是它**真的什么都不做** ——
+一个会偷偷下载/建目录/写 journal 的"预演"等于一次没人盯着的真升级。
+
+## 实现
+
+- `internal/upgradecmd/main.go`：新 flag `--dry-run`；**必须与 `--apply` 一起用**，
+  否则 `exit 2`（单独用会被误当成一次 `--check`；"我以为只是看一眼，结果装了"是这套工具最坏的失败模式）。
+- 预演在 `Checker.Run` 拿到判定之后、`upgradeapply.Apply` 之前返回：只读地打印
+  「本机组件版本 / 清单版本 / 候选替换（源→目标）/ 将重启的单元」，退出码与 `--check` 同义
+  （0 已最新、10 有可升级）；半升级态仍是 6（`Inspect` 只读，预演也先被 journal 拦住）。
+- `internal/upgradecmd/report.go`：`applyPreview` / `previewApply` 只由 `Options` 的**静态字段**
+  （Files / Unit）算出，绝不调用 `Download` / `Runner` / `Health`；`report()` 多一个可选预演参数，
+  `--json` 时同一行 JSON 带 `"dry_run":true`、`"would_replace":[{name,target,unit}]`、`"would_restart":[…]`，
+  非预演时 JSON 与第三批逐字段相同（有用例钉住）。
+- 文档：`docs/signaling-upgrade.md` §2.4 新增「预演」小节（含 JSON 字段与退出码），
+  runbook §4.1 在"先 `--check`"与"人执行升级"之间插入 `--apply --dry-run` 一步。
+
+## 红→绿（五条关键断言各自被造红）
+
+1. **四类副作用调用零次**（变异：让 `previewApply` 偷偷下载一次）：
+   `dryrun_test.go:67: 预演不许下载产物，实际调用了 1 次 Download`；
+   再分别变异 Runner / Health：
+   `dryrun_test.go:70: 预演不许执行 systemctl（重启/reload），实际 1 次`、
+   `dryrun_test.go:73: 预演不许做健康检查，实际 1 次`。
+   同一用例还断言 `<install-dir>/upgrade` **目录没有被创建**（journal 会落在那里）。
+2. **缺 `--apply` 报用法错**（变异：把这条守卫关掉）：
+   `TestMainRefusesDryRunWithoutApply` 期望 2，实际拿到 **3**（它悄悄走成了一次 --check，撞到公钥缺失）。
+3. **文本预演报告**（变异：`would_restart` 打成 `WRONG`）：
+   `dryrun_test.go:162: 预演输出缺 "would_restart=nycdesk-signaling,nycdesk-muxd,nycdesk-relay"`。
+4. **JSON 预演字段**（同一变异：`"dry_run"` 打成 `false`）：
+   `dryrun_test.go:192: JSON 必须标明 dry_run 且 upgrade_available`。
+5. **非预演的 `--json` 不变**：`TestReportCheckJSONUnchangedWithoutPreview`（预演字段不许泄漏到 `--check`）。
+
+复原后：`ok nycdesk/signaling/internal/upgradecmd 1.765s`。
+
+## 顺手：已知 flake 补 NYCD-164 的观察
+
+`docs/known-flakes.md` 第 1 条（`host_audio_stop_keeps_video_flowing`）从「待复现」改成
+**已观察到**，把 NYCD-164 §5.1 的两处记录写进"状态/证据"：最终两轮全绿（`85/85`），
+其中一轮红过一次（`audio_after <= 1` 拿到 2 个在路上的包）；并注明**不是本次改动引起**、
+**没有放宽任何断言**。
+
+## 验证（第五批，本分支树）
+
+| 项 | 结果 |
+|---|---|
+| signaling 全量 `go test ./...` | 18 包全 ok |
+| `internal/upgradecmd` / `internal/app` / `internal/upgradeapply` `-race` | 三个包全 ok |
+| 门禁 `runall.py` | **10/10 PASS** |
+| selftest | 44/44 |
+| `gen.py --check` | 12 files（schema_rev=25） |
+| dup | **19944/1332657，cap 19990，headroom 46（YELLOW）** |
+
+**dup 的口径**：本批新增约 1.8k token 的 Go（`report.go` + `dryrun_test.go`），但 **dup tokens 与上一批
+完全相同（19944）** —— 因为顺手把 `dryrun_test` 里那段与 `main_test.go:92` 重复的
+「checker + signManifest + Run」抽成了 `upgradeResult`（消掉一个 58-token 块）。
+cap 随总 token 从 19963 涨到 19990，headroom 反而从 19 回到 **46**；阈值一个没动，
+基线按门禁要求刷新（`--update-baseline` + 重签 lock，see why）。仍是 YELLOW：下一批先抽公共段再写新测试。
+
+## 下一批 / 留给 Captain
+
+- 真 systemd 上的 `--apply`（先用 `--apply --dry-run` 看预演，再真跑）。预期输出：
+
+```bash
+sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --dry-run \
+  --manifest https://<入口>/upgrade/manifest.json --pub /opt/nycdesk/signaling/pki/upgrade-pub.pem \
+  --key-id nycd-upgrade-2026a --ca /opt/nycdesk/signaling/tls/ca.pem ; echo "exit=$?"
+# current_version=0.4.0 / manifest_version=… / upgrade_available=yes|no
+# dry_run=yes + would_replace=… -> …（单元 …）+ would_restart=…
+# exit=10（有新版）或 0（已最新）
+```

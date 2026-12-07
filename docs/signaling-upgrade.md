@@ -234,6 +234,30 @@ sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --manifest … --pub …
 `--allow-downgrade` 只影响"清单版本低于当前"这一条，签名/平台/渠道/回滚失败照样拒绝；
 **不存在**"校验失败也装"的开关。
 
+#### 预演：`--apply --dry-run`
+
+```bash
+sudo /opt/nycdesk/signaling/bin/nycdesk-upgrade --apply --dry-run \
+  --manifest https://<入口地址>/upgrade/manifest.json --pub … --key-id … --ca /opt/nycdesk/signaling/tls/ca.pem
+```
+
+它把"真要跑会发生什么"打印成一份报告，**零副作用**：不下载产物、不建 `<install-dir>/upgrade/`、
+不写 journal、不 restart 任何单元、不做健康检查。输出的四行是运维要核对的全部内容：
+
+```
+dry_run=yes                  # 未下载产物、未建临时目录、未写 journal、未重启任何单元
+would_replace=signaling-linux-0.5.0 -> /opt/nycdesk/signaling/bin/signaling-linux-amd64（单元 nycdesk-signaling）
+would_restart=nycdesk-signaling,nycdesk-muxd,nycdesk-relay
+dry_run_note=内容与线上相同的文件在真跑时会被跳过（要下载后才判断），所以上面是候选替换
+```
+
+- `--json` 时同一行 JSON 里带 `"dry_run":true`、`"would_replace":[{name,target,unit}]`、`"would_restart":[…]`，
+  以及本机/清单版本与组件表；
+- 退出码与真跑同一语义：**0 = 已是最新，10 = 有可升级版本**（脚本可直接分流），
+  半升级态仍是 **6**（预演也先被 journal 拦住，它只读不改）；
+- `--dry-run` **单独用是用法错（2）**，不会静默退化成一次 `--check` ——
+  "我以为只是看一眼，结果装了"是这套工具最坏的失败模式。
+
 #### 半升级态（断电 / 被 kill）
 
 `<install-dir>/upgrade/journal.json` 记录 `version`、`phase`、每个文件的旧位置。

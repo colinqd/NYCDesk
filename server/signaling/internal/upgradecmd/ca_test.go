@@ -119,7 +119,7 @@ func TestTLSClientRejectsUnusableCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]string{
-		"不存在": filepath.Join(dir, "missing.pem"),
+		"不存在":  filepath.Join(dir, "missing.pem"),
 		"不是证书": junk,
 	}
 	for name, path := range cases {
