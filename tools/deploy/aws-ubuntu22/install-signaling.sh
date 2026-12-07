@@ -43,6 +43,13 @@ UNIT_PATH="/etc/systemd/system/${SERVICE}.service"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_ROOT="$SCRIPT_DIR"
 CHANGED=0
+
+# 生效配置校验（模板里有 ≠ 线上跑的是那条：drop-in 用「ExecStart= 空值 + 整行重写」
+# 会把模板里的参数整条顶掉）。装完必须问 systemd 本身，不能 grep 模板。
+if [ -f "$SCRIPT_DIR/unit-effective.sh" ]; then
+  # shellcheck source=unit-effective.sh
+  . "$SCRIPT_DIR/unit-effective.sh"
+fi
 # 终端二维码渲染器（纯标准库 python3，随部署包一起分发）。找不到 python 时只是不打图，
 # 连接串照样打印——不能让「装完没有码」和「装失败」看起来一样。
 QR_HELPER="$SCRIPT_DIR/connect-qr.py"
@@ -587,6 +594,9 @@ else
   echo "注意: 部署包里没有 nycdesk-upgrade（--arch $ARCH）；自升级不可用，仍然可以手工重装。"
 fi
 install -d -m 0755 -o root -g root "$INSTALL_DIR/pki"
+# 升级发布目录：信令进程以 nycdesk 读它（单元里的 -upgrade-dir）。发布是"把文件丢进来"，
+# 所以这里只建目录、不清理已有内容 —— 覆盖一次发布目录等于让所有服务器收到旧清单。
+install -d -m 0750 -o root -g "$SVC_USER" /var/lib/nycdesk/upgrade
 for f in upgrade-pub.pem manifest-pub.pem; do
   if [ -f "$PKG_ROOT/pki/$f" ]; then
     install_if_changed "$PKG_ROOT/pki/$f" "$INSTALL_DIR/pki/$f" 0644 "root:$SVC_USER"
@@ -682,6 +692,27 @@ else
 fi
 
 systemctl daemon-reload
+
+# ---- 生效配置校验：模板里有 ≠ 线上有 ----
+# 本站点实测过：relay.conf / override.conf 用「ExecStart=（空值）+ 整行重写」覆盖启动参数，
+# 模板里那条带 -upgrade-dir 的 ExecStart 被整条顶掉 —— 安装"成功"、重启"成功"，而
+# /upgrade/ 是 404。所以这里读 systemctl show，缺参数就中止（此时服务还没重启，旧进程仍在跑）。
+if declare -F require_unit_args >/dev/null 2>&1; then
+  if ! require_unit_args "$SERVICE" "$UNIT_PATH" "-upgrade-dir /var/lib/nycdesk/upgrade"; then
+    echo "FAIL: 生效配置缺 -upgrade-dir，已中止安装（未重启服务）。" >&2
+    echo "      把 -upgrade-dir /var/lib/nycdesk/upgrade 加进你那条 drop-in 的 ExecStart 行后重跑本脚本。" >&2
+    exit 1
+  fi
+  if [ -n "$RELAY_ARGS" ]; then
+    if ! require_unit_args "$SERVICE" "$UNIT_PATH" "-relay-addr" "-relay-port"; then
+      echo "FAIL: 本次安装要启用中继，但生效的 ExecStart 里没有中继参数，已中止安装（未重启服务）。" >&2
+      exit 1
+    fi
+  fi
+else
+  echo "WARN: 部署包缺少 unit-effective.sh，跳过生效配置校验（-upgrade-dir 是否生效未确认）" >&2
+fi
+
 systemctl enable "$SERVICE" >/dev/null
 
 if [ "$CHANGED" -eq 1 ]; then

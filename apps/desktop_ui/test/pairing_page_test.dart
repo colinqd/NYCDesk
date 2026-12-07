@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nycdesk_desktop_ui/src/connect/link_mode.dart';
+import 'package:nycdesk_desktop_ui/src/connect/server_book.dart';
 import 'package:nycdesk_desktop_ui/src/endpoint/endpoint_config.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_gateway.dart';
 import 'package:nycdesk_desktop_ui/src/pairing/pairing_page.dart';
@@ -556,4 +558,122 @@ void main() {
     });
   });
 
+
+  group('角色 × 连接方式（docs/ui-ia.md §3）', () {
+    testWidgets('默认是直连：字段是被控端地址 + 配对码，主操作是「连接」', (WidgetTester tester) async {
+      final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
+        () async => const PairingTimeout(),
+      ]);
+      await pumpPage(tester, fake);
+
+      expectKey('pairingModeDirect');
+      expectKey('pairingModeSignaling');
+      expect(find.text('直连'), findsOneWidget);
+      // 「信令服务器」会在方式按钮与详情行各出现一次。
+      expect(find.text('信令服务器'), findsWidgets);
+      expect(find.text('不经服务器，直接填对方地址'), findsOneWidget);
+
+      // 直连只摆它需要的字段：被控端地址（下拉）+ 配对码，不出现「服务器」。
+      expectKey('pairingServerSelect');
+      expectKey('pairingConnectField');
+      expect(find.text('被控端地址'), findsOneWidget);
+      expect(find.text('服务器'), findsNothing);
+
+      final FilledButton submit =
+          tester.widget<FilledButton>(find.byKey(const Key('pairingSubmitButton')));
+      expect(submit.onPressed, isNotNull);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('pairingSubmitButton')),
+          matching: find.text('连接'),
+        ),
+        findsOneWidget,
+      );
+      expectNoKey('pairingModeNotice');
+    });
+
+    testWidgets('切到信令服务器：写明本端暂不支持 + 原因 + 能点的「改用直连」', (WidgetTester tester) async {
+      final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
+        () async => const PairingTimeout(),
+      ]);
+      await pumpPage(tester, fake);
+      await tester.tap(find.byKey(const Key('pairingModeSignaling')));
+      await tester.pumpAndSettle();
+
+      // 信令只摆它的字段（服务器 + 配对码），且只读：能填却按不动更容易被当成填错了。
+      expectKey('pairingSignalingServerField');
+      expectKey('pairingSignalingCodeField');
+      expectNoKey('pairingServerSelect');
+      expectNoKey('pairingConnectField');
+      expect(tester.widget<TextField>(find.byKey(const Key('pairingSignalingServerField'))).enabled,
+          isFalse);
+
+      expectKey('pairingModeNotice');
+      expect(find.textContaining('本端暂不支持信令服务器'), findsOneWidget);
+      expect(find.textContaining(kDesktopCapability.summary), findsOneWidget);
+      expect(find.textContaining('本次请改用直连'), findsOneWidget);
+
+      final FilledButton submit =
+          tester.widget<FilledButton>(find.byKey(const Key('pairingSubmitButton')));
+      expect(submit.onPressed, isNull, reason: '不可用的方式不许按得动');
+      expect(find.text('本端暂不支持'), findsOneWidget);
+      expectKey('pairingAltMode');
+      expect(find.text('改用直连'), findsOneWidget);
+    });
+
+    testWidgets('「改用直连」把界面切回可用状态', (WidgetTester tester) async {
+      final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
+        () async => const PairingTimeout(),
+      ]);
+      await pumpPage(tester, fake);
+      await tester.tap(find.byKey(const Key('pairingModeSignaling')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('pairingAltMode')));
+      await tester.pumpAndSettle();
+
+      expectKey('pairingConnectField');
+      expectNoKey('pairingModeNotice');
+      expectNoKey('pairingSignalingServerField');
+      final FilledButton submit =
+          tester.widget<FilledButton>(find.byKey(const Key('pairingSubmitButton')));
+      expect(submit.onPressed, isNotNull);
+    });
+
+    testWidgets('详情能读出「直连还是信令 / 哪台服务器 / pin 从哪来」', (WidgetTester tester) async {
+      final FakeServerBookStore books = FakeServerBookStore(const ServerBook(
+        servers: <ServerEntry>[ServerEntry(host: '192.168.1.20', port: 7812)],
+        selectedAddress: '192.168.1.20:7812',
+      ));
+      await tester.pumpWidget(MaterialApp(
+        home: PairingPage(
+          gateway: FakePairingGateway(<Future<PairingResult> Function()>[
+            () async => const PairingTimeout(),
+          ]),
+          serverBookStore: books,
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      expectKey('pairingStaticInfo');
+      expect(find.text('详情'), findsOneWidget);
+      expect(find.textContaining('直连 · 对端 192.168.1.20:7812'), findsOneWidget);
+      expect(find.textContaining('信令服务器'), findsWidgets);
+      expect(find.textContaining('身份来源'), findsOneWidget);
+      expect(find.textContaining('未记录：首次连上后自动记住'), findsOneWidget);
+    });
+
+    testWidgets('详情可以收起（收起后那些行不再占屏幕）', (WidgetTester tester) async {
+      final FakePairingGateway fake = FakePairingGateway(<Future<PairingResult> Function()>[
+        () async => const PairingTimeout(),
+      ]);
+      await pumpPage(tester, fake);
+      expect(find.textContaining('连接方式'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('pairingDetailsToggle')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('连接方式'), findsNothing);
+      expectKey('pairingStaticInfo');
+    });
+  });
 }

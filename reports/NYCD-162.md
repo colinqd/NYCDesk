@@ -155,3 +155,401 @@ BUILD SUCCESSFUL（android_server 109/0/0）
   （"Android 也验清单签名"）会得到一个没有信任锚的检查 —— 绿，但挡不住任何人。
 - dup 门禁这次从 558 掉到 27（黄）才被迫抽公共段：新代码第一次写就把 `ecdsasig` /
   `jsonwriter` / `upgradetest` 抽出来是更便宜的顺序，而不是先写两份再合并。
+
+---
+
+# 第二批（2026-12-07）：`--apply` 事务 · 入口托管 · Android 安装拉起
+
+## 交付
+
+### A. Linux 事务升级（`internal/upgradeapply`）
+
+- `Apply`：下载 → **size→sha256**（`Artifact.Verify`）→ 解包并用**包内 `SHA256SUMS`** 逐个核对
+  → 逐文件比较内容（一致则不替换/不重启）→ 旧文件 `rename` 进 `upgrade/rollback/<版本>/` →
+  新文件 `rename` 到位 → 只重启换过的单元 → 健康检查（`/healthz` + 入口 TCP + 中继前导
+  `ERR bad_token`，默认等 30s）→ 失败整批回滚 + 重启旧版本 + 再健康检查。
+- **半升级态**：`<install-dir>/upgrade/journal.json` 每次 rename 后落盘（`staging` /
+  `swapping` / `swapped` / `restarted` / `healthy` / `rolled_back` / `rollback_failed`）。
+  `--check`/`--apply` 发现非终态即返回 **6** 并打印 `PENDING`；`--recover` 回滚并重启。
+- `--version`：`nycdesk-upgrade` 自己也有（`-X main.version`，输出 `nycdesk-upgrade 0.4.0`），
+  build-deploy 已注入。
+- 退出码：沿用 0/10/1/2/3，新增 **4**（失败但已回滚且旧版本健康）、**5**（回滚失败或回滚后仍
+  不健康 → 人工）、**6**（半升级态）。
+- 发布侧：`tools/deploy/aws-ubuntu22/build-upgrade-bundle.sh`（tarball + 包内 SHA256SUMS +
+  待签清单 + 签名 + 逐平台 `upgrade-verify`）。
+
+### B. 入口托管 `/upgrade/`（`server/ingress/internal/muxd/upgrade.go`）
+
+- `muxd -upgrade-dir /var/lib/nycdesk/upgrade`：HTTP 请求落在**未命中传输前导**的中继分支上，
+  再判一次"是不是 HTTP"；TLS/中继分流规则未改（有专门测试钉住顺序）。
+- 只 GET（HEAD/POST → 405）；`..`、绝对路径、反斜杠、编码 `%2e%2e` → 400；前缀外/目录/
+  不存在 → 404；**符号链接/目录联接逃逸 → 403**（Windows 用 `mklink /J` 实测）。
+- 内容类型按扩展名；`manifest.json` 带 `Cache-Control: no-store`。
+- 目录不存在时入口照常启动（`event=muxd_upgrade_dir_missing`），`/upgrade/*` 返回 404。
+- 单元 `server/ingress/nycdesk-muxd.service` 已加该参数；`docs/ingress.md` §3.2 加建目录命令。
+
+### C. Android 安装拉起
+
+- `core/UpdateFlow.kt`：钉表为空 → 拒绝且不下载 → 清单 → 版本/平台/渠道 → 下载 →
+  `PackageManager.getPackageArchiveInfo` 读签名证书 SHA-256 → 指纹/size/sha256 →
+  `UpdateInstaller` 交给 `PackageInstaller`。依赖全部注入，JVM 单测跑完整链路。
+- `AndroidUpdateDeps.kt` + `UpdateInstallReceiver.kt`：`STATUS_PENDING_USER_ACTION` 必须
+  `startActivity` 打开系统安装界面（不做就"点了没反应"）；**不调用**
+  `setRequiresUserAction(false)`；`REQUEST_INSTALL_PACKAGES` 已加；`versionCode` 仍需递增。
+- `core/UpdateTexts.kt`：每个原因码一句不同文案；`installPrompt` 明确写"需要你点一下「安装」"；
+  空钉表 → "更新通道未启用"。
+- MainActivity 加「版本更新」区块（地址 + 检查更新 + 结论）。
+- 发布证书工具：`manifesttool release-cert --cert release.pem` 打印
+  `release_cert_sha256=`（与 `apksigner verify --print-certs` 同算法）；
+  `manifesttool gen-key --pub-out pub.pem` 一步出公钥 PEM。
+
+## 验证（本分支树，2026-12-07）
+
+| 项 | 结果 |
+|---|---|
+| `go vet ./...` + `go test ./... -race -count=1`（signaling） | 全 ok（新增 `upgradeapply`） |
+| ingress `go vet` + `go test` | 全 ok（新增 7 条 muxd 用例，符号链接逃逸在 Windows 用目录联接实测） |
+| `apps/android_server` `:app:testDebugUnitTest --rerun-tasks --offline` | **123 / 0 / 0**（第二批 +14） |
+| `apps/android` | **982 / 0 / 3**（main 前进后的基线，未下降） |
+| 门禁 / selftest / gen.py | **10/10 PASS**；selftest **44/44**；`gen.py --check` 12 files（dup **19124/19752，headroom 628**，收尾只刷一次基线） |
+| 端到端（本机 Windows，真进程） | `--version` → `nycdesk-upgrade 0.4.0`；`--check` 对 0.5.0 清单 → **exit 10**，输出三行 `current_version/manifest_version/upgrade_available`；造半升级 journal → **exit 6 + PENDING**；终态 journal 不挡检查；`build-upgrade-bundle.sh` 出包并逐平台 `upgrade-verify OK` |
+
+### 红→绿原文（第二批）
+
+```
+### A1 不检查 .. 穿越
+--- FAIL: TestUpgradeRejectsTraversalAndMethods  (plain traversal 期望 400，实际 404)
+### A2 manifest 不带 no-store
+--- FAIL: TestUpgradeServesManifestUncached  (清单必须 no-store)
+### B1 回滚什么都不做
+--- FAIL: TestApplyRollsBackWhenRestartFails  (signaling-linux-amd64 没有回滚："new-signaling")
+### B2 下载后不比摘要
+--- FAIL: TestApplyRefusesBadChecksumBeforeTouchingAnything  (必须报 bad_sha256：<nil>)
+### B3 看不见半升级态
+--- FAIL: TestMainRefusesPendingUpgrade  (有半升级态必须返回 6，实际 3)
+### C1 钉表为空也继续
+UpdateFlowTest > 钉表为空时通道关闭且不下载任何东西 FAILED   (12 tests, 1 failed)
+### 复原后
+ok upgradeapply / upgradecmd / muxd；android_server 123/0/0
+```
+
+五类失败路径（校验、rename、重启、健康检查、回滚后再失败）在 `apply_test.go` 里各一条，
+用真实临时目录 + 可注入的 rename/systemctl/健康探针；"回滚后仍不健康"与"回滚 rename 失败"
+分别断言 `ErrRollbackFailed` 与 journal `rollback_failed`。
+
+## 未验证 / 未交付（如实）
+
+1. **真 systemd 上的 `--apply` 没有在本机跑过**（Windows 无 systemctl）：CLI 只验证到下载前的
+   判定与 pending/journal 分支；事务本身由临时目录单测覆盖。上线第一次 `--apply` 请按
+   runbook §4.1 的顺序，先 `--check`（0/10）再 `--apply`，并保留 `journalctl -u nycdesk-signaling`。
+2. **无人值守 systemd timer 未交付**（设计见文档 §2.5；启用它等于授权自动重启）。
+3. **Android 真机安装没有验证**（`DEFERRED`，约定不碰任何手机）：三步验法是——① 点「检查更新」
+   看到"发现新版本"；② 系统安装界面出现且需要点「安装」；③ 安装后 `versionName` 变化、服务器
+   组件随之更新。钉表为空时第一步就会显示"更新通道未启用"，这是预期。
+4. 发布证书指纹仍未配置（需要 release keystore）。
+
+## 上线必须人工做的步骤（照做）
+
+1. **打包机**：`VERSION` 改成新版本 → `bash tools/deploy/aws-ubuntu22/build-deploy.sh`（两架构）。
+2. **打包机**：`bash tools/deploy/aws-ubuntu22/build-upgrade-bundle.sh --version <ver> --base-url https://<入口地址>/upgrade --min-from <线上版本> --key <私钥> --key-id nycd-upgrade-2026a`，
+   确认最后每平台一行 `OK … upgrade=true`。
+3. **服务器**：`sudo install -d -m 0750 -o root -g nycdesk /var/lib/nycdesk/upgrade`；
+   把 `manifest.json` 与 `*.tar.gz` 放进去（0644）。
+4. **服务器**：`muxd` 单元确认有 `-upgrade-dir /var/lib/nycdesk/upgrade`；没有就按新单元重启一次入口
+   （这一步会断在线会话，选低峰）。
+5. **服务器**：外部 `curl https://<入口地址>/upgrade/manifest.json` 应拿到 JSON 且
+   `cache-control: no-store`；`curl .../upgrade/<artifact>.tar.gz -o /tmp/x` 的 sha256 与清单一致。
+6. **服务器**：`nycdesk-upgrade --check …` → 0 或 10；再 `--apply`。
+7. **失败处置**：退出码 4 → 看日志，可重试一次；5 → 人工（文件已在 `upgrade/rollback/<ver>/`）；
+   6 → `--recover`。
+8. **手机**：要开更新通道，先把 release 证书 SHA-256 填进 `ApkUpdatePolicy.pinnedSignerSha256`
+   并出一个带 `versionCode+1` 的 APK —— 在填之前手机端只会显示"更新通道未启用"。
+
+## 第二批补：发布证书钉表与 release 签名（2026-12-07 用户批准后）
+
+- 钉表填入正式发布证书（`nycdesk-release.jks`，别名 `nycdesk`）的 SHA-256：
+  `eaec04c88865e10272ad6a66dc06d18654d69f67a3a8dcabbd4f1f2da7d29ca6`。
+- **一次真实的转录错误**：从 `keytool` 的 `EA:EC:04:C8:…` 抄成常量时写成了 `eaecc404…`。
+  用 `apksigner verify --print-certs` 对真实 release APK 复核时发现（正确值 `eaec04c8…`）。
+  这也是"两套独立工具互相对照"的价值——手抄 64 位 hex 出错率不低，而错一个字符的表现是
+  "用户永远装不上合法更新"。现在代码里的常量与签名后的 APK 逐字符相等（见验证）。
+- release 签名从 `NYCDESK_KEYSTORE_PROPERTIES` 指向的 properties 读
+  （`storeFile/storePassword/keyAlias/keyPassword`）；**未设置 → release 未签名 + 警告，
+  不退回 debug 签名**（实测：`app-release-unsigned.apk` + 警告行）。
+- `versionCode` 由 `buildSrc/NycdVersion.kt` 从 `VERSION` 推导（`major*10000+minor*100+patch`），
+  实测 debug/release 都是 `versionCode 400 / versionName 0.4.0`。
+- 共享给 NYCD-163 的位置：`apps/android_server/buildSrc/src/main/kotlin/NycdVersion.kt`
+  （`NycdVersion.text(File)` / `NycdVersion.code(String)`）。
+- 用例：钉表等于发布证书；用钉表验正式证书签的包放行；**内容哈希一致但换一把密钥签名**仍
+  拒绝；注入空钉表仍拒绝（fail-closed 与"当前有值"无关）。
+
+
+# 第三批（2026-12-07）：Captain 实装复核发现的三个缺陷
+
+三个缺陷都是「代码在我这儿是绿的、上机就是错的」，所以这一批的重点不是加功能，
+而是把每一处验收口径都用可执行的证据钉住（含每条新断言的「怎么让它红过」）。
+
+## 缺陷 1（阻断）：清单被入口以明文托管 —— 托管挪到 signaling，muxd 那条路径删除
+
+**根因**：第一版把 `/upgrade/` 静态托管放进 `muxd`。`muxd` 只搬字节、**不终止 TLS**，
+它上面能提供的只有明文 HTTP。于是 `https://<入口>/upgrade/manifest.json` 拿到的是入口转发过去的
+明文响应，`http://` 打过去同样是 200 —— "清单必须 https"这条契约在传输层已经不成立，
+而签名清单的全部意义都建立在"你拿到的是发布方在 https 上给的那份"。
+
+**改法**（托管搬到终止 TLS 的那个进程）：
+
+- 新增 `server/signaling/internal/app/upgradehttp.go`（197 行）：`isUpgradeHTTPPrefix` /
+  `replayConn` / `upgradeHandler` / `serveUpgradeConn` / `newUpgradeHandler` / `contentTypeFor`。
+- `internal/app/server.go`：`Config.UpgradeDir`（:69）；per-connection goroutine 在 TLS 握手之后
+  `bufio.Peek(5)`，`GET `/`HEAD ` 走 HTTP，其余用 `replayConn` 原样交回 ndjson（:306-320）。
+  **只对 `-transport ndjson` 生效**：WS transport 的握手本身就是 `GET /… Upgrade: websocket`。
+- `internal/app/launch.go`：`-upgrade-dir`。
+- 单元模板 `systemd/nycdesk-signaling.service.in`：ExecStart 加 `-upgrade-dir /var/lib/nycdesk/upgrade`；
+  `install-signaling.sh` 建目录 `0750 root:nycdesk`（**不清理已有内容** —— 清一次等于让所有检查拿到旧清单）；
+  `predeploy-check.sh` 加一条断言。
+- **删除** `server/ingress/internal/muxd/upgrade.go` 与 `upgrade_test.go`；`muxd` 的 `UpgradeDir` /
+  `-upgrade-dir` / 单元里的该参数一并删掉；`docs/ingress.md` 改为"托管不在入口"。
+
+**行为**（`upgradehttp.go`）：只 GET/HEAD（其它 405 + `Allow`）；`..`、绝对化的相对路径、`\` → 400；
+符号链接/目录联接逃逸 → 403；目录/不存在 → 404；`manifest.json` 带 `Cache-Control: no-store`；
+目录不存在时信令照常起，只打一行 `event=upgrade_dir_unavailable`。
+
+**验收（Captain 复核口径）**：
+
+```bash
+curl -sk -D- https://<入口>/upgrade/manifest.json | head -3   # 200 + cache-control: no-store
+curl -sk -o /dev/null -w '%{http_code}\n' https://<入口>/upgrade/nope.json        # 404
+curl -sk -o /dev/null -w '%{http_code}\n' https://<入口>/upgrade/leak/secret.json # 403（目录里放了逃逸链接）
+curl -s  -o /dev/null -w '%{http_code}\n' http://<入口>/upgrade/manifest.json     # 不再是 200
+```
+
+### 红→绿（缺陷 1）
+
+- `TestRunServesUpgradeOverListener` 第一次是**红的**：`读响应失败：unexpected EOF`。
+  原因：`http.Server.Serve` 把连接交给自己的 goroutine 后立刻返回，调用方紧接着 `Close`，
+  响应还没写完 —— 是真 bug，不是测试写错。改法：`ConnState` 在 `Closed/Hijacked` 时放行
+  `singleConnListener.Accept`，`Serve` 等到这条连接真的结束。→ 绿。
+- 一次变异同时打红 5 条（去掉 `no-store`、放行 `..`、放行所有方法、取消符号链接检查、
+  `isUpgradeHTTPPrefix` 恒 true）。原文：
+
+```
+--- FAIL: TestUpgradeHandlerServesManifestUncached        upgradehttp_internal_test.go:57: 清单必须 no-store，实际 "max-age=60"
+--- FAIL: TestUpgradeHandlerRejectsTraversalAndMethods    upgradehttp_internal_test.go:107: GET /upgrade/../manifest.json：期望 400，实际 404
+--- FAIL: TestUpgradeHandlerRejectsSymlinkEscape          upgradehttp_internal_test.go:132: 链接逃逸必须 403，实际 200
+--- FAIL: TestRunServesUpgradeOverListener                upgradehttp_internal_test.go:187: 清单必须 no-store："max-age=60"
+--- FAIL: TestUpgradePrefixSniffIsNarrow                  upgradehttp_internal_test.go:198: "{\"id\"" 不该被当成升级 HTTP 请求
+```
+
+复原后：`ok nycdesk/signaling/internal/app 2.743s`。
+`predeploy-check.sh` 新断言的正反向：模板里有 `-upgrade-dir /var/lib/nycdesk/upgrade` → `FOUND`；
+把它从模板里删掉 → `NOT_FOUND`（同一条 `grep -qE` 判据）。
+
+## 缺陷 2（阻断）：`--check` 用系统根、不认私有 PKI
+
+**根因**：更新机用的是自签私有 CA，`--check` 用系统根，线上每次检查都是
+`x509: certificate signed by unknown authority` + 退出码 **1**。退出码 1 是"可重试"档，
+脚本据此判定网络故障并退避重试 —— 永远重试不到成功，还把"配置缺信任锚"这个真因掩盖了。
+
+**改法**（`internal/upgradecmd/main.go`）：
+
+- 新 flag `--ca`，默认 `/opt/nycdesk/signaling/tls/ca.pem`（部署包里那张 CA）。
+- `newTLSClient`（:501）：读 PEM 建 `x509.NewCertPool` 并设 `tls.Config.RootCAs` ——
+  **设了 RootCAs 就只用这个池**（不回落系统根；能回落等于任何公网 CA 都能冒充更新机）。
+- 不可用 → `ca_bundle_unusable`，退出码 **3**（配置错，重试无用）。
+- 清单取回与 `--apply` 的产物下载**共用**同一个客户端：不存在"清单钉了、产物没钉"的缝。
+- 只有"这次真会发 https 请求"时才把 `--ca` 当必需：离线看本机路径清单不建 TLS 连接，不被挡。
+
+**Android 半边（`apps/android_server`）**：清单里带 APK 的 sha256 与发布签名指纹，但清单本身走 TLS ——
+TLS 被中间人替换时，"自己签的清单 + 自己的 APK"会通过后面两道校验。所以下载路径也钉：
+
+- 新增 `core/UpdateTlsPin.kt`：钉**签发 CA** 的 SPKI SHA-256（与客户端 `TlsPin`、
+  Go 侧 `secure.FingerprintSPKI` 同一口径），**用 pin 取代链校验**；链上必须有签发 CA（≥2 张），
+  只有叶子报 `tls_chain_incomplete`、**不退回**比叶子；空钉表 = 通道关闭（`tls_update_pin_missing`）。
+- 钉表放 `app/src/main/assets/update-pins.txt`（值 `b4dda2d5…`，与 `pki/manifest.json` 的 `pins` 相同）：
+  pin 是部署事实，不写进 Kotlin 源码（写进去要撞 `trustpin` 门禁，也会让"改字符串发版"变成常规操作）。
+- `AndroidUpdateDeps`：`SSLContext` + pin 锚定 `X509TrustManager`，主机名不参与判定
+  （pin 已把身份绑到公钥）；JSSE 会把信任失败包进 `SSLHandshakeException`，所以顺着 cause
+  把 `UpdateTlsPinException` **原样抛出**。
+- `UpdateFlow`：`UpdateTlsPinException` → `Rejected(reason)` 而不是 `Failed(MANIFEST_UNREACHABLE)`，
+  界面文案"已拒绝（可能有人在中间）"。
+
+### 红→绿（缺陷 2）
+
+- 变异：`newTLSClient` 里加 `InsecureSkipVerify: true`（模拟"信任锚没生效"）：
+
+```
+--- FAIL: TestTLSClientRejectsUnknownCA   ca_test.go:107: 错 CA 必须被拒：能连上说明信任锚没生效（系统根或 InsecureSkipVerify 在放行）
+--- FAIL: TestCheckFetchesManifestOverPrivatePKI   ca_test.go:183: 错 CA 应当被归为 manifest_unreachable，实际 <nil>
+```
+
+复原后 `ok nycdesk/signaling/internal/upgradecmd 2.216s`。
+- Kotlin 变异（去掉 `UpdateFlow` 的 pin 分支 + 让 `require` 不比对 pin），3 条红：
+
+```
+RED: 更新服务器身份不对时如实拒绝而不是报网络故障 | ClassCastException: UpdateOutcome$Failed cannot be cast to UpdateOutcome$Rejected
+RED: CA 不在钉表里时拒绝 | AssertionError: 应当拒绝，实际通过了
+RED: 钉叶子不认 CA 的口径下拒绝 | AssertionError: 应当拒绝，实际通过了
+22 tests completed, 3 failed
+```
+
+复原后 `BUILD SUCCESSFUL`（整包 132 用例 0 失败）。
+
+## 缺陷 3：`build-upgrade-bundle.sh` 在 Windows 上必挂
+
+**根因**：脚本把 MSYS 路径（`/d/...`、`/tmp/...`）直接交给**原生**程序 `openssl` 与 `go run`，
+它们不认识 MSYS 路径；同时 `2>/dev/null` 把错误吞掉，于是"文件不存在"表现成一句看不懂的失败。
+`--arch` 默认要两个架构，而 Windows 打包机上通常只有本机架构的产物 → 直接 `die`。
+
+**改法**（`tools/deploy/aws-ubuntu22/build-upgrade-bundle.sh`）：
+
+- `native_exe_path()`（`cygpath -w`）用于所有交给 openssl / go 的路径：`-in`、`-out`、`--key`、
+  `--in`、`--out`、`--pub`；`tar` 仍用 `cygpath -m` + `--force-local`。
+- 去掉静默重定向：`openssl pkey` 失败时报出实际路径并说明"openssl 是原生程序"；
+  `stat` 改成"先探测一次 `-c` 是否可用，再取值"，不再 `2>/dev/null || stat -f`。
+- `--arch`：默认**只登记已有产物的架构**（三个二进制齐才算完整），并在开头打印选了哪些；
+  显式 `--arch arm64`/`both` 而缺产物时给一条明确提示；非法值（`mips`）报 `只接受 amd64|arm64|both`。
+- 结尾"下一步"改成：放进**信令**机的 `/var/lib/nycdesk/upgrade/`，由信令以 https 托管。
+
+**实测（Git Bash / Windows，本分支树）**：
+
+```
+$ bash tools/deploy/aws-ubuntu22/build-upgrade-bundle.sh --package "$T/pkg" --out "$T/out" \
+      --version 0.5.0 --base-url https://signal.example.com/upgrade --min-from 0.4.0 \
+      --key "$T/key8.pem" --key-id nycd-upgrade-test
+  arch=amd64（自动：/tmp/tmp.ZFlqdyOO5D/pkg/bin 里三个二进制齐的架构）
+  nycdesk-server-0.5.0-linux-amd64.tar.gz
+  signed key_id=nycd-upgrade-test fingerprint=bd6bcf549ee14831 version=0.5.0
+  OK version=0.5.0 platform=linux-amd64 upgrade=true sha256=8390d12a5cb2ee60b53f09e3d9ca1a5f5ebee940af04ff9a252d81c7dc7fa863 size=463
+  == 产物 == ./manifest.json ./manifest.unsigned.json ./nycdesk-server-0.5.0-linux-amd64.tar.gz ./upgrade-pub.pem
+```
+
+（`$T` 是临时目录，密钥是**临时生成的 P-256 测试密钥**，与发布私钥无关，测完即删。）
+
+修之前同一台机器上的真实失败（逐字）：
+
+```
+ecparam: Can't open "/tmp/tmp.rBGPrlwLy3/key.pem" for writing, No such file or directory
+manifesttool: 读 /tmp/tmp.ZFlqdyOO5D/key.pem 失败：open /tmp/tmp.ZFlqdyOO5D/key.pem: The system cannot find the path specified.
+```
+
+三条 `--arch` 反例（exit 都是 2）：
+
+```
+--arch arm64 缺产物：/tmp/…/pkg/bin 里没有 signaling-linux-arm64 muxd-linux-arm64 nycdesk-relay-linux-arm64；已有的完整架构：amd64
+--arch 只接受 amd64|arm64|both，收到 "mips"
+```
+
+## 验证数字（第三批，本分支树 2026-12-07）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| signaling 全量 | `cd server/signaling && go vet ./... && go test ./... -count=1` | 18 个包全 ok（含 `test/e2e` 8.2s、`test/qa` 37.2s） |
+| signaling 关键包 race | `go test ./internal/app/ ./internal/upgradecmd/ ./internal/upgradeapply/ -race` | 三个包全 ok |
+| ingress | `cd server/ingress && go vet ./... && go build ./... && go test ./... -race` | `internal/muxd` ok 4.46s |
+| android_server | `cd apps/android_server && ./gradlew :app:testDebugUnitTest --rerun-tasks` | **132 用例 0 失败**（第二批 123，本批 +9：UpdateTlsPin 8 + UpdateFlow 1） |
+| 门禁 | `python tools/ci/runall.py` | **10/10 PASS** |
+| selftest | `python tools/ci/runall.py --selftest` | 44/44 |
+| 协议 | `python protocol/codegen/gen.py --check` | 12 files up to date（schema_rev=25） |
+| dup | `python tools/ci/dupcheck.py` | 19462/1320472（1.47%），cap 19807，headroom **345**，input `d5a891afbec3` |
+
+dup 基线按门禁提示刷新了一次（`--update-baseline`），并按规则重签了 `rules.lock.json`
+（`--update-lock --why "…阈值未改"`），两个文件都已转成 LF；阈值一个没动。
+headroom 从第二批的 628 降到 345（本批新增的测试与 handler 里有一段结构相近），仍 PASS，但已接近 200 黄线：
+下一批开工前应先抽一次公共段（`singleConnListener`/`replayConn` 的测试脚手架与新用例的 fixture 是候选）。
+
+## 仍需人工 / 未验证（如实）
+
+- **真 systemd 上的 `/upgrade/` 与 `--apply`**：本机是 Windows，无 `systemctl`。托管路径已由
+  `TestRunServesUpgradeOverListener` 在**真监听器**上验证（TLS 握手层以上；该用例跑的是无 TLS 的
+  `Run`，握手层由生产单元提供）。四条 `curl` 验收由 Captain 重装后执行。
+- **Android 真机**：不碰任何手机（用户口径）。`UpdateTlsPin` 只在 JVM 单测里用 devcert 夹具验证，
+  真机与真服务器的 TLS 握手未验 → DEFERRED。出包后用户自装的三步验法：
+  ①填 `https://<入口>/upgrade` 点"检查更新"，应出现版本号而不是"连不上"；
+  ②把 assets 里的 pin 改成错值重发一版，应报"已拒绝（可能有人在中间）"；
+  ③正常路径上系统弹安装界面并成功装上新版本。
+- **Android 钉的是哪张 CA**：按 Captain 原话钉 `b4dda2d5…`（= `pki/manifest.json` 的 `pins`，即信令 CA）。
+  更新清单与产物现在由信令进程托管，用的正是这张 CA 的叶子，口径自洽；若将来更新机换成另一张 CA，
+  **必须同时改 `assets/update-pins.txt` 与 `pki/manifest.json` 并重发包**（单测里有一条钉住两边一致）。
+- `predeploy-check.sh` 的新断言只做了 grep 正反向验证，未在完整部署包上跑（本机缺 `dist/signaling-deploy`）。
+
+## 上线必须人工做的步骤（第三批，照做）
+
+1. **重装 signaling**：新单元带 `-upgrade-dir /var/lib/nycdesk/upgrade`，`install-signaling.sh` 会建目录；
+   `systemctl daemon-reload && systemctl restart nycdesk-signaling`。日志里应有
+   `upgrade_dir=/var/lib/nycdesk/upgrade path=/upgrade/`。
+2. **重装 muxd**：新单元**没有** `-upgrade-dir`；`systemctl daemon-reload && systemctl restart nycdesk-muxd`。
+3. 按上面四条 `curl` 复核：https 200 + `no-store`、https 404、https 403、**明文 http 不再是 200**。
+4. `nycdesk-upgrade --check … --ca /opt/nycdesk/signaling/tls/ca.pem` → 0 或 10；
+   把 `--ca` 指到一个错文件应得 **3**（`ca_bundle_unusable`）。
+5. Android 侧：新 APK 已内置 `update-pins.txt`（`b4dda2d5…`），用户自装后按上面三步验。
+
+# 第四批（2026-12-07，收口）：装完校验**生效** ExecStart —— drop-in 会把模板里的参数整条顶掉
+
+Captain 在 AWS 上装完复核时踩到：`/etc/systemd/system/nycdesk-signaling.service.d/` 下的
+`override.conf` / `relay.conf` 用「`ExecStart=` 空值 + 整行重写」覆盖启动参数 —— systemd 的语义是
+**最后一次赋值生效**，空值那行把模板里的整条 ExecStart 清掉。于是模板里有 `-upgrade-dir`、
+线上进程没有：安装"成功"、重启"成功"、日志里没有 `upgrade_dir=`、`/upgrade/` 404，
+而仓库里每个 grep 都显示参数在。**检查的对象（模板）与被检查的对象（生效配置）不是同一个。**
+
+## 改法
+
+- 新增 `tools/deploy/aws-ubuntu22/unit-effective.sh`（install 与 predeploy 共用）：
+  - `unit_args_state <service> <arg>…` → 0 无法评估 / 1 全部命中 / 2 有缺失（缺失项打到 stdout）；
+  - `unit_missing_remedy` → 打印处置并列出站点自己的 drop-in 路径；
+  - `require_unit_args` → 命中或无法评估返回 0（无法评估打 WARN），缺失返回 1。
+  判据只来自 `systemctl show -p ExecStart --value`，**不 grep 模板**。
+- `install-signaling.sh`：`systemctl daemon-reload` 之后、**重启之前**校验；缺 `-upgrade-dir`
+  → 打印处置 + 非零退出（此时旧进程仍按旧参数在跑，不会留下"看起来装好了"的状态）；
+  启用中继时同时校验 `-relay-addr` / `-relay-port`；部署包缺这个文件时 WARN 而不是静默通过。
+- `predeploy-check.sh`：新增 5b 段做同一条断言；`unit-effective.sh` 进必检文件清单；
+  打包机没有 systemd 时报 **SKIP**（不是 PASS）。
+- `build-deploy.sh`：把 `unit-effective.sh` 打进部署包。
+- `docs/signaling-deploy-runbook.md` §4.1：新增「部署形态的坑」四条规则（先 `systemctl show`、
+  装完会自动中止、升级参数同步进 drop-in、中继同理）。
+- `docs/known-flakes.md`：Captain 要求顺手记 flake，仓库此前没有集中列表，新建：
+  `local_input`（已确认，`reports/NYCD-132.md:216`）；`host_audio_stop_keeps_video_flowing`
+  标 **待复现**（Captain 转述曾偶发红，本线程未复现；写清复现方法与"待复现不能用来解释一次红"）。
+
+## 红→绿（假 systemctl 的 ExecStart 夹具）
+
+```
+# 有 -upgrade-dir
+生效配置确认：nycdesk-signaling 的 ExecStart 含 -upgrade-dir /var/lib/nycdesk/upgrade
+rc=0
+# drop-in 覆盖掉（ExecStart 里没有该参数）
+rc=1
+FAIL: 生效的 ExecStart 里没有：-upgrade-dir /var/lib/nycdesk/upgrade
+      后果：该功能不会生效（… 症状是 200 变 404）。
+      最可能的原因：/etc/systemd/system/nycdesk-signaling.service.d/ 下有 drop-in 用「ExecStart=（空值）+ 整行重写」覆盖了启动参数。
+      处置：把缺的参数加进那条 drop-in 的 ExecStart 行（不要只改模板），然后
+            systemctl daemon-reload && systemctl restart nycdesk-signaling
+```
+
+（第二组的 `require_unit_args … || exit 1` 之后没有打印 `NOT_REACHED` —— 中止真的发生了。）
+`predeploy-check.sh` 的 5b 段用同一组夹具：有参数 → `PASS 生效 ExecStart 含 -upgrade-dir`；
+去掉参数 → `FAIL 生效 ExecStart 缺：-upgrade-dir …`；无 systemctl → `SKIP 本机不是目标服务器`。
+
+## 验证（第四批，本分支树，已 rebase 到 main `aacd061e`）
+
+| 项 | 结果 |
+|---|---|
+| 门禁 `runall.py` | **10/10 PASS** |
+| selftest | 44/44 |
+| `gen.py --check` | 12 files（schema_rev=25） |
+| dup | **19944/1330861（1.50%），cap 19963，headroom 19 → YELLOW** |
+| 脚本语法 | 四个改动的脚本 `bash -n` 全过 |
+
+**dup 余量只剩 19（YELLOW）——如实说明归属**：这一批只加了 `.sh` 与 `.md`，而 dup 不统计这两类；
+tokens 从 19462 涨到 19944 是 main 上前几个合并（161/164 等，`apps/android/app` 平台代码 10243→10574）
+造成的。本批自身只有一条 70 token 的重复块（`upgradehttp_internal_test.go:158` ↔ `w16_test.go:220`
+的"起服务等 ready"样板，分属 `package app` 与 `package app_test`，跨包无法共用私有夹具）。
+基线已按门禁提示刷新（`--update-baseline`）并重签 `rules.lock.json`，**阈值一个没动**。
+**下一批开工前必须先抽公共段**（规则：不许抬 cap）。
+
+## 未做 / 下一批
+
+- `nycdesk-upgrade --dry-run`（Captain 说跑真 `--apply` 之前可能先用它验）：本批未做。做法已经清楚——
+  在 `Main` 里 `--apply` + `--dry-run` 时走 `Checker.Run` 拿到 plan，打印「将替换的文件 → 目标路径 /
+  将重启的单元」后返回 0，**不下载、不落 journal、不重启**；测试用假 Prober/Runner 断言"没有一次
+  Runner 调用"。留到下一批做，避免收口这一轮再动事务代码。
+- 真 systemd 上的 `--apply`：仍待 Captain 低峰期实跑。

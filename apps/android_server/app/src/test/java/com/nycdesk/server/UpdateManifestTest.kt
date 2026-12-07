@@ -4,25 +4,12 @@ import com.nycdesk.server.core.ApkVerification
 import com.nycdesk.server.core.UpdateCheck
 import com.nycdesk.server.core.UpdateManifests
 import com.nycdesk.server.core.UpdateReasons
+import com.nycdesk.server.support.manifestJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateManifestTest {
-
-    private fun manifestJson(
-        version: String = "0.5.0",
-        minFrom: String = "0.4.0",
-        channel: String = "prod",
-        platform: String = "android-arm64",
-        sha: String = "ab".repeat(32),
-        size: Long = 4096,
-    ) = """
-        {"schema":1,"channel":"$channel","version":"$version","released_at":"2026-12-06T12:00:00Z",
-         "min_from_version":"$minFrom","signing_key_id":"nycd-upgrade-test","signature":"cafe",
-         "artifacts":[{"platform":"$platform","url":"https://signal.example.com/upgrade/app.apk",
-                       "sha256":"$sha","size":$size,"notes":"手机端"}]}
-    """.trimIndent()
 
     private fun evaluate(
         json: String = manifestJson(),

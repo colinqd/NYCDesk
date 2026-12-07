@@ -41,6 +41,7 @@
 #include "nycdesk/session/audio_wire.hpp"
 #include "nycdesk/session/camera_session.hpp"
 #include "nycdesk/session/camera_wire.hpp"
+#include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/peer_error_report.hpp"
 #include "nycdesk/session/p2p_path.hpp"
 #include "nycdesk/session/peer_session.hpp"
@@ -179,22 +180,6 @@ UnlockResult PerformUnlock(SessionControlBackend* backend, const protocol::Unloc
 
 }  // namespace
 
-// 一条会话是从哪条路来的。日志与脚本都按这两个词读（`session_link=`）：它是"这次到底走了
-// 哪条路"的唯一答案，也是"两种传输同时武装着"这条性质的证据。
-enum class LinkKind : std::uint8_t { kDirect = 0, kRelay = 1, kUdp = 2 };
-
-const char* LinkKindName(LinkKind kind) noexcept {
-  switch (kind) {
-    case LinkKind::kRelay:
-      return "relay";
-    case LinkKind::kUdp:
-      return "udp_punched";
-    case LinkKind::kDirect:
-      break;
-  }
-  return "direct";
-}
-
 // 等一条会话连接：直连监听与中继票**同时**武装，先到先得。
 //
 // 返回 Ok 且 *out == nullptr = 收到停止请求（与旧的 accept 循环同一个出口：不是错误）。
@@ -209,7 +194,8 @@ namespace {
 constexpr std::uint32_t kDirectPollMs = 200;
 
 Status AcquireSessionSocket(const HostConfig& config, transport::Listener& listener,
-                            log::EventSink& event_sink, std::unique_ptr<Socket>* out, LinkKind* kind) {
+                            log::EventSink& event_sink, std::unique_ptr<Socket>* out, LinkKind* kind,
+                            LinkFacts* facts) {
   while (true) {
     if (config.stop_requested != nullptr && config.stop_requested->load()) {
       return Status::Ok;
@@ -232,6 +218,12 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
         continue;
       }
       *kind = LinkKind::kDirect;
+      if (facts != nullptr) {
+        // 平台 Socket 不暴露 getpeername，所以只写**确实知道**的：这条监听的真实地址与端口。
+        // 对端留空 = unknown —— 不拿 lan_ipv4.front() 去猜"这次连接落在哪块网卡上"。
+        facts->local = std::string(config.bind_addr) + ":" +
+                       std::to_string(static_cast<unsigned>(listener.bound_port()));
+      }
       *out = std::move(session_socket);
       return Status::Ok;
     }
@@ -244,9 +236,13 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     if (config.udp_punch) {
       std::unique_ptr<transport::Socket> punched;
       std::string punch_reason;
-      const Status punch_status = config.udp_punch(&punched, &punch_reason);
-      if (punch_status == Status::Timeout || punch_status == Status::NotFound) {
-        // 这一刻没有对端在打洞：正常空轮询，不是错误。
+      LinkFacts punch_facts;
+      const Status punch_status = config.udp_punch(&punched, &punch_reason, &punch_facts);
+      if (punch_status == Status::Timeout || punch_status == Status::NotFound ||
+          punch_status == Status::Busy) {
+        // 空轮询的两种形态：Timeout/NotFound = 没有对端在打洞；Busy = 信令链路重连中，
+        // 这一刻问不到。两者都不是错误，也不该每 200ms 打一行 —— 链路状态由
+        // `signaling_state=` 那一行负责（NYCD-164：这里以前把 Busy 写成 InvalidArgument）。
       } else if (!IsOk(punch_status) || punched == nullptr) {
         // 打洞这一级自己已经把原因打成 p2p_path=udp_failed …；这里只留一行归属清楚的记录。
         std::printf("session_link=udp_skipped reason=%s\n",
@@ -263,6 +259,9 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
           continue;
         }
         *kind = LinkKind::kUdp;
+        if (facts != nullptr) {
+          *facts = std::move(punch_facts);
+        }
         *out = std::move(session_socket);
         return Status::Ok;
       }
@@ -272,8 +271,8 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
     }
     transport::RelayEndpoint grant;
     const Status polled = config.relay_grant(&grant);
-    if (polled == Status::Timeout) {
-      continue;  // 这一刻没有票：正常空轮询，不是错误
+    if (polled == Status::Timeout || polled == Status::Busy) {
+      continue;  // 这一刻没有票（或信令在重连）：正常空轮询，不是错误
     }
     if (!IsOk(polled)) {
       // 票本身不可用（过期/字段缺失）：壳已打过具体原因，这里只留一行归属清楚的记录。
@@ -302,6 +301,10 @@ Status AcquireSessionSocket(const HostConfig& config, transport::Listener& liste
       continue;
     }
     *kind = LinkKind::kRelay;
+    if (facts != nullptr) {
+      // 中继会话的本端是一条临时 TCP 连接，本端地址这一层拿不到；只写对端（中继入口）。
+      facts->remote = std::string(grant.host) + ":" + std::to_string(static_cast<unsigned>(grant.port));
+    }
     *out = std::move(session_socket);
     return Status::Ok;
   }
@@ -1089,10 +1092,11 @@ Status RunHost(const HostConfig& config) {
   // 一次坏连接不该把被控端带走 —— 这就是"新宿主 × 老客户端"那一格的行为定义。
   std::unique_ptr<Socket> session_socket;
   LinkKind link = LinkKind::kDirect;
+  LinkFacts link_facts;
   {
     std::unique_ptr<Socket> acquired;
     const Status acquired_status =
-        AcquireSessionSocket(config, *owned_listener, event_sink, &acquired, &link);
+        AcquireSessionSocket(config, *owned_listener, event_sink, &acquired, &link, &link_facts);
     if (!IsOk(acquired_status)) {
       return acquired_status;
     }
@@ -1102,7 +1106,7 @@ Status RunHost(const HostConfig& config) {
     session_socket = std::move(acquired);
   }
   // 这一行是"这一版真的有两条路"的逐会话证据：报告、脚本与现场排障都按它读。
-  std::printf("session_link=%s\n", LinkKindName(link));
+  std::printf("%s\n", FormatSessionLink(link, link_facts).c_str());
   std::fflush(stdout);
   std::unique_ptr<Channel> channel =
       transport::MakeConnectedChannel(std::move(session_socket), config.channel, clock);

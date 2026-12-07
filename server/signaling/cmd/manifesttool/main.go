@@ -22,6 +22,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -64,6 +65,8 @@ func main() {
 		status = runUpgradeSign(os.Args[2:])
 	case "upgrade-verify":
 		status = runUpgradeVerify(os.Args[2:])
+	case "release-cert":
+		status = runReleaseCert(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		status = exitOK
@@ -77,13 +80,14 @@ func main() {
 
 func usage() {
 	fmt.Fprint(os.Stderr, `用法：
-  manifesttool gen-key --out key.pem [--key-id id]
+  manifesttool gen-key --out key.pem [--key-id id] [--pub-out pub.pem]
   manifesttool sign    --key key.pem --in manifest.json [--out signed.json] [--key-id id]
   manifesttool verify  --manifest signed.json --key-id id --pub key.pem [--now RFC3339]
   manifesttool vector  --key key.pem --key-id id --out vector.json
   manifesttool load    --manifest candidate.json --key-id id --pub key.pem --store last-good.json [--bundled b.json] [--now RFC3339]
   manifesttool upgrade-sign   --key key.pem --in upgrade.json [--out signed.json] [--key-id id]
   manifesttool upgrade-verify --manifest upgrade.json --key-id id --pub key.pem --platform linux-amd64 [--version 0.4.0]
+  manifesttool release-cert --cert release.pem
 `)
 }
 
@@ -91,6 +95,7 @@ func runGenKey(args []string) int {
 	flags := flag.NewFlagSet("gen-key", flag.ContinueOnError)
 	out := flags.String("out", "", "私钥输出路径（PEM PKCS#8，权限 0600）")
 	keyID := flags.String("key-id", "", "可选：只用于打印，提示把哪把公钥加进客户端内置表")
+	pubOut := flags.String("pub-out", "", "可选：把公钥写成 PEM（服务器侧验签用，别再手工 hex→PEM）")
 	if err := flags.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -116,6 +121,19 @@ func runGenKey(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "manifesttool: %v\n", err)
 		return exitUsage
+	}
+	if *pubOut != "" {
+		der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "manifesttool: 编码公钥失败：%v\n", err)
+			return exitUsage
+		}
+		blob := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+		if err := os.WriteFile(*pubOut, blob, 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "manifesttool: 写公钥失败：%v\n", err)
+			return exitUsage
+		}
+		fmt.Printf("wrote %s\n", *pubOut)
 	}
 	fmt.Printf("wrote %s\npublic_key_spki_hex=%s\nfingerprint=%s\n",
 		*out, spkiHex(&key.PublicKey), public.LogFingerprint())
@@ -630,5 +648,40 @@ func runUpgradeVerify(args []string) int {
 	}
 	fmt.Printf("OK version=%s platform=%s upgrade=%t sha256=%s size=%d\n",
 		plan.Manifest.Version, plan.Artifact.Platform, plan.Upgrade, plan.Artifact.SHA256, plan.Artifact.Size)
+	return exitOK
+}
+
+// runReleaseCert 打印发布证书的 SHA-256 指纹（小写 hex）。
+//
+// 这个值就是 Android 更新通道的信任锚（ApkUpdatePolicy.pinnedSignerSha256），也是
+// `apksigner verify --print-certs` 打出来的那个 SHA-256。单独做成一条命令是为了让
+// "填进代码的那个数"有一个可复核的来源，而不是从某个截图里抄。
+func runReleaseCert(args []string) int {
+	flags := flag.NewFlagSet("release-cert", flag.ContinueOnError)
+	certPath := flags.String("cert", "", "发布证书（PEM 或 DER）")
+	if err := flags.Parse(args); err != nil {
+		return exitUsage
+	}
+	if *certPath == "" {
+		fmt.Fprintln(os.Stderr, "manifesttool: 必须给 --cert")
+		return exitUsage
+	}
+	data, err := os.ReadFile(*certPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: 读 %s 失败：%v\n", *certPath, err)
+		return exitUsage
+	}
+	der := data
+	if block, _ := pem.Decode(data); block != nil {
+		der = block.Bytes
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "manifesttool: %s 不是 X.509 证书：%v\n", *certPath, err)
+		return exitUsage
+	}
+	digest := sha256.Sum256(certificate.Raw)
+	fmt.Printf("release_cert_sha256=%s\nsubject=%s\nnot_after=%s\n",
+		hex.EncodeToString(digest[:]), certificate.Subject, certificate.NotAfter.UTC().Format(time.RFC3339))
 	return exitOK
 }

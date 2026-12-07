@@ -49,7 +49,7 @@ void main() {
   }
 
   group('连接状态机', () {
-    test('未连接：说明这条链路是什么（桌面端不经信令），不显示对端', () {
+    test('未连接：说明这条链路是直连（不经信令），不显示对端', () {
       final StatusBarSnapshot snapshot = build();
       expect(snapshot.linkPhase, LinkPhase.idle);
       expect(snapshot.linkValue, '未连接');
@@ -61,7 +61,8 @@ void main() {
     test('连接中：progress 语气，没有对端与时长', () {
       final StatusBarSnapshot snapshot = build(phase: PairingPhase.connecting);
       expect(snapshot.linkPhase, LinkPhase.connecting);
-      expect(snapshot.linkValue, '连接中…');
+      // 状态词三端共用四个（docs/ui-ia.md §3.3）：不在状态词上带省略号。
+      expect(snapshot.linkValue, '连接中');
       expect(snapshot.linkTone, StatusTone.progress);
     });
 
@@ -88,14 +89,14 @@ void main() {
       expect(snapshot.sessionElapsed, '2:05:09');
     });
 
-    test('失败：显示具体错误原因，而不是"失败"两个字', () {
+    test('失败：显示具体错误原因，而不是只有"失败"两个字', () {
       final StatusBarSnapshot snapshot = build(
         phase: PairingPhase.failed,
         failureKind: PairingFailureKind.wire,
         errorWire: 'TLS_PIN_MISMATCH',
       );
       expect(snapshot.linkPhase, LinkPhase.failed);
-      expect(snapshot.linkValue, '连接失败');
+      expect(snapshot.linkValue, '失败');
       expect(snapshot.linkTone, StatusTone.error);
       expect(snapshot.linkDetail, contains('服务器证书不匹配'));
       expect(snapshot.linkDetail, contains('TLS_PIN_MISMATCH'));
@@ -117,10 +118,12 @@ void main() {
       expect(snapshot.linkDetail, contains('连接超时'));
     });
 
-    test('已断开：给出这次是怎么结束的', () {
+    test('会话结束后状态词仍是「未连接」，detail 说清这次是怎么结束的', () {
+      // 状态词只留四个：结束不是第五种状态，而是一次「未连接」加一句原因；
+      // 内部 phase 仍是 ended，壳靠它决定要不要显示那行原因。
       final StatusBarSnapshot snapshot = build(endedNote: '会话已结束（本端断开或对端关闭）');
       expect(snapshot.linkPhase, LinkPhase.ended);
-      expect(snapshot.linkValue, '已断开');
+      expect(snapshot.linkValue, '未连接');
       expect(snapshot.linkDetail, contains('会话已结束'));
     });
   });

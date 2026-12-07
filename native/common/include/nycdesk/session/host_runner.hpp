@@ -26,6 +26,7 @@
 #include "nycdesk/media/camera.hpp"
 #include "nycdesk/media/interfaces.hpp"
 #include "nycdesk/session/file_transfer.hpp"
+#include "nycdesk/session/link_info.hpp"
 #include "nycdesk/session/session_control.hpp"
 #include "nycdesk/transport/channel.hpp"
 #include "nycdesk/transport/relay.hpp"
@@ -75,7 +76,7 @@ struct HostConfig {
   //
   // 为什么是"取票的回调"而不是一张票：票是信令**推送**来的，一次运行会来很多张，且每张
   // 一次有效。把它当成启动参数，就仍然是"启动时定死一种传输"。
-  // 回调必须不阻塞：返回 Status::Timeout = 这一刻没有票（不是错误）。
+  // 回调必须不阻塞：返回 Status::Timeout / Status::Busy = 这一刻没有票（不是错误）。
   using RelayGrantSource = std::function<Status(transport::RelayEndpoint*)>;
   RelayGrantSource relay_grant;
 
@@ -87,9 +88,13 @@ struct HostConfig {
   //
   // 为什么把打洞放在回调里而不是 RunHost 里：打洞要信令（punch_offer 的转推），而 common
   // 不认识信令连接；回调是两者之间唯一的接口，失败原因由它自己打成 `p2p_path=udp_failed …`
-  // 一行（不许被吞成 accept 超时）。回调必须不阻塞：返回 Timeout/NotFound = 这一刻没有对端在打洞。
-  using UdpPunchSource =
-      std::function<Status(std::unique_ptr<transport::Socket>* out, std::string* reason)>;
+  // 一行（不许被吞成 accept 超时）。没有对端时回调必须**快速**返回 Timeout/NotFound/Busy；
+  // 真打起来时可以阻塞一个打洞预算（≤3s，两端的探测必须落在同一时间窗里）。
+  //
+  // facts 是这次会话自己的地址与 RTT（打洞阶段量的），由本层写进 `session_link=` 一行。
+  // 回调不知道这些值时保持空白：日志写 unknown，不写 0.0.0.0 这种"看起来像地址"的假值。
+  using UdpPunchSource = std::function<Status(std::unique_ptr<transport::Socket>* out,
+                                              std::string* reason, LinkFacts* facts)>;
   UdpPunchSource udp_punch;
 
   // E2：非空时在会话主循环前强制 SRP-6a 配对，客户端必须持有同一个码

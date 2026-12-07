@@ -46,6 +46,25 @@ void main() {
     expectNoKey('controlledConnectionCard');
   });
 
+  testWidgets('角色与两种方式：本页明确是「被控端」，直连与信令各写一行事实', (WidgetTester tester) async {
+    // 被控端不用分段控件：桌面宿主同时监听本机端口并（可选）注册信令，两条路同时成立。
+    // 所以这里断言的是「两条路各自的现状」，而不是一个能切换的开关。
+    await _pumpPage(tester, controller);
+    expectKey('controlledRoleCard');
+    expect(find.text('被控端'), findsWidgets);
+    expect(find.text('允许别人控制我'), findsOneWidget);
+    expectKey('controlledRoleDirect');
+    expectKey('controlledRoleSignaling');
+    expect(
+      tester.widget<SelectableText>(find.byKey(const Key('controlledRoleDirect'))).data,
+      contains('尚未监听'),
+    );
+    expect(
+      tester.widget<SelectableText>(find.byKey(const Key('controlledRoleSignaling'))).data,
+      contains('未启用'),
+    );
+  });
+
   testWidgets('点「允许被控」后进入等待，并把配对码/端口/pin 摆出来', (WidgetTester tester) async {
     await _pumpPage(tester, controller);
     await tester.tap(find.byKey(const Key('controlledAllowButton')));

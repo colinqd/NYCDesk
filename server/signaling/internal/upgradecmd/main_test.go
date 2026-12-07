@@ -5,10 +5,14 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"nycdesk/signaling/internal/upgradeapply"
 	"nycdesk/signaling/internal/upgrademanifest"
 	"nycdesk/signaling/internal/upgradetest"
 )
@@ -189,5 +193,65 @@ func TestPlatformOf(t *testing.T) {
 		if got := platformOf(input[0], input[1]); got != want {
 			t.Fatalf("platformOf(%v)=%q，期望 %q", input, got, want)
 		}
+	}
+}
+
+func TestClassifyApplySeparatesRollbackOutcomes(t *testing.T) {
+	cases := []struct {
+		err  error
+		want int
+	}{
+		{fmt.Errorf("wrap: %w", upgradeapply.ErrRolledBack), ExitRolledBack},
+		{fmt.Errorf("wrap: %w", upgradeapply.ErrRollbackFailed), ExitRollbackFailed},
+		{fmt.Errorf("wrap: %w", upgradeapply.ErrManualRecovery), ExitRollbackFailed},
+		{fmt.Errorf("wrap: %w", upgradeapply.ErrPendingUpgrade), ExitPending},
+		{fmt.Errorf("wrap: %w", upgrademanifest.ErrBadSignature), ExitReject},
+		{fmt.Errorf("wrap: %w", upgradeapply.ErrDownload), ExitFailure},
+	}
+	for _, item := range cases {
+		if got := classifyApply(item.err); got != item.want {
+			t.Fatalf("%v：期望 %d，实际 %d", item.err, item.want, got)
+		}
+	}
+}
+
+// 半升级态必须在拉清单之前就被拦住：此时清单说什么都不重要。
+func TestMainRefusesPendingUpgrade(t *testing.T) {
+	install := t.TempDir()
+	work := filepath.Join(install, "upgrade")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := `{"version":"0.5.0","phase":"swapped","files":[],"units":[]}`
+	if err := os.WriteFile(filepath.Join(work, "journal.json"), []byte(record), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code := Main("nycdesk-upgrade", []string{
+		"--check", "--install-dir", install, "--manifest", "unused.json", "--key-id", "ignored",
+	})
+	if code != ExitPending {
+		t.Fatalf("有半升级态必须返回 %d，实际 %d", ExitPending, code)
+	}
+}
+
+// 终态 journal（上次成功）不该挡住新的检查。
+func TestMainIgnoresHealthyJournal(t *testing.T) {
+	install := t.TempDir()
+	work := filepath.Join(install, "upgrade")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := `{"version":"0.5.0","phase":"healthy","files":[],"units":[]}`
+	if err := os.WriteFile(filepath.Join(work, "journal.json"), []byte(record), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 清单与公钥都不存在：应当走到"公钥不可用"（拒绝），而不是被 pending 挡住。
+	code := Main("nycdesk-upgrade", []string{
+		"--check", "--install-dir", install,
+		"--manifest", filepath.Join(install, "missing.json"),
+		"--key-id", "ignored", "--pub", filepath.Join(install, "missing.pem"),
+	})
+	if code != ExitReject {
+		t.Fatalf("终态 journal 不应被当成 pending（期望 %d），实际 %d", ExitReject, code)
 	}
 }

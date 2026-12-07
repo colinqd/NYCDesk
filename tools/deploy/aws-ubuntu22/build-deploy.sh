@@ -148,7 +148,7 @@ for arch in $ARCHS; do
   build_one "$arch" "$INGRESS_DIR" muxd "$OUT_DIR/bin/muxd-linux-$arch" "-X main.version=$APP_VERSION"
   build_one "$arch" "$SIGNALING_DIR" relay "$OUT_DIR/bin/nycdesk-relay-linux-$arch" "-X main.version=$APP_VERSION"
   # 升级工具自己也进包：线上没有 go 工具链，缺了它就等于"只能人工 scp"。
-  build_one "$arch" "$SIGNALING_DIR" nycdesk-upgrade "$OUT_DIR/bin/nycdesk-upgrade-linux-$arch"
+  build_one "$arch" "$SIGNALING_DIR" nycdesk-upgrade "$OUT_DIR/bin/nycdesk-upgrade-linux-$arch" "-X main.version=$APP_VERSION"
   ls -l "$OUT_DIR/bin/signaling-linux-$arch" "$OUT_DIR/bin/signtool-linux-$arch" \
         "$OUT_DIR/bin/muxd-linux-$arch" "$OUT_DIR/bin/nycdesk-relay-linux-$arch" \
         "$OUT_DIR/bin/nycdesk-upgrade-linux-$arch" | sed 's/^/    /'
@@ -161,7 +161,7 @@ install -m 0644 "$INGRESS_DIR/nycdesk-muxd.service" "$OUT_DIR/systemd/"
 install -m 0644 "$REPO/server/relay/nycdesk-relay.service" "$OUT_DIR/systemd/"
 # connect-qr.py 是装完打印二维码用的（纯标准库，不需要目标机装任何包）。
 # 漏装的表现是「装完只有地址没有码」——所以它在 predeploy 里是必检项。
-for f in install-signaling.sh healthcheck.sh predeploy-check.sh connect-qr.py; do
+for f in install-signaling.sh healthcheck.sh predeploy-check.sh unit-effective.sh connect-qr.py; do
   install -m 0755 "$HERE/$f" "$OUT_DIR/$f"
 done
 for f in smoke-client.ps1 README.md; do

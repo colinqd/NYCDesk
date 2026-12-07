@@ -66,10 +66,15 @@ class Client {
   Status StartPushPump();
 
   // 申请中继：发出 105（只带 session_id），等服务器推送授权。需要先 StartPushPump。
+  //
+  // 链路未就绪（没 Dial 过、或重连期间被 Close）返回 Status::Busy = 这一刻问不到，
+  // 稍后重试；**不是** InvalidArgument（那是"调用方传了非法参数"，会把一次正常的
+  // 断线重连写成调用方的错，见 NYCD-164）。
   Status RequestRelay(const protocol::SignalingRelay& request, protocol::SignalingRelay* grant,
                       std::uint32_t timeout_ms);
 
   // 只等推送（被控端：服务器在观众申请时把授权推给它）。
+  // Timeout = 这一刻没有票；Busy = 链路未就绪（重连中），两者都不是错误。
   Status WaitRelayGrant(protocol::SignalingRelay* grant, std::uint32_t timeout_ms);
 
   // ---- UDP 打洞撮合（schema_rev 23，NYCD-158）----
@@ -80,7 +85,7 @@ class Client {
                      protocol::SignalingPunchReply* reply, std::uint32_t timeout_ms);
 
   // 等**对端**的 punch_offer 转推。被控端用它：它不认识会话，直到有人想打洞才动。
-  // Timeout = 这一刻还没有（正常空轮询），不是错误。
+  // Timeout = 这一刻还没有（正常空轮询）；Busy = 信令链路重连中、这一刻问不到，也不是错误。
   Status WaitPunchOffer(protocol::SignalingPunchOffer* offer, std::uint32_t timeout_ms);
 
   // 最近一次 server_to_client 的 signaling.error（无错误时 code 为空）。

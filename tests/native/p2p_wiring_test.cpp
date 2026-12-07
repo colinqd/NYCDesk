@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "mini_test.hpp"
+#include "punch_rendezvous.hpp"
 #include "nycdesk/common/hex.hpp"
 #include "nycdesk/protocol_codec_gen.hpp"
 #include "nycdesk/session/p2p_wiring.hpp"
@@ -37,10 +38,10 @@ using nycdesk::protocol::PunchEndpoint;
 using nycdesk::protocol::SignalingPunchOffer;
 using nycdesk::protocol::SignalingPunchReply;
 using nycdesk::session::PunchAttempt;
-using nycdesk::session::PunchExchange;
 using nycdesk::session::PunchOutcome;
 using nycdesk::session::PunchRole;
 using nycdesk::session::PunchWiringConfig;
+using nycdesk::session::PunchExchange;
 using nycdesk::session::RunPunchExchange;
 using nycdesk::session::BuildStunCandidates;
 using nycdesk::session::ProbeStunChain;
@@ -49,6 +50,8 @@ using nycdesk::session::ToPunchPeer;
 using nycdesk::session::MakePunchEndpoint;
 using nycdesk::transport::UdpAddress;
 using nycdesk::test::NatKind;
+using nycdesk::test::Rendezvous;
+using nycdesk::test::RendezvousExchange;
 using nycdesk::test::SimNat;
 using nycdesk::test::VirtualNet;
 
@@ -67,61 +70,6 @@ std::string Text(const UdpAddress& address) {
   std::snprintf(buffer, sizeof(buffer), "%s:%u", address.host, static_cast<unsigned>(address.port));
   return buffer;
 }
-
-// 信令替身：两端各一个实例，共享同一个 Rendezvous。
-//
-// 为什么用替身而不是起真信令服务：这一段要钉的是"谁在什么顺序上做什么"（被控端等 offer、
-// 控制端先提交、两端都拿到对端端点才动手），而不是 NDJSON 编解码 —— 后者由 Go 侧
-// registry/punch_test.go 与 codec 用例覆盖。用它换来的是确定性：没有真端口、没有 TLS、没有等待。
-struct Rendezvous {
-  std::mutex mu;
-  std::condition_variable cv;
-  PunchEndpoint endpoints[2];
-  bool submitted[2]{false, false};
-  std::atomic<int> socket_opens{0};
-};
-
-class RendezvousExchange final : public PunchExchange {
- public:
-  RendezvousExchange(std::shared_ptr<Rendezvous> rv, int side) : rv_(std::move(rv)), side_(side) {}
-
-  Status WaitPeerOffer(SignalingPunchOffer* out, std::uint32_t timeout_ms) override {
-    if (out == nullptr) {
-      return Status::InvalidArgument;
-    }
-    std::unique_lock<std::mutex> lock(rv_->mu);
-    const int other = 1 - side_;
-    if (!rv_->cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                          [&] { return rv_->submitted[other]; })) {
-      return Status::Timeout;
-    }
-    out->session_id = "sess-158";
-    out->endpoint = rv_->endpoints[other];
-    return Status::Ok;
-  }
-
-  Status SubmitSelf(const SignalingPunchOffer& self, SignalingPunchReply* reply,
-                    std::uint32_t /*timeout_ms*/) override {
-    if (reply == nullptr) {
-      return Status::InvalidArgument;
-    }
-    std::lock_guard<std::mutex> lock(rv_->mu);
-    rv_->endpoints[side_] = self.endpoint;
-    rv_->submitted[side_] = true;
-    const int other = 1 - side_;
-    reply->session_id = self.session_id;
-    reply->matched = rv_->submitted[other];
-    if (reply->matched) {
-      reply->peer = rv_->endpoints[other];
-    }
-    rv_->cv.notify_all();
-    return Status::Ok;
-  }
-
- private:
-  std::shared_ptr<Rendezvous> rv_;
-  int side_;
-};
 
 // 两端必须**同时**推进打洞（阻塞版一次只推进一端，两端在同一线程里必然互相等死），
 // 所以这里把两端的请求攒齐，再由**后到的那个调用方**用 DrivePunch 一起推。
@@ -320,7 +268,7 @@ std::uint32_t StreamRoundTripMs(nycdesk::transport::UdpStreamSocket& a,
 // 红过的方式：把 ToPunchPeer 里的 `peer.mapping = endpoint.mapping` 删掉 → 本用例第二条断言红。
 TEST(p2p_wiring_endpoint_maps_both_directions) {
   const PunchEndpoint endpoint =
-      MakePunchEndpoint(PbxAddress("0.0.0.0", 48123), PbxAddress("203.0.113.9", 62011),
+      MakePunchEndpoint(PbxAddress("192.168.110.228", 48123), PbxAddress("203.0.113.9", 62011),
                         NatMapping::EndpointIndependent, 0x5151ULL, true);
   CHECK_EQ(endpoint.local_port, 48123);
   CHECK_EQ(endpoint.observed_addr, std::string("203.0.113.9"));
@@ -336,7 +284,7 @@ TEST(p2p_wiring_endpoint_maps_both_directions) {
   // 三条平写而不用 CHECK_EQ：UdpAddress 的比较失败时 mini_test 只打 <value>，
   // 看不出到底是哪一半错了。
   CHECK(peer.local.valid());
-  CHECK(std::strcmp(peer.local.host, "0.0.0.0") == 0);
+  CHECK(std::strcmp(peer.local.host, "192.168.110.228") == 0);
   CHECK_EQ(peer.local.port, static_cast<std::uint16_t>(48123));
   // 老的 rev 24 对端（不发 local_addr）仍按调用方给的候选地址走，两者都空时 local 为空。
   PunchEndpoint legacy = endpoint;
@@ -345,11 +293,17 @@ TEST(p2p_wiring_endpoint_maps_both_directions) {
   CHECK(!ToPunchPeer(legacy).local.valid());
 
   // STUN 没通时：observed 留空但 supports 仍为 true（"不知道自己的公网映射" ≠ "不支持打洞"）。
-  const PunchEndpoint blind = MakePunchEndpoint(PbxAddress("0.0.0.0", 40000), UdpAddress{},
+  const PunchEndpoint blind = MakePunchEndpoint(PbxAddress("192.168.110.228", 40000), UdpAddress{},
                                                 NatMapping::Unknown, 9, true);
   CHECK(blind.supports);
   CHECK(blind.observed_addr.empty());
   CHECK(!ToPunchPeer(blind).observed.valid());
+
+  // 本端地址**不知道**时不许编一个：以前 RunPunchExchange 在这里硬写 0.0.0.0，
+  // 对端于是拿到一个不可用的 local 候选（NYCD-164 的现场缺陷）。转换层钉住"空进空出"。
+  const PunchEndpoint unset = MakePunchEndpoint(UdpAddress{}, UdpAddress{}, NatMapping::Unknown, 10, true);
+  CHECK(unset.local_addr.empty());
+  CHECK_EQ(unset.local_port, static_cast<std::uint16_t>(0));
 }
 
 // 被控端不主动开 UDP：没人来打洞时必须**一个 socket 都不开**，原因写"没人来打"。

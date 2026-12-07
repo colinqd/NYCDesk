@@ -1,0 +1,206 @@
+package app
+
+// 升级托管在**信令**这一端：入口 muxd 不终止 TLS，把静态文件挂在它上面只能以明文提供，
+// 与"清单必须 https"直接冲突（NYCD-162 第三轮缺陷 1）。
+// 这里测的是"TLS 握手之后看到的是一个 HTTP 请求"这条分流，以及托管本身的安全边界。
+// 用白盒（package app）是因为 handler 与分流判据刻意不导出：外部不该知道托管细节。
+
+import (
+	"bufio"
+	"context"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func upgradeFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(`{"schema":1}`), 0o644); err != nil {
+		t.Fatalf("写清单失败：%v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "server.tar.gz"), []byte("gz"), 0o644); err != nil {
+		t.Fatalf("写产物失败：%v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatalf("建子目录失败：%v", err)
+	}
+	return root
+}
+
+func mustUpgradeHandler(t *testing.T, root string) *upgradeHandler {
+	t.Helper()
+	handler, err := newUpgradeHandler(root, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatalf("构造 handler 失败：%v", err)
+	}
+	return handler
+}
+
+func TestUpgradeHandlerServesManifestUncached(t *testing.T) {
+	handler := mustUpgradeHandler(t, upgradeFixture(t))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/upgrade/manifest.json", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("应 200，实际 %d", recorder.Code)
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("清单必须 no-store，实际 %q", got)
+	}
+	if got := recorder.Header().Get("Content-Type"); !strings.Contains(got, "application/json") {
+		t.Fatalf("内容类型不对：%q", got)
+	}
+	if recorder.Body.String() != `{"schema":1}` {
+		t.Fatalf("响应体不对：%q", recorder.Body.String())
+	}
+
+	// 产物本身不变（tar.gz 是不可变的：靠 manifest 里的哈希换版本，不靠缓存策略）。
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/upgrade/server.tar.gz", nil))
+	if recorder.Code != http.StatusOK || recorder.Header().Get("Cache-Control") == "no-store" {
+		t.Fatalf("产物应可缓存 200，实际 %d cache=%q", recorder.Code, recorder.Header().Get("Cache-Control"))
+	}
+}
+
+func TestUpgradeHandlerHeadHasNoBody(t *testing.T) {
+	handler := mustUpgradeHandler(t, upgradeFixture(t))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodHead, "/upgrade/manifest.json", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("HEAD 应 200，实际 %d", recorder.Code)
+	}
+	if recorder.Body.Len() != 0 {
+		t.Fatalf("HEAD 不该有响应体：%q", recorder.Body.String())
+	}
+	if recorder.Header().Get("Content-Length") == "" {
+		t.Fatal("HEAD 仍应给出 Content-Length（客户端靠它决定下不下载）")
+	}
+}
+
+func TestUpgradeHandlerRejectsTraversalAndMethods(t *testing.T) {
+	handler := mustUpgradeHandler(t, upgradeFixture(t))
+	cases := []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/upgrade/../manifest.json", 400},
+		{http.MethodGet, "/upgrade//manifest.json", 400},
+		{http.MethodGet, "/manifest.json", 404},
+		{http.MethodGet, "/upgrade/", 404},
+		{http.MethodGet, "/upgrade/sub", 404},
+		{http.MethodGet, "/upgrade/nope.json", 404},
+		{http.MethodPost, "/upgrade/manifest.json", 405},
+	}
+	for _, item := range cases {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(item.method, item.path, nil))
+		if recorder.Code != item.want {
+			t.Fatalf("%s %s：期望 %d，实际 %d", item.method, item.path, item.want, recorder.Code)
+		}
+	}
+}
+
+func TestUpgradeHandlerRejectsSymlinkEscape(t *testing.T) {
+	root := upgradeFixture(t)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.json"), []byte("secret"), 0o644); err != nil {
+		t.Fatalf("写外部文件失败：%v", err)
+	}
+	link := filepath.Join(root, "leak")
+	if err := os.Symlink(outside, link); err != nil {
+		if runtime.GOOS != "windows" {
+			t.Skipf("这台机器不允许创建符号链接：%v", err)
+		}
+		// Windows 上建不了符号链接（要开发者模式/管理员），用目录联接做同一个逃逸。
+		if output, err := exec.Command("cmd", "/c", "mklink", "/J", link, outside).CombinedOutput(); err != nil {
+			t.Skipf("建不了目录联接（%v）：%s", err, output)
+		}
+	}
+	handler := mustUpgradeHandler(t, root)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/upgrade/leak/secret.json", nil))
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("链接逃逸必须 403，实际 %d", recorder.Code)
+	}
+}
+
+func TestUpgradeHandlerRequiresDirectory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatalf("写文件失败：%v", err)
+	}
+	if _, err := newUpgradeHandler(file, nil); err == nil {
+		t.Fatal("-upgrade-dir 指到普通文件时必须报错，不能静默起来")
+	}
+	if _, err := newUpgradeHandler(filepath.Join(t.TempDir(), "missing"), nil); err == nil {
+		t.Fatal("-upgrade-dir 不存在时必须报错")
+	}
+}
+
+// 真监听路径：证明 Run 在 TLS 之后真的把 HTTP 请求接走了（只有 handler 能用是不够的）。
+func TestRunServesUpgradeOverListener(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan net.Addr, 1)
+	go func() {
+		_ = Run(ctx, Config{
+			Listen:        "127.0.0.1:0",
+			SweepInterval: time.Hour,
+			UpgradeDir:    upgradeFixture(t),
+			Logger:        log.New(io.Discard, "", 0),
+			Ready:         func(addr net.Addr) { ready <- addr },
+		})
+	}()
+	var addr net.Addr
+	select {
+	case addr = <-ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("服务端未在 3s 内就绪")
+	}
+	conn, err := net.Dial("tcp", addr.String())
+	if err != nil {
+		t.Fatalf("连接失败：%v", err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "GET /upgrade/manifest.json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatalf("写请求失败：%v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("读响应失败：%v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("状态码不对：%d", response.StatusCode)
+	}
+	if response.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("清单必须 no-store：%q", response.Header.Get("Cache-Control"))
+	}
+}
+
+// 同一台服务上，ndjson 信令不能被这条分流抢走：既不能把信令帧当 HTTP，
+// 也不能把非 GET/HEAD 的 HTTP 当信令（判据只认 GET/HEAD 前缀）。
+func TestUpgradePrefixSniffIsNarrow(t *testing.T) {
+	for _, prefix := range [][]byte{
+		[]byte(`{"id"`), []byte("NYCDESK-RELAY/1"), []byte("POST "), []byte("GETX"), []byte("HEAD"),
+	} {
+		if isUpgradeHTTPPrefix(prefix) {
+			t.Fatalf("%q 不该被当成升级 HTTP 请求", prefix)
+		}
+	}
+	for _, prefix := range [][]byte{[]byte("GET /"), []byte("HEAD /")} {
+		if !isUpgradeHTTPPrefix(prefix) {
+			t.Fatalf("%q 应当是升级 HTTP 请求", prefix)
+		}
+	}
+}

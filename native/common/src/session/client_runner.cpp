@@ -1452,13 +1452,16 @@ Status RunClient(const ClientConfig& config) {
   // 直连与中继在"谁先说话"上不同：中继要先过票据前导，配上了才轮到 TLS。
   // 但两边的结果都是"一条已验身份的加密流"，所以后面一行代码都不用改。
   std::unique_ptr<Channel> channel;
+  LinkKind link = LinkKind::kDirect;
+  LinkFacts linked;
   // 打洞优先（NYCD-158）：成功就省掉中继那一整跳，失败不影响下面任何一条路。
   // 失败原因由回调自己打了 `p2p_path=udp_failed …`，这里只留一行归属清楚的记录。
   bool punched = false;
   if (config.udp_punch) {
     std::unique_ptr<transport::Socket> punched_stream;
     std::string punch_reason;
-    const Status punch_status = config.udp_punch(&punched_stream, &punch_reason);
+    LinkFacts punch_facts;
+    const Status punch_status = config.udp_punch(&punched_stream, &punch_reason, &punch_facts);
     if (IsOk(punch_status) && punched_stream != nullptr) {
       transport::Socket* raw = nullptr;
       transport::SessionTlsInfo punched_info;
@@ -1473,11 +1476,15 @@ Status RunClient(const ClientConfig& config) {
         channel = transport::MakeConnectedChannel(std::unique_ptr<transport::Socket>(raw),
                                                   config.channel, clock);
         punched = true;
+        link = LinkKind::kUdp;
+        linked = std::move(punch_facts);
       } else {
         std::fprintf(stderr, "client: 打洞通道上的会话 TLS 握手失败（%s），改走下一级\n",
                      StatusName(punched_tls));
       }
-    } else if (punch_status != Status::Timeout && punch_status != Status::NotFound) {
+    } else if (punch_status != Status::Timeout && punch_status != Status::NotFound &&
+               punch_status != Status::Busy) {
+      // Busy = 信令链路重连中，这一刻问不到：不是打洞失败，不写成回落原因。
       std::printf("path=udp_fallback reason=%s\n",
                   punch_reason.empty() ? StatusName(punch_status) : punch_reason.c_str());
       std::fflush(stdout);
@@ -1514,6 +1521,20 @@ Status RunClient(const ClientConfig& config) {
     };
     channel = transport::MakeMessageChannel(dial, config.channel, clock);
   }
+
+  // 与宿主同一份格式（link_info.hpp）：主控端日志也必须能独立回答"这次是不是 UDP"。
+  // 直连/中继的 remote 就是拨号目标；本端地址这一层拿不到（平台 Socket 不暴露），
+  // 所以留空写 unknown —— 不拿回环或 0.0.0.0 冒充。
+  if (!punched) {
+    link = relay.configured() ? LinkKind::kRelay : LinkKind::kDirect;
+    if (relay.configured()) {
+      linked.remote = std::string(relay.host) + ":" + std::to_string(static_cast<unsigned>(relay.port));
+    } else if (endpoint.host[0] != 0) {
+      linked.remote = std::string(endpoint.host) + ":" + std::to_string(static_cast<unsigned>(endpoint.port));
+    }
+  }
+  std::printf("%s\n", FormatSessionLink(link, linked).c_str());
+  std::fflush(stdout);
 
   if (config.oversize_probe) {
     // 反证：超过上限的载荷必须被**本地**拒收（不是发出去让对端崩）。

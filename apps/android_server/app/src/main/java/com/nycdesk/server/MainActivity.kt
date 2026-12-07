@@ -30,6 +30,9 @@ import com.nycdesk.server.core.PlatformCompat
 import com.nycdesk.server.core.RelayAdvertisement
 import com.nycdesk.server.core.ServerPorts
 import com.nycdesk.server.core.ServerState
+import com.nycdesk.server.core.UpdateFlow
+import com.nycdesk.server.core.UpdateOutcome
+import com.nycdesk.server.core.UpdateTexts
 
 /**
  * 手机端服务器的界面。
@@ -64,6 +67,9 @@ class MainActivity : Activity() {
     private lateinit var relayText: TextView
     private lateinit var selfCheckButton: Button
     private lateinit var selfCheckText: TextView
+    private lateinit var updateField: EditText
+    private lateinit var updateButton: Button
+    private lateinit var updateText: TextView
     private lateinit var entryField: EditText
     private lateinit var signalingField: EditText
     private lateinit var relayField: EditText
@@ -176,6 +182,28 @@ class MainActivity : Activity() {
         selfCheckText.setTextIsSelectable(true)
         column.addView(selfCheckText)
 
+        column.addView(section("版本更新"))
+        updateField = EditText(this).apply {
+            hint = "更新地址，如 https://你的域名/upgrade"
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            textSize = 14f
+        }
+        column.addView(updateField)
+        updateButton = button("检查更新") { runUpdateCheck() }
+        column.addView(updateButton)
+        updateText = label("", 12f, color = MUTED)
+        updateText.setTextIsSelectable(true)
+        column.addView(updateText)
+        column.addView(
+            label(
+                "· 安装包会先按发布签名证书与 sha256 校验；校验不过就不装。" +
+                    "· 系统会弹出安装界面，需要你点一下「安装」（普通 App 不能静默安装）。",
+                12f,
+                color = MUTED,
+            ),
+        )
+
         column.addView(section("服务器证书指纹（填进客户端的 pin）"))
         pinText = mono("")
         pinText.setTextIsSelectable(true)
@@ -285,6 +313,47 @@ class MainActivity : Activity() {
                 render()
             }
         }.start()
+    }
+
+    /**
+     * 检查更新。整条流程在后台线程跑，结论只用一段文字回给用户：
+     * 校验失败要说清是"校验不过"而不是"网络不好"（处置完全不同）。
+     */
+    private fun runUpdateCheck() {
+        val base = updateField.text.toString().trim()
+        if (base.isEmpty()) {
+            toast("先填更新地址（https://…/upgrade）")
+            return
+        }
+        if (!base.startsWith("https://")) {
+            toast("更新地址必须是 https")
+            return
+        }
+        updateButton.isEnabled = false
+        updateText.text = "检查中…"
+        Thread {
+            val outcome = runCatching { UpdateFlow(AndroidUpdateDeps(this, base)).run() }
+                .getOrElse {
+                    UpdateOutcome.Failed(
+                        com.nycdesk.server.core.UpdateReasons.MANIFEST_UNREACHABLE,
+                        "检查更新失败：${it.message}",
+                    )
+                }
+            runOnUiThread {
+                updateText.text = describeUpdate(outcome)
+                updateButton.isEnabled = true
+            }
+        }.start()
+    }
+
+    private fun describeUpdate(outcome: UpdateOutcome): String = when (outcome) {
+        is UpdateOutcome.UpToDate -> UpdateTexts.upToDate(outcome.version)
+        is UpdateOutcome.Available -> "发现新版本 ${outcome.version}"
+        is UpdateOutcome.InstallStarted ->
+            UpdateTexts.installPrompt(outcome.version) +
+                if (outcome.needsUserAction) "" else "（系统允许静默安装）"
+        is UpdateOutcome.Rejected -> outcome.text
+        is UpdateOutcome.Failed -> outcome.text
     }
 
     private fun stopServer() {

@@ -72,7 +72,7 @@ native_path() {
 # ---------------------------------------------------------------- 1. 包完整性
 echo
 echo "-- 1. 包完整性"
-for rel in install-signaling.sh healthcheck.sh connect-qr.py systemd/nycdesk-signaling.service.in \
+for rel in install-signaling.sh healthcheck.sh connect-qr.py unit-effective.sh \
            tls/server.pem tls/server.key tls/server.pin tls/ca.pem endpoint.json; do
   if [ -s "$PKG/$rel" ]; then
     ok "存在 $rel"
@@ -340,6 +340,8 @@ if [ -s "$UNIT" ]; then
   check_unit '^StateDirectory=nycdesk/signaling$' 'StateDirectory'
   check_unit '\-require-tls' '-require-tls（明文入口必须不存在）'
   check_unit '\-tls-min 1\.3' '-tls-min 1.3'
+  # 升级托管必须在**信令**这一端（它终止 TLS）：入口 muxd 不终止 TLS，挂上去只能发明文清单。
+  check_unit '\-upgrade-dir /var/lib/nycdesk/upgrade' '-upgrade-dir /var/lib/nycdesk/upgrade'
   # 私钥 0600 root 与"服务能读"只能通过 LoadCredential 同时成立（见单元里的注释）。
   check_unit '^LoadCredential=server\.key:@INSTALL_DIR@/tls/server\.key$' 'LoadCredential 加载私钥'
   check_unit '\-tls-key \$\{CREDENTIALS_DIRECTORY\}/server\.key' 'ExecStart 用凭证里的私钥'
@@ -356,6 +358,28 @@ if [ -s "$UNIT" ]; then
 else
   bad "缺少单元模板 $UNIT"
 fi
+
+# ---------------------------------------------------------------- 5b. 生效启动参数
+# 模板里有 ≠ 线上跑的是那条：站点常用 drop-in（`ExecStart=` 空值 + 整行重写）叠加参数，
+# 那会把模板里的整条 ExecStart 顶掉 —— 2026-12-07 线上实测：模板有 -upgrade-dir，生效配置没有，
+# 安装"成功"而 /upgrade/ 404。本机若是打包机（没有 systemd），这里只能 SKIP，不能算通过。
+echo
+echo "-- 5b. 生效启动参数（读 systemd，不看模板）"
+if [ -f "$PKG/unit-effective.sh" ]; then
+  # shellcheck source=unit-effective.sh
+  . "$PKG/unit-effective.sh"
+  MISSING="$(unit_args_state nycdesk-signaling "-upgrade-dir /var/lib/nycdesk/upgrade")"
+  STATE=$?
+  case "$STATE" in
+    1) ok "生效 ExecStart 含 -upgrade-dir" "systemctl show nycdesk-signaling" ;;
+    2) unit_missing_remedy /etc/systemd/system/nycdesk-signaling.service nycdesk-signaling "$MISSING"
+       bad "生效 ExecStart 缺：$MISSING" "drop-in 覆盖了 ExecStart？按上面的处置加进那条 drop-in" ;;
+    *) skip "没有可用的 systemctl/单元（本机不是目标服务器）" "在服务器上重跑本脚本才算验过" ;;
+  esac
+else
+  bad "部署包缺少 unit-effective.sh" "生效配置无法校验"
+fi
+
 
 # ---------------------------------------------------------------- 6. 端口
 echo

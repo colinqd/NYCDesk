@@ -237,6 +237,8 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var altButton: TextView
     private lateinit var detailRow: LinearLayout
+    /** 详情第一行：这次走的是哪个方式、连的是哪台（合并 main 后新增，见下方注释）。 */
+    private lateinit var detailRoute: TextView
 
     // 直连（无信令）的三个框：被控端地址 / 端口 / 配对码。与下面信令那组互不相干。
     private lateinit var directHostInput: EditText
@@ -1436,6 +1438,15 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(12), 0, 0)
         }
+        // 详情的第一行必须能一眼读出「这次用的是哪个方式、连的是哪台」：
+        // 调问题时先要回答的就是这两件，别让人去界面上找选中态。pin 来源紧跟在下一行
+        // （endpointInfo 的「本次身份」就是它）。
+        detailRoute = TextView(this@MainActivity).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(0, 0, 0, dp(4))
+        }
+        advancedBox.addView(detailRoute)
         endpointInfo = TextView(this@MainActivity).apply {
             text = "正在读取端点配置…"
             textSize = 12f
@@ -7276,6 +7287,16 @@ class MainActivity : Activity() {
             if (plan.mode == ConnectScreen.Mode.DIRECT) View.VISIBLE else View.GONE
         signalingGroup.visibility =
             if (plan.mode == ConnectScreen.Mode.SIGNALING) View.VISIBLE else View.GONE
+
+        if (::detailRoute.isInitialized) {
+            // 直连这条路不经过任何服务器：把选中/配置的信令服务器念出来只会误导。
+            val where = when (plan.mode) {
+                ConnectScreen.Mode.DIRECT -> directHostInput.text.toString().trim().ifEmpty { "未填写" } +
+                    ":" + directPortInput.text.toString().trim().ifEmpty { "—" }
+                ConnectScreen.Mode.SIGNALING -> currentServer()?.addr ?: "未选择"
+            }
+            detailRoute.text = "连接方式：" + plan.mode.label + " · 对端：" + where
+        }
 
         capabilityNotice.text = plan.notice ?: ""
         capabilityNotice.visibility = if (plan.notice == null) View.GONE else View.VISIBLE
