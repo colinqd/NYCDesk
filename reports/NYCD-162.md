@@ -482,3 +482,74 @@ headroom 从第二批的 628 降到 345（本批新增的测试与 handler 里�
 4. `nycdesk-upgrade --check … --ca /opt/nycdesk/signaling/tls/ca.pem` → 0 或 10；
    把 `--ca` 指到一个错文件应得 **3**（`ca_bundle_unusable`）。
 5. Android 侧：新 APK 已内置 `update-pins.txt`（`b4dda2d5…`），用户自装后按上面三步验。
+
+# 第四批（2026-12-07，收口）：装完校验**生效** ExecStart —— drop-in 会把模板里的参数整条顶掉
+
+Captain 在 AWS 上装完复核时踩到：`/etc/systemd/system/nycdesk-signaling.service.d/` 下的
+`override.conf` / `relay.conf` 用「`ExecStart=` 空值 + 整行重写」覆盖启动参数 —— systemd 的语义是
+**最后一次赋值生效**，空值那行把模板里的整条 ExecStart 清掉。于是模板里有 `-upgrade-dir`、
+线上进程没有：安装"成功"、重启"成功"、日志里没有 `upgrade_dir=`、`/upgrade/` 404，
+而仓库里每个 grep 都显示参数在。**检查的对象（模板）与被检查的对象（生效配置）不是同一个。**
+
+## 改法
+
+- 新增 `tools/deploy/aws-ubuntu22/unit-effective.sh`（install 与 predeploy 共用）：
+  - `unit_args_state <service> <arg>…` → 0 无法评估 / 1 全部命中 / 2 有缺失（缺失项打到 stdout）；
+  - `unit_missing_remedy` → 打印处置并列出站点自己的 drop-in 路径；
+  - `require_unit_args` → 命中或无法评估返回 0（无法评估打 WARN），缺失返回 1。
+  判据只来自 `systemctl show -p ExecStart --value`，**不 grep 模板**。
+- `install-signaling.sh`：`systemctl daemon-reload` 之后、**重启之前**校验；缺 `-upgrade-dir`
+  → 打印处置 + 非零退出（此时旧进程仍按旧参数在跑，不会留下"看起来装好了"的状态）；
+  启用中继时同时校验 `-relay-addr` / `-relay-port`；部署包缺这个文件时 WARN 而不是静默通过。
+- `predeploy-check.sh`：新增 5b 段做同一条断言；`unit-effective.sh` 进必检文件清单；
+  打包机没有 systemd 时报 **SKIP**（不是 PASS）。
+- `build-deploy.sh`：把 `unit-effective.sh` 打进部署包。
+- `docs/signaling-deploy-runbook.md` §4.1：新增「部署形态的坑」四条规则（先 `systemctl show`、
+  装完会自动中止、升级参数同步进 drop-in、中继同理）。
+- `docs/known-flakes.md`：Captain 要求顺手记 flake，仓库此前没有集中列表，新建：
+  `local_input`（已确认，`reports/NYCD-132.md:216`）；`host_audio_stop_keeps_video_flowing`
+  标 **待复现**（Captain 转述曾偶发红，本线程未复现；写清复现方法与"待复现不能用来解释一次红"）。
+
+## 红→绿（假 systemctl 的 ExecStart 夹具）
+
+```
+# 有 -upgrade-dir
+生效配置确认：nycdesk-signaling 的 ExecStart 含 -upgrade-dir /var/lib/nycdesk/upgrade
+rc=0
+# drop-in 覆盖掉（ExecStart 里没有该参数）
+rc=1
+FAIL: 生效的 ExecStart 里没有：-upgrade-dir /var/lib/nycdesk/upgrade
+      后果：该功能不会生效（… 症状是 200 变 404）。
+      最可能的原因：/etc/systemd/system/nycdesk-signaling.service.d/ 下有 drop-in 用「ExecStart=（空值）+ 整行重写」覆盖了启动参数。
+      处置：把缺的参数加进那条 drop-in 的 ExecStart 行（不要只改模板），然后
+            systemctl daemon-reload && systemctl restart nycdesk-signaling
+```
+
+（第二组的 `require_unit_args … || exit 1` 之后没有打印 `NOT_REACHED` —— 中止真的发生了。）
+`predeploy-check.sh` 的 5b 段用同一组夹具：有参数 → `PASS 生效 ExecStart 含 -upgrade-dir`；
+去掉参数 → `FAIL 生效 ExecStart 缺：-upgrade-dir …`；无 systemctl → `SKIP 本机不是目标服务器`。
+
+## 验证（第四批，本分支树，已 rebase 到 main `aacd061e`）
+
+| 项 | 结果 |
+|---|---|
+| 门禁 `runall.py` | **10/10 PASS** |
+| selftest | 44/44 |
+| `gen.py --check` | 12 files（schema_rev=25） |
+| dup | **19944/1330861（1.50%），cap 19963，headroom 19 → YELLOW** |
+| 脚本语法 | 四个改动的脚本 `bash -n` 全过 |
+
+**dup 余量只剩 19（YELLOW）——如实说明归属**：这一批只加了 `.sh` 与 `.md`，而 dup 不统计这两类；
+tokens 从 19462 涨到 19944 是 main 上前几个合并（161/164 等，`apps/android/app` 平台代码 10243→10574）
+造成的。本批自身只有一条 70 token 的重复块（`upgradehttp_internal_test.go:158` ↔ `w16_test.go:220`
+的"起服务等 ready"样板，分属 `package app` 与 `package app_test`，跨包无法共用私有夹具）。
+基线已按门禁提示刷新（`--update-baseline`）并重签 `rules.lock.json`，**阈值一个没动**。
+**下一批开工前必须先抽公共段**（规则：不许抬 cap）。
+
+## 未做 / 下一批
+
+- `nycdesk-upgrade --dry-run`（Captain 说跑真 `--apply` 之前可能先用它验）：本批未做。做法已经清楚——
+  在 `Main` 里 `--apply` + `--dry-run` 时走 `Checker.Run` 拿到 plan，打印「将替换的文件 → 目标路径 /
+  将重启的单元」后返回 0，**不下载、不落 journal、不重启**；测试用假 Prober/Runner 断言"没有一次
+  Runner 调用"。留到下一批做，避免收口这一轮再动事务代码。
+- 真 systemd 上的 `--apply`：仍待 Captain 低峰期实跑。
