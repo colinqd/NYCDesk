@@ -27,18 +27,20 @@ class ServerControllerTest {
     private val probe = FakeProbe()
     private val ports = ServerPorts()
 
-    private fun launch(): ServerLaunch = ServerLaunch(
+    private fun launch(withRelay: Boolean = true): ServerLaunch = ServerLaunch(
         plan = LaunchPlan(
             certificate = listOf("cert", "-out", "tls"),
             signaling = listOf("signaling", "-listen", "127.0.0.1:9443"),
-            relay = listOf("relay", "-listen", "127.0.0.1:9444"),
+            relay = if (withRelay) listOf("relay", "-listen", "127.0.0.1:9444") else null,
             muxd = listOf("muxd", "-listen", "0.0.0.0:8443"),
+            advertisedHost = if (withRelay) "aisvr.asia" else null,
+            advertisedPort = if (withRelay) 8443 else null,
         ),
         ports = ports,
         ipv6 = false,
         workDir = temp.root,
         env = mapOf("NYCDESK_RELAY_SECRET" to "a".repeat(64)),
-        advertisedHost = "192.168.1.23",
+        advertisedHost = if (withRelay) "aisvr.asia" else null,
     )
 
     private fun controller(runner: FakeRunner, timeoutMs: Long = 8000) =
@@ -55,6 +57,21 @@ class ServerControllerTest {
         // 环境变量只在这一处进进程：中继密钥不进命令行。
         assertTrue(runner.envs.all { it["NYCDESK_RELAY_SECRET"] == "a".repeat(64) })
         assertTrue(log.asText(), log.asText().contains("运行中"))
+    }
+
+    @Test
+    fun `中继关闭时只起信令与入口两件`() {
+        // 没有对外入口 ⇒ 中继不启动。这里是「用户没填」那种配置在控制器层面的形态：
+        // 两件进程、状态照常进 Running、日志说明中继没启用（而不是报启动失败）。
+        val runner = FakeRunner()
+        val controller = controller(runner)
+        val outcome = controller.start(launch(withRelay = false))
+
+        assertEquals(StartOutcome.Started, outcome)
+        assertEquals(listOf("signaling", "muxd"), runner.started.map { it.name })
+        assertTrue(controller.state is ServerState.Running)
+        assertTrue(log.asText(), log.asText().contains("中继未启用"))
+        assertFalse(runner.started.first { it.name == "muxd" }.argv.contains("-relay"))
     }
 
     @Test

@@ -27,6 +27,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.nycdesk.server.core.NetworkAddresses
 import com.nycdesk.server.core.PlatformCompat
+import com.nycdesk.server.core.RelayAdvertisement
 import com.nycdesk.server.core.ServerPorts
 import com.nycdesk.server.core.ServerState
 
@@ -60,6 +61,9 @@ class MainActivity : Activity() {
     private lateinit var stopButton: Button
     private lateinit var batteryButton: Button
     private lateinit var advertiseField: EditText
+    private lateinit var relayText: TextView
+    private lateinit var selfCheckButton: Button
+    private lateinit var selfCheckText: TextView
     private lateinit var entryField: EditText
     private lateinit var signalingField: EditText
     private lateinit var relayField: EditText
@@ -137,18 +141,40 @@ class MainActivity : Activity() {
         warningText = label("", 13f, color = WARN)
         column.addView(warningText)
 
+        // 这一栏决定了客户端「中继」那一路去拨哪个地址。曾经它留空时自动挑一个本机地址，
+        // 于是一条从 5G 拨手机自身 IPv6 的路永远 NoRouteToHost —— 留空现在等于「中继关闭」。
+        column.addView(section("对外入口（中继下发给客户端的地址）"))
+        column.addView(
+            label(
+                "填域名或公网 IPv4，可带端口（例：aisvr.asia:8443）。留空 = 中继关闭：" +
+                    "客户端只剩直连，切网/蜂窝后就再也连不回来。",
+                12f,
+                color = MUTED,
+            ),
+        )
         advertiseField = EditText(this).apply {
-            hint = "对外地址（留空 = 自动）"
+            hint = "例：aisvr.asia:8443 或 119.166.153.113:8443"
             inputType = InputType.TYPE_CLASS_TEXT
             setSingleLine(true)
             setText(ServerRuntime.advertisedHostOverride)
             textSize = 13f
         }
         column.addView(advertiseField)
-        column.addView(button("应用对外地址") {
+        relayText = label("", 12f)
+        column.addView(relayText)
+        val relayActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        relayActions.addView(button("应用对外入口") {
             ServerRuntime.updateAdvertisedHost(advertiseField.text.toString())
             toast("已保存；下次启动生效")
-        })
+            render()
+        }, weight())
+        relayActions.addView(space(8))
+        selfCheckButton = button("中继自检") { runSelfCheck() }
+        relayActions.addView(selfCheckButton, weight())
+        column.addView(relayActions)
+        selfCheckText = label("", 12f, color = MUTED)
+        selfCheckText.setTextIsSelectable(true)
+        column.addView(selfCheckText)
 
         column.addView(section("服务器证书指纹（填进客户端的 pin）"))
         pinText = mono("")
@@ -203,9 +229,12 @@ class MainActivity : Activity() {
         column.addView(section("说明"))
         column.addView(
             label(
-                "· 服务器的三个组件（muxd 8443 / signaling 9443 / relay 9444）与 STUN 3478 一起启动。\n" +
+                "· 服务器的三个组件（muxd 8443 / signaling 9443 / relay 9444）与 STUN 3478 一起启动；" +
+                    "没填对外入口时 relay 不启动（入口也不带 -relay），其余照常。\n" +
                     "· 蜂窝网络下运营商给的是 NAT 内网地址（100.64.0.0/10），外网无法主动连入；" +
                     "只有在同一个局域网内、或运营商分配了公网 IPv6 时才能被远程连到。\n" +
+                    "· 中继要能用，「对外入口」必须真的转发到这台手机的端口（路由器端口转发 / DDNS）；" +
+                    "手机自己算不出公网地址，这一项永远由你填。\n" +
                     "· 证书首次启动时生成并保存在应用私有目录；指纹不变就说明还是同一台服务器，" +
                     "不要删除 App 数据（那会换证书，所有客户端都要重新填指纹）。\n" +
                     "· 指纹是签发 CA 的 SPKI SHA-256（64 位小写 hex），与客户端钉的是同一个值。",
@@ -229,10 +258,33 @@ class MainActivity : Activity() {
 
     private fun startServer() {
         ServerRuntime.refreshNetwork()
-        if (ServerRuntime.advertisedHost().isEmpty()) {
-            toast(ServerRuntime.reachabilityWarning() ?: "没有可对外的地址")
+        when (ServerRuntime.relayDecision()) {
+            is RelayAdvertisement.Decision.Disabled ->
+                toast("中继关闭：没有填对外入口。客户端切到外网后只能靠直连")
+            is RelayAdvertisement.Decision.Advertise -> Unit
         }
         ServerService.startFrom(this)
+    }
+
+    /**
+     * 中继自检：往自己的入口发一条中继前导，看回什么。
+     *
+     * 为什么要做成界面按钮而不是只在日志里：现场那次「连不上手机 IPv6」时，日志只说明
+     * 中继起来了，没有任何一条能回答「从外面拨这个地址会怎样」。这条把「本机到入口」与
+     * 「本机到公网入口」两段分开报，用户点一下就能把结论贴给我。
+     */
+    private fun runSelfCheck() {
+        selfCheckButton.isEnabled = false
+        selfCheckText.text = "自检中…（每条最多 3 秒；服务器没启动时本机那条会报超时）"
+        Thread {
+            val lines = runCatching { ServerRuntime.selfCheck() }
+                .getOrElse { listOf("自检本身失败：${it.message}") }
+            runOnUiThread {
+                selfCheckText.text = lines.joinToString("\n")
+                selfCheckButton.isEnabled = true
+                render()
+            }
+        }.start()
     }
 
     private fun stopServer() {
@@ -329,6 +381,7 @@ class MainActivity : Activity() {
         } else {
             ""
         }
+        renderRelay()
         warningText.text = ServerRuntime.reachabilityWarning().orEmpty()
         warningText.visibility = if (warningText.text.isNullOrEmpty()) View.GONE else View.VISIBLE
 
@@ -350,6 +403,22 @@ class MainActivity : Activity() {
             if (atBottom) {
                 logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
             }
+        }
+    }
+
+    private fun renderRelay() {
+        relayText.text = when (val decision = ServerRuntime.relayDecision()) {
+            is RelayAdvertisement.Decision.Advertise -> {
+                val head = "中继广告地址：${decision.host}:${decision.port}"
+                if (decision.warnings.isEmpty()) {
+                    head
+                } else {
+                    head + decision.warnings.joinToString("\n", prefix = "\n") { "· $it" }
+                }
+            }
+            is RelayAdvertisement.Decision.Disabled ->
+                "中继广告地址：未配置 —— 中继不启动，入口也不带 -relay.\n" +
+                    "客户端可以直连（同局域网/公网 IPv6），但换网就回不来。"
         }
     }
 

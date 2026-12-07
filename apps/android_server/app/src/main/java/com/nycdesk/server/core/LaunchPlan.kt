@@ -47,14 +47,23 @@ class ServerPaths(val filesDir: File) {
     fun identityFiles(): List<File> = listOf(caPem, chainPem, keyPem)
 }
 
-/** 一次启动用到的四条命令行。顺序即启动顺序（证书先于信令，入口最后）。 */
+/**
+ * 一次启动用到的命令行。顺序即启动顺序（证书先于信令，入口最后）。
+ *
+ * [relay] 为 null 表示**中继未启用**：没有配置对外入口时它是关的（2026-12-07 现场之后）。
+ * 关着的时候入口也不带 `-relay`，这样「中继前导」会在入口处被明确拒掉并留一行原因，
+ * 而不是拨到一个根本不存在的后端。
+ */
 data class LaunchPlan(
     val certificate: List<String>,
     val signaling: List<String>,
-    val relay: List<String>,
+    val relay: List<String>?,
     val muxd: List<String>,
+    val advertisedHost: String? = null,
+    val advertisedPort: Int? = null,
 ) {
-    val all: List<List<String>> get() = listOf(signaling, relay, muxd)
+    val relayEnabled: Boolean get() = relay != null
+    val all: List<List<String>> get() = listOfNotNull(signaling, relay, muxd)
 }
 
 object LaunchPlans {
@@ -80,6 +89,8 @@ object LaunchPlans {
      * - **下发地址**：信令 `-relay-addr/--relay-port` 是**发给会话两端去拨的**地址，必须等于
      *   入口（手机对外地址 + 入口端口），写成中继自己的回环地址会让客户端拨自己的 127.0.0.1。
      *
+     * @param advertisedHost 用户配置的**对外入口**（域名/公网 IPv4）。null = 不启用中继：
+     *   「本机地址」不能当广告地址（2026-12-07：手机自己的 IPv6 被下发，客户端 NoRouteToHost）。
      * @param ipv6 入口与 STUN 是否用 IPv6 通配地址。双栈 listen 同时接受 IPv4，
      *   而手机拿到运营商公网 IPv6 时这是**唯一**能被外网主动连进来的形态（蜂窝是 CGNAT）。
      */
@@ -87,41 +98,63 @@ object LaunchPlans {
         bin: NativeBinaries,
         paths: ServerPaths,
         ports: ServerPorts,
-        advertisedHost: String,
+        advertisedHost: String?,
+        advertisedPort: Int? = null,
         ipv6: Boolean,
     ): LaunchPlan {
-        val host = advertisedHost.trim().ifEmpty { "127.0.0.1" }
-        val signaling = listOf(
-            bin.signaling,
-            "-listen", "127.0.0.1:${ports.signaling}",
-            "-require-tls",
-            "-tls-cert", paths.chainPem.absolutePath,
-            "-tls-key", paths.keyPem.absolutePath,
-            "-identity-store", paths.identityStore.absolutePath,
-            "-relay-addr", host,
-            "-relay-port", ports.entry.toString(),
-            "-relay-secret-env", RELAY_SECRET_ENV,
-            "-stun-addr", wildcard(ports.stun, ipv6),
-            "-log-level", "info",
-        )
-        val relay = listOf(
-            bin.relay,
-            "-listen", "127.0.0.1:${ports.relay}",
-            "-secret-file", paths.relaySecret.absolutePath,
-        )
-        val muxd = listOf(
-            bin.muxd,
-            "-listen", wildcard(ports.entry, ipv6),
-            "-signaling", "127.0.0.1:${ports.signaling}",
-            "-relay", "127.0.0.1:${ports.relay}",
-            "-sniff-timeout", "10s",
-            "-dial-timeout", "5s",
-        )
+        val host = advertisedHost?.trim()?.takeIf { it.isNotEmpty() }
+        val relayPort = advertisedPort ?: ports.entry
+        val signaling = buildList {
+            addAll(
+                listOf(
+                    bin.signaling,
+                    "-listen", "127.0.0.1:${ports.signaling}",
+                    "-require-tls",
+                    "-tls-cert", paths.chainPem.absolutePath,
+                    "-tls-key", paths.keyPem.absolutePath,
+                    "-identity-store", paths.identityStore.absolutePath,
+                ),
+            )
+            if (host != null) {
+                addAll(listOf("-relay-addr", host, "-relay-port", relayPort.toString()))
+            }
+            addAll(
+                listOf(
+                    "-relay-secret-env", RELAY_SECRET_ENV,
+                    "-stun-addr", wildcard(ports.stun, ipv6),
+                    "-log-level", "info",
+                ),
+            )
+        }
+        val relay = if (host == null) {
+            null
+        } else {
+            listOf(
+                bin.relay,
+                "-listen", "127.0.0.1:${ports.relay}",
+                "-secret-file", paths.relaySecret.absolutePath,
+            )
+        }
+        val muxd = buildList {
+            addAll(
+                listOf(
+                    bin.muxd,
+                    "-listen", wildcard(ports.entry, ipv6),
+                    "-signaling", "127.0.0.1:${ports.signaling}",
+                ),
+            )
+            if (relay != null) {
+                addAll(listOf("-relay", "127.0.0.1:${ports.relay}"))
+            }
+            addAll(listOf("-sniff-timeout", "10s", "-dial-timeout", "5s"))
+        }
         return LaunchPlan(
-            certificate = certificate(bin, paths, hostsForCertificate(listOf(host))),
+            certificate = certificate(bin, paths, hostsForCertificate(listOfNotNull(host))),
             signaling = signaling,
             relay = relay,
             muxd = muxd,
+            advertisedHost = host,
+            advertisedPort = if (host == null) null else relayPort,
         )
     }
 
